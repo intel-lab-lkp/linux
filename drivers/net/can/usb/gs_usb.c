@@ -524,8 +524,7 @@ static void gs_usb_timestamp_stop(struct gs_usb *parent)
 	cancel_delayed_work_sync(&parent->timestamp);
 }
 
-static void gs_update_state(struct gs_can *dev, const struct gs_host_frame *hf,
-			    unsigned int data_length)
+static void gs_update_state(struct gs_can *dev, const struct gs_host_frame *hf)
 {
 	struct can_device_stats *can_stats = &dev->can.can_stats;
 
@@ -535,7 +534,7 @@ static void gs_update_state(struct gs_can *dev, const struct gs_host_frame *hf,
 	} else if (hf->can_id & cpu_to_le32(CAN_ERR_BUSOFF)) {
 		dev->can.state = CAN_STATE_BUS_OFF;
 		can_stats->bus_off++;
-	} else if (hf->can_id & cpu_to_le32(CAN_ERR_CRTL) && data_length > 1) {
+	} else if (hf->can_id & cpu_to_le32(CAN_ERR_CRTL)) {
 		if ((hf->classic_can->data[1] & CAN_ERR_CRTL_TX_WARNING) ||
 		    (hf->classic_can->data[1] & CAN_ERR_CRTL_RX_WARNING)) {
 			dev->can.state = CAN_STATE_ERROR_WARNING;
@@ -666,6 +665,8 @@ static bool gs_usb_host_frame_header_valid(const struct gs_can *dev,
 					   const struct gs_host_frame_header *header)
 {
 	struct net_device *netdev = dev->netdev;
+	struct net_device_stats *stats = &netdev->stats;
+	bool valid = true;
 
 	if (header->echo_id >= GS_MAX_TX_URBS &&
 	    header->echo_id < GS_HOST_FRAME_ECHO_ID_RX) {
@@ -677,7 +678,44 @@ static bool gs_usb_host_frame_header_valid(const struct gs_can *dev,
 		return false;
 	}
 
-	return true;
+	if (!(header->echo_id == GS_HOST_FRAME_ECHO_ID_RX))
+		return true;
+
+	/* checks for RX'ed (non-echo) CAN frames */
+
+	if (header->can_id & cpu_to_le32(CAN_ERR_FLAG)) {
+		if (header->can_id & cpu_to_le32(CAN_RTR_FLAG)) {
+			if (net_ratelimit())
+				netdev_err(netdev,
+					   "invalid RTR flag in CAN error frame\n");
+
+			valid = false;
+		}
+
+		if (header->can_dlc != CAN_ERR_DLC) {
+			stats->rx_length_errors++;
+
+			if (net_ratelimit())
+				netdev_err(netdev,
+					   "invalid DLC in CAN error frame (can_dlc=%u, expected_can_dlc=%u)\n",
+					   header->can_dlc, CAN_ERR_DLC);
+
+			valid = false;
+		}
+
+		if (header->flags & GS_CAN_FLAG_FD) {
+			if (net_ratelimit())
+				netdev_err(netdev,
+					   "invalid CAN-FD flag in CAN error frame\n");
+
+			valid = false;
+		}
+	}
+
+	if (!valid)
+		stats->rx_errors++;
+
+	return valid;
 }
 
 static struct gs_can *
@@ -776,7 +814,7 @@ static void gs_usb_receive_bulk_callback(struct urb *urb)
 		} else {
 			/* ERROR frames tell us information about the controller */
 			if (hf->can_id & cpu_to_le32(CAN_ERR_FLAG))
-				gs_update_state(dev, hf, data_length);
+				gs_update_state(dev, hf);
 
 			skb = alloc_can_skb(netdev, &cf);
 			if (!skb) {
