@@ -4,6 +4,8 @@
 #ifndef _HW_CHANNEL_H
 #define _HW_CHANNEL_H
 
+#include <linux/ktime.h>
+
 #define DEFAULT_LOG2_THROTTLING_FOR_ERROR_EQ  4
 
 #define HW_CHANNEL_MAX_REQUEST_SIZE  0x1000
@@ -166,15 +168,25 @@ struct hwc_wq {
 	struct hwc_cq *hwc_cq;
 };
 
+enum hwc_state {
+	HWC_STOPPED,
+	HWC_READY,
+	HWC_TIMED_OUT,
+};
+
+/* inflight_msg_res.lock protects the slot and the SQ producer. */
 struct hwc_caller_ctx {
 	struct completion comp_event;
-	/* Protects initialization, output storage and response state. */
-	spinlock_t lock;
 	void *output_buf;
 	u32 output_buflen;
-
-	int error; /* Linux error code */
+	int error;
 	u32 status_code;
+	u16 msg_id;
+	bool sender;
+	bool pending;
+	ktime_t earliest_expiry;
+	ktime_t posted_at;
+	u32 timeout_ms;
 };
 
 struct hw_channel_context {
@@ -197,18 +209,25 @@ struct hw_channel_context {
 	struct hwc_wq *txq;
 	struct hwc_cq *cq;
 
-	struct semaphore sema;
+	/* Wait for a free slot or channel shutdown. */
+	wait_queue_head_t admission_waitq;
 	struct gdma_resource inflight_msg_res;
+	ktime_t last_post;
+	u16 last_msg_id;
+	enum hwc_state state;
 
 	u32 dest_vrq_id;
 	u32 dest_vrcq_id;
+	/* Normal response window, sampled at submission under the SQ lock. */
 	u32 hwc_timeout;
+	bool timeout_query;
 
-	/* Once ESTABLISH_HWC submits the queue addresses, a setup error
-	 * does not release them. The PF may still use the rings and buffers
-	 * until it acknowledges DESTROY_HWC.
-	 */
+	/* The PF may own the HWC queues while this is true. */
 	bool setup_active;
+
+	/* mana_gd_send_request() callers, including waiters; under hwc_lock. */
+	unsigned int active_senders;
+
 	struct hwc_caller_ctx *caller_ctx;
 };
 
@@ -217,6 +236,9 @@ void mana_hwc_destroy_channel(struct gdma_context *gc);
 void mana_hwc_free_retained_channel(struct gdma_context *gc);
 
 int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
-			  const void *req, u32 resp_len, void *resp);
+			  const void *req, u32 resp_len, void *resp,
+			  bool teardown);
+int mana_gd_test_hwc_eq(struct hw_channel_context *hwc,
+			struct gdma_queue *eq);
 
 #endif /* _HW_CHANNEL_H */
