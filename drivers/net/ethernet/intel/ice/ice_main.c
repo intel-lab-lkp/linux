@@ -6163,12 +6163,13 @@ ice_fdb_del(struct ndmsg *ndm, __always_unused struct nlattr *tb[],
 {
 	int err;
 
-	if (ndm->ndm_state & NUD_PERMANENT) {
+	if (!(ndm->ndm_state & NUD_PERMANENT)) {
 		netdev_err(parms->dev, "FDB only supports static addresses\n");
 		return -EINVAL;
 	}
 
-	if (is_unicast_ether_addr(parms->addr))
+	if (is_unicast_ether_addr(parms->addr) ||
+	    is_link_local_ether_addr(parms->addr))
 		err = dev_uc_del(parms->dev, parms->addr);
 	else if (is_multicast_ether_addr(parms->addr))
 		err = dev_mc_del(parms->dev, parms->addr);
