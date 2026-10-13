@@ -307,10 +307,10 @@ struct intel_display_runtime_info {
 
 	bool has_3dlut;
 	bool has_hdcp;
+	bool has_dbuf_overlap_detection;
 	bool has_dmc;
 	bool has_dsc;
 	bool edp_typec_support;
-	bool has_dbuf_overlap_detection;
 };
 
 struct intel_display_device_info {
