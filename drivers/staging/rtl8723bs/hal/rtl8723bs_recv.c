@@ -82,6 +82,7 @@ static void update_recvframe_phyinfo(union recv_frame *precvframe,
 		(struct odm_phy_info *)(&pattrib->phy_info);
 
 	u8 *wlanhdr = precvframe->u.hdr.rx_data;
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)wlanhdr;
 	u8 *my_bssid;
 	u8 *rx_bssid;
 	u8 *rx_ra;
@@ -101,7 +102,7 @@ static void update_recvframe_phyinfo(union recv_frame *precvframe,
 
 	my_bssid = get_bssid(&padapter->mlmepriv);
 	rx_bssid = get_hdr_bssid(wlanhdr);
-	pkt_info.bssid_match = ((!IsFrameTypeCtrl(wlanhdr)) &&
+	pkt_info.bssid_match = (!ieee80211_is_ctl(hdr->frame_control) &&
 				!pattrib->icv_err && !pattrib->crc_err &&
 				ether_addr_equal(rx_bssid, my_bssid));
 
@@ -111,7 +112,7 @@ static void update_recvframe_phyinfo(union recv_frame *precvframe,
 		ether_addr_equal(rx_ra, my_hwaddr);
 
 	pkt_info.is_beacon = pkt_info.bssid_match &&
-		(GetFrameSubType(wlanhdr) == WIFI_BEACON);
+		ieee80211_is_beacon(hdr->frame_control);
 
 	sa = get_ta(wlanhdr);
 
