@@ -525,7 +525,7 @@ static int __init wdt_init(void)
 	pr_info("WDT driver for %s Super I/O chip initialising\n",
 		chip_name[chip]);
 
-	snprintf(wdt_info.identity, sizeof(wdt_info.identity), "%s Watchdog",
+	snprintf(wdt_info.identity, sizeof(wdt_info.identity), "%s",
 		 chip_name[chip]);
 
 	watchdog_init_timeout(&wdt_dev, timeout, NULL);
