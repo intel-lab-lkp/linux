@@ -649,7 +649,7 @@ static void construct_mic_iv(u8 *mic_iv,
 			mic_iv[1] = 0x00;
 
 		/* 802.11w management frame should set management bit(4) */
-		if (frtype == WIFI_MGT_TYPE)
+		if (frtype == IEEE80211_FTYPE_MGMT)
 			mic_iv[1] |= BIT(4);
 
 		for (i = 2; i < 8; i++)
@@ -675,7 +675,7 @@ static void construct_mic_header1(u8 *mic_header1,
 		mic_header1[1] = (u8)((header_length - 2) % 256);
 
 		/* 802.11w management frame don't AND subtype bits 4, 5, 6 of frame control field */
-		if (frtype == WIFI_MGT_TYPE)
+		if (frtype == IEEE80211_FTYPE_MGMT)
 			mic_header1[2] = mpdu[0];
 		else
 			mic_header1[2] = mpdu[0] & 0xcf;    /* Mute CF poll & CF ack bits */
@@ -767,7 +767,7 @@ static void construct_ctr_preload(u8 *ctr_preload,
 		ctr_preload[1] = mpdu[24] & 0x0f;
 
 	/* 802.11w management frame should set management bit(4) */
-	if (frtype == WIFI_MGT_TYPE)
+	if (frtype == IEEE80211_FTYPE_MGMT)
 		ctr_preload[1] |= BIT(4);
 
 	/* ctr_preload[2:7] = A2[0:5] = mpdu[10:15] */
@@ -800,8 +800,9 @@ static signed int aes_cipher(u8 *key, u16 hdrlen,
 	u8 aes_out[16] = {};
 	u8 padded_buffer[16] = {};
 	u8 mic[8];
-	u8 frtype  = GetFrameType(pframe);
-	u8 frsubtype  = GetFrameSubType(pframe);
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
+	u8 frtype = le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_FTYPE;
+	u8 frsubtype = le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_STYPE;
 
 	frsubtype = frsubtype >> 4;
 
@@ -810,14 +811,14 @@ static signed int aes_cipher(u8 *key, u16 hdrlen,
 	else
 		a4_exists = true;
 
-	if (((frtype | frsubtype) == WIFI_DATA_CFACK) ||
-	    ((frtype | frsubtype) == WIFI_DATA_CFPOLL) ||
-	    ((frtype | frsubtype) == WIFI_DATA_CFACKPOLL)) {
+	if (((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFACK)) ||
+	    ((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFPOLL)) ||
+	    ((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFACKPOLL))) {
 		qc_exists = true;
 		if (hdrlen !=  WLAN_HDR_A3_QOS_LEN)
 			hdrlen += 2;
 
-	} else if ((frtype == WIFI_DATA) &&
+	} else if ((frtype == IEEE80211_FTYPE_DATA) &&
 		   ((frsubtype == 0x08) ||
 		   (frsubtype == 0x09) ||
 		   (frsubtype == 0x0a) ||
@@ -1005,8 +1006,9 @@ static signed int aes_decipher(u8 *key, u8 hdrlen,
 	u8 padded_buffer[16] = {};
 	u8 mic[8];
 
-	u8 frtype  = GetFrameType(pframe);
-	u8 frsubtype  = GetFrameSubType(pframe);
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
+	u8 frtype = le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_FTYPE;
+	u8 frsubtype = le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_STYPE;
 
 	frsubtype = frsubtype >> 4;
 
@@ -1028,14 +1030,14 @@ static signed int aes_decipher(u8 *key, u8 hdrlen,
 	else
 		a4_exists = true;
 
-	if (((frtype | frsubtype) == WIFI_DATA_CFACK) ||
-	    ((frtype | frsubtype) == WIFI_DATA_CFPOLL) ||
-	    ((frtype | frsubtype) == WIFI_DATA_CFACKPOLL)) {
+	if (((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFACK)) ||
+	    ((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFPOLL)) ||
+	    ((frtype | frsubtype) == (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA_CFACKPOLL))) {
 		qc_exists = true;
 		if (hdrlen !=  WLAN_HDR_A3_QOS_LEN)
 			hdrlen += 2;
 
-	} else if ((frtype == WIFI_DATA) &&
+	} else if ((frtype == IEEE80211_FTYPE_DATA) &&
 		   ((frsubtype == 0x08) ||
 		   (frsubtype == 0x09) ||
 		   (frsubtype == 0x0a) ||

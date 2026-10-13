@@ -806,7 +806,7 @@ static signed int ap2sta_data_frame(struct adapter *adapter, union recv_frame *p
 			goto exit;
 		}
 
-		if (GetFrameSubType(ptr) & BIT(6)) {
+		if (!ieee80211_is_data_present(hdr->frame_control)) {
 			/* No data, will not indicate to upper layer, temporarily count it here */
 			count_rx_stats(adapter, precv_frame, *psta);
 			ret = RTW_RX_HANDLED;
@@ -886,7 +886,7 @@ static signed int sta2ap_data_frame(struct adapter *adapter, union recv_frame *p
 		if (ieee80211_is_data_qos(hdr->frame_control))
 			process_wmmps_data(adapter, precv_frame);
 
-		if (GetFrameSubType(ptr) & BIT(6)) {
+		if (!ieee80211_is_data_present(hdr->frame_control)) {
 			/* No data, will not indicate to upper layer, temporarily count it here */
 			count_rx_stats(adapter, precv_frame, *psta);
 			ret = RTW_RX_HANDLED;
@@ -1214,14 +1214,14 @@ static signed int validate_recv_mgnt_frame(struct adapter *padapter, union recv_
 
 	psta->sta_stats.rx_mgnt_pkts++;
 
-	switch (GetFrameSubType(precv_frame->u.hdr.rx_data)) {
-	case WIFI_BEACON:
+	switch (hdr->frame_control & cpu_to_le16(IEEE80211_FCTL_STYPE)) {
+	case cpu_to_le16(IEEE80211_STYPE_BEACON):
 		psta->sta_stats.rx_beacon_pkts++;
 		break;
-	case WIFI_PROBEREQ:
+	case cpu_to_le16(IEEE80211_STYPE_PROBE_REQ):
 		psta->sta_stats.rx_probereq_pkts++;
 		break;
-	case WIFI_PROBERSP:
+	case cpu_to_le16(IEEE80211_STYPE_PROBE_RESP):
 		if (!memcmp(padapter->eeprompriv.mac_addr, hdr->addr1, ETH_ALEN))
 			psta->sta_stats.rx_probersp_pkts++;
 		else if (is_broadcast_ether_addr(hdr->addr1) ||
@@ -1352,16 +1352,17 @@ static signed int validate_80211w_mgmt(struct adapter *adapter, union recv_frame
 	struct rx_pkt_attrib *pattrib = &precv_frame->u.hdr.attrib;
 	u8 *ptr = precv_frame->u.hdr.rx_data;
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)ptr;
-	u8 subtype;
+	__le16 fc;
 
-	subtype = GetFrameSubType(ptr); /* bit(7)~bit(2) */
+	fc = hdr->frame_control;
 
 	/* only support station mode */
 	if (check_fwstate(pmlmepriv, WIFI_STATION_STATE) && check_fwstate(pmlmepriv, _FW_LINKED) &&
 	    adapter->securitypriv.binstallBIPkey) {
 		/* unicast management frame decrypt */
 		if (pattrib->privacy && !(is_multicast_ether_addr(hdr->addr1)) &&
-			(subtype == WIFI_DEAUTH || subtype == WIFI_DISASSOC || subtype == WIFI_ACTION)) {
+			(ieee80211_is_deauth(fc) || ieee80211_is_disassoc(fc) ||
+			 ieee80211_is_action(fc))) {
 			u8 *mgmt_DATA;
 			u32 data_len = 0;
 
@@ -1390,7 +1391,7 @@ static signed int validate_80211w_mgmt(struct adapter *adapter, union recv_frame
 			pattrib->pkt_len = pattrib->pkt_len - pattrib->iv_len - pattrib->icv_len;
 			kfree(mgmt_DATA);
 		} else if (is_multicast_ether_addr(hdr->addr1) &&
-			(subtype == WIFI_DEAUTH || subtype == WIFI_DISASSOC)) {
+			(ieee80211_is_deauth(fc) || ieee80211_is_disassoc(fc))) {
 			signed int BIP_ret = _SUCCESS;
 			/* verify BIP MME IE of broadcast/multicast de-auth/disassoc packet */
 			BIP_ret = rtw_BIP_verify(adapter, (u8 *)precv_frame);
@@ -1402,7 +1403,7 @@ static signed int validate_80211w_mgmt(struct adapter *adapter, union recv_frame
 				goto validate_80211w_fail;
 			}
 		} else { /* 802.11w protect */
-			if (subtype == WIFI_ACTION) {
+			if (ieee80211_is_action(fc)) {
 				/* according 802.11-2012 standard, these five types are not robust types */
 				if (ptr[WLAN_HDR_A3_LEN] != RTW_WLAN_CATEGORY_PUBLIC          &&
 					ptr[WLAN_HDR_A3_LEN] != RTW_WLAN_CATEGORY_HT              &&
@@ -1411,7 +1412,7 @@ static signed int validate_80211w_mgmt(struct adapter *adapter, union recv_frame
 					ptr[WLAN_HDR_A3_LEN] != RTW_WLAN_CATEGORY_P2P) {
 					goto validate_80211w_fail;
 				}
-			} else if (subtype == WIFI_DEAUTH || subtype == WIFI_DISASSOC) {
+			} else if (ieee80211_is_deauth(fc) || ieee80211_is_disassoc(fc)) {
 				/* issue sa query request */
 				issue_action_SA_Query(adapter, NULL, 0, 0);
 				goto validate_80211w_fail;
@@ -1430,8 +1431,6 @@ static signed int validate_recv_frame(struct adapter *adapter, union recv_frame 
 
 	/* then call check if rx seq/frag. duplicated. */
 
-	u8 type;
-	u8 subtype;
 	signed int retval = _SUCCESS;
 
 	struct rx_pkt_attrib *pattrib = &precv_frame->u.hdr.attrib;
@@ -1446,9 +1445,6 @@ static signed int validate_recv_frame(struct adapter *adapter, union recv_frame 
 		goto exit;
 	}
 
-	type =  GetFrameType(ptr);
-	subtype = GetFrameSubType(ptr); /* bit(7)~bit(2) */
-
 	pattrib->to_fr_ds = (ieee80211_has_tods(hdr->frame_control) << 1) |
 			    ieee80211_has_fromds(hdr->frame_control);
 
@@ -1461,8 +1457,8 @@ static signed int validate_recv_frame(struct adapter *adapter, union recv_frame 
 	pattrib->privacy = ieee80211_has_protected(hdr->frame_control);
 	pattrib->order = ieee80211_has_order(hdr->frame_control);
 
-	switch (type) {
-	case WIFI_MGT_TYPE: /* mgnt */
+	switch (hdr->frame_control & cpu_to_le16(IEEE80211_FCTL_FTYPE)) {
+	case cpu_to_le16(IEEE80211_FTYPE_MGMT): /* mgnt */
 		if (validate_80211w_mgmt(adapter, precv_frame) == _FAIL) {
 			retval = _FAIL;
 			break;
@@ -1471,12 +1467,12 @@ static signed int validate_recv_frame(struct adapter *adapter, union recv_frame 
 		retval = validate_recv_mgnt_frame(adapter, precv_frame);
 		retval = _FAIL; /*  only data frame return _SUCCESS */
 		break;
-	case WIFI_CTRL_TYPE: /* ctrl */
+	case cpu_to_le16(IEEE80211_FTYPE_CTL): /* ctrl */
 		retval = validate_recv_ctrl_frame(adapter, precv_frame);
 		retval = _FAIL; /*  only data frame return _SUCCESS */
 		break;
-	case WIFI_DATA_TYPE: /* data */
-		pattrib->qos = (subtype & BIT(7)) ? 1 : 0;
+	case cpu_to_le16(IEEE80211_FTYPE_DATA): /* data */
+		pattrib->qos = ieee80211_is_data_qos(hdr->frame_control);
 		retval = validate_recv_data_frame(adapter, precv_frame);
 		if (retval == _FAIL) {
 			struct recv_priv *precvpriv = &adapter->recvpriv;
