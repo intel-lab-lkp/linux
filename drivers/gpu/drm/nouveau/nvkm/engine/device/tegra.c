@@ -32,6 +32,10 @@ nvkm_device_tegra_power_up(struct nvkm_device_tegra *tdev)
 {
 	int ret;
 
+	ret = clk_prepare_enable(tdev->clk_fuse);
+	if (ret)
+		return ret;
+
 	if (tdev->vdd) {
 		ret = regulator_enable(tdev->vdd);
 		if (ret)
@@ -76,6 +80,7 @@ err_clk:
 	if (tdev->vdd)
 		regulator_disable(tdev->vdd);
 err_power:
+	clk_disable_unprepare(tdev->clk_fuse);
 	return ret;
 }
 
@@ -94,6 +99,8 @@ nvkm_device_tegra_power_down(struct nvkm_device_tegra *tdev)
 		if (ret)
 			return ret;
 	}
+
+	clk_disable_unprepare(tdev->clk_fuse);
 
 	return 0;
 }
@@ -305,6 +312,12 @@ nvkm_device_tegra_new(const struct nvkm_device_tegra_func *func,
 	tdev->clk_pwr = devm_clk_get(&pdev->dev, "pwr");
 	if (IS_ERR(tdev->clk_pwr)) {
 		ret = PTR_ERR(tdev->clk_pwr);
+		goto free;
+	}
+
+	tdev->clk_fuse = devm_clk_get_optional(&pdev->dev, "fuse");
+	if (IS_ERR(tdev->clk_fuse)) {
+		ret = PTR_ERR(tdev->clk_fuse);
 		goto free;
 	}
 
