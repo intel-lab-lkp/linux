@@ -180,20 +180,19 @@ void __init riscv_init_cbo_blocksizes(void)
 static void set_icache_stale_mask(void)
 {
 	int cpu = get_cpu();
+	unsigned int other;
 	cpumask_t *mask;
-	bool stale_cpu;
 
 	/*
-	 * Mark every other hart's icache as needing a flush for
-	 * this MM. Maintain the previous value of the current
-	 * cpu to handle the case when this function is called
-	 * concurrently on different harts.
+	 * Mark every other hart's icache as needing a flush for this MM.
+	 * Set the bits one at a time: flush_icache_mm() and
+	 * flush_icache_deferred() update this mask concurrently, and a
+	 * read-modify-write of the whole mask would discard their updates.
 	 */
 	mask = &current->mm->context.icache_stale_mask;
-	stale_cpu = cpumask_test_cpu(cpu, mask);
-
-	cpumask_setall(mask);
-	__assign_cpu(cpu, mask, stale_cpu);
+	for_each_possible_cpu(other)
+		if (other != cpu)
+			cpumask_set_cpu(other, mask);
 	put_cpu();
 }
 #endif
