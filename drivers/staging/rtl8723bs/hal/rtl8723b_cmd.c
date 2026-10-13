@@ -115,7 +115,7 @@ static void ConstructBeacon(struct adapter *padapter, u8 *pframe, u32 *pLength)
 	ether_addr_copy(pwlanhdr->addr2, myid(&padapter->eeprompriv));
 	ether_addr_copy(pwlanhdr->addr3, get_my_bssid(cur_network));
 
-	SetSeqNum(pwlanhdr, 0);
+	pwlanhdr->seq_ctrl &= cpu_to_le16(IEEE80211_SCTL_FRAG);
 	*fctrl |= cpu_to_le16(IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_BEACON);
 
 	pframe += sizeof(struct ieee80211_hdr_3addr);
@@ -196,7 +196,7 @@ static void ConstructPSPoll(struct adapter *padapter, u8 *pframe, u32 *pLength)
 	*fctrl |= cpu_to_le16(IEEE80211_FTYPE_CTL | IEEE80211_STYPE_PSPOLL);
 
 	/*  AID. */
-	SetDuration(pframe, (pmlmeinfo->aid | 0xc000));
+	pwlanhdr->duration_id = cpu_to_le16(pmlmeinfo->aid | 0xc000);
 
 	/*  BSSID. */
 	ether_addr_copy(pwlanhdr->addr1, get_my_bssid(&pmlmeinfo->network));
@@ -252,7 +252,7 @@ static void ConstructNullFunctionData(struct adapter *padapter,
 		break;
 	}
 
-	SetSeqNum(pwlanhdr, 0);
+	pwlanhdr->seq_ctrl &= cpu_to_le16(IEEE80211_SCTL_FRAG);
 
 	if (bQoS) {
 		struct ieee80211_qos_hdr *pwlanqoshdr;
@@ -739,8 +739,8 @@ static void ConstructBtNullFunctionData(struct adapter *padapter,
 	ether_addr_copy(pwlanhdr->addr2, myid(&padapter->eeprompriv));
 	ether_addr_copy(pwlanhdr->addr3, myid(&padapter->eeprompriv));
 
-	SetDuration(pwlanhdr, 0);
-	SetSeqNum(pwlanhdr, 0);
+	pwlanhdr->duration_id = 0;
+	pwlanhdr->seq_ctrl &= cpu_to_le16(IEEE80211_SCTL_FRAG);
 
 	if (bQoS) {
 		struct ieee80211_qos_hdr *pwlanqoshdr;
