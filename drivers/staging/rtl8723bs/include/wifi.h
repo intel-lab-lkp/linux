@@ -7,6 +7,8 @@
 #ifndef _WIFI_H_
 #define _WIFI_H_
 
+#include <linux/ieee80211.h>
+
 #define WLAN_HDR_A3_LEN		24
 #define WLAN_HDR_A3_QOS_LEN	26
 
@@ -180,47 +182,42 @@ enum {
 
 #define GetAid(pbuf)	(le16_to_cpu(*(__le16 *)((size_t)(pbuf) + 2)) & 0x3fff)
 
-#define GetAddr1Ptr(pbuf)	((unsigned char *)((size_t)(pbuf) + 4))
-
-#define GetAddr2Ptr(pbuf)	((unsigned char *)((size_t)(pbuf) + 10))
-
-#define GetAddr3Ptr(pbuf)	((unsigned char *)((size_t)(pbuf) + 16))
-
-#define GetAddr4Ptr(pbuf)	((unsigned char *)((size_t)(pbuf) + 24))
-
 static inline unsigned char *rtl8723bs_get_ra(unsigned char *pframe)
 {
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
 	unsigned char *ra;
 
-	ra = GetAddr1Ptr(pframe);
+	ra = hdr->addr1;
 	return ra;
 }
 
 static inline unsigned char *get_ta(unsigned char *pframe)
 {
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
 	unsigned char *ta;
 
-	ta = GetAddr2Ptr(pframe);
+	ta = hdr->addr2;
 	return ta;
 }
 
 static inline unsigned char *get_da(unsigned char *pframe)
 {
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
 	unsigned char *da;
 	unsigned int	to_fr_ds	= (GetToDs(pframe) << 1) | GetFrDs(pframe);
 
 	switch (to_fr_ds) {
 	case 0x00:	/*  ToDs = 0, FromDs = 0 */
-		da = GetAddr1Ptr(pframe);
+		da = hdr->addr1;
 		break;
 	case 0x01:	/*  ToDs = 0, FromDs = 1 */
-		da = GetAddr1Ptr(pframe);
+		da = hdr->addr1;
 		break;
 	case 0x02:	/*  ToDs = 1, FromDs = 0 */
-		da = GetAddr3Ptr(pframe);
+		da = hdr->addr3;
 		break;
 	default:	/*  ToDs = 1, FromDs = 1 */
-		da = GetAddr3Ptr(pframe);
+		da = hdr->addr3;
 		break;
 	}
 
@@ -229,21 +226,22 @@ static inline unsigned char *get_da(unsigned char *pframe)
 
 static inline unsigned char *get_sa(unsigned char *pframe)
 {
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
 	unsigned char *sa;
 	unsigned int	to_fr_ds	= (GetToDs(pframe) << 1) | GetFrDs(pframe);
 
 	switch (to_fr_ds) {
 	case 0x00:	/*  ToDs = 0, FromDs = 0 */
-		sa = GetAddr2Ptr(pframe);
+		sa = hdr->addr2;
 		break;
 	case 0x01:	/*  ToDs = 0, FromDs = 1 */
-		sa = GetAddr3Ptr(pframe);
+		sa = hdr->addr3;
 		break;
 	case 0x02:	/*  ToDs = 1, FromDs = 0 */
-		sa = GetAddr2Ptr(pframe);
+		sa = hdr->addr2;
 		break;
 	default:	/*  ToDs = 1, FromDs = 1 */
-		sa = GetAddr4Ptr(pframe);
+		sa = hdr->addr4;
 		break;
 	}
 
@@ -252,21 +250,22 @@ static inline unsigned char *get_sa(unsigned char *pframe)
 
 static inline unsigned char *get_hdr_bssid(unsigned char *pframe)
 {
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)pframe;
 	unsigned char *sa = NULL;
 	unsigned int	to_fr_ds	= (GetToDs(pframe) << 1) | GetFrDs(pframe);
 
 	switch (to_fr_ds) {
 	case 0x00:	/*  ToDs = 0, FromDs = 0 */
-		sa = GetAddr3Ptr(pframe);
+		sa = hdr->addr3;
 		break;
 	case 0x01:	/*  ToDs = 0, FromDs = 1 */
-		sa = GetAddr2Ptr(pframe);
+		sa = hdr->addr2;
 		break;
 	case 0x02:	/*  ToDs = 1, FromDs = 0 */
-		sa = GetAddr1Ptr(pframe);
+		sa = hdr->addr1;
 		break;
 	case 0x03:	/*  ToDs = 1, FromDs = 1 */
-		sa = GetAddr1Ptr(pframe);
+		sa = hdr->addr1;
 		break;
 	}
 
