@@ -2149,7 +2149,7 @@ SMB2_tcon(const unsigned int xid, struct cifs_ses *ses, const char *tree,
 	if (!server || !tree)
 		return smb_EIO(smb_eio_trace_null_pointers);
 
-	unc_path = kmalloc(MAX_SHARENAME_LENGTH * 2, GFP_KERNEL);
+	unc_path = kmalloc((strlen(tree) + 1) * 2, GFP_KERNEL);
 	if (unc_path == NULL)
 		return -ENOMEM;
 
