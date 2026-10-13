@@ -433,7 +433,11 @@ int tipc_enable_l2_media(struct net *net, struct tipc_bearer *b,
 	dev = dev_get_by_name(net, dev_name);
 	if (!dev)
 		return -ENODEV;
+#ifdef CONFIG_TIPC_CRYPTO
+	if (tipc_mtu_bad_crypto(dev)) {
+#else
 	if (tipc_mtu_bad(dev)) {
+#endif
 		dev_put(dev);
 		return -EINVAL;
 	}
@@ -546,7 +550,11 @@ int tipc_bearer_mtu(struct net *net, u32 bearer_id)
 
 int tipc_bearer_min_mtu(struct net *net, u32 bearer_id)
 {
+#ifdef CONFIG_TIPC_CRYPTO
+	int mtu = TIPC_MIN_BEARER_MTU_CRYPTO;
+#else
 	int mtu = TIPC_MIN_BEARER_MTU;
+#endif
 	struct tipc_bearer *b;
 
 	rcu_read_lock();
@@ -711,7 +719,11 @@ static int tipc_l2_device_event(struct notifier_block *nb, unsigned long evt,
 		test_and_set_bit_lock(0, &b->up);
 		break;
 	case NETDEV_CHANGEMTU:
+#ifdef CONFIG_TIPC_CRYPTO
+		if (tipc_mtu_bad_crypto(dev)) {
+#else
 		if (tipc_mtu_bad(dev)) {
+#endif
 			bearer_disable(net, b);
 			break;
 		}
@@ -1158,7 +1170,11 @@ int __tipc_nl_bearer_set(struct sk_buff *skb, struct genl_info *info)
 			}
 #ifdef CONFIG_TIPC_MEDIA_UDP
 			if (nla_get_u32(props[TIPC_NLA_PROP_MTU]) <
+#ifdef CONFIG_TIPC_CRYPTO
+			    b->encap_hlen + TIPC_MIN_BEARER_MTU_CRYPTO) {
+#else
 			    b->encap_hlen + TIPC_MIN_BEARER_MTU) {
+#endif
 				NL_SET_ERR_MSG(info->extack,
 					       "MTU value is out-of-range");
 				return -EINVAL;

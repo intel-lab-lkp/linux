@@ -156,6 +156,8 @@ struct tipc_ehdr {
 #define EMSG_OVERHEAD	(EHDR_SIZE + TIPC_AES_GCM_TAG_SIZE)
 } __packed;
 
+#define TIPC_MIN_BEARER_MTU_CRYPTO     (TIPC_MIN_BEARER_MTU + EMSG_OVERHEAD)
+
 int tipc_crypto_start(struct tipc_crypto **crypto, struct net *net,
 		      struct tipc_node *node);
 void tipc_crypto_stop(struct tipc_crypto **crypto);
@@ -194,6 +196,23 @@ static inline u32 msg_key_mode(struct tipc_msg *m)
 static inline void msg_set_key_mode(struct tipc_msg *m, u32 mode)
 {
 	msg_set_bits(m, 4, 0, 0xf, mode);
+}
+
+/**
+ * tipc_mtu_bad_crypto - check if device MTU is too low for encrypted headers
+ * @dev: the net device that its MTU needs to be checked
+ *
+ * Return:
+ * * false - valid MTU
+ * * true  - invalid MTU
+ *
+ */
+static inline bool tipc_mtu_bad_crypto(struct net_device *dev)
+{
+	if (dev->mtu >= TIPC_MIN_BEARER_MTU_CRYPTO)
+		return false;
+	netdev_warn(dev, "MTU too low for tipc bearer\n");
+	return true;
 }
 
 #endif /* _TIPC_CRYPTO_H */

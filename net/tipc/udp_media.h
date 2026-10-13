@@ -40,6 +40,7 @@
 
 #include <linux/ip.h>
 #include <linux/udp.h>
+#include "crypto.h"
 
 int tipc_udp_nl_bearer_add(struct tipc_bearer *b, struct nlattr *attr);
 int tipc_udp_nl_add_bearer_data(struct tipc_nl_msg *msg, struct tipc_bearer *b);
@@ -48,8 +49,13 @@ int tipc_udp_nl_dump_remoteip(struct sk_buff *skb, struct netlink_callback *cb);
 /* check if configured MTU is too low for tipc headers */
 static inline bool tipc_udp_mtu_bad(u32 mtu)
 {
-	if (mtu >= (TIPC_MIN_BEARER_MTU + sizeof(struct iphdr) +
-	    sizeof(struct udphdr)))
+#ifdef CONFIG_TIPC_CRYPTO
+	int mtu_min = TIPC_MIN_BEARER_MTU_CRYPTO;
+#else
+	int mtu_min = TIPC_MIN_BEARER_MTU;
+#endif
+
+	if (mtu >= (mtu_min + sizeof(struct iphdr) + sizeof(struct udphdr)))
 		return false;
 
 	pr_warn("MTU too low for tipc bearer\n");
