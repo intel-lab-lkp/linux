@@ -100,7 +100,7 @@ static inline int kvm_xen_has_pending_timer(struct kvm_vcpu *vcpu)
 	return 0;
 }
 
-void kvm_xen_inject_timer_irqs(struct kvm_vcpu *vcpu);
+void kvm_xen_inject_timer_irqs(struct kvm_vcpu *vcpu, bool wait);
 #else
 static inline int kvm_xen_write_hypercall_page(struct kvm_vcpu *vcpu, u64 data)
 {
@@ -161,7 +161,7 @@ static inline int kvm_xen_has_pending_timer(struct kvm_vcpu *vcpu)
 	return 0;
 }
 
-static inline void kvm_xen_inject_timer_irqs(struct kvm_vcpu *vcpu)
+static inline void kvm_xen_inject_timer_irqs(struct kvm_vcpu *vcpu, bool wait)
 {
 }
 

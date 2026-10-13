@@ -171,7 +171,7 @@ void kvm_inject_pending_timer_irqs(struct kvm_vcpu *vcpu)
 	if (lapic_in_kernel(vcpu))
 		kvm_inject_apic_timer_irqs(vcpu);
 	if (kvm_xen_timer_enabled(vcpu))
-		kvm_xen_inject_timer_irqs(vcpu);
+		kvm_xen_inject_timer_irqs(vcpu, false);
 }
 
 void __kvm_migrate_timers(struct kvm_vcpu *vcpu)
