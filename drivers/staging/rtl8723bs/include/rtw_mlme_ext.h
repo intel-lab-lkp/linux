@@ -205,7 +205,6 @@ enum {
 };
 
 struct mlme_handler {
-	unsigned int num;
 	char *str;
 	unsigned int (*func)(struct adapter *padapter, union recv_frame *precv_frame);
 };
