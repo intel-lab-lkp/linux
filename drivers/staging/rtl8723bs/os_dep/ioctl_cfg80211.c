@@ -1121,7 +1121,7 @@ void rtw_cfg80211_surveydone_event_callback(struct adapter *padapter)
 
 		/* report network only if the current channel set contains the channel to which this network belongs */
 		if (rtw_ch_set_search_ch(padapter->mlmeextpriv.channel_set, pnetwork->network.configuration.ds_config) >= 0
-			&& true == rtw_validate_ssid(&pnetwork->network.ssid)) {
+			&& rtw_validate_ssid(&pnetwork->network.ssid)) {
 			rtw_cfg80211_inform_bss(padapter, pnetwork);
 		}
 	}
