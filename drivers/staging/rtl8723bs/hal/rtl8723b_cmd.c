@@ -192,7 +192,7 @@ static void ConstructPSPoll(struct adapter *padapter, u8 *pframe, u32 *pLength)
 	/*  Frame control. */
 	fctrl = &pwlanhdr->frame_control;
 	*(fctrl) = 0;
-	SetPwrMgt(fctrl);
+	*fctrl |= cpu_to_le16(IEEE80211_FCTL_PM);
 	SetFrameSubType(pframe, WIFI_PSPOLL);
 
 	/*  AID. */
@@ -229,17 +229,17 @@ static void ConstructNullFunctionData(struct adapter *padapter,
 	fctrl = &pwlanhdr->frame_control;
 	*(fctrl) = 0;
 	if (bForcePowerSave)
-		SetPwrMgt(fctrl);
+		*fctrl |= cpu_to_le16(IEEE80211_FCTL_PM);
 
 	switch (cur_network->network.infrastructure_mode) {
 	case NL80211_IFTYPE_STATION:
-		SetToDs(fctrl);
+		*fctrl |= cpu_to_le16(IEEE80211_FCTL_TODS);
 		ether_addr_copy(pwlanhdr->addr1, get_my_bssid(&(pmlmeinfo->network)));
 		ether_addr_copy(pwlanhdr->addr2, myid(&(padapter->eeprompriv)));
 		ether_addr_copy(pwlanhdr->addr3, StaAddr);
 		break;
 	case NL80211_IFTYPE_AP:
-		SetFrDs(fctrl);
+		*fctrl |= cpu_to_le16(IEEE80211_FCTL_FROMDS);
 		ether_addr_copy(pwlanhdr->addr1, StaAddr);
 		ether_addr_copy(pwlanhdr->addr2, get_my_bssid(&(pmlmeinfo->network)));
 		ether_addr_copy(pwlanhdr->addr3, myid(&(padapter->eeprompriv)));
@@ -732,9 +732,9 @@ static void ConstructBtNullFunctionData(struct adapter *padapter,
 	fctrl = &pwlanhdr->frame_control;
 	*fctrl = 0;
 	if (bForcePowerSave)
-		SetPwrMgt(fctrl);
+		*fctrl |= cpu_to_le16(IEEE80211_FCTL_PM);
 
-	SetFrDs(fctrl);
+	*fctrl |= cpu_to_le16(IEEE80211_FCTL_FROMDS);
 	ether_addr_copy(pwlanhdr->addr1, StaAddr);
 	ether_addr_copy(pwlanhdr->addr2, myid(&padapter->eeprompriv));
 	ether_addr_copy(pwlanhdr->addr3, myid(&padapter->eeprompriv));
