@@ -106,7 +106,7 @@ static void update_recvframe_phyinfo(union recv_frame *precvframe,
 				!pattrib->icv_err && !pattrib->crc_err &&
 				ether_addr_equal(rx_bssid, my_bssid));
 
-	rx_ra = rtl8723bs_get_ra(wlanhdr);
+	rx_ra = hdr->addr1;
 	my_hwaddr = myid(&padapter->eeprompriv);
 	pkt_info.to_self = pkt_info.bssid_match &&
 		ether_addr_equal(rx_ra, my_hwaddr);
@@ -114,7 +114,7 @@ static void update_recvframe_phyinfo(union recv_frame *precvframe,
 	pkt_info.is_beacon = pkt_info.bssid_match &&
 		ieee80211_is_beacon(hdr->frame_control);
 
-	sa = get_ta(wlanhdr);
+	sa = hdr->addr2;
 
 	pkt_info.station_id = 0xFF;
 
