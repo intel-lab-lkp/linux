@@ -2453,6 +2453,7 @@ out_free:
 	if (err < 0) {
 		if (hda->vga_switcheroo_registered)
 			dev_warn(&pci->dev, "GPU sound probed, but not operational: please add a quirk to driver_denylist\n");
+		display_power(chip, false);
 		if (free_on_error) {
 			pci_set_drvdata(pci, NULL);
 			snd_card_free(chip->card);
