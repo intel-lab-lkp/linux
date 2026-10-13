@@ -904,7 +904,7 @@ static void xmitframe_swencrypt(struct adapter *padapter, struct xmit_frame *pxm
 
 int rtw_make_wlanhdr(struct adapter *padapter, u8 *hdr, struct pkt_attrib *pattrib)
 {
-	u16 *qc;
+	__le16 *qc;
 
 	struct ieee80211_hdr *pwlanhdr = (struct ieee80211_hdr *)hdr;
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
@@ -956,14 +956,16 @@ int rtw_make_wlanhdr(struct adapter *padapter, u8 *hdr, struct pkt_attrib *pattr
 			*fctrl |= cpu_to_le16(IEEE80211_FCTL_PROTECTED);
 
 		if (qos_option) {
-			qc = (unsigned short *)(hdr + pattrib->hdrlen - 2);
+			qc = (__le16 *)(hdr + pattrib->hdrlen - 2);
 
 			if (pattrib->priority)
-				SetPriority(qc, pattrib->priority);
+				*qc |= le16_encode_bits(pattrib->priority,
+							IEEE80211_QOS_CTL_TID_MASK);
 
-			SetEOSP(qc, pattrib->eosp);
+			*qc |= le16_encode_bits(pattrib->eosp, IEEE80211_QOS_CTL_EOSP);
 
-			SetAckpolicy(qc, pattrib->ack_policy);
+			*qc |= le16_encode_bits(pattrib->ack_policy,
+						IEEE80211_QOS_CTL_ACK_POLICY_MASK);
 		}
 
 		/* TODO: fill HT Control Field */

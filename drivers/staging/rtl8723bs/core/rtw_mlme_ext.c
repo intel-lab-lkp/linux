@@ -3039,7 +3039,7 @@ static int _issue_qos_nulldata(struct adapter *padapter, unsigned char *da,
 	unsigned char *pframe;
 	struct ieee80211_hdr	*pwlanhdr;
 	__le16 *fctrl;
-	u16 *qc;
+	__le16 *qc;
 	struct xmit_priv *pxmitpriv = &(padapter->xmitpriv);
 	struct mlme_ext_priv *pmlmeext = &(padapter->mlmeextpriv);
 	struct mlme_ext_info *pmlmeinfo = &pmlmeext->mlmext_info;
@@ -3071,13 +3071,13 @@ static int _issue_qos_nulldata(struct adapter *padapter, unsigned char *da,
 	else if ((pmlmeinfo->state & 0x03) == WIFI_FW_STATION_STATE)
 		*fctrl |= cpu_to_le16(IEEE80211_FCTL_TODS);
 
-	qc = (unsigned short *)(pframe + pattrib->hdrlen - 2);
+	qc = (__le16 *)(pframe + pattrib->hdrlen - 2);
 
-	SetPriority(qc, tid);
+	*qc |= le16_encode_bits(tid, IEEE80211_QOS_CTL_TID_MASK);
 
-	SetEOSP(qc, pattrib->eosp);
+	*qc |= le16_encode_bits(pattrib->eosp, IEEE80211_QOS_CTL_EOSP);
 
-	SetAckpolicy(qc, pattrib->ack_policy);
+	*qc |= le16_encode_bits(pattrib->ack_policy, IEEE80211_QOS_CTL_ACK_POLICY_MASK);
 
 	memcpy(pwlanhdr->addr1, da, ETH_ALEN);
 	memcpy(pwlanhdr->addr2, myid(&(padapter->eeprompriv)), ETH_ALEN);
