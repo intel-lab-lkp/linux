@@ -209,7 +209,7 @@ static int calc_load_idx;
 
 static inline int calc_load_write_idx(void)
 {
-	int idx = calc_load_idx;
+	int idx = READ_ONCE(calc_load_idx);
 
 	/*
 	 * See calc_global_nohz(), if we observe the new index, we also
@@ -333,7 +333,7 @@ static void calc_global_nohz(void)
 	 * index, this avoids a double flip messing things up.
 	 */
 	smp_wmb();
-	calc_load_idx++;
+	WRITE_ONCE(calc_load_idx, READ_ONCE(calc_load_idx) + 1);
 }
 #else /* !CONFIG_NO_HZ_COMMON: */
 
