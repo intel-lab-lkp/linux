@@ -439,12 +439,12 @@ static bool nd_supported_alignment(unsigned long align)
  */
 int nd_pfn_validate(struct nd_pfn *nd_pfn, const char *sig)
 {
-	u64 checksum, offset;
+	u64 checksum, offset, offset_res;
 	struct resource *res;
 	enum nd_pfn_mode mode;
-	resource_size_t res_size;
+	resource_size_t res_start, res_size;
 	struct nd_namespace_io *nsio;
-	unsigned long align, start_pad, end_trunc;
+	unsigned long align, start_pad, end_trunc, npfns;
 	struct nd_pfn_sb *pfn_sb = nd_pfn->pfn_sb;
 	struct nd_namespace_common *ndns = nd_pfn->ndns;
 	const uuid_t *parent_uuid = nd_dev_to_uuid(&ndns->dev);
@@ -577,6 +577,12 @@ int nd_pfn_validate(struct nd_pfn *nd_pfn, const char *sig)
 	nsio = to_nd_namespace_io(&ndns->dev);
 	res = &nsio->res;
 	res_size = resource_size(res);
+	res_start = res->start;
+	npfns = PHYS_PFN(res_size - SZ_8K);
+	offset_res = ALIGN(res_start + SZ_8K + (MAX_STRUCT_PAGE_SIZE * npfns), align) - res_start;
+	if ((mode == PFN_MODE_PMEM) && offset_res != offset)
+		return -ENODEV;
+
 	if (offset >= res_size) {
 		dev_err(&nd_pfn->dev, "pfn array size exceeds capacity of %s\n",
 				dev_name(&ndns->dev));
