@@ -27,6 +27,11 @@ use crate::{
 };
 
 /// An IO request for a specific device and resource.
+///
+/// # Invariants
+///
+/// `resource` is valid for `device` through the release of the device's
+/// managed resources.
 pub struct IoRequest<'a> {
     device: &'a Device<Bound>,
     resource: &'a Resource,
@@ -37,8 +42,9 @@ impl<'a> IoRequest<'a> {
     ///
     /// # Safety
     ///
-    /// Callers must ensure that `resource` is valid for `device` during the
-    /// lifetime `'a`.
+    /// Callers must ensure that `resource` is valid for `device` through the
+    /// release of the device's managed resources. Note that the `resource`
+    /// may outlive the [`IoRequest`].
     pub(crate) unsafe fn new(device: &'a Device<Bound>, resource: &'a Resource) -> Self {
         IoRequest { device, resource }
     }
@@ -165,6 +171,8 @@ impl<'a> IoRequest<'a> {
 /// # Invariants
 ///
 /// - [`ExclusiveIoMem`] has exclusive access to the underlying [`IoMem`].
+/// - The parent resource held by `_region` remains valid through the release
+///   of the device's managed resources.
 pub struct ExclusiveIoMem<'a, const SIZE: usize> {
     /// The underlying `IoMem` instance.
     iomem: IoMem<'a, SIZE>,
@@ -173,15 +181,16 @@ pub struct ExclusiveIoMem<'a, const SIZE: usize> {
     /// range represented by the underlying `iomem`.
     ///
     /// This field is needed for ownership of the region.
-    _region: Region,
+    _region: Region<'a>,
 }
 
 impl<const SIZE: usize> ForLt for ExclusiveIoMem<'static, SIZE> {
     type Of<'a> = ExclusiveIoMem<'a, SIZE>;
 }
 
-// SAFETY: `ExclusiveIoMem<'a, SIZE>` is covariant over `'a`; it holds an `IoMem<'a, SIZE>`,
-// which holds `&'a Device<Bound>`, which is covariant.
+// SAFETY: `ExclusiveIoMem<'a, SIZE>` is covariant over `'a`: `IoMem<'a, SIZE>` holds
+// `&'a Device<Bound>`, and `Region<'a>` holds `&'a Resource`. Both references
+// are covariant, and the other fields do not depend on `'a`.
 unsafe impl<const SIZE: usize> CovariantForLt for ExclusiveIoMem<'static, SIZE> {}
 
 /// A device-managed exclusive I/O memory region.
@@ -191,7 +200,7 @@ pub type DevresExclusiveIoMem<const SIZE: usize> = DevresLt<ExclusiveIoMem<'stat
 
 impl<'a, const SIZE: usize> ExclusiveIoMem<'a, SIZE> {
     /// Creates a new `ExclusiveIoMem` instance.
-    fn ioremap(dev: &'a Device<Bound>, resource: &Resource) -> Result<Self> {
+    fn ioremap(dev: &'a Device<Bound>, resource: &'a Resource) -> Result<Self> {
         let start = resource.start();
         let size = resource.size();
         let name = resource.name().unwrap_or_default();
@@ -219,8 +228,10 @@ impl<'a, const SIZE: usize> ExclusiveIoMem<'a, SIZE> {
     /// driver data. Access to the I/O memory is revoked automatically when the device is unbound.
     pub fn into_devres(self) -> Result<DevresExclusiveIoMem<SIZE>> {
         let dev = self.iomem.dev;
-        // SAFETY: `ExclusiveIoMem` only holds a device reference and an I/O mapping, both of
-        // which remain valid for the device's full bound scope, not just for `'a`.
+        // SAFETY: `iomem` owns its I/O mapping and refers to the bound device.
+        // `_region.parent` refers to the resource supplied to `IoRequest::new`,
+        // whose safety contract guarantees that it remains valid through devres
+        // release. Thus `self` remains valid for the device's full bound scope.
         unsafe { DevresLt::new(dev, self) }
     }
 }

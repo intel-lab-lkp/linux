@@ -311,16 +311,16 @@ impl Device<Bound> {
     /// Returns an `IoRequest` for the resource at `index`, if any.
     pub fn io_request_by_index(&self, index: u32) -> Option<IoRequest<'_>> {
         self.resource_by_index(index)
-            // SAFETY: `resource` is a valid resource for `&self` during the
-            // lifetime of the `IoRequest`.
+            // SAFETY: `resource` belongs to this platform device. Its resource
+            // array remains stable while bound and outlives devres release.
             .map(|resource| unsafe { IoRequest::new(self.as_ref(), resource) })
     }
 
     /// Returns an `IoRequest` for the resource with a given `name`, if any.
     pub fn io_request_by_name(&self, name: &CStr) -> Option<IoRequest<'_>> {
         self.resource_by_name(name)
-            // SAFETY: `resource` is a valid resource for `&self` during the
-            // lifetime of the `IoRequest`.
+            // SAFETY: `resource` belongs to this platform device. Its resource
+            // array remains stable while bound and outlives devres release.
             .map(|resource| unsafe { IoRequest::new(self.as_ref(), resource) })
     }
 }
