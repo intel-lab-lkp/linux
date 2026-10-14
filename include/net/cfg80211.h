@@ -4475,6 +4475,37 @@ struct cfg80211_nan_ndp_request_params {
 };
 
 /**
+ * struct cfg80211_nan_ndp_confirm_params - NAN NDP confirm event parameters
+ *
+ * Sent to userspace after the driver completes NDP setup.
+ *
+ * @peer_nmi: peer NMI address
+ * @ndp_id: NDP ID
+ * @init_ndi: initiator NDI MAC address
+ * @resp_ndi: responder NDI MAC address (valid when @accepted is true)
+ * @accepted: if true, NDP was accepted; if false, rejected
+ * @reason: rejection reason (valid when @accepted is false)
+ * @ssi: response service-specific info (may be NULL)
+ * @ssi_len: length of @ssi
+ * @ipv6_intf_id: peer's IPv6 link-local interface identifier
+ *	(%NL80211_NAN_NDP_IPV6_INTF_ID_LEN bytes,
+ *	valid when @ipv6_intf_id_set is true)
+ * @ipv6_intf_id_set: if true, @ipv6_intf_id is valid
+ */
+struct cfg80211_nan_ndp_confirm_params {
+	const u8 *peer_nmi;
+	u8 ndp_id;
+	const u8 *init_ndi;
+	const u8 *resp_ndi;
+	bool accepted;
+	u8 reason;
+	const u8 *ssi;
+	u8 ssi_len;
+	u8 ipv6_intf_id[NL80211_NAN_NDP_IPV6_INTF_ID_LEN];
+	bool ipv6_intf_id_set;
+};
+
+/**
  * enum cfg80211_nan_conf_changes - indicates changed fields in NAN
  * configuration
  *
@@ -11363,6 +11394,20 @@ cfg80211_s1g_get_primary_sibling(struct wiphy *wiphy,
  */
 void cfg80211_nan_ndp_request(struct wireless_dev *wdev,
 			      struct cfg80211_nan_ndp_request_params *params,
+			      gfp_t gfp);
+
+/**
+ * cfg80211_nan_ndp_confirm - notify userspace that NDP setup is complete
+ * @wdev: the wireless device reporting the event
+ * @params: NDP confirm parameters
+ * @gfp: allocation flags
+ *
+ * Notify userspace that NAN Data Path setup is complete. Includes the
+ * accept/reject status and, if accepted, the responder NDI. Only valid
+ * when %WIPHY_NAN_FLAGS_OFFLOAD_NDP is set.
+ */
+void cfg80211_nan_ndp_confirm(struct wireless_dev *wdev,
+			      struct cfg80211_nan_ndp_confirm_params *params,
 			      gfp_t gfp);
 
 /**

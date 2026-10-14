@@ -1488,6 +1488,12 @@
  *	%NL80211_ATTR_MAC (peer NMI) and %NL80211_ATTR_NAN_NDP nested with
  *	all parsed NDP request parameters. Userspace must ensure the NDI
  *	interface is ready before calling %NL80211_CMD_NAN_NDP_RESPOND.
+ * @NL80211_CMD_NAN_NDP_CONFIRM: Notification sent to userspace after
+ *	the driver completes NDP setup and installs data path keys. Carries
+ *	%NL80211_ATTR_MAC (peer NMI) and %NL80211_ATTR_NAN_NDP nested with
+ *	the NDP confirm parameters including %NL80211_NAN_NDP_ATTR_RESP_NDI.
+ *	Userspace should call %NL80211_CMD_NEW_STATION on the NDI interface
+ *	to add the peer NDI station.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1775,6 +1781,7 @@ enum nl80211_commands {
 	NL80211_CMD_NAN_NDP_RESPOND,
 	NL80211_CMD_NAN_NDP_TERMINATE,
 	NL80211_CMD_NAN_NDP_REQUEST,
+	NL80211_CMD_NAN_NDP_CONFIRM,
 
 	/* add new commands above here */
 
@@ -8127,6 +8134,8 @@ enum nl80211_nan_conf_attributes {
  *	rejected.
  * @NL80211_NAN_NDP_ATTR_REASON: (u8) Termination or rejection reason
  *	code (enum nan_reason from the Wi-Fi Aware Specification).
+ * @NL80211_NAN_NDP_ATTR_STATUS: (u8) NDP status in
+ *	%NL80211_CMD_NAN_NDP_CONFIRM, see &enum nl80211_nan_ndp_status.
  * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
  * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
  */
@@ -8148,10 +8157,25 @@ enum nl80211_nan_ndp_attributes {
 	NL80211_NAN_NDP_ATTR_NDPE,
 	NL80211_NAN_NDP_ATTR_ACCEPT,
 	NL80211_NAN_NDP_ATTR_REASON,
+	NL80211_NAN_NDP_ATTR_STATUS,
 
 	/* keep last */
 	__NL80211_NAN_NDP_ATTR_LAST,
 	NL80211_NAN_NDP_ATTR_MAX = __NL80211_NAN_NDP_ATTR_LAST - 1,
+};
+
+/**
+ * enum nl80211_nan_ndp_status - NAN Data Path setup status
+ *
+ * Values for %NL80211_NAN_NDP_ATTR_STATUS reported in
+ * %NL80211_CMD_NAN_NDP_CONFIRM.
+ *
+ * @NL80211_NAN_NDP_STATUS_ACCEPTED: NDP setup was accepted by the peer.
+ * @NL80211_NAN_NDP_STATUS_REJECTED: NDP setup was rejected by the peer.
+ */
+enum nl80211_nan_ndp_status {
+	NL80211_NAN_NDP_STATUS_ACCEPTED,
+	NL80211_NAN_NDP_STATUS_REJECTED,
 };
 
 /**
