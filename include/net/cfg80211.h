@@ -10581,6 +10581,23 @@ void cfg80211_free_nan_func(struct cfg80211_nan_func *f);
  * @addr: the MAC address of the peer
  * @info_len: the length of the &info
  * @info: the Service Specific Info from the peer (if any)
+ * @extra_info_len: the length of @extra_info (Extended SSI)
+ * @extra_info: Extended Service Specific Info from the peer (if any)
+ * @ies_len: the length of @ies
+ * @ies: additional elements from the peer's Service Descriptor frame (if any)
+ * @sdea_ctrl: SDEA control field from the peer's SDEA attribute. Bit 2
+ *	indicates Data Path Required, bit 6 Security Required.
+ * @pairing_bootstrap_methods: bitmap of the peer's supported NAN pairing
+ *	bootstrapping methods.
+ * @csids: array of NAN cipher suite IDs advertised by the peer.
+ *	NULL if not present.
+ * @num_csids: number of entries in @csids.
+ * @pairing_setup: if true, the peer supports NAN pairing setup.
+ * @pairing_cache: if true, the peer supports NAN pairing NPK/NIK caching.
+ * @pairing_verify: if true, the peer supports NAN pairing re-verification.
+ * @rssi: received signal strength in dBm at the time of the match.
+ *	Only valid when @rssi_valid is true.
+ * @rssi_valid: if true, @rssi contains a valid RSSI measurement.
  * @cookie: unique identifier of the corresponding function
  */
 struct cfg80211_nan_match_params {
@@ -10590,6 +10607,19 @@ struct cfg80211_nan_match_params {
 	const u8 *addr;
 	u8 info_len;
 	const u8 *info;
+	u8 extra_info_len;
+	const u8 *extra_info;
+	u16 ies_len;
+	const u8 *ies;
+	u16 sdea_ctrl;
+	u16 pairing_bootstrap_methods;
+	const u32 *csids;
+	u8 num_csids;
+	bool pairing_setup;
+	bool pairing_cache;
+	bool pairing_verify;
+	s32 rssi;
+	bool rssi_valid;
 	u64 cookie;
 };
 

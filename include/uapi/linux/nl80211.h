@@ -7863,6 +7863,27 @@ enum nl80211_nan_srf_attributes {
  * @NL80211_NAN_MATCH_FUNC_PEER: the peer function
  *	that caused the match. This is a nested attribute.
  *	See &enum nl80211_nan_func_attributes.
+ * @NL80211_NAN_MATCH_SDEA_CTRL: u16 SDEA control field from the peer's
+ *	Service Descriptor Extension Attribute. Bit 2 indicates Data Path
+ *	Required, bit 6 Security Required, bit 10 GTK Required.
+ * @NL80211_NAN_MATCH_BOOTSTRAP_METHODS: u16 bitmap of the peer's
+ *	supported NAN pairing bootstrapping methods per the Wi-Fi Aware
+ *	Specification Table 9-321.
+ * @NL80211_NAN_MATCH_CIPHER_SUITES: a set of u32 values indicating the NAN
+ *	cipher suite selectors advertised by the peer.
+ * @NL80211_NAN_MATCH_PAIRING_SETUP: flag attribute. Set if the peer
+ *	supports NAN pairing setup.
+ * @NL80211_NAN_MATCH_PAIRING_CACHE: flag attribute. Set if the peer
+ *	supports NAN pairing NPK/NIK caching.
+ * @NL80211_NAN_MATCH_PAIRING_VERIFY: flag attribute. Set if the peer
+ *	supports NAN pairing re-verification.
+ * @NL80211_NAN_MATCH_EXTRA_INFO: binary attribute carrying the peer's
+ *	Extended Service Specific Info (Extended SSI), if present.
+ * @NL80211_NAN_MATCH_IES: binary attribute carrying additional elements from
+ *	the peer's Service Descriptor frame, if present.
+ * @NL80211_NAN_MATCH_RSSI: s32 attribute. Received signal strength in dBm
+ *	at the time of the match. Only present when the driver provides a
+ *	valid RSSI measurement.
  *
  * @NUM_NL80211_NAN_MATCH_ATTR: internal
  * @NL80211_NAN_MATCH_ATTR_MAX: highest NAN match attribute
@@ -7871,6 +7892,15 @@ enum nl80211_nan_match_attributes {
 	__NL80211_NAN_MATCH_INVALID,
 	NL80211_NAN_MATCH_FUNC_LOCAL,
 	NL80211_NAN_MATCH_FUNC_PEER,
+	NL80211_NAN_MATCH_SDEA_CTRL,
+	NL80211_NAN_MATCH_BOOTSTRAP_METHODS,
+	NL80211_NAN_MATCH_CIPHER_SUITES,
+	NL80211_NAN_MATCH_PAIRING_SETUP,
+	NL80211_NAN_MATCH_PAIRING_CACHE,
+	NL80211_NAN_MATCH_PAIRING_VERIFY,
+	NL80211_NAN_MATCH_EXTRA_INFO,
+	NL80211_NAN_MATCH_IES,
+	NL80211_NAN_MATCH_RSSI,
 
 	/* keep last */
 	NUM_NL80211_NAN_MATCH_ATTR,

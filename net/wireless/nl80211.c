@@ -17861,6 +17861,47 @@ void cfg80211_nan_match(struct wireless_dev *wdev,
 		goto nla_put_failure;
 
 	nla_nest_end(msg, peer_func_attr);
+
+	if (match->sdea_ctrl &&
+	    nla_put_u16(msg, NL80211_NAN_MATCH_SDEA_CTRL, match->sdea_ctrl))
+		goto nla_put_failure;
+
+	if (match->pairing_bootstrap_methods &&
+	    nla_put_u16(msg, NL80211_NAN_MATCH_BOOTSTRAP_METHODS,
+			match->pairing_bootstrap_methods))
+		goto nla_put_failure;
+
+	if (match->csids && match->num_csids &&
+	    nla_put(msg, NL80211_NAN_MATCH_CIPHER_SUITES,
+		    match->num_csids * sizeof(u32),
+		    match->csids))
+		goto nla_put_failure;
+
+	if (match->pairing_setup &&
+	    nla_put_flag(msg, NL80211_NAN_MATCH_PAIRING_SETUP))
+		goto nla_put_failure;
+
+	if (match->pairing_cache &&
+	    nla_put_flag(msg, NL80211_NAN_MATCH_PAIRING_CACHE))
+		goto nla_put_failure;
+
+	if (match->pairing_verify &&
+	    nla_put_flag(msg, NL80211_NAN_MATCH_PAIRING_VERIFY))
+		goto nla_put_failure;
+
+	if (match->extra_info && match->extra_info_len &&
+	    nla_put(msg, NL80211_NAN_MATCH_EXTRA_INFO, match->extra_info_len,
+		    match->extra_info))
+		goto nla_put_failure;
+
+	if (match->ies && match->ies_len &&
+	    nla_put(msg, NL80211_NAN_MATCH_IES, match->ies_len, match->ies))
+		goto nla_put_failure;
+
+	if (match->rssi_valid &&
+	    nla_put_s32(msg, NL80211_NAN_MATCH_RSSI, match->rssi))
+		goto nla_put_failure;
+
 	nla_nest_end(msg, match_attr);
 	genlmsg_end(msg, hdr);
 
