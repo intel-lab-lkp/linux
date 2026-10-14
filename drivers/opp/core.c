@@ -1073,11 +1073,11 @@ _opp_config_clk_single(struct device *dev, struct opp_table *opp_table,
 	}
 
 	ret = clk_set_rate(opp_table->clk, freq);
+	opp_table->current_rate_single_clk = clk_get_rate(opp_table->clk);
 	if (ret) {
+		opp_table->config_dirty_single_clk = true;
 		dev_err(dev, "%s: failed to set clock rate: %d\n", __func__,
 			ret);
-	} else {
-		opp_table->current_rate_single_clk = freq;
 	}
 
 	return ret;
@@ -1261,6 +1261,28 @@ static void _find_current_opp(struct device *dev, struct opp_table *opp_table)
 	opp_table->current_opp = opp;
 }
 
+static bool _opp_uses_default_single_clk(struct opp_table *opp_table)
+{
+	return opp_table->config_clks == _opp_config_clk_single &&
+	       opp_table->clk_count == 1;
+}
+
+static struct dev_pm_opp *_find_current_opp_strict(struct opp_table *opp_table)
+{
+	unsigned long freq;
+
+	if (IS_ERR(opp_table->clk))
+		return ERR_CAST(opp_table->clk);
+
+	freq = clk_get_rate(opp_table->clk);
+	if (!freq)
+		return ERR_PTR(-ERANGE);
+
+	opp_table->current_rate_single_clk = freq;
+
+	return _find_freq_ceil(opp_table, &freq);
+}
+
 static int _disable_opp_table(struct device *dev, struct opp_table *opp_table)
 {
 	int ret;
@@ -1297,20 +1319,40 @@ out:
 static int _set_opp(struct device *dev, struct opp_table *opp_table,
 		    struct dev_pm_opp *opp, void *clk_data, bool forced)
 {
+	bool default_single = _opp_uses_default_single_clk(opp_table);
+	struct dev_pm_opp *actual_opp __free(put_opp) = NULL;
 	struct dev_pm_opp *old_opp;
 	int scaling_down, ret;
 
-	if (unlikely(!opp))
-		return _disable_opp_table(dev, opp_table);
+	if (unlikely(!opp)) {
+		if (default_single && opp_table->config_dirty_single_clk)
+			return -EBUSY;
+
+		if (default_single)
+			opp_table->config_dirty_single_clk = true;
+
+		ret = _disable_opp_table(dev, opp_table);
+		if (!ret && default_single)
+			opp_table->config_dirty_single_clk = false;
+
+		return ret;
+	}
 
 	/* Find the currently set OPP if we don't know already */
 	if (unlikely(!opp_table->current_opp))
 		_find_current_opp(dev, opp_table);
 
 	old_opp = opp_table->current_opp;
+	if (default_single && opp_table->config_dirty_single_clk) {
+		actual_opp = _find_current_opp_strict(opp_table);
+		if (IS_ERR(actual_opp))
+			return PTR_ERR(actual_opp);
+		old_opp = actual_opp;
+	}
 
 	/* Return early if nothing to do */
-	if (!forced && old_opp == opp && opp_table->enabled) {
+	if (!forced && !opp_table->config_dirty_single_clk &&
+	    old_opp == opp && opp_table->enabled) {
 		dev_dbg_ratelimited(dev, "%s: OPPs are same, nothing to do\n", __func__);
 		return 0;
 	}
@@ -1323,6 +1365,9 @@ static int _set_opp(struct device *dev, struct opp_table *opp_table,
 	scaling_down = _opp_compare_key(opp_table, old_opp, opp);
 	if (scaling_down == -1)
 		scaling_down = 0;
+
+	if (default_single)
+		opp_table->config_dirty_single_clk = true;
 
 	/* Scaling up? Configure required OPPs before frequency */
 	if (!scaling_down) {
@@ -1391,10 +1436,12 @@ static int _set_opp(struct device *dev, struct opp_table *opp_table,
 	}
 
 	opp_table->enabled = true;
-	dev_pm_opp_put(old_opp);
+	dev_pm_opp_put(opp_table->current_opp);
 
 	/* Make sure current_opp doesn't get freed */
 	opp_table->current_opp = dev_pm_opp_get(opp);
+	if (default_single)
+		opp_table->config_dirty_single_clk = false;
 
 	return ret;
 }
@@ -1432,8 +1479,14 @@ int dev_pm_opp_set_rate(struct device *dev, unsigned long target_freq)
 		 * equivalent to a clk_set_rate()
 		 */
 		if (!_get_opp_count(opp_table)) {
-			return opp_table->config_clks(dev, opp_table, NULL,
-						      &target_freq, false);
+			int ret;
+
+			ret = opp_table->config_clks(dev, opp_table, NULL,
+						     &target_freq, false);
+			if (!ret && _opp_uses_default_single_clk(opp_table))
+				opp_table->config_dirty_single_clk = false;
+
+			return ret;
 		}
 
 		freq = clk_round_rate(opp_table->clk, target_freq);
@@ -1460,7 +1513,8 @@ int dev_pm_opp_set_rate(struct device *dev, unsigned long target_freq)
 		 * value of the frequency. In such a case, do not abort but
 		 * configure the hardware to the desired frequency forcefully.
 		 */
-		forced = opp_table->current_rate_single_clk != freq;
+		forced = opp_table->config_dirty_single_clk ||
+			 opp_table->current_rate_single_clk != freq;
 	}
 
 	return _set_opp(dev, opp_table, opp, &freq, forced);
