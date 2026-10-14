@@ -18017,6 +18017,17 @@ void cfg80211_nan_match(struct wireless_dev *wdev,
 	    nla_put_s32(msg, NL80211_NAN_MATCH_RSSI, match->rssi))
 		goto nla_put_failure;
 
+	/* report ranging info only if ranging was indicated */
+	if (match->ranging_indication) {
+		if (nla_put_u8(msg, NL80211_NAN_MATCH_RANGING_INDICATION,
+			       match->ranging_indication))
+			goto nla_put_failure;
+
+		if (nla_put_s32(msg, NL80211_NAN_MATCH_RANGING_MEASUREMENT,
+				match->ranging_measurement))
+			goto nla_put_failure;
+	}
+
 	nla_nest_end(msg, match_attr);
 	genlmsg_end(msg, hdr);
 

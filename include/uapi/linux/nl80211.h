@@ -7888,7 +7888,8 @@ enum nl80211_nan_srf_attributes {
  *	See &enum nl80211_nan_func_attributes.
  * @NL80211_NAN_MATCH_SDEA_CTRL: u16 SDEA control field from the peer's
  *	Service Descriptor Extension Attribute. Bit 2 indicates Data Path
- *	Required, bit 6 Security Required, bit 10 GTK Required.
+ *	Required, bit 6 Security Required, bit 7 Ranging Required, bit 10
+ *	GTK Required.
  * @NL80211_NAN_MATCH_BOOTSTRAP_METHODS: u16 bitmap of the peer's
  *	supported NAN pairing bootstrapping methods per the Wi-Fi Aware
  *	Specification Table 9-321.
@@ -7907,6 +7908,12 @@ enum nl80211_nan_srf_attributes {
  * @NL80211_NAN_MATCH_RSSI: s32 attribute. Received signal strength in dBm
  *	at the time of the match. Only present when the driver provides a
  *	valid RSSI measurement.
+ * @NL80211_NAN_MATCH_RANGING_INDICATION: u8 attribute. Bitmap indicating
+ *	the type of ranging performed: bit 0: continuous ranging,
+ *	bit 1: ingress condition met, bit 2: egress condition met,
+ *	bit 1 and bit 2: both conditions met. Only present when non-zero.
+ * @NL80211_NAN_MATCH_RANGING_MEASUREMENT: s32 attribute. Distance to
+ *	the peer in millimetres measured via FTM.
  *
  * @NUM_NL80211_NAN_MATCH_ATTR: internal
  * @NL80211_NAN_MATCH_ATTR_MAX: highest NAN match attribute
@@ -7924,6 +7931,8 @@ enum nl80211_nan_match_attributes {
 	NL80211_NAN_MATCH_EXTRA_INFO,
 	NL80211_NAN_MATCH_IES,
 	NL80211_NAN_MATCH_RSSI,
+	NL80211_NAN_MATCH_RANGING_INDICATION,
+	NL80211_NAN_MATCH_RANGING_MEASUREMENT,
 
 	/* keep last */
 	NUM_NL80211_NAN_MATCH_ATTR,
