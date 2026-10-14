@@ -4392,6 +4392,21 @@ struct cfg80211_nan_func_filter {
  * @num_tx_filters: length of &tx_filters.
  * @instance_id: driver allocated id of the function.
  * @cookie: unique NAN function identifier.
+ * @sdea_ctrl: SDEA control field bitmask as defined in Wi-Fi Aware
+ *	specification Table 9-297. Bit 2: Data Path Required. Bit 6:
+ *	Security Required. Bit 10: GTK Required. The Security Required and
+ *	GTK Required bits require %NL80211_EXT_FEATURE_SECURE_NAN.
+ * @pairing_bootstrap_methods: bitmap of supported NAN pairing
+ *	bootstrapping methods per the Wi-Fi Aware Specification Table 9-321.
+ * @csids: array of u32 NAN Cipher Suite ID (CSID) selectors supported by
+ *	this service. See the Wi-Fi Aware Specification for cipher suite values.
+ * @num_csids: number of entries in @csids.
+ * @nd_pmk: pre-shared NAN Data Path PMK (%NL80211_NAN_NDP_PMK_LEN bytes).
+ * @nd_pmk_set: if true, @nd_pmk contains a valid pre-shared ND-PMK.
+ * @pairing_setup: if true, this service supports NAN pairing setup.
+ * @pairing_cache: if true, this service supports NAN pairing caching.
+ * @pairing_verify: if true, this service supports NAN pairing
+ *	verification using a cached NPK.
  */
 struct cfg80211_nan_func {
 	enum nl80211_nan_function_type type;
@@ -4418,6 +4433,15 @@ struct cfg80211_nan_func {
 	u8 num_rx_filters;
 	u8 instance_id;
 	u64 cookie;
+	u16 sdea_ctrl;
+	u16 pairing_bootstrap_methods;
+	u32 *csids;
+	u8 num_csids;
+	u8 nd_pmk[NL80211_NAN_NDP_PMK_LEN];
+	bool nd_pmk_set;
+	bool pairing_setup;
+	bool pairing_cache;
+	bool pairing_verify;
 };
 
 /**
@@ -6348,11 +6372,14 @@ struct wiphy_radio {
  * @WIPHY_NAN_FLAGS_USERSPACE_DE: Device doesn't support DE offload.
  * @WIPHY_NAN_FLAGS_INSTANT_COMM: Device can switch to Instant Communication
  *     (IC) mode. Can only be set along with %WIPHY_NAN_FLAGS_CONFIGURABLE_SYNC.
+ * @WIPHY_NAN_FLAGS_OFFLOAD_NDP: Driver handles NAN Data Path (NDP) handshake
+ *	frames and data path key installation autonomously.
  */
 enum wiphy_nan_flags {
 	WIPHY_NAN_FLAGS_CONFIGURABLE_SYNC = BIT(0),
 	WIPHY_NAN_FLAGS_USERSPACE_DE   = BIT(1),
 	WIPHY_NAN_FLAGS_INSTANT_COMM = BIT(2),
+	WIPHY_NAN_FLAGS_OFFLOAD_NDP = BIT(3),
 };
 
 /**

@@ -1334,6 +1334,15 @@ nl80211_nan_func_policy[NL80211_NAN_FUNC_ATTR_MAX + 1] = {
 	[NL80211_NAN_FUNC_TX_MATCH_FILTER] = { .type = NLA_NESTED },
 	[NL80211_NAN_FUNC_INSTANCE_ID] = { .type = NLA_U8 },
 	[NL80211_NAN_FUNC_TERM_REASON] = { .type = NLA_U8 },
+	[NL80211_NAN_FUNC_SDEA_CTRL] = { .type = NLA_U16 },
+	[NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS] = { .type = NLA_U16 },
+	[NL80211_NAN_FUNC_CSIDS] = { .type = NLA_BINARY,
+				     .len = U8_MAX * sizeof(u32) },
+	[NL80211_NAN_FUNC_ND_PMK] =
+		NLA_POLICY_EXACT_LEN(NL80211_NAN_NDP_PMK_LEN),
+	[NL80211_NAN_FUNC_PAIRING_SETUP] = { .type = NLA_FLAG },
+	[NL80211_NAN_FUNC_PAIRING_CACHE] = { .type = NLA_FLAG },
+	[NL80211_NAN_FUNC_PAIRING_VERIFY] = { .type = NLA_FLAG },
 };
 
 /* policy for Service Response Filter attributes */
@@ -17562,6 +17571,95 @@ static int nl80211_nan_add_func(struct sk_buff *skb,
 					func, false);
 		if (err)
 			goto out;
+	}
+
+	if (tb[NL80211_NAN_FUNC_SDEA_CTRL]) {
+		u16 sdea = nla_get_u16(tb[NL80211_NAN_FUNC_SDEA_CTRL]);
+
+		if ((sdea & NL80211_NAN_FUNC_SDEA_CTRL_SECURITY_REQUIRED) &&
+		    !(sdea & NL80211_NAN_FUNC_SDEA_CTRL_DATAPATH_REQUIRED)) {
+			NL_SET_ERR_MSG(info->extack,
+				       "SDEA Security Required requires Data Path Required");
+			err = -EINVAL;
+			goto out;
+		}
+
+		if ((sdea & (NL80211_NAN_FUNC_SDEA_CTRL_SECURITY_REQUIRED |
+			     NL80211_NAN_FUNC_SDEA_CTRL_GTK_REQUIRED)) &&
+		    !wiphy_ext_feature_isset(wdev->wiphy,
+					     NL80211_EXT_FEATURE_SECURE_NAN)) {
+			NL_SET_ERR_MSG(info->extack,
+				       "SDEA security bits require SECURE_NAN");
+			err = -EOPNOTSUPP;
+			goto out;
+		}
+
+		if ((sdea & NL80211_NAN_FUNC_SDEA_CTRL_DATAPATH_REQUIRED) &&
+		    !(wdev->wiphy->nan_capa.flags &
+		      WIPHY_NAN_FLAGS_OFFLOAD_NDP)) {
+			NL_SET_ERR_MSG(info->extack,
+				       "SDEA Data Path bit requires OFFLOAD_NDP");
+			err = -EOPNOTSUPP;
+			goto out;
+		}
+		func->sdea_ctrl = sdea;
+	}
+
+	if (tb[NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS] ||
+	    tb[NL80211_NAN_FUNC_PAIRING_SETUP] ||
+	    tb[NL80211_NAN_FUNC_PAIRING_CACHE] ||
+	    tb[NL80211_NAN_FUNC_PAIRING_VERIFY] ||
+	    tb[NL80211_NAN_FUNC_CSIDS] ||
+	    tb[NL80211_NAN_FUNC_ND_PMK]) {
+		if (!wiphy_ext_feature_isset(wdev->wiphy,
+					     NL80211_EXT_FEATURE_SECURE_NAN)) {
+			NL_SET_ERR_MSG(info->extack,
+				       "Security attributes require SECURE_NAN");
+			err = -EINVAL;
+			goto out;
+		}
+
+		if (tb[NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS])
+			func->pairing_bootstrap_methods =
+				nla_get_u16(tb[NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS]);
+
+		func->pairing_setup =
+			nla_get_flag(tb[NL80211_NAN_FUNC_PAIRING_SETUP]);
+		func->pairing_cache =
+			nla_get_flag(tb[NL80211_NAN_FUNC_PAIRING_CACHE]);
+		func->pairing_verify =
+			nla_get_flag(tb[NL80211_NAN_FUNC_PAIRING_VERIFY]);
+
+		if (tb[NL80211_NAN_FUNC_CSIDS]) {
+			int len = nla_len(tb[NL80211_NAN_FUNC_CSIDS]);
+			int n = len / sizeof(u32);
+
+			if (len % sizeof(u32)) {
+				NL_SET_ERR_MSG_ATTR(info->extack,
+						    tb[NL80211_NAN_FUNC_CSIDS],
+						    "CSIDs must be an array of u32 values");
+				err = -EINVAL;
+				goto out;
+			}
+
+			if (n > 0) {
+				func->csids =
+					kmemdup(nla_data(tb[NL80211_NAN_FUNC_CSIDS]),
+						len, GFP_KERNEL);
+				if (!func->csids) {
+					err = -ENOMEM;
+					goto out;
+				}
+				func->num_csids = n;
+			}
+		}
+
+		if (tb[NL80211_NAN_FUNC_ND_PMK]) {
+			memcpy(func->nd_pmk,
+			       nla_data(tb[NL80211_NAN_FUNC_ND_PMK]),
+			       sizeof(func->nd_pmk));
+			func->nd_pmk_set = true;
+		}
 	}
 
 	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
