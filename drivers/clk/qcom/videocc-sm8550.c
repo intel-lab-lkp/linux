@@ -9,9 +9,11 @@
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm8650-videocc.h>
+#include <dt-bindings/power/qcom,rpmhpd.h>
 
 #include "clk-alpha-pll.h"
 #include "clk-branch.h"
+#include "clk-dvfs.h"
 #include "clk-rcg.h"
 #include "clk-regmap.h"
 #include "clk-regmap-divider.h"
@@ -27,6 +29,29 @@ enum {
 	P_BI_TCXO,
 	P_VIDEO_CC_PLL0_OUT_MAIN,
 	P_VIDEO_CC_PLL1_OUT_MAIN,
+};
+
+enum {
+	DT_PMDOMAIN_MMCX,
+	DT_PMDOMAIN_MXC,
+};
+
+static const unsigned int video_cc_sm8650_block_pd_indices[] = {
+	DT_PMDOMAIN_MMCX,
+	DT_PMDOMAIN_MXC,
+};
+
+static const struct qcom_clk_dvfs_data video_cc_pll0_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_MXC },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 615000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+		{ 1100000000, RPMH_REGULATOR_LEVEL_SVS },
+		{ 1600000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+		{ 2000000000, RPMH_REGULATOR_LEVEL_NOM },
+		{ 2100000000, RPMH_REGULATOR_LEVEL_TURBO_L1 },
+	},
+	.num_rates = 5,
 };
 
 static const struct pll_vco lucid_ole_vco[] = {
@@ -54,6 +79,7 @@ static struct clk_alpha_pll video_cc_pll0 = {
 	.num_vco = ARRAY_SIZE(lucid_ole_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &video_cc_pll0_dvfs,
 		.hw.init = &(const struct clk_init_data) {
 			.name = "video_cc_pll0",
 			.parent_data = &(const struct clk_parent_data) {
@@ -86,6 +112,7 @@ static struct clk_alpha_pll video_cc_pll1 = {
 	.num_vco = ARRAY_SIZE(lucid_ole_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &video_cc_pll0_dvfs,
 		.hw.init = &(const struct clk_init_data) {
 			.name = "video_cc_pll1",
 			.parent_data = &(const struct clk_parent_data) {
@@ -160,6 +187,22 @@ static struct clk_rcg2 video_cc_mvs0_clk_src = {
 	.hid_width = 5,
 	.parent_map = video_cc_parent_map_0,
 	.freq_tbl = ftbl_video_cc_mvs0_clk_src,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_MMCX,
+			DT_PMDOMAIN_MXC,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 588000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+			{ 900000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 1140000000, RPMH_REGULATOR_LEVEL_SVS },
+			{ 1305000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+			{ 1440000000, RPMH_REGULATOR_LEVEL_NOM },
+			{ 1600000000, RPMH_REGULATOR_LEVEL_TURBO },
+		},
+		.num_rates = 6,
+	},
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "video_cc_mvs0_clk_src",
 		.parent_data = video_cc_parent_data_0,
@@ -201,6 +244,21 @@ static struct clk_rcg2 video_cc_mvs1_clk_src = {
 	.hid_width = 5,
 	.parent_map = video_cc_parent_map_1,
 	.freq_tbl = ftbl_video_cc_mvs1_clk_src,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_MMCX,
+			DT_PMDOMAIN_MXC,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 840000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+			{ 1110000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 1350000000, RPMH_REGULATOR_LEVEL_SVS },
+			{ 1500000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+			{ 1650000000, RPMH_REGULATOR_LEVEL_NOM },
+		},
+		.num_rates = 5,
+	},
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "video_cc_mvs1_clk_src",
 		.parent_data = video_cc_parent_data_1,
@@ -456,6 +514,8 @@ static struct gdsc video_cc_mvs0c_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.required_pds = video_cc_sm8650_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(video_cc_sm8650_block_pd_indices),
 };
 
 static struct gdsc video_cc_mvs0_gdsc = {
@@ -469,6 +529,8 @@ static struct gdsc video_cc_mvs0_gdsc = {
 	.pwrsts = PWRSTS_OFF_ON,
 	.parent = &video_cc_mvs0c_gdsc.pd,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL_TRIGGER,
+	.required_pds = video_cc_sm8650_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(video_cc_sm8650_block_pd_indices),
 };
 
 static struct gdsc video_cc_mvs1c_gdsc = {
@@ -481,6 +543,8 @@ static struct gdsc video_cc_mvs1c_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.required_pds = video_cc_sm8650_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(video_cc_sm8650_block_pd_indices),
 };
 
 static struct gdsc video_cc_mvs1_gdsc = {
@@ -494,6 +558,8 @@ static struct gdsc video_cc_mvs1_gdsc = {
 	.pwrsts = PWRSTS_OFF_ON,
 	.parent = &video_cc_mvs1c_gdsc.pd,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL_TRIGGER,
+	.required_pds = video_cc_sm8650_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(video_cc_sm8650_block_pd_indices),
 };
 
 static struct clk_regmap *video_cc_sm8550_clocks[] = {
@@ -510,6 +576,26 @@ static struct clk_regmap *video_cc_sm8550_clocks[] = {
 	[VIDEO_CC_PLL0] = &video_cc_pll0.clkr,
 	[VIDEO_CC_PLL1] = &video_cc_pll1.clkr,
 	[VIDEO_CC_XO_CLK_SRC] = NULL,
+};
+
+static struct clk_regmap *video_cc_sm8650_clocks[] = {
+	[VIDEO_CC_MVS0_CLK] = &video_cc_mvs0_clk.clkr,
+	[VIDEO_CC_MVS0_CLK_SRC] = &video_cc_mvs0_clk_src.clkr,
+	[VIDEO_CC_MVS0_DIV_CLK_SRC] = &video_cc_mvs0_div_clk_src.clkr,
+	[VIDEO_CC_MVS0_SHIFT_CLK] = &video_cc_mvs0_shift_clk.clkr,
+	[VIDEO_CC_MVS0C_CLK] = &video_cc_mvs0c_clk.clkr,
+	[VIDEO_CC_MVS0C_DIV2_DIV_CLK_SRC] = &video_cc_mvs0c_div2_div_clk_src.clkr,
+	[VIDEO_CC_MVS0C_SHIFT_CLK] = &video_cc_mvs0c_shift_clk.clkr,
+	[VIDEO_CC_MVS1_CLK] = &video_cc_mvs1_clk.clkr,
+	[VIDEO_CC_MVS1_CLK_SRC] = &video_cc_mvs1_clk_src.clkr,
+	[VIDEO_CC_MVS1_DIV_CLK_SRC] = &video_cc_mvs1_div_clk_src.clkr,
+	[VIDEO_CC_MVS1_SHIFT_CLK] = &video_cc_mvs1_shift_clk.clkr,
+	[VIDEO_CC_MVS1C_CLK] = &video_cc_mvs1c_clk.clkr,
+	[VIDEO_CC_MVS1C_DIV2_DIV_CLK_SRC] = &video_cc_mvs1c_div2_div_clk_src.clkr,
+	[VIDEO_CC_MVS1C_SHIFT_CLK] = &video_cc_mvs1c_shift_clk.clkr,
+	[VIDEO_CC_PLL0] = &video_cc_pll0.clkr,
+	[VIDEO_CC_PLL1] = &video_cc_pll1.clkr,
+	[VIDEO_CC_XO_CLK_SRC] = &video_cc_xo_clk_src.clkr,
 };
 
 static struct gdsc *video_cc_sm8550_gdscs[] = {
@@ -562,6 +648,13 @@ static struct qcom_cc_driver_data video_cc_sm8550_driver_data = {
 	.num_clk_cbcrs = ARRAY_SIZE(video_cc_sm8550_critical_cbcrs),
 };
 
+static const struct qcom_cc_driver_data video_cc_sm8650_driver_data = {
+	.alpha_plls = video_cc_sm8550_plls,
+	.num_alpha_plls = ARRAY_SIZE(video_cc_sm8550_plls),
+	.clk_cbcrs = video_cc_sm8650_critical_cbcrs,
+	.num_clk_cbcrs = ARRAY_SIZE(video_cc_sm8650_critical_cbcrs),
+};
+
 static const struct qcom_cc_desc video_cc_sm8550_desc = {
 	.config = &video_cc_sm8550_regmap_config,
 	.clks = video_cc_sm8550_clocks,
@@ -574,16 +667,39 @@ static const struct qcom_cc_desc video_cc_sm8550_desc = {
 	.driver_data = &video_cc_sm8550_driver_data,
 };
 
+static const unsigned int video_cc_sm8650_access_pd_indices[] = {
+	DT_PMDOMAIN_MMCX,
+	DT_PMDOMAIN_MXC,
+};
+
+static const struct qcom_cc_desc video_cc_sm8650_desc = {
+	.config = &video_cc_sm8550_regmap_config,
+	.clks = video_cc_sm8650_clocks,
+	.num_clks = ARRAY_SIZE(video_cc_sm8650_clocks),
+	.resets = video_cc_sm8550_resets,
+	.num_resets = ARRAY_SIZE(video_cc_sm8550_resets),
+	.gdscs = video_cc_sm8550_gdscs,
+	.num_gdscs = ARRAY_SIZE(video_cc_sm8550_gdscs),
+	.use_rpm = true,
+	.pd_indices = video_cc_sm8650_access_pd_indices,
+	.num_pd_indices = ARRAY_SIZE(video_cc_sm8650_access_pd_indices),
+	.num_dvfs_rail_voters = 2,
+	.driver_data = &video_cc_sm8650_driver_data,
+};
+
 static const struct of_device_id video_cc_sm8550_match_table[] = {
-	{ .compatible = "qcom,sm8550-videocc" },
-	{ .compatible = "qcom,sm8650-videocc" },
-	{ .compatible = "qcom,x1e80100-videocc" },
+	{ .compatible = "qcom,sm8550-videocc", .data = &video_cc_sm8550_desc },
+	{ .compatible = "qcom,sm8650-videocc", .data = &video_cc_sm8650_desc },
+	{ .compatible = "qcom,x1e80100-videocc", .data = &video_cc_sm8550_desc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, video_cc_sm8550_match_table);
 
 static int video_cc_sm8550_probe(struct platform_device *pdev)
 {
+	const struct qcom_cc_desc *desc = of_device_get_match_data(&pdev->dev);
+	bool sm8650 = desc == &video_cc_sm8650_desc;
+
 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,x1e80100-videocc")) {
 		video_cc_pll0_config.l = 0x1e;
 		video_cc_pll0_config.alpha = 0x0000;
@@ -593,25 +709,16 @@ static int video_cc_sm8550_probe(struct platform_device *pdev)
 		video_cc_mvs1_clk_src.freq_tbl = ftbl_video_cc_mvs1_clk_src_x1e80100;
 	}
 
-	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8650-videocc")) {
+	if (sm8650) {
 		video_cc_pll0_config.l = 0x1e;
 		video_cc_pll0_config.alpha = 0xa000;
 		video_cc_pll1_config.l = 0x2b;
 		video_cc_pll1_config.alpha = 0xc000;
 		video_cc_mvs0_clk_src.freq_tbl = ftbl_video_cc_mvs0_clk_src_sm8650;
 		video_cc_mvs1_clk_src.freq_tbl = ftbl_video_cc_mvs1_clk_src_sm8650;
-		video_cc_sm8550_clocks[VIDEO_CC_MVS0_SHIFT_CLK] = &video_cc_mvs0_shift_clk.clkr;
-		video_cc_sm8550_clocks[VIDEO_CC_MVS0C_SHIFT_CLK] = &video_cc_mvs0c_shift_clk.clkr;
-		video_cc_sm8550_clocks[VIDEO_CC_MVS1_SHIFT_CLK] = &video_cc_mvs1_shift_clk.clkr;
-		video_cc_sm8550_clocks[VIDEO_CC_MVS1C_SHIFT_CLK] = &video_cc_mvs1c_shift_clk.clkr;
-		video_cc_sm8550_clocks[VIDEO_CC_XO_CLK_SRC] = &video_cc_xo_clk_src.clkr;
-
-		video_cc_sm8550_driver_data.clk_cbcrs = video_cc_sm8650_critical_cbcrs;
-		video_cc_sm8550_driver_data.num_clk_cbcrs =
-							ARRAY_SIZE(video_cc_sm8650_critical_cbcrs);
 	}
 
-	return qcom_cc_probe(pdev, &video_cc_sm8550_desc);
+	return qcom_cc_probe(pdev, desc);
 }
 
 static struct platform_driver video_cc_sm8550_driver = {

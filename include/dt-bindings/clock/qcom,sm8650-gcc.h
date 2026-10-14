@@ -202,6 +202,8 @@
 #define GCC_GPLL3_AO						191
 #define GCC_GPLL4_AO						192
 #define GCC_GPLL6_AO						193
+#define GCC_CPUSS_UBWCP_CLK					194
+#define GCC_CPUSS_UBWCP_CLK_SRC					195
 
 /* GCC resets */
 #define GCC_CAMERA_BCR						0

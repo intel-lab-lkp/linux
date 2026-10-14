@@ -10,10 +10,12 @@
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm8650-gpucc.h>
+#include <dt-bindings/power/qcom,rpmhpd.h>
 #include <dt-bindings/reset/qcom,sm8650-gpucc.h>
 
 #include "clk-alpha-pll.h"
 #include "clk-branch.h"
+#include "clk-dvfs.h"
 #include "clk-rcg.h"
 #include "clk-regmap.h"
 #include "clk-regmap-divider.h"
@@ -34,6 +36,13 @@ enum {
 	P_GPLL0_OUT_MAIN_DIV,
 	P_GPU_CC_PLL0_OUT_MAIN,
 	P_GPU_CC_PLL1_OUT_MAIN,
+};
+
+enum {
+	DT_PMDOMAIN_MX,
+	DT_PMDOMAIN_CX,
+	DT_PMDOMAIN_MXC,
+	DT_PMDOMAIN_GFX,
 };
 
 static const struct pll_vco lucid_ole_vco[] = {
@@ -59,7 +68,22 @@ static struct clk_alpha_pll gpu_cc_pll0 = {
 	.vco_table = lucid_ole_vco,
 	.num_vco = ARRAY_SIZE(lucid_ole_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
+	.config = &gpu_cc_pll0_config,
 	.clkr = {
+		.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+			.pd_indices = (const unsigned int[]) {
+				DT_PMDOMAIN_MXC,
+			},
+			.num_pd_indices = 1,
+			.rates = (const struct qcom_clk_dvfs_rate[]) {
+				{ 615000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+				{ 1100000000, RPMH_REGULATOR_LEVEL_SVS },
+				{ 1600000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+				{ 2000000000, RPMH_REGULATOR_LEVEL_NOM },
+				{ 2100000000, RPMH_REGULATOR_LEVEL_TURBO_L1 },
+			},
+			.num_rates = 5,
+		},
 		.hw.init = &(struct clk_init_data){
 			.name = "gpu_cc_pll0",
 			.parent_data = &(const struct clk_parent_data){
@@ -90,7 +114,22 @@ static struct clk_alpha_pll gpu_cc_pll1 = {
 	.vco_table = lucid_ole_vco,
 	.num_vco = ARRAY_SIZE(lucid_ole_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
+	.config = &gpu_cc_pll1_config,
 	.clkr = {
+		.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+			.pd_indices = (const unsigned int[]) {
+				DT_PMDOMAIN_MX,
+			},
+			.num_pd_indices = 1,
+			.rates = (const struct qcom_clk_dvfs_rate[]) {
+				{ 615000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+				{ 1100000000, RPMH_REGULATOR_LEVEL_SVS },
+				{ 1600000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+				{ 2000000000, RPMH_REGULATOR_LEVEL_NOM },
+				{ 2100000000, RPMH_REGULATOR_LEVEL_TURBO_L1 },
+			},
+			.num_rates = 5,
+		},
 		.hw.init = &(struct clk_init_data){
 			.name = "gpu_cc_pll1",
 			.parent_data = &(const struct clk_parent_data){
@@ -156,6 +195,16 @@ static struct clk_rcg2 gpu_cc_ff_clk_src = {
 	.parent_map = gpu_cc_parent_map_0,
 	.freq_tbl = ftbl_gpu_cc_ff_clk_src,
 	.hw_clk_ctrl = true,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX,
+		},
+		.num_pd_indices = 1,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 200000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+		},
+		.num_rates = 1,
+	},
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "gpu_cc_ff_clk_src",
 		.parent_data = gpu_cc_parent_data_0,
@@ -179,6 +228,18 @@ static struct clk_rcg2 gpu_cc_gmu_clk_src = {
 	.parent_map = gpu_cc_parent_map_1,
 	.freq_tbl = ftbl_gpu_cc_gmu_clk_src,
 	.hw_clk_ctrl = true,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX,
+			DT_PMDOMAIN_MX,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 260000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 625000000, RPMH_REGULATOR_LEVEL_SVS },
+		},
+		.num_rates = 2,
+	},
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "gpu_cc_gmu_clk_src",
 		.parent_data = gpu_cc_parent_data_1,
@@ -201,6 +262,18 @@ static struct clk_rcg2 gpu_cc_hub_clk_src = {
 	.parent_map = gpu_cc_parent_map_2,
 	.freq_tbl = ftbl_gpu_cc_hub_clk_src,
 	.hw_clk_ctrl = true,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX,
+		},
+		.num_pd_indices = 1,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 200000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+			{ 300000000, RPMH_REGULATOR_LEVEL_SVS },
+			{ 312500000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+		},
+		.num_rates = 3,
+	},
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "gpu_cc_hub_clk_src",
 		.parent_data = gpu_cc_parent_data_2,
@@ -547,6 +620,8 @@ static struct gdsc gpu_cx_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = VOTABLE | RETAIN_FF_ENABLE,
+	.required_pds = (const unsigned int[]){ DT_PMDOMAIN_CX },
+	.num_required_pds = 1,
 };
 
 static struct gdsc gpu_gx_gdsc = {
@@ -562,6 +637,9 @@ static struct gdsc gpu_gx_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = CLAMP_IO | AON_RESET | SW_RESET | POLL_CFG_GDSCR,
+	.required_pds = (const unsigned int[]){ DT_PMDOMAIN_GFX,
+						       DT_PMDOMAIN_MXC },
+	.num_required_pds = 2,
 };
 
 static struct clk_regmap *gpu_cc_sm8650_clocks[] = {
@@ -619,6 +697,16 @@ static const struct regmap_config gpu_cc_sm8650_regmap_config = {
 	.fast_io = true,
 };
 
+static struct clk_alpha_pll *gpu_cc_sm8650_plls[] = {
+	&gpu_cc_pll0,
+	&gpu_cc_pll1,
+};
+
+static const struct qcom_cc_driver_data gpu_cc_sm8650_driver_data = {
+	.alpha_plls = gpu_cc_sm8650_plls,
+	.num_alpha_plls = ARRAY_SIZE(gpu_cc_sm8650_plls),
+};
+
 static const struct qcom_cc_desc gpu_cc_sm8650_desc = {
 	.config = &gpu_cc_sm8650_regmap_config,
 	.clks = gpu_cc_sm8650_clocks,
@@ -627,6 +715,8 @@ static const struct qcom_cc_desc gpu_cc_sm8650_desc = {
 	.num_resets = ARRAY_SIZE(gpu_cc_sm8650_resets),
 	.gdscs = gpu_cc_sm8650_gdscs,
 	.num_gdscs = ARRAY_SIZE(gpu_cc_sm8650_gdscs),
+	.num_dvfs_rail_voters = 4,
+	.driver_data = &gpu_cc_sm8650_driver_data,
 };
 
 static const struct of_device_id gpu_cc_sm8650_match_table[] = {
@@ -637,16 +727,7 @@ MODULE_DEVICE_TABLE(of, gpu_cc_sm8650_match_table);
 
 static int gpu_cc_sm8650_probe(struct platform_device *pdev)
 {
-	struct regmap *regmap;
-
-	regmap = qcom_cc_map(pdev, &gpu_cc_sm8650_desc);
-	if (IS_ERR(regmap))
-		return PTR_ERR(regmap);
-
-	clk_lucid_ole_pll_configure(&gpu_cc_pll0, regmap, &gpu_cc_pll0_config);
-	clk_lucid_ole_pll_configure(&gpu_cc_pll1, regmap, &gpu_cc_pll1_config);
-
-	return qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8650_desc, regmap);
+	return qcom_cc_probe(pdev, &gpu_cc_sm8650_desc);
 }
 
 static struct platform_driver gpu_cc_sm8650_driver = {

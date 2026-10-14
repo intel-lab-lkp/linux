@@ -11,9 +11,11 @@
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm8650-gcc.h>
+#include <dt-bindings/power/qcom,rpmhpd.h>
 
 #include "clk-alpha-pll.h"
 #include "clk-branch.h"
+#include "clk-dvfs.h"
 #include "clk-rcg.h"
 #include "clk-regmap.h"
 #include "clk-regmap-divider.h"
@@ -59,10 +61,100 @@ enum {
 	P_USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK,
 };
 
+enum {
+	DT_PMDOMAIN_CX,
+	DT_PMDOMAIN_CX_AO,
+	DT_PMDOMAIN_MX,
+};
+
+static const unsigned int gcc_sm8650_cx_block_pd_indices[] = {
+	DT_PMDOMAIN_CX,
+};
+
+static const unsigned int gcc_sm8650_mx_block_pd_indices[] = {
+	DT_PMDOMAIN_MX,
+};
+
+static const struct qcom_clk_dvfs_data gcc_gpll0_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 615000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+		{ 1100000000, RPMH_REGULATOR_LEVEL_SVS },
+		{ 1600000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+		{ 2000000000, RPMH_REGULATOR_LEVEL_NOM },
+		{ 2100000000, RPMH_REGULATOR_LEVEL_TURBO_L1 },
+	},
+	.num_rates = 5,
+};
+
+static const struct qcom_clk_dvfs_data gcc_gpll0_ao_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX_AO },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 615000000, RPMH_REGULATOR_LEVEL_LOW_SVS_D1 },
+		{ 1100000000, RPMH_REGULATOR_LEVEL_SVS },
+		{ 1600000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+		{ 2000000000, RPMH_REGULATOR_LEVEL_NOM },
+		{ 2100000000, RPMH_REGULATOR_LEVEL_TURBO_L1 },
+	},
+	.num_rates = 5,
+};
+
+static const struct qcom_clk_dvfs_data gcc_gp1_clk_src_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 50000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+		{ 100000000, RPMH_REGULATOR_LEVEL_SVS },
+		{ 200000000, RPMH_REGULATOR_LEVEL_NOM },
+	},
+	.num_rates = 3,
+};
+
+static const struct qcom_clk_dvfs_data gcc_pcie_0_aux_clk_src_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX, DT_PMDOMAIN_MX },
+	.num_pd_indices = 2,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 19200000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+	},
+	.num_rates = 1,
+};
+
+static const struct qcom_clk_dvfs_data gcc_pcie_0_phy_rchng_clk_src_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 100000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+	},
+	.num_rates = 1,
+};
+
+static const struct qcom_clk_dvfs_data gcc_qupv3_i2c_s0_clk_src_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX },
+	.num_pd_indices = 1,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 19200000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+	},
+	.num_rates = 1,
+};
+
+static const struct qcom_clk_dvfs_data gcc_ufs_phy_axi_clk_src_dvfs = {
+	.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX, DT_PMDOMAIN_MX },
+	.num_pd_indices = 2,
+	.rates = (const struct qcom_clk_dvfs_rate[]) {
+		{ 100000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+		{ 201500000, RPMH_REGULATOR_LEVEL_SVS },
+		{ 403000000, RPMH_REGULATOR_LEVEL_NOM },
+	},
+	.num_rates = 3,
+};
+
 static struct clk_alpha_pll gcc_gpll0 = {
 	.offset = 0x0,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(0),
 		.hw.init = &(const struct clk_init_data) {
@@ -80,6 +172,7 @@ static struct clk_alpha_pll gcc_gpll0_ao = {
 	.offset = 0x0,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_ao_dvfs,
 		.enable_reg = 0x57020,
 		.enable_mask = BIT(0),
 		.hw.init = &(const struct clk_init_data) {
@@ -136,6 +229,7 @@ static struct clk_alpha_pll gcc_gpll1 = {
 	.offset = 0x4000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(1),
 		.hw.init = &(const struct clk_init_data) {
@@ -153,6 +247,7 @@ static struct clk_alpha_pll gcc_gpll1_ao = {
 	.offset = 0x1000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_ao_dvfs,
 		.enable_reg = 0x57020,
 		.enable_mask = BIT(1),
 		.hw.init = &(const struct clk_init_data) {
@@ -170,6 +265,7 @@ static struct clk_alpha_pll gcc_gpll3 = {
 	.offset = 0x3000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(3),
 		.hw.init = &(const struct clk_init_data) {
@@ -187,6 +283,7 @@ static struct clk_alpha_pll gcc_gpll3_ao = {
 	.offset = 0x3000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_ao_dvfs,
 		.enable_reg = 0x57020,
 		.enable_mask = BIT(3),
 		.hw.init = &(const struct clk_init_data) {
@@ -204,6 +301,7 @@ static struct clk_alpha_pll gcc_gpll4 = {
 	.offset = 0x4000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(4),
 		.hw.init = &(const struct clk_init_data) {
@@ -221,6 +319,7 @@ static struct clk_alpha_pll gcc_gpll4_ao = {
 	.offset = 0x4000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_ao_dvfs,
 		.enable_reg = 0x57020,
 		.enable_mask = BIT(4),
 		.hw.init = &(const struct clk_init_data) {
@@ -238,6 +337,7 @@ static struct clk_alpha_pll gcc_gpll6 = {
 	.offset = 0x6000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(6),
 		.hw.init = &(const struct clk_init_data) {
@@ -255,6 +355,7 @@ static struct clk_alpha_pll gcc_gpll6_ao = {
 	.offset = 0x6000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_ao_dvfs,
 		.enable_reg = 0x57020,
 		.enable_mask = BIT(6),
 		.hw.init = &(const struct clk_init_data) {
@@ -272,6 +373,7 @@ static struct clk_alpha_pll gcc_gpll7 = {
 	.offset = 0x7000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(7),
 		.hw.init = &(const struct clk_init_data) {
@@ -289,6 +391,7 @@ static struct clk_alpha_pll gcc_gpll9 = {
 	.offset = 0x9000,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE],
 	.clkr = {
+		.dvfs_data = &gcc_gpll0_dvfs,
 		.enable_reg = 0x52020,
 		.enable_mask = BIT(9),
 		.hw.init = &(const struct clk_init_data) {
@@ -342,6 +445,18 @@ static const struct clk_parent_data gcc_parent_data_2[] = {
 	{ .hw = &gcc_gpll1.clkr.hw },
 	{ .hw = &gcc_gpll4.clkr.hw },
 	{ .hw = &gcc_gpll0_out_even.clkr.hw },
+};
+
+static const struct parent_map gcc_parent_map_6[] = {
+	{ P_GCC_GPLL0_OUT_EVEN, 6 },
+	{ P_GCC_GPLL1_OUT_MAIN, 4 },
+	{ P_GCC_GPLL4_OUT_MAIN, 5 },
+};
+
+static const struct clk_parent_data gcc_parent_data_6_ao[] = {
+	{ .hw = &gcc_gpll0_out_even_ao.clkr.hw },
+	{ .hw = &gcc_gpll1_ao.clkr.hw },
+	{ .hw = &gcc_gpll4_ao.clkr.hw },
 };
 
 static const struct parent_map gcc_parent_map_3[] = {
@@ -566,12 +681,47 @@ static const struct freq_tbl ftbl_gcc_gp1_clk_src[] = {
 	{ }
 };
 
+static const struct freq_tbl ftbl_gcc_cpuss_ubwcp_clk_src[] = {
+	F(300000000, P_GCC_GPLL0_OUT_EVEN, 1, 0, 0),
+	F(403000000, P_GCC_GPLL4_OUT_MAIN, 2, 0, 0),
+	F(533000000, P_GCC_GPLL1_OUT_MAIN, 2, 0, 0),
+	F(710666667, P_GCC_GPLL1_OUT_MAIN, 1.5, 0, 0),
+	{ }
+};
+
+static struct clk_rcg2 gcc_cpuss_ubwcp_clk_src = {
+	.cmd_rcgr = 0x63004,
+	.mnd_width = 0,
+	.hid_width = 5,
+	.parent_map = gcc_parent_map_6,
+	.freq_tbl = ftbl_gcc_cpuss_ubwcp_clk_src,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX_AO },
+		.num_pd_indices = 1,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 300000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 403000000, RPMH_REGULATOR_LEVEL_SVS },
+			{ 533000000, RPMH_REGULATOR_LEVEL_NOM },
+			{ 710666667, RPMH_REGULATOR_LEVEL_TURBO },
+		},
+		.num_rates = 4,
+	},
+	.clkr.hw.init = &(const struct clk_init_data) {
+		.name = "gcc_cpuss_ubwcp_clk_src",
+		.parent_data = gcc_parent_data_6_ao,
+		.num_parents = ARRAY_SIZE(gcc_parent_data_6_ao),
+		.flags = CLK_SET_RATE_PARENT,
+		.ops = &clk_rcg2_shared_ops,
+	},
+};
+
 static struct clk_rcg2 gcc_gp1_clk_src = {
 	.cmd_rcgr = 0x64004,
 	.mnd_width = 16,
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_1,
 	.freq_tbl = ftbl_gcc_gp1_clk_src,
+	.clkr.dvfs_data = &gcc_gp1_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_gp1_clk_src",
 		.parent_data = gcc_parent_data_1,
@@ -587,6 +737,7 @@ static struct clk_rcg2 gcc_gp2_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_1,
 	.freq_tbl = ftbl_gcc_gp1_clk_src,
+	.clkr.dvfs_data = &gcc_gp1_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_gp2_clk_src",
 		.parent_data = gcc_parent_data_1,
@@ -602,6 +753,7 @@ static struct clk_rcg2 gcc_gp3_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_1,
 	.freq_tbl = ftbl_gcc_gp1_clk_src,
+	.clkr.dvfs_data = &gcc_gp1_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_gp3_clk_src",
 		.parent_data = gcc_parent_data_1,
@@ -622,6 +774,7 @@ static struct clk_rcg2 gcc_pcie_0_aux_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_4,
 	.freq_tbl = ftbl_gcc_pcie_0_aux_clk_src,
+	.clkr.dvfs_data = &gcc_pcie_0_aux_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_pcie_0_aux_clk_src",
 		.parent_data = gcc_parent_data_4,
@@ -642,6 +795,7 @@ static struct clk_rcg2 gcc_pcie_0_phy_rchng_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_0,
 	.freq_tbl = ftbl_gcc_pcie_0_phy_rchng_clk_src,
+	.clkr.dvfs_data = &gcc_pcie_0_phy_rchng_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_pcie_0_phy_rchng_clk_src",
 		.parent_data = gcc_parent_data_0,
@@ -657,6 +811,7 @@ static struct clk_rcg2 gcc_pcie_1_aux_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_4,
 	.freq_tbl = ftbl_gcc_pcie_0_aux_clk_src,
+	.clkr.dvfs_data = &gcc_pcie_0_aux_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_pcie_1_aux_clk_src",
 		.parent_data = gcc_parent_data_4,
@@ -672,6 +827,7 @@ static struct clk_rcg2 gcc_pcie_1_phy_rchng_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_0,
 	.freq_tbl = ftbl_gcc_pcie_0_phy_rchng_clk_src,
+	.clkr.dvfs_data = &gcc_pcie_0_phy_rchng_clk_src_dvfs,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_pcie_1_phy_rchng_clk_src",
 		.parent_data = gcc_parent_data_0,
@@ -692,6 +848,14 @@ static struct clk_rcg2 gcc_pdm2_clk_src = {
 	.hid_width = 5,
 	.parent_map = gcc_parent_map_0,
 	.freq_tbl = ftbl_gcc_pdm2_clk_src,
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) { DT_PMDOMAIN_CX },
+		.num_pd_indices = 1,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 60000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+		},
+		.num_rates = 1,
+	},
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "gcc_pdm2_clk_src",
 		.parent_data = gcc_parent_data_0,
@@ -702,6 +866,7 @@ static struct clk_rcg2 gcc_pdm2_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s0_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17008,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -717,6 +882,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s0_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s1_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17024,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -732,6 +898,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s1_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s2_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17040,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -747,6 +914,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s2_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s3_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x1705c,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -762,6 +930,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s3_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s4_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17078,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -777,6 +946,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s4_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s5_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17094,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -792,6 +962,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s5_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s6_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x170b0,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -807,6 +978,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s6_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s7_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x170cc,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -822,6 +994,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s7_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s8_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x170e8,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -837,6 +1010,7 @@ static struct clk_rcg2 gcc_qupv3_i2c_s8_clk_src = {
 };
 
 static struct clk_rcg2 gcc_qupv3_i2c_s9_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x17104,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1048,6 +1222,16 @@ static const struct freq_tbl ftbl_gcc_qupv3_wrap2_ibi_ctrl_0_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_qupv3_wrap2_ibi_ctrl_0_clk_src = {
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX, DT_PMDOMAIN_MX,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 37500000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+		},
+		.num_rates = 1,
+	},
 	.cmd_rcgr = 0x1e9d4,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1246,6 +1430,17 @@ static const struct freq_tbl ftbl_gcc_sdcc2_apps_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_sdcc2_apps_clk_src = {
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX, DT_PMDOMAIN_MX,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 100000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 202000000, RPMH_REGULATOR_LEVEL_SVS_L1 },
+		},
+		.num_rates = 2,
+	},
 	.cmd_rcgr = 0x14018,
 	.mnd_width = 8,
 	.hid_width = 5,
@@ -1268,6 +1463,16 @@ static const struct freq_tbl ftbl_gcc_sdcc4_apps_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_sdcc4_apps_clk_src = {
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX, DT_PMDOMAIN_MX,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 75000000, RPMH_REGULATOR_LEVEL_LOW_SVS },
+		},
+		.num_rates = 1,
+	},
 	.cmd_rcgr = 0x16018,
 	.mnd_width = 8,
 	.hid_width = 5,
@@ -1291,6 +1496,7 @@ static const struct freq_tbl ftbl_gcc_ufs_phy_axi_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_ufs_phy_axi_clk_src = {
+	.clkr.dvfs_data = &gcc_ufs_phy_axi_clk_src_dvfs,
 	.cmd_rcgr = 0x77030,
 	.mnd_width = 8,
 	.hid_width = 5,
@@ -1313,6 +1519,7 @@ static const struct freq_tbl ftbl_gcc_ufs_phy_ice_core_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_ufs_phy_ice_core_clk_src = {
+	.clkr.dvfs_data = &gcc_ufs_phy_axi_clk_src_dvfs,
 	.cmd_rcgr = 0x77080,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1334,6 +1541,7 @@ static const struct freq_tbl ftbl_gcc_ufs_phy_phy_aux_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_ufs_phy_phy_aux_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x770b4,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1349,6 +1557,7 @@ static struct clk_rcg2 gcc_ufs_phy_phy_aux_clk_src = {
 };
 
 static struct clk_rcg2 gcc_ufs_phy_unipro_core_clk_src = {
+	.clkr.dvfs_data = &gcc_ufs_phy_axi_clk_src_dvfs,
 	.cmd_rcgr = 0x77098,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1372,6 +1581,19 @@ static const struct freq_tbl ftbl_gcc_usb30_prim_master_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_usb30_prim_master_clk_src = {
+	.clkr.dvfs_data = &(const struct qcom_clk_dvfs_data) {
+		.pd_indices = (const unsigned int[]) {
+			DT_PMDOMAIN_CX, DT_PMDOMAIN_MX,
+		},
+		.num_pd_indices = 2,
+		.rates = (const struct qcom_clk_dvfs_rate[]) {
+			{ 66666667, RPMH_REGULATOR_LEVEL_LOW_SVS },
+			{ 133333333, RPMH_REGULATOR_LEVEL_SVS },
+			{ 200000000, RPMH_REGULATOR_LEVEL_NOM },
+			{ 240000000, RPMH_REGULATOR_LEVEL_TURBO },
+		},
+		.num_rates = 4,
+	},
 	.cmd_rcgr = 0x3902c,
 	.mnd_width = 8,
 	.hid_width = 5,
@@ -1387,6 +1609,7 @@ static struct clk_rcg2 gcc_usb30_prim_master_clk_src = {
 };
 
 static struct clk_rcg2 gcc_usb30_prim_mock_utmi_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x39044,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1402,6 +1625,7 @@ static struct clk_rcg2 gcc_usb30_prim_mock_utmi_clk_src = {
 };
 
 static struct clk_rcg2 gcc_usb3_prim_phy_aux_clk_src = {
+	.clkr.dvfs_data = &gcc_qupv3_i2c_s0_clk_src_dvfs,
 	.cmd_rcgr = 0x39070,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -1626,6 +1850,26 @@ static struct clk_branch gcc_cnoc_pcie_sf_axi_clk = {
 		.enable_mask = BIT(6),
 		.hw.init = &(const struct clk_init_data) {
 			.name = "gcc_cnoc_pcie_sf_axi_clk",
+			.ops = &clk_branch2_ops,
+		},
+	},
+};
+
+static struct clk_branch gcc_cpuss_ubwcp_clk = {
+	.halt_reg = 0x63000,
+	.halt_check = BRANCH_HALT_VOTED,
+	.hwcg_reg = 0x63000,
+	.hwcg_bit = 1,
+	.clkr = {
+		.enable_reg = 0x63000,
+		.enable_mask = BIT(0),
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gcc_cpuss_ubwcp_clk",
+			.parent_hws = (const struct clk_hw *[]) {
+				&gcc_cpuss_ubwcp_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -3438,6 +3682,8 @@ static struct gdsc pcie_0_gdsc = {
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.required_pds = gcc_sm8650_cx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_cx_block_pd_indices),
 };
 
 static struct gdsc pcie_0_phy_gdsc = {
@@ -3449,6 +3695,8 @@ static struct gdsc pcie_0_phy_gdsc = {
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.required_pds = gcc_sm8650_mx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_mx_block_pd_indices),
 };
 
 static struct gdsc pcie_1_gdsc = {
@@ -3460,6 +3708,8 @@ static struct gdsc pcie_1_gdsc = {
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.required_pds = gcc_sm8650_cx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_cx_block_pd_indices),
 };
 
 static struct gdsc pcie_1_phy_gdsc = {
@@ -3471,6 +3721,8 @@ static struct gdsc pcie_1_phy_gdsc = {
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.required_pds = gcc_sm8650_mx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_mx_block_pd_indices),
 };
 
 static struct gdsc ufs_phy_gdsc = {
@@ -3480,6 +3732,8 @@ static struct gdsc ufs_phy_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.required_pds = gcc_sm8650_cx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_cx_block_pd_indices),
 };
 
 static struct gdsc ufs_mem_phy_gdsc = {
@@ -3489,6 +3743,8 @@ static struct gdsc ufs_mem_phy_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.required_pds = gcc_sm8650_mx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_mx_block_pd_indices),
 };
 
 static struct gdsc usb30_prim_gdsc = {
@@ -3507,6 +3763,8 @@ static struct gdsc usb3_phy_gdsc = {
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.required_pds = gcc_sm8650_mx_block_pd_indices,
+	.num_required_pds = ARRAY_SIZE(gcc_sm8650_mx_block_pd_indices),
 };
 
 static struct clk_regmap *gcc_sm8650_clocks[] = {
@@ -3520,6 +3778,8 @@ static struct clk_regmap *gcc_sm8650_clocks[] = {
 	[GCC_CFG_NOC_PCIE_ANOC_AHB_CLK] = &gcc_cfg_noc_pcie_anoc_ahb_clk.clkr,
 	[GCC_CFG_NOC_USB3_PRIM_AXI_CLK] = &gcc_cfg_noc_usb3_prim_axi_clk.clkr,
 	[GCC_CNOC_PCIE_SF_AXI_CLK] = &gcc_cnoc_pcie_sf_axi_clk.clkr,
+	[GCC_CPUSS_UBWCP_CLK] = &gcc_cpuss_ubwcp_clk.clkr,
+	[GCC_CPUSS_UBWCP_CLK_SRC] = &gcc_cpuss_ubwcp_clk_src.clkr,
 	[GCC_DDRSS_GPU_AXI_CLK] = &gcc_ddrss_gpu_axi_clk.clkr,
 	[GCC_DDRSS_PCIE_SF_QTB_CLK] = &gcc_ddrss_pcie_sf_qtb_clk.clkr,
 	[GCC_DISP_HF_AXI_CLK] = &gcc_disp_hf_axi_clk.clkr,
@@ -3815,6 +4075,7 @@ static const struct qcom_cc_desc gcc_sm8650_desc = {
 	.gdscs = gcc_sm8650_gdscs,
 	.num_gdscs = ARRAY_SIZE(gcc_sm8650_gdscs),
 	.use_rpm = true,
+	.num_dvfs_rail_voters = 3,
 };
 
 static const struct of_device_id gcc_sm8650_match_table[] = {
