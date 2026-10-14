@@ -65,17 +65,11 @@ static const struct dma_buf_ops msm_gem_prime_dmabuf_ops =  {
 struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 					    struct dma_buf *buf)
 {
-	if (buf->ops == &msm_gem_prime_dmabuf_ops) {
-		struct drm_gem_object *obj = buf->priv;
-		if (obj->dev == dev) {
-			/*
-			 * Importing dmabuf exported from our own gem increases
-			 * refcount on gem itself instead of f_count of dmabuf.
-			 */
-			drm_gem_object_get(obj);
-			return obj;
-		}
-	}
+	struct drm_gem_object *obj;
+
+	obj = drm_gem_prime_self_import(dev, buf, &msm_gem_prime_dmabuf_ops);
+	if (obj)
+		return obj;
 
 	return drm_gem_prime_import(dev, buf);
 }
