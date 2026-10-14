@@ -339,17 +339,9 @@ struct drm_gem_object *virtgpu_gem_prime_import(struct drm_device *dev,
 	struct drm_gem_object *obj;
 	int ret;
 
-	if (buf->ops == &virtgpu_dmabuf_ops.ops) {
-		obj = buf->priv;
-		if (obj->dev == dev) {
-			/*
-			 * Importing dmabuf exported from our own gem increases
-			 * refcount on gem itself instead of f_count of dmabuf.
-			 */
-			drm_gem_object_get(obj);
-			return obj;
-		}
-	}
+	obj = drm_gem_prime_self_import(dev, buf, &virtgpu_dmabuf_ops.ops);
+	if (obj)
+		return obj;
 
 	if (!vgdev->has_resource_blob)
 		return drm_gem_prime_import(dev, buf);
