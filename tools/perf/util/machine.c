@@ -2991,7 +2991,13 @@ check_calls:
 
 		usr_idx = callchain_param.order == ORDER_CALLEE ? j-2 : j-1;
 
-		if (usr_idx >= 0 && chain->ips[usr_idx] == PERF_CONTEXT_USER) {
+		/*
+		 * Finding the leaf frame caller needs a DWARF unwind, and the
+		 * unwinder looks up the symbol of every frame it visits. Skip
+		 * it when the caller asked for maps only, as for build-id
+		 * marking, so that no symbol tables are loaded.
+		 */
+		if (symbols && usr_idx >= 0 && chain->ips[usr_idx] == PERF_CONTEXT_USER) {
 
 			leaf_frame_caller = get_leaf_frame_caller(sample, thread, usr_idx);
 
