@@ -1970,6 +1970,18 @@ int rc_register_device(struct rc_dev *dev)
 	return 0;
 
 out_rx:
+	/*
+	 * device_add() has succeeded, so userspace may read the uevent
+	 * file and access rc_map.name. Take dev->lock and clear
+	 * registered, as rc_unregister_device() does, before any
+	 * resources are released below.
+	 */
+	mutex_lock(&dev->lock);
+	if (dev->users && dev->close)
+		dev->close(dev);
+	dev->registered = false;
+	mutex_unlock(&dev->lock);
+
 	rc_free_rx_device(dev);
 out_lirc:
 	if (dev->allowed_protocols != RC_PROTO_BIT_CEC)
