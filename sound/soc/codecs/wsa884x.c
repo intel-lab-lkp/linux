@@ -742,11 +742,13 @@ struct wsa884x_priv {
 	bool hw_init;
 	/*
 	 * Protects temperature reading code (related to speaker protection) and
-	 * fields: temperature and pa_on.
+	 * fields: temperature, pa_on, user_mute and trigger_mute.
 	 */
 	struct mutex sp_lock;
 	unsigned int temperature;
 	bool pa_on;
+	bool user_mute;
+	bool trigger_mute;
 };
 
 enum {
@@ -1731,10 +1733,52 @@ static const struct snd_soc_dapm_widget wsa884x_dapm_widgets[] = {
 
 static const DECLARE_TLV_DB_SCALE(pa_gain, -900, 150, -900);
 
+static void wsa884x_set_mute(struct snd_soc_component *component, bool mute)
+{
+	snd_soc_component_write_field(component, WSA884X_DRE_CTL_1,
+				      WSA884X_DRE_CTL_1_CSR_GAIN_EN_MASK,
+				      mute ? 0x0 : 0x1);
+	snd_soc_component_write_field(component, WSA884X_PA_FSM_EN,
+				      WSA884X_PA_FSM_EN_GLOBAL_PA_EN_MASK,
+				      mute ? 0x0 : 0x1);
+}
+
+static int wsa884x_get_spk_mute(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct wsa884x_priv *wsa884x = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&wsa884x->sp_lock);
+	ucontrol->value.integer.value[0] = !wsa884x->user_mute;
+
+	return 0;
+}
+
+static int wsa884x_put_spk_mute(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct wsa884x_priv *wsa884x = snd_soc_component_get_drvdata(component);
+	bool mute = !ucontrol->value.integer.value[0];
+
+	guard(mutex)(&wsa884x->sp_lock);
+	if (wsa884x->user_mute == mute)
+		return 0;
+
+	wsa884x->user_mute = mute;
+	if (wsa884x->pa_on)
+		wsa884x_set_mute(component, mute || wsa884x->trigger_mute);
+
+	return 1;
+}
+
 static const struct snd_kcontrol_new wsa884x_snd_controls[] = {
 	SOC_SINGLE_RANGE_TLV("PA Volume", WSA884X_DRE_CTL_1,
 			     WSA884X_DRE_CTL_1_CSR_GAIN_SHIFT,
 			     0x0, 0x1f, 1, pa_gain),
+	SOC_SINGLE_BOOL_EXT("Speaker Switch", 0,
+			    wsa884x_get_spk_mute, wsa884x_put_spk_mute),
 	SOC_ENUM_EXT("WSA MODE", wsa884x_dev_mode_enum,
 		     wsa884x_dev_mode_get, wsa884x_dev_mode_put),
 	SOC_SINGLE_EXT("DAC Switch", WSA884X_PORT_DAC, 0, 1, 0,
@@ -1802,23 +1846,11 @@ static int wsa884x_hw_free(struct snd_pcm_substream *substream,
 static int wsa884x_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct snd_soc_component *component = dai->component;
+	struct wsa884x_priv *wsa884x = snd_soc_component_get_drvdata(component);
 
-	if (mute) {
-		snd_soc_component_write_field(component, WSA884X_DRE_CTL_1,
-					      WSA884X_DRE_CTL_1_CSR_GAIN_EN_MASK,
-					      0x0);
-		snd_soc_component_write_field(component, WSA884X_PA_FSM_EN,
-					      WSA884X_PA_FSM_EN_GLOBAL_PA_EN_MASK,
-					      0x0);
-
-	} else {
-		snd_soc_component_write_field(component, WSA884X_DRE_CTL_1,
-					      WSA884X_DRE_CTL_1_CSR_GAIN_EN_MASK,
-					      0x1);
-		snd_soc_component_write_field(component, WSA884X_PA_FSM_EN,
-					      WSA884X_PA_FSM_EN_GLOBAL_PA_EN_MASK,
-					      0x1);
-	}
+	guard(mutex)(&wsa884x->sp_lock);
+	wsa884x->trigger_mute = mute;
+	wsa884x_set_mute(component, mute || wsa884x->user_mute);
 
 	return 0;
 }
@@ -2077,6 +2109,7 @@ static int wsa884x_probe(struct sdw_slave *pdev,
 	wsa884x->slave = pdev;
 	wsa884x->dev = dev;
 	wsa884x->dev_mode = WSA884X_SPEAKER;
+	wsa884x->trigger_mute = true;
 	wsa884x->sconfig.ch_count = 1;
 	wsa884x->sconfig.bps = 1;
 	wsa884x->sconfig.direction = SDW_DATA_DIR_RX;
