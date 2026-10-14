@@ -338,6 +338,12 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
 	u32 reg, val;
 	int ret;
 
+	/* ADI only supports 4-byte register accesses */
+	if (t->len < 4) {
+		dev_err(sadi->dev, "invalid transfer length %u\n", t->len);
+		return -EINVAL;
+	}
+
 	if (t->rx_buf) {
 		reg = *(u32 *)t->rx_buf;
 		ret = sprd_adi_read(sadi, reg, &val);
