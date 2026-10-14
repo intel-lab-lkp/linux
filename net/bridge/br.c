@@ -441,6 +441,8 @@ static int __init br_init(void)
 	if (err)
 		goto err_out2;
 
+	br_nf_utils_init();
+
 	err = register_netdevice_notifier(&br_device_notifier);
 	if (err)
 		goto err_out3;
@@ -474,6 +476,7 @@ err_out5:
 err_out4:
 	unregister_netdevice_notifier(&br_device_notifier);
 err_out3:
+	br_nf_utils_fini();
 	br_nf_core_fini();
 err_out2:
 	unregister_pernet_subsys(&br_net_ops);
@@ -496,6 +499,7 @@ static void __exit br_deinit(void)
 
 	rcu_barrier(); /* Wait for completion of call_rcu()'s */
 
+	br_nf_utils_fini();
 	br_nf_core_fini();
 	br_fdb_fini();
 }

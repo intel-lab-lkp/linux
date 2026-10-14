@@ -127,6 +127,8 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 
 	switch (route->tuple[dir].xmit_type) {
 	case FLOW_OFFLOAD_XMIT_DIRECT:
+		flow_tuple->bridge_path = route->tuple[dir].out.bridge_path;
+
 		if (route->tuple[!dir].in.num_tuns) {
 			flow_tuple->dst_cache = dst;
 			flow_tuple->dst_cookie =
@@ -572,6 +574,51 @@ static void nf_flow_table_extend_ct_timeout(struct nf_conn *ct)
 	nf_ct_put(ct);
 }
 
+static bool nf_flow_dst_valid(struct nf_flowtable *flow_table,
+			      struct flow_offload *flow, int dir)
+{
+	struct flow_offload_tuple *this_tuple = &flow->tuplehash[dir].tuple;
+	struct net *net = read_pnet(&flow_table->net);
+	struct flow_offload_tuple *other_tuple;
+	struct nf_br_utils *br_utils;
+	__u16 vid = 0;
+	bool valid;
+
+	switch (this_tuple->xmit_type) {
+	case FLOW_OFFLOAD_XMIT_NEIGH:
+		valid = nf_flow_dst_check(this_tuple);
+		break;
+	case FLOW_OFFLOAD_XMIT_DIRECT:
+		if (!this_tuple->bridge_path) {
+			valid = true;
+			break;
+		}
+		other_tuple = &flow->tuplehash[!dir].tuple;
+
+		rcu_read_lock();
+		br_utils = rcu_dereference(nf_br_utils_hook);
+		if (!br_utils) {
+			rcu_read_unlock();
+			valid = true;
+			break;
+		}
+
+		if (other_tuple->encap[0].proto == htons(ETH_P_8021Q) ||
+		    other_tuple->encap[0].proto == htons(ETH_P_8021AD))
+			vid = other_tuple->encap[0].id;
+
+		valid = br_utils->fdb_valid_dst(net, this_tuple->out.ifidx,
+						this_tuple->out.h_dest, vid);
+		rcu_read_unlock();
+		break;
+	default:
+		valid = true;
+		break;
+	}
+
+	return valid;
+}
+
 static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 				    struct flow_offload *flow, void *data)
 {
@@ -584,8 +631,8 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 
 	if (nf_flow_has_expired(flow) ||
 	    nf_ct_is_dying(flow->ct) ||
-	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple) ||
-	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple) ||
+	    !nf_flow_dst_valid(flow_table, flow, FLOW_OFFLOAD_DIR_ORIGINAL) ||
+	    !nf_flow_dst_valid(flow_table, flow, FLOW_OFFLOAD_DIR_REPLY) ||
 	    nf_flow_custom_gc(flow_table, flow)) {
 		flow_offload_teardown(flow);
 		teardown = true;
