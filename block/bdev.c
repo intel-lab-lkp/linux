@@ -1167,10 +1167,41 @@ void bdev_release(struct file *bdev_file)
 	 * of the world and we want to avoid long (could be several minute)
 	 * syncs while holding the mutex.
 	 */
-	if (atomic_read(&bdev->bd_openers) == 1)
-		sync_blockdev(bdev);
-
 	mutex_lock(&disk->open_mutex);
+ retry:
+	if (bdev_is_partition(bdev)) {
+		if (atomic_read(&bdev->bd_openers) == 1) {
+			bdev->bdev_syncer = current;
+			mutex_unlock(&disk->open_mutex);
+			sync_blockdev(bdev);
+			/*
+			 * Always sync the whole disk despite we need to sync
+			 * only when we're the last one, for we can't serialize
+			 * concurrent closing of multiple partitions on the
+			 * same disk using open_mutex.
+			 */
+			sync_blockdev(bdev_whole(bdev));
+			mutex_lock(&disk->open_mutex);
+			if (bdev->bdev_syncer != current)
+				goto retry;
+		} else {
+			/* Mark sync_blockdev() being possibly raced. */
+			bdev->bdev_syncer = NULL;
+		}
+	} else {
+		if (atomic_read(&bdev->bd_openers) == 1) {
+			bdev->bdev_syncer = current;
+			mutex_unlock(&disk->open_mutex);
+			sync_blockdev(bdev);
+			mutex_lock(&disk->open_mutex);
+			if (bdev->bdev_syncer != current)
+				goto retry;
+		} else {
+			/* Mark sync_blockdev() being possibly raced. */
+			bdev->bdev_syncer = NULL;
+		}
+	}
+
 	bdev_yield_write_access(bdev_file);
 
 	if (holder)
