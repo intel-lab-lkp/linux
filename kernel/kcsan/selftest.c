@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/kcsan-checks.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/printk.h>
 #include <linux/random.h>
 #include <linux/sched.h>
@@ -96,6 +97,33 @@ static bool __init test_matching_access(void)
 	 * returns for all accesses of size 0.
 	 */
 	if (WARN_ON(!matching_access(8, 8, 12, 0)))
+		return false;
+
+	return true;
+}
+
+/* Test whether an access contains the selected target byte. */
+static bool __init test_target_matching(void)
+{
+	const unsigned long target = 0x1004;
+
+	if (WARN_ON(!kcsan_target_matches(target, 0x1004, 1)))
+		return false;
+	if (WARN_ON(!kcsan_target_matches(target, 0x1000, 8)))
+		return false;
+	if (WARN_ON(kcsan_target_matches(target, 0x1000, 4)))
+		return false;
+	if (WARN_ON(kcsan_target_matches(target, 0x1005, 1)))
+		return false;
+	if (WARN_ON(kcsan_target_matches(target, 0x1004, 0)))
+		return false;
+	if (WARN_ON(!kcsan_target_matches(ULONG_MAX, ULONG_MAX, 1)))
+		return false;
+	if (WARN_ON(!kcsan_target_matches(ULONG_MAX, ULONG_MAX - 3, 4)))
+		return false;
+	if (WARN_ON(kcsan_target_matches(ULONG_MAX, ULONG_MAX - 1, 1)))
+		return false;
+	if (WARN_ON(kcsan_target_matches(0, ULONG_MAX - 1, 4)))
 		return false;
 
 	return true;
@@ -251,6 +279,7 @@ static int __init kcsan_selftest(void)
 
 	RUN_TEST(test_encode_decode);
 	RUN_TEST(test_matching_access);
+	RUN_TEST(test_target_matching);
 	RUN_TEST(test_barrier);
 
 	pr_info("selftest: %d/%d tests passed\n", passed, total);
