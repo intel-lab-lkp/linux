@@ -2229,7 +2229,9 @@ update_parent_effective:
 		 * cpuset if the parent's effective_cpus changes.
 		 */
 		if ((cp != cs) && old_prs) {
-			switch (parent->partition_root_state) {
+			int parent_prs = parent->partition_root_state;
+
+			switch (parent_prs) {
 			case PRS_ROOT:
 			case PRS_ISOLATED:
 				update_parent = true;
@@ -2238,11 +2240,18 @@ update_parent_effective:
 			default:
 				/*
 				 * When parent is not a partition root or is
-				 * invalid, child partition roots become
-				 * invalid too.
+				 * invalid, child partition roots become invalid
+				 * too. For an isolated partition with root
+				 * partition parent, isolated_cpus_updated()
+				 * is called to update isolated_cpus.
 				 */
-				if (is_partition_valid(cp))
-					new_prs = -cp->partition_root_state;
+				if (is_partition_valid(cp)) {
+					new_prs = -old_prs;
+					if ((old_prs == PRS_ISOLATED) &&
+					    (parent_prs == -PRS_ROOT))
+						isolated_cpus_update(old_prs, new_prs,
+								     cp->effective_xcpus);
+				}
 				WRITE_ONCE(cp->prs_err,
 					   is_partition_invalid(parent)
 					   ? PERR_INVPARENT : PERR_NOTPART);
