@@ -496,13 +496,16 @@ static int max77620_pm_power_off(struct sys_off_data *data)
 
 static int max77620_probe(struct i2c_client *client)
 {
-	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+	const enum max77620_chip_id *id = i2c_get_match_data(client);
 	const struct regmap_config *rmap_config;
 	struct max77620_chip *chip;
 	struct regmap_irq_chip *chip_desc;
 	const struct mfd_cell *mfd_cells;
 	int n_mfd_cells;
 	int ret;
+
+	if (!id)
+		return -ENODEV;
 
 	chip = devm_kzalloc(&client->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
@@ -519,7 +522,7 @@ static int max77620_probe(struct i2c_client *client)
 
 	chip->dev = &client->dev;
 	chip->chip_irq = client->irq;
-	chip->chip_id = (enum max77620_chip_id)id->driver_data;
+	chip->chip_id = *id;
 
 	switch (chip->chip_id) {
 	case MAX77620:
@@ -693,12 +696,27 @@ out:
 	return 0;
 }
 
+static const enum max77620_chip_id max77620_chip_ids[] = {
+	[MAX77620] = MAX77620,
+	[MAX20024] = MAX20024,
+	[MAX77663] = MAX77663,
+};
+
 static const struct i2c_device_id max77620_id[] = {
-	{"max77620", MAX77620},
-	{"max20024", MAX20024},
-	{"max77663", MAX77663},
+	{"max77620", (kernel_ulong_t)&max77620_chip_ids[MAX77620]},
+	{"max20024", (kernel_ulong_t)&max77620_chip_ids[MAX20024]},
+	{"max77663", (kernel_ulong_t)&max77620_chip_ids[MAX77663]},
 	{},
 };
+MODULE_DEVICE_TABLE(i2c, max77620_id);
+
+static const struct of_device_id max77620_of_match[] = {
+	{ .compatible = "maxim,max77620", .data = &max77620_chip_ids[MAX77620] },
+	{ .compatible = "maxim,max20024", .data = &max77620_chip_ids[MAX20024] },
+	{ .compatible = "maxim,max77663", .data = &max77620_chip_ids[MAX77663] },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, max77620_of_match);
 
 static DEFINE_SIMPLE_DEV_PM_OPS(max77620_pm_ops,
 				max77620_i2c_suspend, max77620_i2c_resume);
@@ -706,6 +724,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(max77620_pm_ops,
 static struct i2c_driver max77620_driver = {
 	.driver = {
 		.name = "max77620",
+		.of_match_table = max77620_of_match,
 		.pm = pm_sleep_ptr(&max77620_pm_ops),
 	},
 	.probe = max77620_probe,
