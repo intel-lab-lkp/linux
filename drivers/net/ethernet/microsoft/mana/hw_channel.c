@@ -820,8 +820,10 @@ void mana_hwc_destroy_channel(struct gdma_context *gc)
 	 */
 	if (gc->max_num_cqs > 0) {
 		mana_smc_teardown_hwc(&gc->shm_channel, false);
-		gc->max_num_cqs = 0;
+		WRITE_ONCE(gc->max_num_cqs, 0);
 	}
+
+	synchronize_rcu();
 
 	if (hwc->txq)
 		mana_hwc_destroy_wq(hwc, hwc->txq);
