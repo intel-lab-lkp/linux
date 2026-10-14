@@ -768,16 +768,12 @@ struct dma_buf *tegra_gem_prime_export(struct drm_gem_object *gem,
 struct drm_gem_object *tegra_gem_prime_import(struct drm_device *drm,
 					      struct dma_buf *buf)
 {
+	struct drm_gem_object *gem;
 	struct tegra_bo *bo;
 
-	if (buf->ops == &tegra_gem_prime_dmabuf_ops) {
-		struct drm_gem_object *gem = buf->priv;
-
-		if (gem->dev == drm) {
-			drm_gem_object_get(gem);
-			return gem;
-		}
-	}
+	gem = drm_gem_prime_self_import(drm, buf, &tegra_gem_prime_dmabuf_ops);
+	if (gem)
+		return gem;
 
 	bo = tegra_bo_import(drm, buf);
 	if (IS_ERR(bo))
