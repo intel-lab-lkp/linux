@@ -2556,6 +2556,8 @@ static bool dequeue_task_dl(struct rq *rq, struct task_struct *p, int flags)
 	if (task_on_rq_migrating(p))
 		flags |= DEQUEUE_MIGRATING;
 
+	if (on_dl_rq(&p->dl))
+		update_stats_dequeue_dl(&rq->dl, &p->dl, flags);
 	dequeue_dl_entity(&p->dl, flags);
 	if (!p->dl.dl_throttled && !dl_server(&p->dl))
 		dequeue_pushable_dl_task(rq, p);
