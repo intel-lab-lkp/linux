@@ -37,6 +37,7 @@
  * @level_count:	Number of levels supported by the power domain. max
  *			being 16 (0 - 15)
  * @enabled:		true if the power domain is enabled
+ * @parent_flags:	configuration flags for the GenPD parent relationship
  * @res_name:		Resource name used for cmd-db lookup
  * @addr:		Resource address as looped up using resource name from
  *			cmd-db
@@ -54,6 +55,7 @@ struct rpmhpd {
 	u32		level[RPMH_ARC_MAX_LEVELS];
 	size_t		level_count;
 	bool		enabled;
+	unsigned int	parent_flags;
 	const char	*res_name;
 	u32		addr;
 	bool		state_synced;
@@ -154,6 +156,7 @@ static struct rpmhpd mmcx_w_cx_parent = {
 	.pd = { .name = "mmcx", },
 	.peer = &mmcx_ao_w_cx_parent,
 	.parent = &cx.pd,
+	.parent_flags = GENPD_SUBDOMAIN_NO_PERF_STATE_PROPAGATION,
 	.res_name = "mmcx.lvl",
 };
 
@@ -162,6 +165,7 @@ static struct rpmhpd mmcx_ao_w_cx_parent = {
 	.active_only = true,
 	.peer = &mmcx_w_cx_parent,
 	.parent = &cx_ao.pd,
+	.parent_flags = GENPD_SUBDOMAIN_NO_PERF_STATE_PROPAGATION,
 	.res_name = "mmcx.lvl",
 };
 
@@ -1223,9 +1227,13 @@ static int rpmhpd_probe(struct platform_device *pdev)
 	for (i = 0; i < num_pds; i++) {
 		if (!rpmhpds[i])
 			continue;
-		if (rpmhpds[i]->parent)
-			pm_genpd_add_subdomain(rpmhpds[i]->parent,
-					       &rpmhpds[i]->pd);
+		if (rpmhpds[i]->parent) {
+			ret = pm_genpd_add_subdomain_with_flags(rpmhpds[i]->parent,
+							        &rpmhpds[i]->pd,
+							        rpmhpds[i]->parent_flags);
+			if (ret)
+				return ret;
+		}
 	}
 
 	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
