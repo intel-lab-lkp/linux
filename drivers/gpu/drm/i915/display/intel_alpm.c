@@ -754,6 +754,9 @@ bool intel_alpm_get_error(struct intel_dp *intel_dp)
 	int ret;
 	u8 val;
 
+	if (!intel_dp->alpm_dpcd)
+		return false;
+
 	ret = drm_dp_dpcd_read_byte(aux, DP_RECEIVER_ALPM_STATUS, &val);
 	if (ret < 0) {
 		drm_err(display->drm, "Error reading ALPM status (%pe)\n", ERR_PTR(ret));
