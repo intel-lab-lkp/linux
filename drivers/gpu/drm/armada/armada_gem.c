@@ -502,18 +502,11 @@ armada_gem_prime_import(struct drm_device *dev, struct dma_buf *buf)
 {
 	struct dma_buf_attachment *attach;
 	struct armada_gem_object *dobj;
+	struct drm_gem_object *obj;
 
-	if (buf->ops == &armada_gem_prime_dmabuf_ops) {
-		struct drm_gem_object *obj = buf->priv;
-		if (obj->dev == dev) {
-			/*
-			 * Importing our own dmabuf(s) increases the
-			 * refcount on the gem object itself.
-			 */
-			drm_gem_object_get(obj);
-			return obj;
-		}
-	}
+	obj = drm_gem_prime_self_import(dev, buf, &armada_gem_prime_dmabuf_ops);
+	if (obj)
+		return obj;
 
 	attach = dma_buf_attach(buf, dev->dev);
 	if (IS_ERR(attach))
