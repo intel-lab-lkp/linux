@@ -47,8 +47,6 @@ ecryptfs_to_hex(char *dst, char *src, size_t src_size)
 	*end = '\0';
 }
 
-extern void ecryptfs_from_hex(char *dst, char *src, int dst_size);
-
 struct ecryptfs_key_record {
 	unsigned char type;
 	size_t enc_key_size;
