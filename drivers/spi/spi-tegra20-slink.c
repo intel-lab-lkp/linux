@@ -315,6 +315,8 @@ static unsigned tegra_slink_fill_tx_fifo_from_client_txbuf(
 		max_n_32bit = min(tspi->curr_dma_words,  tx_empty_count);
 		written_words = max_n_32bit;
 		nbytes = written_words * tspi->bytes_per_word;
+		if (nbytes > t->len - tspi->cur_tx_pos)
+			nbytes = t->len - tspi->cur_tx_pos;
 		for (count = 0; count < max_n_32bit; count++) {
 			u32 x = 0;
 			for (i = 0; nbytes && (i < tspi->bytes_per_word);
@@ -349,9 +351,12 @@ static unsigned int tegra_slink_read_rx_fifo_to_client_rxbuf(
 		tspi->cur_rx_pos += tspi->curr_dma_words * tspi->bytes_per_word;
 		read_words += tspi->curr_dma_words;
 	} else {
+		unsigned int remain = t->len - tspi->cur_rx_pos;
+
 		for (count = 0; count < rx_full_count; count++) {
 			u32 x = tegra_slink_readl(tspi, SLINK_RX_FIFO);
-			for (i = 0; (i < tspi->bytes_per_word); i++)
+			for (i = 0; (i < tspi->bytes_per_word) && remain;
+							i++, remain--)
 				*rx_buf++ = (x >> (i*8)) & 0xFF;
 		}
 		tspi->cur_rx_pos += rx_full_count * tspi->bytes_per_word;
@@ -375,6 +380,10 @@ static void tegra_slink_copy_client_txbuf_to_spi_txbuf(
 		unsigned int count;
 		u8 *tx_buf = (u8 *)t->tx_buf + tspi->cur_tx_pos;
 		unsigned consume = tspi->curr_dma_words * tspi->bytes_per_word;
+		unsigned int remain = t->len - tspi->cur_tx_pos;
+
+		if (consume > remain)
+			consume = remain;
 
 		for (count = 0; count < tspi->curr_dma_words; count++) {
 			u32 x = 0;
@@ -408,10 +417,12 @@ static void tegra_slink_copy_spi_rxbuf_to_client_rxbuf(
 		unsigned int count;
 		unsigned char *rx_buf = t->rx_buf + tspi->cur_rx_pos;
 		u32 rx_mask = ((u32)1 << t->bits_per_word) - 1;
+		unsigned int remain = t->len - tspi->cur_rx_pos;
 
 		for (count = 0; count < tspi->curr_dma_words; count++) {
 			u32 x = tspi->rx_dma_buf[count] & rx_mask;
-			for (i = 0; (i < tspi->bytes_per_word); i++)
+			for (i = 0; (i < tspi->bytes_per_word) && remain;
+							i++, remain--)
 				*rx_buf++ = (x >> (i*8)) & 0xFF;
 		}
 	}
