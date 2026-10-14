@@ -324,6 +324,7 @@ struct mt792x_dev {
 
 	u8 fw_debug;
 	u8 fw_features;
+	u32 wtbl_dump_idx;
 
 	struct mt76_connac_pm pm;
 	struct mt76_connac_coredump coredump;
