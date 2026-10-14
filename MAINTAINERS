@@ -3894,14 +3894,37 @@ F:	drivers/video/fbdev/vt8500lcdfb.*
 F:	drivers/video/fbdev/wm8505fb*
 F:	drivers/video/fbdev/wmt_ge_rops.*
 
-ARM/ZTE ZX29 SOC SUPPORT
+ARM/ZTE ZX SOC SUPPORT
 M:	Stefan Dösinger <stefandoesinger@gmail.com>
+M:	Navid Ghahremani <ghahramani.navid@gmail.com>
 L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
-S:	Odd fixes
+S:	Maintained
 F:	Documentation/arch/arm/zte/
+F:	Documentation/devicetree/bindings/arm/zte/
 F:	Documentation/devicetree/bindings/arm/zte.yaml
+F:	Documentation/devicetree/bindings/clock/zte,zx*
+F:	Documentation/devicetree/bindings/gpio/zte,zx*
+F:	Documentation/devicetree/bindings/net/zte,zx*
+F:	Documentation/devicetree/bindings/pci/zte,zx*
+F:	Documentation/devicetree/bindings/phy/zte,zx*
+F:	Documentation/devicetree/bindings/reset/zte,zx*
+F:	Documentation/devicetree/bindings/spi/zte,zx*
+F:	Documentation/devicetree/bindings/usb/zte,zx*
 F:	arch/arm/boot/dts/zte/
 F:	arch/arm/mach-zte/
+F:	drivers/clk/zte/
+F:	drivers/gpio/gpio-zx*
+F:	drivers/net/ethernet/zte/
+F:	drivers/net/mdio/mdio-zx*
+F:	drivers/net/phy/sanechips.c
+F:	drivers/pci/controller/dwc/pcie-zx*
+F:	drivers/phy/phy-zx*
+F:	drivers/reset/reset-zx*
+F:	drivers/spi/spi-zx*
+F:	include/dt-bindings/clock/zte,zx*
+F:	include/dt-bindings/reset/zte,zx*
+
+
 
 ARM/ZYNQ ARCHITECTURE
 M:	Michal Simek <michal.simek@amd.com>
