@@ -3158,9 +3158,6 @@ retry:
 		return 0;
 	}
 
-	if (is_migration_disabled(next_task))
-		return 0;
-
 	if (WARN_ON(next_task == rq->curr))
 		return 0;
 
