@@ -9,7 +9,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
-#include <linux/irqchip/chained_irq.h>
+#include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -123,7 +123,7 @@ struct altera_pcie_ops {
 			   unsigned int devfn, int where, int size, u32 *value);
 	int (*ep_write_cfg)(struct altera_pcie *pcie, u8 busno,
 			    unsigned int devfn, int where, int size, u32 value);
-	void (*rp_isr)(struct irq_desc *desc);
+	irqreturn_t (*rp_isr)(int irq, void *data);
 };
 
 struct altera_pcie_data {
@@ -796,18 +796,14 @@ static const struct irq_domain_ops intx_domain_ops = {
 	.xlate = pci_irqd_intx_xlate,
 };
 
-static void altera_pcie_isr(struct irq_desc *desc)
+static irqreturn_t altera_pcie_isr(int irq, void *data)
 {
-	struct irq_chip *chip = irq_desc_get_chip(desc);
-	struct altera_pcie *pcie;
-	struct device *dev;
+	struct altera_pcie *pcie = data;
+	struct device *dev = &pcie->pdev->dev;
+	irqreturn_t handled = IRQ_NONE;
 	unsigned long status;
 	u32 bit;
 	int ret;
-
-	chained_irq_enter(chip, desc);
-	pcie = irq_desc_get_handler_data(desc);
-	dev = &pcie->pdev->dev;
 
 	while ((status = cra_readl(pcie, P2A_INT_STATUS)
 		& P2A_INT_STS_ALL) != 0) {
@@ -819,34 +815,33 @@ static void altera_pcie_isr(struct irq_desc *desc)
 			if (ret)
 				dev_err_ratelimited(dev, "unexpected IRQ, INT%d\n", bit);
 		}
+		handled = IRQ_HANDLED;
 	}
-	chained_irq_exit(chip, desc);
+
+	return handled;
 }
 
-static void aglx_isr(struct irq_desc *desc)
+static irqreturn_t aglx_isr(int irq, void *data)
 {
-	struct irq_chip *chip = irq_desc_get_chip(desc);
-	struct altera_pcie *pcie;
-	struct device *dev;
+	struct altera_pcie *pcie = data;
+	struct device *dev = &pcie->pdev->dev;
 	u32 status;
 	int ret;
-
-	chained_irq_enter(chip, desc);
-	pcie = irq_desc_get_handler_data(desc);
-	dev = &pcie->pdev->dev;
 
 	status = readl(pcie->hip_base + pcie->pcie_data->port_conf_offset +
 		       pcie->pcie_data->port_irq_status_offset);
 
-	if (status & CFG_AER) {
-		writel(CFG_AER, (pcie->hip_base + pcie->pcie_data->port_conf_offset +
-				 pcie->pcie_data->port_irq_status_offset));
+	if (!(status & CFG_AER))
+		return IRQ_NONE;
 
-		ret = generic_handle_domain_irq(pcie->irq_domain, 0);
-		if (ret)
-			dev_err_ratelimited(dev, "unexpected IRQ %d\n", pcie->irq);
-	}
-	chained_irq_exit(chip, desc);
+	writel(CFG_AER, (pcie->hip_base + pcie->pcie_data->port_conf_offset +
+			 pcie->pcie_data->port_irq_status_offset));
+
+	ret = generic_handle_domain_irq(pcie->irq_domain, 0);
+	if (ret)
+		dev_err_ratelimited(dev, "unexpected IRQ %d\n", pcie->irq);
+
+	return IRQ_HANDLED;
 }
 
 static int altera_pcie_init_irq_domain(struct altera_pcie *pcie)
@@ -881,7 +876,12 @@ static void altera_pcie_disable_irq(struct altera_pcie *pcie)
 static void altera_pcie_irq_teardown(struct altera_pcie *pcie)
 {
 	altera_pcie_disable_irq(pcie);
-	irq_set_chained_handler_and_data(pcie->irq, NULL, NULL);
+
+	/*
+	 * free_irq() waits for any in-flight parent handler, so it can no
+	 * longer dispatch through pcie->irq_domain below.
+	 */
+	free_irq(pcie->irq, pcie);
 	irq_domain_remove(pcie->irq_domain);
 }
 
@@ -1034,12 +1034,19 @@ static int altera_pcie_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * The chained handler uses pcie->irq_domain, so set it only after the
-	 * INTx domain has been created.
+	 * The handler demultiplexes into pcie->irq_domain, so request the IRQ
+	 * only after the INTx domain has been created. IRQF_NO_THREAD keeps it
+	 * in hardirq context, which generic_handle_domain_irq() requires, and
+	 * IRQF_NO_SUSPEND keeps the cascade available across suspend as the
+	 * chained handler was.
 	 */
-	irq_set_chained_handler_and_data(pcie->irq,
-					 pcie->pcie_data->ops->rp_isr,
-					 pcie);
+	ret = request_irq(pcie->irq, pcie->pcie_data->ops->rp_isr,
+			  IRQF_NO_THREAD | IRQF_NO_SUSPEND, dev_name(dev),
+			  pcie);
+	if (ret) {
+		dev_err(dev, "Failed to request IRQ %d\n", pcie->irq);
+		goto err_remove_domain;
+	}
 
 	if (pcie->pcie_data->version == ALTERA_PCIE_V1 ||
 	    pcie->pcie_data->version == ALTERA_PCIE_V2) {
@@ -1066,6 +1073,11 @@ static int altera_pcie_probe(struct platform_device *pdev)
 
 err_teardown_irq:
 	altera_pcie_irq_teardown(pcie);
+
+	return ret;
+
+err_remove_domain:
+	irq_domain_remove(pcie->irq_domain);
 
 	return ret;
 }
