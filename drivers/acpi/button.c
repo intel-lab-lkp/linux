@@ -468,12 +468,25 @@ static void acpi_lid_notify(acpi_handle handle, u32 event, void *data)
 	acpi_lid_update_state(button, true);
 }
 
+static int acpi_button_evaluate_state(acpi_handle handle)
+{
+	unsigned long long state;
+	acpi_status status;
+
+	status = acpi_evaluate_integer(handle, "_PSB", NULL, &state);
+	if (ACPI_FAILURE(status))
+		return -ENODEV;
+
+	return !!state;
+}
+
 static void acpi_button_notify(acpi_handle handle, u32 event, void *data)
 {
 	struct acpi_button *button = data;
 	struct acpi_device *device = button->adev;
 	struct input_dev *input;
 	int keycode;
+	int state;
 
 	switch (event) {
 	case ACPI_BUTTON_NOTIFY_STATUS:
@@ -494,10 +507,18 @@ static void acpi_button_notify(acpi_handle handle, u32 event, void *data)
 	input = button->input;
 	keycode = test_bit(KEY_SLEEP, input->keybit) ? KEY_SLEEP : KEY_POWER;
 
-	input_report_key(input, keycode, 1);
-	input_sync(input);
-	input_report_key(input, keycode, 0);
-	input_sync(input);
+	state = acpi_button_evaluate_state(device->handle);
+	if (state < 0) {
+		/* No _PSB method, synthesize a press+release */
+		input_report_key(input, keycode, 1);
+		input_sync(input);
+		input_report_key(input, keycode, 0);
+		input_sync(input);
+	} else {
+		/* _PSB returns 1 = pressed, 0 = released */
+		input_report_key(input, keycode, state ? 1 : 0);
+		input_sync(input);
+	}
 
 	acpi_bus_generate_netlink_event(button->class, dev_name(&device->dev),
 					event, ++button->pushed);
