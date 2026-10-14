@@ -1976,7 +1976,6 @@ static void uvc_delete(struct kref *kref)
 		struct uvc_streaming *streaming;
 
 		streaming = list_entry(p, struct uvc_streaming, list);
-		usb_driver_release_interface(&uvc_driver, streaming->intf);
 		uvc_stream_delete(streaming);
 	}
 
@@ -2024,6 +2023,18 @@ static void uvc_unregister_video(struct uvc_device *dev)
 	if (media_devnode_is_registered(dev->mdev.devnode))
 		media_device_unregister(&dev->mdev);
 #endif
+}
+
+/*
+ * Release the streaming interfaces here, not in uvc_delete(): after a USB
+ * reset, a new uvc_device may already have claimed the same interfaces.
+ */
+static void uvc_release_streaming_intfs(struct uvc_device *dev)
+{
+	struct uvc_streaming *stream;
+
+	list_for_each_entry(stream, &dev->streams, list)
+		usb_driver_release_interface(&uvc_driver, stream->intf);
 }
 
 int uvc_register_video_device(struct uvc_device *dev,
@@ -2356,6 +2367,7 @@ static int uvc_probe(struct usb_interface *intf,
 
 error:
 	uvc_unregister_video(dev);
+	uvc_release_streaming_intfs(dev);
 	kref_put(&dev->ref, uvc_delete);
 	return ret;
 }
@@ -2375,6 +2387,7 @@ static void uvc_disconnect(struct usb_interface *intf)
 		return;
 
 	uvc_unregister_video(dev);
+	uvc_release_streaming_intfs(dev);
 	kref_put(&dev->ref, uvc_delete);
 }
 
