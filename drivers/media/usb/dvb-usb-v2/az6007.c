@@ -609,6 +609,14 @@ static int az6007_ci_init(struct dvb_usb_adapter *adap)
 	return 0;
 }
 
+static int az6007_frontend_detach(struct dvb_usb_adapter *adap)
+{
+	struct dvb_usb_device *d = adap_to_d(adap);
+
+	az6007_ci_uninit(d);
+	return 0;
+}
+
 static int az6007_read_mac_addr(struct dvb_usb_adapter *adap, u8 mac[6])
 {
 	struct dvb_usb_device *d = adap_to_d(adap);
@@ -900,6 +908,7 @@ static struct dvb_usb_device_properties az6007_props = {
 	.i2c_algo            = &az6007_i2c_algo,
 	.tuner_attach        = az6007_tuner_attach,
 	.frontend_attach     = az6007_frontend_attach,
+	.frontend_detach     = az6007_frontend_detach,
 	.streaming_ctrl      = az6007_streaming_ctrl,
 	.get_rc_config       = az6007_get_rc_config,
 	.read_mac_address    = az6007_read_mac_addr,
@@ -922,6 +931,7 @@ static struct dvb_usb_device_properties az6007_cablestar_hdci_props = {
 	.i2c_algo            = &az6007_i2c_algo,
 	.tuner_attach        = az6007_tuner_attach,
 	.frontend_attach     = az6007_cablestar_hdci_frontend_attach,
+	.frontend_detach     = az6007_frontend_detach,
 	.streaming_ctrl      = az6007_streaming_ctrl,
 /* ditch get_rc_config as it can't work (TS35 remote, I believe it's rc5) */
 	.get_rc_config       = NULL,
