@@ -654,6 +654,21 @@ static struct notifier_block mce_default_nb = {
 };
 
 /*
+ * These fields are only filled in conditionally, so clear them before each
+ * bank to stop a bank inheriting the previous bank's values.
+ */
+static noinstr void mce_clear_hw_err_fields(struct mce_hw_err *err)
+{
+	struct mce *m = &err->m;
+
+	m->misc     = 0;
+	m->addr     = 0;
+	m->synd     = 0;
+	m->kflags   = 0;
+	err->vendor = (union vendor_info){ };
+}
+
+/*
  * Read ADDR and MISC registers.
  */
 static noinstr void mce_read_aux(struct mce_hw_err *err, int i)
@@ -806,8 +821,7 @@ void machine_check_poll(enum mcp_flags flags, mce_banks_t *b)
 		if (!mce_banks[i].ctl || !test_bit(i, *b))
 			continue;
 
-		m->misc = 0;
-		m->addr = 0;
+		mce_clear_hw_err_fields(&err);
 		m->bank = i;
 
 		barrier();
@@ -1345,8 +1359,7 @@ __mc_scan_banks(struct mce_hw_err *err, struct pt_regs *regs,
 		if (!mce_banks[i].ctl)
 			continue;
 
-		m->misc = 0;
-		m->addr = 0;
+		mce_clear_hw_err_fields(err);
 		m->bank = i;
 
 		m->status = mce_rdmsrq(mca_msr_reg(i, MCA_STATUS));
