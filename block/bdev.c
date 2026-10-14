@@ -1155,6 +1155,7 @@ void bdev_release(struct file *bdev_file)
 	struct block_device *bdev = file_bdev(bdev_file);
 	void *holder = bdev_file->private_data;
 	struct gendisk *disk = bdev->bd_disk;
+	struct block_device *whole;
 
 	/* We failed to open that block device. */
 	if (IS_ERR(holder))
@@ -1167,10 +1168,40 @@ void bdev_release(struct file *bdev_file)
 	 * of the world and we want to avoid long (could be several minute)
 	 * syncs while holding the mutex.
 	 */
-	if (atomic_read(&bdev->bd_openers) == 1)
-		sync_blockdev(bdev);
-
 	mutex_lock(&disk->open_mutex);
+	whole = bdev_is_partition(bdev) ? bdev_whole(bdev) : NULL;
+ retry:
+	if ((whole && atomic_read(&whole->bd_openers) == 1) ||
+	    atomic_read(&bdev->bd_openers) == 1) {
+		bdev->bdev_syncer = current;
+		if (whole)
+			whole->bdev_syncer = current;
+		mutex_unlock(&disk->open_mutex);
+		sync_blockdev(bdev);
+		if (whole)
+			sync_blockdev(whole);
+		mutex_lock(&disk->open_mutex);
+		if (bdev->bdev_syncer != current ||
+		    (whole && whole->bdev_syncer != current))
+			goto retry;
+	} else {
+		/*
+		 * Mark sync_blockdev() being possibly raced.
+		 *
+		 * Theoretically, it is possible for a malicious thread to
+		 * trap a victim thread in an infinite "goto retry;" loop
+		 * by repeatedly calling open() and close(). In practice,
+		 * however, trapping a victim thread in such a loop is
+		 * extremely difficult. This is because the bd_opener count
+		 * remains elevated between open() and close() calls,
+		 * meaning the victim thread will observe bd_opener > 1
+		 * and skip synchronization within just a few retries.
+		 */
+		bdev->bdev_syncer = NULL;
+		if (whole)
+			whole->bdev_syncer = NULL;
+	}
+
 	bdev_yield_write_access(bdev_file);
 
 	if (holder)
