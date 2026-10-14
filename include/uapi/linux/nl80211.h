@@ -1474,6 +1474,11 @@
  *	interface specified in %NL80211_NAN_NDP_ATTR_INIT_NDI must already
  *	exist as a %NL80211_IFTYPE_NAN_DATA interface. Carries
  *	%NL80211_ATTR_NAN_NDP nested with %NL80211_NAN_NDP_ATTR_* fields.
+ * @NL80211_CMD_NAN_NDP_RESPOND: Respond to a received NDP request as
+ *	the responder. Requires %WIPHY_NAN_FLAGS_OFFLOAD_NDP. The NDI
+ *	interface specified in %NL80211_NAN_NDP_ATTR_RESP_NDI must already
+ *	exist as a %NL80211_IFTYPE_NAN_DATA interface. Carries
+ *	%NL80211_ATTR_NAN_NDP nested with %NL80211_NAN_NDP_ATTR_* fields.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1758,6 +1763,7 @@ enum nl80211_commands {
 	NL80211_CMD_UPDATE_BEACON,
 
 	NL80211_CMD_NAN_NDP_INITIATE,
+	NL80211_CMD_NAN_NDP_RESPOND,
 
 	/* add new commands above here */
 
@@ -8105,6 +8111,11 @@ enum nl80211_nan_conf_attributes {
  *	interface identifier. Included as NDPE TLV type 0 when present.
  * @NL80211_NAN_NDP_ATTR_NDPE: flag. Use NDPE attribute instead of NDP
  *	attribute when peer supports NDPE.
+ * @NL80211_NAN_NDP_ATTR_ACCEPT: flag. If present in
+ *	%NL80211_CMD_NAN_NDP_RESPOND, the NDP is accepted. If absent, it is
+ *	rejected.
+ * @NL80211_NAN_NDP_ATTR_REASON: (u8) Termination or rejection reason
+ *	code (enum nan_reason from the Wi-Fi Aware Specification).
  * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
  * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
  */
@@ -8124,6 +8135,8 @@ enum nl80211_nan_ndp_attributes {
 	NL80211_NAN_NDP_ATTR_GTK_CIPHER,
 	NL80211_NAN_NDP_ATTR_IPV6_INTF_ID,
 	NL80211_NAN_NDP_ATTR_NDPE,
+	NL80211_NAN_NDP_ATTR_ACCEPT,
+	NL80211_NAN_NDP_ATTR_REASON,
 
 	/* keep last */
 	__NL80211_NAN_NDP_ATTR_LAST,
