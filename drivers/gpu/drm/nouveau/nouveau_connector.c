@@ -242,21 +242,17 @@ nouveau_conn_atomic_duplicate_state(struct drm_connector *connector)
 	return &asyc->state;
 }
 
-void
-nouveau_conn_reset(struct drm_connector *connector)
+struct drm_connector_state *
+nouveau_conn_atomic_create_state(struct drm_connector *connector)
 {
 	struct nouveau_connector *nv_connector = nouveau_connector(connector);
 	struct nouveau_conn_atom *asyc;
 
 	if (drm_drv_uses_atomic_modeset(connector->dev)) {
 		if (WARN_ON(!(asyc = kzalloc_obj(*asyc))))
-			return;
+			return ERR_PTR(-ENOMEM);
 
-		if (connector->state)
-			nouveau_conn_atomic_destroy_state(connector,
-							  connector->state);
-
-		__drm_atomic_helper_connector_reset(connector, &asyc->state);
+		__drm_atomic_helper_connector_state_init(&asyc->state, connector);
 	} else {
 		asyc = &nv_connector->properties_state;
 	}
@@ -278,6 +274,8 @@ nouveau_conn_reset(struct drm_connector *connector)
 			break;
 		}
 	}
+
+	return &asyc->state;
 }
 
 void
@@ -1230,7 +1228,7 @@ nouveau_connector_helper_funcs = {
 static const struct drm_connector_funcs
 nouveau_connector_funcs = {
 	.dpms = drm_helper_connector_dpms,
-	.reset = nouveau_conn_reset,
+	.atomic_create_state = nouveau_conn_atomic_create_state,
 	.detect = nouveau_connector_detect,
 	.force = nouveau_connector_force,
 	.fill_modes = drm_helper_probe_single_connector_modes,
@@ -1247,7 +1245,7 @@ nouveau_connector_funcs = {
 static const struct drm_connector_funcs
 nouveau_connector_funcs_lvds = {
 	.dpms = drm_helper_connector_dpms,
-	.reset = nouveau_conn_reset,
+	.atomic_create_state = nouveau_conn_atomic_create_state,
 	.detect = nouveau_connector_detect_lvds,
 	.force = nouveau_connector_force,
 	.fill_modes = drm_helper_probe_single_connector_modes,
@@ -1521,7 +1519,12 @@ nouveau_connector_create(struct drm_device *dev, int index)
 		}
 	}
 
-	connector->funcs->reset(connector);
+	connector->state = connector->funcs->atomic_create_state(connector);
+	if (IS_ERR(connector->state)) {
+		ret = PTR_ERR(connector->state);
+		goto drm_conn_err;
+	}
+
 	nouveau_conn_attach_properties(connector);
 
 	/* Default scaling mode */

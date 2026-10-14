@@ -1248,7 +1248,7 @@ nv50_mstc_destroy(struct drm_connector *connector)
 
 static const struct drm_connector_funcs
 nv50_mstc = {
-	.reset = nouveau_conn_reset,
+	.atomic_create_state = nouveau_conn_atomic_create_state,
 	.fill_modes = drm_helper_probe_single_connector_modes,
 	.destroy = nv50_mstc_destroy,
 	.atomic_duplicate_state = nouveau_conn_atomic_duplicate_state,
@@ -1281,8 +1281,11 @@ nv50_mstc_new(struct nv50_mstm *mstm, struct drm_dp_mst_port *port,
 
 	drm_connector_helper_add(&mstc->connector, &nv50_mstc_help);
 
-	mstc->connector.funcs->reset(&mstc->connector);
-	nouveau_conn_attach_properties(&mstc->connector);
+	mstc->connector.state = mstc->connector.funcs->atomic_create_state(&mstc->connector);
+	if (IS_ERR(mstc->connector.state)) {
+		drm_connector_cleanup(&mstc->connector);
+		return PTR_ERR(mstc->connector.state);
+	}
 
 	drm_for_each_crtc(crtc, dev) {
 		if (!(mstm->outp->dcb->heads & drm_crtc_mask(crtc)))
