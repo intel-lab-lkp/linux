@@ -895,24 +895,25 @@ static inline int ip_vs_gather_frags(struct netns_ipvs *ipvs,
 }
 
 static int ip_vs_route_me_harder(struct netns_ipvs *ipvs, int af,
-				 struct sk_buff *skb, unsigned int hooknum)
+				 struct sk_buff *skb,
+				 const struct nf_hook_state *state)
 {
 	if (!sysctl_snat_reroute(ipvs))
 		return 0;
 	/* Reroute replies only to remote clients (FORWARD and LOCAL_OUT) */
-	if (NF_INET_LOCAL_IN == hooknum)
+	if (NF_INET_LOCAL_IN == state->hook)
 		return 0;
 #ifdef CONFIG_IP_VS_IPV6
 	if (af == AF_INET6) {
 		struct dst_entry *dst = skb_dst(skb);
 
 		if (dst->dev && !(dst->dev->flags & IFF_LOOPBACK) &&
-		    ip6_route_me_harder(ipvs->net, skb->sk, skb) != 0)
+		    ip6_route_me_harder(ipvs->net, state->sk, skb) != 0)
 			return 1;
 	} else
 #endif
 		if (!(skb_rtable(skb)->rt_flags & RTCF_LOCAL) &&
-		    ip_route_me_harder(ipvs->net, skb->sk, skb, RTN_LOCAL) != 0)
+		    ip_route_me_harder(ipvs->net, state->sk, skb, RTN_LOCAL) != 0)
 			return 1;
 
 	return 0;
@@ -1029,7 +1030,8 @@ static int handle_response_icmp(int af, struct sk_buff *skb,
 				struct ip_vs_conn *cp,
 				struct ip_vs_protocol *pp,
 				struct ip_vs_iphdr *ciph,
-				unsigned int toff, unsigned int hooknum)
+				unsigned int toff,
+				const struct nf_hook_state *state)
 {
 	int iproto = af == AF_INET6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP;
 	unsigned int verdict = NF_DROP;
@@ -1063,7 +1065,7 @@ static int handle_response_icmp(int af, struct sk_buff *skb,
 		if (!ip_vs_nat_icmp(skb, pp, cp, 1, toff, has_ports, ciph))
 			goto out;
 
-	if (ip_vs_route_me_harder(cp->ipvs, af, skb, hooknum))
+	if (ip_vs_route_me_harder(cp->ipvs, af, skb, state))
 		goto out;
 
 after_nat:
@@ -1089,7 +1091,7 @@ out:
  *	Currently handles error types - unreachable, quench, ttl exceeded.
  */
 static int ip_vs_out_icmp(struct netns_ipvs *ipvs, struct sk_buff *skb,
-			  int *related, unsigned int hooknum,
+			  int *related, const struct nf_hook_state *state,
 			  struct ip_vs_iphdr *ipvsh)
 {
 	struct icmphdr	_icmph, *ic;
@@ -1104,7 +1106,7 @@ static int ip_vs_out_icmp(struct netns_ipvs *ipvs, struct sk_buff *skb,
 
 	/* reassemble IP fragments */
 	if (ip_is_fragment(ip_hdr(skb))) {
-		if (ip_vs_gather_frags(ipvs, skb, ip_vs_defrag_user(hooknum)))
+		if (ip_vs_gather_frags(ipvs, skb, ip_vs_defrag_user(state->hook)))
 			return NF_STOLEN;
 		if (!ip_vs_fill_iph_skb(AF_INET, skb, false, ipvsh))
 			return NF_ACCEPT;
@@ -1162,12 +1164,12 @@ static int ip_vs_out_icmp(struct netns_ipvs *ipvs, struct sk_buff *skb,
 
 	snet.ip = ipvsh->saddr.ip;
 	return handle_response_icmp(AF_INET, skb, &snet, cp, pp, &ciph,
-				    ipvsh->len, hooknum);
+				    ipvsh->len, state);
 }
 
 #ifdef CONFIG_IP_VS_IPV6
 static int ip_vs_out_icmp_v6(struct netns_ipvs *ipvs, struct sk_buff *skb,
-			     int *related,  unsigned int hooknum,
+			     int *related, const struct nf_hook_state *state,
 			     struct ip_vs_iphdr *ipvsh)
 {
 	struct icmp6hdr	_icmph, *ic;
@@ -1222,7 +1224,7 @@ static int ip_vs_out_icmp_v6(struct netns_ipvs *ipvs, struct sk_buff *skb,
 
 	snet.in6 = ciph.saddr.in6;
 	return handle_response_icmp(AF_INET6, skb, &snet, cp, pp, &ciph,
-				    ipvsh->len, hooknum);
+				    ipvsh->len, state);
 }
 #endif
 
@@ -1437,7 +1439,7 @@ static struct ip_vs_conn *__ip_vs_rs_conn_out(unsigned int hooknum,
 static unsigned int
 handle_response(int af, struct sk_buff *skb, struct ip_vs_proto_data *pd,
 		struct ip_vs_conn *cp, struct ip_vs_iphdr *iph,
-		unsigned int hooknum)
+		const struct nf_hook_state *state)
 {
 	struct ip_vs_protocol *pp = pd->pp;
 
@@ -1479,7 +1481,7 @@ handle_response(int af, struct sk_buff *skb, struct ip_vs_proto_data *pd,
 	 * if it came from this machine itself.  So re-compute
 	 * the routing information.
 	 */
-	if (ip_vs_route_me_harder(cp->ipvs, af, skb, hooknum))
+	if (ip_vs_route_me_harder(cp->ipvs, af, skb, state))
 		goto drop;
 
 	IP_VS_DBG_PKT(10, af, pp, skb, iph->off, "After SNAT");
@@ -1539,7 +1541,7 @@ ip_vs_out_hook(void *priv, struct sk_buff *skb, const struct nf_hook_state *stat
 		if (unlikely(iph.protocol == IPPROTO_ICMPV6)) {
 			int related;
 			int verdict = ip_vs_out_icmp_v6(ipvs, skb, &related,
-							hooknum, &iph);
+							state, &iph);
 
 			if (related)
 				return verdict;
@@ -1549,7 +1551,7 @@ ip_vs_out_hook(void *priv, struct sk_buff *skb, const struct nf_hook_state *stat
 		if (unlikely(iph.protocol == IPPROTO_ICMP)) {
 			int related;
 			int verdict = ip_vs_out_icmp(ipvs, skb, &related,
-						     hooknum, &iph);
+						     state, &iph);
 
 			if (related)
 				return verdict;
@@ -1579,7 +1581,7 @@ ip_vs_out_hook(void *priv, struct sk_buff *skb, const struct nf_hook_state *stat
 			     ipvs, af, skb, &iph);
 
 	if (likely(cp))
-		return handle_response(af, skb, pd, cp, &iph, hooknum);
+		return handle_response(af, skb, pd, cp, &iph, state);
 
 	/* Check for real-server-started requests */
 	if (atomic_read(&ipvs->conn_out_counter[ip_vs_af_index(af)])) {
@@ -1592,7 +1594,7 @@ ip_vs_out_hook(void *priv, struct sk_buff *skb, const struct nf_hook_state *stat
 			cp = __ip_vs_rs_conn_out(hooknum, ipvs, af, skb, &iph);
 			if (likely(cp))
 				return handle_response(af, skb, pd, cp, &iph,
-						       hooknum);
+						       state);
 		}
 	}
 
