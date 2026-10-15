@@ -42,6 +42,12 @@ struct cla_call_on_cpu {
 	struct kthread_work switch_ctx;
 };
 
+struct cla_accel_desc {
+	u64 iidr;
+	u64 devarch;
+	u64 revidr;
+};
+
 /**
  * struct cla_dev - CLA device
  *
@@ -54,6 +60,8 @@ struct cla_call_on_cpu {
  * @pg_offset:		Mmap offset of this device.
  * @iassizes:		Combined regstate of all accels in bytes.
  * @domain:		The domain this CLA belongs to.
+ * @aidr:		CLA Architecture ID.
+ * @accel_descs:	Accelerator ID registers.
  *
  * Mutable, protected by CPU hotplug locking:
  * @discovered:		Discovered state is cached.
@@ -70,6 +78,8 @@ struct cla_dev {
 	unsigned long pg_offset;
 	unsigned long iassizes;
 	struct cla_domain *domain;
+	u64 aidr;
+	struct cla_accel_desc accel_descs[CLA_NUM_ACC];
 
 	bool discovered;
 	bool broken;
@@ -290,5 +300,9 @@ int cla_mtc_uninstall(struct cla_dev *dev, struct cla_ctx *ctx);
 int cla_mtc_get_ctx(struct cla_ctx *ctx);
 void cla_mtc_put_ctx(struct cla_ctx *ctx);
 void cla_mtc_leak_ctx(struct cla_ctx *ctx);
+
+int cla_user_init(void);
+void cla_user_exit(void);
+u8 cla_user_accels(struct cla_dev *dev, struct file *file);
 
 #endif /* _ARM_CLA_H_ */

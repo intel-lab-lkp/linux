@@ -162,6 +162,8 @@ static int cla_regs_install_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
 {
 	int i;
 	int ret;
+	u64 pl0ctrl = 0;
+	u8 accelerators;
 	unsigned int accid;
 	size_t regstate_off = 0;
 	struct cla_regs_pl0 *regs = ctx->regs[ctx_id];
@@ -191,6 +193,14 @@ static int cla_regs_install_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
 	for (i = 0; i < CLA_NUM_DATA_REGS; i++)
 		cla_reg_write(dev, CLA_REG_DATA(i), regs->data[i]);
 	cla_reg_write(dev, CLA_REG_LRESP, regs->lresp);
+
+	/* Restrict which accelerators this context can access at PL0. */
+	accelerators = cla_user_accels(dev, ctx->key.file);
+	cla_for_each_accid(dev, accid) {
+		if (accelerators & BIT(accid))
+			pl0ctrl |= CLA_PLxCTRL_PREP(accid, CLA_PLxCTRL_AVAIL);
+	}
+	cla_reg_write(dev, CLA_REG_PL0CTRL, pl0ctrl);
 
 	return 0;
 }

@@ -84,6 +84,7 @@ static int cla_reset_pmu(struct cla_dev *dev, unsigned int accid)
  */
 static int cla_dev_discover_accel(struct cla_dev *dev, unsigned int accid)
 {
+	struct cla_accel_desc *desc = &dev->accel_descs[accid];
 	unsigned long iassizes;
 	u64 iassize;
 	u64 acap;
@@ -101,6 +102,20 @@ static int cla_dev_discover_accel(struct cla_dev *dev, unsigned int accid)
 		cla_err(dev, "[%u] SROP not supported\n", accid);
 		return 1;
 	}
+
+	/*
+	 * Cache some standard accelerator registers that user space may query
+	 * via ioctl from a remote CPU.
+	 */
+	ret = cla_op_regread(dev, accid, CLA_REG_IIDR, 1, &desc->iidr);
+	if (ret)
+		return ret;
+	ret = cla_op_regread(dev, accid, CLA_REG_DEVARCH, 1, &desc->devarch);
+	if (ret)
+		return ret;
+	ret = cla_op_regread(dev, accid, CLA_REG_REVIDR, 1, &desc->revidr);
+	if (ret)
+		return ret;
 
 	ret = cla_op_regread(dev, accid, CLA_REG_IASSIZE, 1, &iassize);
 	if (ret)
@@ -248,6 +263,12 @@ static int cla_dev_setup(unsigned int cpu)
 		return -EINVAL;
 
 	if (!dev->discovered) {
+		dev->aidr = cla_reg_read(dev, CLA_REG_CLAAIDR);
+
+		/* Check for supported CLA architecture version. */
+		if (dev->aidr != CLA_AIDR_PREP(2, 0))
+			return -EPROTONOSUPPORT;
+
 		/* Discard partial results from an earlier, failed discovery. */
 		dev->accelerators = 0;
 		dev->iassizes = 0;
@@ -498,6 +519,11 @@ static int __init cla_module_init(void)
 		cla_cpuhp_state = ret;
 	}
 
+	/* Must be last fallible step; see cla_user_init(). */
+	ret = cla_user_init();
+	if (ret)
+		goto err_hardware;
+
 	return 0;
 
 err_hardware:
@@ -512,6 +538,7 @@ err_hardware:
 
 static void __exit cla_module_exit(void)
 {
+	cla_user_exit();
 	cla_domains_sched_exit();
 	cpuhp_remove_state(cla_cpuhp_state);
 	cla_domains_free();
