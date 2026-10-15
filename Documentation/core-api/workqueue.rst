@@ -177,8 +177,9 @@ resources, scheduled and executed.
   workqueues are always per-CPU and all BH work items are executed in the
   queueing CPU's softirq context in the queueing order.
 
-  All BH workqueues must have 0 ``max_active`` and ``WQ_HIGHPRI`` is the
-  only allowed additional flag.
+  All BH workqueues must have 0 ``max_active``. ``WQ_HIGHPRI`` and
+  ``WQ_PERCPU`` are the only permitted flags. ``WQ_PERCPU`` is enforced by
+  default as BH workqueueus cannot be unbound.
 
   BH work items cannot sleep. All other features such as delayed queueing,
   flushing and canceling are supported.
@@ -205,6 +206,10 @@ resources, scheduled and executed.
 
   * Long running CPU intensive workloads which can be better
     managed by the system scheduler.
+
+  Workqueue without ``WQ_PERCPU`` are unbound by default, with the
+  exception of ``WQ_BH`` workqueues, which always have ``WQ_PERCPU``
+  set since they can't be unbound.
 
 ``WQ_FREEZABLE``
   A freezable wq participates in the freeze phase of the system
