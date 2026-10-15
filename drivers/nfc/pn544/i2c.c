@@ -9,6 +9,7 @@
 
 #include <linux/crc-ccitt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/i2c.h>
 #include <linux/acpi.h>
 #include <linux/interrupt.h>
@@ -153,6 +154,9 @@ struct pn544_i2c_phy {
 
 	u8 hw_variant;
 
+	/* Serializes firmware request admission with probe and removal. */
+	struct mutex fw_download_lock;
+	bool fw_download_enabled;
 	struct work_struct fw_work;
 	int fw_work_state;
 	char firmware_name[NFC_FIRMWARE_NAME_MAXSIZE + 1];
@@ -522,6 +526,12 @@ static int pn544_hci_i2c_fw_download(void *phy_id, const char *firmware_name,
 {
 	struct pn544_i2c_phy *phy = phy_id;
 
+	mutex_lock(&phy->fw_download_lock);
+	if (!phy->fw_download_enabled) {
+		mutex_unlock(&phy->fw_download_lock);
+		return -ENODEV;
+	}
+
 	pr_info("Starting Firmware Download (%s)\n", firmware_name);
 
 	strscpy(phy->firmware_name, firmware_name);
@@ -530,6 +540,7 @@ static int pn544_hci_i2c_fw_download(void *phy_id, const char *firmware_name,
 	phy->fw_work_state = FW_WORK_STATE_START;
 
 	schedule_work(&phy->fw_work);
+	mutex_unlock(&phy->fw_download_lock);
 
 	return 0;
 }
@@ -878,6 +889,7 @@ static int pn544_hci_i2c_probe(struct i2c_client *client)
 	if (!phy)
 		return -ENOMEM;
 
+	mutex_init(&phy->fw_download_lock);
 	INIT_WORK(&phy->fw_work, pn544_hci_i2c_fw_work);
 	phy->fw_work_state = FW_WORK_STATE_IDLE;
 
@@ -906,7 +918,8 @@ static int pn544_hci_i2c_probe(struct i2c_client *client)
 
 	r = devm_request_threaded_irq(&client->dev, client->irq, NULL,
 				      pn544_hci_i2c_irq_thread_fn,
-				      IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+				      IRQF_TRIGGER_RISING | IRQF_ONESHOT |
+				      IRQF_NO_AUTOEN,
 				      PN544_HCI_I2C_DRIVER_NAME, phy);
 	if (r < 0) {
 		nfc_err(&client->dev, "Unable to register IRQ handler\n");
@@ -920,6 +933,11 @@ static int pn544_hci_i2c_probe(struct i2c_client *client)
 	if (r < 0)
 		return r;
 
+	enable_irq(client->irq);
+	mutex_lock(&phy->fw_download_lock);
+	phy->fw_download_enabled = true;
+	mutex_unlock(&phy->fw_download_lock);
+
 	return 0;
 }
 
@@ -927,7 +945,12 @@ static void pn544_hci_i2c_remove(struct i2c_client *client)
 {
 	struct pn544_i2c_phy *phy = i2c_get_clientdata(client);
 
-	cancel_work_sync(&phy->fw_work);
+	mutex_lock(&phy->fw_download_lock);
+	phy->fw_download_enabled = false;
+	mutex_unlock(&phy->fw_download_lock);
+
+	devm_free_irq(&client->dev, client->irq, phy);
+	disable_work_sync(&phy->fw_work);
 	if (phy->fw_work_state != FW_WORK_STATE_IDLE)
 		pn544_hci_i2c_fw_work_complete(phy, -ENODEV);
 
