@@ -87,6 +87,8 @@ static int dvb_device_open(struct inode *inode, struct file *file)
 {
 	struct dvb_device *dvbdev;
 	unsigned int minor = iminor(inode);
+	const struct file_operations *new_fops;
+	int err = 0;
 
 	if (minor >= MAX_DVB_MINORS)
 		return -ENODEV;
@@ -94,25 +96,33 @@ static int dvb_device_open(struct inode *inode, struct file *file)
 	mutex_lock(&dvbdev_mutex);
 	down_read(&minor_rwsem);
 
+	/*
+	 * Look the device up and pin it while still holding minor_rwsem.
+	 * dvb_remove_device() takes the write side to clear the entry, so
+	 * once the kref has been taken the object cannot be freed until
+	 * we drop it again.
+	 */
 	dvbdev = dvb_minors[minor];
 
-	if (dvbdev && dvbdev->fops) {
-		int err = 0;
-		const struct file_operations *new_fops;
+	if (!dvbdev || !dvbdev->fops)
+		goto fail;
 
-		new_fops = fops_get(dvbdev->fops);
-		if (!new_fops)
-			goto fail;
-		file->private_data = dvb_device_get(dvbdev);
-		replace_fops(file, new_fops);
-		if (file->f_op->open)
-			err = file->f_op->open(inode, file);
-		up_read(&minor_rwsem);
-		mutex_unlock(&dvbdev_mutex);
-		if (err)
-			dvb_device_put(dvbdev);
-		return err;
+	/* Pin the device before dropping minor_rwsem. */
+	file->private_data = dvb_device_get(dvbdev);
+	new_fops = fops_get(dvbdev->fops);
+	up_read(&minor_rwsem);
+	mutex_unlock(&dvbdev_mutex);
+
+	if (!new_fops) {
+		dvb_device_put(dvbdev);
+		return -ENODEV;
 	}
+	replace_fops(file, new_fops);
+	if (file->f_op->open)
+		err = file->f_op->open(inode, file);
+	if (err)
+		dvb_device_put(dvbdev);
+	return err;
 fail:
 	up_read(&minor_rwsem);
 	mutex_unlock(&dvbdev_mutex);
@@ -596,9 +606,16 @@ void dvb_remove_device(struct dvb_device *dvbdev)
 	if (!dvbdev)
 		return;
 
+	/*
+	 * Stop new opens first, then tear down everything that still
+	 * needs the object.  We must not drop the kref here: our caller
+	 * still owns a reference and keeps using the object after this
+	 * function returns.  The minors-table reference is dropped in
+	 * dvb_unregister_device() instead, pairing the dvb_device_get()
+	 * that installed the entry in dvb_register_device().
+	 */
 	down_write(&minor_rwsem);
 	dvb_minors[dvbdev->minor] = NULL;
-	dvb_device_put(dvbdev);
 	up_write(&minor_rwsem);
 
 	dvb_media_device_free(dvbdev);
@@ -632,6 +649,13 @@ void dvb_device_put(struct dvb_device *dvbdev)
 void dvb_unregister_device(struct dvb_device *dvbdev)
 {
 	dvb_remove_device(dvbdev);
+
+	/*
+	 * Drop both the minors-table reference and the caller's own one.
+	 * The object is only freed once every open() fd has dropped its
+	 * reference too.
+	 */
+	dvb_device_put(dvbdev);
 	dvb_device_put(dvbdev);
 }
 EXPORT_SYMBOL(dvb_unregister_device);
