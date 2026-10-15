@@ -90,14 +90,20 @@ int j1939_ac_fixup(struct j1939_priv *priv, struct sk_buff *skb)
 		/* return both when failure & when successful */
 		if (ret < 0)
 			return ret;
-		ecu = j1939_ecu_get_by_name(priv, skcb->addr.src_name);
-		if (!ecu)
-			return -ENODEV;
 
-		if (ecu->addr != skcb->addr.sa)
-			/* hold further traffic for ecu, remove from parent */
-			j1939_ecu_unmap(ecu);
-		j1939_ecu_put(ecu);
+		ret = -ENODEV;
+		write_lock_bh(&priv->lock);
+		ecu = j1939_ecu_get_by_name_locked(priv, skcb->addr.src_name);
+		if (ecu) {
+			if (ecu->addr != skcb->addr.sa)
+				/* hold further traffic for ecu, remove from parent */
+				j1939_ecu_unmap_locked(ecu);
+			j1939_ecu_put(ecu);
+			ret = 0;
+		}
+		write_unlock_bh(&priv->lock);
+		if (ret)
+			return ret;
 	} else if (skcb->addr.src_name) {
 		/* assign source address */
 		addr = j1939_name_to_addr(priv, skcb->addr.src_name);
@@ -247,24 +253,14 @@ static void j1939_ac_process(struct j1939_priv *priv, struct sk_buff *skb)
 void j1939_ac_recv(struct j1939_priv *priv, struct sk_buff *skb)
 {
 	struct j1939_sk_buff_cb *skcb = j1939_skb_to_cb(skb);
-	struct j1939_ecu *ecu;
 
 	/* network mgmt */
-	if (skcb->addr.pgn == J1939_PGN_ADDRESS_CLAIMED) {
+	if (skcb->addr.pgn == J1939_PGN_ADDRESS_CLAIMED)
 		j1939_ac_process(priv, skb);
-	} else if (j1939_address_is_unicast(skcb->addr.sa)) {
+	else
 		/* assign source name */
-		ecu = j1939_ecu_get_by_addr(priv, skcb->addr.sa);
-		if (ecu) {
-			skcb->addr.src_name = ecu->name;
-			j1939_ecu_put(ecu);
-		}
-	}
+		skcb->addr.src_name = j1939_addr_to_name(priv, skcb->addr.sa);
 
 	/* assign destination name */
-	ecu = j1939_ecu_get_by_addr(priv, skcb->addr.da);
-	if (ecu) {
-		skcb->addr.dst_name = ecu->name;
-		j1939_ecu_put(ecu);
-	}
+	skcb->addr.dst_name = j1939_addr_to_name(priv, skcb->addr.da);
 }

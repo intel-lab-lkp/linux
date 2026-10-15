@@ -19,6 +19,11 @@ static void __j1939_ecu_release(struct kref *kref)
 	struct j1939_ecu *ecu = container_of(kref, struct j1939_ecu, kref);
 	struct j1939_priv *priv = ecu->priv;
 
+	/* priv->ecus is protected by priv->lock, so the last reference
+	 * must only be dropped with priv->lock held for writing.
+	 */
+	lockdep_assert_held_write(&priv->lock);
+
 	list_del(&ecu->list);
 	netdev_put(priv->ndev, &ecu->priv_dev_tracker);
 	kfree(ecu);
@@ -87,13 +92,6 @@ void j1939_ecu_unmap_locked(struct j1939_ecu *ecu)
 	ent->ecu = NULL;
 	ent->nusers -= ecu->nusers;
 	j1939_ecu_put(ecu);
-}
-
-void j1939_ecu_unmap(struct j1939_ecu *ecu)
-{
-	write_lock_bh(&ecu->priv->lock);
-	j1939_ecu_unmap_locked(ecu);
-	write_unlock_bh(&ecu->priv->lock);
 }
 
 void j1939_ecu_unmap_all(struct j1939_priv *priv)
@@ -195,17 +193,6 @@ struct j1939_ecu *j1939_ecu_get_by_addr_locked(struct j1939_priv *priv, u8 addr)
 	return ecu;
 }
 
-struct j1939_ecu *j1939_ecu_get_by_addr(struct j1939_priv *priv, u8 addr)
-{
-	struct j1939_ecu *ecu;
-
-	read_lock_bh(&priv->lock);
-	ecu = j1939_ecu_get_by_addr_locked(priv, addr);
-	read_unlock_bh(&priv->lock);
-
-	return ecu;
-}
-
 /* get pointer to ecu without increasing ref counter */
 static struct j1939_ecu *j1939_ecu_find_by_name_locked(struct j1939_priv *priv,
 						       name_t name)
@@ -239,17 +226,6 @@ struct j1939_ecu *j1939_ecu_get_by_name_locked(struct j1939_priv *priv,
 	return ecu;
 }
 
-struct j1939_ecu *j1939_ecu_get_by_name(struct j1939_priv *priv, name_t name)
-{
-	struct j1939_ecu *ecu;
-
-	read_lock_bh(&priv->lock);
-	ecu = j1939_ecu_get_by_name_locked(priv, name);
-	read_unlock_bh(&priv->lock);
-
-	return ecu;
-}
-
 u8 j1939_name_to_addr(struct j1939_priv *priv, name_t name)
 {
 	struct j1939_ecu *ecu;
@@ -267,6 +243,23 @@ u8 j1939_name_to_addr(struct j1939_priv *priv, name_t name)
 	read_unlock_bh(&priv->lock);
 
 	return addr;
+}
+
+name_t j1939_addr_to_name(struct j1939_priv *priv, u8 addr)
+{
+	struct j1939_ecu *ecu;
+	name_t name = 0;
+
+	if (!j1939_address_is_unicast(addr))
+		return 0;
+
+	read_lock_bh(&priv->lock);
+	ecu = j1939_ecu_find_by_addr_locked(priv, addr);
+	if (ecu)
+		name = ecu->name;
+	read_unlock_bh(&priv->lock);
+
+	return name;
 }
 
 /* TX addr/name accounting
