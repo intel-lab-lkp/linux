@@ -39,6 +39,38 @@ static inline void cla_ctx_put_pl1(struct cla_ctx *ctx)
 }
 #endif
 
+static int cla_domain_get(struct cla_domain *domain, bool share)
+{
+	lockdep_assert_held(&domain->lock);
+
+	if (share) {
+		/* Time share the domain with other contexts. */
+		if (domain->nr_ctxs < 0)
+			return -EBUSY;
+		domain->nr_ctxs++;
+		WARN_ON(domain->nr_ctxs < 0); /* LONG_MAX contexts?! */
+	} else {
+		/* Reserve the domain for exclusive assignment. */
+		if (domain->nr_ctxs != 0)
+			return -EBUSY;
+		domain->nr_ctxs--;
+	}
+	return 0;
+}
+
+/* Undo cla_domain_get() */
+static void cla_domain_put(struct cla_domain *domain)
+{
+	lockdep_assert_held(&domain->lock);
+
+	if (domain->nr_ctxs == -1)
+		domain->nr_ctxs = 0;
+	else if (domain->nr_ctxs > 0)
+		domain->nr_ctxs--;
+	else
+		WARN(1, "invalid domain refcount %ld\n", domain->nr_ctxs);
+}
+
 /**
  * cla_ctx_create - Create a context or increase its user count
  * @domain: CLA domain
@@ -53,7 +85,7 @@ struct cla_ctx *cla_ctx_create(struct cla_domain *domain,
 			       struct cla_ctx_key *key)
 {
 	struct cla_ctx *ctx;
-	int ret = -ENOMEM;
+	int ret;
 
 	mutex_lock(&domain->lock);
 	ctx = cla_domain_lookup_ctx(domain, key);
@@ -68,9 +100,14 @@ struct cla_ctx *cla_ctx_create(struct cla_domain *domain,
 		goto err_unlock;
 	}
 
+	ret = cla_domain_get(domain, key->type == CLA_CTX_PL0);
+	if (ret)
+		goto err_unlock;
+
+	ret = -ENOMEM;
 	ctx = kzalloc_obj(*ctx, GFP_KERNEL_ACCOUNT);
 	if (!ctx)
-		goto err_unlock;
+		goto err_put_domain;
 
 	kref_init(&ctx->refcnt);
 	refcount_set(&ctx->users, 1);
@@ -116,6 +153,8 @@ err_free:
 		cla_ctx_put_pl1(ctx);
 	}
 	kfree(ctx);
+err_put_domain:
+	cla_domain_put(domain);
 err_unlock:
 	mutex_unlock(&domain->lock);
 	return ERR_PTR(ret);
@@ -161,6 +200,7 @@ void cla_ctx_destroy(struct cla_domain *domain, struct cla_ctx_key *key)
 	 */
 	if (domain->assigned_ctx == ctx)
 		cla_domain_schedule_reassignment(domain);
+	cla_domain_put(domain);
 	mutex_unlock(&domain->lock);
 
 	/* Release initial reference from cla_ctx_create(). */
