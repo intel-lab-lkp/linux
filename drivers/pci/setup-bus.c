@@ -1799,6 +1799,11 @@ static bool pci_realloc_enabled(enum enable_type enable)
 	return enable >= user_enabled;
 }
 
+bool pci_realloc_enabled_by_user(void)
+{
+	return pci_realloc_enable == user_enabled;
+}
+
 #if defined(CONFIG_PCI_IOV) && defined(CONFIG_PCI_REALLOC_ENABLE_AUTO)
 static int iov_resources_unassigned(struct pci_dev *dev, void *data)
 {
