@@ -797,7 +797,7 @@ static int dvb_frontend_thread(void *data)
 	fepriv->thread = NULL;
 	if (kthread_should_stop())
 		fe->exit = DVB_FE_DEVICE_REMOVED;
-	else
+	else if (fe->exit != DVB_FE_DEVICE_REMOVED)
 		fe->exit = DVB_FE_NO_EXIT;
 	mb();
 
@@ -873,6 +873,11 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 		return -EINTR;
 	if (down_interruptible(&fepriv->sem))
 		return -EINTR;
+
+	if (fe->exit == DVB_FE_DEVICE_REMOVED) {
+		up(&fepriv->sem);
+		return -ENODEV;
+	}
 
 	fepriv->state = FESTATE_IDLE;
 	fe->exit = DVB_FE_NO_EXIT;
@@ -3065,6 +3070,7 @@ int dvb_register_frontend(struct dvb_adapter *dvb,
 	init_waitqueue_head(&fepriv->events.wait_queue);
 	mutex_init(&fepriv->events.mtx);
 	fe->dvb = dvb;
+	fe->exit = DVB_FE_NO_EXIT;
 	fepriv->inversion = INVERSION_OFF;
 
 	dev_info(fe->dvb->device,
@@ -3099,6 +3105,13 @@ int dvb_unregister_frontend(struct dvb_frontend *fe)
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
 	mutex_lock(&frontend_mutex);
+	/*
+	 * Mark the frontend as removed before stopping the thread, so that
+	 * a racing dvb_frontend_open() cannot restart the kthread via
+	 * dvb_frontend_start() and leave it running after the last
+	 * reference on the frontend object is dropped.
+	 */
+	fe->exit = DVB_FE_DEVICE_REMOVED;
 	dvb_frontend_stop(fe);
 	dvb_remove_device(fepriv->dvbdev);
 
