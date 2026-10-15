@@ -1549,6 +1549,7 @@ void iavf_virtchnl_send_ptp_cmd(struct iavf_adapter *adapter)
 		goto out_unlock;
 	}
 
+	adapter->current_op = cmd->v_opcode;
 	err = iavf_send_pf_msg(adapter, cmd->v_opcode, cmd->msg, cmd->msglen);
 	if (!err) {
 		/* Command was sent without errors, so we can remove it from
@@ -1558,6 +1559,7 @@ void iavf_virtchnl_send_ptp_cmd(struct iavf_adapter *adapter)
 		kfree(cmd);
 	} else {
 		/* We failed to send the command, try again next cycle */
+		adapter->current_op = VIRTCHNL_OP_UNKNOWN;
 		pci_err(adapter->pdev, "Failed to send PTP command %d\n",
 			cmd->v_opcode);
 	}
