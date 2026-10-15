@@ -487,8 +487,11 @@ static void arm_spe_pmu_pad_buf(struct perf_output_handle *handle, int len)
 	u64 head = PERF_IDX2OFF(handle->head, buf);
 
 	memset(buf->base + head, ARM_SPE_BUF_PAD_BYTE, len);
-	if (!buf->snapshot)
+	if (!buf->snapshot) {
+		/* Order the padding stores before publishing the new aux_head. */
+		smp_wmb();
 		perf_aux_output_skip(handle, len);
+	}
 }
 
 static u64 arm_spe_pmu_next_snapshot_off(struct perf_output_handle *handle)
