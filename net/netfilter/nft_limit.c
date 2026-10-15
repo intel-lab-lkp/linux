@@ -13,6 +13,7 @@
 #include <linux/netfilter.h>
 #include <linux/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables.h>
+#include <net/gro.h>
 
 struct nft_limit {
 	spinlock_t	lock;
@@ -58,7 +59,7 @@ static inline bool nft_limit_eval(struct nft_limit_priv *priv, u64 cost)
 static int nft_limit_init(struct nft_limit_priv *priv,
 			  const struct nlattr * const tb[], bool pkts)
 {
-	u64 unit, tokens, rate_with_burst;
+	u64 unit, tmp, tokens, rate_with_burst;
 	bool invert = false;
 
 	if (tb[NFTA_LIMIT_RATE] == NULL ||
@@ -71,6 +72,10 @@ static int nft_limit_init(struct nft_limit_priv *priv,
 
 	unit = be64_to_cpu(nla_get_be64(tb[NFTA_LIMIT_UNIT]));
 	if (check_mul_overflow(unit, NSEC_PER_SEC, &priv->nsecs))
+		return -EOVERFLOW;
+
+	if (!pkts &&
+	    check_mul_overflow(priv->nsecs, GRO_MAX_SIZE, &tmp))
 		return -EOVERFLOW;
 
 	if (tb[NFTA_LIMIT_BURST])
