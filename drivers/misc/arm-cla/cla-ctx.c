@@ -3,10 +3,41 @@
 #include <linux/err.h>
 #include <linux/file.h>
 #include <linux/gfp.h>
+#include <linux/kvm_host.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 
 #include "arm-cla.h"
+
+#if IS_ENABLED(CONFIG_KVM)
+/*
+ * We must hold a reference to KVM at least as long as the PL1 context is
+ * assigned. We hold it until the ctx is freed.
+ */
+static inline bool cla_ctx_get_pl1(struct cla_ctx *ctx)
+{
+	return kvm_get_kvm_safe((ctx)->key.kvm);
+}
+
+static inline void cla_ctx_put_pl1(struct cla_ctx *ctx)
+{
+	kvm_put_kvm((ctx)->key.kvm);
+}
+#else
+/*
+ * If KVM isn't enabled, the driver doesn't provide a user interface to create a
+ * PL1 context, so these are never called.
+ */
+static inline bool cla_ctx_get_pl1(struct cla_ctx *ctx)
+{
+	return false;
+}
+
+static inline void cla_ctx_put_pl1(struct cla_ctx *ctx)
+{
+	WARN_ON(1);
+}
+#endif
 
 /**
  * cla_ctx_create - Create a context or increase its user count
@@ -48,8 +79,12 @@ struct cla_ctx *cla_ctx_create(struct cla_domain *domain,
 	INIT_LIST_HEAD(&ctx->queue_node);
 	init_waitqueue_head(&ctx->waitq);
 
-	mmgrab(key->mm);
-	get_file(key->file);
+	if (cla_ctx_is_pl0(ctx)) {
+		mmgrab(key->mm);
+		get_file(key->file);
+	} else {
+		WARN_ON(!cla_ctx_get_pl1(ctx));
+	}
 
 	/*
 	 * Test if the mm or kvm is compatible. If cla_mtc_get_ctx() fails
@@ -74,8 +109,12 @@ struct cla_ctx *cla_ctx_create(struct cla_domain *domain,
 err_free_regs:
 	cla_ctx_free_regs(domain, ctx);
 err_free:
-	mmdrop(key->mm);
-	fput(key->file);
+	if (cla_ctx_is_pl0(ctx)) {
+		mmdrop(key->mm);
+		fput(key->file);
+	} else {
+		cla_ctx_put_pl1(ctx);
+	}
 	kfree(ctx);
 err_unlock:
 	mutex_unlock(&domain->lock);
@@ -139,8 +178,12 @@ void cla_ctx_free(struct kref *ref)
 	struct cla_ctx *ctx = container_of(ref, struct cla_ctx, refcnt);
 
 	WARN_ON(!cla_ctx_is_dying(ctx));
-	mmdrop(ctx->key.mm);
-	fput(ctx->key.file);
+	if (cla_ctx_is_pl0(ctx)) {
+		mmdrop(ctx->key.mm);
+		fput(ctx->key.file);
+	} else {
+		cla_ctx_put_pl1(ctx);
+	}
 	cla_ctx_free_regs(ctx->domain, ctx);
 	kfree(ctx);
 }

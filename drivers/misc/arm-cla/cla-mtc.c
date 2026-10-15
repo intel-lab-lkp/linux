@@ -7,11 +7,63 @@
 
 #include <asm/kvm_arm.h>
 #include <linux/mmu_context.h>
+#include <linux/kvm_host.h>
 
 #include "arm-cla.h"
 
 #define cla_kernel_mtc \
 	(cla_kernel_pl == 2 ? CLA_MTC_REGIDX_PL2 : CLA_MTC_REGIDX_PL1)
+
+/**
+ * struct cla_mtc_s2 - Stage 2 MTC configuration for the host or a VM.
+ * @hcr: HCR_EL2 register value.
+ * @vttbr: VTTBR_EL2 register value.
+ * @vtcr: VTCR_EL2 register value.
+ */
+struct cla_mtc_s2 {
+	u64 hcr;
+	u64 vttbr;
+	u64 vtcr;
+};
+
+#if IS_ENABLED(CONFIG_KVM)
+static void cla_mtc_prep_s2(struct cla_mtc_s2 *s2, struct cla_ctx *ctx)
+{
+	/* See comment in cla_mtc_setup() about MTC register definitions. */
+	s2->hcr = ctx->guest_mmu->hcr;
+	s2->vtcr = ctx->guest_mmu->vtcr;
+	s2->vttbr = ctx->guest_mmu->vttbr;
+}
+
+static int cla_mtc_get_s2_ctx(struct cla_ctx *ctx)
+{
+	struct kvm_arch_guest_mmu *mmu = kvm_arch_get_guest_mmu(ctx->key.kvm);
+
+	if (IS_ERR(mmu))
+		return PTR_ERR(mmu);
+	ctx->guest_mmu = mmu;
+
+	return 0;
+}
+
+static void cla_mtc_put_s2_ctx(struct cla_ctx *ctx)
+{
+	kvm_arch_put_guest_mmu(ctx->key.kvm, ctx->guest_mmu);
+}
+
+static void cla_mtc_leak_s2_ctx(struct cla_ctx *ctx)
+{
+	kvm_get_kvm(ctx->key.kvm);
+}
+#else
+static void cla_mtc_prep_s2(struct cla_mtc_s2 *s2, struct cla_ctx *ctx) {}
+static int cla_mtc_get_s2_ctx(struct cla_ctx *ctx)
+{
+	return -EOPNOTSUPP;
+}
+static void cla_mtc_put_s2_ctx(struct cla_ctx *ctx) {}
+static void cla_mtc_leak_s2_ctx(struct cla_ctx *ctx) {}
+#endif
 
 /**
  * cla_mtc_setup - initialize the memory translation context
@@ -85,21 +137,20 @@ int cla_mtc_setup(struct cla_dev *dev)
 	return 0;
 }
 
-/**
- * cla_mtc_clear - clear the memory translation context
- * @dev: CLA device
- *
- * Return: 0 on success, or a negative error code.
- */
-int cla_mtc_clear(struct cla_dev *dev)
+static int __cla_mtc_clear(struct cla_dev *dev, bool include_s2)
 {
 	/* Don't set the RES1 bit in VTCR_EL2 because in MTC they are RAZ/WI. */
 	u64 regs[2 * CLA_MTC_PL_SIZE] = {};
-	size_t regs_size = cla_kernel_pl * CLA_MTC_PL_SIZE;
+	size_t regs_size;
 
 	/* SETCTX fails if there is no ACCID */
 	if (!dev->accelerators)
 		return 0;
+
+	if (include_s2)
+		regs_size = cla_kernel_pl * CLA_MTC_PL_SIZE;
+	else
+		regs_size = CLA_MTC_PL_SIZE;
 
 	/*
 	 * All accelerators are idle, meaning there can't be any memory
@@ -107,6 +158,23 @@ int cla_mtc_clear(struct cla_dev *dev)
 	 * i.e. there is no issue with clearing TTBRx before setting SCTLR.M=0.
 	 */
 	return cla_op_setctx(dev, CLA_MTC_REGIDX_PL1, regs_size, regs);
+}
+
+/**
+ * cla_mtc_clear - clear the whole memory translation context
+ * @dev: CLA device
+ *
+ * Return: 0 on success, or a negative error code.
+ */
+int cla_mtc_clear(struct cla_dev *dev)
+{
+	return __cla_mtc_clear(dev, true);
+}
+
+/* Clear the EL1&0 stage 1 MTC config */
+static int cla_mtc_clear_s1(struct cla_dev *dev)
+{
+	return __cla_mtc_clear(dev, false);
 }
 
 static int cla_mtc_install_s1(struct cla_dev *dev, struct cla_ctx *ctx)
@@ -137,6 +205,49 @@ static int cla_mtc_uninstall_s1(struct cla_dev *dev)
 	return cla_op_setctx(dev, cla_kernel_mtc + CLA_MTC_TTBR0, 1, &ttbr0);
 }
 
+static int cla_mtc_install_s2(struct cla_dev *dev, struct cla_ctx *ctx)
+{
+	struct cla_mtc_s2 s2 = {};
+	const size_t num_regs = sizeof(s2) / sizeof(u64);
+
+	if (WARN_ON(cla_kernel_pl != 2))
+		return -EINVAL;
+
+	/* GETCTX/SETCTX fail if there is no ACCID */
+	if (!dev->accelerators)
+		return 0;
+
+	cla_mtc_prep_s2(&s2, ctx);
+
+	return cla_op_setctx(dev, CLA_MTC_HCR_EL2, num_regs, (u64 *)&s2);
+}
+
+static int cla_mtc_uninstall_s2(struct cla_dev *dev)
+{
+	struct cla_mtc_s2 s2 = {
+		.hcr = HCR_HOST_VHE_FLAGS,
+	};
+	const size_t num_regs = sizeof(s2) / sizeof(u64);
+	int ret;
+
+	if (WARN_ON(cla_kernel_pl != 2))
+		return -EINVAL;
+
+	/* GETCTX/SETCTX fail if there is no ACCID */
+	if (!dev->accelerators)
+		return 0;
+
+	/*
+	 * The accelerators are idle and there is no pending memory transaction,
+	 * so we can change the MTC config in any order.
+	 */
+	ret = cla_mtc_clear_s1(dev);
+	if (ret)
+		return ret;
+
+	return cla_op_setctx(dev, CLA_MTC_HCR_EL2, num_regs, (u64 *)&s2);
+}
+
 /**
  * cla_mtc_install - enable a translation context
  * @dev: CLA device
@@ -146,7 +257,8 @@ static int cla_mtc_uninstall_s1(struct cla_dev *dev)
  */
 int cla_mtc_install(struct cla_dev *dev, struct cla_ctx *ctx)
 {
-	return cla_mtc_install_s1(dev, ctx);
+	return cla_ctx_is_pl0(ctx) ?
+		cla_mtc_install_s1(dev, ctx) : cla_mtc_install_s2(dev, ctx);
 }
 
 /**
@@ -158,7 +270,8 @@ int cla_mtc_install(struct cla_dev *dev, struct cla_ctx *ctx)
  */
 int cla_mtc_uninstall(struct cla_dev *dev, struct cla_ctx *ctx)
 {
-	return cla_mtc_uninstall_s1(dev);
+	return cla_ctx_is_pl0(ctx) ?
+		cla_mtc_uninstall_s1(dev) : cla_mtc_uninstall_s2(dev);
 }
 
 /**
@@ -166,15 +279,23 @@ int cla_mtc_uninstall(struct cla_dev *dev, struct cla_ctx *ctx)
  * @ctx: context to get
  *
  * Grab the information needed for installing this context.
- * For stage 1 MTC, pin the ASID.
+ * For stage 1 MTC, pin the ASID. For stage 2 MTC, pin the VMID and get the
+ * translation configuration registers.
  *
  * Return: 0 on success, or a negative error code.
  */
 int cla_mtc_get_ctx(struct cla_ctx *ctx)
 {
-	ctx->asid = arm64_mm_context_get(ctx->key.mm);
-	if (ctx->asid == 0)
-		return -ENOSPC;
+	if (cla_ctx_is_pl0(ctx)) {
+		ctx->asid = arm64_mm_context_get(ctx->key.mm);
+		if (ctx->asid == 0)
+			return -ENOSPC;
+	} else {
+		int ret = cla_mtc_get_s2_ctx(ctx);
+
+		if (ret)
+			return ret;
+	}
 
 	return 0;
 }
@@ -187,7 +308,10 @@ int cla_mtc_get_ctx(struct cla_ctx *ctx)
  */
 void cla_mtc_put_ctx(struct cla_ctx *ctx)
 {
-	arm64_mm_context_put(ctx->key.mm);
+	if (cla_ctx_is_pl0(ctx))
+		arm64_mm_context_put(ctx->key.mm);
+	else
+		cla_mtc_put_s2_ctx(ctx);
 }
 
 /**
@@ -201,6 +325,11 @@ void cla_mtc_put_ctx(struct cla_ctx *ctx)
  */
 void cla_mtc_leak_ctx(struct cla_ctx *ctx)
 {
-	WARN(1, "leaking PL0 context\n");
-	mmgrab(ctx->key.mm);
+	if (cla_ctx_is_pl0(ctx)) {
+		WARN(1, "leaking PL0 context\n");
+		mmgrab(ctx->key.mm);
+	} else {
+		WARN(1, "leaking PL1 context\n");
+		cla_mtc_leak_s2_ctx(ctx);
+	}
 }

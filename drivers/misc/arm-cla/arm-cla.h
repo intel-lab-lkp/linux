@@ -31,6 +31,9 @@
 /* Quantum of CLA assignment */
 #define CLA_SLICE_MS		100
 
+struct kvm;
+struct kvm_arch_guest_mmu;
+
 struct cla_domain;
 
 struct cla_call_on_cpu {
@@ -142,17 +145,42 @@ struct cla_regs_pl0 {
 };
 
 /**
+ * struct cla_regs_pl1 - Saved CLA register state (PL1)
+ * @pl0ctrl: Host PL0 control register
+ *
+ * Most registers are simply reset when transitionning to and from VMs, since we
+ * don't support shared assignment.
+ */
+struct cla_regs_pl1 {
+	u64 pl0ctrl;
+};
+
+enum cla_ctx_type {
+	CLA_CTX_PL0,
+	CLA_CTX_PL1,
+};
+
+/**
  * struct cla_ctx_key - Unique context identifier
+ * @type: Context type, PL0 or PL1
  * @mm: For PL0 contexts, the mm.
  * @file: for PL0 contexts, the file.
+ * @kvm: For PL1 contexts, the virtual machine.
  */
 struct cla_ctx_key {
-	struct mm_struct *mm;
-	struct file *file;
+	enum cla_ctx_type type;
+	union {
+		struct {
+			struct mm_struct *mm;
+			struct file *file;
+		};
+		struct kvm *kvm;
+	};
 };
 
 #define CLA_CTX_KEY_PL0(_mm, _file)		\
 	{					\
+		.type = CLA_CTX_PL0,		\
 		.mm = (_mm),			\
 		.file = (_file),		\
 	}
@@ -180,6 +208,7 @@ struct cla_ctx_key {
  * Mutable, written by domain reassignment, device work, and CPU hotplug:
  * @regs:		State for each device in domain.
  * @asid:		Pinned ASID of live context.
+ * @guest_mmu:		Stage 2 translation configuration.
  */
 struct cla_ctx {
 	struct kref refcnt;
@@ -191,7 +220,10 @@ struct cla_ctx {
 	refcount_t users;
 	struct list_head queue_node;
 	void **regs;
-	unsigned int asid;
+	union {
+		unsigned int asid;
+		struct kvm_arch_guest_mmu *guest_mmu;
+	};
 	wait_queue_head_t waitq;
 };
 
@@ -267,6 +299,9 @@ static inline bool cla_ctx_is_dying(struct cla_ctx *ctx)
 {
 	return refcount_read(&ctx->users) == 0;
 }
+
+#define cla_ctx_is_pl0(ctx) ((ctx)->key.type == CLA_CTX_PL0)
+#define cla_ctx_is_pl1(ctx) ((ctx)->key.type == CLA_CTX_PL1)
 
 void cla_dev_switch_ctx_work(struct kthread_work *work);
 int cla_dev_switch_ctx(struct cla_dev *dev, struct cla_ctx *prev_ctx,

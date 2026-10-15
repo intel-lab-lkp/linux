@@ -205,6 +205,55 @@ static int cla_regs_install_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
 	return 0;
 }
 
+static int cla_regs_uninstall_pl1(struct cla_dev *dev, struct cla_ctx *ctx,
+				  unsigned int ctx_id)
+{
+	int ret;
+	u64 lresp;
+	struct cla_regs_pl1 *regs = ctx->regs[ctx_id];
+
+	/* VM may have been killed while it was launching ops */
+	ret = cla_op_wait_lresp(dev, &lresp);
+	if (ret)
+		return ret;
+
+	/*
+	 * TODO: PL1 context save/restore is not supported. Reset the VM state
+	 * even when the context remains live across CPU hotplug or a VFIO
+	 * reset.
+	 */
+	ret = cla_op_reset_all(dev);
+	if (ret)
+		return ret;
+
+	/* Restore kernel PL0CTRL */
+	cla_reg_write(dev, CLA_REG_PL0CTRL, regs->pl0ctrl);
+
+	return 0;
+}
+
+static int cla_regs_install_pl1(struct cla_dev *dev, struct cla_ctx *ctx,
+				unsigned int ctx_id)
+{
+	int i;
+	unsigned int accid;
+	struct cla_regs_pl1 *regs = ctx->regs[ctx_id];
+
+	/* Save PL0CTRL and initialize it as all-enabled */
+	regs->pl0ctrl = cla_reg_read(dev, CLA_REG_PL0CTRL);
+	cla_reg_write(dev, CLA_REG_PL0CTRL, CLA_PLxCTRL_MASK);
+
+	/* Clear EVENT by reading STATUS, to provide a pristine context */
+	cla_for_each_accid(dev, accid)
+		cla_reg_read(dev, CLA_REG_STATUS(accid));
+
+	for (i = 0; i < CLA_NUM_DATA_REGS; i++)
+		cla_reg_write(dev, CLA_REG_DATA(i), 0);
+	cla_reg_write(dev, CLA_REG_LRESP, 0);
+
+	return 0;
+}
+
 /**
  * cla_regs_install - Install and/or restore CLA context
  * @dev: CLA device
@@ -215,6 +264,7 @@ static int cla_regs_install_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
  *
  * PL0 context: Restore the DATA and LRESP registers, and accelerator state if
  * one has been saved.
+ * PL1 context: Save host kernel registers. Reset all PL1 and PL0 state.
  *
  * This function is called with all accelerators idle and no trace of previous
  * work.
@@ -224,7 +274,9 @@ static int cla_regs_install_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
 int cla_regs_install(struct cla_dev *dev, struct cla_ctx *ctx,
 		     unsigned int ctx_id)
 {
-	return cla_regs_install_pl0(dev, ctx, ctx_id);
+	return cla_ctx_is_pl0(ctx) ?
+		cla_regs_install_pl0(dev, ctx, ctx_id) :
+		cla_regs_install_pl1(dev, ctx, ctx_id);
 }
 
 /**
@@ -237,6 +289,7 @@ int cla_regs_install(struct cla_dev *dev, struct cla_ctx *ctx,
  *
  * PL0 context: Save the DATA registers and accelerator state unless
  * cla_ctx_is_dying() is true, since a dying context will not be restored.
+ * PL1 context: Restore host kernel registers.
  *
  * When this completes, all accelerators are idle. If this fails, some
  * accelerators may still be running.
@@ -246,7 +299,9 @@ int cla_regs_install(struct cla_dev *dev, struct cla_ctx *ctx,
 int cla_regs_uninstall(struct cla_dev *dev, struct cla_ctx *ctx,
 		       unsigned int ctx_id)
 {
-	return cla_regs_uninstall_pl0(dev, ctx, ctx_id);
+	return cla_ctx_is_pl0(ctx) ?
+		cla_regs_uninstall_pl0(dev, ctx, ctx_id) :
+		cla_regs_uninstall_pl1(dev, ctx, ctx_id);
 }
 
 /**
@@ -279,7 +334,9 @@ int cla_ctx_alloc_regs(struct cla_domain *domain, struct cla_ctx *ctx)
 		 * The regs structures are only ever accessed from the CLA
 		 * device's CPU, so try to allocate them on the right NUMA node
 		 */
-		size = struct_size_t(struct cla_regs_pl0, regstate, nr_regstate);
+		size = cla_ctx_is_pl0(ctx) ?
+			struct_size_t(struct cla_regs_pl0, regstate, nr_regstate) :
+			sizeof(struct cla_regs_pl1);
 		regs = kvzalloc_node(size, GFP_KERNEL_ACCOUNT,
 				     cpu_to_node(dev->cpu));
 		if (!regs)
