@@ -2209,6 +2209,13 @@ F:	arch/arm64/include/asm/arch_timer.h
 F:	drivers/clocksource/arm_arch_timer.c
 F:	drivers/clocksource/arm_arch_timer_mmio.c
 
+ARM CORE LOCAL ACCELERATOR (CLA) DRIVER
+M:	Ryan Roberts <ryan.roberts@arm.com>
+L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+S:	Supported
+F:	Documentation/misc-devices/arm-cla.rst
+F:	drivers/misc/arm-cla/
+
 ARM ETHOS-U NPU DRIVER
 M:	Rob Herring (Arm) <robh@kernel.org>
 M:	Tomeu Vizoso <tomeu@tomeuvizoso.net>
