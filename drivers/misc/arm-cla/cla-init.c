@@ -393,6 +393,7 @@ static struct cla_dev *cla_dev_alloc(struct device *parent, int cpu,
 	dev->regs = cla_get_regs(regs, cla_kernel_pl);
 	dev->cpu = cpu;
 	dev->dev = parent;
+	dev_set_drvdata(parent, dev);
 
 	kthread_init_work(&dev->call.switch_ctx, cla_dev_switch_ctx_work);
 
@@ -519,13 +520,20 @@ static int __init cla_module_init(void)
 		cla_cpuhp_state = ret;
 	}
 
-	/* Must be last fallible step; see cla_user_init(). */
-	ret = cla_user_init();
+	ret = cla_mdev_init();
 	if (ret)
 		goto err_hardware;
 
+	/* Must be last fallible step; see cla_user_init(). */
+	ret = cla_user_init();
+	if (ret)
+		goto err_mdev_exit;
+
+	cla_mdev_enable();
 	return 0;
 
+err_mdev_exit:
+	cla_mdev_exit();
 err_hardware:
 	cla_domains_sched_exit();
 	if (cla_cpuhp_state >= 0)
@@ -539,6 +547,7 @@ err_hardware:
 static void __exit cla_module_exit(void)
 {
 	cla_user_exit();
+	cla_mdev_exit();
 	cla_domains_sched_exit();
 	cpuhp_remove_state(cla_cpuhp_state);
 	cla_domains_free();

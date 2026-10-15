@@ -14,6 +14,7 @@
 #include <linux/kref.h>
 #include <linux/kthread.h>
 #include <linux/list.h>
+#include <linux/mdev.h>
 #include <linux/mm.h>
 #include <linux/mm_types.h>
 #include <linux/mutex.h>
@@ -51,6 +52,11 @@ struct cla_accel_desc {
 	u64 revidr;
 };
 
+enum cla_mdev_type {
+	CLA_MDEV_TYPE_PL1,
+	CLA_MDEV_NUM_TYPES,
+};
+
 /**
  * struct cla_dev - CLA device
  *
@@ -71,6 +77,11 @@ struct cla_accel_desc {
  * @broken:		Hardware failure.
  * @worker:		CPU-bound worker to communicate with CLA.
  * @call:		Scheduling work.
+ *
+ * Other mutable state:
+ * @mdev_parent:	Mdev structure for the VFIO interface.
+ * @mdev_types:		Mdev types that can be created from this device.
+ * @mdev_types_ptr:	Pointers to @mdev_type.
  */
 struct cla_dev {
 	unsigned int cpu;
@@ -88,6 +99,12 @@ struct cla_dev {
 	bool broken;
 	struct kthread_worker *worker;
 	struct cla_call_on_cpu call;
+
+#if IS_ENABLED(CONFIG_ARM_CLA_MDEV)
+	struct mdev_parent mdev_parent;
+	struct mdev_type mdev_types[CLA_MDEV_NUM_TYPES];
+	struct mdev_type *mdev_types_ptr[CLA_MDEV_NUM_TYPES];
+#endif
 };
 
 /**
@@ -100,6 +117,7 @@ struct cla_dev {
  * @pg_offset:		Mmap offset of the first device.
  * @nr_devs:		Number of devices in the domain.
  * @devs:		Devices.
+ * @iommu_group:	Handle for VFIO group.
  *
  * Mutable, only accessed under @lock:
  * @lock:		Protects the following members.
@@ -127,6 +145,10 @@ struct cla_domain {
 	struct cla_ctx *assigned_ctx;
 	struct kthread_worker *worker;
 	struct kthread_delayed_work reassign;
+
+#if IS_ENABLED(CONFIG_ARM_CLA_MDEV)
+	struct iommu_group *iommu_group;
+#endif
 };
 
 /**
@@ -185,6 +207,12 @@ struct cla_ctx_key {
 		.type = CLA_CTX_PL0,		\
 		.mm = (_mm),			\
 		.file = (_file),		\
+	}
+
+#define CLA_CTX_KEY_PL1(_kvm)			\
+	{					\
+		.type = CLA_CTX_PL1,		\
+		.kvm = (_kvm),			\
 	}
 
 /**
@@ -341,5 +369,25 @@ void cla_mtc_leak_ctx(struct cla_ctx *ctx);
 int cla_user_init(void);
 void cla_user_exit(void);
 u8 cla_user_accels(struct cla_dev *dev, struct file *file);
+
+#if IS_ENABLED(CONFIG_ARM_CLA_MDEV)
+int cla_mdev_init(void);
+void cla_mdev_exit(void);
+void cla_mdev_enable(void);
+int cla_domain_mdev_init(struct cla_domain *domain);
+void cla_domain_mdev_exit(struct cla_domain *domain);
+#else
+static inline int cla_mdev_init(void)
+{
+	return 0;
+}
+static inline void cla_mdev_exit(void) {}
+static inline void cla_mdev_enable(void) {}
+static inline int cla_domain_mdev_init(struct cla_domain *domain)
+{
+	return 0;
+}
+static inline void cla_domain_mdev_exit(struct cla_domain *domain) {}
+#endif
 
 #endif /* _ARM_CLA_H_ */

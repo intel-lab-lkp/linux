@@ -8,3 +8,19 @@ config ARM_CLA
 	  accelerators. It is only accessible from its associated CPU.
 
 	  If unsure, say N.
+
+config ARM_CLA_MDEV
+	bool "Mediated device for Arm CLA"
+	default y
+	depends on KVM
+	depends on VFIO
+	depends on ARM_CLA
+	depends on VFIO_GROUP
+	select VFIO_MDEV
+	help
+	  Enable the VFIO mediated device interface for assigning Arm Core Local
+	  Accelerators (CLAs) to KVM guests. Guests can access the CLA PL0 and
+	  PL1 registers, while the host controls stage 2 address translation.
+	  Devices in the same CLA domain can only be assigned to the same guest.
+
+	  If unsure, say N.

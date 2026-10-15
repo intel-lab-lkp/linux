@@ -51,12 +51,18 @@ static struct cla_domain *cla_domain_alloc(struct cla_dev *dev, unsigned int fwi
 	}
 	domain->devs[0] = dev;
 
-	ret = cla_domain_sched_init(domain);
+	ret = cla_domain_mdev_init(domain);
 	if (ret)
 		goto err_free_devs;
 
+	ret = cla_domain_sched_init(domain);
+	if (ret)
+		goto err_exit_mdev;
+
 	return domain;
 
+err_exit_mdev:
+	cla_domain_mdev_exit(domain);
 err_free_devs:
 	kfree(domain->devs);
 err_free_id:
@@ -187,6 +193,7 @@ void cla_domains_free(void)
 	cla_lut_cpu = NULL;
 	cla_lut_pg = NULL;
 	xa_for_each(&cla_domains, fwid, domain) {
+		cla_domain_mdev_exit(domain);
 		xa_erase(&cla_domains, fwid);
 		kfree(domain->devs);
 		kfree(domain);

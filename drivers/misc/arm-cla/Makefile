@@ -11,3 +11,5 @@ arm-cla-y := \
 	cla-user.o
 
 obj-$(CONFIG_ARM_CLA) += arm-cla.o
+
+arm-cla-$(CONFIG_ARM_CLA_MDEV) += cla-mdev.o
