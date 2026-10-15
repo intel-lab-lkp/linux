@@ -64,6 +64,11 @@ enum vfio_group_type {
 	 * taint the kernel.
 	 */
 	VFIO_NO_IOMMU,
+
+	/*
+	 * Physical devices using the CPU MMU
+	 */
+	VFIO_CPU_MMU,
 };
 
 #if IS_ENABLED(CONFIG_VFIO_GROUP)

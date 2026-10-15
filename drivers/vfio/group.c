@@ -120,7 +120,7 @@ static int vfio_group_ioctl_set_container(struct vfio_group *group,
 		return -EBADF;
 
 	mutex_lock(&group->group_lock);
-	if (vfio_group_has_iommu(group)) {
+	if (vfio_group_has_iommu(group) || group->type == VFIO_CPU_MMU) {
 		ret = -EINVAL;
 		goto out_unlock;
 	}
@@ -173,7 +173,8 @@ static int vfio_df_group_open(struct vfio_device_file *df)
 	int ret;
 
 	mutex_lock(&device->group->group_lock);
-	if (!vfio_group_has_iommu(device->group)) {
+	if (!vfio_group_has_iommu(device->group) &&
+	    device->group->type != VFIO_CPU_MMU) {
 		ret = -EINVAL;
 		goto out_unlock;
 	}
@@ -635,7 +636,8 @@ static bool vfio_group_has_device(struct vfio_group *group, struct device *dev)
 	return false;
 }
 
-static struct vfio_group *vfio_group_find_or_alloc(struct device *dev)
+static struct vfio_group *vfio_group_find_or_alloc(struct device *dev,
+						   enum vfio_group_type type)
 {
 	struct iommu_group *iommu_group;
 	struct vfio_group *group;
@@ -662,12 +664,13 @@ static struct vfio_group *vfio_group_find_or_alloc(struct device *dev)
 	mutex_lock(&vfio.group_lock);
 	group = vfio_group_find_from_iommu(iommu_group);
 	if (group) {
-		if (WARN_ON(vfio_group_has_device(group, dev)))
+		if (WARN_ON(vfio_group_has_device(group, dev)) ||
+		    WARN_ON(group->type != type))
 			group = ERR_PTR(-EINVAL);
 		else
 			refcount_inc(&group->drivers);
 	} else {
-		group = vfio_create_group(iommu_group, VFIO_IOMMU);
+		group = vfio_create_group(iommu_group, type);
 	}
 	mutex_unlock(&vfio.group_lock);
 
@@ -681,10 +684,18 @@ int vfio_device_set_group(struct vfio_device *device,
 {
 	struct vfio_group *group;
 
-	if (type == VFIO_IOMMU)
-		group = vfio_group_find_or_alloc(device->dev);
-	else
+	switch (type) {
+	case VFIO_IOMMU:
+	case VFIO_CPU_MMU:
+		group = vfio_group_find_or_alloc(device->dev, type);
+		break;
+	case VFIO_EMULATED_IOMMU:
+	case VFIO_NO_IOMMU:
 		group = vfio_noiommu_group_alloc(device->dev, type);
+		break;
+	default:
+		group = ERR_PTR(-EINVAL);
+	}
 
 	if (IS_ERR(group))
 		return PTR_ERR(group);
@@ -761,6 +772,11 @@ int vfio_device_group_use_iommu(struct vfio_device *device)
 
 	lockdep_assert_held(&group->group_lock);
 
+	if (group->type == VFIO_CPU_MMU) {
+		get_file(group->opened_file);
+		return 0;
+	}
+
 	if (WARN_ON(!group->container))
 		return -EINVAL;
 
@@ -776,6 +792,11 @@ void vfio_device_group_unuse_iommu(struct vfio_device *device)
 	struct vfio_group *group = device->group;
 
 	lockdep_assert_held(&group->group_lock);
+
+	if (group->type == VFIO_CPU_MMU) {
+		fput(group->opened_file);
+		return;
+	}
 
 	if (WARN_ON(!group->container))
 		return;

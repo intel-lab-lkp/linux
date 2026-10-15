@@ -344,7 +344,8 @@ static int __vfio_register_dev(struct vfio_device *device,
 {
 	int ret;
 
-	if (WARN_ON(IS_ENABLED(CONFIG_IOMMUFD) &&
+	if (type != VFIO_CPU_MMU &&
+	    WARN_ON(IS_ENABLED(CONFIG_IOMMUFD) &&
 		    (!device->ops->bind_iommufd ||
 		     !device->ops->unbind_iommufd ||
 		     !device->ops->attach_ioas ||
@@ -414,6 +415,19 @@ int vfio_register_emulated_iommu_dev(struct vfio_device *device)
 	return __vfio_register_dev(device, VFIO_EMULATED_IOMMU);
 }
 EXPORT_SYMBOL_GPL(vfio_register_emulated_iommu_dev);
+
+/*
+ * Register a devices that accesses memory through the CPU MMU. Although it
+ * doesn't use an IOMMU, the device must have an IOMMU group.
+ */
+int vfio_register_cpu_mmu_dev(struct vfio_device *device)
+{
+	if (!IS_ENABLED(CONFIG_VFIO_GROUP))
+		return -EOPNOTSUPP;
+
+	return __vfio_register_dev(device, VFIO_CPU_MMU);
+}
+EXPORT_SYMBOL_GPL(vfio_register_cpu_mmu_dev);
 
 /*
  * Decrement the device reference count and wait for the device to be
