@@ -37,6 +37,8 @@ static struct cla_domain *cla_domain_alloc(struct cla_dev *dev, unsigned int fwi
 	if (!domain)
 		return ERR_PTR(-ENOMEM);
 
+	mutex_init(&domain->lock);
+
 	ret = xa_insert(&cla_domains, fwid, domain, GFP_KERNEL);
 	if (ret < 0)
 		goto err_free_domain;
@@ -49,8 +51,14 @@ static struct cla_domain *cla_domain_alloc(struct cla_dev *dev, unsigned int fwi
 	}
 	domain->devs[0] = dev;
 
+	ret = cla_domain_sched_init(domain);
+	if (ret)
+		goto err_free_devs;
+
 	return domain;
 
+err_free_devs:
+	kfree(domain->devs);
 err_free_id:
 	xa_erase(&cla_domains, fwid);
 err_free_domain:
@@ -147,6 +155,21 @@ err_free:
 	cla_lut_cpu = NULL;
 	cla_lut_pg = NULL;
 	return ret;
+}
+
+/**
+ * cla_domains_sched_exit - Drain and stop all domain schedulers
+ *
+ * All context users must have exited. Keep domains and lookup tables alive for
+ * CPU hotplug callbacks until those callbacks have been removed.
+ */
+void cla_domains_sched_exit(void)
+{
+	unsigned long fwid;
+	struct cla_domain *domain;
+
+	xa_for_each(&cla_domains, fwid, domain)
+		cla_domain_sched_exit(domain);
 }
 
 /**

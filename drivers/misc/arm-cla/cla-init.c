@@ -186,7 +186,10 @@ static void cla_dev_reinit(struct cla_dev *dev)
 
 	if (WARN_ON(cla_op_reset_all(dev)) ||
 	    WARN_ON(cla_mtc_clear(dev))) {
+		mutex_lock(&dev->domain->lock);
 		dev->broken = true;
+		cla_domain_set_broken(dev->domain);
+		mutex_unlock(&dev->domain->lock);
 		return;
 	}
 
@@ -196,6 +199,37 @@ static void cla_dev_reinit(struct cla_dev *dev)
 	for (i = 0; i < CLA_NUM_DATA_REGS; i++)
 		cla_reg_write(dev, CLA_REG_DATA(i), 0);
 	cla_reg_write(dev, CLA_REG_LRESP, 0);
+}
+
+static int cla_dev_worker_init(struct cla_dev *dev, int cpu)
+{
+	struct kthread_worker *worker;
+
+	worker = kthread_run_worker_on_cpu(cpu, 0, "cla-dev-worker/%u");
+	if (IS_ERR(worker))
+		return PTR_ERR(worker);
+
+	WARN_ON(dev->worker);
+	dev->worker = worker;
+
+	return 0;
+}
+
+static void cla_dev_worker_destroy(struct cla_dev *dev)
+{
+	if (!dev->worker)
+		return;
+
+	/*
+	 * CPU offlining excludes submitters holding cpus_read_lock(). During
+	 * module removal, submitters are stopped before removing the hotplug
+	 * callbacks, which only takes the hotplug read lock.
+	 */
+	kthread_destroy_worker(dev->worker);
+	dev->worker = NULL;
+
+	/* Clear work->worker before any later flush or reuse with a new worker. */
+	kthread_init_work(&dev->call.switch_ctx, cla_dev_switch_ctx_work);
 }
 
 static int cla_dev_setup(unsigned int cpu)
@@ -252,8 +286,23 @@ static int cla_dev_setup(unsigned int cpu)
 			 dev->accelerators);
 	}
 
+	ret = cla_dev_worker_init(dev, cpu);
+	if (ret)
+		goto err;
+
+	/* Restore context if domain has an assigned context. */
+	mutex_lock(&dev->domain->lock);
+	ret = cla_dev_switch_ctx(dev, NULL, dev->domain->assigned_ctx);
+	if (ret)
+		cla_domain_set_broken(dev->domain);
+	mutex_unlock(&dev->domain->lock);
+	if (ret)
+		goto err_worker;
+
 	dev->discovered = true;
 	return 0;
+err_worker:
+	cla_dev_worker_destroy(dev);
 err:
 	cla_dev_reinit(dev);
 	return ret;
@@ -262,6 +311,7 @@ err:
 static int cla_dev_teardown(unsigned int cpu)
 {
 	struct cla_dev *dev;
+	int ret;
 
 	/*
 	 * Careful what we return here, the teardown path isn't really allowed
@@ -270,6 +320,15 @@ static int cla_dev_teardown(unsigned int cpu)
 	dev = cla_lut_cpu[cpu];
 	if (!dev)
 		return 0;
+
+	cla_dev_worker_destroy(dev);
+
+	/* Save context if domain has an assigned context. */
+	mutex_lock(&dev->domain->lock);
+	ret = cla_dev_switch_ctx(dev, dev->domain->assigned_ctx, NULL);
+	if (ret)
+		cla_domain_set_broken(dev->domain);
+	mutex_unlock(&dev->domain->lock);
 
 	cla_dev_reinit(dev);
 
@@ -314,6 +373,7 @@ static struct cla_dev *cla_dev_alloc(struct device *parent, int cpu,
 	dev->cpu = cpu;
 	dev->dev = parent;
 
+	kthread_init_work(&dev->call.switch_ctx, cla_dev_switch_ctx_work);
 
 	/* Attempt to find device domain, or allocate a new one */
 	dev->domain = cla_dev_domain_get(dev);
@@ -441,6 +501,7 @@ static int __init cla_module_init(void)
 	return 0;
 
 err_hardware:
+	cla_domains_sched_exit();
 	if (cla_cpuhp_state >= 0)
 		cpuhp_remove_state(cla_cpuhp_state);
 	cla_domains_free();
@@ -451,6 +512,7 @@ err_hardware:
 
 static void __exit cla_module_exit(void)
 {
+	cla_domains_sched_exit();
 	cpuhp_remove_state(cla_cpuhp_state);
 	cla_domains_free();
 	platform_driver_unregister(&cla_driver);

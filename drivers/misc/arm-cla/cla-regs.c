@@ -128,16 +128,23 @@ static int cla_regs_uninstall_pl0(struct cla_dev *dev, struct cla_ctx *ctx,
 	if (ret)
 		return ret;
 
-	for (i = 0; i < CLA_NUM_DATA_REGS; i++)
-		regs->data[i] = cla_reg_read(dev, CLA_REG_DATA(i));
+	/*
+	 * No need to save a dying context. Note that we're not holding the
+	 * domain lock during this check and the context might be about to die,
+	 * but it's only an optimisation.
+	 */
+	if (!cla_ctx_is_dying(ctx)) {
+		for (i = 0; i < CLA_NUM_DATA_REGS; i++)
+			regs->data[i] = cla_reg_read(dev, CLA_REG_DATA(i));
 
-	cla_for_each_accid(dev, accid) {
-		ret = cla_regs_save_accel(dev, accid, regs, &regstate_off);
-		if (ret)
-			return ret;
+		cla_for_each_accid(dev, accid) {
+			ret = cla_regs_save_accel(dev, accid, regs, &regstate_off);
+			if (ret)
+				return ret;
+		}
+
+		regs->accel_valid = true;
 	}
-
-	regs->accel_valid = true;
 
 	/*
 	 * "If the accelerator is non idle when ENTERSR is launched, then a
@@ -218,7 +225,8 @@ int cla_regs_install(struct cla_dev *dev, struct cla_ctx *ctx,
  *
  * Uninstall a user context, and restore the kernel context if necessary.
  *
- * PL0 context: Save the DATA and LRESP registers and accelerator state.
+ * PL0 context: Save the DATA registers and accelerator state unless
+ * cla_ctx_is_dying() is true, since a dying context will not be restored.
  *
  * When this completes, all accelerators are idle. If this fails, some
  * accelerators may still be running.
