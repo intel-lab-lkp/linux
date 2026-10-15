@@ -436,6 +436,7 @@ void play_idle_precise(u64 duration_ns, u64 latency_ns)
 
 	while (!READ_ONCE(it.done))
 		do_idle();
+	destroy_hrtimer_on_stack(&it.timer);
 
 	cpuidle_use_deepest_state(0);
 	current->flags &= ~PF_IDLE;
