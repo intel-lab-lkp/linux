@@ -207,6 +207,29 @@ int cla_op_reset(struct cla_dev *dev, unsigned int accid)
 	return 0;
 }
 
+/**
+ * cla_op_reset_all - Reset all attached accelerators
+ * @dev: CLA device.
+ *
+ * Return: 0 on success, or an error
+ */
+int cla_op_reset_all(struct cla_dev *dev)
+{
+	int ret, err = 0;
+	unsigned int accid;
+
+	cla_for_each_accid(dev, accid) {
+		ret = cla_op_reset(dev, accid);
+		if (ret && !err)
+			err = ret;
+	}
+	/*
+	 * Since all accelerators in this loop are present, cla_op_reset()
+	 * returning 1 is an error.
+	 */
+	return err <= 0 ? err : -ENODEV;
+}
+
 /* regidx is unsigned long here to avoid overflow during calculations */
 static int cla_op_access_reg(struct cla_dev *dev, u8 op,
 			     enum cla_launch_data_mode data_mode,
