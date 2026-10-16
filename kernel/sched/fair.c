@@ -12112,6 +12112,16 @@ static void record_sg_llc_stats(struct lb_env *env,
 		return;
 
 	/*
+	 * Here, LBF_ALL_PINNED is set only on affinity redos. Keep the recent
+	 * first-pass snapshot, since env->cpus may now be incomplete.
+	 * Hotplug can also leave env->cpus incomplete on the first pass;
+	 * do not publish partial utilization against the full group capacity.
+	 */
+	if ((env->flags & LBF_ALL_PINNED) ||
+	    !cpumask_subset(sched_group_span(group), env->cpus))
+		return;
+
+	/*
 	 * At this point we know this group spans a LLC domain.
 	 * Record the statistic of this group in its corresponding
 	 * shared LLC domain.
