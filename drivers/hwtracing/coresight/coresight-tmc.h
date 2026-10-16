@@ -237,7 +237,6 @@ struct tmc_resrv_buf {
  * @shared_perf_buf: CPU-wide perf buffer shared by this ETR's owner.
  * @perf_buf_mutex: Protects shared_perf_buf and its reference count.
  * @sysfs_buf:	SYSFS buffer for ETR.
- * @perf_buf:	PERF buffer for ETR.
  * @resrv_buf:  Used by ETR as hardware trace buffer and for trace data
  *		retention (after crash) only when ETR_MODE_RESRV buffer
  *		mode is enabled. Used by ETF for trace data retention
@@ -272,7 +271,6 @@ struct tmc_drvdata {
 	/* Protects shared_perf_buf and its reference count. */
 	struct mutex		perf_buf_mutex;
 	struct etr_buf		*sysfs_buf;
-	struct etr_buf		*perf_buf;
 	struct tmc_resrv_buf	resrv_buf;
 	struct tmc_resrv_buf	crash_mdata;
 };
