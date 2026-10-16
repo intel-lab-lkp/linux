@@ -716,6 +716,7 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 	size_t data_in_sz = 0;
 	long ret;
 	u16 device_handle = MPT3SAS_INVALID_DEVICE_HANDLE;
+	u16 sge_room;
 	int tm_ret;
 
 	issue_reset = 0;
@@ -738,8 +739,16 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 		goto out;
 	}
 
-	/* Check for overflow and wraparound */
-	if (karg.data_sge_offset * 4 > ioc->request_sz ||
+	/*
+	 * Check for overflow and wraparound.  The SGE builders write up
+	 * to two SGEs at psge (dual-direction requests get a WRITE and a
+	 * READ SGE, and the MCTP passthrough path always builds an H2D
+	 * and a D2H SGE), so the request frame must have room for two of
+	 * the largest SGE format in use past data_sge_offset.
+	 */
+	sge_room = 2 * max_t(u16, ioc->sge_size, ioc->sge_size_ieee);
+	if (sge_room > ioc->request_sz ||
+	    karg.data_sge_offset * 4 > ioc->request_sz - sge_room ||
 	    karg.data_sge_offset > (UINT_MAX / 4)) {
 		ret = -EINVAL;
 		goto out;
