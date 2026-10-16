@@ -6,25 +6,22 @@ AF_XDP tests over veth.
 
 Topology:
 
-                 -----------
-               _ | Process | _
-              /  -----------  \
-             /        |        \
-            /         |         \
-      -----------     |     -----------
-      | Thread1 |     |     | Thread2 |
-      -----------     |     -----------
-           |          |          |
-      -----------     |     -----------
-      |  xskX   |     |     |  xskY   |
-      -----------     |     -----------
-           |          |          |
-      -----------     |     ----------
-      |  vethX  | --------- |  vethY |
-      -----------   peer    ----------
+      -----------   control    -----------
+      | TX proc | ------------ | RX proc |
+      -----------  (TCP, lo)   -----------
+           |                        |
+      -----------              -----------
+      |  xskX   |              |  xskY   |
+      -----------              -----------
+           |                        |
+      -----------              ----------
+      |  vethX  | ------------ |  vethY |
+      -----------     peer     ----------
 
-Each case runs an xskxceiver process of its own on a veth pair that the case
-creates in the current network namespace and deletes when it ends.
+Each case runs a TX and an RX xskxceiver process on a veth pair that the case
+creates in the current network namespace and deletes when it ends. The TX
+process listens (--listen) on a TCP control port on 127.0.0.1, and the RX
+process connects to it once TX says on stderr that it listens.
 
 test_xsk runs every case that "xskxceiver -l" lists but EXCLUDED_CASES in SKB
 and DRV mode, and test_xsk_busy_poll runs them again with busy polling.
@@ -38,13 +35,16 @@ import re
 import sys
 from pathlib import Path
 
-from lib.py import (KsftNamedVariant, KsftSkipEx, cmd, defer, ip, ksft_eq,
-                    ksft_exit, ksft_run, ksft_variants, xsk_release_hugepages,
-                    xsk_reserve_hugepages, xsk_setup_busy_poll,
-                    xsk_wait_endpoint_exit)
+from lib.py import (KsftFailEx, KsftNamedVariant, KsftSkipEx, cmd, defer, ip,
+                    ksft_exit, ksft_in, ksft_run, ksft_variants, rand_port,
+                    xsk_release_hugepages, xsk_reserve_hugepages,
+                    xsk_setup_busy_poll, xsk_wait_endpoint_exit,
+                    xsk_wait_listen)
 
 XSK_BIN = Path(__file__).parent / "lib/xskxceiver"
 CASE_TIMEOUT = 20
+# xskxceiver waits as long for its peer to connect.
+LISTEN_TIMEOUT = 30
 SKIP_CODE = 4
 EXCLUDED_CASES = {
     # bpf_xdp_adjust_tail() frees a frag that it trims off as the memory type
@@ -102,14 +102,28 @@ def _start(args):
 
 def _test(mode, test_id, busy_poll):
     tx_if, rx_if = _veth_pair(busy_poll)
+    port = rand_port()
     args = ["-m", mode,
             "-t", str(test_id),
+            "-p", "127.0.0.1",
+            "-P", str(port),
             *(["-b"] if busy_poll else [])]
-    ret = xsk_wait_endpoint_exit(_start(["-i", tx_if, "-i", rx_if, *args]),
-                                 "xsk", CASE_TIMEOUT)
-    if ret == SKIP_CODE:
+    tx = _start(["-i", tx_if, "-e", "tx", "--listen", *args])
+    head = ""
+    try:
+        head, listening = xsk_wait_listen(tx, port, LISTEN_TIMEOUT)
+        if not listening:
+            tx.proc.kill()
+            raise KsftFailEx(f"TX endpoint did not listen on port {port}")
+        rx = _start(["-i", rx_if, "-e", "rx", *args])
+        rx_ret = xsk_wait_endpoint_exit(rx, "rx", CASE_TIMEOUT)
+    finally:
+        tx_ret = xsk_wait_endpoint_exit(tx, "tx", CASE_TIMEOUT, head)
+    rets = {tx_ret, rx_ret}
+    if SKIP_CODE in rets and rets <= {0, SKIP_CODE}:
         raise KsftSkipEx("xskxceiver skipped the case")
-    ksft_eq(ret, 0, "xskxceiver exit code")
+    ksft_in(tx_ret, (0, SKIP_CODE), "TX endpoint exit code")
+    ksft_in(rx_ret, (0, SKIP_CODE), "RX endpoint exit code")
 
 
 def test_xsk(mode, test_id):
