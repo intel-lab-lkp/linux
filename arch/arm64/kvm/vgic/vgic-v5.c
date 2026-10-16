@@ -11,6 +11,7 @@
 #include <linux/kvm_host.h>
 #include <linux/uaccess.h>
 
+#include "vgic-mmio.h"
 #include "vgic-v5-tables.h"
 #include "vgic.h"
 
@@ -1634,4 +1635,28 @@ unsigned long vgic_v5_handle_guest_coresight_idreg_read(u32 offset)
 	default:
 		return 0;
 	}
+}
+
+int vgic_v5_check_msi(struct kvm *kvm, struct kvm_msi *msi)
+{
+	struct kvm_io_device *kvm_io_dev;
+	struct vgic_io_device *iodev;
+	u64 address;
+
+	address = (u64)msi->address_hi << 32 | msi->address_lo;
+
+	guard(srcu)(&kvm->srcu);
+
+	kvm_io_dev = kvm_io_bus_get_dev(kvm, KVM_MMIO_BUS, address);
+	if (!kvm_io_dev)
+		return -EINVAL;
+
+	if (kvm_io_dev->ops != &kvm_io_gic_ops)
+		return -EINVAL;
+
+	iodev = container_of(kvm_io_dev, struct vgic_io_device, dev);
+	if (iodev->iodev_type != IODEV_GICV5_ITS)
+		return -EINVAL;
+
+	return 0;
 }
