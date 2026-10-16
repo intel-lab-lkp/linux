@@ -24,6 +24,14 @@
 #define P3H2X4X_REGISTERS_UNLOCK_CODE				0x69
 #define P3H2X4X_CP1_REGISTERS_UNLOCK_CODE			0x6a
 
+/*
+ * Target port GPIO mode enable, one bit per target port. Shared because the
+ * hub driver owns this protected register while the GPIO driver depends on it
+ * to know which ports it may drive. The direction and level registers are not
+ * protected and are private to the GPIO driver.
+ */
+#define P3H2X4X_TP_GPIO_MODE_EN					0x1e
+
 #define I3C_MANUF_ID_NXP					0x011b
 
 struct p3h2x4x_i3c_hub_dev;

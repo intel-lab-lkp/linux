@@ -73,7 +73,6 @@
 
 #define P3H2X4X_IBI_MDB_CUSTOM					0x1c
 #define P3H2X4X_JEDEC_CONTEXT_ID				0x1d
-#define P3H2X4X_TP_GPIO_MODE_EN					0x1e
 
 /* Device Status and IBI Registers */
 #define P3H2X4X_DEV_AND_IBI_STS					0x20
@@ -92,17 +91,11 @@
 
 #define P3H2X4X_TP_PULLUP_EN					0x53
 
-#define P3H2X4X_TP_SCL_OUT_EN					0x54
-#define P3H2X4X_TP_SDA_OUT_EN					0x55
-#define P3H2X4X_TP_SCL_OUT_LEVEL				0x56
-#define P3H2X4X_TP_SDA_OUT_LEVEL				0x57
 #define P3H2X4X_TP_IN_DETECT_MODE_CONF				0x58
 #define P3H2X4X_TP_SCL_IN_DETECT_IBI_EN				0x59
 #define P3H2X4X_TP_SDA_IN_DETECT_IBI_EN				0x5a
 
 /* Target Ports Status Registers */
-#define P3H2X4X_TP_SCL_IN_LEVEL_STS				0x60
-#define P3H2X4X_TP_SDA_IN_LEVEL_STS				0x61
 #define P3H2X4X_TP_SCL_IN_DETECT_FLG				0x62
 #define P3H2X4X_TP_SDA_IN_DETECT_FLG				0x63
 
@@ -302,6 +295,7 @@ enum p3h2x4x_rcv_buf {
 enum p3h2x4x_tp_mode {
 	P3H2X4X_TP_MODE_I3C,
 	P3H2X4X_TP_MODE_SMBUS,
+	P3H2X4X_TP_MODE_GPIO,
 };
 
 struct tp_configuration {

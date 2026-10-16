@@ -98,7 +98,7 @@ static int p3h2x4x_configure_tp(struct device *dev)
 {
 	struct p3h2x4x_i3c_hub_dev *hub = dev_get_drvdata(dev);
 	struct p3h2x4x *p3h2x4x = dev_get_drvdata(dev->parent);
-	u8 mode = 0, smbus = 0, pullup = 0, target_port = 0;
+	u8 mode = 0, smbus = 0, pullup = 0, target_port = 0, gpio = 0;
 	u8 tp_mask;
 	int tp, ret;
 
@@ -110,6 +110,8 @@ static int p3h2x4x_configure_tp(struct device *dev)
 			 P3H2X4X_SET_BIT(tp) : 0;
 		target_port |= (hub->tp_bus[tp].tp_mask == P3H2X4X_SET_BIT(tp)) ?
 			       hub->tp_bus[tp].tp_mask : 0;
+		gpio |= (hub->hub_config.tp_config[tp].mode == P3H2X4X_TP_MODE_GPIO) ?
+			P3H2X4X_SET_BIT(tp) : 0;
 	}
 
 	/* Only touch the bits for the target ports this variant provides. */
@@ -127,7 +129,19 @@ static int p3h2x4x_configure_tp(struct device *dev)
 	if (ret)
 		return ret;
 
-	if (target_port & ~smbus) {
+	/*
+	 * GPIO mode takes priority over the SMBus agent and the Hub Network
+	 * connection, and leaves the port disconnected from the network
+	 * (datasheet Table 10). Program it here, together with the other port
+	 * mode bits, so the port function is committed in one place. The GPIO
+	 * child driver then only touches the unprotected direction and level
+	 * registers.
+	 */
+	ret = regmap_update_bits(hub->regmap, P3H2X4X_TP_GPIO_MODE_EN, tp_mask, gpio);
+	if (ret)
+		return ret;
+
+	if (target_port & ~(smbus | gpio)) {
 		ret = regmap_write(hub->regmap, P3H2X4X_CP_MUX_SET,
 				   P3H2X4X_CONTROLLER_PORT_MUX_REQ);
 		if (ret)
@@ -206,14 +220,16 @@ static int p3h2x4x_parse_tp_dt_settings(struct device *dev,
 		enum p3h2x4x_tp_mode mode;
 
 		/*
-		 * Only "i3c" and "smbus" children describe target ports. Skip any
-		 * other child (for example the MFD "regulators" container), which
-		 * has no "reg" property.
+		 * Only "i3c", "smbus" and "gpio" children describe target ports.
+		 * Skip any other child (for example the MFD "regulators"
+		 * container), which has no "reg" property.
 		 */
 		if (of_node_name_eq(tp_node, "i3c"))
 			mode = P3H2X4X_TP_MODE_I3C;
 		else if (of_node_name_eq(tp_node, "smbus"))
 			mode = P3H2X4X_TP_MODE_SMBUS;
+		else if (of_node_name_eq(tp_node, "gpio"))
+			mode = P3H2X4X_TP_MODE_GPIO;
 		else
 			continue;
 
@@ -373,10 +389,14 @@ DEFINE_DEBUGFS_ATTRIBUTE(p3h2x4x_i3c_hub_offset_reg, p3h2x4x_i3c_hub_offset_reg_
 
 static int p3h2x4x_i3c_hub_tp_mode_show(struct seq_file *s, void *data)
 {
+	static const char * const mode_names[] = {
+		[P3H2X4X_TP_MODE_I3C] = "i3c",
+		[P3H2X4X_TP_MODE_SMBUS] = "smbus",
+		[P3H2X4X_TP_MODE_GPIO] = "gpio",
+	};
 	const struct tp_configuration *tp_config = s->private;
 
-	seq_printf(s, "%s\n",
-		   tp_config->mode == P3H2X4X_TP_MODE_SMBUS ? "smbus" : "i3c");
+	seq_printf(s, "%s\n", mode_names[tp_config->mode]);
 
 	return 0;
 }
