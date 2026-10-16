@@ -114,7 +114,9 @@ static int mana_close(struct net_device *ndev)
 	if (!apc->port_is_up)
 		return 0;
 
-	return mana_detach(ndev, true);
+	mana_detach(ndev, true);
+
+	return 0;
 }
 
 static void mana_link_state_handle(struct work_struct *w)
@@ -345,17 +347,12 @@ static void mana_per_port_queue_reset_work_handler(struct work_struct *work)
 		goto clear_flag;
 	}
 
-	err = mana_detach(ndev, false);
-	if (err) {
-		netdev_err(ndev, "mana_detach failed: %d\n", err);
-		goto dealloc_pre_rxbufs;
-	}
+	mana_detach(ndev, false);
 
 	err = mana_attach(ndev);
 	if (err)
 		netdev_err(ndev, "mana_attach failed: %d\n", err);
 
-dealloc_pre_rxbufs:
 	mana_pre_dealloc_rxbufs(apc);
 clear_flag:
 	mutex_lock(&apc->vport_mutex);
@@ -4542,7 +4539,7 @@ void mana_free_qset(struct mana_port_context *scratch, struct mana_qset *qset)
 	mana_qset_debugfs_publish(apc);
 }
 
-int mana_detach(struct net_device *ndev, bool from_close)
+void mana_detach(struct net_device *ndev, bool from_close)
 {
 	struct mana_port_context *apc = netdev_priv(ndev);
 	int err;
@@ -4553,7 +4550,7 @@ int mana_detach(struct net_device *ndev, bool from_close)
 	 * previously). Now skip mana detach and just retry mana_attach.
 	 */
 	if (!from_close && !netif_device_present(ndev))
-		return 0;
+		return;
 
 	apc->port_st_save = apc->port_is_up;
 	apc->port_is_up = false;
@@ -4565,18 +4562,14 @@ int mana_detach(struct net_device *ndev, bool from_close)
 
 	if (apc->port_st_save) {
 		err = mana_dealloc_queues(ndev);
-		if (err) {
+		if (err)
 			netdev_err(ndev, "%s failed to deallocate queues: %d\n", __func__, err);
-			return err;
-		}
 	}
 
 	if (!from_close) {
 		netif_device_detach(ndev);
 		mana_cleanup_port_context(apc);
 	}
-
-	return 0;
 }
 
 static int mana_probe_port(struct mana_context *ac, int port_idx,
@@ -4988,7 +4981,6 @@ void mana_remove(struct gdma_dev *gd, bool suspending)
 	struct mana_port_context *apc;
 	struct device *dev;
 	struct net_device *ndev;
-	int err;
 	int i;
 
 	if (!gc || !ac)
@@ -5019,10 +5011,7 @@ void mana_remove(struct gdma_dev *gd, bool suspending)
 		 */
 		rtnl_lock();
 
-		err = mana_detach(ndev, false);
-		if (err)
-			netdev_err(ndev, "Failed to detach vPort %d: %d\n",
-				   i, err);
+		mana_detach(ndev, false);
 
 		if (suspending) {
 			/* No need to unregister the ndev. */

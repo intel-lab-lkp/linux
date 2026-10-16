@@ -729,7 +729,7 @@ int mana_disable_vport_rx(struct mana_port_context *apc);
 
 int mana_alloc_queues(struct net_device *ndev);
 int mana_attach(struct net_device *ndev);
-int mana_detach(struct net_device *ndev, bool from_close);
+void mana_detach(struct net_device *ndev, bool from_close);
 
 struct mana_port_context *
 mana_qset_scratch_alloc(struct mana_port_context *apc);
