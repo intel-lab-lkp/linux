@@ -2193,6 +2193,15 @@ usbtest_do_ioctl(struct usb_interface *intf, struct usbtest_param_32 *param)
 	if (param->sglen > MAX_SGLEN)
 		return -EINVAL;
 	/*
+	 * Every test case sizes its transfer buffers from param->length,
+	 * using one contiguous allocation per URB or scatterlist entry.
+	 * The page allocator cannot serve a length of KMALLOC_MAX_SIZE
+	 * or more: the allocation order would exceed MAX_PAGE_ORDER and
+	 * the allocator would warn before failing the allocation.
+	 */
+	if (param->length >= KMALLOC_MAX_SIZE)
+		return -EINVAL;
+	/*
 	 * Just a bunch of test cases that every HCD is expected to handle.
 	 *
 	 * Some may need specific firmware, though it'd be good to have
