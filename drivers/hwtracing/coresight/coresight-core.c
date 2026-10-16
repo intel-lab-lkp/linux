@@ -980,6 +980,9 @@ int coresight_path_assign_trace_id(struct coresight_path *path,
  * From there the sink is added to the list along with all the devices that led
  * to that point - the end result is a list from source to sink. In that list
  * the source is the first device and the sink the last one.
+ *
+ * Return: 0 on success, -ENOENT if the sink is unreachable, or another error
+ * if path construction fails.
  */
 static int _coresight_build_path(struct coresight_device *csdev,
 				 struct coresight_device *source,
@@ -996,10 +999,10 @@ static int _coresight_build_path(struct coresight_device *csdev,
 
 	if (coresight_is_percpu_source(csdev) && coresight_is_percpu_sink(sink) &&
 	    sink == per_cpu(csdev_sink, csdev->cpu)) {
-		if (_coresight_build_path(sink, source, sink, path) == 0) {
-			found = true;
-			goto out;
-		}
+		ret = _coresight_build_path(sink, source, sink, path);
+		if (ret)
+			return ret;
+		goto out;
 	}
 
 	/* Not a sink - recursively explore each port found on this element */
@@ -1011,15 +1014,20 @@ static int _coresight_build_path(struct coresight_device *csdev,
 		if (coresight_blocks_source(source, csdev->pdata->out_conns[i]))
 			continue;
 
-		if (child_dev &&
-		    _coresight_build_path(child_dev, source, sink, path) == 0) {
+		if (!child_dev)
+			continue;
+
+		ret = _coresight_build_path(child_dev, source, sink, path);
+		if (!ret) {
 			found = true;
 			break;
 		}
+		if (ret != -ENOENT)
+			return ret;
 	}
 
 	if (!found)
-		return -ENODEV;
+		return -ENOENT;
 
 out:
 	/*
