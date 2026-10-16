@@ -16,7 +16,7 @@
 #endif
 
 /**
- * unrolled - loop attributes to ask the compiler to unroll it
+ * unrolled() - loop attributes to ask the compiler to unroll it
  *
  * Usage:
  *
@@ -33,10 +33,14 @@
  * on what iter x will do with variables) is not a strict requirement, but
  * provides best performance and object code size.
  * Available only on Clang and GCC 8.x onwards.
+ *
+ * unrolled(), unrolled_full() and unrolled_none() take an empty argument
+ * list so that only a use followed by '(' is expanded: variables, struct
+ * members and function parameters with these names are left alone.
  */
 
 /* Ask the compiler to pick an optimal unroll count, Clang only */
-#define unrolled							\
+#define unrolled()							\
 	__pick_unrolled(clang loop unroll(enable), /* nothing */)
 
 /* Unroll each @n iterations of the loop */
@@ -44,11 +48,11 @@
 	__pick_unrolled(clang loop unroll_count(n), GCC unroll n)
 
 /* Unroll the whole loop */
-#define unrolled_full							\
+#define unrolled_full()							\
 	__pick_unrolled(clang loop unroll(full), GCC unroll 65534)
 
 /* Never unroll the loop */
-#define unrolled_none							\
+#define unrolled_none()							\
 	__pick_unrolled(clang loop unroll(disable), GCC unroll 1)
 
 #define UNROLL(N, MACRO, args...) CONCATENATE(__UNROLL_, N)(MACRO, args)

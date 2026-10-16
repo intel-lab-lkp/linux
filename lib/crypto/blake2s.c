@@ -76,7 +76,7 @@ blake2s_compress_generic(struct blake2s_ctx *ctx,
 		 * Unroll the rounds loop to enable constant-folding of the
 		 * blake2s_sigma values.
 		 */
-		unrolled_full
+		unrolled_full()
 		for (int r = 0; r < 10; r++) {
 			G(r, 0, v[0], v[4], v[8], v[12]);
 			G(r, 1, v[1], v[5], v[9], v[13]);

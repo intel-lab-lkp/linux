@@ -81,7 +81,7 @@ blake2b_compress_generic(struct blake2b_ctx *ctx,
 		 * Not worthwhile on 32-bit kernels because the code size is
 		 * already so large there due to BLAKE2b using 64-bit words.
 		 */
-		unrolled_full
+		unrolled_full()
 #endif
 		for (int r = 0; r < 12; r++) {
 			G(r, 0, v[0], v[4], v[8], v[12]);
