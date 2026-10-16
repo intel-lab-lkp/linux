@@ -2536,8 +2536,10 @@ static void imon_disconnect(struct usb_interface *interface)
 
 	if (ifnum == 0) {
 		ictx->dev_present_intf0 = false;
-		rc_unregister_device(ictx->rdev);
 		usb_kill_urb(ictx->rx_urb_intf0);
+		/* Both interfaces use the RC device and panel input device. */
+		usb_poison_urb(ictx->rx_urb_intf1);
+		rc_unregister_device(ictx->rdev);
 		input_unregister_device(ictx->idev);
 		rc_free_device(ictx->rdev);
 		if (ictx->display_supported) {
