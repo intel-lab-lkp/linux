@@ -50,6 +50,68 @@ struct coresight_node {
 	struct list_head link;
 };
 
+static int coresight_add_upstream_node(struct list_head *nodes,
+				       struct coresight_device *csdev)
+{
+	struct coresight_node *node;
+
+	list_for_each_entry(node, nodes, link)
+		if (node->csdev == csdev)
+			return 0;
+
+	node = kmalloc_obj(*node);
+	if (!node)
+		return -ENOMEM;
+
+	node->csdev = csdev;
+	list_add_tail(&node->link, nodes);
+	return 0;
+}
+
+/* Count registered CPU sources, ignoring source filters. */
+int coresight_count_cpu_sources(struct coresight_device *csdev)
+{
+	struct coresight_node *node, *tmp;
+	LIST_HEAD(nodes);
+	int i, ret, count = 0;
+
+	lockdep_assert_held(&coresight_mutex);
+
+	/* Per-CPU sinks have an implicit connection to their source. */
+	if (coresight_is_percpu_sink(csdev))
+		return 1;
+
+	ret = coresight_add_upstream_node(&nodes, csdev);
+	if (ret)
+		return ret;
+
+	/* Retain visited devices to handle converging paths and cycles. */
+	list_for_each_entry(node, &nodes, link) {
+		csdev = node->csdev;
+		if (coresight_is_percpu_source(csdev)) {
+			count++;
+			continue;
+		}
+
+		for (i = 0; i < csdev->pdata->nr_inconns; i++) {
+			struct coresight_connection *conn = csdev->pdata->in_conns[i];
+
+			if (!conn)
+				continue;
+			ret = coresight_add_upstream_node(&nodes, conn->src_dev);
+			if (ret)
+				goto out;
+		}
+	}
+
+out:
+	list_for_each_entry_safe(node, tmp, &nodes, link) {
+		list_del(&node->link);
+		kfree(node);
+	}
+	return ret ? ret : count;
+}
+
 /*
  * When losing synchronisation a new barrier packet needs to be inserted at the
  * beginning of the data collected in a buffer.  That way the decoder knows that

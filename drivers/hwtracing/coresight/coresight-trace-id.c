@@ -7,9 +7,11 @@
 #include <linux/coresight-pmu.h>
 #include <linux/cpumask.h>
 #include <linux/kernel.h>
+#include <linux/sched/signal.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
 
+#include "coresight-priv.h"
 #include "coresight-trace-id.h"
 
 enum trace_id_flags {
@@ -128,14 +130,11 @@ static void coresight_trace_id_free(int id, struct coresight_trace_id_map *id_ma
  */
 static void coresight_trace_id_release_all(struct coresight_trace_id_map *id_map)
 {
-	unsigned long flags;
 	int cpu;
 
-	raw_spin_lock_irqsave(&id_map->lock, flags);
 	bitmap_zero(id_map->used_ids, CORESIGHT_TRACE_IDS_MAX);
 	for_each_possible_cpu(cpu)
 		atomic_set(per_cpu_ptr(id_map->cpu_map, cpu), 0);
-	raw_spin_unlock_irqrestore(&id_map->lock, flags);
 	DUMP_ID_MAP(id_map);
 }
 
@@ -284,17 +283,95 @@ void coresight_trace_id_put_system_id(int id)
 }
 EXPORT_SYMBOL_GPL(coresight_trace_id_put_system_id);
 
-void coresight_trace_id_perf_start(struct coresight_trace_id_map *id_map)
+int coresight_trace_id_perf_start(struct coresight_device *sink,
+				  struct perf_event *event,
+				  struct etm_event_data *event_data)
 {
-	atomic_inc(&id_map->perf_cs_etm_session_active);
-	PERF_SESSION(atomic_read(&id_map->perf_cs_etm_session_active));
+	struct coresight_perf_session_id *session = &sink->perf_sink_id_map.session;
+	struct coresight_trace_id_map *id_map = &sink->perf_sink_id_map;
+	bool migratable = event->cpu == -1;
+	int nr_sources;
+
+	/* The caller holds coresight_mutex through path building and admission. */
+	nr_sources = coresight_count_cpu_sources(sink);
+	if (nr_sources < 0)
+		return nr_sources;
+
+	guard(raw_spinlock)(&id_map->lock);
+
+	if (!session->refcount) {
+		session->single_source = nr_sources == 1;
+	} else if (session->single_source && nr_sources != 1) {
+		/* Existing sessions relied on this sink having only one source. */
+		return -EBUSY;
+	}
+
+	/*
+	 * In addition to the Perf core exclusive PMU rules, prevent disjointed
+	 * sessions when sinks may shared. The following restrictions simplify
+	 * ETR buffer management so we don't have to support
+	 * per-thread/migratable bounce buffers moving to other sinks while
+	 * still in use by other threads on the current sink. Not sharing
+	 * between migratable and non-migratable events also means that we can
+	 * assume a buffer is either always attached to a sink, or always
+	 * attached to an event.
+	 */
+	if (!session->single_source) {
+		/*
+		 * Use 'current' instead of event->owner because that's NULL if
+		 * a worker thread calls perf_event_open() and then exits before
+		 * mmap(). Also allow sink sharing between anyone in the thread
+		 * group to support multithreaded auxtrace mmap() calls.
+		 */
+		struct pid *this_pid = task_pid_type(current, PIDTYPE_TGID);
+
+		if (session->owner) {
+			/*
+			 * Prevent mixing event types per sink, regardless of
+			 * owner.
+			 */
+			if (!!session->migratable_event != migratable)
+				return -EBUSY;
+
+			/*
+			 * Limit migratable events to a single event per sink,
+			 * regardless of owner.
+			 */
+			if (migratable &&
+			    session->migratable_event != event_data)
+				return -EBUSY;
+
+			/* Share non migratable events between the same owner */
+			if (session->owner != this_pid)
+				return -EBUSY;
+		} else {
+			if (migratable)
+				session->migratable_event = event_data;
+			session->owner = get_pid(this_pid);
+		}
+	}
+
+	session->refcount++;
+	PERF_SESSION(session->refcount);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(coresight_trace_id_perf_start);
 
-void coresight_trace_id_perf_stop(struct coresight_trace_id_map *id_map)
+void coresight_trace_id_perf_stop(struct coresight_device *sink)
 {
-	if (!atomic_dec_return(&id_map->perf_cs_etm_session_active))
-		coresight_trace_id_release_all(id_map);
-	PERF_SESSION(atomic_read(&id_map->perf_cs_etm_session_active));
+	struct coresight_perf_session_id *session = &sink->perf_sink_id_map.session;
+	struct coresight_trace_id_map *id_map = &sink->perf_sink_id_map;
+	struct pid *old_pid = NULL;
+
+	scoped_guard(raw_spinlock, &id_map->lock) {
+		if (--session->refcount <= 0) {
+			coresight_trace_id_release_all(id_map);
+			old_pid = session->owner;
+			id_map->session = (struct coresight_perf_session_id) {};
+		}
+		PERF_SESSION(session->refcount);
+	}
+
+	put_pid(old_pid);
 }
 EXPORT_SYMBOL_GPL(coresight_trace_id_perf_stop);

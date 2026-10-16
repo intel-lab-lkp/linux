@@ -236,17 +236,33 @@ struct coresight_sysfs_link {
 #define CORESIGHT_TRACE_IDS_MAX 128
 
 /**
+ * Identification of the Perf owner of a trace ID map / sink
+ *
+ * @refcount:		Number of Perf sessions using this ID map.
+ * @single_source:	Sessions were admitted with only one upstream CPU source.
+ *			Kept unchanged until the last session releases the map.
+ * @owner:		PID that owns the active sessions.
+ * @migratable_event:	Unique pointer to identify the owning event if it's
+ *			migratable (event->cpu == -1).
+ */
+struct coresight_perf_session_id {
+	int refcount;
+	bool single_source;
+	struct pid *owner;
+	struct etm_event_data *migratable_event;
+};
+
+/**
  * Trace ID map.
  *
- * @used_ids:	Bitmap to register available (bit = 0) and in use (bit = 1) IDs.
- *		Initialised so that the reserved IDs are permanently marked as
- *		in use.
- * @perf_cs_etm_session_active: Number of Perf sessions using this ID map.
+ * @used_ids:   Bitmap to register available (bit = 0) and in use (bit = 1) IDs.
+ *              Initialised so that the reserved IDs are permanently marked as
+ *              in use.
  */
 struct coresight_trace_id_map {
 	DECLARE_BITMAP(used_ids, CORESIGHT_TRACE_IDS_MAX);
 	atomic_t __percpu *cpu_map;
-	atomic_t perf_cs_etm_session_active;
+	struct coresight_perf_session_id session;
 	raw_spinlock_t lock;
 };
 

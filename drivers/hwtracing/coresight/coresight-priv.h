@@ -14,6 +14,7 @@
 
 extern struct mutex coresight_mutex;
 extern const struct device_type coresight_dev_type[];
+int coresight_count_cpu_sources(struct coresight_device *csdev);
 
 /*
  * Coresight management registers (0xf00-0xfcc)

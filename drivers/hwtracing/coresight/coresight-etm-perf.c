@@ -240,7 +240,7 @@ static void etm_free_aux(void *data)
 			 * a refcount is used so that the last event to call
 			 * coresight_trace_id_perf_stop() frees all IDs.
 			 */
-			coresight_trace_id_perf_stop(&sink->perf_sink_id_map);
+			coresight_trace_id_perf_stop(sink);
 
 			coresight_release_path(*ppath);
 		}
@@ -337,6 +337,7 @@ static struct coresight_path *etm_event_get_ctxt_path(struct etm_ctxt *ctxt)
 static int etm_event_build_path(struct perf_event *event, int cpu,
 				struct coresight_device *user_sink,
 				struct coresight_device *match_sink,
+				struct etm_event_data *event_data,
 				struct coresight_path **path)
 {
 	struct coresight_device *source, *sink;
@@ -358,7 +359,7 @@ static int etm_event_build_path(struct perf_event *event, int cpu,
 	     !source_ops(source)->resume_perf)) {
 		dev_err_once(&source->dev, "AUX pause is not supported.\n");
 		ret = -EINVAL;
-		goto out;
+		goto out_src;
 	}
 
 	/* If sink has been specified by user, directly use it */
@@ -381,11 +382,11 @@ static int etm_event_build_path(struct perf_event *event, int cpu,
 		/* Silently skip ETMs with no reachable sink loaded */
 		sink = coresight_find_default_sink(source);
 		if (!sink)
-			goto out;
+			goto out_src;
 
 		/* Silently skip sinks incompatible with the last sink. */
 		if (match_sink && !sinks_compatible(match_sink, sink))
-			goto out;
+			goto out_src;
 	}
 
 	/*
@@ -398,20 +399,27 @@ static int etm_event_build_path(struct perf_event *event, int cpu,
 		if (ret == -ENOENT)
 			ret = 0;
 		*path = NULL;
-		goto out;
+		goto out_src;
 	}
+
+	ret = coresight_trace_id_perf_start(sink, event, event_data);
+	if (ret)
+		goto out_path;
 
 	/* Reject whole event if we can't allocate a trace ID for this CPU */
 	ret = coresight_path_assign_trace_id(*path, CS_MODE_PERF);
-	if (ret) {
-		coresight_release_path_locked(*path);
-		*path = NULL;
-		goto out;
-	}
+	if (ret)
+		goto out_trace_id_started;
 
-	coresight_trace_id_perf_start(&sink->perf_sink_id_map);
+	coresight_put_percpu_source_ref(source);
+	return 0;
 
-out:
+out_trace_id_started:
+	coresight_trace_id_perf_stop(sink);
+out_path:
+	coresight_release_path_locked(*path);
+	*path = NULL;
+out_src:
 	coresight_put_percpu_source_ref(source);
 	return ret;
 }
@@ -457,7 +465,14 @@ static void *etm_setup_aux(struct perf_event *event, void **pages,
 	for_each_cpu(cpu, mask) {
 		struct coresight_path *path;
 
-		if (etm_event_build_path(event, cpu, user_sink, sink, &path))
+		/*
+		 * Use event_data as the unique identifier for this event. Event
+		 * itself is not stable and there are some horrible edge cases
+		 * where it's freed and re-used while another event redirecting
+		 * to the same aux buffer keeps the sink allocation alive.
+		 */
+		if (etm_event_build_path(event, cpu, user_sink, sink,
+					 event_data, &path))
 			goto err;
 
 		if (!path) {

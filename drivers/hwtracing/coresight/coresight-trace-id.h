@@ -139,21 +139,31 @@ void coresight_trace_id_put_system_id(int id);
 /**
  * Notify the Trace ID allocator that a perf session is starting.
  *
- * Increase the perf session reference count - called by perf when setting up a
- * trace event.
+ * Assign 'current' as the owner of the trace ID map and increment the session
+ * refcount.
  *
- * Perf sessions never free trace IDs to ensure that the ID associated with a
- * CPU cannot change during their and other's concurrent sessions. Instead,
- * this refcount is used so that the last event to finish always frees all IDs.
+ * The caller must hold coresight_mutex while checking the registered topology
+ * and admitting the session. The first session saves whether the sink has only
+ * one CPU source, and subsequent sessions retain that classification.
+ *
+ * Return 0 on success, -EBUSY if sharing rules don't permit this task to share
+ * the map, or -ENOMEM if walking the topology fails.
+ *
+ * Note: Perf sessions never free trace IDs to ensure that the ID associated
+ * with a CPU cannot change during their and other's concurrent sessions.
+ * Instead, this refcount is used so that the last event to finish always frees
+ * all IDs.
  */
-void coresight_trace_id_perf_start(struct coresight_trace_id_map *id_map);
+int coresight_trace_id_perf_start(struct coresight_device *sink,
+				  struct perf_event *event,
+				  struct etm_event_data *event_data);
 
 /**
  * Notify the ID allocator that a perf session is stopping.
  *
  * Decrease the perf session reference count. If this causes the count to go to
- * zero, then all Trace IDs will be released.
+ * zero, then all Trace IDs and owner PID will be released.
  */
-void coresight_trace_id_perf_stop(struct coresight_trace_id_map *id_map);
+void coresight_trace_id_perf_stop(struct coresight_device *sink);
 
 #endif /* _CORESIGHT_TRACE_ID_H */
