@@ -76,6 +76,9 @@ static int __init acpi_parse_rintc(union acpi_subtable_headers *header, const un
 	static bool found_boot_cpu;
 	struct acpi_madt_rintc *processor = (struct acpi_madt_rintc *)header;
 
+	if (BAD_MADT_ENTRY(processor, end))
+		return -EINVAL;
+
 	/*
 	 * Each RINTC structure in MADT will have a flag. If ACPI_MADT_ENABLED
 	 * bit in the flag is not enabled, it means OS should not try to enable
@@ -83,9 +86,6 @@ static int __init acpi_parse_rintc(union acpi_subtable_headers *header, const un
 	 */
 	if (!(processor->flags & ACPI_MADT_ENABLED))
 		return 0;
-
-	if (BAD_MADT_ENTRY(processor, end))
-		return -EINVAL;
 
 	acpi_table_print_madt_entry(&header->common);
 
