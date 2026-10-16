@@ -1,0 +1,45 @@
+What:		/sys/bus/hid/drivers/santroller/<dev>/subtype
+Date:		October 2026
+KernelVersion:	7.5
+Contact:	Sanjay Govind <sanjay.govind9@gmail.com>
+Description:	(RO) The kind of controller the Santroller firmware is
+		emulating on this interface, as the decimal value the device
+		reports in its features report:
+
+		==  ==================================
+		1   Gamepad
+		2   Dance pad
+		3   Guitar Hero guitar
+		4   Rock Band guitar
+		5   Guitar Hero drum kit
+		6   Rock Band drum kit
+		7   Guitar Hero Live guitar
+		8   DJ Hero turntable
+		9   Rock Band stage kit
+		10  Disney Infinity base
+		11  Skylanders portal
+		12  Lego Dimensions toy pad
+		13  Project Diva controller
+		14  Guitar Freaks guitar
+		15  Wheel
+		16  Rock Band Pro keyboard
+		17  Rock Band Pro guitar (Mustang)
+		18  Rock Band Pro guitar (Squier)
+		20  Fight stick
+		21  Flight stick
+		22  Pop'n Music controller
+		23  DJMAX controller
+		24  Taiko drum
+		25  Power Gig drum kit
+		26  Power Gig guitar
+		27  Rock Revolution guitar
+		29  beatmania controller
+		30  DrumMania drum kit
+		31  KeyboardMania keyboard
+		==  ==================================
+
+		Values not listed here may be added by newer firmware and
+		should be treated as an unknown controller.
+
+		Only present on interfaces that respond to the features
+		report.
