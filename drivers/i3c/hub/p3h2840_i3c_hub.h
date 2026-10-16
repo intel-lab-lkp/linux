@@ -188,6 +188,9 @@
 
 #define ONE_BYTE_SIZE						0x01
 
+/* Payload size of an SMBus word transaction. */
+#define P3H2X4X_SMBUS_WORD_SIZE					0x02
+
 /* holding SDA low when both SMBus Target Agent received data buffers are full.
  * This feature can be used as a flow-control mechanism for MCTP applications to
  * avoid MCTP transmitters on Target Ports time out when the SMBus agent buffers
