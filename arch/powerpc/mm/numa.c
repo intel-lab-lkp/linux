@@ -890,12 +890,15 @@ static int __init numa_setup_drmem_lmb(struct drmem_lmb *lmb,
 }
 
 /*
- * Coregroup info is present in associativity property just after
- * primary_domain_index. In dedicated LPARs, coregroup info is present only
- * if primary_domain_index is third from the last or earlier.
+ * Coregroup information follows the primary NUMA domain in the
+ * associativity hierarchy. Shared LPARs have one fewer associativity
+ * level than dedicated LPARs.
  */
 static bool has_coregroup_level(int index)
 {
+	if (is_shared_processor())
+		return index > primary_domain_index;
+
 	return index > primary_domain_index + 1;
 }
 
@@ -918,7 +921,7 @@ out:
 	return -1;
 }
 
-static void process_cpu_associativity(void)
+void process_cpu_associativity(bool first_pass)
 {
 	bool vphn = firmware_has_feature(FW_FEATURE_VPHN);
 	unsigned long i;
@@ -947,15 +950,17 @@ static void process_cpu_associativity(void)
 			associativity = of_get_associativity(cpu);
 		}
 		if (associativity) {
-			nid = associativity_to_nid(associativity);
-			initialize_form1_numa_distance(associativity);
+			if (first_pass) {
+				nid = associativity_to_nid(associativity);
+				initialize_form1_numa_distance(associativity);
+			}
 			index = detect_and_enable_coregroup(associativity, index);
 		}
 		if (cpu)
 			of_node_put(cpu);
 
 		/* node_set_online() is an UB if 'nid' is negative */
-		if (likely(nid >= 0) && numa_enabled)
+		if (first_pass && likely(nid >= 0) && numa_enabled)
 			node_set_online(nid);
 	}
 }
@@ -990,7 +995,7 @@ static int __init parse_numa_properties(void)
 	 * init, we need to know the node ids now. This is because
 	 * each node to be onlined must have NODE_DATA etc backing it.
 	 */
-	process_cpu_associativity();
+	process_cpu_associativity(true);
 
 	if (numa_enabled == 0) {
 		pr_warn("disabled by user\n");
@@ -1463,12 +1468,15 @@ int cpu_to_coregroup_id(int cpu)
 		goto out;
 
 	index = of_read_number(associativity, 1);
-	if (index > primary_domain_index + 1)
-		coregroup_id = of_read_number(&associativity[index - 1], 1);
+	if (has_coregroup_level(index))
+		coregroup_id = (int)of_read_number(&associativity[primary_domain_index + 1], 1);
 
 out:
 	if (cpunode)
 		of_node_put(cpunode);
+
+	if (coregroup_id == -1)
+		return cpu_to_core_id(cpu);
 
 	return coregroup_id;
 }
