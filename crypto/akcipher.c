@@ -170,23 +170,29 @@ static int crypto_akcipher_sync_prep(struct crypto_akcipher_sync_data *data)
 	struct akcipher_request *req;
 	struct scatterlist *sg;
 	unsigned int mlen;
-	unsigned int len;
 	u8 *buf;
 
 	mlen = max(data->slen, data->dlen);
 
-	len = sizeof(*req) + reqsize + mlen;
-	if (len < mlen)
-		return -EOVERFLOW;
-
-	req = kzalloc(len, GFP_KERNEL);
+	req = kzalloc(sizeof(*req) + reqsize, GFP_KERNEL);
 	if (!req)
 		return -ENOMEM;
+
+	/*
+	 * The data buffer is mapped for DMA by hardware drivers. Keep it in
+	 * its own allocation: placed right after the request context, it
+	 * may share a cache line with fields the driver writes while the
+	 * buffer is mapped, which corrupts the result on non-coherent DMA.
+	 */
+	buf = kzalloc(mlen, GFP_KERNEL);
+	if (!buf) {
+		kfree(req);
+		return -ENOMEM;
+	}
 
 	data->req = req;
 	akcipher_request_set_tfm(req, data->tfm);
 
-	buf = (u8 *)(req + 1) + reqsize;
 	data->buf = buf;
 	memcpy(buf, data->src, data->slen);
 
@@ -207,6 +213,7 @@ static int crypto_akcipher_sync_post(struct crypto_akcipher_sync_data *data,
 	err = crypto_wait_req(err, &data->cwait);
 	memcpy(data->dst, data->buf, data->dlen);
 	data->dlen = data->req->dst_len;
+	kfree_sensitive(data->buf);
 	kfree_sensitive(data->req);
 	return err;
 }
