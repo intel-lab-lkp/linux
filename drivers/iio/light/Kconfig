@@ -610,13 +610,14 @@ config TCS3414
 	  will be called tcs3414.
 
 config TCS3472
-	tristate "TAOS TCS3472 color light-to-digital converter"
+	tristate "TAOS TCS3472 and AMS TCS3400 color light-to-digital converters"
 	depends on I2C
 	select IIO_BUFFER
 	select IIO_TRIGGERED_BUFFER
 	help
-	  If you say yes here you get support for the TAOS TCS3472
-	  family of color light-to-digital converters with IR filter.
+	  If you say yes here you get support for the TAOS TCS3472 and
+	  AMS TCS3400 families of color light-to-digital converters with
+	  IR filter.
 
 	  This driver can also be built as a module.  If so, the module
 	  will be called tcs3472.
