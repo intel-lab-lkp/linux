@@ -219,8 +219,20 @@
 #define P3H2X4X_TP_BUFFER_STATUS_MASK				0x0f
 #define P3H2X4X_TP_TRANSACTION_CODE_MASK			0xf0
 
-/* SMBus transaction types fields */
+/* SMBus transaction types fields - descriptor byte 1, bits [2:1] */
+#define P3H2X4X_SMBUS_100kHz					0
+#define P3H2X4X_SMBUS_200kHz					BIT(1)
 #define P3H2X4X_SMBUS_400kHz					BIT(2)
+#define P3H2X4X_SMBUS_1MHz					(BIT(2) | BIT(1))
+
+/* SMBus clock rates, in Hz, supported by the SMBus Controller Agent */
+#define P3H2X4X_SMBUS_CLK_RATE_100kHz				100000
+#define P3H2X4X_SMBUS_CLK_RATE_200kHz				200000
+#define P3H2X4X_SMBUS_CLK_RATE_400kHz				400000
+#define P3H2X4X_SMBUS_CLK_RATE_1MHz				1000000
+
+/* Target ports run at 400 kHz unless the DT requests another rate. */
+#define P3H2X4X_SMBUS_CLK_RATE_DFT				P3H2X4X_SMBUS_CLK_RATE_400kHz
 
 /* SMBus polling */
 #define P3H2X4X_SMBUS_POLL_COUNT			10
@@ -236,13 +248,16 @@
 #define P3H2X4X_SMBUS_TARGET_PAYLOAD_SIZE	(P3H2X4X_TARGET_BUFFER_SIZE - 2)
 
 /*
- * At 400 kHz, one 9-bit I2C byte takes 22.5 us. Round this
- * up to 23 us per payload byte and add 100 us for the address
- * byte, bus overhead and controller processing time. This models
- * the time a healthy transaction takes and is used to derive the
- * poll interval, not the overall give-up deadline.
+ * One I2C byte on the wire is 9 bits (8 data + ACK). Model a healthy
+ * transaction as the payload plus four bytes of address and descriptor
+ * overhead, and scale it by the port clock rate. The result is used to
+ * derive the status poll interval, not the overall give-up deadline.
  */
-#define P3H2X4X_SMBUS_400kHz_TRANSFER_TIMEOUT(x)		((23 * (x)) + 100)
+#define P3H2X4X_SMBUS_BITS_PER_BYTE				9
+#define P3H2X4X_SMBUS_XFER_OVERHEAD_BYTES			4
+#define P3H2X4X_SMBUS_TRANSFER_US(rate, len)	\
+		(DIV_ROUND_UP(P3H2X4X_SMBUS_BITS_PER_BYTE * USEC_PER_SEC * \
+			      ((len) + P3H2X4X_SMBUS_XFER_OVERHEAD_BYTES), (rate)))
 
 /*
  * On an SDA-stuck condition the SMBus Controller Agent can legitimately
@@ -310,6 +325,7 @@ struct tp_bus {
 	bool is_registered;	    /* bus was registered in the framework. */
 	u8 tp_mask;
 	u8 tp_port;
+	u32 bus_clk_rate;	    /* SMBus clock rate for this port, in Hz. */
 	struct mutex port_mutex;      /* per port mutex */
 	struct device_node *of_node;
 	struct i2c_client *tp_smbus_client;

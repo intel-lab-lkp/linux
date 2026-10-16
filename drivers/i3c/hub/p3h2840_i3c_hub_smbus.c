@@ -18,6 +18,47 @@ enum p3h2x4x_smbus_desc_idx {
 	P3H2X4X_DESC_READ_LEN,
 };
 
+/*
+ * p3h2x4x_tp_speed_type() - Map a bus clock rate to the transaction descriptor
+ * speed field. The SMBus Controller Agent supports four discrete rates, so pick
+ * the nearest one for rates the device tree may have rounded.
+ */
+static u8 p3h2x4x_tp_speed_type(u32 clk_rate)
+{
+	if (clk_rate > 700000)
+		return P3H2X4X_SMBUS_1MHz;
+	if (clk_rate > 300000)
+		return P3H2X4X_SMBUS_400kHz;
+	if (clk_rate > 150000)
+		return P3H2X4X_SMBUS_200kHz;
+
+	return P3H2X4X_SMBUS_100kHz;
+}
+
+/*
+ * p3h2x4x_tp_get_clk_rate() - Read the requested SMBus clock rate of a target
+ * port from the device tree. The rate also scales the transaction time estimate,
+ * so reject a zero or out-of-range value rather than dividing by it later.
+ */
+static u32 p3h2x4x_tp_get_clk_rate(struct p3h2x4x_i3c_hub_dev *hub, u8 target_port)
+{
+	u32 clk_rate;
+
+	if (of_property_read_u32(hub->tp_bus[target_port].of_node, "clock-frequency",
+				 &clk_rate))
+		return P3H2X4X_SMBUS_CLK_RATE_DFT;
+
+	if (clk_rate < P3H2X4X_SMBUS_CLK_RATE_100kHz ||
+	    clk_rate > P3H2X4X_SMBUS_CLK_RATE_1MHz) {
+		dev_warn(hub->dev,
+			 "port %u: unsupported clock-frequency %u Hz, using %u Hz\n",
+			 target_port, clk_rate, P3H2X4X_SMBUS_CLK_RATE_DFT);
+		return P3H2X4X_SMBUS_CLK_RATE_DFT;
+	}
+
+	return clk_rate;
+}
+
 #if IS_ENABLED(CONFIG_I2C_SLAVE)
 static void p3h2x4x_read_smbus_agent_rx_buf(struct i3c_device *i3cdev, enum p3h2x4x_rcv_buf rfbuf,
 					    enum p3h2x4x_tp tp)
@@ -192,14 +233,15 @@ void p3h2x4x_ibi_handler(struct i3c_device *i3cdev,
 
 static int p3h2x4x_read_smbus_transaction_status(struct p3h2x4x_i3c_hub_dev *hub,
 						 u8 target_port_status,
-						 u8 data_length)
+						 u8 data_length,
+						 u32 clk_rate)
 {
 	unsigned int xfer_us, timeout_us, sleep_us;
 	u32 status_read;
 	u8 status;
 	int ret;
 
-	xfer_us = P3H2X4X_SMBUS_400kHz_TRANSFER_TIMEOUT(data_length);
+	xfer_us = P3H2X4X_SMBUS_TRANSFER_US(clk_rate, data_length);
 	sleep_us = clamp(xfer_us / P3H2X4X_SMBUS_POLL_COUNT,
 			 P3H2X4X_SMBUS_POLL_INTERVAL_MIN_US,
 			 P3H2X4X_SMBUS_POLL_INTERVAL_MAX_US);
@@ -252,8 +294,9 @@ static int p3h2x4x_tp_i2c_xfer_msg(struct p3h2x4x_i3c_hub_dev *p3h2x4x_i3c_hub,
 {
 	u8 controller_buffer_page = P3H2X4X_CONTROLLER_BUFFER_PAGE + 4 * target_port;
 	u8 target_port_status = P3H2X4X_TP0_SMBUS_AGNT_STS + target_port;
+	u32 clk_rate = p3h2x4x_i3c_hub->tp_bus[target_port].bus_clk_rate;
+	u8 transaction_type = p3h2x4x_tp_speed_type(clk_rate);
 	u8 desc[P3H2X4X_SMBUS_DESCRIPTOR_SIZE] = { 0 };
-	u8 transaction_type = P3H2X4X_SMBUS_400kHz;
 	int write_length, read_length;
 	u8 addr = xfers[nxfers_i].addr;
 	u8 rw_address = 2 * addr;
@@ -308,7 +351,8 @@ static int p3h2x4x_tp_i2c_xfer_msg(struct p3h2x4x_i3c_hub_dev *p3h2x4x_i3c_hub,
 
 	ret = p3h2x4x_read_smbus_transaction_status(p3h2x4x_i3c_hub,
 						    target_port_status,
-						    (write_length + read_length));
+						    (write_length + read_length),
+						    clk_rate);
 	if (ret)
 		goto out;
 
@@ -410,7 +454,8 @@ static int p3h2x4x_tp_smbus_xfer_msg(struct p3h2x4x_i3c_hub_dev *hub,
 	u8 controller_buffer_page = P3H2X4X_CONTROLLER_BUFFER_PAGE +
 				    P3H2X4X_NO_PAGE_PER_TP * target_port;
 	u8 target_port_status = P3H2X4X_TP0_SMBUS_AGNT_STS + target_port;
-	u8 transaction_type = P3H2X4X_SMBUS_400kHz;
+	u32 clk_rate = hub->tp_bus[target_port].bus_clk_rate;
+	u8 transaction_type = p3h2x4x_tp_speed_type(clk_rate);
 	u8 desc[P3H2X4X_SMBUS_DESCRIPTOR_SIZE] = { 0 };
 	u8 buf[I2C_SMBUS_BLOCK_MAX + 2] = { 0 };
 	u8 read_length = 0, write_length = 0;
@@ -528,7 +573,8 @@ static int p3h2x4x_tp_smbus_xfer_msg(struct p3h2x4x_i3c_hub_dev *hub,
 		goto out_page;
 
 	ret = p3h2x4x_read_smbus_transaction_status(hub, target_port_status,
-						    write_length + read_length);
+						    write_length + read_length,
+						    clk_rate);
 	if (ret)
 		goto out_page;
 
@@ -813,6 +859,13 @@ int p3h2x4x_tp_smbus_algo(struct p3h2x4x_i3c_hub_dev *hub)
 			 "p3h2x4x-i3c-hub.tp-port-%d", tp);
 
 		i2c_set_adapdata(smbus_adapter, &hub->tp_bus[tp]);
+
+		/*
+		 * Determine the port clock rate before the adapter goes live, so
+		 * a DT child probed from i2c_add_adapter() already transfers at
+		 * the requested speed.
+		 */
+		hub->tp_bus[tp].bus_clk_rate = p3h2x4x_tp_get_clk_rate(hub, tp);
 
 		/*
 		 * Publish the callback-visible state before i2c_add_adapter(),
