@@ -394,6 +394,31 @@ static void go7007_buf_finish(struct vb2_buffer *vb)
 	vbuf->field = V4L2_FIELD_NONE;
 }
 
+/*
+ * Return all buffers that have been queued to the driver back to vb2.
+ *
+ * The vb2 framework hands ownership of every queued buffer to the driver
+ * before calling start_streaming().  If start_streaming() fails, those
+ * buffers must be returned with VB2_BUF_STATE_QUEUED, otherwise
+ * vb2_start_streaming() triggers WARN_ON(owned_by_drv_count).
+ */
+static void go7007_return_queued_buffers(struct go7007 *go)
+{
+	struct go7007_buffer *vb, *tmp;
+	unsigned long flags;
+	LIST_HEAD(buffers);
+
+	spin_lock_irqsave(&go->spinlock, flags);
+	list_splice_init(&go->vidq_active, &buffers);
+	go->active_buf = NULL;
+	spin_unlock_irqrestore(&go->spinlock, flags);
+
+	list_for_each_entry_safe(vb, tmp, &buffers, list) {
+		list_del(&vb->list);
+		vb2_buffer_done(&vb->vb.vb2_buf, VB2_BUF_STATE_QUEUED);
+	}
+}
+
 static int go7007_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct go7007 *go = vb2_get_drv_priv(q);
@@ -409,8 +434,10 @@ static int go7007_start_streaming(struct vb2_queue *q, unsigned int count)
 	else
 		ret = 0;
 	mutex_unlock(&go->hw_lock);
-	if (ret)
+	if (ret) {
+		go7007_return_queued_buffers(go);
 		return ret;
+	}
 	call_all(&go->v4l2_dev, video, s_stream, 1);
 	v4l2_ctrl_grab(go->mpeg_video_gop_size, true);
 	v4l2_ctrl_grab(go->mpeg_video_gop_closure, true);
