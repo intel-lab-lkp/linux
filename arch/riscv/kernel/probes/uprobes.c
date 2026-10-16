@@ -168,15 +168,26 @@ void arch_uprobe_copy_ixol(struct page *page, unsigned long vaddr,
 	void *kaddr = kmap_local_page(page);
 	void *dst = kaddr + (vaddr & ~PAGE_MASK);
 	unsigned long start = (unsigned long)dst;
+	unsigned long insn_len;
+
+	insn_len = vaddr ? GET_INSN_LENGTH(*(probe_opcode_t *)src) : len;
+
+	/*
+	 * Slots are reused without being cleared, so a hot probe usually gets
+	 * one back already holding this instruction and its breakpoint. Skip
+	 * the rewrite and the flush then.
+	 */
+	if (!memcmp(dst, src, insn_len) &&
+	    (!vaddr || *(uprobe_opcode_t *)(dst + insn_len) == __BUG_INSN_32))
+		goto done;
 
 	memcpy(dst, src, len);
 
 	/* Add ebreak behind opcode to simulate singlestep */
-	if (vaddr) {
-		dst += GET_INSN_LENGTH(*(probe_opcode_t *)src);
-		*(uprobe_opcode_t *)dst = __BUG_INSN_32;
-	}
+	if (vaddr)
+		*(uprobe_opcode_t *)(dst + insn_len) = __BUG_INSN_32;
 
 	flush_icache_range(start, start + len);
+done:
 	kunmap_local(kaddr);
 }
