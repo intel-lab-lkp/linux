@@ -168,6 +168,14 @@ patternProperties:
         description:
           Enables the on-die pull-up for Target Port.
 
+      clock-frequency:
+        enum: [100000, 200000, 400000, 1000000]
+        default: 400000
+        description:
+          SMBus clock rate for this Target Port. The SMBus Controller Agent
+          supports four discrete speeds, selected per transaction. When this
+          property is absent the Target Port runs at 400 kHz.
+
     required:
       - reg
 
@@ -248,6 +256,7 @@ examples:
                 reg = <0x0>;
                 #address-cells = <1>;
                 #size-cells = <0>;
+                clock-frequency = <400000>;
                 nxp,pullup-enable;
             };
 
@@ -255,6 +264,7 @@ examples:
                 reg = <0x1>;
                 #address-cells = <1>;
                 #size-cells = <0>;
+                clock-frequency = <100000>;
                 nxp,pullup-enable;
             };
 
@@ -317,6 +327,7 @@ examples:
                 reg = <0x0>;
                 #address-cells = <1>;
                 #size-cells = <0>;
+                clock-frequency = <1000000>;
                 nxp,pullup-enable;
             };
 
