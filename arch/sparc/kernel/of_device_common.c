@@ -15,11 +15,15 @@
 unsigned int irq_of_parse_and_map(struct device_node *node, int index)
 {
 	struct platform_device *op = of_find_device_by_node(node);
+	unsigned int irq;
 
 	if (!op || index >= op->archdata.num_irqs)
 		return 0;
 
-	return op->archdata.irqs[index];
+	irq = op->archdata.irqs[index];
+	platform_device_put(op);
+
+	return irq;
 }
 EXPORT_SYMBOL(irq_of_parse_and_map);
 
@@ -32,6 +36,8 @@ int of_address_to_resource(struct device_node *node, int index,
 		return -EINVAL;
 
 	memcpy(r, &op->archdata.resource[index], sizeof(*r));
+	platform_device_put(op);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(of_address_to_resource);
@@ -40,13 +46,16 @@ void __iomem *of_iomap(struct device_node *node, int index)
 {
 	struct platform_device *op = of_find_device_by_node(node);
 	struct resource *r;
+	void __iomem *ret;
 
 	if (!op || index >= op->num_resources)
 		return NULL;
 
 	r = &op->archdata.resource[index];
+	ret = of_ioremap(r, 0, resource_size(r), (char *) r->name);
+	platform_device_put(op);
 
-	return of_ioremap(r, 0, resource_size(r), (char *) r->name);
+	return ret;
 }
 EXPORT_SYMBOL(of_iomap);
 
@@ -70,6 +79,8 @@ void of_propagate_archdata(struct platform_device *bus)
 
 		if (dp->child)
 			of_propagate_archdata(op);
+
+		platform_device_put(op);
 	}
 }
 
