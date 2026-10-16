@@ -220,6 +220,9 @@ static int __init riscv_acpi_aplic_parse_madt(union acpi_subtable_headers *heade
 {
 	struct acpi_madt_aplic *aplic = (struct acpi_madt_aplic *)header;
 
+	if (BAD_MADT_ENTRY(aplic, end))
+		return -EINVAL;
+
 	return riscv_acpi_register_ext_intc(aplic->gsi_base, aplic->num_sources, aplic->num_idcs,
 					    aplic->id, ACPI_RISCV_IRQCHIP_APLIC);
 }
@@ -228,6 +231,9 @@ static int __init riscv_acpi_plic_parse_madt(union acpi_subtable_headers *header
 					     const unsigned long end)
 {
 	struct acpi_madt_plic *plic = (struct acpi_madt_plic *)header;
+
+	if (BAD_MADT_ENTRY(plic, end))
+		return -EINVAL;
 
 	return riscv_acpi_register_ext_intc(plic->gsi_base, plic->num_irqs, 0,
 					    plic->id, ACPI_RISCV_IRQCHIP_PLIC);
