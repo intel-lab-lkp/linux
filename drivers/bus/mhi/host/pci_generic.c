@@ -672,6 +672,7 @@ static const struct mhi_pci_dev_info mhi_foxconn_dw5934e_info = {
 	.dma_data_width = 32,
 	.mru_default = 32768,
 	.sideband_wake = false,
+	.autosuspend_delay = 5000,
 };
 
 static const struct mhi_pci_dev_info mhi_foxconn_t99w696_info = {
