@@ -817,13 +817,21 @@ static void dvb_frontend_stop(struct dvb_frontend *fe)
 		fe->exit = DVB_FE_NORMAL_EXIT;
 	mb();
 
-	if (!fepriv->thread)
-		return;
+	if (fepriv->thread) {
+		kthread_stop(fepriv->thread);
+		fepriv->state = FESTATE_IDLE;
+	}
 
-	kthread_stop(fepriv->thread);
-
-	sema_init(&fepriv->sem, 1);
-	fepriv->state = FESTATE_IDLE;
+	/*
+	 * An ioctl holds fepriv->sem for its whole duration, but it checks
+	 * ->exit only before it calls into the driver.  One that started
+	 * before ->exit was set above can still be running inside the driver,
+	 * whose state is about to be removed, so wait for it here instead of
+	 * re-initialising the semaphore.  Ioctls that arrive from now on see
+	 * ->exit and return -ENODEV without reaching the driver.
+	 */
+	down(&fepriv->sem);
+	up(&fepriv->sem);
 
 	/* paranoia check in case a signal arrived */
 	if (fepriv->thread)
