@@ -254,6 +254,62 @@ struct inode *kernfs_get_inode(struct super_block *sb, struct kernfs_node *kn)
 	return inode;
 }
 
+static int kernfs_inode_test(struct inode *inode, void *data)
+{
+	return inode->i_ino == *(u64 *)data;
+}
+
+static int kernfs_inode_set(struct inode *inode, void *data)
+{
+	inode->i_ino = *(u64 *)data;
+	return 0;
+}
+
+/**
+ * kernfs_get_inode_locked - get the inode of @kn under kernfs_rwsem
+ * @sb: super block
+ * @kn: kernfs_node to get the inode for
+ * @new: points to an inode from new_inode(@sb), or to %NULL if that failed
+ *
+ * The caller allocates *@new before taking kernfs_rwsem, as the allocation
+ * can stall in memcg reclaim.  If @kn needs a new inode, *@new is used and
+ * set to %NULL.  Otherwise the caller frees it with iput() after dropping
+ * the lock.
+ *
+ * A new inode is added only with kernfs_rwsem held and @kn active, so
+ * __kernfs_remove() always finds it to clear i_nlink.
+ *
+ * Context: kernfs_rwsem held for read.
+ *
+ * Return: the inode, %NULL if @kn is inactive and has no inode, or
+ * ERR_PTR(-ENOMEM) if @kn needs an inode and *@new is %NULL.
+ */
+struct inode *kernfs_get_inode_locked(struct super_block *sb,
+				      struct kernfs_node *kn,
+				      struct inode **new)
+{
+	u64 ino = kernfs_ino(kn);
+	struct inode *inode;
+
+	lockdep_assert_held_read(&kernfs_root(kn)->kernfs_rwsem);
+
+	inode = ilookup(sb, ino);
+	if (inode || !kernfs_active(kn))
+		return inode;
+	if (!*new)
+		return ERR_PTR(-ENOMEM);
+
+	inode = inode_insert5(*new, ino, kernfs_inode_test, kernfs_inode_set,
+			      &ino);
+	if (inode == *new) {
+		kernfs_init_inode(kn, inode);
+		*new = NULL;
+	} else if (!inode) {
+		inode = ERR_PTR(-ENOMEM);
+	}
+	return inode;
+}
+
 /*
  * The kernfs_node serves as both an inode and a directory entry for
  * kernfs.  To prevent the kernfs inode numbers from being freed
