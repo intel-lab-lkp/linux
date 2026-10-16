@@ -17,6 +17,7 @@
 #include <kvm/iodev.h>
 #include <linux/list.h>
 #include <linux/jump_label.h>
+#include <linux/hashtable.h>
 
 #include <linux/irqchip/arm-gic-v4.h>
 #include <linux/irqchip/arm-gic-v5.h>
@@ -589,6 +590,12 @@ struct vgic_v5_its {
 	struct its_gen_event_didr {
 		u32 device_id;
 	} gen_event_didr;
+
+	/* A hash table with 2^3 buckets */
+	DECLARE_HASHTABLE(translation_cache, 3);
+
+	/* Protects the translation_cache */
+	raw_spinlock_t translation_cache_lock;
 
 	/* Protects the device in general */
 	struct mutex		its_lock;
