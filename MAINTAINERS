@@ -19771,6 +19771,7 @@ L:	linux-kernel@vger.kernel.org
 L:	linux-i3c@lists.infradead.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/i3c/nxp,p3h2840.yaml
+F:	drivers/gpio/gpio-p3h2x4x.c
 F:	drivers/i3c/hub.c
 F:	drivers/i3c/hub/*
 F:	drivers/mfd/p3h2840.c

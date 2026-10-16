@@ -1624,6 +1624,17 @@ config GPIO_PALMAS
 	  Select this option to enable GPIO driver for the TI PALMAS
 	  series chip family.
 
+config GPIO_P3H2X4X
+	tristate "NXP P3H2X4X I3C HUB GPIO support"
+	depends on MFD_P3H2X4X
+	help
+	  Select this option to enable the GPIO driver for the NXP
+	  P3H244x/P3H284x I3C hub. Target ports placed in GPIO mode expose
+	  their SCL and SDA pins as two general purpose IOs each.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called gpio-p3h2x4x.
+
 config GPIO_PMIC_EIC_SPRD
 	tristate "Spreadtrum PMIC EIC support"
 	depends on MFD_SC27XX_PMIC || COMPILE_TEST

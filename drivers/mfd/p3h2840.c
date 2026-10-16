@@ -15,9 +15,14 @@
 #include <linux/mfd/p3h2840.h>
 #include <linux/regmap.h>
 
+/*
+ * The hub cell owns the protected target port mode registers, including the
+ * GPIO mode enable, so it is listed before the GPIO cell.
+ */
 static const struct mfd_cell p3h2x4x_devs[] = {
 	MFD_CELL_NAME("p3h2x4x-regulator"),
 	MFD_CELL_NAME("p3h2x4x-i3c-hub"),
+	MFD_CELL_NAME("p3h2x4x-gpio"),
 };
 
 static const struct regmap_config p3h2x4x_regmap_config = {
