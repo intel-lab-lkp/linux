@@ -147,12 +147,12 @@ macro_rules! warn_on {
         #[cfg(not(CONFIG_DEBUG_BUGVERBOSE_DETAILED))]
         const COND_STR: &str = file!();
 
-        if cond {
+        if $crate::prelude::unlikely(cond) {
             const WARN_ON_FLAGS: u32 = $crate::bug::bugflag_taint($crate::bindings::TAINT_WARN);
 
             $crate::warn_flags!(COND_STR, WARN_ON_FLAGS);
         }
-        cond
+        $crate::prelude::unlikely(cond)
     }};
 }
 
