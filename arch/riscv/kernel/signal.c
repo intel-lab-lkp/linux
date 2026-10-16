@@ -47,6 +47,13 @@ static long restore_fp_state(struct pt_regs *regs,
 	long err;
 	struct __riscv_d_ext_state __user *state = &sc_fpregs->d;
 
+	/*
+	 * Mark the live FP state clean before the copy, so a context switch
+	 * does not save the handler's registers over the restored image.
+	 */
+	if ((regs->status & SR_FS) != SR_FS_OFF)
+		__fstate_clean(regs);
+
 	err = __copy_from_user(&current->thread.fstate, state, sizeof(*state));
 	if (unlikely(err))
 		return err;
