@@ -573,9 +573,11 @@ static void update_syscall_orig_x0_after_ptrace(struct task_struct *target)
 	if (regs->syscallno == NO_SYSCALL)
 		return;
 
-	/* We should only be called when target is in a ptrace stop */
-	if (WARN_ON_ONCE(!info))
+	/* Only non-seized group-stops lack siginfo (see do_jobctl_trap()). */
+	if (!info) {
+		WARN_ON_ONCE(target->ptrace & PT_SEIZED);
 		return;
+	}
 
 	/*
 	 * For compat tasks, orig_r0 is provided directly through GPR index
