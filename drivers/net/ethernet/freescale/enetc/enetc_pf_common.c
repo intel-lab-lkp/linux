@@ -282,6 +282,7 @@ static int enetc_mdio_probe(struct enetc_pf *pf, struct device_node *np)
 	bus->parent = dev;
 	mdio_priv = bus->priv;
 	mdio_priv->hw = &pf->si->hw;
+	mdio_priv->mdc_div = ENETC_MDIO_DEFAULT_DIVIDER;
 
 	if (is_enetc_rev1(pf->si))
 		mdio_priv->mdio_base = ENETC_EMDIO_BASE;
@@ -289,6 +290,10 @@ static int enetc_mdio_probe(struct enetc_pf *pf, struct device_node *np)
 		mdio_priv->mdio_base = ENETC4_EMDIO_BASE;
 
 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s", dev_name(dev));
+
+	err = enetc_mdio_update_mdc_div(bus);
+	if (err)
+		return err;
 
 	err = of_mdiobus_register(bus, np);
 	if (err)
@@ -332,6 +337,7 @@ static int enetc_imdio_create(struct enetc_pf *pf)
 	bus->phy_mask = ~0;
 	mdio_priv = bus->priv;
 	mdio_priv->hw = &pf->si->hw;
+	mdio_priv->mdc_div = ENETC_MDIO_DEFAULT_DIVIDER;
 
 	if (is_enetc_rev1(pf->si))
 		mdio_priv->mdio_base = ENETC_PM_IMDIO_BASE;
@@ -339,6 +345,10 @@ static int enetc_imdio_create(struct enetc_pf *pf)
 		mdio_priv->mdio_base = ENETC4_PM_IMDIO_BASE;
 
 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s-imdio", dev_name(dev));
+
+	err = enetc_mdio_update_mdc_div(bus);
+	if (err)
+		return err;
 
 	err = mdiobus_register(bus);
 	if (err) {

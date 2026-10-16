@@ -1008,7 +1008,12 @@ static int vsc9959_mdio_bus_alloc(struct ocelot *ocelot)
 	 * starting with the proper offset.
 	 */
 	mdio_priv->mdio_base = 0;
+	mdio_priv->mdc_div = ENETC_MDIO_DEFAULT_DIVIDER;
 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s-imdio", dev_name(dev));
+
+	rc = enetc_mdio_update_mdc_div(bus);
+	if (rc)
+		return rc;
 
 	/* Needed in order to initialize the bus mutex lock */
 	rc = mdiobus_register(bus);

@@ -71,7 +71,12 @@ static int enetc_pci_mdio_probe(struct pci_dev *pdev,
 	mdio_priv = bus->priv;
 	mdio_priv->hw = hw;
 	mdio_priv->mdio_base = ENETC_EMDIO_BASE;
+	mdio_priv->mdc_div = ENETC_MDIO_DEFAULT_DIVIDER;
 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s", dev_name(dev));
+
+	err = enetc_mdio_update_mdc_div(bus);
+	if (err)
+		return err;
 
 	pcie_flr(pdev);
 	err = pci_enable_device_mem(pdev);
