@@ -5335,6 +5335,12 @@ try_onemore:
 
 	f2fs_build_gc_manager(sbi);
 
+	err = f2fs_verify_inode_data_ownership(sbi);
+	if (err) {
+		f2fs_err(sbi, "data block referenced by multiple inodes");
+		goto free_nm;
+	}
+
 	err = f2fs_build_stats(sbi);
 	if (err)
 		goto free_nm;

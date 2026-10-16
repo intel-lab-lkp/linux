@@ -6,6 +6,7 @@
  *             http://www.samsung.com/
  */
 #include <linux/fs.h>
+#include <linux/buffer_head.h>
 #include <linux/f2fs_fs.h>
 #include <linux/mpage.h>
 #include <linux/sched/mm.h>
@@ -3453,6 +3454,84 @@ static int init_free_nid_cache(struct f2fs_sb_info *sbi)
 	if (!nm_i->free_nid_count)
 		return -ENOMEM;
 	return 0;
+}
+
+static int f2fs_claim_data_addr(unsigned long *claimed, block_t main_b,
+		block_t total, block_t blkaddr)
+{
+	if (blkaddr == NULL_ADDR || blkaddr == NEW_ADDR)
+		return 0;
+	if (blkaddr < main_b || blkaddr >= total)
+		return 0;
+	if (test_and_set_bit(blkaddr, claimed))
+		return -EFSCORRUPTED;
+	return 0;
+}
+
+int f2fs_verify_inode_data_ownership(struct f2fs_sb_info *sbi)
+{
+	struct f2fs_super_block *raw = F2FS_RAW_SUPER(sbi);
+	block_t main_b = le32_to_cpu(raw->main_blkaddr);
+	block_t total = le64_to_cpu(raw->block_count);
+	unsigned long *claimed;
+	struct buffer_head *bh = NULL;
+	block_t blk;
+	int err = 0;
+
+	claimed = kvzalloc_objs(unsigned long, BITS_TO_LONGS(total));
+	if (!claimed)
+		return -ENOMEM;
+
+	for (blk = main_b; blk < total; blk++) {
+		struct f2fs_node *fn;
+		struct f2fs_inode *ri;
+		nid_t nid, ino;
+		int base, end, i;
+
+		bh = sb_bread(sbi->sb, blk);
+		if (!bh) {
+			err = -EIO;
+			break;
+		}
+		fn = (struct f2fs_node *)bh->b_data;
+		nid = le32_to_cpu(fn->footer.nid);
+		ino = le32_to_cpu(fn->footer.ino);
+		if (nid != ino || !nid)
+			goto next;
+		ri = &fn->i;
+		if (!S_ISREG(le16_to_cpu(ri->i_mode)))
+			goto next;
+		if (ri->i_inline & (F2FS_INLINE_DATA | F2FS_INLINE_DENTRY))
+			goto next;
+		if (le32_to_cpu(ri->i_flags) & F2FS_COMPR_FL)
+			goto next;
+		base = (ri->i_inline & F2FS_EXTRA_ATTR)
+			? le16_to_cpu(ri->i_extra_isize) / 4 : 0;
+		end = DEF_ADDRS_PER_INODE;
+		if (ri->i_inline & F2FS_INLINE_XATTR) {
+			if (f2fs_sb_has_flexible_inline_xattr(sbi) &&
+				(ri->i_inline & F2FS_EXTRA_ATTR))
+				end -= le16_to_cpu(ri->i_inline_xattr_size);
+			else
+				end -= DEFAULT_INLINE_XATTR_ADDRS;
+		}
+		if (base > end || end > DEF_ADDRS_PER_INODE)
+			goto next;
+		for (i = base; i < end; i++) {
+			err = f2fs_claim_data_addr(claimed, main_b, total,
+				le32_to_cpu(ri->i_addr[i]));
+			if (err)
+				goto out;
+		}
+next:
+		brelse(bh);
+		bh = NULL;
+	}
+out:
+	if (bh)
+		brelse(bh);
+	kvfree(claimed);
+	return err;
 }
 
 int f2fs_build_node_manager(struct f2fs_sb_info *sbi)
