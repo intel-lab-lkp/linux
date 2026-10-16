@@ -1170,6 +1170,7 @@ properties:
           - enum:
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
+              - xiaomi,warsaw
           - const: qcom,sm8750
 
       - items:
