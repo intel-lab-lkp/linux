@@ -315,27 +315,47 @@ static inline void __setscheduler_dl_pi(int newprio, int policy,
 
 #ifdef CONFIG_UCLAMP_TASK
 
-static int uclamp_validate(struct task_struct *p,
-			   const struct sched_attr *attr)
+static int uclamp_validate_pair(struct task_struct *p,
+			       const struct sched_attr *attr)
 {
-	int util_min = p->uclamp_req[UCLAMP_MIN].value;
-	int util_max = p->uclamp_req[UCLAMP_MAX].value;
+	int util_min;
+	int util_max;
+
+	lockdep_assert_held(&p->pi_lock);
+
+	util_min = p->uclamp_req[UCLAMP_MIN].value;
+	util_max = p->uclamp_req[UCLAMP_MAX].value;
+
+	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MIN)
+		util_min = attr->sched_util_min;
+	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MAX)
+		util_max = attr->sched_util_max;
+
+	if (util_min != -1 && util_max != -1 && util_min > util_max)
+		return -EINVAL;
+
+	return 0;
+}
+
+static int uclamp_validate(const struct sched_attr *attr)
+{
+	int util_min = attr->sched_util_min;
+	int util_max = attr->sched_util_max;
 
 	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MIN) {
-		util_min = attr->sched_util_min;
-
 		if (util_min + 1 > SCHED_CAPACITY_SCALE + 1)
 			return -EINVAL;
 	}
 
 	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MAX) {
-		util_max = attr->sched_util_max;
-
 		if (util_max + 1 > SCHED_CAPACITY_SCALE + 1)
 			return -EINVAL;
 	}
 
-	if (util_min != -1 && util_max != -1 && util_min > util_max)
+	/* Both clamps are request-local, so validate them before enabling uclamp. */
+	if ((attr->sched_flags & SCHED_FLAG_UTIL_CLAMP) ==
+	    SCHED_FLAG_UTIL_CLAMP &&
+	    util_min != -1 && util_max != -1 && util_min > util_max)
 		return -EINVAL;
 
 	/*
@@ -418,10 +438,14 @@ static void __setscheduler_uclamp(struct task_struct *p,
 
 #else /* !CONFIG_UCLAMP_TASK: */
 
-static inline int uclamp_validate(struct task_struct *p,
-				  const struct sched_attr *attr)
+static inline int uclamp_validate(const struct sched_attr *attr)
 {
 	return -EOPNOTSUPP;
+}
+static inline int uclamp_validate_pair(struct task_struct *p,
+				       const struct sched_attr *attr)
+{
+	return 0;
 }
 static void __setscheduler_uclamp(struct task_struct *p,
 				  const struct sched_attr *attr) { }
@@ -547,7 +571,7 @@ recheck:
 
 	/* Update task specific "requested" clamps */
 	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP) {
-		retval = uclamp_validate(p, attr);
+		retval = uclamp_validate(attr);
 		if (retval)
 			return retval;
 	}
@@ -570,6 +594,11 @@ recheck:
 	 */
 	rq = task_rq_lock(p, &rf);
 	update_rq_clock(rq);
+	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP) {
+		retval = uclamp_validate_pair(p, attr);
+		if (retval)
+			goto unlock;
+	}
 
 	/*
 	 * Changing the policy of the stop threads its a very bad idea:
