@@ -18,7 +18,6 @@
 #include <linux/slab.h>
 #include <linux/stringhash.h>
 #include <linux/types.h>
-#include <linux/workqueue.h>
 
 #include "coresight-config.h"
 #include "coresight-etm-perf.h"
@@ -211,13 +210,12 @@ static void free_sink_buffer(struct etm_event_data *event_data)
 	sink_ops(sink)->free_buffer(event_data->snk_config);
 }
 
-static void free_event_data(struct work_struct *work)
+static void etm_free_aux(void *data)
 {
 	int cpu;
 	cpumask_t *mask;
-	struct etm_event_data *event_data;
+	struct etm_event_data *event_data = data;
 
-	event_data = container_of(work, struct etm_event_data, work);
 	mask = &event_data->mask;
 
 	/* Free the sink buffers, if there are any */
@@ -286,13 +284,6 @@ static void *alloc_event_data(int cpu)
 	}
 
 	return event_data;
-}
-
-static void etm_free_aux(void *data)
-{
-	struct etm_event_data *event_data = data;
-
-	schedule_work(&event_data->work);
 }
 
 /*
@@ -436,7 +427,6 @@ static void *etm_setup_aux(struct perf_event *event, void **pages,
 	event_data = alloc_event_data(cpu);
 	if (!event_data)
 		return NULL;
-	INIT_WORK(&event_data->work, free_event_data);
 
 	/* First get the selected sink from user space. */
 	sink_hash = ATTR_CFG_GET_FLD(&event->attr, sinkid);
