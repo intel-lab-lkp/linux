@@ -3291,8 +3291,11 @@ int btrfs_scrub_progress(struct btrfs_fs_info *fs_info, u64 devid,
 	dev = btrfs_find_device(fs_info->fs_devices, &args);
 	if (dev)
 		sctx = dev->scrub_ctx;
-	if (sctx)
+	if (sctx) {
+		spin_lock(&sctx->stat_lock);
 		memcpy(progress, &sctx->stat, sizeof(*progress));
+		spin_unlock(&sctx->stat_lock);
+	}
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 
 	return dev ? (sctx ? 0 : -ENOTCONN) : -ENODEV;
