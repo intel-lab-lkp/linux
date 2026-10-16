@@ -14,10 +14,17 @@ description:
   with 100 mA output current sink capability, designed for linear control of
   voice coil motors (VCM) in camera lenses. This chip provides a Smart Actuator
   Control (SAC) mode intended for driving voice coil lenses in camera modules.
+  The DW9714V revision found on the OnePlus Pad 4 (iceland) camera
+  modules exposes this register interface in its register-mapped
+  ("advanced") mode, with a register layout following the DW9719
+  rather than the DW9714V datasheet.  dongwoon,dw9714va is not an
+  official part number: it is coined to name this revision, which
+  shares its IC INFO id with the other DW9714V revisions.
 
 properties:
   compatible:
     enum:
+      - dongwoon,dw9714va
       - dongwoon,dw9718s
       - dongwoon,dw9719
       - dongwoon,dw9761
