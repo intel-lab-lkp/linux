@@ -128,6 +128,7 @@ struct snd_emux_port {
 	struct snd_emux *emu;
 
 	char port_mode;			/* operation mode */
+	bool ready;			/* ready for processing input? */
 	int volume_atten;		/* emuX raw attenuation */
 	unsigned long drum_flags;	/* drum bitmaps */
 	int ctrls[EMUX_MD_END];		/* control parameters */

@@ -96,6 +96,7 @@ snd_emux_init_seq(struct snd_emux *emu, struct snd_card *card, int index)
 		snd_emux_init_port(p);
 		emu->ports[i] = p->chset.port;
 		emu->portptrs[i] = p;
+		WRITE_ONCE(p->ready, true);
 	}
 
 	return 0;
@@ -239,6 +240,8 @@ snd_emux_event_input(struct snd_seq_event *ev, int direct, void *private_data,
 	port = private_data;
 	if (snd_BUG_ON(!port || !ev))
 		return -EINVAL;
+	if (!READ_ONCE(port->ready))
+		return 0;
 
 	snd_midi_process_event(&emux_ops, ev, &port->chset);
 

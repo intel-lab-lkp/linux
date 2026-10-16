@@ -129,6 +129,7 @@ snd_emux_open_seq_oss(struct snd_seq_oss_arg *arg, void *closure)
 	reset_port_mode(p, arg->seq_mode);
 
 	snd_emux_reset_port(p);
+	WRITE_ONCE(p->ready, true);
 	return 0;
 }
 
@@ -182,6 +183,7 @@ snd_emux_close_seq_oss(struct snd_seq_oss_arg *arg)
 	if (snd_BUG_ON(!emu))
 		return -ENXIO;
 
+	WRITE_ONCE(p->ready, false);
 	snd_emux_sounds_off_all(p);
 	snd_soundfont_close_check(emu->sflist, SF_CLIENT_NO(p->chset.port));
 	snd_seq_event_port_detach(p->chset.client, p->chset.port);
@@ -304,6 +306,8 @@ snd_emux_event_oss_input(struct snd_seq_event *ev, int direct, void *private_dat
 	p = private_data;
 	if (snd_BUG_ON(!p))
 		return -EINVAL;
+	if (!READ_ONCE(p->ready))
+		return 0;
 	emu = p->emu;
 	if (snd_BUG_ON(!emu))
 		return -EINVAL;
