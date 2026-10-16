@@ -3214,7 +3214,7 @@ __ath12k_wifi7_dp_mon_process_ring(struct ath12k *ar, int mac_id,
 
 		hal_status = ath12k_wifi7_dp_mon_parse_rx_dest(&ar->dp, pmon, skb);
 
-		if (hal_status == HAL_TLV_STATUS_PPDU_DONE) {
+		if (hal_status == HAL_RX_MON_STATUS_PPDU_DONE) {
 			ppdu_info->ppdu_continuation = false;
 			if (ar->monitor_started &&
 			    pmon->mon_ppdu_status == DP_PPDU_STATUS_START) {
