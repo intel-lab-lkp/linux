@@ -725,7 +725,7 @@ static void rtw_usb_rx_handler(struct work_struct *work)
 
 			if (pkt_stat.is_c2h) {
 				rtw_fw_c2h_cmd_rx_irqsafe(rtwdev, pkt_offset, skb);
-			} else {
+			} else if (test_bit(RTW_FLAG_RUNNING, rtwdev->flags)) {
 				skb_pull(skb, pkt_offset);
 				rtw_update_rx_freq_for_invalid(rtwdev, skb,
 							       &rx_status,
@@ -733,6 +733,14 @@ static void rtw_usb_rx_handler(struct work_struct *work)
 				rtw_rx_stats(rtwdev, pkt_stat.vif, skb);
 				memcpy(skb->cb, &rx_status, sizeof(rx_status));
 				ieee80211_rx_irqsafe(rtwdev->hw, skb);
+			} else {
+				/*
+				 * RX URBs are submitted at the end of probe,
+				 * so frames can arrive before the device has
+				 * been started. mac80211 does not accept
+				 * frames in that state, so drop them here.
+				 */
+				dev_kfree_skb_any(skb);
 			}
 
 skip_packet:
