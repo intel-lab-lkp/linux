@@ -157,6 +157,47 @@ static int map_core_pic_id(struct acpi_subtable_header *entry,
 	return -EINVAL;
 }
 
+static bool madt_cpu_entry_is_valid(struct acpi_subtable_header *entry,
+				    unsigned long end)
+{
+	unsigned long start = (unsigned long)entry;
+	size_t length, min_length;
+
+	if (start >= end || end - start < sizeof(*entry))
+		return false;
+
+	length = entry->length;
+	if (length < sizeof(*entry) || length > end - start)
+		return false;
+
+	switch (entry->type) {
+	case ACPI_MADT_TYPE_LOCAL_APIC:
+		min_length = sizeof(struct acpi_madt_local_apic);
+		break;
+	case ACPI_MADT_TYPE_LOCAL_X2APIC:
+		min_length = sizeof(struct acpi_madt_local_x2apic);
+		break;
+	case ACPI_MADT_TYPE_LOCAL_SAPIC:
+		min_length = sizeof(struct acpi_madt_local_sapic);
+		break;
+	case ACPI_MADT_TYPE_GENERIC_INTERRUPT:
+		min_length = offsetofend(struct acpi_madt_generic_interrupt,
+					 arm_mpidr);
+		break;
+	case ACPI_MADT_TYPE_RINTC:
+		min_length = offsetofend(struct acpi_madt_rintc, uid);
+		break;
+	case ACPI_MADT_TYPE_CORE_PIC:
+		min_length = sizeof(struct acpi_madt_core_pic);
+		break;
+	default:
+		min_length = sizeof(*entry);
+		break;
+	}
+
+	return length >= min_length;
+}
+
 static phys_cpuid_t map_madt_entry(struct acpi_table_madt *madt,
 				   int type, u32 acpi_id)
 {
@@ -172,7 +213,8 @@ static phys_cpuid_t map_madt_entry(struct acpi_table_madt *madt,
 	/* Parse all entries looking for a match. */
 
 	entry += sizeof(struct acpi_table_madt);
-	while (entry + sizeof(struct acpi_subtable_header) < madt_end) {
+	while (madt_cpu_entry_is_valid((struct acpi_subtable_header *)entry,
+				       madt_end)) {
 		struct acpi_subtable_header *header =
 			(struct acpi_subtable_header *)entry;
 		if (header->type == ACPI_MADT_TYPE_LOCAL_APIC) {
@@ -251,6 +293,10 @@ static phys_cpuid_t map_mat_entry(acpi_handle handle, int type, u32 acpi_id)
 	}
 
 	header = (struct acpi_subtable_header *)obj->buffer.pointer;
+	if (!madt_cpu_entry_is_valid(header,
+			(unsigned long)header + obj->buffer.length))
+		goto exit;
+
 	if (header->type == ACPI_MADT_TYPE_LOCAL_APIC)
 		map_lapic_id(header, acpi_id, &phys_id);
 	else if (header->type == ACPI_MADT_TYPE_LOCAL_SAPIC)
