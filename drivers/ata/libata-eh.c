@@ -573,6 +573,9 @@ void ata_scsi_error(struct Scsi_Host *host)
 	int nr_timedout;
 	LIST_HEAD(eh_work_q);
 
+	if (ap->ops->debug_dump)
+		ap->ops->debug_dump(ap, ATA_EH_DUMP_ENTER);
+
 	spin_lock_irqsave(host->host_lock, flags);
 	list_splice_init(&host->eh_cmd_q, &eh_work_q);
 	spin_unlock_irqrestore(host->host_lock, flags);
@@ -591,6 +594,9 @@ void ata_scsi_error(struct Scsi_Host *host)
 		scsi_eh_flush_done_q(&ap->eh_done_q);
 
 	WARN_ON(!list_empty(&eh_work_q));
+
+	if (ap->ops->debug_dump)
+		ap->ops->debug_dump(ap, ATA_EH_DUMP_EXIT);
 }
 
 /**

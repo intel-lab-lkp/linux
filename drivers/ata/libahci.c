@@ -30,6 +30,10 @@
 #include <scsi/scsi_cmnd.h>
 #include <linux/libata.h>
 #include <linux/pci.h>
+
+#define CREATE_TRACE_POINTS
+#include <trace/events/libahci.h>
+
 #include "ahci.h"
 #include "libata.h"
 
@@ -50,6 +54,7 @@ static ssize_t ahci_led_store(struct ata_port *ap, const char *buf,
 			      size_t size);
 static ssize_t ahci_transmit_led_message(struct ata_port *ap, u32 state,
 					ssize_t size);
+static void ahci_debug_dump(struct ata_port *ap, enum ata_eh_dump phase);
 
 
 
@@ -168,6 +173,7 @@ struct ata_port_operations ahci_ops = {
 	.reset.postreset	= ahci_postreset,
 	.pmp_reset.softreset	= ahci_softreset,
 	.error_handler		= ahci_error_handler,
+	.debug_dump		= ahci_debug_dump,
 	.post_internal_cmd	= ahci_post_internal_cmd,
 	.dev_config		= ahci_dev_config,
 
@@ -1457,6 +1463,49 @@ static int ahci_exec_polled_cmd(struct ata_port *ap, int pmp,
 	return 0;
 }
 
+#define AHCI_DUMP_FN(site)					\
+static void ahci_dump_##site(struct ata_link *link)		\
+{								\
+	struct ahci_host_priv *hpriv = link->ap->host->private_data; \
+	void __iomem *port_mmio = ahci_port_base(link->ap);	\
+	int i;							\
+								\
+	if (trace_ahci_global_##site##_enabled()) {		\
+		u32 global_regs[AHCI_TRACE_GLOBAL_REGS];	\
+								\
+		for (i = 0; i < AHCI_TRACE_GLOBAL_REGS; i++)	\
+			global_regs[i] = readl(hpriv->mmio + i * 4); \
+								\
+		trace_ahci_global_##site(link, global_regs);	\
+	}							\
+								\
+	if (trace_ahci_port_##site##_enabled()) {		\
+		u32 port_regs[AHCI_TRACE_PORT_REGS];		\
+								\
+		for (i = 0; i < AHCI_TRACE_PORT_REGS; i++)	\
+			port_regs[i] = readl(port_mmio + i * 4); \
+								\
+		trace_ahci_port_##site(link, port_regs);	\
+	}							\
+}
+
+AHCI_DUMP_FN(softreset_start)
+AHCI_DUMP_FN(softreset_done)
+AHCI_DUMP_FN(hardreset_start)
+AHCI_DUMP_FN(hardreset_done)
+AHCI_DUMP_FN(eh_start)
+AHCI_DUMP_FN(eh_done)
+#undef AHCI_DUMP_FN
+
+static void ahci_debug_dump(struct ata_port *ap,
+			      enum ata_eh_dump phase)
+{
+	if (phase == ATA_EH_DUMP_ENTER)
+		ahci_dump_eh_start(&ap->link);
+	else
+		ahci_dump_eh_done(&ap->link);
+}
+
 int ahci_do_softreset(struct ata_link *link, unsigned int *class,
 		      int pmp, unsigned long deadline,
 		      int (*check_ready)(struct ata_link *link))
@@ -1470,6 +1519,8 @@ int ahci_do_softreset(struct ata_link *link, unsigned int *class,
 	struct ata_taskfile tf;
 	bool fbs_disabled = false;
 	int rc;
+
+	ahci_dump_softreset_start(link);
 
 	/* prepare for SRST (AHCI-1.1 10.4.1) */
 	rc = ahci_kick_engine(ap);
@@ -1529,6 +1580,8 @@ int ahci_do_softreset(struct ata_link *link, unsigned int *class,
 	/* re-enable FBS if disabled before */
 	if (fbs_disabled)
 		ahci_enable_fbs(ap);
+
+	ahci_dump_softreset_done(link);
 
 	return 0;
 
@@ -1613,6 +1666,8 @@ int ahci_do_hardreset(struct ata_link *link, unsigned int *class,
 	struct ata_taskfile tf;
 	int rc;
 
+	ahci_dump_hardreset_start(link);
+
 	hpriv->stop_engine(ap);
 
 	/* clear D2H reception area to properly wait for D2H FIS */
@@ -1629,6 +1684,8 @@ int ahci_do_hardreset(struct ata_link *link, unsigned int *class,
 
 	if (*online)
 		*class = ahci_dev_classify(ap);
+
+	ahci_dump_hardreset_done(link);
 
 	return rc;
 }

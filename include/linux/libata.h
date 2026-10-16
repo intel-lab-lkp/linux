@@ -966,6 +966,11 @@ struct ata_reset_operations {
 	ata_postreset_fn_t	postreset;
 };
 
+enum ata_eh_dump {
+	ATA_EH_DUMP_ENTER,
+	ATA_EH_DUMP_EXIT,
+};
+
 struct ata_port_operations {
 	/*
 	 * Command execution
@@ -1000,6 +1005,7 @@ struct ata_port_operations {
 	void (*post_internal_cmd)(struct ata_queued_cmd *qc);
 	void (*sched_eh)(struct ata_port *ap);
 	void (*end_eh)(struct ata_port *ap);
+	void (*debug_dump)(struct ata_port *ap, enum ata_eh_dump phase);
 
 	/*
 	 * Optional features
