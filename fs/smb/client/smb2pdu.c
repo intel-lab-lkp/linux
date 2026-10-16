@@ -2135,7 +2135,12 @@ int SMB2_tcon(const unsigned int xid, struct cifs_ses *ses, const char *tree,
 	if (!server || !tree)
 		return smb_EIO(smb_eio_trace_null_pointers);
 
-	unc_path = kmalloc(MAX_SHARENAME_LENGTH * 2, GFP_KERNEL);
+	if (strlen(tree) > MAX_TREE_SIZE) {
+		cifs_server_dbg(VFS, "%s: tree name too long\n", __func__);
+		return -EINVAL;
+	}
+
+	unc_path = kmalloc((strlen(tree) + 1) * 2, GFP_KERNEL);
 	if (unc_path == NULL)
 		return -ENOMEM;
 
