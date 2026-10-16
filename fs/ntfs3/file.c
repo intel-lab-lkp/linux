@@ -1234,6 +1234,33 @@ static int check_write_restriction(struct inode *inode)
 }
 
 /*
+ * ntfs_write_trim - Cut the file back after a write that was not completed.
+ *
+ * ntfs_file_write_iter() sets the file size to the end of the request before
+ * the data is copied. Keep what was written, or the old size if nothing was.
+ */
+static void ntfs_write_trim(struct kiocb *iocb, loff_t pos, loff_t oldsize)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	loff_t isize = i_size_read(inode);
+	loff_t newsize = oldsize;
+	int err;
+
+	if (iocb->ki_pos > pos)
+		newsize = max(newsize, iocb->ki_pos);
+
+	if (newsize < isize) {
+		truncate_setsize(inode, newsize);
+		err = ntfs_set_size(inode, newsize);
+		if (err) {
+			i_size_write(inode, isize);
+			/* Preserve the write result; report the error on fsync. */
+			mapping_set_error(inode->i_mapping, err);
+		}
+	}
+}
+
+/*
  * ntfs_file_write_iter - file_operations::write_iter
  */
 static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
@@ -1241,7 +1268,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
 	struct ntfs_inode *ni = ntfs_i(inode);
-	loff_t vbo, endbyte;
+	loff_t vbo, endbyte, pos, oldsize;
 	ssize_t ret, err;
 
 	if (!inode_trylock(inode)) {
@@ -1278,6 +1305,8 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	vbo = iocb->ki_pos;
 	endbyte = vbo + ret;
+	pos = vbo;
+	oldsize = inode->i_size;
 
 	if (endbyte > inode->i_size) {
 		/*
@@ -1297,7 +1326,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (vbo > ni->i_valid) {
 		ret = ntfs_extend_initialized_size(file, ni, vbo);
 		if (ret)
-			goto out;
+			goto trim;
 	}
 
 	/* Fallback to buffered I/O if the inode does not support direct I/O. */
@@ -1307,6 +1336,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		ret = iomap_file_buffered_write(iocb, from, &ntfs_iomap_ops,
 						&ntfs_iomap_folio_ops, NULL);
+		ntfs_write_trim(iocb, pos, oldsize);
 		inode_unlock(inode);
 
 		if (likely(ret > 0))
@@ -1319,7 +1349,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		/* Direct I/O is not compatible with delalloc. */
 		ret = ni_allocate_da_blocks(ni);
 		if (ret)
-			goto out;
+			goto trim;
 	}
 
 	ret = iomap_dio_rw(iocb, from, &ntfs_iomap_ops, NULL,
@@ -1339,7 +1369,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 						&ntfs_iomap_folio_ops, NULL);
 		if (err < 0) {
 			ret = err;
-			goto out;
+			goto trim;
 		}
 
 		/*
@@ -1355,13 +1385,15 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 						   endbyte);
 		if (err) {
 			ret = err;
-			goto out;
+			goto trim;
 		}
 
 		invalidate_mapping_pages(inode->i_mapping, vbo >> PAGE_SHIFT,
 					 endbyte >> PAGE_SHIFT);
 	}
 
+trim:
+	ntfs_write_trim(iocb, pos, oldsize);
 out:
 	inode_unlock(inode);
 
