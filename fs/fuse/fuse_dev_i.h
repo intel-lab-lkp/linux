@@ -245,6 +245,9 @@ struct fuse_chan {
 	/** Is interrupt not implemented by fs? */
 	bool no_interrupt;
 
+	/** Initialization failed */
+	bool conn_error;
+
 	/* Use io_uring for communication */
 	unsigned int io_uring;
 
