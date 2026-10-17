@@ -870,6 +870,8 @@ static void target_handle_abort(struct se_cmd *cmd)
 
 	WARN_ON_ONCE(kref_read(&cmd->cmd_kref) == 0);
 
+	transport_complete_task_attr(cmd);
+
 	transport_lun_remove_cmd(cmd);
 
 	transport_cmd_check_stop_to_fabric(cmd);
