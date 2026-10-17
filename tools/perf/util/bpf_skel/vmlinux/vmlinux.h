@@ -76,11 +76,16 @@ struct signal_struct {
 } __attribute__((preserve_access_index));
 
 struct rw_semaphore {
+	atomic_long_t count;
 	atomic_long_t owner;
 } __attribute__((preserve_access_index));
 
 struct mutex {
 	atomic_long_t owner;
+} __attribute__((preserve_access_index));
+
+struct rt_mutex_base {
+	struct task_struct *owner;
 } __attribute__((preserve_access_index));
 
 struct kernfs_node {
