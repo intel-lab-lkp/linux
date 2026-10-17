@@ -19,8 +19,8 @@ Complete virtual memory map with 4-level page tables
    Note that as we get closer to the top of the address space, the notation changes
    from TB to GB and then MB/KB.
 
- - "16M TB" might look weird at first sight, but it's an easier way to visualize size
-   notation than "16 EB", which few will recognize at first sight as 16 exabytes.
+ - "8M TB" might look weird at first sight, but it's an easier way to visualize size
+   notation than "8 EB", which few will recognize at first sight as 8 exabytes.
    It also shows it nicely how incredibly large 64-bit address space is.
 
 ::
@@ -33,8 +33,8 @@ Complete virtual memory map with 4-level page tables
    00007ffffffff000 | ~128    TB | 00007fffffffffff |    4 kB | ... guard hole
   __________________|____________|__________________|_________|___________________________________________________________
                     |            |                  |         |
-   0000800000000000 | +128    TB | 7fffffffffffffff |   ~8 EB | ... huge, almost 63 bits wide hole of non-canonical
-                    |            |                  |         |     virtual memory addresses up to the -8 EB
+   0000800000000000 | +128    TB | 7fffffffffffffff |  ~8M TB | ... huge, almost 63 bits wide hole of non-canonical
+                    |            |                  |         |     virtual memory addresses up to the -8M TB
                     |            |                  |         |     starting offset of kernel mappings.
                     |            |                  |         |
                     |            |                  |         | LAM relaxes canonicallity check allowing to create aliases
@@ -44,7 +44,7 @@ Complete virtual memory map with 4-level page tables
                                                               | Kernel-space virtual memory, shared between all processes:
   __________________|____________|__________________|_________|___________________________________________________________
                     |            |                  |         |
-   8000000000000000 |   -8    EB | ffff7fffffffffff |   ~8 EB | ... huge, almost 63 bits wide hole of non-canonical
+   8000000000000000 |  -8M    TB | ffff7fffffffffff |  ~8M TB | ... huge, almost 63 bits wide hole of non-canonical
                     |            |                  |         |     virtual memory addresses up to the -128 TB
                     |            |                  |         |     starting offset of kernel mappings.
                     |            |                  |         |
@@ -104,8 +104,8 @@ Complete virtual memory map with 5-level page tables
    00fffffffffff000 |  ~64    PB | 00ffffffffffffff |    4 kB | ... guard hole
   __________________|____________|__________________|_________|___________________________________________________________
                     |            |                  |         |
-   0100000000000000 |  +64    PB | 7fffffffffffffff |   ~8 EB | ... huge, almost 63 bits wide hole of non-canonical
-                    |            |                  |         |     virtual memory addresses up to the -8EB TB
+   0100000000000000 |  +64    PB | 7fffffffffffffff |  ~8M TB | ... huge, almost 63 bits wide hole of non-canonical
+                    |            |                  |         |     virtual memory addresses up to the -8M TB
                     |            |                  |         |     starting offset of kernel mappings.
                     |            |                  |         |
                     |            |                  |         | LAM relaxes canonicallity check allowing to create aliases
@@ -114,7 +114,7 @@ Complete virtual memory map with 5-level page tables
                                                               |
                                                               | Kernel-space virtual memory, shared between all processes:
   ____________________________________________________________|___________________________________________________________
-   8000000000000000 |   -8    EB | feffffffffffffff |   ~8 EB | ... huge, almost 63 bits wide hole of non-canonical
+   8000000000000000 |  -8M    TB | feffffffffffffff |  ~8M TB | ... huge, almost 63 bits wide hole of non-canonical
                     |            |                  |         |     virtual memory addresses up to the -64 PB
                     |            |                  |         |     starting offset of kernel mappings.
                     |            |                  |         |
