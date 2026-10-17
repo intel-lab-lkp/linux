@@ -402,7 +402,12 @@ static bool can_stop_full_tick(int cpu, struct tick_sched *ts)
 
 static void nohz_full_kick_func(struct irq_work *work)
 {
-	/* Empty, the tick restart happens on tick_nohz_irq_exit() */
+	/*
+	 * Remote irq_work may be flushed from task context. Force an IRQ
+	 * exit to reevaluate the tick unless this CPU is going offline.
+	 */
+	if (!in_hardirq() && cpu_online(smp_processor_id()))
+		irq_work_queue(work);
 }
 
 static DEFINE_PER_CPU(struct irq_work, nohz_full_kick_work) =
