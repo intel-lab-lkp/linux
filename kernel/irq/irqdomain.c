@@ -942,63 +942,61 @@ unsigned int irq_create_fwspec_mapping(struct irq_fwspec *fwspec)
 	 * don't do it again, or hell will break loose.
 	 */
 	virq = irq_find_mapping(domain, hwirq);
-	if (virq) {
-		/*
-		 * If the trigger type is not specified or matches the
-		 * current trigger type then we are done so return the
-		 * interrupt number.
-		 */
-		if (type == IRQ_TYPE_NONE || type == irq_get_trigger_type(virq))
-			goto out;
-
-		/*
-		 * If the trigger type has not been set yet, then set
-		 * it now and return the interrupt number.
-		 */
-		if (irq_get_trigger_type(virq) == IRQ_TYPE_NONE) {
-			irq_data = irq_get_irq_data(virq);
-			if (!irq_data) {
+	if (!virq) {
+		if (irq_domain_is_hierarchy(domain)) {
+			if (irq_domain_is_msi_device(domain)) {
+				/*
+				 * The MSI code takes the descriptor lock
+				 * before the domain lock and resolves a
+				 * concurrent mapping of the same wire, so
+				 * the returned interrupt may already be
+				 * configured.
+				 */
+				mutex_unlock(&domain->root->mutex);
+				virq = msi_device_domain_alloc_wired(domain, hwirq, type);
+				mutex_lock(&domain->root->mutex);
+			} else {
+				virq = irq_domain_alloc_irqs_locked(domain, -1, 1, NUMA_NO_NODE,
+								    fwspec, false, NULL);
+			}
+			if (virq <= 0) {
 				virq = 0;
 				goto out;
 			}
-
-			irqd_set_trigger_type(irq_data, type);
-			goto out;
+		} else {
+			/* Create mapping */
+			virq = irq_create_mapping_affinity_locked(domain, hwirq, NULL);
+			if (!virq)
+				goto out;
 		}
-
-		pr_warn("type mismatch, failed to map hwirq-%lu for %s!\n",
-			hwirq, of_node_full_name(to_of_node(fwspec->fwnode)));
-		virq = 0;
-		goto out;
 	}
 
-	if (irq_domain_is_hierarchy(domain)) {
-		if (irq_domain_is_msi_device(domain)) {
-			mutex_unlock(&domain->root->mutex);
-			virq = msi_device_domain_alloc_wired(domain, hwirq, type);
-			mutex_lock(&domain->root->mutex);
-		} else
-			virq = irq_domain_alloc_irqs_locked(domain, -1, 1, NUMA_NO_NODE,
-							    fwspec, false, NULL);
-		if (virq <= 0) {
+	/*
+	 * If the trigger type is not specified or matches the
+	 * current trigger type then we are done so return the
+	 * interrupt number.
+	 */
+	if (type == IRQ_TYPE_NONE || type == irq_get_trigger_type(virq))
+		goto out;
+
+	/*
+	 * If the trigger type has not been set yet, then set
+	 * it now and return the interrupt number.
+	 */
+	if (irq_get_trigger_type(virq) == IRQ_TYPE_NONE) {
+		irq_data = irq_get_irq_data(virq);
+		if (!irq_data) {
 			virq = 0;
 			goto out;
 		}
-	} else {
-		/* Create mapping */
-		virq = irq_create_mapping_affinity_locked(domain, hwirq, NULL);
-		if (!virq)
-			goto out;
-	}
 
-	irq_data = irq_get_irq_data(virq);
-	if (WARN_ON(!irq_data)) {
-		virq = 0;
+		irqd_set_trigger_type(irq_data, type);
 		goto out;
 	}
 
-	/* Store trigger type */
-	irqd_set_trigger_type(irq_data, type);
+	pr_warn("type mismatch, failed to map hwirq-%lu for %s!\n",
+		hwirq, of_node_full_name(to_of_node(fwspec->fwnode)));
+	virq = 0;
 out:
 	mutex_unlock(&domain->root->mutex);
 
