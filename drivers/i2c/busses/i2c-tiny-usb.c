@@ -162,6 +162,15 @@ static const struct i2c_algorithm usb_algorithm = {
 static const struct usb_device_id i2c_tiny_usb_table[] = {
 	{ USB_DEVICE(0x0403, 0xc631) },   /* FTDI */
 	{ USB_DEVICE(0x1c40, 0x0534) },   /* EZPrototypes */
+	{
+		/* OopsElectronics SFP Media Buddy v1.01+ */
+		.match_flags = USB_DEVICE_ID_MATCH_VENDOR |
+			USB_DEVICE_ID_MATCH_PRODUCT | USB_DEVICE_ID_MATCH_DEV_LO,
+		.idVendor = 0xc2f9,
+		.idProduct = 0x0004,
+		.bcdDevice_lo = 0x0101
+	},
+
 	{ }                               /* Terminating entry */
 };
 
