@@ -221,6 +221,20 @@ config FW_CACHE
 
 	  If unsure, say Y.
 
+config FW_REQUESTED_SYSFS
+	bool "Expose requested firmware files as sysfs entries"
+	select FW_LOADER_SYSFS
+	help
+	  Enabling this option will track the names of firmware files requested
+	  and successfully loaded by the firmware loader. Each requestedN file
+	  under /sys/class/firmware/ contains the name of a requested firmware
+	  file that was loaded since the system booted.
+
+	  This information is useful for userspace tools (e.g. initramfs image
+	  generators), to determine the set of firmware required by a system.
+
+	  If unsure, say N.
+
 config FW_UPLOAD
 	bool "Enable users to initiate firmware updates using sysfs"
 	select FW_LOADER_SYSFS

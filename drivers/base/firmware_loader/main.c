@@ -909,6 +909,7 @@ out:
 		fw = NULL;
 	} else {
 		fw_log_firmware_info(fw, name, device);
+		fw_add_requested_name(name);
 	}
 
 	*firmware_p = fw;
@@ -1736,6 +1737,7 @@ out:
 
 static void __exit firmware_class_exit(void)
 {
+	fw_requested_cleanup();
 	unregister_fw_pm_ops();
 	unregister_reboot_notifier(&fw_shutdown_nb);
 	unregister_sysfs_loader();

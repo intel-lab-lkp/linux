@@ -115,4 +115,12 @@ static inline void fw_upload_free(struct fw_sysfs *fw_sysfs)
 }
 #endif
 
+#ifdef CONFIG_FW_REQUESTED_SYSFS
+void fw_add_requested_name(const char *name);
+void __exit fw_requested_cleanup(void);
+#else
+static inline void fw_add_requested_name(const char *name) {}
+static inline void fw_requested_cleanup(void) {}
+#endif
+
 #endif /* __FIRMWARE_SYSFS_H */

@@ -75,3 +75,22 @@ Description:	This file supports the timeout mechanism for firmware
 		fallback.  This file has no affect on firmware uploads. For
 		more information on timeouts please see the documentation
 		for firmware fallback.
+
+What:		/sys/class/firmware/requestedN
+Date:		October 2026
+KernelVersion:	7.4
+Contact:	driver-core@lists.linux.dev
+Description:
+		Read-only, each file contains a string with the name of a
+		firmware that was requested and successfully loaded via the
+		firmware loader. The N number is a monotonically increasing
+		integer starting at 0, assigned in the order that the names
+		were requested.
+
+		The entries are global and deduplicated, if multiple devices
+		request to load the same firmware, it will appear just once.
+
+		Entries are never removed, so they represent all the firmware
+		names that were requested since the system booted. This list
+		is useful for user-space tools (such as initramfs generators)
+		to determine the set of firmware required by a running system.

@@ -423,3 +423,78 @@ fw_create_instance(struct firmware *firmware, const char *fw_name,
 exit:
 	return fw_sysfs;
 }
+
+#ifdef CONFIG_FW_REQUESTED_SYSFS
+struct fw_requested_entry {
+	struct list_head list;
+	struct class_attribute_string cas;
+	char name[];
+};
+
+static LIST_HEAD(fw_requested_list);
+static DEFINE_MUTEX(fw_requested_lock);
+static unsigned int fw_requested_count;
+
+void fw_add_requested_name(const char *name)
+{
+	struct fw_requested_entry *entry, *iter;
+	size_t len;
+	int ret;
+
+	mutex_lock(&fw_requested_lock);
+
+	/*
+	 * First check if the name already exists in the list,
+	 * each requested firmware should be present just once.
+	 */
+	list_for_each_entry(iter, &fw_requested_list, list) {
+		if (!strcmp(iter->name, name))
+			goto out_unlock;
+	}
+
+	len = strlen(name);
+	entry = kzalloc(sizeof(*entry) + len + 1, GFP_KERNEL);
+	if (!entry)
+		goto out_unlock;
+
+	memcpy(entry->name, name, len + 1);
+	entry->cas.str = entry->name;
+
+	sysfs_attr_init(&entry->cas.attr.attr);
+	entry->cas.attr.attr.name = kasprintf(GFP_KERNEL, "requested%u",
+					      fw_requested_count);
+	if (!entry->cas.attr.attr.name)
+		goto out_free_entry;
+
+	entry->cas.attr.attr.mode = 0444;
+	entry->cas.attr.show = show_class_attr_string;
+
+	ret = class_create_file(&firmware_class, &entry->cas.attr);
+	if (ret)
+		goto out_free_name;
+
+	list_add_tail(&entry->list, &fw_requested_list);
+	fw_requested_count++;
+	mutex_unlock(&fw_requested_lock);
+	return;
+
+out_free_name:
+	kfree(entry->cas.attr.attr.name);
+out_free_entry:
+	kfree(entry);
+out_unlock:
+	mutex_unlock(&fw_requested_lock);
+}
+
+void __exit fw_requested_cleanup(void)
+{
+	struct fw_requested_entry *entry, *tmp;
+
+	list_for_each_entry_safe(entry, tmp, &fw_requested_list, list) {
+		list_del(&entry->list);
+		class_remove_file(&firmware_class, &entry->cas.attr);
+		kfree(entry->cas.attr.attr.name);
+		kfree(entry);
+	}
+}
+#endif /* CONFIG_FW_REQUESTED_SYSFS */
