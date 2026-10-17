@@ -934,6 +934,16 @@ done:
 	return 0;
 }
 
+static void msft_add_address_filter_destroy(struct hci_dev *hdev, void *data,
+					    int err)
+{
+	struct msft_monitor_addr_filter_data *address_filter = data;
+
+	if (err == -ECANCELED &&
+	    address_filter->state == AF_STATE_REMOVING)
+		kfree(address_filter);
+}
+
 /* This function requires the caller holds msft->filter_lock */
 static struct msft_monitor_addr_filter_data *msft_add_address_filter
 		(struct hci_dev *hdev, u8 addr_type, bdaddr_t *bdaddr,
@@ -965,7 +975,7 @@ static struct msft_monitor_addr_filter_data *msft_add_address_filter
 	list_add_tail(&address_filter->list, &msft->address_filters);
 
 	err = hci_cmd_sync_queue(hdev, msft_add_address_filter_sync,
-				 address_filter, NULL);
+				 address_filter, msft_add_address_filter_destroy);
 	if (err < 0) {
 		bt_dev_err(hdev, "MSFT: Add address %pMR filter err", bdaddr);
 		list_del(&address_filter->list);
