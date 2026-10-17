@@ -19,7 +19,7 @@ set -o nounset
 # This helps keep execution in pipes so pipefail+ERR trap can catch errors.
 shopt -s lastpipe
 
-unset DEBUG_CLONE DIFF_CHECKSUM SKIP_CLEANUP VERBOSE XTRACE
+unset DEBUG_CLONE DIFF_CHECKSUM PATCH_ONLY SKIP_CLEANUP VERBOSE XTRACE
 
 REPLACE=1
 SHORT_CIRCUIT=0
@@ -137,6 +137,7 @@ Options:
 
 Advanced Options:
    -d, --debug			Show symbol/reloc cloning decisions
+       --patch-only		Print the fixed patch(es) and exit without building
    -S, --short-circuit=STEP	Start at build step (requires prior --keep-tmp)
 				   1|orig		Build original kernel (default)
 				   2|patched		Build patched kernel
@@ -160,7 +161,7 @@ process_args() {
 	local patch
 
 	short="hfj:o:vdS:T"
-	long="help,show-first-changed,jobs:,output:,no-replace,verbose,debug,short-circuit:,keep-tmp"
+	long="help,show-first-changed,jobs:,output:,no-replace,verbose,debug,patch-only,short-circuit:,keep-tmp"
 
 	args=$(getopt --options "$short" --longoptions "$long" -- "$@") || {
 		echo; usage; exit
@@ -202,6 +203,10 @@ process_args() {
 				keep_tmp=1
 				shift
 				;;
+			--patch-only)
+				PATCH_ONLY=1
+				shift
+				;;
 			-S | --short-circuit)
 				[[ ! -d "$TMP_DIR" ]] && die "--short-circuit requires preserved klp-tmp dir"
 				keep_tmp=1
@@ -237,6 +242,15 @@ process_args() {
 
 	KEEP_TMP="$keep_tmp"
 	PATCHES=("$@")
+
+	if [[ -v PATCH_ONLY ]]; then
+		(( SHORT_CIRCUIT > 0 )) && die "--patch-only can't be used with --short-circuit"
+
+		# Leave klp-tmp alone, it may hold a previous build
+		TMP_DIR="$(mktemp -d)"
+		PATCH_TMP_DIR="$TMP_DIR/tmp"
+		KEEP_TMP=0
+	fi
 
 	for patch in "${PATCHES[@]}"; do
 		[[ -f "$patch" ]] || die "$patch doesn't exist"
@@ -461,6 +475,9 @@ do_init() {
 
 	[[ -x "$FIX_PATCH_LINES" ]] || die "can't find fix-patch-lines"
 	command -v recountdiff &>/dev/null || die "recountdiff not found (install patchutils)"
+
+	# The rest is only needed for building
+	[[ -v PATCH_ONLY ]] && return 0
 
 	validate_config
 	set_module_name
@@ -909,6 +926,13 @@ build_patch_module() {
 
 process_args "$@"
 do_init
+
+if [[ -v PATCH_ONLY ]]; then
+	validate_patches
+	fix_patches
+	cat "${PATCHES[@]}"
+	exit 0
+fi
 
 if (( SHORT_CIRCUIT <= 2 )); then
 	status "Validating patch(es)"
