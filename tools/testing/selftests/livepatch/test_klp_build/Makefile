@@ -6,7 +6,8 @@ TEST_PROGS := \
 	test-independent-patches.sh \
 	test-cancelling-patches.sh \
 	test-new-and-deleted-files.sh \
-	test-line-directives.sh
+	test-line-directives.sh \
+	test-unsupported-files.sh
 
 TEST_PROGS_EXTENDED := functions.sh
 
