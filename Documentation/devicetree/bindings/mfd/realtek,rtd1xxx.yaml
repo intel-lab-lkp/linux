@@ -28,6 +28,10 @@ properties:
           - realtek,rtd1296-misc
           - realtek,rtd1296-sb2
           - realtek,rtd1296-scpu-wrapper
+          - realtek,rtd1319d-iso
+          - realtek,rtd1319d-misc
+          - realtek,rtd1325-iso
+          - realtek,rtd1325-misc
           - realtek,rtd1395-crt
           - realtek,rtd1395-iso
           - realtek,rtd1395-misc
@@ -38,6 +42,11 @@ properties:
           - realtek,rtd1619-misc
           - realtek,rtd1619-sb2
           - realtek,rtd1619-scpu-wrapper
+          - realtek,rtd1619b-iso
+          - realtek,rtd1619b-misc
+          - realtek,rtd1625-iso
+          - realtek,rtd1625-isom
+          - realtek,rtd1625-misc
       - const: syscon
       - const: simple-mfd
 
