@@ -85,7 +85,7 @@ hash_netnet4_data_reset_flags(struct hash_netnet4_elem *elem, u8 *flags)
 
 static void
 hash_netnet4_data_reset_elem(struct hash_netnet4_elem *elem,
-			     struct hash_netnet4_elem *orig)
+			     const struct hash_netnet4_elem *orig)
 {
 	elem->ip[1] = orig->ip[1];
 }
@@ -323,7 +323,7 @@ hash_netnet6_data_reset_flags(struct hash_netnet6_elem *elem, u8 *flags)
 
 static void
 hash_netnet6_data_reset_elem(struct hash_netnet6_elem *elem,
-			     struct hash_netnet6_elem *orig)
+			     const struct hash_netnet6_elem *orig)
 {
 	elem->ip[1] = orig->ip[1];
 }
