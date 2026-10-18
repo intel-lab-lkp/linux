@@ -1892,11 +1892,8 @@ static void halbtc8723b1ant_RunSwCoexistMechanism(struct btc_coexist *pBtCoexist
 	algorithm = halbtc8723b1ant_ActionAlgorithm(pBtCoexist);
 	pCoexDm->curAlgorithm = algorithm;
 
-	if (halbtc8723b1ant_IsCommonAction(pBtCoexist)) {
-
-	} else {
+	if (!halbtc8723b1ant_IsCommonAction(pBtCoexist))
 		pCoexDm->preAlgorithm = pCoexDm->curAlgorithm;
-	}
 }
 
 static void halbtc8723b1ant_RunCoexistMechanism(struct btc_coexist *pBtCoexist)
