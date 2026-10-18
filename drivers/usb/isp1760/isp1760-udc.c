@@ -1581,6 +1581,7 @@ int isp1760_udc_register(struct isp1760_device *isp, int irq,
 error:
 	if (udc->irq >= 0)
 		free_irq(udc->irq, udc);
+	timer_shutdown_sync(&udc->vbus_timer);
 	kfree(udc->irqname);
 
 	return ret;
@@ -1592,6 +1593,9 @@ void isp1760_udc_unregister(struct isp1760_device *isp)
 
 	if (!udc->isp)
 		return;
+
+	/* The IRQ handler can rearm the timer until free_irq() below. */
+	timer_shutdown_sync(&udc->vbus_timer);
 
 	usb_del_gadget_udc(&udc->gadget);
 
