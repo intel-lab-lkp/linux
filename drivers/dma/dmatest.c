@@ -287,9 +287,14 @@ static int dmatest_wait_get(char *val, const struct kernel_param *kp)
 {
 	struct dmatest_info *info = &test_info;
 	struct dmatest_params *params = &info->params;
+	int ret;
 
-	if (params->iterations)
-		wait_event(thread_wait, !is_threaded_test_run(info));
+	if (params->iterations) {
+		ret = wait_event_interruptible(thread_wait,
+					       !is_threaded_test_run(info));
+		if (ret)
+			return ret;
+	}
 	wait = true;
 	return param_get_bool(val, kp);
 }
