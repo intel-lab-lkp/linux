@@ -385,7 +385,7 @@ snic_report_tgt_cmpl_handler(struct snic *snic, struct snic_fw_req *fwreq)
 {
 
 	u8 typ, cmpl_stat;
-	u32 cmnd_id, hid, tgt_cnt = 0;
+	u32 cmnd_id, hid, tgt_cnt = 0, ntgts;
 	ulong ctx;
 	struct snic_req_info *rqi = NULL;
 	struct snic_tgt_id *tgtid;
@@ -406,7 +406,19 @@ snic_report_tgt_cmpl_handler(struct snic *snic, struct snic_fw_req *fwreq)
 	/* printing list of targets here */
 	SNIC_HOST_INFO(snic->shost, "Target Count = %d\n", tgt_cnt);
 
-	SNIC_BUG_ON(tgt_cnt > snic->fwinfo.max_tgts);
+	if (snic->fwinfo.max_tgts)
+		ntgts = min_t(u32, snic->fwinfo.max_tgts, snic->shost->max_id);
+	else
+		ntgts = snic->shost->max_id;
+
+	if (tgt_cnt > ntgts) {
+		SNIC_HOST_ERR(snic->shost,
+			      "Target count %u exceeds the %u requested.\n",
+			      tgt_cnt, ntgts);
+		ret = 1;
+
+		goto end;
+	}
 
 	for (i = 0; i < tgt_cnt; i++)
 		SNIC_HOST_INFO(snic->shost,
