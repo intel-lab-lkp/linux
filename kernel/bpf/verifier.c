@@ -8477,6 +8477,9 @@ static int process_dynptr_func(struct bpf_verifier_env *env, struct bpf_reg_stat
 			reg = &bpf_stack_slot(state, spi)->spilled_ptr;
 		}
 
+		if (!meta->dynptr_dst_type)
+			meta->dynptr_dst_type = reg->dynptr.type;
+
 		meta->dynptr.type = reg->dynptr.type;
 		meta->dynptr.id = reg->id;
 		meta->dynptr.parent_id = reg->parent_id;
@@ -9616,6 +9619,24 @@ static enum bpf_access_type func_arg_access_type(enum bpf_arg_type arg_type)
 	return BPF_READ | BPF_WRITE;
 }
 
+static bool helper_changes_pkt_data(struct bpf_verifier_env *env,
+				    enum bpf_func_id func_id,
+				    const struct bpf_call_arg_meta *meta)
+{
+	if (bpf_helper_changes_pkt_data(func_id))
+		return true;
+
+	if (func_id == BPF_FUNC_dynptr_write) {
+		enum bpf_dynptr_type type = meta->dynptr_dst_type ?: meta->dynptr.type;
+
+		return type == BPF_DYNPTR_TYPE_SKB ||
+		       type == BPF_DYNPTR_TYPE_SKB_META ||
+		       (type == BPF_DYNPTR_TYPE_LOCAL && env->cur_state->curframe);
+	}
+
+	return false;
+}
+
 static int check_func_arg(struct bpf_verifier_env *env, u32 arg, u32 slot, u32 prev_slot,
 			  struct bpf_call_arg_meta *meta,
 			  int insn_idx)
@@ -9903,6 +9924,22 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 arg, u32 slot, u32 p
 		enum bpf_access_type access_type;
 		bool known_memory;
 
+		/*
+		 * PTR_TO_PACKET gets passed as PTR_TO_MEM, preventing us from adjusting
+		 * bounds tracking information.
+		 */
+		if (((is_subprog(meta) && meta->subprog_may_change_pkt) ||
+		     (is_kfunc(meta) ? bpf_is_kfunc_pkt_changing(meta) :
+				       helper_changes_pkt_data(env, meta->func_id, meta))) &&
+		    (reg_is_pkt_pointer_any(reg) || reg_is_dynptr_slice_pkt(reg))) {
+			verbose(env,
+				"cannot pass packet pointer %s to %s(): function may change packet data\n",
+				reg_arg_name(env, argno),
+				is_subprog(meta) ? meta->func_name :
+				(is_kfunc(meta) ? meta->func_name : func_id_name(meta->func_id)));
+			return -EINVAL;
+		}
+
 		/* The access to this pointer is only checked when we hit the
 		 * next is_mem_size argument below.
 		 */
@@ -9927,17 +9964,7 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 arg, u32 slot, u32 p
 					bpf_diag_reg_type_plain(env, reg->type));
 			return err;
 		}
-		/*
-		 * PTR_TO_PACKET gets passed as PTR_TO_MEM, preventing us from adjusting
-		 * bounds tracking information.
-		 */
-		if (is_subprog(meta) && meta->subprog_may_change_pkt &&
-		    (reg_is_pkt_pointer_any(reg) || reg_is_dynptr_slice_pkt(reg))) {
-			verbose(env,
-				"cannot pass packet pointer %s to %s(): function may change packet data\n",
-				reg_arg_name(env, argno), meta->func_name);
-			return -EINVAL;
-		}
+
 		if (arg_type & MEM_ALIGNED)
 			err = check_ptr_alignment(env, reg, 0, arg_size, true);
 		break;
@@ -10005,6 +10032,17 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 arg, u32 slot, u32 p
 		break;
 	}
 	case ARG_PTR_TO_DYNPTR: {
+		enum bpf_dynptr_type dynptr_type = dynptr_reg_type(env, reg);
+
+		if (is_subprog(meta) && meta->subprog_may_change_pkt &&
+		    (dynptr_type == BPF_DYNPTR_TYPE_SKB ||
+		     dynptr_type == BPF_DYNPTR_TYPE_SKB_META ||
+		     dynptr_type == BPF_DYNPTR_TYPE_XDP)) {
+			verbose(env,
+				"cannot pass packet dynptr %s to %s(): function may change packet data\n",
+				reg_arg_name(env, argno), meta->func_name);
+			return -EINVAL;
+		}
 		if (is_bpf_dynptr_clone_kfunc(meta) &&
 		    (arg_type & MEM_UNINIT)) {
 			enum bpf_dynptr_type parent_type = meta->dynptr.type;
@@ -12541,7 +12579,8 @@ static int check_helper_call(struct bpf_verifier_env *env, struct bpf_insn *insn
 			return -EFAULT;
 
 		if (dynptr_type == BPF_DYNPTR_TYPE_SKB ||
-		    dynptr_type == BPF_DYNPTR_TYPE_SKB_META)
+		    dynptr_type == BPF_DYNPTR_TYPE_SKB_META ||
+		    (dynptr_type == BPF_DYNPTR_TYPE_LOCAL && env->cur_state->curframe))
 			/* this will trigger clear_all_pkt_pointers(), which will
 			 * invalidate all dynptr slices associated with the skb
 			 */
@@ -13355,6 +13394,8 @@ enum special_kfunc_type {
 	KF_bpf_dynptr_slice,
 	KF_bpf_dynptr_slice_rdwr,
 	KF_bpf_dynptr_clone,
+	KF_bpf_dynptr_copy,
+	KF_bpf_dynptr_memset,
 	KF_bpf_percpu_obj_new_impl,
 	KF_bpf_percpu_obj_new,
 	KF_bpf_percpu_obj_drop_impl,
@@ -13437,6 +13478,8 @@ BTF_ID_UNUSED
 BTF_ID(func, bpf_dynptr_slice)
 BTF_ID(func, bpf_dynptr_slice_rdwr)
 BTF_ID(func, bpf_dynptr_clone)
+BTF_ID(func, bpf_dynptr_copy)
+BTF_ID(func, bpf_dynptr_memset)
 BTF_ID(func, bpf_percpu_obj_new_impl)
 BTF_ID(func, bpf_percpu_obj_new)
 BTF_ID(func, bpf_percpu_obj_drop_impl)
@@ -13592,7 +13635,19 @@ static bool is_kfunc_bpf_preempt_enable(struct bpf_call_arg_meta *meta)
 
 bool bpf_is_kfunc_pkt_changing(struct bpf_call_arg_meta *meta)
 {
-	return is_kfunc_call(meta, special_kfunc_list[KF_bpf_xdp_pull_data]);
+	if (is_kfunc_call(meta, special_kfunc_list[KF_bpf_xdp_pull_data]))
+		return true;
+
+	if (is_kfunc_call(meta, special_kfunc_list[KF_bpf_dynptr_copy]) ||
+	    is_kfunc_call(meta, special_kfunc_list[KF_bpf_dynptr_memset])) {
+		enum bpf_dynptr_type type = meta->dynptr_dst_type ?: meta->dynptr.type;
+
+		return !type || type == BPF_DYNPTR_TYPE_SKB ||
+		       type == BPF_DYNPTR_TYPE_SKB_META ||
+		       type == BPF_DYNPTR_TYPE_LOCAL;
+	}
+
+	return false;
 }
 
 static u32 kfunc_abi_slots(const struct btf_func_model *fm)

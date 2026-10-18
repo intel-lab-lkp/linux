@@ -3272,6 +3272,11 @@ __bpf_kfunc int bpf_dynptr_clone(const struct bpf_dynptr *p,
 	return 0;
 }
 
+static bool dynptr_type_is_skb(enum bpf_dynptr_type type)
+{
+	return type == BPF_DYNPTR_TYPE_SKB || type == BPF_DYNPTR_TYPE_SKB_META;
+}
+
 /**
  * bpf_dynptr_copy() - Copy data from one dynptr to another.
  * @dst_ptr: Destination dynptr - where data should be copied to
@@ -3300,7 +3305,7 @@ __bpf_kfunc int bpf_dynptr_copy(const struct bpf_dynptr *dst_ptr, u64 dst_off,
 		return 0;
 	}
 
-	if (src_slice)
+	if (src_slice && !dynptr_type_is_skb(bpf_dynptr_get_type(dst)))
 		return __bpf_dynptr_write(dst, dst_off, src_slice, size, 0);
 
 	if (dst_slice)

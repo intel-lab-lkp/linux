@@ -1784,6 +1784,7 @@ struct bpf_call_arg_meta {
 	u32 subprogno;
 	struct bpf_map_desc map;
 	struct bpf_dynptr_desc dynptr;
+	enum bpf_dynptr_type dynptr_dst_type;
 	struct ref_obj_desc ref_obj;
 	struct ret_mem_desc ret_mem;
 	struct arg_raw_mem_desc arg_raw_mem;

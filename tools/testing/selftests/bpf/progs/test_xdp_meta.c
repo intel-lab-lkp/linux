@@ -95,6 +95,7 @@ SEC("tc")
 int ing_cls_dynptr_write(struct __sk_buff *ctx)
 {
 	struct bpf_dynptr data, meta;
+	__u8 buf[META_SIZE];
 	__u8 *src;
 
 	bpf_dynptr_from_skb(ctx, 0, &data);
@@ -103,7 +104,8 @@ int ing_cls_dynptr_write(struct __sk_buff *ctx)
 		return TC_ACT_SHOT;
 
 	bpf_dynptr_from_skb_meta(ctx, 0, &meta);
-	bpf_dynptr_write(&meta, 0, src, META_SIZE, 0);
+	__builtin_memcpy(buf, src, sizeof(buf));
+	bpf_dynptr_write(&meta, 0, buf, sizeof(buf), 0);
 
 	return TC_ACT_UNSPEC; /* pass */
 }
