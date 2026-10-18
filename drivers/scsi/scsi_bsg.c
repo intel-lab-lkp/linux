@@ -54,7 +54,7 @@ static void scsi_bsg_uring_task_cb(struct io_tw_req tw_req, io_tw_token_t tw)
 
 	blk_mq_free_request(rq);
 	if (pdu->bio)
-		blk_rq_unmap_user(pdu->bio);
+		ret = blk_rq_unmap_user(pdu->bio);
 
 	if (sense_len_wr) {
 		if (copy_to_user(uptr64(pdu->response_addr), sense_buffer,
