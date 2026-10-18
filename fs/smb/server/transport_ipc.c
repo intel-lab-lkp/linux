@@ -127,6 +127,10 @@ static const struct nla_policy ksmbd_nl_policy[KSMBD_EVENT_MAX + 1] = {
 	[KSMBD_EVENT_LOGIN_RESPONSE_EXT] = {
 		.len = sizeof(struct ksmbd_login_response_ext),
 	},
+	[KSMBD_EVENT_NTLM_AUTHEN_REQUEST] =
+		NLA_POLICY_MIN_LEN(sizeof(struct ksmbd_ntlm_authen_request)),
+	[KSMBD_EVENT_NTLM_AUTHEN_RESPONSE] =
+		NLA_POLICY_EXACT_LEN(sizeof(struct ksmbd_ntlm_authen_response)),
 };
 
 static struct genl_ops ksmbd_genl_ops[] = {
@@ -202,6 +206,14 @@ static struct genl_ops ksmbd_genl_ops[] = {
 		.cmd	= KSMBD_EVENT_LOGIN_RESPONSE_EXT,
 		.doit	= handle_generic_event,
 	},
+	{
+		.cmd	= KSMBD_EVENT_NTLM_AUTHEN_REQUEST,
+		.doit	= handle_unsupported_event,
+	},
+	{
+		.cmd	= KSMBD_EVENT_NTLM_AUTHEN_RESPONSE,
+		.doit	= handle_generic_event,
+	},
 };
 
 static struct genl_family ksmbd_genl_family = {
@@ -220,9 +232,11 @@ static void ksmbd_nl_init_fixup(void)
 {
 	int i;
 
+	/* the commands from resv_start_op on are validated strictly */
 	for (i = 0; i < ARRAY_SIZE(ksmbd_genl_ops); i++)
-		ksmbd_genl_ops[i].validate = GENL_DONT_VALIDATE_STRICT |
-						GENL_DONT_VALIDATE_DUMP;
+		if (ksmbd_genl_ops[i].cmd < ksmbd_genl_family.resv_start_op)
+			ksmbd_genl_ops[i].validate = GENL_DONT_VALIDATE_STRICT |
+							GENL_DONT_VALIDATE_DUMP;
 
 	ksmbd_genl_family.policy = ksmbd_nl_policy;
 }
@@ -549,6 +563,10 @@ static int ipc_validate_msg(struct ipc_msg_table_entry *entry)
 			return -EINVAL;
 		break;
 	}
+	case KSMBD_EVENT_NTLM_AUTHEN_REQUEST:
+		if (entry->msg_sz != sizeof(struct ksmbd_ntlm_authen_response))
+			return -EINVAL;
+		break;
 	case KSMBD_EVENT_LOGIN_REQUEST_EXT:
 	{
 		struct ksmbd_login_response_ext *resp = entry->response;
@@ -695,6 +713,57 @@ ksmbd_ipc_spnego_authen_request(const char *spnego_blob, int blob_len)
 	req->handle = ksmbd_acquire_id(&ipc_ida);
 	req->spnego_blob_len = blob_len;
 	memcpy(req->spnego_blob, spnego_blob, blob_len);
+
+	resp = ipc_msg_send_request(msg, req->handle);
+	ipc_msg_handle_free(req->handle);
+	ipc_msg_free(msg);
+	return resp;
+}
+
+/**
+ * ksmbd_ipc_ntlm_authen_request() - have user space check an NTLM response
+ * @challenge:		the server challenge (CIFS_CRYPTO_KEY_SIZE bytes)
+ * @parts:		user name, domain name, workstation (UTF-16LE),
+ *			NT response, LM response
+ * @lens:		their lengths
+ *
+ * For a user whose login response had KSMBD_USER_FLAG_PASSTHROUGH.
+ *
+ * Return:	the response (kvfree() it), NULL on error
+ */
+struct ksmbd_ntlm_authen_response *
+ksmbd_ipc_ntlm_authen_request(const char *challenge, const char *parts[5],
+			      const unsigned short lens[5])
+{
+	struct ksmbd_ipc_msg *msg;
+	struct ksmbd_ntlm_authen_request *req;
+	struct ksmbd_ntlm_authen_response *resp;
+	size_t payload_sz = 0, off = 0;
+	int i;
+
+	for (i = 0; i < 5; i++)
+		payload_sz += lens[i];
+	if (payload_sz > KSMBD_IPC_MAX_PAYLOAD)
+		return NULL;
+
+	msg = ipc_msg_alloc(sizeof(struct ksmbd_ntlm_authen_request) +
+			    payload_sz);
+	if (!msg)
+		return NULL;
+
+	msg->type = KSMBD_EVENT_NTLM_AUTHEN_REQUEST;
+	req = (struct ksmbd_ntlm_authen_request *)msg->payload;
+	req->handle = ksmbd_acquire_id(&ipc_ida);
+	memcpy(req->challenge, challenge, sizeof(req->challenge));
+	req->user_name_len = lens[0];
+	req->domain_name_len = lens[1];
+	req->workstation_len = lens[2];
+	req->nt_response_len = lens[3];
+	req->lm_response_len = lens[4];
+	for (i = 0; i < 5; i++) {
+		memcpy(req->payload + off, parts[i], lens[i]);
+		off += lens[i];
+	}
 
 	resp = ipc_msg_send_request(msg, req->handle);
 	ipc_msg_handle_free(req->handle);

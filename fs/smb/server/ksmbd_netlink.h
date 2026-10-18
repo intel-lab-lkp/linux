@@ -54,6 +54,11 @@
  *
  *  - KSMBD_EVENT_LOGIN_REQUEST_EXT/RESPONSE_EXT(ksmbd_login_request_ext/response_ext)
  *    This event is to get user account extension info to user IPC daemon.
+ *
+ *  - KSMBD_EVENT_NTLM_AUTHEN_REQUEST/RESPONSE(ksmbd_ntlm_authen_request/response)
+ *    This event is to make NTLM authentication of a user the login response
+ *    marked KSMBD_USER_FLAG_PASSTHROUGH to be processed in userspace, e.g.
+ *    by a domain controller.
  */
 
 #define KSMBD_GENL_NAME		"SMBD_GENL"
@@ -159,6 +164,38 @@ struct ksmbd_login_response_ext {
 	__s32	ngroups;			/* supplementary group count */
 	__s8	reserved[128];			/* Reserved room */
 	__s8	____payload[];
+};
+
+/*
+ * IPC request to check the NTLM response of a user whose login response
+ * had KSMBD_USER_FLAG_PASSTHROUGH: user space has no password hash for it
+ * and asks someone who has, e.g. a domain controller (NETLOGON).
+ */
+struct ksmbd_ntlm_authen_request {
+	__u32	handle;
+	__u8	challenge[8];		/* the server challenge */
+	__u16	user_name_len;		/* lengths of the payload parts */
+	__u16	domain_name_len;
+	__u16	workstation_len;
+	__u16	nt_response_len;
+	__u16	lm_response_len;
+	__u16	reserved16;
+	__u32	reserved[16];		/* Reserved room */
+	__u8	payload[];		/*
+					 * user name, domain name, workstation
+					 * (UTF-16LE, as the client sent them),
+					 * NT response, LM response
+					 */
+};
+
+/*
+ * IPC response to an NTLM authentication request
+ */
+struct ksmbd_ntlm_authen_response {
+	__u32	handle;
+	__u32	status;			/* KSMBD_USER_FLAG_OK or _BAD_PASSWORD */
+	__u8	session_key[16];	/* the session base key */
+	__u32	reserved[16];		/* Reserved room */
 };
 
 /*
@@ -326,6 +363,9 @@ enum ksmbd_event {
 	KSMBD_EVENT_LOGIN_REQUEST_EXT,
 	KSMBD_EVENT_LOGIN_RESPONSE_EXT,
 
+	KSMBD_EVENT_NTLM_AUTHEN_REQUEST,
+	KSMBD_EVENT_NTLM_AUTHEN_RESPONSE,
+
 	__KSMBD_EVENT_MAX,
 	KSMBD_EVENT_MAX = __KSMBD_EVENT_MAX - 1
 };
@@ -357,6 +397,7 @@ enum KSMBD_TREE_CONN_STATUS {
 #define KSMBD_USER_FLAG_GUEST_ACCOUNT	BIT(4)
 #define KSMBD_USER_FLAG_DELAY_SESSION	BIT(5)
 #define KSMBD_USER_FLAG_EXTENSION	BIT(6)
+#define KSMBD_USER_FLAG_PASSTHROUGH	BIT(7)
 
 /*
  * Share config flags.
