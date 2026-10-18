@@ -109,21 +109,9 @@ static void set_memory_clock(unsigned int frequency)
 
 	/* Set the corresponding divisor in the register. */
 	reg = peek32(CURRENT_GATE) & ~CURRENT_GATE_M2XCLK_MASK;
-	switch (divisor) {
-	default:
-	case 1:
-		reg |= CURRENT_GATE_M2XCLK_DIV_1;
-		break;
-	case 2:
-		reg |= CURRENT_GATE_M2XCLK_DIV_2;
-		break;
-	case 3:
-		reg |= CURRENT_GATE_M2XCLK_DIV_3;
-		break;
-	case 4:
-		reg |= CURRENT_GATE_M2XCLK_DIV_4;
-		break;
-	}
+	if (divisor == 0 || divisor > 4)
+		divisor = 1;
+	reg |= CURRENT_GATE_M2XCLK_DIV(divisor);
 
 	sm750_set_current_gate(reg);
 }
