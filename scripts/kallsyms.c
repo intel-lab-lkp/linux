@@ -433,11 +433,14 @@ static void write_src(void)
 	printf("\n");
 
 	sort_symbols_by_name();
-	off_size = table_size < (1u << 24) ? 24 : 32;
+	off_size = table_size < (1u << 23) ? 24 : 32;
 	output_value("kallsyms_off_size", off_size);
-	output_label(off_size == 24 ? "kallsyms_off24_of_names" : "kallsyms_off32_of_names");
+	output_label(off_size == 24 ? "kallsyms_off_24_of_names" : "kallsyms_off_32_of_names");
 	for (i = 0; i < table_cnt; i++) {
-		off = table[i]->seq;
+		off = table[i]->seq << 1;
+		if (i && !strcmp((char *)table[i - 1]->sym + 1, (char *)table[i]->sym + 1))
+			/* Mark that this is a duplicate of the previous symbol */
+			off |= 1;
 		if (off_size == 24) {
 #ifdef CONFIG_CPU_BIG_ENDIAN
 			off = __builtin_bswap32(off) >> 8;
@@ -449,7 +452,12 @@ static void write_src(void)
 			printf("\t.long\t%#04x\t/* %s */\n", off, table[i]->sym);
 		}
 	}
-	printf(".size kallsyms_off%d_of_names, . - kallsyms_off%d_of_names\n", off_size, off_size);
+	/* Terminator without the 'duplicate' flag. */
+	if (off_size == 24)
+		printf("\t.byte\t0,0,0\n");
+	else
+		printf("\t.long\t0\n");
+	printf(".size kallsyms_off_%d_of_names, . - kallsyms_off_%d_of_names\n", off_size, off_size);
 
 	fflush(stdout);
 	if (ferror(stdout))

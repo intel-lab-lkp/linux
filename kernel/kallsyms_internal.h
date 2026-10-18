@@ -15,7 +15,7 @@ extern const u16 kallsyms_token_index[];
 extern const unsigned int kallsyms_markers[];
 
 extern const unsigned int kallsyms_off_size;
-extern struct { unsigned int v:24 __packed; } __packed kallsyms_off24_of_names[] __weak;
-extern u32 kallsyms_off32_of_names[] __weak;
+extern struct { unsigned int v:24 __packed; } __packed kallsyms_off_24_of_names[] __weak;
+extern u32 kallsyms_off_32_of_names[] __weak;
 
 #endif // LINUX_KALLSYMS_INTERNAL_H_

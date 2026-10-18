@@ -117,7 +117,7 @@ static int kallsyms_strcmp_symbol(unsigned int off, const char *name)
 {
 	const char *tptr;
 	unsigned int len;
-	const u8 *data = get_symbol_data(off, &len);
+	const u8 *data = get_symbol_data(off >> 1, &len);
 
 	tptr = &kallsyms_token_table[kallsyms_token_index[*data++]] + 1;
 	while (*tptr) {
@@ -221,8 +221,8 @@ static DEFINE_STATIC_KEY_TRUE(kallsyms_off_size_24);
 static inline unsigned int get_symbol_name_offset(unsigned long index)
 {
 	if (static_branch_likely(&kallsyms_off_size_24))
-		return kallsyms_off24_of_names[index].v;
-	return kallsyms_off32_of_names[index];
+		return kallsyms_off_24_of_names[index].v;
+	return kallsyms_off_32_of_names[index];
 }
 
 static void set_kallsyms_off_size(void)
@@ -231,58 +231,51 @@ static void set_kallsyms_off_size(void)
 		static_branch_disable(&kallsyms_off_size_24);
 }
 
-static int kallsyms_lookup_names(const char *name,
-				 unsigned int *start,
-				 unsigned int *end)
+static int kallsyms_lookup_names(const char *name, unsigned int *start)
 {
+	unsigned int mid, off;
+	int low, high;
 	int ret;
-	int low, mid, high;
-	unsigned int off;
 
 	DO_ONCE_LITE(set_kallsyms_off_size);
 
 	low = 0;
 	high = kallsyms_num_syms - 1;
 
-	while (low <= high) {
+	for (;;) {
+		if (low > high)
+			return -1;
 		mid = low + (high - low) / 2;
 		off = get_symbol_name_offset(mid);
 		ret = kallsyms_strcmp_symbol(off, name);
-		if (ret > 0)
+		if (ret > 0) {
 			low = mid + 1;
-		else if (ret < 0)
-			high = mid - 1;
-		else
-			break;
-	}
-
-	if (low > high)
-		return -1;
-
-	ret = off;
-
-	low = mid;
-	while (low) {
-		off = get_symbol_name_offset(low - 1);
-		if (kallsyms_strcmp_symbol(off, name) != 0)
-			break;
-		low--;
-		ret = off;
-	}
-	*start = low;
-
-	if (end) {
-		high = mid;
-		while (high < kallsyms_num_syms - 1) {
-			off = get_symbol_name_offset(high + 1);
-			if (kallsyms_strcmp_symbol(off, name) != 0)
-				break;
-			high++;
+			continue;
 		}
-		*end = high;
+		if (!ret) {
+			/*
+			* Found a match, but need the first one.
+			* Most symbols (and all exported/global ones) only occur
+			* once, most of the others only occur a small number of
+			* times so it is worth doing a linear scan that avoids the
+			* kallsyms_strcmp_symbol() call.
+			* However some symbols occur a large number of times
+			* (_sub_D_65535_0 is repeated 24610 times in an x86-64
+			* allyesconfig, __func__.0 442 in a more normal kernel).
+			* Avoid a long linear scan by returning to the binary
+			* search if a short linear search is fruitless.
+			*/
+			unsigned int scan = 16;
+			while ((off & 1) && scan--)
+				off = get_symbol_name_offset(--mid);
+			if (!(off & 1))
+				break;
+		}
+		high = mid - 1;
 	}
 
-	return ret;
+	*start = mid;
+	return off;
 }
 
 /* Lookup the address for this symbol. Returns 0 if not found. */
@@ -295,9 +288,9 @@ unsigned long kallsyms_lookup_name(const char *name)
 	if (!*name)
 		return 0;
 
-	ret = kallsyms_lookup_names(name, &i, NULL);
+	ret = kallsyms_lookup_names(name, &i);
 	if (ret >= 0)
-		return get_name_address(ret);
+		return get_name_address(ret >> 1);
 
 	return module_kallsyms_lookup_name(name);
 }
@@ -328,18 +321,19 @@ int kallsyms_on_each_match_symbol(int (*fn)(void *, unsigned long),
 				  const char *name, void *data)
 {
 	int name_offset, ret;
-	unsigned int sym_number, last;
+	unsigned int sym_number;
 
-	name_offset = kallsyms_lookup_names(name, &sym_number, &last);
+	name_offset = kallsyms_lookup_names(name, &sym_number);
 	if (name_offset < 0)
 		return 0;
 
-	for (;; name_offset = get_symbol_name_offset(sym_number)) {
-		ret = fn(data, get_name_address(name_offset));
-		if (ret || ++sym_number > last)
+	do {
+		ret = fn(data, get_name_address(name_offset >> 1));
+		if (ret)
 			break;
 		cond_resched();
-	}
+		name_offset = get_symbol_name_offset(++sym_number);
+	} while (name_offset & 1);
 
 	return ret;
 }
