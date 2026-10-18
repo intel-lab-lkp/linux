@@ -266,6 +266,8 @@ struct flow_block_cb *flow_block_cb_alloc(flow_setup_cb_t *cb,
 	if (!block_cb)
 		return ERR_PTR(-ENOMEM);
 
+	INIT_LIST_HEAD(&block_cb->indr.list);
+
 	block_cb->cb = cb;
 	block_cb->cb_ident = cb_ident;
 	block_cb->cb_priv = cb_priv;
@@ -523,6 +525,13 @@ static void flow_block_indr_init(struct flow_block_cb *flow_block,
 	flow_block->indr.dev = dev;
 	flow_block->indr.sch = sch;
 	flow_block->indr.cleanup = cleanup;
+}
+
+void flow_indr_block_cb_unlink(struct flow_block_cb *block_cb)
+{
+	mutex_lock(&flow_indr_block_lock);
+	list_del_init(&block_cb->indr.list);
+	mutex_unlock(&flow_indr_block_lock);
 }
 
 struct flow_block_cb *flow_indr_block_cb_alloc(flow_setup_cb_t *cb,
