@@ -312,6 +312,22 @@ static int cros_typec_add_partner(struct cros_typec_data *typec, int port_num,
 	return ret;
 }
 
+static void cros_typec_unregister_altmode(struct typec_altmode *amode, bool is_partner)
+{
+	const struct typec_altmode *port_altmode =
+		is_partner ? typec_altmode_get_partner(amode) : NULL;
+
+	/* Partner drivers can queue port work until their removal completes. */
+	if (port_altmode)
+		cros_typec_enable_altmode(port_altmode, false);
+
+	typec_unregister_altmode(amode);
+
+	/* Port altmodes are reused when a partner reconnects. */
+	if (port_altmode)
+		cros_typec_enable_altmode(port_altmode, true);
+}
+
 static void cros_typec_unregister_altmodes(struct cros_typec_data *typec, int port_num,
 					   bool is_partner)
 {
@@ -322,7 +338,7 @@ static void cros_typec_unregister_altmodes(struct cros_typec_data *typec, int po
 	head = is_partner ? &port->partner_mode_list : &port->plug_mode_list;
 	list_for_each_entry_safe(node, tmp, head, list) {
 		list_del(&node->list);
-		typec_unregister_altmode(node->amode);
+		cros_typec_unregister_altmode(node->amode, is_partner);
 		devm_kfree(typec->dev, node);
 	}
 }
@@ -961,7 +977,7 @@ static int cros_typec_register_altmodes(struct cros_typec_data *typec, int port_
 			node = devm_kzalloc(typec->dev, sizeof(*node), GFP_KERNEL);
 			if (!node) {
 				ret = -ENOMEM;
-				typec_unregister_altmode(amode);
+				cros_typec_unregister_altmode(amode, is_partner);
 				goto err_cleanup;
 			}
 

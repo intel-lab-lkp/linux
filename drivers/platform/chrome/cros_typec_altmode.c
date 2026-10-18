@@ -37,6 +37,34 @@ struct cros_typec_dp_data {
 	bool pending_status_update;
 };
 
+void cros_typec_enable_altmode(const struct typec_altmode *alt, bool enable)
+{
+	struct cros_typec_altmode_data *adata = dev_get_drvdata(&alt->dev);
+	struct cros_typec_dp_data *dp_data;
+
+	/* An altmode without its optional implementation has no work. */
+	if (!adata)
+		return;
+
+	if (!enable) {
+		disable_work_sync(&adata->work);
+		return;
+	}
+
+	mutex_lock(&adata->lock);
+	adata->header = 0;
+	adata->vdo_data = NULL;
+	adata->vdo_size = 0;
+	if (adata->sid == USB_TYPEC_DP_SID) {
+		dp_data = container_of(adata, struct cros_typec_dp_data, adata);
+		dp_data->configured = false;
+		dp_data->pending_status_update = false;
+	}
+	mutex_unlock(&adata->lock);
+
+	enable_work(&adata->work);
+}
+
 static void cros_typec_altmode_work(struct work_struct *work)
 {
 	struct cros_typec_altmode_data *data =
