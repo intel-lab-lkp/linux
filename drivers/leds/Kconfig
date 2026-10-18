@@ -676,6 +676,19 @@ config LEDS_REGULATOR
 	help
 	  This option enables support for regulator driven LEDs.
 
+config LEDS_RTL9300_PORT
+	tristate "LED support for Realtek RTL9300 switch port LEDs"
+	depends on LEDS_CLASS
+	depends on MACH_REALTEK_RTL || COMPILE_TEST
+	select MFD_SYSCON
+	help
+	  This option enables software control of the port LEDs of the
+	  Realtek RTL9300 switch, for port LEDs that have no hardware
+	  function, such as the PoE status LEDs of PoE switches.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-rtl9300-port.
+
 config LEDS_BD2606MVV
 	tristate "LED driver for BD2606MVV"
 	depends on LEDS_CLASS
