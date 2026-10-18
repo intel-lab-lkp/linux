@@ -164,6 +164,14 @@ void a6xx_gmu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
 	unsigned long gpu_freq;
 	int ret = 0;
 
+	/*
+	 * devfreq is registered before a6xx_gmu_init() builds the freq table,
+	 * so a min_freq write can land here with nr_gpu_freqs == 0. The u32
+	 * bound below would then wrap to UINT_MAX and walk off gpu_freqs[].
+	 */
+	if (!gmu->nr_gpu_freqs)
+		return;
+
 	gpu_freq = dev_pm_opp_get_freq(opp);
 
 	if (gpu_freq == gmu->freq)
