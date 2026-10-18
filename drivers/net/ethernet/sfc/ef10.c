@@ -2955,6 +2955,8 @@ static int efx_ef10_handle_rx_event(struct efx_channel *channel,
 
 	if (rx_l4_class == ESE_FZ_L4_CLASS_TCP)
 		flags |= EFX_RX_PKT_TCP;
+	else if (rx_l4_class == ESE_FZ_L4_CLASS_UDP)
+		flags |= EFX_RX_PKT_UDP;
 
 	channel->irq_mod_score += 2 * n_packets;
 
