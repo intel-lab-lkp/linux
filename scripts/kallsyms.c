@@ -281,6 +281,14 @@ static void output_label(const char *label)
 	printf("%s:\n", label);
 }
 
+static void output_value(const char *label, unsigned int value)
+{
+	output_label(label);
+	printf("\t.long\t%u\n", value);
+	printf(".size %s, 4\n", label);
+	printf("\n");
+}
+
 /* uncompress a compressed symbol. When this function is called, the best table
  * might still be compressed itself, so the function needs to be recursive */
 static int expand_symbol(const unsigned char *data, int len, char *result)
@@ -335,28 +343,18 @@ static void sort_symbols_by_name(void)
 
 static void write_src(void)
 {
-	unsigned int i, k, off;
+	unsigned int i, k, off, off_size, table_size;
 	unsigned int best_idx[256];
-	unsigned int *markers, markers_cnt;
 	char buf[1 + KSYM_NAME_LEN];
 
 	printf("\t.section .rodata, \"a\"\n");
 
-	output_label("kallsyms_num_syms");
-	printf("\t.long\t%u\n", table_cnt);
-	printf("\n");
-
-	/* table of offset markers, that give the offset in the compressed stream
-	 * every 256 symbols */
-	markers_cnt = (table_cnt + 255) / 256;
-	markers = xmalloc(sizeof(*markers) * markers_cnt);
+	output_value("kallsyms_num_syms", table_cnt);
 
 	output_label("kallsyms_names");
 	off = 0;
 	for (i = 0; i < table_cnt; i++) {
-		if ((i & 0xFF) == 0)
-			markers[i >> 8] = off;
-		table[i]->seq = i;
+		table[i]->seq = off;
 
 		/* There cannot be any symbol of length zero. */
 		if (table[i]->len == 0)
@@ -389,16 +387,15 @@ static void write_src(void)
 		strcpy((char *)table[i]->sym, buf);
 		printf("\t/* %s */\n", table[i]->sym);
 	}
+	table_size = off;
 	printf(".size kallsyms_names, . - kallsyms_names\n");
 	printf("\n");
 
 	output_label("kallsyms_markers");
-	for (i = 0; i < markers_cnt; i++)
-		printf("\t.long\t%u\n", markers[i]);
+	for (i = 0; i < table_cnt; i += 256)
+		printf("\t.long\t%u\n", table[i]->seq);
 	printf(".size kallsyms_markers, . - kallsyms_markers\n");
 	printf("\n");
-
-	free(markers);
 
 	output_label("kallsyms_token_table");
 	off = 0;
@@ -436,14 +433,23 @@ static void write_src(void)
 	printf("\n");
 
 	sort_symbols_by_name();
-	output_label("kallsyms_seqs_of_names");
-	for (i = 0; i < table_cnt; i++)
-		printf("\t.byte 0x%02x, 0x%02x, 0x%02x\t/* %s */\n",
-			(unsigned char)(table[i]->seq >> 16),
-			(unsigned char)(table[i]->seq >> 8),
-			(unsigned char)(table[i]->seq >> 0),
-		       table[i]->sym);
-	printf("\n");
+	off_size = table_size < (1u << 24) ? 24 : 32;
+	output_value("kallsyms_off_size", off_size);
+	output_label(off_size == 24 ? "kallsyms_off24_of_names" : "kallsyms_off32_of_names");
+	for (i = 0; i < table_cnt; i++) {
+		off = table[i]->seq;
+		if (off_size == 24) {
+#ifdef CONFIG_CPU_BIG_ENDIAN
+			off = __builtin_bswap32(off) >> 8;
+#endif
+			printf("\t.byte\t0x%02x, 0x%02x, 0x%02x\t/* %s */\n",
+				off & 0xff, (off >> 8) & 0xff, off >> 16,
+			       table[i]->sym);
+		} else {
+			printf("\t.long\t%#04x\t/* %s */\n", off, table[i]->sym);
+		}
+	}
+	printf(".size kallsyms_off%d_of_names, . - kallsyms_off%d_of_names\n", off_size, off_size);
 
 	fflush(stdout);
 	if (ferror(stdout))
