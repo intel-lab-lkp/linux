@@ -1307,9 +1307,9 @@ mtype_test_cidrs(struct ip_set *set, struct mtype_elem *d,
 	struct net_prefixes *nets0;
 	struct hbucket *n;
 	struct mtype_elem *data;
+	struct mtype_elem orig = *d;
 #if IPSET_NET_COUNT == 2
 	struct net_prefixes *nets1;
-	struct mtype_elem orig = *d;
 	unsigned int seq1;
 	int ret, i, j, k;
 #else
@@ -1372,13 +1372,17 @@ retry:
 	ret = 0;
 unlock:
 	if (read_seqcount_retry(&nets0->seq, seq0))
-		goto retry;
+		goto restore;
 #if IPSET_NET_COUNT == 2
 	if (read_seqcount_retry(&nets1->seq, seq1))
-		goto retry;
+		goto restore;
 #endif
 	rcu_read_unlock_bh();
 	return ret;
+restore:
+	/* mtype_data_netmask() masks @d in place, undo it before rescanning */
+	*d = orig;
+	goto retry;
 }
 #endif
 
