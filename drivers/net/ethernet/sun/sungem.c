@@ -2797,6 +2797,9 @@ static void gem_remove_one(struct pci_dev *pdev)
 
 		unregister_netdev(dev);
 
+		/* Link settings can restart the timer while the interface is down. */
+		timer_shutdown_sync(&gp->link_timer);
+
 		/* Ensure reset task is truly gone */
 		cancel_work_sync(&gp->reset_task);
 
