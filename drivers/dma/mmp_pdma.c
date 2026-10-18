@@ -1119,6 +1119,7 @@ static void dma_do_tasklet(struct tasklet_struct *t)
 static void mmp_pdma_remove(struct platform_device *op)
 {
 	struct mmp_pdma_device *pdev = platform_get_drvdata(op);
+	struct mmp_pdma_chan *chan;
 	struct mmp_pdma_phy *phy;
 	int i, irq = 0, irq_num = 0;
 
@@ -1140,6 +1141,9 @@ static void mmp_pdma_remove(struct platform_device *op)
 			devm_free_irq(&op->dev, irq, phy);
 		}
 	}
+
+	list_for_each_entry(chan, &pdev->device.channels, chan.device_node)
+		tasklet_kill(&chan->tasklet);
 
 	dma_async_device_unregister(&pdev->device);
 }
