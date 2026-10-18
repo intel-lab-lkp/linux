@@ -54,6 +54,10 @@
 #define MIPI_VIRTUAL_CHANNEL_SHIFT	1
 #define MIPI_PORT_SHIFT			3
 
+/* VLV NC pins of the backlight and panel enable GPIOs, see soc_panel_gpio_table */
+#define VLV_GPIO_NC_BACKLIGHT		10
+#define VLV_GPIO_NC_PANEL		11
+
 struct i2c_adapter_lookup {
 	u16 target_addr;
 	struct intel_dsi *intel_dsi;
@@ -247,10 +251,12 @@ static void soc_opaque_gpio_set_value(struct intel_connector *connector,
 	kfree(lookup);
 }
 
-static void vlv_gpio_set_value(struct intel_connector *connector,
+static void vlv_gpio_set_value(struct intel_dsi *intel_dsi,
 			       u8 gpio_source, u8 gpio_index, bool value)
 {
-	struct intel_display *display = to_intel_display(connector);
+	struct intel_display *display = to_intel_display(&intel_dsi->base);
+	struct intel_connector *connector = intel_dsi->attached_connector;
+	struct gpio_desc *gpio_desc = NULL;
 
 	/* XXX: this assumes vlv_gpio_table only has NC GPIOs. */
 	if (connector->panel.vbt.dsi.seq_version < 3) {
@@ -263,6 +269,22 @@ static void vlv_gpio_set_value(struct intel_connector *connector,
 				    "unknown gpio source %u\n", gpio_source);
 			return;
 		}
+	}
+
+	/*
+	 * With PPS_BLC_SOC, intel_dsi_vbt_gpio_init() already owns these pins,
+	 * so requesting them again fails with -EBUSY. Some VBTs still toggle
+	 * them in their MIPI sequences, e.g. as the panel reset line, so drive
+	 * them through the descriptors we hold.
+	 */
+	if (gpio_index == VLV_GPIO_NC_BACKLIGHT)
+		gpio_desc = intel_dsi->gpio_backlight;
+	else if (gpio_index == VLV_GPIO_NC_PANEL)
+		gpio_desc = intel_dsi->gpio_panel;
+
+	if (gpio_desc && connector->panel.vbt.dsi.config->pwm_blc == PPS_BLC_SOC) {
+		gpiod_set_value_cansleep(gpio_desc, value);
+		return;
 	}
 
 	soc_opaque_gpio_set_value(connector, gpio_index,
@@ -430,7 +452,7 @@ static const u8 *mipi_exec_gpio(struct intel_dsi *intel_dsi, const u8 *data)
 	else if (DISPLAY_VER(display) >= 9)
 		bxt_gpio_set_value(connector, gpio_index, value);
 	else if (display->platform.valleyview)
-		vlv_gpio_set_value(connector, gpio_source, gpio_number, value);
+		vlv_gpio_set_value(intel_dsi, gpio_source, gpio_number, value);
 	else if (display->platform.cherryview)
 		chv_gpio_set_value(connector, gpio_source, gpio_number, value);
 
@@ -886,8 +908,8 @@ static struct gpiod_lookup_table pmic_panel_gpio_table = {
 static struct gpiod_lookup_table soc_panel_gpio_table = {
 	.dev_id = "0000:00:02.0",
 	.table = {
-		GPIO_LOOKUP("INT33FC:01", 10, "backlight", GPIO_ACTIVE_HIGH),
-		GPIO_LOOKUP("INT33FC:01", 11, "panel", GPIO_ACTIVE_HIGH),
+		GPIO_LOOKUP("INT33FC:01", VLV_GPIO_NC_BACKLIGHT, "backlight", GPIO_ACTIVE_HIGH),
+		GPIO_LOOKUP("INT33FC:01", VLV_GPIO_NC_PANEL, "panel", GPIO_ACTIVE_HIGH),
 		{ }
 	},
 };
