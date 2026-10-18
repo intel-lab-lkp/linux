@@ -448,14 +448,14 @@ static void pse_pi_deallocate_pw_budget(struct pse_pi *pi)
 }
 
 /**
- * _pse_pi_disable - Call disable operation. Assumes the PSE lock has been
- *		     acquired.
+ * __pse_pi_disable - Call disable operation and free the power budget of the
+ *		      PI. Assumes the PSE lock has been acquired.
  * @pcdev: a pointer to the PSE
  * @id: index of the PSE control
  *
  * Return: 0 on success and failure value on error
  */
-static int _pse_pi_disable(struct pse_controller_dev *pcdev, int id)
+static int __pse_pi_disable(struct pse_controller_dev *pcdev, int id)
 {
 	const struct pse_controller_ops *ops = pcdev->ops;
 	int ret;
@@ -468,6 +468,29 @@ static int _pse_pi_disable(struct pse_controller_dev *pcdev, int id)
 		return ret;
 
 	pse_pi_deallocate_pw_budget(&pcdev->pi[id]);
+
+	return 0;
+}
+
+/**
+ * _pse_pi_disable - Disable a PI, then retry the power delivery of the PIs
+ *		     waiting for power in its power domain. Assumes the PSE
+ *		     lock has been acquired.
+ * @pcdev: a pointer to the PSE
+ * @id: index of the PSE control
+ *
+ * The caller must have cleared the admin state or the PD detection of the
+ * PI first, or the retry enables the PI again.
+ *
+ * Return: 0 on success and failure value on error
+ */
+static int _pse_pi_disable(struct pse_controller_dev *pcdev, int id)
+{
+	int ret;
+
+	ret = __pse_pi_disable(pcdev, id);
+	if (ret)
+		return ret;
 
 	if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[id].pw_d))
 		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[id].pw_d);
@@ -490,7 +513,10 @@ static int pse_disable_pi_pol(struct pse_controller_dev *pcdev, int id)
 
 	dev_dbg(pcdev->dev, "Disabling PI %d to free power budget\n", id);
 
-	ret = _pse_pi_disable(pcdev, id);
+	/* The power freed is for the PI being allocated, and this PI waits
+	 * for power again: no retry of the power domain here.
+	 */
+	ret = __pse_pi_disable(pcdev, id);
 	if (ret)
 		notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
 
@@ -703,14 +729,18 @@ static int pse_pi_disable(struct regulator_dev *rdev)
 {
 	struct pse_controller_dev *pcdev = rdev_get_drvdata(rdev);
 	struct pse_pi *pi;
+	bool enabled;
 	int id, ret;
 
 	id = rdev_get_id(rdev);
 	pi = &pcdev->pi[id];
 	mutex_lock(&pcdev->lock);
+	/* Disabled before _pse_pi_disable() retries the power domain */
+	enabled = pi->admin_state_enabled;
+	pi->admin_state_enabled = 0;
 	ret = _pse_pi_disable(pcdev, id);
-	if (!ret)
-		pi->admin_state_enabled = 0;
+	if (ret)
+		pi->admin_state_enabled = enabled;
 
 	mutex_unlock(&pcdev->lock);
 	return 0;
@@ -1229,10 +1259,12 @@ static int pse_set_config_isr(struct pse_controller_dev *pcdev, int id,
 				ret = 0;
 		}
 	} else if (notifs & ETHTOOL_C33_PSE_EVENT_DISCONNECTION) {
-		if (pcdev->pi[id].admin_state_enabled &&
-		    pcdev->pi[id].isr_pd_detected)
-			ret = _pse_pi_disable(pcdev, id);
+		bool pd_detected = pcdev->pi[id].isr_pd_detected;
+
+		/* Gone before _pse_pi_disable() retries the power domain */
 		pcdev->pi[id].isr_pd_detected = false;
+		if (pcdev->pi[id].admin_state_enabled && pd_detected)
+			ret = _pse_pi_disable(pcdev, id);
 	}
 
 	return ret;
