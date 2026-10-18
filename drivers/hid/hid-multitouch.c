@@ -2425,6 +2425,11 @@ static const struct hid_device_id mt_devices[] = {
 		HID_DEVICE(BUS_I2C, HID_GROUP_MULTITOUCH_WIN_8,
 			USB_VENDOR_ID_ELAN, 0x32ae) },
 
+	/* Surface Laptop Ultra: PTPHQA blob not on the vendor page */
+	{ .driver_data = MT_CLS_WIN_8,
+		HID_DEVICE(BUS_I2C, HID_GROUP_MULTITOUCH,
+			USB_VENDOR_ID_ELAN, 0x3358) },
+
 	/* Elitegroup panel */
 	{ .driver_data = MT_CLS_SERIAL,
 		MT_USB_DEVICE(USB_VENDOR_ID_ELITEGROUP,
