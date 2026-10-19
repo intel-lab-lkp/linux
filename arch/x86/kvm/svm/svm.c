@@ -5843,6 +5843,18 @@ static __init void svm_set_cpu_caps(void)
 		if (kvm_pmu_cap.version != 2 ||
 		    !kvm_cpu_cap_has(X86_FEATURE_PERFCTR_CORE))
 			kvm_cpu_cap_clear(X86_FEATURE_PERFMON_V2);
+
+		/*
+		 * LBRv2 requires LBR virtualization and the mediated PMU to
+		 * let the guest own the LBR stack, and is enumerated through
+		 * PerfMonV2's CPUID leaf.  KVM also can't faithfully virtualize
+		 * a stack depth other than the architectural 16 entries, as the
+		 * VMCB save area provides exactly that many entries.
+		 */
+		if (!lbrv || !enable_mediated_pmu ||
+		    !kvm_cpu_cap_has(X86_FEATURE_PERFMON_V2) ||
+		    kvm_pmu_cap.num_branches_lbr != SVM_LBR_V2_STACK_SIZE)
+			kvm_cpu_cap_clear(X86_FEATURE_AMD_LBR_V2);
 	}
 
 	/* CPUID 0x8000001F (SME/SEV features) */
