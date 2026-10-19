@@ -1317,10 +1317,8 @@ static ssize_t waiting_for_supplier_show(struct device *dev,
 {
 	bool val;
 
-	device_lock(dev);
 	scoped_guard(mutex, &fwnode_link_lock)
 		val = !!fwnode_links_check_suppliers(dev->fwnode);
-	device_unlock(dev);
 	return sysfs_emit(buf, "%u\n", val);
 }
 static const DEVICE_ATTR_RO(waiting_for_supplier);
