@@ -316,9 +316,10 @@ static void qedi_process_login_resp(struct qedi_ctx *qedi,
 	cmd->state = RESPONSE_RECEIVED;
 }
 
-static void qedi_get_rq_bdq_buf(struct qedi_ctx *qedi,
-				struct iscsi_cqe_unsolicited *cqe,
-				char *ptr, int len)
+/* Cap the announced length at one BDQ buffer and return what was copied. */
+static u32 qedi_get_rq_bdq_buf(struct qedi_ctx *qedi,
+			       struct iscsi_cqe_unsolicited *cqe,
+			       char *ptr, u32 len)
 {
 	u16 idx = 0;
 
@@ -333,7 +334,7 @@ static void qedi_get_rq_bdq_buf(struct qedi_ctx *qedi,
 		QEDI_INFO(&qedi->dbg_ctx, QEDI_LOG_CONN,
 			  "wrong idx %d returned by FW, dropping the unsolicited pkt\n",
 			  idx);
-		return;
+		return 0;
 	}
 
 	QEDI_INFO(&qedi->dbg_ctx, QEDI_LOG_CONN,
@@ -344,15 +345,18 @@ static void qedi_get_rq_bdq_buf(struct qedi_ctx *qedi,
 	switch (cqe->unsol_cqe_type) {
 	case ISCSI_CQE_UNSOLICITED_SINGLE:
 	case ISCSI_CQE_UNSOLICITED_FIRST:
+		len = min_t(u32, len, QEDI_BDQ_BUF_SIZE);
 		if (len)
 			memcpy(ptr, (void *)qedi->bdq[idx].buf_addr, len);
-		break;
+		return len;
 	case ISCSI_CQE_UNSOLICITED_MIDDLE:
 	case ISCSI_CQE_UNSOLICITED_LAST:
 		break;
 	default:
 		break;
 	}
+
+	return 0;
 }
 
 static void qedi_put_rq_bdq_buf(struct qedi_ctx *qedi,
@@ -393,16 +397,20 @@ static void qedi_put_rq_bdq_buf(struct qedi_ctx *qedi,
 	readw(qedi->bdq_secondary_prod);
 }
 
-static void qedi_unsol_pdu_adjust_bdq(struct qedi_ctx *qedi,
-				      struct iscsi_cqe_unsolicited *cqe,
-				      u32 pdu_len, u32 num_bdqs,
-				      char *bdq_data)
+static u32 qedi_unsol_pdu_adjust_bdq(struct qedi_ctx *qedi,
+				     struct iscsi_cqe_unsolicited *cqe,
+				     u32 pdu_len, u32 num_bdqs,
+				     char *bdq_data)
 {
+	u32 data_len;
+
 	QEDI_INFO(&qedi->dbg_ctx, QEDI_LOG_CONN,
 		  "num_bdqs [%d]\n", num_bdqs);
 
-	qedi_get_rq_bdq_buf(qedi, cqe, bdq_data, pdu_len);
+	data_len = qedi_get_rq_bdq_buf(qedi, cqe, bdq_data, pdu_len);
 	qedi_put_rq_bdq_buf(qedi, cqe, (num_bdqs + 1));
+
+	return data_len;
 }
 
 static int qedi_process_nopin_mesg(struct qedi_ctx *qedi,
@@ -417,7 +425,7 @@ static int qedi_process_nopin_mesg(struct qedi_ctx *qedi,
 	struct qedi_cmd *cmd;
 	int tgt_async_nop = 0;
 	u32 lun[2];
-	u32 pdu_len, num_bdqs;
+	u32 pdu_len, data_len = 0, num_bdqs;
 	char bdq_data[QEDI_BDQ_BUF_SIZE];
 	unsigned long flags;
 
@@ -438,8 +446,9 @@ static int qedi_process_nopin_mesg(struct qedi_ctx *qedi,
 
 	if (cqe->cqe_common.cqe_type == ISCSI_CQE_TYPE_UNSOLICITED) {
 		spin_lock_irqsave(&qedi->hba_lock, flags);
-		qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
-					  pdu_len, num_bdqs, bdq_data);
+		data_len = qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
+						     pdu_len, num_bdqs,
+						     bdq_data);
 		hdr->itt = RESERVED_ITT;
 		tgt_async_nop = 1;
 		spin_unlock_irqrestore(&qedi->hba_lock, flags);
@@ -470,7 +479,7 @@ static int qedi_process_nopin_mesg(struct qedi_ctx *qedi,
 	}
 
 done:
-	__iscsi_complete_pdu(conn, (struct iscsi_hdr *)hdr, bdq_data, pdu_len);
+	__iscsi_complete_pdu(conn, (struct iscsi_hdr *)hdr, bdq_data, data_len);
 
 	spin_unlock_bh(&session->back_lock);
 	return tgt_async_nop;
@@ -487,7 +496,7 @@ static void qedi_process_async_mesg(struct qedi_ctx *qedi,
 	struct iscsi_async_msg_hdr *cqe_async_msg;
 	struct iscsi_async *resp_hdr;
 	u32 lun[2];
-	u32 pdu_len, num_bdqs;
+	u32 pdu_len, data_len = 0, num_bdqs;
 	char bdq_data[QEDI_BDQ_BUF_SIZE];
 	unsigned long flags;
 
@@ -500,8 +509,9 @@ static void qedi_process_async_mesg(struct qedi_ctx *qedi,
 
 	if (cqe->cqe_common.cqe_type == ISCSI_CQE_TYPE_UNSOLICITED) {
 		spin_lock_irqsave(&qedi->hba_lock, flags);
-		qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
-					  pdu_len, num_bdqs, bdq_data);
+		data_len = qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
+						     pdu_len, num_bdqs,
+						     bdq_data);
 		spin_unlock_irqrestore(&qedi->hba_lock, flags);
 	}
 
@@ -525,7 +535,7 @@ static void qedi_process_async_mesg(struct qedi_ctx *qedi,
 	resp_hdr->param3 = cpu_to_be16(cqe_async_msg->param3_rsrv);
 
 	__iscsi_complete_pdu(conn, (struct iscsi_hdr *)resp_hdr, bdq_data,
-			     pdu_len);
+			     data_len);
 
 	spin_unlock_bh(&session->back_lock);
 }
@@ -540,7 +550,7 @@ static void qedi_process_reject_mesg(struct qedi_ctx *qedi,
 	struct iscsi_session *session = conn->session;
 	struct iscsi_reject_hdr *cqe_reject;
 	struct iscsi_reject *hdr;
-	u32 pld_len, num_bdqs;
+	u32 pld_len, data_len = 0, num_bdqs;
 	unsigned long flags;
 
 	spin_lock_bh(&session->back_lock);
@@ -551,8 +561,9 @@ static void qedi_process_reject_mesg(struct qedi_ctx *qedi,
 
 	if (cqe->cqe_common.cqe_type == ISCSI_CQE_TYPE_UNSOLICITED) {
 		spin_lock_irqsave(&qedi->hba_lock, flags);
-		qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
-					  pld_len, num_bdqs, conn->data);
+		data_len = qedi_unsol_pdu_adjust_bdq(qedi, &cqe->cqe_unsolicited,
+						     pld_len, num_bdqs,
+						     conn->data);
 		spin_unlock_irqrestore(&qedi->hba_lock, flags);
 	}
 	hdr = (struct iscsi_reject *)&qedi_conn->gen_pdu.resp_hdr;
@@ -568,7 +579,7 @@ static void qedi_process_reject_mesg(struct qedi_ctx *qedi,
 	hdr->ffffffff = cpu_to_be32(0xffffffff);
 
 	__iscsi_complete_pdu(conn, (struct iscsi_hdr *)hdr,
-			     conn->data, pld_len);
+			     conn->data, data_len);
 	spin_unlock_bh(&session->back_lock);
 }
 
