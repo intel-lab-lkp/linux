@@ -606,6 +606,7 @@ static int do_sort(Elf_Ehdr *ehdr,
 	void *sym_start;
 	void *sym_end;
 	const char *secstrings;
+	uint64_t secstrings_size;
 	const char *strtab;
 	char *extab_image;
 	int sort_need_index;
@@ -632,6 +633,7 @@ static int do_sort(Elf_Ehdr *ehdr,
 		shstrndx = shdr_link(shdr_start);
 	string_sec = get_index(shdr_start, shentsize, shstrndx);
 	secstrings = (const char *)ehdr + shdr_offset(string_sec);
+	secstrings_size = shdr_size(string_sec);
 
 	shnum = ehdr_shnum(ehdr);
 	if (shnum == SHN_UNDEF)
@@ -640,7 +642,10 @@ static int do_sort(Elf_Ehdr *ehdr,
 	for (i = 0; i < shnum; i++) {
 		Elf_Shdr *shdr = get_index(shdr_start, shentsize, i);
 
+		/* sh_name is a file-supplied offset into the name table. */
 		idx = shdr_name(shdr);
+		if ((uint32_t)idx >= secstrings_size)
+			continue;
 		if (!strcmp(secstrings + idx, "__ex_table"))
 			extab_sec = shdr;
 		if (!strcmp(secstrings + idx, ".symtab"))
