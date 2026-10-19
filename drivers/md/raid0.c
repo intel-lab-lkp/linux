@@ -671,11 +671,12 @@ static void *raid0_takeover_raid45(struct mddev *mddev)
 	mddev->new_chunk_sectors = mddev->chunk_sectors;
 	mddev->raid_disks--;
 	mddev->delta_disks = -1;
-	/* make sure it will be not marked as dirty */
-	mddev->resync_offset = MaxSector;
-	mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
 
-	create_strip_zones(mddev, &priv_conf);
+	if (!create_strip_zones(mddev, &priv_conf)) {
+		/* make sure it will be not marked as dirty */
+		mddev->resync_offset = MaxSector;
+		mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
+	}
 
 	return priv_conf;
 }
@@ -713,12 +714,13 @@ static void *raid0_takeover_raid10(struct mddev *mddev)
 	mddev->new_chunk_sectors = mddev->chunk_sectors;
 	mddev->delta_disks = - mddev->raid_disks / 2;
 	mddev->raid_disks += mddev->delta_disks;
-	mddev->degraded = 0;
-	/* make sure it will be not marked as dirty */
-	mddev->resync_offset = MaxSector;
-	mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
 
-	create_strip_zones(mddev, &priv_conf);
+	if (!create_strip_zones(mddev, &priv_conf)) {
+		/* make sure it will be not marked as dirty */
+		mddev->resync_offset = MaxSector;
+		mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
+	}
+
 	return priv_conf;
 }
 
@@ -726,6 +728,7 @@ static void *raid0_takeover_raid1(struct mddev *mddev)
 {
 	struct r0conf *priv_conf;
 	int chunksect;
+	int old_chunk_sectors;
 
 	/* Check layout:
 	 *  - (N - 1) mirror drives must be already faulty
@@ -750,6 +753,9 @@ static void *raid0_takeover_raid1(struct mddev *mddev)
 		/* array size does not allow a suitable chunk size */
 		return ERR_PTR(-EINVAL);
 
+	/* Save for rollback if create_strip_zones() fails */
+	old_chunk_sectors = mddev->chunk_sectors;
+
 	/* Set new parameters */
 	mddev->new_level = 0;
 	mddev->new_layout = 0;
@@ -757,11 +763,15 @@ static void *raid0_takeover_raid1(struct mddev *mddev)
 	mddev->chunk_sectors = chunksect;
 	mddev->delta_disks = 1 - mddev->raid_disks;
 	mddev->raid_disks = 1;
-	/* make sure it will be not marked as dirty */
-	mddev->resync_offset = MaxSector;
-	mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
 
-	create_strip_zones(mddev, &priv_conf);
+	if (!create_strip_zones(mddev, &priv_conf)) {
+		/* make sure it will be not marked as dirty */
+		mddev->resync_offset = MaxSector;
+		mddev_clear_unsupported_flags(mddev, UNSUPPORTED_MDDEV_FLAGS);
+	} else {
+		mddev->chunk_sectors = old_chunk_sectors;
+	}
+
 	return priv_conf;
 }
 
