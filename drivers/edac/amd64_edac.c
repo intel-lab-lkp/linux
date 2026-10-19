@@ -1044,6 +1044,10 @@ static int fixup_node_id(int node_id, struct mce *m)
 	/* MCA_IPID[InstanceIdHi] give the AMD Node ID for the bank. */
 	u8 nid = (m->ipid >> 44) & 0xF;
 
+	/* The managing CPU may be on a different AMD Node than the bank. */
+	if (cpu_feature_enabled(X86_FEATURE_ZEN6))
+		return nid;
+
 	if (smca_get_bank_type(m->extcpu, m->bank) != SMCA_UMC_V2)
 		return node_id;
 
