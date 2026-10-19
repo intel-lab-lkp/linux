@@ -1102,6 +1102,7 @@ static int zd_op_add_interface(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif)
 {
 	struct zd_mac *mac = zd_hw_mac(hw);
+	int ret;
 
 	/* using NL80211_IFTYPE_UNSPECIFIED to indicate no mode selected */
 	if (mac->type != NL80211_IFTYPE_UNSPECIFIED)
@@ -1120,8 +1121,14 @@ static int zd_op_add_interface(struct ieee80211_hw *hw,
 	}
 
 	mac->vif = vif;
+	ret = set_mac_and_bssid(mac);
+	if (ret) {
+		mac->type = NL80211_IFTYPE_UNSPECIFIED;
+		mac->vif = NULL;
+		zd_write_mac_addr(&mac->chip, NULL);
+	}
 
-	return set_mac_and_bssid(mac);
+	return ret;
 }
 
 static void zd_op_remove_interface(struct ieee80211_hw *hw,
