@@ -2100,6 +2100,20 @@ static int uvc_video_start_transfer(struct uvc_streaming *stream,
 		}
 
 		ret = usb_set_interface(stream->dev->udev, intfnum, altsetting);
+
+		/*
+		 * Some devices, namely the SVBONY SV105C, fail most of the
+		 * SET_INTERFACE requests that follow a VS_COMMIT control with
+		 * a protocol error. Retrying the request immediately succeeds.
+		 */
+		for (i = 0; ret == -EPROTO && i < 3 &&
+		     (stream->dev->quirks & UVC_QUIRK_RETRY_SET_INTERFACE); ++i) {
+			uvc_dbg(stream->dev, VIDEO,
+				"SET_INTERFACE failed (%d), retrying\n", ret);
+			ret = usb_set_interface(stream->dev->udev, intfnum,
+						altsetting);
+		}
+
 		if (ret < 0)
 			return ret;
 
