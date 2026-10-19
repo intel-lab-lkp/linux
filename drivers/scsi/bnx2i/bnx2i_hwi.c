@@ -1461,7 +1461,10 @@ static int bnx2i_process_login_resp(struct iscsi_session *session,
 	resp_hdr->active_version = login->version_active;
 	resp_hdr->hlength = 0;
 
-	hton24(resp_hdr->dlength, login->data_length);
+	/* The chip can only have filled the buffer it was given. */
+	pld_len = min_t(u32, login->data_length,
+			bnx2i_conn->gen_pdu.resp_buf_size);
+	hton24(resp_hdr->dlength, pld_len);
 	memcpy(resp_hdr->isid, &login->isid_lo, 6);
 	resp_hdr->tsih = cpu_to_be16(login->tsih);
 	resp_hdr->itt = task->hdr->itt;
@@ -1470,7 +1473,6 @@ static int bnx2i_process_login_resp(struct iscsi_session *session,
 	resp_hdr->max_cmdsn = cpu_to_be32(login->max_cmd_sn);
 	resp_hdr->status_class = login->status_class;
 	resp_hdr->status_detail = login->status_detail;
-	pld_len = login->data_length;
 	bnx2i_conn->gen_pdu.resp_wr_ptr =
 					bnx2i_conn->gen_pdu.resp_buf + pld_len;
 
@@ -1526,13 +1528,15 @@ static int bnx2i_process_text_resp(struct iscsi_session *session,
 	resp_hdr->flags = text->response_flags;
 	resp_hdr->hlength = 0;
 
-	hton24(resp_hdr->dlength, text->data_length);
+	/* The chip can only have filled the buffer it was given. */
+	pld_len = min_t(u32, text->data_length,
+			bnx2i_conn->gen_pdu.resp_buf_size);
+	hton24(resp_hdr->dlength, pld_len);
 	resp_hdr->itt = task->hdr->itt;
 	resp_hdr->ttt = cpu_to_be32(text->ttt);
 	resp_hdr->statsn = task->hdr->exp_statsn;
 	resp_hdr->exp_cmdsn = cpu_to_be32(text->exp_cmd_sn);
 	resp_hdr->max_cmdsn = cpu_to_be32(text->max_cmd_sn);
-	pld_len = text->data_length;
 	bnx2i_conn->gen_pdu.resp_wr_ptr = bnx2i_conn->gen_pdu.resp_buf +
 					  pld_len;
 	pad_len = 0;
