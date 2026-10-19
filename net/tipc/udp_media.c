@@ -372,6 +372,10 @@ static int tipc_udp_recv(struct sock *sk, struct sk_buff *skb)
 	struct tipc_msg *hdr;
 	int err;
 
+	skb = tipc_skb_unshare(skb);
+	if (!skb)
+		return 0;
+
 	ub = rcu_dereference_sk_user_data(sk);
 	if (!ub) {
 		pr_err_ratelimited("Failed to get UDP bearer reference");
