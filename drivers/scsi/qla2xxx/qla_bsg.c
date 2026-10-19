@@ -1161,6 +1161,10 @@ qla84xx_mgmt_cmd(struct bsg_job *bsg_job)
 		return -EINVAL;
 	}
 
+	if (bsg_job->request_len <
+	    sizeof(struct fc_bsg_request) + sizeof(struct qla_bsg_a84_mgmt))
+		return -EINVAL;
+
 	mn = dma_pool_zalloc(ha->s_dma_pool, GFP_KERNEL, &mn_dma);
 	if (!mn) {
 		ql_log(ql_log_warn, vha, 0x703c,
@@ -1352,6 +1356,10 @@ qla24xx_iidma(struct bsg_job *bsg_job)
 		ql_log(ql_log_info, vha, 0x7046, "iiDMA not supported.\n");
 		return -EINVAL;
 	}
+
+	if (bsg_job->request_len <
+	    sizeof(struct fc_bsg_request) + sizeof(struct qla_port_param))
+		return -EINVAL;
 
 	port_param = (void *)bsg_request + sizeof(struct fc_bsg_request);
 	if (port_param->fc_scsi_addr.dest_type != EXT_DEF_TYPE_WWPN) {
