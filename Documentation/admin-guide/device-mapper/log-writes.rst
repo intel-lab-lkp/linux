@@ -36,6 +36,21 @@ Again this is to simulate what is actually on disk, this allows us to detect
 cases where a power failure at a particular point in time would create an
 inconsistent file system.
 
+Two REQ_PREFLUSH requests can be in flight at the same time and complete in the
+opposite order.  The flush that completes first makes the WRITEs held by the
+earlier flush durable too, since they completed before either flush was issued,
+so those are logged first, followed by its own.  Consider the following example,
+where W1 and W1' both write the same sector:
+
+	W1,C1,Wflush1,W1',C1',Wflush2,Cflush2,Cflush1
+
+The log would show the following:
+
+	W1,W1',flush2,flush1
+
+Logging each flush's WRITEs when that flush completes would log W1 after W1',
+and a replay would end with W1, which the device never held after flush2.
+
 Any REQ_FUA requests bypass this flushing mechanism and are logged as soon as
 they complete as those requests will obviously bypass the device cache.
 
