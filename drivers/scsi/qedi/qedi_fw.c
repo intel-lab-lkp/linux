@@ -640,8 +640,10 @@ static void qedi_scsi_completion(struct qedi_ctx *qedi,
 	hdr->residual_count = cpu_to_be32(cqe_data_in->residual_count);
 
 	if (hdr->cmd_status == SAM_STAT_CHECK_CONDITION) {
-		datalen = cqe_data_in->reserved2 &
-			  ISCSI_COMMON_HDR_DATA_SEG_LEN_MASK;
+		/* The firmware can only have filled the buffer it was given; cap at that. */
+		datalen = min_t(u32, cqe_data_in->reserved2 &
+				     ISCSI_COMMON_HDR_DATA_SEG_LEN_MASK,
+				SCSI_SENSE_BUFFERSIZE);
 		memcpy((char *)conn->data, (char *)cmd->sense_buffer, datalen);
 	}
 
