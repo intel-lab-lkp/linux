@@ -2504,6 +2504,15 @@ void qedf_process_unsol_compl(struct qedf_ctx *qedf, uint16_t que_idx,
 		  le32_to_cpu(p_bd_info->opaque.fcoe_opaque.lo),
 		  qedf->bdq_prod_idx, pktlen);
 
+	/* The firmware can only have filled the buffer it was given. */
+	if (pktlen < sizeof(struct fc_frame_header) ||
+	    pktlen > QEDF_BDQ_BUF_SIZE) {
+		QEDF_ERR(&qedf->dbg_ctx,
+			 "pkt_len %u out of range, dropping unsolicited frame.\n",
+			 pktlen);
+		goto increment_prod;
+	}
+
 	bdq_idx = le32_to_cpu(p_bd_info->opaque.fcoe_opaque.lo);
 	if (bdq_idx >= QEDF_BDQ_SIZE) {
 		QEDF_ERR(&(qedf->dbg_ctx), "bdq_idx is out of range %d.\n",
