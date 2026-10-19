@@ -847,6 +847,25 @@ void intel_guc_slpc_dec_waiters(struct intel_guc_slpc *slpc)
 	mutex_unlock(&slpc->lock);
 }
 
+bool intel_guc_slpc_boost(struct intel_guc_slpc *slpc)
+{
+	/* Return if old value is non zero */
+	if (atomic_fetch_inc(&slpc->num_waiters))
+		return false;
+
+	/*
+	 * Skip queuing boost work if frequency is already boosted,
+	 * but still increment num_waiters.
+	 */
+	if (slpc->min_freq_softlimit >= slpc->boost_freq)
+		return false;
+
+	queue_work(slpc_to_i915(slpc)->unordered_wq,
+		   &slpc->boost_work);
+
+	return true;
+}
+
 int intel_guc_slpc_print_info(struct intel_guc_slpc *slpc, struct drm_printer *p)
 {
 	struct drm_i915_private *i915 = slpc_to_i915(slpc);

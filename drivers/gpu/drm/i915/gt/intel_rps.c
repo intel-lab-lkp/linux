@@ -1043,19 +1043,8 @@ void intel_rps_boost(struct i915_request *rq)
 		if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
 			return;
 
-		/* Return if old value is non zero */
-		if (atomic_fetch_inc(&slpc->num_waiters))
+		if (!intel_guc_slpc_boost(slpc))
 			return;
-
-		/*
-		 * Skip queuing boost work if frequency is already boosted,
-		 * but still increment num_waiters.
-		 */
-		if (slpc->min_freq_softlimit >= slpc->boost_freq)
-			return;
-
-		queue_work(rps_to_gt(rps)->i915->unordered_wq,
-			   &slpc->boost_work);
 	} else {
 		if (atomic_fetch_inc(&rps->num_waiters))
 			return;
