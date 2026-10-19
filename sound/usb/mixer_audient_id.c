@@ -45,6 +45,7 @@
 #define ID14_IT_DIGITAL		0x01	/* input terminal: optical and coaxial inputs */
 #define ID14_FU_OUT		0x0a	/* feature unit before the outputs */
 #define ID14_FU_IN		0x0b	/* feature unit on the inputs: CN 1-2 Mic, 3-10 Digi */
+#define ID14_FU_MIX		0x0c	/* feature unit after the mixer: CN 1-2 Main, 3-4 Cue */
 #define ID14_ROUTE		0x33	/* routing XU: CN = destination */
 #define ID14_MON		0x36	/* monitor controller XU */
 #define ID14_MIXER		0x3c	/* mixer unit: 14 inputs x 4 outputs */
@@ -507,6 +508,149 @@ static int id_add_ctl(struct usb_mixer_interface *mixer, const struct id_ctl *c)
 }
 
 /*
+ * iD14 MkI FU 12, the mixer output level: CN 1-2 Main, 3-4 Cue. GET RANGE works
+ * (-127 ... 0 dB, 1 dB steps), but GET CUR returns a reply buffer the
+ * device shares with other units, not the FU 12 value. So the generic
+ * control (hidden by the name map) shows stale data, and its sticky-GET
+ * check passes and then writes that stale value to Main L.
+ *
+ * The firmware ignores Main L (CN 1) but applies Main R (CN 2), so any Main
+ * level other than 0 dB unbalances the main outputs (measured with a
+ * loopback; Cue L and Cue R both work). The iD application has no Main
+ * fader and writes 0 dB to Main at launch. This control holds Main at 0 dB:
+ * a put sends 0 dB to CN 1-2 whatever it asks for, and get reports it.
+ *
+ * It keeps the generic control's name and format: four values, 0 ... 127
+ * in 1 dB steps, 127 = 0 dB. Value 0 is mute (0x8000), the floor the iD
+ * application writes. It shows the last value the device accepted, and
+ * every put sends all four channels.
+ */
+#define ID14_FU12_CHANNELS	4
+#define ID14_FU12_MAIN_CHANNELS	2	/* CN 1-2, held at 0 dB */
+#define ID14_FU12_MAX		127
+#define ID14_FU12_MUTE		0
+
+static const DECLARE_TLV_DB_MINMAX_MUTE(id14_fu12_tlv, -12700, 0);
+
+struct id14_fu12 {
+	struct usb_mixer_elem_list list;	/* first: snd_usb_mixer_elem_free */
+	long val[ID14_FU12_CHANNELS];
+	u8 valid;	/* bit per channel */
+};
+
+static s16 id14_fu12_raw(long val)
+{
+	return val == ID14_FU12_MUTE ? ID_DB_MIN : ID_DB(val - ID14_FU12_MAX);
+}
+
+static int id14_fu12_write(struct id14_fu12 *f, unsigned int ch, long val)
+{
+	u8 buf[2];
+	int err;
+
+	put_unaligned_le16(id14_fu12_raw(val), buf);
+	err = id_xfer(f->list.mixer, true, ID14_FU_MIX, UAC_FU_VOLUME, ch + 1, buf, sizeof(buf));
+	if (err < 0)
+		return err;
+	f->val[ch] = val;
+	f->valid |= BIT(ch);
+	return 0;
+}
+
+static int id14_fu12_info(struct snd_kcontrol *kctl, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = ID14_FU12_CHANNELS;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = ID14_FU12_MAX;
+	return 0;
+}
+
+static int id14_fu12_get(struct snd_kcontrol *kctl, struct snd_ctl_elem_value *v)
+{
+	struct id14_fu12 *f = snd_kcontrol_chip(kctl);
+	unsigned int ch;
+
+	/* A channel that was never written reads as mute. */
+	for (ch = 0; ch < ID14_FU12_CHANNELS; ch++)
+		v->value.integer.value[ch] = f->valid & BIT(ch) ? f->val[ch] : ID14_FU12_MUTE;
+	return 0;
+}
+
+static int id14_fu12_put(struct snd_kcontrol *kctl, struct snd_ctl_elem_value *v)
+{
+	struct id14_fu12 *f = snd_kcontrol_chip(kctl);
+	unsigned int ch;
+	long val;
+	int err, changed = 0;
+
+	for (ch = 0; ch < ID14_FU12_CHANNELS; ch++)
+		if (v->value.integer.value[ch] < 0 || v->value.integer.value[ch] > ID14_FU12_MAX)
+			return -EINVAL;
+
+	CLASS(snd_usb_lock, pm)(f->list.mixer->chip);
+	if (pm.err < 0)
+		return pm.err;
+
+	/* Main is held at 0 dB: report that back to the caller. */
+	for (ch = 0; ch < ID14_FU12_MAIN_CHANNELS; ch++)
+		v->value.integer.value[ch] = ID14_FU12_MAX;
+
+	for (ch = 0; ch < ID14_FU12_CHANNELS; ch++) {
+		val = v->value.integer.value[ch];
+		if (!(f->valid & BIT(ch)) || f->val[ch] != val)
+			changed = 1;
+		err = id14_fu12_write(f, ch, val);
+		if (err < 0)
+			return err;
+	}
+	return changed;
+}
+
+/*
+ * At probe, write the iD application's launch values: Main at 0 dB (the
+ * iD application has no Main fader) and Cue muted.
+ */
+static int id14_fu12_create(struct usb_mixer_interface *mixer)
+{
+	struct snd_kcontrol_new knew = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Monitor Mix Playback Volume",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+		.info = id14_fu12_info,
+		.get = id14_fu12_get,
+		.put = id14_fu12_put,
+		.tlv.p = id14_fu12_tlv,
+	};
+	struct snd_kcontrol *kctl;
+	struct id14_fu12 *f;
+	unsigned int ch;
+	int err;
+
+	f = kzalloc_obj(*f);
+	if (!f)
+		return -ENOMEM;
+	f->list.mixer = mixer;
+	f->list.id = ID14_FU_MIX;
+
+	for (ch = 0; ch < ID14_FU12_CHANNELS; ch++) {
+		err = id14_fu12_write(f, ch, ch < ID14_FU12_MAIN_CHANNELS ?
+				      ID14_FU12_MAX : ID14_FU12_MUTE);
+		if (err < 0)	/* the channel stays unknown and reads as mute */
+			usb_audio_warn(mixer->chip, "iD14: cannot set FU 12 channel %u (%d)\n",
+				       ch + 1, err);
+	}
+
+	kctl = snd_ctl_new1(&knew, f);
+	if (!kctl) {
+		kfree(f);
+		return -ENOMEM;
+	}
+	kctl->private_free = snd_usb_mixer_elem_free;
+	return snd_usb_mixer_add_list(&f->list, kctl, false, true);
+}
+
+/*
  * iD14 MkI mixer crosspoints: CS 1, CN = input * 4 + output, s16 in
  * 1/256 dB. The control value is the raw s16, -128 dB (mute) ... +6 dB;
  * the iD application's pan law needs the fine steps. GET CUR works; no
@@ -632,6 +776,9 @@ int snd_audient_id14_mk1_controls_create(struct usb_mixer_interface *mixer)
 		if (err < 0)
 			return err;
 	}
+	err = id14_fu12_create(mixer);
+	if (err < 0)
+		return err;
 	for (in = 0; in < ARRAY_SIZE(id14_mix_inputs); in++) {
 		for (out = 0; out < ID14_MIX_OUTPUTS; out++) {
 			err = id14_mix_add_ctl(mixer, in, out);
