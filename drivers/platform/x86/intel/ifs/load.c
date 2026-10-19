@@ -340,7 +340,7 @@ static int scan_chunks_sanity_check(struct device *dev)
 	/* copy the scan hash and authenticate per package */
 	cpus_read_lock();
 	for_each_online_cpu(cpu) {
-		curr_pkg = topology_physical_package_id(cpu);
+		curr_pkg = topology_logical_package_id(cpu);
 		if (ifs_pkg_auth[curr_pkg])
 			continue;
 		reinit_completion(&ifs_done);
