@@ -1096,6 +1096,15 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	data = DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
 	       DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
 	writel(data, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+	/*
+	 * Program the PLL output muxes here as well.  The pll_enable_cnt
+	 * pre-seed above makes dsi_pll_enable_pll_bias() take its early-return
+	 * path, so on the first (bonded) bring-up PLL_SYSTEM_MUXES would
+	 * otherwise never be written and the panel would stay dark.  The bias
+	 * function keeps its own write for the warm re-enable path
+	 * (pll_enable_cnt == 0).
+	 */
+	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
 
 	/* Assert PLL core reset */
