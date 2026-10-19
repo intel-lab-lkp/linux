@@ -8,6 +8,7 @@
  */
 
 #include <linux/bits.h>
+#include <linux/dmi.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/math.h>
@@ -49,6 +50,24 @@ static const struct acpi_device_id fan_device_ids[] = {
 	{"", 0},
 };
 MODULE_DEVICE_TABLE(acpi, fan_device_ids);
+
+/*
+ * The _FST method on these machines stores an Index() reference in a local
+ * variable and then uses that reference as an Add() operand when the fan is
+ * running.  This aborts the method with AE_AML_OPERAND_TYPE.  The Microsoft
+ * fan extensions install a notification handler that evaluates this broken
+ * method on each fan status change, producing repeated ACPI errors.
+ */
+static const struct dmi_system_id acpi_fan_broken_fst_dmi_table[] = {
+	{
+		.ident = "Samsung Galaxy Book 930XDB/931XDB/930XDY",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "930XDB/931XDB/930XDY"),
+		},
+	},
+	{}
+};
 
 /* thermal cooling device callbacks */
 static int fan_get_max_state(struct thermal_cooling_device *cdev, unsigned long
@@ -511,10 +530,14 @@ static int acpi_fan_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, fan);
 
 	if (acpi_has_method(device->handle, "_FST")) {
-		fan->has_fst = true;
-		fan->acpi4 = acpi_has_method(device->handle, "_FIF") &&
-				acpi_has_method(device->handle, "_FPS") &&
-				acpi_has_method(device->handle, "_FSL");
+		if (dmi_check_system(acpi_fan_broken_fst_dmi_table)) {
+			dev_warn(&pdev->dev, FW_BUG "Ignoring broken _FST method\n");
+		} else {
+			fan->has_fst = true;
+			fan->acpi4 = acpi_has_method(device->handle, "_FIF") &&
+					acpi_has_method(device->handle, "_FPS") &&
+					acpi_has_method(device->handle, "_FSL");
+		}
 	}
 
 	if (fan->acpi4) {
