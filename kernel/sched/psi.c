@@ -460,13 +460,14 @@ static u64 window_update(struct psi_window *win, u64 now, u64 value)
 	return growth;
 }
 
-static void update_triggers(struct psi_group *group, u64 now,
-						   enum psi_aggregators aggregator)
+static bool update_triggers(struct psi_group *group, u64 now,
+			    enum psi_aggregators aggregator)
 {
 	struct psi_trigger *t;
 	u64 *total = group->total[aggregator];
 	struct list_head *triggers;
 	u64 *aggregator_total;
+	bool pending = false;
 
 	if (aggregator == PSI_AVGS) {
 		triggers = &group->avg_triggers;
@@ -506,8 +507,10 @@ static void update_triggers(struct psi_group *group, u64 now,
 			}
 		}
 		/* Limit event signaling to once per window */
-		if (now < t->last_event_time + t->win.size)
+		if (now < t->last_event_time + t->win.size) {
+			pending = true;
 			continue;
+		}
 
 		/* Generate an event */
 		if (cmpxchg(&t->event, 0, 1) == 0) {
@@ -520,6 +523,8 @@ static void update_triggers(struct psi_group *group, u64 now,
 		/* Reset threshold breach flag once event got generated */
 		t->pending_event = false;
 	}
+
+	return pending;
 }
 
 static u64 update_averages(struct psi_group *group, u64 now)
@@ -575,11 +580,24 @@ static u64 update_averages(struct psi_group *group, u64 now)
 	return avg_next_update;
 }
 
+static bool psi_has_pending_avg_events(struct psi_group *group)
+{
+	struct psi_trigger *t;
+
+	list_for_each_entry(t, &group->avg_triggers, node) {
+		if (t->pending_event)
+			return true;
+	}
+
+	return false;
+}
+
 static void psi_avgs_work(struct work_struct *work)
 {
 	struct delayed_work *dwork;
 	struct psi_group *group;
 	u32 changed_states;
+	bool pending = false;
 	u64 now;
 
 	dwork = to_delayed_work(work);
@@ -598,11 +616,13 @@ static void psi_avgs_work(struct work_struct *work)
 	 * go - see calc_avgs() and missed_periods.
 	 */
 	if (now >= group->avg_next_update) {
-		update_triggers(group, now, PSI_AVGS);
+		pending = update_triggers(group, now, PSI_AVGS);
 		group->avg_next_update = update_averages(group, now);
+	} else if (!(changed_states & PSI_STATE_RESCHEDULE)) {
+		pending = psi_has_pending_avg_events(group);
 	}
 
-	if (changed_states & PSI_STATE_RESCHEDULE) {
+	if ((changed_states & PSI_STATE_RESCHEDULE) || pending) {
 		schedule_delayed_work(dwork, nsecs_to_jiffies(
 				group->avg_next_update - now) + 1);
 	}
