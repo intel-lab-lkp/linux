@@ -956,10 +956,8 @@ void intel_rps_park(struct intel_rps *rps)
 
 u32 intel_rps_get_boost_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc;
-
 	if (rps_uses_slpc(rps)) {
-		slpc = rps_to_slpc(rps);
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
 		return slpc->boost_freq;
 	} else {
@@ -990,10 +988,8 @@ static int rps_set_boost_freq(struct intel_rps *rps, u32 val)
 
 int intel_rps_set_boost_frequency(struct intel_rps *rps, u32 freq)
 {
-	struct intel_guc_slpc *slpc;
-
 	if (rps_uses_slpc(rps)) {
-		slpc = rps_to_slpc(rps);
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
 		return intel_guc_slpc_set_boost_freq(slpc, freq);
 	} else {
@@ -1022,10 +1018,8 @@ static bool rps_boost(struct intel_rps *rps)
 
 void intel_rps_dec_waiters(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc;
-
 	if (rps_uses_slpc(rps)) {
-		slpc = rps_to_slpc(rps);
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
 		intel_guc_slpc_dec_waiters(slpc);
 	} else {
@@ -1035,7 +1029,6 @@ void intel_rps_dec_waiters(struct intel_rps *rps)
 
 void intel_rps_boost(struct i915_request *rq)
 {
-	struct intel_guc_slpc *slpc;
 	struct intel_rps *rps;
 
 	if (i915_request_signaled(rq) || i915_request_has_waitboost(rq))
@@ -1052,7 +1045,7 @@ void intel_rps_boost(struct i915_request *rq)
 	rps = &READ_ONCE(rq->engine)->gt->rps;
 
 	if (rps_uses_slpc(rps)) {
-		slpc = rps_to_slpc(rps);
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
 		if (!intel_guc_slpc_boost(slpc))
 			return;
@@ -2194,12 +2187,13 @@ u32 intel_rps_get_requested_frequency(struct intel_rps *rps)
 
 u32 intel_rps_get_max_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return slpc->max_freq_softlimit;
-	else
+	} else {
 		return intel_gpu_freq(rps, rps->max_freq_softlimit);
+	}
 }
 
 /**
@@ -2211,10 +2205,11 @@ u32 intel_rps_get_max_frequency(struct intel_rps *rps)
  */
 u32 intel_rps_get_max_raw_freq(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 	u32 freq;
 
 	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+
 		return DIV_ROUND_CLOSEST(slpc->rp0_freq,
 					 GT_FREQUENCY_MULTIPLIER);
 	} else {
@@ -2229,32 +2224,35 @@ u32 intel_rps_get_max_raw_freq(struct intel_rps *rps)
 
 u32 intel_rps_get_rp0_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return slpc->rp0_freq;
-	else
+	} else {
 		return intel_gpu_freq(rps, rps->rp0_freq);
+	}
 }
 
 u32 intel_rps_get_rp1_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return slpc->rp1_freq;
-	else
+	} else {
 		return intel_gpu_freq(rps, rps->rp1_freq);
+	}
 }
 
 u32 intel_rps_get_rpn_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return slpc->min_freq;
-	else
+	} else {
 		return intel_gpu_freq(rps, rps->min_freq);
+	}
 }
 
 static void rps_frequency_dump(struct intel_rps *rps, struct drm_printer *p)
@@ -2504,22 +2502,24 @@ unlock:
 
 int intel_rps_set_max_frequency(struct intel_rps *rps, u32 val)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return intel_guc_slpc_set_max_freq(slpc, val);
-	else
+	} else {
 		return set_max_freq(rps, val);
+	}
 }
 
 u32 intel_rps_get_min_frequency(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return slpc->min_freq_softlimit;
-	else
+	} else {
 		return intel_gpu_freq(rps, rps->min_freq_softlimit);
+	}
 }
 
 /**
@@ -2531,10 +2531,11 @@ u32 intel_rps_get_min_frequency(struct intel_rps *rps)
  */
 u32 intel_rps_get_min_raw_freq(struct intel_rps *rps)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 	u32 freq;
 
 	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+
 		return DIV_ROUND_CLOSEST(slpc->min_freq,
 					 GT_FREQUENCY_MULTIPLIER);
 	} else {
@@ -2582,12 +2583,13 @@ unlock:
 
 int intel_rps_set_min_frequency(struct intel_rps *rps, u32 val)
 {
-	struct intel_guc_slpc *slpc = rps_to_slpc(rps);
+	if (rps_uses_slpc(rps)) {
+		struct intel_guc_slpc *slpc = rps_to_slpc(rps);
 
-	if (rps_uses_slpc(rps))
 		return intel_guc_slpc_set_min_freq(slpc, val);
-	else
+	} else {
 		return set_min_freq(rps, val);
+	}
 }
 
 u8 intel_rps_get_up_threshold(struct intel_rps *rps)
