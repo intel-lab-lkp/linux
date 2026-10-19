@@ -801,6 +801,10 @@ static inline u64 svm_get_supported_debugctl(struct kvm_vcpu *vcpu)
 	if (guest_cpu_cap_has(vcpu, X86_FEATURE_BUS_LOCK_DETECT))
 		debugctl |= DEBUGCTLMSR_BUS_LOCK_DETECT;
 
+	if (guest_cpu_cap_has(vcpu, X86_FEATURE_AMD_LBR_PMC_FREEZE))
+		debugctl |= DEBUGCTLMSR_FREEZE_LBRS_ON_PMI |
+			    DEBUGCTLMSR_FREEZE_PERFMON_ON_PMI;
+
 	return debugctl;
 }
 
