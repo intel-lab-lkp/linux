@@ -1054,9 +1054,6 @@ void intel_rps_boost(struct i915_request *rq)
 		if (slpc->min_freq_softlimit >= slpc->boost_freq)
 			return;
 
-		GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
-			 rq->fence.context, rq->fence.seqno);
-
 		queue_work(rps_to_gt(rps)->i915->unordered_wq,
 			   &slpc->boost_work);
 	} else {
@@ -1066,12 +1063,12 @@ void intel_rps_boost(struct i915_request *rq)
 		if (!intel_rps_is_active(rps))
 			return;
 
-		GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
-			 rq->fence.context, rq->fence.seqno);
-
 		if (READ_ONCE(rps->cur_freq) < rps->boost_freq)
 			queue_work(rps_to_gt(rps)->i915->unordered_wq, &rps->work);
 	}
+
+	GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
+		 rq->fence.context, rq->fence.seqno);
 
 	WRITE_ONCE(rps->boosts, rps->boosts + 1); /* debug only */
 }
