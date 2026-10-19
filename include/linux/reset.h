@@ -73,9 +73,11 @@ enum reset_control_flags {
 #ifdef CONFIG_RESET_CONTROLLER
 
 int reset_control_reset(struct reset_control *rstc);
+int reset_control_reset_atomic(struct reset_control *rstc);
 int reset_control_rearm(struct reset_control *rstc);
 int reset_control_assert(struct reset_control *rstc);
 int reset_control_deassert(struct reset_control *rstc);
+int reset_control_deassert_atomic(struct reset_control *rstc);
 int reset_control_status(struct reset_control *rstc);
 int reset_control_acquire(struct reset_control *rstc);
 void reset_control_release(struct reset_control *rstc);
@@ -117,6 +119,11 @@ static inline int reset_control_reset(struct reset_control *rstc)
 	return 0;
 }
 
+static inline int reset_control_reset_atomic(struct reset_control *rstc)
+{
+	return 0;
+}
+
 static inline int reset_control_rearm(struct reset_control *rstc)
 {
 	return 0;
@@ -128,6 +135,11 @@ static inline int reset_control_assert(struct reset_control *rstc)
 }
 
 static inline int reset_control_deassert(struct reset_control *rstc)
+{
+	return 0;
+}
+
+static inline int reset_control_deassert_atomic(struct reset_control *rstc)
 {
 	return 0;
 }

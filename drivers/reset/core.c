@@ -51,7 +51,8 @@ static DEFINE_IDA(reset_gpio_ida);
  * @triggered_count: Number of times this reset line has been reset. Currently
  *                   only used for shared resets, which means that the value
  *                   will be either 0 or 1.
- * @lock: serializes the internals of reset_control_acquire()
+ * @lock: serializes the internals of reset_control_acquire() and the
+ *        shared deassert/reset refcount update and hardware op
  */
 struct reset_control {
 	struct reset_controller_dev __rcu *rcdev;
@@ -240,12 +241,16 @@ rstc_to_array(struct reset_control *rstc) {
 	return container_of(rstc, struct reset_control_array, base);
 }
 
-static int reset_control_array_reset(struct reset_control_array *resets)
+static int __reset_control_reset(struct reset_control *rstc, bool can_sleep);
+static int __reset_control_deassert(struct reset_control *rstc, bool can_sleep);
+
+static int reset_control_array_reset(struct reset_control_array *resets,
+				     bool can_sleep)
 {
 	int ret, i;
 
 	for (i = 0; i < resets->num_rstcs; i++) {
-		ret = reset_control_reset(resets->rstc[i]);
+		ret = __reset_control_reset(resets->rstc[i], can_sleep);
 		if (ret)
 			return ret;
 	}
@@ -304,12 +309,13 @@ err:
 	return ret;
 }
 
-static int reset_control_array_deassert(struct reset_control_array *resets)
+static int reset_control_array_deassert(struct reset_control_array *resets,
+					bool can_sleep)
 {
 	int ret, i;
 
 	for (i = 0; i < resets->num_rstcs; i++) {
-		ret = reset_control_deassert(resets->rstc[i]);
+		ret = __reset_control_deassert(resets->rstc[i], can_sleep);
 		if (ret)
 			goto err;
 	}
@@ -355,32 +361,10 @@ static inline bool reset_control_is_array(struct reset_control *rstc)
 	return rstc->array;
 }
 
-/**
- * reset_control_reset - reset the controlled device
- * @rstc: reset controller
- *
- * On a shared reset line the actual reset pulse is only triggered once for the
- * lifetime of the reset_control instance: for all but the first caller this is
- * a no-op.
- * Consumers must not use reset_control_(de)assert on shared reset lines when
- * reset_control_reset has been used.
- *
- * If rstc is NULL it is an optional reset and the function will just
- * return 0.
- */
-int reset_control_reset(struct reset_control *rstc)
+static int __reset_control_reset_locked(struct reset_control *rstc)
 {
 	struct reset_controller_dev *rcdev;
 	int ret;
-
-	if (!rstc)
-		return 0;
-
-	if (WARN_ON(IS_ERR(rstc)))
-		return -EINVAL;
-
-	if (reset_control_is_array(rstc))
-		return reset_control_array_reset(rstc_to_array(rstc));
 
 	guard(srcu)(&rstc->srcu);
 
@@ -408,7 +392,82 @@ int reset_control_reset(struct reset_control *rstc)
 
 	return ret;
 }
+
+static int __reset_control_reset(struct reset_control *rstc, bool can_sleep)
+{
+	if (!rstc)
+		return 0;
+
+	if (WARN_ON(IS_ERR(rstc)))
+		return -EINVAL;
+
+	if (reset_control_is_array(rstc))
+		return reset_control_array_reset(rstc_to_array(rstc), can_sleep);
+
+	/*
+	 * Serialize only the shared may-sleep path: holding rstc->lock across
+	 * the refcount update and the controller .reset() op stops a
+	 * concurrent caller from returning before this caller's not-yet-
+	 * finished reset pulse has been issued. can_sleep is false only for
+	 * reset_control_reset_atomic() callers, which cannot take the mutex
+	 * and so get no completion guarantee. The lock is taken before the
+	 * SRCU section (in __reset_control_reset_locked()) to match the
+	 * mutex->srcu order used by reset_control_acquire(). rstc->shared is
+	 * set at creation and is safe to read without the lock.
+	 */
+	if (!(can_sleep && rstc->shared))
+		return __reset_control_reset_locked(rstc);
+
+	might_sleep();
+	lockdep_assert_not_held(&rstc->lock);
+	guard(mutex)(&rstc->lock);
+	return __reset_control_reset_locked(rstc);
+}
+
+/**
+ * reset_control_reset - reset the controlled device
+ * @rstc: reset controller
+ *
+ * On a shared reset line the actual reset pulse is only triggered once for the
+ * lifetime of the reset_control instance: for all but the first caller this is
+ * a no-op.
+ * After calling this function, the reset is guaranteed to have seen a reset
+ * pulse at any point in the past, not necessarily during the function call.
+ * Consumers must not use reset_control_(de)assert on shared reset lines when
+ * reset_control_reset has been used.
+ *
+ * This function may sleep when called on a shared reset control; use
+ * reset_control_reset_atomic() if the caller cannot sleep.
+ *
+ * If rstc is NULL it is an optional reset and the function will just
+ * return 0.
+ */
+int reset_control_reset(struct reset_control *rstc)
+{
+	return __reset_control_reset(rstc, true);
+}
 EXPORT_SYMBOL_GPL(reset_control_reset);
+
+/**
+ * reset_control_reset_atomic - reset the controlled device, usable in atomic
+ *                              context
+ * @rstc: reset controller
+ *
+ * Same as reset_control_reset() but does not sleep and does not serialize
+ * concurrent callers on a shared reset line. Because no lock is taken, a
+ * concurrent reset_control_reset()/_atomic() may still be in progress when
+ * this returns; the completion-ordering guarantee of reset_control_reset()
+ * does not apply. The underlying reset controller's .reset() op must not
+ * sleep.
+ *
+ * If rstc is NULL it is an optional reset and the function will just
+ * return 0.
+ */
+int reset_control_reset_atomic(struct reset_control *rstc)
+{
+	return __reset_control_reset(rstc, false);
+}
+EXPORT_SYMBOL_GPL(reset_control_reset_atomic);
 
 /**
  * reset_control_bulk_reset - reset the controlled devices in order
@@ -575,29 +634,9 @@ err:
 }
 EXPORT_SYMBOL_GPL(reset_control_bulk_assert);
 
-/**
- * reset_control_deassert - deasserts the reset line
- * @rstc: reset controller
- *
- * After calling this function, the reset is guaranteed to be deasserted.
- * Consumers must not use reset_control_reset on shared reset lines when
- * reset_control_(de)assert has been used.
- *
- * If rstc is NULL it is an optional reset and the function will just
- * return 0.
- */
-int reset_control_deassert(struct reset_control *rstc)
+static int __reset_control_deassert_locked(struct reset_control *rstc)
 {
 	struct reset_controller_dev *rcdev;
-
-	if (!rstc)
-		return 0;
-
-	if (WARN_ON(IS_ERR(rstc)))
-		return -EINVAL;
-
-	if (reset_control_is_array(rstc))
-		return reset_control_array_deassert(rstc_to_array(rstc));
 
 	guard(srcu)(&rstc->srcu);
 
@@ -631,7 +670,73 @@ int reset_control_deassert(struct reset_control *rstc)
 
 	return rcdev->ops->deassert(rcdev, rstc->id);
 }
+
+static int __reset_control_deassert(struct reset_control *rstc, bool can_sleep)
+{
+	if (!rstc)
+		return 0;
+
+	if (WARN_ON(IS_ERR(rstc)))
+		return -EINVAL;
+
+	if (reset_control_is_array(rstc))
+		return reset_control_array_deassert(rstc_to_array(rstc), can_sleep);
+
+	/*
+	 * See __reset_control_reset(): serialize only the shared may-sleep
+	 * path. can_sleep is false only for reset_control_deassert_atomic()
+	 * callers, which cannot take the mutex and get no completion
+	 * guarantee. The lock is taken before the SRCU section (in
+	 * __reset_control_deassert_locked()) to match the mutex->srcu order
+	 * used by reset_control_acquire().
+	 */
+	if (!(can_sleep && rstc->shared))
+		return __reset_control_deassert_locked(rstc);
+
+	might_sleep();
+	lockdep_assert_not_held(&rstc->lock);
+	guard(mutex)(&rstc->lock);
+	return __reset_control_deassert_locked(rstc);
+}
+
+/**
+ * reset_control_deassert - deasserts the reset line
+ * @rstc: reset controller
+ *
+ * After calling this function, the reset is guaranteed to be deasserted.
+ * Consumers must not use reset_control_reset on shared reset lines when
+ * reset_control_(de)assert has been used.
+ *
+ * This function may sleep when called on a shared reset control; use
+ * reset_control_deassert_atomic() if the caller cannot sleep.
+ *
+ * If rstc is NULL it is an optional reset and the function will just
+ * return 0.
+ */
+int reset_control_deassert(struct reset_control *rstc)
+{
+	return __reset_control_deassert(rstc, true);
+}
 EXPORT_SYMBOL_GPL(reset_control_deassert);
+
+/**
+ * reset_control_deassert_atomic - deasserts the reset line, usable in atomic
+ *                                 context
+ * @rstc: reset controller
+ *
+ * Same as reset_control_deassert() but does not sleep and does not serialize
+ * concurrent callers on a shared reset line, so the deassert-completion
+ * guarantee of reset_control_deassert() does not apply. The underlying reset
+ * controller's .deassert() op must not sleep.
+ *
+ * If rstc is NULL it is an optional reset and the function will just
+ * return 0.
+ */
+int reset_control_deassert_atomic(struct reset_control *rstc)
+{
+	return __reset_control_deassert(rstc, false);
+}
+EXPORT_SYMBOL_GPL(reset_control_deassert_atomic);
 
 /**
  * reset_control_bulk_deassert - deasserts the reset lines in reverse order
@@ -726,6 +831,7 @@ int reset_control_acquire(struct reset_control *rstc)
 	if (reset_control_is_array(rstc))
 		return reset_control_array_acquire(rstc_to_array(rstc));
 
+	lockdep_assert_not_held(&rstc->lock);
 	guard(mutex)(&rstc->lock);
 
 	if (rstc->acquired)

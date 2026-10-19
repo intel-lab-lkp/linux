@@ -185,13 +185,23 @@ Given the reset control, consumers can call reset_control_assert() and
 reset_control_deassert(), trigger a reset pulse using reset_control_reset(), or
 query the reset line status using reset_control_status().
 
+For shared reset controls, reset_control_reset() and reset_control_deassert()
+may sleep and must be called from process context. Consumers that need to
+operate a reset line from atomic context can use reset_control_reset_atomic()
+or reset_control_deassert_atomic(); these never sleep, but do not serialize
+concurrent shared callers and so do not provide the completion guarantee of
+their sleeping counterparts. The underlying reset controller's ops must not
+sleep when the atomic variants are used.
+
 .. kernel-doc:: include/linux/reset.h
    :internal:
 
 .. kernel-doc:: drivers/reset/core.c
    :functions: reset_control_reset
+               reset_control_reset_atomic
                reset_control_assert
                reset_control_deassert
+               reset_control_deassert_atomic
                reset_control_status
                reset_control_acquire
                reset_control_release
