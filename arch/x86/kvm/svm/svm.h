@@ -176,6 +176,12 @@ struct vmcb_save_area_cached {
 	u64 br_to;
 	u64 last_excp_from;
 	u64 last_excp_to;
+	u64 dbg_extn_cfg;
+	struct {
+		u64 lbr_stack_from;
+		u64 lbr_stack_to;
+	} lbr[SVM_LBR_V2_STACK_SIZE];
+	u64 lbr_select;
 };
 
 struct vmcb_ctrl_area_cached {
@@ -818,6 +824,18 @@ do {								\
 	(to)->br_to		= (from)->br_to;		\
 	(to)->last_excp_from	= (from)->last_excp_from;	\
 	(to)->last_excp_to	= (from)->last_excp_to;		\
+} while (0)
+
+/*
+ * Kept separate from svm_copy_lbrs() as the branch record stack is 256 bytes,
+ * i.e. is only worth copying when LBR v2 is exposed to the guest.
+ */
+#define svm_copy_lbrs_v2(to, from)					\
+do {									\
+	BUILD_BUG_ON(sizeof((to)->lbr) != sizeof((from)->lbr));		\
+	(to)->dbg_extn_cfg	= (from)->dbg_extn_cfg;			\
+	(to)->lbr_select	= (from)->lbr_select;			\
+	memcpy((to)->lbr, (from)->lbr, sizeof((to)->lbr));		\
 } while (0)
 
 void svm_vcpu_free_msrpm(void *msrpm);

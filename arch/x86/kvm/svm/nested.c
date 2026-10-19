@@ -608,6 +608,9 @@ static void __nested_copy_vmcb_save_to_cache(struct vmcb_save_area_cached *to,
 	to->g_pat = from->g_pat;
 
 	svm_copy_lbrs(to, from);
+
+	if (kvm_cpu_cap_has(X86_FEATURE_AMD_LBR_V2))
+		svm_copy_lbrs_v2(to, from);
 }
 
 void nested_copy_vmcb_save_to_cache(struct vcpu_svm *svm,
@@ -819,8 +822,17 @@ static void nested_vmcb02_prepare_save(struct vcpu_svm *svm)
 		 */
 		svm_copy_lbrs(&vmcb02->save, save);
 		vmcb02->save.dbgctl &= svm_get_supported_debugctl(vcpu);
+
+		if (guest_cpu_cap_has(vcpu, X86_FEATURE_AMD_LBR_V2)) {
+			svm_copy_lbrs_v2(&vmcb02->save, save);
+			vmcb02->save.dbg_extn_cfg &= ~DBG_EXTN_CFG_RESERVED_BITS;
+			vmcb02->save.lbr_select &= ~LBR_SELECT_RESERVED_BITS;
+		}
 	} else {
 		svm_copy_lbrs(&vmcb02->save, &vmcb01->save);
+
+		if (guest_cpu_cap_has(vcpu, X86_FEATURE_AMD_LBR_V2))
+			svm_copy_lbrs_v2(&vmcb02->save, &vmcb01->save);
 	}
 	vmcb_mark_dirty(vmcb02, VMCB_LBR);
 	svm_update_lbrv(&svm->vcpu);
@@ -1236,6 +1248,12 @@ void svm_copy_vmrun_state(struct kvm_vcpu *vcpu, struct vmcb_save_area *to_save,
 		svm_copy_lbrs(to_save, from_save);
 		to_save->dbgctl &= svm_get_supported_debugctl(vcpu);
 	}
+
+	if (kvm_cpu_cap_has(X86_FEATURE_AMD_LBR_V2)) {
+		svm_copy_lbrs_v2(to_save, from_save);
+		to_save->dbg_extn_cfg &= ~DBG_EXTN_CFG_RESERVED_BITS;
+		to_save->lbr_select &= ~LBR_SELECT_RESERVED_BITS;
+	}
 }
 
 void svm_copy_vmloadsave_state(struct vmcb *to_vmcb, struct vmcb *from_vmcb)
@@ -1305,8 +1323,12 @@ static int nested_svm_vmexit_update_vmcb12(struct kvm_vcpu *vcpu)
 	if (guest_cpu_cap_has(vcpu, X86_FEATURE_NRIPS))
 		vmcb12->control.next_rip  = vmcb02->control.next_rip;
 
-	if (svm->nested.ctl.misc_ctl2 & SVM_MISC2_ENABLE_V_LBR)
+	if (svm->nested.ctl.misc_ctl2 & SVM_MISC2_ENABLE_V_LBR) {
 		svm_copy_lbrs(&vmcb12->save, &vmcb02->save);
+
+		if (guest_cpu_cap_has(vcpu, X86_FEATURE_AMD_LBR_V2))
+			svm_copy_lbrs_v2(&vmcb12->save, &vmcb02->save);
+	}
 
 	vmcb12->control.event_inj	  = 0;
 	vmcb12->control.event_inj_err	  = 0;
@@ -1384,6 +1406,10 @@ void nested_svm_vmexit(struct vcpu_svm *svm)
 
 	if (!(svm->nested.ctl.misc_ctl2 & SVM_MISC2_ENABLE_V_LBR)) {
 		svm_copy_lbrs(&vmcb01->save, &vmcb02->save);
+
+		if (guest_cpu_cap_has(vcpu, X86_FEATURE_AMD_LBR_V2))
+			svm_copy_lbrs_v2(&vmcb01->save, &vmcb02->save);
+
 		vmcb_mark_dirty(vmcb01, VMCB_LBR);
 	}
 
