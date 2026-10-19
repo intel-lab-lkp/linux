@@ -1001,6 +1001,25 @@ int intel_rps_set_boost_frequency(struct intel_rps *rps, u32 freq)
 	}
 }
 
+static void rps_dec_waiters(struct intel_rps *rps)
+{
+	atomic_dec(&rps->num_waiters);
+}
+
+static bool rps_boost(struct intel_rps *rps)
+{
+	if (atomic_fetch_inc(&rps->num_waiters))
+		return false;
+
+	if (!intel_rps_is_active(rps))
+		return false;
+
+	if (READ_ONCE(rps->cur_freq) < rps->boost_freq)
+		queue_work(rps_to_gt(rps)->i915->unordered_wq, &rps->work);
+
+	return true;
+}
+
 void intel_rps_dec_waiters(struct intel_rps *rps)
 {
 	struct intel_guc_slpc *slpc;
@@ -1010,7 +1029,7 @@ void intel_rps_dec_waiters(struct intel_rps *rps)
 
 		intel_guc_slpc_dec_waiters(slpc);
 	} else {
-		atomic_dec(&rps->num_waiters);
+		rps_dec_waiters(rps);
 	}
 }
 
@@ -1038,14 +1057,8 @@ void intel_rps_boost(struct i915_request *rq)
 		if (!intel_guc_slpc_boost(slpc))
 			return;
 	} else {
-		if (atomic_fetch_inc(&rps->num_waiters))
+		if (!rps_boost(rps))
 			return;
-
-		if (!intel_rps_is_active(rps))
-			return;
-
-		if (READ_ONCE(rps->cur_freq) < rps->boost_freq)
-			queue_work(rps_to_gt(rps)->i915->unordered_wq, &rps->work);
 	}
 
 	GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
