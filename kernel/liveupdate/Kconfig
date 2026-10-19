@@ -48,6 +48,22 @@ config KEXEC_HANDOVER_ENABLE_DEFAULT
 	  The default behavior can still be overridden at boot time by
 	  passing 'kho=off'.
 
+config KEXEC_HANDOVER_READONLY
+	bool "Read-only kexec handover"
+	depends on ARCH_SUPPORTS_KEXEC_HANDOVER && !KEXEC_HANDOVER
+	select LIBFDT
+	help
+	  Enable read-only Kexec Handover ('kho_ro=<pa>'). This allows a
+	  kernel to traverse preserved KHO subtrees, radix trees, and
+	  metadata in read-only mode without taking ownership of or
+	  modifying the KHO metadata.
+
+	  Pages outside of KHO metadata can still be modified; for example,
+	  a preserved file descriptor can be retrieved while remaining in
+	  frozen mode (disallowing resize, hole punch, or faulting in new
+	  memory), while the memory content of the file can still be
+	  modified.
+
 config LIVEUPDATE
 	bool "Live Update Orchestrator"
 	depends on KEXEC_HANDOVER
