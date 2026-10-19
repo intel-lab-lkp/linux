@@ -1071,9 +1071,9 @@ void intel_rps_boost(struct i915_request *rq)
 
 		if (READ_ONCE(rps->cur_freq) < rps->boost_freq)
 			queue_work(rps_to_gt(rps)->i915->unordered_wq, &rps->work);
-
-		WRITE_ONCE(rps->boosts, rps->boosts + 1); /* debug only */
 	}
+
+	WRITE_ONCE(rps->boosts, rps->boosts + 1); /* debug only */
 }
 
 int intel_rps_set(struct intel_rps *rps, u8 val)
