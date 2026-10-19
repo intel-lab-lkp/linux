@@ -157,6 +157,7 @@ static int process_tracepoints(bool mod, void *addr, const char *fname)
 	Elf_Shdr *shdr_start;
 	Elf_Shdr *string_sec;
 	const char *secstrings;
+	uint64_t secstrings_size;
 	unsigned int shnum;
 	unsigned int shstrndx;
 	int shentsize;
@@ -171,6 +172,7 @@ static int process_tracepoints(bool mod, void *addr, const char *fname)
 		shstrndx = shdr_link(shdr_start);
 	string_sec = get_index(shdr_start, shentsize, shstrndx);
 	secstrings = (const char *)ehdr + shdr_offset(string_sec);
+	secstrings_size = shdr_size(string_sec);
 
 	shnum = ehdr_shnum(ehdr);
 	if (shnum == SHN_UNDEF)
@@ -179,7 +181,10 @@ static int process_tracepoints(bool mod, void *addr, const char *fname)
 	for (int i = 0; done && i < shnum; i++) {
 		Elf_Shdr *shdr = get_index(shdr_start, shentsize, i);
 
+		/* sh_name is a file-supplied offset into the name table. */
 		idx = shdr_name(shdr);
+		if ((uint32_t)idx >= secstrings_size)
+			continue;
 
 		/* locate the __tracepoint_check in vmlinux */
 		if (!strcmp(secstrings + idx, "__tracepoint_check")) {
