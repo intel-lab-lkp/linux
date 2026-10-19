@@ -117,6 +117,7 @@ do {							\
 } while (0)
 
 extern void lockdep_register_key(struct lock_class_key *key);
+extern void lockdep_unregister_key_nosync(struct lock_class_key *key);
 extern void lockdep_unregister_key(struct lock_class_key *key);
 
 /*
@@ -372,6 +373,10 @@ static inline void lockdep_set_selftest_task(struct task_struct *task)
 # define lockdep_sys_exit() 			do { } while (0)
 
 static inline void lockdep_register_key(struct lock_class_key *key)
+{
+}
+
+static inline void lockdep_unregister_key_nosync(struct lock_class_key *key)
 {
 }
 
