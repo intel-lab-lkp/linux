@@ -8883,6 +8883,7 @@ static void raid5_quiesce(struct mddev *mddev, int quiesce)
 static void *raid45_takeover_raid0(struct mddev *mddev, int level)
 {
 	struct r0conf *raid0_conf = mddev->private;
+	struct r5conf *conf;
 	sector_t sectors;
 
 	/* for raid0 takeover only one zone is supported */
@@ -8894,16 +8895,20 @@ static void *raid45_takeover_raid0(struct mddev *mddev, int level)
 
 	sectors = raid0_conf->strip_zone[0].zone_end;
 	sector_div(sectors, raid0_conf->strip_zone[0].nb_dev);
-	mddev->dev_sectors = sectors;
 	mddev->new_level = level;
 	mddev->new_layout = ALGORITHM_PARITY_N;
 	mddev->new_chunk_sectors = mddev->chunk_sectors;
 	mddev->raid_disks += 1;
 	mddev->delta_disks = 1;
-	/* make sure it will be not marked as dirty */
-	mddev->resync_offset = MaxSector;
 
-	return setup_conf(mddev);
+	conf = setup_conf(mddev);
+	if (!IS_ERR(conf)) {
+		mddev->dev_sectors = sectors;
+		/* make sure it will be not marked as dirty */
+		mddev->resync_offset = MaxSector;
+	}
+
+	return conf;
 }
 
 static void *raid5_takeover_raid1(struct mddev *mddev)
