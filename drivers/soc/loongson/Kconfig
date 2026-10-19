@@ -6,6 +6,7 @@
 config LOONGSON2_GUTS
 	tristate "Loongson-2 SoC Global UtiliTieS (GUTS) register block"
 	depends on LOONGARCH || COMPILE_TEST
+	depends on MACH_LOONGSON64
 	select SOC_BUS
 	help
 	 The global utilities block controls PCIE device enabling, alternate
@@ -20,6 +21,7 @@ config LOONGSON2_GUTS
 config LOONGSON2_PM
 	bool "Loongson-2 SoC Power Management Controller Driver"
 	depends on LOONGARCH && OF
+	depends on MACH_LOONGSON64
 	depends on INPUT=y
 	help
 	  The Loongson-2's power management controller was ACPI, supports ACPI
