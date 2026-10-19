@@ -1451,6 +1451,17 @@ static int pmcraid_notify_aen(
 	return result;
 }
 
+/* The IOA picks data_len, so cap it at what the HCAM buffer holds before it
+ * becomes a copy length.  Returns the size to report, header included.
+ */
+static u32 pmcraid_hcam_data_size(__le32 data_len, size_t hcam_size)
+{
+	size_t hdr_size = sizeof(struct pmcraid_hcam_hdr);
+
+	return min_t(u32, le32_to_cpu(data_len), hcam_size - hdr_size) +
+	       hdr_size;
+}
+
 /**
  * pmcraid_notify_ccn - notifies about CCN event msg to user space
  * @pinstance: pointer adapter instance structure
@@ -1460,10 +1471,10 @@ static int pmcraid_notify_aen(
  */
 static int pmcraid_notify_ccn(struct pmcraid_instance *pinstance)
 {
-	return pmcraid_notify_aen(pinstance,
-				pinstance->ccn.msg,
-				le32_to_cpu(pinstance->ccn.hcam->data_len) +
-				sizeof(struct pmcraid_hcam_hdr));
+	u32 data_size = pmcraid_hcam_data_size(pinstance->ccn.hcam->data_len,
+					       sizeof(struct pmcraid_hcam_ccn_ext));
+
+	return pmcraid_notify_aen(pinstance, pinstance->ccn.msg, data_size);
 }
 
 /**
@@ -1475,10 +1486,10 @@ static int pmcraid_notify_ccn(struct pmcraid_instance *pinstance)
  */
 static int pmcraid_notify_ldn(struct pmcraid_instance *pinstance)
 {
-	return pmcraid_notify_aen(pinstance,
-				pinstance->ldn.msg,
-				le32_to_cpu(pinstance->ldn.hcam->data_len) +
-				sizeof(struct pmcraid_hcam_hdr));
+	u32 data_size = pmcraid_hcam_data_size(pinstance->ldn.hcam->data_len,
+					       sizeof(struct pmcraid_hcam_ldn));
+
+	return pmcraid_notify_aen(pinstance, pinstance->ldn.msg, data_size);
 }
 
 /**
