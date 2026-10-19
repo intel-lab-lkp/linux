@@ -761,8 +761,19 @@ static bool svm_lbrv2_supported(struct kvm_vcpu *vcpu)
 static bool svm_lbrv2_active(struct kvm_vcpu *vcpu)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
-	return svm_lbrv2_supported(vcpu) &&
-	       (svm->vmcb->save.dbg_extn_cfg & DBG_EXTN_CFG_LBRV2EN);
+
+	if (!svm_lbrv2_supported(vcpu))
+		return false;
+
+	/*
+	 * SEV-ES+ guests run with LBR virtualization mandatorily enabled and
+	 * keep DBG_EXTN_CFG in the encrypted VMSA, so KVM can't observe
+	 * LBRV2EN; treat LBRv2 as always active.
+	 */
+	if (is_sev_es_guest(vcpu))
+		return true;
+
+	return svm->vmcb->save.dbg_extn_cfg & DBG_EXTN_CFG_LBRV2EN;
 }
 
 static void svm_recalc_lbrv2_msr_intercepts(struct kvm_vcpu *vcpu)
