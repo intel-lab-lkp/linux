@@ -12,7 +12,9 @@
 #include <linux/mempool.h>
 #include <uapi/linux/idxd.h>
 #include <linux/highmem.h>
+#include <linux/numa.h>
 #include <linux/sched/smt.h>
+#include <linux/topology.h>
 #include <crypto/internal/acompress.h>
 
 #include "idxd.h"
@@ -29,62 +31,34 @@
 
 /* number of iaa instances probed */
 static unsigned int nr_iaa;
-static unsigned int nr_cpus;
-static unsigned int nr_nodes;
-static unsigned int nr_cpus_per_node;
 
-/* Number of physical cpus sharing each iaa instance */
-static unsigned int cpus_per_iaa;
+struct iaa_pkg_table {
+	struct rcu_head	rcu;
+	int		n_wqs;
+	struct idxd_wq	*wqs[];
+};
 
-/* Per-cpu lookup table for balanced wqs */
-static struct wq_table_entry __percpu *wq_table;
+/* Indexed by logical package id, the count is fixed at boot */
+static struct iaa_pkg_table __rcu **iaa_pkg_tables;
+static DEFINE_PER_CPU(unsigned int, iaa_wq_idx);
 
-static struct idxd_wq *wq_table_next_wq(int cpu)
+static int iaa_cpu_pkg(int cpu)
 {
-	struct wq_table_entry *entry = per_cpu_ptr(wq_table, cpu);
+	int pkg = (cpu < nr_cpu_ids) ? topology_logical_package_id(cpu) : 0;
 
-	if (++entry->cur_wq >= entry->n_wqs)
-		entry->cur_wq = 0;
+	return (pkg >= 0 && pkg < topology_max_packages()) ? pkg : 0;
+}
 
-	if (!entry->wqs[entry->cur_wq])
+/* Round-robins over the WQs of the caller's package */
+static struct idxd_wq *iaa_next_wq(void)
+{
+	struct iaa_pkg_table *table;
+
+	table = rcu_dereference(iaa_pkg_tables[iaa_cpu_pkg(raw_smp_processor_id())]);
+	if (!table)
 		return NULL;
 
-	pr_debug("%s: returning wq at idx %d (iaa wq %d.%d) from cpu %d\n", __func__,
-		 entry->cur_wq, entry->wqs[entry->cur_wq]->idxd->id,
-		 entry->wqs[entry->cur_wq]->id, cpu);
-
-	return entry->wqs[entry->cur_wq];
-}
-
-static void wq_table_add(int cpu, struct idxd_wq *wq)
-{
-	struct wq_table_entry *entry = per_cpu_ptr(wq_table, cpu);
-
-	if (WARN_ON(entry->n_wqs == entry->max_wqs))
-		return;
-
-	entry->wqs[entry->n_wqs++] = wq;
-
-	pr_debug("%s: added iaa wq %d.%d to idx %d of cpu %d\n", __func__,
-		 entry->wqs[entry->n_wqs - 1]->idxd->id,
-		 entry->wqs[entry->n_wqs - 1]->id, entry->n_wqs - 1, cpu);
-}
-
-static void wq_table_free_entry(int cpu)
-{
-	struct wq_table_entry *entry = per_cpu_ptr(wq_table, cpu);
-
-	kfree(entry->wqs);
-	memset(entry, 0, sizeof(*entry));
-}
-
-static void wq_table_clear_entry(int cpu)
-{
-	struct wq_table_entry *entry = per_cpu_ptr(wq_table, cpu);
-
-	entry->n_wqs = 0;
-	entry->cur_wq = 0;
-	memset(entry->wqs, 0, entry->max_wqs * sizeof(struct idxd_wq *));
+	return table->wqs[this_cpu_inc_return(iaa_wq_idx) % table->n_wqs];
 }
 
 LIST_HEAD(iaa_devices);
@@ -618,16 +592,6 @@ static void del_iaa_wq(struct iaa_device *iaa_device, struct idxd_wq *wq)
 	}
 }
 
-static void clear_wq_table(void)
-{
-	int cpu;
-
-	for (cpu = 0; cpu < nr_cpus; cpu++)
-		wq_table_clear_entry(cpu);
-
-	pr_debug("cleared wq table\n");
-}
-
 static void free_iaa_device(struct iaa_device *iaa_device)
 {
 	if (!iaa_device)
@@ -708,41 +672,19 @@ static int iaa_wq_put(struct idxd_wq *wq)
 	return ret;
 }
 
-static void free_wq_table(void)
+/* Publishes @tables, or empties every slot if NULL, and frees the old ones */
+static void publish_pkg_tables(struct iaa_pkg_table **tables)
 {
-	int cpu;
+	struct iaa_pkg_table *old;
+	int pkg;
 
-	for (cpu = 0; cpu < nr_cpus; cpu++)
-		wq_table_free_entry(cpu);
-
-	free_percpu(wq_table);
-
-	pr_debug("freed wq table\n");
-}
-
-static int alloc_wq_table(int max_wqs)
-{
-	struct wq_table_entry *entry;
-	int cpu;
-
-	wq_table = alloc_percpu(struct wq_table_entry);
-	if (!wq_table)
-		return -ENOMEM;
-
-	for (cpu = 0; cpu < nr_cpus; cpu++) {
-		entry = per_cpu_ptr(wq_table, cpu);
-		entry->wqs = kzalloc_objs(*entry->wqs, max_wqs);
-		if (!entry->wqs) {
-			free_wq_table();
-			return -ENOMEM;
-		}
-
-		entry->max_wqs = max_wqs;
+	for (pkg = 0; pkg < topology_max_packages(); pkg++) {
+		old = rcu_replace_pointer(iaa_pkg_tables[pkg],
+					  tables ? tables[pkg] : NULL,
+					  lockdep_is_held(&iaa_devices_lock));
+		if (old)
+			kfree_rcu(old, rcu);
 	}
-
-	pr_debug("initialized wq table\n");
-
-	return 0;
 }
 
 static int save_iaa_wq(struct idxd_wq *wq)
@@ -806,10 +748,6 @@ static int save_iaa_wq(struct idxd_wq *wq)
 
 	if (WARN_ON(nr_iaa == 0))
 		return -EINVAL;
-
-	cpus_per_iaa = (nr_nodes * nr_cpus_per_node) / nr_iaa;
-	if (!cpus_per_iaa)
-		cpus_per_iaa = 1;
 out:
 	return ret;
 }
@@ -824,116 +762,71 @@ static void remove_iaa_wq(struct idxd_wq *wq)
 			break;
 		}
 	}
-
-	if (nr_iaa) {
-		cpus_per_iaa = (nr_nodes * nr_cpus_per_node) / nr_iaa;
-		if (!cpus_per_iaa)
-			cpus_per_iaa = 1;
-	} else
-		cpus_per_iaa = 1;
 }
 
-static int wq_table_add_wqs(int iaa, int cpu)
+static int iaa_device_pkg(struct iaa_device *iaa_device)
 {
-	struct iaa_device *iaa_device, *found_device = NULL;
-	int ret = 0, cur_iaa = 0, n_wqs_added = 0;
-	struct idxd_device *idxd;
+	int node = dev_to_node(&iaa_device->idxd->pdev->dev);
+
+	if (node == NUMA_NO_NODE)
+		node = first_online_node;
+
+	return iaa_cpu_pkg(cpumask_first(cpumask_of_node(node)));
+}
+
+static int rebalance_pkg_tables(void)
+{
+	struct iaa_pkg_table **tables, *table, *first = NULL;
+	struct iaa_device *iaa_device;
 	struct iaa_wq *iaa_wq;
-	struct pci_dev *pdev;
-	struct device *dev;
+	int pkg, n_wqs = 0;
 
+	if (nr_iaa == 0) {
+		publish_pkg_tables(NULL);
+		return 0;
+	}
+
+	tables = kzalloc_objs(*tables, topology_max_packages());
+	if (!tables)
+		return -ENOMEM;
+
+	list_for_each_entry(iaa_device, &iaa_devices, list)
+		n_wqs += iaa_device->n_wq;
+
+	/* Every table has room for all the WQs, a few more than it needs */
 	list_for_each_entry(iaa_device, &iaa_devices, list) {
-		idxd = iaa_device->idxd;
-		pdev = idxd->pdev;
-		dev = &pdev->dev;
+		pkg = iaa_device_pkg(iaa_device);
+		if (!tables[pkg]) {
+			tables[pkg] = kzalloc_flex(*tables[pkg], wqs, n_wqs);
+			if (!tables[pkg])
+				goto err;
+		}
+		table = tables[pkg];
+		first = first ?: table;
+		list_for_each_entry(iaa_wq, &iaa_device->wqs, list)
+			table->wqs[table->n_wqs++] = iaa_wq->wq;
+	}
 
-		if (cur_iaa != iaa) {
-			cur_iaa++;
+	/* A package without IAA devices gets a copy of another one's table */
+	for (pkg = 0; pkg < topology_max_packages(); pkg++) {
+		if (tables[pkg])
 			continue;
-		}
-
-		found_device = iaa_device;
-		dev_dbg(dev, "getting wq from iaa_device %d, cur_iaa %d\n",
-			found_device->idxd->id, cur_iaa);
-		break;
+		tables[pkg] = kmemdup(first, struct_size(first, wqs, n_wqs),
+				      GFP_KERNEL);
+		if (!tables[pkg])
+			goto err;
 	}
 
-	if (!found_device) {
-		found_device = list_first_entry_or_null(&iaa_devices,
-							struct iaa_device, list);
-		if (!found_device) {
-			pr_debug("couldn't find any iaa devices with wqs!\n");
-			ret = -EINVAL;
-			goto out;
-		}
-		cur_iaa = 0;
+	publish_pkg_tables(tables);
+	kfree(tables);
 
-		idxd = found_device->idxd;
-		pdev = idxd->pdev;
-		dev = &pdev->dev;
-		dev_dbg(dev, "getting wq from only iaa_device %d, cur_iaa %d\n",
-			found_device->idxd->id, cur_iaa);
-	}
-
-	list_for_each_entry(iaa_wq, &found_device->wqs, list) {
-		wq_table_add(cpu, iaa_wq->wq);
-		pr_debug("rebalance: added wq for cpu=%d: iaa wq %d.%d\n",
-			 cpu, iaa_wq->wq->idxd->id, iaa_wq->wq->id);
-		n_wqs_added++;
-	}
-
-	if (!n_wqs_added) {
-		pr_debug("couldn't find any iaa wqs!\n");
-		ret = -EINVAL;
-		goto out;
-	}
-out:
-	return ret;
-}
-
-/*
- * Rebalance the wq table so that given a cpu, it's easy to find the
- * closest IAA instance.  The idea is to try to choose the most
- * appropriate IAA instance for a caller and spread available
- * workqueues around to clients.
- */
-static void rebalance_wq_table(void)
-{
-	const struct cpumask *node_cpus;
-	int node_cpu, node, cpu, iaa = 0;
-
-	if (nr_iaa == 0)
-		return;
-
-	pr_debug("rebalance: nr_nodes=%d, nr_cpus %d, nr_iaa %d, cpus_per_iaa %d\n",
-		 nr_nodes, nr_cpus, nr_iaa, cpus_per_iaa);
-
-	clear_wq_table();
-
-	if (nr_iaa == 1) {
-		for_each_possible_cpu(cpu) {
-			if (WARN_ON(wq_table_add_wqs(0, cpu)))
-				goto err;
-		}
-
-		return;
-	}
-
-	cpu = 0;
-	for_each_node_with_cpus(node) {
-		node_cpus = cpumask_of_node(node);
-
-		for_each_cpu(node_cpu, node_cpus) {
-			iaa = cpu / cpus_per_iaa;
-			if (WARN_ON(wq_table_add_wqs(iaa, node_cpu)))
-				goto err;
-			cpu++;
-		}
-	}
-
-	return;
+	return 0;
 err:
-	pr_debug("could not add any wqs for iaa %d to cpu %d!\n", iaa, cpu);
+	for (pkg = 0; pkg < topology_max_packages(); pkg++)
+		kfree(tables[pkg]);
+	kfree(tables);
+
+	return -ENOMEM;
 }
 
 static inline int check_completion(struct device *dev,
@@ -1519,7 +1412,7 @@ static int iaa_comp_acompress(struct acomp_req *req)
 	struct iaa_compression_ctx *compression_ctx;
 	struct crypto_tfm *tfm = req->base.tfm;
 	dma_addr_t src_addr, dst_addr;
-	int cpu, ret = 0;
+	int ret = 0;
 	struct iaa_wq *iaa_wq;
 	struct idxd_wq *wq;
 	struct device *dev;
@@ -1544,17 +1437,13 @@ static int iaa_comp_acompress(struct acomp_req *req)
 	if (sg_nents(req->src) > 1 || sg_nents(req->dst) > 1)
 		return deflate_generic_compress(req);
 
-	cpu = get_cpu();
-	wq = wq_table_next_wq(cpu);
-	put_cpu();
-	if (!wq) {
-		pr_debug("no wq configured for cpu=%d\n", cpu);
-		return -ENODEV;
-	}
-
-	ret = iaa_wq_get(wq);
+	/* The table, and its WQs until iaa_wq_get() returns, need RCU */
+	rcu_read_lock();
+	wq = iaa_next_wq();
+	ret = wq ? iaa_wq_get(wq) : -ENODEV;
+	rcu_read_unlock();
 	if (ret) {
-		pr_debug("no wq available for cpu=%d\n", cpu);
+		pr_debug("no wq available\n");
 		return -ENODEV;
 	}
 
@@ -1623,7 +1512,7 @@ static int iaa_comp_adecompress(struct acomp_req *req)
 	struct crypto_tfm *tfm = req->base.tfm;
 	dma_addr_t src_addr, dst_addr;
 	bool use_bounce_src = false;
-	int cpu, ret = 0;
+	int ret = 0;
 	struct iaa_wq *iaa_wq;
 	struct device *dev;
 	struct idxd_wq *wq;
@@ -1653,17 +1542,13 @@ static int iaa_comp_adecompress(struct acomp_req *req)
 		use_bounce_src = true;
 	}
 
-	cpu = get_cpu();
-	wq = wq_table_next_wq(cpu);
-	put_cpu();
-	if (!wq) {
-		pr_debug("no wq configured for cpu=%d\n", cpu);
-		return -ENODEV;
-	}
-
-	ret = iaa_wq_get(wq);
+	/* The table, and its WQs until iaa_wq_get() returns, need RCU */
+	rcu_read_lock();
+	wq = iaa_next_wq();
+	ret = wq ? iaa_wq_get(wq) : -ENODEV;
+	rcu_read_unlock();
 	if (ret) {
-		pr_debug("no wq available for cpu=%d\n", cpu);
+		pr_debug("no wq available\n");
 		return -ENODEV;
 	}
 
@@ -1799,7 +1684,7 @@ static int iaa_crypto_probe(struct idxd_dev *idxd_dev)
 	struct idxd_device *idxd = wq->idxd;
 	struct idxd_driver_data *data = idxd->data;
 	struct device *dev = &idxd_dev->conf_dev;
-	bool first_wq = false;
+	bool first_wq;
 	int ret = 0;
 
 	if (idxd->state != IDXD_DEV_ENABLED)
@@ -1835,18 +1720,15 @@ static int iaa_crypto_probe(struct idxd_dev *idxd_dev)
 
 	mutex_lock(&iaa_devices_lock);
 
-	if (list_empty(&iaa_devices)) {
-		ret = alloc_wq_table(wq->idxd->max_wqs);
-		if (ret)
-			goto err_alloc;
-		first_wq = true;
-	}
+	first_wq = list_empty(&iaa_devices);
 
 	ret = save_iaa_wq(wq);
 	if (ret)
 		goto err_save;
 
-	rebalance_wq_table();
+	ret = rebalance_pkg_tables();
+	if (ret)
+		goto err_remove;
 
 	if (first_wq) {
 		iaa_crypto_enabled = true;
@@ -1854,7 +1736,7 @@ static int iaa_crypto_probe(struct idxd_dev *idxd_dev)
 		if (ret != 0) {
 			iaa_crypto_enabled = false;
 			dev_dbg(dev, "IAA compression device registration failed\n");
-			goto err_register;
+			goto err_remove;
 		}
 		try_module_get(THIS_MODULE);
 
@@ -1867,13 +1749,11 @@ out:
 
 	return ret;
 
-err_register:
+err_remove:
 	remove_iaa_wq(wq);
 	free_iaa_wq(idxd_wq_get_private(wq));
+	rebalance_pkg_tables();
 err_save:
-	if (first_wq)
-		free_wq_table();
-err_alloc:
 	mutex_unlock(&iaa_devices_lock);
 	idxd_drv_disable_wq(wq);
 err:
@@ -1918,11 +1798,15 @@ static void iaa_crypto_remove(struct idxd_dev *idxd_dev)
 	}
 
 	idxd_drv_disable_wq(wq);
-	rebalance_wq_table();
+
+	if (rebalance_pkg_tables()) {
+		/* The old tables still hold the removed WQ */
+		publish_pkg_tables(NULL);
+		pr_warn("%s: failed to rebalance the WQ tables\n", __func__);
+	}
 
 	if (nr_iaa == 0) {
 		iaa_crypto_enabled = false;
-		free_wq_table();
 		module_put(THIS_MODULE);
 
 		pr_info("iaa_crypto now DISABLED\n");
@@ -1930,6 +1814,9 @@ static void iaa_crypto_remove(struct idxd_dev *idxd_dev)
 out:
 	mutex_unlock(&iaa_devices_lock);
 	mutex_unlock(&wq->wq_lock);
+
+	/* The idxd_wq can be freed after this, so wait for old table readers */
+	synchronize_rcu();
 }
 
 static enum idxd_dev_type dev_types[] = {
@@ -1948,16 +1835,15 @@ static struct idxd_device_driver iaa_crypto_driver = {
 static int __init iaa_crypto_init_module(void)
 {
 	int ret = 0;
-	int node;
+	int cpu;
 
-	nr_cpus = num_possible_cpus();
-	for_each_node_with_cpus(node)
-		nr_nodes++;
-	if (!nr_nodes) {
-		pr_err("IAA couldn't find any nodes with cpus\n");
-		return -ENODEV;
-	}
-	nr_cpus_per_node = nr_cpus / nr_nodes;
+	iaa_pkg_tables = kzalloc_objs(*iaa_pkg_tables, topology_max_packages());
+	if (!iaa_pkg_tables)
+		return -ENOMEM;
+
+	/* Start each CPU on a different WQ */
+	for_each_possible_cpu(cpu)
+		per_cpu(iaa_wq_idx, cpu) = cpu;
 
 	ret = iaa_aecs_init_fixed();
 	if (ret < 0) {
@@ -2009,6 +1895,7 @@ err_driver_reg:
 err_bounce_pool:
 	iaa_aecs_cleanup_fixed();
 err_aecs_init:
+	kfree(iaa_pkg_tables);
 
 	goto out;
 }
@@ -2026,6 +1913,7 @@ static void __exit iaa_crypto_cleanup_module(void)
 	mempool_destroy(iaa_bounce_pool);
 	iaa_bounce_pool = NULL;
 	iaa_aecs_cleanup_fixed();
+	kfree(iaa_pkg_tables);
 
 	pr_debug("cleaned up\n");
 }
