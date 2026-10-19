@@ -286,6 +286,9 @@ static void wcn36xx_update_survey(struct wcn36xx *wcn, int rssi, int snr,
 		idx = wcn->hw->wiphy->bands[NL80211_BAND_2GHZ]->n_channels;
 
 	sband = wcn->hw->wiphy->bands[band];
+	if (!sband)
+		return;
+
 	channel = sband->channels;
 
 	for (i = 0; i < sband->n_channels; i++, channel++) {
@@ -294,6 +297,9 @@ static void wcn36xx_update_survey(struct wcn36xx *wcn, int rssi, int snr,
 			break;
 		}
 	}
+
+	if (i == sband->n_channels)
+		return;
 
 	spin_lock(&wcn->survey_lock);
 	wcn->chan_survey[idx].rssi = rssi;
