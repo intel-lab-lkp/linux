@@ -11,6 +11,7 @@ snd-usb-audio-y := 	card.o \
 			helper.o \
 			implicit.o \
 			mixer.o \
+			mixer_audient_id.o \
 			mixer_evo.o \
 			mixer_quirks.o \
 			mixer_scarlett.o \

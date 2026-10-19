@@ -34,6 +34,7 @@
 #include "usbaudio.h"
 #include "mixer.h"
 #include "mixer_quirks.h"
+#include "mixer_audient_id.h"
 #include "mixer_scarlett.h"
 #include "mixer_scarlett2.h"
 #include "mixer_us16x08.h"
@@ -4608,6 +4609,9 @@ int snd_usb_mixer_apply_create_quirk(struct usb_mixer_interface *mixer)
 		break;
 	case USB_ID(0x03f0, 0x0269): /* HP TB Dock G2 */
 		err = hp_dock_mixer_create(mixer);
+		break;
+	case USB_ID(0x2708, 0x0002): /* Audient iD14 MkI */
+		err = snd_audient_id14_mk1_controls_create(mixer);
 		break;
 	}
 
