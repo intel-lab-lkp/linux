@@ -1139,6 +1139,7 @@ static void ppa_detach(struct parport *pb)
 			list_del_init(&dev->list);
 			scsi_remove_host(dev->host);
 			scsi_host_put(dev->host);
+			cancel_delayed_work_sync(&dev->ppa_tq);
 			parport_unregister_device(dev->dev);
 			kfree(dev);
 			break;
