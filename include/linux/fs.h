@@ -24,6 +24,7 @@
 #include <linux/mm_types.h>
 #include <linux/capability.h>
 #include <linux/semaphore.h>
+#include <linux/seqlock.h>
 #include <linux/fcntl.h>
 #include <linux/rculist_bl.h>
 #include <linux/atomic.h>
@@ -2036,6 +2037,8 @@ struct inode_operations {
 			    struct dentry *dentry, struct file_kattr *fa);
 	int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);
 	struct offset_ctx *(*get_offset_ctx)(struct inode *inode);
+	/* Complete an old-generation DIO during a drain; must not sleep. */
+	void (*dio_drain_complete)(struct inode *inode);
 } ____cacheline_aligned;
 
 /* Did the driver provide valid mmap hook configuration? */
@@ -3164,6 +3167,92 @@ bool inode_dio_finished(const struct inode *inode);
 void inode_dio_wait(struct inode *inode);
 void inode_dio_wait_interruptible(struct inode *inode);
 
+/*
+ * Completion and drain publication share this single atomic cutover. Only
+ * inodes whose DIO always uses the generation-aware helpers may arm a drain.
+ * The low bits retain the normal DIO count, including newer generations.
+ */
+#define INODE_DIO_COUNT_MASK	((1U << 30) - 1)
+#define INODE_DIO_GENERATION	(1U << 30)
+#define INODE_DIO_DRAINING	(1U << 31)
+
+struct inode_dio_range {
+	bool		active;
+	loff_t		start;
+	loff_t		last;
+};
+
+struct inode_dio_drain {
+	struct mutex	lock;
+	atomic_t	pending;
+	seqcount_latch_t range_seq;
+	struct inode_dio_range range[2];
+};
+
+struct inode_dio_drain *inode_dio_drain_get(struct inode_dio_drain **drainp);
+int __must_check inode_dio_drain_start(struct inode *inode,
+		struct inode_dio_drain *drain, loff_t start, loff_t last);
+void inode_dio_drain_wait(struct inode *inode, struct inode_dio_drain *drain);
+void inode_dio_drain_finish(struct inode *inode, struct inode_dio_drain *drain);
+void inode_dio_drain_complete(struct inode *inode, struct inode_dio_drain *drain);
+
+/* The allocation lives until inode reclaim; readers need no RCU section. */
+static inline bool inode_dio_drain_overlap(struct inode *inode,
+		struct inode_dio_drain *drain, loff_t pos, loff_t len)
+{
+	struct inode_dio_range range;
+	unsigned int seq;
+	loff_t last;
+
+	if (!len || !drain)
+		return false;
+	do {
+		seq = read_seqcount_latch(&drain->range_seq);
+		range.active = READ_ONCE(drain->range[seq & 1].active);
+		range.start = READ_ONCE(drain->range[seq & 1].start);
+		range.last = READ_ONCE(drain->range[seq & 1].last);
+	} while (read_seqcount_latch_retry(&drain->range_seq, seq));
+	last = min_t(u64, LLONG_MAX, (u64)pos + len - 1);
+	return range.active && last >= range.start && pos <= range.last;
+}
+
+static inline bool inode_dio_begin_generation(struct inode *inode)
+{
+	return atomic_fetch_inc(&inode->i_dio_count) &
+		INODE_DIO_GENERATION;
+}
+
+static inline void inode_dio_end_generation(struct inode *inode, bool generation)
+{
+	unsigned int old = atomic_fetch_sub(1, &inode->i_dio_count);
+
+	/* A later load of the generation would race with drain publication. */
+	if (unlikely((old & INODE_DIO_DRAINING) &&
+		     !!(old & INODE_DIO_GENERATION) != generation))
+		inode->i_op->dio_drain_complete(inode);
+	if ((old & INODE_DIO_COUNT_MASK) == 1)
+		wake_up_var(&inode->i_dio_count);
+}
+
+/*
+ * Register before inspecting the exclusion. The fully ordered increment pairs
+ * with the publisher's fully ordered generation cutover: a request either
+ * belongs to the finite old cohort or observes the published range (or a
+ * later snapshot). No I/O preparation may precede this admission helper.
+ * Rejected requests withdraw their provisional token before waiting/returning.
+ */
+static inline bool inode_dio_try_begin(struct inode *inode,
+		struct inode_dio_drain **drainp, loff_t pos, loff_t len,
+		bool *generation)
+{
+	*generation = inode_dio_begin_generation(inode);
+	/* Pair with the first allocation's publication in inode_dio_drain_get(). */
+	if (!inode_dio_drain_overlap(inode, smp_load_acquire(drainp), pos, len))
+		return true;
+	inode_dio_end_generation(inode, *generation);
+	return false;
+}
+
 /**
  * inode_dio_begin - signal start of a direct I/O requests
  * @inode: inode the direct I/O happens on
@@ -3185,7 +3274,8 @@ static inline void inode_dio_begin(struct inode *inode)
  */
 static inline void inode_dio_end(struct inode *inode)
 {
-	if (atomic_dec_and_test(&inode->i_dio_count))
+	if ((atomic_fetch_sub(1, &inode->i_dio_count) &
+	     INODE_DIO_COUNT_MASK) == 1)
 		wake_up_var(&inode->i_dio_count);
 }
 

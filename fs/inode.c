@@ -358,6 +358,7 @@ struct inode *alloc_inode(struct super_block *sb)
 
 void __destroy_inode(struct inode *inode)
 {
+	WARN_ON_ONCE(atomic_read(&inode->i_dio_count) & INODE_DIO_DRAINING);
 	inode_detach_wb(inode);
 	security_inode_free(inode);
 	fsnotify_inode_delete(inode);
@@ -2767,9 +2768,113 @@ EXPORT_SYMBOL(inode_owner_or_capable);
  */
 bool inode_dio_finished(const struct inode *inode)
 {
-	return atomic_read(&inode->i_dio_count) == 0;
+	return !(atomic_read(&inode->i_dio_count) & INODE_DIO_COUNT_MASK);
 }
 EXPORT_SYMBOL(inode_dio_finished);
+
+/*
+ * Allocated on the first draining operation, never on ordinary DIO. The
+ * filesystem owns the pointer and retains the allocation until inode reclaim.
+ */
+struct inode_dio_drain *inode_dio_drain_get(struct inode_dio_drain **drainp)
+{
+	struct inode_dio_drain *drain, *existing;
+
+	/* Acquire the initialized metadata published by the successful cmpxchg. */
+	drain = smp_load_acquire(drainp);
+	if (drain)
+		return drain;
+	drain = kzalloc_obj(*drain, GFP_NOFS);
+	if (!drain)
+		return ERR_PTR(-ENOMEM);
+	mutex_init(&drain->lock);
+	seqcount_latch_init(&drain->range_seq);
+	existing = cmpxchg(drainp, NULL, drain);
+	if (existing) {
+		kfree(drain);
+		/* A failed cmpxchg does not acquire the winner's initialization. */
+		drain = smp_load_acquire(drainp);
+	}
+	return drain;
+}
+EXPORT_SYMBOL_GPL(inode_dio_drain_get);
+
+/* Writers hold drain->lock; readers retain scalars, never copy pointers. */
+static void inode_dio_publish_range(struct inode_dio_drain *drain,
+		bool active, loff_t start, loff_t last)
+{
+	struct inode_dio_range range = {
+		.active = active, .start = start, .last = last,
+	};
+
+	lockdep_assert_held(&drain->lock);
+	write_seqcount_latch_begin(&drain->range_seq);
+	drain->range[0] = range;
+	write_seqcount_latch(&drain->range_seq);
+	drain->range[1] = range;
+	write_seqcount_latch_end(&drain->range_seq);
+}
+
+/*
+ * The drain mutex serializes drain operations before they acquire the shared
+ * inode lock. Never wait for it while holding i_rwsem: its owner may need to
+ * drop shared i_rwsem and reacquire it exclusively during write checks.
+ * Keep the mutex through the protected operation and inode_dio_drain_finish().
+ * Every DIO on this inode must use inode_dio_try_begin() for admission and
+ * generation-aware completion accounting, including pre-submission failures.
+ * The filesystem must publish the drain pointer before calling this function
+ * and provide ->dio_drain_complete to find it at completion, including for
+ * requests admitted before the first drain allocation.
+ * Return -EOPNOTSUPP without publishing a drain if the callback is absent.
+ */
+int inode_dio_drain_start(struct inode *inode, struct inode_dio_drain *drain,
+			 loff_t start, loff_t last)
+{
+	unsigned int old;
+
+	lockdep_assert_held(&drain->lock);
+	lockdep_assert_held(&inode->i_rwsem);
+	if (!inode->i_op->dio_drain_complete)
+		return -EOPNOTSUPP;
+	WARN_ON_ONCE(atomic_read(&inode->i_dio_count) & INODE_DIO_DRAINING);
+	WARN_ON_ONCE(atomic_read(&drain->pending));
+	WARN_ON_ONCE(drain->range[0].active);
+	atomic_set(&drain->pending, 0);
+	/* Both latch copies are published before the fully ordered cohort cutover. */
+	inode_dio_publish_range(drain, true, start, last);
+	old = atomic_fetch_xor(INODE_DIO_DRAINING | INODE_DIO_GENERATION,
+			&inode->i_dio_count);
+	/* Early completions subtract from zero; adding the snapshot reconciles it. */
+	atomic_add(old & INODE_DIO_COUNT_MASK, &drain->pending);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(inode_dio_drain_start);
+
+void inode_dio_drain_wait(struct inode *inode, struct inode_dio_drain *drain)
+{
+	lockdep_assert_held(&drain->lock);
+	wait_var_event(&inode->i_dio_count, !atomic_read(&drain->pending));
+}
+EXPORT_SYMBOL_GPL(inode_dio_drain_wait);
+
+void inode_dio_drain_finish(struct inode *inode, struct inode_dio_drain *drain)
+{
+	lockdep_assert_held(&drain->lock);
+	WARN_ON_ONCE(atomic_read(&drain->pending));
+	atomic_fetch_and(~INODE_DIO_DRAINING, &inode->i_dio_count);
+	inode_dio_publish_range(drain, false, 0, 0);
+	/* Order exclusion clearing before wake_up_var's waiter check. */
+	smp_mb();
+	wake_up_var(&inode->i_dio_count);
+}
+EXPORT_SYMBOL_GPL(inode_dio_drain_finish);
+
+void inode_dio_drain_complete(struct inode *inode, struct inode_dio_drain *drain)
+{
+	if (atomic_dec_and_test(&drain->pending))
+		wake_up_var(&inode->i_dio_count);
+}
+EXPORT_SYMBOL_GPL(inode_dio_drain_complete);
 
 /**
  * inode_dio_wait - wait for outstanding DIO requests to finish
