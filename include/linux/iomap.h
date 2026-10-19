@@ -673,6 +673,16 @@ struct iomap_dio_ops {
  */
 #define IOMAP_DIO_BOUNCE		(1 << 4)
 
+/*
+ * IOMAP_DIO_ACCOUNTED indicates the caller has already registered this
+ * request with inode_dio_try_begin(); iomap takes ownership of the
+ * registration and releases it on completion or early return (including
+ * -ENOTBLK). IOMAP_DIO_GENERATION carries the generation token returned
+ * by that admission and is only meaningful with IOMAP_DIO_ACCOUNTED.
+ */
+#define IOMAP_DIO_ACCOUNTED	(1 << 5)
+#define IOMAP_DIO_GENERATION	(1 << 6)
+
 ssize_t iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		const struct iomap_ops *ops, const struct iomap_dio_ops *dops,
 		unsigned int dio_flags, void *private, size_t done_before);
@@ -690,7 +700,8 @@ void iomap_dio_bio_end_io(struct bio *bio);
  * writes, zero-length I/O, and larger requests need the generic iomap direct
  * I/O path.
  *
- * Does not support iomap_dio_ops, dio_flags, done_before or private data.
+ * Does not support iomap_dio_ops, done_before, private data, or dio_flags
+ * other than IOMAP_DIO_ACCOUNTED and IOMAP_DIO_GENERATION.
  * The range must also stay within i_size and encrypted inodes must use the
  * generic iomap direct I/O path.
  *
@@ -702,9 +713,10 @@ void iomap_dio_bio_end_io(struct bio *bio);
  * is never advanced.
  */
 ssize_t __iomap_dio_read_simple(struct kiocb *iocb, struct iov_iter *iter,
-		struct iomap_iter *iomi);
+		struct iomap_iter *iomi, bool generation);
 static __always_inline ssize_t iomap_dio_read_simple(struct kiocb *iocb,
-		struct iov_iter *iter, iomap_iter_begin_fn begin)
+		struct iov_iter *iter, iomap_iter_begin_fn begin,
+		unsigned int dio_flags)
 {
 	struct iomap_iter iomi = {
 		.inode		= file_inode(iocb->ki_filp),
@@ -712,39 +724,47 @@ static __always_inline ssize_t iomap_dio_read_simple(struct kiocb *iocb,
 		.len		= iov_iter_count(iter),
 		.flags		= IOMAP_DIRECT,
 	};
+	bool accounted = dio_flags & IOMAP_DIO_ACCOUNTED;
+	bool generation = dio_flags & IOMAP_DIO_GENERATION;
 	ssize_t ret;
 
-	if (!iomi.len)
-		return 0;
+	if (!iomi.len) {
+		ret = 0;
+		goto out_account;
+	}
 
 	/*
 	 * Simple dio is an optimization for small IO. Filter out large IO
 	 * early as it's the most common case to fail for typical direct IO
 	 * workloads.
 	 */
-	if (iomi.len > iomi.inode->i_sb->s_blocksize)
-		return -ENOTBLK;
-	if (iocb->ki_pos + iomi.len > i_size_read(iomi.inode))
-		return -ENOTBLK;
-	if (IS_ENCRYPTED(iomi.inode))
-		return -ENOTBLK;
+	ret = -ENOTBLK;
+	if (iomi.len > iomi.inode->i_sb->s_blocksize ||
+	    iocb->ki_pos + iomi.len > i_size_read(iomi.inode) ||
+	    IS_ENCRYPTED(iomi.inode))
+		goto out_account;
 
 	ret = kiocb_write_and_wait(iocb, iomi.len);
 	if (ret)
-		return ret;
+		goto out_account;
 
 	if (iocb->ki_flags & IOCB_NOWAIT)
 		iomi.flags |= IOMAP_NOWAIT;
 
-	inode_dio_begin(iomi.inode);
+	if (!accounted) {
+		generation = inode_dio_begin_generation(iomi.inode);
+		accounted = true;
+	}
 	ret = begin(iomi.inode, iomi.pos, iomi.len, iomi.flags, &iomi.iomap,
 			&iomi.srcmap);
-	if (ret) {
-		inode_dio_end(iomi.inode);
-		return ret;
-	}
+	if (ret)
+		goto out_account;
 
-	return __iomap_dio_read_simple(iocb, iter, &iomi);
+	return __iomap_dio_read_simple(iocb, iter, &iomi, generation);
+out_account:
+	if (accounted)
+		inode_dio_end_generation(iomi.inode, generation);
+	return ret;
 }
 
 #ifdef CONFIG_SWAP
