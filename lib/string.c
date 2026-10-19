@@ -124,8 +124,14 @@ ssize_t sized_strscpy(char *dest, const char *src, size_t count)
 	 * uninitialized bytes after the trailing zero and use them in
 	 * comparisons. Disable this optimization under KMSAN to prevent
 	 * false positive reports.
+	 *
+	 * KASAN does not see load_unaligned_zeropad() at all, and
+	 * read_word_at_a_time() only checks the first byte of each word.
+	 * Disable it under software KASAN as well, so that every byte read
+	 * is checked.
 	 */
-	if (IS_ENABLED(CONFIG_KMSAN))
+	if (IS_ENABLED(CONFIG_KMSAN) || IS_ENABLED(CONFIG_KASAN_GENERIC) ||
+	    IS_ENABLED(CONFIG_KASAN_SW_TAGS))
 		max = 0;
 
 	while (max >= sizeof(unsigned long)) {
