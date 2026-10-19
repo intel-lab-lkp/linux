@@ -67,6 +67,59 @@ struct override_status_id {
 #define NOT_PRESENT_ENTRY_PATH(path, cpu_vfm, dmi...) \
 	ENTRY(0, "", NULL, path, cpu_vfm, dmi)
 
+/*
+ * The firmware method is equivalent to this ASL, except that it references
+ * PG0E without the root prefix and resolves to an unrelated Package object:
+ *
+ * Method (\_SB.PC00.PEG0._STA, 0, NotSerialized)
+ * {
+ *     If ((\PG0E == One))
+ *         Return (0x0F)
+ *
+ *     Return (Zero)
+ * }
+ *
+ * acpi_install_method() requires a complete table containing one method.  The
+ * AML below was generated from the ASL above with iasl 20250404.
+ */
+static u8 samsung_930xdb_peg0_sta[] __initdata = {
+	0x53, 0x53, 0x44, 0x54, 0x48, 0x00, 0x00, 0x00,
+	0x02, 0xc8, 0x4c, 0x49, 0x4e, 0x55, 0x58, 0x20,
+	0x50, 0x45, 0x47, 0x30, 0x53, 0x54, 0x41, 0x20,
+	0x01, 0x00, 0x00, 0x00, 0x49, 0x4e, 0x54, 0x4c,
+	0x04, 0x04, 0x25, 0x20, 0x14, 0x23, 0x5c, 0x2f,
+	0x04, 0x5f, 0x53, 0x42, 0x5f, 0x50, 0x43, 0x30,
+	0x30, 0x50, 0x45, 0x47, 0x30, 0x5f, 0x53, 0x54,
+	0x41, 0x00, 0xa0, 0x0b, 0x93, 0x5c, 0x50, 0x47,
+	0x30, 0x45, 0x01, 0xa4, 0x0a, 0x0f, 0xa4, 0x00,
+};
+
+static const struct dmi_system_id acpi_method_override_dmi_ids[] __initconst = {
+	{
+		.ident = "Samsung Galaxy Book 930XDB/931XDB/930XDY",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "930XDB/931XDB/930XDY"),
+		},
+	},
+	{}
+};
+
+void __init acpi_quirk_override_broken_methods(void)
+{
+	acpi_status status;
+
+	if (!dmi_check_system(acpi_method_override_dmi_ids))
+		return;
+
+	status = acpi_install_method(samsung_930xdb_peg0_sta);
+	if (ACPI_FAILURE(status))
+		pr_warn(FW_BUG "Failed to replace broken PEG0._STA: %s\n",
+			acpi_format_exception(status));
+	else
+		pr_info(FW_BUG "Replaced broken PEG0._STA method\n");
+}
+
 static const struct override_status_id override_status_ids[] = {
 	/*
 	 * Bay / Cherry Trail PWM directly poked by GPU driver in win10,
