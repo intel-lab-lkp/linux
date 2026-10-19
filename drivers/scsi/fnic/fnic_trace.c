@@ -469,35 +469,35 @@ int fnic_get_debug_info(struct stats_debug_info *info, struct fnic *fnic)
 	struct fnic_tport_s *tport, *next;
 	unsigned long flags;
 
-	len += snprintf(info->debug_buffer + len, buf_size - len,
+	len += scnprintf(info->debug_buffer + len, buf_size - len,
 					"------------------------------------------\n"
 					"\t\t Debug Info\n"
 					"------------------------------------------\n");
-	len += snprintf(info->debug_buffer + len, buf_size - len,
+	len += scnprintf(info->debug_buffer + len, buf_size - len,
 					"fnic Name:%s number:%d Role:%s State:%s\n",
 					fnic->name, fnic->fnic_num,
 					fnic_role_to_str(fnic->role),
 					fnic_state_to_str(fnic->state));
 	len +=
-		snprintf(info->debug_buffer + len, buf_size - len,
+		scnprintf(info->debug_buffer + len, buf_size - len,
 			 "iport State:%d Flags:0x%x vlan_id:%d fcid:0x%x\n",
 			 iport->state, iport->flags, iport->vlan_id, iport->fcid);
 	len +=
-		snprintf(info->debug_buffer + len, buf_size - len,
+		scnprintf(info->debug_buffer + len, buf_size - len,
 			 "usefip:%d fip_state:%d fip_flogi_retry:%d\n",
 			 iport->usefip, iport->fip.state, iport->fip.flogi_retry);
 	len +=
-		snprintf(info->debug_buffer + len, buf_size - len,
+		scnprintf(info->debug_buffer + len, buf_size - len,
 				 "fpma %02x:%02x:%02x:%02x:%02x:%02x",
 				 iport->fpma[5], iport->fpma[4], iport->fpma[3],
 				 iport->fpma[2], iport->fpma[1], iport->fpma[0]);
 	len +=
-		snprintf(info->debug_buffer + len, buf_size - len,
+		scnprintf(info->debug_buffer + len, buf_size - len,
 				"fcfmac %02x:%02x:%02x:%02x:%02x:%02x\n",
 				iport->fcfmac[5], iport->fcfmac[4], iport->fcfmac[3],
 				iport->fcfmac[2], iport->fcfmac[1], iport->fcfmac[0]);
 	len +=
-		snprintf(info->debug_buffer + len, buf_size - len,
+		scnprintf(info->debug_buffer + len, buf_size - len,
 		 "fabric state:%d flags:0x%x retry_counter:%d e_d_tov:%d r_a_tov:%d\n",
 		 iport->fabric.state, iport->fabric.flags,
 		 iport->fabric.retry_counter, iport->e_d_tov,
@@ -505,7 +505,7 @@ int fnic_get_debug_info(struct stats_debug_info *info, struct fnic *fnic)
 
 	spin_lock_irqsave(&fnic->fnic_lock, flags);
 	list_for_each_entry_safe(tport, next, &iport->tport_list, links) {
-		len += snprintf(info->debug_buffer + len, buf_size - len,
+		len += scnprintf(info->debug_buffer + len, buf_size - len,
 		"tport fcid:0x%x state:%d flags:0x%x inflight:%d retry_counter:%d\n",
 		tport->fcid, tport->state, tport->flags,
 		atomic_read(&tport->in_flight),
