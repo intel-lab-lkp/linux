@@ -4181,6 +4181,7 @@ static void *raid10_takeover_raid0(struct mddev *mddev, sector_t size, int devs)
 {
 	struct md_rdev *rdev;
 	struct r10conf *conf;
+	sector_t old_dev_sectors;
 
 	if (mddev->degraded > 0) {
 		pr_warn("md/raid10:%s: Error: degraded raid0!\n",
@@ -4189,6 +4190,9 @@ static void *raid10_takeover_raid0(struct mddev *mddev, sector_t size, int devs)
 	}
 	sector_div(size, devs);
 
+	/* Save for rollback if setup_conf() fails */
+	old_dev_sectors = mddev->dev_sectors;
+
 	/* Set new parameters */
 	mddev->new_level = 10;
 	/* new layout: far_copies = 1, near_copies = 2 */
@@ -4196,17 +4200,20 @@ static void *raid10_takeover_raid0(struct mddev *mddev, sector_t size, int devs)
 	mddev->new_chunk_sectors = mddev->chunk_sectors;
 	mddev->delta_disks = mddev->raid_disks;
 	mddev->raid_disks *= 2;
-	/* make sure it will be not marked as dirty */
-	mddev->resync_offset = MaxSector;
 	mddev->dev_sectors = size;
 
 	conf = setup_conf(mddev);
 	if (!IS_ERR(conf)) {
+		/* make sure it will be not marked as dirty */
+		mddev->resync_offset = MaxSector;
+
 		rdev_for_each(rdev, mddev)
 			if (rdev->raid_disk >= 0) {
 				rdev->new_raid_disk = rdev->raid_disk * 2;
 				rdev->sectors = size;
 			}
+	} else {
+		mddev->dev_sectors = old_dev_sectors;
 	}
 
 	return conf;
