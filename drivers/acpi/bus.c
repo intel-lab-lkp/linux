@@ -1360,6 +1360,8 @@ static int __init acpi_bus_init(void)
 		goto error1;
 	}
 
+	acpi_quirk_override_broken_methods();
+
 	/*
 	 * ACPI 2.0 requires the EC driver to be loaded and work before the EC
 	 * device is found in the namespace.
