@@ -1079,11 +1079,23 @@ static void flow_offload_queue_work(struct flow_offload_work *offload)
 	}
 }
 
+static bool nf_flow_offload_unsupported(struct flow_offload *flow)
+{
+	if (flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.tun_num ||
+	    flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.tun_num)
+		return true;
+
+	return false;
+}
+
 static struct flow_offload_work *
 nf_flow_offload_work_alloc(struct nf_flowtable *flowtable,
 			   struct flow_offload *flow, unsigned int cmd)
 {
 	struct flow_offload_work *offload;
+
+	if (nf_flow_offload_unsupported(flow))
+		return NULL;
 
 	if (test_and_set_bit(NF_FLOW_PENDING, &flow->flags))
 		return NULL;
@@ -1100,15 +1112,6 @@ nf_flow_offload_work_alloc(struct nf_flowtable *flowtable,
 	INIT_WORK(&offload->work, flow_offload_work_handler);
 
 	return offload;
-}
-
-static bool nf_flow_offload_unsupported(struct flow_offload *flow)
-{
-	if (flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.tun_num ||
-	    flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.tun_num)
-		return true;
-
-	return false;
 }
 
 void nf_flow_offload_refresh(struct nf_flowtable *flowtable,
