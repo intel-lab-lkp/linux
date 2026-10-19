@@ -27,4 +27,7 @@ intel_pfit_mode_valid(struct intel_display *display,
 		      const struct drm_display_mode *mode,
 		      enum intel_output_format output_format,
 		      int num_joined_pipes);
+bool i9xx_pfit_is_one_line_mode(const struct intel_crtc_state *crtc_state);
+u32 i9xx_pfit_vscale_ratio(struct intel_display *display);
+
 #endif /* __INTEL_PFIT_H__ */
