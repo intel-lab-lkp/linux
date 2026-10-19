@@ -1108,6 +1108,12 @@ struct kvm_hv {
 #ifdef CONFIG_KVM_XEN
 /* Xen emulation context */
 struct kvm_xen {
+	/*
+	 * Taken from within kvm->srcu read sections (e.g. by a vCPU
+	 * writing the hypercall page MSR), so never held while waiting
+	 * out a memslot update: the update waits for those read
+	 * sections to quiesce.
+	 */
 	struct mutex xen_lock;
 	u32 xen_version;
 	bool long_mode;
