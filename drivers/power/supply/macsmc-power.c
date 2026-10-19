@@ -584,7 +584,7 @@ static void macsmc_power_critical_work(struct work_struct *wrk)
 		 * Shutdown is now imminent. Kick userspace again and give it some
 		 * brief time to (hopefully) flush what's needed, before forcing.
 		 */
-		hw_protection_trigger("Battery voltage below design minimum", 1500);
+		hw_protection_trigger(PSCR_UNDER_VOLTAGE, 1500);
 	}
 
 	/*
