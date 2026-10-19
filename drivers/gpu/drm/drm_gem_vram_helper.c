@@ -851,6 +851,9 @@ static int drm_vram_mm_init(struct drm_vram_mm *vmm, struct drm_device *dev,
 {
 	int ret;
 
+	if (vram_size < PAGE_SIZE)
+		return -EINVAL;
+
 	vmm->vram_base = vram_base;
 	vmm->vram_size = vram_size;
 
