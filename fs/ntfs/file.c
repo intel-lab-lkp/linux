@@ -927,22 +927,50 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 				&ntfs_iomap_folio_ops, NULL);
 out:
 	if (ret < 0 && ret != -EIOCBQUEUED) {
-		if (ni->initialized_size != old_init_size) {
-			struct ntfs_inode *mrec_ni =
-				ntfs_base_inode(ni);
+		int undo_err = 0;
+		int init_err = 0;
+
+		/* ntfs_attr_set_initialized_size() rejects a resident one. */
+		if (ni->initialized_size != old_init_size &&
+		    NInoNonResident(ni)) {
+			struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
 
 			mutex_lock(&mrec_ni->mrec_lock);
-			ntfs_attr_set_initialized_size(ni, old_init_size);
+			init_err = ntfs_attr_set_initialized_size(ni,
+					old_init_size);
 			mutex_unlock(&mrec_ni->mrec_lock);
+			if (init_err && !undo_err)
+				undo_err = init_err;
 		}
 		if (ni->data_size != old_data_size) {
-			struct ntfs_inode *mrec_ni =
-				ntfs_base_inode(ni);
+			struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
+			int data_err = 0;
 
 			truncate_setsize(vi, old_data_size);
-			mutex_lock(&mrec_ni->mrec_lock);
-			ntfs_attr_truncate(ni, old_data_size);
-			mutex_unlock(&mrec_ni->mrec_lock);
+			/*
+			 * ntfs_attr_truncate() rejects a compressed one.
+			 * Skip it also after a failed initialized size
+			 * rollback: the shrunk data size would stay below
+			 * the initialized size, which the loader rejects.
+			 */
+			if (!NInoCompressed(ni) && !init_err) {
+				mutex_lock(&mrec_ni->mrec_lock);
+				data_err = ntfs_attr_truncate(ni,
+						old_data_size);
+				mutex_unlock(&mrec_ni->mrec_lock);
+			}
+			if (data_err && !undo_err)
+				undo_err = data_err;
+		}
+		if (ni->data_size != old_data_size && NInoCompressed(ni))
+			ntfs_warning(vi->i_sb,
+				     "cannot roll back the compressed data size");
+		if (undo_err) {
+			/* The new sizes stay in the dirty MFT record. */
+			NVolSetErrors(vol);
+			ntfs_error(vi->i_sb,
+				   "Failed to roll back the size update: %d",
+				   undo_err);
 		}
 	}
 out_lock:
