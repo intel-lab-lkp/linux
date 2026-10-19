@@ -1021,6 +1021,7 @@ void intel_rps_dec_waiters(struct intel_rps *rps)
 void intel_rps_boost(struct i915_request *rq)
 {
 	struct intel_guc_slpc *slpc;
+	struct intel_rps *rps;
 
 	if (i915_request_signaled(rq) || i915_request_has_waitboost(rq))
 		return;
@@ -1030,34 +1031,35 @@ void intel_rps_boost(struct i915_request *rq)
 		return;
 
 	/* Serializes with i915_request_retire() */
-	if (!test_and_set_bit(I915_FENCE_FLAG_BOOST, &rq->fence.flags)) {
-		struct intel_rps *rps = &READ_ONCE(rq->engine)->gt->rps;
+	if (test_and_set_bit(I915_FENCE_FLAG_BOOST, &rq->fence.flags))
+		return;
 
-		if (rps_uses_slpc(rps)) {
-			slpc = rps_to_slpc(rps);
+	rps = &READ_ONCE(rq->engine)->gt->rps;
 
-			/* Waitboost should not be done with power saving profile */
-			if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
-				return;
+	if (rps_uses_slpc(rps)) {
+		slpc = rps_to_slpc(rps);
 
-			/* Return if old value is non zero */
-			if (!atomic_fetch_inc(&slpc->num_waiters)) {
-				/*
-				 * Skip queuing boost work if frequency is already boosted,
-				 * but still increment num_waiters.
-				 */
-				if (slpc->min_freq_softlimit >= slpc->boost_freq)
-					return;
-
-				GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
-					 rq->fence.context, rq->fence.seqno);
-				queue_work(rps_to_gt(rps)->i915->unordered_wq,
-					   &slpc->boost_work);
-			}
-
+		/* Waitboost should not be done with power saving profile */
+		if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
 			return;
-		}
 
+		/* Return if old value is non zero */
+		if (atomic_fetch_inc(&slpc->num_waiters))
+			return;
+
+		/*
+		 * Skip queuing boost work if frequency is already boosted,
+		 * but still increment num_waiters.
+		 */
+		if (slpc->min_freq_softlimit >= slpc->boost_freq)
+			return;
+
+		GT_TRACE(rps_to_gt(rps), "boost fence:%llx:%llx\n",
+			 rq->fence.context, rq->fence.seqno);
+
+		queue_work(rps_to_gt(rps)->i915->unordered_wq,
+			   &slpc->boost_work);
+	} else {
 		if (atomic_fetch_inc(&rps->num_waiters))
 			return;
 
