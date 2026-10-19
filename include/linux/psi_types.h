@@ -197,6 +197,7 @@ struct psi_group {
 	struct list_head rtpoll_triggers;
 	u32 rtpoll_nr_triggers[NR_PSI_STATES - 1];
 	u32 rtpoll_states;
+	u32 rtpoll_pending_states;
 	u64 rtpoll_min_period;
 
 	/* Total stall times at the start of RT polling monitor activation */
