@@ -22,9 +22,14 @@ use crate::{
 };
 
 /// API handle for the auxiliary bus child drivers to interact with nova-core.
-pub struct NovaCoreApi<'bound> {
-    pub(crate) gpu: Pin<&'bound Gpu<'bound>>,
-    pub(crate) pdev: &'bound pci::Device<Bound>,
+#[pin_data]
+pub struct NovaCoreApi<'gpu>
+where
+    exists<'bar>: 'gpu,
+{
+    #[uses('bar: invariant)]
+    pub(crate) gpu: Pin<&'gpu Gpu<'bar>>,
+    pub(crate) pdev: &'gpu pci::Device<Bound>,
 }
 
 impl NovaCoreApi<'_> {
@@ -36,12 +41,12 @@ impl NovaCoreApi<'_> {
 
     /// Returns the GPU [`GetGspStaticInfoReply`].
     pub fn gsp_static_info(&self) -> &GetGspStaticInfoReply {
-        &self.gpu.gsp_static_info
+        self.with_gpu(|gpu| &gpu.gsp_static_info)
     }
 
     /// Returns the GPU [`Spec`].
     pub fn spec(&self) -> &Spec {
-        &self.gpu.spec
+        self.with_gpu(|gpu| &gpu.spec)
     }
 
     /// Returns the size of the PCIe BAR used for accessing VRAM, typically
