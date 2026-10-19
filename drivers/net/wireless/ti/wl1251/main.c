@@ -481,6 +481,8 @@ static int wl1251_op_add_interface(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif)
 {
 	struct wl1251 *wl = hw->priv;
+	u8 old_mac_addr[ETH_ALEN];
+	u8 old_bss_type;
 	int ret = 0;
 
 	vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER |
@@ -496,7 +498,8 @@ static int wl1251_op_add_interface(struct ieee80211_hw *hw,
 		goto out;
 	}
 
-	wl->vif = vif;
+	memcpy(old_mac_addr, wl->mac_addr, ETH_ALEN);
+	old_bss_type = wl->bss_type;
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_STATION:
@@ -507,7 +510,7 @@ static int wl1251_op_add_interface(struct ieee80211_hw *hw,
 		break;
 	default:
 		ret = -EOPNOTSUPP;
-		goto out;
+		goto restore;
 	}
 
 	if (!ether_addr_equal_unaligned(wl->mac_addr, vif->addr)) {
@@ -515,8 +518,16 @@ static int wl1251_op_add_interface(struct ieee80211_hw *hw,
 		SET_IEEE80211_PERM_ADDR(wl->hw, wl->mac_addr);
 		ret = wl1251_acx_station_id(wl);
 		if (ret < 0)
-			goto out;
+			goto restore;
 	}
+
+	wl->vif = vif;
+	goto out;
+
+restore:
+	wl->bss_type = old_bss_type;
+	memcpy(wl->mac_addr, old_mac_addr, ETH_ALEN);
+	SET_IEEE80211_PERM_ADDR(wl->hw, wl->mac_addr);
 
 out:
 	mutex_unlock(&wl->mutex);
