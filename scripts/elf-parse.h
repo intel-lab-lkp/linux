@@ -330,6 +330,7 @@ struct elf_file {
 	const char *shstrtab;
 	Elf_Shdr *symtab;
 	const char *strtab;
+	size_t strtab_size;
 	size_t nr_syms;
 };
 
@@ -354,6 +355,19 @@ static inline Elf_Sym *elf_symbol(const struct elf_file *elf, size_t index)
 
 	return (Elf_Sym *)(base + shdr_offset(elf->symtab) +
 			   index * shdr_entsize(elf->symtab));
+}
+
+/*
+ * The name of a symbol, or NULL when st_name points outside the string table.
+ * elf_open_ro() has checked that the table is inside the mapping and ends in a
+ * NUL, so a name that starts inside it also ends inside it.
+ */
+static inline const char *elf_symbol_name(const struct elf_file *elf,
+					  Elf_Sym *sym)
+{
+	size_t offset = sym_name(sym);
+
+	return offset < elf->strtab_size ? elf->strtab + offset : NULL;
 }
 
 #endif /* _SCRIPTS_ELF_PARSE_H */
