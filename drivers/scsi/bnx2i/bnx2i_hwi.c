@@ -189,13 +189,16 @@ int bnx2i_arm_cq_event_coalescing(struct bnx2i_endpoint *ep, u8 action)
  * Copies RQ buffer contents from shared (DMA'able) memory region to
  *	driver buffer. RQ is used to DMA unsolicitated iscsi pdu's and
  *	scsi sense info
+ *
+ * Return: number of bytes copied, which is @len capped at one RQ entry.
  */
-void bnx2i_get_rq_buf(struct bnx2i_conn *bnx2i_conn, char *ptr, int len)
+u32 bnx2i_get_rq_buf(struct bnx2i_conn *bnx2i_conn, char *ptr, u32 len)
 {
 	if (!bnx2i_conn->ep->qp.rqe_left)
-		return;
+		return 0;
 
 	bnx2i_conn->ep->qp.rqe_left--;
+	len = min_t(u32, len, BNX2I_RQ_WQE_SIZE);
 	memcpy(ptr, (u8 *) bnx2i_conn->ep->qp.rq_cons_qe, len);
 	if (bnx2i_conn->ep->qp.rq_cons_qe == bnx2i_conn->ep->qp.rq_last_qe) {
 		bnx2i_conn->ep->qp.rq_cons_qe = bnx2i_conn->ep->qp.rq_first_qe;
@@ -204,6 +207,8 @@ void bnx2i_get_rq_buf(struct bnx2i_conn *bnx2i_conn, char *ptr, int len)
 		bnx2i_conn->ep->qp.rq_cons_qe++;
 		bnx2i_conn->ep->qp.rq_cons_idx++;
 	}
+
+	return len;
 }
 
 
@@ -1794,10 +1799,12 @@ static void bnx2i_process_reject_mesg(struct iscsi_session *session,
 	struct iscsi_conn *conn = bnx2i_conn->cls_conn->dd_data;
 	struct bnx2i_reject_msg *reject;
 	struct iscsi_reject *hdr;
+	u32 data_len = 0;
 
 	reject = (struct bnx2i_reject_msg *) cqe;
 	if (reject->data_length) {
-		bnx2i_get_rq_buf(bnx2i_conn, conn->data, reject->data_length);
+		data_len = bnx2i_get_rq_buf(bnx2i_conn, conn->data,
+					    reject->data_length);
 		bnx2i_put_rq_buf(bnx2i_conn, 1);
 	} else
 		bnx2i_unsol_pdu_adjust_rq(bnx2i_conn);
@@ -1807,12 +1814,12 @@ static void bnx2i_process_reject_mesg(struct iscsi_session *session,
 	memset(hdr, 0, sizeof(struct iscsi_hdr));
 	hdr->opcode = reject->op_code;
 	hdr->reason = reject->reason;
-	hton24(hdr->dlength, reject->data_length);
+	hton24(hdr->dlength, data_len);
 	hdr->max_cmdsn = cpu_to_be32(reject->max_cmd_sn);
 	hdr->exp_cmdsn = cpu_to_be32(reject->exp_cmd_sn);
 	hdr->ffffffff = cpu_to_be32(RESERVED_ITT);
 	__iscsi_complete_pdu(conn, (struct iscsi_hdr *)hdr, conn->data,
-			     reject->data_length);
+			     data_len);
 	spin_unlock(&session->back_lock);
 }
 

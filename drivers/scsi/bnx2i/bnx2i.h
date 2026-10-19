@@ -820,7 +820,7 @@ struct bnx2i_hba *bnx2i_find_hba_for_cnic(struct cnic_dev *cnic);
 struct bnx2i_hba *bnx2i_alloc_hba(struct cnic_dev *cnic);
 void bnx2i_free_hba(struct bnx2i_hba *hba);
 
-void bnx2i_get_rq_buf(struct bnx2i_conn *conn, char *ptr, int len);
+u32 bnx2i_get_rq_buf(struct bnx2i_conn *conn, char *ptr, u32 len);
 void bnx2i_put_rq_buf(struct bnx2i_conn *conn, int count);
 
 void bnx2i_iscsi_unmap_sg_list(struct bnx2i_cmd *cmd);
