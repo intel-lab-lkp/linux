@@ -1008,10 +1008,6 @@ void intel_rps_dec_waiters(struct intel_rps *rps)
 	if (rps_uses_slpc(rps)) {
 		slpc = rps_to_slpc(rps);
 
-		/* Don't decrement num_waiters for req where increment was skipped */
-		if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
-			return;
-
 		intel_guc_slpc_dec_waiters(slpc);
 	} else {
 		atomic_dec(&rps->num_waiters);
@@ -1038,10 +1034,6 @@ void intel_rps_boost(struct i915_request *rq)
 
 	if (rps_uses_slpc(rps)) {
 		slpc = rps_to_slpc(rps);
-
-		/* Waitboost should not be done with power saving profile */
-		if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
-			return;
 
 		if (!intel_guc_slpc_boost(slpc))
 			return;

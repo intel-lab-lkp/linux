@@ -835,6 +835,10 @@ done:
 
 void intel_guc_slpc_dec_waiters(struct intel_guc_slpc *slpc)
 {
+	/* Don't decrement num_waiters for req where increment was skipped */
+	if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
+		return;
+
 	/*
 	 * Return min back to the softlimit.
 	 * This is called during request retire,
@@ -849,6 +853,10 @@ void intel_guc_slpc_dec_waiters(struct intel_guc_slpc *slpc)
 
 bool intel_guc_slpc_boost(struct intel_guc_slpc *slpc)
 {
+	/* Waitboost should not be done with power saving profile */
+	if (slpc->power_profile == SLPC_POWER_PROFILES_POWER_SAVING)
+		return false;
+
 	/* Return if old value is non zero */
 	if (atomic_fetch_inc(&slpc->num_waiters))
 		return false;
