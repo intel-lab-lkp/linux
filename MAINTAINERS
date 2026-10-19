@@ -23089,6 +23089,7 @@ M:	Frank van de Pol <fvdpol@gmail.com>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
 W:	https://github.com/fvdpol/alsa-jockey3
+F:	Documentation/sound/cards/jockey3.rst
 F:	sound/usb/jockey3/
 
 REGISTER MAP ABSTRACTION
