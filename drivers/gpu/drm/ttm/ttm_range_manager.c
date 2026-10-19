@@ -184,6 +184,9 @@ int ttm_range_man_init_nocheck(struct ttm_device *bdev,
 	struct ttm_resource_manager *man;
 	struct ttm_range_manager *rman;
 
+	if (!p_size)
+		return -EINVAL;
+
 	rman = kzalloc_obj(*rman);
 	if (!rman)
 		return -ENOMEM;
