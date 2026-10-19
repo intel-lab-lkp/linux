@@ -908,6 +908,10 @@ intel_dp_dsc_get_slice_config(const struct intel_connector *connector,
 		drm_dp_dsc_sink_slice_count_mask(connector->dp.dsc_dpcd, is_edp);
 	int slices_per_pipe;
 
+	/* A 0 minimum slice count means DSC isn't supported for the mode. */
+	if (!min_slice_count)
+		return false;
+
 	/*
 	 * Find the closest match to the valid slice count values
 	 *
