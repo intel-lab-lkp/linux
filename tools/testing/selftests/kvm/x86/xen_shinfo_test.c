@@ -350,7 +350,14 @@ static void guest_code(void)
 	p = (struct sched_poll) {
 		.ports = ports,
 		.nr_ports = 1,
-		.timeout = 0
+		/*
+		 * The poll must have a timeout: if the timer event is dropped
+		 * while we are already blocked in the poll, nothing else will
+		 * ever wake us, and the recovery protocol below could never
+		 * run. (As with TEST_POLL_TIMEOUT above, KVM treats the
+		 * timeout as relative.)
+		 */
+		.timeout = 10000000,
 	};
 
 wait_for_timer:
