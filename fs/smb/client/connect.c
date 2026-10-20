@@ -1147,6 +1147,12 @@ clean_demultiplex_info(struct TCP_Server_Info *server)
 		 */
 	}
 
+	cifs_crypto_secmech_release(server);
+
+	kfree_sensitive(server->session_key.response);
+	server->session_key.response = NULL;
+	server->session_key.len = 0;
+
 	put_net(cifs_net_ns(server));
 	kfree(server->leaf_fullpath);
 	kfree(server->hostname);
@@ -1733,17 +1739,12 @@ cifs_put_tcp_session(struct TCP_Server_Info *server, int from_reconnect)
 	if (SERVER_IS_CHAN(server))
 		cifs_put_tcp_session(server->primary_server, from_reconnect);
 
+	task = xchg(&server->tsk, NULL);
+
 	spin_lock(&server->srv_lock);
 	server->tcpStatus = CifsExiting;
 	spin_unlock(&server->srv_lock);
 
-	cifs_crypto_secmech_release(server);
-
-	kfree_sensitive(server->session_key.response);
-	server->session_key.response = NULL;
-	server->session_key.len = 0;
-
-	task = xchg(&server->tsk, NULL);
 	if (task)
 		send_sig(SIGKILL, task, 1);
 }
