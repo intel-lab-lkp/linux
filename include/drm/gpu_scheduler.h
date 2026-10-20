@@ -121,22 +121,11 @@ struct drm_sched_entity {
 	struct drm_sched_entity_stats	*stats;
 
 	/**
-	 * @sched_list:
+	 * @max_sched_list:
 	 *
-	 * A list of schedulers (struct drm_gpu_scheduler).  Jobs from this entity can
-	 * be scheduled on any scheduler on this list.
-	 *
-	 * This can be modified by calling drm_sched_entity_modify_sched().
-	 * Locking is entirely up to the driver, see the above function for more
-	 * details.
-	 *
-	 * This will be set to NULL if &num_sched_list equals 1 and @rq has been
-	 * set already.
-	 *
-	 * FIXME: This means priority changes through
-	 * drm_sched_entity_set_priority() will be lost henceforth in this case.
+	 * Maximum number of drm_gpu_schedulers in the @sched_list.
 	 */
-	struct drm_gpu_scheduler        **sched_list;
+	unsigned int                    max_sched_list;
 
 	/**
 	 * @num_sched_list:
@@ -245,7 +234,37 @@ struct drm_sched_entity {
 	 */
 	struct rb_node			rb_tree_node;
 
+	union {
+		/**
+		 * @__sched__:
+		 *
+		 * Built-in storage for callers who only need a single slot.
+		 *
+		 * MUST NOT be accessed.
+		 */
+		struct drm_gpu_scheduler 	*__sched__;
+
+		/**
+		 * @sched_list:
+		 *
+		 * Flexible array of schedulers this entity can pick from, with
+		 * the driver reponsibility to size the array correctly at
+		 * declaration and initialization time, and populate the array
+		 * via drm_sched_entity_init() and/or
+		 * drm_sched_entity_modify_sched().
+		 *
+		 * It can be modified by calling
+		 * drm_sched_entity_modify_sched().
+		 */
+		DECLARE_FLEX_ARRAY(struct drm_gpu_scheduler *, sched_list);
+	};
 };
+
+#define DECLARE_DRM_SCHED_ENTITY_WITH_STORAGE(name, listname, max_scheds) \
+struct { \
+	struct drm_sched_entity (name); \
+	struct drm_gpu_scheduler *(listname)[(max_scheds)]; \
+}
 
 /**
  * struct drm_sched_rq - queue of entities to be scheduled.
@@ -708,12 +727,52 @@ static inline bool drm_sched_invalidate_job(struct drm_sched_job *s_job,
 }
 
 /* Entities */
-
-int drm_sched_entity_init(struct drm_sched_entity *entity,
+int __drm_sched_entity_init(struct drm_sched_entity *entity,
 			  enum drm_sched_priority priority,
 			  struct drm_gpu_scheduler **sched_list,
+			  unsigned int max_sched_list,
 			  unsigned int num_sched_list,
 			  atomic_t *guilty);
+
+/**
+ * drm_sched_entity_init - Init a context entity used by scheduler when
+ * submit to HW ring.
+ *
+ * @entity: scheduler entity to init
+ * @priority: priority of the entity
+ * @sched_list: the list of drm scheds on which jobs from this
+ *           entity can be submitted
+ * @num_sched_list: number of drm sched in sched_list
+ * @guilty: atomic_t set to 1 when a job on this queue
+ *          is found to be guilty causing a timeout
+ *
+ * Note that the &sched_list must have exactly one element to schedule the
+ * entity.
+ *
+ * The individual drm_gpu_scheduler pointers have borrow semantics, ie.
+ * they must remain valid during entities lifetime, while the containing
+ * array can be freed after this call returns.
+ *
+ * For changing @priority later on at runtime see
+ * drm_sched_entity_set_priority(). For changing the set of schedulers
+ * @sched_list at runtime see drm_sched_entity_modify_sched().
+ *
+ * An entity is cleaned up by calling drm_sched_entity_fini(). See also
+ * drm_sched_entity_destroy().
+ *
+ * Returns 0 on success or a negative error code on failure.
+ */
+static inline int
+drm_sched_entity_init(struct drm_sched_entity *entity,
+		      enum drm_sched_priority priority,
+		      struct drm_gpu_scheduler **sched_list,
+		      unsigned int num_sched_list,
+		      atomic_t *guilty)
+{
+	return __drm_sched_entity_init(entity, priority, sched_list, 1,
+				       num_sched_list, guilty);
+}
+
 long drm_sched_entity_flush(struct drm_sched_entity *entity, long timeout);
 void drm_sched_entity_kill(struct drm_sched_entity *entity);
 void drm_sched_entity_fini(struct drm_sched_entity *entity);

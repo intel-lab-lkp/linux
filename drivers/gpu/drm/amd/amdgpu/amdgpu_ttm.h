@@ -30,6 +30,7 @@
 #include "amdgpu_vram_mgr.h"
 #include "amdgpu_hmm.h"
 #include "amdgpu_gmc.h"
+#include "amdgpu_sdma_types.h"
 
 #define AMDGPU_PL_GDS		(TTM_PL_PRIV + 0)
 #define AMDGPU_PL_GWS		(TTM_PL_PRIV + 1)
@@ -55,7 +56,7 @@ struct amdgpu_gtt_mgr {
 };
 
 struct amdgpu_ttm_buffer_entity {
-	struct drm_sched_entity base;
+	DECLARE_DRM_SCHED_ENTITY_WITH_STORAGE(base, sched_list, AMDGPU_MAX_SDMA_INSTANCES);
 	struct mutex		lock;
 	struct drm_mm_node	gart_node;
 	u64			gart_window_offs[2];

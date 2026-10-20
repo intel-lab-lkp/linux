@@ -91,18 +91,24 @@ ktime_t drm_sched_entity_stats_job_add_gpu_time(struct drm_sched_job *job)
 }
 
 /**
- * drm_sched_entity_init - Init a context entity used by scheduler when
+ * __drm_sched_entity_init - Init a context entity used by scheduler when
  * submit to HW ring.
  *
  * @entity: scheduler entity to init
  * @priority: priority of the entity
  * @sched_list: the list of drm scheds on which jobs from this
  *           entity can be submitted
+ * @max_sched_list: the number of driver provided @sched_list slots
  * @num_sched_list: number of drm sched in sched_list
  * @guilty: atomic_t set to 1 when a job on this queue
  *          is found to be guilty causing a timeout
  *
- * Note that the &sched_list must have at least one element to schedule the entity.
+ * Note that the &sched_list must have at least one element to schedule the
+ * entity.
+ *
+ * The individual drm_gpu_scheduler pointers have borrow semantics, ie.
+ * they must remain valid during entities lifetime, while the containing
+ * array can be freed after this call returns.
  *
  * For changing @priority later on at runtime see
  * drm_sched_entity_set_priority(). For changing the set of schedulers
@@ -113,15 +119,17 @@ ktime_t drm_sched_entity_stats_job_add_gpu_time(struct drm_sched_job *job)
  *
  * Returns 0 on success or a negative error code on failure.
  */
-int drm_sched_entity_init(struct drm_sched_entity *entity,
+int __drm_sched_entity_init(struct drm_sched_entity *entity,
 			  enum drm_sched_priority priority,
 			  struct drm_gpu_scheduler **sched_list,
+			  unsigned int max_sched_list,
 			  unsigned int num_sched_list,
 			  atomic_t *guilty)
 {
 	unsigned int i;
 
-	if (!entity || !sched_list || !num_sched_list)
+	if (!entity || !sched_list || !num_sched_list ||
+	    num_sched_list > max_sched_list)
 		return -EINVAL;
 
 	for (i = 0; i < num_sched_list; i++) {
@@ -138,8 +146,6 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 	INIT_LIST_HEAD(&entity->list);
 	entity->guilty = guilty;
 	entity->last_user = current->group_leader;
-	entity->num_sched_list = num_sched_list;
-	entity->sched_list = num_sched_list > 1 ? sched_list : NULL;
 	RB_CLEAR_NODE(&entity->rb_tree_node);
 
 	if (priority >= sched_list[0]->num_user_rqs) {
@@ -159,17 +165,20 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 	entity->priority = priority;
 	entity->rq_priority = drm_sched_policy == DRM_SCHED_POLICY_FAIR ?
 			      DRM_SCHED_PRIORITY_KERNEL : priority;
-	entity->rq = sched_list[0]->sched_rq[entity->rq_priority];
 
 	spin_lock_init(&entity->lock);
 	spsc_queue_init(&entity->job_queue);
+
+	entity->max_sched_list = max_sched_list;
+	drm_sched_entity_modify_sched(entity, sched_list, num_sched_list);
+	drm_sched_entity_select_rq(entity);
 
 	atomic_set(&entity->fence_seq, 0);
 	entity->fence_context = dma_fence_context_alloc(2);
 
 	return 0;
 }
-EXPORT_SYMBOL(drm_sched_entity_init);
+EXPORT_SYMBOL(__drm_sched_entity_init);
 
 /**
  * drm_sched_entity_modify_sched - Modify sched of an entity
@@ -178,20 +187,28 @@ EXPORT_SYMBOL(drm_sched_entity_init);
  *		 existing entity->sched_list
  * @num_sched_list: number of drm sched in sched_list
  *
+ * The individual drm_gpu_scheduler pointers have borrow semantics, ie.
+ * they must remain valid during entities lifetime, while the containing
+ * array can be freed after this call returns.
+ *
  * Note that this must be called under the same common lock for @entity as
  * drm_sched_job_arm() and drm_sched_entity_push_job(), or the driver needs to
  * guarantee through some other means that this is never called while new jobs
  * can be pushed to @entity.
  */
 void drm_sched_entity_modify_sched(struct drm_sched_entity *entity,
-				    struct drm_gpu_scheduler **sched_list,
-				    unsigned int num_sched_list)
+				   struct drm_gpu_scheduler **sched_list,
+				   unsigned int num_sched_list)
 {
-	WARN_ON(!num_sched_list || !sched_list);
+	WARN_ON_ONCE(!num_sched_list || !sched_list);
+
+	if (WARN_ON_ONCE(num_sched_list > entity->max_sched_list))
+		num_sched_list = entity->max_sched_list;
 
 	spin_lock(&entity->lock);
-	entity->sched_list = sched_list;
 	entity->num_sched_list = num_sched_list;
+	memmove(entity->sched_list, sched_list,
+		sizeof(*sched_list) * num_sched_list);
 	spin_unlock(&entity->lock);
 }
 EXPORT_SYMBOL(drm_sched_entity_modify_sched);
@@ -577,10 +594,6 @@ void drm_sched_entity_select_rq(struct drm_sched_entity *entity)
 	struct drm_gpu_scheduler *sched;
 	struct drm_sched_rq *rq;
 
-	/* single possible engine and already selected */
-	if (!entity->sched_list)
-		return;
-
 	/* queue non-empty, stay on the same engine */
 	if (spsc_queue_count(&entity->job_queue))
 		return;
@@ -603,9 +616,6 @@ void drm_sched_entity_select_rq(struct drm_sched_entity *entity)
 		drm_sched_rq_remove_entity(entity->rq, entity);
 		entity->rq = rq;
 	}
-
-	if (entity->num_sched_list == 1)
-		entity->sched_list = NULL;
 
 out:
 	spin_unlock(&entity->lock);

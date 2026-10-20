@@ -325,8 +325,8 @@ struct amdgpu_vm {
 	struct dma_fence	*last_update;
 
 	/* Scheduler entities for page table updates */
-	struct drm_sched_entity	immediate;
-	struct drm_sched_entity	delayed;
+	DECLARE_DRM_SCHED_ENTITY_WITH_STORAGE(immediate, immediate_sched_list, AMDGPU_MAX_SDMA_INSTANCES);
+	DECLARE_DRM_SCHED_ENTITY_WITH_STORAGE(delayed, delayed_sched_list, AMDGPU_MAX_SDMA_INSTANCES);
 
 	/* Last finished delayed update */
 	atomic64_t		tlb_seq;

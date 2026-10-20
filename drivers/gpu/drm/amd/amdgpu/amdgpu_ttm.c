@@ -2087,7 +2087,9 @@ static int amdgpu_ttm_buffer_entity_init(struct amdgpu_gtt_mgr *mgr,
 	if (ARRAY_SIZE(entity->gart_window_offs) < num_gart_windows)
 		return -EINVAL;
 
-	r = drm_sched_entity_init(&entity->base, prio, scheds, num_schedulers, NULL);
+	r = __drm_sched_entity_init(&entity->base, prio, scheds,
+				    ARRAY_SIZE(entity->sched_list),
+				    num_schedulers, NULL);
 	if (r)
 		return r;
 

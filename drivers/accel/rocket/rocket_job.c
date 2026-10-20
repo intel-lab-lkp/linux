@@ -533,18 +533,21 @@ void rocket_job_fini(struct rocket_core *core)
 int rocket_job_open(struct rocket_file_priv *rocket_priv)
 {
 	struct rocket_device *rdev = rocket_priv->rdev;
-	struct drm_gpu_scheduler **scheds = kmalloc_objs(*scheds,
-							 rdev->num_cores);
+	unsigned int num_cores = rdev->num_cores;
 	unsigned int core;
 	int ret;
 
-	for (core = 0; core < rdev->num_cores; core++)
-		scheds[core] = &rdev->cores[core].sched;
+	if (WARN_ON_ONCE(num_cores > ARRAY_SIZE(rocket_priv->sched_list)))
+		return -EINVAL;
 
-	ret = drm_sched_entity_init(&rocket_priv->sched_entity,
-				    DRM_SCHED_PRIORITY_NORMAL,
-				    scheds,
-				    rdev->num_cores, NULL);
+	for (core = 0; core < num_cores; core++)
+		rocket_priv->sched_list[core] = &rdev->cores[core].sched;
+
+	ret = __drm_sched_entity_init(&rocket_priv->sched_entity,
+				      DRM_SCHED_PRIORITY_NORMAL,
+				      rocket_priv->sched_list,
+				      ARRAY_SIZE(rocket_priv->sched_list),
+				      num_cores, NULL);
 	if (WARN_ON(ret))
 		return ret;
 
@@ -555,7 +558,6 @@ void rocket_job_close(struct rocket_file_priv *rocket_priv)
 {
 	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
 
-	kfree(entity->sched_list);
 	drm_sched_entity_destroy(entity);
 }
 

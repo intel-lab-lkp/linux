@@ -255,8 +255,9 @@ static int amdgpu_ctx_init_entity(struct amdgpu_ctx *ctx, u32 hw_ip,
 		num_scheds = 1;
 	}
 
-	r = drm_sched_entity_init(&entity->entity, drm_prio, scheds, num_scheds,
-				  NULL);
+	r = __drm_sched_entity_init(&entity->entity, drm_prio, scheds,
+				    ARRAY_SIZE(entity->sched_list), num_scheds,
+				    NULL);
 	if (r)
 		goto error_free_entity;
 

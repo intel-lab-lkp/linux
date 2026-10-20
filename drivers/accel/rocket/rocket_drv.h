@@ -23,7 +23,7 @@ struct rocket_file_priv {
 	struct drm_mm mm;
 	struct mutex mm_lock;
 
-	struct drm_sched_entity sched_entity;
+	DECLARE_DRM_SCHED_ENTITY_WITH_STORAGE(sched_entity, sched_list, 3);
 };
 
 struct rocket_iommu_domain *rocket_iommu_domain_get(struct rocket_file_priv *rocket_priv);
