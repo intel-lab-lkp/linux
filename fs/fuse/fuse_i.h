@@ -509,6 +509,9 @@ struct fuse_conn {
 	 */
 	unsigned atomic_o_trunc:1;
 
+	/** @excl_create: Create requests check for an existing name */
+	unsigned excl_create:1;
+
 	/**
 	 * @export_support: Filesystem supports NFS exporting.
 	 * Only set in INIT
