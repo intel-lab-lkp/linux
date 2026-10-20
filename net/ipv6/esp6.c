@@ -943,6 +943,14 @@ static int esp6_input(struct xfrm_state *x, struct sk_buff *skb)
 	}
 
 skip_cow:
+	if (x->encap && x->encap->encap_type == TCP_ENCAP_ESPINTCP) {
+		struct sk_buff *iter;
+
+		skb_gso_reset(skb);
+		skb_walk_frags(skb, iter)
+			skb_gso_reset(iter);
+	}
+
 	ret = -ENOMEM;
 	tmp = esp_alloc_tmp(aead, nfrags, seqhilen);
 	if (!tmp)
