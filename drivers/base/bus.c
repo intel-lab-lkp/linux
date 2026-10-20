@@ -775,28 +775,23 @@ int bus_add_driver(struct device_driver *drv)
 	}
 
 	error = driver_create_file(drv, &driver_attr_uevent);
-	if (error) {
-		printk(KERN_ERR "%s: uevent attr (%s) failed\n",
-			__func__, drv->name);
-	}
+	if (error)
+		goto out_remove_module;
+
 	error = driver_add_groups(drv, sp->bus->drv_groups);
-	if (error) {
-		/* How the hell do we get out of this pickle? Give up */
-		printk(KERN_ERR "%s: driver_add_groups(%s) failed\n",
-			__func__, drv->name);
-	}
+	if (error)
+		goto out_remove_module;
 
 	if (!drv->suppress_bind_attrs) {
 		error = add_bind_files(drv);
-		if (error) {
-			/* Ditto */
-			printk(KERN_ERR "%s: add_bind_files(%s) failed\n",
-				__func__, drv->name);
-		}
+		if (error)
+			goto out_remove_module;
 	}
 
 	return 0;
 
+out_remove_module:
+	module_remove_driver(drv);
 out_detach:
 	driver_detach(drv);
 out_del_list:
