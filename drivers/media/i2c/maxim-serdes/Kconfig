@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 config VIDEO_MAXIM_SERDES
-	tristate "Maxim GMSL2/3 Serializer and Deserializer support"
+	tristate "Maxim GMSL2/3 Serializer and Deserializer support" if COMPILE_TEST
 	depends on VIDEO_DEV
 	depends on I2C
 	select I2C_ATR
