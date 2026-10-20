@@ -7412,6 +7412,8 @@ static void intel_atomic_dsb_prepare(struct intel_atomic_state *state,
 				     struct intel_crtc *crtc)
 {
 	struct intel_display *display = to_intel_display(state);
+	const struct intel_crtc_state *old_crtc_state =
+		intel_atomic_get_old_crtc_state(state, crtc);
 	struct intel_crtc_state *new_crtc_state =
 		intel_atomic_get_new_crtc_state(state, crtc);
 
@@ -7437,6 +7439,15 @@ static void intel_atomic_dsb_prepare(struct intel_atomic_state *state,
 		(DISPLAY_VER(display) >= 20 || !new_crtc_state->has_psr) &&
 		!intel_crtc_needs_modeset(new_crtc_state) &&
 		!intel_crtc_needs_fastset(new_crtc_state);
+
+	/*
+	 * DSB frame-change notification uses the old CRTC state, whereas
+	 * DSB wait handling uses the new policy. Change the notification
+	 * mechanism on the CPU path before programming the planes.
+	 */
+	if (intel_psr_use_trans_push(old_crtc_state) !=
+	    intel_psr_use_trans_push(new_crtc_state))
+		new_crtc_state->use_dsb = false;
 
 	intel_color_prepare_commit(state, crtc);
 }

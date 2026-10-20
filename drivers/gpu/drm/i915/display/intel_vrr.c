@@ -758,7 +758,7 @@ static u32 trans_vrr_push(const struct intel_crtc_state *crtc_state,
 	if (send_push)
 		trans_vrr_push |= TRANS_PUSH_SEND;
 
-	if (HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display))
+	if (intel_psr_use_trans_push(crtc_state))
 		trans_vrr_push |= LNL_TRANS_PUSH_PSR_PR_EN;
 
 	return trans_vrr_push;
@@ -1057,6 +1057,21 @@ void intel_vrr_psr_frame_change_enable(const struct intel_crtc_state *crtc_state
 
 	intel_de_write(display, TRANS_PUSH(display, cpu_transcoder),
 		       trans_vrr_push(crtc_state, false));
+}
+
+void intel_vrr_psr_frame_change_update(const struct intel_crtc_state *old_crtc_state,
+				       const struct intel_crtc_state *new_crtc_state)
+{
+	struct intel_display *display = to_intel_display(old_crtc_state);
+	enum transcoder cpu_transcoder = old_crtc_state->cpu_transcoder;
+	u32 push = trans_vrr_push(old_crtc_state, false);
+
+	/* VRR enable/disable has not run yet; preserve the old timing state. */
+	push &= ~LNL_TRANS_PUSH_PSR_PR_EN;
+	if (intel_psr_use_trans_push(new_crtc_state))
+		push |= LNL_TRANS_PUSH_PSR_PR_EN;
+
+	intel_de_write(display, TRANS_PUSH(display, cpu_transcoder), push);
 }
 
 bool intel_vrr_is_fixed_rr(const struct intel_crtc_state *crtc_state)

@@ -3187,6 +3187,12 @@ void intel_psr_pre_plane_update(struct intel_atomic_state *state,
 				wm_optimization_wa(intel_dp, new_crtc_state);
 		}
 
+		if (psr->enabled &&
+		    intel_psr_use_trans_push(old_crtc_state) !=
+		    intel_psr_use_trans_push(new_crtc_state))
+			intel_vrr_psr_frame_change_update(old_crtc_state,
+							  new_crtc_state);
+
 		mutex_unlock(&psr->lock);
 	}
 }
@@ -4660,7 +4666,9 @@ bool intel_psr_use_trans_push(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 
-	return HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display) && crtc_state->has_psr;
+	/* Keep register notifications while any plane remains in async mode. */
+	return HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display) && crtc_state->has_psr &&
+		!crtc_state->uapi.async_flip && !crtc_state->async_flip_planes;
 }
 
 bool intel_psr_pr_async_video_timing_supported(struct intel_dp *intel_dp)
