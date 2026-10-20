@@ -4360,19 +4360,19 @@ bool check_dtroot(dtroot_t *p)
 	}
 
 	/* Validate index validity of stbl array (8 elements)
-	 * Each entry in stbl is a slot index, with valid range: -1 (invalid)
-	 * or 0~8 (slot[0]~slot[8])
+	 * Each entry in stbl is a slot index, with valid range 1~8
+	 * (slot[1]~slot[8], since slot[0] is occupied by the header)
 	 */
 	for (i = 0; i < p->header.nextindex; i++) {
 		int idx = p->header.stbl[i];
 
-		if (unlikely(idx < 0 || idx >= 9)) {
+		if (unlikely(idx < 1 || idx >= 9)) {
 			jfs_err("Bad index:%d of stbl[%d] in dtroot\n", idx, i);
 			return false; /* stbl entry points out of slot array range */
 		}
 
-		/* Check for duplicate valid indices (skip check for idx=0) */
-		if (unlikely(idx && __test_and_set_bit(idx, bitmap))) {
+		/* Check for duplicate indices */
+		if (unlikely(__test_and_set_bit(idx, bitmap))) {
 			jfs_err("Duplicate index:%d in stbl in dtroot\n", idx);
 			return false;
 		}
