@@ -60,6 +60,8 @@ MODULE_DEVICE_TABLE(usb, usbtmc_devices);
  * device's packet boundaries are preserved.
  */
 static const struct usb_device_id usbtmc_packet_io_devices[] = {
+	{ USB_DEVICE(0x1ab1, 0x04ce) },	/* Rigol DS1000Z family */
+	{ USB_DEVICE(0x1ab1, 0x0e11) },	/* Rigol DP800 family */
 	{ USB_DEVICE(0xf4ec, 0x1220) },	/* Siglent SDM4065A-SC */
 	{ } /* terminating entry */
 };
