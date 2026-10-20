@@ -24,6 +24,7 @@ static struct vfsmount *configfs_mount = NULL;
 struct kmem_cache *configfs_dir_cachep;
 static int configfs_mnt_count = 0;
 
+static struct lock_class_key configfs_root_key;
 
 static void configfs_free_inode(struct inode *inode)
 {
@@ -74,6 +75,8 @@ static int configfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (inode) {
 		inode->i_op = &configfs_root_inode_operations;
 		inode->i_fop = &configfs_dir_operations;
+		/* root is never rmdir'd; don't share a class with subsystem dirs */
+		lockdep_set_class(&inode->i_rwsem, &configfs_root_key);
 		/* directory inodes start off with i_nlink == 2 (for "." entry) */
 		inc_nlink(inode);
 	} else {
