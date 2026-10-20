@@ -489,13 +489,15 @@ static struct temp_data *
 init_temp_data(struct platform_data *pdata, unsigned int cpu, int pkg_flag)
 {
 	struct temp_data *tdata;
+	int nr_cores;
 
 	if (!pdata->core_data) {
-		pdata->nr_cores = topology_num_cores_per_package();
+		nr_cores = topology_num_cores_per_package();
 		pdata->core_data = kzalloc_objs(struct temp_data *,
-						pdata->nr_cores);
+						nr_cores);
 		if (!pdata->core_data)
 			return NULL;
+		pdata->nr_cores = nr_cores;
 	}
 
 	tdata = kzalloc_obj(struct temp_data);
@@ -533,9 +535,6 @@ static void destroy_temp_data(struct platform_data *pdata, struct temp_data *tda
 {
 	if (is_pkg_temp_data(tdata)) {
 		pdata->pkg_data = NULL;
-		kfree(pdata->core_data);
-		pdata->core_data = NULL;
-		pdata->nr_cores = 0;
 	} else {
 		pdata->core_data[tdata->index] = NULL;
 		ida_free(&pdata->ida, tdata->index);
@@ -605,7 +604,7 @@ static void
 coretemp_add_core(struct platform_device *pdev, unsigned int cpu, int pkg_flag)
 {
 	if (create_core_data(pdev, cpu, pkg_flag))
-		dev_err(&pdev->dev, "Adding Core %u failed\n", cpu);
+		dev_err_ratelimited(&pdev->dev, "Adding Core %u failed\n", cpu);
 }
 
 static void coretemp_remove_core(struct platform_data *pdata, struct temp_data *tdata)
@@ -714,20 +713,16 @@ static int coretemp_cpu_online(unsigned int cpu)
 		if (IS_ERR(hwmon))
 			return PTR_ERR(hwmon);
 		pdata->hwmon_dev = hwmon;
-
-		/*
-		 * Check whether pkgtemp support is available.
-		 * If so, add interfaces for pkgtemp.
-		 */
-		if (cpu_has(c, X86_FEATURE_PTS))
-			coretemp_add_core(pdev, cpu, 1);
 	}
 
 	/*
-	 * Check whether a housekeeping thread sibling is already online. If
-	 * not, add the interface for this CPU core.
+	 * Add missing package and core interfaces. Besides handling the first
+	 * CPU in the zone, this retries an earlier failed creation attempt.
 	 */
-	if (!cpumask_intersects(&pdata->cpumask, topology_sibling_cpumask(cpu)))
+	if (cpu_has(c, X86_FEATURE_PTS) && !pdata->pkg_data)
+		coretemp_add_core(pdev, cpu, 1);
+
+	if (!get_temp_data(pdata, cpu))
 		coretemp_add_core(pdev, cpu, 0);
 
 	cpumask_set_cpu(cpu, &pdata->cpumask);
@@ -778,6 +773,9 @@ static int coretemp_cpu_offline(unsigned int cpu)
 			coretemp_remove_core(pd, tdata);
 		hwmon_device_unregister(pd->hwmon_dev);
 		pd->hwmon_dev = NULL;
+		kfree(pd->core_data);
+		pd->core_data = NULL;
+		pd->nr_cores = 0;
 		return 0;
 	}
 
