@@ -519,6 +519,8 @@ iwl_op_mode_mld_stop(struct iwl_op_mode *op_mode)
 
 	ieee80211_unregister_hw(mld->hw);
 
+	iwl_fw_cancel_timestamp(&mld->fwrt);
+
 	iwl_fw_runtime_free(&mld->fwrt);
 	iwl_mld_low_latency_free(mld);
 
