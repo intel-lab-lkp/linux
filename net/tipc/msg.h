@@ -1307,4 +1307,30 @@ static inline struct sk_buff *__tipc_skb_dequeue(struct sk_buff_head *list,
 	return NULL;
 }
 
+/**
+ * tipc_skb_unshare - make a copy of a shared buffer
+ * @skb: buffer to check
+ *
+ * Return:
+ *
+ * * skb  - Original skb or its copy with the reference count at 1
+ * * NULL - Memory allocation failure
+ *
+ */
+static inline struct sk_buff *tipc_skb_unshare(struct sk_buff *skb)
+{
+	if (unlikely(skb_shared(skb)) || unlikely(skb_cloned(skb))) {
+		struct sk_buff *nskb = skb_copy(skb, GFP_ATOMIC);
+
+		if (likely(nskb))
+			consume_skb(skb);
+		else
+			kfree_skb(skb);
+
+		skb = nskb;
+	}
+
+	return skb;
+}
+
 #endif
