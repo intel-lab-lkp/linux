@@ -3228,8 +3228,11 @@ static void emac_remove(struct platform_device *ofdev)
 	if (emac_has_feature(dev, EMAC_FTR_HAS_ZMII))
 		zmii_detach(dev->zmii_dev, dev->zmii_port);
 
-	busy_phy_map &= ~(1 << dev->phy.address);
+	mutex_lock(&emac_phy_map_lock);
+	if (dev->phy.address >= 0 && dev->phy.address < 32)
+		busy_phy_map &= ~BIT(dev->phy.address);
 	DBG(dev, "busy_phy_map now %#x" NL, busy_phy_map);
+	mutex_unlock(&emac_phy_map_lock);
 
 	mal_unregister_commac(dev->mal, &dev->commac);
 	emac_put_deps(dev);
