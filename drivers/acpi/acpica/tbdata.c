@@ -1043,6 +1043,8 @@ acpi_status acpi_tb_unload_table(u32 table_index)
 {
 	acpi_status status = AE_OK;
 	struct acpi_table_header *table;
+	acpi_owner_id owner_id;
+	acpi_cpu_flags flags;
 
 	ACPI_FUNCTION_TRACE(tb_unload_table);
 
@@ -1072,9 +1074,42 @@ acpi_status acpi_tb_unload_table(u32 table_index)
 	}
 #endif /* !ACPI_REDUCED_HARDWARE */
 
+	/*
+	 * Gate notify dispatch for this table's owner_id so no new notifies
+	 * are queued against namespace nodes that are about to be freed.
+	 * If any notify dispatch is in-flight, abort the unload; the caller
+	 * must retry after the dispatch completes.
+	 */
+	owner_id = acpi_gbl_root_table_list.tables[table_index].owner_id;
+	if (owner_id > 0 && owner_id < ACPI_NOTIFY_COUNT_MAX_OWNER) {
+		flags = acpi_os_acquire_lock(acpi_gbl_notify_lock);
+		acpi_gbl_notify_unloading[owner_id] = TRUE;
+
+		if (acpi_gbl_notify_execute_count[owner_id] > 0) {
+			acpi_gbl_notify_unloading[owner_id] = FALSE;
+			acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+			return_ACPI_STATUS(AE_ABORT_METHOD);
+		}
+
+		acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+	}
+
 	/* Delete the portion of the namespace owned by this table */
 
 	status = acpi_tb_delete_namespace_by_owner(table_index);
+
+	/*
+	 * Clear the unloading gate. If namespace deletion failed the table
+	 * remains loaded so notifies must be allowed again. If it succeeded
+	 * the owner_id is about to be released and may be reused, so clear
+	 * the gate before release to avoid a stale flag on the new owner.
+	 */
+	if (owner_id > 0 && owner_id < ACPI_NOTIFY_COUNT_MAX_OWNER) {
+		flags = acpi_os_acquire_lock(acpi_gbl_notify_lock);
+		acpi_gbl_notify_unloading[owner_id] = FALSE;
+		acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+	}
+
 	if (ACPI_FAILURE(status)) {
 		return_ACPI_STATUS(status);
 	}

@@ -72,6 +72,7 @@ acpi_ev_queue_notify_request(struct acpi_namespace_node *node, u32 notify_value)
 	union acpi_generic_state *info;
 	u8 handler_list_id = 0;
 	acpi_status status = AE_OK;
+	acpi_cpu_flags flags;
 
 	ACPI_FUNCTION_NAME(ev_queue_notify_request);
 
@@ -128,6 +129,7 @@ acpi_ev_queue_notify_request(struct acpi_namespace_node *node, u32 notify_value)
 	info->notify.handler_list_id = handler_list_id;
 	info->notify.handler_list_head = handler_list_head;
 	info->notify.global = &acpi_gbl_global_notify[handler_list_id];
+	info->notify.owner_id = node->owner_id;
 
 	ACPI_DEBUG_PRINT((ACPI_DB_INFO,
 			  "Dispatching Notify on [%4.4s] (%s) Value 0x%2.2X (%s) Node %p\n",
@@ -136,9 +138,31 @@ acpi_ev_queue_notify_request(struct acpi_namespace_node *node, u32 notify_value)
 			  acpi_ut_get_notify_name(notify_value, ACPI_TYPE_ANY),
 			  node));
 
+	if (node->owner_id > 0 &&
+	    node->owner_id < ACPI_NOTIFY_COUNT_MAX_OWNER) {
+		flags = acpi_os_acquire_lock(acpi_gbl_notify_lock);
+
+		/* Reject if table is being unloaded to avoid use-after-free of Node */
+
+		if (acpi_gbl_notify_unloading[node->owner_id]) {
+			acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+			acpi_ut_delete_generic_state(info);
+			return (AE_OK);
+		}
+
+		acpi_gbl_notify_execute_count[node->owner_id]++;
+		acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+	}
+
 	status = acpi_os_execute(OSL_NOTIFY_HANDLER,
 				 acpi_ev_notify_dispatch, info);
 	if (ACPI_FAILURE(status)) {
+		if (node->owner_id > 0 &&
+		    node->owner_id < ACPI_NOTIFY_COUNT_MAX_OWNER) {
+			flags = acpi_os_acquire_lock(acpi_gbl_notify_lock);
+			acpi_gbl_notify_execute_count[node->owner_id]--;
+			acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+		}
 		acpi_ut_delete_generic_state(info);
 	}
 
@@ -162,6 +186,7 @@ static void ACPI_SYSTEM_XFACE acpi_ev_notify_dispatch(void *context)
 {
 	union acpi_generic_state *info = (union acpi_generic_state *)context;
 	union acpi_operand_object *handler_obj;
+	acpi_cpu_flags flags;
 
 	ACPI_FUNCTION_ENTRY();
 
@@ -186,6 +211,13 @@ static void ACPI_SYSTEM_XFACE acpi_ev_notify_dispatch(void *context)
 	}
 
 	/* All done with the info object */
+
+	if (info->notify.owner_id > 0 &&
+	    info->notify.owner_id < ACPI_NOTIFY_COUNT_MAX_OWNER) {
+		flags = acpi_os_acquire_lock(acpi_gbl_notify_lock);
+		acpi_gbl_notify_execute_count[info->notify.owner_id]--;
+		acpi_os_release_lock(acpi_gbl_notify_lock, flags);
+	}
 
 	acpi_ut_delete_generic_state(info);
 }

@@ -127,6 +127,13 @@ ACPI_GLOBAL(acpi_interface_handler, acpi_gbl_interface_handler);
 ACPI_GLOBAL(struct acpi_sci_handler_info *, acpi_gbl_sci_handler_list);
 ACPI_GLOBAL(struct acpi_ged_handler_info *, acpi_gbl_ged_handler_list);
 
+/* Notify dispatch tracking: per-owner_id counters with spinlock */
+
+#define ACPI_NOTIFY_COUNT_MAX_OWNER (ACPI_OWNER_ID_MAX + 1) /* 4096 */
+ACPI_GLOBAL(u16, acpi_gbl_notify_execute_count[ACPI_NOTIFY_COUNT_MAX_OWNER]);
+ACPI_GLOBAL(u8, acpi_gbl_notify_unloading[ACPI_NOTIFY_COUNT_MAX_OWNER]);
+ACPI_GLOBAL(acpi_spinlock, acpi_gbl_notify_lock);
+
 /* Owner ID support */
 
 ACPI_GLOBAL(u32, acpi_gbl_owner_id_mask[ACPI_NUM_OWNERID_MASKS]);
