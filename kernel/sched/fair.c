@@ -14253,6 +14253,22 @@ update_newidle_cost(struct sched_domain *sd, u64 cost, unsigned int success)
 }
 
 /*
+ * When the CFS task is successfully pushed to the SMT sibling CPU in
+ * the cyclic load balancing and nohz_kick process, skipping the SMT
+ * scheduling domain check can improve efficiency to a certain extent.
+ */
+static bool is_smt_buddy_run(struct sched_domain *sd, bool is_smt_move_task)
+{
+	if (!sched_feat(SMT_BUDDY_ASSIST))
+		return false;
+
+	if ((sd->flags & SD_SHARE_CPUCAPACITY) && is_smt_move_task)
+		return true;
+
+	return false;
+}
+
+/*
  * An exciting thing is that we have implemented an efficient push
  * function process.
  *
@@ -14358,8 +14374,7 @@ static void sched_balance_domains(struct rq *rq, enum cpu_idle_type idle)
 	int update_next_balance = 0;
 	int need_decay = 0;
 	u64 max_cost = 0;
-
-	smt_buddy_move_task(rq);
+	bool is_smt_move_task = smt_buddy_move_task(rq);
 
 	rcu_read_lock();
 	for_each_domain(cpu, sd) {
@@ -14383,7 +14398,8 @@ static void sched_balance_domains(struct rq *rq, enum cpu_idle_type idle)
 
 		interval = get_sd_balance_interval(sd, busy);
 		if (time_after_eq(jiffies, sd->last_balance + interval)) {
-			if (sched_balance_rq(cpu, rq, sd, idle, &continue_balancing)) {
+			if (!is_smt_buddy_run(sd, is_smt_move_task) &&
+				sched_balance_rq(cpu, rq, sd, idle, &continue_balancing)) {
 				/*
 				 * The LBF_DST_PINNED logic could have changed
 				 * env->dst_cpu, so we can't know our idle
