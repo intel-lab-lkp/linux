@@ -54,7 +54,7 @@ int main(int argc, char **argv)
 	argv = argv;
 
 	ret = posix_memalign(&guest_memory, 4096, GUEST_MEMORY_SIZE);
-	if (ret < 0) {
+	if (ret) {
 		printf("Not enough memory!\n");
 		return -1;
 	}
