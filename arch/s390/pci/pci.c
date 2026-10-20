@@ -165,7 +165,37 @@ int zpci_unregister_ioat(struct zpci_dev *zdev, u8 dmaas)
 }
 
 /* Modify PCI: Set PCI function measurement parameters */
-int zpci_fmb_enable_device(struct zpci_dev *zdev)
+int zpci_fmb_request_on(struct zpci_dev *zdev)
+{
+	lockdep_assert_held(&zdev->fmb_lock);
+
+	if (zdev->statistics_on && zdev->fmb)
+		return -EINVAL;
+
+	/*
+	 * Record the user's intent first. If the enable fails, the flag stays set
+	 * so we can retry enabling the FMB upon the next device (re-)enable. The
+	 * consumer can detect that a measurement sample was never written if the
+	 * timestamp is still zero, or if the FMB pointer is null.
+	 */
+	zdev->statistics_on = true;
+	return zpci_fmb_enable(zdev);
+}
+
+/* Modify PCI: Disable PCI function measurement */
+int zpci_fmb_request_off(struct zpci_dev *zdev)
+{
+	lockdep_assert_held(&zdev->fmb_lock);
+
+	if (!zdev->statistics_on)
+		return -EINVAL;
+
+	zdev->statistics_on = false;
+	return zpci_fmb_disable(zdev);
+}
+EXPORT_SYMBOL_GPL(zpci_fmb_request_off);
+
+int zpci_fmb_enable(struct zpci_dev *zdev)
 {
 	u64 req = ZPCI_CREATE_REQ(zdev->fh, 0, ZPCI_MOD_FC_SET_MEASURE);
 	struct zpci_iommu_ctrs *ctrs;
@@ -175,7 +205,7 @@ int zpci_fmb_enable_device(struct zpci_dev *zdev)
 
 	lockdep_assert_held(&zdev->fmb_lock);
 
-	if (zdev->statistics_on || sizeof(*zdev->fmb) < zdev->fmb_length)
+	if (sizeof(*zdev->fmb) < zdev->fmb_length)
 		return -EINVAL;
 
 	if (!zdev->fmb) {
@@ -206,21 +236,17 @@ int zpci_fmb_enable_device(struct zpci_dev *zdev)
 	if (cc)
 		return -EIO;
 
-	zdev->statistics_on = true;
 	return 0;
 }
+EXPORT_SYMBOL_GPL(zpci_fmb_enable);
 
-/* Modify PCI: Disable PCI function measurement */
-int zpci_fmb_disable_device(struct zpci_dev *zdev)
+int zpci_fmb_disable(struct zpci_dev *zdev)
 {
 	u64 req = ZPCI_CREATE_REQ(zdev->fh, 0, ZPCI_MOD_FC_SET_MEASURE);
 	struct zpci_fib fib = {0};
 	u8 cc, status;
 
 	lockdep_assert_held(&zdev->fmb_lock);
-
-	if (!zdev->statistics_on)
-		return -EINVAL;
 
 	fib.gd = zdev->gisa;
 
@@ -231,7 +257,6 @@ int zpci_fmb_disable_device(struct zpci_dev *zdev)
 	if (cc)
 		return -EIO;
 
-	zdev->statistics_on = false;
 	return 0;
 }
 
@@ -647,7 +672,8 @@ int pcibios_enable_device(struct pci_dev *pdev, int mask)
 
 	zpci_debug_init_device(zdev, dev_name(&pdev->dev));
 	mutex_lock(&zdev->fmb_lock);
-	zpci_fmb_enable_device(zdev);
+	if (zdev->statistics_on)
+		zpci_fmb_enable(zdev);
 	mutex_unlock(&zdev->fmb_lock);
 
 	return pci_enable_resources(pdev, mask);
@@ -658,7 +684,8 @@ void pcibios_disable_device(struct pci_dev *pdev)
 	struct zpci_dev *zdev = to_zpci(pdev);
 
 	mutex_lock(&zdev->fmb_lock);
-	zpci_fmb_disable_device(zdev);
+	if (zdev->statistics_on)
+		zpci_fmb_disable(zdev);
 	mutex_unlock(&zdev->fmb_lock);
 	zpci_debug_exit_device(zdev);
 }
@@ -740,8 +767,14 @@ int zpci_reenable_device(struct zpci_dev *zdev)
 	}
 
 	rc = zpci_iommu_register_ioat(zdev, &status);
-	if (rc)
+	if (rc) {
 		zpci_disable_device(zdev);
+		return rc;
+	}
+
+	guard(mutex)(&zdev->fmb_lock);
+	if (zdev->statistics_on)
+		zpci_fmb_enable(zdev);
 
 	return rc;
 }
@@ -849,6 +882,12 @@ struct zpci_dev *zpci_create_device(u32 fid, u32 fh, enum zpci_state state)
 	if (rc)
 		goto error;
 	zdev->state =  state;
+
+	/*
+	 * Measurement is on by default for new functions, this will be honored
+	 * by pcibios_enable_device().
+	 */
+	zdev->statistics_on = true;
 
 	mutex_init(&zdev->state_lock);
 	mutex_init(&zdev->fmb_lock);
