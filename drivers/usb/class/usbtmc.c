@@ -1259,6 +1259,8 @@ static ssize_t usbtmc_generic_write(struct usbtmc_file_data *file_data,
 			usb_sndbulkpipe(data->usb_dev, data->bulk_out),
 			urb->transfer_buffer, aligned,
 			usbtmc_write_bulk_cb, file_data);
+		if (packet_mode && this_part == remaining)
+			urb->transfer_flags |= URB_ZERO_PACKET;
 
 		usb_anchor_urb(urb, &file_data->submitted);
 		retval = usb_submit_urb(urb, GFP_KERNEL);
@@ -1666,6 +1668,9 @@ static ssize_t usbtmc_write(struct file *filp, const char __user *buf,
 		usb_sndbulkpipe(data->usb_dev, data->bulk_out),
 		urb->transfer_buffer, aligned,
 		usbtmc_write_bulk_cb, file_data);
+	/* Some devices only end a transfer on a short packet */
+	if (data->packet_io && transfersize == remaining)
+		urb->transfer_flags |= URB_ZERO_PACKET;
 
 	usb_anchor_urb(urb, &file_data->submitted);
 	retval = usb_submit_urb(urb, GFP_KERNEL);
