@@ -1270,8 +1270,12 @@ static void mst_stream_pre_enable(struct intel_atomic_state *state,
 	drm_WARN_ON(display->drm, DISPLAY_VER(display) >= 12 && first_mst_stream &&
 		    !intel_dp_mst_is_master_trans(pipe_config));
 
-	if (first_mst_stream)
+	if (first_mst_stream) {
 		intel_dp_set_power(intel_dp, DP_SET_POWER_D0);
+		drm_dp_dpcd_write_byte(&intel_dp->aux, DP_MSTM_CTRL,
+				       DP_MST_EN | DP_UP_REQ_EN |
+				       DP_UPSTREAM_IS_SRC);
+	}
 
 	drm_dp_send_power_updown_phy(&intel_dp->mst.mgr, connector->mst.port, true);
 
@@ -2253,6 +2257,14 @@ bool intel_dp_mst_verify_dpcd_state(struct intel_dp *intel_dp)
 		return true;
 
 	ret = drm_dp_dpcd_read_byte(intel_dp->mst.mgr.aux, DP_MSTM_CTRL, &val);
+
+	/*
+	 * MST mode is disabled while all MST streams are disabled, keeping
+	 * UPSTREAM_IS_SRC set to tell this apart from a DPCD reset.
+	 */
+	if (ret == 0 && val == DP_UPSTREAM_IS_SRC &&
+	    intel_dp_mst_active_streams(intel_dp) == 0)
+		return true;
 
 	/* Adjust the expected register value for SST + SideBand. */
 	if (ret < 0 || val != (DP_MST_EN | DP_UP_REQ_EN | DP_UPSTREAM_IS_SRC)) {
