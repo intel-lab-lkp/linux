@@ -181,7 +181,7 @@ static void cper_print_arm_err_info(const char *pfx, u32 type,
 	}
 
 	/* The rest of the fields are specific to bus errors */
-	if (type != CPER_ARM_BUS_ERROR)
+	if (!(type & CPER_ARM_BUS_ERROR))
 		return;
 
 	if (error_info & CPER_ARM_ERR_VALID_PARTICIPATION_TYPE) {
