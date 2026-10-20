@@ -970,6 +970,7 @@
 				      "adg-ssi-6", "adg-ssi-7",
 				      "adg-ssi-8", "adg-ssi-9",
 				      "audmapp", "adg";
+			#clock-cells = <0>;
 			power-domains = <&cpg>;
 			resets = <&cpg 0xe1>,
 				 <&cpg 0xe2>, <&cpg 0xe3>,
