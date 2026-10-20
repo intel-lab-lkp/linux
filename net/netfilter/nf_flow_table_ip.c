@@ -370,7 +370,7 @@ static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
 	    ctx->tun.inner_proto != IPPROTO_IPV6)
 		return;
 
-	skb_pull(skb, ctx->tun.hdr_size);
+	skb_pull_rcsum(skb, ctx->tun.hdr_size);
 	skb_reset_network_header(skb);
 }
 
