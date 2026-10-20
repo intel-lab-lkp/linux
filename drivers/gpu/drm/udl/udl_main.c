@@ -169,6 +169,7 @@ void udl_urb_completion(struct urb *urb)
 	spin_lock_irqsave(&udl->urbs.lock, flags);
 	list_add_tail(&unode->entry, &udl->urbs.list);
 	udl->urbs.available++;
+	udl->urbs.wedged = false;
 	spin_unlock_irqrestore(&udl->urbs.lock, flags);
 
 	wake_up(&udl->urbs.sleep);
@@ -213,6 +214,7 @@ static int udl_alloc_urb_list(struct udl_device *udl, int count, size_t size)
 	init_waitqueue_head(&udl->urbs.sleep);
 	udl->urbs.count = 0;
 	udl->urbs.available = 0;
+	udl->urbs.wedged = false;
 
 retry:
 	udl->urbs.size = size;
@@ -265,16 +267,34 @@ static struct urb *udl_get_urb_locked(struct udl_device *udl, long timeout)
 
 	assert_spin_locked(&udl->urbs.lock);
 
+	/* A device that stopped completing transfers will never wake us up:
+	 * fail fast instead of stalling callers for the full timeout on every
+	 * call.  Allocations for teardown (MAX_SCHEDULE_TIMEOUT) still wait,
+	 * since the USB core returns all URBs on disconnect.
+	 */
+	if (udl->urbs.wedged && timeout != MAX_SCHEDULE_TIMEOUT) {
+		if (list_empty(&udl->urbs.list))
+			return NULL;
+		goto take;
+	}
+
 	/* Wait for an in-flight buffer to complete and get re-queued */
 	if (!wait_event_lock_irq_timeout(udl->urbs.sleep,
 					 !udl->urbs.count ||
 					 !list_empty(&udl->urbs.list),
 					 udl->urbs.lock, timeout)) {
-		DRM_INFO("wait for urb interrupted: available: %d\n",
-			 udl->urbs.available);
+		if (timeout == MAX_SCHEDULE_TIMEOUT) {
+			DRM_INFO("wait for urb interrupted: available: %d\n",
+				 udl->urbs.available);
+		} else {
+			udl->urbs.wedged = true;
+			drm_warn_ratelimited(&udl->drm,
+				"no URB returned within %u ms (available %d); device stalled, dropping frames\n",
+				jiffies_to_msecs(timeout), udl->urbs.available);
+		}
 		return NULL;
 	}
-
+take:
 	if (!udl->urbs.count)
 		return NULL;
 
@@ -285,12 +305,12 @@ static struct urb *udl_get_urb_locked(struct udl_device *udl, long timeout)
 	return unode->urb;
 }
 
-struct urb *udl_get_urb(struct udl_device *udl)
+struct urb *udl_get_urb(struct udl_device *udl, long timeout)
 {
 	struct urb *urb;
 
 	spin_lock_irq(&udl->urbs.lock);
-	urb = udl_get_urb_locked(udl, HZ * 2);
+	urb = udl_get_urb_locked(udl, timeout);
 	spin_unlock_irq(&udl->urbs.lock);
 	return urb;
 }
