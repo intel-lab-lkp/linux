@@ -3690,6 +3690,8 @@ int drm_dp_mst_topology_mgr_set_mst(struct drm_dp_mst_topology_mgr *mgr, bool ms
 		if (ret < 0)
 			goto out_unlock;
 
+		mgr->paused = false;
+
 		/* Write reset payload */
 		drm_dp_dpcd_clear_payload(mgr->aux);
 
@@ -3703,6 +3705,7 @@ int drm_dp_mst_topology_mgr_set_mst(struct drm_dp_mst_topology_mgr *mgr, bool ms
 		/* this can fail if the device is gone */
 		drm_dp_dpcd_write_byte(mgr->aux, DP_MSTM_CTRL, 0);
 		ret = 0;
+		mgr->paused = false;
 		mgr->payload_id_table_cleared = false;
 
 		mgr->reset_rx_state = true;
@@ -3758,6 +3761,104 @@ out_unlock:
 	mutex_unlock(&mgr->lock);
 }
 EXPORT_SYMBOL(drm_dp_mst_topology_queue_probe);
+
+/**
+ * drm_dp_mst_topology_mgr_pause() - disable the MST mode of the branch device
+ * @mgr: manager to pause
+ *
+ * Disable the MST mode of the branch device, while keeping the MST topology
+ * in the SW state. This is meant to be called when all the MST streams are
+ * disabled and the branch device is about to be powered down.
+ *
+ * The branch device may not send UP messages while it is powered down, so
+ * after the MST mode is enabled again by drm_dp_mst_topology_mgr_unpause(),
+ * the topology must be re-probed.
+ */
+void drm_dp_mst_topology_mgr_pause(struct drm_dp_mst_topology_mgr *mgr)
+{
+	mutex_lock(&mgr->lock);
+
+	if (!mgr->mst_state || !mgr->mst_primary || mgr->paused)
+		goto out_unlock;
+
+	if (drm_dp_dpcd_write_byte(mgr->aux, DP_MSTM_CTRL,
+				   DP_UPSTREAM_IS_SRC) == 0)
+		mgr->paused = true;
+
+out_unlock:
+	mutex_unlock(&mgr->lock);
+}
+EXPORT_SYMBOL(drm_dp_mst_topology_mgr_pause);
+
+/**
+ * drm_dp_mst_topology_mgr_unpause() - re-enable the MST mode of the branch device
+ * @mgr: manager to unpause
+ *
+ * Re-enable the MST mode of the branch device disabled by
+ * drm_dp_mst_topology_mgr_pause(). Does nothing if the manager isn't paused.
+ *
+ * Returns %true if the manager was paused. In this case the MST topology
+ * should be re-probed with drm_dp_mst_topology_queue_probe(), once the link
+ * parameters to the branch device are set up.
+ */
+bool drm_dp_mst_topology_mgr_unpause(struct drm_dp_mst_topology_mgr *mgr)
+{
+	bool was_paused = false;
+
+	mutex_lock(&mgr->lock);
+
+	if (!mgr->paused)
+		goto out_unlock;
+
+	if (drm_dp_dpcd_write_byte(mgr->aux, DP_MSTM_CTRL,
+				   DP_MST_EN | DP_UP_REQ_EN |
+				   DP_UPSTREAM_IS_SRC) == 0) {
+		mgr->paused = false;
+		was_paused = true;
+	}
+
+out_unlock:
+	mutex_unlock(&mgr->lock);
+
+	return was_paused;
+}
+EXPORT_SYMBOL(drm_dp_mst_topology_mgr_unpause);
+
+/**
+ * drm_dp_mst_topology_mgr_verify_ctrl() - verify the MST mode of the branch device
+ * @mgr: manager to verify
+ *
+ * Verify that the MST mode enabled in the branch device matches the manager's
+ * state. A long HPD pulse could've reset the branch device's MST mode, which
+ * requires tearing down and recreating the MST topology.
+ *
+ * Returns %true if the branch device's MST mode matches the manager's state,
+ * %false otherwise.
+ */
+bool drm_dp_mst_topology_mgr_verify_ctrl(struct drm_dp_mst_topology_mgr *mgr)
+{
+	u8 expected, val = 0;
+	int ret;
+
+	mutex_lock(&mgr->lock);
+
+	expected = mgr->paused ? DP_UPSTREAM_IS_SRC :
+		   DP_MST_EN | DP_UP_REQ_EN | DP_UPSTREAM_IS_SRC;
+
+	ret = drm_dp_dpcd_read_byte(mgr->aux, DP_MSTM_CTRL, &val);
+
+	mutex_unlock(&mgr->lock);
+
+	if (ret < 0 || val != expected) {
+		drm_dbg_kms(mgr->dev,
+			    "%s: MSTM_CTRL mismatch (ret=%d, ctrl=0x%02x, expected=0x%02x)\n",
+			    mgr->aux->name, ret, val, expected);
+		return false;
+	}
+
+	return true;
+}
+EXPORT_SYMBOL(drm_dp_mst_topology_mgr_verify_ctrl);
 
 /**
  * drm_dp_mst_topology_mgr_suspend() - suspend the MST manager
@@ -3827,6 +3928,8 @@ int drm_dp_mst_topology_mgr_resume(struct drm_dp_mst_topology_mgr *mgr,
 		drm_dbg_kms(mgr->dev, "mst write failed - undocked during suspend?\n");
 		goto out_fail;
 	}
+
+	mgr->paused = false;
 
 	/* Some hubs forget their guids after they resume */
 	ret = drm_dp_dpcd_read_data(mgr->aux, DP_GUID, buf, sizeof(buf));

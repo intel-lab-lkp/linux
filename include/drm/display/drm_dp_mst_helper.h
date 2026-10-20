@@ -701,6 +701,13 @@ struct drm_dp_mst_topology_mgr {
 	bool mst_state : 1;
 
 	/**
+	 * @paused: Whether the MST mode of the branch device is disabled by
+	 * drm_dp_mst_topology_mgr_pause(), while @mst_state is still set.
+	 * Protected by @lock.
+	 */
+	bool paused : 1;
+
+	/**
 	 * @payload_id_table_cleared: Whether or not we've cleared the payload
 	 * ID table for @mst_primary. Protected by @lock.
 	 */
@@ -899,6 +906,10 @@ void drm_dp_mst_dump_topology(struct seq_file *m,
 			      struct drm_dp_mst_topology_mgr *mgr);
 
 void drm_dp_mst_topology_queue_probe(struct drm_dp_mst_topology_mgr *mgr);
+
+void drm_dp_mst_topology_mgr_pause(struct drm_dp_mst_topology_mgr *mgr);
+bool drm_dp_mst_topology_mgr_unpause(struct drm_dp_mst_topology_mgr *mgr);
+bool drm_dp_mst_topology_mgr_verify_ctrl(struct drm_dp_mst_topology_mgr *mgr);
 
 void drm_dp_mst_topology_mgr_suspend(struct drm_dp_mst_topology_mgr *mgr);
 int __must_check
