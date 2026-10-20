@@ -655,12 +655,16 @@ static int cros_ec_xfer_high_pri(struct cros_ec_device *ec_dev,
 {
 	struct cros_ec_spi *ec_spi = ec_dev->priv;
 	struct cros_ec_xfer_work_params params = {
-		.work = KTHREAD_WORK_INIT(params.work,
-					  cros_ec_xfer_high_pri_work),
 		.ec_dev = ec_dev,
 		.ec_msg = ec_msg,
 		.fn = fn,
 	};
+
+	/*
+	 * Not KTHREAD_WORK_INIT: the on-stack work needs a static lockdep
+	 * class key, which kthread_init_work() provides per call site.
+	 */
+	kthread_init_work(&params.work, cros_ec_xfer_high_pri_work);
 
 	/*
 	 * This looks a bit ridiculous.  Why do the work on a
