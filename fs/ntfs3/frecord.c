@@ -2282,7 +2282,7 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 	char *frame_ondisk = NULL;
 	char *frame_mem = NULL;
 	struct ATTR_LIST_ENTRY *le = NULL;
-	struct runs_tree *run = &ni->file.run;
+	struct runs_tree *run;
 	u64 valid_size = ni->i_valid;
 	u64 vbo_disk;
 	size_t unc_size = 0;
@@ -2292,6 +2292,7 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 	CLST frame, clst_data;
 
 	ni = ni->base;
+	run = &ni->file.run;
 	/*
 	 * To simplify decompress algorithm do vmap for source
 	 * and target pages.
