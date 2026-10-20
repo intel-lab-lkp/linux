@@ -2701,8 +2701,13 @@ int mt7996_mcu_mld_link_oper(struct mt7996_dev *dev,
 	mld_op->link_operation = add;
 	mld_op->own_mld_id = link->mld_idx;
 	mld_op->link_id = link_conf->link_id;
-	mld_op->group_mld_id = add ? mvif->mld_group_idx : 0xff;
-	mld_op->remap_idx = add ? mvif->mld_remap_idx : 0xff;
+	if (add && ieee80211_vif_is_mld(vif)) {
+		mld_op->group_mld_id = mvif->mld_group_idx;
+		mld_op->remap_idx = mvif->mld_remap_idx;
+	} else {
+		mld_op->group_mld_id = 0xff;
+		mld_op->remap_idx = 0xff;
+	}
 	memcpy(mld_op->mac_addr, vif->addr, ETH_ALEN);
 
 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
