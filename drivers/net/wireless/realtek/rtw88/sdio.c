@@ -6,9 +6,11 @@
  *   Copyright(c) 2018-2019  Realtek Corporation
  */
 
+#include <linux/ip.h>
 #include <linux/module.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
+#include <linux/udp.h>
 #include "main.h"
 #include "mac.h"
 #include "debug.h"
@@ -26,6 +28,8 @@
 #define RTW_SDIO_TX_FIFO_HIWATER			16
 #define RTW_SDIO_TX_FIFO_LOWATER			8
 #define RTW_SDIO_TX_RETRY_DELAY			msecs_to_jiffies(1)
+#define RTW_SDIO_HIQ_REFILL_INTERVAL			(HZ / 10)
+#define RTW_SDIO_HIQ_BUDGET_MAX				16
 
 static bool rtw_sdio_is_bus_addr(u32 addr)
 {
@@ -1299,6 +1303,64 @@ static void rtw_sdio_8723bs_wake_tx_queue(struct rtw_dev *rtwdev,
 	ieee80211_wake_queue(rtwdev->hw, q_map);
 }
 
+static bool rtw_sdio_bmc_needs_dtim(struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct udphdr *udphdr;
+
+	if (info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO)
+		return true;
+
+	if (skb->protocol == htons(ETH_P_ARP))
+		return true;
+
+	if (skb->protocol == htons(ETH_P_IP) &&
+	    ip_hdr(skb)->protocol == IPPROTO_UDP) {
+		udphdr = udp_hdr(skb);
+
+		return udphdr->dest == htons(67) || udphdr->dest == htons(68);
+	}
+
+	return false;
+}
+
+static bool rtw_sdio_hiq_take_budget(struct rtw_sdio *rtwsdio)
+{
+	unsigned long flags, elapsed, add;
+	bool ok;
+
+	spin_lock_irqsave(&rtwsdio->hiq_lock, flags);
+
+	elapsed = jiffies - rtwsdio->hiq_refill;
+	add = elapsed / RTW_SDIO_HIQ_REFILL_INTERVAL;
+	if (add) {
+		rtwsdio->hiq_budget = min_t(unsigned long,
+					    rtwsdio->hiq_budget + add,
+					    RTW_SDIO_HIQ_BUDGET_MAX);
+
+		/* keep the unfinished part of the interval for the next unit */
+		rtwsdio->hiq_refill = jiffies -
+				      elapsed % RTW_SDIO_HIQ_REFILL_INTERVAL;
+	}
+
+	ok = rtwsdio->hiq_budget > 0;
+	if (ok)
+		rtwsdio->hiq_budget--;
+
+	spin_unlock_irqrestore(&rtwsdio->hiq_lock, flags);
+
+	return ok;
+}
+
+static bool rtw_sdio_bmc_use_hiq(struct rtw_sdio *rtwsdio, struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+
+	return (info->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) &&
+	       rtw_sdio_bmc_needs_dtim(skb) &&
+	       rtw_sdio_hiq_take_budget(rtwsdio);
+}
+
 static int rtw_sdio_tx_write(struct rtw_dev *rtwdev,
 			     struct rtw_tx_pkt_info *pkt_info,
 			     struct sk_buff *skb)
@@ -1307,6 +1369,9 @@ static int rtw_sdio_tx_write(struct rtw_dev *rtwdev,
 	enum rtw_tx_queue_type queue = rtw_tx_queue_mapping(skb);
 	u16 q_map = skb_get_queue_mapping(skb);
 	struct rtw_sdio_tx_data *tx_data;
+
+	if (queue == RTW_TX_QUEUE_HI0 && !rtw_sdio_bmc_use_hiq(rtwsdio, skb))
+		queue = rtw_tx_ac_to_hwq(q_map);
 
 	rtw_sdio_tx_skb_prepare(rtwdev, pkt_info, skb, queue);
 
@@ -1729,6 +1794,10 @@ static int rtw_sdio_init_tx(struct rtw_dev *rtwdev)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	int i;
+
+	spin_lock_init(&rtwsdio->hiq_lock);
+	rtwsdio->hiq_budget = RTW_SDIO_HIQ_BUDGET_MAX;
+	rtwsdio->hiq_refill = jiffies;
 
 	rtwsdio->txwq = create_singlethread_workqueue("rtw88_sdio: tx wq");
 	if (!rtwsdio->txwq) {
