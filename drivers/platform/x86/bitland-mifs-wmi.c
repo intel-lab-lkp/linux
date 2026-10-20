@@ -265,7 +265,7 @@ static int bitland_mifs_wmi_call(struct bitland_mifs_wmi_data *data,
 	if (output) {
 		output->return_code = return_code;
 		output->function = function;
-		memcpy(output->data, payload_data, sizeof(*output->data));
+		memcpy(output->data, payload_data, sizeof(output->data));
 	}
 
 	return 0;
