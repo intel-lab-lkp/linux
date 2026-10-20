@@ -170,8 +170,10 @@ config CC_HAS_MNOP_MCOUNT
 	def_bool $(cc-option,-mnop-mcount)
 
 # s390-linux-gnu-gcc did not support -mfentry until gcc-9.
+# 32-bit x86 gcc does not support -mfentry in combination with -fpic, which will
+# be enabled by default when gcc is configured with --enable-default-pie.
 config CC_HAS_MFENTRY
-	def_bool $(cc-option,-mfentry)
+	def_bool $(cc-option,-fno-pic -mfentry)
 
 config LD_OPT_FORCE_GROUP_ALLOCATION
 	def_string "$(ld-option-str,--force-group-allocation)"
