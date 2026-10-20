@@ -167,21 +167,18 @@ static void ioapic_lazy_update_eoi(struct kvm_ioapic *ioapic, int irq)
 {
 	unsigned long i;
 	struct kvm_vcpu *vcpu;
-	union kvm_ioapic_redirect_entry *entry = &ioapic->redirtbl[irq];
+	struct rtc_status *status = &ioapic->rtc_status;
 
+	if (irq != RTC_GSI || !status->pending_eoi)
+		return;
+
+	/* Use the target recorded at delivery; the entry may have changed. */
 	kvm_for_each_vcpu(i, vcpu, ioapic->kvm) {
-		if (!kvm_apic_match_dest(vcpu, NULL, APIC_DEST_NOSHORT,
-					 entry->fields.dest_id,
-					 entry->fields.dest_mode) ||
-		    kvm_apic_pending_eoi(vcpu, entry->fields.vector))
+		if (!test_bit(vcpu->vcpu_id, status->map) ||
+		    kvm_apic_pending_eoi(vcpu, status->vectors[vcpu->vcpu_id]))
 			continue;
 
-		/*
-		 * If no longer has pending EOI in LAPICs, update
-		 * EOI for this vector.
-		 */
-		rtc_irq_eoi(ioapic, vcpu, entry->fields.vector);
-		break;
+		rtc_irq_eoi(ioapic, vcpu, status->vectors[vcpu->vcpu_id]);
 	}
 }
 
