@@ -1139,7 +1139,7 @@ config ARM64_ERRATUM_3194386
 	  * ARM Neoverse-V3AE erratum 3312417
 
 	  On affected cores "MSR SSBS, #0" instructions may not affect
-	  subsequent speculative instructions, which may permit unexepected
+	  subsequent speculative instructions, which may permit unexpected
 	  speculative store bypassing.
 
 	  Work around this problem by placing a Speculation Barrier (SB) or
