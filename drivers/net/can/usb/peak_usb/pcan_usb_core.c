@@ -1039,8 +1039,13 @@ adap_dev_free:
 	 */
 	peak_usb_stop_rx(dev->prev_siblings);
 
+	/* as in peak_usb_disconnect(), unregister the netdev before calling
+	 * dev_free(): closing it may still use what dev_free() releases.
+	 */
+	unregister_candev(netdev);
 	if (dev->adapter->dev_free)
 		dev->adapter->dev_free(dev);
+	goto lbl_restore_intf_data;
 
 lbl_unregister_candev:
 	unregister_candev(netdev);
