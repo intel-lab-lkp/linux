@@ -570,6 +570,14 @@ void bnx2fc_process_l2_frame_compl(struct bnx2fc_rport *tgt,
 	BNX2FC_TGT_DBG(tgt, "l2_frame_compl l2_oxid = 0x%x, frame_len = %d\n",
 		l2_oxid, frame_len);
 
+	/* Anything shorter underflows the subtraction below. */
+	if (frame_len < sizeof(struct fc_frame_header)) {
+		BNX2FC_TGT_DBG(tgt, "dropping short frame, frame_len = %d\n",
+			       frame_len);
+		kfree(unsol_els);
+		return;
+	}
+
 	payload_len = frame_len - sizeof(struct fc_frame_header);
 
 	fp = fc_frame_alloc(lport, payload_len);
