@@ -106,7 +106,8 @@ static inline unsigned long __get_free_page(gfp_t gfp)
 {
 	void *p;
 
-	posix_memalign(&p, PAGE_SIZE, PAGE_SIZE);
+	if (posix_memalign(&p, PAGE_SIZE, PAGE_SIZE))
+		return 0;
 	return (unsigned long)p;
 }
 
