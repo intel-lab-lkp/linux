@@ -1145,14 +1145,15 @@ static ssize_t usbtmc_generic_write(struct usbtmc_file_data *file_data,
 				    const void __user *user_buffer,
 				    u32 transfer_size,
 				    u32 *transferred,
-				    u32 flags)
+				    u32 flags, bool packet_mode)
 {
 	struct usbtmc_device_data *data = file_data->data;
+	const u32 bufsize = packet_mode ? data->out_wMaxPacketSize :
+					  USBTMC_BUFSIZE;
 	struct device *dev;
 	u32 done = 0;
 	u32 remaining;
 	unsigned long expire;
-	const u32 bufsize = USBTMC_BUFSIZE;
 	struct urb *urb = NULL;
 	int retval = 0;
 	u32 timeout;
@@ -1189,6 +1190,14 @@ static ssize_t usbtmc_generic_write(struct usbtmc_file_data *file_data,
 	while (remaining > 0) {
 		u32 this_part, aligned;
 		u8 *buffer = NULL;
+
+		/* Some packet mode devices stall on back-to-back OUT packets */
+		if (packet_mode &&
+		    !usb_wait_anchor_empty_timeout(&file_data->submitted,
+						   timeout)) {
+			retval = -ETIMEDOUT;
+			goto error;
+		}
 
 		if (flags & USBTMC_FLAG_ASYNC) {
 			if (down_trylock(&file_data->limit_write_sem)) {
@@ -1309,7 +1318,7 @@ static ssize_t usbtmc_ioctl_generic_write(struct usbtmc_file_data *file_data,
 
 	retval = usbtmc_generic_write(file_data, msg.message,
 				      msg.transfer_size, &msg.transferred,
-				      msg.flags);
+				      msg.flags, false);
 
 	if (put_user(msg.transferred,
 		     &((struct usbtmc_message __user *)arg)->transferred))
@@ -1605,6 +1614,9 @@ static ssize_t usbtmc_write(struct file *filp, const char __user *buf,
 	buffer = urb->transfer_buffer;
 	buflen = urb->transfer_buffer_length;
 
+	if (data->packet_io)
+		buflen = data->out_wMaxPacketSize;
+
 	if (count > INT_MAX) {
 		transfersize = INT_MAX;
 		buffer[8] = 0;
@@ -1671,7 +1683,7 @@ static ssize_t usbtmc_write(struct file *filp, const char __user *buf,
 
 	/* call generic_write even when remaining = 0 */
 	retval = usbtmc_generic_write(file_data, buf + transfersize, remaining,
-				      &done, USBTMC_FLAG_APPEND);
+				      &done, USBTMC_FLAG_APPEND, data->packet_io);
 	/* truncate alignment bytes */
 	if (done > remaining)
 		done = remaining;
