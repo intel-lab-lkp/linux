@@ -8470,6 +8470,10 @@ static unsigned long capacity_of(int cpu)
 
 static void record_wakee(struct task_struct *p)
 {
+	/* IRQ/softirq current is the interrupted task, not the logical waker. */
+	if (!in_task())
+		return;
+
 	/*
 	 * Only decay a single time; tasks that have less then 1 wakeup per
 	 * jiffy will not have built up many flips.
@@ -9140,6 +9144,22 @@ static inline bool asym_fits_cpu(unsigned long util,
 		 */
 		return (!sched_smt_active() || is_core_idle(cpu)) &&
 		       (util_fits_cpu(util, util_min, util_max, cpu) > 0);
+	}
+
+	return true;
+}
+
+static bool can_stack_on_waker(struct task_struct *p, int cpu)
+{
+	struct rq *rq = cpu_rq(cpu);
+
+	if ((rq->nr_running - cfs_h_nr_delayed(rq)) != 1)
+		return false;
+
+	if (sched_asym_cpucap_active()) {
+		sync_entity_load_avg(&p->se);
+		if (!task_fits_cpu(p, cpu))
+			return false;
 	}
 
 	return true;
@@ -9952,6 +9972,19 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 		    cpumask_test_cpu(prev_cpu, sched_domain_span(tmp))) {
 			if (cpu != prev_cpu)
 				new_cpu = wake_affine(tmp, p, cpu, prev_cpu, sync);
+
+			/*
+			 * record_wakee() established current->last_wakee == p.
+			 * A reciprocal wakeup also requires that p was last
+			 * woken by current.
+			 */
+			if (sync && !sched_smt_active() &&
+			    new_cpu == cpu &&
+			    in_task() &&
+			    current->last_wakee == p &&
+			    p->last_wakee == current &&
+			    can_stack_on_waker(p, cpu))
+				return cpu;
 
 			sd = NULL; /* Prefer wake_affine over balance flags */
 			break;
