@@ -446,10 +446,6 @@ struct ieee80211_mgd_assoc_data {
 
 		u8 addr[ETH_ALEN] __aligned(2);
 
-		u8 ap_ht_param;
-
-		struct ieee80211_vht_cap ap_vht_cap;
-
 		size_t elems_len;
 		u8 *elems; /* pointing to inside ie[] below */
 
