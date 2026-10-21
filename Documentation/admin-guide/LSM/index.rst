@@ -48,4 +48,5 @@ subdirectories.
    Yama
    SafeSetID
    ipe
+   kap
    landlock
