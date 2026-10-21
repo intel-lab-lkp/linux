@@ -934,6 +934,9 @@ static int vhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 	 * CMD_UNLINK is needed.
 	 */
 	if (!vdev->ud.tcp_socket || !priv->submitted) {
+		if (urb->num_sgs)
+			urb->transfer_flags &= ~URB_DMA_MAP_SG;
+
 		list_del(&priv->list);
 		kfree(priv);
 		urb->hcpriv = NULL;
@@ -1044,6 +1047,9 @@ static void vhci_cleanup_priv_list(struct vhci_device *vdev,
 
 		priv = list_first_entry(priv_list, struct vhci_priv, list);
 		urb = priv->urb;
+
+		if (urb->num_sgs)
+			urb->transfer_flags &= ~URB_DMA_MAP_SG;
 
 		list_del(&priv->list);
 		kfree(priv);
