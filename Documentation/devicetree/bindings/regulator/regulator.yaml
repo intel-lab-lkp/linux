@@ -41,6 +41,14 @@ properties:
     description: boolean, regulator should never be disabled
     type: boolean
 
+  regulator-boot-force-off:
+    description: a regulator may be enabled by default when the system powers up.
+      A consumer may query the regulator's state during boot and disable it if
+      it is already enabled, potentially resulting in an unbalanced disable
+      operation. This property ensures that the regulator is disabled at boot,
+      regardless of its previous state.
+    type: boolean
+
   regulator-boot-on:
     description: bootloader/firmware enabled regulator.
       It's expected that this regulator was left on by the bootloader.
