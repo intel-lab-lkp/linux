@@ -5087,6 +5087,15 @@ normal:
 		int size;
 
 		if (unlikely(gso_by_frags)) {
+			/* The walk only goes one level deep: running out of
+			 * members, or finding one with its own frag_list, means
+			 * a nested frag_list that head_skb->len counts.
+			 */
+			if (unlikely(!list_skb || skb_has_frag_list(list_skb))) {
+				DEBUG_NET_WARN_ON_ONCE(1);
+				err = -EINVAL;
+				goto err;
+			}
 			len = list_skb->len;
 		} else {
 			len = head_skb->len - offset;
@@ -5096,9 +5105,11 @@ normal:
 
 		hsize = skb_headlen(head_skb) - offset;
 
-		if (hsize <= 0 && i >= nfrags && skb_headlen(list_skb) &&
+		if (hsize <= 0 && i >= nfrags && list_skb &&
+		    skb_headlen(list_skb) &&
 		    (skb_headlen(list_skb) == len || sg)) {
-			if (unlikely(skb_headlen(list_skb) > len)) {
+			if (unlikely(skb_headlen(list_skb) > len ||
+				     skb_has_frag_list(list_skb))) {
 				DEBUG_NET_WARN_ON_ONCE(1);
 				err = -EINVAL;
 				goto err;
@@ -5216,6 +5227,13 @@ normal:
 
 		while (pos < offset + len) {
 			if (i >= nfrags) {
+				if (unlikely(!list_skb ||
+					     skb_has_frag_list(list_skb))) {
+					DEBUG_NET_WARN_ON_ONCE(1);
+					err = -EINVAL;
+					goto err;
+				}
+
 				if (skb_orphan_frags(list_skb, GFP_ATOMIC) ||
 				    skb_zerocopy_clone(nskb, list_skb,
 						       GFP_ATOMIC))
