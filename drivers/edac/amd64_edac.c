@@ -3975,6 +3975,7 @@ static int init_one_instance(struct amd64_pvt *pvt)
 	ret = -ENODEV;
 	if (edac_mc_add_mc_with_groups(mci, amd64_edac_attr_groups)) {
 		edac_dbg(1, "failed edac_mc_add_mc()\n");
+		mci->pvt_info = NULL;
 		edac_mc_free(mci);
 		return ret;
 	}
