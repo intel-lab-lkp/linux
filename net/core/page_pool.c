@@ -274,6 +274,15 @@ static int page_pool_init(struct page_pool *pool,
 
 	if (pool->slow.flags & PP_FLAG_ALLOW_UNREADABLE_NETMEM) {
 		netdev_assert_locked(pool->slow.netdev);
+
+		/* queue_idx indexes dev->_rx[]; reject a value the device
+		 * cannot serve before dereferencing the queue.
+		 */
+		if (pool->slow.queue_idx >= pool->slow.netdev->real_num_rx_queues) {
+			err = -EINVAL;
+			goto free_ptr_ring;
+		}
+
 		rxq = __netif_get_rx_queue(pool->slow.netdev,
 					   pool->slow.queue_idx);
 		pool->mp_priv = rxq->mp_params.mp_priv;
