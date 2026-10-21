@@ -2613,7 +2613,7 @@ static ssize_t renesas_usb3_b_device_write(struct file *file,
 {
 	struct seq_file *s = file->private_data;
 	struct renesas_usb3 *usb3 = s->private;
-	char buf[32];
+	char buf[32] = { };
 
 	if (!usb3->driver)
 		return -ENODEV;
