@@ -21,6 +21,7 @@ struct mt76_worker
 enum {
 	MT76_WORKER_SCHEDULED,
 	MT76_WORKER_RUNNING,
+	MT76_WORKER_DISABLED,
 };
 
 #define MT76_INCR(_var, _size) \
@@ -91,7 +92,7 @@ static inline void mt76_worker_disable(struct mt76_worker *w)
 		return;
 
 	kthread_park(w->task);
-	WRITE_ONCE(w->state, 0);
+	WRITE_ONCE(w->state, BIT(MT76_WORKER_DISABLED));
 }
 
 static inline void mt76_worker_enable(struct mt76_worker *w)
@@ -99,8 +100,14 @@ static inline void mt76_worker_enable(struct mt76_worker *w)
 	if (!w->task)
 		return;
 
+	clear_bit(MT76_WORKER_DISABLED, &w->state);
 	kthread_unpark(w->task);
 	mt76_worker_schedule(w);
+}
+
+static inline bool mt76_worker_disabled(struct mt76_worker *w)
+{
+	return test_bit(MT76_WORKER_DISABLED, &w->state);
 }
 
 static inline void mt76_worker_teardown(struct mt76_worker *w)

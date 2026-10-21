@@ -1041,6 +1041,7 @@ void mt76u_stop_tx(struct mt76_dev *dev)
 	ret = wait_event_timeout(dev->tx_wait, !mt76_has_tx_pending(&dev->phy),
 				 HZ / 5);
 	if (!ret) {
+		bool parked = mt76_worker_disabled(&dev->tx_worker);
 		struct mt76_queue_entry entry;
 		struct mt76_queue *q;
 		int i, j;
@@ -1056,7 +1057,11 @@ void mt76u_stop_tx(struct mt76_dev *dev)
 				usb_kill_urb(q->entry[j].urb);
 		}
 
-		mt76_worker_disable(&dev->tx_worker);
+		/* The mt792x disconnect and reset paths park the worker
+		 * before they get here. Leave it parked for them.
+		 */
+		if (!parked)
+			mt76_worker_disable(&dev->tx_worker);
 
 		/* On device removal we maight queue skb's, but mt76u_tx_kick()
 		 * will fail to submit urb, cleanup those skb's manually.
@@ -1073,7 +1078,8 @@ void mt76u_stop_tx(struct mt76_dev *dev)
 			}
 		}
 
-		mt76_worker_enable(&dev->tx_worker);
+		if (!parked)
+			mt76_worker_enable(&dev->tx_worker);
 	}
 
 	cancel_work_sync(&dev->usb.stat_work);
