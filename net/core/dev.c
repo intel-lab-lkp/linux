@@ -2900,6 +2900,14 @@ int __netif_set_xps_queue(struct net_device *dev, const unsigned long *mask,
 		/* If queue belongs to subordinate dev use its map */
 		dev = netdev_get_tx_queue(dev, index)->sb_dev ? : dev;
 
+		/* dev may now be the subordinate device, whose queue
+		 * count can be smaller than the parent's.  index was only
+		 * validated against the parent above, so re-check it before
+		 * it is used to index the (possibly different) dev->_tx[].
+		 */
+		if (index >= dev->real_num_tx_queues)
+			return -EINVAL;
+
 		tc = netdev_txq_to_tc(dev, index);
 		if (tc < 0 || tc >= num_tc)
 			return -EINVAL;
