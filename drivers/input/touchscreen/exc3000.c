@@ -262,7 +262,7 @@ static ssize_t fw_version_show(struct device *dev,
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct exc3000_data *data = i2c_get_clientdata(client);
-	u8 response[EXC3000_LEN_FRAME];
+	u8 response[EXC3000_LEN_FRAME] = {};
 	int ret;
 
 	/* query bootloader info */
@@ -292,7 +292,7 @@ static ssize_t model_show(struct device *dev,
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct exc3000_data *data = i2c_get_clientdata(client);
-	u8 response[EXC3000_LEN_FRAME];
+	u8 response[EXC3000_LEN_FRAME] = {};
 	int ret;
 
 	ret = exc3000_vendor_data_request(data, (u8[]){'E'}, 1, response, 1);
@@ -308,7 +308,7 @@ static ssize_t type_show(struct device *dev,
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct exc3000_data *data = i2c_get_clientdata(client);
-	u8 response[EXC3000_LEN_FRAME];
+	u8 response[EXC3000_LEN_FRAME] = {};
 	int ret;
 
 	ret = exc3000_vendor_data_request(data, (u8[]){'F'}, 1, response, 1);
@@ -410,7 +410,7 @@ static int exc3000_probe(struct i2c_client *client)
 	 * or two touch events anyways).
 	 */
 	for (retry = 0; retry < 3; retry++) {
-		u8 response[EXC3000_LEN_FRAME];
+		u8 response[EXC3000_LEN_FRAME] = {};
 
 		error = exc3000_vendor_data_request(data, (u8[]){'E'}, 1,
 						    response, 1);
