@@ -23014,6 +23014,7 @@ L:	linux-crypto@vger.kernel.org
 S:	Maintained
 F:	drivers/firmware/qcom/qcom_ice.c
 F:	drivers/firmware/qcom/qcom_ice.h
+F:	drivers/firmware/qcom/qcom_ice_tee.c
 F:	include/linux/firmware/qcom/qcom_ice.h
 
 QUALCOMM INTERCONNECT BWMON DRIVER
