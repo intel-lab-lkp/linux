@@ -3386,7 +3386,9 @@ login_logout:
 	recheck = 1;
 out:
 	qla24xx_sp_unmap(vha, sp);
-	spin_lock_irqsave(&vha->work_lock, flags);
+	/* Avoid hard lockup: yield if work_lock is held instead of spinning */
+	while (!spin_trylock_irqsave(&vha->work_lock, flags))
+		cond_resched();
 	vha->scan.scan_flags &= ~SF_SCANNING;
 	spin_unlock_irqrestore(&vha->work_lock, flags);
 
