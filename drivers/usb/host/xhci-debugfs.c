@@ -347,7 +347,7 @@ static ssize_t xhci_port_write(struct file *file,  const char __user *ubuf,
 	struct seq_file         *s = file->private_data;
 	struct xhci_port	*port = s->private;
 	struct xhci_hcd		*xhci = hcd_to_xhci(port->rhub->hcd);
-	char                    buf[32];
+	char                    buf[32] = { };
 	u32			portsc;
 	unsigned long		flags;
 
