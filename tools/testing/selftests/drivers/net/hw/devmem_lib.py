@@ -33,6 +33,8 @@ def _restore_nr_hugepages(nr_hugepages):
 
 def _reserve_hugepages(want=64):
     """Raise nr_hugepages to @want and arrange for it to be restored."""
+    if not os.path.exists(NR_HUGEPAGES_FILE):
+        return
     with open(NR_HUGEPAGES_FILE, 'r+', encoding='utf-8') as f:
         nr_hugepages = int(f.read().strip())
         if nr_hugepages >= want:
