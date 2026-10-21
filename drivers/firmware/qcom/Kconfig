@@ -36,6 +36,7 @@ config QCOM_ICE_SERVICE
 config QCOM_SCM
 	tristate "Qualcomm PAS SCM interface driver" if ARCH_QCOM || COMPILE_TEST
 	select QCOM_PAS
+	select QCOM_ICE_SERVICE
 	select QCOM_TZMEM
 	default y if ARCH_QCOM
 
