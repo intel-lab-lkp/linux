@@ -1571,6 +1571,16 @@ config LOCKDEP_CHAINS_BITS
 	help
 	  Try increasing this value if you hit "BUG: MAX_LOCKDEP_CHAINS too low!" message.
 
+config LOCKDEP_DYNAMIC_KEYS_BITS
+	int "Size for MAX_LOCKDEP_DYNAMIC_KEYS (as Nth power of 2)"
+	depends on LOCKDEP && !LOCKDEP_SMALL
+	range 10 20
+	default 14
+	help
+	  Try increasing this value if you hit "BUG: MAX_LOCKDEP_DYNAMIC_KEYS too low!" message.
+	  The message can also mean that keys are freed without calling
+	  lockdep_unregister_key(), which leaks their slots.
+
 config LOCKDEP_STACK_TRACE_BITS
 	int "Size for MAX_STACK_TRACE_ENTRIES (as Nth power of 2)"
 	depends on LOCKDEP && !LOCKDEP_SMALL

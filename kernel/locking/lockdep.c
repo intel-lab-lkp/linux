@@ -217,6 +217,34 @@ static DECLARE_BITMAP(list_entries_in_use, MAX_LOCKDEP_ENTRIES);
 #define KEYHASH_BITS		(MAX_LOCKDEP_KEYS_BITS - 1)
 #define KEYHASH_SIZE		(1UL << KEYHASH_BITS)
 static struct hlist_head lock_keys_hash[KEYHASH_SIZE];
+
+/*
+ * Hash table nodes for dynamically allocated keys. They live here rather than
+ * in the keys so that is_dynamic_key() never dereferences memory owned by the
+ * caller, and the caller may free a key as soon as lockdep_unregister_key()
+ * returns. Like lock chains, a freed node is only reused after an RCU grace
+ * period.
+ */
+struct lock_key_node {
+	struct hlist_node		hash_entry;
+	const struct lock_class_key	*key;
+};
+
+static struct lock_key_node lock_key_nodes[MAX_LOCKDEP_DYNAMIC_KEYS];
+static DECLARE_BITMAP(lock_key_nodes_in_use, MAX_LOCKDEP_DYNAMIC_KEYS);
+
+/*
+ * A key must stay valid until it is unregistered. lockdep no longer reads the
+ * keys it tracks, so let KASAN check the ones that lockdep_register_key() and
+ * lockdep_unregister_key() walk past under the graph lock. That is how keys
+ * freed while still registered have been caught. Must be called with the
+ * graph lock held: only then is every hashed node a live registration.
+ */
+static inline void check_key_node_alive(const struct lock_key_node *node)
+{
+	/* lockdep.c is not instrumented, see lock_acquire(). */
+	kasan_check_byte(node->key);
+}
 unsigned long nr_lock_classes;
 unsigned long nr_zapped_classes;
 unsigned long nr_dynamic_keys;
@@ -378,10 +406,15 @@ static LIST_HEAD(free_lock_classes);
  * @zapped: Head of a list with struct lock_class elements.
  * @lock_chains_being_freed: Bitmap that indicates which lock_chains[] elements
  *	are about to be freed.
+ * @key_nodes_being_freed: Bitmap that indicates which lock_key_nodes[]
+ *	elements are being freed.
+ * @nr_key_nodes_being_freed: Number of bits set in @key_nodes_being_freed.
  */
 struct pending_free {
 	struct list_head zapped;
 	DECLARE_BITMAP(lock_chains_being_freed, MAX_LOCKDEP_CHAINS);
+	DECLARE_BITMAP(key_nodes_being_freed, MAX_LOCKDEP_DYNAMIC_KEYS);
+	unsigned int nr_key_nodes_being_freed;
 };
 
 /**
@@ -1265,8 +1298,8 @@ static inline struct hlist_head *keyhashentry(const struct lock_class_key *key)
 void lockdep_register_key(struct lock_class_key *key)
 {
 	struct hlist_head *hash_head;
-	struct lock_class_key *k;
-	unsigned long flags;
+	struct lock_key_node *node;
+	unsigned long flags, idx;
 
 	if (WARN_ON_ONCE(static_obj(key)))
 		return;
@@ -1275,11 +1308,27 @@ void lockdep_register_key(struct lock_class_key *key)
 	raw_local_irq_save(flags);
 	if (!graph_lock())
 		goto restore_irqs;
-	hlist_for_each_entry_rcu(k, hash_head, hash_entry) {
-		if (WARN_ON_ONCE(k == key))
+	hlist_for_each_entry_rcu(node, hash_head, hash_entry) {
+		check_key_node_alive(node);
+		if (WARN_ON_ONCE(node->key == key))
 			goto out_unlock;
 	}
-	hlist_add_head_rcu(&key->hash_entry, hash_head);
+	idx = find_first_zero_bit(lock_key_nodes_in_use,
+				  ARRAY_SIZE(lock_key_nodes));
+	if (unlikely(idx >= ARRAY_SIZE(lock_key_nodes))) {
+		if (!debug_locks_off_graph_unlock())
+			goto restore_irqs;
+
+		nbcon_cpu_emergency_enter();
+		print_lockdep_off("BUG: MAX_LOCKDEP_DYNAMIC_KEYS too low!");
+		dump_stack();
+		nbcon_cpu_emergency_exit();
+		goto restore_irqs;
+	}
+	__set_bit(idx, lock_key_nodes_in_use);
+	node = lock_key_nodes + idx;
+	node->key = key;
+	hlist_add_head_rcu(&node->hash_entry, hash_head);
 	nr_dynamic_keys++;
 out_unlock:
 	graph_unlock();
@@ -1292,16 +1341,15 @@ EXPORT_SYMBOL_GPL(lockdep_register_key);
 static bool is_dynamic_key(const struct lock_class_key *key)
 {
 	struct hlist_head *hash_head;
-	struct lock_class_key *k;
+	struct lock_key_node *node;
 	bool found = false;
 
 	if (WARN_ON_ONCE(static_obj(key)))
 		return false;
 
 	/*
-	 * If lock debugging is disabled lock_keys_hash[] may contain
-	 * pointers to memory that has already been freed. Avoid triggering
-	 * a use-after-free in that case by returning early.
+	 * If lock debugging is disabled, lockdep_register_key() no longer adds
+	 * keys to lock_keys_hash[], so treat every key as registered.
 	 */
 	if (!debug_locks)
 		return true;
@@ -1309,8 +1357,8 @@ static bool is_dynamic_key(const struct lock_class_key *key)
 	hash_head = keyhashentry(key);
 
 	rcu_read_lock();
-	hlist_for_each_entry_rcu(k, hash_head, hash_entry) {
-		if (k == key) {
+	hlist_for_each_entry_rcu(node, hash_head, hash_entry) {
+		if (node->key == key) {
 			found = true;
 			break;
 		}
@@ -6417,7 +6465,7 @@ static bool prepare_call_rcu_zapped(struct pending_free *pf)
 {
 	WARN_ON_ONCE(inside_selftest());
 
-	if (list_empty(&pf->zapped))
+	if (list_empty(&pf->zapped) && !pf->nr_key_nodes_being_freed)
 		return false;
 
 	if (delayed_free.scheduled)
@@ -6442,6 +6490,11 @@ static void __free_zapped_classes(struct pending_free *pf)
 		reinit_class(class);
 
 	list_splice_init(&pf->zapped, &free_lock_classes);
+
+	bitmap_andnot(lock_key_nodes_in_use, lock_key_nodes_in_use,
+		      pf->key_nodes_being_freed, ARRAY_SIZE(lock_key_nodes));
+	bitmap_clear(pf->key_nodes_being_freed, 0, ARRAY_SIZE(lock_key_nodes));
+	pf->nr_key_nodes_being_freed = 0;
 
 #ifdef CONFIG_PROVE_LOCKING
 	bitmap_andnot(lock_chains_in_use, lock_chains_in_use,
@@ -6674,17 +6727,19 @@ void lockdep_reset_lock(struct lockdep_map *lock)
  * Unlike lockdep_register_key(), a search is always done to find a matching
  * key irrespective of debug_locks to avoid potential invalid access to freed
  * memory in lock_class entry.
+ *
+ * The memory holding @key may be freed as soon as this returns: lockdep keeps
+ * its own hash table nodes and only ever compares key addresses. Does not
+ * sleep.
  */
 void lockdep_unregister_key(struct lock_class_key *key)
 {
 	struct hlist_head *hash_head = keyhashentry(key);
-	struct lock_class_key *k;
+	struct lock_key_node *node;
 	struct pending_free *pf;
 	unsigned long flags;
 	bool found = false;
 	bool need_callback = false;
-
-	might_sleep();
 
 	if (WARN_ON_ONCE(static_obj(key)))
 		return;
@@ -6692,9 +6747,10 @@ void lockdep_unregister_key(struct lock_class_key *key)
 	raw_local_irq_save(flags);
 	lockdep_lock();
 
-	hlist_for_each_entry_rcu(k, hash_head, hash_entry) {
-		if (k == key) {
-			hlist_del_rcu(&k->hash_entry);
+	hlist_for_each_entry_rcu(node, hash_head, hash_entry) {
+		check_key_node_alive(node);
+		if (node->key == key) {
+			hlist_del_rcu(&node->hash_entry);
 			found = true;
 			break;
 		}
@@ -6702,6 +6758,8 @@ void lockdep_unregister_key(struct lock_class_key *key)
 	WARN_ON_ONCE(!found && debug_locks);
 	if (found) {
 		pf = get_pending_free();
+		__set_bit(node - lock_key_nodes, pf->key_nodes_being_freed);
+		pf->nr_key_nodes_being_freed++;
 		__lockdep_free_key_range(pf, key, 1);
 		need_callback = prepare_call_rcu_zapped(pf);
 		nr_dynamic_keys--;
@@ -6711,17 +6769,6 @@ void lockdep_unregister_key(struct lock_class_key *key)
 
 	if (need_callback)
 		call_rcu(&delayed_free.rcu_head, free_zapped_rcu);
-
-	/*
-	 * Wait until is_dynamic_key() has finished accessing k->hash_entry.
-	 *
-	 * Some operations like __qdisc_destroy() will call this in a debug
-	 * kernel, and the network traffic is disabled while waiting, hence
-	 * the delay of the wait matters in debugging cases. Currently use a
-	 * synchronize_rcu_expedited() to speed up the wait at the cost of
-	 * system IPIs. TODO: Replace RCU with hazptr for this.
-	 */
-	synchronize_rcu_expedited();
 }
 EXPORT_SYMBOL_GPL(lockdep_unregister_key);
 
@@ -6741,6 +6788,8 @@ void __init lockdep_init(void)
 	       (sizeof(lock_classes) +
 		sizeof(lock_classes_in_use) +
 		sizeof(classhash_table) +
+		sizeof(lock_key_nodes) +
+		sizeof(lock_key_nodes_in_use) +
 		sizeof(list_entries) +
 		sizeof(list_entries_in_use) +
 		sizeof(chainhash_table) +
