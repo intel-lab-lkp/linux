@@ -743,8 +743,6 @@ static void r4k_flush_icache_user_range(unsigned long start, unsigned long end)
 	return __r4k_flush_icache_range(start, end, true);
 }
 
-#ifdef CONFIG_DMA_NONCOHERENT
-
 static void r4k_dma_cache_wback_inv(unsigned long addr, unsigned long size)
 {
 	/* Catch bad driver code */
@@ -785,6 +783,8 @@ static void r4k_dma_cache_wback_inv(unsigned long addr, unsigned long size)
 	bc_wback_inv(addr, size);
 	__sync();
 }
+
+#ifdef CONFIG_DMA_NONCOHERENT
 
 static void prefetch_cache_inv(unsigned long addr, unsigned long size)
 {
@@ -1683,6 +1683,14 @@ static void r4k_cache_error_setup(void)
 {
 	extern char __weak except_vec2_generic;
 	extern char __weak except_vec2_sb1;
+
+	/*
+	 * The handler is written uncached. Copying the preceding vector
+	 * may have left a dirty cached line of it behind, through a store
+	 * prefetch or a speculative store; write it back and invalidate it
+	 * first, or its later write-back overwrites the handler.
+	 */
+	r4k_dma_cache_wback_inv(ebase + 0x100, 0x80);
 
 	switch (current_cpu_type()) {
 	case CPU_SB1:
