@@ -533,6 +533,8 @@ int tb_domain_suspend_noirq(struct tb *tb)
 	 * we actually have stopped the domain and the control channel.
 	 */
 	mutex_lock(&tb->lock);
+	if (tb->nhi->ops->pre_suspend_noirq)
+		tb->nhi->ops->pre_suspend_noirq(tb->nhi);
 	if (tb->cm_ops->suspend_noirq)
 		ret = tb->cm_ops->suspend_noirq(tb);
 	if (!ret)
