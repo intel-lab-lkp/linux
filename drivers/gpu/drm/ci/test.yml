@@ -101,6 +101,7 @@
     BOOT_METHOD: depthcharge
     KERNEL_IMAGE_TYPE: ""
     LAVA_FIRMWARE: qcom-lava
+    SKIPS_FILE: msm-sc7180-skips.txt
 
 msm:sc7180-trogdor-kingoftown:
   extends:
