@@ -55,6 +55,11 @@ struct iommu_dma_options {
 	unsigned int	fq_timeout;
 };
 
+/* Bits in iommu_dma_cookie::fq_flags */
+enum {
+	IOMMU_DMA_FQ_REQUESTED,		/* fq_work has been queued */
+};
+
 struct iommu_dma_cookie {
 	struct iova_domain iovad;
 	struct list_head msi_page_list;
@@ -73,6 +78,10 @@ struct iommu_dma_cookie {
 	atomic_t fq_timer_on;
 	/* Domain for flush queue callback; NULL if flush queue not in use */
 	struct iommu_domain *fq_domain;
+	/* Domain to allocate a flush queue for on its first unmap, if any */
+	struct iommu_domain *fq_lazy_domain;
+	unsigned long fq_flags;
+	struct work_struct fq_work;
 	/* Options for dma-iommu use */
 	struct iommu_dma_options options;
 };
@@ -329,7 +338,12 @@ static int iommu_dma_init_fq_percpu(struct iommu_dma_cookie *cookie)
 	return 0;
 }
 
-/* sysfs updates are serialised by the mutex of the group owning @domain */
+/*
+ * sysfs updates are serialised by the mutex of the group owning @domain. They
+ * only ever target a domain of type IOMMU_DOMAIN_DMA. iommu_dma_fq_work(), the
+ * only other caller, acts on a domain of type IOMMU_DOMAIN_DMA_FQ and only
+ * changes it to IOMMU_DOMAIN_DMA once it is done, so they can't race.
+ */
 int iommu_dma_init_fq(struct iommu_domain *domain)
 {
 	struct iommu_dma_cookie *cookie = domain->iova_cookie;
@@ -362,6 +376,48 @@ int iommu_dma_init_fq(struct iommu_domain *domain)
 	return 0;
 }
 
+static void iommu_dma_fq_work(struct work_struct *work)
+{
+	struct iommu_dma_cookie *cookie = container_of(work,
+						       struct iommu_dma_cookie,
+						       fq_work);
+	struct iommu_domain *domain = cookie->fq_lazy_domain;
+
+	/*
+	 * On failure, fall back to strict invalidation as iommu_dma_init_domain()
+	 * would, and say so in the domain type, so that it is reported correctly
+	 * and writing DMA-FQ to the group's sysfs type can retry. That only acts
+	 * on IOMMU_DOMAIN_DMA domains, so it can't run concurrently with us.
+	 * Don't take the group mutex here: the group may be waiting for us in
+	 * iommu_put_dma_cookie() with it held.
+	 */
+	if (iommu_dma_init_fq(domain))
+		WRITE_ONCE(domain->type, IOMMU_DOMAIN_DMA);
+}
+
+/*
+ * A flush queue is a sizeable per-CPU allocation, but it is only of any use
+ * once a driver unmaps DMA through the domain. Many domains never get there,
+ * e.g. those of bridges and other devices that are probed by the IOMMU core
+ * but never do DMA, so set the flush queue up on the first unmap rather than
+ * when the domain is initialised. Unmaps keep using strict invalidation until
+ * the flush queue is in place. This may be called from atomic context, so do
+ * the allocation from a workqueue.
+ *
+ * The work is queued at most once per domain. Check the flag before trying to
+ * set it, so that concurrent unmaps don't all have to take its cache line
+ * exclusively until the flush queue is in place.
+ */
+static void iommu_dma_request_fq(struct iommu_dma_cookie *cookie)
+{
+	if (likely(!cookie->fq_lazy_domain) ||
+	    test_bit(IOMMU_DMA_FQ_REQUESTED, &cookie->fq_flags) ||
+	    test_and_set_bit(IOMMU_DMA_FQ_REQUESTED, &cookie->fq_flags))
+		return;
+
+	queue_work(system_dfl_wq, &cookie->fq_work);
+}
+
 /**
  * iommu_get_dma_cookie - Acquire DMA-API resources for a domain
  * @domain: IOMMU domain to prepare for DMA-API usage
@@ -378,6 +434,7 @@ int iommu_get_dma_cookie(struct iommu_domain *domain)
 		return -ENOMEM;
 
 	INIT_LIST_HEAD(&cookie->msi_page_list);
+	INIT_WORK(&cookie->fq_work, iommu_dma_fq_work);
 	domain->cookie_type = IOMMU_COOKIE_DMA_IOVA;
 	domain->iova_cookie = cookie;
 	return 0;
@@ -427,6 +484,7 @@ void iommu_put_dma_cookie(struct iommu_domain *domain)
 	struct iommu_dma_msi_page *msi, *tmp;
 
 	if (cookie->iovad.granule) {
+		cancel_work_sync(&cookie->fq_work);
 		iommu_dma_free_fq(cookie);
 		put_iova_domain(&cookie->iovad);
 	}
@@ -714,11 +772,17 @@ static int iommu_dma_init_domain(struct iommu_domain *domain, struct device *dev
 
 	iommu_dma_init_options(&cookie->options, dev);
 
-	/* If the FQ fails we can simply fall back to strict mode */
-	if (domain->type == IOMMU_DOMAIN_DMA_FQ &&
-	    (!iommu_domain_supports_fq(dev, domain) ||
-	     iommu_dma_init_fq(domain)))
-		domain->type = IOMMU_DOMAIN_DMA;
+	/*
+	 * The flush queue is allocated on first use, see iommu_dma_request_fq().
+	 * If it can't be used, or its allocation fails, we simply stay in
+	 * strict mode.
+	 */
+	if (domain->type == IOMMU_DOMAIN_DMA_FQ) {
+		if (iommu_domain_supports_fq(dev, domain))
+			cookie->fq_lazy_domain = domain;
+		else
+			domain->type = IOMMU_DOMAIN_DMA;
+	}
 
 	return iova_reserve_iommu_regions(dev, domain);
 }
@@ -834,6 +898,8 @@ static void __iommu_dma_unmap(struct device *dev, dma_addr_t dma_addr,
 	size = iova_align(iovad, size + iova_off);
 	iommu_iotlb_gather_init(&iotlb_gather);
 	iotlb_gather.queued = READ_ONCE(cookie->fq_domain);
+	if (!iotlb_gather.queued)
+		iommu_dma_request_fq(cookie);
 
 	unmapped = iommu_unmap_fast(domain, dma_addr, size, &iotlb_gather);
 	WARN_ON(unmapped != size);
