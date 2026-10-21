@@ -258,10 +258,14 @@ static int bitland_mifs_wmi_call(struct bitland_mifs_wmi_data *data,
 	}
 
 	if (function != input->function) {
-		if (!(data->quirks->accept_zero_function && function == 0))
-			return -ENOMSG;
+		if (function == 0 && (data->quirks->accept_zero_function ||
+				      input->operation == cpu_to_le16(WMI_METHOD_SET)))
+			goto fn_ok;
+
+		return -ENOMSG;
 	}
 
+fn_ok:
 	if (output) {
 		output->return_code = return_code;
 		output->function = function;
