@@ -79,16 +79,13 @@ config XIAOMI_WMI
 	  be called xiaomi-wmi.
 
 config REDMI_WMI
-	tristate "Redmibook WMI key driver"
+	tristate "Redmibook WMI key driver (DEPRECATED)"
 	depends on ACPI_WMI
 	depends on INPUT
-	select INPUT_SPARSEKMAP
+	select BITLAND_MIFS_WMI
 	help
-	  Say Y here if you want support for WMI-based hotkey events on
-	  Xiaomi Redmibook devices.
-
-	  To compile this driver as a module, choose M here: the module will
-	  be called redmi-wmi.
+	  This option is deprecated and will be removed in a future release.
+	  Please enable CONFIG_BITLAND_MIFS_WMI directly.
 
 config GIGABYTE_WMI
 	tristate "Gigabyte WMI temperature driver"
