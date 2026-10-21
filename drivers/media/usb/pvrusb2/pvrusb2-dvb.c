@@ -238,6 +238,68 @@ static int pvr2_dvb_bus_ctrl(struct dvb_frontend *fe, int acquire)
 	    (acquire ? (1 << PVR2_CVAL_INPUT_DTV) : 0));
 }
 
+/*
+ * On a hybrid device the demodulator is held in reset (or powered off)
+ * while the analog pathway is selected.  When the frontend is closed,
+ * dvb-core releases the bus at once but puts the tuner and demod to sleep
+ * later from the frontend thread; if an analog open switches the pathway
+ * in between, those I2C writes fail (e.g. "s5h1411_writereg: writereg
+ * error ... ret == -5").  The demod needs nothing in that state and the
+ * tuner now belongs to the analog side, so skip them.
+ */
+static bool pvr2_dvb_fe_offline(struct dvb_frontend *fe)
+{
+	struct pvr2_dvb_adapter *adap = fe->dvb->priv;
+
+	return READ_ONCE(adap->channel.hdw->pathway_state) !=
+		PVR2_PATHWAY_DIGITAL;
+}
+
+static int pvr2_dvb_fe_sleep(struct dvb_frontend *fe)
+{
+	struct pvr2_dvb_adapter *adap = fe->dvb->priv;
+
+	if (pvr2_dvb_fe_offline(fe))
+		return 0;
+	return adap->fe_sleep(fe);
+}
+
+static int pvr2_dvb_fe_i2c_gate_ctrl(struct dvb_frontend *fe, int enable)
+{
+	struct pvr2_dvb_adapter *adap = fe->dvb->priv;
+
+	if (pvr2_dvb_fe_offline(fe))
+		return 0;
+	return adap->fe_i2c_gate_ctrl(fe, enable);
+}
+
+static int pvr2_dvb_fe_tuner_sleep(struct dvb_frontend *fe)
+{
+	struct pvr2_dvb_adapter *adap = fe->dvb->priv;
+
+	if (pvr2_dvb_fe_offline(fe))
+		return 0;
+	return adap->fe_tuner_sleep(fe);
+}
+
+static void pvr2_dvb_fe_wrap_ops(struct pvr2_dvb_adapter *adap)
+{
+	struct dvb_frontend *fe = adap->fe[0];
+
+	if (fe->ops.sleep) {
+		adap->fe_sleep = fe->ops.sleep;
+		fe->ops.sleep = pvr2_dvb_fe_sleep;
+	}
+	if (fe->ops.i2c_gate_ctrl) {
+		adap->fe_i2c_gate_ctrl = fe->ops.i2c_gate_ctrl;
+		fe->ops.i2c_gate_ctrl = pvr2_dvb_fe_i2c_gate_ctrl;
+	}
+	if (fe->ops.tuner_ops.sleep) {
+		adap->fe_tuner_sleep = fe->ops.tuner_ops.sleep;
+		fe->ops.tuner_ops.sleep = pvr2_dvb_fe_tuner_sleep;
+	}
+}
+
 static int pvr2_dvb_adapter_init(struct pvr2_dvb_adapter *adap)
 {
 	int ret;
@@ -381,6 +443,8 @@ static int pvr2_dvb_frontend_init(struct pvr2_dvb_adapter *adap)
 			   adap->fe[1]->id);
 		adap->fe[1]->ops.ts_bus_ctrl = pvr2_dvb_bus_ctrl;
 	}
+
+	pvr2_dvb_fe_wrap_ops(adap);
 done:
 	pvr2_channel_limit_inputs(&adap->channel, 0);
 	return ret;

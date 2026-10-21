@@ -4090,6 +4090,14 @@ static void pvr2_hdw_cmd_modeswitch(struct pvr2_hdw *hdw,int digitalFl)
 		return;
 	}
 
+	/*
+	 * Leaving digital mode: mark the demod offline before it goes into
+	 * reset, so the DVB frontend stops talking to it (see
+	 * pvr2_dvb_fe_offline()).
+	 */
+	if (cmode == PVR2_PATHWAY_ANALOG)
+		WRITE_ONCE(hdw->pathway_state, cmode);
+
 	switch (hdw->hdw_desc->digital_control_scheme) {
 	case PVR2_DIGITAL_SCHEME_HAUPPAUGE:
 		pvr2_hdw_cmd_hcw_demod_reset(hdw,digitalFl);
