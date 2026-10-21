@@ -103,6 +103,7 @@
     LAVA_FIRMWARE: qcom-lava
     SKIPS_FILE: msm-sc7180-skips.txt
 
+# eDP panel (parade ps8640 dsi->edp bridge)
 msm:sc7180-trogdor-kingoftown:
   extends:
     - .msm-sc7180
@@ -112,6 +113,17 @@ msm:sc7180-trogdor-kingoftown:
     DTB: sc7180-trogdor-kingoftown
     GPU_VERSION: ${DEVICE_TYPE}
     RUNNER_TAG: mesa-ci-x86-64-lava-sc7180-trogdor-kingoftown
+
+# MIPI DSI panel
+msm:sc7180-trogdor-wormdingler-rev1-boe:
+  extends:
+    - .msm-sc7180
+  parallel: 6
+  variables:
+    DEVICE_TYPE: sc7180-trogdor-wormdingler-rev1-boe
+    DTB: sc7180-trogdor-wormdingler-rev1-boe
+    GPU_VERSION: ${DEVICE_TYPE}
+    RUNNER_TAG: mesa-ci-x86-64-lava-sc7180-trogdor-wormdingler-rev1-boe
 
 msm:apq8016:
   extends:
