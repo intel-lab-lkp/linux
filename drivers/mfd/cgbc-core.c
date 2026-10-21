@@ -299,7 +299,7 @@ ATTRIBUTE_GROUPS(cgbc);
 static int cgbc_get_version(struct cgbc_device_data *cgbc)
 {
 	u8 cmd = CGBC_CMD_GET_FW_REV;
-	u8 data[4];
+	u8 data[4] = {};
 	int ret;
 
 	ret = cgbc_command(cgbc, &cmd, 1, &data, sizeof(data), NULL);
