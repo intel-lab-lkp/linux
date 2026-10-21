@@ -293,6 +293,7 @@ int tcp_set_default_congestion_control(struct net *net, const char *name)
 	} else if (!net_eq(net, &init_net) &&
 			!(ca->flags & TCP_CONG_NON_RESTRICTED)) {
 		/* Only init netns can set default to a restricted algorithm */
+		bpf_module_put(ca, ca->owner);
 		ret = -EPERM;
 	} else {
 		prev = xchg(&net->ipv4.tcp_congestion_control, ca);
