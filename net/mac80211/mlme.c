@@ -10530,6 +10530,19 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 						       assoc_data->wmm, 0,
 						       &assoc_data->link[0].conn);
 
+		/*
+		 * Without authentication data, the mode is not limited by the
+		 * AP yet. Only calculate it here, hence link/link_sta == NULL.
+		 */
+		if (!match_auth) {
+			err = ieee80211_prep_channel(sdata, NULL, NULL, 0, cbss,
+						     false,
+						     &assoc_data->link[0].conn,
+						     sdata->u.mgd.userspace_selectors);
+			if (err)
+				goto err_free;
+		}
+
 		uapsd_supported = bss->uapsd_supported;
 
 		err = ieee80211_mgd_get_ap_ht_vht_capa(sdata, assoc_data, 0);
