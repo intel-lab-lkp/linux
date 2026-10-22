@@ -40,7 +40,8 @@ int main(int argc, char **argv)
 			".option push\n\t"					\
 			".option arch, +v\n\t"					\
 			"vmv.x.s %0, " __stringify(register) "\n\t"		\
-			"vsrl.vi " __stringify(register) ", " __stringify(register) ", 8\n\t" \
+			"vslidedown.vi " __stringify(register) ", " \
+				__stringify(register) ", 1\n\t" \
 			".option pop\n\t"					\
 			: "=r" (value));					\
 		if (value != 0x00) {						\
