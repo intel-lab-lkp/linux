@@ -5,6 +5,7 @@
  */
 
 #include <linux/freezer.h>
+#include <linux/page_frag_cache.h>
 
 #include "smb_common.h"
 #include "server.h"
@@ -32,6 +33,8 @@ static int bind_additional_ifaces;
 struct tcp_transport {
 	struct ksmbd_transport		transport;
 	struct socket			*sock;
+	/* Serialized by conn->srv_mutex. */
+	struct page_frag_cache		tx_frag_cache;
 	struct kvec			*iov;
 	unsigned int			nr_iov;
 };
@@ -66,6 +69,7 @@ static struct tcp_transport *alloc_transport(struct socket *client_sk)
 	if (!t)
 		return NULL;
 	t->sock = client_sk;
+	page_frag_cache_init(&t->tx_frag_cache);
 
 	conn = ksmbd_conn_alloc();
 	if (!conn) {
@@ -100,6 +104,7 @@ static void ksmbd_tcp_free_transport(struct ksmbd_transport *kt)
 	struct tcp_transport *t = TCP_TRANS(kt);
 
 	sock_release(t->sock);
+	page_frag_cache_drain(&t->tx_frag_cache);
 	kfree(t->iov);
 	kfree(t);
 }
@@ -431,6 +436,38 @@ static int ksmbd_tcp_read(struct ksmbd_transport *t, char *buf,
 	return ksmbd_tcp_readv(TCP_TRANS(t), &iov, 1, to_read, max_retries);
 }
 
+/* The last iov is page-backed; consolidate the prefix into a page fragment. */
+static void *ksmbd_tcp_build_splice_iov(struct tcp_transport *t,
+				       const struct ksmbd_transport_write *tx,
+				       struct kvec *splice_iov)
+{
+	unsigned int header_len = tx->splice_header_len;
+	const struct kvec *payload;
+	struct iov_iter iter;
+	void *header_frag;
+
+	if (!header_len || header_len > PAGE_SIZE || header_len >= tx->size ||
+	    tx->iov_cnt < 2)
+		return NULL;
+	payload = &tx->iov[tx->iov_cnt - 1];
+	if (payload->iov_len != tx->size - header_len)
+		return NULL;
+
+	header_frag = page_frag_alloc(&t->tx_frag_cache, header_len,
+				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
+	if (!header_frag)
+		return NULL;
+	iov_iter_kvec(&iter, ITER_SOURCE, tx->iov, tx->iov_cnt, header_len);
+	if (!copy_from_iter_full(header_frag, header_len, &iter)) {
+		page_frag_free(header_frag);
+		return NULL;
+	}
+	splice_iov[0].iov_base = header_frag;
+	splice_iov[0].iov_len = header_len;
+	splice_iov[1] = *payload;
+	return header_frag;
+}
+
 static int ksmbd_tcp_writev(struct ksmbd_transport *t,
 			    const struct ksmbd_transport_write *tx)
 {
@@ -438,21 +475,35 @@ static int ksmbd_tcp_writev(struct ksmbd_transport *t,
 		.msg_flags = MSG_NOSIGNAL | tx->msg_flags,
 	};
 	struct socket *sock = TCP_TRANS(t)->sock;
+	struct kvec splice_iov[2];
+	void *header_frag;
 	int ret;
 
-	iov_iter_kvec(&smb_msg.msg_iter, ITER_SOURCE, tx->iov,
-		      tx->iov_cnt, tx->size);
-	/* The caller holds srv_mutex across the entire frame. */
+	/* The caller holds srv_mutex across preparation and the entire frame. */
+	header_frag = ksmbd_tcp_build_splice_iov(TCP_TRANS(t), tx, splice_iov);
+	if (header_frag) {
+		iov_iter_kvec(&smb_msg.msg_iter, ITER_SOURCE, splice_iov,
+			      ARRAY_SIZE(splice_iov), tx->size);
+		smb_msg.msg_flags |= MSG_SPLICE_PAGES;
+	} else {
+		iov_iter_kvec(&smb_msg.msg_iter, ITER_SOURCE, tx->iov,
+			      tx->iov_cnt, tx->size);
+	}
 	while (iov_iter_count(&smb_msg.msg_iter)) {
 		ret = sock_sendmsg(sock, &smb_msg);
 		if (ret <= 0) {
 			/* Never append another SMB frame to an incomplete one. */
 			kernel_sock_shutdown(sock, SHUT_RDWR);
-			return ret ?: -EIO;
+			ret = ret ?: -EIO;
+			goto out;
 		}
 	}
 
-	return tx->size;
+	ret = tx->size;
+out:
+	if (header_frag)
+		page_frag_free(header_frag);
+	return ret;
 }
 
 static void ksmbd_tcp_disconnect(struct ksmbd_transport *t)

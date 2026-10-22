@@ -35,6 +35,47 @@ bool ksmbd_queue_request(struct ksmbd_work *work, bool use_write_wq)
 	return queue_work(wq, &work->work);
 }
 
+struct aux_read *ksmbd_alloc_read_buf(size_t length, bool allow_splice)
+{
+	struct aux_read *ar;
+	size_t alloc_size = ALIGN(length, 8);
+
+	ar = kzalloc_obj(*ar, KSMBD_DEFAULT_GFP);
+	if (!ar)
+		return NULL;
+
+	if (allow_splice && length) {
+		unsigned int order = get_order(alloc_size);
+
+		/* TCP references to tails must keep the whole allocation alive. */
+		if (order <= MAX_PAGE_ORDER)
+			ar->page = alloc_pages(GFP_KERNEL | __GFP_COMP |
+					       __GFP_NORETRY | __GFP_NOWARN, order);
+	}
+	if (ar->page)
+		ar->buf = page_address(ar->page);
+	else
+		ar->buf = kvmalloc(alloc_size, KSMBD_DEFAULT_GFP);
+	if (!ar->buf) {
+		kfree(ar);
+		return NULL;
+	}
+	return ar;
+}
+
+void ksmbd_free_read_buf(struct aux_read *ar)
+{
+	if (!ar)
+		return;
+	if (ar->page) {
+		/* TCP may still own references; never reuse or modify these pages. */
+		put_page(ar->page);
+	} else {
+		kvfree(ar->buf);
+	}
+	kfree(ar);
+}
+
 static int ksmbd_reserve_iov(struct ksmbd_work *work, int need_iov_cnt)
 {
 	struct kvec *new;
@@ -92,9 +133,8 @@ void ksmbd_free_work_struct(struct ksmbd_work *work)
 	kvfree(work->response_buf);
 
 	list_for_each_entry_safe(ar, tmp, &work->aux_read_list, entry) {
-		kvfree(ar->buf);
 		list_del(&ar->entry);
-		kfree(ar);
+		ksmbd_free_read_buf(ar);
 	}
 
 	kfree(work->tr_buf);
@@ -188,23 +228,14 @@ static inline void __ksmbd_iov_pin(struct ksmbd_work *work, void *ib,
 	work->iov_cnt++;
 }
 
-static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
-			       void *aux_buf, unsigned int aux_size)
+/* On success, work owns ar, including a buffer with no response payload. */
+int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+			   struct aux_read *ar, unsigned int aux_size)
 {
-	struct aux_read *ar = NULL;
-	int need_iov_cnt = 1;
+	int need_iov_cnt = aux_size ? 2 : 1;
 
-	if (aux_size) {
-		need_iov_cnt++;
-		ar = kmalloc_obj(struct aux_read, KSMBD_DEFAULT_GFP);
-		if (!ar)
-			return -ENOMEM;
-	}
-
-	if (ksmbd_reserve_iov(work, need_iov_cnt)) {
-		kfree(ar);
+	if (ksmbd_reserve_iov(work, need_iov_cnt))
 		return -ENOMEM;
-	}
 
 	/* Plus rfc_length size on first iov */
 	if (!work->iov_idx) {
@@ -218,25 +249,36 @@ static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
 	inc_rfc1001_len(work->iov[0].iov_base, len);
 
 	if (aux_size) {
-		__ksmbd_iov_pin(work, aux_buf, aux_size);
+		__ksmbd_iov_pin(work, ar->buf, aux_size);
 		inc_rfc1001_len(work->iov[0].iov_base, aux_size);
-
-		ar->buf = aux_buf;
-		list_add(&ar->entry, &work->aux_read_list);
 	}
+	if (ar)
+		list_add(&ar->entry, &work->aux_read_list);
 
 	return 0;
 }
 
 int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len)
 {
-	return __ksmbd_iov_pin_rsp(work, ib, len, NULL, 0);
+	return ksmbd_iov_pin_rsp_read(work, ib, len, NULL, 0);
 }
 
-int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+int ksmbd_iov_pin_rsp_data(struct ksmbd_work *work, void *ib, int len,
 			   void *aux_buf, unsigned int aux_size)
 {
-	return __ksmbd_iov_pin_rsp(work, ib, len, aux_buf, aux_size);
+	struct aux_read *ar;
+	int ret;
+
+	if (!aux_size)
+		return ksmbd_iov_pin_rsp(work, ib, len);
+	ar = kzalloc_obj(*ar, KSMBD_DEFAULT_GFP);
+	if (!ar)
+		return -ENOMEM;
+	ar->buf = aux_buf;
+	ret = ksmbd_iov_pin_rsp_read(work, ib, len, ar, aux_size);
+	if (ret)
+		kfree(ar); /* The caller still owns aux_buf. */
+	return ret;
 }
 
 int allocate_interim_rsp_buf(struct ksmbd_work *work)

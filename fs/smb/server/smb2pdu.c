@@ -14,6 +14,8 @@
 #include <linux/ethtool.h>
 #include <linux/falloc.h>
 #include <linux/mount.h>
+#include <linux/mm.h>
+#include <linux/module.h>
 #include <linux/filelock.h>
 #include <linux/fileattr.h>
 #include <linux/timekeeping.h>
@@ -46,6 +48,29 @@
 #include "stats.h"
 #include "transport_tcp.h"
 #include "compress.h"
+
+/* Switching affects allocation, not ownership of existing READ buffers. */
+static bool read_splice;
+
+static int read_splice_set(const char *val, const struct kernel_param *kp)
+{
+	bool enabled;
+	int ret;
+
+	ret = kstrtobool(val ?: "1", &enabled);
+	if (!ret)
+		WRITE_ONCE(*(bool *)kp->arg, enabled);
+	return ret;
+}
+
+static const struct kernel_param_ops read_splice_ops = {
+	.flags = KERNEL_PARAM_OPS_FL_NOARG,
+	.set = read_splice_set,
+	.get = param_get_bool,
+};
+module_param_cb(read_splice, &read_splice_ops, &read_splice, 0644);
+__MODULE_PARM_TYPE(read_splice, "bool");
+MODULE_PARM_DESC(read_splice, "Page-backed ordinary TCP READ sends");
 
 static void __wbuf(struct ksmbd_work *work, void **req, void **rsp)
 {
@@ -7709,9 +7734,9 @@ release_acl:
 	if (rc)
 		goto err_out;
 
-	rc = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
-			offsetof(struct smb2_query_info_rsp, Buffer),
-			pntsd, secdesclen);
+	rc = ksmbd_iov_pin_rsp_data(work, (void *)rsp,
+				    offsetof(struct smb2_query_info_rsp, Buffer),
+				    pntsd, secdesclen);
 err_out:
 	if (rc) {
 		rsp->OutputBufferLength = 0;
@@ -8693,7 +8718,7 @@ static noinline int smb2_read_pipe(struct ksmbd_work *work)
 			       rpc_resp->payload_sz);
 
 		nbytes = rpc_resp->payload_sz;
-		err = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
+		err = ksmbd_iov_pin_rsp_data(work, (void *)rsp,
 					     offsetof(struct smb2_read_rsp, Buffer),
 					     aux_payload_buf, nbytes);
 		if (err) {
@@ -9013,6 +9038,63 @@ static ssize_t smb2_read_rdma(struct ksmbd_work *work,
 	return length;
 }
 
+void smb2_set_read_splice(struct ksmbd_work *work)
+{
+	const unsigned int prefix_len = sizeof(__be32);
+	const unsigned int rsp_len = offsetof(struct smb2_read_rsp, Buffer);
+	const unsigned int header_len = prefix_len + rsp_len;
+	const struct smb2_read_rsp *rsp;
+	const struct kvec *payload;
+	const struct aux_read *ar;
+
+	work->splice_header_len = 0;
+	if (!list_is_singular(&work->aux_read_list))
+		return;
+	ar = list_first_entry(&work->aux_read_list, struct aux_read, entry);
+	/* Only eligible TCP READs allocate a page-backed auxiliary buffer. */
+	if (!ar->page)
+		return;
+
+	/* The final response must still be RFC1002 length + READ header + data. */
+	if (work->iov_cnt != 3 || work->iov[0].iov_len != prefix_len ||
+	    work->iov[1].iov_len != rsp_len)
+		return;
+	rsp = work->iov[1].iov_base;
+	payload = &work->iov[2];
+
+	/* Signing follows the READ handler; session/tcon refs may be gone. */
+	if (rsp->hdr.Flags & SMB2_FLAGS_SIGNED)
+		return;
+
+	/* Retain the original payload and send only the initialized bytes. */
+	if (payload->iov_base != ar->buf ||
+	    !payload->iov_len ||
+	    payload->iov_len > page_size(ar->page) ||
+	    get_rfc1002_len(work->iov[0].iov_base) + prefix_len !=
+					payload->iov_len + header_len)
+		return;
+
+	/* Do not pin an oversized compound allocation for a short READ. */
+	if (get_order(payload->iov_len) < compound_order(ar->page))
+		return;
+
+	work->splice_header_len = header_len;
+}
+
+static bool smb2_read_splice_eligible(struct ksmbd_work *work,
+				    const struct smb2_read_req *req)
+{
+	/* Negotiated signing/encryption capabilities alone do not exclude READs. */
+	return READ_ONCE(read_splice) &&
+		!work->next_smb2_rcv_hdr_off && !req->hdr.NextCommand &&
+		!work->encrypted &&
+		!work->sess->sign && !work->conn->sign &&
+		!(req->hdr.Flags & SMB2_FLAGS_SIGNED) &&
+		!(req->Flags & SMB2_READFLAG_REQUEST_COMPRESSED) &&
+		req->Channel == SMB2_CHANNEL_NONE &&
+		ksmbd_transport_is_tcp(work->conn->transport);
+}
+
 /**
  * smb2_read() - handler for smb2 read from file
  * @work:	smb work containing read command buffer
@@ -9022,6 +9104,7 @@ static ssize_t smb2_read_rdma(struct ksmbd_work *work,
 int smb2_read(struct ksmbd_work *work)
 {
 	struct ksmbd_conn *conn = work->conn;
+	struct aux_read *ar = NULL;
 	struct smb2_read_req *req;
 	struct smb2_read_rsp *rsp;
 	struct ksmbd_file *fp = NULL;
@@ -9033,7 +9116,6 @@ int smb2_read(struct ksmbd_work *work)
 	bool is_rdma_channel = false, async_interim = false;
 	unsigned int max_read_size = conn->vals->max_read_size;
 	unsigned int id = KSMBD_NO_FID, pid = KSMBD_NO_FID;
-	void *aux_payload_buf;
 
 	ksmbd_debug(SMB, "Received smb2 read request\n");
 
@@ -9146,15 +9228,14 @@ int smb2_read(struct ksmbd_work *work)
 	ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
 		    fp->filp, offset, length);
 
-	aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
-	if (!aux_payload_buf) {
+	ar = ksmbd_alloc_read_buf(length, smb2_read_splice_eligible(work, req));
+	if (!ar) {
 		err = -ENOMEM;
 		goto out;
 	}
 
-	nbytes = ksmbd_vfs_read(work, fp, length, &offset, aux_payload_buf);
+	nbytes = ksmbd_vfs_read(work, fp, length, &offset, ar->buf);
 	if (nbytes < 0) {
-		kvfree(aux_payload_buf);
 		err = nbytes;
 		goto out;
 	}
@@ -9166,10 +9247,10 @@ int smb2_read(struct ksmbd_work *work)
 	 * client.  Zero just that tail.
 	 */
 	if (nbytes & 7)
-		memset(aux_payload_buf + nbytes, 0, ALIGN(nbytes, 8) - nbytes);
+		memset(ar->buf + nbytes, 0, ALIGN(nbytes, 8) - nbytes);
 
 	if ((nbytes == 0 && length != 0) || nbytes < mincount) {
-		kvfree(aux_payload_buf);
+		ksmbd_free_read_buf(ar);
 		rsp->hdr.Status = STATUS_END_OF_FILE;
 		smb2_set_err_rsp(work);
 		if (async_interim)
@@ -9184,16 +9265,15 @@ int smb2_read(struct ksmbd_work *work)
 	if (is_rdma_channel == true) {
 		rdma_transform_len = smb2_prep_rdma_read(work, req,
 							 rsp,
-							 aux_payload_buf,
+							 ar->buf,
 							 nbytes);
 		if (rdma_transform_len < 0) {
-			kvfree(aux_payload_buf);
 			err = rdma_transform_len;
 			goto out;
 		}
 		/* write data to the client using rdma channel */
 		remain_bytes = smb2_read_rdma(work, req,
-					      aux_payload_buf,
+					      ar->buf,
 					      nbytes);
 		if (remain_bytes < 0)
 			pr_err("RDMA READ transfer failed: session=%llu payload=%zu transform=%d rc=%zd\n",
@@ -9204,8 +9284,8 @@ int smb2_read(struct ksmbd_work *work)
 				    "RDMA READ transfer completed: session=%llu payload=%zu transform=%d\n",
 				    work->sess ? work->sess->id : 0, nbytes,
 				    rdma_transform_len);
-		kvfree(aux_payload_buf);
-		aux_payload_buf = NULL;
+		ksmbd_free_read_buf(ar);
+		ar = NULL;
 		nbytes = 0;
 		if (remain_bytes < 0) {
 			err = (int)remain_bytes;
@@ -9223,11 +9303,10 @@ int smb2_read(struct ksmbd_work *work)
 	err = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
 				     offsetof(struct smb2_read_rsp, Buffer) +
 				     rdma_transform_len,
-				     aux_payload_buf, nbytes);
-	if (err) {
-		kvfree(aux_payload_buf);
+				     ar, nbytes);
+	if (err)
 		goto out;
-	}
+	ar = NULL; /* The response now owns the buffer. */
 	if (async_interim)
 		release_async_work(work);
 	/*
@@ -9243,6 +9322,7 @@ int smb2_read(struct ksmbd_work *work)
 	return 0;
 
 out:
+	ksmbd_free_read_buf(ar);
 	if (async_interim)
 		release_async_work(work);
 	if (err) {
