@@ -22,6 +22,8 @@ static const struct mana_stats_desc mana_eth_stats[] = {
 				       tx_linear_pkt_cnt)},
 	{"rx_cqe_unknown_type", offsetof(struct mana_ethtool_stats,
 					rx_cqe_unknown_type)},
+	{"eq_throttle_events", offsetof(struct mana_ethtool_stats,
+					eq_throttle_events)},
 };
 
 static const struct mana_stats_desc mana_hc_stats[] = {
@@ -250,6 +252,7 @@ static void mana_get_ethtool_stats(struct net_device *ndev,
 	u64 short_pkt_fmt;
 	u64 csum_partial;
 	u64 mana_map_err;
+	u64 throttle_events;
 	int q, i = 0, j;
 
 	if (!apc->port_is_up)
@@ -260,6 +263,12 @@ static void mana_get_ethtool_stats(struct net_device *ndev,
 	 * counters.
 	 */
 	mana_query_phy_stats(apc);
+
+	throttle_events = 0;
+	for (q = 0; q < num_queues; q++)
+		throttle_events += READ_ONCE(apc->eqs[q].eq->eq.throttle_count);
+
+	apc->eth_stats.eq_throttle_events = throttle_events;
 
 	for (q = 0; q < ARRAY_SIZE(mana_eth_stats); q++)
 		data[i++] = *(u64 *)(eth_stats + mana_eth_stats[q].offset);
