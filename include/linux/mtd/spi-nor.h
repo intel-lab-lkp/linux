@@ -352,6 +352,11 @@ struct spi_nor_flash_parameter;
  * @rww.used_banks:	bitmap of the banks in use
  * @dev:		pointer to an SPI device or an SPI NOR controller device
  * @spimem:		pointer to the SPI memory device
+ * @refcnt:		registration + open handles; the last put frees @nor.
+ *			Only used when @refcounted is set.
+ * @refcounted:		@nor is not devres-managed (spi-mem probe path)
+ * @removed:		set under @lock on unbind; later operations fail
+ * @controller_module:	controller driver module, cached at probe
  * @bouncebuf:		bounce buffer used when the buffer passed by the MTD
  *                      layer is not DMA-able
  * @bouncebuf_size:	size of the bounce buffer
@@ -393,6 +398,10 @@ struct spi_nor {
 	} rww;
 	struct device		*dev;
 	struct spi_mem		*spimem;
+	struct kref		refcnt;
+	bool			refcounted;
+	bool			removed;
+	struct module		*controller_module;
 	u8			*bouncebuf;
 	size_t			bouncebuf_size;
 	u8			*id;
