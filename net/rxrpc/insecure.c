@@ -44,7 +44,7 @@ static bool none_validate_challenge(struct rxrpc_connection *conn,
 {
 	rxrpc_abort_conn(conn, skb, RX_PROTOCOL_ERROR, -EPROTO,
 			 rxrpc_eproto_rxnull_challenge);
-	return true;
+	return false;
 }
 
 static int none_sendmsg_respond_to_challenge(struct sk_buff *challenge,
