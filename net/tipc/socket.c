@@ -1345,6 +1345,10 @@ static void tipc_sk_conn_proto_rcv(struct tipc_sock *tsk, struct sk_buff *skb,
 				      tsk_peer_port(tsk));
 		sk->sk_state_change(sk);
 
+		if (skb_unclone(skb, GFP_ATOMIC) == -ENOMEM)
+			goto exit;
+		hdr = buf_msg(skb);
+
 		/* State change is ignored if socket already awake,
 		 * - convert msg to abort msg and add to inqueue
 		 */
@@ -1359,6 +1363,9 @@ static void tipc_sk_conn_proto_rcv(struct tipc_sock *tsk, struct sk_buff *skb,
 	tsk->probe_unacked = false;
 
 	if (mtyp == CONN_PROBE) {
+		if (skb_unclone(skb, GFP_ATOMIC) == -ENOMEM)
+			goto exit;
+		hdr = buf_msg(skb);
 		msg_set_type(hdr, CONN_PROBE_REPLY);
 		if (tipc_msg_reverse(onode, &skb, TIPC_OK))
 			__skb_queue_tail(xmitq, skb);
@@ -2223,6 +2230,9 @@ static bool tipc_sk_filter_connect(struct tipc_sock *tsk, struct sk_buff *skb,
 				return true;
 			/* Empty ACK-, - wake up sleeping connect() and drop */
 			sk->sk_state_change(sk);
+			if (skb_unclone(skb, GFP_ATOMIC) == -ENOMEM)
+				break;
+			hdr = buf_msg(skb);
 			msg_set_dest_droppable(hdr, 1);
 			return false;
 		}

@@ -736,6 +736,9 @@ bool tipc_msg_lookup_dest(struct net *net, struct sk_buff *skb, int *err)
 	sk.node = tipc_scope2node(net, scope);
 	if (!tipc_nametbl_lookup_anycast(net, &ua, &sk))
 		return false;
+	if (skb_unclone(skb, GFP_ATOMIC) == -ENOMEM)
+		return false;
+	msg = buf_msg(skb);
 	msg_incr_reroute_cnt(msg);
 	if (sk.node != self)
 		msg_set_prevnode(msg, self);

@@ -1363,6 +1363,13 @@ static int tipc_link_tnl_rcv(struct tipc_link *l, struct sk_buff *skb,
 		}
 		kfree_skb(skb);
 	} else {
+		if (skb_unclone(skb, GFP_ATOMIC) == -ENOMEM) {
+			kfree_skb(skb);
+			return tipc_link_fsm_evt(l, LINK_FAILURE_EVT);
+		}
+
+		hdr = buf_msg(skb);
+
 		/* Set fragment type for buf_append */
 		if (msg_fragm_no(hdr) == 1)
 			msg_set_type(hdr, FIRST_FRAGMENT);
