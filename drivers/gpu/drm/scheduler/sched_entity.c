@@ -644,6 +644,27 @@ void drm_sched_entity_push_job(struct drm_sched_job *sched_job)
 
 	spin_lock(&entity->lock);
 
+	/*
+	 * A stopped entity is never put back on a run queue, so a job
+	 * queued on it would be stranded forever and its fences would
+	 * never signal, hanging any task waiting on them. Don't queue
+	 * the job at all; run the normal kill-jobs work on it so its
+	 * finished fence completes with -ESRCH.
+	 */
+	if (unlikely(entity->stopped)) {
+		spin_unlock(&entity->lock);
+		/*
+		 * Balance the atomic_inc(&sched->score) above; the
+		 * decrement in drm_sched_job_done() only happens when
+		 * the job actually runs on a scheduler.
+		 */
+		atomic_dec(entity->rq->sched->score);
+		DRM_ERROR("Trying to push to a killed entity\n");
+		INIT_WORK(&sched_job->work, drm_sched_entity_kill_jobs_work);
+		schedule_work(&sched_job->work);
+		return;
+	}
+
 	first = spsc_queue_push(&entity->job_queue, &sched_job->queue_node);
 
 	/* first job wakes up scheduler */
