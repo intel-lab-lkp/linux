@@ -930,6 +930,9 @@ out:
 	for (i = 0; i < efx->n_channels; i++) {
 		channel = other_channel[i];
 		if (channel && channel->type->copy) {
+#ifdef CONFIG_RFS_ACCEL
+			cancel_delayed_work_sync(&channel->filter_work);
+#endif
 			efx_fini_napi_channel(channel);
 			efx_siena_remove_channel(channel);
 			kfree(channel);
