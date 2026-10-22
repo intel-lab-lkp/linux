@@ -5,6 +5,7 @@
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/jump_label.h>
 #include <linux/netdevice.h>
 #include <linux/udp.h>
 #include <net/gso.h>
@@ -77,6 +78,20 @@ static inline struct iphdr *virtio_net_ip4_parse(struct sk_buff *skb,
 
 	*thoff = nhoff + iph->ihl * sizeof(u32);
 	return iph;
+}
+/* Defined in net/core/dev.c, enabled while any network namespace
+ * has net.core.virtio_net_hdr_validate set to 0.
+ */
+DECLARE_STATIC_KEY_FALSE(virtio_net_hdr_validate_disabled_key);
+
+/* Failsafe: a namespace can disable the check with
+ * net.core.virtio_net_hdr_validate.
+ * The caller must keep the netns of skb->dev alive.
+ */
+static inline bool virtio_net_hdr_validate_disabled(struct sk_buff *skb)
+{
+	return static_branch_unlikely(&virtio_net_hdr_validate_disabled_key) &&
+	       !READ_ONCE(dev_net(skb->dev)->core.sysctl_virtio_net_hdr_validate);
 }
 
 /* Where does the L3 header start, and what protocol is it?
@@ -189,6 +204,12 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	unsigned int thoff;
 	int ip_proto;
 
+	/* Failsafe: a namespace opted out of the validation,
+	 * trust the checksum metadata as before.
+	 */
+	if (virtio_net_hdr_validate_disabled(skb))
+		return true;
+
 	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
 		return false;
 
@@ -230,6 +251,9 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, u8 hdr_gso_type)
 {
 	int nhoff;
 	__be16 proto;
+
+	if (virtio_net_hdr_validate_disabled(skb))
+		return true;
 
 	if (!virtio_net_l3_start(skb, &nhoff, &proto))
 		return false;
@@ -521,6 +545,9 @@ virtio_net_tnl_offsets_ok(struct sk_buff *skb, bool outer_isv6,
 	__be16 proto;
 	unsigned int thoff;
 	int ip_proto;
+
+	if (virtio_net_hdr_validate_disabled(skb))
+		return true;
 
 	if (!virtio_net_l3_start(skb, &nhoff, &proto))
 		return false;
