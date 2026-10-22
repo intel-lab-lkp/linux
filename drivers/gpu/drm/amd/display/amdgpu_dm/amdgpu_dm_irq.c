@@ -989,18 +989,20 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
 	 * has rather than over the whole enum: the unused slots of the DC
 	 * interrupt table hold dummy handlers that assert when touched.
 	 */
-	for (i = 0; i < adev->dm.dc->link_count; i++) {
-		const struct dc_link *link = adev->dm.dc->links[i];
+	if (adev->dm.dc) {
+		for (i = 0; i < adev->dm.dc->link_count; i++) {
+			const struct dc_link *link = adev->dm.dc->links[i];
 
-		if (link->irq_source_hpd != DC_IRQ_SOURCE_INVALID &&
-		    !amdgpu_dm_irq_set(adev, link->irq_source_hpd, false))
-			drm_err(dev, "Failed to clear hpd source=%d on init\n",
-				link->irq_source_hpd);
+			if (link->irq_source_hpd != DC_IRQ_SOURCE_INVALID &&
+			    !amdgpu_dm_irq_set(adev, link->irq_source_hpd, false))
+				drm_err(dev, "Failed to clear hpd source=%d on init\n",
+					link->irq_source_hpd);
 
-		if (link->irq_source_hpd_rx != DC_IRQ_SOURCE_INVALID &&
-		    !amdgpu_dm_irq_set(adev, link->irq_source_hpd_rx, false))
-			drm_err(dev, "Failed to clear hpdrx source=%d on init\n",
-				link->irq_source_hpd_rx);
+			if (link->irq_source_hpd_rx != DC_IRQ_SOURCE_INVALID &&
+			    !amdgpu_dm_irq_set(adev, link->irq_source_hpd_rx, false))
+				drm_err(dev, "Failed to clear hpdrx source=%d on init\n",
+					link->irq_source_hpd_rx);
+		}
 	}
 
 	drm_connector_list_iter_begin(dev, &iter);
