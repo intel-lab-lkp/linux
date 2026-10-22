@@ -77,6 +77,11 @@ enum perf_bpf_lock_target_kind {
 	 */
 	PBF_LOCK_ADDR,
 	/*
+	 * Dynamic lock allocated inside a slab cache (`&slab_name`).
+	 * `entry.value` holds the kernel `struct kmem_cache *` address.
+	 */
+	PBF_LOCK_SLAB,
+	/*
 	 * Per-process `current->mm->mmap_lock` (or `mmap_sem`).
 	 */
 	PBF_LOCK_MMAP,
