@@ -34,7 +34,7 @@ static struct _cmd_callback rtw_cmd_callback[] = {
 	{SET_AUTH_CMD, NULL},
 
 	{SET_KEY_CMD, NULL},	/*20*/
-	{SET_STA_KEY_CMD, &rtw_setstaKey_cmdrsp_callback},
+	{SET_STA_KEY_CMD, &rtw_setstakey_cmdrsp_callback},
 	{SET_ASSOC_STA_CMD, &rtw_setassocsta_cmdrsp_callback},
 	{DEL_ASSOC_STA_CMD, NULL},
 	{SET_STA_PWR_STATE_CMD, NULL},
@@ -1876,7 +1876,7 @@ exit:
 	rtw_free_cmd_obj(pcmd);
 }
 
-void rtw_setstaKey_cmdrsp_callback(struct adapter *padapter,  struct cmd_obj *pcmd)
+void rtw_setstakey_cmdrsp_callback(struct adapter *padapter,  struct cmd_obj *pcmd)
 {
 	struct sta_priv *pstapriv = &padapter->stapriv;
 	struct set_stakey_rsp *psetstakey_rsp = (struct set_stakey_rsp *)(pcmd->rsp);
