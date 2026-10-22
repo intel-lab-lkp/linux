@@ -2305,6 +2305,9 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_peripheral_dma_vec(
 		}
 	}
 
+	if (list_empty(&desc->segments))
+		goto error;
+
 	head = list_first_entry(&desc->segments, struct xilinx_axidma_tx_segment, node);
 	desc->async_tx.phys = head->phys;
 
@@ -2405,6 +2408,9 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_slave_sg(
 			list_add_tail(&segment->node, &desc->segments);
 		}
 	}
+
+	if (list_empty(&desc->segments))
+		goto error;
 
 	segment = list_first_entry(&desc->segments,
 				   struct xilinx_axidma_tx_segment, node);
@@ -2612,6 +2618,9 @@ xilinx_mcdma_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 			list_add_tail(&segment->node, &desc->segments);
 		}
 	}
+
+	if (list_empty(&desc->segments))
+		goto error;
 
 	segment = list_first_entry(&desc->segments,
 				   struct xilinx_aximcdma_tx_segment, node);
