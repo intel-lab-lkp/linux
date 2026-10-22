@@ -887,7 +887,7 @@ static void ntfs_readahead(struct readahead_control *rac)
 	iomap_readahead(&ntfs_iomap_ops, &ctx, NULL);
 }
 
-int ntfs_set_size(struct inode *inode, u64 new_size)
+int ntfs_set_size_ex(struct inode *inode, u64 new_size, bool keep_prealloc)
 {
 	struct super_block *sb = inode->i_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
@@ -911,14 +911,20 @@ int ntfs_set_size(struct inode *inode, u64 new_size)
 	if (new_size < ni->i_valid)
 		ni->i_valid = new_size;
 
-	/* last 'true' means keep preallocated. */
 	err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name, ni->file.ads.len,
-			    &ni->file.run, new_size, &ni->i_valid, true);
+			    &ni->file.run, new_size, &ni->i_valid, keep_prealloc);
 
 	up_write(&ni->file.run_lock);
 	ni_unlock(ni);
 
 	return err;
+}
+
+/* Keep clusters preallocated past the new size only with "prealloc". */
+int ntfs_set_size(struct inode *inode, u64 new_size)
+{
+	return ntfs_set_size_ex(inode, new_size,
+				ntfs_sb(inode->i_sb)->options->prealloc);
 }
 
 /*

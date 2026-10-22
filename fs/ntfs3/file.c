@@ -680,7 +680,8 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 		}
 
 		if (mode & FALLOC_FL_KEEP_SIZE) {
-			err = ntfs_set_size(inode, i_size);
+			/* Keep the clusters just allocated past i_size. */
+			err = ntfs_set_size_ex(inode, i_size, true);
 			if (err)
 				goto out;
 		}

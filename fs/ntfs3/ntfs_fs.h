@@ -801,6 +801,7 @@ static inline struct inode *ntfs_iget5(struct super_block *sb,
 	return ntfs_iget5_flags(sb, ref, name, 0);
 }
 int ntfs_set_size(struct inode *inode, u64 new_size);
+int ntfs_set_size_ex(struct inode *inode, u64 new_size, bool keep_prealloc);
 int ntfs3_write_inode(struct inode *inode, struct writeback_control *wbc);
 int ntfs_sync_inode(struct inode *inode);
 int inode_read_data(struct inode *inode, void *data, size_t bytes);
