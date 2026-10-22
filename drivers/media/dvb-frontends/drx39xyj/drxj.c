@@ -6245,7 +6245,7 @@ rw_error:
 * \return Error code
 */
 static int get_vs_bpost_viterbi_ber(struct i2c_device_addr *dev_addr,
-				    u32 *ber, u32 *cnt)
+				    u64 *ber, u32 *cnt)
 {
 	int rc;
 	u16 data = 0;
@@ -6269,7 +6269,7 @@ static int get_vs_bpost_viterbi_ber(struct i2c_device_addr *dev_addr,
 	*cnt = period * prescale * 207 * ((bit_errors_exp > 2) ? 1 : 8);
 
 	if (((bit_errors_mant << bit_errors_exp) >> 3) > 68700)
-		*ber = (*cnt) * 26570;
+		*ber = (u64)*cnt * 26570;
 	else {
 		if (period * prescale == 0) {
 			pr_err("error: period and/or prescale is zero!\n");
@@ -6290,7 +6290,7 @@ rw_error:
 * \return Error code
 */
 static int get_vs_bpre_viterbi_ber(struct i2c_device_addr *dev_addr,
-				   u32 *ber, u32 *cnt)
+				   u64 *ber, u32 *cnt)
 {
 	u16 data = 0;
 	int rc;
@@ -10674,7 +10674,8 @@ ctrl_sig_quality(struct drx_demod_instance *demod,
 	struct dtv_frontend_properties *p = &state->frontend.dtv_property_cache;
 	enum drx_standard standard = ext_attr->standard;
 	int rc;
-	u32 ber, cnt, err, pkt;
+	u64 ber;
+	u32 cnt, err, pkt;
 	u16 mer, strength = 0;
 
 	rc = get_sig_strength(demod, &strength);
