@@ -20,6 +20,14 @@ static void acpi_ut_delete_internal_obj(union acpi_operand_object *object);
 static void
 acpi_ut_update_ref_count(union acpi_operand_object *object, u32 action);
 
+static acpi_status
+acpi_ut_update_object_reference_depth(union acpi_operand_object *object,
+				      u16 action, u32 depth);
+
+/* Max inline nesting used when a deferred update state cannot be allocated */
+
+#define ACPI_UT_MAX_UPDATE_DEPTH	16
+
 /*******************************************************************************
  *
  * FUNCTION:    acpi_ut_delete_internal_obj
@@ -457,6 +465,28 @@ acpi_ut_update_ref_count(union acpi_operand_object *object, u32 action)
 	}
 }
 
+/*
+ * Queue an object for a later reference count update. If the update state
+ * cannot be allocated, update the object right away instead of failing: an
+ * update abandoned half way leaves the counts of the sub-objects out of
+ * step with the count of their parent, and callers (most of which cannot
+ * handle an error) would later drop references that were never added.
+ */
+static acpi_status
+acpi_ut_push_or_update_object(union acpi_operand_object *object, u16 action,
+			      union acpi_generic_state **state_list, u32 depth)
+{
+	acpi_status status;
+
+	status = acpi_ut_create_update_state_and_push(object, action,
+						      state_list);
+	if (ACPI_SUCCESS(status) || depth >= ACPI_UT_MAX_UPDATE_DEPTH)
+		return status;
+
+	return acpi_ut_update_object_reference_depth(object, action,
+						      depth + 1);
+}
+
 /*******************************************************************************
  *
  * FUNCTION:    acpi_ut_update_object_reference
@@ -480,6 +510,13 @@ acpi_ut_update_ref_count(union acpi_operand_object *object, u32 action)
 
 acpi_status
 acpi_ut_update_object_reference(union acpi_operand_object *object, u16 action)
+{
+	return acpi_ut_update_object_reference_depth(object, action, 0);
+}
+
+static acpi_status
+acpi_ut_update_object_reference_depth(union acpi_operand_object *object,
+				      u16 action, u32 depth)
 {
 	acpi_status status = AE_OK;
 	union acpi_generic_state *state_list = NULL;
@@ -560,8 +597,9 @@ acpi_ut_update_object_reference(union acpi_operand_object *object, u16 action)
 					 * for later processing (this eliminates recursion.)
 					 */
 					status =
-					    acpi_ut_create_update_state_and_push
-					    (next_object, action, &state_list);
+					    acpi_ut_push_or_update_object
+					    (next_object, action, &state_list,
+					     depth);
 					if (ACPI_FAILURE(status)) {
 						goto error_exit;
 					}
@@ -579,31 +617,23 @@ acpi_ut_update_object_reference(union acpi_operand_object *object, u16 action)
 
 		case ACPI_TYPE_LOCAL_BANK_FIELD:
 
-			next_object = object->bank_field.bank_obj;
-			status =
-			    acpi_ut_create_update_state_and_push(object->
-								 bank_field.
-								 region_obj,
-								 action,
-								 &state_list);
-			if (ACPI_FAILURE(status)) {
-				goto error_exit;
-			}
-			break;
+		next_object = object->bank_field.bank_obj;
+		status = acpi_ut_push_or_update_object(
+				object->bank_field.region_obj, action,
+				&state_list, depth);
+		if (ACPI_FAILURE(status))
+			goto error_exit;
+		break;
 
 		case ACPI_TYPE_LOCAL_INDEX_FIELD:
 
-			next_object = object->index_field.index_obj;
-			status =
-			    acpi_ut_create_update_state_and_push(object->
-								 index_field.
-								 data_obj,
-								 action,
-								 &state_list);
-			if (ACPI_FAILURE(status)) {
-				goto error_exit;
-			}
-			break;
+		next_object = object->index_field.index_obj;
+		status = acpi_ut_push_or_update_object(
+				object->index_field.data_obj, action,
+				&state_list, depth);
+		if (ACPI_FAILURE(status))
+			goto error_exit;
+		break;
 
 		case ACPI_TYPE_LOCAL_REFERENCE:
 			/*
