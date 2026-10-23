@@ -1517,6 +1517,31 @@ static void ieee80211_rx_reorder_ampdu(struct ieee80211_rx_data *rx,
 	__skb_queue_tail(frames, skb);
 }
 
+/*
+ * An AP MLD may send a group addressed Data frame on several links with
+ * the same SN (SNS11); a frame already received on any link is discarded
+ * (RC16, IEEE 802.11be 10.3.2.14). Remember recent SN/SA pairs, since a
+ * single "last SN" breaks with APs that use more than one SN space.
+ */
+static bool ieee80211_mgd_mcast_is_dup(struct ieee80211_sub_if_data *sdata,
+				       struct ieee80211_hdr *hdr, u16 sn)
+{
+	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ifmgd->mcast_dup); i++) {
+		if (ifmgd->mcast_dup[i].sn == sn &&
+		    ether_addr_equal(ifmgd->mcast_dup[i].sa, hdr->addr3))
+			return true;
+	}
+
+	i = ifmgd->mcast_dup_next;
+	ifmgd->mcast_dup_next = (i + 1) % ARRAY_SIZE(ifmgd->mcast_dup);
+	ifmgd->mcast_dup[i].sn = sn;
+	ether_addr_copy(ifmgd->mcast_dup[i].sa, hdr->addr3);
+	return false;
+}
+
 static ieee80211_rx_result debug_noinline
 ieee80211_rx_h_check_dup(struct ieee80211_rx_data *rx)
 {
@@ -1555,11 +1580,9 @@ ieee80211_rx_h_check_dup(struct ieee80211_rx_data *rx)
 		    sdata->vif.type != NL80211_IFTYPE_STATION)
 			return RX_CONTINUE;
 
-		if (sdata->u.mgd.mcast_seq_last != IEEE80211_SN_MODULO &&
-		    ieee80211_sn_less_eq(sn, sdata->u.mgd.mcast_seq_last))
+		if (ieee80211_mgd_mcast_is_dup(sdata, hdr, sn))
 			return RX_DROP_U_DUP;
 
-		sdata->u.mgd.mcast_seq_last = sn;
 		return RX_CONTINUE;
 	}
 

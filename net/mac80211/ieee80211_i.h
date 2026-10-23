@@ -522,6 +522,8 @@ struct ieee80211_adv_ttlm_info {
 
 DECLARE_EWMA(beacon_signal, 4, 4)
 
+#define IEEE80211_MCAST_DUP_ENTRIES	32
+
 struct ieee80211_if_managed {
 	struct timer_list timer;
 	struct timer_list conn_mon_timer;
@@ -549,7 +551,12 @@ struct ieee80211_if_managed {
 
 	unsigned int flags;
 
-	u16 mcast_seq_last;
+	/* recent group addressed Data frames, for MLD duplicate detection */
+	struct {
+		u8 sa[ETH_ALEN] __aligned(2);
+		u16 sn;
+	} mcast_dup[IEEE80211_MCAST_DUP_ENTRIES];
+	u8 mcast_dup_next;
 
 	bool status_acked;
 	bool status_received;
@@ -2007,6 +2014,7 @@ void ieee80211_uhr_disable_dbe_all_stas(struct ieee80211_link_data *link);
 
 /* STA code */
 void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata);
+void ieee80211_mgd_mcast_dup_reset(struct ieee80211_sub_if_data *sdata);
 int ieee80211_mgd_auth(struct ieee80211_sub_if_data *sdata,
 		       struct cfg80211_auth_request *req);
 int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,

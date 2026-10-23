@@ -4750,7 +4750,7 @@ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
 
 	ieee80211_vif_set_links(sdata, 0, 0);
 
-	ifmgd->mcast_seq_last = IEEE80211_SN_MODULO;
+	ieee80211_mgd_mcast_dup_reset(sdata);
 
 	ifmgd->epcs.enabled = false;
 	ifmgd->epcs.dialog_token = 0;
@@ -9495,6 +9495,16 @@ static void ieee80211_ml_sta_reconf_timeout(struct wiphy *wiphy,
 }
 
 /* interface setup */
+void ieee80211_mgd_mcast_dup_reset(struct ieee80211_sub_if_data *sdata)
+{
+	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ifmgd->mcast_dup); i++)
+		ifmgd->mcast_dup[i].sn = IEEE80211_SN_MODULO;
+	ifmgd->mcast_dup_next = 0;
+}
+
 void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata)
 {
 	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
@@ -9532,7 +9542,7 @@ void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata)
 	spin_lock_init(&ifmgd->teardown_lock);
 	ifmgd->teardown_skb = NULL;
 	ifmgd->orig_teardown_skb = NULL;
-	ifmgd->mcast_seq_last = IEEE80211_SN_MODULO;
+	ieee80211_mgd_mcast_dup_reset(sdata);
 }
 
 static void ieee80211_recalc_smps_work(struct wiphy *wiphy,
