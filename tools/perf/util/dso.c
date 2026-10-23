@@ -585,11 +585,6 @@ static int do_open(char *name) EXCLUSIVE_LOCKS_REQUIRED(_dso__data_open_lock)
 	return -1;
 }
 
-char *dso__filename_with_chroot(const struct dso *dso, const char *filename)
-{
-	return filename_with_chroot(nsinfo__pid(dso__nsinfo_const(dso)), filename);
-}
-
 char *dso__get_filename(struct dso *dso, const char *root_dir, bool *decomp,
 			enum dso_binary_type type)
 {
@@ -603,28 +598,8 @@ char *dso__get_filename(struct dso *dso, const char *root_dir, bool *decomp,
 	if (dso__read_binary_type_filename(dso, type, root_dir, name, PATH_MAX))
 		goto out;
 
-	if (!is_regular_file(name)) {
-		struct stat st;
-		char *new_name;
-
-		/*
-		 * errno only reflects the failure reason when stat() itself
-		 * failed: a successful stat() on a non-regular file (e.g. a
-		 * directory) leaves a stale errno, which a previous failed
-		 * iteration of the try_to_open_dso() fallback loop may have
-		 * set to ENOENT.
-		 */
-		if (stat(name, &st) == 0 || errno != ENOENT ||
-		    dso__nsinfo(dso) == NULL)
-			goto out;
-
-		new_name = dso__filename_with_chroot(dso, name);
-		if (!new_name)
-			goto out;
-
-		free(name);
-		name = new_name;
-	}
+	if (!is_regular_file(name))
+		goto out;
 
 	if (dso__needs_decompress(dso)) {
 		char newpath[KMOD_DECOMP_LEN];
