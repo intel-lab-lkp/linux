@@ -459,8 +459,8 @@ int ipu6_dma_map_sgtable(struct ipu6_bus_device *sys, struct sg_table *sgt,
 	int nents;
 
 	nents = ipu6_dma_map_sg(sys, sgt->sgl, sgt->nents, dir, attrs);
-	if (nents < 0)
-		return nents;
+	if (nents <= 0)
+		return nents < 0 ? nents : -ENOMEM;
 
 	sgt->nents = nents;
 
