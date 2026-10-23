@@ -53,6 +53,11 @@ struct thames_file_priv {
 
 	struct drm_gem_dma_object *user_stack;
 	struct drm_gem_dma_object *save_area;
+
+	/* Bit 0 is the newest completed Job, set when it faulted. */
+	spinlock_t fault_lock;
+	u16 fault_history;
+	bool banned;
 };
 
 void thames_file_priv_put(struct thames_file_priv *priv);

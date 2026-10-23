@@ -46,6 +46,8 @@ struct thames_device {
 
 	struct ida ctx_ida;
 
+	struct workqueue_struct *reset_wq;
+
 	/*
 	 * Seeded from the boot clock at load, so no serial repeats an earlier
 	 * load's.

@@ -52,11 +52,22 @@ struct thames_core {
 
 	spinlock_t fence_lock;
 
+	/* Cleared only when remoteproc boots the core again. */
+	atomic_t dead;
+
 	/*
 	 * @rproc_caller is the task inside the driver's own rproc_boot() or
 	 * rproc_shutdown(), whose subdevice callbacks then do nothing.
 	 */
+	struct rproc_subdev subdev;
 	struct task_struct *rproc_caller;
+
+	/*
+	 * @completion_stuck: the same Job found unfinished at two timeouts in a
+	 * row.
+	 */
+	u64 unfinished_seqno;
+	bool completion_stuck;
 
 	struct drm_gpu_scheduler sched;
 	u64 fence_context;
@@ -92,8 +103,16 @@ static inline const struct resource *thames_core_window(const struct thames_core
 #define THAMES_CORE_FMT "%s"
 #define THAMES_CORE_ARG(core) ((core)->name)
 
+static inline bool thames_core_is_dead(struct thames_core *core)
+{
+	return atomic_read(&core->dead);
+}
+
+bool thames_core_test_and_set_offline(struct thames_core *core);
+void thames_core_set_online(struct thames_core *core);
 int thames_core_init(struct thames_core *core);
 void thames_core_fini(struct thames_core *core);
+int thames_core_reset(struct thames_core *core);
 bool thames_core_idles(struct thames_core *core);
 int thames_core_suspend(struct thames_core *core);
 int thames_core_resume(struct thames_core *core);
