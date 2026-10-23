@@ -444,6 +444,27 @@ out:
 	return boot_id;
 }
 
+bool perf_env__is_same_boot(struct perf_env *env)
+{
+	static char *host_boot_id;
+	const char *env_boot_id;
+
+	if (!host_boot_id) {
+		host_boot_id = read_host_boot_id();
+		if (!host_boot_id)
+			return false;
+	}
+
+	if (!env)
+		return true;
+
+	env_boot_id = perf_env__boot_id(env);
+	if (!env_boot_id)
+		return false;
+
+	return !strcmp(env_boot_id, host_boot_id);
+}
+
 int perf_env__set_cmdline(struct perf_env *env, int argc, const char *argv[])
 {
 	int i;
