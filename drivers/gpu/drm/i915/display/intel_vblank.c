@@ -69,6 +69,56 @@
  */
 
 /*
+ * Overview of vertical timings:
+ *
+ * Legacy timing generator (pre-TGL):
+ * ... vactive |    vblank   | vactive ...
+ *             | "guardband" |
+ *             | FSD |
+ *             ^     ^
+ *             |     frame start (vblank interrupt on gen2/3)
+ *             vblank
+ *
+ * Legacy timing generator (TGL+):
+ * ... vactive |         vblank         | vactive ...
+ *             | window 2 | "guardband" |
+ *             |   SCL    | FSD |
+ *             ^          ^     ^
+ *             |          |     frame start
+ *             |          delayed vblank
+ *             undelayed vblank
+ *
+ * VRR timing generator (ICL):
+ * ... vactive |               vblank               | vactive ...
+ *             | window 1 | VRR stretch | guardband |
+ *                                      | FSD |
+ *                                      ^     ^
+ *                                      |     frame start
+ *                                      vblank
+ *
+ * VRR timing generator (TGL-LNL):
+ * ... vactive |                    vblank                     | vactive ...
+ *             | window 1 | VRR stretch | window 2 | guardband |
+ *                                      |   SCL    | FSD |
+ *             |    DSB safe window     |
+ *             ^                                   ^     ^
+ *             |                                   |     frame start
+ *             undelayed vblank                    delayed vblank
+ *
+ * VRR timing generator (PTL+):
+ * ... vactive |                    vblank                     | vactive ...
+ *             | window 1 | VRR stretch | window 2 | guardband |
+ *    |  SCL   |                        |   SCL    | FSD |
+ *    |         DSB safe window         |
+ *             ^                                   ^     ^
+ *             |                                   |     frame start
+ *             undelayed vblank                    delayed vblank
+ *
+ * SCL = set context latency
+ * FSD = frame start delay
+ */
+
+/*
  * Called from drm generic code, passed a 'crtc', which we use as a pipe index.
  */
 u32 i915_get_vblank_counter(struct drm_crtc *crtc)
