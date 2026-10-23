@@ -38,7 +38,15 @@ two fans. Userspace applications can access sensor readings over the hwmon sysfs
 Platform profile
 ----------------
 
-Support for changing the platform performance mode is currently not implemented.
+On devices that implement the EC power limit registers, the ``uniwill-laptop`` driver
+registers a standard platform profile device. It is available at
+``/sys/firmware/acpi/platform_profile`` and accepts ``low-power``, ``balanced`` and
+``performance``.
+
+Each profile maps to a set of PL1/PL2/PL4 values taken from the OEM control center
+configuration for that machine. Writing a profile updates the EC power limits, which
+the firmware keeps until the next reboot. Machines without known profile values do not
+expose the interface.
 
 Battery Charging Control
 ------------------------

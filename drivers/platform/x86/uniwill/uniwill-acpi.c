@@ -39,6 +39,7 @@
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/platform_device.h>
+#include <linux/platform_profile.h>
 #include <linux/pm.h>
 #include <linux/printk.h>
 #include <linux/regmap.h>
@@ -369,6 +370,18 @@
 #define UNIWILL_FEATURE_KEYBOARD_BACKLIGHT	BIT(12)
 #define UNIWILL_FEATURE_AC_AUTO_BOOT		BIT(13)
 #define UNIWILL_FEATURE_USB_POWERSHARE		BIT(14)
+#define UNIWILL_FEATURE_PLATFORM_PROFILE	BIT(15)
+
+/*
+ * Power limits used by one platform profile. The EC keeps these in single
+ * byte registers, so the values are plain watts.
+ */
+struct uniwill_performance_profile {
+	enum platform_profile_option profile;
+	u8 pl1;
+	u8 pl2;
+	u8 pl4;
+};
 
 enum usb_c_power_priority_options {
 	USB_C_POWER_PRIORITY_CHARGING = 0,
@@ -418,6 +431,10 @@ struct uniwill_data {
 	struct notifier_block nb;
 	struct mutex usb_c_power_priority_lock; /* Protects dependent bit write and state safe */
 	enum usb_c_power_priority_options last_usb_c_power_priority_option;
+	struct mutex profile_lock;	/* Protects profile writes */
+	enum platform_profile_option current_profile;
+	const struct uniwill_performance_profile *profiles;
+	unsigned int num_profiles;
 };
 
 struct uniwill_battery_entry {
@@ -430,6 +447,9 @@ struct uniwill_device_descriptor {
 	bool kbd_led_single_color;
 	u8 kbd_led_max_brightness;
 	u8 lightbar_max_brightness;
+	/* Only used when UNIWILL_FEATURE_PLATFORM_PROFILE is set. */
+	const struct uniwill_performance_profile *profiles;
+	unsigned int num_profiles;
 	/* Executed during driver probing */
 	int (*probe)(struct uniwill_data *data);
 };
@@ -619,6 +639,9 @@ static bool uniwill_writeable_reg(struct device *dev, unsigned int reg)
 	case EC_ADDR_CTGP_DB_TPP_OFFSET:
 	case EC_ADDR_CTGP_DB_DB_OFFSET:
 	case EC_ADDR_USB_C_POWER_PRIORITY:
+	case EC_ADDR_PL1_SETTING:
+	case EC_ADDR_PL2_SETTING:
+	case EC_ADDR_PL4_SETTING:
 		return true;
 	default:
 		return false;
@@ -665,6 +688,9 @@ static bool uniwill_readable_reg(struct device *dev, unsigned int reg)
 	case EC_ADDR_CTGP_DB_TPP_OFFSET:
 	case EC_ADDR_CTGP_DB_DB_OFFSET:
 	case EC_ADDR_USB_C_POWER_PRIORITY:
+	case EC_ADDR_PL1_SETTING:
+	case EC_ADDR_PL2_SETTING:
+	case EC_ADDR_PL4_SETTING:
 		return true;
 	default:
 		return false;
@@ -691,6 +717,9 @@ static bool uniwill_volatile_reg(struct device *dev, unsigned int reg)
 	case EC_ADDR_OEM_4:
 	case EC_ADDR_CHARGE_CTRL:
 	case EC_ADDR_USB_C_POWER_PRIORITY:
+	case EC_ADDR_PL1_SETTING:
+	case EC_ADDR_PL2_SETTING:
+	case EC_ADDR_PL4_SETTING:
 		return true;
 	default:
 		return false;
@@ -1046,6 +1075,121 @@ static int uniwill_nvidia_ctgp_init(struct uniwill_data *data)
 		return ret;
 
 	return 0;
+}
+
+/*
+ * Platform profile support.
+ *
+ * The EC latches PL1/PL2/PL4 only while manual control (bit 0 of
+ * EC_ADDR_AP_OEM) is asserted, otherwise it overwrites them with its own
+ * values within a few seconds. uniwill_ec_init() already sets that bit for
+ * the lifetime of the driver, so the profiles can simply write the registers.
+ */
+static const struct uniwill_performance_profile *
+uniwill_lookup_profile(struct uniwill_data *data, enum platform_profile_option profile)
+{
+	for (int i = 0; i < data->num_profiles; i++) {
+		if (data->profiles[i].profile == profile)
+			return &data->profiles[i];
+	}
+
+	return NULL;
+}
+
+static int uniwill_profile_get(struct device *dev, enum platform_profile_option *profile)
+{
+	struct uniwill_data *data = dev_get_drvdata(dev);
+
+	*profile = data->current_profile;
+
+	return 0;
+}
+
+static int uniwill_profile_set(struct device *dev, enum platform_profile_option profile)
+{
+	struct uniwill_data *data = dev_get_drvdata(dev);
+	const struct uniwill_performance_profile *limits;
+	int ret;
+
+	limits = uniwill_lookup_profile(data, profile);
+	if (!limits)
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&data->profile_lock);
+
+	ret = regmap_set_bits(data->regmap, EC_ADDR_AP_OEM, ENABLE_MANUAL_CTRL);
+	if (ret < 0)
+		return ret;
+
+	ret = regmap_write(data->regmap, EC_ADDR_PL1_SETTING, limits->pl1);
+	if (ret < 0)
+		return ret;
+
+	ret = regmap_write(data->regmap, EC_ADDR_PL2_SETTING, limits->pl2);
+	if (ret < 0)
+		return ret;
+
+	ret = regmap_write(data->regmap, EC_ADDR_PL4_SETTING, limits->pl4);
+	if (ret < 0)
+		return ret;
+
+	data->current_profile = profile;
+
+	return 0;
+}
+
+static int uniwill_profile_probe(void *drvdata, unsigned long *choices)
+{
+	struct uniwill_data *data = drvdata;
+
+	if (!uniwill_device_supports(data, UNIWILL_FEATURE_PLATFORM_PROFILE))
+		return -ENODEV;
+
+	for (int i = 0; i < data->num_profiles; i++)
+		set_bit(data->profiles[i].profile, choices);
+
+	return 0;
+}
+
+static const struct platform_profile_ops uniwill_profile_ops = {
+	.probe = uniwill_profile_probe,
+	.profile_get = uniwill_profile_get,
+	.profile_set = uniwill_profile_set,
+};
+
+static int uniwill_profile_init(struct uniwill_data *data)
+{
+	unsigned int value;
+	int ret;
+
+	if (!uniwill_device_supports(data, UNIWILL_FEATURE_PLATFORM_PROFILE))
+		return 0;
+
+	/*
+	 * The EC reports 0 after a cold boot, which means "no limit set". Derive
+	 * the initial profile from PL1 so the sysfs value always matches what the
+	 * firmware is actually doing.
+	 */
+	ret = regmap_read(data->regmap, EC_ADDR_PL1_SETTING, &value);
+	if (ret < 0)
+		return ret;
+
+	data->current_profile = PLATFORM_PROFILE_BALANCED;
+	for (int i = 0; i < data->num_profiles; i++) {
+		if (data->profiles[i].pl1 == value) {
+			data->current_profile = data->profiles[i].profile;
+			break;
+		}
+	}
+
+	if (!value) {
+		ret = uniwill_profile_set(data->dev, data->current_profile);
+		if (ret < 0)
+			dev_warn(data->dev, "Failed to apply default profile: %d\n", ret);
+	}
+
+	return PTR_ERR_OR_ZERO(devm_platform_profile_register(data->dev, DRIVER_NAME, data,
+							      &uniwill_profile_ops));
 }
 
 static const char * const usb_c_power_priority_text[] = {
@@ -2331,6 +2475,10 @@ static int uniwill_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
+	ret = devm_mutex_init(&pdev->dev, &data->profile_lock);
+	if (ret < 0)
+		return ret;
+
 	ret = uniwill_ec_init(data);
 	if (ret < 0)
 		return ret;
@@ -2339,6 +2487,8 @@ static int uniwill_probe(struct platform_device *pdev)
 	data->kbd_led_single_color = device_descriptor.kbd_led_single_color;
 	data->kbd_led_max_brightness = device_descriptor.kbd_led_max_brightness;
 	data->lightbar_max_brightness = device_descriptor.lightbar_max_brightness;
+	data->profiles = device_descriptor.profiles;
+	data->num_profiles = device_descriptor.num_profiles;
 
 	/*
 	 * Some devices might need to perform some device-specific initialization steps
@@ -2368,6 +2518,10 @@ static int uniwill_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = uniwill_nvidia_ctgp_init(data);
+	if (ret < 0)
+		return ret;
+
+	ret = uniwill_profile_init(data);
 	if (ret < 0)
 		return ret;
 
@@ -2677,6 +2831,12 @@ static struct uniwill_device_descriptor machenike_l16p_descriptor __initdata = {
 	.kbd_led_max_brightness = 4,
 };
 
+static const struct uniwill_performance_profile mechrevo_gm6bg0q_profiles[] = {
+	{ PLATFORM_PROFILE_LOW_POWER,	35, 35, 100 },
+	{ PLATFORM_PROFILE_BALANCED,	65, 65, 100 },
+	{ PLATFORM_PROFILE_PERFORMANCE,	80, 80, 100 },
+};
+
 static struct uniwill_device_descriptor mechrevo_gm6bg0q_descriptor __initdata = {
 	.features = UNIWILL_FEATURE_FN_LOCK |
 		    UNIWILL_FEATURE_SUPER_KEY |
@@ -2690,7 +2850,14 @@ static struct uniwill_device_descriptor mechrevo_gm6bg0q_descriptor __initdata =
 		    UNIWILL_FEATURE_USB_C_POWER_PRIORITY |
 		    UNIWILL_FEATURE_KEYBOARD_BACKLIGHT |
 		    UNIWILL_FEATURE_AC_AUTO_BOOT |
-		    UNIWILL_FEATURE_USB_POWERSHARE,
+		    UNIWILL_FEATURE_USB_POWERSHARE |
+		    UNIWILL_FEATURE_PLATFORM_PROFILE,
+	/*
+	 * Taken from the OEM control center profiles (Mode1/2/3_Profile1.json).
+	 * Low power and balanced are the "office" and "gaming" profiles.
+	 */
+	.profiles = mechrevo_gm6bg0q_profiles,
+	.num_profiles = ARRAY_SIZE(mechrevo_gm6bg0q_profiles),
 	.kbd_led_single_color = false,
 	.kbd_led_max_brightness = 4,
 };
