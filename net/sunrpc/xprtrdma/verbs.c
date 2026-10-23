@@ -229,6 +229,7 @@ static int
 rpcrdma_cm_event_handler(struct rdma_cm_id *id, struct rdma_cm_event *event)
 {
 	struct rpcrdma_ep *ep = id->context;
+	int status;
 
 	might_sleep();
 
@@ -251,16 +252,21 @@ rpcrdma_cm_event_handler(struct rdma_cm_id *id, struct rdma_cm_event *event)
 		case 0:
 			goto wake_connect_worker;
 		case 1:
-			/* The later DISCONNECTED event balances the
-			 * ESTABLISHED get; do not put here.
-			 */
 			rpcrdma_force_disconnect(ep);
-			return 0;
+			return rpcrdma_ep_put(ep);
 		}
 		return 0;
 	case RDMA_CM_EVENT_ESTABLISHED:
 		rpcrdma_ep_get(ep);
-		ep->re_connect_status = 1;
+		switch (cmpxchg(&ep->re_connect_status, 0, 1)) {
+		case 0:
+			break;
+		case -ENODEV:
+			rpcrdma_force_disconnect(ep);
+			return rpcrdma_ep_put(ep);
+		default:
+			return rpcrdma_ep_put(ep);
+		}
 		rpcrdma_update_cm_private(ep, &event->param.conn);
 		trace_xprtrdma_inline_thresh(ep);
 		wake_up_all(&ep->re_connect_wait);
@@ -279,9 +285,11 @@ wake_connect_worker:
 		wake_up_all(&ep->re_connect_wait);
 		return 0;
 	case RDMA_CM_EVENT_DISCONNECTED:
-		ep->re_connect_status = -ECONNABORTED;
+		status = xchg(&ep->re_connect_status, -ECONNABORTED);
 		rpcrdma_force_disconnect(ep);
-		return rpcrdma_ep_put(ep);
+		if (status == 1)
+			return rpcrdma_ep_put(ep);
+		return 0;
 	default:
 		break;
 	}
@@ -294,7 +302,18 @@ static void rpcrdma_ep_removal_done(struct rpcrdma_notification *rn)
 	struct rpcrdma_ep *ep = container_of(rn, struct rpcrdma_ep, re_rn);
 
 	trace_xprtrdma_device_removal(ep->re_id);
-	xprt_force_disconnect(ep->re_xprt);
+	switch (xchg(&ep->re_connect_status, -ENODEV)) {
+	case 0:
+		wake_up_all(&ep->re_connect_wait);
+		break;
+	case 1:
+		rpcrdma_force_disconnect(ep);
+		/* DEVICE_REMOVAL prevents a later DISCONNECTED event. */
+		rpcrdma_ep_put(ep);
+		break;
+	default:
+		break;
+	}
 }
 
 static bool rpcrdma_ep_removal_get(struct rpcrdma_notification *rn)
@@ -420,6 +439,7 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 		return -ENOTCONN;
 	ep->re_xprt = &r_xprt->rx_xprt;
 	kref_init(&ep->re_kref);
+	init_waitqueue_head(&ep->re_connect_wait);
 
 	id = rpcrdma_create_id(r_xprt, ep);
 	if (IS_ERR(id)) {
@@ -447,7 +467,6 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 
 	ep->re_send_batch = ep->re_max_requests >> 3;
 	ep->re_send_count = ep->re_send_batch;
-	init_waitqueue_head(&ep->re_connect_wait);
 
 	ep->re_attr.send_cq = ib_alloc_cq_any(device, r_xprt,
 					      ep->re_attr.cap.max_send_wr,
@@ -514,8 +533,8 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 	return 0;
 
 out_destroy:
-	rpcrdma_ep_put(ep);
-	rdma_destroy_id(id);
+	if (rpcrdma_ep_put(ep))
+		rdma_destroy_id(id);
 	return rc;
 }
 
