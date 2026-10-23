@@ -41,6 +41,23 @@ struct thames_device {
 
 	struct thames_caps caps;
 
+	struct ida ctx_ida;
+
+	/*
+	 * Seeded from the boot clock at load, so no serial repeats an earlier
+	 * load's.
+	 */
+	atomic64_t last_context_serial;
+
+	atomic64_t mapping_generation;
+
+	struct ida asid_ida;
+	u32 asid_next;
+	struct mutex asid_lock;
+
+	struct list_head contexts;
+	struct mutex contexts_lock;
+
 };
 
 #define to_thames_device(drm_dev) \
