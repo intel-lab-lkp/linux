@@ -11374,7 +11374,7 @@ F:	drivers/staging/greybus/spilib.c
 F:	drivers/staging/greybus/spilib.h
 
 GREYBUS LOOPBACK DRIVER
-M:	Bryan O'Donoghue <pure.logic@nexus-software.ie>
+M:	Bryan O'Donoghue <bod@kernel.org>
 S:	Maintained
 F:	drivers/staging/greybus/loopback.c
 
