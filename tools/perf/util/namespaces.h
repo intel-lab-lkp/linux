@@ -39,14 +39,17 @@ DECLARE_RC_STRUCT(nsinfo) {
 	bool			inited;
 	bool			exited;
 	bool			need_setns;
+	bool			in_chroot;
 	bool			in_pidns;
 	char			*mntns_path;
+	char			*chroot;
 	refcount_t		refcnt;
 };
 
 struct nscookie {
 	int			oldns;
 	int			newns;
+	int			oldroot;
 	char			*oldcwd;
 };
 

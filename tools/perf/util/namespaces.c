@@ -100,10 +100,12 @@ int nsinfo__init(struct nsinfo *nsi)
 {
 	char oldns[PATH_MAX];
 	char spath[PATH_MAX];
+	char rpath[64];
 	char *newns = NULL;
 	struct stat old_stat;
 	struct stat new_stat;
 	int rv = -1;
+	ssize_t ret;
 
 	if (!nsi || RC_CHK_ACCESS(nsi)->exited)
 		return -1;
@@ -148,6 +150,19 @@ int nsinfo__init(struct nsinfo *nsi)
 		RC_CHK_ACCESS(nsi)->mntns_path = newns;
 		RC_CHK_ACCESS(nsi)->mntns_ino = new_stat.st_ino;
 		newns = NULL;
+	}
+
+	/* Check if the task is in a chroot directory. */
+	scnprintf(rpath, sizeof(rpath), "/proc/%d/task/%d/root",
+		  nsinfo__pid(nsi), nsinfo__tid(nsi));
+	ret = readlink(rpath, spath, sizeof(spath) - 1);
+	if (ret > 0) {
+		spath[ret] = '\0';
+		if (strcmp(spath, "/") && !strstr(spath, "(deleted)")) {
+			RC_CHK_ACCESS(nsi)->chroot = strdup(spath);
+			if (RC_CHK_ACCESS(nsi)->chroot)
+				RC_CHK_ACCESS(nsi)->in_chroot = true;
+		}
 	}
 
 out:
@@ -201,6 +216,11 @@ static const char *nsinfo__mntns_path(const struct nsinfo *nsi)
 	return RC_CHK_ACCESS(nsi)->mntns_path;
 }
 
+static const char *nsinfo__chroot(const struct nsinfo *nsi)
+{
+	return RC_CHK_ACCESS(nsi)->chroot;
+}
+
 struct nsinfo *nsinfo__copy(const struct nsinfo *nsi)
 {
 	struct nsinfo *nnsi;
@@ -222,10 +242,18 @@ struct nsinfo *nsinfo__copy(const struct nsinfo *nsi)
 	RC_CHK_ACCESS(nnsi)->inited = RC_CHK_ACCESS(nsi)->inited;
 	RC_CHK_ACCESS(nnsi)->exited = RC_CHK_ACCESS(nsi)->exited;
 	RC_CHK_ACCESS(nnsi)->need_setns = RC_CHK_ACCESS(nsi)->need_setns;
+	RC_CHK_ACCESS(nnsi)->in_chroot = RC_CHK_ACCESS(nsi)->in_chroot;
 	RC_CHK_ACCESS(nnsi)->in_pidns = nsinfo__in_pidns(nsi);
 	if (nsinfo__mntns_path(nsi)) {
 		RC_CHK_ACCESS(nnsi)->mntns_path = strdup(nsinfo__mntns_path(nsi));
 		if (!RC_CHK_ACCESS(nnsi)->mntns_path) {
+			nsinfo__put(nnsi);
+			return NULL;
+		}
+	}
+	if (nsinfo__chroot(nsi)) {
+		RC_CHK_ACCESS(nnsi)->chroot = strdup(nsinfo__chroot(nsi));
+		if (!RC_CHK_ACCESS(nnsi)->chroot) {
 			nsinfo__put(nnsi);
 			return NULL;
 		}
@@ -244,6 +272,7 @@ static void nsinfo__delete(struct nsinfo *nsi)
 	if (nsi) {
 		WARN_ONCE(refcount_read(nsinfo__refcnt(nsi)) != 0, "nsinfo refcnt unbalanced\n");
 		zfree(&RC_CHK_ACCESS(nsi)->mntns_path);
+		zfree(&RC_CHK_ACCESS(nsi)->chroot);
 		RC_CHK_FREE(nsi);
 	}
 }
@@ -272,7 +301,8 @@ bool nsinfo__need_setns(const struct nsinfo *nsi)
 		return false;
 
 	nsinfo__ensure_init((struct nsinfo *)nsi);
-	return !RC_CHK_ACCESS(nsi)->exited && RC_CHK_ACCESS(nsi)->need_setns;
+	return !RC_CHK_ACCESS(nsi)->exited &&
+	       (RC_CHK_ACCESS(nsi)->need_setns || RC_CHK_ACCESS(nsi)->in_chroot);
 }
 
 void nsinfo__clear_need_setns(struct nsinfo *nsi)
@@ -282,7 +312,9 @@ void nsinfo__clear_need_setns(struct nsinfo *nsi)
 
 	RC_CHK_ACCESS(nsi)->inited = true;
 	RC_CHK_ACCESS(nsi)->need_setns = false;
+	RC_CHK_ACCESS(nsi)->in_chroot = false;
 	zfree(&RC_CHK_ACCESS(nsi)->mntns_path);
+	zfree(&RC_CHK_ACCESS(nsi)->chroot);
 }
 
 void nsinfo__set_exited(struct nsinfo *nsi)
@@ -362,6 +394,7 @@ void nsinfo__mountns_enter(struct nsinfo *nsi,
 	char curpath[PATH_MAX];
 	int oldns = -1;
 	int newns = -1;
+	int oldroot = -1;
 	char *oldcwd = NULL;
 
 	if (nc == NULL)
@@ -369,6 +402,7 @@ void nsinfo__mountns_enter(struct nsinfo *nsi,
 
 	nc->oldns = -1;
 	nc->newns = -1;
+	nc->oldroot = -1;
 	nc->oldcwd = NULL;
 
 	if (!nsi || !nsinfo__need_setns(nsi))
@@ -405,13 +439,30 @@ void nsinfo__mountns_enter(struct nsinfo *nsi,
 			goto errout;
 	}
 
+	if (RC_CHK_ACCESS(nsi)->in_chroot) {
+		oldroot = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (oldroot < 0)
+			goto errout_setns;
+
+		if (chroot(nsinfo__chroot(nsi)) < 0)
+			goto errout_setns;
+	}
+
 	nc->oldcwd = oldcwd;
 	nc->oldns = oldns;
 	nc->newns = newns;
+	nc->oldroot = oldroot;
 	return;
 
+errout_setns:
+	if (oldns > -1) {
+		setns(oldns, CLONE_NEWNS);
+		WARN_ON_ONCE(chdir(oldcwd));
+	}
 errout:
 	free(oldcwd);
+	if (oldroot > -1)
+		close(oldroot);
 	if (oldns > -1)
 		close(oldns);
 	if (newns > -1)
@@ -422,6 +473,13 @@ void nsinfo__mountns_exit(struct nscookie *nc)
 {
 	if (nc == NULL || !nc->oldcwd)
 		return;
+
+	if (nc->oldroot > -1) {
+		WARN_ON_ONCE(fchdir(nc->oldroot));
+		WARN_ON_ONCE(chroot("."));
+		close(nc->oldroot);
+		nc->oldroot = -1;
+	}
 
 	if (nc->oldns > -1) {
 		setns(nc->oldns, CLONE_NEWNS);
