@@ -13,12 +13,16 @@
  */
 struct rpcrdma_notification {
 	void			(*rn_done)(struct rpcrdma_notification *rn);
+	bool			(*rn_get)(struct rpcrdma_notification *rn);
+	void			(*rn_put)(struct rpcrdma_notification *rn);
 	u32			rn_index;
 };
 
 int rpcrdma_rn_register(struct ib_device *device,
 			struct rpcrdma_notification *rn,
-			void (*done)(struct rpcrdma_notification *rn));
+			void (*done)(struct rpcrdma_notification *rn),
+			bool (*get)(struct rpcrdma_notification *rn),
+			void (*put)(struct rpcrdma_notification *rn));
 void rpcrdma_rn_unregister(struct ib_device *device,
 			   struct rpcrdma_notification *rn);
 int rpcrdma_ib_client_register(void);

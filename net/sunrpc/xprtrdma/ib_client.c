@@ -48,6 +48,8 @@ static struct rpcrdma_device *rpcrdma_get_client_data(struct ib_device *device)
  * @device: device to monitor
  * @rn: notification object that wishes to be notified
  * @done: callback to notify caller of device removal
+ * @get: callback to acquire a notification object reference
+ * @put: callback to release a notification object reference
  *
  * Returns zero on success. The callback in rn_done is guaranteed
  * to be invoked when the device is removed, unless this notification
@@ -61,7 +63,9 @@ static struct rpcrdma_device *rpcrdma_get_client_data(struct ib_device *device)
  */
 int rpcrdma_rn_register(struct ib_device *device,
 			struct rpcrdma_notification *rn,
-			void (*done)(struct rpcrdma_notification *rn))
+			void (*done)(struct rpcrdma_notification *rn),
+			bool (*get)(struct rpcrdma_notification *rn),
+			void (*put)(struct rpcrdma_notification *rn))
 {
 	struct rpcrdma_device *rd;
 	int ret = -ENETUNREACH;
@@ -81,8 +85,12 @@ int rpcrdma_rn_register(struct ib_device *device,
 	 * value would unregister an @rn that was never inserted.
 	 */
 	rn->rn_done = done;
+	rn->rn_get = get;
+	rn->rn_put = put;
 	if (xa_alloc(&rd->rd_xa, &rn->rn_index, rn, xa_limit_32b, GFP_KERNEL) < 0) {
 		rn->rn_done = NULL;
+		rn->rn_get = NULL;
+		rn->rn_put = NULL;
 		ret = -ENOMEM;
 		goto out_unlock;
 	}
@@ -115,10 +123,12 @@ static void rpcrdma_rn_release(struct kref *kref)
 void rpcrdma_rn_unregister(struct ib_device *device,
 			   struct rpcrdma_notification *rn)
 {
-	struct rpcrdma_device *rd = rpcrdma_get_client_data(device);
+	struct rpcrdma_device *rd;
 
+	mutex_lock(&rpcrdma_device_mutex);
+	rd = rpcrdma_get_client_data(device);
 	if (!rd)
-		return;
+		goto out_unlock;
 
 	/*
 	 * rn_done is the registration sentinel: rpcrdma_rn_register
@@ -132,12 +142,16 @@ void rpcrdma_rn_unregister(struct ib_device *device,
 	 * rd_kref.
 	 */
 	if (!rn->rn_done)
-		return;
+		goto out_unlock;
 	rn->rn_done = NULL;
+	rn->rn_get = NULL;
+	rn->rn_put = NULL;
 
 	trace_rpcrdma_client_unregister(device, rn);
 	xa_erase(&rd->rd_xa, rn->rn_index);
 	kref_put(&rd->rd_kref, rpcrdma_rn_release);
+out_unlock:
+	mutex_unlock(&rpcrdma_device_mutex);
 }
 
 /**
@@ -178,15 +192,23 @@ static void rpcrdma_remove_one(struct ib_device *device,
 {
 	struct rpcrdma_device *rd = client_data;
 	struct rpcrdma_notification *rn;
+	void (*done)(struct rpcrdma_notification *rn);
 	unsigned long index;
 
 	trace_rpcrdma_client_remove_one(device);
 
 	mutex_lock(&rpcrdma_device_mutex);
 	set_bit(RPCRDMA_RD_F_REMOVING, &rd->rd_flags);
+	xa_for_each(&rd->rd_xa, index, rn) {
+		if (!rn->rn_get(rn))
+			continue;
+		done = rn->rn_done;
+		mutex_unlock(&rpcrdma_device_mutex);
+		done(rn);
+		rn->rn_put(rn);
+		mutex_lock(&rpcrdma_device_mutex);
+	}
 	mutex_unlock(&rpcrdma_device_mutex);
-	xa_for_each(&rd->rd_xa, index, rn)
-		rn->rn_done(rn);
 
 	/*
 	 * Wait only if there are still outstanding notification
