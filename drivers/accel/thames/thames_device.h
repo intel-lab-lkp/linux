@@ -55,6 +55,14 @@ struct thames_device {
 	u32 asid_next;
 	struct mutex asid_lock;
 
+	/*
+	 * One map for every core: a transfer table sits at the same offset in
+	 * each core's pool.
+	 */
+	unsigned long *transfer_table_pool_map;
+	struct mutex transfer_table_pool_lock;
+
+	struct list_head transfer_tables;
 	struct list_head contexts;
 	struct mutex contexts_lock;
 

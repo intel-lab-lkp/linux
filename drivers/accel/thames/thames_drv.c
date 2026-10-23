@@ -23,6 +23,7 @@
 #include "thames_core.h"
 #include "thames_drv.h"
 #include "thames_gem.h"
+#include "thames_transfers.h"
 
 static struct platform_device *drm_dev;
 static struct thames_device *tdev;
@@ -152,6 +153,7 @@ static int thames_query_caps(struct drm_device *dev, struct drm_thames_dev_query
 		.l2_size = reported->l2_size,
 		.dru_channel_count = reported->dru_channel_count,
 		.dru_queue_depth = reported->dru_queue_depth,
+		.max_transfers = THAMES_JOB_MAX_TRANSFERS,
 		.l2_main_dsp_va = thames_window_va(tdev, THAMES_WINDOW_L2SRAM),
 		.l2_aux.dsp_va = thames_window_va(tdev, THAMES_WINDOW_L2AUX),
 		.l2_aux.size = reported->window_sizes[THAMES_WINDOW_L2AUX],
@@ -161,6 +163,7 @@ static int thames_query_caps(struct drm_device *dev, struct drm_thames_dev_query
 		.user_region.dsp_va = THAMES_USER_REGION_BASE,
 		.user_region.size = THAMES_USER_REGION_SIZE,
 		.hardware_id = reported->hardware_id,
+		.transfer_types = THAMES_TRANSFER_TYPES,
 		.dru_capabilities = reported->dru_capabilities,
 	};
 
@@ -269,6 +272,10 @@ static struct thames_device *thames_device_init(struct platform_device *pdev,
 	if (err)
 		return ERR_PTR(err);
 
+	err = drmm_mutex_init(&tdev->ddev, &tdev->transfer_table_pool_lock);
+	if (err)
+		return ERR_PTR(err);
+
 	err = drmm_mutex_init(&tdev->ddev, &tdev->asid_lock);
 	if (err)
 		return ERR_PTR(err);
@@ -281,6 +288,7 @@ static struct thames_device *thames_device_init(struct platform_device *pdev,
 	if (err)
 		return ERR_PTR(err);
 
+	INIT_LIST_HEAD(&tdev->transfer_tables);
 	INIT_LIST_HEAD(&tdev->contexts);
 
 	tdev->asid_next = 1;
@@ -347,6 +355,15 @@ static int thames_platform_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "No DSP core attached\n");
 		err = -ENODEV;
 		goto err_fini_dev;
+	}
+
+	tdev->transfer_table_pool_map =
+		devm_bitmap_zalloc(&pdev->dev,
+				   tdev->caps.transfer_table_pool_size / THAMES_ABI_LINE_SIZE,
+				   GFP_KERNEL);
+	if (!tdev->transfer_table_pool_map) {
+		err = -ENOMEM;
+		goto err_fini_cores;
 	}
 
 	err = drm_dev_register(&tdev->ddev, 0);
