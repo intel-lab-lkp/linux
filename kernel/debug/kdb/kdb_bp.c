@@ -582,8 +582,6 @@ void __init kdb_initbptab(void)
 	/*
 	 * First time initialization.
 	 */
-	memset(&kdb_breakpoints, '\0', sizeof(kdb_breakpoints));
-
 	for (i = 0, bp = kdb_breakpoints; i < KDB_MAXBPT; i++, bp++)
 		bp->bp_free = 1;
 
