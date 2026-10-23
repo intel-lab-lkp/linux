@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright 2026 Texas Instruments Incorporated - https://www.ti.com/ */
+
+#include <linux/dev_printk.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/ktime.h>
+#include <linux/mailbox_client.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
+#include <linux/random.h>
+#include <linux/remoteproc.h>
+#include <linux/sizes.h>
+#include <linux/string.h>
+#include <linux/sys_soc.h>
+
+#include <drm/thames_accel.h>
+
+#include "thames_abi.h"
+#include "thames_core.h"
+#include "thames_device.h"
+
+#define THAMES_RESTART_TIMEOUT_MS	5000
+
+/*
+ * The IPC memory is the core's first memory-region, which remoteproc allocates
+ * from only for virtio rings and carveouts this firmware does not have.
+ */
+#define THAMES_IPC_MEMORY_REGION	0
+
+static_assert(THAMES_HW_J722S_C7524 == DRM_THAMES_HW_J722S_C7524);
+
+static const struct soc_device_attribute thames_socs[] = {
+	{ .family = "J722S", .data = (void *)(uintptr_t)THAMES_HW_J722S_C7524 },
+	{ }
+};
+
+static int thames_core_read_window(struct thames_core *core, const char *name,
+				   struct resource *window)
+{
+	int index, err;
+
+	index = of_property_match_string(core->of_node, "reg-names", name);
+	if (index < 0) {
+		dev_err(core->dev, "Missing '%s' reg entry on the DSP node\n", name);
+		return index;
+	}
+
+	err = of_address_to_resource(core->of_node, index, window);
+	if (err) {
+		dev_err(core->dev, "Failed to read the '%s' window: %d\n", name, err);
+		return err;
+	}
+
+	return 0;
+}
+
+static int thames_core_read_windows(struct thames_core *core)
+{
+	int err;
+
+	err = thames_core_read_window(core, "l2sram", &core->l2sram);
+	if (err)
+		return err;
+
+	err = thames_core_read_window(core, "l2aux", &core->l2aux);
+	if (err)
+		return err;
+
+	return thames_core_read_window(core, "dru", &core->dru);
+}
+
+/*
+ * Copied once, so a firmware rewriting its handshake cannot change a value
+ * after the check.
+ */
+static int thames_core_read_caps(struct thames_core *core, struct thames_handshake *handshake,
+				 struct thames_caps *caps)
+{
+	struct thames_device *tdev = core->tdev;
+	u64 l2_window = resource_size(&core->l2sram);
+	u64 dru_window = resource_size(&core->dru);
+	u64 dru_kernel_offset, dru_kernel_size;
+	u32 dru_kernel_channel_first;
+	size_t pool_offset = offsetof(struct thames_ipc, transfer_table_pool);
+	int i;
+
+	caps->l2_size = READ_ONCE(handshake->l2_size);
+	caps->dru_channel_count = READ_ONCE(handshake->dru_channel_count);
+	caps->dru_queue_depth = READ_ONCE(handshake->dru_queue_depth);
+	caps->asid_bits = READ_ONCE(handshake->asid_bits);
+	caps->dru_channel_stride = READ_ONCE(handshake->dru_channel_stride);
+	caps->timestamp_hz = READ_ONCE(handshake->timestamp_hz);
+	caps->transfer_table_pool_size = READ_ONCE(handshake->transfer_table_pool_size);
+	caps->dru_capabilities = READ_ONCE(handshake->dru_capabilities);
+	dru_kernel_channel_first = READ_ONCE(handshake->dru_kernel_channel_first);
+	for (i = 0; i < THAMES_NUM_WINDOWS; i++)
+		caps->window_sizes[i] = resource_size(thames_core_window(core, i));
+
+	if (!caps->l2_size || caps->l2_size > l2_window) {
+		dev_err(core->dev, "Firmware L2 size 0x%x does not fit the 0x%llx-byte L2 window\n",
+			caps->l2_size, l2_window);
+		return -EINVAL;
+	}
+
+	if (!caps->dru_channel_count || !caps->dru_queue_depth ||
+	    (u64)caps->dru_channel_count * caps->dru_queue_depth > U16_MAX) {
+		dev_err(core->dev,
+			"Firmware DRU of %u channels of depth %u is empty or exceeds a group's count of %u transfers\n",
+			caps->dru_channel_count, caps->dru_queue_depth, U16_MAX);
+		return -EINVAL;
+	}
+
+	if (!caps->dru_channel_stride || !caps->timestamp_hz) {
+		dev_err(core->dev, "Firmware DRU channel stride %u or timestamp clock %u Hz is zero\n",
+			caps->dru_channel_stride, caps->timestamp_hz);
+		return -EINVAL;
+	}
+
+	if (!caps->transfer_table_pool_size ||
+	    !IS_ALIGNED(caps->transfer_table_pool_size, THAMES_ABI_LINE_SIZE) ||
+	    pool_offset + caps->transfer_table_pool_size > core->ipc_size) {
+		dev_err(core->dev,
+			"Firmware transfer table pool of 0x%x bytes at 0x%zx is empty, not whole lines, or past the 0x%zx-byte IPC memory\n",
+			caps->transfer_table_pool_size, pool_offset, core->ipc_size);
+		return -EINVAL;
+	}
+
+	dru_kernel_offset = (u64)dru_kernel_channel_first * caps->dru_channel_stride;
+	dru_kernel_size = (u64)caps->dru_channel_count * caps->dru_channel_stride;
+	if (caps->dru_channel_count > THAMES_MAX_DRU_CHANNELS ||
+	    !IS_ALIGNED(dru_kernel_offset, SZ_4K) || dru_kernel_size > SZ_4K ||
+	    dru_kernel_offset + SZ_4K > dru_window) {
+		dev_err(core->dev,
+			"Firmware DRU of %u channels from channel %u, 0x%x bytes apart, is not one page of its own in the 0x%llx-byte DRU window, or exceeds the driver's %d channels\n",
+			caps->dru_channel_count, dru_kernel_channel_first,
+			caps->dru_channel_stride, dru_window, THAMES_MAX_DRU_CHANNELS);
+		return -EINVAL;
+	}
+	caps->window_sizes[THAMES_WINDOW_DRU] = round_up(dru_kernel_size, SZ_4K);
+
+	if (!caps->asid_bits || caps->asid_bits > 16) {
+		dev_err(core->dev, "Firmware ASID width %u is not 1 to 16 bits\n",
+			caps->asid_bits);
+		return -EINVAL;
+	}
+
+	if (tdev->num_cores && memcmp(caps, &tdev->caps, sizeof(*caps))) {
+		dev_err(core->dev, "Capabilities or window sizes differ from the first core's\n");
+		return -EINVAL;
+	}
+
+	core->dru_kernel_channel_first = dru_kernel_channel_first;
+
+	return 0;
+}
+
+/*
+ * remoteproc never frees this memory, so it outlives every stop and start of
+ * the core and every reload of the driver.
+ */
+static int thames_core_map_ipc(struct thames_core *core)
+{
+	struct resource res;
+	int err;
+
+	err = of_reserved_mem_region_to_resource(core->of_node, THAMES_IPC_MEMORY_REGION, &res);
+	if (err) {
+		dev_err(core->dev, "No shared block as memory-region %d of %pOF: %d\n",
+			THAMES_IPC_MEMORY_REGION, core->of_node, err);
+		return err;
+	}
+
+	if (resource_size(&res) < sizeof(struct thames_ipc)) {
+		dev_err(core->dev, "The shared block %pR is smaller than the layout's 0x%zx bytes\n",
+			&res, sizeof(struct thames_ipc));
+		return -EINVAL;
+	}
+
+	core->ipc = memremap(res.start, resource_size(&res), MEMREMAP_WC);
+	if (!core->ipc) {
+		dev_err(core->dev, "Failed to map the shared block %pR\n", &res);
+		return -ENOMEM;
+	}
+
+	core->ipc_address = res.start;
+	core->ipc_size = resource_size(&res);
+
+	return 0;
+}
+
+static void thames_core_unmap_ipc(struct thames_core *core)
+{
+	memunmap(core->ipc);
+	core->ipc = NULL;
+}
+
+static int thames_core_check_abi(struct thames_core *core, u32 abi)
+{
+	if (THAMES_ABI_VERSION_MAJOR(abi) == THAMES_ABI_MAJOR)
+		return 0;
+
+	dev_err(core->dev, THAMES_CORE_FMT
+		" runs firmware of ABI %u.%u.%u, the driver's is %u.%u.%u: majors differ; refusing the core, left running\n",
+		THAMES_CORE_ARG(core), THAMES_ABI_VERSION_MAJOR(abi),
+		THAMES_ABI_VERSION_MINOR(abi), THAMES_ABI_VERSION_PATCH(abi),
+		THAMES_ABI_MAJOR, THAMES_ABI_MINOR, THAMES_ABI_PATCH);
+	return -ENODEV;
+}
+
+static u64 thames_core_challenge_echo(struct thames_core *core)
+{
+	return READ_ONCE(core->ipc->handshake.challenge_echo);
+}
+
+/* The IPC memory may still hold the handshake of a firmware before this boot. */
+static int thames_core_wait_handshake(struct thames_core *core)
+{
+	u64 challenge, found, echo;
+	ktime_t start;
+	u32 abi;
+	int err;
+
+	do {
+		challenge = get_random_u64();
+	} while (!challenge);
+
+	found = thames_core_challenge_echo(core);
+	WRITE_ONCE(core->ipc->ring.challenge, challenge);
+	/* Order the challenge before the doorbell. */
+	wmb();
+
+	/*
+	 * A doorbell rung before the firmware listens is lost; its loop reads
+	 * the challenge on its first pass all the same.
+	 */
+	mbox_send_message(core->mbox_chan, (void *)(uintptr_t)THAMES_DOORBELL);
+
+	start = ktime_get();
+	err = read_poll_timeout(thames_core_challenge_echo, echo, echo == challenge,
+				10 * USEC_PER_MSEC, THAMES_RESTART_TIMEOUT_MS * USEC_PER_MSEC,
+				false, core);
+	dev_dbg(core->dev, THAMES_CORE_FMT
+		" challenge %#llx, echo %#llx before the wait, %#llx after %lld ms\n",
+		THAMES_CORE_ARG(core), challenge, found, echo, ktime_ms_delta(ktime_get(), start));
+	if (err) {
+		abi = READ_ONCE(core->ipc->handshake.abi_version);
+		if (abi && thames_core_check_abi(core, abi))
+			return -ENODEV;
+
+		dev_err(core->dev, THAMES_CORE_FMT
+			" did not answer the challenge within %u ms; refusing the core, left running\n",
+			THAMES_CORE_ARG(core), THAMES_RESTART_TIMEOUT_MS);
+		return err;
+	}
+
+	/* Read the handshake after the echo that says it is written. */
+	rmb();
+	return 0;
+}
+
+static int thames_core_read_handshake(struct thames_core *core, struct thames_caps *caps)
+{
+	struct thames_handshake *handshake = &core->ipc->handshake;
+	const struct soc_device_attribute *soc;
+	u64 ipc_address;
+	int err;
+
+	err = thames_core_check_abi(core, READ_ONCE(handshake->abi_version));
+	if (err)
+		return err;
+
+	ipc_address = READ_ONCE(handshake->ipc_address);
+	if (ipc_address != core->ipc_address) {
+		dev_err(core->dev, THAMES_CORE_FMT
+			" runs firmware linked for a shared block at %#llx, the device tree reserves it at %pa; refusing the core, left running\n",
+			THAMES_CORE_ARG(core), ipc_address, &core->ipc_address);
+		return -ENODEV;
+	}
+
+	caps->hardware_id = READ_ONCE(handshake->hardware_id);
+	soc = soc_device_match(thames_socs);
+	if (!soc) {
+		dev_err(core->dev, THAMES_CORE_FMT
+			" runs firmware for hardware ID %u, and k3-socinfo identified no SoC the driver knows; refusing the core, left running\n",
+			THAMES_CORE_ARG(core), caps->hardware_id);
+		return -ENODEV;
+	}
+
+	if (caps->hardware_id != (uintptr_t)soc->data) {
+		dev_err(core->dev, THAMES_CORE_FMT
+			" runs firmware for hardware ID %u, the %s SoC's is %u; refusing the core, left running\n",
+			THAMES_CORE_ARG(core), caps->hardware_id, soc->family,
+			(u32)(uintptr_t)soc->data);
+		return -ENODEV;
+	}
+
+	return thames_core_read_caps(core, handshake, caps);
+}
+
+static void thames_mbox_rx(struct mbox_client *cl, void *mssg)
+{
+	struct thames_core *core = container_of(cl, struct thames_core, mbox_client);
+
+	dev_dbg(core->dev, "Doorbell on " THAMES_CORE_FMT ": 0x%x\n", THAMES_CORE_ARG(core),
+		(u32)(uintptr_t)mssg);
+}
+
+/* Embedded in struct thames_core: nothing to free. */
+static void thames_core_mbox_dev_release(struct device *dev)
+{
+}
+
+/*
+ * A device of the driver's own carrying the DSP node, so the mailbox core finds
+ * the node's mboxes without borrowing the K3 driver's device.
+ */
+static int thames_core_request_doorbell(struct thames_core *core)
+{
+	struct mbox_client *cl = &core->mbox_client;
+	struct device *mbox_dev = &core->mbox_dev;
+	int err;
+
+	device_initialize(mbox_dev);
+	mbox_dev->parent = core->tdev->ddev.dev;
+	mbox_dev->release = thames_core_mbox_dev_release;
+	device_set_node(mbox_dev, of_fwnode_handle(core->of_node));
+	dev_set_name(mbox_dev, "thames-mbox.%u", core->index);
+
+	err = device_add(mbox_dev);
+	if (err) {
+		put_device(mbox_dev);
+		return err;
+	}
+
+	cl->dev = mbox_dev;
+	cl->rx_callback = thames_mbox_rx;
+	cl->tx_block = false;
+	cl->knows_txdone = false;
+
+	core->mbox_chan = mbox_request_channel(cl, 1);
+	if (IS_ERR(core->mbox_chan)) {
+		err = PTR_ERR(core->mbox_chan);
+		core->mbox_chan = NULL;
+		device_del(mbox_dev);
+		put_device(mbox_dev);
+		return err;
+	}
+
+	return 0;
+}
+
+static void thames_core_free_doorbell(struct thames_core *core)
+{
+	mbox_free_channel(core->mbox_chan);
+	core->mbox_chan = NULL;
+	device_del(&core->mbox_dev);
+	put_device(&core->mbox_dev);
+}
+
+static int thames_core_rproc_boot(struct thames_core *core)
+{
+	int err;
+
+	WRITE_ONCE(core->rproc_caller, current);
+	err = rproc_boot(core->rproc);
+	WRITE_ONCE(core->rproc_caller, NULL);
+
+	return err;
+}
+
+static int thames_core_rproc_shutdown(struct thames_core *core)
+{
+	int err;
+
+	WRITE_ONCE(core->rproc_caller, current);
+	err = rproc_shutdown(core->rproc);
+	WRITE_ONCE(core->rproc_caller, NULL);
+
+	return err;
+}
+
+/*
+ * The firmware drives these timers with no power request and the device tree
+ * reserves them for it, so the driver holds their power domains on.
+ */
+static int thames_core_get_timers(struct thames_core *core)
+{
+	const struct dev_pm_domain_attach_data data = {
+		.pd_flags = PD_FLAG_NO_DEV_LINK,
+	};
+	struct dev_pm_domain_list *pds = NULL;
+	int err, i;
+
+	err = dev_pm_domain_attach_list(core->dev, &data, &pds);
+	if (err < 0) {
+		if (err != -EPROBE_DEFER)
+			dev_err(core->dev, THAMES_CORE_FMT ": failed to attach the timers' power domains: %d\n",
+				THAMES_CORE_ARG(core), err);
+		return err;
+	}
+	if (!pds)
+		return 0;
+
+	for (i = 0; i < pds->num_pds; i++) {
+		err = pm_runtime_resume_and_get(pds->pd_devs[i]);
+		if (err) {
+			dev_err(core->dev, THAMES_CORE_FMT ": failed to power the timers' domain %s: %d\n",
+				THAMES_CORE_ARG(core), dev_name(pds->pd_devs[i]), err);
+			goto err_put;
+		}
+	}
+
+	core->timer_pds = pds;
+	return 0;
+
+err_put:
+	while (i--)
+		pm_runtime_put(pds->pd_devs[i]);
+	dev_pm_domain_detach_list(pds);
+	return err;
+}
+
+static void thames_core_put_timers(struct thames_core *core)
+{
+	struct dev_pm_domain_list *pds = core->timer_pds;
+	int i;
+
+	if (!pds)
+		return;
+
+	for (i = 0; i < pds->num_pds; i++)
+		pm_runtime_put(pds->pd_devs[i]);
+	dev_pm_domain_detach_list(pds);
+	core->timer_pds = NULL;
+}
+
+int thames_core_init(struct thames_core *core)
+{
+	struct thames_caps caps = {};
+	struct rproc *rproc;
+	int err;
+
+	/* Without a phandle the lookup would defer forever. */
+	if (!core->of_node->phandle) {
+		dev_err(core->tdev->ddev.dev, "%pOF has no phandle to find its remoteproc by\n",
+			core->of_node);
+		return -EINVAL;
+	}
+
+	rproc = rproc_get_by_phandle(core->of_node->phandle);
+	if (!rproc)
+		return dev_err_probe(core->tdev->ddev.dev, -EPROBE_DEFER,
+				     "%pOF: no remoteproc registered for it yet\n", core->of_node);
+
+	/*
+	 * remoteproc's own boot is still to come: booting the core here as well
+	 * would leave two power counts, and a reset or a suspend could not stop
+	 * it.
+	 */
+	if (rproc->state == RPROC_OFFLINE && rproc->auto_boot) {
+		rproc_put(rproc);
+		return dev_err_probe(core->tdev->ddev.dev, -EPROBE_DEFER,
+				     "%pOF: remoteproc has not booted it yet (auto-boot pending)\n",
+				     core->of_node);
+	}
+
+	core->rproc = rproc;
+	core->dev = rproc->dev.parent;
+	snprintf(core->name, sizeof(core->name), "DSP core %s (index %u)", dev_name(core->dev),
+		 core->index);
+
+	/*
+	 * The PM core then suspends this driver before the DSP, and an unbind
+	 * of the K3 driver unbinds this one first.
+	 */
+	if (!device_link_add(core->tdev->ddev.dev, core->dev, DL_FLAG_AUTOPROBE_CONSUMER)) {
+		dev_err(core->tdev->ddev.dev, "Failed to link to %s\n", dev_name(core->dev));
+		err = -EINVAL;
+		goto err_put;
+	}
+
+	err = thames_core_read_windows(core);
+	if (err)
+		goto err_put;
+
+	err = thames_core_get_timers(core);
+	if (err)
+		goto err_put;
+
+	err = thames_core_map_ipc(core);
+	if (err)
+		goto err_timers;
+
+	err = thames_core_request_doorbell(core);
+	if (err)
+		goto err_unmap;
+
+	if (rproc->state == RPROC_OFFLINE) {
+		err = rproc_boot(rproc);
+		if (err)
+			goto err_doorbell;
+	}
+
+	err = thames_core_wait_handshake(core);
+	if (err)
+		goto err_doorbell;
+
+	err = thames_core_read_handshake(core, &caps);
+	if (err)
+		goto err_doorbell;
+
+	if (!core->tdev->num_cores)
+		core->tdev->caps = caps;
+
+	return 0;
+
+err_doorbell:
+	thames_core_free_doorbell(core);
+err_unmap:
+	thames_core_unmap_ipc(core);
+err_timers:
+	thames_core_put_timers(core);
+err_put:
+	rproc_put(rproc);
+	core->rproc = NULL;
+	return err;
+}
+
+void thames_core_fini(struct thames_core *core)
+{
+	if (core->mbox_chan)
+		thames_core_free_doorbell(core);
+	/*
+	 * Drop only our reference and keep the boot count: the core runs on
+	 * for the next load to reattach to; only a reset or a suspend, which
+	 * idle it first, stop it.
+	 */
+	rproc_put(core->rproc);
+	core->rproc = NULL;
+	thames_core_unmap_ipc(core);
+	thames_core_put_timers(core);
+	of_node_put(core->of_node);
+	core->of_node = NULL;
+}
+
+/*
+ * rproc_shutdown() reaches the system firmware because the core has one power
+ * count, remoteproc's auto-boot or this driver's boot: the probe defers while
+ * an auto-boot is pending.
+ */
+int thames_core_suspend(struct thames_core *core)
+{
+	struct rproc *rproc = core->rproc;
+	int err;
+
+	if (core->suspended)
+		return 0;
+
+	err = thames_core_rproc_shutdown(core);
+	if (!err && rproc->state != RPROC_OFFLINE) {
+		dev_err(core->dev, THAMES_CORE_FMT
+			" is kept running by another power count; refusing the suspend\n",
+			THAMES_CORE_ARG(core));
+		thames_core_rproc_boot(core);
+		err = -EBUSY;
+	}
+	if (err) {
+		return err;
+	}
+
+	core->suspended = true;
+	return 0;
+}
+
+/*
+ * The firmware empties the Ring at boot and moves its head to the tail it
+ * finds.
+ */
+int thames_core_resume(struct thames_core *core)
+{
+	struct thames_caps caps = {};
+	u32 head, tail;
+	int err = 0;
+
+	if (!core->suspended)
+		goto restart;
+
+	err = thames_core_rproc_boot(core);
+	if (err)
+		goto offline;
+
+	core->suspended = false;
+
+	err = thames_core_wait_handshake(core);
+	if (err)
+		goto offline;
+
+	err = thames_core_read_handshake(core, &caps);
+	if (err)
+		goto offline;
+
+	head = READ_ONCE(core->ipc->ring.head);
+	tail = READ_ONCE(core->ipc->ring.tail);
+	if (head != tail) {
+		dev_err(core->dev, "Ring on " THAMES_CORE_FMT
+			" is not empty after its boot (tail %u, head %u)\n",
+			THAMES_CORE_ARG(core), tail, head);
+		err = -EIO;
+		goto offline;
+	}
+	core->ring_tail = head;
+
+	goto restart;
+
+offline:
+restart:
+	return err;
+}
