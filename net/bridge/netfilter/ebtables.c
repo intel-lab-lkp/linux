@@ -2269,6 +2269,8 @@ static int compat_copy_ebt_replace_from_user(struct ebt_replace *repl,
 
 	if (tmp.entries_size == 0)
 		return -EINVAL;
+	if (tmp.nentries > tmp.entries_size / sizeof(struct ebt_entry))
+		return -EINVAL;
 
 	if (tmp.nentries >= MAX_EBT_ENTRIES)
 		return -ENOMEM;
