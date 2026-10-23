@@ -667,6 +667,15 @@ static int erofs_fc_fill_super(struct super_block *sb, struct fs_context *fc)
 		errorfc(fc, "FSDAX is not allowed when inode_share is on");
 		return -EINVAL;
 	}
+	if (!erofs_is_fileio_mode(sbi)) {
+		/*
+		 * Only enable HSM to support fanotify FAN_PRE_ACCESS event
+		 * under block device backed mounts.
+		 * For file-backed mounts, do not enable since erofs-utils
+		 * has already supported FAN_PRE_ACCESS event on backend image.
+		 */
+		sb->s_iflags |= SB_I_ALLOW_HSM;
+	}
 
 	sbi->blkszbits = PAGE_SHIFT;
 	if (erofs_is_fileio_mode(sbi)) {
