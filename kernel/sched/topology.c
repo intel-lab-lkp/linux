@@ -1119,7 +1119,7 @@ int group_balance_cpu(struct sched_group *sg)
  * For the above NUMA topology that gives 3 levels:
  *
  * NUMA-2	0-3		0-3		0-3		0-3
- *  groups:	{0-1,3},{1-3}	{0-2},{0,2-3}	{1-3},{0-1,3}	{0,2-3},{0-2}
+ *  groups:	{0-1,3},{2}	{0-2},{3}	{1-3},{0}	{0,2-3},{1}
  *
  * NUMA-1	0-1,3		0-2		1-3		0,2-3
  *  groups:	{0},{1},{3}	{0},{1},{2}	{1},{2},{3}	{0},{2},{3}
@@ -1133,18 +1133,27 @@ int group_balance_cpu(struct sched_group *sg)
  * the topology.
  *
  * In order to minimize this overlap, we only build enough groups to cover the
- * domain. For instance Node-0 NUMA-2 would only get groups: 0-1,3 and 1-3.
+ * domain, and descend remote groups to smaller NUMA child domains to avoid
+ * CPUs that are already covered. For instance Node-0 NUMA-2 would only get
+ * groups: 0-1,3 and 2.
  *
  * Because:
  *
  *  - the first group of each domain is its child domain; this
  *    gets us the first 0-1,3
- *  - the only uncovered node is 2, who's child domain is 1-3.
+ *  - the only uncovered node is 2, who's child domain is 1-3; that overlaps
+ *    0-1,3, so we descend to node 2's NODE domain and get 2.
  *
- * However, because of the overlap, computing a unique CPU for each group is
- * more complicated. Consider for instance the groups of NODE-1 NUMA-2, both
- * groups include the CPUs of Node-0, while those CPUs would not in fact ever
- * end up at those groups (they would end up in group: 0-1,3).
+ * Only NUMA child domains are descended; node-internal domains are not split
+ * further. If the node-sized child still overlaps, the original candidate is
+ * kept. The original groups are also kept when a CPU outside the local child
+ * has no domain at this level, since shrinking a remote group could otherwise
+ * leave that CPU uncovered.
+ *
+ * However, computing a unique CPU for each group is still more complicated.
+ * Consider for instance the first group of NODE-1 NUMA-2, 0-2: it includes
+ * the CPUs of Node-0, while those CPUs would not in fact ever end up at that
+ * group (they would end up in group: 0-1,3).
  *
  * To correct this we have to introduce the group balance mask. This mask
  * will contain those CPUs in the group that can reach this group given the
@@ -1180,7 +1189,7 @@ int group_balance_cpu(struct sched_group *sg)
  * not of the same number for each CPU. Consider:
  *
  * NUMA-2	0-3						0-3
- *  groups:	{0-2},{1-3}					{1-3},{0-2}
+ *  groups:	{0-2},{3}					{1-3},{0}
  *
  * NUMA-1	0-2		0-3		0-3		1-3
  *
@@ -1320,7 +1329,19 @@ build_overlap_sched_groups(struct sched_domain *sd, int cpu)
 	struct cpumask *covered = sched_domains_tmpmask;
 	struct sd_data *sdd = sd->private;
 	struct sched_domain *sibling;
+	bool shrink = !!sd->child;
 	int i;
+
+	/* Do not shrink groups needed to cover CPUs missing this level. */
+	if (shrink) {
+		for_each_cpu_andnot(i, span, sched_domain_span(sd->child)) {
+			sibling = *per_cpu_ptr(sdd->sd, i);
+			if (!cpumask_test_cpu(i, sched_domain_span(sibling))) {
+				shrink = false;
+				break;
+			}
+		}
+	}
 
 	cpumask_clear(covered);
 
@@ -1379,6 +1400,19 @@ build_overlap_sched_groups(struct sched_domain *sd, int cpu)
 		if (sibling->child &&
 		    !cpumask_subset(sched_domain_span(sibling->child), span))
 			sibling = find_descended_sibling(sd, sibling);
+
+		if (shrink) {
+			struct sched_domain *tmp;
+
+			for (tmp = sibling; tmp->child; tmp = tmp->child) {
+				if (!cpumask_intersects(sched_domain_span(tmp->child), covered)) {
+					sibling = tmp;
+					break;
+				}
+				if (!(tmp->child->flags & SD_NUMA))
+					break;
+			}
+		}
 
 		sg = build_group_from_child_sched_domain(sibling, cpu);
 		if (!sg)
