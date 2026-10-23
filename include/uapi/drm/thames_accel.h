@@ -57,6 +57,15 @@ enum drm_thames_ioctl_id {
 	/** @DRM_THAMES_DEV_QUERY: Query the device's capabilities. */
 	DRM_THAMES_DEV_QUERY,
 
+	/** @DRM_THAMES_JOB_CREATE: Validate a Dispatch once into a Job. */
+	DRM_THAMES_JOB_CREATE,
+
+	/** @DRM_THAMES_JOB_SUBMIT: Run created Jobs once, in order. */
+	DRM_THAMES_JOB_SUBMIT,
+
+	/** @DRM_THAMES_JOB_DESTROY: Release a Job and the buffers it holds. */
+	DRM_THAMES_JOB_DESTROY,
+
 	/**
 	 * @DRM_THAMES_BO_BIND: Bind buffers into the file's Context at the
 	 * addresses the client chooses, or unbind them.
@@ -245,6 +254,21 @@ enum drm_thames_dev_query_type {
 };
 
 /**
+ * enum drm_thames_job_type - What a Job is
+ *
+ * A Job is one Dispatch, and a submission is an ordered array of Jobs.  A Job
+ * whose transfers are not K3 DMA records would be a new type, not a new
+ * operation, and so are the copies, fills, timestamps and the list-carrying
+ * command buffer a Vulkan compute driver will add.  The query grows a field
+ * naming the types beyond the Dispatch when the first one comes; an absent type
+ * is refused at Job creation.
+ */
+enum drm_thames_job_type {
+	/** @DRM_THAMES_JOB_DISPATCH: Run a Kernel with its transfers. */
+	DRM_THAMES_JOB_DISPATCH = 0,
+};
+
+/**
  * enum drm_thames_hardware_id - &drm_thames_caps.hardware_id
  */
 enum drm_thames_hardware_id {
@@ -255,8 +279,9 @@ enum drm_thames_hardware_id {
 /**
  * struct drm_thames_caps - The capability query
  *
- * Each window sits at one address whatever core runs the Job and reaches that
- * core's own memory.
+ * The submit's limits are stated on &struct drm_thames_job_submit.  Each window
+ * sits at one address whatever core runs the Job and reaches that core's own
+ * memory.
  */
 struct drm_thames_caps {
 	/** @l2_size: Size in bytes of each core's L2 SRAM. */
@@ -329,6 +354,35 @@ struct drm_thames_caps {
 };
 
 /**
+ * enum drm_thames_fault_kind - The kind of a Job's fault
+ *
+ * The kind is what the firmware knows without decoding a register: what stopped
+ * the Job and whose mode it stopped in.
+ */
+enum drm_thames_fault_kind {
+	/**
+	 * @DRM_THAMES_FAULT_KERNEL: A Kernel took an exception in user mode.
+	 * The Context continues; the registers say why.
+	 */
+	DRM_THAMES_FAULT_KERNEL = 1,
+
+	/**
+	 * @DRM_THAMES_FAULT_FIRMWARE: The firmware took an exception in
+	 * supervisor mode while running this Job.  The core was reset.
+	 */
+	DRM_THAMES_FAULT_FIRMWARE,
+
+	/**
+	 * @DRM_THAMES_FAULT_TIMEOUT: The device's Job timeout fired: the Kernel
+	 * ran longer than the driver lets a Kernel run and the device ended it,
+	 * or the Kernel returned with transfers still running and they did not
+	 * drain. The Context continues; NRP and NTSR say where the Kernel was,
+	 * and are 0 for transfers that did not drain.
+	 */
+	DRM_THAMES_FAULT_TIMEOUT,
+};
+
+/**
  * struct drm_thames_dev_query - Arguments passed to DRM_IOCTL_THAMES_DEV_QUERY
  */
 struct drm_thames_dev_query {
@@ -353,9 +407,9 @@ struct drm_thames_dev_query {
  * order: the first group starts at the first transfer, each later group at a
  * transfer carrying this flag.  The firmware submits the first group before it
  * enters the Kernel, and each later group, whole, when the Kernel asks for it
- * with system call 2.  No group may hold more transfers on one channel than
- * &drm_thames_caps.dru_queue_depth.  Never on the first transfer.  A Job
- * without the flag is one group.
+ * with system call 2 (see &struct drm_thames_job_create).  No group may hold
+ * more transfers on one channel than &drm_thames_caps.dru_queue_depth.  Never
+ * on the first transfer.  A Job without the flag is one group.
  */
 #define DRM_THAMES_TRANSFER_GROUP	(1 << 0)
 
@@ -393,7 +447,9 @@ struct drm_thames_dev_query {
  * auxiliary aperture, at &drm_thames_caps.l2_main_dsp_va and l2_aux, which the
  * kernel translates to the physical aperture of the core the Job runs on.  The
  * Job holds a reference on each buffer a transfer resolves to until it is
- * destroyed and its last submission has completed.
+ * destroyed and its last submission has completed.  No list names these
+ * buffers: the read and write lists of &drm_thames_job_submit are for
+ * synchronisation alone.
  */
 struct drm_thames_transfer {
 	/**
@@ -407,6 +463,191 @@ struct drm_thames_transfer {
 
 	/** @words: The transfer record, sixteen 32-bit words, flags first. */
 	__u32 words[16];
+};
+
+/**
+ * struct drm_thames_job_create - Arguments passed to DRM_IOCTL_THAMES_JOB_CREATE
+ *
+ * Once per Dispatch: the transfers are copied, each checked and translated, a
+ * reference taken on the program, the params and every buffer a transfer
+ * resolves to so the translation holds for the Job's life, and a handle
+ * returned.  The buffers the Kernel reads and writes are named at each
+ * submit, in &drm_thames_job_submit.
+ *
+ * The firmware enters the Kernel at the program's start as a C function
+ * taking one argument, the params' address, and returning a status word:
+ *
+ *	int kernel(void *params);
+ *
+ * That is the whole of what the kernel and the firmware know.  The Kernel finds
+ * everything else, its inputs, outputs, constants, grid and status buffer,
+ * through params, whose layout is private to the userspace driver that emitted
+ * the Kernel.  The program must have been created DRM_THAMES_BO_EXECUTABLE.
+ * The program and the params must be bound in the Context.
+ * The Job keeps the two addresses they are bound at when it is created, and
+ * every submission runs the Kernel at them.
+ *
+ * A Kernel asks for its Job's next transfer group with system call 2 (the
+ * SYSCALL instruction with 2, no argument).  The call returns to the
+ * instruction after it with every register kept but A0-A3 and RP.  The firmware
+ * submits the group only if the Job has one left and every channel the group
+ * uses has no transfer queued or running; otherwise it fails the Job, writing
+ * none of the group's transfers.  A Kernel waits for the tile event of its
+ * channels' DRU records with system call 3.
+ */
+struct drm_thames_job_create {
+	/** @type: One of &enum drm_thames_job_type. */
+	__u32 type;
+
+	/** @flags: MBZ. */
+	__u32 flags;
+
+	/** @program: Handle of the buffer holding the Kernel. */
+	__u32 program;
+
+	/** @params: Handle of the params buffer. */
+	__u32 params;
+
+	/**
+	 * @transfers: Array of &struct drm_thames_transfer, the DRU records
+	 * the compiler scheduled for this Kernel; may be empty.
+	 */
+	struct drm_thames_obj_array transfers;
+
+	/** @handle: Returned handle of the Job.  Job handles are nonzero. */
+	__u32 handle;
+
+	/** @pad: MBZ. */
+	__u32 pad;
+};
+
+/**
+ * DOC: Sync operation flags
+ *
+ * The low byte of &drm_thames_sync_op.flags is the handle type, bit 31 the
+ * direction; every other bit is MBZ.
+ *
+ * The one op accepted is a timeline sync object signalled,
+ * %DRM_THAMES_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+ * %DRM_THAMES_SYNC_OP_SIGNAL.  Handle type 0 and a clear bit 31, a binary sync
+ * object and a wait, are left for the client that will use them.
+ *
+ * - %DRM_THAMES_SYNC_OP_HANDLE_TYPE_MASK: The bits of the handle type.
+ * - %DRM_THAMES_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ: A timeline sync
+ *   object, at the point &drm_thames_sync_op.timeline_value.
+ * - %DRM_THAMES_SYNC_OP_SIGNAL: The call's last Job's finished fence is
+ *   added to the timeline at the point.
+ */
+#define DRM_THAMES_SYNC_OP_HANDLE_TYPE_MASK		0xff
+#define DRM_THAMES_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ	1
+#define DRM_THAMES_SYNC_OP_SIGNAL			(1u << 31)
+
+/**
+ * struct drm_thames_sync_op - One signal of a submit call
+ */
+struct drm_thames_sync_op {
+	/**
+	 * @flags: %DRM_THAMES_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+	 * %DRM_THAMES_SYNC_OP_SIGNAL.
+	 */
+	__u32 flags;
+
+	/** @handle: A timeline sync object of the client. */
+	__u32 handle;
+
+	/**
+	 * @timeline_value: The point on the timeline sync object, nonzero.
+	 */
+	__u64 timeline_value;
+};
+
+/**
+ * struct drm_thames_job_submit - Arguments passed to DRM_IOCTL_THAMES_JOB_SUBMIT
+ *
+ * A submission is an ordered array of Jobs, one Ring entry each, so a sequence
+ * of Dispatches is one call.  Per run the kernel re-checks only the Context's
+ * current state, waits on the implicit fences of the buffers the call names and
+ * pushes the Ring entries.  A submission of a Job while an earlier
+ * submission of the same Job is in flight waits for it, which the Ring's order
+ * gives on its own.  One Ring completes its Jobs in submission order; there is
+ * no order between the two cores' Rings, but the Jobs of one call run in the
+ * order named.
+ *
+ * The buffers the call's Jobs read and write are named here, one pair of lists
+ * per call.  They are for synchronisation alone: the first Job waits on the
+ * fences already on them, and the last Job's fence is set on them once the Jobs
+ * are pushed, for read usage on @read_handles and write usage on
+ * @write_handles, so DRM_IOCTL_THAMES_BO_PREP on a written buffer waits for the
+ * call's Jobs.  No flag turns either side off.  The call holds a reference on
+ * each buffer named until its last Job completes.  A buffer may be named once
+ * in the two lists together.
+ *
+ * The sync objects the call signals are named in @syncs.  Every op receives the
+ * call's last Job's finished fence, the same fence the listed buffers get; the
+ * call waits on no sync object.  The call is all or nothing: every Job handle
+ * is looked up and every sync op resolved before the first Job is pushed, so a
+ * call that fails has submitted nothing and signals nothing.  An opt-out of the
+ * implicit synchronisation would be a bit of @flags, appended under a minor
+ * bump.
+ *
+ * Every Job the call submits has its fault record cleared; a refused call
+ * clears none.
+ *
+ * A Job of the call that fails does not stop the ones after it: each later Job
+ * runs, and completes or fails on its own merits.  Only a Context banned after
+ * its faults has its Jobs not yet run cancelled, their fences signalled with
+ * -ECANCELED, and its later submit calls refused with -ECANCELED.
+ */
+struct drm_thames_job_submit {
+	/** @flags: MBZ. */
+	__u32 flags;
+
+	/** @pad: MBZ. */
+	__u32 pad;
+
+	/**
+	 * @jobs: Array of __u32 Job handles, run in order.
+	 *
+	 * At least 1 and at most 256 Jobs.
+	 */
+	struct drm_thames_obj_array jobs;
+
+	/**
+	 * @read_handles: Array of __u32 handles of the buffers the Jobs read;
+	 * may be empty.
+	 *
+	 * At most 4096 handles in @read_handles and @write_handles together.
+	 */
+	struct drm_thames_obj_array read_handles;
+
+	/**
+	 * @write_handles: Array of __u32 handles of the buffers the Jobs write;
+	 * may be empty.  Counted with @read_handles.
+	 */
+	struct drm_thames_obj_array write_handles;
+
+	/**
+	 * @syncs: Array of &struct drm_thames_sync_op; may be empty.
+	 *
+	 * At most 64 ops.
+	 */
+	struct drm_thames_obj_array syncs;
+};
+
+/**
+ * struct drm_thames_job_destroy - Arguments passed to DRM_IOCTL_THAMES_JOB_DESTROY
+ *
+ * Releases the handle and returns at once; it does not wait for the Job's
+ * submissions.  A submission still in flight keeps the Job, its validated copy
+ * and the references on its buffers until it completes, and its fence signals
+ * as it would have.  The handle names nothing afterwards.
+ */
+struct drm_thames_job_destroy {
+	/** @handle: The Job. */
+	__u32 handle;
+
+	/** @pad: MBZ. */
+	__u32 pad;
 };
 
 /**
@@ -431,6 +672,12 @@ enum {
 		DRM_IOCTL_THAMES(WR, BO_MMAP_OFFSET, bo_mmap_offset),
 	DRM_IOCTL_THAMES_DEV_QUERY =
 		DRM_IOCTL_THAMES(WR, DEV_QUERY, dev_query),
+	DRM_IOCTL_THAMES_JOB_CREATE =
+		DRM_IOCTL_THAMES(WR, JOB_CREATE, job_create),
+	DRM_IOCTL_THAMES_JOB_SUBMIT =
+		DRM_IOCTL_THAMES(WR, JOB_SUBMIT, job_submit),
+	DRM_IOCTL_THAMES_JOB_DESTROY =
+		DRM_IOCTL_THAMES(WR, JOB_DESTROY, job_destroy),
 	DRM_IOCTL_THAMES_BO_BIND =
 		DRM_IOCTL_THAMES(WR, BO_BIND, bo_bind),
 };

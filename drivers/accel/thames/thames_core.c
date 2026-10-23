@@ -25,6 +25,7 @@
 #include "thames_core.h"
 #include "thames_device.h"
 #include "thames_gem.h"
+#include "thames_job.h"
 #include "thames_transfers.h"
 
 #define THAMES_RESTART_TIMEOUT_MS	5000
@@ -327,6 +328,7 @@ static void thames_mbox_rx(struct mbox_client *cl, void *mssg)
 
 	dev_dbg(core->dev, "Doorbell on " THAMES_CORE_FMT ": 0x%x\n", THAMES_CORE_ARG(core),
 		(u32)(uintptr_t)mssg);
+	thames_job_complete(core);
 }
 
 /* Embedded in struct thames_core: nothing to free. */
@@ -515,9 +517,17 @@ int thames_core_init(struct thames_core *core)
 	if (err)
 		goto err_timers;
 
-	err = thames_core_request_doorbell(core);
+	/*
+	 * Before the doorbell: requesting it delivers at once a word the core
+	 * wrote while no driver was loaded.
+	 */
+	err = thames_job_init(core);
 	if (err)
 		goto err_unmap;
+
+	err = thames_core_request_doorbell(core);
+	if (err)
+		goto err_job;
 
 	if (rproc->state == RPROC_OFFLINE) {
 		err = rproc_boot(rproc);
@@ -540,6 +550,8 @@ int thames_core_init(struct thames_core *core)
 
 err_doorbell:
 	thames_core_free_doorbell(core);
+err_job:
+	thames_job_fini(core);
 err_unmap:
 	thames_core_unmap_ipc(core);
 err_timers:
@@ -554,6 +566,7 @@ void thames_core_fini(struct thames_core *core)
 {
 	if (core->mbox_chan)
 		thames_core_free_doorbell(core);
+	thames_job_fini(core);
 	/*
 	 * Drop only our reference and keep the boot count: the core runs on
 	 * for the next load to reattach to; only a reset or a suspend, which
@@ -567,6 +580,21 @@ void thames_core_fini(struct thames_core *core)
 	core->of_node = NULL;
 }
 
+/* The system firmware accepts a stop only of a core in IDLE. */
+bool thames_core_idles(struct thames_core *core)
+{
+	u32 head = READ_ONCE(core->ipc->ring.head);
+	u32 slot = head % THAMES_RING_DEPTH;
+	struct thames_fault_record *record = &core->ipc->fault_records[slot];
+
+	if (head == core->ring_tail)
+		return true;
+
+	/* Read the fault record after the head that says it is there. */
+	rmb();
+	return READ_ONCE(record->kind) == DRM_THAMES_FAULT_FIRMWARE;
+}
+
 /*
  * rproc_shutdown() reaches the system firmware because the core has one power
  * count, remoteproc's auto-boot or this driver's boot: the probe defers while
@@ -576,6 +604,10 @@ int thames_core_suspend(struct thames_core *core)
 {
 	struct rproc *rproc = core->rproc;
 	int err;
+
+	err = thames_job_suspend(core);
+	if (err)
+		return err;
 
 	if (core->suspended)
 		return 0;
@@ -589,6 +621,7 @@ int thames_core_suspend(struct thames_core *core)
 		err = -EBUSY;
 	}
 	if (err) {
+		thames_job_resume(core);
 		return err;
 	}
 
@@ -640,5 +673,6 @@ int thames_core_resume(struct thames_core *core)
 
 offline:
 restart:
+	thames_job_resume(core);
 	return err;
 }

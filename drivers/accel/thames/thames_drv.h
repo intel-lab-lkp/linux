@@ -11,6 +11,7 @@
 #include <linux/xarray.h>
 
 #include <drm/drm_mm.h>
+#include <drm/gpu_scheduler.h>
 
 #include "thames_device.h"
 
@@ -25,6 +26,12 @@ struct thames_file_priv {
 	 * an mmap or an export.
 	 */
 	struct kref refcount;
+
+	struct list_head file_node;
+
+	struct drm_sched_entity sched_entity;
+
+	struct xarray jobs;
 
 	struct io_pgtable_ops *pgtbl_ops[THAMES_MAX_CORES];
 	u64 page_table_base[THAMES_MAX_CORES];
