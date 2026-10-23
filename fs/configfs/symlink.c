@@ -201,6 +201,16 @@ int configfs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 	inode_lock(dir);
 	if (ret)
 		goto out_put;
+	/*
+	 * A racing rmdir() may have freed parent_item while we had
+	 * the inode unlocked.  detach_prep() sets CONFIGFS_USET_DROPPING
+	 * before any teardown, so check it to avoid dereferencing freed
+	 * memory in allow_link().
+	 */
+	if (sd->s_type & CONFIGFS_USET_DROPPING) {
+		ret = -ENOENT;
+		goto out_put;
+	}
 
 	if (dentry->d_inode || d_unhashed(dentry))
 		ret = -EEXIST;
