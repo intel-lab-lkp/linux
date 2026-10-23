@@ -3066,14 +3066,11 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 
 	mutex_lock(&fs_info->chunk_mutex);
 	list_add_rcu(&device->dev_list, &fs_devices->devices);
-	list_add(&device->dev_alloc_list, &fs_devices->alloc_list);
 	fs_devices->num_devices++;
 	fs_devices->open_devices++;
 	fs_devices->rw_devices++;
 	fs_devices->total_devices++;
 	fs_devices->total_rw_bytes += device->total_bytes;
-
-	atomic64_add(device->total_bytes, &fs_info->free_chunk_space);
 
 	if (bdev_rot(device->bdev))
 		fs_devices->rotating = true;
@@ -3088,12 +3085,20 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 				    orig_super_num_devices + 1);
 
 	/*
-	 * we've got more storage, clear any full flags on the space
-	 * infos
+	 * The chunk allocator must not use the new device before its device
+	 * item is in the chunk btree, otherwise allocating a chunk on it fails
+	 * to update that item with -ENOENT and aborts the transaction.
+	 * Sprouting is the exception: init_first_rw_device() must allocate from
+	 * the new device before its item can be inserted, and nothing else can
+	 * allocate chunks since a seed filesystem is read-only and we are
+	 * holding sb->s_umount.
 	 */
-	btrfs_clear_space_info_full(fs_info);
-
-	btrfs_update_per_profile_avail(fs_info);
+	if (seeding_dev) {
+		list_add(&device->dev_alloc_list, &fs_devices->alloc_list);
+		atomic64_add(device->total_bytes, &fs_info->free_chunk_space);
+		btrfs_clear_space_info_full(fs_info);
+		btrfs_update_per_profile_avail(fs_info);
+	}
 	mutex_unlock(&fs_info->chunk_mutex);
 
 	/* Add sysfs device entry */
@@ -3134,6 +3139,13 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 		 * its fsid has been changed by btrfs_sprout_splice().
 		 */
 		btrfs_sysfs_update_sprout_fsid(fs_devices);
+	} else {
+		mutex_lock(&fs_info->chunk_mutex);
+		list_add(&device->dev_alloc_list, &fs_devices->alloc_list);
+		atomic64_add(device->total_bytes, &fs_info->free_chunk_space);
+		btrfs_clear_space_info_full(fs_info);
+		btrfs_update_per_profile_avail(fs_info);
+		mutex_unlock(&fs_info->chunk_mutex);
 	}
 
 	ret = btrfs_commit_transaction(trans);
@@ -3190,13 +3202,15 @@ error_unwind_device:
 	if (!list_empty(&device->post_commit_list))
 		list_del_init(&device->post_commit_list);
 	list_del_rcu(&device->dev_list);
-	list_del(&device->dev_alloc_list);
+	if (!list_empty(&device->dev_alloc_list)) {
+		list_del_init(&device->dev_alloc_list);
+		atomic64_sub(device->total_bytes, &fs_info->free_chunk_space);
+	}
 	fs_info->fs_devices->num_devices--;
 	fs_info->fs_devices->open_devices--;
 	fs_info->fs_devices->rw_devices--;
 	fs_info->fs_devices->total_devices--;
 	fs_info->fs_devices->total_rw_bytes -= device->total_bytes;
-	atomic64_sub(device->total_bytes, &fs_info->free_chunk_space);
 	btrfs_set_super_total_bytes(fs_info->super_copy,
 				    orig_super_total_bytes);
 	btrfs_set_super_num_devices(fs_info->super_copy,
