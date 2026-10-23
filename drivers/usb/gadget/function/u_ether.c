@@ -689,17 +689,26 @@ static int get_ether_addr(const char *str, u8 *dev_addr)
 		unsigned	i;
 
 		for (i = 0; i < 6; i++) {
-			unsigned char num;
+			int hi, lo;
 
+			if (!*str)
+				goto fail;
 			if ((*str == '.') || (*str == ':'))
 				str++;
-			num = hex_to_bin(*str++) << 4;
-			num |= hex_to_bin(*str++);
-			dev_addr [i] = num;
+			if (!*str)
+				goto fail;
+			hi = hex_to_bin(*str++);
+			if (hi < 0 || !*str)
+				goto fail;
+			lo = hex_to_bin(*str++);
+			if (lo < 0)
+				goto fail;
+			dev_addr[i] = (hi << 4) | lo;
 		}
 		if (is_valid_ether_addr(dev_addr))
 			return 0;
 	}
+fail:
 	eth_random_addr(dev_addr);
 	return 1;
 }
