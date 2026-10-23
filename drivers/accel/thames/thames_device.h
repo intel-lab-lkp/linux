@@ -58,6 +58,12 @@ struct thames_device {
 	struct list_head contexts;
 	struct mutex contexts_lock;
 
+	/*
+	 * One lock for the device: a dma-buf shared buffer is bound from
+	 * several files.
+	 */
+	struct mutex bindings_lock;
+
 };
 
 #define to_thames_device(drm_dev) \

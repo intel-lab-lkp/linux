@@ -12,6 +12,13 @@
 
 #include "thames_abi.h"
 
+/*
+ * The windows sit below 4 GiB because Kernels load their addresses with 32-bit
+ * moves.
+ */
+#define THAMES_BIND_VA_START	SZ_4G
+#define THAMES_BIND_VA_END	THAMES_USER_REGION_BASE
+
 struct thames_core;
 struct thames_device;
 struct thames_file_priv;
@@ -34,8 +41,17 @@ struct thames_gem_object {
 	dma_addr_t alloc_dma;
 	size_t alloc_size;
 
+	struct list_head bindings;
+
+	u32 flags;
 };
 
+
+int thames_ioctl_bo_create(struct drm_device *ddev, void *data, struct drm_file *file);
+
+int thames_ioctl_bo_mmap_offset(struct drm_device *ddev, void *data, struct drm_file *file);
+
+int thames_ioctl_bo_bind(struct drm_device *ddev, void *data, struct drm_file *file);
 
 int thames_context_create(struct thames_file_priv *priv);
 
@@ -43,6 +59,11 @@ void thames_context_destroy(struct thames_file_priv *priv);
 void thames_context_rewrite_entries(struct thames_core *core);
 
 void thames_context_va_fini(struct thames_file_priv *priv);
+
+struct thames_gem_object *thames_context_find_bo(struct thames_file_priv *priv, u64 start,
+						 u64 end, u64 *offset);
+
+u64 thames_bo_dsp_va(struct thames_gem_object *bo, struct thames_file_priv *priv);
 
 static inline struct thames_gem_object *to_thames_bo(struct drm_gem_object *obj)
 {
