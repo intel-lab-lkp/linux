@@ -58,6 +58,7 @@
 #define JZ4780_I2C_ENSTA	0x9C
 #define JZ4780_I2C_SDAHD	0xD0
 #define X1000_I2C_SDAHD		0x7C
+#define X1600_I2C_SDASU		0xA0
 
 #define JZ4780_I2C_CTRL_STPHLD		BIT(7)
 #define JZ4780_I2C_CTRL_SLVDIS		BIT(6)
@@ -126,6 +127,7 @@
 enum ingenic_i2c_version {
 	ID_JZ4780,
 	ID_X1000,
+	ID_X1600,
 };
 
 /* ingenic_i2c_config: SoC specific config data. */
@@ -335,7 +337,11 @@ static int jz4780_i2c_set_speed(struct jz4780_i2c *i2c)
 	if (setup_time <= 0)
 		setup_time = 1;
 
-	jz4780_i2c_writew(i2c, JZ4780_I2C_SDASU, setup_time);
+	/* At 0x94 the X1600 has the spike suppression length. */
+	if (i2c->cdata->version >= ID_X1600)
+		jz4780_i2c_writew(i2c, X1600_I2C_SDASU, setup_time);
+	else
+		jz4780_i2c_writew(i2c, JZ4780_I2C_SDASU, setup_time);
 
 	if (hold_time > 255)
 		hold_time = 255;
@@ -751,10 +757,19 @@ static const struct ingenic_i2c_config x1000_i2c_config = {
 	.rx_level = X1000_I2C_FIFO_LEN / 2 - 1,
 };
 
+static const struct ingenic_i2c_config x1600_i2c_config = {
+	.version = ID_X1600,
+
+	.fifosize = X1000_I2C_FIFO_LEN,
+	.tx_level = X1000_I2C_FIFO_LEN / 2,
+	.rx_level = X1000_I2C_FIFO_LEN / 2 - 1,
+};
+
 static const struct of_device_id jz4780_i2c_of_matches[] = {
 	{ .compatible = "ingenic,jz4770-i2c", .data = &jz4780_i2c_config },
 	{ .compatible = "ingenic,jz4780-i2c", .data = &jz4780_i2c_config },
 	{ .compatible = "ingenic,x1000-i2c", .data = &x1000_i2c_config },
+	{ .compatible = "ingenic,x1600-i2c", .data = &x1600_i2c_config },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, jz4780_i2c_of_matches);
