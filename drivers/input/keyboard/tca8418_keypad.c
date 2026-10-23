@@ -234,21 +234,29 @@ static irqreturn_t tca8418_irq_handler(int irq, void *dev_id)
 static int tca8418_configure(struct tca8418_keypad *keypad_data,
 			     u32 rows, u32 cols)
 {
-	int reg, error = 0;
+	u32 row_mask, col_mask, reg;
+	int error = 0;
 
 	/* Assemble a mask for row and column registers */
-	reg  =  ~(~0 << rows);
-	reg += (~(~0 << cols)) << 8;
+	row_mask = (1U << rows) - 1;
+	col_mask = (1U << cols) - 1;
+	reg = row_mask | (col_mask << 8);
 
 	/* Set registers to keypad mode */
 	error |= tca8418_write_byte(keypad_data, REG_KP_GPIO1, reg);
 	error |= tca8418_write_byte(keypad_data, REG_KP_GPIO2, reg >> 8);
 	error |= tca8418_write_byte(keypad_data, REG_KP_GPIO3, reg >> 16);
 
-	/* Enable column debouncing */
-	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS1, reg);
-	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS2, reg >> 8);
-	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS3, reg >> 16);
+	/*
+	 * Enable debounce on used rows and columns only.
+	 * In DEBOUNCE_DIS registers: 0 = enabled, 1 = disabled.
+	 */
+	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS1,
+				    ~row_mask & 0xff);
+	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS2,
+				    ~col_mask & 0xff);
+	error |= tca8418_write_byte(keypad_data, REG_DEBOUNCE_DIS3,
+				    ~(col_mask >> 8) & 0x03);
 
 	if (error)
 		return error;
