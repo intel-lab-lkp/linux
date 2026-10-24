@@ -197,7 +197,7 @@ static int __io_async_cancel(struct io_cancel_data *cd,
 		if (ret == -ENOENT)
 			break;
 		if (!all)
-			return ret;
+			return ret > 0 ? 0 : ret;
 		nr += ret > 0 ? ret : 1;
 	} while (1);
 
