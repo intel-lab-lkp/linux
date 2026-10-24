@@ -22,6 +22,7 @@ config ATH9K
 	tristate "Atheros 802.11n wireless cards support"
 	depends on MAC80211 && HAS_DMA
 	select MAC80211_LEDS if LEDS_CLASS=y || LEDS_CLASS=MAC80211
+	select PAGE_POOL
 	select ATH9K_HW
 	select ATH9K_COMMON
 	help
