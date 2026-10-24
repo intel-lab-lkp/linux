@@ -40,6 +40,10 @@ static const struct of_device_id of_match[];
 #define UART_MCR_MDCE	BIT(7)
 #define UART_MCR_FCM	BIT(6)
 
+/* Clocks a bit, and an extra clock for chosen bits */
+#define UART_UMR	9
+#define UART_UACR	10
+
 static struct earlycon_device *early_device;
 
 static uint8_t early_in(struct uart_port *port, int offset)
@@ -297,6 +301,14 @@ static int ingenic_uart_probe(struct platform_device *pdev)
 		goto out_disable_moduleclk;
 	}
 	uart.port.uartclk = clk_get_rate(data->clk_baud);
+
+	/*
+	 * The 8250 core's divisor assumes 16 clocks a bit. Whatever ran before
+	 * may have left another count, and on the X1600 even the reset value,
+	 * 0, does not give 16.
+	 */
+	writel(16, uart.port.membase + (UART_UMR << uart.port.regshift));
+	writel(0, uart.port.membase + (UART_UACR << uart.port.regshift));
 
 	data->uport = serial8250_register_8250_port(&uart);
 	if (IS_ERR(data->uport)) {
