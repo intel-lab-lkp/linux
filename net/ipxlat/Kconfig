@@ -12,3 +12,14 @@ config NET_IPXLAT
 	  SIIT-DC, 464XLAT network architectures.
 
 	  To compile this engine as a module, choose M here.
+
+config NET_IPXLAT_LWT
+	tristate "IPv6<>IPv4 packet translation LWT attachment"
+	depends on NET_IPXLAT
+	depends on LWTUNNEL
+	help
+	  Attach the ipxlat translation engine to IPv4 or IPv6 routes using the
+	  lightweight-tunnel route encapsulation. Routes select the packets to
+	  translate and contain their address mapping. Translated packets then
+	  enter normal routing and netfilter processing for their new address
+	  family.
