@@ -11,15 +11,19 @@
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/kstrtox.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/percpu.h>
 #include <linux/refcount.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
+#include <linux/syscore_ops.h>
 #include <linux/iopoll.h>
 
 #include <linux/irqchip.h>
@@ -1506,6 +1510,162 @@ static void gic_cpu_pm_init(void)
 static inline void gic_cpu_pm_init(void) { }
 #endif /* CONFIG_CPU_PM */
 
+#ifdef CONFIG_HIBERNATION
+/* The SPI and ESPI register banks each cover at most 1024 INTIDs. */
+struct gic_dist_context {
+	u32 enabled[1024 / 32];
+	u32 config[1024 / 16];
+	u32 priority[1024 / 4];
+	u64 router[1024];
+};
+
+static struct gic_dist_context *gic_saved_dist;
+static bool gic_dist_saved;
+
+static void gic_save_spis(struct gic_dist_context *ctx, u32 first, u32 nr)
+{
+	struct irq_data d = { };
+	void __iomem *base;
+	u32 i, index, offset;
+
+	for (i = 0; i < nr; i++) {
+		d.hwirq = first + i;
+		base = gic_dist_base_alias(&d);
+
+		offset = convert_offset_index(&d, GICD_IROUTER, &index);
+		ctx->router[index] = readq_relaxed(base + offset + index * 8);
+
+		if (IS_ALIGNED(index, 32)) {
+			offset = convert_offset_index(&d, GICD_ISENABLER, &index);
+			ctx->enabled[index / 32] =
+				readl_relaxed(base + offset + index / 32 * 4);
+		}
+		if (IS_ALIGNED(index, 16)) {
+			offset = convert_offset_index(&d, GICD_ICFGR, &index);
+			ctx->config[index / 16] =
+				readl_relaxed(base + offset + index / 16 * 4);
+		}
+		if (IS_ALIGNED(index, 4)) {
+			offset = convert_offset_index(&d, GICD_IPRIORITYR, &index);
+			ctx->priority[index / 4] =
+				readl_relaxed(base + offset + index / 4 * 4);
+		}
+	}
+}
+
+static void gic_restore_spis(struct gic_dist_context *ctx, u32 first, u32 nr)
+{
+	void __iomem *base = gic_data.dist_base;
+	struct irq_data d = { };
+	u32 i, index, offset;
+
+	/* Configuration and routing must be restored with the SPIs disabled. */
+	for (i = 0; i < nr; i += 32) {
+		d.hwirq = first + i;
+		offset = convert_offset_index(&d, GICD_ICENABLER, &index);
+		writel_relaxed(~0U, base + offset + index / 32 * 4);
+	}
+	gic_dist_wait_for_rwp();
+
+	for (i = 0; i < nr; i++) {
+		d.hwirq = first + i;
+		offset = convert_offset_index(&d, GICD_IROUTER, &index);
+		gic_write_irouter(ctx->router[index], base + offset + index * 8);
+
+		if (IS_ALIGNED(index, 16)) {
+			offset = convert_offset_index(&d, GICD_ICFGR, &index);
+			writel_relaxed(ctx->config[index / 16],
+				       base + offset + index / 16 * 4);
+		}
+		if (IS_ALIGNED(index, 4)) {
+			offset = convert_offset_index(&d, GICD_IPRIORITYR, &index);
+			writel_relaxed(ctx->priority[index / 4],
+				       base + offset + index / 4 * 4);
+		}
+	}
+
+	/* Order configuration writes before restoring interrupt enables. */
+	wmb();
+	for (i = 0; i < nr; i += 32) {
+		d.hwirq = first + i;
+		offset = convert_offset_index(&d, GICD_ISENABLER, &index);
+		writel_relaxed(ctx->enabled[index / 32],
+			       base + offset + index / 32 * 4);
+	}
+}
+
+/*
+ * Capture the distributor after device IRQs have been suspended. The image
+ * retains this context and gic_dist_saved, even though the initial thaw clears
+ * the latter. PM_RESTORE_PREPARE in the boot kernel does not allocate a context.
+ * Paired thaw and rollback also restore the saved configuration; S3 is untouched.
+ */
+static int gic_hibernate_suspend(void *data)
+{
+	if (!gic_saved_dist)
+		return 0;
+
+	gic_save_spis(gic_saved_dist, 32, GIC_LINE_NR - 32);
+	if (GIC_ESPI_NR)
+		gic_save_spis(gic_saved_dist + 1, ESPI_BASE_INTID, GIC_ESPI_NR);
+	gic_dist_saved = true;
+	return 0;
+}
+
+static void gic_hibernate_resume(void *data)
+{
+	if (!gic_dist_saved)
+		return;
+
+	gic_restore_spis(gic_saved_dist, 32, GIC_LINE_NR - 32);
+	if (GIC_ESPI_NR)
+		gic_restore_spis(gic_saved_dist + 1, ESPI_BASE_INTID, GIC_ESPI_NR);
+	gic_dist_saved = false;
+}
+
+static const struct syscore_ops gic_hibernate_syscore_ops = {
+	.suspend = gic_hibernate_suspend,
+	.resume = gic_hibernate_resume,
+};
+
+static struct syscore gic_hibernate_syscore = {
+	.ops = &gic_hibernate_syscore_ops,
+};
+
+static int gic_hibernate_notify(struct notifier_block *nb,
+				unsigned long event, void *unused)
+{
+	switch (event) {
+	case PM_HIBERNATION_PREPARE:
+		gic_saved_dist = kmalloc_objs(*gic_saved_dist, 1 + !!GIC_ESPI_NR);
+		if (!gic_saved_dist)
+			return notifier_from_errno(-ENOMEM);
+		break;
+	case PM_POST_HIBERNATION:
+		kfree(gic_saved_dist);
+		gic_saved_dist = NULL;
+		gic_dist_saved = false;
+		break;
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block gic_hibernate_notifier = {
+	.notifier_call = gic_hibernate_notify,
+};
+
+static void __init gic_hibernate_init(void)
+{
+	if (register_pm_notifier(&gic_hibernate_notifier)) {
+		pr_warn("Failed to register hibernation notifier\n");
+		return;
+	}
+	register_syscore(&gic_hibernate_syscore);
+}
+#else
+static inline void gic_hibernate_init(void) { }
+#endif /* CONFIG_HIBERNATION */
+
 static struct irq_chip gic_chip = {
 	.name			= "GICv3",
 	.irq_mask		= gic_mask_irq,
@@ -2053,6 +2213,7 @@ static int __init gic_init_bases(phys_addr_t dist_phys_base,
 	gic_enable_nmi_support();
 	gic_smp_init();
 	gic_cpu_pm_init();
+	gic_hibernate_init();
 
 	if (gic_dist_supports_lpis()) {
 		its_init(handle, &gic_data.rdists, gic_data.domain, dist_prio_irq);
