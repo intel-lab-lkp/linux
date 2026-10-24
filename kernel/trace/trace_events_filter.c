@@ -2425,9 +2425,14 @@ static int create_filter_start(char *filter_string, bool set_str,
 	struct event_filter *filter;
 	struct filter_parse_error *pe = NULL;
 	int err = 0;
+	char *p;
 
 	if (WARN_ON_ONCE(*pse || *filterp))
 		return -EINVAL;
+
+	p = strchr(filter_string, '\n');
+	if (p)
+		*p = '\0';
 
 	filter = kzalloc_obj(*filter);
 	if (filter && set_str) {
@@ -2542,10 +2547,15 @@ int apply_event_filter(struct trace_event_file *file, char *filter_string)
 {
 	struct trace_event_call *call = file->event_call;
 	struct event_filter *filter = NULL;
+	char *p;
 	int err;
 
 	if (file->flags & EVENT_FILE_FL_FREED)
 		return -ENODEV;
+
+	p = strchr(filter_string, '\n');
+	if (p)
+		*p = '\0';
 
 	if (!strcmp(strstrip(filter_string), "0")) {
 		filter_disable(file);
@@ -2594,12 +2604,17 @@ int apply_subsystem_event_filter(struct trace_subsystem_dir *dir,
 	struct trace_array *tr = dir->tr;
 	struct event_filter *filter = NULL;
 	int err = 0;
+	char *p;
 
 	guard(mutex)(&event_mutex);
 
 	/* Make sure the system still has events */
 	if (!dir->nr_events)
 		return -ENODEV;
+
+	p = strchr(filter_string, '\n');
+	if (p)
+		*p = '\0';
 
 	if (!strcmp(strstrip(filter_string), "0")) {
 		filter_free_subsystem_preds(dir, tr);
