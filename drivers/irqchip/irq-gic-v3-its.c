@@ -2280,7 +2280,7 @@ static void its_free_prop_table(struct page *prop_page)
 	its_free_pages(page_address(prop_page), get_order(LPI_PROPBASE_SZ));
 }
 
-static bool gic_check_reserved_range(phys_addr_t addr, unsigned long size)
+static bool gic_range_is_reserved(phys_addr_t addr, unsigned long size)
 {
 	phys_addr_t start, end, addr_end;
 	u64 i;
@@ -2300,11 +2300,25 @@ static bool gic_check_reserved_range(phys_addr_t addr, unsigned long size)
 			return true;
 	}
 
-	/* Not found, not a good sign... */
-	pr_warn("GICv3: Expected reserved range [%pa:%pa], not found\n",
-		&addr, &addr_end);
-	add_taint(TAINT_CRAP, LOCKDEP_STILL_OK);
 	return false;
+}
+
+/*
+ * LPIs are already enabled but the tables we were handed are not reserved
+ * memory.  On a DT boot there is no EFI persistent reservation and the
+ * flattened DTB has no room left for a memreserve entry, so the kernel we came
+ * from (kexec) had no way to hand them over as reserved.  Starting from scratch
+ * is not an option either: PROPBASER/PENDBASER may only be reprogrammed with
+ * LPIs disabled, and on some implementations the EnableLPIs bit reads as RES1
+ * once set.  So keep the inherited tables and claim them before memblock hands
+ * the pages over to the buddy allocator.
+ */
+static bool gic_claim_inherited_lpi_table(phys_addr_t addr, unsigned long size)
+{
+	if (gic_range_is_reserved(addr, size))
+		return true;
+
+	return !memblock_reserve(addr, size);
 }
 
 static int gic_reserve_range(phys_addr_t addr, unsigned long size)
@@ -3064,7 +3078,15 @@ static bool enabled_lpis_allowed(void)
 	val = gicr_read_propbaser(gic_data_rdist_rd_base() + GICR_PROPBASER);
 	addr = val & GENMASK_ULL(51, 12);
 
-	return gic_check_reserved_range(addr, LPI_PROPBASE_SZ);
+	if (!gic_claim_inherited_lpi_table(addr, LPI_PROPBASE_SZ)) {
+		pr_warn("GICv3: inherited LPI property table @%pa is neither reserved nor claimable\n",
+			&addr);
+		add_taint(TAINT_CRAP, LOCKDEP_STILL_OK);
+		return false;
+	}
+
+	pr_info_once("GICv3: claiming inherited LPI property table @%pa\n", &addr);
+	return true;
 }
 
 static int __init allocate_lpi_tables(void)
@@ -3172,7 +3194,17 @@ static void its_cpu_init_lpis(void)
 		paddr = gicr_read_pendbaser(rbase + GICR_PENDBASER);
 		paddr &= GENMASK_ULL(51, 16);
 
-		WARN_ON(!gic_check_reserved_range(paddr, LPI_PENDBASE_SZ));
+		/*
+		 * Same as the property table: keep the inherited pending table
+		 * rather than handing the ITS a range the allocator may reuse.
+		 */
+		if (!gic_claim_inherited_lpi_table(paddr, LPI_PENDBASE_SZ)) {
+			pr_warn_once("GICv3: inherited LPI pending table @%pa is neither reserved nor claimable\n",
+				     &paddr);
+			add_taint(TAINT_CRAP, LOCKDEP_STILL_OK);
+		} else {
+			pr_info_once("GICv3: claiming inherited LPI pending tables\n");
+		}
 		gic_data_rdist()->flags |= RD_LOCAL_PENDTABLE_PREALLOCATED;
 
 		goto out;
