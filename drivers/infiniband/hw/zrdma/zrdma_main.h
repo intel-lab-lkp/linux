@@ -208,7 +208,7 @@ static inline void zxdh_free_rsrc(struct zxdh_pci_f *rf,
 	spin_unlock_irqrestore(&rf->rsrc_lock, flags);
 }
 
-int zxdh_get_del_rdma_name(const char *sbdf, char *name);
+int zxdh_get_del_rdma_name(const char *sbdf, char *name, size_t name_len);
 int zxdh_ctrl_init_hw(struct zxdh_pci_f *rf);
 int zxdh_ib_register_device(struct zxdh_device *zdev);
 void zxdh_del_handler(struct zxdh_handler *hdl);
