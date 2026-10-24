@@ -55,6 +55,12 @@ struct landlock_object {
 	 */
 	spinlock_t lock;
 	/**
+	 * @created: Set once the underlying inode got access rights from a
+	 * %LANDLOCK_ADD_RULE_CREATED rule, which enables to skip looking up
+	 * such access rights for other inodes.
+	 */
+	bool created;
+	/**
 	 * @underobj: Used when cleaning up an object and to mark an object as
 	 * tied to its underlying kernel structure.  This pointer is protected
 	 * by @lock.  Cf. landlock_release_inodes() and release_inode().
