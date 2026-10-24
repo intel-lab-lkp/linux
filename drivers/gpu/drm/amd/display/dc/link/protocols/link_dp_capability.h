@@ -55,6 +55,8 @@ bool dp_is_sink_present(struct dc_link *link);
 
 bool dp_is_lttpr_present(struct dc_link *link);
 
+bool dp_lttpr_needs_extended_aux_timeout(struct dc_link *link);
+
 bool dp_is_fec_supported(const struct dc_link *link);
 
 bool is_dp_active_dongle(const struct dc_link *link);

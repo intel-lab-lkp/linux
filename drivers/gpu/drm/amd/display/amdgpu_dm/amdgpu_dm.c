@@ -1343,7 +1343,7 @@ STATIC_IFN_KUNIT void s3_handle_mst(struct drm_device *dev, bool suspend)
 			 * CTS 4.2.1.1 regression introduced by CTS specs requirement update.
 			 */
 			try_to_configure_aux_timeout(aconnector->dc_link->ddc, LINK_AUX_DEFAULT_LTTPR_TIMEOUT_PERIOD);
-			if (!dp_is_lttpr_present(aconnector->dc_link))
+			if (!dp_lttpr_needs_extended_aux_timeout(aconnector->dc_link))
 				try_to_configure_aux_timeout(aconnector->dc_link->ddc, LINK_AUX_DEFAULT_TIMEOUT_PERIOD);
 
 			/* TODO: move resume_mst_branch_status() into drm mst resume again

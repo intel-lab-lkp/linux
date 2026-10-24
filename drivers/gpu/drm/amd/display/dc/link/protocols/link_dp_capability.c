@@ -404,6 +404,17 @@ bool dp_is_lttpr_present(struct dc_link *link)
 	return is_lttpr_present;
 }
 
+/*
+ * A repeater that reports a nonzero count with invalid caps is not used as an
+ * LTTPR, but it is still in the AUX path and adds relay latency. Reading its
+ * caps has also told it that the source uses the extended AUX timeout, so keep
+ * that timeout unless no repeater is reported at all.
+ */
+bool dp_lttpr_needs_extended_aux_timeout(struct dc_link *link)
+{
+	return dp_parse_lttpr_repeater_count(link->dpcd_caps.lttpr_caps.phy_repeater_cnt) > 0;
+}
+
 /* in DP compliance test, DPR-120 may have
  * a random value in its MAX_LINK_BW dpcd field.
  * We map it to the maximum supported link rate that
@@ -1825,7 +1836,7 @@ static bool retrieve_link_cap(struct dc_link *link)
 		return false;
 	}
 
-	if (!dp_is_lttpr_present(link))
+	if (!dp_lttpr_needs_extended_aux_timeout(link))
 		try_to_configure_aux_timeout(link->ddc, LINK_AUX_DEFAULT_TIMEOUT_PERIOD);
 
 
