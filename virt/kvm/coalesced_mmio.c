@@ -14,6 +14,7 @@
 #include <linux/kvm_host.h>
 #include <linux/slab.h>
 #include <linux/kvm.h>
+#include <linux/limits.h>
 
 #ifndef __KVM_NO_MMIO
 
@@ -128,6 +129,10 @@ int kvm_vm_ioctl_register_coalesced_mmio(struct kvm *kvm,
 	struct kvm_coalesced_mmio_dev *dev;
 
 	if (zone->pio != 1 && zone->pio != 0)
+		return -EINVAL;
+
+	/* kvm_io_bus_register_dev() takes an int, don't let the u32 wrap */
+	if (zone->size > INT_MAX)
 		return -EINVAL;
 
 	dev = kzalloc_obj(struct kvm_coalesced_mmio_dev, GFP_KERNEL_ACCOUNT);
