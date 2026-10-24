@@ -22,6 +22,7 @@
 #include <net/ipxlat.h>
 #include "address.h"
 #include "packet.h"
+#include "icmp.h"
 #include "translate_46.h"
 #include "translate_64.h"
 
@@ -49,16 +50,22 @@ int ipxlat_prepare(const struct ipxlat_config *cfg, struct sk_buff *skb)
 		if (unlikely(ret))
 			return -EOPNOTSUPP;
 
-		if (unlikely(cb->l4_proto == NEXTHDR_ICMP))
-			return -EOPNOTSUPP;
+		if (unlikely(cb->l4_proto == NEXTHDR_ICMP)) {
+			ret = ipxlat_64_icmp_preflight(cfg, skb);
+			if (ret)
+				return ret;
+		}
 		break;
 	case ETH_P_IP:
 		ret = ipxlat_v4_validate_skb(skb);
 		if (unlikely(ret))
 			return ret;
 
-		if (unlikely(cb->l4_proto == IPPROTO_ICMP))
-			return -EOPNOTSUPP;
+		if (unlikely(cb->l4_proto == IPPROTO_ICMP)) {
+			ret = ipxlat_46_icmp_preflight(skb);
+			if (ret)
+				return ret;
+		}
 		break;
 	default:
 		return -EOPNOTSUPP;
