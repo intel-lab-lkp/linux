@@ -13,6 +13,7 @@
 #include <linux/netfilter.h>
 #include <linux/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables.h>
+#include <linux/netdevice.h>
 
 struct nft_limit {
 	spinlock_t	lock;
@@ -71,6 +72,9 @@ static int nft_limit_init(struct nft_limit_priv *priv,
 
 	unit = be64_to_cpu(nla_get_be64(tb[NFTA_LIMIT_UNIT]));
 	if (check_mul_overflow(unit, NSEC_PER_SEC, &priv->nsecs))
+		return -EOVERFLOW;
+
+	if (!pkts && priv->nsecs > U64_MAX / GRO_MAX_SIZE)
 		return -EOVERFLOW;
 
 	if (tb[NFTA_LIMIT_BURST])
