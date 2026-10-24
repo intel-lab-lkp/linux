@@ -597,6 +597,14 @@ static int _mt7921_pci_resume(struct device *device, bool restore)
 		mt76_connac_mcu_set_deep_sleep(&dev->mt76, false);
 
 	err = mt76_connac_mcu_set_hif_suspend(mdev, false, true);
+	if (err == -ETIMEDOUT) {
+		/* Firmware may not reply after D3; the reset recovers it. */
+		dev_warn(dev->mt76.dev,
+			 "HIF resume timed out, resetting\n");
+		pm->suspended = false;
+		mt792x_reset(&dev->mt76);
+		return 0;
+	}
 	if (err < 0)
 		goto failed;
 
