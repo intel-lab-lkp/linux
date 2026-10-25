@@ -148,6 +148,11 @@ static void j1939_ac_process(struct j1939_priv *priv, struct sk_buff *skb)
 	}
 
 	write_lock_bh(&priv->lock);
+	rcu_read_lock();
+
+	/* Don't get ECU ref if teardown is in progress. */
+	if (priv->ndev->reg_state != NETREG_REGISTERED)
+		goto out_unlock_bh;
 
 	/* Few words on the ECU ref counting:
 	 *
@@ -241,6 +246,7 @@ static void j1939_ac_process(struct j1939_priv *priv, struct sk_buff *skb)
  out_ecu_put:
 	j1939_ecu_put(ecu);
  out_unlock_bh:
+	rcu_read_unlock();
 	write_unlock_bh(&priv->lock);
 }
 

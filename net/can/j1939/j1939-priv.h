@@ -42,6 +42,9 @@ struct j1939_ecu {
 
 	/* count users, to help transport protocol decide for interaction */
 	int nusers;
+
+	atomic_t ac_timer_cancel;
+	struct rcu_head rcu;
 };
 
 struct j1939_priv {
@@ -123,18 +126,18 @@ static inline bool j1939_pgn_is_pdu1(pgn_t pgn)
 }
 
 /* utility to correctly unmap an ECU */
-void j1939_ecu_unmap_locked(struct j1939_ecu *ecu);
+void j1939_ecu_unmap_locked(struct j1939_ecu *ecu) __must_hold_shared(RCU);
 void j1939_ecu_unmap(struct j1939_ecu *ecu);
 
 u8 j1939_name_to_addr(struct j1939_priv *priv, name_t name);
 struct j1939_ecu *j1939_ecu_find_by_addr_locked(struct j1939_priv *priv,
-						u8 addr);
+						u8 addr) __must_hold_shared(RCU);
 struct j1939_ecu *j1939_ecu_get_by_addr(struct j1939_priv *priv, u8 addr);
 struct j1939_ecu *j1939_ecu_get_by_addr_locked(struct j1939_priv *priv,
-					       u8 addr);
+					       u8 addr) __must_hold_shared(RCU);
 struct j1939_ecu *j1939_ecu_get_by_name(struct j1939_priv *priv, name_t name);
 struct j1939_ecu *j1939_ecu_get_by_name_locked(struct j1939_priv *priv,
-					       name_t name);
+					       name_t name) __must_hold_shared(RCU);
 
 enum j1939_transfer_type {
 	J1939_TP,
@@ -202,7 +205,7 @@ void j1939_simple_recv(struct j1939_priv *priv, struct sk_buff *skb);
 /* network management */
 struct j1939_ecu *j1939_ecu_create_locked(struct j1939_priv *priv, name_t name);
 
-void j1939_ecu_timer_start(struct j1939_ecu *ecu);
+void j1939_ecu_timer_start(struct j1939_ecu *ecu) __must_hold_shared(RCU);
 void j1939_ecu_timer_cancel(struct j1939_ecu *ecu);
 void j1939_ecu_unmap_all(struct j1939_priv *priv);
 

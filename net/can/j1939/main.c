@@ -421,6 +421,9 @@ static __init int j1939_module_init(void)
 
 static __exit void j1939_module_exit(void)
 {
+	/* Wait for __j1939_ecu_release_rcu() to complete. */
+	rcu_barrier();
+
 	can_proto_unregister(&j1939_can_proto);
 
 	unregister_netdevice_notifier(&j1939_netdev_notifier);
