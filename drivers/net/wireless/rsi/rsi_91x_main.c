@@ -419,7 +419,7 @@ void rsi_91x_deinit(struct rsi_hw *adapter)
 #endif
 
 	common->init_done = false;
-
+	timer_shutdown_sync(&common->roc_timer);
 	kfree(common);
 	kfree(adapter->rsi_dev);
 	kfree(adapter);

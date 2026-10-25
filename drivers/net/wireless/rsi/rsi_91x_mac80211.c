@@ -301,8 +301,11 @@ static void rsi_mac80211_cancel_hw_scan(struct ieee80211_hw *hw,
  */
 void rsi_mac80211_detach(struct rsi_hw *adapter)
 {
+	struct rsi_common *common = adapter->priv;
 	struct ieee80211_hw *hw = adapter->hw;
 	enum nl80211_band band;
+
+	timer_shutdown_sync(&common->roc_timer);
 
 	if (hw) {
 		ieee80211_stop_queues(hw);
