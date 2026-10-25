@@ -1518,7 +1518,7 @@ cached:
 
 found:
 	if (!(pol->flags & XFRM_POLICY_CPU_ACQUIRE) ||
-	    (best && (best->pcpu_num == pcpu_id)))
+	    (best && (best->pcpu_num == pcpu_id || acquire_in_progress)))
 		x = best;
 
 	if (!x && !error && !acquire_in_progress) {
