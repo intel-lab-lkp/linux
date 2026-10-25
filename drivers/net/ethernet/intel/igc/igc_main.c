@@ -474,6 +474,7 @@ static void igc_clean_rx_ring(struct igc_ring *ring)
 		igc_clean_rx_ring_page_shared(ring);
 
 	clear_ring_uses_large_buffer(ring);
+	ring->rx_in_frame = false;
 
 	ring->next_to_alloc = 0;
 	ring->next_to_clean = 0;
@@ -673,6 +674,7 @@ static void igc_configure_rx_ring(struct igc_adapter *adapter,
 	/* reset next-to- use/clean to place SW in sync with hardware */
 	ring->next_to_clean = 0;
 	ring->next_to_use = 0;
+	ring->rx_in_frame = false;
 
 	if (ring->xsk_pool)
 		buf_size = xsk_pool_get_rx_frame_size(ring->xsk_pool);
@@ -2111,10 +2113,8 @@ static bool igc_can_reuse_rx_page(struct igc_rx_buffer *rx_buffer,
  * @rx_ring: Rx ring being processed
  * @rx_desc: Rx descriptor for current buffer
  *
- * This function updates next to clean.  If the buffer is an EOP buffer
- * this function exits returning false, otherwise it will place the
- * sk_buff in the next buffer to be chained and return true indicating
- * that this is in fact a non-EOP buffer.
+ * Advance next to clean and retain frame position for the next descriptor.
+ * Return true if the consumed descriptor does not end the frame.
  */
 static bool igc_is_non_eop(struct igc_ring *rx_ring,
 			   union igc_adv_rx_desc *rx_desc)
@@ -2127,10 +2127,8 @@ static bool igc_is_non_eop(struct igc_ring *rx_ring,
 
 	prefetch(IGC_RX_DESC(rx_ring, ntc));
 
-	if (likely(igc_test_staterr(rx_desc, IGC_RXD_STAT_EOP)))
-		return false;
-
-	return true;
+	rx_ring->rx_in_frame = !igc_test_staterr(rx_desc, IGC_RXD_STAT_EOP);
+	return unlikely(rx_ring->rx_in_frame);
 }
 
 /**
@@ -2601,7 +2599,7 @@ static void igc_update_rx_stats(struct igc_q_vector *q_vector,
 
 static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 {
-	unsigned int total_bytes = 0, total_packets = 0;
+	unsigned int total_bytes = 0, total_packets = 0, work_done = 0;
 	struct igc_adapter *adapter = q_vector->adapter;
 	struct igc_ring *rx_ring = q_vector->rx.ring;
 	struct sk_buff *skb = rx_ring->skb;
@@ -2609,13 +2607,15 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 	int xdp_status = 0, rx_buffer_pgcnt;
 	int xdp_res = 0;
 
-	while (likely(total_packets < budget)) {
+	while (likely(work_done < budget)) {
 		struct igc_xdp_buff ctx = { .rx_ts = NULL };
+		bool first = !rx_ring->rx_in_frame;
 		struct igc_rx_buffer *rx_buffer;
 		union igc_adv_rx_desc *rx_desc;
 		unsigned int size, truesize;
 		int pkt_offset = 0;
 		void *pktbuf;
+		bool tsip;
 
 		/* return some buffers to hardware, one at a time is too slow */
 		if (cleaned_count >= IGC_RX_BUFFER_WRITE) {
@@ -2635,21 +2635,34 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 		dma_rmb();
 
 		rx_buffer = igc_get_rx_buffer(rx_ring, size, &rx_buffer_pgcnt);
+		tsip = first && igc_test_staterr(rx_desc, IGC_RXDADV_STAT_TSIP);
+
+		if ((!first && !skb) ||
+		    (first && igc_xdp_is_enabled(adapter) &&
+		     !igc_test_staterr(rx_desc, IGC_RXD_STAT_EOP)) ||
+		    unlikely(tsip && size < IGC_TS_HDR_LEN)) {
+			if (first)
+				dev_core_stats_rx_dropped_inc(rx_ring->netdev);
+			xdp_res = IGC_XDP_CONSUMED;
+			goto xdp_done;
+		}
+
 		truesize = igc_get_rx_frame_truesize(rx_ring, size);
 
 		pktbuf = page_address(rx_buffer->page) + rx_buffer->page_offset;
 
-		if (igc_test_staterr(rx_desc, IGC_RXDADV_STAT_TSIP)) {
+		if (tsip) {
 			ctx.rx_ts = pktbuf;
 			pkt_offset = IGC_TS_HDR_LEN;
 			size -= IGC_TS_HDR_LEN;
 		}
 
-		if (igc_fpe_is_pmac_enabled(adapter) &&
+		if (first && igc_fpe_is_pmac_enabled(adapter) &&
 		    igc_fpe_handle_mpacket(adapter, rx_desc, size, pktbuf + pkt_offset)) {
 			/* Advance the ring next-to-clean */
 			igc_is_non_eop(rx_ring, rx_desc);
 			cleaned_count++;
+			work_done++;
 			continue;
 		}
 
@@ -2665,6 +2678,12 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 		}
 
 		if (xdp_res) {
+			total_bytes += size;
+			total_packets++;
+		}
+
+xdp_done:
+		if (xdp_res) {
 			switch (xdp_res) {
 			case IGC_XDP_CONSUMED:
 				rx_buffer->pagecnt_bias++;
@@ -2676,8 +2695,7 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 				break;
 			}
 
-			total_packets++;
-			total_bytes += size;
+			work_done++;
 		} else if (skb)
 			igc_add_rx_frag(rx_ring, rx_buffer, skb, size);
 		else if (ring_uses_build_skb(rx_ring))
@@ -2700,8 +2718,15 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 		if (igc_is_non_eop(rx_ring, rx_desc))
 			continue;
 
+		if (xdp_res) {
+			skb = NULL;
+			continue;
+		}
+
+		work_done++;
+
 		/* verify the packet layout is correct */
-		if (xdp_res || igc_cleanup_headers(rx_ring, rx_desc, skb)) {
+		if (igc_cleanup_headers(rx_ring, rx_desc, skb)) {
 			skb = NULL;
 			continue;
 		}
@@ -2717,7 +2742,6 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 		/* reset skb pointer */
 		skb = NULL;
 
-		/* update budget accounting */
 		total_packets++;
 	}
 
@@ -2732,7 +2756,7 @@ static int igc_clean_rx_irq(struct igc_q_vector *q_vector, const int budget)
 	if (cleaned_count)
 		igc_alloc_rx_buffers(rx_ring, cleaned_count);
 
-	return total_packets;
+	return work_done;
 }
 
 static struct sk_buff *igc_construct_skb_zc(struct igc_ring *ring,
@@ -2797,10 +2821,10 @@ static struct igc_xdp_buff *xsk_buff_to_igc_ctx(struct xdp_buff *xdp)
 
 static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 {
+	int total_bytes = 0, total_packets = 0, work_done = 0;
 	struct igc_adapter *adapter = q_vector->adapter;
 	struct igc_ring *ring = q_vector->rx.ring;
 	u16 cleaned_count = igc_desc_unused(ring);
-	int total_bytes = 0, total_packets = 0;
 	u16 ntc = ring->next_to_clean;
 	struct bpf_prog *prog;
 	bool failure = false;
@@ -2810,11 +2834,13 @@ static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 
 	prog = READ_ONCE(adapter->xdp_prog);
 
-	while (likely(total_packets < budget)) {
+	while (likely(work_done < budget)) {
+		bool first = !ring->rx_in_frame;
 		union igc_adv_rx_desc *desc;
 		struct igc_rx_buffer *bi;
 		struct igc_xdp_buff *ctx;
 		unsigned int size;
+		bool eop, tsip;
 		int res;
 
 		desc = IGC_RX_DESC(ring, ntc);
@@ -2829,11 +2855,20 @@ static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 		dma_rmb();
 
 		bi = &ring->rx_buffer_info[ntc];
+		tsip = first && igc_test_staterr(desc, IGC_RXDADV_STAT_TSIP);
+		eop = igc_test_staterr(desc, IGC_RXD_STAT_EOP);
+
+		if (!first || !eop || unlikely(tsip && size < IGC_TS_HDR_LEN)) {
+			if (first)
+				dev_core_stats_rx_dropped_inc(ring->netdev);
+			res = IGC_XDP_CONSUMED;
+			goto xdp_done;
+		}
 
 		ctx = xsk_buff_to_igc_ctx(bi->xdp);
 		ctx->rx_desc = desc;
 
-		if (igc_test_staterr(desc, IGC_RXDADV_STAT_TSIP)) {
+		if (tsip) {
 			ctx->rx_ts = bi->xdp->data;
 
 			bi->xdp->data += IGC_TS_HDR_LEN;
@@ -2851,6 +2886,10 @@ static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 		xsk_buff_dma_sync_for_cpu(bi->xdp);
 
 		res = __igc_xdp_run_prog(adapter, prog, bi->xdp);
+		total_bytes += size;
+		total_packets++;
+
+xdp_done:
 		switch (res) {
 		case IGC_XDP_PASS:
 			igc_dispatch_skb_zc(q_vector, desc, ctx);
@@ -2865,8 +2904,8 @@ static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 		}
 
 		bi->xdp = NULL;
-		total_bytes += size;
-		total_packets++;
+		ring->rx_in_frame = !eop;
+		work_done++;
 		cleaned_count++;
 		ntc++;
 		if (ntc == ring->count)
@@ -2889,10 +2928,10 @@ static int igc_clean_rx_irq_zc(struct igc_q_vector *q_vector, const int budget)
 			xsk_set_rx_need_wakeup(ring->xsk_pool);
 		else
 			xsk_clear_rx_need_wakeup(ring->xsk_pool);
-		return total_packets;
+		return work_done;
 	}
 
-	return failure ? budget : total_packets;
+	return failure ? budget : work_done;
 }
 
 static void igc_update_tx_stats(struct igc_q_vector *q_vector,
