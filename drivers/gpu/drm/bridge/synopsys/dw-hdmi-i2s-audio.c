@@ -12,6 +12,7 @@
 #include <drm/bridge/dw_hdmi.h>
 #include <drm/drm_crtc.h>
 
+#include <sound/asoundef.h>
 #include <sound/hdmi-codec.h>
 
 #include "dw-hdmi.h"
@@ -34,6 +35,49 @@ static inline u8 hdmi_read(struct dw_hdmi_i2s_audio_data *audio, int offset)
 	return audio->read(hdmi, offset);
 }
 
+/*
+ * S/PDIF input. Unlike the I2S path it carries the IEC 60958 channel status
+ * of the stream through to the sink, so compressed IEC 61937 bitstreams
+ * (AC-3, DTS, ...) can be passed through.
+ */
+static int dw_hdmi_spdif_hw_params(struct dw_hdmi_i2s_audio_data *audio,
+				   struct hdmi_codec_params *hparms)
+{
+	struct dw_hdmi *hdmi = audio->hdmi;
+	u8 conf0;
+
+	/*
+	 * Configure first, then reset the FIFOs and the S/PDIF sampler, then
+	 * latch N again. The receiver always takes 24 bit wide sub-frames.
+	 */
+	hdmi_write(audio, HDMI_AUD_INT_FIFO_EMPTY_MSK |
+		   HDMI_AUD_INT_FIFO_FULL_MSK, HDMI_AUD_INT);
+	hdmi_write(audio, 0, HDMI_AUD_CONF0);	/* I2S_SELECT clear: S/PDIF */
+	hdmi_write(audio, HDMI_AUD_CONF1_WIDTH_24, HDMI_AUD_CONF1);
+	hdmi_write(audio, 0, HDMI_AUD_CONF2);
+	hdmi_write(audio, HDMI_AUD_INT_FIFO_EMPTY_MSK |
+		   HDMI_AUD_INT_FIFO_FULL_MSK, HDMI_AUD_SPDIFINT);
+	hdmi_write(audio, HDMI_AUD_INPUTCLKFS_128FS, HDMI_AUD_INPUTCLKFS);
+	hdmi_write(audio, HDMI_AUD_SPDIF1_WIDTH_24, HDMI_AUD_SPDIF1);
+
+	dw_hdmi_set_channel_count(hdmi, hparms->channels);
+	dw_hdmi_set_channel_allocation(hdmi, hparms->cea.channel_allocation);
+
+	conf0 = hdmi_read(audio, HDMI_AUD_CONF0);
+	hdmi_write(audio, conf0 | HDMI_AUD_CONF0_SW_RESET, HDMI_AUD_CONF0);
+	hdmi_write(audio, conf0, HDMI_AUD_CONF0);
+	hdmi_write(audio, HDMI_AUD_SPDIF0_SW_RESET, HDMI_AUD_SPDIF0);
+	hdmi_write(audio, 0, HDMI_AUD_SPDIF0);
+	hdmi_write(audio, (u8)~(HDMI_MC_SWRSTZ_I2SSWRST_REQ |
+				HDMI_MC_SWRSTZ_SPDIFSWRST_REQ), HDMI_MC_SWRSTZ);
+	hdmi_write(audio, HDMI_AUD_SPDIF0_SW_RESET, HDMI_AUD_SPDIF0);
+	hdmi_write(audio, 0, HDMI_AUD_SPDIF0);
+
+	dw_hdmi_set_sample_rate(hdmi, hparms->sample_rate);
+
+	return 0;
+}
+
 static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 				 struct hdmi_codec_daifmt *fmt,
 				 struct hdmi_codec_params *hparms)
@@ -49,6 +93,9 @@ static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 		dev_err(dev, "unsupported clock settings\n");
 		return -EINVAL;
 	}
+
+	if (fmt->fmt == HDMI_SPDIF)
+		return dw_hdmi_spdif_hw_params(audio, hparms);
 
 	/* Reset the FIFOs before applying new params */
 	hdmi_write(audio, HDMI_AUD_CONF0_SW_RESET, HDMI_AUD_CONF0);
@@ -197,6 +244,7 @@ static int snd_dw_hdmi_probe(struct platform_device *pdev)
 	memset(&pdata, 0, sizeof(pdata));
 	pdata.ops		= &dw_hdmi_i2s_ops;
 	pdata.i2s		= 1;
+	pdata.spdif		= audio->spdif;
 	pdata.max_i2s_channels	= 8;
 	pdata.data		= audio;
 

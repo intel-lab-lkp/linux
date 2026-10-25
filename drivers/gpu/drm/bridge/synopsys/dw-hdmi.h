@@ -402,6 +402,8 @@
 #define HDMI_AUD_CTS2                           0x3204
 #define HDMI_AUD_CTS3                           0x3205
 #define HDMI_AUD_INPUTCLKFS                     0x3206
+#define HDMI_AUD_SPDIF0                         0x3300
+#define HDMI_AUD_SPDIF1                         0x3301
 #define HDMI_AUD_SPDIFINT			0x3302
 #define HDMI_AUD_CONF0_HBR                      0x3400
 #define HDMI_AUD_HBR_STATUS                     0x3401
@@ -945,6 +947,17 @@ enum {
 	HDMI_AUD_CTS3_CTS_MANUAL = 0x10,
 	HDMI_AUD_CTS3_AUDCTS19_16_MASK = 0x0f,
 
+/* AUD_INT and AUD_SPDIFINT field values */
+	HDMI_AUD_INT_FIFO_EMPTY_MSK = 0x08,
+	HDMI_AUD_INT_FIFO_FULL_MSK = 0x04,
+
+/* AUD_SPDIF0 field values */
+	HDMI_AUD_SPDIF0_SW_RESET = 0x80,
+
+/* AUD_SPDIF1 field values */
+	HDMI_AUD_SPDIF1_WIDTH_16 = 0x10,
+	HDMI_AUD_SPDIF1_WIDTH_24 = 0x18,
+
 /* HDMI_AUD_INPUTCLKFS field values */
 	HDMI_AUD_INPUTCLKFS_128FS = 0,
 	HDMI_AUD_INPUTCLKFS_256FS = 1,
@@ -995,6 +1008,7 @@ enum {
 	HDMI_MC_CLKDIS_PIXELCLK_DISABLE = 0x1,
 
 /* MC_SWRSTZ field values */
+	HDMI_MC_SWRSTZ_SPDIFSWRST_REQ = 0x10,
 	HDMI_MC_SWRSTZ_I2SSWRST_REQ = 0x08,
 	HDMI_MC_SWRSTZ_TMDSSWRST_REQ = 0x02,
 

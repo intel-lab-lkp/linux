@@ -138,6 +138,9 @@ struct dw_hdmi_plat_data {
 	bool use_drm_infoframe;
 	bool ycbcr_420_allowed;
 
+	/* The S/PDIF audio input of the controller is wired up */
+	bool spdif_input;
+
 	/*
 	 * Private data passed to all the .mode_valid() and .configure_phy()
 	 * callback functions.
