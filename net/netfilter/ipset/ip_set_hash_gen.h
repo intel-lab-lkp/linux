@@ -764,6 +764,7 @@ mtype_resize(struct ip_set *set, bool retried)
 	struct hbucket *n, *m;
 	struct list_head *l, *lt;
 	struct mtype_resize_ad *x;
+	LIST_HEAD(backlog);
 	u32 i, j, r, nr, key;
 	int ret;
 
@@ -786,13 +787,13 @@ retry:
 	t = ip_set_alloc(hsize);
 	if (!t) {
 		ret = -ENOMEM;
-		goto out;
+		goto drain;
 	}
 	t->hregion = ip_set_alloc(ahash_sizeof_regions(htable_bits));
 	if (!t->hregion) {
 		ip_set_free(t);
 		ret = -ENOMEM;
-		goto out;
+		goto drain;
 	}
 	t->htable_bits = htable_bits;
 	t->maxelem = h->maxelem / ahash_numof_locks(htable_bits);
@@ -934,20 +935,34 @@ cleanup:
 	if (ret == -EAGAIN)
 		goto retry;
 
-	/* Cleanup the backlog of ADD/DEL elements */
+drain:
+	/* Cleanup the backlog of ADD/DEL elements: replay them in arrival
+	 * order against the original table, which is still the live table.
+	 * Kernel-side adds of elements still present are no-ops, the
+	 * deferred deletes remove the elements. This is also reached when
+	 * the resize fails early, e.g. on allocation failure in a retry
+	 * after -EAGAIN: the backlog may still hold deferred operations
+	 * from the previous attempt.
+	 */
 	spin_lock_bh(&set->lock);
-	list_for_each_safe(l, lt, &orig->ad) {
-		list_del(l);
-		kfree(l);
-	}
+	list_splice_init(&orig->ad, &backlog);
 	spin_unlock_bh(&set->lock);
+	list_for_each_safe(l, lt, &backlog) {
+		x = list_entry(l, struct mtype_resize_ad, list);
+		list_del(l);
+		if (x->ad == IPSET_ADD)
+			mtype_add(set, &x->d, &x->ext, &x->mext, x->flags);
+		else
+			mtype_del(set, &x->d, NULL, NULL, 0);
+		kfree(x);
+	}
 	goto out;
 
 hbwarn:
 	/* In case we have plenty of memory :-) */
 	pr_warn("Cannot increase the hashsize of set %s further\n", set->name);
 	ret = -IPSET_ERR_HASH_FULL;
-	goto out;
+	goto drain;
 }
 
 /* Get the current number of elements and ext_size in the set  */
@@ -1052,6 +1067,19 @@ mtype_add(struct ip_set *set, void *value, const struct ip_set_ext *ext,
 				/* Just the extensions could be overwritten */
 				j = i;
 				goto overwrite_extensions;
+			}
+			if (t->resizing && ext && ext->target) {
+				/* Resize is in progress and kernel side add
+				 * of an existing element: the element may
+				 * have a deferred delete pending in the
+				 * backlog and it is going to be copied to
+				 * the new table, sharing the extensions.
+				 * Defer the add too, so that the replay of
+				 * the backlog after resize keeps the order
+				 * of the operations.
+				 */
+				ret = 0;
+				goto resize;
 			}
 			ret = -IPSET_ERR_EXIST;
 			goto unlock;
@@ -1217,6 +1245,26 @@ mtype_del(struct ip_set *set, void *value, const struct ip_set_ext *ext,
 			goto out;
 
 		ret = 0;
+		if (t->resizing && ext && ext->target) {
+			/* Resize is in process and kernel side del: do not
+			 * delete the element and free its extensions here,
+			 * the extensions may be shared with the copy in
+			 * the new table. Save the values, the resize replays
+			 * the delete against the new table.
+			 */
+			x = kzalloc_obj(struct mtype_resize_ad, GFP_ATOMIC);
+			if (!x) {
+				/* Don't bother, deleting the element here
+				 * could free the shared extensions twice.
+				 */
+				ret = -ENOMEM;
+				goto out;
+			}
+			x->ad = IPSET_DEL;
+			memcpy(&x->d, value, sizeof(struct mtype_elem));
+			x->flags = flags;
+			goto out;
+		}
 		clear_bit(i, n->used);
 		smp_mb__after_atomic();
 		if (i + 1 == pos)
@@ -1224,19 +1272,6 @@ mtype_del(struct ip_set *set, void *value, const struct ip_set_ext *ext,
 		t->hregion[r].elements--;
 		mtype_del_cidr_all(set, h, d);
 		ip_set_ext_destroy(set, data);
-
-		if (t->resizing && ext && ext->target) {
-			/* Resize is in process and kernel side del,
-			 * save values
-			 */
-			x = kzalloc_obj(struct mtype_resize_ad, GFP_ATOMIC);
-			if (x) {
-				x->ad = IPSET_DEL;
-				memcpy(&x->d, value,
-				       sizeof(struct mtype_elem));
-				x->flags = flags;
-			}
-		}
 		for (; i < pos; i++) {
 			if (!test_bit(i, n->used))
 				k++;
@@ -1273,7 +1308,7 @@ out:
 	spin_unlock_bh(&t->hregion[r].lock);
 	if (x) {
 		spin_lock_bh(&set->lock);
-		list_add(&x->list, &t->ad);
+		list_add_tail(&x->list, &t->ad);
 		spin_unlock_bh(&set->lock);
 	}
 	if (atomic_dec_and_test(&t->uref) && t->resizing) {
