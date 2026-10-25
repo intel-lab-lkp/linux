@@ -441,6 +441,8 @@ static int wilc_sdio_write(struct wilc *wilc, u32 addr, u8 *buf, u32 size)
 		cmd.address = WILC_SDIO_F1_DATA_REG;
 	}
 
+	if (size & 3)
+		memset(buf + size, 0, ALIGN(size, 4) - size);
 	size = ALIGN(size, 4);
 	nblk = size / block_size;
 	nleft = size % block_size;
