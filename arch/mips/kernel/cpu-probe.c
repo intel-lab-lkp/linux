@@ -1814,6 +1814,8 @@ static inline void cpu_probe_ingenic(struct cpuinfo_mips *c, unsigned int cpu)
 		}
 		fallthrough;
 
+	/* XBurst®1 (X1600) */
+	case PRID_IMP_XBURST:
 	/* XBurst®1 with MXU2.0 SIMD ISA */
 	case PRID_IMP_XBURST_REV2:
 		/* Ingenic uses the WA bit to achieve write-combine memory writes */
