@@ -66,6 +66,8 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/module.h>
 
+#include <linux/spslr.h>
+
 /*
  * Mutex protects:
  * 1) List of modules (also safely readable within RCU read section),
@@ -1742,6 +1744,41 @@ static void __layout_sections(struct module *mod, struct load_info *info, bool i
 	}
 }
 
+#ifdef CONFIG_SPSLR
+
+#define SPSLR_CALC_TEXT_SECTION ".spslr.calc.text"
+
+static void layout_spslr_sections(struct module *mod,
+				  struct load_info *info)
+{
+	unsigned int i;
+
+	for (i = 0; i < info->hdr->e_shnum; i++) {
+		Elf_Shdr *s = &info->sechdrs[i];
+		const char *sname = info->secstrings + s->sh_name;
+
+		if (strcmp(sname, SPSLR_CALC_TEXT_SECTION) != 0)
+			continue;
+
+		if (!(s->sh_flags & SHF_ALLOC) ||
+		    !(s->sh_flags & SHF_EXECINSTR) ||
+		    (s->sh_flags & SHF_WRITE)) {
+			pr_err("%s: invalid flags %#llx on %s\n",
+			       mod->name,
+			       (unsigned long long)s->sh_flags,
+			       sname);
+			continue;
+		}
+
+		s->sh_entsize = module_get_offset_and_type(
+			mod, MOD_SPSLR_TEXT, s, i);
+
+		pr_debug("\t%s\n", sname);
+	}
+}
+
+#endif
+
 /*
  * Lay out the SHF_ALLOC sections in a way not dissimilar to how ld
  * might -- code, read-only data, read-write data, small data.  Tally
@@ -1754,6 +1791,12 @@ static void layout_sections(struct module *mod, struct load_info *info)
 
 	for (i = 0; i < info->hdr->e_shnum; i++)
 		info->sechdrs[i].sh_entsize = ~0UL;
+
+#ifdef CONFIG_SPSLR
+	pr_debug("SPSLR calculator section allocation order for %s:\n",
+		 mod->name);
+	layout_spslr_sections(mod, info);
+#endif
 
 	pr_debug("Core section allocation order for %s:\n", mod->name);
 	__layout_sections(mod, info, false);
@@ -3048,6 +3091,9 @@ struct mod_initfree {
 	void *init_text;
 	void *init_data;
 	void *init_rodata;
+#ifdef CONFIG_SPSLR
+	void *spslr_text;
+#endif
 };
 
 static void do_free_init(struct work_struct *w)
@@ -3064,6 +3110,9 @@ static void do_free_init(struct work_struct *w)
 		execmem_free(initfree->init_text);
 		execmem_free(initfree->init_data);
 		execmem_free(initfree->init_rodata);
+#ifdef CONFIG_SPSLR
+		execmem_free(initfree->spslr_text);
+#endif
 		kfree(initfree);
 	}
 }
@@ -3096,7 +3145,7 @@ static noinline int do_init_module(struct module *mod)
 		const struct module_memory *mod_mem = &mod->mem[type];
 		if (mod_mem->size) {
 			total_size += mod_mem->size;
-			if (type == MOD_TEXT || type == MOD_INIT_TEXT)
+			if (mod_mem_type_is_text(type))
 				text_size += mod_mem->size;
 		}
 	}
@@ -3110,11 +3159,15 @@ static noinline int do_init_module(struct module *mod)
 	freeinit->init_text = mod->mem[MOD_INIT_TEXT].base;
 	freeinit->init_data = mod->mem[MOD_INIT_DATA].base;
 	freeinit->init_rodata = mod->mem[MOD_INIT_RODATA].base;
+#ifdef CONFIG_SPSLR
+	freeinit->spslr_text = mod->mem[MOD_SPSLR_TEXT].base;
+#endif
 
 	do_mod_ctors(mod);
 	/* Start the module */
 	if (mod->init != NULL)
 		ret = do_one_initcall(mod->init);
+
 	if (ret < 0) {
 		/*
 		 * -EEXIST is reserved by [f]init_module() to signal to userspace that
@@ -3426,6 +3479,127 @@ static int early_mod_check(struct load_info *info, int flags)
 	return err;
 }
 
+#ifdef CONFIG_SPSLR
+
+static void spslr_flush_module_calculators(const struct module *mod)
+{
+	const struct module_memory *mem =
+		&mod->mem[MOD_SPSLR_TEXT];
+
+	if (!mem->base || !mem->size)
+		return;
+
+	flush_icache_range((unsigned long)mem->base,
+			   (unsigned long)mem->base + mem->size);
+}
+
+/* Find spslr symbol in module without kallsym */
+static unsigned long spslr_find_module_symbol(const struct load_info *info,
+					      const char *name)
+{
+	Elf_Shdr *symsec = &info->sechdrs[info->index.sym];
+	Elf_Sym *sym = (void *)symsec->sh_addr;
+	unsigned int i, n = symsec->sh_size / sizeof(*sym);
+
+	for (i = 1; i < n; i++) {
+		const char *symname = info->strtab + sym[i].st_name;
+
+		if (strcmp(symname, name) != 0)
+			continue;
+
+		/* Ignore undefined symbols just in case. */
+		if (sym[i].st_shndx == SHN_UNDEF)
+			return 0;
+
+		return (unsigned long)sym[i].st_value;
+	}
+
+	return 0;
+}
+
+/* Apply structure layout randomization to module */
+static int __maybe_unused spslr_prepare_module(struct module *mod,
+					       const struct load_info *info)
+{
+	struct spslr_ctx ctx = { };
+	struct spslr_status st;
+	unsigned long workspace_size;
+	int err = 0;
+
+	ctx.entry.start_target_refs = (void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_START_TARGET_REFS_SYM));
+	if (!ctx.entry.start_target_refs) {
+		pr_err("%s: SPSLR target refs start symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.stop_target_refs = (void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_STOP_TARGET_REFS_SYM));
+	if (!ctx.entry.stop_target_refs) {
+		pr_err("%s: SPSLR target refs stop symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.start_ipins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_START_IPINS_SYM));
+	if (!ctx.entry.start_ipins) {
+		pr_err("%s: SPSLR ipins start symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.stop_ipins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_STOP_IPINS_SYM));
+	if (!ctx.entry.stop_ipins) {
+		pr_err("%s: SPSLR ipins stop symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.start_dpins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_START_DPINS_SYM));
+	if (!ctx.entry.start_dpins) {
+		pr_err("%s: SPSLR dpins start symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.stop_dpins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_STOP_DPINS_SYM));
+	if (!ctx.entry.stop_dpins) {
+		pr_err("%s: SPSLR dpins stop symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.start_rpins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_START_RPINS_SYM));
+	if (!ctx.entry.start_rpins) {
+		pr_err("%s: SPSLR rpins start symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	ctx.entry.stop_rpins = (const void *)spslr_find_module_symbol(info,
+							   __stringify(SPSLR_STOP_RPINS_SYM));
+	if (!ctx.entry.stop_rpins) {
+		pr_err("%s: SPSLR rpins stop symbol missing\n", mod->name);
+		return -ENOEXEC;
+	}
+
+	workspace_size = spslr_workspace_size(&ctx.entry);
+	ctx.workspace = kvmalloc(workspace_size, GFP_KERNEL);
+	if (!ctx.workspace)
+		return -ENOMEM;
+
+	st = spslr_patch_module(&ctx);
+	if (st.viability != SPSLR_VIABLE || st.error != SPSLR_OK) {
+		pr_err("%s: SPSLR patch failed: viability=%d error=%d\n",
+		       mod->name, st.viability, st.error);
+		err = -ENOEXEC;
+	}
+
+	kvfree(ctx.workspace);
+	return err;
+}
+
+#endif /* CONFIG_SPSLR */
+
 /*
  * Allocate and load the module: note that size of section 0 is always
  * zero, and we rely on this for optional sections.
@@ -3530,6 +3704,24 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	err = post_relocation(mod, info);
 	if (err < 0)
 		goto free_modinfo;
+
+#ifdef CONFIG_SPSLR
+	if (spslr_enabled) {
+		spslr_flush_module_calculators(mod);
+
+		err = module_enable_spslr_text_rox(mod);
+		if (err) {
+			pr_err("%s: failed to enable SPSLR calculator text: %ld\n",
+			       mod->name, err);
+			goto free_modinfo;
+		}
+
+		/* SPSLR must happen after relocation and icache should be flushed afterwards */
+		err = spslr_prepare_module(mod, info);
+		if (err < 0)
+			goto free_modinfo;
+	}
+#endif
 
 	flush_module_icache(mod);
 

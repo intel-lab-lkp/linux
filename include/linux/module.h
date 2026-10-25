@@ -324,20 +324,32 @@ enum mod_mem_type {
 	MOD_INIT_DATA,
 	MOD_INIT_RODATA,
 
+#ifdef CONFIG_SPSLR
+	MOD_SPSLR_TEXT,
+#endif
+
 	MOD_MEM_NUM_TYPES,
 	MOD_INVALID = -1,
 };
 
+#ifdef CONFIG_SPSLR
+# define mod_mem_type_is_spslr_text(type) ((type) == MOD_SPSLR_TEXT)
+#else
+# define mod_mem_type_is_spslr_text(type) (false)
+#endif
+
 #define mod_mem_type_is_init(type)	\
 	((type) == MOD_INIT_TEXT ||	\
 	 (type) == MOD_INIT_DATA ||	\
-	 (type) == MOD_INIT_RODATA)
+	 (type) == MOD_INIT_RODATA ||	\
+	 mod_mem_type_is_spslr_text(type))
 
 #define mod_mem_type_is_core(type) (!mod_mem_type_is_init(type))
 
 #define mod_mem_type_is_text(type)	\
 	 ((type) == MOD_TEXT ||		\
-	  (type) == MOD_INIT_TEXT)
+	  (type) == MOD_INIT_TEXT ||	\
+	  mod_mem_type_is_spslr_text(type))
 
 #define mod_mem_type_is_data(type) (!mod_mem_type_is_text(type))
 
@@ -577,7 +589,7 @@ struct module {
 #ifdef CONFIG_DYNAMIC_DEBUG_CORE
 	struct _ddebug_info dyndbg_info;
 #endif
-} ____cacheline_aligned __randomize_layout;
+} ____cacheline_aligned __randomize_layout_randstruct;
 #ifndef MODULE_ARCH_INIT
 #define MODULE_ARCH_INIT {}
 #endif

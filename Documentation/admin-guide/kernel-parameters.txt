@@ -4586,6 +4586,15 @@ Kernel parameters
 			kernel and module base offset ASLR (Address Space
 			Layout Randomization).
 
+	nospslr		[X86-64,EARLY]
+			When CONFIG_SPSLR is set, this disables boot-time
+			structure layout randomization.
+
+	spslr_seed=	[X86-64,EARLY]
+			When CONFIG_SPSLR is set, use the given hex-string of at
+			most 64 digits to seed the CSPRNG used for boot-time
+			structure layout randomization (no leading "0x").
+
 	no-kvmapf	[X86,KVM,EARLY] Disable paravirtualized asynchronous page
 			fault handling.
 

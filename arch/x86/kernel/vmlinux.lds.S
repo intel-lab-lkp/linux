@@ -206,6 +206,41 @@ SECTIONS
 		/* rarely changed data like cpu maps */
 		READ_MOSTLY_DATA(INTERNODE_CACHE_BYTES)
 
+#ifdef CONFIG_SPSLR
+		__spslr_start = .;
+
+		. = ALIGN(8);
+		__start_spslr_targets = .;
+		KEEP(*(spslr_targets))
+		__stop_spslr_targets = .;
+
+		. = ALIGN(8);
+		__start_spslr_target_refs = .;
+		KEEP(*(spslr_target_refs))
+		__stop_spslr_target_refs = .;
+
+		. = ALIGN(8);
+		__start_spslr_ipins = .;
+		KEEP(*(spslr_ipins))
+		__stop_spslr_ipins = .;
+
+		. = ALIGN(8);
+		__start_spslr_dpins = .;
+		KEEP(*(spslr_dpins))
+		__stop_spslr_dpins = .;
+
+		. = ALIGN(8);
+		__start_spslr_rpins = .;
+		KEEP(*(spslr_rpins))
+		__stop_spslr_rpins = .;
+
+		. = ALIGN(8);
+		KEEP(*(spslr_strtab))
+		KEEP(*(spslr_target_layouts))
+
+		__spslr_end = .;
+#endif
+
 		/* End of data section */
 		_edata = .;
 	} :data
@@ -221,6 +256,13 @@ SECTIONS
 	}
 
 	INIT_TEXT_SECTION(PAGE_SIZE)
+
+#ifdef CONFIG_SPSLR
+	. = ALIGN(PAGE_SIZE);
+	.spslr.calc.text : AT(ADDR(.spslr.calc.text) - LOAD_OFFSET) {
+		KEEP(*(.spslr.calc.text))
+	}
+#endif
 
 	/*
 	 * Section for code used exclusively before alternatives are run. All

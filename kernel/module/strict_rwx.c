@@ -149,3 +149,26 @@ void module_mark_ro_after_init(const Elf_Ehdr *hdr, Elf_Shdr *sechdrs,
 		}
 	}
 }
+
+#ifdef CONFIG_SPSLR
+
+int module_enable_spslr_text_rox(const struct module *mod)
+{
+	const struct module_memory *mem =
+		&mod->mem[MOD_SPSLR_TEXT];
+
+	if (!mem->base || !mem->size)
+		return 0;
+
+	if (mem->is_rox)
+		return execmem_restore_rox(mem->base, mem->size);
+
+	if (IS_ENABLED(CONFIG_STRICT_MODULE_RWX))
+		return module_set_memory(
+			mod, MOD_SPSLR_TEXT, set_memory_rox);
+
+	return module_set_memory(
+		mod, MOD_SPSLR_TEXT, set_memory_x);
+}
+
+#endif

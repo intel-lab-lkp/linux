@@ -465,18 +465,33 @@ struct ftrace_likely_data {
 # define __latent_entropy
 #endif
 
-#if defined(RANDSTRUCT) && !defined(__CHECKER__)
-# define __randomize_layout __designated_init __attribute__((randomize_layout))
-# define __no_randomize_layout __attribute__((no_randomize_layout))
-/* This anon struct can add padding, so only enable it under randstruct. */
-# define randomized_struct_fields_start	struct {
-# define randomized_struct_fields_end	} __randomize_layout;
+#if defined(__SPSLR__)
+# define __randomize_layout_spslr __attribute__((spslr))
+# define __no_randomize_layout_spslr __attribute__((no_spslr))
+# define randomized_struct_fields_start_spslr	struct {
+# define randomized_struct_fields_end_spslr	} __randomize_layout_spslr;
 #else
-# define __randomize_layout __designated_init
-# define __no_randomize_layout
-# define randomized_struct_fields_start
-# define randomized_struct_fields_end
+# define __randomize_layout_spslr
+# define __no_randomize_layout_spslr
+# define randomized_struct_fields_start_spslr
+# define randomized_struct_fields_end_spslr
 #endif
+
+#if defined(RANDSTRUCT) && !defined(__CHECKER__)
+# define __randomize_layout_randstruct __designated_init __attribute__((randomize_layout))
+# define __no_randomize_layout_randstruct __attribute__((no_randomize_layout))
+/* This anon struct can add padding, so only enable it under randstruct. */
+# define randomized_struct_fields_start_randstruct	struct {
+# define randomized_struct_fields_end_randstruct	} __randomize_layout_randstruct;
+#else
+# define __randomize_layout_randstruct __designated_init
+# define __no_randomize_layout_randstruct
+# define randomized_struct_fields_start_randstruct
+# define randomized_struct_fields_end_randstruct
+#endif
+
+#define __randomize_layout __randomize_layout_randstruct __randomize_layout_spslr
+#define __no_randomize_layout __no_randomize_layout_randstruct __no_randomize_layout_spslr
 
 #ifndef __no_kstack_erase
 # define __no_kstack_erase

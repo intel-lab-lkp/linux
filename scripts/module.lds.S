@@ -6,6 +6,8 @@
 
 #include <asm-generic/codetag.lds.h>
 
+FORCE_GROUP_ALLOCATION
+
 SECTIONS {
 	/DISCARD/ : {
 		*(.discard)
@@ -57,6 +59,47 @@ SECTIONS {
 	}
 
 	MOD_SEPARATE_CODETAG_SECTIONS()
+
+#ifdef CONFIG_SPSLR
+	.spslr : ALIGN(8) {
+		__spslr_start = .;
+
+		. = ALIGN(8);
+		__start_spslr_targets = .;
+		KEEP(*(spslr_targets))
+		__stop_spslr_targets = .;
+
+		. = ALIGN(8);
+		__start_spslr_target_refs = .;
+		KEEP(*(spslr_target_refs))
+		__stop_spslr_target_refs = .;
+
+		. = ALIGN(8);
+		__start_spslr_ipins = .;
+		KEEP(*(spslr_ipins))
+		__stop_spslr_ipins = .;
+
+		. = ALIGN(8);
+		__start_spslr_dpins = .;
+		KEEP(*(spslr_dpins))
+		__stop_spslr_dpins = .;
+
+		. = ALIGN(8);
+		__start_spslr_rpins = .;
+		KEEP(*(spslr_rpins))
+		__stop_spslr_rpins = .;
+
+		. = ALIGN(8);
+		KEEP(*(spslr_strtab))
+		KEEP(*(spslr_target_layouts))
+
+		__spslr_end = .;
+	}
+
+	.spslr.calc.text : {
+		KEEP(*(.spslr.calc.text))
+	}
+#endif
 }
 
 /* bring in arch-specific sections */
