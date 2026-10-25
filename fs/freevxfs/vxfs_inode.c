@@ -268,6 +268,11 @@ vxfs_iget(struct super_block *sbp, ino_t ino)
 		return ERR_PTR(error);
 	}
 
+	if (VXFS_ISIMMED(vip) && ip->i_size > sizeof(vip->vii_immed.vi_immed)) {
+		iget_failed(ip);
+		return ERR_PTR(-EINVAL);
+	}
+
 	if (VXFS_ISIMMED(vip))
 		aops = &vxfs_immed_aops;
 	else
