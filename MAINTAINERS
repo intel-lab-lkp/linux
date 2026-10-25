@@ -8240,6 +8240,7 @@ M:	Jacob Pyke <jacob@pyk.ee>
 L:	dri-devel@lists.freedesktop.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/ilitek,il97680a.yaml
+F:	drivers/gpu/drm/panel/panel-ilitek-il97680a.c
 
 DRM DRIVER FOR ILITEK ILI9225 PANELS
 M:	David Lechner <david@lechnology.com>
