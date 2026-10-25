@@ -69,7 +69,6 @@ MODULE_DESCRIPTION("Asus HID Keyboard and TouchPad");
 #define ASUS_XGM_QUERY_VERSION 0x03
 #define ASUS_XGM_INFO_LEN 32
 
-#define ROG_ALLY_REPORT_SIZE 64
 #define ROG_ALLY_X_MIN_MCU 313
 #define ROG_ALLY_MIN_MCU 319
 
@@ -943,28 +942,33 @@ static int ally_gamepad_send_receive_packet(struct ally_handheld *ally,
 
 /**
  * ally_alloc_cmd() - Construct a command buffer for the gamepad
+ * @hdev: HID device the command is built for
  * @cmd: Command code to send
  * @payload: Optional payload data to include in the command
  * @payload_size: Size of the payload data
+ * @size: Where to store the length of the allocated buffer
  *
- * The constructed buffer is 64 bytes long, and it is the caller
- * responsibility to free the buffer using kfree().
+ * The buffer is sized after the feature report the device declares for
+ * the gamepad commands, and it is the caller responsibility to free the
+ * buffer using kfree().
  *
  * Return: the newly allocated buffer containing the command, or NULL on
  * allocation failure or if the payload would not fit in the report
  */
-static u8 *ally_alloc_cmd(u8 cmd, const u8 *payload, u8 payload_size)
+static u8 *ally_alloc_cmd(struct hid_device *hdev, u8 cmd, const u8 *payload,
+			  u8 payload_size, size_t *size)
 {
+	size_t hw_len = asus_report_len(hdev, HID_ALLY_SET_REPORT_ID);
 	u8 *hidbuf;
 
 	/*
 	 * The payload is written after the 4-byte command header:
 	 * reject one that would spill past the end of the report.
 	 */
-	if (payload_size > ROG_ALLY_REPORT_SIZE - 4)
+	if (hw_len < 4 || payload_size > hw_len - 4)
 		return NULL;
 
-	hidbuf = kzalloc(ROG_ALLY_REPORT_SIZE, GFP_KERNEL);
+	hidbuf = kzalloc(hw_len, GFP_KERNEL);
 
 	if (!hidbuf)
 		return NULL;
@@ -976,6 +980,8 @@ static u8 *ally_alloc_cmd(u8 cmd, const u8 *payload, u8 payload_size)
 
 	if (payload_size > 0 && payload)
 		memcpy(&hidbuf[4], payload, payload_size);
+
+	*size = hw_len;
 
 	return hidbuf;
 }
@@ -992,15 +998,17 @@ static bool ally_check_capability(struct hid_device *hdev, struct ally_handheld 
 				  enum ally_command_codes check_cmd)
 {
 	u8 payload[] = { 0x00 };
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(check_cmd, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, check_cmd, payload,
+					       sizeof(payload), &buf_len);
 	if (!buf) {
 		hid_err(hdev, "Failed to allocate buffer for capability check.\n");
 		return false;
 	}
 
-	ret = ally_gamepad_send_receive_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_receive_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to check capability 0x%02x: %d\n", check_cmd, ret);
 		return false;
@@ -1043,16 +1051,18 @@ static int ally_set_xbox_controller(struct hid_device *hdev,
 				    struct ally_config *cfg, bool enabled)
 {
 	u8 payload[] = { enabled ? 0x01 : 0x00 };
+	size_t buf_len;
 	int ret;
 
 	if (!cfg || !cfg->xbox_controller_support)
 		return -EOPNOTSUPP;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_XBOX_CONTROLLER, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_XBOX_CONTROLLER,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set Xbox controller mode: %d\n", ret);
 		return ret;
@@ -1160,6 +1170,7 @@ static DEVICE_ATTR_RW(xbox_controller);
 static int ally_set_gamepad_mode(struct ally_handheld *ally, struct hid_device *hdev, u8 mode)
 {
 	u8 payload[] = { mode };
+	size_t buf_len;
 	int ret;
 
 	if (mode < ALLY_GAMEPAD_MODE_GAMEPAD ||
@@ -1168,11 +1179,12 @@ static int ally_set_gamepad_mode(struct ally_handheld *ally, struct hid_device *
 		return -EINVAL;
 	}
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_GAMEPAD_MODE, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_GAMEPAD_MODE,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set gamepad mode: %d\n", ret);
 		return ret;
@@ -1609,13 +1621,15 @@ static int ally_set_vibration_intensity(struct ally_handheld *ally,
 					struct hid_device *hdev, u8 left, u8 right)
 {
 	const u8 data[] = { left, right };
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_VIBRATION_INTENSITY, data, sizeof(data));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_VIBRATION_INTENSITY,
+					       data, sizeof(data), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set vibration intensity: %d\n", ret);
 		return ret;
@@ -1777,13 +1791,15 @@ static int ally_set_joystick_thresholds(struct ally_handheld *ally,
 					u8 left_it, u8 left_ot, u8 right_it, u8 right_ot)
 {
 	const u8 payload[] = { left_it, left_ot, right_it, right_ot };
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_JOYSTICK_DEADZONE, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_JOYSTICK_DEADZONE,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set joystick ranges: %d\n", ret);
 		return ret;
@@ -2125,6 +2141,7 @@ static int ally_set_anti_deadzone(struct ally_handheld *ally,
 				  u8 left_adz, u8 right_adz)
 {
 	const u8 payload[] = { left_adz, right_adz };
+	size_t buf_len;
 	int ret;
 
 	if (!cfg->anti_deadzone_support) {
@@ -2132,11 +2149,12 @@ static int ally_set_anti_deadzone(struct ally_handheld *ally,
 		return -EOPNOTSUPP;
 	}
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_ANTI_DEADZONE, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_ANTI_DEADZONE,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set anti-deadzone values: %d\n", ret);
 		return ret;
@@ -2320,13 +2338,15 @@ static int ally_set_trigger_ranges(struct ally_handheld *ally,
 				   u8 left_it, u8 left_ot, u8 right_it, u8 right_ot)
 {
 	const u8 payload[] = { left_it, left_ot, right_it, right_ot };
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_TRIGGER_RANGE, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_TRIGGER_RANGE,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set trigger ranges: %d\n", ret);
 		return ret;
@@ -2676,13 +2696,15 @@ static int ally_set_joystick_resp_curve(struct ally_handheld *ally,
 		curve->entry_3.move, curve->entry_3.resp,
 		curve->entry_4.move, curve->entry_4.resp
 	};
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_RESP_CURVE, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_RESP_CURVE,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0)
 		return ret;
 
@@ -3039,13 +3061,15 @@ static int ally_set_turbo_params(struct ally_handheld *ally,
 		turbo->btn_m1.turbo,
 		turbo->btn_m1.toggle,
 	};
+	size_t buf_len;
 	int ret;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_TURBO_PARAMS, payload, sizeof(payload));
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_TURBO_PARAMS,
+					       payload, sizeof(payload), &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
-	ret = ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	ret = ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 	if (ret < 0) {
 		hid_err(hdev, "Failed to set turbo parameters: %d\n", ret);
 		return ret;
@@ -3318,12 +3342,18 @@ static int ally_set_button_mapping(struct hid_device *hdev, struct ally_handheld
 	 */
 	u8 macro_bytes[11] = {0};
 	u8 btn_bytes[11] = {0};
+	size_t buf_len;
 
 	if (!mapping || !mapping->first.remap || !mapping->first.macro ||
 	    !mapping->second.remap || !mapping->second.macro)
 		return -EINVAL;
 
-	u8 *buf __free(kfree) = ally_alloc_cmd(CMD_SET_MAPPING, NULL, 0);
+	/*
+	 * The mapping block spans buf[4]..buf[48]: give ally_alloc_cmd() its
+	 * size so the fit check protects the fixed-offset writes below.
+	 */
+	u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_SET_MAPPING, NULL,
+					       1 + 0x2C, &buf_len);
 	if (!buf)
 		return -ENOMEM;
 
@@ -3439,7 +3469,7 @@ static int ally_set_button_mapping(struct hid_device *hdev, struct ally_handheld
 		memcpy(&buf[38], macro_bytes, 11);
 	}
 
-	return ally_gamepad_send_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+	return ally_gamepad_send_packet(ally, hdev, buf, buf_len);
 }
 
 /**
@@ -4156,14 +4186,16 @@ static void ally_config_remove(struct hid_device *hdev, struct ally_config *cfg)
 static int ally_gamepad_check_ready(struct ally_handheld *ally, struct hid_device *hdev)
 {
 	u8 payload[] = { 0x00 };
+	size_t buf_len;
 	int ret;
 
 	for (int i = 0; i < HID_ALLY_READY_MAX_TRIES; i++) {
-		u8 *buf __free(kfree) = ally_alloc_cmd(CMD_CHECK_READY, payload, sizeof(payload));
+		u8 *buf __free(kfree) = ally_alloc_cmd(hdev, CMD_CHECK_READY,
+						       payload, sizeof(payload), &buf_len);
 		if (!buf)
 			return -ENOMEM;
 
-		ret = ally_gamepad_send_receive_packet(ally, hdev, buf, ROG_ALLY_REPORT_SIZE);
+		ret = ally_gamepad_send_receive_packet(ally, hdev, buf, buf_len);
 		if (ret < 0) {
 			hid_dbg(hdev, "ROG Ally check %d/%d failed: %d\n", i,
 				HID_ALLY_READY_MAX_TRIES, ret);
@@ -5796,10 +5828,14 @@ static int mcu_parse_version_string(const u8 *response, size_t response_size)
 
 static int mcu_request_version(struct hid_device *hdev)
 {
-	u8 *response __free(kfree) = kzalloc(ROG_ALLY_REPORT_SIZE, GFP_KERNEL);
+	size_t hw_len = asus_report_len(hdev, FEATURE_REPORT_ID);
 	const u8 request[] = { 0x5a, 0x05, 0x03, 0x31, 0x00, 0x20 };
 	int ret;
 
+	if (!hw_len)
+		return -EINVAL;
+
+	u8 *response __free(kfree) = kzalloc(hw_len, GFP_KERNEL);
 	if (!response)
 		return -ENOMEM;
 
@@ -5807,17 +5843,16 @@ static int mcu_request_version(struct hid_device *hdev)
 	if (ret < 0)
 		return ret;
 
-	ret = hid_hw_raw_request(hdev, FEATURE_REPORT_ID, response,
-				ROG_ALLY_REPORT_SIZE, HID_FEATURE_REPORT,
-				HID_REQ_GET_REPORT);
+	ret = hid_hw_raw_request(hdev, FEATURE_REPORT_ID, response, hw_len,
+				 HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
 	if (ret < 0)
 		return ret;
 
-	ret = mcu_parse_version_string(response, ROG_ALLY_REPORT_SIZE);
+	ret = mcu_parse_version_string(response, hw_len);
 	if (ret < 0) {
 		pr_err("Failed to parse MCU version: %d\n", ret);
 		print_hex_dump(KERN_ERR, "MCU: ", DUMP_PREFIX_NONE,
-			      16, 1, response, ROG_ALLY_REPORT_SIZE, false);
+			       16, 1, response, hw_len, false);
 	}
 
 	return ret;
