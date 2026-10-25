@@ -12,8 +12,11 @@ maintainers:
 
 properties:
   compatible:
-    enum:
-      - amlogic,axg-ge2d
+    oneOf:
+      - const: amlogic,axg-ge2d
+      - items:
+          - const: amlogic,s4-ge2d
+          - const: amlogic,axg-ge2d
 
   interrupts:
     minItems: 1
@@ -26,6 +29,9 @@ properties:
 
   clocks:
     minItems: 1
+
+  power-domains:
+    maxItems: 1
 
 required:
   - compatible
