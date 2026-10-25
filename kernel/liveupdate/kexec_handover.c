@@ -1819,6 +1819,11 @@ err:
 
 void __init kho_memory_init(void)
 {
+	if (kho_is_ro()) {
+		kho_enable = false;
+		return;
+	}
+
 	if (is_kdump_kernel()) {
 		kho_enable = false;
 		pr_info("disabled in the kdump kernel\n");
@@ -1840,6 +1845,9 @@ void __init kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
 	void *fdt = NULL;
 	bool populated = false;
 	int err;
+
+	if (kho_ro_cmdline_enabled())
+		return;
 
 	/* Validate the input FDT */
 	fdt = early_memremap(fdt_phys, fdt_len);
