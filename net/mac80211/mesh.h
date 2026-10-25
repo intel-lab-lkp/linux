@@ -216,6 +216,8 @@ struct rmc_entry {
 struct mesh_rmc {
 	struct hlist_head bucket[RMC_BUCKETS];
 	u32 idx_mask;
+	/* protects bucket[], fast-rx can run on several CPUs */
+	spinlock_t lock;
 };
 
 #define IEEE80211_MESH_HOUSEKEEPING_INTERVAL (60 * HZ)
