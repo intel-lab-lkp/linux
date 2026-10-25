@@ -7,6 +7,7 @@
 #include <linux/export.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
+#include <linux/sched/task.h>
 #include <linux/slab.h>
 #include <linux/wait.h>
 
@@ -269,6 +270,8 @@ int issei_start(struct issei_device *idev)
 		dev_err(&idev->dev, "unable to create process thread. ret = %d\n", ret);
 		return ret;
 	}
+	/* the thread can exit on its own on power down, keep it for kthread_stop() */
+	get_task_struct(idev->process_thread);
 
 	issei_poke_process_thread(idev);
 	return 0;
@@ -291,6 +294,6 @@ void issei_stop(struct issei_device *idev)
 	wait_event_timeout(idev->wait_rst_state,
 			   (idev->rst_state == ISSEI_RST_STATE_DISABLED),
 			   msecs_to_jiffies(ISSEI_STOP_TIMEOUT_MSEC));
-	kthread_stop(idev->process_thread);
+	kthread_stop_put(idev->process_thread);
 }
 EXPORT_SYMBOL_GPL(issei_stop);
