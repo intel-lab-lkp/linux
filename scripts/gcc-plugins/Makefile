@@ -22,6 +22,21 @@ targets += randomize_layout_seed.h
 #
 # foo-objs := foo.o foo2.o
 
+pinpoint_plugin-objs := \
+	pinpoint/pinpoint.o \
+	pinpoint/deferred_pin_pass.o \
+	pinpoint/layout_hash.o \
+	pinpoint/on_start_unit.o \
+	pinpoint/dpin_registry.o \
+	pinpoint/rtl_ipin_survival_scan_pass.o \
+	pinpoint/on_finish_type.o \
+	pinpoint/serialize.o \
+	pinpoint/ipin_registry.o \
+	pinpoint/on_finish_unit.o \
+	pinpoint/on_register_attributes.o \
+	pinpoint/rpin_registry.o \
+	pinpoint/target_registry.o
+
 always-y += $(GCC_PLUGIN)
 
 GCC_PLUGINS_DIR = $(shell $(CC) -print-file-name=plugin)

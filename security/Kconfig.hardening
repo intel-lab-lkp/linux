@@ -331,10 +331,17 @@ choice
 		  groups of members. It will further not randomize bitfields
 		  in structures. This reduces the performance hit of RANDSTRUCT
 		  at the cost of weakened randomization.
+
+	config SPSLR
+		bool "Selfpatch SLR prototype"
+		depends on GCC_PLUGINS
+		depends on X86_64
+		help
+		  Experimental boot-time structure layout randomization.
 endchoice
 
 config RANDSTRUCT
-	def_bool !RANDSTRUCT_NONE
+	def_bool !RANDSTRUCT_NONE && !SPSLR
 
 config GCC_PLUGIN_RANDSTRUCT
 	def_bool GCC_PLUGINS && RANDSTRUCT
