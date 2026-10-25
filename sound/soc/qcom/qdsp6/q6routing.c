@@ -1219,6 +1219,7 @@ static const struct snd_soc_component_driver msm_soc_routing_component = {
 static int q6pcm_routing_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	int ret;
 
 	routing_data = kzalloc_obj(*routing_data);
 	if (!routing_data)
@@ -1229,8 +1230,13 @@ static int q6pcm_routing_probe(struct platform_device *pdev)
 	mutex_init(&routing_data->lock);
 	dev_set_drvdata(dev, routing_data);
 
-	return devm_snd_soc_register_component(dev, &msm_soc_routing_component,
+	ret = devm_snd_soc_register_component(dev, &msm_soc_routing_component,
 					  NULL, 0);
+	if (ret) {
+		kfree(routing_data);
+		routing_data = NULL;
+	}
+	return ret;
 }
 
 static void q6pcm_routing_remove(struct platform_device *pdev)
