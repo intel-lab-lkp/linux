@@ -296,7 +296,10 @@ static int __init jent_mod_init(void)
 		pr_info("jitterentropy: Initialization failed with host not compliant with requirements: %d\n", ret);
 		return -EFAULT;
 	}
-	return crypto_register_rng(&jent_alg);
+	ret = crypto_register_rng(&jent_alg);
+	if (ret)
+		jent_testing_exit();
+	return ret;
 }
 
 static void __exit jent_mod_exit(void)
