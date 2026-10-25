@@ -1039,6 +1039,20 @@ out:
 	return ret;
 }
 
+STATIC int
+xfs_file_buffered_write_dio_wait(
+	struct kiocb		*iocb)
+{
+	struct inode		*inode = file_inode(iocb->ki_filp);
+
+	if (!atomic_read(&inode->i_dio_count))
+		return 0;
+	if (iocb->ki_flags & IOCB_NOWAIT)
+		return -EAGAIN;
+	inode_dio_wait(inode);
+	return 0;
+}
+
 STATIC ssize_t
 xfs_file_buffered_write(
 	struct kiocb		*iocb,
@@ -1055,6 +1069,10 @@ write_retry:
 	ret = xfs_ilock_iocb(iocb, iolock);
 	if (ret)
 		return ret;
+
+	ret = xfs_file_buffered_write_dio_wait(iocb);
+	if (ret)
+		goto out;
 
 	ret = xfs_file_write_checks(iocb, from, &iolock, NULL);
 	if (ret)
