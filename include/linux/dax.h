@@ -35,7 +35,14 @@ struct dax_operations {
 	 */
 	size_t (*recovery_write)(struct dax_device *dax_dev, pgoff_t pgoff,
 			void *addr, size_t bytes, struct iov_iter *iter);
-};
+}
+/* Must be excluded from spslr so 'dm_dax_ops' in drivers/md/dm.c is
+ * not needlessly retained as dpin target, which keeps some DAX
+ * functions alive even with CONFIG_DAX=n. These functions call other
+ * functions that are not actually compiled into the kernel with the
+ * config not set.
+ */
+__no_randomize_layout_spslr;
 
 struct dax_holder_operations {
 	/*

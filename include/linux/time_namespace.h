@@ -22,16 +22,22 @@ struct timens_offsets {
 };
 
 struct time_namespace {
+	randomized_struct_fields_start_spslr
+
 	struct user_namespace	*user_ns;
 	struct ucounts		*ucounts;
-	struct ns_common	ns;
 	struct timens_offsets	offsets;
 #ifdef CONFIG_TIME_NS_VDSO
 	struct page		*vvar_page;
 #endif
 	/* If set prevents changing offsets after any task joined namespace. */
 	bool			frozen_offsets;
-} __randomize_layout;
+
+	randomized_struct_fields_end_spslr
+
+	/* Referenced by kfree_rcu which uses offsetof in a static assertion. */
+	struct ns_common	ns;
+} __randomize_layout_randstruct;
 
 extern struct time_namespace init_time_ns;
 

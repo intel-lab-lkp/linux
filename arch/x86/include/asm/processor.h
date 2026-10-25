@@ -204,7 +204,7 @@ struct cpuinfo_x86 {
 	/* Address space bits used by the cache internally */
 	u8			x86_cache_bits;
 	unsigned		initialized : 1;
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 #define X86_VENDOR_INTEL	0
 #define X86_VENDOR_CYRIX	1

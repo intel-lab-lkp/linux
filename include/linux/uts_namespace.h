@@ -8,12 +8,18 @@
 struct user_namespace;
 extern struct user_namespace init_user_ns;
 
+/* Currently, uts_namespace can not be randomized with spslr because
+   init/version-timestamp.c produces an according dpin. Since this
+   source file is compiled twice to init/version.o and
+   init/version-timestamp.o, and both objects are linked into the
+   final kernel binary, the final pinpoint metadata contains duplicate
+   dpin records. */
 struct uts_namespace {
 	struct new_utsname name;
 	struct user_namespace *user_ns;
 	struct ucounts *ucounts;
 	struct ns_common ns;
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 extern struct uts_namespace init_uts_ns;
 

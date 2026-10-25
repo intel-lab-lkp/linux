@@ -26,10 +26,15 @@ extern struct task_struct init_task;
  * COW Supplementary groups list
  */
 struct group_info {
+	randomized_struct_fields_start_spslr
+
 	refcount_t	usage;
 	int		ngroups;
+
+	randomized_struct_fields_end_spslr
+
 	kgid_t		gid[];
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 /**
  * get_group_info - Get a reference to a group info structure

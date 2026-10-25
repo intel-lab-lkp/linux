@@ -849,7 +849,18 @@ struct task_struct {
 	 * This begins the randomizable portion of task_struct. Only
 	 * scheduling-critical items should be added above here.
 	 */
-	randomized_struct_fields_start
+	randomized_struct_fields_start_randstruct
+
+#ifdef CONFIG_STACKPROTECTOR
+	/* Canary can not be randomized because of arch/x86/kernel/asm-offsets.c
+	 * Pinpoint plugin could recognize context of instrumented accesses
+	 * and e.g. hijack asm instructions that want to use them as constants.
+	 */
+	/* Canary value for the -fstack-protector GCC feature: */
+	unsigned long                           stack_canary;
+#endif
+
+	randomized_struct_fields_start_spslr
 
 	void				*stack;
 	refcount_t			usage;
@@ -1080,10 +1091,6 @@ struct task_struct {
 	pid_t				pid;
 	pid_t				tgid;
 
-#ifdef CONFIG_STACKPROTECTOR
-	/* Canary value for the -fstack-protector GCC feature: */
-	unsigned long			stack_canary;
-#endif
 	/*
 	 * Pointers to the (original) parent process, youngest child, younger sibling,
 	 * older sibling, respectively.  (p->father can be replaced with
@@ -1679,6 +1686,8 @@ struct task_struct {
 	struct unwind_task_info		unwind_info;
 #endif
 
+	randomized_struct_fields_end_spslr
+
 	/* CPU-specific state of this task: */
 	struct thread_struct		thread;
 
@@ -1686,7 +1695,7 @@ struct task_struct {
 	 * New fields for task_struct should be added above here, so that
 	 * they are included in the randomized portion of task_struct.
 	 */
-	randomized_struct_fields_end
+	randomized_struct_fields_end_randstruct
 } __attribute__ ((aligned (64)));
 
 #ifdef CONFIG_SCHED_PROXY_EXEC

@@ -53,7 +53,7 @@ struct task_security_struct {
 		struct avdc_entry dir[TSEC_AVDC_DIR_SIZE]; /* dir entries */
 		bool permissive_neveraudit; /* permissive and neveraudit */
 	} avdcache;
-} __randomize_layout;
+} __randomize_layout; /* WTF? */
 
 static inline bool task_avdcache_permnoaudit(struct task_security_struct *tsec,
 					     u32 sid)

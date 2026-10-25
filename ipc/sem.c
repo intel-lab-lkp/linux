@@ -112,6 +112,8 @@ struct sem {
 
 /* One sem_array data structure for each set of semaphores in the system. */
 struct sem_array {
+	randomized_struct_fields_start_spslr
+
 	struct kern_ipc_perm	sem_perm;	/* permissions .. see ipc.h */
 	time64_t		sem_ctime;	/* create/last semctl() time */
 	struct list_head	pending_alter;	/* pending operations */
@@ -123,8 +125,10 @@ struct sem_array {
 	int			complex_count;	/* pending complex operations */
 	unsigned int		use_global_lock;/* >0: global lock required */
 
+	randomized_struct_fields_end_spslr
+
 	struct sem		sems[];
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 /* One queue for each sleeping process in the system. */
 struct sem_queue {

@@ -41,10 +41,10 @@ struct randstruct_untouched {
 	DO_MANY_MEMBERS(unsigned_long_member)
 };
 
-/* Struct explicitly marked with __randomize_layout. */
+/* Struct explicitly marked with __randomize_layout_randstruct. */
 struct randstruct_shuffled {
 	DO_MANY_MEMBERS(unsigned_long_member)
-} __randomize_layout;
+} __randomize_layout_randstruct;
 #undef unsigned_long_member
 
 /* Struct implicitly randomized from being all func ptrs. */
@@ -87,7 +87,7 @@ struct randstruct_mixed_untouched {
 
 struct randstruct_mixed_shuffled {
 	mixed_members
-} __randomize_layout;
+} __randomize_layout_randstruct;
 #undef mixed_members
 
 struct contains_randstruct_untouched {

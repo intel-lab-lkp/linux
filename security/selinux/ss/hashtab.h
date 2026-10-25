@@ -21,7 +21,7 @@
 struct hashtab_key_params {
 	u32 (*hash)(const void *key); /* hash func */
 	int (*cmp)(const void *key1, const void *key2); /* comparison func */
-};
+} __no_randomize_layout_spslr;
 
 struct hashtab_node {
 	void *key;

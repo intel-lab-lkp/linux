@@ -138,6 +138,8 @@ struct neigh_statistics {
 #define NEIGH_CACHE_STAT_INC(tbl, field) this_cpu_inc((tbl)->stats->field)
 
 struct neighbour {
+	randomized_struct_fields_start_spslr
+
 	struct hlist_node	hash;
 	struct hlist_node	dev_list;
 	struct neigh_table	*tbl;
@@ -163,11 +165,15 @@ struct neighbour {
 	const struct neigh_ops	*ops;
 	struct list_head	gc_list;
 	struct list_head	managed_list;
-	struct rcu_head		rcu;
 	struct net_device	*dev;
 	netdevice_tracker	dev_tracker;
+
+	randomized_struct_fields_end_spslr
+
+	/* Referenced by kfree_rcu which uses offsetof in a static assertion. */
+	struct rcu_head		rcu;
 	u8			primary_key[];
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 struct neigh_ops {
 	int			family;

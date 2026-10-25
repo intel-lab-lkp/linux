@@ -29,6 +29,8 @@ struct mempolicy;
  * subdir_node is used to build the rb tree "subdir" of the parent.
  */
 struct proc_dir_entry {
+	randomized_struct_fields_start_spslr
+
 	/*
 	 * number of callers into module in progress;
 	 * negative -> it's going away RSN
@@ -63,8 +65,11 @@ struct proc_dir_entry {
 	umode_t mode;
 	u8 flags;
 	u8 namelen;
+
+	randomized_struct_fields_end_spslr
+
 	char inline_name[];
-} __randomize_layout;
+} __randomize_layout_randstruct;
 
 #define SIZEOF_PDE	(				\
 	sizeof(struct proc_dir_entry) < 128 ? 128 :	\
