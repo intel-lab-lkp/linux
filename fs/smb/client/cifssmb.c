@@ -6290,9 +6290,28 @@ QAllEAsRetry:
 	/* check that each element of each entry does not
 	   go beyond end of list */
 	/* validate_trans2_offsets() */
-	/* BB check if start of smb + data_offset > &bcc+ bcc */
 
 	data_offset = le16_to_cpu(pSMBr->t2.DataOffset);
+	if (data_offset < offsetofend(TRANSACTION2_QPI_RSP, t2.DataOffset)) {
+		cifs_dbg(VFS, "data_offset %u out of range [%zu, %zu]\n",
+			 data_offset,
+			 offsetofend(TRANSACTION2_QPI_RSP, t2.DataOffset),
+			 (size_t)bytes_returned - sizeof(struct fealist));
+		rc = smb_EIO2(smb_eio_trace_qalleas_invalid_data_offset,
+			      data_offset,
+			      offsetofend(TRANSACTION2_QPI_RSP, t2.DataOffset));
+		goto QAllEAsOut;
+	} else if ((size_t)data_offset + sizeof(struct fealist) >
+		   (size_t)bytes_returned) {
+		cifs_dbg(VFS, "data_offset %u out of range [%zu, %zu]\n",
+			 data_offset,
+			 offsetofend(TRANSACTION2_QPI_RSP, t2.DataOffset),
+			 (size_t)bytes_returned - sizeof(struct fealist));
+		rc = smb_EIO2(smb_eio_trace_qalleas_invalid_data_offset,
+			      (size_t)data_offset + sizeof(struct fealist),
+			      bytes_returned);
+		goto QAllEAsOut;
+	}
 	ea_response_data = (struct fealist *)
 				(((char *) &pSMBr->hdr.Protocol) + data_offset);
 

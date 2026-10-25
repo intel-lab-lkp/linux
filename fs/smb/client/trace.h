@@ -67,6 +67,7 @@
 	EM(smb_eio_trace_pend_del_fail,			"pend_del_fail") \
 	EM(smb_eio_trace_qalleas_bcc_too_small,		"qalleas_bcc_too_small") \
 	EM(smb_eio_trace_qalleas_ea_overlong,		"qalleas_ea_overlong") \
+	EM(smb_eio_trace_qalleas_invalid_data_offset,	"qalleas_invalid_data_offset") \
 	EM(smb_eio_trace_qalleas_overlong,		"qalleas_overlong") \
 	EM(smb_eio_trace_qfileinfo_bcc_too_small,	"qfileinfo_bcc_too_small") \
 	EM(smb_eio_trace_qfileinfo_invalid,		"qfileinfo_invalid") \
