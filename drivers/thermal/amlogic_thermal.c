@@ -293,6 +293,10 @@ static const struct of_device_id of_amlogic_thermal_match[] = {
 		.data = &amlogic_thermal_a1_cpu_param,
 	},
 	{
+		.compatible = "amlogic,s4-cpu-thermal",
+		.data = &amlogic_thermal_t7_param,
+	},
+	{
 		.compatible = "amlogic,t7-thermal",
 		.data = &amlogic_thermal_t7_param,
 	},
