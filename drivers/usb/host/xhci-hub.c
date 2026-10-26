@@ -467,13 +467,31 @@ static int xhci_stop_device(struct xhci_hcd *xhci, int slot_id, int suspend)
 	if (!virt_dev)
 		return -ENODEV;
 
-	trace_xhci_stop_device(virt_dev);
-
 	cmd = xhci_alloc_command(xhci, true, GFP_NOIO);
 	if (!cmd)
 		return -ENOMEM;
 
 	spin_lock_irqsave(&xhci->lock, flags);
+
+	/*
+	 * Callers drop xhci->lock before calling us and allocating cmd
+	 * above can sleep, so xhci_free_dev() may have freed the device in
+	 * the meantime.  The device is detached from xhci->devs[slot_id]
+	 * under xhci->lock before it is freed, so re-check under the lock
+	 * that this slot still points to it.  The device cannot be freed
+	 * while xhci->lock is held, and virt_dev is not used after the
+	 * lock is dropped below.
+	 */
+	if (xhci->devs[slot_id] != virt_dev) {
+		spin_unlock_irqrestore(&xhci->lock, flags);
+		xhci_free_command(xhci, cmd);
+		return -ENODEV;
+	}
+
+	/* xhci_free_dev() may already have cleared udev without the lock */
+	if (virt_dev->udev)
+		trace_xhci_stop_device(virt_dev);
+
 	for (i = LAST_EP_INDEX; i > 0; i--) {
 		if (virt_dev->eps[i].ring && virt_dev->eps[i].ring->dequeue) {
 			struct xhci_ep_ctx *ep_ctx;
