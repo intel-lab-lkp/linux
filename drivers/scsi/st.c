@@ -172,6 +172,8 @@ static int debugging = DEBUG;
 
 #define ST_TIMEOUT (900 * HZ)
 #define ST_LONG_TIMEOUT (14000 * HZ)
+/* Fit the signed timeout arguments and the jiffies interval. */
+#define ST_MAX_TIMEOUT min_t(unsigned long, INT_MAX, MAX_JIFFY_OFFSET)
 
 /* Remove mode bits and auto-rewind bit (7) */
 #define TAPE_NR(x) ( ((iminor(x) & ~255) >> (ST_NBR_MODE_BITS + 1)) | \
@@ -2306,6 +2308,7 @@ static void st_log_options(struct scsi_tape * STp, struct st_modedef * STm)
 
 static int st_set_options(struct scsi_tape *STp, long options)
 {
+	unsigned int seconds;
 	int value;
 	long code;
 	struct st_modedef *STm;
@@ -2403,15 +2406,18 @@ static int st_set_options(struct scsi_tape *STp, long options)
 		}
 	} else if (code == MT_ST_TIMEOUTS) {
 		value = (options & ~MT_ST_OPTIONS);
+		seconds = value & ~MT_ST_SET_LONG_TIMEOUT;
+		if (seconds > ST_MAX_TIMEOUT / HZ)
+			return -EINVAL;
 		if ((value & MT_ST_SET_LONG_TIMEOUT) != 0) {
-			STp->long_timeout = (value & ~MT_ST_SET_LONG_TIMEOUT) * HZ;
-			DEBC_printk(STp, "Long timeout set to %d seconds.\n",
-				    (value & ~MT_ST_SET_LONG_TIMEOUT));
+			STp->long_timeout = seconds * HZ;
+			DEBC_printk(STp, "Long timeout set to %u seconds.\n",
+				    seconds);
 		} else {
 			blk_queue_rq_timeout(STp->device->request_queue,
-					     value * HZ);
-			DEBC_printk(STp, "Normal timeout set to %d seconds.\n",
-				    value);
+					     seconds * HZ);
+			DEBC_printk(STp, "Normal timeout set to %u seconds.\n",
+				    seconds);
 		}
 	} else if (code == MT_ST_SET_CLN) {
 		value = (options & ~MT_ST_OPTIONS) & 0xff;
@@ -2942,7 +2948,8 @@ static int st_int_ioctl(struct scsi_tape *STp, unsigned int cmd_in, unsigned lon
 			timeout = STp->device->request_queue->rq_timeout;
 		}
 		else
-			timeout = STp->long_timeout * 8;
+			timeout = min_t(u64, (u64)STp->long_timeout * 8,
+					ST_MAX_TIMEOUT);
 
 		DEBC_printk(STp, "Erasing tape.\n");
 		break;
