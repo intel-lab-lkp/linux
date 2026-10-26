@@ -1,0 +1,58 @@
+What:		/sys/class/leds/<turris1x_led>/device/brightness
+Date:		February 2027
+KernelVersion:	7.5
+Contact:	Josef Schlehofer <pepe.schlehofer@gmail.com>
+Description:	(RW) Global brightness of the LEDs on the front panel of the
+		Turris 1.x routers. The button on the back side of the router
+		steps through 8 brightness levels, whose values are in
+		brightness_levels/<N>. Reading this file returns the value
+		(0-255) of the level in use. Writing an integer between 0 and
+		255 selects the level whose value is closest to it. If two
+		levels are equally close, the lower level index is selected.
+
+		Format: %u
+
+What:		/sys/class/leds/<turris1x_led>/device/brightness_level
+Date:		February 2027
+KernelVersion:	7.5
+Contact:	Josef Schlehofer <pepe.schlehofer@gmail.com>
+Description:	(RW) Index (0-7) of the global brightness level in use on
+		the Turris 1.x routers. The button on the back side of the
+		router steps through the levels. Writing to this file selects
+		a level directly. The CPLD keeps the selection when the driver
+		is unbound and across reboots.
+
+		Format: %u
+
+What:		/sys/class/leds/<turris1x_led>/device/brightness_levels/<N>
+Date:		February 2027
+KernelVersion:	7.5
+Contact:	Josef Schlehofer <pepe.schlehofer@gmail.com>
+Description:	(RW) Value of the global brightness level N (0-7) on the
+		Turris 1.x routers, one file per level. These are the values
+		the CPLD firmware steps through when the brightness button is
+		pressed. Reading returns the value, writing accepts an integer
+		between 0 and 255. The CPLD keeps the values when the driver is
+		unbound and across reboots, and restores the defaults (255 64 32
+		16 8 4 2 0) at power-on and when the reset button is pressed.
+
+		Format: %u
+
+What:		/sys/class/leds/rgb:lan-1/multi_intensity
+Date:		February 2027
+KernelVersion:	7.5
+Contact:	Josef Schlehofer <pepe.schlehofer@gmail.com>
+Description:	(RW) Colour of all five LAN LEDs on the Turris 1.x routers.
+		The LAN LEDs share one set of colour registers in the CPLD, and
+		the CPLD can only switch each of them on and off. rgb:lan-1 is
+		therefore the only multicolor LAN LED, and writing its
+		multi_intensity changes the colour of all five LAN LEDs, also
+		while rgb:lan-1 itself is off. While a software trigger blinks
+		rgb:lan-1, the new colour is written at the next brightness
+		change of rgb:lan-1. rgb:lan-2 to rgb:lan-5 are plain LEDs
+		without a colour of their own. All five LAN LEDs have
+		max_brightness 1, and the brightness of each of them only turns
+		that LED on or off.
+
+		For the format, see
+		Documentation/ABI/testing/sysfs-class-led-multicolor.
