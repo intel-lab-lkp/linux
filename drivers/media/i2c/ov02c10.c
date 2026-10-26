@@ -16,7 +16,9 @@
 #include <media/v4l2-fwnode.h>
 
 #define OV02C10_LINK_FREQ_400MHZ	400000000ULL
-#define OV02C10_MCLK			19200000
+#define OV02C10_LINK_FREQ_399MHZ	399479167ULL
+#define OV02C10_MCLK_19_2MHZ		19200000
+#define OV02C10_MCLK_26MHZ		26000000
 #define OV02C10_RGB_DEPTH		10
 
 #define OV02C10_NATIVE_WIDTH		1928
@@ -336,6 +338,18 @@ static const struct reg_sequence sensor_pll_400mhz_setting[] = {
 	{0x0316, 0x90},
 };
 
+/*
+ * With the other PLL registers as set by the common mode table, the link
+ * frequency is mclk * M / 19.2, M being the OP (0x0304/0x0305) and VT
+ * (0x0315/0x0316) PLL multiplier.  400 MHz would need M = 295.38 at 26 MHz;
+ * M = 295 = 0x0127 gives 399.479167 MHz.
+ */
+static const struct reg_sequence sensor_pll_399mhz_setting[] = {
+	{0x0303, 0x05},
+	{0x0305, 0x27},
+	{0x0316, 0x27},
+};
+
 static const char * const ov02c10_test_pattern_menu[] = {
 	"Disabled",
 	"Color Bar",
@@ -346,9 +360,12 @@ static const char * const ov02c10_test_pattern_menu[] = {
 
 static const s64 link_freq_menu_items[] = {
 	OV02C10_LINK_FREQ_400MHZ,
+	OV02C10_LINK_FREQ_399MHZ,
 };
 
 struct ov02c10_link_freq_config {
+	/* External clock rate the PLL settings are for, Hz */
+	u32 mclk;
 	/* PLL register settings, which set the link frequency */
 	const struct reg_sequence *pll_settings;
 	int pll_settings_length;
@@ -357,8 +374,14 @@ struct ov02c10_link_freq_config {
 /* Indexed like link_freq_menu_items[] */
 static const struct ov02c10_link_freq_config link_freq_configs[] = {
 	{
+		.mclk = OV02C10_MCLK_19_2MHZ,
 		.pll_settings = sensor_pll_400mhz_setting,
 		.pll_settings_length = ARRAY_SIZE(sensor_pll_400mhz_setting),
+	},
+	{
+		.mclk = OV02C10_MCLK_26MHZ,
+		.pll_settings = sensor_pll_399mhz_setting,
+		.pll_settings_length = ARRAY_SIZE(sensor_pll_399mhz_setting),
 	},
 };
 
@@ -520,7 +543,8 @@ static int ov02c10_init_controls(struct ov02c10 *ov02c10)
 	ov02c10->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr,
 						    &ov02c10_ctrl_ops,
 						    V4L2_CID_LINK_FREQ,
-						    ov02c10->link_freq_index, 0,
+						    ARRAY_SIZE(link_freq_menu_items) - 1,
+						    ov02c10->link_freq_index,
 						    link_freq_menu_items);
 	if (ov02c10->link_freq)
 		ov02c10->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
@@ -872,7 +896,8 @@ static int ov02c10_check_hwcfg(struct ov02c10 *ov02c10)
 	};
 	struct device *dev = ov02c10->dev;
 	struct fwnode_handle *ep, *fwnode = dev_fwnode(dev);
-	unsigned long link_freq_bitmap;
+	unsigned long link_freq_bitmap, mclk;
+	unsigned int i;
 	int ret;
 
 	/*
@@ -897,7 +922,19 @@ static int ov02c10_check_hwcfg(struct ov02c10 *ov02c10)
 	if (ret)
 		goto check_hwcfg_error;
 
-	/* v4l2_link_freq_to_bitmap() guarantees at least 1 bit is set */
+	/* Only keep the link frequencies the external clock can produce */
+	mclk = clk_get_rate(ov02c10->img_clk);
+	for (i = 0; i < ARRAY_SIZE(link_freq_configs); i++) {
+		if (link_freq_configs[i].mclk != mclk)
+			link_freq_bitmap &= ~BIT(i);
+	}
+	if (!link_freq_bitmap) {
+		ret = dev_err_probe(dev, -EINVAL,
+				    "no supported link frequency for external clock %lu\n",
+				    mclk);
+		goto check_hwcfg_error;
+	}
+
 	ov02c10->link_freq_index = ffs(link_freq_bitmap) - 1;
 
 	if (bus_cfg.bus.mipi_csi2.num_data_lanes != 1 &&
@@ -934,7 +971,6 @@ static void ov02c10_remove(struct i2c_client *client)
 static int ov02c10_probe(struct i2c_client *client)
 {
 	struct ov02c10 *ov02c10;
-	unsigned long freq;
 	int ret;
 
 	ov02c10 = devm_kzalloc(&client->dev, sizeof(*ov02c10), GFP_KERNEL);
@@ -947,12 +983,6 @@ static int ov02c10_probe(struct i2c_client *client)
 	if (IS_ERR(ov02c10->img_clk))
 		return dev_err_probe(ov02c10->dev, PTR_ERR(ov02c10->img_clk),
 				     "failed to get imaging clock\n");
-
-	freq = clk_get_rate(ov02c10->img_clk);
-	if (freq != OV02C10_MCLK)
-		return dev_err_probe(ov02c10->dev, -EINVAL,
-				     "external clock %lu is not supported",
-				     freq);
 
 	v4l2_i2c_subdev_init(&ov02c10->sd, client, &ov02c10_subdev_ops);
 
