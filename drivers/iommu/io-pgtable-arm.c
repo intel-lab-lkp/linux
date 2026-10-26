@@ -821,7 +821,7 @@ static int io_pgtable_visit(struct arm_lpae_io_pgtable *data,
 		return ret;
 
 	if (iopte_leaf(pte, lvl, iop->fmt)) {
-		walk_data->addr += size;
+		walk_data->addr = ALIGN_DOWN(walk_data->addr, size) + size;
 		return 0;
 	}
 
@@ -868,7 +868,9 @@ static int visit_dirty(struct io_pgtable_walk_data *walk_data, int lvl,
 		return 0;
 
 	if (iopte_writeable_dirty(*ptep)) {
-		iommu_dirty_bitmap_record(dirty, walk_data->addr, size);
+		u64 iova = ALIGN_DOWN(walk_data->addr, size);
+
+		iommu_dirty_bitmap_record(dirty, iova, size);
 		if (!(walk_data->flags & IOMMU_DIRTY_NO_CLEAR))
 			iopte_set_writeable_clean(ptep);
 	}
