@@ -817,13 +817,33 @@ static void dvb_frontend_stop(struct dvb_frontend *fe)
 		fe->exit = DVB_FE_NORMAL_EXIT;
 	mb();
 
-	if (!fepriv->thread)
-		return;
+	if (fepriv->thread) {
+		/*
+		 * kthread_stop() returns -EINTR when it stopped the thread
+		 * before threadfn() ran.  That thread never released the
+		 * semaphore dvb_frontend_start() took for it, nor cleared
+		 * ->thread.
+		 */
+		if (kthread_stop(fepriv->thread) == -EINTR) {
+			up(&fepriv->sem);
+			fepriv->thread = NULL;
+		}
+		fepriv->state = FESTATE_IDLE;
+	}
 
-	kthread_stop(fepriv->thread);
-
-	sema_init(&fepriv->sem, 1);
-	fepriv->state = FESTATE_IDLE;
+	/*
+	 * An ioctl holds fepriv->sem for its whole duration, but checks
+	 * ->exit only after taking it.  One that started before ->exit was
+	 * set above can still be running inside the driver, whose state is
+	 * about to be removed, so wait for it here instead of re-initialising
+	 * the semaphore.  The frontend thread may also have exited on its own
+	 * and left ->exit at DVB_FE_NO_EXIT, so restore it while holding the
+	 * semaphore; ioctls that arrive later then return -ENODEV.
+	 */
+	down(&fepriv->sem);
+	if (fe->exit == DVB_FE_NO_EXIT)
+		fe->exit = DVB_FE_NORMAL_EXIT;
+	up(&fepriv->sem);
 
 	/* paranoia check in case a signal arrived */
 	if (fepriv->thread)
@@ -2245,6 +2265,11 @@ static long dvb_frontend_compat_ioctl(struct file *file, unsigned int cmd,
 	if (cmd == COMPAT_FE_SET_PROPERTY || cmd == COMPAT_FE_GET_PROPERTY) {
 		if (down_interruptible(&fepriv->sem))
 			return -ERESTARTSYS;
+
+		if (fe->exit != DVB_FE_NO_EXIT) {
+			up(&fepriv->sem);
+			return -ENODEV;
+		}
 
 		err = dvb_frontend_handle_compat_ioctl(file, cmd, arg);
 
