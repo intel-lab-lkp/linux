@@ -47,5 +47,6 @@
 #define ADF_ACCEL_STR "Accelerator%d"
 #define ADF_HEARTBEAT_TIMER  "HeartbeatTimer"
 #define ADF_SRIOV_ENABLED "SriovEnabled"
+#define ADF_DECOMP_ENHANCED "DecompEnhanced"
 
 #endif

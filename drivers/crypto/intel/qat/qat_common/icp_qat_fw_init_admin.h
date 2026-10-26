@@ -24,6 +24,7 @@ enum icp_qat_fw_init_admin_cmd_id {
 	ICP_QAT_FW_RL_INIT = 15,
 	ICP_QAT_FW_TIMER_GET = 19,
 	ICP_QAT_FW_CNV_STATS_GET = 20,
+	ICP_QAT_FW_CNV_BYPASS_MODE_SET = 24,
 	ICP_QAT_FW_PM_STATE_CONFIG = 128,
 	ICP_QAT_FW_PM_INFO = 129,
 	ICP_QAT_FW_RL_ADD = 134,
@@ -83,6 +84,10 @@ struct icp_qat_fw_init_admin_req {
 	__u64 init_cfg_ptr;
 
 	union {
+		struct {
+			__u8 cnv_bypass_mode_val;
+			__u8 resrvd6[7];
+		};
 		struct {
 			__u16 ibuf_size_in_kb;
 			__u16 resrvd3;

@@ -80,6 +80,10 @@ static const unsigned long thrd_mask_dcc[ADF_6XXX_MAX_ACCELENGINES] = {
 	0x00, 0x00, 0x00, 0x00, 0x07, 0x07, 0x03, 0x03, 0x00
 };
 
+static const unsigned long thrd_mask_enh_dcpr[ADF_6XXX_MAX_ACCELENGINES] = {
+	0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x00
+};
+
 static const unsigned long thrd_mask_dcpr[ADF_6XXX_MAX_ACCELENGINES] = {
 	0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x00
 };
@@ -174,6 +178,16 @@ static enum adf_cfg_service_type get_ring_type(unsigned int service)
 	}
 }
 
+static bool adf_gen6_is_decomp_without_dc(struct adf_accel_dev *accel_dev)
+{
+	unsigned long mask;
+
+	if (adf_get_service_mask(accel_dev, &mask))
+		return false;
+
+	return test_bit(SVC_DECOMP, &mask) && !test_bit(SVC_DC, &mask);
+}
+
 static const unsigned long *get_thrd_mask(struct adf_accel_dev *accel_dev,
 					  unsigned int service)
 {
@@ -190,6 +204,8 @@ static const unsigned long *get_thrd_mask(struct adf_accel_dev *accel_dev,
 	case SVC_DCC:
 		return thrd_mask_dcc;
 	case SVC_DECOMP:
+		if (adf_gen6_is_decomp_without_dc(accel_dev))
+			return thrd_mask_enh_dcpr;
 		return thrd_mask_dcpr;
 	default:
 		return NULL;
@@ -1080,7 +1096,8 @@ void adf_init_hw_data_6xxx(struct adf_hw_device_data *hw_data)
 	hw_data->num_rps = ADF_GEN6_ETR_MAX_BANKS;
 	hw_data->clock_frequency = ADF_6XXX_AE_FREQ;
 	hw_data->get_svc_slice_cnt = adf_gen6_get_svc_slice_cnt;
-	hw_data->accel_capabilities_ext_mask = ADF_ACCEL_CAPABILITIES_EXT_ZSTD;
+	hw_data->accel_capabilities_ext_mask = ADF_ACCEL_CAPABILITIES_EXT_ZSTD |
+					       ADF_ACCEL_CAPABILITIES_EXT_ENHANCED_DECOMP;
 
 	adf_gen6_init_services_supported(hw_data);
 	adf_gen6_init_hw_csr_ops(&hw_data->csr_ops);

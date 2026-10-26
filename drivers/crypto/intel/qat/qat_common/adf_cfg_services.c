@@ -206,3 +206,28 @@ bool adf_is_service_enabled(struct adf_accel_dev *accel_dev, enum adf_base_servi
 
 	return false;
 }
+
+bool adf_is_decomp_enhanced(struct adf_accel_dev *accel_dev)
+{
+	struct adf_hw_device_data *hw_data = GET_HW_DATA(accel_dev);
+	char val[ADF_CFG_MAX_VAL_LEN_IN_BYTES] = { };
+	unsigned long mask;
+	u32 caps;
+
+	caps = hw_data->accel_capabilities_ext_mask;
+	if (!(caps & ADF_ACCEL_CAPABILITIES_EXT_ENHANCED_DECOMP))
+		return false;
+
+	if (adf_get_service_mask(accel_dev, &mask))
+		return false;
+
+	if (!test_bit(SVC_DC, &mask) && !test_bit(SVC_DECOMP, &mask))
+		return false;
+
+	/* Not set via sysfs: default to on for decomp without dc */
+	if (adf_cfg_get_param_value(accel_dev, ADF_GENERAL_SEC,
+				    ADF_DECOMP_ENHANCED, val))
+		return !test_bit(SVC_DC, &mask);
+
+	return !strcmp(val, "1");
+}

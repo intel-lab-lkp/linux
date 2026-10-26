@@ -5,6 +5,7 @@
 #include <linux/pci.h>
 #include <linux/string_choices.h>
 #include "adf_accel_devices.h"
+#include "adf_admin.h"
 #include "adf_cfg.h"
 #include "adf_cfg_services.h"
 #include "adf_common_drv.h"
@@ -321,6 +322,70 @@ static ssize_t num_rps_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(num_rps);
 
+static ssize_t decomp_enhanced_show(struct device *dev, struct device_attribute *attr,
+				    char *buf)
+{
+	struct adf_accel_dev *accel_dev;
+
+	accel_dev = adf_devmgr_pci_to_accel_dev(to_pci_dev(dev));
+	if (!accel_dev)
+		return -EINVAL;
+
+	return sysfs_emit(buf, "%s\n", str_on_off(adf_is_decomp_enhanced(accel_dev)));
+}
+
+static ssize_t decomp_enhanced_store(struct device *dev, struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct adf_accel_dev *accel_dev;
+	unsigned long mask;
+	bool enabled;
+	int ret;
+
+	ret = kstrtobool(buf, &enabled);
+	if (ret)
+		return ret;
+
+	accel_dev = adf_devmgr_pci_to_accel_dev(to_pci_dev(dev));
+	if (!accel_dev)
+		return -EINVAL;
+
+	if (adf_devmgr_in_reset(accel_dev))
+		return -EBUSY;
+
+	if (enabled) {
+		ret = adf_get_service_mask(accel_dev, &mask);
+		if (ret)
+			return ret;
+
+		if (!(mask & (BIT(SVC_DC) | BIT(SVC_DECOMP)))) {
+			dev_err(&GET_DEV(accel_dev),
+				"decomp_enhanced requires dc or decomp service\n");
+			return -EINVAL;
+		}
+	}
+
+	/* If the device is down the value is picked up by adf_send_admin_init(). */
+	if (adf_dev_started(accel_dev)) {
+		ret = adf_send_admin_decomp_enhanced(accel_dev, enabled);
+		if (ret) {
+			dev_err(&GET_DEV(accel_dev),
+				"Failed to program enhanced decompression: %d\n",
+				ret);
+			return ret;
+		}
+	}
+
+	ret = adf_cfg_add_key_value_param(accel_dev, ADF_GENERAL_SEC,
+					  ADF_DECOMP_ENHANCED,
+					  enabled ? "1" : "0", ADF_STR);
+	if (ret)
+		return ret;
+
+	return count;
+}
+static DEVICE_ATTR_RW(decomp_enhanced);
+
 static struct attribute *qat_attrs[] = {
 	&dev_attr_state.attr,
 	&dev_attr_cfg_services.attr,
@@ -328,11 +393,33 @@ static struct attribute *qat_attrs[] = {
 	&dev_attr_rp2srv.attr,
 	&dev_attr_num_rps.attr,
 	&dev_attr_auto_reset.attr,
+	&dev_attr_decomp_enhanced.attr,
 	NULL,
 };
 
+static umode_t qat_attr_is_visible(struct kobject *kobj, struct attribute *attr,
+				   int index)
+{
+	struct device *dev = kobj_to_dev(kobj);
+	struct adf_accel_dev *accel_dev;
+	u32 caps;
+
+	accel_dev = adf_devmgr_pci_to_accel_dev(to_pci_dev(dev));
+	if (!accel_dev)
+		return 0;
+
+	if (attr == &dev_attr_decomp_enhanced.attr) {
+		caps = GET_HW_DATA(accel_dev)->accel_capabilities_ext_mask;
+		if (!(caps & ADF_ACCEL_CAPABILITIES_EXT_ENHANCED_DECOMP))
+			return 0;
+	}
+
+	return attr->mode;
+}
+
 static struct attribute_group qat_group = {
 	.attrs = qat_attrs,
+	.is_visible = qat_attr_is_visible,
 	.name = "qat",
 };
 

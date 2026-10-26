@@ -12,6 +12,7 @@
 #include "adf_anti_rb.h"
 #include "adf_common_drv.h"
 #include "adf_cfg.h"
+#include "adf_cfg_services.h"
 #include "adf_heartbeat.h"
 #include "adf_kpt.h"
 #include "icp_qat_fw_init_admin.h"
@@ -229,6 +230,18 @@ static int adf_set_chaining(struct adf_accel_dev *accel_dev)
 	return adf_send_admin(accel_dev, &req, &resp, ae_mask);
 }
 
+int adf_send_admin_decomp_enhanced(struct adf_accel_dev *accel_dev, bool enabled)
+{
+	u32 ae_mask = GET_HW_DATA(accel_dev)->ae_mask;
+	struct icp_qat_fw_init_admin_resp resp = { };
+	struct icp_qat_fw_init_admin_req req = { };
+
+	req.cmd_id = ICP_QAT_FW_CNV_BYPASS_MODE_SET;
+	req.cnv_bypass_mode_val = enabled;
+
+	return adf_send_admin(accel_dev, &req, &resp, ae_mask);
+}
+
 static int adf_get_dc_capabilities(struct adf_accel_dev *accel_dev,
 				   u32 *capabilities)
 {
@@ -411,6 +424,15 @@ int adf_send_admin_init(struct adf_accel_dev *accel_dev)
 		return ret;
 	}
 	accel_dev->hw_device->extended_dc_capabilities = dc_capabilities;
+
+	if (adf_is_decomp_enhanced(accel_dev)) {
+		ret = adf_send_admin_decomp_enhanced(accel_dev, true);
+		if (ret) {
+			dev_err(&GET_DEV(accel_dev),
+				"Cannot set enhanced decompression mode\n");
+			return ret;
+		}
+	}
 
 	adf_get_fw_capabilities(accel_dev, &hw_data->fw_capabilities);
 

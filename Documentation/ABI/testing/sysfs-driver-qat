@@ -165,3 +165,59 @@ Description:	(RW) Reports the current state of the autoreset feature
 		  unrecoverable error, it will not be reset.
 
 		This attribute is available for qat_4xxx and qat_6xxx devices.
+
+What:		/sys/bus/pci/devices/<BDF>/qat/decomp_enhanced
+Date:		Oct 2026
+KernelVersion:	7.4
+Contact:	qat-linux@intel.com
+Description:	(RW) Reports and controls the enhanced decompression mode of a
+		QAT device.
+
+		The compression engine includes a decompression engine that
+		is normally used only to verify compressed data (compress and
+		verify). Enhanced decompression is a firmware operating mode
+		that also uses this embedded engine to process decompression
+		requests, in addition to the dedicated decompression engine.
+		This increases decompression throughput. Compression requests
+		are still processed while the mode is enabled.
+
+		The values are:
+
+		* on: enhanced decompression mode is enabled.
+		* off: enhanced decompression mode is disabled. Decompression
+		  requests are processed only by the dedicated decompression
+		  engine.
+
+		The attribute accepts any value understood by kstrtobool(),
+		i.e. 0/1, y/n, Y/N, on/off, true/false.
+
+		Write constraints:
+
+		* Enhanced decompression can only be enabled when the device
+		  is configured with a service set that includes `dc` or
+		  `decomp` (see /sys/bus/pci/devices/<BDF>/qat/cfg_services).
+		  Attempting to enable it under any other configuration is
+		  rejected with -EINVAL.
+		* The selected value is persisted in the driver configuration
+		  and reapplied automatically across `down`/`up` transitions
+		  and `cfg_services` changes. It has no effect while neither
+		  `dc` nor `decomp` is configured.
+
+		Default value:
+
+		* If never written, the value follows `cfg_services`: on when
+		  `decomp` is configured without `dc`, off otherwise.
+
+		Example usage::
+
+			# cat /sys/bus/pci/devices/<BDF>/qat/state
+			up
+			# cat /sys/bus/pci/devices/<BDF>/qat/cfg_services
+			dc
+			# cat /sys/bus/pci/devices/<BDF>/qat/decomp_enhanced
+			off
+			# echo 1 > /sys/bus/pci/devices/<BDF>/qat/decomp_enhanced
+			# cat /sys/bus/pci/devices/<BDF>/qat/decomp_enhanced
+			on
+
+		This attribute is available for qat_6xxx devices.

@@ -58,6 +58,7 @@ enum adf_accel_capabilities {
 enum adf_accel_capabilities_ext {
 	ADF_ACCEL_CAPABILITIES_EXT_ZSTD_LZ4S = BIT(0),
 	ADF_ACCEL_CAPABILITIES_EXT_ZSTD = BIT(1),
+	ADF_ACCEL_CAPABILITIES_EXT_ENHANCED_DECOMP = BIT(2),
 };
 
 enum adf_fuses {
