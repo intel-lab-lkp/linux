@@ -779,6 +779,16 @@ config SND_PCXHR
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-pcxhr.
 
+config SND_RAD1
+	tristate "SGI RAD1"
+	select SND_PCM
+	help
+	  Say Y here to include support for the SGI RAD1 audio controller
+	  found in SGI Octane workstations.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-rad1.
+
 config SND_RIPTIDE
 	tristate "Conexant Riptide"
 	depends on HAS_IOPORT
