@@ -220,8 +220,12 @@ static const guid_t performance_mode_guid =
  * ACPI method handling
  */
 
-static int galaxybook_acpi_method(struct samsung_galaxybook *galaxybook, acpi_string method,
-				  struct sawb *buf, size_t len)
+/*
+ * Evaluate the method and copy its response into buf without checking the
+ * response codes; most callers want galaxybook_acpi_method() instead.
+ */
+static int galaxybook_acpi_evaluate(struct samsung_galaxybook *galaxybook, acpi_string method,
+				    struct sawb *buf, size_t len)
 {
 	struct acpi_buffer output = {ACPI_ALLOCATE_BUFFER, NULL};
 	union acpi_object in_obj, *out_obj;
@@ -254,20 +258,6 @@ static int galaxybook_acpi_method(struct samsung_galaxybook *galaxybook, acpi_st
 		err = -EPROTO;
 		goto out_free;
 	}
-	if (out_obj->buffer.pointer[GB_SAWB_RFLG_POS] != GB_RFLG_SUCCESS) {
-		dev_err(&galaxybook->acpi->dev,
-			"failed to execute %s; device did not respond with success code 0x%x\n",
-			method, GB_RFLG_SUCCESS);
-		err = -ENXIO;
-		goto out_free;
-	}
-	if (out_obj->buffer.pointer[GB_SAWB_GB_GUNM_POS] == GB_GUNM_FAIL) {
-		dev_err(&galaxybook->acpi->dev,
-			"failed to execute %s; device responded with failure code 0x%x\n",
-			method, GB_GUNM_FAIL);
-		err = -ENXIO;
-		goto out_free;
-	}
 
 	memcpy(buf, out_obj->buffer.pointer, len);
 	err = 0;
@@ -275,6 +265,31 @@ static int galaxybook_acpi_method(struct samsung_galaxybook *galaxybook, acpi_st
 out_free:
 	kfree(out_obj);
 	return err;
+}
+
+static int galaxybook_acpi_method(struct samsung_galaxybook *galaxybook, acpi_string method,
+				  struct sawb *buf, size_t len)
+{
+	int err;
+
+	err = galaxybook_acpi_evaluate(galaxybook, method, buf, len);
+	if (err)
+		return err;
+
+	if (buf->rflg != GB_RFLG_SUCCESS) {
+		dev_err(&galaxybook->acpi->dev,
+			"failed to execute %s; device did not respond with success code 0x%x\n",
+			method, GB_RFLG_SUCCESS);
+		return -ENXIO;
+	}
+	if (buf->gunm == GB_GUNM_FAIL) {
+		dev_err(&galaxybook->acpi->dev,
+			"failed to execute %s; device responded with failure code 0x%x\n",
+			method, GB_GUNM_FAIL);
+		return -ENXIO;
+	}
+
+	return 0;
 }
 
 static int galaxybook_enable_acpi_feature(struct samsung_galaxybook *galaxybook, const u16 sasb)
@@ -581,6 +596,8 @@ static int performance_mode_acpi_set(struct samsung_galaxybook *galaxybook,
 				     const u8 performance_mode)
 {
 	struct sawb buf = {};
+	u8 current_mode;
+	int err;
 
 	buf.safn = GB_SAFN;
 	buf.sasb = GB_SASB_PERFORMANCE_MODE;
@@ -589,8 +606,30 @@ static int performance_mode_acpi_set(struct samsung_galaxybook *galaxybook,
 	buf.subn = GB_SUBN_PERFORMANCE_MODE_SET;
 	buf.iob0 = performance_mode;
 
-	return galaxybook_acpi_method(galaxybook, GB_ACPI_METHOD_PERFORMANCE_MODE,
-				      &buf, GB_SAWB_LEN_PERFORMANCE_MODE);
+	err = galaxybook_acpi_evaluate(galaxybook, GB_ACPI_METHOD_PERFORMANCE_MODE,
+				       &buf, GB_SAWB_LEN_PERFORMANCE_MODE);
+	if (err)
+		return err;
+
+	if (buf.rflg == GB_RFLG_SUCCESS)
+		return 0;
+
+	/*
+	 * Some devices (e.g. Galaxy Book 750XDA) apply the new performance mode
+	 * but never set the success code in their response, so read the mode
+	 * back to check whether it was applied.
+	 */
+	err = performance_mode_acpi_get(galaxybook, &current_mode);
+	if (err)
+		return err;
+
+	if (current_mode != performance_mode) {
+		dev_err(&galaxybook->platform->dev,
+			"failed to set performance mode 0x%x\n", performance_mode);
+		return -ENXIO;
+	}
+
+	return 0;
 }
 
 static int get_performance_mode_profile(struct samsung_galaxybook *galaxybook,
