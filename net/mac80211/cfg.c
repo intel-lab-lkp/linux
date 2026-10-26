@@ -1366,6 +1366,13 @@ ieee80211_calc_ap_he_and_lower(struct cfg80211_beacon_data *params)
 			 */
 			ccfs0 = vht_oper->center_freq_seg0_idx;
 			ccfs1 = vht_oper->center_freq_seg1_idx;
+			/*
+			 * With extended NSS BW support the second segment
+			 * can be in the HT Operation CCFS2 field instead.
+			 */
+			if (!ccfs1 && params->ht_oper)
+				ccfs1 = le16_get_bits(params->ht_oper->operation_mode,
+						      IEEE80211_HT_OP_MODE_CCFS2_MASK);
 			if (!ccfs0)
 				return IEEE80211_STA_RX_BW_80;
 			if (ccfs1 && abs(ccfs1 - ccfs0) == 8)
