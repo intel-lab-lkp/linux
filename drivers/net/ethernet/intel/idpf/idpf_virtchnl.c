@@ -196,8 +196,8 @@ static void idpf_prepare_ptp_mb_msg(struct idpf_adapter *adapter, u32 op,
  * unmap and release the buffer.
  *
  * The transaction timeout is capped at adapter->vc_xn_timeout_ms. Once a
- * synchronous transaction with a shortened timeout times out, later ones
- * fail at once instead of waiting again.
+ * synchronous transaction with a shortened timeout times out on shutdown,
+ * later ones fail at once instead of waiting again.
  *
  * Return: 0 if the request was successful, -%EBUSY if reset is detected
  *	   or Tx control queue is full, -%ETIMEDOUT if a shortened transaction
@@ -236,7 +236,9 @@ int idpf_send_mb_msg(struct idpf_adapter *adapter,
 	idpf_mb_clean(xn_params->ctlq, false);
 
 	err = libie_ctlq_xn_send(xn_params);
-	if (err == -ETIMEDOUT && timeout_ms < IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC)
+	/* Resets restore the timeout, so only shutdown can latch it */
+	if (err == -ETIMEDOUT && timeout_ms < IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC &&
+	    test_bit(IDPF_SHUTDOWN_IN_PROG, adapter->flags))
 		WRITE_ONCE(adapter->vc_xn_timeout_ms, 0);
 
 	return err;
@@ -392,8 +394,7 @@ static int idpf_wait_for_marker_event_set(const struct idpf_queue_set *qs)
 	bool wait_all;
 
 	/* On shutdown, once one marker is missing, don't wait for the rest */
-	wait_all = READ_ONCE(qs->adapter->vc_xn_timeout_ms) >=
-		   IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC;
+	wait_all = !test_bit(IDPF_SHUTDOWN_IN_PROG, qs->adapter->flags);
 
 	for (u32 i = 0; i < qs->num; i++) {
 		switch (qs->qs[i].type) {
@@ -3027,6 +3028,8 @@ int idpf_init_dflt_mbx(struct idpf_adapter *adapter)
 void idpf_deinit_dflt_mbx(struct idpf_adapter *adapter)
 {
 	idpf_mb_intr_rel_irq(adapter);
+	/* serv_task may be in libie_ctlq_xn_shutdown(), xnm must outlive it */
+	cancel_delayed_work_sync(&adapter->serv_task);
 	cancel_delayed_work_sync(&adapter->mbx_task);
 
 	if (adapter->xnm) {
@@ -3287,7 +3290,7 @@ void idpf_vc_core_deinit(struct idpf_adapter *adapter)
 	if (!test_bit(IDPF_VC_CORE_INIT, adapter->flags))
 		return;
 
-	/* Avoid transaction timeouts when called during reset */
+	/* Driver initiated resets may end up here with mailbox still up */
 	remove_in_prog = test_bit(IDPF_REMOVE_IN_PROG, adapter->flags);
 	if (!remove_in_prog) {
 		libie_ctlq_xn_shutdown(adapter->xnm);

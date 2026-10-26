@@ -1431,13 +1431,22 @@ void idpf_service_task(struct work_struct *work)
 	adapter = container_of(work, struct idpf_adapter, serv_task.work);
 
 	if (idpf_is_reset_detected(adapter) &&
-	    !idpf_is_reset_in_prog(adapter) &&
 	    !test_bit(IDPF_REMOVE_IN_PROG, adapter->flags)) {
-		dev_info(&adapter->pdev->dev, "HW reset detected\n");
-		set_bit(IDPF_HR_FUNC_RESET, adapter->flags);
-		queue_delayed_work(adapter->vc_event_wq,
-				   &adapter->vc_event_task,
-				   msecs_to_jiffies(10));
+		bool new_reset = !idpf_is_reset_in_prog(adapter);
+
+		if (new_reset) {
+			dev_info(&adapter->pdev->dev, "HW reset detected\n");
+			set_bit(IDPF_HR_FUNC_RESET, adapter->flags);
+		}
+
+		/* Release the waiters on a mailbox that a reset will rebuild */
+		if (adapter->xnm && test_bit(IDPF_HR_FUNC_RESET, adapter->flags))
+			libie_ctlq_xn_shutdown(adapter->xnm);
+
+		if (new_reset)
+			queue_delayed_work(adapter->vc_event_wq,
+					   &adapter->vc_event_task,
+					   msecs_to_jiffies(10));
 	}
 
 	queue_delayed_work(adapter->serv_wq, &adapter->serv_task,
@@ -1930,6 +1939,11 @@ static void idpf_init_hard_reset(struct idpf_adapter *adapter)
 	struct device *dev = &adapter->pdev->dev;
 	int err;
 
+	/* As in idpf_shutdown(), bound the teardown if the CP is unresponsive */
+	if (test_bit(IDPF_HR_FUNC_RESET, adapter->flags))
+		WRITE_ONCE(adapter->vc_xn_timeout_ms,
+			   IDPF_VC_XN_SHUTDOWN_TIMEOUT_MSEC);
+
 	idpf_detach_and_close(adapter);
 	mutex_lock(&adapter->vport_ctrl_lock);
 
@@ -1967,6 +1981,8 @@ static void idpf_init_hard_reset(struct idpf_adapter *adapter)
 		dev_err(dev, "Failed to initialize default mailbox: %d\n", err);
 		goto unlock_mutex;
 	}
+
+	WRITE_ONCE(adapter->vc_xn_timeout_ms, IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC);
 
 	/* Initialize the state machine, also allocate memory and request
 	 * resources
@@ -2009,18 +2025,10 @@ void idpf_vc_event_task(struct work_struct *work)
 	if (test_bit(IDPF_REMOVE_IN_PROG, adapter->flags))
 		return;
 
-	if (test_bit(IDPF_HR_FUNC_RESET, adapter->flags))
-		goto func_reset;
+	if (!test_bit(IDPF_HR_FUNC_RESET, adapter->flags) &&
+	    !test_bit(IDPF_HR_DRV_LOAD, adapter->flags))
+		return;
 
-	if (test_bit(IDPF_HR_DRV_LOAD, adapter->flags))
-		goto drv_load;
-
-	return;
-
-func_reset:
-	if (adapter->xnm)
-		libie_ctlq_xn_shutdown(adapter->xnm);
-drv_load:
 	set_bit(IDPF_HR_RESET_IN_PROG, adapter->flags);
 	idpf_init_hard_reset(adapter);
 }

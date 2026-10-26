@@ -86,6 +86,7 @@ enum idpf_state {
  * @IDPF_HR_DRV_LOAD: Set on driver load for a clean HW
  * @IDPF_HR_RESET_IN_PROG: Reset in progress
  * @IDPF_REMOVE_IN_PROG: Driver remove or shutdown in progress
+ * @IDPF_SHUTDOWN_IN_PROG: Driver shutdown in progress
  * @IDPF_MB_INTR_MODE: Mailbox in interrupt mode
  * @IDPF_VC_CORE_INIT: virtchnl core has been init
  * @IDPF_FLAGS_NBITS: Must be last
@@ -95,6 +96,7 @@ enum idpf_flags {
 	IDPF_HR_DRV_LOAD,
 	IDPF_HR_RESET_IN_PROG,
 	IDPF_REMOVE_IN_PROG,
+	IDPF_SHUTDOWN_IN_PROG,
 	IDPF_MB_INTR_MODE,
 	IDPF_VC_CORE_INIT,
 	IDPF_FLAGS_NBITS,
@@ -643,7 +645,8 @@ struct idpf_edt_caps_ilog2 {
  * @arq: Receive control queue info
  * @xnm: Xn transaction manager
  * @vc_xn_timeout_ms: Upper bound for each Xn transaction timeout, shortened
- *		      on shutdown and set to 0 once a shortened one timed out
+ *		      on shutdown and reset teardown, and set to 0 once a
+ *		      shortened one timed out on shutdown
  * @num_avail_msix: Available number of MSIX vectors
  * @num_msix_entries: Number of entries in MSIX table
  * @msix_entries: MSIX table

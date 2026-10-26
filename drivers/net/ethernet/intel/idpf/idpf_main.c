@@ -125,6 +125,9 @@ static void idpf_remove(struct pci_dev *pdev)
 
 	set_bit(IDPF_REMOVE_IN_PROG, adapter->flags);
 
+	/* serv_task can still queue vc_event_task until it is cancelled */
+	cancel_delayed_work_sync(&adapter->serv_task);
+
 	/* Wait until vc_event_task is done to consider if any hard reset is
 	 * in progress else we may go ahead and release the resources but the
 	 * thread doing the hard reset might continue the init path and
@@ -198,6 +201,7 @@ static void idpf_shutdown(struct pci_dev *pdev)
 	 * destroy the vports while the mailbox is still up.
 	 */
 	set_bit(IDPF_REMOVE_IN_PROG, adapter->flags);
+	set_bit(IDPF_SHUTDOWN_IN_PROG, adapter->flags);
 	cancel_delayed_work_sync(&adapter->serv_task);
 	cancel_delayed_work_sync(&adapter->vc_event_task);
 
