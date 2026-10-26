@@ -506,10 +506,18 @@ isert_connect_release(struct isert_conn *isert_conn)
 
 	isert_device_put(device);
 
-	if (isert_conn->dev_removed)
+	if (isert_conn->dev_removed) {
+		/*
+		 * Publish ISER_CONN_DOWN only now.  The
+		 * RDMA_CM_EVENT_DEVICE_REMOVAL handler waits for it and then
+		 * frees isert_conn, so it must not become visible before the
+		 * teardown above has finished using the connection.
+		 */
+		isert_conn->state = ISER_CONN_DOWN;
 		wake_up_interruptible(&isert_conn->rem_wait);
-	else
+	} else {
 		kfree(isert_conn);
+	}
 }
 
 static void
@@ -2536,10 +2544,6 @@ static void isert_release_work(struct work_struct *work)
 						     release_work);
 
 	isert_info("Starting release conn %p\n", isert_conn);
-
-	mutex_lock(&isert_conn->mutex);
-	isert_conn->state = ISER_CONN_DOWN;
-	mutex_unlock(&isert_conn->mutex);
 
 	isert_info("Destroying conn %p\n", isert_conn);
 	isert_put_conn(isert_conn);
