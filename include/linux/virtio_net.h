@@ -17,6 +17,16 @@ struct virtio_net_common_hdr {
 		struct virtio_net_hdr_v1_hash hash_v1_hdr;
 		struct virtio_net_hdr_v1_hash_tunnel tnl_hdr;
 	};
+	/*
+	 * The wire layout is fixed and cumulative: a field sits at the same
+	 * offset whether or not the features before it were negotiated; unused
+	 * bytes are padding. tstamp is thus always at offset 32 and only
+	 * present (header size 40) if VIRTIO_NET_F_RX_TSTAMP was negotiated.
+	 * The negotiated header size tells how much of this struct is
+	 * on the wire. Only ever append new fields at the end.
+	 */
+	__u8 reserved[8];	/* outer_nh_offset, ipsec_resource_hdr (not implemented) */
+	__le16 tstamp[4];	/* le64 TAI receive time in ns, 0 if none */
 };
 
 static inline bool virtio_net_hdr_match_proto(__be16 protocol, __u8 gso_type)
