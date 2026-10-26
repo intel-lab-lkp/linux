@@ -1178,9 +1178,15 @@ int mt7921_mcu_set_sniffer(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			.enable = enable,
 		},
 	};
+	int err;
 
-	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req, sizeof(req),
-				 true);
+	err = mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(SNIFFER), &req, sizeof(req),
+				true);
+	if (err || !enable)
+		return err;
+
+	return mt7921_mcu_set_rxfilter(dev, 0, MT7921_FIF_BIT_CLR,
+				       MT_WF_RFCR_DROP_OTHER_UC);
 }
 
 int mt7921_mcu_config_sniffer(struct mt792x_vif *vif,
