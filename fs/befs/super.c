@@ -89,6 +89,16 @@ befs_check_sb(struct super_block *sb)
 	}
 
 	/*
+	 * block_shift check added so that overflow does not
+	 * occer during the block_size check
+	 */
+
+	if (befs_sb->block_shift > BEFS_MAX_BLOCK_SHIFT) {
+		befs_error(sb, "block_size too large, Corruption likely. ");
+		return BEFS_ERR;
+	}
+
+	/*
 	 * block_shift and block_size encode the same information
 	 * in different ways as a consistency check.
 	 */
