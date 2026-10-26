@@ -1308,6 +1308,22 @@ static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout)
 	return 0;
 }
 
+static int pci_pm_set_state(struct pci_dev *dev, pci_power_t state)
+{
+	u16 pmcsr;
+
+	guard(spinlock_irqsave)(&dev->pcie_cap_lock);
+	pci_read_config_word(dev, dev->pm_cap + PCI_PM_CTRL, &pmcsr);
+	if (PCI_POSSIBLE_ERROR(pmcsr))
+		return -EIO;
+
+	/* PME_Status is RW1C; leave pending wakeups for PME handling. */
+	pmcsr &= ~(PCI_PM_CTRL_STATE_MASK | PCI_PM_CTRL_PME_STATUS);
+	pmcsr |= state;
+	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, pmcsr);
+	return 0;
+}
+
 /**
  * pci_power_up - Put the given device into D0
  * @dev: PCI device to power up
@@ -1373,7 +1389,8 @@ int pci_power_up(struct pci_dev *dev)
 	 * Force the entire word to 0. This doesn't affect PME_Status, disables
 	 * PME_En, and sets PowerState to 0.
 	 */
-	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, 0);
+	scoped_guard(spinlock_irqsave, &dev->pcie_cap_lock)
+		pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, 0);
 
 	/* Mandatory transition delays; see PCI PM 1.2. */
 	if (state == PCI_D3hot) {
@@ -1530,20 +1547,13 @@ static int pci_set_low_power_state(struct pci_dev *dev, pci_power_t state, bool 
 	if (dev->current_state == state)
 		return 0;
 
-	pci_read_config_word(dev, dev->pm_cap + PCI_PM_CTRL, &pmcsr);
-	if (PCI_POSSIBLE_ERROR(pmcsr)) {
+	if (pci_pm_set_state(dev, state)) {
 		pci_err(dev, "Unable to change power state from %s to %s, device inaccessible\n",
 			pci_power_name(dev->current_state),
 			pci_power_name(state));
 		dev->current_state = PCI_D3cold;
 		return -EIO;
 	}
-
-	pmcsr &= ~PCI_PM_CTRL_STATE_MASK;
-	pmcsr |= state;
-
-	/* Enter specified state */
-	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, pmcsr);
 
 	/* Mandatory power management transition delays; see PCI PM 1.2. */
 	if (state == PCI_D3hot)
@@ -2322,6 +2332,7 @@ bool pci_check_pme_status(struct pci_dev *dev)
 	if (!dev->pm_cap)
 		return false;
 
+	guard(spinlock_irqsave)(&dev->pcie_cap_lock);
 	pmcsr_pos = dev->pm_cap + PCI_PM_CTRL;
 	pci_read_config_word(dev, pmcsr_pos, &pmcsr);
 	if (!(pmcsr & PCI_PM_CTRL_PME_STATUS))
@@ -2444,6 +2455,7 @@ static void __pci_pme_active(struct pci_dev *dev, bool enable)
 	if (!dev->pme_support)
 		return;
 
+	guard(spinlock_irqsave)(&dev->pcie_cap_lock);
 	pci_read_config_word(dev, dev->pm_cap + PCI_PM_CTRL, &pmcsr);
 	/* Clear PME_Status by writing 1 to it and enable PME# */
 	pmcsr |= PCI_PM_CTRL_PME_STATUS | PCI_PM_CTRL_PME_ENABLE;
@@ -2464,6 +2476,7 @@ void pci_pme_restore(struct pci_dev *dev)
 	if (!dev->pme_support)
 		return;
 
+	guard(spinlock_irqsave)(&dev->pcie_cap_lock);
 	pci_read_config_word(dev, dev->pm_cap + PCI_PM_CTRL, &pmcsr);
 	if (dev->wakeup_prepared) {
 		pmcsr |= PCI_PM_CTRL_PME_ENABLE;
@@ -4570,17 +4583,18 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
 		return ret;
 	}
 
-	csr &= ~PCI_PM_CTRL_STATE_MASK;
-	csr |= PCI_D3hot;
-	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, csr);
+	ret = pci_pm_set_state(dev, PCI_D3hot);
+	if (ret)
+		goto out_iommu;
 	pci_dev_d3_sleep(dev);
 
-	csr &= ~PCI_PM_CTRL_STATE_MASK;
-	csr |= PCI_D0;
-	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, csr);
+	ret = pci_pm_set_state(dev, PCI_D0);
+	if (ret)
+		goto out_iommu;
 	pci_dev_d3_sleep(dev);
 
 	ret = pci_dev_wait(dev, "PM D3hot->D0", PCIE_RESET_READY_POLL_MS);
+out_iommu:
 	pci_dev_reset_iommu_done(dev);
 	return ret;
 }
