@@ -303,10 +303,6 @@ static const struct reg_sequence sensor_1928x1092_30fps_1lane_setting[] = {
 	{0x394e, 0x0b},
 	{0x4800, 0x24},
 	{0x5000, 0xf5},
-	/* plls */
-	{0x0303, 0x05},
-	{0x0305, 0x90},
-	{0x0316, 0x90},
 	{0x3016, 0x12},
 };
 
@@ -330,11 +326,14 @@ static const struct reg_sequence sensor_1928x1092_30fps_2lane_setting[] = {
 	{0x4d0d, 0x00},
 	{0x5000, 0xfd},
 	{0x481f, 0x30},
-	/* plls */
+	{0x3016, 0x32},
+};
+
+/* 400 MHz link frequency from a 19.2 MHz external clock */
+static const struct reg_sequence sensor_pll_400mhz_setting[] = {
 	{0x0303, 0x05},
 	{0x0305, 0x90},
 	{0x0316, 0x90},
-	{0x3016, 0x32},
 };
 
 static const char * const ov02c10_test_pattern_menu[] = {
@@ -347,6 +346,20 @@ static const char * const ov02c10_test_pattern_menu[] = {
 
 static const s64 link_freq_menu_items[] = {
 	OV02C10_LINK_FREQ_400MHZ,
+};
+
+struct ov02c10_link_freq_config {
+	/* PLL register settings, which set the link frequency */
+	const struct reg_sequence *pll_settings;
+	int pll_settings_length;
+};
+
+/* Indexed like link_freq_menu_items[] */
+static const struct ov02c10_link_freq_config link_freq_configs[] = {
+	{
+		.pll_settings = sensor_pll_400mhz_setting,
+		.pll_settings_length = ARRAY_SIZE(sensor_pll_400mhz_setting),
+	},
 };
 
 static const struct ov02c10_mode supported_modes[] = {
@@ -594,6 +607,8 @@ static int ov02c10_enable_streams(struct v4l2_subdev *sd,
 {
 	const struct ov02c10_mode *mode = &supported_modes[0];
 	struct ov02c10 *ov02c10 = to_ov02c10(sd);
+	const struct ov02c10_link_freq_config *link_freq_config =
+		&link_freq_configs[ov02c10->link_freq_index];
 	const struct reg_sequence *reg_sequence;
 	int ret, sequence_length;
 
@@ -607,6 +622,14 @@ static int ov02c10_enable_streams(struct v4l2_subdev *sd,
 				     reg_sequence, sequence_length);
 	if (ret) {
 		dev_err(ov02c10->dev, "failed to set mode\n");
+		goto out;
+	}
+
+	ret = regmap_multi_reg_write(ov02c10->regmap,
+				     link_freq_config->pll_settings,
+				     link_freq_config->pll_settings_length);
+	if (ret) {
+		dev_err(ov02c10->dev, "failed to write PLL settings\n");
 		goto out;
 	}
 
