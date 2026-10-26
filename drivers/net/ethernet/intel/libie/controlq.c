@@ -735,13 +735,10 @@ static bool __libie_ctlq_xn_push_free(struct libie_ctlq_xn_manager *xnm,
 static void libie_ctlq_xn_push_free(struct libie_ctlq_xn_manager *xnm,
 				    struct libie_ctlq_xn *xn)
 {
-	bool can_destroy;
+	guard(spinlock)(&xnm->free_xns_bm_lock);
 
-	scoped_guard(spinlock, &xnm->free_xns_bm_lock)
-		can_destroy = __libie_ctlq_xn_push_free(xnm, xn);
-
-	if (can_destroy)
-		complete(&xnm->can_destroy);
+	if (__libie_ctlq_xn_push_free(xnm, xn))
+		complete_all(&xnm->can_destroy);
 }
 
 /**
@@ -1171,7 +1168,9 @@ EXPORT_SYMBOL_NS_GPL(libie_ctlq_xn_send_clean, "LIBIE_CP");
  * @xnm: pointer to the transaction manager
  *
  * Synchronously terminate existing transactions and stop accepting new ones.
- * Async transactions are discarded without invoking resp_cb.
+ * Async transactions are discarded without invoking resp_cb. May be called
+ * concurrently, libie_ctlq_xn_deinit() must not be called until every caller
+ * has returned.
  */
 void libie_ctlq_xn_shutdown(struct libie_ctlq_xn_manager *xnm)
 {
@@ -1218,8 +1217,12 @@ void libie_ctlq_xn_shutdown(struct libie_ctlq_xn_manager *xnm)
 
 	spin_unlock(&xnm->free_xns_bm_lock);
 
-	if (must_wait)
+	if (must_wait) {
 		wait_for_completion(&xnm->can_destroy);
+		/* Synchronize with libie_ctlq_xn_push_free() unlocking */
+		spin_lock(&xnm->free_xns_bm_lock);
+		spin_unlock(&xnm->free_xns_bm_lock);
+	}
 }
 EXPORT_SYMBOL_NS_GPL(libie_ctlq_xn_shutdown, "LIBIE_CP");
 
