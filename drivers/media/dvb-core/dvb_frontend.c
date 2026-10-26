@@ -689,7 +689,8 @@ static int dvb_frontend_thread(void *data)
 			/* got signal or quitting */
 			if (!down_interruptible(&fepriv->sem))
 				semheld = true;
-			fe->exit = DVB_FE_NORMAL_EXIT;
+			if (fe->exit != DVB_FE_DEVICE_REMOVED)
+				fe->exit = DVB_FE_NORMAL_EXIT;
 			break;
 		}
 
@@ -795,9 +796,7 @@ static int dvb_frontend_thread(void *data)
 	}
 
 	fepriv->thread = NULL;
-	if (kthread_should_stop())
-		fe->exit = DVB_FE_DEVICE_REMOVED;
-	else
+	if (fe->exit != DVB_FE_DEVICE_REMOVED)
 		fe->exit = DVB_FE_NO_EXIT;
 	mb();
 
@@ -873,6 +872,11 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 		return -EINTR;
 	if (down_interruptible(&fepriv->sem))
 		return -EINTR;
+
+	if (fe->exit == DVB_FE_DEVICE_REMOVED) {
+		up(&fepriv->sem);
+		return -ENODEV;
+	}
 
 	fepriv->state = FESTATE_IDLE;
 	fe->exit = DVB_FE_NO_EXIT;
@@ -3065,6 +3069,7 @@ int dvb_register_frontend(struct dvb_adapter *dvb,
 	init_waitqueue_head(&fepriv->events.wait_queue);
 	mutex_init(&fepriv->events.mtx);
 	fe->dvb = dvb;
+	fe->exit = DVB_FE_NO_EXIT;
 	fepriv->inversion = INVERSION_OFF;
 
 	dev_info(fe->dvb->device,
@@ -3099,8 +3104,18 @@ int dvb_unregister_frontend(struct dvb_frontend *fe)
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
 	mutex_lock(&frontend_mutex);
-	dvb_frontend_stop(fe);
+	/*
+	 * Remove the device node before stopping the thread.  New opens
+	 * cannot enter dvb_frontend_open() once dvb_remove_device() has
+	 * returned, because dvb_device_open() calls the frontend open
+	 * handler while holding minor_rwsem for reading and
+	 * dvb_remove_device() takes it for writing.  This guarantees that
+	 * dvb_frontend_start() cannot restart the kthread after it has
+	 * been stopped here.
+	 */
 	dvb_remove_device(fepriv->dvbdev);
+	dvb_frontend_stop(fe);
+	fe->exit = DVB_FE_DEVICE_REMOVED;
 
 	/* fe is invalid now */
 	mutex_unlock(&frontend_mutex);
