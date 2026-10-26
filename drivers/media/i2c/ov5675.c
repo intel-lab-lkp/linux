@@ -239,11 +239,13 @@ struct ov5675_mode {
 
 enum xvclk_rate {
 	OV5675_XVCLK_19_2,
+	OV5675_XVCLK_24_0,
 	OV5675_NUM_SUPPORTED_RATES
 };
 
 static const unsigned long supported_xvclk_rates[] = {
 	[OV5675_XVCLK_19_2] = 19200000,
+	[OV5675_XVCLK_24_0] = 24000000,
 };
 
 /* PLL Targets: PHY_SCLK = 900 MHz, PCLK = 112.5 MHz, SCLK = 90 MHz */
@@ -269,8 +271,31 @@ static const struct ov5675_pll_configs ov5675_pll_configs_900mbps_19_2mhz = {
 	.pll2_config = &ov5675_pll2_config_900mbps_19_2mhz,
 };
 
+static const struct ov5675_pll1_config ov5675_pll1_config_900mbps_24_0mhz = {
+	.pll_predivp = 1,
+	.pll_prediv = 5,
+	.pll_multiplier = 150,
+	.pll_divpx = 1,
+	.pll_pix_bitdiv = 4,
+	.pll_sys_bitdiv = 5,
+	.pclk_div = 2,
+};
+
+static const struct ov5675_pll2_config ov5675_pll2_config_900mbps_24_0mhz = {
+	.pll_predivp = 1,
+	.pll_prediv = 0,
+	.pll_multiplier = 30,
+	.pll_sa1_div = 8,
+};
+
+static const struct ov5675_pll_configs ov5675_pll_configs_900mbps_24_0mhz = {
+	.pll1_config = &ov5675_pll1_config_900mbps_24_0mhz,
+	.pll2_config = &ov5675_pll2_config_900mbps_24_0mhz,
+};
+
 static const struct ov5675_pll_configs *ov5675_pll_configs_900mbps[] = {
 	[OV5675_XVCLK_19_2] = &ov5675_pll_configs_900mbps_19_2mhz,
+	[OV5675_XVCLK_24_0] = &ov5675_pll_configs_900mbps_24_0mhz,
 };
 
 static const struct ov5675_reg mode_2592x1944_regs[] = {
