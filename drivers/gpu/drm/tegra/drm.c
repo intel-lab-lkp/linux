@@ -958,14 +958,10 @@ int host1x_client_iommu_attach(struct host1x_client *client)
 	}
 #endif
 
-	/*
-	 * If the host1x client is already attached to an IOMMU domain that is
-	 * not the shared IOMMU domain, don't try to attach it to a different
-	 * domain. This allows using the IOMMU-backed DMA API.
-	 */
-	if (domain && domain->type != IOMMU_DOMAIN_IDENTITY &&
-	    domain != tegra->domain)
+	if (domain && iommu_is_dma_domain(domain)) {
+		tegra->use_dma_iommu = true;
 		return 0;
+	}
 
 	if (tegra->domain) {
 		group = iommu_group_get(client->dev);
@@ -981,6 +977,8 @@ int host1x_client_iommu_attach(struct host1x_client *client)
 		}
 
 		tegra->use_explicit_iommu = true;
+	} else {
+		tegra->use_direct_dma = true;
 	}
 
 	client->group = group;
@@ -1230,6 +1228,17 @@ static int host1x_drm_probe(struct host1x_device *dev)
 		iommu_domain_free(tegra->domain);
 		tegra->domain = NULL;
 		iova_cache_put();
+	}
+
+	if (tegra->use_dma_iommu && tegra->use_direct_dma) {
+		dev_warn(&dev->dev, "Mixed IOMMU and direct DMA clients, using contiguous buffers\n");
+		tegra->use_dma_iommu = false;
+	}
+
+	if (tegra->use_dma_iommu) {
+		err = dma_set_mask_and_coherent(&dev->dev, DMA_BIT_MASK(64));
+		if (err)
+			goto device;
 	}
 
 	if (tegra->hub) {
