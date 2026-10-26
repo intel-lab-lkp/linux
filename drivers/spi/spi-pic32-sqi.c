@@ -391,6 +391,12 @@ static int pic32_sqi_one_message(struct spi_controller *host,
 		}
 	}
 
+	/* a message with no transfers leaves the BD list empty */
+	if (list_empty(&sqi->bd_list_used)) {
+		ret = -EINVAL;
+		goto xfer_out;
+	}
+
 	/* BDs are prepared and chained. Now mark LAST_BD, CS_DEASSERT at last
 	 * element of the list.
 	 */
