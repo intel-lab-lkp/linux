@@ -163,15 +163,23 @@ int posix_clock_register(struct posix_clock *clk, struct device *dev)
 
 	init_rwsem(&clk->rwsem);
 
+	/*
+	 * cdev_device_add() publishes the device node before it returns, so
+	 * clk->dev must be set up front.  Otherwise an open() racing with the
+	 * registration skips the get_device() in posix_clock_open() while
+	 * posix_clock_release() still drops a reference for it.
+	 */
+	clk->dev = dev;
+
 	cdev_init(&clk->cdev, &posix_clock_file_operations);
 	err = cdev_device_add(&clk->cdev, dev);
 	if (err) {
+		clk->dev = NULL;
 		pr_err("%s unable to add device %d:%d\n",
 			dev_name(dev), MAJOR(dev->devt), MINOR(dev->devt));
 		return err;
 	}
 	clk->cdev.owner = clk->ops.owner;
-	clk->dev = dev;
 
 	return 0;
 }
