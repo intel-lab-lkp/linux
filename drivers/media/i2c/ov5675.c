@@ -32,6 +32,9 @@
 #define OV5675_MODE_STANDBY		0x00
 #define OV5675_MODE_STREAMING		0x01
 
+#define OV5675_REG_SOFTWARE_RST		0x0103
+#define OV5675_SOFTWARE_RST		BIT(0)
+
 /* vertical-timings from sensor */
 #define OV5675_REG_VTS			0x380e
 #define OV5675_VTS_30FPS		0x07e4
@@ -130,8 +133,6 @@ struct ov5675_mode {
 };
 
 static const struct ov5675_reg mipi_data_rate_900mbps[] = {
-	{0x0103, 0x01},
-	{0x0100, 0x00},
 	{0x0300, 0x04},
 	{0x0302, 0x8d},
 	{0x0303, 0x00},
@@ -890,12 +891,33 @@ static int ov5675_identify_module(struct ov5675 *ov5675)
 	return 0;
 }
 
+static int ov5675_init_module(struct ov5675 *ov5675)
+{
+	int ret;
+
+	ret = ov5675_write_reg(ov5675, OV5675_REG_SOFTWARE_RST,
+			       OV5675_REG_VALUE_08BIT, OV5675_SOFTWARE_RST);
+	if (ret)
+		return ret;
+
+	ret = ov5675_write_reg(ov5675, OV5675_REG_MODE_SELECT,
+			       OV5675_REG_VALUE_08BIT, OV5675_MODE_STANDBY);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
 static int ov5675_start_streaming(struct ov5675 *ov5675)
 {
 	const struct ov5675_reg_list *reg_list;
 	int link_freq_index, ret;
 
 	ret = ov5675_identify_module(ov5675);
+	if (ret)
+		return ret;
+
+	ret = ov5675_init_module(ov5675);
 	if (ret)
 		return ret;
 
