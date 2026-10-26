@@ -252,6 +252,10 @@ void __init setup_arch(char **cmdline_p)
 	/* perform jump_table sorting before paging_init locks down read only memory */
 	jump_label_init();
 
+	/* determine if the processor supports delay slots */
+	if (mfspr(SPR_CPUCFGR) & SPR_CPUCFGR_ND)
+		static_branch_disable(&delay_slot);
+
 	/* paging_init() sets up the MMU and marks all pages as reserved */
 	paging_init();
 
