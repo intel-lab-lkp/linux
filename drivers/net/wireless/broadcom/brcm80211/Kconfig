@@ -23,6 +23,7 @@ config BRCMSMAC_LEDS
 	  is enabled and reachable from the driver module.
 
 source "drivers/net/wireless/broadcom/brcm80211/brcmfmac/Kconfig"
+source "drivers/net/wireless/broadcom/brcm80211/bcm4323x/Kconfig"
 
 config BRCM_TRACING
 	bool "Broadcom device tracing"

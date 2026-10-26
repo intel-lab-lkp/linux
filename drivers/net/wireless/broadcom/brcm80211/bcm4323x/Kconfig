@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BCM4323X
+	tristate "Broadcom BCM4323x USB support"
+	depends on MAC80211 && USB && INPUT
+	select BRCMUTIL
+	select FW_LOADER
+	help
+	  Support for the Broadcom BCM43231 and BCM4323 USB wireless adapters
+	  used in the Netgear WNA3100 and WNDA3100v2 and the Belkin F9L1101.
+
+	  To compile this driver as a module, choose M here. The module will
+	  be called bcm4323x.
