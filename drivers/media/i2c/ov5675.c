@@ -1175,7 +1175,7 @@ static int ov5675_get_hwcfg(struct ov5675 *ov5675)
 	struct v4l2_fwnode_endpoint bus_cfg = {
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
-	u32 xvclk_rate;
+	unsigned long xvclk_rate;
 	int ret;
 	unsigned int i, j;
 
@@ -1198,7 +1198,7 @@ static int ov5675_get_hwcfg(struct ov5675 *ov5675)
 
 	xvclk_rate = clk_get_rate(ov5675->xvclk);
 	if (xvclk_rate != OV5675_XVCLK_19_2) {
-		dev_err(dev, "external clock rate %u is unsupported",
+		dev_err(dev, "external clock rate %lu is unsupported",
 			xvclk_rate);
 		ret = -EINVAL;
 		goto check_hwcfg_error;
