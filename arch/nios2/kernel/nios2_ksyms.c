@@ -31,6 +31,7 @@ EXPORT_SYMBOL(flush_icache_range);
 
 DECLARE_EXPORT(__gcc_bcmp);
 DECLARE_EXPORT(__divsi3);
+DECLARE_EXPORT(__divsi3_table);
 DECLARE_EXPORT(__moddi3);
 DECLARE_EXPORT(__modsi3);
 DECLARE_EXPORT(__udivmoddi4);
