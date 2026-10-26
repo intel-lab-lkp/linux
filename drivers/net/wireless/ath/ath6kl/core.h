@@ -647,6 +647,8 @@ struct ath6kl_vif {
 	u16 rsn_capab;
 
 	struct list_head mc_filter;
+	/* Lock to protect scan_req */
+	spinlock_t scan_req_lock;
 };
 
 static inline struct ath6kl_vif *ath6kl_vif_from_wdev(struct wireless_dev *wdev)
