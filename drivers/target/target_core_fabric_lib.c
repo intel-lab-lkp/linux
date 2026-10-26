@@ -371,6 +371,17 @@ static bool iscsi_parse_pr_out_transport_id(
 			pr_err("Missing ISID in iSCSI Initiator port TransportID\n");
 			return false;
 		}
+		/*
+		 * The conversion loop below only scans the ISID without
+		 * ever terminating it, but the registration code reads it
+		 * as a C string.  With no NUL inside the TransportID,
+		 * the reads run past the descriptor, and past the
+		 * mapped buffer when the descriptor ends the buffer.
+		 */
+		if (!memchr(p, '\0', buf + tid_len - p)) {
+			pr_err("Missing NUL terminator for ISID in iSCSI Initiator port TransportID\n");
+			return false;
+		}
 		*port_nexus_ptr = p;
 		/*
 		 * Go ahead and do the lower case conversion of the received
