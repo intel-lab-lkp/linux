@@ -1195,6 +1195,23 @@ static bool intel_fbc_is_fp16_format(const struct intel_plane_state *plane_state
 	}
 }
 
+static bool
+intel_fbc_wa_14028723391_applies(const struct intel_plane_state *plane_state)
+{
+	struct intel_display *display = to_intel_display(plane_state);
+	const struct drm_framebuffer *fb = plane_state->hw.fb;
+
+	/*
+	 * Wa_14028723391:
+	 * Fixes: Screen corruption with FBC enabled on a plane with the FP16
+	 * Workaround: Disable FBC for FP16+Alpha in xe3p_lpd
+	 */
+	return intel_display_wa(display, INTEL_DISPLAY_WA_14028723391) &&
+	       intel_fbc_is_fp16_format(plane_state) &&
+	       fb->format->has_alpha &&
+	       plane_state->hw.pixel_blend_mode != DRM_MODE_BLEND_PIXEL_NONE;
+}
+
 static bool xe3p_lpd_fbc_pixel_format_is_valid(const struct intel_plane_state *plane_state)
 {
 	return lnl_fbc_pixel_format_is_valid(plane_state) ||
@@ -1662,6 +1679,11 @@ static int intel_fbc_check_plane(struct intel_atomic_state *state,
 
 	if (!pixel_format_is_valid(plane_state)) {
 		plane_state->no_fbc_reason = "pixel format not supported";
+		return 0;
+	}
+
+	if (intel_fbc_wa_14028723391_applies(plane_state)) {
+		plane_state->no_fbc_reason = "Wa_14028723391";
 		return 0;
 	}
 
