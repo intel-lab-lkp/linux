@@ -54,6 +54,12 @@ struct pt_regs;
 
 #define OPENRISC_INSN_SIZE	4
 
+/* Helpers for working with l.trap */
+static inline unsigned long __emit_trap(unsigned long code)
+{
+	return (code & OPENRISC_MASK_BCODE) | OPENRISC_INSN_TRAP;
+}
+
 static __always_inline unsigned char get_6_bit_opcode(unsigned long insn)
 {
 	return (insn >> OPENRISC_OPCODE_SHIFT) & OPENRISC_OPCODE_MASK;
