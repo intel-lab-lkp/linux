@@ -21,7 +21,6 @@
 
 #define OV5675_LINK_FREQ_450MHZ		450000000ULL
 #define OV5675_SCLK			90000000LL
-#define OV5675_XVCLK_19_2		19200000
 #define OV5675_DATA_LANES		2
 #define OV5675_RGB_DEPTH		10
 
@@ -130,6 +129,17 @@ struct ov5675_mode {
 
 	/* Sensor register settings for this resolution */
 	const struct ov5675_reg_list reg_list;
+};
+
+/* Clock rate */
+
+enum xvclk_rate {
+	OV5675_XVCLK_19_2,
+	OV5675_NUM_SUPPORTED_RATES
+};
+
+static const unsigned long supported_xvclk_rates[] = {
+	[OV5675_XVCLK_19_2] = 19200000,
 };
 
 static const struct ov5675_reg mipi_data_rate_900mbps[] = {
@@ -500,6 +510,7 @@ struct ov5675 {
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct clk *xvclk;
+	unsigned long xvclk_rate;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data supplies[OV5675_NUM_SUPPLIES];
 
@@ -1197,7 +1208,6 @@ static int ov5675_get_hwcfg(struct ov5675 *ov5675)
 	struct v4l2_fwnode_endpoint bus_cfg = {
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
-	unsigned long xvclk_rate;
 	int ret;
 	unsigned int i, j;
 
@@ -1218,10 +1228,16 @@ static int ov5675_get_hwcfg(struct ov5675 *ov5675)
 		goto check_hwcfg_error;
 	}
 
-	xvclk_rate = clk_get_rate(ov5675->xvclk);
-	if (xvclk_rate != OV5675_XVCLK_19_2) {
+	ov5675->xvclk_rate = clk_get_rate(ov5675->xvclk);
+
+	for (i = 0; i < ARRAY_SIZE(supported_xvclk_rates); i++) {
+		if (ov5675->xvclk_rate == supported_xvclk_rates[i])
+			break;
+	}
+
+	if (i == ARRAY_SIZE(supported_xvclk_rates)) {
 		dev_err(dev, "external clock rate %lu is unsupported",
-			xvclk_rate);
+			ov5675->xvclk_rate);
 		ret = -EINVAL;
 		goto check_hwcfg_error;
 	}
