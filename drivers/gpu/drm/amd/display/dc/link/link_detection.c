@@ -218,7 +218,8 @@ static enum signal_type link_detect_sink_signal_type(struct dc_link *link,
 			 * we assume signal is DVI; it could be corrected
 			 * to HDMI after dongle detection
 			 */
-			if (!dm_helpers_is_dp_sink_present(link))
+			if (!dc_link_is_apple_5k_secondary(link) &&
+			    !dm_helpers_is_dp_sink_present(link))
 				result = SIGNAL_TYPE_DVI_SINGLE_LINK;
 		}
 		break;
@@ -1621,6 +1622,17 @@ bool link_detect_connection_type(struct dc_link *link, enum dc_connection_type *
 			if (!link->dc->config.edp_no_power_sequencing)
 				link->dc->hwss.edp_power_control(link, false);
 		}
+	}
+
+	/*
+	 * Internal tiled DP secondary reports HPD low until latched. Latch
+	 * the secondary tile via the root eDP link's DPCD (0x4F1) and force a
+	 * single-sink connection.
+	 */
+	if (*type == dc_connection_none &&
+	    dc_link_is_apple_5k_secondary(link)) {
+		core_link_write_dpcd(link->tiled_peer, 0x4F1, &(const uint8_t){1}, 1);
+		*type = dc_connection_single;
 	}
 
 	return true;

@@ -3471,6 +3471,12 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 	}
 
 	connector_type = to_drm_connector_type(link->connector_signal, link->link_id.id);
+	/*
+	 * Override Apple 5K secondary tile to eDP so compositors treat it as
+	 * built-in.
+	 */
+	if (dc_link_is_apple_5k_secondary(link))
+		connector_type = DRM_MODE_CONNECTOR_eDP;
 
 	res = drm_connector_init_with_ddc(
 			dm->ddev,

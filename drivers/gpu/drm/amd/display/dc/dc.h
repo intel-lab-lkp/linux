@@ -1994,6 +1994,12 @@ struct dc_scratch_space {
 	bool skip_implict_edp_power_control;
 	bool forced_psr_active;
 	enum backlight_control_type backlight_control_type;
+
+	/*
+	 * Partner link for dual-tile Apple 5K panels, wired during EDID quirk
+	 * matching.
+	 */
+	struct dc_link *tiled_peer;
 };
 
 struct dc {
@@ -3160,6 +3166,12 @@ struct dc_sink {
 
 void dc_sink_retain(struct dc_sink *sink);
 void dc_sink_release(struct dc_sink *sink);
+/* Helper to identify secondary (DP) tile of the Apple 5K panel. */
+static inline bool dc_link_is_apple_5k_secondary(const struct dc_link *link)
+{
+	return link && link->tiled_peer &&
+	       link->connector_signal == SIGNAL_TYPE_DISPLAY_PORT;
+}
 
 struct dc_sink_init_data {
 	enum signal_type sink_signal;

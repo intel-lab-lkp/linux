@@ -1496,6 +1496,13 @@ void dpcd_set_source_specific_data(struct dc_link *link)
 				link->dc->vendor_signature.data.raw,
 				sizeof(link->dc->vendor_signature.data.raw));
 	}
+	/*
+	 * Write the 3-byte Boot Camp source table (0x310) required to unlock
+	 * the secondary tile.
+	 */
+	if (dc_link_is_apple_5k_secondary(link))
+		core_link_write_dpcd(link, DP_SOURCE_TABLE_REVISION,
+				     (const uint8_t[]){0x04, 0x1d, 0x03}, 3);
 }
 
 void dpcd_write_cable_id_to_dprx(struct dc_link *link)

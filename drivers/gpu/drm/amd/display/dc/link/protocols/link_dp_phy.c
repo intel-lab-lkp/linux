@@ -50,6 +50,14 @@ void dpcd_write_rx_power_ctrl(struct dc_link *link, bool on)
 	if (link->sync_lt_in_progress)
 		return;
 
+	/*
+	 * Prevent Apple 5K secondary tile from entering D3 power-down.
+	 * Powering it off causes the TCON to drop HPD and stop responding to
+	 * AUX.
+	 */
+	if (!on && dc_link_is_apple_5k_secondary(link))
+		return;
+
 	core_link_write_dpcd(link, DP_SET_POWER, &state,
 						 sizeof(state));
 
