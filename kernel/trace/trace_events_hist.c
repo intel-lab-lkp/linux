@@ -1489,6 +1489,7 @@ static int parse_assignment(struct trace_array *tr,
 
 	if ((len = str_has_prefix(str, "key=")) ||
 	    (len = str_has_prefix(str, "keys="))) {
+		kfree(attrs->keys_str);
 		attrs->keys_str = kstrdup(str + len, GFP_KERNEL);
 		if (!attrs->keys_str) {
 			ret = -ENOMEM;
@@ -1497,18 +1498,21 @@ static int parse_assignment(struct trace_array *tr,
 	} else if ((len = str_has_prefix(str, "val=")) ||
 		   (len = str_has_prefix(str, "vals=")) ||
 		   (len = str_has_prefix(str, "values="))) {
+		kfree(attrs->vals_str);
 		attrs->vals_str = kstrdup(str + len, GFP_KERNEL);
 		if (!attrs->vals_str) {
 			ret = -ENOMEM;
 			goto out;
 		}
 	} else if ((len = str_has_prefix(str, "sort="))) {
+		kfree(attrs->sort_key_str);
 		attrs->sort_key_str = kstrdup(str + len, GFP_KERNEL);
 		if (!attrs->sort_key_str) {
 			ret = -ENOMEM;
 			goto out;
 		}
 	} else if (str_has_prefix(str, "name=")) {
+		kfree(attrs->name);
 		attrs->name = kstrdup(str, GFP_KERNEL);
 		if (!attrs->name) {
 			ret = -ENOMEM;
@@ -1518,6 +1522,7 @@ static int parse_assignment(struct trace_array *tr,
 		str += len;
 
 		str = strstrip(str);
+		kfree(attrs->clock);
 		attrs->clock = kstrdup(str, GFP_KERNEL);
 		if (!attrs->clock) {
 			ret = -ENOMEM;
