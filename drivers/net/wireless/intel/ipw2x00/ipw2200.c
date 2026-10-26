@@ -11786,6 +11786,9 @@ static void ipw_pci_remove(struct pci_dev *pdev)
 	cancel_delayed_work_sync(&priv->led_link_off);
 	cancel_delayed_work_sync(&priv->led_act_off);
 	cancel_work_sync(&priv->merge_networks);
+#ifdef CONFIG_IPW2200_QOS
+	cancel_work_sync(&priv->qos_activate);
+#endif				/* CONFIG_IPW2200_QOS */
 
 	/* Free MAC hash list for ADHOC */
 	for (i = 0; i < IPW_IBSS_MAC_HASH_SIZE; i++) {
