@@ -1152,6 +1152,7 @@ static bool wsl_to_fattr(struct cifs_open_info_data *data,
 	kuid_t uid = cifs_sb->ctx->linux_uid;
 	kgid_t gid = cifs_sb->ctx->linux_gid;
 	struct smb2_file_full_ea_info *ea;
+	bool ignore_missing_eas = false;
 	bool have_xattr_dev = false;
 	dev_t rdev = 0;
 	umode_t mode;
@@ -1174,7 +1175,17 @@ static bool wsl_to_fattr(struct cifs_open_info_data *data,
 	case IO_REPARSE_TAG_LX_BLK:
 		mode |= S_IFBLK;
 		break;
+	default:
+		return false;
 	}
+
+	/*
+	 * When reparse buffer is not available then this is from readdir() call
+	 * which does not provide EAs. readdir() can return DT_UNKNOWN type,
+	 * which is signaled by no filling the fattr->cf_mode and returning true.
+	 */
+	if (!data->reparse.buf && !data->wsl.eas_len)
+		ignore_missing_eas = true;
 
 	if (!data->wsl.eas_len)
 		goto out;
@@ -1213,7 +1224,7 @@ static bool wsl_to_fattr(struct cifs_open_info_data *data,
 out:
 	/* Major and minor numbers for char and block devices are mandatory. */
 	if (!have_xattr_dev && (tag == IO_REPARSE_TAG_LX_CHR || tag == IO_REPARSE_TAG_LX_BLK))
-		return false;
+		return ignore_missing_eas;
 
 	fattr->cf_uid = uid;
 	fattr->cf_gid = gid;
