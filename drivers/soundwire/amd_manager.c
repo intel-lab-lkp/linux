@@ -285,11 +285,9 @@ static int amd_sdw_send_cmd_get_resp(struct amd_sdw_manager *amd_manager, u32 lo
 	writel(AMD_SDW_IMM_RES_VALID, amd_manager->mmio + ACP_SW_IMM_CMD_STS);
 	ret = readl_poll_timeout(amd_manager->mmio + ACP_SW_IMM_CMD_STS, sts,
 				 !(sts & AMD_SDW_IMM_RES_VALID), ACP_DELAY_US, AMD_SDW_TIMEOUT);
-	if (ret) {
+	if (ret)
 		dev_err(amd_manager->dev, "SDW%x cmd status retry failed\n",
 			amd_manager->instance);
-		return ret;
-	}
 	*response = ((u64)upper_resp << 32) | lower_resp;
 	return 0;
 }
