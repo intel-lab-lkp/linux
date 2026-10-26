@@ -392,6 +392,20 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
 			return -EINVAL;
 		}
 
+		/* IPQ8074 firmware WLAN.HK.2.0-01792 asserts in its AST
+		 * table when an address that still has a peer on one pdev
+		 * is created on another pdev. Refuse it; the old peer has
+		 * to be removed first.
+		 */
+		if (peer->pdev_idx != ar->pdev_idx) {
+			spin_unlock_bh(&ar->ab->base_lock);
+			mutex_unlock(&ar->ab->tbl_mtx_lock);
+			ath11k_warn(ar->ab,
+				    "peer %pM exists on pdev %d, not creating it on pdev %d\n",
+				    param->peer_addr, peer->pdev_idx, ar->pdev_idx);
+			return -EEXIST;
+		}
+
 		/* Assume sta is transitioning to another band.
 		 * Remove here the peer from rhash.
 		 */
