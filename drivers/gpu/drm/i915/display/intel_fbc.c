@@ -1223,7 +1223,8 @@ bool intel_fbc_need_pixel_normalizer(const struct intel_plane_state *plane_state
 	struct intel_display *display = to_intel_display(plane_state);
 
 	return HAS_PIXEL_NORMALIZER(display) &&
-	       intel_fbc_is_fp16_format(plane_state);
+	       intel_fbc_is_fp16_format(plane_state) &&
+	       !intel_fbc_wa_14028723391_applies(plane_state);
 }
 
 static bool pixel_format_is_valid(const struct intel_plane_state *plane_state)
