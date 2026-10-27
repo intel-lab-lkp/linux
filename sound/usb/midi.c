@@ -70,6 +70,18 @@
  */
 #define ERROR_DELAY_JIFFIES (HZ / 10)
 
+/*
+ * how long input may keep failing before we reset the device (a real unplug
+ * reaches disconnect() well before this), and the least time between resets
+ */
+#define RESET_DELAY_JIFFIES (2 * HZ)
+
+/*
+ * a stuck endpoint fails again on every retry; an error after a longer
+ * quiet spell starts a new streak
+ */
+#define ERROR_GAP_JIFFIES (HZ / 2)
+
 #define OUTPUT_URBS 7
 #define INPUT_URBS 7
 
@@ -99,6 +111,8 @@ struct snd_usb_midi {
 	const struct usb_protocol_ops *usb_protocol_ops;
 	struct list_head list;
 	struct timer_list error_timer;
+	unsigned long reset_at;		/* when we last queued a reset */
+	u8 reset_queued;
 	spinlock_t disc_lock;
 	struct rw_semaphore disc_rwsem;
 	struct mutex mutex;
@@ -162,6 +176,9 @@ struct snd_usb_midi_in_endpoint {
 	bool in_sysex;
 	u8 last_cin;
 	u8 error_resubmit;
+	u8 failing;		/* no successful URB since the last error */
+	unsigned long failing_since;
+	unsigned long last_error;
 	int current_port;
 };
 
@@ -235,6 +252,40 @@ static void dump_urb(const char *type, const u8 *data, int length)
 #endif
 
 /*
+ * A device that was power cycled without the hub noticing (e.g. a bus
+ * powered keyboard switched off and on again) has lost its configuration:
+ * it stalls the input endpoint or stops answering, and resubmitting the
+ * URBs never recovers it. Reset it instead; snd-usb-audio has no
+ * pre_reset/post_reset, so this unbinds and re-probes the card.
+ * A queued reset is skipped if usb_lock_device_for_reset() fails, so if
+ * we're still here a while later, ask again.
+ */
+static void snd_usbmidi_in_error(struct snd_usb_midi_in_endpoint *ep,
+				 int status)
+{
+	struct snd_usb_midi *umidi = ep->umidi;
+
+	if (!ep->failing ||
+	    time_after(jiffies, ep->last_error + ERROR_GAP_JIFFIES))
+		ep->failing_since = jiffies;
+	ep->failing = 1;
+	ep->last_error = jiffies;
+	/* per device, as several endpoints may fail at once */
+	if (umidi->reset_queued &&
+	    time_before(jiffies, umidi->reset_at + RESET_DELAY_JIFFIES))
+		return;
+	if (status != -EPIPE &&
+	    time_before(jiffies, ep->failing_since + RESET_DELAY_JIFFIES))
+		return;
+	umidi->reset_queued = 1;
+	umidi->reset_at = jiffies;
+	dev_warn(&umidi->dev->dev,
+		 "MIDI input not recovering (urb status %d), resetting device\n",
+		 status);
+	usb_queue_reset_device(umidi->iface);
+}
+
+/*
  * Processes the data read from the device.
  */
 static void snd_usbmidi_in_urb_complete(struct urb *urb)
@@ -242,13 +293,16 @@ static void snd_usbmidi_in_urb_complete(struct urb *urb)
 	struct snd_usb_midi_in_endpoint *ep = urb->context;
 
 	if (urb->status == 0) {
+		ep->failing = 0;
 		dump_urb("received", urb->transfer_buffer, urb->actual_length);
 		ep->umidi->usb_protocol_ops->input(ep, urb->transfer_buffer,
 						   urb->actual_length);
 	} else {
-		int err = snd_usbmidi_urb_error(urb);
+		/* a stalled endpoint stays stalled: don't resubmit at once */
+		int err = urb->status == -EPIPE ? -EPIPE : snd_usbmidi_urb_error(urb);
 		if (err < 0) {
 			if (err != -ENODEV) {
+				snd_usbmidi_in_error(ep, urb->status);
 				ep->error_resubmit = 1;
 				mod_timer(&ep->umidi->error_timer,
 					  jiffies + ERROR_DELAY_JIFFIES);
