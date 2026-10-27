@@ -2315,6 +2315,11 @@ static int mmc_resume(struct mmc_host *host)
 	}
 
 	pm_runtime_enable(&host->card->dev);
+
+	if (mmc_card_keep_power(host) &&
+	    host->caps2 & MMC_CAP2_RESET_AT_RESUME)
+		_mmc_hw_reset(host);
+
 	host->pm_flags &= ~MMC_PM_KEEP_POWER;
 	return 0;
 }
