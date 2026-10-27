@@ -234,11 +234,6 @@ static int milbeaut_xdmac_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void milbeaut_xdmac_synchronize(struct dma_chan *chan)
-{
-	vchan_synchronize(to_virt_chan(chan));
-}
-
 static void milbeaut_xdmac_issue_pending(struct dma_chan *chan)
 {
 	struct virt_dma_chan *vc = to_virt_chan(chan);
@@ -335,7 +330,7 @@ static int milbeaut_xdmac_probe(struct platform_device *pdev)
 	ddev->device_free_chan_resources = milbeaut_xdmac_free_chan_resources;
 	ddev->device_prep_dma_memcpy = milbeaut_xdmac_prep_memcpy;
 	ddev->device_terminate_all = milbeaut_xdmac_terminate_all;
-	ddev->device_synchronize = milbeaut_xdmac_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_tx_status = dma_cookie_status;
 	ddev->device_issue_pending = milbeaut_xdmac_issue_pending;
 	INIT_LIST_HEAD(&ddev->channels);

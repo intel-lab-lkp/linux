@@ -415,11 +415,6 @@ static int ls1x_dma_terminate_all(struct dma_chan *dchan)
 	return 0;
 }
 
-static void ls1x_dma_synchronize(struct dma_chan *dchan)
-{
-	vchan_synchronize(to_virt_chan(dchan));
-}
-
 static enum dma_status ls1x_dma_tx_status(struct dma_chan *dchan,
 					  dma_cookie_t cookie,
 					  struct dma_tx_state *state)
@@ -595,7 +590,7 @@ static int ls1x_dma_probe(struct platform_device *pdev)
 	ddev->device_pause = ls1x_dma_pause;
 	ddev->device_resume = ls1x_dma_resume;
 	ddev->device_terminate_all = ls1x_dma_terminate_all;
-	ddev->device_synchronize = ls1x_dma_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_tx_status = ls1x_dma_tx_status;
 	ddev->device_issue_pending = ls1x_dma_issue_pending;
 	dma_cap_set(DMA_SLAVE, ddev->cap_mask);

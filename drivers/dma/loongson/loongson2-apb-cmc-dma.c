@@ -211,13 +211,6 @@ static int loongson2_cmc_dma_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void loongson2_cmc_dma_synchronize(struct dma_chan *chan)
-{
-	struct loongson2_cmc_dma_chan *lchan = to_lmdma_chan(chan);
-
-	vchan_synchronize(&lchan->vchan);
-}
-
 static void loongson2_cmc_dma_start_transfer(struct loongson2_cmc_dma_chan *lchan)
 {
 	struct loongson2_cmc_dma_dev *lddev = lmdma_get_dev(lchan);
@@ -648,7 +641,7 @@ static int loongson2_cmc_dma_probe(struct platform_device *pdev)
 	ddev->device_prep_slave_sg = loongson2_cmc_dma_prep_slave_sg;
 	ddev->device_prep_dma_cyclic = loongson2_cmc_dma_prep_dma_cyclic;
 	ddev->device_issue_pending = loongson2_cmc_dma_issue_pending;
-	ddev->device_synchronize = loongson2_cmc_dma_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_tx_status = loongson2_cmc_dma_tx_status;
 	ddev->device_terminate_all = loongson2_cmc_dma_terminate_all;
 

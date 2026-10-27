@@ -713,13 +713,6 @@ static int mdc_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void mdc_synchronize(struct dma_chan *chan)
-{
-	struct mdc_chan *mchan = to_mdc_chan(chan);
-
-	vchan_synchronize(&mchan->vc);
-}
-
 static int mdc_slave_config(struct dma_chan *chan,
 			    struct dma_slave_config *config)
 {
@@ -952,7 +945,7 @@ static int mdc_dma_probe(struct platform_device *pdev)
 	mdma->dma_dev.device_tx_status = mdc_tx_status;
 	mdma->dma_dev.device_issue_pending = mdc_issue_pending;
 	mdma->dma_dev.device_terminate_all = mdc_terminate_all;
-	mdma->dma_dev.device_synchronize = mdc_synchronize;
+	mdma->dma_dev.device_synchronize = vchan_dma_synchronize;
 	mdma->dma_dev.device_config = mdc_slave_config;
 
 	mdma->dma_dev.directions = BIT(DMA_DEV_TO_MEM) | BIT(DMA_MEM_TO_DEV);

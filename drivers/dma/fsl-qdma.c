@@ -1046,13 +1046,6 @@ static void fsl_qdma_issue_pending(struct dma_chan *chan)
 	spin_unlock_irqrestore(&fsl_queue->queue_lock, flags);
 }
 
-static void fsl_qdma_synchronize(struct dma_chan *chan)
-{
-	struct fsl_qdma_chan *fsl_chan = to_fsl_qdma_chan(chan);
-
-	vchan_synchronize(&fsl_chan->vchan);
-}
-
 static int fsl_qdma_terminate_all(struct dma_chan *chan)
 {
 	LIST_HEAD(head);
@@ -1222,7 +1215,7 @@ static int fsl_qdma_probe(struct platform_device *pdev)
 	fsl_qdma->dma_dev.device_tx_status = dma_cookie_status;
 	fsl_qdma->dma_dev.device_prep_dma_memcpy = fsl_qdma_prep_memcpy;
 	fsl_qdma->dma_dev.device_issue_pending = fsl_qdma_issue_pending;
-	fsl_qdma->dma_dev.device_synchronize = fsl_qdma_synchronize;
+	fsl_qdma->dma_dev.device_synchronize = vchan_dma_synchronize;
 	fsl_qdma->dma_dev.device_terminate_all = fsl_qdma_terminate_all;
 
 	ret = dma_set_mask(&pdev->dev, DMA_BIT_MASK(40));

@@ -1287,13 +1287,6 @@ static int stm32_mdma_terminate_all(struct dma_chan *c)
 	return 0;
 }
 
-static void stm32_mdma_synchronize(struct dma_chan *c)
-{
-	struct stm32_mdma_chan *chan = to_stm32_mdma_chan(c);
-
-	vchan_synchronize(&chan->vchan);
-}
-
 static int stm32_mdma_slave_config(struct dma_chan *c,
 				   struct dma_slave_config *config)
 {
@@ -1676,7 +1669,7 @@ static int stm32_mdma_probe(struct platform_device *pdev)
 	dd->device_pause = stm32_mdma_pause;
 	dd->device_resume = stm32_mdma_resume;
 	dd->device_terminate_all = stm32_mdma_terminate_all;
-	dd->device_synchronize = stm32_mdma_synchronize;
+	dd->device_synchronize = vchan_dma_synchronize;
 	dd->descriptor_reuse = true;
 
 	dd->src_addr_widths = BIT(DMA_SLAVE_BUSWIDTH_1_BYTE) |

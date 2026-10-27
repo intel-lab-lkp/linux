@@ -427,11 +427,6 @@ static int uniphier_xdmac_terminate_all(struct dma_chan *chan)
 	return ret;
 }
 
-static void uniphier_xdmac_synchronize(struct dma_chan *chan)
-{
-	vchan_synchronize(to_virt_chan(chan));
-}
-
 static void uniphier_xdmac_issue_pending(struct dma_chan *chan)
 {
 	struct virt_dma_chan *vc = to_virt_chan(chan);
@@ -518,7 +513,7 @@ static int uniphier_xdmac_probe(struct platform_device *pdev)
 	ddev->device_prep_slave_sg = uniphier_xdmac_prep_slave_sg;
 	ddev->device_config = uniphier_xdmac_slave_config;
 	ddev->device_terminate_all = uniphier_xdmac_terminate_all;
-	ddev->device_synchronize = uniphier_xdmac_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_tx_status = dma_cookie_status;
 	ddev->device_issue_pending = uniphier_xdmac_issue_pending;
 	INIT_LIST_HEAD(&ddev->channels);

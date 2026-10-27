@@ -313,11 +313,6 @@ static int milbeaut_hdmac_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void milbeaut_hdmac_synchronize(struct dma_chan *chan)
-{
-	vchan_synchronize(to_virt_chan(chan));
-}
-
 static enum dma_status milbeaut_hdmac_tx_status(struct dma_chan *chan,
 						dma_cookie_t cookie,
 						struct dma_tx_state *txstate)
@@ -499,7 +494,7 @@ static int milbeaut_hdmac_probe(struct platform_device *pdev)
 	ddev->device_resume = milbeaut_hdmac_chan_resume;
 	ddev->device_prep_slave_sg = milbeaut_hdmac_prep_slave_sg;
 	ddev->device_terminate_all = milbeaut_hdmac_terminate_all;
-	ddev->device_synchronize = milbeaut_hdmac_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_tx_status = milbeaut_hdmac_tx_status;
 	ddev->device_issue_pending = milbeaut_hdmac_issue_pending;
 	INIT_LIST_HEAD(&ddev->channels);

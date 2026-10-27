@@ -360,13 +360,6 @@ static int d350_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void d350_synchronize(struct dma_chan *chan)
-{
-	struct d350_chan *dch = to_d350_chan(chan);
-
-	vchan_synchronize(&dch->vc);
-}
-
 static u32 d350_desc_bytes(struct d350_desc *desc)
 {
 	return ((u32)desc->xsizehi << 16 | desc->xsize) << desc->tsz;
@@ -582,7 +575,7 @@ static int d350_probe(struct platform_device *pdev)
 	dmac->dma.device_pause = d350_pause;
 	dmac->dma.device_resume = d350_resume;
 	dmac->dma.device_terminate_all = d350_terminate_all;
-	dmac->dma.device_synchronize = d350_synchronize;
+	dmac->dma.device_synchronize = vchan_dma_synchronize;
 	dmac->dma.device_tx_status = d350_tx_status;
 	dmac->dma.device_issue_pending = d350_issue_pending;
 	INIT_LIST_HEAD(&dmac->dma.channels);

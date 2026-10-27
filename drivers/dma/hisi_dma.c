@@ -573,13 +573,6 @@ static int hisi_dma_terminate_all(struct dma_chan *c)
 	return 0;
 }
 
-static void hisi_dma_synchronize(struct dma_chan *c)
-{
-	struct hisi_dma_chan *chan = to_hisi_dma_chan(c);
-
-	vchan_synchronize(&chan->vc);
-}
-
 static int hisi_dma_alloc_qps_mem(struct hisi_dma_dev *hdma_dev)
 {
 	size_t sq_size = sizeof(struct hisi_dma_sqe) * hdma_dev->chan_depth;
@@ -830,7 +823,7 @@ static void hisi_dma_init_dma_dev(struct hisi_dma_dev *hdma_dev)
 	dma_dev->device_tx_status = hisi_dma_tx_status;
 	dma_dev->device_issue_pending = hisi_dma_issue_pending;
 	dma_dev->device_terminate_all = hisi_dma_terminate_all;
-	dma_dev->device_synchronize = hisi_dma_synchronize;
+	dma_dev->device_synchronize = vchan_dma_synchronize;
 	dma_dev->directions = BIT(DMA_MEM_TO_MEM);
 	dma_dev->dev = &hdma_dev->pdev->dev;
 	INIT_LIST_HEAD(&dma_dev->channels);

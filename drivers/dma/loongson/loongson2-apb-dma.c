@@ -494,18 +494,6 @@ static int ls2x_dma_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-/*
- * ls2x_dma_synchronize - Synchronizes the termination of transfers to the
- * current context.
- * @chan: channel
- */
-static void ls2x_dma_synchronize(struct dma_chan *chan)
-{
-	struct ls2x_dma_chan *lchan = to_ldma_chan(chan);
-
-	vchan_synchronize(&lchan->vchan);
-}
-
 static int ls2x_dma_pause(struct dma_chan *chan)
 {
 	struct ls2x_dma_chan *lchan = to_ldma_chan(chan);
@@ -634,7 +622,7 @@ static int ls2x_dma_probe(struct platform_device *pdev)
 	ddev->device_prep_dma_cyclic = ls2x_dma_prep_dma_cyclic;
 	ddev->device_config = ls2x_dma_slave_config;
 	ddev->device_terminate_all = ls2x_dma_terminate_all;
-	ddev->device_synchronize = ls2x_dma_synchronize;
+	ddev->device_synchronize = vchan_dma_synchronize;
 	ddev->device_pause = ls2x_dma_pause;
 	ddev->device_resume = ls2x_dma_resume;
 

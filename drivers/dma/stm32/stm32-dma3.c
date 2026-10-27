@@ -1545,13 +1545,6 @@ static int stm32_dma3_terminate_all(struct dma_chan *c)
 	return 0;
 }
 
-static void stm32_dma3_synchronize(struct dma_chan *c)
-{
-	struct stm32_dma3_chan *chan = to_stm32_dma3_chan(c);
-
-	vchan_synchronize(&chan->vchan);
-}
-
 static enum dma_status stm32_dma3_tx_status(struct dma_chan *c, dma_cookie_t cookie,
 					    struct dma_tx_state *txstate)
 {
@@ -1798,7 +1791,7 @@ static int stm32_dma3_probe(struct platform_device *pdev)
 	dma_dev->device_pause = stm32_dma3_pause;
 	dma_dev->device_resume = stm32_dma3_resume;
 	dma_dev->device_terminate_all = stm32_dma3_terminate_all;
-	dma_dev->device_synchronize = stm32_dma3_synchronize;
+	dma_dev->device_synchronize = vchan_dma_synchronize;
 	dma_dev->device_tx_status = stm32_dma3_tx_status;
 	dma_dev->device_issue_pending = stm32_dma3_issue_pending;
 

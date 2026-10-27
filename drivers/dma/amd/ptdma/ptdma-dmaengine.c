@@ -79,13 +79,6 @@ static void pt_free_chan_resources(struct dma_chan *dma_chan)
 	vchan_free_chan_resources(&chan->vc);
 }
 
-static void pt_synchronize(struct dma_chan *dma_chan)
-{
-	struct pt_dma_chan *chan = to_pt_chan(dma_chan);
-
-	vchan_synchronize(&chan->vc);
-}
-
 static void pt_do_cleanup(struct virt_dma_desc *vd)
 {
 	struct pt_dma_desc *desc = to_pt_desc(vd);
@@ -618,7 +611,7 @@ int pt_dmaengine_register(struct pt_device *pt)
 	dma_dev->device_pause = pt_pause;
 	dma_dev->device_resume = pt_resume;
 	dma_dev->device_terminate_all = pt_terminate_all;
-	dma_dev->device_synchronize = pt_synchronize;
+	dma_dev->device_synchronize = vchan_dma_synchronize;
 
 	if (ae4) {
 		for (i = 0; i < ae4->cmd_q_count; i++) {
