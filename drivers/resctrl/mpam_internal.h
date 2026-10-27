@@ -574,6 +574,7 @@ int mpam_fb_check_shared_buffer_size(struct mpam_msc *msc);
 #define MPAMCFG_MBW_MIN		0x0200  /* min mem-bw config */
 #define MPAMCFG_MBW_MAX		0x0208  /* max mem-bw config */
 #define MPAMCFG_MBW_WINWD	0x0220  /* mem-bw accounting window config */
+#define MPAMCFG_EN_FLAGS	0x0320  /* partid enable flags config */
 #define MPAMCFG_MBW_PBM		0x2000  /* mem-bw portion bitmap config */
 #define MPAMCFG_PRI		0x0400  /* priority partitioning config */
 #define MPAMCFG_MBW_PROP	0x0500  /* mem-bw stride config */
@@ -608,6 +609,7 @@ int mpam_fb_check_shared_buffer_size(struct mpam_msc *msc);
 #define MPAMF_IDR_HAS_RIS		BIT(32)
 #define MPAMF_IDR_HAS_EXTD_ESR		BIT(38)
 #define MPAMF_IDR_HAS_ESR		BIT(39)
+#define MPAMF_IDR_HAS_ENDIS		BIT(42)
 #define MPAMF_IDR_RIS_MAX		GENMASK(59, 56)
 
 /* MPAMF_MSMON_IDR - MPAM performance monitoring ID register */

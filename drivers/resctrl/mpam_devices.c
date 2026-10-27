@@ -1159,6 +1159,7 @@ static int mpam_msc_hw_probe(struct mpam_msc *msc)
 {
 	int ret;
 	u64 idr;
+	u32 en_flags;
 	u16 partid_max;
 	u8 ris_idx, pmg_max;
 	struct mpam_msc_ris *ris;
@@ -1199,6 +1200,21 @@ static int mpam_msc_hw_probe(struct mpam_msc *msc)
 			ret = mpam_msc_read_idr(msc, &idr);
 			if (ret)
 				return ret;
+
+			/*
+			 * Firmware must enable all PARTIDs before handing the
+			 * system to software that is unaware of EN_FLAGS, so
+			 * a disabled PARTID here means resctrl schemata
+			 * changes silently have no effect.
+			 */
+			if (FIELD_GET(MPAMF_IDR_HAS_ENDIS, idr)) {
+				u32 en_mask = GENMASK(FIELD_GET(MPAMF_IDR_PARTID_MAX, idr) % 32, 0);
+
+				ret = __mpam_read_reg(msc, MPAMCFG_EN_FLAGS, &en_flags);
+				if (!ret && (en_flags & en_mask) != en_mask)
+					dev_err_once(dev,
+						     "firmware left PARTIDs disabled, schemata changes will not take effect\n");
+			}
 		}
 
 		partid_max = FIELD_GET(MPAMF_IDR_PARTID_MAX, idr);
