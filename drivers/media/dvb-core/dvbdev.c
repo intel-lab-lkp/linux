@@ -518,7 +518,6 @@ int dvb_register_device(struct dvb_adapter *adap, struct dvb_device **pdvbdev,
 	dvbdev->id = id;
 	dvbdev->adapter = adap;
 	dvbdev->priv = priv;
-	dvbdev->fops = dvbdevfops;
 	init_waitqueue_head(&dvbdev->wait_queue);
 	dvbdevfops->owner = adap->module;
 	list_add_tail(&dvbdev->list_head, &adap->device_list);
@@ -537,10 +536,10 @@ int dvb_register_device(struct dvb_adapter *adap, struct dvb_device **pdvbdev,
 			kfree(new_node);
 		}
 		list_del(&dvbdev->list_head);
-		kfree(dvbdev);
 		*pdvbdev = NULL;
 		up_write(&minor_rwsem);
 		mutex_unlock(&dvbdev_register_lock);
+		dvb_device_put(dvbdev);
 		return -EINVAL;
 	}
 
@@ -556,11 +555,16 @@ int dvb_register_device(struct dvb_adapter *adap, struct dvb_device **pdvbdev,
 			kfree(dvbdevfops);
 			kfree(new_node);
 		}
+		down_write(&minor_rwsem);
+		dvb_minors[minor] = NULL;
+		up_write(&minor_rwsem);
 		dvb_media_device_free(dvbdev);
 		list_del(&dvbdev->list_head);
-		kfree(dvbdev);
 		*pdvbdev = NULL;
 		mutex_unlock(&dvbdev_register_lock);
+		/* drop the minors-table and the caller's references */
+		dvb_device_put(dvbdev);
+		dvb_device_put(dvbdev);
 		return ret;
 	}
 
@@ -575,13 +579,30 @@ int dvb_register_device(struct dvb_adapter *adap, struct dvb_device **pdvbdev,
 			kfree(dvbdevfops);
 			kfree(new_node);
 		}
+		down_write(&minor_rwsem);
+		dvb_minors[minor] = NULL;
+		up_write(&minor_rwsem);
 		dvb_media_device_free(dvbdev);
 		list_del(&dvbdev->list_head);
-		kfree(dvbdev);
 		*pdvbdev = NULL;
 		mutex_unlock(&dvbdev_register_lock);
+		/* drop the minors-table and the caller's references */
+		dvb_device_put(dvbdev);
+		dvb_device_put(dvbdev);
 		return PTR_ERR(clsdev);
 	}
+
+	/*
+	 * Publish the file operations only once every step that can fail
+	 * has completed.  Until then dvb_minors[minor] is just a
+	 * reservation: dvb_device_open() turns an entry whose fops is
+	 * still NULL into -ENODEV without taking a reference on it, so
+	 * the error paths above never free file operations that a
+	 * concurrent open() is about to use.
+	 */
+	down_write(&minor_rwsem);
+	dvbdev->fops = dvbdevfops;
+	up_write(&minor_rwsem);
 
 	dprintk("DVB: register adapter%d/%s%d @ minor: %i (0x%02x)\n",
 		adap->num, dnames[type], id, minor, minor);
@@ -598,7 +619,6 @@ void dvb_remove_device(struct dvb_device *dvbdev)
 
 	down_write(&minor_rwsem);
 	dvb_minors[dvbdev->minor] = NULL;
-	dvb_device_put(dvbdev);
 	up_write(&minor_rwsem);
 
 	dvb_media_device_free(dvbdev);
@@ -606,6 +626,13 @@ void dvb_remove_device(struct dvb_device *dvbdev)
 	device_destroy(dvb_class, MKDEV(DVB_MAJOR, dvbdev->minor));
 
 	list_del(&dvbdev->list_head);
+
+	/*
+	 * Drop the minors-table reference only after the last use of the
+	 * object above: should this be the last reference, freeing it any
+	 * earlier would turn those statements into a use-after-free.
+	 */
+	dvb_device_put(dvbdev);
 }
 EXPORT_SYMBOL(dvb_remove_device);
 
