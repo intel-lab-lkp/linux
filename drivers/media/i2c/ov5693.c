@@ -141,9 +141,6 @@ struct ov5693_device {
 	struct device *dev;
 	struct regmap *regmap;
 
-	/* Protect against concurrent changes to controls */
-	struct mutex lock;
-
 	struct gpio_desc *reset;
 	struct gpio_desc *powerdown;
 	struct regulator_bulk_data supplies[OV5693_NUM_SUPPLIES];
@@ -151,16 +148,6 @@ struct ov5693_device {
 
 	/* Gate the MIPI clock lane when idle (CSI-2 non-continuous clock) */
 	bool clock_ncont;
-
-	struct ov5693_mode {
-		struct v4l2_rect crop;
-		struct v4l2_mbus_framefmt format;
-		bool binning_x;
-		bool binning_y;
-		unsigned int inc_x_odd;
-		unsigned int inc_y_odd;
-		unsigned int vts;
-	} mode;
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -459,9 +446,10 @@ static int ov5693_analog_gain_configure(struct ov5693_device *ov5693, u32 gain)
 	return ret;
 }
 
-static int ov5693_vts_configure(struct ov5693_device *ov5693, u32 vblank)
+static int ov5693_vts_configure(struct ov5693_device *ov5693, u32 height,
+				u32 vblank)
 {
-	u16 vts = ov5693->mode.format.height + vblank;
+	u16 vts = height + vblank;
 	int ret = 0;
 
 	cci_write(ov5693->regmap, OV5693_TIMING_VTS_REG, vts, &ret);
@@ -483,13 +471,18 @@ static int ov5693_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ov5693_device *ov5693 =
 	    container_of(ctrl->handler, struct ov5693_device, ctrls.handler);
+	const struct v4l2_mbus_framefmt *format;
+	struct v4l2_subdev_state *state;
 	int ret = 0;
+
+	state = v4l2_subdev_get_locked_active_state(&ov5693->sd);
+	format = v4l2_subdev_state_get_format(state, 0);
 
 	/* If VBLANK is altered we need to update exposure to compensate */
 	if (ctrl->id == V4L2_CID_VBLANK) {
 		int exposure_max;
 
-		exposure_max = ov5693->mode.format.height + ctrl->val -
+		exposure_max = format->height + ctrl->val -
 			       OV5693_INTEGRATION_TIME_MARGIN;
 		__v4l2_ctrl_modify_range(ov5693->ctrls.exposure,
 					 ov5693->ctrls.exposure->minimum,
@@ -520,7 +513,7 @@ static int ov5693_s_ctrl(struct v4l2_ctrl *ctrl)
 		ret = ov5693_flip_vert_configure(ov5693, !!ctrl->val);
 		break;
 	case V4L2_CID_VBLANK:
-		ret = ov5693_vts_configure(ov5693, ctrl->val);
+		ret = ov5693_vts_configure(ov5693, format->height, ctrl->val);
 		break;
 	case V4L2_CID_TEST_PATTERN:
 		ret = ov5693_test_pattern_configure(ov5693, ctrl->val);
@@ -557,60 +550,70 @@ static const struct v4l2_ctrl_ops ov5693_ctrl_ops = {
 
 /* System Control Functions */
 
-static int ov5693_mode_configure(struct ov5693_device *ov5693)
+static int ov5693_mode_configure(struct ov5693_device *ov5693,
+				 struct v4l2_subdev_state *state)
 {
-	const struct ov5693_mode *mode = &ov5693->mode;
+	const struct v4l2_mbus_framefmt *format;
+	const struct v4l2_rect *crop;
+	unsigned int inc_x_odd, inc_y_odd;
+	bool binning_x, binning_y;
 	int ret = 0;
 
+	format = v4l2_subdev_state_get_format(state, 0);
+	crop = v4l2_subdev_state_get_crop(state, 0);
+
+	binning_x = format->width < crop->width;
+	binning_y = format->height < crop->height;
+	inc_x_odd = binning_x ? 3 : 1;
+	inc_y_odd = binning_y ? 3 : 1;
+
 	/* Crop Start X */
-	cci_write(ov5693->regmap, OV5693_CROP_START_X_REG, mode->crop.left,
-		  &ret);
+	cci_write(ov5693->regmap, OV5693_CROP_START_X_REG, crop->left, &ret);
 
 	/* Offset X */
 	cci_write(ov5693->regmap, OV5693_OFFSET_START_X_REG, 0, &ret);
 
 	/* Output Size X */
-	cci_write(ov5693->regmap, OV5693_OUTPUT_SIZE_X_REG, mode->format.width,
+	cci_write(ov5693->regmap, OV5693_OUTPUT_SIZE_X_REG, format->width,
 		  &ret);
 
 	/* Crop End X */
 	cci_write(ov5693->regmap, OV5693_CROP_END_X_REG,
-		  mode->crop.left + mode->crop.width, &ret);
+		  crop->left + crop->width, &ret);
 
 	/* Horizontal Total Size */
 	cci_write(ov5693->regmap, OV5693_TIMING_HTS_REG, OV5693_FIXED_PPL,
 		  &ret);
 
 	/* Crop Start Y */
-	cci_write(ov5693->regmap, OV5693_CROP_START_Y_REG, mode->crop.top,
-		  &ret);
+	cci_write(ov5693->regmap, OV5693_CROP_START_Y_REG, crop->top, &ret);
 
 	/* Offset Y */
 	cci_write(ov5693->regmap, OV5693_OFFSET_START_Y_REG, 0, &ret);
 
 	/* Output Size Y */
-	cci_write(ov5693->regmap, OV5693_OUTPUT_SIZE_Y_REG, mode->format.height,
+	cci_write(ov5693->regmap, OV5693_OUTPUT_SIZE_Y_REG, format->height,
 		  &ret);
 
 	/* Crop End Y */
 	cci_write(ov5693->regmap, OV5693_CROP_END_Y_REG,
-		  mode->crop.top + mode->crop.height, &ret);
+		  crop->top + crop->height, &ret);
 
 	/* Subsample X increase */
 	cci_write(ov5693->regmap, OV5693_SUB_INC_X_REG,
-		  ((mode->inc_x_odd << 4) & 0xf0) | 0x01, &ret);
+		  ((inc_x_odd << 4) & 0xf0) | 0x01, &ret);
 	/* Subsample Y increase */
 	cci_write(ov5693->regmap, OV5693_SUB_INC_Y_REG,
-		  ((mode->inc_y_odd << 4) & 0xf0) | 0x01, &ret);
+		  ((inc_y_odd << 4) & 0xf0) | 0x01, &ret);
 
 	/* Binning */
 	cci_update_bits(ov5693->regmap, OV5693_FORMAT1_REG,
 			OV5693_FORMAT1_VBIN_EN,
-			mode->binning_y ? OV5693_FORMAT1_VBIN_EN : 0, &ret);
+			binning_y ? OV5693_FORMAT1_VBIN_EN : 0, &ret);
 
 	cci_update_bits(ov5693->regmap, OV5693_FORMAT2_REG,
 			OV5693_FORMAT2_HBIN_EN,
-			mode->binning_x ? OV5693_FORMAT2_HBIN_EN : 0, &ret);
+			binning_x ? OV5693_FORMAT2_HBIN_EN : 0, &ret);
 
 	return ret;
 }
@@ -662,11 +665,6 @@ static int ov5693_sensor_init(struct ov5693_device *ov5693)
 	if (ret)
 		return dev_err_probe(ov5693->dev, ret,
 				     "global settings error\n");
-
-	ret = ov5693_mode_configure(ov5693);
-	if (ret)
-		return dev_err_probe(ov5693->dev, ret,
-				     "mode configure error\n");
 
 	ret = ov5693_enable_streaming(ov5693, false);
 	if (ret)
@@ -732,24 +730,16 @@ static int __maybe_unused ov5693_sensor_resume(struct device *dev)
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
 	int ret;
 
-	mutex_lock(&ov5693->lock);
-
 	ret = ov5693_sensor_powerup(ov5693);
 	if (ret)
-		goto out_unlock;
+		return ret;
 
 	ret = ov5693_sensor_init(ov5693);
 	if (ret) {
 		dev_err(dev, "ov5693 sensor init failure\n");
-		goto err_power;
+		ov5693_sensor_powerdown(ov5693);
 	}
 
-	goto out_unlock;
-
-err_power:
-	ov5693_sensor_powerdown(ov5693);
-out_unlock:
-	mutex_unlock(&ov5693->lock);
 	return ret;
 }
 
@@ -786,47 +776,6 @@ static unsigned int __ov5693_calc_vts(u32 height)
 	return ALIGN_DOWN(OV5693_PIXEL_RATE / OV5693_FIXED_PPL / tgt_fps, 2);
 }
 
-static struct v4l2_mbus_framefmt *
-__ov5693_get_pad_format(struct ov5693_device *ov5693,
-			struct v4l2_subdev_state *state,
-			unsigned int pad, enum v4l2_subdev_format_whence which)
-{
-	switch (which) {
-	case V4L2_SUBDEV_FORMAT_TRY:
-		return v4l2_subdev_state_get_format(state, pad);
-	case V4L2_SUBDEV_FORMAT_ACTIVE:
-		return &ov5693->mode.format;
-	default:
-		return NULL;
-	}
-}
-
-static struct v4l2_rect *
-__ov5693_get_pad_crop(struct ov5693_device *ov5693,
-		      struct v4l2_subdev_state *state,
-		      unsigned int pad, enum v4l2_subdev_format_whence which)
-{
-	switch (which) {
-	case V4L2_SUBDEV_FORMAT_TRY:
-		return v4l2_subdev_state_get_crop(state, pad);
-	case V4L2_SUBDEV_FORMAT_ACTIVE:
-		return &ov5693->mode.crop;
-	}
-
-	return NULL;
-}
-
-static int ov5693_get_fmt(struct v4l2_subdev *sd,
-			  struct v4l2_subdev_state *state,
-			  struct v4l2_subdev_format *format)
-{
-	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
-
-	format->format = ov5693->mode.format;
-
-	return 0;
-}
-
 static int ov5693_set_fmt(struct v4l2_subdev *sd,
 			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *state,
@@ -838,9 +787,10 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
 	unsigned int hratio, vratio;
 	unsigned int width, height;
 	unsigned int hblank;
+	unsigned int vts;
 	int exposure_max;
 
-	crop = __ov5693_get_pad_crop(ov5693, state, format->pad, format->which);
+	crop = v4l2_subdev_state_get_crop(state, format->pad);
 
 	/*
 	 * Align to two to simplify the binning calculations below, and clamp
@@ -860,8 +810,7 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
 	vratio = clamp_t(unsigned int,
 			 DIV_ROUND_CLOSEST(crop->height, height), 1, 2);
 
-	fmt = __ov5693_get_pad_format(ov5693, state, format->pad,
-				      format->which);
+	fmt = v4l2_subdev_state_get_format(state, format->pad);
 
 	fmt->width = crop->width / hratio;
 	fmt->height = crop->height / vratio;
@@ -872,34 +821,25 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
 	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
 		return 0;
 
-	mutex_lock(&ov5693->lock);
-
-	ov5693->mode.binning_x = hratio > 1;
-	ov5693->mode.inc_x_odd = hratio > 1 ? 3 : 1;
-	ov5693->mode.binning_y = vratio > 1;
-	ov5693->mode.inc_y_odd = vratio > 1 ? 3 : 1;
-
-	ov5693->mode.vts = __ov5693_calc_vts(fmt->height);
+	vts = __ov5693_calc_vts(fmt->height);
 
 	__v4l2_ctrl_modify_range(ov5693->ctrls.vblank,
 				 OV5693_TIMING_MIN_VTS,
 				 OV5693_TIMING_MAX_VTS - fmt->height,
-				 1, ov5693->mode.vts - fmt->height);
-	__v4l2_ctrl_s_ctrl(ov5693->ctrls.vblank,
-			   ov5693->mode.vts - fmt->height);
+				 1, vts - fmt->height);
+	__v4l2_ctrl_s_ctrl(ov5693->ctrls.vblank, vts - fmt->height);
 
 	hblank = OV5693_FIXED_PPL - fmt->width;
 	__v4l2_ctrl_modify_range(ov5693->ctrls.hblank, hblank, hblank, 1,
 				 hblank);
 
-	exposure_max = ov5693->mode.vts - OV5693_INTEGRATION_TIME_MARGIN;
+	exposure_max = vts - OV5693_INTEGRATION_TIME_MARGIN;
 	__v4l2_ctrl_modify_range(ov5693->ctrls.exposure,
 				 ov5693->ctrls.exposure->minimum, exposure_max,
 				 ov5693->ctrls.exposure->step,
 				 min(ov5693->ctrls.exposure->val,
 				     exposure_max));
 
-	mutex_unlock(&ov5693->lock);
 	return 0;
 }
 
@@ -908,14 +848,9 @@ static int ov5693_get_selection(struct v4l2_subdev *sd,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
-	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
-
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
-		mutex_lock(&ov5693->lock);
-		sel->r = *__ov5693_get_pad_crop(ov5693, state, sel->pad,
-						sel->which);
-		mutex_unlock(&ov5693->lock);
+		sel->r = *v4l2_subdev_state_get_crop(state, sel->pad);
 		break;
 	case V4L2_SEL_TGT_NATIVE_SIZE:
 		sel->r.top = 0;
@@ -942,7 +877,6 @@ static int ov5693_set_selection(struct v4l2_subdev *sd,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
-	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
 	struct v4l2_mbus_framefmt *format;
 	struct v4l2_rect *__crop;
 	struct v4l2_rect rect;
@@ -970,15 +904,14 @@ static int ov5693_set_selection(struct v4l2_subdev *sd,
 	rect.height = min_t(unsigned int, rect.height,
 			    OV5693_NATIVE_HEIGHT - rect.top);
 
-	__crop = __ov5693_get_pad_crop(ov5693, state, sel->pad, sel->which);
+	__crop = v4l2_subdev_state_get_crop(state, sel->pad);
 
 	if (rect.width != __crop->width || rect.height != __crop->height) {
 		/*
 		 * Reset the output image size if the crop rectangle size has
 		 * been modified.
 		 */
-		format = __ov5693_get_pad_format(ov5693, state, sel->pad,
-						 sel->which);
+		format = v4l2_subdev_state_get_format(state, sel->pad);
 		format->width = rect.width;
 		format->height = rect.height;
 	}
@@ -992,26 +925,27 @@ static int ov5693_set_selection(struct v4l2_subdev *sd,
 static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+	struct v4l2_subdev_state *state;
 	int ret;
+
+	state = v4l2_subdev_lock_and_get_active_state(sd);
 
 	if (enable) {
 		ret = pm_runtime_resume_and_get(ov5693->dev);
 		if (ret)
-			return ret;
+			goto unlock;
 
-		mutex_lock(&ov5693->lock);
-		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
-		if (ret) {
-			mutex_unlock(&ov5693->lock);
+		ret = ov5693_mode_configure(ov5693, state);
+		if (ret)
 			goto err_power_down;
-		}
+
+		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
+		if (ret)
+			goto err_power_down;
 
 		ret = ov5693_enable_streaming(ov5693, true);
-		mutex_unlock(&ov5693->lock);
 	} else {
-		mutex_lock(&ov5693->lock);
 		ret = ov5693_enable_streaming(ov5693, false);
-		mutex_unlock(&ov5693->lock);
 	}
 	if (ret)
 		goto err_power_down;
@@ -1019,9 +953,13 @@ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
 	if (!enable)
 		pm_runtime_put(ov5693->dev);
 
+	v4l2_subdev_unlock_state(state);
+
 	return 0;
 err_power_down:
 	pm_runtime_put_noidle(ov5693->dev);
+unlock:
+	v4l2_subdev_unlock_state(state);
 	return ret;
 }
 
@@ -1030,7 +968,9 @@ static int ov5693_get_frame_interval(struct v4l2_subdev *sd,
 				     struct v4l2_subdev_frame_interval *interval)
 {
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
-	unsigned int framesize = OV5693_FIXED_PPL * (ov5693->mode.format.height +
+	const struct v4l2_mbus_framefmt *format =
+		v4l2_subdev_state_get_format(sd_state, 0);
+	unsigned int framesize = OV5693_FIXED_PPL * (format->height +
 				 ov5693->ctrls.vblank->val);
 	unsigned int fps = DIV_ROUND_CLOSEST(OV5693_PIXEL_RATE, framesize);
 
@@ -1063,15 +1003,12 @@ static int ov5693_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_frame_size_enum *fse)
 {
-	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
 	struct v4l2_rect *__crop;
 
 	if (fse->index > 1 || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
 		return -EINVAL;
 
-	__crop = __ov5693_get_pad_crop(ov5693, state, fse->pad, fse->which);
-	if (!__crop)
-		return -EINVAL;
+	__crop = v4l2_subdev_state_get_crop(state, fse->pad);
 
 	fse->min_width = __crop->width / (fse->index + 1);
 	fse->min_height = __crop->height / (fse->index + 1);
@@ -1088,7 +1025,7 @@ static const struct v4l2_subdev_video_ops ov5693_video_ops = {
 static const struct v4l2_subdev_pad_ops ov5693_pad_ops = {
 	.enum_mbus_code = ov5693_enum_mbus_code,
 	.enum_frame_size = ov5693_enum_frame_size,
-	.get_fmt = ov5693_get_fmt,
+	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = ov5693_set_fmt,
 	.get_selection = ov5693_get_selection,
 	.set_selection = ov5693_set_selection,
@@ -1100,6 +1037,19 @@ static const struct v4l2_subdev_ops ov5693_ops = {
 	.pad = &ov5693_pad_ops,
 };
 
+static int ov5693_init_state(struct v4l2_subdev *sd,
+			     struct v4l2_subdev_state *state)
+{
+	*v4l2_subdev_state_get_crop(state, 0) = ov5693_default_crop;
+	*v4l2_subdev_state_get_format(state, 0) = ov5693_default_fmt;
+
+	return 0;
+}
+
+static const struct v4l2_subdev_internal_ops ov5693_internal_ops = {
+	.init_state = ov5693_init_state,
+};
+
 /* Sensor and Driver Configuration Functions */
 
 static int ov5693_init_controls(struct ov5693_device *ov5693)
@@ -1107,10 +1057,14 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 	const struct v4l2_ctrl_ops *ops = &ov5693_ctrl_ops;
 	struct ov5693_v4l2_ctrls *ctrls = &ov5693->ctrls;
 	struct v4l2_fwnode_device_properties props;
+	const struct v4l2_mbus_framefmt *format = &ov5693_default_fmt;
 	int vblank_max, vblank_def;
 	int exposure_max;
+	unsigned int vts;
 	int hblank;
 	int ret;
+
+	vts = __ov5693_calc_vts(format->height);
 
 	ret = v4l2_ctrl_handler_init(&ctrls->handler, 12);
 	if (ret)
@@ -1130,7 +1084,7 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 					      OV5693_PIXEL_RATE);
 
 	/* Exposure */
-	exposure_max = ov5693->mode.vts - OV5693_INTEGRATION_TIME_MARGIN;
+	exposure_max = vts - OV5693_INTEGRATION_TIME_MARGIN;
 	ctrls->exposure = v4l2_ctrl_new_std(&ctrls->handler, ops,
 					    V4L2_CID_EXPOSURE,
 					    OV5693_EXPOSURE_MIN, exposure_max,
@@ -1158,7 +1112,7 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 	ctrls->vflip = v4l2_ctrl_new_std(&ctrls->handler, ops,
 					 V4L2_CID_VFLIP, 0, 1, 1, 0);
 
-	hblank = OV5693_FIXED_PPL - ov5693->mode.format.width;
+	hblank = OV5693_FIXED_PPL - format->width;
 	ctrls->hblank = v4l2_ctrl_new_std(&ctrls->handler, ops,
 					  V4L2_CID_HBLANK, hblank,
 					  hblank, 1, hblank);
@@ -1166,8 +1120,8 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 	if (ctrls->hblank)
 		ctrls->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	vblank_max = OV5693_TIMING_MAX_VTS - ov5693->mode.format.height;
-	vblank_def = ov5693->mode.vts - ov5693->mode.format.height;
+	vblank_max = OV5693_TIMING_MAX_VTS - format->height;
+	vblank_def = vts - format->height;
 	ctrls->vblank = v4l2_ctrl_new_std(&ctrls->handler, ops,
 					  V4L2_CID_VBLANK,
 					  OV5693_TIMING_MIN_VTS,
@@ -1195,8 +1149,6 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 	if (ret)
 		goto err_free_handler;
 
-	/* Use same lock for controls as for everything else. */
-	ctrls->handler.lock = &ov5693->lock;
 	ov5693->sd.ctrl_handler = &ctrls->handler;
 
 	return 0;
@@ -1312,9 +1264,8 @@ static int ov5693_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	mutex_init(&ov5693->lock);
-
 	v4l2_i2c_subdev_init(&ov5693->sd, client, &ov5693_ops);
+	ov5693->sd.internal_ops = &ov5693_internal_ops;
 
 	ov5693->xvclk = devm_v4l2_sensor_clk_get(&client->dev, "xvclk");
 	if (IS_ERR(ov5693->xvclk))
@@ -1340,10 +1291,6 @@ static int ov5693_probe(struct i2c_client *client)
 	ov5693->pad.flags = MEDIA_PAD_FL_SOURCE;
 	ov5693->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
 
-	ov5693->mode.crop = ov5693_default_crop;
-	ov5693->mode.format = ov5693_default_fmt;
-	ov5693->mode.vts = __ov5693_calc_vts(ov5693->mode.format.height);
-
 	ret = ov5693_init_controls(ov5693);
 	if (ret)
 		return ret;
@@ -1351,6 +1298,11 @@ static int ov5693_probe(struct i2c_client *client)
 	ret = media_entity_pads_init(&ov5693->sd.entity, 1, &ov5693->pad);
 	if (ret)
 		goto err_ctrl_handler_free;
+
+	ov5693->sd.state_lock = ov5693->ctrls.handler.lock;
+	ret = v4l2_subdev_init_finalize(&ov5693->sd);
+	if (ret)
+		goto err_media_entity_cleanup;
 
 	/*
 	 * We need the driver to work in the event that pm runtime is disable in
@@ -1361,7 +1313,7 @@ static int ov5693_probe(struct i2c_client *client)
 
 	ret = ov5693_sensor_powerup(ov5693);
 	if (ret)
-		goto err_media_entity_cleanup;
+		goto err_subdev_cleanup;
 
 	ret = ov5693_detect(ov5693);
 	if (ret)
@@ -1389,6 +1341,8 @@ err_pm_runtime:
 	pm_runtime_put_noidle(&client->dev);
 err_powerdown:
 	ov5693_sensor_powerdown(ov5693);
+err_subdev_cleanup:
+	v4l2_subdev_cleanup(&ov5693->sd);
 err_media_entity_cleanup:
 	media_entity_cleanup(&ov5693->sd.entity);
 err_ctrl_handler_free:
@@ -1403,9 +1357,9 @@ static void ov5693_remove(struct i2c_client *client)
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
 
 	v4l2_async_unregister_subdev(sd);
+	v4l2_subdev_cleanup(sd);
 	media_entity_cleanup(&ov5693->sd.entity);
 	v4l2_ctrl_handler_free(&ov5693->ctrls.handler);
-	mutex_destroy(&ov5693->lock);
 
 	/*
 	 * Disable runtime PM. In case runtime PM is disabled in the kernel,
