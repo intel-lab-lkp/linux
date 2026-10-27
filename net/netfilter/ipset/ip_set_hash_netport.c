@@ -219,7 +219,7 @@ hash_netport4_uadt(struct ip_set *set, struct nlattr *tb[],
 	}
 
 	port = port_to = ntohs(e.port);
-	if (tb[IPSET_ATTR_PORT_TO]) {
+	if (with_ports) {
 		port_to = ip_set_get_h16(tb[IPSET_ATTR_PORT_TO]);
 		if (port_to < port)
 			swap(port, port_to);
