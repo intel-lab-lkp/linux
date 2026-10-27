@@ -8,6 +8,7 @@
 #include <linux/export.h>
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
+#include <linux/irq.h>
 #include <linux/spi/spi.h>
 #include <linux/gpio/machine.h>
 #include <linux/gpio/property.h>
@@ -462,6 +463,9 @@ static int __init wlf_gf_module_register(void)
 {
 	if (!soc_is_s3c64xx())
 		return 0;
+
+	irqd_set_trigger_type(irq_get_irq_data(S3C_EINT(4)),
+			      IRQ_TYPE_EDGE_FALLING);
 
 	return i2c_add_driver(&wlf_gf_module_driver);
 }
