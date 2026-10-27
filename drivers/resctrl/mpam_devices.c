@@ -2423,6 +2423,7 @@ static void mpam_msc_destroy(struct mpam_msc *msc)
 	list_del_rcu(&msc->all_msc_list);
 	synchronize_srcu(&mpam_srcu);
 	mpam_pcc_chan_put(msc->pcc_chan);
+	free_percpu(msc->error_dev_id);
 	platform_set_drvdata(pdev, NULL);
 
 	add_to_garbage(msc);
