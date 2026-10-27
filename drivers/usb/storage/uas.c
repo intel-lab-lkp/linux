@@ -9,6 +9,7 @@
  */
 
 #include <linux/blkdev.h>
+#include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/module.h>
@@ -62,6 +63,7 @@ enum {
 	DATA_OUT_URB_INFLIGHT   = BIT(10),
 	COMMAND_ABORTED         = BIT(11),
 	IS_IN_WORK_LIST         = BIT(12),
+	COMMAND_NO_RETRY        = BIT(13),
 };
 
 /* Overrides scsi_pointer */
@@ -119,6 +121,9 @@ static void uas_do_work(struct work_struct *work)
 		if (!(cmdinfo->state & IS_IN_WORK_LIST))
 			continue;
 
+		if (cmdinfo->state & COMMAND_NO_RETRY)
+			continue;
+
 		err = uas_submit_urbs(cmnd, cmnd->device->hostdata);
 		if (!err)
 			cmdinfo->state &= ~IS_IN_WORK_LIST;
@@ -147,7 +152,8 @@ static void uas_add_work(struct scsi_cmnd *cmnd)
 
 	lockdep_assert_held(&devinfo->lock);
 	cmdinfo->state |= IS_IN_WORK_LIST;
-	queue_work(workqueue, &devinfo->work);
+	if (!(cmdinfo->state & COMMAND_NO_RETRY))
+		queue_work(workqueue, &devinfo->work);
 }
 
 static void uas_zap_pending(struct uas_dev_info *devinfo, int result)
@@ -264,6 +270,10 @@ static void uas_xfer_data(struct urb *urb, struct scsi_cmnd *cmnd,
 {
 	struct uas_cmd_info *cmdinfo = scsi_cmd_priv(cmnd);
 	int err;
+
+	if ((cmdinfo->state & (COMMAND_NO_RETRY | IS_IN_WORK_LIST)) ==
+	    (COMMAND_NO_RETRY | IS_IN_WORK_LIST))
+		return;
 
 	cmdinfo->state |= direction | SUBMIT_STATUS_URB;
 	err = uas_submit_urbs(cmnd, cmnd->device->hostdata);
@@ -1211,15 +1221,70 @@ static int uas_reset_resume(struct usb_interface *intf)
 	return 0;
 }
 
+static void uas_pre_disconnect(struct usb_interface *intf)
+{
+	struct Scsi_Host *shost = usb_get_intfdata(intf);
+	struct uas_dev_info *devinfo = (struct uas_dev_info *)shost->hostdata;
+	struct uas_cmd_info *cmdinfo;
+	unsigned long flags, start_time;
+	int i;
+
+	spin_lock_irqsave(&devinfo->lock, flags);
+	for (i = 0; i < devinfo->qdepth; i++) {
+		if (!devinfo->cmnd[i])
+			continue;
+		cmdinfo = scsi_cmd_priv(devinfo->cmnd[i]);
+		cmdinfo->state |= COMMAND_NO_RETRY;
+	}
+	spin_unlock_irqrestore(&devinfo->lock, flags);
+
+	start_time = jiffies;
+	for (;;) {
+		if (READ_ONCE(devinfo->udev->state) == USB_STATE_NOTATTACHED)
+			return;
+
+		spin_lock_irqsave(&devinfo->lock, flags);
+		for (i = 0; i < devinfo->qdepth; i++) {
+			if (!devinfo->cmnd[i])
+				continue;
+			cmdinfo = scsi_cmd_priv(devinfo->cmnd[i]);
+			if ((cmdinfo->state &
+			     (COMMAND_NO_RETRY | IS_IN_WORK_LIST)) !=
+			    (COMMAND_NO_RETRY | IS_IN_WORK_LIST))
+				break;
+		}
+		spin_unlock_irqrestore(&devinfo->lock, flags);
+
+		if (i >= devinfo->qdepth)
+			return;
+		if (time_after(jiffies, start_time + 5 * HZ))
+			break;
+
+		msleep(20);
+	}
+
+	shost_printk(KERN_ERR, shost, "%s: timed out\n", __func__);
+}
+
 static void uas_disconnect(struct usb_interface *intf)
 {
 	struct Scsi_Host *shost = usb_get_intfdata(intf);
 	struct uas_dev_info *devinfo = (struct uas_dev_info *)shost->hostdata;
 	unsigned long flags;
 
+	cancel_work(&devinfo->scan_work);
+
+	spin_lock_irqsave(&shost->host_lock, flags);
+	scsi_block_requests(shost);
+	spin_unlock_irqrestore(&shost->host_lock, flags);
+
+	uas_pre_disconnect(intf);
+
 	spin_lock_irqsave(&devinfo->lock, flags);
 	devinfo->resetting = 1;
 	spin_unlock_irqrestore(&devinfo->lock, flags);
+
+	scsi_unblock_requests(shost);
 
 	cancel_work_sync(&devinfo->work);
 	usb_kill_anchored_urbs(&devinfo->cmd_urbs);
@@ -1260,6 +1325,7 @@ static void uas_shutdown(struct usb_interface *intf)
 
 static struct usb_driver uas_driver = {
 	.name = "uas",
+	.soft_unbind = 1,
 	.probe = uas_probe,
 	.disconnect = uas_disconnect,
 	.pre_reset = uas_pre_reset,
