@@ -122,11 +122,16 @@ EXPORT_SYMBOL_GPL(soc_attr_read_machine);
 
 static struct soc_device_attribute *early_soc_dev_attr;
 
-struct soc_device *soc_device_register(struct soc_device_attribute *soc_dev_attr)
+static struct soc_device *
+__soc_device_register(struct soc_device_attribute *soc_dev_attr,
+		      bool allow_defer)
 {
 	struct soc_device *soc_dev;
 	const struct attribute_group **soc_attr_groups;
 	int ret;
+
+	if (!soc_bus_registered && !allow_defer)
+		return ERR_PTR(-EPROBE_DEFER);
 
 	soc_attr_read_machine(soc_dev_attr);
 
@@ -179,7 +184,19 @@ out2:
 out1:
 	return ERR_PTR(ret);
 }
+
+struct soc_device *soc_device_register(struct soc_device_attribute *soc_dev_attr)
+{
+	return __soc_device_register(soc_dev_attr, true);
+}
 EXPORT_SYMBOL_GPL(soc_device_register);
+
+struct soc_device *
+soc_device_register_nodefer(struct soc_device_attribute *soc_dev_attr)
+{
+	return __soc_device_register(soc_dev_attr, false);
+}
+EXPORT_SYMBOL_GPL(soc_device_register_nodefer);
 
 /* Ensure soc_dev->attr is freed after calling soc_device_unregister. */
 void soc_device_unregister(struct soc_device *soc_dev)

@@ -26,8 +26,26 @@ struct soc_device_attribute {
  * - %NULL if the SoC bus is not yet registered;
  * - on success, the newly allocated &struct soc_device pointer;
  * - on failure, a negative error code as an ERR_PTR().
+ *
+ * If this function returns %NULL, it retains @soc_plat_dev_attr for deferred
+ * registration. The caller must keep it and all data it points to valid.
  */
 struct soc_device *soc_device_register(
+	struct soc_device_attribute *soc_plat_dev_attr);
+
+/**
+ * soc_device_register_nodefer - register SoC as a device without deferring
+ * @soc_plat_dev_attr: Attributes passed from platform to be attributed to a SoC
+ *
+ * Unlike soc_device_register(), this function never returns %NULL. It retains
+ * @soc_plat_dev_attr only when it returns a valid &struct soc_device pointer.
+ *
+ * Returns:
+ * - on success, the newly allocated &struct soc_device pointer;
+ * - if the SoC bus is unavailable, ERR_PTR(-EPROBE_DEFER);
+ * - on other failures, a negative error code as an ERR_PTR().
+ */
+struct soc_device *soc_device_register_nodefer(
 	struct soc_device_attribute *soc_plat_dev_attr);
 
 /**

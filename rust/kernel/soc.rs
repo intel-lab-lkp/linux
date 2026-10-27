@@ -122,10 +122,11 @@ impl Registration {
                 // * The struct provided through attr is backed by pinned data next to it,
                 //   so as long as attr lives, the strings pointed to by the struct will too.
                 // * `attr` is pinned, so the pinned data won't move.
-                // * If it returns a device, and so others may try to read this data, by
-                //   caller invariant, `attr` won't be released until the device is.
+                // * `soc_device_register_nodefer` only retains the attribute pointer when it
+                //   returns a device. By caller invariant, `attr` won't be released until that
+                //   device is unregistered.
                 let raw_soc = error::from_err_ptr(unsafe {
-                    bindings::soc_device_register(attr.as_mut_ptr())
+                    bindings::soc_device_register_nodefer(attr.as_mut_ptr())
                 })?;
 
                 NonNull::new(raw_soc).ok_or(EINVAL)?
