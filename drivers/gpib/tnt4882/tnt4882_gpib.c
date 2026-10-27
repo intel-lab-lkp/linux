@@ -46,6 +46,7 @@ struct tnt4882_priv {
 	struct mite_struct *mite;
 	struct pnp_dev *pnp_dev;
 	unsigned int irq;
+	unsigned int iosize;	// size of the PCMCIA I/O window
 	unsigned short imr0_bits;
 	unsigned short imr3_bits;
 	unsigned short auxg_bits;	// bits written to auxiliary register G
@@ -1066,6 +1067,7 @@ static int ni_isa_attach_common(struct gpib_board *board, const struct gpib_boar
 	// allocate ioports
 	if (!request_region(iobase, atgpib_iosize, "atgpib"))
 		return -EBUSY;
+	nec_priv->iobase = iobase;
 
 	nec_priv->mmiobase = ioport_map(iobase, atgpib_iosize);
 	if (!nec_priv->mmiobase)
@@ -1106,7 +1108,7 @@ static void ni_isa_detach(struct gpib_board *board)
 
 	if (tnt_priv) {
 		nec_priv = &tnt_priv->nec7210_priv;
-		if (nec_priv->iobase)
+		if (nec_priv->mmiobase)
 			tnt4882_board_reset(tnt_priv, board);
 		if (tnt_priv->irq)
 			free_irq(tnt_priv->irq, board);
@@ -1708,8 +1710,6 @@ static void __exit exit_ni_gpib_cs(void)
 	pcmcia_unregister_driver(&ni_gpib_cs_driver);
 }
 
-static const int pcmcia_gpib_iosize = 32;
-
 static int ni_pcmcia_attach(struct gpib_board *board, const struct gpib_board_config *config)
 {
 	struct local_info_t *info;
@@ -1740,6 +1740,8 @@ static int ni_pcmcia_attach(struct gpib_board *board, const struct gpib_board_co
 	if (!request_region(curr_dev->resource[0]->start, resource_size(curr_dev->resource[0]),
 			    DRV_NAME))
 		return -ENOMEM;
+	nec_priv->iobase = curr_dev->resource[0]->start;
+	tnt_priv->iosize = resource_size(curr_dev->resource[0]);
 
 	nec_priv->mmiobase = ioport_map(curr_dev->resource[0]->start,
 					resource_size(curr_dev->resource[0]));
@@ -1766,14 +1768,14 @@ static void ni_pcmcia_detach(struct gpib_board *board)
 
 	if (tnt_priv) {
 		nec_priv = &tnt_priv->nec7210_priv;
+		if (nec_priv->mmiobase)
+			tnt4882_board_reset(tnt_priv, board);
 		if (tnt_priv->irq)
 			free_irq(tnt_priv->irq, board);
 		if (nec_priv->mmiobase)
 			ioport_unmap(nec_priv->mmiobase);
-		if (nec_priv->iobase) {
-			tnt4882_board_reset(tnt_priv, board);
-			release_region(nec_priv->iobase, pcmcia_gpib_iosize);
-		}
+		if (nec_priv->iobase)
+			release_region(nec_priv->iobase, tnt_priv->iosize);
 	}
 	tnt4882_free_private(board);
 }
