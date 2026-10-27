@@ -807,7 +807,7 @@ static int dvb_frontend_thread(void *data)
 	return 0;
 }
 
-static void dvb_frontend_stop(struct dvb_frontend *fe)
+static void dvb_frontend_stop(struct dvb_frontend *fe, bool removing)
 {
 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
 
@@ -817,13 +817,34 @@ static void dvb_frontend_stop(struct dvb_frontend *fe)
 		fe->exit = DVB_FE_NORMAL_EXIT;
 	mb();
 
-	if (!fepriv->thread)
-		return;
+	if (fepriv->thread) {
+		/*
+		 * kthread_stop() returns -EINTR when it stopped the thread
+		 * before threadfn() ran.  That thread never released the
+		 * semaphore dvb_frontend_start() took for it, nor cleared
+		 * ->thread.
+		 */
+		if (kthread_stop(fepriv->thread) == -EINTR) {
+			up(&fepriv->sem);
+			fepriv->thread = NULL;
+		}
+		fepriv->state = FESTATE_IDLE;
+	}
 
-	kthread_stop(fepriv->thread);
-
-	sema_init(&fepriv->sem, 1);
-	fepriv->state = FESTATE_IDLE;
+	/*
+	 * An ioctl calls into the driver while holding fepriv->sem, but
+	 * checks ->exit only after taking it.  One that started before
+	 * ->exit was set above can still be running inside the driver, whose
+	 * state is about to be removed, so wait for it here instead of
+	 * re-initialising the semaphore.  When the frontend is being removed
+	 * the thread may also have exited on its own and left ->exit at
+	 * DVB_FE_NO_EXIT; restore it while holding the semaphore, so that
+	 * ioctls arriving later return -ENODEV.
+	 */
+	down(&fepriv->sem);
+	if (removing && fe->exit == DVB_FE_NO_EXIT)
+		fe->exit = DVB_FE_NORMAL_EXIT;
+	up(&fepriv->sem);
 
 	/* paranoia check in case a signal arrived */
 	if (fepriv->thread)
@@ -866,7 +887,7 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 		if (fe->exit == DVB_FE_NO_EXIT)
 			return 0;
 		else
-			dvb_frontend_stop(fe);
+			dvb_frontend_stop(fe, false);
 	}
 
 	if (signal_pending(current))
@@ -2246,6 +2267,11 @@ static long dvb_frontend_compat_ioctl(struct file *file, unsigned int cmd,
 		if (down_interruptible(&fepriv->sem))
 			return -ERESTARTSYS;
 
+		if (fe->exit != DVB_FE_NO_EXIT) {
+			up(&fepriv->sem);
+			return -ENODEV;
+		}
+
 		err = dvb_frontend_handle_compat_ioctl(file, cmd, arg);
 
 		up(&fepriv->sem);
@@ -3099,7 +3125,7 @@ int dvb_unregister_frontend(struct dvb_frontend *fe)
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
 	mutex_lock(&frontend_mutex);
-	dvb_frontend_stop(fe);
+	dvb_frontend_stop(fe, true);
 	dvb_remove_device(fepriv->dvbdev);
 
 	/* fe is invalid now */
