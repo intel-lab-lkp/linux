@@ -347,10 +347,33 @@ sbc_execute_rw(struct se_cmd *cmd)
 			       cmd->data_direction);
 }
 
+/*
+ * Release dev->caw_sem, but only if this command is the one holding it.
+ * sbc_compare_and_write() takes the semaphore when the command is executed,
+ * which is long after sbc_parse_cdb() installs the completion callback, so a
+ * command that is aborted or fails before then reaches the callback without
+ * holding it.  The test and clear are done under t_state_lock so that a second
+ * invocation of the callback cannot release the semaphore twice.
+ */
+static void sbc_caw_sem_release(struct se_cmd *cmd)
+	__must_not_hold(&cmd->t_state_lock)
+{
+	struct se_device *dev = cmd->se_dev;
+	unsigned long flags;
+	bool held;
+
+	spin_lock_irqsave(&cmd->t_state_lock, flags);
+	held = cmd->se_cmd_flags & SCF_CAW_SEM_HELD;
+	cmd->se_cmd_flags &= ~SCF_CAW_SEM_HELD;
+	spin_unlock_irqrestore(&cmd->t_state_lock, flags);
+
+	if (held)
+		up(&dev->caw_sem);
+}
+
 static sense_reason_t compare_and_write_post(struct se_cmd *cmd, bool success,
 					     int *post_ret)
 {
-	struct se_device *dev = cmd->se_dev;
 	sense_reason_t ret = TCM_NO_SENSE;
 	unsigned long flags;
 
@@ -363,11 +386,7 @@ static sense_reason_t compare_and_write_post(struct se_cmd *cmd, bool success,
 	}
 	spin_unlock_irqrestore(&cmd->t_state_lock, flags);
 
-	/*
-	 * Unlock ->caw_sem originally obtained during sbc_compare_and_write()
-	 * before the original READ I/O submission.
-	 */
-	up(&dev->caw_sem);
+	sbc_caw_sem_release(cmd);
 
 	return ret;
 }
@@ -450,11 +469,12 @@ static sense_reason_t compare_and_write_callback(struct se_cmd *cmd, bool succes
 
 	if (!success) {
 		/*
-		 * Handle early failure in transport_generic_request_failure(),
-		 * which will not have taken ->caw_sem yet..
+		 * Handle early failure in transport_generic_request_failure().
+		 * Whether ->caw_sem was taken is tracked in SCF_CAW_SEM_HELD, so
+		 * this is only about there being no buffers to compare.
 		 */
 		if (!cmd->t_data_sg || !cmd->t_bidi_data_sg)
-			return TCM_NO_SENSE;
+			goto out;
 
 		/*
 		 * The command has been stopped or aborted so
@@ -556,11 +576,7 @@ static sense_reason_t compare_and_write_callback(struct se_cmd *cmd, bool succes
 	return ret;
 
 out:
-	/*
-	 * In the MISCOMPARE or failure case, unlock ->caw_sem obtained in
-	 * sbc_compare_and_write() before the original READ I/O submission.
-	 */
-	up(&dev->caw_sem);
+	sbc_caw_sem_release(cmd);
 	sg_free_table(&write_tbl);
 	return ret;
 }
@@ -581,6 +597,9 @@ sbc_compare_and_write(struct se_cmd *cmd)
 		cmd->transport_complete_callback = NULL;
 		return TCM_LOGICAL_UNIT_COMMUNICATION_FAILURE;
 	}
+	spin_lock_irq(&cmd->t_state_lock);
+	cmd->se_cmd_flags |= SCF_CAW_SEM_HELD;
+	spin_unlock_irq(&cmd->t_state_lock);
 	/*
 	 * Reset cmd->data_length to individual block_size in order to not
 	 * confuse backend drivers that depend on this value matching the
@@ -592,7 +611,7 @@ sbc_compare_and_write(struct se_cmd *cmd)
 			      DMA_FROM_DEVICE);
 	if (ret) {
 		cmd->transport_complete_callback = NULL;
-		up(&dev->caw_sem);
+		sbc_caw_sem_release(cmd);
 		return ret;
 	}
 	/*

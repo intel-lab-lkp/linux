@@ -168,6 +168,7 @@ enum se_cmd_flags_table {
 	SCF_TREAT_READ_AS_NORMAL		= (1 << 18),
 	SCF_TASK_ORDERED_SYNC			= (1 << 19),
 	SCF_ATOMIC				= (1 << 20),
+	SCF_CAW_SEM_HELD			= (1 << 21),
 };
 
 /*
