@@ -310,6 +310,11 @@ struct hotkey_function_type_aa {
 #define ACER_CAP_PLATFORM_PROFILE	BIT(10)
 #define ACER_CAP_HWMON			BIT(11)
 #define ACER_CAP_PWM			BIT(12)
+#define ACER_CAP_KBD_BACKLIGHT		BIT(13)
+
+#define ACER_KBD_BACKLIGHT_EC_STATE	0x30
+#define ACER_KBD_BACKLIGHT_EC_MIRROR	0x31
+#define ACER_KBD_BACKLIGHT_MASK		BIT(0)
 
 /*
  * Interface type flags
@@ -406,6 +411,7 @@ struct quirk_entry {
 	bool hwmon;
 	bool platform_profile;
 	bool pwm;
+	bool kbd_backlight;
 };
 
 static struct quirk_entry *quirks;
@@ -430,6 +436,9 @@ static void __init set_quirks(void)
 
 	if (quirks->pwm)
 		interface->capability |= ACER_CAP_PWM;
+
+	if (quirks->kbd_backlight)
+		interface->capability |= ACER_CAP_KBD_BACKLIGHT;
 }
 
 static int __init dmi_matched(const struct dmi_system_id *dmi)
@@ -472,6 +481,12 @@ static struct quirk_entry quirk_acer_predator_ph315_53 = {
 	.turbo = true,
 	.cpu_fans = 1,
 	.gpu_fans = 1,
+};
+
+/* Firmware supports sensors but lacks the platform-profile/OC methods. */
+static struct quirk_entry quirk_acer_predator_ph317_51 = {
+	.hwmon = true,
+	.kbd_backlight = true,
 };
 
 static struct quirk_entry quirk_acer_nitro_anv15_51 = {
@@ -716,6 +731,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "Predator PH315-53"),
 		},
 		.driver_data = &quirk_acer_predator_ph315_53,
+	},
+	{
+		.callback = dmi_matched,
+		.ident = "Acer Predator PH317-51",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Predator PH317-51"),
+		},
+		.driver_data = &quirk_acer_predator_ph317_51,
 	},
 	{
 		.callback = dmi_matched,
@@ -1968,7 +1992,7 @@ static void __init acer_commandline_init(void)
 }
 
 /*
- * LED device (Mail LED only, no other LEDs known yet)
+ * Mail LED device
  */
 static void mail_led_set(struct led_classdev *led_cdev,
 enum led_brightness value)
@@ -1991,6 +2015,40 @@ static void acer_led_exit(void)
 	set_u32(LED_OFF, ACER_CAP_MAILLED);
 	led_classdev_unregister(&mail_led);
 }
+
+/*
+ * No WMI method drives this keyboard backlight. Fn+F9 changes both EC
+ * registers, so write both to reproduce the firmware's on/off states.
+ */
+static int kbd_led_set(struct led_classdev *led_cdev,
+		       enum led_brightness brightness)
+{
+	u8 value = brightness == LED_OFF ? 0 : ACER_KBD_BACKLIGHT_MASK;
+	int ret;
+
+	ret = ec_write(ACER_KBD_BACKLIGHT_EC_STATE, value);
+	if (ret)
+		return ret;
+
+	return ec_write(ACER_KBD_BACKLIGHT_EC_MIRROR, value);
+}
+
+static enum led_brightness kbd_led_get(struct led_classdev *led_cdev)
+{
+	u8 value;
+
+	if (ec_read(ACER_KBD_BACKLIGHT_EC_STATE, &value))
+		return LED_OFF;
+
+	return value & ACER_KBD_BACKLIGHT_MASK ? LED_ON : LED_OFF;
+}
+
+static struct led_classdev kbd_led = {
+	.name = "acer-wmi::kbd_backlight",
+	.brightness_set_blocking = kbd_led_set,
+	.brightness_get = kbd_led_get,
+	.max_brightness = LED_ON,
+};
 
 /*
  * Backlight device
@@ -2847,8 +2905,15 @@ static int acer_platform_probe(struct platform_device *device)
 			goto error_hwmon;
 	}
 
+	if (has_cap(ACER_CAP_KBD_BACKLIGHT)) {
+		err = devm_led_classdev_register(&device->dev, &kbd_led);
+		if (err)
+			goto error_kbd_backlight;
+	}
+
 	return 0;
 
+error_kbd_backlight:
 error_hwmon:
 error_platform_profile:
 	acer_rfkill_exit();
@@ -2877,6 +2942,7 @@ static int acer_suspend(struct device *dev)
 {
 	u32 value;
 	struct acer_data *data = &interface->data;
+	int ret;
 
 	if (!data)
 		return -ENOMEM;
@@ -2890,6 +2956,17 @@ static int acer_suspend(struct device *dev)
 	if (has_cap(ACER_CAP_BRIGHTNESS)) {
 		get_u32(&value, ACER_CAP_BRIGHTNESS);
 		data->brightness = value;
+	}
+
+	if (has_cap(ACER_CAP_KBD_BACKLIGHT)) {
+		u8 state;
+
+		ret = ec_read(ACER_KBD_BACKLIGHT_EC_STATE, &state);
+		if (ret)
+			return ret;
+
+		kbd_led.brightness = state & ACER_KBD_BACKLIGHT_MASK;
+		led_classdev_suspend(&kbd_led);
 	}
 
 	return 0;
@@ -2907,6 +2984,9 @@ static int acer_resume(struct device *dev)
 
 	if (has_cap(ACER_CAP_BRIGHTNESS))
 		set_u32(data->brightness, ACER_CAP_BRIGHTNESS);
+
+	if (has_cap(ACER_CAP_KBD_BACKLIGHT))
+		led_classdev_resume(&kbd_led);
 
 	if (acer_wmi_accel_dev)
 		acer_gsensor_init();
@@ -2929,6 +3009,9 @@ static void acer_platform_shutdown(struct platform_device *device)
 
 	if (has_cap(ACER_CAP_MAILLED))
 		set_u32(LED_OFF, ACER_CAP_MAILLED);
+
+	if (has_cap(ACER_CAP_KBD_BACKLIGHT))
+		led_classdev_suspend(&kbd_led);
 }
 
 static struct platform_driver acer_platform_driver = {
