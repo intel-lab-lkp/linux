@@ -29260,6 +29260,12 @@ F:	include/linux/regulator/
 F:	include/uapi/regulator/
 K:	regulator_get_optional
 
+WILLSEMI WL2868C CAMERA PMIC DRIVER
+M:	Qianhui Xu <xiaqinghuan@mail.ustc.edu.cn>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/regulator/willsemi,wl2868c.yaml
+
 VOLTAGE AND CURRENT REGULATOR IRQ HELPERS
 R:	Matti Vaittinen <mazziesaccount@gmail.com>
 F:	drivers/regulator/irq_helpers.c
