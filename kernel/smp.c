@@ -822,7 +822,7 @@ int smp_call_function_single_async(int cpu, call_single_data_t *csd)
 
 	preempt_disable();
 
-	if (csd->node.u_flags & CSD_FLAG_LOCK) {
+	if (READ_ONCE(csd->node.u_flags) & CSD_FLAG_LOCK) {
 		err = -EBUSY;
 		goto out;
 	}
