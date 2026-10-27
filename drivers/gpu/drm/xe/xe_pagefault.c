@@ -226,7 +226,7 @@ static int xe_pagefault_handle_vma(struct xe_gt *gt, struct xe_vma *vma,
 
 			if (bo) {
 				scoped_guard(spinlock, &vm->xe->ttm.lru_lock)
-					ttm_bo_move_to_lru_tail(&bo->ttm);
+					xe_bo_bump_lru_locked(bo);
 			}
 		}
 		xe_validation_ctx_fini(&ctx);
