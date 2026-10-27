@@ -548,7 +548,6 @@ static void dell_wmi_ddv_hwmon_cache_destroy(void *data)
 	struct dell_wmi_ddv_sensors *sensors = data;
 
 	sensors->active = false;
-	mutex_destroy(&sensors->lock);
 	kfree(sensors->buffer);
 }
 
@@ -566,7 +565,9 @@ static struct hwmon_channel_info *dell_wmi_ddv_channel_init(struct wmi_device *w
 	if (ret < 0)
 		return ERR_PTR(ret);
 
-	mutex_init(&sensors->lock);
+	ret = devm_mutex_init(&wdev->dev, &sensors->lock);
+	if (ret < 0)
+		return ERR_PTR(ret);
 	sensors->active = true;
 
 	ret = devm_add_action_or_reset(&wdev->dev, dell_wmi_ddv_hwmon_cache_destroy, sensors);
