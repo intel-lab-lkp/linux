@@ -132,13 +132,17 @@ static void i2c_repstart(struct i2c_algo_bit_data *adap)
 }
 
 
-static void i2c_stop(struct i2c_algo_bit_data *adap)
+static int i2c_stop(struct i2c_algo_bit_data *adap)
 {
 	/* assert: scl is low */
 	sdalo(adap);
 	sclhi(adap);
 	setsda(adap, 1);
 	udelay(adap->udelay);
+	if ((adap->getsda && !getsda(adap)) || (adap->getscl && !getscl(adap)))
+		return -EBUSY;
+
+	return 0;
 }
 
 
@@ -586,7 +590,11 @@ static int bit_xfer(struct i2c_adapter *i2c_adap,
 
 bailout:
 	bit_dbg(3, &i2c_adap->dev, "emitting stop condition\n");
-	i2c_stop(adap);
+	if (i2c_stop(adap) == -EBUSY) {
+		bit_dbg(1, &i2c_adap->dev,
+			"bus busy, giving up\n");
+		ret = -EBUSY;
+	}
 
 	if (adap->post_xfer)
 		adap->post_xfer(i2c_adap);
