@@ -218,6 +218,16 @@ void check_and_switch_context(struct mm_struct *mm)
 	unsigned int cpu;
 	u64 asid, old_active_asid;
 
+	/*
+	 * init_mm.pgd contains kernel mappings, so use the reserved page
+	 * tables for TTBR0 and switch TTBR1 to ASID 0. Leave active_asids
+	 * unchanged to preserve the ASID rollover bookkeeping.
+	 */
+	if (mm == &init_mm) {
+		cpu_do_switch_mm(__pa_symbol(reserved_pg_dir), mm);
+		return;
+	}
+
 	if (system_supports_cnp())
 		cpu_set_reserved_ttbr0();
 
