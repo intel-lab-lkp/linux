@@ -377,12 +377,17 @@ calculate_max_scale(struct intel_crtc *crtc,
 		 * scaler supports a vertical scaling factor
 		 * of more than 1.0, while a horizontal
 		 * scaling factor of 3.0 is supported.
+		 * On versions > 30, no downscaling
+		 * on second scaler
 		 */
 		*max_hscale = 0x30000 - 1;
 
 		if (scaler_id == 0)
 			*max_vscale = 0x30000 - 1;
-		else
+		else if (DISPLAY_VER(display) >= 30) {
+			*max_hscale = 0x10000;
+			*max_vscale = 0x10000;
+		} else
 			*max_vscale = 0x10000;
 	} else if (DISPLAY_VER(display) >= 10 || !is_yuv_semiplanar) {
 		*max_hscale = 0x30000 - 1;
