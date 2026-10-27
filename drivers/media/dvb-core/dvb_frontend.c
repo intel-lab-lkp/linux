@@ -3099,8 +3099,15 @@ int dvb_unregister_frontend(struct dvb_frontend *fe)
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
 	mutex_lock(&frontend_mutex);
-	dvb_frontend_stop(fe);
+	/*
+	 * Remove the device node before stopping the thread: dvb_device_open()
+	 * calls dvb_frontend_open() while holding minor_rwsem for reading and
+	 * dvb_remove_device() takes it for writing, so once this returns no
+	 * open can reach dvb_frontend_start() and spawn a kthread that
+	 * dvb_frontend_stop() below would no longer stop.
+	 */
 	dvb_remove_device(fepriv->dvbdev);
+	dvb_frontend_stop(fe);
 
 	/* fe is invalid now */
 	mutex_unlock(&frontend_mutex);
