@@ -1299,6 +1299,8 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		new_rate = true;
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
+		/* The DSP EQ coefficients depend on fs: re-upload. */
+		bf_eq_reupload(chip);
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
 	}
@@ -1696,6 +1698,8 @@ static int babyface_probe(struct usb_interface *intf,
 	else
 		chip->preamp = st[0];
 
+	bf_eq_defaults(chip);
+
 	/* The 0x16 clear zeroed the mixer registers: apply the factory
 	 * default routing to keep the outputs live out of the box.  alsactl
 	 * restores the user's settings once the card is registered.
@@ -1713,6 +1717,7 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "flag restore failed: %d\n", err);
 		goto error;
 	}
+
 	/* Keep the allocation size independent of the active USB mode. */
 	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
 	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
@@ -1790,6 +1795,20 @@ static int babyface_probe(struct usb_interface *intf,
 	err = babyface_create_panel(chip);
 	if (err < 0) {
 		dev_err(&intf->dev, "front-panel control creation failed: %d\n", err);
+		goto error;
+	}
+
+	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
+	 * 1, which has a single altsetting (alt 0) already active in the
+	 * default configuration - the endpoint is scheduled, no
+	 * SET_INTERFACE or interface claim is needed (the earlier
+	 * -EAGAIN was the on-stack transfer buffer, and SET_INTERFACE on
+	 * interface 1 wedged the iface-5 audio stream - playback URBs
+	 * never completed).
+	 */
+	err = babyface_create_eq(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
 		goto error;
 	}
 
@@ -1920,6 +1939,13 @@ static int babyface_resume(struct usb_interface *intf)
 	if (err < 0)
 		goto out;
 	err = bf_state_apply_flags(chip);
+	if (err < 0)
+		goto out;
+	/* The device lost its DSP across the suspend; the bulk EQ uploads
+	 * are not part of the register state re-applied above, so re-send
+	 * them.
+	 */
+	bf_eq_reupload(chip);
 out:
 	mutex_unlock(&chip->mutex);
 	if (!err)
