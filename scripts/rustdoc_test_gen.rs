@@ -168,6 +168,17 @@ fn main() {
             .count()
             + 1;
 
+        // `rustdoc` moves the crate-level attributes (`#![...]`) of the test out of its body and
+        // places them before `main`, after its own `#![allow(unused)]`. Subtract the moved lines,
+        // since the rest of the body is shifted by that amount with respect to the original source.
+        let hoisted_lines = body
+            .lines()
+            .take(body_offset - 1)
+            .filter(|line| line.starts_with("#!["))
+            .count()
+            .saturating_sub(1);
+        let body_offset = body_offset - hoisted_lines;
+
         use std::fmt::Write;
         write!(
             tests,
