@@ -6495,8 +6495,14 @@ restart:
 		/* Save the faulting GPA (cr2) in the address field */
 		ctxt->exception.address = cr2_or_gpa;
 
-		/* With shadow page tables, cr2 contains a GVA or nGPA. */
-		if (vcpu->arch.mmu->root_role.direct) {
+		/*
+		 * With shadow page tables, cr2 contains a GVA or nGPA.  If the
+		 * fault occurred while walking the guest's page tables, the
+		 * GPA is that of a guest paging structure, not of the access
+		 * that needs to be emulated, and can't be used for the access.
+		 */
+		if (vcpu->arch.mmu->root_role.direct &&
+		    !(emulation_type & EMULTYPE_PF_GUEST_PAGE)) {
 			ctxt->gpa_access = ACC_READ_MASK;
 			/*
 			 * Always allow writes for guests with protected page

@@ -5321,6 +5321,15 @@ static int svm_check_emulate_instruction(struct kvm_vcpu *vcpu, int emul_type,
 	}
 
 	/*
+	 * Don't emulate if the #NPF occurred while walking the guest's page
+	 * tables.  The GPA is that of a guest paging structure, not of the
+	 * access, and KVM can't walk the guest's encrypted page tables to
+	 * translate the access itself.  Resume the guest, see below.
+	 */
+	if (emul_type & EMULTYPE_PF_GUEST_PAGE)
+		goto resume_guest;
+
+	/*
 	 * Emulate for SEV guests if the insn buffer is not empty.  The buffer
 	 * will be empty if the DecodeAssist microcode cannot fetch bytes for
 	 * the faulting instruction because the code fetch itself faulted, e.g.
