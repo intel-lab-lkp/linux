@@ -275,6 +275,10 @@ static const struct pci_device_id ahci_pci_tbl[] = {
 		PCI_VDEVICE(INTEL, 0x06d6),
 		.driver_data = board_ahci_pcs_quirk,
 	}, {
+		/* Nova Lake PCH-S RAID */
+		PCI_VDEVICE(INTEL, 0x6e66),
+		.driver_data = board_ahci_pcs_quirk,
+	}, {
 		/* ICH6 */
 		PCI_VDEVICE(INTEL, 0x2652),
 		.driver_data = board_ahci_pcs_quirk,
