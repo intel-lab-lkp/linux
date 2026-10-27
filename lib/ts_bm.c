@@ -101,7 +101,8 @@ static unsigned int bm_find(struct ts_config *conf, struct ts_state *state)
 				return consumed + (shift-(bm->patlen-1));
 			}
 
-			bs = bm->bad_shift[text[shift-i]];
+			bs = bm->bad_shift[icase ? toupper(text[shift-i]) :
+						   text[shift-i]];
 
 			/* Now jumping to... */
 			shift = max_t(int, shift-i+bs, shift+bm->good_shift[i]);
@@ -130,18 +131,14 @@ static int subpattern(u8 *pattern, int i, int j, int g)
 	return ret;
 }
 
-static void compute_prefix_tbl(struct ts_bm *bm, int flags)
+static void compute_prefix_tbl(struct ts_bm *bm)
 {
 	int i, j, g;
 
 	for (i = 0; i < ASIZE; i++)
 		bm->bad_shift[i] = bm->patlen;
-	for (i = 0; i < bm->patlen - 1; i++) {
+	for (i = 0; i < bm->patlen - 1; i++)
 		bm->bad_shift[bm->pattern[i]] = bm->patlen - 1 - i;
-		if (flags & TS_IGNORECASE)
-			bm->bad_shift[tolower(bm->pattern[i])]
-			    = bm->patlen - 1 - i;
-	}
 
 	/* Compute the good shift array, used to match reocurrences 
 	 * of a subpattern */
@@ -193,7 +190,7 @@ static struct ts_config *bm_init(const void *pattern, unsigned int len,
 			bm->pattern[i] = toupper(((u8 *)pattern)[i]);
 	else
 		memcpy(bm->pattern, pattern, len);
-	compute_prefix_tbl(bm, flags);
+	compute_prefix_tbl(bm);
 
 	return conf;
 }
