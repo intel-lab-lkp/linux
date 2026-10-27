@@ -691,12 +691,14 @@ static int mwifiex_ret_802_11d_domain_info(struct mwifiex_private *priv,
  * to application.
  */
 static int mwifiex_ret_ver_ext(struct mwifiex_private *priv,
-			       struct host_cmd_ds_command *resp,
-			       struct host_cmd_ds_version_ext *version_ext)
+			       struct host_cmd_ds_command *resp)
 {
+	struct mwifiex_adapter *adapter = priv->adapter;
 	struct host_cmd_ds_version_ext *ver_ext = &resp->params.verext;
+	struct host_cmd_ds_version_ext *version_ext = NULL;
 
-	if (test_and_clear_bit(MWIFIEX_IS_REQUESTING_FW_VEREXT, &priv->adapter->work_flags)) {
+	if (test_and_clear_bit(MWIFIEX_IS_REQUESTING_FW_VEREXT,
+			       &adapter->work_flags)) {
 		if (strncmp(ver_ext->version_str, "ChipRev:20, BB:9b(10.00), RF:40(21)",
 			    MWIFIEX_VERSION_STR_LENGTH) == 0) {
 			struct mwifiex_ds_auto_ds auto_ds = {
@@ -716,6 +718,9 @@ static int mwifiex_ret_ver_ext(struct mwifiex_private *priv,
 		return 0;
 	}
 
+	spin_lock_bh(&adapter->mwifiex_cmd_lock);
+	if (adapter->curr_cmd)
+		version_ext = adapter->curr_cmd->data_buf;
 	if (version_ext) {
 		version_ext->version_str_sel = ver_ext->version_str_sel;
 		memcpy(version_ext->version_str, ver_ext->version_str,
@@ -726,6 +731,8 @@ static int mwifiex_ret_ver_ext(struct mwifiex_private *priv,
 		/* Ensure the version string from the firmware is 0-terminated */
 		priv->version_str[MWIFIEX_VERSION_STR_LENGTH - 1] = '\0';
 	}
+	spin_unlock_bh(&adapter->mwifiex_cmd_lock);
+
 	return 0;
 }
 
@@ -1024,6 +1031,9 @@ static int mwifiex_ret_robust_coex(struct mwifiex_private *priv,
 	u16 action = le16_to_cpu(coex->action);
 	u32 mode;
 
+	if (!is_timeshare)
+		return 0;
+
 	coex_tlv = (struct mwifiex_ie_types_robust_coex
 		    *)((u8 *)coex + sizeof(struct host_cmd_ds_robust_coex));
 	if (action == HostCmd_ACT_GEN_GET) {
@@ -1194,6 +1204,9 @@ static int mwifiex_ret_get_chan_info(struct mwifiex_private *priv,
 	struct host_cmd_ds_sta_configure *sta_cfg_cmd = &resp->params.sta_cfg;
 	struct host_cmd_tlv_channel_band *tlv_band_channel;
 
+	if (!channel_band)
+		return 0;
+
 	tlv_band_channel =
 	(struct host_cmd_tlv_channel_band *)sta_cfg_cmd->tlv_buffer;
 	memcpy(&channel_band->band_config, &tlv_band_channel->band_config,
@@ -1201,6 +1214,54 @@ static int mwifiex_ret_get_chan_info(struct mwifiex_private *priv,
 	channel_band->channel = tlv_band_channel->channel;
 
 	return 0;
+}
+
+static bool
+mwifiex_process_sta_cmdresp_data_buf(struct mwifiex_private *priv,
+				     u16 cmdresp_no,
+				     struct host_cmd_ds_command *resp,
+				     void *data_buf, int *ret)
+{
+	lockdep_assert_held(&priv->adapter->mwifiex_cmd_lock);
+
+	switch (cmdresp_no) {
+	case HostCmd_CMD_802_11_PS_MODE_ENH:
+		*ret = mwifiex_ret_enh_power_mode(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_802_11_GET_LOG:
+		*ret = mwifiex_ret_get_log(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_802_11_SNMP_MIB:
+		*ret = mwifiex_ret_802_11_snmp_mib(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_REMAIN_ON_CHAN:
+		*ret = mwifiex_ret_remain_on_chan(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_P2P_MODE_CFG:
+		*ret = mwifiex_ret_p2p_mode_cfg(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_MAC_REG_ACCESS:
+	case HostCmd_CMD_BBP_REG_ACCESS:
+	case HostCmd_CMD_RF_REG_ACCESS:
+	case HostCmd_CMD_PMIC_REG_ACCESS:
+	case HostCmd_CMD_CAU_REG_ACCESS:
+	case HostCmd_CMD_802_11_EEPROM_ACCESS:
+		*ret = mwifiex_ret_reg_access(cmdresp_no, resp, data_buf);
+		break;
+	case HostCmd_CMD_HS_WAKEUP_REASON:
+		*ret = mwifiex_ret_wakeup_reason(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_ROBUST_COEX:
+		*ret = mwifiex_ret_robust_coex(priv, resp, data_buf);
+		break;
+	case HostCmd_CMD_STA_CONFIGURE:
+		*ret = mwifiex_ret_get_chan_info(priv, resp, data_buf);
+		break;
+	default:
+		return false;
+	}
+
+	return true;
 }
 
 /*
@@ -1214,13 +1275,27 @@ int mwifiex_process_sta_cmdresp(struct mwifiex_private *priv, u16 cmdresp_no,
 {
 	int ret = 0;
 	struct mwifiex_adapter *adapter = priv->adapter;
-	void *data_buf = adapter->curr_cmd->data_buf;
+	void *data_buf;
 
 	/* If the command is not successful, cleanup and return failure */
 	if (resp->result != HostCmd_RESULT_OK) {
 		mwifiex_process_cmdresp_error(priv, resp);
 		return -1;
 	}
+
+	/*
+	 * Cancellation clears data_buf and wakes its owner under this lock.
+	 * Keep it held through copyout so the owner cannot release the buffer.
+	 */
+	spin_lock_bh(&adapter->mwifiex_cmd_lock);
+	data_buf = adapter->curr_cmd ? adapter->curr_cmd->data_buf : NULL;
+	if (mwifiex_process_sta_cmdresp_data_buf(priv, cmdresp_no, resp,
+						 data_buf, &ret)) {
+		spin_unlock_bh(&adapter->mwifiex_cmd_lock);
+		return ret;
+	}
+	spin_unlock_bh(&adapter->mwifiex_cmd_lock);
+
 	/* Command successful, handle response */
 	switch (cmdresp_no) {
 	case HostCmd_CMD_GET_HW_SPEC:
@@ -1265,9 +1340,6 @@ int mwifiex_process_sta_cmdresp(struct mwifiex_private *priv, u16 cmdresp_no,
 	case HostCmd_CMD_RF_ANTENNA:
 		ret = mwifiex_ret_rf_antenna(priv, resp);
 		break;
-	case HostCmd_CMD_802_11_PS_MODE_ENH:
-		ret = mwifiex_ret_enh_power_mode(priv, resp, data_buf);
-		break;
 	case HostCmd_CMD_802_11_HS_CFG_ENH:
 		ret = mwifiex_ret_802_11_hs_cfg(priv, resp);
 		break;
@@ -1284,31 +1356,19 @@ int mwifiex_process_sta_cmdresp(struct mwifiex_private *priv, u16 cmdresp_no,
 	case HostCmd_CMD_802_11_AD_HOC_STOP:
 		ret = mwifiex_ret_802_11_ad_hoc_stop(priv, resp);
 		break;
-	case HostCmd_CMD_802_11_GET_LOG:
-		ret = mwifiex_ret_get_log(priv, resp, data_buf);
-		break;
 	case HostCmd_CMD_RSSI_INFO:
 		ret = mwifiex_ret_802_11_rssi_info(priv, resp);
-		break;
-	case HostCmd_CMD_802_11_SNMP_MIB:
-		ret = mwifiex_ret_802_11_snmp_mib(priv, resp, data_buf);
 		break;
 	case HostCmd_CMD_802_11_TX_RATE_QUERY:
 		ret = mwifiex_ret_802_11_tx_rate_query(priv, resp);
 		break;
 	case HostCmd_CMD_VERSION_EXT:
-		ret = mwifiex_ret_ver_ext(priv, resp, data_buf);
-		break;
-	case HostCmd_CMD_REMAIN_ON_CHAN:
-		ret = mwifiex_ret_remain_on_chan(priv, resp, data_buf);
+		ret = mwifiex_ret_ver_ext(priv, resp);
 		break;
 	case HostCmd_CMD_11AC_CFG:
 		break;
 	case HostCmd_CMD_PACKET_AGGR_CTRL:
 		ret = mwifiex_ret_pkt_aggr_ctrl(priv, resp);
-		break;
-	case HostCmd_CMD_P2P_MODE_CFG:
-		ret = mwifiex_ret_p2p_mode_cfg(priv, resp, data_buf);
 		break;
 	case HostCmd_CMD_MGMT_FRAME_REG:
 	case HostCmd_CMD_FUNC_INIT:
@@ -1363,15 +1423,7 @@ int mwifiex_process_sta_cmdresp(struct mwifiex_private *priv, u16 cmdresp_no,
 		ret = mwifiex_ret_ibss_coalescing_status(priv, resp);
 		break;
 	case HostCmd_CMD_MEM_ACCESS:
-		ret = mwifiex_ret_mem_access(priv, resp, data_buf);
-		break;
-	case HostCmd_CMD_MAC_REG_ACCESS:
-	case HostCmd_CMD_BBP_REG_ACCESS:
-	case HostCmd_CMD_RF_REG_ACCESS:
-	case HostCmd_CMD_PMIC_REG_ACCESS:
-	case HostCmd_CMD_CAU_REG_ACCESS:
-	case HostCmd_CMD_802_11_EEPROM_ACCESS:
-		ret = mwifiex_ret_reg_access(cmdresp_no, resp, data_buf);
+		ret = mwifiex_ret_mem_access(priv, resp, NULL);
 		break;
 	case HostCmd_CMD_SET_BSS_MODE:
 		break;
@@ -1416,21 +1468,12 @@ int mwifiex_process_sta_cmdresp(struct mwifiex_private *priv, u16 cmdresp_no,
 	case HostCmd_CMD_SDIO_SP_RX_AGGR_CFG:
 		ret = mwifiex_ret_sdio_rx_aggr_cfg(priv, resp);
 		break;
-	case HostCmd_CMD_HS_WAKEUP_REASON:
-		ret = mwifiex_ret_wakeup_reason(priv, resp, data_buf);
-		break;
 	case HostCmd_CMD_TDLS_CONFIG:
-		break;
-	case HostCmd_CMD_ROBUST_COEX:
-		ret = mwifiex_ret_robust_coex(priv, resp, data_buf);
 		break;
 	case HostCmd_CMD_GTK_REKEY_OFFLOAD_CFG:
 		break;
 	case HostCmd_CMD_CHAN_REGION_CFG:
 		ret = mwifiex_ret_chan_region_cfg(priv, resp);
-		break;
-	case HostCmd_CMD_STA_CONFIGURE:
-		ret = mwifiex_ret_get_chan_info(priv, resp, data_buf);
 		break;
 	default:
 		mwifiex_dbg(adapter, ERROR,
