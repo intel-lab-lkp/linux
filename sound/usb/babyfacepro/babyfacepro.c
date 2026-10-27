@@ -276,6 +276,53 @@ int bf_cold_init(struct snd_usb_babyface *chip)
  * may follow SELECT presses made since, so bf_panel_select_put() needs
  * to tell the two apart.
  */
+struct bf_seen {
+	struct list_head list;
+	char *key;
+};
+
+static LIST_HEAD(bf_seen_list);
+static DEFINE_MUTEX(bf_seen_mutex);
+
+/* Record the unit and return whether it was probed before. */
+static bool bf_seen_before(struct usb_device *dev)
+{
+	const char *key = dev->serial ? dev->serial : dev_name(&dev->dev);
+	struct bf_seen *s;
+	bool seen = false;
+
+	mutex_lock(&bf_seen_mutex);
+	list_for_each_entry(s, &bf_seen_list, list) {
+		if (!strcmp(s->key, key)) {
+			seen = true;
+			break;
+		}
+	}
+	if (!seen) {
+		s = kzalloc_obj(*s, GFP_KERNEL);
+		if (s) {
+			s->key = kstrdup(key, GFP_KERNEL);
+			if (s->key)
+				list_add_tail(&s->list, &bf_seen_list);
+			else
+				kfree(s);
+		}
+	}
+	mutex_unlock(&bf_seen_mutex);
+	return seen;
+}
+
+static void bf_seen_purge(void)
+{
+	struct bf_seen *s, *tmp;
+
+	list_for_each_entry_safe(s, tmp, &bf_seen_list, list) {
+		list_del(&s->list);
+		kfree(s->key);
+		kfree(s);
+	}
+}
+
 /* Re-apply the whole cached mixer state after a resume (the device
  * lost its registers across a system suspend - TotalMix does the same
  * re-apply).  Caller holds chip->mutex.
@@ -1470,6 +1517,7 @@ static char *id[SNDRV_CARDS] = SNDRV_DEFAULT_STR;
 static int frames_per_urb = BF_FRAMES_PER_URB_DEFAULT;
 static int urb_frames_min = 32;
 static int nurbs = BF_NURBS_DEFAULT;
+static int panel_poll_ms = BF_PANEL_POLL_MS_DEFAULT;
 
 module_param_array(index, int, NULL, 0444);
 MODULE_PARM_DESC(index, "Index value for the Babyface Pro sound card.");
@@ -1479,8 +1527,12 @@ module_param(frames_per_urb, int, 0444);
 MODULE_PARM_DESC(frames_per_urb, "Largest URB in audio frames, 8..1024 (256 = default); the period chooses the size below it.");
 module_param(urb_frames_min, int, 0444);
 MODULE_PARM_DESC(urb_frames_min, "Smallest URB in audio frames, 8..1024 (32 = default, 16 = low-latency floor).");
+module_param(urb_split, int, 0444);
+MODULE_PARM_DESC(urb_split, "Split the period into two URBs, queueing 1.5 periods instead of 2: 0 = auto (default), 1 = never, 2 = always.");
 module_param(nurbs, int, 0444);
 MODULE_PARM_DESC(nurbs, "Most URBs in flight per direction, 2..16 (8 = default).");
+module_param(panel_poll_ms, int, 0444);
+MODULE_PARM_DESC(panel_poll_ms, "Front-panel poll interval in ms, 10..1000 (20 = default, matches Windows' ~50 Hz).");
 
 static void babyface_private_free(struct snd_card *card)
 {
@@ -1557,11 +1609,12 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->dev = usb_get_dev(dev);
 	/* USB autosuspend is untested: babyface_suspend()/_resume() don't
 	 * check PMSG_IS_AUTO, and nothing in this driver holds a PM
-	 * reference while streaming, so an autosuspend request could race
-	 * a live stream.  Disable it explicitly rather than ship an
-	 * untested code path - full autosuspend support (correct
-	 * autopm_get/put pairing around the stream) is a deliberate
-	 * follow-up, not an oversight.
+	 * reference while streaming or while the panel poll/keepalive
+	 * timers are running, so an autosuspend request could race a
+	 * live stream or panel tick. Disable it explicitly rather than
+	 * ship an untested code path - full autosuspend support (correct
+	 * autopm_get/put pairing around the stream and the panel/keepalive
+	 * work) is a deliberate follow-up, not an oversight.
 	 */
 	usb_disable_autosuspend(chip->dev);
 	chip->iface = intf;
@@ -1576,10 +1629,13 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->alt = BF_ALT_1;
 	chip->frame_bytes = 56;
 	chip->preamp = BF_PREAMP_BASE;
+	memset(chip->panel_sel, -1, sizeof(chip->panel_sel));
+	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
 	mutex_init(&chip->mutex);
 	spin_lock_init(&chip->lock);
 	atomic_set(&chip->urb_err, 0);
 	INIT_WORK(&chip->stream_work, babyface_stream_work);
+	INIT_DELAYED_WORK(&chip->panel_work, babyface_panel_work);
 	chip->card->private_free = babyface_private_free;
 
 	/* Model-neutral on purpose.  The FS and the original (2015)
@@ -1731,11 +1787,23 @@ static int babyface_probe(struct usb_interface *intf,
 		goto error;
 	}
 
+	err = babyface_create_panel(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "front-panel control creation failed: %d\n", err);
+		goto error;
+	}
+
 	err = snd_card_register(chip->card);
 	if (err < 0) {
 		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
 		goto error;
 	}
+
+	/* The panel poll mirrors the physical buttons/wheel into the
+	 * Front Panel controls; it runs for the whole card lifetime.
+	 */
+	chip->reprobe = bf_seen_before(dev);
+	babyface_panel_start(chip);
 
 	usb_set_intfdata(intf, chip);
 	dev_info(&intf->dev,
@@ -1779,6 +1847,7 @@ static void babyface_disconnect(struct usb_interface *intf)
 		babyface_stream_kill(chip);
 	mutex_unlock(&chip->mutex);
 	cancel_work_sync(&chip->stream_work);
+	babyface_panel_stop(chip);
 	/* Balance the probe()-time usb_disable_autosuspend(): the usb_device
 	 * outlives this interface claim (a usbfs detach re-probes without
 	 * the physical device ever disconnecting), so leaving autosuspend
@@ -1816,6 +1885,7 @@ static int babyface_suspend(struct usb_interface *intf, pm_message_t message)
 		babyface_stream_kill(chip);
 	mutex_unlock(&chip->mutex);
 	cancel_work_sync(&chip->stream_work);
+	babyface_panel_stop(chip);
 	return 0;
 }
 
@@ -1852,6 +1922,8 @@ static int babyface_resume(struct usb_interface *intf)
 	err = bf_state_apply_flags(chip);
 out:
 	mutex_unlock(&chip->mutex);
+	if (!err)
+		babyface_panel_start(chip);
 	return err;
 }
 
@@ -1879,6 +1951,7 @@ static int __init babyface_init(void)
 static void __exit babyface_exit(void)
 {
 	usb_deregister(&babyface_driver);
+	bf_seen_purge();
 }
 
 module_init(babyface_init);
