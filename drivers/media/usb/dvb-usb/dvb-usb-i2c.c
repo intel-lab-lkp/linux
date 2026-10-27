@@ -42,8 +42,17 @@ err:
 
 int dvb_usb_i2c_exit(struct dvb_usb_device *d)
 {
-	if (d->state & DVB_USB_STATE_I2C)
+	if (d->state & DVB_USB_STATE_I2C) {
 		i2c_del_adapter(&d->i2c_adap);
+		/*
+		 * i2c_del_adapter() zeroes adap->dev and with it the
+		 * adapdata.  A frontend callback can still run a transfer
+		 * after disconnect and i2c_transfer() reaches ->master_xfer
+		 * regardless; keep the back pointer valid so those drivers
+		 * find the (kept alive) device and not NULL.
+		 */
+		i2c_set_adapdata(&d->i2c_adap, d);
+	}
 	d->state &= ~DVB_USB_STATE_I2C;
 	return 0;
 }
