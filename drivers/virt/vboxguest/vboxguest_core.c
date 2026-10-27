@@ -422,7 +422,7 @@ static void vbg_heartbeat_timer(struct timer_list *t)
 
 	vbg_req_perform(gdev, gdev->guest_heartbeat_req);
 	mod_timer(&gdev->heartbeat_timer,
-		  msecs_to_jiffies(gdev->heartbeat_interval_ms));
+		  jiffies + msecs_to_jiffies(gdev->heartbeat_interval_ms));
 }
 
 /**
@@ -482,7 +482,7 @@ static int vbg_heartbeat_init(struct vbg_dev *gdev)
 
 	vbg_info("%s: Setting up heartbeat to trigger every %d milliseconds\n",
 		 __func__, gdev->heartbeat_interval_ms);
-	mod_timer(&gdev->heartbeat_timer, 0);
+	mod_timer(&gdev->heartbeat_timer, jiffies);
 
 	return 0;
 }
