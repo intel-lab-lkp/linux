@@ -395,11 +395,10 @@ revert_patch() {
 }
 
 apply_patches() {
-	local extra_args=("$@")
 	local patch
 
 	for patch in "${PATCHES[@]}"; do
-		apply_patch "$patch" "${extra_args[@]}"
+		apply_patch "$patch"
 	done
 }
 
@@ -411,12 +410,6 @@ revert_patches() {
 	done
 
 	APPLIED_PATCHES=()
-}
-
-validate_patches() {
-	check_unsupported_patches
-	apply_patches
-	revert_patches
 }
 
 do_init() {
@@ -478,7 +471,7 @@ combine_patches() {
 	# Diff the orig source files against the patched ones in place to make a
 	# clean patch.  Use /dev/null for created and deleted files.
 	: > "$outfile"
-	apply_patches "--silent"
+	apply_patches
 	for file in "${files[@]}"; do
 		local old="$tmpdir/$file"
 		local new="$file"
@@ -504,12 +497,13 @@ combine_patches() {
 	revert_patches
 }
 
-# Combine the patches into $COMBINED_PATCH, and fix its lines so as not to
-# affect the __LINE__ macro for otherwise unchanged functions further down the
-# file.
+# Validate the patches, combine them into $COMBINED_PATCH, and fix its lines so
+# as not to affect the __LINE__ macro for otherwise unchanged functions further
+# down the file.
 process_patches() {
 	local tmp_patch="$TMP_DIR/tmp.patch"
 
+	check_unsupported_patches
 	combine_patches "$tmp_patch"
 	[[ ! -s "$tmp_patch" ]] && die "no changes detected"
 
@@ -889,8 +883,8 @@ process_args "$@"
 do_init
 
 if (( SHORT_CIRCUIT <= 2 )); then
-	status "Validating patch(es)"
-	validate_patches
+	status "Processing patch(es)"
+	process_patches
 fi
 
 if (( SHORT_CIRCUIT <= 1 )); then
@@ -902,8 +896,6 @@ if (( SHORT_CIRCUIT <= 1 )); then
 fi
 
 if (( SHORT_CIRCUIT <= 2 )); then
-	status "Processing patch(es)"
-	process_patches
 	apply_patch "$COMBINED_PATCH" "--silent"
 	status "Building patched kernel"
 	build_kernel "patched"
