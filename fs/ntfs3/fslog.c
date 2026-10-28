@@ -2718,15 +2718,21 @@ static inline bool check_index_root(const struct ATTRIB *attr,
 				    struct ntfs_sb_info *sbi)
 {
 	bool ret;
-	const struct INDEX_ROOT *root = resident_data(attr);
-	u8 index_bits = le32_to_cpu(root->index_block_size) >=
+	const struct INDEX_ROOT *root;
+	u8 index_bits;
+	u8 block_clst;
+
+	root = resident_data_ex(attr, sizeof(struct INDEX_ROOT));
+	if (!root)
+		return false;
+
+	index_bits = le32_to_cpu(root->index_block_size) >=
 					sbi->cluster_size ?
 				sbi->cluster_bits :
 				SECTOR_SHIFT;
-	u8 block_clst = root->index_block_clst;
+	block_clst = root->index_block_clst;
 
-	if (le32_to_cpu(attr->res.data_size) < sizeof(struct INDEX_ROOT) ||
-	    (root->type != ATTR_NAME && root->type != ATTR_ZERO) ||
+	if ((root->type != ATTR_NAME && root->type != ATTR_ZERO) ||
 	    (root->type == ATTR_NAME &&
 	     root->rule != NTFS_COLLATION_TYPE_FILENAME) ||
 	    (le32_to_cpu(root->index_block_size) !=
