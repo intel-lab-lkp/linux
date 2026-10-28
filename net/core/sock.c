@@ -1310,6 +1310,12 @@ int sk_setsockopt(struct sock *sk, int level, int optname,
 					optlen, optname == SO_RCVTIMEO_OLD);
 	}
 
+	/* Restrict TCP socket filters to prevent sequence/ack-number probing. */
+	if ((optname == SO_ATTACH_FILTER || optname == SO_ATTACH_BPF) &&
+	    sk_is_tcp(sk) &&
+	    !sockopt_ns_capable(sock_net(sk)->user_ns, CAP_NET_ADMIN))
+		return -EPERM;
+
 	sockopt_lock_sock(sk);
 
 	switch (optname) {
@@ -1466,11 +1472,6 @@ set_sndbuf:
 	case SO_ATTACH_FILTER: {
 		struct sock_fprog fprog;
 
-		if (sk_is_tcp(sk) &&
-		    !sockopt_ns_capable(sock_net(sk)->user_ns, CAP_NET_ADMIN)) {
-			ret = -EPERM;
-			break;
-		}
 		ret = copy_bpf_fprog_from_user(&fprog, optval, optlen);
 		if (!ret)
 			ret = sk_attach_filter(&fprog, sk);
