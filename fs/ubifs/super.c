@@ -82,7 +82,15 @@ static int validate_inode(struct ubifs_info *c, const struct inode *inode)
 		return 2;
 	}
 
-	if (ui->xattr_names + ui->xattr_cnt > XATTR_LIST_MAX)
+	/*
+	 * Both counters are read from the on-flash inode node.  Check them
+	 * individually first: the addition is performed in 32 bits and can
+	 * wrap around, which would make the check below pass for absurd
+	 * values.
+	 */
+	if (ui->xattr_cnt > XATTR_LIST_MAX ||
+	    ui->xattr_names > XATTR_LIST_MAX ||
+	    ui->xattr_names + ui->xattr_cnt > XATTR_LIST_MAX)
 		return 3;
 
 	if (ui->data_len < 0 || ui->data_len > UBIFS_MAX_INO_DATA)
