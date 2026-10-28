@@ -89,12 +89,6 @@ static unsigned int xs_tcp_fin_timeout __read_mostly = XS_TCP_LINGER_TO;
  * someone else's file names!
  */
 
-static unsigned int min_slot_table_size = RPC_MIN_SLOT_TABLE;
-static unsigned int max_slot_table_size = RPC_MAX_SLOT_TABLE;
-static unsigned int max_tcp_slot_table_limit = RPC_MAX_SLOT_TABLE_LIMIT;
-static unsigned int xprt_min_resvport_limit = RPC_MIN_RESVPORT;
-static unsigned int xprt_max_resvport_limit = RPC_MAX_RESVPORT;
-
 static struct ctl_table_header *sunrpc_table_header;
 
 static struct xprt_class xs_local_transport;
@@ -114,8 +108,8 @@ static struct ctl_table xs_tunables_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &min_slot_table_size,
-		.extra2		= &max_slot_table_size
+		.min		= RPC_MIN_SLOT_TABLE,
+		.max		= RPC_MAX_SLOT_TABLE
 	},
 	{
 		.procname	= "tcp_slot_table_entries",
@@ -123,8 +117,8 @@ static struct ctl_table xs_tunables_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &min_slot_table_size,
-		.extra2		= &max_slot_table_size
+		.min		= RPC_MIN_SLOT_TABLE,
+		.max		= RPC_MAX_SLOT_TABLE
 	},
 	{
 		.procname	= "tcp_max_slot_table_entries",
@@ -132,8 +126,8 @@ static struct ctl_table xs_tunables_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &min_slot_table_size,
-		.extra2		= &max_tcp_slot_table_limit
+		.min		= RPC_MIN_SLOT_TABLE,
+		.max		= RPC_MAX_SLOT_TABLE_LIMIT
 	},
 	{
 		.procname	= "min_resvport",
@@ -141,8 +135,8 @@ static struct ctl_table xs_tunables_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &xprt_min_resvport_limit,
-		.extra2		= &xprt_max_resvport_limit
+		.min		= RPC_MIN_RESVPORT,
+		.max		= RPC_MAX_RESVPORT
 	},
 	{
 		.procname	= "max_resvport",
@@ -150,8 +144,8 @@ static struct ctl_table xs_tunables_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &xprt_min_resvport_limit,
-		.extra2		= &xprt_max_resvport_limit
+		.min		= RPC_MIN_RESVPORT,
+		.max		= RPC_MAX_RESVPORT
 	},
 	{
 		.procname	= "tcp_fin_timeout",
