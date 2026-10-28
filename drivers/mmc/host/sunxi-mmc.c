@@ -322,6 +322,7 @@ static int sunxi_mmc_reset_host(struct sunxi_mmc_host *host)
 
 static int sunxi_mmc_init_host(struct sunxi_mmc_host *host)
 {
+	unsigned long flags;
 	u32 rval;
 
 	if (sunxi_mmc_reset_host(host))
@@ -336,7 +337,9 @@ static int sunxi_mmc_init_host(struct sunxi_mmc_host *host)
 	/* Maximum timeout value */
 	mmc_writel(host, REG_TMOUT, 0xffffffff);
 	/* Unmask SDIO interrupt if needed */
+	spin_lock_irqsave(&host->lock, flags);
 	mmc_writel(host, REG_IMASK, host->sdio_imask);
+	spin_unlock_irqrestore(&host->lock, flags);
 	/* Clear all pending interrupts */
 	mmc_writel(host, REG_RINTR, 0xffffffff);
 	/* Debug register? undocumented */
@@ -688,6 +691,7 @@ static int sunxi_mmc_oclk_onoff(struct sunxi_mmc_host *host, u32 oclk_en)
 
 	if (rval & SDXC_START) {
 		dev_err(mmc_dev(host->mmc), "fatal err update clk timeout\n");
+		sunxi_mmc_init_host(host);
 		return -EIO;
 	}
 
