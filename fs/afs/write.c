@@ -191,10 +191,12 @@ void afs_begin_writeback(struct netfs_io_request *wreq)
  */
 void afs_retry_request(struct netfs_io_request *wreq, struct netfs_io_stream *stream)
 {
-	struct netfs_io_subrequest *subreq =
-		list_first_entry(&stream->subrequests,
-				 struct netfs_io_subrequest, rreq_link);
+	struct netfs_io_subrequest *subreq;
 
+	/*
+	 * The read-side retry path calls this with a NULL stream, so check
+	 * the origin before dereferencing stream.
+	 */
 	switch (wreq->origin) {
 	case NETFS_READAHEAD:
 	case NETFS_READPAGE:
@@ -207,6 +209,9 @@ void afs_retry_request(struct netfs_io_request *wreq, struct netfs_io_stream *st
 	default:
 		break;
 	}
+
+	subreq = list_first_entry(&stream->subrequests,
+				  struct netfs_io_subrequest, rreq_link);
 
 	switch (subreq->error) {
 	case -EACCES:
