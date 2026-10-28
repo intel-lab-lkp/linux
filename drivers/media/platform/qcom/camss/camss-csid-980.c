@@ -108,6 +108,7 @@
 #define CSID_CSI2_RDIN_IRQ_CLEAR(rdi) \
 	((csid_is_lite(csid) ? 0xF4 : 0x11C) + 0x10 * (rdi))
 #define		INFO_RUP_DONE				BIT(23)
+#define		INFO_CAMIF_SOF				BIT(4)
 #define CSID_RDI_TOP_IRQ(rdi)		BIT((csid_is_lite(csid) ? 8 : 16) + (rdi))
 #define CSID_RDI_IRQ_PATTERN(rdi) \
 	((csid_is_lite(csid) ? 0x548 : 0xE50) + (csid_is_lite(csid) ? 0x100 : 0x200) * (rdi))
@@ -295,6 +296,8 @@ static void csid_configure_stream(struct csid_device *csid, u8 enable)
 		if (csid->phy.en_vc & BIT(i)) {
 			u32 mask = readl(csid->base + CSID_CSI2_RDIN_IRQ_MASK(i));
 
+			writel(INFO_CAMIF_SOF, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+			mask = enable ? mask | INFO_CAMIF_SOF : mask & ~INFO_CAMIF_SOF;
 			writel(mask, csid->base + CSID_CSI2_RDIN_IRQ_MASK(i));
 			mask = readl(csid->base + CSID_TOP_IRQ_MASK);
 			mask = enable ? mask | CSID_RDI_TOP_IRQ(i) : mask & ~CSID_RDI_TOP_IRQ(i);
@@ -325,6 +328,18 @@ static void csid_subdev_reg_update(struct csid_device *csid, int port_id,
 		__csid_aup_rup_clear(csid, port_id);
 	else
 		__csid_aup_update(csid, port_id);
+}
+
+static u64 csid_read_timestamp(struct csid_device *csid, u32 offset)
+{
+	u32 hi, lo;
+
+	do {
+		hi = readl(csid->base + offset + 4);
+		lo = readl(csid->base + offset);
+	} while (hi != readl(csid->base + offset + 4));
+
+	return (u64)hi << 32 | lo;
 }
 
 /**
@@ -358,6 +373,16 @@ static irqreturn_t csid_isr(int irq, void *dev)
 
 			if (val & INFO_RUP_DONE)
 				csid_subdev_reg_update(csid, i, true);
+
+			if (val & INFO_CAMIF_SOF) {
+				/* A new SOF may follow an as-yet unhandled completion. */
+				if (done && csid_read_timestamp(csid, CSID_RDI_EOF_TS(i)) <
+				    csid_read_timestamp(csid, CSID_RDI_SOF_TS(i))) {
+					camss_buf_done(csid->camss, csid->id, i);
+					done = false;
+				}
+				camss_frame_start(csid->camss, csid->id, i);
+			}
 
 			if (done)
 				camss_buf_done(csid->camss, csid->id, i);
