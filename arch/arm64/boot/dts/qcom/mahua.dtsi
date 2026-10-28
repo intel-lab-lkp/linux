@@ -5,6 +5,7 @@
 
 /* Mahua is heavily based on Glymur, with some meaningful differences */
 #include "glymur.dtsi"
+#include "glymur-cob.dtsi"
 
 /delete-node/ &bwmon_cluster2;
 /delete-node/ &cluster2_pd;
@@ -399,4 +400,3 @@
 &tsens5 {
 	#qcom,sensors = <15>;
 };
-
