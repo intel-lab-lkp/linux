@@ -1229,8 +1229,13 @@ static int hva_release(struct file *file)
 	struct hva_ctx *ctx = file_to_ctx(file);
 	struct hva_dev *hva = ctx_to_hdev(ctx);
 	struct device *dev = ctx_to_dev(ctx);
-	const struct hva_enc *enc = ctx->enc;
+	const struct hva_enc *enc;
 
+	/* Stop encoding before closing the encoder. */
+	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+
+	/* Queue release may have already closed the encoder. */
+	enc = ctx->enc;
 	if (enc) {
 		dev_dbg(dev, "%s %s encoder closed\n", ctx->name, enc->name);
 		enc->close(ctx);
@@ -1243,8 +1248,6 @@ static int hva_release(struct file *file)
 
 	/* trace a summary of instance before closing (debug purpose) */
 	hva_dbg_summary(ctx);
-
-	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 
 	v4l2_ctrl_handler_free(&ctx->ctrl_handler);
 
