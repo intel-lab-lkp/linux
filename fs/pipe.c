@@ -1579,8 +1579,7 @@ static int do_proc_uint_conv_pipe_maxsz(bool *negp, ulong *u_ptr, uint *k_ptr,
 					int dir, const struct ctl_table *table)
 {
 	return proc_uint_conv(u_ptr, k_ptr, dir, table, true,
-			      u2k_pipe_maxsz,
-			      proc_uint_k2u_conv);
+				    u2k_pipe_maxsz, proc_uint_k2u_conv);
 }
 
 static int proc_dopipe_max_size(const struct ctl_table *table, int write,
@@ -1597,7 +1596,8 @@ static const struct ctl_table fs_pipe_sysctls[] = {
 		.maxlen		= sizeof(pipe_max_size),
 		.mode		= 0644,
 		.proc_handler	= proc_dopipe_max_size,
-		.extra1		= SYSCTL_ONE,
+		.min		= 1,
+		.max		= UINT_MAX,
 	},
 	{
 		.procname	= "pipe-user-pages-hard",

@@ -78,7 +78,6 @@ static const unsigned long	nlm_timeout_min = 3;
 static const unsigned long	nlm_timeout_max = 20;
 
 #ifdef CONFIG_SYSCTL
-static const int		nlm_port_min = 0, nlm_port_max = 65535;
 static struct ctl_table_header * nlm_sysctl_table;
 #endif
 
@@ -432,8 +431,8 @@ static const struct ctl_table nlm_sysctls[] = {
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
-		.extra1		= (unsigned long *) &nlm_grace_period_min,
-		.extra2		= (unsigned long *) &nlm_grace_period_max,
+		.min		= 0,
+		.max		= 240,
 	},
 	{
 		.procname	= "nlm_timeout",
@@ -441,8 +440,8 @@ static const struct ctl_table nlm_sysctls[] = {
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
-		.extra1		= (unsigned long *) &nlm_timeout_min,
-		.extra2		= (unsigned long *) &nlm_timeout_max,
+		.min		= 3,
+		.max		= 20,
 	},
 	{
 		.procname	= "nlm_udpport",
@@ -450,8 +449,8 @@ static const struct ctl_table nlm_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= (int *) &nlm_port_min,
-		.extra2		= (int *) &nlm_port_max,
+		.min		= 0,
+		.max		= 65535,
 	},
 	{
 		.procname	= "nlm_tcpport",
@@ -459,8 +458,8 @@ static const struct ctl_table nlm_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= (int *) &nlm_port_min,
-		.extra2		= (int *) &nlm_port_max,
+		.min		= 0,
+		.max		= 65535,
 	},
 	{
 		.procname	= "nsm_use_hostnames",
@@ -475,7 +474,6 @@ static const struct ctl_table nlm_sysctls[] = {
 		.maxlen		= sizeof(nsm_local_state),
 		.mode		= 0644,
 		.proc_handler	= proc_douintvec,
-		.extra1		= SYSCTL_ZERO,
 	},
 };
 

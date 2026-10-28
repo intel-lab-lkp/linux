@@ -7,6 +7,7 @@
  */
 
 #include <linux/string.h>
+#include <linux/limits.h>
 #include <linux/slab.h>
 #include <linux/file.h>
 #include <linux/init.h>
@@ -141,6 +142,8 @@ static const struct ctl_table fs_stat_sysctls[] = {
 		.maxlen		= sizeof(files_stat),
 		.mode		= 0444,
 		.proc_handler	= proc_nr_files,
+		.min		= 0,
+		.max		= ULONG_MAX,
 	},
 	{
 		.procname	= "file-max",
@@ -148,8 +151,8 @@ static const struct ctl_table fs_stat_sysctls[] = {
 		.maxlen		= sizeof(files_stat.max_files),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
-		.extra1		= SYSCTL_LONG_ZERO,
-		.extra2		= SYSCTL_LONG_MAX,
+		.min		= 0,
+		.max		= LONG_MAX,
 	},
 	{
 		.procname	= "nr_open",
@@ -157,8 +160,9 @@ static const struct ctl_table fs_stat_sysctls[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_douintvec_minmax,
-		.extra1		= &sysctl_nr_open_min,
-		.extra2		= &sysctl_nr_open_max,
+		.min		= BITS_PER_LONG,
+		.max		= (SIZE_MAX / sizeof(void *) < INT_MAX ?
+				   SIZE_MAX / sizeof(void *) : INT_MAX) & -BITS_PER_LONG,
 	},
 };
 

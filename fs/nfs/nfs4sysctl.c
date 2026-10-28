@@ -13,8 +13,6 @@
 #include "nfs4idmap.h"
 #include "callback.h"
 
-static const int nfs_set_port_min;
-static const int nfs_set_port_max = 65535;
 static struct ctl_table_header *nfs4_callback_sysctl_table;
 
 static const struct ctl_table nfs4_cb_sysctls[] = {
@@ -24,8 +22,8 @@ static const struct ctl_table nfs4_cb_sysctls[] = {
 		.maxlen = sizeof(int),
 		.mode = 0644,
 		.proc_handler = proc_dointvec_minmax,
-		.extra1 = (int *)&nfs_set_port_min,
-		.extra2 = (int *)&nfs_set_port_max,
+		.min          = 0,
+		.max          = 65535,
 	},
 	{
 		.procname = "idmap_cache_timeout",

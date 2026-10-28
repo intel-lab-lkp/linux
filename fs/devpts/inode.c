@@ -42,8 +42,6 @@
  */
 static int pty_limit = NR_UNIX98_PTY_DEFAULT;
 static int pty_reserve = NR_UNIX98_PTY_RESERVE;
-static int pty_limit_min;
-static int pty_limit_max = INT_MAX;
 static atomic_t pty_count = ATOMIC_INIT(0);
 
 static const struct ctl_table pty_table[] = {
@@ -53,16 +51,16 @@ static const struct ctl_table pty_table[] = {
 		.mode		= 0644,
 		.data		= &pty_limit,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &pty_limit_min,
-		.extra2		= &pty_limit_max,
+		.min		= 0,
+		.max		= INT_MAX,
 	}, {
 		.procname	= "reserve",
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.data		= &pty_reserve,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &pty_limit_min,
-		.extra2		= &pty_limit_max,
+		.min		= 0,
+		.max		= INT_MAX,
 	}, {
 		.procname	= "nr",
 		.maxlen		= sizeof(int),

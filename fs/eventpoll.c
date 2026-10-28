@@ -520,9 +520,6 @@ static void unlist_file(struct epitems_head *head)
 
 #include <linux/sysctl.h>
 
-static long long_zero;
-static long long_max = LONG_MAX;
-
 static const struct ctl_table epoll_table[] = {
 	{
 		.procname	= "max_user_watches",
@@ -530,8 +527,8 @@ static const struct ctl_table epoll_table[] = {
 		.maxlen		= sizeof(max_user_watches),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
-		.extra1		= &long_zero,
-		.extra2		= &long_max,
+		.min		= 0,
+		.max		= LONG_MAX,
 	},
 };
 
