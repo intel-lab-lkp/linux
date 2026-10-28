@@ -2679,7 +2679,7 @@ nolabels:
 static int mpls_platform_labels(const struct ctl_table *table, int write,
 				void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = table->data;
+	struct net *net = table->priv;
 	int platform_labels = net->mpls.platform_labels;
 	int ret;
 	struct ctl_table tmp = *table;
@@ -2746,9 +2746,12 @@ static __net_init int mpls_net_init(struct net *net)
 		return -ENOMEM;
 
 	/* Table data contains only offsets relative to the base of
-	 * the mdev at this point, so make them absolute.
+	 * the mdev at this point, so make them absolute. The
+	 * platform_labels entry has no backing storage and carries the
+	 * namespace in priv instead.
 	 */
-	for (i = 0; i < table_size; i++)
+	table[0].priv = net;
+	for (i = 1; i < table_size; i++)
 		table[i].data = (char *)net + (uintptr_t)table[i].data;
 
 	net->mpls.ctl = register_net_sysctl_sz(net, "net/mpls", table,

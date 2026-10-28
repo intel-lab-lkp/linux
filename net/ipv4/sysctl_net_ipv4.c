@@ -40,7 +40,7 @@ static void set_local_port_range(struct net *net, unsigned int low, unsigned int
 static int ipv4_local_port_range(const struct ctl_table *table, int write,
 				 void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = table->data;
+	struct net *net = table->priv;
 	int ret;
 	int range[2];
 	struct ctl_table tmp = {
@@ -465,7 +465,7 @@ static int proc_fib_multipath_hash_seed(const struct ctl_table *table, int write
 					loff_t *ppos)
 {
 	struct sysctl_fib_multipath_hash_seed *mphs;
-	struct net *net = table->data;
+	struct net *net = table->priv;
 	struct ctl_table tmp;
 	u32 user_seed;
 	int ret;
@@ -824,7 +824,7 @@ static const struct ctl_table ipv4_net_table[] = {
 	{
 		.procname	= "ip_local_port_range",
 		.maxlen		= 0,
-		.data		= &init_net,
+		.priv		= &init_net,
 		.mode		= 0644,
 		.proc_handler	= ipv4_local_port_range,
 	},
@@ -1213,7 +1213,7 @@ static const struct ctl_table ipv4_net_table[] = {
 	},
 	{
 		.procname	= "fib_multipath_hash_seed",
-		.data		= &init_net,
+		.priv		= &init_net,
 		.maxlen		= sizeof(u32),
 		.mode		= 0644,
 		.proc_handler	= proc_fib_multipath_hash_seed,
@@ -1753,7 +1753,10 @@ static const struct ctl_table *ipv4_net_table_dup(struct net *net)
 		return NULL;
 
 	for (i = 0; i < table_size; i++) {
-		if (table[i].data) {
+		if (table[i].priv) {
+			/* Handler context follows the target namespace. */
+			table[i].priv = net;
+		} else if (table[i].data) {
 			/* Update the variables to point into
 			 * the current struct net
 			 */

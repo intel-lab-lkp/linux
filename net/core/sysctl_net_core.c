@@ -98,7 +98,7 @@ DEFINE_MUTEX(rps_default_mask_mutex);
 static int rps_default_mask_sysctl(const struct ctl_table *table, int write,
 				   void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = (struct net *)table->data;
+	struct net *net = table->priv;
 	struct cpumask *mask;
 	int err = 0;
 
@@ -703,7 +703,8 @@ static const struct ctl_table netns_core_table[] = {
 #if IS_ENABLED(CONFIG_RPS)
 	{
 		.procname	= "rps_default_mask",
-		.data		= &init_net,
+		.data		= NULL,
+		.priv		= &init_net,
 		.mode		= 0644,
 		.proc_handler	= rps_default_mask_sysctl
 	},
@@ -827,6 +828,12 @@ static const struct ctl_table *netns_core_table_dup(struct net *net)
 	for (i = 0; i < table_size; ++i) {
 		if (tbl[i].data == &sysctl_wmem_max)
 			break;
+
+		/* Entries without backing storage carry the namespace in priv. */
+		if (tbl[i].priv) {
+			tbl[i].priv = net;
+			continue;
+		}
 
 		tbl[i].data += (char *)net - (char *)&init_net;
 	}
