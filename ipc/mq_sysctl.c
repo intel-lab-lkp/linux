@@ -14,12 +14,6 @@
 #include <linux/slab.h>
 #include <linux/cred.h>
 
-static int msg_max_limit_min = MIN_MSGMAX;
-static int msg_max_limit_max = HARD_MSGMAX;
-
-static int msg_maxsize_limit_min = MIN_MSGSIZEMAX;
-static int msg_maxsize_limit_max = HARD_MSGSIZEMAX;
-
 static const struct ctl_table mq_sysctls[] = {
 	{
 		.procname	= "queues_max",
@@ -34,8 +28,8 @@ static const struct ctl_table mq_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &msg_max_limit_min,
-		.extra2		= &msg_max_limit_max,
+		.min		= MIN_MSGMAX,
+		.max		= HARD_MSGMAX,
 	},
 	{
 		.procname	= "msgsize_max",
@@ -43,8 +37,8 @@ static const struct ctl_table mq_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &msg_maxsize_limit_min,
-		.extra2		= &msg_maxsize_limit_max,
+		.min		= MIN_MSGSIZEMAX,
+		.max		= HARD_MSGSIZEMAX,
 	},
 	{
 		.procname	= "msg_default",
@@ -52,8 +46,8 @@ static const struct ctl_table mq_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &msg_max_limit_min,
-		.extra2		= &msg_max_limit_max,
+		.min		= MIN_MSGMAX,
+		.max		= HARD_MSGMAX,
 	},
 	{
 		.procname	= "msgsize_default",
@@ -61,8 +55,8 @@ static const struct ctl_table mq_sysctls[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &msg_maxsize_limit_min,
-		.extra2		= &msg_maxsize_limit_max,
+		.min		= MIN_MSGSIZEMAX,
+		.max		= HARD_MSGSIZEMAX,
 	},
 };
 
