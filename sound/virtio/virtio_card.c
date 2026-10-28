@@ -354,6 +354,7 @@ static void virtsnd_reset_vqs(struct virtio_snd *snd)
 
 		guard(spinlock_irqsave)(&queue->lock);
 		guard(spinlock)(&vss->lock);
+		vss->reset_epoch++;
 		vss->prepared = false;
 		vss->xfer_enabled = false;
 		vss->suspended = true;
