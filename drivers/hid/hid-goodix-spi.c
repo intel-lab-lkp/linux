@@ -575,6 +575,7 @@ static irqreturn_t goodix_hid_irq(int irq, void *data)
 	struct goodix_hid_report_event *event;
 	struct goodix_hid_report_package *pkg;
 	u16 report_size;
+	u32 pkg_len;
 
 	if (!test_bit(GOODIX_HID_STARTED, &ts->flags))
 		return IRQ_HANDLED;
@@ -620,11 +621,18 @@ static irqreturn_t goodix_hid_irq(int irq, void *data)
 	}
 
 	/* Read the package behind the coordinate data */
+	pkg_len = report_size - GOODIX_HID_COOR_PKG_LEN;
 	pkg = goodix_get_event_report(ts, ts->hid_report_addr + sizeof(*event),
-				      ts->event_buf,
-				      report_size - GOODIX_HID_COOR_PKG_LEN);
+				      ts->event_buf, pkg_len);
 	if (!pkg) {
 		dev_err(ts->dev, "failed read attachment data content");
+		return IRQ_HANDLED;
+	}
+
+	if (le16_to_cpu(pkg->size) < GOODIX_HID_PKG_LEN_SIZE ||
+	    le16_to_cpu(pkg->size) > pkg_len) {
+		dev_err(ts->dev, "invalid attachment event package size, %d",
+			le16_to_cpu(pkg->size));
 		return IRQ_HANDLED;
 	}
 
