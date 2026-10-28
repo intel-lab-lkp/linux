@@ -4,7 +4,8 @@
 SHELLCHECK := $(shell which shellcheck 2> /dev/null)
 
 SRCS := \
-  klp-build
+  klp-build \
+  klp-prepare-patch
 
 .DEFAULT_GOAL := help
 .PHONY: help
