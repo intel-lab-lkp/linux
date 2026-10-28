@@ -1699,6 +1699,9 @@ static int delta_release(struct file *file)
 
 	mutex_lock(&delta->lock);
 
+	/* make sure no m2m job runs once the decoder is closed */
+	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+
 	/* close decoder */
 	call_dec_op(dec, close, ctx);
 
@@ -1707,8 +1710,6 @@ static int delta_release(struct file *file)
 	 * before closing (debug purpose)
 	 */
 	delta_trace_summary(ctx);
-
-	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 
 	v4l2_fh_del(&ctx->fh, file);
 	v4l2_fh_exit(&ctx->fh);
