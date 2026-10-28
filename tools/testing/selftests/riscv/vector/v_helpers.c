@@ -61,9 +61,15 @@ int launch_test(char *next_program, int test_inherit, int xtheadvector)
 	}
 
 	if (!pid) {
+		/*
+		 * Always pass both flag slots as non-NULL strings ("-" for
+		 * false), otherwise a NULL argv[] entry terminates the
+		 * argument list and the following slots never reach the
+		 * child.
+		 */
 		exec_argv[0] = next_program;
-		exec_argv[1] = test_inherit != 0 ? "x" : NULL;
-		exec_argv[2] = xtheadvector != 0 ? "x" : NULL;
+		exec_argv[1] = test_inherit != 0 ? "x" : "-";
+		exec_argv[2] = xtheadvector != 0 ? "x" : "-";
 		exec_argv[3] = NULL;
 		exec_envp[0] = NULL;
 		/* launch the program again to check inherit */

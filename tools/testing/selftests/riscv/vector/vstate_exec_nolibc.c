@@ -8,12 +8,12 @@ int main(int argc, char **argv)
 {
 	int rc, pid, status, test_inherit = 0, xtheadvector = 0;
 	long ctrl, ctrl_c;
-	char *exec_argv[2], *exec_envp[2];
+	char *exec_argv[4], *exec_envp[2];
 
-	if (argc > 1 && strcmp(argv[1], "x"))
+	if (argc > 1 && !strcmp(argv[1], "x"))
 		test_inherit = 1;
 
-	if (argc > 2 && strcmp(argv[2], "x"))
+	if (argc > 2 && !strcmp(argv[2], "x"))
 		xtheadvector = 1;
 
 	ctrl = prctl(PR_RISCV_V_GET_CONTROL, 0, 0, 0, 0);
@@ -31,8 +31,16 @@ int main(int argc, char **argv)
 
 		/* child  */
 		if (!pid) {
+			/*
+			 * Re-exec without the inherit request (this stage
+			 * is done) while preserving the xtheadvector flag,
+			 * so the exec'd child still exercises the intended
+			 * instruction variant.
+			 */
 			exec_argv[0] = THIS_PROGRAM;
-			exec_argv[1] = NULL;
+			exec_argv[1] = "-";
+			exec_argv[2] = xtheadvector ? "x" : "-";
+			exec_argv[3] = NULL;
 			exec_envp[0] = NULL;
 			exec_envp[1] = NULL;
 			/* launch the program again to check inherit */

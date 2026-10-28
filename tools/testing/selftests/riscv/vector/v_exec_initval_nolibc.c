@@ -17,7 +17,7 @@ int main(int argc, char **argv)
 	char value = 0;
 	unsigned long vl;
 
-	if (argc > 2 && strcmp(argv[2], "x"))
+	if (argc > 2 && !strcmp(argv[2], "x"))
 		asm volatile (
 			// 0 | zimm[10:0] | rs1 | 1 1 1 | rd |1010111| vsetvli
 			// vsetvli	t4, x0, e8, m1, d1
