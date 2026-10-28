@@ -1080,6 +1080,7 @@ fail_claim_irq:
 	rsi_kill_thread(&sdev->rx_thread);
 fail_kill_thread:
 	rsi_kill_thread(&adapter->priv->tx_thread);
+	rsi_coex_stop_thread(adapter->priv);
 	sdio_claim_host(pfunction);
 	sdio_disable_func(pfunction);
 	sdio_release_host(pfunction);
@@ -1230,6 +1231,8 @@ static void rsi_disconnect(struct sdio_func *pfunction)
 		rsi_bt_ops.detach(adapter->priv->bt_adapter);
 		adapter->priv->bt_adapter = NULL;
 	}
+
+	rsi_coex_stop_thread(adapter->priv);
 
 	/* Reset Chip */
 	rsi_reset_chip(adapter);
