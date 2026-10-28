@@ -6300,6 +6300,7 @@ out:
 
 		if (dev->irq)
 			free_irq(dev->irq, priv);
+		tasklet_kill(&priv->irq_tasklet);
 
 		ipw2100_kill_works(priv);
 
@@ -6346,14 +6347,15 @@ static void ipw2100_pci_remove_one(struct pci_dev *pci_dev)
 	 * FIXME: remove the comment above. */
 	unregister_netdev(dev);
 
+	free_irq(dev->irq, priv);
+	tasklet_kill(&priv->irq_tasklet);
+
 	ipw2100_kill_works(priv);
 
 	ipw2100_queues_free(priv);
 
 	/* Free potential debugging firmware snapshot */
 	ipw2100_snapshot_free(priv);
-
-	free_irq(dev->irq, priv);
 
 	pci_iounmap(pci_dev, priv->ioaddr);
 
