@@ -2915,6 +2915,131 @@ void btrfs_clear_data_reloc_bg(struct btrfs_block_group *bg)
 	spin_unlock(&fs_info->relocation_bg_lock);
 }
 
+/*
+ * Move the empty block group @bg from @from to @to, which are the data
+ * space_info and its relocation sub-group.
+ *
+ * The caller holds the only read-only reference on @bg, so nothing can be
+ * allocated from it and its free space is accounted as readonly, not as
+ * available to reservations. As it has no used, pinned or reserved bytes,
+ * no accounting path can update its counters while it changes owner.
+ */
+static bool zoned_move_bg_to_space_info(struct btrfs_fs_info *fs_info,
+					struct btrfs_block_group *bg,
+					struct btrfs_space_info *from,
+					struct btrfs_space_info *to)
+{
+	struct btrfs_space_info *data_sinfo = fs_info->data_sinfo;
+	struct btrfs_space_info *reloc_sinfo = data_sinfo->sub_group[0];
+	const int factor = btrfs_bg_type_to_factor(bg->flags);
+	const int index = btrfs_bg_flags_to_raid_index(bg->flags);
+	bool moved = false;
+	u64 readonly;
+
+	ASSERT((from == data_sinfo && to == reloc_sinfo) ||
+	       (from == reloc_sinfo && to == data_sinfo));
+
+	down_write(&data_sinfo->groups_sem);
+	down_write_nested(&reloc_sinfo->groups_sem, SINGLE_DEPTH_NESTING);
+	spin_lock(&data_sinfo->lock);
+	spin_lock_nested(&reloc_sinfo->lock, SINGLE_DEPTH_NESTING);
+	spin_lock(&bg->lock);
+
+	if (bg->space_info != from || bg->ro != 1 || btrfs_is_block_group_used(bg))
+		goto out;
+	if (to == reloc_sinfo && bg->alloc_offset)
+		goto out;
+
+	readonly = btrfs_block_group_available_space(bg);
+
+	from->total_bytes -= bg->length;
+	from->disk_total -= bg->length * factor;
+	from->bytes_readonly -= readonly;
+	btrfs_space_info_update_bytes_zone_unusable(from, -(s64)bg->zone_unusable);
+	from->max_extent_size = 0;
+
+	to->total_bytes += bg->length;
+	to->disk_total += bg->length * factor;
+	to->bytes_readonly += readonly;
+	btrfs_space_info_update_bytes_zone_unusable(to, bg->zone_unusable);
+	to->full = false;
+
+	bg->space_info = to;
+	list_move_tail(&bg->list, &to->block_groups[index]);
+	list_move_tail(&bg->ro_list, &to->ro_bgs);
+	moved = true;
+out:
+	spin_unlock(&bg->lock);
+	spin_unlock(&reloc_sinfo->lock);
+	spin_unlock(&data_sinfo->lock);
+	up_write(&reloc_sinfo->groups_sem);
+	up_write(&data_sinfo->groups_sem);
+
+	if (moved && !to->block_group_kobjs[index])
+		btrfs_sysfs_add_block_group_type(bg);
+
+	return moved;
+}
+
+static void zoned_dec_bg_ro(struct btrfs_block_group *bg)
+{
+	struct btrfs_space_info *space_info = bg->space_info;
+
+	btrfs_dec_block_group_ro(bg);
+	spin_lock(&space_info->lock);
+	btrfs_try_granting_tickets(space_info);
+	spin_unlock(&space_info->lock);
+}
+
+static bool btrfs_set_data_reloc_bg(struct btrfs_fs_info *fs_info,
+				    struct btrfs_block_group *bg)
+{
+	struct btrfs_space_info *data_sinfo = fs_info->data_sinfo;
+	struct btrfs_space_info *reloc_sinfo = data_sinfo->sub_group[0];
+	const bool migrate = (bg->space_info == data_sinfo);
+
+	ASSERT(reloc_sinfo->subgroup_id == BTRFS_SUB_GROUP_DATA_RELOC,
+	       "subgroup_id=%d", reloc_sinfo->subgroup_id);
+
+	if (migrate) {
+		/*
+		 * Fails if the free space of @bg already backs reservations
+		 * in the data space_info.
+		 */
+		if (btrfs_inc_block_group_ro_notrans(bg))
+			return false;
+
+		if (!zoned_move_bg_to_space_info(fs_info, bg, data_sinfo, reloc_sinfo)) {
+			zoned_dec_bg_ro(bg);
+			return false;
+		}
+		ASSERT(bg->bytes_super == 0, "bg->bytes_super=%llu", bg->bytes_super);
+	}
+
+	spin_lock(&fs_info->relocation_bg_lock);
+	if (fs_info->data_reloc_bg) {
+		spin_unlock(&fs_info->relocation_bg_lock);
+
+		if (migrate) {
+			zoned_move_bg_to_space_info(fs_info, bg, reloc_sinfo,
+					data_sinfo);
+			zoned_dec_bg_ro(bg);
+		}
+
+		return false;
+	}
+	fs_info->data_reloc_bg = bg->start;
+	spin_unlock(&fs_info->relocation_bg_lock);
+	set_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &bg->runtime_flags);
+
+	if (migrate)
+		zoned_dec_bg_ro(bg);
+
+	btrfs_zone_activate(bg);
+
+	return true;
+}
+
 static int zoned_reset_bg_in_place(struct btrfs_block_group *bg, u64 *reclaimed)
 {
 	struct btrfs_fs_info *fs_info = bg->fs_info;
@@ -2947,7 +3072,7 @@ static int zoned_reset_bg_in_place(struct btrfs_block_group *bg, u64 *reclaimed)
 	spin_lock(&space_info->lock);
 	spin_lock(&bg->lock);
 	ASSERT(!btrfs_is_block_group_used(bg));
-	if (bg->ro) {
+	if (bg->ro || bg->space_info != space_info) {
 		spin_unlock(&bg->lock);
 		spin_unlock(&space_info->lock);
 		return 0;
@@ -2986,7 +3111,7 @@ void btrfs_zoned_reserve_data_reloc_bg(struct btrfs_fs_info *fs_info)
 	struct btrfs_space_info *data_sinfo = fs_info->data_sinfo;
 	struct btrfs_space_info *space_info = data_sinfo;
 	struct btrfs_trans_handle *trans;
-	struct btrfs_block_group *bg;
+	struct btrfs_block_group *bg, *tmp;
 	struct list_head *bg_list;
 	u64 alloc_flags;
 	bool did_chunk_alloc = false;
@@ -2996,9 +3121,6 @@ void btrfs_zoned_reserve_data_reloc_bg(struct btrfs_fs_info *fs_info)
 	if (!btrfs_is_zoned(fs_info))
 		return;
 
-	if (fs_info->data_reloc_bg)
-		return;
-
 	if (sb_rdonly(fs_info->sb))
 		return;
 
@@ -3006,46 +3128,43 @@ void btrfs_zoned_reserve_data_reloc_bg(struct btrfs_fs_info *fs_info)
 	index = btrfs_bg_flags_to_raid_index(alloc_flags);
 
 again:
+	/*
+	 * It's OK to check without taking fs_info::relocation_bg_lock here, it
+	 * is only to bail out if we have a relocation block-group.
+	 */
+	if (data_race(fs_info->data_reloc_bg))
+		return;
+
+	/*
+	 * Find a completely empty block group. Unlike at mount time, this can
+	 * now run concurrently with allocations, so iterate under groups_sem
+	 * and pin a candidate with a reference before dropping the lock and
+	 * operating on it.
+	 */
+	bg = NULL;
 	bg_list = &space_info->block_groups[index];
-	list_for_each_entry(bg, bg_list, list) {
+	down_read(&space_info->groups_sem);
+	list_for_each_entry(tmp, bg_list, list) {
+		bool usable;
 
-		if (bg->alloc_offset != 0)
+		spin_lock(&tmp->lock);
+		usable = (tmp->alloc_offset == 0 && tmp->used == 0 &&
+			  tmp->reserved == 0 && !tmp->ro);
+		spin_unlock(&tmp->lock);
+		if (!usable)
 			continue;
+		bg = tmp;
+		btrfs_get_block_group(bg);
+		break;
+	}
+	up_read(&space_info->groups_sem);
 
-		if (space_info == data_sinfo) {
-			/* Migrate the block group to the data relocation space_info. */
-			struct btrfs_space_info *reloc_sinfo = data_sinfo->sub_group[0];
-			int factor;
+	if (bg) {
+		bool set = btrfs_set_data_reloc_bg(fs_info, bg);
 
-			ASSERT(reloc_sinfo->subgroup_id == BTRFS_SUB_GROUP_DATA_RELOC,
-			       "reloc_sinfo->subgroup_id=%d", reloc_sinfo->subgroup_id);
-			factor = btrfs_bg_type_to_factor(bg->flags);
-
-			down_write(&space_info->groups_sem);
-			list_del_init(&bg->list);
-			up_write(&space_info->groups_sem);
-
-			spin_lock(&space_info->lock);
-			space_info->total_bytes -= bg->length;
-			space_info->disk_total -= bg->length * factor;
-			space_info->disk_total -= bg->zone_unusable;
-			/* There is no allocation ever happened. */
-			ASSERT(bg->used == 0, "bg->used=%llu", bg->used);
-			/* No super block in a block group on the zoned setup. */
-			ASSERT(bg->bytes_super == 0, "bg->bytes_super=%llu", bg->bytes_super);
-			spin_unlock(&space_info->lock);
-
-			bg->space_info = reloc_sinfo;
-			if (reloc_sinfo->block_group_kobjs[index] == NULL)
-				btrfs_sysfs_add_block_group_type(bg);
-
-			btrfs_add_bg_to_space_info(bg);
-		}
-
-		fs_info->data_reloc_bg = bg->start;
-		set_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &bg->runtime_flags);
-		btrfs_zone_activate(bg);
-
+		btrfs_put_block_group(bg);
+		if (!set)
+			goto again;
 		return;
 	}
 

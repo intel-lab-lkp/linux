@@ -3242,6 +3242,17 @@ unlock_out:
 	return ret;
 }
 
+/*
+ * Unlike btrfs_inc_block_group_ro() this neither joins a transaction nor
+ * allocates a chunk, so it can be used from space flushing context. Currently
+ * only used in zoned mode.
+ */
+int btrfs_inc_block_group_ro_notrans(struct btrfs_block_group *cache)
+{
+	ASSERT(btrfs_is_zoned(cache->fs_info));
+	return inc_block_group_ro(cache, false);
+}
+
 void btrfs_dec_block_group_ro(struct btrfs_block_group *cache)
 {
 	struct btrfs_space_info *sinfo = cache->space_info;
