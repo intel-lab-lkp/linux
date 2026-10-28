@@ -439,13 +439,11 @@ static int yama_dointvec_minmax(const struct ctl_table *table, int write,
 
 	/* Lock the max value if it ever gets set. */
 	table_copy = *table;
-	if (*(int *)table_copy.data == *(int *)table_copy.extra2)
-		table_copy.extra1 = table_copy.extra2;
+	if (READ_ONCE(*(int *)table_copy.data) == (int)table_copy.max)
+		table_copy.min = table_copy.max;
 
 	return proc_dointvec_minmax(&table_copy, write, buffer, lenp, ppos);
 }
-
-static int max_scope = YAMA_SCOPE_NO_ATTACH;
 
 static const struct ctl_table yama_sysctl_table[] = {
 	{
@@ -454,8 +452,8 @@ static const struct ctl_table yama_sysctl_table[] = {
 		.maxlen         = sizeof(int),
 		.mode           = 0644,
 		.proc_handler   = yama_dointvec_minmax,
-		.extra1         = SYSCTL_ZERO,
-		.extra2         = &max_scope,
+		.min		= 0,
+		.max		= YAMA_SCOPE_NO_ATTACH,
 	},
 };
 static void __init yama_init_sysctl(void)
