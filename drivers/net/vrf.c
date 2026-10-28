@@ -1826,22 +1826,17 @@ unlock:
 static int vrf_shared_table_handler(const struct ctl_table *table, int write,
 				    void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = (struct net *)table->extra1;
+	struct net *net = table->data;
 	struct vrf_map *vmap = netns_vrf_map(net);
 	int proc_strict_mode = 0;
-	struct ctl_table tmp = {
-		.procname	= table->procname,
-		.data		= &proc_strict_mode,
-		.maxlen		= sizeof(int),
-		.mode		= table->mode,
-		.extra1		= SYSCTL_ZERO,
-		.extra2		= SYSCTL_ONE,
-	};
+	struct ctl_table tmp = *table;
 	int ret;
 
 	if (!write)
 		proc_strict_mode = vrf_strict_mode(vmap);
 
+	tmp.data = &proc_strict_mode;
+	tmp.maxlen = sizeof(proc_strict_mode);
 	ret = proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
 
 	if (write && ret == 0)
@@ -1857,8 +1852,8 @@ static const struct ctl_table vrf_table[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= vrf_shared_table_handler,
-		/* set by the vrf_netns_init */
-		.extra1		= NULL,
+		.min		= 0,
+		.max		= 1,
 	},
 };
 
@@ -1870,8 +1865,7 @@ static int vrf_netns_init_sysctl(struct net *net, struct netns_vrf *nn_vrf)
 	if (!table)
 		return -ENOMEM;
 
-	/* init the extra1 parameter with the reference to current netns */
-	table[0].extra1 = net;
+	table[0].data = net;
 
 	nn_vrf->ctl_hdr = register_net_sysctl_sz(net, "net/vrf", table,
 						 ARRAY_SIZE(vrf_table));
