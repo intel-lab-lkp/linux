@@ -5044,6 +5044,18 @@ void camss_buf_done(struct camss *camss, int hw_id, int port_id)
 	}
 }
 
+void camss_frame_start(struct camss *camss, int hw_id, int port_id)
+{
+	struct vfe_device *vfe;
+
+	if (hw_id < 0 || hw_id >= camss->res->vfe_num || port_id < 0)
+		return;
+
+	vfe = &camss->vfe[hw_id];
+	if (port_id < vfe->res->line_num && vfe->res->hw_ops->frame_start)
+		vfe->res->hw_ops->frame_start(vfe, port_id);
+}
+
 /*
  * camss_register_entities - Register subdev nodes and create links
  * @camss: CAMSS device
