@@ -10,6 +10,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/slab.h>
 #include <linux/backing-dev.h>
 #include <linux/mm.h>
@@ -1493,6 +1494,17 @@ struct vm_area_struct *_install_special_mapping(
 int sysctl_legacy_va_layout;
 #endif
 
+#ifdef CONFIG_HAVE_ARCH_MMAP_RND_BITS
+static int mmap_rnd_bits_handler(const struct ctl_table *table, int write,
+				 void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct ctl_table tmp = *table;
+
+	tmp.max = mmap_rnd_bits_max;
+	return proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+#endif
+
 static const struct ctl_table mmap_table[] = {
 		{
 				.procname       = "max_map_count",
@@ -1500,7 +1512,8 @@ static const struct ctl_table mmap_table[] = {
 				.maxlen         = sizeof(sysctl_max_map_count),
 				.mode           = 0644,
 				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = SYSCTL_ZERO,
+				.min            = 0,
+				.max            = INT_MAX,
 		},
 #if defined(HAVE_ARCH_PICK_MMAP_LAYOUT) || \
 		defined(CONFIG_ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT)
@@ -1510,7 +1523,8 @@ static const struct ctl_table mmap_table[] = {
 				.maxlen         = sizeof(sysctl_legacy_va_layout),
 				.mode           = 0644,
 				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = SYSCTL_ZERO,
+				.min            = 0,
+				.max            = INT_MAX,
 		},
 #endif
 #ifdef CONFIG_HAVE_ARCH_MMAP_RND_BITS
@@ -1519,9 +1533,9 @@ static const struct ctl_table mmap_table[] = {
 				.data           = &mmap_rnd_bits,
 				.maxlen         = sizeof(mmap_rnd_bits),
 				.mode           = 0600,
-				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = (void *)&mmap_rnd_bits_min,
-				.extra2         = (void *)&mmap_rnd_bits_max,
+				.proc_handler   = mmap_rnd_bits_handler,
+				.min            = CONFIG_ARCH_MMAP_RND_BITS_MIN,
+				.max            = CONFIG_ARCH_MMAP_RND_BITS_MAX,
 		},
 #endif
 #ifdef CONFIG_HAVE_ARCH_MMAP_RND_COMPAT_BITS
@@ -1531,8 +1545,8 @@ static const struct ctl_table mmap_table[] = {
 				.maxlen         = sizeof(mmap_rnd_compat_bits),
 				.mode           = 0600,
 				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = (void *)&mmap_rnd_compat_bits_min,
-				.extra2         = (void *)&mmap_rnd_compat_bits_max,
+				.min            = CONFIG_ARCH_MMAP_RND_COMPAT_BITS_MIN,
+				.max            = CONFIG_ARCH_MMAP_RND_COMPAT_BITS_MAX,
 		},
 #endif
 };

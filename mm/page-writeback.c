@@ -13,6 +13,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/export.h>
 #include <linux/spinlock.h>
@@ -2227,9 +2228,6 @@ static int laptop_mode_handler(const struct ctl_table *table, int write,
 	return ret;
 }
 
-/* this is needed for the proc_doulongvec_minmax of vm_dirty_bytes */
-static const unsigned long dirty_bytes_min = 2 * PAGE_SIZE;
-
 static const struct ctl_table vm_page_writeback_sysctls[] = {
 	{
 		.procname   = "dirty_background_ratio",
@@ -2237,8 +2235,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen     = sizeof(dirty_background_ratio),
 		.mode       = 0644,
 		.proc_handler   = dirty_background_ratio_handler,
-		.extra1     = SYSCTL_ZERO,
-		.extra2     = SYSCTL_ONE_HUNDRED,
+		.min            = 0,
+		.max            = 100,
 	},
 	{
 		.procname   = "dirty_background_bytes",
@@ -2246,7 +2244,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen     = sizeof(dirty_background_bytes),
 		.mode       = 0644,
 		.proc_handler   = dirty_background_bytes_handler,
-		.extra1     = SYSCTL_LONG_ONE,
+		.min            = 1,
+		.max            = ULONG_MAX,
 	},
 	{
 		.procname   = "dirty_ratio",
@@ -2254,8 +2253,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen     = sizeof(vm_dirty_ratio),
 		.mode       = 0644,
 		.proc_handler   = dirty_ratio_handler,
-		.extra1     = SYSCTL_ZERO,
-		.extra2     = SYSCTL_ONE_HUNDRED,
+		.min            = 0,
+		.max            = 100,
 	},
 	{
 		.procname   = "dirty_bytes",
@@ -2263,7 +2262,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen     = sizeof(vm_dirty_bytes),
 		.mode       = 0644,
 		.proc_handler   = dirty_bytes_handler,
-		.extra1     = (void *)&dirty_bytes_min,
+		.min            = 2 * PAGE_SIZE,
+		.max            = ULONG_MAX,
 	},
 	{
 		.procname   = "dirty_writeback_centisecs",
@@ -2278,7 +2278,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen     = sizeof(dirty_expire_interval),
 		.mode       = 0644,
 		.proc_handler   = proc_dointvec_minmax,
-		.extra1     = SYSCTL_ZERO,
+		.min            = 0,
+		.max            = INT_MAX,
 	},
 #ifdef CONFIG_HIGHMEM
 	{
@@ -2287,8 +2288,8 @@ static const struct ctl_table vm_page_writeback_sysctls[] = {
 		.maxlen		= sizeof(vm_highmem_is_dirtyable),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= SYSCTL_ZERO,
-		.extra2		= SYSCTL_ONE,
+		.min		= 0,
+		.max		= 1,
 	},
 #endif
 	{

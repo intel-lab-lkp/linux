@@ -30,7 +30,6 @@
 
 /* Swap readahead cluster size, as a power of 2 pages. */
 static int page_cluster;
-static const int page_cluster_max = 31;
 
 /*
  * swapper_space is a fiction, retained to simplify the path through
@@ -1071,8 +1070,8 @@ static const struct ctl_table swap_readahead_sysctl_table[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= SYSCTL_ZERO,
-		.extra2		= (void *)&page_cluster_max,
+		.min		= 0,
+		.max		= 31,
 	}
 };
 
