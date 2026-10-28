@@ -51,13 +51,17 @@ static void vmgenid_acpi_handler(acpi_handle __always_unused handle,
 
 static int vmgenid_add_acpi(struct device *dev, struct vmgenid_state *state)
 {
-	struct acpi_device *device = ACPI_COMPANION(dev);
 	struct acpi_buffer parsed = { ACPI_ALLOCATE_BUFFER };
+	struct acpi_device *device;
 	union acpi_object *obj;
 	phys_addr_t phys_addr;
 	acpi_status status;
 	void *virt_addr;
 	int ret = 0;
+
+	device = ACPI_COMPANION(dev);
+	if (!device)
+		return -ENODEV;
 
 	status = acpi_evaluate_object(device->handle, "ADDR", NULL, &parsed);
 	if (ACPI_FAILURE(status)) {
