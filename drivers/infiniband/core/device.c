@@ -1153,6 +1153,11 @@ static void rdma_dev_exit_net(struct net *net)
 	unsigned long index;
 	int ret;
 
+	if (net_eq(net, &init_net)) {
+		rdma_nl_net_exit(rnet);
+		return;
+	}
+
 	down_write(&rdma_nets_rwsem);
 	/*
 	 * Prevent the ID from being re-used and hide the id from xa_for_each.
