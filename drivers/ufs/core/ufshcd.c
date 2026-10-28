@@ -11402,12 +11402,14 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 
 	/* Initialize hba, detect and initialize UFS device */
 	ktime_t probe_start = ktime_get();
+	int retries = 3;
 
+retry_init:
 	hba->ufshcd_state = UFSHCD_STATE_RESET;
 
 	err = ufshcd_link_startup(hba);
 	if (err)
-		goto out_release;
+		goto retry_device_init;
 
 	if (hba->mcq_enabled)
 		ufshcd_config_mcq(hba);
@@ -11424,16 +11426,16 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	/* Verify device initialization by sending NOP OUT UPIU */
 	err = ufshcd_verify_dev_init(hba);
 	if (err)
-		goto out_release;
+		goto retry_device_init;
 
 	/* Initiate UFS initialization, and waiting until completion */
 	err = ufshcd_complete_dev_init(hba);
 	if (err)
-		goto out_release;
+		goto retry_device_init;
 
 	err = ufshcd_device_params_init(hba);
 	if (err)
-		goto out_release;
+		goto retry_device_init;
 
 	err = ufshcd_post_device_init(hba);
 
@@ -11450,6 +11452,25 @@ initialized:
 	device_enable_async_suspend(dev);
 	ufshcd_pm_qos_init(hba);
 	return 0;
+
+retry_device_init:
+	if (retries--) {
+		dev_warn(hba->dev, "UFS init failed %d, full retry (%d left)\n",
+			 err, retries);
+
+		ufshcd_device_reset(hba);
+		ufs_put_device_desc(hba);
+		ufshcd_hba_stop(hba);
+		if (ufshcd_hba_enable(hba)) {
+			dev_err(hba->dev, "Host controller enable failed\n");
+			ufshcd_print_evt_hist(hba);
+			ufshcd_print_host_state(hba);
+			goto out_release;
+		}
+
+		msleep(100);
+		goto retry_init;
+	}
 
 out_release:
 	ufshcd_release(hba);
