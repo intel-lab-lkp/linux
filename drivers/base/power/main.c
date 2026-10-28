@@ -543,7 +543,6 @@ MODULE_PARM_DESC(dpm_watchdog_enabled, "Enable DPM watchdog");
 static unsigned int __read_mostly dpm_watchdog_timeout = CONFIG_DPM_WATCHDOG_TIMEOUT;
 static unsigned int __read_mostly dpm_watchdog_warning_timeout =
 						CONFIG_DPM_WATCHDOG_WARNING_TIMEOUT;
-static const unsigned int dpm_watchdog_timeout_max = CONFIG_DPM_WATCHDOG_TIMEOUT;
 
 static int proc_dodpm_watchdog_timeout_secs(const struct ctl_table *table,
 					    int write, void *buffer,
@@ -565,23 +564,33 @@ static int proc_dodpm_watchdog_timeout_secs(const struct ctl_table *table,
 	return 0;
 }
 
+static int proc_dodpm_watchdog_warning_timeout_secs(const struct ctl_table *table,
+						    int write, void *buffer, size_t *lenp,
+						    loff_t *ppos)
+{
+	struct ctl_table tmp = *table;
+
+	tmp.max = READ_ONCE(dpm_watchdog_timeout);
+	return proc_douintvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+
 static const struct ctl_table dpm_watchdog_sysctls[] = {
 	{
 		.procname	= "dpm_watchdog_timeout_secs",
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dodpm_watchdog_timeout_secs,
-		.extra1		= SYSCTL_ONE,
-		.extra2		= (void *)&dpm_watchdog_timeout_max,
+		.min		= 1,
+		.max		= CONFIG_DPM_WATCHDOG_TIMEOUT,
 	},
 	{
 		.procname	= "dpm_watchdog_warning_timeout_secs",
 		.data		= &dpm_watchdog_warning_timeout,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
-		.proc_handler	= proc_douintvec_minmax,
-		.extra1		= SYSCTL_ONE,
-		.extra2		= (void *)&dpm_watchdog_timeout,
+		.proc_handler	= proc_dodpm_watchdog_warning_timeout_secs,
+		.min		= 1,
+		.max		= UINT_MAX,
 	},
 };
 
