@@ -133,3 +133,17 @@ function expect_patch() {
 
 	echo "ok"
 }
+
+# expect_error(msg) - check that klp-prepare-patch failed with an error message
+#	msg - the message, without the "error: klp-prepare-patch: " prefix
+function expect_error() {
+	[[ $STATUS -ne 0 ]] ||
+		not_ok "klp-prepare-patch succeeded unexpectedly:" "$WORK_DIR/stdout"
+	[[ -s "$WORK_DIR/stdout" ]] &&
+		not_ok "klp-prepare-patch printed a patch:" "$WORK_DIR/stdout"
+
+	grep -qxF "error: klp-prepare-patch: $1" "$WORK_DIR/stderr" ||
+		not_ok "klp-prepare-patch didn't fail with \"$1\":" "$WORK_DIR/stderr"
+
+	echo "ok"
+}
