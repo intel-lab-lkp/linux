@@ -566,8 +566,8 @@ static void __init register_insn_emulation(struct insn_emulation *insn)
 
 		sysctl->procname = insn->name;
 		sysctl->data = &insn->current_mode;
-		sysctl->extra1 = &insn->min;
-		sysctl->extra2 = &insn->max;
+		sysctl->min = insn->min;
+		sysctl->max = insn->max;
 		sysctl->proc_handler = emulation_proc_handler;
 
 		register_sysctl_sz("abi", sysctl, 1);
