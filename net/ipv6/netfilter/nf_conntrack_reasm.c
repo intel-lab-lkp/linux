@@ -13,7 +13,6 @@
 #define pr_fmt(fmt) "IPv6-nf: " fmt
 
 #include <linux/errno.h>
-#include <linux/limits.h>
 #include <linux/types.h>
 #include <linux/string.h>
 #include <linux/net.h>
@@ -44,6 +43,26 @@ static struct nft_ct_frag6_pernet *nf_frag_pernet(struct net *net)
 
 #ifdef CONFIG_SYSCTL
 
+static int nf_ct_frag6_high_thresh_handler(const struct ctl_table *table,
+					   int write, void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct fqdir *fqdir = container_of(table->data, struct fqdir, high_thresh);
+	struct ctl_table tmp = *table;
+
+	tmp.min = READ_ONCE(fqdir->low_thresh);
+	return proc_doulongvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+
+static int nf_ct_frag6_low_thresh_handler(const struct ctl_table *table,
+					  int write, void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct fqdir *fqdir = container_of(table->data, struct fqdir, low_thresh);
+	struct ctl_table tmp = *table;
+
+	tmp.max = READ_ONCE(fqdir->high_thresh);
+	return proc_doulongvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+
 static struct ctl_table nf_ct_frag6_sysctl_table[] = {
 	{
 		.procname	= "nf_conntrack_frag6_timeout",
@@ -55,7 +74,7 @@ static struct ctl_table nf_ct_frag6_sysctl_table[] = {
 		.procname	= "nf_conntrack_frag6_low_thresh",
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
-		.proc_handler	= proc_doulongvec_minmax,
+		.proc_handler	= nf_ct_frag6_low_thresh_handler,
 		.min		= 0,
 		.max		= ULONG_MAX,
 	},
@@ -63,7 +82,7 @@ static struct ctl_table nf_ct_frag6_sysctl_table[] = {
 		.procname	= "nf_conntrack_frag6_high_thresh",
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
-		.proc_handler	= proc_doulongvec_minmax,
+		.proc_handler	= nf_ct_frag6_high_thresh_handler,
 		.min		= 0,
 		.max		= ULONG_MAX,
 	},
@@ -87,9 +106,7 @@ static int nf_ct_frag6_sysctl_register(struct net *net)
 
 	table[0].data	= &nf_frag->fqdir->timeout;
 	table[1].data	= &nf_frag->fqdir->low_thresh;
-	table[1].extra2	= &nf_frag->fqdir->high_thresh;
 	table[2].data	= &nf_frag->fqdir->high_thresh;
-	table[2].extra1	= &nf_frag->fqdir->low_thresh;
 
 	hdr = register_net_sysctl_sz(net, "net/netfilter", table,
 				     ARRAY_SIZE(nf_ct_frag6_sysctl_table));

@@ -26,7 +26,6 @@
 #define pr_fmt(fmt) "IPv6: " fmt
 
 #include <linux/errno.h>
-#include <linux/limits.h>
 #include <linux/types.h>
 #include <linux/string.h>
 #include <linux/socket.h>
@@ -422,12 +421,32 @@ static const struct inet6_protocol frag_protocol = {
 
 #ifdef CONFIG_SYSCTL
 
+static int ip6_frags_high_thresh_handler(const struct ctl_table *table,
+					 int write, void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct fqdir *fqdir = container_of(table->data, struct fqdir, high_thresh);
+	struct ctl_table tmp = *table;
+
+	tmp.min = READ_ONCE(fqdir->low_thresh);
+	return proc_doulongvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+
+static int ip6_frags_low_thresh_handler(const struct ctl_table *table,
+					int write, void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct fqdir *fqdir = container_of(table->data, struct fqdir, low_thresh);
+	struct ctl_table tmp = *table;
+
+	tmp.max = READ_ONCE(fqdir->high_thresh);
+	return proc_doulongvec_minmax(&tmp, write, buffer, lenp, ppos);
+}
+
 static struct ctl_table ip6_frags_ns_ctl_table[] = {
 	{
 		.procname	= "ip6frag_high_thresh",
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
-		.proc_handler	= proc_doulongvec_minmax,
+		.proc_handler	= ip6_frags_high_thresh_handler,
 		.min		= 0,
 		.max		= ULONG_MAX,
 	},
@@ -435,7 +454,7 @@ static struct ctl_table ip6_frags_ns_ctl_table[] = {
 		.procname	= "ip6frag_low_thresh",
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
-		.proc_handler	= proc_doulongvec_minmax,
+		.proc_handler	= ip6_frags_low_thresh_handler,
 		.min		= 0,
 		.max		= ULONG_MAX,
 	},
@@ -472,9 +491,7 @@ static int __net_init ip6_frags_ns_sysctl_register(struct net *net)
 
 	}
 	table[0].data	= &net->ipv6.fqdir->high_thresh;
-	table[0].extra1	= &net->ipv6.fqdir->low_thresh;
 	table[1].data	= &net->ipv6.fqdir->low_thresh;
-	table[1].extra2	= &net->ipv6.fqdir->high_thresh;
 	table[2].data	= &net->ipv6.fqdir->timeout;
 
 	hdr = register_net_sysctl_sz(net, "net/ipv6", table,

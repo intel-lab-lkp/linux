@@ -22,8 +22,6 @@
 #define DYNAMIC_PORT_MAX	0x7f
 
 static DEFINE_SEQLOCK(local_port_range_lock);
-static int local_port_range_min[2] = {0, 0};
-static int local_port_range_max[2] = {1023, 1023};
 static int local_port_range[2] = {DYNAMIC_PORT_MIN, DYNAMIC_PORT_MAX};
 static struct ctl_table_header *phonet_table_hrd;
 
@@ -57,8 +55,8 @@ static int proc_local_port_range(const struct ctl_table *table, int write,
 		.data = &range,
 		.maxlen = sizeof(range),
 		.mode = table->mode,
-		.extra1 = &local_port_range_min,
-		.extra2 = &local_port_range_max,
+		.min = 0,
+		.max = 1023,
 	};
 
 	ret = proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
