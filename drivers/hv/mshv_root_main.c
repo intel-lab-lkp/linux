@@ -2369,6 +2369,9 @@ static int __init mshv_parent_partition_init(void)
 	if (hv_get_hypervisor_version(&version_info))
 		return -ENODEV;
 
+	spin_lock_init(&mshv_root.pt_ht_lock);
+	hash_init(mshv_root.pt_htable);
+
 	ret = misc_register(&mshv_dev);
 	if (ret)
 		return ret;
@@ -2406,9 +2409,6 @@ static int __init mshv_parent_partition_init(void)
 	ret = mshv_irqfd_wq_init();
 	if (ret)
 		goto exit_debugfs;
-
-	spin_lock_init(&mshv_root.pt_ht_lock);
-	hash_init(mshv_root.pt_htable);
 
 	hv_setup_mshv_handler(mshv_isr);
 
