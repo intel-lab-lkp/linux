@@ -74,8 +74,11 @@ static int iwl_mvm_mld_mac_add_interface(struct ieee80211_hw *hw,
 		mvm->p2p_device_vif = vif;
 
 	ret = iwl_mvm_power_update_mac(mvm);
-	if (ret)
+	if (ret) {
+		if (vif->type == NL80211_IFTYPE_P2P_DEVICE)
+			mvm->p2p_device_vif = NULL;
 		goto out_free_bf;
+	}
 
 	iwl_mvm_tcm_add_vif(mvm, vif);
 
