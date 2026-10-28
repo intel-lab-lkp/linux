@@ -13,9 +13,6 @@
 #include <linux/init.h>
 #include <net/x25.h>
 
-static int min_timer[] = {   1 * HZ };
-static int max_timer[] = { 300 * HZ };
-
 static struct ctl_table_header *x25_table_header;
 
 static struct ctl_table x25_table[] = {
@@ -25,8 +22,8 @@ static struct ctl_table x25_table[] = {
 		.maxlen =	sizeof(int),
 		.mode =		0644,
 		.proc_handler =	proc_dointvec_minmax,
-		.extra1 =	&min_timer,
-		.extra2 =	&max_timer,
+		.min          =	HZ,
+		.max          =	300 * HZ,
 	},
 	{
 		.procname =	"call_request_timeout",
@@ -34,8 +31,8 @@ static struct ctl_table x25_table[] = {
 		.maxlen =	sizeof(int),
 		.mode =		0644,
 		.proc_handler =	proc_dointvec_minmax,
-		.extra1 =	&min_timer,
-		.extra2 =	&max_timer,
+		.min          =	HZ,
+		.max          =	300 * HZ,
 	},
 	{
 		.procname =	"reset_request_timeout",
@@ -43,8 +40,8 @@ static struct ctl_table x25_table[] = {
 		.maxlen =	sizeof(int),
 		.mode =		0644,
 		.proc_handler =	proc_dointvec_minmax,
-		.extra1 =	&min_timer,
-		.extra2 =	&max_timer,
+		.min          =	HZ,
+		.max          =	300 * HZ,
 	},
 	{
 		.procname =	"clear_request_timeout",
@@ -52,8 +49,8 @@ static struct ctl_table x25_table[] = {
 		.maxlen =	sizeof(int),
 		.mode =		0644,
 		.proc_handler =	proc_dointvec_minmax,
-		.extra1 =	&min_timer,
-		.extra2 =	&max_timer,
+		.min          =	HZ,
+		.max          =	300 * HZ,
 	},
 	{
 		.procname =	"acknowledgement_hold_back_timeout",
@@ -61,8 +58,8 @@ static struct ctl_table x25_table[] = {
 		.maxlen =	sizeof(int),
 		.mode =		0644,
 		.proc_handler =	proc_dointvec_minmax,
-		.extra1 =	&min_timer,
-		.extra2 =	&max_timer,
+		.min          =	HZ,
+		.max          =	300 * HZ,
 	},
 	{
 		.procname =	"x25_forward",
