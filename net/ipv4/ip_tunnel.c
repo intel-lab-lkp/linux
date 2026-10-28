@@ -611,6 +611,8 @@ void ip_md_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 	if (ip_tunnel_encap(skb, &tun_info->encap, &proto, &fl4) < 0)
 		goto tx_error;
 
+	inner_iph = (const struct iphdr *)skb_inner_network_header(skb);
+
 	use_cache = ip_tunnel_dst_cache_usable(skb, tun_info);
 	if (use_cache)
 		rt = dst_cache_get_ip4(&tun_info->dst_cache, &fl4.saddr);
@@ -771,6 +773,8 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 
 	if (ip_tunnel_encap(skb, &tunnel->encap, &protocol, &fl4) < 0)
 		goto tx_error;
+
+	inner_iph = (const struct iphdr *)skb_inner_network_header(skb);
 
 	if (connected && md) {
 		use_cache = ip_tunnel_dst_cache_usable(skb, tun_info);
