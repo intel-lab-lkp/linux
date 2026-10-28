@@ -43,6 +43,7 @@ struct gpio_shared_desc {
 	unsigned int usecnt;
 	unsigned int votecnt;
 	int def_val;
+	bool dir_set;
 	struct mutex mutex; /* serializes all proxy operations on this descriptor */
 };
 
