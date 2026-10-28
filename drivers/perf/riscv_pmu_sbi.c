@@ -1459,8 +1459,8 @@ static const struct ctl_table sbi_pmu_sysctl_table[] = {
 		.maxlen		= sizeof(unsigned int),
 		.mode           = 0644,
 		.proc_handler	= riscv_pmu_proc_user_access_handler,
-		.extra1		= SYSCTL_ZERO,
-		.extra2		= SYSCTL_TWO,
+		.min		= 0,
+		.max		= 2,
 	},
 };
 

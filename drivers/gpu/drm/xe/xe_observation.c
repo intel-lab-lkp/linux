@@ -97,8 +97,8 @@ static const struct ctl_table observation_ctl_table[] = {
 	 .maxlen = sizeof(xe_observation_paranoid),
 	 .mode = 0644,
 	 .proc_handler = proc_dointvec_minmax,
-	 .extra1 = SYSCTL_ZERO,
-	 .extra2 = SYSCTL_ONE,
+	 .min          = 0,
+	 .max          = 1,
 	 },
 };
 
