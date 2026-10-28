@@ -625,7 +625,7 @@ static void if_usb_receive(struct urb *urb)
 	int recvlength = urb->actual_length;
 	uint8_t *recvbuff = NULL;
 	uint32_t recvtype = 0;
-	__le32 *pkt = (__le32 *) skb->data;
+	__le32 *pkt = NULL;
 
 	lbtf_deb_enter(LBTF_DEB_USB);
 
@@ -637,6 +637,12 @@ static void if_usb_receive(struct urb *urb)
 			goto setup_for_next;
 		}
 
+		if (!skb) {
+			lbtf_deb_usbd(&cardp->udev->dev, "RX URB without skb\n");
+			goto setup_for_next;
+		}
+
+		pkt = (__le32 *)skb->data;
 		recvbuff = skb->data;
 		recvtype = le32_to_cpu(pkt[0]);
 		lbtf_deb_usbd(&cardp->udev->dev,
