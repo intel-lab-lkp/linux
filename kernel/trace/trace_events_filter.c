@@ -2441,6 +2441,31 @@ static int process_system_preds(struct trace_subsystem_dir *dir,
 	return -ENOMEM;
 }
 
+/*
+ * Convert the first newline to '\0' and check that the rest of the input
+ * contains no non-whitespace characters.
+ */
+static int filter_check_newline(char *str)
+{
+	char *p;
+
+	if (!str)
+		return 0;
+
+	p = strchr(str, '\n');
+	if (!p)
+		return 0;
+
+	*p++ = '\0';
+	while (*p) {
+		if (!isspace(*p))
+			return -EINVAL;
+		p++;
+	}
+
+	return 0;
+}
+
 static int create_filter_start(char *filter_string, bool set_str,
 			       struct filter_parse_error **pse,
 			       struct event_filter **filterp)
@@ -2451,6 +2476,10 @@ static int create_filter_start(char *filter_string, bool set_str,
 
 	if (WARN_ON_ONCE(*pse || *filterp))
 		return -EINVAL;
+
+	err = filter_check_newline(filter_string);
+	if (err)
+		return err;
 
 	filter = kzalloc_obj(*filter);
 	if (filter && set_str) {
@@ -2570,6 +2599,10 @@ int apply_event_filter(struct trace_event_file *file, char *filter_string)
 	if (file->flags & EVENT_FILE_FL_FREED)
 		return -ENODEV;
 
+	err = filter_check_newline(filter_string);
+	if (err)
+		return err;
+
 	if (!strcmp(strstrip(filter_string), "0")) {
 		filter_disable(file);
 		filter = event_filter(file);
@@ -2623,6 +2656,10 @@ int apply_subsystem_event_filter(struct trace_subsystem_dir *dir,
 	/* Make sure the system still has events */
 	if (!dir->nr_events)
 		return -ENODEV;
+
+	err = filter_check_newline(filter_string);
+	if (err)
+		return err;
 
 	if (!strcmp(strstrip(filter_string), "0")) {
 		filter_free_subsystem_preds(dir, tr);
