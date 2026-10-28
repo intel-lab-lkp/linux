@@ -78,7 +78,7 @@ static int arizona_micsupp_enable(struct regulator_dev *rdev)
 	ret = regulator_enable_regmap(rdev);
 
 	if (ret == 0)
-		schedule_work(&micsupp->check_cp_work);
+		queue_work(system_freezable_wq, &micsupp->check_cp_work);
 
 	return ret;
 }
@@ -90,7 +90,7 @@ static int arizona_micsupp_disable(struct regulator_dev *rdev)
 
 	ret = regulator_disable_regmap(rdev);
 	if (ret == 0)
-		schedule_work(&micsupp->check_cp_work);
+		queue_work(system_freezable_wq, &micsupp->check_cp_work);
 
 	return ret;
 }
@@ -102,7 +102,7 @@ static int arizona_micsupp_set_bypass(struct regulator_dev *rdev, bool ena)
 
 	ret = regulator_set_bypass_regmap(rdev, ena);
 	if (ret == 0)
-		schedule_work(&micsupp->check_cp_work);
+		queue_work(system_freezable_wq, &micsupp->check_cp_work);
 
 	return ret;
 }
