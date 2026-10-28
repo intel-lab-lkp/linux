@@ -1314,6 +1314,9 @@ mt7925_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 	bool wake = false;
 	u16 total, count = 0;
 
+	if (WARN_ON_ONCE(len < 2 * sizeof(*tx_free)))
+		return;
+
 	/* clean DMA queues and unmap buffers first */
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
@@ -1326,8 +1329,8 @@ mt7925_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 		u32 msdu, info;
 		u8 i;
 
-		if (WARN_ON_ONCE((void *)cur_info >= end))
-			return;
+		if (WARN_ON_ONCE((u8 *)end - (u8 *)cur_info < sizeof(*cur_info)))
+			break;
 		/* 1'b1: new wcid pair.
 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
 		 */

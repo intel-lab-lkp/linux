@@ -1357,6 +1357,9 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 	u16 total, count = 0;
 	u8 ver;
 
+	if (WARN_ON_ONCE(len < 2 * sizeof(*tx_free)))
+		return;
+
 	/* clean DMA queues and unmap buffers first */
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
@@ -1378,8 +1381,8 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 		u32 msdu, info;
 		u8 i;
 
-		if (WARN_ON_ONCE((void *)cur_info >= end))
-			return;
+		if (WARN_ON_ONCE((u8 *)end - (u8 *)cur_info < sizeof(*cur_info)))
+			break;
 		/* 1'b1: new wcid pair.
 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
 		 */
@@ -1420,7 +1423,8 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 			}
 next:
 			/* ver 7 has a new DW with pair = 1, skip it */
-			if (ver == 7 && ((void *)(cur_info + 1) < end) &&
+			if (ver == 7 &&
+			    (u8 *)end - (u8 *)cur_info >= 2 * sizeof(*cur_info) &&
 			    (le32_to_cpu(*(cur_info + 1)) & MT_TXFREE_INFO_PAIR))
 				cur_info++;
 			continue;

@@ -876,8 +876,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 	void *end = data + len;
 	bool v3, wake = false;
 	u16 total, count = 0;
-	u32 txd = le32_to_cpu(free->txd);
+	u32 txd;
 	__le32 *cur_info;
+
+	if (WARN_ON_ONCE(len < sizeof(*free)))
+		return;
+
+	txd = le32_to_cpu(free->txd);
 
 	mt7915_mac_tx_free_prepare(dev);
 
@@ -888,8 +893,8 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 		u32 msdu, info;
 		u8 i;
 
-		if (WARN_ON_ONCE((void *)cur_info >= end))
-			return;
+		if (WARN_ON_ONCE((u8 *)end - (u8 *)cur_info < sizeof(*cur_info)))
+			break;
 
 		/*
 		 * 1'b1: new wcid pair.
