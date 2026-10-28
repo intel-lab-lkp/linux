@@ -22,13 +22,6 @@
 #include <linux/uaccess.h>
 #include <asm/processor.h>
 
-/* shared constants to be used in various sysctls */
-const int sysctl_vals[] = { 0, 1, 2, 3, 4, 100, 200, 1000, 3000, INT_MAX, 65535, -1 };
-EXPORT_SYMBOL(sysctl_vals);
-
-const unsigned long sysctl_long_vals[] = { 0, 1, LONG_MAX };
-EXPORT_SYMBOL_GPL(sysctl_long_vals);
-
 #ifdef CONFIG_SYSCTL
 
 /* Constants used for minimum and maximum */
@@ -423,15 +416,8 @@ int proc_uint_conv(ulong *u_ptr, uint *k_ptr, int dir,
 		ret = user_to_kern(u_ptr, &tmp_k);
 		if (ret)
 			return ret;
-		if (tbl->extra1 || tbl->extra2) {
-			if ((tbl->extra1 &&
-			     *(uint *)tbl->extra1 > tmp_k) ||
-			    (tbl->extra2 &&
-			     *(uint *)tbl->extra2 < tmp_k))
-				return -ERANGE;
-		} else if (tbl->min > tmp_k || tbl->max < tmp_k) {
+		if (tbl->min > tmp_k || tbl->max < tmp_k)
 			return -ERANGE;
-		}
 		WRITE_ONCE(*k_ptr, tmp_k);
 	} else
 		return user_to_kern(u_ptr, k_ptr);
@@ -547,18 +533,15 @@ int proc_int_conv(bool *negp, ulong *u_ptr, int *k_ptr, int dir,
 		ret = user_to_kern(negp, u_ptr, &tmp_k);
 		if (ret)
 			return ret;
-		if (tbl->extra1 || tbl->extra2) {
-			if ((tbl->extra1 && *(int *)tbl->extra1 > tmp_k) ||
-			    (tbl->extra2 && *(int *)tbl->extra2 < tmp_k))
-				return -EINVAL;
-		} else if ((long)tbl->min > tmp_k || (long)tbl->max < tmp_k) {
+		if ((long)tbl->min > tmp_k || (long)tbl->max < tmp_k)
 			return -EINVAL;
-		}
 		WRITE_ONCE(*k_ptr, tmp_k);
 	} else
 		return user_to_kern(negp, u_ptr, k_ptr);
 	return 0;
 }
+
+
 
 static int sysctl_user_to_kern_int_conv(const bool *negp, const ulong *u_ptr,
 					int *k_ptr)
@@ -930,7 +913,7 @@ int proc_douintvec(const struct ctl_table *table, int dir, void *buffer,
  * values from/to the user buffer, treated as an ASCII string.
  *
  * This routine will ensure the values are within the range specified by
- * table->extra1 (min) and table->extra2 (max).
+ * table->min and table->max.
  *
  * Returns: %0 on success or -EINVAL when the range check fails and
  * SYSCTL_USER_TO_KERN(dir) == true
@@ -955,9 +938,8 @@ int proc_dointvec_minmax(const struct ctl_table *table, int dir,
  * strings are not allowed.
  *
  * When changing the kernel variable, this routine will ensure the values
- * are within the range specified by table->extra1 (min) and table->extra2
- * (max). And Check that the values are less than UINT_MAX to avoid having to
- * support wrap around uses from userspace.
+ * are within the range specified by table->min and table->max. Values larger
+ * than UINT_MAX are rejected to avoid wraparound from userspace.
  *
  * Returns: %0 on success or -ERANGE when range check failes and
  * SYSCTL_USER_TO_KERN(dir) == true
@@ -982,7 +964,7 @@ int proc_douintvec_minmax(const struct ctl_table *table, int dir,
  * strings are not allowed.
  *
  * This routine will ensure the values are within the range specified by
- * table->extra1 (min) and table->extra2 (max).
+ * table->min and table->max.
  *
  * Returns: %0 on success or an error on SYSCTL_USER_TO_KERN(dir) == true
  * and the range check fails.
@@ -1047,13 +1029,8 @@ int proc_ulong_conv(ulong *u_ptr, ulong *k_ptr, int dir,
 		ret = user_to_kern(u_ptr, &tmp_k);
 		if (ret)
 			return ret;
-		if (tbl->extra1 || tbl->extra2) {
-			if ((tbl->extra1 && *(ulong *)tbl->extra1 > tmp_k) ||
-			    (tbl->extra2 && *(ulong *)tbl->extra2 < tmp_k))
-				return -ERANGE;
-		} else if (tbl->min > tmp_k || tbl->max < tmp_k) {
+		if (tbl->min > tmp_k || tbl->max < tmp_k)
 			return -ERANGE;
-		}
 		WRITE_ONCE(*k_ptr, tmp_k);
 	} else
 		return user_to_kern(u_ptr, k_ptr);
@@ -1155,7 +1132,7 @@ int proc_doulongvec_conv(const struct ctl_table *table, int dir,
  * values from/to the user buffer, treated as an ASCII string.
  *
  * This routine will ensure the values are within the range specified by
- * table->extra1 (min) and table->extra2 (max).
+ * table->min and table->max.
  *
  * Returns: %0 on success.
  */
@@ -1348,8 +1325,8 @@ int proc_do_static_key(const struct ctl_table *table, int dir,
 		.data   = &val,
 		.maxlen = sizeof(val),
 		.mode   = table->mode,
-		.min    = 0,
-		.max    = 1,
+		.min = 0,
+		.max = 1,
 	};
 
 	if (SYSCTL_USER_TO_KERN(dir) && !capable(CAP_SYS_ADMIN))

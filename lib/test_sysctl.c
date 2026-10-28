@@ -258,18 +258,18 @@ static void test_sysctl_calc_match_int_ok(void)
 		int defined;
 		int wanted;
 	} match_int[] = {
-		{ .defined = 0, .wanted = 0 },
-		{ .defined = 1, .wanted = 1 },
-		{ .defined = 2, .wanted = 2 },
-		{ .defined = 3, .wanted = 3 },
-		{ .defined = 4, .wanted = 4 },
-		{ .defined = 100, .wanted = 100 },
-		{ .defined = 200, .wanted = 200 },
-		{ .defined = 1000, .wanted = 1000 },
-		{ .defined = 3000, .wanted = 3000 },
-		{ .defined = INT_MAX, .wanted = INT_MAX },
-		{ .defined = 65535, .wanted = 65535 },
-		{ .defined = -1, .wanted = -1 },
+		{ .defined = SYSCTL_ZERO, .wanted = 0 },
+		{ .defined = SYSCTL_ONE, .wanted = 1 },
+		{ .defined = SYSCTL_TWO, .wanted = 2 },
+		{ .defined = SYSCTL_THREE, .wanted = 3 },
+		{ .defined = SYSCTL_FOUR, .wanted = 4 },
+		{ .defined = SYSCTL_ONE_HUNDRED, .wanted = 100 },
+		{ .defined = SYSCTL_TWO_HUNDRED, .wanted = 200 },
+		{ .defined = SYSCTL_ONE_THOUSAND, .wanted = 1000 },
+		{ .defined = SYSCTL_THREE_THOUSAND, .wanted = 3000 },
+		{ .defined = SYSCTL_INT_MAX, .wanted = INT_MAX },
+		{ .defined = SYSCTL_MAXOLDUID, .wanted = 65535 },
+		{ .defined = SYSCTL_NEG_ONE, .wanted = -1 },
 	};
 
 	for (i = 0; i < ARRAY_SIZE(match_int); i++)
