@@ -294,8 +294,31 @@ static void __vsock_remove_connected(struct vsock_sock *vsk)
 	sock_put(&vsk->sk);
 }
 
+/*
+ * CIDs served by the local transport are aliases of one another on the wire:
+ * an outgoing packet uses transport->get_local_cid() as its source CID, no
+ * matter which of those CIDs the socket was bound to.  Two binds of the same
+ * port on different local CIDs therefore reach the same peer and must
+ * conflict, just like a VMADDR_CID_ANY bind conflicts with any CID.
+ *
+ * @local_cid is the second local CID (the guest->host transport's own CID, or
+ * VMADDR_CID_HOST when there is no guest->host transport), or
+ * VMADDR_CID_ANY when the local transport is not loaded.
+ */
+static bool vsock_addr_aliases_local(const struct sockaddr_vm *a,
+				     const struct sockaddr_vm *b,
+				     u32 local_cid)
+{
+	return local_cid != VMADDR_CID_ANY &&
+	       a->svm_port == b->svm_port &&
+	       a->svm_cid != b->svm_cid &&
+	       (a->svm_cid == VMADDR_CID_LOCAL || a->svm_cid == local_cid) &&
+	       (b->svm_cid == VMADDR_CID_LOCAL || b->svm_cid == local_cid);
+}
+
 static struct sock *__vsock_find_bound_socket_net(struct sockaddr_vm *addr,
-						  struct net *net)
+						  struct net *net,
+						  u32 local_cid)
 {
 	struct vsock_sock *vsk;
 
@@ -310,6 +333,10 @@ static struct sock *__vsock_find_bound_socket_net(struct sockaddr_vm *addr,
 		    (vsk->local_addr.svm_cid == VMADDR_CID_ANY ||
 		     addr->svm_cid == VMADDR_CID_ANY) &&
 		     vsock_net_check_mode(sock_net(sk), net))
+			return sk;
+
+		if (vsock_addr_aliases_local(addr, &vsk->local_addr, local_cid) &&
+		    vsock_net_check_mode(sock_net(sk), net))
 			return sk;
 	}
 
@@ -383,7 +410,7 @@ struct sock *vsock_find_bound_socket_net(struct sockaddr_vm *addr,
 	struct sock *sk;
 
 	spin_lock_bh(&vsock_table_lock);
-	sk = __vsock_find_bound_socket_net(addr, net);
+	sk = __vsock_find_bound_socket_net(addr, net, VMADDR_CID_ANY);
 	if (sk)
 		sock_hold(sk);
 
@@ -727,6 +754,27 @@ static u32 vsock_registered_transport_cid(const struct vsock_transport **transpo
 	return cid;
 }
 
+/*
+ * Return the CID that the local transport aliases with VMADDR_CID_LOCAL, or
+ * VMADDR_CID_ANY when the local transport is not loaded or has no second CID.
+ * Must be called before taking vsock_table_lock.
+ */
+static u32 vsock_local_alias_cid(void)
+{
+	u32 cid = VMADDR_CID_ANY;
+
+	mutex_lock(&vsock_register_mutex);
+	if (transport_local) {
+		if (transport_g2h)
+			cid = transport_g2h->get_local_cid();
+		else
+			cid = VMADDR_CID_HOST;
+	}
+	mutex_unlock(&vsock_register_mutex);
+
+	return cid;
+}
+
 bool vsock_find_cid(unsigned int cid)
 {
 	if (cid == vsock_registered_transport_cid(&transport_g2h))
@@ -833,7 +881,8 @@ out:
 /**** SOCKET OPERATIONS ****/
 
 static int __vsock_bind_connectible(struct vsock_sock *vsk,
-				    struct sockaddr_vm *addr)
+				    struct sockaddr_vm *addr,
+				    u32 local_cid)
 {
 	struct net *net = sock_net(sk_vsock(vsk));
 	struct sockaddr_vm new_addr;
@@ -854,7 +903,7 @@ static int __vsock_bind_connectible(struct vsock_sock *vsk,
 
 			new_addr.svm_port = net->vsock.port++;
 
-			if (!__vsock_find_bound_socket_net(&new_addr, net)) {
+			if (!__vsock_find_bound_socket_net(&new_addr, net, local_cid)) {
 				found = true;
 				break;
 			}
@@ -871,7 +920,7 @@ static int __vsock_bind_connectible(struct vsock_sock *vsk,
 			return -EACCES;
 		}
 
-		if (__vsock_find_bound_socket_net(&new_addr, net))
+		if (__vsock_find_bound_socket_net(&new_addr, net, local_cid))
 			return -EADDRINUSE;
 	}
 
@@ -897,6 +946,7 @@ static int __vsock_bind_dgram(struct vsock_sock *vsk,
 static int __vsock_bind(struct sock *sk, struct sockaddr_vm *addr)
 {
 	struct vsock_sock *vsk = vsock_sk(sk);
+	u32 local_cid;
 	int retval;
 
 	/* First ensure this socket isn't already bound. */
@@ -914,8 +964,9 @@ static int __vsock_bind(struct sock *sk, struct sockaddr_vm *addr)
 	switch (sk->sk_socket->type) {
 	case SOCK_STREAM:
 	case SOCK_SEQPACKET:
+		local_cid = vsock_local_alias_cid();
 		spin_lock_bh(&vsock_table_lock);
-		retval = __vsock_bind_connectible(vsk, addr);
+		retval = __vsock_bind_connectible(vsk, addr, local_cid);
 		spin_unlock_bh(&vsock_table_lock);
 		break;
 
