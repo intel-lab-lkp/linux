@@ -221,13 +221,16 @@ static inline void *proc_sys_poll_event(struct ctl_table_poll *poll)
 /* A sysctl table is an array of struct ctl_table: */
 struct ctl_table {
 	const char *procname;		/* Text ID for /proc/sys */
-	void *data;
-	int maxlen;
+	void *data;			/* Value or buffer; handler-defined */
+	int maxlen;			/* Length; handler-defined */
 	umode_t mode;
 	proc_handler *proc_handler;	/* Callback for text formatting */
 	struct ctl_table_poll *poll;
-	void *extra1;
-	void *extra2;
+	void *extra1;			/* Deprecated; being removed */
+	void *extra2;			/* Deprecated; being removed */
+	unsigned long min;
+	unsigned long max;
+	void *priv;			/* Handler context, never used by the core */
 } __randomize_layout;
 
 struct ctl_node {

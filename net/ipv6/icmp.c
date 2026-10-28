@@ -28,6 +28,7 @@
 #define pr_fmt(fmt) "IPv6: " fmt
 
 #include <linux/module.h>
+#include <linux/limits.h>
 #include <linux/errno.h>
 #include <linux/types.h>
 #include <linux/socket.h>
@@ -1388,6 +1389,8 @@ static const struct ctl_table ipv6_icmp_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler = proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "echo_ignore_multicast",
@@ -1395,6 +1398,8 @@ static const struct ctl_table ipv6_icmp_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler = proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "echo_ignore_anycast",
@@ -1402,6 +1407,8 @@ static const struct ctl_table ipv6_icmp_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler = proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "ratemask",

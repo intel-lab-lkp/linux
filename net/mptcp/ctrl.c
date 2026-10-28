@@ -6,6 +6,7 @@
 
 #ifdef CONFIG_SYSCTL
 #include <linux/sysctl.h>
+#include <linux/limits.h>
 #endif
 
 #include <net/net_namespace.h>
@@ -317,6 +318,8 @@ static struct ctl_table mptcp_sysctl_table[] = {
 		.maxlen = sizeof(unsigned int),
 		.mode = 0644,
 		.proc_handler = proc_douintvec_minmax,
+		.min = 0,
+		.max = UINT_MAX,
 	},
 	{
 		.procname = "pm_type",
@@ -356,6 +359,8 @@ static struct ctl_table mptcp_sysctl_table[] = {
 		.maxlen = sizeof(u8),
 		.mode = 0644,
 		.proc_handler = proc_dou8vec_minmax,
+		.min = 0,
+		.max = U8_MAX,
 	},
 	{
 		.procname = "path_manager",

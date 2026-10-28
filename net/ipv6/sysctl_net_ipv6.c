@@ -7,6 +7,7 @@
  */
 
 #include <linux/mm.h>
+#include <linux/limits.h>
 #include <linux/sysctl.h>
 #include <linux/in6.h>
 #include <linux/ipv6.h>
@@ -68,6 +69,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "anycast_src_echo_reply",
@@ -75,6 +78,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "flowlabel_consistency",
@@ -82,6 +87,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "auto_flowlabels",
@@ -97,6 +104,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "idgen_retries",
@@ -118,6 +127,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "ip_nonlocal_bind",
@@ -125,6 +136,8 @@ static const struct ctl_table ipv6_table_template[] = {
 		.maxlen		= sizeof(u8),
 		.mode		= 0644,
 		.proc_handler	= proc_dou8vec_minmax,
+		.min		= 0,
+		.max		= U8_MAX,
 	},
 	{
 		.procname	= "flowlabel_reflect",

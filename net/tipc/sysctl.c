@@ -38,6 +38,7 @@
 #include "crypto.h"
 #include "bcast.h"
 #include <linux/sysctl.h>
+#include <linux/limits.h>
 
 static struct ctl_table_header *tipc_ctl_hdr;
 
@@ -64,6 +65,8 @@ static struct ctl_table tipc_table[] = {
 		.maxlen         = sizeof(sysctl_tipc_sk_filter),
 		.mode           = 0644,
 		.proc_handler   = proc_doulongvec_minmax,
+		.min           = 0,
+		.max           = ULONG_MAX,
 	},
 #ifdef CONFIG_TIPC_CRYPTO
 	{
@@ -90,6 +93,8 @@ static struct ctl_table tipc_table[] = {
 		.maxlen		= sizeof(sysctl_tipc_bc_retruni),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
+		.min		= 0,
+		.max		= ULONG_MAX,
 	},
 };
 

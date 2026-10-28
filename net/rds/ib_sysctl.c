@@ -31,6 +31,7 @@
  *
  */
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/sysctl.h>
 #include <linux/proc_fs.h>
 
@@ -95,6 +96,8 @@ static struct ctl_table rds_ib_sysctl_table[] = {
 		.maxlen         = sizeof(unsigned long),
 		.mode           = 0644,
 		.proc_handler   = proc_doulongvec_minmax,
+		.min           = 0,
+		.max           = ULONG_MAX,
 	},
 	{
 		.procname	= "flow_control",

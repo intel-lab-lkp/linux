@@ -1132,6 +1132,13 @@ static int sysctl_check_table_array(const char *path, const struct ctl_table *ta
 		}
 	}
 
+	/* Numeric bounds are validated alongside the legacy pointer form. */
+	if (table->proc_handler == proc_dou8vec_minmax) {
+		if (table->min > 255U || table->max > 255U)
+			err |= sysctl_err(path, table,
+					 "range value too large for proc_dou8vec_minmax");
+	}
+
 	if (table->proc_handler == proc_dobool) {
 		if (table->maxlen != sizeof(bool))
 			err |= sysctl_err(path, table, "array not allowed");
@@ -1140,31 +1147,44 @@ static int sysctl_check_table_array(const char *path, const struct ctl_table *ta
 	return err;
 }
 
+/* Standard handlers only interpret data, maxlen and min/max. */
+static bool sysctl_is_standard_handler(proc_handler *handler)
+{
+	return handler == proc_dostring ||
+	       handler == proc_dobool ||
+	       handler == proc_dointvec ||
+	       handler == proc_douintvec ||
+	       handler == proc_dointvec_jiffies ||
+	       handler == proc_dointvec_userhz_jiffies ||
+	       handler == proc_dointvec_ms_jiffies ||
+	       handler == proc_dointvec_minmax ||
+	       handler == proc_douintvec_minmax ||
+	       handler == proc_doulongvec_minmax ||
+	       handler == proc_dou8vec_minmax ||
+	       handler == proc_doulongvec_ms_jiffies_minmax;
+}
+
 static int sysctl_check_table(const char *path, struct ctl_table_header *header)
 {
 	const struct ctl_table *entry;
+	bool standard;
 	int err = 0;
 	list_for_each_table_entry(entry, header) {
 		if (!entry->procname)
 			err |= sysctl_err(path, entry, "procname is null");
-		if ((entry->proc_handler == proc_dostring) ||
-		    (entry->proc_handler == proc_dobool) ||
-		    (entry->proc_handler == proc_dointvec) ||
-		    (entry->proc_handler == proc_douintvec) ||
-		    (entry->proc_handler == proc_douintvec_minmax) ||
-		    (entry->proc_handler == proc_dointvec_minmax) ||
-		    (entry->proc_handler == proc_dou8vec_minmax) ||
-		    (entry->proc_handler == proc_dointvec_jiffies) ||
-		    (entry->proc_handler == proc_dointvec_userhz_jiffies) ||
-		    (entry->proc_handler == proc_dointvec_ms_jiffies) ||
-		    (entry->proc_handler == proc_doulongvec_minmax) ||
-		    (entry->proc_handler == proc_doulongvec_ms_jiffies_minmax)) {
+		standard = sysctl_is_standard_handler(entry->proc_handler);
+		if (standard) {
 			if (!entry->data)
 				err |= sysctl_err(path, entry, "No data");
 			if (!entry->maxlen)
 				err |= sysctl_err(path, entry, "No maxlen");
 			else
 				err |= sysctl_check_table_array(path, entry);
+			/* priv belongs to custom handlers; catching this
+			 * early keeps context from being silently ignored.
+			 */
+			if (entry->priv)
+				err |= sysctl_err(path, entry, "priv requires a custom handler");
 		}
 		if (!entry->proc_handler)
 			err |= sysctl_err(path, entry, "No proc_handler");

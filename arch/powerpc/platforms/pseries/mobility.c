@@ -10,6 +10,7 @@
 #define pr_fmt(fmt) "mobility: " fmt
 
 #include <linux/cpu.h>
+#include <linux/limits.h>
 #include <linux/kernel.h>
 #include <linux/kobject.h>
 #include <linux/nmi.h>
@@ -61,6 +62,8 @@ static const struct ctl_table nmi_wd_lpm_factor_ctl_table[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_douintvec_minmax,
+		.min		= 0,
+		.max		= UINT_MAX,
 	},
 };
 

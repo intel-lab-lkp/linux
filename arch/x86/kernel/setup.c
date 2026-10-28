@@ -6,6 +6,7 @@
  * parts of early kernel initialization.
  */
 #include <linux/acpi.h>
+#include <linux/limits.h>
 #include <linux/bootconfig.h>
 #include <linux/console.h>
 #include <linux/cpu.h>
@@ -199,6 +200,8 @@ static const struct ctl_table x86_sysctl_table[] = {
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax,
+		.min		= 0,
+		.max		= ULONG_MAX,
 	},
 #endif
 };

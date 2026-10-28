@@ -24,6 +24,7 @@
 #include <net/sctp/structs.h>
 #include <net/sctp/sctp.h>
 #include <linux/sysctl.h>
+#include <linux/limits.h>
 
 static int timer_max = 86400000; /* ms in one day */
 static int sack_timer_min = 1;
@@ -65,6 +66,8 @@ static struct ctl_table sctp_table[] = {
 		.maxlen		= sizeof(sysctl_sctp_mem),
 		.mode		= 0644,
 		.proc_handler	= proc_doulongvec_minmax
+		.min		= 0,
+		.max		= ULONG_MAX,
 	},
 	{
 		.procname	= "sctp_rmem",
