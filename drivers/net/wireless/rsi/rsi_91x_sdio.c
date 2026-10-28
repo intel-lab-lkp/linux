@@ -1079,6 +1079,7 @@ fail_dev_init:
 fail_claim_irq:
 	rsi_kill_thread(&sdev->rx_thread);
 fail_kill_thread:
+	rsi_kill_thread(&adapter->priv->tx_thread);
 	sdio_claim_host(pfunction);
 	sdio_disable_func(pfunction);
 	sdio_release_host(pfunction);
@@ -1220,6 +1221,7 @@ static void rsi_disconnect(struct sdio_func *pfunction)
 	sdio_release_host(pfunction);
 	mdelay(10);
 
+	rsi_kill_thread(&adapter->priv->tx_thread);
 	rsi_mac80211_detach(adapter);
 	mdelay(10);
 

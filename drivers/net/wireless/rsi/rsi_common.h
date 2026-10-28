@@ -72,9 +72,13 @@ static inline int rsi_create_kthread(struct rsi_common *common,
 
 static inline void rsi_kill_thread(struct rsi_thread *handle)
 {
+	if (IS_ERR_OR_NULL(handle->task))
+		return;
+
 	atomic_inc(&handle->thread_done);
 	rsi_set_event(&handle->event);
 	wait_for_completion(&handle->completion);
+	handle->task = NULL;
 }
 
 void rsi_mac80211_detach(struct rsi_hw *hw);

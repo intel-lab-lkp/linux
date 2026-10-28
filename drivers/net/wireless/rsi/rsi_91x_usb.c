@@ -562,6 +562,7 @@ static void rsi_deinit_usb_interface(struct rsi_hw *adapter)
 	struct rsi_91x_usbdev *dev = adapter->rsi_dev;
 
 	rsi_kill_thread(&dev->rx_thread);
+	rsi_kill_thread(&adapter->priv->tx_thread);
 
 	usb_free_urb(dev->rx_cb[0].rx_urb);
 	if (adapter->priv->coex_mode > 1)
@@ -873,11 +874,19 @@ err:
 static void rsi_disconnect(struct usb_interface *pfunction)
 {
 	struct rsi_hw *adapter = usb_get_intfdata(pfunction);
+	struct rsi_91x_usbdev *dev;
 
 	if (!adapter)
 		return;
+	dev = adapter->rsi_dev;
 
 	rsi_mac80211_rfkill_exit(adapter);
+
+	if (adapter->priv->coex_mode > 1)
+		rsi_rx_urb_kill(adapter, BT_EP);
+	rsi_rx_urb_kill(adapter, WLAN_EP);
+	rsi_kill_thread(&dev->rx_thread);
+	rsi_kill_thread(&adapter->priv->tx_thread);
 
 	rsi_mac80211_detach(adapter);
 
@@ -886,10 +895,6 @@ static void rsi_disconnect(struct usb_interface *pfunction)
 		rsi_bt_ops.detach(adapter->priv->bt_adapter);
 		adapter->priv->bt_adapter = NULL;
 	}
-
-	if (adapter->priv->coex_mode > 1)
-		rsi_rx_urb_kill(adapter, BT_EP);
-	rsi_rx_urb_kill(adapter, WLAN_EP);
 
 	rsi_reset_card(adapter);
 	rsi_deinit_usb_interface(adapter);
