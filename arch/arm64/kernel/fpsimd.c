@@ -549,15 +549,14 @@ static unsigned int find_supported_vector_length(enum vec_type type,
 static int vec_proc_do_default_vl(const struct ctl_table *table, int write,
 				  void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct vl_info *info = table->extra1;
+	struct vl_info *info = table->priv;
 	enum vec_type type = info->type;
 	int ret;
 	int vl = get_default_vl(type);
-	struct ctl_table tmp_table = {
-		.data = &vl,
-		.maxlen = sizeof(vl),
-	};
+	struct ctl_table tmp_table = *table;
 
+	tmp_table.data = &vl;
+	tmp_table.maxlen = sizeof(vl);
 	ret = proc_dointvec(&tmp_table, write, buffer, lenp, ppos);
 	if (ret || !write)
 		return ret;
@@ -578,7 +577,7 @@ static const struct ctl_table sve_default_vl_table[] = {
 		.procname	= "sve_default_vector_length",
 		.mode		= 0644,
 		.proc_handler	= vec_proc_do_default_vl,
-		.extra1		= &vl_info[ARM64_VEC_SVE],
+		.priv		= &vl_info[ARM64_VEC_SVE],
 	},
 };
 
@@ -601,7 +600,7 @@ static const struct ctl_table sme_default_vl_table[] = {
 		.procname	= "sme_default_vector_length",
 		.mode		= 0644,
 		.proc_handler	= vec_proc_do_default_vl,
-		.extra1		= &vl_info[ARM64_VEC_SME],
+		.priv		= &vl_info[ARM64_VEC_SME],
 	},
 };
 
