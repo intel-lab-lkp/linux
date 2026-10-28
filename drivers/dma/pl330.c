@@ -2090,7 +2090,12 @@ static void pl330_tasklet(struct tasklet_struct *t)
 		spin_lock(&pch->thread->dmac->lock);
 		_stop(pch->thread);
 		spin_unlock(&pch->thread->dmac->lock);
-		power_down = true;
+		/*
+		 * Drop the runtime PM reference only if this channel still
+		 * holds it: pl330_terminate_all() may already have dropped it
+		 * while this tasklet was scheduled.
+		 */
+		power_down = pch->active;
 		pch->active = false;
 	} else {
 		/* Make sure the PL330 Channel thread is active */
