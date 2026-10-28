@@ -401,7 +401,6 @@ static void rcar_gen4_pcie_unprepare(struct rcar_gen4_pcie *rcar)
 static int rcar_gen4_pcie_get_resources(struct rcar_gen4_pcie *rcar)
 {
 	struct device *dev = rcar->dw.dev;
-	struct device_node *root_port;
 
 	rcar->phy_base = devm_platform_ioremap_resource_byname(rcar->pdev, "phy");
 	if (IS_ERR(rcar->phy_base)) {
@@ -411,18 +410,8 @@ static int rcar_gen4_pcie_get_resources(struct rcar_gen4_pcie *rcar)
 			return PTR_ERR(rcar->phy);
 	}
 
-	root_port = of_get_next_available_child(dev->of_node, NULL);
-	if (root_port) {
-		rcar->perst = of_reset_control_get_optional_exclusive(root_port, "perst");
-		of_node_put(root_port);
-		if (IS_ERR(rcar->perst))
-			return dev_err_probe(dev, PTR_ERR(rcar->perst), "Failed to get PERST#\n");
-	}
-
 	/* Renesas-specific registers */
 	rcar->base = devm_platform_ioremap_resource_byname(rcar->pdev, "app");
-	if (IS_ERR(rcar->base))
-		reset_control_put(rcar->perst);
 
 	return PTR_ERR_OR_ZERO(rcar->base);
 }
@@ -594,19 +583,84 @@ static int rcar_gen4_pcie_enable_device(struct pci_host_bridge *bridge,
 	return 0;
 }
 
+static int rcar_gen4_pcie_host_perst_get(struct dw_pcie *dw)
+{
+	struct rcar_gen4_pcie *rcar = to_rcar_gen4_pcie(dw);
+	struct device_node *root_port;
+	struct device *dev = dw->dev;
+	struct reset_control *perst;
+	int index;
+
+	/*
+	 * Handle two forms of DT which can be passed to this driver:
+	 *
+	 * 1) Combined mandatory PCIe core resets and optional GPIO PERST#:
+	 *    pciec@nnn {
+	 *        compatible = "renesas,r8a779g0-pcie", "renesas,rcar-gen4-pcie";
+	 *        ...
+	 *        resets = <&reset 624>, <&reset 1121>;
+	 *        reset-names = "pwr", "core";
+	 *        reset-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>; // This is GPIO PERST#
+	 *        ...
+	 *    };
+	 *    The PCIe core resets are requested already in pcie-designware.c
+	 *    dw_pcie_get_resets(), but the reset-gpios GPIO PERST# has to be
+	 *    handled at this point here. The GPIO PERST# has to be requested
+	 *    by index since there is no reset-names entry for it, using the
+	 *    first unused reset index.
+	 *
+	 * 2) Separate mandatory PCIe core resets and optional reset controller PERST#:
+	 *    pciec@nnn {
+	 *        compatible = "renesas,r8a78000-pcie4", "renesas,rcar-gen5-pcie4";
+	 *        ...
+	 *        resets = <&reset 345>;
+	 *        reset-names = "pwr";
+	 *        ...
+	 *        pciec40_rp: pci@0,0 {
+	 *            compatible = "pciclass,0604";
+	 *            ...
+	 *            resets = <&reset 815>; // This is reset controller PERST#
+	 *            reset-names = "perst";
+	 *        };
+	 *    };
+	 *    The PCIe core resets are requested already in pcie-designware.c
+	 *    dw_pcie_get_resets(), but the root port reset controller PERST#
+	 *    has to be handled at this point here using subnode request.
+	 */
+	index = reset_control_get_count(dev);
+	if (index < 0)
+		return index;
+
+	/* Attempt to request GPIO PERST# in PCIe controller node. */
+	perst = of_reset_control_get_exclusive_by_index(dev->of_node, index);
+	if (!IS_ERR(perst))
+		goto exit;
+
+	/* No GPIO reset, test for root port subnode. */
+	root_port = of_get_next_available_child(dev->of_node, NULL);
+	if (!root_port)
+		return dev_err_probe(dev, -EINVAL, "Failed to get PERST# in root port\n");
+
+	/* Attempt to request reset controller PERST# in root port subnode. */
+	perst = of_reset_control_get_optional_exclusive(root_port, "perst");
+	of_node_put(root_port);
+	if (IS_ERR(perst))
+		return dev_err_probe(dev, PTR_ERR(perst), "Failed to get PERST#\n");
+
+exit:
+	rcar->perst = perst;
+	return 0;
+}
+
 static void rcar_gen4_pcie_host_perst_assert(struct dw_pcie_rp *pp, bool assert)
 {
 	struct dw_pcie *dw = to_dw_pcie_from_pp(pp);
 	struct rcar_gen4_pcie *rcar = to_rcar_gen4_pcie(dw);
 
-	if (dw->pe_rst) {
-		gpiod_set_value_cansleep(dw->pe_rst, assert);
-	} else {
-		if (assert)
-			reset_control_assert(rcar->perst);
-		else
-			reset_control_deassert(rcar->perst);
-	}
+	if (assert)
+		reset_control_assert(rcar->perst);
+	else
+		reset_control_deassert(rcar->perst);
 }
 
 /* Host mode */
@@ -616,6 +670,10 @@ static int rcar_gen4_pcie_host_init(struct dw_pcie_rp *pp)
 	struct rcar_gen4_pcie *rcar = to_rcar_gen4_pcie(dw);
 	int ret;
 
+	ret = rcar_gen4_pcie_host_perst_get(dw);
+	if (ret)
+		return ret;
+
 	if (pp->bridge)
 		pp->bridge->enable_device = rcar_gen4_pcie_enable_device;
 
@@ -623,7 +681,7 @@ static int rcar_gen4_pcie_host_init(struct dw_pcie_rp *pp)
 
 	ret = rcar->drvdata->init(rcar);
 	if (ret)
-		return ret;
+		goto err_init;
 
 	/*
 	 * According to the section 3.5.7.2 "RC Mode" in DWC PCIe Dual Mode
@@ -646,6 +704,8 @@ static int rcar_gen4_pcie_host_init(struct dw_pcie_rp *pp)
 
 err:
 	rcar->drvdata->deinit(rcar);
+err_init:
+	reset_control_put(rcar->perst);
 	return ret;
 }
 
@@ -656,6 +716,7 @@ static void rcar_gen4_pcie_host_deinit(struct dw_pcie_rp *pp)
 
 	rcar_gen4_pcie_host_perst_assert(pp, true);
 	rcar->drvdata->deinit(rcar);
+	reset_control_put(rcar->perst);
 }
 
 static const struct dw_pcie_host_ops rcar_gen4_pcie_host_ops = {
@@ -830,7 +891,7 @@ static int rcar_gen4_pcie_probe(struct platform_device *pdev)
 
 	err = rcar_gen4_pcie_prepare(rcar);
 	if (err)
-		goto err_prepare;
+		return err;
 
 	err = rcar_gen4_add_dw_pcie(rcar);
 	if (err)
@@ -840,9 +901,6 @@ static int rcar_gen4_pcie_probe(struct platform_device *pdev)
 
 err_unprepare:
 	rcar_gen4_pcie_unprepare(rcar);
-
-err_prepare:
-	reset_control_put(rcar->perst);
 
 	return err;
 }
@@ -867,7 +925,6 @@ static void rcar_gen4_pcie_remove(struct platform_device *pdev)
 
 	rcar_gen4_remove_dw_pcie(rcar);
 	rcar_gen4_pcie_unprepare(rcar);
-	reset_control_put(rcar->perst);
 }
 
 static int r8a779f0_pcie_ltssm_control(struct rcar_gen4_pcie *rcar, bool enable)

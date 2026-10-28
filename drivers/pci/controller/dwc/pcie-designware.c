@@ -104,10 +104,6 @@ static int dw_pcie_get_resets(struct dw_pcie *pci)
 	if (ret)
 		return ret;
 
-	pci->pe_rst = devm_gpiod_get_optional(pci->dev, "reset", GPIOD_OUT_HIGH);
-	if (IS_ERR(pci->pe_rst))
-		return PTR_ERR(pci->pe_rst);
-
 	return 0;
 }
 
