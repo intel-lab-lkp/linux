@@ -1535,6 +1535,7 @@ struct ieee80211_local {
 
 	/* device is started */
 	bool started;
+	bool unregistering;
 
 	/* device is during a HW reconfig */
 	bool in_reconfig;
@@ -1698,6 +1699,7 @@ struct ieee80211_local {
 #ifdef CONFIG_MAC80211_DEBUGFS
 	struct local_debugfsdentries {
 		struct dentry *rcdir;
+		struct dentry *rate_ctrl_alg;
 		struct dentry *keys;
 	} debugfs;
 	bool force_tx_status;

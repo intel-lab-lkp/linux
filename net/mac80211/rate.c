@@ -281,13 +281,15 @@ free:
 static void rate_control_free(struct ieee80211_local *local,
 			      struct rate_control_ref *ctrl_ref)
 {
-	ctrl_ref->ops->free(ctrl_ref->priv);
-
 #ifdef CONFIG_MAC80211_DEBUGFS
 	debugfs_remove_recursive(local->debugfs.rcdir);
 	local->debugfs.rcdir = NULL;
+	debugfs_remove(local->debugfs.rate_ctrl_alg);
+	local->debugfs.rate_ctrl_alg = NULL;
 #endif
 
+	local->rate_ctrl = NULL;
+	ctrl_ref->ops->free(ctrl_ref->priv);
 	kfree(ctrl_ref);
 }
 
@@ -1038,6 +1040,5 @@ void rate_control_deinitialize(struct ieee80211_local *local)
 	if (!ref)
 		return;
 
-	local->rate_ctrl = NULL;
 	rate_control_free(local, ref);
 }

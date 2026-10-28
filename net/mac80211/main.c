@@ -1679,7 +1679,12 @@ int ieee80211_register_hw(struct ieee80211_hw *hw)
 #if defined(CONFIG_INET) || defined(CONFIG_IPV6)
  fail_ifa:
 #endif
+	rtnl_lock();
+	ieee80211_remove_interfaces(local);
+	rtnl_unlock();
+	rate_control_deinitialize(local);
 	wiphy_unregister(local->hw.wiphy);
+	goto fail_rate;
  fail_wiphy_register:
  fail_band:
 	rtnl_lock();

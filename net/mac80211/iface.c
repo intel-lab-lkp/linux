@@ -2278,6 +2278,9 @@ int ieee80211_if_add(struct ieee80211_local *local, const char *name,
 	ASSERT_RTNL();
 	lockdep_assert_wiphy(local->hw.wiphy);
 
+	if (local->unregistering)
+		return -ENODEV;
+
 	if (type == NL80211_IFTYPE_P2P_DEVICE || type == NL80211_IFTYPE_NAN) {
 		int size = ALIGN(sizeof(*sdata) + local->hw.vif_data_size,
 				 sizeof(void *));
@@ -2490,6 +2493,7 @@ void ieee80211_remove_interfaces(struct ieee80211_local *local)
 	LIST_HEAD(unreg_list);
 
 	ASSERT_RTNL();
+	local->unregistering = true;
 
 	/* Before destroying the interfaces, make sure they're all stopped so
 	 * that the hardware is stopped. Otherwise, the driver might still be
