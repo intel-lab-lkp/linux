@@ -1273,10 +1273,9 @@ done:
 			nr_invalidate);
 }
 
-static bool should_flush_tlb(int cpu, void *data)
+bool cpu_needs_tlb_flush(int cpu, const struct flush_tlb_info *info)
 {
 	struct mm_struct *loaded_mm = per_cpu(cpu_tlbstate.loaded_mm, cpu);
-	struct flush_tlb_info *info = data;
 
 	/*
 	 * Order the 'loaded_mm' and 'is_lazy' against their
@@ -1309,6 +1308,11 @@ static bool should_flush_tlb(int cpu, void *data)
 		return true;
 
 	return false;
+}
+
+static bool should_flush_tlb(int cpu, void *data)
+{
+	return cpu_needs_tlb_flush(cpu, data);
 }
 
 static bool should_trim_cpumask(struct mm_struct *mm)
