@@ -651,6 +651,9 @@ static int si21xx_setacquire(struct dvb_frontend *fe, int symbrate,
 	dprintk("%s\n", __func__);
 
 	status = PASS;
+	if (crate < FEC_NONE || crate > FEC_AUTO)
+		return -EINVAL;
+
 	coderate_ptr = coderates[crate];
 
 	si21xx_set_symbolrate(fe, symbrate);
