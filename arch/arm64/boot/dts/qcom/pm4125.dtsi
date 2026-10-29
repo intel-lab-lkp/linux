@@ -156,6 +156,14 @@
 				qcom,pre-scaling = <1 1>;
 			};
 
+			channel@4c {
+				reg = <ADC5_XO_THERM_100K_PU>;
+				label = "xo_therm";
+				qcom,ratiometric;
+				qcom,hw-settle-time = <200>;
+				qcom,pre-scaling = <1 1>;
+			};
+
 			channel@83 {
 				reg = <ADC5_VPH_PWR>;
 				label = "vph_pwr";
