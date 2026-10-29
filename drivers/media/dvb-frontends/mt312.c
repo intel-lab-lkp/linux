@@ -374,7 +374,7 @@ static int mt312_send_burst(struct dvb_frontend *fe,
 	int ret;
 	u8 diseqc_mode;
 
-	if (c > SEC_MINI_B)
+	if (c != SEC_MINI_A && c != SEC_MINI_B)
 		return -EINVAL;
 
 	ret = mt312_readreg(state, DISEQC_MODE, &diseqc_mode);
@@ -398,7 +398,7 @@ static int mt312_set_tone(struct dvb_frontend *fe,
 	int ret;
 	u8 diseqc_mode;
 
-	if (t > SEC_TONE_OFF)
+	if (t != SEC_TONE_ON && t != SEC_TONE_OFF)
 		return -EINVAL;
 
 	ret = mt312_readreg(state, DISEQC_MODE, &diseqc_mode);
@@ -420,7 +420,7 @@ static int mt312_set_voltage(struct dvb_frontend *fe,
 	const u8 volt_tab[3] = { 0x00, 0x40, 0x00 };
 	u8 val;
 
-	if (v > SEC_VOLTAGE_OFF)
+	if (v != SEC_VOLTAGE_13 && v != SEC_VOLTAGE_18 && v != SEC_VOLTAGE_OFF)
 		return -EINVAL;
 
 	val = volt_tab[v];
