@@ -957,7 +957,8 @@ out_put:
 
 static int igt_vma_remapped_gtt(void *arg)
 {
-	struct drm_i915_private *i915 = arg;
+	struct intel_gt *gt = arg;
+	struct drm_i915_private *i915 = gt->i915;
 	const struct intel_remapped_plane_info planes[] = {
 		{ .width = 1, .height = 1, .src_stride = 1 },
 		{ .width = 2, .height = 2, .src_stride = 2 },
@@ -990,7 +991,7 @@ static int igt_vma_remapped_gtt(void *arg)
 	intel_wakeref_t wakeref;
 	int err = 0;
 
-	if (!i915_ggtt_has_aperture(to_gt(i915)->ggtt))
+	if (!i915_ggtt_has_aperture(gt->ggtt))
 		return 0;
 
 	obj = i915_gem_object_create_internal(i915, 10 * 10 * PAGE_SIZE);
@@ -1107,6 +1108,15 @@ int i915_vma_live_selftests(struct drm_i915_private *i915)
 	static const struct i915_subtest tests[] = {
 		SUBTEST(igt_vma_remapped_gtt),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	return i915_live_subtests(tests, i915);
+	for_each_gt(gt, i915, id) {
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

@@ -688,11 +688,11 @@ static bool has_bit17_swizzle(int sw)
 		sw == I915_BIT_6_SWIZZLE_9_17);
 }
 
-static bool bad_swizzling(struct drm_i915_private *i915)
+static bool bad_swizzling(struct intel_gt *gt)
 {
-	struct i915_ggtt *ggtt = to_gt(i915)->ggtt;
+	struct i915_ggtt *ggtt = gt->ggtt;
 
-	if (i915->gem_quirks & GEM_QUIRK_PIN_SWIZZLED_PAGES)
+	if (gt->i915->gem_quirks & GEM_QUIRK_PIN_SWIZZLED_PAGES)
 		return true;
 
 	if (has_bit17_swizzle(ggtt->bit_6_swizzle_x) ||
@@ -704,7 +704,8 @@ static bool bad_swizzling(struct drm_i915_private *i915)
 
 static int igt_client_tiled_blits(void *arg)
 {
-	struct drm_i915_private *i915 = arg;
+	struct intel_gt *gt = arg;
+	struct drm_i915_private *i915 = gt->i915;
 	I915_RND_STATE(prng);
 	int inst = 0;
 
@@ -712,7 +713,7 @@ static int igt_client_tiled_blits(void *arg)
 	if (GRAPHICS_VER(i915) < 4)
 		return 0;
 
-	if (bad_swizzling(i915)) /* Requires sane (sub-page) swizzling */
+	if (bad_swizzling(gt)) /* Requires sane (sub-page) swizzling */
 		return 0;
 
 	do {
@@ -724,6 +725,9 @@ static int igt_client_tiled_blits(void *arg)
 						  inst++);
 		if (!engine)
 			return 0;
+
+		if (engine->gt != gt)
+			continue;
 
 		err = __igt_client_tiled_blits(engine, &prng);
 		if (err == -ENODEV)
@@ -738,9 +742,18 @@ int i915_gem_client_blt_live_selftests(struct drm_i915_private *i915)
 	static const struct i915_subtest tests[] = {
 		SUBTEST(igt_client_tiled_blits),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (intel_gt_is_wedged(to_gt(i915)))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			return 0;
 
-	return i915_live_subtests(tests, i915);
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

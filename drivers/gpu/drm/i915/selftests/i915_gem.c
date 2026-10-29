@@ -40,9 +40,10 @@ static int switch_to_context(struct i915_gem_context *ctx)
 	return err;
 }
 
-static void trash_stolen(struct drm_i915_private *i915)
+static void trash_stolen(struct intel_gt *gt)
 {
-	struct i915_ggtt *ggtt = to_gt(i915)->ggtt;
+	struct drm_i915_private *i915 = gt->i915;
+	struct i915_ggtt *ggtt = gt->ggtt;
 	const u64 slot = ggtt->error_capture.start;
 	const resource_size_t size = resource_size(&i915->dsm.stolen);
 	struct rnd_state prng;
@@ -74,11 +75,11 @@ static void trash_stolen(struct drm_i915_private *i915)
 	ggtt->vm.clear_range(&ggtt->vm, slot, PAGE_SIZE);
 }
 
-static void simulate_hibernate(struct drm_i915_private *i915)
+static void simulate_hibernate(struct intel_gt *gt)
 {
 	intel_wakeref_t wakeref;
 
-	wakeref = intel_runtime_pm_get(&i915->runtime_pm);
+	wakeref = intel_runtime_pm_get(&gt->i915->runtime_pm);
 
 	/*
 	 * As a final string in the tail, invalidate stolen. Under a real S4,
@@ -87,9 +88,9 @@ static void simulate_hibernate(struct drm_i915_private *i915)
 	 * for automated testing across a cluster), so to simulate the effect
 	 * of stolen being trashed across S4, we trash it ourselves.
 	 */
-	trash_stolen(i915);
+	trash_stolen(gt);
 
-	intel_runtime_pm_put(&i915->runtime_pm, wakeref);
+	intel_runtime_pm_put(&gt->i915->runtime_pm, wakeref);
 }
 
 static int igt_pm_prepare(struct drm_i915_private *i915)
@@ -99,29 +100,29 @@ static int igt_pm_prepare(struct drm_i915_private *i915)
 	return 0;
 }
 
-static void igt_pm_suspend(struct drm_i915_private *i915)
+static void igt_pm_suspend(struct intel_gt *gt)
 {
 	intel_wakeref_t wakeref;
 
-	with_intel_runtime_pm(&i915->runtime_pm, wakeref) {
-		i915_ggtt_suspend(to_gt(i915)->ggtt);
-		i915_gem_suspend_late(i915);
+	with_intel_runtime_pm(&gt->i915->runtime_pm, wakeref) {
+		i915_ggtt_suspend(gt->ggtt);
+		i915_gem_suspend_late(gt->i915);
 	}
 }
 
-static void igt_pm_hibernate(struct drm_i915_private *i915)
+static void igt_pm_hibernate(struct intel_gt *gt)
 {
 	intel_wakeref_t wakeref;
 
-	with_intel_runtime_pm(&i915->runtime_pm, wakeref) {
-		i915_ggtt_suspend(to_gt(i915)->ggtt);
+	with_intel_runtime_pm(&gt->i915->runtime_pm, wakeref) {
+		i915_ggtt_suspend(gt->ggtt);
 
-		i915_gem_freeze(i915);
-		i915_gem_freeze_late(i915);
+		i915_gem_freeze(gt->i915);
+		i915_gem_freeze_late(gt->i915);
 	}
 }
 
-static void igt_pm_resume(struct drm_i915_private *i915)
+static void igt_pm_resume(struct intel_gt *gt)
 {
 	intel_wakeref_t wakeref;
 
@@ -129,17 +130,18 @@ static void igt_pm_resume(struct drm_i915_private *i915)
 	 * Both suspend and hibernate follow the same wakeup path and assume
 	 * that runtime-pm just works.
 	 */
-	with_intel_runtime_pm(&i915->runtime_pm, wakeref) {
-		i915_ggtt_resume(to_gt(i915)->ggtt);
-		if (GRAPHICS_VER(i915) >= 8)
-			setup_private_pat(to_gt(i915));
-		i915_gem_resume(i915);
+	with_intel_runtime_pm(&gt->i915->runtime_pm, wakeref) {
+		i915_ggtt_resume(gt->ggtt);
+		if (GRAPHICS_VER(gt->i915) >= 8)
+			setup_private_pat(gt);
+		i915_gem_resume(gt->i915);
 	}
 }
 
 static int igt_gem_suspend(void *arg)
 {
-	struct drm_i915_private *i915 = arg;
+	struct intel_gt *gt = arg;
+	struct drm_i915_private *i915 = gt->i915;
 	struct i915_gem_context *ctx;
 	struct file *file;
 	int err;
@@ -159,12 +161,12 @@ static int igt_gem_suspend(void *arg)
 	if (err)
 		goto out;
 
-	igt_pm_suspend(i915);
+	igt_pm_suspend(gt);
 
 	/* Here be dragons! Note that with S3RST any S3 may become S4! */
-	simulate_hibernate(i915);
+	simulate_hibernate(gt);
 
-	igt_pm_resume(i915);
+	igt_pm_resume(gt);
 
 	err = switch_to_context(ctx);
 out:
@@ -174,7 +176,8 @@ out:
 
 static int igt_gem_hibernate(void *arg)
 {
-	struct drm_i915_private *i915 = arg;
+	struct intel_gt *gt = arg;
+	struct drm_i915_private *i915 = gt->i915;
 	struct i915_gem_context *ctx;
 	struct file *file;
 	int err;
@@ -194,12 +197,12 @@ static int igt_gem_hibernate(void *arg)
 	if (err)
 		goto out;
 
-	igt_pm_hibernate(i915);
+	igt_pm_hibernate(gt);
 
 	/* Here be dragons! */
-	simulate_hibernate(i915);
+	simulate_hibernate(gt);
 
-	igt_pm_resume(i915);
+	igt_pm_resume(gt);
 
 	err = switch_to_context(ctx);
 out:
@@ -209,7 +212,8 @@ out:
 
 static int igt_gem_ww_ctx(void *arg)
 {
-	struct drm_i915_private *i915 = arg;
+	struct intel_gt *gt = arg;
+	struct drm_i915_private *i915 = gt->i915;
 	struct drm_i915_gem_object *obj, *obj2;
 	struct i915_gem_ww_ctx ww;
 	int err = 0;
@@ -254,9 +258,18 @@ int i915_gem_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(igt_gem_hibernate),
 		SUBTEST(igt_gem_ww_ctx),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (intel_gt_is_wedged(to_gt(i915)))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			return 0;
 
-	return i915_live_subtests(tests, i915);
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }
