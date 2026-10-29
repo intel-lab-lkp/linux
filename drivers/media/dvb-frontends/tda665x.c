@@ -66,16 +66,16 @@ static int tda665x_get_frequency(struct dvb_frontend *fe, u32 *frequency)
 static int tda665x_get_status(struct dvb_frontend *fe, u32 *status)
 {
 	struct tda665x_state *state = fe->tuner_priv;
-	u8 result = 0;
+	u8 result[2] = { 0 };
 	int err = 0;
 
 	*status = 0;
 
-	err = tda665x_read(state, &result);
+	err = tda665x_read(state, result);
 	if (err < 0)
 		goto exit;
 
-	if ((result >> 6) & 0x01) {
+	if ((result[0] >> 6) & 0x01) {
 		printk(KERN_DEBUG "%s: Tuner Phase Locked\n", __func__);
 		*status = 1;
 	}
