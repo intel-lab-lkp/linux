@@ -958,6 +958,19 @@ static int smack_bprm_creds_for_exec(struct linux_binprm *bprm)
  */
 
 /**
+ * smk_of_create - the label new inodes get
+ * @tsp: the task security blob
+ *
+ * Overlayfs sets smk_create in smack_inode_copy_up() and
+ * smack_dentry_create_files_as(), while smk_task stays
+ * the mounter's label used for access control.
+ */
+static struct smack_known *smk_of_create(const struct task_smack *tsp)
+{
+	return tsp->smk_create ? tsp->smk_create : tsp->smk_task;
+}
+
+/**
  * smack_inode_alloc_security - allocate an inode blob
  * @inode: the inode in need of a blob
  *
@@ -965,7 +978,7 @@ static int smack_bprm_creds_for_exec(struct linux_binprm *bprm)
  */
 static int smack_inode_alloc_security(struct inode *inode)
 {
-	struct smack_known *skp = smk_of_current();
+	struct smack_known *skp = smk_of_create(smack_cred(current_cred()));
 
 	init_inode_smack(inode, skp);
 	return 0;
@@ -1022,6 +1035,7 @@ static int smack_inode_init_security(struct inode *inode, struct inode *dir,
 				     struct xattr *xattrs, int *xattr_count)
 {
 	struct task_smack *tsp = smack_cred(current_cred());
+	struct smack_known *skp = smk_of_create(tsp);
 	struct inode_smack * const issp = smack_inode(inode);
 	struct smack_known *dsp = smk_of_inode(dir);
 	int rc = 0;
@@ -1043,12 +1057,12 @@ static int smack_inode_init_security(struct inode *inode, struct inode *dir,
 	 * If equal, transmuting already occurred in
 	 * smack_dentry_create_files_as(). No need to check again.
 	 */
-	trans_cred = (tsp->smk_task == tsp->smk_transmuted);
+	trans_cred = (skp == tsp->smk_transmuted);
 	if (!trans_cred)
-		trans_rule = smk_rule_transmutes(smk_of_task(tsp), dsp);
+		trans_rule = smk_rule_transmutes(skp, dsp);
 
 	/*
-	 * In addition to having smk_task equal to smk_transmuted,
+	 * In addition to having smk_create equal to smk_transmuted,
 	 * if the access rule allows transmutation and the directory
 	 * requests transmutation then by all means transmute.
 	 * Mark the inode as changed.
@@ -5012,11 +5026,13 @@ static int smack_inode_copy_up(struct dentry *dentry, struct cred **new)
 	tsp = smack_cred(new_creds);
 
 	/*
-	 * Get label from overlay inode and set it in create_sid
+	 * Get label from overlay inode and set it in smk_create.
+	 * Keep smk_task, overlayfs accesses the underlying
+	 * filesystems with the mounter's credentials.
 	 */
 	isp = smack_inode(d_inode(dentry));
 	skp = isp->smk_inode;
-	tsp->smk_task = skp;
+	tsp->smk_create = skp;
 	*new = new_creds;
 	return 0;
 }
@@ -5042,10 +5058,12 @@ static int smack_dentry_create_files_as(struct dentry *dentry, int mode,
 	struct inode_smack *isp;
 
 	/*
-	 * Use the process credential unless all of
-	 * the transmuting criteria are met
+	 * Label the new inode with the process label unless all of
+	 * the transmuting criteria are met. Keep smk_task, overlayfs
+	 * accesses the underlying filesystems with the mounter's
+	 * credentials.
 	 */
-	ntsp->smk_task = otsp->smk_task;
+	ntsp->smk_create = smk_of_create(otsp);
 
 	/*
 	 * the attribute of the containing directory
@@ -5058,9 +5076,9 @@ static int smack_dentry_create_files_as(struct dentry *dentry, int mode,
 		 * providing access is transmuting use the containing
 		 * directory label instead of the process label.
 		 */
-		if (smk_rule_transmutes(otsp->smk_task, isp->smk_inode)) {
-			ntsp->smk_task = isp->smk_inode;
-			ntsp->smk_transmuted = ntsp->smk_task;
+		if (smk_rule_transmutes(ntsp->smk_create, isp->smk_inode)) {
+			ntsp->smk_create = isp->smk_inode;
+			ntsp->smk_transmuted = isp->smk_inode;
 		}
 	}
 	return 0;
