@@ -6159,6 +6159,7 @@ M:	Kupreenko Danila <Keckerz@yandex.ru>
 L:	linux-pm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/power/supply/cellwise,cw2017.yaml
+F:	drivers/power/supply/cw2017_battery.c
 
 CEPH COMMON CODE (LIBCEPH)
 M:	Ilya Dryomov <idryomov@gmail.com>

@@ -141,6 +141,20 @@ config BATTERY_CW2015
 	  This driver can also be built as a module. If so, the module will be
 	  called cw2015_battery.
 
+config BATTERY_CW2017
+	tristate "CellWise CW2017 battery fuel gauge"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Read voltage, temperature and state of charge from a CellWise CW2017
+	  fuel gauge which has already been initialized with the correct battery
+	  profile. This driver does not wake or reset the gauge, upload profiles,
+	  or supply host-reported temperature. Uninitialized gauges do not report
+	  measurements. Battery profiles must use a maintained temperature input.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called cw2017_battery.
+
 config BATTERY_DS2760
 	tristate "DS2760 battery driver (HP iPAQ & others)"
 	depends on W1
