@@ -1318,13 +1318,18 @@ static void cdns_i3c_master_handle_ibi(struct cdns_i3c_master *master,
 	if (!slot)
 		goto out_unlock;
 
-	buf = slot->data;
-
 	nbytes = IBIR_XFER_BYTES(ibir);
-	i3c_readl_fifo(master->regs + IBI_DATA_FIFO, buf, nbytes);
+	if (nbytes > dev->ibi->max_payload_len) {
+		dev_dbg_ratelimited(&master->base.dev,
+				    "IBI payload %zu bytes exceeds max %u, dropping\n",
+				    nbytes, dev->ibi->max_payload_len);
+		i3c_generic_ibi_recycle_slot(data->ibi_pool, slot);
+		goto out_unlock;
+	}
 
-	slot->len = min_t(unsigned int, IBIR_XFER_BYTES(ibir),
-			  dev->ibi->max_payload_len);
+	buf = slot->data;
+	i3c_readl_fifo(master->regs + IBI_DATA_FIFO, buf, nbytes);
+	slot->len = nbytes;
 	i3c_master_queue_ibi(dev, slot);
 	data_consumed = true;
 
