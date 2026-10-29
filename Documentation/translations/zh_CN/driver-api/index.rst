@@ -2,8 +2,6 @@
 
 .. include:: ../disclaimer-zh_CN.rst
 
-:Original: Documentation/driver-api/index.rst
-
 :翻译:
 
  司延腾 Yanteng Si <siyanteng@loongson.cn>
@@ -17,109 +15,147 @@ Linux驱动实现者的API指南
 内核提供了各种各样的接口来支持设备驱动的开发。这份文档只是对其中一些接口进行了
 一定程度的整理——希望随着时间的推移，它能变得更好！可用的小节可以在下面看到。
 
+驱动程序作者的一般信息
+======================
+
+本节收录的文档，在设备驱动开发过程中大多会有用处。
+
+Todolist:
+
+* basics
+* driver-model/index
+* device_link
+* infrastructure
+* ioctl
+* pm/index
+
+实用的支持库
+============
+
+本节收录的文档，在设备驱动开发过程中大多会有用处。
+
 .. toctree::
-   :caption: 目录列表
-   :maxdepth: 2
+   :maxdepth: 1
+
+   io_ordering
+
+Todolist:
+
+* early-userspace/index
+* connector
+* device-io
+* devfreq
+* dma-buf
+* component
+* io-mapping
+* uio-howto
+* vfio-mediated-device
+* vfio
+* vfio-pci-device-specific-driver-acceptance
+
+总线级文档
+==========
+
+Todolist:
+
+* auxiliary_bus
+* cxl/index
+* eisa
+* firewire
+* i3c/index
+* isa
+* men-chameleon-bus
+* pci/index
+* rapidio/index
+* slimbus
+* usb/index
+* virtio/index
+* vme
+* w1
+* xillybus
+
+特定子系统的 API
+================
+
+.. toctree::
+   :maxdepth: 1
 
    gpio/index
-   io_ordering
+   media/index
    phy/index
 
 Todolist:
 
-*   driver-model/index
-*   basics
-*   infrastructure
-*   ioctl
-*   early-userspace/index
-*   pm/index
-*   clk
-*   device-io
-*   dma-buf
-*   device_link
-*   component
-*   message-based
-*   infiniband
-*   aperture
-*   frame-buffer
-*   regulator
-*   reset
-*   iio/index
-*   input
-*   usb/index
-*   firewire
-*   pci/index
-*   cxl/index
-*   spi
-*   i2c
-*   ipmb
-*   ipmi
-*   i3c/index
-*   interconnect
-*   devfreq
-*   hsi
-*   edac
-*   scsi
-*   libata
-*   target
-*   mailbox
-*   mtdnand
-*   miscellaneous
-*   mei/index
-*   mtd/index
-*   mmc/index
-*   nvdimm/index
-*   w1
-*   rapidio/index
-*   s390-drivers
-*   vme
-*   80211/index
-*   uio-howto
-*   firmware/index
-*   pin-control
-*   md/index
-*   media/index
-*   misc_devices
-*   nfc/index
-*   dmaengine/index
-*   slimbus
-*   soundwire/index
-*   thermal/index
-*   fpga/index
-*   acpi/index
-*   auxiliary_bus
-*   backlight/lp855x-driver.rst
-*   connector
-*   console
-*   dcdbas
-*   eisa
-*   isa
-*   isapnp
-*   io-mapping
-*   generic-counter
-*   memory-devices/index
-*   men-chameleon-bus
-*   ntb
-*   nvmem
-*   parport-lowlevel
-*   pps
-*   ptp
-*   pwm
-*   pldmfw/index
-*   rfkill
-*   serial/index
-*   sm501
-*   surface_aggregator/index
-*   switchtec
-*   sync_file
-*   tty/index
-*   vfio-mediated-device
-*   vfio
-*   vfio-pci-device-specific-driver-acceptance
-*   xilinx/index
-*   xillybus
-*   zorro
-*   hte/index
+* 80211/index
+* acpi/index
+* backlight/lp855x-driver.rst
+* clk
+* coco/index
+* console
+* crypto/index
+* dmaengine/index
+* dpll
+* edac
+* extcon
+* firmware/index
+* fpga/index
+* frame-buffer
+* aperture
+* generic-counter
+* generic_pt
+* hsi
+* hte/index
+* hw-recoverable-errors
+* i2c
+* iio/index
+* infiniband
+* input
+* interconnect
+* ipmb
+* ipmi
+* issei/index
+* libata
+* mailbox
+* md/index
+* mei/index
+* memory-devices/index
+* message-based
+* misc_devices
+* miscellaneous
+* mmc/index
+* mtd/index
+* mtdnand
+* nfc/index
+* ntb
+* nvdimm/index
+* nvmem
+* parport-lowlevel
+* pin-control
+* pldmfw/index
+* pps
+* ptp
+* pwm
+* pwrseq
+* regulator
+* reset
+* rfkill
+* s390-drivers
+* scsi
+* serial/index
+* sm501
+* soundwire/index
+* spi
+* surface_aggregator/index
+* switchtec
+* sync_file
+* target
+* tee
+* thermal/index
+* tty/index
+* wbrf
+* wmi
+* xilinx/index
+* zorro
 
 .. only::  subproject and html
 
