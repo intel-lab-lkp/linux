@@ -1651,7 +1651,7 @@ static void it6505_parse_link_capabilities(struct it6505 *it6505)
 	link->rate = drm_dp_bw_code_to_link_rate(it6505->dpcd[1]);
 	link->num_lanes = it6505->dpcd[2] & DP_MAX_LANE_COUNT_MASK;
 
-	if (it6505->dpcd[2] & DP_ENHANCED_FRAME_CAP)
+	if (drm_dp_enhanced_frame_cap(it6505->dpcd))
 		link->capabilities = DP_ENHANCED_FRAME_CAP;
 
 	DRM_DEV_DEBUG_DRIVER(dev, "DPCD Rev.: %d.%d",
