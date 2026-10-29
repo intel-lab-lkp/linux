@@ -968,6 +968,15 @@ static int cxl_acpi_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return rc;
 
+	/*
+	 * Create einj_types from here as well, so the file also shows up when
+	 * cxl_acpi is a module loaded after EINJ, and on systems where the
+	 * CEDT is parsed but no dport is ever added (no CHBS for the host
+	 * bridge, or a CHBS without a valid component register base), which
+	 * leaves the dport probe path untouched.
+	 */
+	cxl_debugfs_einj_add_types();
+
 	/* In case PCI is scanned before ACPI re-trigger memdev attach */
 	cxl_bus_rescan();
 	return 0;
