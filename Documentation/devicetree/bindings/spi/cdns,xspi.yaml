@@ -40,10 +40,28 @@ properties:
   interrupts:
     maxItems: 1
 
+  cdns,has-acmd:
+    type: boolean
+    description:
+      The controller supports the auto command (ACMD) mode. The IP may need
+      external hardware (like SRAM) at SoC integration to fully leverage
+      ACMD.
+
+  cdns,has-internal-dma:
+    type: boolean
+    description:
+      The controller internal DMA bus requester interface is wired at SoC
+      integration, so the controller can move ACMD data to and from memory
+      on its own.
+
 required:
   - compatible
   - reg
   - interrupts
+
+dependencies:
+  cdns,has-internal-dma:
+    - cdns,has-acmd
 
 allOf:
   - $ref: spi-controller.yaml#
