@@ -306,11 +306,22 @@ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
 	irq_set_chained_handler_and_data(irq, NULL, NULL);
 }
 
+/*
+ * The MDSS block resets are driven from the display driver, not from the
+ * display clock controller: the clock controller supplies the MDSS clocks
+ * and power domain, so it probes first and has already programmed its PLLs
+ * when MDSS probes.  The block resets do not touch the PLL registers and no
+ * display pipeline is running yet, so the PLL configuration survives the
+ * reset and nothing visible can glitch.  Bootloaders that hand over with
+ * the display block still running (PLLs locked, blocks out of reset) are
+ * returned to a known-zero state before any display hardware is programmed.
+ */
 static int msm_mdss_reset(struct device *dev)
 {
 	struct reset_control *reset;
 
-	reset = reset_control_get_optional_exclusive(dev, NULL);
+	reset = devm_reset_control_array_get(dev,
+					     RESET_CONTROL_OPTIONAL_EXCLUSIVE);
 	if (!reset) {
 		/* Optional reset not specified */
 		return 0;
@@ -326,8 +337,6 @@ static int msm_mdss_reset(struct device *dev)
 	 */
 	msleep(20);
 	reset_control_deassert(reset);
-
-	reset_control_put(reset);
 
 	return 0;
 }
