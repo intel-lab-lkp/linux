@@ -1216,6 +1216,17 @@ void kvm_free_stage2_pgd(struct kvm_s2_mmu *mmu)
 	write_lock(&kvm->mmu_lock);
 	pgt = mmu->pgt;
 	if (pgt) {
+		/*
+		 * The VM's VMID is not reused before the next rollover, which
+		 * invalidates all VMIDs, so its TLB entries can stay until then.
+		 * In nVHE mode, however, a CPU that ran a guest with its stage-1
+		 * MMU on makes the host's broadcast TLB invalidations more
+		 * expensive for all CPUs, and invalidating the VM's VMID does not
+		 * stop it: do the rollover's invalidation now. A VM that never
+		 * ran has no VMID (0).
+		 */
+		if (!has_vhe() && atomic64_read(&mmu->vmid.id))
+			kvm_call_hyp(__kvm_flush_vm_context);
 		mmu->pgd_phys = 0;
 		mmu->pgt = NULL;
 		free_percpu(mmu->last_vcpu_ran);
