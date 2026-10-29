@@ -34,6 +34,11 @@ properties:
 
   dma-coherent: true
 
+  ats-supported:
+    description:
+      Indicates that the controller supports ATS.
+    type: boolean
+
   nvidia,bpmp:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     description: |
