@@ -833,9 +833,13 @@ static int afu_mmap(struct file *filp, struct vm_area_struct *vma)
 	if ((vma->vm_flags & VM_READ) && !(region.flags & DFL_PORT_REGION_READ))
 		return -EPERM;
 
-	if ((vma->vm_flags & VM_WRITE) &&
-	    !(region.flags & DFL_PORT_REGION_WRITE))
-		return -EPERM;
+	/* Prevent read-only region mappings from being upgraded with mprotect() */
+	if (!(region.flags & DFL_PORT_REGION_WRITE)) {
+		if (vma->vm_flags & VM_WRITE)
+			return -EPERM;
+
+		vm_flags_clear(vma, VM_MAYWRITE);
+	}
 
 	/* Support debug access to the mapping */
 	vma->vm_ops = &afu_vma_ops;
