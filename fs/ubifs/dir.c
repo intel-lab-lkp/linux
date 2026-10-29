@@ -846,7 +846,7 @@ static int ubifs_unlink(struct inode *dir, struct dentry *dentry)
 
 	err = ubifs_purge_xattrs(inode);
 	if (err)
-		return err;
+		goto out_fname;
 
 	sz_change = CALC_DENT_SIZE(fname_len(&nm));
 
@@ -955,7 +955,7 @@ static int ubifs_rmdir(struct inode *dir, struct dentry *dentry)
 
 	err = ubifs_purge_xattrs(inode);
 	if (err)
-		return err;
+		goto out_fname;
 
 	sz_change = CALC_DENT_SIZE(fname_len(&nm));
 
