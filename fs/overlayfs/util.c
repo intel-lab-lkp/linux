@@ -1580,3 +1580,45 @@ int ovl_write_upper_inode(struct super_block *sb, struct inode *upper,
 		errseq_set(&sb->s_wb_err, err);
 	return err;
 }
+
+int ovl_do_rename_rd(struct ovl_fs *ofs, struct renamedata *rd)
+{
+	struct inode *target = d_inode(rd->new_dentry);
+	struct name_snapshot old_name;
+	struct dentry *whiteout;
+	int err;
+
+	pr_debug("rename(%pd2, %pd2, 0x%x)\n", rd->old_dentry, rd->new_dentry,
+		 rd->flags);
+
+	/* The old dentry is going to have the new name */
+	take_dentry_name_snapshot(&old_name, rd->old_dentry);
+
+	err = vfs_rename(rd);
+	if (err) {
+		pr_debug("...rename(%pd2, %pd2, ...) = %i\n",
+			 rd->old_dentry, rd->new_dentry, err);
+		goto out;
+	}
+
+	ovl_upper_modified(ofs, d_inode(rd->old_parent));
+	ovl_upper_modified(ofs, d_inode(rd->new_parent));
+	ovl_upper_modified(ofs, d_inode(rd->old_dentry));
+	ovl_upper_modified(ofs, target);
+
+	/* The upper filesystem has made this inode itself, so look it up */
+	if ((rd->flags & RENAME_WHITEOUT) && ovl_tracks_dirty(ofs)) {
+		whiteout = lookup_one(rd->mnt_idmap, &old_name.name,
+				      rd->old_parent);
+		if (!IS_ERR(whiteout)) {
+			ovl_upper_modified(ofs, d_inode(whiteout));
+			dput(whiteout);
+		} else {
+			/* The rename has succeeded, let syncfs() say it */
+			errseq_set(&ofs->sb->s_wb_err, PTR_ERR(whiteout));
+		}
+	}
+out:
+	release_dentry_name_snapshot(&old_name);
+	return err;
+}

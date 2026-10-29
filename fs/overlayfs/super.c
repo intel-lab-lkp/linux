@@ -235,6 +235,8 @@ static void ovl_destroy_inode(struct inode *inode)
 {
 	struct ovl_inode *oi = OVL_I(inode);
 
+	if (ovl_test_flag(OVL_FAKE, inode))
+		iput(inode->i_private);
 	dput(oi->__upperdentry);
 	ovl_stack_put(ovl_lowerstack(oi->oe), ovl_numlower(oi->oe));
 	if (S_ISDIR(inode->i_mode))
@@ -336,12 +338,16 @@ static int ovl_statfs(struct dentry *dentry, struct kstatfs *buf)
  * the mapping goes away at the latest.  i_writecount drops after that, when the
  * file is released, with the full barrier of the last fput() in between.
  */
-static bool ovl_upper_unfinished(struct inode *upper)
+static bool ovl_upper_unfinished(struct inode *inode, struct inode *upper)
 {
 	struct address_space *mapping = upper->i_mapping;
 
-	return atomic_read_acquire(&upper->i_writecount) > 0 ||
-	       mapping_tagged(mapping, PAGECACHE_TAG_DIRTY) ||
+	/* A file that can be mapped has an overlay inode, which keeps track */
+	if (!ovl_test_flag(OVL_FAKE, inode) &&
+	    atomic_read_acquire(&upper->i_writecount) > 0)
+		return true;
+
+	return mapping_tagged(mapping, PAGECACHE_TAG_DIRTY) ||
 	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK) ||
 	       (inode_state_read_once(upper) & (I_DIRTY | I_SYNC));
 }
@@ -395,7 +401,7 @@ static void ovl_park_inode(struct inode *inode)
 
 static int ovl_write_inode(struct inode *inode, struct writeback_control *wbc)
 {
-	struct inode *upper = ovl_inode_upper(inode);
+	struct inode *upper = ovl_inode_upper_to_write(inode);
 	int ret = 0;
 
 	if (!upper)
@@ -411,7 +417,7 @@ static int ovl_write_inode(struct inode *inode, struct writeback_control *wbc)
 		ret = ovl_write_upper_inode(inode->i_sb, upper,
 					    ovl_write_mode(inode, upper, wbc));
 
-	if (ovl_upper_unfinished(upper))
+	if (ovl_upper_unfinished(inode, upper))
 		ovl_mark_inode_dirty(inode);
 	else if (inode_state_read_once(upper) & I_DIRTY_TIME)
 		ovl_park_inode(inode);
@@ -1696,6 +1702,8 @@ int ovl_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct ovl_fs *ofs = sb->s_fs_info;
 	int err;
+
+	ofs->sb = sb;
 
 	err = -EINVAL;
 	/* The fscontext fd may have been passed to another user namespace. */

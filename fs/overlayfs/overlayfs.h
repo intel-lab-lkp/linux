@@ -210,28 +210,58 @@ static inline const char *ovl_xattr(struct ovl_fs *ofs, enum ovl_xattr ox)
  * care to map 1000 to 1001.
  * The mnt idmapping helpers are nops if the upper layer isn't idmapped.
  */
+void ovl_upper_modified(struct ovl_fs *ofs, struct inode *upper);
+
+/*
+ * The ovl_do_*() helpers below are how overlayfs modifies the namespace and the
+ * attributes of the upper filesystem.  Each of them calls ovl_upper_modified()
+ * for all the upper inodes that it has modified, which puts them on the dirty
+ * list of the overlay.  Code that modifies the upper filesystem in another way
+ * has to mark the overlay inode of the file dirty.
+ */
 static inline int ovl_do_notify_change(struct ovl_fs *ofs,
 				       struct dentry *upperdentry,
 				       struct iattr *attr)
 {
-	return notify_change(ovl_upper_mnt_idmap(ofs), upperdentry, attr, NULL);
+	int err = notify_change(ovl_upper_mnt_idmap(ofs), upperdentry, attr,
+				NULL);
+
+	if (!err)
+		ovl_upper_modified(ofs, d_inode(upperdentry));
+	return err;
 }
 
 static inline int ovl_do_rmdir(struct ovl_fs *ofs,
 			       struct inode *dir, struct dentry *dentry)
 {
-	int err = vfs_rmdir(ovl_upper_mnt_idmap(ofs), dir, dentry, NULL);
+	struct inode *inode = d_inode(dentry);
+	int err;
 
+	ihold(inode);
+	err = vfs_rmdir(ovl_upper_mnt_idmap(ofs), dir, dentry, NULL);
 	pr_debug("rmdir(%pd2) = %i\n", dentry, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, inode);
+	}
+	iput(inode);
 	return err;
 }
 
 static inline int ovl_do_unlink(struct ovl_fs *ofs, struct inode *dir,
 				struct dentry *dentry)
 {
-	int err = vfs_unlink(ovl_upper_mnt_idmap(ofs), dir, dentry, NULL);
+	struct inode *inode = d_inode(dentry);
+	int err;
 
+	ihold(inode);
+	err = vfs_unlink(ovl_upper_mnt_idmap(ofs), dir, dentry, NULL);
 	pr_debug("unlink(%pd2) = %i\n", dentry, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, inode);
+	}
+	iput(inode);
 	return err;
 }
 
@@ -242,6 +272,10 @@ static inline int ovl_do_link(struct ovl_fs *ofs, struct dentry *old_dentry,
 			   new_dentry, NULL);
 
 	pr_debug("link(%pd2, %pd2) = %i\n", old_dentry, new_dentry, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(old_dentry));
+	}
 	return err;
 }
 
@@ -252,6 +286,10 @@ static inline int ovl_do_create(struct ovl_fs *ofs,
 	int err = vfs_create(ovl_upper_mnt_idmap(ofs), dentry, mode, NULL);
 
 	pr_debug("create(%pd2, 0%o) = %i\n", dentry, mode, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(dentry));
+	}
 	return err;
 }
 
@@ -266,6 +304,10 @@ static inline struct dentry *ovl_do_mkdir(struct ovl_fs *ofs,
 	pr_debug("mkdir(%pd2, 0%o)\n", dentry, mode);
 	ret = vfs_mkdir(ovl_upper_mnt_idmap(ofs), dir, dentry, mode, NULL);
 	pr_debug("...mkdir = %i\n", PTR_ERR_OR_ZERO(ret));
+	if (!IS_ERR(ret)) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(ret));
+	}
 	return ret;
 }
 
@@ -276,6 +318,10 @@ static inline int ovl_do_mknod(struct ovl_fs *ofs,
 	int err = vfs_mknod(ovl_upper_mnt_idmap(ofs), dir, dentry, mode, dev, NULL);
 
 	pr_debug("mknod(%pd2, 0%o, 0%o) = %i\n", dentry, mode, dev, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(dentry));
+	}
 	return err;
 }
 
@@ -286,6 +332,10 @@ static inline int ovl_do_symlink(struct ovl_fs *ofs,
 	int err = vfs_symlink(ovl_upper_mnt_idmap(ofs), dir, dentry, oldname, NULL);
 
 	pr_debug("symlink(\"%s\", %pd2) = %i\n", oldname, dentry, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(dentry));
+	}
 	return err;
 }
 
@@ -336,6 +386,8 @@ static inline int ovl_do_setxattr(struct ovl_fs *ofs, struct dentry *dentry,
 
 	pr_debug("setxattr(%pd2, \"%s\", \"%*pE\", %zu, %d) = %i\n",
 		 dentry, name, min((int)size, 48), value, size, flags, err);
+	if (!err)
+		ovl_upper_modified(ofs, d_inode(dentry));
 	return err;
 }
 
@@ -351,6 +403,8 @@ static inline int ovl_do_removexattr(struct ovl_fs *ofs, struct dentry *dentry,
 {
 	int err = vfs_removexattr(ovl_upper_mnt_idmap(ofs), dentry, name);
 	pr_debug("removexattr(%pd2, \"%s\") = %i\n", dentry, name, err);
+	if (!err)
+		ovl_upper_modified(ofs, d_inode(dentry));
 	return err;
 }
 
@@ -363,29 +417,24 @@ static inline int ovl_removexattr(struct ovl_fs *ofs, struct dentry *dentry,
 static inline int ovl_do_set_acl(struct ovl_fs *ofs, struct dentry *dentry,
 				 const char *acl_name, struct posix_acl *acl)
 {
-	return vfs_set_acl(ovl_upper_mnt_idmap(ofs), dentry, acl_name, acl);
+	int err = vfs_set_acl(ovl_upper_mnt_idmap(ofs), dentry, acl_name, acl);
+
+	if (!err)
+		ovl_upper_modified(ofs, d_inode(dentry));
+	return err;
 }
 
 static inline int ovl_do_remove_acl(struct ovl_fs *ofs, struct dentry *dentry,
 				    const char *acl_name)
 {
-	return vfs_remove_acl(ovl_upper_mnt_idmap(ofs), dentry, acl_name);
-}
+	int err = vfs_remove_acl(ovl_upper_mnt_idmap(ofs), dentry, acl_name);
 
-static inline int ovl_do_rename_rd(struct ovl_fs *ofs,
-				   struct renamedata *rd)
-{
-	int err;
-
-	pr_debug("rename(%pd2, %pd2, 0x%x)\n", rd->old_dentry, rd->new_dentry,
-		 rd->flags);
-	err = vfs_rename(rd);
-	if (err) {
-		pr_debug("...rename(%pd2, %pd2, ...) = %i\n",
-			 rd->old_dentry, rd->new_dentry, err);
-	}
+	if (!err)
+		ovl_upper_modified(ofs, d_inode(dentry));
 	return err;
 }
+
+int ovl_do_rename_rd(struct ovl_fs *ofs, struct renamedata *rd);
 
 static inline int ovl_do_rename(struct ovl_fs *ofs, struct dentry *olddir,
 				struct dentry *olddentry, struct dentry *newdir,
@@ -408,6 +457,10 @@ static inline int ovl_do_whiteout(struct ovl_fs *ofs,
 {
 	int err = vfs_whiteout(ovl_upper_mnt_idmap(ofs), dir, dentry);
 	pr_debug("whiteout(%pd2) = %i\n", dentry, err);
+	if (!err) {
+		ovl_upper_modified(ofs, dir);
+		ovl_upper_modified(ofs, d_inode(dentry));
+	}
 	return err;
 }
 
@@ -516,6 +569,7 @@ const struct ovl_layer *ovl_layer_lower(struct dentry *dentry);
 struct dentry *ovl_dentry_real(struct dentry *dentry);
 struct dentry *ovl_i_dentry_upper(struct inode *inode);
 struct inode *ovl_inode_upper(struct inode *inode);
+struct inode *ovl_inode_upper_to_write(struct inode *inode);
 
 /* How ovl_write_upper_inode() writes an upper inode */
 enum ovl_write_mode {

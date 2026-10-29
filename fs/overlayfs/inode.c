@@ -13,6 +13,7 @@
 #include <linux/fileattr.h>
 #include <linux/security.h>
 #include <linux/namei.h>
+#include <linux/pagemap.h>
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
 #include "overlayfs.h"
@@ -752,7 +753,7 @@ int ovl_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
  */
 void ovl_sync_lazytime(struct inode *inode)
 {
-	struct inode *upper = ovl_inode_upper(inode);
+	struct inode *upper = ovl_inode_upper_to_write(inode);
 
 	if (upper && (inode_state_read_once(upper) & I_DIRTY_TIME))
 		mark_inode_dirty_sync(upper);
@@ -1167,6 +1168,110 @@ struct inode *ovl_lookup_inode(struct super_block *sb, struct dentry *real,
 	}
 
 	return inode;
+}
+
+static const struct inode_operations ovl_fake_inode_operations = {
+	.sync_lazytime	= ovl_sync_lazytime,
+};
+
+/* The upper inode that ovl_write_inode() has to write for @inode */
+struct inode *ovl_inode_upper_to_write(struct inode *inode)
+{
+	if (ovl_test_flag(OVL_FAKE, inode))
+		return inode->i_private;
+
+	return ovl_inode_upper(inode);
+}
+
+/*
+ * Is there anything sync_filesystem() would write or wait for on @upper?
+ *
+ * The dirty flags alone cannot tell, because the flusher of the upper
+ * filesystem clears them when it starts to write the inode.  But it sets I_SYNC
+ * before it clears them, it clears I_SYNC after ->write_inode() has returned,
+ * and all of them are in one word.  The caller has modified @upper before it
+ * gets here.  So if neither a dirty flag nor I_SYNC is set, the modification
+ * has not dirtied the inode, or the flusher has handed all of it to the
+ * filesystem.  Pages whose writeback has been started but not completed show in
+ * the page cache tags.
+ */
+static bool ovl_upper_inode_dirty(struct inode *upper)
+{
+	struct address_space *mapping = upper->i_mapping;
+	unsigned int state = inode_state_read_once(upper);
+
+	/* The data of a regular file is left to its overlay inode */
+	if (S_ISREG(upper->i_mode))
+		return state & (I_DIRTY_INODE | I_DIRTY_TIME | I_SYNC);
+
+	return (state & (I_DIRTY_ALL | I_SYNC)) ||
+	       mapping_tagged(mapping, PAGECACHE_TAG_DIRTY) ||
+	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
+}
+
+/*
+ * overlayfs has modified @upper on the upper filesystem.  Many of these inodes
+ * have no overlay inode that could be on the dirty list of the overlay:
+ * whiteouts, index entries and the work directories.  Give @upper a fake
+ * overlay inode and mark that dirty.  From there on it is treated like any
+ * other dirty overlay inode.  syncfs(), unmount and the flusher find it on the
+ * dirty list, ovl_write_inode() writes @upper, and ovl_drop_inode() keeps the
+ * fake inode for as long as it is dirty.
+ *
+ * Like a trap inode, a fake inode is hashed by the real inode and has no
+ * dentry. It holds a reference to @upper.
+ *
+ * sync_filesystem() on the upper filesystem would only write the inodes that
+ * are on a dirty list there.  So an inode that the VFS does not consider dirty
+ * after it was modified does not need a fake inode.  This is the normal case
+ * for a filesystem that logs its metadata.
+ */
+void ovl_upper_modified(struct ovl_fs *ofs, struct inode *upper)
+{
+	struct inode *fake;
+
+	if (!upper || !ovl_tracks_dirty(ofs))
+		return;
+
+	/*
+	 * Nobody is going to look for an inode that has no name left.  Drop its
+	 * fake inode, so that the space of @upper is freed.
+	 */
+	if (!upper->i_nlink) {
+		fake = ovl_ilookup(ofs->sb, upper, true);
+		if (fake) {
+			/* clear_nlink() counts, it must not run twice */
+			spin_lock(&fake->i_lock);
+			clear_nlink(fake);
+			spin_unlock(&fake->i_lock);
+			iput(fake);
+		}
+		return;
+	}
+
+	if (!ovl_upper_inode_dirty(upper))
+		return;
+
+	fake = ovl_iget_locked(ofs->sb, upper, true);
+	if (!fake) {
+		/*
+		 * There is no memory to remember @upper, so write it now.  The
+		 * modification itself has succeeded, so this is not an error of
+		 * the caller.  If the write fails, the next syncfs() says so.
+		 */
+		ovl_write_upper_inode(ofs->sb, upper, OVL_WRITE_WAIT);
+		return;
+	}
+
+	if (inode_state_read_once(fake) & I_NEW) {
+		ihold(upper);
+		fake->i_mode = upper->i_mode & S_IFMT;
+		fake->i_op = &ovl_fake_inode_operations;
+		unlock_new_inode(fake);
+	}
+
+	ovl_mark_inode_dirty(fake);
+	iput(fake);
 }
 
 bool ovl_lookup_trap_inode(struct super_block *sb, struct dentry *dir)
