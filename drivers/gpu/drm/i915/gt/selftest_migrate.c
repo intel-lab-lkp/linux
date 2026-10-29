@@ -562,7 +562,7 @@ static int live_emit_pte_full_ring(void *arg)
 	 * nearly full.
 	 */
 
-	if (igt_spinner_init(&st.spin, to_gt(i915)))
+	if (igt_spinner_init(&st.spin, gt))
 		return -ENOMEM;
 
 	obj = i915_gem_object_create_internal(i915, 2 * PAGE_SIZE);
@@ -806,12 +806,20 @@ int intel_migrate_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(thread_global_copy),
 		SUBTEST(thread_global_clear),
 	};
-	struct intel_gt *gt = to_gt(i915);
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (!gt->migrate.context)
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (!gt->migrate.context)
+			continue;
 
-	return intel_gt_live_subtests(tests, gt);
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }
 
 static struct drm_i915_gem_object *
@@ -1027,13 +1035,21 @@ int intel_migrate_perf_selftests(struct drm_i915_private *i915)
 		SUBTEST(perf_clear_blt),
 		SUBTEST(perf_copy_blt),
 	};
-	struct intel_gt *gt = to_gt(i915);
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (intel_gt_is_wedged(gt))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			continue;
 
-	if (!gt->migrate.context)
-		return 0;
+		if (!gt->migrate.context)
+			continue;
 
-	return intel_gt_live_subtests(tests, gt);
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

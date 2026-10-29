@@ -520,9 +520,18 @@ int i915_gem_migrate_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(igt_lmem_pages_failsafe_migrate),
 		SUBTEST(igt_lmem_async_migrate),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
 	if (!HAS_LMEM(i915))
 		return 0;
 
-	return intel_gt_live_subtests(tests, to_gt(i915));
+	for_each_gt(gt, i915, id) {
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

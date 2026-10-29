@@ -407,13 +407,21 @@ int intel_guc_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(intel_guc_steal_guc_ids),
 		SUBTEST(intel_guc_fast_request),
 	};
-	struct intel_gt *gt = to_gt(i915);
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (intel_gt_is_wedged(gt))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			continue;
 
-	if (!intel_uc_uses_guc_submission(&gt->uc))
-		return 0;
+		if (!intel_uc_uses_guc_submission(&gt->uc))
+			continue;
 
-	return intel_gt_live_subtests(tests, gt);
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

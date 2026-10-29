@@ -291,9 +291,18 @@ int intel_ring_submission_live_selftests(struct drm_i915_private *i915)
 	static const struct i915_subtest tests[] = {
 		SUBTEST(live_ctx_switch_wa),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	if (to_gt(i915)->submission_method > INTEL_SUBMISSION_RING)
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (gt->submission_method > INTEL_SUBMISSION_RING)
+			continue;
 
-	return intel_gt_live_subtests(tests, to_gt(i915));
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

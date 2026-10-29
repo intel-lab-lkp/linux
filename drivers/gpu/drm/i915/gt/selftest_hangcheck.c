@@ -2016,21 +2016,27 @@ int intel_hangcheck_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(igt_reset_evict_fence),
 		SUBTEST(igt_handle_error),
 	};
-	struct intel_gt *gt = to_gt(i915);
 	intel_wakeref_t wakeref;
+	struct intel_gt *gt;
+	unsigned int id;
 	int err;
 
-	if (!intel_has_gpu_reset(gt))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (!intel_has_gpu_reset(gt))
+			continue;
 
-	if (intel_gt_is_wedged(gt))
-		return -EIO; /* we're long past hope of a successful reset */
+		if (intel_gt_is_wedged(gt))
+			return -EIO; /* we're long past hope of a successful reset */
 
-	wakeref = intel_runtime_pm_get(gt->uncore->rpm);
+		wakeref = intel_runtime_pm_get(gt->uncore->rpm);
 
-	err = intel_gt_live_subtests(tests, gt);
+		err = intel_gt_live_subtests(tests, gt);
 
-	intel_runtime_pm_put(gt->uncore->rpm, wakeref);
+		intel_runtime_pm_put(gt->uncore->rpm, wakeref);
 
-	return err;
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

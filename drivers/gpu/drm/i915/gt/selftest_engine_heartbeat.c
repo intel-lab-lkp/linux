@@ -266,18 +266,26 @@ int intel_heartbeat_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(live_heartbeat_off),
 	};
 	int saved_hangcheck;
+	struct intel_gt *gt;
+	unsigned int id;
 	int err;
 
-	if (intel_gt_is_wedged(to_gt(i915)))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			continue;
 
-	saved_hangcheck = i915->params.enable_hangcheck;
-	i915->params.enable_hangcheck = INT_MAX;
+		saved_hangcheck = i915->params.enable_hangcheck;
+		i915->params.enable_hangcheck = INT_MAX;
 
-	err = intel_gt_live_subtests(tests, to_gt(i915));
+		err = intel_gt_live_subtests(tests, gt);
 
-	i915->params.enable_hangcheck = saved_hangcheck;
-	return err;
+		i915->params.enable_hangcheck = saved_hangcheck;
+
+		if (err)
+			return err;
+	}
+
+	return 0;
 }
 
 void st_engine_heartbeat_disable(struct intel_engine_cs *engine)

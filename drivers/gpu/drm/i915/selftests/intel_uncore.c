@@ -288,6 +288,15 @@ int intel_uncore_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(live_fw_table),
 		SUBTEST(live_forcewake_ops),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
-	return intel_gt_live_subtests(tests, to_gt(i915));
+	for_each_gt(gt, i915, id) {
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }

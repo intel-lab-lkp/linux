@@ -445,9 +445,18 @@ int intel_mocs_live_selftests(struct drm_i915_private *i915)
 		SUBTEST(live_mocs_reset),
 	};
 	struct drm_i915_mocs_table table;
+	struct intel_gt *gt;
+	unsigned int id;
+	int err;
 
 	if (!get_mocs_settings(i915, &table))
 		return 0;
 
-	return intel_gt_live_subtests(tests, to_gt(i915));
+	for_each_gt(gt, i915, id) {
+		err = intel_gt_live_subtests(tests, gt);
+		if (err)
+			return err;
+	}
+
+	return 0;
 }
