@@ -313,6 +313,15 @@ static const struct intel_dpcd_quirk intel_dpcd_quirks[] = {
 		.sink_oui = SINK_OUI(0x38, 0xec, 0x11),
 		.hook = quirk_enable_dpcd_backlight,
 	},
+	/* ASUS ROG Zephyrus G16 GU605CW, Samsung ATNA60DL01 OLED */
+	{
+		.device = 0x7d51,
+		.subsystem_vendor = 0x1043,
+		.subsystem_device = 0x3778,
+		.sink_oui = SINK_OUI(0xba, 0x41, 0x59),
+		.sink_device_id = SINK_DEVICE_ID('6', '0', 'D', 'L', '0', '1'),
+		.hook = quirk_enable_dpcd_backlight,
+	},
 };
 
 void intel_init_quirks(struct intel_display *display)
