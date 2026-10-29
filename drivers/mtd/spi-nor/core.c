@@ -1230,6 +1230,11 @@ int spi_nor_prep_and_lock(struct spi_nor *nor)
 		ret = wait_event_killable(nor->rww.wait,
 					  spi_nor_rww_start_exclusive(nor));
 
+	if (!ret && nor->shutdown) {
+		spi_nor_unlock_and_unprep(nor);
+		return -ESHUTDOWN;
+	}
+
 	if (ret)
 		spi_nor_unprep(nor);
 
@@ -1290,6 +1295,8 @@ static void spi_nor_rww_end_pe(struct spi_nor *nor, loff_t start, size_t len)
 	rww->ongoing_pe = false;
 }
 
+static void spi_nor_unlock_and_unprep_pe(struct spi_nor *nor, loff_t start, size_t len);
+
 static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t len)
 {
 	int ret;
@@ -1303,6 +1310,11 @@ static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t le
 	else
 		ret = wait_event_killable(nor->rww.wait,
 					  spi_nor_rww_start_pe(nor, start, len));
+
+	if (!ret && nor->shutdown) {
+		spi_nor_unlock_and_unprep_pe(nor, start, len);
+		return -ESHUTDOWN;
+	}
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -1366,6 +1378,8 @@ static void spi_nor_rww_end_rd(struct spi_nor *nor, loff_t start, size_t len)
 	rww->ongoing_rd = false;
 }
 
+static void spi_nor_unlock_and_unprep_rd(struct spi_nor *nor, loff_t start, size_t len);
+
 static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t len)
 {
 	int ret;
@@ -1379,6 +1393,11 @@ static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t le
 	else
 		ret = wait_event_killable(nor->rww.wait,
 					  spi_nor_rww_start_rd(nor, start, len));
+
+	if (!ret && nor->shutdown) {
+		spi_nor_unlock_and_unprep_rd(nor, start, len);
+		return -ESHUTDOWN;
+	}
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -3250,6 +3269,26 @@ static void spi_nor_restore(struct spi_nor *nor)
 		spi_nor_soft_reset(nor);
 }
 
+static void spi_nor_lock_and_restore(struct spi_nor *nor)
+{
+	int ret;
+
+	ret = spi_nor_prep_and_lock(nor);
+	if (ret == -ESHUTDOWN)
+		return;
+	if (ret)
+		dev_warn(nor->dev,
+			 "Failed to lock flash, restoring its power-on state anyway, err = %d\n",
+			 ret);
+
+	spi_nor_restore(nor);
+
+	if (!ret) {
+		nor->shutdown = true;
+		spi_nor_unlock_and_unprep(nor);
+	}
+}
+
 static const struct flash_info *spi_nor_match_name(struct spi_nor *nor,
 						   const char *name)
 {
@@ -3632,7 +3671,7 @@ static int spi_nor_remove(struct spi_mem *spimem)
 {
 	struct spi_nor *nor = spi_mem_get_drvdata(spimem);
 
-	spi_nor_restore(nor);
+	spi_nor_lock_and_restore(nor);
 
 	/* Clean up MTD stuff. */
 	return mtd_device_unregister(&nor->mtd);
@@ -3642,7 +3681,7 @@ static void spi_nor_shutdown(struct spi_mem *spimem)
 {
 	struct spi_nor *nor = spi_mem_get_drvdata(spimem);
 
-	spi_nor_restore(nor);
+	spi_nor_lock_and_restore(nor);
 }
 
 /*
