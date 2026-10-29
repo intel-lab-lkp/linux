@@ -8,6 +8,8 @@
 
  袁维杰 Weijie Yuan <wy@wyuan.org>
 
+.. _zh_applying_patches:
+
 将补丁应用到 Linux 内核
 +++++++++++++++++++++++
 
