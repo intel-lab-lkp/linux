@@ -286,6 +286,8 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 			goto error;
 	}
 
+	camss_cpu_latency_get(video->camss);
+
 	return 0;
 
 error:
@@ -305,6 +307,8 @@ static void video_stop_streaming(struct vb2_queue *q)
 	struct media_pad *pad;
 	struct v4l2_subdev *subdev;
 	int ret;
+
+	camss_cpu_latency_put(video->camss);
 
 	entity = &vdev->entity;
 	while (1) {
