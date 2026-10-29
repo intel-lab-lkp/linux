@@ -419,8 +419,9 @@ void mwifiex_process_multi_chan_event(struct mwifiex_private *priv,
 	tlv_buf_left = event_skb->len - sizeof(u32);
 	chan_info = (void *)event_skb->data + sizeof(u32);
 
-	if (le16_to_cpu(chan_info->header.type) != TLV_TYPE_MULTI_CHAN_INFO ||
-	    tlv_buf_left < sizeof(struct mwifiex_ie_types_multi_chan_info)) {
+	if (event_skb->len < sizeof(u32) +
+			     sizeof(struct mwifiex_ie_types_multi_chan_info) ||
+	    le16_to_cpu(chan_info->header.type) != TLV_TYPE_MULTI_CHAN_INFO) {
 		mwifiex_dbg(adapter, ERROR,
 			    "unknown TLV in chan_info event\n");
 		return;
