@@ -76,6 +76,8 @@ static int __net_init nf_lwtunnel_net_init(struct net *net)
 				GFP_KERNEL_ACCOUNT);
 		if (!table)
 			goto err_alloc;
+
+		table->mode = 0444;
 	}
 
 	hdr = register_net_sysctl_sz(net, "net/netfilter", table,
