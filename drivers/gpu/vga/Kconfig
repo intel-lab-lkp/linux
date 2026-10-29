@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config VGA_SWITCHEROO
 	bool "Laptop Hybrid Graphics - GPU switching support"
-	depends on X86
+	depends on X86 || LOONGARCH
 	depends on ACPI
 	depends on PCI
 	depends on FB=y
