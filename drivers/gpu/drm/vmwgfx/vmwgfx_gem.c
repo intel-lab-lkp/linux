@@ -70,8 +70,12 @@ static void vmw_gem_object_unpin(struct drm_gem_object *obj)
 static struct sg_table *vmw_gem_object_get_sg_table(struct drm_gem_object *obj)
 {
 	struct ttm_buffer_object *bo = drm_gem_ttm_of_gem(obj);
-	struct vmw_ttm_tt *vmw_tt =
-		container_of(bo->ttm, struct vmw_ttm_tt, dma_ttm);
+	struct vmw_ttm_tt *vmw_tt;
+
+	if (unlikely(!bo->ttm))
+		return ERR_PTR(-EINVAL);
+
+	vmw_tt = container_of(bo->ttm, struct vmw_ttm_tt, dma_ttm);
 
 	if (vmw_tt->vsgt.sgt)
 		return vmw_tt->vsgt.sgt;
