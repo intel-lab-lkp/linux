@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/cellwise,cw2017.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: CellWise CW2017 battery fuel gauge
+
+maintainers:
+  - Kupreenko Danila <Keckerz@yandex.ru>
+
+description: |
+  The CW2017 estimates the state of charge of a battery using its voltage,
+  temperature and a battery-specific characterization profile. It has a fixed
+  I2C address of 0x63. The CW2017 is not register compatible with the CW2015.
+
+  The battery profile also configures the temperature input. It must match
+  the connected battery and temperature sensing circuit. A profile selecting
+  host-reported temperature requires an external provider to keep that input
+  up to date. The public datasheet does not describe the profile encoding.
+
+  Datasheet:
+  https://uploadcdn.oneyac.com/upload/document/1737612108523_8373.pdf
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: cellwise,cw2017
+
+  reg:
+    items:
+      - const: 0x63
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        fuel-gauge@63 {
+            compatible = "cellwise,cw2017";
+            reg = <0x63>;
+        };
+    };
