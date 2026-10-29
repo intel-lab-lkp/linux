@@ -1997,3 +1997,5 @@ patternProperties:
 additionalProperties: false
 
 ...
+  "watchguard,":
+    description: WatchGuard Technologies, Inc.
