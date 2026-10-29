@@ -13585,12 +13585,6 @@ static int need_active_balance(struct lb_env *env)
 	if (asym_active_balance(env))
 		return 1;
 
-	if (alb_break_llc(env))
-		return 0;
-
-	if (imbalanced_active_balance(env))
-		return 1;
-
 	/*
 	 * The dst_cpu is idle and the src_cpu CPU has only 1 CFS task.
 	 * It's worth migrating the task if the src_cpu's capacity is reduced
@@ -13603,6 +13597,12 @@ static int need_active_balance(struct lb_env *env)
 		    (capacity_of(env->src_cpu)*sd->imbalance_pct < capacity_of(env->dst_cpu)*100))
 			return 1;
 	}
+
+	if (alb_break_llc(env))
+		return 0;
+
+	if (imbalanced_active_balance(env))
+		return 1;
 
 	if (env->migration_type == migrate_misfit ||
 	    env->migration_type == migrate_llc_task)
