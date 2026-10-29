@@ -151,8 +151,11 @@ static int uv_mmtimer_mmap(struct file *file, struct vm_area_struct *vma)
 	if (vma->vm_end - vma->vm_start != PAGE_SIZE)
 		return -EINVAL;
 
+	/* Prevent the read-only mapping from being upgraded with mprotect() */
 	if (vma->vm_flags & VM_WRITE)
 		return -EPERM;
+
+	vm_flags_clear(vma, VM_MAYWRITE);
 
 	if (PAGE_SIZE > (1 << 16))
 		return -ENOSYS;
