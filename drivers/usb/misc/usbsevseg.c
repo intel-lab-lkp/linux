@@ -145,7 +145,7 @@ static ssize_t name##_show(struct device *dev,			\
 	struct usb_interface *intf = to_usb_interface(dev);	\
 	struct usb_sevsegdev *mydev = usb_get_intfdata(intf);	\
 								\
-	return sprintf(buf, "%u\n", mydev->name);		\
+	return sysfs_emit(buf, "%u\n", mydev->name);		\
 }								\
 								\
 static ssize_t name##_store(struct device *dev,			\
@@ -246,25 +246,19 @@ static ssize_t textmode_show(struct device *dev,
 {
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_sevsegdev *mydev = usb_get_intfdata(intf);
-	int i;
-
-	buf[0] = 0;
+	int i, ret = 0;
 
 	for (i = 0; i < ARRAY_SIZE(display_textmodes); i++) {
-		if (mydev->textmode == i) {
-			strcat(buf, " [");
-			strcat(buf, display_textmodes[i]);
-			strcat(buf, "] ");
-		} else {
-			strcat(buf, " ");
-			strcat(buf, display_textmodes[i]);
-			strcat(buf, " ");
-		}
+		if (mydev->textmode == i)
+			ret += sysfs_emit_at(buf, ret, " [%s] ",
+					     display_textmodes[i]);
+		else
+			ret += sysfs_emit_at(buf, ret, " %s ",
+					     display_textmodes[i]);
 	}
-	strcat(buf, "\n");
 
-
-	return strlen(buf);
+	sysfs_emit_at(buf, ret - 1, "\n");
+	return ret;
 }
 
 static ssize_t textmode_store(struct device *dev,
