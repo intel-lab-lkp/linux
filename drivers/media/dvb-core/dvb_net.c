@@ -1358,8 +1358,10 @@ static int dvb_net_add_if(struct dvb_net *dvbnet, u16 pid, u8 feedtype)
 
 	net = alloc_netdev(sizeof(struct dvb_net_priv), "dvb",
 			   NET_NAME_UNKNOWN, dvb_net_setup);
-	if (!net)
+	if (!net) {
+		dvbnet->state[if_num] = 0;
 		return -ENOMEM;
+	}
 
 	if (dvbnet->dvbdev->id)
 		snprintf(net->name, IFNAMSIZ, "dvb%d%u%d",
@@ -1392,6 +1394,7 @@ static int dvb_net_add_if(struct dvb_net *dvbnet, u16 pid, u8 feedtype)
 
 	if ((result = register_netdev(net)) < 0) {
 		dvbnet->device[if_num] = NULL;
+		dvbnet->state[if_num] = 0;
 		free_netdev(net);
 		return result;
 	}
