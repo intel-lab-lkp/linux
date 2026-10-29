@@ -3295,9 +3295,13 @@ int i915_request_perf_selftests(struct drm_i915_private *i915)
 		SUBTEST(perf_series_engines),
 		SUBTEST(perf_parallel_engines),
 	};
+	struct intel_gt *gt;
+	unsigned int id;
 
-	if (intel_gt_is_wedged(to_gt(i915)))
-		return 0;
+	for_each_gt(gt, i915, id) {
+		if (intel_gt_is_wedged(gt))
+			return 0;
+	}
 
 	return i915_subtests(tests, i915);
 }
