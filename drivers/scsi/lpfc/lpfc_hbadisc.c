@@ -846,6 +846,11 @@ lpfc_work_list_done(struct lpfc_hba *phba)
 		switch (evtp->evt) {
 		case LPFC_EVT_ELS_RETRY:
 			ndlp = (struct lpfc_nodelist *) (evtp->evt_arg1);
+			/*
+			 * Consume the payload to prevent reuse or double-put.
+			 * evt_arg1 was populated when event was queued.
+			 */
+			evtp->evt_arg1 = NULL;
 			if (!hba_pci_err) {
 				lpfc_els_retry_delay_handler(ndlp);
 				free_evt = 0; /* evt is part of ndlp */
