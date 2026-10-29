@@ -114,12 +114,16 @@ int iproc_pcie_shutdown(struct iproc_pcie *pcie);
 
 #ifdef CONFIG_PCIE_IPROC_MSI
 int iproc_msi_init(struct iproc_pcie *pcie, struct device_node *node);
+void iproc_msi_shutdown(struct iproc_pcie *pcie);
 void iproc_msi_exit(struct iproc_pcie *pcie);
 #else
 static inline int iproc_msi_init(struct iproc_pcie *pcie,
 				 struct device_node *node)
 {
 	return -ENODEV;
+}
+static inline void iproc_msi_shutdown(struct iproc_pcie *pcie)
+{
 }
 static inline void iproc_msi_exit(struct iproc_pcie *pcie)
 {
