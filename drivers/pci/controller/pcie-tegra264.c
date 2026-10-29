@@ -17,6 +17,7 @@
 #include <linux/of_pci.h>
 #include <linux/of_platform.h>
 #include <linux/pci-ecam.h>
+#include <linux/pci-pwrctrl.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -391,6 +392,14 @@ static int tegra264_pcie_probe(struct platform_device *pdev)
 	bridge->sysdata = pcie->cfg;
 	pcie->ecam = pcie->cfg->win;
 
+	err = pci_pwrctrl_create_devices(dev);
+	if (err)
+		goto err_free_ecam;
+
+	err = pci_pwrctrl_power_on_devices(dev);
+	if (err)
+		goto err_destroy_pwrctrl;
+
 	tegra264_pcie_init(pcie);
 
 	/*
@@ -402,17 +411,23 @@ static int tegra264_pcie_probe(struct platform_device *pdev)
 				    "PCIe #%u link is down and not hotplug-capable, turning off\n",
 				    pcie->ctl_id);
 		tegra264_pcie_power_off(pcie);
-		goto err_free_ecam;
+		goto err_power_off;
 	}
 
 	err = pci_host_probe(bridge);
 	if (err < 0) {
 		dev_err_probe(dev, err, "failed to register Host Bridge\n");
-		goto err_free_ecam;
+		goto err_power_off;
 	}
 
 	return 0;
 
+err_power_off:
+	pci_pwrctrl_power_off_devices(dev);
+err_destroy_pwrctrl:
+	/* Keep devices registered so their drivers can bind before we retry. */
+	if (err != -EPROBE_DEFER)
+		pci_pwrctrl_destroy_devices(dev);
 err_free_ecam:
 	pci_ecam_free(pcie->cfg);
 err_put_pm:
@@ -436,6 +451,9 @@ static void tegra264_pcie_remove(struct platform_device *pdev)
 	pci_stop_root_bus(pcie->bridge->bus);
 	pci_remove_root_bus(pcie->bridge->bus);
 	pci_unlock_rescan_remove();
+
+	pci_pwrctrl_power_off_devices(&pdev->dev);
+	pci_pwrctrl_destroy_devices(&pdev->dev);
 
 	pm_runtime_put_sync(&pdev->dev);
 	tegra_bpmp_put(pcie->bpmp);
