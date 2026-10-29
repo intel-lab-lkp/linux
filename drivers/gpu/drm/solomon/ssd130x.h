@@ -28,6 +28,7 @@ enum ssd130x_family_ids {
 	SSD132X_FAMILY,
 	SSD133X_FAMILY,
 	SSD135X_FAMILY,
+	SSD1322_FAMILY,
 };
 
 enum ssd130x_variants {
@@ -37,8 +38,9 @@ enum ssd130x_variants {
 	SSD1306_ID,
 	SSD1307_ID,
 	SSD1309_ID,
-	/* ssd132x family */
+	/* ssd1322 family */
 	SSD1322_ID,
+	/* ssd132x family */
 	SSD1325_ID,
 	SSD1327_ID,
 	/* ssd133x family */

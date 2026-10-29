@@ -128,11 +128,12 @@ static const struct of_device_id ssd130x_of_match[] = {
 		.compatible = "solomon,ssd1309",
 		.data = &ssd130x_variants[SSD1309_ID],
 	},
-	/* ssd132x family */
+	/* ssd1322 family */
 	{
 		.compatible = "solomon,ssd1322",
 		.data = &ssd130x_variants[SSD1322_ID],
 	},
+	/* ssd132x family */
 	{
 		.compatible = "solomon,ssd1325",
 		.data = &ssd130x_variants[SSD1325_ID],
@@ -170,8 +171,9 @@ static const struct spi_device_id ssd130x_spi_id[] = {
 	{ .name = "ssd1306", .driver_data = SSD1306_ID },
 	{ .name = "ssd1307", .driver_data = SSD1307_ID },
 	{ .name = "ssd1309", .driver_data = SSD1309_ID },
-	/* ssd132x family */
+	/* ssd1322 family */
 	{ .name = "ssd1322", .driver_data = SSD1322_ID },
+	/* ssd132x family */
 	{ .name = "ssd1325", .driver_data = SSD1325_ID },
 	{ .name = "ssd1327", .driver_data = SSD1327_ID },
 	/* ssd133x family */
