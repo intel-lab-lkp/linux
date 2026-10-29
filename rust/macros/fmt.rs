@@ -6,6 +6,9 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::quote_spanned;
 
 /// Please see [`crate::fmt`] for documentation.
+///
+/// This function parses the format string, extracts named arguments from curly braces,
+/// and wraps arguments into the `Adapter` helper.
 pub(crate) fn fmt(input: TokenStream) -> TokenStream {
     let mut input = input.into_iter();
 
