@@ -3551,7 +3551,19 @@ move_data:
 
 		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
 		fname = (struct ATTR_FILE_NAME *)(e + 1);
-		memmove(&fname->dup, data, sizeof(fname->dup)); //
+
+		/*
+		 * attr_off is only known to be an entry boundary; it may
+		 * point at the 16-byte end entry, which carries no file
+		 * name.  Bound the update by the entry size, as the
+		 * neighbouring UpdateRecordDataRoot case does for its
+		 * payload.
+		 */
+		if (PtrOffset(e, &fname->dup) + sizeof(fname->dup) >
+		    le16_to_cpu(e->size))
+			goto dirty_vol;
+
+		memmove(&fname->dup, data, sizeof(fname->dup));
 		mi->dirty = true;
 		break;
 
@@ -3736,6 +3748,12 @@ move_data:
 		}
 
 		fname = (struct ATTR_FILE_NAME *)(e + 1);
+
+		/* As in UpdateFileNameRoot: e may be the 16-byte end entry. */
+		if (PtrOffset(e, &fname->dup) + sizeof(fname->dup) >
+		    le16_to_cpu(e->size))
+			goto dirty_vol;
+
 		memmove(&fname->dup, data, sizeof(fname->dup));
 
 		a_dirty = true;
