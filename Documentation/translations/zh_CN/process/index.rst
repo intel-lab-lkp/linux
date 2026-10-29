@@ -5,8 +5,6 @@
 
 .. include:: ../disclaimer-zh_CN.rst
 
-:Original: Documentation/process/index.rst
-
 :翻译:
 
  Alex Shi <alex.shi@linux.alibaba.com>
@@ -15,84 +13,107 @@
 与Linux 内核社区一起工作
 ========================
 
-你想成为Linux内核开发人员吗？欢迎之至！在学习许多关于内核的技术知识的同时，
-了解我们社区的工作方式也很重要。阅读这些文档可以让您以更轻松的、麻烦更少的
-方式将更改合并到内核。
+你想成为 Linux 内核开发者吗？欢迎！除了要学习大量内核技术知识，了解社区的工作方式
+也很重要。阅读这些文档可以帮助你更顺利地将改动合入内核。
 
-以下是每位开发人员都应阅读的基本指南：
+内核开发流程简介
+----------------
+
+请先阅读这些文档：理解其中的内容有助于你加入内核社区。
+
+.. toctree::
+   :maxdepth: 1
+
+   howto
+   development-process
+   submitting-patches
+   submit-checklist
+
+内核开发者的工具和技术指南
+--------------------------
+
+内核开发者应当熟悉以下资料。
+
+.. toctree::
+   :maxdepth: 1
+
+   programming-language
+   coding-style
+   maintainer-pgp-guide
+   email-clients
+   applying-patches
+   volatile-considered-harmful
+
+Todolist:
+
+* changes
+* backporting
+* adding-syscalls
+* botching-up-ioctls
+
+政策指南与开发者声明
+--------------------
+
+这些是内核社区及其他相关领域努力遵守的规则。
 
 .. toctree::
    :maxdepth: 1
 
    license-rules
-   howto
    code-of-conduct
    code-of-conduct-interpretation
-   development-process
-   submitting-patches
-   programming-language
-   coding-style
-   maintainer-pgp-guide
-   email-clients
    kernel-enforcement-statement
    kernel-driver-statement
-
-TODOLIST:
-
-* handling-regressions
-* maintainer-handbooks
-
-安全方面, 请阅读:
-
-.. toctree::
-   :maxdepth: 1
-
-   embargoed-hardware-issues
-   cve
-   security-bugs
-
-TODOLIST:
-
-* handling-regressions
-
-其它大多数开发人员感兴趣的社区指南：
-
-
-.. toctree::
-   :maxdepth: 1
-
    stable-api-nonsense
-   management-style
    stable-kernel-rules
-   submit-checklist
+   management-style
    researcher-guidelines
 
-TODOLIST:
+Todolist:
 
-* changes
-* kernel-docs
-* deprecated
-* maintainers
 * contribution-maturity-model
+* generated-content
+* coding-assistants
+* conclave
 
+处理缺陷
+--------
 
-这些是一些总体性技术指南，由于不大好分类而放在这里：
+缺陷不可避免，妥善处理很重要。以下文档提供一般的调试建议，并介绍
+如何处理两类特殊缺陷——回归问题和安全问题。
 
 .. toctree::
    :maxdepth: 1
 
-   magic-number
-   applying-patches
-   volatile-considered-harmful
-   ../arch/riscv/patch-acceptance
-   ../core-api/unaligned-memory-access
+   debugging/index
+   security-bugs
+   cve
+   embargoed-hardware-issues
 
-TODOLIST:
+Todolist:
 
-* backporting
-* adding-syscalls
-* botching-up-ioctls
-* clang-format
+* handling-regressions
+* threat-model
+
+维护者信息
+----------
+
+这些文档介绍如何找到能够接受你提交的补丁的人。
+
+Todolist:
+
+* maintainer-handbooks
+* maintainers
+
+其他资料
+--------
+
+以下社区指南也与大多数开发者有关。
+
+Todolist:
+
+* kernel-docs
+* deprecated
 
 .. only::  subproject and html
 
