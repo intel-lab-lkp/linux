@@ -2649,6 +2649,42 @@ int btrfs_zone_finish(struct btrfs_block_group *block_group)
 	return do_zone_finish(block_group, false);
 }
 
+/*
+ * Finish the zones of a block group emptied by relocation, before removing it.
+ *
+ * btrfs_relocate_block_group() tries this before relocating, but gets -EAGAIN
+ * while tree blocks allocated in the block group are not written yet. If the
+ * block group is then removed with its zones still active, it stays on
+ * fs_info->zone_active_bgs and, for metadata and system, its share of
+ * reserved_active_zones is never given back. After a few balances the
+ * reservation is negative and data writeback fails with -ENOSPC.
+ *
+ * Here the zones can be finished: the block group is read-only, so nothing is
+ * allocated in it, and relocate_block_group() committed the transaction, so
+ * its tree blocks are written.
+ */
+int btrfs_zone_finish_relocated(struct btrfs_block_group *block_group)
+{
+	int ret;
+
+	if (!btrfs_is_zoned(block_group->fs_info))
+		return 0;
+
+	/*
+	 * do_zone_finish() refuses the data relocation block group. This one is
+	 * empty and gets no more relocated data, so drop that role.
+	 */
+	btrfs_clear_data_reloc_bg(block_group);
+	spin_lock(&block_group->lock);
+	clear_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &block_group->runtime_flags);
+	spin_unlock(&block_group->lock);
+
+	ret = do_zone_finish(block_group, false);
+	WARN_ON_ONCE(ret == -EAGAIN);
+
+	return ret;
+}
+
 bool btrfs_can_activate_zone(struct btrfs_fs_devices *fs_devices, u64 flags)
 {
 	struct btrfs_fs_info *fs_info = fs_devices->fs_info;

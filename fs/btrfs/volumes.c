@@ -3703,7 +3703,10 @@ static int btrfs_relocate_chunk_finish(struct btrfs_fs_info *fs_info,
 
 	btrfs_discard_cancel_work(&fs_info->discard_ctl, bg);
 	length = bg->length;
+	ret = btrfs_zone_finish_relocated(bg);
 	btrfs_put_block_group(bg);
+	if (ret)
+		return ret;
 
 	/*
 	 * On a zoned file system, discard the whole block group, this will
