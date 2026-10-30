@@ -19,6 +19,7 @@
 #include <linux/wait.h>
 #include <linux/mm.h>
 #include <linux/page_reporting.h>
+#include <linux/ktime.h>
 #define CREATE_TRACE_POINTS
 #include <trace/events/virtio_balloon.h>
 
@@ -197,8 +198,22 @@ static void tell_host(struct virtio_balloon *vb, struct virtqueue *vq)
 		return;
 	virtqueue_kick(vq);
 
-	/* When host has read buffer, this completes via balloon_ack */
-	wait_event(vb->acked, virtqueue_get_buf(vq, &len));
+	/*
+	 * When host has read buffer, this completes via balloon_ack.
+	 *
+	 * The latency is only measured when the tracepoint is enabled, so a
+	 * disabled tracepoint adds no clock reads on this (hot) path.
+	 */
+	if (trace_virtio_balloon_host_ack_enabled()) {
+		ktime_t start = ktime_get();
+
+		wait_event(vb->acked, virtqueue_get_buf(vq, &len));
+		trace_virtio_balloon_host_ack(vb->num_pfns,
+					      vq->name,
+					      ktime_to_ns(ktime_sub(ktime_get(), start)));
+	} else {
+		wait_event(vb->acked, virtqueue_get_buf(vq, &len));
+	}
 }
 
 static int virtballoon_free_page_report(struct page_reporting_dev_info *pr_dev_info,
