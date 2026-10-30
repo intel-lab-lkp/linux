@@ -34,6 +34,7 @@ struct device;
 struct device_attribute;
 struct drm_connector;
 struct attribute_group;
+struct drm_atomic_commit;
 
 #define AMDGPU_DM_DEFAULT_MIN_BACKLIGHT 12
 #define AMDGPU_DM_DEFAULT_MAX_BACKLIGHT 255
@@ -65,6 +66,8 @@ ssize_t panel_power_savings_show(struct device *device,
 ssize_t panel_power_savings_store(struct device *device,
 				 struct device_attribute *attr,
 				 const char *buf, size_t count);
+int panel_power_savings_update_state(struct drm_atomic_commit *state,
+				     struct drm_connector *connector, long val);
 int get_brightness_range(const struct amdgpu_dm_backlight_caps *caps,
 			 unsigned int *min, unsigned int *max);
 void convert_custom_brightness(const struct amdgpu_dm_backlight_caps *caps,

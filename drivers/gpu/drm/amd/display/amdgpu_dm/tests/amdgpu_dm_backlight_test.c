@@ -514,6 +514,37 @@ static void dm_test_register_backlight_device_success(struct kunit *test)
 			adev->dm.backlight_dev[0]), 0);
 }
 
+static struct drm_connector_state *
+dm_test_panel_power_savings_duplicate_state(struct drm_connector *connector)
+{
+	struct dm_connector_state *state;
+
+	state = kmemdup(to_dm_connector_state(connector->state),
+			sizeof(*state), GFP_KERNEL);
+	if (!state)
+		return NULL;
+
+	__drm_atomic_helper_connector_duplicate_state(connector, &state->base);
+
+	return &state->base;
+}
+
+static void
+dm_test_panel_power_savings_destroy_state(struct drm_connector *connector,
+					  struct drm_connector_state *state)
+{
+	__drm_atomic_helper_connector_destroy_state(state);
+	kfree(to_dm_connector_state(state));
+}
+
+static const struct drm_connector_funcs dm_test_panel_power_savings_connector_funcs = {
+	.atomic_duplicate_state = dm_test_panel_power_savings_duplicate_state,
+	.atomic_destroy_state = dm_test_panel_power_savings_destroy_state,
+};
+
+static const struct drm_mode_config_funcs dm_test_panel_power_savings_mode_funcs = {
+};
+
 static struct drm_connector *setup_panel_power_savings_connector(struct kunit *test,
 							 struct device **device_out,
 							 struct dm_connector_state **state_out)
@@ -527,6 +558,7 @@ static struct drm_connector *setup_panel_power_savings_connector(struct kunit *t
 	adev = dm_kunit_alloc_adev(test);
 	ret = drmm_mode_config_init(&adev->ddev);
 	KUNIT_ASSERT_EQ(test, ret, 0);
+	adev->ddev.mode_config.funcs = &dm_test_panel_power_savings_mode_funcs;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
 	device = kunit_kzalloc(test, sizeof(*device), GFP_KERNEL);
@@ -536,7 +568,11 @@ static struct drm_connector *setup_panel_power_savings_connector(struct kunit *t
 	KUNIT_ASSERT_NOT_NULL(test, state);
 
 	connector->dev = &adev->ddev;
+	connector->funcs = &dm_test_panel_power_savings_connector_funcs;
+	connector->index = 0;
+	kref_init(&connector->base.refcount);
 	connector->state = &state->base;
+	state->base.connector = connector;
 	dev_set_drvdata(device, connector);
 	*device_out = device;
 	*state_out = state;
@@ -614,8 +650,38 @@ static void dm_test_panel_power_savings_store_sets_disable(struct kunit *test)
 	setup_panel_power_savings_connector(test, &device, &state);
 
 	KUNIT_EXPECT_EQ(test, panel_power_savings_store(device, NULL, "0", count),
-			 (ssize_t)count);
+			(ssize_t)count);
 	KUNIT_EXPECT_EQ(test, state->abm_level, ABM_LEVEL_IMMEDIATE_DISABLE);
+}
+
+static void dm_test_panel_power_savings_update_state_sets_disable(struct kunit *test)
+{
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_connector_state *conn_state;
+	struct drm_atomic_commit *atomic;
+	struct dm_connector_state *state;
+	struct drm_connector *connector;
+	struct device *device;
+	int ret;
+
+	connector = setup_panel_power_savings_connector(test, &device, &state);
+	atomic = drm_atomic_commit_alloc(connector->dev);
+	KUNIT_ASSERT_NOT_NULL(test, atomic);
+
+	drm_modeset_acquire_init(&ctx, 0);
+	atomic->acquire_ctx = &ctx;
+
+	ret = panel_power_savings_update_state(atomic, connector, 0);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+
+	conn_state = drm_atomic_get_new_connector_state(atomic, connector);
+	KUNIT_ASSERT_NOT_NULL(test, conn_state);
+	KUNIT_EXPECT_EQ(test, to_dm_connector_state(conn_state)->abm_level,
+			ABM_LEVEL_IMMEDIATE_DISABLE);
+
+	drm_atomic_commit_put(atomic);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
 }
 
 /**
@@ -631,6 +697,31 @@ static void dm_test_panel_power_savings_store_forbidden(struct kunit *test)
 	state->abm_sysfs_forbidden = true;
 
 	KUNIT_EXPECT_EQ(test, panel_power_savings_store(device, NULL, "1", 1), -EBUSY);
+}
+
+static void dm_test_panel_power_savings_update_state_forbidden(struct kunit *test)
+{
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_commit *atomic;
+	struct dm_connector_state *state;
+	struct drm_connector *connector;
+	struct device *device;
+	int ret;
+
+	connector = setup_panel_power_savings_connector(test, &device, &state);
+	state->abm_sysfs_forbidden = true;
+	atomic = drm_atomic_commit_alloc(connector->dev);
+	KUNIT_ASSERT_NOT_NULL(test, atomic);
+
+	drm_modeset_acquire_init(&ctx, 0);
+	atomic->acquire_ctx = &ctx;
+
+	ret = panel_power_savings_update_state(atomic, connector, 1);
+	KUNIT_EXPECT_EQ(test, ret, -EBUSY);
+
+	drm_atomic_commit_put(atomic);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
 }
 
 /**
@@ -1939,6 +2030,8 @@ static struct kunit_case dm_backlight_test_cases[] = {
 	KUNIT_CASE(dm_test_panel_power_savings_show_reports_level),
 	KUNIT_CASE(dm_test_panel_power_savings_store_sets_disable),
 	KUNIT_CASE(dm_test_panel_power_savings_store_forbidden),
+	KUNIT_CASE(dm_test_panel_power_savings_update_state_sets_disable),
+	KUNIT_CASE(dm_test_panel_power_savings_update_state_forbidden),
 	KUNIT_CASE(dm_test_panel_power_savings_store_rejects_invalid_text),
 	KUNIT_CASE(dm_test_panel_power_savings_store_rejects_out_of_range),
 	/* amdgpu_dm_backlight_get_device_index */
