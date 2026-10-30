@@ -106,6 +106,11 @@ release_fwnode:
 	return ret;
 }
 
+static void led_pwm_mc_put_node(void *data)
+{
+	fwnode_handle_put(data);
+}
+
 static int led_pwm_mc_probe(struct platform_device *pdev)
 {
 	struct fwnode_handle *mcnode;
@@ -120,6 +125,10 @@ static int led_pwm_mc_probe(struct platform_device *pdev)
 	if (!mcnode)
 		return dev_err_probe(&pdev->dev, -ENODEV,
 				     "expected multi-led node\n");
+
+	ret = devm_add_action_or_reset(&pdev->dev, led_pwm_mc_put_node, mcnode);
+	if (ret)
+		return ret;
 
 	/* count the nodes inside the multi-led node */
 	count = fwnode_get_child_node_count(mcnode);
@@ -174,7 +183,6 @@ static int led_pwm_mc_probe(struct platform_device *pdev)
 	return 0;
 
 release_mcnode:
-	fwnode_handle_put(mcnode);
 	return ret;
 }
 
