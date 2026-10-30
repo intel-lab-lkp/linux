@@ -2422,6 +2422,39 @@ int intel_ddi_wait_for_fec_status(struct intel_encoder *encoder,
 	return 0;
 }
 
+static void trans_port_sync_wait_for_fec_status(struct intel_atomic_state *state,
+						struct intel_encoder *encoder,
+						const struct intel_crtc_state *crtc_state,
+						bool enabled)
+{
+	const struct drm_connector_state *conn_state;
+	struct drm_connector *conn;
+	int i;
+
+	if (!crtc_state->sync_mode_slaves_mask)
+		return;
+
+	for_each_new_connector_in_state(&state->base, conn, conn_state, i) {
+		struct intel_encoder *slave_encoder =
+			to_intel_encoder(conn_state->best_encoder);
+		struct intel_crtc *slave_crtc = to_intel_crtc(conn_state->crtc);
+		const struct intel_crtc_state *slave_crtc_state;
+
+		if (!slave_crtc)
+			continue;
+
+		slave_crtc_state =
+			intel_atomic_get_new_crtc_state(state, slave_crtc);
+
+		if (slave_crtc_state->master_transcoder != crtc_state->cpu_transcoder)
+			continue;
+
+		intel_ddi_wait_for_fec_status(slave_encoder, slave_crtc_state, enabled);
+	}
+
+	intel_ddi_wait_for_fec_status(encoder, crtc_state, enabled);
+}
+
 static void intel_ddi_enable_fec(struct intel_encoder *encoder,
 				 const struct intel_crtc_state *crtc_state)
 {
@@ -3583,8 +3616,6 @@ static void intel_ddi_enable(struct intel_atomic_state *state,
 
 	intel_enable_transcoder(crtc_state);
 
-	intel_ddi_wait_for_fec_status(encoder, crtc_state, true);
-
 	if (is_hdmi)
 		intel_ddi_enable_hdmi(state, encoder, crtc_state, conn_state);
 	else
@@ -3610,6 +3641,16 @@ static void intel_ddi_enable(struct intel_atomic_state *state,
 		trans_port_sync_vblank_on(state, crtc_state);
 	else
 		intel_crtc_vblank_on(state, crtc_state);
+
+	/*
+	 * On pre-LNL FEC_DECODE_EN will only be sent when the timing
+	 * generator starts. Also note that FEC_DECODE_EN cannot be
+	 * re-sent without restarting the timing generator.
+	 */
+	if (is_trans_port_sync_mode(crtc_state))
+		trans_port_sync_wait_for_fec_status(state, encoder, crtc_state, true);
+	else
+		intel_ddi_wait_for_fec_status(encoder, crtc_state, true);
 
 	intel_hdcp_enable(state, encoder, crtc_state, conn_state);
 }
