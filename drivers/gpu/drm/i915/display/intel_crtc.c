@@ -128,7 +128,20 @@ u32 intel_crtc_max_vblank_count(const struct intel_crtc_state *crtc_state)
 
 void intel_pipe_vblank_on(const struct intel_crtc_state *crtc_state)
 {
+	struct intel_display *display = to_intel_display(crtc_state);
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+
+	/*
+	 * Make sure the timing generator has really started so
+	 * the sampled frame/scanline counter values don't jump
+	 * erratically.
+	 *
+	 * TODO do this for older platforms as well after
+	 * rearranging the modeset sequence a bit.
+	 */
+	if (DISPLAY_VER(display) >= 9 ||
+	    display->platform.broadwell || display->platform.haswell)
+		intel_wait_for_pipe_scanline_moving(crtc);
 
 	crtc->vblank_psr_notify = intel_psr_needs_vblank_notification(crtc_state);
 
