@@ -8065,7 +8065,12 @@ enum nl80211_nan_band_conf_attributes {
  *	start Instant Communication (IC) as defined in Chapter 13 of the
  *	Wi-Fi Aware Specification v4.0.
  *	%NL80211_NAN_CONF_DISCOVERY_BEACON_INTERVAL must be set as well.
+ *	%NL80211_NAN_CONF_INSTANT_COMM_FREQ must also be set when NAN Discovery
+ *	Engine offload is used.
  *	This is a flag attribute.
+ * @NL80211_NAN_CONF_INSTANT_COMM_FREQ: Frequency in MHz for Instant
+ *	Communication when NAN Discovery Engine offload is used. This is a u32
+ *	attribute and is required when IC is enabled in offload mode.
  * @NUM_NL80211_NAN_CONF_ATTR: Internal.
  * @NL80211_NAN_CONF_ATTR_MAX: Highest NAN configuration attribute.
  *
@@ -8082,6 +8087,7 @@ enum nl80211_nan_conf_attributes {
 	NL80211_NAN_CONF_DISCOVERY_BEACON_INTERVAL,
 	NL80211_NAN_CONF_NOTIFY_DW,
 	NL80211_NAN_CONF_INSTANT_COMM,
+	NL80211_NAN_CONF_INSTANT_COMM_FREQ,
 
 	/* keep last */
 	NUM_NL80211_NAN_CONF_ATTR,

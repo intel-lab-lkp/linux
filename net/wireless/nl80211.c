@@ -817,6 +817,7 @@ nl80211_nan_conf_policy[NL80211_NAN_CONF_ATTR_MAX + 1] = {
 		NLA_POLICY_RANGE(NLA_U8, 50, 200),
 	[NL80211_NAN_CONF_NOTIFY_DW] = { .type = NLA_FLAG },
 	[NL80211_NAN_CONF_INSTANT_COMM] = { .type = NLA_FLAG },
+	[NL80211_NAN_CONF_INSTANT_COMM_FREQ] = { .type = NLA_U32 },
 };
 
 static const struct netlink_range_validation nl80211_punct_bitmap_range = {
@@ -17289,6 +17290,25 @@ static int nl80211_parse_nan_conf(struct wiphy *wiphy,
 			nla_get_flag(attrs[NL80211_NAN_CONF_NOTIFY_DW]);
 
 	conf->instant_comm = nla_get_flag(attrs[NL80211_NAN_CONF_INSTANT_COMM]);
+	if (attrs[NL80211_NAN_CONF_INSTANT_COMM_FREQ]) {
+		conf->instant_comm_freq =
+			nla_get_u32(attrs[NL80211_NAN_CONF_INSTANT_COMM_FREQ]);
+
+		if (!conf->instant_comm) {
+			NL_SET_ERR_MSG_ATTR(info->extack,
+					    attrs[NL80211_NAN_CONF_INSTANT_COMM_FREQ],
+					    "Instant Communication frequency requires Instant Communication");
+			return -EINVAL;
+		}
+
+		if (!conf->instant_comm_freq) {
+			NL_SET_ERR_MSG_ATTR(info->extack,
+					    attrs[NL80211_NAN_CONF_INSTANT_COMM_FREQ],
+					    "Instant Communication frequency must be non-zero");
+			return -EINVAL;
+		}
+	}
+
 	if (conf->instant_comm) {
 		if (!(wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_INSTANT_COMM)) {
 			NL_SET_ERR_MSG_ATTR(info->extack,
@@ -17301,6 +17321,14 @@ static int nl80211_parse_nan_conf(struct wiphy *wiphy,
 			NL_SET_ERR_MSG_ATTR(info->extack,
 					    attrs[NL80211_NAN_CONF_INSTANT_COMM],
 					    "Instant Communication requires a discovery beacon interval");
+			return -EINVAL;
+		}
+
+		if (!(wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_USERSPACE_DE) &&
+		    !attrs[NL80211_NAN_CONF_INSTANT_COMM_FREQ]) {
+			NL_SET_ERR_MSG_ATTR(info->extack,
+					    attrs[NL80211_NAN_CONF_INSTANT_COMM],
+					    "Instant Communication offload requires a frequency");
 			return -EINVAL;
 		}
 	}
