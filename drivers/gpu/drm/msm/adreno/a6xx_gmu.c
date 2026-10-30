@@ -196,7 +196,7 @@ void a6xx_gmu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
 		}
 
 		/* Vote AB as a fraction of the max bandwidth, starting from A750 */
-		if (bw && adreno_is_a750_family(adreno_gpu)) {
+		if (bw && (adreno_is_a750_family(adreno_gpu) || adreno_is_a8xx(adreno_gpu))) {
 			u64 tmp;
 
 			/* For now, vote for 25% of the bandwidth */
