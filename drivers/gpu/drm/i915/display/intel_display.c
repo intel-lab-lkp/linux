@@ -6872,8 +6872,6 @@ static void intel_enable_crtc(struct intel_atomic_state *state,
 
 	display->modeset.funcs->crtc_enable(state, crtc);
 
-	intel_crtc_wait_for_next_vblank(crtc);
-
 	/* vblanks work again, re-enable pipe CRC. */
 	intel_crtc_enable_pipe_crc(crtc);
 }
