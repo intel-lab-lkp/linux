@@ -340,6 +340,7 @@ DECLARE_RC_STRUCT(dso) {
 	u8		 is_64_bit:1;
 	bool		 sorted_by_name;
 	bool		 loaded;
+	bool		 symsrc_loaded;
 	u8		 rel;
 	char		 name[];
 };
@@ -601,6 +602,16 @@ static inline enum dso_load_errno *dso__load_errno(struct dso *dso)
 static inline void dso__set_loaded(struct dso *dso)
 {
 	RC_CHK_ACCESS(dso)->loaded = true;
+}
+
+static inline bool dso__symsrc_loaded(const struct dso *dso)
+{
+	return RC_CHK_ACCESS(dso)->symsrc_loaded;
+}
+
+static inline void dso__set_symsrc_loaded(struct dso *dso)
+{
+	RC_CHK_ACCESS(dso)->symsrc_loaded = true;
 }
 
 static inline struct mutex *dso__lock(struct dso *dso)

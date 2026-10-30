@@ -1798,7 +1798,7 @@ static int dso__find_perf_map(char *filebuf, size_t bufsz,
 	return rc;
 }
 
-int dso__load(struct dso *dso, struct map *map)
+static int __dso__load(struct dso *dso, struct map *map, bool symbols)
 {
 	char *name;
 	int ret = -1;
@@ -1828,8 +1828,14 @@ int dso__load(struct dso *dso, struct map *map)
 	nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
 
 	/* check again under the dso->lock */
-	if (dso__loaded(dso)) {
+	if (dso__loaded(dso) || (!symbols && dso__symsrc_loaded(dso))) {
 		ret = 1;
+		goto out;
+	}
+
+	/* Unwinders only need ELF images, not kernel or perf map symbols. */
+	if (!symbols && (dso__kernel(dso) || perfmap)) {
+		ret = 0;
 		goto out;
 	}
 
@@ -1915,7 +1921,7 @@ int dso__load(struct dso *dso, struct map *map)
 		}
 
 #ifdef HAVE_LIBBFD_SUPPORT
-		if (is_reg)
+		if (is_reg && symbols)
 			bfdrc = dso__load_bfd_symbols(dso, name);
 #endif
 		if (is_reg && bfdrc < 0)
@@ -1978,6 +1984,11 @@ int dso__load(struct dso *dso, struct map *map)
 	if (!runtime_ss && syms_ss)
 		runtime_ss = syms_ss;
 
+	if (!symbols) {
+		ret = 0;
+		goto out_destroy;
+	}
+
 	if (syms_ss)
 		ret = dso__load_sym(dso, map, syms_ss, runtime_ss, kmod);
 	else
@@ -1991,6 +2002,7 @@ int dso__load(struct dso *dso, struct map *map)
 			ret += nr_plt;
 	}
 
+out_destroy:
 	for (; ss_pos > 0; ss_pos--)
 		symsrc__destroy(&ss_[ss_pos - 1]);
 out_free:
@@ -1998,11 +2010,31 @@ out_free:
 	if (ret < 0 && strstr(dso__name(dso), " (deleted)") != NULL)
 		ret = 0;
 out:
-	dso__set_loaded(dso);
+	if (symbols)
+		dso__set_loaded(dso);
+	dso__set_symsrc_loaded(dso);
 	mutex_unlock(dso__lock(dso));
 	nsinfo__mountns_exit(&nsc);
 
 	return ret;
+}
+
+int dso__load(struct dso *dso, struct map *map)
+{
+	return __dso__load(dso, map, /*symbols=*/true);
+}
+
+/*
+ * Discover the same debug images as symbol loading, since they may contain
+ * unwind information. Do not read symbol tables, demangle names, synthesize
+ * PLT symbols, or mark the DSO's symbols as loaded.
+ */
+int dso__load_symsrc(struct dso *dso)
+{
+	if (dso__loaded(dso) || dso__symsrc_loaded(dso))
+		return 1;
+
+	return __dso__load(dso, NULL, /*symbols=*/false);
 }
 
 /*

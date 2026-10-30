@@ -196,6 +196,7 @@ struct ref_reloc_sym {
 };
 
 int dso__load(struct dso *dso, struct map *map);
+int dso__load_symsrc(struct dso *dso);
 int dso__load_vmlinux(struct dso *dso, struct map *map,
 		      const char *vmlinux, bool vmlinux_allocated);
 int dso__load_vmlinux_path(struct dso *dso, struct map *map);
