@@ -2950,6 +2950,7 @@ static void hsw_ddi_pre_enable_dp(struct intel_atomic_state *state,
 						   crtc_state);
 	intel_dp_sink_set_fec_ready(intel_dp, crtc_state, true);
 	intel_dp_start_link_train(state, intel_dp, crtc_state);
+
 	if ((port != PORT_A || DISPLAY_VER(display) >= 9) &&
 	    !is_trans_port_sync_mode(crtc_state))
 		intel_dp_stop_link_train(intel_dp, crtc_state);
@@ -3270,6 +3271,7 @@ static void intel_ddi_post_disable_hdmi_or_sst(struct intel_atomic_state *state,
 	struct intel_crtc *pipe_crtc;
 	bool is_hdmi = intel_crtc_has_type(old_crtc_state, INTEL_OUTPUT_HDMI);
 
+	/* timing generator stops after disabling TRANSCONF */
 	intel_crtc_vblank_off(state, old_crtc_state);
 
 	intel_disable_transcoder(old_crtc_state);
@@ -3588,6 +3590,22 @@ static void intel_ddi_enable(struct intel_atomic_state *state,
 	else
 		intel_ddi_enable_dp(state, encoder, crtc_state, conn_state);
 
+	/*
+	 * HDMI:
+	 *  timing generator starts after enabling DDI_BUF_CTL
+	 *  TRANSCONF is enabled beforehand
+	 * DP SST:
+	 *  timing generator starts after switching DP_TP_CTL
+	 *  link training to normal or enabling TRANSCONF
+	 *  (whichever happens last).
+	 *
+	 * With port sync the secondaries will be transmitting
+	 * the idle pattern (and thus their timing generators
+	 * will not run) until the primary has finished its
+	 * link training. At that point everyone will switch
+	 * DP_TP_CTL link training to normal all the timings
+	 * generators will start.
+	 */
 	if (is_trans_port_sync_mode(crtc_state))
 		trans_port_sync_vblank_on(state, crtc_state);
 	else
