@@ -198,7 +198,7 @@ impl<C: ClockId> Clone for Instant<C> {
 impl<C: ClockId> Copy for Instant<C> {}
 
 impl<C: ClockId> Instant<C> {
-    /// Get the current time from the clock source.
+    /// Get the current time from the clock `C`.
     #[inline]
     pub fn now() -> Self {
         // INVARIANT: The `ClockId::ktime_get()` function returns a value in the range
