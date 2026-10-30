@@ -7715,6 +7715,8 @@ enum nl80211_nan_func_term_reason {
 #define NL80211_NAN_FUNC_SERVICE_SPEC_INFO_MAX_LEN 0xff
 #define NL80211_NAN_FUNC_SRF_MAX_LEN 0xff
 
+#define NL80211_NAN_NDP_PMK_LEN 32
+
 /**
  * enum nl80211_nan_func_attributes - NAN function attributes
  * @__NL80211_NAN_FUNC_INVALID: invalid
@@ -7753,6 +7755,26 @@ enum nl80211_nan_func_term_reason {
  *	Its type is u8 and it cannot be 0.
  * @NL80211_NAN_FUNC_TERM_REASON: NAN function termination reason.
  *	See &enum nl80211_nan_func_term_reason.
+ * @NL80211_NAN_FUNC_SDEA_CTRL: u16 Service Descriptor Extension Attribute
+ *	(SDEA) control field bitmask as defined in the Wi-Fi Aware Specification
+ *	Table 9-297. See &enum nl80211_nan_func_sdea_ctrl_flags for the
+ *	relevant bit definitions. The Security Required and GTK Required bits
+ *	require %NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS: u16 bitmap of supported
+ *	NAN pairing bootstrapping methods as defined in Wi-Fi Aware
+ *	specification Table 9-321. Each bit corresponds to one method.
+ * @NL80211_NAN_FUNC_CSIDS: a set of u32 NAN Cipher Suite ID (CSID)
+ *	selectors supported by this service. Requires
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_FUNC_PAIRING_SETUP: flag attribute. This service supports
+ *	NAN pairing setup (new pairing).
+ * @NL80211_NAN_FUNC_PAIRING_CACHE: flag attribute. This service supports
+ *	NAN pairing caching (NPK caching).
+ * @NL80211_NAN_FUNC_PAIRING_VERIFY: flag attribute. This service supports
+ *	NAN pairing verification using a cached NPK.
+ * @NL80211_NAN_FUNC_ND_PMK: %NL80211_NAN_NDP_PMK_LEN-byte pre-shared NAN
+ *	Data Path PMK (ND-PMK).
+ *	Requires %NL80211_EXT_FEATURE_SECURE_NAN.
  *
  * @NUM_NL80211_NAN_FUNC_ATTR: internal
  * @NL80211_NAN_FUNC_ATTR_MAX: highest NAN function attribute
@@ -7775,10 +7797,34 @@ enum nl80211_nan_func_attributes {
 	NL80211_NAN_FUNC_TX_MATCH_FILTER,
 	NL80211_NAN_FUNC_INSTANCE_ID,
 	NL80211_NAN_FUNC_TERM_REASON,
+	NL80211_NAN_FUNC_SDEA_CTRL,
+	NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS,
+	NL80211_NAN_FUNC_CSIDS,
+	NL80211_NAN_FUNC_PAIRING_SETUP,
+	NL80211_NAN_FUNC_PAIRING_CACHE,
+	NL80211_NAN_FUNC_PAIRING_VERIFY,
+	NL80211_NAN_FUNC_ND_PMK,
 
 	/* keep last */
 	NUM_NL80211_NAN_FUNC_ATTR,
 	NL80211_NAN_FUNC_ATTR_MAX = NUM_NL80211_NAN_FUNC_ATTR - 1
+};
+
+/**
+ * enum nl80211_nan_func_sdea_ctrl_flags - NAN SDEA control field bit flags
+ *
+ * Bit definitions for the u16 SDEA control field carried in
+ * %NL80211_NAN_FUNC_SDEA_CTRL, as specified in the Wi-Fi Aware
+ * Specification Table 9-297.
+ *
+ * @NL80211_NAN_FUNC_SDEA_CTRL_DATAPATH_REQUIRED: bit 2 - Data Path Required.
+ * @NL80211_NAN_FUNC_SDEA_CTRL_SECURITY_REQUIRED: bit 6 - Security Required.
+ * @NL80211_NAN_FUNC_SDEA_CTRL_GTK_REQUIRED: bit 10 - GTK Required.
+ */
+enum nl80211_nan_func_sdea_ctrl_flags {
+	NL80211_NAN_FUNC_SDEA_CTRL_DATAPATH_REQUIRED	= 1 << 2,
+	NL80211_NAN_FUNC_SDEA_CTRL_SECURITY_REQUIRED	= 1 << 6,
+	NL80211_NAN_FUNC_SDEA_CTRL_GTK_REQUIRED		= 1 << 10,
 };
 
 /**
