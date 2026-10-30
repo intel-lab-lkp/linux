@@ -1266,8 +1266,8 @@ static int thp7312_init_controls(struct thp7312_device *thp7312)
 					  0, 1, 1, 1);
 		thp7312->focus_absolute =
 			v4l2_ctrl_new_std(hdl, &thp7312_ctrl_ops,
-					  V4L2_CID_FOCUS_ABSOLUTE,
-					  0, ARRAY_SIZE(thp7312_focus_values),
+					  V4L2_CID_FOCUS_ABSOLUTE, 0,
+					  ARRAY_SIZE(thp7312_focus_values) - 1,
 					  1, 0);
 		thp7312->focus_method =
 			v4l2_ctrl_new_custom(hdl, af_method, NULL);
