@@ -2997,13 +2997,33 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 	struct ATTR_LIST_ENTRY *le = NULL;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct super_block *sb = sbi->sb;
+	struct MFT_REF *homes;
+	u32 i, n = 0, cnt = 0;
 
 	if (!is_ni_base(ni))
 		return 0;
 
+	/*
+	 * Collect the parent references under ni_lock: the record may be
+	 * rearranged at the same time (a name removed, $DATA moved out of the
+	 * record), and mi_enum_attr() marks the inode bad if it walks a
+	 * half-moved attribute.  Open and write the parents without ni_lock.
+	 */
+	ni_lock(ni);
 	while ((attr = ni_find_attr(ni, attr, &le, ATTR_NAME, NULL, 0, NULL,
-				    NULL))) {
-		struct inode *dir;
+				    NULL)))
+		cnt++;
+
+	homes = kmalloc_objs(*homes, cnt, GFP_NOFS);
+	if (cnt && !homes) {
+		ni_unlock(ni);
+		return -ENOMEM;
+	}
+
+	attr = NULL;
+	le = NULL;
+	while (n < cnt && (attr = ni_find_attr(ni, attr, &le, ATTR_NAME, NULL,
+					       0, NULL, NULL))) {
 		struct ATTR_FILE_NAME *fname;
 
 		fname = resident_data_ex(attr, SIZEOF_ATTRIBUTE_FILENAME);
@@ -3012,19 +3032,26 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 
 		/* Check simple case when parent inode equals current inode. */
 		if (ino_get(&fname->home) == ni->vfs_inode.i_ino) {
-			if (MFT_REC_ROOT != ni->vfs_inode.i_ino) {
-				ntfs_set_state(sbi, NTFS_DIRTY_ERROR);
+			if (ni->vfs_inode.i_ino != MFT_REC_ROOT)
 				err = -EINVAL;
-			}
 			continue;
 		}
 
-		dir = ntfs_iget5(sb, &fname->home, NULL);
+		homes[n++] = fname->home;
+	}
+	ni_unlock(ni);
+
+	if (err)
+		ntfs_set_state(sbi, NTFS_DIRTY_ERROR);
+
+	for (i = 0; i < n; i++) {
+		struct inode *dir = ntfs_iget5(sb, &homes[i], NULL);
+
 		if (IS_ERR(dir)) {
 			ntfs_inode_warn(
 				&ni->vfs_inode,
 				"failed to open parent directory r=%llx to write",
-				(u64)ino_get(&fname->home));
+				(u64)ino_get(&homes[i]));
 			continue;
 		}
 
@@ -3035,6 +3062,7 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 		}
 		iput(dir);
 	}
+	kfree(homes);
 
 	return err;
 }
