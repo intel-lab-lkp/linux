@@ -1267,6 +1267,7 @@ static int ntfs_writepages(struct address_space *mapping,
 
 	if (is_resident(ni)) {
 		struct folio *folio = NULL;
+		bool converted = false;
 		err = 0;
 
 		while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
@@ -1275,6 +1276,18 @@ static int ntfs_writepages(struct address_space *mapping,
 			ni_lock(ni);
 			err2 = attr_data_write_resident(ni, folio);
 			ni_unlock(ni);
+
+			if (err2 == E_NTFS_NONRESIDENT) {
+				/*
+				 * $DATA was moved out of the MFT record after
+				 * the is_resident() check above.  The folio is
+				 * no longer dirty: redirty it and write it
+				 * through iomap below.
+				 */
+				folio_redirty_for_writepage(wbc, folio);
+				converted = true;
+				err2 = 0;
+			}
 
 			folio_unlock(folio);
 			if (err2) {
@@ -1293,7 +1306,8 @@ static int ntfs_writepages(struct address_space *mapping,
 			}
 		}
 
-		return err;
+		if (!converted || err)
+			return err;
 	}
 
 	return iomap_writepages(&wpc);
