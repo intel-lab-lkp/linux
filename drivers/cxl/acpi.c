@@ -968,6 +968,15 @@ static int cxl_acpi_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return rc;
 
+	/*
+	 * Create einj_types from here as well: with cxl_core built in,
+	 * cxl_core_init() runs before EINJ is up, so when cxl_acpi is a module
+	 * loaded afterwards this is the only hook that can create the file,
+	 * including on RCH/RCD hierarchies, where the single dport is added by
+	 * this probe itself and cannot help.
+	 */
+	cxl_debugfs_einj_add_types();
+
 	/* In case PCI is scanned before ACPI re-trigger memdev attach */
 	cxl_bus_rescan();
 	return 0;
