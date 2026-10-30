@@ -39,6 +39,7 @@
 #include <linux/writeback.h>
 #include <linux/swap.h>
 #include <linux/spinlock.h>
+#include <linux/seqlock.h>
 #include <linux/vt_kern.h>
 #include <linux/workqueue.h>
 #include <linux/hrtimer.h>
@@ -675,39 +676,68 @@ struct sysrq_state {
 	unsigned long reset_keybit[BITS_TO_LONGS(KEY_CNT)];
 	int reset_seq_len;
 	int reset_seq_cnt;
-	int reset_seq_version;
+	unsigned int reset_seq_version;
 	struct timer_list keyreset_timer;
 };
 
 #define SYSRQ_KEY_RESET_MAX	20 /* Should be plenty */
 static unsigned short sysrq_reset_seq[SYSRQ_KEY_RESET_MAX];
 static unsigned int sysrq_reset_seq_len;
-static unsigned int sysrq_reset_seq_version = 1;
+static DEFINE_SEQLOCK(sysrq_reset_seq_lock);
+
+/*
+ * Replace the sequence in one go.  The seqlock serialises writers against
+ * each other and lets sysrq_parse_reset_sequence() tell a complete
+ * sequence from one that is being replaced.
+ */
+static void sysrq_publish_reset_seq(const unsigned short *keys,
+				    unsigned int len)
+{
+	write_seqlock(&sysrq_reset_seq_lock);
+	memcpy(sysrq_reset_seq, keys, len * sizeof(*keys));
+	sysrq_reset_seq_len = len;
+	write_sequnlock(&sysrq_reset_seq_lock);
+}
 
 static void sysrq_parse_reset_sequence(struct sysrq_state *state)
 {
-	int i;
-	unsigned short key;
+	unsigned short keys[SYSRQ_KEY_RESET_MAX];
+	unsigned int seq, len, i;
+
+	/*
+	 * This runs from the input event path with interrupts disabled, so
+	 * it must not wait for a writer.  If one is active, or finishes
+	 * while the copy is being made, keep the sequence the device
+	 * already has and try again on the next key event.
+	 */
+	if (!raw_seqcount_try_begin(&sysrq_reset_seq_lock.seqcount, seq))
+		return;
+
+	if (state->reset_seq_version == seq)
+		return;
+
+	len = sysrq_reset_seq_len;
+	if (len > SYSRQ_KEY_RESET_MAX)
+		return;
+	memcpy(keys, sysrq_reset_seq, len * sizeof(keys[0]));
+
+	if (read_seqcount_retry(&sysrq_reset_seq_lock.seqcount, seq))
+		return;
 
 	state->reset_seq_cnt = 0;
 
-	for (i = 0; i < sysrq_reset_seq_len; i++) {
-		key = sysrq_reset_seq[i];
-
-		if (key == KEY_RESERVED || key > KEY_MAX)
-			break;
-
-		__set_bit(key, state->reset_keybit);
+	for (i = 0; i < len; i++) {
+		__set_bit(keys[i], state->reset_keybit);
 		state->reset_seq_len++;
 
-		if (test_bit(key, state->key_down))
+		if (test_bit(keys[i], state->key_down))
 			state->reset_seq_cnt++;
 	}
 
 	/* Disable reset until old keys are not released */
 	state->reset_canceled = state->reset_seq_cnt != 0;
 
-	state->reset_seq_version = sysrq_reset_seq_version;
+	state->reset_seq_version = seq;
 }
 
 static void sysrq_do_reset(struct timer_list *t)
@@ -768,6 +798,8 @@ static void sysrq_detect_reset_sequence(struct sysrq_state *state,
 #ifdef CONFIG_OF
 static void sysrq_of_get_keyreset_config(void)
 {
+	unsigned short keys[SYSRQ_KEY_RESET_MAX];
+	unsigned int len = 0;
 	u32 key;
 	struct device_node *np;
 
@@ -777,16 +809,15 @@ static void sysrq_of_get_keyreset_config(void)
 		return;
 	}
 
-	/* Reset in case a __weak definition was present */
-	sysrq_reset_seq_len = 0;
-
 	of_property_for_each_u32(np, "keyset", key) {
 		if (key == KEY_RESERVED || key > KEY_MAX ||
-		    sysrq_reset_seq_len == SYSRQ_KEY_RESET_MAX)
+		    len == SYSRQ_KEY_RESET_MAX)
 			break;
 
-		sysrq_reset_seq[sysrq_reset_seq_len++] = (unsigned short)key;
+		keys[len++] = (unsigned short)key;
 	}
+
+	sysrq_publish_reset_seq(keys, len);
 
 	/* Get reset timeout if any. */
 	of_property_read_u32(np, "timeout-ms", &sysrq_reset_downtime_ms);
@@ -903,8 +934,7 @@ static bool sysrq_handle_keypress(struct sysrq_state *sysrq,
 		/*
 		 * See if reset sequence has changed since the last time.
 		 */
-		if (sysrq->reset_seq_version != sysrq_reset_seq_version)
-			sysrq_parse_reset_sequence(sysrq);
+		sysrq_parse_reset_sequence(sysrq);
 
 		/*
 		 * If we are not suppressing key presses keep track of
@@ -1055,36 +1085,71 @@ static inline void sysrq_unregister_handler(void)
 static int sysrq_reset_seq_param_set(const char *buffer,
 				     const struct kernel_param *kp)
 {
-	unsigned long val;
-	int error;
+	unsigned short keys[SYSRQ_KEY_RESET_MAX];
+	unsigned int len = 0;
+	const char *pos = buffer;
 
-	error = kstrtoul(buffer, 0, &val);
-	if (error < 0)
-		return error;
+	for (;;) {
+		const char *end = strchrnul(pos, ',');
+		size_t n = end - pos;
+		char token[8];
+		u16 key;
 
-	if (val > KEY_MAX)
-		return -EINVAL;
+		if (len == SYSRQ_KEY_RESET_MAX || !n || n >= sizeof(token))
+			return -EINVAL;
 
-	*((unsigned short *)kp->arg) = val;
-	sysrq_reset_seq_version++;
+		memcpy(token, pos, n);
+		token[n] = '\0';
+
+		if (kstrtou16(token, 0, &key) || key == KEY_RESERVED ||
+		    key > KEY_MAX)
+			return -EINVAL;
+
+		keys[len++] = key;
+
+		if (!*end)
+			break;
+		pos = end + 1;
+	}
+
+	sysrq_publish_reset_seq(keys, len);
 
 	return 0;
 }
 
+static int sysrq_reset_seq_param_get(char *buffer,
+				     const struct kernel_param *kp)
+{
+	unsigned short keys[SYSRQ_KEY_RESET_MAX];
+	unsigned int seq, len, i;
+	int off = 0;
+
+	do {
+		seq = read_seqbegin(&sysrq_reset_seq_lock);
+		len = sysrq_reset_seq_len;
+		memcpy(keys, sysrq_reset_seq, len * sizeof(keys[0]));
+	} while (read_seqretry(&sysrq_reset_seq_lock, seq));
+
+	if (!len)
+		return 0;
+
+	for (i = 0; i < len; i++)
+		off += scnprintf(buffer + off, PAGE_SIZE - off, "%s%hu",
+				 i ? "," : "", keys[i]);
+
+	return off + scnprintf(buffer + off, PAGE_SIZE - off, "\n");
+}
+
 static const struct kernel_param_ops param_ops_sysrq_reset_seq = {
-	.get	= param_get_ushort,
+	.get	= sysrq_reset_seq_param_get,
 	.set	= sysrq_reset_seq_param_set,
 };
-
-#define param_check_sysrq_reset_seq(name, p)	\
-	__param_check(name, p, unsigned short)
 
 /*
  * not really modular, but the easiest way to keep compat with existing
  * bootargs behaviour is to continue using module_param here.
  */
-module_param_array_named(reset_seq, sysrq_reset_seq, sysrq_reset_seq,
-			 &sysrq_reset_seq_len, 0644);
+module_param_cb(reset_seq, &param_ops_sysrq_reset_seq, NULL, 0644);
 
 module_param_named(sysrq_downtime_ms, sysrq_reset_downtime_ms, int, 0644);
 
