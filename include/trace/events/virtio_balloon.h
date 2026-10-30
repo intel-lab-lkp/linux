@@ -81,6 +81,28 @@ TRACE_EVENT(virtio_balloon_deflate,
 		  __entry->requested, __entry->deflated, __entry->num_pages)
 );
 
+TRACE_EVENT(virtio_balloon_host_ack,
+
+	TP_PROTO(unsigned int num_pfns, const char *vq_name, s64 latency_ns),
+
+	TP_ARGS(num_pfns, vq_name, latency_ns),
+
+	TP_STRUCT__entry(
+		__field(unsigned int, num_pfns)
+		__string(vq_name, vq_name)
+		__field(s64, latency_ns)
+	),
+
+	TP_fast_assign(
+		__entry->num_pfns = num_pfns;
+		__assign_str(vq_name);
+		__entry->latency_ns = latency_ns;
+	),
+
+	TP_printk("vq=%s num_pfns=%u latency=%lldns",
+		  __get_str(vq_name), __entry->num_pfns, __entry->latency_ns)
+);
+
 #endif /* _TRACE_VIRTIO_BALLOON_H */
 
 /* This part must be outside protection */
