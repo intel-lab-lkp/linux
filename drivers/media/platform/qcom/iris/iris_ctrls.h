@@ -6,7 +6,11 @@
 #ifndef __IRIS_CTRLS_H__
 #define __IRIS_CTRLS_H__
 
+#include <linux/videodev2.h>
+
 #include "iris_platform_common.h"
+
+#define V4L2_CID_QCOM_MBR_RATE_CONTROL (V4L2_CID_USER_QCOM_IRIS_BASE + 0)
 
 struct iris_core;
 struct iris_inst;
