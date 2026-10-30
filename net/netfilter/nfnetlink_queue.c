@@ -1459,6 +1459,8 @@ nfqnl_mangle(void *data, unsigned int data_len, struct nf_queue_entry *e, int di
 					       diff, GFP_ATOMIC);
 			if (!nskb)
 				return -ENOMEM;
+			if (e->skb->sk)
+				skb_set_owner_w(nskb, e->skb->sk);
 			kfree_skb(e->skb);
 			e->skb = nskb;
 		}
