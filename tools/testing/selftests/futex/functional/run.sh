@@ -47,6 +47,9 @@ echo
 ./futex_waitv
 
 echo
+./futex_tagged_addr
+
+echo
 ./futex_priv_hash
 
 echo
