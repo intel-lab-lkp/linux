@@ -1217,6 +1217,7 @@ media_graph_error:
 	mutex_unlock(&g_smsdvb_clientslock);
 
 	smsdvb_debugfs_release(client);
+	smscore_unregister_client(client->smsclient);
 
 client_error:
 	dvb_unregister_frontend(&client->frontend);
@@ -1228,7 +1229,6 @@ dmxdev_error:
 	dvb_dmx_release(&client->demux);
 
 dvbdmx_error:
-	smsdvb_media_device_unregister(client);
 	dvb_unregister_adapter(&client->adapter);
 
 adapter_error:
