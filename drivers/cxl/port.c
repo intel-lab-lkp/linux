@@ -74,15 +74,18 @@ static int cxl_switch_port_probe(struct cxl_port *port)
 
 static int cxl_ras_unmask(struct cxl_port *port)
 {
+	struct device *host = port->uport_dev;
 	struct pci_dev *pdev;
 	void __iomem *addr;
 	u32 orig_val, val, mask;
 	u16 cap;
 	int rc;
 
-	if (!dev_is_pci(port->uport_dev))
+	if (is_cxl_memdev(host))
+		host = host->parent;
+	if (!host || !dev_is_pci(host))
 		return 0;
-	pdev = to_pci_dev(port->uport_dev);
+	pdev = to_pci_dev(host);
 
 	if (!port->regs.ras) {
 		pci_dbg(pdev, "No RAS registers.\n");
