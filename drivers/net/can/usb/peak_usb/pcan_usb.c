@@ -915,8 +915,8 @@ static int pcan_usb_init(struct peak_usb_device *dev)
 	if (dev->device_rev >= 41) {
 		struct can_priv *priv = netdev_priv(dev->netdev);
 
-		priv->ctrlmode_supported |= CAN_CTRLMODE_ONE_SHOT |
-					    CAN_CTRLMODE_LOOPBACK;
+		priv->ctrlmode_supported |= CAN_CTRLMODE_LOOPBACK |
+					    CAN_CTRLMODE_ONE_SHOT;
 	} else {
 		dev_info(dev->netdev->dev.parent,
 			 "Firmware update available. Please contact support.peak@hms-networks.com\n");
@@ -1016,7 +1016,8 @@ const struct peak_usb_adapter pcan_usb = {
 	.name = "PCAN-USB",
 	.device_id = PCAN_USB_PRODUCT_ID,
 	.ctrl_count = 1,
-	.ctrlmode_supported = CAN_CTRLMODE_3_SAMPLES | CAN_CTRLMODE_LISTENONLY |
+	.ctrlmode_supported = CAN_CTRLMODE_LISTENONLY |
+			      CAN_CTRLMODE_3_SAMPLES |
 			      CAN_CTRLMODE_CC_LEN8_DLC,
 	.clock = {
 		.freq = PCAN_USB_CRYSTAL_HZ / 2,
