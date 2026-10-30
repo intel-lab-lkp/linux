@@ -103,6 +103,54 @@ TRACE_EVENT(virtio_balloon_host_ack,
 		  __get_str(vq_name), __entry->num_pfns, __entry->latency_ns)
 );
 
+TRACE_EVENT(virtio_balloon_free_page_hint,
+
+	/*
+	 * unreclaimed_blocks: hint blocks given to the host but not yet
+	 * reclaimed via CMD_ID_DONE; accumulated across reporting rounds.
+	 */
+	TP_PROTO(u32 cmd_id, unsigned long unreclaimed_blocks),
+
+	TP_ARGS(cmd_id, unreclaimed_blocks),
+
+	TP_STRUCT__entry(
+		__field(u32, cmd_id)
+		__field(unsigned long, unreclaimed_blocks)
+	),
+
+	TP_fast_assign(
+		__entry->cmd_id = cmd_id;
+		__entry->unreclaimed_blocks = unreclaimed_blocks;
+	),
+
+	TP_printk("cmd_id=%u unreclaimed_blocks=%lu",
+		  __entry->cmd_id, __entry->unreclaimed_blocks)
+);
+
+#ifdef CONFIG_BALLOON_MIGRATION
+TRACE_EVENT(virtio_balloon_migrate,
+
+	TP_PROTO(unsigned long old_pfn, unsigned long new_pfn, long ret),
+
+	TP_ARGS(old_pfn, new_pfn, ret),
+
+	TP_STRUCT__entry(
+		__field(unsigned long, old_pfn)
+		__field(unsigned long, new_pfn)
+		__field(long, ret)
+	),
+
+	TP_fast_assign(
+		__entry->old_pfn = old_pfn;
+		__entry->new_pfn = new_pfn;
+		__entry->ret = ret;
+	),
+
+	TP_printk("old_pfn=0x%lx new_pfn=0x%lx ret=%ld",
+		  __entry->old_pfn, __entry->new_pfn, __entry->ret)
+);
+#endif /* CONFIG_BALLOON_MIGRATION */
+
 #endif /* _TRACE_VIRTIO_BALLOON_H */
 
 /* This part must be outside protection */
