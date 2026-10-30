@@ -796,6 +796,7 @@ xfs_dir2_leafn_lookup_for_entry(
 	xfs_inode_t		*dp;		/* incore directory inode */
 	int			error;		/* error return value */
 	int			index;		/* leaf entry index */
+	xfs_dir2_data_aoff_t	off;		/* offset of the data entry */
 	xfs_dir2_leaf_t		*leaf;		/* leaf structure */
 	xfs_dir2_leaf_entry_t	*lep;		/* leaf entry */
 	xfs_mount_t		*mp;		/* filesystem mount point */
@@ -827,6 +828,10 @@ xfs_dir2_leafn_lookup_for_entry(
 	if (state->extravalid) {
 		curbp = state->extrablk.bp;
 		curdb = state->extrablk.blkno;
+		if (args->cmpresult == XFS_CMP_DIFFERENT) {
+			state->extravalid = 0;
+			state->extrablk.bp = NULL;
+		}
 	}
 	/*
 	 * Loop over leaf entries with the right hash value.
@@ -880,9 +885,17 @@ xfs_dir2_leafn_lookup_for_entry(
 		/*
 		 * Point to the data entry.
 		 */
-		dep = (xfs_dir2_data_entry_t *)((char *)curbp->b_addr +
-			xfs_dir2_dataptr_to_off(args->geo,
-						be32_to_cpu(lep->address)));
+		off = xfs_dir2_dataptr_to_off(args->geo,
+					      be32_to_cpu(lep->address));
+		if (xfs_dir2_data_check_entry(args, curbp, off)) {
+			xfs_buf_mark_corrupt(bp);
+			xfs_da_mark_sick(args);
+			if (args->cmpresult == XFS_CMP_DIFFERENT ||
+			    curdb != state->extrablk.blkno)
+				xfs_trans_brelse(tp, curbp);
+			return -EFSCORRUPTED;
+		}
+		dep = (xfs_dir2_data_entry_t *)((char *)curbp->b_addr + off);
 		/*
 		 * Compare the entry and if it's an exact match, return
 		 * EEXIST immediately. If it's the first case-insensitive

@@ -1277,6 +1277,7 @@ xfs_dir2_leaf_lookup_int(
 	int			error;		/* error return code */
 	int			index;		/* index in leaf block */
 	struct xfs_buf		*lbp;		/* leaf buffer */
+	xfs_dir2_data_aoff_t	off;		/* offset of the data entry */
 	xfs_dir2_leaf_entry_t	*lep;		/* leaf entry */
 	xfs_dir2_leaf_t		*leaf;		/* leaf structure */
 	xfs_mount_t		*mp;		/* filesystem mount point */
@@ -1340,9 +1341,16 @@ xfs_dir2_leaf_lookup_int(
 		/*
 		 * Point to the data entry.
 		 */
-		dep = (xfs_dir2_data_entry_t *)((char *)dbp->b_addr +
-			xfs_dir2_dataptr_to_off(args->geo,
-						be32_to_cpu(lep->address)));
+		off = xfs_dir2_dataptr_to_off(args->geo,
+					      be32_to_cpu(lep->address));
+		if (xfs_dir2_data_check_entry(args, dbp, off)) {
+			xfs_buf_mark_corrupt(lbp);
+			xfs_da_mark_sick(args);
+			xfs_trans_brelse(tp, dbp);
+			xfs_trans_brelse(tp, lbp);
+			return -EFSCORRUPTED;
+		}
+		dep = (xfs_dir2_data_entry_t *)((char *)dbp->b_addr + off);
 		/*
 		 * Compare name and if it's an exact match, return the index
 		 * and buffer. If it's the first case-insensitive match, store

@@ -892,15 +892,20 @@ xfs_dir2_data_make_free(
 	 * If this isn't the start of the block, then back up to
 	 * the previous entry and see if it's free.
 	 */
+	prevdup = NULL;
 	if (offset > args->geo->data_entry_offset) {
 		__be16			*tagp;	/* tag just before us */
 
 		tagp = (__be16 *)((char *)hdr + offset) - 1;
-		prevdup = (xfs_dir2_data_unused_t *)((char *)hdr + be16_to_cpu(*tagp));
-		if (be16_to_cpu(prevdup->freetag) != XFS_DIR2_DATA_FREE_TAG)
+		if (be16_to_cpu(*tagp) >= args->geo->data_entry_offset &&
+		    be16_to_cpu(*tagp) < offset)
+			prevdup = (xfs_dir2_data_unused_t *)
+				((char *)hdr + be16_to_cpu(*tagp));
+		if (prevdup &&
+		    (be16_to_cpu(prevdup->freetag) != XFS_DIR2_DATA_FREE_TAG ||
+		     be16_to_cpu(*tagp) + be16_to_cpu(prevdup->length) != offset))
 			prevdup = NULL;
-	} else
-		prevdup = NULL;
+	}
 	/*
 	 * If this isn't the end of the block, see if the entry after
 	 * us is free.
@@ -908,7 +913,8 @@ xfs_dir2_data_make_free(
 	if (offset + len < end) {
 		postdup =
 			(xfs_dir2_data_unused_t *)((char *)hdr + offset + len);
-		if (be16_to_cpu(postdup->freetag) != XFS_DIR2_DATA_FREE_TAG)
+		if (be16_to_cpu(postdup->freetag) != XFS_DIR2_DATA_FREE_TAG ||
+		    offset + len + be16_to_cpu(postdup->length) > end)
 			postdup = NULL;
 	} else
 		postdup = NULL;
@@ -1034,6 +1040,31 @@ xfs_dir2_data_make_free(
 		xfs_dir2_data_freeinsert(hdr, bf, newdup, needlogp);
 	}
 	*needscanp = needscan;
+}
+
+xfs_failaddr_t
+xfs_dir2_data_check_entry(struct xfs_da_args *args, struct xfs_buf *bp,
+			  xfs_dir2_data_aoff_t off)
+{
+	struct xfs_dir2_data_entry	*dep;
+	struct xfs_da_geometry		*geo = args->geo;
+	struct xfs_mount		*mp = args->dp->i_mount;
+	struct xfs_dir2_data_hdr	*hdr = bp->b_addr;
+
+	if (!xfs_dir3_data_end_offset(geo, hdr) ||
+	    off < geo->data_entry_offset ||
+	    off > xfs_dir3_data_end_offset(geo, hdr) -
+		  xfs_dir2_data_entsize(mp, 1))
+		return __this_address;
+
+	dep = (struct xfs_dir2_data_entry *)((char *)hdr + off);
+	if (!dep->namelen ||
+	    off + xfs_dir2_data_entsize(mp, dep->namelen) >
+		  xfs_dir3_data_end_offset(geo, hdr) ||
+	    be16_to_cpu(*xfs_dir2_data_entry_tag_p(mp, dep)) != off)
+		return __this_address;
+
+	return NULL;
 }
 
 /* Check our free data for obvious signs of corruption. */

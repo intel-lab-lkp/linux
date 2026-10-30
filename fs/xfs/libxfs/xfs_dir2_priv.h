@@ -68,6 +68,9 @@ uint8_t xfs_dir2_data_get_ftype(struct xfs_mount *mp,
 		struct xfs_dir2_data_entry *dep);
 void xfs_dir2_data_put_ftype(struct xfs_mount *mp,
 		struct xfs_dir2_data_entry *dep, uint8_t ftype);
+xfs_failaddr_t xfs_dir2_data_check_entry(struct xfs_da_args *args,
+					 struct xfs_buf *bp,
+					 xfs_dir2_data_aoff_t off);
 
 #ifdef DEBUG
 extern void xfs_dir3_data_check(struct xfs_inode *dp, struct xfs_buf *bp);
