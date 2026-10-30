@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# PCI front ends for Verisilicon display controllers
+#
+
+config DRM_VERISILICON_DC8000_PCI
+	tristate "DRM support for StarFive PCIe attached Verisilicon DC8000"
+	depends on DRM && PCI
+	select DRM_CLIENT_SELECTION
+	select DRM_KMS_HELPER
+	select DRM_TTM
+	select DRM_TTM_HELPER
+	select DRM_VRAM_HELPER
+	help
+	  Choose this option if you have a StarFive BMC SoC whose Verisilicon
+	  DC8000 display controller is exposed to the host over PCIe. The host
+	  owns the display pipeline, the frame buffer lives in the PCIe memory
+	  BAR of the device and EDID, mode and pixel clock requests are relayed
+	  to the BMC firmware through a mailbox in the CSR BAR.
+
+	  If M is selected, the module will be called verisilicon-dc8000-pci.
+
+config DRM_VERISILICON_DC8000_VCE
+	bool "Forward frame buffer information to the BMC video capture engine"
+	depends on DRM_VERISILICON_DC8000_PCI
+	help
+	  Periodically send the geometry, format and location of the current
+	  primary plane frame buffer to the BMC video capture engine (VCE) so
+	  the BMC can encode the host screen for remote KVM. Only XRGB8888,
+	  NV12 and NV16 frame buffers are exposed when this is enabled.
