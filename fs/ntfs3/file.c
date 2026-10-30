@@ -755,13 +755,23 @@ int ntfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		newsize = attr->ia_size;
 
 		if (newsize != oldsize) {
-			truncate_setsize(inode, newsize);
+			/*
+			 * Grow the attribute before i_size: read_folio maps
+			 * resident data by the attribute size and fails with
+			 * -EIO if i_size is already beyond it.  ntfs_set_size()
+			 * updates i_size.
+			 */
+			if (newsize < oldsize)
+				truncate_setsize(inode, newsize);
 
 			err = ntfs_set_size(inode, newsize);
 			if (err) {
 				i_size_write(inode, oldsize);
 				goto out;
 			}
+
+			if (newsize > oldsize)
+				pagecache_isize_extended(inode, oldsize, newsize);
 
 			ni->std_fa |= FILE_ATTRIBUTE_ARCHIVE;
 			ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
