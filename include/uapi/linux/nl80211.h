@@ -1494,6 +1494,9 @@
  *	the NDP confirm parameters including %NL80211_NAN_NDP_ATTR_RESP_NDI.
  *	Userspace should call %NL80211_CMD_NEW_STATION on the NDI interface
  *	to add the peer NDI station.
+ * @NL80211_CMD_NAN_NDP_TERMINATED: Notification sent to userspace
+ *	when an NDP is terminated. Carries %NL80211_ATTR_MAC (peer NMI)
+ *	and %NL80211_ATTR_NAN_NDP nested with the termination parameters.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1782,6 +1785,7 @@ enum nl80211_commands {
 	NL80211_CMD_NAN_NDP_TERMINATE,
 	NL80211_CMD_NAN_NDP_REQUEST,
 	NL80211_CMD_NAN_NDP_CONFIRM,
+	NL80211_CMD_NAN_NDP_TERMINATED,
 
 	/* add new commands above here */
 
