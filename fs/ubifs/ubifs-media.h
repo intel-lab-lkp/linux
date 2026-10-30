@@ -591,14 +591,12 @@ struct ubifs_data_node {
  * @old_size: size before truncation
  * @new_size: size after truncation
  *
- * This node exists only in the journal and never goes to the main area. Note,
- * do not forget to amend 'zero_trun_node_unused()' function when changing the
- * padding fields.
+ * This node exists only in the journal and never goes to the main area.
  */
 struct ubifs_trun_node {
 	struct ubifs_ch ch;
 	__le32 inum;
-	__u8 padding[12]; /* Watch 'zero_trun_node_unused()' if changing! */
+	__u8 padding[12];
 	__le64 old_size;
 	__le64 new_size;
 } __packed;

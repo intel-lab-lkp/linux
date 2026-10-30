@@ -68,16 +68,6 @@ static inline void zero_dent_node_unused(struct ubifs_dent_node *dent)
 	dent->padding1 = 0;
 }
 
-/**
- * zero_trun_node_unused - zero out unused fields of an on-flash truncation
- *                         node.
- * @trun: the truncation node to zero out
- */
-static inline void zero_trun_node_unused(struct ubifs_trun_node *trun)
-{
-	memset(trun->padding, 0, 12);
-}
-
 static void ubifs_add_auth_dirt(struct ubifs_info *c, int lnum)
 {
 	if (ubifs_authenticated(c))
@@ -841,6 +831,28 @@ out_ro:
 }
 
 /**
+ * ubifs_zero_node_pad - zero the padding after a journal node
+ * @c: UBIFS file-system description object
+ * @node: node to pad
+ * @len: length of the node
+ *
+ * When authentication is enabled the auth node is placed at the next
+ * 8-byte aligned offset, so the bytes between the end of the node and
+ * that offset are written to the media.  They are covered neither by the
+ * node CRC nor by the rolling hash, so clear them instead of writing
+ * stale buffer contents.
+ *
+ * This is only needed when the buffer is reused, i.e. for the write
+ * reserve buffer of ubifs_jnl_write_data().  Buffer owners which get a
+ * fresh allocation use kzalloc() instead.
+ */
+static void ubifs_zero_node_pad(const struct ubifs_info *c, void *node, int len)
+{
+	if (ubifs_authenticated(c))
+		memset((char *)node + len, 0, ALIGN(len, 8) - len);
+}
+
+/**
  * ubifs_jnl_write_data - write a data node to the journal.
  * @c: UBIFS file-system description object
  * @inode: inode the data node belongs to
@@ -925,6 +937,7 @@ int ubifs_jnl_write_data(struct ubifs_info *c, const struct inode *inode,
 	if (err)
 		goto out_free;
 
+	ubifs_zero_node_pad(c, data, dlen);
 	ubifs_prepare_node(c, data, dlen, 0);
 	err = write_head(c, DATAHD, data, write_len, &lnum, &offs, 0);
 	if (err)
@@ -1007,9 +1020,10 @@ int ubifs_jnl_write_inode(struct ubifs_info *c, const struct inode *inode)
 	else
 		write_len += ilen;
 
-	ino_start = ino = kmalloc(write_len, GFP_NOFS);
+	ino = kzalloc(write_len, GFP_NOFS);
 	if (!ino)
 		return -ENOMEM;
+	ino_start = ino;
 
 	/* Make reservation before allocating sequence numbers */
 	err = make_reservation(c, BASEHD, write_len);
@@ -1716,7 +1730,7 @@ int ubifs_jnl_truncate(struct ubifs_info *c, const struct inode *inode,
 	sz =  UBIFS_TRUN_NODE_SZ + UBIFS_INO_NODE_SZ +
 		dn_size + ubifs_auth_node_sz(c);
 
-	ino = kmalloc(sz, GFP_NOFS);
+	ino = kzalloc(sz, GFP_NOFS);
 	if (!ino)
 		return -ENOMEM;
 
@@ -1725,7 +1739,6 @@ int ubifs_jnl_truncate(struct ubifs_info *c, const struct inode *inode,
 	trun->inum = cpu_to_le32(inum);
 	trun->old_size = cpu_to_le64(old_size);
 	trun->new_size = cpu_to_le64(new_size);
-	zero_trun_node_unused(trun);
 
 	dlen = new_size & (UBIFS_BLOCK_SIZE - 1);
 	if (dlen) {
