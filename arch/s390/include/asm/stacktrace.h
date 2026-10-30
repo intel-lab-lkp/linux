@@ -170,12 +170,22 @@ static __always_inline unsigned long get_stack_pointer(struct task_struct *task,
 #define CALL_PARM_5(t, a, ...) t, CALL_PARM_4(__VA_ARGS__)
 #define CALL_PARM_6(t, a, ...) t, CALL_PARM_5(__VA_ARGS__)
 
+#ifdef CONFIG_DEBUG_INFO
+#define CALL_ON_STACK_CFI(str) str
+#else
+#define CALL_ON_STACK_CFI(str)
+#endif
+
 /*
  * Use call_on_stack() to call a function switching to a specified
  * stack. Proper sign and zero extension of function arguments is
  * done. Usage:
  *
  * rc = call_on_stack(nr, stack, rettype, fn, t1, a1, t2, a2, ...)
+ *
+ * Keep the original CFA in callee-saved register 10 while running on the
+ * alternate stack so that DWARF register save rules still refer to the
+ * original stack.
  *
  * - nr specifies the number of function arguments of fn.
  * - stack specifies the stack to be used.
@@ -189,6 +199,8 @@ static __always_inline unsigned long get_stack_pointer(struct task_struct *task,
 ({									\
 	rettype (*__fn)(CALL_PARM_##nr(__VA_ARGS__)) = fn;		\
 	unsigned long frame = current_frame_address();			\
+	register unsigned long cfa asm("10") =				\
+		frame + STACK_FRAME_OVERHEAD;				\
 	unsigned long __stack = stack;					\
 	unsigned long prev;						\
 	CALL_LARGS_##nr(__VA_ARGS__);					\
@@ -196,15 +208,19 @@ static __always_inline unsigned long get_stack_pointer(struct task_struct *task,
 									\
 	CALL_TYPECHECK_##nr(__VA_ARGS__);				\
 	asm volatile(							\
+		CALL_ON_STACK_CFI(".cfi_remember_state\n")		\
 		"	lgr	%[_prev],15\n"				\
+		CALL_ON_STACK_CFI(".cfi_def_cfa %[_cfa],0\n")	\
 		"	lg	15,%[_stack]\n"				\
 		"	stg	%[_frame],%[_bc](15)\n"			\
 		"	brasl	14,%[_fn]\n"				\
-		"	lgr	15,%[_prev]"				\
+		"	lgr	15,%[_prev]\n"				\
+		CALL_ON_STACK_CFI(".cfi_restore_state\n")		\
 		: [_prev] "=&d" (prev), CALL_FMT_##nr			\
 		: [_stack] "R" (__stack),				\
 		  [_bc] "i" (offsetof(struct stack_frame, back_chain)),	\
 		  [_frame] "d" (frame),					\
+		  [_cfa] "d" (cfa),					\
 		  [_fn] "X" (__fn) : CALL_CLOBBER_##nr);		\
 	(rettype)r2;							\
 })
