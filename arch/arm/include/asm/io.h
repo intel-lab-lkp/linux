@@ -308,7 +308,7 @@ extern void _memset_io(volatile void __iomem *, int, size_t);
 #define writesw(p,d,l)		__raw_writesw(p,d,l)
 #define writesl(p,d,l)		__raw_writesl(p,d,l)
 
-#ifndef __ARMBE__
+#ifndef __ARMEB__
 static inline void memset_io(volatile void __iomem *dst, unsigned c,
 	size_t count)
 {
