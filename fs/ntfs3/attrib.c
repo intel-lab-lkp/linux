@@ -329,27 +329,40 @@ int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 			err = ntfs_sb_write_run(sbi, run, 0, data, rsize, 0);
 			if (err)
 				goto out2;
-		} else if (folio) {
-			folio_fill_tail(folio, 0, data, rsize);
-			folio_mark_uptodate(folio);
-			folio_mark_dirty(folio);
 		} else if (!page) {
 			struct address_space *mapping = ni->vfs_inode.i_mapping;
+			struct folio *f = folio;
 
-			WARN_ONCE(1, "ntfs3: r=%llx: folio 0 locked under ni_lock",
-				  (u64)ni->mi.rno);
-			folio = __filemap_get_folio(
-				mapping, 0, FGP_LOCK | FGP_ACCESSED | FGP_CREAT,
-				mapping_gfp_mask(mapping));
-			if (IS_ERR(folio)) {
-				err = PTR_ERR(folio);
-				goto out2;
+			if (!f) {
+				WARN_ONCE(1, "ntfs3: r=%llx: folio 0 locked under ni_lock",
+					  (u64)ni->mi.rno);
+				f = __filemap_get_folio(
+					mapping, 0,
+					FGP_LOCK | FGP_ACCESSED | FGP_CREAT,
+					mapping_gfp_mask(mapping));
+				if (IS_ERR(f)) {
+					err = PTR_ERR(f);
+					goto out2;
+				}
 			}
-			folio_fill_tail(folio, 0, data, rsize);
-			folio_mark_uptodate(folio);
-			folio_mark_dirty(folio);
-			folio_unlock(folio);
-			folio_put(folio);
+
+			if (folio_test_uptodate(f)) {
+				/*
+				 * The page cache copy is the newest one: it may
+				 * be dirty through mmap and not yet written back
+				 * to the resident attribute.  Keep it.
+				 */
+				folio_zero_segment(f, rsize, folio_size(f));
+			} else {
+				folio_fill_tail(f, 0, data, rsize);
+				folio_mark_uptodate(f);
+			}
+			folio_mark_dirty(f);
+
+			if (!folio) {
+				folio_unlock(f);
+				folio_put(f);
+			}
 		}
 	}
 
