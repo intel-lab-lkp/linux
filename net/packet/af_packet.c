@@ -197,7 +197,7 @@ static void *packet_previous_frame(struct packet_sock *po,
 		struct packet_ring_buffer *rb,
 		int status);
 static void packet_increment_head(struct packet_ring_buffer *buff);
-static int prb_curr_blk_in_use(struct tpacket_block_desc *);
+static int prb_curr_blk_in_use(struct tpacket_kbdq_core *);
 static void *prb_dispatch_next_block(struct tpacket_kbdq_core *,
 			struct packet_sock *);
 static void prb_retire_current_block(struct tpacket_kbdq_core *,
@@ -205,6 +205,7 @@ static void prb_retire_current_block(struct tpacket_kbdq_core *,
 static int prb_queue_frozen(struct tpacket_kbdq_core *);
 static void prb_open_block(struct tpacket_kbdq_core *,
 		struct tpacket_block_desc *);
+static void prb_publish_blocks(struct tpacket_kbdq_core *, struct packet_sock *);
 static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *);
 static void prb_fill_rxhash(struct tpacket_kbdq_core *, struct tpacket3_hdr *);
 static void prb_clear_rxhash(struct tpacket_kbdq_core *,
@@ -666,7 +667,6 @@ static void init_prb_bdqc(struct packet_sock *po,
 		p1->interval_ktime = ms_to_ktime(prb_calc_retire_blk_tmo(po,
 						 req_u->req3.tp_block_size));
 	p1->blk_sizeof_priv = req_u->req3.tp_sizeof_priv;
-	rwlock_init(&p1->blk_fill_in_prog_lock);
 
 	p1->max_frame_len = p1->kblk_size - BLK_PLUS_PRIV(p1->blk_sizeof_priv);
 	prb_init_ft_ops(p1, req_u);
@@ -697,24 +697,10 @@ static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *t)
 	struct tpacket_block_desc *pbd;
 
 	spin_lock(&po->sk.sk_receive_queue.lock);
+	prb_publish_blocks(pkc, po);
 
 	frozen = prb_queue_frozen(pkc);
 	pbd = GET_CURR_PBLOCK_DESC_FROM_CORE(pkc);
-
-	/* We only need to plug the race when the block is partially filled.
-	 * tpacket_rcv:
-	 *		lock(); increment BLOCK_NUM_PKTS; unlock()
-	 *		copy_bits() is in progress ...
-	 *		timer fires on other cpu:
-	 *		we can't retire the current block because copy_bits
-	 *		is in progress.
-	 *
-	 */
-	if (BLOCK_NUM_PKTS(pbd)) {
-		/* Waiting for skb_copy_bits to finish... */
-		write_lock(&pkc->blk_fill_in_prog_lock);
-		write_unlock(&pkc->blk_fill_in_prog_lock);
-	}
 
 	if (!frozen) {
 		if (BLOCK_NUM_PKTS(pbd)) {
@@ -726,7 +712,7 @@ static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *t)
 		/* Case 1. Queue was frozen because user-space was
 		 * lagging behind.
 		 */
-		if (!prb_curr_blk_in_use(pbd)) {
+		if (!prb_curr_blk_in_use(pkc)) {
 			/* Case 2. queue was frozen,user-space caught up,
 			 * now the link went idle && the timer fired.
 			 * We don't have a block to close.So we open this
@@ -756,7 +742,7 @@ static void prb_flush_block(struct tpacket_kbdq_core *pkc1,
 	/* Skip the block header(we know header WILL fit in 4K) */
 	start += PAGE_SIZE;
 
-	end = (u8 *)PAGE_ALIGN((unsigned long)pkc1->pkblk_end);
+	end = (u8 *)PAGE_ALIGN((unsigned long)pbd1 + pkc1->kblk_size);
 	for (; start < end; start += PAGE_SIZE)
 		flush_dcache_page(pgv_to_page(start));
 
@@ -777,15 +763,7 @@ static void prb_flush_block(struct tpacket_kbdq_core *pkc1,
 #endif
 }
 
-/*
- * Side effect:
- *
- * 1) flush the block
- * 2) Increment active_blk_num
- *
- * Note:We DONT refresh the timer on purpose.
- *	Because almost always the next block will be opened.
- */
+/* The producer may already be filling another block. */
 static void prb_close_block(struct tpacket_kbdq_core *pkc1,
 		struct tpacket_block_desc *pbd1,
 		struct packet_sock *po, unsigned int stat)
@@ -799,7 +777,7 @@ static void prb_close_block(struct tpacket_kbdq_core *pkc1,
 	if (atomic_read(&po->tp_drops))
 		status |= TP_STATUS_LOSING;
 
-	last_pkt = (struct tpacket3_hdr *)pkc1->prev;
+	last_pkt = pkc1->pkbdq[pkc1->publish_blk_num].last_pkt;
 	last_pkt->tp_next_offset = 0;
 
 	/* Get the ts of the last pkt */
@@ -824,8 +802,27 @@ static void prb_close_block(struct tpacket_kbdq_core *pkc1,
 	prb_flush_block(pkc1, pbd1, status);
 
 	sk->sk_data_ready(sk);
+}
 
-	pkc1->kactive_blk_num = GET_NEXT_PRB_BLK_NUM(pkc1);
+/* Caller holds the receive queue lock. Never wait for unfinished copies. */
+static void prb_publish_blocks(struct tpacket_kbdq_core *pkc,
+			       struct packet_sock *po)
+{
+	unsigned int pending = pkc->pending_blocks;
+
+	while (pending--) {
+		struct pgv *block = &pkc->pkbdq[pkc->publish_blk_num];
+		struct tpacket_block_desc *pbd = (void *)block->buffer;
+
+		/* Pairs with the release decrement after every completed copy. */
+		if (atomic_read_acquire(&block->in_flight))
+			break;
+		prb_close_block(pkc, pbd, po, block->retire_status);
+		WRITE_ONCE(block->last_pkt, NULL);
+		if (++pkc->publish_blk_num == pkc->knum_blocks)
+			pkc->publish_blk_num = 0;
+		pkc->pending_blocks--;
+	}
 }
 
 static void prb_thaw_queue(struct tpacket_kbdq_core *pkc)
@@ -852,6 +849,7 @@ static void prb_open_block(struct tpacket_kbdq_core *pkc1,
 {
 	struct timespec64 ts;
 	struct tpacket_hdr_v1 *h1 = &pbd1->hdr.bh1;
+	struct pgv *block = &pkc1->pkbdq[pkc1->kactive_blk_num];
 
 	smp_rmb();
 
@@ -877,6 +875,7 @@ static void prb_open_block(struct tpacket_kbdq_core *pkc1,
 	pbd1->version = pkc1->version;
 	pkc1->prev = pkc1->nxt_offset;
 	pkc1->pkblk_end = pkc1->pkblk_start + pkc1->kblk_size;
+	atomic_set(&block->in_flight, 0);
 
 	prb_thaw_queue(pkc1);
 
@@ -932,7 +931,7 @@ static void *prb_dispatch_next_block(struct tpacket_kbdq_core *pkc,
 	pbd = GET_CURR_PBLOCK_DESC_FROM_CORE(pkc);
 
 	/* 2. If this block is currently in_use then freeze the queue */
-	if (TP_STATUS_USER & BLOCK_STATUS(pbd)) {
+	if (prb_curr_blk_in_use(pkc)) {
 		prb_freeze_queue(pkc, po);
 		return NULL;
 	}
@@ -950,44 +949,29 @@ static void prb_retire_current_block(struct tpacket_kbdq_core *pkc,
 		struct packet_sock *po, unsigned int status)
 {
 	struct tpacket_block_desc *pbd = GET_CURR_PBLOCK_DESC_FROM_CORE(pkc);
+	struct pgv *block = &pkc->pkbdq[pkc->kactive_blk_num];
 
-	/* retire/close the current block */
-	if (likely(TP_STATUS_KERNEL == BLOCK_STATUS(pbd))) {
-		/*
-		 * Plug the case where copy_bits() is in progress on
-		 * cpu-0 and tpacket_rcv() got invoked on cpu-1, didn't
-		 * have space to copy the pkt in the current block and
-		 * called prb_retire_current_block()
-		 *
-		 * We don't need to worry about the TMO case because
-		 * the timer-handler already handled this case.
-		 */
-		if (!(status & TP_STATUS_BLK_TMO)) {
-			/* Waiting for skb_copy_bits to finish... */
-			write_lock(&pkc->blk_fill_in_prog_lock);
-			write_unlock(&pkc->blk_fill_in_prog_lock);
-		}
-		prb_close_block(pkc, pbd, po, status);
+	if (!BLOCK_NUM_PKTS(pbd))
 		return;
-	}
+	block->retire_status = status;
+	WRITE_ONCE(block->last_pkt, (struct tpacket3_hdr *)pkc->prev);
+	pkc->pending_blocks++;
+	pkc->kactive_blk_num = GET_NEXT_PRB_BLK_NUM(pkc);
+	prb_publish_blocks(pkc, po);
 }
 
-static int prb_curr_blk_in_use(struct tpacket_block_desc *pbd)
+static int prb_curr_blk_in_use(struct tpacket_kbdq_core *pkc)
 {
-	return TP_STATUS_USER & BLOCK_STATUS(pbd);
+	struct pgv *block = &pkc->pkbdq[pkc->kactive_blk_num];
+	struct tpacket_block_desc *pbd = (void *)block->buffer;
+
+	return READ_ONCE(block->last_pkt) ||
+	       (TP_STATUS_USER & READ_ONCE(BLOCK_STATUS(pbd)));
 }
 
 static int prb_queue_frozen(struct tpacket_kbdq_core *pkc)
 {
 	return pkc->reset_pending_on_curr_blk;
-}
-
-static void prb_clear_blk_fill_status(struct packet_ring_buffer *rb)
-	__releases(&pkc->blk_fill_in_prog_lock)
-{
-	struct tpacket_kbdq_core *pkc  = GET_PBDQC_FROM_RB(rb);
-
-	read_unlock(&pkc->blk_fill_in_prog_lock);
 }
 
 static void prb_fill_rxhash(struct tpacket_kbdq_core *pkc,
@@ -1038,7 +1022,6 @@ static void prb_fill_curr_block(char *curr,
 				struct tpacket_kbdq_core *pkc,
 				struct tpacket_block_desc *pbd,
 				unsigned int len)
-	__acquires(&pkc->blk_fill_in_prog_lock)
 {
 	struct tpacket3_hdr *ppd;
 
@@ -1048,7 +1031,7 @@ static void prb_fill_curr_block(char *curr,
 	pkc->nxt_offset += TOTAL_PKT_LEN_INCL_ALIGN(len);
 	BLOCK_LEN(pbd) += TOTAL_PKT_LEN_INCL_ALIGN(len);
 	BLOCK_NUM_PKTS(pbd) += 1;
-	read_lock(&pkc->blk_fill_in_prog_lock);
+	atomic_inc(&pkc->pkbdq[pkc->kactive_blk_num].in_flight);
 	prb_run_all_ft_ops(pkc, ppd);
 }
 
@@ -1063,6 +1046,7 @@ static void *__packet_lookup_frame_in_block(struct packet_sock *po,
 	char *curr, *end;
 
 	pkc = GET_PBDQC_FROM_RB(&po->rx_ring);
+	prb_publish_blocks(pkc, po);
 	pbd = GET_CURR_PBLOCK_DESC_FROM_CORE(pkc);
 
 	/* Queue is frozen when user space is lagging behind */
@@ -1071,7 +1055,7 @@ static void *__packet_lookup_frame_in_block(struct packet_sock *po,
 		 * Check if that last block which caused the queue to freeze,
 		 * is still in_use by user-space.
 		 */
-		if (prb_curr_blk_in_use(pbd)) {
+		if (prb_curr_blk_in_use(pkc)) {
 			/* Can't record this packet */
 			return NULL;
 		} else {
@@ -1091,7 +1075,7 @@ static void *__packet_lookup_frame_in_block(struct packet_sock *po,
 	end = (char *)pbd + pkc->kblk_size;
 
 	/* first try the current block */
-	if (curr+TOTAL_PKT_LEN_INCL_ALIGN(len) < end) {
+	if (curr + TOTAL_PKT_LEN_INCL_ALIGN(len) <= end) {
 		prb_fill_curr_block(curr, pkc, pbd, len);
 		return (void *)curr;
 	}
@@ -1142,7 +1126,9 @@ static void *prb_lookup_block(const struct packet_sock *po,
 	struct tpacket_kbdq_core *pkc  = GET_PBDQC_FROM_RB(rb);
 	struct tpacket_block_desc *pbd = GET_PBLOCK_DESC(pkc, idx);
 
-	if (status != BLOCK_STATUS(pbd))
+	if (status == TP_STATUS_KERNEL && READ_ONCE(pkc->pkbdq[idx].last_pkt))
+		return NULL;
+	if (status != (READ_ONCE(BLOCK_STATUS(pbd)) & TP_STATUS_USER))
 		return NULL;
 	return pbd;
 }
@@ -1150,8 +1136,8 @@ static void *prb_lookup_block(const struct packet_sock *po,
 static int prb_previous_blk_num(struct packet_ring_buffer *rb)
 {
 	unsigned int prev;
-	if (rb->prb_bdqc.kactive_blk_num)
-		prev = rb->prb_bdqc.kactive_blk_num-1;
+	if (rb->prb_bdqc.publish_blk_num)
+		prev = rb->prb_bdqc.publish_blk_num - 1;
 	else
 		prev = rb->prb_bdqc.knum_blocks-1;
 	return prev;
@@ -1269,6 +1255,8 @@ static bool __tpacket_v3_has_room(const struct packet_sock *po, int pow_off)
 
 	len = READ_ONCE(po->rx_ring.prb_bdqc.knum_blocks);
 	idx = READ_ONCE(po->rx_ring.prb_bdqc.kactive_blk_num);
+	if (!prb_lookup_block(po, &po->rx_ring, idx, TP_STATUS_KERNEL))
+		return false;
 	if (pow_off)
 		idx += len >> pow_off;
 	if (idx >= len)
@@ -2274,6 +2262,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	unsigned int slot_id = 0;
 	int vnet_hdr_sz = 0;
 	struct virtio_net_hdr vnet_hdr;
+	struct pgv *copy_block = NULL;
 
 	/* struct tpacket{2,3}_hdr is aligned to a multiple of TPACKET_ALIGNMENT.
 	 * We may add members to them until current aligned size without forcing
@@ -2306,8 +2295,10 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	if (!res)
 		goto drop_n_restore;
 
-	/* If we are flooded, just give up */
-	if (__packet_rcv_has_room(po, skb) == ROOM_NONE) {
+	/* V3 allocation must get a chance to publish completed pending blocks. */
+	if (__packet_rcv_has_room(po, skb) == ROOM_NONE &&
+	    (po->tp_version != TPACKET_V3 ||
+	     !READ_ONCE(po->rx_ring.prb_bdqc.pending_blocks))) {
 		atomic_inc(&po->tp_drops);
 		goto drop_n_restore;
 	}
@@ -2389,6 +2380,11 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 					TP_STATUS_KERNEL, (macoff+snaplen));
 	if (!h.raw)
 		goto drop_n_account;
+	if (po->tp_version == TPACKET_V3) {
+		struct tpacket_kbdq_core *pkc = &po->rx_ring.prb_bdqc;
+
+		copy_block = &pkc->pkbdq[pkc->kactive_blk_num];
+	}
 
 	if (po->tp_version <= TPACKET_V2) {
 		slot_id = po->rx_ring.head;
@@ -2518,7 +2514,8 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 		spin_unlock(&sk->sk_receive_queue.lock);
 		sk->sk_data_ready(sk);
 	} else if (po->tp_version == TPACKET_V3) {
-		prb_clear_blk_fill_status(&po->rx_ring);
+		/* No frame accesses may follow this release. */
+		atomic_dec_return_release(&copy_block->in_flight);
 	}
 
 drop_n_restore:
@@ -4376,8 +4373,9 @@ static __poll_t packet_poll(struct file *file, struct socket *sock,
 
 	spin_lock_bh(&sk->sk_receive_queue.lock);
 	if (po->rx_ring.pg_vec) {
-		if (!packet_previous_rx_frame(po, &po->rx_ring,
-			TP_STATUS_KERNEL))
+		if (po->tp_version == TPACKET_V3 ?
+		    !!packet_previous_rx_frame(po, &po->rx_ring, TP_STATUS_USER) :
+		    !packet_previous_rx_frame(po, &po->rx_ring, TP_STATUS_KERNEL))
 			mask |= EPOLLIN | EPOLLRDNORM;
 	}
 	__packet_rcv_try_clear_pressure(po);
