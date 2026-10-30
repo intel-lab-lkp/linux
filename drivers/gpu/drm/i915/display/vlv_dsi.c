@@ -821,7 +821,7 @@ static void bxt_dsi_enable(struct intel_atomic_state *state,
 			   const struct intel_crtc_state *crtc_state,
 			   const struct drm_connector_state *conn_state)
 {
-	intel_crtc_vblank_on(crtc_state);
+	intel_crtc_vblank_on(state, crtc_state);
 }
 
 /*
@@ -877,7 +877,7 @@ static void intel_dsi_post_disable(struct intel_atomic_state *state,
 	drm_dbg_kms(display->drm, "\n");
 
 	if (display->platform.geminilake || display->platform.broxton) {
-		intel_crtc_vblank_off(old_crtc_state);
+		intel_crtc_vblank_off(state, old_crtc_state);
 
 		skl_scaler_disable(old_crtc_state);
 	}

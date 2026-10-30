@@ -265,7 +265,7 @@ static void hsw_post_disable_crt(struct intel_atomic_state *state,
 	struct intel_display *display = to_intel_display(encoder);
 	struct intel_crtc *crtc = to_intel_crtc(old_crtc_state->uapi.crtc);
 
-	intel_crtc_vblank_off(old_crtc_state);
+	intel_crtc_vblank_off(state, old_crtc_state);
 
 	intel_disable_transcoder(old_crtc_state);
 
@@ -333,7 +333,7 @@ static void hsw_enable_crt(struct intel_atomic_state *state,
 
 	lpt_pch_enable(state, crtc);
 
-	intel_crtc_vblank_on(crtc_state);
+	intel_crtc_vblank_on(state, crtc_state);
 
 	intel_crt_set_dpms(encoder, crtc_state, DRM_MODE_DPMS_ON);
 

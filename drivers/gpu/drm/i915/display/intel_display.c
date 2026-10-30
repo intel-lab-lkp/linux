@@ -1609,7 +1609,7 @@ static void ilk_crtc_enable(struct intel_atomic_state *state,
 	if (new_crtc_state->has_pch_encoder)
 		ilk_pch_enable(state, crtc);
 
-	intel_crtc_vblank_on(new_crtc_state);
+	intel_crtc_vblank_on(state, new_crtc_state);
 
 	intel_encoders_enable(state, crtc);
 
@@ -1811,7 +1811,7 @@ static void ilk_crtc_disable(struct intel_atomic_state *state,
 
 	intel_encoders_disable(state, crtc);
 
-	intel_crtc_vblank_off(old_crtc_state);
+	intel_crtc_vblank_off(state, old_crtc_state);
 
 	intel_disable_transcoder(old_crtc_state);
 
@@ -2151,7 +2151,7 @@ static void valleyview_crtc_enable(struct intel_atomic_state *state,
 	intel_initial_watermarks(state, crtc);
 	intel_enable_transcoder(new_crtc_state);
 
-	intel_crtc_vblank_on(new_crtc_state);
+	intel_crtc_vblank_on(state, new_crtc_state);
 
 	intel_encoders_enable(state, crtc);
 }
@@ -2188,7 +2188,7 @@ static void i9xx_crtc_enable(struct intel_atomic_state *state,
 		intel_update_watermarks(display);
 	intel_enable_transcoder(new_crtc_state);
 
-	intel_crtc_vblank_on(new_crtc_state);
+	intel_crtc_vblank_on(state, new_crtc_state);
 
 	intel_encoders_enable(state, crtc);
 
@@ -2214,7 +2214,7 @@ static void i9xx_crtc_disable(struct intel_atomic_state *state,
 
 	intel_encoders_disable(state, crtc);
 
-	intel_crtc_vblank_off(old_crtc_state);
+	intel_crtc_vblank_off(state, old_crtc_state);
 
 	intel_disable_transcoder(old_crtc_state);
 

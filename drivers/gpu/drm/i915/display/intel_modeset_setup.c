@@ -969,7 +969,7 @@ void intel_modeset_setup_hw_state(struct intel_display *display,
 
 		if (crtc_state->hw.active) {
 			intel_dmc_enable_pipe(crtc_state);
-			intel_crtc_vblank_on(crtc_state);
+			intel_pipe_vblank_on(crtc_state);
 		}
 	}
 

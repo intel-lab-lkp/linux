@@ -44,8 +44,12 @@ struct intel_crtc_state *intel_crtc_state_alloc(struct intel_crtc *crtc);
 void intel_crtc_state_reset(struct intel_crtc_state *crtc_state,
 			    struct intel_crtc *crtc);
 u32 intel_crtc_get_vblank_counter(struct intel_crtc *crtc);
-void intel_crtc_vblank_on(const struct intel_crtc_state *crtc_state);
-void intel_crtc_vblank_off(const struct intel_crtc_state *crtc_state);
+void intel_pipe_vblank_on(const struct intel_crtc_state *crtc_state);
+void intel_pipe_vblank_off(const struct intel_crtc_state *crtc_state);
+void intel_crtc_vblank_on(struct intel_atomic_state *state,
+			  const struct intel_crtc_state *crtc_state);
+void intel_crtc_vblank_off(struct intel_atomic_state *state,
+			   const struct intel_crtc_state *old_crtc_state);
 void intel_pipe_update_start(struct intel_atomic_state *state,
 			     struct intel_crtc *crtc);
 void intel_pipe_update_end(struct intel_atomic_state *state,

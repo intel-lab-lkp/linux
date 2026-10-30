@@ -126,7 +126,7 @@ u32 intel_crtc_max_vblank_count(const struct intel_crtc_state *crtc_state)
 		return 0; /* Gen2 doesn't have a hardware frame counter */
 }
 
-void intel_crtc_vblank_on(const struct intel_crtc_state *crtc_state)
+void intel_pipe_vblank_on(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
 
@@ -145,7 +145,7 @@ void intel_crtc_vblank_on(const struct intel_crtc_state *crtc_state)
 	trace_intel_pipe_enable(crtc);
 }
 
-void intel_crtc_vblank_off(const struct intel_crtc_state *crtc_state)
+void intel_pipe_vblank_off(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
@@ -163,6 +163,34 @@ void intel_crtc_vblank_off(const struct intel_crtc_state *crtc_state)
 	crtc->vblank_psr_notify = false;
 
 	flush_work(&display->irq.vblank_notify_work);
+}
+
+void intel_crtc_vblank_on(struct intel_atomic_state *state,
+			  const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(state);
+	struct intel_crtc *pipe_crtc;
+
+	for_each_pipe_crtc_modeset_enable(display, pipe_crtc, crtc_state) {
+		const struct intel_crtc_state *pipe_crtc_state =
+			intel_atomic_get_new_crtc_state(state, pipe_crtc);
+
+		intel_pipe_vblank_on(pipe_crtc_state);
+	}
+}
+
+void intel_crtc_vblank_off(struct intel_atomic_state *state,
+			   const struct intel_crtc_state *old_crtc_state)
+{
+	struct intel_display *display = to_intel_display(state);
+	struct intel_crtc *pipe_crtc;
+
+	for_each_pipe_crtc_modeset_disable(display, pipe_crtc, old_crtc_state) {
+		const struct intel_crtc_state *old_pipe_crtc_state =
+			intel_atomic_get_old_crtc_state(state, pipe_crtc);
+
+		intel_pipe_vblank_off(old_pipe_crtc_state);
+	}
 }
 
 struct intel_crtc_state *intel_crtc_state_alloc(struct intel_crtc *crtc)
