@@ -235,6 +235,14 @@ static const char * const omen_timed_thermal_profile_boards[] = {
 	"8BAD",
 };
 
+/* DMI board names of Omen laptops whose firmware only enables NVIDIA cTGP
+ * from SET_PERFORMANCE_MODE for the v0 performance value. With v1 values cTGP
+ * stays disabled, so it has to be set with SET_GPU_THERMAL_MODES instead.
+ */
+static const char * const omen_ctgp_boards[] = {
+	"88D2",
+};
+
 /* DMI Board names of Victus 16-d and 16-e laptops */
 static const char * const victus_thermal_profile_boards[] = {
 	"88EE",
@@ -2035,6 +2043,17 @@ static bool has_omen_thermal_profile_ec_timer(void)
 			    board_name) >= 0;
 }
 
+static bool has_omen_ctgp_control(void)
+{
+	const char *board_name = dmi_get_system_info(DMI_BOARD_NAME);
+
+	if (!board_name)
+		return false;
+
+	return match_string(omen_ctgp_boards, ARRAY_SIZE(omen_ctgp_boards),
+			    board_name) >= 0;
+}
+
 inline int omen_thermal_profile_ec_flags_set(enum hp_thermal_profile_omen_flags flags)
 {
 	return ec_write(HP_OMEN_EC_THERMAL_PROFILE_FLAGS_OFFSET, flags);
@@ -2044,6 +2063,10 @@ inline int omen_thermal_profile_ec_timer_set(u8 value)
 {
 	return ec_write(HP_OMEN_EC_THERMAL_PROFILE_TIMER_OFFSET, value);
 }
+
+static int victus_s_gpu_thermal_profile_set(bool ctgp_enable,
+					    bool ppab_enable,
+					    u8 dstate);
 
 static int platform_profile_omen_set_ec(enum platform_profile_option profile)
 {
@@ -2094,6 +2117,17 @@ static int platform_profile_omen_set_ec(enum platform_profile_option profile)
 		err = omen_thermal_profile_ec_flags_set(flags);
 		if (err < 0)
 			return err;
+	}
+
+	/*
+	 * Enable cTGP only in performance mode and keep Dynamic Boost enabled.
+	 * dstate 1 means 100%, as on Victus S.
+	 */
+	if (has_omen_ctgp_control()) {
+		err = victus_s_gpu_thermal_profile_set(profile == PLATFORM_PROFILE_PERFORMANCE,
+						       true, 1);
+		if (err)
+			pr_warn("Failed to set GPU cTGP state: %d\n", err);
 	}
 
 	return 0;
