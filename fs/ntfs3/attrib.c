@@ -1033,6 +1033,33 @@ int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
 }
 
 /*
+ * attr_frame_hole - Limit a frame aligned allocation to the hole at @vcn0.
+ *
+ * ntfs.sys allocates sparse and compressed attributes in whole frames, but
+ * ntfs-3g allocates sparse files cluster by cluster, so a frame can be partly
+ * allocated.  Its allocated clusters hold data and must not be allocated
+ * again: shrink [*vcn, *vcn + *to_alloc) to the sparse run around @vcn0.
+ */
+static void attr_frame_hole(const struct runs_tree *run, CLST vcn0, CLST *vcn,
+			    CLST *to_alloc)
+{
+	CLST start = vcn0, end = *vcn + *to_alloc;
+	CLST lcn, len;
+
+	while (start > *vcn &&
+	       run_lookup_entry(run, start - 1, &lcn, NULL, NULL) &&
+	       lcn == SPARSE_LCN)
+		start--;
+
+	if (run_lookup_entry(run, vcn0, &lcn, &len, NULL) &&
+	    lcn == SPARSE_LCN && vcn0 + len < end)
+		end = vcn0 + len;
+
+	*vcn = start;
+	*to_alloc = end - start;
+}
+
+/*
  * attr_data_get_block_locked - Helper for attr_data_get_block.
  */
 int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
@@ -1195,6 +1222,7 @@ again:
 		/* Get frame aligned vcn and to_alloc. */
 		vcn = vcn0 & cmask;
 		to_alloc = ((vcn0 + clen + clst_per_frame - 1) & cmask) - vcn;
+		attr_frame_hole(run, vcn0, &vcn, &to_alloc);
 		if (fr < clst_per_frame)
 			fr = clst_per_frame;
 		if (vcn != vcn0 || clen < to_alloc)
