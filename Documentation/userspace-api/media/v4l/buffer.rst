@@ -503,6 +503,11 @@ Buffer Flags
 	streaming may continue as normal and the buffer may be reused
 	normally. Drivers set this flag when the ``VIDIOC_DQBUF`` ioctl is
 	called.
+
+	Depending on the type of error, the buffer may contain less or no
+	data. In such cases the ``bytesused`` field can be lower than expected,
+	including being zero. The ``timestamp`` field may also be zero or be
+	otherwise unreliable.
     * .. _`V4L2-BUF-FLAG-IN-REQUEST`:
 
       - ``V4L2_BUF_FLAG_IN_REQUEST``
