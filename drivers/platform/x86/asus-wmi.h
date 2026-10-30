@@ -52,6 +52,11 @@ struct quirk_entry {
 	 */
 	int no_display_toggle;
 	u32 xusb2pr;
+	/*
+	 * The firmware never reports the keyboard backlight level (the query
+	 * always returns level 0), so trust the driver's cached value instead.
+	 */
+	bool kbd_led_no_readback;
 };
 
 struct asus_wmi_driver {
