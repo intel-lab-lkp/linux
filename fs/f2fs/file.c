@@ -1266,6 +1266,9 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 			F2FS_BLK_TO_BYTES(sbi, fi->i_cluster_size)))
 			return -EINVAL;
 
+		if (f2fs_is_atomic_file(inode))
+			return -EOPNOTSUPP;
+
 		if (f2fs_is_pinned_file(inode)) {
 			/*
 			 * It may break section-aligned fallocate recovery
