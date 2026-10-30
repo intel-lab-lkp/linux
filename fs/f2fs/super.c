@@ -4136,6 +4136,13 @@ static int sanity_check_raw_super(struct f2fs_sb_info *sbi,
 			  segment_count, le64_to_cpu(raw_super->block_count));
 		return -EFSCORRUPTED;
 	}
+	if (!RDEV(0).path[0] &&
+	    le64_to_cpu(raw_super->block_count) > sb_bdev_nr_blocks(sbi->sb)) {
+		f2fs_info(sbi, "block_count(%llu) exceeds device capacity(%llu blocks)",
+			  le64_to_cpu(raw_super->block_count),
+			  (unsigned long long)sb_bdev_nr_blocks(sbi->sb));
+		return -EFSCORRUPTED;
+	}
 
 	if (RDEV(0).path[0]) {
 		block_t dev_seg_count = le32_to_cpu(RDEV(0).total_segments);
