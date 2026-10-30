@@ -3,6 +3,7 @@ CFLAGS += -Wall -O0 -g $(KHDR_INCLUDES) $(TOOLS_INCLUDES)
 LDLIBS += -lcap
 
 TEST_GEN_PROGS := nsid_test \
+		  nsfs_pid_translation_test \
 		  file_handle_test \
 		  init_ino_test \
 		  ns_active_ref_test \
