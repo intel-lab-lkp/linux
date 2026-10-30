@@ -9,6 +9,7 @@
 #include <linux/ktime.h>
 #include <linux/seq_file.h>
 #include <linux/pid_namespace.h>
+#include <linux/ptrace.h>
 #include <linux/user_namespace.h>
 #include <linux/nsfs.h>
 #include <linux/uaccess.h>
@@ -267,6 +268,19 @@ static long ns_ioctl(struct file *filp, unsigned int ioctl,
 			tsk = find_task_by_pid_ns(arg, pid_ns);
 		if (!tsk)
 			return ret;
+
+		/*
+		 * The returned ids reveal whether @tsk is alive and which
+		 * pid it has in @pid_ns, so require the same read access
+		 * to @tsk that ptrace-gated /proc/<pid> files need. @tsk is
+		 * only pinned by RCU, but calling ptrace_may_access()
+		 * here is safe by the same pattern as validate_nsset()
+		 * (kernel/nsproxy.c); ptrace_may_access() runs under
+		 * the target's task_lock.  The PIDFD_GET_*_NAMESPACE ioctls
+		 * in fs/pidfs.c carry the same check.
+		 */
+		if (!ptrace_may_access(tsk, PTRACE_MODE_READ_FSCREDS))
+			return -EACCES;
 
 		switch (ioctl) {
 		case NS_GET_PID_FROM_PIDNS:
