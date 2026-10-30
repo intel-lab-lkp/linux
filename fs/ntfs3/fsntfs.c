@@ -539,7 +539,7 @@ static int ntfs_extend_mft(struct ntfs_sb_info *sbi)
 	/* Step 1: Resize $MFT::DATA. */
 	down_write(&ni->file.run_lock);
 	err = attr_set_size_ex(ni, ATTR_DATA, NULL, 0, &ni->file.run,
-			       new_mft_bytes, NULL, false, &attr, false);
+			       new_mft_bytes, NULL, false, &attr, false, NULL);
 
 	if (err) {
 		up_write(&ni->file.run_lock);

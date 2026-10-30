@@ -2573,7 +2573,7 @@ int ni_write_frame(struct ntfs_inode *ni, struct page **pages,
 	if (!attr->non_res) {
 		down_write(&ni->file.run_lock);
 		err = attr_make_nonresident(ni, attr, le, mi, &ni->file.run,
-					    &attr, pages[0]);
+					    &attr, pages[0], NULL);
 		up_write(&ni->file.run_lock);
 		if (err)
 			goto out;
@@ -3373,7 +3373,7 @@ int ni_allocate_da_blocks_locked(struct ntfs_inode *ni)
 		err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
 				       ni->file.ads.len, &ni->file.run,
 				       ni->vfs_inode.i_size, &ni->i_valid,
-				       false, NULL, true);
+				       false, NULL, true, NULL);
 	}
 
 	return err;

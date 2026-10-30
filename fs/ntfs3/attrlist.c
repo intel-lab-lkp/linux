@@ -352,7 +352,7 @@ int al_add_le(struct ntfs_inode *ni, enum ATTR_TYPE type, const __le16 *name,
 	memcpy(le->name, name, sizeof(short) * name_len);
 
 	err = attr_set_size_ex(ni, ATTR_LIST, NULL, 0, &al->run, new_size,
-			       &new_size, true, &attr, false);
+			       &new_size, true, &attr, false, NULL);
 	if (err) {
 		/* Undo memmove above. */
 		memmove(le, Add2Ptr(le, sz), old_size - off);
@@ -416,7 +416,7 @@ int al_update(struct ntfs_inode *ni, int sync)
 	 * Attribute list decreased here.
 	 */
 	err = attr_set_size_ex(ni, ATTR_LIST, NULL, 0, &al->run, al->size, NULL,
-			       false, &attr, false);
+			       false, &attr, false, NULL);
 	if (err)
 		goto out;
 

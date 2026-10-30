@@ -887,11 +887,43 @@ static void ntfs_readahead(struct readahead_control *rac)
 	iomap_readahead(&ntfs_iomap_ops, &ctx, NULL);
 }
 
+/*
+ * ntfs_lock_folio0 - Lock folio 0 before converting resident $DATA.
+ *
+ * Moving resident $DATA out of the MFT record copies it into folio 0.
+ * read_folio and writeback hold the folio lock when they enter
+ * ntfs_iomap_begin and take run_lock/ni_lock, so the folio must be locked
+ * before ni_lock, never under it.  Callers hold i_rwsem, which keeps the
+ * file from being converted under them, so is_resident() is stable here.
+ *
+ * Returns NULL if the file is not resident.
+ */
+struct folio *ntfs_lock_folio0(struct inode *inode)
+{
+	struct address_space *mapping = inode->i_mapping;
+
+	if (!is_resident(ntfs_i(inode)))
+		return NULL;
+
+	return __filemap_get_folio(mapping, 0,
+				   FGP_LOCK | FGP_ACCESSED | FGP_CREAT,
+				   mapping_gfp_mask(mapping));
+}
+
+void ntfs_unlock_folio0(struct folio *folio)
+{
+	if (folio) {
+		folio_unlock(folio);
+		folio_put(folio);
+	}
+}
+
 int ntfs_set_size(struct inode *inode, u64 new_size)
 {
 	struct super_block *sb = inode->i_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
 	struct ntfs_inode *ni = ntfs_i(inode);
+	struct folio *folio = NULL;
 	int err;
 
 	/* Check for maximum file size. */
@@ -906,17 +938,26 @@ int ntfs_set_size(struct inode *inode, u64 new_size)
 	/* Mark rw ntfs as dirty. It will be cleared at umount. */
 	ntfs_set_state(sbi, NTFS_DIRTY_DIRTY);
 
+	/* Only growing can push resident $DATA out of the record. */
+	if (new_size) {
+		folio = ntfs_lock_folio0(inode);
+		if (IS_ERR(folio))
+			return PTR_ERR(folio);
+	}
+
 	ni_lock(ni);
 	down_write(&ni->file.run_lock);
 	if (new_size < ni->i_valid)
 		ni->i_valid = new_size;
 
-	/* last 'true' means keep preallocated. */
-	err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name, ni->file.ads.len,
-			    &ni->file.run, new_size, &ni->i_valid, true);
+	/* 'true' means keep preallocated. */
+	err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
+			       ni->file.ads.len, &ni->file.run, new_size,
+			       &ni->i_valid, true, NULL, false, folio);
 
 	up_write(&ni->file.run_lock);
 	ni_unlock(ni);
+	ntfs_unlock_folio0(folio);
 
 	return err;
 }

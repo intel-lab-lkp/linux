@@ -606,6 +606,8 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 		if (err)
 			goto out;
 	} else if (mode & FALLOC_FL_INSERT_RANGE) {
+		struct folio *folio;
+
 		/* Check new size. */
 		err = inode_newsize_ok(inode, new_size);
 		if (err)
@@ -618,9 +620,15 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 			goto out;
 		truncate_pagecache(inode, vbo_down);
 
+		folio = ntfs_lock_folio0(inode);
+		if (IS_ERR(folio)) {
+			err = PTR_ERR(folio);
+			goto out;
+		}
 		ni_lock(ni);
-		err = attr_insert_range(ni, vbo, len);
+		err = attr_insert_range(ni, vbo, len, folio);
 		ni_unlock(ni);
+		ntfs_unlock_folio0(folio);
 		if (err)
 			goto out;
 	} else {
@@ -629,9 +637,16 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 
 		/* Be sure file is non resident. */
 		if (is_resident(ni)) {
+			struct folio *folio = ntfs_lock_folio0(inode);
+
+			if (IS_ERR(folio)) {
+				err = PTR_ERR(folio);
+				goto out;
+			}
 			ni_lock(ni);
-			err = attr_force_nonresident(ni);
+			err = attr_force_nonresident(ni, folio);
 			ni_unlock(ni);
+			ntfs_unlock_folio0(folio);
 			if (err)
 				goto out;
 		}
@@ -1450,7 +1465,7 @@ static int ntfs_file_release(struct inode *inode, struct file *file)
 		err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
 				       ni->file.ads.len, &ni->file.run,
 				       inode->i_size, &ni->i_valid, false, NULL,
-				       true);
+				       true, NULL);
 
 		up_write(&ni->file.run_lock);
 		ni_unlock(ni);

@@ -258,11 +258,17 @@ out:
  *
  * If page is not NULL - it is already contains resident data
  * and locked (called from ni_write_frame()).
+ *
+ * If folio is not NULL - it is folio 0 of $DATA, locked by the caller
+ * before ni_lock (see ntfs_lock_folio0()).  The resident data is copied
+ * into it.  Without it, folio 0 is locked here, under ni_lock and run_lock,
+ * which deadlocks against read_folio/writeback: they hold the folio lock
+ * and then take run_lock/ni_lock in ntfs_iomap_begin.
  */
 int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 			  struct ATTR_LIST_ENTRY *le, struct mft_inode *mi,
 			  struct runs_tree *run, struct ATTRIB **ins_attr,
-			  struct page *page)
+			  struct page *page, struct folio *folio)
 {
 	struct ntfs_sb_info *sbi;
 	struct ATTRIB *attr_s;
@@ -323,10 +329,15 @@ int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 			err = ntfs_sb_write_run(sbi, run, 0, data, rsize, 0);
 			if (err)
 				goto out2;
+		} else if (folio) {
+			folio_fill_tail(folio, 0, data, rsize);
+			folio_mark_uptodate(folio);
+			folio_mark_dirty(folio);
 		} else if (!page) {
 			struct address_space *mapping = ni->vfs_inode.i_mapping;
-			struct folio *folio;
 
+			WARN_ONCE(1, "ntfs3: r=%llx: folio 0 locked under ni_lock",
+				  (u64)ni->mi.rno);
 			folio = __filemap_get_folio(
 				mapping, 0, FGP_LOCK | FGP_ACCESSED | FGP_CREAT,
 				mapping_gfp_mask(mapping));
@@ -390,7 +401,7 @@ out:
 static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
 			     struct ATTR_LIST_ENTRY *le, struct mft_inode *mi,
 			     u64 new_size, struct runs_tree *run,
-			     struct ATTRIB **ins_attr)
+			     struct ATTRIB **ins_attr, struct folio *folio)
 {
 	struct ntfs_sb_info *sbi = mi->sbi;
 	struct MFT_REC *rec = mi->mrec;
@@ -405,7 +416,7 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
 	if (new_size > sbi->record_size ||
 	    (dsize > 0 && used + dsize > sbi->max_bytes_per_attr)) {
 		return attr_make_nonresident(ni, attr, le, mi, run, ins_attr,
-					     NULL);
+					     NULL, folio);
 	}
 
 	if (dsize < 0) {
@@ -440,7 +451,7 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
 int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		     const __le16 *name, u8 name_len, struct runs_tree *run,
 		     u64 new_size, const u64 *new_valid, bool keep_prealloc,
-		     struct ATTRIB **ret, bool no_da)
+		     struct ATTRIB **ret, bool no_da, struct folio *folio)
 {
 	int err = 0;
 	struct ntfs_inode *nb = ni->base;
@@ -481,7 +492,7 @@ again:
 
 	if (!attr_b->non_res) {
 		err = attr_set_size_res(ni, attr_b, le_b, mi_b, new_size, run,
-					&attr_b);
+					&attr_b, folio);
 		if (err)
 			return err;
 
@@ -2134,7 +2145,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
 					       ni->file.ads.len, run,
 					       i_size - bytes, NULL, false,
-					       NULL, true);
+					       NULL, true, NULL);
 			goto out;
 		}
 
@@ -2580,7 +2591,8 @@ undo_punch:
  * attr_insert_range - Insert range (hole) in file.
  * Not for normal files.
  */
-int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes,
+		      struct folio *folio)
 {
 	int err = 0;
 	struct runs_tree *run = &ni->file.run;
@@ -2645,9 +2657,9 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	down_write(&ni->file.run_lock);
 
 	if (!attr_b->non_res) {
-		err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name,
-				    ni->file.ads.len, run, data_size + bytes,
-				    NULL, false);
+		err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
+				       ni->file.ads.len, run, data_size + bytes,
+				       NULL, false, NULL, false, folio);
 
 		le_b = NULL;
 		attr_b = ni_find_attr(ni, NULL, &le_b, ATTR_DATA,
@@ -2839,7 +2851,7 @@ undo_insert_range:
  *
  * Convert default data attribute into non resident form.
  */
-int attr_force_nonresident(struct ntfs_inode *ni)
+int attr_force_nonresident(struct ntfs_inode *ni, struct folio *folio)
 {
 	int err;
 	struct ATTRIB *attr;
@@ -2860,7 +2872,7 @@ int attr_force_nonresident(struct ntfs_inode *ni)
 
 	down_write(&ni->file.run_lock);
 	err = attr_make_nonresident(ni, attr, le, mi, &ni->file.run, &attr,
-				    NULL);
+				    NULL, folio);
 	up_write(&ni->file.run_lock);
 
 	return err;

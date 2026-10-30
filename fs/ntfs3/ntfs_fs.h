@@ -466,18 +466,18 @@ int attr_allocate_clusters(struct ntfs_sb_info *sbi, struct runs_tree *run,
 int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 			  struct ATTR_LIST_ENTRY *le, struct mft_inode *mi,
 			  struct runs_tree *run, struct ATTRIB **ins_attr,
-			  struct page *page);
+			  struct page *page, struct folio *folio);
 int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		     const __le16 *name, u8 name_len, struct runs_tree *run,
 		     u64 new_size, const u64 *new_valid, bool keep_prealloc,
-		     struct ATTRIB **ret, bool no_da);
+		     struct ATTRIB **ret, bool no_da, struct folio *folio);
 static inline int attr_set_size(struct ntfs_inode *ni, enum ATTR_TYPE type,
 				const __le16 *name, u8 name_len,
 				struct runs_tree *run, u64 new_size,
 				const u64 *new_valid, bool keep_prealloc)
 {
 	return attr_set_size_ex(ni, type, name, name_len, run, new_size,
-				new_valid, keep_prealloc, NULL, false);
+				new_valid, keep_prealloc, NULL, false, NULL);
 }
 int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
 			CLST *len, bool *new, bool zero, void **res,
@@ -501,9 +501,10 @@ int attr_is_frame_compressed(struct ntfs_inode *ni, struct ATTRIB *attr,
 int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
 			u64 new_valid);
 int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes);
-int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes);
+int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes,
+		      struct folio *folio);
 int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size);
-int attr_force_nonresident(struct ntfs_inode *ni);
+int attr_force_nonresident(struct ntfs_inode *ni, struct folio *folio);
 
 /* Functions from attrlist.c */
 void al_destroy(struct ntfs_inode *ni);
@@ -801,6 +802,8 @@ static inline struct inode *ntfs_iget5(struct super_block *sb,
 	return ntfs_iget5_flags(sb, ref, name, 0);
 }
 int ntfs_set_size(struct inode *inode, u64 new_size);
+struct folio *ntfs_lock_folio0(struct inode *inode);
+void ntfs_unlock_folio0(struct folio *folio);
 int ntfs3_write_inode(struct inode *inode, struct writeback_control *wbc);
 int ntfs_sync_inode(struct inode *inode);
 int inode_read_data(struct inode *inode, void *data, size_t bytes);
