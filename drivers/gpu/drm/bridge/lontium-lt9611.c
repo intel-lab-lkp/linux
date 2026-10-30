@@ -35,6 +35,9 @@
 
 #define LT9611_4LANES	0
 
+/* I2C address with the ADDR pin strapped low */
+#define LT9611_ADDR_LOW	0x39
+
 struct lt9611 {
 	struct device *dev;
 	struct drm_bridge bridge;
@@ -440,10 +443,13 @@ static void lt9611_sleep_setup(struct lt9611 *lt9611)
 {
 	const struct reg_sequence sleep_setup[] = {
 		{ 0x8024, 0x76 },
+	};
+	const struct reg_sequence addr_pin_setup[] = {
 		{ 0x8023, 0x01 },
 		{ 0x8157, 0x03 }, /* set addr pin as output */
 		{ 0x8149, 0x0b },
-
+	};
+	const struct reg_sequence power_down[] = {
 		{ 0x8102, 0x48 }, /* MIPI Rx power down */
 		{ 0x8123, 0x80 },
 		{ 0x8130, 0x00 },
@@ -452,6 +458,18 @@ static void lt9611_sleep_setup(struct lt9611 *lt9611)
 
 	regmap_multi_reg_write(lt9611->regmap,
 			       sleep_setup, ARRAY_SIZE(sleep_setup));
+
+	/*
+	 * The ADDR pin selects the I2C address and addr_pin_setup overrides
+	 * it to high (0x8023 bit 0), which moves a chip strapped low over
+	 * to 0x3b and makes it unreachable. Skip it in that case.
+	 */
+	if (lt9611->client->addr != LT9611_ADDR_LOW)
+		regmap_multi_reg_write(lt9611->regmap, addr_pin_setup,
+				       ARRAY_SIZE(addr_pin_setup));
+
+	regmap_multi_reg_write(lt9611->regmap,
+			       power_down, ARRAY_SIZE(power_down));
 	lt9611->sleep = true;
 }
 
@@ -712,12 +730,12 @@ static void lt9611_bridge_atomic_disable(struct drm_bridge *bridge,
 	/* Disable HDMI output */
 	ret = regmap_write(lt9611->regmap, 0x8130, 0x6a);
 	if (ret) {
-		dev_err(lt9611->dev, "video on failed\n");
+		dev_err(lt9611->dev, "video off failed\n");
 		return;
 	}
 
 	if (lt9611_power_off(lt9611)) {
-		dev_err(lt9611->dev, "power on failed\n");
+		dev_err(lt9611->dev, "power off failed\n");
 		return;
 	}
 }
