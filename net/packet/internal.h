@@ -20,7 +20,7 @@ struct tpacket_kbdq_core {
 	unsigned int	feature_req_word;
 	unsigned int	hdrlen;
 	unsigned char	reset_pending_on_curr_blk;
-	unsigned short	kactive_blk_num;
+	unsigned int	kactive_blk_num;
 	unsigned int	blk_sizeof_priv;
 
 	unsigned short  version;
@@ -36,7 +36,8 @@ struct tpacket_kbdq_core {
 
 	struct sk_buff	*skb;
 
-	rwlock_t	blk_fill_in_prog_lock;
+	unsigned int	publish_blk_num;
+	unsigned int	pending_blocks;
 
 	/* Default is set to 8ms */
 #define DEFAULT_PRB_RETIRE_TOV	(8)
@@ -49,6 +50,10 @@ struct tpacket_kbdq_core {
 
 struct pgv {
 	char *buffer;
+	/* RX V3 only; last_pkt marks a sealed, unpublished block. */
+	struct tpacket3_hdr *last_pkt;
+	atomic_t in_flight;
+	unsigned int retire_status;
 };
 
 struct packet_ring_buffer {
