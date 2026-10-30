@@ -19,6 +19,8 @@
 #include <linux/wait.h>
 #include <linux/mm.h>
 #include <linux/page_reporting.h>
+#define CREATE_TRACE_POINTS
+#include <trace/events/virtio_balloon.h>
 
 /*
  * Balloon device works in 4K page units.  So each page is pointed to by
@@ -285,6 +287,8 @@ static unsigned int fill_balloon(struct virtio_balloon *vb, size_t num)
 	/* Did we get any? */
 	if (vb->num_pfns != 0)
 		tell_host(vb, vb->inflate_vq);
+
+	trace_virtio_balloon_inflate(num, num_allocated_pages, vb->num_pages);
 	mutex_unlock(&vb->balloon_lock);
 
 	return num_allocated_pages;
@@ -333,6 +337,8 @@ static unsigned int leak_balloon(struct virtio_balloon *vb, size_t num)
 	if (vb->num_pfns != 0)
 		tell_host(vb, vb->deflate_vq);
 	release_pages_balloon(vb, &pages);
+
+	trace_virtio_balloon_deflate(num, num_freed_pages, vb->num_pages);
 	mutex_unlock(&vb->balloon_lock);
 	return num_freed_pages;
 }
@@ -567,11 +573,18 @@ static void update_balloon_size_func(struct work_struct *work)
 	diff = towards_target(vb);
 
 	if (diff) {
+		unsigned long target = vb->num_pages + diff;
+		unsigned long before = vb->num_pages;
+
 		if (diff > 0)
 			diff -= fill_balloon(vb, diff);
 		else
 			diff += leak_balloon(vb, -diff);
 		update_balloon_size(vb);
+
+		trace_virtio_balloon_config_change(target, vb->num_pages,
+						   (long)vb->num_pages -
+						   (long)before);
 	}
 
 	if (diff)
