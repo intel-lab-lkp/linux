@@ -815,14 +815,19 @@ static void dump_mac_header(struct nf_log_buf *m,
 
 fallback:
 	nf_log_buf_add(m, "MAC=");
-	if (dev->hard_header_len && skb_mac_header_was_set(skb) &&
-	    skb_mac_header_len(skb) != 0) {
+	if (dev->hard_header_len && skb_mac_header_was_set(skb)) {
+		unsigned int mac_len = skb_mac_header_len(skb);
 		const unsigned char *p = skb_mac_header(skb);
 		unsigned int i;
 
-		nf_log_buf_add(m, "%02x", *p++);
-		for (i = 1; i < dev->hard_header_len; i++)
-			nf_log_buf_add(m, ":%02x", *p++);
+		if (mac_len > dev->hard_header_len)
+			mac_len = dev->hard_header_len;
+
+		if (mac_len) {
+			nf_log_buf_add(m, "%02x", *p++);
+			for (i = 1; i < mac_len; i++)
+				nf_log_buf_add(m, ":%02x", *p++);
+		}
 	}
 	nf_log_buf_add(m, " ");
 }
