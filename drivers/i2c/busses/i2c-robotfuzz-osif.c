@@ -59,28 +59,33 @@ static int osif_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs,
 {
 	struct osif_priv *priv = adapter->algo_data;
 	struct i2c_msg *pmsg;
+	u8 *buf;
 	int ret;
 	int i;
 
 	for (i = 0; i < num; i++) {
 		pmsg = &msgs[i];
+		buf = pmsg->buf;
+		if (pmsg->len) {
+			buf = i2c_get_dma_safe_msg_buf(pmsg, 1);
+			if (!buf)
+				return -ENOMEM;
+		}
 
 		if (pmsg->flags & I2C_M_RD) {
 			ret = osif_usb_read(adapter, OSIFI2C_READ,
 					    pmsg->flags, pmsg->addr,
-					    pmsg->buf, pmsg->len);
-			if (ret != pmsg->len) {
-				dev_err(&adapter->dev, "failure reading data\n");
-				return -EREMOTEIO;
-			}
+					    buf, pmsg->len);
 		} else {
 			ret = osif_usb_write(adapter, OSIFI2C_WRITE,
 					     pmsg->flags, pmsg->addr,
-					     pmsg->buf, pmsg->len);
-			if (ret != pmsg->len) {
-				dev_err(&adapter->dev, "failure writing data\n");
-				return -EREMOTEIO;
-			}
+					     buf, pmsg->len);
+		}
+		i2c_put_dma_safe_msg_buf(buf, pmsg, ret == pmsg->len);
+		if (ret != pmsg->len) {
+			dev_err(&adapter->dev, "failure %s data\n",
+				pmsg->flags & I2C_M_RD ? "reading" : "writing");
+			return -EREMOTEIO;
 		}
 
 		ret = osif_usb_write(adapter, OSIFI2C_STOP, 0, 0, NULL, 0);
