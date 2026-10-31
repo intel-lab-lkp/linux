@@ -88,6 +88,11 @@ static noinstr void pv_native_set_debugreg(int regno, unsigned long val)
 {
 	native_set_debugreg(regno, val);
 }
+
+static int native_ioremap_verify_range(unsigned long addr, unsigned long size)
+{
+	return 0;
+}
 #endif
 
 struct pv_info pv_info = {
@@ -206,6 +211,8 @@ struct paravirt_patch_template pv_ops = {
 	.mmu.enter_mmap		= paravirt_nop,
 
 	.mmu.lazy_mode_flush	= paravirt_nop,
+
+	.mmu.ioremap_verify_range	= native_ioremap_verify_range,
 
 	.mmu.set_fixmap		= native_set_fixmap,
 #endif /* CONFIG_PARAVIRT_XXL */
