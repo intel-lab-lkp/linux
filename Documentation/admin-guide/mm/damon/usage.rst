@@ -78,8 +78,7 @@ comma (",").
     │ │ │ │ │ │ │ │ │ 0/prep_action
     │ │ │ │ │ │ │ │ │ ...
     │ │ │ │ │ │ │ │ filters/nr_filters
-    │ │ │ │ │ │ │ │ │ 0/type,matching,allow,path,min,max,
-    │ │ │ │ │ │ │ │ │   report_type,report_queue
+    │ │ │ │ │ │ │ │ │ 0/type,matching,allow,path,min,max,report_type
     │ │ │ │ │ │ │ │ │ ...
     │ │ │ │ │ │ │ ...
     │ │ │ │ │ :ref:`targets <sysfs_targets>`/nr_targets
@@ -116,12 +115,9 @@ comma (",").
     │ │ │ │ │ │ ...
     │ │ │ │ ...
     │ │ ...
-    │ reports/state
-    │ │ queues/nr_queues
-    │ │ │ 0/size
-    │ │ │ ...
-    │ │ triggers/nr_triggers
-    │ │ │ 0/report_type,queues
+    │ reports/
+    │ │ producers/state
+    │ │ │ <type>/enabled
     │ │ │ ...
 
 .. _sysfs_root:
@@ -321,11 +317,10 @@ filter <sysfs_filters>`.  When the filter ``type`` is ``hugepage_size``,
 ``min`` and ``max`` files act as files of the same names for :ref:`DAMOS
 filter <sysfs_filters>`.
 
-When the filter ``type`` is ``report``, ``report_type`` and ``report_queue``
-should be set together.  When those are set, the filter match/unmatch if a
-report of the given ``report_type`` is in the given ``report_queue``.  It will
-ignore reports that generated before the last time the filter scanned the
-queue.  Based on the ``report_type``, more files may need to be set.
+When the filter ``type`` is ``report``, ``report_type`` should be set together.
+Then, the filter matches/unmatches if a report of the given ``report_type``
+exists.  It will ignore reports that generated before the last time the filter
+was applied.  Based on the ``report_type``, more files may need to be set.
 
 .. _sysfs_targets:
 
@@ -703,52 +698,6 @@ of installed probes.  In each number-named directory, a file (``hits``) exists.
 Reading the file shows the number of data attributes monitoring probe-hit
 positive samples of the region.
 
-reports/
---------
-
-Under the `admin/` directory, ``reports/`` directory exists.  This directory is
-for setup of DAMON report system (queues and triggers).
-
-In the directory, ``state`` file exists.  Reading it returns the current state
-of the report system.  Reading ``on`` means queus are setup and triggers are
-running.  Reading ``off`` means triggers are not running and queues are
-destructed.  Writing ``on`` to the file makes DAMON to construct the queues and
-make triggers run.  Writing ``off`` to the file makes triggers stop running and
-the queues are destructed.  Writing ``commit`` to the file updates the internal
-state while keeping previous state as much as possible.  For example, reports
-on queues are preserved as long as the config for the queue is same to before.
-
-reports/queues/
----------------
-
-Under ``reports`` directory, ``queues`` directory exists.  This directory is
-for setup of DAMON report queues.  Under the `queues` directory, ``nr_queues``
-file exists.  Writing a number of the file creates the number of directories,
-named ``0`` to ``N-1``.  It also informs the user wants that number of report
-queues for next ``commit`` or ``on`` writes to the ``reports/state`` file.
-
-Under the each number-named directory, ``size`` file exists.  writing an
-unsigned integer to the file sets the size of the queue.  Reading the file
-shows the last successful input to the file.
-
-reports/triggers/
------------------
-
-Under ``reports`` directory, ``triggers`` directory exists.  The directory is
-for setup of DAMON report triggers.  Under the `triggers`` directory,
-``nr_triggers`` file exists.  Writing a number of the file creates the number
-of directories, named ``0`` to ``N-1``.  It also informs the user wants that
-number of report triggers to run for next ``commit`` or ``on`` writes to the
-``reports/state`` file.
-
-Under the each number-named directory, ``report_type`` file exists.  The type
-of reports the trigger should generate can be written to the file.  Reading the
-file shows the last successfult input to the file.
-
-Under the directory, ``queues`` file exists.  Indices of report queues the
-trigger should put the reports to should be written to the file, using ``,`` as
-the delimiter between indices.
-
 Example
 ~~~~~~~
 
@@ -788,6 +737,28 @@ memory rate becomes larger than 60%, or lower than 30%". ::
 Please note that it's highly recommended to use user space tools like `damo
 <https://github.com/damonitor/damo>`_ rather than manually reading and writing
 the files as above.  Above is only for an example.
+
+reports/producers/
+------------------
+
+Under the `admin/` directory, ``reports/producers`` directory exists.  This
+directory is for configuring DAMON report producers.
+
+In the directory, ``state`` file exists.  Writing ``on`` to the file let
+enabled report producers start working.  Writing ``off`` to the file stops all
+report producers and drop pre-generated reports.  Reading the file shows ``on``
+or ``off`` if any or no producer is running, repsectively.
+
+reports/producers/<type>/
+-------------------------
+
+For each DAMON-supported report ``<type>``, ``<type>`` directory exists under
+``producers`` directory.
+
+Under the ``<type>`` directory, ``enabled`` file exists.  Writing ``Y`` or
+``N`` to the file specifies the producer should start or stop running when the
+next writes to ``producers/state`` file is done.  Reading the file shows the
+last successfully written input.
 
 .. _tracepoint:
 
