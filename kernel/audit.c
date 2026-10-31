@@ -790,6 +790,7 @@ static int kauditd_send_queue(struct sock *sk, u32 portid,
 {
 	int rc = 0;
 	struct sk_buff *skb = NULL;
+	struct sk_buff *skb_to_send;
 	struct sk_buff *skb_tail;
 	unsigned int failed = 0;
 
@@ -810,9 +811,11 @@ static int kauditd_send_queue(struct sock *sk, u32 portid,
 		}
 
 retry:
-		/* grab an extra skb reference in case of error */
-		skb_get(skb);
-		rc = netlink_unicast(sk, skb, portid, 0);
+		/* Keep the original header unowned for retries. */
+		skb_to_send = skb_clone(skb, GFP_KERNEL);
+		/* Preserve the connection on a temporary allocation failure. */
+		rc = skb_to_send ?
+			netlink_unicast(sk, skb_to_send, portid, 0) : -EAGAIN;
 		if (rc < 0) {
 			/* send failed - try a few times unless fatal error */
 			if (++failed >= retry_limit ||
@@ -827,7 +830,7 @@ retry:
 			} else
 				goto retry;
 		} else {
-			/* skb sent - drop the extra reference and continue */
+			/* skb sent - consume the original and continue */
 			consume_skb(skb);
 			failed = 0;
 		}
