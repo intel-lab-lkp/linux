@@ -46,6 +46,9 @@
 #define TAS2563_CAL_TLIM		TASDEVICE_REG(0, 0x10, 0x14)
 #define TAS2563_CAL_R0			TASDEVICE_REG(0, 0x0f, 0x34)
 
+#define TAS2781_REG_DSP_LOST		TASDEVICE_REG(0x0, 0x0, 0x44)
+#define TAS2781_DSP_LOST		BIT(7)
+
 enum device_chip_id {
 	HDA_TAS2563,
 	HDA_TAS2770,
@@ -162,6 +165,38 @@ err:
 	return ret;
 }
 
+/*
+ * The amplifiers can lose their DSP program while the HDA codec is runtime
+ * suspended, without the chip being reset. The cached program/configuration
+ * then makes tasdevice_tuning_switch() skip the download and the speakers
+ * stay silent. Bit 7 of B0_P0_R0x44 is set in that state: invalidate the
+ * cache and download the program again.
+ */
+static void tas2781_hda_reload_if_lost(struct tasdevice_priv *tas_priv)
+{
+	bool lost = false;
+	int i, ret, val;
+
+	if (tas_priv->chip_id != TAS2781)
+		return;
+
+	for (i = 0; i < tas_priv->ndev; i++) {
+		ret = tasdevice_dev_read(tas_priv, i, TAS2781_REG_DSP_LOST, &val);
+		if (ret || !(val & TAS2781_DSP_LOST))
+			continue;
+
+		tas_priv->tasdevice[i].cur_book = -1;
+		tas_priv->tasdevice[i].cur_prog = -1;
+		tas_priv->tasdevice[i].cur_conf = -1;
+		lost = true;
+	}
+
+	if (lost) {
+		dev_dbg(tas_priv->dev, "DSP program lost, reloading\n");
+		tasdevice_prmg_load(tas_priv, tas_priv->cur_prog);
+	}
+}
+
 static void tas2781_hda_playback_hook(struct device *dev, int action)
 {
 	struct tas2781_hda *tas_hda = dev_get_drvdata(dev);
@@ -171,6 +206,7 @@ static void tas2781_hda_playback_hook(struct device *dev, int action)
 	case HDA_GEN_PCM_ACT_OPEN:
 		pm_runtime_get_sync(dev);
 		scoped_guard(mutex, &tas_hda->priv->codec_lock) {
+			tas2781_hda_reload_if_lost(tas_hda->priv);
 			tasdevice_tuning_switch(tas_hda->priv, 0, false);
 			tas_hda->priv->playback_started = true;
 		}
