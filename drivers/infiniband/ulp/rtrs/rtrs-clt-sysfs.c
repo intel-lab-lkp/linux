@@ -22,6 +22,7 @@ static void rtrs_clt_path_release(struct kobject *kobj)
 
 	clt_path = container_of(kobj, struct rtrs_clt_path, kobj);
 
+	free_percpu(clt_path->stats->pcpu_stats);
 	free_path(clt_path);
 }
 
@@ -32,11 +33,13 @@ static struct kobj_type ktype_sess = {
 
 static void rtrs_clt_path_stats_release(struct kobject *kobj)
 {
+	struct rtrs_clt_path *clt_path;
 	struct rtrs_clt_stats *stats;
 
 	stats = container_of(kobj, struct rtrs_clt_stats, kobj_stats);
 
-	free_percpu(stats->pcpu_stats);
+	clt_path = container_of_const(stats, struct rtrs_clt_path, stats[0]);
+	kobject_put(&clt_path->kobj);
 }
 
 static struct kobj_type ktype_stats = {
@@ -422,6 +425,7 @@ static const struct attribute_group rtrs_clt_path_attr_group = {
 	.attrs = rtrs_clt_path_attrs,
 };
 
+/* The caller retains the initial path reference on all exits. */
 int rtrs_clt_create_path_files(struct rtrs_clt_path *clt_path)
 {
 	struct rtrs_clt_sess *clt = clt_path->clt;
@@ -438,7 +442,6 @@ int rtrs_clt_create_path_files(struct rtrs_clt_path *clt_path)
 				   "%s", str);
 	if (err) {
 		pr_err("kobject_init_and_add: %pe\n", ERR_PTR(err));
-		kobject_put(&clt_path->kobj);
 		return err;
 	}
 	err = sysfs_create_group(&clt_path->kobj, &rtrs_clt_path_attr_group);
@@ -446,6 +449,8 @@ int rtrs_clt_create_path_files(struct rtrs_clt_path *clt_path)
 		pr_err("sysfs_create_group(): %pe\n", ERR_PTR(err));
 		goto put_kobj;
 	}
+	/* Keep the path alive until its embedded stats kobject is released. */
+	kobject_get(&clt_path->kobj);
 	err = kobject_init_and_add(&clt_path->stats->kobj_stats, &ktype_stats,
 				   &clt_path->kobj, "stats");
 	if (err) {
@@ -470,7 +475,6 @@ remove_group:
 	sysfs_remove_group(&clt_path->kobj, &rtrs_clt_path_attr_group);
 put_kobj:
 	kobject_del(&clt_path->kobj);
-	kobject_put(&clt_path->kobj);
 
 	return err;
 }
