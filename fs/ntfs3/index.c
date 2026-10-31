@@ -1624,6 +1624,13 @@ out1:
 	return err;
 }
 
+static int indx_insert_into_buffer(struct ntfs_index *indx,
+				   struct ntfs_inode *ni,
+				   struct INDEX_ROOT *root,
+				   const struct NTFS_DE *new_de,
+				   const void *ctx, int level,
+				   struct ntfs_fnd *fnd, NTFS_CMP_FUNC cmp);
+
 /*
  * indx_insert_into_root - Attempt to insert an entry into the index root.
  *
@@ -1810,6 +1817,8 @@ static int indx_insert_into_root(struct ntfs_index *indx, struct ntfs_inode *ni,
 		err = -EINVAL;
 		goto out_put_n;
 	}
+	/* hdr_insert_head() has added the root entries. */
+	hdr_used = le32_to_cpu(hdr->used);
 
 	/* Update bitmap attribute. */
 	indx_mark_used(indx, ni, new_vbn >> indx->idx2vbn_bits);
@@ -1818,17 +1827,29 @@ static int indx_insert_into_root(struct ntfs_index *indx, struct ntfs_inode *ni,
 	if (hdr_used + new_de_size > hdr_total) {
 		/*
 		 * This occurs if MFT record is the same or bigger than index
-		 * buffer. Move all root new index and have no space to add
-		 * new entry classic case when MFT record is 1K and index
-		 * buffer 4K the problem should not occurs.
+		 * buffer: the root entries left no room for new_de. The root
+		 * already points at the new buffer, so write it first and then
+		 * split it like any full buffer below the root. new_de may be
+		 * a node entry, so it must go into this buffer, not be inserted
+		 * again from the root. The split key goes into the root, which
+		 * now holds only its END entry, so this branch is not reached
+		 * again.
 		 */
-		kfree(re);
+		struct ntfs_fnd *fnd2;
+
 		indx_write(indx, ni, n, 0);
 
-		put_indx_node(n);
-		fnd_clear(fnd);
-		err = indx_insert_entry(indx, ni, new_de, ctx, fnd, undo);
-		goto out_free_root;
+		fnd2 = fnd_get();
+		if (!fnd2) {
+			err = -ENOMEM;
+			goto out_put_n;
+		}
+		fnd_push(fnd2, n, NULL);
+		n = NULL;
+		err = indx_insert_into_buffer(indx, ni, root, new_de, ctx, 0,
+					      fnd2, cmp);
+		fnd_put(fnd2);
+		goto out_free_re;
 	}
 
 	/*
