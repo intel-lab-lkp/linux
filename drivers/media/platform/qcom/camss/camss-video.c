@@ -249,13 +249,66 @@ static int video_prepare_streaming(struct vb2_queue *q)
 	return ret;
 }
 
+/*
+ * camss_video_subdevs_set_stream() - Enable or disable a video pipeline
+ * @video: The video node whose pipeline is toggled
+ * @enable: true to start the subdevices, false to stop them
+ *
+ * Walk the media pipeline upstream from the video node and toggle the stream on
+ * each subdevice.  Each subdevice source pad is located with
+ * media_entity_remote_source_pad_unique() instead of assuming pads[0], and the
+ * stream is toggled with v4l2_subdev_enable_streams()/
+ * v4l2_subdev_disable_streams() rather than the legacy .s_stream() call.  The
+ * camss subdevices only implement .s_stream(), so the helpers fall back to it.
+ *
+ * A stream that is already in the requested state reports -EALREADY.  On the
+ * teardown path this simply skips subdevices that were never started, so a
+ * partially started pipeline is unwound by disabling it again: the subdevice
+ * that failed to start was not marked enabled and is left untouched.  A
+ * subdevice without a streaming operation reports -ENOIOCTLCMD, which is
+ * ignored here to match the previous .s_stream() call sites.
+ *
+ * Return: 0 on success, or the error code of the first subdevice that failed.
+ */
+static int camss_video_subdevs_set_stream(struct camss_video *video,
+					  bool enable)
+{
+	struct media_entity *entity = &video->vdev.entity;
+
+	while (1) {
+		struct media_pad *pad;
+		struct v4l2_subdev *subdev;
+		int ret;
+
+		pad = media_entity_remote_source_pad_unique(entity);
+		if (IS_ERR(pad))
+			break;
+
+		if (!is_media_entity_v4l2_subdev(pad->entity))
+			break;
+
+		subdev = media_entity_to_v4l2_subdev(pad->entity);
+
+		if (enable)
+			ret = v4l2_subdev_enable_streams(subdev, pad->index,
+							 BIT_ULL(0));
+		else
+			ret = v4l2_subdev_disable_streams(subdev, pad->index,
+							  BIT_ULL(0));
+
+		if (ret && ret != -EALREADY && ret != -ENOIOCTLCMD)
+			return ret;
+
+		entity = pad->entity;
+	}
+
+	return 0;
+}
+
 static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
 	struct video_device *vdev = &video->vdev;
-	struct media_entity *entity;
-	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
 	int ret;
 
 	ret = video_device_pipeline_alloc_start(vdev);
@@ -268,22 +321,11 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0)
 		goto error;
 
-	entity = &vdev->entity;
-	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
-			break;
-
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
-			break;
-
-		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
-
-		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
-		if (ret < 0 && ret != -ENOIOCTLCMD)
-			goto error;
+	ret = camss_video_subdevs_set_stream(video, true);
+	if (ret < 0) {
+		camss_video_subdevs_set_stream(video, false);
+		dev_err(video->camss->dev, "Video pipeline start failed: %d\n", ret);
+		goto error;
 	}
 
 	return 0;
@@ -300,34 +342,13 @@ flush_buffers:
 static void video_stop_streaming(struct vb2_queue *q)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
-	struct video_device *vdev = &video->vdev;
-	struct media_entity *entity;
-	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
 	int ret;
 
-	entity = &vdev->entity;
-	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
-			break;
+	ret = camss_video_subdevs_set_stream(video, false);
+	if (ret < 0)
+		dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
 
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
-			break;
-
-		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
-
-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
-
-		if (ret) {
-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
-			return;
-		}
-	}
-
-	video_device_pipeline_stop(vdev);
+	video_device_pipeline_stop(&video->vdev);
 
 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
 }
