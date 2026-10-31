@@ -350,6 +350,12 @@ static int cio2_csi2_calc_timing(struct cio2_device *cio2, struct cio2_queue *q,
 	return 0;
 };
 
+/* Each queue (CSI-2 port) owns one DMA channel. */
+static unsigned int cio2_queue_dma_chan(unsigned int port)
+{
+	return CIO2_DMA_CHAN;
+}
+
 static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 {
 	static const int NUM_VCS = 4;
@@ -364,6 +370,7 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	void __iomem *const base = cio2->base;
 	u8 lanes, csi2bus = q->csi2.port;
 	u8 sensor_vc = SENSOR_VIR_CH_DFLT;
+	const unsigned int chan = q->dma_chan;
 	struct cio2_csi2_timing timing = { 0 };
 	int i, r;
 
@@ -438,8 +445,8 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	writel(0, q->csi_rx_base + CIO2_REG_IRQCTRL_LEVEL_NOT_PULSE);
 	writel(CIO2_INT_EN_EXT_OE_MASK, base + CIO2_REG_INT_EN_EXT_OE);
 
-	writel(CIO2_REG_INT_EN_IRQ | CIO2_INT_IOC(CIO2_DMA_CHAN) |
-	       CIO2_REG_INT_EN_IOS(CIO2_DMA_CHAN),
+	writel(CIO2_REG_INT_EN_IRQ | CIO2_INT_IOC(chan) |
+	       CIO2_REG_INT_EN_IOS(chan),
 	       base + CIO2_REG_INT_EN);
 
 	writel((CIO2_PXM_PXF_FMT_CFG_BPP_10 | CIO2_PXM_PXF_FMT_CFG_PCK_64B)
@@ -451,7 +458,7 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	       q->csi_rx_base + CIO2_REG_MIPIBE_LP_LUT_ENTRY(ENTRY));
 	writel(0, q->csi_rx_base + CIO2_REG_MIPIBE_COMP_FORMAT(sensor_vc));
 	writel(0, q->csi_rx_base + CIO2_REG_MIPIBE_FORCE_RAW8);
-	writel(0, base + CIO2_REG_PXM_SID2BID0(csi2bus));
+	writel(chan, base + CIO2_REG_PXM_SID2BID0(csi2bus));
 
 	writel(lanes, q->csi_rx_base + CIO2_REG_CSIRX_NOF_ENABLED_LANES);
 	writel(CIO2_CGC_PRIM_TGE |
@@ -486,7 +493,7 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	}
 
 	/* Enable DMA */
-	writel(PFN_DOWN(q->fbpt_bus_addr), base + CIO2_REG_CDMABA(CIO2_DMA_CHAN));
+	writel(PFN_DOWN(q->fbpt_bus_addr), base + CIO2_REG_CDMABA(chan));
 
 	writel(num_buffers1 << CIO2_CDMAC0_FBPT_LEN_SHIFT |
 	       FBPT_WIDTH << CIO2_CDMAC0_FBPT_WIDTH_SHIFT |
@@ -494,10 +501,10 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	       CIO2_CDMAC0_FBPT_UPDATE_FIFO_FULL |
 	       CIO2_CDMAC0_DMA_EN |
 	       CIO2_CDMAC0_DMA_INTR_ON_FS |
-	       CIO2_CDMAC0_DMA_HALTED, base + CIO2_REG_CDMAC0(CIO2_DMA_CHAN));
+	       CIO2_CDMAC0_DMA_HALTED, base + CIO2_REG_CDMAC0(chan));
 
 	writel(1 << CIO2_CDMAC1_LINENUMUPDATE_SHIFT,
-	       base + CIO2_REG_CDMAC1(CIO2_DMA_CHAN));
+	       base + CIO2_REG_CDMAC1(chan));
 
 	writel(0, base + CIO2_REG_PBM_FOPN_ABORT);
 
@@ -525,6 +532,7 @@ static void cio2_hw_exit(struct cio2_device *cio2, struct cio2_queue *q)
 	struct device *dev = &cio2->pci_dev->dev;
 	void __iomem *const base = cio2->base;
 	unsigned int i;
+	const unsigned int chan = q->dma_chan;
 	u32 value;
 	int ret;
 
@@ -535,12 +543,12 @@ static void cio2_hw_exit(struct cio2_device *cio2, struct cio2_queue *q)
 	writel(0, q->csi_rx_base + CIO2_REG_MIPIBE_ENABLE);
 
 	/* Halt DMA */
-	writel(0, base + CIO2_REG_CDMAC0(CIO2_DMA_CHAN));
-	ret = readl_poll_timeout(base + CIO2_REG_CDMAC0(CIO2_DMA_CHAN),
+	writel(0, base + CIO2_REG_CDMAC0(chan));
+	ret = readl_poll_timeout(base + CIO2_REG_CDMAC0(chan),
 				 value, value & CIO2_CDMAC0_DMA_HALTED,
 				 4000, 2000000);
 	if (ret)
-		dev_err(dev, "DMA %i can not be halted\n", CIO2_DMA_CHAN);
+		dev_err(dev, "DMA %u can not be halted\n", chan);
 
 	for (i = 0; i < CIO2_NUM_PORTS; i++) {
 		writel(readl(base + CIO2_REG_PXM_FRF_CFG(i)) |
@@ -553,11 +561,11 @@ static void cio2_hw_exit(struct cio2_device *cio2, struct cio2_queue *q)
 static void cio2_buffer_done(struct cio2_device *cio2, unsigned int dma_chan)
 {
 	struct device *dev = &cio2->pci_dev->dev;
-	struct cio2_queue *q = cio2->cur_queue;
+	struct cio2_queue *q = cio2->chan_queue[dma_chan];
 	struct cio2_fbpt_entry *entry;
 	u64 ns = ktime_get_ns();
 
-	if (dma_chan >= CIO2_QUEUES) {
+	if (!q) {
 		dev_err(dev, "bad DMA channel %i\n", dma_chan);
 		return;
 	}
@@ -711,7 +719,8 @@ static void cio2_irq_handle_once(struct cio2_device *cio2, u32 int_status)
 		for (d = 0; d < CIO2_NUM_DMA_CHAN; d++)
 			if (int_status & CIO2_INT_IOC(d)) {
 				clr |= CIO2_INT_IOC(d);
-				cio2_buffer_done(cio2, d);
+				if (cio2->chan_queue[d])
+					cio2_buffer_done(cio2, d);
 			}
 		int_status &= ~clr;
 	}
@@ -724,9 +733,9 @@ static void cio2_irq_handle_once(struct cio2_device *cio2, u32 int_status)
 		for (d = 0; d < CIO2_NUM_DMA_CHAN; d++)
 			if (int_status & CIO2_INT_IOS_IOLN(d)) {
 				clr |= CIO2_INT_IOS_IOLN(d);
-				if (d == CIO2_DMA_CHAN)
+				if (cio2->chan_queue[d])
 					cio2_queue_event_sof(cio2,
-							     cio2->cur_queue);
+							     cio2->chan_queue[d]);
 			}
 		int_status &= ~clr;
 	}
@@ -929,7 +938,7 @@ static void cio2_vb2_buf_queue(struct vb2_buffer *vb)
 	 */
 	local_irq_save(flags);
 
-	fbpt_rp = (readl(cio2->base + CIO2_REG_CDMARI(CIO2_DMA_CHAN))
+	fbpt_rp = (readl(cio2->base + CIO2_REG_CDMARI(q->dma_chan))
 		   >> CIO2_CDMARI_FBPT_RP_SHIFT)
 		   & CIO2_CDMARI_FBPT_RP_MASK;
 
@@ -996,7 +1005,6 @@ static int cio2_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 	struct device *dev = &cio2->pci_dev->dev;
 	int r;
 
-	cio2->cur_queue = q;
 	atomic_set(&q->frame_sequence, 0);
 
 	r = pm_runtime_resume_and_get(dev);
@@ -1009,21 +1017,28 @@ static int cio2_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 	if (r)
 		goto fail_pipeline;
 
+	cio2->chan_queue[q->dma_chan] = q;
 	r = cio2_hw_init(cio2, q);
-	if (r)
+	if (r) {
+		cio2->chan_queue[q->dma_chan] = NULL;
 		goto fail_hw;
+	}
+	cio2->streaming++;
+	q->streaming = true;
 
 	/* Start streaming on sensor */
 	r = v4l2_subdev_call(q->sensor, video, s_stream, 1);
 	if (r)
 		goto fail_csi2_subdev;
 
-	cio2->streaming = true;
-
 	return 0;
 
 fail_csi2_subdev:
 	cio2_hw_exit(cio2, q);
+	synchronize_irq(cio2->pci_dev->irq);
+	cio2->chan_queue[q->dma_chan] = NULL;
+	cio2->streaming--;
+	q->streaming = false;
 fail_hw:
 	video_device_pipeline_stop(&q->vdev);
 fail_pipeline:
@@ -1045,10 +1060,12 @@ static void cio2_vb2_stop_streaming(struct vb2_queue *vq)
 
 	cio2_hw_exit(cio2, q);
 	synchronize_irq(cio2->pci_dev->irq);
+	cio2->chan_queue[q->dma_chan] = NULL;
+	cio2->streaming--;
+	q->streaming = false;
 	cio2_vb2_return_all_buffers(q, VB2_BUF_STATE_ERROR);
 	video_device_pipeline_stop(&q->vdev);
 	pm_runtime_put(dev);
-	cio2->streaming = false;
 }
 
 static const struct vb2_ops cio2_vb2_ops = {
@@ -1498,6 +1515,7 @@ static int cio2_queue_init(struct cio2_device *cio2, struct cio2_queue *q)
 
 	/* Initialize miscellaneous variables */
 	mutex_init(&q->lock);
+	q->dma_chan = cio2_queue_dma_chan(q - cio2->queue);	/* queue[] is indexed by port */
 
 	q->format.width = default_width;
 	q->format.height = default_height;
@@ -1895,21 +1913,26 @@ static int __maybe_unused cio2_suspend(struct device *dev)
 {
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 	struct cio2_device *cio2 = pci_get_drvdata(pci_dev);
-	struct cio2_queue *q = cio2->cur_queue;
+	struct cio2_queue *q;
+	unsigned int i;
 	int r;
 
 	dev_dbg(dev, "cio2 suspend\n");
 	if (!cio2->streaming)
 		return 0;
 
-	/* Stop stream */
-	r = v4l2_subdev_call(q->sensor, video, s_stream, 0);
-	if (r) {
-		dev_err(dev, "failed to stop sensor streaming\n");
-		return r;
+	/* Stop streams */
+	for (i = 0; i < CIO2_QUEUES; i++) {
+		q = &cio2->queue[i];
+		if (!q->streaming)
+			continue;
+		r = v4l2_subdev_call(q->sensor, video, s_stream, 0);
+		if (r) {
+			dev_err(dev, "failed to stop sensor streaming\n");
+			return r;
+		}
+		cio2_hw_exit(cio2, q);
 	}
-
-	cio2_hw_exit(cio2, q);
 	synchronize_irq(pci_dev->irq);
 
 	pm_runtime_force_suspend(dev);
@@ -1918,9 +1941,14 @@ static int __maybe_unused cio2_suspend(struct device *dev)
 	 * Upon resume, hw starts to process the fbpt entries from beginning,
 	 * so relocate the queued buffs to the fbpt head before suspend.
 	 */
-	cio2_fbpt_rearrange(cio2, q);
-	q->bufs_first = 0;
-	q->bufs_next = 0;
+	for (i = 0; i < CIO2_QUEUES; i++) {
+		q = &cio2->queue[i];
+		if (!q->streaming)
+			continue;
+		cio2_fbpt_rearrange(cio2, q);
+		q->bufs_first = 0;
+		q->bufs_next = 0;
+	}
 
 	return 0;
 }
@@ -1928,30 +1956,41 @@ static int __maybe_unused cio2_suspend(struct device *dev)
 static int __maybe_unused cio2_resume(struct device *dev)
 {
 	struct cio2_device *cio2 = dev_get_drvdata(dev);
-	struct cio2_queue *q = cio2->cur_queue;
+	unsigned int i, streaming = cio2->streaming;
+	struct cio2_queue *q;
 	int r;
 
 	dev_dbg(dev, "cio2 resume\n");
-	if (!cio2->streaming)
+	if (!streaming)
 		return 0;
-	/* Start stream */
+	/* Start streams */
 	r = pm_runtime_force_resume(dev);
 	if (r < 0) {
 		dev_err(dev, "failed to set power %d\n", r);
 		return r;
 	}
 
-	r = cio2_hw_init(cio2, q);
-	if (r) {
-		dev_err(dev, "fail to init cio2 hw\n");
-		return r;
-	}
+	/* hw_init does the shared setup only for the first queue it brings up */
+	cio2->streaming = 0;
+	for (i = 0; i < CIO2_QUEUES; i++) {
+		q = &cio2->queue[i];
+		if (!q->streaming)
+			continue;
+		r = cio2_hw_init(cio2, q);
+		cio2->streaming++;
+		if (r) {
+			dev_err(dev, "fail to init cio2 hw\n");
+			break;
+		}
 
-	r = v4l2_subdev_call(q->sensor, video, s_stream, 1);
-	if (r) {
-		dev_err(dev, "fail to start sensor streaming\n");
-		cio2_hw_exit(cio2, q);
+		r = v4l2_subdev_call(q->sensor, video, s_stream, 1);
+		if (r) {
+			dev_err(dev, "fail to start sensor streaming\n");
+			cio2_hw_exit(cio2, q);
+			break;
+		}
 	}
+	cio2->streaming = streaming;
 
 	return r;
 }

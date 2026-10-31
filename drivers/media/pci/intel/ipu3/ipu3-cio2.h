@@ -367,6 +367,9 @@ struct cio2_queue {
 	unsigned int bufs_first;	/* Index of the first used entry */
 	unsigned int bufs_next;	/* Index of the first unused entry */
 	atomic_t bufs_queued;
+
+	unsigned int dma_chan;	/* DMA channel owned by this queue */
+	bool streaming;
 };
 
 struct cio2_device {
@@ -374,11 +377,12 @@ struct cio2_device {
 	void __iomem *base;
 	struct v4l2_device v4l2_dev;
 	struct cio2_queue queue[CIO2_QUEUES];
-	struct cio2_queue *cur_queue;
+	/* DMA channel -> streaming queue, for the IRQ handler */
+	struct cio2_queue *chan_queue[CIO2_NUM_DMA_CHAN];
 	/* mutex to be used by video_device */
 	struct mutex lock;
 
-	bool streaming;
+	unsigned int streaming;	/* number of streaming queues */
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;
 
