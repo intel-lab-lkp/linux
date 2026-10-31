@@ -1597,6 +1597,10 @@ set_sndbuf:
 		reuseport_update_incoming_cpu(sk, val);
 		break;
 
+	case SO_NO_RFS:
+		sock_valbool_flag(sk, SOCK_NO_RFS, valbool);
+		break;
+
 	case SO_CNX_ADVICE:
 		if (val == 1)
 			dst_negative_advice(sk);
@@ -2116,6 +2120,10 @@ int sk_getsockopt(struct sock *sk, int level, int optname,
 
 	case SO_INCOMING_CPU:
 		v.val = READ_ONCE(sk->sk_incoming_cpu);
+		break;
+
+	case SO_NO_RFS:
+		v.val = sock_flag(sk, SOCK_NO_RFS);
 		break;
 
 	case SO_MEMINFO:
