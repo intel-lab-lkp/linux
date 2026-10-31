@@ -317,13 +317,27 @@ static int tunnel_reg_max_dprx_lane_count(const struct drm_dp_tunnel_regs *regs)
 
 static bool tunnel_reg_bw_alloc_supported(const struct drm_dp_tunnel_regs *regs)
 {
-	u8 cap_mask = DP_TUNNELING_SUPPORT | DP_IN_BW_ALLOCATION_MODE_SUPPORT;
+	u8 caps = tunnel_reg(regs, DP_TUNNELING_CAPABILITIES);
 
-	if ((tunnel_reg(regs, DP_TUNNELING_CAPABILITIES) & cap_mask) != cap_mask)
+	if (!(caps & DP_TUNNELING_SUPPORT))
 		return false;
 
-	return tunnel_reg(regs, DP_USB4_DRIVER_BW_CAPABILITY) &
-	       DP_USB4_DRIVER_BW_ALLOCATION_MODE_SUPPORT;
+	if (!(tunnel_reg(regs, DP_USB4_DRIVER_BW_CAPABILITY) &
+	      DP_USB4_DRIVER_BW_ALLOCATION_MODE_SUPPORT))
+		return false;
+
+	/*
+	 * Some DP IN adapters (at least on Alder Lake) don't set
+	 * DP_IN_BW_ALLOCATION_MODE_SUPPORT, although they do support the BW
+	 * allocation mode. The USB4 Connection Manager assigns a group ID
+	 * only after enabling the BW allocation mode on the DP IN adapter,
+	 * so accept a non-zero group ID as an indication of support.
+	 */
+	if (!(caps & DP_IN_BW_ALLOCATION_MODE_SUPPORT) &&
+	    !tunnel_reg_drv_group_id(regs))
+		return false;
+
+	return true;
 }
 
 static bool tunnel_reg_bw_alloc_enabled(const struct drm_dp_tunnel_regs *regs)
