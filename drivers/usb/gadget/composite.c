@@ -1721,6 +1721,7 @@ static int fill_ext_prop(struct usb_configuration *c, int interface, u8 *buf)
 				case USB_EXT_PROP_UNICODE_LINK:
 					usb_ext_prop_put_unicode(buf, ret,
 							 ext_prop->data,
+							 ext_prop->data_raw_len,
 							 ext_prop->data_len);
 					break;
 				case USB_EXT_PROP_BINARY:

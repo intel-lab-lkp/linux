@@ -4,6 +4,7 @@
 #include <linux/slab.h>
 #include <linux/device.h>
 #include <linux/kstrtox.h>
+#include <linux/limits.h>
 #include <linux/nls.h>
 #include <linux/usb/composite.h>
 #include <linux/usb/func_utils.h>
@@ -1290,12 +1291,34 @@ static bool ext_prop_is_unicode_string(u8 type)
 	       type == USB_EXT_PROP_UNICODE_LINK;
 }
 
-static int ext_prop_data_wire_len(u8 type, int raw_len)
+static int ext_prop_data_wire_len(u8 type, const char *data, int raw_len)
 {
-	if (ext_prop_is_unicode_string(type))
-		return 2 * raw_len + 2;
+	const u8 *s = (const u8 *)data;
+	int wire_len = 2;
 
-	return raw_len;
+	if (!ext_prop_is_unicode_string(type))
+		return raw_len;
+
+	while (raw_len > 0 && *s) {
+		unicode_t u;
+		int size;
+
+		if (!(*s & 0x80)) {
+			s++;
+			raw_len--;
+			wire_len += 2;
+			continue;
+		}
+
+		size = utf8_to_utf32(s, raw_len, &u);
+		if (size < 0)
+			return -EINVAL;
+		s += size;
+		raw_len -= size;
+		wire_len += u > U16_MAX ? 4 : 2;
+	}
+
+	return wire_len;
 }
 
 static ssize_t ext_prop_type_show(struct config_item *item, char *page)
@@ -1321,37 +1344,34 @@ static ssize_t ext_prop_type_store(struct config_item *item,
 	if (desc->opts_mutex)
 		mutex_lock(desc->opts_mutex);
 
-	if ((ext_prop->type == USB_EXT_PROP_BINARY ||
-	    ext_prop->type == USB_EXT_PROP_LE32 ||
-	    ext_prop->type == USB_EXT_PROP_BE32) &&
-	    (type == USB_EXT_PROP_UNICODE ||
-	    type == USB_EXT_PROP_UNICODE_ENV ||
-	    type == USB_EXT_PROP_UNICODE_LINK))
-		ext_prop->data_len <<= 1;
-	else if ((ext_prop->type == USB_EXT_PROP_UNICODE ||
-		   ext_prop->type == USB_EXT_PROP_UNICODE_ENV ||
-		   ext_prop->type == USB_EXT_PROP_UNICODE_LINK) &&
-		   (type == USB_EXT_PROP_BINARY ||
-		   type == USB_EXT_PROP_LE32 ||
-		   type == USB_EXT_PROP_BE32))
-		ext_prop->data_len >>= 1;
-	ext_prop->type = type;
+	if (ext_prop->data) {
+		int data_len;
 
+		data_len = ext_prop_data_wire_len(type, ext_prop->data,
+						  ext_prop->data_raw_len);
+		if (data_len < 0) {
+			ret = data_len;
+			goto out;
+		}
+		desc->ext_prop_len += data_len - ext_prop->data_len;
+		ext_prop->data_len = data_len;
+	}
+	ext_prop->type = type;
+	ret = len;
+
+out:
 	if (desc->opts_mutex)
 		mutex_unlock(desc->opts_mutex);
-	return len;
+	return ret;
 }
 
 static ssize_t ext_prop_data_show(struct config_item *item, char *page)
 {
 	struct usb_os_desc_ext_prop *ext_prop = to_usb_os_desc_ext_prop(item);
-	int len = ext_prop->data_len;
 
-	if (ext_prop_is_unicode_string(ext_prop->type))
-		len >>= 1;
-	memcpy(page, ext_prop->data, len);
+	memcpy(page, ext_prop->data, ext_prop->data_raw_len);
 
-	return len;
+	return ext_prop->data_raw_len;
 }
 
 static ssize_t ext_prop_data_store(struct config_item *item,
@@ -1361,6 +1381,7 @@ static ssize_t ext_prop_data_store(struct config_item *item,
 	struct usb_os_desc *desc = to_usb_os_desc(ext_prop->item.ci_parent);
 	char *new_data;
 	size_t ret_len = len;
+	int data_len;
 
 	if (len && (page[len - 1] == '\n' || page[len - 1] == '\0'))
 		--len;
@@ -1370,10 +1391,18 @@ static ssize_t ext_prop_data_store(struct config_item *item,
 
 	if (desc->opts_mutex)
 		mutex_lock(desc->opts_mutex);
+	data_len = ext_prop_data_wire_len(ext_prop->type, new_data, len);
+	if (data_len < 0) {
+		if (desc->opts_mutex)
+			mutex_unlock(desc->opts_mutex);
+		kfree(new_data);
+		return data_len;
+	}
 	kfree(ext_prop->data);
 	ext_prop->data = new_data;
 	desc->ext_prop_len -= ext_prop->data_len;
-	ext_prop->data_len = ext_prop_data_wire_len(ext_prop->type, len);
+	ext_prop->data_raw_len = len;
+	ext_prop->data_len = data_len;
 	desc->ext_prop_len += ext_prop->data_len;
 	if (desc->opts_mutex)
 		mutex_unlock(desc->opts_mutex);

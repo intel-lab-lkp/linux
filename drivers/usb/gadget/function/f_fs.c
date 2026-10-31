@@ -3583,6 +3583,7 @@ static int __ffs_func_bind_do_os_desc(enum ffs_os_desc_type type,
 		ext_prop->name_len = le16_to_cpu(desc->wPropertyNameLength);
 		ext_prop->data_len = le32_to_cpu(*(__le32 *)
 			usb_ext_prop_data_len_ptr(data, ext_prop->name_len));
+		ext_prop->data_raw_len = ext_prop->data_len;
 		length = ext_prop->name_len + ext_prop->data_len + 14;
 
 		ext_prop_name = func->ffs->ms_os_descs_ext_prop_name_avail;

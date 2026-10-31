@@ -101,13 +101,13 @@ static inline void usb_ext_prop_put_binary(u8 *buf, int pnl, const u8 *data,
 }
 
 static inline int usb_ext_prop_put_unicode(u8 *buf, int pnl, const char *string,
-					   int data_len)
+					   int raw_len, int data_len)
 {
 	int result;
 	put_unaligned_le32(data_len, usb_ext_prop_data_len_ptr(buf, pnl));
-	result = utf8s_to_utf16s(string, data_len >> 1, UTF16_LITTLE_ENDIAN,
-			(wchar_t *) usb_ext_prop_data_ptr(buf, pnl),
-			data_len - 2);
+	result = utf8s_to_utf16s(string, raw_len, UTF16_LITTLE_ENDIAN,
+				 (wchar_t *)usb_ext_prop_data_ptr(buf, pnl),
+				 (data_len - 2) / 2);
 	if (result < 0)
 		return result;
 

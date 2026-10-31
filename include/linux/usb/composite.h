@@ -61,7 +61,8 @@ struct usb_configuration;
  * @type: Extended Property type
  * @name_len: Extended Property unicode name length, including terminating '\0'
  * @name: Extended Property name
- * @data_len: Length of Extended Property blob (for unicode store double len)
+ * @data_len: Length of the Extended Property data on the wire
+ * @data_raw_len: Length of the raw Extended Property data
  * @data: Extended Property blob
  * @item: Represents this Extended Property in configfs
  */
@@ -71,6 +72,7 @@ struct usb_os_desc_ext_prop {
 	int			name_len;
 	char			*name;
 	int			data_len;
+	int			data_raw_len;
 	char			*data;
 	struct config_item	item;
 };
