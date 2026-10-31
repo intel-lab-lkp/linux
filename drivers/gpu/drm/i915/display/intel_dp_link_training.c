@@ -43,6 +43,7 @@
 #include "intel_hotplug.h"
 #include "intel_modeset_lock.h"
 #include "intel_panel.h"
+#include "intel_quirks.h"
 #include "intel_psr.h"
 
 /**
@@ -2514,6 +2515,22 @@ intel_dp_needs_link_retrain(struct intel_dp *intel_dp)
 
 	if (link_recovery_autoretrain_pending(link_training))
 		return true;
+
+	/*
+	 * The CH7511 bridge incorrectly clears all link status bits
+	 * (INTERLANE_ALIGN_DONE, per-lane CR/CEQ/SYMLOCK) when disabling
+	 * the training pattern. Force them to indicate successful training.
+	 */
+	if (intel_has_dpcd_quirk(intel_dp, QUIRK_IGNORE_INTERLANE_ALIGN_BIT)) {
+		u8 lane_eq = DP_LANE_CR_DONE | DP_LANE_CHANNEL_EQ_DONE |
+			     DP_LANE_SYMBOL_LOCKED;
+		int i;
+
+		for (i = 0; i < (intel_dp->lane_count + 1) / 2; i++)
+			link_status[i] |= lane_eq | (lane_eq << 4);
+		link_status[DP_LANE_ALIGN_STATUS_UPDATED - DP_LANE0_1_STATUS] |=
+			DP_INTERLANE_ALIGN_DONE;
+	}
 
 	/* Retrain if link not ok */
 	return !intel_dp_link_ok(intel_dp, link_status) &&
