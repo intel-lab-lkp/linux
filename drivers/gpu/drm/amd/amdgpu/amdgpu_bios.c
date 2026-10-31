@@ -391,7 +391,8 @@ static bool amdgpu_read_disabled_bios(struct amdgpu_device *adev)
  * the bus numbers disagree we accept the entry if the device identity
  * matches.
  *
- * Returns: 0 on match, -ENODEV on no match
+ * Returns: 0 on exact bus match, 1 on device-identity match (bus
+ * mismatch), -ENODEV on no match
  */
 static int amdgpu_acpi_vfct_match(struct amdgpu_device *adev,
 				  VFCT_IMAGE_HEADER *vhdr)
@@ -414,7 +415,7 @@ static int amdgpu_acpi_vfct_match(struct amdgpu_device *adev,
 		   "VFCT bus number mismatch: table %u != runtime %u, matching by device identity (vendor 0x%04x device 0x%04x)\n",
 		   vhdr->PCIBus, adev->pdev->bus->number,
 		   adev->pdev->vendor, adev->pdev->device);
-	return 0;
+	return 1;
 }
 
 static bool amdgpu_acpi_vfct_bios(struct amdgpu_device *adev)
@@ -424,6 +425,8 @@ static bool amdgpu_acpi_vfct_bios(struct amdgpu_device *adev)
 	UEFI_ACPI_VFCT *vfct;
 	unsigned int offset;
 	bool r = false;
+	GOP_VBIOS_CONTENT *fallback_vbios = NULL;
+	VFCT_IMAGE_HEADER *fallback_vhdr = NULL;
 
 	if (!ACPI_SUCCESS(acpi_get_table("VFCT", 1, &hdr)))
 		return false;
@@ -439,6 +442,7 @@ static bool amdgpu_acpi_vfct_bios(struct amdgpu_device *adev)
 	while (offset < tbl_size) {
 		GOP_VBIOS_CONTENT *vbios = (GOP_VBIOS_CONTENT *)((char *)hdr + offset);
 		VFCT_IMAGE_HEADER *vhdr = &vbios->VbiosHeader;
+		int match;
 
 		offset += sizeof(VFCT_IMAGE_HEADER);
 		if (offset > tbl_size) {
@@ -452,8 +456,15 @@ static bool amdgpu_acpi_vfct_bios(struct amdgpu_device *adev)
 			goto out;
 		}
 
-		if (vhdr->ImageLength &&
-		    !amdgpu_acpi_vfct_match(adev, vhdr)) {
+		if (!vhdr->ImageLength)
+			continue;
+
+		match = amdgpu_acpi_vfct_match(adev, vhdr);
+		if (match < 0)
+			continue;
+
+		/* Exact bus match - use immediately */
+		if (match == 0) {
 			adev->bios = kmemdup(&vbios->VbiosContent,
 					     vhdr->ImageLength,
 					     GFP_KERNEL);
@@ -466,9 +477,29 @@ static bool amdgpu_acpi_vfct_bios(struct amdgpu_device *adev)
 			r = true;
 			goto out;
 		}
+
+		/* Device-identity match (bus mismatch) - record as fallback */
+		if (!fallback_vbios) {
+			fallback_vbios = vbios;
+			fallback_vhdr = vhdr;
+		}
 	}
 
-	dev_info(adev->dev, "ACPI VFCT table present but broken (too short #2),skipping\n");
+	/* No exact bus match - use the first device-identity match */
+	if (fallback_vbios) {
+		adev->bios = kmemdup(&fallback_vbios->VbiosContent,
+				     fallback_vhdr->ImageLength,
+				     GFP_KERNEL);
+
+		if (!check_atom_bios(adev, fallback_vhdr->ImageLength)) {
+			amdgpu_bios_release(adev);
+			goto out;
+		}
+		adev->bios_size = fallback_vhdr->ImageLength;
+		r = true;
+	} else {
+		dev_info(adev->dev, "ACPI VFCT table present but broken (too short #2),skipping\n");
+	}
 
 out:
 	acpi_put_table(hdr);
