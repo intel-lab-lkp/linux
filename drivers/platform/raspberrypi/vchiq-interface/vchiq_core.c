@@ -1456,7 +1456,8 @@ poll_services(struct vchiq_state *state)
 }
 
 static void
-cleanup_pagelistinfo(struct vchiq_instance *instance, struct vchiq_pagelist_info *pagelistinfo)
+cleanup_pagelistinfo(struct vchiq_instance *instance, struct vchiq_pagelist_info *pagelistinfo,
+		     bool dirty)
 {
 	if (pagelistinfo->scatterlist_mapped) {
 		dma_unmap_sg(instance->state->dev, pagelistinfo->scatterlist,
@@ -1464,7 +1465,8 @@ cleanup_pagelistinfo(struct vchiq_instance *instance, struct vchiq_pagelist_info
 	}
 
 	if (pagelistinfo->pages_need_release)
-		unpin_user_pages(pagelistinfo->pages, pagelistinfo->num_pages);
+		unpin_user_pages_dirty_lock(pagelistinfo->pages, pagelistinfo->num_pages,
+					    dirty);
 
 	dma_free_coherent(instance->state->dev, pagelistinfo->pagelist_buffer_size,
 			  pagelistinfo->pagelist, pagelistinfo->dma_addr);
@@ -1578,7 +1580,7 @@ create_pagelist(struct vchiq_instance *instance, struct vchiq_bulk *bulk)
 			size_t bytes = PAGE_SIZE - off;
 
 			if (!pg) {
-				cleanup_pagelistinfo(instance, pagelistinfo);
+				cleanup_pagelistinfo(instance, pagelistinfo, false);
 				return NULL;
 			}
 
@@ -1601,7 +1603,7 @@ create_pagelist(struct vchiq_instance *instance, struct vchiq_bulk *bulk)
 			/* This is probably due to the process being killed */
 			if (actual_pages > 0)
 				unpin_user_pages(pages, actual_pages);
-			cleanup_pagelistinfo(instance, pagelistinfo);
+			cleanup_pagelistinfo(instance, pagelistinfo, false);
 			return NULL;
 		}
 		 /* release user pages */
@@ -1630,7 +1632,7 @@ create_pagelist(struct vchiq_instance *instance, struct vchiq_bulk *bulk)
 				 pagelistinfo->dma_dir);
 
 	if (dma_buffers == 0) {
-		cleanup_pagelistinfo(instance, pagelistinfo);
+		cleanup_pagelistinfo(instance, pagelistinfo, false);
 		return NULL;
 	}
 
@@ -1664,7 +1666,7 @@ create_pagelist(struct vchiq_instance *instance, struct vchiq_bulk *bulk)
 		char *fragments;
 
 		if (down_interruptible(&drv_mgmt->free_fragments_sema)) {
-			cleanup_pagelistinfo(instance, pagelistinfo);
+			cleanup_pagelistinfo(instance, pagelistinfo, false);
 			return NULL;
 		}
 
@@ -1739,16 +1741,7 @@ free_pagelist(struct vchiq_instance *instance, struct vchiq_pagelist_info *pagel
 		up(&drv_mgmt->free_fragments_sema);
 	}
 
-	/* Need to mark all the pages dirty. */
-	if (pagelist->type != PAGELIST_WRITE &&
-	    pagelistinfo->pages_need_release) {
-		unsigned int i;
-
-		for (i = 0; i < num_pages; i++)
-			set_page_dirty(pages[i]);
-	}
-
-	cleanup_pagelistinfo(instance, pagelistinfo);
+	cleanup_pagelistinfo(instance, pagelistinfo, pagelist->type != PAGELIST_WRITE);
 }
 
 static int
