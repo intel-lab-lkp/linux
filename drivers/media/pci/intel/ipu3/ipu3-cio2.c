@@ -371,6 +371,8 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	u8 lanes, csi2bus = q->csi2.port;
 	u8 sensor_vc = SENSOR_VIR_CH_DFLT;
 	const unsigned int chan = q->dma_chan;
+	/* another queue already streaming: leave shared blocks alone */
+	const bool first = !cio2->streaming;
 	struct cio2_csi2_timing timing = { 0 };
 	int i, r;
 
@@ -402,30 +404,34 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 			CIO2_REG_CSIRX_DLY_CNT_SETTLE(i));
 	}
 
-	writel(CIO2_PBM_WMCTRL1_MIN_2CK |
-	       CIO2_PBM_WMCTRL1_MID1_2CK |
-	       CIO2_PBM_WMCTRL1_MID2_2CK, base + CIO2_REG_PBM_WMCTRL1);
-	writel(CIO2_PBM_WMCTRL2_HWM_2CK << CIO2_PBM_WMCTRL2_HWM_2CK_SHIFT |
-	       CIO2_PBM_WMCTRL2_LWM_2CK << CIO2_PBM_WMCTRL2_LWM_2CK_SHIFT |
-	       CIO2_PBM_WMCTRL2_OBFFWM_2CK <<
-	       CIO2_PBM_WMCTRL2_OBFFWM_2CK_SHIFT |
-	       CIO2_PBM_WMCTRL2_TRANSDYN << CIO2_PBM_WMCTRL2_TRANSDYN_SHIFT |
-	       CIO2_PBM_WMCTRL2_OBFF_MEM_EN, base + CIO2_REG_PBM_WMCTRL2);
-	writel(CIO2_PBM_ARB_CTRL_LANES_DIV <<
-	       CIO2_PBM_ARB_CTRL_LANES_DIV_SHIFT |
-	       CIO2_PBM_ARB_CTRL_LE_EN |
-	       CIO2_PBM_ARB_CTRL_PLL_POST_SHTDN <<
-	       CIO2_PBM_ARB_CTRL_PLL_POST_SHTDN_SHIFT |
-	       CIO2_PBM_ARB_CTRL_PLL_AHD_WK_UP <<
-	       CIO2_PBM_ARB_CTRL_PLL_AHD_WK_UP_SHIFT,
-	       base + CIO2_REG_PBM_ARB_CTRL);
+	if (first) {
+		writel(CIO2_PBM_WMCTRL1_MIN_2CK |
+		       CIO2_PBM_WMCTRL1_MID1_2CK |
+		       CIO2_PBM_WMCTRL1_MID2_2CK, base + CIO2_REG_PBM_WMCTRL1);
+		writel(CIO2_PBM_WMCTRL2_HWM_2CK << CIO2_PBM_WMCTRL2_HWM_2CK_SHIFT |
+		       CIO2_PBM_WMCTRL2_LWM_2CK << CIO2_PBM_WMCTRL2_LWM_2CK_SHIFT |
+		       CIO2_PBM_WMCTRL2_OBFFWM_2CK <<
+		       CIO2_PBM_WMCTRL2_OBFFWM_2CK_SHIFT |
+		       CIO2_PBM_WMCTRL2_TRANSDYN << CIO2_PBM_WMCTRL2_TRANSDYN_SHIFT |
+		       CIO2_PBM_WMCTRL2_OBFF_MEM_EN, base + CIO2_REG_PBM_WMCTRL2);
+		writel(CIO2_PBM_ARB_CTRL_LANES_DIV <<
+		       CIO2_PBM_ARB_CTRL_LANES_DIV_SHIFT |
+		       CIO2_PBM_ARB_CTRL_LE_EN |
+		       CIO2_PBM_ARB_CTRL_PLL_POST_SHTDN <<
+		       CIO2_PBM_ARB_CTRL_PLL_POST_SHTDN_SHIFT |
+		       CIO2_PBM_ARB_CTRL_PLL_AHD_WK_UP <<
+		       CIO2_PBM_ARB_CTRL_PLL_AHD_WK_UP_SHIFT,
+		       base + CIO2_REG_PBM_ARB_CTRL);
+	}
 	writel(CIO2_CSIRX_STATUS_DLANE_HS_MASK,
 	       q->csi_rx_base + CIO2_REG_CSIRX_STATUS_DLANE_HS);
 	writel(CIO2_CSIRX_STATUS_DLANE_LP_MASK,
 	       q->csi_rx_base + CIO2_REG_CSIRX_STATUS_DLANE_LP);
 
-	writel(CIO2_FB_HPLL_FREQ, base + CIO2_REG_FB_HPLL_FREQ);
-	writel(CIO2_ISCLK_RATIO, base + CIO2_REG_ISCLK_RATIO);
+	if (first) {
+		writel(CIO2_FB_HPLL_FREQ, base + CIO2_REG_FB_HPLL_FREQ);
+		writel(CIO2_ISCLK_RATIO, base + CIO2_REG_ISCLK_RATIO);
+	}
 
 	/* Configure MIPI backend */
 	for (i = 0; i < NUM_VCS; i++)
@@ -445,8 +451,8 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	writel(0, q->csi_rx_base + CIO2_REG_IRQCTRL_LEVEL_NOT_PULSE);
 	writel(CIO2_INT_EN_EXT_OE_MASK, base + CIO2_REG_INT_EN_EXT_OE);
 
-	writel(CIO2_REG_INT_EN_IRQ | CIO2_INT_IOC(chan) |
-	       CIO2_REG_INT_EN_IOS(chan),
+	writel((first ? 0 : readl(base + CIO2_REG_INT_EN)) |
+	       CIO2_REG_INT_EN_IRQ | CIO2_INT_IOC(chan) | CIO2_REG_INT_EN_IOS(chan),
 	       base + CIO2_REG_INT_EN);
 
 	writel((CIO2_PXM_PXF_FMT_CFG_BPP_10 | CIO2_PXM_PXF_FMT_CFG_PCK_64B)
@@ -461,35 +467,41 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	writel(chan, base + CIO2_REG_PXM_SID2BID0(csi2bus));
 
 	writel(lanes, q->csi_rx_base + CIO2_REG_CSIRX_NOF_ENABLED_LANES);
-	writel(CIO2_CGC_PRIM_TGE |
-	       CIO2_CGC_SIDE_TGE |
-	       CIO2_CGC_XOSC_TGE |
-	       CIO2_CGC_D3I3_TGE |
-	       CIO2_CGC_CSI2_INTERFRAME_TGE |
-	       CIO2_CGC_CSI2_PORT_DCGE |
-	       CIO2_CGC_SIDE_DCGE |
-	       CIO2_CGC_PRIM_DCGE |
-	       CIO2_CGC_ROSC_DCGE |
-	       CIO2_CGC_XOSC_DCGE |
-	       CIO2_CGC_CLKGATE_HOLDOFF << CIO2_CGC_CLKGATE_HOLDOFF_SHIFT |
-	       CIO2_CGC_CSI_CLKGATE_HOLDOFF
-	       << CIO2_CGC_CSI_CLKGATE_HOLDOFF_SHIFT, base + CIO2_REG_CGC);
-	writel(CIO2_LTRCTRL_LTRDYNEN, base + CIO2_REG_LTRCTRL);
-	writel(CIO2_LTRVAL0_VAL << CIO2_LTRVAL02_VAL_SHIFT |
-	       CIO2_LTRVAL0_SCALE << CIO2_LTRVAL02_SCALE_SHIFT |
-	       CIO2_LTRVAL1_VAL << CIO2_LTRVAL13_VAL_SHIFT |
-	       CIO2_LTRVAL1_SCALE << CIO2_LTRVAL13_SCALE_SHIFT,
-	       base + CIO2_REG_LTRVAL01);
-	writel(CIO2_LTRVAL2_VAL << CIO2_LTRVAL02_VAL_SHIFT |
-	       CIO2_LTRVAL2_SCALE << CIO2_LTRVAL02_SCALE_SHIFT |
-	       CIO2_LTRVAL3_VAL << CIO2_LTRVAL13_VAL_SHIFT |
-	       CIO2_LTRVAL3_SCALE << CIO2_LTRVAL13_SCALE_SHIFT,
-	       base + CIO2_REG_LTRVAL23);
+	if (first) {
+		writel(CIO2_CGC_PRIM_TGE |
+		       CIO2_CGC_SIDE_TGE |
+		       CIO2_CGC_XOSC_TGE |
+		       CIO2_CGC_D3I3_TGE |
+		       CIO2_CGC_CSI2_INTERFRAME_TGE |
+		       CIO2_CGC_CSI2_PORT_DCGE |
+		       CIO2_CGC_SIDE_DCGE |
+		       CIO2_CGC_PRIM_DCGE |
+		       CIO2_CGC_ROSC_DCGE |
+		       CIO2_CGC_XOSC_DCGE |
+		       CIO2_CGC_CLKGATE_HOLDOFF << CIO2_CGC_CLKGATE_HOLDOFF_SHIFT |
+		       CIO2_CGC_CSI_CLKGATE_HOLDOFF
+		       << CIO2_CGC_CSI_CLKGATE_HOLDOFF_SHIFT, base + CIO2_REG_CGC);
+		writel(CIO2_LTRCTRL_LTRDYNEN, base + CIO2_REG_LTRCTRL);
+		writel(CIO2_LTRVAL0_VAL << CIO2_LTRVAL02_VAL_SHIFT |
+		       CIO2_LTRVAL0_SCALE << CIO2_LTRVAL02_SCALE_SHIFT |
+		       CIO2_LTRVAL1_VAL << CIO2_LTRVAL13_VAL_SHIFT |
+		       CIO2_LTRVAL1_SCALE << CIO2_LTRVAL13_SCALE_SHIFT,
+		       base + CIO2_REG_LTRVAL01);
+		writel(CIO2_LTRVAL2_VAL << CIO2_LTRVAL02_VAL_SHIFT |
+		       CIO2_LTRVAL2_SCALE << CIO2_LTRVAL02_SCALE_SHIFT |
+		       CIO2_LTRVAL3_VAL << CIO2_LTRVAL13_VAL_SHIFT |
+		       CIO2_LTRVAL3_SCALE << CIO2_LTRVAL13_SCALE_SHIFT,
+		       base + CIO2_REG_LTRVAL23);
 
-	for (i = 0; i < CIO2_NUM_DMA_CHAN; i++) {
-		writel(0, base + CIO2_REG_CDMABA(i));
-		writel(0, base + CIO2_REG_CDMAC0(i));
-		writel(0, base + CIO2_REG_CDMAC1(i));
+		for (i = 0; i < CIO2_NUM_DMA_CHAN; i++) {
+			writel(0, base + CIO2_REG_CDMABA(i));
+			writel(0, base + CIO2_REG_CDMAC0(i));
+			writel(0, base + CIO2_REG_CDMAC1(i));
+		}
+	} else {
+		writel(0, base + CIO2_REG_CDMABA(chan));
+		writel(0, base + CIO2_REG_CDMAC0(chan));
+		writel(0, base + CIO2_REG_CDMAC1(chan));
 	}
 
 	/* Enable DMA */
@@ -506,7 +518,8 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 	writel(1 << CIO2_CDMAC1_LINENUMUPDATE_SHIFT,
 	       base + CIO2_REG_CDMAC1(chan));
 
-	writel(0, base + CIO2_REG_PBM_FOPN_ABORT);
+	writel(first ? 0 : readl(base + CIO2_REG_PBM_FOPN_ABORT) &
+	       ~CIO2_PBM_FOPN_ABORT(csi2bus), base + CIO2_REG_PBM_FOPN_ABORT);
 
 	writel(CIO2_PXM_FRF_CFG_CRC_TH << CIO2_PXM_FRF_CFG_CRC_TH_SHIFT |
 	       CIO2_PXM_FRF_CFG_MSK_ECC_DPHY_NR |
@@ -516,9 +529,15 @@ static int cio2_hw_init(struct cio2_device *cio2, struct cio2_queue *q)
 
 	/* Clear interrupts */
 	writel(CIO2_IRQCTRL_MASK, q->csi_rx_base + CIO2_REG_IRQCTRL_CLEAR);
-	writel(~0, base + CIO2_REG_INT_STS_EXT_OE);
-	writel(~0, base + CIO2_REG_INT_STS_EXT_IE);
-	writel(~0, base + CIO2_REG_INT_STS);
+	if (first) {
+		writel(~0, base + CIO2_REG_INT_STS_EXT_OE);
+		writel(~0, base + CIO2_REG_INT_STS_EXT_IE);
+		writel(~0, base + CIO2_REG_INT_STS);
+	} else {	/* don't eat the other streams' pending interrupts */
+		writel(0xffU << (8U * csi2bus), base + CIO2_REG_INT_STS_EXT_IE);
+		writel(CIO2_INT_IOC(chan) | CIO2_INT_IOS_IOLN(chan),
+		       base + CIO2_REG_INT_STS);
+	}
 
 	/* Enable devices, starting from the last device in the pipe */
 	writel(1, q->csi_rx_base + CIO2_REG_MIPIBE_ENABLE);
@@ -531,8 +550,7 @@ static void cio2_hw_exit(struct cio2_device *cio2, struct cio2_queue *q)
 {
 	struct device *dev = &cio2->pci_dev->dev;
 	void __iomem *const base = cio2->base;
-	unsigned int i;
-	const unsigned int chan = q->dma_chan;
+	const unsigned int chan = q->dma_chan, port = q->csi2.port;
 	u32 value;
 	int ret;
 
@@ -550,12 +568,14 @@ static void cio2_hw_exit(struct cio2_device *cio2, struct cio2_queue *q)
 	if (ret)
 		dev_err(dev, "DMA %u can not be halted\n", chan);
 
-	for (i = 0; i < CIO2_NUM_PORTS; i++) {
-		writel(readl(base + CIO2_REG_PXM_FRF_CFG(i)) |
-		       CIO2_PXM_FRF_CFG_ABORT, base + CIO2_REG_PXM_FRF_CFG(i));
-		writel(readl(base + CIO2_REG_PBM_FOPN_ABORT) |
-		       CIO2_PBM_FOPN_ABORT(i), base + CIO2_REG_PBM_FOPN_ABORT);
-	}
+	/* only this queue's port: others may still be streaming */
+	writel(readl(base + CIO2_REG_PXM_FRF_CFG(port)) |
+	       CIO2_PXM_FRF_CFG_ABORT, base + CIO2_REG_PXM_FRF_CFG(port));
+	writel(readl(base + CIO2_REG_PBM_FOPN_ABORT) |
+	       CIO2_PBM_FOPN_ABORT(port), base + CIO2_REG_PBM_FOPN_ABORT);
+	writel(readl(base + CIO2_REG_INT_EN) &
+	       ~(CIO2_INT_IOC(chan) | CIO2_REG_INT_EN_IOS(chan)),
+	       base + CIO2_REG_INT_EN);
 }
 
 static void cio2_buffer_done(struct cio2_device *cio2, unsigned int dma_chan)
@@ -1017,14 +1037,17 @@ static int cio2_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 	if (r)
 		goto fail_pipeline;
 
+	mutex_lock(&cio2->hw_lock);
 	cio2->chan_queue[q->dma_chan] = q;
 	r = cio2_hw_init(cio2, q);
 	if (r) {
 		cio2->chan_queue[q->dma_chan] = NULL;
+		mutex_unlock(&cio2->hw_lock);
 		goto fail_hw;
 	}
 	cio2->streaming++;
 	q->streaming = true;
+	mutex_unlock(&cio2->hw_lock);
 
 	/* Start streaming on sensor */
 	r = v4l2_subdev_call(q->sensor, video, s_stream, 1);
@@ -1034,11 +1057,13 @@ static int cio2_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 	return 0;
 
 fail_csi2_subdev:
+	mutex_lock(&cio2->hw_lock);
 	cio2_hw_exit(cio2, q);
 	synchronize_irq(cio2->pci_dev->irq);
 	cio2->chan_queue[q->dma_chan] = NULL;
 	cio2->streaming--;
 	q->streaming = false;
+	mutex_unlock(&cio2->hw_lock);
 fail_hw:
 	video_device_pipeline_stop(&q->vdev);
 fail_pipeline:
@@ -1058,11 +1083,13 @@ static void cio2_vb2_stop_streaming(struct vb2_queue *vq)
 	if (v4l2_subdev_call(q->sensor, video, s_stream, 0))
 		dev_err(dev, "failed to stop sensor streaming\n");
 
+	mutex_lock(&cio2->hw_lock);
 	cio2_hw_exit(cio2, q);
 	synchronize_irq(cio2->pci_dev->irq);
 	cio2->chan_queue[q->dma_chan] = NULL;
 	cio2->streaming--;
 	q->streaming = false;
+	mutex_unlock(&cio2->hw_lock);
 	cio2_vb2_return_all_buffers(q, VB2_BUF_STATE_ERROR);
 	video_device_pipeline_stop(&q->vdev);
 	pm_runtime_put(dev);
@@ -1731,6 +1758,7 @@ static int cio2_pci_probe(struct pci_dev *pci_dev,
 		return r;
 
 	mutex_init(&cio2->lock);
+	mutex_init(&cio2->hw_lock);
 
 	cio2->media_dev.dev = dev;
 	strscpy(cio2->media_dev.model, CIO2_DEVICE_NAME,
@@ -1783,6 +1811,7 @@ fail_media_device_unregister:
 	media_device_cleanup(&cio2->media_dev);
 fail_mutex_destroy:
 	mutex_destroy(&cio2->lock);
+	mutex_destroy(&cio2->hw_lock);
 	cio2_fbpt_exit_dummy(cio2);
 
 	return r;
@@ -1800,6 +1829,7 @@ static void cio2_pci_remove(struct pci_dev *pci_dev)
 	v4l2_device_unregister(&cio2->v4l2_dev);
 	media_device_cleanup(&cio2->media_dev);
 	mutex_destroy(&cio2->lock);
+	mutex_destroy(&cio2->hw_lock);
 
 	pm_runtime_forbid(&pci_dev->dev);
 	pm_runtime_get_noresume(&pci_dev->dev);

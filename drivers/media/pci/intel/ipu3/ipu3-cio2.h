@@ -381,6 +381,8 @@ struct cio2_device {
 	struct cio2_queue *chan_queue[CIO2_NUM_DMA_CHAN];
 	/* mutex to be used by video_device */
 	struct mutex lock;
+	/* serialises hw_init/hw_exit of concurrent queues */
+	struct mutex hw_lock;
 
 	unsigned int streaming;	/* number of streaming queues */
 	struct v4l2_async_notifier notifier;
