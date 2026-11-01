@@ -1254,7 +1254,7 @@ static int ct_expect_help(struct sk_buff *skb, unsigned int protoff,
 	int ret = NF_ACCEPT;
 	u16 l3num;
 
-	if (nf_ct_is_confirmed(ct))
+	if (nf_ct_is_confirmed(ct) || ct->master)
 		return NF_ACCEPT;
 
 	expect_data = nfct_help_data(ct);
