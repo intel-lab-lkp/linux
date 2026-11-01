@@ -811,12 +811,10 @@ What:		/sys/devices/system/cpu/preferred
 Date:		Sep 2026
 Contact:	Linux kernel mailing list <linux-kernel@vger.kernel.org>
 Description:
-		(RO) the list of preferred CPUs applicable in
-		paravirtualized environments.
+		(RO) the list of CPUs preferred for fair-task placement.
+		Fair tasks whose allowed CPUs contain no preferred CPU can
+		still run on active non-preferred CPUs. Other scheduling
+		classes are unaffected.
 
-		The steal governor driver dynamically adjusts this mask
-		based on observed steal time. Scheduling tasks on
-		CPUs outside of this list may lead to performance
-		degradations due to underlying physical CPU contention.
-
-		See Documentation/scheduler/sched-paravirt.rst for more details.
+		See: Documentation/ABI/testing/sysfs-devices-system-cpu-preferred;
+		     Documentation/scheduler/sched-paravirt.rst for more details.

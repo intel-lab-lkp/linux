@@ -1,0 +1,37 @@
+What:		/sys/devices/system/cpu/cpu[0-9]*/preferred
+Date:		October 2026
+Contact:	Yury Norov <yury.norov@gmail.com>
+Description:
+		Control the availability of a given CPU for fair scheduler to
+		place tasks. Reads 1 if this CPU is preferred, 0 otherwise.
+		Fair tasks whose allowed CPUs contain no preferred CPU can
+		still run on active non-preferred CPUs. Other scheduling
+		classes are unaffected.
+
+		As for the online attribute, boolean spellings such as 1/0, y/n
+		or on/off are accepted to set the preferred status of the CPU.
+
+		Removing a CPU from the preferred list and pinning a certain
+		task(s) on it provides a runtime environment similar to
+		isolcpus. Tick suppression, RCU offloading, and managed-IRQ
+		avoidance are compatible with preferred CPUs as well.
+
+		Selecting an inactive CPU, deselecting the last preferred CPU,
+		or writing an invalid boolean fails with EINVAL without changing
+		the mask. Writing the current value is a no-op. Writes across
+		all CPUs are serialized. To replace a selection, select new CPUs
+		before deselecting the old ones.
+
+		The list of preferred CPUs can be found in:
+
+			/sys/devices/system/cpu/preferred.
+
+		CPU hotplug sets the status of new active CPU as preferred, and
+		deactivated CPUs become non-preferred. Offlining the last
+		preferred CPU resets the status such that all remaining active
+		CPUs become preferred; and emits a notice in the kernel log.
+
+		This interface can be used together with automated interfaces,
+		like steal governor. All interfaces have the same priority: if
+		running in parallel, they may override each other's policy in
+		any order.

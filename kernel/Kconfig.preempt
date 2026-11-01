@@ -203,6 +203,13 @@ config PREFERRED_CPU
 	  respecting task CPU affinity. Non-preferred CPUs remain online
 	  and can still run tasks whose affinity requires it.
 
-	  See Documentation/scheduler/sched-paravirt.rst for details.
+	  Preferred CPUs can be selected manually through the per-CPU
+	  preferred sysfs attribute or managed automatically, e.g. by the
+	  steal governor to reduce CPU contention in virtual machines. All
+	  active CPUs are preferred initially.
+
+	  See Documentation/scheduler/sched-paravirt.rst and
+	  Documentation/ABI/testing/sysfs-devices-system-cpu-preferred
+	  for details.
 
 	  If unsure, say N.
