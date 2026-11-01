@@ -154,7 +154,7 @@ static __always_inline __must_check bool file_ref_put(file_ref_t *ref)
 	 * fails then we need to handle the last reference drop and
 	 * cases inside the saturation and dead zones.
 	 */
-	cnt = atomic_long_dec_return(&ref->refcnt);
+	cnt = atomic_long_dec_return_release(&ref->refcnt);
 	if (cnt >= 0)
 		return false;
 	return __file_ref_put(ref, cnt);
