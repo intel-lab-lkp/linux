@@ -831,7 +831,7 @@ int usbip_recv_xbuff(struct usbip_device *ud, struct urb *urb)
 	struct scatterlist *sg;
 	int ret = 0;
 	int recv;
-	int size;
+	unsigned int size;
 	int copy;
 	int i;
 
