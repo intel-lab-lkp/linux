@@ -25,10 +25,18 @@
 /* Number of times to attempt flashing FW */
 #define FW_FLASH_ATTEMPT_COUNT 3
 
-static int mm81x_fw_get_header(const u8 *data, Elf32_Ehdr *ehdr)
+static bool mm81x_fw_range_valid(size_t size, u32 offset, size_t length)
+{
+	return offset <= size && length <= size - offset;
+}
+
+static int mm81x_fw_get_header(const u8 *data, size_t size, Elf32_Ehdr *ehdr)
 {
 	const struct mm81x_elf32_ehdr *p =
 		(const struct mm81x_elf32_ehdr *)data;
+
+	if (size < sizeof(*p))
+		return -EINVAL;
 
 	/* Magic check */
 	if (p->e_ident[EI_MAG0] != ELFMAG0 || p->e_ident[EI_MAG1] != ELFMAG1 ||
@@ -49,35 +57,69 @@ static int mm81x_fw_get_header(const u8 *data, Elf32_Ehdr *ehdr)
 	ehdr->e_shstrndx = le16_to_cpu(p->e_shstrndx);
 	ehdr->e_entry = le32_to_cpu(p->e_entry);
 
+	if (ehdr->e_phnum &&
+	    (ehdr->e_phentsize != sizeof(struct mm81x_elf32_phdr) ||
+	     !mm81x_fw_range_valid(size, ehdr->e_phoff,
+				   (size_t)ehdr->e_phnum * ehdr->e_phentsize)))
+		return -EINVAL;
+
+	if (!ehdr->e_shnum ||
+	    ehdr->e_shentsize != sizeof(struct mm81x_elf32_shdr) ||
+	    ehdr->e_shstrndx == SHN_UNDEF || ehdr->e_shstrndx >= ehdr->e_shnum ||
+	    !mm81x_fw_range_valid(size, ehdr->e_shoff,
+				  (size_t)ehdr->e_shnum * ehdr->e_shentsize))
+		return -EINVAL;
+
 	return 0;
 }
 
-static void mm81x_fw_parse_info(struct mm81x *mors, const u8 *data, int length)
+static int mm81x_fw_parse_info(struct mm81x *mors, const u8 *data, size_t length)
 {
-	const struct mm81x_fw_info_tlv *tlv =
-		(const struct mm81x_fw_info_tlv *)data;
+	const u8 *pos = data;
+	const u8 *end = data + length;
 
-	while ((u8 *)tlv < (data + length)) {
+	while (pos < end) {
+		const struct mm81x_fw_info_tlv *tlv;
+		size_t tlv_len;
+
+		if (end - pos < sizeof(*tlv))
+			break;
+
+		tlv = (const struct mm81x_fw_info_tlv *)pos;
+		tlv_len = le16_to_cpu(tlv->length);
+		if (tlv_len > end - pos - sizeof(*tlv))
+			return -EINVAL;
+
 		switch (le16_to_cpu(tlv->type)) {
 		case MM81X_FW_INFO_TLV_BCF_ADDR:
+			if (tlv_len < sizeof(__le32))
+				return -EINVAL;
 			mors->bcf_address = get_unaligned_le32(tlv->val);
 			break;
 		default:
 			break;
 		}
-		tlv = (const struct mm81x_fw_info_tlv *)((u8 *)tlv +
-							 le16_to_cpu(
-								 tlv->length) +
-							 sizeof(*tlv));
+
+		pos += sizeof(*tlv) + tlv_len;
 	}
+
+	return 0;
 }
 
-static int mm81x_fw_get_section_header(const u8 *data, Elf32_Ehdr *ehdr,
-				       Elf32_Shdr *shdr, int i)
+static int mm81x_fw_get_section_header(const u8 *data, size_t size,
+				       Elf32_Ehdr *ehdr, Elf32_Shdr *shdr, int i)
 {
-	const struct mm81x_elf32_shdr *p =
-		(void *)(data + ehdr->e_shoff + (i * ehdr->e_shentsize));
+	const struct mm81x_elf32_shdr *p;
+	size_t offset;
 
+	if (i < 0 || i >= ehdr->e_shnum)
+		return -EINVAL;
+
+	offset = ehdr->e_shoff + (size_t)i * ehdr->e_shentsize;
+	if (!mm81x_fw_range_valid(size, offset, sizeof(*p)))
+		return -EINVAL;
+
+	p = (const void *)(data + offset);
 	shdr->sh_name = le32_to_cpu(p->sh_name);
 	shdr->sh_type = le32_to_cpu(p->sh_type);
 	shdr->sh_offset = le32_to_cpu(p->sh_offset);
@@ -86,6 +128,22 @@ static int mm81x_fw_get_section_header(const u8 *data, Elf32_Ehdr *ehdr,
 	shdr->sh_flags = le32_to_cpu(p->sh_flags);
 
 	return 0;
+}
+
+static const char *mm81x_fw_get_section_name(const u8 *data,
+					     const Elf32_Shdr *strtab,
+					     const Elf32_Shdr *shdr)
+{
+	const char *name;
+
+	if (!strtab->sh_size || shdr->sh_name >= strtab->sh_size)
+		return NULL;
+
+	name = (const char *)data + strtab->sh_offset + shdr->sh_name;
+	if (!memchr(name, '\0', strtab->sh_size - shdr->sh_name))
+		return NULL;
+
+	return name;
 }
 
 static int mm81x_fw_set_boot_addr(struct mm81x *mors, uint32_t addr)
@@ -101,88 +159,119 @@ static int mm81x_fw_set_boot_addr(struct mm81x *mors, uint32_t addr)
 
 static int mm81x_fw_load_fw(struct mm81x *mors, const struct firmware *fw)
 {
-	int i;
-	int ret = 0;
 	Elf32_Ehdr ehdr;
 	Elf32_Phdr phdr;
 	Elf32_Shdr shdr;
 	Elf32_Shdr sh_strtab;
-	const char *sh_strs;
+	size_t fw_size_rounded;
+	u8 *fw_buf;
+	int i;
+	int ret;
 
-	u8 *fw_buf = devm_kmalloc(mors->dev, ROUND_BYTES_TO_WORD(fw->size),
-				  GFP_KERNEL);
+	if (fw->size > U32_MAX - 3)
+		return -EFBIG;
 
+	fw_size_rounded = ROUND_BYTES_TO_WORD(fw->size);
+	fw_buf = devm_kmalloc(mors->dev, fw_size_rounded, GFP_KERNEL);
 	if (!fw_buf)
 		return -ENOMEM;
 
-	if (mm81x_fw_get_header(fw->data, &ehdr)) {
+	ret = mm81x_fw_get_header(fw->data, fw->size, &ehdr);
+	if (ret) {
 		dev_err(mors->dev, "Wrong file format");
-		return -EINVAL;
+		goto err_free;
 	}
 
-	if (mm81x_fw_get_section_header(fw->data, &ehdr, &sh_strtab,
-					ehdr.e_shstrndx)) {
-		dev_err(mors->dev, "Invalid firmware. Missing string table");
-		return -ENOENT;
+	ret = mm81x_fw_get_section_header(fw->data, fw->size, &ehdr,
+					  &sh_strtab, ehdr.e_shstrndx);
+	if (ret || sh_strtab.sh_type != SHT_STRTAB ||
+	    !mm81x_fw_range_valid(fw->size, sh_strtab.sh_offset,
+				  sh_strtab.sh_size)) {
+		dev_err(mors->dev, "Invalid firmware string table");
+		ret = -EINVAL;
+		goto err_free;
 	}
 
-	sh_strs = (const char *)fw->data + sh_strtab.sh_offset;
+	for (i = 0; i < ehdr.e_shnum; i++) {
+		const char *name;
+
+		ret = mm81x_fw_get_section_header(fw->data, fw->size, &ehdr,
+						  &shdr, i);
+		if (ret)
+			goto err_free;
+
+		if (!mm81x_fw_range_valid(fw->size, shdr.sh_offset,
+					  shdr.sh_size))
+			goto invalid;
+
+		name = mm81x_fw_get_section_name(fw->data, &sh_strtab, &shdr);
+		if (!name)
+			goto invalid;
+
+		if (!strcmp(name, ".fw_info")) {
+			ret = mm81x_fw_parse_info(mors, fw->data + shdr.sh_offset,
+						  shdr.sh_size);
+			if (ret)
+				goto err_free;
+		}
+	}
 
 	for (i = 0; i < ehdr.e_phnum; i++) {
+		const struct mm81x_elf32_phdr *p;
+		size_t offset = ehdr.e_phoff + (size_t)i * ehdr.e_phentsize;
+		size_t padded_size;
+		u32 address;
 		int status;
-		int address;
-		const struct mm81x_elf32_phdr *p =
-			(void *)(fw->data + ehdr.e_phoff +
-				 i * ehdr.e_phentsize);
 
+		p = (const void *)(fw->data + offset);
 		phdr.p_type = le32_to_cpu(p->p_type);
 		phdr.p_offset = le32_to_cpu(p->p_offset);
 		phdr.p_paddr = le32_to_cpu(p->p_paddr);
 		phdr.p_filesz = le32_to_cpu(p->p_filesz);
 		phdr.p_memsz = le32_to_cpu(p->p_memsz);
 
-		address = phdr.p_paddr;
-
 		if (phdr.p_type != PT_LOAD || !phdr.p_memsz)
 			continue;
+		if (phdr.p_filesz > phdr.p_memsz)
+			goto invalid;
+		if (!phdr.p_filesz || !phdr.p_offset)
+			continue;
+		if (!mm81x_fw_range_valid(fw->size, phdr.p_offset,
+					  phdr.p_filesz))
+			goto invalid;
 
-		if (phdr.p_filesz && phdr.p_offset &&
-		    (phdr.p_offset + phdr.p_filesz) < fw->size) {
-			u32 padded_size = ROUND_BYTES_TO_WORD(phdr.p_filesz);
+		padded_size = ROUND_BYTES_TO_WORD(phdr.p_filesz);
+		if (padded_size > fw_size_rounded || padded_size > INT_MAX)
+			goto invalid;
 
-			memcpy(fw_buf, fw->data + phdr.p_offset, padded_size);
-			/* Set padding to 0xff */
-			memset(fw_buf + phdr.p_filesz, 0xff,
-			       padded_size - phdr.p_filesz);
-			mm81x_claim_bus(mors);
-			status = mm81x_dm_write(mors, address, fw_buf,
-						padded_size);
-			mm81x_release_bus(mors);
-			if (status) {
-				ret = -EIO;
-				break;
-			}
+		memcpy(fw_buf, fw->data + phdr.p_offset, phdr.p_filesz);
+		memset(fw_buf + phdr.p_filesz, 0xff,
+		       padded_size - phdr.p_filesz);
+		address = phdr.p_paddr;
+		mm81x_claim_bus(mors);
+		status = mm81x_dm_write(mors, address, fw_buf, padded_size);
+		mm81x_release_bus(mors);
+		if (status) {
+			ret = -EIO;
+			goto err_free;
 		}
 	}
 
-	for (i = 0; i < ehdr.e_shnum; i++) {
-		if (mm81x_fw_get_section_header(fw->data, &ehdr, &shdr, i))
-			continue;
-
-		/* This is the firmware info. Parse it */
-		if (!strncmp(sh_strs + shdr.sh_name, ".fw_info",
-			     sizeof(".fw_info")))
-			mm81x_fw_parse_info(mors, fw->data + shdr.sh_offset,
-					    shdr.sh_size);
+	if (ehdr.e_entry) {
+		ret = mm81x_fw_set_boot_addr(mors, ehdr.e_entry);
+		if (ret)
+			goto err_free;
 	}
 
-	if (ehdr.e_entry)
-		ret = mm81x_fw_set_boot_addr(mors, ehdr.e_entry);
+	ret = 0;
+	goto err_free;
 
+invalid:
+	ret = -EINVAL;
+err_free:
 	devm_kfree(mors->dev, fw_buf);
 	return ret;
 }
-
 static int __mm81x_fw_load_bcf(struct mm81x *mors, unsigned int addr,
 			       const void *src, size_t src_len, u8 *scratch,
 			       size_t scratch_cap)
@@ -209,93 +298,126 @@ static int __mm81x_fw_load_bcf(struct mm81x *mors, unsigned int addr,
 static int mm81x_fw_load_bcf(struct mm81x *mors, const struct firmware *bcf,
 			     unsigned int bcf_address)
 {
-	int i, ret = 0;
-	size_t reg_prefix_len, cfg_len_rounded = 0, reg_len_rounded;
+	const char *reg_prefix = ".regdom_";
+	const u8 *cfg_src = NULL;
+	const u8 *reg_src = NULL;
+	const char *reg_name = NULL;
+	size_t bcf_size_rounded;
+	size_t reg_prefix_len;
+	size_t cfg_len = 0;
+	size_t reg_len = 0;
+	size_t cfg_len_rounded;
+	size_t reg_len_rounded;
 	Elf32_Ehdr ehdr;
-	Elf32_Shdr shdr, sh_strtab;
-	const char *sh_strs, *reg_prefix = ".regdom_", *reg_src;
-	size_t reg_len;
+	Elf32_Shdr shdr;
+	Elf32_Shdr sh_strtab;
 	u8 *bcf_buf;
+	int i;
+	int ret;
 
-	bcf_buf = devm_kmalloc(mors->dev, ROUND_BYTES_TO_WORD(bcf->size),
-			       GFP_KERNEL);
+	if (bcf->size > U32_MAX - 3)
+		return -EFBIG;
+
+	bcf_size_rounded = ROUND_BYTES_TO_WORD(bcf->size);
+	bcf_buf = devm_kmalloc(mors->dev, bcf_size_rounded, GFP_KERNEL);
 	if (!bcf_buf)
 		return -ENOMEM;
 
-	if (mm81x_fw_get_header(bcf->data, &ehdr)) {
+	ret = mm81x_fw_get_header(bcf->data, bcf->size, &ehdr);
+	if (ret) {
 		dev_err(mors->dev, "Wrong file format");
+		goto out_free;
+	}
+
+	ret = mm81x_fw_get_section_header(bcf->data, bcf->size, &ehdr,
+					  &sh_strtab, ehdr.e_shstrndx);
+	if (ret || sh_strtab.sh_type != SHT_STRTAB ||
+	    !mm81x_fw_range_valid(bcf->size, sh_strtab.sh_offset,
+				  sh_strtab.sh_size)) {
+		dev_err(mors->dev, "Invalid BCF string table");
 		ret = -EINVAL;
 		goto out_free;
 	}
 
-	if (mm81x_fw_get_section_header(bcf->data, &ehdr, &sh_strtab,
-					ehdr.e_shstrndx)) {
-		dev_err(mors->dev, "Invalid BCF - missing string table");
-		ret = -ENOENT;
-		goto out_free;
-	}
-
-	sh_strs = (const char *)bcf->data + sh_strtab.sh_offset;
 	reg_prefix_len = strlen(reg_prefix);
 
 	for (i = 0; i < ehdr.e_shnum; i++) {
-		if (mm81x_fw_get_section_header(bcf->data, &ehdr, &shdr, i))
-			continue;
-		if (strcmp(sh_strs + shdr.sh_name, ".board_config"))
-			continue;
+		const char *name;
+		size_t name_len;
 
-		cfg_len_rounded = ROUND_BYTES_TO_WORD(shdr.sh_size);
-		dev_dbg(mors->dev,
-			"Write BCF board_config - addr 0x%x size %zu",
-			bcf_address, cfg_len_rounded);
-
-		ret = __mm81x_fw_load_bcf(mors, bcf_address,
-					  bcf->data + shdr.sh_offset,
-					  shdr.sh_size, bcf_buf,
-					  ROUND_BYTES_TO_WORD(bcf->size));
+		ret = mm81x_fw_get_section_header(bcf->data, bcf->size, &ehdr,
+						  &shdr, i);
 		if (ret)
 			goto out_free;
 
-		bcf_address += cfg_len_rounded;
-		break;
+		if (!mm81x_fw_range_valid(bcf->size, shdr.sh_offset,
+					  shdr.sh_size)) {
+			ret = -EINVAL;
+			goto out_free;
+		}
+
+		name = mm81x_fw_get_section_name(bcf->data, &sh_strtab, &shdr);
+		if (!name) {
+			ret = -EINVAL;
+			goto out_free;
+		}
+
+		if (!strcmp(name, ".board_config")) {
+			if (!cfg_src) {
+				cfg_src = bcf->data + shdr.sh_offset;
+				cfg_len = shdr.sh_size;
+			}
+			continue;
+		}
+
+		name_len = strnlen(name, sh_strtab.sh_size - shdr.sh_name);
+		if (name_len < reg_prefix_len + 2 ||
+		    strncmp(name, reg_prefix, reg_prefix_len) ||
+		    strncmp(name + reg_prefix_len, mors->country, 2))
+			continue;
+
+		if (!reg_src) {
+			reg_src = bcf->data + shdr.sh_offset;
+			reg_len = shdr.sh_size;
+			reg_name = name;
+		}
 	}
 
-	ret = -EINVAL;
-	for (; i < ehdr.e_shnum; i++) {
-		if (mm81x_fw_get_section_header(bcf->data, &ehdr, &shdr, i))
-			continue;
-		if (strncmp(sh_strs + shdr.sh_name, reg_prefix, reg_prefix_len))
-			continue;
-		if (strncmp(sh_strs + shdr.sh_name + reg_prefix_len,
-			    mors->country, 2))
-			continue;
-
-		reg_src = bcf->data + shdr.sh_offset;
-		reg_len = shdr.sh_size;
-		dev_dbg(mors->dev, "Write BCF %s - addr 0x%x size %zu",
-			sh_strs + shdr.sh_name, bcf_address,
-			ROUND_BYTES_TO_WORD(reg_len));
-		ret = 0;
-		break;
-	}
-
-	if (ret)
+	if (!cfg_src || !cfg_len || !reg_src || !reg_len) {
+		ret = -EINVAL;
 		goto out_free;
+	}
 
+	cfg_len_rounded = ROUND_BYTES_TO_WORD(cfg_len);
 	reg_len_rounded = ROUND_BYTES_TO_WORD(reg_len);
-	if ((cfg_len_rounded + reg_len_rounded) > BCF_DATABASE_SIZE) {
+	if (cfg_len_rounded > U32_MAX ||
+	    (cfg_len_rounded + reg_len_rounded) > BCF_DATABASE_SIZE) {
 		ret = -EFBIG;
 		goto out_free;
 	}
 
-	ret = __mm81x_fw_load_bcf(mors, bcf_address, reg_src, reg_len, bcf_buf,
-				  ROUND_BYTES_TO_WORD(bcf->size));
+	dev_dbg(mors->dev, "Write BCF board_config - addr 0x%x size %zu",
+		bcf_address, cfg_len_rounded);
+	ret = __mm81x_fw_load_bcf(mors, bcf_address, cfg_src, cfg_len,
+				  bcf_buf, bcf_size_rounded);
+	if (ret)
+		goto out_free;
+
+	if (bcf_address > U32_MAX - cfg_len_rounded) {
+		ret = -EFBIG;
+		goto out_free;
+	}
+	bcf_address += cfg_len_rounded;
+
+	dev_dbg(mors->dev, "Write BCF %s - addr 0x%x size %zu",
+		reg_name, bcf_address, reg_len_rounded);
+	ret = __mm81x_fw_load_bcf(mors, bcf_address, reg_src, reg_len,
+				  bcf_buf, bcf_size_rounded);
 
 out_free:
 	devm_kfree(mors->dev, bcf_buf);
 	return ret;
 }
-
 static void mm81x_fw_clear_aon(struct mm81x *mors)
 {
 	int idx;
