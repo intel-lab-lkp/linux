@@ -701,15 +701,16 @@ int tb_port_reset(struct tb_port *port)
 	return tb_lc_reset_port(port);
 }
 
-/*
+/**
  * tb_init_port() - initialize a port
+ * @port: Port to initialize
  *
- * This is a helper method for tb_switch_alloc. Does not check or initialize
+ * This is a helper method for tb_switch_add(). Does not check or initialize
  * any downstream switches.
  *
  * Return: %0 on success, negative errno otherwise.
  */
-static int tb_init_port(struct tb_port *port)
+int tb_init_port(struct tb_port *port)
 {
 	int res;
 	int cap;

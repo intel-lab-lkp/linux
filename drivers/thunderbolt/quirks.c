@@ -65,6 +65,38 @@ static void quirk_stuck_pending(struct tb_switch *sw)
 	}
 }
 
+/*
+ * The DROM of the Dell TB16 cable module marks adapter 8 as disabled
+ * even though it is the DP OUT adapter wired to the dock's full size
+ * DisplayPort and VGA connectors. Enable it so that the software
+ * connection manager can tunnel DisplayPort to it.
+ */
+static void quirk_dell_tb16_dp_out(struct tb_switch *sw)
+{
+	struct tb_port *port;
+	u32 type;
+
+	if (sw->config.max_port_number < 8)
+		return;
+
+	port = &sw->ports[8];
+	if (!port->disabled)
+		return;
+
+	if (tb_port_read(port, &type, TB_CFG_PORT, 2, 1))
+		return;
+	if ((type & 0xffffff) != TB_TYPE_DP_HDMI_OUT)
+		return;
+
+	port->disabled = false;
+	if (tb_init_port(port)) {
+		port->disabled = true;
+		return;
+	}
+
+	tb_port_info(port, "enabling DP OUT adapter disabled in DROM\n");
+}
+
 struct tb_quirk {
 	u16 hw_vendor_id;
 	u16 hw_device_id;
@@ -77,6 +109,9 @@ static const struct tb_quirk tb_quirks[] = {
 	/* Dell WD19TB supports self-authentication on unplug */
 	{ 0x0000, 0x0000, 0x00d4, 0xb070, quirk_force_power_link },
 	{ 0x0000, 0x0000, 0x00d4, 0xb071, quirk_force_power_link },
+	/* Dell TB16 cable module DROM hides the second DP OUT adapter */
+	{ 0x8086, PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_4C_BRIDGE, 0x00d4, 0xb051,
+		  quirk_dell_tb16_dp_out },
 
 	/* Intel Titan Ridge CLx is unstable on early firmware versions */
 	{ 0x8086, PCI_DEVICE_ID_INTEL_TITAN_RIDGE_DD_BRIDGE, 0x0000, 0x0000,
