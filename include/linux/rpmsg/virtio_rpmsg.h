@@ -23,6 +23,7 @@
  *
  * @version:	version of this structure, currently %RPMSG_VDEV_CONFIG_V1.
  * @size:	size of this structure in bytes.
+ * @reserved:	padding, reserved for future usage.
  * @txbuf_size:	Tx buf size from remote's view. For Linux this is rx buf size.
  * @rxbuf_size:	Rx buf size from remote's view. For Linux this is tx buf size.
  *
@@ -33,6 +34,7 @@
 struct virtio_rpmsg_config {
 	u8 version;
 	__virtio16 size;
+	u8 reserved;
 	/* The tx/rx individual buffer size (if VIRTIO_RPMSG_F_BUFSZ) */
 	__virtio32 txbuf_size;
 	__virtio32 rxbuf_size;
