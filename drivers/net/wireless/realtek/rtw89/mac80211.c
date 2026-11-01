@@ -269,6 +269,18 @@ static void rtw89_ops_remove_interface(struct ieee80211_hw *hw,
 	rtw89_vif_unset_link(rtwvif, RTW89_VIF_IDLE_LINK_ID);
 
 bottom:
+	/* If mac80211 removes the interface while its links still have channel
+	 * contexts, rtw89_chanctx_ops_unassign_vif() has not taken it off the
+	 * active list. Do it here: add_interface re-initializes mgnt_entry, and
+	 * an entry re-initialized while still linked makes every walk of the
+	 * active list loop forever.
+	 */
+	if (!list_empty(&rtwvif->mgnt_entry)) {
+		rtw89_warn(rtwdev, "%s: interface still in the active list\n",
+			   __func__);
+		list_del_init(&rtwvif->mgnt_entry);
+	}
+
 	list_del_init(&rtwvif->list);
 	rtw89_core_release_bit_map(rtwdev->hw_port, port);
 	rtw89_release_mac_id(rtwdev, macid);
