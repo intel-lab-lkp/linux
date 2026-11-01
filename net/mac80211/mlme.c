@@ -10838,6 +10838,25 @@ void ieee80211_mgd_stop(struct ieee80211_sub_if_data *sdata)
 	wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
 				  &ifmgd->uhr_omp.status_work);
 
+	/*
+	 * As in ieee80211_mgd_quiesce(): cfg80211 cannot abort an ongoing
+	 * association when it disconnects on NETDEV_GOING_DOWN, so the
+	 * association response may still have been processed before we got
+	 * here. Deauthenticate if the association succeeded, rather than
+	 * remove the interface from the driver with the AP station, links
+	 * and channel contexts still in place.
+	 */
+	if (ifmgd->associated) {
+		u8 bssid[ETH_ALEN];
+		struct cfg80211_deauth_request req = {
+			.reason_code = WLAN_REASON_DEAUTH_LEAVING,
+			.bssid = bssid,
+		};
+
+		memcpy(bssid, sdata->vif.cfg.ap_addr, ETH_ALEN);
+		ieee80211_mgd_deauth(sdata, &req);
+	}
+
 	if (ifmgd->assoc_data)
 		ieee80211_destroy_assoc_data(sdata, ASSOC_TIMEOUT, NULL);
 	if (ifmgd->auth_data)
