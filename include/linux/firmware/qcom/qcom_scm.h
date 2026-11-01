@@ -6,6 +6,7 @@
 #define __QCOM_SCM_H
 
 #include <linux/err.h>
+#include <linux/list.h>
 #include <linux/types.h>
 #include <linux/cpumask.h>
 
@@ -167,6 +168,39 @@ int qcom_scm_shm_bridge_create(u64 pfn_and_ns_perm_flags,
 			       u64 ns_vmids, u64 *handle);
 int qcom_scm_shm_bridge_delete(u64 handle);
 
+/**
+ * enum qcom_scm_qseecom_listener_status - Return status for listener services
+ * @QSEECOM_LISTENER_SUCCESS: Request processed, shared buffer contains response
+ * @QSEECOM_LISTENER_FAILURE: Failed to process request
+ */
+enum qcom_scm_qseecom_listener_status {
+	QSEECOM_LISTENER_SUCCESS	= 0,
+	QSEECOM_LISTENER_FAILURE	= 1,
+};
+
+/**
+ * struct qcom_scm_qseecom_listener - QSEECOM normal-world listener descriptor
+ * @id:      Unique identifier agreed upon with the target TA
+ * @sb:      Shared memory buffer mapped to TrustZone. Must remain valid
+ *           for as long as the listener is registered, and lie entirely
+ *           below 4 GiB, like the images passed to
+ *           qcom_scm_qseecom_app_load().
+ * @sb_len:  Size of @sb in bytes
+ * @service: Callback invoked to handle normal-world requests
+ * @node:    Internal list entry
+ *
+ * Context: @service is called with qcom_scm_qseecom_call_lock held. It must not
+ * invoke any SCM/QSEECOM functions (which would deadlock) and must not perform
+ * unbounded sleep.
+ */
+struct qcom_scm_qseecom_listener {
+	u32 id;
+	void *sb;
+	size_t sb_len;
+	int (*service)(struct qcom_scm_qseecom_listener *listener);
+	struct list_head node;
+};
+
 #ifdef CONFIG_QCOM_QSEECOM
 
 int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
@@ -175,6 +209,8 @@ int qcom_scm_qseecom_app_load(void *img, size_t mdt_len, size_t img_len,
 int qcom_scm_qseecom_app_shutdown(u32 app_id);
 int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 			      void *rsp, size_t rsp_size);
+int qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener);
+int qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener);
 
 #else /* CONFIG_QCOM_QSEECOM */
 
@@ -197,6 +233,18 @@ static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
 static inline int qcom_scm_qseecom_app_send(u32 app_id,
 					    void *req, size_t req_size,
 					    void *rsp, size_t rsp_size)
+{
+	return -EINVAL;
+}
+
+static inline int
+qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener)
+{
+	return -EINVAL;
+}
+
+static inline int
+qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener)
 {
 	return -EINVAL;
 }
