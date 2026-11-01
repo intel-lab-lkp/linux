@@ -43,9 +43,9 @@ config FSL_HV_MANAGER
 
 config STEAL_GOVERNOR
 	tristate "Dynamic vCPU management based on steal time"
-	depends on PARAVIRT && SMP
+	depends on SMP
 	select PREFERRED_CPU
-	default m
+	default m if PARAVIRT
 	help
 	  This driver helps to reduce the steal time in paravirtualized
 	  environments, thereby reducing vCPU preemption costs.
@@ -54,6 +54,10 @@ config STEAL_GOVERNOR
 	  on the steal time when steal_governor driver is enabled,
 	  preferred CPUs could become subset of active CPUs.
 	  More details are at: Documentation/driver-api/steal-governor.rst
+
+	  It doesn't depend on config PARAVIRT because certain architectures
+	  like LPAR on s390 don't enable PARAVIRT for their hardware assisted
+	  virtualization, while providing steal time accounting.
 
 	  It is recommended to build it as module and load the module
 	  to enable it.
