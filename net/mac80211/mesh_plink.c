@@ -430,6 +430,10 @@ static void mesh_sta_info_init(struct ieee80211_sub_if_data *sdata,
 	struct ieee80211_supported_band *sband;
 	u32 rates, changed = 0;
 	enum ieee80211_sta_rx_bandwidth bw = sta->sta.deflink.bandwidth;
+	struct ieee80211_sta_vht_cap vht_cap;
+	struct ieee80211_sta_he_cap he_cap;
+	struct ieee80211_sta_eht_cap eht_cap;
+	u8 rx_nss;
 
 	sband = ieee80211_get_sband(sdata);
 	if (!sband)
@@ -449,6 +453,11 @@ static void mesh_sta_info_init(struct ieee80211_sub_if_data *sdata,
 	if (sta->sta.deflink.supp_rates[sband->band] != rates)
 		changed |= IEEE80211_RC_SUPP_RATES_CHANGED;
 	sta->sta.deflink.supp_rates[sband->band] = rates;
+
+	memcpy(&vht_cap, &sta->sta.deflink.vht_cap, sizeof(vht_cap));
+	memcpy(&he_cap, &sta->sta.deflink.he_cap, sizeof(he_cap));
+	memcpy(&eht_cap, &sta->sta.deflink.eht_cap, sizeof(eht_cap));
+	rx_nss = sta->sta.deflink.rx_nss;
 
 	if (ieee80211_ht_cap_ie_to_sta_ht_cap(sdata, &sband->ht_cap,
 					      elems->ht_cap_elem,
@@ -473,6 +482,14 @@ static void mesh_sta_info_init(struct ieee80211_sub_if_data *sdata,
 	ieee80211_sta_init_nss_bw_capa(&sta->deflink,
 				       &sdata->deflink.conf->chanreq.oper);
 
+	if (memcmp(&vht_cap, &sta->sta.deflink.vht_cap, sizeof(vht_cap)) ||
+	    memcmp(&he_cap, &sta->sta.deflink.he_cap, sizeof(he_cap)) ||
+	    memcmp(&eht_cap, &sta->sta.deflink.eht_cap, sizeof(eht_cap)))
+		changed |= IEEE80211_RC_SUPP_RATES_CHANGED;
+
+	if (sta->sta.deflink.rx_nss != rx_nss)
+		changed |= IEEE80211_RC_NSS_CHANGED;
+
 	if (bw != sta->sta.deflink.bandwidth)
 		changed |= IEEE80211_RC_BW_CHANGED;
 
@@ -485,11 +502,20 @@ static void mesh_sta_info_init(struct ieee80211_sub_if_data *sdata,
 		sta->sta.deflink.bandwidth = IEEE80211_STA_RX_BW_20;
 	}
 
-	/* FIXME: this check is wrong without SW rate control */
-	if (!test_sta_flag(sta, WLAN_STA_RATE_CONTROL))
-		rate_control_rate_init(&sta->deflink);
-	else
+	if (test_sta_flag(sta, WLAN_STA_RATE_CONTROL)) {
 		rate_control_rate_update(local, sband, &sta->deflink, changed);
+		goto out;
+	}
+
+	/* WLAN_STA_RATE_CONTROL is never set with hardware rate control, so
+	 * tell the driver about changed capabilities of an uploaded station,
+	 * e.g. of a peer that rejoined. As in IBSS, report them as changed
+	 * supported rates.
+	 */
+	rate_control_rate_init(&sta->deflink);
+	if (changed && sta->uploaded)
+		drv_link_sta_rc_update(local, sdata, &sta->sta.deflink,
+				       changed | IEEE80211_RC_SUPP_RATES_CHANGED);
 out:
 	spin_unlock_bh(&sta->mesh->plink_lock);
 }
