@@ -746,15 +746,58 @@ static void block_group_err(const struct extent_buffer *eb, int slot,
 	va_end(args);
 }
 
+/*
+ * The common btrfs_chunk::type and btrfs_block_group_item::flags validation.
+ *
+ * Unfortunately due to the error message helper differences, we will not output
+ * the detailed reasons for the invalid type.
+ *
+ * Furthermore, at the chunk validation time, the fs is not fully initialized,
+ * we have to pass a incompat_flags for extra validation.
+ */
+static bool is_chunk_type_valid(u64 type, u64 incompat_flags)
+{
+	const bool remapped = (type & BTRFS_BLOCK_GROUP_REMAPPED);
+	const bool support_remap = incompat_flags & BTRFS_FEATURE_INCOMPAT_REMAP_TREE;
+	const bool support_mixed = incompat_flags & BTRFS_FEATURE_INCOMPAT_MIXED_GROUPS;
+	const bool is_mixed = (type & BTRFS_BLOCK_GROUP_TYPE_MASK) ==
+			      (BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_METADATA);
+
+	if (unlikely(type & ~BTRFS_BLOCK_GROUP_VALID))
+		return false;
+	if (unlikely(!support_remap && (remapped ||
+					(type & BTRFS_BLOCK_GROUP_METADATA_REMAP))))
+		return false;
+
+	/* Invalid REMAPPED flag for remap tree or system chunks. */
+	if (unlikely(remapped && (type & (BTRFS_BLOCK_GROUP_METADATA_REMAP |
+					  BTRFS_BLOCK_GROUP_SYSTEM))))
+		return false;
+
+	if (unlikely(!support_mixed && is_mixed))
+		return false;
+
+	/* One and only one TYPE bit must be set, or mixed. */
+	if (unlikely(!has_single_bit_set(type & BTRFS_BLOCK_GROUP_TYPE_MASK) &&
+		     !is_mixed))
+		return false;
+
+	/* One and only one PROFILE bit must be set, or SINGLE (no bit set). */
+	if (unlikely(!has_single_bit_set(type & BTRFS_BLOCK_GROUP_PROFILE_MASK) &&
+		     (type & BTRFS_BLOCK_GROUP_PROFILE_MASK) != 0))
+		return false;
+	return true;
+}
+
 static int check_block_group_item(struct extent_buffer *leaf,
 				  struct btrfs_key *key, int slot)
 {
 	struct btrfs_fs_info *fs_info = leaf->fs_info;
 	struct btrfs_block_group_item bgi;
 	u32 item_size = btrfs_item_size(leaf, slot);
+	const u64 incompat = btrfs_super_incompat_flags(fs_info->super_copy);
 	u64 chunk_objectid;
 	u64 flags;
-	u64 type;
 	size_t exp_size;
 
 	/*
@@ -813,49 +856,10 @@ static int check_block_group_item(struct extent_buffer *leaf,
 	}
 
 	flags = btrfs_stack_block_group_flags(&bgi);
-	if (unlikely(hweight64(flags & BTRFS_BLOCK_GROUP_PROFILE_MASK) > 1)) {
+	if (unlikely(!is_chunk_type_valid(flags, incompat))) {
 		block_group_err(leaf, slot,
-"invalid profile flags, have 0x%llx (%lu bits set) expect no more than 1 bit set",
-			flags & BTRFS_BLOCK_GROUP_PROFILE_MASK,
-			hweight64(flags & BTRFS_BLOCK_GROUP_PROFILE_MASK));
-		return -EUCLEAN;
-	}
-
-	if (unlikely(flags & BTRFS_BLOCK_GROUP_METADATA_REMAP &&
-		     !btrfs_fs_incompat(fs_info, REMAP_TREE))) {
-		block_group_err(leaf, slot,
-"invalid flags, have 0x%llx (METADATA_REMAP flag set) but no remap-tree incompat flag",
-				flags);
-		return -EUCLEAN;
-	}
-
-	type = flags & BTRFS_BLOCK_GROUP_TYPE_MASK;
-	if (unlikely(type != BTRFS_BLOCK_GROUP_DATA &&
-		     type != BTRFS_BLOCK_GROUP_METADATA &&
-		     type != BTRFS_BLOCK_GROUP_SYSTEM &&
-		     type != BTRFS_BLOCK_GROUP_METADATA_REMAP &&
-		     type != (BTRFS_BLOCK_GROUP_METADATA |
-			      BTRFS_BLOCK_GROUP_DATA))) {
-		block_group_err(leaf, slot,
-"invalid type, have 0x%llx (%lu bits set) expect either 0x%llx, 0x%llx, 0x%llx, 0x%llx or 0x%llx",
-			type, hweight64(type),
-			BTRFS_BLOCK_GROUP_DATA, BTRFS_BLOCK_GROUP_METADATA,
-			BTRFS_BLOCK_GROUP_SYSTEM, BTRFS_BLOCK_GROUP_METADATA_REMAP,
-			BTRFS_BLOCK_GROUP_METADATA | BTRFS_BLOCK_GROUP_DATA);
-		return -EUCLEAN;
-	}
-
-	if (unlikely(!btrfs_fs_incompat(fs_info, REMAP_TREE) &&
-		     type == BTRFS_BLOCK_GROUP_METADATA_REMAP)) {
-		block_group_err(leaf, slot,
-		"invalid type, METADATA_REMAP set but REMAP_TREE incompat flag not set");
-		return -EUCLEAN;
-	}
-
-	if (unlikely(!btrfs_fs_incompat(fs_info, REMAP_TREE) &&
-		     flags & BTRFS_BLOCK_GROUP_REMAPPED)) {
-		block_group_err(leaf, slot,
-		"invalid flags, REMAPPED set but REMAP_TREE incompat flag not set");
+		"invalid block group flags 0x%llx with super incompat features 0x%llx",
+				flags, incompat);
 		return -EUCLEAN;
 	}
 
@@ -976,9 +980,8 @@ int btrfs_check_chunk_valid(const struct btrfs_fs_info *fs_info,
 	u16 num_stripes;
 	u16 sub_stripes;
 	u64 type;
-	u64 features;
+	const u64 features = btrfs_super_incompat_flags(fs_info->super_copy);
 	u32 chunk_sector_size;
-	bool mixed = false;
 	bool remapped;
 	int raid_index;
 	int nparity;
@@ -1004,6 +1007,12 @@ int btrfs_check_chunk_valid(const struct btrfs_fs_info *fs_info,
 	nparity = btrfs_raid_array[raid_index].nparity;
 	remapped = (type & BTRFS_BLOCK_GROUP_REMAPPED);
 
+	if (unlikely(!is_chunk_type_valid(type, features))) {
+		chunk_err(fs_info, leaf, chunk, logical,
+			  "invalid chunk type 0x%llx with incompat features 0x%llx",
+			  type, features);
+		return -EUCLEAN;
+	}
 	if (unlikely(!remapped && !num_stripes)) {
 		chunk_err(fs_info, leaf, chunk, logical,
 			  "invalid chunk num_stripes, have %u", num_stripes);
@@ -1075,62 +1084,6 @@ int btrfs_check_chunk_valid(const struct btrfs_fs_info *fs_info,
 		chunk_err(fs_info, leaf, chunk, logical,
 			  "chunk length too large: have %llu limit %llu",
 			  length, SZ_256G);
-		return -EUCLEAN;
-	}
-	if (unlikely(type & ~BTRFS_BLOCK_GROUP_VALID)) {
-		chunk_err(fs_info, leaf, chunk, logical,
-			  "unrecognized chunk type: 0x%llx",
-			  type & ~BTRFS_BLOCK_GROUP_VALID);
-		return -EUCLEAN;
-	}
-
-	if (unlikely(!has_single_bit_set(type & BTRFS_BLOCK_GROUP_PROFILE_MASK) &&
-		     (type & BTRFS_BLOCK_GROUP_PROFILE_MASK) != 0)) {
-		chunk_err(fs_info, leaf, chunk, logical,
-		"invalid chunk profile flag: 0x%llx, expect 0 or 1 bit set",
-			  type & BTRFS_BLOCK_GROUP_PROFILE_MASK);
-		return -EUCLEAN;
-	}
-	if (unlikely((type & BTRFS_BLOCK_GROUP_TYPE_MASK) == 0)) {
-		chunk_err(fs_info, leaf, chunk, logical,
-	"missing chunk type flag, have 0x%llx one bit must be set in 0x%llx",
-			  type, BTRFS_BLOCK_GROUP_TYPE_MASK);
-		return -EUCLEAN;
-	}
-
-	if (unlikely((type & BTRFS_BLOCK_GROUP_SYSTEM) &&
-		     (type & (BTRFS_BLOCK_GROUP_METADATA |
-			      BTRFS_BLOCK_GROUP_DATA)))) {
-		chunk_err(fs_info, leaf, chunk, logical,
-			  "system chunk with data or metadata type: 0x%llx",
-			  type);
-		return -EUCLEAN;
-	}
-
-	features = btrfs_super_incompat_flags(fs_info->super_copy);
-	if (features & BTRFS_FEATURE_INCOMPAT_MIXED_GROUPS)
-		mixed = true;
-
-	if (!mixed) {
-		if (unlikely((type & BTRFS_BLOCK_GROUP_METADATA) &&
-			     (type & BTRFS_BLOCK_GROUP_DATA))) {
-			chunk_err(fs_info, leaf, chunk, logical,
-			"mixed chunk type in non-mixed mode: 0x%llx", type);
-			return -EUCLEAN;
-		}
-	}
-
-	if (unlikely((type & BTRFS_BLOCK_GROUP_METADATA_REMAP) &&
-		     !(features & BTRFS_FEATURE_INCOMPAT_REMAP_TREE))) {
-		chunk_err(fs_info, leaf, chunk, logical,
-		"METADATA_REMAP chunk type without REMAP_TREE incompat bit");
-		return -EUCLEAN;
-	}
-
-	if (unlikely(remapped &&
-		     !(features & BTRFS_FEATURE_INCOMPAT_REMAP_TREE))) {
-		chunk_err(fs_info, leaf, chunk, logical,
-		"REMAPPED chunk flag without REMAP_TREE incompat bit");
 		return -EUCLEAN;
 	}
 
