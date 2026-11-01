@@ -1418,7 +1418,7 @@ static void nft_ct_expect_obj_eval(struct nft_object *obj,
 	struct nf_conn *ct;
 
 	ct = nf_ct_get(pkt->skb, &ctinfo);
-	if (!ct || nf_ct_is_confirmed(ct) || nf_ct_is_template(ct)) {
+	if (!ct || nf_ct_is_confirmed(ct) || nf_ct_is_template(ct) || ct->master) {
 		regs->verdict.code = NFT_BREAK;
 		return;
 	}
