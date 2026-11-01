@@ -2573,6 +2573,14 @@ static int intel_dp_retrain_link(struct intel_encoder *encoder,
 	if (pipe_mask == 0)
 		return 0;
 
+	/*
+	 * Nothing to retrain if the MST sinks of all the active pipes are gone.
+	 * Otherwise keep all the pipes, as the link only gets retrained after all
+	 * the streams on it are disabled.
+	 */
+	if (!(pipe_mask & ~intel_dp_mst_disconnected_pipes(intel_dp)))
+		return 0;
+
 	if (!intel_dp_needs_link_retrain(intel_dp))
 		return 0;
 
