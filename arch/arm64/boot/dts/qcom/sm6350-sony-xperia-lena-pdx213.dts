@@ -77,6 +77,12 @@
 	};
 };
 
+&adsp {
+	firmware-name = "qcom/sm6350/sony/pdx213/adsp.mbn";
+
+	status = "okay";
+};
+
 &apps_rsc {
 	regulators-0 {
 		compatible = "qcom,pm6350-rpmh-regulators";
@@ -300,6 +306,12 @@
 	};
 };
 
+&cdsp {
+	firmware-name = "qcom/sm6350/sony/pdx213/cdsp.mbn";
+
+	status = "okay";
+};
+
 &gpi_dma0 {
 	status = "okay";
 };
@@ -323,6 +335,20 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts_int_default &ts_active>;
 	};
+};
+
+&ipa {
+	firmware-name = "qcom/sm6350/sony/pdx213/ipa_fws.mbn";
+	memory-region = <&pil_ipa_fw_mem>;
+	qcom,gsi-loader = "self";
+
+	status = "okay";
+};
+
+&mpss {
+	firmware-name = "qcom/sm6350/sony/pdx213/modem.mbn";
+
+	status = "okay";
 };
 
 &pm6150l_flash {
