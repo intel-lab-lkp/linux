@@ -448,7 +448,8 @@ static int mm81x_fw_get_host_table_ptr(struct mm81x *mors)
 }
 
 static int mm81x_fw_read_ext_host_table(struct mm81x *mors,
-					struct ext_host_tbl **ext_host_table)
+					struct ext_host_tbl **ext_host_table,
+					u32 *alloc_len)
 {
 	int ret = 0;
 	u32 host_tbl_ptr = mors->host_table_ptr;
@@ -497,6 +498,7 @@ static int mm81x_fw_read_ext_host_table(struct mm81x *mors,
 
 	mm81x_release_bus(mors);
 	*ext_host_table = host_tbl;
+	*alloc_len = ext_host_tbl_len;
 	return ret;
 
 exit:
@@ -551,47 +553,91 @@ int mm81x_fw_parse_ext_host_tbl(struct mm81x *mors)
 	int ret;
 	u8 *head;
 	u8 *end;
+	u32 alloc_len = 0;
+	u32 tbl_len;
+	size_t tlv_offset = offsetof(struct ext_host_tbl,
+				       ext_host_table_data_tlvs);
 	struct ext_host_tbl *ext_host_table = NULL;
 
-	ret = mm81x_fw_read_ext_host_table(mors, &ext_host_table);
+	ret = mm81x_fw_read_ext_host_table(mors, &ext_host_table, &alloc_len);
 	if (ret || !ext_host_table)
 		goto exit;
 
-	/* Parse the TLVs */
-	head = ext_host_table->ext_host_table_data_tlvs;
-	end = ((u8 *)ext_host_table) +
-	      le32_to_cpu(ext_host_table->ext_host_tbl_length);
+	if (alloc_len < tlv_offset) {
+		ret = -EINVAL;
+		goto exit_free;
+	}
 
-	while (head < end) {
+	head = ext_host_table->ext_host_table_data_tlvs;
+
+	/*
+	 * The length stored inside the table is device supplied and is not
+	 * guaranteed to match the size allocated from the length register.
+	 * Clamp it to the allocation so the walk stays inside the buffer.
+	 */
+	tbl_len = le32_to_cpu(ext_host_table->ext_host_tbl_length);
+	if (tbl_len < tlv_offset) {
+		ret = -EINVAL;
+		goto exit_free;
+	}
+	if (tbl_len > alloc_len)
+		tbl_len = alloc_len;
+	end = ((u8 *)ext_host_table) + tbl_len;
+
+	while (end - head >= sizeof(struct ext_host_tbl_tlv_hdr)) {
 		struct ext_host_tbl_tlv_hdr *hdr =
 			(struct ext_host_tbl_tlv_hdr *)head;
+		size_t left = end - head;
+		u16 tlv_len = le16_to_cpu(hdr->length);
 
 		switch (le16_to_cpu(hdr->tag)) {
-		case MM81X_FW_HOST_TABLE_TAG_S1G_CAPABILITIES:
-			mm81x_fw_update_capabilities(
-				mors, (struct ext_host_tbl_s1g_caps *)hdr);
-			break;
+		case MM81X_FW_HOST_TABLE_TAG_S1G_CAPABILITIES: {
+			struct ext_host_tbl_s1g_caps *caps;
 
-		case MM81X_FW_HOST_TABLE_TAG_INSERT_SKB_CHECKSUM:
-			mm81x_fw_update_validate_skb_checksum(
-				mors,
-				(struct ext_host_tbl_insert_skb_checksum *)hdr);
+			if (left < sizeof(*caps) || tlv_len < sizeof(*caps)) {
+				ret = -EINVAL;
+				goto exit_free;
+			}
+			caps = (struct ext_host_tbl_s1g_caps *)hdr;
+			mm81x_fw_update_capabilities(mors, caps);
 			break;
+		}
+		case MM81X_FW_HOST_TABLE_TAG_INSERT_SKB_CHECKSUM: {
+			struct ext_host_tbl_insert_skb_checksum *cks;
 
-		case MM81X_FW_HOST_TABLE_TAG_YAPS_TABLE:
-			mm81x_yaps_hw_read_table(
-				mors, &((struct ext_host_tbl_yaps_table *)hdr)
-					       ->yaps_table);
+			if (left < sizeof(*cks) || tlv_len < sizeof(*cks)) {
+				ret = -EINVAL;
+				goto exit_free;
+			}
+			cks = (struct ext_host_tbl_insert_skb_checksum *)hdr;
+			mm81x_fw_update_validate_skb_checksum(mors, cks);
 			break;
+		}
+		case MM81X_FW_HOST_TABLE_TAG_YAPS_TABLE: {
+			struct ext_host_tbl_yaps_table *yt;
+
+			if (left < sizeof(*yt) || tlv_len < sizeof(*yt)) {
+				ret = -EINVAL;
+				goto exit_free;
+			}
+			yt = (struct ext_host_tbl_yaps_table *)hdr;
+			mm81x_yaps_hw_read_table(mors, &yt->yaps_table);
+			break;
+		}
 		default:
 			break;
 		}
 
-		head += le16_to_cpu(hdr->length);
-		if (!hdr->length)
+		if (!tlv_len)
 			break;
+		if (tlv_len > left) {
+			ret = -EINVAL;
+			goto exit_free;
+		}
+		head += tlv_len;
 	}
 
+exit_free:
 	kfree(ext_host_table);
 	return ret;
 exit:
