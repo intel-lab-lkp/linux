@@ -117,7 +117,7 @@ comma (",").
     │ │ ...
     │ reports/
     │ │ producers/state,nr_producers
-    │ │ │ 0/type,addr_start,addr_end
+    │ │ │ 0/report_type,addr_start,addr_end
     │ │ │ ...
 
 .. _sysfs_root:
@@ -745,7 +745,7 @@ Under the `admin/` directory, ``reports/producers`` directory exists.  This
 directory is for configuring DAMON report producers.
 
 In the directory, ``state`` file exists.  Users can write below commands to the
-``stte`` file.
+``state`` file.
 
 - ``on``: Read the whole configuration of producers and start running them.
 - ``off``: Stop the producers.
