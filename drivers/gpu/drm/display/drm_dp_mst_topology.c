@@ -3369,17 +3369,30 @@ EXPORT_SYMBOL(drm_dp_add_payload_part1);
  * Removes a payload along the virtual channel if it was successfully allocated.
  * After calling this, the driver should set HW to generate ACT and then switch to new
  * payload allocation state.
+ *
+ * Returns:
+ * %true if the payload was removed from the branch devices, so the driver
+ * should generate the ACT and wait for it. %false if nothing was sent to the
+ * branch devices, because the port of the payload is not in the topology
+ * anymore or the payload was never allocated to the DFP, so there is no ACT
+ * to generate or wait for.
  */
-void drm_dp_remove_payload_part1(struct drm_dp_mst_topology_mgr *mgr,
+bool drm_dp_remove_payload_part1(struct drm_dp_mst_topology_mgr *mgr,
 				 struct drm_dp_mst_topology_state *mst_state,
 				 struct drm_dp_mst_atomic_payload *payload)
 {
 	/* Remove remote payload allocation */
 	bool send_remove = false;
+	bool removed;
 
 	mutex_lock(&mgr->lock);
 	send_remove = drm_dp_mst_port_downstream_of_branch(payload->port, mgr->mst_primary);
 	mutex_unlock(&mgr->lock);
+
+	/* Only a payload allocated to the DFP or the remote end is removed from the branches */
+	removed = send_remove &&
+		(payload->payload_allocation_status == DRM_DP_MST_PAYLOAD_ALLOCATION_DFP ||
+		 payload->payload_allocation_status == DRM_DP_MST_PAYLOAD_ALLOCATION_REMOTE);
 
 	if (send_remove)
 		drm_dp_destroy_payload_at_remote_and_dfp(mgr, mst_state, payload);
@@ -3388,6 +3401,8 @@ void drm_dp_remove_payload_part1(struct drm_dp_mst_topology_mgr *mgr,
 			    payload->vcpi);
 
 	payload->payload_allocation_status = DRM_DP_MST_PAYLOAD_ALLOCATION_LOCAL;
+
+	return removed;
 }
 EXPORT_SYMBOL(drm_dp_remove_payload_part1);
 
