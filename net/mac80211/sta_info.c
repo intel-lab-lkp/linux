@@ -1489,12 +1489,7 @@ static int _sta_info_move_state(struct sta_info *sta,
 			 */
 			if (local->ops->set_key) {
 				synchronize_net();
-				if (local->ops->flush_sta)
-					drv_flush_sta(local, sta->sdata, sta);
-				else
-					ieee80211_flush_queues(local,
-							       sta->sdata,
-							       false);
+				drv_flush_sta(local, sta->sdata, sta);
 			}
 
 			ieee80211_clear_fast_xmit(sta);
