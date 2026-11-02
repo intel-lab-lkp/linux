@@ -3483,6 +3483,7 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 	struct dc *dc = dm->dc;
 	struct dc_link *link = dc_get_link_at_index(dc, link_index);
 	struct amdgpu_i2c_adapter *i2c;
+	struct i2c_adapter *ddc;
 
 	/* Not needed for writeback connector */
 	link->priv = aconnector;
@@ -3504,12 +3505,24 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 
 	connector_type = to_drm_connector_type(link->connector_signal, link->link_id.id);
 
+	/*
+	 * On DisplayPort DDC is tunneled over the AUX channel, so expose the
+	 * AUX backed i2c adapter (registered in late_register) as the
+	 * connector's "ddc" sysfs link.  The physical i2c bus doesn't reach
+	 * the sink.
+	 */
+	if (connector_type == DRM_MODE_CONNECTOR_DisplayPort ||
+	    connector_type == DRM_MODE_CONNECTOR_eDP)
+		ddc = &aconnector->dm_dp_aux.aux.ddc;
+	else
+		ddc = &i2c->base;
+
 	res = drm_connector_init_with_ddc(
 			dm->ddev,
 			&aconnector->base,
 			&amdgpu_dm_connector_funcs,
 			connector_type,
-			&i2c->base);
+			ddc);
 
 	if (res) {
 		drm_err(adev_to_drm(dm->adev), "connector_init failed\n");
