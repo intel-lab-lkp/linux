@@ -187,14 +187,14 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 					if (!tspace) {
 						tsize = 2 * rsize;
 						tspace =
-						    mpi_alloc_limb_space(tsize);
+							mpi_alloc_limb_space(tsize);
 						if (!tspace)
 							goto enomem;
 					} else if (tsize < (2 * rsize)) {
 						mpi_free_limb_space(tspace);
 						tsize = 2 * rsize;
 						tspace =
-						    mpi_alloc_limb_space(tsize);
+							mpi_alloc_limb_space(tsize);
 						if (!tspace)
 							goto enomem;
 					}
@@ -204,7 +204,7 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 				xsize = 2 * rsize;
 				if (xsize > msize) {
 					mpihelp_divrem(xp + msize, 0, xp, xsize,
-						       mp, msize);
+							   mp, msize);
 					xsize = msize;
 				}
 
@@ -216,21 +216,21 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 					if (bsize < KARATSUBA_THRESHOLD) {
 						mpi_limb_t tmp;
 						if (mpihelp_mul
-						    (xp, rp, rsize, bp, bsize,
-						     &tmp) < 0)
+							(xp, rp, rsize, bp, bsize,
+							 &tmp) < 0)
 							goto enomem;
 					} else {
 						if (mpihelp_mul_karatsuba_case
-						    (xp, rp, rsize, bp, bsize,
-						     &karactx) < 0)
+							(xp, rp, rsize, bp, bsize,
+							 &karactx) < 0)
 							goto enomem;
 					}
 
 					xsize = rsize + bsize;
 					if (xsize > msize) {
 						mpihelp_divrem(xp + msize, 0,
-							       xp, xsize, mp,
-							       msize);
+								   xp, xsize, mp,
+								   msize);
 						xsize = msize;
 					}
 
@@ -256,14 +256,16 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 		 * might be, see above).
 		 */
 		if (mod_shift_cnt) {
-			carry_limb =
-			    mpihelp_lshift(res->d, rp, rsize, mod_shift_cnt);
+			mpi_ptr_t dst = assign_rp ? rp : res->d;
+
+			carry_limb = mpihelp_lshift(dst, rp, rsize, mod_shift_cnt);
+			if (!assign_rp)
 			rp = res->d;
 			if (carry_limb) {
-				rp[rsize] = carry_limb;
-				rsize++;
+			rp[rsize] = carry_limb;
+			rsize++;
 			}
-		} else {
+		} else if (!assign_rp) {
 			MPN_COPY(res->d, rp, rsize);
 			rp = res->d;
 		}
