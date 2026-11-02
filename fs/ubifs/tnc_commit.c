@@ -52,7 +52,9 @@ static int make_idx_node(struct ubifs_info *c, struct ubifs_idx_node *idx,
 		}
 	}
 	ubifs_prepare_node(c, idx, len, 0);
-	ubifs_node_calc_hash(c, idx, hash);
+	err = ubifs_node_calc_hash(c, idx, hash);
+	if (err)
+		return err;
 
 	znode->lnum = lnum;
 	znode->offs = offs;
@@ -887,7 +889,9 @@ static int write_index(struct ubifs_info *c)
 		}
 		len = ubifs_idx_node_sz(c, znode->child_cnt);
 		ubifs_prepare_node(c, idx, len, 0);
-		ubifs_node_calc_hash(c, idx, hash);
+		err = ubifs_node_calc_hash(c, idx, hash);
+		if (err)
+			return err;
 
 		mutex_lock(&c->tnc_mutex);
 

@@ -329,14 +329,18 @@ static int create_default_filesystem(struct ubifs_info *c)
 	if (err)
 		goto out;
 
-	ubifs_node_calc_hash(c, ino, hash);
+	err = ubifs_node_calc_hash(c, ino, hash);
+	if (err)
+		goto out;
 	ubifs_copy_hash(c, hash, ubifs_branch_hash(c, br));
 
 	err = ubifs_write_node(c, idx, idx_node_size, main_first + DEFAULT_IDX_LEB, 0);
 	if (err)
 		goto out;
 
-	ubifs_node_calc_hash(c, idx, hash);
+	err = ubifs_node_calc_hash(c, idx, hash);
+	if (err)
+		goto out;
 	ubifs_copy_hash(c, hash, mst->hash_root_idx);
 
 	err = ubifs_write_node_hmac(c, mst, UBIFS_MST_NODE_SZ, UBIFS_MST_LNUM, 0,
