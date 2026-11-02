@@ -147,6 +147,13 @@ struct jffs2_full_dnode *jffs2_write_dnode(struct jffs2_sb_info *c, struct jffs2
 
 				ret = jffs2_reserve_space(c, sizeof(*ri) + datalen, &dummy,
 							  alloc_mode, JFFS2_SUMMARY_INODE_SIZE);
+				/*
+				 * jffs2_reserve_space() drops alloc_sem on failure,
+				 * but our callers call jffs2_complete_reservation()
+				 * on error. Take it back, before f->sem.
+				 */
+				if (ret)
+					mutex_lock(&c->alloc_sem);
 				mutex_lock(&f->sem);
 			}
 
@@ -299,6 +306,9 @@ struct jffs2_full_dirent *jffs2_write_dirent(struct jffs2_sb_info *c, struct jff
 
 				ret = jffs2_reserve_space(c, sizeof(*rd) + namelen, &dummy,
 							  alloc_mode, JFFS2_SUMMARY_DIRENT_SIZE(namelen));
+				/* See the comment in jffs2_write_dnode(). */
+				if (ret)
+					mutex_lock(&c->alloc_sem);
 				mutex_lock(&f->sem);
 			}
 
