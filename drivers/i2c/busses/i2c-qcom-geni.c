@@ -757,8 +757,7 @@ skip_tx_dma_map:
 		goto err_config;
 	}
 
-	desc->callback_result = i2c_gpi_cb_result;
-	desc->callback_param = gi2c;
+	dmaengine_desc_set_callback(desc, NULL, i2c_gpi_cb_result, gi2c);
 
 	if (!((msgs[msg_idx].flags & I2C_M_RD) && op == I2C_WRITE))
 		gi2c_gpi_xfer->msg_idx_cnt++;
