@@ -465,6 +465,12 @@ struct yt921x_port {
 	bool flood:1;
 	/* BR_MCAST_FLOOD */
 	bool mcast_flood:1;
+	/* BR_PORT_LOCKED */
+	bool locked:1;
+	/* BR_PORT_MAB */
+	bool mab:1;
+	/* BR_LEARNING */
+	bool learning:1;
 
 	unsigned short acl_cnt;
 
@@ -525,6 +531,9 @@ struct yt921x_priv {
 	/* mdio master bus */
 	struct mii_bus *mbus_int;
 	struct mii_bus *mbus_ext;
+
+	struct delayed_work fdb_clean;
+	unsigned int fdb_clean_interval;
 
 	struct yt921x_port ports[YT921X_PORT_NUM];
 
