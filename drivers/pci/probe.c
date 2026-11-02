@@ -1259,19 +1259,27 @@ static struct pci_bus *pci_alloc_child_bus(struct pci_bus *parent,
 		pci_info(child, "extended config space not accessible\n");
 	}
 
-	/* Set up default resource pointers and names */
-	for (i = 0; i < PCI_BRIDGE_RESOURCE_NUM; i++) {
+	/*
+	 * Set up default resource pointers now, but defer pointing the bridge
+	 * resources at child->name until device_register() succeeds.  On
+	 * failure put_device() frees child, so any references to child would
+	 * otherwise dangle.
+	 */
+	for (i = 0; i < PCI_BRIDGE_RESOURCE_NUM; i++)
 		child->resource[i] = &bridge->resource[PCI_BRIDGE_RESOURCES+i];
-		child->resource[i]->name = child->name;
-	}
-	bridge->subordinate = child;
 
 add_dev:
 	pci_set_bus_msi_domain(child);
 	ret = device_register(&child->dev);
-	if (WARN_ON(ret < 0)) {
+	if (ret < 0) {
 		put_device(&child->dev);
 		return NULL;
+	}
+
+	if (bridge) {
+		for (i = 0; i < PCI_BRIDGE_RESOURCE_NUM; i++)
+			child->resource[i]->name = child->name;
+		bridge->subordinate = child;
 	}
 
 	pcibios_add_bus(child);
