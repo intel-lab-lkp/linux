@@ -112,6 +112,13 @@ struct xe_bo {
 	 */
 	u16 cpu_caching;
 
+	/**
+	 * @numa_node: Preferred host NUMA node for system-memory backing
+	 * pages, or NUMA_NO_NODE to use the device-local node. Only honored
+	 * for user objects with a system-memory placement.
+	 */
+	s16 numa_node;
+
 	/** @devmem_allocation: SVM device memory allocation */
 	struct drm_pagemap_devmem devmem_allocation;
 
