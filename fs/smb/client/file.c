@@ -39,6 +39,36 @@
 
 static int cifs_reopen_file(struct cifsFileInfo *cfile, bool can_flush);
 
+bool cifs_io_stopped(struct cifs_io_subrequest *subreq)
+{
+	struct cifs_sb_info *cifs_sb = CIFS_SB(subreq->rreq->inode);
+
+	if (cifs_forced_shutdown(cifs_sb))
+		return true;
+	return atomic_read(&cifs_sb->umount_aborts) !=
+	       subreq->req->umount_aborts;
+}
+
+bool cifs_io_should_replay(struct cifs_io_subrequest *subreq)
+{
+	struct cifs_tcon *tcon = tlink_tcon(subreq->req->cfile->tlink);
+
+	if (cifs_io_stopped(subreq))
+		return false;
+	return smb2_should_replay(tcon, &subreq->retries, &subreq->cur_sleep);
+}
+
+static bool cifs_io_aborted(struct cifs_io_subrequest *subreq)
+{
+	struct cifs_tcon *tcon = tlink_tcon(subreq->req->cfile->tlink);
+
+	if (!cifs_io_stopped(subreq))
+		return false;
+	return subreq->subreq.retry_count ||
+	       READ_ONCE(subreq->server->tcpStatus) == CifsNeedReconnect ||
+	       tcon->need_reconnect;
+}
+
 /*
  * Prepare a subrequest to upload to the server.  We need to allocate credits
  * so that we know the maximum amount of data that we can include in it.
@@ -58,6 +88,9 @@ static void cifs_prepare_write(struct netfs_io_subrequest *subreq)
 	if (!wdata->have_xid) {
 		wdata->xid = get_xid();
 		wdata->have_xid = true;
+	} else if (cifs_io_stopped(wdata)) {
+		subreq->error = -EIO;
+		return netfs_prepare_write_failed(subreq);
 	}
 
 	server = cifs_pick_channel(tlink_tcon(open_file->tlink)->ses);
@@ -119,6 +152,10 @@ static void cifs_issue_write(struct netfs_io_subrequest *subreq)
 		rc = smb_EIO(smb_eio_trace_forced_shutdown);
 		goto fail;
 	}
+
+	rc = -EIO;
+	if (cifs_io_aborted(wdata))
+		goto fail;
 
 	rc = adjust_credits(wdata->server, wdata, cifs_trace_rw_credits_issue_write_adjust);
 	if (rc)
@@ -218,6 +255,10 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
 		 __func__, rreq->debug_id, subreq->debug_index, rreq->mapping,
 		 subreq->transferred, subreq->len);
 
+	rc = -EIO;
+	if (cifs_io_aborted(rdata))
+		goto failed;
+
 	rc = adjust_credits(server, rdata, cifs_trace_rw_credits_issue_read_adjust);
 	if (rc)
 		goto failed;
@@ -282,6 +323,7 @@ static int cifs_init_request(struct netfs_io_request *rreq, struct file *file)
 	rreq->rsize = cifs_sb->ctx->rsize;
 	rreq->wsize = cifs_sb->ctx->wsize;
 	req->pid = current->tgid; // Ummm...  This may be a workqueue
+	req->umount_aborts = atomic_read(&cifs_sb->umount_aborts);
 
 	if (file) {
 		open_file = file->private_data;
