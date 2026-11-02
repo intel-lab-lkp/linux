@@ -26,6 +26,15 @@ config ARCH_MICROCHIP
 	help
 	  This enables support for Microchip SoC platforms.
 
+config ARCH_OPENHWGROUP
+	bool "OpenHW Group SoCs"
+	help
+	  This enables support for OpenHW Group SoC platform hardware.
+	  Current support is for the CVA6 APU, the FPGA platform built
+	  around the CVA6 application class core, with the 32-bit (cv32a6)
+	  and 64-bit (cv64a6) configurations of the core on the Digilent
+	  Genesys 2 board.
+
 config ARCH_RENESAS
 	bool "Renesas RISC-V SoCs"
 	help
