@@ -730,7 +730,9 @@ static int replay_bud(struct ubifs_info *c, struct bud_entry *b)
 			goto out_dump;
 		}
 
-		ubifs_node_calc_hash(c, snod->node, hash);
+		err = ubifs_node_calc_hash(c, snod->node, hash);
+		if (err)
+			goto out;
 
 		if (snod->sqnum > c->max_sqnum)
 			c->max_sqnum = snod->sqnum;
