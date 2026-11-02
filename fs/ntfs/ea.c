@@ -113,7 +113,7 @@ static int ntfs_get_ea(struct inode *inode, const char *name, size_t name_len,
 {
 	struct ntfs_inode *ni = NTFS_I(inode);
 	const struct ea_attr *p_ea;
-	char *ea_buf;
+	char *ea_buf = NULL;
 	s64 ea_off, ea_size, all_ea_size, ea_info_size;
 	int err;
 	u32 ea_info_qlen;
@@ -125,24 +125,27 @@ static int ntfs_get_ea(struct inode *inode, const char *name, size_t name_len,
 
 	p_ea_info = ntfs_attr_readall(ni, AT_EA_INFORMATION, NULL, 0,
 			&ea_info_size);
-	if (IS_ERR(p_ea_info))
-		return PTR_ERR(p_ea_info);
+	if (IS_ERR(p_ea_info)) {
+		err = PTR_ERR(p_ea_info);
+		goto read_error;
+	}
 	if (ea_info_size != sizeof(struct ea_information)) {
 		kvfree(p_ea_info);
-		return -EUCLEAN;
+		goto corrupt;
 	}
 
 	ea_info_qlen = le32_to_cpu(p_ea_info->ea_query_length);
 	kvfree(p_ea_info);
 
 	ea_buf = ntfs_attr_readall(ni, AT_EA, NULL, 0, &all_ea_size);
-	if (IS_ERR(ea_buf))
-		return PTR_ERR(ea_buf);
-
-	if (ea_info_qlen > all_ea_size) {
-		err = -EUCLEAN;
-		goto free_ea_buf;
+	if (IS_ERR(ea_buf)) {
+		err = PTR_ERR(ea_buf);
+		ea_buf = NULL;
+		goto read_error;
 	}
+
+	if (ea_info_qlen > all_ea_size)
+		goto corrupt;
 
 	err = ntfs_ea_lookup(ea_buf, ea_info_qlen, name, name_len, &ea_off,
 			&ea_size);
@@ -165,11 +168,23 @@ static int ntfs_get_ea(struct inode *inode, const char *name, size_t name_len,
 		return ea_value_len;
 	}
 
+	if (err == -EUCLEAN)
+		goto corrupt;
 	if (err == -ENOENT)
 		err = -ENODATA;
 free_ea_buf:
 	kvfree(ea_buf);
 	return err;
+
+read_error:
+	/* I/O and decoding errors are already reported by the read path. */
+	if (err != -ENOENT)
+		goto free_ea_buf;
+corrupt:
+	/* With HasEA set, both NTFS EA attributes must exist. */
+	err = -EUCLEAN;
+	ntfs_report_file_metadata_error(inode, err);
+	goto free_ea_buf;
 }
 
 static inline int ea_packed_size(const struct ea_attr *p_ea)
@@ -181,7 +196,7 @@ static inline int ea_packed_size(const struct ea_attr *p_ea)
 	return 5 + p_ea->ea_name_length + le16_to_cpu(p_ea->ea_value_length);
 }
 
-/* Unlike ntfs_attr_exist(), preserve lookup errors. */
+/* Return the lookup errno, including -ENOENT for an absent attribute. */
 static int ntfs_ea_attr_lookup(struct ntfs_inode *ni, __le32 type)
 {
 	struct ntfs_attr_search_ctx *ctx;
@@ -254,17 +269,15 @@ static int ntfs_set_ea(struct inode *inode, const char *name, size_t name_len,
 		return err;
 	/* Do not silently discard an orphaned attribute. */
 	if (exists != !err)
-		return -EUCLEAN;
+		goto corrupt;
 
 	if (exists) {
 		old_info = ntfs_attr_readall(ni, AT_EA_INFORMATION, NULL, 0,
 					     &info_size);
 		if (IS_ERR(old_info))
 			return PTR_ERR(old_info);
-		if (info_size != sizeof(*old_info)) {
-			err = -EUCLEAN;
-			goto out;
-		}
+		if (info_size != sizeof(*old_info))
+			goto corrupt;
 		old_ea = ntfs_attr_readall(ni, AT_EA, NULL, 0, &old_size);
 		if (IS_ERR(old_ea)) {
 			err = PTR_ERR(old_ea);
@@ -272,19 +285,17 @@ static int ntfs_set_ea(struct inode *inode, const char *name, size_t name_len,
 			goto out;
 		}
 		size = le32_to_cpu(old_info->ea_query_length);
-		if (size > old_size) {
-			err = -EUCLEAN;
-			goto out;
-		}
+		if (size > old_size)
+			goto corrupt;
 	}
 
 	/* Validate even the entries following the one being replaced. */
 	err = ntfs_ea_lookup(old_ea, size, NULL, 0, &offset, &entry_size);
 	if (err != -ENOENT)
-		goto out;
+		goto corrupt;
 	err = ntfs_ea_lookup(old_ea, size, name, name_len, &offset, &entry_size);
 	if (err && err != -ENOENT)
-		goto out;
+		goto corrupt;
 	if (!err) {
 		if (flags & XATTR_CREATE) {
 			err = -EEXIST;
@@ -307,9 +318,13 @@ static int ntfs_set_ea(struct inode *inode, const char *name, size_t name_len,
 
 	add_size = remove ? 0 : ALIGN(sizeof(*entry) + name_len + 1 + val_size, 4);
 	new_size = size - entry_size + add_size;
-	if (new_size && ntfs_attr_size_bounds_check(ni->vol, AT_EA, new_size)) {
-		err = -EFBIG;
-		goto out;
+	if (new_size) {
+		err = ntfs_attr_size_bounds_check(ni->vol, AT_EA, new_size);
+		if (err) {
+			if (err == -ERANGE)
+				err = -EFBIG;
+			goto out;
+		}
 	}
 	if (new_size) {
 		ea = kvzalloc(new_size, GFP_NOFS);
@@ -366,7 +381,10 @@ static int ntfs_set_ea(struct inode *inode, const char *name, size_t name_len,
 		info_err = ntfs_ea_update_attr(ni, AT_EA_INFORMATION,
 					       (char *)old_info, sizeof(info));
 		if (ea_err || info_err) {
-			NVolSetErrors(ni->vol);
+			if (ea_err)
+				ntfs_report_file_metadata_error(inode, ea_err);
+			if (info_err)
+				ntfs_report_file_metadata_error(inode, info_err);
 			NVolSetShutdown(ni->vol);
 			ntfs_error(inode->i_sb,
 				   "Failed to restore EAs of inode 0x%llx (%d, %d); shutting down.",
@@ -389,6 +407,11 @@ out:
 	kvfree(old_ea);
 	kvfree(old_info);
 	return err;
+
+corrupt:
+	err = -EUCLEAN;
+	ntfs_report_file_metadata_error(inode, err);
+	goto out;
 }
 /*
  * Check for the presence of an EA "$LXDEV" (used by WSL)
@@ -492,10 +515,12 @@ int ntfs_ea_get_linuxflags(struct inode *inode)
 			  &value, sizeof(value));
 	if (err == -ENODATA)
 		return 0;
-	if (err < 0)
-		return err == -ERANGE ? -EUCLEAN : err;
-	if (err != sizeof(value))
+	if (err < 0 && err != -ERANGE)
+		return err;
+	if (err != sizeof(value)) {
+		ntfs_report_file_metadata_error(inode, -EUCLEAN);
 		return -EUCLEAN;
+	}
 
 	ni->linuxflags = le32_to_cpu(value);
 	if (ni->linuxflags & NTFS_LINUXFLAGS_IMMUTABLE)
@@ -543,23 +568,21 @@ ssize_t ntfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 	u32 ea_info_qsize;
 	char *ea_buf = NULL;
 	ssize_t ret = 0;
-	struct ea_information *ea_info;
+	struct ea_information *ea_info = NULL;
 
+	mutex_lock(&ni->mrec_lock);
+	/* Recheck after locking: the last EA may have just been removed. */
 	if (!NInoHasEA(ni))
-		return 0;
-
-	mutex_lock(&NTFS_I(inode)->mrec_lock);
+		goto out;
 	ea_info = ntfs_attr_readall(ni, AT_EA_INFORMATION, NULL, 0,
 			&ea_info_size);
 	if (IS_ERR(ea_info)) {
 		err = PTR_ERR(ea_info);
 		ea_info = NULL;
-		goto out;
+		goto read_error;
 	}
-	if (ea_info_size != sizeof(struct ea_information)) {
-		err = -EUCLEAN;
-		goto out;
-	}
+	if (ea_info_size != sizeof(struct ea_information))
+		goto corrupt;
 
 	ea_info_qsize = le32_to_cpu(ea_info->ea_query_length);
 
@@ -567,19 +590,17 @@ ssize_t ntfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 	if (IS_ERR(ea_buf)) {
 		err = PTR_ERR(ea_buf);
 		ea_buf = NULL;
-		goto out;
+		goto read_error;
 	}
 
-	if (ea_info_qsize > ea_buf_size) {
-		err = -EUCLEAN;
-		goto out;
-	}
+	if (ea_info_qsize > ea_buf_size)
+		goto corrupt;
 
 	/* Validate the entire chain, including size-only queries. */
 	err = ntfs_ea_lookup(ea_buf, ea_info_qsize, NULL, 0, &offset,
 			     &ea_size);
 	if (err != -ENOENT)
-		goto out;
+		goto corrupt;
 	err = 0;
 	if (!ea_info_qsize)
 		goto out;
@@ -605,11 +626,21 @@ ssize_t ntfs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 	} while (next > 0 && offset < ea_info_qsize);
 
 out:
-	mutex_unlock(&NTFS_I(inode)->mrec_lock);
+	mutex_unlock(&ni->mrec_lock);
 	kvfree(ea_info);
 	kvfree(ea_buf);
 
 	return err ? err : ret;
+
+read_error:
+	/* I/O and decoding errors are already reported by the read path. */
+	if (err != -ENOENT)
+		goto out;
+corrupt:
+	/* HasEA was checked under mrec_lock; this is not an absent xattr. */
+	err = -EUCLEAN;
+	ntfs_report_file_metadata_error(inode, err);
+	goto out;
 }
 
 // clang-format off
@@ -673,6 +704,7 @@ out:
 
 static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 {
+	int report_err = 0;
 	struct ntfs_attr_search_ctx *ctx;
 	struct mft_record *m;
 	struct attr_record *a;
@@ -694,7 +726,8 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
 			CASE_SENSITIVE, 0, NULL, 0, ctx);
 	if (err) {
-		err = -EINVAL;
+		if (err == -ENOENT)
+			err = -EINVAL;
 		goto err_out;
 	}
 
@@ -744,7 +777,10 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 				CASE_SENSITIVE,
 				0, NULL, 0, ctx);
 		if (err) {
-			err = -EINVAL;
+			if (err == -ENOENT) {
+				err = -EFSCORRUPTED;
+				report_err = -EFSCORRUPTED;
+			}
 			goto err_out;
 		}
 		a = ctx->attr;
@@ -770,6 +806,8 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 	mp_size = ntfs_get_size_for_mapping_pairs(ni->vol, ni->runlist.rl, 0, -1, -1);
 	if (unlikely(mp_size < 0)) {
 		err = mp_size;
+		if (err == -EFSCORRUPTED)
+			report_err = err;
 		ntfs_debug("Failed to get size for mapping pairs array, error code %i.\n", err);
 		goto err_out;
 	}
@@ -878,6 +916,8 @@ err_out:
 	if (ctx)
 		ntfs_attr_put_search_ctx(ctx);
 	unmap_mft_record(ni);
+	if (report_err)
+		ntfs_report_file_metadata_error(VFS_I(ni), report_err);
 	return err;
 }
 
@@ -1036,12 +1076,17 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *den
 	mutex_unlock(&ni->mrec_lock);
 
 	/* Translate extended attribute to acl. */
-	if (err >= 0)
+	if (err >= 0) {
 		acl = posix_acl_from_xattr(&init_user_ns, buf, err);
-	else if (err == -ENODATA)
+		if (IS_ERR(acl) && PTR_ERR(acl) == -EINVAL) {
+			acl = ERR_PTR(-EFSCORRUPTED);
+			ntfs_report_file_metadata_error(inode, -EFSCORRUPTED);
+		}
+	} else if (err == -ENODATA) {
 		acl = NULL;
-	else
+	} else {
 		acl = ERR_PTR(err);
+	}
 
 	if (!IS_ERR(acl))
 		set_cached_acl(inode, type, acl);
@@ -1118,8 +1163,11 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 			if (err != old_len) {
 				kfree(old_value);
 				old_value = NULL;
-				if (err >= 0)
-					err = -EIO;
+				if (err >= 0) {
+					err = -EFSCORRUPTED;
+					ntfs_report_file_metadata_error(inode,
+									-EFSCORRUPTED);
+				}
 				goto out_unlock;
 			}
 		} else if (old_len != -ENODATA) {
@@ -1163,12 +1211,9 @@ out_unlock:
 							XATTR_REPLACE, NULL);
 				}
 				if (undo_err) {
-					/*
-					 * Record a failed rollback so the next
-					 * persistence point marks the volume
-					 * dirty.  Run chkdsk.
-					 */
-					NVolSetErrors(NTFS_I(inode)->vol);
+					/* The ACL and WSL mode may now disagree. */
+					ntfs_report_file_metadata_error(inode,
+									undo_err);
 					ntfs_error(inode->i_sb,
 						   "Failed to undo the ACL xattr: %d",
 						   undo_err);
