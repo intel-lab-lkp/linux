@@ -72,6 +72,7 @@
 				VDDL-supply = <&reg_1p2v>;
 
 				reset-gpios = <&exp1 13 GPIO_ACTIVE_HIGH>;
+				orientation = <2>;
 
 				port {
 					csi2_cam0: endpoint {
