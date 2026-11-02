@@ -28,23 +28,14 @@
 #define ZXDH_PF_ID(vport_id) (((vport_id) >> 8) & 0x7)
 #define ZXDH_EP_ID(vport_id) (((vport_id) >> 12) & 0x7)
 
-#define PCI_SBDF_SAFE_LEN 64
 #define ZXDH_RST_TIMEOUT_HZ 4
 
 #define ZXDH_RDMA_COMMON_FUNC_CAP 1
 #define ZXDH_RDMA_COMM_FUNC BIT_ULL(24)
 
-extern struct list_head zxdh_handlers;
-extern spinlock_t zxdh_handler_lock;
 extern const struct ib_device_ops zxdh_dev_ops;
 
 struct zxdh_pci_f;
-
-struct zxdh_rdma_node {
-	char name[IB_DEVICE_NAME_MAX];
-	char sbdf[PCI_SBDF_SAFE_LEN];
-	struct list_head list;
-};
 
 enum zxdh_func_type {
 	ZXDH_FUNC_NUM_REQUIRE = 0,
@@ -81,11 +72,6 @@ enum zxdh_rdma_vers {
 	ZXDH_GEN_RSVD,
 	ZXDH_GEN_1,
 	ZXDH_GEN_2,
-};
-
-struct zxdh_handler {
-	struct list_head list;
-	struct zxdh_device *zdev;
 };
 
 struct zxdh_gen_ops {
@@ -152,7 +138,6 @@ struct zxdh_device {
 	struct zxdh_pci_f *rf;
 	struct net_device *netdev;
 	struct net_device *source_netdev;
-	struct zxdh_handler *hdl;
 	struct list_head ah_list;
 	struct mutex ah_list_lock; /* protects ah_list operations */
 	u8 ibdev_status;
@@ -220,9 +205,7 @@ static inline void zxdh_free_rsrc(struct zxdh_pci_f *rf,
 	__clear_bit(rsrc_num, rsrc_array);
 }
 
-int zxdh_get_del_rdma_name(const char *sbdf, char *name, size_t name_len);
 int zxdh_ctrl_init_hw(struct zxdh_pci_f *rf);
 int zxdh_ib_register_device(struct zxdh_device *zdev);
-void zxdh_del_handler(struct zxdh_handler *hdl);
 
 #endif /* ZRDMA_MAIN_H */
