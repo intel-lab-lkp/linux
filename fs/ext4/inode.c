@@ -692,9 +692,9 @@ static void _ext4_conv_pending_mod(struct inode *inode, int n)
  * they might have data underneath which is pending endio conversion. Zeroing
  * out such an extent can cause silent corruption.
  *
- * To fix this we track the IOs which are about to undergo conversion in
- * ei->i_conv_pending_ios. The zeroout code then uses this counter to
- * determine if it's safe to zeroout.
+ * To fix this we track the no. of buffered IOs which are about to undergo
+ * conversion in ei->i_conv_pending_ios. The zeroout code then uses this counter
+ * to determine if it's safe to zeroout.
  *
  * Design Notes:
  *
@@ -714,6 +714,9 @@ static void _ext4_conv_pending_mod(struct inode *inode, int n)
  * This design provides us the required exclusion while ensuring that fast paths
  * don't see any heavy lock contention. Atomic counters help parallel
  * modifications to be serialized.
+ *
+ * Note that dio does not use i_conv_pending_ios; instead we use i_dio_count to
+ * disable zeroout if there are any other inflight dios.
  *
  * ** Tolerance for false positives **
  *
@@ -753,6 +756,30 @@ int ext4_conv_pending_inc_trylock(struct inode *inode)
 
 	_ext4_conv_pending_mod(inode, 1);
 	up_read(&ei->i_conv_pending_sem);
+	return 0;
+}
+
+/*
+ * Rotate i_conv_pending_sem. This guarantees mutual exclusion against a
+ * concurrent endio zeroout, which holds i_conv_pending_sem exclusive. This
+ * barrier ensures either the zeroout has completed before we return, or it will
+ * start after we have accounted for the io and will see it while zeroing out.
+ * This can be used for paths that might not be changing ei->i_conv_pending_ios
+ */
+void ext4_conv_pending_barrier(struct inode *inode)
+{
+	down_read(&EXT4_I(inode)->i_conv_pending_sem);
+	up_read(&EXT4_I(inode)->i_conv_pending_sem);
+}
+
+/*
+ * Same as ext4_conv_pending_barrier() but doesn't sleep on i_conv_pending_sem.
+ */
+int ext4_conv_pending_barrier_trylock(struct inode *inode)
+{
+	if (!down_read_trylock(&EXT4_I(inode)->i_conv_pending_sem))
+		return -EAGAIN;
+	up_read(&EXT4_I(inode)->i_conv_pending_sem);
 	return 0;
 }
 
@@ -4073,6 +4100,16 @@ int ext4_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	if (ret < 0)
 		return ret;
 out:
+	if ((flags & IOMAP_WRITE) && (map.m_flags & EXT4_MAP_UNWRITTEN)) {
+		if (flags & IOMAP_NOWAIT) {
+			ret = ext4_conv_pending_barrier_trylock(inode);
+			if (ret)
+				return ret;
+		} else {
+			ext4_conv_pending_barrier(inode);
+		}
+	}
+
 	/*
 	 * Sometimes I/O to an encrypted file has to be broken up to guarantee
 	 * DUN contiguity.  Handle this by limiting the length of the mapping

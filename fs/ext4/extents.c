@@ -3333,10 +3333,17 @@ static bool ext4_conv_pending_zeroout_lock(struct inode *inode, int flags)
 	pending = atomic_read(&ei->i_conv_pending_ios);
 
 	WARN_ON_ONCE(pending < 0);
-	if (pending > thresh || pending < 0) {
+	if (pending < 0) {
 		up_write(&ei->i_conv_pending_sem);
 		return false;
 	}
+
+	pending += atomic_read(&inode->i_dio_count);
+	if (pending > thresh) {
+		up_write(&ei->i_conv_pending_sem);
+		return false;
+	}
+
 	return true;
 }
 
