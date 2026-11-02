@@ -2623,6 +2623,7 @@ static int add_missing_indices(struct inode *inode, s64 bn)
 	s8 *stbl;
 	tid_t tid;
 	struct tlock *tlck;
+	int maxslot;
 
 	tid = txBegin(inode->i_sb, 0);
 
@@ -2636,6 +2637,11 @@ static int add_missing_indices(struct inode *inode, s64 bn)
 
 	ASSERT(p->header.flag & BT_LEAF);
 
+	if (p->header.flag & BT_ROOT)
+		maxslot = DTROOTMAXSLOT;
+	else
+		maxslot = min_t(u8, p->header.maxslot, DTPAGEMAXSLOT);
+
 	tlck = txLock(tid, inode, mp, tlckDTREE | tlckENTRY);
 	if (BT_IS_ROOT(mp))
 		tlck->type |= tlckBTROOT;
@@ -2644,7 +2650,7 @@ static int add_missing_indices(struct inode *inode, s64 bn)
 
 	stbl = DT_GETSTBL(p);
 	for (i = 0; i < p->header.nextindex; i++) {
-		if (stbl[i] < 0) {
+		if (stbl[i] < 0 || stbl[i] >= maxslot) {
 			jfs_err("jfs: add_missing_indices: Invalid stbl[%d] = %d for inode %ld, block = %lld",
 				i, stbl[i], (long)inode->i_ino, (long long)bn);
 			rc = -EIO;
