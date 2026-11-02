@@ -2349,16 +2349,24 @@ static int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab)
 	clear_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
 
 	ret = ath11k_core_qmi_firmware_ready(ab);
-	if (ret)
-		goto err_hal_srng_deinit;
+	if (ret) {
+		/* The firmware has been stopped and the data path is gone,
+		 * but mac80211 may still call into the driver (e.g. drv_start
+		 * from the wiphy resume). Treat the device as crashed so that
+		 * WMI, CE and DP TX bail out until a later recovery succeeds.
+		 *
+		 * Do not free the HAL SRNG memory here: it is allocated at
+		 * probe and freed at remove, and rings that were already set
+		 * up again (e.g. by ath11k_ce_init_pipes()) still point into
+		 * it.
+		 */
+		set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+		return ret;
+	}
 
 	clear_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
 
 	return 0;
-
-err_hal_srng_deinit:
-	ath11k_hal_srng_deinit(ab);
-	return ret;
 }
 
 void ath11k_core_halt(struct ath11k *ar)
