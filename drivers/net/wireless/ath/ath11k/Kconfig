@@ -71,3 +71,14 @@ config ATH11K_CFR
 	  to enable, disable, and dump data.
 
 	  Say Y to enable CFR data dump collection via debugfs.
+
+config ATH11K_KUNIT_TEST
+	bool "KUnit tests for ath11k" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y && ATH11K=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds KUnit tests for ath11k recovery and resource management.
+	  It tests crash recovery flow, dynamic allocation failure handling,
+	  resource cleanup ordering, and subsequent send protection.
+
+	  If unsure, say N.

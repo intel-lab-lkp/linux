@@ -2245,6 +2245,11 @@ static int ath11k_core_start_firmware(struct ath11k_base *ab,
 {
 	int ret;
 
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+	if (ab->test_ops.start_firmware)
+		return ab->test_ops.start_firmware(ab, mode);
+#endif
+
 	ath11k_ce_get_shadow_config(ab, &ab->qmi.ce_cfg.shadow_reg_v2,
 				    &ab->qmi.ce_cfg.shadow_reg_v2_len);
 
@@ -2297,13 +2302,27 @@ int ath11k_core_qmi_firmware_ready(struct ath11k_base *ab)
 		set_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags);
 
 	mutex_lock(&ab->core_lock);
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+	if (ab->test_ops.core_start)
+		ret = ab->test_ops.core_start(ab);
+	else
+		ret = ath11k_core_start(ab);
+#else
 	ret = ath11k_core_start(ab);
+#endif
 	if (ret) {
 		ath11k_err(ab, "failed to start core: %d\n", ret);
 		goto err_dp_free;
 	}
 
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+	if (ab->test_ops.pdev_create)
+		ret = ab->test_ops.pdev_create(ab);
+	else
+		ret = ath11k_core_pdev_create(ab);
+#else
 	ret = ath11k_core_pdev_create(ab);
+#endif
 	if (ret) {
 		ath11k_err(ab, "failed to create pdev core: %d\n", ret);
 		goto err_core_stop;
@@ -2320,12 +2339,21 @@ err_dp_free:
 	ath11k_dp_free(ab);
 	mutex_unlock(&ab->core_lock);
 err_firmware_stop:
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+	if (ab->test_ops.stop_firmware) {
+		ab->test_ops.stop_firmware_called++;
+		ab->test_ops.stop_firmware(ab);
+	} else {
+		ath11k_qmi_firmware_stop(ab);
+	}
+#else
 	ath11k_qmi_firmware_stop(ab);
+#endif
 
 	return ret;
 }
 
-static int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab)
+VISIBLE_IF_KUNIT int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab)
 {
 	int ret;
 

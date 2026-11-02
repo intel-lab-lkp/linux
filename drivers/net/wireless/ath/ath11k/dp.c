@@ -1093,7 +1093,14 @@ int ath11k_dp_alloc(struct ath11k_base *ab)
 
 		dp->tx_ring[i].tx_status_head = 0;
 		dp->tx_ring[i].tx_status_tail = DP_TX_COMP_RING_SIZE - 1;
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+		if (ab->test_ops.fail_tx_status_alloc)
+			dp->tx_ring[i].tx_status = NULL;
+		else
+			dp->tx_ring[i].tx_status = kvmalloc(size, GFP_KERNEL);
+#else
 		dp->tx_ring[i].tx_status = kvmalloc(size, GFP_KERNEL);
+#endif
 		if (!dp->tx_ring[i].tx_status) {
 			ret = -ENOMEM;
 			goto fail_tx_status;

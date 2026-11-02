@@ -18,6 +18,7 @@
 #include <linux/firmware.h>
 #include <linux/suspend.h>
 #include <linux/of.h>
+#include <kunit/visibility.h>
 
 #include "qmi.h"
 #include "htc.h"
@@ -1092,6 +1093,18 @@ struct ath11k_base {
 	enum ath11k_pm_policy actual_pm_policy;
 	struct notifier_block pm_nb;
 
+#if IS_ENABLED(CONFIG_ATH11K_KUNIT_TEST)
+	struct {
+		int (*start_firmware)(struct ath11k_base *ab,
+				      enum ath11k_firmware_mode mode);
+		void (*stop_firmware)(struct ath11k_base *ab);
+		int (*core_start)(struct ath11k_base *ab);
+		int (*pdev_create)(struct ath11k_base *ab);
+		bool fail_tx_status_alloc;
+		int stop_firmware_called;
+	} test_ops;
+#endif
+
 	/* must be last */
 	u8 drv_priv[] __aligned(sizeof(void *));
 };
@@ -1371,5 +1384,9 @@ static inline const char *ath11k_bus_str(enum ath11k_bus bus)
 }
 
 void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
+
+#if IS_ENABLED(CONFIG_KUNIT)
+int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab);
+#endif
 
 #endif /* _CORE_H_ */
