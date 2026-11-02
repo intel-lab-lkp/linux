@@ -588,10 +588,8 @@ static int ltk050h3146w_probe(struct mipi_dsi_device *dsi)
 		return ret;
 
 	ret = devm_mipi_dsi_attach(dev, dsi);
-	if (ret < 0) {
-		dev_err(dev, "mipi_dsi_attach failed: %d\n", ret);
-		return ret;
-	}
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "mipi_dsi_attach failed\n");
 
 	return 0;
 }
