@@ -35,11 +35,7 @@
 #include <linux/types.h>
 #include <linux/percpu.h>
 #include <linux/export.h>
-#include <linux/jiffies.h>
 #include <linux/prandom.h>
-#include <linux/sched.h>
-#include <linux/bitops.h>
-#include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <kunit/visibility.h>
 
