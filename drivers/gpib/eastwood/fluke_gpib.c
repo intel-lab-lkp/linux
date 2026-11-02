@@ -408,8 +408,7 @@ static int fluke_dma_write(struct gpib_board *board, u8 *buffer, size_t length,
 		retval = -ENOMEM;
 		goto cleanup;
 	}
-	tx_desc->callback = fluke_dma_callback;
-	tx_desc->callback_param = board;
+	dmaengine_desc_set_callback(tx_desc, fluke_dma_callback, NULL, board);
 
 	spin_lock_irqsave(&board->spinlock, flags);
 	nec7210_set_reg_bits(nec_priv, IMR1, HR_DOIE, 0);
@@ -588,8 +587,7 @@ static int fluke_dma_read(struct gpib_board *board, u8 *buffer,
 		dma_unmap_single(NULL, bus_address, length, DMA_FROM_DEVICE);
 		return -EIO;
 	}
-	tx_desc->callback = fluke_dma_callback;
-	tx_desc->callback_param = board;
+	dmaengine_desc_set_callback(tx_desc, fluke_dma_callback, NULL, board);
 
 	spin_lock_irqsave(&board->spinlock, flags);
 	// enable nec7210 dma

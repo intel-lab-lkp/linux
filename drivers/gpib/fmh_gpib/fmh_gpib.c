@@ -428,8 +428,7 @@ static int fmh_gpib_dma_write(struct gpib_board *board, u8 *buffer, size_t lengt
 		retval = -ENOMEM;
 		goto cleanup;
 	}
-	tx_desc->callback = fmh_gpib_dma_callback;
-	tx_desc->callback_param = board;
+	dmaengine_desc_set_callback(tx_desc, fmh_gpib_dma_callback, NULL, board);
 
 	spin_lock_irqsave(&board->spinlock, flags);
 	fifos_write(e_priv, length & fifo_xfer_counter_mask, FIFO_XFER_COUNTER_REG);
@@ -745,8 +744,7 @@ static int fmh_gpib_dma_read(struct gpib_board *board, u8 *buffer,
 		dma_unmap_single(board->dev, bus_address, length, DMA_FROM_DEVICE);
 		return -EIO;
 	}
-	tx_desc->callback = fmh_gpib_dma_callback;
-	tx_desc->callback_param = board;
+	dmaengine_desc_set_callback(tx_desc, fmh_gpib_dma_callback, NULL, board);
 
 	spin_lock_irqsave(&board->spinlock, flags);
 	// enable nec7210 dma
