@@ -66,9 +66,10 @@ static const struct cw1200_chip cw1200_chips[] = {
 		.firmware = FIRMWARE_CUT22,
 		.sdd = SDD_FILE_22,
 	}, {
-		.revision = CW1X60_HW_REV,
-		.firmware = FIRMWARE_CW1X60,
-		.sdd = SDD_FILE_CW1X60,
+		.revision = CW1X60_HW_REV,	/* XRadio XR819 */
+		.bootloader = BOOTLOADER_XR819,
+		.firmware = FIRMWARE_XR819,
+		.sdd = SDD_FILE_XR819,
 		.sync_join = true,
 		.no_switch_channel = true,
 	},
@@ -83,6 +84,38 @@ static const struct cw1200_chip *cw1200_find_chip(int revision)
 			return &cw1200_chips[i];
 
 	return NULL;
+}
+
+/* The bootloader is written word by word into the AHB memory */
+static int cw1200_load_bootloader(struct cw1200_common *priv)
+{
+	const struct firmware *bootloader;
+	const __le32 *data;
+	u32 addr = 0x08000000;
+	size_t i;
+	int ret;
+
+	ret = request_firmware(&bootloader, priv->chip->bootloader, priv->pdev);
+	if (ret) {
+		pr_err("Can't load bootloader file %s.\n", priv->chip->bootloader);
+		return ret;
+	}
+
+	data = (const __le32 *)bootloader->data;
+	for (i = 0; i < bootloader->size / 4; i++, addr += 4) {
+		ret = cw1200_reg_write_32(priv, ST90TDS_SRAM_BASE_ADDR_REG_ID,
+					  addr);
+		if (!ret)
+			ret = cw1200_reg_write_32(priv, ST90TDS_AHB_DPORT_REG_ID,
+						  le32_to_cpu(data[i]));
+		if (ret) {
+			pr_err("Can't write bootloader.\n");
+			break;
+		}
+	}
+
+	release_firmware(bootloader);
+	return ret;
 }
 
 static int cw1200_load_firmware_cw1200(struct cw1200_common *priv)
@@ -136,6 +169,12 @@ static int cw1200_load_firmware_cw1200(struct cw1200_common *priv)
 	if (!priv->sdd_path)
 		priv->sdd_path = priv->chip->sdd;
 
+	if (priv->chip->bootloader) {
+		ret = cw1200_load_bootloader(priv);
+		if (ret)
+			return ret;
+	}
+
 	/* Initialize common registers */
 	APB_WRITE(DOWNLOAD_IMAGE_SIZE_REG, DOWNLOAD_ARE_YOU_HERE);
 	APB_WRITE(DOWNLOAD_PUT_REG, 0);
@@ -143,9 +182,11 @@ static int cw1200_load_firmware_cw1200(struct cw1200_common *priv)
 	APB_WRITE(DOWNLOAD_STATUS_REG, DOWNLOAD_PENDING);
 	APB_WRITE(DOWNLOAD_FLAGS_REG, 0);
 
-	/* Write the NOP Instruction */
-	REG_WRITE(ST90TDS_SRAM_BASE_ADDR_REG_ID, 0xFFF20000);
-	REG_WRITE(ST90TDS_AHB_DPORT_REG_ID, 0xEAFFFFFE);
+	/* Write the NOP Instruction, unless the bootloader runs instead */
+	if (!priv->chip->bootloader) {
+		REG_WRITE(ST90TDS_SRAM_BASE_ADDR_REG_ID, 0xFFF20000);
+		REG_WRITE(ST90TDS_AHB_DPORT_REG_ID, 0xEAFFFFFE);
+	}
 
 	/* Release CPU from RESET */
 	REG_READ(ST90TDS_CONFIG_REG_ID, val32);
@@ -483,11 +524,6 @@ int cw1200_load_firmware(struct cw1200_common *priv)
 
 	switch (priv->hw_type)  {
 	case HIF_8601_SILICON:
-		if (priv->hw_revision == CW1X60_HW_REV) {
-			pr_err("Can't handle CW1160/1260 firmware load yet.\n");
-			ret = -ENOTSUPP;
-			goto out;
-		}
 		ret = cw1200_load_firmware_cw1200(priv);
 		break;
 	default:
