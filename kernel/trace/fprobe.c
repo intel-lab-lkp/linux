@@ -885,6 +885,8 @@ static int get_ips_from_filter(const char *filter, const char *notfilter,
 	ret = kallsyms_on_each_symbol(filter_match_callback, &match);
 	if (ret < 0)
 		return ret;
+	if (ret > 0)
+		return match.index;
 	if (IS_ENABLED(CONFIG_MODULES)) {
 		ret = module_kallsyms_on_each_symbol(NULL, filter_match_callback, &match);
 		if (ret < 0)
