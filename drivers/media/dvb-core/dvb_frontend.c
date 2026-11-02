@@ -2826,9 +2826,12 @@ err3:
 #ifdef CONFIG_MEDIA_CONTROLLER_DVB
 	mutex_lock(&fe->dvb->mdev_lock);
 	if (fe->dvb->mdev) {
+		struct media_entity *entity;
+
 		mutex_lock(&fe->dvb->mdev->graph_mutex);
-		if (fe->dvb->mdev->disable_source)
-			fe->dvb->mdev->disable_source(dvbdev->entity);
+		entity = dvbdev->entity;
+		if (entity && fe->dvb->mdev->disable_source)
+			fe->dvb->mdev->disable_source(entity);
 		mutex_unlock(&fe->dvb->mdev->graph_mutex);
 	}
 	mutex_unlock(&fe->dvb->mdev_lock);
@@ -2941,9 +2944,12 @@ static int dvb_frontend_release(struct inode *inode, struct file *file)
 #ifdef CONFIG_MEDIA_CONTROLLER_DVB
 		mutex_lock(&fe->dvb->mdev_lock);
 		if (fe->dvb->mdev) {
+			struct media_entity *entity;
+
 			mutex_lock(&fe->dvb->mdev->graph_mutex);
-			if (fe->dvb->mdev->disable_source)
-				fe->dvb->mdev->disable_source(dvbdev->entity);
+			entity = dvbdev->entity;
+			if (entity && fe->dvb->mdev->disable_source)
+				fe->dvb->mdev->disable_source(entity);
 			mutex_unlock(&fe->dvb->mdev->graph_mutex);
 		}
 		mutex_unlock(&fe->dvb->mdev_lock);
