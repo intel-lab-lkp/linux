@@ -118,13 +118,13 @@ void prandom_seed_full_state(struct rnd_state __percpu *pcpu_state)
 
 	for_each_possible_cpu(i) {
 		struct rnd_state *state = per_cpu_ptr(pcpu_state, i);
-		u32 seeds[4];
 
-		get_random_bytes(&seeds, sizeof(seeds));
-		state->s1 = __seed(seeds[0],   2U);
-		state->s2 = __seed(seeds[1],   8U);
-		state->s3 = __seed(seeds[2],  16U);
-		state->s4 = __seed(seeds[3], 128U);
+		get_random_bytes(state, sizeof(state));
+		/* The values must not be near zero. */
+		state->s1 |= 0x100;
+		state->s2 |= 0x100;
+		state->s3 |= 0x100;
+		state->s4 |= 0x100;
 
 		prandom_warmup(state);
 	}
