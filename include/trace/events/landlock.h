@@ -1253,6 +1253,52 @@ TRACE_EVENT(landlock_deny_scope_abstract_unix_socket,
 					    __get_dynamic_array_len(sun_path) - 1))
 );
 
+/**
+ * landlock_deny_scope_posix_msg_queue - POSIX message queue access denied
+ *     by LANDLOCK_SCOPE_POSIX_MSG_QUEUE
+ *
+ * @hierarchy: Denying domain's hierarchy node (never NULL).
+ * @same_exec: Whether the current task entered the denying domain itself.
+ * @logged: The domain's audit-logging decision for this denial.
+ * @creator_domain_id: Queue creator's domain ID, or 0 if unsandboxed.
+ * @file: Queue file being opened (never NULL).
+ *
+ * Emitted when a Landlock domain denies opening a scoped-out queue.
+ * The device and inode identify the queue within its IPC namespace.
+ */
+TRACE_EVENT(landlock_deny_scope_posix_msg_queue,
+
+	TP_PROTO(const struct landlock_hierarchy *hierarchy, bool same_exec,
+		 bool logged, u64 creator_domain_id, const struct file *file),
+
+	TP_ARGS(hierarchy, same_exec, logged, creator_domain_id, file),
+
+	TP_STRUCT__entry(
+		__field(	__u64,		domain_id	)
+		__field(	bool,		same_exec	)
+		__field(	bool,		logged		)
+		__field(	__u64,		creator_domain_id)
+		__field(	dev_t,		dev		)
+		__field(	ino_t,		ino		)
+	),
+
+	TP_fast_assign(
+		const struct inode *inode = file_inode(file);
+
+		__entry->domain_id	= hierarchy->id;
+		__entry->same_exec	= same_exec;
+		__entry->logged		= logged;
+		__entry->creator_domain_id = creator_domain_id;
+		__entry->dev		= inode->i_sb->s_dev;
+		__entry->ino		= inode->i_ino;
+	),
+
+	TP_printk("domain=%llx same_exec=%d logged=%d creator_domain=%llx dev=%u:%u ino=%lu",
+		__entry->domain_id, __entry->same_exec, __entry->logged,
+		__entry->creator_domain_id,
+		MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino)
+);
+
 #undef _LANDLOCK_FS_BLOCKER_TYPE_NAMES
 #undef _LANDLOCK_NAME_ENTRY
 

@@ -246,6 +246,13 @@ void landlock_trace_denial(
 				request->other_domain_id,
 				request->audit.u.net->sk);
 		break;
+	case LANDLOCK_REQUEST_SCOPE_POSIX_MSG_QUEUE:
+		if (trace_landlock_deny_scope_posix_msg_queue_enabled())
+			trace_landlock_deny_scope_posix_msg_queue(
+				youngest_denied, same_exec, logged,
+				request->other_domain_id,
+				request->audit.u.file);
+		break;
 	default:
 		WARN_ONCE(1, "Unhandled Landlock request type %d",
 			  request->type);

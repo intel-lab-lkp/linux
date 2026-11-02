@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/landlock.h>
+#include <mqueue.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/mount.h>
@@ -995,6 +996,119 @@ TEST_F(audit_exec, signal_and_open)
 	/* Checks that we didn't miss anything. */
 	EXPECT_EQ(0, audit_count_records(self->audit_fd, &records));
 	EXPECT_EQ(0, records.access);
+}
+
+FIXTURE(posix_mqueue_audit)
+{
+	struct audit_filter audit_filter;
+	int audit_fd;
+};
+
+FIXTURE_VARIANT(posix_mqueue_audit)
+{
+	const __u64 quiet_scoped;
+};
+
+/* clang-format off */
+FIXTURE_VARIANT_ADD(posix_mqueue_audit, logged) {
+	/* clang-format on */
+	.quiet_scoped = 0,
+};
+
+/* clang-format off */
+FIXTURE_VARIANT_ADD(posix_mqueue_audit, quiet) {
+	/* clang-format on */
+	.quiet_scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+};
+
+FIXTURE_SETUP(posix_mqueue_audit)
+{
+	disable_caps(_metadata);
+	set_cap(_metadata, CAP_AUDIT_CONTROL);
+	self->audit_fd = audit_init_with_exe_filter(&self->audit_filter);
+	EXPECT_LE(0, self->audit_fd);
+	drop_caps(_metadata);
+}
+
+FIXTURE_TEARDOWN_PARENT(posix_mqueue_audit)
+{
+	EXPECT_EQ(0, audit_cleanup(-1, NULL));
+}
+
+/* Checks audit logging and quieting of a denied POSIX message queue open. */
+TEST_F(posix_mqueue_audit, open)
+{
+	const struct landlock_ruleset_attr ruleset_attr = {
+		.scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+		.quiet_scoped = variant->quiet_scoped,
+	};
+	char mq_name[NAME_MAX], log_match[PATH_MAX];
+	int pipe_parent[2], pipe_child[2], ruleset_fd, status;
+	struct audit_records records;
+	char buf;
+	pid_t child;
+	mqd_t mq;
+
+	ASSERT_LT(0,
+		  snprintf(mq_name, sizeof(mq_name),
+			   "/selftests-landlock-audit-mq-tid%d", sys_gettid()));
+	mq_unlink(mq_name);
+	ASSERT_EQ(0, pipe2(pipe_parent, O_CLOEXEC));
+	ASSERT_EQ(0, pipe2(pipe_child, O_CLOEXEC));
+
+	child = fork();
+	ASSERT_LE(0, child);
+	if (child == 0) {
+		EXPECT_EQ(0, close(pipe_parent[1]));
+		EXPECT_EQ(0, close(pipe_child[0]));
+
+		mq = mq_open(mq_name, O_CREAT | O_EXCL | O_RDWR, 0600, NULL);
+		ASSERT_LE(0, mq);
+		ASSERT_EQ(1, write(pipe_child[1], ".", 1));
+		ASSERT_EQ(1, read(pipe_parent[0], &buf, 1));
+
+		EXPECT_EQ(0, mq_close(mq));
+		EXPECT_EQ(0, mq_unlink(mq_name));
+		_exit(_metadata->exit_code);
+		return;
+	}
+	EXPECT_EQ(0, close(pipe_parent[0]));
+	EXPECT_EQ(0, close(pipe_child[1]));
+
+	ruleset_fd =
+		landlock_create_ruleset(&ruleset_attr, sizeof(ruleset_attr), 0);
+	ASSERT_LE(0, ruleset_fd);
+	enforce_ruleset(_metadata, ruleset_fd);
+	EXPECT_EQ(0, close(ruleset_fd));
+	ASSERT_EQ(1, read(pipe_child[0], &buf, 1));
+
+	EXPECT_EQ(-1, mq_open(mq_name, O_RDWR));
+	EXPECT_EQ(EPERM, errno);
+
+	if (variant->quiet_scoped) {
+		EXPECT_EQ(0, audit_count_records(self->audit_fd, &records));
+		EXPECT_EQ(0, records.access);
+		EXPECT_EQ(0, records.domain);
+	} else {
+		ASSERT_LT(
+			0,
+			snprintf(
+				log_match, sizeof(log_match),
+				REGEX_LANDLOCK_PREFIX
+				" blockers=scope\\.posix_msg_queue path=\\\"%s\\\" dev=\\\"[^\\\"]\\+\\\" ino=[0-9]\\+$",
+				mq_name));
+		EXPECT_EQ(0, audit_match_record(self->audit_fd,
+						AUDIT_LANDLOCK_ACCESS,
+						log_match, NULL));
+		EXPECT_EQ(0, audit_count_records(self->audit_fd, &records));
+		EXPECT_EQ(0, records.access);
+	}
+
+	ASSERT_EQ(1, write(pipe_parent[1], ".", 1));
+	ASSERT_EQ(child, waitpid(child, &status, 0));
+	if (WIFSIGNALED(status) || !WIFEXITED(status) ||
+	    WEXITSTATUS(status) != EXIT_SUCCESS)
+		_metadata->exit_code = KSFT_FAIL;
 }
 
 TEST_HARNESS_MAIN

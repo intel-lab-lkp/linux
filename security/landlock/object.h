@@ -14,6 +14,7 @@
 #include <linux/spinlock.h>
 
 struct landlock_object;
+struct landlock_domain;
 
 /**
  * struct landlock_object_underops - Operations on an underlying object
@@ -74,6 +75,12 @@ struct landlock_object {
 		 */
 		const struct landlock_object_underops *underops;
 	};
+	/**
+	 * @domain: Domain associated with a POSIX message queue object.  While
+	 * non-NULL, the object owns both a reference to this domain and the usage
+	 * reference retained when the queue was tagged.  Protected by @lock.
+	 */
+	struct landlock_domain *domain;
 };
 
 struct landlock_object *

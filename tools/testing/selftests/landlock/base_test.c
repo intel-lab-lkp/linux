@@ -76,7 +76,7 @@ TEST(abi_version)
 	const struct landlock_ruleset_attr ruleset_attr = {
 		.handled_access_fs = LANDLOCK_ACCESS_FS_READ_FILE,
 	};
-	ASSERT_EQ(12, landlock_create_ruleset(NULL, 0,
+	ASSERT_EQ(13, landlock_create_ruleset(NULL, 0,
 					      LANDLOCK_CREATE_RULESET_VERSION));
 
 	ASSERT_EQ(-1, landlock_create_ruleset(&ruleset_attr, 0,
@@ -753,6 +753,44 @@ TEST(invalid_quiet_bits_2)
 	ASSERT_EQ(-1, landlock_create_ruleset(&ruleset_attr_scoped,
 					      sizeof(ruleset_attr_scoped), 0));
 	ASSERT_EQ(EINVAL, errno);
+}
+
+/* Checks the UAPI validation of LANDLOCK_SCOPE_POSIX_MSG_QUEUE. */
+TEST(posix_mqueue_scope_uapi)
+{
+	const struct landlock_ruleset_attr scoped = {
+		.scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+	};
+	const struct landlock_ruleset_attr quiet = {
+		.scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+		.quiet_scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+	};
+	const struct landlock_ruleset_attr quiet_without_scope = {
+		.scoped = LANDLOCK_SCOPE_SIGNAL,
+		.quiet_scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
+	};
+	const struct landlock_ruleset_attr unknown_scope = {
+		.scoped = LANDLOCK_SCOPE_POSIX_MSG_QUEUE << 1,
+	};
+	int ruleset_fd;
+
+	drop_caps(_metadata);
+
+	ruleset_fd = landlock_create_ruleset(&scoped, sizeof(scoped), 0);
+	ASSERT_LE(0, ruleset_fd);
+	EXPECT_EQ(0, close(ruleset_fd));
+
+	ruleset_fd = landlock_create_ruleset(&quiet, sizeof(quiet), 0);
+	ASSERT_LE(0, ruleset_fd);
+	EXPECT_EQ(0, close(ruleset_fd));
+
+	EXPECT_EQ(-1, landlock_create_ruleset(&quiet_without_scope,
+					      sizeof(quiet_without_scope), 0));
+	EXPECT_EQ(EINVAL, errno);
+
+	EXPECT_EQ(-1, landlock_create_ruleset(&unknown_scope,
+					      sizeof(unknown_scope), 0));
+	EXPECT_EQ(EINVAL, errno);
 }
 
 TEST_HARNESS_MAIN

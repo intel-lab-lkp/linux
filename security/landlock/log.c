@@ -406,6 +406,7 @@ static bool is_valid_request(const struct landlock_request *const request)
 	case LANDLOCK_REQUEST_NET_ACCESS:
 	case LANDLOCK_REQUEST_SCOPE_ABSTRACT_UNIX_SOCKET:
 	case LANDLOCK_REQUEST_SCOPE_SIGNAL:
+	case LANDLOCK_REQUEST_SCOPE_POSIX_MSG_QUEUE:
 		if (WARN_ON_ONCE(request->permission))
 			return false;
 		break;
@@ -485,6 +486,9 @@ is_denial_quieted(const struct landlock_request *const request,
 	case LANDLOCK_REQUEST_SCOPE_ABSTRACT_UNIX_SOCKET:
 		return !!(youngest_denied->quiet_access.scope &
 			  LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET);
+	case LANDLOCK_REQUEST_SCOPE_POSIX_MSG_QUEUE:
+		return !!(youngest_denied->quiet_access.scope &
+			  LANDLOCK_SCOPE_POSIX_MSG_QUEUE);
 	case LANDLOCK_REQUEST_NAMESPACE:
 		return !!(youngest_denied->quiet_permission.ns_types &
 			  landlock_ns_type_to_bit(request->audit.u.ns.ns_type));

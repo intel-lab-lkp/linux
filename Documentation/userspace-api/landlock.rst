@@ -95,7 +95,8 @@ to be explicit about the denied-by-default access rights.
             LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP,
         .scoped =
             LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET |
-            LANDLOCK_SCOPE_SIGNAL,
+            LANDLOCK_SCOPE_SIGNAL |
+            LANDLOCK_SCOPE_POSIX_MSG_QUEUE,
         .handled_permissions =
             LANDLOCK_PERMISSION_NAMESPACE_USE |
             LANDLOCK_PERMISSION_CAPABILITY_USE,
@@ -159,6 +160,10 @@ version, and only use the available subset of access rights:
         ruleset_attr.handled_permissions &=
             ~(LANDLOCK_PERMISSION_NAMESPACE_USE |
               LANDLOCK_PERMISSION_CAPABILITY_USE);
+        __attribute__((fallthrough));
+    case 12:
+        /* Removes LANDLOCK_SCOPE_POSIX_MSG_QUEUE for ABI < 13 */
+        ruleset_attr.scoped &= ~LANDLOCK_SCOPE_POSIX_MSG_QUEUE;
     }
 
 This enables the creation of an inclusive ruleset that will contain our rules.
@@ -482,6 +487,13 @@ created queue remains even though :manpage:`mq_open(3)` fails.  In particular,
 handling only ``LANDLOCK_ACCESS_FS_READ_FILE`` or
 ``LANDLOCK_ACCESS_FS_WRITE_FILE`` does not prevent queue creation.
 
+Independently of these filesystem access rights,
+``LANDLOCK_SCOPE_POSIX_MSG_QUEUE`` can restrict opening queues according to
+their creator's Landlock domain, as described in `IPC scoping`_.  When both
+restrictions apply, opening a queue must satisfy both.  A queue-scope denial
+returns ``EPERM`` and is checked before Landlock's read or write access
+checks, which return ``EACCES`` on denial.
+
 Inheritance
 -----------
 
@@ -534,6 +546,40 @@ The operations which can be scoped are:
 
     A :manpage:`sendto(2)` on a socket which was previously connected will not
     be restricted.  This works for both datagram and stream sockets.
+
+``LANDLOCK_SCOPE_POSIX_MSG_QUEUE``
+    Since ABI 13, this limits opening POSIX message queues to those created
+    in the domain that enables this scope or one of its descendants.  Queues
+    created outside this boundary, including before entering the domain,
+    cannot be opened.  Descendants inherit this boundary; enabling the scope
+    again in a descendant establishes a narrower boundary.
+
+    The scope applies to both :manpage:`mq_open(3)` and :manpage:`open(2)`
+    through a mounted mqueue filesystem, including opening an existing queue
+    with ``O_CREAT``.
+
+    Newly created queues are associated with the creator's current Landlock
+    domain.  The scope does not grant permission to create or open a queue:
+    the filesystem restrictions described in `POSIX message queues`_ and
+    other access controls still apply.
+
+    The scope does not restrict use of descriptors opened before entering
+    the domain, inherited from another process, or received through
+    descriptor passing.
+
+    A queue's lifetime is independent of its creator.  While its IPC
+    namespace exists, the queue remains until its name is unlinked and all
+    open descriptors are closed.  This scope does not restrict
+    :manpage:`mq_unlink(3)`, so a process permitted by other access controls
+    may unlink a queue outside its scope.  Leaving unlink unrestricted
+    allows an application to clean up stale queues from earlier runs.
+
+    Queue names are unique within an IPC namespace.  After unlinking, the
+    same name can be reused for a new queue, including by a process in
+    another Landlock domain.  Existing descriptors still refer to the old
+    queue, while subsequent opens refer to the replacement and are subject
+    to its creator-domain scope check.  This scope therefore does not
+    guarantee the identity or availability of a queue identified by name.
 
 Scoping does not support exceptions via :manpage:`landlock_add_rule(2)`.  If an
 operation is scoped within a domain, no rules can be added to allow access to
@@ -1074,6 +1120,14 @@ use (see :manpage:`namespaces(7)`) across creation (:manpage:`unshare(2)`,
 fd-reference acquisition (:manpage:`open_tree(2)`, :manpage:`fsmount(2)`) with
 the new ``LANDLOCK_PERMISSION_NAMESPACE_USE`` permission flag and
 ``LANDLOCK_RULE_NAMESPACE`` rule type.
+
+POSIX message queue scoping (ABI < 13)
+-------------------------------------
+
+Starting with ABI version 13, ``LANDLOCK_SCOPE_POSIX_MSG_QUEUE`` can restrict
+opening POSIX message queues according to the creator's Landlock domain.
+This scope is independent of the filesystem access rights used to control
+queue creation and opening.
 
 .. _kernel_support:
 

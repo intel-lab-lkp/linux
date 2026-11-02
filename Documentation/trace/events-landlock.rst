@@ -46,6 +46,7 @@ Landlock trace events are organized in four categories:
 - ``landlock_deny_scope_signal``: signal delivery denied
 - ``landlock_deny_scope_abstract_unix_socket``: abstract unix socket
   access denied
+- ``landlock_deny_scope_posix_msg_queue``: POSIX message queue open denied
 - ``landlock_deny_permission_namespace``: namespace use denied
 - ``landlock_deny_permission_capability``: capability use denied
 

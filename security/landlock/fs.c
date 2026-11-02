@@ -53,6 +53,7 @@
 #include "object.h"
 #include "ruleset.h"
 #include "setup.h"
+#include "task.h"
 
 #include <trace/events/landlock.h>
 
@@ -1374,6 +1375,80 @@ static void hook_inode_free_security_rcu(void *inode_security)
 	WARN_ON_ONCE(inode_sec->object);
 }
 
+/*
+ * Tag a newly created POSIX message queue with its creator's domain.
+ *
+ * This is the earliest reachable point with both the creator's context and a
+ * fully initialized inode.
+ */
+static void hook_d_instantiate(struct dentry *const dentry,
+			       struct inode *const inode)
+{
+	struct landlock_domain *dom;
+	struct landlock_object *object;
+
+	if (!landlock_is_posix_mqueue_inode(inode))
+		return;
+
+	dom = landlock_get_current_domain();
+	if (!dom)
+		return;
+
+	object = get_inode_object(inode);
+	if (IS_ERR(object))
+		return;
+
+	spin_lock(&object->lock);
+	if (WARN_ON_ONCE(object->domain)) {
+		spin_unlock(&object->lock);
+		landlock_put_object(object);
+		return;
+	}
+
+	landlock_get_domain(dom);
+	object->domain = dom;
+	spin_unlock(&object->lock);
+}
+
+/*
+ * Drop the reference retained by hook_d_instantiate() for a POSIX message
+ * queue once its sole name is unlinked.
+ */
+static int hook_inode_unlink(struct inode *const dir,
+			     struct dentry *const dentry)
+{
+	const struct inode *const inode = d_backing_inode(dentry);
+	struct landlock_domain *domain;
+	struct landlock_object *object;
+
+	if (!landlock_is_posix_mqueue_inode(inode))
+		return 0;
+
+	rcu_read_lock();
+	object = rcu_dereference(landlock_inode(inode)->object);
+	/* The temporary reference protects against concurrent object release. */
+	if (!object || !refcount_inc_not_zero(&object->usage)) {
+		rcu_read_unlock();
+		return 0;
+	}
+	rcu_read_unlock();
+
+	spin_lock(&object->lock);
+	domain = object->domain;
+	object->domain = NULL;
+	spin_unlock(&object->lock);
+
+	/* Drop the temporary reference acquired by refcount_inc_not_zero(). */
+	landlock_put_object(object);
+	if (domain) {
+		landlock_put_domain_deferred(domain);
+		/* Drops the reference retained by hook_d_instantiate(). */
+		landlock_put_object(object);
+	}
+
+	return 0;
+}
+
 /* Super-block hooks */
 
 /*
@@ -1390,6 +1465,7 @@ static void hook_sb_delete(struct super_block *const sb)
 
 	spin_lock(&sb->s_inode_list_lock);
 	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
+		struct landlock_domain *domain = NULL;
 		struct landlock_object *object;
 
 		/* Only handles referenced inodes. */
@@ -1432,6 +1508,13 @@ static void hook_sb_delete(struct super_block *const sb)
 		 */
 		spin_lock(&object->lock);
 		if (object->underobj == inode) {
+			/*
+			 * Claim the domain and retained object references.  Unlink
+			 * uses the same NULL transition, so only one teardown path
+			 * can release them.
+			 */
+			domain = object->domain;
+			object->domain = NULL;
 			object->underobj = NULL;
 			spin_unlock(&object->lock);
 			rcu_read_unlock();
@@ -1457,7 +1540,7 @@ static void hook_sb_delete(struct super_block *const sb)
 			rcu_read_unlock();
 		}
 
-		if (prev_inode) {
+		if (prev_inode || domain) {
 			/*
 			 * At this point, we still own the __iget() reference
 			 * that we just set in this loop walk.  Therefore we
@@ -1469,7 +1552,12 @@ static void hook_sb_delete(struct super_block *const sb)
 			 * We can now actually put the inode reference from the
 			 * previous loop walk, which is not needed anymore.
 			 */
-			iput(prev_inode);
+			if (prev_inode)
+				iput(prev_inode);
+			if (domain) {
+				landlock_put_domain_deferred(domain);
+				landlock_put_object(object);
+			}
 			cond_resched();
 			spin_lock(&sb->s_inode_list_lock);
 		}
@@ -1891,6 +1979,14 @@ static int hook_file_open(struct file *const file)
 	const struct landlock_cred_security *const subject =
 		landlock_get_applicable_subject(file->f_cred, any_fs, NULL);
 	struct landlock_request request = {};
+	int err;
+
+	/*
+	 * Check queue creator-domain scoping before filesystem access rights.
+	 */
+	err = landlock_check_posix_mqueue_open(file);
+	if (err)
+		return err;
 
 	if (!subject)
 		return 0;
@@ -2115,6 +2211,8 @@ static void hook_file_free_security(struct file *file)
 static struct security_hook_list landlock_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(inode_free_security_rcu, hook_inode_free_security_rcu),
 	LSM_HOOK_INIT(inode_create, hook_inode_create),
+	LSM_HOOK_INIT(d_instantiate, hook_d_instantiate),
+	LSM_HOOK_INIT(inode_unlink, hook_inode_unlink),
 
 	LSM_HOOK_INIT(sb_delete, hook_sb_delete),
 	LSM_HOOK_INIT(sb_mount, hook_sb_mount),

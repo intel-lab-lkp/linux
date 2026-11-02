@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 
+#include "domain.h"
 #include "object.h"
 
 struct landlock_object *
@@ -62,6 +63,7 @@ void landlock_put_object(struct landlock_object *const object)
 		 * @object->underobj to @object (if it still exists).
 		 */
 		object->underops->release(object);
+		landlock_put_domain_deferred(object->domain);
 		kfree_rcu(object, rcu_free);
 	}
 }
