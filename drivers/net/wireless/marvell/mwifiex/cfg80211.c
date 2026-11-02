@@ -3196,9 +3196,11 @@ struct wireless_dev *mwifiex_add_virtual_intf(struct wiphy *wiphy,
 	return &priv->wdev;
 
 err_reg_netdev:
+	cancel_delayed_work_sync(&priv->dfs_chan_sw_work);
 	destroy_workqueue(priv->dfs_chan_sw_workqueue);
 	priv->dfs_chan_sw_workqueue = NULL;
 err_alloc_chsw:
+	cancel_delayed_work_sync(&priv->dfs_cac_work);
 	destroy_workqueue(priv->dfs_cac_workqueue);
 	priv->dfs_cac_workqueue = NULL;
 err_alloc_cac:
@@ -3245,11 +3247,13 @@ int mwifiex_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 		cfg80211_unregister_netdevice(wdev->netdev);
 
 	if (priv->dfs_cac_workqueue) {
+		cancel_delayed_work_sync(&priv->dfs_cac_work);
 		destroy_workqueue(priv->dfs_cac_workqueue);
 		priv->dfs_cac_workqueue = NULL;
 	}
 
 	if (priv->dfs_chan_sw_workqueue) {
+		cancel_delayed_work_sync(&priv->dfs_chan_sw_work);
 		destroy_workqueue(priv->dfs_chan_sw_workqueue);
 		priv->dfs_chan_sw_workqueue = NULL;
 	}
