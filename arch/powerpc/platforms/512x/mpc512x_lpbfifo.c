@@ -260,8 +260,7 @@ static int mpc512x_lpbfifo_kick(void)
 		ret = -ENOSPC;
 		goto err_dma_prep;
 	}
-	dma_tx->callback = mpc512x_lpbfifo_callback;
-	dma_tx->callback_param = NULL;
+	dmaengine_desc_set_callback(dma_tx, mpc512x_lpbfifo_callback, NULL, NULL);
 
 	/* 3. Prepare FIFO */
 	out_be32(&lpbfifo.regs->enable,
