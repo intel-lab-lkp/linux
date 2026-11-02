@@ -28,6 +28,7 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 	mpi_ptr_t mp_marker = NULL, bp_marker = NULL, ep_marker = NULL;
 	struct karatsuba_ctx karactx = {};
 	mpi_ptr_t xp_marker = NULL;
+	mpi_ptr_t rp_alloc = NULL;
 	mpi_ptr_t tspace = NULL;
 	mpi_ptr_t rp, ep, mp, bp;
 	mpi_size_t esize, msize, bsize, rsize;
@@ -256,16 +257,23 @@ int mpi_powm(MPI res, MPI base, MPI exp, MPI mod)
 		 * might be, see above).
 		 */
 		if (mod_shift_cnt) {
-			carry_limb =
-			    mpihelp_lshift(res->d, rp, rsize, mod_shift_cnt);
-			rp = res->d;
+			mpi_ptr_t dst = assign_rp ? rp_alloc : res->d;
+
+			carry_limb = mpihelp_lshift(dst, rp, rsize, mod_shift_cnt);
+			rp = dst;
 			if (carry_limb) {
 				rp[rsize] = carry_limb;
 				rsize++;
 			}
 		} else {
-			MPN_COPY(res->d, rp, rsize);
-			rp = res->d;
+			if (assign_rp) {
+				if (rp != rp_alloc)
+					MPN_COPY(rp_alloc, rp, rsize);
+				rp = rp_alloc;
+			} else {
+				MPN_COPY(res->d, rp, rsize);
+				rp = res->d;
+			}
 		}
 
 		if (rsize >= msize) {
