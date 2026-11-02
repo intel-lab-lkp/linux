@@ -9,7 +9,7 @@
 #ifndef _MOST_DIM_ERRORS_H
 #define _MOST_DIM_ERRORS_H
 
-/**
+/*
  * MOST DIM errors.
  */
 enum dim_errors_t {
