@@ -3902,7 +3902,9 @@ TRACE_EVENT(cfg80211_get_bss,
 	TP_printk(WIPHY_PR_FMT ", " CHAN_PR_FMT ", %pM"
 		  ", buf: %#.2x, bss_type: %d, privacy: %d",
 		  WIPHY_PR_ARG, CHAN_PR_ARG, __entry->bssid,
-		  ((u8 *)__get_dynamic_array(ssid))[0], __entry->bss_type,
+		  __get_dynamic_array_len(ssid) ?
+		  ((u8 *)__get_dynamic_array(ssid))[0] : 0,
+		  __entry->bss_type,
 		  __entry->privacy)
 );
 
