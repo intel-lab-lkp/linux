@@ -1207,6 +1207,7 @@ static int user_event_parse_field(char *field, struct user_event *user,
 {
 	char *part, *type, *name;
 	u32 depth = 0, saved_offset = *offset;
+	u32 new_offset;
 	int len, size = -EINVAL;
 	bool is_struct = false;
 
@@ -1287,7 +1288,11 @@ parse:
 	if (size < 0)
 		return size;
 
-	*offset = saved_offset + size;
+	if (check_add_overflow(saved_offset, (u32)size, &new_offset) ||
+	    new_offset > INT_MAX)
+		return -E2BIG;
+
+	*offset = new_offset;
 
 	return user_event_add_field(user, type, name, saved_offset, size,
 				    type[0] != 'u', FILTER_OTHER);
