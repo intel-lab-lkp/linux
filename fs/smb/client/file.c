@@ -187,6 +187,9 @@ static void __cifs_issue_write(struct netfs_io_subrequest *subreq)
 	struct cifs_sb_info *sbi = CIFS_SB(subreq->rreq->inode->i_sb);
 	int rc;
 
+	if (wdata->replay && wdata->cur_sleep)
+		msleep(wdata->cur_sleep);
+
 	if (cifs_forced_shutdown(sbi)) {
 		rc = smb_EIO(smb_eio_trace_forced_shutdown);
 		goto fail;
@@ -316,6 +319,9 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
 	cifs_dbg(FYI, "%s: op=%08x[%x] mapping=%p len=%zu/%zu\n",
 		 __func__, rreq->debug_id, subreq->debug_index, rreq->mapping,
 		 subreq->transferred, subreq->len);
+
+	if (rdata->replay && rdata->cur_sleep)
+		msleep(rdata->cur_sleep);
 
 	rc = -EIO;
 	if (cifs_io_aborted(rdata))
@@ -2739,6 +2745,14 @@ void cifs_write_subrequest_terminated(struct cifs_io_subrequest *wdata, ssize_t 
 						 wrend);
 
 		spin_unlock(&inode->i_lock);
+	}
+
+	if ((is_interrupt_error(result) || result == -ENOMEM) &&
+	    wreq->origin == NETFS_WRITEBACK && cifs_io_should_replay(wdata)) {
+		wdata->replay = true;
+		trace_netfs_sreq(&wdata->subreq,
+				 netfs_sreq_trace_io_retry_needed);
+		__set_bit(NETFS_SREQ_NEED_RETRY, &wdata->subreq.flags);
 	}
 
 	netfs_write_subrequest_terminated(&wdata->subreq, result);
