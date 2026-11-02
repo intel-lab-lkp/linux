@@ -676,7 +676,7 @@ static int xe_ttm_tt_populate(struct ttm_device *ttm_dev, struct ttm_tt *tt,
 		return 0;
 
 	if (ttm_tt_is_backed_up(tt) && !xe_tt->purgeable) {
-		err = ttm_tt_restore(ttm_dev, tt, ctx);
+		err = ttm_tt_restore_node(ttm_dev, tt, ctx, xe_tt->numa_node);
 	} else {
 		ttm_tt_clear_backed_up(tt);
 		err = ttm_pool_alloc_node(&ttm_dev->pool, tt, ctx,
