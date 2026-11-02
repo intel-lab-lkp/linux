@@ -68,6 +68,9 @@ static int autofs_show_options(struct seq_file *m, struct dentry *root)
 {
 	struct autofs_sb_info *sbi = autofs_sbi(root->d_sb);
 	struct inode *root_inode = d_inode(root->d_sb->s_root);
+#ifdef CONFIG_CHECKPOINT_RESTORE
+	struct file *pipe;
+#endif
 
 	if (!sbi)
 		return 0;
@@ -95,10 +98,17 @@ static int autofs_show_options(struct seq_file *m, struct dentry *root)
 	if (sbi->flags & AUTOFS_SBI_IGNORE)
 		seq_puts(m, ",ignore");
 #ifdef CONFIG_CHECKPOINT_RESTORE
-	if (sbi->pipe)
-		seq_printf(m, ",pipe_ino=%llu", file_inode(sbi->pipe)->i_ino);
-	else
+	mutex_lock(&sbi->wq_mutex);
+	pipe = sbi->pipe;
+	if (pipe)
+		get_file(pipe);
+	mutex_unlock(&sbi->wq_mutex);
+	if (pipe) {
+		seq_printf(m, ",pipe_ino=%llu", file_inode(pipe)->i_ino);
+		fput(pipe);
+	} else {
 		seq_puts(m, ",pipe_ino=-1");
+	}
 #endif
 	return 0;
 }
