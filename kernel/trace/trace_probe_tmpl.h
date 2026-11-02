@@ -95,7 +95,7 @@ fetch_store_symstring(unsigned long addr, void *dest, void *base)
 
 	__dest = get_loc_data(dest, base);
 
-	return sprint_symbol(__dest, addr);
+	return scnprintf(__dest, maxlen, "%pS", (void *)addr) + 1;
 }
 
 /* common part of process_fetch_insn*/
