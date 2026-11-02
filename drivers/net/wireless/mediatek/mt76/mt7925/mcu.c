@@ -3162,10 +3162,10 @@ EXPORT_SYMBOL_GPL(mt7925_mcu_set_dbdc);
 static void
 mt7925_mcu_build_scan_ie_tlv(struct mt76_dev *mdev,
 			     struct sk_buff *skb,
-			     struct ieee80211_scan_ies *scan_ies)
+			     struct ieee80211_scan_ies *scan_ies, bool common)
 {
 	u32 max_len = sizeof(struct scan_ie_tlv) + MT76_CONNAC_SCAN_IE_LEN;
-	u32 ies_len, alloc_len;
+	u32 ies_len, common_len, alloc_len;
 	struct scan_ie_tlv *ie;
 	enum nl80211_band i;
 	struct tlv *tlv;
@@ -3181,6 +3181,15 @@ mt7925_mcu_build_scan_ie_tlv(struct mt76_dev *mdev,
 		if (!ies || !ies_len)
 			continue;
 
+		/* The vendor IEs (P2P, WPS, WFD, ...) are in common_ies. The
+		 * firmware keeps only the low byte of a band's IE length, so
+		 * add them only where the band stays within 255 bytes.
+		 */
+		common_len = 0;
+		if (common && ies_len + scan_ies->common_ie_len <= U8_MAX)
+			common_len = scan_ies->common_ie_len;
+		ies_len += common_len;
+
 		if (is_mt7928(mdev))
 			alloc_len = ALIGN(sizeof(*ie) + ies_len, 4);
 		else
@@ -3193,7 +3202,9 @@ mt7925_mcu_build_scan_ie_tlv(struct mt76_dev *mdev,
 					      alloc_len);
 		ie = (struct scan_ie_tlv *)tlv;
 
-		memcpy(ie->ies, ies, ies_len);
+		memcpy(ie->ies, ies, ies_len - common_len);
+		memcpy(ie->ies + ies_len - common_len, scan_ies->common_ies,
+		       common_len);
 		ie->ies_len = cpu_to_le16(ies_len);
 
 		switch (i) {
@@ -3331,7 +3342,7 @@ int mt7925_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 	}
 
 	/* Append scan probe IEs as the last tlv */
-	mt7925_mcu_build_scan_ie_tlv(mdev, skb, &scan_req->ies);
+	mt7925_mcu_build_scan_ie_tlv(mdev, skb, &scan_req->ies, true);
 
 	err = mt76_mcu_skb_send_msg(mdev, skb, MCU_UNI_CMD(SCAN_REQ),
 				    true);
@@ -3433,8 +3444,10 @@ int mt7925_mcu_sched_scan_req(struct mt76_phy *phy,
 	}
 	chan_info->channel_type = sreq->n_channels ? 4 : 0;
 
-	/* Append scan probe IEs as the last tlv */
-	mt7925_mcu_build_scan_ie_tlv(mdev, skb, ies);
+	/* Append scan probe IEs as the last tlv. A scheduled scan keeps the
+	 * band IEs alone: the firmware stops answering it with more.
+	 */
+	mt7925_mcu_build_scan_ie_tlv(mdev, skb, ies, false);
 
 	return mt76_mcu_skb_send_msg(mdev, skb, MCU_UNI_CMD(SCAN_REQ),
 				     true);
