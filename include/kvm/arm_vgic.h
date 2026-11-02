@@ -584,6 +584,9 @@ struct vgic_v5_its {
 		u32 device_id;
 	} gen_event_didr;
 
+	/* Caches DeviceID/EventID translations. */
+	struct xarray translation_cache;
+
 	/* Protects the device in general */
 	struct mutex		its_lock;
 };
