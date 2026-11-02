@@ -1522,11 +1522,12 @@ static struct sock *tcp_v6_syn_recv_sock(const struct sock *sk, struct sk_buff *
 	if (*own_req) {
 		tcp_move_syn(newtp, req);
 
-		/* Clone pktoptions received with SYN, if we own the req */
+		/* Clone pktoptions received with SYN. Keep the request's
+		 * reference until the request is destroyed, as a concurrent
+		 * SYN retransmit may still read it.
+		 */
 		if (ireq->pktopts) {
 			newnp->pktoptions = skb_clone_and_charge_r(ireq->pktopts, newsk);
-			consume_skb(ireq->pktopts);
-			ireq->pktopts = NULL;
 			if (newnp->pktoptions)
 				tcp_v6_restore_cb(newnp->pktoptions);
 		}

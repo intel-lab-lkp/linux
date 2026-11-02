@@ -936,6 +936,11 @@ static struct request_sock *inet_reqsk_clone(struct request_sock *req,
 		      req->rsk_ops->obj_size - offsetof(struct sock, sk_dontcopy_end),
 		      /* alloc is larger than struct, see above */);
 
+#if IS_ENABLED(CONFIG_IPV6)
+	if (inet_rsk(nreq)->pktopts)
+		skb_get(inet_rsk(nreq)->pktopts);
+#endif
+
 	sk_node_init(&nreq_sk->sk_node);
 	nreq_sk->sk_tx_queue_mapping = req_sk->sk_tx_queue_mapping;
 #ifdef CONFIG_SOCK_RX_QUEUE_MAPPING
@@ -982,7 +987,6 @@ static void reqsk_migrate_reset(struct request_sock *req)
 	req->saved_syn = NULL;
 #if IS_ENABLED(CONFIG_IPV6)
 	inet_rsk(req)->ipv6_opt = NULL;
-	inet_rsk(req)->pktopts = NULL;
 #else
 	inet_rsk(req)->ireq_opt = NULL;
 #endif
