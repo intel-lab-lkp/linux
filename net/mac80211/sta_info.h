@@ -1008,6 +1008,7 @@ void ieee80211_sta_free_link(struct sta_info *sta, unsigned int link_id);
 int ieee80211_sta_activate_link(struct sta_info *sta, unsigned int link_id);
 void ieee80211_sta_remove_link(struct sta_info *sta, unsigned int link_id);
 
+void sta_info_schedule_cleanup(struct ieee80211_local *local);
 void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta);
 unsigned long ieee80211_tids_for_ac(int ac);
 unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta);
