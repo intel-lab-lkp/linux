@@ -191,6 +191,16 @@ static int validate_master(const struct ubifs_info *c)
 		goto out;
 	}
 
+	/*
+	 * Inode numbers below UBIFS_FIRST_INO are reserved.  If the master
+	 * node claims a smaller value, newly created inodes would reuse the
+	 * root inode number or another reserved one.
+	 */
+	if (c->highest_inum < UBIFS_FIRST_INO) {
+		err = 24;
+		goto out;
+	}
+
 	if (c->lhead_lnum < UBIFS_LOG_LNUM ||
 	    c->lhead_lnum >= UBIFS_LOG_LNUM + c->log_lebs ||
 	    c->lhead_offs < 0 || c->lhead_offs >= c->leb_size ||
