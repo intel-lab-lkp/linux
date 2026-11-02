@@ -98,7 +98,10 @@ static void split_micro_fraction(unsigned int no, int exp, int *val1, int *val2)
 	int divisor = int_pow(10, exp);
 
 	*val1 = no / divisor;
-	*val2 = no % divisor * int_pow(10, 6 - exp);
+	if (exp > 6)
+		*val2 = no % divisor / int_pow(10, exp - 6);
+	else
+		*val2 = no % divisor * int_pow(10, 6 - exp);
 }
 
 /*
