@@ -978,6 +978,7 @@ enum txq_info_flags {
 	IEEE80211_TXQ_AMPDU,
 	IEEE80211_TXQ_NO_AMSDU,
 	IEEE80211_TXQ_DIRTY,
+	IEEE80211_TXQ_PS_BACKLOG,
 };
 
 /**
@@ -990,6 +991,9 @@ enum txq_info_flags {
  * @schedule_order: used with ieee80211_local->active_txqs
  * @schedule_round: counter to prevent infinite loops on TXQ scheduling
  * @flags: TXQ flags from &enum txq_info_flags
+ * @ps_backlog_end: with %IEEE80211_TXQ_PS_BACKLOG, indicates when
+ *	the station woke up, i.e. frames before this were just queued
+ *	due to powersave
  * @txq: the driver visible part
  */
 struct txq_info {
@@ -1003,6 +1007,7 @@ struct txq_info {
 	struct sk_buff_head frags;
 
 	unsigned long flags;
+	codel_time_t ps_backlog_end;
 
 	/* keep last! */
 	struct ieee80211_txq txq;
@@ -2724,6 +2729,8 @@ void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
 			struct txq_info *txq, int tid);
 struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
 						struct txq_info *txqi);
+void ieee80211_txq_ps_backlog_start(struct ieee80211_local *local,
+				    struct txq_info *txqi);
 void ieee80211_txq_purge(struct ieee80211_local *local,
 			 struct txq_info *txqi);
 void ieee80211_purge_sta_txqs(struct sta_info *sta);
