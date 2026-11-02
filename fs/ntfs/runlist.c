@@ -1790,13 +1790,15 @@ static inline bool ntfs_rle_contain(struct runlist_element *rle, s64 vcn)
 
 struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int dst_cnt,
 				      struct runlist_element *src_rl, int src_cnt,
-				      size_t *new_rl_cnt)
+				      size_t *new_rl_cnt, bool *modified)
 {
 	struct runlist_element *i_rl, *new_rl, *src_rl_origin = src_rl;
 	struct runlist_element dst_rl_split;
 	s64 start_vcn;
 	int new_1st_cnt, new_2nd_cnt, new_3rd_cnt, new_cnt;
 
+	/* Tell the caller if an error leaves the original runlist changed. */
+	*modified = false;
 	if (!dst_rl || !src_rl || !new_rl_cnt)
 		return ERR_PTR(-EINVAL);
 	if (dst_cnt <= 0 || src_cnt <= 0)
@@ -1833,6 +1835,7 @@ struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int
 		i_rl[0].vcn = start_vcn;
 		i_rl[0].length -= dst_rl_split.length;
 		i_rl[0].lcn += dst_rl_split.length;
+		*modified = true;
 	} else {
 		struct runlist_element *dst_rle, *src_rle;
 merge_src_rle:
@@ -1846,6 +1849,7 @@ merge_src_rle:
 		if (new_1st_cnt > 0 && ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
 			WARN_ON(dst_rle->vcn + dst_rle->length != src_rle->vcn);
 			dst_rle->length += src_rle->length;
+			*modified = true;
 			src_rl++;
 			src_cnt--;
 		} else {
@@ -1855,6 +1859,7 @@ merge_src_rle:
 
 			if (ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
 				dst_rle->length += src_rle->length;
+				*modified = true;
 				src_cnt--;
 			}
 		}

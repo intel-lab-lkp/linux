@@ -5975,9 +5975,12 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 	struct ntfs_attr_search_ctx *ctx;
 	int ret;
 	size_t new_rl_count;
+	bool modified;
 
 	if (ni->type != AT_DATA)
 		return -EOPNOTSUPP;
+	if (start_vcn < 0 || len <= 0)
+		return -EINVAL;
 	if (start_vcn > ntfs_bytes_to_cluster(vol, ni->allocated_size))
 		return -EINVAL;
 
@@ -6003,15 +6006,24 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 	if (!rl) {
 		up_write(&ni->runlist.lock);
 		kfree(hole_rl);
-		return -EIO;
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 
 	rl = ntfs_rl_insert_range(ni->runlist.rl, (int)ni->runlist.count,
-				  hole_rl, 1, &new_rl_count);
+				  hole_rl, 1, &new_rl_count, &modified);
 	if (IS_ERR(rl)) {
 		up_write(&ni->runlist.lock);
 		kfree(hole_rl);
-		return PTR_ERR(rl);
+		ret = PTR_ERR(rl);
+		/* Splitting or merging a run can precede allocation failure. */
+		if (modified)
+			goto report_error;
+		if (ret != -EINVAL)
+			return ret;
+		/* A valid range must be covered by the fully mapped runlist. */
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 	ni->runlist.rl =  rl;
 	ni->runlist.count = new_rl_count;
@@ -6023,19 +6035,20 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 	ret = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);
 	up_write(&ni->runlist.lock);
 	if (ret)
-		return ret;
+		goto report_error;
 
 	ctx = ntfs_attr_get_search_ctx(base_ni, NULL);
 	if (IS_ERR(ctx)) {
 		ret = PTR_ERR(ctx);
-		return ret;
+		ctx = NULL;
+		goto report_error;
 	}
 
 	ret = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
 			       CASE_SENSITIVE, 0, NULL, 0, ctx);
 	if (ret) {
 		ntfs_attr_put_search_ctx(ctx);
-		return ret;
+		goto report_error;
 	}
 
 	ctx->attr->data.non_resident.data_size = cpu_to_le64(ni->data_size);
@@ -6044,6 +6057,13 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 		NInoSetFileNameDirty(ni);
 	mark_mft_record_dirty(ctx->ntfs_ino);
 	ntfs_attr_put_search_ctx(ctx);
+	return ret;
+
+report_error:
+	if (ret == -ENOENT)
+		ret = -EFSCORRUPTED;
+	/* Corruption or an unfinished update requires a report. */
+	ntfs_report_file_metadata_error(VFS_I(base_ni), ret);
 	return ret;
 }
 
@@ -6060,6 +6080,8 @@ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, 
 
 	if (ni->type != AT_DATA)
 		return -EOPNOTSUPP;
+	if (start_vcn < 0 || len <= 0)
+		return -EINVAL;
 
 	end_vcn = ntfs_bytes_to_cluster(vol, ni->allocated_size);
 	if (start_vcn >= end_vcn)
@@ -6078,14 +6100,20 @@ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, 
 	rl = ntfs_rl_find_vcn_nolock(ni->runlist.rl, start_vcn);
 	if (!rl) {
 		up_write(&ni->runlist.lock);
-		return -EIO;
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 
 	rl = ntfs_rl_collapse_range(ni->runlist.rl, dst_cnt + 1,
 				    start_vcn, len, &punch_rl, &new_rl_cnt);
 	if (IS_ERR(rl)) {
 		up_write(&ni->runlist.lock);
-		return PTR_ERR(rl);
+		ret = PTR_ERR(rl);
+		if (ret != -EINVAL)
+			return ret;
+		/* A valid range must be covered by the fully mapped runlist. */
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 	ni->runlist.rl = rl;
 	ni->runlist.count = new_rl_cnt;
@@ -6139,8 +6167,14 @@ out_ctx:
 	if (ctx)
 		ntfs_attr_put_search_ctx(ctx);
 out_rl:
+	if (ret == -ENOENT)
+		ret = -EFSCORRUPTED;
 	kvfree(punch_rl);
 	mark_mft_record_dirty(base_ni);
+
+report_error:
+	if (ret)
+		ntfs_report_file_metadata_error(VFS_I(base_ni), ret);
 	return ret;
 }
 
@@ -6156,6 +6190,8 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 
 	if (ni->type != AT_DATA)
 		return -EOPNOTSUPP;
+	if (start_vcn < 0 || len <= 0)
+		return -EINVAL;
 
 	end_vcn = ntfs_bytes_to_cluster(vol, ni->allocated_size);
 	if (start_vcn >= end_vcn)
@@ -6174,14 +6210,20 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 	rl = ntfs_rl_find_vcn_nolock(ni->runlist.rl, start_vcn);
 	if (!rl) {
 		up_write(&ni->runlist.lock);
-		return -EIO;
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 
 	rl = ntfs_rl_punch_hole(ni->runlist.rl, dst_cnt + 1,
 				start_vcn, len, &punch_rl, &new_rl_count);
 	if (IS_ERR(rl)) {
 		up_write(&ni->runlist.lock);
-		return PTR_ERR(rl);
+		ret = PTR_ERR(rl);
+		if (ret != -EINVAL)
+			return ret;
+		/* A valid range must be covered by the fully mapped runlist. */
+		ret = -EFSCORRUPTED;
+		goto report_error;
 	}
 	ni->runlist.rl = rl;
 	ni->runlist.count = new_rl_count;
@@ -6190,7 +6232,7 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 	up_write(&ni->runlist.lock);
 	if (ret) {
 		kvfree(punch_rl);
-		return ret;
+		goto report_error;
 	}
 
 	ret = ntfs_cluster_free_from_rl(vol, punch_rl);
@@ -6199,11 +6241,16 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 
 	kvfree(punch_rl);
 	mark_mft_record_dirty(base_ni);
+
+report_error:
+	if (ret)
+		ntfs_report_file_metadata_error(VFS_I(base_ni), ret);
 	return ret;
 }
 
 int ntfs_attr_fallocate(struct ntfs_inode *ni, loff_t start, loff_t byte_len, bool keep_size)
 {
+	int report_err = 0;
 	struct ntfs_inode *base_ni = ntfs_base_inode(ni);
 	struct ntfs_volume *vol = ni->vol;
 	struct mft_record *mrec;
@@ -6244,7 +6291,10 @@ int ntfs_attr_fallocate(struct ntfs_inode *ni, loff_t start, loff_t byte_len, bo
 	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
 			CASE_SENSITIVE, 0, NULL, 0, ctx);
 	if (err) {
-		err = -EIO;
+		if (err == -ENOENT) {
+			err = -EFSCORRUPTED;
+			report_err = -EFSCORRUPTED;
+		}
 		goto out_unmap;
 	}
 
@@ -6259,7 +6309,9 @@ int ntfs_attr_fallocate(struct ntfs_inode *ni, loff_t start, loff_t byte_len, bo
 					CASE_SENSITIVE, 0, NULL, 0,
 					ctx);
 			if (err) {
-				err = -EIO;
+				if (err == -ENOENT)
+					err = -EFSCORRUPTED;
+				report_err = err;
 				goto out_unmap;
 			}
 			ni->data_size = old_data_size;
@@ -6345,6 +6397,10 @@ int ntfs_attr_fallocate(struct ntfs_inode *ni, loff_t start, loff_t byte_len, bo
 			}
 		} else {
 			err = -EIO;
+			if (rl_lcn < LCN_HOLE) {
+				err = -EFSCORRUPTED;
+				report_err = err;
+			}
 			goto out;
 		}
 	}
@@ -6384,6 +6440,8 @@ out_unmap:
 	unmap_mft_record(base_ni);
 	mutex_unlock(&base_ni->mrec_lock);
 out:
+	if (report_err)
+		ntfs_report_file_metadata_error(VFS_I(base_ni), report_err);
 	return err >= 0 ? 0 : err;
 signal_out:
 	if (!err)
