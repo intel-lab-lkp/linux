@@ -1182,10 +1182,12 @@ static int __enable_vblank(struct drm_device *dev, unsigned int pipe)
 static int drm_vblank_enable(struct drm_device *dev, unsigned int pipe)
 {
 	struct drm_vblank_crtc *vblank = drm_vblank_crtc(dev, pipe);
-	int ret = 0;
+	int ret;
 
 	assert_spin_locked(&dev->vbl_lock);
 
+retry:
+	ret = 0;
 	spin_lock(&dev->vblank_time_lock);
 
 	if (!vblank->enabled) {
@@ -1199,7 +1201,11 @@ static int drm_vblank_enable(struct drm_device *dev, unsigned int pipe)
 		ret = __enable_vblank(dev, pipe);
 		drm_dbg_core(dev, "enabling vblank on crtc %u, ret: %d\n",
 			     pipe, ret);
-		if (ret) {
+		if (ret == -EDEADLK) {
+			spin_unlock(&dev->vblank_time_lock);
+			cpu_relax();
+			goto retry;
+		} else if (ret) {
 			atomic_dec(&vblank->refcount);
 		} else {
 			drm_update_vblank_count(dev, pipe, 0);
@@ -2232,11 +2238,14 @@ int drm_crtc_vblank_start_timer(struct drm_crtc *crtc)
 			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	} else {
 		/*
-		 * Timer should not be active. If it is, wait for the
-		 * previous cancel operations to finish.
+		 * Timer should not be running. If it is, signal cancellation
+		 * again and restart to release locks.
 		 */
-		while (hrtimer_active(&vtimer->timer))
-			hrtimer_try_to_cancel(&vtimer->timer);
+		if (hrtimer_try_to_cancel(&vtimer->timer) == -1) {
+			scoped_guard(spinlock_irqsave, &vtimer->interval_lock)
+				vtimer->interval = 0;
+			return -EDEADLK;
+		}
 	}
 
 	drm_calc_timestamping_constants(crtc, &crtc->mode);
