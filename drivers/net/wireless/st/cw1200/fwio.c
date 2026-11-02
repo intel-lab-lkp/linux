@@ -48,6 +48,41 @@ static int cw1200_get_hw_type(u32 config_reg_val, int *major_revision)
 	return hw_type;
 }
 
+static const struct cw1200_chip cw1200_chips[] = {
+	{
+		.revision = CW1200_HW_REV_CUT10,
+		.firmware = FIRMWARE_CUT10,
+		.sdd = SDD_FILE_10,
+	}, {
+		.revision = CW1200_HW_REV_CUT11,
+		.firmware = FIRMWARE_CUT11,
+		.sdd = SDD_FILE_11,
+	}, {
+		.revision = CW1200_HW_REV_CUT20,
+		.firmware = FIRMWARE_CUT20,
+		.sdd = SDD_FILE_20,
+	}, {
+		.revision = CW1200_HW_REV_CUT22,
+		.firmware = FIRMWARE_CUT22,
+		.sdd = SDD_FILE_22,
+	}, {
+		.revision = CW1X60_HW_REV,
+		.firmware = FIRMWARE_CW1X60,
+		.sdd = SDD_FILE_CW1X60,
+	},
+};
+
+static const struct cw1200_chip *cw1200_find_chip(int revision)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cw1200_chips); i++)
+		if (cw1200_chips[i].revision == revision)
+			return &cw1200_chips[i];
+
+	return NULL;
+}
+
 static int cw1200_load_firmware_cw1200(struct cw1200_common *priv)
 {
 	int ret, block, num_blocks;
@@ -90,36 +125,14 @@ static int cw1200_load_firmware_cw1200(struct cw1200_common *priv)
 			goto exit; \
 	} while (0)
 
-	switch (priv->hw_revision) {
-	case CW1200_HW_REV_CUT10:
-		fw_path = FIRMWARE_CUT10;
-		if (!priv->sdd_path)
-			priv->sdd_path = SDD_FILE_10;
-		break;
-	case CW1200_HW_REV_CUT11:
-		fw_path = FIRMWARE_CUT11;
-		if (!priv->sdd_path)
-			priv->sdd_path = SDD_FILE_11;
-		break;
-	case CW1200_HW_REV_CUT20:
-		fw_path = FIRMWARE_CUT20;
-		if (!priv->sdd_path)
-			priv->sdd_path = SDD_FILE_20;
-		break;
-	case CW1200_HW_REV_CUT22:
-		fw_path = FIRMWARE_CUT22;
-		if (!priv->sdd_path)
-			priv->sdd_path = SDD_FILE_22;
-		break;
-	case CW1X60_HW_REV:
-		fw_path = FIRMWARE_CW1X60;
-		if (!priv->sdd_path)
-			priv->sdd_path = SDD_FILE_CW1X60;
-		break;
-	default:
+	priv->chip = cw1200_find_chip(priv->hw_revision);
+	if (!priv->chip) {
 		pr_err("Invalid silicon revision %d.\n", priv->hw_revision);
 		return -EINVAL;
 	}
+	fw_path = priv->chip->firmware;
+	if (!priv->sdd_path)
+		priv->sdd_path = priv->chip->sdd;
 
 	/* Initialize common registers */
 	APB_WRITE(DOWNLOAD_IMAGE_SIZE_REG, DOWNLOAD_ARE_YOU_HERE);
