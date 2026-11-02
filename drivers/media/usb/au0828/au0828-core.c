@@ -120,6 +120,7 @@ static int recv_control_msg(struct au0828_dev *dev, u16 request, u32 value,
 #ifdef CONFIG_MEDIA_CONTROLLER
 static void au0828_media_graph_notify(struct media_entity *new,
 				      void *notify_data);
+static void au0828_release_active_link(struct au0828_dev *dev);
 #endif
 
 static void au0828_unregister_media_device(struct au0828_dev *dev)
@@ -175,6 +176,18 @@ static void au0828_usb_disconnect(struct usb_interface *interface)
 	set_bit(DEV_DISCONNECTED, &dev->dev_state);
 
 	au0828_rc_unregister(dev);
+#ifdef CONFIG_MEDIA_CONTROLLER
+	/*
+	 * The frontend entity can own the active link.  Its entity is released
+	 * by au0828_dvb_unregister() below, so stop the pipeline and deactivate
+	 * the link while the entity is still registered.
+	 */
+	if (dev->active_link_owner) {
+		mutex_lock(&dev->media_dev->graph_mutex);
+		au0828_release_active_link(dev);
+		mutex_unlock(&dev->media_dev->graph_mutex);
+	}
+#endif
 	/* Digital TV */
 	au0828_dvb_unregister(dev);
 
@@ -439,6 +452,31 @@ end:
 }
 
 /* Callers should hold graph_mutex */
+static void au0828_release_active_link(struct au0828_dev *dev)
+{
+	int ret;
+
+	__media_pipeline_stop(dev->active_link_owner->pads);
+	pr_debug("Pipeline stop for %s\n", dev->active_link_owner->name);
+
+	ret = __media_entity_setup_link(dev->active_link, 0);
+	if (ret)
+		pr_err("Deactivate link Error %d\n", ret);
+
+	pr_info("Disabled Source: %s->%s->%s Ret %d\n",
+		dev->active_source->name, dev->active_sink->name,
+		dev->active_link_owner->name, ret);
+
+	dev->active_link = NULL;
+	dev->active_link_owner = NULL;
+	dev->active_source = NULL;
+	dev->active_sink = NULL;
+	dev->active_link_shared = false;
+	dev->active_link_user = NULL;
+	dev->active_link_user_pipe = NULL;
+}
+
+/* Callers should hold graph_mutex */
 static void au0828_disable_source(struct media_entity *entity)
 {
 	int ret = 0;
@@ -537,20 +575,7 @@ static void au0828_disable_source(struct media_entity *entity)
 			dev->active_link_owner->name);
 
 deactivate_link:
-		ret = __media_entity_setup_link(dev->active_link, 0);
-		if (ret)
-			pr_err("Deactivate link Error %d\n", ret);
-
-		pr_info("Disabled Source: %s->%s->%s Ret %d\n",
-			 dev->active_source->name, dev->active_sink->name,
-			 dev->active_link_owner->name, ret);
-
-		dev->active_link = NULL;
-		dev->active_link_owner = NULL;
-		dev->active_source = NULL;
-		dev->active_sink = NULL;
-		dev->active_link_shared = false;
-		dev->active_link_user = NULL;
+		au0828_release_active_link(dev);
 	}
 }
 #endif
