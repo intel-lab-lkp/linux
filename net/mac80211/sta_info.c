@@ -1936,8 +1936,6 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 	ps_dbg(sdata,
 	       "STA %pM aid %d sending %d management frames since STA woke up\n",
 	       sta->sta.addr, sta->sta.aid, buffered);
-
-	ieee80211_check_fast_xmit(sta);
 }
 
 static void ieee80211_send_null_response(struct sta_info *sta, int tid,
@@ -2429,7 +2427,6 @@ void ieee80211_sta_block_awake(struct ieee80211_hw *hw,
 
 	if (block) {
 		set_sta_flag(sta, WLAN_STA_PS_DRIVER);
-		ieee80211_clear_fast_xmit(sta);
 		return;
 	}
 
@@ -2447,7 +2444,6 @@ void ieee80211_sta_block_awake(struct ieee80211_hw *hw,
 		ieee80211_queue_work(hw, &sta->drv_deliver_wk);
 	} else {
 		clear_sta_flag(sta, WLAN_STA_PS_DRIVER);
-		ieee80211_check_fast_xmit(sta);
 	}
 }
 EXPORT_SYMBOL(ieee80211_sta_block_awake);
