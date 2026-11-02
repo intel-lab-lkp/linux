@@ -843,6 +843,13 @@ struct drm_xe_device_query {
 struct drm_xe_gem_create {
 #define DRM_XE_GEM_CREATE_EXTENSION_SET_PROPERTY	0
 #define   DRM_XE_GEM_CREATE_SET_PROPERTY_PXP_TYPE	0
+	/*
+	 * Host NUMA node (as a signed value) to allocate system-memory
+	 * backing pages from. Only honored for objects with a system-memory
+	 * placement; ignored for VRAM-only objects. Use a value < 0 to keep
+	 * the default device-local placement.
+	 */
+#define   DRM_XE_GEM_CREATE_SET_PROPERTY_NUMA_NODE	1
 	/** @extensions: Pointer to the first extension struct, if any */
 	__u64 extensions;
 
