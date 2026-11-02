@@ -418,7 +418,14 @@ static void fuse_init_inode(struct inode *inode, struct fuse_attr *attr,
 		fuse_init_common(inode);
 		fuse_init_file_inode(inode, attr->flags);
 
-		if ((attr->flags & FUSE_ATTR_DAX) && !fuse_inode_vdax(inode)) {
+		/*
+		 * FUSE_ATTR_DAX is only meaningful for a dax device backing,
+		 * which needs FS_DAX and FUSE_PASSTHROUGH_V2.  Without FS_DAX
+		 * S_DAX is 0 and the inode would be left with fuse_dax_aops
+		 * on the page cache I/O paths.
+		 */
+		if (IS_ENABLED(CONFIG_FS_DAX) && fc->backing_id_64 &&
+		    (attr->flags & FUSE_ATTR_DAX) && !fuse_inode_vdax(inode)) {
 			inode->i_flags |= S_DAX;
 			inode->i_data.a_ops = &fuse_dax_aops;
 		}
