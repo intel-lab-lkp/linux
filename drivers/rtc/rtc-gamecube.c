@@ -347,12 +347,9 @@ static int gamecube_rtc_probe(struct platform_device *pdev)
 	if (IS_ERR(rtc))
 		return PTR_ERR(rtc);
 
-	/* We can represent further than that, but it depends on the stored
-	 * bias and we can’t modify it persistently on all supported consoles,
-	 * so here we pretend to be limited to 2106.
-	 */
-	rtc->range_min = 0;
-	rtc->range_max = U32_MAX;
+	/* Shift the range since the RTC counter is offset by the SRAM bias. */
+	rtc->range_min = d->rtc_bias;
+	rtc->range_max = (timeu64_t)d->rtc_bias + U32_MAX;
 	rtc->ops = &gamecube_rtc_ops;
 
 	return devm_rtc_register_device(rtc);
