@@ -3355,6 +3355,36 @@ void ext4_group_desc_csum_set(struct super_block *sb, __u32 block_group,
 	gdp->bg_checksum = ext4_group_desc_csum(sb, block_group, gdp);
 }
 
+static bool ext4_check_group_free_clusters(struct super_block *sb,
+					   ext4_group_t group,
+					  struct ext4_group_desc *gdp)
+{
+	unsigned int free_clusters = ext4_free_group_clusters(sb, gdp);
+	unsigned int group_clusters = ext4_num_clusters_in_group(sb, group);
+
+	if (free_clusters > group_clusters) {
+		ext4_msg(sb, KERN_ERR,
+			 "%s: group %u has invalid free clusters count %u > %u",
+			 __func__, group, free_clusters, group_clusters);
+		return false;
+	}
+	return true;
+}
+
+static int ext4_check_replayed_free_clusters(struct super_block *sb)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	ext4_group_t group;
+
+	for (group = 0; group < sbi->s_groups_count; group++) {
+		struct ext4_group_desc *gdp = ext4_get_group_desc(sb, group, NULL);
+
+		if (!ext4_check_group_free_clusters(sb, group, gdp))
+			return -EFSCORRUPTED;
+	}
+	return 0;
+}
+
 /* Called at mount-time, super-block is locked */
 static int ext4_check_descriptors(struct super_block *sb,
 				  ext4_fsblk_t sb_block,
@@ -3467,6 +3497,8 @@ static int ext4_check_descriptors(struct super_block *sb,
 			}
 		}
 		ext4_unlock_group(sb, i);
+		if (!ext4_check_group_free_clusters(sb, i, gdp))
+			return 0;
 		if (!flexbg_flag)
 			first_block += EXT4_BLOCKS_PER_GROUP(sb);
 	}
@@ -5567,6 +5599,12 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 		err = ext4_load_and_init_journal(sb, es, ctx);
 		if (err)
 			goto failed_mount3a;
+		/* Journal replay may change descriptors after the initial check. */
+		if (needs_recovery) {
+			err = ext4_check_replayed_free_clusters(sb);
+			if (err)
+				goto failed_mount_wq;
+		}
 		if (bdev_read_only(sb->s_bdev))
 		    needs_recovery = 0;
 	} else if (test_opt(sb, NOLOAD) && !sb_rdonly(sb) &&
