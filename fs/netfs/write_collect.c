@@ -403,6 +403,8 @@ need_retry:
 	 * that any partially completed op will have had any wholly transferred
 	 * folios removed from it.
 	 */
+	if (!netfs_are_all_subreqs_queued(wreq))
+		goto out;
 	_debug("retry");
 	netfs_retry_writes(wreq);
 	goto out;

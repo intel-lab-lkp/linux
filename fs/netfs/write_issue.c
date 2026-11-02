@@ -538,22 +538,16 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
  */
 static void netfs_end_issue_write(struct netfs_io_request *wreq)
 {
-	bool needs_poke = true;
-
 	netfs_all_subreqs_queued(wreq);
 
 	for (int s = 0; s < NR_IO_STREAMS; s++) {
 		struct netfs_io_stream *stream = &wreq->io_streams[s];
 
-		if (!stream->active)
-			continue;
-		if (!list_empty(&stream->subrequests))
-			needs_poke = false;
-		netfs_issue_write(wreq, stream);
+		if (stream->active)
+			netfs_issue_write(wreq, stream);
 	}
 
-	if (needs_poke)
-		netfs_wake_collector(wreq);
+	netfs_wake_collector(wreq);
 }
 
 /*
