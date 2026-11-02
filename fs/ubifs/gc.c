@@ -427,6 +427,7 @@ static int move_nodes(struct ubifs_info *c, struct ubifs_scan_leb *sleb)
 				kfree(auth);
 				goto out;
 			}
+			kfree(auth);
 
 			ubifs_add_dirt(c, wbuf->lnum, ubifs_auth_node_sz(c));
 		}
