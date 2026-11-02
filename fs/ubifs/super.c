@@ -91,6 +91,18 @@ static int validate_inode(struct ubifs_info *c, const struct inode *inode)
 	if (ui->xattr && !S_ISREG(inode->i_mode))
 		return 5;
 
+	/*
+	 * Extended attribute inodes keep the value in the inode node and
+	 * maintain i_size == data_len everywhere (see create_xattr() and
+	 * change_xattr()).
+	 */
+	if (ui->xattr && inode->i_size != ui->data_len) {
+		ubifs_err(c, "xattr inode %llu has size %lld, but %d bytes of data",
+			  inode->i_ino, (long long)inode->i_size,
+			  ui->data_len);
+		return 6;
+	}
+
 	if (!ubifs_compr_present(c, ui->compr_type)) {
 		ubifs_warn(c, "inode %llu uses '%s' compression, but it was not compiled in",
 			   inode->i_ino, ubifs_compr_name(c, ui->compr_type));
