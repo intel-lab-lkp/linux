@@ -672,6 +672,8 @@ nv50_audio_component_unbind(struct device *kdev, struct device *hda_kdev,
 	acomp->ops = NULL;
 	acomp->dev = NULL;
 	drm_modeset_unlock_all(drm->dev);
+
+	device_link_remove(hda_kdev, kdev);
 }
 
 static const struct component_ops nv50_audio_component_bind_ops = {
