@@ -903,6 +903,12 @@ int acpi_processor_evaluate_cst(acpi_handle handle, u32 cpu,
 			continue;
 		}
 
+		if (obj->buffer.length < sizeof(*reg)) {
+			acpi_handle_info(handle, "_CST C%d package element[0] buffer too small, skip...\n",
+					 i);
+			continue;
+		}
+
 		reg = (struct acpi_power_register *)obj->buffer.pointer;
 
 		obj = &element->package.elements[1];
