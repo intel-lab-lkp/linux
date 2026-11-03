@@ -115,14 +115,21 @@ static int jpeg_v2_0_sw_init(struct amdgpu_ip_block *ip_block)
 
 	r = amdgpu_jpeg_reg_dump_init(adev, jpeg_reg_list_2_0, ARRAY_SIZE(jpeg_reg_list_2_0));
 	if (r)
-		return r;
+		goto err_jpeg;
 
 	adev->jpeg.supported_reset =
 		amdgpu_get_soft_full_reset_mask(adev->jpeg.inst[0].ring_dec);
 	if (!amdgpu_sriov_vf(adev))
 		adev->jpeg.supported_reset |= AMDGPU_RESET_TYPE_PER_QUEUE;
 	r = amdgpu_jpeg_sysfs_reset_mask_init(adev);
+	if (r)
+		goto err_jpeg;
 
+	return 0;
+
+err_jpeg:
+	amdgpu_jpeg_suspend(adev);
+	amdgpu_jpeg_sw_fini(adev);
 	return r;
 }
 
