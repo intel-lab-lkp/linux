@@ -665,8 +665,10 @@ static int og0ve1b_init_controls(struct og0ve1b *og0ve1b)
 				     data->num_test_patterns - 1,
 				     0, 0, data->test_pattern_menu);
 
-	if (ctrl_hdlr->error)
-		return ctrl_hdlr->error;
+	if (ctrl_hdlr->error) {
+		ret = ctrl_hdlr->error;
+		goto error_free_hdlr;
+	}
 
 	ret = v4l2_fwnode_device_parse(og0ve1b->dev, &props);
 	if (ret)
