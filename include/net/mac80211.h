@@ -4109,6 +4109,16 @@ struct ieee80211_flow_match {
 };
 
 /**
+ * struct ieee80211_flow_stats - activity of an offloaded flow
+ *
+ * @lastused: jiffies of the last frame of the flow that the hardware
+ *	forwarded, in either direction
+ */
+struct ieee80211_flow_stats {
+	unsigned long lastused;
+};
+
+/**
  * struct ieee80211_ops - callbacks from mac80211 to the driver
  *
  * This structure contains various callbacks that the driver may
@@ -5179,7 +5189,9 @@ struct ieee80211_ops {
 	 * its interface changed, or after the learned MSCS priority of one
 	 * flow changed. Any priority that
 	 * ieee80211_sta_flow_prio() returned before is stale, so the driver
-	 * must drop the hardware flow entries that use it. With a %NULL
+	 * must drop the hardware flow entries that use it. Also called for a
+	 * flow whose learned MSCS entry @flow_offload_stats kept alive or let
+	 * expire, so that its frames reach mac80211 again. With a %NULL
 	 * @match, every entry of the station is stale, otherwise only the
 	 * entries that @match selects. The entries in the direction from the
 	 * station are dropped as well, since mac80211 learns an MSCS priority
@@ -5192,6 +5204,20 @@ struct ieee80211_ops {
 				   struct ieee80211_vif *vif,
 				   struct ieee80211_sta *sta,
 				   const struct ieee80211_flow_match *match);
+	/**
+	 * @flow_offload_stats:
+	 * Report the activity of the hardware flow entries that @match
+	 * selects, in @stats. With more than one matching entry, report the
+	 * most recent use. Return 0, or -ENOENT when no entry matches.
+	 * Optional, only needed by drivers that use ieee80211_sta_flow_prio().
+	 *
+	 * Called with the wiphy mutex held. This callback may sleep.
+	 */
+	int (*flow_offload_stats)(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif,
+				  struct ieee80211_sta *sta,
+				  const struct ieee80211_flow_match *match,
+				  struct ieee80211_flow_stats *stats);
 	int (*set_tid_config)(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta,

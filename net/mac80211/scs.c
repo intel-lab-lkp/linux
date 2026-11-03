@@ -275,8 +275,41 @@ ieee80211_flow_expired_find(struct ieee80211_mscs_sta *mscs)
 	return NULL;
 }
 
+/*
+ * An expired entry survives while the hardware still forwards its flow. The
+ * offloaded uplink frames do not reach the learn path, so the flow is dropped
+ * from the hardware, and a changed priority is learned from its next frames.
+ * An entry that does expire is dropped as well, since it carries the learned
+ * priority.
+ */
+static bool ieee80211_flow_entry_refresh(struct ieee80211_sub_if_data *sdata,
+					 struct sta_info *sta,
+					 struct ieee80211_mscs_sta *mscs,
+					 struct ieee80211_flow_entry *entry)
+{
+	struct ieee80211_flow_match match = {
+		.key = &entry->hkey.key,
+		.fields = mscs->layout,
+	};
+	struct ieee80211_flow_stats stats = {};
+	int err;
+
+	err = drv_flow_offload_stats(sdata->local, sta->sdata, sta, &match,
+				     &stats);
+	if (err != -ENOENT)
+		drv_flow_offload_flush(sdata->local, sta->sdata, sta, &match);
+
+	if (err || time_after_eq(jiffies, stats.lastused + mscs->timeout))
+		return false;
+
+	WRITE_ONCE(entry->last_update, stats.lastused);
+
+	return true;
+}
+
 /* Return the time until the next entry expires, zero when none is left */
 static unsigned long ieee80211_flow_gc_mscs(struct ieee80211_sub_if_data *sdata,
+					    struct sta_info *sta,
 					    struct ieee80211_mscs_sta *mscs)
 {
 	struct ieee80211_flow_entry *entry;
@@ -293,6 +326,9 @@ static unsigned long ieee80211_flow_gc_mscs(struct ieee80211_sub_if_data *sdata,
 		spin_unlock_bh(&mscs->lock);
 		if (!entry)
 			break;
+
+		if (ieee80211_flow_entry_refresh(sdata, sta, mscs, entry))
+			continue;
 
 		spin_lock_bh(&mscs->lock);
 		ieee80211_flow_entry_free(&sdata->u.ap, entry);
@@ -326,7 +362,8 @@ static unsigned long ieee80211_flow_gc_sta(struct ieee80211_sub_if_data *sdata,
 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
 
 	list_for_each_entry(mscs, &sta->mscs, list) {
-		unsigned long mscs_delay = ieee80211_flow_gc_mscs(sdata, mscs);
+		unsigned long mscs_delay = ieee80211_flow_gc_mscs(sdata, sta,
+								  mscs);
 
 		if (mscs_delay && (!delay || mscs_delay < delay))
 			delay = mscs_delay;
