@@ -8389,6 +8389,8 @@ fail_platform_dpu_register:
 fail_platform_wd_register:
 	while (i--)
 		platform_device_unregister(priv->pdev_wd[i]);
+	if (mlxplat_fan)
+		platform_device_unregister(priv->pdev_fan);
 fail_platform_fan_register:
 	if (mlxplat_regs_io)
 		platform_device_unregister(priv->pdev_io_regs);
