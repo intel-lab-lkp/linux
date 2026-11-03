@@ -20,6 +20,7 @@
 #include <linux/overflow.h>
 #include <linux/prandom.h>
 #include <linux/sched/task_stack.h>
+#include <linux/uaccess.h>
 
 #include <asm/hwrpb.h>
 #include <linux/atomic.h>
@@ -1015,6 +1016,39 @@ static void alpha_profileme_set_regs_user(struct perf_event *event,
 				  sizeof(u64);
 }
 
+/* TRP, and MIS with it, are stale for an insn killed before it was mapped. */
+static bool alpha_profileme_trp(unsigned long i_stat, unsigned long pctr_ctl)
+{
+	return !(pctr_ctl & EV67_PCTR_PM_KILLED_BM) && (i_stat & EV67_I_STAT_TRP);
+}
+
+static u64 alpha_profileme_mem_op(unsigned long pc)
+{
+	u32 insn;
+
+	if (pc < TASK_SIZE) {
+		if (copy_from_user_nofault(&insn, (const void __user *)pc,
+					   sizeof(insn)))
+			return PERF_MEM_OP_NA;
+	} else if (copy_from_kernel_nofault(&insn, (const void *)pc,
+					    sizeof(insn))) {
+		return PERF_MEM_OP_NA;
+	}
+
+	switch (insn >> 26) {
+	case 0x0a: case 0x0b: case 0x0c:		/* ldbu, ldq_u, ldwu */
+	case 0x20: case 0x21: case 0x22: case 0x23:	/* ldf, ldg, lds, ldt */
+	case 0x28: case 0x29: case 0x2a: case 0x2b:	/* ldl, ldq, ldl_l, ldq_l */
+		return PERF_MEM_OP_LOAD;
+	case 0x0d: case 0x0e: case 0x0f:		/* stw, stb, stq_u */
+	case 0x24: case 0x25: case 0x26: case 0x27:	/* stf, stg, sts, stt */
+	case 0x2c: case 0x2d: case 0x2e: case 0x2f:	/* stl, stq, stl_c, stq_c */
+		return PERF_MEM_OP_STORE;
+	default:
+		return PERF_MEM_OP_NA;
+	}
+}
+
 /*
  * Handle the close of a ProfileMe window on PCTR0.
  *
@@ -1128,6 +1162,23 @@ static void alpha_perf_event_profileme(struct perf_event *event,
 		data.weight.var1_dw = (pctr_ctl >> EV67_PCTR_1_COUNT_SHIFT) &
 				      EV67_PCTR_1_COUNT_MASK;
 		data.sample_flags |= PERF_SAMPLE_WEIGHT_TYPE;
+	}
+
+	if (exact && (event->attr.sample_type & PERF_SAMPLE_DATA_SRC) &&
+	    alpha_profileme_trp(i_stat, pctr_ctl) &&
+	    !(i_stat & EV67_I_STAT_MIS)) {
+		switch ((i_stat >> EV67_I_STAT_TRAP_TYPE_SHIFT) &
+			EV67_I_STAT_TRAP_TYPE_MASK) {
+		case EV67_TRAP_DTB_SINGLE:
+		case EV67_TRAP_DTB_DOUBLE_3:
+		case EV67_TRAP_DTB_DOUBLE_4:
+			data.data_src.val = PERF_MEM_NA;
+			data.data_src.mem_op = alpha_profileme_mem_op(pc);
+			data.data_src.mem_dtlb = PERF_MEM_TLB_L1 |
+						 PERF_MEM_TLB_MISS;
+			data.sample_flags |= PERF_SAMPLE_DATA_SRC;
+			break;
+		}
 	}
 
 	if (!alpha_perf_event_set_period(event, hwc, 0))
