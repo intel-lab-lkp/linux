@@ -201,6 +201,11 @@ static int hid_bpf_reg(void *kdata, struct bpf_link *link)
 
 	mutex_lock(&hdev->bpf.prog_list_lock);
 
+	if (READ_ONCE(hdev->bpf.destroyed)) {
+		err = -ENODEV;
+		goto out_unlock;
+	}
+
 	count = list_count_nodes(&hdev->bpf.prog_list);
 	if (count >= HID_BPF_MAX_PROGS_PER_DEV) {
 		err = -E2BIG;
@@ -229,11 +234,14 @@ static int hid_bpf_reg(void *kdata, struct bpf_link *link)
 	synchronize_srcu(&hdev->bpf.srcu);
 
 out_unlock:
-	mutex_unlock(&hdev->bpf.prog_list_lock);
-
 	if (err) {
 		if (hdev->bpf.rdesc_ops == ops)
 			hdev->bpf.rdesc_ops = NULL;
+		ops->hdev = NULL;
+	}
+	mutex_unlock(&hdev->bpf.prog_list_lock);
+
+	if (err) {
 		hid_put_device(hdev);
 	} else if (ops->hid_rdesc_fixup) {
 		hid_bpf_reconnect(hdev);
