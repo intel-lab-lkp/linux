@@ -548,6 +548,14 @@ err_put_device:
 	return ret;
 }
 
+static void lenovo_yoga_tab2_830_1050_exit_codec(void)
+{
+	device_remove_software_node(lenovo_yoga_tab2_830_1050_codec_dev);
+	pinctrl_put(lenovo_yoga_tab2_830_1050_codec_pinctrl);
+	pinctrl_unregister_mappings(&lenovo_yoga_tab2_830_1050_codec_pinctrl_map);
+	put_device(lenovo_yoga_tab2_830_1050_codec_dev);
+}
+
 /*
  * These tablet's DSDT does not set acpi_gbl_reduced_hardware, so acpi_power_off()
  * gets used as pm_power_off handler. This causes "poweroff" on these tablets
@@ -578,8 +586,11 @@ static int __init lenovo_yoga_tab2_830_1050_init(struct device *dev)
 	lenovo_yoga_tab2_830_1050_sys_off_handler =
 		register_sys_off_handler(SYS_OFF_MODE_POWER_OFF, SYS_OFF_PRIO_FIRMWARE + 1,
 					 lenovo_yoga_tab2_830_1050_power_off, NULL);
-	if (IS_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler))
-		return PTR_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler);
+	if (IS_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler)) {
+		ret = PTR_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler);
+		lenovo_yoga_tab2_830_1050_exit_codec();
+		return ret;
+	}
 
 	return 0;
 }
@@ -588,10 +599,7 @@ static void lenovo_yoga_tab2_830_1050_exit(void)
 {
 	unregister_sys_off_handler(lenovo_yoga_tab2_830_1050_sys_off_handler);
 
-	device_remove_software_node(lenovo_yoga_tab2_830_1050_codec_dev);
-	pinctrl_put(lenovo_yoga_tab2_830_1050_codec_pinctrl);
-	pinctrl_unregister_mappings(&lenovo_yoga_tab2_830_1050_codec_pinctrl_map);
-	put_device(lenovo_yoga_tab2_830_1050_codec_dev);
+	lenovo_yoga_tab2_830_1050_exit_codec();
 }
 
 /*
@@ -776,8 +784,11 @@ static int __init lenovo_yoga_tab2_1380_init(struct device *dev)
 	lenovo_yoga_tab2_830_1050_sys_off_handler =
 		register_sys_off_handler(SYS_OFF_MODE_POWER_OFF, SYS_OFF_PRIO_FIRMWARE + 1,
 					 lenovo_yoga_tab2_830_1050_power_off, NULL);
-	if (IS_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler))
-		return PTR_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler);
+	if (IS_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler)) {
+		ret = PTR_ERR(lenovo_yoga_tab2_830_1050_sys_off_handler);
+		lenovo_yoga_tab2_830_1050_exit_codec();
+		return ret;
+	}
 
 	return 0;
 }
