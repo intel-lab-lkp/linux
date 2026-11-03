@@ -2984,7 +2984,7 @@ static unsigned int ata_scsiop_read_cap(struct ata_device *dev,
 					struct scsi_cmnd *cmd, u8 *rbuf)
 {
 	u8 *scsicmd = cmd->cmnd;
-	u64 last_lba = dev->n_sectors - 1; /* LBA of the last block */
+	u64 last_lba = dev->n_sectors ? dev->n_sectors - 1 : 0; /* LBA of the last block */
 	u32 sector_size; /* physical sector size in bytes */
 	u8 log2_per_phys;
 	u16 lowest_aligned;
