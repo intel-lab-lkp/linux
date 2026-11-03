@@ -142,6 +142,11 @@ static int lpc32xx_parse_dt(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (rows > 8) {
+		dev_err(dev, "rows and columns must be at most 8!\n");
+		return -EINVAL;
+	}
+
 	kscandat->matrix_sz = rows;
 	kscandat->row_shift = get_count_order(columns);
 
