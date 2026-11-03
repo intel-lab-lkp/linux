@@ -435,8 +435,8 @@ static void kcpustat_idle_stop(struct kernel_cpustat *kc, u64 now)
 	steal = steal_account_process_time(delta);
 
 	/*
-	 * Record the idle time after substracting the steal time from
-	 * previous update sequence. Don't substract the steal time from
+	 * Record the idle time after subtracting the steal time from
+	 * previous update sequence. Don't subtract the steal time from
 	 * the current update sequence to avoid readers moving backward.
 	 */
 	write_seqcount_begin(&kc->idle_sleeptime_seq);
