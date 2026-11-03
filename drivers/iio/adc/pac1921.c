@@ -1189,6 +1189,19 @@ static int pac1921_match_acpi_device(struct iio_dev *indio_dev)
 		return dev_err_probe(dev, -EINVAL,
 				     "Could not read shunt from ACPI table\n");
 
+	if (status->type != ACPI_TYPE_PACKAGE || status->package.count < 1 ||
+	    status->package.elements[0].type != ACPI_TYPE_INTEGER) {
+		ACPI_FREE(status);
+		return dev_err_probe(dev, -EINVAL,
+				     "Invalid shunt value from ACPI table\n");
+	}
+
+	if (status->package.elements[0].integer.value > INT_MAX) {
+		ACPI_FREE(status);
+		return dev_err_probe(dev, -EINVAL,
+				     "Shunt value out of range from ACPI table\n");
+	}
+
 	priv->rshunt_uohm = status->package.elements[0].integer.value;
 	ACPI_FREE(status);
 
@@ -1197,6 +1210,13 @@ static int pac1921_match_acpi_device(struct iio_dev *indio_dev)
 	if (!status)
 		return dev_err_probe(dev, -EINVAL,
 				     "Could not read label from ACPI table\n");
+
+	if (status->type != ACPI_TYPE_PACKAGE || status->package.count < 1 ||
+	    status->package.elements[0].type != ACPI_TYPE_STRING) {
+		ACPI_FREE(status);
+		return dev_err_probe(dev, -EINVAL,
+				     "Invalid label from ACPI table\n");
+	}
 
 	label = devm_kstrdup(dev, status->package.elements[0].string.pointer,
 			     GFP_KERNEL);
