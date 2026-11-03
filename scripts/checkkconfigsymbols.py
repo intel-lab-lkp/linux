@@ -459,7 +459,7 @@ def parse_kconfig_file(kfile):
                 line = line.strip('\n')
                 symbols.extend(get_symbols_in_line(line))
             for symbol in set(symbols):
-                if REGEX_NUMERIC.match(symbol):
+                if REGEX_NUMERIC.fullmatch(symbol):
                     # ignore numeric values
                     continue
                 references.append(symbol)
