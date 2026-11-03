@@ -26,6 +26,7 @@
 #include <linux/export.h>
 #include <linux/clocksource.h>
 #include <linux/cpu.h>
+#include <linux/tpm_ptp.h>
 #include <linux/efi.h>
 #include <linux/reboot.h>
 #include <linux/static_call.h>
@@ -375,6 +376,17 @@ static void __init vmware_paravirt_ops_setup(void)
 #endif
 
 /*
+ * VMware hypervisors use a paravisor to provide a secure vTPM device to
+ * encrypted VMs. The vTPM MMIO region must be mapped as private to ensure
+ * that it is handled by the paravisor.
+ */
+static bool vmware_is_private_mmio(u64 addr)
+{
+	return addr >= TIS_MEM_X86_LPC_BASE &&
+	       addr < TIS_MEM_X86_LPC_BASE + PAGE_SIZE;
+}
+
+/*
  * VMware hypervisor takes care of exporting a reliable TSC to the guest.
  * Still, due to timing difference when running on virtual cpus, the TSC can
  * be marked as unstable in some cases. For example, the TSC sync check at
@@ -442,6 +454,12 @@ static void __init vmware_platform_setup(void)
 #endif
 
 	vmware_set_capabilities();
+
+	if (IS_ENABLED(CONFIG_X86_MEM_ENCRYPT) &&
+	    cc_platform_has(CC_ATTR_GUEST_MEM_ENCRYPT) &&
+	    efi.tpm_log != EFI_INVALID_TABLE_ADDR) {
+		x86_platform.hyper.is_private_mmio = vmware_is_private_mmio;
+	}
 }
 
 static u8 __init vmware_select_hypercall(void)
