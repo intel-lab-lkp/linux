@@ -72,9 +72,9 @@ The preprocessor output (edited to become somewhat readable)::
     {
       long __gu_err = - 14 , __gu_val = 0;
       const __typeof__(*( (  buf ) )) *__gu_addr = ((buf));
-      if (((((0 + current_set[0])->tss.segment) == 0x18 )  ||
+      if ((((0 + current_set[0])->tss.segment) == 0x18 )  ||
         (((sizeof(*(buf))) <= 0xC0000000UL) &&
-        ((unsigned long)(__gu_addr ) <= 0xC0000000UL - (sizeof(*(buf)))))))
+        ((unsigned long)(__gu_addr ) <= 0xC0000000UL - (sizeof(*(buf))))))
         do {
           __gu_err  = 0;
           switch ((sizeof(*(buf)))) {
