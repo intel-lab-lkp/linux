@@ -936,7 +936,7 @@ static int i2s_trigger(struct snd_pcm_substream *substream,
 
 		scoped_guard(spinlock_irqsave, &priv->lock) {
 			if (config_setup(i2s))
-				return -EINVAL;
+				goto err_put;
 
 			if (priv->fixup_late)
 				priv->fixup_late(substream, dai);
@@ -964,6 +964,10 @@ static int i2s_trigger(struct snd_pcm_substream *substream,
 	}
 
 	return 0;
+
+err_put:
+	pm_runtime_put(dai->dev);
+	return -EINVAL;
 }
 
 static int i2s_set_clkdiv(struct snd_soc_dai *dai,
