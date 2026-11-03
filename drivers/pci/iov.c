@@ -880,6 +880,8 @@ found:
 	return 0;
 
 fail_max_buses:
+	if (pdev)
+		pci_dev_put(pdev);
 	dev->sriov = NULL;
 	dev->is_physfn = 0;
 failed:
