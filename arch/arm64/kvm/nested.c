@@ -491,8 +491,7 @@ static void setup_s2_walk(struct kvm_vcpu *vcpu, struct s2_walk_info *wi)
 	wi->t0sz = vtcr & VTCR_EL2_T0SZ_MASK;
 	wi->pgshift = vtcr_to_tg0_pgshift(vcpu->kvm, vtcr);
 	wi->sl = FIELD_GET(VTCR_EL2_SL0_MASK, vtcr);
-	/* Global limit for now, should eventually be per-VM */
-	wi->max_oa_bits = min(get_kvm_ipa_limit(),
+	wi->max_oa_bits = min(kvm_get_pa_bits(vcpu->kvm),
 			      ps_to_output_size(FIELD_GET(VTCR_EL2_PS_MASK, vtcr), false));
 	wi->ha = vtcr & VTCR_EL2_HA;
 	wi->be = vcpu_read_sys_reg(vcpu, SCTLR_EL2) & SCTLR_ELx_EE;
