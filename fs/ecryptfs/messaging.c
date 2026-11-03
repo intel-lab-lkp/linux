@@ -371,6 +371,13 @@ int __init ecryptfs_init_messaging(void)
 		       "too large, defaulting to [%d] users\n", __func__,
 		       ecryptfs_number_of_users);
 	}
+	/* ecryptfs_wait_for_response() multiplies this by HZ */
+	if (ecryptfs_message_wait_timeout < 0 ||
+	    ecryptfs_message_wait_timeout > MAX_JIFFY_OFFSET / HZ) {
+		ecryptfs_message_wait_timeout = ECRYPTFS_MAX_MSG_CTX_TTL / HZ;
+		pr_warn("%s: Message wait timeout out of range, defaulting to [%ld] seconds\n",
+			__func__, ecryptfs_message_wait_timeout);
+	}
 	mutex_lock(&ecryptfs_daemon_hash_mux);
 	ecryptfs_hash_bits = 1;
 	while (ecryptfs_number_of_users >> ecryptfs_hash_bits)
