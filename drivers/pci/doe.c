@@ -15,6 +15,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/hrtimer.h>
 #include <linux/jiffies.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
@@ -27,6 +28,8 @@
 /* Timeout of 1 second from 6.30.2 Operation, PCI Spec r6.0 */
 #define PCI_DOE_TIMEOUT HZ
 #define PCI_DOE_POLL_INTERVAL	max(PCI_DOE_TIMEOUT / 128, 1)
+#define PCI_DOE_POLL_MIN_US	1
+#define PCI_DOE_POLL_SPIN_MAX_US	128
 
 #define PCI_DOE_FLAG_CANCEL	0
 #define PCI_DOE_FLAG_DEAD	1
@@ -244,11 +247,45 @@ void pci_doe_sysfs_init(struct pci_dev *pdev)
 }
 #endif
 
-static int pci_doe_wait(struct pci_doe_mb *doe_mb, unsigned long timeout)
+/*
+ * Wait before the next poll of the DOE Status register.
+ *
+ * Mailbox operations are usually served from the device's local mailbox
+ * logic within a few hundred microseconds, far below the jiffies
+ * granularity of PCI_DOE_POLL_INTERVAL.  Start with a short delay and
+ * double it on every call, so that a response is noticed soon after it
+ * becomes available.
+ *
+ * Until high resolution timers are enabled, any sleep lasts until the next
+ * tick.  At boot, that is the case during PCI enumeration.  Busy-wait for
+ * delays of up to PCI_DOE_POLL_SPIN_MAX_US instead, so that typical
+ * operations complete without sleeping.  Slower operations waste at most
+ * that much CPU time before sleeping anyway.  Once the delay reaches
+ * PCI_DOE_POLL_INTERVAL, fall back to waiting on the wait queue.
+ *
+ * @delay_us must be initialized to PCI_DOE_POLL_MIN_US by the caller.
+ */
+static int pci_doe_wait(struct pci_doe_mb *doe_mb, unsigned int *delay_us)
 {
+	if (test_bit(PCI_DOE_FLAG_CANCEL, &doe_mb->flags))
+		return -EIO;
+
+	if (*delay_us <= PCI_DOE_POLL_SPIN_MAX_US &&
+	    !hrtimer_highres_enabled()) {
+		udelay(*delay_us);
+		*delay_us *= 2;
+		return 0;
+	}
+
+	if (*delay_us < jiffies_to_usecs(PCI_DOE_POLL_INTERVAL)) {
+		fsleep(*delay_us);
+		*delay_us *= 2;
+		return 0;
+	}
+
 	if (wait_event_timeout(doe_mb->wq,
 			       test_bit(PCI_DOE_FLAG_CANCEL, &doe_mb->flags),
-			       timeout))
+			       PCI_DOE_POLL_INTERVAL))
 		return -EIO;
 	return 0;
 }
@@ -266,6 +303,7 @@ static int pci_doe_abort(struct pci_doe_mb *doe_mb)
 	struct pci_dev *pdev = doe_mb->pdev;
 	int offset = doe_mb->cap_offset;
 	unsigned long timeout_jiffies;
+	unsigned int delay_us = PCI_DOE_POLL_MIN_US;
 
 	pci_dbg(pdev, "[%x] Issuing Abort\n", offset);
 
@@ -276,7 +314,7 @@ static int pci_doe_abort(struct pci_doe_mb *doe_mb)
 		int rc;
 		u32 val;
 
-		rc = pci_doe_wait(doe_mb, PCI_DOE_POLL_INTERVAL);
+		rc = pci_doe_wait(doe_mb, &delay_us);
 		if (rc)
 			return rc;
 		pci_read_config_dword(pdev, offset + PCI_DOE_STATUS, &val);
@@ -486,6 +524,7 @@ static void doe_statemachine_work(struct work_struct *work)
 	struct pci_dev *pdev = doe_mb->pdev;
 	int offset = doe_mb->cap_offset;
 	unsigned long timeout_jiffies;
+	unsigned int delay_us = PCI_DOE_POLL_MIN_US;
 	u32 val;
 	int rc;
 
@@ -525,7 +564,7 @@ retry_resp:
 			signal_task_abort(task, -EIO);
 			return;
 		}
-		rc = pci_doe_wait(doe_mb, PCI_DOE_POLL_INTERVAL);
+		rc = pci_doe_wait(doe_mb, &delay_us);
 		if (rc) {
 			signal_task_abort(task, rc);
 			return;
