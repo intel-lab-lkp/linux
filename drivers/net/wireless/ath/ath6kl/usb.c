@@ -690,6 +690,7 @@ static void ath6kl_usb_device_detached(struct usb_interface *interface)
 	/* Delay to wait for the target to reboot */
 	mdelay(20);
 	ath6kl_core_cleanup(ar_usb->ar);
+	ath6kl_core_destroy(ar_usb->ar);
 	ath6kl_usb_destroy(ar_usb);
 }
 
