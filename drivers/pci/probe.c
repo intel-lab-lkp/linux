@@ -1519,6 +1519,9 @@ static int pci_scan_bridge_extend(struct pci_bus *bus, struct pci_dev *dev,
 		else
 			next_busnr = max + 1;
 
+		if (next_busnr > 0xff)
+			goto out;
+
 		/*
 		 * Prevent assigning a bus number that already exists.
 		 * This can happen when a bridge is hot-plugged, so in this
@@ -3076,6 +3079,62 @@ void __weak pcibios_fixup_bus(struct pci_bus *bus)
        /* nothing to do, expected to be removed in the future */
 }
 
+/* Bus numbers given for @bridge with "pci=hpbussize=<n>@<pci_dev>", or 0 */
+static unsigned int pci_hotplug_bus_reserve(struct pci_dev *bridge)
+{
+	unsigned long size;
+
+	if (!pci_hotplug_dev_size(bridge, IORESOURCE_BUS, &size))
+		return 0;
+
+	return min(size, 255UL);
+}
+
+/*
+ * Return the bus numbers for the next hotplug bridge on @bus that is not
+ * configured yet, out of the @left that the next bridge can still take.
+ * The secondary bus of each such bridge is already counted as used, so
+ * together they have @left plus one less than their count.  A bridge with
+ * its own "pci=hpbussize=" gets at least that many; the others share the
+ * rest equally.
+ */
+static unsigned int pci_hotplug_bus_share(struct pci_bus *bus,
+					  struct pci_dev *bridge,
+					  unsigned int left)
+{
+	unsigned int n, sum, share = UINT_MAX, prev, reserve;
+	struct pci_dev *dev;
+
+	n = 0;
+	for_each_pci_bridge(dev, bus)
+		if (dev->is_hotplug_bridge && !dev->subordinate)
+			n++;
+	if (!n)
+		return 0;
+	left += n - 1;
+
+	/* Each bridge above the share lowers it for the others */
+	do {
+		prev = share;
+		n = 0;
+		sum = 0;
+		for_each_pci_bridge(dev, bus) {
+			if (!dev->is_hotplug_bridge || dev->subordinate)
+				continue;
+
+			reserve = pci_hotplug_bus_reserve(dev) ?: pci_hotplug_bus_size;
+			if (reserve > prev)
+				sum += reserve;
+			else
+				n++;
+		}
+		share = n && left > sum ? (left - sum) / n : 0;
+	} while (share < prev);
+
+	reserve = pci_hotplug_bus_reserve(bridge) ?: pci_hotplug_bus_size;
+	return max(reserve, share);
+}
+
 /**
  * pci_scan_child_bus_extend() - Scan devices below a bus
  * @bus: Bus to scan for devices
@@ -3094,6 +3153,8 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 	unsigned int used_buses, normal_bridges = 0, hotplug_bridges = 0;
 	unsigned int start = bus->busn_res.start;
 	unsigned int devnr, cmax, max = start;
+	bool hotplug_reserve = false;
+	unsigned int reserve;
 	struct pci_dev *dev;
 
 	dev_dbg(&bus->dev, "scanning bus\n");
@@ -3126,6 +3187,8 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 			hotplug_bridges++;
 		else
 			normal_bridges++;
+		if (pci_hotplug_bus_reserve(dev))
+			hotplug_reserve = true;
 	}
 
 	/*
@@ -3150,6 +3213,8 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 	for_each_pci_bridge(dev, bus) {
 		unsigned int buses = 0;
 
+		reserve = 0;
+
 		if (!hotplug_bridges && normal_bridges == 1) {
 			/*
 			 * There is only one bridge on the bus (upstream
@@ -3163,7 +3228,16 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 			 * Distribute the extra buses between hotplug
 			 * bridges if any.
 			 */
-			buses = available_buses / hotplug_bridges;
+			if (hotplug_reserve && available_buses) {
+				if (!dev->subordinate) {
+					reserve = pci_hotplug_bus_reserve(dev);
+					buses = available_buses + 1 > used_buses ?
+						available_buses + 1 - used_buses : 0;
+					buses = pci_hotplug_bus_share(bus, dev, buses);
+				}
+			} else {
+				buses = available_buses / hotplug_bridges;
+			}
 			buses = min(buses, available_buses - used_buses + 1);
 		}
 
@@ -3172,6 +3246,12 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 		/* One bus is already accounted so don't add it again */
 		if (max - cmax > 1)
 			used_buses += max - cmax - 1;
+
+		if (reserve > max - cmax)
+			pci_warn(dev, "only %u of %u bus numbers available\n",
+				 max - cmax, reserve);
+		else if (reserve)
+			pci_info(dev, "reserving %u bus numbers\n", max - cmax);
 	}
 
 	/*
@@ -3180,7 +3260,10 @@ static unsigned int pci_scan_child_bus_extend(struct pci_bus *bus,
 	 * bus number if there is room.
 	 */
 	if (bus->self && bus->self->is_hotplug_bridge) {
-		used_buses = max(available_buses, pci_hotplug_bus_size - 1);
+		unsigned long bus_size = pci_hotplug_bus_reserve(bus->self) ?:
+					 pci_hotplug_bus_size;
+
+		used_buses = max(available_buses, bus_size - 1);
 		if (max - start < used_buses) {
 			max = start + used_buses;
 

@@ -5253,6 +5253,22 @@ Kernel parameters
 		hpbussize=nn	The minimum amount of additional bus numbers
 				reserved for buses below a hotplug bridge.
 				Default is 1.
+		hpbussize=nn@<pci_dev>[; ...]
+				The minimum amount of bus numbers for the
+				hotplug bridges specified (in the format
+				described above) instead of the default
+				amount above.  When the kernel numbers the
+				buses below the hotplug bridges on a bus,
+				e.g. after a switch is hot-added, these
+				bridges request at least nn bus numbers where
+				space permits; other hotplug bridges share
+				what is left.
+				Bridges numbered by firmware are kept.  For
+				example,
+				  pci=hpbussize=11@0000:80:01.1/00.0/03.0
+				gives 11 bus numbers to the downstream port
+				at devfn 03.0 of the switch behind root port
+				0000:80:01.1.
 		realloc=	Enable/disable reallocating PCI bridge resources
 				if allocations done by BIOS are too small to
 				accommodate resources required by all child
