@@ -1841,6 +1841,11 @@ static int anx7625_get_swing_setting(struct device *dev,
 	return 0;
 }
 
+static void anx7625_put_mipi_host_node(void *data)
+{
+	of_node_put(data);
+}
+
 static int anx7625_parse_dt(struct device *dev,
 			    struct anx7625_platform_data *pdata)
 {
@@ -1850,7 +1855,6 @@ static int anx7625_parse_dt(struct device *dev,
 	anx7625_get_swing_setting(dev, pdata);
 
 	pdata->is_dpi = 0; /* default dsi mode */
-	of_node_put(pdata->mipi_host_node);
 	pdata->mipi_host_node = of_graph_get_remote_node(np, 0, 0);
 	if (!pdata->mipi_host_node) {
 		DRM_DEV_ERROR(dev, "fail to get internal panel.\n");
@@ -1883,7 +1887,8 @@ static int anx7625_parse_dt(struct device *dev,
 	if (of_property_read_bool(np, "analogix,audio-enable"))
 		pdata->audio_en = 1;
 
-	return 0;
+	return devm_add_action_or_reset(dev, anx7625_put_mipi_host_node,
+				       pdata->mipi_host_node);
 }
 
 static int anx7625_parse_dt_panel(struct device *dev,
