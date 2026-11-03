@@ -1475,10 +1475,11 @@ static int scsi_report_lun_scan(struct Scsi_Host *shost,
 		.total_allowed = 3,
 		.failure_definitions = failure_defs,
 	};
+	int ret = 0, resid = 0;
 	const struct scsi_exec_args exec_args = {
+		.resid = &resid,
 		.failures = &failures,
 	};
-	int ret = 0;
 
 	/*
 	 * Only support SCSI-3 and up devices if BLIST_NOREPORTLUN is not set.
@@ -1563,6 +1564,12 @@ retry:
 		/*
 		 * The device probably does not support a REPORT LUN command
 		 */
+		ret = 1;
+		goto out_err;
+	}
+
+	if (resid > length - sizeof(struct scsi_lun)) {
+		/* Short transfer: the LUN list header was not filled in. */
 		ret = 1;
 		goto out_err;
 	}
