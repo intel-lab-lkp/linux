@@ -1217,8 +1217,10 @@ static void stm32_rtc_remove(struct platform_device *pdev)
 	const struct stm32_rtc_registers *regs = &rtc->data->regs;
 	unsigned int cr;
 
-	if (!IS_ERR_OR_NULL(rtc->clk_lsco))
+	if (!IS_ERR_OR_NULL(rtc->clk_lsco)) {
+		of_clk_del_provider(pdev->dev.of_node);
 		clk_unregister_gate(rtc->clk_lsco);
+	}
 
 	/* Disable interrupts */
 	stm32_rtc_wpr_unlock(rtc);
