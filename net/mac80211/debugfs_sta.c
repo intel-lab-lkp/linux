@@ -10,6 +10,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/ieee80211.h>
+#include <linux/if_vlan.h>
 #include "ieee80211_i.h"
 #include "debugfs.h"
 #include "debugfs_sta.h"
@@ -130,6 +131,193 @@ static ssize_t sta_last_seq_ctrl_read(struct file *file, char __user *userbuf,
 	return simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
 }
 STA_OPS(last_seq_ctrl);
+
+static void sta_flow_key_show(struct seq_file *s,
+			      const struct cfg80211_flow_key *key, u32 fields)
+{
+	u16 tci = be16_to_cpu(key->vlan_tci);
+
+	if (fields & BIT(CFG80211_FLOW_F_ETH_SA))
+		seq_printf(s, " sa=%pM", key->sa);
+	if (fields & BIT(CFG80211_FLOW_F_ETH_DA))
+		seq_printf(s, " da=%pM", key->da);
+	if (fields & BIT(CFG80211_FLOW_F_ETH_TYPE))
+		seq_printf(s, " ethertype=0x%04x", be16_to_cpu(key->eth_type));
+
+	if (fields & BIT(CFG80211_FLOW_F_VLAN_PCP))
+		seq_printf(s, " pcp=%u",
+			   (tci & VLAN_PRIO_MASK) >> VLAN_PRIO_SHIFT);
+	if (fields & BIT(CFG80211_FLOW_F_VLAN_DEI))
+		seq_printf(s, " dei=%u", !!(tci & VLAN_CFI_MASK));
+	if (fields & BIT(CFG80211_FLOW_F_VLAN_VID))
+		seq_printf(s, " vid=%u", tci & VLAN_VID_MASK);
+
+	if (fields & BIT(CFG80211_FLOW_F_IP_VERSION))
+		seq_printf(s, " ipv%u", key->ip_version);
+
+	if (fields & BIT(CFG80211_FLOW_F_IP_SRC))
+		seq_printf(s, key->ip_version == 6 ? " src=%pI6" : " src=%pI4",
+			   &key->src);
+	if (fields & BIT(CFG80211_FLOW_F_IP_DST))
+		seq_printf(s, key->ip_version == 6 ? " dst=%pI6" : " dst=%pI4",
+			   &key->dst);
+
+	if (fields & BIT(CFG80211_FLOW_F_SRC_PORT))
+		seq_printf(s, " sport=%u", be16_to_cpu(key->src_port));
+	if (fields & BIT(CFG80211_FLOW_F_DST_PORT))
+		seq_printf(s, " dport=%u", be16_to_cpu(key->dst_port));
+
+	if (fields & BIT(CFG80211_FLOW_F_DSCP))
+		seq_printf(s, " dscp=%u", key->dscp);
+	if (fields & BIT(CFG80211_FLOW_F_PROTO))
+		seq_printf(s, " proto=%u", key->proto);
+	if (fields & BIT(CFG80211_FLOW_F_FLOW_LABEL))
+		seq_printf(s, " flowlabel=0x%05x",
+			   be32_to_cpu(key->flow_label));
+}
+
+/* The set can be replaced during a walk, so look it up again at every step */
+static void *sta_scs_seq_start(struct seq_file *s, loff_t *pos)
+	__acquires(RCU)
+{
+	struct sta_info *sta = s->private;
+	struct ieee80211_scs_sta *scs;
+
+	rcu_read_lock();
+	scs = rcu_dereference(sta->scs);
+	if (!scs || *pos >= scs->n_rules)
+		return NULL;
+
+	return scs->rule[*pos];
+}
+
+static void *sta_scs_seq_next(struct seq_file *s, void *v, loff_t *pos)
+{
+	struct sta_info *sta = s->private;
+	struct ieee80211_scs_sta *scs = rcu_dereference(sta->scs);
+
+	++*pos;
+	if (!scs || *pos >= scs->n_rules)
+		return NULL;
+
+	return scs->rule[*pos];
+}
+
+static void sta_scs_seq_stop(struct seq_file *s, void *v)
+	__releases(RCU)
+{
+	rcu_read_unlock();
+}
+
+static int sta_scs_seq_show(struct seq_file *s, void *v)
+{
+	static const char * const processing[] = {
+		[CFG80211_TCLAS_PROCESSING_ALL] = "all",
+		[CFG80211_TCLAS_PROCESSING_ANY] = "any",
+		[CFG80211_TCLAS_PROCESSING_DEFAULT] = "default",
+	};
+	const struct cfg80211_scs_desc *desc = v;
+	const char *proc = "none";
+	u8 i;
+
+	if (desc->tclas_processing < ARRAY_SIZE(processing))
+		proc = processing[desc->tclas_processing];
+
+	seq_printf(s, "scsid %u up %u processing %s", desc->id, desc->up, proc);
+
+	if (!is_zero_ether_addr(desc->client))
+		seq_printf(s, " client %pM", desc->client);
+
+	if (desc->qos_char)
+		seq_printf(s, " qos_char %u direction %u", desc->qos_char_len,
+			   ieee80211_qos_char_direction(desc->qos_char));
+
+	seq_putc(s, '\n');
+
+	for (i = 0; i < desc->n_tclas; i++) {
+		const struct cfg80211_tclas *t = &desc->tclas[i];
+
+		seq_printf(s, "  type %u", t->type);
+		sta_flow_key_show(s, &t->key, t->fields);
+		seq_putc(s, '\n');
+	}
+
+	return 0;
+}
+
+static const struct seq_operations sta_scs_seq_ops = {
+	.start = sta_scs_seq_start,
+	.next = sta_scs_seq_next,
+	.stop = sta_scs_seq_stop,
+	.show = sta_scs_seq_show,
+};
+
+static int sta_scs_open(struct inode *inode, struct file *file)
+{
+	struct seq_file *s;
+	int ret;
+
+	ret = seq_open(file, &sta_scs_seq_ops);
+	if (ret)
+		return ret;
+
+	s = file->private_data;
+	s->private = inode->i_private;
+
+	return 0;
+}
+
+static const struct file_operations sta_scs_ops = {
+	.open = sta_scs_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = seq_release,
+};
+
+static int sta_mscs_show(struct seq_file *s, void *data)
+{
+	struct sta_info *sta = s->private;
+	struct ieee80211_flow_entry *entry;
+	struct ieee80211_mscs_sta *mscs;
+
+	rcu_read_lock();
+
+	list_for_each_entry_rcu(mscs, &sta->mscs, list) {
+		spin_lock_bh(&mscs->lock);
+
+		seq_printf(s,
+			   "client %pM%s up_bitmap 0x%02x up_limit %u timeout %ums entries %u\n",
+			   mscs->client, mscs->configured ? " configured" : "",
+			   mscs->up_bitmap, mscs->up_limit,
+			   jiffies_to_msecs(mscs->timeout), mscs->n_entries);
+
+		list_for_each_entry(entry, &mscs->entries, list) {
+			seq_printf(s, "  up %u age %ums", READ_ONCE(entry->up),
+				   jiffies_to_msecs(jiffies -
+						    READ_ONCE(entry->last_update)));
+			sta_flow_key_show(s, &entry->hkey.key, mscs->layout);
+			seq_putc(s, '\n');
+		}
+
+		spin_unlock_bh(&mscs->lock);
+	}
+
+	rcu_read_unlock();
+
+	return 0;
+}
+
+static int sta_mscs_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, sta_mscs_show, inode->i_private);
+}
+
+static const struct file_operations sta_mscs_ops = {
+	.open = sta_mscs_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
 
 #define AQM_TXQ_ENTRY_LEN 130
 
@@ -1267,6 +1455,8 @@ void ieee80211_sta_debugfs_add(struct sta_info *sta)
 	sta->debugfs_dir = debugfs_create_dir(mac, stations_dir);
 
 	DEBUGFS_ADD(flags);
+	DEBUGFS_ADD(scs);
+	DEBUGFS_ADD(mscs);
 	DEBUGFS_ADD(aid);
 	DEBUGFS_ADD(num_ps_buf_frames);
 	DEBUGFS_ADD(last_seq_ctrl);
