@@ -31,7 +31,7 @@ struct squashfs_page_actor *squashfs_page_actor_init_folios(
 				struct squashfs_sb_info *msblk,
 				struct folio **folio, int nr_folios, int length,
 				loff_t start);
-static inline struct folio *squashfs_page_actor_free_folios(struct squashfs_page_actor *actor)
+static inline struct folio *squashfs_page_actor_free(struct squashfs_page_actor *actor)
 {
 	struct folio *last_folio = actor->next_page == actor->pages ?
 				   actor->last_folio : ERR_PTR(-EIO);

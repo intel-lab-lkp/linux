@@ -87,12 +87,12 @@ missing:
 	return actor->alloc_buffer ? actor->tmp_buffer : ERR_PTR(-ENOMEM);
 }
 
-static void *direct_folio_first_page(struct squashfs_page_actor *actor)
+static void *direct_first_page(struct squashfs_page_actor *actor)
 {
 	return handle_next_folio(actor);
 }
 
-static void *direct_folio_next_page(struct squashfs_page_actor *actor)
+static void *direct_next_page(struct squashfs_page_actor *actor)
 {
 	if (actor->pageaddr) {
 		kunmap_local(actor->pageaddr);
@@ -102,7 +102,7 @@ static void *direct_folio_next_page(struct squashfs_page_actor *actor)
 	return handle_next_folio(actor);
 }
 
-static void direct_folio_finish_page(struct squashfs_page_actor *actor)
+static void direct_finish_page(struct squashfs_page_actor *actor)
 {
 	if (actor->pageaddr)
 		kunmap_local(actor->pageaddr);
@@ -135,8 +135,8 @@ struct squashfs_page_actor *squashfs_page_actor_init_folios(struct squashfs_sb_i
 	actor->pageaddr = NULL;
 	actor->last_folio = NULL;
 	actor->alloc_buffer = msblk->decompressor->alloc_buffer;
-	actor->squashfs_first_page = direct_folio_first_page;
-	actor->squashfs_next_page = direct_folio_next_page;
-	actor->squashfs_finish_page = direct_folio_finish_page;
+	actor->squashfs_first_page = direct_first_page;
+	actor->squashfs_next_page = direct_next_page;
+	actor->squashfs_finish_page = direct_finish_page;
 	return actor;
 }
