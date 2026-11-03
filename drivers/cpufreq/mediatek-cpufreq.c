@@ -677,11 +677,24 @@ release_dvfs_info_list:
 	return ret;
 }
 
+static void mtk_cpufreq_remove(struct platform_device *pdev)
+{
+	struct mtk_cpu_dvfs_info *info, *tmp;
+
+	cpufreq_unregister_driver(&mtk_cpufreq_driver);
+
+	list_for_each_entry_safe(info, tmp, &dvfs_info_list, list_head) {
+		mtk_cpu_dvfs_info_release(info);
+		list_del(&info->list_head);
+	}
+}
+
 static struct platform_driver mtk_cpufreq_platdrv = {
 	.driver = {
 		.name	= "mtk-cpufreq",
 	},
 	.probe		= mtk_cpufreq_probe,
+	.remove		= mtk_cpufreq_remove,
 };
 
 static const struct mtk_cpufreq_platform_data mt2701_platform_data = {
