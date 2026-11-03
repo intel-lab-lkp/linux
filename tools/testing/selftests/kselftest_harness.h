@@ -762,6 +762,15 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 
 #define is_signed_var(var)	(!!(((__typeof__(var))(-1)) < (__typeof__(var))1))
 
+/*
+ * Pointers go through uintptr_t before they are widened for printing, as
+ * casting them straight to an integer of a different size warns on 32-bit.
+ * 5 is the pointer type class of __builtin_classify_type().
+ */
+#define __printable_var(var) \
+	__builtin_choose_expr(__builtin_classify_type(var) == 5, \
+			      (uintptr_t)(var), (var))
+
 #define __EXPECT(_expected, _expected_str, _seen, _seen_str, _t, _assert) do { \
 	/* Avoid multiple evaluation of the cases */ \
 	__typeof__(_expected) __exp = (_expected); \
@@ -770,32 +779,32 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		/* Report with actual signedness to avoid weird output. */ \
 		switch (is_signed_var(__exp) * 2 + is_signed_var(__seen)) { \
 		case 0: { \
-			uintmax_t __exp_print = (uintmax_t)__exp; \
-			uintmax_t __seen_print = (uintmax_t)__seen; \
+			uintmax_t __exp_print = (uintmax_t)__printable_var(__exp); \
+			uintmax_t __seen_print = (uintmax_t)__printable_var(__seen); \
 			__TH_LOG("Expected %s (%ju) %s %s (%ju)", \
 				 _expected_str, __exp_print, #_t, \
 				 _seen_str, __seen_print); \
 			break; \
 			} \
 		case 1: { \
-			uintmax_t __exp_print = (uintmax_t)__exp; \
-			intmax_t  __seen_print = (intmax_t)__seen; \
+			uintmax_t __exp_print = (uintmax_t)__printable_var(__exp); \
+			intmax_t  __seen_print = (intmax_t)__printable_var(__seen); \
 			__TH_LOG("Expected %s (%ju) %s %s (%jd)", \
 				 _expected_str, __exp_print, #_t, \
 				 _seen_str, __seen_print); \
 			break; \
 			} \
 		case 2: { \
-			intmax_t  __exp_print = (intmax_t)__exp; \
-			uintmax_t __seen_print = (uintmax_t)__seen; \
+			intmax_t  __exp_print = (intmax_t)__printable_var(__exp); \
+			uintmax_t __seen_print = (uintmax_t)__printable_var(__seen); \
 			__TH_LOG("Expected %s (%jd) %s %s (%ju)", \
 				 _expected_str, __exp_print, #_t, \
 				 _seen_str, __seen_print); \
 			break; \
 			} \
 		case 3: { \
-			intmax_t  __exp_print = (intmax_t)__exp; \
-			intmax_t  __seen_print = (intmax_t)__seen; \
+			intmax_t  __exp_print = (intmax_t)__printable_var(__exp); \
+			intmax_t  __seen_print = (intmax_t)__printable_var(__seen); \
 			__TH_LOG("Expected %s (%jd) %s %s (%jd)", \
 				 _expected_str, __exp_print, #_t, \
 				 _seen_str, __seen_print); \
