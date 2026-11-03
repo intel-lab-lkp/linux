@@ -360,8 +360,10 @@ static int ov6211_init_controls(struct ov6211 *ov6211)
 				     ARRAY_SIZE(ov6211_test_pattern_menu) - 1,
 				     0, 0, ov6211_test_pattern_menu);
 
-	if (ctrl_hdlr->error)
-		return ctrl_hdlr->error;
+	if (ctrl_hdlr->error) {
+		ret = ctrl_hdlr->error;
+		goto error_free_hdlr;
+	}
 
 	ret = v4l2_fwnode_device_parse(ov6211->dev, &props);
 	if (ret)
