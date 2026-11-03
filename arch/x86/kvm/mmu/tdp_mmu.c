@@ -1668,6 +1668,48 @@ void kvm_tdp_mmu_clear_dirty_slot(struct kvm *kvm,
 				      slot->base_gfn + slot->npages);
 }
 
+static void clear_dirty_leaf_pt_masked(const struct tdp_iter *parent,
+				       gfn_t gfn, unsigned long mask, u64 dbit)
+{
+	tdp_ptep_t pt, sptep;
+	unsigned int first, last;
+	unsigned long offset;
+	u64 old_spte;
+
+	/* Keep the mask in the original bitmap word coordinates. */
+	first = max(gfn, parent->gfn) - gfn;
+	last = min(gfn + BITS_PER_LONG,
+		   parent->gfn + KVM_PAGES_PER_HPAGE(PG_LEVEL_2M)) - gfn - 1;
+	mask &= GENMASK(last, first);
+	if (!mask)
+		return;
+
+	pt = spte_to_child_pt(parent->old_spte, parent->level);
+	/* Anchor at the first covered bit, including for cross-table masks. */
+	pt += SPTE_INDEX(((gfn + first) | parent->gfn_bits) << PAGE_SHIFT,
+			 PG_LEVEL_4K);
+	while (mask) {
+		offset = __ffs(mask);
+		mask &= mask - 1;
+		sptep = pt + (offset - first);
+		old_spte = kvm_tdp_mmu_read_spte(sptep);
+		if (!is_shadow_present_pte(old_spte))
+			continue;
+
+		KVM_MMU_WARN_ON(dbit == shadow_dirty_mask &&
+				spte_ad_need_write_protect(old_spte));
+
+		if (!(old_spte & dbit))
+			continue;
+
+		old_spte = tdp_mmu_clear_spte_bits(sptep, old_spte, dbit,
+						   PG_LEVEL_4K);
+		trace_kvm_tdp_mmu_spte_changed(parent->as_id, gfn + offset,
+					       PG_LEVEL_4K, old_spte,
+					       old_spte & ~dbit);
+	}
+}
+
 static void clear_dirty_pt_masked(struct kvm *kvm, struct kvm_mmu_page *root,
 				  gfn_t gfn, unsigned long mask, bool wrprot)
 {
@@ -1679,30 +1721,19 @@ static void clear_dirty_pt_masked(struct kvm *kvm, struct kvm_mmu_page *root,
 
 	rcu_read_lock();
 
-	tdp_root_for_each_leaf_pte(iter, kvm, root, gfn + __ffs(mask),
-				    gfn + BITS_PER_LONG) {
-		if (!mask)
-			break;
-
-		KVM_MMU_WARN_ON(dbit == shadow_dirty_mask &&
-				spte_ad_need_write_protect(iter.old_spte));
-
-		if (iter.level > PG_LEVEL_4K ||
-		    !(mask & (1UL << (iter.gfn - gfn))))
+	for_each_tdp_pte_min_level(iter, kvm, root, PG_LEVEL_2M,
+				   gfn + __ffs(mask), gfn + __fls(mask) + 1) {
+		if (!is_shadow_present_pte(iter.old_spte))
 			continue;
 
-		mask &= ~(1UL << (iter.gfn - gfn));
-
-		if (!(iter.old_spte & dbit))
+		if (is_last_spte(iter.old_spte, iter.level)) {
+			KVM_MMU_WARN_ON(dbit == shadow_dirty_mask &&
+					spte_ad_need_write_protect(iter.old_spte));
 			continue;
+		}
 
-		iter.old_spte = tdp_mmu_clear_spte_bits(iter.sptep,
-							iter.old_spte, dbit,
-							iter.level);
-
-		trace_kvm_tdp_mmu_spte_changed(iter.as_id, iter.gfn, iter.level,
-					       iter.old_spte,
-					       iter.old_spte & ~dbit);
+		if (iter.level == PG_LEVEL_2M)
+			clear_dirty_leaf_pt_masked(&iter, gfn, mask, dbit);
 	}
 
 	rcu_read_unlock();
