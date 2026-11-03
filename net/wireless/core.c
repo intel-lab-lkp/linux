@@ -662,6 +662,7 @@ struct wiphy *wiphy_new_nm(const struct cfg80211_ops *ops, int sizeof_priv,
 
 	/* remember the name, used/checked during registration */
 	if (!requested_name || !requested_name[0] ||
+	    strlen(requested_name) > NL80211_WIPHY_NAME_MAXLEN ||
 	    dev_set_name(&rdev->wiphy.dev, "%s", requested_name)) {
 		int rv;
 
