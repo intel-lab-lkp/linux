@@ -105,7 +105,7 @@ static int ma35_usb_phy_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(p_phy->sysreg),
 				     "Failed to get SYS registers\n");
 
-	p_phy->clk = of_clk_get(pdev->dev.of_node, 0);
+	p_phy->clk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(p_phy->clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(p_phy->clk),
 				     "failed to find usb_phy clock\n");
