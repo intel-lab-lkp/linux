@@ -72,7 +72,7 @@ git_resolve_commit() {
 		if [ ${#matches[@]} -eq 0 ] && [ $force -eq 1 ]; then
 			# Use git log to search, but filter to ensure subject matches exactly
 			local match
-			match=$(git log --format="%H %s" --grep="$grep_pattern" --perl-regexp -10 | \
+			match=$(git log --format="%H %s" --grep="$grep_pattern" --perl-regexp | \
 					while read -r hash subject; do
 						if echo "$subject" | grep -qP "$grep_pattern"; then
 							echo "$hash"
