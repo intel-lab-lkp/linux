@@ -112,8 +112,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 		if (!sof_dai->num_devs[stream])
 			continue;
 
-		sof_end = list_first_entry(&sof_dai->endpoints,
-					   struct asoc_sdw_endpoint, list);
+		sof_end = asoc_sdw_first_endpoint(sof_dai, stream);
 
 		*be_id = sof_end->dai_info->dailink[stream];
 		if (*be_id < 0) {
@@ -177,7 +176,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 			return -ENOMEM;
 
 		list_for_each_entry(sof_end, &sof_dai->endpoints, list) {
-			if (!sof_end->dai_info->direction[stream])
+			if (!sof_end->direction[stream])
 				continue;
 
 			int link_num = ffs(sof_end->link_mask) - 1;
@@ -215,7 +214,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 		(*dai_links)->ch_maps = codec_maps;
 
 		list_for_each_entry(sof_end, &sof_dai->endpoints, list) {
-			if (sof_end->dai_info->init)
+			if (sof_end->direction[stream] && sof_end->dai_info->init)
 				sof_end->dai_info->init(card, *dai_links,
 							sof_end->codec_info,
 							playback);

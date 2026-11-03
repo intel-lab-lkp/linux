@@ -97,6 +97,8 @@ struct asoc_sdw_codec_info {
 	const int aux_num;
 	/* Force AMP-style name_prefix handling (append AMP index) even if MIC/Jack DAIs exist */
 	const bool is_amp;
+	/* The driver takes its ports from the DisCo port lists */
+	const bool disco_ports;
 
 	int (*codec_card_late_probe)(struct snd_soc_card *card);
 
@@ -114,6 +116,7 @@ struct asoc_sdw_endpoint {
 	const char *codec_name;
 	const char *name_prefix;
 	bool include_sidecar;
+	bool direction[2]; /* dai_info direction limited by the DisCo port lists */
 
 	struct asoc_sdw_codec_info *codec_info;
 	const struct asoc_sdw_dai_info *dai_info;
@@ -127,6 +130,19 @@ struct asoc_sdw_dailink {
 	int num_devs[SNDRV_PCM_STREAM_LAST + 1];
 	struct list_head endpoints;
 };
+
+/* First endpoint of a DAI link that takes part in the stream */
+static inline struct asoc_sdw_endpoint *
+asoc_sdw_first_endpoint(struct asoc_sdw_dailink *soc_dai, int stream)
+{
+	struct asoc_sdw_endpoint *soc_end;
+
+	list_for_each_entry(soc_end, &soc_dai->endpoints, list)
+		if (soc_end->direction[stream])
+			return soc_end;
+
+	return NULL;
+}
 
 extern struct asoc_sdw_codec_info codec_info_list[];
 int asoc_sdw_get_codec_info_list_count(void);

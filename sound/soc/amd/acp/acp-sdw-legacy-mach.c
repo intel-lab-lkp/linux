@@ -196,8 +196,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 		if (!soc_dai->num_devs[stream])
 			continue;
 
-		soc_end = list_first_entry(&soc_dai->endpoints,
-					   struct asoc_sdw_endpoint, list);
+		soc_end = asoc_sdw_first_endpoint(soc_dai, stream);
 
 		*be_id = soc_end->dai_info->dailink[stream];
 		if (*be_id < 0) {
@@ -262,7 +261,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 			return -ENOMEM;
 
 		list_for_each_entry(soc_end, &soc_dai->endpoints, list) {
-			if (!soc_end->dai_info->direction[stream])
+			if (!soc_end->direction[stream])
 				continue;
 
 			/*
@@ -307,7 +306,7 @@ static int create_sdw_dailink(struct snd_soc_card *card,
 		(*dai_links)->ch_maps = codec_maps;
 
 		list_for_each_entry(soc_end, &soc_dai->endpoints, list) {
-			if (soc_end->dai_info->init)
+			if (soc_end->direction[stream] && soc_end->dai_info->init)
 				soc_end->dai_info->init(card, *dai_links,
 							soc_end->codec_info,
 							playback);
@@ -472,7 +471,7 @@ static int soc_card_dai_links_create(struct snd_soc_card *card)
 			continue;
 
 		list_for_each_entry(e, &d->endpoints, list) {
-			if (e->dai_info->direction[SNDRV_PCM_STREAM_CAPTURE] &&
+			if (e->direction[SNDRV_PCM_STREAM_CAPTURE] &&
 			    e->dai_info->dai_type == SOC_SDW_DAI_TYPE_AMP)
 				d->num_devs[SNDRV_PCM_STREAM_CAPTURE]--;
 		}
