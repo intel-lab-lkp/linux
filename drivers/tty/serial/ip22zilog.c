@@ -1140,8 +1140,8 @@ static int __init ip22zilog_init(void)
 
 static void __exit ip22zilog_exit(void)
 {
-	uart_unregister_driver(&ip22zilog_reg);
 	platform_driver_unregister(&ip22zilog_driver);
+	uart_unregister_driver(&ip22zilog_reg);
 }
 
 module_init(ip22zilog_init);
