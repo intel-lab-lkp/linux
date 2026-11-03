@@ -411,7 +411,11 @@ static int __init cgbc_init(void)
 	if (IS_ERR(cgbc_pdev))
 		return PTR_ERR(cgbc_pdev);
 
-	return platform_driver_register(&cgbc_driver);
+	ret = platform_driver_register(&cgbc_driver);
+	if (ret)
+		platform_device_unregister(cgbc_pdev);
+
+	return ret;
 }
 
 static void __exit cgbc_exit(void)
