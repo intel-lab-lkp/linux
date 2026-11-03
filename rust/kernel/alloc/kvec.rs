@@ -1540,6 +1540,115 @@ impl<'vec, T> Drop for DrainAll<'vec, T> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+    use core::cell::Cell;
+
+    struct RetainItem<'a> {
+        id: usize,
+        value: usize,
+        drops: &'a Cell<usize>,
+    }
+
+    impl Drop for RetainItem<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    fn retain_items(drops: &[Cell<usize>]) -> Result<KVec<RetainItem<'_>>> {
+        let mut v = KVec::new();
+        for (id, counter) in drops.iter().enumerate() {
+            v.push(
+                RetainItem {
+                    id,
+                    value: id,
+                    drops: counter,
+                },
+                GFP_KERNEL,
+            )?;
+        }
+        Ok(v)
+    }
+
+    #[test]
+    fn test_kvec_retain_mixed_drop() -> Result {
+        let drops = [const { Cell::new(0) }; 5];
+        let mut v = retain_items(&drops)?;
+        let mut visited = 0;
+
+        v.retain(|item| {
+            assert_eq!(item.id, visited);
+            visited += 1;
+            item.value += 10;
+            item.id % 2 == 1
+        });
+
+        assert_eq!(visited, 5);
+        assert!(v.iter().map(|item| item.id).eq([1, 3]));
+        assert!(v.iter().map(|item| item.value).eq([11, 13]));
+        assert_eq!(drops.each_ref().map(Cell::get), [1, 0, 1, 0, 1]);
+
+        drop(v);
+        assert_eq!(drops.each_ref().map(Cell::get), [1, 1, 1, 1, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_kvec_retain_all_kept_drop() -> Result {
+        let drops = [const { Cell::new(0) }; 3];
+        let mut v = retain_items(&drops)?;
+        let mut visited = 0;
+
+        v.retain(|item| {
+            assert_eq!(item.id, visited);
+            visited += 1;
+            item.value += 10;
+            true
+        });
+
+        assert_eq!(visited, 3);
+        assert!(v.iter().map(|item| item.id).eq([0, 1, 2]));
+        assert!(v.iter().map(|item| item.value).eq([10, 11, 12]));
+        assert_eq!(drops.each_ref().map(Cell::get), [0, 0, 0]);
+
+        drop(v);
+        assert_eq!(drops.each_ref().map(Cell::get), [1, 1, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_kvec_retain_all_rejected_drop() -> Result {
+        let drops = [const { Cell::new(0) }; 3];
+        let mut v = retain_items(&drops)?;
+        let mut visited = 0;
+
+        v.retain(|item| {
+            assert_eq!(item.id, visited);
+            visited += 1;
+            false
+        });
+
+        assert_eq!(visited, 3);
+        assert!(v.is_empty());
+        assert_eq!(drops.each_ref().map(Cell::get), [1, 1, 1]);
+
+        drop(v);
+        assert_eq!(drops.each_ref().map(Cell::get), [1, 1, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_kvec_retain_empty() {
+        let mut v = KVec::<RetainItem<'_>>::new();
+        let mut visited = 0;
+
+        v.retain(|_| {
+            visited += 1;
+            false
+        });
+
+        assert_eq!(visited, 0);
+        assert!(v.is_empty());
+    }
 
     #[test]
     fn test_kvec_retain() {
