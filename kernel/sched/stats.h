@@ -164,8 +164,13 @@ static inline void psi_dequeue(struct task_struct *p, int flags)
 	if (static_branch_likely(&psi_disabled))
 		return;
 
-	/* Same runqueue, nothing changed for psi */
-	if (flags & DEQUEUE_SAVE)
+	/*
+	 * Saved dequeues retain task state across a dequeue/enqueue pair. A
+	 * delayed dequeue completes a prior sleep dequeue after
+	 * psi_sched_switch() accounted the runnable-to-sleeping transition.
+	 * In both cases, keep the task's PSI state unchanged.
+	 */
+	if (flags & (DEQUEUE_SAVE | DEQUEUE_DELAYED))
 		return;
 
 	/*
