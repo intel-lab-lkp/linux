@@ -723,6 +723,32 @@ sar_policy[NL80211_SAR_ATTR_MAX + 1] = {
 	[NL80211_SAR_ATTR_SPECS] = NLA_POLICY_NESTED_ARRAY(sar_specs_policy),
 };
 
+/*
+ * The element parsers validate the binary attributes, so that a malformed
+ * element is answered with a status code instead of a netlink error.
+ */
+static const struct nla_policy
+nl80211_scs_desc_policy[NL80211_SCS_DESC_ATTR_MAX + 1] = {
+	[NL80211_SCS_DESC_ATTR_ID] = { .type = NLA_U8 },
+	[NL80211_SCS_DESC_ATTR_REQ_TYPE] = { .type = NLA_U8 },
+	[NL80211_SCS_DESC_ATTR_UP] = NLA_POLICY_MAX(NLA_U8, 7),
+	[NL80211_SCS_DESC_ATTR_TCLAS] = { .type = NLA_BINARY },
+	[NL80211_SCS_DESC_ATTR_QOS_CHAR] = { .type = NLA_BINARY },
+	[NL80211_SCS_DESC_ATTR_STATUS] = { .type = NLA_REJECT },
+	[NL80211_SCS_DESC_ATTR_CLIENT] = NLA_POLICY_ETH_ADDR,
+};
+
+static const struct nla_policy
+nl80211_mscs_desc_policy[NL80211_MSCS_DESC_ATTR_MAX + 1] = {
+	[NL80211_MSCS_DESC_ATTR_REQ_TYPE] = { .type = NLA_U8 },
+	[NL80211_MSCS_DESC_ATTR_UP_BITMAP] = { .type = NLA_U8 },
+	[NL80211_MSCS_DESC_ATTR_UP_LIMIT] = NLA_POLICY_MAX(NLA_U8, 7),
+	[NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT] = { .type = NLA_U32 },
+	[NL80211_MSCS_DESC_ATTR_TCLAS_MASK] = { .type = NLA_BINARY },
+	[NL80211_MSCS_DESC_ATTR_CLIENT] = NLA_POLICY_ETH_ADDR,
+	[NL80211_MSCS_DESC_ATTR_CONFIGURED] = { .type = NLA_FLAG },
+};
+
 static const struct nla_policy
 nl80211_mbssid_config_policy[NL80211_MBSSID_CONFIG_ATTR_MAX + 1] = {
 	[NL80211_MBSSID_CONFIG_ATTR_MAX_INTERFACES] = NLA_POLICY_MIN(NLA_U8, 2),
@@ -1201,6 +1227,10 @@ static const struct nla_policy nl80211_policy[NUM_NL80211_ATTR] = {
 	[NL80211_ATTR_ASSOC_CIP] = { .type = NLA_FLAG },
 	[NL80211_ATTR_CIP_CAPABILITIES] = { .type = NLA_U8 },
 	[NL80211_ATTR_ASSOC_PROTECTED_TWT] = { .type = NLA_FLAG },
+	[NL80211_ATTR_SCS_DESCRIPTORS] =
+		NLA_POLICY_NESTED_ARRAY(nl80211_scs_desc_policy),
+	[NL80211_ATTR_MSCS_DESCRIPTOR] =
+		NLA_POLICY_NESTED(nl80211_mscs_desc_policy),
 };
 
 /* policy for the key attributes */
@@ -18877,6 +18907,444 @@ static int nl80211_set_qos_map(struct sk_buff *skb,
 	return ret;
 }
 
+#define NL80211_MAX_SCS_DESC	255
+
+/* A station can install the traffic description of its uplink stream */
+static int nl80211_scs_iftype_ok(struct net_device *dev)
+{
+	switch (dev->ieee80211_ptr->iftype) {
+	case NL80211_IFTYPE_AP:
+	case NL80211_IFTYPE_P2P_GO:
+	case NL80211_IFTYPE_STATION:
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+/* Only an AP mirrors an uplink priority onto the downlink */
+static int nl80211_mscs_iftype_ok(struct net_device *dev)
+{
+	switch (dev->ieee80211_ptr->iftype) {
+	case NL80211_IFTYPE_AP:
+	case NL80211_IFTYPE_P2P_GO:
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static u16 nl80211_scs_status(int err)
+{
+	switch (err) {
+	case -EOPNOTSUPP:
+		return WLAN_STATUS_REQUESTED_TCLAS_NOT_SUPPORTED_BY_AP;
+	case -ENOSPC:
+		return WLAN_STATUS_INSUFFICIENT_TCLAS_PROCESSING_RESOURCES;
+	default:
+		return WLAN_STATUS_REQUEST_DECLINED;
+	}
+}
+
+static int nl80211_parse_stream_client(struct nlattr *attr, u8 *client,
+				       struct genl_info *info)
+{
+	if (!attr)
+		return 0;
+
+	if (!is_valid_ether_addr(nla_data(attr))) {
+		GENL_SET_ERR_MSG(info, "client is not a unicast address");
+		return -EINVAL;
+	}
+
+	ether_addr_copy(client, nla_data(attr));
+
+	return 0;
+}
+
+static void nl80211_free_scs_desc(struct cfg80211_scs_desc **desc,
+				  unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		kfree(desc[i]);
+
+	kfree(desc);
+}
+
+static struct cfg80211_scs_desc *
+nl80211_parse_scs_desc(struct nlattr *attr, u16 *status,
+		       struct genl_info *info)
+{
+	enum cfg80211_tclas_processing processing =
+		CFG80211_TCLAS_PROCESSING_ABSENT;
+	struct nlattr *tb[NL80211_SCS_DESC_ATTR_MAX + 1];
+	const struct ieee80211_qos_char_elem *qos_char = NULL;
+	struct nlattr *qos_attr, *tclas_attr;
+	struct cfg80211_scs_desc *desc;
+	u8 client[ETH_ALEN] = {};
+	bool wants_up = true;
+	int n_tclas = 0;
+	bool remove;
+	int err;
+
+	err = nla_parse_nested(tb, NL80211_SCS_DESC_ATTR_MAX, attr,
+			       nl80211_scs_desc_policy, info->extack);
+	if (err)
+		return ERR_PTR(err);
+
+	if (!tb[NL80211_SCS_DESC_ATTR_ID] ||
+	    !tb[NL80211_SCS_DESC_ATTR_REQ_TYPE]) {
+		GENL_SET_ERR_MSG(info,
+				 "SCS descriptor without an ID or a request type");
+		return ERR_PTR(-EINVAL);
+	}
+
+	err = nl80211_parse_stream_client(tb[NL80211_SCS_DESC_ATTR_CLIENT],
+					  client, info);
+	if (err)
+		return ERR_PTR(err);
+
+	remove = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_REQ_TYPE]) ==
+		 NL80211_SCS_REQ_REMOVE;
+
+	/* A removal names only an SCSID, the elements are ignored */
+	qos_attr = remove ? NULL : tb[NL80211_SCS_DESC_ATTR_QOS_CHAR];
+	if (qos_attr && ieee80211_qos_char_size_ok(nla_data(qos_attr),
+						   nla_len(qos_attr)))
+		qos_char = nla_data(qos_attr);
+
+	/* An uplink or direct link descriptor carries no user priority */
+	if (qos_char && ieee80211_qos_char_direction(qos_char) !=
+			IEEE80211_QOS_CHAR_DIR_DOWNLINK)
+		wants_up = false;
+
+	/* Decline only this descriptor, the rest of the request stands */
+	if (!remove && (!qos_attr || qos_char) &&
+	    wants_up != !!tb[NL80211_SCS_DESC_ATTR_UP])
+		err = -EINVAL;
+
+	tclas_attr = remove ? NULL : tb[NL80211_SCS_DESC_ATTR_TCLAS];
+	if (!err && tclas_attr) {
+		n_tclas = cfg80211_tclas_count(nla_data(tclas_attr),
+					       nla_len(tclas_attr));
+		if (n_tclas < 0) {
+			err = n_tclas;
+			n_tclas = 0;
+		}
+	}
+
+	desc = kzalloc(struct_size(desc, tclas, n_tclas), GFP_KERNEL);
+	if (!desc)
+		return ERR_PTR(-ENOMEM);
+
+	desc->id = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_ID]);
+	desc->req_type = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_REQ_TYPE]);
+	desc->up = nla_get_u8_default(tb[NL80211_SCS_DESC_ATTR_UP], 0);
+	ether_addr_copy(desc->client, client);
+	desc->n_tclas = n_tclas;
+
+	if (!err && tclas_attr) {
+		err = cfg80211_parse_tclas(nla_data(tclas_attr),
+					   nla_len(tclas_attr), desc->tclas,
+					   n_tclas, &processing);
+		if (err) {
+			desc->n_tclas = 0;
+			processing = CFG80211_TCLAS_PROCESSING_ABSENT;
+		}
+	}
+
+	desc->tclas_processing = processing;
+
+	if (!err && qos_attr) {
+		if (!qos_char) {
+			NL_SET_ERR_MSG(info->extack,
+				       "bad QoS Characteristics element");
+			err = -EINVAL;
+		} else {
+			desc->qos_char = qos_char;
+			desc->qos_char_len = nla_len(qos_attr);
+		}
+	}
+
+	if (err)
+		*status = nl80211_scs_status(err);
+	else if (!cfg80211_scs_desc_valid(desc))
+		*status = WLAN_STATUS_REQUEST_DECLINED;
+
+	return desc;
+}
+
+static struct sk_buff *nl80211_set_scs_reply_alloc(unsigned int n_desc)
+{
+	size_t size = nla_total_size(nla_total_size(sizeof(u8)) +
+				     nla_total_size(sizeof(u16)));
+
+	return nlmsg_new(NLMSG_DEFAULT_SIZE + n_desc * size, GFP_KERNEL);
+}
+
+static int nl80211_set_scs_reply(struct genl_info *info, struct sk_buff *msg,
+				 struct cfg80211_scs_desc * const *desc,
+				 const u16 *status,
+				 unsigned int n_desc)
+{
+	struct nlattr *list, *entry;
+	unsigned int i;
+	void *hdr;
+
+	hdr = nl80211hdr_put(msg, info->snd_portid, info->snd_seq, 0,
+			     NL80211_CMD_SET_SCS);
+	if (!hdr)
+		goto nla_put_failure;
+
+	list = nla_nest_start(msg, NL80211_ATTR_SCS_DESCRIPTORS);
+	if (!list)
+		goto nla_put_failure;
+
+	for (i = 0; i < n_desc; i++) {
+		entry = nla_nest_start(msg, i + 1);
+		if (!entry)
+			goto nla_put_failure;
+
+		if (nla_put_u8(msg, NL80211_SCS_DESC_ATTR_ID, desc[i]->id) ||
+		    nla_put_u16(msg, NL80211_SCS_DESC_ATTR_STATUS,
+				status[i]))
+			goto nla_put_failure;
+
+		nla_nest_end(msg, entry);
+	}
+
+	nla_nest_end(msg, list);
+	genlmsg_end(msg, hdr);
+
+	return genlmsg_reply(msg, info);
+
+nla_put_failure:
+	nlmsg_free(msg);
+
+	return -ENOBUFS;
+}
+
+static int nl80211_set_scs(struct sk_buff *skb, struct genl_info *info)
+{
+	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+	struct net_device *dev = info->user_ptr[1];
+	unsigned int i, n_desc = 0, n_apply = 0;
+	struct cfg80211_scs_desc **desc;
+	DECLARE_BITMAP(seen, 256) = {};
+	struct sk_buff *msg;
+	struct nlattr *nla;
+	u16 *status;
+	int rem, err;
+
+	if (!wiphy_ext_feature_isset(&rdev->wiphy, NL80211_EXT_FEATURE_SCS))
+		return -EOPNOTSUPP;
+
+	if (!info->attrs[NL80211_ATTR_MAC] ||
+	    !info->attrs[NL80211_ATTR_SCS_DESCRIPTORS])
+		return -EINVAL;
+
+	if (info->attrs[NL80211_ATTR_MLO_LINK_ID]) {
+		GENL_SET_ERR_MSG(info,
+				 "SCS rules belong to the MLD, not to a link");
+		return -EINVAL;
+	}
+
+	err = nl80211_scs_iftype_ok(dev);
+	if (err)
+		return err;
+
+	nla_for_each_nested(nla, info->attrs[NL80211_ATTR_SCS_DESCRIPTORS], rem)
+		n_desc++;
+
+	if (!n_desc || n_desc > NL80211_MAX_SCS_DESC)
+		return -EINVAL;
+
+	/* Both halves hold n_desc entries: the request, then the applied ones */
+	desc = kcalloc(2 * n_desc, sizeof(*desc), GFP_KERNEL);
+	status = kcalloc(2 * n_desc, sizeof(*status), GFP_KERNEL);
+	msg = nl80211_set_scs_reply_alloc(n_desc);
+	if (!desc || !status || !msg) {
+		err = -ENOMEM;
+		goto out;
+	}
+
+	i = 0;
+	nla_for_each_nested(nla, info->attrs[NL80211_ATTR_SCS_DESCRIPTORS],
+			    rem) {
+		desc[i] = nl80211_parse_scs_desc(nla, &status[i], info);
+		if (IS_ERR(desc[i])) {
+			err = PTR_ERR(desc[i]);
+			desc[i] = NULL;
+			goto out;
+		}
+
+		i++;
+	}
+
+	for (i = 0; i < n_desc; i++) {
+		if (test_and_set_bit(desc[i]->id, seen))
+			status[i] = WLAN_STATUS_REQUEST_DECLINED;
+
+		if (status[i] == WLAN_STATUS_SUCCESS)
+			desc[n_desc + n_apply++] = desc[i];
+	}
+
+	if (n_apply) {
+		err = rdev_set_scs(rdev, dev,
+				   nla_data(info->attrs[NL80211_ATTR_MAC]),
+				   &desc[n_desc], &status[n_desc], n_apply);
+		if (err)
+			goto out;
+	}
+
+	n_apply = 0;
+	for (i = 0; i < n_desc; i++) {
+		if (status[i] != WLAN_STATUS_SUCCESS)
+			continue;
+
+		status[i] = status[n_desc + n_apply++];
+		if (status[i] == WLAN_STATUS_SUCCESS &&
+		    desc[i]->req_type == NL80211_SCS_REQ_REMOVE)
+			status[i] = WLAN_STATUS_TCLAS_PROCESSING_TERMINATED;
+	}
+
+	err = nl80211_set_scs_reply(info, msg, desc, status, n_desc);
+	msg = NULL;
+
+out:
+	nlmsg_free(msg);
+	kfree(status);
+	if (desc)
+		nl80211_free_scs_desc(desc, n_desc);
+
+	return err;
+}
+
+static int nl80211_send_status_code(struct genl_info *info, struct sk_buff *msg,
+				    u32 cmd, u16 status)
+{
+	void *hdr;
+
+	hdr = nl80211hdr_put(msg, info->snd_portid, info->snd_seq, 0, cmd);
+	if (!hdr || nla_put_u16(msg, NL80211_ATTR_STATUS_CODE, status)) {
+		nlmsg_free(msg);
+		return -ENOBUFS;
+	}
+
+	genlmsg_end(msg, hdr);
+
+	return genlmsg_reply(msg, info);
+}
+
+static int nl80211_set_mscs(struct sk_buff *skb, struct genl_info *info)
+{
+	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+	struct nlattr *tb[NL80211_MSCS_DESC_ATTR_MAX + 1];
+	struct net_device *dev = info->user_ptr[1];
+	struct cfg80211_mscs_desc desc = {};
+	u16 status = WLAN_STATUS_SUCCESS;
+	struct sk_buff *msg;
+	struct nlattr *mask;
+	bool remove;
+	int err;
+
+	if (!wiphy_ext_feature_isset(&rdev->wiphy, NL80211_EXT_FEATURE_MSCS))
+		return -EOPNOTSUPP;
+
+	if (!info->attrs[NL80211_ATTR_MAC] ||
+	    !info->attrs[NL80211_ATTR_MSCS_DESCRIPTOR])
+		return -EINVAL;
+
+	if (info->attrs[NL80211_ATTR_MLO_LINK_ID]) {
+		GENL_SET_ERR_MSG(info,
+				 "an MSCS belongs to the MLD, not to a link");
+		return -EINVAL;
+	}
+
+	err = nl80211_mscs_iftype_ok(dev);
+	if (err)
+		return err;
+
+	err = nla_parse_nested(tb, NL80211_MSCS_DESC_ATTR_MAX,
+			       info->attrs[NL80211_ATTR_MSCS_DESCRIPTOR],
+			       nl80211_mscs_desc_policy, info->extack);
+	if (err)
+		return err;
+
+	if (!tb[NL80211_MSCS_DESC_ATTR_REQ_TYPE]) {
+		GENL_SET_ERR_MSG(info,
+				 "MSCS descriptor without a request type");
+		return -EINVAL;
+	}
+
+	err = nl80211_parse_stream_client(tb[NL80211_MSCS_DESC_ATTR_CLIENT],
+					  desc.client, info);
+	if (err)
+		return err;
+
+	desc.configured = nla_get_flag(tb[NL80211_MSCS_DESC_ATTR_CONFIGURED]);
+	desc.req_type = nla_get_u8(tb[NL80211_MSCS_DESC_ATTR_REQ_TYPE]);
+	remove = desc.req_type == NL80211_SCS_REQ_REMOVE;
+
+	if (!remove && !tb[NL80211_MSCS_DESC_ATTR_UP_BITMAP]) {
+		GENL_SET_ERR_MSG(info, "MSCS descriptor without a UP bitmap");
+		return -EINVAL;
+	}
+
+	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	if (remove == !!tb[NL80211_MSCS_DESC_ATTR_TCLAS_MASK]) {
+		status = WLAN_STATUS_REQUEST_DECLINED;
+		goto reply;
+	}
+
+	desc.up_bitmap =
+		nla_get_u8_default(tb[NL80211_MSCS_DESC_ATTR_UP_BITMAP], 0);
+	desc.up_limit = nla_get_u8_default(tb[NL80211_MSCS_DESC_ATTR_UP_LIMIT],
+					   7);
+	desc.stream_timeout =
+		nla_get_u32_default(tb[NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT],
+				    0);
+
+	mask = tb[NL80211_MSCS_DESC_ATTR_TCLAS_MASK];
+	if (mask) {
+		err = cfg80211_parse_tclas_mask(nla_data(mask), nla_len(mask),
+						&desc.fields);
+		if (err) {
+			status = nl80211_scs_status(err);
+			goto reply;
+		}
+	}
+
+	if (!cfg80211_mscs_desc_valid(&desc)) {
+		status = WLAN_STATUS_REQUEST_DECLINED;
+		goto reply;
+	}
+
+	err = rdev_set_mscs(rdev, dev,
+			    nla_data(info->attrs[NL80211_ATTR_MAC]), &desc);
+	if (err == -ENOSPC) {
+		status = nl80211_scs_status(err);
+		goto reply;
+	}
+
+	if (err) {
+		nlmsg_free(msg);
+		return err;
+	}
+
+	if (remove)
+		status = WLAN_STATUS_TCLAS_PROCESSING_TERMINATED;
+
+reply:
+	return nl80211_send_status_code(info, msg, NL80211_CMD_SET_MSCS,
+					status);
+}
+
 static int nl80211_add_tx_ts(struct sk_buff *skb, struct genl_info *info)
 {
 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
@@ -21153,6 +21621,18 @@ static const struct genl_small_ops nl80211_small_ops[] = {
 		.cmd = NL80211_CMD_SET_QOS_MAP,
 		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
 		.doit = nl80211_set_qos_map,
+		.flags = GENL_UNS_ADMIN_PERM,
+		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
+	},
+	{
+		.cmd = NL80211_CMD_SET_SCS,
+		.doit = nl80211_set_scs,
+		.flags = GENL_UNS_ADMIN_PERM,
+		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
+	},
+	{
+		.cmd = NL80211_CMD_SET_MSCS,
+		.doit = nl80211_set_mscs,
 		.flags = GENL_UNS_ADMIN_PERM,
 		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
 	},
