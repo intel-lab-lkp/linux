@@ -111,11 +111,11 @@ static int dvb_usb_adapter_init(struct dvb_usb_device *d, short *adapter_nrs)
 	return 0;
 
 frontend_init_err:
+	dvb_usb_adapter_frontend_exit(adap);
 	dvb_usb_adapter_dvb_exit(adap);
 dvb_init_err:
 	dvb_usb_adapter_stream_exit(adap);
 stream_init_err:
-	kfree(adap->priv);
 	return ret;
 }
 
@@ -127,7 +127,6 @@ static int dvb_usb_adapter_exit(struct dvb_usb_device *d)
 		dvb_usb_adapter_frontend_exit(&d->adapter[n]);
 		dvb_usb_adapter_dvb_exit(&d->adapter[n]);
 		dvb_usb_adapter_stream_exit(&d->adapter[n]);
-		kfree(d->adapter[n].priv);
 	}
 	d->num_adapters_initialized = 0;
 	d->state &= ~DVB_USB_STATE_DVB;
@@ -136,20 +135,61 @@ static int dvb_usb_adapter_exit(struct dvb_usb_device *d)
 
 
 /* general initialization functions */
+static void dvb_usb_free_device(struct kref *ref)
+{
+	struct dvb_usb_device *d =
+		container_of(ref, struct dvb_usb_device, kref);
+	int n;
+
+	/*
+	 * This is the last reference, so no frontend file descriptor can
+	 * start a callback or an I2C transfer any more: unregister the
+	 * adapter and release the private data that the disconnect path
+	 * had to leave in place for those callbacks.
+	 */
+	dvb_usb_i2c_exit(d);
+	if (d->priv != NULL && d->props.priv_destroy != NULL)
+		d->props.priv_destroy(d);
+	for (n = 0; n < d->props.num_adapters; n++)
+		kfree(d->adapter[n].priv);
+	kfree(d->priv);
+	usb_put_dev(d->udev);
+	kfree(d);
+}
+
+struct dvb_usb_device *dvb_usb_device_get(struct dvb_usb_device *d)
+{
+	if (!d)
+		return NULL;
+	kref_get(&d->kref);
+	return d;
+}
+EXPORT_SYMBOL(dvb_usb_device_get);
+
+void dvb_usb_device_put(struct dvb_usb_device *d)
+{
+	if (d)
+		kref_put(&d->kref, dvb_usb_free_device);
+}
+EXPORT_SYMBOL(dvb_usb_device_put);
+
 static int dvb_usb_exit(struct dvb_usb_device *d)
 {
 	deb_info("state before exiting everything: %x\n", d->state);
+	d->dead = 1;
 	dvb_usb_remote_exit(d);
 	dvb_usb_adapter_exit(d);
-	dvb_usb_i2c_exit(d);
 	deb_info("state should be zero now: %x\n", d->state);
-	d->state = DVB_USB_STATE_INIT;
 
-	if (d->priv != NULL && d->props.priv_destroy != NULL)
-		d->props.priv_destroy(d);
-
-	kfree(d->priv);
-	kfree(d);
+	/*
+	 * DVB_USB_STATE_I2C is still set: the adapter stays registered
+	 * until dvb_usb_free_device() runs, so that a frontend that
+	 * userspace has not closed yet cannot race the unregistration.
+	 * The same holds for the driver private data, which its callbacks
+	 * (including ->master_xfer) keep using.  The last put() releases
+	 * all of it.
+	 */
+	dvb_usb_device_put(d);
 	return 0;
 }
 
@@ -157,6 +197,7 @@ static int dvb_usb_init(struct dvb_usb_device *d, short *adapter_nums)
 {
 	int ret = 0;
 
+	kref_init(&d->kref);
 	mutex_init(&d->data_mutex);
 	mutex_init(&d->usb_mutex);
 	mutex_init(&d->i2c_mutex);
@@ -172,8 +213,13 @@ static int dvb_usb_init(struct dvb_usb_device *d, short *adapter_nums)
 
 		if (d->props.priv_init != NULL) {
 			ret = d->props.priv_init(d);
-			if (ret != 0)
-				goto err_priv_init;
+			if (ret != 0) {
+				/* nothing can reference ->priv yet */
+				d->dead = 1;
+				kfree(d->priv);
+				d->priv = NULL;
+				return ret;
+			}
 		}
 	}
 
@@ -182,10 +228,10 @@ static int dvb_usb_init(struct dvb_usb_device *d, short *adapter_nums)
 
 	ret = dvb_usb_i2c_init(d);
 	if (ret)
-		goto err_i2c_init;
+		goto error;
 	ret = dvb_usb_adapter_init(d, adapter_nums);
 	if (ret)
-		goto err_adapter_init;
+		goto error;
 
 	if ((ret = dvb_usb_remote_init(d)))
 		err("could not initialize remote control.");
@@ -194,15 +240,15 @@ static int dvb_usb_init(struct dvb_usb_device *d, short *adapter_nums)
 
 	return 0;
 
-err_adapter_init:
+error:
+	/*
+	 * A frontend that userspace already opened keeps the device alive
+	 * and can still run callbacks that look at ->dead, so mark it dead
+	 * here.  The I2C adapter and the private data are released from
+	 * dvb_usb_free_device(), after the last reference is gone.
+	 */
+	d->dead = 1;
 	dvb_usb_adapter_exit(d);
-	dvb_usb_i2c_exit(d);
-err_i2c_init:
-	if (d->priv && d->props.priv_destroy)
-		d->props.priv_destroy(d);
-err_priv_init:
-	kfree(d->priv);
-	d->priv = NULL;
 	return ret;
 }
 
@@ -303,7 +349,11 @@ int dvb_usb_device_init(struct usb_interface *intf,
 	info("found a '%s' in warm state.", desc->name);
 	d->udev = udev;
 	d->desc = desc;
+	d->dead = 0;
 	d->owner = owner;
+
+	/* keep the usb_device alive for as long as the object itself */
+	usb_get_dev(udev);
 
 	usb_set_intfdata(intf, d);
 
@@ -321,7 +371,16 @@ int dvb_usb_device_init(struct usb_interface *intf,
 
  error:
 	usb_set_intfdata(intf, NULL);
-	kfree(d);
+	/*
+	 * dvb_usb_init() may have initialised the kref and left the
+	 * object reachable from an open frontend; drop this reference and
+	 * let the last one free it.
+	 */
+	d->dead = 1;
+	if (d->udev)
+		dvb_usb_device_put(d);
+	else
+		kfree(d);
 	return ret;
 }
 EXPORT_SYMBOL(dvb_usb_device_init);
