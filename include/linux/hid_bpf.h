@@ -195,6 +195,7 @@ struct hid_bpf {
 	struct hid_bpf_ops *rdesc_ops;
 	struct list_head prog_list;
 	struct mutex prog_list_lock;	/* protects prog_list update */
+	struct mutex lifetime_lock;	/* protects destroyed and SRCU admission */
 	struct srcu_struct srcu;	/* protects prog_list read-only access */
 };
 

@@ -398,6 +398,18 @@ __hid_bpf_hw_check_params(struct hid_bpf_ctx *ctx, __u8 *buf, size_t *buf__sz,
 	return 0;
 }
 
+static int hid_bpf_hw_operation_lock(struct hid_device *hdev)
+{
+	int idx = -ENODEV;
+
+	mutex_lock(&hdev->bpf.lifetime_lock);
+	if (!READ_ONCE(hdev->bpf.destroyed))
+		idx = srcu_read_lock(&hdev->bpf.srcu);
+	mutex_unlock(&hdev->bpf.lifetime_lock);
+
+	return idx;
+}
+
 /**
  * hid_bpf_hw_request - Communicate with a HID device
  *
@@ -416,17 +428,21 @@ hid_bpf_hw_request(struct hid_bpf_ctx *ctx, __u8 *buf, size_t buf__sz,
 	struct hid_bpf_ctx_kern *ctx_kern;
 	size_t size = buf__sz;
 	u8 *dma_data;
-	int ret;
+	int idx, ret;
 
 	ctx_kern = container_of(ctx, struct hid_bpf_ctx_kern, ctx);
 
 	if (ctx_kern->from_bpf)
 		return -EDEADLOCK;
 
+	idx = hid_bpf_hw_operation_lock(ctx->hid);
+	if (idx < 0)
+		return idx;
+
 	/* check arguments */
 	ret = __hid_bpf_hw_check_params(ctx, buf, &size, rtype, true);
 	if (ret)
-		return ret;
+		goto out_unlock;
 
 	switch (reqtype) {
 	case HID_REQ_GET_REPORT:
@@ -437,21 +453,24 @@ hid_bpf_hw_request(struct hid_bpf_ctx *ctx, __u8 *buf, size_t buf__sz,
 	case HID_REQ_SET_PROTOCOL:
 		break;
 	default:
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
 	dma_data = kmemdup(buf, size, GFP_KERNEL);
-	if (!dma_data)
-		return -ENOMEM;
+	if (!dma_data) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
 
 	ret = hid_ops->hid_hw_raw_request(ctx->hid,
-					      dma_data[0],
-					      dma_data,
-					      size,
-					      rtype,
-					      reqtype,
-					      (u64)(long)ctx,
-					      true); /* prevent infinite recursions */
+					  dma_data[0],
+					  dma_data,
+					  size,
+					  rtype,
+					  reqtype,
+					  (u64)(long)ctx,
+					  true); /* prevent infinite recursions */
 
 	if (ret > (ssize_t)size)
 		ret = size;
@@ -459,6 +478,8 @@ hid_bpf_hw_request(struct hid_bpf_ctx *ctx, __u8 *buf, size_t buf__sz,
 		memcpy(buf, dma_data, ret);
 
 	kfree(dma_data);
+out_unlock:
+	srcu_read_unlock(&ctx->hid->bpf.srcu, idx);
 	return ret;
 }
 
@@ -477,24 +498,33 @@ hid_bpf_hw_output_report(struct hid_bpf_ctx *ctx, __u8 *buf, size_t buf__sz)
 	struct hid_bpf_ctx_kern *ctx_kern;
 	size_t size = buf__sz;
 	u8 *dma_data;
-	int ret;
+	int idx, ret;
 
 	ctx_kern = container_of(ctx, struct hid_bpf_ctx_kern, ctx);
 	if (ctx_kern->from_bpf)
 		return -EDEADLOCK;
 
+	idx = hid_bpf_hw_operation_lock(ctx->hid);
+	if (idx < 0)
+		return idx;
+
 	/* check arguments */
 	ret = __hid_bpf_hw_check_params(ctx, buf, &size, HID_OUTPUT_REPORT, true);
 	if (ret)
-		return ret;
+		goto out_unlock;
 
 	dma_data = kmemdup(buf, size, GFP_KERNEL);
-	if (!dma_data)
-		return -ENOMEM;
+	if (!dma_data) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
 
-	ret = hid_ops->hid_hw_output_report(ctx->hid, dma_data, size, (u64)(long)ctx, true);
+	ret = hid_ops->hid_hw_output_report(ctx->hid, dma_data, size,
+					    (u64)(long)ctx, true);
 
 	kfree(dma_data);
+out_unlock:
+	srcu_read_unlock(&ctx->hid->bpf.srcu, idx);
 	return ret;
 }
 
@@ -641,8 +671,12 @@ void hid_bpf_destroy_device(struct hid_device *hdev)
 	if (!hdev)
 		return;
 
-	/* mark the device as destroyed in bpf so we don't reattach it */
-	hdev->bpf.destroyed = true;
+	/* Block new BPF hardware operations before transport teardown. */
+	mutex_lock(&hdev->bpf.prog_list_lock);
+	mutex_lock(&hdev->bpf.lifetime_lock);
+	WRITE_ONCE(hdev->bpf.destroyed, true);
+	mutex_unlock(&hdev->bpf.lifetime_lock);
+	mutex_unlock(&hdev->bpf.prog_list_lock);
 
 	__hid_bpf_ops_destroy_device(hdev);
 
@@ -655,6 +689,7 @@ int hid_bpf_device_init(struct hid_device *hdev)
 {
 	INIT_LIST_HEAD(&hdev->bpf.prog_list);
 	mutex_init(&hdev->bpf.prog_list_lock);
+	mutex_init(&hdev->bpf.lifetime_lock);
 	return init_srcu_struct(&hdev->bpf.srcu);
 }
 EXPORT_SYMBOL_GPL(hid_bpf_device_init);
