@@ -1848,12 +1848,28 @@ mtl_get_c20_buf_trans_override(struct intel_encoder *encoder,
 	return intel_bios_get_c20_vspeo(devdata, has_dp, is_uhbr);
 }
 
+static const struct intel_ddi_buf_trans *
+xe3plpd_get_lt_buf_trans_override(struct intel_encoder *encoder,
+				  const struct intel_crtc_state *crtc_state,
+				  int *n_entries)
+{
+	const struct intel_bios_encoder_data *devdata = encoder->devdata;
+	bool has_dp, is_uhbr, has_edp;
+
+	has_dp = intel_crtc_has_dp_encoder(crtc_state);
+	is_uhbr = intel_dp_is_uhbr(crtc_state);
+	has_edp = intel_crtc_has_type(crtc_state, INTEL_OUTPUT_EDP);
+
+	return intel_bios_get_lt_vspeo(devdata, has_dp, is_uhbr, has_edp);
+}
+
 void intel_ddi_buf_trans_init(struct intel_encoder *encoder)
 {
 	struct intel_display *display = to_intel_display(encoder);
 
 	if (HAS_LT_PHY(display)) {
 		encoder->get_buf_trans = xe3plpd_get_lt_buf_trans;
+		encoder->get_buf_trans_override = xe3plpd_get_lt_buf_trans_override;
 	} else if (DISPLAY_VER(display) >= 14) {
 		if (intel_encoder_is_c10phy(encoder)) {
 			encoder->get_buf_trans = mtl_get_c10_buf_trans;
