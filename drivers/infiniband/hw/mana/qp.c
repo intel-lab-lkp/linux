@@ -5,6 +5,8 @@
 
 #include "mana_ib.h"
 
+static void mana_ib_qp_error_work(struct work_struct *work);
+
 static int mana_ib_cfg_vport_steering(struct mana_ib_dev *dev,
 				      struct net_device *ndev,
 				      mana_handle_t default_rxobj,
@@ -547,6 +549,7 @@ static void mana_table_drain_qp_ref(struct mana_ib_qp *qp)
 {
 	mana_put_qp_ref(qp);
 	wait_for_completion(&qp->free);
+	flush_work(&qp->error_work);
 }
 
 static int mana_table_store_qp_qid(struct mana_ib_dev *mdev, struct mana_ib_qp *qp,
@@ -802,6 +805,7 @@ static void mana_remove_qp_from_cqs(struct mana_ib_qp *qp, bool reset)
 	list_del_init(&qp->send_err_node);
 	/* Keep shadow reset serialized with hardware polling and SW flushing. */
 	if (reset) {
+		mana_ib_cq_clean(send_cq, qp);
 		reset_shadow_queue(&qp->shadow_sq);
 		reset_shadow_queue(&qp->shadow_mmq);
 	}
@@ -809,8 +813,11 @@ static void mana_remove_qp_from_cqs(struct mana_ib_qp *qp, bool reset)
 
 	spin_lock_irqsave(&recv_cq->cq_lock, flags);
 	list_del_init(&qp->recv_err_node);
-	if (reset)
+	if (reset) {
+		if (recv_cq != send_cq)
+			mana_ib_cq_clean(recv_cq, qp);
 		reset_shadow_queue(&qp->shadow_rq);
+	}
 	spin_unlock_irqrestore(&recv_cq->cq_lock, flags);
 }
 
@@ -989,6 +996,8 @@ int mana_ib_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attr,
 	spin_lock_init(&qp->rq_lock);
 	spin_lock_init(&qp->sq_lock);
 	mutex_init(&qp->modify_lock);
+	INIT_WORK(&qp->error_work, mana_ib_qp_error_work);
+	atomic_set(&qp->error_pending, 0);
 	INIT_LIST_HEAD(&qp->send_err_node);
 	INIT_LIST_HEAD(&qp->recv_err_node);
 
@@ -1110,6 +1119,8 @@ static bool mana_ib_modify_qp_state(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		switch (attr->qp_state) {
 		case IB_QPS_RESET:
 			mana_remove_qp_from_cqs(qp, true);
+			/* Both CQs are clean; no old CQE can queue another error. */
+			atomic_set(&qp->error_pending, 0);
 			break;
 		default:
 			break;
@@ -1149,14 +1160,18 @@ static void mana_ib_notify_error_cqs(struct mana_ib_qp *qp)
 		recv_cq->comp_handler(recv_cq, recv_cq->cq_context);
 }
 
-int mana_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
-		      int attr_mask, struct ib_udata *udata)
+static int mana_ib_modify_qp_common(struct ib_qp *ibqp, struct ib_qp_attr *attr,
+				    int attr_mask, struct ib_udata *udata,
+				    bool error_work)
 {
 	struct mana_ib_qp *qp = container_of(ibqp, struct mana_ib_qp, ibqp);
 	bool notify = false;
-	int ret;
+	int ret = 0;
 
 	mutex_lock(&qp->modify_lock);
+
+	if (error_work && !atomic_xchg(&qp->error_pending, 0))
+		goto out_unlock;
 
 	switch (ibqp->qp_type) {
 	case IB_QPT_RC:
@@ -1164,7 +1179,8 @@ int mana_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 	case IB_QPT_UD:
 	case IB_QPT_GSI:
 		ret = mana_ib_gd_modify_qp(ibqp, attr, attr_mask, udata);
-		if (ret)
+		/* Error CQEs guarantee whole-QP DMA shutdown. */
+		if (ret && !error_work)
 			goto out_unlock;
 		break;
 	default:
@@ -1181,6 +1197,26 @@ out_unlock:
 		mana_ib_notify_error_cqs(qp);
 
 	return ret;
+}
+
+int mana_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
+		      int attr_mask, struct ib_udata *udata)
+{
+	return mana_ib_modify_qp_common(ibqp, attr, attr_mask, udata, false);
+}
+
+static void mana_ib_qp_error_work(struct work_struct *work)
+{
+	struct mana_ib_qp *qp = container_of(work, struct mana_ib_qp, error_work);
+	struct ib_qp_attr attr = { .qp_state = IB_QPS_ERR };
+	int ret;
+
+	ret = mana_ib_modify_qp_common(&qp->ibqp, &attr, IB_QP_STATE, NULL, true);
+	if (ret)
+		ibdev_err(qp->ibqp.device, "Failed to move QP %u to ERR: %d\n",
+			  qp->ibqp.qp_num, ret);
+
+	mana_put_qp_ref(qp);
 }
 
 static int mana_ib_destroy_qp_rss(struct mana_ib_qp *qp,
