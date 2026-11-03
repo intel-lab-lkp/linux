@@ -55,6 +55,7 @@ struct bonded_device {
 struct comedi_bond_private {
 	char name[256];
 	struct bonded_device **devs;
+	struct comedi_device *opened_devs[COMEDI_NDEVCONFOPTS];
 	unsigned int ndevs;
 	unsigned int nchans;
 };
@@ -215,6 +216,8 @@ static int do_dev_config(struct comedi_device *dev, struct comedi_devconfig *it)
 			return -ENODEV;
 		}
 
+		devpriv->opened_devs[i] = d;
+
 		/* Do DIO, as that's all we support now.. */
 		while ((sdev = comedi_find_subdevice_by_type(d, COMEDI_SUBD_DIO,
 							     sdev + 1)) > -1) {
@@ -312,23 +315,27 @@ static int bonding_attach(struct comedi_device *dev,
 static void bonding_detach(struct comedi_device *dev)
 {
 	struct comedi_bond_private *devpriv = dev->private;
+	unsigned int i;
 
-	if (devpriv && devpriv->devs) {
-		DECLARE_BITMAP(devs_closed, COMEDI_NUM_BOARD_MINORS);
+	if (!devpriv)
+		return;
 
-		memset(&devs_closed, 0, sizeof(devs_closed));
+	if (devpriv->devs) {
 		while (devpriv->ndevs--) {
 			struct bonded_device *bdev;
 
 			bdev = devpriv->devs[devpriv->ndevs];
 			if (!bdev)
 				continue;
-			if (!test_and_set_bit(bdev->minor, devs_closed))
-				comedi_close_from(bdev->dev, dev->minor);
 			kfree(bdev);
 		}
 		kfree(devpriv->devs);
 		devpriv->devs = NULL;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(devpriv->opened_devs); i++) {
+		if (devpriv->opened_devs[i])
+			comedi_close_from(devpriv->opened_devs[i], dev->minor);
 	}
 }
 
