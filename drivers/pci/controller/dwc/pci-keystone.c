@@ -579,26 +579,33 @@ static void ks_pcie_quirk(struct pci_dev *dev)
 	 * when MRRS is set to more than 128 bytes. Force the MRRS to
 	 * 128 bytes in all downstream devices.
 	 */
-	if (pci_match_id(am6_pci_devids, bridge)) {
-		bridge_dev = pci_get_host_bridge_device(dev);
-		if (!bridge_dev || !bridge_dev->parent)
-			return;
+	if (!pci_match_id(am6_pci_devids, bridge))
+		return;
 
-		ks_pcie = dev_get_drvdata(bridge_dev->parent);
-		if (!ks_pcie)
-			return;
+	bridge_dev = pci_get_host_bridge_device(dev);
+	if (!bridge_dev)
+		return;
 
-		val = ks_pcie_app_readl(ks_pcie, PID);
-		val &= RTL;
-		val >>= RTL_SHIFT;
-		if (val != AM6_PCI_PG1_RTL_VER)
-			return;
+	if (!bridge_dev->parent)
+		goto put_bridge;
 
-		if (pcie_get_readrq(dev) > 128) {
-			dev_info(&dev->dev, "limiting MRRS to 128 bytes\n");
-			pcie_set_readrq(dev, 128);
-		}
+	ks_pcie = dev_get_drvdata(bridge_dev->parent);
+	if (!ks_pcie)
+		goto put_bridge;
+
+	val = ks_pcie_app_readl(ks_pcie, PID);
+	val &= RTL;
+	val >>= RTL_SHIFT;
+	if (val != AM6_PCI_PG1_RTL_VER)
+		goto put_bridge;
+
+	if (pcie_get_readrq(dev) > 128) {
+		dev_info(&dev->dev, "limiting MRRS to 128 bytes\n");
+		pcie_set_readrq(dev, 128);
 	}
+
+put_bridge:
+	pci_put_host_bridge_device(bridge_dev);
 }
 DECLARE_PCI_FIXUP_ENABLE(PCI_ANY_ID, PCI_ANY_ID, ks_pcie_quirk);
 
