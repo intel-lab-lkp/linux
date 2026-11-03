@@ -6793,6 +6793,29 @@ struct ieee80211_sta *ieee80211_find_sta(struct ieee80211_vif *vif,
 					 const u8 *addr);
 
 /**
+ * ieee80211_sta_flow_prio - look up the user priority of a flow
+ *
+ * @pubsta: the station the flow is sent to
+ * @info: the flow as it is sent to @pubsta, after any address translation
+ * @dscp: the DSCP of a packet of the flow, or negative if unknown. Used
+ *	for the QoS map fallback only, when no SCS or MSCS rule matches.
+ * @prio: filled with the user priority, left untouched if no rule matches
+ *	and @dscp is negative
+ *
+ * For drivers that forward flows in hardware without passing the frames
+ * through mac80211. The result is the priority that the software path
+ * assigns to frames of this flow.
+ *
+ * Must be called under RCU lock. Does not sleep.
+ *
+ * Return: 0 on success, or a negative error if a rule refers to a field
+ *	that @info does not carry. Such a flow must not be offloaded.
+ */
+int ieee80211_sta_flow_prio(struct ieee80211_sta *pubsta,
+			    const struct cfg80211_flow_info *info, int dscp,
+			    u8 *prio);
+
+/**
  * ieee80211_find_sta_by_ifaddr - find a station on hardware
  *
  * @hw: pointer as obtained from ieee80211_alloc_hw()

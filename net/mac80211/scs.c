@@ -4,6 +4,7 @@
  *
  * Copyright (C) 2026 Felix Fietkau <nbd@nbd.name>
  */
+#include <linux/export.h>
 #include <linux/ieee80211.h>
 #include <net/cfg80211.h>
 #include "driver-ops.h"
@@ -123,16 +124,22 @@ static bool ieee80211_mscs_lookup(struct sta_info *sta,
 	struct ieee80211_flow_entry *entry;
 	struct ieee80211_flow_hkey hkey;
 
-	if (!(info->present & BIT(CFG80211_FLOW_F_ETH_DA)))
+	if (!(info->present & BIT(CFG80211_FLOW_F_ETH_DA))) {
+		verdict->undecided = true;
+
 		return false;
+	}
 
 	if (!ether_addr_equal(info->key.da, mscs->client))
 		return false;
 
 	hkey.mscs = mscs;
 	if (!cfg80211_flow_key_build(info, mscs->layout, CFG80211_FLOW_AS_IS,
-				     &hkey.key))
+				     &hkey.key)) {
+		verdict->undecided = true;
+
 		return false;
+	}
 
 	entry = rhashtable_lookup(&sta->sdata->bss->flow_tbl, &hkey,
 				  flow_rht_params);
@@ -196,6 +203,42 @@ bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb)
 
 	return true;
 }
+
+int ieee80211_sta_flow_prio(struct ieee80211_sta *pubsta,
+			    const struct cfg80211_flow_info *info, int dscp,
+			    u8 *prio)
+{
+	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
+	struct cfg80211_scs_verdict verdict;
+	struct mac80211_qos_map *qos_map;
+	bool match;
+
+	/* Like ieee80211_select_queue(), which sends these as best effort */
+	if (!pubsta->wme) {
+		*prio = 0;
+
+		return 0;
+	}
+
+	match = ieee80211_flow_lookup(sta, info, &verdict);
+	if (verdict.undecided)
+		return -EOPNOTSUPP;
+
+	if (match) {
+		*prio = verdict.up;
+
+		return 0;
+	}
+
+	if (dscp < 0)
+		return 0;
+
+	qos_map = rcu_dereference(sta->sdata->qos_map);
+	*prio = cfg80211_dscp_to_up(dscp, qos_map ? &qos_map->qos_map : NULL);
+
+	return 0;
+}
+EXPORT_SYMBOL(ieee80211_sta_flow_prio);
 
 static void ieee80211_flow_entry_free(struct ieee80211_if_ap *ap,
 				      struct ieee80211_flow_entry *entry)
