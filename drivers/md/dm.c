@@ -2647,8 +2647,10 @@ int dm_setup_md_queue(struct mapped_device *md, struct dm_table *t)
 	mutex_unlock(&md->table_devices_lock);
 
 	r = dm_sysfs_init(md);
-	if (r)
+	if (r) {
+		dm_sysfs_exit(md);
 		goto lock_out_undo_holders;
+	}
 
 	md->type = type;
 
