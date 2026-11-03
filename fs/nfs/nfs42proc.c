@@ -84,7 +84,16 @@ static int _nfs42_proc_fallocate(struct rpc_message *msg, struct file *filep,
 		loff_t newsize = offset + len;
 
 		spin_lock(&inode->i_lock);
-		if (newsize > i_size_read(inode))
+		/*
+		 * DEALLOCATE always carries FALLOC_FL_KEEP_SIZE and never
+		 * extends the file on the server, so only ALLOCATE and
+		 * ZERO_RANGE may raise i_size here.  A wrongly raised size
+		 * can persist: nfs_update_inode() ignores a shrinking
+		 * post-op size while writebacks are outstanding or a
+		 * delegation is held.
+		 */
+		if (msg->rpc_proc != &nfs4_procedures[NFSPROC4_CLNT_DEALLOCATE] &&
+		    newsize > i_size_read(inode))
 			i_size_write(inode, newsize);
 		nfs_set_cache_invalid(inode, NFS_INO_INVALID_BLOCKS);
 		if (nfs_should_remove_suid(inode))
