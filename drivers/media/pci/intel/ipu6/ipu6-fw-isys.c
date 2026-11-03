@@ -651,7 +651,7 @@ int ipu6_isys_isr_one(struct ipu6_bus_device *adev)
 		dev_dbg(&adev->auxdev.dev,
 			"eof: handle %d: (index %u), timestamp 0x%16.16llx\n",
 			resp->stream_handle,
-			stream->seq[stream->seq_index].sequence, ts);
+			atomic_read(&stream->sequence) - 1, ts);
 		break;
 	case IPU6_FW_ISYS_RESP_TYPE_STATS_DATA_READY:
 		break;
