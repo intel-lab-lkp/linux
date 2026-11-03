@@ -26,6 +26,7 @@
 #include <linux/ioport.h>
 #include <linux/cache.h>
 #include <linux/limits.h>
+#include <linux/log2.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/acpi.h>
@@ -1285,6 +1286,7 @@ static void pbus_size_mem(struct pci_bus *bus, struct resource *b_res,
 	int order, max_order;
 	resource_size_t children_add_size = 0;
 	resource_size_t add_align = 0;
+	unsigned long hp_size;
 
 	if (!b_res)
 		return;
@@ -1349,6 +1351,27 @@ static void pbus_size_mem(struct pci_bus *bus, struct resource *b_res,
 	win_align = pci_min_window_alignment(bus, b_res->flags);
 	min_align = calculate_head_align(aligns, max_order);
 	min_align = max(min_align, win_align);
+
+	/*
+	 * A hotplug size given for this bridge is a required minimum, not
+	 * optional space like the global size: aligned for the largest BAR
+	 * that fits in it, so it is in place before the devices that need
+	 * it appear below the bridge.
+	 */
+	if (bus->self &&
+	    pci_hotplug_dev_size(bus->self, b_res->flags, &hp_size)) {
+		if (hp_size) {
+			size = max(size, hp_size);
+			min_align = max_t(resource_size_t, min_align,
+					  rounddown_pow_of_two(hp_size));
+			pci_info(bus->self, "bridge window to %pR: reserving %s size %#lx align %#llx\n",
+				 &bus->busn_res,
+				 b_res->flags & IORESOURCE_PREFETCH ?
+				 "prefetchable" : "non-prefetchable",
+				 hp_size, (unsigned long long)min_align);
+		}
+	}
+
 	size0 = calculate_memsize(size, realloc_head ? 0 : add_size,
 				  0, win_align);
 
@@ -1897,6 +1920,8 @@ static void adjust_bridge_window(struct pci_dev *bridge, struct resource *res,
 		}
 
 		dev_res = res_to_dev_res(add_list, res);
+		if (!dev_res)
+			return;
 		add_size = size - new_size;
 		if (add_size < dev_res->add_size) {
 			dev_res->add_size -= add_size;

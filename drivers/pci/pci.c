@@ -412,6 +412,68 @@ found:
 	return 1;
 }
 
+/*
+ * "<size>@<pci_dev>" entries of "pci=hpmmiosize=" and "pci=hpmmioprefsize=",
+ * set in pci_setup() and copied in pci_realloc_setup_params().
+ */
+static const char *hotplug_mmio_size_param;
+static const char *hotplug_mmio_pref_size_param;
+
+/* Match @bridge against a "<size>@<pci_dev>[;...]" list; first match wins */
+static bool pci_hotplug_size_match(struct pci_dev *bridge, const char *p,
+				   unsigned long *size)
+{
+	unsigned long long val;
+	char *end;
+	int ret;
+
+	while (p && *p) {
+		val = memparse(p, &end);
+		if (val > ULONG_MAX)
+			return false;
+		p = end;
+		if (*p == '@') {
+			ret = pci_dev_str_match(bridge, p + 1, &p);
+			if (ret == 1) {
+				*size = val;
+				return true;
+			}
+			if (ret < 0) {
+				pr_err_once("PCI: Can't parse hotplug size parameter\n");
+				return false;
+			}
+		}
+
+		if (*p != ';')
+			break;
+		p++;
+	}
+
+	return false;
+}
+
+/**
+ * pci_hotplug_dev_size - get a hotplug size given for a specific bridge
+ * @bridge: the bridge
+ * @type: IORESOURCE_MEM, optionally with IORESOURCE_PREFETCH
+ * @size: set to the size given for @bridge
+ *
+ * Look up @bridge in the "<size>@<pci_dev>" entries of "pci=hpmmiosize=" or
+ * "pci=hpmmioprefsize=".  Only hotplug bridges are considered.
+ *
+ * Return: true if a size was given for @bridge.
+ */
+bool pci_hotplug_dev_size(struct pci_dev *bridge, unsigned long type,
+			  unsigned long *size)
+{
+	if (!bridge->is_hotplug_bridge || !(type & IORESOURCE_MEM))
+		return false;
+
+	return pci_hotplug_size_match(bridge, type & IORESOURCE_PREFETCH ?
+				      hotplug_mmio_pref_size_param :
+				      hotplug_mmio_size_param, size);
+}
+
 static u8 __pci_find_next_cap(struct pci_bus *bus, unsigned int devfn,
 			      u8 pos, int cap)
 {
@@ -6892,9 +6954,15 @@ static int __init pci_setup(char *str)
 			} else if (!strncmp(str, "hpiosize=", 9)) {
 				pci_hotplug_io_size = memparse(str + 9, &str);
 			} else if (!strncmp(str, "hpmmiosize=", 11)) {
-				pci_hotplug_mmio_size = memparse(str + 11, &str);
+				if (strchr(str + 11, '@'))
+					hotplug_mmio_size_param = str + 11;
+				else
+					pci_hotplug_mmio_size = memparse(str + 11, &str);
 			} else if (!strncmp(str, "hpmmioprefsize=", 15)) {
-				pci_hotplug_mmio_pref_size = memparse(str + 15, &str);
+				if (strchr(str + 15, '@'))
+					hotplug_mmio_pref_size_param = str + 15;
+				else
+					pci_hotplug_mmio_pref_size = memparse(str + 15, &str);
 			} else if (!strncmp(str, "hpmemsize=", 10)) {
 				pci_hotplug_mmio_size = memparse(str + 10, &str);
 				pci_hotplug_mmio_pref_size = pci_hotplug_mmio_size;
@@ -6942,6 +7010,9 @@ static int __init pci_realloc_setup_params(void)
 					   GFP_KERNEL);
 	disable_acs_redir_param = kstrdup(disable_acs_redir_param, GFP_KERNEL);
 	config_acs_param = kstrdup(config_acs_param, GFP_KERNEL);
+	hotplug_mmio_size_param = kstrdup(hotplug_mmio_size_param, GFP_KERNEL);
+	hotplug_mmio_pref_size_param = kstrdup(hotplug_mmio_pref_size_param,
+					       GFP_KERNEL);
 
 	return 0;
 }

@@ -5218,9 +5218,34 @@ Kernel parameters
 		hpmmiosize=nn[KMG]	The fixed amount of bus space which is
 				reserved for hotplug bridge's MMIO window.
 				Default size is 2 megabytes.
+		hpmmiosize=nn[KMG]@<pci_dev>[; ...]
+				Reserve at least nn bytes of MMIO window for
+				the hotplug bridges specified (in the format
+				described above), e.g. for a switch that is
+				expected behind the bridge but whose link
+				comes up only after the bridge windows have
+				been sized.  Unlike the default amount, which
+				is optional space that is dropped if it does
+				not fit, this is required space: the window
+				is sized like it would be for devices already
+				present below the bridge, with head alignment
+				from the largest power of two not above nn.
+				The size must fit unsigned long.  Only hotplug bridges
+				are affected, and only windows the kernel
+				sizes, e.g. after a hot-add or with
+				pci=realloc; windows set up by firmware are
+				kept.
 		hpmmioprefsize=nn[KMG]	The fixed amount of bus space which is
 				reserved for hotplug bridge's MMIO_PREF window.
 				Default size is 2 megabytes.
+		hpmmioprefsize=nn[KMG]@<pci_dev>[; ...]
+				Like hpmmiosize=nn[KMG]@<pci_dev>, for the
+				MMIO_PREF window.  For example,
+				  pci=hpmmioprefsize=1032M@0000:80:01.1/00.0/03.0
+				requests a 1032 MiB prefetchable window with
+				1 GiB head alignment below the downstream
+				port at devfn 03.0 of the switch behind root
+				port 0000:80:01.1.
 		hpmemsize=nn[KMG]	The fixed amount of bus space which is
 				reserved for hotplug bridge's MMIO and
 				MMIO_PREF window.
