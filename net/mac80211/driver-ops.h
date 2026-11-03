@@ -1569,6 +1569,26 @@ static inline int drv_sta_set_scs(struct ieee80211_local *local,
 	return ret;
 }
 
+static inline void
+drv_flow_offload_flush(struct ieee80211_local *local,
+		       struct ieee80211_sub_if_data *sdata, struct sta_info *sta,
+		       const struct ieee80211_flow_match *match)
+{
+	might_sleep();
+	lockdep_assert_wiphy(local->hw.wiphy);
+
+	if (!local->ops->flow_offload_flush || !sta->uploaded)
+		return;
+
+	sdata = get_bss_sdata(sdata);
+	if (!check_sdata_in_driver(sdata))
+		return;
+
+	trace_drv_flow_offload_flush(local, sdata, &sta->sta);
+	local->ops->flow_offload_flush(&local->hw, &sdata->vif, &sta->sta, match);
+	trace_drv_return_void(local);
+}
+
 static inline int drv_set_tid_config(struct ieee80211_local *local,
 				     struct ieee80211_sub_if_data *sdata,
 				     struct ieee80211_sta *sta,

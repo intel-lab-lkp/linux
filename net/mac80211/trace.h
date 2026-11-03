@@ -1050,6 +1050,13 @@ TRACE_EVENT(drv_sta_set_scs,
 	)
 );
 
+DEFINE_EVENT(sta_event, drv_flow_offload_flush,
+	TP_PROTO(struct ieee80211_local *local,
+		 struct ieee80211_sub_if_data *sdata,
+		 struct ieee80211_sta *sta),
+	TP_ARGS(local, sdata, sta)
+);
+
 DEFINE_EVENT(sta_event, drv_sta_statistics,
 	TP_PROTO(struct ieee80211_local *local,
 		 struct ieee80211_sub_if_data *sdata,

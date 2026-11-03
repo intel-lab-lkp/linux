@@ -709,6 +709,8 @@ struct ieee80211_flow_hkey {
  * @list: linkage in &ieee80211_mscs_sta.entries
  * @last_update: jiffies of the last uplink frame of this flow
  * @up: the learned user priority
+ * @flush: the driver must drop the offloaded entries of this flow, since
+ *	@up is new or changed
  * @rcu_head: for freeing
  */
 struct ieee80211_flow_entry {
@@ -717,6 +719,7 @@ struct ieee80211_flow_entry {
 	struct list_head list;
 	unsigned long last_update;
 	u8 up;
+	bool flush;
 	struct rcu_head rcu_head;
 };
 

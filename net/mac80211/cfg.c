@@ -5376,6 +5376,7 @@ static int ieee80211_set_qos_map(struct wiphy *wiphy,
 {
 	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
 	struct mac80211_qos_map *new_qos_map, *old_qos_map;
+	struct sta_info *sta;
 
 	if (qos_map) {
 		new_qos_map = kzalloc_obj(*new_qos_map);
@@ -5391,6 +5392,11 @@ static int ieee80211_set_qos_map(struct wiphy *wiphy,
 	rcu_assign_pointer(sdata->qos_map, new_qos_map);
 	if (old_qos_map)
 		kfree_rcu(old_qos_map, rcu_head);
+
+	/* ieee80211_sta_flow_prio() falls back to the QoS map */
+	list_for_each_entry(sta, &sdata->local->sta_list, list)
+		if (sta->sdata == sdata)
+			drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
 
 	return 0;
 }

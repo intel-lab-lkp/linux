@@ -4094,6 +4094,21 @@ struct ieee80211_prep_tx_info {
 };
 
 /**
+ * struct ieee80211_flow_match - selects the offloaded entries of one flow
+ *
+ * @key: the flow, in the direction to the station
+ * @fields: the parameters of @key that a hardware flow entry must match, a
+ *	bitmap of &enum cfg80211_flow_field
+ *
+ * Entries of the same flow in the direction from the station match as well,
+ * with the addresses and the ports of @key swapped.
+ */
+struct ieee80211_flow_match {
+	const struct cfg80211_flow_key *key;
+	u32 fields;
+};
+
+/**
  * struct ieee80211_ops - callbacks from mac80211 to the driver
  *
  * This structure contains various callbacks that the driver may
@@ -5158,6 +5173,25 @@ struct ieee80211_ops {
 			   struct ieee80211_sta *sta,
 			   struct cfg80211_scs_desc * const *desc,
 			   u16 *status, u8 n_desc);
+	/**
+	 * @flow_offload_flush:
+	 * Called after the SCS or MSCS rules of a station or the QoS map of
+	 * its interface changed, or after the learned MSCS priority of one
+	 * flow changed. Any priority that
+	 * ieee80211_sta_flow_prio() returned before is stale, so the driver
+	 * must drop the hardware flow entries that use it. With a %NULL
+	 * @match, every entry of the station is stale, otherwise only the
+	 * entries that @match selects. The entries in the direction from the
+	 * station are dropped as well, since mac80211 learns an MSCS priority
+	 * only from frames that it receives.
+	 * Optional, only needed by drivers that use ieee80211_sta_flow_prio().
+	 *
+	 * Called with the wiphy mutex held. This callback may sleep.
+	 */
+	void (*flow_offload_flush)(struct ieee80211_hw *hw,
+				   struct ieee80211_vif *vif,
+				   struct ieee80211_sta *sta,
+				   const struct ieee80211_flow_match *match);
 	int (*set_tid_config)(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta,

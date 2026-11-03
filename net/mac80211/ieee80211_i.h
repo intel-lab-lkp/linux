@@ -361,6 +361,7 @@ struct ieee80211_if_ap {
 	struct rhashtable flow_tbl;
 	struct wiphy_delayed_work flow_gc_work;
 	atomic_t flow_gc_kick;
+	struct wiphy_work flow_flush_work;
 };
 
 struct ieee80211_if_vlan {
