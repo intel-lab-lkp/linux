@@ -446,7 +446,8 @@ out:
 		b->prio = INITIAL_PRIO;
 	}
 
-	if (ca->set->avail_nbuckets > 0) {
+	if (ca->set->avail_nbuckets > 0 &&
+	    GC_MARK(b) && GC_MARK(b) != GC_MARK_RECLAIMABLE) {
 		ca->set->avail_nbuckets--;
 		bch_update_bucket_in_use(ca->set, &ca->set->gc_stats);
 	}
