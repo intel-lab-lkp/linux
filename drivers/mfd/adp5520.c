@@ -305,6 +305,16 @@ out_free_irq:
 	return ret;
 }
 
+static void adp5520_remove(struct i2c_client *client)
+{
+	struct adp5520_chip *chip = i2c_get_clientdata(client);
+
+	adp5520_remove_subdevs(chip);
+
+	if (chip->irq)
+		free_irq(chip->irq, chip);
+}
+
 static int adp5520_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
@@ -341,6 +351,7 @@ static struct i2c_driver adp5520_driver = {
 		.suppress_bind_attrs	= true,
 	},
 	.probe		= adp5520_probe,
+	.remove		= adp5520_remove,
 	.id_table	= adp5520_id,
 };
 builtin_i2c_driver(adp5520_driver);
