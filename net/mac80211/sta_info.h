@@ -661,20 +661,63 @@ struct ieee80211_scs_sta {
  *	unless the MSCS names a host behind a 4-address station
  * @configured: the AP configured the MSCS on behalf of the network, not at
  *	the request of the station
+ * @removed: the MSCS left &sta_info.mscs, so no entry may be added
  * @layout: classifier parameters, a bitmap of &enum cfg80211_flow_field
  * @up_bitmap: user priorities that the AP learns from, one bit each
  * @up_limit: ceiling for the assigned user priority
  * @timeout: minimum lifetime of a learned value, in jiffies
+ * @lock: protects @removed, @entries and @n_entries
+ * @entries: the learned entries of this MSCS, for expiry and teardown
+ * @n_entries: number of entries in @entries
  */
 struct ieee80211_mscs_sta {
 	struct list_head list;
 	struct rcu_head rcu_head;
 	u8 client[ETH_ALEN];
 	bool configured;
+	bool removed;
 	u32 layout;
 	u8 up_bitmap;
 	u8 up_limit;
 	unsigned long timeout;
+
+	spinlock_t lock; /* protects @removed, @entries and @n_entries */
+	struct list_head entries;
+	u32 n_entries;
+};
+
+/**
+ * struct ieee80211_flow_hkey - what a learned entry is looked up by
+ *
+ * @mscs: the MSCS that learned it, so that a flow of one station or client
+ *	never answers for another
+ * @key: the masked tuple, in the downlink direction
+ *
+ * Not packed: the whole of it is compared, but a packed aggregate would force
+ * byte-wise access to @mscs.
+ */
+struct ieee80211_flow_hkey {
+	struct ieee80211_mscs_sta *mscs;
+	struct cfg80211_flow_key key;
+};
+
+/**
+ * struct ieee80211_flow_entry - the user priority learned for one flow
+ *
+ * @hkey: what it is looked up by
+ * @node: hash table linkage
+ * @list: linkage in &ieee80211_mscs_sta.entries
+ * @last_update: jiffies of the last uplink frame of this flow
+ * @up: the learned user priority
+ * @rcu_head: for freeing
+ */
+struct ieee80211_flow_entry {
+	struct ieee80211_flow_hkey hkey;
+	struct rhash_head node;
+	struct list_head list;
+	unsigned long last_update;
+	u8 up;
+	struct rcu_head rcu_head;
 };
 
 /**
