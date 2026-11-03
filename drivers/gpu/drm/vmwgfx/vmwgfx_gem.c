@@ -233,9 +233,10 @@ int vmw_gem_object_create_ioctl(struct drm_device *dev, void *data,
 	rep->map_handle = drm_vma_node_offset_addr(&vbo->tbo.base.vma_node);
 	rep->cur_gmr_id = handle;
 	rep->cur_gmr_offset = 0;
-	/* drop reference from allocate - handle holds it now */
-	drm_gem_object_put(&vbo->tbo.base);
 out_no_bo:
+	/* Drop the allocation reference even if handle creation failed. */
+	if (vbo)
+		drm_gem_object_put(&vbo->tbo.base);
 	return ret;
 }
 
