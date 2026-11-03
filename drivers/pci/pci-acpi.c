@@ -607,12 +607,28 @@ static acpi_status program_type3_hpx_record(struct pci_dev *dev,
 	u32 desc_count, expected_length, revision;
 	union acpi_object *reg_fields;
 	struct hpx_type3 hpx3;
-	int i;
+	u32 i;
+
+	if (record->package.count < 3)
+		return AE_ERROR;
+
+	if (fields[1].type != ACPI_TYPE_INTEGER ||
+	    fields[2].type != ACPI_TYPE_INTEGER)
+		return AE_ERROR;
+
+	if (fields[1].integer.value > U32_MAX)
+		return AE_ERROR;
 
 	revision = fields[1].integer.value;
 	switch (revision) {
 	case 1:
+		if (fields[2].integer.value > U32_MAX)
+			return AE_ERROR;
+
 		desc_count = fields[2].integer.value;
+		if (desc_count > (UINT_MAX - 3) / 14)
+			return AE_ERROR;
+
 		expected_length = 3 + desc_count * 14;
 
 		if (record->package.count != expected_length)
@@ -622,10 +638,11 @@ static acpi_status program_type3_hpx_record(struct pci_dev *dev,
 			if (fields[i].type != ACPI_TYPE_INTEGER)
 				return AE_ERROR;
 
+		reg_fields = fields + 3;
 		for (i = 0; i < desc_count; i++) {
-			reg_fields = fields + 3 + i * 14;
 			parse_hpx3_register(&hpx3, reg_fields);
 			program_hpx_type3(dev, &hpx3);
+			reg_fields += 14;
 		}
 
 		break;
@@ -661,7 +678,8 @@ static acpi_status acpi_run_hpx(struct pci_dev *dev, acpi_handle handle)
 
 	for (i = 0; i < package->package.count; i++) {
 		record = &package->package.elements[i];
-		if (record->type != ACPI_TYPE_PACKAGE) {
+		if (record->type != ACPI_TYPE_PACKAGE ||
+		    record->package.count < 2) {
 			status = AE_ERROR;
 			goto exit;
 		}
