@@ -102,8 +102,8 @@ static int run_test(int clockid, int abs)
 	}
 
 	if (rem.tv_sec < 3300 || rem.tv_sec > 3900) {
-		pr_fail("clockid: %d abs: %d remain: %ld\n",
-			clockid, abs, rem.tv_sec);
+		pr_fail("clockid: %d abs: %d remain: %lld\n",
+			clockid, abs, (long long)rem.tv_sec);
 		return 1;
 	}
 	ksft_test_result_pass("clockid: %d abs:%d\n", clockid, abs);

@@ -32,9 +32,10 @@ static void *tcheck(void *_args)
 
 	for (i = 0; i < 2; i++) {
 		_gettime(CLOCK_MONOTONIC, &tst, i);
-		if (labs(tst.tv_sec - now->tv_sec) > 5) {
-			pr_fail("%s: in-thread: unexpected value: %ld (%ld)\n",
-				args->tst_name, tst.tv_sec, now->tv_sec);
+		if (llabs(tst.tv_sec - now->tv_sec) > 5) {
+			pr_fail("%s: in-thread: unexpected value: %lld (%lld)\n",
+				args->tst_name, (long long)tst.tv_sec,
+				(long long)now->tv_sec);
 			return (void *)1UL;
 		}
 	}
@@ -64,9 +65,10 @@ static int check(char *tst_name, struct timespec *now)
 
 	for (i = 0; i < 2; i++) {
 		_gettime(CLOCK_MONOTONIC, &tst, i);
-		if (labs(tst.tv_sec - now->tv_sec) > 5)
-			return pr_fail("%s: unexpected value: %ld (%ld)\n",
-					tst_name, tst.tv_sec, now->tv_sec);
+		if (llabs(tst.tv_sec - now->tv_sec) > 5)
+			return pr_fail("%s: unexpected value: %lld (%lld)\n",
+					tst_name, (long long)tst.tv_sec,
+					(long long)now->tv_sec);
 	}
 	if (check_in_thread(tst_name, now))
 		return 1;
@@ -118,7 +120,8 @@ int main(int argc, char *argv[])
 		char *cenv[] = {NULL};
 
 		/* Check for proper vvar offsets after execve. */
-		snprintf(now_str, sizeof(now_str), "%ld", now.tv_sec + OFFSET);
+		snprintf(now_str, sizeof(now_str), "%lld",
+			 (long long)now.tv_sec + OFFSET);
 		execve("/proc/self/exe", cargv, cenv);
 		pr_perror("execve");
 		_exit(1);

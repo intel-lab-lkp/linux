@@ -138,9 +138,10 @@ static int check_uptime(void)
 
 	uptime_expected = uptime_old.tv_sec + TEN_DAYS_IN_SEC;
 	if (fabs(difftime(uptime_new.tv_sec, uptime_expected)) > prec) {
-		pr_fail("uptime in /proc/uptime: old %ld, new %ld [%ld]",
-			uptime_old.tv_sec, uptime_new.tv_sec,
-			uptime_old.tv_sec + TEN_DAYS_IN_SEC);
+		pr_fail("uptime in /proc/uptime: old %lld, new %lld [%lld]",
+			(long long)uptime_old.tv_sec,
+			(long long)uptime_new.tv_sec,
+			(long long)uptime_old.tv_sec + TEN_DAYS_IN_SEC);
 		return 1;
 	}
 

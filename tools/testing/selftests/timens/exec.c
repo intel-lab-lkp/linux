@@ -25,13 +25,17 @@ int main(int argc, char *argv[])
 	pid_t pid;
 
 	if (argc > 1) {
-		if (sscanf(argv[1], "%ld", &now.tv_sec) != 1)
+		long long sec;
+
+		if (sscanf(argv[1], "%lld", &sec) != 1)
 			return pr_perror("sscanf");
+		now.tv_sec = sec;
 
 		for (i = 0; i < 2; i++) {
 			_gettime(CLOCK_MONOTONIC, &tst, i);
-			if (labs(tst.tv_sec - now.tv_sec) > 5)
-				return pr_fail("%ld %ld\n", now.tv_sec, tst.tv_sec);
+			if (llabs(tst.tv_sec - now.tv_sec) > 5)
+				return pr_fail("%lld %lld\n", (long long)now.tv_sec,
+					       (long long)tst.tv_sec);
 		}
 		return 0;
 	}
@@ -52,9 +56,10 @@ int main(int argc, char *argv[])
 
 	for (i = 0; i < 2; i++) {
 		_gettime(CLOCK_MONOTONIC, &tst, i);
-		if (labs(tst.tv_sec - now.tv_sec) > 5)
-			return pr_fail("%ld %ld\n",
-					now.tv_sec, tst.tv_sec);
+		if (llabs(tst.tv_sec - now.tv_sec) > 5)
+			return pr_fail("%lld %lld\n",
+					(long long)now.tv_sec,
+					(long long)tst.tv_sec);
 	}
 
 	if (argc > 1)
@@ -72,13 +77,15 @@ int main(int argc, char *argv[])
 		/* Check that a child process is in the new timens. */
 		for (i = 0; i < 2; i++) {
 			_gettime(CLOCK_MONOTONIC, &tst, i);
-			if (labs(tst.tv_sec - now.tv_sec - OFFSET) > 5)
-				return pr_fail("%ld %ld\n",
-						now.tv_sec + OFFSET, tst.tv_sec);
+			if (llabs(tst.tv_sec - now.tv_sec - OFFSET) > 5)
+				return pr_fail("%lld %lld\n",
+						(long long)now.tv_sec + OFFSET,
+						(long long)tst.tv_sec);
 		}
 
 		/* Check for proper vvar offsets after execve. */
-		snprintf(now_str, sizeof(now_str), "%ld", now.tv_sec + OFFSET);
+		snprintf(now_str, sizeof(now_str), "%lld",
+			 (long long)now.tv_sec + OFFSET);
 		execve("/proc/self/exe", cargv, cenv);
 		return pr_perror("execve");
 	}

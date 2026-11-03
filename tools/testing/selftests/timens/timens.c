@@ -118,9 +118,11 @@ static int test_gettime(clockid_t clock_index, bool raw_syscall, time_t offset)
 
 	if (difftime(cur_ts.tv_sec, child_ts_new.tv_sec) < precision) {
 		ksft_test_result_fail(
-			"Child's %s (%s) time has not changed: %lu -> %lu [%lu]\n",
-			clocks[clock_index].name, entry, parent_ts_old.tv_sec,
-			child_ts_new.tv_sec, cur_ts.tv_sec);
+			"Child's %s (%s) time has not changed: %lld -> %lld [%lld]\n",
+			clocks[clock_index].name, entry,
+			(long long)parent_ts_old.tv_sec,
+			(long long)child_ts_new.tv_sec,
+			(long long)cur_ts.tv_sec);
 		return -1;
 	}
 
@@ -132,9 +134,11 @@ static int test_gettime(clockid_t clock_index, bool raw_syscall, time_t offset)
 
 	if (difftime(cur_ts.tv_sec, parent_ts_old.tv_sec) > DAY_IN_SEC) {
 		ksft_test_result_fail(
-			"Parent's %s (%s) time has changed: %lu -> %lu [%lu]\n",
-			clocks[clock_index].name, entry, parent_ts_old.tv_sec,
-			child_ts_new.tv_sec, cur_ts.tv_sec);
+			"Parent's %s (%s) time has changed: %lld -> %lld [%lld]\n",
+			clocks[clock_index].name, entry,
+			(long long)parent_ts_old.tv_sec,
+			(long long)child_ts_new.tv_sec,
+			(long long)cur_ts.tv_sec);
 		/* Let's play nice and put it closer to original */
 		clock_settime(clocks[clock_index].id, &cur_ts);
 		return -1;
