@@ -247,9 +247,9 @@ static int uio_dmem_genirq_probe(struct platform_device *pdev)
 	}
 
 	priv->dmem_region_start = uiomem - &uioinfo->mem[0];
-	priv->num_dmem_regions = pdata->num_dynamic_regions;
+	priv->num_dmem_regions = pdata ? pdata->num_dynamic_regions : 0;
 
-	for (i = 0; i < pdata->num_dynamic_regions; ++i) {
+	for (i = 0; i < priv->num_dmem_regions; ++i) {
 		if (uiomem >= &uioinfo->mem[MAX_UIO_MAPS]) {
 			dev_warn(&pdev->dev, "device has more than "
 					__stringify(MAX_UIO_MAPS)
