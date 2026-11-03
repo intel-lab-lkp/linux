@@ -57,11 +57,19 @@ static int asus_acpi_get_sensor_info(struct acpi_device *adev,
 		return -ENODEV;
 
 	cpm = buffer.pointer;
+	if (!cpm || cpm->type != ACPI_TYPE_PACKAGE) {
+		kfree(buffer.pointer);
+		return -ENODEV;
+	}
+
 	for (i = 0; i < cpm->package.count; ++i) {
 		union acpi_object *elem;
 		int j;
 
 		elem = &cpm->package.elements[i];
+		if (elem->type != ACPI_TYPE_PACKAGE)
+			continue;
+
 		for (j = 0; j < elem->package.count; ++j) {
 			union acpi_object *sub_elem;
 
