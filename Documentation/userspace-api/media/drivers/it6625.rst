@@ -16,3 +16,33 @@ them are read-only and describe the audio of the HDMI input.
 ``V4L2_CID_IT6625_AUDIO_PRESENT (boolean)``
 -------------------------------------------
     Whether the bridge currently receives HDMI audio.
+
+``V4L2_CID_IT6625_AUDIO_TYPE (menu)``
+-------------------------------------
+    The coding type of the HDMI audio stream, as last read successfully from
+    the bridge. The value is kept when audio goes away or reading the audio
+    status fails, so it describes the current stream only while
+    ``V4L2_CID_IT6625_AUDIO_PRESENT`` is set and
+    ``V4L2_CID_IT6625_AUDIO_SAMPLING_RATE`` is not 0.
+
+.. flat-table::
+    :header-rows:  0
+    :stub-columns: 0
+    :widths:       1 4
+
+    * - ``V4L2_IT6625_AUDIO_TYPE_LPCM``
+      - Linear PCM.
+    * - ``V4L2_IT6625_AUDIO_TYPE_NLPCM``
+      - Compressed audio in IEC 61937 format.
+    * - ``V4L2_IT6625_AUDIO_TYPE_HBR``
+      - High bit rate compressed audio in IEC 61937 format. The bridge also
+        reports this type for some compressed streams at ordinary sampling
+        rates.
+    * - ``V4L2_IT6625_AUDIO_TYPE_DSD``
+      - One-bit audio. It cannot be captured.
+
+Compressed and high bit rate streams are captured as raw IEC 61937 data. The
+capture layout follows the sampling rate, not the coding type: at 768 kHz and
+705.6 kHz the stream is captured as 8 channels at a quarter of that rate,
+which needs 4 connected I2S data lines; at other rates it is captured as 2
+channels at the sampling rate.
