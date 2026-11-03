@@ -5455,6 +5455,17 @@ struct mgmt_frame_regs {
  *
  * @set_qos_map: Set QoS mapping information to the driver
  *
+ * @set_scs: Add, change or remove SCS descriptors of one peer. Userspace
+ *	handles the action frame exchange. Each descriptor is answered with
+ *	an IEEE status code in the @status entry of the same index. A
+ *	declined add or change leaves the previous classification of that
+ *	SCSID in force. cfg80211 answers an accepted removal with
+ *	%WLAN_STATUS_TCLAS_PROCESSING_TERMINATED. A negative return fails
+ *	the request as a whole.
+ * @set_mscs: Install, change or remove an MSCS of one peer. -ENOSPC, for a
+ *	peer that holds no room for another MSCS, is answered with a status
+ *	code.
+ *
  * @set_ap_chanwidth: Set the AP (including P2P GO) mode channel width for the
  *	given interface This is used e.g. for dynamic HT 20/40 MHz channel width
  *	changes during the lifetime of the BSS.
@@ -5882,6 +5893,13 @@ struct cfg80211_ops {
 	int     (*set_qos_map)(struct wiphy *wiphy,
 			       struct net_device *dev,
 			       struct cfg80211_qos_map *qos_map);
+
+	int	(*set_scs)(struct wiphy *wiphy, struct net_device *dev,
+			   const u8 *peer,
+			   struct cfg80211_scs_desc * const *desc,
+			   u16 *status, u8 n_desc);
+	int	(*set_mscs)(struct wiphy *wiphy, struct net_device *dev,
+			    const u8 *peer, struct cfg80211_mscs_desc *desc);
 
 	int	(*set_ap_chanwidth)(struct wiphy *wiphy, struct net_device *dev,
 				    unsigned int link_id,
