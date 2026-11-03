@@ -87,7 +87,7 @@ static int uio_dmem_genirq_release(struct uio_info *info, struct inode *inode)
 	while (!priv->refcnt && uiomem < &priv->uioinfo->mem[MAX_UIO_MAPS]) {
 		if (!uiomem->size)
 			break;
-		if (uiomem->addr) {
+		if (uiomem->addr && uiomem->addr != DMEM_MAP_ERROR) {
 			dma_free_coherent(uiomem->dma_device, uiomem->size,
 					  (void *) (uintptr_t) uiomem->addr,
 					  uiomem->dma_addr);
