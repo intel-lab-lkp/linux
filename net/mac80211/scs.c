@@ -6,6 +6,7 @@
  */
 #include <linux/ieee80211.h>
 #include <net/cfg80211.h>
+#include "driver-ops.h"
 #include "ieee80211_i.h"
 #include "sta_info.h"
 
@@ -40,6 +41,8 @@ static void *ieee80211_scs_rule_copy(const struct cfg80211_scs_desc *src,
 	struct cfg80211_scs_desc *dst = pos;
 
 	memcpy(dst, src, len);
+	/* A restart replays the stored rule to the driver as an add */
+	dst->req_type = NL80211_SCS_REQ_ADD;
 	pos += len;
 
 	if (src->qos_char_len) {
@@ -474,6 +477,7 @@ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 	struct sta_info *sta;
 	unsigned int n_alloc;
 	u8 i, n_rules = 0;
+	int ret;
 
 	lockdep_assert_wiphy(wiphy);
 
@@ -498,8 +502,20 @@ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 	scs = kvzalloc(ieee80211_scs_sta_size(old, desc, n_desc, n_alloc),
 		       GFP_KERNEL);
 	if (!scs) {
-		kfree(rule);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto free;
+	}
+
+	if (sdata->local->ops->sta_set_scs && sta->uploaded) {
+		ret = drv_sta_set_scs(sdata->local, sdata, sta, desc, status,
+				      n_desc);
+		if (ret)
+			goto free;
+	} else {
+		/* Without a driver, no traffic description can be served */
+		for (i = 0; i < n_desc; i++)
+			if (desc[i]->qos_char)
+				status[i] = WLAN_STATUS_REQUEST_DECLINED;
 	}
 
 	if (old) {
@@ -519,6 +535,9 @@ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 
 			continue;
 		}
+
+		if (status[i] != WLAN_STATUS_SUCCESS)
+			continue;
 
 		if (at < n_rules)
 			rule[at] = desc[i];
@@ -540,6 +559,12 @@ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 		kvfree_rcu(old, rcu_head);
 
 	return 0;
+
+free:
+	kvfree(scs);
+	kfree(rule);
+
+	return ret;
 }
 
 static struct ieee80211_mscs_sta *
@@ -640,6 +665,31 @@ int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
 	}
 
 	return 0;
+}
+
+/*
+ * A restarted device lost every stream, so program them again. A refusal
+ * changes nothing here: the rule stays and mac80211 keeps classifying for it.
+ */
+void ieee80211_sta_scs_reconfig(struct sta_info *sta)
+{
+	struct ieee80211_local *local = sta->local;
+	struct ieee80211_scs_sta *scs;
+	u8 i;
+
+	lockdep_assert_wiphy(local->hw.wiphy);
+
+	scs = wiphy_dereference(local->hw.wiphy, sta->scs);
+	if (!scs)
+		return;
+
+	/* One rule per call, so no status array has to be allocated */
+	for (i = 0; i < scs->n_rules; i++) {
+		u16 status = 0;
+
+		drv_sta_set_scs(local, sta->sdata, sta, &scs->rule[i], &status,
+				1);
+	}
 }
 
 void ieee80211_sta_scs_free(struct sta_info *sta)
