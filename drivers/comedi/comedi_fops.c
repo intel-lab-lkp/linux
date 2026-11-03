@@ -108,6 +108,12 @@ static void comedi_device_init(struct comedi_device *dev)
 	kref_init(&dev->refcount);
 	spin_lock_init(&dev->spinlock);
 	mutex_init(&dev->mutex);
+	/*
+	 * Give each device's mutex its own lockdep class, as one device's
+	 * mutex may be held while acquiring another's via kcomedilib.
+	 */
+	lockdep_register_key(&dev->mutex_key);
+	lockdep_set_class(&dev->mutex, &dev->mutex_key);
 	init_rwsem(&dev->attach_lock);
 	dev->minor = -1;
 }
@@ -118,6 +124,7 @@ static void comedi_dev_kref_release(struct kref *kref)
 		container_of(kref, struct comedi_device, refcount);
 
 	mutex_destroy(&dev->mutex);
+	lockdep_unregister_key(&dev->mutex_key);
 	put_device(dev->class_dev);
 	kfree(dev);
 }
