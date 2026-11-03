@@ -195,15 +195,16 @@ xfs_iformat_btree(
 	 * blow out if -- fork has less extents than can fit in
 	 * fork (fork shouldn't be a btree format), root btree
 	 * block has more records than can fit into the fork,
-	 * or the number of extents is greater than the number of
-	 * blocks.
+	 * the number of extents is greater than the number of
+	 * blocks, or the btree level is zero or exceeds the
+	 * maximum allowed depth.
 	 */
 	if (unlikely(ifp->if_nextents <= XFS_IFORK_MAXEXT(ip, whichfork) ||
 		     nrecs == 0 ||
 		     xfs_bmdr_space_calc(nrecs) >
 					XFS_DFORK_SIZE(dip, mp, whichfork) ||
-		     ifp->if_nextents > ip->i_nblocks) ||
-		     level == 0 || level > XFS_BM_MAXLEVELS(mp, whichfork)) {
+		     ifp->if_nextents > ip->i_nblocks ||
+		     level == 0 || level > XFS_BM_MAXLEVELS(mp, whichfork))) {
 		xfs_warn(mp, "corrupt inode %llu (btree).",
 					(unsigned long long)I_INO(ip));
 		xfs_inode_verifier_error(ip, -EFSCORRUPTED,
