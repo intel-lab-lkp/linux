@@ -35,7 +35,7 @@ static void setrlimit_nproc(rlim_t n)
 		.rlim_max = n
 	};
 
-	warnx("(pid=%d): Setting RLIMIT_NPROC=%ld", pid, n);
+	warnx("(pid=%d): Setting RLIMIT_NPROC=%llu", pid, (unsigned long long)n);
 
 	if (setrlimit(RLIMIT_NPROC, &limit) < 0)
 		err(EXIT_FAILURE, "(pid=%d): setrlimit(RLIMIT_NPROC)", pid);
