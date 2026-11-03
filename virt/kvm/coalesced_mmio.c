@@ -53,6 +53,9 @@ static int coalesced_mmio_write(struct kvm_vcpu *vcpu,
 	if (!coalesced_mmio_in_range(dev, addr, len))
 		return -EOPNOTSUPP;
 
+	if (len > sizeof_field(struct kvm_coalesced_mmio, data))
+		return -EOPNOTSUPP;
+
 	spin_lock(&dev->kvm->ring_lock);
 
 	/*
