@@ -13972,6 +13972,7 @@ M:	Hermes Wu <Hermes.Wu@ite.com.tw>
 S:	Maintained
 T:	git git://linuxtv.org/media.git
 F:	Documentation/devicetree/bindings/media/i2c/ite,it6625.yaml
+F:	Documentation/userspace-api/media/drivers/it6625.rst
 F:	drivers/media/i2c/it6625.c
 F:	include/uapi/linux/it6625.h
 

@@ -1,0 +1,18 @@
+.. SPDX-License-Identifier: GPL-2.0
+
+ITE IT6625/IT6626 HDMI to MIPI bridge driver
+============================================
+
+The IT6625 driver implements the following driver-specific controls. All of
+them are read-only and describe the audio of the HDMI input.
+
+``V4L2_CID_IT6625_AUDIO_SAMPLING_RATE (integer)``
+-------------------------------------------------
+    The sampling rate of the HDMI audio stream, in Hz. 0 means that the rate
+    is not available: there is no stable input signal or no audio, the bridge
+    reported a rate code that the driver does not recognize, or reading the
+    audio status failed.
+
+``V4L2_CID_IT6625_AUDIO_PRESENT (boolean)``
+-------------------------------------------
+    Whether the bridge currently receives HDMI audio.

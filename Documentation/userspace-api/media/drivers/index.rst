@@ -33,6 +33,7 @@ For more details see the file COPYING in the source distribution of Linux.
 	dcmipp
 	dw100
 	imx-uapi
+	it6625
 	mali-c55
 	max2175
 	npcm-video
