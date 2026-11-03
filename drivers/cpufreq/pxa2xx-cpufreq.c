@@ -305,12 +305,15 @@ static int __init pxa_cpu_init(void)
 
 	if (cpu_is_pxa25x() || cpu_is_pxa27x())
 		ret = cpufreq_register_driver(&pxa_cpufreq_driver);
+	if (ret)
+		clk_put(pxa_cpufreq_data.clk_core);
 	return ret;
 }
 
 static void __exit pxa_cpu_exit(void)
 {
 	cpufreq_unregister_driver(&pxa_cpufreq_driver);
+	clk_put(pxa_cpufreq_data.clk_core);
 }
 
 
