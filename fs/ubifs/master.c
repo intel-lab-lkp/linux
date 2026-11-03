@@ -186,7 +186,13 @@ static int validate_master(const struct ubifs_info *c)
 		goto out;
 	}
 
-	if (c->highest_inum >= INUM_WATERMARK) {
+	/*
+	 * Inode numbers below UBIFS_FIRST_INO are reserved.  If the master node
+	 * claims a smaller value, newly created inodes would reuse the root
+	 * inode number or another reserved one.
+	 */
+	if (c->highest_inum >= INUM_WATERMARK ||
+	    c->highest_inum < UBIFS_FIRST_INO) {
 		err = 3;
 		goto out;
 	}
