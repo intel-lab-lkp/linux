@@ -734,7 +734,9 @@ static int nmk_i2c_xfer(struct i2c_adapter *i2c_adap,
 	int i;
 	struct nmk_i2c_dev *priv = i2c_get_adapdata(i2c_adap);
 
-	pm_runtime_get_sync(&priv->adev->dev);
+	i = pm_runtime_get_sync(&priv->adev->dev);
+	if (i)
+		return i;
 
 	/* setup the i2c controller */
 	setup_i2c_controller(priv);
