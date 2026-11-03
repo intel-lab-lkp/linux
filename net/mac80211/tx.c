@@ -4477,7 +4477,9 @@ void __ieee80211_subif_start_xmit(struct sk_buff *skb,
 	if (IS_ERR(sta))
 		sta = NULL;
 
-	skb_set_queue_mapping(skb, ieee80211_select_queue(sdata, sta, skb));
+	skb_set_queue_mapping(skb,
+			      ieee80211_select_queue(sdata, sta, skb,
+						     &ctrl_flags));
 	ieee80211_aggr_check(sdata, sta, skb);
 
 	if (sta) {
@@ -4799,10 +4801,11 @@ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
 	struct tid_ampdu_tx *tid_tx = NULL;
 	struct sk_buff *seg, *next;
 	unsigned int skbs = 0, len = 0;
+	u32 ctrl_flags = 0;
 	u16 queue;
 	u8 tid;
 
-	queue = ieee80211_select_queue(sdata, sta, skb);
+	queue = ieee80211_select_queue(sdata, sta, skb, &ctrl_flags);
 	skb_set_queue_mapping(skb, queue);
 
 	skb = skb_share_check(skb, GFP_ATOMIC);
@@ -4852,6 +4855,7 @@ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
 
 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
 	info->control.vif = &sdata->vif;
+	info->control.flags |= ctrl_flags;
 
 	if (key)
 		info->control.hw_key = &key->conf;
@@ -6718,7 +6722,8 @@ int ieee80211_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
 	if (IS_ERR(sta))
 		sta = NULL;
 
-	skb_set_queue_mapping(skb, ieee80211_select_queue(sdata, sta, skb));
+	skb_set_queue_mapping(skb,
+			      ieee80211_select_queue(sdata, sta, skb, NULL));
 
 	/*
 	 * for MLO STA, the SA should be the AP MLD address, but
