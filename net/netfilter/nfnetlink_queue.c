@@ -1435,8 +1435,6 @@ static bool nfqnl_validate_write(const void *data, unsigned int data_len,
 static int
 nfqnl_mangle(void *data, unsigned int data_len, struct nf_queue_entry *e, int diff)
 {
-	struct sk_buff *nskb;
-
 	if (e->state.net->user_ns != &init_user_ns)
 		return -EPERM;
 
@@ -1454,14 +1452,11 @@ nfqnl_mangle(void *data, unsigned int data_len, struct nf_queue_entry *e, int di
 	} else if (diff > 0) {
 		if (data_len > 0xFFFF)
 			return -EINVAL;
-		if (diff > skb_tailroom(e->skb)) {
-			nskb = skb_copy_expand(e->skb, skb_headroom(e->skb),
-					       diff, GFP_ATOMIC);
-			if (!nskb)
-				return -ENOMEM;
-			kfree_skb(e->skb);
-			e->skb = nskb;
-		}
+		if (skb_linearize(e->skb))
+			return -ENOMEM;
+		if (diff > skb_tailroom(e->skb) &&
+		    pskb_expand_head(e->skb, 0, diff - skb_tailroom(e->skb), GFP_ATOMIC))
+			return -ENOMEM;
 		skb_put(e->skb, diff);
 	}
 	if (skb_ensure_writable(e->skb, data_len))
