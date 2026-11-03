@@ -183,7 +183,12 @@ static int radeon_atrm_call(acpi_handle atrm_handle, uint8_t *bios,
 	}
 
 	obj = (union acpi_object *)buffer.pointer;
-	memcpy(bios+offset, obj->buffer.pointer, obj->buffer.length);
+	if (!obj || obj->type != ACPI_TYPE_BUFFER || obj->buffer.length > len) {
+		kfree(buffer.pointer);
+		return -ENODEV;
+	}
+
+	memcpy(bios + offset, obj->buffer.pointer, obj->buffer.length);
 	len = obj->buffer.length;
 	kfree(buffer.pointer);
 	return len;
