@@ -8161,6 +8161,15 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 				    struct cfg80211_qos_map *qos_map);
 
 /**
+ * cfg80211_dscp_to_up - map a DSCP to a user priority
+ * @dscp: the DSCP, 0 to 63
+ * @qos_map: Interworking QoS mapping or %NULL for the RFC 8325 default
+ * Return: The user priority.
+ */
+unsigned int cfg80211_dscp_to_up(unsigned int dscp,
+				 const struct cfg80211_qos_map *qos_map);
+
+/**
  * cfg80211_find_elem_match - match information element and byte array in data
  *
  * @eid: element ID

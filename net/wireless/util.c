@@ -1167,19 +1167,30 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 		return 0;
 	}
 
+	ret = cfg80211_dscp_to_up(dscp >> 2, qos_map);
+out:
+	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
+}
+EXPORT_SYMBOL(cfg80211_classify8021d);
+
+unsigned int cfg80211_dscp_to_up(unsigned int dscp,
+				 const struct cfg80211_qos_map *qos_map)
+{
+	unsigned int ret;
+
 	if (qos_map) {
-		unsigned int i, tmp_dscp = dscp >> 2;
+		unsigned int i;
 
 		for (i = 0; i < qos_map->num_des; i++) {
-			if (tmp_dscp == qos_map->dscp_exception[i].dscp) {
+			if (dscp == qos_map->dscp_exception[i].dscp) {
 				ret = qos_map->dscp_exception[i].up;
 				goto out;
 			}
 		}
 
 		for (i = 0; i < 8; i++) {
-			if (tmp_dscp >= qos_map->up[i].low &&
-			    tmp_dscp <= qos_map->up[i].high) {
+			if (dscp >= qos_map->up[i].low &&
+			    dscp <= qos_map->up[i].high) {
 				ret = i;
 				goto out;
 			}
@@ -1190,7 +1201,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 	 * Most Significant Bits (MSBs) of the DSCP are used as the
 	 * corresponding L2 markings.
 	 */
-	ret = dscp >> 5;
+	ret = dscp >> 3;
 
 	/* Handle specific DSCP values for which the default mapping (as
 	 * described above) doesn't adhere to the intended usage of the DSCP
@@ -1203,7 +1214,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 	 * - Real-Time Interactive: CS4
 	 * - Signaling: CS5
 	 */
-	switch (dscp >> 2) {
+	switch (dscp) {
 	case 10:
 	case 12:
 	case 14:
@@ -1248,7 +1259,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 out:
 	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
 }
-EXPORT_SYMBOL(cfg80211_classify8021d);
+EXPORT_SYMBOL(cfg80211_dscp_to_up);
 
 const struct element *ieee80211_bss_get_elem(struct cfg80211_bss *bss, u8 id)
 {
