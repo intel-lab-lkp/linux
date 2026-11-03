@@ -34,7 +34,7 @@ while [ $# -gt 0 ]
 do
 	case $1 in
 	--abis)
-		abis=$(echo "($2)" | tr ',' '|')
+		abis=$(echo "($2)[[:space:]]" | tr ',' '|')
 		shift 2;;
 	--prefix)
 		prefix=$2
