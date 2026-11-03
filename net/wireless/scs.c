@@ -697,3 +697,263 @@ bool cfg80211_flow_key_build(const struct cfg80211_flow_info *info, u32 fields,
 	return true;
 }
 EXPORT_SYMBOL(cfg80211_flow_key_build);
+
+static bool tclas_filter_offset(const struct cfg80211_flow_info *info,
+				const struct cfg80211_tclas_filter *f,
+				unsigned int *off)
+{
+	struct ipv6hdr ip6h_buf, *ip6h;
+	unsigned int pos = info->l3_off;
+	unsigned int hdrs = 0;
+	u8 instance = 0;
+	u8 nexthdr;
+
+	if (info->key.ip_version == 4) {
+		struct iphdr iph_buf, *iph;
+
+		iph = skb_header_pointer(info->skb, pos, sizeof(*iph),
+					 &iph_buf);
+		if (!iph || iph->ihl < 5 || iph->frag_off & htons(IP_OFFSET))
+			return false;
+
+		pos += iph->ihl * 4;
+		if (iph->protocol == f->protocol && instance++ == f->instance) {
+			*off = pos;
+
+			return true;
+		}
+
+		/* IPv6 inside IPv4 continues the chain (9.4.2.29) */
+		if (iph->protocol != IPPROTO_IPV6)
+			return false;
+	} else if (info->key.ip_version != 6) {
+		return false;
+	}
+
+	ip6h = skb_header_pointer(info->skb, pos, sizeof(*ip6h), &ip6h_buf);
+	if (!ip6h || ip6h->version != 6)
+		return false;
+
+	nexthdr = ip6h->nexthdr;
+	pos += sizeof(*ip6h);
+
+	while (hdrs++ < 8) {
+		struct ipv6_opt_hdr hdr_buf, *hdr;
+
+		if (nexthdr == f->protocol && instance++ == f->instance) {
+			*off = pos;
+
+			return true;
+		}
+
+		if (!ipv6_ext_hdr(nexthdr) || nexthdr == NEXTHDR_NONE)
+			return false;
+
+		if (nexthdr == NEXTHDR_FRAGMENT) {
+			struct frag_hdr fh_buf, *fh;
+
+			/* A later fragment has none of the headers behind this */
+			fh = skb_header_pointer(info->skb, pos, sizeof(*fh),
+						&fh_buf);
+			if (!fh || fh->frag_off & htons(IP6_OFFSET))
+				return false;
+
+			nexthdr = fh->nexthdr;
+			pos += sizeof(*fh);
+			continue;
+		}
+
+		hdr = skb_header_pointer(info->skb, pos, sizeof(*hdr),
+					 &hdr_buf);
+		if (!hdr)
+			return false;
+
+		if (nexthdr == NEXTHDR_AUTH)
+			pos += ipv6_authlen(hdr);
+		else
+			pos += ipv6_optlen(hdr);
+
+		nexthdr = hdr->nexthdr;
+	}
+
+	return false;
+}
+
+enum scs_match {
+	SCS_MATCH_NO,
+	SCS_MATCH_YES,
+	SCS_MATCH_UNDECIDED,
+};
+
+static enum scs_match tclas_filter_match(const struct cfg80211_tclas *t,
+					 const struct cfg80211_flow_info *info)
+{
+	const struct cfg80211_tclas_filter *f = &t->filter;
+	u8 buf[CFG80211_TCLAS_FILTER_LEN], *p;
+	unsigned int i, off;
+
+	if (!info->skb)
+		return SCS_MATCH_UNDECIDED;
+
+	if (!tclas_filter_offset(info, f, &off))
+		return SCS_MATCH_NO;
+
+	p = skb_header_pointer(info->skb, off, f->len, buf);
+	if (!p)
+		return SCS_MATCH_NO;
+
+	for (i = 0; i < f->len; i++)
+		if ((p[i] ^ f->value[i]) & f->mask[i])
+			return SCS_MATCH_NO;
+
+	return SCS_MATCH_YES;
+}
+
+static enum scs_match tclas_match(const struct cfg80211_tclas *t,
+				  const struct cfg80211_flow_info *info)
+{
+	u32 fields = t->fields & info->present;
+	struct cfg80211_flow_key key, want;
+
+	if (t->type == CFG80211_TCLAS_FILTER)
+		return tclas_filter_match(t, info);
+
+	flow_key_select(&info->key, fields, &key);
+	flow_key_select(&t->key, fields, &want);
+	if (memcmp(&key, &want, sizeof(key)))
+		return SCS_MATCH_NO;
+
+	/* A parameter that @info does not carry could still differ */
+	if (fields != t->fields)
+		return SCS_MATCH_UNDECIDED;
+
+	return SCS_MATCH_YES;
+}
+
+/* Number of classifier parameters required for a match, see 11.25.2 */
+static u16 tclas_param_count(const struct cfg80211_tclas *t)
+{
+	if (t->type == CFG80211_TCLAS_FILTER)
+		return 1;
+
+	if (t->type == CFG80211_TCLAS_VLAN)
+		return 3;
+
+	return hweight32(t->fields & ~FLOW_F(IP_VERSION));
+}
+
+static enum scs_match
+scs_desc_client_match(const struct cfg80211_scs_desc *desc,
+		      const struct cfg80211_flow_info *info)
+{
+	if (is_zero_ether_addr(desc->client))
+		return SCS_MATCH_YES;
+
+	if (!(info->present & FLOW_F(ETH_DA)))
+		return SCS_MATCH_UNDECIDED;
+
+	if (!ether_addr_equal(desc->client, info->key.da))
+		return SCS_MATCH_NO;
+
+	return SCS_MATCH_YES;
+}
+
+/* A definite result of one element decides over an undecided one */
+static enum scs_match scs_desc_match(const struct cfg80211_scs_desc *desc,
+				     const struct cfg80211_flow_info *info)
+{
+	bool all = desc->tclas_processing == CFG80211_TCLAS_PROCESSING_ALL;
+	enum scs_match ret = all ? SCS_MATCH_YES : SCS_MATCH_NO;
+	enum scs_match client;
+	unsigned int i;
+
+	client = scs_desc_client_match(desc, info);
+	if (client == SCS_MATCH_NO)
+		return SCS_MATCH_NO;
+
+	for (i = 0; i < desc->n_tclas; i++) {
+		enum scs_match m = tclas_match(&desc->tclas[i], info);
+
+		if (m == SCS_MATCH_UNDECIDED)
+			ret = SCS_MATCH_UNDECIDED;
+		else if (all && m == SCS_MATCH_NO)
+			return SCS_MATCH_NO;
+		else if (!all && m == SCS_MATCH_YES)
+			return client;
+	}
+
+	if (ret == SCS_MATCH_YES)
+		return client;
+
+	return ret;
+}
+
+static u16 scs_desc_param_count(const struct cfg80211_scs_desc *desc)
+{
+	unsigned int i;
+	u16 count;
+
+	if (desc->tclas_processing != CFG80211_TCLAS_PROCESSING_ALL) {
+		count = U16_MAX;
+		for (i = 0; i < desc->n_tclas; i++)
+			count = min(count, tclas_param_count(&desc->tclas[i]));
+
+		return count == U16_MAX ? 0 : count;
+	}
+
+	count = 0;
+	for (i = 0; i < desc->n_tclas; i++)
+		count += tclas_param_count(&desc->tclas[i]);
+
+	return count;
+}
+
+/**
+ * cfg80211_scs_evaluate - pick the SCS descriptor that matches a flow
+ *
+ * @desc: the active descriptors of one peer
+ * @n_desc: number of entries in @desc
+ * @info: the frame or flow to classify
+ * @verdict: receives the result
+ *
+ * When several descriptors match, the one with the most classifier parameters
+ * wins. An equal count keeps the first. A descriptor with a client only
+ * matches an MSDU addressed to that client.
+ */
+void cfg80211_scs_evaluate(struct cfg80211_scs_desc * const *desc, u8 n_desc,
+			   const struct cfg80211_flow_info *info,
+			   struct cfg80211_scs_verdict *verdict)
+{
+	unsigned int i, best_idx = 0;
+	int best = -1;
+
+	memset(verdict, 0, sizeof(*verdict));
+
+	for (i = 0; i < n_desc; i++) {
+		u16 count = scs_desc_param_count(desc[i]);
+
+		if (count <= best ||
+		    scs_desc_match(desc[i], info) != SCS_MATCH_YES)
+			continue;
+
+		best = count;
+		best_idx = i;
+		verdict->match = true;
+		verdict->scsid = desc[i]->id;
+		verdict->up = desc[i]->up;
+	}
+
+	/* Only a descriptor that could beat the match leaves it undecided */
+	for (i = 0; i < n_desc; i++) {
+		int count = scs_desc_param_count(desc[i]);
+
+		if (count < best || (count == best && i >= best_idx))
+			continue;
+
+		if (scs_desc_match(desc[i], info) == SCS_MATCH_UNDECIDED) {
+			verdict->undecided = true;
+			break;
+		}
+	}
+}
+EXPORT_SYMBOL(cfg80211_scs_evaluate);

@@ -4257,6 +4257,50 @@ bool cfg80211_flow_key_build(const struct cfg80211_flow_info *info, u32 fields,
 			     struct cfg80211_flow_key *key);
 
 /**
+ * struct cfg80211_scs_desc - one SCS descriptor
+ *
+ * @tclas_processing: how the elements of @tclas relate
+ * @id: SCSID, 1 to 255
+ * @up: user priority to assign to a matching MSDU
+ * @client: the host behind a 4-address peer that the descriptor applies
+ *	to, matched against the destination address of an MSDU. All zero
+ *	for every MSDU sent to the peer. The client does not scope @id,
+ *	which names one descriptor among all descriptors of the peer.
+ * @n_tclas: number of entries in @tclas
+ * @tclas: the classifier
+ */
+struct cfg80211_scs_desc {
+	enum cfg80211_tclas_processing tclas_processing;
+	u8 id;
+	u8 up;
+	u8 client[ETH_ALEN];
+	u8 n_tclas;
+	struct cfg80211_tclas tclas[] __counted_by(n_tclas);
+};
+
+/**
+ * struct cfg80211_scs_verdict - result of an SCS evaluation
+ *
+ * @match: an SCS descriptor matched the MSDU
+ * @undecided: a descriptor that would take precedence over the result
+ *	matches every parameter that the MSDU carries, but selects one that
+ *	it lacks. A caller that evaluates a flow instead of a frame must not
+ *	derive a flow rule from this verdict.
+ * @scsid: identifier of the matching descriptor
+ * @up: user priority to assign
+ */
+struct cfg80211_scs_verdict {
+	bool match;
+	bool undecided;
+	u8 scsid;
+	u8 up;
+};
+
+void cfg80211_scs_evaluate(struct cfg80211_scs_desc * const *desc, u8 n_desc,
+			   const struct cfg80211_flow_info *info,
+			   struct cfg80211_scs_verdict *verdict);
+
+/**
  * DOC: Neighbor Awareness Networking (NAN)
  *
  * NAN uses two interface types:
