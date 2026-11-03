@@ -51,6 +51,14 @@ static int usx2y_urb_capt_retire(struct snd_usx2y_substream *subs)
 			dev_dbg(&usx2y->dev->dev, "%s: 0 == len ERROR!\n", __func__);
 			continue;
 		}
+		/*
+		 * A packet can carry up to maxpacksize, which the device
+		 * chooses, while the ring buffer can be as small as two
+		 * 64-byte periods. The single wrap below is only valid for
+		 * len <= buffer_size, so keep what fits.
+		 */
+		if (unlikely(len > runtime->buffer_size))
+			len = runtime->buffer_size;
 
 		/* copy a data chunk */
 		if ((hwptr_done + len) > runtime->buffer_size) {
