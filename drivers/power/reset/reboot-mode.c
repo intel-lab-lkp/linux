@@ -249,6 +249,8 @@ static inline void reboot_mode_unregister_device(struct reboot_mode_driver *rebo
 		return;
 
 	priv = dev_get_drvdata(reboot_mode_device);
+	/* matches class_find_device() above */
+	put_device(reboot_mode_device);
 	device_unregister(reboot_mode_device);
 
 	if (!priv)
