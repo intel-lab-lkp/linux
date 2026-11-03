@@ -94,6 +94,17 @@ void line6_capture_copy(struct snd_line6_pcm *line6pcm, char *fbuf, int fsize)
 	if (runtime == NULL)
 		return;
 
+	/*
+	 * A packet can carry up to max_packet_size_in, which the device
+	 * chooses, while the ring buffer can be as small as one 64-byte
+	 * period. The single wrap below is only valid for
+	 * frames <= buffer_size, so keep what fits.
+	 */
+	if (unlikely(frames > runtime->buffer_size)) {
+		frames = runtime->buffer_size;
+		fsize = frames * bytes_per_frame;
+	}
+
 	if (line6pcm->in.pos_done + frames > runtime->buffer_size) {
 		/*
 		   The transferred area goes over buffer boundary,
