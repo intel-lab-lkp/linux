@@ -197,6 +197,22 @@ static const struct dmi_system_id ucsi_acpi_quirks[] = {
 		.driver_data = (void *)&ucsi_zero_version_ops,
 	},
 	{
+		/* Lenovo ThinkPad T14 Gen 2a */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_BOARD_NAME, "20XK"),
+		},
+		.driver_data = (void *)&ucsi_zero_version_ops,
+	},
+	{
+		/* Lenovo ThinkPad T14 Gen 2a */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_BOARD_NAME, "20XL"),
+		},
+		.driver_data = (void *)&ucsi_zero_version_ops,
+	},
+	{
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LG Electronics"),
 			DMI_MATCH(DMI_PRODUCT_FAMILY, "LG gram PC"),
