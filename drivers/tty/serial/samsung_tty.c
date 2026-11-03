@@ -2058,7 +2058,6 @@ static void s3c24xx_serial_remove(struct platform_device *dev)
 	if (port)
 		uart_remove_one_port(&s3c24xx_uart_drv, port);
 
-	uart_unregister_driver(&s3c24xx_uart_drv);
 }
 
 /* UART power management code */
@@ -2684,6 +2683,8 @@ static int __init samsung_serial_init(void)
 static void __exit samsung_serial_exit(void)
 {
 	platform_driver_unregister(&samsung_serial_driver);
+	if (s3c24xx_uart_drv.state)
+		uart_unregister_driver(&s3c24xx_uart_drv);
 	s3c24xx_serial_unregister_console();
 }
 
