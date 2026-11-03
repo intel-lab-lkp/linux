@@ -128,7 +128,8 @@ static int system76_get_object(struct system76_data *data, char *method, union a
 // Get a name from a System76 ACPI device object
 static char *system76_name(union acpi_object *obj, int index)
 {
-	if (obj && obj->type == ACPI_TYPE_PACKAGE && index <= obj->package.count) {
+	if (obj && obj->type == ACPI_TYPE_PACKAGE &&
+	    index >= 0 && index < obj->package.count) {
 		if (obj->package.elements[index].type == ACPI_TYPE_STRING)
 			return obj->package.elements[index].string.pointer;
 	}
