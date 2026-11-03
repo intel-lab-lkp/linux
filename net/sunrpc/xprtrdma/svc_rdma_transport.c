@@ -424,6 +424,24 @@ static void svc_rdma_xprt_done(struct rpcrdma_notification *rn)
 	svc_xprt_close(&rdma->sc_xprt);
 }
 
+static void svc_rdma_xprt_put(struct rpcrdma_notification_ref *ref)
+{
+	if (ref->rr_owner)
+		svc_xprt_put(ref->rr_owner);
+}
+
+static bool svc_rdma_xprt_get(struct rpcrdma_notification *rn,
+			      struct rpcrdma_notification_ref *ref)
+{
+	struct svcxprt_rdma *rdma = container_of(rn, struct svcxprt_rdma,
+						 sc_rn);
+
+	if (!kref_get_unless_zero(&rdma->sc_xprt.xpt_ref))
+		return false;
+	ref->rr_owner = &rdma->sc_xprt;
+	return true;
+}
+
 /*
  * This is the xpo_recvfrom function for listening endpoints. Its
  * purpose is to accept incoming connections. The CMA callback handler
@@ -464,7 +482,8 @@ static struct svc_xprt *svc_rdma_accept(struct svc_xprt *xprt)
 	dev = newxprt->sc_cm_id->device;
 	newxprt->sc_port_num = newxprt->sc_cm_id->port_num;
 
-	if (rpcrdma_rn_register(dev, &newxprt->sc_rn, svc_rdma_xprt_done))
+	if (rpcrdma_rn_register(dev, &newxprt->sc_rn, svc_rdma_xprt_done,
+				svc_rdma_xprt_get, svc_rdma_xprt_put))
 		goto errout;
 
 	newxprt->sc_max_req_size = svcrdma_max_req_size;

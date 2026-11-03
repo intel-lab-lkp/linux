@@ -297,6 +297,35 @@ static void rpcrdma_ep_removal_done(struct rpcrdma_notification *rn)
 	xprt_force_disconnect(ep->re_xprt);
 }
 
+static void rpcrdma_ep_removal_put(struct rpcrdma_notification_ref *ref)
+{
+	struct rpcrdma_ep *ep = ref->rr_owner;
+	struct rpc_xprt *xprt = ref->rr_xprt;
+
+	if (ep) {
+		struct rdma_cm_id *id = ep->re_id;
+
+		if (rpcrdma_ep_put(ep))
+			rdma_destroy_id(id);
+	}
+	xprt_put(xprt);
+}
+
+static bool rpcrdma_ep_removal_get(struct rpcrdma_notification *rn,
+				   struct rpcrdma_notification_ref *ref)
+{
+	struct rpcrdma_ep *ep = container_of(rn, struct rpcrdma_ep, re_rn);
+	struct rpc_xprt *xprt = ep->re_xprt;
+
+	if (!xprt_get(xprt))
+		return false;
+	ref->rr_xprt = xprt;
+	if (!kref_get_unless_zero(&ep->re_kref))
+		return false;
+	ref->rr_owner = ep;
+	return true;
+}
+
 static struct rdma_cm_id *rpcrdma_create_id(struct rpcrdma_xprt *r_xprt,
 					    struct rpcrdma_ep *ep)
 {
@@ -337,7 +366,10 @@ static struct rdma_cm_id *rpcrdma_create_id(struct rpcrdma_xprt *r_xprt,
 		goto out;
 
 	ep->re_id = id;
-	rc = rpcrdma_rn_register(id->device, &ep->re_rn, rpcrdma_ep_removal_done);
+	rc = rpcrdma_rn_register(id->device, &ep->re_rn,
+				 rpcrdma_ep_removal_done,
+				 rpcrdma_ep_removal_get,
+				 rpcrdma_ep_removal_put);
 	if (rc)
 		goto out;
 
