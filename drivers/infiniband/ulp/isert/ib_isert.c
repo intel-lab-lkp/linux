@@ -260,10 +260,12 @@ isert_device_put(struct isert_device *device)
 	isert_info("device %p refcount %d\n", device, device->refcount);
 	if (!device->refcount) {
 		isert_free_device_ib_res(device);
-		list_del(&device->dev_node);
-		if (device->removal_comp)
+		if (device->removing) {
 			complete(device->removal_comp);
-		kfree(device);
+		} else {
+			list_del(&device->dev_node);
+			kfree(device);
+		}
 	}
 	mutex_unlock(&device_list_mutex);
 }
@@ -276,13 +278,20 @@ isert_device_get(struct rdma_cm_id *cma_id)
 
 	mutex_lock(&device_list_mutex);
 	list_for_each_entry(device, &device_list, dev_node) {
-		if (device->ib_device->node_guid == cma_id->device->node_guid) {
-			device->refcount++;
-			isert_info("Found iser device %p refcount %d\n",
-				   device, device->refcount);
+		if (device->removing && device->ib_device == cma_id->device) {
 			mutex_unlock(&device_list_mutex);
-			return device;
+			return ERR_PTR(-ENODEV);
 		}
+	}
+	list_for_each_entry(device, &device_list, dev_node) {
+		if (device->removing ||
+		    device->ib_device->node_guid != cma_id->device->node_guid)
+			continue;
+		device->refcount++;
+		isert_info("Found iser device %p refcount %d\n",
+			   device, device->refcount);
+		mutex_unlock(&device_list_mutex);
+		return device;
 	}
 
 	device = kzalloc_obj(struct isert_device);
@@ -2792,20 +2801,29 @@ isert_remove_one(struct ib_device *ib_device, void *client_data)
 
 	mutex_lock(&device_list_mutex);
 	list_for_each_entry(device, &device_list, dev_node) {
-		if (device->ib_device != ib_device)
+		if (device->ib_device != ib_device || device->removing)
 			continue;
 		device->refcount++;
 		device->removal_comp = &removal_comp;
 		found = device;
 		break;
 	}
+	if (!found) {
+		device = kzalloc_obj(struct isert_device,
+				     GFP_KERNEL | __GFP_NOFAIL);
+		INIT_LIST_HEAD(&device->dev_node);
+		device->ib_device = ib_device;
+		device->removing = true;
+		list_add_tail(&device->dev_node, &device_list);
+		mutex_unlock(&device_list_mutex);
+		return;
+	}
 	mutex_unlock(&device_list_mutex);
 
-	if (!found)
-		return;
-
 	mutex_lock(&isert_conn_mutex);
+	mutex_lock(&device_list_mutex);
 	found->removing = true;
+	mutex_unlock(&device_list_mutex);
 	list_for_each_entry(isert_conn, &isert_conn_list, conn_list) {
 		if (isert_conn->device != found)
 			continue;
@@ -2828,8 +2846,38 @@ isert_remove_one(struct ib_device *ib_device, void *client_data)
 	wait_for_completion(&removal_comp);
 }
 
+static int isert_add_one(struct ib_device *ib_device)
+{
+	struct isert_device *device, *tmp;
+
+	mutex_lock(&device_list_mutex);
+	list_for_each_entry_safe(device, tmp, &device_list, dev_node) {
+		if (device->ib_device != ib_device || !device->removing ||
+		    device->refcount)
+			continue;
+		list_del(&device->dev_node);
+		kfree(device);
+	}
+	mutex_unlock(&device_list_mutex);
+
+	return 0;
+}
+
+static void isert_free_markers(void)
+{
+	struct isert_device *device, *tmp;
+
+	mutex_lock(&device_list_mutex);
+	list_for_each_entry_safe(device, tmp, &device_list, dev_node) {
+		list_del(&device->dev_node);
+		kfree(device);
+	}
+	mutex_unlock(&device_list_mutex);
+}
+
 static struct ib_client isert_ib_client = {
 	.name   = "isert",
+	.add    = isert_add_one,
 	.remove = isert_remove_one,
 };
 
@@ -2881,6 +2929,7 @@ destroy_login_wq:
 static void __exit isert_exit(void)
 {
 	ib_unregister_client(&isert_ib_client);
+	isert_free_markers();
 	flush_workqueue(isert_login_wq);
 	destroy_workqueue(isert_release_wq);
 	destroy_workqueue(isert_comp_wq);
