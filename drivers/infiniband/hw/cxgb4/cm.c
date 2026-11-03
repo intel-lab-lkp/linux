@@ -4134,7 +4134,6 @@ static int rx_pkt(struct c4iw_dev *dev, struct sk_buff *skb)
 	tcph = (struct tcphdr *)(iph + 1);
 	skb_set_network_header(skb, (void *)iph - (void *)rss);
 	skb_set_transport_header(skb, (void *)tcph - (void *)rss);
-	skb_get(skb);
 
 	pr_debug("lip 0x%x lport %u pip 0x%x pport %u tos %d\n",
 		 ntohl(iph->daddr), ntohs(tcph->dest), ntohl(iph->saddr),
@@ -4193,6 +4192,7 @@ static int rx_pkt(struct c4iw_dev *dev, struct sk_buff *skb)
 	 * in cpl and pass it through the regular cpl_pass_accept_req path.
 	 */
 	build_cpl_pass_accept_req(skb, stid, iph->tos);
+	skb_get(skb);
 	send_fw_pass_open_req(dev, skb, iph->daddr, tcph->dest, iph->saddr,
 			      tcph->source, ntohl(tcph->seq), filter, window,
 			      rss_qid, pi->port_id);
