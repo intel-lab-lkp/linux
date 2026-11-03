@@ -144,6 +144,7 @@ enum gspca_packet_type {
 struct gspca_buffer {
 	struct vb2_v4l2_buffer vb;
 	struct list_head list;
+	bool frame_complete;	/* frame filled in, not given to videobuf2 yet */
 };
 
 static inline struct gspca_buffer *to_gspca_buffer(struct vb2_buffer *vb2)
@@ -187,6 +188,7 @@ struct gspca_dev {
 	__u8 last_packet_type;
 	__s8 empty_packet;		/* if (-1) don't check empty packets */
 	bool streaming;
+	bool streaming_ready;		/* buffers can be completed */
 
 	__u8 curr_mode;			/* current camera mode */
 	struct v4l2_pix_format pixfmt;	/* current mode parameters */

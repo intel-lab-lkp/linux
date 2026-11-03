@@ -389,10 +389,12 @@ void gspca_frame_add(struct gspca_dev *gspca_dev,
 	spin_lock_irqsave(&gspca_dev->qlock, flags);
 	buf = list_first_entry_or_null(&gspca_dev->buf_list,
 				       typeof(*buf), list);
+	if (buf && packet_type == FIRST_PACKET)
+		buf->frame_complete = false;
 	spin_unlock_irqrestore(&gspca_dev->qlock, flags);
 
 	if (packet_type == FIRST_PACKET) {
-		/* if there is no queued buffer, discard the whole frame */
+		/* If there is no queued buffer, discard the whole frame */
 		if (!buf) {
 			gspca_dev->last_packet_type = DISCARD_PACKET;
 			gspca_dev->sequence++;
@@ -439,11 +441,10 @@ void gspca_frame_add(struct gspca_dev *gspca_dev,
 	 * next first packet, wake up the application and advance
 	 * in the queue */
 	if (packet_type == LAST_PACKET) {
+		bool ready;
+
 		if (gspca_dev->image_len > gspca_dev->pixfmt.sizeimage)
 			gspca_dev->image_len = gspca_dev->pixfmt.sizeimage;
-		spin_lock_irqsave(&gspca_dev->qlock, flags);
-		list_del(&buf->list);
-		spin_unlock_irqrestore(&gspca_dev->qlock, flags);
 		buf->vb.vb2_buf.timestamp = ktime_get_ns();
 		vb2_set_plane_payload(&buf->vb.vb2_buf, 0,
 				      gspca_dev->image_len);
@@ -451,7 +452,24 @@ void gspca_frame_add(struct gspca_dev *gspca_dev,
 		buf->vb.field = V4L2_FIELD_NONE;
 		gspca_dbg(gspca_dev, D_FRAM, "frame complete len:%d\n",
 			  gspca_dev->image_len);
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+		/*
+		 * The frame can complete before gspca_init_transfer() has set
+		 * up all the transfers: the first URB can complete while the
+		 * others are still being submitted, and a submission can then
+		 * fail.  Videobuf2 requires that start_streaming() leaves its
+		 * done list empty in that case, and a completed buffer cannot
+		 * be taken back, so the frame is only released to videobuf2
+		 * once the transfers are known to be set up.
+		 */
+		spin_lock_irqsave(&gspca_dev->qlock, flags);
+		ready = gspca_dev->streaming_ready;
+		if (ready)
+			list_del(&buf->list);
+		else
+			buf->frame_complete = true;
+		spin_unlock_irqrestore(&gspca_dev->qlock, flags);
+		if (ready)
+			vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 		gspca_dev->image = NULL;
 		gspca_dev->image_len = 0;
 	}
@@ -732,6 +750,7 @@ static int create_urbs(struct gspca_dev *gspca_dev,
 static void gspca_stream_off(struct gspca_dev *gspca_dev)
 {
 	gspca_dev->streaming = false;
+	gspca_dev->streaming_ready = false;
 	gspca_dev->usb_err = 0;
 	if (gspca_dev->sd_desc->stopN)
 		gspca_dev->sd_desc->stopN(gspca_dev);
@@ -743,6 +762,28 @@ static void gspca_stream_off(struct gspca_dev *gspca_dev)
 	if (gspca_dev->sd_desc->stop0)
 		gspca_dev->sd_desc->stop0(gspca_dev);
 	gspca_dbg(gspca_dev, D_STREAM, "stream off OK\n");
+}
+
+/*
+ * The transfers are set up: from now on the frames are handed to videobuf2
+ * as soon as they are complete.  Release the ones that completed while the
+ * URBs were being submitted, they could not be completed earlier because
+ * start_streaming() could still have failed.
+ */
+static void gspca_flush_pending_frames(struct gspca_dev *gspca_dev)
+{
+	struct gspca_buffer *buf, *node;
+	unsigned long flags;
+
+	spin_lock_irqsave(&gspca_dev->qlock, flags);
+	gspca_dev->streaming_ready = true;
+	list_for_each_entry_safe(buf, node, &gspca_dev->buf_list, list) {
+		if (!buf->frame_complete)
+			continue;
+		list_del(&buf->list);
+		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+	}
+	spin_unlock_irqrestore(&gspca_dev->qlock, flags);
 }
 
 /*
@@ -760,6 +801,7 @@ static int gspca_init_transfer(struct gspca_dev *gspca_dev)
 	gspca_dev->image = NULL;
 	gspca_dev->image_len = 0;
 	gspca_dev->last_packet_type = DISCARD_PACKET;
+	gspca_dev->streaming_ready = false;
 
 	gspca_dev->usb_err = 0;
 
@@ -870,6 +912,10 @@ static int gspca_init_transfer(struct gspca_dev *gspca_dev)
 		/* the bandwidth is not wide enough
 		 * negotiate or try a lower alternate setting */
 retry:
+		/* the frame of the previous transfer is lost */
+		gspca_dev->image = NULL;
+		gspca_dev->image_len = 0;
+		gspca_dev->last_packet_type = DISCARD_PACKET;
 		gspca_err(gspca_dev, "alt %d - bandwidth not wide enough, trying again\n",
 			  alt);
 		msleep(20);	/* wait for kill complete */
@@ -887,6 +933,8 @@ retry:
 		}
 	}
 out:
+	if (ret >= 0)
+		gspca_flush_pending_frames(gspca_dev);
 	gspca_input_create_urb(gspca_dev);
 	return ret;
 }
@@ -1327,6 +1375,7 @@ static void gspca_buffer_queue(struct vb2_buffer *vb)
 	unsigned long flags;
 
 	spin_lock_irqsave(&gspca_dev->qlock, flags);
+	buf->frame_complete = false;
 	list_add_tail(&buf->list, &gspca_dev->buf_list);
 	spin_unlock_irqrestore(&gspca_dev->qlock, flags);
 }
