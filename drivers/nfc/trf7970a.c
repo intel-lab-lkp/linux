@@ -1150,23 +1150,31 @@ static int trf7970a_switch_rf_on(struct trf7970a *trf)
 
 	dev_dbg(trf->dev, "Switching rf on\n");
 
-	pm_runtime_get_sync(trf->dev);
+	ret = pm_runtime_resume_and_get(trf->dev);
+	if (ret)
+		return ret;
 
 	if (trf->state != TRF7970A_ST_RF_OFF) {	/* Power on, RF off */
 		dev_err(trf->dev, "%s - Incorrect state: %d\n", __func__,
 			trf->state);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_put;
 	}
 
 	ret = trf7970a_init(trf);
 	if (ret) {
 		dev_err(trf->dev, "%s - Can't initialize: %d\n", __func__, ret);
-		return ret;
+		goto err_put;
 	}
 
 	trf->state = TRF7970A_ST_IDLE;
 
 	return 0;
+
+err_put:
+	pm_runtime_mark_last_busy(trf->dev);
+	pm_runtime_put_autosuspend(trf->dev);
+	return ret;
 }
 
 static int trf7970a_switch_rf(struct nfc_digital_dev *ddev, bool on)
