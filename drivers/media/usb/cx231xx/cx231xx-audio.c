@@ -123,6 +123,15 @@ static void cx231xx_audio_isocirq(struct urb *urb)
 			if (!length)
 				continue;
 
+			/*
+			 * A packet can carry up to max_pkt_size, which the
+			 * device chooses, while the ring buffer can be as small
+			 * as two 64-byte periods. The single wrap below is only
+			 * valid for length <= buffer_size, so keep what fits.
+			 */
+			if (unlikely(length > runtime->buffer_size))
+				length = runtime->buffer_size;
+
 			oldptr = dev->adev.hwptr_done_capture;
 			if (oldptr + length >= runtime->buffer_size) {
 				unsigned int cnt;
@@ -209,6 +218,10 @@ static void cx231xx_audio_bulkirq(struct urb *urb)
 			int length = urb->actual_length /
 				     stride;
 			cp = (unsigned char *)urb->transfer_buffer;
+
+			/* same bound as in cx231xx_audio_isocirq() */
+			if (unlikely(length > runtime->buffer_size))
+				length = runtime->buffer_size;
 
 			oldptr = dev->adev.hwptr_done_capture;
 			if (oldptr + length >= runtime->buffer_size) {
