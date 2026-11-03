@@ -377,12 +377,25 @@ static int evaluate_odvp(struct int3400_thermal_priv *priv)
 	}
 
 	obj = odvp.pointer;
-	if (obj->type != ACPI_TYPE_PACKAGE) {
+	if (!obj || obj->type != ACPI_TYPE_PACKAGE) {
 		ret = -EINVAL;
 		goto out_err;
 	}
 
+	if (priv->odvp && priv->odvp_count != obj->package.count) {
+		dev_warn_once(&priv->pdev->dev,
+			      "ODVP count changed from %d to %u, ignoring\n",
+			      priv->odvp_count, obj->package.count);
+		ret = 0;
+		goto out_free;
+	}
+
 	if (priv->odvp == NULL) {
+		if (obj->package.count > INT_MAX) {
+			ret = -EINVAL;
+			goto out_err;
+		}
+
 		priv->odvp_count = obj->package.count;
 		priv->odvp = kmalloc_objs(int, priv->odvp_count);
 		if (!priv->odvp) {
@@ -429,6 +442,9 @@ static int evaluate_odvp(struct int3400_thermal_priv *priv)
 	kfree(obj);
 	return 0;
 
+out_free:
+	kfree(obj);
+	return ret;
 out_err:
 	cleanup_odvp(priv);
 	kfree(obj);
