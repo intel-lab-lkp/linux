@@ -25,6 +25,9 @@
 static int xinmo_event(struct hid_device *hdev, struct hid_field *field,
 		struct hid_usage *usage, __s32 value)
 {
+	if (!(hdev->claimed & HID_CLAIMED_INPUT) || !field->hidinput)
+		return 0;
+
 	switch (usage->code) {
 	case ABS_X:
 	case ABS_Y:
