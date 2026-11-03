@@ -947,8 +947,10 @@ static int pt1_init_frontend(struct pt1_adapter *adap, struct dvb_frontend *fe)
 	fe->ops.init = pt1_wakeup;
 
 	ret = dvb_register_frontend(&adap->adap, fe);
-	if (ret < 0)
+	if (ret < 0) {
+		dvb_frontend_detach(fe);
 		return ret;
+	}
 
 	adap->fe = fe;
 	return 0;
