@@ -40,9 +40,9 @@ unsigned long long timing(clockid_t clk_id, unsigned long long samples)
 	i *= 1000000000ULL;
 	i += finish.tv_nsec - start.tv_nsec;
 
-	ksft_print_msg("%lu.%09lu - %lu.%09lu = %llu (%.1fs)\n",
-		       finish.tv_sec, finish.tv_nsec,
-		       start.tv_sec, start.tv_nsec,
+	ksft_print_msg("%lld.%09ld - %lld.%09ld = %llu (%.1fs)\n",
+		       (long long)finish.tv_sec, (long)finish.tv_nsec,
+		       (long long)start.tv_sec, (long)start.tv_nsec,
 		       i, (double)i / 1000000000.0);
 
 	return i;
