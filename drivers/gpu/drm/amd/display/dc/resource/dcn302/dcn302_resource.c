@@ -319,7 +319,8 @@ static const struct dcn30_vpg_registers vpg_regs[] = {
 		vpg_regs(2),
 		vpg_regs(3),
 		vpg_regs(4),
-		vpg_regs(5)
+		vpg_regs(5),
+		vpg_regs(6)
 };
 
 static const struct dcn30_vpg_shift vpg_shift = {
@@ -351,7 +352,8 @@ static const struct dcn30_afmt_registers afmt_regs[] = {
 		afmt_regs(2),
 		afmt_regs(3),
 		afmt_regs(4),
-		afmt_regs(5)
+		afmt_regs(5),
+		afmt_regs(6)
 };
 
 static const struct dcn30_afmt_shift afmt_shift = {
@@ -486,8 +488,8 @@ static struct hpo_frl_stream_encoder *dcn302_hpo_frl_stream_encoder_create(enum 
 
 	/* Mapping of VPG, AFMT, DME register blocks to HPO block instance */
 	if (eng_id == ENGINE_ID_HPO_0) {
-		vpg_inst = 5;
-		afmt_inst = 5;
+		vpg_inst = 6;
+		afmt_inst = 6;
 	} else
 		return NULL;
 
