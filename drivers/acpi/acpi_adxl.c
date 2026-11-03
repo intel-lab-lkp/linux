@@ -184,8 +184,17 @@ static int __init adxl_init(void)
 		return -ENOMEM;
 	}
 
-	for (i = 0; i < adxl_count; i++)
+	for (i = 0; i < adxl_count; i++) {
+		if (p[i].type != ACPI_TYPE_STRING) {
+			pr_info("Bad component name type %d\n", p[i].type);
+			kfree(adxl_component_names);
+			adxl_component_names = NULL;
+			ACPI_FREE(params);
+			params = NULL;
+			return -ENODEV;
+		}
 		adxl_component_names[i] = p[i].string.pointer;
+	}
 
 	return 0;
 }
