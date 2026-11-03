@@ -353,6 +353,9 @@ static const struct of_device_id realtek_gpio_of_match[] = {
 		.compatible = "realtek,rtl9310-gpio",
 	},
 	{
+		.compatible = "realtek,rtl9311b-gpio",
+	},
+	{
 		.compatible = "realtek,rtl9607-gpio",
 		.data = (void *)GPIO_PORTS_REVERSED,
 	},
