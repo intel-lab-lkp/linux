@@ -1116,7 +1116,7 @@ static int lt9611_probe(struct i2c_client *client)
 	ret = lt9611_parse_dt(dev, lt9611);
 	if (ret) {
 		dev_err(dev, "failed to parse device tree\n");
-		return ret;
+		goto err_of_put;
 	}
 
 	ret = lt9611_gpio_init(lt9611);
