@@ -162,6 +162,7 @@ static void intel_th_remove(struct device *dev)
 	}
 
 	pm_runtime_disable(dev);
+	pm_runtime_put_noidle(dev);
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
 }
