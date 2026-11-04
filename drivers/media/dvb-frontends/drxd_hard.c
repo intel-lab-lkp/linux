@@ -2870,6 +2870,7 @@ static void drxd_release(struct dvb_frontend *fe)
 {
 	struct drxd_state *state = fe->demodulator_priv;
 
+	kfree(state->microcode);
 	kfree(state);
 }
 
