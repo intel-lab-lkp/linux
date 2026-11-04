@@ -4514,6 +4514,7 @@ ahc_free(struct ahc_softc *ahc)
 #endif
 	kfree(ahc->name);
 	kfree(ahc->seep_config);
+	kfree(ahc->critical_sections);
 	kfree(ahc);
 	return;
 }
