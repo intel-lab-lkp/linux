@@ -189,7 +189,7 @@ static int rtw89_ops_add_interface(struct ieee80211_hw *hw,
 	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
 	struct rtw89_vif_link *rtwvif_link;
 	u8 mac_id, port;
-	int ret = 0;
+	int ret = 0, disconnect_ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -245,6 +245,9 @@ static int rtw89_ops_add_interface(struct ieee80211_hw *hw,
 		if (ret)
 			goto remove_link;
 		rcu_assign_pointer(rtwdev->pure_monitor_mode_vif, rtwvif);
+		ret = rtw89_set_channel(rtwdev);
+		if (ret)
+			goto remove_monitor;
 	} else if (rcu_access_pointer(rtwdev->pure_monitor_mode_vif)) {
 		rcu_assign_pointer(rtwdev->pure_monitor_mode_vif, NULL);
 		synchronize_rcu();
@@ -252,6 +255,14 @@ static int rtw89_ops_add_interface(struct ieee80211_hw *hw,
 	rtw89_recalc_lps(rtwdev);
 	return 0;
 
+remove_monitor:
+	rcu_assign_pointer(rtwdev->pure_monitor_mode_vif, NULL);
+	synchronize_rcu();
+	disconnect_ret = rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
+	if (disconnect_ret)
+		rtw89_warn(rtwdev,
+			   "failed to disconnect monitor vif during rollback: %d\n",
+			   disconnect_ret);
 remove_link:
 	__rtw89_ops_remove_iface_link(rtwdev, rtwvif_link);
 unset_link:
