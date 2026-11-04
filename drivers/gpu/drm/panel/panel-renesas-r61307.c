@@ -100,7 +100,7 @@ static int renesas_r61307_prepare(struct drm_panel *panel)
 	ret = regulator_enable(priv->iovcc_supply);
 	if (ret) {
 		dev_err(dev, "failed to enable iovcc power supply\n");
-		return ret;
+		goto disable_vcc;
 	}
 
 	usleep_range(2000, 3000);
@@ -108,6 +108,10 @@ static int renesas_r61307_prepare(struct drm_panel *panel)
 	renesas_r61307_reset(priv);
 
 	return 0;
+
+disable_vcc:
+	regulator_disable(priv->vcc_supply);
+	return ret;
 }
 
 static int renesas_r61307_enable(struct drm_panel *panel)
