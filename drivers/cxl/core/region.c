@@ -1344,7 +1344,8 @@ static void cxl_port_detach_region(struct cxl_port *port,
 				break;
 			}
 		}
-		if (!found)
+		/* Endpoints with no next port do not share a target. */
+		if (!found || !ep->next)
 			cxl_rr->nr_targets--;
 	}
 
