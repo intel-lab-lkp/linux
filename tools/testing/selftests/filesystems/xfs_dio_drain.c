@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -122,16 +123,19 @@ static int faultfd(void *buffer, size_t length)
 }
 
 /*
- * Stop a real, registered DIO in GUP. A drain must wait for this old request,
- * although its file range is disjoint from the punch or post-EOF gap.
+ * Stop a real, registered DIO in GUP. A drain must wait for this old request.
+ * The overwrite cases use a disjoint range; the extending case starts exactly
+ * at EOF and must finish before the farther writer zeroes the remaining gap.
  * Probe the exclusion before checking that newer disjoint I/O can complete.
  */
-static int cohort_test(int fd, size_t unit, bool eof)
+static int cohort_test(int fd, size_t unit, bool eof, bool advance_eof)
 {
-	struct request old = { .fd = fd, .length = unit, .offset = unit };
+	struct request old = { .fd = fd, .length = unit,
+		.offset = (advance_eof ? 8 : 1) * unit };
 	struct request drain = { .fd = fd, .length = unit,
 		.offset = (eof ? 10 : 4) * unit, .punch = !eof };
 	struct uffd_msg message;
+	struct stat st;
 	struct uffdio_copy copy = { .len = unit };
 	struct pollfd pollfd;
 	struct iovec iov;
@@ -190,13 +194,14 @@ static int cohort_test(int fd, size_t unit, bool eof)
 	}
 	ok = excluded && progressed && rejected_write && !atomic_load(&drain.done) &&
 		!atomic_load(&old.done);
+	ok &= !fstat(fd, &st) && st.st_size == 8 * (off_t)unit;
 	if (!ok)
 		ksft_print_msg("%s: exclusion=%d disjoint-progress=%d drain-done=%d\n",
 			       eof ? "EOF" : "punch", excluded, progressed,
 			       atomic_load(&drain.done));
 	/* Resolve every missing source page and release both operations. */
-	memset(buffer, 0x5a, unit);
-	copy.src = (uintptr_t)buffer;
+	memset(buffer + 2 * unit, advance_eof ? 0xa5 : 0x5a, unit);
+	copy.src = (uintptr_t)(buffer + 2 * unit);
 	copy.dst = (uintptr_t)missing;
 	if (ioctl(uffd, UFFDIO_COPY, &copy))
 		ksft_exit_fail_msg("UFFDIO_COPY failed: %s\n", strerror(errno));
@@ -206,15 +211,19 @@ static int cohort_test(int fd, size_t unit, bool eof)
 	ok &= drain.result == (eof ? (ssize_t)unit : 0);
 	if (fsync(fd))
 		ok = false;
+	ok &= !fstat(fd, &st) &&
+		st.st_size == (eof ? 11 : 8) * (off_t)unit;
 	memset(buffer, 0xff, 12 * unit);
 	ret = pread(fd, buffer, (eof ? 11 : 8) * unit, 0);
 	ok &= ret == (eof ? 11 : 8) * (ssize_t)unit;
 	for (size_t i = 0; i < (eof ? 11 : 8) * unit; i++) {
 		unsigned char expected = 0x5a;
 
-		if (eof ? i >= 8 * unit && i < 10 * unit :
+		if (eof ? i >= (advance_eof ? 9 : 8) * unit && i < 10 * unit :
 			  i >= 4 * unit && i < 5 * unit)
 			expected = 0;
+		if (advance_eof && i >= 8 * unit && i < 9 * unit)
+			expected = 0xa5;
 		if (((unsigned char *)buffer)[i] != expected) {
 			ksft_print_msg("bad preserved data/gap at byte %zu\n", i);
 			ok = false;
@@ -341,9 +350,9 @@ int main(int argc, char **argv)
 	free(path);
 	signal(SIGALRM, timeout_handler);
 	alarm(30);
-	ksft_set_plan(3);
-	for (int eof = 0; eof < 1; eof++) {
-		result = cohort_test(fd, unit, eof);
+	ksft_set_plan(5);
+	for (int eof = 0; eof < 2; eof++) {
+		result = cohort_test(fd, unit, eof, false);
 		if (result < 0)
 			ksft_test_result_skip("%s drain needs kernel-fault userfaultfd support\n",
 					      eof ? "EOF" : "punch");
@@ -352,6 +361,18 @@ int main(int argc, char **argv)
 					 eof ? "EOF" : "punch");
 			failed |= !result;
 		}
+	}
+	/*
+	 * The old cohort member extends EOF from 8 to 9 units while the farther
+	 * writer is draining it. The preparer must reread i_size after draining:
+	 * zeroing from its original 8-unit snapshot would destroy the 0xa5 data.
+	 */
+	result = cohort_test(fd, unit, true, true);
+	if (result < 0)
+		ksft_test_result_skip("EOF advance needs kernel-fault userfaultfd support\n");
+	else {
+		ksft_test_result(result, "EOF advance during drain preserves completed data\n");
+		failed |= !result;
 	}
 	for (int cow = 0; cow < 2; cow++) {
 		result = mapped_source_test(fd, clonefd, unit, cow);
