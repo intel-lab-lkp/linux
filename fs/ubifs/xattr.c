@@ -421,8 +421,25 @@ ssize_t ubifs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 		fname_len(&nm) = le16_to_cpu(xent->nlen);
 
 		if (xattr_visible(xent->name)) {
-			memcpy(buffer + written, fname_name(&nm), fname_len(&nm) + 1);
-			written += fname_len(&nm) + 1;
+			int nlen = fname_len(&nm);
+
+			/*
+			 * nlen is bounded by ubifs_validate_entry(): the
+			 * node length is nlen + UBIFS_DENT_NODE_SZ + 1 and
+			 * is itself bounded by UBIFS_MAX_DENT_NODE_SZ, so
+			 * the name cannot run past the node.
+			 *
+			 * The missing bound is the caller's buffer: the
+			 * on-flash xattr counters are not authoritative and
+			 * a crafted image can under-report them.
+			 */
+			if (written + nlen + 1 > size) {
+				kfree(xent);
+				err = -ERANGE;
+				break;
+			}
+			memcpy(buffer + written, fname_name(&nm), nlen + 1);
+			written += nlen + 1;
 		}
 
 		kfree(pxent);
@@ -431,6 +448,9 @@ ssize_t ubifs_listxattr(struct dentry *dentry, char *buffer, size_t size)
 	}
 	kfree(pxent);
 	up_read(&host_ui->xattr_sem);
+
+	if (err == -ERANGE)
+		return err;
 
 	if (err != -ENOENT) {
 		ubifs_err(c, "cannot find next direntry, error %d", err);
