@@ -154,9 +154,6 @@ patternProperties:
           - const: 2
           - description: device number
 
-      label:
-        maxItems: 1
-
     unevaluatedProperties: false
     required:
       - compatible
@@ -175,9 +172,6 @@ patternProperties:
           - const: 3
           - description: device number
 
-      label:
-        maxItems: 1
-
     additionalProperties: false
     required:
       - compatible
@@ -195,9 +189,6 @@ patternProperties:
         items:
           - const: 4
           - description: device number
-
-      label:
-        maxItems: 1
 
     additionalProperties: false
     required:
@@ -235,9 +226,6 @@ patternProperties:
           - const: 12
           - description: device number
 
-      label:
-        maxItems: 1
-
     additionalProperties: false
     required:
       - compatible
@@ -261,9 +249,6 @@ patternProperties:
               - description: device number
               - const: 13
               - description: second device number
-
-      label:
-        maxItems: 1
 
     additionalProperties: false
     required:
