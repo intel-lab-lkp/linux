@@ -788,9 +788,11 @@ int i2c_atr_add_adapter(struct i2c_atr *atr, struct i2c_atr_adap_desc *desc)
 	struct fwnode_handle *bus_handle = desc->bus_handle;
 	struct i2c_adapter *parent = atr->parent;
 	char symlink_name[ATR_MAX_SYMLINK_LEN];
+	struct device *parent_physdev;
 	struct device *dev = atr->dev;
 	u32 chan_id = desc->chan_id;
 	struct i2c_atr_chan *chan;
+	struct device_link *dl;
 	int ret, idx;
 
 	if (chan_id >= atr->max_adapters) {
@@ -865,6 +867,29 @@ int i2c_atr_add_adapter(struct i2c_atr *atr, struct i2c_atr_adap_desc *desc)
 	}
 
 	atr->adapter[chan_id] = &chan->adap;
+
+	/*
+	 * There is no relationship set between the atr device and the physical
+	 * device handling the parent adapter. Create this missing relationship
+	 * in order to remove the i2c atr device (consumer) and so the dowstream
+	 * channel adapters before removing the physical device (supplier) which
+	 * handles the i2c atr upstream adapter.
+	 */
+	parent_physdev = i2c_get_adapter_physdev(parent);
+	if (!parent_physdev) {
+		dev_err(dev, "failed to get the parent physical device\n");
+		ret = -ENODEV;
+		goto err_free_alias_pool;
+	}
+	dl = device_link_add(dev, parent_physdev, DL_FLAG_AUTOREMOVE_CONSUMER);
+	if (!dl) {
+		dev_err(dev, "failed to create device link to %s\n",
+			dev_name(parent_physdev));
+		put_device(parent_physdev);
+		ret = -EINVAL;
+		goto err_free_alias_pool;
+	}
+	put_device(parent_physdev);
 
 	ret = i2c_add_adapter(&chan->adap);
 	if (ret) {
