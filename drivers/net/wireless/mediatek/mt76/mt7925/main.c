@@ -401,6 +401,18 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 			       0 : mconf->mt76.idx;
 	mconf->mt76.band_idx = 0xff;
 
+	/* A freshly configured BSS is on channel until the FW says otherwise.
+	 * mt792x_bss_conf lives in vif->drv_priv / mvif->link_conf[], which
+	 * mac80211 only zeroes when the interface is created - a GO that is
+	 * stopped while absent and restarted on the same netdev would come back
+	 * with absent still latched, and then drop every Probe Response until
+	 * the FW happens to send a presence event for the new bss_idx. Clear it
+	 * here, where the BSS index is (re)assigned.
+	 */
+	mconf->absent = false;
+	mconf->free_quota = 0;
+	mconf->absence_tstamp = 0;
+
 	if (is_mt7927(&dev->mt76)) {
 		struct ieee80211_channel *chan;
 
