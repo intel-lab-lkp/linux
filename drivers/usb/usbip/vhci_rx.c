@@ -78,6 +78,14 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 
 	/* recv transfer buffer */
 	if (usbip_recv_xbuff(ud, urb) < 0) {
+		/*
+		 * The transfer buffer was not filled: either a short read or
+		 * an actual_length larger than transfer_buffer_length, which
+		 * usbip_recv_xbuff() rejects. Do not give the URB back with
+		 * that actual_length: completion handlers trust it, e.g.
+		 * usbfs copies actual_length bytes out of transfer_buffer.
+		 */
+		urb->actual_length = 0;
 		urb->status = -EPROTO;
 		goto error;
 	}
