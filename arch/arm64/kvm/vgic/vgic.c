@@ -71,7 +71,7 @@ static struct vgic_irq *vgic_get_lpi(struct kvm *kvm, u32 intid)
 	rcu_read_lock();
 
 	irq = xa_load(&dist->lpi_xa, intid);
-	if (!vgic_try_get_irq_ref(irq))
+	if (!vgic_try_get_irq_ref(kvm, irq))
 		irq = NULL;
 
 	rcu_read_unlock();
@@ -491,7 +491,7 @@ retry:
 	 * now in the ap_list. This is safe as the caller must already hold a
 	 * reference on the irq.
 	 */
-	vgic_get_irq_ref(irq);
+	vgic_get_irq_ref(kvm, irq);
 	list_add_tail(&irq->ap_list, &vcpu->arch.vgic_cpu.ap_list_head);
 	irq->vcpu = vcpu;
 
@@ -798,7 +798,7 @@ retry:
 		 * This interrupt looks like it has to be migrated,
 		 * make sure it is kept alive while locks are dropped.
 		 */
-		vgic_get_irq_ref(irq);
+		vgic_get_irq_ref(vcpu->kvm, irq);
 
 		raw_spin_unlock(&irq->irq_lock);
 		raw_spin_unlock(&vgic_cpu->ap_list_lock);
@@ -1030,7 +1030,7 @@ static void vgic_flush_lr_state(struct kvm_vcpu *vcpu)
 			if (likely(vgic_target_oracle(irq) == vcpu)) {
 				vgic_populate_lr(vcpu, irq, count++);
 				if (count == kvm_vgic_global_state.nr_lr) {
-					vgic_get_irq_ref(irq);
+					vgic_get_irq_ref(vcpu->kvm, irq);
 					*host_data_ptr(last_lr_irq) = irq;
 				}
 			}
