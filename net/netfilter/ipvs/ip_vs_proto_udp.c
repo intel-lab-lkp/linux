@@ -47,7 +47,8 @@ udp_conn_schedule(struct netns_ipvs *ipvs, int af, struct sk_buff *skb,
 			skb, iph->len, sizeof(_ports), &_ports);
 	}
 
-	if (!ports) {
+	/* Do not create connection for port 0 */
+	if (!ports || !ports[0] || !ports[1]) {
 		*verdict = NF_DROP;
 		return 0;
 	}
