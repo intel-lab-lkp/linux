@@ -294,6 +294,19 @@ out_no_root:
 	return rc;
 }
 
+static void wake_ses_waiters(struct cifs_ses *ses)
+{
+	guard(spinlock)(&ses->chan_lock);
+	for (size_t i = 0; i < ses->chan_count; i++) {
+		struct TCP_Server_Info *server = ses->chans[i].server;
+
+		if (!server)
+			continue;
+		wake_up_all(&server->request_q);
+		wake_up_all(&server->response_q);
+	}
+}
+
 static void cifs_kill_sb(struct super_block *sb)
 {
 	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
@@ -837,47 +850,91 @@ cifs_show_options(struct seq_file *s, struct dentry *root)
 	return 0;
 }
 
-static void cifs_umount_begin(struct super_block *sb)
-{
-	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
+struct cifs_abort_tcon {
+	struct list_head list;
 	struct cifs_tcon *tcon;
+};
 
-	if (cifs_sb == NULL)
-		return;
-
-	atomic_inc(&cifs_sb->umount_aborts);
-	tcon = cifs_sb_master_tcon(cifs_sb);
+static void cifs_abort_reconnect(struct cifs_tcon *tcon)
+{
+	bool exiting;
 
 	spin_lock(&cifs_tcp_ses_lock);
 	spin_lock(&tcon->tc_lock);
 	trace_smb3_tcon_ref(tcon->debug_id, tcon->tc_count,
 			    netfs_trace_tcon_ref_see_umount);
-	if ((tcon->tc_count > 1) || (tcon->status == TID_EXITING)) {
-		/* we have other mounts to same share or we have
-		   already tried to umount this and woken up
-		   all waiting network requests, nothing to do */
-		spin_unlock(&tcon->tc_lock);
-		spin_unlock(&cifs_tcp_ses_lock);
-		return;
-	}
-	/*
-	 * can not set tcon->status to TID_EXITING yet since we don't know if umount -f will
-	 * fail later (e.g. due to open files).  TID_EXITING will be set just before tdis req sent
-	 */
+	exiting = tcon->status == TID_EXITING;
 	spin_unlock(&tcon->tc_lock);
 	spin_unlock(&cifs_tcp_ses_lock);
+	/*
+	 * TID_EXITING means a previous umount -f already woke this tcon's
+	 * waiters.  tc_count is not checked: it is also raised by internal
+	 * references (e.g. a reconnect worker), not only by other mounts of
+	 * the same share, so it must not gate the abort.  TID_EXITING can not
+	 * be set here yet since this umount -f may fail (e.g. open files) and
+	 * leave the mount usable; it is set just before the tdis is sent.
+	 */
+	if (exiting)
+		return;
 
+	atomic_inc(&tcon->umount_aborts);
 	if (tcon->ses && tcon->ses->server) {
 		cifs_dbg(FYI, "wake up tasks now - umount begin not complete\n");
-		wake_up_all(&tcon->ses->server->request_q);
-		wake_up_all(&tcon->ses->server->response_q);
+		wake_ses_waiters(tcon->ses);
 		msleep(1); /* yield */
 		/* we have to kick the requests once more */
-		wake_up_all(&tcon->ses->server->response_q);
+		wake_ses_waiters(tcon->ses);
 		msleep(1);
 	}
+}
 
-	return;
+static void cifs_umount_begin(struct super_block *sb)
+{
+	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
+	struct cifs_tcon *master, *tcon;
+	struct cifs_abort_tcon *at, *tmp;
+	struct rb_root *root = &cifs_sb->tlink_tree;
+	struct tcon_link *tlink;
+	struct rb_node *node;
+	LIST_HEAD(tcons);
+
+	if (cifs_sb == NULL)
+		return;
+
+	atomic_inc(&cifs_sb->umount_aborts);
+	master = cifs_sb_master_tcon(cifs_sb);
+
+	/*
+	 * Abort the reconnect waits of the master tcon and of any per-user
+	 * tcons of a multiuser mount.  Collect the latter with a reference so
+	 * they stay alive while we abort and sleep outside the tree lock.
+	 */
+	spin_lock(&cifs_sb->tlink_tree_lock);
+	for (node = rb_first(root); node; node = rb_next(node)) {
+		tlink = rb_entry(node, struct tcon_link, tl_rbnode);
+		tcon = tlink_tcon(tlink);
+		if (IS_ERR_OR_NULL(tcon) || tcon == master)
+			continue;
+		at = kmalloc_obj(struct cifs_abort_tcon, GFP_ATOMIC);
+		if (!at)
+			break;
+		spin_lock(&tcon->tc_lock);
+		tcon->tc_count++;
+		trace_smb3_tcon_ref(tcon->debug_id, tcon->tc_count,
+				    netfs_trace_tcon_ref_get_umount);
+		spin_unlock(&tcon->tc_lock);
+		at->tcon = tcon;
+		list_add_tail(&at->list, &tcons);
+	}
+	spin_unlock(&cifs_sb->tlink_tree_lock);
+
+	cifs_abort_reconnect(master);
+	list_for_each_entry_safe(at, tmp, &tcons, list) {
+		cifs_abort_reconnect(at->tcon);
+		cifs_put_tcon(at->tcon, netfs_trace_tcon_ref_put_umount);
+		list_del(&at->list);
+		kfree(at);
+	}
 }
 
 static int cifs_freeze(struct super_block *sb)
