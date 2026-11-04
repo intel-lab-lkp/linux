@@ -431,6 +431,8 @@ struct kvm_rmap_head {
 	atomic_long_t val;
 };
 
+#define KVM_RMAP_CHUNK_NR_HEADS	(PAGE_SIZE / sizeof(struct kvm_rmap_head))
+
 struct kvm_pio_request {
 	unsigned long count;
 	int in;
@@ -785,6 +787,7 @@ struct kvm_vcpu_arch {
 	u64 pdptrs[4]; /* pae */
 
 	struct kvm_mmu_memory_cache mmu_pte_list_desc_cache;
+	struct kvm_mmu_memory_cache mmu_rmap_chunk_cache;
 	struct kvm_mmu_memory_cache mmu_shadow_page_cache;
 	struct kvm_mmu_memory_cache mmu_shadowed_info_cache;
 	struct kvm_mmu_memory_cache mmu_page_header_cache;
@@ -1044,7 +1047,13 @@ struct kvm_lpage_info {
 };
 
 struct kvm_arch_memory_slot {
-	struct kvm_rmap_head *rmap[KVM_NR_PAGE_SIZES];
+	/*
+	 * Per-level directories of rmap chunks, each chunk holding
+	 * KVM_RMAP_CHUNK_NR_HEADS rmap heads.  Chunks are allocated when KVM
+	 * adds the first SPTE to a head in the chunk's range.  A NULL chunk
+	 * means all of its heads are empty.
+	 */
+	struct kvm_rmap_head **rmap[KVM_NR_PAGE_SIZES];
 	struct kvm_lpage_info *lpage_info[KVM_NR_PAGE_SIZES - 1];
 	unsigned short *gfn_write_track;
 };
@@ -1417,6 +1426,17 @@ struct kvm_arch {
 	 */
 #define SPLIT_DESC_CACHE_MIN_NR_OBJECTS (SPTE_ENT_PER_PAGE + 1)
 	struct kvm_mmu_memory_cache split_desc_cache;
+
+	/*
+	 * Memory cache used to allocate rmap chunks while splitting huge
+	 * pages.  The rmap heads of the lower level leaf SPTEs of one huge
+	 * page are contiguous, but span two chunks if the memslot's base gfn
+	 * is not aligned to the chunk size.
+	 *
+	 * Protected by kvm->slots_lock.
+	 */
+#define SPLIT_RMAP_CHUNK_CACHE_NR_OBJECTS 2
+	struct kvm_mmu_memory_cache split_rmap_chunk_cache;
 
 	gfn_t gfn_direct_bits;
 	int mirror_root_level;

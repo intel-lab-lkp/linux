@@ -10141,12 +10141,27 @@ void kvm_arch_destroy_vm(struct kvm *kvm)
 	kvm_x86_call(vm_destroy)(kvm);
 }
 
+static unsigned long memslot_rmap_nr_chunks(struct kvm_memory_slot *slot,
+					    unsigned long npages, int level)
+{
+	return DIV_ROUND_UP(__kvm_mmu_slot_lpages(slot, npages, level),
+			    KVM_RMAP_CHUNK_NR_HEADS);
+}
+
 static void memslot_rmap_free(struct kvm_memory_slot *slot)
 {
+	unsigned long j, nr_chunks;
 	int i;
 
 	for (i = 0; i < KVM_NR_PAGE_SIZES; ++i) {
-		vfree(slot->arch.rmap[i]);
+		if (!slot->arch.rmap[i])
+			continue;
+
+		nr_chunks = memslot_rmap_nr_chunks(slot, slot->npages, i + 1);
+		for (j = 0; j < nr_chunks; j++)
+			free_page((unsigned long)slot->arch.rmap[i][j]);
+
+		kvfree(slot->arch.rmap[i]);
 		slot->arch.rmap[i] = NULL;
 	}
 }
@@ -10171,13 +10186,12 @@ int memslot_rmap_alloc(struct kvm_memory_slot *slot, unsigned long npages)
 	int i;
 
 	for (i = 0; i < KVM_NR_PAGE_SIZES; ++i) {
-		int level = i + 1;
-		int lpages = __kvm_mmu_slot_lpages(slot, npages, level);
+		unsigned long nr_chunks = memslot_rmap_nr_chunks(slot, npages, i + 1);
 
 		if (slot->arch.rmap[i])
 			continue;
 
-		slot->arch.rmap[i] = __vcalloc(lpages, sz, GFP_KERNEL_ACCOUNT);
+		slot->arch.rmap[i] = kvcalloc(nr_chunks, sz, GFP_KERNEL_ACCOUNT);
 		if (!slot->arch.rmap[i]) {
 			memslot_rmap_free(slot);
 			return -ENOMEM;

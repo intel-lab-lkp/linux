@@ -89,16 +89,29 @@ static const char *kvm_lpage_str[KVM_NR_PAGE_SIZES] = { "4K", "2M", "1G" };
 static void kvm_mmu_rmaps_stat_level(struct kvm_memory_slot *slot, int level,
 				     unsigned int *cur)
 {
-	struct kvm_rmap_head *rmap = slot->arch.rmap[level - PG_LEVEL_4K];
+	struct kvm_rmap_head **rmap = slot->arch.rmap[level - PG_LEVEL_4K];
 	unsigned long lpages = kvm_mmu_slot_lpages(slot, level);
-	unsigned int bucket;
-	unsigned long l;
+	struct kvm_rmap_head *chunk;
+	unsigned long l, nr;
+	unsigned int index;
 
-	for (l = 0; l < lpages; l++) {
-		bucket = fls(pte_list_count(&rmap[l]));
-		if (WARN_ON_ONCE(bucket >= RMAP_LOG_SIZE))
-			bucket = RMAP_LOG_SIZE - 1;
-		cur[bucket]++;
+	for (l = 0; l < lpages; l += nr) {
+		nr = min(lpages - l, KVM_RMAP_CHUNK_NR_HEADS);
+		chunk = rmap[l / KVM_RMAP_CHUNK_NR_HEADS];
+
+		/* An unallocated chunk holds only empty rmaps. */
+		if (!chunk) {
+			cur[0] += nr;
+			continue;
+		}
+
+		for (index = 0; index < nr; index++) {
+			unsigned int bucket = fls(pte_list_count(&chunk[index]));
+
+			if (WARN_ON_ONCE(bucket >= RMAP_LOG_SIZE))
+				bucket = RMAP_LOG_SIZE - 1;
+			cur[bucket]++;
+		}
 	}
 }
 

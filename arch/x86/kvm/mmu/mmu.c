@@ -612,6 +612,17 @@ static int mmu_topup_memory_caches(struct kvm_vcpu *vcpu, bool maybe_indirect)
 				       1 + PT64_ROOT_MAX_LEVEL + PTE_PREFETCH_NUM);
 	if (r)
 		return r;
+	/*
+	 * 1 rmap chunk for the faulting gfn and 1 per prefetched gfn.  Cap the
+	 * cache at that, as each object is a page.
+	 */
+	if (kvm_memslots_have_rmaps(vcpu->kvm)) {
+		r = __kvm_mmu_topup_memory_cache(&vcpu->arch.mmu_rmap_chunk_cache,
+						 1 + PTE_PREFETCH_NUM,
+						 1 + PTE_PREFETCH_NUM);
+		if (r)
+			return r;
+	}
 	if (kvm_has_mirrored_tdp(vcpu->kvm)) {
 		r = kvm_mmu_topup_memory_cache(&vcpu->arch.mmu_external_spt_cache,
 					       PT64_ROOT_MAX_LEVEL);
@@ -635,6 +646,7 @@ static int mmu_topup_memory_caches(struct kvm_vcpu *vcpu, bool maybe_indirect)
 static void mmu_free_memory_caches(struct kvm_vcpu *vcpu)
 {
 	kvm_mmu_free_memory_cache(&vcpu->arch.mmu_pte_list_desc_cache);
+	kvm_mmu_free_memory_cache(&vcpu->arch.mmu_rmap_chunk_cache);
 	kvm_mmu_free_memory_cache(&vcpu->arch.mmu_shadow_page_cache);
 	kvm_mmu_free_memory_cache(&vcpu->arch.mmu_shadowed_info_cache);
 	kvm_mmu_free_memory_cache(&vcpu->arch.mmu_external_spt_cache);
@@ -1236,17 +1248,65 @@ unsigned int pte_list_count(struct kvm_rmap_head *rmap_head)
 	return desc->tail_count + desc->spte_count;
 }
 
+/*
+ * Returned by gfn_to_rmap() for heads in a chunk that hasn't been allocated.
+ * Readers see an empty rmap, and only __rmap_add() writes to a head that may
+ * be empty, after allocating its chunk.
+ */
+static struct kvm_rmap_head kvm_empty_rmap_head;
+
+static struct kvm_rmap_head **
+rmap_chunkp(const struct kvm_memory_slot *slot, int level, unsigned long idx)
+{
+	return &slot->arch.rmap[level - PG_LEVEL_4K][idx / KVM_RMAP_CHUNK_NR_HEADS];
+}
+
+/* Returns NULL if the chunk holding the head hasn't been allocated. */
 static struct kvm_rmap_head *__idx_to_rmap(const struct kvm_memory_slot *slot,
 					   int level, unsigned long idx)
 {
-	return &slot->arch.rmap[level - PG_LEVEL_4K][idx];
+	struct kvm_rmap_head *chunk;
+
+	/*
+	 * Lockless walkers can observe a chunk being installed.  Pairs with
+	 * the smp_store_release() in gfn_to_rmap_alloc().
+	 */
+	chunk = READ_ONCE(*rmap_chunkp(slot, level, idx));
+	if (!chunk)
+		return NULL;
+
+	return &chunk[idx % KVM_RMAP_CHUNK_NR_HEADS];
 }
 
 static struct kvm_rmap_head *gfn_to_rmap(gfn_t gfn, int level,
 					 const struct kvm_memory_slot *slot)
 {
-	return __idx_to_rmap(slot, level,
-			     gfn_to_index(gfn, slot->base_gfn, level));
+	struct kvm_rmap_head *rmap_head;
+
+	rmap_head = __idx_to_rmap(slot, level,
+				  gfn_to_index(gfn, slot->base_gfn, level));
+	return rmap_head ? : &kvm_empty_rmap_head;
+}
+
+static struct kvm_rmap_head *gfn_to_rmap_alloc(struct kvm *kvm,
+					       struct kvm_mmu_memory_cache *cache,
+					       gfn_t gfn, int level,
+					       const struct kvm_memory_slot *slot)
+{
+	unsigned long idx = gfn_to_index(gfn, slot->base_gfn, level);
+	struct kvm_rmap_head **chunkp, *chunk;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	chunkp = rmap_chunkp(slot, level, idx);
+	chunk = *chunkp;
+	if (!chunk) {
+		chunk = kvm_mmu_memory_cache_alloc(cache);
+		/* Publish the zeroed chunk to lockless walkers. */
+		smp_store_release(chunkp, chunk);
+	}
+
+	return &chunk[idx % KVM_RMAP_CHUNK_NR_HEADS];
 }
 
 static void rmap_remove(struct kvm *kvm, u64 *spte)
@@ -1620,12 +1680,22 @@ static bool slot_rmap_walk_okay(struct slot_rmap_walk_iterator *iterator)
 static void slot_rmap_walk_next(struct slot_rmap_walk_iterator *iterator)
 {
 	struct kvm_rmap_head *rmap_head;
+	unsigned long skip;
 
 	while (++iterator->idx <= iterator->end_idx) {
 		iterator->gfn += KVM_PAGES_PER_HPAGE(iterator->level);
 
 		rmap_head = __idx_to_rmap(iterator->slot, iterator->level,
 					  iterator->idx);
+		if (!rmap_head) {
+			/* Skip the rest of the unallocated chunk. */
+			skip = KVM_RMAP_CHUNK_NR_HEADS - 1 -
+			       iterator->idx % KVM_RMAP_CHUNK_NR_HEADS;
+			iterator->idx += skip;
+			iterator->gfn += skip * KVM_PAGES_PER_HPAGE(iterator->level);
+			continue;
+		}
+
 		if (atomic_long_read(&rmap_head->val)) {
 			iterator->rmap = rmap_head;
 			return;
@@ -1748,6 +1818,7 @@ bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 
 static void __rmap_add(struct kvm *kvm,
 		       struct kvm_mmu_memory_cache *cache,
+		       struct kvm_mmu_memory_cache *chunk_cache,
 		       const struct kvm_memory_slot *slot,
 		       u64 *spte, gfn_t gfn, unsigned int access)
 {
@@ -1759,7 +1830,7 @@ static void __rmap_add(struct kvm *kvm,
 	kvm_mmu_page_set_translation(sp, spte_index(spte), gfn, access);
 	kvm_update_page_stats(kvm, sp->role.level, 1);
 
-	rmap_head = gfn_to_rmap(gfn, sp->role.level, slot);
+	rmap_head = gfn_to_rmap_alloc(kvm, chunk_cache, gfn, sp->role.level, slot);
 	rmap_count = pte_list_add(kvm, cache, spte, rmap_head);
 
 	if (rmap_count > kvm->stat.max_mmu_rmap_size)
@@ -1773,9 +1844,8 @@ static void __rmap_add(struct kvm *kvm,
 static void rmap_add(struct kvm_vcpu *vcpu, const struct kvm_memory_slot *slot,
 		     u64 *spte, gfn_t gfn, unsigned int access)
 {
-	struct kvm_mmu_memory_cache *cache = &vcpu->arch.mmu_pte_list_desc_cache;
-
-	__rmap_add(vcpu->kvm, cache, slot, spte, gfn, access);
+	__rmap_add(vcpu->kvm, &vcpu->arch.mmu_pte_list_desc_cache,
+		   &vcpu->arch.mmu_rmap_chunk_cache, slot, spte, gfn, access);
 }
 
 static bool kvm_rmap_age_gfn_range(struct kvm *kvm,
@@ -6977,6 +7047,8 @@ int kvm_mmu_create(struct kvm_vcpu *vcpu)
 	vcpu->arch.mmu_pte_list_desc_cache.kmem_cache = pte_list_desc_cache;
 	vcpu->arch.mmu_pte_list_desc_cache.gfp_zero = __GFP_ZERO;
 
+	vcpu->arch.mmu_rmap_chunk_cache.gfp_zero = __GFP_ZERO;
+
 	vcpu->arch.mmu_page_header_cache.kmem_cache = mmu_page_header_cache;
 	vcpu->arch.mmu_page_header_cache.gfp_zero = __GFP_ZERO;
 
@@ -7164,12 +7236,15 @@ int kvm_mmu_init_vm(struct kvm *kvm)
 
 	kvm->arch.split_desc_cache.kmem_cache = pte_list_desc_cache;
 	kvm->arch.split_desc_cache.gfp_zero = __GFP_ZERO;
+
+	kvm->arch.split_rmap_chunk_cache.gfp_zero = __GFP_ZERO;
 	return 0;
 }
 
 static void mmu_free_vm_memory_caches(struct kvm *kvm)
 {
 	kvm_mmu_free_memory_cache(&kvm->arch.split_desc_cache);
+	kvm_mmu_free_memory_cache(&kvm->arch.split_rmap_chunk_cache);
 	kvm_mmu_free_memory_cache(&kvm->arch.split_page_header_cache);
 	kvm_mmu_free_memory_cache(&kvm->arch.split_shadow_page_cache);
 }
@@ -7288,6 +7363,8 @@ static bool need_topup_split_caches_or_resched(struct kvm *kvm)
 	 * is possible but not worth the complexity.
 	 */
 	return need_topup(&kvm->arch.split_desc_cache, SPLIT_DESC_CACHE_MIN_NR_OBJECTS) ||
+	       need_topup(&kvm->arch.split_rmap_chunk_cache,
+			  SPLIT_RMAP_CHUNK_CACHE_NR_OBJECTS) ||
 	       need_topup(&kvm->arch.split_page_header_cache, 1) ||
 	       need_topup(&kvm->arch.split_shadow_page_cache, 1);
 }
@@ -7315,6 +7392,12 @@ static int topup_split_caches(struct kvm *kvm)
 
 	r = __kvm_mmu_topup_memory_cache(&kvm->arch.split_desc_cache, capacity,
 					 SPLIT_DESC_CACHE_MIN_NR_OBJECTS);
+	if (r)
+		return r;
+
+	r = __kvm_mmu_topup_memory_cache(&kvm->arch.split_rmap_chunk_cache,
+					 SPLIT_RMAP_CHUNK_CACHE_NR_OBJECTS,
+					 SPLIT_RMAP_CHUNK_CACHE_NR_OBJECTS);
 	if (r)
 		return r;
 
@@ -7392,7 +7475,8 @@ static void shadow_mmu_split_huge_page(struct kvm *kvm,
 
 		spte = make_small_spte(kvm, huge_spte, sp->role, index);
 		mmu_spte_set(sptep, spte);
-		__rmap_add(kvm, cache, slot, sptep, gfn, sp->role.access);
+		__rmap_add(kvm, cache, &kvm->arch.split_rmap_chunk_cache, slot,
+			   sptep, gfn, sp->role.access);
 	}
 
 	__link_shadow_page(kvm, cache, huge_sptep, sp, flush);
