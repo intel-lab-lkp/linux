@@ -24,6 +24,10 @@
 #include <scsi/scsi_transport.h>
 #include <scsi/scsi_transport_fc.h>
 
+#ifdef CONFIG_X86
+#include <asm/hypervisor.h>
+#endif
+
 #include "qla_target.h"
 
 /*
@@ -2704,6 +2708,40 @@ static struct isp_operations qla29xx_isp_ops = {
 	.initialize_adapter	= qla2x00_initialize_adapter,
 };
 
+/*
+ * Read the INTx pin used to derive the physical port number.
+ *
+ * pci-hyperv hard-wires byte and word reads of PCI_INTERRUPT_PIN to zero.
+ * With Hyper-V Discrete Device Assignment every function is also presented
+ * as function 0 in its own PCI domain, so the PCI_FUNC() fallback gives
+ * port 0 for every port and they all report port 0's WWPN. A dword read at
+ * PCI_INTERRUPT_LINE is not virtualized by pci-hyperv and returns the
+ * device's pin in bits 15:8, so use that on Hyper-V guests.
+ */
+static u8
+qla2x00_get_intx_pin(struct qla_hw_data *ha)
+{
+	u8 pin;
+
+	pci_read_config_byte(ha->pdev, PCI_INTERRUPT_PIN, &pin);
+#ifdef CONFIG_X86
+	if (!pin && hypervisor_is_type(X86_HYPER_MS_HYPERV)) {
+		u32 val = 0;
+
+		pci_read_config_dword(ha->pdev, PCI_INTERRUPT_LINE, &val);
+		pin = (val >> 8) & 0xff;
+		if (pin)
+			ql_log_pci(ql_log_info, ha->pdev, 0xffff,
+				   "Hyper-V: INTx pin reads 0, config dword 0x%08x gives pin %u.\n",
+				   val, pin);
+		else
+			ql_log_pci(ql_log_warn, ha->pdev, 0xffff,
+				   "Hyper-V: unable to determine physical port, ports may report duplicate WWPNs.\n");
+	}
+#endif
+	return pin;
+}
+
 static inline void
 qla2x00_set_isp_flags(struct qla_hw_data *ha)
 {
@@ -2887,7 +2925,7 @@ qla2x00_set_isp_flags(struct qla_hw_data *ha)
 		ha->port_no = ha->portnum & 1;
 	else {
 		/* Get adapter physical port no from interrupt pin register. */
-		pci_read_config_byte(ha->pdev, PCI_INTERRUPT_PIN, &ha->port_no);
+		ha->port_no = qla2x00_get_intx_pin(ha);
 		if (ha->port_no == 0) {
 			/* None of INT[A|B|C|D] may be virtualized by vfio */
 			ha->port_no = PCI_FUNC(ha->pdev->devfn);
