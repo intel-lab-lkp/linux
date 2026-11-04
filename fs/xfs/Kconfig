@@ -204,6 +204,15 @@ config XFS_WARN
 	  However, similar to XFS_DEBUG, it is only advisable to use this if you
 	  are debugging a particular problem.
 
+config XFS_DIO_TEST
+	bool "XFS direct I/O filesystem selftest synchronization"
+	depends on XFS_FS && DEBUG_FS
+	help
+	  Enable root-only debugfs synchronization and event counters used by
+	  direct I/O selftests on a mounted XFS filesystem. Tests can pause a
+	  selected inode at explicit events; closing the control file or a
+	  ten-second timeout releases paused tasks. Say N for production kernels.
+
 config XFS_DEBUG
 	bool "XFS Debugging support"
 	depends on XFS_FS

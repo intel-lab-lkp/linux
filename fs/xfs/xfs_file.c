@@ -11,6 +11,7 @@
 #include "xfs_trans_resv.h"
 #include "xfs_mount.h"
 #include "xfs_inode.h"
+#include "xfs_dio_test.h"
 #include "xfs_trans.h"
 #include "xfs_inode_item.h"
 #include "xfs_bmap.h"
@@ -38,6 +39,7 @@
 #include <linux/mount.h>
 #include <linux/filelock.h>
 #include <linux/bio-integrity.h>
+#include <linux/wait_bit.h>
 
 static const struct vm_operations_struct xfs_file_vm_ops;
 
@@ -206,6 +208,8 @@ xfs_ilock_iocb_for_write(
 	    xfs_iflags_test(ip, XFS_IREMAPPING)) {
 		xfs_iunlock(ip, *lock_mode);
 		*lock_mode = XFS_IOLOCK_EXCL;
+		xfs_dio_test_event(VFS_I(ip), XFS_DIO_TEST_REMAP_UPGRADE,
+				*lock_mode);
 		return xfs_ilock_iocb(iocb, *lock_mode);
 	}
 
@@ -226,6 +230,80 @@ xfs_dio_read_bounce_submit_io(
 			iomap_ioend_flags(&iter->iomap) | IOMAP_IOEND_DIRECT);
 }
 
+static bool
+xfs_dio_range_overlap(
+	struct xfs_inode	*ip,
+	loff_t			pos,
+	size_t			len)
+{
+	struct inode_dio_drain	*drain;
+	bool			overlap;
+
+	/* Acquire the initialized allocation published by inode_dio_drain_get(). */
+	drain = smp_load_acquire(&ip->i_dio_drain);
+	overlap = inode_dio_drain_overlap(VFS_I(ip), drain, pos, len);
+	return overlap;
+}
+
+/* Register provisionally before the final exclusion snapshot. */
+static bool
+xfs_dio_try_begin(
+	struct xfs_inode	*ip,
+	loff_t			pos,
+	size_t			len,
+	unsigned int		*dio_flags)
+{
+	bool			generation;
+
+	if (!inode_dio_try_begin(VFS_I(ip), &ip->i_dio_drain, pos, len,
+			&generation))
+		return false;
+	*dio_flags &= ~IOMAP_DIO_GENERATION;
+	*dio_flags |= IOMAP_DIO_ACCOUNTED;
+	if (generation)
+		*dio_flags |= IOMAP_DIO_GENERATION;
+	return true;
+}
+
+/* No request is counted while waiting for an overlapping exclusion. */
+static int
+xfs_dio_range_wait(
+	struct kiocb		*iocb,
+	size_t			len,
+	unsigned int		*iolock,
+	bool			write)
+{
+	struct inode		*inode = file_inode(iocb->ki_filp);
+	struct xfs_inode	*ip = XFS_I(inode);
+	struct inode_dio_drain	*drain;
+	int			waited = 0;
+	int			error;
+
+	while (xfs_dio_range_overlap(ip, iocb->ki_pos, len)) {
+		if (iocb->ki_flags & IOCB_NOWAIT)
+			return -EAGAIN;
+		/* The successful overlap check acquired this permanent allocation. */
+		drain = READ_ONCE(ip->i_dio_drain);
+		xfs_iunlock(ip, *iolock);
+		xfs_dio_test_event(inode, XFS_DIO_TEST_WAIT_UNLOCKED,
+				iocb->ki_pos);
+		wait_var_event(&inode->i_dio_count,
+			!inode_dio_drain_overlap(inode, drain, iocb->ki_pos, len));
+		/* Re-evaluate the required write lock mode after dropping IOLOCK. */
+		if (write) {
+			error = xfs_ilock_iocb_for_write(iocb, iolock);
+			if (error) {
+				*iolock = 0;
+				return error;
+			}
+		} else {
+			xfs_ilock(ip, *iolock);
+		}
+		waited = 1;
+	}
+	return waited;
+}
+
 static const struct iomap_dio_ops xfs_dio_read_bounce_ops = {
 	.submit_io	= xfs_dio_read_bounce_submit_io,
 	.bio_set	= &iomap_ioend_bioset,
@@ -237,6 +315,10 @@ xfs_file_dio_read(
 	struct iov_iter		*to)
 {
 	struct xfs_inode	*ip = XFS_I(file_inode(iocb->ki_filp));
+	unsigned int		iolock = XFS_IOLOCK_SHARED;
+	unsigned int		dio_flags = 0;
+	bool			bounce = mapping_stable_writes(iocb->ki_filp->f_mapping);
+	bool			simple = !bounce;
 	ssize_t			ret;
 
 	trace_xfs_file_direct_read(iocb, to);
@@ -249,15 +331,27 @@ xfs_file_dio_read(
 	ret = xfs_ilock_iocb(iocb, XFS_IOLOCK_SHARED);
 	if (ret)
 		return ret;
-	if (mapping_stable_writes(iocb->ki_filp->f_mapping)) {
+retry:
+	ret = xfs_dio_range_wait(iocb, iov_iter_count(to), &iolock, false);
+	if (ret < 0)
+		goto out_unlock;
+	if (!xfs_dio_try_begin(ip, iocb->ki_pos, iov_iter_count(to), &dio_flags))
+		goto retry;
+	if (!simple) {
 		ret = iomap_dio_rw(iocb, to, &xfs_read_iomap_ops,
-				&xfs_dio_read_bounce_ops, 0, NULL, 0);
+					bounce ? &xfs_dio_read_bounce_ops : NULL,
+					dio_flags,
+					NULL, 0);
 	} else {
-		ret = iomap_dio_read_simple(iocb, to, xfs_read_iomap_begin, 0);
-		if (ret == -ENOTBLK)
-			ret = iomap_dio_rw(iocb, to, &xfs_read_iomap_ops, NULL,
-					0, NULL, 0);
+		ret = iomap_dio_read_simple(iocb, to, xfs_read_iomap_begin,
+				dio_flags);
+		if (ret == -ENOTBLK) {
+			/* Fallback needs a fresh admission and registration. */
+			simple = false;
+			goto retry;
+		}
 	}
+out_unlock:
 	xfs_iunlock(ip, XFS_IOLOCK_SHARED);
 
 	return ret;
@@ -436,9 +530,10 @@ xfs_file_write_zero_eof(
 /*
  * Common pre-write limit and setup checks.
  *
- * Called with the iolock held either shared and exclusive according to
- * @iolock, and returns with it held.  Might upgrade the iolock to exclusive
- * if called for a direct write beyond i_size.
+ * Called with the iolock held shared or exclusive according to @iolock.
+ * Returns with it held unless reacquisition fails, in which case *@iolock
+ * is set to zero.  Might upgrade the iolock to exclusive if called for a
+ * direct write beyond i_size.
  */
 STATIC ssize_t
 xfs_file_write_checks(
@@ -453,9 +548,24 @@ xfs_file_write_checks(
 	ssize_t			error;
 
 restart:
+	/* Normalize append position and enforce limits before range admission. */
 	error = generic_write_checks(iocb, from);
+	xfs_dio_test_event(inode, XFS_DIO_TEST_WRITE_CHECKS,
+			iov_iter_count(from));
 	if (error <= 0)
 		return error;
+
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		error = xfs_dio_range_wait(iocb, iov_iter_count(from), iolock,
+				true);
+		if (error < 0)
+			return error;
+		if (error) {
+			iov_iter_reexpand(from, count);
+			/* EOF and limits can change while IOLOCK is dropped. */
+			goto restart;
+		}
+	}
 
 	if (iocb->ki_flags & IOCB_NOWAIT) {
 		error = break_layout(inode, false);
@@ -735,6 +845,7 @@ xfs_file_dio_write_aligned(
 {
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	unsigned int		dio_flags = 0;
+	size_t			count = iov_iter_count(from);
 	ssize_t			ret;
 
 	/*
@@ -748,6 +859,7 @@ xfs_file_dio_write_aligned(
 	ret = xfs_ilock_iocb_for_write(iocb, &iolock);
 	if (ret)
 		return ret;
+retry_checks:
 	ret = xfs_file_write_checks(iocb, from, &iolock, ac);
 	if (ret)
 		goto out_unlock;
@@ -763,10 +875,18 @@ xfs_file_dio_write_aligned(
 	}
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
+	xfs_dio_test_event(VFS_I(ip), XFS_DIO_TEST_WRITE_ADMIT, iocb->ki_pos);
+	if (!xfs_dio_try_begin(ip, iocb->ki_pos, iov_iter_count(from), &dio_flags)) {
+		xfs_dio_test_event(VFS_I(ip), XFS_DIO_TEST_WRITE_REJECT,
+				iocb->ki_pos);
+		iov_iter_reexpand(from, count);
+		goto retry_checks;
+	}
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, ops, dops, dio_flags, ac, 0);
 out_unlock:
-	xfs_iunlock(ip, iolock);
+	if (iolock)
+		xfs_iunlock(ip, iolock);
 	return ret;
 }
 
@@ -827,6 +947,7 @@ retry:
 	if (ret)
 		return ret;
 
+retry_checks:
 	ret = xfs_file_write_checks(iocb, from, &iolock, NULL);
 	if (ret)
 		goto out_unlock;
@@ -840,6 +961,10 @@ retry:
 	trace_xfs_file_direct_write(iocb, from);
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
+	if (!xfs_dio_try_begin(ip, iocb->ki_pos, iov_iter_count(from), &dio_flags)) {
+		iov_iter_reexpand(from, ocount);
+		goto retry_checks;
+	}
 	ret = iomap_dio_rw(iocb, from, dops, &xfs_dio_write_ops, dio_flags,
 			NULL, 0);
 
@@ -917,9 +1042,21 @@ retry_exclusive:
 		goto out_unlock;
 	}
 
+retry_checks:
 	ret = xfs_file_write_checks(iocb, from, &iolock, NULL);
 	if (ret)
 		goto out_unlock;
+
+	if (IS_ENABLED(CONFIG_XFS_DIO_TEST))
+		xfs_dio_test_event(VFS_I(ip), XFS_DIO_TEST_UNALIGNED_RECHECK,
+				(iolock << 8) | xfs_is_cow_inode(ip));
+
+	/* The checks can drop IOLOCK, allowing a clone to share this block. */
+	if (xfs_is_cow_inode(ip)) {
+		trace_xfs_reflink_bounce_dio_write(iocb, from);
+		ret = -ENOTBLK;
+		goto out_unlock;
+	}
 
 	/*
 	 * If we are doing exclusive unaligned I/O, this must be the only I/O
@@ -932,6 +1069,11 @@ retry_exclusive:
 
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		flags |= IOMAP_DIO_BOUNCE;
+	xfs_dio_test_event(VFS_I(ip), XFS_DIO_TEST_WRITE_ADMIT, iocb->ki_pos);
+	if (!xfs_dio_try_begin(ip, iocb->ki_pos, iov_iter_count(from), &flags)) {
+		iov_iter_reexpand(from, count);
+		goto retry_checks;
+	}
 
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, &xfs_direct_write_iomap_ops,

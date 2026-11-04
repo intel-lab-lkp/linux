@@ -110,6 +110,8 @@ xfs-y				+= xfs_aops.o \
 				   xfs_verify_media.o \
 				   xfs_xattr.o
 
+xfs-$(CONFIG_XFS_DIO_TEST) += tests/xfs_dio_test.o
+
 # low-level transaction/log code
 xfs-y				+= xfs_log.o \
 				   xfs_log_cil.o \

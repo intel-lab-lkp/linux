@@ -12,6 +12,7 @@
 #include "xfs_sb.h"
 #include "xfs_mount.h"
 #include "xfs_inode.h"
+#include "xfs_dio_test.h"
 #include "xfs_btree.h"
 #include "xfs_bmap.h"
 #include "xfs_alloc.h"
@@ -2677,6 +2678,7 @@ init_xfs_fs(void)
 		goto out_cleanup_procfs;
 
 	xfs_debugfs = xfs_debugfs_mkdir("xfs", NULL);
+	xfs_dio_test_init(xfs_debugfs);
 
 	xfs_kset = kset_create_and_add("xfs", NULL, fs_kobj);
 	if (!xfs_kset) {
