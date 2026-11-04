@@ -13,9 +13,28 @@ if [ ! -f "$objfile" ]; then
 	exit 1
 fi
 
-bad_symbols=$(${NM:-nm} -p "$objfile" | awk '$2 ~ /^[TtWw]$/ {print $3}' |
-	      grep -E '^(startup|exit|split|unlikely|hot|unknown)(\.|$)')
-
+# Keep nm output streaming while preserving its exit status.
+bad_symbols=$(
+	{
+		${NM:-nm} -p "$objfile"
+		nm_status=$?
+		printf '\n#nm_status %s\n' "$nm_status"
+	} |
+	awk '
+		$1 == "#nm_status" {
+			if ($2 != 0)
+				nm_failed = 1
+			next
+		}
+		$2 ~ /^[TtWw]$/ && $3 ~ /^(startup|exit|split|unlikely|hot|unknown)(\.|$)/ {
+			print $3
+		}
+		END {
+			if (nm_failed)
+				exit 1
+		}
+	'
+) || exit 1
 if [ -n "$bad_symbols" ]; then
 	echo "$bad_symbols" | while read -r sym; do
 		echo "$objfile: error: $sym() function name creates ambiguity with -ffunction-sections" >&2
