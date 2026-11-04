@@ -838,33 +838,6 @@ static void nfs4_clear_ds_conn_bit(struct nfs4_pnfs_ds *ds)
 	clear_and_wake_up_bit(NFS4DS_CONNECTING, &ds->ds_state);
 }
 
-static struct nfs_client *(*get_v3_ds_connect)(
-			struct nfs_server *mds_srv,
-			const struct sockaddr_storage *ds_addr,
-			int ds_addrlen,
-			int ds_proto,
-			unsigned int ds_timeo,
-			unsigned int ds_retrans,
-			unsigned int ds_nconnect);
-
-static bool load_v3_ds_connect(void)
-{
-	if (!get_v3_ds_connect) {
-		get_v3_ds_connect = symbol_request(nfs3_set_ds_client);
-		WARN_ON_ONCE(!get_v3_ds_connect);
-	}
-
-	return(get_v3_ds_connect != NULL);
-}
-
-void nfs4_pnfs_v3_ds_connect_unload(void)
-{
-	if (get_v3_ds_connect) {
-		symbol_put(nfs3_set_ds_client);
-		get_v3_ds_connect = NULL;
-	}
-}
-
 static int _nfs4_pnfs_v3_ds_connect(struct nfs_server *mds_srv,
 				 struct nfs4_pnfs_ds *ds,
 				 unsigned int timeo,
@@ -880,9 +853,6 @@ static int _nfs4_pnfs_v3_ds_connect(struct nfs_server *mds_srv,
 	int status = 0;
 
 	dprintk("--> %s DS %s\n", __func__, ds->ds_remotestr);
-
-	if (!load_v3_ds_connect())
-		return -EPROTONOSUPPORT;
 
 	list_for_each_entry(da, &ds->ds_addrs, da_node) {
 		dprintk("%s: DS %s: trying address %s\n",
@@ -920,8 +890,8 @@ static int _nfs4_pnfs_v3_ds_connect(struct nfs_server *mds_srv,
 		    xprtsec_policy != RPC_XPRTSEC_NONE)
 			ds_proto = XPRT_TRANSPORT_TCP_TLS;
 
-		clp = get_v3_ds_connect(mds_srv, &da->da_addr, da->da_addrlen,
-					ds_proto, timeo, retrans, nconnect);
+		clp = nfs3_set_ds_client(mds_srv, &da->da_addr, da->da_addrlen,
+					 ds_proto, timeo, retrans, nconnect);
 		if (IS_ERR(clp))
 			continue;
 		clp->cl_rpcclient->cl_softerr = 0;
