@@ -133,6 +133,17 @@ LAST_PRESENT_CPU=$(cat /sys/devices/system/cpu/present | sed -e "s/.*[,-]//")
 [[ -n "$FIRST_NOHZ_FULL_CPU" && "$FIRST_NOHZ_FULL_CPU" = 8 &&
    "$LAST_NOHZ_FULL_CPU" = $LAST_PRESENT_CPU ]] && RUN_NOHZ_FULL_TESTS=1
 
+# The isolcpus domain test matrix assumes that the boot domain
+# housekeeping CPUs are exactly 0-9, i.e. an
+# "isolcpus=domain,10-<last>" boot.
+RUN_ISOLCPUS_DOMAIN_TESTS=
+if grep -q "isolcpus=.*domain" /proc/cmdline 2>/dev/null &&
+	[[ -z "$(cat /sys/devices/system/cpu/nohz_full 2>/dev/null)" ]]
+then
+	[[ "$(cat /sys/devices/system/cpu/isolated)" = "10-$LAST_PRESENT_CPU" ]] &&
+		RUN_ISOLCPUS_DOMAIN_TESTS=1
+fi
+
 #
 # If isolated CPUs have been reserved at boot time (as shown in
 # /sys/devices/system/cpu/isolated), these isolated CPUs should be outside of
@@ -600,6 +611,24 @@ ISOLCPUS_TEST_MATRIX=(
 
 	# Growing cpus.exclusive must not revive it either
 	" CX1-2,I:X1,I:P1 . .      .     X1,2,I  .      .      .     0 A1:1-2,I|XA1:1-2,I A1:P-1 ."
+)
+
+# Test matrix to be run when the system is booted with
+# "isolcpus=domain,10-<last>" so that CPUs 0-9 are the boot domain
+# housekeeping CPUs.
+ISOLCPUS_DOMAIN_TEST_MATRIX=(
+	#  old-A1 old-A2 old-A3 old-B1 new-A1 new-A2 new-A3 new-B1 fail ECPUs Pstate ISOLCPUS
+	#  ------ ------ ------ ------ ------ ------ ------ ------ ---- ----- ------ --------
+	# Using all the boot domain housekeeping CPUs in an isolated
+	# partition is not allowed
+	" C0-9      .      .      .     P2      .      .      .     0 A1:0-9  A1:P-2  ."
+
+	# Replacing some of the boot domain housekeeping CPUs with other
+	# ones in a single update is allowed
+	" C2-9:P2   .      .      .    C0-4     .      .      .     0 A1:0-4  A1:P2   0-4"
+
+	# Taking over the last housekeeping CPU by an update is not allowed
+	" C0-8:P2   .      .      .    C0-9     .      .      .     0 A1:0-9  A1:P-2  ."
 )
 
 # Test matrix to be run when boot time nohz_full CPUs cover all CPUs except CPUs 0-7
@@ -1472,6 +1501,7 @@ test_inotify()
 run_state_test TEST_MATRIX
 run_remote_state_test REMOTE_TEST_MATRIX
 TEST_ISOLCPUS=1 run_state_test ISOLCPUS_TEST_MATRIX
+[[ -n "$RUN_ISOLCPUS_DOMAIN_TESTS" ]] && run_state_test ISOLCPUS_DOMAIN_TEST_MATRIX
 [[ -n "$RUN_NOHZ_FULL_TESTS" ]] && run_state_test NOHZ_FULL_TEST_MATRIX
 test_isolated
 test_boot_isolated

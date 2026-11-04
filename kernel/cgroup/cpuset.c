@@ -1404,6 +1404,42 @@ static bool prstate_housekeeping_conflict(int new_prs, int parent_prs,
 		del_cpus = NULL;
 
 	/*
+	 * With boot time domain isolation (isolcpus= with the domain flag),
+	 * the CPUs that are not isolated at boot become the boot domain
+	 * housekeeping CPUs. An isolated partition must not take over all
+	 * of them. Otherwise housekeeping_update() will fail later when
+	 * the isolated CPUs are handed over, leaving the sched domains in
+	 * an inconsistent state. This case isn't covered by the 2nd check
+	 * below which requires nohz_full to be enabled.
+	 */
+	if (!housekeeping_enabled(HK_TYPE_KERNEL_NOISE) &&
+	    housekeeping_enabled(HK_TYPE_DOMAIN_BOOT) && (new_prs == PRS_ISOLATED)) {
+		cpumask_var_t boot_hk_cpus;
+
+		if (!alloc_cpumask_var(&boot_hk_cpus, GFP_KERNEL))
+			return true;
+
+		/*
+		 * Compute the isolated CPUs after this update: the CPUs
+		 * released by it (@del_cpus) leave the isolated set and
+		 * become available to the boot domain again, unless they
+		 * are returned to an isolated parent instead.
+		 */
+		if (del_cpus && parent_prs != PRS_ISOLATED)
+			cpumask_andnot(boot_hk_cpus, isolated_cpus, del_cpus);
+		else
+			cpumask_copy(boot_hk_cpus, isolated_cpus);
+		cpumask_andnot(boot_hk_cpus,
+			       housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT),
+			       boot_hk_cpus);
+		cpumask_andnot(boot_hk_cpus, boot_hk_cpus, new_cpus);
+		res = !cpumask_intersects(boot_hk_cpus, cpu_active_mask);
+		free_cpumask_var(boot_hk_cpus);
+		if (res)
+			return true;
+	}
+
+	/*
 	 * Exit 2nd check early and return false if
 	 * 1) there is no boot time isolated nohz_full CPU
 	 * 2) parent and child has the same partition state
