@@ -106,6 +106,7 @@
 		compatible = "nxp,pcf8563";
 		reg = <0x51>;
 		wakeup-source;
+		linux,wakeup-states = "s2idle";
 	};
 };
 
@@ -141,4 +142,8 @@
 &usb {
 	phys = <&usb2_phy0>, <&usb2_phy1>;
 	phy-names = "usb2-phy0", "usb2-phy1";
+};
+
+&vrtc {
+	linux,wakeup-states = "deep";
 };
