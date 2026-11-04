@@ -1208,8 +1208,10 @@ static int ti_csi2rx_sd_enable_streams(struct v4l2_subdev *sd,
 	spin_unlock_irqrestore(&dma->lock, flags);
 
 	remote_pad = media_entity_remote_source_pad_unique(&csi->subdev.entity);
-	if (IS_ERR(remote_pad))
-		return PTR_ERR(remote_pad);
+	if (IS_ERR(remote_pad)) {
+		ret = PTR_ERR(remote_pad);
+		goto err_dma;
+	}
 	sink_streams = v4l2_subdev_state_xlate_streams(state, pad,
 						       TI_CSI2RX_PAD_SINK,
 						       &streams_mask);
@@ -1217,11 +1219,19 @@ static int ti_csi2rx_sd_enable_streams(struct v4l2_subdev *sd,
 	ret = v4l2_subdev_enable_streams(csi->source, remote_pad->index,
 					 sink_streams);
 	if (ret)
-		return ret;
+		goto err_dma;
 
 	csi->enable_count++;
 
 	return 0;
+
+err_dma:
+	ti_csi2rx_stop_dma(ctx);
+	writel(0, csi->shim + SHIM_DMACNTX(ctx->idx));
+	if (!csi->enable_count)
+		writel(0, csi->shim + SHIM_CNTL);
+
+	return ret;
 }
 
 static int ti_csi2rx_sd_disable_streams(struct v4l2_subdev *sd,
