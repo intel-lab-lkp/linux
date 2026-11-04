@@ -1629,12 +1629,31 @@ int btrfs_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
 		ret = btrfs_wait_ordered_range(inode, start, len);
 		clear_bit(BTRFS_INODE_COW_WRITE_ERROR, &inode->runtime_flags);
 	} else {
+		struct btrfs_ordered_extent *ordered;
+
 		/*
 		 * Get our ordered extents as soon as possible to avoid doing
 		 * checksum lookups in the csum tree, and use instead the
 		 * checksums attached to the ordered extents.
 		 */
 		btrfs_get_ordered_extents_for_logging(inode, &ctx.ordered_extents);
+
+		/*
+		 * Encoded writes don't mark any folio of the inode as writeback,
+		 * thus the fdatawait below can't wait for them.  Wait for them
+		 * explicitly, so that their data is on disk and their checksums
+		 * are fully generated before we log them.
+		 */
+		list_for_each_entry(ordered, &ctx.ordered_extents, log_list) {
+			if (test_bit(BTRFS_ORDERED_ENCODED, &ordered->flags)) {
+				btrfs_start_ordered_extent(ordered);
+				if (test_bit(BTRFS_ORDERED_IOERR, &ordered->flags)) {
+					ret = -EIO;
+					goto out_release_extents;
+				}
+			}
+		}
+
 		ret = filemap_fdatawait_range(inode->vfs_inode.i_mapping, start, end);
 		if (ret)
 			goto out_release_extents;
