@@ -2899,7 +2899,7 @@ again:
 				rbd_obj_zero_range(obj_req, *result,
 						obj_req->ex.oe_len - *result);
 			else
-				rbd_assert(*result == obj_req->ex.oe_len);
+				WARN_ON_ONCE(*result != obj_req->ex.oe_len);
 			*result = 0;
 		}
 		return true;
