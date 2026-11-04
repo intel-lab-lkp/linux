@@ -839,7 +839,7 @@ int msm_csiphy_subdev_init(struct camss *camss, u8 port)
 	csiphy->id = res->csiphy.id;
 	csiphy->res = &res->csiphy;
 
-	snprintf(csiphy->name, ARRAY_SIZE(csiphy->name), "csi%d", csiphy->id);
+	snprintf(csiphy->name, ARRAY_SIZE(csiphy->name), "csiphy%d", csiphy->id);
 
 	return 0;
 
