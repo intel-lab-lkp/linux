@@ -421,7 +421,11 @@ dtb-$(CONFIG_SOC_IMX6UL) += \
 	imx6ull-var-som-concerto-full.dtb \
 	imx6ulz-14x14-evk.dtb \
 	imx6ulz-bsh-smm-m2.dtb \
+	imx6ulz-bsh-smm-m2-ws13506-ads7846.dtb \
 	imx6ulz-bsh-smm-m2b.dtb
+imx6ulz-bsh-smm-m2-ws13506-ads7846-dtbs := \
+	imx6ulz-bsh-smm-m2.dtb \
+	imx6ulz-bsh-smm-m2-ws13506-ads7846.dtbo
 
 imx7d-colibri-emmc-aster-panel-cap-touch-7inch-parallel-dtbs := \
 	imx7d-colibri-emmc-aster.dtb \
