@@ -695,6 +695,34 @@ static noinline void update_existing_head_ref(struct btrfs_trans_handle *trans,
 		existing->owning_root = update->owning_root;
 
 		/*
+		 * The extent may have been reallocated with a different
+		 * size before its delayed refs were processed.  The csum
+		 * reservation was made for the old size (see
+		 * add_delayed_ref_head()), so adjust the accounting to the
+		 * new size here; otherwise the release done when
+		 * total_ref_mod turns non-negative below releases less than
+		 * what was reserved and delayed_refs_rsv leaks the
+		 * difference.
+		 */
+		if (existing->is_data && existing->total_ref_mod < 0 &&
+		    existing->num_bytes != update->num_bytes) {
+			u64 old_leaves = btrfs_csum_bytes_to_leaves(fs_info,
+							   existing->num_bytes);
+			u64 new_leaves = btrfs_csum_bytes_to_leaves(fs_info,
+							    update->num_bytes);
+
+			if (new_leaves < old_leaves)
+				btrfs_delayed_refs_rsv_release(fs_info, 0,
+						old_leaves - new_leaves);
+			else if (new_leaves > old_leaves)
+				trans->delayed_ref_csum_deletions +=
+					new_leaves - old_leaves;
+
+			delayed_refs->pending_csums += update->num_bytes;
+			delayed_refs->pending_csums -= existing->num_bytes;
+		}
+
+		/*
 		 * update the num_bytes so we make sure the accounting
 		 * is done correctly
 		 */
