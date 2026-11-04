@@ -17,4 +17,8 @@ endif
 
 include ../lib.mk
 
+else
+nothing:
+.PHONY: all clean run_tests install
+.SILENT:
 endif
