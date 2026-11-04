@@ -40,6 +40,7 @@
 /* flags for cifs_reopen_file() */
 #define CIFS_REOPEN_BOUND	BIT(0)	/* caller bounds the retries */
 #define CIFS_REOPEN_REPLAY	BIT(1)	/* replay: reuse GUID + REPLAY op */
+#define CIFS_REOPEN_NOWAIT	BIT(2)	/* fail fast, skip reconnect wait */
 
 static int cifs_reopen_file(struct cifsFileInfo *cfile, bool can_flush,
 			    unsigned int flags);
@@ -176,6 +177,8 @@ static int cifs_reopen_file_retry(struct cifsFileInfo *cfile, bool can_flush,
 			return -EIO;
 		if (retrying)
 			flags |= CIFS_REOPEN_REPLAY;
+		if (writeback)
+			flags |= CIFS_REOPEN_NOWAIT;
 		reconnects = cifs_ses_reconnects(ses);
 		rc = cifs_reopen_file(cfile, can_flush, flags);
 		retrying = true;
@@ -1656,6 +1659,7 @@ retry_open:
 		.reconnect = true,
 		.no_replay = !!(flags & CIFS_REOPEN_BOUND),
 		.replay = !!(flags & CIFS_REOPEN_REPLAY),
+		.no_reconnect_wait = !!(flags & CIFS_REOPEN_NOWAIT),
 	};
 
 	/*
