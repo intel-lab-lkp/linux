@@ -1682,6 +1682,90 @@ xfs_falloc_allocate_range(
 		 FALLOC_FL_ZERO_RANGE |	FALLOC_FL_INSERT_RANGE |	\
 		 FALLOC_FL_UNSHARE_RANGE | FALLOC_FL_WRITE_ZEROES)
 
+/*
+ * Aligned punches do not change the file size or zero partial
+ * blocks.  Exclude only the range that cache invalidation can touch, while
+ * retaining the shared IOLOCK to exclude truncate and buffered writes.
+ */
+STATIC bool
+xfs_file_punch_hole_range(
+	struct file		*file,
+	loff_t			offset,
+	loff_t			len,
+	long			*result)
+{
+	struct inode		*inode = file_inode(file);
+	struct xfs_inode	*ip = XFS_I(inode);
+	struct inode_dio_drain	*drain;
+	loff_t			rounding, start, last;
+	unsigned int		inode_flags = READ_ONCE(inode->i_flags);
+	unsigned int		iolock = XFS_IOLOCK_SHARED;
+	bool			handled = false;
+	int			error;
+
+	/*
+	 * Avoid drain allocation and serialization for obvious fallbacks.
+	 * Only data-device files qualify, so check alignment to the filesystem
+	 * block size. Recheck mutable inode state after acquiring IOLOCK.
+	 */
+	if ((inode_flags & S_DAX) || !(inode_flags & S_NOSEC) ||
+	    (READ_ONCE(ip->i_diflags) & XFS_DIFLAG_REALTIME) ||
+	    (READ_ONCE(ip->i_flags) & XFS_IREMAPPING) ||
+	    !IS_ALIGNED(offset | len, i_blocksize(inode)))
+		return false;
+
+	drain = inode_dio_drain_get(&ip->i_dio_drain);
+	if (IS_ERR(drain)) {
+		*result = PTR_ERR(drain);
+		return true;
+	}
+	mutex_lock(&drain->lock);
+	xfs_ilock(ip, iolock);
+	if (IS_DAX(inode) || XFS_IS_REALTIME_INODE(ip) || !IS_NOSEC(inode) ||
+	    xfs_iflags_test(ip, XFS_IREMAPPING) ||
+	    !xfs_is_falloc_aligned(ip, offset, len))
+		goto out_unlock;
+
+	rounding = max_t(loff_t, xfs_inode_alloc_unitsize(ip), PAGE_SIZE);
+	/* The invalidation range must remain representable even beyond EOF. */
+	if (offset + len > rounddown_64(LLONG_MAX, rounding))
+		goto out_unlock;
+	start = rounddown_64(offset, rounding);
+	last = roundup_64(offset + len, rounding) - 1;
+
+	/* Fall back to the exclusive path if breaking a layout would block or fail. */
+	if (break_layout(inode, false))
+		goto out_unlock;
+
+	handled = true;
+	/*
+	 * IS_NOSEC was checked under shared IOLOCK, which excludes chmod and
+	 * security xattr changes that could clear S_NOSEC. file_modified() can
+	 * update timestamps without stripping privileges under shared IOLOCK.
+	 */
+	error = file_modified(file);
+	if (error)
+		goto out_result;
+
+	/* DIO can fault in a buffer from this file. Drain before MMAPLOCK. */
+	error = inode_dio_drain_start(inode, drain, start, last);
+	if (error)
+		goto out_result;
+	inode_dio_drain_wait(inode, drain);
+	xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
+	error = xfs_free_file_space(ip, offset, len, NULL);
+	if (!error && xfs_file_sync_writes(file))
+		error = xfs_log_force_inode(ip);
+	xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
+	inode_dio_drain_finish(inode, drain);
+out_result:
+	*result = error;
+out_unlock:
+	xfs_iunlock(ip, iolock);
+	mutex_unlock(&drain->lock);
+	return handled;
+}
+
 STATIC long
 __xfs_file_fallocate(
 	struct file		*file,
@@ -1694,6 +1778,10 @@ __xfs_file_fallocate(
 	struct xfs_inode	*ip = XFS_I(inode);
 	long			error;
 	uint			iolock = XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL;
+
+	if (mode == (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE) &&
+	    xfs_file_punch_hole_range(file, offset, len, &error))
+		return error;
 
 	xfs_ilock(ip, iolock);
 	error = xfs_break_layouts(inode, &iolock, BREAK_UNMAP);
