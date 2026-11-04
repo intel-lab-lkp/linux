@@ -6060,6 +6060,14 @@ regulator_register(struct device *dev,
 		goto rinse;
 	}
 
+	if (regulator_desc->vsel_reg_oversize) {
+		if (regmap_get_val_bytes(cfg->regmap) != 1 ||
+		    regulator_desc->vsel_reg == regulator_desc->vsel_range_reg) {
+			ret = -EINVAL;
+			goto rinse;
+		}
+	}
+
 	rdev = kzalloc_obj(struct regulator_dev);
 	if (rdev == NULL) {
 		ret = -ENOMEM;
