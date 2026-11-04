@@ -445,6 +445,7 @@ As of kernel 2.6.22, the following members are defined:
 				    struct dentry *dentry, struct file_kattr *fa);
 		int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);
 	        struct offset_ctx *(*get_offset_ctx)(struct inode *inode);
+		void (*dio_drain_complete)(struct inode *inode);
 	};
 
 Again, all methods are called without any locks being held, unless
@@ -633,6 +634,46 @@ otherwise noted.
 	called to get the offset context for a directory inode. A
         filesystem must define this operation to use
         simple_offset_dir_operations.
+
+``dio_drain_complete``
+	called by inode_dio_end_generation() when a direct I/O request
+	from the old generation completes while a drain is active.
+	Filesystems that use inode_dio_drain_start() must implement this
+	method to look up their private struct inode_dio_drain pointer
+	(allocated via inode_dio_drain_get() and retained until inode
+	reclamation) and pass it to inode_dio_drain_complete(). Because
+	a drain may be started while earlier requests are already in
+	flight, the method must locate the drain state from the inode
+	itself rather than from per-request submission state. May be
+	called in interrupt context and must not sleep.
+
+	inode_dio_drain_start() returns -EOPNOTSUPP without changing drain
+	state if this method is absent. Callers must check for success
+	before waiting for or finishing the drain.
+
+	Drain operations serialize with the drain mutex, then hold i_rwsem
+	shared to exclude truncate and buffered writes. Never wait for the
+	drain mutex while holding i_rwsem: its owner may need to drop shared
+	i_rwsem and reacquire it exclusively during write checks. See the
+	deadlock example in Documentation/filesystems/locking.rst.
+
+	Every DIO admission must use inode_dio_try_begin() to register
+	provisionally with a fully ordered atomic increment before reading the
+	range snapshot and preparing or submitting I/O. A failed admission
+	withdraws its token with generation-aware completion accounting before
+	returning. The caller must drop its submission lock before waiting for
+	the exclusion to clear, then reacquire the lock and recheck the request.
+
+	inode_dio_drain_start() publishes both copies of a seqcount_latch_t
+	range snapshot before the fully ordered generation flip and DIO count
+	snapshot. Earlier registrations belong to the finite old cohort;
+	later registrations observe the exclusion or a later snapshot.
+	Nonoverlapping new-generation I/O can proceed without extending the
+	old cohort. Readers only load and validate scalar snapshots, and do
+	not acquire the drain mutex, including on PREEMPT_RT. The lazy drain
+	allocation is acquired through its published pointer and lives until
+	inode reclaim. inode_dio_drain_finish() publishes an inactive snapshot
+	and wakes blocked admissions. Range reuse requires no RCU grace period.
 
 The Address Space Object
 ========================
