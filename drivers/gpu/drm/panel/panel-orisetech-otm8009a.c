@@ -281,11 +281,15 @@ static int otm8009a_prepare(struct drm_panel *panel)
 
 	ret = otm8009a_init_sequence(ctx);
 	if (ret)
-		return ret;
+		goto disable_supply;
 
 	ctx->prepared = true;
 
 	return 0;
+
+disable_supply:
+	regulator_disable(ctx->supply);
+	return ret;
 }
 
 static int otm8009a_enable(struct drm_panel *panel)
