@@ -307,9 +307,40 @@ static void wake_ses_waiters(struct cifs_ses *ses)
 	}
 }
 
+/*
+ * While a forced unmount tears a superblock down, keep its tcons from
+ * reconnecting or replaying so the teardown (flushing close and oplock work,
+ * sending the tree disconnect) can't hang on a server that is gone.  It is a
+ * count, not a flag, so a tcon shared with another mount only has its retries
+ * suppressed for the duration of this teardown.
+ */
+static void cifs_set_tcon_dying(struct cifs_sb_info *cifs_sb, bool dying)
+{
+	struct cifs_tcon *master = cifs_sb_master_tcon(cifs_sb);
+	struct cifs_tcon *tcon;
+	struct rb_node *node;
+
+	spin_lock(&cifs_sb->tlink_tree_lock);
+	for (node = rb_first(&cifs_sb->tlink_tree); node; node = rb_next(node)) {
+		tcon = tlink_tcon(rb_entry(node, struct tcon_link, tl_rbnode));
+		if (IS_ERR_OR_NULL(tcon))
+			continue;
+		if (dying)
+			atomic_inc(&tcon->dying);
+		else
+			atomic_dec(&tcon->dying);
+	}
+	spin_unlock(&cifs_sb->tlink_tree_lock);
+
+	/* kick anyone already blocked in cifs_wait_for_server_reconnect() */
+	if (dying && !IS_ERR_OR_NULL(master) && master->ses)
+		wake_ses_waiters(master->ses);
+}
+
 static void cifs_kill_sb(struct super_block *sb)
 {
 	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
+	bool force = atomic_read(&cifs_sb->umount_aborts);
 
 	/*
 	 * Reaching here after a umount -f means the mount is going away for
@@ -317,7 +348,7 @@ static void cifs_kill_sb(struct super_block *sb)
 	 * writeback to a server that is gone) rather than looping forever on
 	 * a hard mount and hanging the teardown below.
 	 */
-	if (atomic_read(&cifs_sb->umount_aborts))
+	if (force)
 		WRITE_ONCE(cifs_sb->exiting, true);
 
 	/*
@@ -325,6 +356,9 @@ static void cifs_kill_sb(struct super_block *sb)
 	 * and close all deferred file handles before we kill the sb.
 	 */
 	if (cifs_sb->root) {
+		if (force)
+			cifs_set_tcon_dying(cifs_sb, true);
+
 		close_all_cached_dirs(cifs_sb);
 		cifs_close_all_deferred_files_sb(cifs_sb);
 
@@ -344,6 +378,9 @@ static void cifs_kill_sb(struct super_block *sb)
 			       !atomic_read(&cifs_sb->outstanding_rreq));
 		flush_workqueue(serverclose_wq);
 		flush_workqueue(fileinfo_put_wq);
+
+		if (force)
+			cifs_set_tcon_dying(cifs_sb, false);
 
 		/* finally release root dentry */
 		dput(cifs_sb->root);

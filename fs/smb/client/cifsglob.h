@@ -1197,6 +1197,7 @@ struct cifs_tcon {
 	int debug_id;		/* Debugging for tracing */
 	int tc_count;
 	atomic_t umount_aborts;	/* nr of umount -f attempts */
+	atomic_t dying;		/* umount -f teardown: stop reconnecting/replaying */
 	struct list_head rlist; /* reconnect list */
 	spinlock_t tc_lock;  /* protect anything here that is not protected */
 	atomic_t num_local_opens;  /* num of all opens including disconnected */
@@ -2387,7 +2388,8 @@ static inline void cifs_reset_oplock(struct cifsInodeInfo *cinode)
 
 static inline bool cifs_tcon_retry(struct cifs_tcon *tcon, int aborts)
 {
-	return tcon->retry && atomic_read(&tcon->umount_aborts) == aborts;
+	return tcon->retry && atomic_read(&tcon->umount_aborts) == aborts &&
+	       !atomic_read(&tcon->dying);
 }
 
 static inline bool cifs_forced_shutdown(const struct cifs_sb_info *sbi)
