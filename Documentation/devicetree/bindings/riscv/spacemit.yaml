@@ -35,6 +35,7 @@ properties:
       - items:
           - enum:
               - deepcomputing,fml13v05
+              - spacemit,k3-bs01dcma
               - spacemit,k3-pico-itx
           - const: spacemit,k3
       - items:
