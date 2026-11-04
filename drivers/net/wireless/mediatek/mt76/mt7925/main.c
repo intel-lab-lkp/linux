@@ -2057,11 +2057,51 @@ mt7925_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt792x_bss_conf *mconf = &mvif->bss_conf;
+	bool roc_taken = false;
+	u32 hold_time;
 	int err;
 
 	mt792x_mutex_acquire(dev);
 
-	err = mt7925_mcu_add_bss_info(&dev->phy, mvif->bss_conf.mt76.ctx,
+	/* Mirror the STA JOIN channel-grant handshake for a GO/AP coming up.
+	 * mt7925_mac_link_bss_add() leaves mconf->mt76.band_idx at 0xff (auto)
+	 * and mt7925_mcu_roc_iter() - reached only from a ROC grant event - is
+	 * the ONLY writer of it. A GO had no ROC at all, so the BSS_INFO_BASIC
+	 * below always carried band_idx=0xff: the host never learned which DBDC
+	 * band the FW parked the GO on, TXD1 TGID stayed FW-auto, and the
+	 * host-built IEs could end up describing a different channel than the
+	 * one the radio actually ended up on.
+	 *
+	 * The request type is GO_START_BSS, not JOIN: CNM treats
+	 * GO_START_BSS as the BSS-owning request, so it is allowed to
+	 * create a new channel context rather than only joining an
+	 * existing one.
+	 */
+	if (mconf->mt76.ctx) {
+		hold_time = vif->p2p ? MT7925_P2P_CHNL_HOLD_TIME_MS :
+				       MT7925_SAP_CHNL_HOLD_TIME_MS;
+
+		err = mt7925_set_roc(mvif->phy, mconf, mconf->mt76.ctx->def.chan,
+				     hold_time, MT7925_ROC_REQ_GO_START_BSS);
+
+		/* FW that predates the GO_START_BSS reqtype rejects the ACQUIRE
+		 * outright. JOIN is understood by every branch and produces the
+		 * same band_idx update, so fall back to it once. -EBUSY and
+		 * -ETIMEDOUT mean the command itself WAS accepted (another ROC
+		 * holds the flag / CNM never granted), so do not burn a second
+		 * 4s wait on those.
+		 */
+		if (err < 0 && err != -EBUSY && err != -ETIMEDOUT)
+			err = mt7925_set_roc(mvif->phy, mconf,
+					     mconf->mt76.ctx->def.chan,
+					     hold_time, MT7925_ROC_REQ_JOIN);
+
+		if (!err)
+			roc_taken = true;
+	}
+
+	err = mt7925_mcu_add_bss_info(&dev->phy, mconf->mt76.ctx,
 				      link_conf, NULL, true);
 	if (err)
 		goto out;
@@ -2075,6 +2115,14 @@ mt7925_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				    MT76_STA_INFO_STATE_NONE, NULL);
 out:
 	mt792x_mutex_release(dev);
+
+	/* Release the grant now that the BSS is programmed. The GO keeps its
+	 * channel through the BSS_INFO RLM TLV, not through the ROC, and the FW
+	 * CNM arms a band-abort watchdog on GRANTED that asserts if the host
+	 * never sends the abort. Also covers the error paths above.
+	 */
+	if (roc_taken)
+		mt7925_abort_roc(mvif->phy, mconf);
 
 	return err;
 }
@@ -2163,8 +2211,10 @@ mt7925_change_chanctx(struct ieee80211_hw *hw,
 			struct ieee80211_bss_conf *link_conf;
 
 			link_conf = mt792x_vif_to_bss_conf(vif, mconf->link_id);
-			mt7925_mcu_set_chctx(mvif->phy->mt76, &mconf->mt76,
-					     link_conf, ctx);
+
+			if (mt7925_p2p_chanctx_bss_programmed(vif, link_conf))
+				mt7925_mcu_set_chctx(mvif->phy->mt76, &mconf->mt76,
+						     link_conf, ctx);
 
 			if (changed & IEEE80211_CHANCTX_CHANGE_PUNCTURING)
 				mt7925_mcu_set_eht_pp(mvif->phy->mt76, &mconf->mt76,
@@ -2192,6 +2242,15 @@ static void mt7925_mgd_prepare_tx(struct ieee80211_hw *hw,
 	 */
 	if (info->was_assoc)
 		return;
+
+	/* P2P GC join: hold the channel for
+	 * MT7925_P2P_GC_JOIN_CH_REQ_INTERVAL_MS (4s) instead of the 1s
+	 * mac80211 default, because a GO is only listening on its operating
+	 * channel part of the time and the whole auth/assoc exchange has to
+	 * fit inside one grant.
+	 */
+	if (!info->duration && vif->p2p)
+		duration = MT7925_P2P_GC_JOIN_CH_REQ_INTERVAL_MS;
 
 	mt792x_mutex_acquire(dev);
 	mt7925_set_roc(mvif->phy, &mvif->bss_conf,

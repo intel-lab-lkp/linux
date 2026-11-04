@@ -73,14 +73,24 @@ enum mt7925_fw_chan_width {
 	MT7925_CW_320MHZ,
 };
 
+/* Channel-privilege request types. The values are part of the FW CNM
+ * interface (CH_REQ_TYPE_*), so do not renumber.
+ */
 enum mt7925_roc_req {
-	MT7925_ROC_REQ_JOIN,
-	MT7925_ROC_REQ_ROC,
-	MT7925_ROC_REQ_SUB_LINK,
+	MT7925_ROC_REQ_JOIN,			/* CH_REQ_TYPE_JOIN */
+	MT7925_ROC_REQ_ROC,			/* CH_REQ_TYPE_ROC */
+	MT7925_ROC_REQ_OFFCHNL_TX = 2,		/* CH_REQ_TYPE_OFFCHNL_TX */
+	MT7925_ROC_REQ_GO_START_BSS = 3,	/* CH_REQ_TYPE_GO_START_BSS */
+	MT7925_ROC_REQ_DFS_CAC = 4,		/* CH_REQ_TYPE_DFS_CAC */
 	MT7925_ROC_REQ_MLSR_AG = 10,
 	MT7925_ROC_REQ_MLSR_AA,
 	MT7925_ROC_REQ_NUM
 };
+
+/* CNM channel-privilege hold times, per role. */
+#define MT7925_SAP_CHNL_HOLD_TIME_MS		200	/* SAP_CHNL_HOLD_TIME_MS */
+#define MT7925_P2P_CHNL_HOLD_TIME_MS		3000	/* P2P_CHNL_HOLD_TIME_MS */
+#define MT7925_P2P_GC_JOIN_CH_REQ_INTERVAL_MS	4000	/* P2P_GC_JOIN_CH_REQUEST_INTERVAL */
 
 enum {
 	UNI_EVENT_ROC_GRANT = 0,

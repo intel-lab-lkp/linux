@@ -242,6 +242,7 @@ struct mt792x_phy {
 	wait_queue_head_t roc_wait;
 	u8 roc_token_id;
 	bool roc_grant;
+	bool roc_is_mlo;
 };
 
 struct mt792x_irq_map {
