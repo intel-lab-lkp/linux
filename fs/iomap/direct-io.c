@@ -13,6 +13,9 @@
 #include <linux/init.h>
 #include "internal.h"
 #include "trace.h"
+#if IS_ENABLED(CONFIG_DIO_DRAIN_KUNIT_TEST)
+#include <kunit/static_stub.h>
+#endif
 
 #include "../internal.h"
 
@@ -674,6 +677,21 @@ static int iomap_dio_iter(struct iomap_iter *iter, struct iomap_dio *dio)
 	}
 }
 
+#if IS_ENABLED(CONFIG_DIO_DRAIN_KUNIT_TEST)
+/* Fault injection is scoped to the task running the ownership test. */
+struct iomap_dio *iomap_dio_alloc(void)
+{
+	KUNIT_STATIC_STUB_REDIRECT(iomap_dio_alloc);
+	return kmalloc_obj(struct iomap_dio);
+}
+EXPORT_SYMBOL_GPL(iomap_dio_alloc);
+#else
+static inline struct iomap_dio *iomap_dio_alloc(void)
+{
+	return kmalloc_obj(struct iomap_dio);
+}
+#endif
+
 /*
  * iomap_dio_rw() always completes O_[D]SYNC writes regardless of whether the IO
  * is being issued as AIO or not.  This allows us to optimise pure data writes
@@ -726,7 +744,7 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 	if (!iomi.len)
 		goto out_account;
 
-	dio = kmalloc_obj(*dio);
+	dio = iomap_dio_alloc();
 	if (!dio) {
 		ret = -ENOMEM;
 		goto out_account;
