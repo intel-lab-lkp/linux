@@ -294,6 +294,7 @@ static void anx6345_poweron(struct anx6345 *anx6345)
 	if (err) {
 		DRM_ERROR("Failed to enable dvdd25 regulator: %d\n",
 			  err);
+		regulator_disable(anx6345->dvdd12);
 		return;
 	}
 
