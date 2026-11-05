@@ -573,8 +573,8 @@ static void update_syscall_orig_x0_after_ptrace(struct task_struct *target)
 	if (regs->syscallno == NO_SYSCALL)
 		return;
 
-	/* We should only be called when target is in a ptrace stop */
-	if (WARN_ON_ONCE(!info))
+	/* Non-seized group-stops do not provide siginfo (see do_jobctl_trap()). */
+	if (!info)
 		return;
 
 	/*
