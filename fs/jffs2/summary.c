@@ -864,8 +864,17 @@ int jffs2_sum_write_sumnode(struct jffs2_sb_info *c)
 		goto out;
 
 	if (!c->summary->sum_num || !c->summary->sum_list_head) {
-		JFFS2_WARNING("Empty summary info!!!\n");
-		BUG();
+		/* Nothing was written into this block since it became the
+		 * nextblock, e.g. when the first write after mounting does
+		 * not fit into the remaining space of the block. There is no
+		 * summary information to write out, disable summary
+		 * collection for this block and let the caller fall back to
+		 * the non-summary path.
+		 */
+		dbg_summary("empty summary info for jeb at 0x%08x\n",
+			    jeb->offset);
+		jffs2_sum_disable_collecting(c->summary);
+		goto out;
 	}
 
 	datasize = c->summary->sum_size + sizeof(struct jffs2_sum_marker);
