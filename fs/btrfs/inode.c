@@ -10044,6 +10044,12 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 		ret = PTR_ERR(ordered);
 		goto out_free_reserved;
 	}
+	/*
+	 * fsync() of the inode can not go through fast path, as there is no
+	 * dirty/writeback folio in the page cache for fsync() to wait.
+	 * So fast sync can return without waiting for the data to reach disks.
+	 */
+	btrfs_set_inode_full_sync(inode);
 	btrfs_dec_block_group_reservations(fs_info, ins.objectid);
 
 	if (start + encoded->len > inode->vfs_inode.i_size)
