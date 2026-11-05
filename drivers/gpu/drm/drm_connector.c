@@ -2641,6 +2641,20 @@ EXPORT_SYMBOL(drm_mode_create_scaling_mode_property);
  *	numerator/denominator pair of a frame rate to set as the maximum VRR
  *	target rate. If :ref:`VRR_MAX_NUMERATOR <VRR-MAX-NUMERATOR>` is not
  *	zero, it must be non-zero.
+ *
+ * "vrr_display_min":
+ *	Optional &drm_connector property that expresses the lowest integer
+ *	frame rate in Hertz that the display can achieve in the current mode
+ *	with VRR. It is highly likely the display can represent rational rates
+ *	below this value (e.g. 24/1.001), which an atomic test commit with the
+ *	limiters set appropriately will reveal. This minimum is assuming
+ *	non-constant frame intervals, i.e. does not consider features like
+ *	CinemaVRR for HDMI.
+ *
+ * "vrr_display_max":
+ *	Optional &drm_connector property that expresses the highest integer
+ *	frame rate in Hertz that the display can achieve in the current mode
+ *	with VRR.
  */
 
 /**
@@ -2736,6 +2750,59 @@ int drm_connector_attach_vrr_display_mode_property(struct drm_connector *connect
 	return 0;
 }
 EXPORT_SYMBOL(drm_connector_attach_vrr_display_mode_property);
+
+/**
+ * drm_connector_attach_vrr_display_limits_properties - creates and attaches VRR
+ * display limit properties
+ * @connector: pointer to the &struct drm_connector to attach the properties to
+ *
+ * Creates and attaches the "vrr_display_min" and "vrr_display_max" properties
+ * on @connector. Will either create and attach both, or on failure, neither,
+ * but never just one of the two, unless a connector with just one of the two
+ * already created is passed in.
+ *
+ * Returns:
+ * Zero on success, negative errno on failure
+ */
+int drm_connector_attach_vrr_display_limits_properties(
+	struct drm_connector *connector)
+{
+	struct drm_device *dev = connector->dev;
+	struct drm_property *min_p = NULL, *max_p = NULL;
+
+	if (!connector->vrr_display_min_property) {
+		min_p = drm_property_create_range(dev, DRM_MODE_PROP_IMMUTABLE,
+						  "vrr_display_min", 0, U16_MAX);
+
+		if (!min_p)
+			return -ENOMEM;
+	}
+
+	if (!connector->vrr_display_max_property) {
+		max_p = drm_property_create_range(dev, DRM_MODE_PROP_IMMUTABLE,
+						  "vrr_display_max", 0, U16_MAX);
+
+		if (!max_p) {
+			if (min_p)
+				drm_property_destroy(dev, min_p);
+
+			return -ENOMEM;
+		}
+	}
+
+	if (min_p) {
+		connector->vrr_display_min_property = min_p;
+		drm_object_attach_property(&connector->base, min_p, 0);
+	}
+
+	if (max_p) {
+		connector->vrr_display_max_property = max_p;
+		drm_object_attach_property(&connector->base, max_p, 0);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_attach_vrr_display_limits_properties);
 
 /**
  * drm_connector_attach_scaling_mode_property - attach atomic scaling mode property

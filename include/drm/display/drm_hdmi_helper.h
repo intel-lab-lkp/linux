@@ -50,4 +50,7 @@ int
 drm_connector_hdmi_sync_scdc(struct drm_connector *connector, bool plugged,
 			     struct drm_modeset_acquire_ctx *ctx);
 
+int drm_connector_hdmi_update_vrr_limits(struct drm_connector *conn,
+					 const struct drm_display_mode *mode);
+
 #endif

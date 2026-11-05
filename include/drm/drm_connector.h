@@ -2496,6 +2496,34 @@ struct drm_connector {
 	struct drm_property *vrr_display_mode_property;
 
 	/**
+	 * @vrr_display_min_property: Optional read-only property to help
+	 * userspace query the minimum supported VRR refresh rate in Hz by the
+	 * display.
+	 *
+	 * Can be attached to a connector by calling
+	 * drm_connector_attach_vrr_display_limits_properties().
+	 *
+	 * Drivers should update it through drm_object_property_set_value()
+	 * or through the helper drm_connector_hdmi_update_vrr_limits() for HDMI
+	 * connectors using standard HDMI VRR.
+	 */
+	struct drm_property *vrr_display_min_property;
+
+	/**
+	 * @vrr_display_max_property: Optional read-only property to help
+	 * userspace query the maximum supported VRR refresh rate in Hz by the
+	 * display.
+	 *
+	 * Can be attached to a connector by calling
+	 * drm_connector_attach_vrr_display_limits_properties().
+	 *
+	 * Drivers should update it through drm_object_property_set_value()
+	 * or through the helper drm_connector_hdmi_update_vrr_limits() for HDMI
+	 * connectors using standard HDMI VRR.
+	 */
+	struct drm_property *vrr_display_max_property;
+
+	/**
 	 * @colorspace_property: Connector property to set the suitable
 	 * colorspace supported by the sink.
 	 */
@@ -2927,6 +2955,8 @@ int drm_connector_attach_vrr_capable_property(
 		struct drm_connector *connector);
 int drm_connector_attach_vrr_display_mode_property(struct drm_connector *connector,
 						   unsigned int supported_vrr_modes);
+int drm_connector_attach_vrr_display_limits_properties(
+		struct drm_connector *connector);
 void drm_connector_attach_panel_type_property(struct drm_connector *connector);
 int drm_connector_attach_broadcast_rgb_property(struct drm_connector *connector);
 int drm_connector_attach_colorspace_property(struct drm_connector *connector);

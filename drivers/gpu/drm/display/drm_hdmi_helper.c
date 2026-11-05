@@ -730,3 +730,58 @@ int drm_connector_hdmi_sync_scdc(struct drm_connector *connector, bool plugged,
 	return ret;
 }
 EXPORT_SYMBOL(drm_connector_hdmi_sync_scdc);
+
+/**
+ * drm_connector_hdmi_update_vrr_limits - update VRR display limit properties
+ * @conn: pointer to the &struct drm_connector to set the properties on
+ * @mode: pointer to the &struct drm_display_mode to consider while updating
+ *
+ * Update the "vrr_display_min" and "vrr_display_max" properties on @conn based
+ * on its HDMI sink info and the current mode. Does not consider any display
+ * protocol other than HDMI.
+ *
+ * Will set both min and max to 0 if max happens to end up below min, which can
+ * happen with CNMVRR==0 and a lower refresh rate @mode.
+ *
+ * Return: %0 on success, negative errno otherwise
+ */
+int drm_connector_hdmi_update_vrr_limits(struct drm_connector *conn,
+					 const struct drm_display_mode *mode)
+{
+	struct drm_mode_object *obj = &conn->base;
+	const struct drm_display_info *info;
+	u16 min_hz, max_hz;
+
+	if (!conn->vrr_display_min_property || !conn->vrr_display_max_property)
+		return -ENOENT;
+
+	info = &conn->display_info;
+
+	if (!info->is_hdmi)
+		return -EINVAL;
+
+	if (conn->status != connector_status_connected ||
+	    !info->hdmi.vrr_cap.supported) {
+		drm_object_property_set_value(obj, conn->vrr_display_min_property, 0);
+		drm_object_property_set_value(obj, conn->vrr_display_max_property, 0);
+
+		return 0;
+	}
+
+	min_hz = info->hdmi.vrr_cap.vrr_min;
+
+	if (info->hdmi.vrr_cap.cnmvrr)
+		max_hz = info->hdmi.vrr_cap.vrr_max;
+	else
+		max_hz = min(drm_mode_vrefresh(mode), info->hdmi.vrr_cap.vrr_max);
+
+	/* VRR is impossible in the current mode */
+	if (max_hz <= min_hz)
+		min_hz = max_hz = 0;
+
+	drm_object_property_set_value(obj, conn->vrr_display_min_property, min_hz);
+	drm_object_property_set_value(obj, conn->vrr_display_max_property, max_hz);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_hdmi_update_vrr_limits);
