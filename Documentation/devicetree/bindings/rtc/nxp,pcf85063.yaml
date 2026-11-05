@@ -18,6 +18,7 @@ properties:
       - nxp,pcf85063a
       - nxp,pcf85063tp
       - nxp,pca85073a
+      - nxp,pca85074a
 
   reg:
     maxItems: 1
