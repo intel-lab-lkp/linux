@@ -190,6 +190,12 @@ out:
 	return spnego_key;
 }
 
+void
+cifs_spnego_clear_cache(void)
+{
+	WARN_ON(keyring_clear(spnego_cred->thread_keyring));
+}
+
 int
 init_cifs_spnego(void)
 {

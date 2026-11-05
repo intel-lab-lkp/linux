@@ -539,6 +539,12 @@ got_valid_id:
 	return 0;
 }
 
+void
+cifs_idmap_clear_cache(void)
+{
+	WARN_ON(keyring_clear(root_cred->thread_keyring));
+}
+
 int
 init_cifs_idmap(void)
 {
