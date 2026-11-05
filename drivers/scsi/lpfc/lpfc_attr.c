@@ -3082,7 +3082,7 @@ lpfc_wwn_set(const char *buf, size_t cnt, char wwn[])
 			j = ((j << 4) | ((*buf++ - 'a') + 10));
 		else if ((*buf >= 'A') && (*buf <= 'F'))
 			j = ((j << 4) | ((*buf++ - 'A') + 10));
-		else if ((*buf >= '0') && (*buf <= '9'))
+		else if (isdigit(*buf))
 			j = ((j << 4) | (*buf++ - '0'));
 		else
 			return -EINVAL;
