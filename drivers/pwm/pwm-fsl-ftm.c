@@ -501,7 +501,12 @@ static int fsl_pwm_resume(struct device *dev)
 {
 	struct pwm_chip *chip = dev_get_drvdata(dev);
 	struct fsl_pwm_chip *fpc = to_fsl_chip(chip);
+	int ret;
 	int i;
+
+	ret = clk_prepare_enable(fpc->ipg_clk);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < chip->npwm; i++) {
 		struct pwm_device *pwm = &chip->pwms[i];
@@ -521,6 +526,8 @@ static int fsl_pwm_resume(struct device *dev)
 	/* restore all registers from cache */
 	regcache_cache_only(fpc->regmap, false);
 	regcache_sync(fpc->regmap);
+
+	clk_disable_unprepare(fpc->ipg_clk);
 
 	return 0;
 }
