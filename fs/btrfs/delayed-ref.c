@@ -63,6 +63,31 @@ bool btrfs_check_space_for_delayed_refs(struct btrfs_fs_info *fs_info)
  * Drops the delayed ref head's count from the delayed refs rsv and free any
  * excess reservation we had.
  */
+/*
+ * Grow the delayed refs rsv size for csum items to be deleted.
+ *
+ * Unlike trans->delayed_ref_csum_deletions, which is folded into the
+ * delayed refs rsv by btrfs_update_delayed_refs_rsv() at a later point,
+ * this adjusts the size immediately.  It is needed when a ref head's
+ * num_bytes is updated to a larger size and the head's reservation is
+ * released in the same call to update_existing_head_ref(): the release
+ * path subtracts from the rsv right away, so the size must cover the
+ * new csum leaves before that happens, otherwise the rsv would
+ * over-release reservations of other delayed refs.
+ */
+void btrfs_delayed_refs_rsv_add(struct btrfs_fs_info *fs_info, int nr_csums)
+{
+	struct btrfs_block_rsv *block_rsv = &fs_info->delayed_refs_rsv;
+	u64 num_bytes;
+
+	num_bytes = btrfs_calc_delayed_ref_csum_bytes(fs_info, nr_csums);
+
+	spin_lock(&block_rsv->lock);
+	block_rsv->size += num_bytes;
+	block_rsv->full = (block_rsv->reserved >= block_rsv->size);
+	spin_unlock(&block_rsv->lock);
+}
+
 void btrfs_delayed_refs_rsv_release(struct btrfs_fs_info *fs_info, int nr_refs, int nr_csums)
 {
 	struct btrfs_block_rsv *block_rsv = &fs_info->delayed_refs_rsv;
@@ -693,6 +718,42 @@ static noinline void update_existing_head_ref(struct btrfs_trans_handle *trans,
 		 */
 		existing->must_insert_reserved = update->must_insert_reserved;
 		existing->owning_root = update->owning_root;
+
+		/*
+		 * The extent may have been reallocated with a different
+		 * size before its delayed refs were processed.  The csum
+		 * reservation was made for the old size (see
+		 * add_delayed_ref_head()), so adjust the accounting to the
+		 * new size here; otherwise the release done when
+		 * total_ref_mod turns non-negative below is based on the
+		 * new size while only the old size was reserved: for a
+		 * smaller size the difference is leaked, for a larger size
+		 * the rsv over-releases reservations of other delayed refs.
+		 *
+		 * Both adjustments must take effect immediately: the
+		 * total_ref_mod transition below may release new_leaves in
+		 * this same call, while trans->delayed_ref_csum_deletions
+		 * is only folded into the rsv by
+		 * btrfs_update_delayed_refs_rsv() after we return.
+		 */
+		if (existing->is_data && existing->total_ref_mod < 0 &&
+		    existing->num_bytes != update->num_bytes) {
+			u64 old_leaves = btrfs_csum_bytes_to_leaves(fs_info,
+							   existing->num_bytes);
+			u64 new_leaves = btrfs_csum_bytes_to_leaves(fs_info,
+							    update->num_bytes);
+
+			if (new_leaves < old_leaves) {
+				btrfs_delayed_refs_rsv_release(fs_info, 0,
+					       (int)(old_leaves - new_leaves));
+			} else if (new_leaves > old_leaves) {
+				btrfs_delayed_refs_rsv_add(fs_info,
+					       (int)(new_leaves - old_leaves));
+			}
+
+			delayed_refs->pending_csums += update->num_bytes;
+			delayed_refs->pending_csums -= existing->num_bytes;
+		}
 
 		/*
 		 * update the num_bytes so we make sure the accounting
