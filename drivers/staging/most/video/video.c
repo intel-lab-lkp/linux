@@ -33,6 +33,10 @@ struct most_video_dev {
 	bool mute;
 
 	struct list_head pending_mbos;
+	/*
+	 * Serializes additions to and removals from pending_mbos, and the
+	 * mute check in comp_rx_data(), which runs in MOST core context.
+	 */
 	spinlock_t list_lock;
 
 	struct v4l2_device v4l2_dev;
@@ -40,6 +44,7 @@ struct most_video_dev {
 	struct video_device *vdev;
 	unsigned int ctrl_input;
 
+	/* Set as vdev->lock: held by video_ioctl2() while it calls the ioctl handlers */
 	struct mutex lock;
 
 	wait_queue_head_t wait_data;
