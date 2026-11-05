@@ -230,6 +230,12 @@ struct svm_nested_state {
 	struct gfn_to_pfn_cache msrpm12_cache[MSRPM_SIZE / PAGE_SIZE];
 
 	/*
+	 * Cached mappings of the three pages of L1's IO permissions map,
+	 * keyed on ctl.iopm_base_pa, for the per-intercept checks.
+	 */
+	struct gfn_to_pfn_cache iopm12_cache[IOPM_SIZE / PAGE_SIZE];
+
+	/*
 	 * The MSR permissions map used for vmcb02, which is the merge result
 	 * of vmcb01 and vmcb12
 	 */
@@ -904,6 +910,7 @@ int __init nested_svm_init_msrpm_merge_offsets(void);
 
 int enter_svm_guest_mode(struct kvm_vcpu *vcpu, u64 vmcb_gpa, bool from_vmrun);
 void svm_leave_nested(struct kvm_vcpu *vcpu);
+void svm_init_nested_caches(struct vcpu_svm *svm);
 void svm_free_nested(struct vcpu_svm *svm);
 int svm_allocate_nested(struct vcpu_svm *svm);
 int nested_svm_vmrun(struct kvm_vcpu *vcpu);
