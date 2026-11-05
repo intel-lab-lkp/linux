@@ -6,7 +6,7 @@
 #include <linux/linkage.h>
 #include <asm/page_types.h>
 
-	.section ".init.data","aw"
+	.section ".init.rodata","a"
 
 	.balign PAGE_SIZE
 
