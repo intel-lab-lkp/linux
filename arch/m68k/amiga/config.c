@@ -24,6 +24,7 @@
 #include <linux/interrupt.h>
 #include <linux/zorro.h>
 #include <linux/module.h>
+#include <linux/memblock.h>
 #include <linux/keyboard.h>
 
 #include <asm/bootinfo.h>
@@ -854,3 +855,38 @@ static void amiga_get_hardware_list(struct seq_file *m)
 #ifdef CONFIG_VT
 EXPORT_SYMBOL_GPL(key_maps);
 #endif
+
+/*
+ * Make all system RAM available for DMA.
+ *
+ * paging_init() sets min_low_pfn to the first free page
+ * after the kernel image. free_initmem() later releases
+ * the init sections, but min_low_pfn remains unchanged.
+ *
+ * This prevents dma_capable() from mapping those pages.
+ */
+static int __init amiga_init_dma_pfn_limit(void)
+{
+	unsigned long pfn = ULONG_MAX;
+	int i;
+
+	for (i = 0; i < m68k_num_memory; i++) {
+		unsigned long mem_pfn;
+
+		mem_pfn = m68k_memory[i].addr >> PAGE_SHIFT;
+
+		if (mem_pfn < pfn)
+			pfn = mem_pfn;
+	}
+
+	if (pfn >= min_low_pfn)
+		return 0;
+
+	pr_info("Amiga: lowering min_low_pfn 0x%lx -> 0x%lx\n",
+		min_low_pfn, pfn);
+
+	min_low_pfn = pfn;
+
+	return 0;
+}
+arch_initcall(amiga_init_dma_pfn_limit);
