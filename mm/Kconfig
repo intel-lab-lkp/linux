@@ -125,6 +125,9 @@ config ZSWAP_COMPRESSOR_DEFAULT
 config ZSMALLOC
 	tristate
 
+config ZSMALLOC_REBIND_HANDLE
+	bool
+
 menu "Zsmalloc allocator options"
 	depends on ZSMALLOC
 

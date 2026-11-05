@@ -140,6 +140,7 @@ config ZRAM_MEMORY_TRACKING
 config ZRAM_MULTI_COMP
 	bool "Enable multiple compression streams"
 	depends on ZRAM
+	select ZSMALLOC_REBIND_HANDLE
 	help
 	  This will enable multi-compression streams, so that ZRAM can
 	  re-compress pages using a potentially slower but more effective
