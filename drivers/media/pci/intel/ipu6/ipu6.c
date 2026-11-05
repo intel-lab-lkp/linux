@@ -827,7 +827,8 @@ static int ipu6_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	ipu6_mmu_hw_cleanup(isp->psys->mmu);
-	pm_runtime_put(&isp->psys->auxdev.dev);
+	pm_runtime_put_sync(&isp->psys->auxdev.dev);
+	pm_runtime_suspend(&isp->isys->auxdev.dev);
 
 	/* Configure the arbitration mechanisms for VC requests */
 	ipu6_configure_vc_mechanism(isp);
