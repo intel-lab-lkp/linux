@@ -45,7 +45,10 @@ TEST_PROGS := \
 	xt_string.sh \
 # end of TEST_PROGS
 
-TEST_PROGS_EXTENDED = nft_concat_range_perf.sh
+TEST_PROGS_EXTENDED = \
+	ipset_flush_perf.sh \
+	nft_concat_range_perf.sh \
+# end of TEST_PROGS_EXTENDED
 
 TEST_GEN_FILES = \
 	audit_logread \
