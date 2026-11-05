@@ -2112,9 +2112,11 @@ static int gfs2_setattr(const struct mnt_idmap *idmap,
 	struct inode *inode = d_inode(dentry);
 	struct gfs2_glock *gl = gfs2_inode_glock(inode);
 	struct gfs2_inode *ip = GFS2_I(inode);
-	struct gfs2_holder i_gh;
+	struct gfs2_sbd *sdp = GFS2_SB(inode);
+	struct gfs2_holder i_gh, statfs_gh;
 	int error;
 
+	gfs2_holder_mark_uninitialized(&statfs_gh);
 	error = gfs2_qa_get(ip);
 	if (error)
 		return error;
@@ -2131,9 +2133,25 @@ static int gfs2_setattr(const struct mnt_idmap *idmap,
 	if (error)
 		goto error;
 
-	if (attr->ia_valid & ATTR_SIZE)
+	if (attr->ia_valid & ATTR_SIZE) {
+		/*
+		 * Growing or truncating the rindex ends up in
+		 * adjust_fs_space(), which updates the master statfs block, so
+		 * hold that glock like gfs2_file_buffered_write() does.
+		 */
+		if (inode == sdp->sd_rindex) {
+			struct gfs2_glock *m_gl;
+
+			m_gl = gfs2_inode_glock(sdp->sd_statfs_inode);
+			error = gfs2_glock_nq_init(m_gl, LM_ST_EXCLUSIVE,
+						   GL_NOCACHE, &statfs_gh);
+			if (error)
+				goto error;
+		}
 		error = gfs2_setattr_size(inode, attr->ia_size);
-	else if (attr->ia_valid & (ATTR_UID | ATTR_GID))
+		if (gfs2_holder_initialized(&statfs_gh))
+			gfs2_glock_dq_uninit(&statfs_gh);
+	} else if (attr->ia_valid & (ATTR_UID | ATTR_GID))
 		error = setattr_chown(inode, attr);
 	else {
 		error = gfs2_setattr_simple(inode, attr);

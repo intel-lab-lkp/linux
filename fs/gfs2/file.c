@@ -1391,8 +1391,10 @@ static long gfs2_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 	struct gfs2_sbd *sdp = GFS2_SB(inode);
 	struct gfs2_glock *gl = gfs2_inode_glock(inode);
 	struct gfs2_inode *ip = GFS2_I(inode);
-	struct gfs2_holder gh;
+	struct gfs2_holder gh, statfs_gh;
 	int ret;
+
+	gfs2_holder_mark_uninitialized(&statfs_gh);
 
 	if (mode & ~(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE))
 		return -EOPNOTSUPP;
@@ -1406,6 +1408,20 @@ static long gfs2_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 	ret = gfs2_glock_nq(&gh);
 	if (ret)
 		goto out_uninit;
+
+	/*
+	 * Growing the rindex or punching a hole in it ends up in
+	 * adjust_fs_space(), which updates the master statfs block, so hold
+	 * that glock like gfs2_file_buffered_write() does.
+	 */
+	if (inode == sdp->sd_rindex) {
+		struct gfs2_glock *m_gl = gfs2_inode_glock(sdp->sd_statfs_inode);
+
+		ret = gfs2_glock_nq_init(m_gl, LM_ST_EXCLUSIVE, GL_NOCACHE,
+					 &statfs_gh);
+		if (ret)
+			goto out_unlock;
+	}
 
 	if (!(mode & FALLOC_FL_KEEP_SIZE) &&
 	    (offset + len) > inode->i_size) {
@@ -1428,6 +1444,8 @@ static long gfs2_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 
 	put_write_access(inode);
 out_unlock:
+	if (gfs2_holder_initialized(&statfs_gh))
+		gfs2_glock_dq_uninit(&statfs_gh);
 	gfs2_glock_dq(&gh);
 out_uninit:
 	gfs2_holder_uninit(&gh);
