@@ -251,7 +251,7 @@ efc_node_update_display_name(struct efc_node *node)
 
 	efc_node_fcid_display(port_id, portid_display, sizeof(portid_display));
 
-	snprintf(node->display_name, sizeof(node->display_name), "%s.%s",
+	snprintf(node->display_name, sizeof(node->display_name), "%.15s.%.15s",
 		 nport->display_name, portid_display);
 }
 
