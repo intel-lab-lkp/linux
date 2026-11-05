@@ -1078,8 +1078,10 @@ int enter_svm_guest_mode(struct kvm_vcpu *vcpu, u64 vmcb12_gpa, bool from_vmrun)
 	if (ret)
 		return ret;
 
-	if (!from_vmrun)
+	if (!from_vmrun) {
+		svm->nested.resume_pending = true;
 		kvm_make_request(KVM_REQ_GET_NESTED_STATE_PAGES, vcpu);
+	}
 
 	svm_set_gif(svm, true);
 
@@ -1340,6 +1342,7 @@ void nested_svm_vmexit(struct vcpu_svm *svm)
 	kvm_warn_on_nested_run_pending(vcpu);
 
 	kvm_clear_request(KVM_REQ_GET_NESTED_STATE_PAGES, vcpu);
+	svm->nested.resume_pending = false;
 
 	/* in case we halted in L2 */
 	kvm_set_mp_state(vcpu, KVM_MP_STATE_RUNNABLE);
@@ -1568,6 +1571,7 @@ void svm_leave_nested(struct kvm_vcpu *vcpu)
 	}
 
 	kvm_clear_request(KVM_REQ_GET_NESTED_STATE_PAGES, vcpu);
+	svm->nested.resume_pending = false;
 }
 
 static int nested_svm_exit_handled_msr(struct vcpu_svm *svm)
@@ -2113,6 +2117,7 @@ static int svm_set_nested_state(struct kvm_vcpu *vcpu,
 	if (kvm_vcpu_apicv_active(vcpu))
 		kvm_make_request(KVM_REQ_APICV_UPDATE, vcpu);
 
+	svm->nested.resume_pending = true;
 	kvm_make_request(KVM_REQ_GET_NESTED_STATE_PAGES, vcpu);
 out_free:
 	kfree(save);
@@ -2123,7 +2128,21 @@ out_free:
 
 static bool svm_get_nested_state_pages(struct kvm_vcpu *vcpu)
 {
-	if (WARN_ON(!is_guest_mode(vcpu)))
+	struct vcpu_svm *svm = to_svm(vcpu);
+
+	/*
+	 * Memslot updates post this request to every vCPU (to make any
+	 * vCPU which has guest pages latched in hardware re-resolve them
+	 * against the new memslots), so it can arrive with nothing to
+	 * do: outside guest mode, or (unlike VMX) even with L2
+	 * running, because SVM latches no L1-owned physical address in
+	 * hardware (the merged MSRPM and the IOPM are kernel pages).
+	 * The restore work below (PDPTR re-derivation, MSRPM merge)
+	 * runs only when the request came from a migration restore;
+	 * running it for a memslot update would re-latch a live L2's
+	 * PDPTRs at a moment the architecture does not allow.
+	 */
+	if (!is_guest_mode(vcpu) || !svm->nested.resume_pending)
 		return true;
 
 	if (is_pae_paging(vcpu)) {
@@ -2139,16 +2158,32 @@ static bool svm_get_nested_state_pages(struct kvm_vcpu *vcpu)
 			kvm_register_mark_for_reload(vcpu, VCPU_REG_PDPTR);
 		else if (!vcpu->arch.pdptrs_from_userspace &&
 			 CC(!load_pdptrs(vcpu, vcpu->arch.cr3)))
-			return false;
+			goto internal_error;
 	}
 
 	if (!nested_svm_merge_msrpm(vcpu))
-		return false;
+		goto internal_error;
 
 	if (kvm_hv_verify_vp_assist(vcpu))
-		return false;
+		goto internal_error;
 
+	/* Success consumes the resume classification. */
+	svm->nested.resume_pending = false;
 	return true;
+
+internal_error:
+	/*
+	 * Restored state names an unusable page. (In a narrow window, a
+	 * concurrent memslot update's KVM_MEMSLOT_INVALID placeholder
+	 * lands here too; a userspace which retries KVM_RUN recovers
+	 * once the update commits.) The caller fills in the
+	 * KVM_EXIT_INTERNAL_ERROR exit and re-posts the request; what is
+	 * SVM's to keep is resume_pending, still set, so that no
+	 * subsequent KVM_RUN can enter L2 with the restore work undone:
+	 * the vCPU bounces back here (and to userspace) until the
+	 * failure is resolved or the vCPU state is replaced.
+	 */
+	return false;
 }
 
 static gpa_t svm_translate_nested_gpa(struct kvm_vcpu *vcpu, gpa_t gpa,

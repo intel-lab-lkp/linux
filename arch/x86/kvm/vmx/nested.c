@@ -3846,6 +3846,14 @@ static bool __vmx_get_nested_state_pages(struct kvm_vcpu *vcpu)
 
 static bool vmx_get_nested_state_pages(struct kvm_vcpu *vcpu)
 {
+	/*
+	 * Memslot updates post this request to every vCPU, including TD
+	 * vCPUs, which are not struct vcpu_vmx and have no nested state
+	 * to re-resolve.
+	 */
+	if (is_td_vcpu(vcpu))
+		return true;
+
 	if (!__vmx_get_nested_state_pages(vcpu)) {
 		/*
 		 * The caller (vcpu_enter_guest) consumed
@@ -5501,8 +5509,8 @@ void __nested_vmx_vmexit(struct kvm_vcpu *vcpu, u32 vm_exit_reason,
 
 	/*
 	 * The resume classification dies with the request: a stale
-	 * resume_pending would give the next request (e.g. posted by an
-	 * invalidation after L1 re-enters L2) entry-time semantics,
+	 * resume_pending would give the next request (e.g. posted by a
+	 * memslot update after L1 re-enters L2) entry-time semantics,
 	 * re-deriving PDPTRs mid-L2 and treating a transiently
 	 * unbackable page as a terminal error.
 	 */

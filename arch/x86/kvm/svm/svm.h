@@ -237,6 +237,18 @@ struct svm_nested_state {
 	bool initialized;
 
 	/*
+	 * The pending KVM_REQ_GET_NESTED_STATE_PAGES was posted by a
+	 * migration restore (KVM_SET_NESTED_STATE or RSM back into L2),
+	 * where PDPTRs must be re-derived and the MSRPM merge re-run
+	 * before re-entering L2, and a failure is a userspace error to
+	 * report. Unlike VMX, SVM latches no L1-owned physical address
+	 * in hardware (the merged MSRPM and the IOPM are kernel pages),
+	 * so a request posted by a memslot update finds nothing to
+	 * re-latch and the handler no-ops on !resume_pending.
+	 */
+	bool resume_pending;
+
+	/*
 	 * Indicates whether MSR bitmap for L2 needs to be rebuilt due to
 	 * changes in MSR bitmap for L1 or switching to a different L2. Note,
 	 * this flag can only be used reliably in conjunction with a paravirt L1

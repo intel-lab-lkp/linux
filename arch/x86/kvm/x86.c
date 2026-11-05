@@ -10282,7 +10282,16 @@ void kvm_arch_memslots_updated(struct kvm *kvm, u64 gen)
 	 */
 	kvm_mmu_invalidate_mmio_sptes(kvm, gen);
 
-	/* Force re-initialization of steal_time cache */
+	/*
+	 * Force re-initialization of the steal_time cache: its
+	 * check-at-use sites only see the new generation once the vCPU
+	 * goes around its run loop. This runs on both memslot swaps of a
+	 * DELETE/MOVE; the re-resolution of latched nested-state pages
+	 * is posted from kvm_arch_commit_memory_region() instead, once
+	 * per update and only when the final memslots are in place, so
+	 * that its handler never chases an in-flight update's
+	 * KVM_MEMSLOT_INVALID placeholder.
+	 */
 	kvm_for_each_vcpu(i, vcpu, kvm)
 		kvm_vcpu_kick(vcpu);
 }
@@ -10452,6 +10461,39 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 				const struct kvm_memory_slot *new,
 				enum kvm_mr_change change)
 {
+	/*
+	 * Force re-resolution of any nested-state pages whose physical
+	 * addresses a vCPU has latched in hardware control structures
+	 * (e.g. vmcs02) from a gfn_to_pfn_cache. Software readers of
+	 * such caches catch the generation bump lazily, via
+	 * kvm_gpc_check() at their next use; the CPU's use from guest
+	 * mode is continuous and checks nothing, so the vCPU must be
+	 * told to re-resolve and re-latch before it next enters the
+	 * guest. The request is the artifact that survives racing with
+	 * a concurrent VM-entry (a bare kick landing before vcpu->mode
+	 * is set would be lost); its handler re-runs nested page setup,
+	 * whose gPA lookups then see the new generation and refresh.
+	 *
+	 * This is posted from commit, not from kvm_arch_memslots_updated(),
+	 * so it runs once per user-visible update with the final memslots
+	 * in place: a request serviced during a DELETE/MOVE's
+	 * invalidation phase would find the KVM_MEMSLOT_INVALID
+	 * placeholder and could only retry. A FLAGS_ONLY update (e.g. a
+	 * dirty-log toggle) cannot change any translation — base_gfn and
+	 * userspace_addr are immutable — so it posts nothing.
+	 *
+	 * The kick is deliberately fire-and-forget (no KVM_REQUEST_WAIT):
+	 * a vCPU still in L2 may keep using the old translation until it
+	 * services the request, which matches the staleness semantics the
+	 * replaced kvm_host_map code had, unboundedly. Lifetime is not at
+	 * stake — the underlying page is freed only via the mmu_notifier,
+	 * whose invalidation forces pinned vCPUs out of guest mode and
+	 * waits. Making the ioctl wait here would buy only a tighter
+	 * staleness bound, at a vCPU-roundtrip cost on every update.
+	 */
+	if (change != KVM_MR_FLAGS_ONLY)
+		kvm_make_all_cpus_request(kvm, KVM_REQ_GET_NESTED_STATE_PAGES);
+
 	if (change == KVM_MR_DELETE)
 		kvm_page_track_delete_slot(kvm, old);
 
