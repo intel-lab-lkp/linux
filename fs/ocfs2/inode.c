@@ -2123,7 +2123,11 @@ static int ocfs2_filecheck_repair_inode_block(struct super_block *sb,
 		     (unsigned long long)bh->b_blocknr);
 	}
 
-	return 0;
+	/*
+	 * Only i_blkno, fs_generation and l_next_free_rec are repairable here,
+	 * so report whatever is still wrong instead of claiming success.
+	 */
+	return ocfs2_filecheck_validate_inode_block(sb, bh);
 }
 
 static int
