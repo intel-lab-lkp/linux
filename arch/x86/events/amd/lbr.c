@@ -10,6 +10,12 @@
 /* LBR Branch Select valid bits */
 #define LBR_SELECT_MASK		0x1ff
 
+/* attr.config2: freeze the LBR on PMI */
+#define LBR_CFG2_FREEZE		BIT_ULL(0)
+
+/* Software only, masked out before writing LBR_SELECT */
+#define LBR_FREEZE		BIT_ULL(63)
+
 /*
  * LBR Branch Select filter bits which when set, ensures that the
  * corresponding type of branches are not recorded
@@ -307,6 +313,9 @@ static int amd_pmu_lbr_setup_filter(struct perf_event *event)
 	/* Filter bits operate in suppress mode */
 	reg->config = mask ^ LBR_SELECT_MASK;
 
+	if (event->attr.config2 & LBR_CFG2_FREEZE)
+		reg->config |= LBR_FREEZE;
+
 	return 0;
 }
 
@@ -392,20 +401,26 @@ void amd_pmu_lbr_sched_task(struct perf_event_pmu_context *pmu_ctx,
 void amd_pmu_lbr_enable_all(void)
 {
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
-	u64 lbr_select, dbg_ctl, dbg_extn_cfg;
+	u64 lbr_cfg = 0, lbr_select = 0, dbg_ctl, dbg_extn_cfg;
 
 	if (!cpuc->lbr_users || !x86_pmu.lbr_nr)
 		return;
 
 	/* Set hardware branch filter */
 	if (cpuc->lbr_select) {
-		lbr_select = cpuc->lbr_sel->config & LBR_SELECT_MASK;
+		lbr_cfg = cpuc->lbr_sel->config;
+		lbr_select = lbr_cfg & LBR_SELECT_MASK;
 		wrmsrq(MSR_AMD64_LBR_SELECT, lbr_select);
 	}
 
 	if (cpu_feature_enabled(X86_FEATURE_AMD_LBR_PMC_FREEZE)) {
 		rdmsrq(MSR_IA32_DEBUGCTLMSR, dbg_ctl);
-		wrmsrq(MSR_IA32_DEBUGCTLMSR, dbg_ctl | DEBUGCTLMSR_FREEZE_LBRS_ON_PMI);
+		/* Skip the freeze if kernel branches are suppressed, unless asked */
+		if ((lbr_select & LBR_KERNEL) && !(lbr_cfg & LBR_FREEZE))
+			dbg_ctl &= ~DEBUGCTLMSR_FREEZE_LBRS_ON_PMI;
+		else
+			dbg_ctl |= DEBUGCTLMSR_FREEZE_LBRS_ON_PMI;
+		wrmsrq(MSR_IA32_DEBUGCTLMSR, dbg_ctl);
 	}
 
 	rdmsrq(MSR_AMD_DBG_EXTN_CFG, dbg_extn_cfg);

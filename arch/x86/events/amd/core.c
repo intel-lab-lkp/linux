@@ -1404,8 +1404,22 @@ static struct attribute_group group_events_amd_brs = {
 
 #endif	/* CONFIG_PERF_EVENTS_AMD_BRS */
 
+PMU_FORMAT_ATTR(freeze, "config2:0");
+
+static struct attribute *amd_pmu_lbr_format_attrs[] = {
+	&format_attr_freeze.attr,
+	NULL,
+};
+
+static struct attribute_group group_format_amd_lbr = {
+	.name       = "format",
+	.attrs      = amd_pmu_lbr_format_attrs,
+	.is_visible = amd_branches_is_visible,
+};
+
 static const struct attribute_group *amd_attr_update[] = {
 	&group_caps_amd_branches,
+	&group_format_amd_lbr,
 #ifdef CONFIG_PERF_EVENTS_AMD_BRS
 	&group_events_amd_brs,
 #endif
