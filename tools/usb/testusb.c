@@ -141,6 +141,8 @@ static int testdev_ffs_ifnum(FILE *fd)
 	for (;;) {
 		if (fread(u.buf, 1, 1, fd) != 1)
 			return -1;
+		if ((unsigned char)u.buf[0] < 2)
+			return -1;
 		if (fread(u.buf + 1, (unsigned char)u.buf[0] - 1, 1, fd) != 1)
 			return -1;
 
