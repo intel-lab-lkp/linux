@@ -5848,6 +5848,23 @@ KVM_XEN_VCPU_ATTR_TYPE_UPCALL_VECTOR
   vector configured with HVM_PARAM_CALLBACK_IRQ. It is disabled by
   setting the vector to zero.
 
+KVM_XEN_VCPU_ATTR_TYPE_WRITE_HYPERCALL_PAGE
+  This attribute is available when the KVM_CAP_XEN_HVM ioctl indicates
+  support for KVM_XEN_HVM_CONFIG_WRITE_HYPERCALL_PAGE. It populates the
+  Xen hypercall page at the guest physical address given in ``gpa``,
+  just as a guest write to the hypercall MSR would. This is for VMMs
+  which intercept the guest's MSR write (e.g. to track an epoch for
+  kexec/crash recovery) and then need to perform the write themselves:
+  host-initiated writes through KVM_SET_MSRS do not populate the page.
+  As for the guest's own write, the vCPU's current long mode is latched
+  as the VM-wide Xen long_mode, and the shared_info wallclock is
+  re-published if that changed. The value is interpreted exactly as the
+  guest's MSR write would be, not as a plain address: when Xen hypercall
+  interception is enabled, any non-zero bits below the page size make
+  the write fail with -EINVAL; without interception, those bits select
+  which page of the VMM-provided hypercall blob is written, and a page
+  number beyond the blob fails with -EINVAL.
+
 
 4.129 KVM_XEN_VCPU_GET_ATTR
 ---------------------------
@@ -5861,7 +5878,8 @@ KVM_XEN_VCPU_ATTR_TYPE_UPCALL_VECTOR
 Allows Xen vCPU attributes to be read. For the structure and types,
 see KVM_XEN_VCPU_SET_ATTR above.
 
-The KVM_XEN_VCPU_ATTR_TYPE_RUNSTATE_ADJUST type may not be used
+The KVM_XEN_VCPU_ATTR_TYPE_RUNSTATE_ADJUST and
+KVM_XEN_VCPU_ATTR_TYPE_WRITE_HYPERCALL_PAGE types may not be used
 with the KVM_XEN_VCPU_GET_ATTR ioctl.
 
 4.130 KVM_ARM_MTE_COPY_TAGS
@@ -9509,6 +9527,8 @@ PVHVM guests. Valid flags are::
   #define KVM_XEN_HVM_CONFIG_EVTCHN_SEND		(1 << 5)
   #define KVM_XEN_HVM_CONFIG_RUNSTATE_UPDATE_FLAG	(1 << 6)
   #define KVM_XEN_HVM_CONFIG_PVCLOCK_TSC_UNSTABLE	(1 << 7)
+  #define KVM_XEN_HVM_CONFIG_SHARED_INFO_HVA		(1 << 8)
+  #define KVM_XEN_HVM_CONFIG_WRITE_HYPERCALL_PAGE	(1 << 9)
 
 The KVM_XEN_HVM_CONFIG_HYPERCALL_MSR flag indicates that the KVM_XEN_HVM_CONFIG
 ioctl is available, for the guest to set its hypercall page.
