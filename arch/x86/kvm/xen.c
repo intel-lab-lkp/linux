@@ -1345,7 +1345,8 @@ int kvm_xen_write_hypercall_page(struct kvm_vcpu *vcpu, u64 data)
 	 */
 	if (kvm_xen_hypercall_enabled(kvm)) {
 		u8 instructions[32];
-		int i;
+		u8 *page;
+		int ret, i;
 
 		if (page_num)
 			return 1;
@@ -1362,13 +1363,20 @@ int kvm_xen_write_hypercall_page(struct kvm_vcpu *vcpu, u64 data)
 		/* int3 to pad */
 		memset(instructions + 9, 0xcc, sizeof(instructions) - 9);
 
+		page = kmalloc(PAGE_SIZE, GFP_KERNEL);
+		if (!page)
+			return -ENOMEM;
+
 		for (i = 0; i < PAGE_SIZE / sizeof(instructions); i++) {
 			*(u32 *)&instructions[1] = i;
-			if (kvm_vcpu_write_guest(vcpu,
-						 page_addr + (i * sizeof(instructions)),
-						 instructions, sizeof(instructions)))
-				return 1;
+			memcpy(page + (i * sizeof(instructions)), instructions,
+			       sizeof(instructions));
 		}
+
+		ret = kvm_vcpu_write_guest(vcpu, page_addr, page, PAGE_SIZE);
+		kfree(page);
+		if (ret)
+			return 1;
 	} else {
 		/*
 		 * Note, truncation is a non-issue as 'lm' is guaranteed to be
