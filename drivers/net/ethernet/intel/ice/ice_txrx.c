@@ -968,7 +968,7 @@ static int ice_clean_rx_irq(struct ice_rx_ring *rx_ring, int budget)
 		union ice_32b_rx_flex_desc *rx_desc;
 		struct libeth_fqe *rx_buf;
 		struct sk_buff *skb;
-		unsigned int size;
+		unsigned int size, len;
 		u16 stat_err_bits;
 		u16 vlan_tci;
 		bool rxe;
@@ -1028,13 +1028,16 @@ payload:
 		if (ice_is_non_eop(rx_ring, rx_desc) || unlikely(!xdp->data))
 			continue;
 
+		/* ice_run_xdp() may free the buffer and clear xdp->data */
+		len = xdp_get_buff_len(&xdp->base);
+
 		xdp_verdict = ice_run_xdp(rx_ring, xdp, xdp_prog, xdp_ring, rx_desc);
 		if (xdp_verdict == ICE_XDP_PASS)
 			goto construct_skb;
 
 		if (xdp_verdict & (ICE_XDP_TX | ICE_XDP_REDIR))
 			xdp_xmit |= xdp_verdict;
-		total_rx_bytes += xdp_get_buff_len(&xdp->base);
+		total_rx_bytes += len;
 		total_rx_pkts++;
 
 		xdp->data = NULL;
