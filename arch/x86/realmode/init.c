@@ -118,7 +118,7 @@ static void __init setup_real_mode(void)
 	phys_base = __pa(base);
 	real_mode_seg = phys_base >> 4;
 
-	rel = (u32 *) real_mode_relocs;
+	rel = real_mode_relocs;
 
 	/* 16-bit segment relocations. */
 	count = *rel++;
