@@ -151,6 +151,7 @@ int configfs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 {
 	int ret;
 	struct configfs_dirent *sd;
+	struct configfs_fragment *frag;
 	struct config_item *parent_item;
 	struct config_item *target_item = NULL;
 	struct configfs_dirent *target_sd = NULL;
@@ -207,8 +208,17 @@ int configfs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 	else
 		ret = inode_permission(&nop_mnt_idmap, dir,
 				       MAY_WRITE | MAY_EXEC);
-	if (!ret)
-		ret = type->ct_item_ops->allow_link(parent_item, target_item);
+	if (ret)
+		goto out_target;
+
+	frag = sd->s_frag;
+	down_read(&frag->frag_sem);
+	if (frag->frag_dead) {
+		ret = -ENOENT;
+		goto out_unlock;
+	}
+
+	ret = type->ct_item_ops->allow_link(parent_item, target_item);
 	if (!ret) {
 		mutex_lock(&configfs_symlink_mutex);
 		ret = create_link(parent_item, target_item, target_sd, dentry);
@@ -218,6 +228,10 @@ int configfs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 						     target_item);
 	}
 
+out_unlock:
+	up_read(&frag->frag_sem);
+
+out_target:
 	configfs_put(target_sd);
 	config_item_put(target_item);
 
