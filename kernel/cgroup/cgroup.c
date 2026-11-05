@@ -1024,10 +1024,12 @@ static bool compare_css_sets(struct css_set *cset,
 		l2 = l2->next;
 		/* See if we reached the end - both lists are equal length. */
 		if (l1 == &cset->cgrp_links) {
-			BUG_ON(l2 != &old_cset->cgrp_links);
+			if (WARN_ON_ONCE(l2 != &old_cset->cgrp_links))
+				return false;
 			break;
 		} else {
-			BUG_ON(l2 == &old_cset->cgrp_links);
+			if (WARN_ON_ONCE(l2 == &old_cset->cgrp_links))
+				return false;
 		}
 		/* Locate the cgroups associated with these links. */
 		link1 = list_entry(l1, struct cgrp_cset_link, cgrp_link);
@@ -1035,7 +1037,8 @@ static bool compare_css_sets(struct css_set *cset,
 		cgrp1 = link1->cgrp;
 		cgrp2 = link2->cgrp;
 		/* Hierarchies should be linked in the same order. */
-		BUG_ON(cgrp1->root != cgrp2->root);
+		if (WARN_ON_ONCE(cgrp1->root != cgrp2->root))
+			return false;
 
 		/*
 		 * If this hierarchy is the hierarchy of the cgroup
