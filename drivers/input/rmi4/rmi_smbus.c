@@ -22,6 +22,15 @@
 #define RMI_SMB2_MAP_SIZE		8 /* 8 entry of 4 bytes each */
 #define RMI_SMB2_MAP_FLAGS_WE		0x01
 
+/*
+ * After the PS/2 side (psmouse) has switched the device into SMBus mode it
+ * may take a while until the device ACKs on SMBus. On some devices (e.g. Dell
+ * Precision M3800) this sometimes takes longer than the reset delay after
+ * resume from S3, so retry the first access for a bounded amount of time.
+ */
+#define RMI_SMB_VERSION_RETRIES		10
+#define RMI_SMB_VERSION_RETRY_MS	20
+
 struct mapping_table_entry {
 	__le16 rmiaddr;
 	u8 readcount;
@@ -43,13 +52,26 @@ static int rmi_smb_get_version(struct rmi_smb_xport *rmi_smb)
 {
 	struct i2c_client *client = rmi_smb->client;
 	int retval;
+	int i;
 
 	/* Check if for SMBus new version device by reading version byte. */
-	retval = i2c_smbus_read_byte_data(client, SMB_PROTOCOL_VERSION_ADDRESS);
+	for (i = 0; ; i++) {
+		retval = i2c_smbus_read_byte_data(client,
+						  SMB_PROTOCOL_VERSION_ADDRESS);
+		if (retval != -ENXIO || i == RMI_SMB_VERSION_RETRIES)
+			break;
+		msleep(RMI_SMB_VERSION_RETRY_MS);
+	}
+
 	if (retval < 0) {
 		dev_err(&client->dev, "failed to get SMBus version number!\n");
 		return retval;
 	}
+
+	if (i)
+		dev_info(&client->dev,
+			 "got SMBus version after %d retries (%d ms)\n",
+			 i, i * RMI_SMB_VERSION_RETRY_MS);
 
 	return retval + 1;
 }
