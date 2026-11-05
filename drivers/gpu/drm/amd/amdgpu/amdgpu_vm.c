@@ -3274,6 +3274,28 @@ void amdgpu_vm_update_fault_cache(struct amdgpu_device *adev,
 	amdgpu_pasid_unlock(flags);
 }
 
+/**
+ * amdgpu_vm_take_fault_info - snapshot and clear the global fault cache
+ * @adev: amdgpu device pointer
+ * @fault_info: destination for the fault information
+ *
+ * The fault cache is updated by amdgpu_vm_update_fault_cache() under the
+ * PASID lock.  Take the snapshot and clear the cache in the same critical
+ * section so that a fault arriving after the snapshot is not overwritten,
+ * and a consumed fault is not reported again in a later timeout.
+ */
+void amdgpu_vm_take_fault_info(struct amdgpu_device *adev,
+			       struct amdgpu_vm_fault_info *fault_info)
+{
+	unsigned long flags;
+
+	amdgpu_pasid_lock(&flags);
+	*fault_info = adev->vm_manager.fault_info;
+	memset(&adev->vm_manager.fault_info, 0,
+	       sizeof(adev->vm_manager.fault_info));
+	amdgpu_pasid_unlock(flags);
+}
+
 void amdgpu_vm_print_task_info(struct amdgpu_device *adev,
 			       struct amdgpu_task_info *task_info)
 {

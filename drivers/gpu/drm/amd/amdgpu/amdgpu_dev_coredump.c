@@ -30,7 +30,8 @@
 
 #ifndef CONFIG_DEV_COREDUMP
 void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
-		     bool vram_lost, struct amdgpu_job *job)
+		     bool vram_lost, struct amdgpu_job *job,
+		     const struct amdgpu_vm_fault_info *fault_info)
 {
 }
 void amdgpu_coredump_init(struct amdgpu_device *adev)
@@ -418,11 +419,15 @@ amdgpu_devcoredump_format(char *buffer, size_t count, struct amdgpu_coredump_inf
 	}
 
 	/* Add page fault information */
-	fault_info = &coredump->adev->vm_manager.fault_info;
-	drm_printf(&p, "\n[%s] Page fault observed\n",
-		   fault_info->vmhub ? "mmhub" : "gfxhub");
-	drm_printf(&p, "Faulty page starting at address: 0x%016llx\n", fault_info->addr);
-	drm_printf(&p, "Protection fault status register: 0x%x\n\n", fault_info->status);
+	fault_info = &coredump->fault_info;
+	if (fault_info->status != 0) {
+		drm_printf(&p, "\n[%s] Page fault observed\n",
+			   fault_info->vmhub ? "mmhub" : "gfxhub");
+		drm_printf(&p, "Faulty page starting at address: 0x%016llx\n",
+			   fault_info->addr);
+		drm_printf(&p, "Protection fault status register: 0x%x\n\n",
+			   fault_info->status);
+	}
 
 	/* dump the ip state for each ip */
 	drm_printf(&p, "IP Dump\n");
@@ -542,7 +547,8 @@ end:
 }
 
 void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
-		     bool vram_lost, struct amdgpu_job *job)
+		     bool vram_lost, struct amdgpu_job *job,
+		     const struct amdgpu_vm_fault_info *fault_info)
 {
 	struct drm_device *dev = adev_to_drm(adev);
 	struct amdgpu_coredump_info *coredump;
@@ -565,6 +571,10 @@ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
 
 	coredump->skip_vram_check = skip_vram_check;
 	coredump->reset_vram_lost = vram_lost;
+	if (fault_info)
+		coredump->fault_info = *fault_info;
+	else
+		amdgpu_vm_take_fault_info(adev, &coredump->fault_info);
 
 	if (job && job->pasid) {
 		struct amdgpu_task_info *ti;
