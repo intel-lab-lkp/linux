@@ -250,6 +250,7 @@ static int telem_open(struct inode *inode, struct file *filp)
 	sess_data = kzalloc_obj(*sess_data);
 	if (!sess_data) {
 		atomic_set(&dev_data->available, 1);
+		put_device(&dev_data->dev);
 		return -ENOMEM;
 	}
 	sess_data->dev_data = dev_data;
