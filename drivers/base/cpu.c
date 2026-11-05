@@ -440,6 +440,8 @@ int register_cpu(struct cpu *cpu, int num)
 	error = device_register(&cpu->dev);
 	if (error) {
 		put_device(&cpu->dev);
+		of_node_put(cpu->dev.of_node);
+		cpu->dev.of_node = NULL;
 		return error;
 	}
 
