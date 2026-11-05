@@ -122,7 +122,19 @@ struct gfn_to_pfn_cache {
 	 * instead.
 	 */
 	atomic_t state;
+	/*
+	 * KVM never marks the cached page dirty in its memslot; userspace
+	 * must assume the page is always dirty (as for the Xen shared_info
+	 * page, written on every event channel delivery).
+	 */
 	bool never_dirty;
+	/*
+	 * The cache is mapped without FOLL_WRITE and KVM must never write
+	 * through khva: for guest pages KVM only reads (e.g. the L1 MSR
+	 * bitmap), which the guest may legitimately place in memory its VMM
+	 * maps read-only. Implies never_dirty (there is nothing to mark).
+	 */
+	bool readonly;
 };
 
 /* The cache is valid: pfn and khva may be used by readers. */

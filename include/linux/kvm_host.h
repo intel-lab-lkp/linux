@@ -1471,26 +1471,35 @@ int kvm_vcpu_write_guest(struct kvm_vcpu *vcpu, gpa_t gpa, const void *data,
 /**
  * __kvm_gpc_init - initialize gfn_to_pfn_cache.
  *
- * @gpc:	   struct gfn_to_pfn_cache object.
- * @kvm:	   pointer to kvm instance.
- * @never_dirty:   the cache never needs to mark its page dirty in its memslot.
- * @vcpu:	   the vCPU which may pin this cache's pfn for direct use from
- *		   guest mode, or NULL for a cache which is never pinned.
- * @vcpu_req:	   service request posted to @vcpu when a pinned cache is
- *		   invalidated; must be non-zero when @vcpu is given (request
- *		   0 is a real request, so it cannot mean "none"). Most
- *		   callers want the kvm_gpc_init_for_vcpu() wrapper.
+ * @gpc:	 struct gfn_to_pfn_cache object.
+ * @kvm:	 pointer to kvm instance.
+ * @never_dirty: KVM never marks the cached page dirty in its memslot;
+ *		 userspace must assume the page is always dirty (as for
+ *		 the Xen shared_info page, written on every event channel
+ *		 delivery). kvm_gpc_mark_dirty_in_slot() becomes a no-op.
+ * @readonly:	 map without FOLL_WRITE; KVM must never write through
+ *		 @gpc->khva. For guest pages KVM only reads, which the
+ *		 guest may place in memory its VMM maps read-only.
+ *		 Implies @never_dirty.
+ * @vcpu:	 the vCPU which may pin this cache's pfn for direct use
+ *		 from guest mode, or NULL. Callers use the
+ *		 kvm_gpc_init() / kvm_gpc_init_for_vcpu() wrappers
+ *		 rather than passing this directly.
+ * @vcpu_req:	 service request posted to @vcpu when the cache is
+ *		 invalidated while pinned; required (non-zero) when
+ *		 @vcpu is given.
  *
  * This sets up a gfn_to_pfn_cache by initializing locks and assigning the
  * immutable attributes.  Note, the cache must be zero-allocated (or zeroed by
  * the caller before init).  Most callers want the kvm_gpc_init() wrapper.
  */
 void __kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm,
-		    bool never_dirty, struct kvm_vcpu *vcpu, u32 vcpu_req);
+		    bool never_dirty, bool readonly,
+		    struct kvm_vcpu *vcpu, u32 vcpu_req);
 
 static inline void kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm)
 {
-	__kvm_gpc_init(gpc, kvm, false, NULL, 0);
+	__kvm_gpc_init(gpc, kvm, false, false, NULL, 0);
 }
 
 /**
@@ -1511,7 +1520,7 @@ static inline void kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm)
 static inline void kvm_gpc_init_for_vcpu(struct gfn_to_pfn_cache *gpc,
 					 struct kvm_vcpu *vcpu, u32 req)
 {
-	__kvm_gpc_init(gpc, vcpu->kvm, false, vcpu, req);
+	__kvm_gpc_init(gpc, vcpu->kvm, false, false, vcpu, req);
 }
 
 /**
@@ -2053,6 +2062,13 @@ static inline void kvm_gpc_mark_dirty_in_slot(struct gfn_to_pfn_cache *gpc)
 {
 	RCU_LOCKDEP_WARN(!srcu_read_lock_held(&gpc->kvm->gpc_srcu),
 			 "kvm_gpc_mark_dirty_in_slot() without kvm->gpc_srcu read lock");
+
+	/*
+	 * Nobody may write through (and hence dirty) a read-only cache:
+	 * its mapping was created without FOLL_WRITE and may lack write
+	 * permission entirely.
+	 */
+	WARN_ON_ONCE(gpc->readonly);
 
 	if (!gpc->memslot || gpc->never_dirty)
 		return;

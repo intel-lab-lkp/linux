@@ -223,6 +223,20 @@ void gfn_to_pfn_cache_invalidate_start(struct kvm *kvm, unsigned long start,
 	 */
 }
 
+/*
+ * As gfn_to_hva_memslot(), but tolerate a KVM_MEM_READONLY slot for a
+ * cache which promises never to write through its mapping.
+ */
+static unsigned long gpc_gfn_to_hva_memslot(struct gfn_to_pfn_cache *gpc,
+					    struct kvm_memory_slot *slot,
+					    gfn_t gfn)
+{
+	if (gpc->readonly)
+		return gfn_to_hva_memslot_prot(slot, gfn, NULL);
+
+	return gfn_to_hva_memslot(slot, gfn);
+}
+
 static bool kvm_gpc_is_valid_len(gpa_t gpa, unsigned long uhva,
 				 unsigned long len)
 {
@@ -275,6 +289,7 @@ bool kvm_gpc_check(struct gfn_to_pfn_cache *gpc, unsigned long len)
 
 	return true;
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_gpc_check);
 
 /*
  * A mutator's xchg of the state word to zero may have consumed a live
@@ -448,7 +463,7 @@ static kvm_pfn_t hva_to_pfn_retry(struct gfn_to_pfn_cache *gpc)
 	struct kvm_follow_pfn kfp = {
 		.slot = gpc->memslot,
 		.gfn = gpa_to_gfn(gpc->gpa),
-		.flags = FOLL_WRITE,
+		.flags = gpc->readonly ? 0 : FOLL_WRITE,
 		.hva = gpc->uhva,
 		.refcounted_page = &page,
 	};
@@ -655,7 +670,7 @@ static int __kvm_gpc_refresh(struct gfn_to_pfn_cache *gpc, gpa_t gpa, unsigned l
 			new_generation = slots->generation;
 			new_slot = __gfn_to_memslot(slots, gfn);
 			if (new_slot)
-				new_uhva = gfn_to_hva_memslot(new_slot, gfn) +
+				new_uhva = gpc_gfn_to_hva_memslot(gpc, new_slot, gfn) +
 					   offset_in_page(gpa);
 		}
 
@@ -738,7 +753,8 @@ static int __kvm_gpc_refresh(struct gfn_to_pfn_cache *gpc, gpa_t gpa, unsigned l
 			gpc->gpa = gpa;
 			gpc->generation = slots->generation;
 			gpc->memslot = __gfn_to_memslot(slots, gfn);
-			WRITE_ONCE(gpc->uhva, gfn_to_hva_memslot(gpc->memslot, gfn));
+			WRITE_ONCE(gpc->uhva,
+				   gpc_gfn_to_hva_memslot(gpc, gpc->memslot, gfn));
 
 			if (kvm_is_error_hva(gpc->uhva)) {
 				ret = -EFAULT;
@@ -801,9 +817,11 @@ int kvm_gpc_refresh(struct gfn_to_pfn_cache *gpc, unsigned long len)
 
 	return __kvm_gpc_refresh(gpc, gpc->gpa, uhva);
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_gpc_refresh);
 
 void __kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm,
-		    bool never_dirty, struct kvm_vcpu *vcpu, u32 vcpu_req)
+		    bool never_dirty, bool readonly,
+		    struct kvm_vcpu *vcpu, u32 vcpu_req)
 {
 	mutex_init(&gpc->refresh_lock);
 
@@ -813,7 +831,13 @@ void __kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm,
 	gpc->uhva = KVM_HVA_ERR_BAD;
 	gpc->active = false;
 	atomic_set(&gpc->state, 0);
-	gpc->never_dirty = never_dirty;
+	/*
+	 * A read-only cache maps without FOLL_WRITE, so writing through
+	 * gpc->khva would hit a mapping which may lack write permission;
+	 * there is never anything to mark dirty.
+	 */
+	gpc->never_dirty = never_dirty || readonly;
+	gpc->readonly = readonly;
 
 	/*
 	 * A vCPU-owned cache must come with a service request for the
@@ -827,6 +851,7 @@ void __kvm_gpc_init(struct gfn_to_pfn_cache *gpc, struct kvm *kvm,
 	gpc->vcpu = vcpu;
 	gpc->vcpu_req = vcpu_req;
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(__kvm_gpc_init);
 
 static int __kvm_gpc_activate(struct gfn_to_pfn_cache *gpc, gpa_t gpa, unsigned long uhva,
 			      unsigned long len)
@@ -869,6 +894,7 @@ int kvm_gpc_activate(struct gfn_to_pfn_cache *gpc, gpa_t gpa, unsigned long len)
 
 	return __kvm_gpc_activate(gpc, gpa, KVM_HVA_ERR_BAD, len);
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_gpc_activate);
 
 int kvm_gpc_activate_hva(struct gfn_to_pfn_cache *gpc, unsigned long uhva, unsigned long len)
 {
@@ -932,3 +958,4 @@ void kvm_gpc_deactivate(struct gfn_to_pfn_cache *gpc)
 		gpc_unmap(old_pfn, old_khva);
 	}
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_gpc_deactivate);
