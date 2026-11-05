@@ -66,6 +66,10 @@ struct drm_plane_helper_funcs;
 struct drm_crtc_vrr_state {
 	u16 cur_vtotal;
 	u16 max_vtotal;
+	u32 vrr_min_n;
+	u32 vrr_min_d;
+	u32 vrr_max_n;
+	u32 vrr_max_d;
 	u16 base_vtotal;
 	bool dynamic;
 };
@@ -1246,6 +1250,8 @@ struct drm_mode_set {
 };
 
 #define obj_to_crtc(x) container_of(x, struct drm_crtc, base)
+
+int drm_crtc_attach_vrr_limiter_properties(struct drm_crtc *crtc);
 
 __printf(6, 7)
 int drm_crtc_init_with_planes(struct drm_device *dev,
