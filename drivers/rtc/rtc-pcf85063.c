@@ -763,6 +763,7 @@ static const struct pcf85063_config config_rv8263 = {
 
 static const struct i2c_device_id pcf85063_ids[] = {
 	{ .name = "pca85073a", .driver_data = (kernel_ulong_t)&config_pcf85063a },
+	{ .name = "pca85074a", .driver_data = (kernel_ulong_t)&config_pcf85063a },
 	{ .name = "pcf85063", .driver_data = (kernel_ulong_t)&config_pcf85063 },
 	{ .name = "pcf85063tp", .driver_data = (kernel_ulong_t)&config_pcf85063tp },
 	{ .name = "pcf85063a", .driver_data = (kernel_ulong_t)&config_pcf85063a },
@@ -774,6 +775,7 @@ MODULE_DEVICE_TABLE(i2c, pcf85063_ids);
 #ifdef CONFIG_OF
 static const struct of_device_id pcf85063_of_match[] = {
 	{ .compatible = "nxp,pca85073a", .data = &config_pcf85063a },
+	{ .compatible = "nxp,pca85074a", .data = &config_pcf85063a },
 	{ .compatible = "nxp,pcf85063", .data = &config_pcf85063 },
 	{ .compatible = "nxp,pcf85063tp", .data = &config_pcf85063tp },
 	{ .compatible = "nxp,pcf85063a", .data = &config_pcf85063a },
