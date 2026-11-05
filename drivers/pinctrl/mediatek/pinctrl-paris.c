@@ -3,7 +3,7 @@
  * MediaTek Pinctrl Paris Driver, which implement the vendor per-pin
  * bindings for MediaTek SoC.
  *
- * Copyright (C) 2018 MediaTek Inc.
+ * Copyright (C) 2018-2026 MediaTek Inc.
  * Author: Sean Wang <sean.wang@mediatek.com>
  *	   Zhiyong Tao <zhiyong.tao@mediatek.com>
  *	   Hongzhou.Yang <hongzhou.yang@mediatek.com>
@@ -107,6 +107,10 @@ static int mtk_pinmux_gpio_request_enable(struct pinctrl_dev *pctldev,
 	struct mtk_pinctrl *hw = pinctrl_dev_get_drvdata(pctldev);
 	const struct mtk_pin_desc *desc;
 
+	/* Virtual GPIOs have no pad to mux. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return 0;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	return mtk_hw_set_value(hw, desc, PINCTRL_PIN_REG_MODE,
@@ -119,6 +123,10 @@ static int mtk_pinmux_gpio_set_direction(struct pinctrl_dev *pctldev,
 {
 	struct mtk_pinctrl *hw = pinctrl_dev_get_drvdata(pctldev);
 	const struct mtk_pin_desc *desc;
+
+	/* Virtual GPIOs are only used for interrupts, so they are always inputs. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return input ? 0 : -EINVAL;
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
@@ -137,12 +145,17 @@ static int mtk_pinconf_get(struct pinctrl_dev *pctldev,
 	if (pin >= hw->soc->npins)
 		return -EINVAL;
 
+	/* Virtual GPIOs have no pad to configure. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return err;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	switch (param) {
 	case PIN_CONFIG_BIAS_DISABLE:
 	case PIN_CONFIG_BIAS_PULL_UP:
 	case PIN_CONFIG_BIAS_PULL_DOWN:
+	case PIN_CONFIG_BIAS_BUS_HOLD:
 		if (!hw->soc->bias_get_combo)
 			break;
 		err = hw->soc->bias_get_combo(hw, desc, &pullup, &ret);
@@ -154,10 +167,13 @@ static int mtk_pinconf_get(struct pinctrl_dev *pctldev,
 			if (ret != MTK_DISABLE)
 				err = -EINVAL;
 		} else if (param == PIN_CONFIG_BIAS_PULL_UP) {
-			if (!pullup || ret == MTK_DISABLE)
+			if (pullup != 1 || ret == MTK_DISABLE)
 				err = -EINVAL;
 		} else if (param == PIN_CONFIG_BIAS_PULL_DOWN) {
-			if (pullup || ret == MTK_DISABLE)
+			if (pullup != 0 || ret == MTK_DISABLE)
+				err = -EINVAL;
+		} else if (param == PIN_CONFIG_BIAS_BUS_HOLD) {
+			if (pullup != MTK_BUS_HOLD || ret == MTK_DISABLE)
 				err = -EINVAL;
 		}
 		break;
@@ -266,6 +282,10 @@ static int mtk_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pin,
 	if (pin >= hw->soc->npins)
 		return -EINVAL;
 
+	/* Virtual GPIOs have no pad to configure. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return err;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	switch ((u32)param) {
@@ -283,6 +303,13 @@ static int mtk_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pin,
 		if (!hw->soc->bias_set_combo)
 			break;
 		err = hw->soc->bias_set_combo(hw, desc, 0, arg);
+		break;
+	case PIN_CONFIG_BIAS_BUS_HOLD:
+		if (!hw->soc->bias_set_combo)
+			break;
+		/* bias-bus-hold takes no argument; its presence means enable. */
+		err = hw->soc->bias_set_combo(hw, desc, MTK_BUS_HOLD,
+					      MTK_ENABLE);
 		break;
 	case PIN_CONFIG_INPUT_ENABLE:
 		/* regard all non-zero value as enable */
@@ -771,6 +798,7 @@ static const struct pinmux_ops mtk_pmxops = {
 	.get_function_name	= mtk_pmx_get_func_name,
 	.get_function_groups	= mtk_pmx_get_func_groups,
 	.set_mux		= mtk_pmx_set_mux,
+	.gpio_set_direction	= mtk_pinmux_gpio_set_direction,
 	.gpio_request_enable	= mtk_pinmux_gpio_request_enable,
 };
 
@@ -928,14 +956,30 @@ static int mtk_gpio_set_config(struct gpio_chip *chip, unsigned int offset,
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[offset];
 
+	/*
+	 * Not every EINT has debounce hardware, the virtual GPIOs among them.
+	 * Report that as unsupported so gpiolib treats the request as optional
+	 * rather than warning about an -EINVAL from the EINT driver.
+	 */
 	if (!hw->eint ||
 	    pinconf_to_config_param(config) != PIN_CONFIG_INPUT_DEBOUNCE ||
-	    desc->eint.eint_n == EINT_NA)
+	    desc->eint.eint_n == EINT_NA ||
+	    !hw->eint->pins[desc->eint.eint_n].debounce)
 		return -ENOTSUPP;
 
 	debounce = pinconf_to_config_argument(config);
 
 	return mtk_eint_set_debounce(hw->eint, desc->eint.eint_n, debounce);
+}
+
+static void mtk_pinctrl_gpio_range_init(struct mtk_pinctrl *hw,
+					struct gpio_chip *chip)
+{
+	hw->range.name = "mtk_pinctrl_gpio_range";
+	hw->range.id = 0;
+	hw->range.pin_base = 0;
+	hw->range.base = chip->base;
+	hw->range.npins = hw->soc->npins;
 }
 
 static int mtk_build_gpiochip(struct mtk_pinctrl *hw)
@@ -961,8 +1005,17 @@ static int mtk_build_gpiochip(struct mtk_pinctrl *hw)
 	if (ret < 0)
 		return ret;
 
+	mtk_pinctrl_gpio_range_init(hw, chip);
+
 	return 0;
 }
+
+#ifdef CONFIG_GPIO_ACPI
+static void mtk_pinctrl_acpi_free_interrupts(void *data)
+{
+	acpi_gpiochip_free_interrupts(data);
+}
+#endif
 
 static int mtk_pctrl_build_state(struct platform_device *pdev)
 {
@@ -994,11 +1047,22 @@ static int mtk_pctrl_build_state(struct platform_device *pdev)
 	return 0;
 }
 
-int mtk_paris_pinctrl_probe(struct platform_device *pdev)
+static void mtk_paris_unregister_instance(void *data)
+{
+	mtk_pinctrl_unregister_instance(data);
+}
+
+/*
+ * Like mtk_paris_pinctrl_probe(), but the caller passes in the SoC data.
+ * Used by drivers that select the SoC at runtime.
+ */
+int mtk_paris_pinctrl_probe_soc(struct platform_device *pdev,
+				const struct mtk_pin_soc *soc)
 {
 	struct device *dev = &pdev->dev;
 	struct pinctrl_pin_desc *pins;
 	struct mtk_pinctrl *hw;
+	struct fwnode_handle *fwnode = dev_fwnode(&pdev->dev);
 	int err, i;
 
 	hw = devm_kzalloc(&pdev->dev, sizeof(*hw), GFP_KERNEL);
@@ -1007,7 +1071,7 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, hw);
 
-	hw->soc = device_get_match_data(dev);
+	hw->soc = soc;
 	if (!hw->soc)
 		return -ENOENT;
 
@@ -1023,8 +1087,9 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	for (i = 0; i < hw->soc->nbase_names; i++) {
-		hw->base[i] = devm_platform_ioremap_resource_byname(pdev,
-					hw->soc->base_names[i]);
+		hw->base[i] = is_of_node(fwnode)
+			? devm_platform_ioremap_resource_byname(pdev, hw->soc->base_names[i])
+			: devm_platform_get_and_ioremap_resource(pdev, i, NULL);
 		if (IS_ERR(hw->base[i]))
 			return PTR_ERR(hw->base[i]);
 	}
@@ -1035,6 +1100,9 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 						 "mediatek,rsel-resistance-in-si-unit");
 
 	spin_lock_init(&hw->lock);
+
+	dev_info(dev, "PROBE: building pinctrl state (%u pins)\n",
+		 hw->soc->npins);
 
 	err = mtk_pctrl_build_state(pdev);
 	if (err)
@@ -1060,6 +1128,8 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 	mtk_desc.custom_conf_items = mtk_conf_items;
 #endif
 
+	dev_info(dev, "PROBE: registering pinctrl core\n");
+
 	err = devm_pinctrl_register_and_init(&pdev->dev, &mtk_desc, hw,
 					     &hw->pctrl);
 	if (err)
@@ -1069,19 +1139,69 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
+	dev_info(dev, "PROBE: pinctrl enabled, building EINT\n");
+
 	err = mtk_build_eint(hw, pdev);
 	if (err)
 		dev_warn(&pdev->dev,
-			 "Failed to add EINT, but pinctrl still can work\n");
+			 "Failed to add EINT (err=%d), but pinctrl still can work\n",
+			 err);
+	else
+		dev_info(dev, "PROBE: EINT built successfully (eint=%p)\n",
+			 hw->eint);
+
+	dev_info(dev, "PROBE: building gpiochip\n");
 
 	/* Build gpiochip should be after pinctrl_enable is done */
 	err = mtk_build_gpiochip(hw);
 	if (err)
 		return dev_err_probe(dev, err, "Failed to add gpio_chip\n");
 
+	dev_info(dev, "PROBE: gpiochip registered, adding GPIO range\n");
+
+	pinctrl_add_gpio_range(hw->pctrl, &hw->range);
+#ifdef CONFIG_GPIO_ACPI
+	if (hw->eint) {
+		dev_info(dev, "PROBE: requesting ACPI GPIO interrupts\n");
+		acpi_gpiochip_request_interrupts(&hw->chip);
+		dev_info(dev, "PROBE: ACPI GPIO interrupts requested\n");
+
+		err = devm_add_action_or_reset(dev,
+					       mtk_pinctrl_acpi_free_interrupts,
+					       &hw->chip);
+		if (err) {
+			pinctrl_remove_gpio_range(hw->pctrl, &hw->range);
+			return dev_err_probe(dev, err,
+					     "Failed to add ACPI GPIO cleanup\n");
+		}
+	} else {
+		dev_info(dev, "PROBE: no EINT, skipping ACPI GPIO interrupts\n");
+	}
+#endif
+
 	platform_set_drvdata(pdev, hw);
 
+	/*
+	 * Register so mtk_pinctrl_program_bias_by_gpio() can find this
+	 * controller. The devm action unregisters it before hw is freed.
+	 */
+	mtk_pinctrl_register_instance(hw);
+
+	err = devm_add_action_or_reset(&pdev->dev,
+				       mtk_paris_unregister_instance, hw);
+	if (err)
+		return err;
+
+	dev_info(dev, "PROBE: complete\n");
+
 	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_paris_pinctrl_probe_soc);
+
+int mtk_paris_pinctrl_probe(struct platform_device *pdev)
+{
+	return mtk_paris_pinctrl_probe_soc(pdev,
+					   device_get_match_data(&pdev->dev));
 }
 EXPORT_SYMBOL_GPL(mtk_paris_pinctrl_probe);
 
@@ -1089,12 +1209,18 @@ static int mtk_paris_pinctrl_suspend(struct device *device)
 {
 	struct mtk_pinctrl *pctl = dev_get_drvdata(device);
 
+	if (!pctl->eint)
+		return 0;
+
 	return mtk_eint_do_suspend(pctl->eint);
 }
 
 static int mtk_paris_pinctrl_resume(struct device *device)
 {
 	struct mtk_pinctrl *pctl = dev_get_drvdata(device);
+
+	if (!pctl->eint)
+		return 0;
 
 	return mtk_eint_do_resume(pctl->eint);
 }

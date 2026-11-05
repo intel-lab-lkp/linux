@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (C) 2018 MediaTek Inc.
+ * Copyright (C) 2018-2026 MediaTek Inc.
  *
  * Author: Sean Wang <sean.wang@mediatek.com>
  *
@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
+#include <linux/soc/mediatek/mtk-pinctrl.h>
 
 #include "mtk-eint.h"
 #include "pinctrl-mtk-common-v2.h"
@@ -81,7 +82,50 @@ static int mtk_hw_pin_field_lookup(struct mtk_pinctrl *hw,
 	bool found = false;
 	u32 bits;
 
-	if (hw->soc->reg_cal && hw->soc->reg_cal[field].range) {
+	/*
+	 * With reg_in_order, each pin has a fixed-size register block:
+	 * offset = reg_order[field].offset + pin * reg_order_stride.
+	 * Fields not present on this SoC have a zero mask and are handled by
+	 * the "not supported" path below.
+	 */
+	if (hw->soc->reg_in_order && hw->soc->reg_order &&
+	    hw->soc->reg_order[field].mask) {
+		const struct mtk_pin_field_order *o = &hw->soc->reg_order[field];
+
+		if (desc->number > U32_MAX / hw->soc->reg_order_stride) {
+			dev_err(hw->dev,
+				"pin %d * reg_order_stride overflow\n",
+				desc->number);
+			return -EINVAL;
+		}
+
+		if (o->offset > U32_MAX - desc->number * hw->soc->reg_order_stride) {
+			dev_err(hw->dev,
+				"offset + pin %d * reg_order_stride overflow\n",
+				desc->number);
+			return -EINVAL;
+		}
+
+		if (o->index >= hw->nbase) {
+			dev_err(hw->dev,
+				"Invalid base for field %d for pin = %d (%s)\n",
+				field, desc->number, desc->name);
+			return -EINVAL;
+		}
+
+		pfd->index  = o->index;
+		pfd->offset = o->offset +
+			      desc->number * hw->soc->reg_order_stride;
+		pfd->bitpos = o->bitpos;
+		pfd->mask   = o->mask;
+		/* Fields never cross a register boundary in this layout. */
+		pfd->next   = 0;
+
+		return 0;
+	}
+
+	if (!hw->soc->reg_in_order && hw->soc->reg_cal &&
+	    hw->soc->reg_cal[field].range) {
 		rc = &hw->soc->reg_cal[field];
 	} else {
 		dev_dbg(hw->dev,
@@ -369,25 +413,48 @@ static const struct mtk_eint_xt mtk_eint_xt = {
 int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
-	int ret, i, j, count_reg_names;
+	int ret, i, count_reg_names;
+	unsigned int j, nbase;
+	struct fwnode_handle *fwnode = dev_fwnode(&pdev->dev);
+	struct resource *res;
+
+	dev_info(&pdev->dev, "EINT build: starting (CONFIG_EINT_MTK=%d)\n",
+		 IS_ENABLED(CONFIG_EINT_MTK));
 
 	if (!IS_ENABLED(CONFIG_EINT_MTK))
 		return 0;
 
-	if (!of_property_read_bool(np, "interrupt-controller"))
+	if (is_of_node(fwnode) && !of_property_read_bool(np, "interrupt-controller"))
 		return -ENODEV;
 
 	hw->eint = devm_kzalloc(hw->dev, sizeof(*hw->eint), GFP_KERNEL);
 	if (!hw->eint)
 		return -ENOMEM;
 
-	count_reg_names = of_property_count_strings(np, "reg-names");
+	if (is_of_node(fwnode)) {
+		count_reg_names = of_property_count_strings(np, "reg-names");
+	} else {
+		count_reg_names = 0;
+		for (i = 0; i < pdev->num_resources; i++) {
+			struct resource *r = &pdev->resource[i];
+
+			if (resource_type(r) == IORESOURCE_MEM)
+				count_reg_names++;
+		}
+	}
 	if (count_reg_names < 0)
 		return -EINVAL;
 
-	hw->eint->nbase = count_reg_names - (int)hw->soc->nbase_names;
-	if (hw->eint->nbase <= 0)
+	dev_info(&pdev->dev,
+		 "EINT build: count_reg_names=%d nbase_names=%u\n",
+		 count_reg_names, hw->soc->nbase_names);
+
+	/* need at least one EINT bank after the pin register bases */
+	if ((unsigned int)count_reg_names <= hw->soc->nbase_names)
 		return -EINVAL;
+
+	nbase = (unsigned int)count_reg_names - hw->soc->nbase_names;
+	hw->eint->nbase = nbase;
 
 	hw->eint->base = devm_kmalloc_array(&pdev->dev, hw->eint->nbase,
 					    sizeof(*hw->eint->base), GFP_KERNEL | __GFP_ZERO);
@@ -397,20 +464,30 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	}
 
 	for (i = hw->soc->nbase_names, j = 0; i < count_reg_names; i++, j++) {
-		hw->eint->base[j] = of_iomap(np, i);
-		if (IS_ERR(hw->eint->base[j])) {
-			ret = PTR_ERR(hw->eint->base[j]);
+		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
+		hw->eint->base[j] = is_of_node(fwnode) ? of_iomap(np, i) :
+				ioremap(res->start, resource_size(res));
+		if (!hw->eint->base[j]) {
+			ret = -ENOMEM;
 			goto err_free_eint;
 		}
+		dev_info(&pdev->dev, "EINT build: base[%u] mapped @ %pK (res %d)\n",
+			 j, hw->eint->base[j], i);
 	}
 
-	hw->eint->irq = irq_of_parse_and_map(np, 0);
-	if (!hw->eint->irq) {
-		ret = -EINVAL;
+	hw->eint->irq = is_of_node(fwnode)
+			? irq_of_parse_and_map(np, 0)
+			: platform_get_irq(pdev, 0);
+	if (hw->eint->irq <= 0) {
+		dev_err(&pdev->dev, "EINT build: failed to get IRQ (irq=%d)\n",
+			hw->eint->irq);
+		ret = hw->eint->irq < 0 ? hw->eint->irq : -EINVAL;
 		goto err_free_eint;
 	}
+	dev_info(&pdev->dev, "EINT build: got IRQ %d\n", hw->eint->irq);
 
 	if (!hw->soc->eint_hw) {
+		dev_err(&pdev->dev, "EINT build: soc->eint_hw is NULL\n");
 		ret = -ENODEV;
 		goto err_free_eint;
 	}
@@ -419,15 +496,29 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	hw->eint->hw = hw->soc->eint_hw;
 	hw->eint->pctl = hw;
 	hw->eint->gpio_xlate = &mtk_eint_xt;
+	hw->eint->event_pins = hw->soc->eint_event;
+	hw->eint->num_event_pins = hw->soc->total_wake_eints;
+	hw->eint->skip_eint_list = hw->soc->skip_eint_list;
+	hw->eint->num_skip_eint = hw->soc->n_skip_eint;
+
+	dev_info(&pdev->dev,
+		 "EINT build: eint_hw ap_num=%u db_cnt=%u, skip_list=%u entries\n",
+		 hw->eint->hw->ap_num, hw->eint->hw->db_cnt,
+		 hw->eint->num_skip_eint);
 
 	ret = mtk_eint_do_init(hw->eint, hw->soc->eint_pin);
-	if (ret)
+	if (ret) {
+		dev_err(&pdev->dev, "EINT build: mtk_eint_do_init failed (%d)\n",
+			ret);
 		goto err_free_eint;
+	}
+
+	dev_info(&pdev->dev, "EINT build: complete\n");
 
 	return 0;
 
 err_free_eint:
-	for (j = 0; j < hw->eint->nbase; j++) {
+	for (j = 0; j < nbase; j++) {
 		if (hw->eint->base[j])
 			iounmap(hw->eint->base[j]);
 	}
@@ -609,10 +700,15 @@ static int mtk_pinconf_bias_set_pu_pd(struct mtk_pinctrl *hw,
 	if (arg == MTK_DISABLE) {
 		pu = 0;
 		pd = 0;
-	} else if ((arg == MTK_ENABLE) && pullup) {
+	} else if (arg == MTK_ENABLE && pullup == MTK_BUS_HOLD) {
+		if (pd_only)
+			return -EINVAL; /* bus-hold needs both PU and PD */
+		pu = 1;
+		pd = 1;
+	} else if ((arg == MTK_ENABLE) && pullup == 1) {
 		pu = 1;
 		pd = 0;
-	} else if ((arg == MTK_ENABLE) && !pullup) {
+	} else if ((arg == MTK_ENABLE) && pullup == 0) {
 		pu = 0;
 		pd = 1;
 	} else {
@@ -633,6 +729,12 @@ static int mtk_pinconf_bias_set_pullsel_pullen(struct mtk_pinctrl *hw,
 				u32 pullup, u32 arg)
 {
 	int err, enable;
+
+	/* Bus-hold is not supported for PULLSEL/PULLEN path; reject explicitly */
+	if (pullup == MTK_BUS_HOLD) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	if (arg == MTK_DISABLE)
 		enable = 0;
@@ -658,6 +760,12 @@ static int mtk_pinconf_bias_set_pupd_r1_r0(struct mtk_pinctrl *hw,
 				u32 pullup, u32 arg)
 {
 	int err, r0, r1;
+
+	/* Bus-hold is not supported for R1R0 path; reject explicitly */
+	if (pullup == MTK_BUS_HOLD) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	if ((arg == MTK_DISABLE) || (arg == MTK_PUPD_SET_R1R0_00)) {
 		pullup = 0;
@@ -779,7 +887,8 @@ int mtk_pinconf_bias_set_combo(struct mtk_pinctrl *hw,
 	else
 		try_all_type = MTK_PULL_TYPE_MASK;
 
-	if (try_all_type & MTK_PULL_RSEL_TYPE) {
+	/* Bus-hold is not supported by the RSEL path, skip it */
+	if ((try_all_type & MTK_PULL_RSEL_TYPE) && pullup != MTK_BUS_HOLD) {
 		err = mtk_pinconf_bias_set_pu_pd_rsel(hw, desc, pullup, arg);
 		if (!err)
 			return 0;
@@ -788,7 +897,7 @@ int mtk_pinconf_bias_set_combo(struct mtk_pinctrl *hw,
 	if (try_all_type & MTK_PULL_PD_TYPE) {
 		err = mtk_pinconf_bias_set_pu_pd(hw, desc, pullup, arg, true);
 		if (!err)
-			return err;
+			return 0;
 	}
 
 	if (try_all_type & MTK_PULL_PU_PD_TYPE) {
@@ -813,6 +922,96 @@ int mtk_pinconf_bias_set_combo(struct mtk_pinctrl *hw,
 	return err;
 }
 EXPORT_SYMBOL_GPL(mtk_pinconf_bias_set_combo);
+
+/* Registered controllers, used to find the owner of a GPIO number. */
+static LIST_HEAD(mtk_pinctrl_instances);
+static DEFINE_MUTEX(mtk_pinctrl_instances_lock);
+
+void mtk_pinctrl_register_instance(struct mtk_pinctrl *hw)
+{
+	mutex_lock(&mtk_pinctrl_instances_lock);
+	list_add_tail(&hw->instance_node, &mtk_pinctrl_instances);
+	mutex_unlock(&mtk_pinctrl_instances_lock);
+}
+EXPORT_SYMBOL_GPL(mtk_pinctrl_register_instance);
+
+void mtk_pinctrl_unregister_instance(struct mtk_pinctrl *hw)
+{
+	mutex_lock(&mtk_pinctrl_instances_lock);
+	list_del(&hw->instance_node);
+	mutex_unlock(&mtk_pinctrl_instances_lock);
+}
+EXPORT_SYMBOL_GPL(mtk_pinctrl_unregister_instance);
+
+/* Map the public API values to the internal ones. */
+static int mtk_pinctrl_public_pullup_to_internal(u32 pub, u32 *out)
+{
+	switch (pub) {
+	case MTK_PIN_PULLDOWN:
+		*out = MTK_PULLDOWN;
+		return 0;
+	case MTK_PIN_PULLUP:
+		*out = MTK_PULLUP;
+		return 0;
+	case MTK_PIN_BUS_HOLD:
+		*out = MTK_BUS_HOLD;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int mtk_pinctrl_public_arg_to_internal(u32 pub, u32 *out)
+{
+	switch (pub) {
+	case MTK_PIN_ENABLE:
+		*out = MTK_ENABLE;
+		return 0;
+	case MTK_PIN_DISABLE:
+		*out = MTK_DISABLE;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+int mtk_pinctrl_program_bias_by_gpio(unsigned int gpio, u32 pullup, u32 arg)
+{
+	struct mtk_pinctrl *hw;
+	const struct mtk_pin_desc *desc;
+	u32 int_pullup, int_arg;
+	int err;
+
+	err = mtk_pinctrl_public_pullup_to_internal(pullup, &int_pullup);
+	if (err)
+		return err;
+	err = mtk_pinctrl_public_arg_to_internal(arg, &int_arg);
+	if (err)
+		return err;
+
+	err = -ENODEV;
+	mutex_lock(&mtk_pinctrl_instances_lock);
+	list_for_each_entry(hw, &mtk_pinctrl_instances, instance_node) {
+		if (gpio >= hw->soc->npins)
+			continue;
+
+		desc = &hw->soc->pins[gpio];
+		if (desc->number != gpio)
+			continue;
+
+		if (!hw->soc->bias_set_combo) {
+			err = -EOPNOTSUPP;
+			break;
+		}
+
+		err = hw->soc->bias_set_combo(hw, desc, int_pullup, int_arg);
+		break;
+	}
+	mutex_unlock(&mtk_pinctrl_instances_lock);
+
+	return err;
+}
+EXPORT_SYMBOL_GPL(mtk_pinctrl_program_bias_by_gpio);
 
 static int mtk_rsel_get_si_unit(struct mtk_pinctrl *hw,
 				const struct mtk_pin_desc *desc,
@@ -872,6 +1071,13 @@ static int mtk_pinconf_bias_get_pu_pd_rsel(struct mtk_pinctrl *hw,
 			mtk_rsel_get_si_unit(hw, desc, *pullup, rsel, enable);
 		else
 			*enable = rsel + MTK_PULL_SET_RSEL_000;
+	} else if (pu == 1 && pd == 1) {
+		/* Keeper (bus-hold) reports pull-up resistance via up-RSEL lookup */
+		*pullup = MTK_BUS_HOLD;
+		if (hw->rsel_si_unit)
+			mtk_rsel_get_si_unit(hw, desc, *pullup, rsel, enable);
+		else
+			*enable = rsel + MTK_PULL_SET_RSEL_000;
 	} else {
 		err = -EINVAL;
 		goto out;
@@ -904,8 +1110,12 @@ static int mtk_pinconf_bias_get_pu_pd(struct mtk_pinctrl *hw,
 	} else if (pu == 0 && pd == 1) {
 		*pullup = 0;
 		*enable = MTK_ENABLE;
-	} else
+	} else if (pu == 1 && pd == 1) {
+		*pullup = MTK_BUS_HOLD;
+		*enable = MTK_ENABLE;
+	} else {
 		err = -EINVAL;
+	}
 
 out:
 	return err;
@@ -1006,7 +1216,7 @@ int mtk_pinconf_bias_get_combo(struct mtk_pinctrl *hw,
 	if (try_all_type & MTK_PULL_PD_TYPE) {
 		err = mtk_pinconf_bias_get_pd(hw, desc, pullup, enable);
 		if (!err)
-			return err;
+			return 0;
 	}
 
 	if (try_all_type & MTK_PULL_PU_PD_TYPE) {

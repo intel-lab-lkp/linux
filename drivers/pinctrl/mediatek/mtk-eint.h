@@ -31,6 +31,9 @@ struct mtk_eint_regs {
 	unsigned int	dbnc_ctrl;
 	unsigned int	dbnc_set;
 	unsigned int	dbnc_clr;
+	unsigned int	event;
+	unsigned int	event_set;
+	unsigned int	event_clr;
 };
 
 struct mtk_eint_hw {
@@ -39,6 +42,7 @@ struct mtk_eint_hw {
 	unsigned int	ap_num;
 	unsigned int	db_cnt;
 	const unsigned int *db_time;
+	bool		has_event_mask;
 };
 
 struct mtk_eint_pin {
@@ -53,8 +57,10 @@ extern const unsigned int debounce_time_mt2701[];
 extern const unsigned int debounce_time_mt6765[];
 extern const unsigned int debounce_time_mt6795[];
 extern const unsigned int debounce_time_mt6878[];
+extern const unsigned int debounce_time_mt8901[];
 
 struct mtk_eint;
+struct gpio_chip;
 
 struct mtk_eint_xt {
 	int (*get_gpio_n)(void *data, unsigned long eint_n,
@@ -67,7 +73,7 @@ struct mtk_eint_xt {
 struct mtk_eint {
 	struct device *dev;
 	void __iomem **base;
-	int nbase;
+	unsigned int nbase;
 	u16 *base_pin_num;
 	struct irq_domain *domain;
 	int irq;
@@ -82,6 +88,14 @@ struct mtk_eint {
 	const struct mtk_eint_regs *regs;
 	struct mtk_eint_pin *pins;
 	u16 num_db_time;
+
+	/* EINTs whose wake event is unmasked after init and resume */
+	const unsigned int *event_pins;
+	unsigned int num_event_pins;
+
+	/* EINTs owned by firmware that must never be masked */
+	const unsigned int *skip_eint_list;
+	unsigned int num_skip_eint;
 
 	/* Used to fit into various pinctrl device */
 	void *pctl;

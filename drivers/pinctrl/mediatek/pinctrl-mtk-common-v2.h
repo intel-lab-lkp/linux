@@ -15,6 +15,8 @@
 #define MTK_OUTPUT     1
 #define MTK_DISABLE    0
 #define MTK_ENABLE     1
+#define MTK_BUS_HOLD   2
+/* 0 = pull-down, 1 = pull-up, 2 = bus-hold (tri-state) */
 #define MTK_PULLDOWN   0
 #define MTK_PULLUP     1
 #define MTK_PULL_PU_PD_TYPE		BIT(0)
@@ -156,6 +158,23 @@ struct mtk_pin_field_calc {
 };
 
 /**
+ * struct mtk_pin_field_order - pin field at a fixed per-pin stride
+ * @index:	the index pointing to the entry in the base address list
+ * @offset:	the register offset relative to the base address, for pin 0
+ * @mask:	the mask used to filter out the field from the register
+ * @bitpos:	the start bit relative to the register, for pin 0
+ *
+ * Used by SoCs whose per-pin registers are at offset + pin * reg_order_stride.
+ * A field never crosses a register boundary.
+ */
+struct mtk_pin_field_order {
+	u8  index;
+	u32 offset;
+	u32 mask;
+	u8  bitpos;
+};
+
+/**
  * struct mtk_pin_rsel - the structure that provides bias resistance selection.
  * @s_pin:		the start pin within the rsel range
  * @e_pin:		the end pin within the rsel range
@@ -236,6 +255,16 @@ struct mtk_pin_soc {
 	const struct mtk_pin_reg_calc	*reg_cal;
 	const struct mtk_pin_desc	*pins;
 	unsigned int			npins;
+
+	/* Use reg_order[] and reg_order_stride instead of reg_cal[] */
+	bool				reg_in_order;
+	const struct mtk_pin_field_order *reg_order;
+	u32				reg_order_stride;
+
+	/* EINTs configured by firmware that must not be masked at init */
+	const unsigned int		*skip_eint_list;
+	unsigned int			n_skip_eint;
+
 	const struct group_desc		*grps;
 	unsigned int			ngrps;
 	const struct pinfunction	*funcs;
@@ -284,6 +313,10 @@ struct mtk_pin_soc {
 	int (*adv_drive_get)(struct mtk_pinctrl *hw,
 			     const struct mtk_pin_desc *desc, u32 *val);
 
+	/* EINTs that can wake the system */
+	const unsigned int		*eint_event;
+	unsigned int			total_wake_eints;
+
 	/* Specific driver data */
 	void				*driver_data;
 };
@@ -302,6 +335,9 @@ struct mtk_pinctrl {
 	spinlock_t lock;
 	/* identify rsel setting by si unit or rsel define in dts node */
 	bool rsel_si_unit;
+	struct pinctrl_gpio_range	range;
+	/* Registry node, see mtk_pinctrl_register_instance in common-v2.c */
+	struct list_head		instance_node;
 };
 
 void mtk_rmw(struct mtk_pinctrl *pctl, u8 i, u32 reg, u32 mask, u32 set);
@@ -339,6 +375,13 @@ int mtk_pinconf_bias_set_combo(struct mtk_pinctrl *hw,
 int mtk_pinconf_bias_get_combo(struct mtk_pinctrl *hw,
 			      const struct mtk_pin_desc *desc,
 			      u32 *pullup, u32 *enable);
+
+/*
+ * Used by mtk_paris_pinctrl_probe() to register controllers for
+ * mtk_pinctrl_program_bias_by_gpio().
+ */
+void mtk_pinctrl_register_instance(struct mtk_pinctrl *hw);
+void mtk_pinctrl_unregister_instance(struct mtk_pinctrl *hw);
 
 int mtk_pinconf_drive_set(struct mtk_pinctrl *hw,
 			  const struct mtk_pin_desc *desc, u32 arg);

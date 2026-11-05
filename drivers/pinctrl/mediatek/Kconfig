@@ -39,7 +39,7 @@ config PINCTRL_MTK_MOORE
 
 config PINCTRL_MTK_PARIS
 	tristate
-	depends on OF
+	depends on OF || ACPI
 	select PINMUX
 	select GENERIC_PINCONF
 	select GPIOLIB
@@ -282,6 +282,18 @@ config PINCTRL_MT8189
           on MediaTek MT8189 SoC.
           In MTK platform, we support virtual gpio and use it to
           map specific eint which doesn't have real gpio pin.
+
+config PINCTRL_MT89XX
+	tristate "MediaTek MT8901/MT8971 pin control"
+	depends on ACPI
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_PARIS
+	help
+	  Say yes here to support the pin controller and GPIO driver for
+	  the MediaTek MT8901 and MT8971 SoCs on ACPI platforms.
+	  In MTK platform, we support virtual gpio and use it to
+	  map specific eint which doesn't have real gpio pin.
 
 config PINCTRL_MT8192
 	tristate "MediaTek MT8192 pin control"

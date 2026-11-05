@@ -51,6 +51,9 @@ static const struct mtk_eint_regs mtk_generic_eint_regs = {
 	.dbnc_ctrl = 0x500,
 	.dbnc_set  = 0x600,
 	.dbnc_clr  = 0x700,
+	.event     = 0x800,
+	.event_set = 0x840,
+	.event_clr = 0x880,
 };
 
 const unsigned int debounce_time_mt2701[] = {
@@ -73,13 +76,22 @@ const unsigned int debounce_time_mt6878[] = {
 };
 EXPORT_SYMBOL_GPL(debounce_time_mt6878);
 
+const unsigned int debounce_time_mt8901[] = {
+	156, 313, 625, 1250, 20000, 40000, 80000, 160000, 320000, 640000, 0
+};
+EXPORT_SYMBOL_GPL(debounce_time_mt8901);
+
 static void __iomem *mtk_eint_get_offset(struct mtk_eint *eint,
-					 unsigned int eint_num,
+					 unsigned long eint_num,
 					 unsigned int offset)
 {
 	unsigned int idx = eint->pins[eint_num].index;
 	unsigned int inst = eint->pins[eint_num].instance;
 	void __iomem *reg;
+
+	/* Pins without EINT hardware have instance >= nbase. */
+	if (inst >= eint->nbase)
+		return NULL;
 
 	reg = eint->base[inst] + offset + (idx / 32 * 4);
 
@@ -93,6 +105,10 @@ static unsigned int mtk_eint_can_en_debounce(struct mtk_eint *eint,
 	unsigned int bit = BIT(eint->pins[eint_num].index % 32);
 	void __iomem *reg = mtk_eint_get_offset(eint, eint_num,
 						eint->regs->sens);
+
+	/* Pins without EINT hardware cannot debounce. */
+	if (!reg)
+		return 0;
 
 	if (readl(reg) & bit)
 		sens = MTK_EINT_LEVEL_SENSITIVE;
@@ -111,7 +127,14 @@ static int mtk_eint_flip_edge(struct mtk_eint *eint, int hwirq)
 	unsigned int reg_offset;
 	unsigned int mask = BIT(eint->pins[hwirq].index & 0x1f);
 	unsigned int port = (eint->pins[hwirq].index >> 5) & eint->hw->port_mask;
-	void __iomem *reg = eint->base[eint->pins[hwirq].instance] + (port << 2);
+	unsigned int inst = eint->pins[hwirq].instance;
+	void __iomem *reg;
+
+	/* Sentinel pin: no EINT hardware, nothing to flip. */
+	if (inst >= eint->nbase)
+		return 0;
+
+	reg = eint->base[inst] + (port << 2);
 
 	curr_level = eint->gpio_xlate->get_gpio_state(eint->pctl, hwirq);
 
@@ -136,9 +159,13 @@ static void mtk_eint_mask(struct irq_data *d)
 	unsigned int idx = eint->pins[d->hwirq].index;
 	unsigned int inst = eint->pins[d->hwirq].instance;
 	unsigned int mask = BIT(idx & 0x1f);
-	void __iomem *reg = mtk_eint_get_offset(eint, d->hwirq,
-						eint->regs->mask_set);
+	void __iomem *reg;
 
+	/* Sentinel pin: no EINT hardware backing this GPIO. */
+	if (inst >= eint->nbase)
+		return;
+
+	reg = mtk_eint_get_offset(eint, d->hwirq, eint->regs->mask_set);
 	eint->cur_mask[inst][idx >> 5] &= ~mask;
 
 	writel(mask, reg);
@@ -150,15 +177,124 @@ static void mtk_eint_unmask(struct irq_data *d)
 	unsigned int idx = eint->pins[d->hwirq].index;
 	unsigned int inst = eint->pins[d->hwirq].instance;
 	unsigned int mask = BIT(idx & 0x1f);
-	void __iomem *reg = mtk_eint_get_offset(eint, d->hwirq,
-						eint->regs->mask_clr);
+	void __iomem *reg;
 
+	/* Sentinel pin: no EINT hardware backing this GPIO. */
+	if (inst >= eint->nbase)
+		return;
+
+	reg = mtk_eint_get_offset(eint, d->hwirq, eint->regs->mask_clr);
 	eint->cur_mask[inst][idx >> 5] |= mask;
 
 	writel(mask, reg);
 
 	if (eint->pins[d->hwirq].dual_edge)
 		mtk_eint_flip_edge(eint, d->hwirq);
+}
+
+static void mtk_eint_write_event_mask(struct mtk_eint *eint,
+				      unsigned long eint_num,
+				      unsigned int reg_offset)
+{
+	unsigned int idx, inst;
+	unsigned int mask;
+	void __iomem *reg;
+
+	if (!eint->hw->has_event_mask)
+		return;
+
+	if (eint_num >= eint->hw->ap_num)
+		return;
+
+	idx  = eint->pins[eint_num].index;
+	inst = eint->pins[eint_num].instance;
+
+	if (inst >= eint->nbase)
+		return;
+
+	mask = BIT(idx & 0x1f);
+	reg = mtk_eint_get_offset(eint, eint_num, reg_offset);
+	writel(mask, reg);
+}
+
+/*
+ * Clear the event_clr bit for a single EINT so its wake-event is not
+ * suppressed. Mirrors mtk_eint_unmask() addressing: register is banked
+ * per instance and word-indexed by (idx / 32).
+ */
+static void mtk_eint_event_unmask_one(struct mtk_eint *eint,
+				      unsigned long eint_num)
+{
+	mtk_eint_write_event_mask(eint, eint_num, eint->regs->event_clr);
+}
+
+static bool mtk_eint_is_static_event_unmask_pin(struct mtk_eint *eint,
+						unsigned long eint_num)
+{
+	unsigned int i;
+
+	if (!eint->event_pins)
+		return false;
+
+	for (i = 0; i < eint->num_event_pins; i++) {
+		if (eint->event_pins[i] == eint_num)
+			return true;
+	}
+
+	return false;
+}
+
+/*
+ * Set the event mask for a single EINT so its wake-event is suppressed
+ * again. Callers must skip pins in the SoC's static event-unmask list.
+ */
+static void mtk_eint_event_mask_one(struct mtk_eint *eint,
+				    unsigned long eint_num)
+{
+	mtk_eint_write_event_mask(eint, eint_num, eint->regs->event_set);
+}
+
+/*
+ * Clear the event mask of every pin in the SoC's eint_event_unmask list so
+ * their wake events reach the SPM after init and resume.
+ */
+static void mtk_eint_apply_event_unmask(struct mtk_eint *eint)
+{
+	unsigned int i;
+
+	if (!eint->hw->has_event_mask || !eint->event_pins ||
+	    !eint->num_event_pins)
+		return;
+
+	for (i = 0; i < eint->num_event_pins; i++)
+		mtk_eint_event_unmask_one(eint, eint->event_pins[i]);
+}
+
+static void mtk_eint_apply_wake_event_unmask(struct mtk_eint *eint)
+{
+	unsigned int eint_num, pin, shift;
+	unsigned int inst, port, port_num;
+	u32 bits;
+
+	if (!eint->hw->has_event_mask)
+		return;
+
+	for (inst = 0; inst < eint->nbase; inst++) {
+		port_num = DIV_ROUND_UP(eint->base_pin_num[inst], 32);
+		for (port = 0; port < port_num; port++) {
+			bits = eint->wake_mask[inst][port];
+			while (bits) {
+				shift = __ffs(bits);
+				bits &= ~BIT(shift);
+				pin = port * 32 + shift;
+				if (pin >= eint->base_pin_num[inst])
+					continue;
+
+				eint_num = eint->pin_list[inst][pin];
+				mtk_eint_event_unmask_one(eint, eint_num);
+			}
+		}
+	}
 }
 
 static unsigned int mtk_eint_get_mask(struct mtk_eint *eint,
@@ -239,10 +375,18 @@ static int mtk_eint_irq_set_wake(struct irq_data *d, unsigned int on)
 	unsigned int shift = idx & 0x1f;
 	unsigned int port = idx >> 5;
 
-	if (on)
+	/* wake_mask[] has nbase entries; pins without EINT hardware cannot wake. */
+	if (inst >= eint->nbase)
+		return 0;
+
+	if (on) {
 		eint->wake_mask[inst][port] |= BIT(shift);
-	else
+		mtk_eint_event_unmask_one(eint, d->hwirq);
+	} else {
 		eint->wake_mask[inst][port] &= ~BIT(shift);
+		if (!mtk_eint_is_static_event_unmask_pin(eint, d->hwirq))
+			mtk_eint_event_mask_one(eint, d->hwirq);
+	}
 
 	return 0;
 }
@@ -250,7 +394,7 @@ static int mtk_eint_irq_set_wake(struct irq_data *d, unsigned int on)
 static void mtk_eint_chip_write_mask(const struct mtk_eint *eint,
 				     unsigned int **buf)
 {
-	int inst, port, port_num;
+	unsigned int inst, port, port_num;
 	void __iomem *reg;
 
 	for (inst = 0; inst < eint->nbase; inst++) {
@@ -269,6 +413,18 @@ static int mtk_eint_irq_request_resources(struct irq_data *d)
 	struct gpio_chip *gpio_c;
 	unsigned int gpio_n;
 	int err;
+
+	/* Pins without EINT hardware cannot be used as interrupts. */
+	if (eint->pins[d->hwirq].instance >= eint->nbase) {
+		dev_info(eint->dev,
+			 "EINT %lu: sentinel pin inst=%u (no EINT HW), rejecting IRQ request\n",
+			 d->hwirq, eint->pins[d->hwirq].instance);
+		return -ENXIO;
+	}
+
+	dev_dbg(eint->dev, "EINT %lu: request_resources inst=%u idx=%u\n",
+		d->hwirq, eint->pins[d->hwirq].instance,
+		eint->pins[d->hwirq].index);
 
 	err = eint->gpio_xlate->get_gpio_n(eint->pctl, d->hwirq,
 					   &gpio_n, &gpio_c);
@@ -317,6 +473,31 @@ static struct irq_chip mtk_eint_irq_chip = {
 	.irq_release_resources = mtk_eint_irq_release_resources,
 };
 
+/*
+ * Return the mask_set value for a 32-bit word of bank @inst, leaving
+ * skip-listed EINTs unmasked. dom_en is still set for all EINTs.
+ */
+static unsigned int mtk_eint_mask_word_for_skip(struct mtk_eint *eint,
+						unsigned int inst,
+						unsigned int word_base)
+{
+	unsigned int mask = 0xffffffff;
+	unsigned int k, eint_num, idx;
+
+	for (k = 0; k < eint->num_skip_eint; k++) {
+		eint_num = eint->skip_eint_list[k];
+		if (eint_num >= eint->hw->ap_num)
+			continue;
+		if (eint->pins[eint_num].instance != inst)
+			continue;
+		idx = eint->pins[eint_num].index;
+		if ((idx & ~0x1fu) != word_base)
+			continue;
+		mask &= ~BIT(idx & 0x1f);
+	}
+	return mask;
+}
+
 static unsigned int mtk_eint_hw_init(struct mtk_eint *eint)
 {
 	void __iomem *dom_reg, *mask_reg;
@@ -327,12 +508,38 @@ static unsigned int mtk_eint_hw_init(struct mtk_eint *eint)
 		mask_reg = eint->base[i] + eint->regs->mask_set;
 		for (j = 0; j < eint->base_pin_num[i]; j += 32) {
 			writel(0xffffffff, dom_reg);
-			writel(0xffffffff, mask_reg);
+			writel(mtk_eint_mask_word_for_skip(eint, i, j), mask_reg);
 			dom_reg += 4;
 			mask_reg += 4;
 		}
 	}
+	return 0;
+}
 
+/* Make sure skip-listed EINTs are unmasked and domain enabled. */
+static int mtk_eint_restore_skip_list(struct mtk_eint *eint)
+{
+	unsigned int k, eint_num, inst, idx;
+	void __iomem *reg;
+
+	if (!eint->skip_eint_list || !eint->num_skip_eint)
+		return 0;
+
+	for (k = 0; k < eint->num_skip_eint; k++) {
+		eint_num = eint->skip_eint_list[k];
+		if (eint_num >= eint->hw->ap_num)
+			continue;
+		inst = eint->pins[eint_num].instance;
+		if (inst >= eint->nbase)
+			continue;
+		idx = eint->pins[eint_num].index;
+
+		reg = mtk_eint_get_offset(eint, eint_num, eint->regs->mask_clr);
+		writel(BIT(idx & 0x1f), reg);
+
+		reg = mtk_eint_get_offset(eint, eint_num, eint->regs->dom_en);
+		writel(BIT(idx & 0x1f), reg);
+	}
 	return 0;
 }
 
@@ -371,6 +578,8 @@ static void mtk_eint_irq_handler(struct irq_desc *desc)
 				shift = __ffs(status);
 				status &= ~BIT(shift);
 				mask = BIT(shift);
+				if (shift + j >= eint->base_pin_num[i])
+					continue;
 				eint_num = eint->pin_list[i][shift + j];
 
 				/*
@@ -436,6 +645,8 @@ EXPORT_SYMBOL_GPL(mtk_eint_do_suspend);
 int mtk_eint_do_resume(struct mtk_eint *eint)
 {
 	mtk_eint_chip_write_mask(eint, eint->cur_mask);
+	mtk_eint_apply_event_unmask(eint);
+	mtk_eint_apply_wake_event_unmask(eint);
 
 	return 0;
 }
@@ -536,6 +747,9 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 {
 	unsigned int size, i, port, virq, inst = 0;
 
+	dev_info(eint->dev, "EINT init: ap_num=%u nbase=%u db_cnt=%u\n",
+		 eint->hw->ap_num, eint->nbase, eint->hw->db_cnt);
+
 	/* If clients don't assign a specific regs, let's use generic one */
 	if (!eint->regs)
 		eint->regs = &mtk_generic_eint_regs;
@@ -553,6 +767,9 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 				continue;
 			eint->base_pin_num[inst]++;
 		}
+		for (i = 0; i < eint->nbase; i++)
+			dev_info(eint->dev, "EINT init: base[%u] has %u pins\n",
+				 i, eint->base_pin_num[i]);
 	} else {
 		size = eint->hw->ap_num * sizeof(struct mtk_eint_pin);
 		eint->pins = devm_kmalloc(eint->dev, size, GFP_KERNEL);
@@ -602,14 +819,23 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 	if (!eint->domain)
 		goto err_eint;
 
+	dev_info(eint->dev, "EINT init: irq domain created (ap_num=%u)\n",
+		 eint->hw->ap_num);
+
 	if (eint->hw->db_time) {
 		for (i = 0; i < MTK_EINT_DBNC_MAX; i++)
 			if (eint->hw->db_time[i] == 0)
 				break;
 		eint->num_db_time = i;
+		dev_info(eint->dev, "EINT init: debounce table has %u entries\n",
+			 eint->num_db_time);
+	} else {
+		dev_info(eint->dev, "EINT init: no debounce table (db_time=NULL)\n");
 	}
 
 	mtk_eint_hw_init(eint);
+	dev_info(eint->dev, "EINT init: hw_init done, creating IRQ mappings\n");
+	mtk_eint_restore_skip_list(eint);
 	for (i = 0; i < eint->hw->ap_num; i++) {
 		inst = eint->pins[i].instance;
 		if (inst >= eint->nbase)
@@ -624,9 +850,14 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 	irq_set_chained_handler_and_data(eint->irq, mtk_eint_irq_handler,
 					 eint);
 
+	mtk_eint_apply_event_unmask(eint);
 	return devm_add_action_or_reset(eint->dev, mtk_eint_teardown, eint);
 
 err_eint:
+	if (eint->domain) {
+		irq_domain_remove(eint->domain);
+		eint->domain = NULL;
+	}
 	for (i = 0; i < eint->nbase; i++) {
 		devm_kfree(eint->dev, eint->cur_mask[i]);
 		devm_kfree(eint->dev, eint->wake_mask[i]);

@@ -44,3 +44,6 @@ obj-$(CONFIG_PINCTRL_MT8196)		+= pinctrl-mt8196.o
 obj-$(CONFIG_PINCTRL_MT8365)		+= pinctrl-mt8365.o
 obj-$(CONFIG_PINCTRL_MT8516)		+= pinctrl-mt8516.o
 obj-$(CONFIG_PINCTRL_MT6397)		+= pinctrl-mt6397.o
+obj-$(CONFIG_PINCTRL_MT89XX)		+= pinctrl-mtk-mt89xx.o
+pinctrl-mtk-mt89xx-y			:= pinctrl-mt89xx.o pinctrl-mt8901.o \
+					   pinctrl-mt8971.o pinctrl-mtk-dsd.o
