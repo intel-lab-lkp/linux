@@ -90,7 +90,8 @@
 #define RK_COLOR_FMT_YUV420		0x3
 
 #define RK_VRR_DISPLAY_MODES		(BIT(VRR_DISPLAY_MODE_GAME) | \
-					 BIT(VRR_DISPLAY_MODE_OFF))
+					 BIT(VRR_DISPLAY_MODE_OFF) | \
+					 BIT(VRR_DISPLAY_MODE_MEDIA))
 
 struct rockchip_hdmi_qp {
 	struct device *dev;
@@ -752,6 +753,8 @@ static int dw_hdmi_qp_rockchip_bind(struct device *dev, struct device *master,
 		if (ret)
 			return dev_err_probe(hdmi->dev, ret,
 					     "Failed to attach 'vrr_display_mode' property\n");
+
+		connector->hdmi.qms_supported = true;
 
 		ret = drm_connector_attach_vrr_display_limits_properties(connector);
 		if (ret)
