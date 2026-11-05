@@ -809,6 +809,15 @@ enum drm_bus_flags {
 	DRM_BUS_FLAG_SHARP_SIGNALS = BIT(8),
 };
 
+enum vrr_display_mode {
+	/** @VRR_DISPLAY_MODE_GAME: Set the display to VRR "Game" mode */
+	VRR_DISPLAY_MODE_GAME = 0,
+	/** @VRR_DISPLAY_MODE_OFF: Turn off VRR on the display */
+	VRR_DISPLAY_MODE_OFF,
+	/** @VRR_DISPLAY_MODE_COUNT: Sentinel, not a valid mode, keep last */
+	VRR_DISPLAY_MODE_COUNT
+};
+
 /**
  * struct drm_amd_vsdb_info - AMD-specific VSDB information
  *
@@ -1351,6 +1360,12 @@ struct drm_connector_state {
 	 * and the connector bpc limitations obtained from edid.
 	 */
 	u8 max_bpc;
+
+	/**
+	 * @vrr_display_mode: One of &enum vrr_display_mode to indicate the VRR
+	 * type to use on a VRR-capable display.
+	 */
+	u8 vrr_display_mode;
 
 	/**
 	 * @privacy_screen_sw_state: See :ref:`Standard Connector
@@ -2455,6 +2470,17 @@ struct drm_connector {
 	struct drm_property *vrr_capable_property;
 
 	/**
+	 * @vrr_display_mode_property: Optional property for userspace to set
+	 * a connected display to a specific VRR mode, regardless of the
+	 * connected CRTC's VRR_ENABLED property. Drivers can create and attach
+	 * the property to a connector by calling
+	 * drm_connector_attach_vrr_display_mode_property(). Implementations can
+	 * then read the set display mode (&enum vrr_display_mode) from
+	 * &drm_connector_state.vrr_display_mode.
+	 */
+	struct drm_property *vrr_display_mode_property;
+
+	/**
 	 * @colorspace_property: Connector property to set the suitable
 	 * colorspace supported by the sink.
 	 */
@@ -2859,6 +2885,7 @@ const char *drm_get_dpms_name(int val);
 const char *drm_get_dvi_i_subconnector_name(int val);
 const char *drm_get_dvi_i_select_name(int val);
 const char *drm_get_tv_mode_name(int val);
+const char *drm_get_vrr_mode_name(int val);
 const char *drm_get_tv_subconnector_name(int val);
 const char *drm_get_tv_select_name(int val);
 const char *drm_get_dp_subconnector_name(int val);
@@ -2883,6 +2910,8 @@ int drm_connector_attach_scaling_mode_property(struct drm_connector *connector,
 					       u32 scaling_mode_mask);
 int drm_connector_attach_vrr_capable_property(
 		struct drm_connector *connector);
+int drm_connector_attach_vrr_display_mode_property(struct drm_connector *connector,
+						   unsigned int supported_vrr_modes);
 void drm_connector_attach_panel_type_property(struct drm_connector *connector);
 int drm_connector_attach_broadcast_rgb_property(struct drm_connector *connector);
 int drm_connector_attach_colorspace_property(struct drm_connector *connector);

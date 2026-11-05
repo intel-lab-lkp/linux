@@ -1434,6 +1434,12 @@ static const struct drm_prop_enum_list drm_tv_mode_enum_list[] = {
 };
 DRM_ENUM_NAME_FN(drm_get_tv_mode_name, drm_tv_mode_enum_list)
 
+static const struct drm_prop_enum_list drm_vrr_mode_enum_list[] = {
+	{ VRR_DISPLAY_MODE_GAME,   "Game" },
+	{ VRR_DISPLAY_MODE_OFF,    "Off" },
+};
+DRM_ENUM_NAME_FN(drm_get_vrr_mode_name, drm_vrr_mode_enum_list)
+
 /**
  * drm_get_tv_mode_from_name - Translates a TV mode name into its enum value
  * @name: TV Mode name we want to convert
@@ -2560,6 +2566,14 @@ EXPORT_SYMBOL(drm_mode_create_scaling_mode_property);
  *
  *	The driver may place further restrictions within these minimum
  *	and maximum bounds.
+ *
+ * "vrr_display_mode":
+ *	Optional &drm_connector enum property that controls which VRR mode, if
+ *	any, a display is in. Possible values::
+ *
+ *	    - Game - set display to game mode if display supports it,
+ *	      regardless of CRTC state
+ *	    - Off - set display to VRR disabled mode, regardless of CRTC state
  */
 
 /**
@@ -2592,6 +2606,69 @@ int drm_connector_attach_vrr_capable_property(
 	return 0;
 }
 EXPORT_SYMBOL(drm_connector_attach_vrr_capable_property);
+
+/**
+ * drm_connector_attach_vrr_display_mode_property - creates and attaches VRR
+ * display mode property
+ * @connector: pointer to the &struct drm_connector to attach the property to
+ * @supported_vrr_modes: bitmask of VRR modes the connector supports regardless
+ *			 of sink
+ *
+ * Creates and attaches the "vrr_display_mode" property to @connector. The
+ * property must not already exist on it. @supported_vrr_modes is a bitmask
+ * wherein BIT(VRR_DISPLAY_MODE_FOO) indicates VRR_DISPLAY_MODE_FOO is supported
+ * by the connector.
+ *
+ * Returns:
+ * Zero on success, negative errno on failure.
+ */
+int drm_connector_attach_vrr_display_mode_property(struct drm_connector *connector,
+						   unsigned int supported_vrr_modes)
+{
+	struct drm_device *dev = connector->dev;
+	struct drm_prop_enum_list enum_list[VRR_DISPLAY_MODE_COUNT];
+	unsigned int num_enums = 0;
+	struct drm_property *prop;
+	int i;
+
+	if (supported_vrr_modes & ~(BIT(VRR_DISPLAY_MODE_COUNT) - 1)) {
+		drm_err(dev, "Unknown VRR modes provided on [CONNECTOR:%d:%s]\n",
+			connector->base.id, connector->name);
+		return -EINVAL;
+	}
+
+	if (connector->vrr_display_mode_property) {
+		drm_err(dev, "[CONNECTOR:%d:%s] already has a 'vrr_display_mode' property\n",
+			connector->base.id, connector->name);
+		return -EEXIST;
+	}
+
+	if (!(supported_vrr_modes & BIT(VRR_DISPLAY_MODE_GAME))) {
+		drm_err(dev, "Missing default VRR mode on [CONNECTOR:%d:%s]\n",
+			connector->base.id, connector->name);
+		return -EINVAL;
+	}
+
+	for (i = 0; i < VRR_DISPLAY_MODE_COUNT; i++) {
+		if (BIT(i) & supported_vrr_modes) {
+			enum_list[num_enums].name = drm_get_vrr_mode_name(i);
+			enum_list[num_enums].type = i;
+			num_enums++;
+		}
+	}
+
+	prop = drm_property_create_enum(dev, DRM_MODE_PROP_ENUM, "vrr_display_mode",
+					enum_list, num_enums);
+
+	if (!prop)
+		return -ENOMEM;
+
+	connector->vrr_display_mode_property = prop;
+	drm_object_attach_property(&connector->base, prop, VRR_DISPLAY_MODE_GAME);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_attach_vrr_display_mode_property);
 
 /**
  * drm_connector_attach_scaling_mode_property - attach atomic scaling mode property
