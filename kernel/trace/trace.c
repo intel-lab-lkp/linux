@@ -4220,7 +4220,6 @@ static const char readme_msg[] =
 #endif
 	"\n  timestamp_mode\t- view the mode used to timestamp events\n"
 	"       delta:   Delta difference against a buffer-wide timestamp\n"
-	"    absolute:   Absolute (standalone) timestamp\n"
 	"\n  trace_marker\t\t- Writes into this file writes into the kernel buffer\n"
 	"\n  trace_marker_raw\t\t- Writes into this file writes binary data into the kernel buffer\n"
 	"  tracing_cpumask\t- Limit which CPUs to trace\n"
@@ -6567,14 +6566,7 @@ static int tracing_clock_open(struct inode *inode, struct file *file)
 
 static int tracing_time_stamp_mode_show(struct seq_file *m, void *v)
 {
-	struct trace_array *tr = m->private;
-
-	guard(mutex)(&trace_types_lock);
-
-	if (ring_buffer_time_stamp_abs(tr->array_buffer.buffer))
-		seq_puts(m, "delta [absolute]\n");
-	else
-		seq_puts(m, "[delta] absolute\n");
+	seq_puts(m, "[delta]\n");
 
 	return 0;
 }
