@@ -5206,6 +5206,21 @@ static int svm_leave_smm(struct kvm_vcpu *vcpu, const union kvm_smram *smram)
 	if (!(smram64->efer & EFER_SVME))
 		return 1;
 
+	/*
+	 * The vmcb12 GPA read back from SMRAM feeds the vmcb12 cache at
+	 * the eventual nested VM-exit, whose copy-back would fail on an
+	 * unaligned or illegal address. Refusing the RSM here ends in
+	 * TRIPLE_FAULT just the same (em_rsm() shoots a refused RSM),
+	 * but it fails before any L2 state has been committed, at the
+	 * instruction whose SMRAM contents are corrupt, matching how
+	 * this function already treats other inconsistent SMRAM state —
+	 * rather than at an unrelated nested VM-exit later. VMRUN
+	 * (#GP) and KVM_SET_NESTED_STATE (-EINVAL) police the same
+	 * field on their own entry points.
+	 */
+	if (!page_address_valid(vcpu, smram64->svm_guest_vmcb_gpa))
+		return 1;
+
 	CLASS(kvm_vcpu_map_local, m)(vcpu, gpa_to_gfn(smram64->svm_guest_vmcb_gpa));
 	if (m.ret)
 		return 1;
