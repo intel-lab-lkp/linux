@@ -1230,6 +1230,8 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		new_rate = true;
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
+		/* The DSP EQ coefficients depend on fs: re-upload. */
+		bf_eq_reupload(chip);
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
 	}
@@ -1638,6 +1640,8 @@ static int babyface_probe(struct usb_interface *intf,
 			BF_REF_LEVEL_4DBU : BF_REF_LEVEL_MINUS10DBV;
 	}
 
+	bf_eq_defaults(chip);
+
 	/* The 0x16 clear zeroed the mixer registers: apply the factory
 	 * default routing to keep the outputs live out of the box.  alsactl
 	 * restores the user's settings once the card is registered.
@@ -1654,6 +1658,7 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "flag restore failed: %d\n", err);
 		goto error;
 	}
+
 	/* Keep the allocation size independent of the active USB mode. */
 	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
 	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
@@ -1742,6 +1747,20 @@ static int babyface_probe(struct usb_interface *intf,
 	 * restore that alsactl issues right after probe must see it.
 	 */
 	chip->reprobe = bf_seen_before(dev);
+
+	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
+	 * 1, which has a single altsetting (alt 0) already active in the
+	 * default configuration - the endpoint is scheduled, no
+	 * SET_INTERFACE or interface claim is needed (the earlier
+	 * -EAGAIN was the on-stack transfer buffer, and SET_INTERFACE on
+	 * interface 1 wedged the iface-5 audio stream - playback URBs
+	 * never completed).
+	 */
+	err = babyface_create_eq(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
+		goto error;
+	}
 
 	err = snd_card_register(chip->card);
 	if (err < 0) {
@@ -1838,6 +1857,31 @@ static int babyface_suspend(struct usb_interface *intf, pm_message_t message)
 	return 0;
 }
 
+/* The register state of a resumed device.  Caller holds chip->mutex. */
+static int bf_resume_locked(struct snd_usb_babyface *chip)
+{
+	int err;
+
+	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
+	if (err < 0)
+		return err;
+	err = bf_cold_init(chip);
+	if (err < 0)
+		return err;
+	err = babyface_restore_state(chip);
+	if (err < 0)
+		return err;
+	err = bf_state_apply_flags(chip);
+	if (err < 0)
+		return err;
+	/* The device lost its DSP across the suspend; the bulk EQ uploads
+	 * are not part of the register state re-applied above, so re-send
+	 * them.
+	 */
+	bf_eq_reupload(chip);
+	return 0;
+}
+
 static int babyface_resume(struct usb_interface *intf)
 {
 	struct snd_usb_babyface *chip = usb_get_intfdata(intf);
@@ -1858,19 +1902,8 @@ static int babyface_resume(struct usb_interface *intf)
 	 * fail, and udev's alsactl restore then loads the mixer state
 	 * stored at the last shutdown over the current one.
 	 */
-	mutex_lock(&chip->mutex);
-	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
-	if (err < 0)
-		goto out;
-	err = bf_cold_init(chip);
-	if (err < 0)
-		goto out;
-	err = babyface_restore_state(chip);
-	if (err < 0)
-		goto out;
-	err = bf_state_apply_flags(chip);
-out:
-	mutex_unlock(&chip->mutex);
+	scoped_guard(mutex, &chip->mutex)
+		err = bf_resume_locked(chip);
 	if (!err)
 		babyface_panel_start(chip);
 	return err;
