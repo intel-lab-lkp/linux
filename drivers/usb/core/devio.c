@@ -892,6 +892,18 @@ static int check_ctrlrecip(struct usb_dev_state *ps, unsigned int requesttype,
 		return 0;
 
 	/*
+	 * A hub driver owns the ports and the devices behind them.  Letting
+	 * userspace change port state behind its back, for example with a
+	 * SET_FEATURE(PORT_SUSPEND) request while the hub interface is being
+	 * released, is not safe: the request is passed down to the HCD, which
+	 * may walk per-device state that is being torn down at the same time.
+	 */
+	if (ps->dev->descriptor.bDeviceClass == USB_CLASS_HUB &&
+	    (requesttype & USB_DIR_IN) == 0 &&
+	    (requesttype & USB_RECIP_MASK) == USB_RECIP_DEVICE)
+		return checkintf(ps, 0);
+
+	/*
 	 * check for the special corner case 'get_device_id' in the printer
 	 * class specification, which we always want to allow as it is used
 	 * to query things like ink level, etc.
