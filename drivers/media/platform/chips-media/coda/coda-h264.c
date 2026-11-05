@@ -19,13 +19,13 @@ static const u8 *coda_find_nal_header(const u8 *buf, const u8 *end)
 {
 	u32 val = 0xffffffff;
 
-	do {
+	while (buf < end) {
 		val = val << 8 | *buf++;
-		if (buf >= end)
-			return NULL;
-	} while (val != 0x00000001);
+		if (val == 0x00000001)
+			return buf;
+	}
 
-	return buf;
+	return NULL;
 }
 
 int coda_sps_parse_profile(struct coda_ctx *ctx, struct vb2_buffer *vb)
@@ -36,9 +36,16 @@ int coda_sps_parse_profile(struct coda_ctx *ctx, struct vb2_buffer *vb)
 	/* Find SPS header */
 	do {
 		buf = coda_find_nal_header(buf, end);
-		if (!buf)
+		if (!buf || buf >= end)
 			return -EINVAL;
 	} while ((*buf++ & 0x1f) != 0x7);
+
+	/*
+	 * profile_idc (buf[0]) and level_idc (buf[2]) must lie within the
+	 * payload before they can be dereferenced.
+	 */
+	if (end - buf < 3)
+		return -EINVAL;
 
 	ctx->params.h264_profile_idc = buf[0];
 	ctx->params.h264_level_idc = buf[2];
