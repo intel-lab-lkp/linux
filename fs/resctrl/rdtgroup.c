@@ -3215,6 +3215,8 @@ static int rdt_get_tree(struct fs_context *fc)
 	if (ret)
 		goto out_schemata_free;
 
+	resctrl_arch_set_mon_rmid_count(closids_supported() ?: 1);
+
 	if (resctrl_arch_mon_capable())
 		flags |= RFTYPE_MON;
 

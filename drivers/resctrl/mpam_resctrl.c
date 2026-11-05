@@ -212,11 +212,6 @@ int resctrl_arch_set_cdp_enabled(enum resctrl_res_level rid, bool enable)
 	cdp_enabled = enable;
 	mpam_resctrl_controls[rid].cdp_enabled = enable;
 
-	if (enable)
-		l3->mon.num_rmid = resctrl_arch_system_num_rmid_idx() / 2;
-	else
-		l3->mon.num_rmid = resctrl_arch_system_num_rmid_idx();
-
 	/* The mbw_max feature can't hide cdp as it's a per-partid maximum. */
 	if (cdp_enabled && !mpam_resctrl_controls[RDT_RESOURCE_MBA].cdp_enabled)
 		mpam_resctrl_controls[RDT_RESOURCE_MBA].resctrl_res.alloc_capable = false;
@@ -272,6 +267,16 @@ u32 resctrl_arch_get_num_closid(struct rdt_resource *ignored)
 u32 resctrl_arch_system_num_rmid_idx(void)
 {
 	return (mpam_pmg_max + 1) * (mpam_partid_max + 1);
+}
+
+void resctrl_arch_set_mon_rmid_count(u32 num_closid)
+{
+	struct rdt_resource *l3 = &mpam_resctrl_controls[RDT_RESOURCE_L3].resctrl_res;
+
+	if (!l3->mon_capable)
+		return;
+
+	l3->mon.num_rmid = (mpam_pmg_max + 1) * num_closid;
 }
 
 u32 resctrl_arch_rmid_idx_encode(u32 closid, u32 rmid)
@@ -1345,7 +1350,8 @@ static int mpam_resctrl_monitor_init(struct mpam_resctrl_mon *mon,
 	 * each control group. Hence, advertise the whole rmid_idx space even
 	 * though each control group has its own pmg/rmid space. Unfortunately,
 	 * this does mean userspace needs to know the architecture to correctly
-	 * interpret this value.
+	 * interpret this value. resctrl_arch_set_mon_rmid_count() replaces it
+	 * with the RMIDs of the CLOSIDs in use when resctrl is mounted.
 	 */
 	l3->mon.num_rmid = resctrl_arch_system_num_rmid_idx();
 
