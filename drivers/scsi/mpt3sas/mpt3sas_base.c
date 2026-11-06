@@ -9069,10 +9069,13 @@ mpt3sas_base_hard_reset_handler(struct MPT3SAS_ADAPTER *ioc,
 		    " image and it requires system reboot\n");
 		goto out;
 	}
-	if (ioc->rdpq_array_enable && !ioc->rdpq_array_capable)
-		panic("%s: Issue occurred with flashing controller firmware."
-		      "Please reboot the system and ensure that the correct"
-		      " firmware version is running\n", ioc->name);
+	if (ioc->rdpq_array_enable && !ioc->rdpq_array_capable) {
+		ioc_err(ioc,
+			"%s: Issue occurred with flashing controller firmware. Please reboot the system and ensure that the correct firmware version is running\n",
+		    __func__);
+		r = -EFAULT;
+		goto out;
+	}
 
 	r = _base_make_ioc_operational(ioc);
 	if (!r)
