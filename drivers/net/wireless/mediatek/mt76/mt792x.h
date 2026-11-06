@@ -163,6 +163,17 @@ struct mt792x_bss_conf {
 	struct ewma_rssi rssi;
 	struct ieee80211_tx_queue_params queue_params[IEEE80211_NUM_ACS];
 	unsigned int link_id;
+	/* FW BSS absence/presence state, updated by the BSS_IS_ABSENCE
+	 * event handler.
+	 */
+	bool absent;
+	u8 free_quota;
+	unsigned long absence_tstamp;
+
+	/* Dedicated BMC entry, only allocated for a p2p GO. Group-addressed
+	 * frames are transmitted on this wcid instead of the vif wcid, so
+	 * they no longer share the wcid
+	 */
 	struct mt792x_link_sta bmc;
 	bool bmc_valid;
 };
@@ -405,6 +416,20 @@ mt792x_link_conf_to_mconf(struct ieee80211_bss_conf *link_conf)
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 
 	return mt792x_vif_to_link(mvif, link_conf->link_id);
+}
+
+/* TRUE only while the BSS has no channel, so nothing we hand to the FW
+ * for it can go on air. Callable from the TX path: reads a single byte
+ * updated by the BSS_IS_ABSENCE event handler.
+ */
+static inline bool mt792x_vif_is_absent(struct ieee80211_vif *vif)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+
+	if (ieee80211_vif_is_mld(vif))
+		return false;
+
+	return mvif->bss_conf.absent;
 }
 
 static inline struct ieee80211_bss_conf *
