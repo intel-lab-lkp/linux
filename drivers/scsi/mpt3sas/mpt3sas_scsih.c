@@ -8189,6 +8189,8 @@ _scsih_wait_for_target_to_become_ready(struct MPT3SAS_ADAPTER *ioc, u16 handle,
 		(data[2] << 8) | (data[3] << 0));
 
 	num_luns = (length / sizeof(struct scsi_lun));
+	/* Clamp to last valid index: loop uses inclusive bound lun_data[num_luns] */
+	num_luns = min_t(u32, num_luns, MPT3_MAX_LUNS - 1);
 
 	lunp = &lun_data[1];
 	lun = (num_luns) ? mpt_scsilun_to_int(&lun_data[1]) : 0;
