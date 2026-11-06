@@ -347,10 +347,11 @@ drm_sched_rq_next_rr_ts(struct drm_sched_rq *rq,
  *
  * To be called every time after a job is popped from the entity.
  */
-void drm_sched_rq_pop_entity(struct drm_sched_entity *entity)
+void
+drm_sched_rq_pop_entity(struct drm_sched_entity *entity,
+			struct drm_sched_job *next_job)
 {
 	struct drm_sched_rq *rq = entity->rq;
-	struct drm_sched_job *next_job;
 
 	lockdep_assert_held(&entity->lock);
 
@@ -360,7 +361,6 @@ void drm_sched_rq_pop_entity(struct drm_sched_entity *entity)
 	 * Update the entity's location in the min heap according to
 	 * the timestamp of the next job, if any.
 	 */
-	next_job = drm_sched_entity_queue_peek(entity);
 	if (next_job) {
 		ktime_t ts;
 
@@ -386,6 +386,52 @@ void drm_sched_rq_pop_entity(struct drm_sched_entity *entity)
 	spin_unlock(&rq->lock);
 }
 
+
+/* Return the number of credits first queued job needs, or zero if none are ready. */
+static inline u32
+drm_sched_entity_ready_credits(struct drm_sched_entity *entity)
+{
+	if (READ_ONCE(entity->dependency))
+		return 0;
+
+	return READ_ONCE(entity->job_credits);
+}
+
+static u32 drm_sched_available_credits(struct drm_gpu_scheduler *sched)
+{
+	u32 credits;
+
+	WARN_ON(check_sub_overflow(sched->credit_limit,
+				   atomic_read(&sched->credit_count),
+				   &credits));
+
+	return credits;
+}
+
+/**
+ * drm_sched_can_queue -- Can we queue more to the hardware?
+ * @sched: scheduler instance
+ * @credits: the number of credits required
+ *
+ * Return true if we can push at least a job worth @credits, false
+ * otherwise.
+ */
+static bool
+drm_sched_can_queue(struct drm_gpu_scheduler *sched, u32 credits)
+{
+	if (!credits)
+		return false;
+
+	/*
+	 * If a job exceeds the credit limit, we will truncate it to guarantee
+	 * forward progress.
+	 */
+	if (credits > sched->credit_limit)
+		credits = sched->credit_limit;
+
+	return drm_sched_available_credits(sched) >= credits;
+}
+
 /**
  * drm_sched_rq_select_entity - Select an entity which provides a job to run
  * @sched: the gpu scheduler
@@ -406,13 +452,15 @@ drm_sched_rq_select_entity(struct drm_gpu_scheduler *sched,
 	spin_lock(&rq->lock);
 	for (rb = rb_first_cached(&rq->rb_tree_root); rb; rb = rb_next(rb)) {
 		struct drm_sched_entity *entity;
+		u32 credits;
 
 		entity = rb_entry(rb, struct drm_sched_entity, rb_tree_node);
-		if (drm_sched_entity_is_ready(entity)) {
+		credits = drm_sched_entity_ready_credits(entity);
+		if (credits) {
 			/* If we can't queue yet, preserve the current entity in
 			 * terms of fairness.
 			 */
-			if (!drm_sched_can_queue(sched, entity)) {
+			if (!drm_sched_can_queue(sched, credits)) {
 				spin_unlock(&rq->lock);
 				return ERR_PTR(-ENOSPC);
 			}

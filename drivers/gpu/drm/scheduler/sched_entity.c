@@ -167,7 +167,7 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 	entity->rq = sched_list[0]->sched_rq[entity->rq_priority];
 
 	spin_lock_init(&entity->lock);
-	spsc_queue_init(&entity->job_queue);
+	INIT_LIST_HEAD(&entity->job_queue);
 
 	atomic_set(&entity->fence_seq, 0);
 	entity->fence_context = dma_fence_context_alloc(2);
@@ -221,8 +221,7 @@ static bool drm_sched_entity_is_idle(struct drm_sched_entity *entity)
 
 	spin_lock(&entity->lock);
 
-	if (list_empty(&entity->list) ||
-	    spsc_queue_count(&entity->job_queue) == 0 ||
+	if (list_empty(&entity->list) || !READ_ONCE(entity->job_credits) ||
 	    entity->stopped)
 		idle = true;
 
@@ -338,7 +337,6 @@ void drm_sched_entity_kill(struct drm_sched_entity *entity)
 
 	spin_lock(&entity->lock);
 	prev = dma_fence_get(entity->last_scheduled);
-	spin_unlock(&entity->lock);
 	while ((job = drm_sched_entity_queue_pop(entity))) {
 		struct drm_sched_fence *s_fence = job->s_fence;
 
@@ -356,6 +354,7 @@ void drm_sched_entity_kill(struct drm_sched_entity *entity)
 
 		prev = &s_fence->finished;
 	}
+	spin_unlock(&entity->lock);
 	dma_fence_put(prev);
 }
 EXPORT_SYMBOL(drm_sched_entity_kill);
@@ -557,10 +556,20 @@ struct drm_sched_job *drm_sched_entity_pop_job(struct drm_sched_entity *entity)
 	/* Helper to avoid dropping the reference while the entity lock is held,
 	 * just to have some more robustness.
 	 */
+	struct drm_sched_job *sched_job, *next_job;
 	struct dma_fence *prev_last_scheduled;
-	struct drm_sched_job *sched_job;
 
-	sched_job = drm_sched_entity_queue_peek(entity);
+	/*
+	 * We cannot lock the entity at this point since processing dependencies
+	 * needs to be able to call a sleeping ops->prepare_job(). Note that RCU
+	 * lock is not stricly required since single workqueue is the only
+	 * caller and that guarantees a single consumer. Ie. the job cannot
+	 * disappear on us.
+	 */
+	rcu_read_lock();
+	sched_job = list_first_or_null_rcu(&entity->job_queue,
+					   typeof(*sched_job), queue_link);
+	rcu_read_unlock();
 	if (!sched_job)
 		return NULL;
 
@@ -577,8 +586,21 @@ struct drm_sched_job *drm_sched_entity_pop_job(struct drm_sched_entity *entity)
 	spin_lock(&entity->lock);
 	prev_last_scheduled = entity->last_scheduled;
 	entity->last_scheduled = dma_fence_get(&sched_job->s_fence->finished);
-	spsc_queue_pop(&entity->job_queue);
-	drm_sched_rq_pop_entity(entity);
+
+	list_del_rcu(&sched_job->queue_link);
+#if IS_ENABLED(CONFIG_TRACEPOINTS) || IS_ENABLED(CONFIG_DRM_SCHED_KUNIT_TEST)
+	WRITE_ONCE(entity->job_count, entity->job_count - 1);
+#endif
+	next_job = list_first_entry_or_null(&entity->job_queue,
+					    typeof(*next_job), queue_link);
+	/* WRITE_ONCE just for the annotation to pair up. */
+	if (next_job)
+		WRITE_ONCE(entity->job_credits, next_job->credits);
+	else
+		WRITE_ONCE(entity->job_credits, 0);
+
+	drm_sched_rq_pop_entity(entity, next_job);
+
 	spin_unlock(&entity->lock);
 
 	dma_fence_put(prev_last_scheduled);
@@ -598,11 +620,11 @@ void drm_sched_entity_select_rq(struct drm_sched_entity *entity)
 	struct drm_gpu_scheduler *sched;
 	struct drm_sched_rq *rq;
 
-	/* queue non-empty, stay on the same engine */
-	if (spsc_queue_count(&entity->job_queue))
-		return;
-
 	spin_lock(&entity->lock);
+
+	/* queue non-empty, stay on the same engine */
+	if (entity->job_credits)
+		goto out;
 
 	/* Cannot submit to stopped entity anyway so bail out early. */
 	if (entity->stopped)
@@ -642,9 +664,6 @@ void drm_sched_entity_push_job(struct drm_sched_job *sched_job)
 {
 	struct drm_sched_entity *entity = sched_job->entity;
 	bool first;
-	ktime_t submit_ts;
-
-	trace_drm_sched_job_queue(sched_job, entity);
 
 	if (trace_drm_sched_job_add_dep_enabled()) {
 		struct dma_fence *entry;
@@ -656,26 +675,27 @@ void drm_sched_entity_push_job(struct drm_sched_job *sched_job)
 	atomic_inc(entity->rq->sched->score);
 	WRITE_ONCE(entity->last_user, current->group_leader);
 
-	/*
-	 * After the sched_job is pushed into the entity queue, it may be
-	 * completed and freed up at any time. We can no longer access it.
-	 * Make sure to set the submit_ts first, to avoid a race.
-	 */
-	sched_job->submit_ts = submit_ts = ktime_get();
+	sched_job->submit_ts = ktime_get();
 
 	spin_lock(&entity->lock);
+	first = list_empty(&entity->job_queue);
+	list_add_tail_rcu(&sched_job->queue_link, &entity->job_queue);
+#if IS_ENABLED(CONFIG_TRACEPOINTS) || IS_ENABLED(CONFIG_DRM_SCHED_KUNIT_TEST)
+	WRITE_ONCE(entity->job_count, entity->job_count + 1);
+#endif
 
-	first = spsc_queue_push(&entity->job_queue, &sched_job->queue_node);
+	trace_drm_sched_job_queue(sched_job, entity);
 
 	/* first job wakes up scheduler */
 	if (first) {
 		struct drm_gpu_scheduler *sched;
 
-		sched = drm_sched_rq_add_entity(entity, submit_ts);
+		/* WRITE_ONCE just for the annotation to pair up. */
+		WRITE_ONCE(entity->job_credits, sched_job->credits);
+		sched = drm_sched_rq_add_entity(entity, sched_job->submit_ts);
 		if (sched)
 			drm_sched_wakeup(sched);
 	}
-
 	spin_unlock(&entity->lock);
 }
 EXPORT_SYMBOL(drm_sched_entity_push_job);

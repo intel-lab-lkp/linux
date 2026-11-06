@@ -611,7 +611,7 @@ static void drm_sched_scheduler_two_clients_test(struct kunit *test)
 		unsigned int pct[2], qd[2], cycle[2], cps[2];
 
 		for (i = 0; i < ARRAY_SIZE(client); i++) {
-			qd[i] = spsc_queue_count(&client[i].entity->base.job_queue);
+			qd[i] = READ_ONCE(client[i].entity->base.job_count);
 			cycle[i] = READ_ONCE(client[i].cycle);
 			cps[i] = DIV_ROUND_UP(100 * frequency *
 					      (cycle[i] - prev_cycle[i]),

@@ -38,8 +38,6 @@ extern int drm_sched_policy;
 #define DRM_SCHED_POLICY_FIFO  1
 #define DRM_SCHED_POLICY_FAIR  2
 
-bool drm_sched_can_queue(struct drm_gpu_scheduler *sched,
-			 struct drm_sched_entity *entity);
 void drm_sched_wakeup(struct drm_gpu_scheduler *sched);
 
 /**
@@ -59,7 +57,8 @@ drm_sched_rq_add_entity(struct drm_sched_entity *entity, ktime_t ts);
 struct drm_gpu_scheduler *
 drm_sched_rq_remove_entity(struct drm_sched_rq *rq,
 			   struct drm_sched_entity *entity);
-void drm_sched_rq_pop_entity(struct drm_sched_entity *entity);
+void drm_sched_rq_pop_entity(struct drm_sched_entity *entity,
+			     struct drm_sched_job *next_job);
 
 struct drm_sched_entity *
 drm_sched_rq_select_entity(struct drm_gpu_scheduler *sched,
@@ -89,47 +88,30 @@ void drm_sched_fence_finished(struct drm_sched_fence *fence, int result);
 static inline struct drm_sched_job *
 drm_sched_entity_queue_pop(struct drm_sched_entity *entity)
 {
-	struct spsc_node *node;
+	struct drm_sched_job *next_job, *sched_job;
 
-	node = spsc_queue_pop(&entity->job_queue);
-	if (!node)
+	lockdep_assert_held(&entity->lock);
+
+	sched_job = list_first_entry_or_null(&entity->job_queue,
+					     typeof(*sched_job), queue_link);
+	if (!sched_job)
 		return NULL;
 
-	return container_of(node, struct drm_sched_job, queue_node);
-}
+	list_del_rcu(&sched_job->queue_link);
 
-/**
- * drm_sched_entity_queue_peek - Low level helper for peeking at the job queue
- *
- * @entity: scheduler entity
- *
- * Low level helper for peeking at the job queue
- *
- * Returns: The job at the head of the queue or NULL.
- */
-static inline struct drm_sched_job *
-drm_sched_entity_queue_peek(struct drm_sched_entity *entity)
-{
-	struct spsc_node *node;
+#if IS_ENABLED(CONFIG_TRACEPOINTS) || IS_ENABLED(CONFIG_DRM_SCHED_KUNIT_TEST)
+	WRITE_ONCE(entity->job_count, entity->job_count - 1);
+#endif
 
-	node = spsc_queue_peek(&entity->job_queue);
-	if (!node)
-		return NULL;
+	next_job = list_first_entry_or_null(&entity->job_queue,
+					    typeof(*next_job), queue_link);
+	/* WRITE_ONCE just for the annotation to pair up. */
+	if (next_job)
+		WRITE_ONCE(entity->job_credits, next_job->credits);
+	else
+		WRITE_ONCE(entity->job_credits, 0);
 
-	return container_of(node, struct drm_sched_job, queue_node);
-}
-
-/* Return true if entity could provide a job. */
-static inline bool
-drm_sched_entity_is_ready(struct drm_sched_entity *entity)
-{
-	if (!spsc_queue_count(&entity->job_queue))
-		return false;
-
-	if (READ_ONCE(entity->dependency))
-		return false;
-
-	return true;
+	return sched_job;
 }
 
 void drm_sched_entity_stats_release(struct kref *kref);

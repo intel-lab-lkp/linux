@@ -24,7 +24,6 @@
 #ifndef _DRM_GPU_SCHEDULER_H_
 #define _DRM_GPU_SCHEDULER_H_
 
-#include <drm/spsc_queue.h>
 #include <linux/average.h>
 #include <linux/dma-fence.h>
 #include <linux/xarray.h>
@@ -98,9 +97,9 @@ struct drm_sched_entity {
 	/**
 	 * @lock:
 	 *
-	 * Lock protecting the run-queue (@rq) to which this entity belongs,
-	 * @priority, @last_scheduled and the list of schedulers (@sched_list,
-	 * @num_sched_list), @rr_ts and @stopped.
+	 * Lock protecting the @job_queue, run-queue (@rq) to which this entity
+	 * belongs, @priority, @last_scheduled and the list of schedulers
+	 * (@sched_list, @num_sched_list), @rr_ts and @stopped.
 	 */
 	spinlock_t			lock;
 
@@ -175,8 +174,26 @@ struct drm_sched_entity {
 
 	/**
 	 * @job_queue: the list of jobs of this entity.
+	 *
+	 * It is operated using the RCU list accessors to allow for safe
+	 * initial lockless access from drm_sched_run_job_work(). Since that is
+	 * the only caller, and it is guaranteed to be a singleton, and we
+	 * cannot lock the entity at its top due both lock inversions and the
+	 * need to call sleeping ->prepare_job.
 	 */
-	struct spsc_queue		job_queue;
+	struct list_head		job_queue;
+
+#if IS_ENABLED(CONFIG_TRACEPOINTS) || IS_ENABLED(CONFIG_DRM_SCHED_KUNIT_TEST)
+	/**
+	 * @job_count: number of jobs in the @job_queue.
+	 */
+	unsigned int			job_count;
+#endif
+
+	/**
+	 * @job_credits: credits of the first job in the queue or zero if none.
+	 */
+	u32				job_credits;
 
 	/**
 	 * @fence_seq:
@@ -390,7 +407,7 @@ struct drm_sched_job {
 	unsigned int			last_dependency;
 	atomic_t			karma;
 
-	struct spsc_node		queue_node;
+	struct list_head		queue_link;
 	struct list_head		list;
 
 	/*
