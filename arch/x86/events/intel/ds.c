@@ -939,10 +939,8 @@ static int alloc_bts_buffer(int cpu)
 		return 0;
 
 	buffer = dsalloc_pages(BTS_BUFFER_SIZE, GFP_KERNEL | __GFP_NOWARN, cpu);
-	if (unlikely(!buffer)) {
-		WARN_ONCE(1, "%s: BTS buffer allocation failure\n", __func__);
+	if (unlikely(!buffer))
 		return -ENOMEM;
-	}
 	hwev->ds_bts_vaddr = buffer;
 	/* Update the fixmap */
 	cea = &get_cpu_entry_area(cpu)->cpu_debug_buffers.bts_buffer;
