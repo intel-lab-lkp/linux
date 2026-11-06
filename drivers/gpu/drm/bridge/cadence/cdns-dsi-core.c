@@ -613,6 +613,9 @@ static void cdns_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
 	 * disable their streams.
 	 */
 
+	if (!dsi->bridge_pm_active)
+		return;
+
 	val = readl(dsi->regs + MCTL_MAIN_DATA_CTL);
 	val &= ~(IF_VID_SELECT_MASK | IF_VID_MODE | VID_EN | HOST_EOT_GEN |
 		 DISP_EOT_GEN);
@@ -630,6 +633,7 @@ static void cdns_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
 	phy_exit(dsi->dphy);
 
 	pm_runtime_put(dsi->base.dev);
+	dsi->bridge_pm_active = false;
 }
 
 static void cdns_dsi_hs_init(struct cdns_dsi *dsi)
@@ -734,12 +738,14 @@ static void cdns_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	 * enable their streams.
 	 */
 
-	if (WARN_ON(pm_runtime_get_sync(dsi->base.dev) < 0))
-		return;
-
 	new_bridge_state = drm_atomic_get_new_bridge_state(state, bridge);
 	if (WARN_ON(!new_bridge_state))
 		return;
+
+	if (WARN_ON(pm_runtime_resume_and_get(dsi->base.dev) < 0))
+		return;
+
+	dsi->bridge_pm_active = true;
 
 	dsi_state = to_cdns_dsi_bridge_state(new_bridge_state);
 	dsi_cfg = dsi_state->dsi_cfg;

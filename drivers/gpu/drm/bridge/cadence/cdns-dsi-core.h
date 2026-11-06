@@ -76,6 +76,7 @@ struct cdns_dsi {
 	struct clk *dsi_sys_clk;
 	bool link_initialized;
 	bool phy_initialized;
+	bool bridge_pm_active;
 	struct phy *dphy;
 };
 
