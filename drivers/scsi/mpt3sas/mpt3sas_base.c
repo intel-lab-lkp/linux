@@ -6373,6 +6373,12 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 
 	/* request frame size */
 	ioc->request_sz = facts->IOCRequestFrameSize * 4;
+	if (ioc->request_sz < sizeof(Mpi25SCSIIORequest_t)) {
+		ioc_err(ioc,
+			"IOCFacts reported invalid RequestFrameSize (%u bytes)\n",
+			ioc->request_sz);
+		return -EINVAL;
+	}
 
 	/* reply frame size */
 	ioc->reply_sz = facts->ReplyFrameSize * 4;
