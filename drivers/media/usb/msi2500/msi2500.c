@@ -625,7 +625,9 @@ static void msi2500_buf_queue(struct vb2_buffer *vb)
 
 	/* Check the device has not disconnected between prep and queuing */
 	if (unlikely(!dev->udev)) {
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+		vb2_buffer_done(&buf->vb.vb2_buf,
+				vb2_start_streaming_called(vb->vb2_queue) ?
+				VB2_BUF_STATE_ERROR : VB2_BUF_STATE_QUEUED);
 		return;
 	}
 
