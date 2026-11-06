@@ -147,6 +147,20 @@ static int dwc2_vbus_supply_exit(struct dwc2_hsotg *hsotg)
 	return 0;
 }
 
+static int dwc2_vbus_supply_restore(struct dwc2_hsotg *hsotg)
+{
+	int ret;
+
+	if (!hsotg->vbus_supply)
+		return 0;
+
+	ret = regulator_is_enabled(hsotg->vbus_supply);
+	if (!ret)
+		return regulator_enable(hsotg->vbus_supply);
+
+	return ret < 0 ? ret : 0;
+}
+
 /**
  * dwc2_enable_host_interrupts() - Enables the Host mode interrupts
  *
@@ -4388,10 +4402,6 @@ static int _dwc2_hcd_suspend(struct usb_hcd *hcd)
 		goto skip_power_saving;
 	}
 
-	spin_unlock_irqrestore(&hsotg->lock, flags);
-	dwc2_vbus_supply_exit(hsotg);
-	spin_lock_irqsave(&hsotg->lock, flags);
-
 	/* Ask phy to be suspended */
 	if (!IS_ERR_OR_NULL(hsotg->uphy)) {
 		spin_unlock_irqrestore(&hsotg->lock, flags);
@@ -4500,9 +4510,14 @@ static int _dwc2_hcd_resume(struct usb_hcd *hcd)
 		spin_lock_irqsave(&hsotg->lock, flags);
 	}
 
-	/* Enable external vbus supply after resuming the port. */
 	spin_unlock_irqrestore(&hsotg->lock, flags);
-	dwc2_vbus_supply_init(hsotg);
+	/*
+	 * Restore external vbus supply after resuming the port.
+	 * Keeps vbus_supply in sync with HPRT0_PWR set here after.
+	 */
+	ret = dwc2_vbus_supply_restore(hsotg);
+	if (ret)
+		return ret;
 
 	/* Wait for controller to correctly update D+/D- level */
 	usleep_range(3000, 5000);
