@@ -27,7 +27,8 @@
 #include "panfrost_gpu.h"
 #include "panfrost_perfcnt.h"
 
-#define JOB_REQUIREMENTS (PANFROST_JD_REQ_FS | PANFROST_JD_REQ_CYCLE_COUNT)
+#define JOB_REQUIREMENTS (PANFROST_JD_REQ_FS | PANFROST_JD_REQ_CYCLE_COUNT | \
+			  PANFROST_JD_REQ_ALL_CORE_GROUPS)
 
 static bool unstable_ioctls;
 module_param_unsafe(unstable_ioctls, bool, 0600);
@@ -112,6 +113,10 @@ static int panfrost_ioctl_get_param(struct drm_device *ddev, void *data, struct 
 #else
 		param->value = 0;
 #endif
+		break;
+
+	case DRM_PANFROST_PARAM_SUPPORTED_JD_REQS:
+		param->value = JOB_REQUIREMENTS;
 		break;
 
 	case DRM_PANFROST_PARAM_ALLOWED_JM_CTX_PRIORITIES:

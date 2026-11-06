@@ -139,11 +139,13 @@ static void panfrost_job_write_affinity(struct panfrost_device *pfdev,
 	u64 affinity;
 
 	/*
-	 * Use all cores for now.
-	 * Eventually we may need to support tiler only jobs and h/w with
-	 * multiple (2) coherent core groups
+	 * The L2 caches of the core groups are not coherent with each other:
+	 * only a job that asks for it runs on more than the first core group.
+	 * Eventually we may need to support tiler only jobs.
 	 */
 	affinity = panfrost_powered_core_mask(pfdev);
+	if (!(requirements & PANFROST_JD_REQ_ALL_CORE_GROUPS))
+		affinity &= panfrost_first_core_group_mask(pfdev);
 
 	job_write(pfdev, JS_AFFINITY_NEXT_LO(js), lower_32_bits(affinity));
 	job_write(pfdev, JS_AFFINITY_NEXT_HI(js), upper_32_bits(affinity));
