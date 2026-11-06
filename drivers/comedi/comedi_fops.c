@@ -66,7 +66,7 @@ struct comedi_file {
 	struct comedi_subdevice *read_subdev;
 	struct comedi_subdevice *write_subdev;
 	unsigned int last_detach_count;
-	unsigned int last_attached:1;
+	unsigned char last_attached;
 };
 
 #define COMEDI_NUM_MINORS 0x100
@@ -293,10 +293,17 @@ static void comedi_file_reset(struct file *file)
 		if (!s || s->subdev_flags & SDF_CMD_WRITE)
 			write_s = s;
 	}
-	cfp->last_attached = dev->attached;
-	cfp->last_detach_count = dev->detach_count;
 	WRITE_ONCE(cfp->read_subdev, read_s);
 	WRITE_ONCE(cfp->write_subdev, write_s);
+	/*
+	 * All tasks that call this function simultaneously will store the same
+	 * values in the cfp members.  The last_attached and last_detach_count
+	 * members will be checked for not being stale before assuming the
+	 * read_subdev and write_subdev members are valid.
+	 */
+	smp_wmb();	/* matched with smp_rmb() in comedi_file_check() */
+	WRITE_ONCE(cfp->last_attached, dev->attached);
+	WRITE_ONCE(cfp->last_detach_count, dev->detach_count);
 }
 
 static void comedi_file_check(struct file *file)
@@ -304,9 +311,11 @@ static void comedi_file_check(struct file *file)
 	struct comedi_file *cfp = file->private_data;
 	struct comedi_device *dev = cfp->dev;
 
-	if (cfp->last_attached != dev->attached ||
-	    cfp->last_detach_count != dev->detach_count)
+	if (READ_ONCE(cfp->last_attached) != dev->attached ||
+	    READ_ONCE(cfp->last_detach_count) != dev->detach_count)
 		comedi_file_reset(file);
+	/* caller is about to load cfp->read_subdev or cfp->write_subdev */
+	smp_rmb();
 }
 
 static struct comedi_subdevice *comedi_file_read_subdevice(struct file *file)
@@ -2227,6 +2236,8 @@ static int do_setrsubd_ioctl(struct comedi_device *dev, unsigned long arg,
 		return -EBUSY;
 
 	WRITE_ONCE(cfp->read_subdev, s_new);
+	/* comedi_file_read_subdevice() => comedi_file_check() => smp_rmb() */
+	smp_wmb();
 	return 0;
 }
 
@@ -2270,6 +2281,8 @@ static int do_setwsubd_ioctl(struct comedi_device *dev, unsigned long arg,
 		return -EBUSY;
 
 	WRITE_ONCE(cfp->write_subdev, s_new);
+	/* comedi_file_write_subdevice() => comedi_file_check() => smp_rmb() */
+	smp_wmb();
 	return 0;
 }
 
