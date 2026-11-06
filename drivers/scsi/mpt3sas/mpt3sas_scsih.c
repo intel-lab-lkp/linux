@@ -5777,19 +5777,20 @@ _scsih_scsi_ioc_info(struct MPT3SAS_ADAPTER *ioc, struct scsi_cmnd *scmd,
 		break;
 	}
 
-	desc_scsi_state[0] = '\0';
 	if (!scsi_state)
 		desc_scsi_state = " ";
-	if (scsi_state & MPI2_SCSI_STATE_RESPONSE_INFO_VALID)
-		strcat(desc_scsi_state, "response info ");
-	if (scsi_state & MPI2_SCSI_STATE_TERMINATED)
-		strcat(desc_scsi_state, "state terminated ");
-	if (scsi_state & MPI2_SCSI_STATE_NO_SCSI_STATUS)
-		strcat(desc_scsi_state, "no status ");
-	if (scsi_state & MPI2_SCSI_STATE_AUTOSENSE_FAILED)
-		strcat(desc_scsi_state, "autosense failed ");
-	if (scsi_state & MPI2_SCSI_STATE_AUTOSENSE_VALID)
-		strcat(desc_scsi_state, "autosense valid ");
+	else
+		snprintf(desc_scsi_state, MPT_STRING_LENGTH, "%s%s%s%s%s",
+			 (scsi_state & MPI2_SCSI_STATE_RESPONSE_INFO_VALID) ?
+			 "response info " : "",
+			 (scsi_state & MPI2_SCSI_STATE_TERMINATED) ?
+			 "state terminated " : "",
+			 (scsi_state & MPI2_SCSI_STATE_NO_SCSI_STATUS) ?
+			 "no status " : "",
+			 (scsi_state & MPI2_SCSI_STATE_AUTOSENSE_FAILED) ?
+			 "autosense failed " : "",
+			 (scsi_state & MPI2_SCSI_STATE_AUTOSENSE_VALID) ?
+			 "autosense valid " : "");
 
 	scsi_print_command(scmd);
 
