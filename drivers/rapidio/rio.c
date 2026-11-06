@@ -1754,7 +1754,7 @@ static bool rio_chan_filter(struct dma_chan *chan, void *arg)
 	struct rio_mport *mport = arg;
 
 	/* Check that DMA device belongs to the right MPORT */
-	return mport == container_of(chan->device, struct rio_mport, dma);
+	return mport->dma == chan->device;
 }
 
 /**

@@ -257,7 +257,7 @@ struct rio_dbell {
  * @name: Port name string
  * @dev: device structure associated with an mport
  * @priv: Master port private data
- * @dma: DMA device associated with mport
+ * @dma: DMA device pointer associated with mport
  * @nscan: RapidIO network enumeration/discovery operations
  * @state: mport device state
  * @pwe_refcnt: port-write enable ref counter to track enable/disable requests
@@ -288,7 +288,7 @@ struct rio_mport {
 	struct device dev;
 	void *priv;		/* Master port private data */
 #ifdef CONFIG_RAPIDIO_DMA_ENGINE
-	struct dma_device	dma;
+	struct dma_device *dma;		/* associated DMA device, if any */
 #endif
 	struct rio_scan *nscan;
 	atomic_t state;
@@ -513,10 +513,6 @@ struct rio_dma_data {
 	enum rio_write_type wr_type; /* preferred RIO write operation type */
 };
 
-static inline struct rio_mport *dma_to_mport(struct dma_device *ddev)
-{
-	return container_of(ddev, struct rio_mport, dma);
-}
 #endif /* CONFIG_RAPIDIO_DMA_ENGINE */
 
 /**
