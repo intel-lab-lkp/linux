@@ -714,6 +714,7 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 	unsigned long timeout;
 	u8 issue_reset;
 	u32 sz, sz_arg;
+	u32 sge_cnt;
 	void *psge;
 	void *data_out = NULL;
 	dma_addr_t data_out_dma = 0;
@@ -746,8 +747,9 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 	}
 
 	/* Check for overflow and wraparound */
-	if (karg.data_sge_offset * 4 > ioc->request_sz ||
-	    karg.data_sge_offset > (UINT_MAX / 4)) {
+	if (karg.data_sge_offset > (UINT_MAX / 4) ||
+	    karg.data_sge_offset * 4 >
+	    ioc->request_sz - max_t(u32, ioc->sge_size, ioc->sge_size_ieee)) {
 		ret = -EINVAL;
 		goto out;
 	}
@@ -781,6 +783,23 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 	ioc->ctl_cmds.smid = smid;
 	data_out_sz = karg.data_out_size;
 	data_in_sz = karg.data_in_size;
+
+	/*
+	 * SGEs follow the request header and must stay inside the frame.
+	 * MCTP, mem-move and bidirectional data need two, others need one.
+	 */
+	sge_cnt = (data_out_sz && data_in_sz) ? 2 : 1;
+	if (mpi_request->Function == MPI2_FUNCTION_MCTP_PASSTHROUGH ||
+	    (mpi_request->Function == MPI2_FUNCTION_TOOLBOX &&
+	    ((Mpi2ToolboxCleanRequest_t *)mpi_request)->Tool ==
+	    MPI2_TOOLBOX_MEMORY_MOVE_TOOL))
+		sge_cnt = 2;
+	if (karg.data_sge_offset * 4 + sge_cnt *
+	    max_t(u32, ioc->sge_size, ioc->sge_size_ieee) > ioc->request_sz) {
+		mpt3sas_base_free_smid(ioc, smid);
+		ret = -EINVAL;
+		goto out;
+	}
 
 	if (mpi_request->Function == MPI2_FUNCTION_SCSI_IO_REQUEST ||
 	    mpi_request->Function == MPI2_FUNCTION_RAID_SCSI_IO_PASSTHROUGH ||
