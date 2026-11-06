@@ -1839,7 +1839,7 @@ static void *integrity_identity(struct dm_integrity_c *ic, void *data)
 }
 
 static int integrity_recheck_verify_tag(struct dm_integrity_io *dio, char *checksum,
-					char *on_disk_tag, sector_t logical_sector)
+					char *on_disk_tag, sector_t logical_sector, char *data)
 {
 	struct dm_integrity_c *ic = dio->ic;
 	int r;
@@ -1857,6 +1857,8 @@ static int integrity_recheck_verify_tag(struct dm_integrity_io *dio, char *check
 	if (unlikely(r)) {
 		integrity_discard_checksum(ic, &dio->ahash_req, logical_sector, checksum);
 		r = crypto_memneq(on_disk_tag, checksum, ic->tag_size);
+		if (!r)
+			memset(data, 0, ic->sectors_per_block << SECTOR_SHIFT);
 	}
 	return r;
 }
@@ -1915,7 +1917,7 @@ static noinline void integrity_recheck(struct dm_integrity_io *dio, char *checks
 
 			integrity_sector_checksum(ic, &dio->ahash_req, logical_sector, integrity_identity(ic, buffer), buffer_offset, checksum);
 			r = integrity_recheck_verify_tag(dio, checksum, on_disk_tag,
-							 logical_sector);
+							 logical_sector, buffer + buffer_offset);
 			if (r) {
 				if (r > 0) {
 					DMERR_LIMIT("%pg: Checksum failed at sector 0x%llx",

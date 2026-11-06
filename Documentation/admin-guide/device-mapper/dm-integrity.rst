@@ -198,7 +198,7 @@ allow_discards_keyed
 	Like allow_discards, but marks a discarded block with a keyed
 	checksum of the sector number, HMAC_key(salt || sector), instead of
 	the constant filler tag, so it can't be forged without the
-	integrity key.
+	integrity key. Reads of a discarded block return zeros.
 
 	Not compatible with volumes that already have discarded blocks
 	marked the old way; only use on a freshly formatted volume.
