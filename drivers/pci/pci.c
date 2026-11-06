@@ -80,7 +80,6 @@ struct pci_pme_device {
  * limit, but 60 sec ought to be enough for any device to become
  * responsive.
  */
-#define PCIE_RESET_READY_POLL_MS 60000 /* msec */
 
 static void pci_dev_d3_sleep(struct pci_dev *dev)
 {
