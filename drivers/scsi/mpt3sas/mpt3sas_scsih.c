@@ -7579,7 +7579,8 @@ _scsi_send_scsi_io(struct MPT3SAS_ADAPTER *ioc, struct _scsi_io_transfer
 		transfer_packet->valid_reply = 1;
 		mpi_reply = ioc->scsih_cmds.reply;
 		transfer_packet->sense_length =
-		   le32_to_cpu(mpi_reply->SenseCount);
+		   min_t(u32, le32_to_cpu(mpi_reply->SenseCount),
+			 sizeof(transfer_packet->sense));
 		if (transfer_packet->sense_length)
 			memcpy(transfer_packet->sense, priv_sense,
 			    transfer_packet->sense_length);
