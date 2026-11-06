@@ -2095,6 +2095,13 @@ _transport_smp_handler(struct bsg_job *job, struct Scsi_Host *shost,
 	if (rc)
 		goto unmap_out;
 
+	if (dma_len_out < 4 || dma_len_in < 4) {
+		ioc_err(ioc, "%s: SMP request or response too small\n",
+			__func__);
+		rc = -EINVAL;
+		goto unmap_in;
+	}
+
 	rc = mpt3sas_wait_for_ioc(ioc, IOC_OPERATIONAL_WAIT_COUNT);
 	if (rc)
 		goto unmap_in;
