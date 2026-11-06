@@ -747,6 +747,14 @@
 					};
 				};
 
+				ao_cec_a_pins: ao-cec-a {
+					mux {
+						groups = "ao_cec_a";
+						function = "ao_cec_a";
+						bias-disable;
+					};
+				};
+
 			};
 
 			gpio_intc: interrupt-controller@4080 {
@@ -968,6 +976,22 @@
 					     "syscon";
 				reg = <0x0 0x10220 0x0 0x140>;
 				amlogic,has-chip-id;
+			};
+
+			cec_a: cec@44000 {
+				compatible = "amlogic,meson-gx-ao-cec";
+				reg = <0x0 0x44000 0x0 0x14>;
+				interrupts = <GIC_SPI 179 IRQ_TYPE_EDGE_RISING>;
+				clocks = <&clkc_periphs CLKID_CECA_32K_CLKOUT>;
+				clock-names = "core";
+				assigned-clocks = <&clkc_periphs CLKID_CECA_32K_DIV>,
+						  <&clkc_periphs CLKID_CECA_32K_SEL_PRE>,
+						  <&clkc_periphs CLKID_CECA_32K_SEL>;
+				assigned-clock-parents = <0>,
+							 <&clkc_periphs CLKID_CECA_32K_DIV>,
+							 <&clkc_periphs CLKID_CECA_32K_SEL_PRE>;
+				assigned-clock-rates = <32768>, <0>, <0>;
+				status = "disabled";
 			};
 
 			ir: ir@84040 {
