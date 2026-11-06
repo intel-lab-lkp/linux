@@ -6452,6 +6452,13 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 				(ioc->reply_post_queue_depth % 16);
 	}
 
+	if (facts->MaxReplyDescriptorPostQueueDepth <
+	    MPT3SAS_MIN_REPLY_POST_QUEUE_DEPTH) {
+		ioc_err(ioc, "MaxReplyDescriptorPostQueueDepth is too small (%u)\n",
+			facts->MaxReplyDescriptorPostQueueDepth);
+		return -EINVAL;
+	}
+
 	if (ioc->reply_post_queue_depth >
 	    facts->MaxReplyDescriptorPostQueueDepth) {
 		ioc->reply_post_queue_depth =
