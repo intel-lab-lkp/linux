@@ -226,7 +226,7 @@ static unsigned extract_msr(struct cpufreq_policy *policy, u32 msr)
 	cpufreq_for_each_entry(pos, policy->freq_table)
 		if (msr == perf->states[pos->driver_data].status)
 			return pos->frequency;
-	return policy->freq_table[0].frequency;
+	return 0;
 }
 
 static unsigned extract_freq(struct cpufreq_policy *policy, u32 val)
@@ -374,12 +374,14 @@ static unsigned int get_cur_freq_on_cpu(unsigned int cpu)
 	cached_freq = perf->states[perf->state].core_frequency * 1000;
 
 	freq = extract_freq(policy, get_cur_val(cpumask_of(cpu), data));
-	if (freq != cached_freq) {
+	if (!freq || freq != cached_freq) {
 		/*
 		 * The dreaded BIOS frequency change behind our back.
 		 * Force set the frequency on next target call.
 		 */
 		data->resume = 1;
+		if (!freq)
+			freq = cached_freq;
 	}
 
 	pr_debug("cur freq = %u\n", freq);
