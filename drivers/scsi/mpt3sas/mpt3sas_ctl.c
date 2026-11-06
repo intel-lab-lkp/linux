@@ -1791,6 +1791,10 @@ _ctl_diag_register_2(struct MPT3SAS_ADAPTER *ioc,
 	if (request_data == NULL) {
 		ioc->diag_buffer_sz[buffer_type] = 0;
 		ioc->diag_buffer_dma[buffer_type] = 0;
+		if (buffer_type == MPI2_DIAG_BUF_TYPE_TRACE) {
+			ioc->ring_buffer_sz = 0;
+			ioc->ring_buffer_offset = 0;
+		}
 		request_data = dma_alloc_coherent(&ioc->pdev->dev,
 				request_data_sz, &request_data_dma, GFP_KERNEL);
 		if (request_data == NULL) {
@@ -3628,9 +3632,12 @@ host_trace_buffer_size_show(struct device *cdev,
 	u32 size = 0;
 	struct DIAG_BUFFER_START *request_data;
 
+	mutex_lock(&ioc->ctl_cmds.mutex);
+
 	if (!ioc->diag_buffer[MPI2_DIAG_BUF_TYPE_TRACE]) {
 		ioc_err(ioc, "%s: host_trace_buffer is not registered\n",
 			__func__);
+		mutex_unlock(&ioc->ctl_cmds.mutex);
 		return 0;
 	}
 
@@ -3638,6 +3645,7 @@ host_trace_buffer_size_show(struct device *cdev,
 	    MPT3_DIAG_BUFFER_IS_REGISTERED) == 0) {
 		ioc_err(ioc, "%s: host_trace_buffer is not registered\n",
 			__func__);
+		mutex_unlock(&ioc->ctl_cmds.mutex);
 		return 0;
 	}
 
@@ -3649,7 +3657,11 @@ host_trace_buffer_size_show(struct device *cdev,
 	    le32_to_cpu(request_data->Reserved3) == 0x4742444c)
 		size = le32_to_cpu(request_data->Size);
 
+	/* Never trust firmware size beyond what was actually allocated */
+	size = min_t(u32, size,
+		     ioc->diag_buffer_sz[MPI2_DIAG_BUF_TYPE_TRACE]);
 	ioc->ring_buffer_sz = size;
+	mutex_unlock(&ioc->ctl_cmds.mutex);
 	return snprintf(buf, PAGE_SIZE, "%d\n", size);
 }
 static DEVICE_ATTR_RO(host_trace_buffer_size);
@@ -3674,10 +3686,15 @@ host_trace_buffer_show(struct device *cdev, struct device_attribute *attr,
 	struct MPT3SAS_ADAPTER *ioc = shost_priv(shost);
 	void *request_data;
 	u32 size;
+	u32 offset;
+	u32 buffer_sz;
+
+	mutex_lock(&ioc->ctl_cmds.mutex);
 
 	if (!ioc->diag_buffer[MPI2_DIAG_BUF_TYPE_TRACE]) {
 		ioc_err(ioc, "%s: host_trace_buffer is not registered\n",
 			__func__);
+		mutex_unlock(&ioc->ctl_cmds.mutex);
 		return 0;
 	}
 
@@ -3685,16 +3702,24 @@ host_trace_buffer_show(struct device *cdev, struct device_attribute *attr,
 	    MPT3_DIAG_BUFFER_IS_REGISTERED) == 0) {
 		ioc_err(ioc, "%s: host_trace_buffer is not registered\n",
 			__func__);
+		mutex_unlock(&ioc->ctl_cmds.mutex);
 		return 0;
 	}
 
-	if (ioc->ring_buffer_offset > ioc->ring_buffer_sz)
+	offset = ioc->ring_buffer_offset;
+	/* Never read beyond the actual allocated diag buffer */
+	buffer_sz = min_t(u32, ioc->ring_buffer_sz,
+			  ioc->diag_buffer_sz[MPI2_DIAG_BUF_TYPE_TRACE]);
+	if (offset > buffer_sz) {
+		mutex_unlock(&ioc->ctl_cmds.mutex);
 		return 0;
+	}
 
-	size = ioc->ring_buffer_sz - ioc->ring_buffer_offset;
+	size = buffer_sz - offset;
 	size = (size >= PAGE_SIZE) ? (PAGE_SIZE - 1) : size;
-	request_data = ioc->diag_buffer[0] + ioc->ring_buffer_offset;
+	request_data = ioc->diag_buffer[MPI2_DIAG_BUF_TYPE_TRACE] + offset;
 	memcpy(buf, request_data, size);
+	mutex_unlock(&ioc->ctl_cmds.mutex);
 	return size;
 }
 
@@ -3704,12 +3729,14 @@ host_trace_buffer_store(struct device *cdev, struct device_attribute *attr,
 {
 	struct Scsi_Host *shost = class_to_shost(cdev);
 	struct MPT3SAS_ADAPTER *ioc = shost_priv(shost);
-	int val = 0;
+	unsigned int val;
 
-	if (sscanf(buf, "%d", &val) != 1)
+	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
 
+	mutex_lock(&ioc->ctl_cmds.mutex);
 	ioc->ring_buffer_offset = val;
+	mutex_unlock(&ioc->ctl_cmds.mutex);
 	return strlen(buf);
 }
 static DEVICE_ATTR_RW(host_trace_buffer);
@@ -3755,13 +3782,17 @@ host_trace_buffer_enable_store(struct device *cdev,
 	struct mpt3_diag_register diag_register;
 	u8 issue_reset = 0;
 
-	/* don't allow post/release occurr while recovery is active */
-	if (ioc->shost_recovery || ioc->remove_host ||
-	    ioc->pci_error_recovery || ioc->is_driver_loading)
-		return -EBUSY;
-
 	if (sscanf(buf, "%9s", str) != 1)
 		return -EINVAL;
+
+	mutex_lock(&ioc->ctl_cmds.mutex);
+
+	/* don't allow post/release occurr while recovery is active */
+	if (ioc->shost_recovery || ioc->remove_host ||
+	    ioc->pci_error_recovery || ioc->is_driver_loading) {
+		mutex_unlock(&ioc->ctl_cmds.mutex);
+		return -EBUSY;
+	}
 
 	if (!strcmp(str, "post")) {
 		/* exit out if host buffers are already posted */
@@ -3832,6 +3863,7 @@ host_trace_buffer_enable_store(struct device *cdev,
 	}
 
  out:
+	mutex_unlock(&ioc->ctl_cmds.mutex);
 	return strlen(buf);
 }
 static DEVICE_ATTR_RW(host_trace_buffer_enable);
