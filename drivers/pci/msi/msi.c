@@ -887,7 +887,11 @@ void __pci_restore_msix_state(struct pci_dev *dev)
 	 * Since the MSI-X Table and PBA are in Memory Space, enable it
 	 * while restoring them.
 	 */
-	pci_read_config_word(dev, PCI_COMMAND, &cmd);
+	if (pci_read_config_word(dev, PCI_COMMAND, &cmd) ||
+	    PCI_POSSIBLE_ERROR(cmd)) {
+		pci_warn(dev, "Device config space inaccessible; unable to restore MSI-X state\n");
+		return;
+	}
 	pci_write_config_word(dev, PCI_COMMAND, cmd | PCI_COMMAND_MEMORY);
 
 	write_msg = arch_restore_msi_irqs(dev);
