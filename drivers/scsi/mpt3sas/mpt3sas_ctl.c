@@ -274,7 +274,8 @@ mpt3sas_ctl_done(struct MPT3SAS_ADAPTER *ioc, u16 smid, u8 msix_index,
 	ioc->ctl_cmds.status |= MPT3_CMD_COMPLETE;
 	mpi_reply = mpt3sas_base_get_reply_virt_addr(ioc, reply);
 	if (mpi_reply) {
-		memcpy(ioc->ctl_cmds.reply, mpi_reply, mpi_reply->MsgLength*4);
+		memcpy(ioc->ctl_cmds.reply, mpi_reply,
+		       min_t(u32, mpi_reply->MsgLength * 4, ioc->reply_sz));
 		ioc->ctl_cmds.status |= MPT3_CMD_REPLY_VALID;
 		/* get sense data */
 		if (mpi_reply->Function == MPI2_FUNCTION_SCSI_IO_REQUEST ||

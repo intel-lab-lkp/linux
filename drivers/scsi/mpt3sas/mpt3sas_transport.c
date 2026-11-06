@@ -305,7 +305,7 @@ mpt3sas_transport_done(struct MPT3SAS_ADAPTER *ioc, u16 smid, u8 msix_index,
 	ioc->transport_cmds.status |= MPT3_CMD_COMPLETE;
 	if (mpi_reply) {
 		memcpy(ioc->transport_cmds.reply, mpi_reply,
-		    mpi_reply->MsgLength*4);
+		       min_t(u32, mpi_reply->MsgLength * 4, ioc->reply_sz));
 		ioc->transport_cmds.status |= MPT3_CMD_REPLY_VALID;
 	}
 	ioc->transport_cmds.status &= ~MPT3_CMD_PENDING;
