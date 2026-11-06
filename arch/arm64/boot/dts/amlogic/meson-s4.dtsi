@@ -135,7 +135,7 @@
 
 	firmware {
 		sm: secure-monitor {
-			compatible = "amlogic,meson-gxbb-sm";
+			compatible = "amlogic,meson-s4-sm", "amlogic,meson-gxbb-sm";
 
 			pwrc: power-controller {
 				compatible = "amlogic,meson-s4-pwrc";
