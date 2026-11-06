@@ -12,6 +12,7 @@
 
 #include "smscoreapi.h"
 
+#include <linux/seq_buf.h>
 #include <linux/types.h>
 #include <linux/input.h>
 
@@ -41,6 +42,7 @@ int sms_ir_init(struct smscore_device_t *coredev)
 	int err;
 	int board_id = smscore_get_board_id(coredev);
 	struct rc_dev *dev;
+	struct seq_buf s;
 
 	pr_debug("Allocating rc device\n");
 	dev = rc_allocate_device(RC_DRIVER_IR_RAW);
@@ -55,8 +57,10 @@ int sms_ir_init(struct smscore_device_t *coredev)
 	snprintf(coredev->ir.name, sizeof(coredev->ir.name),
 		 "SMS IR (%s)", sms_get_board(board_id)->name);
 
-	strscpy(coredev->ir.phys, coredev->devpath, sizeof(coredev->ir.phys));
-	strlcat(coredev->ir.phys, "/ir0", sizeof(coredev->ir.phys));
+	seq_buf_init(&s, coredev->ir.phys, sizeof(coredev->ir.phys));
+	seq_buf_puts(&s, coredev->devpath);
+	seq_buf_puts(&s, "/ir0");
+	seq_buf_terminate(&s);
 
 	dev->device_name = coredev->ir.name;
 	dev->input_phys = coredev->ir.phys;
