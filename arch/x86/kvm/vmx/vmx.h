@@ -280,7 +280,8 @@ struct vcpu_vmx {
 	u64 msr_ia32_mcu_opt_ctrl;
 	bool disable_fb_clear;
 
-	struct pt_desc pt_desc;
+	/* Only allocated if pt_mode == PT_MODE_HOST_GUEST. */
+	struct pt_desc *pt_desc;
 	struct lbr_desc lbr_desc;
 
 	/* ve_info must be page aligned. */

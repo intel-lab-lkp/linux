@@ -5456,7 +5456,7 @@ static int enter_vmx_operation(struct kvm_vcpu *vcpu)
 	vmx->nested.vmxon = true;
 
 	if (vmx_pt_mode_is_host_guest()) {
-		vmx->pt_desc.guest.ctl = 0;
+		vmx->pt_desc->guest.ctl = 0;
 		pt_update_intercept_for_msr(vcpu);
 	}
 
