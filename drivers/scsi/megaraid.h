@@ -830,8 +830,8 @@ typedef struct {
 
 	/* Host adapter parameters */
 	u8	numldrv;
-	u8	fw_version[7];
-	u8	bios_version[7];
+	u8	fw_version[16];
+	u8	bios_version[16];
 
 #ifdef CONFIG_PROC_FS
 	struct proc_dir_entry	*controller_proc_dir_entry;
