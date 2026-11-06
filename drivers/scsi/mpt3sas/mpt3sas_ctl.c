@@ -447,6 +447,11 @@ _ctl_verify_adapter(int ioc_number, struct MPT3SAS_ADAPTER **iocpp,
 				continue;
 		}
 out:
+		if (!scsi_host_get(ioc->shost)) {
+			spin_unlock(&gioc_lock);
+			*iocpp = NULL;
+			return -1;
+		}
 		spin_unlock(&gioc_lock);
 		*iocpp = ioc;
 		return ioc_number;
@@ -2847,6 +2852,7 @@ _ctl_ioctl_main(struct file *file, unsigned int cmd, void __user *arg,
 	mutex_unlock(&ioc->ctl_cmds.mutex);
 out_unlock_pciaccess:
 	mutex_unlock(&ioc->pci_access_mutex);
+	scsi_host_put(ioc->shost);
 	return ret;
 }
 
