@@ -34,6 +34,7 @@
 #include <linux/platform_device.h>
 #include <linux/usb/isp116x.h>
 #include <linux/module.h>
+#include <linux/string.h>
 #include <net/ethoc.h>
 
 #include <asm/bootinfo.h>
@@ -150,7 +151,7 @@ static int __init atari_switches_setup(char *str)
 		return 0;
 
 	/* copy string to local array, strsep works destructively... */
-	strcpy(switches, str);
+	strscpy(switches, str);
 	atari_switches = 0;
 
 	/* parse the options */
