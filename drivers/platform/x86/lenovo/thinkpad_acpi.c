@@ -50,6 +50,7 @@
 #include <linux/input/sparse-keymap.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/kstrtox.h>
 #include <linux/kthread.h>
 #include <linux/leds.h>
 #include <linux/list.h>
@@ -57,6 +58,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvram.h>
+#include <linux/panic.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/platform_profile.h>
@@ -428,6 +430,7 @@ enum led_status_t {
 /* tpacpi LED class */
 struct tpacpi_led_classdev {
 	struct led_classdev led_classdev;
+	struct dentry *dbg;
 	int led;
 };
 
@@ -5608,16 +5611,58 @@ static const char * const tpacpi_led_names[TPACPI_LED_NUMLEDS] = {
 	"tpacpi::unknown_led3",
 	"tpacpi::thinkvantage",
 };
-#define TPACPI_SAFE_LEDS	0x1481U
+
+static unsigned long tpacpi_unlocked_leds = 0x1481U;
 
 static inline bool tpacpi_is_led_restricted(const unsigned int led)
 {
-#ifdef CONFIG_THINKPAD_ACPI_UNSAFE_LEDS
-	return false;
-#else
-	return (1U & (TPACPI_SAFE_LEDS >> led)) == 0;
-#endif
+	return !test_bit(led, &tpacpi_unlocked_leds);
 }
+
+/* sysfs unlock_unsafe_led - accessed via debugfs ---------------------- */
+
+static struct dentry *tpacpi_led_dbg;
+
+static int unlock_unsafe_led_show(struct seq_file *s, void *unused)
+{
+	struct tpacpi_led_classdev *data = s->private;
+
+	seq_printf(s, "%u\n", !tpacpi_is_led_restricted(data->led));
+	return 0;
+}
+
+static ssize_t unlock_unsafe_led_write(struct file *file, const char __user *buf,
+				       size_t count, loff_t *ppos)
+{
+	struct seq_file *s = file->private_data;
+	struct tpacpi_led_classdev *data = s->private;
+	struct led_classdev *led_cdev = &data->led_classdev;
+	bool unlock;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &unlock);
+	if (ret)
+		return ret;
+
+	/* One-way switch. */
+	if (!unlock)
+		return tpacpi_is_led_restricted(data->led) ? count : -EBUSY;
+
+	if (test_and_set_bit(data->led, &tpacpi_unlocked_leds))
+		return count;
+
+	dev_notice(led_cdev->dev,
+		   "userspace override of important firmware LED is enabled - tainting kernel\n");
+	add_taint(TAINT_USER, LOCKDEP_STILL_OK);
+
+	guard(mutex)(&led_cdev->led_access);
+	led_sysfs_enable(led_cdev);
+
+	return count;
+}
+DEFINE_SHOW_STORE_ATTRIBUTE(unlock_unsafe_led);
+
+/* --------------------------------------------------------------------- */
 
 static int led_get_status(const unsigned int led)
 {
@@ -5752,14 +5797,19 @@ static void led_exit(void)
 {
 	unsigned int i;
 
-	for (i = 0; i < TPACPI_LED_NUMLEDS; i++)
+	for (i = 0; i < TPACPI_LED_NUMLEDS; i++) {
+		debugfs_remove_recursive(tpacpi_leds[i].dbg);
 		led_classdev_unregister(&tpacpi_leds[i].led_classdev);
+	}
 
 	kfree(tpacpi_leds);
 }
 
 static int __init tpacpi_init_led(unsigned int led)
 {
+	bool restricted;
+	int ret;
+
 	/* LEDs with no name don't get registered */
 	if (!tpacpi_led_names[led])
 		return 0;
@@ -5773,7 +5823,30 @@ static int __init tpacpi_init_led(unsigned int led)
 	tpacpi_leds[led].led_classdev.flags = LED_RETAIN_AT_SHUTDOWN;
 	tpacpi_leds[led].led = led;
 
-	return led_classdev_register(&tpacpi_pdev->dev, &tpacpi_leds[led].led_classdev);
+	/*
+	 * Disable write access to unsafe LEDs. If the user really knows what
+	 * they are doing, they can enable it at the cost of tainting the
+	 * kernel.
+	 *
+	 * Read access on TPACPI_LED_570 should be safe.
+	 */
+	restricted = tpacpi_is_led_restricted(led);
+	if (restricted)
+		tpacpi_leds[led].led_classdev.flags |= LED_SYSFS_DISABLE;
+
+	ret = led_classdev_register(&tpacpi_pdev->dev, &tpacpi_leds[led].led_classdev);
+	if (ret)
+		return ret;
+
+	if (!restricted)
+		return 0;
+
+	tpacpi_leds[led].dbg = debugfs_create_dir(dev_name(tpacpi_leds[led].led_classdev.dev),
+						  tpacpi_led_dbg);
+	debugfs_create_file("unlock_unsafe_led", 0600, tpacpi_leds[led].dbg,
+			    &tpacpi_leds[led], &unlock_unsafe_led_fops);
+
+	return 0;
 }
 
 static const struct tpacpi_quirk led_useful_qtable[] __initconst = {
@@ -5883,7 +5956,7 @@ static int __init led_init(struct ibm_init_struct *iibm)
 	for (i = 0; i < TPACPI_LED_NUMLEDS; i++) {
 		tpacpi_leds[i].led = -1;
 
-		if (!tpacpi_is_led_restricted(i) && test_bit(i, &useful_leds)) {
+		if (test_bit(i, &useful_leds)) {
 			rc = tpacpi_init_led(i);
 			if (rc < 0) {
 				led_exit();
@@ -5892,9 +5965,6 @@ static int __init led_init(struct ibm_init_struct *iibm)
 		}
 	}
 
-#ifdef CONFIG_THINKPAD_ACPI_UNSAFE_LEDS
-	pr_notice("warning: userspace override of important firmware LEDs is enabled\n");
-#endif
 	return 0;
 }
 
@@ -11678,6 +11748,7 @@ static struct dentry *tpacpi_dbg;
 static void tpacpi_debugfs_init(void)
 {
 	tpacpi_dbg = debugfs_create_dir("tpacpi", NULL);
+	tpacpi_led_dbg = debugfs_create_dir("led", tpacpi_dbg);
 
 	/* HWDD raw data */
 	debugfs_create_file("hwdd-raw", 0444, tpacpi_dbg, NULL, &hwdd_raw_fops);

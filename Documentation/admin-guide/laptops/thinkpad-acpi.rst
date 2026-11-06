@@ -791,13 +791,16 @@ of the LED indicators.
 Because misuse of the LEDs could induce an unaware user to perform
 dangerous actions (like undocking or ejecting a bay device while the
 buses are still active), or mask an important alarm (such as a nearly
-empty battery, or a broken battery), access to most LEDs is
-restricted.
+empty battery, or a broken battery), most LEDs are classified as unsafe
+and write access to them is restricted by default.
 
-Unrestricted access to all LEDs requires that thinkpad-acpi be
-compiled with the CONFIG_THINKPAD_ACPI_UNSAFE_LEDS option enabled.
-Distributions must never enable this option.  Individual users that
-are aware of the consequences are welcome to enabling it.
+Individual users that are aware of the consequences may enable
+unrestricted access to desired unsafe LED with::
+
+	echo 1 >/sys/kernel/debug/tpacpi/led/<name>/unlock_unsafe_led
+
+This taints the kernel with TAINT_USER. Please always be aware of the
+danger of enabling unrestricted LED access.
 
 Audio mute and microphone mute LEDs are supported, but currently not
 visible to userspace. They are used by the snd-hda-intel audio driver.
