@@ -284,7 +284,7 @@ static int m31usb_phy_probe(struct platform_device *pdev)
 	if (IS_ERR(qphy->base))
 		return PTR_ERR(qphy->base);
 
-	qphy->reset = devm_reset_control_get_exclusive_by_index(dev, 0);
+	qphy->reset = devm_reset_control_get_exclusive(dev, NULL);
 	if (IS_ERR(qphy->reset))
 		return PTR_ERR(qphy->reset);
 
