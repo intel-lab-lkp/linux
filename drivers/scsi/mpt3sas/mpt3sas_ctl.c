@@ -56,6 +56,7 @@
 
 #include <linux/io.h>
 #include <linux/uaccess.h>
+#include <linux/capability.h>
 
 #include "mpt3sas_base.h"
 #include "mpt3sas_ctl.h"
@@ -2733,6 +2734,9 @@ _ctl_ioctl_main(struct file *file, unsigned int cmd, void __user *arg,
 	struct mpt3_ioctl_header ioctl_header;
 	enum block_state state;
 	long ret = -ENOIOCTLCMD;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
 
 	/* get IOCTL header */
 	if (copy_from_user(&ioctl_header, (char __user *)arg,
