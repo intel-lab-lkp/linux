@@ -2222,7 +2222,12 @@ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id
 	return 0;
 
 err_deinit_output:
+	if (xpad->xtype == XTYPE_XBOX360W)
+		xpad360w_stop_input(xpad);
+	xpad_deinit_input(xpad);
+	xpad_stop_output(xpad);
 	xpad_deinit_output(xpad);
+	usb_set_intfdata(intf, NULL);
 err_free_in_urb:
 	usb_free_urb(xpad->irq_in);
 err_free_idata:
