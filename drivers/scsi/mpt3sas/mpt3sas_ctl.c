@@ -900,6 +900,21 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 			goto out;
 		}
 		/*
+		 * Reject an oversized transfer, since building the PRP list
+		 * would overrun this command's fixed buffer, corrupting
+		 * others sharing it.
+		 */
+		if (data_out_sz > (ioc->shost->sg_tablesize * ioc->page_size) ||
+		    data_in_sz > (ioc->shost->sg_tablesize * ioc->page_size)) {
+			dtmprintk(ioc, ioc_info(ioc,
+				  "%s: data_in_size/data_out_size exceeds NVMe PRP buffer capacity\n",
+				  __func__));
+			mpt3sas_base_free_smid(ioc, smid);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		/*
 		 * Get the Physical Address of the sense buffer.
 		 * Use Error Response buffer address field to hold the sense
 		 * buffer address.
