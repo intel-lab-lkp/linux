@@ -74,7 +74,7 @@ static int ath79_usb_phy_probe(struct platform_device *pdev)
 		return PTR_ERR(priv->reset);
 
 	priv->no_suspend_override = devm_reset_control_get_optional(
-		&pdev->dev, "usb-suspend-override");
+		&pdev->dev, "suspend-override");
 	if (IS_ERR(priv->no_suspend_override))
 		return PTR_ERR(priv->no_suspend_override);
 
