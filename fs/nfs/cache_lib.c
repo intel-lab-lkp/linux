@@ -107,8 +107,10 @@ struct nfs_cache_defer_req *nfs_cache_defer_req_alloc(void)
 
 int nfs_cache_wait_for_upcall(struct nfs_cache_defer_req *dreq)
 {
-	if (wait_for_completion_timeout(&dreq->completion,
-			nfs_cache_getent_timeout * HZ) == 0)
+	unsigned long timeout = min_t(unsigned long, nfs_cache_getent_timeout,
+				      MAX_JIFFY_OFFSET / HZ) * HZ;
+
+	if (wait_for_completion_timeout(&dreq->completion, timeout) == 0)
 		return -ETIMEDOUT;
 	return 0;
 }
