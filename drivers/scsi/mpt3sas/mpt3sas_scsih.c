@@ -4399,6 +4399,12 @@ _scsih_tm_tr_send(struct MPT3SAS_ADAPTER *ioc, u16 handle)
 	u8 tr_method = 0;
 	struct hba_port *port = NULL;
 
+	if (handle >= ioc->facts.MaxDevHandle) {
+		ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+			handle, __func__);
+		return;
+	}
+
 	if (ioc->pci_error_recovery) {
 		dewtprintk(ioc,
 			   ioc_info(ioc, "%s: host in pci error recovery: handle(0x%04x)\n",
@@ -4659,17 +4665,25 @@ _scsih_sas_control_complete(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 {
 	Mpi2SasIoUnitControlReply_t *mpi_reply =
 	    mpt3sas_base_get_reply_virt_addr(ioc, reply);
+	u16 dev_handle;
 
 	if (likely(mpi_reply)) {
+		dev_handle = le16_to_cpu(mpi_reply->DevHandle);
 		dewtprintk(ioc,
 			   ioc_info(ioc, "sc_complete:handle(0x%04x), (open) smid(%d), ioc_status(0x%04x), loginfo(0x%08x)\n",
-				    le16_to_cpu(mpi_reply->DevHandle), smid,
+				    dev_handle, smid,
 				    le16_to_cpu(mpi_reply->IOCStatus),
 				    le32_to_cpu(mpi_reply->IOCLogInfo)));
 		if (le16_to_cpu(mpi_reply->IOCStatus) ==
 		     MPI2_IOCSTATUS_SUCCESS) {
-			clear_bit(le16_to_cpu(mpi_reply->DevHandle),
-			    ioc->device_remove_in_progress);
+			if (dev_handle >= ioc->facts.MaxDevHandle) {
+				ioc_err(ioc,
+					"handle(0x%04x) out of bounds in %s\n",
+					dev_handle, __func__);
+			} else {
+				clear_bit(dev_handle,
+					  ioc->device_remove_in_progress);
+			}
 		}
 	} else {
 		ioc_err(ioc, "mpi_reply not valid at %s:%d/%s()!\n",
@@ -5220,6 +5234,11 @@ _scsih_check_ir_config_unhide_events(struct MPT3SAS_ADAPTER *ioc,
 		if (element->ReasonCode != MPI2_EVENT_IR_CHANGE_RC_UNHIDE)
 			continue;
 		handle = le16_to_cpu(element->PhysDiskDevHandle);
+		if (handle >= ioc->facts.MaxDevHandle) {
+			ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+				handle, __func__);
+			continue;
+		}
 		volume_handle = le16_to_cpu(element->VolDevHandle);
 		clear_bit(handle, ioc->pd_handles);
 		if (!volume_handle)
@@ -8399,6 +8418,12 @@ _scsih_add_device(struct MPT3SAS_ADAPTER *ioc, u16 handle, u8 retry_count,
 	u8 connector_name[5];
 	u8 port_id;
 
+	if (handle >= ioc->facts.MaxDevHandle) {
+		ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+			handle, __func__);
+		return -1;
+	}
+
 	if ((mpt3sas_config_get_sas_device_pg0(ioc, &mpi_reply, &sas_device_pg0,
 	    MPI2_SAS_DEVICE_PGAD_FORM_HANDLE, handle))) {
 		ioc_err(ioc, "failure at %s:%d/%s()!\n",
@@ -9185,6 +9210,12 @@ _scsih_pcie_check_device(struct MPT3SAS_ADAPTER *ioc, u16 handle)
 	struct scsi_target *starget;
 	struct MPT3SAS_TARGET *sas_target_priv_data;
 	u32 device_info;
+
+	if (handle >= ioc->facts.MaxDevHandle) {
+		ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+			handle, __func__);
+		return;
+	}
 
 	if ((mpt3sas_config_get_pcie_device_pg0(ioc, &mpi_reply,
 		&pcie_device_pg0, MPI26_PCIE_DEVICE_PGAD_FORM_HANDLE, handle)))
@@ -10452,6 +10483,12 @@ _scsih_sas_pd_add(struct MPT3SAS_ADAPTER *ioc,
 	u64 sas_address;
 	u16 parent_handle;
 
+	if (handle >= ioc->facts.MaxDevHandle) {
+		ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+			handle, __func__);
+		return;
+	}
+
 	set_bit(handle, ioc->pd_handles);
 
 	sas_device = mpt3sas_get_sdev_by_handle(ioc, handle);
@@ -10743,6 +10780,11 @@ _scsih_sas_ir_physical_disk_event(struct MPT3SAS_ADAPTER *ioc,
 		return;
 
 	handle = le16_to_cpu(event_data->PhysDiskDevHandle);
+	if (handle >= ioc->facts.MaxDevHandle) {
+		ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+			handle, __func__);
+		return;
+	}
 	state = le32_to_cpu(event_data->NewValue);
 
 	if (!ioc->hide_ir_msg)
@@ -11106,6 +11148,11 @@ _scsih_search_responding_sas_devices(struct MPT3SAS_ADAPTER *ioc)
 		if (ioc_status != MPI2_IOCSTATUS_SUCCESS)
 			break;
 		handle = le16_to_cpu(sas_device_pg0.DevHandle);
+		if (handle >= ioc->facts.MaxDevHandle) {
+			ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+				handle, __func__);
+			continue;
+		}
 		device_info = le32_to_cpu(sas_device_pg0.DeviceInfo);
 		if (!(_scsih_is_end_device(device_info)))
 			continue;
@@ -11226,6 +11273,11 @@ _scsih_search_responding_pcie_devices(struct MPT3SAS_ADAPTER *ioc)
 			break;
 		}
 		handle = le16_to_cpu(pcie_device_pg0.DevHandle);
+		if (handle >= ioc->facts.MaxDevHandle) {
+			ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+				handle, __func__);
+			continue;
+		}
 		device_info = le32_to_cpu(pcie_device_pg0.DeviceInfo);
 		if (!(_scsih_is_nvme_pciescsi_device(device_info)))
 			continue;
@@ -11326,6 +11378,11 @@ _scsih_search_responding_raid_devices(struct MPT3SAS_ADAPTER *ioc)
 		if (ioc_status != MPI2_IOCSTATUS_SUCCESS)
 			break;
 		handle = le16_to_cpu(volume_pg1.DevHandle);
+		if (handle >= ioc->facts.MaxDevHandle) {
+			ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+				handle, __func__);
+			continue;
+		}
 
 		if (mpt3sas_config_get_raid_volume_pg0(ioc, &mpi_reply,
 		    &volume_pg0, MPI2_RAID_VOLUME_PGAD_FORM_HANDLE, handle,
@@ -11352,6 +11409,11 @@ _scsih_search_responding_raid_devices(struct MPT3SAS_ADAPTER *ioc)
 				break;
 			phys_disk_num = pd_pg0.PhysDiskNum;
 			handle = le16_to_cpu(pd_pg0.DevHandle);
+			if (handle >= ioc->facts.MaxDevHandle) {
+				ioc_err(ioc, "handle(0x%04x) out of bounds in %s\n",
+					handle, __func__);
+				continue;
+			}
 			set_bit(handle, ioc->pd_handles);
 		}
 	}
@@ -11687,6 +11749,12 @@ _scsih_scan_for_devices_after_reset(struct MPT3SAS_ADAPTER *ioc)
 		}
 		phys_disk_num = pd_pg0.PhysDiskNum;
 		handle = le16_to_cpu(pd_pg0.DevHandle);
+		if (handle >= ioc->facts.MaxDevHandle) {
+			ioc_err(ioc,
+				"handle(0x%04x) out of bounds at %s:%d/%s()!\n",
+				handle, __FILE__, __LINE__, __func__);
+			continue;
+		}
 		sas_device = mpt3sas_get_sdev_by_handle(ioc, handle);
 		if (sas_device) {
 			sas_device_put(sas_device);
