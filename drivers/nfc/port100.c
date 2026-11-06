@@ -1620,10 +1620,12 @@ static void port100_disconnect(struct usb_interface *interface)
 	usb_set_intfdata(interface, NULL);
 
 	nfc_digital_unregister_device(dev->nfc_digital_dev);
-	nfc_digital_free_device(dev->nfc_digital_dev);
 
 	usb_kill_urb(dev->in_urb);
 	usb_kill_urb(dev->out_urb);
+	cancel_work_sync(&dev->cmd_complete_work);
+
+	nfc_digital_free_device(dev->nfc_digital_dev);
 
 	usb_free_urb(dev->in_urb);
 	usb_free_urb(dev->out_urb);
