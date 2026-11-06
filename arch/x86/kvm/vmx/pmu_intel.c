@@ -597,7 +597,15 @@ static void intel_pmu_refresh(struct kvm_vcpu *vcpu)
 				  find_first_zero_bit(kvm_pmu_cap.fixed_cntr_mask,
 						      KVM_MAX_NR_FIXED_COUNTERS));
 
+	/* FxCtr[i]_is_supported := ECX[i] || (EDX[4:0] > i) */
 	fixed_mask = BIT_ULL(nr_fixed_counters) - 1;
+	/*
+	 * Do not enable fixed counters via the v5 ECX bitmap if KVM caps
+	 * PMU version below 5 (e.g. when mediated PMU is disabled or on
+	 * older hosts), matching KVM's advertised CPUID.0AH:ECX capability.
+	 */
+	if (kvm_pmu_cap.version >= 5 && pmu->version >= 5)
+		fixed_mask |= entry->ecx;
 	fixed_mask &= kvm_pmu_cap.fixed_cntr_mask64;
 
 	/*
