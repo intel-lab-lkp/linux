@@ -1611,6 +1611,8 @@ retry:
 		err = ceph_mdsc_do_request(mdsc, dir, req);
 		if (!err && !req->r_reply_info.head->is_dentry)
 			d_delete(dentry);
+		else if (err == -ENOENT)
+			d_drop(dentry);
 	}
 
 	ceph_mdsc_put_request(req);
@@ -2168,7 +2170,7 @@ static int ceph_d_revalidate(struct inode *dir, const struct qstr *name,
 	mdsc = ceph_sb_to_fs_client(dir->i_sb)->mdsc;
 
 	/* always trust cached snapped dentries, snapdir dentry */
-	if (ceph_in_snap(dir)) {
+	if (ceph_in_snap(dir) && ceph_snap(dir) != CEPH_SNAPDIR) {
 		doutc(cl, "%p '%pd' inode %p is SNAPPED\n", dentry,
 		      dentry, inode);
 		valid = 1;
