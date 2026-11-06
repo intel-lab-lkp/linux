@@ -266,7 +266,8 @@ static struct dma_chan *fsl_edma_xlate(struct of_phandle_args *dma_spec,
 		if (chan->client_count)
 			continue;
 
-		if (fsl_edma_srcid_in_use(fsl_edma, dma_spec->args[1]))
+		if (!dma_spec->args[1] ||
+		    fsl_edma_srcid_in_use(fsl_edma, dma_spec->args[1]))
 			return NULL;
 
 		if ((chan->chan_id / chans_per_mux) == dma_spec->args[0]) {
@@ -275,13 +276,6 @@ static struct dma_chan *fsl_edma_xlate(struct of_phandle_args *dma_spec,
 				chan->device->privatecnt++;
 				fsl_chan = to_fsl_edma_chan(chan);
 				fsl_chan->srcid = dma_spec->args[1];
-
-				if (!fsl_chan->srcid) {
-					dev_err(&fsl_chan->pdev->dev, "Invalidate srcid %d\n",
-						fsl_chan->srcid);
-					return NULL;
-				}
-
 				fsl_edma_chan_mux(fsl_chan, fsl_chan->srcid,
 						true);
 				return chan;
