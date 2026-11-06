@@ -87,9 +87,10 @@ static const struct file_operations tosh_fops = {
 };
 
 static struct miscdevice tosh_device = {
-	TOSH_MINOR_DEV,
-	"toshiba",
-	&tosh_fops
+	.minor	= TOSH_MINOR_DEV,
+	.name	= "toshiba",
+	.fops	= &tosh_fops,
+	.mode	= 0600,
 };
 
 /*
