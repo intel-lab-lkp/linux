@@ -4250,13 +4250,28 @@ enable_sdev_max_qd_store(struct device *cdev,
 
 			if (sas_target_priv_data->flags &
 			    MPT_TARGET_FLAGS_VOLUME) {
+				unsigned long flags;
+				u8 volume_type;
+				u32 device_info;
+
+				spin_lock_irqsave(&ioc->raid_device_lock,
+						  flags);
 				raid_device =
 				    mpt3sas_raid_device_find_by_handle(ioc,
 				    sas_target_priv_data->handle);
+				if (!raid_device) {
+					spin_unlock_irqrestore(
+					    &ioc->raid_device_lock, flags);
+					continue;
+				}
+				volume_type = raid_device->volume_type;
+				device_info = raid_device->device_info;
+				spin_unlock_irqrestore(&ioc->raid_device_lock,
+						       flags);
 
-				switch (raid_device->volume_type) {
+				switch (volume_type) {
 				case MPI2_RAID_VOL_TYPE_RAID0:
-					if (raid_device->device_info &
+					if (device_info &
 					    MPI2_SAS_DEVICE_INFO_SSP_TARGET)
 						qdepth =
 						    MPT3SAS_SAS_QUEUE_DEPTH;
