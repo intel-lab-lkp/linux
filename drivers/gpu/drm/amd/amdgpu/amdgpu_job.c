@@ -457,13 +457,6 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 	return fence;
 }
 
-/*
- * This is a duplicate function from DRM scheduler sched_internal.h.
- * Plan is to remove it when amdgpu_job_stop_all_jobs_on_sched is removed, due
- * latter being incorrect and racy.
- *
- * See https://lore.kernel.org/amd-gfx/44edde63-7181-44fb-a4f7-94e50514f539@amd.com/
- */
 static struct drm_sched_job *
 drm_sched_entity_queue_pop(struct drm_sched_entity *entity)
 {
@@ -476,32 +469,91 @@ drm_sched_entity_queue_pop(struct drm_sched_entity *entity)
 	return container_of(node, struct drm_sched_job, queue_node);
 }
 
-void amdgpu_job_stop_all_jobs_on_sched(struct drm_gpu_scheduler *sched)
+static struct drm_sched_entity *
+get_entity_with_jobs(struct drm_gpu_scheduler *sched) __acquires(&entity->lock)
 {
-	struct drm_sched_job *s_job;
-	struct drm_sched_entity *s_entity = NULL;
+	struct drm_sched_entity *entity;
 	int i;
 
-	/* Signal all jobs not yet scheduled */
+retry:
 	for (i = DRM_SCHED_PRIORITY_KERNEL; i < sched->num_rqs; i++) {
 		struct drm_sched_rq *rq = sched->sched_rq[i];
-		spin_lock(&rq->lock);
-		list_for_each_entry(s_entity, &rq->entities, list) {
-			while ((s_job = drm_sched_entity_queue_pop(s_entity))) {
-				struct drm_sched_fence *s_fence = s_job->s_fence;
 
-				dma_fence_signal(&s_fence->scheduled);
-				dma_fence_set_error(&s_fence->finished, -EHWPOISON);
-				dma_fence_signal(&s_fence->finished);
+		spin_lock(&rq->lock);
+		list_for_each_entry(entity, &rq->entities, list) {
+			/*
+			 * This can false negative, but so could the previous
+			 * approach of scanning the run-queues once when
+			 * nothing prevents userspace to queue more jobs.
+			 */
+			if (!spsc_queue_count(&entity->job_queue))
+				continue;
+
+			/*
+			 * We must trylock because normal locking order is
+			 * entity then rq and here we already have rq locked
+			 * in order to be able to walk the entities.
+			 */
+			if (spin_trylock(&entity->lock)) {
+				/* Returns with a locked entity. */
+				spin_unlock(&rq->lock);
+				return entity;
+			} else {
+				/*
+				 * Busy entity - we will try again looking for a
+				 * window where trylock will succeed.
+				 */
+				spin_unlock(&rq->lock);
+				goto retry;
 			}
 		}
 		spin_unlock(&rq->lock);
 	}
 
+	return NULL;
+}
+
+/*
+ * amdgpu_job_stop_all_jobs_on_sched has a single purpose which is an
+ * unreliable and racy, as described in:
+ *  https://lore.kernel.org/amd-gfx/44edde63-7181-44fb-a4f7-94e50514f539@amd.com/.
+ *
+ * Plan is to remove it, together with the above open coded DRM scheduler
+ * helpers, and replace with a proper solution.
+ */
+void amdgpu_job_stop_all_jobs_on_sched(struct drm_gpu_scheduler *sched)
+{
+	struct drm_sched_job *s_job, *next;
+	struct drm_sched_entity *s_entity;
+	LIST_HEAD(queued);
+
+	WARN_ON_ONCE(!sched->pause_submit);
+
 	/* Signal all jobs already scheduled to HW */
 	list_for_each_entry(s_job, &sched->pending_list, list) {
 		struct drm_sched_fence *s_fence = s_job->s_fence;
 
+		dma_fence_set_error(&s_fence->finished, -EHWPOISON);
+		dma_fence_signal(&s_fence->finished);
+	}
+
+	/*
+	 * Signal all jobs not yet scheduled - note that the entity trylock loop
+	 * can in theory livelock if userspace keeps submitting new jobs more
+	 * rapidly than the loop can do a full pass over all run-queues and
+	 * entities.
+	 */
+	while ((s_entity = get_entity_with_jobs(sched)) != NULL) {
+		while ((s_job = drm_sched_entity_queue_pop(s_entity)))
+			list_add_tail(&s_job->list, &queued);
+		spin_unlock(&s_entity->lock);
+	}
+
+	list_for_each_entry_safe(s_job, next, &queued, list) {
+		struct drm_sched_fence *s_fence = s_job->s_fence;
+
+		list_del(&s_job->list);
+		dma_fence_signal(&s_fence->scheduled);
 		dma_fence_set_error(&s_fence->finished, -EHWPOISON);
 		dma_fence_signal(&s_fence->finished);
 	}
