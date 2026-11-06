@@ -88,9 +88,13 @@ static void qedf_fcoe_process_vlan_resp(struct qedf_ctx *qedf,
 	fiph = (struct fip_header *)(((void *)skb->data) + 2 * ETH_ALEN + 2);
 
 	rlen = ntohs(fiph->fip_dl_len) * 4;
+	if (ETH_HLEN + sizeof(*fiph) + rlen > skb->len)
+		return;
 	desc = (struct fip_desc *)(fiph + 1);
 	while (rlen > 0) {
 		dlen = desc->fip_dlen * FIP_BPW;
+		if (dlen < sizeof(*desc) || dlen > rlen)
+			return;
 		switch (desc->fip_dtype) {
 		case FIP_DT_VLAN:
 			vid = ntohs(((struct fip_vlan_desc *)desc)->fd_vlan);
@@ -183,6 +187,11 @@ void qedf_fip_recv(struct qedf_ctx *qedf, struct sk_buff *skb)
 	u64 switch_name;
 	u16 vlan = 0;
 
+	if (skb->len < ETH_HLEN + sizeof(*fiph)) {
+		kfree_skb(skb);
+		return;
+	}
+
 	eth_hdr = (struct ethhdr *)skb_mac_header(skb);
 	fiph = (struct fip_header *) ((void *)skb->data + 2 * ETH_ALEN + 2);
 	op = ntohs(fiph->fip_op);
@@ -229,12 +238,18 @@ void qedf_fip_recv(struct qedf_ctx *qedf, struct sk_buff *skb)
 		 * if we want to reset the fcoe link
 		 */
 		rlen = ntohs(fiph->fip_dl_len) * FIP_BPW;
+		if (ETH_HLEN + sizeof(*fiph) + rlen > skb->len)
+			goto drop_cvl;
 		desc = (struct fip_desc *)(fiph + 1);
 		while (rlen >= sizeof(*desc)) {
 			dlen = desc->fip_dlen * FIP_BPW;
+			if (dlen < sizeof(*desc) || dlen > rlen)
+				goto drop_cvl;
 			switch (desc->fip_dtype) {
 			case FIP_DT_MAC:
 				mp = (struct fip_mac_desc *)desc;
+				if (dlen < sizeof(*mp))
+					goto drop_cvl;
 				QEDF_INFO(&qedf->dbg_ctx, QEDF_LOG_DISC,
 					  "Switch fd_mac=%pM.\n", mp->fd_mac);
 				if (ether_addr_equal(mp->fd_mac,
@@ -243,6 +258,8 @@ void qedf_fip_recv(struct qedf_ctx *qedf, struct sk_buff *skb)
 				break;
 			case FIP_DT_NAME:
 				wp = (struct fip_wwn_desc *)desc;
+				if (dlen < sizeof(*wp))
+					goto drop_cvl;
 				switch_name = get_unaligned_be64(&wp->fd_wwn);
 				QEDF_INFO(&qedf->dbg_ctx, QEDF_LOG_DISC,
 					  "Switch fd_wwn=%016llx fcf_switch_name=%016llx.\n",
@@ -255,6 +272,8 @@ void qedf_fip_recv(struct qedf_ctx *qedf, struct sk_buff *skb)
 			case FIP_DT_VN_ID:
 				fabric_id_valid = false;
 				vp = (struct fip_vn_desc *)desc;
+				if (dlen < sizeof(*vp))
+					goto drop_cvl;
 
 				QEDF_ERR(&qedf->dbg_ctx,
 					 "CVL vx_port fd_fc_id=0x%x fd_mac=%pM fd_wwpn=%016llx.\n",
@@ -285,6 +304,7 @@ void qedf_fip_recv(struct qedf_ctx *qedf, struct sk_buff *skb)
 			  fcf_valid, fabric_id_valid, fc_wwpn_valid);
 		if (fcf_valid && fabric_id_valid && fc_wwpn_valid)
 			qedf_ctx_soft_reset(qedf->lport);
+drop_cvl:
 		kfree_skb(skb);
 	} else {
 		/* Everything else is handled by libfcoe */
