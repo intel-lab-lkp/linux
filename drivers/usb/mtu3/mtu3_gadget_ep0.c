@@ -857,8 +857,59 @@ static int mtu3_ep0_queue(struct usb_ep *ep,
 
 static int mtu3_ep0_dequeue(struct usb_ep *ep, struct usb_request *req)
 {
-	/* we just won't support this */
-	return -EINVAL;
+	struct mtu3_ep *mep;
+	struct mtu3_request *mreq = NULL;
+	struct mtu3_request *r = NULL;
+	struct mtu3 *mtu;
+	unsigned long flags;
+	int ret = 0;
+
+	if (!ep || !req)
+		return -EINVAL;
+
+	mep = to_mtu3_ep(ep);
+	mtu = mep->mtu;
+
+	spin_lock_irqsave(&mtu->lock, flags);
+
+	mreq = to_mtu3_request(req);
+
+	dev_dbg(mtu->dev, "%s : req=%p\n", __func__, req);
+
+	list_for_each_entry(r, &mep->req_list, list) {
+		if (r == mreq)
+			break;
+	}
+	if (r != mreq) {
+		dev_info(mtu->dev, "req=%p not queued to %s\n", req, ep->name);
+		ret = -EINVAL;
+		goto done;
+	}
+
+	if (mreq->mep != mep) {
+		dev_info(mtu->dev, "mreq->mep != mep, not queued.\n");
+		ret = -EINVAL;
+		goto done;
+	}
+
+	trace_mtu3_gadget_dequeue(mreq);
+
+	/*
+	 * The cancelled request backed the current control transfer, so abort it
+	 * with an EP0 STALL and reset ep0_state to SETUP to avoid FIFO leftovers
+	 * leaking into the next request. Clear happens in the EP0 ISR (W1C
+	 * EP0_SENTSTALL), so EP0 won't stay halted. Do this before
+	 * mtu3_req_complete() drops mtu->lock to avoid stalling a new transfer.
+	 */
+	if (mtu->is_active && mtu->ep0_state != MU3D_EP0_STATE_SETUP)
+		ep0_stall_set(mtu->ep0, true, 0);
+
+	/* ep0 uses PIO, so no QMU to flush/restart as mtu3_gadget_dequeue() does */
+	mtu3_req_complete(mep, req, -ECONNRESET);
+
+done:
+	spin_unlock_irqrestore(&mtu->lock, flags);
+	return ret;
 }
 
 static int mtu3_ep0_halt(struct usb_ep *ep, int value)
