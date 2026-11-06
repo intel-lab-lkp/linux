@@ -8,6 +8,7 @@
 #include <linux/ctype.h>
 #include <net/ipv6.h>
 #include "mt7925.h"
+#include "p2p.h"
 #include "regd.h"
 #include "mcu.h"
 #include "mac.h"
@@ -437,10 +438,18 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &mlink->wcid);
 
+	if (vif->p2p || vif->type == NL80211_IFTYPE_P2P_DEVICE) {
+		ret = mt7925_p2p_bmc_add(dev, mconf);
+		if (ret)
+			goto out;
+	}
+
 	ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf, &mconf->mt76,
 					  &mlink->wcid, true);
-	if (ret)
+	if (ret) {
+		mt7925_p2p_bmc_remove(dev, mconf);
 		goto out;
+	}
 
 	if (vif->txq) {
 		mtxq = (struct mt76_txq *)vif->txq->drv_priv;
@@ -493,7 +502,12 @@ mt7925_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	struct mt792x_bss_conf *mconf;
 
+	mt792x_remove_interface(hw, vif);
+
 	mt792x_mutex_acquire(dev);
+
+	/* the p2p device owns a BMC wcid for its whole life time */
+	mt7925_p2p_bmc_remove(dev, mt792x_link_conf_to_mconf(&vif->bss_conf));
 
 	if (dev->nan_vif == vif)
 		dev->nan_vif = NULL;
@@ -716,6 +730,17 @@ static int mt7925_set_link_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	if (err)
 		goto out;
+
+	/* group keys protect the frames that now go out on the dedicated BMC
+	 * entry, so they have to be installed on that wcid as well
+	 */
+	if (!sta && mconf->bmc_valid) {
+		err = mt7925_mcu_add_key(&dev->mt76, vif, &mconf->bmc.bip,
+					 key, MCU_UNI_CMD(STA_REC_UPDATE),
+					 &mconf->bmc.wcid, cmd, msta);
+		if (err)
+			goto out;
+	}
 
 	if (key->cipher == WLAN_CIPHER_SUITE_WEP104 ||
 	    key->cipher == WLAN_CIPHER_SUITE_WEP40)
