@@ -323,8 +323,17 @@ static enum hrtimer_restart tick_nohz_handler(struct hrtimer *timer)
 	 * - to the idle task if in dynticks-idle
 	 * - to IRQ exit if in full-dynticks.
 	 */
-	if (unlikely(tick_sched_flag_test(ts, TS_FLAG_STOPPED)))
+	if (unlikely(tick_sched_flag_test(ts, TS_FLAG_STOPPED))) {
+		/*
+		 * In polling idle on nohz_full the idle loop doesn't iterate on
+		 * interrupts, so it would never reprogram the tick for the next
+		 * timer. Make cpu_idle_poll() return.
+		 */
+		if (tick_sched_flag_test(ts, TS_FLAG_INIDLE) &&
+		    tick_nohz_full_cpu(smp_processor_id()))
+			set_tsk_need_resched(current);
 		return HRTIMER_NORESTART;
+	}
 
 	hrtimer_forward(timer, now, TICK_NSEC);
 
@@ -414,6 +423,12 @@ static void nohz_full_kick_func(struct irq_work *work)
 		if (WARN_ON_ONCE(tick_sched_flag_test(ts, TS_FLAG_INIDLE)))
 			return;
 		tick_nohz_full_update_tick(ts);
+	} else if (tick_sched_flag_test(ts, TS_FLAG_INIDLE)) {
+		/*
+		 * In idle, tick_nohz_irq_exit() doesn't re-evaluate the tick, and
+		 * cpu_idle_poll() only returns on need_resched().
+		 */
+		set_tsk_need_resched(current);
 	}
 }
 
@@ -1070,6 +1085,30 @@ static void tick_nohz_full_update_tick(struct tick_sched *ts)
 
 	__tick_nohz_full_update_tick(ts, ktime_get());
 }
+
+#ifdef CONFIG_NO_HZ_FULL
+void __tick_nohz_user_enter(void)
+{
+	struct tick_sched *ts;
+	int cpu;
+
+	lockdep_assert_irqs_disabled();
+
+	cpu = smp_processor_id();
+	if (!tick_nohz_full_cpu(cpu))
+		return;
+
+	ts = this_cpu_ptr(&tick_cpu_sched);
+	if (!tick_sched_flag_test(ts, TS_FLAG_NOHZ))
+		return;
+
+	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED))
+		return;
+
+	if (can_stop_full_tick(cpu, ts))
+		tick_nohz_full_stop_tick(ts, cpu);
+}
+#endif
 
 /*
  * A pending softirq outside an IRQ (or softirq disabled section) context
