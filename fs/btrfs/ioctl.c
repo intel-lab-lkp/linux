@@ -2451,8 +2451,10 @@ static noinline int btrfs_ioctl_snap_destroy(struct file *file,
 	btrfs_inode_lock(BTRFS_I(inode), 0);
 	ret = btrfs_delete_subvolume(BTRFS_I(dir), dentry);
 	btrfs_inode_unlock(BTRFS_I(inode), 0);
-	if (!ret)
+	if (!ret) {
+		drop_nlink(inode);
 		d_delete_notify(dir, dentry);
+	}
 
 out_end_removing:
 	end_removing(dentry);
