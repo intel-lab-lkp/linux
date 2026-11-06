@@ -150,11 +150,11 @@ static u32 airoha_pwm_get_duty_ns_from_ticks(u32 period_tick, u32 duty_tick)
 	u32 period_ns = period_tick * AIROHA_PWM_PERIOD_TICK_NS;
 
 	/*
-	 * Overflow can't occur in multiplication as duty_tick is just 8 bit
-	 * and period_ns is clamped to AIROHA_PWM_PERIOD_MAX_NS and fit in a
-	 * u64.
+	 * period_ns is at most AIROHA_PWM_PERIOD_MAX_NS (1 s), which fits in
+	 * a u32, but duty_tick * period_ns can exceed 32 bits, so promote
+	 * duty_tick to u64 before multiplying.
 	 */
-	return DIV_U64_ROUND_UP(duty_tick * period_ns, AIROHA_PWM_DUTY_FULL);
+	return DIV_U64_ROUND_UP((u64)duty_tick * period_ns, AIROHA_PWM_DUTY_FULL);
 }
 
 static int airoha_pwm_get_bucket(struct airoha_pwm *pc, int bucket,
