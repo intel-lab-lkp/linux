@@ -1180,6 +1180,24 @@ static bool can_stop_idle_tick(int cpu, struct tick_sched *ts)
 }
 
 /**
+ * tick_nohz_full_idle_stop_tick - stop the tick on polling idle on NOHZ
+ *
+ * On nohz_full CPUs the tick restarted for polling idle would keep
+ * running after idle exit and interrupt userspace once more; so stop it
+ * instaed. On other CPUs, keep restarting it as before. Must be called
+ * with interrupts disabled.
+ */
+void tick_nohz_full_idle_stop_tick(void)
+{
+	lockdep_assert_irqs_disabled();
+
+	if (tick_nohz_full_cpu(smp_processor_id()))
+		tick_nohz_idle_stop_tick();
+	else
+		tick_nohz_idle_restart_tick();
+}
+
+/**
  * tick_nohz_idle_stop_tick - stop the idle tick from the idle task
  *
  * When the next event is more than a tick into the future, stop the idle tick
