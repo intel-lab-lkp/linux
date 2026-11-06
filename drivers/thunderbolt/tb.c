@@ -1862,6 +1862,27 @@ out:
 	return tb_find_unused_port(sw, TB_TYPE_PCIE_DOWN);
 }
 
+/*
+ * A Studio Display has a DP OUT adapter for each half of its panel, but a
+ * host can drive the whole 5K panel over the first one alone. Tunneling the
+ * second only takes a DP IN adapter that another display could have used.
+ */
+static bool tb_dp_out_is_spare_tile(struct tb_port *port)
+{
+	struct tb_switch *sw = port->sw;
+	struct tb_port *p;
+
+	if (sw->vendor != 0x1 || (sw->device != 0x801f && sw->device != 0x8025))
+		return false;
+
+	tb_switch_for_each_port(sw, p) {
+		if (tb_port_is_dpout(p))
+			return p != port;
+	}
+
+	return false;
+}
+
 static struct tb_port *tb_find_dp_out(struct tb *tb, struct tb_port *in)
 {
 	struct tb_port *host_port, *port;
@@ -1876,6 +1897,11 @@ static struct tb_port *tb_find_dp_out(struct tb *tb, struct tb_port *in)
 
 		if (tb_port_is_enabled(port)) {
 			tb_port_dbg(port, "DP OUT in use\n");
+			continue;
+		}
+
+		if (tb_dp_out_is_spare_tile(port)) {
+			tb_port_dbg(port, "skipping spare DP OUT tile\n");
 			continue;
 		}
 
