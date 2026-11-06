@@ -14,6 +14,7 @@ properties:
   compatible:
     enum:
       - amlogic,axg-ge2d
+      - amlogic,s4-ge2d
 
   interrupts:
     minItems: 1
@@ -27,12 +28,28 @@ properties:
   clocks:
     minItems: 1
 
+  power-domains:
+    maxItems: 1
+
 required:
   - compatible
   - reg
   - interrupts
   - clocks
   - resets
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,s4-ge2d
+    then:
+      required:
+        - power-domains
+    else:
+      properties:
+        power-domains: false
 
 additionalProperties: false
 
