@@ -922,8 +922,9 @@ static int atmel_spi_set_xfer_speed(struct atmel_spi *as,
 	/*
 	 * Calculate the lowest divider that satisfies the
 	 * constraint, assuming div32/fdiv/mbz == 0.
+	 * A device with max_speed_hz == 0 must not divide by zero.
 	 */
-	scbr = DIV_ROUND_UP(bus_hz, xfer->speed_hz);
+	scbr = DIV_ROUND_UP(bus_hz, max_t(u32, xfer->speed_hz, 1));
 
 	/*
 	 * If the resulting divider doesn't fit into the
