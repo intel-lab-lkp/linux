@@ -2278,6 +2278,8 @@ mpt3sas_config_update_driver_trigger_pg2(struct MPT3SAS_ADAPTER *ioc,
 
 	if (set) {
 		count = event_tg->ValidEntries;
+		if (count > NUM_VALID_ENTRIES)
+			count = NUM_VALID_ENTRIES;
 		tg_pg2.NumMPIEventTrigger = cpu_to_le16(count);
 		for (i = 0; i < count; i++) {
 			tg_pg2.MPIEventTriggers[i].MPIEventCode =
@@ -2437,6 +2439,8 @@ mpt3sas_config_update_driver_trigger_pg3(struct MPT3SAS_ADAPTER *ioc,
 
 	if (set) {
 		count = scsi_tg->ValidEntries;
+		if (count > NUM_VALID_ENTRIES)
+			count = NUM_VALID_ENTRIES;
 		tg_pg3.NumSCSISenseTrigger = cpu_to_le16(count);
 		for (i = 0; i < count; i++) {
 			tg_pg3.SCSISenseTriggers[i].ASCQ =
@@ -2595,6 +2599,8 @@ mpt3sas_config_update_driver_trigger_pg4(struct MPT3SAS_ADAPTER *ioc,
 
 	if (set) {
 		count = mpi_tg->ValidEntries;
+		if (count > NUM_VALID_ENTRIES)
+			count = NUM_VALID_ENTRIES;
 		tg_pg4.NumIOCStatusLogInfoTrigger = cpu_to_le16(count);
 		for (i = 0; i < count; i++) {
 			tg_pg4.IOCStatusLoginfoTriggers[i].IOCStatus =
