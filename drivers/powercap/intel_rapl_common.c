@@ -1139,7 +1139,8 @@ static struct rapl_pmu rapl_pmu;
 
 /* PMU helpers */
 
-static void set_pmu_cpumask(struct rapl_package *rp, cpumask_var_t mask)
+static void rapl_pmu_collect_cpus(struct rapl_package *rp, cpumask_var_t mask,
+				  bool all_online)
 {
 	int cpu;
 
@@ -1151,9 +1152,15 @@ static void set_pmu_cpumask(struct rapl_package *rp, cpumask_var_t mask)
 		return;
 
 	/* TPMI/MSR RAPL uses any CPU in the package for PMU */
-	for_each_online_cpu(cpu)
-		if (topology_physical_package_id(cpu) == rp->id)
-			cpumask_set_cpu(cpu, mask);
+	for_each_online_cpu(cpu) {
+		if (topology_physical_package_id(cpu) != rp->id)
+			continue;
+
+		cpumask_set_cpu(cpu, mask);
+		/* Stop at first CPU in package if not all CPUs are requested */
+		if (!all_online)
+			return;
+	}
 }
 
 static bool is_rp_pmu_cpu(struct rapl_package *rp, int cpu)
@@ -1430,8 +1437,7 @@ static struct attribute_group pmu_events_group = {
 	.attrs = attrs_empty,
 };
 
-static ssize_t cpumask_show(struct device *dev,
-			    struct device_attribute *attr, char *buf)
+static ssize_t rapl_pmu_cpus_show(char *buf, bool all_online)
 {
 	struct rapl_package *rp;
 	cpumask_var_t cpu_mask;
@@ -1444,23 +1450,36 @@ static ssize_t cpumask_show(struct device *dev,
 
 	cpumask_clear(cpu_mask);
 
-	/* Choose a cpu for each RAPL Package */
-	list_for_each_entry(rp, &rapl_packages, plist) {
-		set_pmu_cpumask(rp, cpu_mask);
-	}
+	/* Choose a set of CPUs for each RAPL Package */
+	list_for_each_entry(rp, &rapl_packages, plist)
+		rapl_pmu_collect_cpus(rp, cpu_mask, all_online);
 	cpus_read_unlock();
 
 	ret = sysfs_emit(buf, "%*pbl\n", cpumask_pr_args(cpu_mask));
-
 	free_cpumask_var(cpu_mask);
-
 	return ret;
 }
 
+static ssize_t cpumask_show(struct device *dev __always_unused,
+			    struct device_attribute *attr __always_unused,
+			    char *buf)
+{
+	return rapl_pmu_cpus_show(buf, false);
+}
+
+static ssize_t associated_cpus_show(struct device *dev __always_unused,
+				    struct device_attribute *attr __always_unused,
+				    char *buf)
+{
+	return rapl_pmu_cpus_show(buf, true);
+}
+
 static DEVICE_ATTR_RO(cpumask);
+static DEVICE_ATTR_RO(associated_cpus);
 
 static struct attribute *pmu_cpumask_attrs[] = {
 	&dev_attr_cpumask.attr,
+	&dev_attr_associated_cpus.attr,
 	NULL
 };
 
