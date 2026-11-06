@@ -22,6 +22,7 @@
 			compatible = "arm,cortex-a35";
 			reg = <0x0 0x0>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
 			d-cache-line-size = <64>;
 			d-cache-size = <0x8000>;
 			d-cache-sets = <128>;
@@ -36,6 +37,7 @@
 			compatible = "arm,cortex-a35";
 			reg = <0x0 0x1>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
 			d-cache-line-size = <64>;
 			d-cache-size = <0x8000>;
 			d-cache-sets = <128>;
@@ -50,6 +52,7 @@
 			compatible = "arm,cortex-a35";
 			reg = <0x0 0x2>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
 			d-cache-line-size = <64>;
 			d-cache-size = <0x8000>;
 			d-cache-sets = <128>;
@@ -64,6 +67,7 @@
 			compatible = "arm,cortex-a35";
 			reg = <0x0 0x3>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
 			d-cache-line-size = <64>;
 			d-cache-size = <0x8000>;
 			d-cache-sets = <128>;
@@ -81,6 +85,26 @@
 			cache-size = <0x80000>; /* L2. 512 KB */
 			cache-line-size = <64>;
 			cache-sets = <1024>;
+		};
+
+		/*
+		 * The firmware reports PSCI 1.0 without OSI, so the platform
+		 * itself decides how deep to go and the kernel only has this
+		 * one core state to offer. The suspend parameter is in the
+		 * original format - bit 16 asks for a power down at affinity
+		 * level 0 - and matches what the vendor kernel passes.
+		 */
+		idle-states {
+			entry-method = "psci";
+
+			cpu_sleep: cpu-sleep {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <4000>;
+				exit-latency-us = <5000>;
+				min-residency-us = <10000>;
+			};
 		};
 	};
 
