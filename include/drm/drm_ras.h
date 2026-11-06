@@ -11,6 +11,16 @@
 #include <uapi/drm/drm_ras.h>
 
 /**
+ * struct drm_ras_telemetry_field - A descriptor of a telemetry field.
+ */
+struct drm_ras_telemetry_field {
+	/** @name: The enum or macro name defined by the device uAPI. */
+	const char *name;
+	/** @value: The numerical value of the field. */
+	u32 value;
+};
+
+/**
  * struct drm_ras_node - A DRM RAS Node
  */
 struct drm_ras_node {
@@ -99,6 +109,63 @@ struct drm_ras_node {
 	 * Returns: 0 on success, negative error code on failure.
 	 */
 	int (*set_error_threshold)(struct drm_ras_node *node, u32 error_id, u32 threshold);
+
+	/* Telemetry Related Callback and Variables */
+
+	/**
+	 * @telemetry_fields_gettable:
+	 *
+	 * A list of gettable telemetry fields for a device.
+	 * The list must be terminated by a NULL .name entry.
+	 */
+	const struct drm_ras_telemetry_field *telemetry_fields_gettable;
+
+	/**
+	 * @telemetry_fields_settable:
+	 *
+	 * A list of settable telemetry fields for a device.
+	 * The list must be terminated by a NULL .name entry.
+	 */
+	const struct drm_ras_telemetry_field *telemetry_fields_settable;
+
+	/**
+	 * @telemetry_pre:
+	 *
+	 * This callback is used to enforce any pre_doit conditions necessary
+	 * for telemetry. This is an optional callback for telemetry_node.
+	 *
+	 * Returns 0 on success, negative error code on failure.
+	 */
+	int (*telemetry_pre)(struct drm_ras_node *ep);
+
+	/**
+	 * @telemetry_get:
+	 *
+	 * This callback is used for a drm-ras telemetry node to read a
+	 * telemetry value. This is a mandatory callback for telemetry_node.
+	 *
+	 * The callback will read the desired device-specific field into value
+	 * and update status corresponding to a device-specific error code.
+	 *
+	 * Returns 0 on success, negative error code on failure.
+	 */
+	int (*telemetry_get)(struct drm_ras_node *ep, u32 *field, s64 *value,
+			     s32 *status);
+
+	/**
+	 * @telemetry_set:
+	 *
+	 * This callback is used for a drm-ras telemetry node to write a
+	 * telemetry value. This is an optional callback for telemetry_node.
+	 *
+	 * The callback will write the value to the desired device-specific
+	 * field and update status corresponding to a device-specific error
+	 * code.
+	 *
+	 * Returns 0 on success, negative error code on failure.
+	 */
+	int (*telemetry_set)(struct drm_ras_node *ep, u32 *field, s64 *value,
+			     s32 *status);
 
 	/** @priv: Driver private data */
 	void *priv;
