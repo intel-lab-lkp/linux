@@ -126,6 +126,40 @@
 		reg = <0x0 0xfe010288 0x0 0x4>;
 	};
 
+	/*
+	 * The Mali rail is not switchable on this SoC, so the GPU scales by
+	 * frequency alone. Every rate here is one of the fixed fclk dividers,
+	 * optionally halved or quartered by the mali divider, which is what
+	 * the vendor DVFS table uses as well. Its 850 MHz point is left out
+	 * because it needs GP0 PLL, and the mali mux is not allowed to
+	 * reprogram its parents.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-124999998 {
+			opp-hz = /bits/ 64 <124999998>;
+		};
+		opp-249999996 {
+			opp-hz = /bits/ 64 <249999996>;
+		};
+		opp-285714281 {
+			opp-hz = /bits/ 64 <285714281>;
+		};
+		opp-399999994 {
+			opp-hz = /bits/ 64 <399999994>;
+		};
+		opp-499999992 {
+			opp-hz = /bits/ 64 <499999992>;
+		};
+		opp-666666656 {
+			opp-hz = /bits/ 64 <666666656>;
+		};
+		opp-799999988 {
+			opp-hz = /bits/ 64 <799999988>;
+		};
+	};
+
 	xtal: xtal-clk {
 		compatible = "fixed-clock";
 		clock-frequency = <24000000>;
@@ -163,6 +197,27 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		gpu: gpu@fe400000 {
+			compatible = "amlogic,meson-g12a-mali", "arm,mali-bifrost";
+			reg = <0x0 0xfe400000 0x0 0x40000>;
+			interrupt-names = "job", "mmu", "gpu";
+			interrupts = <GIC_SPI 146 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 145 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 144 IRQ_TYPE_LEVEL_HIGH>;
+			/*
+			 * CLKID_MALI is only the system bus gate. The core is
+			 * fed by the glitch-free mali mux, which is the clock
+			 * the OPP table scales.
+			 */
+			clocks = <&clkc_periphs CLKID_MALI_SEL>,
+				 <&clkc_periphs CLKID_MALI>;
+			clock-names = "core", "bus";
+			resets = <&reset RESET_MALI_APB>, <&reset RESET_MALI>;
+			operating-points-v2 = <&gpu_opp_table>;
+			#cooling-cells = <2>;
+			status = "disabled";
+		};
 
 		gic: interrupt-controller@fff01000 {
 			compatible = "arm,gic-400";
