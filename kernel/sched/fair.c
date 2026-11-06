@@ -10090,8 +10090,8 @@ static inline bool set_short_buddy(struct cfs_rq *cfs_rq, struct sched_entity *p
  * multiple tasks must be woken up.
  */
 static inline enum preempt_wakeup_action
-preempt_sync(struct rq *rq, int wake_flags,
-	     struct sched_entity *pse, struct sched_entity *se)
+preempt_sync(int wake_flags, struct sched_entity *pse,
+	     struct sched_entity *se)
 {
 	u64 threshold, delta;
 
@@ -10102,7 +10102,7 @@ preempt_sync(struct rq *rq, int wake_flags,
 	WARN_ON_ONCE(!(wake_flags & WF_TTWU));
 
 	threshold = sysctl_sched_migration_cost;
-	delta = rq_clock_task(rq) - se->exec_start;
+	delta = se->sum_exec_runtime - se->prev_sum_exec_runtime;
 	if ((s64)delta < 0)
 		delta = 0;
 
@@ -10226,7 +10226,7 @@ static void wakeup_preempt_fair(struct rq *rq, struct task_struct *p, int wake_f
 		 * waker and less likely to be cache hot.
 		 */
 		if (wake_flags & WF_SYNC)
-			preempt_action = preempt_sync(rq, wake_flags, pse, se);
+			preempt_action = preempt_sync(wake_flags, pse, se);
 	}
 
 	switch (preempt_action) {
