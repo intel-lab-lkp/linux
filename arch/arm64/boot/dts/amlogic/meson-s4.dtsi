@@ -199,6 +199,16 @@
 		#size-cells = <2>;
 		ranges;
 
+		ge2d: ge2d@ff040000 {
+			compatible = "amlogic,s4-ge2d";
+			reg = <0x0 0xff040000 0x0 0x10000>;
+			interrupts = <GIC_SPI 217 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&clkc_periphs CLKID_GE2D>;
+			resets = <&reset RESET_GE2D>;
+			power-domains = <&pwrc PWRC_S4_GE2D_ID>;
+			status = "disabled";
+		};
+
 		gpu: gpu@fe400000 {
 			compatible = "amlogic,meson-g12a-mali", "arm,mali-bifrost";
 			reg = <0x0 0xfe400000 0x0 0x40000>;
