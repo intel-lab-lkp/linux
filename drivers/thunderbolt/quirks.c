@@ -65,6 +65,34 @@ static void quirk_stuck_pending(struct tb_switch *sw)
 	}
 }
 
+/*
+ * The DROM of the Dell TB16 cable module marks adapter 8 as disabled
+ * even though it is the DP OUT adapter wired to the dock's full size
+ * DisplayPort and VGA connectors. Correct the DROM entry so that the
+ * software connection manager initializes the adapter and can tunnel
+ * DisplayPort to it.
+ */
+static void quirk_dell_tb16_dp_out(struct tb_switch *sw)
+{
+	struct tb_port *port;
+	u32 type;
+
+	if (sw->config.max_port_number < 8)
+		return;
+
+	port = &sw->ports[8];
+	if (!port->disabled)
+		return;
+
+	if (tb_port_read(port, &type, TB_CFG_PORT, 2, 1))
+		return;
+	if ((type & 0xffffff) != TB_TYPE_DP_HDMI_OUT)
+		return;
+
+	port->disabled = false;
+	tb_port_info(port, "enabling DP OUT adapter disabled in DROM\n");
+}
+
 struct tb_quirk {
 	u16 hw_vendor_id;
 	u16 hw_device_id;
@@ -149,6 +177,40 @@ void tb_check_quirks(struct tb_switch *sw)
 
 	for (i = 0; i < ARRAY_SIZE(tb_quirks); i++) {
 		const struct tb_quirk *q = &tb_quirks[i];
+
+		if (q->hw_vendor_id && q->hw_vendor_id != sw->config.vendor_id)
+			continue;
+		if (q->hw_device_id && q->hw_device_id != sw->config.device_id)
+			continue;
+		if (q->vendor && q->vendor != sw->vendor)
+			continue;
+		if (q->device && q->device != sw->device)
+			continue;
+
+		tb_sw_dbg(sw, "running %ps\n", q->hook);
+		q->hook(sw);
+	}
+}
+
+static const struct tb_quirk tb_drom_quirks[] = {
+	/* Dell TB16 cable module DROM hides the second DP OUT adapter */
+	{ 0x8086, PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_4C_BRIDGE, 0x00d4, 0xb051,
+		  quirk_dell_tb16_dp_out },
+};
+
+/**
+ * tb_check_drom_quirks() - Check for quirks to apply after DROM read
+ * @sw: Thunderbolt switch
+ *
+ * Apply any quirks that correct wrong DROM entries before the ports are
+ * initialized.
+ */
+void tb_check_drom_quirks(struct tb_switch *sw)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(tb_drom_quirks); i++) {
+		const struct tb_quirk *q = &tb_drom_quirks[i];
 
 		if (q->hw_vendor_id && q->hw_vendor_id != sw->config.vendor_id)
 			continue;

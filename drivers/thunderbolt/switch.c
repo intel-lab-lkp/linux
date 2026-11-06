@@ -3343,6 +3343,7 @@ int tb_switch_add(struct tb_switch *sw)
 		ret = tb_drom_read(sw);
 		if (ret)
 			dev_warn(&sw->dev, "reading DROM failed: %d\n", ret);
+		tb_check_drom_quirks(sw);
 		tb_sw_dbg(sw, "uid: %#llx\n", sw->uid);
 
 		ret = tb_switch_set_uuid(sw);
