@@ -1652,6 +1652,28 @@ _ctl_diag_get_bufftype(struct MPT3SAS_ADAPTER *ioc, u32 unique_id)
 }
 
 /**
+ * _ctl_diag_buffer_reset - clear every field describing a diag buffer
+ * @ioc: per adapter object
+ * @buffer_type: diag buffer type
+ *
+ * Call this wherever a diag buffer's DMA memory is freed, so its size and
+ * DMA address never outlive the pointer that describes them.
+ */
+static void
+_ctl_diag_buffer_reset(struct MPT3SAS_ADAPTER *ioc, u8 buffer_type)
+{
+	ioc->diag_buffer[buffer_type] = NULL;
+	ioc->diag_buffer_sz[buffer_type] = 0;
+	ioc->diag_buffer_dma[buffer_type] = 0;
+	ioc->diag_buffer_status[buffer_type] = 0;
+	ioc->unique_id[buffer_type] = 0;
+	if (buffer_type == MPI2_DIAG_BUF_TYPE_TRACE) {
+		ioc->ring_buffer_sz = 0;
+		ioc->ring_buffer_offset = 0;
+	}
+}
+
+/**
  * _ctl_diag_register_2 - wrapper for registering diag buffer support
  * @ioc: per adapter object
  * @diag_register: the diag_register struct passed in from user space
@@ -1904,9 +1926,7 @@ _ctl_diag_register_2(struct MPT3SAS_ADAPTER *ioc,
 	if (rc && request_data) {
 		dma_free_coherent(&ioc->pdev->dev, request_data_sz,
 		    request_data, request_data_dma);
-		ioc->diag_buffer[buffer_type] = NULL;
-		ioc->diag_buffer_status[buffer_type] &=
-		    ~MPT3_DIAG_BUFFER_IS_DRIVER_ALLOCATED;
+		_ctl_diag_buffer_reset(ioc, buffer_type);
 	}
 
 	ioc->ctl_cmds.status = MPT3_CMD_NOT_USED;
@@ -2127,8 +2147,7 @@ _ctl_diag_unregister(struct MPT3SAS_ADAPTER *ioc, void __user *arg)
 		request_data_dma = ioc->diag_buffer_dma[buffer_type];
 		dma_free_coherent(&ioc->pdev->dev, request_data_sz,
 				request_data, request_data_dma);
-		ioc->diag_buffer[buffer_type] = NULL;
-		ioc->diag_buffer_status[buffer_type] = 0;
+		_ctl_diag_buffer_reset(ioc, buffer_type);
 	}
 	return 0;
 }
@@ -3862,8 +3881,7 @@ host_trace_buffer_enable_store(struct device *cdev,
 						  ioc->diag_buffer_sz[MPI2_DIAG_BUF_TYPE_TRACE],
 						  ioc->diag_buffer[MPI2_DIAG_BUF_TYPE_TRACE],
 						  ioc->diag_buffer_dma[MPI2_DIAG_BUF_TYPE_TRACE]);
-				ioc->diag_buffer[MPI2_DIAG_BUF_TYPE_TRACE] =
-				    NULL;
+				_ctl_diag_buffer_reset(ioc, MPI2_DIAG_BUF_TYPE_TRACE);
 			}
 
 			diag_register.requested_buffer_size = (1024 * 1024);
