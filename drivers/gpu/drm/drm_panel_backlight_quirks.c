@@ -68,6 +68,15 @@ static const struct drm_get_panel_backlight_quirk drm_panel_min_backlight_quirks
 		.dmi_match_other.value = "Galileo",
 		.quirk = { .min_brightness = 1, },
 	},
+	/* ASUS ROG Flow Z13 (2025, GZ302) */
+	{
+		.dmi_match.field = DMI_SYS_VENDOR,
+		.dmi_match.value = "ASUSTeK COMPUTER INC.",
+		.dmi_match_other.field = DMI_PRODUCT_FAMILY,
+		.dmi_match_other.value = "ROG Flow Z13",
+		.ident.panel_id = drm_edid_encode_panel_id('T', 'M', 'A', 0x0803),
+		.quirk = { .min_brightness = 2, },
+	},
 	/* Have OLED Panels with brightness issue when last byte is 0/1 */
 	{
 		.dmi_match.field = DMI_SYS_VENDOR,
