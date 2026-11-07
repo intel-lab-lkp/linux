@@ -858,6 +858,18 @@ static int run_cmd(const char *cmd)
 		NULL
 	};
 	int ret;
+
+	/*
+	 * Until init has started, no userspace can carry out an orderly
+	 * poweroff or reboot. Running the command can still succeed: an
+	 * initramfs usually has /sbin/poweroff, and it does nothing when
+	 * there is no init to talk to. As we only wait for the exec, that
+	 * would look like success and the caller would never force the
+	 * action. Fail instead.
+	 */
+	if (system_state < SYSTEM_RUNNING)
+		return -EBUSY;
+
 	argv = argv_split(GFP_KERNEL, cmd, NULL);
 	if (argv) {
 		ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_EXEC);
