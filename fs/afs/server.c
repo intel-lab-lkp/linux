@@ -23,11 +23,21 @@ static void afs_server_destroyer(struct work_struct *work);
  */
 struct afs_server *afs_find_server(const struct rxrpc_peer *peer)
 {
-	struct afs_server *server = (struct afs_server *)rxrpc_kernel_get_peer_data(peer);
+	struct afs_server *server;
+	unsigned int a;
+	int r;
 
-	if (!server)
-		return NULL;
-	return afs_use_server(server, false, afs_server_trace_use_cm_call);
+	rcu_read_lock();
+	server = (struct afs_server *)rxrpc_kernel_get_peer_data(peer);
+	if (server && __refcount_inc_not_zero(&server->ref, &r)) {
+		a = atomic_inc_return(&server->active);
+		trace_afs_server(server->debug_id, r + 1, a,
+				 afs_server_trace_use_cm_call);
+	} else {
+		server = NULL;
+	}
+	rcu_read_unlock();
+	return server;
 }
 
 /*
@@ -356,9 +366,11 @@ void afs_unuse_server_notime(struct afs_net *net, struct afs_server *server,
 		return;
 
 	if (atomic_dec_and_test(&server->active)) {
-		if (test_bit(AFS_SERVER_FL_EXPIRED, &server->flags) ||
-		    READ_ONCE(server->cell->state) >= AFS_CELL_REMOVING)
-			schedule_work(&server->destroyer);
+		unsigned long expires = jiffies;
+
+		if (READ_ONCE(server->cell->state) < AFS_CELL_REMOVING)
+			expires += afs_server_gc_delay * HZ;
+		timer_reduce(&server->timer, expires);
 	}
 
 	afs_put_server(net, server, reason);
@@ -381,7 +393,7 @@ void afs_unuse_server(struct afs_net *net, struct afs_server *server,
 			server->unuse_time = unuse_time;
 			afs_set_server_timer(server, afs_server_gc_delay);
 		} else {
-			schedule_work(&server->destroyer);
+			timer_reduce(&server->timer, jiffies);
 		}
 	}
 
