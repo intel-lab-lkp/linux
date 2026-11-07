@@ -4797,6 +4797,13 @@ static void rtw89_pci_d3cold_quirks(struct rtw89_dev *rtwdev, struct pci_dev *pd
 				DMI_MATCH(DMI_BOARD_NAME, "P3606CMA"),
 			},
 		},
+		{
+			.ident = "LENOVO IDEAPAD LNVNB161216",
+			.matches = {
+				DMI_MATCH(DMI_BOARD_VENDOR, "LENOVO"),
+				DMI_MATCH(DMI_BOARD_NAME, "LNVNB161216"),
+			},
+		},
 		{},
 	};
 	const struct dmi_system_id *match;
