@@ -129,6 +129,7 @@ static int __init amijoy_init(void)
 		err = input_register_device(amijoy_dev[i]);
 		if (err) {
 			input_free_device(amijoy_dev[i]);
+			release_mem_region(CUSTOM_PHYSADDR + 10 + i * 2, 2);
 			goto fail;
 		}
 	}
