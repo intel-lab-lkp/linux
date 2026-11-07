@@ -27,6 +27,7 @@ struct mdp_m2m_ctrls {
 };
 
 struct mdp_m2m_ctx {
+	struct list_head			list;
 	u32				id;
 	struct mdp_dev			*mdp_dev;
 	struct v4l2_fh			fh;
@@ -36,8 +37,6 @@ struct mdp_m2m_ctx {
 	u32				frame_count[MDP_M2M_MAX];
 
 	struct mdp_frameparam		curr_param;
-	/* synchronization protect for mdp m2m context */
-	struct mutex			ctx_lock;
 };
 
 int mdp_m2m_device_register(struct mdp_dev *mdp);

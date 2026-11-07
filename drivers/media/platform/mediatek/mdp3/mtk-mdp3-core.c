@@ -108,6 +108,7 @@ int mdp_vpu_get_locked(struct mdp_dev *mdp)
 err_init_vpu:
 	mdp_vpu_unregister(mdp);
 err_reg_vpu:
+	rproc_shutdown(mdp->rproc_handle);
 err_load_vpu:
 	mdp->vpu_count--;
 	return ret;
@@ -118,19 +119,24 @@ void mdp_vpu_put_locked(struct mdp_dev *mdp)
 	if (--mdp->vpu_count == 0) {
 		mdp_vpu_dev_deinit(&mdp->vpu);
 		mdp_vpu_unregister(mdp);
+		rproc_shutdown(mdp->rproc_handle);
 	}
 }
 
-void mdp_video_device_release(struct video_device *vdev)
+static void mdp_hardware_cleanup(struct mdp_dev *mdp)
 {
-	struct mdp_dev *mdp = (struct mdp_dev *)video_get_drvdata(vdev);
 	int i;
+
+	flush_workqueue(mdp->job_wq);
+	flush_workqueue(mdp->clock_wq);
 
 	for (i = 0; i < mdp->mdp_data->pp_used; i++)
 		if (mdp->cmdq_clt[i])
 			cmdq_mbox_destroy(mdp->cmdq_clt[i]);
 
+	mdp_vpu_shared_mem_free(&mdp->vpu);
 	scp_put(mdp->scp);
+	mdp->scp = NULL;
 
 	destroy_workqueue(mdp->job_wq);
 	destroy_workqueue(mdp->clock_wq);
@@ -151,10 +157,16 @@ void mdp_video_device_release(struct video_device *vdev)
 		if (!IS_ERR_OR_NULL(m))
 			mtk_mutex_put(m);
 	}
+}
 
-	mdp_vpu_shared_mem_free(&mdp->vpu);
+void mdp_video_device_release(struct video_device *vdev)
+{
+	struct mdp_dev *mdp = video_get_drvdata(vdev);
+
 	v4l2_m2m_release(mdp->m2m_dev);
+	ida_destroy(&mdp->mdp_ida);
 	kfree(mdp);
+	video_device_release(vdev);
 }
 
 static void mdp_put_device(void *_dev)
@@ -213,11 +225,45 @@ static int mdp_mm_subsys_deploy(struct mdp_dev *mdp, enum mdp_infra_id id)
 	return 0;
 }
 
+static int mdp_get_scp(struct mdp_dev *mdp)
+{
+	struct device_node *node;
+	struct platform_device *scp_pdev;
+	struct device_link *link;
+	int ret = -EPROBE_DEFER;
+
+	node = of_parse_phandle(mdp->pdev->dev.of_node, "mediatek,scp", 0);
+	if (node) {
+		scp_pdev = of_find_device_by_node(node);
+		of_node_put(node);
+	} else {
+		scp_pdev = __get_pdev_by_id(mdp->pdev, NULL, MDP_INFRA_SCP);
+	}
+	if (!scp_pdev)
+		return -EPROBE_DEFER;
+
+	link = device_link_add(&mdp->pdev->dev, &scp_pdev->dev,
+			       DL_FLAG_AUTOREMOVE_CONSUMER);
+	if (!link) {
+		ret = -ENOMEM;
+		goto err_put;
+	}
+	if (!device_is_bound(&scp_pdev->dev))
+		goto err_put;
+
+	mdp->scp = platform_get_drvdata(scp_pdev);
+	if (mdp->scp)
+		return 0;
+
+err_put:
+	put_device(&scp_pdev->dev);
+	return ret;
+}
+
 static int mdp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mdp_dev *mdp;
-	struct platform_device *mm_pdev;
 	struct resource *res;
 	int ret, i, mutex_id;
 
@@ -285,27 +331,16 @@ static int mdp_probe(struct platform_device *pdev)
 		goto err_destroy_job_wq;
 	}
 
-	mdp->scp = scp_get(pdev);
-	if (!mdp->scp) {
-		mm_pdev = __get_pdev_by_id(pdev, NULL, MDP_INFRA_SCP);
-		if (WARN_ON(!mm_pdev)) {
-			dev_err(&pdev->dev, "Could not get scp device\n");
-			ret = -ENODEV;
-			goto err_destroy_clock_wq;
-		}
-		mdp->scp = platform_get_drvdata(mm_pdev);
-	}
-
-	if (!mdp->scp) {
-		ret = -EPROBE_DEFER;
+	ret = mdp_get_scp(mdp);
+	if (ret)
 		goto err_destroy_clock_wq;
-	}
 
 	mdp->rproc_handle = scp_get_rproc(mdp->scp);
 	dev_dbg(&pdev->dev, "MDP rproc_handle: %p", mdp->rproc_handle);
 
 	mutex_init(&mdp->vpu_lock);
 	mutex_init(&mdp->m2m_lock);
+	INIT_LIST_HEAD(&mdp->contexts);
 
 	for (i = 0; i < mdp->mdp_data->pp_used; i++) {
 		mdp->cmdq_clt[i] = cmdq_mbox_create(dev, i);
@@ -373,10 +408,19 @@ err_return:
 static void mdp_remove(struct platform_device *pdev)
 {
 	struct mdp_dev *mdp = platform_get_drvdata(pdev);
+	struct video_device *vdev = mdp->m2m_vdev;
 
+	if (!vdev) {
+		kfree(mdp);
+		return;
+	}
+
+	/* Keep the software state until removal and all open files finish. */
+	get_device(&vdev->dev);
+	mdp_m2m_device_unregister(mdp);
+	mdp_hardware_cleanup(mdp);
 	v4l2_device_unregister(&mdp->v4l2_dev);
-
-	dev_dbg(&pdev->dev, "%s driver unloaded\n", pdev->name);
+	put_device(&vdev->dev);
 }
 
 static int __maybe_unused mdp_suspend(struct device *dev)

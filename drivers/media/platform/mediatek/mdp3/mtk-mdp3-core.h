@@ -134,6 +134,7 @@ struct mdp_dev {
 	struct v4l2_m2m_dev			*m2m_dev;
 	/* synchronization protect for m2m device operation */
 	struct mutex				m2m_lock;
+	struct list_head			contexts;
 	atomic_t				suspended;
 	refcount_t				job_count;
 };

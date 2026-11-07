@@ -62,7 +62,7 @@ void mdp_vpu_shared_mem_free(struct mdp_vpu_dev *vpu)
 {
 	struct device *dev;
 
-	if (IS_ERR_OR_NULL(vpu))
+	if (IS_ERR_OR_NULL(vpu) || !vpu->scp)
 		return;
 
 	dev = scp_get_device(vpu->scp);

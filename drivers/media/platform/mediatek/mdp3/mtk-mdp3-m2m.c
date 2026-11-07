@@ -490,7 +490,7 @@ static int mdp_m2m_queue_init(void *priv,
 	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->dev = &ctx->mdp_dev->pdev->dev;
-	src_vq->lock = &ctx->ctx_lock;
+	src_vq->lock = &ctx->mdp_dev->m2m_lock;
 
 	ret = vb2_queue_init(src_vq);
 	if (ret)
@@ -504,7 +504,7 @@ static int mdp_m2m_queue_init(void *priv,
 	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->dev = &ctx->mdp_dev->pdev->dev;
-	dst_vq->lock = &ctx->ctx_lock;
+	dst_vq->lock = &ctx->mdp_dev->m2m_lock;
 
 	return vb2_queue_init(dst_vq);
 }
@@ -577,6 +577,11 @@ static int mdp_m2m_open(struct file *file)
 		goto err_free_ctx;
 	}
 
+	if (!video_is_registered(vdev)) {
+		ret = -ENODEV;
+		goto err_unlock_mutex;
+	}
+
 	ret = ida_alloc(&mdp->mdp_ida, GFP_KERNEL);
 	if (ret < 0)
 		goto err_unlock_mutex;
@@ -593,7 +598,6 @@ static int mdp_m2m_open(struct file *file)
 	ctx->fh.ctrl_handler = &ctx->ctrl_handler;
 	v4l2_fh_add(&ctx->fh, file);
 
-	mutex_init(&ctx->ctx_lock);
 	ctx->m2m_ctx = v4l2_m2m_ctx_init(mdp->m2m_dev, ctx, mdp_m2m_queue_init);
 	if (IS_ERR(ctx->m2m_ctx)) {
 		dev_err(dev, "Failed to initialize m2m context\n");
@@ -609,8 +613,6 @@ static int mdp_m2m_open(struct file *file)
 		goto err_release_m2m_ctx;
 	}
 
-	mutex_unlock(&mdp->m2m_lock);
-
 	/* Default format */
 	default_format.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	default_format.fmt.pix_mp.width = limit->out_limit.wmin;
@@ -619,6 +621,9 @@ static int mdp_m2m_open(struct file *file)
 	mdp_m2m_s_fmt_mplane(file, &ctx->fh, &default_format);
 	default_format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	mdp_m2m_s_fmt_mplane(file, &ctx->fh, &default_format);
+
+	list_add_tail(&ctx->list, &mdp->contexts);
+	mutex_unlock(&mdp->m2m_lock);
 
 	dev_dbg(dev, "%s:[%d]", __func__, ctx->id);
 
@@ -647,6 +652,7 @@ static int mdp_m2m_release(struct file *file)
 	struct device *dev = &mdp->pdev->dev;
 
 	mutex_lock(&mdp->m2m_lock);
+	list_del(&ctx->list);
 	v4l2_m2m_ctx_release(ctx->m2m_ctx);
 	if (mdp_m2m_ctx_is_state_set(ctx, MDP_VPU_INIT))
 		mdp_vpu_put_locked(mdp);
@@ -727,7 +733,25 @@ err_video_alloc:
 
 void mdp_m2m_device_unregister(struct mdp_dev *mdp)
 {
+	struct mdp_m2m_ctx *ctx;
+
+	mutex_lock(&mdp->m2m_lock);
 	video_unregister_device(mdp->m2m_vdev);
+	v4l2_m2m_suspend(mdp->m2m_dev);
+
+	list_for_each_entry(ctx, &mdp->contexts, list) {
+		vb2_queue_error(v4l2_m2m_get_src_vq(ctx->m2m_ctx));
+		vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
+		v4l2_m2m_streamoff(NULL, ctx->m2m_ctx,
+				   V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+		v4l2_m2m_streamoff(NULL, ctx->m2m_ctx,
+				   V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (mdp_m2m_ctx_is_state_set(ctx, MDP_VPU_INIT)) {
+			mdp_vpu_put_locked(mdp);
+			atomic_andnot(MDP_VPU_INIT, &ctx->curr_param.state);
+		}
+	}
+	mutex_unlock(&mdp->m2m_lock);
 }
 
 void mdp_m2m_job_finish(struct mdp_m2m_ctx *ctx)
