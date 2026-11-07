@@ -48,12 +48,12 @@ static int gpio_lmux_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct gpio_lmux *glm;
-	unsigned int ngpio;
+	int ngpio;
 	size_t size;
 	int ret;
 
 	ngpio = device_property_count_u32(dev, "gpio-line-mux-states");
-	if (!ngpio)
+	if (ngpio <= 0)
 		return -EINVAL;
 
 	size = struct_size(glm, gpio_mux_states, ngpio);
