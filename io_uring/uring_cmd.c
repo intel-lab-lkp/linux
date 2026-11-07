@@ -166,6 +166,23 @@ void __io_uring_cmd_done(struct io_uring_cmd *ioucmd, unsigned issue_flags)
 }
 EXPORT_SYMBOL_GPL(__io_uring_cmd_done);
 
+void *io_uring_cmd_get_completion_data(struct io_uring_cmd *ioucmd, size_t len)
+{
+	struct io_kiocb *req = cmd_to_io_kiocb(ioucmd);
+	struct io_async_cmd *ac = req->async_data;
+
+	if (!ac || !ioucmd->sqe ||
+	    ioucmd->flags & (IORING_URING_CMD_MULTISHOT |
+			     IORING_URING_CMD_SQE_CONSUMED) ||
+	    len > sizeof(ac->sqes))
+		return NULL;
+
+	ioucmd->flags |= IORING_URING_CMD_SQE_CONSUMED;
+	ioucmd->sqe = NULL;
+	return ac->sqes;
+}
+EXPORT_SYMBOL_GPL(io_uring_cmd_get_completion_data);
+
 int io_uring_cmd_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_uring_cmd *ioucmd = io_kiocb_to_cmd(req, struct io_uring_cmd);
@@ -257,11 +274,16 @@ int io_uring_cmd(struct io_kiocb *req, unsigned int issue_flags)
 
 	ret = file->f_op->uring_cmd(ioucmd, issue_flags);
 	if (ret == -EAGAIN) {
+		if (ioucmd->flags & IORING_URING_CMD_SQE_CONSUMED) {
+			ret = -EIO;
+			goto done;
+		}
 		ioucmd->flags |= IORING_URING_CMD_REISSUE;
 		return ret;
 	}
 	if (ret == -EIOCBQUEUED)
 		return ret;
+done:
 	if (ret < 0)
 		req_set_fail(req);
 	io_req_uring_cleanup(req, issue_flags);
