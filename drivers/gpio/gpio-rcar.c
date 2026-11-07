@@ -129,7 +129,7 @@ static void gpio_rcar_irq_disable(struct irq_data *d)
 	struct gpio_rcar_priv *p = gpiochip_get_data(gc);
 	irq_hw_number_t hwirq = irqd_to_hwirq(d);
 
-	gpio_rcar_write(p, INTMSK, ~BIT(hwirq));
+	gpio_rcar_write(p, INTMSK, gpio_rcar_read(p, INTMSK) & ~BIT(hwirq));
 	gpiochip_disable_irq(gc, hwirq);
 }
 
