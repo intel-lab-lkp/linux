@@ -1314,10 +1314,21 @@ void rtw89_usb_disconnect(struct usb_interface *intf)
 	rtwdev = hw->priv;
 	rtwusb = rtw89_usb_priv(rtwdev);
 
-	rtw89_usb_cancel_rx_bufs(rtwusb);
-	rtw89_usb_cancel_tx_bufs(rtwusb);
+	/* After an unplug the device is gone, so stop the transfers first. When
+	 * the driver is unbound from a device that is still attached (rmmod),
+	 * rtw89_core_unregister() still talks to the firmware and needs the RX
+	 * transfers for the replies.
+	 */
+	if (rtwusb->udev->state == USB_STATE_NOTATTACHED) {
+		rtw89_usb_cancel_rx_bufs(rtwusb);
+		rtw89_usb_cancel_tx_bufs(rtwusb);
+		rtw89_core_unregister(rtwdev);
+	} else {
+		rtw89_core_unregister(rtwdev);
+		rtw89_usb_cancel_rx_bufs(rtwusb);
+		rtw89_usb_cancel_tx_bufs(rtwusb);
+	}
 
-	rtw89_core_unregister(rtwdev);
 	rtw89_core_deinit(rtwdev);
 	rtw89_usb_deinit_rx(rtwdev);
 	rtw89_usb_free_rx_bufs(rtwusb);
