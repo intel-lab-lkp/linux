@@ -71,10 +71,20 @@ void sysfb_disable(struct device *dev)
 
 	mutex_lock(&disable_lock);
 	parent = sysfb_parent_dev(si);
-	if (!dev || !parent || dev == parent) {
+
+	/*
+	 * If the parent device cannot be determined, unregister the system
+	 * framebuffer unconditionally. It might belong to the calling device
+	 * and would otherwise interfere with the native driver.
+	 */
+	if (IS_ERR_OR_NULL(parent) || !dev || dev == parent) {
 		sysfb_unregister();
 		disabled = true;
 	}
+
+	if (!IS_ERR(parent))
+		put_device(parent);
+
 	mutex_unlock(&disable_lock);
 }
 EXPORT_SYMBOL_GPL(sysfb_disable);
