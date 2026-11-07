@@ -46,6 +46,7 @@ struct mxc_isi_m2m_ctx_queue_data {
 };
 
 struct mxc_isi_m2m_ctx {
+	struct list_head list;
 	struct v4l2_fh fh;
 	struct mxc_isi_m2m *m2m;
 
@@ -629,6 +630,10 @@ static int mxc_isi_m2m_open(struct file *file)
 	struct mxc_isi_m2m_ctx *ctx;
 	int ret;
 
+	guard(mutex)(&m2m->contexts_lock);
+	if (!video_is_registered(vdev))
+		return -ENODEV;
+
 	ctx = kzalloc_obj(*ctx);
 	if (!ctx)
 		return -ENOMEM;
@@ -654,6 +659,7 @@ static int mxc_isi_m2m_open(struct file *file)
 		goto err_ctx;
 
 	v4l2_fh_add(&ctx->fh, file);
+	list_add_tail(&ctx->list, &m2m->contexts);
 
 	return 0;
 
@@ -670,6 +676,8 @@ static int mxc_isi_m2m_release(struct file *file)
 {
 	struct mxc_isi_m2m_ctx *ctx = file_to_isi_m2m_ctx(file);
 
+	guard(mutex)(&ctx->m2m->contexts_lock);
+	list_del(&ctx->list);
 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 	mxc_isi_m2m_ctx_ctrls_delete(ctx);
 
@@ -740,6 +748,8 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 	m2m->pipe = &isi->pipes[0];
 
 	mutex_init(&m2m->lock);
+	mutex_init(&m2m->contexts_lock);
+	INIT_LIST_HEAD(&m2m->contexts);
 
 	/* Initialize the video device and create controls. */
 	snprintf(vdev->name, sizeof(vdev->name), "mxc_isi.m2m");
@@ -750,6 +760,7 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 	vdev->minor	= -1;
 	vdev->release	= video_device_release_empty;
 	vdev->vfl_dir	= VFL_DIR_M2M;
+	vdev->lock	= &m2m->contexts_lock;
 
 	vdev->device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M_MPLANE;
 	video_set_drvdata(vdev, m2m);
@@ -759,14 +770,14 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 	if (IS_ERR(m2m->m2m_dev)) {
 		dev_err(isi->dev, "failed to initialize m2m device\n");
 		ret = PTR_ERR(m2m->m2m_dev);
-		goto err_mutex;
+		goto err_return;
 	}
 
 	/* Register the video device. */
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret < 0) {
 		dev_err(isi->dev, "failed to register m2m device\n");
-		goto err_m2m;
+		goto err_return;
 	}
 
 	/*
@@ -790,11 +801,11 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 	vdev->entity.function = MEDIA_ENT_F_IO_V4L;
 	ret = media_entity_pads_init(&vdev->entity, 1, &m2m->pad);
 	if (ret)
-		goto err_video;
+		goto err_unregister;
 
 	ret = media_device_register_entity(v4l2_dev->mdev, &vdev->entity);
 	if (ret)
-		goto err_entity_cleanup;
+		goto err_unregister;
 
 	ret = media_create_pad_link(&vdev->entity, 0,
 				    &m2m->isi->crossbar.sd.entity,
@@ -802,13 +813,13 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 				    MEDIA_LNK_FL_IMMUTABLE |
 				    MEDIA_LNK_FL_ENABLED);
 	if (ret)
-		goto err_entity_unreg;
+		goto err_unregister;
 
 	m2m->intf = media_devnode_create(v4l2_dev->mdev, MEDIA_INTF_T_V4L_VIDEO,
 					 0, VIDEO_MAJOR, vdev->minor);
 	if (!m2m->intf) {
 		ret = -ENOMEM;
-		goto err_entity_unreg;
+		goto err_unregister;
 	}
 
 	link = media_create_intf_link(&vdev->entity, &m2m->intf->intf,
@@ -816,7 +827,7 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 				      MEDIA_LNK_FL_ENABLED);
 	if (!link) {
 		ret = -ENOMEM;
-		goto err_devnode;
+		goto err_unregister;
 	}
 
 	link = media_create_intf_link(&m2m->pipe->video.vdev.entity,
@@ -825,23 +836,14 @@ int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev)
 				      MEDIA_LNK_FL_ENABLED);
 	if (!link) {
 		ret = -ENOMEM;
-		goto err_devnode;
+		goto err_unregister;
 	}
 
 	return 0;
 
-err_devnode:
-	media_devnode_remove(m2m->intf);
-err_entity_unreg:
-	media_device_unregister_entity(&vdev->entity);
-err_entity_cleanup:
-	media_entity_cleanup(&vdev->entity);
-err_video:
-	video_unregister_device(vdev);
-err_m2m:
-	v4l2_m2m_release(m2m->m2m_dev);
-err_mutex:
-	mutex_destroy(&m2m->lock);
+err_unregister:
+	mxc_isi_m2m_unregister(isi);
+err_return:
 	return ret;
 }
 
@@ -849,13 +851,43 @@ int mxc_isi_m2m_unregister(struct mxc_isi_dev *isi)
 {
 	struct mxc_isi_m2m *m2m = &isi->m2m;
 	struct video_device *vdev = &m2m->vdev;
+	struct mxc_isi_m2m_ctx *ctx;
 
+	if (!video_is_registered(vdev))
+		return 0;
+
+	guard(mutex)(&m2m->contexts_lock);
 	video_unregister_device(vdev);
+	v4l2_m2m_suspend(m2m->m2m_dev);
+	list_for_each_entry(ctx, &m2m->contexts, list) {
+		guard(mutex)(&ctx->vb2_lock);
+		vb2_queue_error(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx));
+		vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx));
+		v4l2_m2m_streamoff(NULL, ctx->fh.m2m_ctx,
+				   V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+		v4l2_m2m_streamoff(NULL, ctx->fh.m2m_ctx,
+				   V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	}
 
-	v4l2_m2m_release(m2m->m2m_dev);
-	media_devnode_remove(m2m->intf);
-	media_entity_cleanup(&vdev->entity);
-	mutex_destroy(&m2m->lock);
+	if (m2m->intf) {
+		media_devnode_remove(m2m->intf);
+		m2m->intf = NULL;
+	}
+	media_device_unregister_entity(&vdev->entity);
 
 	return 0;
+}
+
+void mxc_isi_m2m_cleanup(struct mxc_isi_dev *isi)
+{
+	struct mxc_isi_m2m *m2m = &isi->m2m;
+
+	if (!m2m->isi)
+		return;
+
+	if (!IS_ERR_OR_NULL(m2m->m2m_dev))
+		v4l2_m2m_release(m2m->m2m_dev);
+	media_entity_cleanup(&m2m->vdev.entity);
+	mutex_destroy(&m2m->contexts_lock);
+	mutex_destroy(&m2m->lock);
 }

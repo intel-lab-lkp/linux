@@ -114,6 +114,47 @@ static void mxc_isi_pipe_unregister(struct mxc_isi_pipe *pipe)
 	mxc_isi_video_unregister(pipe);
 }
 
+static void mxc_isi_release(struct kref *ref)
+{
+	struct mxc_isi_dev *isi = container_of(ref, struct mxc_isi_dev, ref);
+	unsigned int i;
+
+	mxc_isi_m2m_cleanup(isi);
+	for (i = 0; i < isi->num_pipes; ++i)
+		mxc_isi_pipe_cleanup(&isi->pipes[i]);
+	if (isi->crossbar_initialized)
+		mxc_isi_crossbar_cleanup(&isi->crossbar);
+	if (isi->media_initialized)
+		media_device_cleanup(&isi->media_dev);
+	kfree(isi->pipes);
+	put_device(isi->dev);
+	kfree(isi);
+}
+
+static void mxc_isi_put(void *data)
+{
+	struct mxc_isi_dev *isi = data;
+
+	kref_put(&isi->ref, mxc_isi_release);
+}
+
+static void mxc_isi_v4l2_release(struct v4l2_device *v4l2_dev)
+{
+	struct mxc_isi_dev *isi =
+		container_of(v4l2_dev, struct mxc_isi_dev, v4l2_dev);
+
+	mxc_isi_put(isi);
+}
+
+static void mxc_isi_video_unregister_all(struct mxc_isi_dev *isi)
+{
+	unsigned int i;
+
+	mxc_isi_m2m_unregister(isi);
+	for (i = 0; i < isi->num_pipes; ++i)
+		mxc_isi_pipe_unregister(&isi->pipes[i]);
+}
+
 static int mxc_isi_v4l2_init(struct mxc_isi_dev *isi)
 {
 	struct fwnode_handle *node = dev_fwnode(isi->dev);
@@ -128,9 +169,11 @@ static int mxc_isi_v4l2_init(struct mxc_isi_dev *isi)
 	media_dev->dev = isi->dev;
 
 	media_device_init(media_dev);
+	isi->media_initialized = true;
 
 	/* Initialize and register the V4L2 device. */
 	v4l2_dev->mdev = media_dev;
+	v4l2_dev->release = mxc_isi_v4l2_release;
 	strscpy(v4l2_dev->name, "mx8-img-md", sizeof(v4l2_dev->name));
 
 	ret = v4l2_device_register(isi->dev, v4l2_dev);
@@ -139,6 +182,8 @@ static int mxc_isi_v4l2_init(struct mxc_isi_dev *isi)
 			"Failed to register V4L2 device: %d\n", ret);
 		goto err_media;
 	}
+
+	kref_get(&isi->ref);
 
 	/* Register the crossbar switch subdev. */
 	ret = mxc_isi_crossbar_register(&isi->crossbar);
@@ -211,33 +256,25 @@ static int mxc_isi_v4l2_init(struct mxc_isi_dev *isi)
 	return 0;
 
 err_m2m:
-	mxc_isi_m2m_unregister(isi);
 	v4l2_async_nf_cleanup(&isi->notifier);
 err_v4l2:
+	mxc_isi_video_unregister_all(isi);
 	v4l2_device_unregister(v4l2_dev);
+	media_device_unregister(media_dev);
+	v4l2_device_put(v4l2_dev);
 err_media:
-	media_device_cleanup(media_dev);
 	return ret;
 }
 
 static void mxc_isi_v4l2_cleanup(struct mxc_isi_dev *isi)
 {
-	unsigned int i;
+	mxc_isi_video_unregister_all(isi);
 
 	v4l2_async_nf_unregister(&isi->notifier);
 	v4l2_async_nf_cleanup(&isi->notifier);
-
 	v4l2_device_unregister(&isi->v4l2_dev);
 	media_device_unregister(&isi->media_dev);
-
-	mxc_isi_m2m_unregister(isi);
-
-	for (i = 0; i < isi->pdata->num_channels; ++i)
-		mxc_isi_pipe_unregister(&isi->pipes[i]);
-
-	mxc_isi_crossbar_unregister(&isi->crossbar);
-
-	media_device_cleanup(&isi->media_dev);
+	v4l2_device_put(&isi->v4l2_dev);
 }
 
 /* -----------------------------------------------------------------------------
@@ -479,11 +516,15 @@ static int mxc_isi_probe(struct platform_device *pdev)
 	unsigned int i;
 	int ret = 0;
 
-	isi = devm_kzalloc(dev, sizeof(*isi), GFP_KERNEL);
+	isi = kzalloc_obj(*isi);
 	if (!isi)
 		return -ENOMEM;
 
-	isi->dev = dev;
+	isi->dev = get_device(dev);
+	kref_init(&isi->ref);
+	ret = devm_add_action_or_reset(dev, mxc_isi_put, isi);
+	if (ret)
+		return ret;
 	platform_set_drvdata(pdev, isi);
 
 	isi->pdata = of_device_get_match_data(dev);
@@ -521,48 +562,35 @@ static int mxc_isi_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "Failed to initialize crossbar\n");
 
+	isi->crossbar_initialized = true;
+
 	for (i = 0; i < isi->pdata->num_channels; ++i) {
 		ret = mxc_isi_pipe_init(isi, i);
 		if (ret < 0) {
 			dev_err(dev, "Failed to initialize pipe%u: %d\n", i,
 				ret);
-			goto err_xbar;
+			return ret;
 		}
+		isi->num_pipes++;
 	}
 
 	ret = mxc_isi_v4l2_init(isi);
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize V4L2: %d\n", ret);
-		goto err_xbar;
+		return ret;
 	}
 
 	mxc_isi_debug_init(isi);
 
 	return 0;
-
-err_xbar:
-	while (i--)
-		mxc_isi_pipe_cleanup(&isi->pipes[i]);
-	mxc_isi_crossbar_cleanup(&isi->crossbar);
-
-	return ret;
 }
 
 static void mxc_isi_remove(struct platform_device *pdev)
 {
 	struct mxc_isi_dev *isi = platform_get_drvdata(pdev);
-	unsigned int i;
 
 	mxc_isi_debug_cleanup(isi);
-
-	for (i = 0; i < isi->pdata->num_channels; ++i) {
-		struct mxc_isi_pipe *pipe = &isi->pipes[i];
-
-		mxc_isi_pipe_cleanup(pipe);
-	}
-
 	mxc_isi_v4l2_cleanup(isi);
-	mxc_isi_crossbar_cleanup(&isi->crossbar);
 }
 
 static const struct of_device_id mxc_isi_of_match[] = {

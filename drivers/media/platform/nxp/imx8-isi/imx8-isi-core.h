@@ -10,6 +10,7 @@
 #ifndef __MXC_ISI_CORE_H__
 #define __MXC_ISI_CORE_H__
 
+#include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/math.h>
 #include <linux/mutex.h>
@@ -208,6 +209,8 @@ struct mxc_isi_video {
 
 	/* Protects the vdev and vb2_q operations */
 	struct mutex			lock;
+	unsigned int			users;
+	bool				disconnected;
 
 	struct v4l2_pix_format_mplane	pix;
 	const struct mxc_isi_format_info *fmtinfo;
@@ -270,6 +273,9 @@ struct mxc_isi_pipe {
 };
 
 struct mxc_isi_m2m {
+	/* Serializes open, close and disconnection of all contexts. */
+	struct mutex			contexts_lock;
+	struct list_head		contexts;
 	struct mxc_isi_dev		*isi;
 	struct mxc_isi_pipe		*pipe;
 
@@ -287,6 +293,10 @@ struct mxc_isi_m2m {
 };
 
 struct mxc_isi_dev {
+	struct kref			ref;
+	unsigned int			num_pipes;
+	bool				crossbar_initialized;
+	bool				media_initialized;
 	struct device			*dev;
 
 	const struct mxc_isi_plat_data	*pdata;
@@ -354,6 +364,7 @@ int mxc_isi_video_buffer_prepare(struct mxc_isi_dev *isi, struct vb2_buffer *vb2
 #ifdef CONFIG_VIDEO_IMX8_ISI_M2M
 int mxc_isi_m2m_register(struct mxc_isi_dev *isi, struct v4l2_device *v4l2_dev);
 int mxc_isi_m2m_unregister(struct mxc_isi_dev *isi);
+void mxc_isi_m2m_cleanup(struct mxc_isi_dev *isi);
 void mxc_isi_m2m_suspend(struct mxc_isi_m2m *m2m);
 int mxc_isi_m2m_resume(struct mxc_isi_m2m *m2m);
 #else
@@ -366,6 +377,11 @@ static inline int mxc_isi_m2m_unregister(struct mxc_isi_dev *isi)
 {
 	return 0;
 }
+
+static inline void mxc_isi_m2m_cleanup(struct mxc_isi_dev *isi)
+{
+}
+
 static inline void mxc_isi_m2m_suspend(struct mxc_isi_m2m *m2m)
 {
 }

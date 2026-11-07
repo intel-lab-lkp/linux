@@ -1370,6 +1370,10 @@ static int mxc_isi_video_open(struct file *file)
 	struct mxc_isi_video *video = video_drvdata(file);
 	int ret;
 
+	guard(mutex)(&video->lock);
+	if (!video_is_registered(&video->vdev))
+		return -ENODEV;
+
 	ret = v4l2_fh_open(file);
 	if (ret)
 		return ret;
@@ -1380,6 +1384,7 @@ static int mxc_isi_video_open(struct file *file)
 		return ret;
 	}
 
+	video->users++;
 	return 0;
 }
 
@@ -1388,11 +1393,14 @@ static int mxc_isi_video_release(struct file *file)
 	struct mxc_isi_video *video = video_drvdata(file);
 	int ret;
 
-	ret = vb2_fop_release(file);
+	guard(mutex)(&video->lock);
+	ret = _vb2_fop_release(file, NULL);
 	if (ret)
 		dev_err(video->pipe->isi->dev, "%s fail\n", __func__);
 
-	pm_runtime_put(video->pipe->isi->dev);
+	if (!video->disconnected)
+		pm_runtime_put(video->pipe->isi->dev);
+	video->users--;
 	return ret;
 }
 
@@ -1460,6 +1468,14 @@ int mxc_isi_video_resume(struct mxc_isi_pipe *pipe)
  * Registration
  */
 
+static void mxc_isi_video_device_release(struct video_device *vdev)
+{
+	struct mxc_isi_video *video = video_get_drvdata(vdev);
+
+	mxc_isi_video_ctrls_delete(video);
+	media_entity_cleanup(&vdev->entity);
+}
+
 int mxc_isi_video_register(struct mxc_isi_pipe *pipe,
 			   struct v4l2_device *v4l2_dev)
 {
@@ -1490,7 +1506,7 @@ int mxc_isi_video_register(struct mxc_isi_pipe *pipe,
 	vdev->ioctl_ops	= &mxc_isi_video_ioctl_ops;
 	vdev->v4l2_dev	= v4l2_dev;
 	vdev->minor	= -1;
-	vdev->release	= video_device_release_empty;
+	vdev->release	= mxc_isi_video_device_release;
 	vdev->queue	= q;
 	vdev->lock	= &video->lock;
 
@@ -1543,7 +1559,8 @@ int mxc_isi_video_register(struct mxc_isi_pipe *pipe,
 	return 0;
 
 err_video_unreg:
-	video_unregister_device(vdev);
+	mxc_isi_video_unregister(pipe);
+	return ret;
 err_ctrl_free:
 	mxc_isi_video_ctrls_delete(video);
 err_me_cleanup:
@@ -1556,14 +1573,15 @@ void mxc_isi_video_unregister(struct mxc_isi_pipe *pipe)
 {
 	struct mxc_isi_video *video = &pipe->video;
 	struct video_device *vdev = &video->vdev;
+	unsigned int i;
 
-	mutex_lock(&video->lock);
+	if (!video->pipe || !video_is_registered(vdev))
+		return;
 
-	if (video_is_registered(vdev)) {
-		video_unregister_device(vdev);
-		mxc_isi_video_ctrls_delete(video);
-		media_entity_cleanup(&vdev->entity);
-	}
+	vb2_video_unregister_device(vdev);
 
-	mutex_unlock(&video->lock);
+	guard(mutex)(&video->lock);
+	for (i = 0; i < video->users; ++i)
+		pm_runtime_put(video->pipe->isi->dev);
+	video->disconnected = true;
 }
