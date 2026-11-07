@@ -7,6 +7,7 @@
  */
 
 #include <linux/bitops.h>
+#include <linux/kasan-enabled.h>
 #include <linux/mm.h>
 
 #include <asm/page.h>
