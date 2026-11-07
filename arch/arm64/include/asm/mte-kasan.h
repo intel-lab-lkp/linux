@@ -13,6 +13,8 @@
 
 #include <linux/types.h>
 
+#include <asm/sysreg.h>
+
 #ifdef CONFIG_KASAN_HW_TAGS
 
 /* Whether the MTE asynchronous mode is enabled. */
@@ -34,26 +36,22 @@ static inline bool system_uses_mte_async_or_asymm_mode(void)
 
 #ifdef CONFIG_ARM64_MTE
 
-static inline void mte_disable_tco(void)
-{
-	if (!IS_ENABLED(CONFIG_KASAN_HW_TAGS))
-		return;
-	asm volatile(ALTERNATIVE("nop", SET_PSTATE_TCO(0), ARM64_MTE));
-}
-
-static inline void mte_enable_tco(void)
-{
-	if (!IS_ENABLED(CONFIG_KASAN_HW_TAGS))
-		return;
-	asm volatile(ALTERNATIVE("nop", SET_PSTATE_TCO(1), ARM64_MTE));
-}
-
 /*
  * These functions are meant to be only used from KASAN runtime through
  * the arch_*() interface defined in asm/memory.h.
  * These functions don't include system_supports_mte() checks,
  * as KASAN only calls them when MTE is supported and enabled.
  */
+
+static inline void mte_disable_tco(void)
+{
+	set_pstate_tco(0);
+}
+
+static inline void mte_enable_tco(void)
+{
+	set_pstate_tco(1);
+}
 
 static inline u8 mte_get_ptr_tag(void *ptr)
 {

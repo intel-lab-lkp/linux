@@ -67,9 +67,9 @@ static inline unsigned long load_unaligned_zeropad(const void *addr)
 	if (!system_uses_mte_async_or_asymm_mode())
 		return __load_unaligned_zeropad(addr);
 
-	asm volatile(SET_PSTATE_TCO(1));
+	set_pstate_tco(1);
 	ret = __load_unaligned_zeropad(addr);
-	asm volatile(SET_PSTATE_TCO(0));
+	set_pstate_tco(0);
 
 	return ret;
 }
