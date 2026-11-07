@@ -46,33 +46,56 @@ static __always_inline u8 kasan_tag_from_mte(u8 tag)
 	return u8_replace_bits(KASAN_TAG_MIN, tag, KASAN_TAG_MTE_MASK);
 }
 
-#ifdef CONFIG_ARM64_MTE
+#ifdef CONFIG_KASAN_HW_TAGS
 
 /*
- * These functions are meant to be only used from KASAN runtime through
- * the arch_*() interface defined in asm/memory.h.
  * These functions don't include system_supports_mte() checks,
  * as KASAN only calls them when MTE is supported and enabled.
  */
 
-static inline void mte_disable_tco(void)
+static __always_inline void arch_enable_tag_checks_sync(void)
+{
+	mte_enable_kernel_sync();
+}
+
+static __always_inline void arch_enable_tag_checks_async(void)
+{
+	mte_enable_kernel_async();
+}
+
+static __always_inline void arch_enable_tag_checks_asymm(void)
+{
+	mte_enable_kernel_asymm();
+}
+
+static __always_inline int arch_enable_tag_checks_write_only(void)
+{
+	return mte_enable_kernel_store_only();
+}
+
+static __always_inline void arch_suppress_tag_checks_stop(void)
 {
 	set_pstate_tco(0);
 }
 
-static inline void mte_enable_tco(void)
+static __always_inline void arch_suppress_tag_checks_start(void)
 {
 	set_pstate_tco(1);
 }
 
+static __always_inline bool arch_flush_async_tag_fault(void)
+{
+	return mte_get_reset_tfsr();
+}
+
 /* Get allocation tag for the address. */
-static inline u8 mte_get_mem_tag(void *addr)
+static __always_inline u8 arch_get_mem_tag(void *addr)
 {
 	return kasan_tag_from_mte(__mte_tag_of(__ldg((u64)addr)));
 }
 
 /* Generate a random tag. */
-static inline void *mte_set_random_tag(const void *addr)
+static __always_inline void *arch_set_random_tag(const void *addr)
 {
 	/* Writes the random MTE tag in bits [59:56]. */
 	addr = (const void *)__irg((u64)addr);
@@ -81,8 +104,8 @@ static inline void *mte_set_random_tag(const void *addr)
 	return (void *)__tag_set(addr, kasan_tag_from_mte(mte_tag_of(addr)));
 }
 
-static inline void mte_set_mem_tag_range(void *addr, size_t size, u8 tag,
-					 bool zero)
+static __always_inline void arch_set_mem_tag_range(void *addr, size_t size,
+						   u8 tag, bool zero)
 {
 	if (zero)
 		mte_tag_and_zero_range(addr, size, kasan_tag_to_mte(tag));
@@ -90,54 +113,7 @@ static inline void mte_set_mem_tag_range(void *addr, size_t size, u8 tag,
 		mte_tag_range(addr, size, kasan_tag_to_mte(tag));
 }
 
-void mte_enable_kernel_sync(void);
-void mte_enable_kernel_async(void);
-void mte_enable_kernel_asymm(void);
-int mte_enable_kernel_store_only(void);
-
-#else /* CONFIG_ARM64_MTE */
-
-static inline void mte_disable_tco(void)
-{
-}
-
-static inline void mte_enable_tco(void)
-{
-}
-
-static inline u8 mte_get_mem_tag(void *addr)
-{
-	return 0xFF;
-}
-
-static inline void *mte_set_random_tag(const void *addr)
-{
-	return (void *)__tag_set(addr, 0xFF);
-}
-
-static inline void mte_set_mem_tag_range(void *addr, size_t size,
-						u8 tag, bool init)
-{
-}
-
-static inline void mte_enable_kernel_sync(void)
-{
-}
-
-static inline void mte_enable_kernel_async(void)
-{
-}
-
-static inline void mte_enable_kernel_asymm(void)
-{
-}
-
-static inline int mte_enable_kernel_store_only(void)
-{
-	return -EINVAL;
-}
-
-#endif /* CONFIG_ARM64_MTE */
+#endif /* CONFIG_KASAN_HW_TAGS */
 
 #endif /* __ASSEMBLER__ */
 
