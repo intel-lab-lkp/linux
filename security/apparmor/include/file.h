@@ -37,11 +37,13 @@ static inline struct aa_file_ctx *file_ctx(struct file *file)
 /* struct aa_file_ctx - the AppArmor context the file was opened in
  * @lock: lock to update the ctx
  * @label: label currently cached on the ctx
+ * @fown_cred: credentials of the file owner setter, protected by fown->lock
  * @perms: the permission the file was opened with
  */
 struct aa_file_ctx {
 	spinlock_t lock;
 	struct aa_label __rcu *label;
+	const struct cred *fown_cred;
 	u32 allow;
 };
 

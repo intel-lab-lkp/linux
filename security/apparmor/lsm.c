@@ -522,8 +522,45 @@ static void apparmor_file_free_security(struct file *file)
 {
 	struct aa_file_ctx *ctx = file_ctx(file);
 
-	if (ctx)
+	if (ctx) {
 		aa_put_label(rcu_access_pointer(ctx->label));
+		put_cred(ctx->fown_cred);
+	}
+}
+
+static void apparmor_file_set_fowner(struct file *file)
+{
+	struct aa_file_ctx *ctx = file_ctx(file);
+	const struct cred *old;
+
+	lockdep_assert_held(&file_f_owner(file)->lock);
+	old = ctx->fown_cred;
+	ctx->fown_cred = get_current_cred();
+	put_cred(old);
+}
+
+static int apparmor_file_send_sigiotask(struct task_struct *target,
+					struct fown_struct *fown, int sig)
+{
+	const struct cred *cred, *tc;
+	struct aa_label *sender, *receiver;
+	int error;
+
+	/* Delivery can run in interrupt context, unrelated to the setter. */
+	lockdep_assert_held(&fown->lock);
+	cred = file_ctx(fown->file)->fown_cred;
+	if (!cred)
+		return 0;
+
+	tc = get_task_cred(target);
+	sender = aa_get_newest_cred_label(cred);
+	receiver = aa_get_newest_cred_label(tc);
+	error = aa_may_signal(cred, sender, tc, receiver, sig ? sig : SIGIO);
+	aa_put_label(receiver);
+	aa_put_label(sender);
+	put_cred(tc);
+
+	return error;
 }
 
 static int common_file_perm(const char *op, struct file *file, u32 mask)
@@ -1810,6 +1847,8 @@ static struct security_hook_list apparmor_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(file_permission, apparmor_file_permission),
 	LSM_HOOK_INIT(file_alloc_security, apparmor_file_alloc_security),
 	LSM_HOOK_INIT(file_free_security, apparmor_file_free_security),
+	LSM_HOOK_INIT(file_set_fowner, apparmor_file_set_fowner),
+	LSM_HOOK_INIT(file_send_sigiotask, apparmor_file_send_sigiotask),
 	LSM_HOOK_INIT(mmap_file, apparmor_mmap_file),
 	LSM_HOOK_INIT(file_mprotect, apparmor_file_mprotect),
 	LSM_HOOK_INIT(file_lock, apparmor_file_lock),
