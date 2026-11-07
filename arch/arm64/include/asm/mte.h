@@ -18,6 +18,7 @@
 
 #include <asm/barrier.h>
 #include <asm/cpufeature.h>
+#include <asm/cputype.h>
 #include <asm/pgtable-types.h>
 #include <asm/sysreg.h>
 
@@ -100,6 +101,52 @@ static inline bool task_uses_sync_mte_faults(struct task_struct *task)
 	/* TCF0[0] is set for both synchronous (0b01) and asymmetric (0b11). */
 	return task->thread.sctlr_user & (1UL << SCTLR_EL1_TCF0_SHIFT);
 }
+
+/*
+ * Assign allocation tags for a region of memory (and optionally zero it).
+ * Note: The address must be non-NULL and MTE_GRANULE_SIZE aligned and
+ * size must be MTE_GRANULE_SIZE aligned.
+ */
+#define __mte_tag_range(addr, size, tag, stg_post, dc_gva)		\
+do {									\
+	u64 curr, mask, dczid, dczid_bs, dczid_dzp, end1, end2, end3;	\
+	/* Read DC G(Z)VA block size from the system register. */	\
+	dczid = read_cpuid(DCZID_EL0);					\
+	dczid_bs = 4ul << (dczid & 0xf);				\
+	dczid_dzp = (dczid >> 4) & 1;					\
+	curr = (u64)mte_tagged(addr, tag);				\
+	mask = dczid_bs - 1;						\
+	/* STG/STZG up to the end of the first block. */		\
+	end1 = curr | mask;						\
+	end3 = curr + size;						\
+	/* DC GVA / GZVA in [end1, end2) */				\
+	end2 = end3 & ~mask;						\
+	/* STG on first block is faster than alignment check + branch.*/\
+	if (!dczid_dzp && size >= 2 * dczid_bs) {			\
+		/* Post-condition saves one branch in each loop. */	\
+		do {							\
+			curr = stg_post(curr);				\
+		} while (curr < end1);					\
+									\
+		do {							\
+			dc_gva(curr);					\
+			curr += dczid_bs;				\
+		} while (curr < end2);					\
+	}								\
+	while (curr < end3)						\
+		curr = stg_post(curr);					\
+} while (0)
+
+static inline void mte_tag_range(void *addr, size_t size, u8 tag)
+{
+	__mte_tag_range(addr, size, tag, __stg_post, __dc_gva);
+}
+
+static inline void mte_tag_and_zero_range(void *addr, size_t size, u8 tag)
+{
+	__mte_tag_range(addr, size, tag, __stzg_post, __dc_gzva);
+}
+#undef __mte_tag_range
 
 #ifdef CONFIG_ARM64_MTE
 
