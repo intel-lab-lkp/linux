@@ -345,6 +345,15 @@ static void smca_configure(unsigned int bank, unsigned int cpu)
 	hwid_mcatype = HWID_MCATYPE(val.h & MCI_IPID_HWID,
 				    (val.h & MCI_IPID_MCATYPE) >> 16);
 
+	/*
+	 * An unpopulated bank has no hardware behind it and nothing to
+	 * poll or scan. Its registers should read as zero. But on some
+	 * Zen3 parts MCA_STATUS and MCA_DESTAT can return garbage that
+	 * would then be logged as an error.
+	 */
+	if (!hwid_mcatype)
+		this_cpu_ptr(mce_banks_array)[bank].ctl = 0;
+
 	for (i = 0; i < ARRAY_SIZE(smca_hwid_mcatypes); i++) {
 		s_hwid = &smca_hwid_mcatypes[i];
 
