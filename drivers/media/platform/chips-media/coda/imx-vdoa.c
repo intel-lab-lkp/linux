@@ -9,7 +9,9 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/interrupt.h>
+#include <linux/kref.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/dma-mapping.h>
 #include <linux/platform_device.h>
 #include <linux/videodev2.h>
@@ -74,6 +76,12 @@ enum {
 };
 
 struct vdoa_data {
+	struct kref		ref;
+	/* Serializes context hardware access with removal. */
+	struct mutex		lock;
+	unsigned int		num_contexts;
+	bool			removed;
+	int			irq;
 	struct vdoa_ctx		*curr_ctx;
 	struct device		*dev;
 	struct clk		*vdoa_clk;
@@ -126,7 +134,7 @@ static irqreturn_t vdoa_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-int vdoa_wait_for_completion(struct vdoa_ctx *ctx)
+static int vdoa_wait(struct vdoa_ctx *ctx)
 {
 	struct vdoa_data *vdoa = ctx->vdoa;
 
@@ -142,7 +150,31 @@ int vdoa_wait_for_completion(struct vdoa_ctx *ctx)
 
 	return 0;
 }
+
+int vdoa_wait_for_completion(struct vdoa_ctx *ctx)
+{
+	struct vdoa_data *vdoa = ctx->vdoa;
+	int ret;
+
+	mutex_lock(&vdoa->lock);
+	ret = vdoa->removed ? -ENODEV : vdoa_wait(ctx);
+	mutex_unlock(&vdoa->lock);
+
+	return ret;
+}
 EXPORT_SYMBOL(vdoa_wait_for_completion);
+
+static void vdoa_stop(struct vdoa_data *vdoa)
+{
+	if (!vdoa->curr_ctx)
+		return;
+
+	if (vdoa_wait(vdoa->curr_ctx))
+		writel(VDOASRR_SWRST, vdoa->regs + VDOASRR);
+	writel(0, vdoa->regs + VDOAIE);
+	synchronize_irq(vdoa->irq);
+	vdoa->curr_ctx = NULL;
+}
 
 void vdoa_device_run(struct vdoa_ctx *ctx, dma_addr_t dst, dma_addr_t src)
 {
@@ -150,9 +182,11 @@ void vdoa_device_run(struct vdoa_ctx *ctx, dma_addr_t dst, dma_addr_t src)
 	struct vdoa_data *vdoa = ctx->vdoa;
 	u32 val;
 
-	if (vdoa->curr_ctx)
-		vdoa_wait_for_completion(vdoa->curr_ctx);
+	mutex_lock(&vdoa->lock);
+	if (vdoa->removed)
+		goto out_unlock;
 
+	vdoa_stop(vdoa);
 	vdoa->curr_ctx = ctx;
 
 	reinit_completion(&ctx->completion);
@@ -192,8 +226,43 @@ void vdoa_device_run(struct vdoa_ctx *ctx, dma_addr_t dst, dma_addr_t src)
 	/* Enable interrupts and start transfer */
 	writel(VDOAIE_EITERR | VDOAIE_EIEOT, vdoa->regs + VDOAIE);
 	writel(VDOASRR_START, vdoa->regs + VDOASRR);
+out_unlock:
+	mutex_unlock(&vdoa->lock);
 }
 EXPORT_SYMBOL(vdoa_device_run);
+
+static void vdoa_release(struct kref *ref)
+{
+	struct vdoa_data *vdoa = container_of(ref, struct vdoa_data, ref);
+
+	put_device(vdoa->dev);
+	kfree(vdoa);
+}
+
+static void vdoa_put(void *data)
+{
+	struct vdoa_data *vdoa = data;
+
+	kref_put(&vdoa->ref, vdoa_release);
+}
+
+struct vdoa_data *devm_vdoa_get(struct device *dev, struct device *supplier)
+{
+	struct vdoa_data *vdoa;
+	int ret;
+
+	device_lock(supplier);
+	vdoa = dev_get_drvdata(supplier);
+	if (vdoa)
+		kref_get(&vdoa->ref);
+	device_unlock(supplier);
+	if (!vdoa)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	ret = devm_add_action_or_reset(dev, vdoa_put, vdoa);
+	return ret ? ERR_PTR(ret) : vdoa;
+}
+EXPORT_SYMBOL(devm_vdoa_get);
 
 struct vdoa_ctx *vdoa_context_create(struct vdoa_data *vdoa)
 {
@@ -204,16 +273,26 @@ struct vdoa_ctx *vdoa_context_create(struct vdoa_data *vdoa)
 	if (!ctx)
 		return NULL;
 
-	err = clk_prepare_enable(vdoa->vdoa_clk);
-	if (err) {
-		kfree(ctx);
-		return NULL;
-	}
+	mutex_lock(&vdoa->lock);
+	if (vdoa->removed)
+		goto err_unlock;
 
+	err = clk_prepare_enable(vdoa->vdoa_clk);
+	if (err)
+		goto err_unlock;
+
+	kref_get(&vdoa->ref);
+	vdoa->num_contexts++;
 	init_completion(&ctx->completion);
 	ctx->vdoa = vdoa;
+	mutex_unlock(&vdoa->lock);
 
 	return ctx;
+
+err_unlock:
+	mutex_unlock(&vdoa->lock);
+	kfree(ctx);
+	return NULL;
 }
 EXPORT_SYMBOL(vdoa_context_create);
 
@@ -221,12 +300,15 @@ void vdoa_context_destroy(struct vdoa_ctx *ctx)
 {
 	struct vdoa_data *vdoa = ctx->vdoa;
 
-	if (vdoa->curr_ctx == ctx) {
-		vdoa_wait_for_completion(vdoa->curr_ctx);
-		vdoa->curr_ctx = NULL;
+	mutex_lock(&vdoa->lock);
+	if (!vdoa->removed) {
+		if (vdoa->curr_ctx == ctx)
+			vdoa_stop(vdoa);
+		clk_disable_unprepare(vdoa->vdoa_clk);
+		vdoa->num_contexts--;
 	}
-
-	clk_disable_unprepare(vdoa->vdoa_clk);
+	mutex_unlock(&vdoa->lock);
+	vdoa_put(vdoa);
 	kfree(ctx);
 }
 EXPORT_SYMBOL(vdoa_context_destroy);
@@ -291,11 +373,16 @@ static int vdoa_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	vdoa = devm_kzalloc(&pdev->dev, sizeof(*vdoa), GFP_KERNEL);
+	vdoa = kzalloc_obj(*vdoa);
 	if (!vdoa)
 		return -ENOMEM;
 
-	vdoa->dev = &pdev->dev;
+	vdoa->dev = get_device(&pdev->dev);
+	kref_init(&vdoa->ref);
+	mutex_init(&vdoa->lock);
+	ret = devm_add_action_or_reset(&pdev->dev, vdoa_put, vdoa);
+	if (ret)
+		return ret;
 
 	vdoa->vdoa_clk = devm_clk_get(vdoa->dev, NULL);
 	if (IS_ERR(vdoa->vdoa_clk)) {
@@ -310,6 +397,7 @@ static int vdoa_probe(struct platform_device *pdev)
 	ret = platform_get_irq(pdev, 0);
 	if (ret < 0)
 		return ret;
+	vdoa->irq = ret;
 	ret = devm_request_threaded_irq(&pdev->dev, ret, NULL,
 					vdoa_irq_handler, IRQF_ONESHOT,
 					"vdoa", vdoa);
@@ -323,6 +411,22 @@ static int vdoa_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void vdoa_remove(struct platform_device *pdev)
+{
+	struct vdoa_data *vdoa = platform_get_drvdata(pdev);
+
+	platform_set_drvdata(pdev, NULL);
+	mutex_lock(&vdoa->lock);
+	vdoa_stop(vdoa);
+	disable_irq(vdoa->irq);
+	while (vdoa->num_contexts) {
+		clk_disable_unprepare(vdoa->vdoa_clk);
+		vdoa->num_contexts--;
+	}
+	vdoa->removed = true;
+	mutex_unlock(&vdoa->lock);
+}
+
 static const struct of_device_id vdoa_dt_ids[] = {
 	{ .compatible = "fsl,imx6q-vdoa" },
 	{}
@@ -331,6 +435,7 @@ MODULE_DEVICE_TABLE(of, vdoa_dt_ids);
 
 static struct platform_driver vdoa_driver = {
 	.probe		= vdoa_probe,
+	.remove		= vdoa_remove,
 	.driver		= {
 		.name	= VDOA_NAME,
 		.of_match_table = vdoa_dt_ids,
