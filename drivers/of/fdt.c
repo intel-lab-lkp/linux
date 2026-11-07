@@ -310,6 +310,11 @@ static int unflatten_dt_nodes(const void *blob,
 				   &nps[depth+1], dryrun);
 		if (ret < 0)
 			return ret;
+		/* Leave room for the alignment and end marker below. */
+		if (dryrun && (unsigned long)mem > INT_MAX - 7) {
+			pr_err("Unflattened device tree is too large\n");
+			return -EOVERFLOW;
+		}
 
 		if (!dryrun && nodepp && !*nodepp)
 			*nodepp = nps[depth+1];
