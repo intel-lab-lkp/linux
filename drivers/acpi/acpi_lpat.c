@@ -37,6 +37,8 @@ int acpi_lpat_raw_to_temp(struct acpi_lpat_conversion_table *lpat_table,
 
 	delta_temp = lpat[i+1].temp - lpat[i].temp;
 	delta_raw = lpat[i+1].raw - lpat[i].raw;
+	if (!delta_raw)
+		return lpat[i].temp;
 	temp = lpat[i].temp + (raw - lpat[i].raw) * delta_temp / delta_raw;
 
 	return temp;
@@ -70,6 +72,8 @@ int acpi_lpat_temp_to_raw(struct acpi_lpat_conversion_table *lpat_table,
 
 	delta_temp = lpat[i+1].temp - lpat[i].temp;
 	delta_raw = lpat[i+1].raw - lpat[i].raw;
+	if (!delta_temp)
+		return lpat[i].raw;
 	raw = lpat[i].raw + (temp - lpat[i].temp) * delta_raw / delta_temp;
 
 	return raw;
