@@ -148,9 +148,10 @@ static int set_new_tls(struct task_struct *p, unsigned long tls)
 		return do_set_thread_area_64(p, ARCH_SET_FS, tls);
 }
 
-__visible void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
+__visible noinstr void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
 				     int (*fn)(void *), void *fn_arg)
 {
+	instrumentation_begin();
 	schedule_tail(prev);
 
 	/* Is this a kernel thread? */
@@ -163,6 +164,7 @@ __visible void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
 		 */
 		regs->ax = 0;
 	}
+	instrumentation_end();
 
 	syscall_exit_to_user_mode(regs);
 }
