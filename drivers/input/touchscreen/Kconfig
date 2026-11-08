@@ -615,7 +615,7 @@ config TOUCHSCREEN_WACOM_W9000
 	depends on I2C
 	help
 	  Say Y here if you have a Wacom W9000-series penabled I2C touchscreen.
-	  This driver supports models W9002 and W9007A.
+	  This driver supports models W9002, W9007A and WEZ01.
 
 	  If unsure, say N.
 
