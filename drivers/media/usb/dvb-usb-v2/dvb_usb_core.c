@@ -600,8 +600,23 @@ static int dvb_usb_fe_sleep(struct dvb_frontend *fe)
 
 	if (!adap->suspend_resume_active) {
 		set_bit(ADAP_SLEEP, &adap->state_bits);
-		wait_on_bit(&adap->state_bits, ADAP_STREAMING,
-				TASK_UNINTERRUPTIBLE);
+		/*
+		 * Bounded wait: ADAP_STREAMING clears in stop_feed(), on
+		 * the last demux/dvr close.  If that never arrives, an
+		 * unbounded wait wedges this kthread in D state and with
+		 * it kthread_stop() (release/disconnect/unregister), new
+		 * opens, the USB hub workqueue and machine shutdown.
+		 * Normal stops take milliseconds; 10s is ample even for
+		 * sick-but-alive hardware.
+		 */
+		if (wait_on_bit_timeout(&adap->state_bits, ADAP_STREAMING,
+					TASK_UNINTERRUPTIBLE,
+					msecs_to_jiffies(10000))) {
+			dev_warn(&d->udev->dev,
+				 "%s: timed out waiting for streaming to stop; forcing sleep\n",
+				 __func__);
+			clear_and_wake_up_bit(ADAP_STREAMING, &adap->state_bits);
+		}
 	}
 
 	if (adap->fe_sleep[fe->id]) {
