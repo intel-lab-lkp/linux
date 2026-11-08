@@ -17,6 +17,51 @@
 #include <linux/mutex.h>
 #include "base.h"
 
+/*
+ * Serializes access to the resource list of every PnP device, i.e. to the
+ * dev->resources list head and to the struct pnp_resource entries linked
+ * into it: the additions in pnp_new_resource(), the removals in
+ * pnp_free_resource() and, at runtime, every direct walk of
+ * dev->resources in this directory, except the one in pnp_get_resource().
+ *
+ * "At runtime" is literal.  Three walks of dev->resources in this
+ * directory run without the lock on purpose, because they can only run
+ * while the device is being created, i.e. before it is linked into
+ * pnp_global and registered with the driver model, so no other CPU can
+ * reach it yet:
+ *
+ *   - quirks.c:305 (quirk_amd_mmconfig_area()) and quirks.c:388
+ *     (quirk_amd_ioapic()), called from pnp_fixup_device() at the top of
+ *     __pnp_add_device(), before the list_add_tail() into pnp_global and
+ *     before device_register() (core.c:164, :169, :174);
+ *   - core.c:104 (pnp_free_resources()), reached through
+ *     pnp_init_resources() from pnpacpi/core.c:273, isapnp/core.c:403 and
+ *     pnpbios/core.c:331, all three before their pnp_add_device() call.
+ *
+ * The runtime exception is a real gap.  pnp_get_resource() cannot take this
+ * mutex, because its callers in pnp_assign_resources() hold it already, so
+ * it walks the list lockless, and so does everything that reaches the list
+ * through it instead of walking dev->resources directly: the protocol
+ * .set() callbacks that program a device from pnp_start_dev(), and
+ * pnp_is_active() as used by the sound/isa drivers.  Those readers are not
+ * serialized against the writers above.
+ *
+ * The pnp_global device list is not covered either.  The naked
+ * pnp_for_each_dev() macro (include/linux/pnp.h) lets pnp_range_reserved()
+ * walk that list without pnp_lock, while pnp_delist_device() unlinks a
+ * device under pnp_lock and pnp_release_device() frees the device from the
+ * driver model release callback, so the walk can read a device that is
+ * already gone.  That is a defect of the device list, not of dev->resources,
+ * and it needs its own synchronization primitive.
+ *
+ * pnp_release_device() also calls pnp_free_resources() without the mutex,
+ * but by then the sysfs attributes are gone and the device is no longer
+ * reachable from resources_store(), so that path is out of scope here.
+ *
+ * This is an ordinary mutex, so it must not be taken from atomic context.
+ * It is not exported, so out-of-tree callers cannot acquire it; in-tree
+ * code still can, through the extern declaration in include/linux/pnp.h:330.
+ */
 DEFINE_MUTEX(pnp_res_mutex);
 
 static struct resource *pnp_find_resource(struct pnp_dev *dev,
@@ -292,12 +337,21 @@ static int pnp_assign_resources(struct pnp_dev *dev, int set)
 			break;
 	}
 
-	mutex_unlock(&pnp_res_mutex);
-	if (ret < 0) {
-		pnp_dbg(&dev->dev, "pnp_assign_resources failed (%d)\n", ret);
+	/*
+	 * Drop the partially assigned entries before dropping the lock, so
+	 * that no other reader of dev->resources can observe a table that is
+	 * about to be cleaned up, or briefly report it as reserved.
+	 */
+	if (ret < 0)
 		pnp_clean_resource_table(dev);
-	} else
+
+	mutex_unlock(&pnp_res_mutex);
+
+	if (ret < 0)
+		pnp_dbg(&dev->dev, "pnp_assign_resources failed (%d)\n", ret);
+	else
 		dbg_pnp_show_resources(dev, "pnp_assign_resources succeeded");
+
 	return ret;
 }
 

@@ -20,6 +20,7 @@
 #include <linux/libata.h>
 #include <linux/ioport.h>
 #include <linux/init.h>
+#include <linux/mutex.h>
 
 #include <linux/pnp.h>
 #include "base.h"
@@ -690,14 +691,30 @@ int pnp_range_reserved(resource_size_t start, resource_size_t end)
 	struct pnp_resource *pnp_res;
 	resource_size_t *dev_start, *dev_end;
 
+	/*
+	 * pnp_res_mutex only serializes the walk over each device's resource
+	 * list.  The traversal of the pnp_global device list itself is not
+	 * covered by it and this function holds no other lock, so it can run
+	 * concurrently with the removal of a device; see the comment on
+	 * pnp_res_mutex for why that is a separate defect that needs its own
+	 * primitive.
+	 *
+	 * Taking the mutex makes this function sleepable, which is a change
+	 * for an exported symbol: atomic callers are no longer allowed.
+	 */
+	mutex_lock(&pnp_res_mutex);
 	pnp_for_each_dev(dev) {
 		list_for_each_entry(pnp_res, &dev->resources, list) {
 			dev_start = &pnp_res->res.start;
 			dev_end   = &pnp_res->res.end;
-			if (ranged_conflict(&start, &end, dev_start, dev_end))
+			if (ranged_conflict(&start, &end, dev_start, dev_end)) {
+				mutex_unlock(&pnp_res_mutex);
 				return 1;
+			}
 		}
 	}
+	mutex_unlock(&pnp_res_mutex);
+
 	return 0;
 }
 EXPORT_SYMBOL(pnp_range_reserved);

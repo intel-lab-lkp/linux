@@ -265,6 +265,30 @@ static ssize_t resources_show(struct device *dmdev,
 	buffer->buffer = buf;
 	buffer->curr = buffer->buffer;
 
+	/*
+	 * This is a sysfs attribute read, so the caller holds no PnP lock and
+	 * nothing serializes us against a concurrent write to the same
+	 * attribute from another file descriptor: kernfs only serializes
+	 * operations on the same open file.  Walk the list under the lock that
+	 * the writers of dev->resources take.
+	 *
+	 * That lock serializes the list itself, the dev->resources list head
+	 * and the struct pnp_resource entries linked into it, which is what
+	 * this walk needs.  It does not cover the scalar fields read below:
+	 * dev->active is written by pnp_activate_dev() and pnp_disable_dev()
+	 * (manager.c:438, :460) and by the protocol callbacks without a lock,
+	 * so the "state =" line can disagree with the entries below while a
+	 * store is in flight.  The worst case is a diagnostic line that is
+	 * briefly stale; dev->active is a plain int, so this is not a
+	 * use-after-free.
+	 *
+	 * resources_store_mutex is deliberately not taken here: that would
+	 * add this read to the store serialization described below, and a
+	 * diagnostic read should not queue up behind an in-progress
+	 * activation or deactivation of the device.
+	 */
+	mutex_lock(&pnp_res_mutex);
+
 	pnp_printf(buffer, "state = %s\n", dev->active ? "active" : "disabled");
 
 	list_for_each_entry(pnp_res, &dev->resources, list) {
@@ -294,6 +318,8 @@ static ssize_t resources_show(struct device *dmdev,
 			break;
 		}
 	}
+
+	mutex_unlock(&pnp_res_mutex);
 
 	ret = (buffer->curr - buf);
 	kfree(buffer);
@@ -333,6 +359,22 @@ static char *pnp_get_resource_value(char *buf,
 	return buf;
 }
 
+/*
+ * Serializes the writers of the "resources" attribute among each other.
+ *
+ * Taking pnp_res_mutex in each writer is not sufficient.  The "activate"
+ * branch runs the protocol .set() callback, which reads dev->resources
+ * through pnp_get_resource() without holding pnp_res_mutex, and dev->active,
+ * which gates the "clear", "auto", "set" and "fill" branches, is only set
+ * after that callback returned.  A second writer on another file descriptor
+ * therefore passes the gate and frees entries that the first one is still
+ * traversing.  The "get" branch has no dev->active gate at all, and the
+ * protocol .get() callback it calls frees the table too.
+ *
+ * Lock order: resources_store_mutex before pnp_res_mutex.
+ */
+static DEFINE_MUTEX(resources_store_mutex);
+
 static ssize_t resources_store(struct device *dmdev,
 			       struct device_attribute *attr, const char *ubuf,
 			       size_t count)
@@ -340,6 +382,8 @@ static ssize_t resources_store(struct device *dmdev,
 	struct pnp_dev *dev = to_pnp_dev(dmdev);
 	char *buf = (void *)ubuf;
 	int retval = 0;
+
+	mutex_lock(&resources_store_mutex);
 
 	if (dev->status & PNP_ATTACHED) {
 		retval = -EBUSY;
@@ -365,14 +409,18 @@ static ssize_t resources_store(struct device *dmdev,
 	if (!strncasecmp(buf, "auto", 4)) {
 		if (dev->active)
 			goto done;
+		mutex_lock(&pnp_res_mutex);
 		pnp_init_resources(dev);
+		mutex_unlock(&pnp_res_mutex);
 		retval = pnp_auto_config_dev(dev);
 		goto done;
 	}
 	if (!strncasecmp(buf, "clear", 5)) {
 		if (dev->active)
 			goto done;
+		mutex_lock(&pnp_res_mutex);
 		pnp_init_resources(dev);
+		mutex_unlock(&pnp_res_mutex);
 		goto done;
 	}
 	if (!strncasecmp(buf, "get", 3)) {
@@ -390,8 +438,8 @@ static ssize_t resources_store(struct device *dmdev,
 		if (dev->active)
 			goto done;
 		buf += 3;
-		pnp_init_resources(dev);
 		mutex_lock(&pnp_res_mutex);
+		pnp_init_resources(dev);
 		while (1) {
 			buf = skip_spaces(buf);
 			if (!strncasecmp(buf, "io", 2)) {
@@ -432,6 +480,8 @@ static ssize_t resources_store(struct device *dmdev,
 	}
 
 done:
+	mutex_unlock(&resources_store_mutex);
+
 	if (retval < 0)
 		return retval;
 	return count;

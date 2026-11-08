@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/ctype.h>
 #include <linux/hex.h>
+#include <linux/mutex.h>
 #include <linux/pnp.h>
 #include "base.h"
 
@@ -80,6 +81,14 @@ void dbg_pnp_show_resources(struct pnp_dev *dev, char *desc)
 {
 	struct pnp_resource *pnp_res;
 
+	/*
+	 * Both callers, the tail of pnp_assign_resources() and
+	 * pnp_start_dev(), run without pnp_res_mutex and can execute
+	 * concurrently with a user space write to the sysfs "resources"
+	 * attribute, so the walk needs the lock.
+	 */
+	mutex_lock(&pnp_res_mutex);
+
 	if (list_empty(&dev->resources))
 		pnp_dbg(&dev->dev, "%s: no current resources\n", desc);
 	else {
@@ -87,6 +96,8 @@ void dbg_pnp_show_resources(struct pnp_dev *dev, char *desc)
 		list_for_each_entry(pnp_res, &dev->resources, list)
 			pnp_dbg(&dev->dev, "%pr\n", &pnp_res->res);
 	}
+
+	mutex_unlock(&pnp_res_mutex);
 }
 
 char *pnp_option_priority_name(struct pnp_option *option)
