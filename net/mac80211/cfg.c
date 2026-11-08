@@ -1104,7 +1104,14 @@ static int ieee80211_set_monitor_channel(struct wiphy *wiphy,
 				       &chanreq.oper))
 		return 0;
 
+	ret = ieee80211_link_retune_chanctx(&sdata->deflink, &chanreq);
+	if (!ret)
+		goto done;
+
 	ieee80211_link_release_channel(&sdata->deflink);
+	if (ret < 0)
+		return ret;
+
 	ret = ieee80211_link_use_channel(&sdata->deflink, &chanreq,
 					 IEEE80211_CHANCTX_SHARED);
 	if (ret)

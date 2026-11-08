@@ -2886,6 +2886,9 @@ int __must_check
 ieee80211_link_change_chanreq(struct ieee80211_link_data *link,
 			      const struct ieee80211_chan_req *req,
 			      u64 *changed);
+int __must_check
+ieee80211_link_retune_chanctx(struct ieee80211_link_data *link,
+			      const struct ieee80211_chan_req *chanreq);
 void __ieee80211_link_release_channel(struct ieee80211_link_data *link,
 				      bool skip_idle_recalc);
 void ieee80211_link_release_channel(struct ieee80211_link_data *link);

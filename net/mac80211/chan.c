@@ -2513,6 +2513,60 @@ int ieee80211_link_change_chanreq(struct ieee80211_link_data *link,
 	return 0;
 }
 
+int ieee80211_link_retune_chanctx(struct ieee80211_link_data *link,
+				  const struct ieee80211_chan_req *chanreq)
+{
+	struct ieee80211_local *local = link->sdata->local;
+	struct ieee80211_chanctx_user_iter iter;
+	struct ieee80211_chanctx *old_ctx, *new_ctx;
+	int ret;
+
+	lockdep_assert_wiphy(local->hw.wiphy);
+
+	if (!local->emulate_chanctx)
+		return 1;
+
+	old_ctx = ieee80211_link_get_chanctx(link);
+	if (!old_ctx)
+		return 1;
+
+	if (old_ctx->replace_state != IEEE80211_CHANCTX_REPLACE_NONE ||
+	    old_ctx->will_be_used)
+		return 1;
+
+	for_each_chanctx_user_all(local, old_ctx, &iter) {
+		if (iter.link != link || iter.reserved)
+			return 1;
+	}
+
+	new_ctx = ieee80211_alloc_chanctx(local, chanreq, old_ctx->mode,
+					  old_ctx->conf.radio_idx);
+	if (!new_ctx)
+		return -ENOMEM;
+
+	new_ctx->conf.rx_chains_static = old_ctx->conf.rx_chains_static;
+	new_ctx->conf.rx_chains_dynamic = old_ctx->conf.rx_chains_dynamic;
+
+	ret = drv_add_chanctx(local, new_ctx);
+	if (ret) {
+		kfree(new_ctx);
+		return ret;
+	}
+
+	list_replace_rcu(&old_ctx->list, &new_ctx->list);
+	rcu_assign_pointer(link->conf->chanctx_conf, &new_ctx->conf);
+	ieee80211_link_update_chanreq(link, chanreq);
+	old_ctx->driver_present = false;
+
+	ieee80211_remove_wbrf(local, &old_ctx->conf.def);
+	ieee80211_add_wbrf(local, &new_ctx->conf.def);
+	ieee80211_recalc_chanctx_min_def(local, new_ctx);
+	ieee80211_recalc_txpower(link, false);
+	kfree_rcu(old_ctx, rcu_head);
+
+	return 0;
+}
+
 void ieee80211_link_release_channel(struct ieee80211_link_data *link)
 {
 	struct ieee80211_sub_if_data *sdata = link->sdata;
