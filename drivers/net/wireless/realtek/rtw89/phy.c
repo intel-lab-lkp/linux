@@ -717,6 +717,19 @@ void rtw89_phy_rate_pattern_vif(struct rtw89_dev *rtwdev,
 static void rtw89_phy_ra_update_sta_iter(void *data, struct ieee80211_sta *sta)
 {
 	struct rtw89_dev *rtwdev = (struct rtw89_dev *)data;
+	struct rtw89_sta *rtwsta = sta_to_rtwsta(sta);
+	struct rtw89_sta_link *rtwsta_link;
+	unsigned int link_id;
+	u8 rssi;
+
+	rtw89_sta_for_each_link(rtwsta, rtwsta_link, link_id) {
+		if (!rtwsta_link->ra_rssi_unknown)
+			continue;
+
+		rssi = ewma_rssi_read(&rtwsta_link->avg_rssi) >> RSSI_FACTOR;
+		if (rssi > 1)
+			rtw89_phy_ra_assoc(rtwdev, rtwsta_link);
+	}
 
 	rtw89_phy_ra_update_sta(rtwdev, sta, IEEE80211_RC_SUPP_RATES_CHANGED);
 }
@@ -755,6 +768,7 @@ void rtw89_phy_ra_assoc(struct rtw89_dev *rtwdev, struct rtw89_sta_link *rtwsta_
 		ra->init_rate_lv = 3;
 	else
 		ra->init_rate_lv = 0;
+	rtwsta_link->ra_rssi_unknown = rssi <= 1;
 	ra->upd_all = 1;
 	rtw89_debug(rtwdev, RTW89_DBG_RA,
 		    "ra assoc: macid = %d, mode = %d, bw = %d, nss = %d, lv = %d",
