@@ -134,7 +134,6 @@ static void nvec_mouse_remove(struct platform_device *pdev)
 	serio_unregister_port(ps2_dev.ser_dev);
 }
 
-#ifdef CONFIG_PM_SLEEP
 static int nvec_mouse_suspend(struct device *dev)
 {
 	/* disable mouse */
@@ -156,9 +155,8 @@ static int nvec_mouse_resume(struct device *dev)
 
 	return 0;
 }
-#endif
 
-static SIMPLE_DEV_PM_OPS(nvec_mouse_pm_ops, nvec_mouse_suspend,
+static DEFINE_SIMPLE_DEV_PM_OPS(nvec_mouse_pm_ops, nvec_mouse_suspend,
 			 nvec_mouse_resume);
 
 static struct platform_driver nvec_mouse_driver = {
@@ -166,7 +164,7 @@ static struct platform_driver nvec_mouse_driver = {
 	.remove = nvec_mouse_remove,
 	.driver = {
 		.name = "nvec-mouse",
-		.pm = &nvec_mouse_pm_ops,
+		.pm = pm_sleep_ptr(&nvec_mouse_pm_ops),
 	},
 };
 

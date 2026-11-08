@@ -763,14 +763,12 @@ static void tegra_init_i2c_slave(struct nvec_chip *nvec)
 	enable_irq(nvec->irq);
 }
 
-#ifdef CONFIG_PM_SLEEP
 static void nvec_disable_i2c_slave(struct nvec_chip *nvec)
 {
 	disable_irq(nvec->irq);
 	tegra_i2c_writel(I2C_SL_NEWSL | I2C_SL_NACK, nvec->base + I2C_SL_CNFG);
 	clk_disable_unprepare(nvec->i2c_clk);
 }
-#endif
 
 static void nvec_power_off(void)
 {
@@ -910,7 +908,6 @@ static void tegra_nvec_remove(struct platform_device *pdev)
 		pm_power_off = NULL;
 }
 
-#ifdef CONFIG_PM_SLEEP
 static int nvec_suspend(struct device *dev)
 {
 	int err;
@@ -942,9 +939,8 @@ static int nvec_resume(struct device *dev)
 
 	return 0;
 }
-#endif
 
-static SIMPLE_DEV_PM_OPS(nvec_pm_ops, nvec_suspend, nvec_resume);
+static DEFINE_SIMPLE_DEV_PM_OPS(nvec_pm_ops, nvec_suspend, nvec_resume);
 
 /* Match table for of_platform binding */
 static const struct of_device_id nvidia_nvec_of_match[] = {
@@ -958,7 +954,7 @@ static struct platform_driver nvec_device_driver = {
 	.remove = tegra_nvec_remove,
 	.driver  = {
 		.name = "nvec",
-		.pm = &nvec_pm_ops,
+		.pm = pm_sleep_ptr(&nvec_pm_ops),
 		.of_match_table = nvidia_nvec_of_match,
 	}
 };
