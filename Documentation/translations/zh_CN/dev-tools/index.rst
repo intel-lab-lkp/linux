@@ -19,6 +19,7 @@ Documentation/translations/zh_CN/dev-tools/testing-overview.rst
    :maxdepth: 2
 
    testing-overview
+   clang-format
    sparse
    kcov
    kcsan
