@@ -114,6 +114,8 @@ TEST(shared_waitv)
 
 		unsigned int *shared_data = shmat(shm_id, NULL, 0);
 
+		/* The segment goes away once detached. */
+		shmctl(shm_id, IPC_RMID, NULL);
 		*shared_data = 0;
 		waitv[i].uaddr = (uintptr_t)shared_data;
 		waitv[i].flags = FUTEX_32;

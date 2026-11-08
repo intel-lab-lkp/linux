@@ -115,6 +115,8 @@ TEST(anon_page)
 		ASSERT_NE(shared_data, (void *)-1)
 			TH_LOG("shmat failed: %s", strerror(errno));
 	}
+	/* The segment goes away once detached. */
+	shmctl(shm_id, IPC_RMID, NULL);
 
 	*shared_data = 0;
 	futex = shared_data;
