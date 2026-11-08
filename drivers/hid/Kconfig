@@ -205,6 +205,18 @@ config HID_AUREAL
 	help
 	Support for Aureal Cy se W-01RN Remote Controller and other Aureal derived remotes.
 
+config HID_AYANEO_FLIP_KB
+	tristate "AYANEO Flip KB keyboard backlight"
+	depends on USB_HID
+	depends on LEDS_CLASS_MULTICOLOR
+	help
+	  Support for the RGB backlight of the AYANEO Flip KB's built-in
+	  keyboard. The backlight is exposed as a multicolor LED class
+	  device.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hid-ayaneo-flip-kb.
+
 config HID_BELKIN
 	tristate "Belkin Flip KVM and Wireless keyboard"
 	help
