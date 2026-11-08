@@ -125,10 +125,16 @@ static ssize_t gsc_store(struct device *dev, struct device_attribute *attr,
 	struct gsc_dev *gsc = dev_get_drvdata(dev);
 	const char *name = attr->attr.name;
 	long value;
+	int ret;
 
 	if (strcasecmp(name, "powerdown") == 0) {
-		if (kstrtol(buf, 0, &value) == 0)
-			gsc_powerdown(gsc, value);
+		ret = kstrtol(buf, 0, &value);
+		if (ret)
+			return ret;
+
+		ret = gsc_powerdown(gsc, value);
+		if (ret)
+			return ret;
 	} else {
 		dev_err(dev, "invalid command: '%s\n", name);
 	}
