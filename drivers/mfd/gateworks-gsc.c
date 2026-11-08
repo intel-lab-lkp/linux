@@ -44,7 +44,7 @@ int gsc_write(void *context, unsigned int reg, unsigned int val)
 			break;
 	}
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(gsc_write);
 
