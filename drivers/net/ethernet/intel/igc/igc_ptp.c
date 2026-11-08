@@ -649,7 +649,6 @@ static void igc_ptp_enable_tx_timestamp(struct igc_adapter *adapter)
 
 		set_bit(IGC_RING_FLAG_TX_HWTSTAMP, &tx_ring->flags);
 	}
-
 }
 
 /**
