@@ -366,6 +366,9 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 
 		if (tot_size > alloc_size)
 			goto out;
+
+		if (attr->nres.c_unit > 31)
+			goto out;
 	} else {
 		if (attr->nres.c_unit)
 			goto out;
