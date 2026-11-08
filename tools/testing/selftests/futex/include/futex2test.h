@@ -68,12 +68,16 @@ struct futex32_numa {
 static inline int futex_waitv(volatile struct futex_waitv *waiters, unsigned long nr_waiters,
 			      unsigned long flags, struct timespec *timo, clockid_t clockid)
 {
-		struct __kernel_timespec ts = {
-			.tv_sec = timo->tv_sec,
-			.tv_nsec = timo->tv_nsec,
-		};
+		struct __kernel_timespec ts, *tsp = NULL;
 
-		return syscall(__NR_futex_waitv, waiters, nr_waiters, flags, &ts, clockid);
+		/* No timeout: wait until woken. */
+		if (timo) {
+			ts.tv_sec = timo->tv_sec;
+			ts.tv_nsec = timo->tv_nsec;
+			tsp = &ts;
+		}
+
+		return syscall(__NR_futex_waitv, waiters, nr_waiters, flags, tsp, clockid);
 }
 
 /*
