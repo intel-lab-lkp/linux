@@ -674,9 +674,10 @@ static void __rb_free_aux(struct perf_buffer *rb)
 		for (pg = 0; pg < rb->aux_nr_pages; pg++)
 			rb_free_aux_page(rb, pg);
 
-		kfree(rb->aux_pages);
 		rb->aux_nr_pages = 0;
 	}
+
+	kfree(rb->aux_pages);
 }
 
 int rb_alloc_aux(struct perf_buffer *rb, struct perf_event *event,
