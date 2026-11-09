@@ -1335,6 +1335,10 @@ static int dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	if (idx != 0)
 		return -ENOENT;
 
+	/* Firmware is not running yet, so there can't be an association */
+	if (!vif->wilc->initialized)
+		return -ENOENT;
+
 	ret = wilc_get_rssi(vif, &sinfo->signal);
 	if (ret)
 		return ret;
