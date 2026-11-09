@@ -69,7 +69,7 @@ static int ltc2471_read_raw(struct iio_dev *indio_dev,
 
 	case IIO_CHAN_INFO_OFFSET:
 		/* Only differential chip has this property */
-		*val = -LTC2471_VREF;
+		*val = -32768;
 		return IIO_VAL_INT;
 
 	default:
