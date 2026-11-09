@@ -381,13 +381,13 @@ retry:
 
 	if (log2_size > log2_fifo_buf_size) {
 		log2_bufnum = log2_size - log2_fifo_buf_size;
-		fifo->bufsize = 1 << log2_fifo_buf_size;
+		fifo->bufsize = 1U << log2_fifo_buf_size;
 	} else {
 		log2_bufnum = 0;
-		fifo->bufsize = 1 << log2_size;
+		fifo->bufsize = 1U << log2_size;
 	}
 
-	fifo->bufnum = 1 << log2_bufnum;
+	fifo->bufnum = 1U << log2_bufnum;
 	fifo->size = fifo->bufnum * fifo->bufsize;
 
 	if (!fifo->size || /* Unsigned integer overflow */
@@ -516,7 +516,7 @@ static struct xillyusb_endpoint
 	init_usb_anchor(&ep->anchor);
 	INIT_WORK(&ep->workitem, work);
 
-	ep->buffer_size = 1 << (PAGE_SHIFT + order);
+	ep->buffer_size = 1U << (PAGE_SHIFT + order);
 	ep->outstanding_urbs = 0;
 	ep->drained = true;
 	ep->wake_on_drain = false;
@@ -1320,7 +1320,7 @@ static int xillyusb_open(struct inode *inode, struct file *filp)
 		if (rc)
 			goto late_unopen;
 
-		out_ep->fill_mask = -(1 << chan->out_log2_element_size);
+		out_ep->fill_mask = -(1U << chan->out_log2_element_size);
 		chan->out_bytes = 0;
 		chan->flushed = 0;
 
