@@ -1341,8 +1341,13 @@ static void dce_v10_0_audio_write_sad_regs(struct drm_encoder *encoder)
 	sad_count = drm_edid_to_sad(drm_edid_raw(amdgpu_connector->edid), &sads);
 	if (sad_count < 0)
 		DRM_ERROR("Couldn't read SADs: %d\n", sad_count);
-	if (sad_count <= 0)
+	if (sad_count <= 0) {
+		/* sink has no audio capability: clear stale descriptors */
+		for (i = 0; i < ARRAY_SIZE(eld_reg_to_type); i++)
+			WREG32_AUDIO_ENDPT(dig->afmt->pin->offset,
+					   eld_reg_to_type[i][0], 0);
 		return;
+	}
 	BUG_ON(!sads);
 
 	for (i = 0; i < ARRAY_SIZE(eld_reg_to_type); i++) {
