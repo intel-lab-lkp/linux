@@ -24,6 +24,16 @@ Description:	RW. Controls whether the EU debugger interface is armed for
 		have to close them or be terminated. A connection shows up as
 		an "anon_inode:[xe_eudebug]" entry under /proc/<pid>/fd.
 
+		Once enabled, any client with access to the render node can
+		also create debuggable exec queues
+		(DRM_XE_EXEC_QUEUE_SET_PROPERTY_EUDEBUG), whether or not a
+		debugger is attached. While such a queue executes, the other
+		render and compute engines of its tile are kept idle
+		(runalone), and as its preemption timeout is infinite it is
+		not reset if it does not yield the engine when preempted.
+		Work from other clients on those engines can therefore be
+		held off for as long as such a queue keeps running.
+
 		Each connection allocates about 4 MiB of kernel memory for
 		its event queue, held until the connection is closed. The
 		number of connections is not limited beyond the file
