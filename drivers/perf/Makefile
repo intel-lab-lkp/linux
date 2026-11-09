@@ -37,3 +37,5 @@ obj-$(CONFIG_MESON_DDR_PMU) += amlogic/
 obj-$(CONFIG_CXL_PMU) += cxl_pmu.o
 obj-$(CONFIG_NVIDIA_TEGRA410_CMEM_LATENCY_PMU) += nvidia_t410_cmem_latency_pmu.o
 obj-$(CONFIG_NVIDIA_TEGRA410_C2C_PMU) += nvidia_t410_c2c_pmu.o
+CONTEXT_ANALYSIS_rpi_axi_pmu.o := y
+obj-$(CONFIG_RPI_AXI_PMU) += rpi_axi_pmu.o
