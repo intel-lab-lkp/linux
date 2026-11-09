@@ -124,27 +124,27 @@ static __always_inline u32 *riscv_v_flags_ptr(void)
 	return &current->thread.riscv_v_flags;
 }
 
-static inline void riscv_preempt_v_set_dirty(void)
+static __always_inline void riscv_preempt_v_set_dirty(void)
 {
 	*riscv_v_flags_ptr() |= RISCV_PREEMPT_V_DIRTY;
 }
 
-static inline void riscv_preempt_v_reset_flags(void)
+static __always_inline void riscv_preempt_v_reset_flags(void)
 {
 	*riscv_v_flags_ptr() &= ~(RISCV_PREEMPT_V_DIRTY | RISCV_PREEMPT_V_NEED_RESTORE);
 }
 
-static inline void riscv_v_ctx_depth_inc(void)
+static __always_inline void riscv_v_ctx_depth_inc(void)
 {
 	*riscv_v_flags_ptr() += RISCV_V_CTX_UNIT_DEPTH;
 }
 
-static inline void riscv_v_ctx_depth_dec(void)
+static __always_inline void riscv_v_ctx_depth_dec(void)
 {
 	*riscv_v_flags_ptr() -= RISCV_V_CTX_UNIT_DEPTH;
 }
 
-static inline u32 riscv_v_ctx_get_depth(void)
+static __always_inline u32 riscv_v_ctx_get_depth(void)
 {
 	return *riscv_v_flags_ptr() & RISCV_V_CTX_DEPTH_MASK;
 }
@@ -186,8 +186,8 @@ static int riscv_v_start_kernel_context(void)
 	return 0;
 }
 
-/* low-level V context handling code, called with irq disabled */
-asmlinkage void riscv_v_context_nesting_start(struct pt_regs *regs)
+/* Called from assembly before entry bookkeeping, with interrupts disabled. */
+asmlinkage void noinstr riscv_v_context_nesting_start(struct pt_regs *regs)
 {
 	int depth;
 
@@ -201,7 +201,8 @@ asmlinkage void riscv_v_context_nesting_start(struct pt_regs *regs)
 	riscv_v_ctx_depth_inc();
 }
 
-asmlinkage void riscv_v_context_nesting_end(struct pt_regs *regs)
+/* Called from assembly after exit bookkeeping, with interrupts disabled. */
+asmlinkage void noinstr riscv_v_context_nesting_end(struct pt_regs *regs)
 {
 	struct __riscv_v_ext_state *vstate = &current->thread.kernel_vstate;
 	u32 depth;
