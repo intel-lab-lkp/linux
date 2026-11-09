@@ -573,10 +573,6 @@ panthor_gem_prime_export(struct drm_gem_object *obj, int flags)
 		.resv = obj->resv,
 	};
 
-	/* We can't export GEMs that have an exclusive VM. */
-	if (to_panthor_bo(obj)->exclusive_vm_root_gem)
-		return ERR_PTR(-EINVAL);
-
 	return drm_gem_dmabuf_export(dev, &exp_info);
 }
 
