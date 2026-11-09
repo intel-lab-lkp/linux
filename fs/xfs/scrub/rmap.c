@@ -174,7 +174,7 @@ xchk_rmapbt_check_unwritten_in_keyflags(
 			}
 
 			hkey = xfs_btree_high_key_addr(cur, ptr, keyblock);
-			if (hkey->rmap.rm_offset & badflag) {
+			if (get_unaligned(&hkey->rmap.rm_offset) & badflag) {
 				xchk_btree_set_preen(sc, cur, level);
 				break;
 			}
