@@ -330,10 +330,15 @@ Security fixes
 Do not email netdev maintainers directly if you think you discovered
 a bug that might have possible security implications.
 The current netdev maintainer has consistently requested that
-people use the mailing lists and not reach out directly.  If you aren't
-OK with that, then perhaps consider mailing security@kernel.org or
-reading about http://oss-security.openwall.org/wiki/mailing-lists/distros
-as possible alternative mechanisms.
+people use the mailing lists and not reach out directly. Fixes for such
+bugs are posted to the lists like any other fix, with a commit message
+that does not detail how to exploit the bug. Never post reproducers or
+exploits publicly: maintainers will ask for them privately if needed.
+
+Only for the rare bugs that constitute a vulnerability according to
+Documentation/process/threat-model.rst and that were not found using
+AI-based tools, follow the process described in
+Documentation/process/security-bugs.rst instead.
 
 
 Co-posting changes to user space components
