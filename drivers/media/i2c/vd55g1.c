@@ -1854,6 +1854,11 @@ static int vd55g1_parse_dt_gpios_array(struct vd55g1 *sensor,
 		*nb = 0;
 		return 0;
 	}
+	if (*nb > VD55G1_NB_GPIOS) {
+		dev_err(sensor->dev, "%s lists %d GPIOs, the sensor has %d\n",
+			prop_name, *nb, VD55G1_NB_GPIOS);
+		return -EINVAL;
+	}
 
 	ret = device_property_read_u32_array(sensor->dev,
 					     prop_name, array, *nb);
