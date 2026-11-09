@@ -508,6 +508,8 @@ static int sp7021_spi_controller_suspend(struct device *dev)
 	struct spi_controller *ctlr = dev_get_drvdata(dev);
 	struct sp7021_spi_ctlr *pspim = spi_controller_get_devdata(ctlr);
 
+	clk_disable_unprepare(pspim->spi_clk);
+
 	return reset_control_assert(pspim->rstc);
 }
 
