@@ -1927,18 +1927,19 @@ static void lg_g15_remove(struct hid_device *hdev)
 
 	g15 = hid_get_drvdata(hdev);
 
-	/*
-	 * g15->work is only initialized for the models that schedule it
-	 * (G15, G15 v2, G510). The G13 and Z-10 leave it zeroed, so only
-	 * cancel it when it was set up.
-	 */
-	if (g15 && g15->work.func)
-		cancel_work_sync(&g15->work);
-
 	if (g15)
 		lg_g15_unregister_fb(g15);
 
 	hid_hw_stop(hdev);
+
+	/*
+	 * g15->work is only initialized for the models that schedule it
+	 * (G15, G15 v2, G510). The G13 and Z-10 leave it zeroed, so only
+	 * cancel it when it was set up. Cancel it after hid_hw_stop(), as
+	 * until then raw_event can still schedule it again.
+	 */
+	if (g15 && g15->work.func)
+		cancel_work_sync(&g15->work);
 }
 
 /*
