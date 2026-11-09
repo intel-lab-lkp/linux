@@ -10812,8 +10812,9 @@ void nfsd4_vet_deleg_attrs(struct iattr *iattr, struct nfs4_delegation *dp,
  * @iattr: vetted attributes, not the copy notify_change() altered
  * @dp: timestamp delegation whose holder supplied the times
  *
- * Set dl_*time to the times applied, so a stale holder time can't move
- * them backward and a repeated CB_GETATTR reply isn't reapplied.
+ * Set dl_*time to the times applied, or to the c/mtime a size change
+ * stamped, so a stale holder time can't move them backward and a repeated
+ * CB_GETATTR reply isn't reapplied.
  *
  * Context: Caller holds the inode_lock.
  */
@@ -10830,9 +10831,12 @@ void nfsd4_record_deleg_attrs(const struct iattr *iattr,
 		dp->dl_mtime = iattr->ia_mtime;
 		/* Don't let DELEGRETURN stamp over the holder's mtime */
 		dp->dl_setattr = true;
+	} else if (iattr->ia_valid & ATTR_SIZE) {
+		/* RFC 8881 section 18.30.4: a size change sets mtime */
+		dp->dl_mtime = inode_get_mtime(inode);
 	}
 	/* Ctime may be "now", or inode_set_ctime_deleg() kept a later one */
-	if (iattr->ia_valid & ATTR_CTIME)
+	if (iattr->ia_valid & (ATTR_CTIME | ATTR_SIZE))
 		dp->dl_ctime = inode_get_ctime(inode);
 }
 

@@ -1379,6 +1379,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 				status = nfs_ok;
 			}
 		}
+	} else if (st && (st->sc_type & SC_TYPE_DELEG) &&
+		   deleg_attrs_deleg(delegstateid(st)->dl_type)) {
+		/* Have nfsd_setattr() record the c/mtime the size change sets */
+		attrs.na_deleg = delegstateid(st);
 	}
 	if (status)
 		goto out_err;

@@ -103,7 +103,7 @@ struct nfsd_attrs {
 	struct posix_acl	*na_pacl;	/* input */
 	struct posix_acl	*na_dpacl;	/* input */
 
-	/* input: vet and record these FATTR4_WORD2_TIME_DELEG_* times */
+	/* input: timestamp delegation to vet and record times against */
 	struct nfs4_delegation	*na_deleg;
 	u32			na_deleg_attrs;
 
