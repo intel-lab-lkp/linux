@@ -198,18 +198,33 @@ nf_reject_ip6_tcphdr_get(struct sk_buff *oldskb,
 	const struct ipv6hdr *oip6h = ipv6_hdr(oldskb);
 	u8 proto;
 	__be16 frag_off;
-	int tcphoff;
+	int tcphoff, start;
 
 	proto = oip6h->nexthdr;
-	tcphoff = ipv6_skip_exthdr(oldskb, ((u8 *)(oip6h + 1) - oldskb->data),
-				   &proto, &frag_off);
+	start = (u8 *)(oip6h + 1) - oldskb->data;
+	tcphoff = ipv6_skip_exthdr(oldskb, start, &proto, &frag_off);
 
 	if ((tcphoff < 0) || (tcphoff > oldskb->len)) {
 		pr_debug("Cannot get TCP header.\n");
 		return NULL;
 	}
 
-	*otcplen = oldskb->len - tcphoff;
+	/* Use the length declared in the IPv6 header: the netdev ingress
+	 * and bridge reject paths see untrimmed skbs, where skb->len may
+	 * include Ethernet padding and trailing bytes past payload_len.
+	 * Preserve the existing skb-length handling when payload_len is
+	 * zero.
+	 */
+	if (oip6h->payload_len) {
+		unsigned int ext_len = tcphoff - start;
+
+		if (ntohs(oip6h->payload_len) <
+		    ext_len + sizeof(struct tcphdr))
+			return NULL;
+		*otcplen = ntohs(oip6h->payload_len) - ext_len;
+	} else {
+		*otcplen = oldskb->len - tcphoff;
+	}
 
 	/* IP header checks: fragment, too short. */
 	if (proto != IPPROTO_TCP || *otcplen < sizeof(struct tcphdr)) {
@@ -221,6 +236,11 @@ nf_reject_ip6_tcphdr_get(struct sk_buff *oldskb,
 	otcph = skb_header_pointer(oldskb, tcphoff, sizeof(struct tcphdr),
 				   otcph);
 	if (otcph == NULL)
+		return NULL;
+
+	/* Reject invalid or truncated TCP headers. */
+	if (otcph->doff < sizeof(struct tcphdr) / 4 ||
+	    *otcplen < (otcph->doff << 2))
 		return NULL;
 
 	/* No RST for RST. */

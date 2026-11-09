@@ -176,6 +176,7 @@ nf_reject_ip_tcphdr_get(struct sk_buff *oldskb,
 			struct tcphdr *_oth, int hook)
 {
 	const struct tcphdr *oth;
+	unsigned int tcplen;
 
 	/* IP header checks: fragment. */
 	if (ip_hdr(oldskb)->frag_off & htons(IP_OFFSET))
@@ -187,6 +188,22 @@ nf_reject_ip_tcphdr_get(struct sk_buff *oldskb,
 	oth = skb_header_pointer(oldskb, ip_hdrlen(oldskb),
 				 sizeof(struct tcphdr), _oth);
 	if (oth == NULL)
+		return NULL;
+
+	/* Reject invalid or truncated TCP headers.  Use the length
+	 * declared in the IP header: the netdev ingress and bridge
+	 * reject paths see untrimmed skbs, where skb->len may include
+	 * Ethernet padding and trailing bytes past tot_len.
+	 * skb_ip_totlen() keeps the skb length for BIG TCP GSO
+	 * aggregates, which carry tot_len == 0.
+	 */
+	tcplen = skb_ip_totlen(oldskb);
+	if (tcplen < ip_hdrlen(oldskb) + sizeof(struct tcphdr))
+		return NULL;
+	tcplen -= ip_hdrlen(oldskb);
+
+	if (oth->doff < sizeof(struct tcphdr) / 4 ||
+	    tcplen < (oth->doff << 2))
 		return NULL;
 
 	/* No RST for RST. */
@@ -240,7 +257,8 @@ static void nf_reject_ip_tcphdr_put(struct sk_buff *nskb, const struct sk_buff *
 		tcph->seq = oth->ack_seq;
 	} else {
 		tcph->ack_seq = htonl(ntohl(oth->seq) + oth->syn + oth->fin +
-				      oldskb->len - ip_hdrlen(oldskb) -
+				      skb_ip_totlen(oldskb) -
+				      ip_hdrlen(oldskb) -
 				      (oth->doff << 2));
 		tcph->ack = 1;
 	}
