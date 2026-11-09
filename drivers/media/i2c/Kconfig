@@ -1022,6 +1022,16 @@ config VIDEO_DW9807_VCM
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
 
+config VIDEO_LC898123
+	tristate "LC898123F40 lens autofocus support"
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the autofocus function of the ON
+	  Semiconductor LC898123F40 optical image stabilisation and
+	  autofocus controller, controlled via I2C serial interface.
+	  Only the lens position is controlled; image stabilisation is
+	  not supported. The controller runs firmware from its own flash.
+
 endif
 
 menu "Flash devices"
