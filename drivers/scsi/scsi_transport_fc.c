@@ -3180,6 +3180,7 @@ fc_remote_port_create(struct Scsi_Host *shost, int channel,
 	return rport;
 
 delete_rport:
+	destroy_workqueue(rport->devloss_work_q);
 	transport_destroy_device(dev);
 	spin_lock_irqsave(&shost->host_lock, flags);
 	list_del(&rport->peers);
