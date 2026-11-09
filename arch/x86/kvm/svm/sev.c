@@ -5580,8 +5580,12 @@ static void __sev_snp_inject(enum inject_type type, struct kvm_vcpu *vcpu)
 		return;
 	}
 
-	hvdb->events.vector = vcpu->arch.interrupt.nr;
-	svm->sev_es.pending_vector = vcpu->arch.interrupt.nr;
+	if (type == INJECT_NMI) {
+		hvdb->events.nmi = 1;
+	} else if (type == INJECT_IRQ) {
+		hvdb->events.vector = vcpu->arch.interrupt.nr;
+		svm->sev_es.pending_vector = vcpu->arch.interrupt.nr;
+	}
 
 	prepare_hv_injection(svm, hvdb);
 
@@ -5690,6 +5694,8 @@ void sev_snp_cancel_injection(struct kvm_vcpu *vcpu)
 	if (hvdb->events.vector)
 		svm->vmcb->control.event_inj |= hvdb->events.vector |
 						SVM_EVTINJ_TYPE_INTR;
+	if (hvdb->events.nmi)
+		svm->vmcb->control.event_inj |= SVM_EVTINJ_TYPE_NMI;
 
 	hvdb->events.no_further_signal = 0;
 	svm->sev_es.cancel_flag = true;
@@ -5711,7 +5717,9 @@ bool sev_snp_blocked(enum inject_type type, struct kvm_vcpu *vcpu)
 		return true;
 
 	/* Indicate interrupts blocked based on guest acknowledgment */
-	if (type == INJECT_IRQ) {
+	if (type == INJECT_NMI)
+		blocked = hvdb->events.nmi;
+	else if (type == INJECT_IRQ) {
 		irq = kvm_cpu_get_interrupt(vcpu);
 		if (irq < hvdb->events.vector && hvdb->events.vector)
 			blocked = !!hvdb->events.vector;
