@@ -653,6 +653,18 @@ struct xe_device {
 
 		/** @eudebug.wq: used for the async session disconnect */
 		struct workqueue_struct *wq;
+
+		/** @eudebug.attention_wq: used for the attention poll work */
+		struct workqueue_struct *attention_wq;
+
+		/** @eudebug.attention_dwork: attention poll work */
+		struct delayed_work attention_dwork;
+
+		/**
+		 * @eudebug.send_attentions: handle attentions or ignore,
+		 * protected by @eudebug.lock
+		 */
+		bool send_attentions;
 	} eudebug;
 #endif
 

@@ -354,13 +354,13 @@ static int check_lrc_sanity(const struct xe_exec_queue *q,
 }
 
 /*
- * The active context was sampled before the bitmask was copied in from
- * userspace and before eudebug.lock was taken, and the hardware may have
- * switched since. EU_ATT and EU_ATT_CLR are gt wide, so check again just
- * before touching them, as xe_eu_control_interrupt_all() does for TD_CTL,
- * rather than report or clear attention of some other context.
+ * The active context is sampled once, and the hardware may switch away
+ * from it any time after. EU_ATT and EU_ATT_CLR are gt wide, so check
+ * again right before clearing them, or right after reading them, as
+ * xe_eu_control_interrupt_all() does for TD_CTL, rather than report or
+ * clear attention of some other context.
  */
-static int check_lrc_active(struct xe_hw_engine *hwe, struct xe_lrc *lrc)
+int xe_eudebug_check_lrc_active(struct xe_hw_engine *hwe, struct xe_lrc *lrc)
 {
 	u32 lrc_hw;
 	int err;
@@ -498,12 +498,12 @@ static int do_eu_control(struct xe_eudebug *d,
 			ret = -EINVAL;
 		break;
 	case DRM_XE_EUDEBUG_EU_CONTROL_CMD_STOPPED:
-		ret = check_lrc_active(active_hwe, lrc);
+		ret = xe_eudebug_check_lrc_active(active_hwe, lrc);
 		if (!ret)
 			ret = d->ops->stopped(d, active, lrc, bits, attn_size);
 		break;
 	case DRM_XE_EUDEBUG_EU_CONTROL_CMD_RESUME:
-		ret = check_lrc_active(active_hwe, lrc);
+		ret = xe_eudebug_check_lrc_active(active_hwe, lrc);
 		if (!ret)
 			ret = d->ops->resume(d, active, lrc, bits, attn_size);
 		break;
