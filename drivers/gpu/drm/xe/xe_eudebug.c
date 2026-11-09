@@ -2402,7 +2402,14 @@ void xe_eudebug_init_early(struct xe_device *xe)
 	if (drmm_add_action(&xe->drm, xe_eudebug_lock_fini, NULL))
 		drm_dbg(&xe->drm, "eudebug lock will not be destroyed\n");
 
-	xe->eudebug.cap_state = XE_EUDEBUG_CAP_DISABLED;
+	if (GRAPHICS_VER(xe) >= 35) {
+		/* debug register layouts are only known up to Xe3 */
+		drm_dbg(&xe->drm, "eudebug not supported on graphics version %u\n",
+			GRAPHICS_VER(xe));
+		xe->eudebug.cap_state = XE_EUDEBUG_CAP_NOT_SUPPORTED;
+	} else {
+		xe->eudebug.cap_state = XE_EUDEBUG_CAP_DISABLED;
+	}
 }
 
 void xe_eudebug_init(struct xe_device *xe)
