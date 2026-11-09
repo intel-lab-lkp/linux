@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2025 Microchip Technology Inc. and its subsidiaries.
  */
+#include <linux/err.h>
 #include <net/page_pool/helpers.h>
 
 #include "../sparx5_main.h"
@@ -113,8 +114,15 @@ static struct sk_buff *lan969x_fdma_rx_get_frame(struct sparx5 *sparx5,
 	sparx5_ifh_parse(sparx5, page_address(page), &fi);
 	port = fi.src_port < consts->n_ports ? sparx5->ports[fi.src_port] :
 					       NULL;
-	if (WARN_ON(!port))
-		goto free_page;
+	if (WARN_ON(!port)) {
+		page_pool_recycle_direct(rx->page_pool, page);
+		/*
+		 * Signal a bogus frame so the caller advances past this
+		 * DB. Returning NULL would make the poll loop break
+		 * without advancing, stalling the RX ring forever.
+		 */
+		return ERR_PTR(-EINVAL);
+	}
 
 	skb = build_skb(page_address(page), fdma->db_size);
 	if (unlikely(!skb))
@@ -258,6 +266,18 @@ int lan969x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			break;
 
 		skb = lan969x_fdma_rx_get_frame(sparx5, rx);
+		if (IS_ERR(skb)) {
+			/* Bogus frame, buffer already recycled: advance past
+			 * this DB, or the same DCB stalls the ring forever.
+			 */
+			fdma_db_advance(fdma);
+			counter++;
+			if (fdma_dcb_is_reusable(fdma))
+				continue;
+			fdma_db_reset(fdma);
+			fdma_dcb_advance(fdma);
+			continue;
+		}
 		if (!skb)
 			break;
 
