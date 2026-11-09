@@ -15585,6 +15585,13 @@ static void set_next_task_fair(struct rq *rq, struct task_struct *p, enum snt_e 
 
 repick:
 	/*
+	 * A repick is a pick: renew a protected period that ran out, else
+	 * update_curr() reschedules on every update until p is switched out.
+	 */
+	if (type == SNT_REPICK && on_rq && !protect_slice(se))
+		set_protect_slice(cfs_rq, se);
+
+	/*
 	 * A same-task repick skips put_prev_task_fair(), but
 	 * pick_task_fair() refreshed the entity hrtick_start_fair() reads
 	 * before selecting it again. rq->cfs.curr identifies that entity,
