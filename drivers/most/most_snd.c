@@ -584,27 +584,30 @@ skip_adpt_alloc:
 	channel->iface = iface;
 	channel->id = channel_id;
 	init_waitqueue_head(&channel->playback_waitq);
-	list_add_tail(&channel->list, &adpt->dev_list);
 
 	ret = audio_set_hw_params(&channel->pcm_hardware, ch_num, sample_res,
 				  cfg);
 	if (ret)
-		goto err_free_adpt;
+		goto err_free_channel;
 
 	ret = snd_pcm_new(adpt->card, device_name, adpt->pcm_dev_idx,
 			  playback_count, capture_count, &pcm);
 
 	if (ret < 0)
-		goto err_free_adpt;
+		goto err_free_channel;
 
 	pcm->private_data = channel;
 	strscpy(pcm->name, device_name, sizeof(pcm->name));
 	snd_pcm_set_ops(pcm, direction, &pcm_ops);
 	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_VMALLOC, NULL, 0, 0);
+	list_add_tail(&channel->list, &adpt->dev_list);
 	return 0;
 
+err_free_channel:
+	kfree(channel);
 err_free_adpt:
-	release_adapter(adpt);
+	if (list_empty(&adpt->dev_list))
+		release_adapter(adpt);
 	return ret;
 }
 
