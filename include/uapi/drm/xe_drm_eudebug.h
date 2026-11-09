@@ -78,6 +78,7 @@ struct drm_xe_eudebug_event {
 #define DRM_XE_EUDEBUG_EVENT_NONE		0
 #define DRM_XE_EUDEBUG_EVENT_READ		1
 #define DRM_XE_EUDEBUG_EVENT_VM			2
+#define DRM_XE_EUDEBUG_EVENT_EXEC_QUEUE		3
 
 	/** @flags: Flags */
 	__u16 flags;
@@ -122,6 +123,36 @@ struct drm_xe_eudebug_event_vm {
 
 	/** @vm_handle: unique handle for vm */
 	__u64 vm_handle;
+};
+
+/**
+ * struct drm_xe_eudebug_event_exec_queue - Exec Queue resource event
+ *
+ * Resource creation/destruction event for an Exec Queue
+ */
+struct drm_xe_eudebug_event_exec_queue {
+	/** @base: base event */
+	struct drm_xe_eudebug_event base;
+
+	/**
+	 * @vm_handle: the vm handle this exec queue belongs to, or 0 if the
+	 * vm was destroyed before this event. A vm can be destroyed while
+	 * its exec queues live on, so a destroy event can carry 0 where the
+	 * create event carried the vm handle.
+	 */
+	__u64 vm_handle;
+
+	/** @exec_queue_handle: unique handle for this exec queue */
+	__u64 exec_queue_handle;
+
+	/** @engine_class: engine class, a %DRM_XE_ENGINE_CLASS_* value */
+	__u32 engine_class;
+
+	/** @width: width of exec queue, how many lrcs (handles) it has */
+	__u32 width;
+
+	/** @lrc_handle: array of lrc handles */
+	__u64 lrc_handle[] __counted_by(width);
 };
 
 #if defined(__cplusplus)
