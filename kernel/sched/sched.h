@@ -1096,6 +1096,9 @@ struct root_domain {
 	cpumask_var_t		rto_mask;
 	struct cpupri		cpupri;
 
+	/* 3x average per-CPU rq depth threshold for burst wakeup distribution */
+	unsigned long		overload_nr_threshold;
+
 	/*
 	 * NULL-terminated list of performance domains intersecting with the
 	 * CPUs of the rd. Protected by RCU.

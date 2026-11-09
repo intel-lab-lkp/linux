@@ -572,6 +572,8 @@ static int init_rootdomain(struct root_domain *rd)
 
 	if (cpupri_init(&rd->cpupri) != 0)
 		goto free_cpudl;
+
+	rd->overload_nr_threshold = 3;
 	return 0;
 
 free_cpudl:
