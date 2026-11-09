@@ -46,6 +46,14 @@
  * :ref:`File Descriptor Acquisition Methods <fd_acquisition_methods>` for
  * details on how to obtain the target's fd.
  *
+ * All existing resources that the target Xe DRM client already has are
+ * sent as events, as if they had been created right after the
+ * connection. This is referred to as discovery. The events are queued
+ * before the connect ioctl returns, so every eudebug ioctl can be used
+ * on the connection right away. To have a stable set of resources, the
+ * connect waits for the target's resource ioctls in flight to finish,
+ * and holds off new ones until discovery is done.
+ *
  */
 
 /**
@@ -392,7 +400,7 @@ bool xe_eudebug_is_enabled(struct xe_device *xe)
 }
 
 static struct xe_eudebug *
-xe_eudebug_get(struct xe_file *xef)
+__xe_eudebug_get(struct xe_file *xef)
 {
 	struct xe_device *xe = xef->xe;
 	struct xe_eudebug *d;
@@ -409,6 +417,19 @@ xe_eudebug_get(struct xe_file *xef)
 	}
 
 	return d;
+}
+
+/*
+ * The connect ioctl publishes the debugger and runs discovery under the
+ * target's ioctl_lock held for write, so a caller holding it for read
+ * only ever sees a debugger that discovery is done with.
+ */
+static struct xe_eudebug *
+xe_eudebug_get(struct xe_file *xef)
+{
+	lockdep_assert_held(&xef->eudebug.ioctl_lock);
+
+	return __xe_eudebug_get(xef);
 }
 
 static int xe_eudebug_queue_event(struct xe_eudebug *d,
@@ -778,6 +799,48 @@ void xe_eudebug_vm_destroy(struct xe_file *xef, struct xe_vm *vm)
 	xe_eudebug_put(d);
 }
 
+/*
+ * All the relevant ioctls that manipulate the xe_file resources eudebug
+ * cares about are gated behind down_read(&xef->eudebug.ioctl_lock). The
+ * caller holds it for write, which excludes all those ioctls and lets us
+ * peek into the resource lists without taking their individual locks.
+ */
+static int discover_client(struct xe_eudebug *d, struct xe_file *xef)
+{
+	struct xe_vm *vm;
+	unsigned long i;
+	unsigned int vm_count = 0;
+	int err = 0;
+
+	lockdep_assert_held_write(&xef->eudebug.ioctl_lock);
+
+	eu_dbg(d, "Discovery start for %llu", d->session);
+
+	/* vm lifetime guaranteed by the ioctl_lock */
+	xa_for_each(&xef->vm.xa, i, vm) {
+		/* Only fault mode vms are announced, see xe_eudebug_vm_create() */
+		if (!xe_vm_in_fault_mode(vm))
+			continue;
+
+		err = vm_create_event(d, vm);
+		if (err)
+			goto out;
+		vm_count++;
+	}
+
+out:
+	if (vm_count)
+		eu_dbg(d, "Discovery found %u vms",
+		       vm_count);
+
+	eu_dbg(d, "Discovery end for %llu: %d", d->session, err);
+
+	if (err < 0)
+		xe_eudebug_disconnect(d, err);
+
+	return err;
+}
+
 static int add_debugger(struct xe_device *xe, struct xe_eudebug *d,
 			struct drm_file *target)
 {
@@ -835,6 +898,22 @@ xe_eudebug_attach(struct xe_device *xe, struct drm_file *parent_file,
 	if (XE_IOCTL_DBG(xe, xe != target_xef->xe))
 		return -EINVAL;
 
+	/*
+	 * Keep the target's resource ioctls out from before the debugger is
+	 * published until discovery has queued what already exists, so that
+	 * each resource is reported exactly once: either here, or by the
+	 * ioctl that creates it. Discovery relies on this to walk the
+	 * resource lists unlocked, see discover_client(). The file reference
+	 * keeps target_xef alive until we are done with it.
+	 *
+	 * This waits for the gated ioctls already in flight, which can stall
+	 * in their user copies. Killable, so that the debugger can give up.
+	 */
+	ACQUIRE(rwsem_write_kill, ioctl_lock)(&target_xef->eudebug.ioctl_lock);
+	ret = ACQUIRE_ERR(rwsem_write_kill, &ioctl_lock);
+	if (ret)
+		return ret;
+
 	ret = add_debugger(xe, d, drm_file);
 	if (XE_IOCTL_DBG(xe, ret))
 		return ret;
@@ -842,7 +921,8 @@ xe_eudebug_attach(struct xe_device *xe, struct drm_file *parent_file,
 	eu_dbg(d, "session %llu attached to %s", d->session,
 	       parent_file == drm_file ? "self" : "remote");
 
-	return 0;
+	/* On failure, discovery has disconnected us already */
+	return discover_client(d, target_xef);
 }
 
 static int xe_eudebug_release(struct inode *inode, struct file *file)
@@ -1195,11 +1275,15 @@ void xe_eudebug_file_close(struct xe_file *xef)
 {
 	struct xe_eudebug *d;
 
-	d = xe_eudebug_get(xef);
+	down_write(&xef->eudebug.ioctl_lock);
+
+	d = __xe_eudebug_get(xef);
 	if (d) {
 		xe_eudebug_detach(d, 0);
 		xe_eudebug_put(d);
 	}
+
+	up_write(&xef->eudebug.ioctl_lock);
 }
 
 static int xe_eudebug_enable(struct xe_device *xe, bool enable)
