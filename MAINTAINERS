@@ -22009,6 +22009,14 @@ S:	Maintained
 F:	include/linux/delayacct.h
 F:	kernel/delayacct.c
 
+SAMSUNG S5K3M3 CAMERA DRIVER
+M:	Gaurav Suman <gauravsuman007@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5k3m3.yaml
+F:	drivers/media/i2c/s5k3m3-regs.h
+F:	drivers/media/i2c/s5k3m3.c
+
 TASK DELAY MONITORING TOOLS
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Wang Yaxin <wang.yaxin@zte.com.cn>
