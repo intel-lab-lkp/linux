@@ -1024,6 +1024,7 @@ static int ov5645_probe(struct i2c_client *client)
 
 	ov5645->i2c_client = client;
 	ov5645->dev = dev;
+	ov5645->current_mode = &ov5645_mode_info_data[1];
 
 	endpoint = of_graph_get_endpoint_by_regs(dev->of_node, 0, -1);
 	if (!endpoint)
@@ -1095,12 +1096,14 @@ static int ov5645_probe(struct i2c_client *client)
 	ov5645->pixel_clock = v4l2_ctrl_new_std(&ov5645->ctrls,
 						&ov5645_ctrl_ops,
 						V4L2_CID_PIXEL_RATE,
-						1, INT_MAX, 1, 1);
+						1, INT_MAX, 1,
+						ov5645->current_mode->pixel_clock);
 	ov5645->link_freq = v4l2_ctrl_new_int_menu(&ov5645->ctrls,
 						   &ov5645_ctrl_ops,
 						   V4L2_CID_LINK_FREQ,
 						   ARRAY_SIZE(link_freq) - 1,
-						   0, link_freq);
+						   ov5645->current_mode->link_freq,
+						   link_freq);
 	if (ov5645->link_freq)
 		ov5645->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
