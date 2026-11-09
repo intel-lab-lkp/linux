@@ -1073,6 +1073,12 @@ properties:
 
       - items:
           - enum:
+              - motorola,cebu-tianma
+          - const: motorola,cebu
+          - const: qcom,sm6115
+
+      - items:
+          - enum:
               - motorola,guamp-holitech
           - const: motorola,guamp
           - const: qcom,sm6115
