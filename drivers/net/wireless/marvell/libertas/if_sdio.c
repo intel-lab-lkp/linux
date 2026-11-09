@@ -1085,8 +1085,10 @@ static int if_sdio_power_restore(struct lbs_private *priv)
 	pm_runtime_get_sync(&card->func->dev);
 
 	r = if_sdio_power_on(card);
-	if (r)
+	if (r) {
+		pm_runtime_put_sync(&card->func->dev);
 		return r;
+	}
 
 	wait_event(card->pwron_waitq, priv->fw_ready);
 	return 0;
