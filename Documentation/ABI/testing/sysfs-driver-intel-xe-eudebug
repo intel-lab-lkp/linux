@@ -15,6 +15,15 @@ Description:	RW. Controls whether the EU debugger interface is armed for
 		Writing 0 while any debugger connection is still attached,
 		or any debuggable exec queue still exists, fails with -EBUSY.
 
+		Changing the setting resets each gt that has render or
+		compute engines, so that the debug registers take effect.
+		Exec queues with jobs in flight on that gt are banned by the
+		reset.
+
+		Writing 1 while an OA stream is open fails with -EBUSY, and
+		while the interface is enabled opening an OA stream fails
+		with -EBUSY.
+
 		Once enabled, connecting needs no privilege beyond access to
 		the render node: a client may attach to any DRM file it holds
 		a descriptor for, including its own. Any such client can

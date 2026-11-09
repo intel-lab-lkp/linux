@@ -1865,6 +1865,40 @@ exit:
 	return ret;
 }
 
+/**
+ * xe_oa_stream_active() - Whether any OA unit has a stream open
+ * @xe: the &xe_device
+ *
+ * Return: true if a stream is open on any OA unit of any gt.
+ */
+bool xe_oa_stream_active(struct xe_device *xe)
+{
+	struct xe_gt *gt;
+	u8 id;
+
+	/* Without OA the gt_locks are not even initialized */
+	if (!xe->oa.xe)
+		return false;
+
+	for_each_gt(gt, xe, id) {
+		unsigned int i;
+		bool active = false;
+
+		mutex_lock(&gt->oa.gt_lock);
+		for (i = 0; i < gt->oa.num_oa_units; i++)
+			if (gt->oa.oa_unit[i].exclusive_stream) {
+				active = true;
+				break;
+			}
+		mutex_unlock(&gt->oa.gt_lock);
+
+		if (active)
+			return true;
+	}
+
+	return false;
+}
+
 static int xe_oa_stream_open_ioctl_locked(struct xe_oa *oa,
 					  struct xe_oa_open_param *param)
 {
@@ -1876,6 +1910,21 @@ static int xe_oa_stream_open_ioctl_locked(struct xe_oa *oa,
 	/* We currently only allow exclusive access */
 	if (param->oa_unit->exclusive_stream) {
 		drm_dbg(&oa->xe->drm, "OA unit already in use\n");
+		ret = -EBUSY;
+		goto exit;
+	}
+
+	/*
+	 * eudebug and OA both change EU and engine state that the other
+	 * relies on, such as the debug registers and workarounds eudebug
+	 * keeps in hwe->reg_sr and the settings OA changes and restores
+	 * around a stream. They do not have to run at the same time, so
+	 * refuse rather than interleave. xe_eudebug_enable() checks the
+	 * other direction with xe_oa_stream_active(), under the same
+	 * gt_lock held here.
+	 */
+	if (xe_eudebug_is_enabled_oa(param->hwe->gt)) {
+		drm_dbg(&oa->xe->drm, "OA not available while eudebug is enabled\n");
 		ret = -EBUSY;
 		goto exit;
 	}
@@ -2088,6 +2137,17 @@ int xe_oa_stream_open_ioctl(struct drm_device *dev, u64 data, struct drm_file *f
 
 		if (XE_IOCTL_DBG(oa->xe, param.exec_q->width > 1)) {
 			ret = -EOPNOTSUPP;
+			goto err_exec_q;
+		}
+
+		/*
+		 * A debuggable queue runs with a preemption timeout of 0 so
+		 * that a debugger can hold its threads halted, and a stream
+		 * may change and restore engine settings around it. Keep
+		 * debuggable queues out of OA.
+		 */
+		if (XE_IOCTL_DBG(oa->xe, xe_exec_queue_is_debuggable(param.exec_q))) {
+			ret = -EBUSY;
 			goto err_exec_q;
 		}
 	}

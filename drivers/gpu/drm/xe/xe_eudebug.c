@@ -17,11 +17,15 @@
 #include "xe_debug_data_types.h"
 #include "xe_device.h"
 #include "xe_eudebug.h"
+#include "xe_eudebug_hw.h"
 #include "xe_eudebug_types.h"
 #include "xe_eudebug_vm.h"
 #include "xe_exec_queue.h"
+#include "xe_gt.h"
 #include "xe_hw_engine.h"
 #include "xe_macros.h"
+#include "xe_oa.h"
+#include "xe_pm.h"
 #include "xe_sriov_pf.h"
 #include "xe_sync.h"
 #include "xe_vm.h"
@@ -551,12 +555,32 @@ static int event_fifo_pending(struct xe_eudebug *d,
 	return 0;
 }
 
-/* Read and written under xe->eudebug.lock, see @eudebug.cap_state */
+/*
+ * xe_oa_stream_open_ioctl_locked() checks the state under the OA gt_lock,
+ * where it cannot take xe->eudebug.lock: __xe_eudebug_enable() calls into
+ * OA with that held. So write it under both, and either is enough to read
+ * it.
+ */
 static void set_cap_state(struct xe_device *xe, enum xe_eudebug_cap_state state)
 {
+	struct xe_gt *gt;
+	u8 id;
+
 	lockdep_assert_held(&xe->eudebug.lock);
 
+	/* Without OA the gt_locks are not even initialized */
+	if (!xe->oa.xe) {
+		xe->eudebug.cap_state = state;
+		return;
+	}
+
+	for_each_gt(gt, xe, id)
+		mutex_lock_nested(&gt->oa.gt_lock, id);
+
 	xe->eudebug.cap_state = state;
+
+	for_each_gt(gt, xe, id)
+		mutex_unlock(&gt->oa.gt_lock);
 }
 
 static bool __xe_eudebug_is_enabled(struct xe_device *xe)
@@ -571,6 +595,19 @@ bool xe_eudebug_is_enabled(struct xe_device *xe)
 	guard(mutex)(&xe->eudebug.lock);
 
 	return __xe_eudebug_is_enabled(xe);
+}
+
+/**
+ * xe_eudebug_is_enabled_oa - xe_eudebug_is_enabled() for OA
+ * @gt: the gt whose OA gt_lock the caller holds
+ *
+ * Return: true if eudebug is enabled, see set_cap_state()
+ */
+bool xe_eudebug_is_enabled_oa(struct xe_gt *gt)
+{
+	lockdep_assert_held(&gt->oa.gt_lock);
+
+	return gt_to_xe(gt)->eudebug.cap_state == XE_EUDEBUG_CAP_ENABLED;
 }
 
 static struct xe_eudebug *
@@ -894,6 +931,42 @@ struct xe_vm *xe_eudebug_vm_get(struct xe_eudebug *d, u32 id)
 	mutex_unlock(&d->lock);
 
 	return vm;
+}
+
+/*
+ * The map keys queues by pointer without holding a reference. While
+ * attached, a destroy removes the handle ahead of the final put, and a
+ * detach clears the map in the same critical section that detaches us, so
+ * a handle found under the lock is never stale.
+ */
+struct xe_exec_queue *xe_eudebug_exec_queue_get(struct xe_eudebug *d, u32 id)
+{
+	struct xe_eudebug_resource *r =
+		resource_from_type(d, XE_EUDEBUG_RES_TYPE_EXEC_QUEUE);
+	struct xe_exec_queue *eq;
+
+	guard(mutex)(&d->lock);
+
+	if (__xe_eudebug_is_detached(d))
+		return ERR_PTR(-ENOTCONN);
+
+	eq = find_resource__unlocked(r, id);
+	if (eq)
+		xe_exec_queue_get(eq);
+
+	return eq ?: ERR_PTR(-EINVAL);
+}
+
+struct xe_lrc *xe_eudebug_find_lrc(struct xe_eudebug *d, u32 id)
+{
+	struct xe_eudebug_resource *r = resource_from_type(d, XE_EUDEBUG_RES_TYPE_LRC);
+	struct xe_lrc *lrc;
+
+	mutex_lock(&d->lock);
+	lrc = find_resource__unlocked(r, id);
+	mutex_unlock(&d->lock);
+
+	return lrc;
 }
 
 static struct drm_xe_eudebug_event *
@@ -2126,6 +2199,10 @@ static long xe_eudebug_ioctl(struct file *file,
 		ret = xe_eudebug_vm_open_ioctl(d, arg);
 		eu_dbg(d, "ioctl cmd=VM_OPEN ret=%ld\n", ret);
 		break;
+	case DRM_XE_EUDEBUG_IOCTL_EU_CONTROL:
+		ret = xe_eudebug_eu_control(d, arg);
+		eu_dbg(d, "ioctl cmd=EU_CONTROL ret=%ld\n", ret);
+		break;
 	default:
 		ret = -ENOTTY;
 	}
@@ -2250,6 +2327,8 @@ xe_eudebug_connect(struct xe_device *xe,
 		goto err_fd;
 	}
 
+	xe_eudebug_hw_init(d);
+
 	eu_dbg(d, "connected session %llu", d->session);
 
 	drm_dev_get(&xe->drm);
@@ -2283,10 +2362,61 @@ void xe_eudebug_file_close(struct xe_file *xef)
 	up_write(&xef->eudebug.ioctl_lock);
 }
 
+struct eudebug_hw_update {
+	struct work_struct work;
+	struct xe_gt *gt;
+	bool enable;
+};
+
+static void eudebug_hw_update_work(struct work_struct *w)
+{
+	struct eudebug_hw_update *u = container_of(w, typeof(*u), work);
+	struct xe_gt *gt = u->gt;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(gt->hw_engines); i++) {
+		if (!(gt->info.engine_mask & BIT(i)))
+			continue;
+
+		xe_eudebug_init_hw_engine(&gt->hw_engines[i], u->enable);
+	}
+
+	/*
+	 * If a reset is already pending this does not queue another one,
+	 * but that reset is queued behind us and applies the new state.
+	 */
+	xe_gt_reset_async(gt);
+}
+
+/*
+ * The new state only reaches the hardware through a reset applying
+ * hwe->reg_sr. Update the lists from gt->ordered_wq, which is where
+ * gt_reset_worker() runs, so that no reset can be walking them meanwhile,
+ * and so that a reset already in flight, which would make
+ * xe_gt_reset_async() a no-op, has either finished before the update or
+ * runs after it.
+ */
+static void eudebug_hw_update(struct xe_gt *gt, bool enable)
+{
+	struct eudebug_hw_update u = {
+		.gt = gt,
+		.enable = enable,
+	};
+
+	INIT_WORK_ONSTACK(&u.work, eudebug_hw_update_work);
+	queue_work(gt->ordered_wq, &u.work);
+	flush_work(&u.work);
+	destroy_work_on_stack(&u.work);
+
+	flush_work(&gt->reset.worker);
+}
+
 static int __xe_eudebug_enable(struct xe_device *xe, bool enable,
 			       bool *end_lockdown)
 {
+	struct xe_gt *gt;
 	int ret;
+	u8 id;
 
 	guard(mutex)(&xe->eudebug.lock);
 
@@ -2314,6 +2444,36 @@ static int __xe_eudebug_enable(struct xe_device *xe, bool enable,
 			return ret;
 		}
 	}
+
+	/*
+	 * eudebug and OA are mutually exclusive: both own EU state, see
+	 * xe_oa_stream_open_ioctl_locked(). Publish the new state before
+	 * looking for streams, and take it back if one is found. An OA open
+	 * racing this is then either seen here, because it took the gt_lock
+	 * first and published its stream, or sees eudebug enabled under that
+	 * same lock and is refused.
+	 */
+	if (enable) {
+		set_cap_state(xe, XE_EUDEBUG_CAP_ENABLED);
+		if (xe_oa_stream_active(xe)) {
+			set_cap_state(xe, XE_EUDEBUG_CAP_DISABLED);
+			/* Nothing was started that the lockdown has to outlive */
+			if (IS_SRIOV_PF(xe))
+				xe_sriov_pf_end_lockdown(xe);
+			drm_dbg(&xe->drm, "Can't enable eudebug: OA stream is open\n");
+			return -EBUSY;
+		}
+	}
+
+	xe_pm_runtime_get(xe);
+	for_each_gt(gt, xe, id) {
+		/* No engine there to program, so no reason to reset it */
+		if (xe_gt_is_media_type(gt))
+			continue;
+
+		eudebug_hw_update(gt, enable);
+	}
+	xe_pm_runtime_put(xe);
 
 	set_cap_state(xe, enable ?
 		      XE_EUDEBUG_CAP_ENABLED : XE_EUDEBUG_CAP_DISABLED);

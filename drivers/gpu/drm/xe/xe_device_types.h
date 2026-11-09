@@ -629,8 +629,9 @@ struct xe_device {
 		u64 session_count;
 
 		/**
-		 * @eudebug.cap_state: eudebug capability state, protected by
-		 * @eudebug.lock
+		 * @eudebug.cap_state: eudebug capability state. Written
+		 * under @eudebug.lock and the OA gt_lock of every gt, read
+		 * under either, see set_cap_state()
 		 */
 		enum xe_eudebug_cap_state cap_state;
 
