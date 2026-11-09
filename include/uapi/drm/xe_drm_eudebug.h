@@ -40,6 +40,7 @@ extern "C" {
  */
 #define DRM_XE_EUDEBUG_IOCTL_READ_EVENT		_IOWR('j', 0x40, struct drm_xe_eudebug_event)
 #define DRM_XE_EUDEBUG_IOCTL_ACK_EVENT		_IOW('j', 0x41, struct drm_xe_eudebug_ack)
+#define DRM_XE_EUDEBUG_IOCTL_VM_OPEN		_IOW('j', 0x42, struct drm_xe_eudebug_vm_open)
 
 /**
  * struct drm_xe_eudebug_event - Base type of event delivered by xe_eudebug.
@@ -209,10 +210,11 @@ struct drm_xe_eudebug_event_exec_queue {
  *
  * When EVENT_UFENCE is sent by the driver, all the operations of the
  * original vm_bind_ioctl() have completed, not only its debug data ones.
- * Memory in a debug data [addr, range] is then present if this bind or an
- * earlier one mapped it. Accessing it before the related EVENT_UFENCE
- * leads to undefined results, as bind operations are asynchronous and the
- * backing storage might not be there yet when VM_BIND is received.
+ * Memory in a debug data [addr, range] is then present, and accessible
+ * through DRM_XE_EUDEBUG_IOCTL_VM_OPEN, if this bind or an earlier one
+ * mapped it. Accessing it before the related EVENT_UFENCE leads to
+ * undefined results, as bind operations are asynchronous and the backing
+ * storage might not be there yet when VM_BIND is received.
  *
  * Client's UFENCE sync will be held by the driver: client's
  * drm_xe_wait_ufence will not complete and the value of the ufence
@@ -342,6 +344,65 @@ struct drm_xe_eudebug_ack {
 
 	/** @reserved: Reserved field, must be zero. */
 	__u64 reserved;
+};
+
+/**
+ * struct drm_xe_eudebug_vm_open - Open a target vm
+ *
+ * Open target VM for reading and writing with DRM_XE_EUDEBUG_IOCTL_VM_OPEN.
+ *
+ * File descriptor is returned which can be used with pread and pwrite
+ * to inspect and modify the target VM.
+ *
+ * Multiple operations can be synced with calling fsync(fd). The
+ * fsync will time out if the VM can't be guaranteed to be in sync, see
+ * @timeout_ns. Caller should re-read the state with pread again.
+ *
+ * pread() and pwrite() take a vm address as the offset. Like accesses
+ * through ptrace, a transfer carries on across adjacent mappings. It
+ * comes back short where it reaches an address no mapping covers, or
+ * where an access fails after some bytes were already transferred.
+ * Errors worth telling apart:
+ *
+ * - -EINVAL if no mapping of this vm covers the offset, or the vm handle
+ *   has gone. Retrying does not help until the target binds the range.
+ *   Mappings whose backing store the CPU cannot reach, such as imported
+ *   dma-bufs, fail with -EINVAL as well, as do buffer objects the target
+ *   marked purgeable (DONTNEED) or the kernel already purged.
+ * - -EINTR if the wait for the backing store to be ready was interrupted.
+ * - -ENOTCONN if the debug target is gone.
+ * - -ENOSPC from pwrite() at an offset at or past the end of the vm.
+ *   pread() returns 0 there.
+ * - -ENOMEM, -EFAULT, -EIO or -ENODATA if a bounce buffer could not be
+ *   allocated, the user buffer is bad, or the backing store could not
+ *   be accessed.
+ * - -ECANCELED if the device is wedged, and -ENODEV if it is gone.
+ * - -ETIMEDOUT from fsync() if the flush did not complete within
+ *   @timeout_ns. The vm may be out of sync, so pread() again.
+ *
+ */
+struct drm_xe_eudebug_vm_open {
+	/** @extensions: Reserved for future extensions, must be zero */
+	__u64 extensions;
+
+	/** @vm_handle: handle of vm to be accessed */
+	__u64 vm_handle;
+
+	/** @flags: flags, must be zero */
+	__u64 flags;
+
+	/**
+	 * @timeout_ns: Timeout value in nanoseconds
+	 *
+	 * Bounds each hardware wait of an fsync() on the returned fd.
+	 * fsync() flushes, and waits on, every engine that supports
+	 * debugging in turn, so one call can take a multiple of this value.
+	 * The flush waits on hardware while holding a device wide lock, so
+	 * the value is capped: anything above 10 seconds is rejected with
+	 * -EINVAL. 0 selects the cap. The value is rounded up to
+	 * microseconds.
+	 */
+	__u64 timeout_ns;
 };
 
 #if defined(__cplusplus)

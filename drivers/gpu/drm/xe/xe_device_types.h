@@ -640,6 +640,13 @@ struct xe_device {
 		/** @eudebug.lock: protects the eudebug state of this device */
 		struct mutex lock;
 
+		/**
+		 * @eudebug.flush_lock: serializes the vm fsync() cache flushes,
+		 * which share RCU_ASYNC_FLUSH and save and restore the engine
+		 * idle messaging around it
+		 */
+		struct mutex flush_lock;
+
 		/** @eudebug.wq: used for the async session disconnect */
 		struct workqueue_struct *wq;
 	} eudebug;

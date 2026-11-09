@@ -18,6 +18,7 @@
 #include "xe_device.h"
 #include "xe_eudebug.h"
 #include "xe_eudebug_types.h"
+#include "xe_eudebug_vm.h"
 #include "xe_exec_queue.h"
 #include "xe_hw_engine.h"
 #include "xe_macros.h"
@@ -264,7 +265,7 @@ static bool __xe_eudebug_is_detached(struct xe_eudebug *d)
 	return !d->target.xef;
 }
 
-static bool xe_eudebug_is_detached(struct xe_eudebug *d)
+bool xe_eudebug_is_detached(struct xe_eudebug *d)
 {
 	guard(mutex)(&d->lock);
 
@@ -286,7 +287,7 @@ static void xe_eudebug_free(struct kref *ref)
 	kfree(d);
 }
 
-static void xe_eudebug_put(struct xe_eudebug *d)
+void xe_eudebug_put(struct xe_eudebug *d)
 {
 	kref_put(&d->ref, xe_eudebug_free);
 }
@@ -868,6 +869,31 @@ static int xe_eudebug_remove_handle(struct xe_eudebug *d, int type, void *p,
 	eu_dbg(d, "handle type %d handle %p removed: %d\n", type, p, ret);
 
 	return ret;
+}
+
+static void *find_resource__unlocked(struct xe_eudebug_resource *r,
+				     u32 id)
+{
+	struct xe_eudebug_handle *h;
+
+	h = xa_load(&r->xa, id);
+
+	return h ? (void *)(uintptr_t)h->key : NULL;
+}
+
+struct xe_vm *xe_eudebug_vm_get(struct xe_eudebug *d, u32 id)
+{
+	struct xe_eudebug_resource *r =
+		resource_from_type(d, XE_EUDEBUG_RES_TYPE_VM);
+	struct xe_vm *vm;
+
+	mutex_lock(&d->lock);
+	vm = find_resource__unlocked(r, id);
+	if (vm)
+		xe_vm_get(vm);
+	mutex_unlock(&d->lock);
+
+	return vm;
 }
 
 static struct drm_xe_eudebug_event *
@@ -2096,6 +2122,10 @@ static long xe_eudebug_ioctl(struct file *file,
 		ret = xe_eudebug_ack_event_ioctl(d, arg);
 		eu_dbg(d, "ioctl cmd=EVENT_ACK ret=%ld\n", ret);
 		break;
+	case DRM_XE_EUDEBUG_IOCTL_VM_OPEN:
+		ret = xe_eudebug_vm_open_ioctl(d, arg);
+		eu_dbg(d, "ioctl cmd=VM_OPEN ret=%ld\n", ret);
+		break;
 	default:
 		ret = -ENOTTY;
 	}
@@ -2253,7 +2283,8 @@ void xe_eudebug_file_close(struct xe_file *xef)
 	up_write(&xef->eudebug.ioctl_lock);
 }
 
-static int xe_eudebug_enable(struct xe_device *xe, bool enable)
+static int __xe_eudebug_enable(struct xe_device *xe, bool enable,
+			       bool *end_lockdown)
 {
 	int ret;
 
@@ -2280,8 +2311,37 @@ static int xe_eudebug_enable(struct xe_device *xe, bool enable)
 	set_cap_state(xe, enable ?
 		      XE_EUDEBUG_CAP_ENABLED : XE_EUDEBUG_CAP_DISABLED);
 
-	if (!enable && IS_SRIOV_PF(xe))
-		xe_sriov_pf_end_lockdown(xe);
+	/*
+	 * The lockdown must outlive any vm fsync() cache flush still writing
+	 * gt registers. Waiting those out under eudebug.lock would stall
+	 * everything else behind their polls, so hand the release to the
+	 * caller, which runs after we drop it.
+	 */
+	if (!enable)
+		*end_lockdown = IS_SRIOV_PF(xe);
+
+	return 0;
+}
+
+static int xe_eudebug_enable(struct xe_device *xe, bool enable)
+{
+	bool end_lockdown = false;
+	int ret;
+
+	ret = __xe_eudebug_enable(xe, enable, &end_lockdown);
+	if (ret || !end_lockdown)
+		return ret;
+
+	/*
+	 * A debugger detached before the disable may still be in a vm
+	 * fsync() cache flush, writing gt registers. A flush only starts
+	 * under flush_lock, after checking for the detach, so taking it once
+	 * waits out the last one.
+	 */
+	mutex_lock(&xe->eudebug.flush_lock);
+	mutex_unlock(&xe->eudebug.flush_lock);
+
+	xe_sriov_pf_end_lockdown(xe);
 
 	return 0;
 }
@@ -2372,6 +2432,10 @@ void xe_eudebug_init(struct xe_device *xe)
 	xe->eudebug.wq = wq;
 
 	err = devm_add_action_or_reset(dev->dev, xe_eudebug_sysfs_fini, xe);
+	if (err)
+		goto out_err;
+
+	err = drmm_mutex_init(dev, &xe->eudebug.flush_lock);
 	if (err)
 		goto out_err;
 
