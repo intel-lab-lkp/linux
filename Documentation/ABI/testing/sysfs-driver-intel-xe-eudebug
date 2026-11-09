@@ -34,3 +34,7 @@ Description:	RW. Controls whether the EU debugger interface is armed for
 		CONFIG_DRM_XE_EUDEBUG and the interface was set up at probe
 		time. If probe could not set it up, the attribute is absent
 		and the connect ioctl fails with -EOPNOTSUPP.
+
+		On an SR-IOV VF the attribute is absent. On a PF, writing 1
+		while VFs are enabled fails with -EBUSY, and while the
+		interface is enabled enabling VFs fails with -EPERM.

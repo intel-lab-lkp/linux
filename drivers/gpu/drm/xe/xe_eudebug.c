@@ -17,6 +17,7 @@
 #include "xe_eudebug.h"
 #include "xe_eudebug_types.h"
 #include "xe_macros.h"
+#include "xe_sriov_pf.h"
 #include "xe_vm.h"
 
 /**
@@ -1203,6 +1204,8 @@ void xe_eudebug_file_close(struct xe_file *xef)
 
 static int xe_eudebug_enable(struct xe_device *xe, bool enable)
 {
+	int ret;
+
 	guard(mutex)(&xe->eudebug.lock);
 
 	if (xe->eudebug.cap_state == XE_EUDEBUG_CAP_NOT_SUPPORTED)
@@ -1214,8 +1217,20 @@ static int xe_eudebug_enable(struct xe_device *xe, bool enable)
 	if (enable == __xe_eudebug_is_enabled(xe))
 		return 0;
 
+	/* Lock VFs out first, so that a refusal leaves nothing to take back */
+	if (enable && IS_SRIOV_PF(xe)) {
+		ret = xe_sriov_pf_lockdown(xe);
+		if (ret) {
+			drm_dbg(&xe->drm, "Can't enable eudebug: VFs are enabled\n");
+			return ret;
+		}
+	}
+
 	set_cap_state(xe, enable ?
 		      XE_EUDEBUG_CAP_ENABLED : XE_EUDEBUG_CAP_DISABLED);
+
+	if (!enable && IS_SRIOV_PF(xe))
+		xe_sriov_pf_end_lockdown(xe);
 
 	return 0;
 }
@@ -1288,6 +1303,11 @@ void xe_eudebug_init(struct xe_device *xe)
 	if (xe->eudebug.cap_state == XE_EUDEBUG_CAP_NOT_SUPPORTED)
 		return;
 
+	if (IS_SRIOV_VF(xe)) {
+		drm_dbg(&xe->drm, "eudebug not available in SR-IOV VF mode\n");
+		goto out_not_supported;
+	}
+
 	err = devm_add_action_or_reset(dev->dev, xe_eudebug_sysfs_fini, xe);
 	if (err)
 		goto out_err;
@@ -1307,6 +1327,7 @@ void xe_eudebug_init(struct xe_device *xe)
 out_err:
 	drm_warn(&xe->drm, "eudebug disabled, init fail: %d\n", err);
 
+out_not_supported:
 	scoped_guard(mutex, &xe->eudebug.lock)
 		set_cap_state(xe, XE_EUDEBUG_CAP_NOT_SUPPORTED);
 }
