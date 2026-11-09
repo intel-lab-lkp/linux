@@ -3,10 +3,12 @@
 #define __LINUX_BRIDGE_NETFILTER_H
 
 #include <uapi/linux/netfilter_bridge.h>
+#include <linux/if_vlan.h>
 #include <linux/skbuff.h>
 
 struct nf_bridge_frag_data {
-	char    mac[ETH_HLEN];
+	char    mac[ETH_HLEN + VLAN_HLEN];
+	u8      encap_len;
 	bool    vlan_present;
 	u16     vlan_tci;
 	__be16  vlan_proto;
