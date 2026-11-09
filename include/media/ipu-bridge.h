@@ -12,6 +12,7 @@
 #define IPU_MAX_LANES				4
 #define IPU_MAX_PORTS				4
 #define MAX_NUM_LINK_FREQS			3
+#define IPU_MAX_LED_GPIOS			4
 
 /* Values are educated guesses as we don't have a spec */
 #define IPU_SENSOR_ROTATION_NORMAL		0
@@ -136,6 +137,7 @@ struct ipu_property_names {
 	char remote_endpoint[16];
 	char link_frequencies[17];
 	char clock_noncontinuous[20];
+	char st_leds[8];
 };
 
 struct ipu_node_names {
@@ -178,8 +180,10 @@ struct ipu_sensor {
 	const char *vcm_type;
 
 	struct ipu_property_names prop_names;
+	/* The software nodes outlive the module, so these values live here */
+	u32 led_gpios[IPU_MAX_LED_GPIOS];
 	struct property_entry ep_properties[IPU_BRIDGE_EP_NUM_ENTRIES];
-	struct property_entry dev_properties[5];
+	struct property_entry dev_properties[6];
 	struct property_entry ipu_properties[3];
 	struct property_entry ivsc_properties[1];
 	struct property_entry ivsc_sensor_ep_properties[4];
