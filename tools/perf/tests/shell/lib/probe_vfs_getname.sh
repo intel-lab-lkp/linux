@@ -28,7 +28,6 @@ trap cleanup_probe_vfs_getname exit
 trap 'exit 1' term int
 
 add_probe_vfs_getname() {
-	add_probe_verbose=$1
 	if [ $had_vfs_getname -eq 1 ] ; then
 		local func=getname_flags
 		result_initname_re="[[:space:]]+([[:digit:]]+)[[:space:]]+initname.*"
@@ -59,12 +58,16 @@ add_probe_vfs_getname() {
 		fi
 
 		perf probe -q       "${vfs_getname}=${func}:${line} pathname=result->name:string" || \
-		perf probe $add_probe_verbose "${vfs_getname}=${func}:${line} pathname=filename:ustring" || return 1
+		perf probe "${vfs_getname}=${func}:${line} pathname=filename:ustring" || return 1
 	fi
 }
 
 skip_if_no_debuginfo() {
-	add_probe_vfs_getname -v 2>&1 | grep -E -q "^(Failed to find the path for the kernel|Debuginfo-analysis is not supported)|(file has no debug information)" && return 2
+	# Dry run a probe that needs debuginfo.
+	perf probe -n -v 'getname_flags $params' 2>&1 | grep -q \
+		-e "^Failed to find the path for the kernel" \
+		-e "^Debuginfo-analysis is not supported" \
+		-e "file has no debug information" && return 2
 	return 1
 }
 
