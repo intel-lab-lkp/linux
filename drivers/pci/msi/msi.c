@@ -338,6 +338,13 @@ static int msi_verify_entries(struct pci_dev *dev)
 		return 0;
 
 	msi_for_each_desc(entry, &dev->dev, MSI_DESC_ALL) {
+		/*
+		 * MSI-X entries always use a 64-bit address, so the address
+		 * limit for MSI capability does not apply for MSI-X.
+		 */
+		if (entry->pci.msi_attrib.is_msix)
+			continue;
+
 		address = (u64)entry->msg.address_hi << 32 | entry->msg.address_lo;
 		if (address & ~dev->msi_addr_mask) {
 			pci_err(dev, "arch assigned 64-bit MSI address %#llx above device MSI address mask %#llx\n",
