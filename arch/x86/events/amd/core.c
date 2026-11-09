@@ -1251,7 +1251,8 @@ static void amd_put_event_constraints_f17h(struct cpu_hw_events *cpuc,
 {
 	struct hw_perf_event *hwc = &event->hw;
 
-	if (is_counter_pair(hwc))
+	if (is_counter_pair(hwc) &&
+	    !(cpuc->txn_flags & PERF_PMU_TXN_ADD))
 		--cpuc->n_pair;
 }
 
