@@ -212,6 +212,29 @@ static void efa_free_mapped(struct efa_dev *dev, void *cpu_addr,
 	free_pages_exact(cpu_addr, size);
 }
 
+static u32 efa_comp_action_supp_ops(u32 action_events)
+{
+	u32 supp_ops = 0;
+
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_SEND_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_SEND;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_RECV_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_RECV;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_READ_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_RDMA_READ;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_READ_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_REMOTE_RDMA_READ;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_WRITE_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_RDMA_WRITE;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_WRITE_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_REMOTE_RDMA_WRITE;
+	if (EFA_GET(&action_events,
+		    EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_WRITE_IMM_COMP))
+		supp_ops |= EFA_QUERY_DEVICE_COMP_ACTION_SUPP_OP_REMOTE_RDMA_WRITE_IMM;
+
+	return supp_ops;
+}
+
 int efa_query_device(struct ib_device *ibdev,
 		     struct ib_device_attr *props,
 		     struct ib_udata *udata)
@@ -271,6 +294,13 @@ int efa_query_device(struct ib_device *ibdev,
 
 		if (EFA_DEV_CAP(dev, EVENT_COUNTERS))
 			resp.device_caps |= EFA_QUERY_DEVICE_CAPS_COMP_CNTR;
+
+		if (EFA_DEV_CAP(dev, ACTIONS)) {
+			resp.device_caps |= EFA_QUERY_DEVICE_CAPS_COMP_ACTION;
+			resp.max_comp_actions = dev_attr->max_actions;
+			resp.comp_action_supp_ops =
+				efa_comp_action_supp_ops(dev_attr->supported_action_events);
+		}
 
 		if (EFA_DEV_CAP(dev, SQ_64_BIT_REQ_ID))
 			resp.device_caps |= EFA_QUERY_DEVICE_CAPS_SQ_64_BIT_REQ_ID;
@@ -692,6 +722,30 @@ static int efa_qp_validate_attr(struct efa_dev *dev,
 	return 0;
 }
 
+static int efa_qp_validate_wqe_blocks(struct efa_dev *dev,
+				      struct efa_ibv_create_qp *cmd)
+{
+	u32 supported_wqe_blocks = 0;
+
+	if (EFA_DEV_CAP(dev, ACTIONS))
+		supported_wqe_blocks |= EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA;
+
+	if (cmd->wqe_blocks_enablement & ~supported_wqe_blocks) {
+		ibdev_dbg(&dev->ibdev, "Unsupported WQE blocks[%#x], supported[%#x]\n",
+			  cmd->wqe_blocks_enablement, supported_wqe_blocks);
+		return -EOPNOTSUPP;
+	}
+
+	if ((cmd->wqe_blocks_enablement & EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA) &&
+	    cmd->action_with_data_wqe_offset > U8_MAX) {
+		ibdev_dbg(&dev->ibdev, "Invalid action with data WQE offset[%u]\n",
+			  cmd->action_with_data_wqe_offset);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 		  struct ib_udata *udata)
 {
@@ -712,7 +766,8 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 	if (err)
 		goto err_out;
 
-	if (!is_reserved_cleared(cmd.reserved_98)) {
+	if (!is_reserved_cleared(cmd.reserved_98) ||
+	    !is_reserved_cleared(cmd.reserved_d0)) {
 		ibdev_dbg(&dev->ibdev,
 			  "Incompatible ABI params, unknown fields in udata\n");
 		err = -EINVAL;
@@ -731,6 +786,10 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 		err = -EOPNOTSUPP;
 		goto err_out;
 	}
+
+	err = efa_qp_validate_wqe_blocks(dev, &cmd);
+	if (err)
+		goto err_out;
 
 	err = efa_qp_validate_cap(dev, init_attr, cmd.sq_ring_size);
 	if (err)
@@ -786,6 +845,12 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 
 	if (cmd.flags & EFA_CREATE_QP_WITH_SQ_64_BIT_REQ_ID)
 		create_qp_params.sq_64_bit_req_id = true;
+
+	if (cmd.wqe_blocks_enablement & EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA) {
+		create_qp_params.wqe_blocks_en.action_with_data = true;
+		create_qp_params.wqe_blocks_offsets.action_with_data =
+			cmd.action_with_data_wqe_offset;
+	}
 
 	err = efa_com_create_qp(&dev->edev, &create_qp_params,
 				&create_qp_resp);
@@ -2500,6 +2565,132 @@ int efa_qp_attach_comp_cntr(struct ib_qp *ibqp, struct ib_comp_cntr *ibcc,
 	return 0;
 }
 
+static int efa_free_comp_action(struct ib_uobject *uobject, enum rdma_remove_reason why,
+				struct uverbs_attr_bundle *attrs)
+{
+	struct efa_com_destroy_action_params params = {};
+	struct efa_comp_action *action = uobject->object;
+	int err;
+
+	params.action_handle = action->action_handle;
+	err = efa_com_destroy_action(&action->dev->edev, &params);
+	if (err)
+		return err;
+
+	atomic_dec(&action->pd->usecnt);
+	ib_umem_release(action->umem);
+	kfree(action);
+	return 0;
+}
+
+static int UVERBS_HANDLER(EFA_IB_METHOD_COMP_ACTION_CREATE)(struct uverbs_attr_bundle *attrs)
+{
+	struct efa_com_destroy_action_params destroy_params = {};
+	enum efa_mem_comp_action_modify_type mem_modify_type;
+	struct efa_com_create_action_params params = {};
+	struct efa_com_create_action_result result;
+	enum efa_comp_action_type type;
+	struct efa_comp_action *action;
+	struct ib_uobject *uobj;
+	struct ib_umem *umem;
+	struct efa_dev *dev;
+	u32 mem_modify_size;
+	struct ib_pd *ibpd;
+	u64 mem_size;
+	int err;
+
+	uobj = uverbs_attr_get_uobject(attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_HANDLE);
+	ibpd = uverbs_attr_get_obj(attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_PD_HANDLE);
+	dev = to_edev(ibpd->device);
+
+	err = uverbs_get_const(&type, attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_TYPE);
+	if (err)
+		return err;
+
+	if (type != EFA_COMP_ACTION_TYPE_MEM)
+		return -EOPNOTSUPP;
+
+	err = uverbs_get_const(&mem_modify_type, attrs,
+			       EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_MODIFY_TYPE);
+	if (err)
+		return err;
+
+	if (mem_modify_type != EFA_MEM_COMP_ACTION_SET_INITIATOR_VAL)
+		return -EOPNOTSUPP;
+
+	err = uverbs_copy_from(&mem_modify_size, attrs,
+			       EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_MODIFY_SIZE);
+	if (err)
+		return err;
+
+	err = uverbs_copy_from(&mem_size, attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_SIZE);
+	if (err)
+		return err;
+
+	if (!mem_size || !mem_modify_size) {
+		ibdev_dbg(&dev->ibdev, "Invalid action memory size[%llu] or modify size[%u]\n",
+			  mem_size, mem_modify_size);
+		return -EINVAL;
+	}
+
+	umem = ib_umem_get_attr(ibpd->device, attrs,
+				EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_BUFFER, mem_size,
+				IB_ACCESS_LOCAL_WRITE | IB_ACCESS_REMOTE_WRITE);
+	if (IS_ERR(umem))
+		return PTR_ERR(umem);
+
+	if (!ib_umem_is_contiguous(umem)) {
+		ibdev_dbg(&dev->ibdev, "Non contiguous action memory unsupported\n");
+		err = -EINVAL;
+		goto err_umem;
+	}
+
+	action = kzalloc_obj(*action);
+	if (!action) {
+		err = -ENOMEM;
+		goto err_umem;
+	}
+
+	params.pdn = to_epd(ibpd)->pdn;
+	params.dma_addr = ib_umem_start_dma_addr(umem);
+	params.length = mem_size;
+	params.write_size = mem_modify_size;
+
+	err = efa_com_create_action(&dev->edev, &params, &result);
+	if (err)
+		goto err_free;
+
+	/* Work requests carry the action id; the handle is kept for the destroy command */
+	err = uverbs_copy_to(attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_RESP_ACTION_ID,
+			     &result.action_id, sizeof(result.action_id));
+	if (IS_UVERBS_COPY_ERR(err))
+		goto err_destroy;
+
+	action->dev = dev;
+	action->pd = ibpd;
+	action->umem = umem;
+	action->action_handle = result.action_handle;
+	atomic_inc(&ibpd->usecnt);
+
+	uobj->object = action;
+	uverbs_finalize_uobj_create(attrs, EFA_IB_ATTR_COMP_ACTION_CREATE_HANDLE);
+	return 0;
+
+err_destroy:
+	destroy_params.action_handle = result.action_handle;
+	efa_com_destroy_action(&dev->edev, &destroy_params);
+err_free:
+	kfree(action);
+err_umem:
+	ib_umem_release(umem);
+	return err;
+}
+
+static bool efa_comp_actions_supported(struct ib_device *ibdev)
+{
+	return EFA_DEV_CAP(to_edev(ibdev), ACTIONS);
+}
+
 DECLARE_UVERBS_NAMED_METHOD(EFA_IB_METHOD_MR_QUERY,
 			    UVERBS_ATTR_IDR(EFA_IB_ATTR_QUERY_MR_HANDLE,
 					    UVERBS_OBJECT_MR,
@@ -2535,10 +2726,52 @@ ADD_UVERBS_ATTRIBUTES_SIMPLE(
 		UVERBS_ATTR_STRUCT(struct ib_uverbs_buffer_desc, length),
 		UA_MANDATORY));
 
+DECLARE_UVERBS_NAMED_METHOD(EFA_IB_METHOD_COMP_ACTION_CREATE,
+			    UVERBS_ATTR_IDR(EFA_IB_ATTR_COMP_ACTION_CREATE_HANDLE,
+					    EFA_IB_OBJECT_COMP_ACTION,
+					    UVERBS_ACCESS_NEW,
+					    UA_MANDATORY),
+			    UVERBS_ATTR_IDR(EFA_IB_ATTR_COMP_ACTION_CREATE_PD_HANDLE,
+					    UVERBS_OBJECT_PD,
+					    UVERBS_ACCESS_READ,
+					    UA_MANDATORY),
+			    UVERBS_ATTR_CONST_IN(EFA_IB_ATTR_COMP_ACTION_CREATE_TYPE,
+						 enum efa_comp_action_type,
+						 UA_MANDATORY),
+			    UVERBS_ATTR_CONST_IN(EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_MODIFY_TYPE,
+						 enum efa_mem_comp_action_modify_type,
+						 UA_MANDATORY),
+			    UVERBS_ATTR_PTR_IN(EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_MODIFY_SIZE,
+					       UVERBS_ATTR_TYPE(u32),
+					       UA_MANDATORY),
+			    UVERBS_ATTR_PTR_IN(EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_SIZE,
+					       UVERBS_ATTR_TYPE(u64),
+					       UA_MANDATORY),
+			    UVERBS_ATTR_PTR_IN(EFA_IB_ATTR_COMP_ACTION_CREATE_MEM_BUFFER,
+					       UVERBS_ATTR_STRUCT(struct ib_uverbs_buffer_desc,
+								  length),
+					       UA_MANDATORY),
+			    UVERBS_ATTR_PTR_OUT(EFA_IB_ATTR_COMP_ACTION_CREATE_RESP_ACTION_ID,
+						UVERBS_ATTR_TYPE(u32),
+						UA_MANDATORY));
+
+DECLARE_UVERBS_NAMED_METHOD_DESTROY(EFA_IB_METHOD_COMP_ACTION_DESTROY,
+				    UVERBS_ATTR_IDR(EFA_IB_ATTR_COMP_ACTION_DESTROY_HANDLE,
+						    EFA_IB_OBJECT_COMP_ACTION,
+						    UVERBS_ACCESS_DESTROY,
+						    UA_MANDATORY));
+
+DECLARE_UVERBS_NAMED_OBJECT(EFA_IB_OBJECT_COMP_ACTION,
+			    UVERBS_TYPE_ALLOC_IDR(efa_free_comp_action),
+			    &UVERBS_METHOD(EFA_IB_METHOD_COMP_ACTION_CREATE),
+			    &UVERBS_METHOD(EFA_IB_METHOD_COMP_ACTION_DESTROY));
+
 const struct uapi_definition efa_uapi_defs[] = {
 	UAPI_DEF_CHAIN_OBJ_TREE(UVERBS_OBJECT_MR,
 				&efa_mr),
 	UAPI_DEF_CHAIN_OBJ_TREE(UVERBS_OBJECT_COMP_CNTR,
 				&efa_comp_cntr_create),
+	UAPI_DEF_CHAIN_OBJ_TREE_NAMED(EFA_IB_OBJECT_COMP_ACTION,
+				      UAPI_DEF_IS_OBJ_SUPPORTED(efa_comp_actions_supported)),
 	{},
 };

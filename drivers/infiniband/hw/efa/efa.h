@@ -118,6 +118,13 @@ struct efa_comp_cntr {
 	u32 err_handle;
 };
 
+struct efa_comp_action {
+	struct efa_dev *dev;
+	struct ib_pd *pd;
+	struct ib_umem *umem;
+	u32 action_handle;
+};
+
 struct efa_qp {
 	struct ib_qp ibqp;
 	dma_addr_t rq_dma_addr;
