@@ -1246,11 +1246,13 @@ int x86_schedule_events(struct cpu_hw_events *cpuc, int n, int *assign)
 		 */
 		if (x86_pmu.flags & PMU_FL_PAIR) {
 			gpmax -= cpuc->n_pair;
-			WARN_ON(gpmax <= 0);
+			if (gpmax <= 0)
+				unsched = 1;
 		}
 
-		unsched = perf_assign_events(cpuc->event_constraint, n, wmin,
-					     wmax, gpmax, assign);
+		if (!unsched)
+			unsched = perf_assign_events(cpuc->event_constraint, n, wmin,
+						     wmax, gpmax, assign);
 	}
 
 	/*
