@@ -371,6 +371,8 @@ struct drm_xe_eudebug_ack {
  *   marked purgeable (DONTNEED) or the kernel already purged.
  * - -EINTR if the wait for the backing store to be ready was interrupted.
  * - -ENOTCONN if the debug target is gone.
+ * - -ESRCH if the mapping is a userptr whose address space can no longer
+ *   be reached.
  * - -ENOSPC from pwrite() at an offset at or past the end of the vm.
  *   pread() returns 0 there.
  * - -ENOMEM, -EFAULT, -EIO or -ENODATA if a bounce buffer could not be

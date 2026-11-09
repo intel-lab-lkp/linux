@@ -8,6 +8,7 @@
 #include <linux/anon_inodes.h>
 #include <linux/dma-resv.h>
 #include <linux/fs.h>
+#include <linux/sched/mm.h>
 #include <linux/string_choices.h>
 #include <linux/vmalloc.h>
 
@@ -106,6 +107,57 @@ out_unlock:
 		xe_bo_put(bo);
 
 		return ret;
+	} else if (xe_vma_is_userptr(vma)) {
+		struct xe_userptr *userptr = &to_userptr_vma(vma)->userptr;
+		struct mm_struct *mm;
+		int ret;
+
+		if (XE_WARN_ON(!userptr->eudebug.task))
+			return -EINVAL;
+
+		/*
+		 * XXX FIXME: access_remote_vm() on userptr->notifier.mm would
+		 * fit better, as the notifier already holds a reference on the
+		 * mm and no task reference would be needed at all. It is not
+		 * exported though, so go through the task with
+		 * access_process_vm(), which is.
+		 *
+		 * Going through the task means the address space is resolved
+		 * from it on every access, and the task outlives its mm: after
+		 * an execve the same task carries a different address space,
+		 * and after the thread exits it carries none at all even
+		 * though the process and this mapping are still alive.
+		 *
+		 * Confirm the mm the userptr was bound against is still the
+		 * one the task holds, so that a replaced address space is
+		 * refused instead of handing the debugger bytes from an
+		 * unrelated program. access_process_vm() resolves the mm
+		 * again on its own, so this narrows that window rather than
+		 * closing it. Keying the access on the mm instead, with
+		 * get_user_pages_remote() on userptr->notifier.mm, would
+		 * remove the task from the picture entirely.
+		 */
+		mm = get_task_mm(userptr->eudebug.task);
+		if (!mm)
+			return -ESRCH;
+
+		ret = mm == userptr->notifier.mm ? 0 : -ESRCH;
+		mmput(mm);
+		if (ret)
+			return ret;
+
+		/*
+		 * access_process_vm() reports a failure to reach even the
+		 * first byte as 0, not as an errno. Turn that into -EIO, as
+		 * /proc/pid/mem does, so that a read does not look like the
+		 * end of the vm and a write does not return 0.
+		 */
+		ret = access_process_vm(userptr->eudebug.task,
+					xe_vma_userptr(vma) + offset_in_vma,
+					buf, bytes,
+					write ? FOLL_WRITE : 0);
+
+		return ret ?: -EIO;
 	}
 
 	return -EINVAL;
