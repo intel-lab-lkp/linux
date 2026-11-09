@@ -5580,7 +5580,9 @@ static void __sev_snp_inject(enum inject_type type, struct kvm_vcpu *vcpu)
 		return;
 	}
 
-	if (type == INJECT_NMI) {
+	if (type == INJECT_MCE) {
+		hvdb->events.mce = 1;
+	} else if (type == INJECT_NMI) {
 		hvdb->events.nmi = 1;
 	} else if (type == INJECT_IRQ) {
 		hvdb->events.vector = vcpu->arch.interrupt.nr;
@@ -5616,6 +5618,11 @@ bool sev_snp_queue_exception(struct kvm_vcpu *vcpu)
 
 	if (!sev_snp_is_rinj_active(vcpu))
 		return false;
+
+	if (vcpu->arch.exception.vector == MC_VECTOR) {
+		__sev_snp_inject(INJECT_MCE, vcpu);
+		return true;
+	}
 
 	/*
 	 * Restricted Injection is enabled, only #HV is supported.
@@ -5697,6 +5704,10 @@ void sev_snp_cancel_injection(struct kvm_vcpu *vcpu)
 	if (hvdb->events.nmi)
 		svm->vmcb->control.event_inj |= SVM_EVTINJ_TYPE_NMI;
 
+	if (hvdb->events.mce)
+		svm->vmcb->control.event_inj |= MC_VECTOR | SVM_EVTINJ_TYPE_EXEPT;
+
+
 	hvdb->events.no_further_signal = 0;
 	svm->sev_es.cancel_flag = true;
 
@@ -5717,7 +5728,9 @@ bool sev_snp_blocked(enum inject_type type, struct kvm_vcpu *vcpu)
 		return true;
 
 	/* Indicate interrupts blocked based on guest acknowledgment */
-	if (type == INJECT_NMI)
+	if (type == INJECT_MCE)
+		blocked = hvdb->events.mce;
+	else if (type == INJECT_NMI)
 		blocked = hvdb->events.nmi;
 	else if (type == INJECT_IRQ) {
 		irq = kvm_cpu_get_interrupt(vcpu);
