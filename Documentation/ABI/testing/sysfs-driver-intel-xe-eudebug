@@ -1,0 +1,36 @@
+What:		/sys/bus/pci/drivers/xe/.../enable_eudebug
+Date:		August 2026
+KernelVersion:	7.4
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RW. Controls whether the EU debugger interface is armed for
+		this device.
+
+		Reads back 1 when the interface is enabled and 0 when it is
+		not. Writing a boolean value ("0"/"1", "n"/"y", "off"/"on")
+		enables or disables it. The interface starts out disabled.
+
+		While disabled, DRM_IOCTL_XE_EUDEBUG_CONNECT fails with
+		-EOPNOTSUPP.
+
+		Writing 0 while any debugger connection is still attached
+		fails with -EBUSY.
+
+		Once enabled, connecting needs no privilege beyond access to
+		the render node: a client may attach to any DRM file it holds
+		a descriptor for, including its own. Any such client can
+		therefore keep the interface from being disabled for as long
+		as it keeps its connection open. Disabling does not revoke
+		existing connections; to disable, the processes holding them
+		have to close them or be terminated. A connection shows up as
+		an "anon_inode:[xe_eudebug]" entry under /proc/<pid>/fd.
+
+		Each connection allocates about 4 MiB of kernel memory for
+		its event queue, held until the connection is closed. The
+		number of connections is not limited beyond the file
+		descriptor limit; the memory is charged to the memory cgroup
+		of the process that connected.
+
+		This attribute is only present when the driver is built with
+		CONFIG_DRM_XE_EUDEBUG and the interface was set up at probe
+		time. If probe could not set it up, the attribute is absent
+		and the connect ioctl fails with -EOPNOTSUPP.

@@ -15,6 +15,7 @@
 #include "xe_cper_types.h"
 #include "xe_devcoredump_types.h"
 #include "xe_drm_ras_types.h"
+#include "xe_eudebug_types.h"
 #include "xe_heci_gsc.h"
 #include "xe_late_bind_fw_types.h"
 #include "xe_oa_types.h"
@@ -621,6 +622,26 @@ struct xe_device {
 	atomic_t g2g_test_count;
 #endif
 
+#if IS_ENABLED(CONFIG_DRM_XE_EUDEBUG)
+	/** @eudebug: eudebug globals for the device */
+	struct {
+		/** @eudebug.session_count: session counter to track connections */
+		u64 session_count;
+
+		/**
+		 * @eudebug.cap_state: eudebug capability state, protected by
+		 * @eudebug.lock
+		 */
+		enum xe_eudebug_cap_state cap_state;
+
+		/** @eudebug.attached: number of debuggers currently attached */
+		unsigned int attached;
+
+		/** @eudebug.lock: protects the eudebug state of this device */
+		struct mutex lock;
+	} eudebug;
+#endif
+
 	/* private: */
 
 #if IS_ENABLED(CONFIG_DRM_XE_DISPLAY)
@@ -708,6 +729,14 @@ struct xe_file {
 		/** @mmio_gem.pci_barrier: MMIO GEM object for PCI barrier mmap. */
 		struct xe_mmio_gem *pci_barrier;
 	} mmio_gem;
+
+#if IS_ENABLED(CONFIG_DRM_XE_EUDEBUG)
+	/** @eudebug: struct to hold eudebug connection specifics */
+	struct {
+		/** @eudebug.debugger: the debugger connection into this xe_file */
+		struct xe_eudebug *debugger;
+	} eudebug;
+#endif
 };
 
 #endif
