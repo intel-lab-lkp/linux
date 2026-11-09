@@ -11,13 +11,17 @@ maintainers:
 
 properties:
   compatible:
-    enum:
-      - microcrystal,rv8063
-      - microcrystal,rv8263
-      - nxp,pcf85063
-      - nxp,pcf85063a
-      - nxp,pcf85063tp
-      - nxp,pca85073a
+    oneOf:
+      - enum:
+          - microcrystal,rv8063
+          - microcrystal,rv8263
+          - nxp,pcf85063
+          - nxp,pcf85063a
+          - nxp,pcf85063tp
+          - nxp,pca85073a
+      - items:
+          - const: nxp,pca85074a
+          - const: nxp,pca85073a
 
   reg:
     maxItems: 1
