@@ -39,6 +39,7 @@ extern "C" {
  * assume it saw everything the target did.
  */
 #define DRM_XE_EUDEBUG_IOCTL_READ_EVENT		_IOWR('j', 0x40, struct drm_xe_eudebug_event)
+#define DRM_XE_EUDEBUG_IOCTL_ACK_EVENT		_IOW('j', 0x41, struct drm_xe_eudebug_ack)
 
 /**
  * struct drm_xe_eudebug_event - Base type of event delivered by xe_eudebug.
@@ -61,6 +62,10 @@ extern "C" {
  * created, destroyed, or if its state changed. Must be zero in the read
  * request.
  *
+ * If DRM_XE_EUDEBUG_EVENT_NEED_ACK is set, xe_eudebug
+ * will hold the said resource until it is acked by userspace
+ * using the acking ioctl with the seqno of the said event.
+ *
  * %DRM_XE_EUDEBUG_EVENT_NONE and %DRM_XE_EUDEBUG_EVENT_READ are never
  * delivered: the first is unused and the second is the request type for
  * the read ioctl.
@@ -82,12 +87,14 @@ struct drm_xe_eudebug_event {
 #define DRM_XE_EUDEBUG_EVENT_EXEC_QUEUE		3
 #define DRM_XE_EUDEBUG_EVENT_VM_BIND		4
 #define DRM_XE_EUDEBUG_EVENT_VM_BIND_OP_DEBUG_DATA	5
+#define DRM_XE_EUDEBUG_EVENT_VM_BIND_UFENCE	6
 
 	/** @flags: Flags */
 	__u16 flags;
 #define DRM_XE_EUDEBUG_EVENT_CREATE		(1 << 0)
 #define DRM_XE_EUDEBUG_EVENT_DESTROY		(1 << 1)
 #define DRM_XE_EUDEBUG_EVENT_STATE_CHANGE	(1 << 2)
+#define DRM_XE_EUDEBUG_EVENT_NEED_ACK		(1 << 3)
 
 	/**
 	 * @seqno: Sequence number, for the debugger to construct a timeline.
@@ -104,8 +111,10 @@ struct drm_xe_eudebug_event {
 	 * instead of silently dropping it.
 	 *
 	 * Use this to order and correlate the events that have been read,
-	 * which is what timeline means here. Do not use it as a delivery
-	 * order guarantee.
+	 * which is what timeline means here, and to refer back to an earlier
+	 * event: %DRM_XE_EUDEBUG_EVENT_VM_BIND_UFENCE and
+	 * &drm_xe_eudebug_ack.seqno identify the event they belong to this
+	 * way. Do not use it as a delivery order guarantee.
 	 */
 	__u64 seqno;
 
@@ -167,15 +176,19 @@ struct drm_xe_eudebug_event_exec_queue {
  * sequence will be created (for the debugger)::
  *
  *  ┌───────────────────────┐
- *  │  EVENT_VM_BIND        ├──────────────────┬─┐
- *  └───────────────────────┘                  │ │
- *      ┌──────────────────────────────────┐   │ │
- *      │ EVENT_VM_BIND_OP_DEBUG_DATA #1   ├───┘ │
- *      └──────────────────────────────────┘     │
- *                      ...                      │
- *      ┌──────────────────────────────────┐     │
- *      │ EVENT_VM_BIND_OP_DEBUG_DATA #n   ├─────┘
- *      └──────────────────────────────────┘
+ *  │  EVENT_VM_BIND        ├──────────────────┬─┬┄┐
+ *  └───────────────────────┘                  │ │ ┊
+ *      ┌──────────────────────────────────┐   │ │ ┊
+ *      │ EVENT_VM_BIND_OP_DEBUG_DATA #1   ├───┘ │ ┊
+ *      └──────────────────────────────────┘     │ ┊
+ *                      ...                      │ ┊
+ *      ┌──────────────────────────────────┐     │ ┊
+ *      │ EVENT_VM_BIND_OP_DEBUG_DATA #n   ├─────┘ ┊
+ *      └──────────────────────────────────┘       ┊
+ *                                                 ┊
+ *      ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐       ┊
+ *      ┊ EVENT_UFENCE                     ├┄┄┄┄┄┄┄┘
+ *      └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
  *
  * Discovery replays the debug data a vm already has the same way: one
  * VM_BIND for the vm, with @flags zero, followed by an
@@ -184,6 +197,30 @@ struct drm_xe_eudebug_event_exec_queue {
  *
  * All the events below VM_BIND will reference the VM_BIND
  * they associate with, by field .vm_bind_ref_seqno.
+ *
+ * EVENT_UFENCE only follows a VM_BIND with
+ * %DRM_XE_EUDEBUG_EVENT_VM_BIND_FLAG_UFENCE set in @flags, which is set
+ * when the client attached a sync of type %DRM_XE_SYNC_TYPE_USER_FENCE to
+ * its vm_bind_ioctl(). The user fence of a bind without debug data
+ * operations, which sends no VM_BIND, is neither reported nor held.
+ * EVENT_UFENCE is not sent, even with the flag set, if the
+ * vm_bind_ioctl() fails after the ops were executed and the fence is
+ * never signalled.
+ *
+ * When EVENT_UFENCE is sent by the driver, all the operations of the
+ * original vm_bind_ioctl() have completed, not only its debug data ones.
+ * Memory in a debug data [addr, range] is then present if this bind or an
+ * earlier one mapped it. Accessing it before the related EVENT_UFENCE
+ * leads to undefined results, as bind operations are asynchronous and the
+ * backing storage might not be there yet when VM_BIND is received.
+ *
+ * Client's UFENCE sync will be held by the driver: client's
+ * drm_xe_wait_ufence will not complete and the value of the ufence
+ * won't appear until ufence is acked by the debugger process calling
+ * DRM_XE_EUDEBUG_IOCTL_ACK_EVENT with the event_ufence.base.seqno.
+ * This will signal the fence, .value will update and the wait will
+ * complete allowing the client to continue.
+ *
  */
 struct drm_xe_eudebug_event_vm_bind {
 	/** @base: Base event */
@@ -192,8 +229,14 @@ struct drm_xe_eudebug_event_vm_bind {
 	/** @vm_handle: VM handle for this bind */
 	__u64 vm_handle;
 
-	/** @flags: Bind specific flags, none are defined yet so always zero */
+	/**
+	 * @flags: Bind specific flags
+	 *
+	 * %DRM_XE_EUDEBUG_EVENT_VM_BIND_FLAG_UFENCE: the bind has a user
+	 * fence attached, so EVENT_UFENCE may follow, see above.
+	 */
 	__u32 flags;
+#define DRM_XE_EUDEBUG_EVENT_VM_BIND_FLAG_UFENCE (1 << 0)
 
 	/** @num_bind_ops: How many [ADD|REMOVE]_DEBUG_DATA operations this bind has */
 	__u32 num_bind_ops;
@@ -249,6 +292,56 @@ struct drm_xe_eudebug_event_vm_bind_op_debug_data {
 	 * event as the name.
 	 */
 	char pathname[];
+};
+
+/**
+ * struct drm_xe_eudebug_event_vm_bind_ufence - User Fence Event
+ *
+ * Delivered when the operations of a vm bind reported as a
+ * %DRM_XE_EUDEBUG_EVENT_VM_BIND with
+ * %DRM_XE_EUDEBUG_EVENT_VM_BIND_FLAG_UFENCE have completed, before the
+ * client's user fence for that bind is signalled. See
+ * :c:type:`drm_xe_eudebug_event_vm_bind`. This event will have
+ * %DRM_XE_EUDEBUG_EVENT_CREATE and %DRM_XE_EUDEBUG_EVENT_NEED_ACK set in
+ * :c:member:`drm_xe_eudebug_event.flags` and upon receiving this event
+ * you need to ack it with DRM_XE_EUDEBUG_IOCTL_ACK_EVENT, see
+ * :c:type:`drm_xe_eudebug_ack`.
+ */
+struct drm_xe_eudebug_event_vm_bind_ufence {
+	/** @base: Base event */
+	struct drm_xe_eudebug_event base;
+
+	/** @vm_bind_ref_seqno: Parent :c:member:`drm_xe_eudebug_event_vm_bind.base.seqno` */
+	__u64 vm_bind_ref_seqno;
+};
+
+/**
+ * struct drm_xe_eudebug_ack - Deliver ack for an event
+ *
+ * If event base.flags has DRM_XE_EUDEBUG_EVENT_NEED_ACK set,
+ * then the associated resource processing is held for client and
+ * thus held for the debugger. In order to release the client,
+ * ack needs to be delivered with DRM_XE_EUDEBUG_IOCTL_ACK_EVENT.
+ * Each such event is acked once. When the connection is disconnected,
+ * including by the debugger closing it, everything still held is
+ * released as if acked.
+ *
+ * The ioctl returns -EINVAL if @seqno is not that of an event waiting for an
+ * ack, which includes one already acked, and -ENOTCONN once the
+ * connection has been disconnected.
+ */
+struct drm_xe_eudebug_ack {
+	/** @type: Type, must be zero */
+	__u32 type;
+
+	/** @flags: Flags, must be zero */
+	__u32 flags;
+
+	/** @seqno: Seqno of event that is to be acked */
+	__u64 seqno;
+
+	/** @reserved: Reserved field, must be zero. */
+	__u64 reserved;
 };
 
 #if defined(__cplusplus)

@@ -22,6 +22,7 @@
 #include "xe_hw_engine.h"
 #include "xe_macros.h"
 #include "xe_sriov_pf.h"
+#include "xe_sync.h"
 #include "xe_vm.h"
 
 /**
@@ -290,10 +291,130 @@ static void xe_eudebug_put(struct xe_eudebug *d)
 	kref_put(&d->ref, xe_eudebug_free);
 }
 
+struct xe_eudebug_ack {
+	struct rb_node rb_node;
+	u64 seqno;
+	u64 ts_insert;
+	struct xe_user_fence *ufence;
+};
+
+#define fetch_ack(x) rb_entry(x, struct xe_eudebug_ack, rb_node)
+
+static int compare_ack(const u64 a, const u64 b)
+{
+	if (a < b)
+		return -1;
+	else if (a > b)
+		return 1;
+
+	return 0;
+}
+
+static int ack_insert_cmp(struct rb_node * const node,
+			  const struct rb_node * const p)
+{
+	return compare_ack(fetch_ack(node)->seqno,
+			   fetch_ack(p)->seqno);
+}
+
+static int ack_lookup_cmp(const void * const key,
+			  const struct rb_node * const node)
+{
+	return compare_ack(*(const u64 *)key,
+			   fetch_ack(node)->seqno);
+}
+
+static struct xe_eudebug_ack *remove_ack(struct xe_eudebug *d, u64 seqno)
+{
+	struct rb_root * const root = &d->acks.tree;
+	struct rb_node *node;
+
+	scoped_guard(mutex, &d->lock) {
+		node = rb_find(&seqno, root, ack_lookup_cmp);
+		if (node)
+			rb_erase(node, root);
+	}
+
+	if (!node)
+		return NULL;
+
+	return rb_entry_safe(node, struct xe_eudebug_ack, rb_node);
+}
+
+static void ufence_signal_worker(struct work_struct *w)
+{
+	struct xe_user_fence * const ufence =
+		container_of(w, struct xe_user_fence, eudebug.worker);
+
+	xe_sync_ufence_signal(ufence);
+
+	xe_sync_ufence_put(ufence);
+}
+
+/*
+ * Not on a workqueue of our own: a user_fence_worker() on xe->ordered_wq
+ * can still get here through a disconnect while the device is being
+ * released. xe_device_destroy() drains ordered_wq only after the drmm
+ * actions of xe_eudebug_init() have run, and destroys xe->unordered_wq
+ * after it.
+ */
+static void kick_ufence_worker(struct xe_user_fence *f)
+{
+	queue_work(f->xe->unordered_wq, &f->eudebug.worker);
+}
+
+static void handle_ack(struct xe_eudebug *d, struct xe_eudebug_ack *ack,
+		       bool on_disconnect)
+{
+	struct xe_user_fence *f = ack->ufence;
+	struct xe_eudebug *debugger = NULL;
+	u64 signalled_by;
+	bool signal = false;
+
+	spin_lock(&f->eudebug.lock);
+	if (!f->eudebug.signalled_seqno) {
+		f->eudebug.signalled_seqno = ack->seqno;
+		f->eudebug.bind_ref_seqno = 0;
+		debugger = f->eudebug.debugger;
+		f->eudebug.debugger = NULL;
+		signal = true;
+	}
+	signalled_by = f->eudebug.signalled_seqno;
+	spin_unlock(&f->eudebug.lock);
+
+	if (signal)
+		kick_ufence_worker(f);
+	else
+		xe_sync_ufence_put(f);
+
+	eu_dbg(d, "ACK: seqno=%llu: signalled by %llu (%s) (held %lluus)",
+	       ack->seqno, signalled_by,
+	       on_disconnect ? "disconnect" : "debugger",
+	       ktime_us_delta(ktime_get(), ack->ts_insert));
+
+	kfree(ack);
+
+	if (debugger)
+		xe_eudebug_put(debugger);
+}
+
+/*
+ * handle_ack() can drop a user fence reference, so the tree is taken out
+ * under the lock and released after it is dropped.
+ */
+static void release_acks(struct xe_eudebug *d, struct rb_root *root)
+{
+	struct xe_eudebug_ack *ack, *n;
+
+	rbtree_postorder_for_each_entry_safe(ack, n, root, rb_node)
+		handle_ack(d, ack, true);
+}
+
 static bool xe_eudebug_detach(struct xe_eudebug *d,
 			      const int err)
 {
 	struct xe_file *target = NULL;
+	struct rb_root acks;
 
 	XE_WARN_ON(err > 0);
 
@@ -304,6 +425,9 @@ static bool xe_eudebug_detach(struct xe_eudebug *d,
 	 * been detached, and the fd close path does exactly that. Drop the
 	 * handles in the same critical section, so nothing can be resolved
 	 * afterwards.
+	 *
+	 * Take the acks out even if already detached: an ack inserted after
+	 * the detach is released by the disconnect its failed event causes.
 	 */
 	scoped_guard(mutex, &d->lock) {
 		if (d->target.xef) {
@@ -312,6 +436,9 @@ static bool xe_eudebug_detach(struct xe_eudebug *d,
 			d->target.xef = NULL;
 			xe_eudebug_resources_clear(d);
 		}
+
+		acks = d->acks.tree;
+		d->acks.tree = RB_ROOT;
 	}
 
 	if (target) {
@@ -326,6 +453,8 @@ static bool xe_eudebug_detach(struct xe_eudebug *d,
 	mutex_unlock(&d->xe->eudebug.lock);
 
 	wake_up_all(&d->events.write_done);
+
+	release_acks(d, &acks);
 
 	if (target) {
 		xe_eudebug_put(d);
@@ -363,8 +492,9 @@ static void disconnect_work_fn(struct work_struct *work)
  *
  * Until the worker runs, the session still reads as attached: the
  * debugger can read what was queued, and producers can still queue. That
- * leaves nothing behind, the debugger discards the session on -ENOTCONN
- * anyway.
+ * leaves nothing behind. The debugger discards the session on -ENOTCONN
+ * anyway, and a bind that fails here never hands its user fence over to
+ * wait for an ack.
  */
 static void xe_eudebug_disconnect_async(struct xe_eudebug *d, int err)
 {
@@ -747,7 +877,8 @@ xe_eudebug_prepare_event(struct xe_eudebug *d, u16 type, u64 seqno, u16 flags,
 	const u16 known_flags =
 		DRM_XE_EUDEBUG_EVENT_CREATE |
 		DRM_XE_EUDEBUG_EVENT_DESTROY |
-		DRM_XE_EUDEBUG_EVENT_STATE_CHANGE;
+		DRM_XE_EUDEBUG_EVENT_STATE_CHANGE |
+		DRM_XE_EUDEBUG_EVENT_NEED_ACK;
 	struct drm_xe_eudebug_event *event = d->events.staging;
 
 	lockdep_assert_held(&d->lock);
@@ -1199,6 +1330,191 @@ static int vm_bind_op_event(struct xe_eudebug *d,
 	return err;
 }
 
+void xe_eudebug_ufence_init(struct xe_user_fence *ufence)
+{
+	spin_lock_init(&ufence->eudebug.lock);
+	ufence->eudebug.debugger = NULL;
+	ufence->eudebug.bind_ref_seqno = 0;
+	ufence->eudebug.signalled_seqno = 0;
+	INIT_WORK(&ufence->eudebug.worker, ufence_signal_worker);
+}
+
+void xe_eudebug_ufence_fini(struct xe_user_fence *ufence)
+{
+	struct xe_eudebug *d;
+
+	/*
+	 * A fence can die still holding its bind reference. A bind of debug
+	 * data ops only has no page table work, and its fences are signalled
+	 * by xe_vm_bind_ioctl() after xe_eudebug_vm_bind_execute() attached
+	 * this one. In-fences are rejected up front for such a bind, so only
+	 * an allocation failure in xe_sync_in_fence_get() can make that
+	 * signalling fail, and then the fence is never signalled and nothing
+	 * will ever track or ack it. There is no event to send for a fence
+	 * that never signals, so just drop the reference.
+	 *
+	 * This is the release of the last fence reference, so nothing else
+	 * can be looking at the fence any more.
+	 */
+	d = ufence->eudebug.debugger;
+	if (!d)
+		return;
+
+	ufence->eudebug.debugger = NULL;
+
+	xe_eudebug_put(d);
+}
+
+static int track_ufence(struct xe_eudebug *d,
+			struct xe_user_fence *ufence,
+			u64 bind_ref_seqno,
+			bool *tracked)
+{
+	struct drm_xe_eudebug_event *event;
+	struct drm_xe_eudebug_event_vm_bind_ufence *e;
+	const u32 sz = sizeof(*e);
+	const u32 flags = DRM_XE_EUDEBUG_EVENT_CREATE |
+		DRM_XE_EUDEBUG_EVENT_NEED_ACK;
+	struct xe_eudebug_ack *ack;
+	struct rb_node *old;
+	u64 seqno;
+	int ret;
+
+	*tracked = false;
+
+	if (XE_WARN_ON(!bind_ref_seqno))
+		return -EINVAL;
+
+	seqno = atomic64_inc_return(&d->events.seqno);
+
+	/*
+	 * No __GFP_ACCOUNT: this runs in the fence worker, where it would not
+	 * be charged to the debugger or the target anyway.
+	 */
+	ack = kzalloc_obj(*ack, GFP_KERNEL);
+	if (!ack) {
+		eu_dbg(d, "ack allocation fail");
+		return -ENOMEM;
+	}
+
+	ack->seqno = seqno;
+	ack->ts_insert = ktime_get();
+	ack->ufence = ufence;
+
+	__xe_sync_ufence_get(ufence);
+
+	/*
+	 * The ack and the event asking for it go in under one lock, so the
+	 * debugger cannot ack a fence it has not been told about. Once the
+	 * lock is dropped the ack may already be gone, so it is not touched
+	 * after that.
+	 */
+	mutex_lock(&d->lock);
+	old = rb_find_add(&ack->rb_node, &d->acks.tree, ack_insert_cmp);
+	if (old) {
+		mutex_unlock(&d->lock);
+		xe_sync_ufence_put(ufence);
+		kfree(ack);
+		return -EEXIST;
+	}
+
+	*tracked = true;
+
+	event = xe_eudebug_prepare_event(d, DRM_XE_EUDEBUG_EVENT_VM_BIND_UFENCE,
+					 seqno, flags, sz);
+
+	e = cast_event(e, event);
+	e->vm_bind_ref_seqno = bind_ref_seqno;
+
+	ret = xe_eudebug_queue_event(d, event);
+	mutex_unlock(&d->lock);
+
+	return ret;
+}
+
+/*
+ * Signalling without an ack: the fence will not be tracked, so it must not
+ * keep the debugger either. Drop the reference taken in
+ * xe_eudebug_vm_bind_execute() now, as handle_ack() does for a tracked
+ * fence, instead of leaving it to the fence destructor, which can be as
+ * late as the vma the fence is attached to going away.
+ */
+static void ufence_drop_debugger(struct xe_user_fence *ufence)
+{
+	struct xe_eudebug *d;
+
+	scoped_guard(spinlock, &ufence->eudebug.lock) {
+		d = ufence->eudebug.debugger;
+		ufence->eudebug.debugger = NULL;
+		ufence->eudebug.bind_ref_seqno = 0;
+		ufence->eudebug.signalled_seqno = 0;
+	}
+
+	if (d)
+		xe_eudebug_put(d);
+}
+
+/**
+ * xe_eudebug_ufence_track - Track the ufence for eudebug
+ * @ufence : user fence that might be applicable to tracking
+ *
+ * If this user fence was part of bind sequence, we need
+ * to track it so that we can hold the client signalling on behalf
+ * of debugger and thus deliver event to debugger.
+ *
+ * Return: true debugger will track, false debugger not interested
+ *
+ */
+bool xe_eudebug_ufence_track(struct xe_user_fence *ufence)
+{
+	struct xe_eudebug *d;
+	u64 bind_ref_seqno;
+	bool tracked = false;
+	int ret;
+
+	spin_lock(&ufence->eudebug.lock);
+	d = ufence->eudebug.debugger;
+	if (d && !kref_get_unless_zero(&d->ref))
+		d = NULL;
+
+	if (!d) {
+		ufence->eudebug.bind_ref_seqno = 0;
+		ufence->eudebug.signalled_seqno = 0;
+	}
+	/*
+	 * Taken now: once the fence is in the ack tree, an ack or a
+	 * disconnect clears this.
+	 */
+	bind_ref_seqno = ufence->eudebug.bind_ref_seqno;
+	spin_unlock(&ufence->eudebug.lock);
+
+	if (!d)
+		return false;
+
+	if (xe_eudebug_is_detached(d)) {
+		/* Nothing will ack this fence any more */
+		ufence_drop_debugger(ufence);
+		xe_eudebug_put(d);
+		return false;
+	}
+
+	ret = track_ufence(d, ufence, bind_ref_seqno, &tracked);
+	if (ret) {
+		/*
+		 * If we failed before the ack made it into the tree, the
+		 * disconnect below has nothing to release for this fence.
+		 */
+		if (!tracked)
+			ufence_drop_debugger(ufence);
+
+		xe_eudebug_disconnect(d, ret);
+	}
+
+	xe_eudebug_put(d);
+
+	return tracked;
+}
+
 /*
  * The debug data entry a bind op adds or removes, and the event flag for
  * it, or NULL if the op is not a debug data op. vm_bind_ioctl_check_args()
@@ -1228,8 +1544,10 @@ static const struct xe_debug_data *bind_op_debug_data(struct xe_vma_op *op,
 void xe_eudebug_vm_bind_execute(struct xe_vm *vm,
 				struct xe_vma_ops *ops)
 {
+	struct xe_user_fence *ufence = NULL;
 	struct xe_eudebug *d;
 	struct xe_vma_op *op;
+	unsigned int i;
 	u64 bind_seqno = 0;
 	u32 num_ops;
 	int err;
@@ -1240,6 +1558,15 @@ void xe_eudebug_vm_bind_execute(struct xe_vm *vm,
 	d = xe_eudebug_get(vm->xef);
 	if (!d)
 		return;
+
+	for (i = 0; i < ops->num_syncs; i++) {
+		struct xe_sync_entry *se = &ops->syncs[i];
+
+		if (xe_sync_is_ufence(se)) {
+			xe_assert(vm->xe, !ufence);
+			ufence = se->ufence;
+		}
+	}
 
 	num_ops = 0;
 	list_for_each_entry(op, &ops->list, link) {
@@ -1256,7 +1583,8 @@ void xe_eudebug_vm_bind_execute(struct xe_vm *vm,
 		return;
 	}
 
-	err = vm_bind_event(d, vm, 0,
+	err = vm_bind_event(d, vm,
+			    ufence ? DRM_XE_EUDEBUG_EVENT_VM_BIND_FLAG_UFENCE : 0,
 			    num_ops, &bind_seqno);
 	if (err)
 		goto out_err;
@@ -1272,6 +1600,19 @@ void xe_eudebug_vm_bind_execute(struct xe_vm *vm,
 		err = vm_bind_op_event(d, flags, bind_seqno, dd);
 		if (err)
 			goto out_err;
+	}
+
+	/*
+	 * Safe after the events: the bind's out-syncs, this user fence among
+	 * them, are attached to its fence only in vm_bind_ioctl_ops_fini() or
+	 * vm_bind_ioctl_signal_fences(), after this returns.
+	 */
+	if (ufence) {
+		spin_lock(&ufence->eudebug.lock);
+		kref_get(&d->ref);
+		ufence->eudebug.debugger = d;
+		ufence->eudebug.bind_ref_seqno = bind_seqno;
+		spin_unlock(&ufence->eudebug.lock);
 	}
 
 out_err:
@@ -1691,6 +2032,42 @@ static long xe_eudebug_read_event(struct xe_eudebug *d,
 	return ret;
 }
 
+static long
+xe_eudebug_ack_event_ioctl(struct xe_eudebug *d,
+			   const u64 arg)
+{
+	struct drm_xe_eudebug_ack __user * const user_ptr =
+		u64_to_user_ptr(arg);
+	struct drm_xe_eudebug_ack user_arg;
+	struct xe_eudebug_ack *ack;
+	struct xe_device *xe = d->xe;
+
+	if (XE_IOCTL_DBG(xe, copy_from_user(&user_arg,
+					    user_ptr,
+					    sizeof(user_arg))))
+		return -EFAULT;
+
+	if (XE_IOCTL_DBG(xe, user_arg.type))
+		return -EINVAL;
+
+	if (XE_IOCTL_DBG(xe, user_arg.flags))
+		return -EINVAL;
+
+	if (XE_IOCTL_DBG(xe, user_arg.reserved))
+		return -EINVAL;
+
+	if (XE_IOCTL_DBG(xe, xe_eudebug_is_detached(d)))
+		return -ENOTCONN;
+
+	ack = remove_ack(d, user_arg.seqno);
+	if (XE_IOCTL_DBG(xe, !ack))
+		return -EINVAL;
+
+	handle_ack(d, ack, false);
+
+	return 0;
+}
+
 /**
  * xe_eudebug_ioctl - Issue a command to eudebug interface
  *
@@ -1714,6 +2091,10 @@ static long xe_eudebug_ioctl(struct file *file,
 	case DRM_XE_EUDEBUG_IOCTL_READ_EVENT:
 		ret = xe_eudebug_read_event(d, arg,
 					    !(file->f_flags & O_NONBLOCK));
+		break;
+	case DRM_XE_EUDEBUG_IOCTL_ACK_EVENT:
+		ret = xe_eudebug_ack_event_ioctl(d, arg);
+		eu_dbg(d, "ioctl cmd=EVENT_ACK ret=%ld\n", ret);
 		break;
 	default:
 		ret = -ENOTTY;
@@ -1788,6 +2169,8 @@ xe_eudebug_connect(struct xe_device *xe,
 	init_waitqueue_head(&d->events.write_done);
 
 	INIT_WORK(&d->disconnect_work, disconnect_work_fn);
+
+	d->acks.tree = RB_ROOT;
 
 	err = xe_eudebug_resources_init(d);
 	if (XE_IOCTL_DBG(xe, err)) {
