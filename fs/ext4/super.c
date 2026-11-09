@@ -5651,6 +5651,7 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	 * The jbd2_journal_load will have done any necessary log recovery,
 	 * so we can safely mount the rest of the filesystem now.
 	 */
+	ext4_fc_replay_cleanup(sb);
 
 	root = ext4_iget(sb, EXT4_ROOT_INO, EXT4_IGET_SPECIAL);
 	if (IS_ERR(root)) {
@@ -5690,8 +5691,6 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 			goto failed_mount4a;
 		}
 	}
-	ext4_fc_replay_cleanup(sb);
-
 	ext4_ext_init(sb);
 
 	/*
