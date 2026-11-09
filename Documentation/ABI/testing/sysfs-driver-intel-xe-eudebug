@@ -12,8 +12,8 @@ Description:	RW. Controls whether the EU debugger interface is armed for
 		While disabled, DRM_IOCTL_XE_EUDEBUG_CONNECT fails with
 		-EOPNOTSUPP.
 
-		Writing 0 while any debugger connection is still attached
-		fails with -EBUSY.
+		Writing 0 while any debugger connection is still attached,
+		or any debuggable exec queue still exists, fails with -EBUSY.
 
 		Once enabled, connecting needs no privilege beyond access to
 		the render node: a client may attach to any DRM file it holds
@@ -32,7 +32,9 @@ Description:	RW. Controls whether the EU debugger interface is armed for
 		(runalone), and as its preemption timeout is infinite it is
 		not reset if it does not yield the engine when preempted.
 		Work from other clients on those engines can therefore be
-		held off for as long as such a queue keeps running.
+		held off for as long as such a queue keeps running. Such a
+		queue also keeps the interface from being disabled until it
+		is destroyed.
 
 		Each connection allocates about 4 MiB of kernel memory for
 		its event queue, held until the connection is closed. The

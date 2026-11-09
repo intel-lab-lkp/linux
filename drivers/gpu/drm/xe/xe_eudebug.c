@@ -2296,6 +2296,13 @@ static int __xe_eudebug_enable(struct xe_device *xe, bool enable,
 	if (!enable && xe->eudebug.attached)
 		return -EBUSY;
 
+	/*
+	 * A debuggable queue keeps its runalone and debug state for as long
+	 * as it lives, so do not drop the interface from under it.
+	 */
+	if (!enable && !list_empty(&xe->eudebug.targets))
+		return -EBUSY;
+
 	if (enable == __xe_eudebug_is_enabled(xe))
 		return 0;
 
@@ -2391,6 +2398,8 @@ static void xe_eudebug_lock_fini(struct drm_device *dev, void *__unused)
 
 void xe_eudebug_init_early(struct xe_device *xe)
 {
+	INIT_LIST_HEAD(&xe->eudebug.targets);
+
 	/*
 	 * Not drmm_mutex_init(), which can fail and leave the lock destroyed:
 	 * the state is read under it from here on. Nothing can reach the
@@ -2464,6 +2473,63 @@ out_err:
 out_not_supported:
 	scoped_guard(mutex, &xe->eudebug.lock)
 		set_cap_state(xe, XE_EUDEBUG_CAP_NOT_SUPPORTED);
+}
+
+/**
+ * xe_eudebug_track_exec_queue - Make an exec queue findable on attention
+ * @q: The exec queue
+ *
+ * Adds a debuggable exec queue into the device wide target list, so that
+ * the attention handling can resolve the hardware context that raised
+ * attention back to the exec queue owning it. Membership does not depend
+ * on a debugger being attached to the owning client.
+ *
+ * Must be called only after the queue is fully initialized, as the lookup
+ * dereferences the lrc array of every queue it walks.
+ *
+ * Return: 0 on success, -EPERM if eudebug got disabled since the queue was
+ * made debuggable.
+ */
+int xe_eudebug_track_exec_queue(struct xe_exec_queue *q)
+{
+	struct xe_device *xe = gt_to_xe(q->gt);
+
+	if (!xe_exec_queue_is_debuggable(q))
+		return 0;
+
+	guard(mutex)(&xe->eudebug.lock);
+
+	/*
+	 * The property checked the enabled state, but a disable may have run
+	 * since. That refuses while queues are tracked, so look again under
+	 * the lock it checks under, or this one would slip in behind it.
+	 */
+	if (!__xe_eudebug_is_enabled(xe))
+		return -EPERM;
+
+	if (list_empty(&q->eudebug.target_link))
+		list_add_tail(&q->eudebug.target_link, &xe->eudebug.targets);
+
+	return 0;
+}
+
+/**
+ * xe_eudebug_untrack_exec_queue - Remove an exec queue from the target list
+ * @q: The exec queue
+ *
+ * Reverses xe_eudebug_track_exec_queue(). Safe to call on a queue that was
+ * never tracked, and safe to repeat.
+ */
+void xe_eudebug_untrack_exec_queue(struct xe_exec_queue *q)
+{
+	struct xe_device *xe = gt_to_xe(q->gt);
+
+	if (!xe_exec_queue_is_debuggable(q))
+		return;
+
+	guard(mutex)(&xe->eudebug.lock);
+
+	list_del_init(&q->eudebug.target_link);
 }
 
 /**
