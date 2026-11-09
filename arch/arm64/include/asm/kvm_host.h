@@ -1744,7 +1744,7 @@ void kvm_set_vm_id_reg(struct kvm *kvm, u32 reg, u64 val);
 
 static inline bool kvm_arch_has_irq_bypass(void)
 {
-	return true;
+	return kvm_vgic_global_state.has_gicv4;
 }
 
 void kvm_idregs_enforce_dependencies(struct kvm *kvm);
