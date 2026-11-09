@@ -639,6 +639,9 @@ struct xe_device {
 
 		/** @eudebug.lock: protects the eudebug state of this device */
 		struct mutex lock;
+
+		/** @eudebug.wq: used for the async session disconnect */
+		struct workqueue_struct *wq;
 	} eudebug;
 #endif
 
@@ -735,6 +738,14 @@ struct xe_file {
 	struct {
 		/** @eudebug.debugger: the debugger connection into this xe_file */
 		struct xe_eudebug *debugger;
+
+		/**
+		 * @eudebug.lock: protects @eudebug.debugger. Writers hold
+		 * xe->eudebug.lock as well, lookups take only this, so that
+		 * they nest inside any lock the caller holds, the vm
+		 * reservation of a vm bind included.
+		 */
+		spinlock_t lock;
 
 		/**
 		 * @eudebug.ioctl_lock: excludes the ioctls that mutate the

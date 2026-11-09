@@ -5,6 +5,7 @@
 
 #include <linux/anon_inodes.h>
 #include <linux/cleanup.h>
+#include <linux/dma-resv.h>
 #include <linux/poll.h>
 #include <linux/uaccess.h>
 
@@ -13,6 +14,7 @@
 #include <uapi/drm/xe_drm.h>
 
 #include "xe_assert.h"
+#include "xe_debug_data_types.h"
 #include "xe_device.h"
 #include "xe_eudebug.h"
 #include "xe_eudebug_types.h"
@@ -314,7 +316,8 @@ static bool xe_eudebug_detach(struct xe_eudebug *d,
 
 	if (target) {
 		XE_WARN_ON(target->eudebug.debugger != d);
-		target->eudebug.debugger = NULL;
+		scoped_guard(spinlock, &target->eudebug.lock)
+			target->eudebug.debugger = NULL;
 
 		d->xe->eudebug.attached--;
 
@@ -339,6 +342,44 @@ static bool xe_eudebug_detach(struct xe_eudebug *d,
 		eu_dbg(__disc_d, "Session disconnected, err = %d (%s:%d)", \
 		       __disc_err, __func__, __LINE__); \
 })
+
+static void disconnect_work_fn(struct work_struct *work)
+{
+	struct xe_eudebug *d = container_of(work, typeof(*d), disconnect_work);
+	int err;
+
+	scoped_guard(mutex, &d->lock)
+		err = d->disconnect_err;
+
+	xe_eudebug_disconnect(d, err);
+	xe_eudebug_put(d);
+}
+
+/*
+ * xe_eudebug_detach() takes xe->eudebug.lock, which must not be taken
+ * under a vm reservation, see @eudebug.lock of struct xe_file. A producer
+ * that holds one, the vm bind, hands the detach to a worker instead. The
+ * first error is the one that broke the session, so only that is kept.
+ *
+ * Until the worker runs, the session still reads as attached: the
+ * debugger can read what was queued, and producers can still queue. That
+ * leaves nothing behind, the debugger discards the session on -ENOTCONN
+ * anyway.
+ */
+static void xe_eudebug_disconnect_async(struct xe_eudebug *d, int err)
+{
+	XE_WARN_ON(err >= 0);
+
+	scoped_guard(mutex, &d->lock) {
+		if (d->disconnect_err)
+			return;
+
+		d->disconnect_err = err;
+	}
+
+	kref_get(&d->ref);
+	queue_work(d->xe->eudebug.wq, &d->disconnect_work);
+}
 
 static int event_fifo_pending(struct xe_eudebug *d,
 			      struct drm_xe_eudebug_event **pending)
@@ -404,14 +445,13 @@ bool xe_eudebug_is_enabled(struct xe_device *xe)
 static struct xe_eudebug *
 __xe_eudebug_get(struct xe_file *xef)
 {
-	struct xe_device *xe = xef->xe;
 	struct xe_eudebug *d;
 
-	mutex_lock(&xe->eudebug.lock);
+	spin_lock(&xef->eudebug.lock);
 	d = xef->eudebug.debugger;
 	if (d && !kref_get_unless_zero(&d->ref))
 		d = NULL;
-	mutex_unlock(&xe->eudebug.lock);
+	spin_unlock(&xef->eudebug.lock);
 
 	if (d && xe_eudebug_is_detached(d)) {
 		xe_eudebug_put(d);
@@ -706,7 +746,8 @@ xe_eudebug_prepare_event(struct xe_eudebug *d, u16 type, u64 seqno, u16 flags,
 {
 	const u16 known_flags =
 		DRM_XE_EUDEBUG_EVENT_CREATE |
-		DRM_XE_EUDEBUG_EVENT_DESTROY;
+		DRM_XE_EUDEBUG_EVENT_DESTROY |
+		DRM_XE_EUDEBUG_EVENT_STATE_CHANGE;
 	struct drm_xe_eudebug_event *event = d->events.staging;
 
 	lockdep_assert_held(&d->lock);
@@ -1061,6 +1102,252 @@ void xe_eudebug_exec_queue_destroy(struct xe_file *xef, struct xe_exec_queue *q)
 	xe_eudebug_put(d);
 }
 
+static int send_vm_bind_event(struct xe_eudebug *d,
+			      u64 vm_handle,
+			      u32 bind_flags,
+			      u32 num_ops, u64 seqno)
+{
+	struct drm_xe_eudebug_event_vm_bind *e;
+	struct drm_xe_eudebug_event *event;
+	const u32 sz = sizeof(*e);
+	const u32 base_flags = DRM_XE_EUDEBUG_EVENT_STATE_CHANGE;
+	int err;
+
+	mutex_lock(&d->lock);
+	event = xe_eudebug_prepare_event(d, DRM_XE_EUDEBUG_EVENT_VM_BIND,
+					 seqno, base_flags, sz);
+	e = cast_event(e, event);
+
+	e->vm_handle = vm_handle;
+	e->flags = bind_flags;
+	e->num_bind_ops = num_ops;
+
+	err = xe_eudebug_queue_event(d, event);
+	mutex_unlock(&d->lock);
+
+	return err;
+}
+
+static int vm_bind_event(struct xe_eudebug *d,
+			 struct xe_vm *vm,
+			 u32 flags,
+			 u32 num_ops,
+			 u64 *seqno)
+{
+	int h_vm;
+
+	/*
+	 * Stamped at generation, see @events.seqno in xe_eudebug_types.h,
+	 * and before the vm lookup: a vm handle still found here is destroyed
+	 * with a later seqno than this bind. One already gone drops the bind
+	 * with -ENOENT, see xe_eudebug_vm_bind_execute().
+	 */
+	*seqno = atomic64_inc_return(&d->events.seqno);
+
+	h_vm = find_handle(d, XE_EUDEBUG_RES_TYPE_VM, vm);
+	if (h_vm < 0)
+		return h_vm;
+
+	return send_vm_bind_event(d, h_vm, flags, num_ops, *seqno);
+}
+
+static int vm_bind_op_event(struct xe_eudebug *d,
+			    const u32 flags,
+			    const u64 bind_ref_seqno,
+			    const struct xe_debug_data *debug_data)
+{
+	struct drm_xe_eudebug_event_vm_bind_op_debug_data *e;
+	struct drm_xe_eudebug_event *event;
+	const bool pseudo = debug_data->flags & DRM_XE_VM_BIND_DEBUG_DATA_FLAG_PSEUDO;
+	/* NUL included, so that the debugger can read the tail as a string */
+	const size_t path_sz = pseudo ? 0 : strlen(debug_data->pathname) + 1;
+	const u32 sz = round_up(struct_size(e, pathname, path_sz), 8);
+	u64 seqno;
+	int err;
+
+	/* A path of the size the bind extension accepts has to fit an event */
+	BUILD_BUG_ON(sizeof(*e) +
+		     sizeof_field(struct drm_xe_vm_bind_op_ext_debug_data, pathname) >
+		     XE_EUDEBUG_EVENT_MAX_SIZE);
+
+	seqno = atomic64_inc_return(&d->events.seqno);
+
+	mutex_lock(&d->lock);
+	event = xe_eudebug_prepare_event(d, DRM_XE_EUDEBUG_EVENT_VM_BIND_OP_DEBUG_DATA,
+					 seqno, flags, sz);
+	e = cast_event(e, event);
+
+	e->vm_bind_ref_seqno = bind_ref_seqno;
+	e->addr = debug_data->addr;
+	e->range = debug_data->range;
+	e->flags = debug_data->flags;
+	e->offset = debug_data->offset;
+
+	/*
+	 * The event is sized to the path, and xe_eudebug_prepare_event() has
+	 * zeroed it, so the terminator and any alignment padding are there
+	 * without writing them.
+	 */
+	if (pseudo)
+		e->pseudopath = debug_data->pseudopath;
+	else
+		memcpy(e->pathname, debug_data->pathname, path_sz - 1);
+
+	err = xe_eudebug_queue_event(d, event);
+	mutex_unlock(&d->lock);
+
+	return err;
+}
+
+/*
+ * The debug data entry a bind op adds or removes, and the event flag for
+ * it, or NULL if the op is not a debug data op. vm_bind_ioctl_check_args()
+ * requires the extension, so a debug data op always has its entry here.
+ * Counting and sending both go through this, so that num_bind_ops always
+ * matches the op events that follow.
+ */
+static const struct xe_debug_data *bind_op_debug_data(struct xe_vma_op *op,
+						      u32 *flags)
+{
+	if (op->base.op != DRM_GPUVA_OP_DRIVER)
+		return NULL;
+
+	if (op->subop == XE_VMA_SUBOP_ADD_DEBUG_DATA) {
+		*flags = DRM_XE_EUDEBUG_EVENT_CREATE;
+		return op->modify_debug_data.added;
+	}
+
+	if (op->subop == XE_VMA_SUBOP_REMOVE_DEBUG_DATA) {
+		*flags = DRM_XE_EUDEBUG_EVENT_DESTROY;
+		return op->modify_debug_data.removed;
+	}
+
+	return NULL;
+}
+
+void xe_eudebug_vm_bind_execute(struct xe_vm *vm,
+				struct xe_vma_ops *ops)
+{
+	struct xe_eudebug *d;
+	struct xe_vma_op *op;
+	u64 bind_seqno = 0;
+	u32 num_ops;
+	int err;
+
+	if (!xe_vm_in_fault_mode(vm))
+		return;
+
+	d = xe_eudebug_get(vm->xef);
+	if (!d)
+		return;
+
+	num_ops = 0;
+	list_for_each_entry(op, &ops->list, link) {
+		u32 flags;
+
+		if (bind_op_debug_data(op, &flags))
+			num_ops++;
+	}
+
+	lockdep_assert_held(&vm->lock);
+
+	if (!num_ops) {
+		xe_eudebug_put(d);
+		return;
+	}
+
+	err = vm_bind_event(d, vm, 0,
+			    num_ops, &bind_seqno);
+	if (err)
+		goto out_err;
+
+	list_for_each_entry(op, &ops->list, link) {
+		const struct xe_debug_data *dd;
+		u32 flags;
+
+		dd = bind_op_debug_data(op, &flags);
+		if (!dd)
+			continue;
+
+		err = vm_bind_op_event(d, flags, bind_seqno, dd);
+		if (err)
+			goto out_err;
+	}
+
+out_err:
+	/*
+	 * -ENOENT is vm_bind_event() not finding the vm: a racing
+	 * DRM_XE_VM_DESTROY has already removed it and told the debugger, so
+	 * there is nothing left to report the bind against.
+	 */
+	if (err && err != -ENOENT)
+		xe_eudebug_disconnect_async(d, err);
+
+	xe_eudebug_put(d);
+}
+
+static int vm_discover_binds(struct xe_eudebug *d, struct xe_vm *vm,
+			     unsigned int *ops_count)
+{
+	struct xe_debug_data *dd;
+	struct list_head *pos;
+	unsigned int count;
+	u64 ref_seqno;
+	int err;
+
+	/*
+	 * Only fault mode vms are announced to the debugger, so only those
+	 * have a handle to reference here. Nothing stops a client adding
+	 * debug data to another vm, and without this the bind event below
+	 * would fail to resolve the vm and take down the whole discovery.
+	 * Matches xe_eudebug_vm_bind_execute().
+	 */
+	if (!xe_vm_in_fault_mode(vm))
+		return 0;
+
+	/*
+	 * Walked without vm->debug_data.lock. The caller holds the target's
+	 * eudebug.ioctl_lock for write, and everything that adds to or
+	 * removes from this list runs under DRM_XE_VM_BIND, which takes that
+	 * same rwsem for read, so the list cannot change under us here.
+	 */
+	if (list_empty(&vm->debug_data.list))
+		return 0;
+
+	count = 0;
+	list_for_each(pos, &vm->debug_data.list)
+		count++;
+
+	ref_seqno = 0;
+	err = vm_bind_event(d, vm, 0, count, &ref_seqno);
+	if (err) {
+		eu_dbg(d, "vm_bind_event error %d\n", err);
+		goto out_err;
+	}
+
+	list_for_each_entry(dd, &vm->debug_data.list, link) {
+		err = vm_bind_op_event(d, DRM_XE_EUDEBUG_EVENT_CREATE, ref_seqno, dd);
+		if (err) {
+			eu_dbg(d, "vm_bind_op_event error %d\n", err);
+			goto out_err;
+		}
+	}
+
+	*ops_count += count;
+
+	return 0;
+
+out_err:
+	/*
+	 * The event helpers leave the disconnect to their caller. Do it before
+	 * discovery lets the target's ioctls in again, as the other discovery
+	 * events do.
+	 */
+	xe_eudebug_disconnect(d, err);
+
+	return err;
+}
+
 /*
  * All the relevant ioctls that manipulate the xe_file resources eudebug
  * cares about are gated behind down_read(&xef->eudebug.ioctl_lock). The
@@ -1072,7 +1359,7 @@ static int discover_client(struct xe_eudebug *d, struct xe_file *xef)
 	struct xe_exec_queue *q;
 	struct xe_vm *vm;
 	unsigned long i;
-	unsigned int vm_count = 0, eq_count = 0;
+	unsigned int vm_count = 0, eq_count = 0, ops_count = 0;
 	int err = 0;
 
 	lockdep_assert_held_write(&xef->eudebug.ioctl_lock);
@@ -1089,6 +1376,10 @@ static int discover_client(struct xe_eudebug *d, struct xe_file *xef)
 		if (err)
 			goto out;
 		vm_count++;
+
+		err = vm_discover_binds(d, vm, &ops_count);
+		if (err)
+			goto out;
 	}
 
 	xa_for_each(&xef->exec_queue.xa, i, q) {
@@ -1103,9 +1394,9 @@ static int discover_client(struct xe_eudebug *d, struct xe_file *xef)
 	}
 
 out:
-	if (vm_count || eq_count)
-		eu_dbg(d, "Discovery found %u vms, %u exec_queues",
-		       vm_count, eq_count);
+	if (vm_count || eq_count || ops_count)
+		eu_dbg(d, "Discovery found %u vms, %u exec_queues, %u bind_ops",
+		       vm_count, eq_count, ops_count);
 
 	eu_dbg(d, "Discovery end for %llu: %d", d->session, err);
 
@@ -1132,7 +1423,8 @@ static int add_debugger(struct xe_device *xe, struct xe_eudebug *d,
 		d->target.xef = xe_file_get(xef);
 	d->target.pid = xef->pid;
 	kref_get(&d->ref);
-	xef->eudebug.debugger = d;
+	scoped_guard(spinlock, &xef->eudebug.lock)
+		xef->eudebug.debugger = d;
 
 	xe->eudebug.attached++;
 
@@ -1203,6 +1495,14 @@ static int xe_eudebug_release(struct inode *inode, struct file *file)
 {
 	struct xe_eudebug *d = file->private_data;
 	struct drm_device *drm = &d->xe->drm;
+
+	/*
+	 * Let a pending disconnect record the error that broke the session.
+	 * One queued after this flush finds the session already detached; it
+	 * holds its own reference on d, and the final drm_dev_put() drains
+	 * eudebug.wq before eudebug.lock is destroyed or xe is freed.
+	 */
+	flush_work(&d->disconnect_work);
 
 	xe_eudebug_disconnect(d, 0);
 	xe_eudebug_put(d);
@@ -1433,17 +1733,25 @@ static const struct file_operations fops = {
 /*
  * Tell lockdep up front where the lock sits, so that a violation is
  * reported on the first run rather than once both paths have been seen.
- * Reclaim never takes it, so allocating under it is fine.
+ * It is taken under the vm reservation of a vm bind, and mmap_lock ranks
+ * above dma_resv, so touching user memory under it is caught. Reclaim
+ * never takes it, so allocating under it is fine.
  */
 static void xe_eudebug_lock_prime(struct xe_eudebug *d)
 {
+	struct dma_resv resv;
+
 	if (!IS_ENABLED(CONFIG_LOCKDEP))
 		return;
 
+	dma_resv_init(&resv);
+	dma_resv_lock(&resv, NULL);
 	mutex_lock(&d->lock);
 	fs_reclaim_acquire(GFP_KERNEL);
 	fs_reclaim_release(GFP_KERNEL);
 	mutex_unlock(&d->lock);
+	dma_resv_unlock(&resv);
+	dma_resv_fini(&resv);
 }
 
 static int
@@ -1478,6 +1786,8 @@ xe_eudebug_connect(struct xe_device *xe,
 	mutex_init(&d->lock);
 	xe_eudebug_lock_prime(d);
 	init_waitqueue_head(&d->events.write_done);
+
+	INIT_WORK(&d->disconnect_work, disconnect_work_fn);
 
 	err = xe_eudebug_resources_init(d);
 	if (XE_IOCTL_DBG(xe, err)) {
@@ -1655,6 +1965,7 @@ void xe_eudebug_init_early(struct xe_device *xe)
 void xe_eudebug_init(struct xe_device *xe)
 {
 	struct drm_device *dev = &xe->drm;
+	struct workqueue_struct *wq;
 	int err;
 
 	/* early init failed */
@@ -1665,6 +1976,17 @@ void xe_eudebug_init(struct xe_device *xe)
 		drm_dbg(&xe->drm, "eudebug not available in SR-IOV VF mode\n");
 		goto out_not_supported;
 	}
+
+	wq = alloc_workqueue("xe-eudebug", WQ_UNBOUND, 0);
+	if (!wq) {
+		err = -ENOMEM;
+		goto out_err;
+	}
+
+	err = drmm_add_action_or_reset(dev, __drmm_workqueue_release, wq);
+	if (err)
+		goto out_err;
+	xe->eudebug.wq = wq;
 
 	err = devm_add_action_or_reset(dev->dev, xe_eudebug_sysfs_fini, xe);
 	if (err)

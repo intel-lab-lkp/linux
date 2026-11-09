@@ -12,6 +12,7 @@
 #include <linux/rhashtable.h>
 #include <linux/sizes.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 
 #include <uapi/drm/xe_drm_eudebug.h>
@@ -31,7 +32,7 @@ enum xe_eudebug_cap_state {
 	XE_EUDEBUG_CAP_ENABLED,
 };
 
-#define XE_EUDEBUG_MAX_EVENT_TYPE DRM_XE_EUDEBUG_EVENT_EXEC_QUEUE
+#define XE_EUDEBUG_MAX_EVENT_TYPE DRM_XE_EUDEBUG_EVENT_VM_BIND_OP_DEBUG_DATA
 
 /**
  * struct xe_eudebug_handle - eudebug resource handle
@@ -110,6 +111,15 @@ struct xe_eudebug {
 
 	/** @session: session number for this connection (for logs) */
 	u64 session;
+
+	/**
+	 * @disconnect_work: detaches the session for a producer that cannot
+	 * take xe->eudebug.lock, see xe_eudebug_disconnect_async()
+	 */
+	struct work_struct disconnect_work;
+
+	/** @disconnect_err: error @disconnect_work detaches with, first one wins */
+	int disconnect_err;
 
 	/** @events: kfifo queue of to-be-delivered events */
 	struct {
