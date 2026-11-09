@@ -823,6 +823,13 @@ int xe_guc_init(struct xe_guc *guc)
 		return 0;
 	}
 
+	if (IS_ENABLED(CONFIG_DRM_XE_EUDEBUG) && XE_GT_WA(gt, 14022766366) &&
+	    !xe_guc_has_debug_contexts(guc))
+		xe_gt_info(gt, "eudebug needs GuC version %u.%u.%u or greater\n",
+			   XE_GUC_VER_DEBUG_CONTEXTS_MAJOR,
+			   XE_GUC_VER_DEBUG_CONTEXTS_MINOR,
+			   XE_GUC_VER_DEBUG_CONTEXTS_PATCH);
+
 	ret = xe_guc_log_init(&guc->log);
 	if (ret)
 		goto out;
@@ -1957,6 +1964,14 @@ u16 xe_hwe_guc_logical_instance(struct xe_hw_engine *hwe)
 	}
 
 	return hwe->logical_instance;
+}
+
+bool xe_guc_has_debug_contexts(struct xe_guc *guc)
+{
+	return GUC_FIRMWARE_VER_AT_LEAST(guc,
+					 XE_GUC_VER_DEBUG_CONTEXTS_MAJOR,
+					 XE_GUC_VER_DEBUG_CONTEXTS_MINOR,
+					 XE_GUC_VER_DEBUG_CONTEXTS_PATCH);
 }
 
 #if IS_ENABLED(CONFIG_DRM_XE_KUNIT_TEST)

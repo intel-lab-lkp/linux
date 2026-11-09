@@ -1404,8 +1404,9 @@ struct drm_xe_vm_get_property {
  *    %DRM_XE_VM_CREATE_FLAG_FAULT_MODE,
  *    not combined with %DRM_XE_EXEC_QUEUE_SET_PROPERTY_PXP_TYPE or
  *    %DRM_XE_EXEC_QUEUE_SET_PROPERTY_MULTI_GROUP. Fails with
- *    -EOPNOTSUPP if the kernel is built without CONFIG_DRM_XE_EUDEBUG,
- *    and with -EPERM if eudebug is not enabled through sysfs.
+ *    -EOPNOTSUPP if the kernel is built without CONFIG_DRM_XE_EUDEBUG
+ *    or the GuC does not support debug contexts, and with -EPERM if
+ *    eudebug is not enabled through sysfs.
  *
  * The example below shows how to use &struct drm_xe_exec_queue_create to create
  * a simple exec_queue (no parallel submission) of class
