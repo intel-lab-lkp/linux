@@ -1392,6 +1392,14 @@ static void anfc_reset(struct arasan_nfc *nfc)
 	nfc->cur_cs = -1;
 }
 
+static void anfc_put_cs(struct arasan_nfc *nfc)
+{
+	int i;
+
+	for (i = 0; i < nfc->ncs; i++)
+		gpiod_put(nfc->cs_array[i]);
+}
+
 static int anfc_parse_cs(struct arasan_nfc *nfc)
 {
 	int ret;
@@ -1413,6 +1421,8 @@ static int anfc_parse_cs(struct arasan_nfc *nfc)
 		if (nfc->ncs > 2 && !nfc->cs_array[0] && !nfc->cs_array[1]) {
 			dev_err(nfc->dev,
 				"Assign a single native CS when using GPIOs\n");
+			anfc_put_cs(nfc);
+
 			return -EINVAL;
 		}
 
@@ -1469,23 +1479,23 @@ static int anfc_probe(struct platform_device *pdev)
 
 	ret = anfc_chips_init(nfc);
 	if (ret)
-		return ret;
+		goto err_put_cs;
 
 	platform_set_drvdata(pdev, nfc);
 
 	return 0;
+
+err_put_cs:
+	anfc_put_cs(nfc);
+
+	return ret;
 }
 
 static void anfc_remove(struct platform_device *pdev)
 {
-	int i;
 	struct arasan_nfc *nfc = platform_get_drvdata(pdev);
 
-	for (i = 0; i < nfc->ncs; i++) {
-		if (nfc->cs_array[i]) {
-			gpiod_put(nfc->cs_array[i]);
-		}
-	}
+	anfc_put_cs(nfc);
 
 	anfc_chips_cleanup(nfc);
 }
