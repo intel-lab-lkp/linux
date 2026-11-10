@@ -113,6 +113,9 @@ static int panthor_pwr_reset(struct panthor_device *ptdev, u32 reset_cmd)
 		if (reset_pending(ptdev)) {
 			drm_WARN(&ptdev->base, 1, "Reset already pending");
 		} else {
+			if (!panthor_aw_has_gpu_access(ptdev))
+				return 0;
+
 			ptdev->pwr->pending_reqs |= PWR_IRQ_RESET_COMPLETED;
 			gpu_write(pwr->irq.iomem, INT_CLEAR, PWR_IRQ_RESET_COMPLETED);
 			panthor_pwr_write_command(ptdev, reset_cmd, 0);
@@ -621,6 +624,10 @@ void panthor_pwr_resume(struct panthor_device *ptdev)
 {
 	if (!ptdev->pwr)
 		return;
+
+	/* clear any pending resets on resume to prevent blocking future resets */
+	scoped_guard(spinlock_irqsave, &ptdev->pwr->reqs_lock)
+		ptdev->pwr->pending_reqs &= ~PWR_IRQ_RESET_COMPLETED;
 
 	panthor_irq_resume(&ptdev->pwr->irq);
 }

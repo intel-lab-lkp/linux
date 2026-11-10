@@ -24,6 +24,9 @@ enum panthor_aw_state {
 	/** @PANTHOR_AW_STATE_GPU_GRANTED: AW is granted GPU access. */
 	PANTHOR_AW_STATE_GPU_GRANTED,
 
+	/** @PANTHOR_AW_STATE_RESET_ACTIVE: AW is being reset. */
+	PANTHOR_AW_STATE_RESET_ACTIVE,
+
 	/** @PANTHOR_AW_STATE_YIELDING: Stopped GPU access, pending close. */
 	PANTHOR_AW_STATE_YIELDING,
 
@@ -46,5 +49,9 @@ int panthor_aw_wait_transition_complete(struct panthor_device *ptdev);
 int panthor_aw_ensure_gpu_access(struct panthor_device *ptdev);
 
 bool panthor_aw_has_gpu_access(struct panthor_device *ptdev);
+
+int panthor_aw_pre_reset(struct panthor_device *ptdev);
+
+void panthor_aw_post_reset(struct panthor_device *ptdev);
 
 #endif

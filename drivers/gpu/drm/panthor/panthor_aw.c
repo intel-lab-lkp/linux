@@ -275,6 +275,9 @@ static void panthor_aw_handle_window_closed(struct panthor_aw *aw)
 		return;
 
 	switch (atomic_read(&aw->state)) {
+	case PANTHOR_AW_STATE_RESET_ACTIVE:
+		/* Ignore this WINDOW_CLOSED as part of reset operation. */
+		return;
 	case PANTHOR_AW_STATE_GPU_GRANTED:
 		panthor_aw_schedule_post_yield_work(aw);
 		break;
@@ -302,6 +305,9 @@ static void panthor_aw_handle_window_opened(struct panthor_aw *aw)
 		return;
 
 	switch (atomic_read(&aw->state)) {
+	case PANTHOR_AW_STATE_RESET_ACTIVE:
+		/* Ignore this WINDOW_OPENED as part of reset operation. */
+		return;
 	case PANTHOR_AW_STATE_GPU_GRANTED:
 	case PANTHOR_AW_STATE_SUSPEND_PENDING:
 	case PANTHOR_AW_STATE_INIT:
@@ -388,6 +394,7 @@ again:
 		switch (state) {
 		case PANTHOR_AW_STATE_GPU_GRANTED:
 			return 0;
+		case PANTHOR_AW_STATE_RESET_ACTIVE:
 		case PANTHOR_AW_STATE_SUSPEND_PENDING:
 			return -EAGAIN;
 		case PANTHOR_AW_STATE_INIT:
@@ -637,5 +644,46 @@ bool panthor_aw_has_gpu_access(struct panthor_device *ptdev)
 	if (!ptdev->aw)
 		return true;
 
-	return (atomic_read(&ptdev->aw->state) == PANTHOR_AW_STATE_GPU_GRANTED);
+	switch (atomic_read(&ptdev->aw->state)) {
+	case PANTHOR_AW_STATE_GPU_GRANTED:
+		return true;
+	case PANTHOR_AW_STATE_RESET_ACTIVE:
+		return panthor_aw_is_open(ptdev->aw);
+	default:
+		break;
+	}
+
+	return false;
+}
+
+int panthor_aw_pre_reset(struct panthor_device *ptdev)
+{
+	struct panthor_aw *aw = ptdev->aw;
+
+	if (!aw)
+		return 0;
+
+	guard(spinlock_irqsave)(&aw->lock);
+
+	if (!panthor_aw_state_try_set(ptdev->aw, PANTHOR_AW_STATE_GPU_GRANTED,
+				      PANTHOR_AW_STATE_RESET_ACTIVE))
+		return -EAGAIN;
+
+	return 0;
+}
+
+void panthor_aw_post_reset(struct panthor_device *ptdev)
+{
+	struct panthor_aw *aw = ptdev->aw;
+
+	if (!aw)
+		return;
+
+	guard(spinlock_irqsave)(&aw->lock);
+
+	panthor_aw_state_try_set(aw, PANTHOR_AW_STATE_RESET_ACTIVE,
+				 PANTHOR_AW_STATE_GPU_GRANTED);
+
+	if (!panthor_aw_is_open(aw))
+		panthor_aw_schedule_post_yield_work(aw);
 }
