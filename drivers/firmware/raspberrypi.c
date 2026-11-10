@@ -85,6 +85,8 @@ rpi_firmware_transaction(struct rpi_firmware *fw, u32 chan, u32 data)
  * don't need to be supplied, just the actual tags for your operation.
  * See struct rpi_firmware_property_tag_header for the per-tag
  * structure.
+ *
+ * Return: 0 on success, or a negative error code on failure.
  */
 int rpi_firmware_property_list(struct rpi_firmware *fw,
 			       void *data, size_t tag_size)
@@ -148,6 +150,8 @@ EXPORT_SYMBOL_GPL(rpi_firmware_property_list);
  * This is a convenience wrapper around
  * rpi_firmware_property_list() to avoid some of the
  * boilerplate in property calls.
+ *
+ * Return: 0 on success, or a negative error code on failure.
  */
 int rpi_firmware_property(struct rpi_firmware *fw,
 			  u32 tag, void *tag_data, size_t buf_size)
@@ -373,7 +377,8 @@ EXPORT_SYMBOL_GPL(rpi_firmware_find_node);
  *
  * The reference to rpi_firmware has to be released with rpi_firmware_put().
  *
- * Returns NULL is the firmware device is not ready.
+ * Return: pointer to the rpi_firmware structure, or NULL if the firmware
+ * device is not ready.
  */
 struct rpi_firmware *rpi_firmware_get(struct device_node *firmware_node)
 {
@@ -405,7 +410,8 @@ EXPORT_SYMBOL_GPL(rpi_firmware_get);
  * @dev:              The firmware device structure
  * @firmware_node:    Pointer to the firmware Device Tree node.
  *
- * Returns NULL is the firmware device is not ready.
+ * Return: pointer to the rpi_firmware structure, or NULL if the firmware
+ * device is not ready or the release action could not be registered.
  */
 struct rpi_firmware *devm_rpi_firmware_get(struct device *dev,
 					   struct device_node *firmware_node)
