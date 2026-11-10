@@ -713,12 +713,13 @@ static int nmk_i2c_xfer_one(struct nmk_i2c_dev *priv, u16 flags)
 static int nmk_i2c_xfer(struct i2c_adapter *i2c_adap,
 		struct i2c_msg msgs[], int num_msgs)
 {
-	int status = 0;
-	int i;
+	int status, i;
 	struct nmk_i2c_dev *priv = i2c_get_adapdata(i2c_adap);
 	int j;
 
-	pm_runtime_get_sync(&priv->adev->dev);
+	status = pm_runtime_resume_and_get(&priv->adev->dev);
+	if (status)
+		return status;
 
 	/* Attempt three times to send the message queue */
 	for (j = 0; j < 3; j++) {
