@@ -38,12 +38,20 @@ properties:
 
   "#clock-cells":
     const: 0
+    deprecated: true
+    description:
+      The LTDC pixel clock multiplexer is described by the clock-controller
+      sub-node.
 
   "#address-cells":
     const: 1
 
   "#size-cells":
     const: 1
+
+  clock-controller:
+    type: object
+    $ref: /schemas/clock/st,stm32mp25-syscfg-clk.yaml#
 
 patternProperties:
   "^phy@2[48]00$":
@@ -78,8 +86,8 @@ allOf:
     then:
       required:
         - "#address-cells"
-        - "#clock-cells"
         - "#size-cells"
+        - clock-controller
         - phy@2400
         - phy@2800
     else:
@@ -87,6 +95,7 @@ allOf:
         '#address-cells': false
         '#clock-cells': false
         '#size-cells': false
+        clock-controller: false
         phy@2400: false
         phy@2800: false
 
