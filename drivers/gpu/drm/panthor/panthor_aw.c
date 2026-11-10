@@ -81,6 +81,9 @@ struct panthor_aw {
 
 	/** @msg_retry_work: Work to resend messages */
 	struct work_struct msg_retry_work;
+
+	/** @post_yield_work: Work to yield the GPU */
+	struct work_struct post_yield_work;
 };
 
 static bool panthor_aw_is_open(struct panthor_aw *aw)
@@ -112,6 +115,66 @@ static int panthor_aw_state_wait(struct panthor_aw *aw,
 				 enum panthor_aw_state target, u32 timeout_ms)
 {
 	return panthor_aw_wait_cond(aw, atomic_read(&aw->state) == target, timeout_ms);
+}
+
+static int panthor_aw_state_wait_transition(struct panthor_aw *aw, u32 timeout_ms)
+{
+	return panthor_aw_wait_cond(
+		aw,
+		(atomic_read(&aw->state) == PANTHOR_AW_STATE_READY ||
+		 atomic_read(&aw->state) == PANTHOR_AW_STATE_GPU_GRANTED),
+		timeout_ms);
+}
+
+static void panthor_aw_post_yield_work(struct work_struct *work)
+{
+	struct panthor_aw *aw =
+		container_of(work, struct panthor_aw, post_yield_work);
+	struct panthor_device *ptdev = aw->ptdev;
+	struct device *dev = ptdev->base.dev;
+	int ret;
+
+	scoped_guard(spinlock_irqsave, &aw->lock) {
+		/* Something else has progressed the state to READY. */
+		if (atomic_read(&aw->state) != PANTHOR_AW_STATE_SUSPEND_PENDING)
+			return;
+	}
+
+	/*
+	 * Ensure in-progress resume is completed and prevent future RPM suspend
+	 * to keep the clocks turned on when accessing HW registers.
+	 */
+	pm_runtime_get_noresume(dev);
+	pm_runtime_barrier(dev);
+
+	ret = panthor_device_suspend_hw_components(ptdev);
+	if (ret)
+		dev_warn(dev, "Failed to suspend hardware components.");
+
+	scoped_guard(spinlock_irqsave, &aw->lock)
+		panthor_aw_state_set(aw, PANTHOR_AW_STATE_READY);
+
+	/*
+	 * schedule an immediate tick to re-evaluate if there is any additional
+	 * work. This will request access to the GPU again and if the driver has
+	 * gone idle, it will yield GPU access via the runtime suspend path.
+	 */
+	panthor_sched_resume(ptdev);
+
+	pm_runtime_put_autosuspend(dev);
+}
+
+static bool panthor_aw_schedule_post_yield_work(struct panthor_aw *aw)
+{
+	lockdep_assert_held(&aw->lock);
+
+	if (panthor_aw_state_try_set(aw, PANTHOR_AW_STATE_GPU_GRANTED,
+				     PANTHOR_AW_STATE_SUSPEND_PENDING)) {
+		queue_work(aw->wq, &aw->post_yield_work);
+		return true;
+	}
+
+	return false;
 }
 
 static void panthor_aw_msg_retry_work(struct work_struct *work)
@@ -213,7 +276,7 @@ static void panthor_aw_handle_window_closed(struct panthor_aw *aw)
 
 	switch (atomic_read(&aw->state)) {
 	case PANTHOR_AW_STATE_GPU_GRANTED:
-		/* TODO: schedule cleanup */
+		panthor_aw_schedule_post_yield_work(aw);
 		break;
 	case PANTHOR_AW_STATE_GPU_REQUEST:
 		/*
@@ -416,6 +479,7 @@ int panthor_aw_init(struct panthor_device *ptdev)
 	aw->iomem = ptdev->iomem;
 
 	INIT_WORK(&aw->msg_retry_work, panthor_aw_msg_retry_work);
+	INIT_WORK(&aw->post_yield_work, panthor_aw_post_yield_work);
 
 	init_waitqueue_head(&aw->waitqueue);
 	spin_lock_init(&aw->lock);
@@ -443,6 +507,16 @@ int panthor_aw_init(struct panthor_device *ptdev)
 	return ret;
 }
 
+void panthor_aw_cancel(struct panthor_device *ptdev)
+{
+	struct panthor_aw *aw = ptdev->aw;
+
+	if (!aw)
+		return;
+
+	disable_work_sync(&aw->post_yield_work);
+}
+
 void panthor_aw_unplug(struct panthor_device *ptdev)
 {
 	struct panthor_aw *aw = ptdev->aw;
@@ -456,6 +530,7 @@ void panthor_aw_unplug(struct panthor_device *ptdev)
 	}
 
 	disable_work_sync(&aw->msg_retry_work);
+	panthor_aw_cancel(ptdev);
 }
 
 int panthor_aw_resume(struct panthor_device *ptdev)
@@ -463,21 +538,41 @@ int panthor_aw_resume(struct panthor_device *ptdev)
 	struct panthor_aw *aw = ptdev->aw;
 	int ret;
 
+	/* resume hw components directly if AW is not supported */
 	if (!aw)
-		return 0;
+		return panthor_device_resume_hw_components(ptdev);
 
 	panthor_aw_irq_resume(&aw->irq);
 
+again:
 	ret = panthor_aw_request(aw);
+	if (ret)
+		goto err_out;
+
+	ret = panthor_device_resume_hw_components(ptdev);
 	if (ret) {
-		drm_warn(&ptdev->base, "Timedout waiting for GPU to be granted");
+		/* Yield GPU access if HW components failed to resume */
+		__panthor_aw_suspend(aw);
 		goto err_out;
 	}
 
-	return 0;
+	switch (atomic_read(&aw->state)) {
+	case PANTHOR_AW_STATE_SUSPEND_PENDING:
+		/*
+		 * WINDOW_CLOSED won the race. Suspend components before the
+		 * caller can disable clocks. post_yield_work will transition
+		 * state to READY after this PM transition completes.
+		 */
+		panthor_device_suspend_hw_components(ptdev);
+		ret = -EAGAIN;
+		break;
+	case PANTHOR_AW_STATE_GPU_GRANTED:
+		return 0;
+	default:
+		goto again;
+	}
 
 err_out:
-	panthor_aw_irq_suspend(&aw->irq);
 	return ret;
 }
 
@@ -488,11 +583,50 @@ int panthor_aw_suspend(struct panthor_device *ptdev)
 
 	/* suspend hw components directly if AW is not supported */
 	if (!aw)
-		return 0;
+		return panthor_device_suspend_hw_components(ptdev);
+
+	ret = panthor_device_suspend_hw_components(ptdev);
+	if (ret)
+		goto out_irq_suspend;
 
 	ret = __panthor_aw_suspend(aw);
 
+out_irq_suspend:
 	panthor_aw_irq_suspend(&aw->irq);
 
 	return ret;
+}
+
+int panthor_aw_wait_transition_complete(struct panthor_device *ptdev)
+{
+	/*
+	 * This is only called from panthor_device_resume_and_get. If the error
+	 * condition with which this is called changes in the future, the return
+	 * value needs reconsidering.
+	 */
+	if (!ptdev->aw)
+		return -EAGAIN;
+
+	return panthor_aw_state_wait_transition(
+		ptdev->aw, PANTHOR_AW_STATE_TRANSITION_TIMEOUT_MS);
+}
+
+int panthor_aw_ensure_gpu_access(struct panthor_device *ptdev)
+{
+	int ret;
+
+	if (!ptdev->aw)
+		return 0;
+
+again:
+	ret = panthor_aw_resume(ptdev);
+	if (ret != -EAGAIN)
+		return ret;
+
+	ret = panthor_aw_state_wait_transition(
+		ptdev->aw, PANTHOR_AW_STATE_TRANSITION_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	goto again;
 }

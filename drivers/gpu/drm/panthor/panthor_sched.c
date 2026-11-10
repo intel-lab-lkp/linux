@@ -2889,6 +2889,9 @@ void panthor_sched_prepare_for_vm_destruction(struct panthor_device *ptdev)
 
 void panthor_sched_resume(struct panthor_device *ptdev)
 {
+	if (!ptdev->scheduler)
+		return;
+
 	/* Force a tick to re-evaluate after a resume. */
 	sched_queue_delayed_work(ptdev->scheduler, tick, 0);
 }
