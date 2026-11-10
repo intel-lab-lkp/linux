@@ -643,6 +643,7 @@ void __i2c_dw_disable(struct dw_i2c_dev *dev)
 	if (dev->mode == DW_IC_SLAVE && (ic_stats & DW_IC_STATUS_SLAVE_ACTIVITY))
 		abort_needed = true;
 
+retry:
 	if (abort_needed) {
 		if (!(enable & DW_IC_ENABLE_ENABLE)) {
 			regmap_write(dev->map, DW_IC_ENABLE, DW_IC_ENABLE_ENABLE);
@@ -683,6 +684,19 @@ void __i2c_dw_disable(struct dw_i2c_dev *dev)
 		 */
 		usleep_range(25, 250);
 	} while (timeout--);
+
+	/*
+	 * Without IC_STAT_FOR_CLK_STRETCH the hold status bits above don't
+	 * exist, so a stuck master is only noticed here.
+	 */
+	regmap_read(dev->map, DW_IC_STATUS, &ic_stats);
+	if (!abort_needed && (ic_stats & DW_IC_STATUS_MASTER_ACTIVITY)) {
+		dev_warn(dev->dev, "controller stuck active, aborting\n");
+		regmap_read(dev->map, DW_IC_ENABLE, &enable);
+		abort_needed = true;
+		timeout = 100;
+		goto retry;
+	}
 
 	dev_warn(dev->dev, "timeout in disabling adapter\n");
 }
@@ -764,6 +778,11 @@ int i2c_dw_wait_bus_not_busy(struct dw_i2c_dev *dev)
 		i2c_recover_bus(&dev->adapter);
 
 		regmap_read(dev->map, DW_IC_STATUS, &status);
+		if (status & DW_IC_STATUS_MASTER_ACTIVITY) {
+			/* Disabling aborts a master stuck on the bus */
+			__i2c_dw_disable(dev);
+			regmap_read(dev->map, DW_IC_STATUS, &status);
+		}
 		if (!(status & DW_IC_STATUS_ACTIVITY))
 			ret = 0;
 	}
