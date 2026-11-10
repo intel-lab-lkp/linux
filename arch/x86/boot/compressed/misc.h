@@ -212,7 +212,6 @@ enum efi_type {
 #ifdef CONFIG_EFI
 /* helpers for early EFI config table access */
 enum efi_type efi_get_type(struct boot_params *bp);
-unsigned long efi_get_system_table(struct boot_params *bp);
 int efi_get_conf_table(struct boot_params *bp, unsigned long *cfg_tbl_pa,
 		       unsigned int *cfg_tbl_len);
 unsigned long efi_find_vendor_table(struct boot_params *bp,
@@ -223,11 +222,6 @@ unsigned long efi_find_vendor_table(struct boot_params *bp,
 static inline enum efi_type efi_get_type(struct boot_params *bp)
 {
 	return EFI_TYPE_NONE;
-}
-
-static inline unsigned long efi_get_system_table(struct boot_params *bp)
-{
-	return 0;
 }
 
 static inline int efi_get_conf_table(struct boot_params *bp,
