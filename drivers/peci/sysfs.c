@@ -60,8 +60,19 @@ static ssize_t remove_store(struct device *dev, struct device_attribute *attr,
 	if (ret)
 		return ret;
 
-	if (res && device_remove_file_self(dev, attr))
+	if (!res)
+		return count;
+
+	/*
+	 * device_remove_file_self() drops the sysfs active protection, after
+	 * which the device can be unregistered and freed, either by
+	 * peci_device_destroy() below or by a concurrent controller removal.
+	 * Hold a reference until we are done with it.
+	 */
+	get_device(dev);
+	if (device_remove_file_self(dev, attr))
 		peci_device_destroy(device);
+	put_device(dev);
 
 	return count;
 }
