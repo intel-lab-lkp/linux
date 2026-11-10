@@ -2511,8 +2511,8 @@ void audit_log_path_denied(int type, const char *operation)
 	audit_log_end(ab);
 }
 
-int audit_log_nf_skb(struct audit_buffer *ab,
-		     const struct sk_buff *skb, u8 nfproto)
+void audit_log_nf_skb(struct audit_buffer *ab,
+		      const struct sk_buff *skb, u8 nfproto)
 {
 	/* find the IP protocol in the case of NFPROTO_BRIDGE */
 	if (nfproto == NFPROTO_BRIDGE) {
@@ -2532,24 +2532,32 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 	case NFPROTO_IPV4: {
 		struct iphdr iph;
 		const struct iphdr *ih;
+		int thoff;
+		bool frag;
 
 		ih = skb_header_pointer(skb, skb_network_offset(skb),
 					sizeof(iph), &iph);
 		if (!ih)
-			return -ENOMEM;
+			goto unknown_proto;
+		if (ih->version != 4 || ih->ihl < 5)
+			goto unknown_proto;
+
+		thoff = skb_network_offset(skb) + ih->ihl * 4;
+		frag = ntohs(ih->frag_off) & IP_OFFSET;
+
+		audit_log_format(ab, " saddr=%pI4 daddr=%pI4 proto=%hhu",
+				 &ih->saddr, &ih->daddr, ih->protocol);
 
 		switch (ih->protocol) {
 		case IPPROTO_TCP: {
 			struct tcphdr _tcph;
 			const struct tcphdr *th;
 
-			th = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_tcph), &_tcph);
-			if (!th)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI4 daddr=%pI4 proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, ih->protocol,
+			th = skb_header_pointer(skb, thoff, sizeof(_tcph),
+						&_tcph);
+			if (frag || !th)
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(th->source), ntohs(th->dest));
 			break;
 		}
@@ -2558,13 +2566,11 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 			struct udphdr _udph;
 			const struct udphdr *uh;
 
-			uh = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_udph), &_udph);
-			if (!uh)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI4 daddr=%pI4 proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, ih->protocol,
+			uh = skb_header_pointer(skb, thoff, sizeof(_udph),
+						&_udph);
+			if (frag || !uh)
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(uh->source), ntohs(uh->dest));
 			break;
 		}
@@ -2572,19 +2578,14 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 			struct sctphdr _sctph;
 			const struct sctphdr *sh;
 
-			sh = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_sctph), &_sctph);
-			if (!sh)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI4 daddr=%pI4 proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, ih->protocol,
+			sh = skb_header_pointer(skb, thoff, sizeof(_sctph),
+						&_sctph);
+			if (frag || !sh)
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(sh->source), ntohs(sh->dest));
 			break;
 		}
-		default:
-			audit_log_format(ab, " saddr=%pI4 daddr=%pI4 proto=%hhu",
-					 &ih->saddr, &ih->daddr, ih->protocol);
 		}
 
 		break;
@@ -2594,28 +2595,36 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 		const struct ipv6hdr *ih;
 		u8 nexthdr;
 		__be16 frag_off;
+		int thoff;
 
 		ih = skb_header_pointer(skb, skb_network_offset(skb),
 					sizeof(iph), &iph);
 		if (!ih)
-			return -ENOMEM;
+			goto unknown_proto;
+		if (ih->version != 6)
+			goto unknown_proto;
 
 		nexthdr = ih->nexthdr;
-		ipv6_skip_exthdr(skb, skb_network_offset(skb) + sizeof(iph),
-				 &nexthdr, &frag_off);
+		thoff = ipv6_skip_exthdr(skb,
+					 skb_network_offset(skb) + sizeof(iph),
+					 &nexthdr, &frag_off);
+
+		audit_log_format(ab, " saddr=%pI6c daddr=%pI6c proto=%hhu",
+				 &ih->saddr, &ih->daddr, nexthdr);
+
+		if (thoff < 0)
+			break;
 
 		switch (nexthdr) {
 		case IPPROTO_TCP: {
 			struct tcphdr _tcph;
 			const struct tcphdr *th;
 
-			th = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_tcph), &_tcph);
+			th = skb_header_pointer(skb, thoff, sizeof(_tcph),
+						&_tcph);
 			if (!th)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI6c daddr=%pI6c proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, nexthdr,
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(th->source), ntohs(th->dest));
 			break;
 		}
@@ -2624,13 +2633,11 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 			struct udphdr _udph;
 			const struct udphdr *uh;
 
-			uh = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_udph), &_udph);
+			uh = skb_header_pointer(skb, thoff, sizeof(_udph),
+						&_udph);
 			if (!uh)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI6c daddr=%pI6c proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, nexthdr,
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(uh->source), ntohs(uh->dest));
 			break;
 		}
@@ -2638,19 +2645,14 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 			struct sctphdr _sctph;
 			const struct sctphdr *sh;
 
-			sh = skb_header_pointer(skb, skb_transport_offset(skb),
-						sizeof(_sctph), &_sctph);
+			sh = skb_header_pointer(skb, thoff, sizeof(_sctph),
+						&_sctph);
 			if (!sh)
-				return -ENOMEM;
-
-			audit_log_format(ab, " saddr=%pI6c daddr=%pI6c proto=%hhu sport=%hu dport=%hu",
-					 &ih->saddr, &ih->daddr, nexthdr,
+				goto unknown_ports;
+			audit_log_format(ab, " sport=%hu dport=%hu",
 					 ntohs(sh->source), ntohs(sh->dest));
 			break;
 		}
-		default:
-			audit_log_format(ab, " saddr=%pI6c daddr=%pI6c proto=%hhu",
-					 &ih->saddr, &ih->daddr, nexthdr);
 		}
 
 		break;
@@ -2659,11 +2661,15 @@ int audit_log_nf_skb(struct audit_buffer *ab,
 		goto unknown_proto;
 	}
 
-	return 0;
+	return;
+
+unknown_ports:
+	audit_log_format(ab, " sport=? dport=?");
+	return;
 
 unknown_proto:
-	audit_log_format(ab, " saddr=? daddr=? proto=?");
-	return -EPFNOSUPPORT;
+	audit_log_format(ab, " saddr=? daddr=? proto=-1");
+	return;
 }
 EXPORT_SYMBOL(audit_log_nf_skb);
 
