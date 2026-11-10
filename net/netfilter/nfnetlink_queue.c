@@ -395,10 +395,11 @@ static bool nfqnl_hook_exp_support(struct nf_hook_ops *ops)
 #endif
 
 /* caller must hold rcu read-side lock */
-static void nf_reinject(struct nf_queue_entry *entry, unsigned int verdict)
+static void nf_reinject(struct nf_queue_entry *entry,
+			const struct nf_hook_entries *hooks,
+			unsigned int verdict)
 {
 	const struct nf_hook_entry *hook_entry;
-	const struct nf_hook_entries *hooks;
 	struct sk_buff *skb = entry->skb;
 	bool old_in_nf_duplicate;
 	unsigned int i;
@@ -412,13 +413,6 @@ static void nf_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 	old_in_nf_duplicate = current->in_nf_duplicate;
 
 	current->in_nf_duplicate = entry->in_nf_duplicate;
-
-	hooks = nf_queue_hook_entries(entry);
-	if (!hooks) {
-		kfree_skb_reason(skb, SKB_DROP_REASON_NETFILTER_DROP);
-		nf_queue_entry_free(entry);
-		goto out;
-	}
 
 	hook_entry = nf_queue_hook_entry(hooks, entry);
 	if (!hook_entry) {
@@ -528,25 +522,39 @@ static bool nf_bridge_ports_valid(const struct nf_queue_entry *entry)
 	return true;
 }
 
-static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
+static void nfqnl_reinject(struct nf_queue_entry *entry,
+			   unsigned int verdict)
 {
+	unsigned int verdict_mask = verdict & NF_VERDICT_MASK;
+	const struct nf_hook_entries *hooks;
 	const struct nf_ct_hook *ct_hook;
+	struct nf_hook_ops **ops;
+	unsigned int i;
+
+	hooks = nf_queue_hook_entries(entry);
+	if (!hooks)
+		goto drop;
 
 	if (!nf_bridge_ports_valid(entry))
 		verdict = NF_DROP;
 
-	if (verdict == NF_ACCEPT ||
-	    verdict == NF_REPEAT ||
-	    verdict == NF_STOP) {
-		unsigned int ct_verdict = verdict;
+#if IS_ENABLED(CONFIG_NF_CONNTRACK)
+	if (verdict_mask == NF_ACCEPT ||
+	    verdict_mask == NF_REPEAT ||
+	    verdict_mask == NF_STOP) {
+		ops = nf_hook_entries_get_hook_ops(hooks);
+		if (!ops)
+			goto drop;
 
-		rcu_read_lock();
+		i = entry->hook_index;
+		if (i >= hooks->num_hook_entries)
+			goto drop;
+
 		ct_hook = rcu_dereference(nf_ct_hook);
-		if (ct_hook)
-			ct_verdict = ct_hook->update(entry->state.net, entry->skb);
-		rcu_read_unlock();
+		if (ct_hook && nfqnl_hook_exp_support(ops[i]))
+			verdict_mask = ct_hook->update(entry->state.net, entry->skb);
 
-		switch (ct_verdict & NF_VERDICT_MASK) {
+		switch (verdict_mask & NF_VERDICT_MASK) {
 		case NF_ACCEPT:
 			/* follow userspace verdict, could be REPEAT */
 			break;
@@ -554,12 +562,12 @@ static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 			nf_queue_entry_free(entry);
 			return;
 		default:
-			verdict = ct_verdict & NF_VERDICT_MASK;
+			verdict = verdict_mask & NF_VERDICT_MASK;
 			break;
 		}
 	}
-
-	if (verdict != NF_DROP && entry->nf_ct_is_unconfirmed) {
+#endif
+	if (verdict_mask != NF_DROP && entry->nf_ct_is_unconfirmed) {
 		/* If first queued segment was already reinjected then
 		 * there is a good chance the ct entry is now confirmed.
 		 *
@@ -575,8 +583,12 @@ static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 		if (nf_ct_drop_unconfirmed(entry, NULL))
 			verdict = NF_DROP;
 	}
+	nf_reinject(entry, hooks, verdict);
 
-	nf_reinject(entry, verdict);
+	return;
+drop:
+	kfree_skb_reason(entry->skb, SKB_DROP_REASON_NETFILTER_DROP);
+	nf_queue_entry_free(entry);
 }
 
 static void
