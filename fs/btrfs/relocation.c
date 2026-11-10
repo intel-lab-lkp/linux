@@ -5809,7 +5809,7 @@ int btrfs_reloc_clone_csums(struct btrfs_ordered_extent *ordered)
 	int ret;
 
 	if (unlikely(!csum_root)) {
-		btrfs_mark_ordered_extent_error(ordered);
+		btrfs_mark_ordered_extent_error(ordered, -EIO);
 		btrfs_err(fs_info,
 			  "missing csum root for extent at bytenr %llu",
 			  disk_bytenr);
@@ -5820,7 +5820,7 @@ int btrfs_reloc_clone_csums(struct btrfs_ordered_extent *ordered)
 				      disk_bytenr + ordered->num_bytes - 1,
 				      &list, false);
 	if (ret < 0) {
-		btrfs_mark_ordered_extent_error(ordered);
+		btrfs_mark_ordered_extent_error(ordered, ret);
 		return ret;
 	}
 

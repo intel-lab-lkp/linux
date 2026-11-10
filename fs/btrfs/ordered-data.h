@@ -225,7 +225,10 @@ bool btrfs_try_lock_ordered_range(struct btrfs_inode *inode, u64 start, u64 end,
 				  struct extent_state **cached_state);
 struct btrfs_ordered_extent *btrfs_split_ordered_extent(
 			struct btrfs_ordered_extent *ordered, u64 len);
-void btrfs_mark_ordered_extent_error(struct btrfs_ordered_extent *ordered);
+void btrfs_mark_ordered_extent_error(struct btrfs_ordered_extent *ordered,
+				     int error);
+void btrfs_ordered_extent_io_failed(struct btrfs_ordered_extent *ordered,
+				    int error);
 void btrfs_mark_ordered_extent_truncated(struct btrfs_ordered_extent *ordered,
 					 u64 truncate_len);
 int __init ordered_data_init(void);

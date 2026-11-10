@@ -352,10 +352,11 @@ void btrfs_add_ordered_sum(struct btrfs_ordered_extent *entry,
 	spin_unlock(&inode->ordered_tree_lock);
 }
 
-void btrfs_mark_ordered_extent_error(struct btrfs_ordered_extent *ordered)
+void btrfs_mark_ordered_extent_error(struct btrfs_ordered_extent *ordered,
+				     int error)
 {
 	if (!test_and_set_bit(BTRFS_ORDERED_IOERR, &ordered->flags))
-		mapping_set_error(ordered->inode->vfs_inode.i_mapping, -EIO);
+		mapping_set_error(ordered->inode->vfs_inode.i_mapping, error);
 }
 
 void btrfs_mark_ordered_extent_truncated(struct btrfs_ordered_extent *ordered,
@@ -399,7 +400,7 @@ static bool can_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 	}
 
 	if (!uptodate)
-		btrfs_mark_ordered_extent_error(ordered);
+		btrfs_mark_ordered_extent_error(ordered, -EIO);
 
 	if (ordered->bytes_left)
 		return false;
@@ -423,18 +424,19 @@ static void btrfs_queue_ordered_fn(struct btrfs_ordered_extent *ordered)
 	btrfs_queue_work(fs_info->endio_write_workers, &ordered->work);
 }
 
-void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
-				 u64 file_offset, u64 len, bool uptodate)
+/*
+ * Record that the IO of @ordered failed.
+ *
+ * Must be called before anything a fast fsync can wait on is signaled: the
+ * writeback bit of the folios for buffered IO, or BTRFS_ORDERED_IO_DONE for
+ * direct IO. Otherwise the fast fsync can miss the error.
+ */
+void btrfs_ordered_extent_io_failed(struct btrfs_ordered_extent *ordered,
+				    int error)
 {
 	struct btrfs_inode *inode = ordered->inode;
-	bool ret;
 
-	trace_btrfs_finish_ordered_extent(inode, file_offset, len, uptodate);
-
-	spin_lock(&inode->ordered_tree_lock);
-	ret = can_finish_ordered_extent(ordered, file_offset, len,
-					uptodate);
-	spin_unlock(&inode->ordered_tree_lock);
+	btrfs_mark_ordered_extent_error(ordered, error);
 
 	/*
 	 * If this is a COW write it means we created new extent maps for the
@@ -442,7 +444,7 @@ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 	 * before submitting a bio or during IO.
 	 *
 	 * We have marked the ordered extent with BTRFS_ORDERED_IOERR, and we
-	 * are queuing its completion below. During completion, at
+	 * will queue its completion. During completion, at
 	 * btrfs_finish_one_ordered(), we will drop the extent maps for the
 	 * unwritten extents.
 	 *
@@ -464,8 +466,26 @@ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 	 * Set a flag in the inode so that the next fast fsync will wait for
 	 * ordered extents to complete before starting to log.
 	 */
-	if (!uptodate && !test_bit(BTRFS_ORDERED_NOCOW, &ordered->flags))
+	if (!test_bit(BTRFS_ORDERED_NOCOW, &ordered->flags))
 		set_bit(BTRFS_INODE_COW_WRITE_ERROR, &inode->runtime_flags);
+}
+
+void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
+				 u64 file_offset, u64 len, bool uptodate)
+{
+	struct btrfs_inode *inode = ordered->inode;
+	bool ret;
+
+	trace_btrfs_finish_ordered_extent(inode, file_offset, len, uptodate);
+
+	/* Must be done before BTRFS_ORDERED_IO_DONE can be set below. */
+	if (!uptodate)
+		btrfs_ordered_extent_io_failed(ordered, -EIO);
+
+	spin_lock(&inode->ordered_tree_lock);
+	ret = can_finish_ordered_extent(ordered, file_offset, len,
+					uptodate);
+	spin_unlock(&inode->ordered_tree_lock);
 
 	if (ret)
 		btrfs_queue_ordered_fn(ordered);

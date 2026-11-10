@@ -3347,7 +3347,7 @@ out:
 		 * marking this ordered extent as failed.
 		 */
 		if (ret)
-			btrfs_mark_ordered_extent_error(ordered_extent);
+			btrfs_mark_ordered_extent_error(ordered_extent, ret);
 
 		/*
 		 * Drop extent maps for the part of the extent we didn't write.
