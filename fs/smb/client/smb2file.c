@@ -214,6 +214,19 @@ int smb2_open_file(const unsigned int xid, struct cifs_open_parms *oparms,
 		rc = SMB2_open(xid, oparms, smb2_path, &smb2_oplock, data, NULL, &err_iov,
 			       &err_buftype);
 	}
+	if (rc == -EINVAL && smb2_oplock != SMB2_OPLOCK_LEVEL_NONE &&
+	    !oparms->pending) {
+		cifs_dbg(FYI, "%s: invalid lease key, resending request without lease\n",
+			 __func__);
+		free_rsp_buf(err_buftype, err_iov.iov_base);
+		memset(&err_iov, 0, sizeof(err_iov));
+		err_buftype = CIFS_NO_BUFFER;
+		smb2_oplock = SMB2_OPLOCK_LEVEL_NONE;
+		oparms->reconnect = reconnect;
+		oparms->replay = false;
+		rc = SMB2_open(xid, oparms, smb2_path, &smb2_oplock,
+			       data, NULL, &err_iov, &err_buftype);
+	}
 	if (rc && data) {
 		struct smb2_hdr *hdr = err_iov.iov_base;
 
