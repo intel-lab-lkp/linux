@@ -1524,20 +1524,20 @@ void rtl8812ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	u8 u1rsvdpageloc[5] = { 0 };
 	u8 u1rsvdpageloc2[7] = { 0 };
 	bool b_dlok = false;
-	u8 *beacon;
+	struct ieee80211_hdr *beacon;
 	struct ieee80211_pspoll *p_pspoll;
-	u8 *nullfunc;
-	u8 *qosnull;
-	u8 *btqosnull;
-	u8 *arpresp;
+	struct ieee80211_hdr *nullfunc;
+	struct ieee80211_hdr *qosnull;
+	struct ieee80211_hdr *btqosnull;
+	struct ieee80211_hdr *arpresp;
 
 	/*---------------------------------------------------------
 	 *			(1) beacon
 	 *---------------------------------------------------------
 	 */
-	beacon = &reserved_page_packet_8812[BEACON_PG * 512];
-	SET_80211_HDR_ADDRESS2(beacon, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(beacon, mac->bssid);
+	beacon = (struct ieee80211_hdr *)&reserved_page_packet_8812[BEACON_PG * 512];
+	ether_addr_copy(beacon->addr2, mac->mac_addr);
+	ether_addr_copy(beacon->addr3, mac->bssid);
 
 	if (b_dl_finished) {
 		totalpacketlen = 512 - 40;
@@ -1558,10 +1558,10 @@ void rtl8812ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(3) null data
 	 *---------------------------------------------------------
 	 */
-	nullfunc = &reserved_page_packet_8812[NULL_PG * 512];
-	SET_80211_HDR_ADDRESS1(nullfunc, mac->bssid);
-	SET_80211_HDR_ADDRESS2(nullfunc, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(nullfunc, mac->bssid);
+	nullfunc = (struct ieee80211_hdr *)&reserved_page_packet_8812[NULL_PG * 512];
+	ether_addr_copy(nullfunc->addr1, mac->bssid);
+	ether_addr_copy(nullfunc->addr2, mac->mac_addr);
+	ether_addr_copy(nullfunc->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_NULL_DATA(u1rsvdpageloc, NULL_PG);
 
@@ -1569,10 +1569,10 @@ void rtl8812ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(4) Qos null data
 	 *----------------------------------------------------------
 	 */
-	qosnull = &reserved_page_packet_8812[QOSNULL_PG * 512];
-	SET_80211_HDR_ADDRESS1(qosnull, mac->bssid);
-	SET_80211_HDR_ADDRESS2(qosnull, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(qosnull, mac->bssid);
+	qosnull = (struct ieee80211_hdr *)&reserved_page_packet_8812[QOSNULL_PG * 512];
+	ether_addr_copy(qosnull->addr1, mac->bssid);
+	ether_addr_copy(qosnull->addr2, mac->mac_addr);
+	ether_addr_copy(qosnull->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_QOS_NULL_DATA(u1rsvdpageloc, QOSNULL_PG);
 
@@ -1580,10 +1580,10 @@ void rtl8812ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(5) BT Qos null data
 	 *----------------------------------------------------------
 	 */
-	btqosnull = &reserved_page_packet_8812[BT_QOSNULL_PG * 512];
-	SET_80211_HDR_ADDRESS1(btqosnull, mac->bssid);
-	SET_80211_HDR_ADDRESS2(btqosnull, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(btqosnull, mac->bssid);
+	btqosnull = (struct ieee80211_hdr *)&reserved_page_packet_8812[BT_QOSNULL_PG * 512];
+	ether_addr_copy(btqosnull->addr1, mac->bssid);
+	ether_addr_copy(btqosnull->addr2, mac->mac_addr);
+	ether_addr_copy(btqosnull->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_BT_QOS_NULL_DATA(u1rsvdpageloc, BT_QOSNULL_PG);
 
@@ -1595,10 +1595,10 @@ void rtl8812ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(6) ARP Resp
 	 *----------------------------------------------------------
 	 */
-	arpresp = &reserved_page_packet_8812[ARPRESP_PG * 512];
-	SET_80211_HDR_ADDRESS1(arpresp, mac->bssid);
-	SET_80211_HDR_ADDRESS2(arpresp, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(arpresp, mac->bssid);
+	arpresp = (struct ieee80211_hdr *)&reserved_page_packet_8812[ARPRESP_PG * 512];
+	ether_addr_copy(arpresp->addr1, mac->bssid);
+	ether_addr_copy(arpresp->addr2, mac->mac_addr);
+	ether_addr_copy(arpresp->addr3, mac->bssid);
 
 	SET_8821AE_H2CCMD_AOAC_RSVDPAGE_LOC_ARP_RSP(u1rsvdpageloc2, ARPRESP_PG);
 
@@ -1661,20 +1661,20 @@ void rtl8821ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	u8 u1rsvdpageloc[5] = { 0 };
 	u8 u1rsvdpageloc2[7] = { 0 };
 	bool b_dlok = false;
-	u8 *beacon;
+	struct ieee80211_hdr *beacon;
 	struct ieee80211_pspoll *p_pspoll;
-	u8 *nullfunc;
-	u8 *qosnull;
-	u8 *btqosnull;
-	u8 *arpresp;
+	struct ieee80211_hdr *nullfunc;
+	struct ieee80211_hdr *qosnull;
+	struct ieee80211_hdr *btqosnull;
+	struct ieee80211_hdr *arpresp;
 
 	/*---------------------------------------------------------
 	 *			(1) beacon
 	 *---------------------------------------------------------
 	 */
-	beacon = &reserved_page_packet_8821[BEACON_PG * 256];
-	SET_80211_HDR_ADDRESS2(beacon, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(beacon, mac->bssid);
+	beacon = (struct ieee80211_hdr *)&reserved_page_packet_8821[BEACON_PG * 256];
+	ether_addr_copy(beacon->addr2, mac->mac_addr);
+	ether_addr_copy(beacon->addr3, mac->bssid);
 
 	if (b_dl_finished) {
 		totalpacketlen = 256 - 40;
@@ -1695,10 +1695,10 @@ void rtl8821ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(3) null data
 	 *---------------------------------------------------------i
 	 */
-	nullfunc = &reserved_page_packet_8821[NULL_PG * 256];
-	SET_80211_HDR_ADDRESS1(nullfunc, mac->bssid);
-	SET_80211_HDR_ADDRESS2(nullfunc, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(nullfunc, mac->bssid);
+	nullfunc = (struct ieee80211_hdr *)&reserved_page_packet_8821[NULL_PG * 256];
+	ether_addr_copy(nullfunc->addr1, mac->bssid);
+	ether_addr_copy(nullfunc->addr2, mac->mac_addr);
+	ether_addr_copy(nullfunc->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_NULL_DATA(u1rsvdpageloc, NULL_PG);
 
@@ -1706,10 +1706,10 @@ void rtl8821ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(4) Qos null data
 	 *----------------------------------------------------------
 	 */
-	qosnull = &reserved_page_packet_8821[QOSNULL_PG * 256];
-	SET_80211_HDR_ADDRESS1(qosnull, mac->bssid);
-	SET_80211_HDR_ADDRESS2(qosnull, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(qosnull, mac->bssid);
+	qosnull = (struct ieee80211_hdr *)&reserved_page_packet_8821[QOSNULL_PG * 256];
+	ether_addr_copy(qosnull->addr1, mac->bssid);
+	ether_addr_copy(qosnull->addr2, mac->mac_addr);
+	ether_addr_copy(qosnull->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_QOS_NULL_DATA(u1rsvdpageloc, QOSNULL_PG);
 
@@ -1717,10 +1717,10 @@ void rtl8821ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(5) Qos null data
 	 *----------------------------------------------------------
 	 */
-	btqosnull = &reserved_page_packet_8821[BT_QOSNULL_PG * 256];
-	SET_80211_HDR_ADDRESS1(btqosnull, mac->bssid);
-	SET_80211_HDR_ADDRESS2(btqosnull, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(btqosnull, mac->bssid);
+	btqosnull = (struct ieee80211_hdr *)&reserved_page_packet_8821[BT_QOSNULL_PG * 256];
+	ether_addr_copy(btqosnull->addr1, mac->bssid);
+	ether_addr_copy(btqosnull->addr2, mac->mac_addr);
+	ether_addr_copy(btqosnull->addr3, mac->bssid);
 
 	SET_H2CCMD_RSVDPAGE_LOC_BT_QOS_NULL_DATA(u1rsvdpageloc, BT_QOSNULL_PG);
 
@@ -1732,10 +1732,10 @@ void rtl8821ae_set_fw_rsvdpagepkt(struct ieee80211_hw *hw,
 	 *			(6) ARP Resp
 	 *----------------------------------------------------------
 	 */
-	arpresp = &reserved_page_packet_8821[ARPRESP_PG * 256];
-	SET_80211_HDR_ADDRESS1(arpresp, mac->bssid);
-	SET_80211_HDR_ADDRESS2(arpresp, mac->mac_addr);
-	SET_80211_HDR_ADDRESS3(arpresp, mac->bssid);
+	arpresp = (struct ieee80211_hdr *)&reserved_page_packet_8821[ARPRESP_PG * 256];
+	ether_addr_copy(arpresp->addr1, mac->bssid);
+	ether_addr_copy(arpresp->addr2, mac->mac_addr);
+	ether_addr_copy(arpresp->addr3, mac->bssid);
 
 	SET_8821AE_H2CCMD_AOAC_RSVDPAGE_LOC_ARP_RSP(u1rsvdpageloc2, ARPRESP_PG);
 
