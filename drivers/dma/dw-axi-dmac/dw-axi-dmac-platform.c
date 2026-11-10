@@ -1182,6 +1182,7 @@ static int dma_chan_terminate_all(struct dma_chan *dchan)
 {
 	struct axi_dma_chan *chan = dchan_to_axi_dma_chan(dchan);
 	u32 chan_active = BIT(chan->id) << DMAC_CHAN_EN_SHIFT;
+	struct virt_dma_desc *vd;
 	unsigned long flags;
 	u32 val;
 	int ret;
@@ -1201,6 +1202,17 @@ static int dma_chan_terminate_all(struct dma_chan *dchan)
 		dw_axi_dma_set_byte_halfword(chan, false);
 
 	spin_lock_irqsave(&chan->vc.lock, flags);
+
+	/*
+	 * The active descriptor stays on desc_issued. Hand it to
+	 * vchan_terminate_vdesc() so that a cyclic callback still pending in
+	 * the vchan tasklet is dropped before the descriptor is freed below.
+	 */
+	vd = vchan_next_desc(&chan->vc);
+	if (vd) {
+		list_del(&vd->node);
+		vchan_terminate_vdesc(vd);
+	}
 
 	vchan_get_all_descriptors(&chan->vc, &head);
 
