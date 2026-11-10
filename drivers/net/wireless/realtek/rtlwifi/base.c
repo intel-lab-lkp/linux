@@ -2230,7 +2230,7 @@ void rtl_watch_dog_timer_callback(struct timer_list *t)
 			   &rtlpriv->works.watchdog_wq, 0);
 
 	mod_timer(&rtlpriv->works.watchdog_timer,
-		  jiffies + MSECS(RTL_WATCH_DOG_TIME));
+		  jiffies + msecs_to_jiffies(RTL_WATCH_DOG_TIME));
 }
 
 static void rtl_fwevt_wq_callback(struct work_struct *work)

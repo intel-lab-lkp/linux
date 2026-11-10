@@ -1677,7 +1677,7 @@ static void rtl88e_dm_fast_ant_training(struct ieee80211_hw *hw)
 		rtl_set_bbreg(hw, DM_REG_IGI_A_11N, BIT(7), 1);
 
 		mod_timer(&rtlpriv->works.fast_antenna_training_timer,
-			  jiffies + MSECS(RTL_WATCH_DOG_TIME));
+			  jiffies + msecs_to_jiffies(RTL_WATCH_DOG_TIME));
 	}
 }
 

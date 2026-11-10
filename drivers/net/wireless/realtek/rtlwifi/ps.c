@@ -254,7 +254,7 @@ void rtl_ips_nic_off(struct ieee80211_hw *hw)
 	 * this will cause link failed, so we delay 100ms here
 	 */
 	queue_delayed_work(rtlpriv->works.rtl_wq,
-			   &rtlpriv->works.ips_nic_off_wq, MSECS(100));
+			   &rtlpriv->works.ips_nic_off_wq, msecs_to_jiffies(100));
 }
 
 /* NOTICE: any opmode should exc nic_on, or disable without
@@ -532,7 +532,7 @@ void rtl_swlps_beacon(struct ieee80211_hw *hw, void *data, unsigned int len)
 		/* back to low-power land. and delay is
 		 * prevent null power save frame tx fail */
 		queue_delayed_work(rtlpriv->works.rtl_wq,
-				   &rtlpriv->works.ps_work, MSECS(5));
+				   &rtlpriv->works.ps_work, msecs_to_jiffies(5));
 	} else {
 		rtl_dbg(rtlpriv, COMP_POWER, DBG_DMESG,
 			"u_bufferd: %x, m_buffered: %x\n", u_buffed, m_buffed);
@@ -636,7 +636,7 @@ void rtl_swlps_rf_sleep(struct ieee80211_hw *hw)
 
 	/* we tested that 40ms is enough for sw & hw sw delay */
 	queue_delayed_work(rtlpriv->works.rtl_wq, &rtlpriv->works.ps_rfon_wq,
-			MSECS(sleep_intv * mac->vif->bss_conf.beacon_int - 40));
+			msecs_to_jiffies(sleep_intv * mac->vif->bss_conf.beacon_int - 40));
 }
 
 void rtl_lps_change_work_callback(struct work_struct *work)
