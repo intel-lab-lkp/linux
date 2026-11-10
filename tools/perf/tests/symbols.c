@@ -133,14 +133,14 @@ static int test_dso(struct dso *dso)
 			continue;
 
 		/* Check for overlapping function symbols */
-		if (last_sym && sym->start < last_sym->end) {
+		if (last_sym && symbol__start(sym) < symbol__end(last_sym)) {
 			pr_debug("Overlapping symbols:\n");
 			symbol__fprintf(last_sym, stderr);
 			symbol__fprintf(sym, stderr);
 			ret = TEST_FAIL;
 		}
 		/* Check for zero-length function symbol */
-		if (sym->start == sym->end) {
+		if (symbol__start(sym) == symbol__end(sym)) {
 			pr_debug("Zero-length symbol:\n");
 			symbol__fprintf(sym, stderr);
 			ret = TEST_FAIL;
@@ -253,14 +253,14 @@ static int check_symbol(struct dso *dso, u64 addr, const char *name, u64 end)
 {
 	struct symbol *sym = dso__find_symbol_nocache(dso, addr);
 
-	if (!sym || strcmp(sym->name, name)) {
+	if (!sym || strcmp(symbol__name(sym), name)) {
 		pr_debug("%#" PRIx64 ": expected %s, got %s\n", addr, name,
-			 sym ? sym->name : "no symbol");
+			 sym ? symbol__name(sym) : "no symbol");
 		return TEST_FAIL;
 	}
-	if (sym->end != end) {
+	if (symbol__end(sym) != end) {
 		pr_debug("%s: expected end %#" PRIx64 ", got %#" PRIx64 "\n",
-			 name, end, sym->end);
+			 name, end, symbol__end(sym));
 		return TEST_FAIL;
 	}
 	return TEST_OK;

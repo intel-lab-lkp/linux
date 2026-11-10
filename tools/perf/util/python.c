@@ -812,7 +812,7 @@ static PyObject *pyrf_sample_event__get_symbol(struct pyrf_event *pevent,
 	if (pyrf_sample_event__resolve_al(pevent) < 0 || !pevent->al.sym)
 		Py_RETURN_NONE;
 
-	return PyUnicode_FromString(pevent->al.sym->name);
+	return PyUnicode_FromString(symbol__name(pevent->al.sym));
 }
 
 static PyObject *pyrf_sample_event__get_sym_start(struct pyrf_event *pevent,
@@ -821,7 +821,7 @@ static PyObject *pyrf_sample_event__get_sym_start(struct pyrf_event *pevent,
 	if (pyrf_sample_event__resolve_al(pevent) < 0 || !pevent->al.sym)
 		Py_RETURN_NONE;
 
-	return PyLong_FromUnsignedLongLong(pevent->al.sym->start);
+	return PyLong_FromUnsignedLongLong(symbol__start(pevent->al.sym));
 }
 
 static PyObject *pyrf_sample_event__get_sym_offset(struct pyrf_event *pevent,
@@ -830,7 +830,7 @@ static PyObject *pyrf_sample_event__get_sym_offset(struct pyrf_event *pevent,
 	if (pyrf_sample_event__resolve_al(pevent) < 0 || !pevent->al.sym)
 		Py_RETURN_NONE;
 
-	return PyLong_FromUnsignedLongLong(pevent->al.addr - pevent->al.sym->start);
+	return PyLong_FromUnsignedLongLong(pevent->al.addr - symbol__start(pevent->al.sym));
 }
 
 static PyObject *pyrf_sample_event__get_sym_end(struct pyrf_event *pevent,
@@ -839,7 +839,7 @@ static PyObject *pyrf_sample_event__get_sym_end(struct pyrf_event *pevent,
 	if (pyrf_sample_event__resolve_al(pevent) < 0 || !pevent->al.sym)
 		Py_RETURN_NONE;
 
-	return PyLong_FromUnsignedLongLong(pevent->al.sym->end);
+	return PyLong_FromUnsignedLongLong(symbol__end(pevent->al.sym));
 }
 
 static PyObject *pyrf_sample_event__get_raw_buf(struct pyrf_event *pevent,
@@ -957,7 +957,7 @@ static PyObject *pyrf_callchain_node__get_symbol(struct pyrf_callchain_node *pno
 						 void *closure __maybe_unused)
 {
 	if (pnode->ds.sym)
-		return PyUnicode_FromString(pnode->ds.sym->name);
+		return PyUnicode_FromString(symbol__name(pnode->ds.sym));
 	return PyUnicode_FromString("[unknown]");
 }
 
@@ -985,7 +985,7 @@ static PyObject *pyrf_callchain_node__get_sym_offset(struct pyrf_callchain_node 
 		Py_RETURN_NONE;
 
 	addr = pnode->map ? map__map_ip(pnode->map, pnode->ip) : pnode->ip;
-	return PyLong_FromUnsignedLongLong(addr - pnode->ds.sym->start);
+	return PyLong_FromUnsignedLongLong(addr - symbol__start(pnode->ds.sym));
 }
 
 static PyGetSetDef pyrf_callchain_node__getset[] = {
@@ -1328,7 +1328,7 @@ static PyObject *pyrf_sample_event__get_addr_symbol(struct pyrf_event *pevent,
 	PyObject *ret = Py_None;
 
 	if (pyrf_sample_event__resolve_addr_al(pevent, &addr_al) == 0 && addr_al.sym)
-		ret = PyUnicode_FromString(addr_al.sym->name);
+		ret = PyUnicode_FromString(symbol__name(addr_al.sym));
 	else
 		Py_INCREF(Py_None);
 
@@ -1343,7 +1343,7 @@ static PyObject *pyrf_sample_event__get_addr_sym_offset(struct pyrf_event *peven
 	PyObject *ret = Py_None;
 
 	if (pyrf_sample_event__resolve_addr_al(pevent, &addr_al) == 0 && addr_al.sym)
-		ret = PyLong_FromUnsignedLongLong(addr_al.addr - addr_al.sym->start);
+		ret = PyLong_FromUnsignedLongLong(addr_al.addr - symbol__start(addr_al.sym));
 	else
 		Py_INCREF(Py_None);
 
