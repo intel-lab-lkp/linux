@@ -6,6 +6,9 @@
 #include "vdso.h"
 #include "namespaces.h"
 #include <errno.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <symbol.h> // filename__read_build_id
@@ -492,4 +495,70 @@ int dsos__for_each_dso(struct dsos *dsos, int (*cb)(struct dso *dso, void *data)
 	err = __dsos__for_each_dso(dsos, cb, data);
 	up_read(&dsos->lock);
 	return err;
+}
+
+size_t dsos__shrink(struct dsos *dsos)
+	NO_THREAD_SAFETY_ANALYSIS
+{
+	unsigned int write_idx = 0;
+	size_t freed = 0;
+	bool any_removed = false;
+
+	if (!down_write_trylock(&dsos->lock))
+		return 0;
+
+	for (unsigned int read_idx = 0; read_idx < dsos->cnt; read_idx++) {
+		struct dso *dso = dsos->dsos[read_idx];
+
+		freed += dso__shrink(dso);
+
+		if (!dso__has_symbols(dso) &&
+		    !dso__header_build_id(dso) &&
+		    !dso__hit(dso) &&
+		    !dso__kernel(dso) &&
+		    !dso__is_vdso(dso) &&
+		    refcount_read(dso__refcnt(dso)) == 1 &&
+		    mutex_trylock(&_dso__data_open_lock)) {
+			bool can_evict = dso__data(dso)->fd < 0 &&
+					 list_empty(&dso__data(dso)->open_entry) &&
+					 mutex_trylock(dso__lock(dso));
+
+			if (can_evict)
+				mutex_unlock(dso__lock(dso));
+			mutex_unlock(&_dso__data_open_lock);
+			if (can_evict) {
+				dso__set_dsos(dso, NULL);
+				dso__put(dso);
+				any_removed = true;
+				freed++;
+				continue;
+			}
+		}
+		dsos->dsos[write_idx++] = dso;
+	}
+
+	dsos->cnt = write_idx;
+	if (any_removed) {
+		if (write_idx == 0) {
+			zfree(&dsos->dsos);
+			dsos->allocated = 0;
+			dsos->sorted = true;
+		} else if (write_idx < dsos->allocated / 2) {
+			struct dso **shrunk = realloc(dsos->dsos,
+						      write_idx * sizeof(struct dso *));
+			if (shrunk) {
+				dsos->dsos = shrunk;
+				dsos->allocated = write_idx;
+			}
+		}
+	}
+
+	up_write(&dsos->lock);
+
+#ifdef __GLIBC__
+	if (freed > 0)
+		malloc_trim(0);
+#endif
+
+	return freed;
 }
