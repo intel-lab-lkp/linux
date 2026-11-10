@@ -719,31 +719,73 @@ ssize_t panel_power_savings_store(struct device *device,
 {
 	struct drm_connector *connector = dev_get_drvdata(device);
 	struct drm_device *dev = connector->dev;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_connector_state *conn_state;
+	struct dm_connector_state *dm_conn_state;
+	struct drm_atomic_commit *state;
+	u8 abm_level;
 	long val;
 	int ret;
 
 	ret = kstrtol(buf, 0, &val);
-
 	if (ret)
 		return ret;
 
 	if (val < 0 || val > 4)
 		return -EINVAL;
 
-	drm_modeset_lock(&dev->mode_config.connection_mutex, NULL);
-	if (to_dm_connector_state(connector->state)->abm_sysfs_forbidden)
+	abm_level = val ?: ABM_LEVEL_IMMEDIATE_DISABLE;
+
+	drm_modeset_acquire_init(&ctx, DRM_MODESET_ACQUIRE_INTERRUPTIBLE);
+	state = drm_atomic_commit_alloc(dev);
+	if (!state) {
+		ret = -ENOMEM;
+		goto out_ctx;
+	}
+	state->acquire_ctx = &ctx;
+
+retry:
+	conn_state = drm_atomic_get_connector_state(state, connector);
+	if (IS_ERR(conn_state)) {
+		ret = PTR_ERR(conn_state);
+		goto out_backoff;
+	}
+
+	dm_conn_state = to_dm_connector_state(conn_state);
+	if (dm_conn_state->abm_sysfs_forbidden) {
 		ret = -EBUSY;
-	else
-		to_dm_connector_state(connector->state)->abm_level = val ?:
-			ABM_LEVEL_IMMEDIATE_DISABLE;
-	drm_modeset_unlock(&dev->mode_config.connection_mutex);
+		goto out_state;
+	}
 
-	if (ret)
-		return ret;
+	dm_conn_state->abm_level = abm_level;
 
-	drm_kms_helper_hotplug_event(dev);
+	/*
+	 * Without a CRTC there is no stream to update and nothing to commit.
+	 * Keep the level in the current state so the next modeset picks it
+	 * up, matching the behavior of the sysfs interface.
+	 */
+	if (!conn_state->crtc) {
+		to_dm_connector_state(connector->state)->abm_level = abm_level;
+		goto out_state;
+	}
 
-	return count;
+	ret = drm_atomic_commit(state);
+
+out_backoff:
+	if (ret == -EDEADLK) {
+		drm_atomic_commit_clear(state);
+		ret = drm_modeset_backoff(&ctx);
+		if (!ret)
+			goto retry;
+	}
+
+out_state:
+	drm_atomic_commit_put(state);
+out_ctx:
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+
+	return ret ? ret : count;
 }
 EXPORT_IF_KUNIT(panel_power_savings_store);
 

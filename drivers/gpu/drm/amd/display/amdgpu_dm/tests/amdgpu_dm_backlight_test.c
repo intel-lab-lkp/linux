@@ -20,6 +20,7 @@
 #include "amdgpu_mode.h"
 #include "amdgpu_dm.h"
 #include "amdgpu_dm_backlight.h"
+#include "amdgpu_dm_connector.h"
 #include "amdgpu_dm_kunit_test_helpers.h"
 #include "amd_shared.h"
 #include "link_service.h"
@@ -514,6 +515,43 @@ static void dm_test_register_backlight_device_success(struct kunit *test)
 			adev->dm.backlight_dev[0]), 0);
 }
 
+static int
+dm_test_panel_power_savings_atomic_commit(struct drm_device *dev,
+					  struct drm_atomic_commit *state,
+					  bool nonblock)
+{
+	struct drm_connector_state *new_conn_state;
+	struct drm_connector *connector;
+	int i;
+
+	for_each_new_connector_in_state(state, connector, new_conn_state, i)
+		to_dm_connector_state(connector->state)->abm_level =
+			to_dm_connector_state(new_conn_state)->abm_level;
+
+	return 0;
+}
+
+static const struct drm_connector_funcs dm_test_panel_power_savings_connector_funcs = {
+	.atomic_duplicate_state = amdgpu_dm_connector_atomic_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+};
+
+static const struct drm_mode_config_funcs dm_test_panel_power_savings_mode_funcs = {
+	.atomic_commit = dm_test_panel_power_savings_atomic_commit,
+};
+
+static void
+dm_test_panel_power_savings_crtc_destroy(struct drm_crtc *crtc)
+{
+	drm_crtc_cleanup(crtc);
+}
+
+static const struct drm_crtc_funcs dm_test_panel_power_savings_crtc_funcs = {
+	.destroy = dm_test_panel_power_savings_crtc_destroy,
+	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+};
+
 static struct drm_connector *setup_panel_power_savings_connector(struct kunit *test,
 							 struct device **device_out,
 							 struct dm_connector_state **state_out)
@@ -527,6 +565,7 @@ static struct drm_connector *setup_panel_power_savings_connector(struct kunit *t
 	adev = dm_kunit_alloc_adev(test);
 	ret = drmm_mode_config_init(&adev->ddev);
 	KUNIT_ASSERT_EQ(test, ret, 0);
+	adev->ddev.mode_config.funcs = &dm_test_panel_power_savings_mode_funcs;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
 	device = kunit_kzalloc(test, sizeof(*device), GFP_KERNEL);
@@ -536,7 +575,11 @@ static struct drm_connector *setup_panel_power_savings_connector(struct kunit *t
 	KUNIT_ASSERT_NOT_NULL(test, state);
 
 	connector->dev = &adev->ddev;
+	connector->funcs = &dm_test_panel_power_savings_connector_funcs;
+	connector->index = 0;
+	kref_init(&connector->base.refcount);
 	connector->state = &state->base;
+	state->base.connector = connector;
 	dev_set_drvdata(device, connector);
 	*device_out = device;
 	*state_out = state;
@@ -614,8 +657,41 @@ static void dm_test_panel_power_savings_store_sets_disable(struct kunit *test)
 	setup_panel_power_savings_connector(test, &device, &state);
 
 	KUNIT_EXPECT_EQ(test, panel_power_savings_store(device, NULL, "0", count),
-			 (ssize_t)count);
+			(ssize_t)count);
 	KUNIT_EXPECT_EQ(test, state->abm_level, ABM_LEVEL_IMMEDIATE_DISABLE);
+}
+
+/**
+ * dm_test_panel_power_savings_store_commits_with_crtc - Test store with CRTC
+ * @test: The KUnit test context
+ */
+static void dm_test_panel_power_savings_store_commits_with_crtc(struct kunit *test)
+{
+	struct dm_connector_state *state;
+	struct drm_connector *connector;
+	struct drm_crtc *crtc;
+	struct device *device;
+	size_t count = strlen("3");
+	int ret;
+
+	connector = setup_panel_power_savings_connector(test, &device, &state);
+
+	crtc = kunit_kzalloc(test, sizeof(*crtc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, crtc);
+	ret = drm_crtc_init_with_planes(connector->dev, crtc, NULL, NULL,
+					&dm_test_panel_power_savings_crtc_funcs,
+					NULL);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	drm_atomic_helper_crtc_reset(crtc);
+	KUNIT_ASSERT_NOT_NULL(test, crtc->state);
+	state->base.crtc = crtc;
+
+	KUNIT_EXPECT_EQ(test, panel_power_savings_store(device, NULL, "3", count),
+			(ssize_t)count);
+	KUNIT_EXPECT_EQ(test, state->abm_level, 3);
+
+	state->base.crtc = NULL;
+	drm_crtc_cleanup(crtc);
 }
 
 /**
@@ -1939,6 +2015,7 @@ static struct kunit_case dm_backlight_test_cases[] = {
 	KUNIT_CASE(dm_test_panel_power_savings_show_reports_level),
 	KUNIT_CASE(dm_test_panel_power_savings_store_sets_disable),
 	KUNIT_CASE(dm_test_panel_power_savings_store_forbidden),
+	KUNIT_CASE(dm_test_panel_power_savings_store_commits_with_crtc),
 	KUNIT_CASE(dm_test_panel_power_savings_store_rejects_invalid_text),
 	KUNIT_CASE(dm_test_panel_power_savings_store_rejects_out_of_range),
 	/* amdgpu_dm_backlight_get_device_index */
