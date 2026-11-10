@@ -2117,6 +2117,59 @@ static int check_qgroup_status_item(const struct extent_buffer *leaf, int slot)
 	return 0;
 }
 
+static int check_qgroup_info_item(const struct extent_buffer *leaf,
+				  const struct btrfs_key *key, int slot)
+{
+	const u32 item_size = btrfs_item_size(leaf, slot);
+	const u64 super_gen = btrfs_super_generation(leaf->fs_info->super_copy);
+	struct btrfs_qgroup_info_item *ptr;
+	u64 generation;
+
+	if (unlikely(key->objectid != 0)) {
+		generic_err(leaf, slot,
+		"invalid key objectid for qgroup info item, have %llu expect 0",
+			    key->objectid);
+		return -EUCLEAN;
+	}
+	if (unlikely(item_size != sizeof(struct btrfs_qgroup_info_item))) {
+		generic_err(leaf, slot,
+		"invalid item size for qgroup info item, have %u expect %zu",
+			    item_size, sizeof(struct btrfs_qgroup_info_item));
+		return -EUCLEAN;
+	}
+
+	ptr = btrfs_item_ptr(leaf, slot, struct btrfs_qgroup_info_item);
+	/* Use super block generation + 1 to cover the transaction being committed. */
+	generation = btrfs_qgroup_info_generation(leaf, ptr);
+	if (unlikely(generation > super_gen + 1)) {
+		generic_err(leaf, slot,
+		"invalid qgroup info generation, have %llu expect no more than %llu",
+			    generation, super_gen + 1);
+		return -EUCLEAN;
+	}
+	return 0;
+}
+
+static int check_qgroup_limit_item(const struct extent_buffer *leaf,
+				   const struct btrfs_key *key, int slot)
+{
+	const u32 item_size = btrfs_item_size(leaf, slot);
+
+	if (unlikely(key->objectid != 0)) {
+		generic_err(leaf, slot,
+		"invalid key objectid for qgroup limit item, have %llu expect 0",
+			    key->objectid);
+		return -EUCLEAN;
+	}
+	if (unlikely(item_size != sizeof(struct btrfs_qgroup_limit_item))) {
+		generic_err(leaf, slot,
+		"invalid item size for qgroup limit item, have %u expect %zu",
+			    item_size, sizeof(struct btrfs_qgroup_limit_item));
+		return -EUCLEAN;
+	}
+	return 0;
+}
+
 static int check_remap_key(const struct extent_buffer *leaf,
 			   const struct btrfs_key *key, int slot)
 {
@@ -2511,6 +2564,12 @@ static enum btrfs_tree_block_status check_leaf_item(struct extent_buffer *leaf,
 		break;
 	case BTRFS_QGROUP_STATUS_KEY:
 		ret = check_qgroup_status_item(leaf, slot);
+		break;
+	case BTRFS_QGROUP_INFO_KEY:
+		ret = check_qgroup_info_item(leaf, key, slot);
+		break;
+	case BTRFS_QGROUP_LIMIT_KEY:
+		ret = check_qgroup_limit_item(leaf, key, slot);
 		break;
 	case BTRFS_IDENTITY_REMAP_KEY:
 	case BTRFS_REMAP_KEY:
