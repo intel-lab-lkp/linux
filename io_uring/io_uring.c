@@ -2593,6 +2593,10 @@ static __cold void io_ring_exit_work(struct work_struct *work)
 	struct io_tctx_node *node;
 	int ret;
 
+	if (ctx->submitter_task &&
+	    task_work_cancel(ctx->submitter_task, &ctx->poll_wq_task_work))
+		percpu_ref_put(&ctx->refs);
+
 	do {
 		io_ring_ctx_cancel(ctx);
 
