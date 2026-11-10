@@ -387,6 +387,8 @@ static int of_channel_match_helper(struct device_node *np, const char *name,
 		return -ENODEV;
 	}
 
+	of_node_put(args.np);
+
 	return args.args[0];
 }
 
