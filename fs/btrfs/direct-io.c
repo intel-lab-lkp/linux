@@ -974,6 +974,17 @@ again:
 
 	if (IS_ERR_OR_NULL(dio)) {
 		ret = PTR_ERR_OR_ZERO(dio);
+		/*
+		 * The async direct write is not waiting for its IO to finish.
+		 *
+		 * If fsync() went through the fast path, the direct write OE
+		 * will be logged, but the data may not yet reach disks.
+		 * And fsync() returned without waiting for the data.
+		 *
+		 * So for async direct writes, we can not go to fast sync path.
+		 */
+		if (ret == -EIOCBQUEUED)
+			btrfs_set_inode_full_sync(BTRFS_I(inode));
 	} else {
 		/*
 		 * If we have a synchronous write, we must make sure the fsync
