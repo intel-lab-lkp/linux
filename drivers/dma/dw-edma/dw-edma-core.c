@@ -1509,6 +1509,8 @@ int dw_edma_remove(struct dw_edma_chip *chip)
 		list_del(&chan->vc.chan.device_node);
 	}
 
+	chip->dw = NULL;
+
 	return err;
 }
 EXPORT_SYMBOL_GPL(dw_edma_remove);
