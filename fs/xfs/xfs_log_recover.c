@@ -2140,6 +2140,11 @@ xlog_recover_add_to_cont_trans(
 	/* take the tail entry */
 	item = list_entry(trans->r_itemq.prev, struct xlog_recover_item,
 			  ri_list);
+	if (XFS_IS_CORRUPT(log->l_mp, item->ri_cnt == 0)) {
+		xfs_warn(log->l_mp,
+			 "%s: continuation with no buffered region", __func__);
+		return -EFSCORRUPTED;
+	}
 
 	old_ptr = item->ri_buf[item->ri_cnt-1].iov_base;
 	old_len = item->ri_buf[item->ri_cnt-1].iov_len;
