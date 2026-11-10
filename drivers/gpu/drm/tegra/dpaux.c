@@ -732,7 +732,7 @@ int drm_dp_aux_attach(struct drm_dp_aux *aux, struct tegra_output *output)
 		if (dpaux->vdd) {
 			err = regulator_enable(dpaux->vdd);
 			if (err < 0)
-				return err;
+				goto err_unregister;
 		}
 
 		timeout = jiffies + msecs_to_jiffies(250);
@@ -746,12 +746,23 @@ int drm_dp_aux_attach(struct drm_dp_aux *aux, struct tegra_output *output)
 			usleep_range(1000, 2000);
 		}
 
-		if (status != connector_status_connected)
-			return -ETIMEDOUT;
+		if (status != connector_status_connected) {
+			err = -ETIMEDOUT;
+			goto err_disable_vdd;
+		}
 	}
 
 	enable_irq(dpaux->irq);
+
 	return 0;
+
+err_disable_vdd:
+	if (dpaux->vdd)
+		regulator_disable(dpaux->vdd);
+err_unregister:
+	drm_dp_aux_unregister(aux);
+
+	return err;
 }
 
 int drm_dp_aux_detach(struct drm_dp_aux *aux)
