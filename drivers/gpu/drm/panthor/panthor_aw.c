@@ -340,6 +340,7 @@ static irqreturn_t panthor_aw_irq_raw_hander(int irq, void *data)
 	if (status & WINDOW_IRQ_WINDOW_OPENED)
 		panthor_aw_handle_window_opened(aw);
 
+	panthor_fw_notify_waitqueue(ptdev);
 	gpu_write(pirq->iomem, INT_CLEAR, status);
 
 	return IRQ_HANDLED;
@@ -629,4 +630,12 @@ again:
 		return ret;
 
 	goto again;
+}
+
+bool panthor_aw_has_gpu_access(struct panthor_device *ptdev)
+{
+	if (!ptdev->aw)
+		return true;
+
+	return (atomic_read(&ptdev->aw->state) == PANTHOR_AW_STATE_GPU_GRANTED);
 }

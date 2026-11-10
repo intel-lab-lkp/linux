@@ -1140,9 +1140,10 @@ static int panthor_fw_start(struct panthor_device *ptdev)
 	gpu_write(fw->iomem, MCU_CONTROL, MCU_CONTROL_AUTO);
 
 	if (!wait_event_timeout(ptdev->fw->req_waitqueue,
-				ptdev->fw->booted,
+				(ptdev->fw->booted ||
+				 !panthor_aw_has_gpu_access(ptdev)),
 				msecs_to_jiffies(1000))) {
-		if (!ptdev->fw->booted &&
+		if (!ptdev->fw->booted && panthor_aw_has_gpu_access(ptdev) &&
 		    !(gpu_read(fw->irq.iomem, INT_STAT) & JOB_INT_GLOBAL_IF))
 			timedout = true;
 	}
@@ -1179,6 +1180,9 @@ static bool panthor_fw_mcu_halted(struct panthor_device *ptdev)
 {
 	struct panthor_fw_global_iface *glb_iface = panthor_fw_get_glb_iface(ptdev);
 	bool halted;
+
+	if (!panthor_aw_has_gpu_access(ptdev))
+		return true;
 
 	halted = gpu_read(ptdev->fw->iomem, MCU_STATUS) == MCU_STATUS_HALT;
 
@@ -1221,6 +1225,16 @@ static void panthor_fw_mcu_set_active(struct panthor_device *ptdev)
 		panthor_fw_update_reqs(glb_iface, req, GLB_STATE(GLB_STATE_ACTIVE), GLB_STATE_MASK);
 	else
 		panthor_fw_update_reqs(glb_iface, req, 0, GLB_HALT);
+}
+
+void panthor_fw_notify_waitqueue(struct panthor_device *ptdev)
+{
+	struct panthor_fw *fw = smp_load_acquire(&ptdev->fw);
+
+	if (!fw)
+		return;
+
+	wake_up_all(&fw->req_waitqueue);
 }
 
 /**
@@ -1501,10 +1515,10 @@ int panthor_fw_init(struct panthor_device *ptdev)
 		return -ENOMEM;
 
 	fw->iomem = ptdev->iomem + ptdev->hw->regs.mcu_control.offset;
-	ptdev->fw = fw;
 	init_waitqueue_head(&fw->req_waitqueue);
 	INIT_LIST_HEAD(&fw->sections);
 	INIT_DELAYED_WORK(&fw->watchdog.ping_work, panthor_fw_ping_work);
+	smp_store_release(&ptdev->fw, fw);
 
 	irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "job");
 	if (irq <= 0)
