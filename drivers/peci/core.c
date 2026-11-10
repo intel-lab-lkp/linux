@@ -88,6 +88,7 @@ static int unregister_child(struct device *dev, void *dummy)
 static void unregister_controller(void *_controller)
 {
 	struct peci_controller *controller = _controller;
+	struct fwnode_handle *fwnode = controller->dev.fwnode;
 
 	/*
 	 * Detach any active PECI devices. This can't fail, thus we do not
@@ -95,11 +96,12 @@ static void unregister_controller(void *_controller)
 	 */
 	device_for_each_child_reverse(&controller->dev, NULL, unregister_child);
 
+	pm_runtime_disable(&controller->dev);
+
+	/* May drop the last reference and free the controller. */
 	device_unregister(&controller->dev);
 
-	fwnode_handle_put(controller->dev.fwnode);
-
-	pm_runtime_disable(&controller->dev);
+	fwnode_handle_put(fwnode);
 }
 
 /**
