@@ -57,16 +57,39 @@
 	}									\
 })
 
-#define __arch_xchg(sfx, prepend, append, r, p, n)			\
+/*
+ * Word and double-word xchg is one amoswap, or an LR/SC loop without
+ * Zaamo. Each form uses its own pair of ordering arguments, as in
+ * __arch_xchg_masked() above.
+ */
+#ifdef CONFIG_RISCV_ISA_ZAAMO
+#define __arch_xchg(w, sc_sfx, swap_sfx, prepend, sc_append,		\
+		    swap_append, r, p, n)				\
 ({									\
 	__asm__ __volatile__ (						\
 		prepend							\
-		"	amoswap" sfx " %0, %2, %1\n"			\
-		append							\
+		"	amoswap" w swap_sfx " %0, %2, %1\n"		\
+		swap_append						\
 		: "=r" (r), "+A" (*(p))					\
 		: "r" (n)						\
 		: "memory");						\
 })
+#else
+#define __arch_xchg(w, sc_sfx, swap_sfx, prepend, sc_append,		\
+		    swap_append, r, p, n)				\
+({									\
+	__typeof__(*(p)) __temp;					\
+	__asm__ __volatile__ (						\
+		prepend							\
+		"1:	lr" w " %0, %1\n"				\
+		"	sc" w sc_sfx " %2, %3, %1\n"			\
+		"	bnez %2, 1b\n"					\
+		sc_append						\
+		: "=&r" (r), "+A" (*(p)), "=&r" (__temp)		\
+		: "r" (n)						\
+		: "memory");						\
+})
+#endif
 
 #define _arch_xchg(ptr, new, sc_sfx, swap_sfx, prepend,			\
 		   sc_append, swap_append)				\
@@ -87,12 +110,14 @@
 				   __ret, __ptr, __new);		\
 		break;							\
 	case 4:								\
-		__arch_xchg(".w" swap_sfx, prepend, swap_append,	\
-			      __ret, __ptr, __new);			\
+		__arch_xchg(".w", sc_sfx, swap_sfx,			\
+			    prepend, sc_append, swap_append,		\
+			    __ret, __ptr, __new);			\
 		break;							\
 	case 8:								\
-		__arch_xchg(".d" swap_sfx, prepend, swap_append,	\
-			      __ret, __ptr, __new);			\
+		__arch_xchg(".d", sc_sfx, swap_sfx,			\
+			    prepend, sc_append, swap_append,		\
+			    __ret, __ptr, __new);			\
 		break;							\
 	default:							\
 		BUILD_BUG();						\
