@@ -1954,8 +1954,10 @@ static int imx_uart_poll_init(struct uart_port *port)
 	if (retval)
 		return retval;
 	retval = clk_prepare_enable(sport->clk_per);
-	if (retval)
+	if (retval) {
 		clk_disable_unprepare(sport->clk_ipg);
+		return retval;
+	}
 
 	imx_uart_setup_ufcr(sport, TXTL_DEFAULT, sport->rxtl);
 
