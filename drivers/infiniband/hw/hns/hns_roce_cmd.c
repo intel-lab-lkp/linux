@@ -287,5 +287,10 @@ int hns_roce_create_hw_ctx(struct hns_roce_dev *dev,
 
 int hns_roce_destroy_hw_ctx(struct hns_roce_dev *dev, u8 cmd, unsigned long idx)
 {
-	return hns_roce_cmd_mbox(dev, 0, 0, cmd, idx);
+	int ret;
+
+	ret = hns_roce_cmd_mbox(dev, 0, 0, cmd, idx);
+	dev->hw->mbox_rst_fence(dev, ret);
+
+	return ret;
 }

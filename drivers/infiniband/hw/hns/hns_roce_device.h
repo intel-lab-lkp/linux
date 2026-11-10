@@ -976,6 +976,7 @@ struct hns_roce_hw {
 				enum hns_roce_scc_algo algo);
 	int (*query_scc_param)(struct hns_roce_dev *hr_dev,
 			       enum hns_roce_scc_algo alog);
+	void (*mbox_rst_fence)(struct hns_roce_dev *hr_dev, int mbox_ret);
 };
 
 #define HNS_ROCE_SCC_PARAM_SIZE 4

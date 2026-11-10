@@ -1317,6 +1317,43 @@ static bool check_device_is_in_reset(struct hns_roce_dev *hr_dev)
 	return false;
 }
 
+static void hns_roce_v2_mbox_rst_fence(struct hns_roce_dev *hr_dev,
+				       int mbox_ret)
+{
+#define FENCE_POLL_INTERVAL_US 1000
+#define FENCE_TIMEOUT_US (60 * 1000 * 1000)
+	struct hns_roce_v2_priv *priv = hr_dev->priv;
+	struct hnae3_handle *handle = priv->handle;
+	const struct hnae3_ae_ops *ops = handle->ae_algo->ops;
+	unsigned long cnt;
+	unsigned long val;
+	int ret;
+
+	might_sleep();
+
+	if (!mbox_ret && !check_device_is_in_reset(hr_dev))
+		return;
+
+	cnt = ops->ae_dev_reset_cnt(handle);
+	if (cnt != hr_dev->reset_cnt)
+		return;
+
+	if (!check_device_is_in_reset(hr_dev)) {
+		struct hnae3_ae_dev *ae_dev = pci_get_drvdata(hr_dev->pci_dev);
+		enum hnae3_reset_type rst_type = hr_dev->is_vf ?
+			HNAE3_VF_FUNC_RESET : HNAE3_FUNC_RESET;
+
+		ops->set_default_reset_request(ae_dev, rst_type);
+		ops->reset_event(hr_dev->pci_dev, handle);
+	}
+
+	ret = read_poll_timeout(ops->ae_dev_reset_cnt, val, val > cnt,
+				FENCE_POLL_INTERVAL_US, FENCE_TIMEOUT_US,
+				false, handle);
+	if (ret)
+		dev_err(hr_dev->dev, "reset fence timeout.\n");
+}
+
 static bool v2_chk_mbox_is_avail(struct hns_roce_dev *hr_dev, bool *busy)
 {
 	struct hns_roce_v2_priv *priv = hr_dev->priv;
@@ -5943,6 +5980,8 @@ static int hns_roce_v2_destroy_qp_common(struct hns_roce_dev *hr_dev,
 			ibdev_err_ratelimited(ibdev,
 					      "failed to modify QP to RST, ret = %d.\n",
 					      ret);
+
+		hr_dev->hw->mbox_rst_fence(hr_dev, ret);
 	}
 
 	send_cq = hr_qp->ibqp.send_cq ? to_hr_cq(hr_qp->ibqp.send_cq) : NULL;
@@ -7327,6 +7366,7 @@ static const struct hns_roce_hw hns_roce_hw_v2 = {
 	.hns_roce_dev_srq_ops = &hns_roce_v2_dev_srq_ops,
 	.config_scc_param = hns_roce_v2_config_scc_param,
 	.query_scc_param = hns_roce_v2_query_scc_param,
+	.mbox_rst_fence = hns_roce_v2_mbox_rst_fence,
 };
 
 static const struct pci_device_id hns_roce_hw_v2_pci_tbl[] = {
