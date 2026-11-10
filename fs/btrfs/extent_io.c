@@ -545,6 +545,16 @@ static void end_bbio_data_write(struct btrfs_bio *bbio)
 	u32 bio_size = 0;
 
 	ASSERT(!bio_flagged(bio, BIO_CLONED));
+
+	/*
+	 * Record the error before clearing writeback, as a fast fsync waiting
+	 * for writeback checks the error right after being woken up.
+	 */
+	if (error) {
+		mapping_set_error(bbio->inode->vfs_inode.i_mapping, error);
+		btrfs_ordered_extent_io_failed(bbio->ordered);
+	}
+
 	bio_for_each_folio_all(fi, bio) {
 		struct folio *folio = fi.folio;
 		u64 start = folio_pos(folio) + fi.offset;
@@ -553,9 +563,6 @@ static void end_bbio_data_write(struct btrfs_bio *bbio)
 		bio_size += len;
 		btrfs_folio_clear_writeback(fs_info, folio, start, len);
 	}
-
-	if (error)
-		mapping_set_error(bbio->inode->vfs_inode.i_mapping, error);
 
 	btrfs_finish_ordered_extent(bbio->ordered, bbio->file_offset, bio_size, !error);
 	bio_put(bio);
