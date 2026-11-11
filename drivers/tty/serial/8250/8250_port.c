@@ -2386,9 +2386,11 @@ int serial8250_do_startup(struct uart_port *port)
 	 * saved flags to avoid getting false values from polling
 	 * routines or the previous session.
 	 */
-	serial8250_clear_interrupts(port);
-	up->lsr_saved_flags = 0;
-	up->msr_saved_flags = 0;
+	scoped_guard(uart_port_lock_irqsave, port) {
+		serial8250_clear_interrupts(port);
+		up->lsr_saved_flags = 0;
+		up->msr_saved_flags = 0;
+	}
 
 	/*
 	 * Request DMA channels for both RX and TX.
