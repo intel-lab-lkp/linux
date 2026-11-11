@@ -149,8 +149,6 @@ xchk_rmapbt_check_unwritten_in_keyflags(
 	struct xfs_scrub	*sc = bs->sc;
 	struct xfs_btree_cur	*cur = bs->cur;
 	struct xfs_btree_block	*keyblock;
-	union xfs_btree_key	*lkey, *hkey;
-	__be64			badflag = cpu_to_be64(XFS_RMAP_OFF_UNWRITTEN);
 	unsigned int		level;
 
 	if (sc->sm->sm_flags & XFS_SCRUB_OFLAG_PREEN)
@@ -159,6 +157,14 @@ xchk_rmapbt_check_unwritten_in_keyflags(
 	for (level = 1; level < cur->bc_nlevels; level++) {
 		struct xfs_buf	*bp;
 		unsigned int	ptr;
+		/*
+		 * The on-disk high keys in an rmap node block are not
+		 * naturally aligned, so decode them through the packed
+		 * struct xfs_rmap_key to make the compiler treat them as
+		 * unaligned.
+		 */
+		union xfs_btree_key	*key;
+		const struct xfs_rmap_key *rkey;
 
 		/* Only check the first time we've seen this node block. */
 		if (cur->bc_levels[level].ptr > 1)
@@ -166,15 +172,16 @@ xchk_rmapbt_check_unwritten_in_keyflags(
 
 		keyblock = xfs_btree_get_block(cur, level, &bp);
 		for (ptr = 1; ptr <= be16_to_cpu(keyblock->bb_numrecs); ptr++) {
-			lkey = xfs_btree_key_addr(cur, ptr, keyblock);
-
-			if (lkey->rmap.rm_offset & badflag) {
+			key = xfs_btree_key_addr(cur, ptr, keyblock);
+			rkey = &key->rmap;
+			if (be64_to_cpu(rkey->rm_offset) & XFS_RMAP_OFF_UNWRITTEN) {
 				xchk_btree_set_preen(sc, cur, level);
 				break;
 			}
 
-			hkey = xfs_btree_high_key_addr(cur, ptr, keyblock);
-			if (hkey->rmap.rm_offset & badflag) {
+			key = xfs_btree_high_key_addr(cur, ptr, keyblock);
+			rkey = &key->rmap;
+			if (be64_to_cpu(rkey->rm_offset) & XFS_RMAP_OFF_UNWRITTEN) {
 				xchk_btree_set_preen(sc, cur, level);
 				break;
 			}
