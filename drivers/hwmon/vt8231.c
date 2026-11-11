@@ -293,6 +293,7 @@ static ssize_t in_min_store(struct device *dev, struct device_attribute *attr,
 		return err;
 
 	mutex_lock(&data->update_lock);
+	val = min(val, 255UL * 10000 / 958);
 	data->in_min[nr] = clamp_val(((val * 958) / 10000) + 3, 0, 255);
 	vt8231_write_value(data, regvoltmin[nr], data->in_min[nr]);
 	mutex_unlock(&data->update_lock);
@@ -313,6 +314,7 @@ static ssize_t in_max_store(struct device *dev, struct device_attribute *attr,
 		return err;
 
 	mutex_lock(&data->update_lock);
+	val = min(val, 255UL * 10000 / 958);
 	data->in_max[nr] = clamp_val(((val * 958) / 10000) + 3, 0, 255);
 	vt8231_write_value(data, regvoltmax[nr], data->in_max[nr]);
 	mutex_unlock(&data->update_lock);
@@ -360,6 +362,7 @@ static ssize_t in5_min_store(struct device *dev,
 		return err;
 
 	mutex_lock(&data->update_lock);
+	val = min(val, 255UL * 10000 * 54 / (958 * 34));
 	data->in_min[5] = clamp_val(((val * 958 * 34) / (10000 * 54)) + 3,
 				    0, 255);
 	vt8231_write_value(data, regvoltmin[5], data->in_min[5]);
@@ -380,6 +383,7 @@ static ssize_t in5_max_store(struct device *dev,
 		return err;
 
 	mutex_lock(&data->update_lock);
+	val = min(val, 255UL * 10000 * 54 / (958 * 34));
 	data->in_max[5] = clamp_val(((val * 958 * 34) / (10000 * 54)) + 3,
 				    0, 255);
 	vt8231_write_value(data, regvoltmax[5], data->in_max[5]);
