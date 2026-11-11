@@ -94,7 +94,7 @@ struct f_hidg {
 
 	/* get report */
 	struct usb_request		*get_req;
-	struct usb_hidg_report		get_report;
+	void				*get_req_buf;
 	bool				get_report_returned;
 	int				get_report_req_report_id;
 	int				get_report_req_report_length;
@@ -568,6 +568,7 @@ static void get_report_workqueue_handler(struct work_struct *work)
 	struct usb_request		*req;
 	struct report_entry *ptr;
 	unsigned long	flags;
+	unsigned int copied;
 
 	int status = 0;
 
@@ -587,7 +588,10 @@ static void get_report_workqueue_handler(struct work_struct *work)
 	ptr = f_hidg_search_for_report(hidg, hidg->get_report_req_report_id);
 	if (ptr && !ptr->report_data.userspace_req) {
 		/* Report exists in list and it is to be used for immediate response */
-		req->buf = ptr->report_data.data;
+		copied = min_t(unsigned int, req->length, ptr->report_data.length);
+		memcpy(req->buf, ptr->report_data.data, copied);
+		if (copied < MAX_REPORT_LENGTH)
+			memset(req->buf + copied, 0x0, MAX_REPORT_LENGTH - copied);
 		status = usb_ep_queue(cdev->gadget->ep0, req, GFP_ATOMIC);
 		hidg->get_report_returned = true;
 		spin_unlock_irqrestore(&hidg->get_report_spinlock, flags);
@@ -622,10 +626,12 @@ static void get_report_workqueue_handler(struct work_struct *work)
 			 * Either get an updated response just serviced by userspace
 			 * or send the latest response in the list
 			 */
-			req->buf = ptr->report_data.data;
+			copied = min_t(unsigned int, req->length, ptr->report_data.length);
+			memcpy(req->buf, ptr->report_data.data, copied);
+			if (copied < MAX_REPORT_LENGTH)
+				memset(req->buf + copied, 0x0, MAX_REPORT_LENGTH - copied);
 		} else {
 			/* If there are no prevoiusly sent reports send empty report */
-			req->buf = hidg->get_report.data;
 			memset(req->buf, 0x0, req->length);
 		}
 
@@ -1160,6 +1166,23 @@ static int hidg_bind(struct usb_configuration *c, struct usb_function *f)
 	if (!hidg->get_req)
 		return -ENOMEM;
 
+	/*
+	 * The GET_REPORT response is served from a dedicated buffer, not
+	 * from the report_list entries: userspace may update an entry
+	 * (f_hidg_get_report()) while the controller is still reading the
+	 * previous response, which would corrupt the data on the wire.
+	 *
+	 * The buffer lives from bind() to unbind(); hidg_disable() must
+	 * not free it, because hidg_set_alt() does not reallocate it and
+	 * the next GET_REPORT after a USB reset would use freed memory.
+	 */
+	hidg->get_req_buf = kmalloc(MAX_REPORT_LENGTH, GFP_KERNEL);
+	if (!hidg->get_req_buf) {
+		status = -ENOMEM;
+		goto fail_free_request;
+	}
+	hidg->get_req->buf = hidg->get_req_buf;
+
 	hidg->get_req->zero = 0;
 	hidg->get_req->complete = hidg_get_report_complete;
 	hidg->get_req->context = hidg;
@@ -1303,6 +1326,9 @@ fail:
 	if (hidg->req != NULL)
 		free_ep_req(hidg->in_ep, hidg->req);
 
+	kfree(hidg->get_req_buf);
+	hidg->get_req_buf = NULL;
+fail_free_request:
 	usb_ep_free_request(c->cdev->gadget->ep0, hidg->get_req);
 	hidg->get_req = NULL;
 
@@ -1593,6 +1619,8 @@ static void hidg_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	cdev_device_del(hidg->cdev, &hidg->dev);
 	destroy_workqueue(hidg->workqueue);
+	kfree(hidg->get_req_buf);
+	hidg->get_req_buf = NULL;
 	usb_free_all_descriptors(f);
 }
 
