@@ -7177,6 +7177,7 @@ CS-LAB WARP MULTIFUNCTION DRIVER
 M:	Paolo Pisati <p.pisati@gmail.com>
 L:	linux-m68k@lists.linux-m68k.org
 S:	Maintained
+F:	Documentation/ABI/testing/sysfs-driver-warp-mfd
 F:	drivers/zorro/warp-mfd.c
 F:	drivers/zorro/warp-mfd.h
 
