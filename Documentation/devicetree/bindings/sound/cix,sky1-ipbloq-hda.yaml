@@ -36,6 +36,13 @@ properties:
   resets:
     maxItems: 1
 
+  memory-region:
+    maxItems: 1
+    description: |
+      Reserved memory region used for HDA DMA buffers. The property is
+      optional; the controller driver falls back to system memory when
+      it is absent.
+
 required:
   - compatible
   - reg
@@ -59,4 +66,5 @@ examples:
         clock-names = "ipg", "per";
         resets = <&audss_rst 14>;
         model = "CIX SKY1 EVB HDA";
+        memory-region = <&audio_alsa_hda>;
     };
