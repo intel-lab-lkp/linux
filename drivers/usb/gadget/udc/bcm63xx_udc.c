@@ -1847,8 +1847,8 @@ static int bcm63xx_udc_stop(struct usb_gadget *gadget)
 	unsigned long flags;
 
 	spin_lock_irqsave(&udc->lock, flags);
-
 	udc->driver = NULL;
+	spin_unlock_irqrestore(&udc->lock, flags);
 
 	/*
 	 * If we switch the PHY too abruptly after dropping D+, the host
@@ -1860,8 +1860,6 @@ static int bcm63xx_udc_stop(struct usb_gadget *gadget)
 
 	bcm63xx_select_phy_mode(udc, false);
 	set_clocks(udc, false);
-
-	spin_unlock_irqrestore(&udc->lock, flags);
 
 	return 0;
 }
