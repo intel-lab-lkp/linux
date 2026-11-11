@@ -2430,7 +2430,34 @@ static int kvm_hv_hypercall_complete(struct kvm_vcpu *vcpu, u64 result)
 
 static int kvm_hv_hypercall_complete_userspace(struct kvm_vcpu *vcpu)
 {
-	return kvm_hv_hypercall_complete(vcpu, vcpu->run->hyperv.u.hcall.result);
+	u64 result = vcpu->run->hyperv.u.hcall.result;
+	u64 flags = vcpu->run->hyperv.u.hcall.flags;
+	u64 valid = 0;
+
+	if (kvm_hv_hcall_feature(vcpu->kvm, KVM_HYPERV_HCALL_RAISE_UD))
+		valid |= KVM_HYPERV_HCALL_UD;
+
+	/*
+	 * Fail KVM_RUN on flags KVM does not know (or that were not enabled),
+	 * and leave the completion pending so that userspace can fix them.
+	 */
+	if (flags & ~valid) {
+		vcpu->arch.complete_userspace_io =
+			kvm_hv_hypercall_complete_userspace;
+		return -EINVAL;
+	}
+
+	/*
+	 * The VMM judged the hypercall to fault rather than return a
+	 * status: leave RIP at the hypercall instruction and raise #UD
+	 * there.
+	 */
+	if (flags & KVM_HYPERV_HCALL_UD) {
+		kvm_queue_exception(vcpu, UD_VECTOR);
+		return 1;
+	}
+
+	return kvm_hv_hypercall_complete(vcpu, result);
 }
 
 static u16 kvm_hvcall_signal_event(struct kvm_vcpu *vcpu, struct kvm_hv_hcall *hc)
@@ -2716,6 +2743,7 @@ hypercall_userspace_exit:
 	vcpu->run->hyperv.u.hcall.input = hc.param;
 	vcpu->run->hyperv.u.hcall.params[0] = hc.ingpa;
 	vcpu->run->hyperv.u.hcall.params[1] = hc.outgpa;
+	vcpu->run->hyperv.u.hcall.flags = 0;
 	vcpu->arch.complete_userspace_io = kvm_hv_hypercall_complete_userspace;
 	return 0;
 }

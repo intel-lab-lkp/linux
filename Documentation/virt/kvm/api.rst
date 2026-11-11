@@ -7286,6 +7286,8 @@ EOI was received.
 					__u64 input;
 					__u64 result;
 					__u64 params[2];
+  #define KVM_HYPERV_HCALL_UD		(1ULL << 0)
+					__u64 flags;
 				} hcall;
 				struct {
 					__u32 msr;
@@ -7322,6 +7324,12 @@ connection with no registered eventfd, the synthetic debugger hypercalls
 and memory-based extended hypercalls exit this way;
 KVM_CAP_HYPERV_FORWARD_HCALL (see section 7.48) adds the hypercalls KVM
 does not implement.
+
+KVM sets 'flags' to zero when it reports the exit.  With that
+capability's KVM_HYPERV_HCALL_RAISE_UD feature enabled, userspace may set
+KVM_HYPERV_HCALL_UD there to raise #UD at the hypercall instruction
+instead of completing the hypercall.  KVM_RUN fails with EINVAL, leaving
+the exit pending, if 'flags' holds any other bit.
 
 	- KVM_EXIT_HYPERV_SYNDBG -- synchronously notify user-space about
 
@@ -9210,6 +9218,7 @@ features it was written for and learn which ones the kernel lacks.
 The defined bits are::
 
   #define KVM_HYPERV_HCALL_FORWARD_UNKNOWN	(1ULL << 0)
+  #define KVM_HYPERV_HCALL_RAISE_UD		(1ULL << 1)
 
 KVM_HYPERV_HCALL_FORWARD_UNKNOWN: a hypercall that KVM would otherwise
 fail with HV_STATUS_INVALID_HYPERCALL_CODE exits to userspace with
@@ -9229,6 +9238,13 @@ ordinary vCPU state ioctls (KVM_GET_XSAVE/KVM_SET_XSAVE or
 KVM_GET_FPU/KVM_SET_FPU) before the vCPU is resumed.  Hypercalls that
 KVM implements itself, and the CPUID-enforcement checks KVM applies
 before dispatching a hypercall, are unaffected.
+
+KVM_HYPERV_HCALL_RAISE_UD: userspace may complete a KVM_EXIT_HYPERV_HCALL
+exit with KVM_HYPERV_HCALL_UD set in 'flags', and KVM then raises #UD at
+the hypercall instruction instead of completing the hypercall, ignoring
+'result'.  This is for hypercalls that the TLFS specifies to fault
+rather than fail with a status.  When enabled, it applies to every
+KVM_EXIT_HYPERV_HCALL completion, forwarded or not.
 
 8. Other capabilities.
 ======================
