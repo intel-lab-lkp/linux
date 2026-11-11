@@ -961,6 +961,11 @@ static void amdgpu_dm_fini(struct amdgpu_device *adev)
 
 	amdgpu_dm_irq_fini(adev);
 
+	if (adev->dm.i2c_devres_group) {
+		devres_release_group(adev->dev, adev->dm.i2c_devres_group);
+		adev->dm.i2c_devres_group = NULL;
+	}
+
 	/* DC Destroy TODO: Replace destroy DAL */
 	if (adev->dm.dc)
 		dc_destroy(&adev->dm.dc);
@@ -1364,7 +1369,6 @@ STATIC_IFN_KUNIT int dm_oem_i2c_hw_init(struct amdgpu_device *adev)
 		r = devm_i2c_add_adapter(adev->dev, &oem_i2c->base);
 		if (r) {
 			drm_info(adev_to_drm(adev), "Failed to register oem i2c\n");
-			kfree(oem_i2c);
 			return r;
 		}
 		dm->oem_i2c = oem_i2c;
@@ -1406,7 +1410,7 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 	/* Create DAL display manager */
 	r = amdgpu_dm_init(adev);
 	if (r)
-		goto err_release_i2c;
+		return r;
 	amdgpu_dm_hpd_init(adev);
 
 	r = dm_oem_i2c_hw_init(adev);
@@ -1415,10 +1419,6 @@ static int dm_hw_init(struct amdgpu_ip_block *ip_block)
 
 	devres_close_group(adev->dev, adev->dm.i2c_devres_group);
 	return 0;
-
-err_release_i2c:
-	devres_release_group(adev->dev, adev->dm.i2c_devres_group);
-	return r;
 }
 
 /**
@@ -1432,9 +1432,6 @@ err_release_i2c:
 static int dm_hw_fini(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
-
-	if (adev->dm.i2c_devres_group)
-		devres_release_group(adev->dev, adev->dm.i2c_devres_group);
 
 	amdgpu_dm_hpd_fini(adev);
 

@@ -3431,7 +3431,7 @@ amdgpu_dm_create_i2c(struct ddc_service *ddc_service, bool oem)
 	struct amdgpu_device *adev = ddc_service->ctx->driver_context;
 	struct amdgpu_i2c_adapter *i2c;
 
-	i2c = kzalloc_obj(struct amdgpu_i2c_adapter);
+	i2c = devm_kzalloc_obj(adev->dev, struct amdgpu_i2c_adapter);
 	if (!i2c)
 		return NULL;
 	i2c->base.owner = THIS_MODULE;
@@ -3503,7 +3503,7 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 
 	if (res) {
 		drm_err(adev_to_drm(dm->adev), "Failed to register hw i2c %d\n", link->link_index);
-		goto out_free;
+		return res;
 	}
 
 	connector_type = to_drm_connector_type(link->connector_signal, link->link_id.id);
@@ -3518,7 +3518,7 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 	if (res) {
 		drm_err(adev_to_drm(dm->adev), "connector_init failed\n");
 		aconnector->connector_id = -1;
-		goto out_free;
+		return res;
 	}
 
 	drm_connector_helper_add(
@@ -3542,12 +3542,7 @@ int amdgpu_dm_connector_init(struct amdgpu_display_manager *dm,
 	if (dc_is_dp_signal(link->connector_signal))
 		amdgpu_dm_initialize_dp_connector(dm, aconnector, link->link_index);
 
-out_free:
-	if (res) {
-		kfree(i2c);
-		aconnector->i2c = NULL;
-	}
-	return res;
+	return 0;
 }
 EXPORT_IF_KUNIT(amdgpu_dm_connector_init);
 
