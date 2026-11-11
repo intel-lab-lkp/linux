@@ -328,10 +328,14 @@ static const char *const nct6683_mon_label[] = {
 #define NUM_MON_LABELS		ARRAY_SIZE(nct6683_mon_label)
 #define MON_VOLTAGE_START	0x60
 
-/* Board specific names for the monitoring sources */
+/*
+ * Board specific names for the monitoring sources, and the ratio of the
+ * resistor divider in front of a voltage input.
+ */
 struct nct6683_mon_desc {
 	u8 src;			/* index into nct6683_mon_label */
 	const char *label;
+	u8 scale;		/* voltage divider ratio, 0 if none */
 };
 
 /*
@@ -346,11 +350,11 @@ static const struct nct6683_mon_desc asrock_b850sl_mon_desc[] = {
 	{ 0x46, "CPU" },		/* AMD TSI Addr 98h */
 	{ 0x60, "+3.3V" },		/* VCC */
 	{ 0x66, "CPU Vcore" },		/* VIN0 */
-	{ 0x69, "+5V" },		/* VIN3 */
+	{ 0x69, "+5V", 3 },		/* VIN3 */
 	{ 0x6b, "VDDCR_SOC" },		/* VIN5 */
 	{ 0x6c, "VDD_MISC" },		/* VIN6 */
 	{ 0x6d, "DRAM" },		/* VIN7 */
-	{ 0x76, "+12V" },		/* VIN16 */
+	{ 0x76, "+12V", 6 },		/* VIN16 */
 	{ }
 };
 
@@ -761,11 +765,17 @@ show_in_reg(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct sensor_device_attribute_2 *sattr = to_sensor_dev_attr_2(attr);
 	struct nct6683_data *data = nct6683_update_device(dev);
+	const struct nct6683_mon_desc *desc;
 	int index = sattr->index;
 	int nr = sattr->nr;
+	long val = in_from_reg(data->in[index][nr]);
 
-	return sprintf(buf, "%ld\n",
-		       in_from_reg(data->in[index][nr]));
+	/* Report the rail voltage for inputs behind a resistor divider */
+	desc = nct6683_find_mon_desc(data, data->in_src[nr]);
+	if (desc && desc->scale)
+		val *= desc->scale;
+
+	return sprintf(buf, "%ld\n", val);
 }
 
 static umode_t nct6683_in_is_visible(struct kobject *kobj,
