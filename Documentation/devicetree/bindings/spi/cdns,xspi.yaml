@@ -18,6 +18,7 @@ description: |
 properties:
   compatible:
     enum:
+      - adi,adsp-sc846-xspi
       - cdns,xspi-nor
       - marvell,cn10-xspi-nor
 
@@ -53,6 +54,15 @@ required:
 
 allOf:
   - $ref: spi-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: adi,adsp-sc846-xspi
+    then:
+      required:
+        - clocks
+        - resets
   - if:
       properties:
         compatible:
