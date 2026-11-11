@@ -41,6 +41,12 @@
 #define PS2_FLAG_NAK		BIT(4)	/* Last transmission was NAKed */
 #define PS2_FLAG_PASS_NOACK	BIT(5)	/* Pass non-ACK byte to receive handler */
 
+static bool ps2_is_waiting(struct ps2dev *ps2dev, unsigned long flag)
+{
+	/* Waiters sample flags while the receive interrupt updates them. */
+	return data_race(READ_ONCE(ps2dev->flags)) & flag;
+}
+
 static int ps2_do_sendbyte(struct ps2dev *ps2dev, u8 byte,
 			   unsigned int timeout, unsigned int max_attempts)
 	__releases(&ps2dev->serio->lock) __acquires(&ps2dev->serio->lock)
@@ -62,7 +68,7 @@ static int ps2_do_sendbyte(struct ps2dev *ps2dev, u8 byte,
 				"failed to write %#02x: %d\n", byte, error);
 		else
 			wait_event_timeout(ps2dev->wait,
-					   !(ps2dev->flags & PS2_FLAG_ACK),
+					   !ps2_is_waiting(ps2dev, PS2_FLAG_ACK),
 					   msecs_to_jiffies(timeout));
 
 		serio_pause_rx(ps2dev->serio);
@@ -338,13 +344,17 @@ int __ps2_command(struct ps2dev *ps2dev, u8 *param, unsigned int command)
 	timeout = msecs_to_jiffies(command == PS2_CMD_RESET_BAT ? 4000 : 500);
 
 	timeout = wait_event_timeout(ps2dev->wait,
-				     !(ps2dev->flags & PS2_FLAG_CMD1), timeout);
+				     !ps2_is_waiting(ps2dev, PS2_FLAG_CMD1),
+				     timeout);
 
-	if (ps2dev->cmdcnt && !(ps2dev->flags & PS2_FLAG_CMD1)) {
+	/* The interrupt may advance cmdcnt between the two waits. */
+	if (data_race(READ_ONCE(ps2dev->cmdcnt)) &&
+	    !ps2_is_waiting(ps2dev, PS2_FLAG_CMD1)) {
 
 		timeout = ps2_adjust_timeout(ps2dev, command, timeout);
 		wait_event_timeout(ps2dev->wait,
-				   !(ps2dev->flags & PS2_FLAG_CMD), timeout);
+				   !ps2_is_waiting(ps2dev, PS2_FLAG_CMD),
+				   timeout);
 	}
 
 	serio_pause_rx(ps2dev->serio);
