@@ -43,6 +43,22 @@ config EXT4_USE_FOR_EXT2
 	  compiled kernel size by using one file system driver for
 	  ext2, ext3, and ext4 file systems.
 
+config EXT4_FS_FAST_COMMIT
+	bool "Ext4 fast commit support"
+	depends on EXT4_FS
+	default y
+	help
+	  Fast commits reduce journal commit latency by logging metadata
+	  changes instead of complete metadata blocks. They are used on
+	  filesystems with the fast_commit feature enabled.
+
+	  Say N to reduce memory usage per inode and omit fast commit code.
+	  Clean filesystems with the fast_commit feature can still be mounted
+	  using ordinary journaling, but journals containing fast commits must
+	  first be recovered by a kernel or e2fsck with fast commit support.
+
+	  If unsure, say Y.
+
 config EXT4_FS_POSIX_ACL
 	bool "Ext4 POSIX Access Control Lists"
 	depends on EXT4_FS

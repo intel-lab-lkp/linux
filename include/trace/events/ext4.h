@@ -2738,6 +2738,7 @@ TRACE_EVENT(ext4_lazy_itable_init,
 		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->group)
 );
 
+#ifdef CONFIG_EXT4_FS_FAST_COMMIT
 TRACE_EVENT(ext4_fc_replay_scan,
 	TP_PROTO(struct super_block *sb, int error, int off),
 
@@ -3059,6 +3060,8 @@ TRACE_EVENT(ext4_fc_cleanup,
 		  MAJOR(__entry->dev), MINOR(__entry->dev),
 		  __entry->j_fc_off, __entry->full, __entry->tid)
 	);
+
+#endif /* CONFIG_EXT4_FS_FAST_COMMIT */
 
 TRACE_EVENT(ext4_update_sb,
 	TP_PROTO(struct super_block *sb, ext4_fsblk_t fsblk,
