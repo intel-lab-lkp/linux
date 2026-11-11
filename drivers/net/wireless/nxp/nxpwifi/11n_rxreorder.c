@@ -266,6 +266,9 @@ nxpwifi_11n_create_rx_reorder_tbl(struct nxpwifi_private *priv, u8 *ta,
 	u16 last_seq = 0;
 	struct nxpwifi_sta_node *node;
 
+	if (tid >= MAX_NUM_TID)
+		return;
+
 	/* Existing TID/TA: flush and move window to SSN. */
 	tbl = nxpwifi_11n_get_rx_reorder_tbl(priv, tid, ta);
 	if (tbl) {
@@ -421,6 +424,9 @@ int nxpwifi_11n_rx_reorder_pkt(struct nxpwifi_private *priv,
 	bool init_window_shift = false;
 	int ret = 0;
 
+	if (tid >= MAX_NUM_TID)
+		return -EINVAL;
+
 	tbl = nxpwifi_11n_get_rx_reorder_tbl(priv, tid, ta);
 	if (!tbl) {
 		if (pkt_type != PKT_TYPE_BAR)
@@ -491,6 +497,11 @@ int nxpwifi_11n_rx_reorder_pkt(struct nxpwifi_private *priv,
 			pkt_index = seq_num - start_win;
 		else
 			pkt_index = (seq_num + MAX_TID_VALUE) - start_win;
+
+		if (pkt_index >= tbl->win_size) {
+			ret = -EINVAL;
+			goto done;
+		}
 
 		if (tbl->rx_reorder_ptr[pkt_index]) {
 			ret = -EINVAL;
