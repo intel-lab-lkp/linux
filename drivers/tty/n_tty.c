@@ -2416,6 +2416,12 @@ break_out:
 	return (b - buf) ? b - buf : retval;
 }
 
+static bool n_tty_poll_input(struct tty_struct *tty)
+{
+	guard(rwsem_read)(&tty->termios_rwsem);
+	return input_available_p(tty, 1);
+}
+
 /**
  * n_tty_poll		-	poll method for N_TTY
  * @tty: terminal device
@@ -2437,11 +2443,11 @@ static __poll_t n_tty_poll(struct tty_struct *tty, struct file *file,
 
 	poll_wait(file, &tty->read_wait, wait);
 	poll_wait(file, &tty->write_wait, wait);
-	if (input_available_p(tty, 1))
+	if (n_tty_poll_input(tty)) {
 		mask |= EPOLLIN | EPOLLRDNORM;
-	else {
+	} else {
 		tty_buffer_flush_work(tty->port);
-		if (input_available_p(tty, 1))
+		if (n_tty_poll_input(tty))
 			mask |= EPOLLIN | EPOLLRDNORM;
 	}
 	if (tty->ctrl.packet && tty->link->ctrl.pktstatus)
