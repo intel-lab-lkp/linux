@@ -708,6 +708,11 @@ static void dcdbas_remove(struct platform_device *dev)
 static struct platform_driver dcdbas_driver = {
 	.driver		= {
 		.name	= DRIVER_NAME,
+		/*
+		 * dcdbas_probe() sets dcdbas_pdev, which the exported
+		 * dcdbas_smi_alloc() needs as soon as dcdbas_init() returns.
+		 */
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 	},
 	.probe		= dcdbas_probe,
 	.remove		= dcdbas_remove,
