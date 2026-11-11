@@ -197,9 +197,10 @@ static int pop_vlan(struct sk_buff *skb, struct sw_flow_key *key)
 static int push_vlan(struct sk_buff *skb, struct sw_flow_key *key,
 		     const struct ovs_action_push_vlan *vlan)
 {
+	bool tag_present = skb_vlan_tag_present(skb);
 	int err;
 
-	if (skb_vlan_tag_present(skb)) {
+	if (tag_present) {
 		invalidate_flow_key(key);
 	} else {
 		key->eth.vlan.tci = vlan->vlan_tci;
@@ -207,6 +208,9 @@ static int push_vlan(struct sk_buff *skb, struct sw_flow_key *key,
 	}
 	err = skb_vlan_push(skb, vlan->vlan_tpid,
 			    ntohs(vlan->vlan_tci) & ~VLAN_CFI_MASK);
+	/* OVS actions and TX offloads expect network_header to stay at L3. */
+	if (!err && tag_present)
+		skb->network_header += VLAN_HLEN;
 	skb_reset_mac_len(skb);
 	return err;
 }
