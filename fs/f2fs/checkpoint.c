@@ -1178,6 +1178,8 @@ static struct f2fs_cached_block *validate_checkpoint(struct f2fs_sb_info *sbi,
 
 	err = get_checkpoint_version(sbi, cp_addr, &cp_block,
 					&cp_entry_1, version);
+	if (err == -EIO)
+		return ERR_PTR(err);
 	if (err)
 		return NULL;
 
@@ -1193,6 +1195,10 @@ static struct f2fs_cached_block *validate_checkpoint(struct f2fs_sb_info *sbi,
 	cp_addr += cp_blocks - 1;
 	err = get_checkpoint_version(sbi, cp_addr, &cp_block,
 					&cp_entry_2, version);
+	if (err == -EIO) {
+		f2fs_put_cache(cp_entry_1, true);
+		return ERR_PTR(err);
+	}
 	if (err)
 		goto invalid_cp;
 	cur_version = *version;
@@ -1231,11 +1237,19 @@ int f2fs_get_valid_checkpoint(struct f2fs_sb_info *sbi)
 	 */
 	cp_start_blk_no = le32_to_cpu(fsb->cp_blkaddr);
 	cp1 = validate_checkpoint(sbi, cp_start_blk_no, &cp1_version);
+	if (IS_ERR(cp1)) {
+		err = PTR_ERR(cp1);
+		goto free_fail_no_cp;
+	}
 
 	/* The second checkpoint pack should start at the next segment */
 	cp_start_blk_no += ((unsigned long long)1) <<
 				le32_to_cpu(fsb->log_blocks_per_seg);
 	cp2 = validate_checkpoint(sbi, cp_start_blk_no, &cp2_version);
+	if (IS_ERR(cp2)) {
+		err = PTR_ERR(cp2);
+		goto free_fail_no_cp;
+	}
 
 	if (cp1 && cp2) {
 		if (ver_after(cp2_version, cp1_version))
