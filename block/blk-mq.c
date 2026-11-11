@@ -387,7 +387,7 @@ void blk_rq_init(struct request_queue *q, struct request *rq)
 	rq->phys_gap_bit = 0;
 	INIT_HLIST_NODE(&rq->hash);
 	RB_CLEAR_NODE(&rq->rb_node);
-	rq->tag = BLK_MQ_NO_TAG;
+	WRITE_ONCE(rq->tag, BLK_MQ_NO_TAG);
 	rq->internal_tag = BLK_MQ_NO_TAG;
 	rq->start_time_ns = blk_time_get_ns();
 	blk_crypto_rq_set_defaults(rq);
@@ -432,10 +432,10 @@ static struct request *blk_mq_rq_ctx_init(struct blk_mq_alloc_data *data,
 	rq->rq_flags = data->rq_flags;
 
 	if (data->rq_flags & RQF_SCHED_TAGS) {
-		rq->tag = BLK_MQ_NO_TAG;
+		WRITE_ONCE(rq->tag, BLK_MQ_NO_TAG);
 		rq->internal_tag = tag;
 	} else {
-		rq->tag = tag;
+		WRITE_ONCE(rq->tag, tag);
 		rq->internal_tag = BLK_MQ_NO_TAG;
 	}
 	rq->timeout = 0;
@@ -1877,7 +1877,7 @@ bool __blk_mq_alloc_driver_tag(struct request *rq)
 	if (tag == BLK_MQ_NO_TAG)
 		return false;
 
-	rq->tag = tag + tag_offset;
+	WRITE_ONCE(rq->tag, tag + tag_offset);
 	blk_mq_inc_active_requests(rq->mq_hctx);
 	return true;
 }

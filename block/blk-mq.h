@@ -358,7 +358,7 @@ static inline void __blk_mq_put_driver_tag(struct blk_mq_hw_ctx *hctx,
 {
 	blk_mq_dec_active_requests(hctx);
 	blk_mq_put_tag(hctx->tags, rq->mq_ctx, rq->tag);
-	rq->tag = BLK_MQ_NO_TAG;
+	WRITE_ONCE(rq->tag, BLK_MQ_NO_TAG);
 }
 
 static inline void blk_mq_put_driver_tag(struct request *rq)

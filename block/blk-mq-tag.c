@@ -271,7 +271,7 @@ static struct request *blk_mq_find_and_get_req(struct blk_mq_tags *tags,
 	struct request *rq;
 
 	rq = tags->rqs[bitnr];
-	if (!rq || rq->tag != bitnr || !req_ref_inc_not_zero(rq))
+	if (!rq || READ_ONCE(rq->tag) != bitnr || !req_ref_inc_not_zero(rq))
 		rq = NULL;
 	return rq;
 }

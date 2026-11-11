@@ -236,7 +236,7 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
 	}
 
 	if (!q->elevator) {
-		flush_rq->tag = BLK_MQ_NO_TAG;
+		WRITE_ONCE(flush_rq->tag, BLK_MQ_NO_TAG);
 	} else {
 		blk_mq_put_driver_tag(flush_rq);
 		flush_rq->internal_tag = BLK_MQ_NO_TAG;
@@ -317,7 +317,7 @@ static void blk_kick_flush(struct request_queue *q, struct blk_flush_queue *fq,
 	flush_rq->mq_hctx = first_rq->mq_hctx;
 
 	if (!q->elevator)
-		flush_rq->tag = first_rq->tag;
+		WRITE_ONCE(flush_rq->tag, first_rq->tag);
 	else
 		flush_rq->internal_tag = first_rq->internal_tag;
 
