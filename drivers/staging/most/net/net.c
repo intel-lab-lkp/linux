@@ -334,9 +334,12 @@ static int comp_probe_channel(struct most_interface *iface, int channel_idx,
 			goto unlock;
 		}
 
-		if (register_netdev(nd->dev)) {
+		ret = register_netdev(nd->dev);
+		if (ret) {
 			netdev_err(nd->dev, "register_netdev() failed\n");
-			ret = -EINVAL;
+			/* Configfs treats -ENODEV as a deferred link. */
+			if (ret == -ENODEV)
+				ret = -EINVAL;
 			goto unlock;
 		}
 	}
