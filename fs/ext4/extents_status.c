@@ -174,7 +174,9 @@
  */
 
 static struct kmem_cache *ext4_es_cachep;
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 static struct kmem_cache *ext4_pending_cachep;
+#endif
 
 static int __es_insert_extent(struct inode *inode, struct extent_status *newes,
 			      struct extent_status *prealloc);
@@ -185,9 +187,18 @@ static int __es_remove_extent(struct inode *inode, ext4_lblk_t lblk,
 static int es_reclaim_extents(struct ext4_inode_info *ei, int *nr_to_scan);
 static int __es_shrink(struct ext4_sb_info *sbi, int nr_to_scan,
 		       struct ext4_inode_info *locked_ei);
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 static int __revise_pending(struct inode *inode, ext4_lblk_t lblk,
 			    ext4_lblk_t len,
 			    struct pending_reservation **prealloc);
+#else
+static inline int __revise_pending(struct inode *inode, ext4_lblk_t lblk,
+				   ext4_lblk_t len,
+				   struct pending_reservation **prealloc)
+{
+	return 0;
+}
+#endif
 
 int __init ext4_init_es(void)
 {
@@ -506,6 +517,7 @@ static void ext4_es_list_del(struct inode *inode)
 	spin_unlock(&sbi->s_es_lock);
 }
 
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 static inline struct pending_reservation *__alloc_pending(bool nofail)
 {
 	if (!nofail)
@@ -518,6 +530,14 @@ static inline void __free_pending(struct pending_reservation *pr)
 {
 	kmem_cache_free(ext4_pending_cachep, pr);
 }
+#else
+static inline struct pending_reservation *__alloc_pending(bool nofail)
+{
+	return NULL;
+}
+
+static inline void __free_pending(struct pending_reservation *pr) {}
+#endif
 
 /*
  * Returns true if we cannot fail to allocate memory for this extent_status
@@ -934,7 +954,8 @@ void ext4_es_insert_extent(struct inode *inode, ext4_lblk_t lblk,
 
 	ext4_es_insert_extent_check(inode, &newes);
 
-	revise_pending = sbi->s_cluster_ratio > 1 &&
+	revise_pending = IS_ENABLED(CONFIG_EXT4_FS_BIGALLOC) &&
+			 sbi->s_cluster_ratio > 1 &&
 			 test_opt(inode->i_sb, DELALLOC) &&
 			 (status & (EXTENT_STATUS_WRITTEN |
 				    EXTENT_STATUS_UNWRITTEN));
@@ -1197,7 +1218,7 @@ static void init_rsvd(struct inode *inode, ext4_lblk_t lblk,
 	 * the region to be removed, if any, and note that there's no partial
 	 * cluster to track
 	 */
-	if (sbi->s_cluster_ratio > 1) {
+	if (IS_ENABLED(CONFIG_EXT4_FS_BIGALLOC) && sbi->s_cluster_ratio > 1) {
 		rc->first_do_lblk_found = false;
 		if (lblk > es->es_lblk) {
 			rc->left_es = es;
@@ -1235,7 +1256,7 @@ static void count_rsvd(struct inode *inode, ext4_lblk_t lblk, long len,
 
 	WARN_ON(len <= 0);
 
-	if (sbi->s_cluster_ratio == 1) {
+	if (!IS_ENABLED(CONFIG_EXT4_FS_BIGALLOC) || sbi->s_cluster_ratio == 1) {
 		rc->ndelayed += (int) len;
 		return;
 	}
@@ -1296,6 +1317,7 @@ static void count_rsvd(struct inode *inode, ext4_lblk_t lblk, long len,
 	}
 }
 
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 /*
  * __pr_tree_search - search for a pending cluster reservation
  *
@@ -1330,6 +1352,7 @@ static struct pending_reservation *__pr_tree_search(struct rb_root *root,
 	}
 	return NULL;
 }
+#endif
 
 /*
  * get_rsvd - calculates and returns the number of cluster reservations to be
@@ -1350,6 +1373,7 @@ static unsigned int get_rsvd(struct inode *inode, ext4_lblk_t end,
 			     struct extent_status *right_es,
 			     struct rsvd_count *rc)
 {
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 	struct ext4_sb_info *sbi = EXT4_SB(inode->i_sb);
 	struct pending_reservation *pr;
 	struct ext4_pending_tree *tree = &EXT4_I(inode)->i_pending_tree;
@@ -1457,6 +1481,7 @@ static unsigned int get_rsvd(struct inode *inode, ext4_lblk_t end,
 			}
 		}
 	}
+#endif
 	return rc->ndelayed;
 }
 
@@ -1991,6 +2016,7 @@ void ext4_clear_inode_es(struct inode *inode)
 	write_unlock(&ei->i_es_lock);
 }
 
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 #ifdef ES_DEBUG__
 static void ext4_print_pending_tree(struct inode *inode)
 {
@@ -2183,6 +2209,16 @@ bool ext4_is_pending(struct inode *inode, ext4_lblk_t lblk)
 	return ret;
 }
 
+#else
+#define ext4_print_pending_tree(inode)
+
+static inline int __insert_pending(struct inode *inode, ext4_lblk_t lblk,
+				   struct pending_reservation **prealloc)
+{
+	return 0;
+}
+#endif
+
 /*
  * ext4_es_insert_delayed_extent - adds some delayed blocks to the extents
  *                                 status tree, adding a pending reservation
@@ -2292,6 +2328,7 @@ error:
 	return;
 }
 
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 /*
  * __revise_pending - makes, cancels, or leaves unchanged pending cluster
  *                    reservations for a specified block range depending
@@ -2390,3 +2427,4 @@ static int __revise_pending(struct inode *inode, ext4_lblk_t lblk,
 out:
 	return (ret < 0) ? ret : pendings;
 }
+#endif /* CONFIG_EXT4_FS_BIGALLOC */

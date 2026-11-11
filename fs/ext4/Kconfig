@@ -43,6 +43,21 @@ config EXT4_USE_FOR_EXT2
 	  compiled kernel size by using one file system driver for
 	  ext2, ext3, and ext4 file systems.
 
+config EXT4_FS_BIGALLOC
+	bool "Ext4 bigalloc support"
+	depends on EXT4_FS
+	default y
+	help
+	  Support filesystems with the bigalloc feature, which allocate space
+	  in clusters of multiple blocks to reduce allocation overhead for
+	  large files.
+
+	  Say N to omit pending cluster reservation tracking and reduce memory
+	  usage per inode. Filesystems with the bigalloc feature cannot be
+	  mounted, including read-only mounts, when this option is disabled.
+
+	  If unsure, say Y.
+
 config EXT4_FS_FAST_COMMIT
 	bool "Ext4 fast commit support"
 	depends on EXT4_FS

@@ -1430,7 +1430,9 @@ static struct inode *ext4_alloc_inode(struct super_block *sb)
 	ei->i_es_seq = 0;
 	ei->i_reserved_data_blocks = 0;
 	spin_lock_init(&(ei->i_block_reservation_lock));
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 	ext4_init_pending_tree(&ei->i_pending_tree);
+#endif
 #ifdef CONFIG_QUOTA
 	ei->i_reserved_quota = 0;
 	memset(&ei->i_dquot, 0, sizeof(ei->i_dquot));
@@ -3687,6 +3689,14 @@ int ext4_feature_set_ok(struct super_block *sb, int readonly)
 		ext4_msg(sb, KERN_ERR,
 			 "Filesystem with casefold feature cannot be "
 			 "mounted without CONFIG_UNICODE");
+		return 0;
+	}
+
+	/* Read-only mounts can still replay the journal. */
+	if (!IS_ENABLED(CONFIG_EXT4_FS_BIGALLOC) &&
+	    ext4_has_feature_bigalloc(sb)) {
+		ext4_msg(sb, KERN_ERR,
+			 "Filesystem with bigalloc feature cannot be mounted without CONFIG_EXT4_FS_BIGALLOC");
 		return 0;
 	}
 

@@ -1193,8 +1193,10 @@ struct ext4_inode_info {
 	/* ialloc */
 	ext4_group_t	i_last_alloc_group;
 
+#ifdef CONFIG_EXT4_FS_BIGALLOC
 	/* pending cluster reservations for bigalloc file systems */
 	struct ext4_pending_tree i_pending_tree;
+#endif
 
 	/* on-disk additional length */
 	__u16 i_extra_isize;
