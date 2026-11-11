@@ -927,6 +927,9 @@ int blk_trace_ioctl(struct block_device *bdev, unsigned cmd, char __user *arg)
 	int ret, start = 0;
 	char b[BDEVNAME_SIZE];
 
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
 	switch (cmd) {
 	case BLKTRACESETUP2:
 		snprintf(b, sizeof(b), "%pg", bdev);
@@ -2078,6 +2081,9 @@ static ssize_t sysfs_blk_trace_attr_store(struct device *dev,
 	unsigned int memflags;
 	u64 value;
 	ssize_t ret = -EINVAL;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
 
 	if (count == 0)
 		goto out;
