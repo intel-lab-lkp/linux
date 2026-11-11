@@ -9856,9 +9856,21 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 		cfs_bandwidth_usage_inc();
 
 	scoped_guard (raw_spinlock_irq, &cfs_b->lock) {
+		/*
+		 * The new bandwidth applies from now on. The group keeps what
+		 * it earned while idle under the old one.
+		 */
+		cfs_bandwidth_refill_idle_periods(cfs_b);
+
 		cfs_b->period = ns_to_ktime(period);
 		cfs_b->quota = quota;
 		cfs_b->burst = burst;
+
+		/*
+		 * The next period starts from here too, rather than at the
+		 * boundary left over from the old one.
+		 */
+		cfs_bandwidth_reanchor_period(cfs_b);
 
 		/*
 		 * A group without a quota accumulates no runtime, so drop what
