@@ -746,6 +746,16 @@ config SND_MAESTRO3_INPUT
 	  If you say N the buttons will directly control the master volume.
 	  It is recommended to say Y.
 
+config SND_MAYA44E
+	tristate "ESI MAYA44e"
+	select SND_PCM
+	help
+	  Enable four-channel analog playback and capture on the ESI MAYA44e
+	  PCIe audio interface.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called snd-maya44e.
+
 config SND_MIXART
 	tristate "Digigram miXart"
 	select FW_LOADER
