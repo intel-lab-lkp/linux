@@ -929,9 +929,15 @@ do {										\
 	EXT4_INODE_SET_XTIME_VAL(i_ctime, inode, raw_inode, inode_get_ctime(inode))
 
 #define EXT4_EINODE_SET_XTIME(xtime, einode, raw_inode)				\
+do {									\
+	struct timespec64 ts = {						\
+		.tv_sec = (einode)->xtime ## _sec,			\
+		.tv_nsec = (einode)->xtime ## _nsec,			\
+	};								\
 	if (EXT4_FITS_IN_INODE(raw_inode, einode, xtime))			\
 		EXT4_INODE_SET_XTIME_VAL(xtime, &((einode)->vfs_inode),		\
-					 raw_inode, (einode)->xtime)
+					 raw_inode, ts);			\
+} while (0)
 
 #define EXT4_INODE_GET_XTIME_VAL(xtime, inode, raw_inode)			\
 	(EXT4_FITS_IN_INODE(raw_inode, EXT4_I(inode), xtime ## _extra) ?	\
@@ -961,12 +967,13 @@ do {										\
 
 #define EXT4_EINODE_GET_XTIME(xtime, einode, raw_inode)				\
 do {										\
+	struct timespec64 ts = { 0, 0 };					\
 	if (EXT4_FITS_IN_INODE(raw_inode, einode, xtime)) 			\
-		(einode)->xtime =						\
+		ts =								\
 			EXT4_INODE_GET_XTIME_VAL(xtime, &(einode->vfs_inode),	\
 						 raw_inode);			\
-	else									\
-		(einode)->xtime = (struct timespec64){0, 0};			\
+	(einode)->xtime ## _sec = ts.tv_sec;				\
+	(einode)->xtime ## _nsec = ts.tv_nsec;				\
 } while (0)
 
 #define i_disk_version osd1.linux1.l_i_version
@@ -1122,6 +1129,7 @@ struct ext4_inode_info {
 #endif
 
 	spinlock_t i_raw_lock;	/* protects updates to the raw inode */
+	u32 i_crtime_nsec;
 
 #ifdef CONFIG_EXT4_FS_FAST_COMMIT
 	/*
@@ -1167,7 +1175,7 @@ struct ext4_inode_info {
 	 * File creation time. Its function is same as that of
 	 * struct timespec64 i_{a,c,m}time in the generic inode.
 	 */
-	struct timespec64 i_crtime;
+	time64_t i_crtime_sec;
 
 	/* mballoc */
 	atomic_t i_prealloc_active;

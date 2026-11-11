@@ -1261,7 +1261,8 @@ got:
 	/* This is the optimal IO size (for stat), not the fs block size */
 	inode->i_blocks = 0;
 	simple_inode_init_ts(inode);
-	ei->i_crtime = inode_get_mtime(inode);
+	ei->i_crtime_sec = inode_get_mtime_sec(inode);
+	ei->i_crtime_nsec = inode_get_mtime_nsec(inode);
 
 	memset(ei->i_data, 0, sizeof(ei->i_data));
 	ei->i_dir_start_lookup = 0;

@@ -7208,8 +7208,8 @@ int ext4_getattr(struct mnt_idmap *idmap, const struct path *path,
 	if ((request_mask & STATX_BTIME) &&
 	    EXT4_FITS_IN_INODE(raw_inode, ei, i_crtime)) {
 		stat->result_mask |= STATX_BTIME;
-		stat->btime.tv_sec = ei->i_crtime.tv_sec;
-		stat->btime.tv_nsec = ei->i_crtime.tv_nsec;
+		stat->btime.tv_sec = ei->i_crtime_sec;
+		stat->btime.tv_nsec = ei->i_crtime_nsec;
 	}
 
 	/* Return the DIO alignment restrictions if requested. */
