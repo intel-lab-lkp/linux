@@ -698,29 +698,41 @@ static int rt5033_charger_probe(struct platform_device *pdev)
 	 * is available, just emit a warning and leave the probe function.
 	 */
 	np_conn = of_parse_phandle(pdev->dev.of_node, "richtek,usb-connector", 0);
+	if (!np_conn) {
+		dev_warn(charger->dev, "no extcon device found in device-tree\n");
+		goto out;
+	}
+
 	np_edev = of_get_parent(np_conn);
+	of_node_put(np_conn);
+	if (!np_edev) {
+		dev_warn(charger->dev, "no extcon parent found in device-tree\n");
+		goto out;
+	}
+
 	charger->edev = extcon_find_edev_by_node(np_edev);
 	of_node_put(np_edev);
-	of_node_put(np_conn);
 	if (IS_ERR(charger->edev)) {
+		ret = PTR_ERR(charger->edev);
+		if (ret == -EPROBE_DEFER)
+			return dev_err_probe(charger->dev, ret,
+					     "failed to find extcon device\n");
 		dev_warn(charger->dev, "no extcon device found in device-tree\n");
 		goto out;
 	}
 
 	ret = devm_work_autocancel(charger->dev, &charger->extcon_work,
 				   rt5033_charger_extcon_work);
-	if (ret) {
-		dev_err(charger->dev, "failed to initialize extcon work\n");
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(charger->dev, ret,
+				     "failed to initialize extcon work\n");
 
 	charger->extcon_nb.notifier_call = rt5033_charger_extcon_notifier;
 	ret = devm_extcon_register_notifier_all(charger->dev, charger->edev,
 						&charger->extcon_nb);
-	if (ret) {
-		dev_err(charger->dev, "failed to register extcon notifier\n");
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(charger->dev, ret,
+				     "failed to register extcon notifier\n");
 out:
 	return 0;
 }
