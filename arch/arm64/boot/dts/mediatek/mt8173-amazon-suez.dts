@@ -5,6 +5,7 @@
 
 /dts-v1/;
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6397-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include "mt8173.dtsi"
 
@@ -85,6 +86,15 @@
 		io-channels = <&auxadc 12>;
 		pullup-uv = <1800000>;
 		pullup-ohm = <39000>;
+		pulldown-ohm = <0>;
+	};
+
+	/* The battery pack's thermistor */
+	thermistor-battery {
+		compatible = "murata,ncp15wb473";
+		io-channels = <&pmic_auxadc MT6397_AUXADC_BAT_TEMP>;
+		pullup-uv = <1200000>;
+		pullup-ohm = <24000>;
 		pulldown-ohm = <0>;
 	};
 };
@@ -469,6 +479,11 @@
 		mt6397clk: clocks {
 			compatible = "mediatek,mt6397-clk";
 			#clock-cells = <1>;
+		};
+
+		pmic_auxadc: adc {
+			compatible = "mediatek,mt6397-auxadc";
+			#io-channel-cells = <1>;
 		};
 
 		mt6397pin: pinctrl {
