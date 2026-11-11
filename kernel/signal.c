@@ -2340,6 +2340,7 @@ bool do_notify_parent(struct task_struct *tsk, int sig)
  * @tsk: task reporting the state change
  * @for_ptracer: the notification is for ptracer
  * @why: CLD_{CONTINUED|STOPPED|TRAPPED} to report
+ * @exit_code: saved ptrace stop code when @why is CLD_TRAPPED
  *
  * Notify @tsk's parent that the stopped/continued state has changed.  If
  * @for_ptracer is %false, @tsk's group leader notifies to its real parent.
@@ -2349,7 +2350,7 @@ bool do_notify_parent(struct task_struct *tsk, int sig)
  * Must be called with tasklist_lock at least read locked.
  */
 static void do_notify_parent_cldstop(struct task_struct *tsk,
-				     bool for_ptracer, int why)
+				     bool for_ptracer, int why, int exit_code)
 {
 	struct kernel_siginfo info;
 	unsigned long flags;
@@ -2388,7 +2389,7 @@ static void do_notify_parent_cldstop(struct task_struct *tsk,
  		info.si_status = tsk->signal->group_exit_code & 0x7f;
  		break;
  	case CLD_TRAPPED:
- 		info.si_status = tsk->exit_code & 0x7f;
+		info.si_status = exit_code & 0x7f;
  		break;
  	default:
  		BUG();
@@ -2506,9 +2507,9 @@ static int ptrace_stop(int exit_code, int why, unsigned long message,
 	 * separately unless they're gonna be duplicates.
 	 */
 	if (current->ptrace)
-		do_notify_parent_cldstop(current, true, why);
+		do_notify_parent_cldstop(current, true, why, exit_code);
 	if (gstop_done && (!current->ptrace || ptrace_reparented(current)))
-		do_notify_parent_cldstop(current, false, why);
+		do_notify_parent_cldstop(current, false, why, 0);
 
 	/*
 	 * The previous do_notify_parent_cldstop() invocation woke ptracer.
@@ -2704,7 +2705,7 @@ static bool do_signal_stop(int signr)
 		 */
 		if (notify) {
 			read_lock(&tasklist_lock);
-			do_notify_parent_cldstop(current, false, notify);
+			do_notify_parent_cldstop(current, false, notify, 0);
 			read_unlock(&tasklist_lock);
 		}
 
@@ -2921,11 +2922,11 @@ relock:
 		 * a duplicate.
 		 */
 		read_lock(&tasklist_lock);
-		do_notify_parent_cldstop(current, false, why);
+		do_notify_parent_cldstop(current, false, why, 0);
 
 		if (ptrace_reparented(current->group_leader))
 			do_notify_parent_cldstop(current->group_leader,
-						true, why);
+						true, why, 0);
 		read_unlock(&tasklist_lock);
 
 		goto relock;
@@ -3229,7 +3230,7 @@ void exit_signals(struct task_struct *tsk)
 	 */
 	if (unlikely(group_stop)) {
 		read_lock(&tasklist_lock);
-		do_notify_parent_cldstop(tsk, false, group_stop);
+		do_notify_parent_cldstop(tsk, false, group_stop, 0);
 		read_unlock(&tasklist_lock);
 	}
 }
