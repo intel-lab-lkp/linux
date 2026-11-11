@@ -248,8 +248,10 @@ static void __nft_set_trans_bind(const struct nft_ctx *ctx, struct nft_set *set,
 	list_for_each_entry_reverse(trans, &nft_net->commit_list, list) {
 		switch (trans->msg_type) {
 		case NFT_MSG_NEWSET:
-			if (nft_trans_set(trans) == set)
+			if (nft_trans_set(trans) == set) {
 				nft_trans_set_bound(trans) = bind;
+				return;
+			}
 			break;
 		case NFT_MSG_NEWSETELEM:
 			if (nft_trans_elem_set(trans) == set)
