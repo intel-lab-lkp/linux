@@ -381,9 +381,8 @@ static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie
 	unsigned long flags;
 	u32 residue = 0;
 
-	status = dma_cookie_status(chan, cookie, state);
-
 	spin_lock_irqsave(&dch->vc.lock, flags);
+	status = dma_cookie_status(chan, cookie, state);
 	if (cookie == dch->cookie) {
 		status = dch->status;
 		if (status == DMA_IN_PROGRESS || status == DMA_PAUSED)
