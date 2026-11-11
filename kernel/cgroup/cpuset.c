@@ -1181,18 +1181,54 @@ static void update_partition_sd_lb(struct cpuset *cs, int old_prs)
 }
 
 /*
- * tasks_nocpu_error - Return true if tasks will have no effective_cpus
+ * tasks_nocpu_error - Return true if tasks or the top domain lack active CPUs
+ * @parent: parent partition, NULL for a remote partition
+ * @cs: the partition
+ * @xcpus: exclusive CPUs that @cs will hold after the update
+ * @del_cpus: exclusive CPUs to be returned to @parent, can be NULL
+ *
+ * @del_cpus may include CPUs that are also in @xcpus and will stay in
+ * @cs. They are skipped by the @xcpus check, so callers can pass the
+ * current effective_xcpus of @cs without masking it first.
+ *
+ * top_cpuset always has tasks. Boot-isolated CPUs remain in its
+ * effective_cpus but are excluded from its sched domain, which must
+ * retain an active boot domain housekeeping CPU.
  */
 static bool tasks_nocpu_error(struct cpuset *parent, struct cpuset *cs,
-			      struct cpumask *xcpus)
+			      const struct cpumask *xcpus,
+			      const struct cpumask *del_cpus)
 {
+	const struct cpumask *mask;
+	int cpu;
+
+	/* A populated @cs must have an active CPU in @xcpus. */
+	if (!cpumask_intersects(xcpus, cpu_active_mask) &&
+	    partition_is_populated(cs, NULL))
+		return true;
+
 	/*
-	 * A populated partition (cs or parent) can't have empty effective_cpus
+	 * A populated @parent must keep an active CPU in @mask, either from
+	 * its effective_cpus or from @del_cpus, that isn't taken by @cs.
 	 */
-	return (cpumask_subset(parent->effective_cpus, xcpus) &&
-		partition_is_populated(parent, cs)) ||
-	       (!cpumask_intersects(xcpus, cpu_active_mask) &&
-		partition_is_populated(cs, NULL));
+	if (!parent)
+		parent = &top_cpuset;
+
+	/* CPUs outside the parent's current grant cannot be returned. */
+	mask = parent->effective_xcpus;
+	if (parent == &top_cpuset)
+		mask = housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT);
+	else if (!partition_is_populated(parent, cs))
+		return false;
+
+	for_each_cpu_and(cpu, mask, cpu_active_mask) {
+		if (cpumask_test_cpu(cpu, xcpus))
+			continue;
+		if (cpumask_test_cpu(cpu, parent->effective_cpus) ||
+		    (del_cpus && cpumask_test_cpu(cpu, del_cpus)))
+			return false;
+	}
+	return true;
 }
 
 static void reset_partition_data(struct cpuset *cs)
@@ -1724,7 +1760,7 @@ static int remote_partition_enable(struct cpuset *cs, int new_prs,
 	 */
 	compute_excpus(cs, tmp->new_cpus);
 	if (!cpumask_intersects(tmp->new_cpus, cpu_active_mask) ||
-	    cpumask_subset(top_cpuset.effective_cpus, tmp->new_cpus))
+	    tasks_nocpu_error(NULL, cs, tmp->new_cpus, NULL))
 		return PERR_INVCPUS;
 	if (cpumask_intersects(tmp->new_cpus, subpartitions_cpus))
 		return PERR_NOCPUS;
@@ -1828,7 +1864,7 @@ static void remote_cpus_update(struct cpuset *cs, struct cpumask *xcpus,
 		if (!capable(CAP_SYS_ADMIN))
 			WRITE_ONCE(cs->prs_err, PERR_ACCESS);
 		else if (cpumask_intersects(tmp->addmask, subpartitions_cpus) ||
-			 cpumask_subset(top_cpuset.effective_cpus, tmp->addmask))
+			 tasks_nocpu_error(NULL, cs, excpus, cs->effective_xcpus))
 			WRITE_ONCE(cs->prs_err, PERR_NOCPUS);
 		else if (prstate_housekeeping_conflict(prs, PRS_ROOT,
 						       excpus, tmp->delmask))
@@ -1961,7 +1997,8 @@ static int update_parent_effective_cpumask(struct cpuset *cs, int cmd,
 	 */
 	if ((cmd != partcmd_disable) && !newmask) {
 		compute_excpus(cs, tmp->delmask);
-		nocpu = tasks_nocpu_error(parent, cs, tmp->delmask);
+		nocpu = tasks_nocpu_error(parent, cs, tmp->delmask,
+					  is_partition_valid(cs) ? cs->effective_xcpus : NULL);
 	}
 
 	if ((cmd == partcmd_enable) || (cmd == partcmd_enablei)) {
@@ -2497,7 +2534,9 @@ static enum prs_errcode validate_partition(struct cpuset *cs, struct cpuset *tri
 	if (cpumask_empty(trialcs->effective_xcpus))
 		return PERR_INVCPUS;
 
-	if (tasks_nocpu_error(parent, cs, trialcs->effective_xcpus))
+	if (tasks_nocpu_error(is_remote_partition(cs) ? NULL : parent, cs,
+			      trialcs->effective_xcpus,
+			      is_partition_valid(cs) ? cs->effective_xcpus : NULL))
 		return PERR_NOCPUS;
 
 	return PERR_NONE;
@@ -3997,6 +4036,7 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	static nodemask_t new_mems;
 	bool cpus_updated;
 	bool mems_updated;
+	bool nocpu;
 	int partcmd = -1;
 	struct cpuset *parent;
 
@@ -4008,9 +4048,23 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	if (!tmp || !cs->partition_root_state)
 		goto update_tasks;
 
-	if (is_remote_partition(cs) && (cpumask_empty(subpartitions_cpus) ||
-				       (cpumask_empty(&new_cpus) &&
-					partition_is_populated(cs, NULL)))) {
+	/* Do not count any CPUs as returned during this hotplug check. */
+	nocpu = tasks_nocpu_error(is_remote_partition(cs) ? NULL : parent, cs,
+				  &new_cpus, NULL);
+	if (nocpu && (parent == &top_cpuset || is_remote_partition(cs))) {
+		/*
+		 * Only invalidate a partition for an empty top sched domain if
+		 * it can return an active boot domain housekeeping CPU. A
+		 * populated partition with no active CPU must still be invalidated.
+		 */
+		cpumask_and(tmp->addmask, cs->effective_xcpus,
+			    housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT));
+		if (!cpumask_intersects(tmp->addmask, cpu_active_mask))
+			nocpu = cpumask_empty(&new_cpus) &&
+				partition_is_populated(cs, NULL);
+	}
+
+	if (is_remote_partition(cs) && (cpumask_empty(subpartitions_cpus) || nocpu)) {
 		WRITE_ONCE(cs->prs_err, PERR_HOTPLUG);
 		remote_partition_disable(cs, tmp);
 		compute_effective_cpumask(&new_cpus, cs, parent);
@@ -4023,10 +4077,11 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	 * 2) parent is invalid or doesn't grant any cpus to child
 	 *    partitions.
 	 * 3) subpartitions_cpus is empty.
+	 * 4) top_cpuset needs an active boot domain housekeeping CPU from cs.
 	 */
 	if (is_local_partition(cs) &&
 	    (!is_partition_valid(parent) ||
-	     tasks_nocpu_error(parent, cs, &new_cpus) ||
+	     nocpu ||
 	     cpumask_empty(subpartitions_cpus)))
 		partcmd = partcmd_invalidate;
 	/*
