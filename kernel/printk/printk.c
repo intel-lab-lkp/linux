@@ -2561,6 +2561,12 @@ asmlinkage __visible void early_printk(const char *fmt, ...)
  * in register_console(). Finally, it enforces some rules:
  *
  *   1. Do not accept empty @name or @devname.
+ *
+ *   2. Either @name OR @devname are allowed. [*]
+ *
+ *  [*] A valid @name and @idx will get assigned for a devname later when
+ *	@devname matches during the device initialization, see
+ *	match_devname_and_update_preferred_console().
  */
 static int add_or_update_preferred_console(unsigned int i,
 					   const char *name, const short idx,
@@ -2580,6 +2586,12 @@ static int add_or_update_preferred_console(unsigned int i,
 
 	if ((name && !name[0]) || (devname && !devname[0])) {
 		pr_err("Adding a preferred console with an empty name\n");
+		return -EINVAL;
+	}
+
+	if (name && devname) {
+		pr_err("Adding a preferred console devname with a hard-coded console name: %s, %s\n",
+		       devname, name);
 		return -EINVAL;
 	}
 
