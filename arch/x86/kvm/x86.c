@@ -1716,6 +1716,14 @@ static void __kvm_synchronize_tsc_at(struct kvm_vcpu *vcpu, u64 *value,
 		else
 			data = kvm->arch.cur_tsc_write + elapsed_cycles;
 
+		/*
+		 * The generation's offset can be reused directly: it is in
+		 * this vCPU's scaling domain, because every generation is
+		 * opened by a vCPU (the initial VM-creation generation is
+		 * not matchable) and set_tsc_khz() derives the scaling
+		 * ratio deterministically from the kHz value, so two vCPUs
+		 * at the same frequency carry the same ratio.
+		 */
 		if (!kvm_check_tsc_unstable())
 			offset = kvm->arch.cur_tsc_offset;
 		else
@@ -2107,16 +2115,13 @@ static bool __get_kvmclock_master_clock(struct kvm *kvm,
 	struct kvm_arch *ka = &kvm->arch;
 	struct pvclock_vcpu_time_info hv_clock;
 	struct timespec64 ts;
+	u64 clock;
 
 	if (!ka->use_master_clock)
 		return false;
 
 	if (!kvm_get_walltime_and_clockread(&ts, &data->host_tsc))
 		return false;
-
-	data->realtime = ts.tv_nsec + NSEC_PER_SEC * ts.tv_sec;
-	data->flags |= KVM_CLOCK_REALTIME | KVM_CLOCK_HOST_TSC |
-		       KVM_CLOCK_TSC_STABLE;
 
 	hv_clock.tsc_timestamp = ka->master_cycle_now;
 	hv_clock.system_time = ka->master_kernel_ns + ka->kvmclock_offset;
@@ -2132,13 +2137,63 @@ static bool __get_kvmclock_master_clock(struct kvm *kvm,
 		u64 tsc_delta = data->host_tsc - ka->master_cycle_now;
 
 		tsc_delta = kvm_scale_tsc(tsc_delta, ka->master_tsc_scaling_ratio);
-		data->clock = hv_clock.system_time +
-			      pvclock_scale_delta(tsc_delta,
-						  hv_clock.tsc_to_system_mul,
-						  hv_clock.tsc_shift);
+		clock = hv_clock.system_time +
+			pvclock_scale_delta(tsc_delta,
+					    hv_clock.tsc_to_system_mul,
+					    hv_clock.tsc_shift);
 	} else {
-		data->clock = __pvclock_read_cycles(&hv_clock, data->host_tsc);
+		clock = __pvclock_read_cycles(&hv_clock, data->host_tsc);
 	}
+
+	/*
+	 * While the VM has no vCPUs, nothing can refresh the snapshot
+	 * after a host suspend resets the TSC (both the resume
+	 * compensation and the clocksource notifier work through vCPUs),
+	 * and firmware may re-init the TSC to an arbitrary value —
+	 * including one below master_cycle_now, which would underflow the
+	 * delta. Sanity-check the snapshot against the raw clock in that
+	 * window, and use the fallback clock rather than return a
+	 * discontinuity flagged KVM_CLOCK_TSC_STABLE. Both sides of the
+	 * comparison derive from one coherent {ns, TSC} sample, so a
+	 * preempted reader cannot fake a discrepancy. (A reader racing
+	 * the first vCPU's creation can see online_vcpus already raised
+	 * before the postcreate refresh has run and skip the check
+	 * against a still-stale snapshot; that narrow window existed in
+	 * full before the check did.) Once vCPUs exist
+	 * the check must not run: the raw clock's and the masterclock's
+	 * multipliers quantize the frequency differently, drifting apart
+	 * by ~0.1ppm, which would trip a 1-second threshold after a few
+	 * months of an undisturbed snapshot and make the host-side clock
+	 * jump while the guest's pvclock sails on. A VM genuinely parked
+	 * with no vCPUs for those months serves the fallback clock from
+	 * then on — the conservative direction for a snapshot that old.
+	 */
+	if (unlikely(!atomic_read(&kvm->online_vcpus))) {
+		u64 chk_tsc, delta;
+		s64 chk_ns, diff;
+
+		if (!kvm_get_time_and_clockread(&chk_ns, &chk_tsc))
+			return false;
+
+		delta = chk_tsc - ka->master_cycle_now;
+		if (kvm_caps.has_tsc_control)
+			delta = kvm_scale_tsc(delta,
+					      ka->master_tsc_scaling_ratio);
+		/*
+		 * Two-sided compare rather than abs(): abs(S64_MIN) is
+		 * S64_MIN again, which would fail open on that one value.
+		 */
+		diff = (s64)pvclock_scale_delta(delta, ka->master_tsc_mul,
+						ka->master_tsc_shift) -
+		       (s64)(chk_ns - ka->master_kernel_ns);
+		if (diff > (s64)NSEC_PER_SEC || diff < -(s64)NSEC_PER_SEC)
+			return false;
+	}
+
+	data->clock = clock;
+	data->realtime = ts.tv_nsec + NSEC_PER_SEC * ts.tv_sec;
+	data->flags |= KVM_CLOCK_REALTIME | KVM_CLOCK_HOST_TSC |
+		       KVM_CLOCK_TSC_STABLE;
 	return true;
 #else
 	return false;
@@ -10041,8 +10096,19 @@ void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
 	}
 	vcpu_load(vcpu);
 	kvm_synchronize_tsc(vcpu, NULL, false);
-	if (kvm_check_request(KVM_REQ_MASTERCLOCK_UPDATE, vcpu))
+
+	/*
+	 * Refresh the VM-creation masterclock snapshot (see
+	 * kvm_arch_init_vm), synchronously so that it is valid even for
+	 * userspace which queries the clock before ever running a vCPU.
+	 * Likewise service any masterclock update the synchronization
+	 * above requested on this vCPU, which would otherwise languish
+	 * until it first enters the guest.
+	 */
+	if (kvm_check_request(KVM_REQ_MASTERCLOCK_UPDATE, vcpu) ||
+	    vcpu->vcpu_idx == 0)
 		kvm_update_masterclock(vcpu->kvm, NULL);
+
 	vcpu_put(vcpu);
 
 	/* poll control enabled by default */
@@ -10514,9 +10580,13 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	seqcount_raw_spinlock_init(&kvm->arch.pvclock_sc, &kvm->arch.tsc_write_lock);
 	ratelimit_state_init(&kvm->arch.kvmclock_update_rs, HZ, 10);
 	ratelimit_set_flags(&kvm->arch.kvmclock_update_rs, RATELIMIT_MSG_ON_RELEASE);
-	kvm->arch.kvmclock_offset = -get_kvmclock_base_ns();
-	kvm->arch.all_vcpus_matched_freq = true;
 
+	kvm->arch.default_tsc_khz = max_tsc_khz ? : tsc_khz;
+	kvm->arch.apic_bus_cycle_ns = APIC_BUS_CYCLE_NS_DEFAULT;
+	kvm->arch.guest_can_read_msr_platform_info = true;
+	kvm->arch.enable_pmu = enable_pmu && !kvm->arch.has_protected_pmu;
+
+	kvm->arch.all_vcpus_matched_freq = true;
 	/*
 	 * Start with all (zero) vCPUs considered matched, so that a VM whose
 	 * vCPUs never reach kvm_track_tsc_matching() — notably when the guest
@@ -10533,13 +10603,29 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	kvm->arch.cur_tsc_scaling_ratio = kvm_caps.default_tsc_scaling_ratio;
 
 	raw_spin_lock_irqsave(&kvm->arch.tsc_write_lock, flags);
+
+	/*
+	 * Take the master clock snapshot now, so that KVM_GET_CLOCK works
+	 * before any vCPU exists. It is refreshed again when the first
+	 * vCPU is created, in case the host clocksource changed (and
+	 * changed back) in between: pvclock_gtod_update_fn() does not
+	 * notify a VM with no vCPUs.
+	 *
+	 * No TSC generation is established here: cur_tsc_khz stays zero,
+	 * which no vCPU frequency ever equals, so the first vCPU opens
+	 * its own generation with its TSC starting at zero, exactly as
+	 * it always has. Letting it match a VM-creation generation would
+	 * make the first vCPU's TSC start at the cycles elapsed since
+	 * KVM_CREATE_VM — a silent guest-visible change over an unbounded
+	 * window — and would hand it a stale offset when a host suspend
+	 * reset the TSC in between, since the backwards-TSC compensation
+	 * in kvm_arch_enable_virtualization_cpu() detects the jump only
+	 * through existing vCPUs.
+	 */
+	kvm->arch.kvmclock_offset = -get_kvmclock_base_ns();
+
 	pvclock_update_vm_gtod_copy(kvm);
 	raw_spin_unlock_irqrestore(&kvm->arch.tsc_write_lock, flags);
-
-	kvm->arch.default_tsc_khz = max_tsc_khz ? : tsc_khz;
-	kvm->arch.apic_bus_cycle_ns = APIC_BUS_CYCLE_NS_DEFAULT;
-	kvm->arch.guest_can_read_msr_platform_info = true;
-	kvm->arch.enable_pmu = enable_pmu && !kvm->arch.has_protected_pmu;
 
 #if IS_ENABLED(CONFIG_HYPERV)
 	spin_lock_init(&kvm->arch.hv_root_tdp_lock);
