@@ -1073,10 +1073,20 @@ clear_catchup:
 	return 0;
 }
 
-static int kvm_set_tsc_khz(struct kvm_vcpu *vcpu, u32 user_tsc_khz)
+static void __kvm_synchronize_tsc_at(struct kvm_vcpu *vcpu, u64 *value,
+				     u64 host_tsc, s64 ns,
+				     bool user_initiated);
+
+static int kvm_set_tsc_khz(struct kvm_vcpu *vcpu, u32 user_tsc_khz, bool init)
 {
+	bool freq_changed = (vcpu->arch.virtual_tsc_khz != user_tsc_khz);
 	u32 thresh_lo, thresh_hi;
+	u32 tsc_mult;
+	s8 tsc_shift;
 	int use_scaling = 0;
+	u64 tsc, host_tsc;
+	unsigned long flags;
+	s64 ns;
 
 	/* tsc_khz can be zero if TSC calibration fails */
 	if (user_tsc_khz == 0) {
@@ -1085,11 +1095,19 @@ static int kvm_set_tsc_khz(struct kvm_vcpu *vcpu, u32 user_tsc_khz)
 		return -1;
 	}
 
+	/*
+	 * Setting the current frequency again is a no-op, as documented
+	 * — unconditionally, including a frequency the hardware could
+	 * not honour at vCPU creation (which commits it regardless):
+	 * re-running set_tsc_khz() would turn the documented no-op into
+	 * -EINVAL.
+	 */
+	if (!init && !freq_changed)
+		return 0;
+
 	/* Compute a scale to convert nanoseconds in TSC cycles */
 	kvm_get_time_scale(user_tsc_khz * 1000LL, NSEC_PER_SEC,
-			   &vcpu->arch.virtual_tsc_shift,
-			   &vcpu->arch.virtual_tsc_mult);
-	vcpu->arch.virtual_tsc_khz = user_tsc_khz;
+			   &tsc_shift, &tsc_mult);
 
 	/*
 	 * Compute the variation in TSC rate which is acceptable
@@ -1104,7 +1122,92 @@ static int kvm_set_tsc_khz(struct kvm_vcpu *vcpu, u32 user_tsc_khz)
 			 user_tsc_khz, thresh_lo, thresh_hi);
 		use_scaling = 1;
 	}
-	return set_tsc_khz(vcpu, user_tsc_khz, use_scaling);
+
+	/*
+	 * Sample the guest TSC before changing the ratio, so continuity
+	 * can be preserved across the change — as a {guest TSC, host
+	 * clock} tuple, not a bare value: the synchronization below
+	 * computes the new offset against the tuple's own reference
+	 * point, so the guest TSC keeps counting through this function.
+	 * Preemption stays disabled from the sample until tsc_write_lock
+	 * is held — not for timing, but because this task's own preempt
+	 * notifier (kvm_sched_in -> kvm_arch_vcpu_load) is the one
+	 * writer which could apply a pending backwards-TSC compensation
+	 * to the offset the sample was read through; a compensation
+	 * still pending when the lock is taken is folded in there.
+	 */
+	if (!init) {
+		preempt_disable();
+#ifdef CONFIG_X86_64
+		if (!kvm_get_time_and_clockread(&ns, &host_tsc))
+#endif
+		{
+			unsigned long irqflags;
+
+			/*
+			 * The two reads must form one coherent reference
+			 * point.
+			 */
+			local_irq_save(irqflags);
+			host_tsc = rdtsc();
+			ns = get_kvmclock_base_ns();
+			local_irq_restore(irqflags);
+		}
+		tsc = kvm_read_l1_tsc(vcpu, host_tsc);
+	}
+
+	/*
+	 * Commit the new frequency only once set_tsc_khz() can no longer
+	 * fail: a failed ioctl must leave no trace, or a retry with the
+	 * still-active frequency would wrongly look like a change. The
+	 * exception is vCPU creation (@init), whose caller ignores the
+	 * return value: commit the requested frequency even when the
+	 * hardware cannot scale to it, as creation always has, rather
+	 * than leave the vCPU with the zeroed frequency from allocation
+	 * (KVM_GET_TSC_KHZ would report 0, and the catchup path would
+	 * compute with a zero mult).
+	 */
+	if (set_tsc_khz(vcpu, user_tsc_khz, use_scaling) && !init) {
+		preempt_enable();
+		return -1;
+	}
+
+	vcpu->arch.virtual_tsc_shift = tsc_shift;
+	vcpu->arch.virtual_tsc_mult = tsc_mult;
+	vcpu->arch.virtual_tsc_khz = user_tsc_khz;
+
+	/*
+	 * At vCPU creation (@init) the vCPU is not yet counted in
+	 * online_vcpus, so synchronizing here would corrupt the VM-wide
+	 * matching state (and leave it corrupted if creation subsequently
+	 * fails). The initial synchronization happens in
+	 * kvm_arch_vcpu_postcreate() instead.
+	 */
+	if (init)
+		return 0;
+
+	/*
+	 * Changing the frequency changes the vCPU's position on the
+	 * generation's cycle timeline, so re-synchronize. For a vCPU
+	 * which has run, preserve the guest TSC value read above across
+	 * the change; likewise if userspace has written a TSC on this
+	 * vCPU — a zero write would discard it. Otherwise the vCPU holds
+	 * only its creation-time synchronization, so synchronize as for
+	 * a zero write. When the generation is already at the new
+	 * frequency this places the vCPU on its timeline rather than
+	 * opening a gratuitous new generation and orphaning the matched
+	 * state of its siblings; the first vCPU to adopt a new frequency
+	 * necessarily opens a new generation, starting at zero — mixed
+	 * frequencies within a VM forfeit the master clock anyway.
+	 */
+	raw_spin_lock_irqsave(&vcpu->kvm->arch.tsc_write_lock, flags);
+	preempt_enable();
+	if (vcpu->arch.last_vmentry_cpu != -1 || vcpu->arch.user_set_tsc)
+		__kvm_synchronize_tsc_at(vcpu, &tsc, host_tsc, ns, false);
+	else
+		__kvm_synchronize_tsc_at(vcpu, NULL, host_tsc, ns, false);
+	raw_spin_unlock_irqrestore(&vcpu->kvm->arch.tsc_write_lock, flags);
+	return 0;
 }
 
 static u64 compute_guest_tsc(struct kvm_vcpu *vcpu, s64 kernel_ns)
@@ -1458,8 +1561,10 @@ static void __kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 offset, u64 tsc,
 		return;
 	}
 
-	if (user_set_tsc)
+	if (user_set_tsc) {
 		vcpu->kvm->arch.user_set_tsc = true;
+		vcpu->arch.user_set_tsc = true;
+	}
 
 	vcpu->arch.last_guest_tsc = tsc;
 
@@ -1511,40 +1616,84 @@ static void __kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 offset, u64 tsc,
 	kvm_track_tsc_matching(vcpu, !matched);
 }
 
-void kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 *user_value)
+/*
+ * Synchronize the vCPU's TSC against an explicit {host_tsc, ns} reference
+ * point: @value (when non-NULL) is the guest TSC *at* @host_tsc, not at
+ * some unspecified "now". The offset is computed against that reference,
+ * so a sampled value stays valid however much time passes between the
+ * sampling and this call.
+ */
+static void __kvm_synchronize_tsc_at(struct kvm_vcpu *vcpu, u64 *value,
+				     u64 host_tsc, s64 ns,
+				     bool user_initiated)
 {
-	u64 data = user_value ? *user_value : 0;
+	u64 data = value ? *value : 0;
 	struct kvm *kvm = vcpu->kvm;
-	u64 offset, host_tsc, elapsed;
-	s64 ns;
-	unsigned long flags;
+	u64 elapsed_cycles = 0;
+	s64 elapsed;
+	u64 offset;
 	bool matched = false;
 	bool synchronizing = false;
 
-	raw_spin_lock_irqsave(&kvm->arch.tsc_write_lock, flags);
+	lockdep_assert_held(&kvm->arch.tsc_write_lock);
 
-#ifdef CONFIG_X86_64
-	if (!kvm_get_time_and_clockread(&ns, &host_tsc))
-#endif
-	{
-		host_tsc = rdtsc();
-		ns = get_kvmclock_base_ns();
-	}
+	/*
+	 * A backwards-TSC compensation pending now was not in a sampled
+	 * @value: it is applied to the vCPU's offset only at vcpu_load,
+	 * and the sample was read through the uncompensated offset. Fold
+	 * it in (scaled as adjust_tsc_offset_host() would), since
+	 * __kvm_synchronize_tsc() clears the pending adjustment as
+	 * superseded by the absolute offset installed here. A
+	 * user-initiated value is the desired guest TSC *now*, and needs
+	 * no correction.
+	 */
+	if (unlikely(vcpu->arch.tsc_offset_adjustment) &&
+	    value && !user_initiated)
+		data += kvm_scale_tsc(vcpu->arch.tsc_offset_adjustment,
+				      vcpu->arch.l1_tsc_scaling_ratio);
 
 	offset = kvm_compute_l1_tsc_offset(vcpu, host_tsc, data);
+
+	/*
+	 * The {host_tsc, ns} reference may have been sampled before a
+	 * concurrent synchronization (on another vCPU) opened a newer
+	 * generation, making the elapsed time negative. The anchored
+	 * offset above is still exact either way; extrapolate the
+	 * generation's line backwards for the matching comparison, so
+	 * that the error stays at |F1-F2| times the sampling skew.
+	 * Snapping to the generation's origin instead would inflate it
+	 * to the full guest frequency times the skew, spuriously
+	 * splitting the generation when two vCPUs race through
+	 * KVM_SET_TSC_KHZ.
+	 */
 	elapsed = ns - kvm->arch.cur_tsc_nsec;
 
 	if (vcpu->arch.virtual_tsc_khz) {
-		if (data == 0) {
+		/*
+		 * Keep the cycle count as a magnitude with the sign taken
+		 * from @elapsed itself: a genuinely huge positive elapsed
+		 * time (a u32-limit frequency and a weeks-old generation)
+		 * must extrapolate mod 2^64, as the guest's real TSC
+		 * would wrap, not read as negative.
+		 */
+		elapsed_cycles = nsec_to_cycles(vcpu, elapsed >= 0 ? elapsed
+								   : -elapsed);
+
+		if (!value || (data == 0 && user_initiated)) {
 			/*
-			 * Force synchronization when creating a vCPU, or when
-			 * userspace explicitly writes a zero value.
+			 * Force synchronization when creating a vCPU, or
+			 * when userspace explicitly writes a zero value —
+			 * but not for an internal preserved sample which
+			 * happens to be exactly zero: NULL, not zero, is
+			 * the no-value case.
 			 */
 			synchronizing = true;
-		} else if (kvm->arch.user_set_tsc) {
-			u64 tsc_exp = kvm->arch.cur_tsc_write +
-						nsec_to_cycles(vcpu, elapsed);
+		} else if (kvm->arch.user_set_tsc || !user_initiated) {
+			u64 tsc_exp = elapsed >= 0 ?
+				kvm->arch.cur_tsc_write + elapsed_cycles :
+				kvm->arch.cur_tsc_write - elapsed_cycles;
 			u64 tsc_hz = vcpu->arch.virtual_tsc_khz * 1000LL;
+			u64 window;
 			/*
 			 * Here lies UAPI baggage: when a user-initiated TSC write has
 			 * a small delta (1 second) of virtual cycle time against the
@@ -1559,9 +1708,35 @@ void kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 *user_value)
 			 * to this 'correction' to make it sync up with values that only
 			 * come from the kernel's default vCPU creation. Make the 1-second
 			 * slop hack only trigger if the user_set_tsc flag is already set.
+			 *
+			 * A kernel-internal write (a frequency change preserving the
+			 * guest TSC) carries an exact value sampled with its own
+			 * reference point, not a racy userspace one; a vCPU on the
+			 * generation's line still matches it to within arithmetic
+			 * rounding, but one which genuinely diverged (e.g. by a guest
+			 * TSC_ADJUST write) must not be snapped back by up to a
+			 * second. Use a 1ms window for those, unconditionally —
+			 * the sample's exactness owes nothing to the legacy API's
+			 * flag. A frequency *change* still only matches siblings
+			 * converted within 1ms·F2/|F1-F2| of the first: values
+			 * preserved from the old frequency genuinely diverge from
+			 * the new generation's line at |F1-F2| per unit time.
 			 */
-			synchronizing = data < tsc_exp + tsc_hz &&
-					data + tsc_hz > tsc_exp;
+			/*
+			 * 1ms of cycles is virtual_tsc_khz by definition;
+			 * dividing tsc_hz would need libgcc's __udivdi3
+			 * on i386.
+			 */
+			window = user_initiated ? tsc_hz :
+						  vcpu->arch.virtual_tsc_khz;
+			/*
+			 * Wrap-safe |data - tsc_exp| < window: tsc_exp
+			 * may itself have wrapped when elapsed_cycles is
+			 * negative and exceeds the generation's origin
+			 * value; the difference is still correct mod 2^64.
+			 */
+			synchronizing = (u64)(data - tsc_exp + window) <
+					2 * window;
 		}
 	}
 
@@ -1579,10 +1754,19 @@ void kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 *user_value)
 		 * "now": the matching window slides forward with wall time,
 		 * anchored on the generation's origin alone (a matched
 		 * write no longer updates any stored reference point).
+		 * A negative elapsed time (the tuple sampled just
+		 * before a sibling opened this generation) must not wrap
+		 * below zero: the wrapped value would land in
+		 * last_guest_tsc, and an unstable-TSC host would
+		 * re-anchor the guest TSC to it at the next vcpu_load.
 		 */
-		u64 delta = nsec_to_cycles(vcpu, elapsed);
-
-		data = kvm->arch.cur_tsc_write + delta;
+		if (elapsed < 0 &&
+		    elapsed_cycles > kvm->arch.cur_tsc_write)
+			data = 0;
+		else if (elapsed < 0)
+			data = kvm->arch.cur_tsc_write - elapsed_cycles;
+		else
+			data = kvm->arch.cur_tsc_write + elapsed_cycles;
 
 		if (!kvm_check_tsc_unstable())
 			offset = kvm->arch.cur_tsc_offset;
@@ -1591,8 +1775,38 @@ void kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 *user_value)
 		matched = true;
 	}
 
-	__kvm_synchronize_tsc(vcpu, offset, data, ns, matched, !!user_value);
-	raw_spin_unlock_irqrestore(&kvm->arch.tsc_write_lock, flags);
+	__kvm_synchronize_tsc(vcpu, offset, data, ns, matched, user_initiated);
+}
+
+static void kvm_synchronize_tsc_at(struct kvm_vcpu *vcpu, u64 *value,
+				   u64 host_tsc, s64 ns, bool user_initiated)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&vcpu->kvm->arch.tsc_write_lock, flags);
+	__kvm_synchronize_tsc_at(vcpu, value, host_tsc, ns, user_initiated);
+	raw_spin_unlock_irqrestore(&vcpu->kvm->arch.tsc_write_lock, flags);
+}
+
+void kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 *value, bool user_initiated)
+{
+	u64 host_tsc;
+	s64 ns;
+
+#ifdef CONFIG_X86_64
+	if (!kvm_get_time_and_clockread(&ns, &host_tsc))
+#endif
+	{
+		unsigned long flags;
+
+		/* The two reads must form one coherent reference point. */
+		local_irq_save(flags);
+		host_tsc = rdtsc();
+		ns = get_kvmclock_base_ns();
+		local_irq_restore(flags);
+	}
+
+	kvm_synchronize_tsc_at(vcpu, value, host_tsc, ns, user_initiated);
 }
 
 #ifdef CONFIG_X86_64
@@ -4035,7 +4249,7 @@ long kvm_arch_vcpu_ioctl(struct file *filp,
 		if (user_tsc_khz == 0)
 			user_tsc_khz = tsc_khz;
 
-		if (!kvm_set_tsc_khz(vcpu, user_tsc_khz))
+		if (!kvm_set_tsc_khz(vcpu, user_tsc_khz, false))
 			r = 0;
 
 		goto out;
@@ -9816,7 +10030,7 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	kvm_xen_init_vcpu(vcpu);
 	vcpu_load(vcpu);
 	kvm_vcpu_after_set_cpuid(vcpu);
-	kvm_set_tsc_khz(vcpu, vcpu->kvm->arch.default_tsc_khz);
+	kvm_set_tsc_khz(vcpu, vcpu->kvm->arch.default_tsc_khz, true);
 	kvm_vcpu_reset(vcpu, false);
 	kvm_init_mmu(vcpu);
 	vcpu_put(vcpu);
@@ -9875,7 +10089,7 @@ void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
 		return;
 	}
 	vcpu_load(vcpu);
-	kvm_synchronize_tsc(vcpu, NULL);
+	kvm_synchronize_tsc(vcpu, NULL, false);
 	if (kvm_check_request(KVM_REQ_MASTERCLOCK_UPDATE, vcpu))
 		kvm_update_masterclock(vcpu->kvm, NULL);
 	vcpu_put(vcpu);
