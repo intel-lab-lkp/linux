@@ -367,6 +367,22 @@ static int cdns_xspi_wait_for_controller_idle(struct cdns_xspi_dev *cdns_xspi)
 					  100, 1000);
 }
 
+static int cdns_xspi_wait_for_init(struct cdns_xspi_dev *cdns_xspi)
+{
+	u32 ctrl_stat;
+	int ret;
+
+	ret = readl_relaxed_poll_timeout(cdns_xspi->iobase +
+					 CDNS_XSPI_CTRL_STATUS_REG,
+					 ctrl_stat,
+					 ctrl_stat & CDNS_XSPI_INIT_COMPLETED,
+					 100, 100 * USEC_PER_MSEC);
+	if (ret)
+		dev_err(cdns_xspi->dev, "Controller initialization timeout\n");
+
+	return ret;
+}
+
 static void cdns_xspi_trigger_command(struct cdns_xspi_dev *cdns_xspi,
 				      u32 cmd_regs[6])
 {
@@ -1355,6 +1371,15 @@ static int cdns_xspi_suspend(struct device *dev)
 static int cdns_xspi_resume(struct device *dev)
 {
 	struct cdns_xspi_dev *cdns_xspi = dev_get_drvdata(dev);
+	int ret;
+
+	/*
+	 * The controller might have lost power and so, be going through its
+	 * reset and initialization process again.
+	 */
+	ret = cdns_xspi_wait_for_init(cdns_xspi);
+	if (ret)
+		return ret;
 
 #ifdef CONFIG_64BIT
 	if (cdns_xspi->driver_data->mrvl_hw_overlay) {
