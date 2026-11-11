@@ -1246,6 +1246,7 @@ struct kvm_arch {
 	raw_spinlock_t tsc_write_lock;
 	u32 cur_tsc_khz;
 	u64 cur_tsc_scaling_ratio;
+	int mclock_updaters; /* protected by tsc_write_lock */
 	u64 cur_tsc_nsec;
 	u64 cur_tsc_write;
 	u64 cur_tsc_offset;
