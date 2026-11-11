@@ -991,7 +991,7 @@ store_in(struct device *dev, struct device_attribute *attr,
 	if (index > 2) {
 		/* fix the limit values of 5VDD and 5VSB to ALARM mechanism */
 		if (nr == 1 || nr == 2)
-			val -= scale_in_add[index] / scale_in[index];
+			val -= min_t(unsigned long, val, scale_in_add[index] / scale_in[index]);
 		val = clamp_val(val, 0, 255);
 	} else {
 		val = clamp_val(val, 0, 0x3FF);
