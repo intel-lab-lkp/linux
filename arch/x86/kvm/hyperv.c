@@ -1182,9 +1182,11 @@ static inline bool tsc_page_update_unsafe(struct kvm_hv *hv)
 		hv->hv_tsc_emulation_control;
 }
 
-void kvm_hv_setup_tsc_page(struct kvm *kvm,
-			   struct pvclock_vcpu_time_info *hv_clock)
+void kvm_hv_setup_tsc_page(struct kvm_vcpu *v,
+			   struct pvclock_vcpu_time_info *hv_clock,
+			   unsigned int seq)
 {
+	struct kvm *kvm = v->kvm;
 	struct kvm_hv *hv = to_kvm_hv(kvm);
 	u32 tsc_seq;
 	u64 gfn;
@@ -1201,6 +1203,20 @@ void kvm_hv_setup_tsc_page(struct kvm *kvm,
 
 	if (!(hv->hv_tsc_page & HV_X64_MSR_TSC_REFERENCE_ENABLE))
 		return;
+
+	/*
+	 * @hv_clock derives from the pvclock snapshot current at @seq.
+	 * Consuming the HOST_CHANGED state against a superseded snapshot
+	 * would latch stale parameters as HV_TSC_PAGE_SET, which nothing
+	 * then rewrites; the check must be made here, under hv_lock, or
+	 * this vCPU could be preempted between a check and the
+	 * consumption while an update completes. Leave the state alone
+	 * and requeue; the retry reads the new snapshot.
+	 */
+	if (read_seqcount_retry(&kvm->arch.pvclock_sc, seq)) {
+		kvm_make_request(KVM_REQ_CLOCK_UPDATE, v);
+		return;
+	}
 
 	gfn = hv->hv_tsc_page >> HV_X64_MSR_TSC_REFERENCE_ADDRESS_SHIFT;
 	/*
