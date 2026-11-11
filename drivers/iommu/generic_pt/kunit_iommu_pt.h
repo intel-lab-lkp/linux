@@ -83,6 +83,14 @@ static void do_unmap(struct kunit *test, pt_vaddr_t va, pt_vaddr_t len)
 	KUNIT_ASSERT_EQ(test, ret, len);
 }
 
+static size_t do_unmap_sparse(struct kunit *test, pt_vaddr_t va,
+			      pt_vaddr_t len)
+{
+	struct kunit_iommu_priv *priv = test->priv;
+
+	return iommu_unmap_sparse(&priv->domain, va, len, NULL, NULL);
+}
+
 static void check_iova(struct kunit *test, pt_vaddr_t va, pt_oaddr_t pa,
 		       pt_vaddr_t len)
 {
@@ -427,11 +435,147 @@ static void test_mixed(struct kunit *test)
 	check_iova(test, start, oa, len);
 }
 
+struct unmap_record_entry {
+	unsigned long iova;
+	phys_addr_t paddr;
+	size_t size;
+};
+
+struct unmap_record_test {
+	struct unmap_record_entry entries[4];
+	unsigned int nr;
+	unsigned int max;
+};
+
+static bool record_unmapped(void *priv, unsigned long iova,
+			    phys_addr_t paddr, size_t size)
+{
+	struct unmap_record_test *collect = priv;
+
+	if (collect->nr == collect->max)
+		return false;
+	collect->entries[collect->nr++] = (struct unmap_record_entry){
+		.iova = iova,
+		.paddr = paddr,
+		.size = size,
+	};
+	return true;
+}
+
+/*
+ * Return physical ranges while unmapping, and stop before an entry when the
+ * caller's output storage is full.
+ */
+static void test_unmap_sparse_record(struct kunit *test)
+{
+	struct kunit_iommu_priv *priv = test->priv;
+	struct pt_range range = pt_top_range(priv->common);
+	pt_vaddr_t small = priv->smallest_pgsz;
+	pt_vaddr_t va = range.va + small * 256;
+	pt_oaddr_t oa = log2_set_mod(priv->test_oa, 0,
+				     priv->smallest_pgsz_lg2);
+	struct unmap_record_test collect = { .max = 1 };
+	size_t processed;
+
+	do_map(test, va, 0, small);
+	do_map(test, va + 2 * small, oa, small);
+
+	processed = iommu_unmap_sparse(&priv->domain, va, 3 * small,
+				       record_unmapped, &collect);
+	KUNIT_ASSERT_EQ(test, processed, 2 * small);
+	KUNIT_ASSERT_EQ(test, collect.nr, 1);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].iova, va);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].paddr, 0);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].size, small);
+	KUNIT_EXPECT_EQ(test, count_valids(test), 1);
+	check_iova(test, va + 2 * small, oa, small);
+
+	collect.nr = 0;
+	collect.max = ARRAY_SIZE(collect.entries);
+	processed = iommu_unmap_sparse(&priv->domain, va + processed,
+				       3 * small - processed,
+				       record_unmapped, &collect);
+	KUNIT_ASSERT_EQ(test, processed, small);
+	KUNIT_ASSERT_EQ(test, collect.nr, 1);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].iova, va + 2 * small);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].paddr, oa);
+	KUNIT_EXPECT_EQ(test, collect.entries[0].size, small);
+	KUNIT_EXPECT_EQ(test, count_valids(test), 0);
+}
+
+/*
+ * A large entry followed by small pages with holes is unmapped in one call, and
+ * a range that starts or ends inside a large entry leaves it mapped.
+ */
+static void test_unmap_sparse_large(struct kunit *test)
+{
+	struct kunit_iommu_priv *priv = test->priv;
+	struct pt_range range = pt_top_range(priv->common);
+	pt_vaddr_t small = priv->smallest_pgsz;
+	pt_vaddr_t sizes = priv->safe_pgsize_bitmap & (SZ_2G - 1) &
+			   ~(small * 2 - 1);
+	pt_vaddr_t big, va;
+	pt_oaddr_t oa;
+	size_t processed;
+
+	if (!sizes)
+		kunit_skip(test, "no page size larger than the smallest");
+	big = 1ULL << __fls(sizes);
+	va = ALIGN(range.va + small * 256, big);
+	oa = log2_set_mod(priv->test_oa, 0, ilog2(big));
+
+	do_map(test, va, oa, big);
+	do_map(test, va + big + small, oa + big + small, small);
+	do_map(test, va + big + 3 * small, oa + big + 3 * small, small);
+	processed = do_unmap_sparse(test, va, big + 4 * small);
+	KUNIT_ASSERT_EQ(test, processed, big + 4 * small);
+	KUNIT_ASSERT_EQ(test, count_valids(test), 0);
+
+	do_map(test, va, oa, big);
+	KUNIT_ASSERT_EQ(test, do_unmap_sparse(test, va + small, small), 0);
+	check_iova(test, va, oa, big);
+	KUNIT_ASSERT_EQ(test, do_unmap_sparse(test, va, small), 0);
+	check_iova(test, va, oa, big);
+	do_unmap(test, va, big);
+}
+
+/*
+ * Map pages with holes in between, and unmap the whole range at once with
+ * iommu_unmap_sparse(), which steps over the holes; iommu_unmap() stops at the
+ * first one.
+ */
+static void test_unmap_sparse(struct kunit *test)
+{
+	struct kunit_iommu_priv *priv = test->priv;
+	struct pt_range range = pt_top_range(priv->common);
+	pt_vaddr_t pgsz = priv->smallest_pgsz;
+	pt_vaddr_t va = range.va + pgsz * 256, i;
+	pt_oaddr_t oa = log2_set_mod(priv->test_oa, 0, priv->smallest_pgsz_lg2);
+
+	/* Pages 0, 2, 3 and 6 of 8, holes elsewhere */
+	for (i = 0; i != 8; i++) {
+		if (i == 1 || i == 4 || i == 5 || i == 7)
+			continue;
+		do_map(test, va + i * pgsz, oa + i * pgsz, pgsz);
+	}
+	KUNIT_ASSERT_EQ(test, iommu_unmap(&priv->domain, va, 8 * pgsz), pgsz);
+	KUNIT_ASSERT_EQ(test, do_unmap_sparse(test, va, 8 * pgsz),
+			8 * pgsz);
+	KUNIT_ASSERT_EQ(test, count_valids(test), 0);
+
+	/* Nothing mapped at all */
+	KUNIT_ASSERT_EQ(test, do_unmap_sparse(test, va, 8 * pgsz),
+			8 * pgsz);
+}
+
 static struct kunit_case iommu_test_cases[] = {
 	KUNIT_CASE_FMT(test_increase_level),
 	KUNIT_CASE_FMT(test_map_simple),
 	KUNIT_CASE_FMT(test_map_table_to_oa),
 	KUNIT_CASE_FMT(test_unmap_split),
+	KUNIT_CASE_FMT(test_unmap_sparse_record),
+	KUNIT_CASE_FMT(test_unmap_sparse_large),
+	KUNIT_CASE_FMT(test_unmap_sparse),
 	KUNIT_CASE_FMT(test_random_map),
 	KUNIT_CASE_FMT(test_pgsize_boundary),
 	KUNIT_CASE_FMT(test_mixed),

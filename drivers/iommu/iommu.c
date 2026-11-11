@@ -2828,6 +2828,82 @@ size_t iommu_unmap(struct iommu_domain *domain,
 }
 EXPORT_SYMBOL_GPL(iommu_unmap);
 
+struct iommu_unmap_debug {
+	struct iommu_domain *domain;
+	iommu_unmap_record_t record;
+	void *priv;
+};
+
+/* Accounts for each mapping for iommu.debug_pagealloc as it is removed */
+static bool iommu_unmap_debug_record(void *priv, unsigned long iova,
+				     phys_addr_t paddr, size_t size)
+{
+	struct iommu_unmap_debug *debug = priv;
+
+	if (debug->record && !debug->record(debug->priv, iova, paddr, size))
+		return false;
+	iommu_debug_unmap_phys(debug->domain, paddr, size);
+	return true;
+}
+
+/**
+ * iommu_unmap_sparse() - Remove the mappings of a range of IOVA with holes
+ * @domain: Domain to manipulate
+ * @iova: IO virtual address to start
+ * @size: Length of the range starting from @iova
+ * @record: Optional function called with each mapping before it is removed
+ * @priv: Argument passed to @record
+ *
+ * Like iommu_unmap(), but IOVA in the range that is not mapped is stepped
+ * over, and a mapping that extends past the end of the range is not removed.
+ * When @record returns false, the walk stops before that mapping. The device
+ * can still reach the memory until this function has flushed the IOTLB, so
+ * @record may record the mapping but must not free or unpin its memory.
+ *
+ * Only domains that use the generic page table support this operation.
+ *
+ * Returns: the number of bytes processed, holes included. It is less than
+ * @size when @record stopped the walk or the next mapping extends past the
+ * range. It is 0, with nothing removed, if the domain does not support this
+ * operation, if @size is 0 or @iova + @size overflows, if the range is not
+ * covered by the page table (outside the aperture, or above the current top
+ * level of a table that grows on demand), or if the range starts inside a
+ * mapping.
+ */
+size_t iommu_unmap_sparse(struct iommu_domain *domain, unsigned long iova,
+			  size_t size, iommu_unmap_record_t record, void *priv)
+{
+	struct pt_iommu *pt = iommupt_from_domain(domain);
+	struct iommu_unmap_debug debug = {
+		.domain = domain,
+		.record = record,
+		.priv = priv,
+	};
+	struct iommu_iotlb_gather iotlb_gather;
+	size_t ret;
+
+	if (!pt)
+		return 0;
+
+	/*
+	 * Account for what is removed rather than for the whole range: the walk
+	 * can stop long before @size.
+	 */
+	if (iommu_debug_enabled()) {
+		record = iommu_unmap_debug_record;
+		priv = &debug;
+	}
+
+	iommu_iotlb_gather_init(&iotlb_gather);
+	ret = pt->ops->unmap_range_sparse(pt, iova, size, record, priv,
+					  &iotlb_gather);
+	iommu_iotlb_sync(domain, &iotlb_gather);
+	trace_unmap(iova, size, ret);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(iommu_unmap_sparse);
+
 /**
  * iommu_unmap_fast() - Remove mappings from a range of IOVA without IOTLB sync
  * @domain: Domain to manipulate
