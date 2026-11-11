@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*  Copyright(c) 2016-20 Intel Corporation. */
 
+#include <linux/crash_dump.h>
 #include <linux/file.h>
 #include <linux/freezer.h>
 #include <linux/highmem.h>
@@ -1026,6 +1027,10 @@ static int __init sgx_init(void)
 {
 	int ret;
 	int i;
+
+	/* The kdump kernel has no use for SGX.  Skip it. */
+	if (is_kdump_kernel())
+		return -ENODEV;
 
 	if (!cpu_feature_enabled(X86_FEATURE_SGX))
 		return -ENODEV;
