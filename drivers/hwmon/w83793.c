@@ -199,6 +199,7 @@ static inline long TEMP_FROM_REG(s8 reg)
 
 static inline s8 TEMP_TO_REG(long val, s8 min, s8 max)
 {
+	val = clamp_val(val, min * 1000, max * 1000);
 	return clamp_val((val + (val < 0 ? -500 : 500)) / 1000, min, max);
 }
 
