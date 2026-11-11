@@ -328,6 +328,32 @@ static const char *const nct6683_mon_label[] = {
 #define NUM_MON_LABELS		ARRAY_SIZE(nct6683_mon_label)
 #define MON_VOLTAGE_START	0x60
 
+/* Board specific names for the monitoring sources */
+struct nct6683_mon_desc {
+	u8 src;			/* index into nct6683_mon_label */
+	const char *label;
+};
+
+/*
+ * ASRock B850 Steel Legend WiFi, named after the "H/W Monitor" page of the
+ * UEFI setup (BIOS 4.10). T_SENSOR1 is the thermistor cable header, see the
+ * ASRock B850 Steel Legend WiFi User Manual, section 2.12 "Onboard Headers
+ * and Connectors", page 49.
+ */
+static const struct nct6683_mon_desc asrock_b850sl_mon_desc[] = {
+	{ 0x08, "M/B" },		/* Thermistor 14 */
+	{ 0x0a, "T_SENSOR1" },		/* Thermistor 16 */
+	{ 0x46, "CPU" },		/* AMD TSI Addr 98h */
+	{ 0x60, "+3.3V" },		/* VCC */
+	{ 0x66, "CPU Vcore" },		/* VIN0 */
+	{ 0x69, "+5V" },		/* VIN3 */
+	{ 0x6b, "VDDCR_SOC" },		/* VIN5 */
+	{ 0x6c, "VDD_MISC" },		/* VIN6 */
+	{ 0x6d, "DRAM" },		/* VIN7 */
+	{ 0x76, "+12V" },		/* VIN16 */
+	{ }
+};
+
 /* ------------------------------------------------------- */
 
 struct nct6683_data {
@@ -346,6 +372,9 @@ struct nct6683_data {
 	u8 in_num;			/* number of voltage attributes */
 	u8 in_index[NCT6683_NUM_REG_MON];
 	u8 in_src[NCT6683_NUM_REG_MON];
+
+	/* Board specific sensor names, NULL if none */
+	const struct nct6683_mon_desc *mon_desc;
 
 	struct mutex update_lock;	/* used to protect sensor updates */
 	bool valid;			/* true if following fields are valid */
@@ -524,6 +553,25 @@ static inline long in_from_reg(u8 reg)
 	return reg * 16;
 }
 
+static const struct nct6683_mon_desc *
+nct6683_find_mon_desc(struct nct6683_data *data, u8 src)
+{
+	const struct nct6683_mon_desc *desc;
+
+	for (desc = data->mon_desc; desc && desc->label; desc++)
+		if (desc->src == src)
+			return desc;
+
+	return NULL;
+}
+
+static const char *nct6683_mon_name(struct nct6683_data *data, u8 src)
+{
+	const struct nct6683_mon_desc *desc = nct6683_find_mon_desc(data, src);
+
+	return desc ? desc->label : nct6683_mon_label[src];
+}
+
 static u16 nct6683_read(struct nct6683_data *data, u16 reg)
 {
 	int res;
@@ -694,7 +742,7 @@ show_in_label(struct device *dev, struct device_attribute *attr, char *buf)
 	struct nct6683_data *data = nct6683_update_device(dev);
 	int nr = sattr->index;
 
-	return sprintf(buf, "%s\n", nct6683_mon_label[data->in_src[nr]]);
+	return sprintf(buf, "%s\n", nct6683_mon_name(data, data->in_src[nr]));
 }
 
 static ssize_t
@@ -824,7 +872,7 @@ show_temp_label(struct device *dev, struct device_attribute *attr, char *buf)
 	struct nct6683_data *data = nct6683_update_device(dev);
 	int nr = sattr->index;
 
-	return sprintf(buf, "%s\n", nct6683_mon_label[data->temp_src[nr]]);
+	return sprintf(buf, "%s\n", nct6683_mon_name(data, data->temp_src[nr]));
 }
 
 static ssize_t
@@ -1673,6 +1721,7 @@ static int nct6683_probe(struct platform_device *pdev)
 	case NCT6683_CUSTOMER_ID_ASROCK7:
 		break;
 	case NCT6683_CUSTOMER_ID_ASROCK8:
+		data->mon_desc = asrock_b850sl_mon_desc;
 		break;
 	default:
 		if (!force)
