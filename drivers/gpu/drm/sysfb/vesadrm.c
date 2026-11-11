@@ -541,6 +541,9 @@ static struct vesadrm_device *vesadrm_device_create(struct drm_driver *drv,
 	ret = drmm_mode_config_init(dev);
 	if (ret)
 		return ERR_PTR(ret);
+	ret = drm_sysfb_damage_init(sysfb);
+	if (ret)
+		return ERR_PTR(ret);
 
 	max_width = max_t(unsigned long, width, DRM_SHADOW_PLANE_MAX_WIDTH);
 	max_height = max_t(unsigned long, height, DRM_SHADOW_PLANE_MAX_HEIGHT);

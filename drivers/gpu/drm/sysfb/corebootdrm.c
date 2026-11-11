@@ -208,6 +208,9 @@ static int corebootdrm_mode_config_init(struct corebootdrm_device *cdev,
 	ret = drmm_mode_config_init(dev);
 	if (ret)
 		return ret;
+	ret = drm_sysfb_damage_init(sysfb);
+	if (ret)
+		return ret;
 
 	dev->mode_config.min_width = width;
 	dev->mode_config.max_width = max_t(unsigned int, width, DRM_SHADOW_PLANE_MAX_WIDTH);
