@@ -611,6 +611,11 @@ again:
 	}
 
 	if (READ_ONCE(req->status) == REQ_STATUS_ERROR) {
+		/*
+		 * Pair with the smp_wmb() in p9_conn_cancel(): once the error
+		 * status is visible, t_err must be visible too.
+		 */
+		smp_rmb();
 		p9_debug(P9_DEBUG_ERROR, "req_status error %d\n", req->t_err);
 		err = req->t_err;
 	}
