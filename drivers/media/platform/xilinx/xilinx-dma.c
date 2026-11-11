@@ -711,7 +711,7 @@ int xvip_dma_init(struct xvip_composite_device *xdev, struct xvip_dma *dma,
 		goto error;
 	}
 
-	dma->align = 1 << dma->dma->device->copy_align;
+	dma->align = 1 << dmaengine_get_copy_align(dma->dma);
 
 	ret = video_register_device(&dma->video, VFL_TYPE_VIDEO, -1);
 	if (ret < 0) {
