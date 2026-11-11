@@ -355,6 +355,9 @@ bool msg_has_tstamp_ack(struct msghdr *msg);
  */
 bool errqueue_read_ack_ok(int s);
 
+/* Is the error queue of s still empty after J1939_NEG_RECV_TIMEOUT_MS? */
+bool errqueue_empty_ok(int s);
+
 /* Arbitrary; keeps fill_pattern() from being the plain byte offset. */
 #define J1939_PATTERN_SEED	0x3c
 
