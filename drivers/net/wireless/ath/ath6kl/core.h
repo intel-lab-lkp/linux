@@ -629,6 +629,8 @@ struct ath6kl_vif {
 	struct timer_list disconnect_timer;
 	struct timer_list sched_scan_timer;
 
+	/* Protects scan_req */
+	spinlock_t scan_req_lock;
 	struct cfg80211_scan_request *scan_req;
 	enum sme_state sme_state;
 	int reconnect_flag;
