@@ -336,8 +336,9 @@ static inline bool de_fname_fits(const struct NTFS_DE *e, u32 e_size,
  * returns false if 'ctx' if full
  */
 static inline bool ntfs_dir_emit(struct ntfs_sb_info *sbi,
-				 struct ntfs_inode *ni, const struct NTFS_DE *e,
-				 u8 *name, struct dir_context *ctx)
+				 const struct MFT_REF *dir_ref,
+				 const struct NTFS_DE *e, u8 *name,
+				 struct dir_context *ctx)
 {
 	const struct ATTR_FILE_NAME *fname;
 	u64 ino;
@@ -349,7 +350,9 @@ static inline bool ntfs_dir_emit(struct ntfs_sb_info *sbi,
 	if (fname->type == FILE_NAME_DOS)
 		return true;
 
-	if (!mi_is_ref(&ni->mi, &fname->home))
+	if (fname->home.low != dir_ref->low ||
+	    fname->home.high != dir_ref->high ||
+	    fname->home.seq != dir_ref->seq)
 		return true;
 
 	ino = ino_get(&e->ref);
@@ -392,7 +395,7 @@ static inline bool ntfs_dir_emit(struct ntfs_sb_info *sbi,
 	 * It does additional locks/reads just to get the type of name.
 	 * Should we use additional mount option to enable branch below?
 	 */
-	if (fname->dup.extend_data && ino != ni->mi.rno) {
+	if (fname->dup.extend_data && ino != ino_get(dir_ref)) {
 		struct inode *inode = ntfs_iget5(sbi->sb, &e->ref, NULL);
 		if (!IS_ERR_OR_NULL(inode)) {
 			dt_type = fs_umode_to_dtype(inode->i_mode);
@@ -410,7 +413,8 @@ static inline bool ntfs_dir_emit(struct ntfs_sb_info *sbi,
  * returns -EINVAL if directory is corrupted.
  * returns +1 if 'ctx' is full.
  */
-static int ntfs_read_hdr(struct ntfs_sb_info *sbi, struct ntfs_inode *ni,
+static int ntfs_read_hdr(struct ntfs_sb_info *sbi,
+			 const struct MFT_REF *dir_ref,
 			 const struct INDEX_HDR *hdr, u64 vbo, u64 pos,
 			 u8 *name, struct dir_context *ctx)
 {
@@ -420,12 +424,12 @@ static int ntfs_read_hdr(struct ntfs_sb_info *sbi, struct ntfs_inode *ni,
 	u32 off = le32_to_cpu(hdr->de_off);
 
 	for (;; off += e_size) {
-		if (off + sizeof(struct NTFS_DE) > end)
+		if (off > end || end - off < sizeof(struct NTFS_DE))
 			return -EINVAL;
 
 		e = Add2Ptr(hdr, off);
 		e_size = le16_to_cpu(e->size);
-		if (e_size < sizeof(struct NTFS_DE) || off + e_size > end)
+		if (e_size < sizeof(struct NTFS_DE) || e_size > end - off)
 			return -EINVAL;
 
 		if (de_is_last(e))
@@ -441,7 +445,7 @@ static int ntfs_read_hdr(struct ntfs_sb_info *sbi, struct ntfs_inode *ni,
 		ctx->pos = vbo + off;
 
 		/* Submit the name to the filldir callback. */
-		if (!ntfs_dir_emit(sbi, ni, e, name, ctx)) {
+		if (!ntfs_dir_emit(sbi, dir_ref, e, name, ctx)) {
 			/* ctx is full. */
 			return +1;
 		}
@@ -457,6 +461,9 @@ static int ntfs_read_hdr(struct ntfs_sb_info *sbi, struct ntfs_inode *ni,
 static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 {
 	const struct INDEX_ROOT *root;
+	struct INDEX_HDR *root_hdr = NULL;
+	struct MFT_REF dir_ref;
+	struct mft_inode *root_mi;
 	size_t bit;
 	int err = 0;
 	struct inode *dir = file_inode(file);
@@ -530,12 +537,15 @@ static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 	name = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!name)
 		return -ENOMEM;
+	if (pos < sbi->record_size) {
+		root_hdr = kmalloc(sbi->record_size, GFP_KERNEL);
+		if (!root_hdr) {
+			kfree(name);
+			return -ENOMEM;
+		}
+	}
 
-	/*
-	 * Keep directory metadata stable for the whole walk. Loading subrecords
-	 * once is not enough if concurrent writeback can still compact ATTR_LIST
-	 * entries and free the record that ntfs_read_hdr() is currently walking.
-	 */
+	/* Serialize metadata lookup with writeback; snapshot root entries below. */
 	ni_lock(ni);
 
 	if (!ni->mi_loaded && ni->attr_list.size) {
@@ -550,7 +560,8 @@ static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 		ni->mi_loaded = true;
 	}
 
-	root = indx_get_root(&ni->dir, ni, NULL, NULL);
+	mi_get_ref(&ni->mi, &dir_ref);
+	root = indx_get_root(&ni->dir, ni, NULL, &root_mi);
 	if (!root) {
 		err = -EINVAL;
 		goto out;
@@ -559,20 +570,25 @@ static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 	if (pos >= sbi->record_size) {
 		bit = (pos - sbi->record_size) >> index_bits;
 	} else {
-		/*
-		 * Release ni_lock before dir_emit (which may fault into
-		 * user pages).  root->ihdr lives in the main MFT record
-		 * whose lifetime is bound to the inode, and i_rwsem shared
-		 * prevents concurrent directory modifications.
-		 */
-		ni_unlock(ni);
+		size_t root_off = (u8 *)&root->ihdr - (u8 *)root_mi->mrec;
+		size_t root_size = max_t(size_t, sizeof(*root_hdr),
+					  le32_to_cpu(root->ihdr.used));
 
-		/*
-		 * Add each name from root in 'ctx'.
-		 */
-		err = ntfs_read_hdr(sbi, ni, &root->ihdr, 0, pos, name, ctx);
-		if (err)
+		/* Keep the root entries alive while dir_emit() may fault. */
+		if (root_off > sbi->record_size ||
+		    root_size > sbi->record_size - root_off) {
+			err = -EINVAL;
 			goto out;
+		}
+
+		memcpy(root_hdr, &root->ihdr, root_size);
+
+		ni_unlock(ni);
+		err = ntfs_read_hdr(sbi, &dir_ref, root_hdr, 0, pos, name, ctx);
+		kfree(root_hdr);
+		root_hdr = NULL;
+		if (err)
+			goto out_free;
 
 		ni_lock(ni);
 		bit = 0;
@@ -612,18 +628,19 @@ static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 		/*
 		 * Add each name from index in 'ctx'.
 		 */
-		err = ntfs_read_hdr(sbi, ni, &node->index->ihdr,
+		err = ntfs_read_hdr(sbi, &dir_ref, &node->index->ihdr,
 				    ((u64)bit << index_bits) + sbi->record_size,
 				    pos, name, ctx);
 		if (err)
-			goto out;
+			goto out_free;
 
 		ni_lock(ni);
 	}
 
 out:
 	ni_unlock(ni);
-
+out_free:
+	kfree(root_hdr);
 	kfree(name);
 	put_indx_node(node);
 
