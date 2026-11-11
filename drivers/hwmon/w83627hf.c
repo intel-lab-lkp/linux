@@ -853,7 +853,7 @@ static ssize_t in0_min_store(struct device *dev,
 
 		/* use VRM9 calculation */
 		data->in_min[0] =
-			clamp_val(((val * 100) - 70000 + 244) / 488, 0, 255);
+			clamp_val((clamp_val(val, 700, 2000) * 100 - 70000 + 244) / 488, 0, 255);
 	else
 		/* use VRM8 (standard) calculation */
 		data->in_min[0] = IN_TO_REG(val);
@@ -892,7 +892,7 @@ static ssize_t in0_max_store(struct device *dev,
 		
 		/* use VRM9 calculation */
 		data->in_max[0] =
-			clamp_val(((val * 100) - 70000 + 244) / 488, 0, 255);
+			clamp_val((clamp_val(val, 700, 2000) * 100 - 70000 + 244) / 488, 0, 255);
 	else
 		/* use VRM8 (standard) calculation */
 		data->in_max[0] = IN_TO_REG(val);
