@@ -7413,6 +7413,12 @@ static void unthrottle_cfs_rq_async(struct cfs_rq *cfs_rq)
 	__unthrottle_cfs_rq_async(cfs_rq);
 }
 
+/*
+ * Hand the runtime of @cfs_b to its throttled cfs_rqs. The caller must not
+ * migrate, as the cfs_rqs of this CPU are unthrottled from it here. The period
+ * and slack timers run from a timer callback, and cfs_bandwidth_set_runtime()
+ * disables interrupts.
+ */
 static bool distribute_cfs_runtime(struct cfs_bandwidth *cfs_b)
 {
 	bool throttled = false, unthrottle_local = false;
@@ -7809,6 +7815,65 @@ static void init_cfs_rq_runtime(struct cfs_rq *cfs_rq)
 	INIT_LIST_HEAD(&cfs_rq->throttled_list);
 	INIT_LIST_HEAD(&cfs_rq->throttled_csd_list);
 	INIT_LIST_HEAD(&cfs_rq->throttled_limbo_list);
+}
+
+/*
+ * The runtime of @cfs_b, as cpu.max.runtime reads it.
+ *
+ * A group without a quota has no runtime: nothing refills it and a write is
+ * rejected, so report 0 as for a group that never had one.
+ *
+ * __return_cfs_rq_runtime() returns slack without capping it, so the runtime
+ * can exceed quota + burst until the next refill caps it. Report it capped,
+ * so that a value read can always be written back.
+ */
+u64 cfs_bandwidth_get_runtime(struct cfs_bandwidth *cfs_b)
+{
+	guard(raw_spinlock_irq)(&cfs_b->lock);
+
+	if (cfs_b->quota == RUNTIME_INF)
+		return 0;
+
+	return min(cfs_b->runtime, cfs_b->quota + cfs_b->burst);
+}
+
+/*
+ * Set the runtime of @cfs_b, as a cpu.max.runtime write does, and hand it to
+ * the throttled cfs_rqs at once rather than at the next period.
+ */
+int cfs_bandwidth_set_runtime(struct cfs_bandwidth *cfs_b, u64 runtime)
+{
+	bool throttled;
+	s64 snap;
+
+	guard(irq)();
+
+	scoped_guard (raw_spinlock, &cfs_b->lock) {
+		if (cfs_b->quota == RUNTIME_INF ||
+		    runtime > cfs_b->quota + cfs_b->burst)
+			return -EINVAL;
+
+		/*
+		 * The next refill counts runtime_snap - runtime as burst usage.
+		 * Move runtime_snap by what the write adds or takes away, so
+		 * that the write itself is not counted as burst usage but what
+		 * the group ran since the last refill still is.
+		 */
+		snap = cfs_b->runtime_snap + runtime - cfs_b->runtime;
+		cfs_b->runtime_snap = max(snap, 0);
+		cfs_b->runtime = runtime;
+
+		throttled = !list_empty(&cfs_b->throttled_cfs_rq) && runtime;
+	}
+
+	/*
+	 * distribute_cfs_runtime() takes the rq locks, so it runs without
+	 * cfs_b->lock and with interrupts disabled, as from the slack timer.
+	 */
+	if (throttled)
+		distribute_cfs_runtime(cfs_b);
+
+	return 0;
 }
 
 void start_cfs_bandwidth(struct cfs_bandwidth *cfs_b)
