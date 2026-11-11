@@ -1727,7 +1727,8 @@ err_recovery:
 static int  __maybe_unused mhi_pci_suspend(struct device *dev)
 {
 	pm_runtime_disable(dev);
-	return mhi_pci_runtime_suspend(dev);
+	mhi_pci_runtime_suspend(dev);
+	return 0;
 }
 
 static int __maybe_unused mhi_pci_resume(struct device *dev)
