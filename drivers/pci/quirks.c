@@ -4188,6 +4188,44 @@ static int nvme_disable_and_flr(struct pci_dev *dev, bool probe)
 }
 
 /*
+ * The firmware leaves the NVMe controller enabled, so nvme-pci starts by
+ * resetting it (CC.EN 1 -> 0) to set up its own admin queue.  The WD PC
+ * SN730 (firmware 11170012) usually completes that within 2 ms, but in
+ * about one boot in ten it takes 80 to 600 ms, and the enable and the
+ * first reads after it are slow as well, delaying the root file system.
+ * Start the reset during enumeration, so it runs in parallel with the
+ * rest of the boot, and nvme_disable_ctrl() finds the controller disabled.
+ * Like nvme_disable_ctrl(), skip the shutdown notification, as it could
+ * complete commands into memory the firmware owned.
+ */
+static void quirk_nvme_disable_early(struct pci_dev *dev)
+{
+	void __iomem *bar;
+	u16 cmd;
+	u32 cc;
+
+	if (dev->class != PCI_CLASS_STORAGE_EXPRESS || !pci_resource_start(dev, 0))
+		return;
+
+	pci_read_config_word(dev, PCI_COMMAND, &cmd);
+	if (!(cmd & PCI_COMMAND_MEMORY))
+		return;
+
+	bar = pci_iomap(dev, 0, NVME_REG_CSTS + sizeof(u32));
+	if (!bar)
+		return;
+
+	cc = readl(bar + NVME_REG_CC);
+	if (cc != ~0U && (cc & NVME_CC_ENABLE)) {
+		writel(cc & ~(NVME_CC_SHN_MASK | NVME_CC_ENABLE), bar + NVME_REG_CC);
+		pci_info(dev, "NVMe controller reset started early\n");
+	}
+
+	pci_iounmap(dev, bar);
+}
+DECLARE_PCI_FIXUP_FINAL(0x15b7, 0x5006, quirk_nvme_disable_early);
+
+/*
  * Some NVMe controllers such as Intel DC P3700 and Solidigm P44 Pro will
  * timeout waiting for ready status to change after NVMe enable if the driver
  * starts interacting with the device too soon after FLR.  A 250ms delay after
