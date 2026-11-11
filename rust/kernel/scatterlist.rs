@@ -318,11 +318,14 @@ pub struct Owned<P> {
     // `struct sg_table` and finally free the backing pages.
     #[pin]
     dma: Devres<DmaMappedSgt>,
+    #[pin]
     sgt: RawSGTable,
     _pages: P,
 }
 
 // SAFETY: `Owned` can be sent to any task if `P` can be send to any task.
+// Additionally, `Owned` can only be constructed pinned, and `sgt` is structurally
+// pinned, so transferring ownership cannot invalidate `DmaMappedSgt::sgt`.
 unsafe impl<P: Send> Send for Owned<P> {}
 
 // SAFETY: `Owned` has no interior mutability and can be accessed concurrently if `P` can be
