@@ -201,18 +201,27 @@ int smb2_open_file(const unsigned int xid, struct cifs_open_parms *oparms,
 	}
 	smb2_oplock = SMB2_OPLOCK_LEVEL_BATCH;
 
-	rc = SMB2_open(xid, oparms, smb2_path, &smb2_oplock, data, NULL, &err_iov,
-		       &err_buftype);
-	if (rc == -EACCES && retry_without_read_attributes &&
-	    !oparms->pending) {
+	for (;;) {
+		rc = SMB2_open(xid, oparms, smb2_path, &smb2_oplock, data, NULL,
+			       &err_iov, &err_buftype);
+		if (oparms->pending)
+			break;
+		if (rc == -EACCES && retry_without_read_attributes) {
+			retry_without_read_attributes = false;
+			oparms->desired_access &= ~FILE_READ_ATTRIBUTES;
+		} else if (rc == -EINVAL &&
+			   smb2_oplock != SMB2_OPLOCK_LEVEL_NONE) {
+			cifs_dbg(FYI, "%s: invalid lease key, resending request without lease\n",
+				 __func__);
+			smb2_oplock = SMB2_OPLOCK_LEVEL_NONE;
+		} else {
+			break;
+		}
 		free_rsp_buf(err_buftype, err_iov.iov_base);
 		memset(&err_iov, 0, sizeof(err_iov));
 		err_buftype = CIFS_NO_BUFFER;
-		oparms->desired_access &= ~FILE_READ_ATTRIBUTES;
 		oparms->reconnect = reconnect;
 		oparms->replay = false;
-		rc = SMB2_open(xid, oparms, smb2_path, &smb2_oplock, data, NULL, &err_iov,
-			       &err_buftype);
 	}
 	if (rc && data) {
 		struct smb2_hdr *hdr = err_iov.iov_base;
