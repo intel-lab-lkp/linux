@@ -5,12 +5,14 @@
  */
 
 #include <linux/sched/signal.h>
+#include <linux/spinlock.h>
 #include "autofs_i.h"
 
 /* We make this a static variable rather than a part of the superblock; it
  * is better if we don't reassign numbers easily even across filesystems
  */
 static autofs_wqt_t autofs_next_wait_queue = 1;
+static DEFINE_SPINLOCK(autofs_wait_queue_lock);
 
 static void autofs_catatonic_mode_locked(struct autofs_sb_info *sbi)
 {
@@ -396,9 +398,11 @@ int autofs_wait(struct autofs_sb_info *sbi,
 			return -ENOMEM;
 		}
 
+		spin_lock(&autofs_wait_queue_lock);
 		wq->wait_queue_token = autofs_next_wait_queue;
 		if (++autofs_next_wait_queue == 0)
 			autofs_next_wait_queue = 1;
+		spin_unlock(&autofs_wait_queue_lock);
 		wq->next = sbi->queues;
 		sbi->queues = wq;
 		init_waitqueue_head(&wq->queue);
