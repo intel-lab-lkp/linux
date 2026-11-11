@@ -119,7 +119,7 @@ out:
 	return ret;
 }
 
-/**
+/*
  * Enable VMXON and then do one-time TDX module per-cpu initialization SEAMCALL
  * (and TDX module global initialization SEAMCALL if not done) on local cpu to
  * make this cpu be ready to run any other SEAMCALLs.
