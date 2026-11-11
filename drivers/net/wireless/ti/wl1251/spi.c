@@ -318,6 +318,7 @@ static int wl1251_spi_probe(struct spi_device *spi)
 disable_regulator:
 	regulator_disable(wl->vio);
 out_free:
+	kfree(wl->rx_descriptor);
 	ieee80211_free_hw(hw);
 
 	return ret;
