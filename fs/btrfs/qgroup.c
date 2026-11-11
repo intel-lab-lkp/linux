@@ -615,8 +615,18 @@ out:
 	if (ret >= 0) {
 		if (test_bit(BTRFS_QGROUP_STATUS_BIT_ON, &fs_info->qgroup_flags))
 			set_bit(BTRFS_FS_QUOTA_ENABLED, &fs_info->flags);
-		if (test_bit(BTRFS_QGROUP_STATUS_BIT_RESCAN, &fs_info->qgroup_flags))
+		if (test_bit(BTRFS_QGROUP_STATUS_BIT_RESCAN, &fs_info->qgroup_flags)) {
 			ret = qgroup_rescan_init(fs_info, rescan_progress, 0);
+		} else if (btrfs_qgroup_full_accounting(fs_info) &&
+			   test_bit(BTRFS_QGROUP_STATUS_BIT_INCONSISTENT,
+				    &fs_info->qgroup_flags)) {
+			/*
+			 * Incremental accounting cannot repair inconsistent counters.
+			 * Keep it disabled until a new rescan is started.
+			 */
+			qgroup_mark_inconsistent(fs_info,
+						 "inconsistent qgroup status found at mount");
+		}
 	} else {
 		clear_bit(BTRFS_QGROUP_STATUS_BIT_RESCAN, &fs_info->qgroup_flags);
 		btrfs_sysfs_del_qgroups(fs_info);
