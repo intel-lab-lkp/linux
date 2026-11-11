@@ -4950,13 +4950,30 @@ struct nft_set *nft_set_lookup_global(const struct net *net,
 	return set;
 }
 
+static int nft_set_alloc_anon_num(struct nft_ctx *ctx, const char *name)
+{
+	struct nft_table *table = ctx->table;
+	char buf[NFT_SET_MAXNAMELEN];
+	u32 i, n;
+
+	for (i = 0; i <= INT_MAX; i++) {
+		n = table->anon_set_num;
+		table->anon_set_num = n < INT_MAX ? n + 1 : 0;
+
+		snprintf(buf, sizeof(buf), name, n);
+		if (IS_ERR(__nft_set_lookup(ctx->net, table, buf,
+					    nft_genmask_next(ctx->net))))
+			return n;
+	}
+
+	return -ENFILE;
+}
+
 static int nf_tables_set_alloc_name(struct nft_ctx *ctx, struct nft_set *set,
 				    const char *name)
 {
-	const struct nft_set *i;
 	const char *p;
-	unsigned long *inuse;
-	unsigned int n = 0, min = 0;
+	int n = 0;
 
 	p = strchr(name, '%');
 	if (p != NULL) {
@@ -4966,33 +4983,12 @@ static int nf_tables_set_alloc_name(struct nft_ctx *ctx, struct nft_set *set,
 		if (strnlen(name, NFT_SET_MAX_ANONLEN) >= NFT_SET_MAX_ANONLEN)
 			return -EINVAL;
 
-		inuse = (unsigned long *)get_zeroed_page(GFP_KERNEL);
-		if (inuse == NULL)
-			return -ENOMEM;
-cont:
-		list_for_each_entry(i, &ctx->table->sets, list) {
-			int tmp;
-
-			if (!nft_is_active_next(ctx->net, i))
-				continue;
-			if (!sscanf(i->name, name, &tmp))
-				continue;
-			if (tmp < min || tmp >= min + BITS_PER_BYTE * PAGE_SIZE)
-				continue;
-
-			set_bit(tmp - min, inuse);
-		}
-
-		n = find_first_zero_bit(inuse, BITS_PER_BYTE * PAGE_SIZE);
-		if (n >= BITS_PER_BYTE * PAGE_SIZE) {
-			min += BITS_PER_BYTE * PAGE_SIZE;
-			memset(inuse, 0, PAGE_SIZE);
-			goto cont;
-		}
-		free_page((unsigned long)inuse);
+		n = nft_set_alloc_anon_num(ctx, name);
+		if (n < 0)
+			return n;
 	}
 
-	set->name = kasprintf(GFP_KERNEL_ACCOUNT, name, min + n);
+	set->name = kasprintf(GFP_KERNEL_ACCOUNT, name, n);
 	if (!set->name)
 		return -ENOMEM;
 

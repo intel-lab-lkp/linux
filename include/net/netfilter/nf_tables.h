@@ -1303,6 +1303,7 @@ static inline void nft_use_inc_restore(u32 *use)
  *	@flags: table flag (see enum nft_table_flags)
  *	@genmask: generation mask
  *	@nlpid: netlink port ID
+ *	@anon_set_num: next number for anonymous set names
  *	@name: name of the table
  *	@udlen: length of the user data
  *	@udata: user data
@@ -1324,6 +1325,7 @@ struct nft_table {
 					flags:8,
 					genmask:2;
 	u32				nlpid;
+	u32				anon_set_num;
 	char				*name;
 	u16				udlen;
 	u8				*udata;
