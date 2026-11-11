@@ -605,9 +605,11 @@ static int cdns3_wa2_gadget_ep_queue(struct cdns3_device *priv_dev,
 			deferred = 1;
 		}
 
-		if (priv_req->flags & REQUEST_INTERNAL)
+		if (priv_req->flags & REQUEST_INTERNAL) {
+			INIT_LIST_HEAD(&priv_req->request.list);
 			list_add_tail(&priv_req->list,
 				      &priv_ep->wa2_descmiss_req_list);
+		}
 	}
 
 	return deferred;
@@ -2547,6 +2549,7 @@ static int cdns3_gadget_ep_disable(struct usb_ep *ep)
 	while (!list_empty(&priv_ep->wa2_descmiss_req_list)) {
 		priv_req = cdns3_next_priv_request(&priv_ep->wa2_descmiss_req_list);
 		list_del_init(&priv_req->list);
+		list_del_init(&priv_req->request.list);
 
 		kfree(priv_req->request.buf);
 		cdns3_gadget_ep_free_request(&priv_ep->endpoint,
