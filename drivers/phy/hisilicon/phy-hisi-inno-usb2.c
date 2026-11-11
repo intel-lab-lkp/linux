@@ -132,6 +132,11 @@ static const struct phy_ops hisi_inno_phy_ops = {
 	.owner = THIS_MODULE,
 };
 
+static void hisi_inno_phy_reset_put(void *data)
+{
+	reset_control_put(data);
+}
+
 static int hisi_inno_phy_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -168,6 +173,10 @@ static int hisi_inno_phy_probe(struct platform_device *pdev)
 		rst = of_reset_control_get_exclusive(child, NULL);
 		if (IS_ERR(rst))
 			return PTR_ERR(rst);
+
+		ret = devm_add_action_or_reset(dev, hisi_inno_phy_reset_put, rst);
+		if (ret)
+			return ret;
 
 		priv->ports[i].utmi_rst = rst;
 		priv->ports[i].priv = priv;
