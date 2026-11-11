@@ -545,6 +545,7 @@ struct nft_set_elem_expr {
  * 	struct nft_set - nf_tables set instance
  *
  *	@list: table set list node
+ *	@rhlhead: table set hashtable node
  *	@bindings: list of set bindings
  *	@refs: internal refcounting for async set destruction
  *	@table: table this set belongs to
@@ -580,6 +581,7 @@ struct nft_set_elem_expr {
  */
 struct nft_set {
 	struct list_head		list;
+	struct rhlist_head		rhlhead;
 	struct list_head		bindings;
 	refcount_t			refs;
 	struct nft_table		*table;
@@ -642,7 +644,7 @@ static inline struct nft_set *nft_set_container_of(const void *priv)
 }
 
 struct nft_set *nft_set_lookup_global(const struct net *net,
-				      const struct nft_table *table,
+				      struct nft_table *table,
 				      const struct nlattr *nla_set_name,
 				      const struct nlattr *nla_set_id,
 				      u8 genmask);
@@ -1289,7 +1291,8 @@ static inline void nft_use_inc_restore(u32 *use)
  *	@list: used internally
  *	@chains_ht: chains in the table
  *	@chains: same, for stable walks
- *	@sets: sets in the table
+ *	@sets_ht: sets in the table
+ *	@sets: same, for stable walks
  *	@objects: stateful objects in the table
  *	@flowtables: flow tables in the table
  *	@objname_ht: hashtable for objects lookup by name
@@ -1309,6 +1312,7 @@ struct nft_table {
 	struct list_head		list;
 	struct rhltable			chains_ht;
 	struct list_head		chains;
+	struct rhltable			sets_ht;
 	struct list_head		sets;
 	struct list_head		objects;
 	struct list_head		flowtables;
