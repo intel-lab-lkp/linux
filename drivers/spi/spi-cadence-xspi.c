@@ -405,6 +405,12 @@ static int cdns_xspi_check_command_status(struct cdns_xspi_dev *cdns_xspi)
 					"Invalid command sequence detected\n");
 				ret = -EPROTO;
 			}
+			if (!ret) {
+				dev_err(cdns_xspi->dev,
+					"Unknown reported error (0x%08x)\n",
+					cmd_status);
+				ret = -EPROTO;
+			}
 		}
 	} else {
 		dev_err(cdns_xspi->dev, "Fatal err - command not completed\n");
