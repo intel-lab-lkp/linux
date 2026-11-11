@@ -1125,8 +1125,10 @@ static void kvm_track_tsc_matching(struct kvm_vcpu *vcpu, bool new_generation)
 	 * and all vCPUs must have matching TSCs.  Note, the count for matching
 	 * vCPUs doesn't include the reference vCPU, hence "+1".
 	 */
-	bool use_master_clock = (ka->nr_vcpus_matched_tsc + 1 ==
-				 atomic_read(&vcpu->kvm->online_vcpus)) &&
+	ka->all_vcpus_matched_tsc = (ka->nr_vcpus_matched_tsc + 1 ==
+				     atomic_read(&vcpu->kvm->online_vcpus));
+
+	bool use_master_clock = ka->all_vcpus_matched_tsc &&
 				gtod_is_based_on_tsc(gtod->clock.vclock_mode);
 
 	/*
@@ -1327,19 +1329,22 @@ static void __kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 offset, u64 tsc,
 
 	lockdep_assert_held(&kvm->arch.tsc_write_lock);
 
+	/*
+	 * Track the TSC frequency and scaling ratio for the current
+	 * generation. These are used to detect matching TSC writes and to
+	 * compute the guest TSC from the host clock. This is host-side
+	 * bookkeeping, recorded even for a protected guest TSC — a scaled
+	 * protected guest (TDX, SNP Secure TSC) must not leave the master
+	 * clock computing with the host's unscaled frequency.
+	 */
+	kvm->arch.cur_tsc_khz = vcpu->arch.virtual_tsc_khz;
+	kvm->arch.cur_tsc_scaling_ratio = vcpu->arch.l1_tsc_scaling_ratio;
+
 	if (vcpu->arch.guest_tsc_protected)
 		return;
 
 	if (user_set_tsc)
 		vcpu->kvm->arch.user_set_tsc = true;
-
-	/*
-	 * Track the TSC frequency, scaling ratio, and offset for the current
-	 * generation. These are used to detect matching TSC writes and to
-	 * compute the guest TSC from the host clock.
-	 */
-	kvm->arch.cur_tsc_khz = vcpu->arch.virtual_tsc_khz;
-	kvm->arch.cur_tsc_scaling_ratio = vcpu->arch.l1_tsc_scaling_ratio;
 
 	vcpu->arch.last_guest_tsc = tsc;
 
@@ -1367,6 +1372,7 @@ static void __kvm_synchronize_tsc(struct kvm_vcpu *vcpu, u64 offset, u64 tsc,
 		kvm->arch.cur_tsc_write = tsc;
 		kvm->arch.cur_tsc_offset = offset;
 		kvm->arch.nr_vcpus_matched_tsc = 0;
+		kvm->arch.all_vcpus_matched_tsc = false;
 	} else if (vcpu->arch.this_tsc_generation != kvm->arch.cur_tsc_generation) {
 		kvm->arch.nr_vcpus_matched_tsc++;
 	}
@@ -1593,8 +1599,7 @@ static void pvclock_update_vm_gtod_copy(struct kvm *kvm)
 	bool host_tsc_clocksource, vcpus_matched;
 
 	lockdep_assert_held(&kvm->arch.tsc_write_lock);
-	vcpus_matched = (ka->nr_vcpus_matched_tsc + 1 ==
-			atomic_read(&kvm->online_vcpus));
+	vcpus_matched = ka->all_vcpus_matched_tsc;
 
 	/*
 	 * If the host uses TSC clock, then passthrough TSC as stable
@@ -9586,8 +9591,38 @@ fail_mmu_destroy:
 
 void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
 {
-	if (mutex_lock_killable(&vcpu->mutex))
+	struct kvm_arch *ka = &vcpu->kvm->arch;
+	unsigned long flags;
+
+	/*
+	 * The new vCPU is already counted in online_vcpus but has not
+	 * been synchronized. Clear the cached matched state before
+	 * trying the mutex: the old read-time comparison failed
+	 * conservatively false throughout this window, and userspace
+	 * can hold it open across a whole first KVM_RUN by taking
+	 * vcpu->mutex before we do. The synchronization below (or any
+	 * racing host-initiated TSC write on the already-live fd)
+	 * re-latches the flags. A protected guest TSC never
+	 * participates in offset matching, so for it there is nothing
+	 * to clear — and no later sync to re-latch.
+	 */
+	if (!vcpu->arch.guest_tsc_protected) {
+		raw_spin_lock_irqsave(&ka->tsc_write_lock, flags);
+		WRITE_ONCE(ka->all_vcpus_matched_tsc, false);
+		raw_spin_unlock_irqrestore(&ka->tsc_write_lock, flags);
+	}
+
+	if (mutex_lock_killable(&vcpu->mutex)) {
+		/*
+		 * Aborted by a fatal signal: the synchronization never
+		 * ran. Propagate whatever the matched state now is (a
+		 * racing TSC write may have re-latched it), so the
+		 * master clock does not stay in its previous mode with
+		 * running siblings keeping PVCLOCK_TSC_STABLE_BIT.
+		 */
+		kvm_update_masterclock(vcpu->kvm);
 		return;
+	}
 	vcpu_load(vcpu);
 	kvm_synchronize_tsc(vcpu, NULL);
 	if (kvm_check_request(KVM_REQ_MASTERCLOCK_UPDATE, vcpu))
@@ -10064,6 +10099,21 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	ratelimit_state_init(&kvm->arch.kvmclock_update_rs, HZ, 10);
 	ratelimit_set_flags(&kvm->arch.kvmclock_update_rs, RATELIMIT_MSG_ON_RELEASE);
 	kvm->arch.kvmclock_offset = -get_kvmclock_base_ns();
+
+	/*
+	 * Start with all (zero) vCPUs considered matched, so that a VM whose
+	 * vCPUs never reach kvm_track_tsc_matching() — notably when the guest
+	 * TSC is protected (TDX, SNP Secure TSC) and __kvm_synchronize_tsc()
+	 * returns early — is still eligible for PVCLOCK_TSC_STABLE_BIT. The
+	 * scaling ratio must then also be initialized: with vcpus_matched
+	 * now true here, pvclock_update_vm_gtod_copy() reaches the scaling
+	 * path, and a zero ratio would zero tsc_hz and turn the master
+	 * clock straight back off (permanently so for protected-TSC guests,
+	 * whose syncs return before kvm_track_tsc_matching() ever requests
+	 * the masterclock update that would recompute it).
+	 */
+	kvm->arch.all_vcpus_matched_tsc = true;
+	kvm->arch.cur_tsc_scaling_ratio = kvm_caps.default_tsc_scaling_ratio;
 
 	raw_spin_lock_irqsave(&kvm->arch.tsc_write_lock, flags);
 	pvclock_update_vm_gtod_copy(kvm);
