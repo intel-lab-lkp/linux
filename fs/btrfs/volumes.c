@@ -7549,30 +7549,46 @@ static bool dev_args_match_device(const struct btrfs_dev_lookup_args *args,
  * If devid and uuid are both specified, the match must be exact, otherwise
  * only devid is used.
  */
-struct btrfs_device *btrfs_find_device(const struct btrfs_fs_devices *fs_devices,
-				       const struct btrfs_dev_lookup_args *args)
-{
-	struct btrfs_device *device;
-	struct btrfs_fs_devices *seed_devs;
-
-	if (dev_args_match_fs_devices(args, fs_devices)) {
-		list_for_each_entry(device, &fs_devices->devices, dev_list) {
-			if (dev_args_match_device(args, device))
-				return device;
-		}
-	}
-
-	list_for_each_entry(seed_devs, &fs_devices->seed_list, seed_list) {
-		if (!dev_args_match_fs_devices(args, seed_devs))
-			continue;
-		list_for_each_entry(device, &seed_devs->devices, dev_list) {
-			if (dev_args_match_device(args, device))
-				return device;
-		}
-	}
-
-	return NULL;
+#define BTRFS_GENERATE_FIND_DEVICE(func_name, iter_macro)			\
+struct btrfs_device *func_name(const struct btrfs_fs_devices *fs_devices,	\
+			       const struct btrfs_dev_lookup_args *args)	\
+{										\
+	struct btrfs_device *device;						\
+	struct btrfs_fs_devices *seed_devs;					\
+										\
+	if (dev_args_match_fs_devices(args, fs_devices)) {			\
+		iter_macro(device, &fs_devices->devices, dev_list) {		\
+			if (dev_args_match_device(args, device))		\
+				return device;					\
+		}								\
+	}									\
+										\
+	iter_macro(seed_devs, &fs_devices->seed_list, seed_list) {		\
+		if (!dev_args_match_fs_devices(args, seed_devs))		\
+			continue;						\
+		iter_macro(device, &seed_devs->devices, dev_list) {		\
+			if (dev_args_match_device(args, device))		\
+				return device;					\
+		}								\
+	}									\
+										\
+	return NULL;								\
 }
+
+/*
+ * Instantiate the non-RCU version.
+ * Callers must hold device_list_mutex, or uuid_mutex, under an exclusive
+ * operation or be in a context where the lists can not be changed concurrently.
+ */
+BTRFS_GENERATE_FIND_DEVICE(btrfs_find_device, list_for_each_entry)
+
+/*
+ * Instantiate the RCU version.
+ * Callers must hold rcu_read_lock().
+ */
+BTRFS_GENERATE_FIND_DEVICE(btrfs_find_device_rcu, list_for_each_entry_rcu)
+
+#undef BTRFS_GENERATE_FIND_DEVICE
 
 static struct btrfs_device *add_missing_dev(struct btrfs_fs_devices *fs_devices,
 					    u64 devid, u8 *dev_uuid)
