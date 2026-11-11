@@ -767,6 +767,14 @@ static int ipu6_isys_csi2_disable_streams(struct v4l2_subdev *sd,
 
 	struct ipu6_isys_stream *stream =
 		ipu6_isys_find_stream_firmware(csi2, vc);
+
+	/*
+	 * Receiver errors are otherwise only reported on PIN_DATA_READY, so a
+	 * stream that never completes a frame reports nothing at all. Read the
+	 * accumulated status once on the way out.
+	 */
+	ipu6_isys_csi2_error(csi2);
+
 	ipu6_isys_stop_stream_firmware(stream);
 
 	if (IS_IPU7(isp) || IS_IPU8(isp))
