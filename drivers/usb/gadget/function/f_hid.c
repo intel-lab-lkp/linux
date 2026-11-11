@@ -94,6 +94,7 @@ struct f_hidg {
 
 	/* get report */
 	struct usb_request		*get_req;
+	void				*get_req_buf;
 	struct usb_hidg_report		get_report;
 	bool				get_report_returned;
 	int				get_report_req_report_id;
@@ -587,7 +588,8 @@ static void get_report_workqueue_handler(struct work_struct *work)
 	ptr = f_hidg_search_for_report(hidg, hidg->get_report_req_report_id);
 	if (ptr && !ptr->report_data.userspace_req) {
 		/* Report exists in list and it is to be used for immediate response */
-		req->buf = ptr->report_data.data;
+		memcpy(req->buf, ptr->report_data.data,
+		       min(req->length, (unsigned int)ptr->report_data.length));
 		status = usb_ep_queue(cdev->gadget->ep0, req, GFP_ATOMIC);
 		hidg->get_report_returned = true;
 		spin_unlock_irqrestore(&hidg->get_report_spinlock, flags);
@@ -622,10 +624,10 @@ static void get_report_workqueue_handler(struct work_struct *work)
 			 * Either get an updated response just serviced by userspace
 			 * or send the latest response in the list
 			 */
-			req->buf = ptr->report_data.data;
+			memcpy(req->buf, ptr->report_data.data,
+			       min(req->length, (unsigned int)ptr->report_data.length));
 		} else {
 			/* If there are no prevoiusly sent reports send empty report */
-			req->buf = hidg->get_report.data;
 			memset(req->buf, 0x0, req->length);
 		}
 
@@ -1007,6 +1009,8 @@ static void hidg_disable(struct usb_function *f)
 		hidg->get_req = NULL;
 		hidg->get_report_returned = true;
 	}
+	kfree(hidg->get_req_buf);
+	hidg->get_req_buf = NULL;
 	spin_unlock_irqrestore(&hidg->get_report_spinlock, flags);
 
 	spin_lock_irqsave(&hidg->read_spinlock, flags);
@@ -1159,6 +1163,19 @@ static int hidg_bind(struct usb_configuration *c, struct usb_function *f)
 	hidg->get_req = usb_ep_alloc_request(c->cdev->gadget->ep0, GFP_ATOMIC);
 	if (!hidg->get_req)
 		return -ENOMEM;
+
+	/*
+	 * The GET_REPORT response is served from a dedicated buffer, not
+	 * from the report_list entries: userspace may update an entry
+	 * (f_hidg_get_report()) while the controller is still reading the
+	 * previous response, which would corrupt the data on the wire.
+	 */
+	hidg->get_req_buf = kmalloc(MAX_REPORT_LENGTH, GFP_KERNEL);
+	if (!hidg->get_req_buf) {
+		usb_ep_free_request(c->cdev->gadget->ep0, hidg->get_req);
+		return -ENOMEM;
+	}
+	hidg->get_req->buf = hidg->get_req_buf;
 
 	hidg->get_req->zero = 0;
 	hidg->get_req->complete = hidg_get_report_complete;
