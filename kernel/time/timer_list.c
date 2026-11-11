@@ -179,6 +179,7 @@ static void
 print_tickdevice(struct seq_file *m, struct tick_device *td, int cpu)
 {
 	struct clock_event_device *dev = td->evtdev;
+	ktime_t next_event;
 
 	touch_nmi_watchdog();
 
@@ -201,7 +202,9 @@ print_tickdevice(struct seq_file *m, struct tick_device *td, int cpu)
 	SEQ_printf(m, " mult:           %u\n", dev->mult);
 	SEQ_printf(m, " shift:          %u\n", dev->shift);
 	SEQ_printf(m, " mode:           %d\n", clockevent_get_state(dev));
-	SEQ_printf(m, " next_event:     %lld nsecs\n", (long long)dev->next_event);
+	/* Take a diagnostic snapshot without locking the clock event device. */
+	next_event = data_race(READ_ONCE(dev->next_event));
+	SEQ_printf(m, " next_event:     %lld nsecs\n", (long long)next_event);
 
 	SEQ_printf(m, " set_next_event: %ps\n", dev->set_next_event);
 
