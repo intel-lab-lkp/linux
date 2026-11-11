@@ -2647,10 +2647,16 @@ static int add_or_update_preferred_console(unsigned int i,
 	 * Historically, the preferred options are stored only by the first
 	 * caller who prefers the particular console.
 	 */
-	if (is_new_entry) {
+	if (is_new_entry)
 		pc->options = options;
-		braille_set_options(pc, brl_options);
-	}
+
+	/*
+	 * Allow to override normal console with the Braille variant,
+	 * for example when ttyS0 is preferred via SPCR brl,ttyS0
+	 * via the command line.
+	 */
+	if (brl_options)
+		braille_update_options(pc, brl_options);
 
 	if (brl_options)
 		want_braille_console = true;
