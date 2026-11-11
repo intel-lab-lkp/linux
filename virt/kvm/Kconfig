@@ -40,6 +40,17 @@ config NEED_KVM_DIRTY_RING_WITH_BITMAP
 	bool
 	depends on HAVE_KVM_DIRTY_RING
 
+config KVM_HALT_POLL_HISTOGRAMS
+       bool "Halt-polling histograms in vCPU statistics" if EXPERT
+       depends on KVM_COMMON
+       default y
+       help
+         Provide the halt_poll_success_hist, halt_poll_fail_hist and
+         halt_wait_hist logarithmic histograms in the per-vCPU binary
+         statistics.  The histograms take 768 bytes in every vCPU.
+
+         If unsure, say Y.
+
 config KVM_ASYNC_PF
        bool
 

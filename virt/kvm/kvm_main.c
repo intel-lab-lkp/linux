@@ -3788,10 +3788,10 @@ static inline void update_halt_poll_stats(struct kvm_vcpu *vcpu, ktime_t start,
 			++vcpu->stat.generic.halt_poll_invalid;
 
 		stats->halt_poll_success_ns += poll_ns;
-		KVM_STATS_LOG_HIST_UPDATE(stats->halt_poll_success_hist, poll_ns);
+		KVM_STATS_HALT_HIST_UPDATE(stats, halt_poll_success_hist, poll_ns);
 	} else {
 		stats->halt_poll_fail_ns += poll_ns;
-		KVM_STATS_LOG_HIST_UPDATE(stats->halt_poll_fail_hist, poll_ns);
+		KVM_STATS_HALT_HIST_UPDATE(stats, halt_poll_fail_hist, poll_ns);
 	}
 }
 
@@ -3851,8 +3851,8 @@ void kvm_vcpu_halt(struct kvm_vcpu *vcpu)
 	if (waited) {
 		vcpu->stat.generic.halt_wait_ns +=
 			ktime_to_ns(cur) - ktime_to_ns(poll_end);
-		KVM_STATS_LOG_HIST_UPDATE(vcpu->stat.generic.halt_wait_hist,
-				ktime_to_ns(cur) - ktime_to_ns(poll_end));
+		KVM_STATS_HALT_HIST_UPDATE(&vcpu->stat.generic, halt_wait_hist,
+					   ktime_to_ns(cur) - ktime_to_ns(poll_end));
 	}
 out:
 	/* The total time the vCPU was "halted", including polling time. */

@@ -2088,6 +2088,13 @@ struct kvm_stat_data {
 	STATS_DESC_COUNTER(VM_GENERIC, remote_tlb_flush),		       \
 	STATS_DESC_COUNTER(VM_GENERIC, remote_tlb_flush_requests)
 
+#ifdef CONFIG_KVM_HALT_POLL_HISTOGRAMS
+#define STATS_DESC_HALT_POLL_HIST(name)					       \
+	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, name, HALT_POLL_HIST_COUNT),
+#else
+#define STATS_DESC_HALT_POLL_HIST(name)
+#endif
+
 #define KVM_GENERIC_VCPU_STATS()					       \
 	STATS_DESC_COUNTER(VCPU_GENERIC, halt_successful_poll),		       \
 	STATS_DESC_COUNTER(VCPU_GENERIC, halt_attempted_poll),		       \
@@ -2096,12 +2103,9 @@ struct kvm_stat_data {
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_poll_success_ns),	       \
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_poll_fail_ns),		       \
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_wait_ns),		       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_poll_success_hist,     \
-			HALT_POLL_HIST_COUNT),				       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_poll_fail_hist,	       \
-			HALT_POLL_HIST_COUNT),				       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_wait_hist,	       \
-			HALT_POLL_HIST_COUNT),				       \
+	STATS_DESC_HALT_POLL_HIST(halt_poll_success_hist)		       \
+	STATS_DESC_HALT_POLL_HIST(halt_poll_fail_hist)			       \
+	STATS_DESC_HALT_POLL_HIST(halt_wait_hist)			       \
 	STATS_DESC_IBOOLEAN(VCPU_GENERIC, blocking)
 
 ssize_t kvm_stats_read(char *id, const struct kvm_stats_header *header,
@@ -2147,6 +2151,13 @@ static inline void kvm_stats_log_hist_update(u64 *data, size_t size, u64 value)
 	kvm_stats_linear_hist_update(array, ARRAY_SIZE(array), value, bsize)
 #define KVM_STATS_LOG_HIST_UPDATE(array, value)				       \
 	kvm_stats_log_hist_update(array, ARRAY_SIZE(array), value)
+
+#ifdef CONFIG_KVM_HALT_POLL_HISTOGRAMS
+#define KVM_STATS_HALT_HIST_UPDATE(stats, hist, value)			       \
+	KVM_STATS_LOG_HIST_UPDATE((stats)->hist, value)
+#else
+#define KVM_STATS_HALT_HIST_UPDATE(stats, hist, value)
+#endif
 
 
 extern const struct kvm_stats_header kvm_vm_stats_header;
