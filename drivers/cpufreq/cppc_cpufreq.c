@@ -935,7 +935,7 @@ static void cppc_cpufreq_update_limits(struct cpufreq_policy *policy)
 	struct cppc_perf_caps *caps;
 	u64 prev_highest_perf;
 	u64 highest_perf;
-	int ret;
+	int cpu, ret;
 
 	guard(cpufreq_policy_write)(policy);
 
@@ -983,6 +983,14 @@ static void cppc_cpufreq_update_limits(struct cpufreq_policy *policy)
 				       highest_perf > caps->nominal_perf);
 
 	refresh_frequency_limits(policy);
+
+	/*
+	 * All CPUs of the policy share perf_caps, and Notify(0x85) may
+	 * target any CPU of a shared policy, so refresh the topology
+	 * capacity for every CPU of the policy, including offline ones.
+	 */
+	for_each_cpu(cpu, policy->related_cpus)
+		topology_update_cpu_capacity(cpu, caps);
 
 	/*
 	 * Autonomous selection mode uses MIN/MAX performance as runtime
