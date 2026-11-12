@@ -409,8 +409,26 @@ static int go7007_start_streaming(struct vb2_queue *q, unsigned int count)
 	else
 		ret = 0;
 	mutex_unlock(&go->hw_lock);
-	if (ret)
+	if (ret) {
+		struct go7007_buffer *vb, *tmp;
+		unsigned long flags;
+		LIST_HEAD(buffers);
+
+		/*
+		 * The queued buffers were handed over to the driver before
+		 * start_streaming() was called, so they have to be returned
+		 * with VB2_BUF_STATE_QUEUED.
+		 */
+		spin_lock_irqsave(&go->spinlock, flags);
+		list_splice_init(&go->vidq_active, &buffers);
+		spin_unlock_irqrestore(&go->spinlock, flags);
+
+		list_for_each_entry_safe(vb, tmp, &buffers, list) {
+			list_del(&vb->list);
+			vb2_buffer_done(&vb->vb.vb2_buf, VB2_BUF_STATE_QUEUED);
+		}
 		return ret;
+	}
 	call_all(&go->v4l2_dev, video, s_stream, 1);
 	v4l2_ctrl_grab(go->mpeg_video_gop_size, true);
 	v4l2_ctrl_grab(go->mpeg_video_gop_closure, true);
