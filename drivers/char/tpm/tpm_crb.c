@@ -112,6 +112,7 @@ struct crb_priv {
 	u8 ffa_flags;
 	u8 ffa_attributes;
 	u32 intf_id;
+	struct tpm_chip *chip;	/* NULL until tpmm_chip_alloc() */
 };
 
 struct tpm2_crb_smc {
@@ -135,6 +136,12 @@ struct tpm2_crb_pluton {
 	u64 reply_addr;
 };
 
+struct crb_reg_wait {
+	u32 __iomem *reg;
+	u32 mask;
+	u32 value;
+};
+
 /*
  * Returns true if the start method supports idle.
  */
@@ -145,39 +152,40 @@ static inline bool tpm_crb_has_idle(u32 start_method)
 	       start_method == ACPI_TPM2_COMMAND_BUFFER_WITH_ARM_SMC);
 }
 
-static bool crb_wait_for_reg_32(u32 __iomem *reg, u32 mask, u32 value,
-				unsigned long timeout)
+static bool crb_reg_matches(struct tpm_chip *chip, void *arg)
 {
-	ktime_t start;
-	ktime_t stop;
+	struct crb_reg_wait *w = arg;
 
-	start = ktime_get();
-	stop = ktime_add(start, ms_to_ktime(timeout));
+	return (ioread32(w->reg) & w->mask) == w->value;
+}
 
-	do {
-		if ((ioread32(reg) & mask) == value)
-			return true;
+/* Wait up to TIMEOUT_C for the @mask bits of @reg to read as @value. */
+static bool crb_wait_for_reg_32(struct crb_priv *priv, u32 __iomem *reg,
+				u32 mask, u32 value)
+{
+	struct crb_reg_wait w = { .reg = reg, .mask = mask, .value = value };
 
-		usleep_range(50, 100);
-	} while (ktime_before(ktime_get(), stop));
-
-	return ((ioread32(reg) & mask) == value);
+	return !tpm_poll_timeout(priv->chip, TPM_LIMIT_C, crb_reg_matches, &w);
 }
 
 static int crb_try_pluton_doorbell(struct crb_priv *priv, bool wait_for_complete)
 {
+	struct crb_reg_wait w = {
+		.reg = priv->pluton_start_addr, .mask = 0xffffffff, .value = 0,
+	};
+
 	if (priv->sm != ACPI_TPM2_COMMAND_BUFFER_WITH_PLUTON)
 		return 0;
 
-	if (!crb_wait_for_reg_32(priv->pluton_reply_addr, ~0, 1, TPM2_TIMEOUT_C))
+	if (!crb_wait_for_reg_32(priv, priv->pluton_reply_addr, ~0, 1))
 		return -ETIME;
 
 	iowrite32(1, priv->pluton_start_addr);
 	if (wait_for_complete == false)
 		return 0;
 
-	if (!crb_wait_for_reg_32(priv->pluton_start_addr,
-				 0xffffffff, 0, 200))
+	if (tpm_poll_timeout_us(priv->chip, 200 * USEC_PER_MSEC,
+				crb_reg_matches, &w))
 		return -ETIME;
 
 	return 0;
@@ -219,10 +227,9 @@ static int __crb_go_idle(struct device *dev, struct crb_priv *priv, int loc)
 	if (rc)
 		return rc;
 
-	if (!crb_wait_for_reg_32(&priv->regs_t->ctrl_req,
+	if (!crb_wait_for_reg_32(priv, &priv->regs_t->ctrl_req,
 				 CRB_CTRL_REQ_GO_IDLE/* mask */,
-				 0, /* value */
-				 TPM2_TIMEOUT_C)) {
+				 0 /* value */)) {
 		dev_warn(dev, "goIdle timed out\n");
 		return -ETIME;
 	}
@@ -273,10 +280,9 @@ static int __crb_cmd_ready(struct device *dev, struct crb_priv *priv, int loc)
 	if (rc)
 		return rc;
 
-	if (!crb_wait_for_reg_32(&priv->regs_t->ctrl_req,
+	if (!crb_wait_for_reg_32(priv, &priv->regs_t->ctrl_req,
 				 CRB_CTRL_REQ_CMD_READY /* mask */,
-				 0, /* value */
-				 TPM2_TIMEOUT_C)) {
+				 0 /* value */)) {
 		dev_warn(dev, "cmdReady timed out\n");
 		return -ETIME;
 	}
@@ -309,8 +315,8 @@ static int __crb_request_locality(struct device *dev,
 			return rc;
 	}
 
-	if (!crb_wait_for_reg_32(&priv->regs_h->loc_state, value, value,
-				 TPM2_TIMEOUT_C)) {
+	if (!crb_wait_for_reg_32(priv, &priv->regs_h->loc_state, value,
+				 value)) {
 		dev_warn(dev, "TPM_LOC_STATE_x.requestAccess timed out\n");
 		return -ETIME;
 	}
@@ -343,8 +349,8 @@ static int __crb_relinquish_locality(struct device *dev,
 			return rc;
 	}
 
-	if (!crb_wait_for_reg_32(&priv->regs_h->loc_state, mask, value,
-				 TPM2_TIMEOUT_C)) {
+	if (!crb_wait_for_reg_32(priv, &priv->regs_h->loc_state, mask,
+				 value)) {
 		dev_warn(dev, "TPM_LOC_STATE_x.Relinquish timed out\n");
 		return -ETIME;
 	}
@@ -429,9 +435,8 @@ static int tpm_crb_recv_chunks(struct tpm_chip *chip, u8 *buf, size_t count,
 		if (rc)
 			return rc;
 
-		expired = !crb_wait_for_reg_32(&priv->regs_t->ctrl_start,
-						CRB_START_NEXT_CHUNK, 0,
-						TPM2_TIMEOUT_C);
+		expired = !crb_wait_for_reg_32(priv, &priv->regs_t->ctrl_start,
+						CRB_START_NEXT_CHUNK, 0);
 		if (expired) {
 			dev_err(&chip->dev,
 				"Timeout waiting for backend response\n");
@@ -588,9 +593,9 @@ static int tpm_crb_send_chunks(struct tpm_chip *chip, u8 *buf, size_t len)
 			rc = tpm_crb_start(chip, CRB_START_NEXT_CHUNK);
 			if (rc)
 				return rc;
-			expired = !crb_wait_for_reg_32(&priv->regs_t->ctrl_start,
-							CRB_START_NEXT_CHUNK, 0,
-							TPM2_TIMEOUT_C);
+			expired = !crb_wait_for_reg_32(priv,
+							&priv->regs_t->ctrl_start,
+							CRB_START_NEXT_CHUNK, 0);
 			if (expired) {
 				dev_err(&chip->dev,
 					"Timeout waiting for backend to consume chunk\n");
@@ -1027,6 +1032,7 @@ static int crb_acpi_probe(struct platform_device *pdev)
 		goto out;
 	}
 
+	priv->chip = chip;
 	dev_set_drvdata(&chip->dev, priv);
 	chip->acpi_dev_handle = device->handle;
 	chip->flags = TPM_CHIP_FLAG_TPM2;
