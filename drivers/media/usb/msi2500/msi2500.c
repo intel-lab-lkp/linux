@@ -623,12 +623,6 @@ static void msi2500_buf_queue(struct vb2_buffer *vb)
 						     vb);
 	unsigned long flags;
 
-	/* Check the device has not disconnected between prep and queuing */
-	if (unlikely(!dev->udev)) {
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
-		return;
-	}
-
 	spin_lock_irqsave(&dev->queued_bufs_lock, flags);
 	list_add_tail(&buf->list, &dev->queued_bufs);
 	spin_unlock_irqrestore(&dev->queued_bufs_lock, flags);
