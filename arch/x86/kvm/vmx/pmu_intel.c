@@ -593,7 +593,10 @@ static void intel_pmu_refresh(struct kvm_vcpu *vcpu)
 				  find_first_zero_bit(kvm_pmu_cap.fixed_cntr_mask,
 						      KVM_MAX_NR_FIXED_COUNTERS));
 
+	/* FxCtr[i]_is_supported := ECX[i] || (EDX[4:0] > i) */
 	fixed_mask = BIT_ULL(nr_fixed_counters) - 1;
+	if (pmu->version >= 5)
+		fixed_mask |= (entry->ecx & kvm_pmu_cap.fixed_cntr_mask64);
 
 	/*
 	 * CPUID.0AH:EAX[15:8] can only enumerate contiguous counters. Clamp the
