@@ -528,7 +528,7 @@ static const struct file_operations ima_ascii_measurements_staged_ops = {
 static ssize_t ima_read_policy(char *path)
 {
 	void *data = NULL;
-	char *datap;
+	char *datap, *buf = NULL;
 	size_t size;
 	int rc, pathlen = strlen(path);
 
@@ -548,6 +548,23 @@ static ssize_t ima_read_policy(char *path)
 	rc = 0;
 
 	datap = data;
+
+	/*
+	 * kernel_read_file_from_path() does not NUL-terminate the buffer.
+	 * If the policy does not end with a newline, parse a NUL-terminated
+	 * copy, so that strsep() does not scan past the end of the buffer.
+	 */
+	if (size && datap[size - 1] != '\n') {
+		buf = kmemdup_nul(data, size, GFP_KERNEL);
+		if (!buf) {
+			vfree(data);
+			return -ENOMEM;
+		}
+		datap = buf;
+		/* Count the NUL terminator, included in ima_parse_add_rule(). */
+		size++;
+	}
+
 	while (size > 0 && (p = strsep(&datap, "\n"))) {
 		pr_debug("rule: %s\n", p);
 		rc = ima_parse_add_rule(p);
@@ -557,6 +574,7 @@ static ssize_t ima_read_policy(char *path)
 	}
 
 	vfree(data);
+	kfree(buf);
 	if (rc < 0)
 		return rc;
 	else if (size)
