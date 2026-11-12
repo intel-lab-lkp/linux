@@ -78,7 +78,8 @@ static int u_boot_env_parse_cells(struct device *dev, struct nvmem_device *nvmem
 			info.read_post_process = u_boot_env_read_post_process_ethaddr;
 		}
 
-		nvmem_add_one_cell(nvmem, &info);
+		if (nvmem_add_one_cell(nvmem, &info))
+			of_node_put(info.np);
 	}
 
 	return 0;
