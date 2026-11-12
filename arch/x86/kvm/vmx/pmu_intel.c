@@ -574,7 +574,7 @@ static void intel_pmu_refresh(struct kvm_vcpu *vcpu)
 	eax.full = entry->eax;
 	edx.full = entry->edx;
 
-	pmu->version = eax.split.version_id;
+	pmu->version = min_t(int, eax.split.version_id, kvm_pmu_cap.version);
 	if (!pmu->version)
 		return;
 
