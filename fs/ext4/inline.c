@@ -1342,6 +1342,18 @@ int ext4_inlinedir_to_tree(struct file *dir_file,
 				ret = count;
 				goto out;
 			}
+			/*
+			 * ext4_check_dir_entry() accepts an entry it treats as
+			 * fake (file_type == EXT4_FT_DIR_CSUM, or "."/"..")
+			 * without room for the hash trailer, so make sure the
+			 * trailer is inside the inline payload.
+			 */
+			if (ext4_hash_in_dirent(dir) &&
+			    (char *)de + ext4_dir_rec_len(de->name_len, dir) >
+			    (char *)dir_buf + inline_size) {
+				ret = count;
+				goto out;
+			}
 		}
 
 		if (ext4_hash_in_dirent(dir)) {
