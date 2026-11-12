@@ -239,7 +239,6 @@ struct rkcif_device {
 	struct clk_bulk_data clks[RKCIF_CLK_MAX];
 	unsigned int clks_num;
 	struct regmap *grf;
-	struct reset_control *reset;
 	void __iomem *base_addr;
 
 	struct rkcif_interface interfaces[RKCIF_IF_MAX];
