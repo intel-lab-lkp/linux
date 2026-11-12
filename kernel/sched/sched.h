@@ -1412,6 +1412,8 @@ struct rq {
 #ifdef CONFIG_CFS_BANDWIDTH
 	call_single_data_t	cfsb_csd;
 	struct list_head	cfsb_csd_list;
+	/* cfs_rq->runtime_enabled is in sync with the quota of every group */
+	bool			cfsb_runtime_valid;
 #endif
 
 	atomic_t		nr_iowait;

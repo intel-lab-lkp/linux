@@ -7798,6 +7798,15 @@ static void __maybe_unused update_runtime_enabled(struct rq *rq)
 
 	lockdep_assert_rq_held(rq);
 
+	/*
+	 * tg_set_cfs_bandwidth() keeps runtime_enabled up to date while the
+	 * CPU is online, so only the first activation and the one following
+	 * unthrottle_offline_cfs_rqs() need the walk.
+	 */
+	if (rq->cfsb_runtime_valid)
+		return;
+	rq->cfsb_runtime_valid = true;
+
 	guard(rcu)();
 
 	list_for_each_entry_rcu(tg, &task_groups, list) {
@@ -7815,6 +7824,8 @@ static void __maybe_unused unthrottle_offline_cfs_rqs(struct rq *rq)
 	struct task_group *tg;
 
 	lockdep_assert_rq_held(rq);
+
+	rq->cfsb_runtime_valid = false;
 
 	/*
 	 * The rq clock has already been updated in the
