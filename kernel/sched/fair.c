@@ -12192,6 +12192,16 @@ static bool update_llc_busiest(struct lb_env *env,
 	 */
 	return sgs->nr_pref_dst_llc > busiest->nr_pref_dst_llc;
 }
+
+/*
+ * The busiest group has tasks that prefer the destination LLC and
+ * cache aware scheduling is enabled.
+ */
+static inline bool busiest_llc_balance(struct sg_lb_stats *busiest)
+{
+	return sched_cache_enabled() &&
+	       busiest->group_type == group_llc_balance;
+}
 #else
 static inline void record_sg_llc_stats(struct lb_env *env, struct sg_lb_stats *sgs,
 				       struct sched_group *group)
@@ -12207,6 +12217,11 @@ static inline bool llc_balance(struct lb_env *env, struct sg_lb_stats *sgs,
 static bool update_llc_busiest(struct lb_env *env,
 			       struct sg_lb_stats *busiest,
 			       struct sg_lb_stats *sgs)
+{
+	return false;
+}
+
+static inline bool busiest_llc_balance(struct sg_lb_stats *busiest)
 {
 	return false;
 }
@@ -13303,14 +13318,18 @@ static struct sched_group *sched_balance_find_src_group(struct lb_env *env)
 			goto out_balanced;
 	}
 
-	/*
-	 * Try to move all excess tasks to a sibling domain of the busiest
-	 * group's child domain.
-	 */
-	if (sds.prefer_sibling && local->group_type == group_has_spare &&
-	    (busiest->group_type == group_llc_balance ||
-	    sibling_imbalance(env, &sds, busiest, local) > 1))
-		goto force_balance;
+	if (local->group_type == group_has_spare) {
+		if (busiest_llc_balance(busiest))
+			goto force_balance;
+
+		/*
+		 * Try to move all excess tasks to a sibling domain of the
+		 * busiest group's child domain.
+		 */
+		if (sds.prefer_sibling &&
+		    sibling_imbalance(env, &sds, busiest, local) > 1)
+			goto force_balance;
+	}
 
 	if (busiest->group_type != group_overloaded) {
 		if (!env->idle) {
