@@ -496,13 +496,13 @@ static int venus_probe(struct platform_device *pdev)
 					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
 					"venus", core);
 	if (ret)
-		goto err_unresv_iova_region;
+		goto err_hfi_destroy;
 
 	venus_assign_register_offsets(core);
 
 	ret = v4l2_device_register(dev, &core->v4l2_dev);
 	if (ret)
-		goto err_hfi_destroy;
+		goto err_disable_irq;
 
 	platform_set_drvdata(pdev, core);
 
@@ -579,6 +579,8 @@ err_runtime_disable:
 	pm_runtime_disable(dev);
 	pm_runtime_set_suspended(dev);
 	v4l2_device_unregister(&core->v4l2_dev);
+err_disable_irq:
+	disable_irq(core->irq);
 err_hfi_destroy:
 	hfi_destroy(core);
 err_unresv_iova_region:
@@ -618,6 +620,7 @@ static void venus_remove(struct platform_device *pdev)
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
+	disable_irq(core->irq);
 	hfi_destroy(core);
 
 	venus_unreserve_iova_region(dev, core->iova_state);
