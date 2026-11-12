@@ -960,10 +960,21 @@ struct rt2x00_dev {
 	struct work_struct intf_work;
 
 	/**
-	 * Scheduled work for TX/RX done handling (USB devices)
+	 * Scheduled work for TX done handling (USB devices)
 	 */
-	struct work_struct rxdone_work;
 	struct work_struct txdone_work;
+
+	/*
+	 * NAPI context for RX done handling (USB devices).
+	 */
+	struct net_device *napi_dev;
+	struct napi_struct napi;
+	struct sk_buff_head rx_skb;
+
+	/*
+	 * Serialize the RX in NAPI with the TX status reports to mac80211.
+	 */
+	spinlock_t rx_lock;
 
 	/*
 	 * Powersaving work
@@ -1462,6 +1473,7 @@ void rt2x00lib_txdone_nomatch(struct queue_entry *entry,
 			      struct txdone_entry_desc *txdesc);
 void rt2x00lib_txdone_noinfo(struct queue_entry *entry, u32 status);
 void rt2x00lib_rxdone(struct queue_entry *entry, unsigned int len, gfp_t gfp);
+void rt2x00lib_rx_complete(struct rt2x00_dev *rt2x00dev);
 
 /*
  * mac80211 handlers.

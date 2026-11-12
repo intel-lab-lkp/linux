@@ -461,7 +461,9 @@ void rt2x00lib_txdone_nomatch(struct queue_entry *entry,
 
 		rt2x00lib_fill_tx_status(rt2x00dev, &txinfo, skbdesc, txdesc,
 					 success);
+		spin_lock_bh(&rt2x00dev->rx_lock);
 		ieee80211_tx_status_noskb(rt2x00dev->hw, skbdesc->sta, &txinfo);
+		spin_unlock_bh(&rt2x00dev->rx_lock);
 	}
 
 	dev_kfree_skb_any(entry->skb);
@@ -545,10 +547,12 @@ void rt2x00lib_txdone(struct queue_entry *entry,
 	 * send the status report back.
 	 */
 	if (!(skbdesc_flags & SKBDESC_NOT_MAC80211)) {
+		spin_lock_bh(&rt2x00dev->rx_lock);
 		if (rt2x00_has_cap_flag(rt2x00dev, REQUIRE_TASKLET_CONTEXT))
 			ieee80211_tx_status_skb(rt2x00dev->hw, entry->skb);
 		else
 			ieee80211_tx_status_ni(rt2x00dev->hw, entry->skb);
+		spin_unlock_bh(&rt2x00dev->rx_lock);
 	} else {
 		dev_kfree_skb_any(entry->skb);
 	}
@@ -871,7 +875,10 @@ static void rt2x00lib_rxdone_skb(struct queue_entry *entry)
 	rx_status->bw = rxdesc.bw;
 	rx_status->antenna = rt2x00dev->link.ant.active.rx;
 
-	ieee80211_rx_ni(rt2x00dev->hw, entry->skb);
+	if (rt2x00dev->napi_dev)
+		__skb_queue_tail(&rt2x00dev->rx_skb, entry->skb);
+	else
+		ieee80211_rx_ni(rt2x00dev->hw, entry->skb);
 }
 
 void rt2x00lib_rxdone(struct queue_entry *entry, unsigned int len, gfp_t gfp)
@@ -944,6 +951,23 @@ submit_entry:
 		rt2x00dev->ops->lib->clear_entry(entry);
 }
 EXPORT_SYMBOL_GPL(rt2x00lib_rxdone);
+
+void rt2x00lib_rx_complete(struct rt2x00_dev *rt2x00dev)
+{
+	struct sk_buff *skb, *tmp;
+	LIST_HEAD(list);
+
+	spin_lock(&rt2x00dev->rx_lock);
+	while ((skb = __skb_dequeue(&rt2x00dev->rx_skb)) != NULL)
+		ieee80211_rx_list(rt2x00dev->hw, NULL, skb, &list);
+	spin_unlock(&rt2x00dev->rx_lock);
+
+	list_for_each_entry_safe(skb, tmp, &list, list) {
+		skb_list_del_init(skb);
+		napi_gro_receive(&rt2x00dev->napi, skb);
+	}
+}
+EXPORT_SYMBOL_GPL(rt2x00lib_rx_complete);
 
 /*
  * Driver initialization handlers.
@@ -1469,6 +1493,8 @@ int rt2x00lib_probe_dev(struct rt2x00_dev *rt2x00dev)
 	mutex_init(&rt2x00dev->conf_mutex);
 	INIT_LIST_HEAD(&rt2x00dev->bar_list);
 	spin_lock_init(&rt2x00dev->bar_list_lock);
+	spin_lock_init(&rt2x00dev->rx_lock);
+	skb_queue_head_init(&rt2x00dev->rx_skb);
 	hrtimer_setup(&rt2x00dev->txstatus_timer, hrtimer_dummy_timeout, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
 
