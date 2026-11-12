@@ -353,10 +353,17 @@ static int __maybe_unused usb3503_suspend(struct usb3503 *hub)
 
 static int __maybe_unused usb3503_resume(struct usb3503 *hub)
 {
-	clk_prepare_enable(hub->clk);
-	usb3503_switch_mode(hub, hub->mode);
+	int ret;
 
-	return 0;
+	ret = clk_prepare_enable(hub->clk);
+	if (ret)
+		return ret;
+
+	ret = usb3503_switch_mode(hub, hub->mode);
+	if (ret)
+		clk_disable_unprepare(hub->clk);
+
+	return ret;
 }
 
 static int __maybe_unused usb3503_i2c_suspend(struct device *dev)
