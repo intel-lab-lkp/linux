@@ -488,7 +488,7 @@ static int hctx_dispatch_busy_show(void *data, struct seq_file *m)
 {
 	struct blk_mq_hw_ctx *hctx = data;
 
-	seq_printf(m, "%u\n", hctx->dispatch_busy);
+	seq_printf(m, "%u\n", READ_ONCE(hctx->dispatch_busy));
 	return 0;
 }
 

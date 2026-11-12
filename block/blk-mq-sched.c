@@ -92,7 +92,7 @@ static int __blk_mq_do_dispatch_sched(struct blk_mq_hw_ctx *hctx)
 	LIST_HEAD(rq_list);
 	int count = 0;
 
-	if (hctx->dispatch_busy)
+	if (READ_ONCE(hctx->dispatch_busy))
 		max_dispatch = 1;
 	else
 		max_dispatch = hctx->queue->nr_requests;
@@ -300,7 +300,7 @@ static int __blk_mq_sched_dispatch_requests(struct blk_mq_hw_ctx *hctx)
 			return 0;
 		need_dispatch = true;
 	} else {
-		need_dispatch = hctx->dispatch_busy;
+		need_dispatch = READ_ONCE(hctx->dispatch_busy);
 	}
 
 	if (hctx->queue->elevator)
