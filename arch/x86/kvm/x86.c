@@ -7524,9 +7524,15 @@ static int emulator_fix_hypercall(struct x86_emulate_ctxt *ctxt)
 
 	/*
 	 * If the quirk is disabled, synthesize a #UD and let the guest pick up
-	 * the pieces.
+	 * the pieces.  Do the same if L1 intercepts #UD from L2, as fixing up
+	 * L2's hypercall is then L1's responsibility; the #UD is reflected to
+	 * L1.  If L1 doesn't intercept #UD, keep patching L2's instruction, as
+	 * existing L1 code (e.g. nested SVM selftests executing VMCALL in L2)
+	 * relies on it.
 	 */
-	if (!kvm_check_has_quirk(vcpu->kvm, KVM_X86_QUIRK_FIX_HYPERCALL_INSN)) {
+	if (!kvm_check_has_quirk(vcpu->kvm, KVM_X86_QUIRK_FIX_HYPERCALL_INSN) ||
+	    (is_guest_mode(vcpu) &&
+	     kvm_nested_call(is_exception_vmexit)(vcpu, UD_VECTOR, 0))) {
 		ctxt->exception.error_code_valid = false;
 		ctxt->exception.vector = UD_VECTOR;
 		ctxt->have_exception = true;
