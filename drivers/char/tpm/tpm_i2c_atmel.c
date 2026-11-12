@@ -24,9 +24,6 @@
 
 #define I2C_DRIVER_NAME "tpm_i2c_atmel"
 
-#define TPM_I2C_SHORT_TIMEOUT  750     /* ms */
-#define TPM_I2C_LONG_TIMEOUT   2000    /* 2 sec */
-
 #define ATMEL_STS_OK 1
 
 struct priv_data {
@@ -173,12 +170,6 @@ static int i2c_atmel_probe(struct i2c_client *client)
 	priv = devm_kzalloc_obj(dev, struct priv_data);
 	if (!priv)
 		return -ENOMEM;
-
-	/* Default timeouts */
-	chip->timeout_a = msecs_to_jiffies(TPM_I2C_SHORT_TIMEOUT);
-	chip->timeout_b = msecs_to_jiffies(TPM_I2C_LONG_TIMEOUT);
-	chip->timeout_c = msecs_to_jiffies(TPM_I2C_SHORT_TIMEOUT);
-	chip->timeout_d = msecs_to_jiffies(TPM_I2C_SHORT_TIMEOUT);
 
 	dev_set_drvdata(&chip->dev, priv);
 
