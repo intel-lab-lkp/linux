@@ -6431,7 +6431,6 @@ restart:
 		}
 
 		rq_i->core_pick = p;
-		rq_i->core_dl_server = rq_i->dl_server;
 
 		if (!max || prio_less(max, p, fi_before))
 			max = p;
@@ -6462,7 +6461,7 @@ restart:
 		}
 
 		rq_i->core_pick = p;
-		rq_i->core_dl_server = NULL;
+		rq_i->core_dl_server = rq_i->dl_server;
 
 		if (p == rq_i->idle) {
 			if (rq_i->nr_running) {
