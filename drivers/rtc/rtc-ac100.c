@@ -243,8 +243,8 @@ static int ac100_clkout_set_rate(struct clk_hw *hw, unsigned long rate,
 	regmap_update_bits(clk->regmap, clk->offset,
 			   ((1 << AC100_CLKOUT_DIV_WIDTH) - 1) << AC100_CLKOUT_DIV_SHIFT |
 			   ((1 << AC100_CLKOUT_PRE_DIV_WIDTH) - 1) << AC100_CLKOUT_PRE_DIV_SHIFT,
-			   (div - 1) << AC100_CLKOUT_DIV_SHIFT |
-			   (pre_div - 1) << AC100_CLKOUT_PRE_DIV_SHIFT);
+			   div << AC100_CLKOUT_DIV_SHIFT |
+			   pre_div << AC100_CLKOUT_PRE_DIV_SHIFT);
 
 	return 0;
 }
