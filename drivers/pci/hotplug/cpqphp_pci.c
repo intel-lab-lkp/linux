@@ -409,8 +409,10 @@ int cpqhp_save_config(struct controller *ctrl, int busnumber, int is_hot_plug)
 
 			for (cloop = 0; cloop < 0x20; cloop++) {
 				rc = pci_bus_read_config_dword(ctrl->pci_bus, PCI_DEVFN(device, function), cloop << 2, (u32 *) &(new_slot->config_space[cloop]));
-				if (rc)
+				if (rc) {
+					pci_dev_put(new_slot->pci_dev);
 					return rc;
+				}
 			}
 
 			pci_dev_put(new_slot->pci_dev);
