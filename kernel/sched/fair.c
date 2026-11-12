@@ -10913,20 +10913,20 @@ static __maybe_unused bool get_llc_stats(int cpu, unsigned long *util,
  * 1. moving towards the preferred LLC, dst is the preferred
  *    LLC, src is not.
  *
- * src \ dst      30%  40%  50%  60%
- * 30%            Y    Y    Y    N
- * 40%            Y    Y    Y    Y
+ * src \ dst      30%  45%  50%  60%
+ * 30%            Y    Y    N    N
+ * 45%            Y    Y    Y    N
  * 50%            Y    Y    G    G
  * 60%            Y    Y    G    G
  *
  * 2. moving out of the preferred LLC, src is the preferred
  *    LLC, dst is not:
  *
- * src \ dst      30%  40%  50%  60%
+ * src \ dst      30%  45%  50%  60%
  * 30%            N    N    N    N
- * 40%            N    N    N    N
- * 50%            N    N    G    G
- * 60%            Y    N    G    G
+ * 45%            N    N    N    N
+ * 50%            Y    N    G    G
+ * 60%            Y    Y    G    G
  *
  * src :      src_util
  * dst :      dst_util
