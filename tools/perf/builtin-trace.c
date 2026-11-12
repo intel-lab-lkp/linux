@@ -5432,17 +5432,16 @@ static int trace__set_filter_pids_from_option(const struct option *opt, const ch
 	i = trace->filter_pids.nr = intlist__nr_entries(list) + 1;
 	trace->filter_pids.entries = calloc(i, sizeof(pid_t));
 
-	if (trace->filter_pids.entries == NULL)
-		goto out;
+	if (trace->filter_pids.entries) {
+		trace->filter_pids.entries[0] = getpid();
 
-	trace->filter_pids.entries[0] = getpid();
+		for (i = 1; i < trace->filter_pids.nr; ++i)
+			trace->filter_pids.entries[i] = intlist__entry(list, i - 1)->i;
 
-	for (i = 1; i < trace->filter_pids.nr; ++i)
-		trace->filter_pids.entries[i] = intlist__entry(list, i - 1)->i;
+		ret = 0;
+	}
 
 	intlist__delete(list);
-	ret = 0;
-out:
 	return ret;
 }
 
