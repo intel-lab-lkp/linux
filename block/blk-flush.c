@@ -211,6 +211,28 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
 	/* release the tag's ownership to the req cloned from */
 	spin_lock_irqsave(&fq->mq_flush_lock, flags);
 
+	/*
+	 * Mark the flush request as IDLE as soon as its .end_io() is invoked,
+	 * aligning it with how a normal request behaves: blk_mq_free_request()
+	 * sets MQ_RQ_IDLE before the last reference is put too.
+	 *
+	 * flush_end_io() is called from both the normal completion path and
+	 * from blk_mq_put_rq_ref() when a request iterator drops its reference.
+	 * If the last reference is held by such an iterator (e.g. the timeout
+	 * work that is currently running nvme_timeout()), the request would
+	 * otherwise stay in MQ_RQ_COMPLETE and make the
+	 * blk_mq_tagset_wait_completed_request() called from that same path
+	 * spin forever.
+	 *
+	 * This is safe because the request is only freed/reused once its
+	 * reference count reaches zero, and whether ->end_io() has to run the
+	 * final cleanup is decided by the reference count below, not by the
+	 * request state.  The cleanup (io accounting, releasing tags and
+	 * advancing the flush state machine) still runs exactly once, on the
+	 * last reference.
+	 */
+	WRITE_ONCE(flush_rq->state, MQ_RQ_IDLE);
+
 	if (!req_ref_put_and_test(flush_rq)) {
 		/*
 		 * Remember the status of the flush for whoever drops the last
@@ -224,12 +246,6 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
 	}
 
 	blk_account_io_flush(flush_rq);
-	/*
-	 * Flush request has to be marked as IDLE when it is really ended
-	 * because its .end_io() is called from timeout code path too for
-	 * avoiding use-after-free.
-	 */
-	WRITE_ONCE(flush_rq->state, MQ_RQ_IDLE);
 	if (fq->rq_status != BLK_STS_OK) {
 		error = fq->rq_status;
 		fq->rq_status = BLK_STS_OK;
