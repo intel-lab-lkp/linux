@@ -37,9 +37,6 @@ pds_vfio_get_lm_file(const struct file_operations *fops, int flags, u64 size)
 	stream_open(lm_file->filep->f_inode, lm_file->filep);
 	mutex_init(&lm_file->lock);
 
-	/* prevent file from being released before we are done with it */
-	get_file(lm_file->filep);
-
 	/* Allocate memory for file pages */
 	npages = DIV_ROUND_UP_ULL(size, PAGE_SIZE);
 	pages = kmalloc_objs(*pages, npages);
@@ -73,6 +70,9 @@ pds_vfio_get_lm_file(const struct file_operations *fops, int flags, u64 size)
 	lm_file->page_mem = page_mem;
 	lm_file->alloc_size = npages * PAGE_SIZE;
 
+	/* prevent file from being released before we are done with it */
+	get_file(lm_file->filep);
+
 	return lm_file;
 
 out_free_page_mem:
@@ -81,7 +81,8 @@ out_free_pages_array:
 	kfree(pages);
 out_put_file:
 	fput(lm_file->filep);
-	mutex_destroy(&lm_file->lock);
+	return NULL;
+
 out_free_file:
 	kfree(lm_file);
 
