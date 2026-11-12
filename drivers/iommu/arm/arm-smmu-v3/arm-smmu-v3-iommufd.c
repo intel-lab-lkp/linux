@@ -492,15 +492,6 @@ int arm_vsmmu_cache_invalidate(struct iommufd_viommu *viommu,
 
 	static_assert(sizeof(*cmds) == 2 * sizeof(u64));
 
-	if (array->type != IOMMU_VIOMMU_INVALIDATE_DATA_ARM_SMMUV3) {
-		ret = -EINVAL;
-		goto out;
-	}
-
-	/* A zero-length array only probes the type, validated above */
-	if (!array->entry_num)
-		return 0;
-
 	/*
 	 * The core re-invokes this op for the remaining requests, so copy one
 	 * cmdq batch worth of commands into a fixed on-stack buffer rather than
@@ -510,7 +501,11 @@ int arm_vsmmu_cache_invalidate(struct iommufd_viommu *viommu,
 	ret = iommu_copy_struct_from_full_user_array(
 		cmds, sizeof(*cmds), &batch,
 		IOMMU_VIOMMU_INVALIDATE_DATA_ARM_SMMUV3);
-	if (ret)
+	/*
+	 * A zero-length array only probes the data type, which the copy has
+	 * validated; skip issuing a bare CMD_SYNC for it.
+	 */
+	if (ret || !batch.entry_num)
 		goto out;
 
 	/*
