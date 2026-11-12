@@ -853,9 +853,12 @@ static int m41txx_rtc_read_offset(struct device *dev, long *offset)
 {
 	struct ds1307 *ds1307 = dev_get_drvdata(dev);
 	unsigned int ctrl_reg;
+	int ret;
 	u8 val;
 
-	regmap_read(ds1307->regmap, M41TXX_REG_CONTROL, &ctrl_reg);
+	ret = regmap_read(ds1307->regmap, M41TXX_REG_CONTROL, &ctrl_reg);
+	if (ret)
+		return ret;
 
 	val = ctrl_reg & M41TXX_M_CALIBRATION;
 
