@@ -146,7 +146,7 @@ static void llt_ndlc_requeue_data_pending(struct llt_ndlc *ndlc)
 
 static void llt_ndlc_rcv_queue(struct llt_ndlc *ndlc)
 {
-	struct sk_buff *skb;
+	struct sk_buff *skb, *pending_skb;
 	u8 pcb;
 	unsigned long time_sent;
 
@@ -159,8 +159,8 @@ static void llt_ndlc_rcv_queue(struct llt_ndlc *ndlc)
 		if ((pcb & PCB_TYPE_MASK) == PCB_TYPE_SUPERVISOR) {
 			switch (pcb & PCB_SYNC_MASK) {
 			case PCB_SYNC_ACK:
-				skb = skb_dequeue(&ndlc->ack_pending_q);
-				kfree_skb(skb);
+				pending_skb = skb_dequeue(&ndlc->ack_pending_q);
+				kfree_skb(pending_skb);
 				timer_delete_sync(&ndlc->t1_timer);
 				timer_delete_sync(&ndlc->t2_timer);
 				ndlc->t2_active = false;
@@ -182,9 +182,9 @@ static void llt_ndlc_rcv_queue(struct llt_ndlc *ndlc)
 					  msecs_to_jiffies(NDLC_TIMER_T1_WAIT));
 				break;
 			default:
-				kfree_skb(skb);
 				break;
 			}
+			kfree_skb(skb);
 		} else if ((pcb & PCB_TYPE_MASK) == PCB_TYPE_DATAFRAME) {
 			nci_recv_frame(ndlc->ndev, skb);
 		} else {
