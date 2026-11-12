@@ -3793,7 +3793,7 @@
 		};
 
 		saw3: syscon@9a10000 {
-			compatible = "syscon";
+			compatible = "qcom,msm8996-saw3", "syscon";
 			reg = <0x09a10000 0x1000>;
 		};
 
