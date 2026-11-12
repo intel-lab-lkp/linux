@@ -911,10 +911,12 @@ int kvm_pmu_set_msr(struct kvm_vcpu *vcpu, struct msr_data *msr_info)
 		break;
 	case MSR_CORE_PERF_GLOBAL_OVF_CTRL:
 		/*
-		 * GLOBAL_OVF_CTRL, a.k.a. GLOBAL STATUS_RESET, clears bits in
-		 * GLOBAL_STATUS, and so the set of reserved bits is the same.
+		 * GLOBAL_OVF_CTRL, a.k.a. GLOBAL_STATUS_RESET, clears bits in
+		 * GLOBAL_STATUS.  CondChgd is not virtualized by KVM and is
+		 * reserved in global_status_rsvd, but clearing it via
+		 * GLOBAL_OVF_CTRL is architecturally valid per the SDM.
 		 */
-		if (data & pmu->global_status_rsvd)
+		if (data & (pmu->global_status_rsvd & ~GLOBAL_STATUS_COND_CHG))
 			return 1;
 		fallthrough;
 	case MSR_AMD64_PERF_CNTR_GLOBAL_STATUS_CLR:
