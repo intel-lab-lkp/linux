@@ -205,7 +205,7 @@ static int lmp91000_read_config(struct lmp91000_data *data)
 {
 	struct device *dev = data->dev;
 	unsigned int reg, val;
-	int i, ret;
+	int i, ret, lock_ret;
 
 	ret = device_property_read_u32(dev, "ti,tia-gain-ohm", &val);
 	if (ret) {
@@ -250,13 +250,19 @@ static int lmp91000_read_config(struct lmp91000_data *data)
 		return ret;
 	}
 
-	regmap_write(data->regmap, LMP91000_REG_LOCK, 0);
-	regmap_write(data->regmap, LMP91000_REG_TIACN, reg);
-	regmap_write(data->regmap, LMP91000_REG_REFCN,
-		     LMP91000_REG_REFCN_EXT_REF | LMP91000_REG_REFCN_50_ZERO);
-	regmap_write(data->regmap, LMP91000_REG_LOCK, 1);
+	ret = regmap_write(data->regmap, LMP91000_REG_LOCK, 0);
+	if (ret)
+		return ret;
 
-	return 0;
+	ret = regmap_write(data->regmap, LMP91000_REG_TIACN, reg);
+	if (!ret)
+		ret = regmap_write(data->regmap, LMP91000_REG_REFCN,
+				   LMP91000_REG_REFCN_EXT_REF | LMP91000_REG_REFCN_50_ZERO);
+
+	/* Restore write protection even if programming the registers failed. */
+	lock_ret = regmap_write(data->regmap, LMP91000_REG_LOCK, 1);
+
+	return ret ? ret : lock_ret;
 }
 
 static int lmp91000_buffer_cb(const void *val, void *private)
