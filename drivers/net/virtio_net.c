@@ -3326,13 +3326,15 @@ static int xmit_skb(struct send_queue *sq, struct sk_buff *skb, bool orphan)
 	else
 		hdr = &skb_vnet_common_hdr(skb)->tnl_hdr;
 
+	/* Fields the helper below does not fill in must not carry stale
+	 * skb->cb or headroom bytes to the device.
+	 */
+	memset(hdr, 0, hdr_len);
+
 	if (virtio_net_hdr_tnl_from_skb(skb, hdr, vi->tx_tnl,
 					virtio_is_little_endian(vi->vdev), 0,
 					false, feature_hdrlen))
 		return -EPROTO;
-
-	if (vi->mergeable_rx_bufs)
-		hdr->hash_hdr.hdr.num_buffers = 0;
 
 	sg_init_table(sq->sg, skb_shinfo(skb)->nr_frags + (can_push ? 1 : 2));
 	if (can_push) {
