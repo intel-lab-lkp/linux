@@ -829,6 +829,30 @@ void disable_nmi_nosync(unsigned int irq)
 	disable_irq_nosync(irq);
 }
 
+/**
+ * disable_nmi - Disable an NMI and wait for any pending handlers
+ * @irq:	Interrupt to disable
+ *
+ * Disable the selected interrupt line. Disables and enables are nested.
+ *
+ * The interrupt to disable must have been requested through request_nmi().
+ * This function ensures existing instances of the NMI handler have
+ * completed before returning.
+ *
+ * Cannot be called from NMI context.
+ */
+void disable_nmi(unsigned int irq)
+{
+	struct irq_desc *desc = irq_to_desc(irq);
+
+	if (!desc || WARN_ON(in_nmi()) || WARN_ON(!irq_is_nmi(desc)) ||
+	    WARN_ON(irq_settings_is_per_cpu_devid(desc)))
+		return;
+
+	if (!__disable_irq_nosync(irq))
+		__synchronize_nmi(desc, true);
+}
+
 void __enable_irq(struct irq_desc *desc)
 {
 	switch (desc->depth) {
