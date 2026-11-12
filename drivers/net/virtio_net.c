@@ -511,6 +511,7 @@ struct virtnet_xdp_buff {
 	struct xdp_buff xdp;
 	u32 hash_value;
 	u16 hash_report;
+	u64 tstamp;
 };
 
 static inline u32
@@ -1736,6 +1737,8 @@ static void virtnet_xdp_save_hdr(const struct virtnet_info *vi,
 		ctx->hash_value = 0;
 		ctx->hash_report = VIRTIO_NET_HASH_REPORT_NONE;
 	}
+
+	ctx->tstamp = virtnet_record_rx_tstamp(vi, xdp->data - vi->hdr_len);
 }
 
 static int virtnet_xdp_handler(struct bpf_prog *xdp_prog, struct xdp_buff *xdp,
@@ -6896,8 +6899,21 @@ static int virtnet_xdp_rx_hash(const struct xdp_md *_ctx, u32 *hash,
 	return 0;
 }
 
+static int virtnet_xdp_rx_timestamp(const struct xdp_md *_ctx, u64 *timestamp)
+{
+	const struct virtnet_xdp_buff *ctx = (void *)_ctx;
+
+	/* 0: timestamping is off or the device did not timestamp the packet */
+	if (!ctx->tstamp)
+		return -ENODATA;
+
+	*timestamp = ctx->tstamp;
+	return 0;
+}
+
 static const struct xdp_metadata_ops virtnet_xdp_metadata_ops = {
 	.xmo_rx_hash			= virtnet_xdp_rx_hash,
+	.xmo_rx_timestamp		= virtnet_xdp_rx_timestamp,
 };
 
 static int virtnet_probe(struct virtio_device *vdev)
@@ -7062,6 +7078,10 @@ static int virtnet_probe(struct virtio_device *vdev)
 		dev->hw_features |= NETIF_F_RXHASH;
 		dev->xdp_metadata_ops = &virtnet_xdp_metadata_ops;
 	}
+
+	/* rx_hash returns -ENODATA without NETIF_F_RXHASH */
+	if (vi->rx_tstamp_supported)
+		dev->xdp_metadata_ops = &virtnet_xdp_metadata_ops;
 
 	if (vi->rx_tstamp_supported)
 		vi->hdr_len = offsetofend(struct virtio_net_common_hdr, tstamp);
