@@ -3165,17 +3165,24 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 				    "Failed to relocate sys chunks after device initialization. This can be fixed using the \"btrfs balance\" command.");
 		trans = btrfs_attach_transaction(root);
 		if (IS_ERR(trans)) {
-			if (PTR_ERR(trans) == -ENOENT) {
-				bdev_allow_freeze(file_bdev(bdev_file));
-				return 0;
-			}
 			ret = PTR_ERR(trans);
-			trans = NULL;
-			goto error_sysfs;
+			if (ret == -ENOENT) {
+				ret = 0;
+				goto device_added;
+			}
+			/*
+			 * The new device is already committed and in use, we
+			 * can not unwind it anymore. There is no transaction
+			 * handle to abort, so force the fs read-only instead.
+			 */
+			btrfs_handle_fs_error(fs_info, ret,
+	"Failed to attach transaction after device initialization");
+			goto device_added;
 		}
 		ret = btrfs_commit_transaction(trans);
 	}
 
+device_added:
 	/*
 	 * Now that we have written a new super block to this device, check all
 	 * other fs_devices list if device_path alienates any other scanned
