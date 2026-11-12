@@ -190,6 +190,9 @@ handle_real_irq:
 		outb(0x60+irq, PIC_MASTER_CMD);	/* 'Specific EOI to master */
 	}
 	raw_spin_unlock_irqrestore(&i8259A_lock, flags);
+
+	apic_eoi_cond(ISA_IRQ_VECTOR(irq));
+
 	return;
 
 spurious_8259A_irq:
@@ -222,6 +225,12 @@ spurious_8259A_irq:
 		 */
 		goto handle_real_irq;
 	}
+}
+
+static void mask_and_ack_8259A_auto(struct irq_data *data)
+{
+	disable_8259A_irq(data);
+	apic_eoi_cond(ISA_IRQ_VECTOR(data->irq));
 }
 
 struct irq_chip i8259A_chip = {
@@ -386,7 +395,7 @@ static void init_8259A(int auto_eoi)
 		 * In AEOI mode we just have to mask the interrupt
 		 * when acking.
 		 */
-		i8259A_chip.irq_mask_ack = disable_8259A_irq;
+		i8259A_chip.irq_mask_ack = mask_and_ack_8259A_auto;
 	else
 		i8259A_chip.irq_mask_ack = mask_and_ack_8259A;
 

@@ -91,6 +91,20 @@ static bool virt_ext_dest_id __ro_after_init;
 /* For parallel bootup. */
 unsigned long apic_mmio_base __ro_after_init;
 
+static DEFINE_PER_CPU(bool, lapic_eoi_ready);
+
+void apic_eoi_cond(unsigned int vector)
+{
+	u32 isr;
+
+	if (!this_cpu_read(lapic_eoi_ready))
+		return;
+
+	isr = apic_read(APIC_ISR + APIC_VECTOR_TO_REG_OFFSET(vector));
+	if (isr & BIT(APIC_VECTOR_TO_BIT_NUMBER(vector)))
+		apic_eoi();
+}
+
 static inline bool apic_accessible(void)
 {
 	return x2apic_mode || apic_mmio_base;
@@ -1164,6 +1178,8 @@ void apic_soft_disable(void)
 {
 	u32 value;
 
+	this_cpu_write(lapic_eoi_ready, false);
+
 	clear_local_APIC();
 
 	/* Soft disable APIC (implies clearing of registers for 82489DX!). */
@@ -1509,6 +1525,7 @@ static void apic_clear_isr(void)
 static void setup_local_APIC(void)
 {
 	int cpu = smp_processor_id();
+	unsigned long flags;
 	unsigned int value;
 
 	if (apic_is_disabled) {
@@ -1557,7 +1574,15 @@ static void setup_local_APIC(void)
 	value |= 0x10;
 	apic_write(APIC_TASKPRI, value);
 
+	/*
+	 * Keep interrupts disabled across ISR cleanup and readiness setup
+	 * to prevent races with apic_eoi_cond() in legacy interrupt
+	 * handlers.
+	 */
+	local_irq_save(flags);
 	apic_clear_isr();
+	this_cpu_write(lapic_eoi_ready, apic != &apic_noop);
+	local_irq_restore(flags);
 
 	/*
 	 * Now that we are all set up, enable the APIC
@@ -2513,6 +2538,7 @@ static void lapic_resume(void *data)
 
 	irq_remapping_reenable(x2apic_mode);
 
+	this_cpu_write(lapic_eoi_ready, apic != &apic_noop);
 	local_irq_restore(flags);
 }
 
