@@ -13,6 +13,7 @@
  */
 
 #include <linux/cpumask.h>
+#include <linux/cpuhotplug.h>
 #include <linux/interrupt.h>
 #include <linux/smp.h>
 #include <linux/kernel.h>
@@ -27,6 +28,13 @@
 #define MIPS_MAX_HWEVENTS 4
 #define MIPS_TCS_PER_COUNTER 2
 #define MIPS_CPUID_TO_COUNTER_MASK (MIPS_TCS_PER_COUNTER - 1)
+
+#define SB1_EVENT_MASK		GENMASK_ULL(5, 0)
+#define SB1_COUNTER_MASK	GENMASK_ULL(10, 8)
+#define SB1_EXCLUDE_EXL		BIT_ULL(16)
+#define SB1_EXCLUDE_KERNEL	BIT_ULL(17)
+#define SB1_CONFIG_MASK		(SB1_EVENT_MASK | SB1_COUNTER_MASK | \
+				 SB1_EXCLUDE_EXL | SB1_EXCLUDE_KERNEL)
 
 struct cpu_hw_events {
 	/* Array of events on this cpu. */
@@ -92,6 +100,12 @@ struct mips_pmu {
 
 static int counter_bits;
 static struct mips_pmu mipspmu;
+
+static bool is_sb1_pmu(void)
+{
+	return current_cpu_type() == CPU_SB1 ||
+	       current_cpu_type() == CPU_SB1A;
+}
 
 #define M_PERFCTL_EVENT(event)		(((event) << MIPS_PERFCTRL_EVENT_S) & \
 					 MIPS_PERFCTRL_EVENT)
@@ -311,11 +325,58 @@ static void mipsxx_pmu_write_control(unsigned int idx, unsigned int val)
 	}
 }
 
+/* Find an augmenting path so fixed-counter events can displace flexible ones. */
+static int sb1_alloc_counter(struct cpu_hw_events *cpuc, struct perf_event *event,
+			     unsigned int visited, bool fake)
+{
+	unsigned int mask = (event->hw.event_base >> 8) & 0xf;
+	int old = -1, idx, n;
+
+	for (n = 0; n < mipspmu.num_counters; n++)
+		if (cpuc->events[n] == event)
+			old = n;
+
+	for (n = 0; n < mipspmu.num_counters; n++) {
+		/* Prefer counter 0 for cycles, then the programmable counters. */
+		idx = n ? mipspmu.num_counters - n : 0;
+		if (!(mask & BIT(idx)) || (visited & BIT(idx)))
+			continue;
+		if (cpuc->events[idx] &&
+		    sb1_alloc_counter(cpuc, cpuc->events[idx],
+				      visited | BIT(idx), fake) < 0)
+			continue;
+
+		if (old >= 0) {
+			if (!fake) {
+				/* The PMU is paused throughout group scheduling. */
+				mipsxx_pmu_write_control(idx, 0);
+				mipspmu.write_counter(idx, mipspmu.read_counter(old));
+				cpuc->saved_ctrl[idx] = cpuc->saved_ctrl[old];
+				cpuc->saved_ctrl[old] = 0;
+				mipsxx_pmu_write_control(old, 0);
+				mipspmu.write_counter(old, 0);
+				event->hw.idx = idx;
+				perf_event_update_userpage(event);
+			}
+			cpuc->events[old] = NULL;
+			clear_bit(old, cpuc->used_mask);
+		}
+		cpuc->events[idx] = event;
+		set_bit(idx, cpuc->used_mask);
+		return idx;
+	}
+	return -EAGAIN;
+}
+
 static int mipsxx_pmu_alloc_counter(struct cpu_hw_events *cpuc,
-				    struct hw_perf_event *hwc)
+				    struct hw_perf_event *hwc, bool fake)
 {
 	int i;
 	unsigned long cntr_mask;
+
+	if (is_sb1_pmu())
+		return sb1_alloc_counter(cpuc,
+			container_of(hwc, struct perf_event, hw), 0, fake);
 
 	/*
 	 * We only need to care the counter mask. The range has been
@@ -462,6 +523,8 @@ again:
 		goto again;
 
 	delta = new_raw_count - prev_raw_count;
+	if (is_sb1_pmu())
+		delta &= CNTR_BIT_MASK(counter_bits);
 
 	local64_add(delta, &event->count);
 	local64_sub(delta, &hwc->period_left);
@@ -506,7 +569,7 @@ static int mipspmu_add(struct perf_event *event, int flags)
 	perf_pmu_disable(event->pmu);
 
 	/* To look for a free counter for this event. */
-	idx = mipsxx_pmu_alloc_counter(cpuc, hwc);
+	idx = mipsxx_pmu_alloc_counter(cpuc, hwc, false);
 	if (idx < 0) {
 		err = idx;
 		goto out;
@@ -564,6 +627,14 @@ static void mipspmu_enable(struct pmu *pmu)
 	write_unlock(&pmuint_rwlock);
 #endif
 	resume_local_counters();
+	if (is_sb1_pmu() &&
+	    !bitmap_empty(this_cpu_ptr(&cpu_hw_events)->used_mask,
+			  mipspmu.num_counters) &&
+	    !irq_percpu_is_enabled(mipspmu.irq)) {
+		/* Count/Compare shares IP7, but SiByte uses a separate timer. */
+		write_c0_compare(read_c0_count() - 1);
+		enable_percpu_irq(mipspmu.irq, IRQ_TYPE_NONE);
+	}
 }
 
 /*
@@ -579,6 +650,8 @@ static void mipspmu_enable(struct pmu *pmu)
  */
 static void mipspmu_disable(struct pmu *pmu)
 {
+	if (is_sb1_pmu() && irq_percpu_is_enabled(mipspmu.irq))
+		disable_percpu_irq(mipspmu.irq);
 	pause_local_counters();
 #ifdef CONFIG_MIPS_PERF_SHARED_TC_COUNTERS
 	write_lock(&pmuint_rwlock);
@@ -592,6 +665,10 @@ static int (*save_perf_irq)(void);
 static int mipspmu_get_irq(void)
 {
 	int err;
+
+	/* SB1's CPU-local interrupt is reserved at PMU initialization. */
+	if (is_sb1_pmu())
+		return 0;
 
 	if (mipspmu.irq >= 0) {
 		/* Request my own irq handler. */
@@ -621,6 +698,9 @@ static int mipspmu_get_irq(void)
 
 static void mipspmu_free_irq(void)
 {
+	if (is_sb1_pmu())
+		return;
+
 	if (mipspmu.irq >= 0)
 		free_irq(mipspmu.irq, &mipspmu);
 	else if (cp0_perfcount_irq < 0)
@@ -657,6 +737,10 @@ static int mipspmu_event_init(struct perf_event *event)
 	if (has_branch_stack(event))
 		return -EOPNOTSUPP;
 
+	if (is_sb1_pmu() && (event->attr.precise_ip || event->attr.config1 ||
+			     event->attr.config2))
+		return -EOPNOTSUPP;
+
 	switch (event->attr.type) {
 	case PERF_TYPE_RAW:
 	case PERF_TYPE_HARDWARE:
@@ -683,7 +767,10 @@ static int mipspmu_event_init(struct perf_event *event)
 	if (err)
 		return err;
 
-	return __hw_perf_event_init(event);
+	err = __hw_perf_event_init(event);
+	if (err && is_sb1_pmu() && !event->destroy)
+		hw_perf_event_destroy(event);
+	return err;
 }
 
 static struct pmu pmu = {
@@ -764,15 +851,18 @@ static int validate_group(struct perf_event *event)
 
 	memset(&fake_cpuc, 0, sizeof(fake_cpuc));
 
-	if (mipsxx_pmu_alloc_counter(&fake_cpuc, &leader->hw) < 0)
+	if ((!is_sb1_pmu() || leader->pmu == event->pmu) &&
+	    mipsxx_pmu_alloc_counter(&fake_cpuc, &leader->hw, true) < 0)
 		return -EINVAL;
 
 	for_each_sibling_event(sibling, leader) {
-		if (mipsxx_pmu_alloc_counter(&fake_cpuc, &sibling->hw) < 0)
+		if (is_sb1_pmu() && sibling->pmu != event->pmu)
+			continue;
+		if (mipsxx_pmu_alloc_counter(&fake_cpuc, &sibling->hw, true) < 0)
 			return -EINVAL;
 	}
 
-	if (mipsxx_pmu_alloc_counter(&fake_cpuc, &event->hw) < 0)
+	if (mipsxx_pmu_alloc_counter(&fake_cpuc, &event->hw, true) < 0)
 		return -EINVAL;
 
 	return 0;
@@ -791,7 +881,8 @@ static void handle_associated_event(struct cpu_hw_events *cpuc,
 	if (!mipspmu_event_set_period(event, hwc, idx))
 		return;
 
-	perf_event_overflow(event, data, regs);
+	if (perf_event_overflow(event, data, regs) && is_sb1_pmu())
+		mipsxx_pmu_disable_event(idx);
 }
 
 
@@ -940,6 +1031,207 @@ static const struct mips_perf_event mipsxxcore_event_map
 	[PERF_COUNT_HW_BRANCH_INSTRUCTIONS] = { 0x02, CNTR_EVEN, T },
 	[PERF_COUNT_HW_BRANCH_MISSES] = { 0x02, CNTR_ODD, T },
 };
+
+/* SB1 counter 0 only supports elapsed cycles. */
+static const struct mips_perf_event sb1_event_map[PERF_COUNT_HW_MAX] = {
+	[PERF_COUNT_HW_CPU_CYCLES] = { 0x10, CNTR_ALL },
+	[PERF_COUNT_HW_INSTRUCTIONS] = { 0x00, 0xeeeeeeee },
+	[PERF_COUNT_HW_BRANCH_INSTRUCTIONS] = { 0x2c, 0xeeeeeeee },
+	[PERF_COUNT_HW_BRANCH_MISSES] = { 0x2f, 0xeeeeeeee },
+};
+
+/* Names and encodings from OProfile's events/mips/sb1/events. */
+PMU_EVENT_ATTR_STRING(cycles, sb1_cycles, "event=0x10");
+PMU_EVENT_ATTR_STRING(issue_l0, sb1_issue_l0, "event=0x28");
+PMU_EVENT_ATTR_STRING(issue_l1, sb1_issue_l1, "event=0x29");
+PMU_EVENT_ATTR_STRING(issue_e0, sb1_issue_e0, "event=0x2a");
+PMU_EVENT_ATTR_STRING(issue_e1, sb1_issue_e1, "event=0x2b");
+PMU_EVENT_ATTR_STRING(branch_misspredicts, sb1_branch_misspredicts, "event=0x2f");
+PMU_EVENT_ATTR_STRING(mbox_replay, sb1_mbox_replay, "event=0x1d");
+PMU_EVENT_ATTR_STRING(dcfifo, sb1_dcfifo, "event=0x1c");
+PMU_EVENT_ATTR_STRING(data_dependency_replay, sb1_data_dependency_replay, "event=0x1e");
+PMU_EVENT_ATTR_STRING(dcache_fill_replay, sb1_dcache_fill_replay, "event=0x1b");
+PMU_EVENT_ATTR_STRING(any_replay, sb1_any_replay, "event=0x1f");
+PMU_EVENT_ATTR_STRING(max_issue, sb1_max_issue, "event=0x20");
+PMU_EVENT_ATTR_STRING(no_valid_insn, sb1_no_valid_insn, "event=0x21");
+PMU_EVENT_ATTR_STRING(consumer_waiting_for_load, sb1_consumer_waiting_for_load, "event=0x22");
+PMU_EVENT_ATTR_STRING(not_data_ready, sb1_not_data_ready, "event=0x23");
+PMU_EVENT_ATTR_STRING(resource_constraint, sb1_resource_constraint, "event=0x24");
+PMU_EVENT_ATTR_STRING(issue_conflict_due_imiss, sb1_issue_conflict_due_imiss, "event=0x25");
+PMU_EVENT_ATTR_STRING(issue_conflict_due_dfill, sb1_issue_conflict_due_dfill, "event=0x26");
+PMU_EVENT_ATTR_STRING(insn_stage4, sb1_insn_stage4, "event=0x27");
+PMU_EVENT_ATTR_STRING(branch_stage4, sb1_branch_stage4, "event=0x2c");
+PMU_EVENT_ATTR_STRING(branch_really_taken, sb1_branch_really_taken, "event=0x2d");
+PMU_EVENT_ATTR_STRING(branch_predicted_taken, sb1_branch_predicted_taken, "event=0x2e");
+PMU_EVENT_ATTR_STRING(rq_length, sb1_rq_length, "event=0x01");
+PMU_EVENT_ATTR_STRING(uncached_rq_length, sb1_uncached_rq_length, "event=0x02");
+PMU_EVENT_ATTR_STRING(dcache_read_miss, sb1_dcache_read_miss, "event=0x03");
+PMU_EVENT_ATTR_STRING(dcache_filled_shd_nonc_exc, sb1_dcache_filled_shd_nonc_exc,
+		      "event=0x0a");
+PMU_EVENT_ATTR_STRING(dcache_fill_shared_line, sb1_dcache_fill_shared_line, "event=0x0b");
+PMU_EVENT_ATTR_STRING(dcache_read_miss_0c, sb1_dcache_read_miss_0c, "event=0x0c");
+PMU_EVENT_ATTR_STRING(writeback_returns, sb1_writeback_returns, "event=0x0f");
+PMU_EVENT_ATTR_STRING(victim_writeback, sb1_victim_writeback, "event=0x0d");
+PMU_EVENT_ATTR_STRING(upgrade_shared_to_exclusive, sb1_upgrade_shared_to_exclusive,
+		      "event=0x07");
+PMU_EVENT_ATTR_STRING(ld_st_hits_prefetch_in_queue, sb1_ld_st_hits_prefetch_in_queue,
+		      "event=0x06");
+PMU_EVENT_ATTR_STRING(prefetch_hits_cache_or_read_q, sb1_prefetch_hits_cache_or_read_q,
+		      "event=0x05");
+PMU_EVENT_ATTR_STRING(read_hits_read_q, sb1_read_hits_read_q, "event=0x04");
+PMU_EVENT_ATTR_STRING(biu_stalls_on_zb_addr_bus, sb1_biu_stalls_on_zb_addr_bus, "event=0x11");
+PMU_EVENT_ATTR_STRING(biu_stalls_on_zb_data_bus, sb1_biu_stalls_on_zb_data_bus, "event=0x12");
+PMU_EVENT_ATTR_STRING(read_rq_sent_to_abus, sb1_read_rq_sent_to_abus, "event=0x13");
+PMU_EVENT_ATTR_STRING(read_rq_nops_sent_to_abus, sb1_read_rq_nops_sent_to_abus, "event=0x14");
+PMU_EVENT_ATTR_STRING(read_rq_sent_to_abus_15, sb1_read_rq_sent_to_abus_15, "event=0x15");
+PMU_EVENT_ATTR_STRING(mbox_rq_when_biu_busy, sb1_mbox_rq_when_biu_busy, "event=0x16");
+PMU_EVENT_ATTR_STRING(store_cond_failed, sb1_store_cond_failed, "event=0x1a");
+PMU_EVENT_ATTR_STRING(snoop_rq_hits, sb1_snoop_rq_hits, "event=0x16");
+PMU_EVENT_ATTR_STRING(snoop_addr_q_full, sb1_snoop_addr_q_full, "event=0x17");
+PMU_EVENT_ATTR_STRING(r_resp_other_core, sb1_r_resp_other_core, "event=0x18");
+PMU_EVENT_ATTR_STRING(r_resp_other_core_d_mod, sb1_r_resp_other_core_d_mod, "event=0x19");
+PMU_EVENT_ATTR_STRING(load_survived_stage4, sb1_load_survived_stage4, "event=0x08");
+PMU_EVENT_ATTR_STRING(store_survived_stage4, sb1_store_survived_stage4, "event=0x09");
+PMU_EVENT_ATTR_STRING(insn_survived_stage7, sb1_insn_survived_stage7, "event=0x00");
+
+PMU_FORMAT_ATTR(event, "config:0-5");
+PMU_FORMAT_ATTR(counter, "config:8-10");
+PMU_FORMAT_ATTR(exclude_exl, "config:16");
+PMU_FORMAT_ATTR(exclude_kernel_mode, "config:17");
+
+static struct attribute *sb1_format_attrs[] = {
+	&format_attr_event.attr,
+	&format_attr_counter.attr,
+	&format_attr_exclude_exl.attr,
+	&format_attr_exclude_kernel_mode.attr,
+	NULL,
+};
+
+static const struct attribute_group sb1_format_group = {
+	.name = "format",
+	.attrs = sb1_format_attrs,
+};
+
+static struct attribute *sb1_event_attrs[] = {
+	&sb1_cycles.attr.attr,
+	&sb1_issue_l0.attr.attr,
+	&sb1_issue_l1.attr.attr,
+	&sb1_issue_e0.attr.attr,
+	&sb1_issue_e1.attr.attr,
+	&sb1_branch_misspredicts.attr.attr,
+	&sb1_mbox_replay.attr.attr,
+	&sb1_dcfifo.attr.attr,
+	&sb1_data_dependency_replay.attr.attr,
+	&sb1_dcache_fill_replay.attr.attr,
+	&sb1_any_replay.attr.attr,
+	&sb1_max_issue.attr.attr,
+	&sb1_no_valid_insn.attr.attr,
+	&sb1_consumer_waiting_for_load.attr.attr,
+	&sb1_not_data_ready.attr.attr,
+	&sb1_resource_constraint.attr.attr,
+	&sb1_issue_conflict_due_imiss.attr.attr,
+	&sb1_issue_conflict_due_dfill.attr.attr,
+	&sb1_insn_stage4.attr.attr,
+	&sb1_branch_stage4.attr.attr,
+	&sb1_branch_really_taken.attr.attr,
+	&sb1_branch_predicted_taken.attr.attr,
+	&sb1_rq_length.attr.attr,
+	&sb1_uncached_rq_length.attr.attr,
+	&sb1_dcache_read_miss.attr.attr,
+	&sb1_dcache_filled_shd_nonc_exc.attr.attr,
+	&sb1_dcache_fill_shared_line.attr.attr,
+	&sb1_dcache_read_miss_0c.attr.attr,
+	&sb1_writeback_returns.attr.attr,
+	&sb1_victim_writeback.attr.attr,
+	&sb1_upgrade_shared_to_exclusive.attr.attr,
+	&sb1_ld_st_hits_prefetch_in_queue.attr.attr,
+	&sb1_prefetch_hits_cache_or_read_q.attr.attr,
+	&sb1_read_hits_read_q.attr.attr,
+	&sb1_biu_stalls_on_zb_addr_bus.attr.attr,
+	&sb1_biu_stalls_on_zb_data_bus.attr.attr,
+	&sb1_read_rq_sent_to_abus.attr.attr,
+	&sb1_read_rq_nops_sent_to_abus.attr.attr,
+	&sb1_read_rq_sent_to_abus_15.attr.attr,
+	&sb1_mbox_rq_when_biu_busy.attr.attr,
+	&sb1_store_cond_failed.attr.attr,
+	&sb1_snoop_rq_hits.attr.attr,
+	&sb1_snoop_addr_q_full.attr.attr,
+	&sb1_r_resp_other_core.attr.attr,
+	&sb1_r_resp_other_core_d_mod.attr.attr,
+	&sb1_load_survived_stage4.attr.attr,
+	&sb1_store_survived_stage4.attr.attr,
+	&sb1_insn_survived_stage7.attr.attr,
+	NULL,
+};
+
+static const struct attribute_group sb1_event_group = {
+	.name = "events",
+	.attrs = sb1_event_attrs,
+};
+
+static const struct attribute_group *sb1_attr_groups[] = {
+	&sb1_format_group,
+	&sb1_event_group,
+	NULL,
+};
+
+/* The legacy catalog does not unambiguously define generic cache events. */
+static const struct mips_perf_event sb1_cache_map
+	[PERF_COUNT_HW_CACHE_MAX]
+	[PERF_COUNT_HW_CACHE_OP_MAX]
+	[PERF_COUNT_HW_CACHE_RESULT_MAX];
+
+static const struct mips_perf_event *sb1_pmu_map_raw_event(u64 config)
+{
+	unsigned int event = config & SB1_EVENT_MASK;
+	unsigned int counter = (config & SB1_COUNTER_MASK) >> 8;
+
+	if (config & ~SB1_CONFIG_MASK || counter > 4)
+		return ERR_PTR(-EINVAL);
+	if (event > 0x2f || event == 0x0e)
+		return ERR_PTR(-EOPNOTSUPP);
+	if (counter == 1 && event != 0x10)
+		return ERR_PTR(-EINVAL);
+
+	raw_event.event_id = event;
+	raw_event.cntr_mask = event == 0x10 ? CNTR_ALL : 0xeeeeeeee;
+	if (counter)
+		raw_event.cntr_mask = BIT(counter - 1) << 8;
+	return &raw_event;
+}
+
+static int sb1_pmu_cpu_online(unsigned int cpu)
+{
+	reset_counters((void *)(long)mipspmu.num_counters);
+	write_c0_compare(read_c0_count() - 1);
+	return 0;
+}
+
+static int sb1_pmu_cpu_offline(unsigned int cpu)
+{
+	if (irq_percpu_is_enabled(mipspmu.irq))
+		disable_percpu_irq(mipspmu.irq);
+	reset_counters((void *)(long)mipspmu.num_counters);
+	return 0;
+}
+
+static bool __init sb1_pmu_check_counters(void)
+{
+	unsigned int i;
+	bool valid = true;
+
+	/* Counters are disabled. Check the documented count and overflow bits. */
+	for (i = 0; i < mipspmu.num_counters; i++) {
+		mipspmu.write_counter(i, mipspmu.overflow - 1);
+		if (mipspmu.read_counter(i) != mipspmu.overflow - 1)
+			valid = false;
+		mipspmu.write_counter(i, mipspmu.overflow);
+		if (mipspmu.read_counter(i) != mipspmu.overflow)
+			valid = false;
+		mipspmu.write_counter(i, 0);
+	}
+	return valid;
+}
 
 /* 74K/proAptiv core has different branch event code. */
 static const struct mips_perf_event mipsxxcore_event_map2
@@ -1516,6 +1808,13 @@ static int __hw_perf_event_init(struct perf_event *event)
 	if (!attr->exclude_hv)
 		hwc->config_base |= MIPS_PERFCTRL_S;
 
+	if (is_sb1_pmu() && attr->type == PERF_TYPE_RAW) {
+		/* These controls only remove modes allowed by perf's exclusions. */
+		if (attr->config & SB1_EXCLUDE_EXL)
+			hwc->config_base &= ~MIPS_PERFCTRL_EXL;
+		if (attr->config & SB1_EXCLUDE_KERNEL)
+			hwc->config_base &= ~MIPS_PERFCTRL_K;
+	}
 	hwc->config_base &= M_PERFCTL_CONFIG_MASK;
 	/*
 	 * The event can belong to another cpu. We do not assign a local
@@ -1626,6 +1925,12 @@ static int mipsxx_pmu_handle_shared_irq(void)
 
 static irqreturn_t mipsxx_pmu_handle_irq(int irq, void *dev)
 {
+	if (is_sb1_pmu()) {
+		/* A legacy Count/Compare match can also assert this interrupt. */
+		write_c0_compare(read_c0_count() - 1);
+		mipsxx_pmu_handle_shared_irq();
+		return IRQ_HANDLED;
+	}
 	return mipsxx_pmu_handle_shared_irq();
 }
 
@@ -1889,7 +2194,7 @@ static const struct mips_perf_event *octeon_pmu_map_raw_event(u64 config)
 static int __init
 init_hw_perf_events(void)
 {
-	int counters, irq, pmu_type;
+	int counters, irq, pmu_type, ret, sb1_state = -1;
 
 	pr_info("Performance counters: ");
 
@@ -1914,6 +2219,16 @@ init_hw_perf_events(void)
 	mipspmu.map_raw_event = mipsxx_pmu_map_raw_event;
 
 	switch (current_cpu_type()) {
+	case CPU_SB1:
+	case CPU_SB1A:
+		if (!IS_ENABLED(CONFIG_SIBYTE_SB1xxx_SOC))
+			return -ENODEV;
+		mipspmu.name = "sb1";
+		mipspmu.general_event_map = &sb1_event_map;
+		mipspmu.cache_event_map = &sb1_cache_map;
+		mipspmu.map_raw_event = sb1_pmu_map_raw_event;
+		irq = MIPS_CPU_IRQ_BASE + 7;
+		break;
 	case CPU_24K:
 		mipspmu.name = "mips/24K";
 		mipspmu.general_event_map = &mipsxxcore_event_map;
@@ -2019,7 +2334,15 @@ init_hw_perf_events(void)
 	mipspmu.num_counters = counters;
 	mipspmu.irq = irq;
 
-	if (read_c0_perfctrl0() & MIPS_PERFCTRL_W) {
+	if (is_sb1_pmu()) {
+		/* Bit 30 is freeze enable on SB1, not the MIPS wide flag. */
+		counter_bits = 41;
+		mipspmu.max_period = (1ULL << 40) - 1;
+		mipspmu.valid_count = CNTR_BIT_MASK(counter_bits);
+		mipspmu.overflow = 1ULL << 40;
+		mipspmu.read_counter = mipsxx_pmu_read_counter_64;
+		mipspmu.write_counter = mipsxx_pmu_write_counter_64;
+	} else if (read_c0_perfctrl0() & MIPS_PERFCTRL_W) {
 		if (get_loongson3_pmu_type() == LOONGSON_PMU_TYPE2) {
 			counter_bits = 48;
 			mipspmu.max_period = (1ULL << 47) - 1;
@@ -2044,12 +2367,40 @@ init_hw_perf_events(void)
 
 	on_each_cpu(reset_counters, (void *)(long)counters, 1);
 
+	if (is_sb1_pmu()) {
+		if (!sb1_pmu_check_counters()) {
+			pr_err("SB1 counter width does not match the documented layout\n");
+			return -ENODEV;
+		}
+		ret = irq_set_percpu_devid(irq);
+		if (ret)
+			return ret;
+		irq_set_handler(irq, handle_percpu_devid_irq);
+		ret = request_percpu_irq(irq, mipsxx_pmu_handle_irq,
+					 "sb1-pmu", &cpu_hw_events);
+		if (ret)
+			return ret;
+		ret = cpuhp_setup_state(CPUHP_AP_PERF_MIPS_SB1_STARTING,
+					"perf/sb1:starting",
+					sb1_pmu_cpu_online, sb1_pmu_cpu_offline);
+		if (ret) {
+			free_percpu_irq(irq, &cpu_hw_events);
+			return ret;
+		}
+		sb1_state = CPUHP_AP_PERF_MIPS_SB1_STARTING;
+		pmu.attr_groups = sb1_attr_groups;
+	}
+
 	pr_cont("%s PMU enabled, %d %d-bit counters available to each "
 		"CPU, irq %d%s\n", mipspmu.name, counters, counter_bits, irq,
 		irq < 0 ? " (share with timer interrupt)" : "");
 
-	perf_pmu_register(&pmu, "cpu", PERF_TYPE_RAW);
+	ret = perf_pmu_register(&pmu, "cpu", PERF_TYPE_RAW);
+	if (ret && sb1_state >= 0) {
+		cpuhp_remove_state(sb1_state);
+		free_percpu_irq(irq, &cpu_hw_events);
+	}
 
-	return 0;
+	return ret;
 }
 early_initcall(init_hw_perf_events);
