@@ -859,13 +859,6 @@ static int is_device_busy(struct comedi_device *dev)
 			continue;
 		if (comedi_buf_is_mmapped(s))
 			return 1;
-		/*
-		 * There may be tasks still waiting on the subdevice's wait
-		 * queue, although they should already be about to be removed
-		 * from it since the subdevice has no active async command.
-		 */
-		if (wq_has_sleeper(&s->async->wait_head))
-			return 1;
 	}
 
 	return 0;
@@ -2609,7 +2602,7 @@ done:
 
 static __poll_t comedi_poll(struct file *file, poll_table *wait)
 {
-	__poll_t mask = 0;
+	__poll_t mask = DEFAULT_POLLMASK;
 	struct comedi_file *cfp = file->private_data;
 	struct comedi_device *dev = cfp->dev;
 	struct comedi_subdevice *s, *s_read;
@@ -2618,6 +2611,7 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 
 	if (!dev->attached) {
 		dev_dbg(dev->class_dev, "no driver attached\n");
+		mask |= EPOLLERR | EPOLLPRI;
 		goto done;
 	}
 
@@ -2625,10 +2619,10 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 	s_read = s;
 	if (s && s->async) {
 		poll_wait(file, &s->async->wait_head, wait);
-		if (s->busy != file || !comedi_is_subdevice_running(s) ||
-		    (s->async->cmd.flags & CMDF_WRITE) ||
-		    _comedi_buf_read_n_available(s) > 0)
-			mask |= EPOLLIN | EPOLLRDNORM;
+		if (s->busy == file && comedi_is_subdevice_running(s) &&
+		    !(s->async->cmd.flags & CMDF_WRITE) &&
+		    !_comedi_buf_read_n_available(s))
+			mask &= ~(EPOLLIN | EPOLLRDNORM);
 	}
 
 	s = comedi_file_write_subdevice(file);
@@ -2637,10 +2631,10 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 
 		if (s != s_read)
 			poll_wait(file, &s->async->wait_head, wait);
-		if (s->busy != file || !comedi_is_subdevice_running(s) ||
-		    !(s->async->cmd.flags & CMDF_WRITE) ||
-		    comedi_buf_write_n_available(s) >= bps)
-			mask |= EPOLLOUT | EPOLLWRNORM;
+		if (s->busy == file && comedi_is_subdevice_running(s) &&
+		    (s->async->cmd.flags & CMDF_WRITE) &&
+		    comedi_buf_write_n_available(s) < bps)
+			mask &= ~(EPOLLOUT | EPOLLWRNORM);
 	}
 
 done:
