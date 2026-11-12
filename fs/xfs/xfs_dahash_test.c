@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
+ * KUnit tests for XFS dir/attr name hash functions.
+ *
  * Copyright (C) 2023 Oracle.  All Rights Reserved.
  * Author: Darrick J. Wong <djwong@kernel.org>
  */
+#include <kunit/test.h>
 #include "xfs_platform.h"
 #include "xfs_fs.h"
 #include "xfs_shared.h"
@@ -12,10 +15,9 @@
 #include "xfs_trans_resv.h"
 #include "xfs_mount.h"
 #include "xfs_dir2_priv.h"
-#include "xfs_dahash_test.h"
 
 /* 4096 random bytes */
-static uint8_t __initdata __attribute__((__aligned__(8))) test_buf[] =
+static const uint8_t test_buf[] __aligned(8) =
 {
 	0x5b, 0x85, 0x21, 0xcb, 0x09, 0x68, 0x7d, 0x30,
 	0xc7, 0x69, 0xd7, 0x30, 0x92, 0xde, 0x59, 0xe4,
@@ -532,12 +534,12 @@ static uint8_t __initdata __attribute__((__aligned__(8))) test_buf[] =
 };
 
 /* 100 test cases */
-static struct dahash_test {
+static const struct dahash_test {
 	uint16_t	start;	/* random 12 bit offset in buf */
 	uint16_t	length;	/* random 8 bit length of test */
 	xfs_dahash_t	dahash;	/* expected dahash result */
 	xfs_dahash_t	ascii_ci_dahash; /* expected ascii-ci dahash result */
-} test[] __initdata =
+} dahash_test_vecs[] =
 {
 	{0x0567, 0x0097, 0x96951389, 0xc153aa0d},
 	{0x0869, 0x0055, 0x6455ab4f, 0xd07f69bf},
@@ -641,33 +643,45 @@ static struct dahash_test {
 	{0x05b5, 0x00da, 0x8e52f0e2, 0x98531012},
 };
 
-int __init
-xfs_dahash_test(void)
+static void xfs_da_hashname_case(struct kunit *test)
 {
 	unsigned int	i;
-	unsigned int	errors = 0;
 
-	for (i = 0; i < ARRAY_SIZE(test); i++) {
-		struct xfs_name	xname = { };
-		xfs_dahash_t	hash;
+	for (i = 0; i < ARRAY_SIZE(dahash_test_vecs); i++) {
+		const struct dahash_test	*tv = &dahash_test_vecs[i];
+		xfs_dahash_t			hash;
 
-		hash = xfs_da_hashname(test_buf + test[i].start,
-				test[i].length);
-		if (hash != test[i].dahash)
-			errors++;
-
-		xname.name = test_buf + test[i].start;
-		xname.len = test[i].length;
-		hash = xfs_ascii_ci_hashname(&xname);
-		if (hash != test[i].ascii_ci_dahash)
-			errors++;
+		hash = xfs_da_hashname(test_buf + tv->start, tv->length);
+		KUNIT_EXPECT_EQ_MSG(test, hash, tv->dahash, "case %u", i);
 	}
-
-	if (errors) {
-		printk(KERN_ERR "xfs dir/attr hash test failed %u times!",
-				errors);
-		return -ERANGE;
-	}
-
-	return 0;
 }
+
+static void xfs_ascii_ci_hashname_case(struct kunit *test)
+{
+	unsigned int	i;
+
+	for (i = 0; i < ARRAY_SIZE(dahash_test_vecs); i++) {
+		const struct dahash_test	*tv = &dahash_test_vecs[i];
+		struct xfs_name			xname = { };
+		xfs_dahash_t			hash;
+
+		xname.name = test_buf + tv->start;
+		xname.len = tv->length;
+		hash = xfs_ascii_ci_hashname(&xname);
+		KUNIT_EXPECT_EQ_MSG(test, hash, tv->ascii_ci_dahash,
+				    "case %u", i);
+	}
+}
+
+static struct kunit_case xfs_dahash_test_cases[] = {
+	KUNIT_CASE(xfs_da_hashname_case),
+	KUNIT_CASE(xfs_ascii_ci_hashname_case),
+	{}
+};
+
+static struct kunit_suite xfs_dahash_test_suite = {
+	.name = "xfs_dahash",
+	.test_cases = xfs_dahash_test_cases,
+};
+
+kunit_test_suites(&xfs_dahash_test_suite);
