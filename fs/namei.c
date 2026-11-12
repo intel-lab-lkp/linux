@@ -4906,6 +4906,7 @@ static int do_open(struct nameidata *nd,
 	const struct mnt_idmap *idmap;
 	int open_flag = op->open_flag;
 	bool do_truncate;
+	bool got_write;
 	int acc_mode;
 	int error;
 
@@ -4935,12 +4936,23 @@ static int do_open(struct nameidata *nd,
 		return -ENOTDIR;
 
 	do_truncate = false;
+	got_write = false;
 	acc_mode = op->acc_mode;
 	if (file->f_mode & FMODE_CREATED) {
 		/* Don't check for write permission, don't truncate */
 		open_flag &= ~O_TRUNC;
 		acc_mode = 0;
 	} else if (d_is_reg(nd->path.dentry) && open_flag & O_TRUNC) {
+		do_truncate = true;
+	}
+
+	/*
+	 * ->open() can write to the filesystem, e.g. when it initializes
+	 * quota, so writable opens of regular files need freeze protection
+	 * as well.  O_TRUNC opens already need it for handle_truncate().
+	 */
+	if (do_truncate ||
+	    (d_is_reg(nd->path.dentry) && (file->f_mode & FMODE_WRITE))) {
 		error = mnt_want_write(nd->path.mnt);
 		if (error)
 			return error;
@@ -4950,7 +4962,7 @@ static int do_open(struct nameidata *nd,
 		 * while we need to undo write access below.
 		 */
 		mnt = mntget(nd->path.mnt);
-		do_truncate = true;
+		got_write = true;
 	}
 	error = may_open(idmap, &nd->path, acc_mode, open_flag);
 	if (!error && !(file->f_mode & FMODE_OPENED))
@@ -4963,7 +4975,7 @@ static int do_open(struct nameidata *nd,
 		WARN_ON(1);
 		error = -EINVAL;
 	}
-	if (do_truncate) {
+	if (got_write) {
 		mnt_drop_write(mnt);
 		mntput(mnt);
 	}
