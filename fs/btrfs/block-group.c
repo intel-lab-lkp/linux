@@ -3397,6 +3397,7 @@ again:
 		path = btrfs_alloc_path();
 		if (!path) {
 			ret = -ENOMEM;
+			btrfs_abort_transaction(trans, ret);
 			goto out;
 		}
 	}
