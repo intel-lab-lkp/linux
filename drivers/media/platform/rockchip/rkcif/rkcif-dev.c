@@ -10,7 +10,6 @@
  */
 
 #include <linux/clk.h>
-#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -18,7 +17,6 @@
 #include <linux/of_graph.h>
 #include <linux/of_platform.h>
 #include <linux/pm_runtime.h>
-#include <linux/reset.h>
 
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-mc.h>
@@ -222,10 +220,6 @@ static int rkcif_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get clocks\n");
 
-	rkcif->reset = devm_reset_control_array_get_exclusive(dev);
-	if (IS_ERR(rkcif->reset))
-		return PTR_ERR(rkcif->reset);
-
 	rkcif->grf = syscon_regmap_lookup_by_phandle(dev->of_node,
 						     "rockchip,grf");
 	if (IS_ERR(rkcif->grf))
@@ -293,15 +287,6 @@ static void rkcif_remove(struct platform_device *pdev)
 static int rkcif_runtime_suspend(struct device *dev)
 {
 	struct rkcif_device *rkcif = dev_get_drvdata(dev);
-
-	/*
-	 * Reset CIF (CRU, DMA, FIFOs) to allow a clean resume.
-	 * Since this resets the IOMMU too, we cannot issue this reset when
-	 * resuming.
-	 */
-	reset_control_assert(rkcif->reset);
-	udelay(5);
-	reset_control_deassert(rkcif->reset);
 
 	clk_bulk_disable_unprepare(rkcif->clks_num, rkcif->clks);
 
