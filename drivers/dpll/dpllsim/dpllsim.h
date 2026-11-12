@@ -45,6 +45,7 @@ struct dpllsim_pin {
 	 */
 	u64 frequency;
 	u32 prio;
+	s32 phase_adjust;
 };
 
 struct dpllsim_dev {
