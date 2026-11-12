@@ -62,6 +62,9 @@ struct hfs_bnode {
 	u8 type;
 	u8 height;
 
+	/* catalog tree: largest CNID in the records in and below the node */
+	u32 max_cnid;
+
 	struct hfs_bnode *next_hash;
 	unsigned long flags;
 	wait_queue_head_t lock_wq;
@@ -73,6 +76,7 @@ struct hfs_bnode {
 #define HFS_BNODE_ERROR		0
 #define HFS_BNODE_NEW		1
 #define HFS_BNODE_DELETED	2
+#define HFS_BNODE_MAX_CNID	3	/* max_cnid is valid */
 
 struct hfs_find_data {
 	btree_key *key;
@@ -140,6 +144,7 @@ extern u16 hfs_brec_lenoff(struct hfs_bnode *node, u16 rec, u16 *off);
 extern u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec);
 extern int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len);
 extern int hfs_brec_remove(struct hfs_find_data *fd);
+extern int hfs_btree_max_cnid(struct hfs_btree *tree, u32 *max_cnid);
 
 /* bfind.c */
 extern int hfs_find_init(struct hfs_btree *tree, struct hfs_find_data *fd);
