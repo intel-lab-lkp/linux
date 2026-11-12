@@ -48,47 +48,45 @@ int tpm2_get_timeouts(struct tpm_chip *chip)
 	return 0;
 }
 
-/*
- * Contains the maximum durations in milliseconds for TPM2 commands.
- */
+/* The execution class of each TPM2 command with a known limit. */
 static const struct {
-	unsigned long ordinal;
-	unsigned long duration;
-} tpm2_ordinal_duration_map[] = {
-	{TPM2_CC_STARTUP, 750},
-	{TPM2_CC_SELF_TEST, 3000},
-	{TPM2_CC_GET_RANDOM, 2000},
-	{TPM2_CC_SEQUENCE_UPDATE, 750},
-	{TPM2_CC_SEQUENCE_COMPLETE, 750},
-	{TPM2_CC_EVENT_SEQUENCE_COMPLETE, 750},
-	{TPM2_CC_HASH_SEQUENCE_START, 750},
-	{TPM2_CC_VERIFY_SIGNATURE, 30000},
-	{TPM2_CC_PCR_EXTEND, 750},
-	{TPM2_CC_HIERARCHY_CONTROL, 2000},
-	{TPM2_CC_HIERARCHY_CHANGE_AUTH, 2000},
-	{TPM2_CC_GET_CAPABILITY, 750},
-	{TPM2_CC_NV_READ, 2000},
-	{TPM2_CC_CREATE_PRIMARY, 300000},
-	{TPM2_CC_CREATE, 300000},
-	{TPM2_CC_CREATE_LOADED, 300000},
+	u32 ordinal;
+	u8 limit;
+} tpm2_duration_limits[] = {
+	{TPM2_CC_STARTUP, TPM_LIMIT_SHORT},
+	{TPM2_CC_SELF_TEST, TPM_LIMIT_LONG},
+	{TPM2_CC_GET_RANDOM, TPM_LIMIT_MEDIUM},
+	{TPM2_CC_SEQUENCE_UPDATE, TPM_LIMIT_SHORT},
+	{TPM2_CC_SEQUENCE_COMPLETE, TPM_LIMIT_SHORT},
+	{TPM2_CC_EVENT_SEQUENCE_COMPLETE, TPM_LIMIT_SHORT},
+	{TPM2_CC_HASH_SEQUENCE_START, TPM_LIMIT_SHORT},
+	/* LONG, 3 s, is too short for signature verification. */
+	{TPM2_CC_VERIFY_SIGNATURE, TPM_LIMIT_DEFAULT},
+	{TPM2_CC_PCR_EXTEND, TPM_LIMIT_SHORT},
+	{TPM2_CC_HIERARCHY_CONTROL, TPM_LIMIT_MEDIUM},
+	{TPM2_CC_HIERARCHY_CHANGE_AUTH, TPM_LIMIT_MEDIUM},
+	{TPM2_CC_GET_CAPABILITY, TPM_LIMIT_SHORT},
+	{TPM2_CC_NV_READ, TPM_LIMIT_MEDIUM},
+	{TPM2_CC_CREATE_PRIMARY, TPM_LIMIT_LONG_LONG},
+	{TPM2_CC_CREATE, TPM_LIMIT_LONG_LONG},
+	{TPM2_CC_CREATE_LOADED, TPM_LIMIT_LONG_LONG},
 };
 
 /**
- * tpm2_calc_ordinal_duration() - Calculate the maximum command duration
+ * tpm2_duration_limit() - the execution class of a TPM2 command
  * @ordinal: TPM command ordinal.
  *
- * Returns the maximum amount of time the chip is expected by kernel to
- * take in jiffies.
+ * Return: The limit that bounds the execution of @ordinal.
  */
-unsigned long tpm2_calc_ordinal_duration(u32 ordinal)
+enum tpm_limit tpm2_duration_limit(u32 ordinal)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(tpm2_ordinal_duration_map); i++)
-		if (ordinal == tpm2_ordinal_duration_map[i].ordinal)
-			return msecs_to_jiffies(tpm2_ordinal_duration_map[i].duration);
+	for (i = 0; i < ARRAY_SIZE(tpm2_duration_limits); i++)
+		if (ordinal == tpm2_duration_limits[i].ordinal)
+			return tpm2_duration_limits[i].limit;
 
-	return msecs_to_jiffies(TPM2_DURATION_DEFAULT);
+	return TPM_LIMIT_DEFAULT;
 }
 
 /**
