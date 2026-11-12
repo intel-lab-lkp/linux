@@ -470,6 +470,8 @@ mwifiex_regrdwr_read(struct file *file, char __user *ubuf,
 	if (saved_reg_value != UINT_MAX) {
 		ret = mwifiex_reg_write(priv, saved_reg_type, saved_reg_offset,
 					saved_reg_value);
+		if (ret)
+			goto done;
 
 		pos += snprintf(buf, PAGE_SIZE, "%u 0x%x 0x%x\n",
 				saved_reg_type, saved_reg_offset,
