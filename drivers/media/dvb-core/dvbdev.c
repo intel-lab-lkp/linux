@@ -208,10 +208,24 @@ static void dvb_media_device_free(struct dvb_device *dvbdev)
 {
 #if defined(CONFIG_MEDIA_CONTROLLER_DVB)
 	if (dvbdev->entity) {
-		media_device_unregister_entity(dvbdev->entity);
-		kfree(dvbdev->entity);
-		kfree(dvbdev->pads);
+		struct media_entity *entity = dvbdev->entity;
+		struct media_device *mdev = entity->graph_obj.mdev;
+
+		/*
+		 * Clear the pointer before the entity is unregistered and
+		 * freed, under the lock the frontend open and release paths
+		 * take before they hand it to the disable_source handler.
+		 * The entity has no media device if registration failed.
+		 */
+		if (mdev)
+			mutex_lock(&mdev->graph_mutex);
 		dvbdev->entity = NULL;
+		if (mdev)
+			mutex_unlock(&mdev->graph_mutex);
+
+		media_device_unregister_entity(entity);
+		kfree(entity);
+		kfree(dvbdev->pads);
 		dvbdev->pads = NULL;
 	}
 
