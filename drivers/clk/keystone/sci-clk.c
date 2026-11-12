@@ -541,7 +541,7 @@ static int _cmp_sci_clk_list(void *priv, const struct list_head *a,
 static int ti_sci_scan_clocks_from_dt(struct sci_clk_provider *provider)
 {
 	struct device *dev = provider->dev;
-	struct device_node *np = NULL;
+	struct device_node *np __free(device_node) = NULL;
 	int ret;
 	int index;
 	struct of_phandle_args args;
@@ -573,13 +573,16 @@ static int ti_sci_scan_clocks_from_dt(struct sci_clk_provider *provider)
 		index = 0;
 
 		do {
+			struct device_node *clk_node __free(device_node) = NULL;
+
 			ret = of_parse_phandle_with_args(np, *clk_name,
 							 "#clock-cells", index,
 							 &args);
 			if (ret)
 				break;
 
-			if (args.args_count == 2 && args.np == dev->of_node) {
+			clk_node = args.np;
+			if (args.args_count == 2 && clk_node == dev->of_node) {
 				sci_clk = devm_kzalloc_obj(dev, *sci_clk);
 				if (!sci_clk)
 					return -ENOMEM;
