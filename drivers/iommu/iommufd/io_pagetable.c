@@ -510,10 +510,25 @@ int iopt_map_file_pages(struct iommufd_ctx *ictx, struct io_pagetable *iopt,
 		}
 	} else {
 		struct file *file;
+		struct iommufd_ctx *file_ictx;
 
 		file = fget(fd);
 		if (!file)
 			return -EBADF;
+
+		/*
+		 * Mapping an iommufd file would create a reference cycle:
+		 * file -> iommufd_ctx -> ioas -> iopt -> iopt_pages -> file.
+		 * The get_file() below can then never be released, since the
+		 * context that owns the file can never be destroyed.  Reject it
+		 * before the reference is transferred to the pages.
+		 */
+		file_ictx = iommufd_ctx_from_file(file);
+		if (!IS_ERR(file_ictx)) {
+			iommufd_ctx_put(file_ictx);
+			fput(file);
+			return -EINVAL;
+		}
 
 		pages = iopt_alloc_file_pages(file, start_byte, start, length,
 					      iommu_prot & IOMMU_WRITE);
