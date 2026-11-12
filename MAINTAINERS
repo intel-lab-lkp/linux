@@ -5177,6 +5177,7 @@ M:	JP Kobryn <jp.kobryn@linux.dev>
 M:	Shakeel Butt <shakeel.butt@linux.dev>
 L:	bpf@vger.kernel.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	mm/bpf_memcontrol.c
 
@@ -5918,6 +5919,7 @@ CACHESTAT: PAGE CACHE STATS FOR A FILE
 M:	Nhat Pham <nphamcs@gmail.com>
 M:	Johannes Weiner <hannes@cmpxchg.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	tools/testing/selftests/cachestat/test_cachestat.c
 
@@ -6868,6 +6870,7 @@ M:	Shakeel Butt <shakeel.butt@linux.dev>
 R:	Muchun Song <muchun.song@linux.dev>
 L:	cgroups@vger.kernel.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/admin-guide/cgroup-v1/memory.rst
 F:	include/linux/memcontrol.h
@@ -12212,6 +12215,7 @@ HMM - Heterogeneous Memory Management
 M:	Jason Gunthorpe <jgg@nvidia.com>
 M:	Leon Romanovsky <leonro@nvidia.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/mm/hmm.rst
 F:	include/linux/hmm*
@@ -12377,6 +12381,7 @@ M:	Muchun Song <muchun.song@linux.dev>
 M:	Oscar Salvador <osalvador@suse.de>
 R:	David Hildenbrand <david@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/ABI/testing/sysfs-kernel-mm-hugepages
 F:	Documentation/admin-guide/cgroup-v1/hugetlb.rst
@@ -12410,6 +12415,7 @@ HWPOISON MEMORY FAILURE HANDLING
 M:	Miaohe Lin <linmiaohe@huawei.com>
 R:	Naoya Horiguchi <nao.horiguchi@gmail.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/ABI/testing/sysfs-memory-page-offline
 F:	include/linux/memory-failure.h
@@ -14792,6 +14798,7 @@ M:	Pratyush Yadav <pratyush@kernel.org>
 R:	Alexander Graf <graf@amazon.com>
 L:	kexec@lists.infradead.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/liveupdate/linux.git
 F:	Documentation/admin-guide/mm/kho.rst
@@ -16098,6 +16105,7 @@ R:	Alice Ryhl <aliceryhl@google.com>
 R:	Andrew Ballance <andrewjballance@gmail.com>
 L:	maple-tree@lists.infradead.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Supported
 F:	Documentation/core-api/maple_tree.rst
 F:	include/linux/maple_tree.h
@@ -17439,6 +17447,7 @@ F:	kernel/sched/membarrier.c
 MEMBLOCK AND MEMORY MANAGEMENT INITIALIZATION
 M:	Mike Rapoport <rppt@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/memblock.git for-next
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/memblock.git fixes
@@ -17475,6 +17484,7 @@ F:	drivers/devfreq/tegra30-devfreq.c
 MEMORY MANAGEMENT
 M:	Andrew Morton <akpm@linux-foundation.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -17486,6 +17496,7 @@ MEMORY MANAGEMENT - ALLOCATION PROFILING (ALLOC TAG)
 M:	Suren Baghdasaryan <surenb@google.com>
 R:	Hao Ge <hao.ge@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/mm/allocation-profiling.rst
 F:	include/linux/alloc_tag.h
@@ -17497,6 +17508,7 @@ F:	tools/testing/selftests/alloc_tag/
 MEMORY MANAGEMENT - BALLOON
 M:	David Hildenbrand <david@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 L:	virtualization@lists.linux.dev
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
@@ -17512,6 +17524,7 @@ R:	Mike Rapoport <rppt@kernel.org>
 R:	Suren Baghdasaryan <surenb@google.com>
 R:	Michal Hocko <mhocko@suse.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/admin-guide/sysctl/vm.rst
@@ -17566,6 +17579,7 @@ MEMORY MANAGEMENT - EXECMEM
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Mike Rapoport <rppt@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	include/linux/execmem.h
 F:	mm/execmem.c
@@ -17576,6 +17590,7 @@ R:	Jason Gunthorpe <jgg@nvidia.com>
 R:	John Hubbard <jhubbard@nvidia.com>
 R:	Peter Xu <peterx@redhat.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/core-api/pin_user_pages.rst
@@ -17591,6 +17606,7 @@ M:	David Hildenbrand <david@kernel.org>
 R:	Xu Xin <xu.xin@linux.dev>
 R:	Chengming Zhou <chengming.zhou@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/ABI/testing/sysfs-kernel-mm-ksm
@@ -17606,6 +17622,7 @@ M:	David Hildenbrand <david@kernel.org>
 M:	Oscar Salvador <osalvador@suse.de>
 L:	linux-mm@kvack.org
 L:	linux-cxl@vger.kernel.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/ABI/testing/sysfs-devices-memory
@@ -17623,6 +17640,7 @@ M:	Muchun Song <muchun.song@linux.dev>
 M:	Mike Rapoport <rppt@kernel.org>
 M:	David Hildenbrand <david@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/mm/memory-model.rst
@@ -17645,6 +17663,7 @@ R:	Wei Xu <weixugc@google.com>
 R:	Baoquan He <baoquan.he@linux.dev>
 R:	Baolin Wang <baolin.wang@linux.alibaba.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -17665,6 +17684,7 @@ R:	Gregory Price <gourry@gourry.net>
 R:	Ying Huang <ying.huang@linux.alibaba.com>
 R:	Alistair Popple <apopple@nvidia.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	include/linux/migrate.h
@@ -17683,6 +17703,7 @@ R:	Mike Rapoport <rppt@kernel.org>
 R:	Suren Baghdasaryan <surenb@google.com>
 R:	Michal Hocko <mhocko@suse.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -17729,6 +17750,7 @@ MEMORY MANAGEMENT - NUMA MEMBLOCKS AND NUMA EMULATION
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Mike Rapoport <rppt@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/rppt/memblock.git
 F:	include/linux/numa.h
@@ -17745,6 +17767,7 @@ R:	Joshua Hahn <joshua.hahnjy@gmail.com>
 R:	Rakie Kim <rakie.kim@sk.com>
 R:	Ying Huang <ying.huang@linux.alibaba.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/ABI/testing/sysfs-kernel-mm-memory-tiers
@@ -17762,6 +17785,7 @@ M:	Michal Hocko <mhocko@suse.com>
 R:	David Rientjes <rientjes@google.com>
 R:	Shakeel Butt <shakeel.butt@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	include/linux/oom.h
 F:	include/trace/events/oom.h
@@ -17776,6 +17800,7 @@ R:	Michal Hocko <mhocko@suse.com>
 R:	Brendan Jackman <brendan.jackman@linux.dev>
 R:	Zi Yan <ziy@nvidia.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/page_alloc.git page_alloc/for-next
 F:	include/linux/compaction.h
@@ -17814,6 +17839,7 @@ R:	Qi Zheng <qi.zheng@linux.dev>
 R:	Shakeel Butt <shakeel.butt@linux.dev>
 R:	Lorenzo Stoakes <ljs@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	include/trace/events/vmscan.h
 F:	mm/vmscan.c
@@ -17829,6 +17855,7 @@ R:	Harry Yoo <harry@kernel.org>
 R:	Jann Horn <jannh@google.com>
 R:	Lance Yang <lance.yang@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	include/linux/rmap.h
@@ -17841,6 +17868,7 @@ MEMORY MANAGEMENT - SECRETMEM
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Mike Rapoport <rppt@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	include/linux/secretmem.h
 F:	mm/secretmem.c
@@ -17850,6 +17878,7 @@ M:	Hugh Dickins <hughd@google.com>
 M:	David Hildenbrand <david@kernel.org>
 R:	Baolin Wang <baolin.wang@linux.alibaba.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/filesystems/tmpfs.rst
@@ -17872,6 +17901,7 @@ R:	Christoph Lameter <cl@gentwo.org>
 R:	David Rientjes <rientjes@google.com>
 R:	Roman Gushchin <roman.gushchin@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/slab.git slab/for-next
 F:	Documentation/ABI/testing/sysfs-kernel-slab
@@ -17903,6 +17933,7 @@ R:	Baoquan He <baoquan.he@linux.dev>
 R:	Barry Song <baohua@kernel.org>
 R:	Youngjun Park <youngjun.park@lge.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/ABI/testing/sysfs-kernel-mm-swap
 F:	Documentation/mm/swap-table.rst
@@ -17929,6 +17960,7 @@ R:	Lance Yang <lance.yang@linux.dev>
 R:	Usama Arif <usama.arif@linux.dev>
 R:	Kiryl Shutsemau <kas@kernel.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/core.git for-next
 F:	Documentation/ABI/testing/sysfs-kernel-mm-transparent-hugepage
@@ -17951,6 +17983,7 @@ M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Mike Rapoport <rppt@kernel.org>
 R:	Peter Xu <peterx@redhat.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/admin-guide/mm/userfaultfd.rst
 F:	include/asm-generic/pgtable_uffd.h
@@ -17964,6 +17997,7 @@ M:	Alice Ryhl <aliceryhl@google.com>
 R:	Lorenzo Stoakes <ljs@kernel.org>
 R:	Liam R. Howlett <liam@infradead.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 L:	rust-for-linux@vger.kernel.org
 S:	Maintained
 W:	http://www.linux-mm.org
@@ -17982,6 +18016,7 @@ R:	Vlastimil Babka <vbabka@kernel.org>
 R:	Jann Horn <jannh@google.com>
 R:	Pedro Falcato <pfalcato@suse.de>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -18019,6 +18054,7 @@ M:	Lorenzo Stoakes <ljs@kernel.org>
 R:	Vlastimil Babka <vbabka@kernel.org>
 R:	Shakeel Butt <shakeel.butt@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -18035,6 +18071,7 @@ M:	David Hildenbrand <david@kernel.org>
 R:	Vlastimil Babka <vbabka@kernel.org>
 R:	Jann Horn <jannh@google.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -18832,6 +18869,7 @@ M:	Nick Piggin <npiggin@gmail.com>
 M:	Peter Zijlstra <peterz@infradead.org>
 L:	linux-arch@vger.kernel.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/core-api/cachetlb.rst
 F:	arch/*/include/asm/tlb.h
@@ -21227,6 +21265,7 @@ M:	Matthew Wilcox (Oracle) <willy@infradead.org>
 M:	Jan Kara <jack@suse.cz>
 L:	linux-fsdevel@vger.kernel.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Supported
 T:	git git://git.infradead.org/users/willy/pagecache.git
 F:	Documentation/filesystems/locking.rst
@@ -21255,6 +21294,7 @@ PAGE TABLE CHECK
 M:	Pasha Tatashin <pasha.tatashin@soleen.com>
 M:	Andrew Morton <akpm@linux-foundation.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/mm/page_table_check.rst
 F:	include/linux/page_table_check.h
@@ -21943,6 +21983,7 @@ M:	Dennis Zhou <dennis@kernel.org>
 M:	Tejun Heo <tj@kernel.org>
 M:	Christoph Lameter <cl@gentwo.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/dennis/percpu.git
 F:	arch/*/include/asm/percpu.h
@@ -25672,6 +25713,7 @@ R:	Qi Zheng <qi.zheng@linux.dev>
 R:	Roman Gushchin <roman.gushchin@linux.dev>
 R:	Muchun Song <muchun.song@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/admin-guide/mm/shrinker_debugfs.rst
 F:	include/linux/list_lru.h
@@ -29940,6 +29982,7 @@ VMALLOC
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Uladzislau Rezki <urezki@gmail.com>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
@@ -30483,6 +30526,7 @@ XARRAY
 M:	Matthew Wilcox <willy@infradead.org>
 L:	linux-fsdevel@vger.kernel.org
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Supported
 F:	Documentation/core-api/idr.rst
 F:	Documentation/core-api/xarray.rst
@@ -30983,6 +31027,7 @@ ZSMALLOC COMPRESSED SLAB MEMORY ALLOCATOR
 M:	Minchan Kim <minchan@kernel.org>
 M:	Sergey Senozhatsky <senozhatsky@chromium.org>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/mm/zsmalloc.rst
 F:	include/linux/zsmalloc.h
@@ -31008,6 +31053,7 @@ M:	Yosry Ahmed <yosry@kernel.org>
 M:	Nhat Pham <nphamcs@gmail.com>
 R:	Chengming Zhou <chengming.zhou@linux.dev>
 L:	linux-mm@kvack.org
+C:	irc://irc.oftc.net/mm
 S:	Maintained
 F:	Documentation/admin-guide/mm/zswap.rst
 F:	include/linux/zswap.h
