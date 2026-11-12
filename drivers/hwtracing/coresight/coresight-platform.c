@@ -718,6 +718,7 @@ static int acpi_coresight_parse_graph(struct device *dev,
 		if (dir == ACPI_CORESIGHT_LINK_MASTER) {
 			new_conn = coresight_add_out_conn(dev, pdata, &conn);
 			if (IS_ERR(new_conn)) {
+				fwnode_handle_put(conn.dest_fwnode);
 				ret = PTR_ERR(new_conn);
 				goto free;
 			}
