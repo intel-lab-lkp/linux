@@ -2733,8 +2733,9 @@ void f2fs_invalidate_blocks(struct f2fs_sb_info *sbi, block_t addr,
 	up_write(&sit_i->sentry_lock);
 }
 
-void f2fs_reserve_device_alias(struct f2fs_sb_info *sbi, block_t addr,
-				unsigned int len)
+/* Mark @len blocks starting at @addr as valid in the SIT. */
+static void __validate_blocks(struct f2fs_sb_info *sbi, block_t addr,
+			      unsigned int len)
 {
 	unsigned int segno = GET_SEGNO(sbi, addr);
 	struct sit_info *sit_i = SIT_I(sbi);
@@ -2777,6 +2778,43 @@ void f2fs_reserve_device_alias(struct f2fs_sb_info *sbi, block_t addr,
 	} while (i <= seg_num);
 
 	up_write(&sit_i->sentry_lock);
+}
+
+void f2fs_reserve_device_alias(struct f2fs_sb_info *sbi, block_t addr,
+			       unsigned int len)
+{
+	__validate_blocks(sbi, addr, len);
+}
+
+/*
+ * Validate again blocks invalidated by an out-of-place update in the current
+ * checkpoint, when rolling the update back. The caller must make sure the
+ * blocks have not been reused since, see f2fs_is_checkpointed_data().
+ */
+void f2fs_revalidate_blocks(struct f2fs_sb_info *sbi, block_t addr,
+			    unsigned int len)
+{
+	if (len == 0)
+		return;
+
+	f2fs_bug_on(sbi, addr == NULL_ADDR);
+	if (addr == NEW_ADDR || addr == COMPRESS_ADDR)
+		return;
+
+	/* Undo the unusable block accounting done on invalidation. */
+	if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED))) {
+		unsigned int i;
+
+		for (i = 0; i < len; i++) {
+			if (f2fs_is_checkpointed_data(sbi, addr + i)) {
+				spin_lock(&sbi->stat_lock);
+				sbi->unusable_block_count--;
+				spin_unlock(&sbi->stat_lock);
+			}
+		}
+	}
+
+	__validate_blocks(sbi, addr, len);
 }
 
 bool f2fs_is_checkpointed_data(struct f2fs_sb_info *sbi, block_t blkaddr)

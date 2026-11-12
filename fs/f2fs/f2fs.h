@@ -941,6 +941,35 @@ enum {
 	FI_MAX,			/* max flag, never be used */
 };
 
+/*
+ * Out-of-place block update done while an O_DIRECT write falls back to
+ * buffered I/O, recorded so that it can be rolled back if the write fails.
+ */
+struct f2fs_dio_opu_entry {
+	struct list_head list;		/* in f2fs_dio_bufio->list */
+	unsigned long long cp_ver;	/* checkpoint version of the update */
+	pgoff_t start_idx;		/* first page index */
+	unsigned int nr_pages;		/* number of pages */
+	unsigned int old_compr_blocks;	/* compressed blocks before update */
+	unsigned int new_compr_blocks;	/* compressed blocks after update */
+	bool failed;			/* write I/O failed */
+	bool superseded;		/* rewritten in place since */
+	block_t *old_blkaddr;		/* block addresses before update */
+	block_t *new_blkaddr;		/* block addresses after update */
+	block_t blkaddr[];		/* storage of old_blkaddr/new_blkaddr */
+};
+
+/* State of an O_DIRECT write falling back to buffered I/O */
+struct f2fs_dio_bufio {
+	struct xarray entries;		/* page index -> latest entry */
+	struct list_head list;		/* all entries, oldest first */
+	atomic_t pending;		/* entries with block update in progress */
+	pgoff_t start;			/* first page index of the write */
+	pgoff_t end;			/* last page index of the write */
+	bool tracking;			/* record new block updates */
+	bool active;			/* record write failures */
+};
+
 struct f2fs_inode_info {
 	struct inode vfs_inode;		/* serve a vfs inode */
 	unsigned long i_flags;		/* keep an inode flags for ioctl */
@@ -1008,6 +1037,9 @@ struct f2fs_inode_info {
 	unsigned char i_compress_flag;		/* compress flag */
 	unsigned int i_cluster_size;		/* cluster size */
 	atomic_t writeback;			/* count # of writeback thread */
+
+	/* allocated by the first O_DIRECT write falling back to buffered I/O */
+	struct f2fs_dio_bufio *dio_bufio;
 
 	unsigned int atomic_write_cnt;
 	loff_t original_i_size;		/* original i_size before atomic write */
@@ -3867,6 +3899,19 @@ static inline int f2fs_has_inline_dentry(struct inode *inode)
 	return is_inode_flag_set(inode, FI_INLINE_DENTRY);
 }
 
+static inline bool f2fs_should_track_dio_opu(struct inode *inode,
+					     pgoff_t start_idx,
+					     unsigned int nr_pages)
+{
+	/* Pairs with smp_store_release() in f2fs_start_dio_bufio(). */
+	struct f2fs_dio_bufio *b = smp_load_acquire(&F2FS_I(inode)->dio_bufio);
+
+	if (likely(!b) || !READ_ONCE(b->tracking))
+		return false;
+	return start_idx + nr_pages - 1 >= READ_ONCE(b->start) &&
+	       start_idx <= READ_ONCE(b->end);
+}
+
 static inline int is_file(struct inode *inode, int type)
 {
 	return F2FS_I(inode)->i_advise & type;
@@ -4258,6 +4303,8 @@ int f2fs_flush_device_cache(struct f2fs_sb_info *sbi);
 void f2fs_destroy_flush_cmd_control(struct f2fs_sb_info *sbi, bool free);
 void f2fs_invalidate_blocks(struct f2fs_sb_info *sbi, block_t addr,
 						unsigned int len);
+void f2fs_revalidate_blocks(struct f2fs_sb_info *sbi, block_t addr,
+			    unsigned int len);
 void f2fs_reserve_device_alias(struct f2fs_sb_info *sbi, block_t addr,
 						unsigned int len);
 bool f2fs_is_checkpointed_data(struct f2fs_sb_info *sbi, block_t blkaddr);
@@ -4472,6 +4519,14 @@ struct folio *f2fs_get_new_data_folio(struct inode *inode,
 			struct f2fs_cached_block *ientry, pgoff_t index, bool new_i_size);
 void f2fs_ffs_mark_subrange_uptodate(struct folio *folio, size_t offset, size_t len);
 int f2fs_do_write_data_page(struct f2fs_io_info *fio);
+struct f2fs_dio_opu_entry *f2fs_start_dio_opu_track(struct inode *inode,
+						    pgoff_t start_idx,
+						    unsigned int nr_pages);
+void f2fs_end_dio_opu_track(struct inode *inode,
+			    struct f2fs_dio_opu_entry *entry,
+			    bool submitted, bool failed);
+void f2fs_mark_dio_opu_failed(struct inode *inode, pgoff_t index);
+void f2fs_mark_dio_opu_superseded(struct inode *inode, pgoff_t index);
 int f2fs_map_blocks(struct inode *inode, struct f2fs_map_blocks *map, int flag);
 int f2fs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 			u64 start, u64 len);
