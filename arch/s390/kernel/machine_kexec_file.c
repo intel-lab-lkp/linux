@@ -282,6 +282,11 @@ void *kexec_file_add_components(struct kimage *image,
 	if (image->type == KEXEC_TYPE_CRASH) {
 		data.parm->oldmem_base = crashk_res.start;
 		data.parm->oldmem_size = crashk_res.end - crashk_res.start + 1;
+		BUILD_BUG_ON(ARRAY_SIZE(data.parm->crashk_cma) < CRASHK_CMA_RANGES_MAX);
+		for (int i = 0; i < crashk_cma_cnt; i++) {
+			data.parm->crashk_cma[i].start = crashk_cma_ranges[i].start;
+			data.parm->crashk_cma[i].size = range_len(&crashk_cma_ranges[i]);
+		}
 	}
 #endif
 

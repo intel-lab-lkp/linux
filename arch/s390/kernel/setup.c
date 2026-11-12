@@ -663,8 +663,11 @@ static void __init reserve_crashkernel(void)
 	 * A kdump kernel is handed the CMA ranges of the crashed kernel
 	 * instead of reserving its own.
 	 */
-	if (!oldmem_data.start)
+	if (!oldmem_data.start) {
 		reserve_crashkernel_cma(cma_size);
+		/* the ranges are handed over in ascending order */
+		sort_range(crashk_cma_ranges, crashk_cma_cnt);
+	}
 #endif
 }
 
