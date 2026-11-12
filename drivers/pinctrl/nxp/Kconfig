@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config PINCTRL_S32CC
 	bool
-	depends on ARCH_S32 && OF
+	depends on ARCH_S32 || COMPILE_TEST
+	depends on OF
 	select GENERIC_PINCTRL_GROUPS
 	select GENERIC_PINMUX_FUNCTIONS
 	select GENERIC_PINCONF
 	select REGMAP_MMIO
 
 config PINCTRL_S32G2
-	depends on ARCH_S32 && OF
 	bool "NXP S32G2 pinctrl driver"
+	depends on ARCH_S32 || COMPILE_TEST
+	depends on OF
+	default ARCH_S32
 	select PINCTRL_S32CC
 	help
-	  Say Y here to enable the pinctrl driver for NXP S32G2 family SoCs
+	  Enable the SIUL2 pin controller driver for NXP S32G2 family SoCs.
+
+	  This controller provides the pin muxing and configuration needed by
+	  peripherals on the S32G274A-EVB, S32G274A-RDB2 and S32G399A-RDB3
+	  boards, which cannot reach rootfs without it. It is therefore
+	  enabled by default on ARCH_S32.
