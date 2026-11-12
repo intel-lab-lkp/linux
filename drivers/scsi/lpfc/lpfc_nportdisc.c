@@ -49,14 +49,14 @@
 
 /* Called to clear RSCN discovery flags when driver is unloading. */
 static bool
-lpfc_check_unload_and_clr_rscn(unsigned long *fc_flag)
+lpfc_check_unload_and_clr_rscn(struct lpfc_vport *vport)
 {
 	/* If unloading, then clear the FC_RSCN_DEFERRED flag */
-	if (test_bit(FC_UNLOADING, fc_flag)) {
-		clear_bit(FC_RSCN_DEFERRED, fc_flag);
+	if (test_bit(FC_UNLOADING, &vport->load_flag)) {
+		clear_bit(FC_RSCN_DEFERRED, &vport->fc_flag);
 		return false;
 	}
-	return test_bit(FC_RSCN_DEFERRED, fc_flag);
+	return test_bit(FC_RSCN_DEFERRED, &vport->fc_flag);
 }
 
 /* Called to verify a rcv'ed ADISC was intended for us. */
@@ -1619,7 +1619,7 @@ lpfc_device_recov_plogi_issue(struct lpfc_vport *vport,
 	struct lpfc_hba  *phba = vport->phba;
 
 	/* Don't do anything that disrupts the RSCN unless lpfc is unloading. */
-	if (lpfc_check_unload_and_clr_rscn(&vport->fc_flag))
+	if (lpfc_check_unload_and_clr_rscn(vport))
 		return ndlp->nlp_state;
 
 	/* software abort outstanding PLOGI */
@@ -1794,7 +1794,7 @@ lpfc_device_recov_adisc_issue(struct lpfc_vport *vport,
 	struct lpfc_hba  *phba = vport->phba;
 
 	/* Don't do anything that disrupts the RSCN unless lpfc is unloading. */
-	if (lpfc_check_unload_and_clr_rscn(&vport->fc_flag))
+	if (lpfc_check_unload_and_clr_rscn(vport))
 		return ndlp->nlp_state;
 
 	/* software abort outstanding ADISC */
@@ -2055,7 +2055,7 @@ lpfc_device_recov_reglogin_issue(struct lpfc_vport *vport,
 				 uint32_t evt)
 {
 	/* Don't do anything that disrupts the RSCN unless lpfc is unloading. */
-	if (lpfc_check_unload_and_clr_rscn(&vport->fc_flag))
+	if (lpfc_check_unload_and_clr_rscn(vport))
 		return ndlp->nlp_state;
 
 	ndlp->nlp_prev_state = NLP_STE_REG_LOGIN_ISSUE;
@@ -2366,7 +2366,7 @@ lpfc_device_recov_prli_issue(struct lpfc_vport *vport,
 	struct lpfc_hba  *phba = vport->phba;
 
 	/* Don't do anything that disrupts the RSCN unless lpfc is unloading. */
-	if (lpfc_check_unload_and_clr_rscn(&vport->fc_flag))
+	if (lpfc_check_unload_and_clr_rscn(vport))
 		return ndlp->nlp_state;
 
 	/* software abort outstanding PRLI */
@@ -2902,7 +2902,7 @@ lpfc_device_recov_npr_node(struct lpfc_vport *vport, struct lpfc_nodelist *ndlp,
 			   void *arg, uint32_t evt)
 {
 	/* Don't do anything that disrupts the RSCN unless lpfc is unloading. */
-	if (lpfc_check_unload_and_clr_rscn(&vport->fc_flag))
+	if (lpfc_check_unload_and_clr_rscn(vport))
 		return ndlp->nlp_state;
 
 	lpfc_cancel_retry_delay_tmo(vport, ndlp);
