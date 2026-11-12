@@ -5644,23 +5644,30 @@ static const struct iomap_dio_ops f2fs_iomap_dio_write_ops = {
 };
 
 /*
- * Write back and drop the page cache of a buffered fallback of an O_DIRECT
- * write.  Writing a part of a compressed cluster dirties the whole cluster,
- * so extend the range to cluster boundaries for compressed files.
+ * Writing a part of a compressed cluster dirties the whole cluster, so the
+ * page cache of a buffered fallback of an O_DIRECT write must be handled in
+ * whole clusters for compressed files.
  */
+static void f2fs_dio_bufio_range(struct inode *inode, loff_t *start_pos,
+				 loff_t *end_pos)
+{
+	loff_t cluster_bytes;
+
+	if (!f2fs_compressed_file(inode))
+		return;
+
+	cluster_bytes = (loff_t)F2FS_I(inode)->i_cluster_size << PAGE_SHIFT;
+	*start_pos = round_down(*start_pos, cluster_bytes);
+	*end_pos = round_up(*end_pos + 1, cluster_bytes) - 1;
+}
+
+/* Write back and drop the page cache of a buffered fallback of O_DIRECT. */
 static int f2fs_flush_buffered_write(struct address_space *mapping,
 				     loff_t start_pos, loff_t end_pos)
 {
-	struct inode *inode = mapping->host;
 	int ret;
 
-	if (f2fs_compressed_file(inode)) {
-		loff_t cluster_bytes =
-			(loff_t)F2FS_I(inode)->i_cluster_size << PAGE_SHIFT;
-
-		start_pos = round_down(start_pos, cluster_bytes);
-		end_pos = round_up(end_pos + 1, cluster_bytes) - 1;
-	}
+	f2fs_dio_bufio_range(mapping->host, &start_pos, &end_pos);
 
 	ret = filemap_write_and_wait_range(mapping, start_pos, end_pos);
 	if (ret < 0)
@@ -5669,6 +5676,234 @@ static int f2fs_flush_buffered_write(struct address_space *mapping,
 				 start_pos >> PAGE_SHIFT,
 				 end_pos >> PAGE_SHIFT);
 	return 0;
+}
+
+/*
+ * Start tracking out-of-place block updates of the buffered fallback of an
+ * O_DIRECT write of @count bytes at @pos. Called with the inode lock held.
+ */
+static void f2fs_start_dio_bufio(struct inode *inode, loff_t pos, size_t count)
+{
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_dio_bufio *b = fi->dio_bufio;
+	loff_t start_pos = pos, end_pos = pos + count - 1;
+	unsigned long flags;
+
+	if (!count)
+		return;
+
+	if (!b) {
+		b = kzalloc_obj(*b, GFP_NOFS | __GFP_NOFAIL);
+		xa_init_flags(&b->entries, XA_FLAGS_LOCK_IRQ);
+		INIT_LIST_HEAD(&b->list);
+		atomic_set(&b->pending, 0);
+		/* Pairs with smp_load_acquire() in the writeback paths. */
+		smp_store_release(&fi->dio_bufio, b);
+	}
+
+	f2fs_dio_bufio_range(inode, &start_pos, &end_pos);
+
+	xa_lock_irqsave(&b->entries, flags);
+	WRITE_ONCE(b->start, start_pos >> PAGE_SHIFT);
+	WRITE_ONCE(b->end, end_pos >> PAGE_SHIFT);
+	WRITE_ONCE(b->active, true);
+	WRITE_ONCE(b->tracking, true);
+	xa_unlock_irqrestore(&b->entries, flags);
+}
+
+/* Roll back the out-of-place update of @entry, whose write failed. */
+static void f2fs_rollback_dio_opu_entry(struct inode *inode,
+					struct f2fs_dio_opu_entry *entry)
+{
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+	struct dnode_of_data dn;
+	bool can_revalidate;
+	unsigned int i;
+	int err;
+
+	set_new_dnode(&dn, inode, NULL, NULL, 0);
+	err = f2fs_get_dnode_of_data(&dn, entry->start_idx, LOOKUP_NODE);
+	if (err == -ENOENT)	/* truncated, nothing to roll back */
+		return;
+	if (err) {
+		f2fs_warn_ratelimited(sbi,
+				      "%s: failed to roll back write, ino:%llu, index:%lu, err:%d",
+				      __func__, inode->i_ino, entry->start_idx,
+				      err);
+		set_sbi_flag(sbi, SBI_NEED_FSCK);
+		return;
+	}
+
+	/* Leave the blocks alone if they were updated again since. */
+	for (i = 0; i < entry->nr_pages; i++) {
+		if (data_blkaddr(dn.inode, dn.node_entry,
+				 dn.ofs_in_node + i) != entry->new_blkaddr[i])
+			goto put_dnode;
+	}
+
+	/*
+	 * The update invalidated the old blocks. They can be validated again
+	 * only if they can't have been reused since: no checkpoint was done,
+	 * and they are valid in the last checkpoint (otherwise SSR may reuse
+	 * them, e.g. with checkpoint=disable). If they can't, reset the
+	 * blocks to NEW_ADDR, which reads as zeroes, so the failed write at
+	 * least doesn't expose stale data.
+	 */
+	can_revalidate = cur_cp_version(F2FS_CKPT(sbi)) == entry->cp_ver;
+	for (i = 0; can_revalidate && i < entry->nr_pages; i++) {
+		if (!f2fs_is_checkpointed_data(sbi, entry->old_blkaddr[i]))
+			can_revalidate = false;
+	}
+
+	for (i = 0; i < entry->nr_pages; i++, dn.ofs_in_node++) {
+		block_t old_blk = entry->old_blkaddr[i];
+		block_t new_blk = entry->new_blkaddr[i];
+
+		if (can_revalidate) {
+			f2fs_update_data_blkaddr(&dn, old_blk);
+			if (new_blk == old_blk)
+				continue;
+			if (__is_valid_data_blkaddr(new_blk))
+				f2fs_invalidate_blocks(sbi, new_blk, 1);
+			if (__is_valid_data_blkaddr(old_blk))
+				f2fs_revalidate_blocks(sbi, old_blk, 1);
+		} else {
+			if (__is_valid_data_blkaddr(new_blk))
+				f2fs_invalidate_blocks(sbi, new_blk, 1);
+			f2fs_update_data_blkaddr(&dn, NEW_ADDR);
+		}
+	}
+
+	if (entry->new_compr_blocks)
+		f2fs_i_compr_blocks_update(inode, entry->new_compr_blocks - 1,
+					   false);
+	if (can_revalidate && entry->old_compr_blocks)
+		f2fs_i_compr_blocks_update(inode, entry->old_compr_blocks - 1,
+					   true);
+put_dnode:
+	f2fs_put_dnode(&dn);
+}
+
+/*
+ * Finish the buffered fallback of an O_DIRECT write started by
+ * f2fs_start_dio_bufio(). @len bytes were written at @start_pos to the page
+ * cache, and @err is the result of writing them back. Failed block updates
+ * in the range are rolled back. If the write failed, its page cache is
+ * dropped and i_size is restored. Returns @err, or -EIO if a block update of
+ * the written bytes failed.
+ */
+static int f2fs_finish_dio_bufio(struct inode *inode, loff_t start_pos,
+				 loff_t len, loff_t orig_i_size,
+				 bool keep_isize, int err)
+{
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+	struct address_space *mapping = inode->i_mapping;
+	struct f2fs_dio_bufio *b = fi->dio_bufio;
+	struct f2fs_dio_opu_entry *entry, *tmp;
+	LIST_HEAD(entries);
+	unsigned long flags;
+	loff_t end_pos = start_pos + len - 1;
+	pgoff_t first, last;
+	bool failed = false;
+
+	if (!b || !b->active)
+		return err;
+
+	/* Stop tracking new block updates, ... */
+	xa_lock_irqsave(&b->entries, flags);
+	WRITE_ONCE(b->tracking, false);
+	xa_unlock_irqrestore(&b->entries, flags);
+
+	/* ... wait for the tracked ones to finish updating the dnode, ... */
+	wait_var_event(&b->pending, !atomic_read_acquire(&b->pending));
+
+	/*
+	 * ... and for their I/O to complete, so that failures are recorded.
+	 * Leave errors in the mapping for others to see.
+	 */
+	filemap_fdatawait_range_keep_errors(mapping,
+					    (loff_t)b->start << PAGE_SHIFT,
+					    (loff_t)b->end << PAGE_SHIFT |
+					    (PAGE_SIZE - 1));
+
+	xa_lock_irqsave(&b->entries, flags);
+	WRITE_ONCE(b->active, false);
+	list_splice_init(&b->list, &entries);
+	xa_unlock_irqrestore(&b->entries, flags);
+
+	/*
+	 * Remove the entries from the xarray one by one rather than with
+	 * xa_destroy(), which would also drop slots just reserved by a writer
+	 * of the next fallback.
+	 */
+	f2fs_dio_bufio_range(inode, &start_pos, &end_pos);
+	first = start_pos >> PAGE_SHIFT;
+	last = end_pos >> PAGE_SHIFT;
+	list_for_each_entry(entry, &entries, list) {
+		unsigned int i;
+
+		for (i = 0; i < entry->nr_pages; i++)
+			xa_cmpxchg_irq(&b->entries, entry->start_idx + i,
+				       entry, NULL, 0);
+		if (entry->failed && !entry->superseded) {
+			/* Only failures of the written bytes fail the write. */
+			if (len > 0 && entry->start_idx <= last &&
+			    entry->start_idx + entry->nr_pages - 1 >= first &&
+			    !err)
+				err = -EIO;
+			failed = true;
+		}
+	}
+
+	if (failed || (err && len > 0)) {
+		f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
+		filemap_invalidate_lock(mapping);
+
+		if (failed) {
+			struct f2fs_lock_context lc;
+
+			f2fs_lock_op(sbi, &lc);
+			list_for_each_entry_reverse(entry, &entries, list) {
+				if (entry->failed && !entry->superseded)
+					f2fs_rollback_dio_opu_entry(inode,
+								    entry);
+			}
+			f2fs_unlock_op(sbi, &lc);
+
+			/* Cached data no longer matches the blocks on disk. */
+			list_for_each_entry(entry, &entries, list) {
+				pgoff_t idx = entry->start_idx;
+				pgoff_t end = idx + entry->nr_pages - 1;
+
+				if (!entry->failed || entry->superseded)
+					continue;
+				invalidate_inode_pages2_range(mapping, idx,
+							      end);
+			}
+		}
+
+		/* Drop the page cache of the failed write, as for O_DIRECT. */
+		if (err && len > 0)
+			invalidate_inode_pages2_range(mapping, first, last);
+
+		if (err && i_size_read(inode) > orig_i_size) {
+			truncate_pagecache(inode, orig_i_size);
+			f2fs_i_size_write(inode, orig_i_size);
+			if (!keep_isize)
+				f2fs_truncate_blocks(inode, orig_i_size, true);
+		}
+
+		filemap_invalidate_unlock(mapping);
+		f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+	}
+
+	list_for_each_entry_safe(entry, tmp, &entries, list) {
+		list_del(&entry->list);
+		kfree(entry);
+	}
+
+	return err;
 }
 
 static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
@@ -5755,6 +5990,9 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		ssize_t ret2;
 		loff_t bufio_start_pos = iocb->ki_pos;
 
+		loff_t bufio_orig_size = i_size_read(inode);
+		bool keep_isize = file_keep_isize(inode);
+
 		/* A buffered write can block, so don't fall back for NOWAIT. */
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			if (!ret)
@@ -5766,16 +6004,22 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		 * The direct write was partial, so we need to fall back to a
 		 * buffered write for the remainder.
 		 */
-
+		f2fs_start_dio_bufio(inode, bufio_start_pos,
+				     iov_iter_count(from));
 		ret2 = f2fs_buffered_write_iter(iocb, from);
 		if (iov_iter_count(from))
 			f2fs_write_failed(inode, iocb->ki_pos);
 		/*
 		 * Return the number of bytes written by direct I/O, or the
 		 * error if there were none, same as direct_write_fallback().
+		 * Failures of other writes in the range are rolled back, but
+		 * not reported here.
 		 */
-		if (ret2 < 0) {
-			if (!ret)
+		if (ret2 <= 0) {
+			f2fs_finish_dio_bufio(inode, bufio_start_pos, 0,
+					      bufio_orig_size, keep_isize,
+					      ret2);
+			if (ret2 < 0 && !ret)
 				ret = ret2;
 			goto out;
 		}
@@ -5791,6 +6035,9 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 			err = f2fs_flush_buffered_write(file->f_mapping,
 							bufio_start_pos,
 							bufio_end_pos);
+			err = f2fs_finish_dio_bufio(inode, bufio_start_pos,
+						    ret2, bufio_orig_size,
+						    keep_isize, err);
 			if (err) {
 				/* We don't know how much of it was written. */
 				iocb->ki_pos = bufio_start_pos;
@@ -5868,9 +6115,19 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (preallocated < 0) {
 		ret = preallocated;
 	} else {
+		/* Buffered write fails right away for NOWAIT. */
+		bool forced_bufio = !dio && (iocb->ki_flags & IOCB_DIRECT) &&
+				    !(iocb->ki_flags & IOCB_NOWAIT);
+		loff_t orig_i_size = i_size_read(inode);
+		bool keep_isize = file_keep_isize(inode);
+
 		if (trace_f2fs_datawrite_start_enabled())
 			f2fs_trace_rw_file_path(iocb->ki_filp, iocb->ki_pos,
 						orig_count, WRITE);
+
+		if (forced_bufio)
+			f2fs_start_dio_bufio(inode, bufio_start_pos,
+					     iov_iter_count(from));
 
 		/* Do the actual write. */
 		ret = dio ?
@@ -5883,13 +6140,22 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		 * If buffered IO was forced, flush and drop the data from
 		 * the page cache to preserve O_DIRECT semantics.
 		 */
-		if (ret > 0 && !dio && (iocb->ki_flags & IOCB_DIRECT)) {
-			int err;
+		if (forced_bufio) {
+			struct address_space *mapping = iocb->ki_filp->f_mapping;
+			int err = 0;
 
-			err = f2fs_flush_buffered_write(iocb->ki_filp->f_mapping,
-							bufio_start_pos,
-							bufio_start_pos + ret - 1);
-			if (err) {
+			if (ret > 0) {
+				loff_t bufio_end_pos = bufio_start_pos + ret - 1;
+
+				err = f2fs_flush_buffered_write(mapping,
+								bufio_start_pos,
+								bufio_end_pos);
+			}
+			err = f2fs_finish_dio_bufio(inode, bufio_start_pos,
+						    ret > 0 ? ret : 0,
+						    orig_i_size, keep_isize,
+						    ret < 0 ? ret : err);
+			if (ret > 0 && err) {
 				iocb->ki_pos = bufio_start_pos;
 				ret = err;
 			}

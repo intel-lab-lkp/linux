@@ -410,6 +410,149 @@ release:
 	if (folio_test_writeback(folio))
 		folio_end_writeback(folio);
 }
+
+/*
+ * Out-of-place updates done while an O_DIRECT write falls back to buffered
+ * I/O are tracked, so that they can be rolled back by f2fs_finish_dio_bufio()
+ * if the write fails. Otherwise the dnode would keep pointing to new blocks
+ * that were never written and expose their old contents.
+ */
+struct f2fs_dio_opu_entry *f2fs_start_dio_opu_track(struct inode *inode,
+						    pgoff_t start_idx,
+						    unsigned int nr_pages)
+{
+	/* Pairs with smp_store_release() in f2fs_start_dio_bufio(). */
+	struct f2fs_dio_bufio *b = smp_load_acquire(&F2FS_I(inode)->dio_bufio);
+	struct f2fs_dio_opu_entry *entry;
+	unsigned long flags;
+	unsigned int i;
+
+	if (!b)
+		return NULL;
+
+	/* Failing here would fail writeback, so don't. */
+	entry = kzalloc(struct_size(entry, blkaddr, 2 * nr_pages),
+			GFP_NOFS | __GFP_NOFAIL);
+	entry->old_blkaddr = entry->blkaddr;
+	entry->new_blkaddr = entry->blkaddr + nr_pages;
+	entry->start_idx = start_idx;
+	entry->nr_pages = nr_pages;
+	/* The caller holds f2fs_lock_op(), so this can't change under us. */
+	entry->cp_ver = cur_cp_version(F2FS_CKPT(F2FS_I_SB(inode)));
+
+	/* Reserve the slots, so that storing the entry below won't allocate. */
+	for (i = 0; i < nr_pages; i++)
+		if (xa_reserve_irq(&b->entries, start_idx + i,
+				   GFP_NOFS | __GFP_NOFAIL))
+			break;
+
+	xa_lock_irqsave(&b->entries, flags);
+	if (unlikely(i < nr_pages) || !b->tracking ||
+	    start_idx + nr_pages - 1 < b->start || start_idx > b->end) {
+		for (i = 0; i < nr_pages; i++)
+			__xa_cmpxchg(&b->entries, start_idx + i,
+				     XA_ZERO_ENTRY, NULL, 0);
+		xa_unlock_irqrestore(&b->entries, flags);
+		kfree(entry);
+		return NULL;
+	}
+	for (i = 0; i < nr_pages; i++) {
+		void *old = __xa_store(&b->entries, start_idx + i, entry,
+				       GFP_ATOMIC);
+
+		/* The slots are reserved, so this can't fail. */
+		if (WARN_ON_ONCE(xa_is_err(old)))
+			break;
+	}
+	if (unlikely(i < nr_pages)) {
+		while (i--)
+			__xa_cmpxchg(&b->entries, start_idx + i, entry, NULL, 0);
+		for (i = 0; i < nr_pages; i++)
+			__xa_cmpxchg(&b->entries, start_idx + i,
+				     XA_ZERO_ENTRY, NULL, 0);
+		xa_unlock_irqrestore(&b->entries, flags);
+		kfree(entry);
+		return NULL;
+	}
+	list_add_tail(&entry->list, &b->list);
+	atomic_inc(&b->pending);
+	xa_unlock_irqrestore(&b->entries, flags);
+
+	return entry;
+}
+
+/*
+ * Called after the block addresses of @entry were updated. If the folios were
+ * not submitted, the dnode was not changed and the entry is dropped.
+ */
+void f2fs_end_dio_opu_track(struct inode *inode,
+			    struct f2fs_dio_opu_entry *entry,
+			    bool submitted, bool failed)
+{
+	struct f2fs_dio_bufio *b = F2FS_I(inode)->dio_bufio;
+	unsigned long flags;
+	unsigned int i;
+
+	xa_lock_irqsave(&b->entries, flags);
+	if (unlikely(!submitted)) {
+		for (i = 0; i < entry->nr_pages; i++)
+			__xa_cmpxchg(&b->entries, entry->start_idx + i,
+				     entry, NULL, 0);
+		list_del(&entry->list);
+	} else if (unlikely(failed)) {
+		entry->failed = true;
+	}
+	xa_unlock_irqrestore(&b->entries, flags);
+
+	if (unlikely(!submitted))
+		kfree(entry);
+
+	/* Pairs with wait_var_event() in f2fs_finish_dio_bufio(). */
+	if (atomic_dec_and_test(&b->pending))
+		wake_up_var(&b->pending);
+}
+
+static void f2fs_mark_dio_opu(struct inode *inode, pgoff_t index,
+			      bool failed)
+{
+	struct f2fs_dio_bufio *b;
+	struct f2fs_dio_opu_entry *entry;
+	unsigned long flags;
+
+	if (!inode)
+		return;
+
+	/* Pairs with smp_store_release() in f2fs_start_dio_bufio(). */
+	b = smp_load_acquire(&F2FS_I(inode)->dio_bufio);
+	if (likely(!b) || !READ_ONCE(b->active))
+		return;
+
+	xa_lock_irqsave(&b->entries, flags);
+	if (b->active) {
+		entry = xa_load(&b->entries, index);
+		if (entry && failed)
+			entry->failed = true;
+		else if (entry)
+			entry->superseded = true;
+	}
+	xa_unlock_irqrestore(&b->entries, flags);
+}
+
+/* Called on write I/O failure of the folio at @index, may run in IRQ context. */
+void f2fs_mark_dio_opu_failed(struct inode *inode, pgoff_t index)
+{
+	f2fs_mark_dio_opu(inode, index, true);
+}
+
+/*
+ * Called before the folio at @index is rewritten in place: the block now holds
+ * newer data, so a failed out-of-place update to it must not be rolled back.
+ */
+void f2fs_mark_dio_opu_superseded(struct inode *inode, pgoff_t index)
+{
+	f2fs_mark_dio_opu(inode, index, false);
+}
+
 static void f2fs_write_end_bio(struct bio *bio)
 {
 	struct f2fs_sb_info *sbi = bio->bi_private;
@@ -439,7 +582,13 @@ static void f2fs_write_end_bio(struct bio *bio)
 		type = WB_DATA_TYPE(folio, false);
 
 		if (unlikely(bio->bi_status != BLK_STS_OK)) {
+			pgoff_t idx = folio->index + (fi.offset >> PAGE_SHIFT);
+			unsigned int j;
+
 			mapping_set_error(folio->mapping, -EIO);
+			for (j = 0; j < npages; j++)
+				f2fs_mark_dio_opu_failed(folio->mapping->host,
+							 idx + j);
 			if (type == F2FS_WB_CP_DATA) {
 				f2fs_stop_checkpoint(sbi, true,
 						STOP_CP_REASON_WRITE_FAIL);
@@ -3756,6 +3905,7 @@ int f2fs_do_write_data_page(struct f2fs_io_info *fio)
 	struct node_info ni;
 	struct f2fs_lock_context lc;
 	struct f2fs_folio_state *ffs;
+	struct f2fs_dio_opu_entry *opu_entry = NULL;
 	bool ipu_force = false;
 	bool atomic_commit;
 	bool pending_added = false;
@@ -3824,6 +3974,7 @@ got_it:
 	if (ipu_force ||
 		(__is_valid_data_blkaddr(fio->old_blkaddr) &&
 					need_inplace_update(fio))) {
+		f2fs_mark_dio_opu_superseded(inode, F2FS_FIO_LBLK(fio));
 		__folio_start_writeback(folio, folio_test_dirty(folio));
 		f2fs_put_dnode(&dn);
 		if (fio->need_lock == LOCK_REQ)
@@ -3851,6 +4002,14 @@ got_it:
 
 	fio->version = ni.version;
 
+	if (!atomic_commit && !fio->compr_blocks &&
+	    unlikely(f2fs_should_track_dio_opu(inode, F2FS_FIO_LBLK(fio), 1))) {
+		opu_entry = f2fs_start_dio_opu_track(inode, F2FS_FIO_LBLK(fio),
+						     1);
+		if (opu_entry)
+			opu_entry->old_blkaddr[0] = fio->old_blkaddr;
+	}
+
 	__folio_start_writeback(folio, folio_test_dirty(folio));
 	if (f2fs_folio_has_ffs(folio)) {
 		ffs = (struct f2fs_folio_state *)folio->private;
@@ -3863,6 +4022,10 @@ got_it:
 
 	/* LFS mode write path */
 	f2fs_outplace_write_data(&dn, fio);
+	if (unlikely(opu_entry)) {
+		opu_entry->new_blkaddr[0] = fio->new_blkaddr;
+		f2fs_end_dio_opu_track(inode, opu_entry, fio->submitted, false);
+	}
 	trace_f2fs_do_write_data_page(folio, OPU);
 	/*
 	 * The outplace write path failed to submit this block.
