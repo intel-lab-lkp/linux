@@ -903,6 +903,7 @@ EXPORT_SYMBOL_NS_GPL(i2c_atr_add_adapter, "I2C_ATR");
 
 void i2c_atr_del_adapter(struct i2c_atr *atr, u32 chan_id)
 {
+	struct i2c_atr_alias_pair *c2a, *tmp;
 	char symlink_name[ATR_MAX_SYMLINK_LEN];
 	struct i2c_adapter *adap;
 	struct i2c_atr_chan *chan;
@@ -924,6 +925,9 @@ void i2c_atr_del_adapter(struct i2c_atr *atr, u32 chan_id)
 	sysfs_remove_link(&chan->adap.dev.kobj, "atr_device");
 
 	i2c_del_adapter(adap);
+
+	list_for_each_entry_safe(c2a, tmp, &chan->alias_pairs, node)
+		i2c_atr_detach_addr(adap, c2a->addr);
 
 	if (!chan->alias_pool->shared)
 		i2c_atr_free_alias_pool(chan->alias_pool);
