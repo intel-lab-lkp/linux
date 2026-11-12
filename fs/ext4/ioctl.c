@@ -1374,7 +1374,8 @@ static void ext4_sb_setparams(struct ext4_sb_info *sbi,
 		es->s_encoding = cpu_to_le16(params->encoding);
 	if (params->set_flags & EXT4_TUNE_FL_ENCODING_FLAGS)
 		es->s_encoding_flags = cpu_to_le16(params->encoding_flags);
-	strscpy_pad(es->s_mount_opts, params->mount_opts);
+	if (params->set_flags & EXT4_TUNE_FL_MOUNT_OPTS)
+		strscpy_pad(es->s_mount_opts, params->mount_opts);
 	if (params->set_flags & EXT4_TUNE_FL_EDIT_FEATURES) {
 		es->s_feature_compat |=
 			cpu_to_le32(params->set_feature_compat_mask);
@@ -1406,7 +1407,8 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 	struct ext4_super_block *es = sbi->s_es;
 	int enabling_casefold = 0;
 
-	if (strnlen(params->mount_opts, sizeof(params->mount_opts)) ==
+	if ((params->set_flags & EXT4_TUNE_FL_MOUNT_OPTS) &&
+	    strnlen(params->mount_opts, sizeof(params->mount_opts)) ==
 	    sizeof(params->mount_opts))
 		return -E2BIG;
 
