@@ -9,6 +9,7 @@
 
 #include <linux/acpi.h>
 #include <linux/bits.h>
+#include <linux/devm-helpers.h>
 #include <linux/dmi.h>
 #include <linux/err.h>
 #include <linux/hwmon.h>
@@ -19,6 +20,7 @@
 #include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/sysfs.h>
+#include <linux/workqueue.h>
 #include <acpi/battery.h>
 
 #define AYANEO_PWM_ENABLE_REG	 0x4A
@@ -43,6 +45,13 @@
 #define AYANEO_MODULE_RIGHT	BIT(1)
 #define AYANEO_MODULE_MASK	(AYANEO_MODULE_LEFT | AYANEO_MODULE_RIGHT)
 
+/*
+ * The EC raises no event when a module is attached or removed, so the
+ * module register is polled, and only while controller power is off.
+ */
+#define AYANEO_MODULE_POLL_MS	500
+#define AYANEO_MODULE_SETTLE	3	/* polls with both attached before power on */
+
 struct ayaneo_ec_quirk {
 	bool has_fan_control;
 	bool has_charge_control;
@@ -58,6 +67,12 @@ struct ayaneo_ec_platform_data {
 	struct mutex hwmon_lock;
 	bool restore_charge_limit;
 	bool restore_pwm;
+
+	/* Turns controller power back on once the modules are refitted */
+	struct delayed_work module_work;
+	bool module_removed;
+	unsigned int module_settle;
+	u8 module_state;
 };
 
 static const struct ayaneo_ec_quirk quirk_fan = {
@@ -395,11 +410,69 @@ static int ayaneo_remove_battery(struct power_supply *battery,
 	return 0;
 }
 
+static void ayaneo_module_watch(struct ayaneo_ec_platform_data *data)
+{
+	data->module_removed = false;
+	data->module_settle = 0;
+	data->module_state = AYANEO_MODULE_MASK;
+	queue_delayed_work(system_freezable_wq, &data->module_work,
+			   msecs_to_jiffies(AYANEO_MODULE_POLL_MS));
+}
+
+/*
+ * While controller power is off, wait for a module to be taken out and
+ * for both modules to be attached again, then turn the power back on.
+ * This mirrors the vendor's Windows software and means a refitted
+ * controller works even when no userspace program is watching. Power
+ * turned off with both modules left in place stays off.
+ */
+static void ayaneo_module_work(struct work_struct *work)
+{
+	struct ayaneo_ec_platform_data *data =
+		container_of(to_delayed_work(work), struct ayaneo_ec_platform_data,
+			     module_work);
+	struct kobject *kobj = &data->pdev->dev.kobj;
+	u8 power, modules;
+
+	if (ec_read(AYANEO_POWER_REG, &power) ||
+	    ec_read(AYANEO_MODULE_REG, &modules))
+		goto again;
+
+	/* Turned back on elsewhere, e.g. by userspace */
+	if (power == AYANEO_POWER_ON)
+		return;
+
+	modules = ~modules & AYANEO_MODULE_MASK;
+	if (modules != data->module_state) {
+		data->module_state = modules;
+		sysfs_notify(kobj, NULL, "controller_modules");
+	}
+
+	if (modules != AYANEO_MODULE_MASK) {
+		data->module_removed = true;
+		data->module_settle = 0;
+		goto again;
+	}
+
+	if (!data->module_removed || ++data->module_settle < AYANEO_MODULE_SETTLE)
+		goto again;
+
+	if (!ec_write(AYANEO_POWER_REG, AYANEO_POWER_ON)) {
+		sysfs_notify(kobj, NULL, "controller_power");
+		return;
+	}
+
+again:
+	queue_delayed_work(system_freezable_wq, &data->module_work,
+			   msecs_to_jiffies(AYANEO_MODULE_POLL_MS));
+}
+
 static ssize_t controller_power_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf,
 				      size_t count)
 {
+	struct ayaneo_ec_platform_data *data = dev_get_drvdata(dev);
 	bool value;
 	int ret;
 
@@ -407,9 +480,14 @@ static ssize_t controller_power_store(struct device *dev,
 	if (ret)
 		return ret;
 
+	cancel_delayed_work_sync(&data->module_work);
+
 	ret = ec_write(AYANEO_POWER_REG, value ? AYANEO_POWER_ON : AYANEO_POWER_OFF);
 	if (ret)
 		return ret;
+
+	if (!value)
+		ayaneo_module_watch(data);
 
 	return count;
 }
@@ -516,6 +594,18 @@ static int ayaneo_ec_probe(struct platform_device *pdev)
 			"ayaneo_ec", data, &ayaneo_ec_chip_info, NULL);
 		if (IS_ERR(hwdev))
 			return PTR_ERR(hwdev);
+	}
+
+	if (data->quirks->has_magic_modules) {
+		u8 power;
+
+		ret = devm_delayed_work_autocancel(&pdev->dev, &data->module_work,
+						   ayaneo_module_work);
+		if (ret)
+			return ret;
+
+		if (!ec_read(AYANEO_POWER_REG, &power) && power == AYANEO_POWER_OFF)
+			ayaneo_module_watch(data);
 	}
 
 	if (data->quirks->has_charge_control) {
