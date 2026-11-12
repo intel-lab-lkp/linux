@@ -141,9 +141,10 @@ static unsigned long string_to_frequency(const char *str)
 	}
 }
 
-static int do_new_policy(unsigned int cpu, struct cpufreq_policy *new_pol)
+static int do_new_policy(unsigned int cpu, const struct cpufreq_policy *new_pol)
 {
 	struct cpufreq_policy *cur_pol = cpufreq_get_policy(cpu);
+	struct cpufreq_policy pol = *new_pol;
 	int ret;
 
 	if (!cur_pol) {
@@ -151,16 +152,16 @@ static int do_new_policy(unsigned int cpu, struct cpufreq_policy *new_pol)
 		return -EINVAL;
 	}
 
-	if (!new_pol->min)
-		new_pol->min = cur_pol->min;
+	if (!pol.min)
+		pol.min = cur_pol->min;
 
-	if (!new_pol->max)
-		new_pol->max = cur_pol->max;
+	if (!pol.max)
+		pol.max = cur_pol->max;
 
-	if (!new_pol->governor)
-		new_pol->governor = cur_pol->governor;
+	if (!pol.governor)
+		pol.governor = cur_pol->governor;
 
-	ret = cpufreq_set_policy(cpu, new_pol);
+	ret = cpufreq_set_policy(cpu, &pol);
 
 	cpufreq_put_policy(cur_pol);
 
