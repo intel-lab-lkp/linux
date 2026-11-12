@@ -688,6 +688,25 @@ static void rt2x00lib_rxdone_check_ps(struct rt2x00_dev *rt2x00dev,
 		queue_work(rt2x00dev->workqueue, &rt2x00dev->sleep_work);
 }
 
+static void rt2x00lib_rxdone_freq_offset(struct rt2x00_dev *rt2x00dev,
+					 struct sk_buff *skb,
+					 struct rxdone_entry_desc *rxdesc)
+{
+	struct ieee80211_hdr *hdr = (void *)skb->data;
+	struct link *link = &rt2x00dev->link;
+
+	if (!(rxdesc->dev_flags & RXDONE_FREQ_OFFSET) ||
+	    !(rxdesc->dev_flags & RXDONE_MY_BSS) ||
+	    (rxdesc->flags & RX_FLAG_FAILED_FCS_CRC) ||
+	    !ieee80211_is_beacon(hdr->frame_control))
+		return;
+
+	spin_lock_bh(&link->bcn_lock);
+	link->bcn_freq_offset = rxdesc->freq_offset;
+	link->bcn_rate_mode = rxdesc->rate_mode;
+	spin_unlock_bh(&link->bcn_lock);
+}
+
 static int rt2x00lib_rxdone_read_signal(struct rt2x00_dev *rt2x00dev,
 					struct rxdone_entry_desc *rxdesc)
 {
@@ -824,6 +843,11 @@ void rt2x00lib_rxdone(struct queue_entry *entry, gfp_t gfp)
 	 * we've send out.
 	 */
 	rt2x00lib_rxdone_check_ba(rt2x00dev, entry->skb, &rxdesc);
+
+	/*
+	 * Store frequency offset of the beacons for frequency calibration.
+	 */
+	rt2x00lib_rxdone_freq_offset(rt2x00dev, entry->skb, &rxdesc);
 
 	/*
 	 * Update extra components

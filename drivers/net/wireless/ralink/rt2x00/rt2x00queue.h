@@ -129,6 +129,7 @@ static inline struct skb_frame_desc* get_skb_frame_desc(struct sk_buff *skb)
  * @RXDONE_CRYPTO_IV: Driver provided IV/EIV data.
  * @RXDONE_CRYPTO_ICV: Driver provided ICV data.
  * @RXDONE_L2PAD: 802.11 payload has been padded to 4-byte boundary.
+ * @RXDONE_FREQ_OFFSET: Driver provided the frequency offset.
  */
 enum rxdone_entry_desc_flags {
 	RXDONE_SIGNAL_PLCP = BIT(0),
@@ -138,6 +139,7 @@ enum rxdone_entry_desc_flags {
 	RXDONE_CRYPTO_IV = BIT(4),
 	RXDONE_CRYPTO_ICV = BIT(5),
 	RXDONE_L2PAD = BIT(6),
+	RXDONE_FREQ_OFFSET = BIT(7),
 };
 
 /**
@@ -164,6 +166,7 @@ enum rxdone_entry_desc_flags {
  * @cipher_status: Decryption status.
  * @iv: IV/EIV data used during decryption.
  * @icv: ICV data used during decryption.
+ * @freq_offset: Frequency offset of the received frame.
  */
 struct rxdone_entry_desc {
 	u64 timestamp;
@@ -181,6 +184,8 @@ struct rxdone_entry_desc {
 
 	__le32 iv[2];
 	__le32 icv;
+
+	s8 freq_offset;
 };
 
 /**

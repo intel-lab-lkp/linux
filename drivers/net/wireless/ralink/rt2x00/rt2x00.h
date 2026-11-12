@@ -320,6 +320,18 @@ struct link {
 	struct ewma_rssi avg_rssi;
 
 	/*
+	 * Controls interval of frequency calibration
+	 */
+	bool freq_cal_adjusting;
+
+	/*
+	 * Frequency offset and rate mode of the last beacon from the AP
+	 */
+	spinlock_t bcn_lock; /* protects bcn_freq_offset, bcn_rate_mode */
+	s8 bcn_freq_offset;
+	u8 bcn_rate_mode;
+
+	/*
 	 * Work structure for scheduling periodic link tuning.
 	 */
 	struct delayed_work work;
@@ -559,6 +571,7 @@ struct rt2x00lib_ops {
 			    struct link_qual *qual, const u32 count);
 	void (*gain_calibration) (struct rt2x00_dev *rt2x00dev);
 	void (*vco_calibration) (struct rt2x00_dev *rt2x00dev);
+	void (*freq_calibration) (struct rt2x00_dev *rt2x00dev);
 
 	/*
 	 * Data queue handlers.
