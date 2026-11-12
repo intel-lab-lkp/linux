@@ -460,6 +460,7 @@ static int rkcif_stream_link_validate(struct media_link *link)
 {
 	struct video_device *vdev =
 		media_entity_to_video_device(link->sink->entity);
+	const struct rkcif_output_fmt *fmt;
 	struct v4l2_mbus_framefmt *source_fmt;
 	struct v4l2_subdev *sd;
 	struct v4l2_subdev_state *state;
@@ -486,6 +487,17 @@ static int rkcif_stream_link_validate(struct media_link *link)
 			link->sink->entity->name, link->sink->index,
 			source_fmt->width, source_fmt->height,
 			stream->pix.width, stream->pix.height);
+		goto out;
+	}
+
+	fmt = rkcif_stream_find_output_fmt(stream, false,
+					   stream->pix.pixelformat);
+	if (!fmt || (fmt->mbus_code && fmt->mbus_code != source_fmt->code)) {
+		dev_dbg(stream->rkcif->dev,
+			"link '%s':%u -> '%s':%u not valid: Format mismatch\n",
+			link->source->entity->name, link->source->index,
+			link->sink->entity->name, link->sink->index);
+		ret = -EPIPE;
 		goto out;
 	}
 
