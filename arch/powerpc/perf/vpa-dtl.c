@@ -396,6 +396,8 @@ static int vpa_dtl_event_init(struct perf_event *event)
 
 	/* Allocate dtl buffer memory */
 	if (vpa_dtl_mem_alloc(event->cpu)) {
+		if (dtl_global_refc == 0)
+			up_write(&dtl_access_lock);
 		spin_unlock(&dtl_global_lock);
 		return -ENOMEM;
 	}
