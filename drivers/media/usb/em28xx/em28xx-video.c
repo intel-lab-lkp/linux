@@ -3129,6 +3129,11 @@ unregister_dev:
 		vb2_video_unregister_device(&v4l2->vdev);
 	}
 
+	/*
+	 * Prevent open() from using this failed instance and fini() from
+	 * dropping its initial reference a second time.
+	 */
+	dev->v4l2 = NULL;
 	mutex_unlock(&dev->lock);
 
 	/*
