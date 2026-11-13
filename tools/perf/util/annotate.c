@@ -35,6 +35,7 @@
 #include "string2.h"
 #include "dwarf-regs.h"
 #include "util/event.h"
+#include "util/mutex.h"
 #include "util/sharded_mutex.h"
 #include "arch/common.h"
 #include "namespaces.h"
@@ -2825,18 +2826,27 @@ u64 annotate_calc_pcrel(struct map_symbol *ms, u64 ip, int offset,
 	return map__rip_2objdump(ms->map, addr);
 }
 
+static DEFINE_MUTEX(di_cache_lock);
+
 static struct debuginfo_cache {
 	struct dso *dso;
 	struct debuginfo *dbg;
-} di_cache;
+} di_cache GUARDED_BY(di_cache_lock);
 
 void debuginfo_cache__delete(void)
 {
-	dso__put(di_cache.dso);
-	di_cache.dso = NULL;
+	struct dso *dso;
+	struct debuginfo *dbg;
 
-	debuginfo__delete(di_cache.dbg);
+	mutex_lock(&di_cache_lock);
+	dso = di_cache.dso;
+	dbg = di_cache.dbg;
+	di_cache.dso = NULL;
 	di_cache.dbg = NULL;
+	mutex_unlock(&di_cache_lock);
+
+	dso__put(dso);
+	debuginfo__delete(dbg);
 }
 
 static struct annotated_data_type *
@@ -2946,29 +2956,22 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 	struct evsel *evsel = hists_to_evsel(he->hists);
 	const struct arch *arch;
 	struct disasm_line *dl;
-	struct annotated_data_type *mem_type;
+	struct annotated_data_type *mem_type = NULL;
 	struct annotated_item_stat *istat;
 	u64 ip = he->ip;
 
+	mutex_lock(&di_cache_lock);
 	ann_data_stat.total++;
 
 	if (ms->map == NULL || ms->sym == NULL) {
 		ann_data_stat.no_sym++;
-		return NULL;
+		goto out_unlock;
 	}
 
 	if (!symbol_conf.init_annotation) {
 		ann_data_stat.no_sym++;
-		return NULL;
+		goto out_unlock;
 	}
-
-	/*
-	 * di_cache holds a pair of values, but code below assumes
-	 * di_cache.dso can be compared/updated and di_cache.dbg can be
-	 * read/updated independently from each other. That assumption only
-	 * holds in single threaded code.
-	 */
-	assert(perf_singlethreaded);
 
 	if (map__dso(ms->map) != di_cache.dso) {
 		dso__put(di_cache.dso);
@@ -2980,13 +2983,13 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 
 	if (di_cache.dbg == NULL) {
 		ann_data_stat.no_dbginfo++;
-		return NULL;
+		goto out_unlock;
 	}
 
 	/* Make sure it has the disasm of the function */
 	if (symbol__annotate(ms, evsel, &arch) < 0) {
 		ann_data_stat.no_insn++;
-		return NULL;
+		goto out_unlock;
 	}
 
 	/*
@@ -2996,14 +2999,17 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 	dl = find_disasm_line(ms->sym, ip, /*allow_update=*/true);
 	if (dl == NULL) {
 		ann_data_stat.no_insn++;
-		return NULL;
+		goto out_unlock;
 	}
 
 retry:
 	mem_type = __hist_entry__get_data_type(he, arch, di_cache.dbg, dl,
 					       &he->mem_type_off);
-	if (mem_type)
-		return mem_type == NO_TYPE ? NULL : mem_type;
+	if (mem_type) {
+		if (mem_type == NO_TYPE)
+			mem_type = NULL;
+		goto out_unlock;
+	}
 
 	/*
 	 * Some instructions can be fused and the actual memory access came
@@ -3026,7 +3032,9 @@ retry:
 	istat = annotate_data_stat(&ann_insn_stat, dl->ins.name);
 	if (istat)
 		istat->bad++;
-	return NULL;
+out_unlock:
+	mutex_unlock(&di_cache_lock);
+	return mem_type;
 }
 
 /* Basic block traversal (BFS) data structure */
