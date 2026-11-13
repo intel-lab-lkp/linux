@@ -15,8 +15,10 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/units.h>
 
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
@@ -319,7 +321,8 @@ static int mcp9600_write_thresh(struct iio_dev *indio_dev,
 {
 	struct mcp9600_data *data = iio_priv(indio_dev);
 	struct i2c_client *client = data->client;
-	int s_val, i;
+	s64 s_val;
+	int i;
 	s16 thresh;
 	u8 hyst;
 
@@ -327,8 +330,8 @@ static int mcp9600_write_thresh(struct iio_dev *indio_dev,
 	switch (info) {
 	case IIO_EV_INFO_VALUE:
 		/* Scale value to include decimal part into calculations */
-		s_val = (val < 0) ? ((val * 1000000) - val2) :
-				    ((val * 1000000) + val2);
+		s_val = (val < 0) ? ((val * (s64)MICRO) - val2) :
+				    ((val * (s64)MICRO) + val2);
 		if (chan->channel2 == IIO_MOD_TEMP_AMBIENT) {
 			s_val = max(s_val, MCP9600_MIN_TEMP_COLD_JUNCTION_MICRO);
 			s_val = min(s_val, MCP9600_MAX_TEMP_COLD_JUNCTION_MICRO);
@@ -341,7 +344,7 @@ static int mcp9600_write_thresh(struct iio_dev *indio_dev,
 		 * Shift length 4 bits = 2(15:2) + 2(0.25 LSB), temperature is
 		 * stored in two’s complement format.
 		 */
-		thresh = (s16)(s_val / (1000000 >> 4));
+		thresh = (s16)div_s64(s_val, MICRO >> 4);
 		return i2c_smbus_write_word_swapped(client,
 						    MCP9600_ALERT_LIMIT(i + 1),
 						    thresh);
