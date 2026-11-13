@@ -1828,7 +1828,6 @@ static int snd_pcm_pause_lock_irq(struct snd_pcm_substream *substream,
 				       (snd_pcm_state_t)push);
 }
 
-#ifdef CONFIG_PM
 /* suspend callback: state argument ignored */
 
 static int snd_pcm_pre_suspend(struct snd_pcm_substream *substream,
@@ -1939,6 +1938,7 @@ int snd_pcm_suspend_all(struct snd_pcm *pcm)
 }
 EXPORT_SYMBOL(snd_pcm_suspend_all);
 
+#ifdef CONFIG_PM
 /* resume callbacks: state argument ignored */
 
 static int snd_pcm_pre_resume(struct snd_pcm_substream *substream,
