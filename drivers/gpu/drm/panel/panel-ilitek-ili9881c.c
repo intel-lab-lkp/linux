@@ -2627,6 +2627,7 @@ static const struct ili9881c_desc kd050hdfia020_desc = {
 	.mode = &kd050hdfia020_default_mode,
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
 		      MIPI_DSI_MODE_LPM,
+	.lanes = 4,
 };
 
 static const struct ili9881c_desc tl050hdv35_desc = {
