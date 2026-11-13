@@ -2596,116 +2596,148 @@ static const char *const big_c_string =
 /* offset=128716 */
 "memory_uss\000tool\000Unique Set Size (USS) in bytes\000config=0x28\000\00000\000\000\000\000\000"
 /* offset=128783 */
-"bp_l1_btb_correct\000branch\000L1 BTB Correction\000event=0x8a\000\00000\000\000\000\000\000"
-/* offset=128845 */
-"bp_l2_btb_correct\000branch\000L2 BTB Correction\000event=0x8b\000\00000\000\000\000\000\000"
-/* offset=128907 */
-"l3_cache_rd\000cache\000L3 cache access, read\000event=0x40\000\00000\000\000\000\000Attributable Level 3 cache access, read\000"
-/* offset=129005 */
-"segment_reg_loads.any\000other\000Number of segment register loads\000event=6,period=200000,umask=0x80\000\00000\000\000\000\000\000"
-/* offset=129107 */
-"dispatch_blocked.any\000other\000Memory cluster signals to block micro-op dispatch for any reason\000event=9,period=200000,umask=0x20\000\00000\000\000\000\000\000"
-/* offset=129240 */
-"eist_trans\000other\000Number of Enhanced Intel SpeedStep(R) Technology (EIST) transitions\000event=0x3a,period=200000\000\00000\000\000\000\000\000"
-/* offset=129358 */
-"hisi_sccl,ddrc\000"
-/* offset=129373 */
-"uncore_hisi_ddrc.flux_wcmd\000uncore\000DDRC write commands\000event=2\000\00000\000\000\000\000\000"
-/* offset=129443 */
-"uncore_cbox\000"
-/* offset=129455 */
-"unc_cbo_xsnp_response.miss_eviction\000uncore\000A cross-core snoop resulted from L3 Eviction which misses in some processor core\000event=0x22,umask=0x81\000\00000\000\000\000\000\000"
-/* offset=129609 */
-"event-hyphen\000uncore\000UNC_CBO_HYPHEN\000event=0xe0\000\00000\000\000\000\000\000"
-/* offset=129663 */
-"event-two-hyph\000uncore\000UNC_CBO_TWO_HYPH\000event=0xc0\000\00000\000\000\000\000\000"
-/* offset=129721 */
-"hisi_sccl,l3c\000"
-/* offset=129735 */
-"uncore_hisi_l3c.rd_hit_cpipe\000uncore\000Total read hits\000event=7\000\00000\000\000\000\000\000"
-/* offset=129803 */
-"uncore_imc_free_running\000"
-/* offset=129827 */
-"uncore_imc_free_running.cache_miss\000uncore\000Total cache misses\000event=0x12\000\00000\000\000\000\000\000"
-/* offset=129907 */
-"uncore_imc\000"
-/* offset=129918 */
-"uncore_imc.cache_hits\000uncore\000Total cache hits\000event=0x34\000\00000\000\000\000\000\000"
-/* offset=129983 */
-"uncore_sys_ddr_pmu\000"
+"net_rx_bytes\000tool\000System-wide network received bytes\000config=0x29\000\00000\000\000\000\000\000"
+/* offset=128856 */
+"net_rx_packets\000tool\000System-wide network received packets\000config=0x2a\000\00000\000\000\000\000\000"
+/* offset=128933 */
+"net_rx_errors\000tool\000System-wide network received errors\000config=0x2b\000\00000\000\000\000\000\000"
+/* offset=129008 */
+"net_rx_drop\000tool\000System-wide network received dropped packets\000config=0x2c\000\00000\000\000\000\000\000"
+/* offset=129090 */
+"net_rx_fifo\000tool\000System-wide network received fifo overruns\000config=0x2d\000\00000\000\000\000\000\000"
+/* offset=129170 */
+"net_rx_frame\000tool\000System-wide network received framing errors\000config=0x2e\000\00000\000\000\000\000\000"
+/* offset=129252 */
+"net_rx_compressed\000tool\000System-wide network received compressed packets\000config=0x2f\000\00000\000\000\000\000\000"
+/* offset=129343 */
+"net_rx_multicast\000tool\000System-wide network received multicast packets\000config=0x30\000\00000\000\000\000\000\000"
+/* offset=129432 */
+"net_tx_bytes\000tool\000System-wide network transmitted bytes\000config=0x31\000\00000\000\000\000\000\000"
+/* offset=129508 */
+"net_tx_packets\000tool\000System-wide network transmitted packets\000config=0x32\000\00000\000\000\000\000\000"
+/* offset=129588 */
+"net_tx_errors\000tool\000System-wide network transmitted errors\000config=0x33\000\00000\000\000\000\000\000"
+/* offset=129666 */
+"net_tx_drop\000tool\000System-wide network transmitted dropped packets\000config=0x34\000\00000\000\000\000\000\000"
+/* offset=129751 */
+"net_tx_fifo\000tool\000System-wide network transmitted fifo overruns\000config=0x35\000\00000\000\000\000\000\000"
+/* offset=129834 */
+"net_tx_colls\000tool\000System-wide network transmitted collisions\000config=0x36\000\00000\000\000\000\000\000"
+/* offset=129915 */
+"net_tx_carrier\000tool\000System-wide network transmitted carrier losses\000config=0x37\000\00000\000\000\000\000\000"
 /* offset=130002 */
+"net_tx_compressed\000tool\000System-wide network transmitted compressed packets\000config=0x38\000\00000\000\000\000\000\000"
+/* offset=130096 */
+"bp_l1_btb_correct\000branch\000L1 BTB Correction\000event=0x8a\000\00000\000\000\000\000\000"
+/* offset=130158 */
+"bp_l2_btb_correct\000branch\000L2 BTB Correction\000event=0x8b\000\00000\000\000\000\000\000"
+/* offset=130220 */
+"l3_cache_rd\000cache\000L3 cache access, read\000event=0x40\000\00000\000\000\000\000Attributable Level 3 cache access, read\000"
+/* offset=130318 */
+"segment_reg_loads.any\000other\000Number of segment register loads\000event=6,period=200000,umask=0x80\000\00000\000\000\000\000\000"
+/* offset=130420 */
+"dispatch_blocked.any\000other\000Memory cluster signals to block micro-op dispatch for any reason\000event=9,period=200000,umask=0x20\000\00000\000\000\000\000\000"
+/* offset=130553 */
+"eist_trans\000other\000Number of Enhanced Intel SpeedStep(R) Technology (EIST) transitions\000event=0x3a,period=200000\000\00000\000\000\000\000\000"
+/* offset=130671 */
+"hisi_sccl,ddrc\000"
+/* offset=130686 */
+"uncore_hisi_ddrc.flux_wcmd\000uncore\000DDRC write commands\000event=2\000\00000\000\000\000\000\000"
+/* offset=130756 */
+"uncore_cbox\000"
+/* offset=130768 */
+"unc_cbo_xsnp_response.miss_eviction\000uncore\000A cross-core snoop resulted from L3 Eviction which misses in some processor core\000event=0x22,umask=0x81\000\00000\000\000\000\000\000"
+/* offset=130922 */
+"event-hyphen\000uncore\000UNC_CBO_HYPHEN\000event=0xe0\000\00000\000\000\000\000\000"
+/* offset=130976 */
+"event-two-hyph\000uncore\000UNC_CBO_TWO_HYPH\000event=0xc0\000\00000\000\000\000\000\000"
+/* offset=131034 */
+"hisi_sccl,l3c\000"
+/* offset=131048 */
+"uncore_hisi_l3c.rd_hit_cpipe\000uncore\000Total read hits\000event=7\000\00000\000\000\000\000\000"
+/* offset=131116 */
+"uncore_imc_free_running\000"
+/* offset=131140 */
+"uncore_imc_free_running.cache_miss\000uncore\000Total cache misses\000event=0x12\000\00000\000\000\000\000\000"
+/* offset=131220 */
+"uncore_imc\000"
+/* offset=131231 */
+"uncore_imc.cache_hits\000uncore\000Total cache hits\000event=0x34\000\00000\000\000\000\000\000"
+/* offset=131296 */
+"uncore_sys_ddr_pmu\000"
+/* offset=131315 */
 "sys_ddr_pmu.write_cycles\000uncore\000ddr write-cycles event\000event=0x2b\000v8\00000\000\000\000\000\000"
-/* offset=130078 */
+/* offset=131391 */
 "uncore_sys_ccn_pmu\000"
-/* offset=130097 */
+/* offset=131410 */
 "sys_ccn_pmu.read_cycles\000uncore\000ccn read-cycles event\000config=0x2c\0000x01\00000\000\000\000\000\000"
-/* offset=130174 */
+/* offset=131487 */
 "uncore_sys_cmn_pmu\000"
-/* offset=130193 */
+/* offset=131506 */
 "sys_cmn_pmu.hnf_cache_miss\000uncore\000Counts total cache misses in first lookup result (high priority)\000eventid=1,type=5\000(434|436|43c|43a).*\00000\000\000\000\000\000"
-/* offset=130336 */
+/* offset=131649 */
 "CPUs_utilized\000Default\000(software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@) / (duration_time * 1e9)\000\000Average CPU utilization\000\0001CPUs\000\000\000\000011"
-/* offset=130522 */
+/* offset=131835 */
 "cs_per_second\000Default\000software@context\\-switches\\,name\\=context\\-switches@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Context switches per CPU second\000\0001cs/sec\000\000\000\000011"
-/* offset=130755 */
+/* offset=132068 */
 "migrations_per_second\000Default\000software@cpu\\-migrations\\,name\\=cpu\\-migrations@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Process migrations to a new CPU per CPU second\000\0001migrations/sec\000\000\000\000011"
-/* offset=131015 */
+/* offset=132328 */
 "page_faults_per_second\000Default\000software@page\\-faults\\,name\\=page\\-faults@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Page faults per CPU second\000\0001faults/sec\000\000\000\000011"
-/* offset=131246 */
+/* offset=132559 */
 "insn_per_cycle\000Default\000instructions / cpu\\-cycles\000insn_per_cycle < 1\000Instructions Per Cycle\000\0001instructions\000\000\000\000001"
-/* offset=131359 */
+/* offset=132672 */
 "stalled_cycles_per_instruction\000Default\000(max(stalled\\-cycles\\-frontend, stalled\\-cycles\\-backend) / instructions if has_event(stalled\\-cycles\\-frontend) & has_event(stalled\\-cycles\\-backend) else (stalled\\-cycles\\-frontend / instructions if has_event(stalled\\-cycles\\-frontend) else (stalled\\-cycles\\-backend / instructions if has_event(stalled\\-cycles\\-backend) else 0)))\000\000Max front or backend stalls per instruction\000\000\000\000\000\000001"
-/* offset=131784 */
+/* offset=133097 */
 "frontend_cycles_idle\000Default\000(stalled\\-cycles\\-frontend / cpu\\-cycles if has_event(stalled\\-cycles\\-frontend) else 0)\000frontend_cycles_idle > 0.1\000Frontend stalls per cycle\000\000\000\000\000\000001"
-/* offset=131963 */
+/* offset=133276 */
 "backend_cycles_idle\000Default\000(stalled\\-cycles\\-backend / cpu\\-cycles if has_event(stalled\\-cycles\\-backend) else 0)\000backend_cycles_idle > 0.2\000Backend stalls per cycle\000\000\000\000\000\000001"
-/* offset=132137 */
+/* offset=133450 */
 "cycles_frequency\000Default\000cpu\\-cycles / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Cycles per CPU second\000\0001GHz\000\000\000\000011"
-/* offset=132313 */
+/* offset=133626 */
 "branch_frequency\000Default\000branches / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Branches per CPU second\000\0001000M/sec\000\000\000\000011"
-/* offset=132493 */
+/* offset=133806 */
 "branch_miss_rate\000Default\000branch\\-misses / branches\000branch_miss_rate > 0.05\000Branch miss rate\000\000100%\000\000\000\000001"
-/* offset=132597 */
+/* offset=133910 */
 "l1d_miss_rate\000Default2\000L1\\-dcache\\-load\\-misses / L1\\-dcache\\-loads\000l1d_miss_rate > 0.05\000L1D  miss rate\000\000100%\000\000\000\000001"
-/* offset=132713 */
+/* offset=134026 */
 "llc_miss_rate\000Default2\000LLC\\-load\\-misses / LLC\\-loads\000llc_miss_rate > 0.05\000LLC miss rate\000\000100%\000\000\000\000001"
-/* offset=132814 */
+/* offset=134127 */
 "l1i_miss_rate\000Default3\000L1\\-icache\\-load\\-misses / L1\\-icache\\-loads\000l1i_miss_rate > 0.05\000L1I miss rate\000\000100%\000\000\000\000001"
-/* offset=132929 */
+/* offset=134242 */
 "dtlb_miss_rate\000Default3\000dTLB\\-load\\-misses / dTLB\\-loads\000dtlb_miss_rate > 0.05\000dTLB miss rate\000\000100%\000\000\000\000001"
-/* offset=133035 */
+/* offset=134348 */
 "itlb_miss_rate\000Default3\000iTLB\\-load\\-misses / iTLB\\-loads\000itlb_miss_rate > 0.05\000iTLB miss rate\000\000100%\000\000\000\000001"
-/* offset=133141 */
+/* offset=134454 */
 "l1_prefetch_miss_rate\000Default4\000L1\\-dcache\\-prefetch\\-misses / L1\\-dcache\\-prefetches\000l1_prefetch_miss_rate > 0.05\000L1 prefetch miss rate\000\000100%\000\000\000\000001"
-/* offset=133289 */
+/* offset=134602 */
 "CPI\000\0001 / IPC\000\000\000\000\000\000\000\000000"
-/* offset=133312 */
+/* offset=134625 */
 "IPC\000group1\000inst_retired.any / cpu_clk_unhalted.thread\000\000\000\000\000\000\000\000000"
-/* offset=133376 */
+/* offset=134689 */
 "Frontend_Bound_SMT\000\000idq_uops_not_delivered.core / (4 * (cpu_clk_unhalted.thread / 2 * (1 + cpu_clk_unhalted.one_thread_active / cpu_clk_unhalted.ref_xclk)))\000\000\000\000\000\000\000\000000"
-/* offset=133543 */
+/* offset=134856 */
 "dcache_miss_cpi\000\000l1d\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
-/* offset=133608 */
+/* offset=134921 */
 "icache_miss_cycles\000\000l1i\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
-/* offset=133676 */
+/* offset=134989 */
 "cache_miss_cycles\000group1\000dcache_miss_cpi + icache_miss_cycles\000\000\000\000\000\000\000\000000"
-/* offset=133748 */
+/* offset=135061 */
 "DCache_L2_All_Hits\000\000l2_rqsts.demand_data_rd_hit + l2_rqsts.pf_hit + l2_rqsts.rfo_hit\000\000\000\000\000\000\000\000000"
-/* offset=133843 */
+/* offset=135156 */
 "DCache_L2_All_Miss\000\000max(l2_rqsts.all_demand_data_rd - l2_rqsts.demand_data_rd_hit, 0) + l2_rqsts.pf_miss + l2_rqsts.rfo_miss\000\000\000\000\000\000\000\000000"
-/* offset=133978 */
+/* offset=135291 */
 "DCache_L2_All\000\000DCache_L2_All_Hits + DCache_L2_All_Miss\000\000\000\000\000\000\000\000000"
-/* offset=134043 */
+/* offset=135356 */
 "DCache_L2_Hits\000\000d_ratio(DCache_L2_All_Hits, DCache_L2_All)\000\000\000\000\000\000\000\000000"
-/* offset=134112 */
+/* offset=135425 */
 "DCache_L2_Misses\000\000d_ratio(DCache_L2_All_Miss, DCache_L2_All)\000\000\000\000\000\000\000\000000"
-/* offset=134183 */
+/* offset=135496 */
 "M1\000\000ipc + M2\000\000\000\000\000\000\000\000000"
-/* offset=134206 */
+/* offset=135519 */
 "M2\000\000ipc + M1\000\000\000\000\000\000\000\000000"
-/* offset=134229 */
+/* offset=135542 */
 "M3\000\0001 / M3\000\000\000\000\000\000\000\000000"
-/* offset=134250 */
+/* offset=135563 */
 "L1D_Cache_Fill_BW\000\00064 * l1d.replacement / 1e9 / duration_time\000\000\000\000\000\000\000\000000"
 ;
 
@@ -5262,6 +5294,38 @@ static const struct compact_pmu_event pmu_events__common_tool[] = {
 	{ 128630 },
 	/* memory_uss\000tool\000Unique Set Size (USS) in bytes\000config=0x28\000\00000\00... */
 	{ 128716 },
+	/* net_rx_bytes\000tool\000System-wide network received bytes\000config=0x29\000\00... */
+	{ 128783 },
+	/* net_rx_compressed\000tool\000System-wide network received compressed packets\000... */
+	{ 129252 },
+	/* net_rx_drop\000tool\000System-wide network received dropped packets\000config=0x... */
+	{ 129008 },
+	/* net_rx_errors\000tool\000System-wide network received errors\000config=0x2b\000\... */
+	{ 128933 },
+	/* net_rx_fifo\000tool\000System-wide network received fifo overruns\000config=0x2d... */
+	{ 129090 },
+	/* net_rx_frame\000tool\000System-wide network received framing errors\000config=0x... */
+	{ 129170 },
+	/* net_rx_multicast\000tool\000System-wide network received multicast packets\000co... */
+	{ 129343 },
+	/* net_rx_packets\000tool\000System-wide network received packets\000config=0x2a\00... */
+	{ 128856 },
+	/* net_tx_bytes\000tool\000System-wide network transmitted bytes\000config=0x31\000... */
+	{ 129432 },
+	/* net_tx_carrier\000tool\000System-wide network transmitted carrier losses\000conf... */
+	{ 129915 },
+	/* net_tx_colls\000tool\000System-wide network transmitted collisions\000config=0x3... */
+	{ 129834 },
+	/* net_tx_compressed\000tool\000System-wide network transmitted compressed packets\... */
+	{ 130002 },
+	/* net_tx_drop\000tool\000System-wide network transmitted dropped packets\000config... */
+	{ 129666 },
+	/* net_tx_errors\000tool\000System-wide network transmitted errors\000config=0x33\0... */
+	{ 129588 },
+	/* net_tx_fifo\000tool\000System-wide network transmitted fifo overruns\000config=0... */
+	{ 129751 },
+	/* net_tx_packets\000tool\000System-wide network transmitted packets\000config=0x32... */
+	{ 129508 },
 	/* num_cores\000tool\000Number of cores. A core consists of 1 or more thread, with ... */
 	{ 125363 },
 	/* num_cpus\000tool\000Number of logical Linux CPUs. There may be multiple such CPU... */
@@ -5307,39 +5371,39 @@ static const struct pmu_table_entry pmu_events__common[] = {
 
 static const struct compact_pmu_event pmu_metrics__common_default_core[] = {
 	/* CPUs_utilized\000Default\000(software@cpu\\-clock\\,name\\=cpu\\-clock@ if #targ... */
-	{ 130336 },
+	{ 131649 },
 	/* backend_cycles_idle\000Default\000(stalled\\-cycles\\-backend / cpu\\-cycles if ... */
-	{ 131963 },
+	{ 133276 },
 	/* branch_frequency\000Default\000branches / (software@cpu\\-clock\\,name\\=cpu\\-c... */
-	{ 132313 },
+	{ 133626 },
 	/* branch_miss_rate\000Default\000branch\\-misses / branches\000branch_miss_rate > ... */
-	{ 132493 },
+	{ 133806 },
 	/* cs_per_second\000Default\000software@context\\-switches\\,name\\=context\\-switc... */
-	{ 130522 },
+	{ 131835 },
 	/* cycles_frequency\000Default\000cpu\\-cycles / (software@cpu\\-clock\\,name\\=cpu... */
-	{ 132137 },
+	{ 133450 },
 	/* dtlb_miss_rate\000Default3\000dTLB\\-load\\-misses / dTLB\\-loads\000dtlb_miss_r... */
-	{ 132929 },
+	{ 134242 },
 	/* frontend_cycles_idle\000Default\000(stalled\\-cycles\\-frontend / cpu\\-cycles i... */
-	{ 131784 },
+	{ 133097 },
 	/* insn_per_cycle\000Default\000instructions / cpu\\-cycles\000insn_per_cycle < 1\0... */
-	{ 131246 },
+	{ 132559 },
 	/* itlb_miss_rate\000Default3\000iTLB\\-load\\-misses / iTLB\\-loads\000itlb_miss_r... */
-	{ 133035 },
+	{ 134348 },
 	/* l1_prefetch_miss_rate\000Default4\000L1\\-dcache\\-prefetch\\-misses / L1\\-dcac... */
-	{ 133141 },
+	{ 134454 },
 	/* l1d_miss_rate\000Default2\000L1\\-dcache\\-load\\-misses / L1\\-dcache\\-loads\0... */
-	{ 132597 },
+	{ 133910 },
 	/* l1i_miss_rate\000Default3\000L1\\-icache\\-load\\-misses / L1\\-icache\\-loads\0... */
-	{ 132814 },
+	{ 134127 },
 	/* llc_miss_rate\000Default2\000LLC\\-load\\-misses / LLC\\-loads\000llc_miss_rate ... */
-	{ 132713 },
+	{ 134026 },
 	/* migrations_per_second\000Default\000software@cpu\\-migrations\\,name\\=cpu\\-mig... */
-	{ 130755 },
+	{ 132068 },
 	/* page_faults_per_second\000Default\000software@page\\-faults\\,name\\=page\\-faul... */
-	{ 131015 },
+	{ 132328 },
 	/* stalled_cycles_per_instruction\000Default\000(max(stalled\\-cycles\\-frontend, s... */
-	{ 131359 },
+	{ 132672 },
 
 };
 
@@ -5353,41 +5417,41 @@ static const struct pmu_table_entry pmu_metrics__common[] = {
 
 static const struct compact_pmu_event pmu_events__test_soc_cpu_default_core[] = {
 	/* bp_l1_btb_correct\000branch\000L1 BTB Correction\000event=0x8a\000\00000\000\000... */
-	{ 128783 },
+	{ 130096 },
 	/* bp_l2_btb_correct\000branch\000L2 BTB Correction\000event=0x8b\000\00000\000\000... */
-	{ 128845 },
+	{ 130158 },
 	/* dispatch_blocked.any\000other\000Memory cluster signals to block micro-op dispat... */
-	{ 129107 },
+	{ 130420 },
 	/* eist_trans\000other\000Number of Enhanced Intel SpeedStep(R) Technology (EIST) t... */
-	{ 129240 },
+	{ 130553 },
 	/* l3_cache_rd\000cache\000L3 cache access, read\000event=0x40\000\00000\000\000\00... */
-	{ 128907 },
+	{ 130220 },
 	/* segment_reg_loads.any\000other\000Number of segment register loads\000event=6,pe... */
-	{ 129005 },
+	{ 130318 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_hisi_sccl_ddrc[] = {
 	/* uncore_hisi_ddrc.flux_wcmd\000uncore\000DDRC write commands\000event=2\000\00000... */
-	{ 129373 },
+	{ 130686 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_hisi_sccl_l3c[] = {
 	/* uncore_hisi_l3c.rd_hit_cpipe\000uncore\000Total read hits\000event=7\000\00000\0... */
-	{ 129735 },
+	{ 131048 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_cbox[] = {
 	/* event-hyphen\000uncore\000UNC_CBO_HYPHEN\000event=0xe0\000\00000\000\000\000\000... */
-	{ 129609 },
+	{ 130922 },
 	/* event-two-hyph\000uncore\000UNC_CBO_TWO_HYPH\000event=0xc0\000\00000\000\000\000... */
-	{ 129663 },
+	{ 130976 },
 	/* unc_cbo_xsnp_response.miss_eviction\000uncore\000A cross-core snoop resulted fro... */
-	{ 129455 },
+	{ 130768 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_imc[] = {
 	/* uncore_imc.cache_hits\000uncore\000Total cache hits\000event=0x34\000\00000\000\... */
-	{ 129918 },
+	{ 131231 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_imc_free_running[] = {
 	/* uncore_imc_free_running.cache_miss\000uncore\000Total cache misses\000event=0x12... */
-	{ 129827 },
+	{ 131140 },
 
 };
 
@@ -5400,61 +5464,61 @@ static const struct pmu_table_entry pmu_events__test_soc_cpu[] = {
 	{
 		.entries = pmu_events__test_soc_cpu_hisi_sccl_ddrc,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_cpu_hisi_sccl_ddrc),
-		.pmu_name = { 129358 /* hisi_sccl,ddrc\000 */ },
+		.pmu_name = { 130671 /* hisi_sccl,ddrc\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_cpu_hisi_sccl_l3c,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_cpu_hisi_sccl_l3c),
-		.pmu_name = { 129721 /* hisi_sccl,l3c\000 */ },
+		.pmu_name = { 131034 /* hisi_sccl,l3c\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_cpu_uncore_cbox,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_cpu_uncore_cbox),
-		.pmu_name = { 129443 /* uncore_cbox\000 */ },
+		.pmu_name = { 130756 /* uncore_cbox\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_cpu_uncore_imc,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_cpu_uncore_imc),
-		.pmu_name = { 129907 /* uncore_imc\000 */ },
+		.pmu_name = { 131220 /* uncore_imc\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_cpu_uncore_imc_free_running,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_cpu_uncore_imc_free_running),
-		.pmu_name = { 129803 /* uncore_imc_free_running\000 */ },
+		.pmu_name = { 131116 /* uncore_imc_free_running\000 */ },
 	},
 };
 
 static const struct compact_pmu_event pmu_metrics__test_soc_cpu_default_core[] = {
 	/* CPI\000\0001 / IPC\000\000\000\000\000\000\000\000000 */
-	{ 133289 },
+	{ 134602 },
 	/* DCache_L2_All\000\000DCache_L2_All_Hits + DCache_L2_All_Miss\000\000\000\000\000... */
-	{ 133978 },
+	{ 135291 },
 	/* DCache_L2_All_Hits\000\000l2_rqsts.demand_data_rd_hit + l2_rqsts.pf_hit + l2_rqs... */
-	{ 133748 },
+	{ 135061 },
 	/* DCache_L2_All_Miss\000\000max(l2_rqsts.all_demand_data_rd - l2_rqsts.demand_data... */
-	{ 133843 },
+	{ 135156 },
 	/* DCache_L2_Hits\000\000d_ratio(DCache_L2_All_Hits, DCache_L2_All)\000\000\000\000... */
-	{ 134043 },
+	{ 135356 },
 	/* DCache_L2_Misses\000\000d_ratio(DCache_L2_All_Miss, DCache_L2_All)\000\000\000\0... */
-	{ 134112 },
+	{ 135425 },
 	/* Frontend_Bound_SMT\000\000idq_uops_not_delivered.core / (4 * (cpu_clk_unhalted.t... */
-	{ 133376 },
+	{ 134689 },
 	/* IPC\000group1\000inst_retired.any / cpu_clk_unhalted.thread\000\000\000\000\000\... */
-	{ 133312 },
+	{ 134625 },
 	/* L1D_Cache_Fill_BW\000\00064 * l1d.replacement / 1e9 / duration_time\000\000\000\... */
-	{ 134250 },
+	{ 135563 },
 	/* M1\000\000ipc + M2\000\000\000\000\000\000\000\000000 */
-	{ 134183 },
+	{ 135496 },
 	/* M2\000\000ipc + M1\000\000\000\000\000\000\000\000000 */
-	{ 134206 },
+	{ 135519 },
 	/* M3\000\0001 / M3\000\000\000\000\000\000\000\000000 */
-	{ 134229 },
+	{ 135542 },
 	/* cache_miss_cycles\000group1\000dcache_miss_cpi + icache_miss_cycles\000\000\000\... */
-	{ 133676 },
+	{ 134989 },
 	/* dcache_miss_cpi\000\000l1d\\-loads\\-misses / inst_retired.any\000\000\000\000\0... */
-	{ 133543 },
+	{ 134856 },
 	/* icache_miss_cycles\000\000l1i\\-loads\\-misses / inst_retired.any\000\000\000\00... */
-	{ 133608 },
+	{ 134921 },
 
 };
 
@@ -5468,15 +5532,15 @@ static const struct pmu_table_entry pmu_metrics__test_soc_cpu[] = {
 
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_ccn_pmu[] = {
 	/* sys_ccn_pmu.read_cycles\000uncore\000ccn read-cycles event\000config=0x2c\0000x0... */
-	{ 130097 },
+	{ 131410 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_cmn_pmu[] = {
 	/* sys_cmn_pmu.hnf_cache_miss\000uncore\000Counts total cache misses in first looku... */
-	{ 130193 },
+	{ 131506 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_ddr_pmu[] = {
 	/* sys_ddr_pmu.write_cycles\000uncore\000ddr write-cycles event\000event=0x2b\000v8... */
-	{ 130002 },
+	{ 131315 },
 
 };
 
@@ -5484,17 +5548,17 @@ static const struct pmu_table_entry pmu_events__test_soc_sys[] = {
 	{
 		.entries = pmu_events__test_soc_sys_uncore_sys_ccn_pmu,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_sys_uncore_sys_ccn_pmu),
-		.pmu_name = { 130078 /* uncore_sys_ccn_pmu\000 */ },
+		.pmu_name = { 131391 /* uncore_sys_ccn_pmu\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_sys_uncore_sys_cmn_pmu,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_sys_uncore_sys_cmn_pmu),
-		.pmu_name = { 130174 /* uncore_sys_cmn_pmu\000 */ },
+		.pmu_name = { 131487 /* uncore_sys_cmn_pmu\000 */ },
 	},
 	{
 		.entries = pmu_events__test_soc_sys_uncore_sys_ddr_pmu,
 		.num_entries = ARRAY_SIZE(pmu_events__test_soc_sys_uncore_sys_ddr_pmu),
-		.pmu_name = { 129983 /* uncore_sys_ddr_pmu\000 */ },
+		.pmu_name = { 131296 /* uncore_sys_ddr_pmu\000 */ },
 	},
 };
 

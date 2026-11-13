@@ -68,6 +68,22 @@ static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	"memory_swap_pss",
 	"memory_text",
 	"memory_uss",
+	"net_rx_bytes",
+	"net_rx_packets",
+	"net_rx_errors",
+	"net_rx_drop",
+	"net_rx_fifo",
+	"net_rx_frame",
+	"net_rx_compressed",
+	"net_rx_multicast",
+	"net_tx_bytes",
+	"net_tx_packets",
+	"net_tx_errors",
+	"net_tx_drop",
+	"net_tx_fifo",
+	"net_tx_colls",
+	"net_tx_carrier",
+	"net_tx_compressed",
 };
 
 bool tool_pmu__skip_event(const char *name __maybe_unused)
@@ -271,6 +287,22 @@ static const char *tool_pmu__memory_event_to_key(enum tool_pmu_event ev)
 	case TOOL_PMU__EVENT_MEMORY_SIZE:
 	case TOOL_PMU__EVENT_MEMORY_TEXT:
 	case TOOL_PMU__EVENT_MEMORY_USS:
+	case TOOL_PMU__EVENT_NET_RX_BYTES:
+	case TOOL_PMU__EVENT_NET_RX_PACKETS:
+	case TOOL_PMU__EVENT_NET_RX_ERRORS:
+	case TOOL_PMU__EVENT_NET_RX_DROP:
+	case TOOL_PMU__EVENT_NET_RX_FIFO:
+	case TOOL_PMU__EVENT_NET_RX_FRAME:
+	case TOOL_PMU__EVENT_NET_RX_COMPRESSED:
+	case TOOL_PMU__EVENT_NET_RX_MULTICAST:
+	case TOOL_PMU__EVENT_NET_TX_BYTES:
+	case TOOL_PMU__EVENT_NET_TX_PACKETS:
+	case TOOL_PMU__EVENT_NET_TX_ERRORS:
+	case TOOL_PMU__EVENT_NET_TX_DROP:
+	case TOOL_PMU__EVENT_NET_TX_FIFO:
+	case TOOL_PMU__EVENT_NET_TX_COLLS:
+	case TOOL_PMU__EVENT_NET_TX_CARRIER:
+	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
 	case TOOL_PMU__EVENT_SYSTEM_TIME:
@@ -435,13 +467,110 @@ static int read_statm(int fd, enum tool_pmu_event ev, u64 *val)
 	return -EINVAL;
 }
 
+static bool tool_pmu__is_net_event(enum tool_pmu_event ev)
+{
+	return ev >= TOOL_PMU__EVENT_NET_RX_BYTES &&
+	       ev <= TOOL_PMU__EVENT_NET_TX_COMPRESSED;
+}
+
+static bool tool_pmu__has_start_times(enum tool_pmu_event ev)
+{
+	return ev == TOOL_PMU__EVENT_USER_TIME ||
+	       ev == TOOL_PMU__EVENT_SYSTEM_TIME ||
+	       tool_pmu__is_net_event(ev);
+}
+
+static int read_net_dev_col(struct io *io, __u64 *val, int *term)
+{
+	int ch;
+
+	do {
+		ch = io__get_char(io);
+		if (ch == -1 || ch == '\n') {
+			*term = ch;
+			return -EINVAL;
+		}
+	} while (ch == ' ' || ch == '\t');
+
+	if (ch < '0' || ch > '9') {
+		*term = ch;
+		return -EINVAL;
+	}
+
+	*val = ch - '0';
+	while (true) {
+		ch = io__get_char(io);
+		if (ch >= '0' && ch <= '9') {
+			*val = (*val * 10) + (ch - '0');
+		} else {
+			*term = ch;
+			return 0;
+		}
+	}
+}
+
+static int read_net_dev(int fd, enum tool_pmu_event ev, __u64 *val)
+{
+	struct io io;
+	char buf[4096];
+	int index = ev - TOOL_PMU__EVENT_NET_RX_BYTES;
+
+	io__init(&io, fd, buf, sizeof(buf));
+	lseek(fd, 0, SEEK_SET);
+
+	/*
+	 * Drop two header lines:
+	 * Inter-|   Receive                                                |  Transmit
+	 *  face |bytes    packets errs drop fifo frame compressed multicast|bytes ...
+	 */
+	if (!read_until_char(&io, '\n'))
+		return -EINVAL;
+	if (!read_until_char(&io, '\n'))
+		return -EINVAL;
+
+	*val = 0;
+	while (true) {
+		int ch = io__get_char(&io);
+		int i, term = 0;
+		__u64 v;
+
+		if (ch == -1)
+			break;
+		while (ch == ' ' || ch == '\t')
+			ch = io__get_char(&io);
+		if (ch == -1)
+			break;
+		while (ch != ':' && ch != -1 && ch != '\n')
+			ch = io__get_char(&io);
+		if (ch != ':') {
+			if (ch == '\n')
+				continue;
+			if (ch == -1)
+				break;
+			read_until_char(&io, '\n');
+			continue;
+		}
+		for (i = 0; i < index; i++) {
+			if (read_net_dev_col(&io, &v, &term))
+				break;
+		}
+		if (i == index && !read_net_dev_col(&io, &v, &term))
+			*val += v;
+		if (term != '\n' && term != -1)
+			read_until_char(&io, '\n');
+		if (term == -1)
+			break;
+	}
+	return 0;
+}
+
 int evsel__tool_pmu_prepare_open(struct evsel *evsel,
 				 struct perf_cpu_map *cpus,
 				 int nthreads)
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 
-	if (ev == TOOL_PMU__EVENT_SYSTEM_TIME || ev == TOOL_PMU__EVENT_USER_TIME) {
+	if (tool_pmu__has_start_times(ev)) {
 		if (!evsel->process_time.start_times) {
 			evsel->process_time.start_times =
 				xyarray__new(perf_cpu_map__nr(cpus), nthreads, sizeof(__u64));
@@ -464,10 +593,18 @@ static int tool_pmu__read_stat(struct evsel *evsel, int cpu_map_idx, int thread,
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	bool system = ev == TOOL_PMU__EVENT_SYSTEM_TIME;
-	int fd = FD(evsel, cpu_map_idx, thread);
+	int *fd_ptr = evsel->core.fd ? xyarray__entry(evsel->core.fd, cpu_map_idx, thread) : NULL;
+	int fd = fd_ptr ? *fd_ptr : -1;
 	int err = 0;
 
 	if (fd < 0) {
+		*val = 0;
+		return 0;
+	}
+
+	if (tool_pmu__is_net_event(ev)) {
+		if (cpu_map_idx == 0 && thread == 0)
+			return read_net_dev(fd, ev, val);
 		*val = 0;
 		return 0;
 	}
@@ -539,40 +676,58 @@ static int open_memory_pid_dir(enum tool_pmu_event ev, int pid,
 	return 0;
 }
 
+static bool tool_pmu__is_initially_disabled(const struct evsel *evsel)
+{
+	const struct evsel *leader = evsel__leader(evsel);
+
+	return evsel->core.attr.disabled || (leader && leader->core.attr.disabled);
+}
+
 static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
 				    int pid, int idx, int thread,
 				    int *seen_tgids, int *nr_seen_tgids)
 {
-	if (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME) {
+	if (tool_pmu__has_start_times(ev)) {
 		__u64 *start_time = NULL;
 		__u64 *accumulated_time = NULL;
 		char buf[PATH_MAX];
-		int fd, err;
+		int fd = -1, err;
 
-		if (pid > -1) {
-			snprintf(buf, sizeof(buf), "%s/%d/stat", procfs__mountpoint(), pid);
-			evsel->pid_stat = true;
+		if (tool_pmu__is_net_event(ev)) {
+			if (pid > -1 || evsel->cgrp)
+				return -EINVAL;
+			if (idx == 0 && thread == 0) {
+				snprintf(buf, sizeof(buf), "%s/net/dev", procfs__mountpoint());
+				fd = open(buf, O_RDONLY);
+				if (fd < 0)
+					return -errno;
+			}
 		} else {
-			snprintf(buf, sizeof(buf), "%s/stat", procfs__mountpoint());
+			if (pid > -1) {
+				snprintf(buf, sizeof(buf), "%s/%d/stat", procfs__mountpoint(), pid);
+				evsel->pid_stat = true;
+			} else {
+				snprintf(buf, sizeof(buf), "%s/stat", procfs__mountpoint());
+			}
+			fd = open(buf, O_RDONLY);
+			if (fd < 0)
+				return -errno;
 		}
-		fd = open(buf, O_RDONLY);
 		FD(evsel, idx, thread) = fd;
-		if (fd < 0)
-			return -errno;
-
 		start_time = xyarray__entry(evsel->process_time.start_times, idx, thread);
 		accumulated_time = xyarray__entry(evsel->process_time.accumulated_times,
 						  idx, thread);
 		*accumulated_time = 0;
 
-		if (evsel->core.attr.disabled) {
+		if (tool_pmu__is_initially_disabled(evsel)) {
 			evsel->disabled = true;
 			*start_time = INVALID_START_TIME;
 		} else {
 			evsel->disabled = false;
 			err = tool_pmu__read_stat(evsel, idx, thread, start_time);
 			if (err) {
-				close(fd);
+				if (fd >= 0)
+					close(fd);
 				FD(evsel, idx, thread) = -1;
 				return err;
 			}
@@ -583,7 +738,7 @@ static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
 		if (evsel->cgrp)
 			return -EINVAL;
 
-		evsel->disabled = evsel->core.attr.disabled;
+		evsel->disabled = tool_pmu__is_initially_disabled(evsel);
 		if (pid > -1) {
 			evsel->pid_stat = true;
 			if (idx == 0) {
@@ -623,7 +778,7 @@ int evsel__tool_pmu_open(struct evsel *evsel,
 
 	if (ev == TOOL_PMU__EVENT_DURATION_TIME) {
 		evsel->duration_time.accumulated_time = 0;
-		if (evsel->core.attr.disabled) {
+		if (tool_pmu__is_initially_disabled(evsel)) {
 			evsel->disabled = true;
 			evsel->duration_time.start_time = INVALID_START_TIME;
 		} else {
@@ -834,6 +989,22 @@ bool tool_pmu__read_event(enum tool_pmu_event ev,
 	case TOOL_PMU__EVENT_MEMORY_LOCKED:
 	case TOOL_PMU__EVENT_MEMORY_DATA:
 	case TOOL_PMU__EVENT_MEMORY_TEXT:
+	case TOOL_PMU__EVENT_NET_RX_BYTES:
+	case TOOL_PMU__EVENT_NET_RX_PACKETS:
+	case TOOL_PMU__EVENT_NET_RX_ERRORS:
+	case TOOL_PMU__EVENT_NET_RX_DROP:
+	case TOOL_PMU__EVENT_NET_RX_FIFO:
+	case TOOL_PMU__EVENT_NET_RX_FRAME:
+	case TOOL_PMU__EVENT_NET_RX_COMPRESSED:
+	case TOOL_PMU__EVENT_NET_RX_MULTICAST:
+	case TOOL_PMU__EVENT_NET_TX_BYTES:
+	case TOOL_PMU__EVENT_NET_TX_PACKETS:
+	case TOOL_PMU__EVENT_NET_TX_ERRORS:
+	case TOOL_PMU__EVENT_NET_TX_DROP:
+	case TOOL_PMU__EVENT_NET_TX_FIFO:
+	case TOOL_PMU__EVENT_NET_TX_COLLS:
+	case TOOL_PMU__EVENT_NET_TX_CARRIER:
+	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
 	case TOOL_PMU__EVENT_NONE:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
@@ -928,7 +1099,11 @@ int evsel__tool_pmu_enable_cpu(struct evsel *evsel, int cpu_map_idx)
 		return 0;
 	}
 
-	if (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME) {
+	if (tool_pmu__has_start_times(ev)) {
+		if (!evsel->process_time.start_times || cpu_map_idx < 0 ||
+		    cpu_map_idx >= xyarray__max_x(evsel->process_time.start_times))
+			return 0;
+
 		nthreads = xyarray__max_y(evsel->process_time.start_times);
 		for (thread = 0; thread < nthreads; thread++) {
 			__u64 *start_time = xyarray__entry(evsel->process_time.start_times,
@@ -979,7 +1154,12 @@ int evsel__tool_pmu_disable_cpu(struct evsel *evsel, int cpu_map_idx)
 		return 0;
 	}
 
-	if (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME) {
+	if (tool_pmu__has_start_times(ev)) {
+		if (!evsel->process_time.start_times || !evsel->process_time.accumulated_times ||
+		    cpu_map_idx < 0 ||
+		    cpu_map_idx >= xyarray__max_x(evsel->process_time.start_times))
+			return 0;
+
 		nthreads = xyarray__max_y(evsel->process_time.start_times);
 		for (thread = 0; thread < nthreads; thread++) {
 			__u64 *start_time = xyarray__entry(evsel->process_time.start_times,
@@ -1065,11 +1245,29 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 		}
 		break;
 	case TOOL_PMU__EVENT_USER_TIME:
-	case TOOL_PMU__EVENT_SYSTEM_TIME: {
-		__u64 accumulated = *(__u64 *)xyarray__entry(evsel->process_time.accumulated_times,
-							     cpu_map_idx, thread);
+	case TOOL_PMU__EVENT_SYSTEM_TIME:
+	case TOOL_PMU__EVENT_NET_RX_BYTES:
+	case TOOL_PMU__EVENT_NET_RX_PACKETS:
+	case TOOL_PMU__EVENT_NET_RX_ERRORS:
+	case TOOL_PMU__EVENT_NET_RX_DROP:
+	case TOOL_PMU__EVENT_NET_RX_FIFO:
+	case TOOL_PMU__EVENT_NET_RX_FRAME:
+	case TOOL_PMU__EVENT_NET_RX_COMPRESSED:
+	case TOOL_PMU__EVENT_NET_RX_MULTICAST:
+	case TOOL_PMU__EVENT_NET_TX_BYTES:
+	case TOOL_PMU__EVENT_NET_TX_PACKETS:
+	case TOOL_PMU__EVENT_NET_TX_ERRORS:
+	case TOOL_PMU__EVENT_NET_TX_DROP:
+	case TOOL_PMU__EVENT_NET_TX_FIFO:
+	case TOOL_PMU__EVENT_NET_TX_COLLS:
+	case TOOL_PMU__EVENT_NET_TX_CARRIER:
+	case TOOL_PMU__EVENT_NET_TX_COMPRESSED: {
+		__u64 *accumulated_ptr = evsel->process_time.accumulated_times ?
+			xyarray__entry(evsel->process_time.accumulated_times, cpu_map_idx, thread) :
+			NULL;
+		__u64 accumulated = accumulated_ptr ? *accumulated_ptr : 0;
 
-		if (evsel->disabled) {
+		if (!accumulated_ptr || evsel->disabled) {
 			delta_start = accumulated;
 		} else {
 			__u64 *start_time = xyarray__entry(evsel->process_time.start_times,
@@ -1078,13 +1276,14 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 
 			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread, &cur_time);
 			if (!err) {
-				if (*start_time != INVALID_START_TIME && cur_time >= *start_time)
+				if (start_time && *start_time != INVALID_START_TIME &&
+				    cur_time >= *start_time)
 					delta_start = accumulated + (cur_time - *start_time);
 				else
 					delta_start = accumulated;
 			}
 		}
-		adjust = true;
+		adjust = (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME);
 		break;
 	}
 	case TOOL_PMU__EVENT_MEMORY_SIZE:
@@ -1161,6 +1360,18 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	}
 	perf_counts__update(count, old_count, /*raw=*/true, delta_start);
 	return 0;
+}
+
+void evsel__tool_pmu_exit(struct evsel *evsel)
+{
+	enum tool_pmu_event ev = evsel__tool_event(evsel);
+
+	if (tool_pmu__has_start_times(ev)) {
+		xyarray__delete(evsel->process_time.start_times);
+		xyarray__delete(evsel->process_time.accumulated_times);
+		evsel->process_time.start_times = NULL;
+		evsel->process_time.accumulated_times = NULL;
+	}
 }
 
 struct perf_pmu *tool_pmu__new(void)

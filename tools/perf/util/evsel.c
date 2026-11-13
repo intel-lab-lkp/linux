@@ -1899,6 +1899,46 @@ int evsel__append_addr_filter(struct evsel *evsel, const char *filter)
 	return evsel__append_filter(evsel, "%s,%s", filter);
 }
 
+static int evsel__group_member_cpu_action(struct evsel *leader, struct evsel *member,
+					  int cpu_map_idx, bool enable)
+{
+	struct perf_cpu cpu;
+	int m_idx;
+
+	if (perf_cpu_map__equal(leader->core.cpus, member->core.cpus))
+		return enable ? evsel__enable_cpu(member, cpu_map_idx)
+			      : evsel__disable_cpu(member, cpu_map_idx);
+
+	if (member->core.reads_only_on_cpu_idx0) {
+		if (cpu_map_idx == 0 && perf_cpu_map__nr(member->core.cpus) > 0)
+			return enable ? evsel__enable_cpu(member, 0)
+				      : evsel__disable_cpu(member, 0);
+		return 0;
+	}
+
+	if (leader->core.reads_only_on_cpu_idx0) {
+		if (cpu_map_idx == 0) {
+			int nr = perf_cpu_map__nr(member->core.cpus);
+
+			for (m_idx = 0; m_idx < nr; m_idx++) {
+				int err = enable ? evsel__enable_cpu(member, m_idx)
+						 : evsel__disable_cpu(member, m_idx);
+
+				if (err)
+					return err;
+			}
+		}
+		return 0;
+	}
+
+	cpu = perf_cpu_map__cpu(leader->core.cpus, cpu_map_idx);
+	m_idx = perf_cpu_map__idx(member->core.cpus, cpu);
+	if (m_idx >= 0)
+		return enable ? evsel__enable_cpu(member, m_idx)
+			      : evsel__disable_cpu(member, m_idx);
+	return 0;
+}
+
 /* Caller has to clear disabled after going through all CPUs. */
 int evsel__enable_cpu(struct evsel *evsel, int cpu_map_idx)
 {
@@ -1922,7 +1962,8 @@ int evsel__enable_cpu(struct evsel *evsel, int cpu_map_idx)
 				 * group leader. We must manually enable them in
 				 * userspace.
 				 */
-				int mem_err = evsel__enable_cpu(member, cpu_map_idx);
+				int mem_err = evsel__group_member_cpu_action(evsel, member,
+									     cpu_map_idx, true);
 
 				if (mem_err)
 					return mem_err;
@@ -1991,7 +2032,8 @@ int evsel__disable_cpu(struct evsel *evsel, int cpu_map_idx)
 				 * kernel when disabling the group leader. We must
 				 * manually disable them in userspace.
 				 */
-				int mem_err = evsel__disable_cpu(member, cpu_map_idx);
+				int mem_err = evsel__group_member_cpu_action(evsel, member,
+									     cpu_map_idx, false);
 
 				if (mem_err)
 					return mem_err;
@@ -2099,11 +2141,8 @@ static void evsel__exit(struct evsel *evsel)
 	if (evsel__priv_destructor)
 		evsel__priv_destructor(evsel->priv);
 	perf_evsel__object.fini(evsel);
-	if (evsel__tool_event(evsel) == TOOL_PMU__EVENT_SYSTEM_TIME ||
-	    evsel__tool_event(evsel) == TOOL_PMU__EVENT_USER_TIME) {
-		xyarray__delete(evsel->process_time.start_times);
-		xyarray__delete(evsel->process_time.accumulated_times);
-	}
+	if (evsel__is_tool(evsel))
+		evsel__tool_pmu_exit(evsel);
 }
 
 void evsel__put(struct evsel *evsel)
