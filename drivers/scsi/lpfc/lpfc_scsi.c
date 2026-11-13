@@ -5475,19 +5475,18 @@ static enum scsi_qc_status lpfc_queuecommand(struct Scsi_Host *shost,
  */
 void lpfc_vmid_vport_cleanup(struct lpfc_vport *vport)
 {
-	u32 bucket;
-	struct lpfc_vmid *cur;
+	u32 i;
 
 	if (vport->port_type == LPFC_PHYSICAL_PORT)
 		timer_delete_sync(&vport->phba->inactive_vmid_poll);
 
 	kfree(vport->qfpa_res);
 	kfree(vport->vmid_priority.vmid_range);
+	if (vport->vmid)
+		for (i = 0; i < vport->max_vmid; i++)
+			free_percpu(vport->vmid[i].last_io_time);
+	hash_init(vport->hash_table);
 	kfree(vport->vmid);
-
-	if (!hash_empty(vport->hash_table))
-		hash_for_each(vport->hash_table, bucket, cur, hnode)
-			hash_del(&cur->hnode);
 
 	vport->qfpa_res = NULL;
 	vport->vmid_priority.vmid_range = NULL;
