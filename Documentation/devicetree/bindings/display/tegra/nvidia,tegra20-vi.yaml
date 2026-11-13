@@ -18,15 +18,12 @@ properties:
     oneOf:
       - enum:
           - nvidia,tegra20-vi
+          - nvidia,tegra30-vi
           - nvidia,tegra114-vi
           - nvidia,tegra124-vi
           - nvidia,tegra210-vi
           - nvidia,tegra186-vi
           - nvidia,tegra194-vi
-
-      - items:
-          - const: nvidia,tegra30-vi
-          - const: nvidia,tegra20-vi
 
       - items:
           - const: nvidia,tegra132-vi
