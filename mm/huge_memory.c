@@ -4287,9 +4287,7 @@ static int __folio_freeze_split_file(struct folio *folio,
 		/* compute next before the folio can be freed below */
 		next = folio_next(new_folio);
 
-		folio_ref_unfreeze(new_folio,
-				   folio_nr_pages(new_folio) + 1);
-
+		folio_ref_unfreeze(new_folio, nr_pages + 1);
 		lru_add_split_folio(folio, new_folio, lruvec, list);
 
 		/* Add the new folio to the page cache. */
