@@ -1617,6 +1617,17 @@
  *	and optionally %NL80211_NAN_NDP_ATTR_REASON.
  *	The command reply acknowledges the request; teardown completion is
  *	reported asynchronously by the termination notification.
+ * @NL80211_CMD_NAN_NDP_STATUS: Notification-only event sent to userspace on
+ *	the initiator and responder sides when NDP setup finishes, successfully or
+ *	not. If %NL80211_NAN_NDP_ATTR_ACCEPT is present, setup succeeded and
+ *	%NL80211_NAN_NDP_ATTR_RESP_NDI is present; otherwise the notification
+ *	carries %NL80211_NAN_NDP_ATTR_REASON. Also carries %NL80211_ATTR_MAC and
+ *	%NL80211_ATTR_NAN_NDP. Exactly one status notification is sent for each
+ *	setup attempt, whether initiated locally or from an indicated peer request.
+ *	It is sent after success, failure, or timeout, including when the peer does
+ *	not respond.
+ *	%NL80211_ATTR_NAN_NDP, including transport information when it was
+ *	included by the peer.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1908,6 +1919,7 @@ enum nl80211_commands {
 	NL80211_CMD_NAN_NDP_INITIATE,
 	NL80211_CMD_NAN_NDP_RESPOND,
 	NL80211_CMD_NAN_NDP_TERMINATE,
+	NL80211_CMD_NAN_NDP_STATUS,
 
 	/* add new commands above here */
 
@@ -8218,8 +8230,8 @@ enum nl80211_nan_conf_attributes {
  *	%NL80211_CMD_NAN_NDP_INITIATE and in an accepting
  *	%NL80211_CMD_NAN_NDP_RESPOND. The driver carries these values in the NDPE
  *	Service Info TLV (Generic Service Protocol). If the peer does not support
- *	NDPE, these values are not conveyed. Peer-request notifications include
- *	the pair when it was included by the peer.
+ *	NDPE, these values are not conveyed. Peer-request and status notifications
+ *	include the pair when it was included by the peer.
  * @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL: u8 IANA protocol number. Must be
  *	supplied with @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT.
  * @NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS: optional u8 Minimum Time Slots field
@@ -8234,10 +8246,13 @@ enum nl80211_nan_conf_attributes {
  *	%NL80211_CMD_NAN_NDP_RESPOND.
  * @NL80211_NAN_NDP_ATTR_ACCEPT: flag. If present in
  *	%NL80211_CMD_NAN_NDP_RESPOND, it accepts the request; if absent, it is
- *	rejected.
+ *	rejected. In %NL80211_CMD_NAN_NDP_STATUS it indicates setup succeeded and
+ *	@NL80211_NAN_NDP_ATTR_RESP_NDI is present.
  * @NL80211_NAN_NDP_ATTR_REASON: u8 Wi-Fi Aware reason code, not an IEEE 802.11
  *	reason code (%NL80211_ATTR_REASON_CODE). Used for rejection with
- *	%NL80211_CMD_NAN_NDP_RESPOND.
+ *	%NL80211_CMD_NAN_NDP_RESPOND, setup failure with
+ *	%NL80211_CMD_NAN_NDP_STATUS, or termination with
+ *	%NL80211_CMD_NAN_NDP_TERMINATE.
  * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
  * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
  */
