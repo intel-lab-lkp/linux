@@ -655,10 +655,10 @@ void cper_print_proc_arm(const char *pfx,
 void cper_print_proc_ia(const char *pfx,
 			const struct cper_sec_proc_ia *proc);
 int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg);
-int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg);
+int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg, size_t len);
 
 int cper_mem_err2_location(const struct cper_sec_mem_err2 *mem, char *msg);
-int cper_dimm_err2_location(const struct cper_sec_mem_err2 *mem, char *msg);
+int cper_dimm_err2_location(const struct cper_sec_mem_err2 *mem, char *msg, size_t len);
 
 struct acpi_hest_generic_status;
 void cper_estatus_print(const char *pfx,

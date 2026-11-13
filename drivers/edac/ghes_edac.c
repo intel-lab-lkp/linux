@@ -308,6 +308,7 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 	struct edac_raw_error_desc *e;
 	struct mem_ctl_info *mci;
 	struct ghes_pvt *pvt;
+	size_t len;
 	char *p;
 
 	/*
@@ -352,21 +353,23 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 		e->grain = ~mem_err->physical_addr_mask + 1;
 
 	/* Memory error location, mapped on e->location */
-	p = e->location;
 	cper_mem_err_pack(mem_err, &cmem);
+
+	len = sizeof(e->location);
+	p = e->location;
 	p += cper_mem_err_location(&cmem, p);
 
 	if (mem_err->validation_bits & CPER_MEM_VALID_MODULE_HANDLE) {
 		struct dimm_info *dimm;
 
-		p += cper_dimm_err_location(&cmem, p);
+		p += cper_dimm_err_location(&cmem, p, len - (p - e->location));
 		dimm = find_dimm_by_handle(mci, mem_err->mem_dev_handle);
 		if (dimm) {
 			e->top_layer = dimm->idx;
 			strscpy(e->label, dimm->label);
 		}
 	}
-	if (p > e->location)
+	if (p > e->location && p[-1] == ' ')
 		*(p - 1) = '\0';
 
 	if (!*e->label)
@@ -422,6 +425,7 @@ static int ghes_edac_report_mem_error2(struct notifier_block *nb,
 	struct edac_raw_error_desc *e;
 	struct mem_ctl_info *mci;
 	struct ghes_pvt *pvt;
+	size_t len;
 	char *p;
 
 	/*
@@ -466,13 +470,14 @@ static int ghes_edac_report_mem_error2(struct notifier_block *nb,
 		e->grain = ~mem_err->physical_addr_mask + 1;
 
 	/* Memory error location, mapped on e->location */
+	len = sizeof(e->location);
 	p = e->location;
 	p += cper_mem_err2_location(mem_err, p);
 
 	if (mem_err->validation_bits & CPER_MEM2_VALID_MODULE_HANDLE) {
 		struct dimm_info *dimm = NULL;
 
-		p += cper_dimm_err2_location(mem_err, p);
+		p += cper_dimm_err2_location(mem_err, p, len - (p - e->location));
 		if (mem_err->mem_dev_handle <= U16_MAX) {
 			dimm = find_dimm_by_handle(mci, mem_err->mem_dev_handle);
 			if (dimm) {
@@ -481,7 +486,7 @@ static int ghes_edac_report_mem_error2(struct notifier_block *nb,
 			}
 		}
 	}
-	if (p > e->location)
+	if (p > e->location && p[-1] == ' ')
 		*(p - 1) = '\0';
 
 	if (!*e->label)
