@@ -1220,6 +1220,169 @@ config ARM64_ERRATUM_4118414
 
 	  If unsure, say Y.
 
+config ARM64_ERRATUM_3043240
+	bool "Cortex-X925: 3043240: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Cortex-X925 erratum 3043240,
+	  which affects r0p0, r0p1 and r0p2. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Cortex-X925 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3043263
+	bool "Cortex-X4: 3043263: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Cortex-X4 erratum 3043263,
+	  which affects r0p0, r0p1, r0p2 and r0p3. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Cortex-X4 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3053180
+	bool "Neoverse-V3/V3AE: 3053180: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Neoverse-V3 and Neoverse-V3AE
+	  erratum 3053180, which affects r0p0, r0p1 and r0p2. Contrary to earlier
+	  errata notices, r0p2 is affected. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Neoverse-V3 and
+	  Neoverse-V3AE from the BBML3 allow list, so Linux uses break-before-make.
+	  Disabling this option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3683289
+	bool "C1-Ultra/Premium: 3683289: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm C1-Ultra and C1-Premium erratum
+	  3683289, which affects r0p0 and r1p0 and is fixed in r1p1.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding revisions earlier than r1p1 from the
+	  BBML3 allow list, so Linux uses break-before-make on affected CPUs.
+	  Disabling this option allows BBML3 to be used on all revisions.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3696239
+	bool "Cortex-X3: 3696239: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Cortex-X3 erratum 3696239,
+	  which affects r0p0, r1p0, r1p1 and r1p2. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Cortex-X3 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3696242
+	bool "Neoverse-V2: 3696242: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Neoverse-V2 erratum 3696242,
+	  which affects r0p0, r0p1 and r0p2. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Neoverse-V2 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3696244
+	bool "Cortex-A710/X2: 3696244: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Cortex-A710 and Cortex-X2
+	  erratum 3696244, which affects r0p0, r1p0, r2p0 and r2p1. No fixed
+	  revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Cortex-A710 and
+	  Cortex-X2 from the BBML3 allow list, so Linux uses break-before-make.
+	  Disabling this option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3696250
+	bool "Neoverse-N2: 3696250: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Neoverse-N2 erratum 3696250,
+	  which affects r0p0, r0p1, r0p2 and r0p3. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Neoverse-N2 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_3696285
+	bool "Neoverse-V1: 3696285: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm Neoverse-V1 erratum 3696285,
+	  which affects r0p0, r1p0, r1p1 and r1p2. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of Neoverse-V1 from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
+config ARM64_ERRATUM_4196850
+	bool "C2-Ultra: 4196850: BBM-related livelock"
+	default y
+	help
+	  This option adds the workaround for Arm C2-Ultra erratum 4196850,
+	  which affects r0p0 and r0p1. Contrary to earlier errata notices, r0p1
+	  is affected. No fixed revision is known.
+
+	  Changing mapping size without break-before-make or using inconsistent
+	  contiguous hints can cause a load or store to livelock.
+
+	  Work around this by excluding all revisions of C2-Ultra from the
+	  BBML3 allow list, so Linux uses break-before-make. Disabling this
+	  option allows BBML3 to be used on these CPUs.
+
+	  If unsure, say Y.
+
 config CAVIUM_ERRATUM_22375
 	bool "Cavium erratum 22375, 24313"
 	default y
