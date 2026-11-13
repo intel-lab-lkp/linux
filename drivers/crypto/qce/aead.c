@@ -186,6 +186,7 @@ qce_aead_ccm_prepare_buf_assoclen(struct aead_request *req)
 	unsigned int adata_header_len, cryptlen, totallen;
 	gfp_t gfp;
 	bool diff_dst;
+	int nents;
 	int ret;
 
 	if (IS_DECRYPT(rctx->flags))
@@ -231,10 +232,16 @@ qce_aead_ccm_prepare_buf_assoclen(struct aead_request *req)
 
 	diff_dst = (req->src != req->dst) ? true : false;
 
+	nents = sg_nents_for_len(req->src, totallen);
+	if (nents < 0) {
+		ret = nents;
+		goto err_free_adata;
+	}
+
 	if (diff_dst)
-		rctx->src_nents = sg_nents_for_len(req->src, totallen) + 1;
+		rctx->src_nents = nents + 1;
 	else
-		rctx->src_nents = sg_nents_for_len(req->src, totallen) + 2;
+		rctx->src_nents = nents + 2;
 
 	gfp = (req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP) ? GFP_KERNEL : GFP_ATOMIC;
 	ret = sg_alloc_table(&rctx->src_tbl, rctx->src_nents, gfp);
