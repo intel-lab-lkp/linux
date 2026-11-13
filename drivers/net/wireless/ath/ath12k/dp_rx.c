@@ -1064,10 +1064,10 @@ static int ath12k_dp_rx_h_undecap_raw(struct ath12k_pdev_dp *dp_pdev,
 	if ((status->flag & RX_FLAG_MMIC_STRIPPED) &&
 	    !ieee80211_has_morefrags(hdr->frame_control) &&
 	    enctype == HAL_ENCRYPT_TYPE_TKIP_MIC) {
-		if (msdu->len < IEEE80211_CCMP_MIC_LEN)
+		if (msdu->len < MICHAEL_MIC_LEN)
 			return -EINVAL;
 
-		skb_trim(msdu, msdu->len - IEEE80211_CCMP_MIC_LEN);
+		skb_trim(msdu, msdu->len - MICHAEL_MIC_LEN);
 	}
 
 	/* Head */
