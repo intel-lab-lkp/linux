@@ -367,11 +367,25 @@ static int ath11k_wait_for_peer_created(struct ath11k *ar, int vdev_id, const u8
 	return ath11k_wait_for_peer_common(ar->ab, vdev_id, addr, true);
 }
 
+static bool ath11k_peer_vdev_on_pdev(struct ath11k *ar, u32 vdev_id)
+{
+	struct ath11k_vif *arvif;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	list_for_each_entry(arvif, &ar->arvifs, list)
+		if (arvif->vdev_id == vdev_id)
+			return true;
+
+	return false;
+}
+
 int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
 		       struct ieee80211_sta *sta, struct peer_create_params *param)
 {
 	struct ath11k_peer *peer;
 	struct ath11k_sta *arsta;
+	int old_vdev_id;
 	int ret, fbret;
 
 	lockdep_assert_held(&ar->conf_mutex);
@@ -390,6 +404,23 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
 			spin_unlock_bh(&ar->ab->base_lock);
 			mutex_unlock(&ar->ab->tbl_mtx_lock);
 			return -EINVAL;
+		}
+
+		/* The firmware asserts (wal_peer_control.c
+		 * "is_graceful_to_handle") when a peer is created for an
+		 * address that is still a peer on another vdev of the same
+		 * pdev. This happens when a station moves between two BSSes
+		 * of one radio before its old station is removed. Refuse the
+		 * new peer until the old one is gone.
+		 */
+		if (ath11k_peer_vdev_on_pdev(ar, peer->vdev_id)) {
+			old_vdev_id = peer->vdev_id;
+			spin_unlock_bh(&ar->ab->base_lock);
+			mutex_unlock(&ar->ab->tbl_mtx_lock);
+			ath11k_warn(ar->ab,
+				    "peer %pM still exists on vdev %d, not creating it on vdev %u\n",
+				    param->peer_addr, old_vdev_id, param->vdev_id);
+			return -EBUSY;
 		}
 
 		/* Assume sta is transitioning to another band.
