@@ -490,8 +490,11 @@ static int add_tracepoint(struct parse_events_state *parse_state,
 	if (head_config) {
 		LIST_HEAD(config_terms);
 
-		if (get_config_terms(head_config, &config_terms))
+		if (get_config_terms(head_config, &config_terms)) {
+			free_config_terms(&config_terms);
+			evsel__put(evsel);
 			return -ENOMEM;
+		}
 		list_splice(&config_terms, &evsel->config_terms);
 	}
 
