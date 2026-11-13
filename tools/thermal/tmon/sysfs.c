@@ -70,7 +70,7 @@ static int sysfs_get_ulong(char *path, char *filename, unsigned long *p_ulong)
 	ret = fscanf(fd, "%lu", p_ulong);
 	fclose(fd);
 
-	return 0;
+	return ret;
 }
 
 static int sysfs_get_string(char *path, char *filename, char *str)
@@ -167,14 +167,15 @@ static int find_tzone_tp(char *tz_name, char *d_name, struct tz_info *tzi,
 			int tz_id)
 {
 	int tp_id;
-	unsigned long temp_ulong;
+	unsigned long temp_ulong = 0;
 
 	if (strstr(d_name, "trip_point") &&
 		strstr(d_name, "temp")) {
 		/* check if trip point temp is non-zero
 		 * ignore 0/invalid trip points
 		 */
-		sysfs_get_ulong(tz_name, d_name, &temp_ulong);
+		if (sysfs_get_ulong(tz_name, d_name, &temp_ulong) != 1)
+			return 0;
 		if (temp_ulong < MAX_TEMP_KC) {
 			tzi->nr_trip_pts++;
 			/* found a valid trip point */
