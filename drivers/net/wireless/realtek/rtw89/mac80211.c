@@ -152,6 +152,17 @@ static int rtw89_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	if (changed & IEEE80211_CONF_CHANGE_MONITOR)
 		rtw89_physts_parsing_init(rtwdev);
 
+	if ((changed & (IEEE80211_CONF_CHANGE_IDLE |
+			IEEE80211_CONF_CHANGE_MONITOR)) &&
+	    !(hw->conf.flags & IEEE80211_CONF_IDLE) &&
+	    !rtwdev->ops->assign_vif_chanctx &&
+	    !rtw89_get_entity_state(rtwdev, RTW89_PHY_0) &&
+	    cfg80211_chandef_valid(&hw->conf.chandef)) {
+		rtw89_config_entity_chandef(rtwdev, RTW89_CHANCTX_0,
+					    &hw->conf.chandef);
+		rtw89_set_channel(rtwdev);
+	}
+
 	return 0;
 }
 
