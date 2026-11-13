@@ -241,3 +241,20 @@ config XFS_ASSERT_FATAL
 	  result in warnings.
 
 	  This behavior can be modified at runtime via sysfs.
+
+# xfs_dahash_test.o is linked into xfs.o, so it cannot use the KUnit helpers as
+# an undefined symbol when XFS is built in and KUnit is a module.
+config XFS_DAHASH_KUNIT_TEST
+	bool "KUnit tests for XFS dir/attr name hashes" if !KUNIT_ALL_TESTS
+	depends on XFS_FS && KUNIT
+	depends on KUNIT=y || XFS_FS=m
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the XFS directory and attribute name hash KUnit test.
+
+	  KUnit tests run during boot (or module load) and output the results
+	  to the debug log in TAP format (https://testanything.org/).  Only
+	  useful for kernel devs running the KUnit test harness and are not
+	  for inclusion into a production build.
+
+	  If unsure, say N.

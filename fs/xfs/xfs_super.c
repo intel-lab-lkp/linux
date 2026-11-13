@@ -43,7 +43,6 @@
 #include "xfs_error.h"
 #include "xfs_errortag.h"
 #include "xfs_iunlink_item.h"
-#include "xfs_dahash_test.h"
 #include "xfs_rtbitmap.h"
 #include "xfs_exchmaps_item.h"
 #include "xfs_parent.h"
@@ -2646,10 +2645,6 @@ init_xfs_fs(void)
 	int			error;
 
 	xfs_check_ondisk_structs();
-
-	error = xfs_dahash_test();
-	if (error)
-		return error;
 
 	printk(KERN_INFO XFS_VERSION_STRING " with "
 			 XFS_BUILD_OPTIONS " enabled\n");
