@@ -215,6 +215,7 @@ struct vgic_global {
 };
 
 extern struct vgic_global kvm_vgic_global_state;
+bool vgic_supports_direct_msis(struct kvm *kvm);
 
 #define VGIC_V2_MAX_LRS		(1 << 6)
 #define VGIC_V3_MAX_LRS		16
