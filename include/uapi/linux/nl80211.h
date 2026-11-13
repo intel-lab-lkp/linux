@@ -1593,6 +1593,18 @@
  *	Aware reason QoS_UNACCEPTABLE.
  *	Each accepted setup attempt completes asynchronously with exactly one
  *	%NL80211_CMD_NAN_NDP_STATUS notification, including on failure or timeout.
+ * @NL80211_CMD_NAN_NDP_RESPOND: Respond to a received NDP request as
+ *	the responder. Requires %NL80211_NAN_CAPA_OFFLOAD_NDP. The NDI
+ *	interface specified in %NL80211_NAN_NDP_ATTR_RESP_NDI must already
+ *	exist as a %NL80211_IFTYPE_NAN_DATA interface. Carries
+ *	%NL80211_ATTR_NAN_NDP nested with %NL80211_NAN_NDP_ATTR_* fields.
+ *	The command reply only acknowledges that the response was accepted for
+ *	processing; setup outcome is reported asynchronously by
+ *	%NL80211_CMD_NAN_NDP_STATUS.
+ *	Transport port and protocol may be supplied together only when accepting.
+ *	NDL QoS attributes may also be supplied only when accepting. If the device
+ *	cannot meet the QoS requirements in an accepted response, setup fails and
+ *	the status notification reports the Wi-Fi Aware reason QoS_UNACCEPTABLE.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1882,6 +1894,7 @@ enum nl80211_commands {
 	NL80211_CMD_COMPLETED_SMD_TRANSITION,
 
 	NL80211_CMD_NAN_NDP_INITIATE,
+	NL80211_CMD_NAN_NDP_RESPOND,
 
 	/* add new commands above here */
 
@@ -8166,6 +8179,8 @@ enum nl80211_nan_conf_attributes {
  *	For locally initiated NDPs, the corresponding
  *	%NL80211_IFTYPE_NAN_DATA interface must exist.
  * @NL80211_NAN_NDP_ATTR_RESP_NDI: ETH_ALEN-byte responder NDI MAC address.
+ *	When accepting with %NL80211_CMD_NAN_NDP_RESPOND, this must identify an
+ *	existing local %NL80211_IFTYPE_NAN_DATA interface.
  * @NL80211_NAN_NDP_ATTR_SSI: binary. Service-specific info carried in
  *	the NDP setup frames.
  * @NL80211_NAN_NDP_ATTR_CIPHER_SUITE: u32 NAN cipher suite ID; 0 for open NDP.
@@ -8186,17 +8201,29 @@ enum nl80211_nan_conf_attributes {
  *	identifier, %NL80211_NAN_NDP_IPV6_INTF_ID_LEN bytes. The driver conveys it
  *	in the NDPE attribute and selects NDP or NDPE based on peer capabilities.
  * @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT: u16 transport port. Must be supplied
- *	with @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL. The driver carries the pair
- *	in the NDPE Service Info TLV (Generic Service Protocol). If the peer does
- *	not support NDPE, the values are not conveyed.
+ *	with @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL. The pair may be used in
+ *	%NL80211_CMD_NAN_NDP_INITIATE and in an accepting
+ *	%NL80211_CMD_NAN_NDP_RESPOND. The driver carries these values in the NDPE
+ *	Service Info TLV (Generic Service Protocol). If the peer does not support
+ *	NDPE, these values are not conveyed.
  * @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL: u8 IANA protocol number. Must be
  *	supplied with @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT.
  * @NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS: optional u8 Minimum Time Slots field
  *	of the NDL QoS attribute, specifying the minimum number of NAN time slots
- *	required for this NDP. Absent or 0 means no preference.
+ *	required for this NDP. Absent or 0 means no preference. Used with
+ *	%NL80211_CMD_NAN_NDP_INITIATE and an accepting
+ *	%NL80211_CMD_NAN_NDP_RESPOND.
  * @NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY: optional u16 Maximum Latency field of
  *	the NDL QoS attribute, specifying the maximum number of NAN slots between
- *	two non-contiguous NDL CRBs. Absent or 0xffff means no preference.
+ *	two non-contiguous NDL CRBs. Absent or 0xffff means no preference. Used
+ *	with %NL80211_CMD_NAN_NDP_INITIATE and an accepting
+ *	%NL80211_CMD_NAN_NDP_RESPOND.
+ * @NL80211_NAN_NDP_ATTR_ACCEPT: flag. If present in
+ *	%NL80211_CMD_NAN_NDP_RESPOND, it accepts the request; if absent, it is
+ *	rejected.
+ * @NL80211_NAN_NDP_ATTR_REASON: u8 Wi-Fi Aware reason code, not an IEEE 802.11
+ *	reason code (%NL80211_ATTR_REASON_CODE). Used for rejection with
+ *	%NL80211_CMD_NAN_NDP_RESPOND.
  * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
  * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
  */
@@ -8219,6 +8246,8 @@ enum nl80211_nan_ndp_attributes {
 	NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL,
 	NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS,
 	NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY,
+	NL80211_NAN_NDP_ATTR_ACCEPT,
+	NL80211_NAN_NDP_ATTR_REASON,
 
 	/* keep last */
 	__NL80211_NAN_NDP_ATTR_LAST,
