@@ -382,9 +382,12 @@ static void virtsnd_reset_vqs(struct virtio_snd *snd)
 		vss->device_running = false;
 		vss->release_required = false;
 		vss->control_uncertain = false;
+		vss->control_late = 0;
 		vss->capture_reset_observing = false;
 		vss->xfer_enabled = false;
 		vss->suspended = true;
+		/* Waiters observe resetting and return instead of timing out. */
+		wake_up_all(&vss->control_wait);
 	}
 	virtio_reset_device(vdev);
 
