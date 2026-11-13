@@ -322,6 +322,7 @@ static int qce_aead_prepare_buf(struct aead_request *req)
 		rctx->src_nents = sg_nents_for_len(req->src, totallen);
 		if (rctx->src_nents < 0) {
 			dev_err(qce->dev, "Invalid numbers of src SG.\n");
+			sg_free_table(&rctx->dst_tbl);
 			return -EINVAL;
 		}
 		rctx->src_sg = req->src;
