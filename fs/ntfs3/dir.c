@@ -476,15 +476,15 @@ static int ntfs_readdir(struct file *file, struct dir_context *ctx)
 
 	if (!pos) {
 		/*
-		 * ni->dir.version increments each directory change.
-		 * Save the initial value of ni->dir.version.
+		 * ni->dir.version increments when a delete reshapes the
+		 * name tree. Save the initial value of ni->dir.version.
 		 */
 		file->private_data = (void *)ni->dir.version;
 	}
 
 	if (pos >= eod) {
 		if (file->private_data == (void *)ni->dir.version) {
-			/* No changes since first readdir. */
+			/* No such delete since first readdir. */
 			return 0;
 		}
 
