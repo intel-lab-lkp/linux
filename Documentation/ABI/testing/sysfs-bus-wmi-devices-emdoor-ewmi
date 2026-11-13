@@ -1,0 +1,28 @@
+What:		/sys/bus/wmi/devices/0B30FD67-1B62-4FCA-B10B-50DC7ADE6A39-*/fn_lock
+What:		/sys/bus/wmi/devices/0B30FD67-1B62-4FCA-B10B-50DC7ADE6A39-*/win_lock
+Date:		November 2026
+KernelVersion:	7.4
+Contact:	platform-driver-x86@vger.kernel.org
+Description:
+		(RW) Current Fn-lock or Windows-key-lock state ("0" or "1")
+		queried via GFLS (0x03/0x03) / GWLS (0x03/0x01) and updated
+		via SFLS (0x03/0x04) / SWLS (0x03/0x02) followed by settling
+		delay and readback verification.
+
+What:		/sys/bus/wmi/devices/0B30FD67-1B62-4FCA-B10B-50DC7ADE6A39-*/touchpad_enabled
+Date:		November 2026
+KernelVersion:	7.4
+Contact:	platform-driver-x86@vger.kernel.org
+Description:
+		(RO) Firmware touchpad enable state ("0" or "1") queried via
+		GTPS (0x03/0x07).
+
+What:		/sys/bus/wmi/devices/C75665A3-4382-4646-ADC8-C81AE146E455-*/auto_power_on
+Date:		November 2026
+KernelVersion:	7.4
+Contact:	platform-driver-x86@vger.kernel.org
+Description:
+		(RW) AC power-on recovery setting ("0" or "1"), backed by
+		board EC register 0xF5 (0x00=off, 0xa0=on) and updated
+		through standard WMI method WMCC followed by settling delay
+		and EC readback verification.
