@@ -854,6 +854,12 @@ static int qedi_set_iscsi_pf_param(struct qedi_ctx *qedi)
 	rval = qedi_alloc_global_queues(qedi);
 	if (rval) {
 		QEDI_ERR(&qedi->dbg_ctx, "Global queue allocation failed.\n");
+		dma_free_coherent(&qedi->pdev->dev,
+				  qedi->num_queues * sizeof(struct qedi_glbl_q_params),
+				  qedi->p_cpuq, qedi->hw_p_cpuq);
+		qedi->p_cpuq = NULL;
+		kfree(qedi->global_queues);
+		qedi->global_queues = NULL;
 		rval = -1;
 		goto err_alloc_mem;
 	}
