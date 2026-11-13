@@ -2313,6 +2313,32 @@ skip_mac_set:
 		}
 	}
 
+	/* XDP capability and prog-count were already validated above.
+	 * Setup runs as the last fallible step before the slave is
+	 * published, so no undo of this block can ever be needed and
+	 * a failure here cannot leak slave_cnt or ns maddrs.
+	 */
+	if (bond->xdp_prog) {
+		struct netdev_bpf xdp = {
+			.command = XDP_SETUP_PROG,
+			.flags   = 0,
+			.prog    = bond->xdp_prog,
+			.extack  = extack,
+		};
+
+		res = dev_xdp_propagate(slave_dev, &xdp);
+		if (res < 0) {
+			/* ndo_bpf() sets extack error message */
+			slave_dbg(bond_dev, slave_dev, "Error %d calling ndo_bpf\n", res);
+			goto err_set_xdp;
+		}
+		if (bond->xdp_prog)
+			bpf_prog_inc(bond->xdp_prog);
+	}
+
+	bond_xdp_set_features(bond_dev);
+
+	/* Must called before bond_update_slave_arr() or bond_select_active_slave() */
 	WRITE_ONCE(bond->slave_cnt, bond->slave_cnt + 1);
 	netdev_compute_master_upper_features(bond->dev, true);
 	bond_set_carrier(bond);
@@ -2328,31 +2354,10 @@ skip_mac_set:
 		unblock_netpoll_tx();
 	}
 
-	/* XDP capability and prog-count were already validated above */
-	if (bond->xdp_prog) {
-		struct netdev_bpf xdp = {
-			.command = XDP_SETUP_PROG,
-			.flags   = 0,
-			.prog    = bond->xdp_prog,
-			.extack  = extack,
-		};
-
-		res = dev_xdp_propagate(slave_dev, &xdp);
-		if (res < 0) {
-			/* ndo_bpf() sets extack error message */
-			slave_dbg(bond_dev, slave_dev, "Error %d calling ndo_bpf\n", res);
-			goto err_dec_slave_cnt;
-		}
-		if (bond->xdp_prog)
-			bpf_prog_inc(bond->xdp_prog);
-	}
-
 	/* broadcast mode uses the all_slaves to loop through slaves. */
 	if (bond_mode_can_use_xmit_hash(bond) ||
 	    BOND_MODE(bond) == BOND_MODE_BROADCAST)
 		bond_update_slave_arr(bond, NULL);
-
-	bond_xdp_set_features(bond_dev);
 
 	slave_info(bond_dev, slave_dev, "Enslaving as %s interface with %s link\n",
 		   bond_is_active_slave(new_slave) ? "an active" : "a backup",
@@ -2363,8 +2368,15 @@ skip_mac_set:
 	return 0;
 
 /* Undo stages on error */
-err_dec_slave_cnt:
-	WRITE_ONCE(bond->slave_cnt, bond->slave_cnt - 1);
+err_set_xdp:
+	if (!bond_uses_primary(bond)) {
+		if (bond_dev->flags & IFF_PROMISC)
+			dev_set_promiscuity(slave_dev, -1);
+		if (bond_dev->flags & IFF_ALLMULTI)
+			dev_set_allmulti(slave_dev, -1);
+		if (bond_dev->flags & IFF_UP)
+			bond_hw_addr_flush(bond_dev, slave_dev);
+	}
 
 err_sysfs_del:
 	bond_sysfs_slave_del(new_slave);
