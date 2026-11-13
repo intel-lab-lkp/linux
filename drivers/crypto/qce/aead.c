@@ -493,7 +493,7 @@ error_free:
 		if (diff_dst)
 			sg_free_table(&rctx->dst_tbl);
 		kfree(rctx->adata);
-	} else {
+	} else if (!(IS_CCM(rctx->flags) && IS_DECRYPT(rctx->flags) && !diff_dst)) {
 		sg_free_table(&rctx->dst_tbl);
 	}
 	return ret;
