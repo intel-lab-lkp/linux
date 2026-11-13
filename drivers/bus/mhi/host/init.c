@@ -150,10 +150,50 @@ static ssize_t trigger_edl_store(struct device *dev,
 }
 static DEVICE_ATTR_WO(trigger_edl);
 
+static ssize_t debug_ports_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct mhi_device *mhi_dev = to_mhi_device(dev);
+	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
+
+	if (!mhi_cntrl)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(mhi_cntrl->debug_ports));
+}
+
+static ssize_t debug_ports_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct mhi_device *mhi_dev = to_mhi_device(dev);
+	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
+	bool enable;
+	int ret;
+
+	if (mhi_dev->dev_type != MHI_DEVICE_CONTROLLER)
+		return -EOPNOTSUPP;
+
+	if (!mhi_cntrl || !mhi_cntrl->mhi_dev)
+		return -ENODEV;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(mhi_cntrl->debug_ports_pending, enable);
+	queue_work(mhi_cntrl->hiprio_wq, &mhi_cntrl->debug_ports_work);
+	flush_work(&mhi_cntrl->debug_ports_work);
+
+	return count;
+}
+static DEVICE_ATTR_RW(debug_ports);
+
 static struct attribute *mhi_dev_attrs[] = {
 	&dev_attr_serial_number.attr,
 	&dev_attr_oem_pk_hash.attr,
 	&dev_attr_soc_reset.attr,
+	&dev_attr_debug_ports.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(mhi_dev);
@@ -840,6 +880,7 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
 		mhi_chan->offload_ch = ch_cfg->offload_channel;
 		mhi_chan->db_cfg.reset_req = ch_cfg->doorbell_mode_switch;
 		mhi_chan->wake_capable = ch_cfg->wake_capable;
+		mhi_chan->debug_only = ch_cfg->debug_only;
 
 		/*
 		 * Bi-directional and direction less channel must be an
@@ -956,6 +997,8 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 		ret = -ENOMEM;
 		goto err_free_cmd;
 	}
+
+	INIT_WORK(&mhi_cntrl->debug_ports_work, mhi_debug_ports_work);
 
 	mhi_cmd = mhi_cntrl->mhi_cmd;
 	for (i = 0; i < NR_OF_CMD_RINGS; i++, mhi_cmd++)

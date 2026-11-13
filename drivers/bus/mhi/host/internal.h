@@ -287,6 +287,7 @@ struct mhi_chan {
 	bool configured;
 	bool offload_ch;
 	bool wake_capable;
+	bool debug_only;
 };
 
 /* Default MHI timeout */
@@ -320,6 +321,8 @@ struct mhi_device *mhi_alloc_device(struct mhi_controller *mhi_cntrl);
 
 int mhi_destroy_device(struct device *dev, void *data);
 void mhi_create_devices(struct mhi_controller *mhi_cntrl);
+void mhi_update_debug_devices(struct mhi_controller *mhi_cntrl, bool enable);
+void mhi_debug_ports_work(struct work_struct *work);
 
 int mhi_alloc_bhie_table(struct mhi_controller *mhi_cntrl,
 			 struct image_info **image_info, size_t alloc_size);

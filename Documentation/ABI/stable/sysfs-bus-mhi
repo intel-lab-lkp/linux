@@ -30,6 +30,20 @@ Description:	Initiates a SoC reset on the MHI controller.  A SoC reset is
                 non-responsive, or as a means of loading new firmware as a
                 system administration task.
 
+What:           /sys/bus/mhi/devices/.../debug_ports
+Date:           November 2026
+KernelVersion:  7.5
+Contact:        mhi@lists.linux.dev
+Description:    Controls which set of ports the MHI controller enumerates.
+                Writing 0 selects the commercial personality, in which the
+                channels that are only useful for debugging are not
+                enumerated. Writing 1 selects the debug personality and
+                additionally enumerates those channels, so that the extra
+                WWAN ports appear, e.g. one for the diagnostic interface.
+                Reading returns the currently active personality.
+                Controllers that do not describe any debug-only channel are
+                unaffected by this attribute.
+
 What:           /sys/bus/mhi/devices/.../trigger_edl
 Date:           April 2024
 KernelVersion:  6.10

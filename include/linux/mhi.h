@@ -234,6 +234,8 @@ enum mhi_db_brst_mode {
  * @offload_channel: The client manages the channel completely
  * @doorbell_mode_switch: Channel switches to doorbell mode on M0 transition
  * @wake_capable: Channel capable of waking up the system
+ * @debug_only: Channel is only enumerated when the controller is switched
+ *		to the debug port personality (see mhi_controller.debug_ports)
  */
 struct mhi_channel_config {
 	char *name;
@@ -250,6 +252,7 @@ struct mhi_channel_config {
 	bool offload_channel;
 	bool doorbell_mode_switch;
 	bool wake_capable;
+	bool debug_only;
 };
 
 /**
@@ -381,6 +384,16 @@ struct mhi_controller_config {
  * @no_m3: Device doesn't support M3 state
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
+ * @debug_ports: Whether the debug port personality is active, i.e. whether the
+ *		 channels marked with debug_only are enumerated. Controlled
+ *		 from userspace through the debug_ports sysfs attribute and
+ *		 applied by debug_ports_work. Zero-initialised, so a
+ *		 controller starts in the commercial personality.
+ * @debug_ports_pending: Latest personality requested from userspace, applied
+ *		 by debug_ports_work
+ * @debug_ports_work: Applies @debug_ports_pending from the ordered high
+ *		      priority workqueue, so the device creation it performs
+ *		      cannot race with a state transition
  *
  * Fields marked as (required) need to be populated by the controller driver
  * before calling mhi_register_controller(). For the fields marked as (optional)
@@ -440,6 +453,9 @@ struct mhi_controller {
 	struct work_struct st_worker;
 	struct workqueue_struct *hiprio_wq;
 	wait_queue_head_t state_event;
+	bool debug_ports;
+	bool debug_ports_pending;
+	struct work_struct debug_ports_work;
 
 	void (*status_cb)(struct mhi_controller *mhi_cntrl,
 			  enum mhi_callback cb);

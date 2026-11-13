@@ -366,73 +366,146 @@ void mhi_notify(struct mhi_device *mhi_dev, enum mhi_callback cb_reason)
 EXPORT_SYMBOL_GPL(mhi_notify);
 
 /* Bind MHI channels to MHI devices */
-void mhi_create_devices(struct mhi_controller *mhi_cntrl)
+static bool mhi_chan_is_available(struct mhi_controller *mhi_cntrl,
+				  struct mhi_chan *mhi_chan)
 {
-	struct mhi_chan *mhi_chan;
+	if (!mhi_chan->configured || mhi_chan->mhi_dev)
+		return false;
+
+	if (!(mhi_chan->ee_mask & BIT(mhi_cntrl->ee)))
+		return false;
+
+	if (mhi_chan->debug_only && !READ_ONCE(mhi_cntrl->debug_ports))
+		return false;
+
+	return true;
+}
+
+static int mhi_create_device(struct mhi_controller *mhi_cntrl, int *index)
+{
+	struct mhi_chan *mhi_chan = &mhi_cntrl->mhi_chan[*index];
 	struct mhi_device *mhi_dev;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
-	int i, ret;
+	int i = *index;
+	int ret;
 
-	mhi_chan = mhi_cntrl->mhi_chan;
-	for (i = 0; i < mhi_cntrl->max_chan; i++, mhi_chan++) {
-		if (!mhi_chan->configured || mhi_chan->mhi_dev ||
-		    !(mhi_chan->ee_mask & BIT(mhi_cntrl->ee)))
-			continue;
-		mhi_dev = mhi_alloc_device(mhi_cntrl);
-		if (IS_ERR(mhi_dev))
-			return;
+	mhi_dev = mhi_alloc_device(mhi_cntrl);
+	if (IS_ERR(mhi_dev))
+		return PTR_ERR(mhi_dev);
 
-		mhi_dev->dev_type = MHI_DEVICE_XFER;
-		switch (mhi_chan->dir) {
-		case DMA_TO_DEVICE:
+	mhi_dev->dev_type = MHI_DEVICE_XFER;
+	switch (mhi_chan->dir) {
+	case DMA_TO_DEVICE:
+		mhi_dev->ul_chan = mhi_chan;
+		mhi_dev->ul_chan_id = mhi_chan->chan;
+		break;
+	case DMA_FROM_DEVICE:
+		/* We use dl_chan as offload channels */
+		mhi_dev->dl_chan = mhi_chan;
+		mhi_dev->dl_chan_id = mhi_chan->chan;
+		break;
+	default:
+		dev_err(dev, "Direction not supported\n");
+		put_device(&mhi_dev->dev);
+		return -EINVAL;
+	}
+
+	get_device(&mhi_dev->dev);
+	mhi_chan->mhi_dev = mhi_dev;
+
+	/* Check next channel if it matches */
+	if ((i + 1) < mhi_cntrl->max_chan && mhi_chan[1].configured &&
+	    mhi_chan[1].debug_only == mhi_chan->debug_only &&
+	    !strcmp(mhi_chan[1].name, mhi_chan->name)) {
+		i++;
+		mhi_chan++;
+		if (mhi_chan->dir == DMA_TO_DEVICE) {
 			mhi_dev->ul_chan = mhi_chan;
 			mhi_dev->ul_chan_id = mhi_chan->chan;
-			break;
-		case DMA_FROM_DEVICE:
-			/* We use dl_chan as offload channels */
+		} else {
 			mhi_dev->dl_chan = mhi_chan;
 			mhi_dev->dl_chan_id = mhi_chan->chan;
-			break;
-		default:
-			dev_err(dev, "Direction not supported\n");
-			put_device(&mhi_dev->dev);
-			return;
 		}
-
 		get_device(&mhi_dev->dev);
 		mhi_chan->mhi_dev = mhi_dev;
-
-		/* Check next channel if it matches */
-		if ((i + 1) < mhi_cntrl->max_chan && mhi_chan[1].configured) {
-			if (!strcmp(mhi_chan[1].name, mhi_chan->name)) {
-				i++;
-				mhi_chan++;
-				if (mhi_chan->dir == DMA_TO_DEVICE) {
-					mhi_dev->ul_chan = mhi_chan;
-					mhi_dev->ul_chan_id = mhi_chan->chan;
-				} else {
-					mhi_dev->dl_chan = mhi_chan;
-					mhi_dev->dl_chan_id = mhi_chan->chan;
-				}
-				get_device(&mhi_dev->dev);
-				mhi_chan->mhi_dev = mhi_dev;
-			}
-		}
-
-		/* Channel name is same for both UL and DL */
-		mhi_dev->name = mhi_chan->name;
-		dev_set_name(&mhi_dev->dev, "%s_%s",
-			     dev_name(&mhi_cntrl->mhi_dev->dev),
-			     mhi_dev->name);
-
-		/* Init wakeup source if available */
-		if (mhi_dev->dl_chan && mhi_dev->dl_chan->wake_capable)
-			device_init_wakeup(&mhi_dev->dev, true);
-
-		ret = device_add(&mhi_dev->dev);
-		if (ret)
-			put_device(&mhi_dev->dev);
 	}
+
+	/* Channel name is same for both UL and DL */
+	mhi_dev->name = mhi_chan->name;
+	dev_set_name(&mhi_dev->dev, "%s_%s",
+		     dev_name(&mhi_cntrl->mhi_dev->dev),
+		     mhi_dev->name);
+
+	/* Init wakeup source if available */
+	if (mhi_dev->dl_chan && mhi_dev->dl_chan->wake_capable)
+		device_init_wakeup(&mhi_dev->dev, true);
+
+	ret = device_add(&mhi_dev->dev);
+	if (ret) {
+		put_device(&mhi_dev->dev);
+		return ret;
+	}
+
+	*index = i;
+
+	return 0;
+}
+
+void mhi_create_devices(struct mhi_controller *mhi_cntrl)
+{
+	int i, ret;
+
+	for (i = 0; i < mhi_cntrl->max_chan; i++) {
+		if (!mhi_chan_is_available(mhi_cntrl, &mhi_cntrl->mhi_chan[i]))
+			continue;
+
+		ret = mhi_create_device(mhi_cntrl, &i);
+		if (ret)
+			return;
+	}
+}
+
+void mhi_update_debug_devices(struct mhi_controller *mhi_cntrl, bool enable)
+{
+	struct mhi_chan *mhi_chan;
+	int i, ret;
+
+	for (i = 0; i < mhi_cntrl->max_chan; i++) {
+		mhi_chan = &mhi_cntrl->mhi_chan[i];
+
+		if (!mhi_chan->debug_only)
+			continue;
+
+		if (enable) {
+			if (!mhi_chan->configured || mhi_chan->mhi_dev ||
+			    !(mhi_chan->ee_mask & BIT(mhi_cntrl->ee)))
+				continue;
+
+			ret = mhi_create_device(mhi_cntrl, &i);
+			if (ret)
+				return;
+		} else if (mhi_chan->mhi_dev) {
+			mhi_destroy_device(&mhi_chan->mhi_dev->dev, NULL);
+		}
+	}
+}
+
+void mhi_debug_ports_work(struct work_struct *work)
+{
+	struct mhi_controller *mhi_cntrl = container_of(work,
+						       struct mhi_controller,
+						       debug_ports_work);
+	bool enable = READ_ONCE(mhi_cntrl->debug_ports_pending);
+
+	if (enable == READ_ONCE(mhi_cntrl->debug_ports))
+		return;
+
+	mhi_update_debug_devices(mhi_cntrl, enable);
+	WRITE_ONCE(mhi_cntrl->debug_ports, enable);
+
+	dev_info(&mhi_cntrl->mhi_dev->dev, "MHI %s ports %s\n",
+		 enable ? "debug" : "commercial",
+		 enable ? "enumerated" : "removed");
 }
 
 irqreturn_t mhi_irq_handler(int irq_number, void *dev)
