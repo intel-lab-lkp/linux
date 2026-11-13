@@ -169,6 +169,18 @@ allOf:
             - const: cx
             - const: mx
 
+  - if:
+      properties:
+        compatible:
+          enum:
+            - qcom,sc7280-adsp-pas
+            - qcom,sc7280-cdsp-pas
+    then:
+      properties:
+        iommus:
+          maxItems: 1
+          description: Firmware Stream
+
 unevaluatedProperties: false
 
 examples:
