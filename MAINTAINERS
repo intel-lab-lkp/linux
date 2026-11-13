@@ -9998,6 +9998,13 @@ L:	linuxppc-dev@lists.ozlabs.org
 S:	Maintained
 F:	drivers/tty/ehv_bytechan.c
 
+EPSON RX8111 RTC DRIVER
+M:	Waqar Hameed <waqar.hameed@axis.com>
+L:	linux-rtc@vger.kernel.org
+L:	kernel@axis.com
+S:	Supported
+F:	drivers/rtc/rtc-rx8111.c
+
 EPSON S1D13XXX FRAMEBUFFER DRIVER
 M:	Kristoffer Ericson <kristoffer.ericson@gmail.com>
 S:	Maintained
