@@ -4659,6 +4659,8 @@ static int create_remap_tree_entries(struct btrfs_trans_handle *trans,
 	}
 
 	btrfs_release_path(path);
+	if (ret < 0)
+		goto out;
 
 	mutex_unlock(&bg->free_space_lock);
 
