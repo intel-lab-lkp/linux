@@ -4366,7 +4366,7 @@ static int __folio_split(struct folio *folio, unsigned int new_order,
 	const bool is_anon = folio_test_anon(folio);
 	const bool is_swapcache = folio_test_swapcache(folio);
 	int old_order = folio_order(folio);
-	struct folio *new_folio, *next;
+	struct folio *new_folio, *lock_folio;
 	int ret;
 
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
@@ -4399,9 +4399,10 @@ static int __folio_split(struct folio *folio, unsigned int new_order,
 	 * Unlock all after-split folios except the one containing
 	 * @lock_at page. If @folio is not split, it will be kept locked.
 	 */
-	for (new_folio = folio; new_folio != end_folio; new_folio = next) {
-		next = folio_next(new_folio);
-		if (new_folio == page_folio(lock_at))
+	lock_folio = page_folio(lock_at);
+	for (new_folio = folio_prev(end_folio); new_folio != folio;
+	     new_folio = folio_prev(new_folio)) {
+		if (new_folio == lock_folio)
 			continue;
 
 		/*
