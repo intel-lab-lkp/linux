@@ -5,7 +5,12 @@
 #include "pmus.h"
 #include "tests.h"
 #include <errno.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <linux/kernel.h>
 #include <linux/zalloc.h>
 #include "debug.h"
@@ -1094,6 +1099,202 @@ static int test__parsing_threshold(struct test_suite *test __maybe_unused,
 	return pmu_for_each_sys_metric(test__parsing_threshold_callback, NULL);
 }
 
+static int check_event_strings_cb(const struct pmu_event *pe,
+				  const struct pmu_events_table *table __maybe_unused,
+				  void *data __maybe_unused)
+{
+	if (!pe->pmu || !pe->name || (!pe->event && !pe->desc))
+		return TEST_FAIL;
+	return 0;
+}
+
+static int check_find_btb_cb(const struct pmu_event *pe,
+			     const struct pmu_events_table *table __maybe_unused,
+			     void *data)
+{
+	int *matched = data;
+
+	if (!pe->event || strcmp(pe->event, "event=0x8a"))
+		return TEST_FAIL;
+	(*matched)++;
+	return 0;
+}
+
+static int check_find_ipc_cb(const struct pmu_metric *pm,
+			     const struct pmu_metrics_table *table __maybe_unused,
+			     void *data)
+{
+	int *matched = data;
+
+	if (!pm->metric_group || strcmp(pm->metric_group, "group1"))
+		return TEST_FAIL;
+	(*matched)++;
+	return 0;
+}
+
+static int check_metricgroup_strings_cb(const struct pmu_metric *pm,
+					const struct pmu_metrics_table *table __maybe_unused,
+					void *data __maybe_unused)
+{
+	char *dup, *group, *saveptr = NULL;
+
+	if (!pm->pmu || !pm->metric_expr)
+		return TEST_FAIL;
+	if (!pm->metric_group)
+		return 0;
+
+	dup = strdup(pm->metric_group);
+	if (!dup)
+		return -ENOMEM;
+
+	for (group = strtok_r(dup, ";", &saveptr); group;
+	     group = strtok_r(NULL, ";", &saveptr)) {
+		const char *desc = describe_metricgroup(group);
+
+		if (desc && desc[0] == '\0') {
+			free(dup);
+			return TEST_FAIL;
+		}
+		if (!strcmp(group, "group1") &&
+		    (!desc || strcmp(desc, "Test metricgroup 1"))) {
+			free(dup);
+			return TEST_FAIL;
+		}
+	}
+	free(dup);
+	return 0;
+}
+
+struct concurrent_lookup_gate {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	bool start;
+};
+
+struct concurrent_lookup_worker {
+	struct concurrent_lookup_gate *gate;
+	int err;
+};
+
+static int run_lookup_checks(void)
+{
+	const struct pmu_events_table *etest;
+	const struct pmu_metrics_table *mtest;
+	const char *desc;
+	int matched, err;
+
+	desc = describe_metricgroup("group1");
+	if (!desc || strcmp(desc, "Test metricgroup 1")) {
+		pr_err("Unexpected group1 description: %s\n", desc ?: "(null)");
+		return TEST_FAIL;
+	}
+
+	desc = describe_metricgroup("group1A");
+	if (!desc || strcmp(desc, "Test metricgroup 1A")) {
+		pr_err("Unexpected group1A description: %s\n", desc ?: "(null)");
+		return TEST_FAIL;
+	}
+
+	if (describe_metricgroup("group1_nonexistent") || describe_metricgroup("")) {
+		pr_err("Unexpected match for nonexistent metricgroup\n");
+		return TEST_FAIL;
+	}
+
+	if (describe_metricgroup("BadSpec") && !describe_metricgroup("Bad")) {
+		pr_err("Prefix metricgroup 'Bad' missing when 'BadSpec' is present\n");
+		return TEST_FAIL;
+	}
+
+	etest = find_core_events_table("testarch", "testcpu");
+	mtest = find_core_metrics_table("testarch", "testcpu");
+	if (!etest || !mtest)
+		return TEST_FAIL;
+
+	matched = 0;
+	err = pmu_events_table__find_event(etest, NULL, "bp_l1_btb_correct",
+					   check_find_btb_cb, &matched);
+	if (err || matched != 1)
+		return TEST_FAIL;
+
+	matched = 0;
+	err = pmu_metrics_table__find_metric(mtest, NULL, "IPC",
+					     check_find_ipc_cb, &matched);
+	if (err || matched != 1)
+		return TEST_FAIL;
+
+	err = pmu_for_each_core_event(check_event_strings_cb, NULL);
+	if (err)
+		return err;
+
+	err = pmu_for_each_sys_event(check_event_strings_cb, NULL);
+	if (err)
+		return err;
+
+	err = pmu_for_each_core_metric(check_metricgroup_strings_cb, NULL);
+	if (err)
+		return err;
+
+	return pmu_for_each_sys_metric(check_metricgroup_strings_cb, NULL);
+}
+
+static void *concurrent_lookup_thread(void *arg)
+{
+	struct concurrent_lookup_worker *worker = arg;
+
+	pthread_mutex_lock(&worker->gate->mutex);
+	while (!worker->gate->start)
+		pthread_cond_wait(&worker->gate->cond, &worker->gate->mutex);
+	pthread_mutex_unlock(&worker->gate->mutex);
+
+	worker->err = run_lookup_checks();
+	return NULL;
+}
+
+/*
+ * Verify metricgroup binary search and release 8 worker threads simultaneously
+ * to stress-test lock-free on-demand decompression of ~8 KiB string blocks in
+ * pmu_events__get_string() (big_c_string_cache[]) and shared dictionary setup.
+ */
+static int test__metricgroups(struct test_suite *test __maybe_unused,
+			      int subtest __maybe_unused)
+{
+	struct concurrent_lookup_gate gate = {
+		.mutex = PTHREAD_MUTEX_INITIALIZER,
+		.cond = PTHREAD_COND_INITIALIZER,
+		.start = false,
+	};
+	struct concurrent_lookup_worker workers[8];
+	pthread_t threads[ARRAY_SIZE(workers)];
+	size_t created = 0;
+	int ret = TEST_OK;
+
+	for (size_t i = 0; i < ARRAY_SIZE(workers); i++) {
+		workers[i].gate = &gate;
+		workers[i].err = 0;
+		if (pthread_create(&threads[i], NULL, concurrent_lookup_thread,
+				   &workers[i]) != 0) {
+			ret = TEST_FAIL;
+			break;
+		}
+		created++;
+	}
+
+	pthread_mutex_lock(&gate.mutex);
+	gate.start = true;
+	pthread_cond_broadcast(&gate.cond);
+	pthread_mutex_unlock(&gate.mutex);
+
+	for (size_t i = 0; i < created; i++) {
+		pthread_join(threads[i], NULL);
+		if (workers[i].err && ret == TEST_OK)
+			ret = workers[i].err;
+	}
+
+	pthread_cond_destroy(&gate.cond);
+	pthread_mutex_destroy(&gate.mutex);
+	return ret;
+}
+
 struct populate_cb_data {
 	struct test_case *test_cases;
 	size_t curr;
@@ -1145,7 +1346,7 @@ static struct test_case pmu_events_tests[];
 static int setup_pmu_events_suite(struct test_suite *suite)
 {
 	size_t num_tables = 0;
-	size_t num_fixed_tests = 4;
+	size_t num_fixed_tests = 5;
 	size_t tests_per_table = 2;
 	size_t total_tests;
 	struct test_case *test_cases;
@@ -1170,6 +1371,11 @@ static int setup_pmu_events_suite(struct test_suite *suite)
 		.name = "pmu_event_table",
 		.desc = "PMU event table sanity",
 		.run_case = test__pmu_event_table,
+	};
+	test_cases[curr++] = (struct test_case){
+		.name = "metricgroups",
+		.desc = "PMU metricgroup descriptions and concurrent lookups",
+		.run_case = test__metricgroups,
 	};
 	test_cases[curr++] = (struct test_case){
 		.name = "aliases",
@@ -1208,6 +1414,7 @@ static int setup_pmu_events_suite(struct test_suite *suite)
 
 static struct test_case pmu_events_tests[] = {
 	TEST_CASE("PMU event table sanity", pmu_event_table),
+	TEST_CASE("PMU metricgroup descriptions and concurrent lookups", metricgroups),
 	TEST_CASE("PMU event map aliases", aliases),
 	TEST_CASE_REASON("Parsing of PMU event table metrics", parsing,
 			 "some metrics failed"),
