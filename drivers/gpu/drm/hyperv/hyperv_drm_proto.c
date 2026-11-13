@@ -56,11 +56,6 @@ struct pipe_msg_hdr {
 	u32 size; /* size of message after this field */
 } __packed;
 
-struct hvd_screen_info {
-	u16 width;
-	u16 height;
-} __packed;
-
 struct synthvid_msg_hdr {
 	u32 type;
 	u32 size;  /* size of this header + payload after this field */
@@ -145,7 +140,6 @@ struct synthvid_dirt {
 } __packed;
 
 #define SYNTHVID_EDID_BLOCK_SIZE	128
-#define	SYNTHVID_MAX_RESOLUTION_COUNT	64
 
 struct synthvid_supported_resolution_req {
 	u8 maximum_resolution_count;
@@ -521,6 +515,10 @@ static int hv_drm_get_supported_resolution(struct hv_device *hdev)
 		msg->resolution_resp.supported_resolution[index].width;
 	hv->preferred_height =
 		msg->resolution_resp.supported_resolution[index].height;
+
+	hv->resolution_count = msg->resolution_resp.resolution_count;
+	memcpy(hv->resolutions, msg->resolution_resp.supported_resolution,
+	       hv->resolution_count * sizeof(hv->resolutions[0]));
 
 	return 0;
 }

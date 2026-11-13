@@ -46,14 +46,43 @@ static int hv_drm_blit_to_vram_rect(struct drm_framebuffer *fb,
 	return 0;
 }
 
+static int hv_drm_connector_add_mode(struct drm_connector *connector,
+				     u16 width, u16 height)
+{
+	struct drm_display_mode *mode;
+
+	list_for_each_entry(mode, &connector->probed_modes, head) {
+		if (mode->hdisplay == width && mode->vdisplay == height)
+			return 0;
+	}
+
+	mode = drm_cvt_mode(connector->dev, width, height, 60, false, false,
+			    false);
+	if (!mode)
+		return 0;
+
+	/* CVT rounds the width down to a multiple of 8, the host does not */
+	mode->hdisplay = width;
+	mode->type |= DRM_MODE_TYPE_DRIVER;
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+
+	return 1;
+}
+
 static int hv_drm_connector_get_modes(struct drm_connector *connector)
 {
 	struct hv_drm_device *hv = to_hv_drm(connector->dev);
+	unsigned int i;
 	int count;
 
 	count = drm_add_modes_noedid(connector,
 				     connector->dev->mode_config.max_width,
 				     connector->dev->mode_config.max_height);
+	for (i = 0; i < hv->resolution_count; i++)
+		count += hv_drm_connector_add_mode(connector,
+						   hv->resolutions[i].width,
+						   hv->resolutions[i].height);
 	drm_set_preferred_mode(connector, hv->preferred_width,
 			       hv->preferred_height);
 

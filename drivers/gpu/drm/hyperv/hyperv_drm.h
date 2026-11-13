@@ -19,6 +19,13 @@
 #define SYNTHVID_CURSOR_MAX_SIZE (SYNTHVID_CURSOR_MAX_X * \
 	SYNTHVID_CURSOR_MAX_Y * SYNTHVID_CURSOR_ARGB_PIXEL_SIZE)
 
+#define SYNTHVID_MAX_RESOLUTION_COUNT 64
+
+struct hvd_screen_info {
+	u16 width;
+	u16 height;
+} __packed;
+
 /*
  * Copy of the cursor last handed to the host, so that it can be sent again
  * when needed, e.g. after a VM Connection window was opened.
@@ -55,6 +62,8 @@ struct hv_drm_device {
 	u32 preferred_width;
 	u32 preferred_height;
 	u32 screen_depth;
+	struct hvd_screen_info resolutions[SYNTHVID_MAX_RESOLUTION_COUNT];
+	unsigned int resolution_count;
 
 	/* hw */
 	struct resource *mem;
