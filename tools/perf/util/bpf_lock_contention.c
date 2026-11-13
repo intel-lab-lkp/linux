@@ -20,9 +20,11 @@
 #include "bpf_skel/lock_contention.skel.h"
 #include "bpf_skel/lock_data.h"
 
+DECLARE_HASHMAP(slab_cache_map, u32, struct slab_cache_data *);
+
 static struct lock_contention_bpf *skel;
 static bool has_slab_iter;
-static struct hashmap slab_hash;
+static struct slab_cache_map slab_hash;
 
 static size_t slab_cache_hash(long key, void *ctx __maybe_unused)
 {
@@ -99,11 +101,11 @@ static void run_slab_cache_iter(void)
 
 static void exit_slab_cache_iter(void)
 {
-	struct hashmap_entry *cur;
-	unsigned bkt;
+	u32 id;
+	struct slab_cache_data *val;
 
-	hashmap__for_each_entry(&slab_hash, cur, bkt)
-		free(cur->pvalue);
+	hashmap__for_each(&slab_hash, id, val)
+		free(val);
 
 	hashmap__clear(&slab_hash);
 }
