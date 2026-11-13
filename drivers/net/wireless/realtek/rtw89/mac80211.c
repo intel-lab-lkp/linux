@@ -16,6 +16,12 @@
 #include "util.h"
 #include "wow.h"
 
+static bool rtw89_has_active_entity(struct rtw89_dev *rtwdev)
+{
+	return rtw89_get_entity_state(rtwdev, RTW89_PHY_0) ||
+	       (rtwdev->dbcc_en && rtw89_get_entity_state(rtwdev, RTW89_PHY_1));
+}
+
 static void rtw89_ops_tx(struct ieee80211_hw *hw,
 			 struct ieee80211_tx_control *control,
 			 struct sk_buff *skb)
@@ -28,28 +34,56 @@ static void rtw89_ops_tx(struct ieee80211_hw *hw,
 	struct rtw89_vif *rtwvif;
 	int ret, qsel;
 
-	if (unlikely(!vif)) {
-		ieee80211_free_txskb(hw, skb);
-		return;
-	}
+	rcu_read_lock();
 
-	rtwvif = vif_to_rtwvif(vif);
+	if (unlikely(!vif || vif->type == NL80211_IFTYPE_MONITOR)) {
+		if (!rtw89_has_active_entity(rtwdev)) {
+			ieee80211_free_txskb(hw, skb);
+			goto out;
+		}
+
+		/* Passive monitors pass vif == NULL and are only permitted to
+		 * transmit when a standalone monitor vif is the sole active
+		 * interface; active monitors (MONITOR_FLAG_ACTIVE) pass their
+		 * own driver vif and may transmit concurrently while
+		 * mon_tx_ready is set. Both paths unpublish and wait for an
+		 * RCU grace period before releasing link, port, and MAC ID.
+		 */
+		rtwvif = rcu_dereference(rtwdev->pure_monitor_mode_vif);
+		if (!rtwvif && vif) {
+			rtwvif = vif_to_rtwvif(vif);
+			if (!READ_ONCE(rtwvif->mon_tx_ready))
+				rtwvif = NULL;
+		}
+		if (!rtwvif) {
+			ieee80211_free_txskb(hw, skb);
+			goto out;
+		}
+
+		vif = rtwvif_to_vif(rtwvif);
+		info->control.vif = vif;
+	} else {
+		rtwvif = vif_to_rtwvif(vif);
+	}
 
 	if (rtwvif->offchan && !(flags & IEEE80211_TX_CTL_TX_OFFCHAN) && sta) {
 		struct rtw89_sta *rtwsta = sta_to_rtwsta(sta);
 
 		rtw89_debug(rtwdev, RTW89_DBG_TXRX, "ops_tx during offchan\n");
 		skb_queue_tail(&rtwsta->roc_queue, skb);
-		return;
+		goto out;
 	}
 
 	ret = rtw89_core_tx_write(rtwdev, vif, sta, skb, &qsel);
 	if (ret) {
 		rtw89_err(rtwdev, "failed to transmit skb: %d\n", ret);
 		ieee80211_free_txskb(hw, skb);
-		return;
+		goto out;
 	}
 	rtw89_core_tx_kick_off(rtwdev, qsel);
+
+out:
+	rcu_read_unlock();
 }
 
 static void rtw89_ops_wake_tx_queue(struct ieee80211_hw *hw,
@@ -282,6 +316,13 @@ static int rtw89_ops_add_interface(struct ieee80211_hw *hw,
 	if (ret)
 		goto unset_link;
 
+	if (vif->type == NL80211_IFTYPE_MONITOR) {
+		WRITE_ONCE(rtwvif->mon_tx_ready, true);
+		WRITE_ONCE(rtwdev->monitor_vifs, rtwdev->monitor_vifs + 1);
+		if (rtwdev->monitor_vifs == 1 &&
+		    test_bit(RTW89_FLAG_POWERON, rtwdev->flags))
+			rtw89_physts_parsing_init(rtwdev);
+	}
 	rtw89_recalc_pure_monitor_vif(rtwdev, NULL, true);
 	rtw89_recalc_lps(rtwdev);
 	return 0;
@@ -305,6 +346,7 @@ static void rtw89_ops_remove_interface(struct ieee80211_hw *hw,
 	u8 macid = rtw89_vif_get_main_macid(rtwvif);
 	u8 port = rtw89_vif_get_main_port(rtwvif);
 	struct rtw89_vif_link *rtwvif_link;
+	bool need_sync;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -312,7 +354,13 @@ static void rtw89_ops_remove_interface(struct ieee80211_hw *hw,
 		    vif->addr, vif->type, vif->p2p);
 
 	/* unpublish before tearing down the link, port and MAC ID */
-	rtw89_recalc_pure_monitor_vif(rtwdev, rtwvif, true);
+	need_sync = rtw89_recalc_pure_monitor_vif(rtwdev, rtwvif, false);
+	if (vif->type == NL80211_IFTYPE_MONITOR && rtwvif->mon_tx_ready) {
+		WRITE_ONCE(rtwvif->mon_tx_ready, false);
+		need_sync = true;
+	}
+	if (need_sync)
+		synchronize_rcu();
 
 	wiphy_delayed_work_cancel(hw->wiphy, &rtwvif->roc.roc_work);
 
@@ -332,6 +380,13 @@ bottom:
 	list_del_init(&rtwvif->list);
 	rtw89_core_release_bit_map(rtwdev->hw_port, port);
 	rtw89_release_mac_id(rtwdev, macid);
+
+	if (vif->type == NL80211_IFTYPE_MONITOR && rtwdev->monitor_vifs) {
+		WRITE_ONCE(rtwdev->monitor_vifs, rtwdev->monitor_vifs - 1);
+		if (!rtwdev->monitor_vifs &&
+		    test_bit(RTW89_FLAG_POWERON, rtwdev->flags))
+			rtw89_physts_parsing_init(rtwdev);
+	}
 
 	rtw89_recalc_lps(rtwdev);
 	rtw89_enter_ips_by_hwflags(rtwdev);

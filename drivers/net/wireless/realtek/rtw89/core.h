@@ -7833,6 +7833,7 @@ struct rtw89_dev {
 
 	struct rtw89_debugfs *debugfs;
 	struct rtw89_vif __rcu *pure_monitor_mode_vif;
+	unsigned int monitor_vifs;
 	struct rtw89_led led;
 
 	/* HCI related data, keep last */
@@ -7870,6 +7871,7 @@ struct rtw89_vif {
 	struct rtw89_roc roc;
 	bool offchan;
 	bool burst_active;
+	bool mon_tx_ready;
 
 	enum rtw89_mlo_mode mlo_mode;
 	struct rtw89_vif_ml_trans ml_trans;
@@ -9323,12 +9325,18 @@ static inline struct rtw89_fw_suit *rtw89_fw_suit_get(struct rtw89_dev *rtwdev,
 	return &fw_info->normal;
 }
 
+static inline bool rtw89_is_monitoring(struct rtw89_dev *rtwdev)
+{
+	return (rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR) ||
+	       READ_ONCE(rtwdev->monitor_vifs);
+}
+
 static inline struct sk_buff *rtw89_alloc_skb_for_rx(struct rtw89_dev *rtwdev,
 						     unsigned int length)
 {
 	struct sk_buff *skb;
 
-	if (rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR) {
+	if (rtw89_is_monitoring(rtwdev)) {
 		skb = dev_alloc_skb(length + RTW89_RADIOTAP_ROOM);
 		if (!skb)
 			return NULL;

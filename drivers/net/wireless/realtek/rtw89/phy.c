@@ -7183,7 +7183,7 @@ static void __rtw89_physts_parsing_init(struct rtw89_dev *rtwdev,
 	u32 val;
 	u8 i;
 
-	if (rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR) {
+	if (rtw89_is_monitoring(rtwdev)) {
 		monitor_mode_mu_ies = BIT(RTW89_PHYSTS_IE09_FTR_0);
 		if (phy->physt_gen < 2)
 			monitor_mode_mu_ies |= BIT(RTW89_PHYSTS_IE10_FTR_PLCP_EXT);

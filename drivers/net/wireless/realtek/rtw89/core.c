@@ -1450,6 +1450,14 @@ static int rtw89_core_tx_write_link(struct rtw89_dev *rtwdev,
 	struct rtw89_core_tx_request tx_req = {};
 	int ret;
 
+	if (unlikely(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_INJECTED)) {
+		struct ieee80211_hdr *hdr = (void *)skb->data;
+
+		if (skb_headlen(skb) < sizeof(struct ieee80211_cts) ||
+		    skb_headlen(skb) < ieee80211_hdrlen(hdr->frame_control))
+			return -EINVAL;
+	}
+
 	tx_req.skb = skb;
 	tx_req.vif = vif;
 	tx_req.sta = sta;
@@ -2258,7 +2266,7 @@ static int rtw89_core_process_phy_status_ie(struct rtw89_dev *rtwdev,
 	 * scanning that needs to get chan_idx in IE01.
 	 */
 	accept = phy_ppdu->to_self || ie == RTW89_PHYSTS_IE01_CMN_OFDM ||
-		 rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR;
+		 rtw89_is_monitoring(rtwdev);
 	if (!accept)
 		return 0;
 
@@ -2341,8 +2349,7 @@ static int rtw89_core_rx_parse_phy_sts(struct rtw89_dev *rtwdev,
 	u16 ie_len;
 
 	/* for normal mode, mark invalid reports and bypass them */
-	accept = phy_ppdu->ie >= RTW89_CCK_PKT ||
-		 rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR;
+	accept = phy_ppdu->ie >= RTW89_CCK_PKT || rtw89_is_monitoring(rtwdev);
 	if (!accept)
 		return -EINVAL;
 
@@ -3231,7 +3238,7 @@ void rtw89_core_update_rx_status_by_ppdu(struct rtw89_dev *rtwdev,
 					 struct ieee80211_rx_status *rx_status,
 					 struct rtw89_rx_phy_ppdu *phy_ppdu)
 {
-	if (!(rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR))
+	if (!rtw89_is_monitoring(rtwdev))
 		return;
 
 	if (!phy_ppdu)
@@ -3803,7 +3810,7 @@ static void rtw89_core_update_radiotap(struct rtw89_dev *rtwdev,
 				       struct ieee80211_rx_status *rx_status,
 				       struct rtw89_rx_phy_ppdu *phy_ppdu)
 {
-	if (!(rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR))
+	if (!rtw89_is_monitoring(rtwdev))
 		return;
 
 	/*
@@ -4029,9 +4036,9 @@ static void rtw89_core_rx_to_mac80211(struct rtw89_dev *rtwdev,
 	rtw89_core_hw_to_sband_rate(rx_status);
 	rtw89_core_rx_stats(rtwdev, phy_ppdu, desc_info, skb);
 	rtw89_core_update_rx_status_by_ppdu(rtwdev, rx_status, phy_ppdu);
-	rtw89_core_update_radiotap(rtwdev, desc_info, skb, rx_status, phy_ppdu);
 	rtw89_core_validate_rx_signal(rx_status);
 	rtw89_core_update_rx_freq_from_ie(rtwdev, skb, rx_status);
+	rtw89_core_update_radiotap(rtwdev, desc_info, skb, rx_status, phy_ppdu);
 	rtw89_core_correct_mcc_chan(rtwdev, desc_info, rx_status, phy_ppdu);
 
 	/* In low power mode, it does RX in thread context. */
@@ -7577,7 +7584,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
 		hw->wiphy->num_iftype_ext_capab = ARRAY_SIZE(rtw89_iftypes_ext_capa);
 	}
 
-	hw->wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR;
+	hw->wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR |
+			       NL80211_FEATURE_ACTIVE_MONITOR;
 
 	hw->wiphy->max_scan_ssids = RTW89_SCANOFLD_MAX_SSID;
 	hw->wiphy->max_scan_ie_len = RTW89_SCANOFLD_MAX_IE_LEN;
