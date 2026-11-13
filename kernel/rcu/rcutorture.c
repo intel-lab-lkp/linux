@@ -1333,6 +1333,8 @@ static unsigned long rcutorture_seq_diff(unsigned long new, unsigned long old)
 	return cur_ops->gp_diff(new, old);
 }
 
+void dl_server_fair_disable(unsigned int cpu);
+
 static bool rcu_torture_boost_failed(unsigned long gp_state, unsigned long *start)
 {
 	int cpu;
@@ -1402,6 +1404,8 @@ static int rcu_torture_boost(void *arg)
 		}
 		VERBOSE_TOROUT_STRING("rcu_torture_boost finished holdoff period");
 	}
+	if (IS_BUILTIN(CONFIG_RCU_TORTURE_TEST))
+		dl_server_fair_disable(smp_processor_id());
 
 	/* Set real-time priority. */
 	sched_set_fifo_low(current);
