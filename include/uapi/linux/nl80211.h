@@ -455,7 +455,9 @@
  *	%NL80211_ATTR_KEY_IDX, %NL80211_ATTR_MAC, %NL80211_ATTR_KEY_CIPHER,
  *	and %NL80211_ATTR_KEY_SEQ attributes. %NL80211_ATTR_MAC represents
  *	peer's MLD address for MLO pairwise key. The link to add MLO
- *	group key is identified by %NL80211_ATTR_MLO_LINK_ID.
+ *	group key is identified by %NL80211_ATTR_MLO_LINK_ID. For an NDI peer
+ *	station participating in an offloaded NDP, userspace must not add keys;
+ *	the device manages the NDP keys.
  * @NL80211_CMD_DEL_KEY: delete a key identified by %NL80211_ATTR_KEY_IDX
  *	or %NL80211_ATTR_MAC. %NL80211_ATTR_MAC represents peer's MLD address
  *	for MLO pairwise key. The link to delete group key is identified by
@@ -488,7 +490,9 @@
  * @NL80211_CMD_SET_STATION: Set station attributes for station identified by
  *	%NL80211_ATTR_MAC on the interface identified by %NL80211_ATTR_IFINDEX.
  * @NL80211_CMD_NEW_STATION: Add a station with given attributes to the
- *	interface identified by %NL80211_ATTR_IFINDEX.
+ *	interface identified by %NL80211_ATTR_IFINDEX. For an offloaded NDP,
+ *	the device creates and removes the NDI peer station; userspace must not
+ *	add a duplicate station.
  * @NL80211_CMD_DEL_STATION: Remove a station identified by %NL80211_ATTR_MAC
  *	or, if no MAC address given, all stations, on the interface identified
  *	by %NL80211_ATTR_IFINDEX. For MLD station, MLD address is used in
@@ -1454,6 +1458,8 @@
  *	channels that remain in the new schedule keep their marking, channels
  *	that are removed simply lose it, and newly added channels are
  *	evacuable by default.
+ *	For offloaded NDPs, the device negotiates NDL schedules within this
+ *	user-configured local schedule.
  * @NL80211_CMD_NAN_SCHED_UPDATE_DONE: Event sent to user space to notify that
  *	a deferred local NAN schedule update (requested with
  *	%NL80211_CMD_NAN_SET_LOCAL_SCHED and %NL80211_ATTR_NAN_SCHED_DEFERRED)
@@ -1461,6 +1467,8 @@
  *	indicates that the update was successful.
  * @NL80211_CMD_NAN_SET_PEER_SCHED: Set the peer NAN schedule. NAN
  *	must be operational (%NL80211_CMD_START_NAN was executed).
+ *	Not supported when %NL80211_NAN_CAPA_OFFLOAD_NDP is advertised; the
+ *	device learns and manages peer schedules for offloaded NDPs.
  *	Required attributes: %NL80211_ATTR_MAC (peer NMI address) and
  *	%NL80211_ATTR_NAN_COMMITTED_DW.
  *	Optionally, the full schedule can be provided by including all of:
@@ -1522,6 +1530,8 @@
  *	keep their non-evacuable marking, removed channels lose it, and newly
  *	added channels are evacuable by default; issue this command again to
  *	change the non-evacuable set.
+ *	For offloaded NDPs, userspace configures non-evacuable channels for the
+ *	device to consider while negotiating NDL schedules.
  * @NL80211_CMD_UPDATE_BEACON: Update the beacon and other templates of an AP
  *	interface, but only that. Same attributes as %NL80211_CMD_SET_BEACON,
  *	%NL80211_ATTR_BEACON_HEAD and %NL80211_ATTR_BEACON_TAIL are required,
@@ -3272,7 +3282,8 @@ enum nl80211_commands {
  *	the update failed.
  * @NL80211_ATTR_NAN_NMI_MAC: The address of the NMI station to which this NDI
  *	station belongs. Used with %NL80211_CMD_NEW_STATION when adding an NDI
- *	station.
+ *	station. With %NL80211_NAN_CAPA_OFFLOAD_NDP, the device creates and removes
+ *	NDI peer stations for offloaded NDPs; userspace must not add duplicates.
  * @NL80211_ATTR_NAN_ULW: (Binary) The initial ULW(s) as published by the
  *	peer, as defined in the Wi-Fi Aware (TM) 4.0 specification Table 109
  *	(Unaligned Schedule attribute format). Used to configure the device
@@ -9346,6 +9357,29 @@ enum nl80211_s1g_short_beacon_attrs {
  * @NL80211_NAN_CAPA_OFFLOAD_RANGING: flag attribute. Firmware supports the
  *	fully offloaded NAN ranging procedure, including ranging session setup,
  *	update, and termination, FTM protocol and procedure, and ranging reports.
+ * @NL80211_NAN_CAPA_OFFLOAD_NDP: flag attribute. The device performs the
+ *	complete NAN Data Path setup and teardown handshake with the peer,
+ *	including NDP Request/Response/Confirm and the security handshake. Within
+ *	the local NAN schedule configured by userspace, the device negotiates NDLs
+ *	for offloaded NDPs, including NDC, immutable schedules, and schedule
+ *	updates, honoring NDP QoS requirements. Userspace continues to configure
+ *	the local schedule with %NL80211_CMD_NAN_SET_LOCAL_SCHED and its
+ *	non-evacuable channels with %NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS. The
+ *	device learns and manages peer NAN schedules; userspace must not set them
+ *	with %NL80211_CMD_NAN_SET_PEER_SCHED. The device assigns NDP IDs for
+ *	locally initiated NDPs and derives, installs, and removes data path keys
+ *	(PTK and, when requested, GTK). The device creates and removes NDI peer
+ *	stations for offloaded NDPs. Userspace must not add those NDI peer stations
+ *	or their keys. NDP offload is supported on every band that the device
+ *	reports for NAN in %NL80211_ATTR_BANDS. The device supplies the band-specific
+ *	capabilities, such as the HE 6 GHz band and EHT capabilities, and the
+ *	regulatory information in the frames it builds. The device supports
+ *	%NL80211_CMD_NAN_NDP_INITIATE,
+ *	%NL80211_CMD_NAN_NDP_RESPOND, and
+ *	%NL80211_CMD_NAN_NDP_TERMINATE, and reports peer requests, setup status,
+ *	and termination with %NL80211_CMD_NAN_NDP_INITIATE,
+ *	%NL80211_CMD_NAN_NDP_STATUS, and %NL80211_CMD_NAN_NDP_TERMINATE.
+ *	Secure NDPs additionally require %NL80211_EXT_FEATURE_SECURE_NAN.
  * @__NL80211_NAN_CAPABILITIES_LAST: Internal
  * @NL80211_NAN_CAPABILITIES_MAX: Highest NAN capability attribute.
  */
@@ -9361,6 +9395,7 @@ enum nl80211_nan_capabilities {
 	NL80211_NAN_CAPA_PHY,
 	NL80211_NAN_CAPA_INSTANT_COMM,
 	NL80211_NAN_CAPA_OFFLOAD_RANGING,
+	NL80211_NAN_CAPA_OFFLOAD_NDP,
 	/* keep last */
 	__NL80211_NAN_CAPABILITIES_LAST,
 	NL80211_NAN_CAPABILITIES_MAX = __NL80211_NAN_CAPABILITIES_LAST - 1,
