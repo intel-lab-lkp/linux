@@ -2015,6 +2015,9 @@ mpt_attach(struct pci_dev *pdev, const struct pci_device_id *id)
 		destroy_workqueue(ioc->reset_work_q);
 		ioc->reset_work_q = NULL;
 
+		kfree(ioc->ChainToChain);
+		kfree(ioc->RequestNB);
+		kfree(ioc->ReqToChain);
 		kfree(ioc);
 		return r;
 	}
