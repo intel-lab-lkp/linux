@@ -1185,7 +1185,13 @@
  *	only a subset was changed.
  * @NL80211_CMD_NAN_MATCH: Notification sent when a match is reported.
  *	This will contain a %NL80211_ATTR_NAN_MATCH nested attribute and
- *	%NL80211_ATTR_COOKIE.
+ *	%NL80211_ATTR_COOKIE. It may also contain %NL80211_ATTR_FRAME,
+ *	%NL80211_ATTR_WIPHY_FREQ, and %NL80211_ATTR_RX_SIGNAL_DBM so userspace
+ *	can parse any attribute in the received SDF. The frame is the complete
+ *	received management frame, including the 802.11 header. It is reported as
+ *	received and, for protected frames, after decryption, as with received
+ *	frames reported with %NL80211_CMD_FRAME. This lets userspace distinguish
+ *	protected (Protected Dual of Public Action) and unprotected frames.
  *
  * @NL80211_CMD_UPDATE_CONNECT_PARAMS: Update one or more connect parameters
  *	for subsequent roaming cases if the driver or firmware uses internal

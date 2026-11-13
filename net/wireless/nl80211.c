@@ -17869,7 +17869,10 @@ void cfg80211_nan_match(struct wireless_dev *wdev,
 	if (WARN_ON(!match->inst_id || !match->peer_inst_id || !match->addr))
 		return;
 
-	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, gfp);
+	if (WARN_ON_ONCE(match->frame_len && !match->frame))
+		return;
+
+	msg = nlmsg_new(NLMSG_DEFAULT_SIZE + match->frame_len, gfp);
 	if (!msg)
 		return;
 
@@ -17888,7 +17891,13 @@ void cfg80211_nan_match(struct wireless_dev *wdev,
 
 	if (nla_put_u64_64bit(msg, NL80211_ATTR_COOKIE, match->cookie,
 			      NL80211_ATTR_PAD) ||
-	    nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, match->addr))
+	    nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, match->addr) ||
+	    (match->frame && match->frame_len &&
+	     nla_put(msg, NL80211_ATTR_FRAME, match->frame_len, match->frame)) ||
+	    (match->freq &&
+	     nla_put_u32(msg, NL80211_ATTR_WIPHY_FREQ, match->freq)) ||
+	    (match->rssi_valid &&
+	     nla_put_u32(msg, NL80211_ATTR_RX_SIGNAL_DBM, match->rssi)))
 		goto nla_put_failure;
 
 	match_attr = nla_nest_start_noflag(msg, NL80211_ATTR_NAN_MATCH);
