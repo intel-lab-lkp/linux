@@ -123,6 +123,17 @@ allOf:
       properties:
         compatible:
           enum:
+            - qcom,shikra-cdsp-pas
+    then:
+      properties:
+        iommus:
+          maxItems: 1
+          description: Firmware Stream
+
+  - if:
+      properties:
+        compatible:
+          enum:
             - qcom,shikra-lpaicp-pas
     then:
       properties:
@@ -134,6 +145,11 @@ allOf:
           minItems: 2
         firmware-name:
           minItems: 2
+        iommus:
+          items:
+            - description: Firmware Stream
+            - description: Firmware MMIO Stream
+            - description: QUP Stream
         power-domains: false
         power-domain-names: false
 
