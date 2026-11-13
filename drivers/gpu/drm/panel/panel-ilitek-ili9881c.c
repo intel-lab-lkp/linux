@@ -2662,6 +2662,7 @@ static const struct ili9881c_desc am8001280g_desc = {
 	.mode = &am8001280g_default_mode,
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
 		      MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM,
+	.lanes = 4,
 };
 
 static const struct ili9881c_desc rpi_5inch_desc = {
