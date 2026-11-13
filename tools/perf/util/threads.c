@@ -136,15 +136,15 @@ void threads__remove_all_threads(struct threads *threads)
 {
 	for (int i = 0; i < THREADS__TABLE_SIZE; i++) {
 		struct threads_table_entry *table = &threads->table[i];
-		struct hashmap_entry *cur, *tmp;
-		size_t bkt;
+		pid_t tid;
+		struct thread *val;
 
 		down_write(&table->lock);
 		__threads_table_entry__set_last_match(table, NULL);
-		hashmap__for_each_entry_safe(&table->shard, cur, tmp, bkt) {
+		hashmap__for_each_safe(&table->shard, tid, val) {
 			struct thread *old_value = NULL;
 
-			if (hashmap__delete(&table->shard, cur->key, /*old_key=*/NULL, &old_value))
+			if (hashmap__delete(&table->shard, tid, /*old_key=*/NULL, &old_value))
 				thread__put(old_value);
 		}
 		up_write(&table->lock);
@@ -171,12 +171,12 @@ int threads__for_each_thread(struct threads *threads,
 {
 	for (int i = 0; i < THREADS__TABLE_SIZE; i++) {
 		struct threads_table_entry *table = &threads->table[i];
-		struct hashmap_entry *cur;
-		size_t bkt;
+		pid_t tid;
+		struct thread *th;
 
 		down_read(&table->lock);
-		hashmap__for_each_entry(&table->shard, cur, bkt) {
-			int rc = fn((struct thread *)cur->pvalue, data);
+		hashmap__for_each(&table->shard, tid, th) {
+			int rc = fn(th, data);
 
 			if (rc != 0) {
 				up_read(&table->lock);

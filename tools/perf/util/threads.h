@@ -10,9 +10,11 @@ struct thread;
 #define THREADS__TABLE_BITS	3
 #define THREADS__TABLE_SIZE	(1 << THREADS__TABLE_BITS)
 
+DECLARE_HASHMAP(threads_map, pid_t, struct thread *);
+
 struct threads_table_entry {
 	/* Key is tid, value is struct thread. */
-	struct hashmap	       shard;
+	struct threads_map     shard;
 	struct rw_semaphore    lock;
 	struct thread	       *last_match;
 };
