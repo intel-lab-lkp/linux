@@ -354,12 +354,11 @@ static void stp_policy_release(struct config_item *item)
 	struct stm_device *stm = policy->stm;
 
 	/* a policy *can* be unbound and still exist in configfs tree */
-	if (!stm)
-		return;
-
-	mutex_lock(&stm->policy_mutex);
-	stp_policy_unbind(policy);
-	mutex_unlock(&stm->policy_mutex);
+	if (stm) {
+		mutex_lock(&stm->policy_mutex);
+		stp_policy_unbind(policy);
+		mutex_unlock(&stm->policy_mutex);
+	}
 
 	kfree(policy);
 }
