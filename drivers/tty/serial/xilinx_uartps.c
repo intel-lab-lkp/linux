@@ -1620,10 +1620,6 @@ static int cdns_rs485_config(struct uart_port *port, struct ktermios *termios,
 		val &= ~CDNS_UART_MODEMCR_FCM;
 		writel(val, port->membase + CDNS_UART_MODEMCR);
 
-		/* Timer setup */
-		hrtimer_setup(&cdns_uart->tx_timer, &cdns_rs485_tx_callback, CLOCK_MONOTONIC,
-			      HRTIMER_MODE_REL);
-
 		/* Disable transmitter and make Rx setup*/
 		cdns_uart_stop_tx(port);
 	} else {
@@ -1782,6 +1778,8 @@ static int cdns_uart_probe(struct platform_device *pdev)
 	port->rs485_config = cdns_rs485_config;
 	port->rs485_supported = cdns_rs485_supported;
 	cdns_uart_data->port = port;
+	hrtimer_setup(&cdns_uart_data->tx_timer, &cdns_rs485_tx_callback,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	platform_set_drvdata(pdev, port);
 
 	rc = uart_get_rs485_mode(port);
