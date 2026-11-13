@@ -298,15 +298,14 @@ const char *cper_mem_err_status_str(u64 status)
 }
 EXPORT_SYMBOL_GPL(cper_mem_err_status_str);
 
-int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg)
+int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg, size_t len)
 {
-	u32 len, n;
+	u32 n;
 
-	if (!msg)
+	if (!msg || !len)
 		return 0;
 
 	n = 0;
-	len = CPER_REC_LEN;
 	if (mem->validation_bits & CPER_MEM_VALID_NODE)
 		n += scnprintf(msg + n, len - n, "node:%d ", mem->node);
 	if (mem->validation_bits & CPER_MEM_VALID_CARD)
@@ -419,7 +418,7 @@ const char *cper_mem_err_unpack(struct trace_seq *p,
 	const char *ret = trace_seq_buffer_ptr(p);
 	char rcd_decode_str[CPER_REC_LEN];
 
-	if (cper_mem_err_location(cmem, rcd_decode_str))
+	if (cper_mem_err_location(cmem, rcd_decode_str, sizeof(rcd_decode_str)))
 		trace_seq_printf(p, "%s", rcd_decode_str);
 	if (cper_dimm_err_location(cmem, rcd_decode_str, sizeof(rcd_decode_str)))
 		trace_seq_printf(p, "%s", rcd_decode_str);
@@ -451,7 +450,7 @@ static void cper_print_mem(const char *pfx, const struct cper_sec_mem_err *mem,
 		printk("%s""physical_address_mask: 0x%016llx\n",
 		       pfx, mem->physical_addr_mask);
 	cper_mem_err_pack(mem, &cmem);
-	if (cper_mem_err_location(&cmem, rcd_decode_str))
+	if (cper_mem_err_location(&cmem, rcd_decode_str, sizeof(rcd_decode_str)))
 		printk("%s%s\n", pfx, rcd_decode_str);
 	if (mem->validation_bits & CPER_MEM_VALID_ERROR_TYPE) {
 		u8 etype = mem->error_type;
@@ -462,15 +461,14 @@ static void cper_print_mem(const char *pfx, const struct cper_sec_mem_err *mem,
 		printk("%s%s\n", pfx, rcd_decode_str);
 }
 
-int cper_mem_err2_location(const struct cper_sec_mem_err2 *mem, char *msg)
+int cper_mem_err2_location(const struct cper_sec_mem_err2 *mem, char *msg, size_t len)
 {
-	u32 len, n;
+	u32 n;
 
-	if (!msg)
+	if (!msg || !len)
 		return 0;
 
 	n = 0;
-	len = CPER_REC_LEN;
 	if (mem->validation_bits & CPER_MEM2_VALID_NODE)
 		n += scnprintf(msg + n, len - n, "node:%d ", mem->node);
 	if (mem->validation_bits & CPER_MEM2_VALID_CARD)
@@ -551,7 +549,7 @@ static void cper_print_mem2(const char *pfx, const struct cper_sec_mem_err2 *mem
 	if (mem->validation_bits & CPER_MEM2_VALID_PA_MASK)
 		printk("%sphysical_address_mask: 0x%016llx\n", pfx,
 		       mem->physical_addr_mask);
-	if (cper_mem_err2_location(mem, rcd_decode_str))
+	if (cper_mem_err2_location(mem, rcd_decode_str, sizeof(rcd_decode_str)))
 		printk("%s%s\n", pfx, rcd_decode_str);
 	if (mem->validation_bits & CPER_MEM2_VALID_ERROR_TYPE)
 		printk("%serror_type: %u, %s\n", pfx, mem->error_type,
