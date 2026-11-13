@@ -4736,6 +4736,21 @@ struct cfg80211_nan_func {
 };
 
 /**
+ * struct cfg80211_nan_update_publish - update NAN publish service info
+ *
+ * @cookie: non-zero cookie of the active publish function to update
+ * @serv_spec_info: replacement service-specific information. The pointer is
+ *	valid only for the duration of the callback and must not be retained.
+ * @serv_spec_info_len: length of @serv_spec_info. A zero length clears the
+ *	current service-specific information.
+ */
+struct cfg80211_nan_update_publish {
+	u64 cookie;
+	const u8 *serv_spec_info;
+	u8 serv_spec_info_len;
+};
+
+/**
  * struct cfg80211_pmk_conf - PMK configuration
  *
  * @aa: authenticator address
@@ -5564,6 +5579,11 @@ struct mgmt_frame_regs {
  *	cfg80211_free_nan_func().
  *	On success the driver should assign an instance_id in the
  *	provided @nan_func.
+ * @nan_update_publish: Update the service-specific information of an active
+ *	NAN publish function identified by the cookie in @params. Return -ENOENT if
+ *	the cookie does not identify an active publish function of this wdev;
+ *	subscribe functions cannot be updated. The service-info pointer is valid
+ *	only for the duration of the callback.
  * @del_nan_func: Delete a NAN function.
  * @nan_change_conf: changes NAN configuration. The changed parameters must
  *	be specified in @changes (using &enum cfg80211_nan_conf_changes);
@@ -6012,6 +6032,9 @@ struct cfg80211_ops {
 	void	(*stop_nan)(struct wiphy *wiphy, struct wireless_dev *wdev);
 	int	(*add_nan_func)(struct wiphy *wiphy, struct wireless_dev *wdev,
 				struct cfg80211_nan_func *nan_func);
+	int	(*nan_update_publish)(struct wiphy *wiphy,
+				      struct wireless_dev *wdev,
+				      const struct cfg80211_nan_update_publish *params);
 	void	(*del_nan_func)(struct wiphy *wiphy, struct wireless_dev *wdev,
 			       u64 cookie);
 	int	(*nan_change_conf)(struct wiphy *wiphy,

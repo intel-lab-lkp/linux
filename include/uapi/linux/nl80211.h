@@ -1175,6 +1175,13 @@
  *	This command is also used as a notification sent when a NAN function is
  *	terminated. This will contain a %NL80211_ATTR_NAN_FUNC_INST_ID
  *	and %NL80211_ATTR_COOKIE attributes.
+ * @NL80211_CMD_UPDATE_NAN_PUBLISH: Update only the service-specific
+ *	information of an active NAN publish function. The function is identified
+ *	by a non-zero %NL80211_ATTR_COOKIE. Supply the new information as
+ *	%NL80211_NAN_FUNC_SERVICE_INFO nested in %NL80211_ATTR_NAN_FUNC. A
+ *	zero-length service-info attribute clears the current value. All other
+ *	function parameters remain unchanged, and the update does not change the
+ *	function's remaining lifetime (TTL).
  * @NL80211_CMD_CHANGE_NAN_CONFIG: Change current NAN
  *	configuration. NAN must be operational (%NL80211_CMD_START_NAN
  *	was executed).  It must contain at least one of the following
@@ -1927,6 +1934,7 @@ enum nl80211_commands {
 	NL80211_CMD_NAN_NDP_RESPOND,
 	NL80211_CMD_NAN_NDP_TERMINATE,
 	NL80211_CMD_NAN_NDP_STATUS,
+	NL80211_CMD_UPDATE_NAN_PUBLISH,
 
 	/* add new commands above here */
 
