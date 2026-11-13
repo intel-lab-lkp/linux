@@ -477,12 +477,12 @@ static void update_call_insn_state(struct type_state *state,
 	Dwarf_Die type_die;
 	u32 insn_offset = dl->al.offset;
 
-	call_name = func ? func->name : dl->ops.target.name;
+	call_name = func ? symbol__name(func) : dl->ops.target.name;
 	pr_debug_dtp("call [%x] %s\n", insn_offset, call_name ?: "<unknown>");
 
 	/* Invalidate caller-saved registers after call */
 	call_addr = map__rip_2objdump(dloc->ms->map,
-				      dloc->ms->sym->start + dl->al.offset);
+				      symbol__start(dloc->ms->sym) + dl->al.offset);
 	for (unsigned int i = 0; i < ARRAY_SIZE(state->regs); i++) {
 		struct type_state_reg *reg = &state->regs[i];
 
@@ -640,7 +640,7 @@ static int propagate_load_reg_state(struct type_state *state,
 	tsr->lifetime_end = 0;
 
 	if (dloc->fb_cfa) {
-		u64 ip = dloc->ms->sym->start + dl->al.offset;
+		u64 ip = symbol__start(dloc->ms->sym) + dl->al.offset;
 		u64 pc = map__rip_2objdump(dloc->ms->map, ip);
 
 		if (die_get_cfa(dloc->di->dbg, pc, &fbreg, &fboff) < 0)
@@ -727,7 +727,7 @@ retry:
 
 	/* Or check if it's a global variable */
 	if (src_tsr->kind == TSR_KIND_GLOBAL_ADDR) {
-		u64 ip = dloc->ms->sym->start + dl->al.offset;
+		u64 ip = symbol__start(dloc->ms->sym) + dl->al.offset;
 		u64 addr = src_tsr->imm_value + reg_offset;
 		int offset;
 		u8 kind;
@@ -875,7 +875,7 @@ static void propagate_store_reg_state(struct type_state *state,
 	reg_offset += mem_spacing;
 
 	if (dloc->fb_cfa) {
-		u64 ip = dloc->ms->sym->start + dl->al.offset;
+		u64 ip = symbol__start(dloc->ms->sym) + dl->al.offset;
 		u64 pc = map__rip_2objdump(dloc->ms->map, ip);
 
 		if (die_get_cfa(dloc->di->dbg, pc, &fbreg, &fboff) < 0)
@@ -1144,7 +1144,7 @@ static void update_mrs_insn_state(struct type_state *state,
 		return;
 	}
 
-	ip = dloc->ms->sym->start + dl->al.offset;
+	ip = symbol__start(dloc->ms->sym) + dl->al.offset;
 	pc = map__rip_2objdump(dloc->ms->map, ip);
 
 	/*

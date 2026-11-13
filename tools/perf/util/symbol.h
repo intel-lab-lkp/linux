@@ -99,6 +99,47 @@ struct symbol {
 void symbol__delete(struct symbol *sym);
 void symbols__delete(struct rb_root_cached *symbols);
 
+static inline __attribute__((nonnull)) u64 symbol__start(const struct symbol *sym)
+{
+	return sym->start;
+}
+
+static inline __attribute__((nonnull)) void symbol__set_start(struct symbol *sym, u64 start)
+{
+	sym->start = start;
+}
+
+static inline __attribute__((nonnull)) u64 symbol__end(const struct symbol *sym)
+{
+	return sym->end;
+}
+
+static inline __attribute__((nonnull)) void symbol__set_end(struct symbol *sym, u64 end)
+{
+	sym->end = end;
+}
+
+static inline __attribute__((nonnull, returns_nonnull))
+const char *symbol__name(const struct symbol *sym)
+{
+	return sym->name;
+}
+
+static inline __attribute__((nonnull)) u16 symbol__namelen(const struct symbol *sym)
+{
+	return sym->namelen;
+}
+
+static inline __attribute__((nonnull)) u8 symbol__arch_sym(const struct symbol *sym)
+{
+	return sym->arch_sym;
+}
+
+static inline __attribute__((nonnull)) void symbol__set_arch_sym(struct symbol *sym, u8 arch_sym)
+{
+	sym->arch_sym = arch_sym;
+}
+
 static inline u8 symbol__type(const struct symbol *sym)
 {
 	return (atomic_load_explicit(&sym->flags, memory_order_relaxed) &
@@ -162,7 +203,7 @@ void symbol__set_annotated(struct symbol *sym, bool annotated);
 
 static inline size_t symbol__size(const struct symbol *sym)
 {
-	return sym->end - sym->start;
+	return symbol__end(sym) - symbol__start(sym);
 }
 
 struct strlist;

@@ -789,15 +789,16 @@ size_t syscall_arg__scnprintf_ksym(char *bf, size_t size, struct syscall_arg *ar
 								 arg->val, &map);
 
 		if (sym) {
-			u64 start = map__unmap_ip(map, sym->start);
+			u64 start = map__unmap_ip(map, symbol__start(sym));
 			u64 offset = arg->val - start;
 			size_t printed;
 
-			if (offset == 0)
-				printed = scnprintf(bf, size, "%s", sym->name);
-			else
+			if (offset == 0) {
+				printed = scnprintf(bf, size, "%s", symbol__name(sym));
+			} else {
 				printed = scnprintf(bf, size, "%s+0x%" PRIx64,
-						    sym->name, offset);
+						    symbol__name(sym), offset);
+			}
 			map__put(map);
 			return printed;
 		}
@@ -3669,13 +3670,14 @@ static void print_location(FILE *f, struct perf_sample *sample,
 	if ((verbose > 0 || print_dso) && al->map)
 		fprintf(f, "%s@", dso__long_name(map__dso(al->map)));
 
-	if ((verbose > 0 || print_sym) && al->sym)
-		fprintf(f, "%s+0x%" PRIx64, al->sym->name,
-			al->addr - al->sym->start);
-	else if (al->map)
+	if ((verbose > 0 || print_sym) && al->sym) {
+		fprintf(f, "%s+0x%" PRIx64, symbol__name(al->sym),
+			al->addr - symbol__start(al->sym));
+	} else if (al->map) {
 		fprintf(f, "0x%" PRIx64, al->addr);
-	else
+	} else {
 		fprintf(f, "0x%" PRIx64, sample->addr);
+	}
 }
 
 static int trace__pgfault(struct trace *trace,
