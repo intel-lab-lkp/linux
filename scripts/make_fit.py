@@ -26,6 +26,10 @@ the entire FIT.
 Use -c to compress the data, using bzip2, gzip, lz4, lzma, lzo and
 zstd algorithms.
 
+Use -C to specify a FIT configuration file (.fitconfig) that selects
+which DTBs to include and optionally sets properties or subnodes (such
+as 'match-1') on the generated /configurations/conf-N nodes.
+
 Use -D to decompose "composite" DTBs into their base components and
 deduplicate the resulting base DTBs and DTB overlays. This requires the
 DTBs to be sourced from the kernel build directory, as the implementation
@@ -37,6 +41,7 @@ as U-Boot, Linuxboot, Tianocore, etc.
 
 import argparse
 import collections
+import configparser
 import multiprocessing
 import os
 import subprocess
@@ -69,21 +74,25 @@ def parse_args():
     """
     epilog = 'Build a FIT from a directory tree containing .dtb files'
     parser = argparse.ArgumentParser(epilog=epilog, fromfile_prefix_chars='@')
-    parser.add_argument('-A', '--arch', type=str, required=True,
+    parser.add_argument('-A', '--arch', type=str,
           help='Specifies the architecture')
     parser.add_argument('-c', '--compress', type=str, default='none',
           help='Specifies the compression')
+    parser.add_argument('-C', '--config', type=str,
+          help='Specifies a FIT configuration file (.fitconfig)')
     parser.add_argument('-D', '--decompose-dtbs', action='store_true',
           help='Decompose composite DTBs into base DTB and overlays')
     parser.add_argument('-E', '--external', action='store_true',
           help='Convert the FIT to use external data')
-    parser.add_argument('-n', '--name', type=str, required=True,
+    parser.add_argument('-l', '--list-dtbs', action='store_true',
+          help='List the DTB filenames from the configuration file and exit')
+    parser.add_argument('-n', '--name', type=str,
           help='Specifies the name')
-    parser.add_argument('-o', '--output', type=str, required=True,
+    parser.add_argument('-o', '--output', type=str,
           help='Specifies the output file (.fit)')
-    parser.add_argument('-O', '--os', type=str, required=True,
+    parser.add_argument('-O', '--os', type=str,
           help='Specifies the operating system')
-    parser.add_argument('-k', '--kernel', type=str, required=True,
+    parser.add_argument('-k', '--kernel', type=str,
           help='Specifies the (uncompressed) kernel input file (.itk)')
     parser.add_argument('-r', '--ramdisk', type=str,
           help='Specifies the ramdisk/initrd input file')
@@ -92,7 +101,15 @@ def parse_args():
     parser.add_argument('dtbs', type=str, nargs='*',
           help='Specifies the devicetree files to process')
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.list_dtbs:
+        if not args.config:
+            parser.error('--list-dtbs requires -C/--config')
+    else:
+        for opt in ('arch', 'name', 'output', 'os', 'kernel'):
+            if not getattr(args, opt):
+                parser.error(f'--{opt} is required')
+    return args
 
 
 def setup_fit(fsw, name):
@@ -160,6 +177,49 @@ def write_ramdisk(fsw, data, args):
         fsw.property('data', data)
 
 
+def parse_config(fname):
+    """Parse a FIT configuration (.fitconfig) file
+
+    Each [section] header names a .dtb file (relative to the directory
+    containing the configuration file) and starts a FIT configuration entry.
+    Optional 'key = value' lines in the section set or override properties
+    on that /configurations/conf-N node (or on a subnode when 'key' has the
+    form 'subnode/prop', such as 'match-1/board-id = 0x070406').
+
+    Args:
+        fname (str): Path to the .fitconfig file
+
+    Returns:
+        dict: Mapping of DTB filename (str) to property overrides (dict)
+    """
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.optionxform = str
+    with open(fname, 'r', encoding='utf-8') as inf:
+        cfg.read_file(inf, source=fname)
+    return {sec: dict(cfg.items(sec)) for sec in cfg.sections()}
+
+
+def write_prop(fsw, name, val):
+    """Write a configuration property as a u32 or string
+
+    Unquoted integer literals (such as '0x070406' or '123') are written
+    as 32-bit integer cells; all other values (including values enclosed
+    in double quotes) are written as strings.
+
+    Args:
+        fsw (libfdt.FdtSw): Object to use for writing
+        name (str): Property name
+        val (str): Raw property value string from the configuration file
+    """
+    if len(val) >= 2 and val.startswith('"') and val.endswith('"'):
+        fsw.property_string(name, val[1:-1])
+        return
+    try:
+        fsw.property_u32(name, int(val, 0))
+    except ValueError:
+        fsw.property_string(name, val)
+
+
 def finish_fit(fsw, entries, has_ramdisk=False):
     """Finish the FIT ready for use
 
@@ -170,20 +230,35 @@ def finish_fit(fsw, entries, has_ramdisk=False):
         entries (list of tuple): List of configurations:
             str: Description of model
             str: Compatible stringlist
+            list of int: Sequence numbers of FDTs (fdt-<n>) for this config
+            dict: Optional configuration property/subnode overrides
         has_ramdisk (bool): True if a ramdisk is included in the FIT
     """
     fsw.end_node()
     seq = 0
     with fsw.add_node('configurations'):
-        for model, compat, files in entries:
+        for model, compat, files, props in entries:
             seq += 1
             with fsw.add_node(f'conf-{seq}'):
-                fsw.property('compatible', bytes(compat))
-                fsw.property_string('description', model)
+                if 'compatible' not in props:
+                    fsw.property('compatible', bytes(compat))
+                if 'description' not in props:
+                    fsw.property_string('description', model)
+                subnodes = collections.defaultdict(dict)
+                for pname, pval in props.items():
+                    if '/' in pname:
+                        subnode, subprop = pname.split('/', 1)
+                        subnodes[subnode][subprop] = pval
+                    else:
+                        write_prop(fsw, pname, pval)
                 fsw.property('fdt', bytes(''.join(f'fdt-{x}\x00' for x in files), "ascii"))
                 fsw.property_string('kernel', 'kernel')
                 if has_ramdisk:
                     fsw.property_string('ramdisk', 'ramdisk')
+                for subnode, subprops in subnodes.items():
+                    with fsw.add_node(subnode):
+                        for subprop, pval in subprops.items():
+                            write_prop(fsw, subprop, pval)
     fsw.end_node()
 
 
@@ -321,9 +396,20 @@ def _process_dtbs(args, fsw, entries, fdts):
 
     # First figure out the unique DTB files that need compression
     todo = []
-    file_info = []  # List of (fname, model, compat, files) tuples
+    file_info = []  # List of (fname, model, compat, files, props) tuples
 
-    for fname in args.dtbs:
+    if args.config:
+        config = parse_config(args.config)
+        by_name = {os.path.basename(fn): fn for fn in args.dtbs}
+        config_dir = os.path.dirname(args.config)
+        dtb_configs = [
+            (by_name.get(dtb, os.path.join(config_dir, dtb)), props)
+            for dtb, props in config.items()
+        ]
+    else:
+        dtb_configs = [(fname, {}) for fname in args.dtbs]
+
+    for fname, props in dtb_configs:
         # Ignore non-DTB (*.dtb) files
         if os.path.splitext(fname)[1] != '.dtb':
             continue
@@ -334,7 +420,7 @@ def _process_dtbs(args, fsw, entries, fdts):
             sys.stderr.write(f'Error processing {fname}:\n')
             raise e
 
-        file_info.append((fname, model, compat, files))
+        file_info.append((fname, model, compat, files, props))
         for fn in files:
             if fn not in fdts and fn not in todo:
                 todo.append(fn)
@@ -353,7 +439,7 @@ def _process_dtbs(args, fsw, entries, fdts):
         cache = dict(results)
 
     # Now write all DTBs to the FIT using pre-compressed data
-    for fname, model, compat, files in file_info:
+    for fname, model, compat, files, props in file_info:
         for fn in files:
             if fn not in fdts:
                 seq += 1
@@ -363,7 +449,7 @@ def _process_dtbs(args, fsw, entries, fdts):
                 fdts[fn] = seq
 
         files_seq = [fdts[fn] for fn in files]
-        entries.append([model, compat, files_seq])
+        entries.append([model, compat, files_seq, props])
 
     return seq, size
 
@@ -414,6 +500,9 @@ def build_fit(args):
 def run_make_fit():
     """Run the tool's main logic"""
     args = parse_args()
+    if args.list_dtbs:
+        print(' '.join(parse_config(args.config)))
+        return
 
     out_data, count, size = build_fit(args)
     with open(args.output, 'wb') as outf:

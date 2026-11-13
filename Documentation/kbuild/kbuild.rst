@@ -359,3 +359,10 @@ FIT_DECOMPOSE_DTBS
 If set to a non-empty value when building ``image.fit``, decompose composite
 DTBs (built from a base ``.dtb`` plus ``.dtbo`` overlays) into their component
 blobs and deduplicate them in the FIT.
+
+FIT_CONFIG
+----------
+Path to a ``.fitconfig`` configuration file (relative to ``$(srctree)`` or
+``arch/$(SRCARCH)/boot/dts/``) selecting which DTBs to build and include in
+``image.fit`` and optionally setting properties or subnodes on each
+``/configurations/conf-N`` node.
