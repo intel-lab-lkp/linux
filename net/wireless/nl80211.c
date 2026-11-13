@@ -479,6 +479,42 @@ static int validate_nan_pmk(const struct nlattr *attr,
 	return 0;
 }
 
+static int validate_nan_func_extra_attrs(const struct nlattr *attr,
+					 struct netlink_ext_ack *extack)
+{
+	const u8 *data = nla_data(attr);
+	unsigned int len = nla_len(attr);
+	unsigned int pos = 0;
+
+	if (!len) {
+		NL_SET_ERR_MSG_ATTR(extack, attr,
+				    "NAN function extra attributes must not be empty");
+		return -EINVAL;
+	}
+
+	while (pos < len) {
+		u16 attr_len;
+
+		if (len - pos < 3) {
+			NL_SET_ERR_MSG_ATTR(extack, attr,
+					    "NAN function extra attribute has a truncated header");
+			return -EINVAL;
+		}
+
+		attr_len = get_unaligned_le16(data + pos + 1);
+		pos += 3;
+		if (attr_len > len - pos) {
+			NL_SET_ERR_MSG_ATTR(extack, attr,
+					    "NAN function extra attribute length exceeds remaining data");
+			return -EINVAL;
+		}
+
+		pos += attr_len;
+	}
+
+	return 0;
+}
+
 static int validate_nan_avail_blob(const struct nlattr *attr,
 				   struct netlink_ext_ack *extack)
 {
@@ -1437,6 +1473,10 @@ nl80211_nan_func_policy[NL80211_NAN_FUNC_ATTR_MAX + 1] = {
 				 NL80211_PREAMBLE_HE),
 	[NL80211_NAN_FUNC_CHAN] = NLA_POLICY_NESTED(nl80211_policy),
 	[NL80211_NAN_FUNC_RANGE_REPORT] = { .type = NLA_FLAG },
+	[NL80211_NAN_FUNC_EXTRA_ATTRS] =
+		NLA_POLICY_VALIDATE_FN(NLA_BINARY,
+				       validate_nan_func_extra_attrs,
+				       IEEE80211_MAX_DATA_LEN),
 };
 
 /* policy for Service Response Filter attributes */
@@ -3256,6 +3296,10 @@ static int nl80211_put_nan_capa(struct wiphy *wiphy, struct sk_buff *msg)
 
 	if ((wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_OFFLOAD_NDP) &&
 	    nla_put_flag(msg, NL80211_NAN_CAPA_OFFLOAD_NDP))
+		goto fail;
+
+	if ((wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_FUNC_EXTRA_ATTRS) &&
+	    nla_put_flag(msg, NL80211_NAN_CAPA_FUNC_EXTRA_ATTRS))
 		goto fail;
 
 	if (nla_put_u8(msg, NL80211_NAN_CAPA_OP_MODE,
@@ -17717,6 +17761,25 @@ static int nl80211_nan_add_func(struct sk_buff *skb,
 					func, false);
 		if (err)
 			goto out;
+	}
+
+	if (tb[NL80211_NAN_FUNC_EXTRA_ATTRS]) {
+		if (!(wdev->wiphy->nan_capa.flags &
+		      WIPHY_NAN_FLAGS_FUNC_EXTRA_ATTRS)) {
+			NL_SET_ERR_MSG(info->extack,
+				       "Extra NAN function attributes are not supported");
+			err = -EOPNOTSUPP;
+			goto out;
+		}
+
+		func->extra_attrs_len = nla_len(tb[NL80211_NAN_FUNC_EXTRA_ATTRS]);
+		func->extra_attrs =
+			kmemdup(nla_data(tb[NL80211_NAN_FUNC_EXTRA_ATTRS]),
+				func->extra_attrs_len, GFP_KERNEL);
+		if (!func->extra_attrs) {
+			err = -ENOMEM;
+			goto out;
+		}
 	}
 
 	func->data_path_required =
