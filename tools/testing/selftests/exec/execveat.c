@@ -138,6 +138,8 @@ static char *concat(const char *left, const char *right)
 {
 	char *result = malloc(strlen(left) + strlen(right) + 1);
 
+	if (!result)
+		ksft_exit_fail_msg("malloc failed\n");
 	strcpy(result, left);
 	strcat(result, right);
 	return result;
