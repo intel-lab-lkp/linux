@@ -117,6 +117,10 @@ void wlcore_event_rssi_trigger(struct wl1271 *wl, s8 *metric_arr)
 
 	/* TODO: check actual multi-role support */
 	wl12xx_for_each_wlvif_sta(wl, wlvif) {
+		/* A P2P device has no netdev to report the event on */
+		if (wlcore_is_p2p_mgmt(wlvif))
+			continue;
+
 		if (metric <= wlvif->rssi_thold)
 			event = NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW;
 		else
