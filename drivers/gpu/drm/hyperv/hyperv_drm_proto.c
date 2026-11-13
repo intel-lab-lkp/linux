@@ -133,10 +133,12 @@ struct rect {
 	s32 x2, y2; /* bottom right corner, exclusive */
 } __packed;
 
+#define SYNTHVID_MAX_DIRT_COUNT 255
+
 struct synthvid_dirt {
 	u8 video_output;
 	u8 dirt_count;
-	struct rect rect[1];
+	struct rect rect[] __counted_by(dirt_count);
 } __packed;
 
 #define SYNTHVID_EDID_BLOCK_SIZE	128
@@ -442,6 +444,57 @@ int hv_drm_cursor_init(struct hv_drm_device *hv)
 	return 0;
 }
 
+int hv_drm_dirt_init(struct hv_drm_device *hv)
+{
+	hv->dirt_msg = drmm_kzalloc(&hv->dev,
+				    offsetof(struct synthvid_msg, dirt) +
+				    struct_size_t(struct synthvid_dirt, rect,
+						  SYNTHVID_MAX_DIRT_COUNT),
+				    GFP_KERNEL);
+
+	return hv->dirt_msg ? 0 : -ENOMEM;
+}
+
+static void hv_drm_add_dirt_rect(struct synthvid_dirt *dirt,
+				 const struct drm_rect *rect)
+{
+	u8 idx = dirt->dirt_count++;
+	struct rect *r = &dirt->rect[idx];
+
+	r->x1 = rect->x1;
+	r->y1 = rect->y1;
+	r->x2 = rect->x2;
+	r->y2 = rect->y2;
+}
+
+static int hv_drm_send_dirt(struct hv_device *hdev, struct synthvid_msg *msg)
+{
+	msg->vid_hdr.type = SYNTHVID_DIRT;
+	msg->vid_hdr.size = sizeof(struct synthvid_msg_hdr) +
+		struct_size(&msg->dirt, rect, msg->dirt.dirt_count);
+	msg->dirt.video_output = 0;
+
+	return hv_drm_sendpacket(hdev, msg);
+}
+
+void hv_drm_flush_dirt(struct hv_drm_device *hv)
+{
+	struct synthvid_msg *msg = hv->dirt_msg;
+
+	if (msg->dirt.dirt_count && hv->dirt_needed)
+		hv_drm_send_dirt(hv->hdev, msg);
+
+	msg->dirt.dirt_count = 0;
+}
+
+void hv_drm_add_dirt(struct hv_drm_device *hv, const struct drm_rect *rect)
+{
+	if (hv->dirt_msg->dirt.dirt_count == SYNTHVID_MAX_DIRT_COUNT)
+		hv_drm_flush_dirt(hv);
+
+	hv_drm_add_dirt_rect(&hv->dirt_msg->dirt, rect);
+}
+
 int hv_drm_update_dirt(struct hv_device *hdev, struct drm_rect *rect)
 {
 	struct hv_drm_device *hv = hv_get_drvdata(hdev);
@@ -451,18 +504,8 @@ int hv_drm_update_dirt(struct hv_device *hdev, struct drm_rect *rect)
 		return 0;
 
 	memset(&msg, 0, sizeof(struct synthvid_msg));
-
-	msg.vid_hdr.type = SYNTHVID_DIRT;
-	msg.vid_hdr.size = sizeof(struct synthvid_msg_hdr) +
-		sizeof(struct synthvid_dirt);
-	msg.dirt.video_output = 0;
-	msg.dirt.dirt_count = 1;
-	msg.dirt.rect[0].x1 = rect->x1;
-	msg.dirt.rect[0].y1 = rect->y1;
-	msg.dirt.rect[0].x2 = rect->x2;
-	msg.dirt.rect[0].y2 = rect->y2;
-
-	hv_drm_sendpacket(hdev, &msg);
+	hv_drm_add_dirt_rect(&msg.dirt, rect);
+	hv_drm_send_dirt(hdev, &msg);
 
 	return 0;
 }
