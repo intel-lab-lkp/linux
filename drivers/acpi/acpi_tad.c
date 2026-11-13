@@ -895,7 +895,7 @@ static int acpi_tad_probe(struct platform_device *pdev)
 }
 
 static const struct acpi_device_id acpi_tad_ids[] = {
-	{"ACPI000E", 0},
+	{ .id = "ACPI000E" },
 	{ }
 };
 
