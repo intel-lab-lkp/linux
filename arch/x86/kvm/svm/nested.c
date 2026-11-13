@@ -1916,9 +1916,6 @@ static int svm_get_nested_state(struct kvm_vcpu *vcpu,
 
 	svm = to_svm(vcpu);
 
-	if (user_data_size < kvm_state.size)
-		goto out;
-
 	/* First fill in the header and copy it out.  */
 	if (is_guest_mode(vcpu)) {
 		kvm_state.hdr.svm.vmcb_pa = svm->nested.vmcb12_gpa;
@@ -1934,6 +1931,9 @@ static int svm_get_nested_state(struct kvm_vcpu *vcpu,
 
 	if (gif_set(svm))
 		kvm_state.flags |= KVM_STATE_NESTED_GIF_SET;
+
+	if (user_data_size < kvm_state.size)
+		goto out;
 
 	if (copy_to_user(user_kvm_nested_state, &kvm_state, sizeof(kvm_state)))
 		return -EFAULT;
