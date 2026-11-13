@@ -64,48 +64,46 @@ static bool key_equal(long key1, long key2, void *ctx __maybe_unused)
 	return !strcmp((const char *)key1, (const char *)key2);
 }
 
-struct hashmap *ids__new(void)
+struct expr_ids_map *ids__new(void)
 {
-	return hashmap__new(key_hash, key_equal, NULL);
+	return expr_ids_map__new(key_hash, key_equal, NULL);
 }
 
-void ids__free(struct hashmap *ids)
+void ids__free(struct expr_ids_map *ids)
 {
-	struct hashmap_entry *cur;
-	size_t bkt;
+	const char *key;
+	struct expr_id_data *val;
 
 	if (ids == NULL)
 		return;
 
-	hashmap__for_each_entry(ids, cur, bkt) {
-		zfree(&cur->pkey);
-		zfree(&cur->pvalue);
+	hashmap__for_each(ids, key, val) {
+		free((char *)key);
+		free(val);
 	}
 
-	hashmap__free(ids);
+	expr_ids_map__free(ids);
 }
 
-int ids__insert(struct hashmap *ids, const char *id)
+int ids__insert(struct expr_ids_map *ids, const char *id)
 {
 	struct expr_id_data *data_ptr = NULL, *old_data = NULL;
-	char *old_key = NULL;
+	const char *old_key = NULL;
 	int ret;
 
 	ret = hashmap__set(ids, id, data_ptr, &old_key, &old_data);
 	if (ret)
 		free(data_ptr);
-	free(old_key);
+	free((char *)old_key);
 	free(old_data);
 	return ret;
 }
 
-struct hashmap *ids__union(struct hashmap *ids1, struct hashmap *ids2)
+struct expr_ids_map *ids__union(struct expr_ids_map *ids1, struct expr_ids_map *ids2)
 {
-	size_t bkt;
-	struct hashmap_entry *cur;
+	const char *key, *old_key = NULL;
+	struct expr_id_data *val, *old_data = NULL;
 	int ret;
-	struct expr_id_data *old_data = NULL;
-	char *old_key = NULL;
 
 	if (!ids1)
 		return ids2;
@@ -113,24 +111,24 @@ struct hashmap *ids__union(struct hashmap *ids1, struct hashmap *ids2)
 	if (!ids2)
 		return ids1;
 
-	if (hashmap__size(ids1) <  hashmap__size(ids2)) {
-		struct hashmap *tmp = ids1;
+	if (hashmap__size(ids1) < hashmap__size(ids2)) {
+		struct expr_ids_map *tmp = ids1;
 
 		ids1 = ids2;
 		ids2 = tmp;
 	}
-	hashmap__for_each_entry(ids2, cur, bkt) {
-		ret = hashmap__set(ids1, cur->key, cur->value, &old_key, &old_data);
-		free(old_key);
+	hashmap__for_each(ids2, key, val) {
+		ret = hashmap__set(ids1, key, val, &old_key, &old_data);
+		free((char *)old_key);
 		free(old_data);
 
 		if (ret) {
-			hashmap__free(ids1);
-			hashmap__free(ids2);
+			expr_ids_map__free(ids1);
+			expr_ids_map__free(ids2);
 			return NULL;
 		}
 	}
-	hashmap__free(ids2);
+	expr_ids_map__free(ids2);
 	return ids1;
 }
 
@@ -151,7 +149,7 @@ int expr__add_id_val_source_count_aggr_nr(struct expr_parse_ctx *ctx, const char
 					  double val, int source_count, int aggr_nr)
 {
 	struct expr_id_data *data_ptr = NULL, *old_data = NULL;
-	char *old_key = NULL;
+	const char *old_key = NULL;
 	int ret;
 
 	data_ptr = malloc(sizeof(*data_ptr));
@@ -170,7 +168,7 @@ int expr__add_id_val_source_count_aggr_nr(struct expr_parse_ctx *ctx, const char
 		data_ptr->val.source_count += old_data->val.source_count;
 		data_ptr->val.aggr_nr += old_data->val.aggr_nr;
 	}
-	free(old_key);
+	free((char *)old_key);
 	free(old_data);
 	return ret;
 }
@@ -185,7 +183,7 @@ int expr__add_id_val_source_count(struct expr_parse_ctx *ctx, const char *id,
 int expr__add_ref(struct expr_parse_ctx *ctx, struct metric_ref *ref)
 {
 	struct expr_id_data *data_ptr = NULL, *old_data = NULL;
-	char *old_key = NULL;
+	const char *old_key = NULL;
 	char *name;
 	int ret;
 
@@ -210,13 +208,15 @@ int expr__add_ref(struct expr_parse_ctx *ctx, struct metric_ref *ref)
 	data_ptr->kind = EXPR_ID_DATA__REF;
 
 	ret = hashmap__set(ctx->ids, name, data_ptr, &old_key, &old_data);
-	if (ret)
+	if (ret) {
 		free(data_ptr);
+		free(name);
+	}
 
 	pr_debug2("adding ref metric %s: %s\n",
 		  ref->metric_name, ref->metric_expr);
 
-	free(old_key);
+	free((char *)old_key);
 	free(old_data);
 	return ret;
 }
@@ -232,12 +232,11 @@ int expr__get_id(struct expr_parse_ctx *ctx, const char *id,
 bool expr__subset_of_ids(struct expr_parse_ctx *haystack,
 			 struct expr_parse_ctx *needles)
 {
-	struct hashmap_entry *cur;
-	size_t bkt;
-	struct expr_id_data *data;
+	const char *key;
+	struct expr_id_data *val, *data;
 
-	hashmap__for_each_entry(needles->ids, cur, bkt) {
-		if (expr__get_id(haystack, cur->pkey, &data))
+	hashmap__for_each(needles->ids, key, val) {
+		if (expr__get_id(haystack, key, &data))
 			return false;
 	}
 	return true;
@@ -285,10 +284,10 @@ int expr__resolve_id(struct expr_parse_ctx *ctx, const char *id,
 void expr__del_id(struct expr_parse_ctx *ctx, const char *id)
 {
 	struct expr_id_data *old_val = NULL;
-	char *old_key = NULL;
+	const char *old_key = NULL;
 
 	hashmap__delete(ctx->ids, id, &old_key, &old_val);
-	free(old_key);
+	free((char *)old_key);
 	free(old_val);
 }
 
@@ -300,7 +299,7 @@ struct expr_parse_ctx *expr__ctx_new(void)
 	if (!ctx)
 		return NULL;
 
-	ctx->ids = hashmap__new(key_hash, key_equal, NULL);
+	ctx->ids = expr_ids_map__new(key_hash, key_equal, NULL);
 	if (!ctx->ids) {
 		free(ctx);
 		return NULL;
@@ -311,30 +310,30 @@ struct expr_parse_ctx *expr__ctx_new(void)
 
 void expr__ctx_clear(struct expr_parse_ctx *ctx)
 {
-	struct hashmap_entry *cur;
-	size_t bkt;
+	const char *key;
+	struct expr_id_data *val;
 
-	hashmap__for_each_entry(ctx->ids, cur, bkt) {
-		zfree(&cur->pkey);
-		zfree(&cur->pvalue);
+	hashmap__for_each(ctx->ids, key, val) {
+		free((char *)key);
+		free(val);
 	}
 	hashmap__clear(ctx->ids);
 }
 
 void expr__ctx_free(struct expr_parse_ctx *ctx)
 {
-	struct hashmap_entry *cur;
-	size_t bkt;
+	const char *key;
+	struct expr_id_data *val;
 
 	if (!ctx)
 		return;
 
 	zfree(&ctx->sctx.user_requested_cpu_list);
-	hashmap__for_each_entry(ctx->ids, cur, bkt) {
-		zfree(&cur->pkey);
-		zfree(&cur->pvalue);
+	hashmap__for_each(ctx->ids, key, val) {
+		free((char *)key);
+		free(val);
 	}
-	hashmap__free(ctx->ids);
+	expr_ids_map__free(ctx->ids);
 	free(ctx);
 }
 
@@ -438,7 +437,7 @@ double expr__has_event(const struct expr_parse_ctx *ctx, bool compute_ids, const
 	struct evlist *tmp;
 	double ret;
 
-	if (hashmap__find(ctx->ids, id, /*value=*/NULL))
+	if (hashmap__find(ctx->ids, id, /*value_ptr=*/NULL))
 		return 1.0;
 
 	if (!compute_ids)
