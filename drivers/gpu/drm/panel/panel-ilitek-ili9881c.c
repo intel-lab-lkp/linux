@@ -2637,6 +2637,7 @@ static const struct ili9881c_desc tl050hdv35_desc = {
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
 		      MIPI_DSI_MODE_LPM,
 	.default_address_mode = 0x03,
+	.lanes = 4,
 };
 
 static const struct ili9881c_desc w552946aaa_desc = {
