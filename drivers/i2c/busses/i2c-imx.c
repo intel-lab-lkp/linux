@@ -1108,6 +1108,9 @@ static irqreturn_t i2c_imx_master_isr(struct imx_i2c_struct *i2c_imx, unsigned i
 	switch (i2c_imx->state) {
 	case IMX_I2C_STATE_DMA:
 		i2c_imx->i2csr = status;
+		if ((status & I2SR_RXAK) &&
+		    i2c_imx->dma->dma_transfer_dir == DMA_MEM_TO_DEV)
+			complete(&i2c_imx->dma->cmd_complete);
 		wake_up(&i2c_imx->queue);
 		break;
 
@@ -1223,6 +1226,11 @@ static int i2c_imx_dma_write(struct imx_i2c_struct *i2c_imx,
 	if (time_left == 0) {
 		dmaengine_terminate_sync(dma->chan_using);
 		return -ETIMEDOUT;
+	}
+
+	if (i2c_imx->i2csr & I2SR_RXAK) {
+		dmaengine_terminate_sync(dma->chan_using);
+		return -ENXIO;
 	}
 
 	/* Waiting for transfer complete. */
