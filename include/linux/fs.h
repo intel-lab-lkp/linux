@@ -813,7 +813,13 @@ struct inode {
 
 	/* Misc */
 	struct inode_state_flags i_state;
-	/* 32-bit hole */
+
+#ifdef CONFIG_FSNOTIFY
+	__u32			i_fsnotify_mask; /* all events this inode cares about */
+
+	struct fsnotify_mark_connector __rcu	*i_fsnotify_marks;
+#endif
+
 	struct rw_semaphore	i_rwsem;
 
 	/* Timestamp for writeback list ordering and age checks (jiffies). */
@@ -862,13 +868,6 @@ struct inode {
 		char			*i_link;
 		unsigned		i_dir_seq;
 	};
-
-
-#ifdef CONFIG_FSNOTIFY
-	__u32			i_fsnotify_mask; /* all events this inode cares about */
-	/* 32-bit hole reserved for expanding i_fsnotify_mask */
-	struct fsnotify_mark_connector __rcu	*i_fsnotify_marks;
-#endif
 
 	void			*i_private; /* fs or device private pointer */
 } __randomize_layout;
