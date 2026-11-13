@@ -364,11 +364,11 @@ int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg)
 	len = CPER_REC_LEN;
 	dmi_memdev_name(mem->mem_dev_handle, &bank, &device);
 	if (bank && device)
-		n = snprintf(msg, len, "DIMM location: %s %s ", bank, device);
+		n = scnprintf(msg, len, "DIMM location: %s %s ", bank, device);
 	else
-		n = snprintf(msg, len,
-			     "DIMM location: not present. DMI handle: 0x%.4x ",
-			     mem->mem_dev_handle);
+		n = scnprintf(msg, len,
+			      "DIMM location: not present. DMI handle: 0x%.4x ",
+			      mem->mem_dev_handle);
 
 	return n;
 }
@@ -531,11 +531,11 @@ int cper_dimm_err2_location(const struct cper_sec_mem_err2 *mem, char *msg)
 
 	len = CPER_REC_LEN;
 	if (bank && device)
-		n = snprintf(msg, len, "DIMM location: %s %s ", bank, device);
+		n = scnprintf(msg, len, "DIMM location: %s %s ", bank, device);
 	else
-		n = snprintf(msg, len,
-			     "DIMM location: not present. DMI handle: 0x%.8x ",
-			     mem->mem_dev_handle);
+		n = scnprintf(msg, len,
+			      "DIMM location: not present. DMI handle: 0x%.8x ",
+			      mem->mem_dev_handle);
 
 	return n;
 }
