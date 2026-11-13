@@ -929,9 +929,13 @@ static bool should_skip_zero_counter(struct perf_stat_config *config,
 	 * system_time, but for many the first index is the only one used, for
 	 * example num_cores. Don't skip for the first index.
 	 */
-	if (evsel__is_tool(counter)) {
+	if (evsel__is_tool(counter) &&
+	    (counter->core.reads_only_on_cpu_idx0 || counter->pid_stat)) {
+		struct perf_cpu first_cpu = perf_cpu_map__cpu(counter->core.cpus, 0);
 		struct aggr_cpu_id own_id =
-			config->aggr_get_id(config, (struct perf_cpu){ .cpu = 0 });
+			config->aggr_get_id(config,
+					    first_cpu.cpu >= 0 ? first_cpu
+							       : (struct perf_cpu){ .cpu = 0 });
 
 		return !aggr_cpu_id__equal(id, &own_id);
 	}

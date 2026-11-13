@@ -84,6 +84,14 @@ static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	"net_tx_colls",
 	"net_tx_carrier",
 	"net_tx_compressed",
+	"schedstat_yield",
+	"schedstat_schedule",
+	"schedstat_schedule_idle",
+	"schedstat_wake",
+	"schedstat_wake_local",
+	"schedstat_runtime",
+	"schedstat_wait",
+	"schedstat_timeslices",
 };
 
 bool tool_pmu__skip_event(const char *name __maybe_unused)
@@ -205,6 +213,83 @@ static int read_stat_field(int fd, struct perf_cpu cpu, int field, __u64 *val)
 	return -EINVAL;
 }
 
+bool tool_pmu__is_sched_stat_event(enum tool_pmu_event ev)
+{
+	return ev >= TOOL_PMU__EVENT_SCHEDSTAT_YIELD &&
+	       ev <= TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES;
+}
+
+static int sched_stat_event_to_field(enum tool_pmu_event ev)
+{
+	if (!tool_pmu__is_sched_stat_event(ev))
+		return -EINVAL;
+	if (ev == TOOL_PMU__EVENT_SCHEDSTAT_YIELD)
+		return 1;
+	/* Field 2 is legacy 0 in /proc/schedstat v15+. */
+	return (ev - TOOL_PMU__EVENT_SCHEDSTAT_YIELD) + 2;
+}
+
+static int read_sched_stat(int fd, struct perf_cpu cpu, enum tool_pmu_event ev, __u64 *val)
+{
+	int field = sched_stat_event_to_field(ev);
+	char buf[4096];
+	struct io io;
+	int ch;
+
+	if (field < 0)
+		return field;
+
+	io__init(&io, fd, buf, sizeof(buf));
+	lseek(fd, 0, SEEK_SET);
+
+	/* Search for "cpu<N> " */
+	while ((ch = io__get_char(&io)) != -1) {
+		__u64 cpu_num;
+		int i = 1, c;
+
+		if (ch != 'c') {
+			if (ch != '\n')
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_char(&io);
+		if (c != 'p') {
+			if (c != '\n' && c != -1)
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_char(&io);
+		if (c != 'u') {
+			if (c != '\n' && c != -1)
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_dec(&io, &cpu_num);
+		if (c != ' ' || (int)cpu_num != cpu.cpu) {
+			if (c != '\n' && c != -1)
+				read_until_char(&io, '\n');
+			continue;
+		}
+
+		/* Found our CPU. Now read the field. */
+		while (true) {
+			__u64 v;
+			int sep = io__get_dec(&io, &v);
+
+			if (sep < 0)
+				return -EINVAL;
+			if (i == field) {
+				*val = v;
+				return 0;
+			}
+			if (sep == '\n')
+				return -EINVAL; /* Field not found on line */
+			i++;
+		}
+	}
+	return -EINVAL;
+}
+
 static int read_pid_stat_field(int fd, int field, __u64 *val)
 {
 	char buf[256];
@@ -303,6 +388,14 @@ static const char *tool_pmu__memory_event_to_key(enum tool_pmu_event ev)
 	case TOOL_PMU__EVENT_NET_TX_COLLS:
 	case TOOL_PMU__EVENT_NET_TX_CARRIER:
 	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
+	case TOOL_PMU__EVENT_SCHEDSTAT_YIELD:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE_IDLE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL:
+	case TOOL_PMU__EVENT_SCHEDSTAT_RUNTIME:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAIT:
+	case TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
 	case TOOL_PMU__EVENT_SYSTEM_TIME:
@@ -477,7 +570,8 @@ static bool tool_pmu__has_start_times(enum tool_pmu_event ev)
 {
 	return ev == TOOL_PMU__EVENT_USER_TIME ||
 	       ev == TOOL_PMU__EVENT_SYSTEM_TIME ||
-	       tool_pmu__is_net_event(ev);
+	       tool_pmu__is_net_event(ev) ||
+	       tool_pmu__is_sched_stat_event(ev);
 }
 
 static int read_net_dev_col(struct io *io, __u64 *val, int *term)
@@ -609,6 +703,16 @@ static int tool_pmu__read_stat(struct evsel *evsel, int cpu_map_idx, int thread,
 		return 0;
 	}
 
+	if (tool_pmu__is_sched_stat_event(ev)) {
+		if (thread == 0) {
+			struct perf_cpu cpu = perf_cpu_map__cpu(evsel->core.cpus, cpu_map_idx);
+
+			return read_sched_stat(fd, cpu, ev, val);
+		}
+		*val = 0;
+		return 0;
+	}
+
 	lseek(fd, 0, SEEK_SET);
 	if (evsel->pid_stat) {
 		if (cpu_map_idx == 0)
@@ -698,6 +802,15 @@ static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
 				return -EINVAL;
 			if (idx == 0 && thread == 0) {
 				snprintf(buf, sizeof(buf), "%s/net/dev", procfs__mountpoint());
+				fd = open(buf, O_RDONLY);
+				if (fd < 0)
+					return -errno;
+			}
+		} else if (tool_pmu__is_sched_stat_event(ev)) {
+			if (pid > -1 || evsel->cgrp)
+				return -EINVAL;
+			if (thread == 0) {
+				snprintf(buf, sizeof(buf), "%s/schedstat", procfs__mountpoint());
 				fd = open(buf, O_RDONLY);
 				if (fd < 0)
 					return -errno;
@@ -1005,6 +1118,14 @@ bool tool_pmu__read_event(enum tool_pmu_event ev,
 	case TOOL_PMU__EVENT_NET_TX_COLLS:
 	case TOOL_PMU__EVENT_NET_TX_CARRIER:
 	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
+	case TOOL_PMU__EVENT_SCHEDSTAT_YIELD:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE_IDLE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL:
+	case TOOL_PMU__EVENT_SCHEDSTAT_RUNTIME:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAIT:
+	case TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES:
 	case TOOL_PMU__EVENT_NONE:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
@@ -1261,7 +1382,15 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	case TOOL_PMU__EVENT_NET_TX_FIFO:
 	case TOOL_PMU__EVENT_NET_TX_COLLS:
 	case TOOL_PMU__EVENT_NET_TX_CARRIER:
-	case TOOL_PMU__EVENT_NET_TX_COMPRESSED: {
+	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
+	case TOOL_PMU__EVENT_SCHEDSTAT_YIELD:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE_IDLE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL:
+	case TOOL_PMU__EVENT_SCHEDSTAT_RUNTIME:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAIT:
+	case TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES: {
 		__u64 *accumulated_ptr = evsel->process_time.accumulated_times ?
 			xyarray__entry(evsel->process_time.accumulated_times, cpu_map_idx, thread) :
 			NULL;
