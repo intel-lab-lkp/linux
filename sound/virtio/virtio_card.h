@@ -8,6 +8,7 @@
 
 #include <linux/slab.h>
 #include <linux/virtio.h>
+#include <linux/workqueue.h>
 #include <sound/core.h>
 #include <uapi/linux/virtio_snd.h>
 
@@ -61,6 +62,12 @@ struct virtio_kctl {
  * @kctl_infos: VirtIO control element information.
  * @kctls: VirtIO control elements.
  * @nkctls: Number of control elements.
+ * @recover_work: Resets the device when a PCM stream state stays unknown.
+ * @recover_next: Earliest time of the next recovery reset, in jiffies.
+ * @recovering: Recovery is suspending streams; sleepable PCM operations do
+ *              not wait for late control replies meanwhile.
+ * @recover_wait: Notify when recovery finishes.
+ * @recover_failed: Recovery failed; PCM configuration must return -ENODEV.
  */
 struct virtio_snd {
 	struct virtio_device *vdev;
@@ -81,10 +88,19 @@ struct virtio_snd {
 	struct virtio_snd_ctl_info *kctl_infos;
 	struct virtio_kctl *kctls;
 	u32 nkctls;
+	struct delayed_work recover_work;
+	unsigned long recover_next;
+	bool recovering;
+	bool recover_failed;
+	wait_queue_head_t recover_wait;
 };
 
 /* Message completion timeout in milliseconds (module parameter). */
 extern u32 virtsnd_msg_timeout_ms;
+
+void virtsnd_recover_schedule(struct virtio_snd *snd, unsigned long delay);
+
+int virtsnd_recover_wait(struct virtio_snd *snd);
 
 static inline struct virtio_snd_queue *
 virtsnd_control_queue(struct virtio_snd *snd)

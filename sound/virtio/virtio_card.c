@@ -16,6 +16,7 @@ module_param_named(msg_timeout_ms, virtsnd_msg_timeout_ms, uint, 0644);
 MODULE_PARM_DESC(msg_timeout_ms, "Message completion timeout in milliseconds");
 
 static void virtsnd_remove(struct virtio_device *vdev);
+static void virtsnd_recover_work(struct work_struct *work);
 
 /**
  * virtsnd_event_send() - Add an event to the event queue.
@@ -333,6 +334,11 @@ static int virtsnd_probe(struct virtio_device *vdev)
 	snd->vdev = vdev;
 	INIT_LIST_HEAD(&snd->ctl_msgs);
 	INIT_LIST_HEAD(&snd->pcm_list);
+	INIT_DELAYED_WORK(&snd->recover_work, virtsnd_recover_work);
+	init_waitqueue_head(&snd->recover_wait);
+	/* Recovery needs the complete device; probe enables it last. */
+	disable_delayed_work(&snd->recover_work);
+	snd->recover_next = jiffies;
 
 	vdev->priv = snd;
 
@@ -350,6 +356,7 @@ static int virtsnd_probe(struct virtio_device *vdev)
 		goto on_exit;
 
 	virtsnd_enable_event_vq(snd);
+	enable_delayed_work(&snd->recover_work);
 
 on_exit:
 	if (rc)
@@ -383,6 +390,7 @@ static void virtsnd_reset_vqs(struct virtio_snd *snd)
 		vss->release_required = false;
 		vss->control_uncertain = false;
 		vss->control_late = 0;
+		vss->io_flush_failed = false;
 		vss->capture_reset_observing = false;
 		vss->xfer_enabled = false;
 		vss->suspended = true;
@@ -449,6 +457,7 @@ static void virtsnd_remove(struct virtio_device *vdev)
 	struct virtio_snd *snd = vdev->priv;
 	unsigned int i;
 
+	disable_delayed_work_sync(&snd->recover_work);
 	virtsnd_disable_event_vq(snd);
 
 	if (snd->card)
@@ -470,6 +479,206 @@ static void virtsnd_remove(struct virtio_device *vdev)
 	kfree(snd->event_msgs);
 }
 
+/**
+ * virtsnd_quiesce() - Stop device access and retire outstanding requests.
+ * @snd: VirtIO sound device.
+ *
+ * Context: Any context that permits to sleep.
+ */
+static void virtsnd_quiesce(struct virtio_snd *snd)
+{
+	virtsnd_disable_event_vq(snd);
+	virtsnd_ctl_msg_cancel_all(snd);
+
+	virtsnd_reset_vqs(snd);
+	/* Wake PCM workers blocked on control replies before draining them. */
+	virtsnd_ctl_msg_cleanup(snd);
+	virtsnd_cancel_period_work(snd);
+
+	kfree(snd->event_msgs);
+	snd->event_msgs = NULL;
+}
+
+/**
+ * virtsnd_restart() - Reinitialize virtqueues after a device reset.
+ * @snd: VirtIO sound device.
+ *
+ * Context: Any context that permits to sleep.
+ * Return: 0 on success, -errno on failure.
+ */
+static int virtsnd_restart(struct virtio_snd *snd)
+{
+	unsigned int i;
+	int rc;
+
+	rc = virtsnd_find_vqs(snd);
+	if (rc) {
+		virtsnd_reset_vqs(snd);
+		return rc;
+	}
+
+	virtio_device_ready(snd->vdev);
+	virtsnd_ctl_msg_enable(snd);
+
+	for (i = 0; i < snd->nsubstreams; ++i) {
+		struct virtio_pcm_substream *vss = &snd->substreams[i];
+
+		guard(spinlock_irqsave)(&vss->lock);
+		vss->resetting = false;
+	}
+	virtsnd_enable_event_vq(snd);
+
+	return 0;
+}
+
+/* Minimum time between recovery resets of one device. */
+#define VIRTSND_RECOVER_INTERVAL_MS	30000
+
+static bool virtsnd_recover_needed(struct virtio_snd *snd)
+{
+	unsigned int i;
+
+	for (i = 0; snd->substreams && i < snd->nsubstreams; ++i) {
+		struct virtio_pcm_substream *vss = &snd->substreams[i];
+
+		guard(spinlock_irqsave)(&vss->lock);
+		if (vss->resetting)
+			continue;
+		if (vss->control_uncertain ||
+		    vss->pause_restart_state ==
+		    VIRTSND_PCM_PAUSE_RESTART_RESET_REQUIRED ||
+		    (vss->io_flush_failed && vss->msg_count))
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * virtsnd_recover_work() - Reset the device when a PCM state stays unknown.
+ * @work: Recovery work of the sound device.
+ *
+ * A control reply or released I/O request that never returns leaves its PCM
+ * stream unusable. Suspend the open streams so applications prepare them
+ * again, then reset the device with the transport reset sequence.
+ *
+ * Context: Process context.
+ */
+static void virtsnd_recover_work(struct work_struct *work)
+{
+	struct virtio_snd *snd = container_of(to_delayed_work(work),
+					      struct virtio_snd, recover_work);
+	struct virtio_device *vdev = snd->vdev;
+	struct virtio_pcm *vpcm;
+	unsigned int i;
+	int rc;
+
+	if (!virtsnd_recover_needed(snd))
+		return;
+
+	if (time_before(jiffies, snd->recover_next)) {
+		queue_delayed_work(system_dfl_wq, &snd->recover_work,
+				   snd->recover_next - jiffies);
+		return;
+	}
+	snd->recover_next = jiffies +
+			    msecs_to_jiffies(VIRTSND_RECOVER_INTERVAL_MS);
+
+	dev_warn(&vdev->dev, "PCM device state is unknown; resetting device\n");
+
+	WRITE_ONCE(snd->recovering, true);
+	for (i = 0; i < snd->nsubstreams; ++i)
+		wake_up_all(&snd->substreams[i].control_wait);
+
+	/* Applications observe -ESTRPIPE and prepare their streams again. */
+	list_for_each_entry(vpcm, &snd->pcm_list, list)
+		snd_pcm_suspend_all(vpcm->pcm);
+
+	rc = virtio_device_reset_prepare(vdev);
+	if (!rc)
+		rc = virtio_device_reset_done(vdev);
+	WRITE_ONCE(snd->recover_failed, !!rc);
+	/* Publish the result before releasing configuration waiters. */
+	smp_store_release(&snd->recovering, false);
+	wake_up_all(&snd->recover_wait);
+
+	if (rc) {
+		/*
+		 * Wake configuration waiters before disconnect, which waits for
+		 * their ALSA power references to be released.
+		 */
+		dev_err(&vdev->dev, "device recovery reset failed: %d; disconnecting\n",
+			rc);
+		snd_card_disconnect(snd->card);
+	}
+}
+
+/**
+ * virtsnd_recover_wait() - Wait until a recovery reset has finished.
+ * @snd: VirtIO sound device.
+ *
+ * Applications prepare their streams again as soon as recovery suspends
+ * them. Configuring a stream must wait until the reset has completed.
+ *
+ * Context: Process context. The caller must not hold the PCM open mutex or
+ *          a substream lifecycle lock, which recovery takes.
+ * Return: 0, -ENODEV if recovery failed, or -ERESTARTSYS if killed.
+ */
+int virtsnd_recover_wait(struct virtio_snd *snd)
+{
+	int rc;
+
+	rc = wait_event_killable(snd->recover_wait,
+				 /* Pair with recovery's result publication. */
+				 !smp_load_acquire(&snd->recovering));
+	if (rc)
+		return rc;
+	return READ_ONCE(snd->recover_failed) ? -ENODEV : 0;
+}
+
+/**
+ * virtsnd_recover_schedule() - Request a recovery check.
+ * @snd: VirtIO sound device.
+ * @delay: Time before the check, in jiffies. Zero brings a pending check
+ *         forward.
+ *
+ * Context: Any context.
+ */
+void virtsnd_recover_schedule(struct virtio_snd *snd, unsigned long delay)
+{
+	if (delay)
+		queue_delayed_work(system_dfl_wq, &snd->recover_work, delay);
+	else
+		mod_delayed_work(system_dfl_wq, &snd->recover_work, 0);
+}
+
+/*
+ * Transport resets and driver recovery use the freeze and restore sequence.
+ * Recovery calls these callbacks from its own work item.
+ */
+static int virtsnd_reset_prepare(struct virtio_device *vdev)
+{
+	struct virtio_snd *snd = vdev->priv;
+
+	if (current_work() != &snd->recover_work.work)
+		disable_delayed_work_sync(&snd->recover_work);
+	virtsnd_quiesce(snd);
+
+	return 0;
+}
+
+static int virtsnd_reset_done(struct virtio_device *vdev)
+{
+	struct virtio_snd *snd = vdev->priv;
+	int rc;
+
+	rc = virtsnd_restart(snd);
+	if (current_work() != &snd->recover_work.work)
+		enable_delayed_work(&snd->recover_work);
+
+	return rc;
+}
+
 #ifdef CONFIG_PM_SLEEP
 /**
  * virtsnd_freeze() - Suspend device.
@@ -482,16 +691,8 @@ static int virtsnd_freeze(struct virtio_device *vdev)
 {
 	struct virtio_snd *snd = vdev->priv;
 
-	virtsnd_disable_event_vq(snd);
-	virtsnd_ctl_msg_cancel_all(snd);
-
-	virtsnd_reset_vqs(snd);
-	/* Wake PCM workers blocked on control replies before draining them. */
-	virtsnd_ctl_msg_cleanup(snd);
-	virtsnd_cancel_period_work(snd);
-
-	kfree(snd->event_msgs);
-	snd->event_msgs = NULL;
+	disable_delayed_work_sync(&snd->recover_work);
+	virtsnd_quiesce(snd);
 
 	return 0;
 }
@@ -507,26 +708,11 @@ static int virtsnd_restore(struct virtio_device *vdev)
 {
 	struct virtio_snd *snd = vdev->priv;
 	int rc;
-	unsigned int i;
 
-	rc = virtsnd_find_vqs(snd);
-	if (rc) {
-		virtsnd_reset_vqs(snd);
-		return rc;
-	}
+	rc = virtsnd_restart(snd);
+	enable_delayed_work(&snd->recover_work);
 
-	virtio_device_ready(vdev);
-	virtsnd_ctl_msg_enable(snd);
-
-	for (i = 0; i < snd->nsubstreams; ++i) {
-		struct virtio_pcm_substream *vss = &snd->substreams[i];
-
-		guard(spinlock_irqsave)(&vss->lock);
-		vss->resetting = false;
-	}
-	virtsnd_enable_event_vq(snd);
-
-	return 0;
+	return rc;
 }
 #endif /* CONFIG_PM_SLEEP */
 
@@ -547,6 +733,8 @@ static struct virtio_driver virtsnd_driver = {
 	.validate = virtsnd_validate,
 	.probe = virtsnd_probe,
 	.remove = virtsnd_remove,
+	.reset_prepare = virtsnd_reset_prepare,
+	.reset_done = virtsnd_reset_done,
 #ifdef CONFIG_PM_SLEEP
 	.freeze = virtsnd_freeze,
 	.restore = virtsnd_restore,

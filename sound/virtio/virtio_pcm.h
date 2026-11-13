@@ -85,6 +85,7 @@ enum virtio_pcm_pause_restart_state {
  *                     PCM control request is sent until it is.
  * @control_late: Timed-out native control requests still owned by the device.
  *                Their replies settle the device state.
+ * @io_flush_failed: Released I/O requests were not returned in time.
  * @capture_reset_observing: Reclaim staged samples during RESET pointer capture.
  * @indirect_reset_observing: Suppress ordinary ACK refill during RESET pointer
  *                            capture; protected by the PCM stream lock.
@@ -147,6 +148,7 @@ struct virtio_pcm_substream {
 	bool release_required;
 	bool control_uncertain;
 	unsigned int control_late;
+	bool io_flush_failed;
 	bool capture_reset_observing;
 	bool indirect_reset_observing;
 	bool playback_pointer_active;
