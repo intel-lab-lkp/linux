@@ -1613,6 +1613,14 @@ static void xc4000_release(struct dvb_frontend *fe)
 
 	mutex_lock(&xc4000_list_mutex);
 
+	if (hybrid_tuner_report_instance_count(priv) == 1) {
+		int i;
+
+		for (i = 0; i < priv->firm_size; i++)
+			kfree(priv->firm[i].ptr);
+		kfree(priv->firm);
+	}
+
 	if (priv)
 		hybrid_tuner_release_state(priv);
 
