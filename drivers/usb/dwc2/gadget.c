@@ -5198,11 +5198,12 @@ int dwc2_hsotg_suspend(struct dwc2_hsotg *hsotg)
 	return 0;
 }
 
-int dwc2_hsotg_resume(struct dwc2_hsotg *hsotg)
+int dwc2_hsotg_resume(struct dwc2_hsotg *hsotg, bool need_restore)
 {
 	unsigned long flags;
+	int ep;
 
-	if (hsotg->lx_state == DWC2_L2)
+	if (!need_restore && hsotg->lx_state == DWC2_L2)
 		return 0;
 
 	if (hsotg->driver) {
@@ -5210,6 +5211,19 @@ int dwc2_hsotg_resume(struct dwc2_hsotg *hsotg)
 			 hsotg->driver->driver.name);
 
 		spin_lock_irqsave(&hsotg->lock, flags);
+		if (need_restore) {
+			hsotg->hibernated = 0;
+			hsotg->in_ppd = 0;
+			hsotg->bus_suspended = false;
+			dwc2_hsotg_disconnect(hsotg);
+			for (ep = 1; ep < hsotg->num_of_eps; ep++) {
+				if (hsotg->eps_in[ep])
+					dwc2_hsotg_ep_disable(&hsotg->eps_in[ep]->ep);
+				if (hsotg->eps_out[ep])
+					dwc2_hsotg_ep_disable(&hsotg->eps_out[ep]->ep);
+			}
+			hsotg->gadget.speed = USB_SPEED_UNKNOWN;
+		}
 		dwc2_hsotg_core_init_disconnected(hsotg, false);
 		if (hsotg->enabled) {
 			/* Enable ACG feature in device mode,if supported */
