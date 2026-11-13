@@ -2562,6 +2562,12 @@ ALSA ring size, especially with small periods. The request buffers remain
 allocated from hw_params until hw_free.
 Captured audio is copied from each request buffer into the ALSA ring.
 
+A PCM control request that is not answered within ``msg_timeout_ms`` remains
+owned by the device. The driver sends no further PCM control request for that
+stream until the reply arrives. Trigger operations fail meanwhile; hw_params,
+hw_free and prepare wait up to four timeouts for the reply and continue from
+the device state it reports.
+
 Module snd-virtuoso
 -------------------
 
