@@ -17,7 +17,8 @@
 #include <linux/notifier.h>
 #include <linux/string.h>
 
-#define OTHER_DETAIL_LEN	400
+/* Allow 65 formatting characters plus the longest status description (63). */
+#define OTHER_DETAIL_LEN	(LOCATION_SIZE + 128)
 
 struct ghes_pvt {
 	struct mem_ctl_info *mci;
