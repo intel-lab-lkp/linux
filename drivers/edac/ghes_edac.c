@@ -243,15 +243,14 @@ static void ghes_scan_system(void)
 }
 
 static int print_mem_error_other_detail(const struct cper_sec_mem_err *mem, char *msg,
-					const char *location, unsigned int len)
+					const char *location, size_t len)
 {
 	u32 n;
 
-	if (!msg)
+	if (!msg || !len)
 		return 0;
 
 	n = 0;
-	len -= 1;
 
 	n += scnprintf(msg + n, len - n, "APEI location: %s ", location);
 
@@ -377,8 +376,8 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 
 	/* All other fields are mapped on e->other_detail */
 	p = pvt->other_detail;
-	p += print_mem_error_other_detail(mem_err, p, e->location, OTHER_DETAIL_LEN);
-	if (p > pvt->other_detail)
+	p += print_mem_error_other_detail(mem_err, p, e->location, sizeof(pvt->other_detail));
+	if (p > pvt->other_detail && p[-1] == ' ')
 		*(p - 1) = '\0';
 
 	edac_raw_mc_handle_error(e);
@@ -392,15 +391,14 @@ static struct notifier_block ghes_edac_mem_err_nb = {
 };
 
 static int print_mem_error2_other_detail(const struct cper_sec_mem_err2 *mem, char *msg,
-					 const char *location, unsigned int len)
+					 const char *location, size_t len)
 {
 	u32 n;
 
-	if (!msg)
+	if (!msg || !len)
 		return 0;
 
 	n = 0;
-	len -= 1;
 
 	n += scnprintf(msg + n, len - n, "APEI location: %s ", location);
 
@@ -494,8 +492,8 @@ static int ghes_edac_report_mem_error2(struct notifier_block *nb,
 
 	/* All other fields are mapped on e->other_detail */
 	p = pvt->other_detail;
-	p += print_mem_error2_other_detail(mem_err, p, e->location, OTHER_DETAIL_LEN);
-	if (p > pvt->other_detail)
+	p += print_mem_error2_other_detail(mem_err, p, e->location, sizeof(pvt->other_detail));
+	if (p > pvt->other_detail && p[-1] == ' ')
 		*(p - 1) = '\0';
 
 	edac_raw_mc_handle_error(e);
