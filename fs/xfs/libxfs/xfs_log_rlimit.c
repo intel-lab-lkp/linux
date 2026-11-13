@@ -128,6 +128,8 @@ xfs_log_calc_trans_resv_for_minlogblocks(
 		resv->tr_write.tr_logcount = XFS_WRITE_LOG_COUNT;
 		resv->tr_itruncate.tr_logcount = XFS_ITRUNCATE_LOG_COUNT;
 		resv->tr_qm_dqalloc.tr_logcount = XFS_WRITE_LOG_COUNT;
+		/* tr_atomic_ioend starts as a copy of tr_itruncate. */
+		resv->tr_atomic_ioend.tr_logcount = XFS_ITRUNCATE_LOG_COUNT;
 	}
 
 	/*
