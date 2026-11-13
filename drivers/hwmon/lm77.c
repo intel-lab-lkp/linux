@@ -336,6 +336,12 @@ static int lm77_probe(struct i2c_client *client)
 	return PTR_ERR_OR_ZERO(hwmon_dev);
 }
 
+static const struct of_device_id lm77_of_match[] = {
+	{ .compatible = "national,lm77" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, lm77_of_match);
+
 static const struct i2c_device_id lm77_id[] = {
 	{ .name = "lm77" },
 	{ }
@@ -347,6 +353,7 @@ static struct i2c_driver lm77_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "lm77",
+		.of_match_table = lm77_of_match,
 	},
 	.probe		= lm77_probe,
 	.id_table	= lm77_id,
