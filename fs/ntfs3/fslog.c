@@ -3568,6 +3568,8 @@ move_data:
 
 		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
 		fname = (struct ATTR_FILE_NAME *)(e + 1);
+		if (dlen < sizeof(fname->dup))
+			goto dirty_vol;
 		memmove(&fname->dup, data, sizeof(fname->dup)); //
 		mi->dirty = true;
 		break;
@@ -3753,6 +3755,8 @@ move_data:
 		}
 
 		fname = (struct ATTR_FILE_NAME *)(e + 1);
+		if (dlen < sizeof(fname->dup))
+			goto dirty_vol;
 		memmove(&fname->dup, data, sizeof(fname->dup));
 
 		a_dirty = true;
