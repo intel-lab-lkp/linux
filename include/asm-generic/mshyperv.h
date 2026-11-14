@@ -84,6 +84,13 @@ u64 hv_do_fast_hypercall16(u16 control, u64 input1, u64 input2);
 bool hv_isolation_type_snp(void);
 bool hv_isolation_type_tdx(void);
 
+/* This needs to be before hv_do_rep_hypercall() below */
+#if IS_ENABLED(CONFIG_HYPERV)
+bool hv_isolation_type_hw(void);
+#else
+static inline bool hv_isolation_type_hw(void) { return false; }
+#endif
+
 /*
  * On architectures where Hyper-V doesn't support AEOI (e.g., ARM64),
  * it doesn't provide a recommendation flag and AEOI must be disabled.

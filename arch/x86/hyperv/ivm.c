@@ -944,3 +944,8 @@ bool hv_isolation_type_tdx(void)
 {
 	return static_branch_unlikely(&isolation_type_tdx);
 }
+
+bool hv_isolation_type_hw(void)
+{
+	return hv_isolation_type_snp() || hv_isolation_type_tdx();
+}
