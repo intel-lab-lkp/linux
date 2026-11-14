@@ -1006,6 +1006,11 @@ struct ath10k_bus_params {
 	enum ath10k_dev_type dev_type;
 	bool link_can_suspend;
 	bool hl_msdu_ids;
+
+	/* The target cannot be reset without leaving the bus, so the firmware
+	 * is kept running from the registration to the unregistration.
+	 */
+	bool start_once;
 };
 
 struct ath10k {
