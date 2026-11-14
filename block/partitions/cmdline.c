@@ -73,7 +73,7 @@ static int parse_subpart(struct cmdline_subpart **subpart, char *partdef)
 		partdef++;
 		char *next = strsep(&partdef, ")");
 
-		if (!next) {
+		if (!partdef) {
 			pr_warn("cmdline partition format is invalid.");
 			ret = -EINVAL;
 			goto fail;
