@@ -523,7 +523,7 @@ static void dell_wmi_notify(struct wmi_device *wdev, const struct wmi_buffer *bu
 			for (i = 2; i < len; ++i)
 				i += dell_wmi_process_key(wdev, le16_to_cpu(buffer_entry[1]),
 							  le16_to_cpu(buffer_entry[i]),
-							  buffer_entry + i,
+							  buffer_entry + i + 1,
 							  len - i - 1);
 			break;
 		case 0x0012:
