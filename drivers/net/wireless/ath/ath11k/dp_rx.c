@@ -3276,6 +3276,10 @@ static int ath11k_dp_rx_h_verify_tkip_mic(struct ath11k *ar, struct ath11k_peer 
 		key_idx = peer->mcast_keyidx;
 
 	key_conf = peer->keys[key_idx];
+	if (!key_conf) {
+		dev_kfree_skb_any(msdu);
+		return -ENOKEY;
+	}
 
 	data = msdu->data + head_len;
 	data_len = msdu->len - head_len - tail_len;
