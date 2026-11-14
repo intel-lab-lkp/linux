@@ -5317,6 +5317,14 @@ static void kbdlight_suspend(void)
 	if (!tp_features.kbdlight)
 		return;
 
+	/*
+	 * On machines with auto-mode support the firmware takes care of
+	 * the keyboard backlight across suspend by itself; keep the LED
+	 * core out of it.
+	 */
+	if (tp_features.kbdlight_auto)
+		return;
+
 	led_cdev = &tpacpi_led_kbdlight.led_classdev;
 	led_update_brightness(led_cdev);
 	led_classdev_suspend(led_cdev);
@@ -5325,6 +5333,9 @@ static void kbdlight_suspend(void)
 static void kbdlight_resume(void)
 {
 	if (!tp_features.kbdlight)
+		return;
+
+	if (tp_features.kbdlight_auto)
 		return;
 
 	led_classdev_resume(&tpacpi_led_kbdlight.led_classdev);
