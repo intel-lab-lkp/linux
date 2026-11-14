@@ -169,6 +169,7 @@ static struct platform_driver smo8800_driver = {
 	.driver = {
 		.name = DRIVER_NAME,
 		.acpi_match_table = smo8800_ids,
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(smo8800_driver);
