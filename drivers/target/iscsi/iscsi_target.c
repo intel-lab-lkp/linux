@@ -1485,7 +1485,12 @@ __iscsit_check_dataout_hdr(struct iscsit_conn *conn, void *buf,
 		pr_err("DataOut Offset: %u, Length %u greater than iSCSI Command EDTL %u, protocol error.\n",
 		       be32_to_cpu(hdr->offset), payload_length,
 		       cmd->se_cmd.data_length);
-		return iscsit_reject_cmd(cmd, ISCSI_REASON_BOOKMARK_INVALID, buf);
+		/*
+		 * Reject the PDU, not the command: iscsit_reject_cmd() would
+		 * drop its last reference while it is on conn_cmd_list.
+		 */
+		return iscsit_add_reject(conn, ISCSI_REASON_BOOKMARK_INVALID,
+					 buf);
 	}
 
 	if (cmd->unsolicited_data) {
