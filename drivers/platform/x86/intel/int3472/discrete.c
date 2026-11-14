@@ -150,6 +150,16 @@ static const char * const power_enable_hids_vdda[] = {
 	NULL
 };
 
+static const char * const power_enable_hids_vddio[] = {
+	"SMO55F0", /* vd55g0 on Microsoft Surface Pro 8 and 11 */
+	NULL
+};
+
+static const char * const avdd_hids_vana[] = {
+	"SMO55F0", /* vd55g0 on Microsoft Surface Pro 8 and 11 */
+	NULL
+};
+
 /**
  * struct int3472_gpio_map - Map GPIOs to whatever is expected by the
  * sensor driver (as in DT bindings)
@@ -196,6 +206,20 @@ static const struct int3472_gpio_map int3472_gpio_map[] = {
 		.hids = power_enable_hids_vana,
 		.type_from = INT3472_GPIO_TYPE_POWER_ENABLE,
 		.type_to = INT3472_GPIO_TYPE_POWER_ENABLE,
+		.con_id = "vana",
+		.enable_time_us = GPIO_REGULATOR_ENABLE_TIME,
+	},
+	{	/* Sensors which expect "vddio" as con_id for power enable */
+		.hids = power_enable_hids_vddio,
+		.type_from = INT3472_GPIO_TYPE_POWER_ENABLE,
+		.type_to = INT3472_GPIO_TYPE_POWER_ENABLE,
+		.con_id = "vddio",
+		.enable_time_us = GPIO_REGULATOR_ENABLE_TIME,
+	},
+	{	/* Sensors which expect "vana" as con_id for AVDD */
+		.hids = avdd_hids_vana,
+		.type_from = INT3472_GPIO_TYPE_AVDD,
+		.type_to = INT3472_GPIO_TYPE_AVDD,
 		.con_id = "vana",
 		.enable_time_us = GPIO_REGULATOR_ENABLE_TIME,
 	},
