@@ -703,6 +703,17 @@ static int __axienet_device_reset(struct axienet_local *lp)
 	}
 
 out:
+	/* On failure the block above is skipped, so clear the flag here.
+	 * axienet_open() now returns on a reset error without scheduling the
+	 * statistics work that used to clear it, which would otherwise leave
+	 * axienet_stat() returning the frozen base until a reset succeeds.
+	 */
+	if (ret && (lp->features & XAE_FEATURE_STATS)) {
+		write_seqcount_begin(&lp->hw_stats_seqcount);
+		lp->reset_in_progress = false;
+		write_seqcount_end(&lp->hw_stats_seqcount);
+	}
+
 	mutex_unlock(&lp->stats_lock);
 	return ret;
 }
@@ -1776,6 +1787,10 @@ static int axienet_open(struct net_device *ndev)
 	axienet_lock_mii(lp);
 	ret = axienet_device_reset(ndev);
 	axienet_unlock_mii(lp);
+	if (ret) {
+		dev_err(lp->dev, "axienet_device_reset() failed: %d\n", ret);
+		return ret;
+	}
 
 	ret = phylink_fwnode_phy_connect(lp->phylink, dev_fwnode(lp->dev), 0);
 	if (ret) {
@@ -1806,6 +1821,8 @@ static int axienet_open(struct net_device *ndev)
 			goto err_phy;
 	}
 
+	lp->datapath_up = true;
+
 	return 0;
 
 err_free_eth_irq:
@@ -1833,6 +1850,16 @@ static int axienet_stop(struct net_device *ndev)
 {
 	struct axienet_local *lp = netdev_priv(ndev);
 	int i;
+
+	/* axienet_resume() calls ndo_open directly, so unlike the netdev core
+	 * it can leave the device running after a failed open. Tearing down
+	 * below would then stop a phylink that open already stopped and
+	 * disconnected, and free interrupts it never requested.
+	 */
+	if (!lp->datapath_up)
+		return 0;
+
+	lp->datapath_up = false;
 
 	if (!lp->use_dmaengine) {
 		WRITE_ONCE(lp->stopping, true);
@@ -3419,17 +3446,26 @@ static int axienet_suspend(struct device *dev)
 static int axienet_resume(struct device *dev)
 {
 	struct net_device *ndev = dev_get_drvdata(dev);
+	int ret;
 
 	if (!netif_running(ndev))
 		return 0;
 
 	rtnl_lock();
-	axienet_open(ndev);
+	ret = axienet_open(ndev);
+	if (ret) {
+		netdev_err(ndev, "failed to reopen device on resume: %d\n", ret);
+		/* Drop IFF_UP before reattaching, so that the interface can be
+		 * brought up again once whatever made open fail is resolved.
+		 * Reattaching while still up would also let the stack transmit
+		 * on the datapath open has already torn down.
+		 */
+		netif_close(ndev);
+	}
+	netif_device_attach(ndev);
 	rtnl_unlock();
 
-	netif_device_attach(ndev);
-
-	return 0;
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(axienet_pm_ops,
