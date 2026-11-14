@@ -187,6 +187,25 @@ void vchiq_add_connected_callback(struct vchiq_device *device, void (*callback)(
 }
 EXPORT_SYMBOL(vchiq_add_connected_callback);
 
+static struct vchiq_arm_state *vchiq_platform_get_arm_state(struct vchiq_state *state)
+{
+	return (struct vchiq_arm_state *)state->platform_state;
+}
+
+static void
+vchiq_platform_uninit(struct vchiq_drv_mgmt *mgmt)
+{
+	struct vchiq_arm_state *arm_state;
+
+	kthread_stop(mgmt->state.sync_thread);
+	kthread_stop(mgmt->state.recycle_thread);
+	kthread_stop(mgmt->state.slot_handler_thread);
+
+	arm_state = vchiq_platform_get_arm_state(&mgmt->state);
+	if (!IS_ERR_OR_NULL(arm_state->ka_thread))
+		kthread_stop(arm_state->ka_thread);
+}
+
 static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state *state)
 {
 	struct device *dev = &pdev->dev;
@@ -243,10 +262,6 @@ static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state 
 	sema_init(&drv_mgmt->free_fragments_sema, MAX_FRAGMENTS);
 	sema_init(&drv_mgmt->free_fragments_mutex, 1);
 
-	err = vchiq_init_state(state, vchiq_slot_zero, dev);
-	if (err)
-		return err;
-
 	drv_mgmt->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(drv_mgmt->regs))
 		return PTR_ERR(drv_mgmt->regs);
@@ -255,11 +270,15 @@ static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state 
 	if (irq <= 0)
 		return irq;
 
+	err = vchiq_init_state(state, vchiq_slot_zero, dev);
+	if (err)
+		return err;
+
 	err = devm_request_irq(dev, irq, vchiq_doorbell_irq, IRQF_IRQPOLL,
 			       "VCHIQ doorbell", state);
 	if (err) {
 		dev_err(dev, "failed to register irq=%d\n", irq);
-		return err;
+		goto err_stop_threads;
 	}
 
 	/* Send the base address of the slots to VideoCore */
@@ -268,13 +287,14 @@ static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state 
 				    &channelbase, sizeof(channelbase));
 	if (err) {
 		dev_err(dev, "failed to send firmware property: %d\n", err);
-		return err;
+		goto err_stop_threads;
 	}
 
 	if (channelbase) {
 		dev_err(dev, "failed to set channelbase (response: %x)\n",
 			channelbase);
-		return -ENXIO;
+		err = -ENXIO;
+		goto err_stop_threads;
 	}
 
 	dev_dbg(&pdev->dev, "arm: vchiq_init - done (slots %p, phys %pad)\n",
@@ -284,6 +304,10 @@ static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state 
 	vchiq_call_connected_callbacks(drv_mgmt);
 
 	return 0;
+
+err_stop_threads:
+	vchiq_platform_uninit(drv_mgmt);
+	return err;
 }
 
 int
@@ -307,25 +331,6 @@ vchiq_platform_init_state(struct vchiq_state *state)
 	state->platform_state = (struct opaque_platform_state *)platform_state;
 
 	return 0;
-}
-
-static struct vchiq_arm_state *vchiq_platform_get_arm_state(struct vchiq_state *state)
-{
-	return (struct vchiq_arm_state *)state->platform_state;
-}
-
-static void
-vchiq_platform_uninit(struct vchiq_drv_mgmt *mgmt)
-{
-	struct vchiq_arm_state *arm_state;
-
-	kthread_stop(mgmt->state.sync_thread);
-	kthread_stop(mgmt->state.recycle_thread);
-	kthread_stop(mgmt->state.slot_handler_thread);
-
-	arm_state = vchiq_platform_get_arm_state(&mgmt->state);
-	if (!IS_ERR_OR_NULL(arm_state->ka_thread))
-		kthread_stop(arm_state->ka_thread);
 }
 
 void vchiq_dump_platform_state(struct seq_file *f)
