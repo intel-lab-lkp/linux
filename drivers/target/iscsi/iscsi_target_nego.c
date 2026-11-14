@@ -1151,11 +1151,15 @@ int iscsi_target_locate_portal(
 			goto out;
 		}
 
-		if (!strncmp(key, "InitiatorName", 13))
+		/*
+		 * Match keys exactly and keep the first occurrence, as
+		 * iscsi_decode_text_input() does for the parameter list.
+		 */
+		if (!i_buf && !strcmp(key, INITIATORNAME))
 			i_buf = value;
-		else if (!strncmp(key, "SessionType", 11))
+		else if (!s_buf && !strcmp(key, SESSIONTYPE))
 			s_buf = value;
-		else if (!strncmp(key, "TargetName", 10))
+		else if (!t_buf && !strcmp(key, TARGETNAME))
 			t_buf = value;
 
 		start += strlen(key) + strlen(value) + 2;
@@ -1193,7 +1197,7 @@ int iscsi_target_locate_portal(
 	/*
 	 * Use default portal group for discovery sessions.
 	 */
-	sessiontype = strncmp(s_buf, DISCOVERY, 9);
+	sessiontype = strcmp(s_buf, DISCOVERY);
 	if (!sessiontype) {
 		if (!login->leading_connection)
 			goto get_target;
