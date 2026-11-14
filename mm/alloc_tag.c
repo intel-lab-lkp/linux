@@ -610,11 +610,11 @@ void alloc_tag_trace_mem_free(const void *ptr, struct alloc_tag *tag,
 }
 EXPORT_SYMBOL(alloc_tag_trace_mem_free);
 
-size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sleep)
+size_t alloc_tag_top_users(struct allocinfo_tag_data *tags, size_t count,
+			   bool can_sleep)
 {
 	struct codetag_iterator iter;
 	struct codetag *ct;
-	struct codetag_bytes n;
 	unsigned int i, nr = 0;
 
 	if (IS_ERR_OR_NULL(alloc_tag_cttype))
@@ -629,11 +629,8 @@ size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sl
 	while ((ct = codetag_next_ct(&iter))) {
 		struct alloc_tag_counters counter = alloc_tag_read(ct_to_alloc_tag(ct));
 
-		n.ct	= ct;
-		n.bytes = counter.bytes;
-
 		for (i = 0; i < nr; i++)
-			if (n.bytes > tags[i].bytes)
+			if ((s64)counter.bytes > (s64)tags[i].counter.bytes)
 				break;
 
 		if (i < count) {
@@ -642,7 +639,13 @@ size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sl
 				&tags[i],
 				sizeof(tags[0]) * (nr - i));
 			nr++;
-			tags[i] = n;
+			/*
+			 * Snapshot the strings and counters while still
+			 * holding the module list lock, so the caller does
+			 * not dereference a module codetag that may have
+			 * been unloaded by then.
+			 */
+			allocinfo_to_params(ct, &tags[i], &counter);
 		}
 	}
 

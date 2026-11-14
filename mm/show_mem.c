@@ -436,7 +436,11 @@ void __show_mem(unsigned int filter, const nodemask_t *nodemask,
 	static DEFINE_SPINLOCK(mem_alloc_profiling_spinlock);
 
 	if (spin_trylock(&mem_alloc_profiling_spinlock)) {
-		struct codetag_bytes tags[10];
+		/*
+		 * Protected by mem_alloc_profiling_spinlock; kept static to
+		 * avoid a large stack frame in this potentially atomic path.
+		 */
+		static struct allocinfo_tag_data tags[10];
 		size_t i, nr;
 
 		nr = alloc_tag_top_users(tags, ARRAY_SIZE(tags), false);
@@ -444,22 +448,23 @@ void __show_mem(unsigned int filter, const nodemask_t *nodemask,
 			pr_notice("Memory allocations (profiling is currently turned %s):\n",
 				mem_alloc_profiling_enabled() ? "on" : "off");
 			for (i = 0; i < nr; i++) {
-				struct codetag *ct = tags[i].ct;
-				struct alloc_tag *tag = ct_to_alloc_tag(ct);
-				struct alloc_tag_counters counter = alloc_tag_read(tag);
+				struct allocinfo_tag *tag = &tags[i].tag;
+				struct allocinfo_counter *counter = &tags[i].counter;
 				char bytes[10];
 
-				string_get_size(counter.bytes, 1, STRING_UNITS_2, bytes, sizeof(bytes));
+				string_get_size(counter->bytes, 1,
+						STRING_UNITS_2, bytes,
+						sizeof(bytes));
 
 				/* Same as alloc_tag_to_text() but w/o intermediate buffer */
-				if (ct->modname)
-					pr_notice("%12s %8llu %s:%u [%s] func:%s\n",
-						  bytes, counter.calls, ct->filename,
-						  ct->lineno, ct->modname, ct->function);
+				if (tag->modname[0])
+					pr_notice("%12s %8llu %s:%llu [%s] func:%s\n",
+						  bytes, counter->calls, tag->filename,
+						  tag->lineno, tag->modname, tag->function);
 				else
-					pr_notice("%12s %8llu %s:%u func:%s\n",
-						  bytes, counter.calls, ct->filename,
-						  ct->lineno, ct->function);
+					pr_notice("%12s %8llu %s:%llu func:%s\n",
+						  bytes, counter->calls, tag->filename,
+						  tag->lineno, tag->function);
 			}
 		}
 		spin_unlock(&mem_alloc_profiling_spinlock);

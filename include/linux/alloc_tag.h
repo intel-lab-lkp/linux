@@ -7,6 +7,7 @@
 
 #include <linux/bug.h>
 #include <linux/codetag.h>
+#include <uapi/linux/alloc_tag.h>
 #include <linux/container_of.h>
 #include <linux/preempt.h>
 #include <asm/percpu.h>
@@ -76,12 +77,8 @@ static inline void set_codetag_empty(union codetag_ref *ref)
 
 #define ALLOC_TAG_SECTION_NAME	"alloc_tags"
 
-struct codetag_bytes {
-	struct codetag *ct;
-	s64 bytes;
-};
-
-size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sleep);
+size_t alloc_tag_top_users(struct allocinfo_tag_data *tags, size_t count,
+			   bool can_sleep);
 
 static inline struct alloc_tag *ct_to_alloc_tag(struct codetag *ct)
 {
