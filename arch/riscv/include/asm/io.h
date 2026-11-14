@@ -32,6 +32,10 @@
 #define ioremap_wc(addr, size)	\
 	ioremap_prot((addr), (size), __pgprot(_PAGE_KERNEL_NC))
 
+#define ARCH_HAS_VALID_PHYS_ADDR_RANGE
+int valid_phys_addr_range(phys_addr_t addr, size_t size);
+int valid_mmap_phys_addr_range(unsigned long pfn, size_t size);
+
 #endif /* CONFIG_MMU */
 
 /*
