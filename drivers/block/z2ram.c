@@ -36,6 +36,7 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/pgtable.h>
+#include <linux/highmem.h>
 
 #include <asm/setup.h>
 #include <asm/amigahw.h>
@@ -70,11 +71,12 @@ static blk_status_t z2_queue_rq(struct blk_mq_hw_ctx *hctx,
 {
 	struct request *req = bd->rq;
 	unsigned long start = blk_rq_pos(req) << 9;
-	unsigned long len = blk_rq_cur_bytes(req);
+	struct req_iterator iter;
+	struct bio_vec bv;
 
 	blk_mq_start_request(req);
 
-	if (start + len > z2ram_size) {
+	if (start > z2ram_size || blk_rq_bytes(req) > z2ram_size - start) {
 		pr_err(DEVICE_NAME ": bad access: block=%llu, "
 		       "count=%u\n",
 		       (unsigned long long)blk_rq_pos(req),
@@ -84,20 +86,25 @@ static blk_status_t z2_queue_rq(struct blk_mq_hw_ctx *hctx,
 
 	spin_lock_irq(&z2ram_lock);
 
-	while (len) {
-		unsigned long addr = start & Z2RAM_CHUNKMASK;
-		unsigned long size = Z2RAM_CHUNKSIZE - addr;
-		void *buffer = bio_data(req->bio);
+	rq_for_each_segment(bv, req, iter) {
+		unsigned long len = bv.bv_len;
+		char *buffer = bvec_kmap_local(&bv);
+		char *ptr = buffer;
 
-		if (len < size)
-			size = len;
-		addr += z2ram_map[start >> Z2RAM_CHUNKSHIFT];
-		if (rq_data_dir(req) == READ)
-			memcpy(buffer, (char *)addr, size);
-		else
-			memcpy((char *)addr, buffer, size);
-		start += size;
-		len -= size;
+		while (len) {
+			unsigned long offset = start & Z2RAM_CHUNKMASK;
+			unsigned long size = min(len, Z2RAM_CHUNKSIZE - offset);
+			unsigned long addr = z2ram_map[start >> Z2RAM_CHUNKSHIFT];
+
+			if (rq_data_dir(req) == READ)
+				memcpy(ptr, (char *)addr + offset, size);
+			else
+				memcpy((char *)addr + offset, ptr, size);
+			start += size;
+			ptr += size;
+			len -= size;
+		}
+		kunmap_local(buffer);
 	}
 
 	spin_unlock_irq(&z2ram_lock);
