@@ -2455,13 +2455,13 @@ static ssize_t kmemleak_write(struct file *file, const char __user *user_buf,
 		stop_scan_thread();
 	else if (strncmp(buf, "scan=", 5) == 0) {
 		unsigned secs;
-		unsigned long msecs;
+		unsigned long long msecs;
 
 		ret = kstrtouint(buf + 5, 0, &secs);
 		if (ret < 0)
 			goto out;
 
-		msecs = secs * MSEC_PER_SEC;
+		msecs = (unsigned long long)secs * MSEC_PER_SEC;
 		if (msecs > UINT_MAX)
 			msecs = UINT_MAX;
 
