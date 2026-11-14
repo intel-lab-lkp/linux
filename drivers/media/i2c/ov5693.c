@@ -17,6 +17,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -43,6 +44,21 @@
 #define OV5693_REG_CHIP_ID			CCI_REG16(0x300a)
 /* Yes, this is right. The datasheet for the OV5693 gives its ID as 0x5690 */
 #define OV5693_CHIP_ID				0x5690
+
+#define OV5693_PLL2_PRE_DIV_REG			CCI_REG8(0x3098)
+#define OV5693_PLL2_MULT_REG			CCI_REG8(0x3099)
+#define OV5693_PLL2_SYS_DIV_REG			CCI_REG8(0x309a)
+#define OV5693_PLL2_SYS_DIV_DEFAULT		2
+#define OV5693_PLL2_DIV_REG			CCI_REG8(0x309b)
+#define OV5693_PLL2_DIV_DEFAULT			1
+
+#define OV5693_PLL1_MULT_REG			CCI_REG8(0x30b3)
+#define OV5693_PLL1_PRE_DIV_REG			CCI_REG8(0x30b4)
+#define OV5693_PLL1_PIX_DIV_REG			CCI_REG8(0x30b5)
+#define OV5693_PLL1_PIX_DIV_8			4
+#define OV5693_PLL1_PIX_DIV_10			5
+#define OV5693_PLL1_SYS_DIV_REG			CCI_REG8(0x30b6)
+#define OV5693_PLL1_SYS_DIV_DEFAULT		1
 
 /* Exposure */
 #define OV5693_EXPOSURE_CTRL_REG		CCI_REG24(0x3500)
@@ -114,6 +130,7 @@
 #define OV5693_ACTIVE_START_TOP			6
 #define OV5693_MIN_CROP_WIDTH			2
 #define OV5693_MIN_CROP_HEIGHT			2
+#define OV5693_DATA_DEPTH_RAW10			10
 
 /* Test Pattern */
 #define OV5693_TEST_PATTERN_REG			CCI_REG8(0x5e00)
@@ -121,11 +138,6 @@
 #define OV5693_TEST_PATTERN_ROLLING		BIT(6)
 #define OV5693_TEST_PATTERN_RANDOM		0x01
 #define OV5693_TEST_PATTERN_BARS		0x00
-
-/* System Frequencies */
-#define OV5693_XVCLK_FREQ			19200000
-#define OV5693_LINK_FREQ_419_2MHZ		419200000
-#define OV5693_PIXEL_RATE			167680000
 
 #define to_ov5693_sensor(x) container_of(x, struct ov5693_device, sd)
 
@@ -137,6 +149,14 @@ static const char * const ov5693_supply_names[] = {
 
 #define OV5693_NUM_SUPPLIES	ARRAY_SIZE(ov5693_supply_names)
 
+struct ov5693_pll {
+	u64 xvclk_rate;
+	u8 pll1_pre_div;
+	u8 pll1_mult;
+	u8 pll2_pre_div;
+	u8 pll2_mult;
+};
+
 struct ov5693_device {
 	struct device *dev;
 	struct regmap *regmap;
@@ -147,7 +167,11 @@ struct ov5693_device {
 	struct gpio_desc *reset;
 	struct gpio_desc *powerdown;
 	struct regulator_bulk_data supplies[OV5693_NUM_SUPPLIES];
+
 	struct clk *xvclk;
+	const struct ov5693_pll *pll;
+	u64 pixel_rate;
+	s64 default_link_freq;
 
 	/* Gate the MIPI clock lane when idle (CSI-2 non-continuous clock) */
 	bool clock_ncont;
@@ -180,24 +204,40 @@ struct ov5693_device {
 	} ctrls;
 };
 
+static const struct ov5693_pll ov5693_pll[] = {
+	{
+		.xvclk_rate = 6000000,
+		.pll1_pre_div = 1, .pll1_mult = 134,
+		.pll2_pre_div = 1, .pll2_mult = 20,
+	}, {
+		.xvclk_rate = 13500000,
+		.pll1_pre_div = 2, .pll1_mult = 121,
+		.pll2_pre_div = 3, .pll2_mult = 18,
+	}, {
+		.xvclk_rate = 19200000,
+		.pll1_pre_div = 3, .pll1_mult = 131,
+		.pll2_pre_div = 2, .pll2_mult = 25,
+	}, {
+		.xvclk_rate = 24000000,
+		.pll1_pre_div = 3, .pll1_mult = 100,
+		.pll2_pre_div = 3, .pll2_mult = 30,
+	}, {
+		.xvclk_rate = 27000000,
+		.pll1_pre_div = 3, .pll1_mult = 89,
+		.pll2_pre_div = 3, .pll2_mult = 27,
+	},
+};
+
 static const struct cci_reg_sequence ov5693_global_regs[] = {
 	{CCI_REG8(0x3016), 0xf0},
 	{CCI_REG8(0x3017), 0xf0},
 	{CCI_REG8(0x3018), 0xf0},
 	{CCI_REG8(0x3022), 0x01},
 	{CCI_REG8(0x3028), 0x44},
-	{CCI_REG8(0x3098), 0x02},
-	{CCI_REG8(0x3099), 0x19},
-	{CCI_REG8(0x309a), 0x02},
-	{CCI_REG8(0x309b), 0x01},
 	{CCI_REG8(0x309c), 0x00},
 	{CCI_REG8(0x30a0), 0xd2},
 	{CCI_REG8(0x30a2), 0x01},
 	{CCI_REG8(0x30b2), 0x00},
-	{CCI_REG8(0x30b3), 0x83},
-	{CCI_REG8(0x30b4), 0x03},
-	{CCI_REG8(0x30b5), 0x04},
-	{CCI_REG8(0x30b6), 0x01},
 	{CCI_REG8(0x3080), 0x01},
 	{CCI_REG8(0x3104), 0x21},
 	{CCI_REG8(0x3106), 0x00},
@@ -338,10 +378,6 @@ static const struct v4l2_mbus_framefmt ov5693_default_fmt = {
 	.width = OV5693_ACTIVE_WIDTH,
 	.height = OV5693_ACTIVE_HEIGHT,
 	.code = MEDIA_BUS_FMT_SBGGR10_1X10,
-};
-
-static const s64 link_freq_menu_items[] = {
-	OV5693_LINK_FREQ_419_2MHZ
 };
 
 static const char * const ov5693_test_pattern_menu[] = {
@@ -557,6 +593,32 @@ static const struct v4l2_ctrl_ops ov5693_ctrl_ops = {
 
 /* System Control Functions */
 
+static int ov5693_pll_configure(struct ov5693_device *ov5693)
+{
+	const struct ov5693_pll *pll = ov5693->pll;
+	int ret = 0;
+
+	/* PLL2 */
+	cci_write(ov5693->regmap, OV5693_PLL2_PRE_DIV_REG, pll->pll2_pre_div,
+		  &ret);
+	cci_write(ov5693->regmap, OV5693_PLL2_MULT_REG, pll->pll2_mult, &ret);
+	cci_write(ov5693->regmap, OV5693_PLL2_SYS_DIV_REG,
+		  OV5693_PLL2_SYS_DIV_DEFAULT, &ret);
+	cci_write(ov5693->regmap, OV5693_PLL2_DIV_REG, OV5693_PLL2_DIV_DEFAULT,
+		  &ret);
+
+	/* PLL1 */
+	cci_write(ov5693->regmap, OV5693_PLL1_MULT_REG, pll->pll1_mult, &ret);
+	cci_write(ov5693->regmap, OV5693_PLL1_PRE_DIV_REG, pll->pll1_pre_div,
+		  &ret);
+	cci_write(ov5693->regmap, OV5693_PLL1_PIX_DIV_REG,
+		  OV5693_PLL1_PIX_DIV_8, &ret);
+	cci_write(ov5693->regmap, OV5693_PLL1_SYS_DIV_REG,
+		  OV5693_PLL1_SYS_DIV_DEFAULT, &ret);
+
+	return ret;
+}
+
 static int ov5693_mode_configure(struct ov5693_device *ov5693)
 {
 	const struct ov5693_mode *mode = &ov5693->mode;
@@ -656,6 +718,11 @@ static int ov5693_sensor_init(struct ov5693_device *ov5693)
 	if (ret)
 		return dev_err_probe(ov5693->dev, ret,
 				     "software reset error\n");
+
+	ret = ov5693_pll_configure(ov5693);
+	if (ret)
+		return dev_err_probe(ov5693->dev, ret,
+				     "PLL configure error\n");
 
 	ret = cci_multi_reg_write(ov5693->regmap, ov5693_global_regs,
 				  ARRAY_SIZE(ov5693_global_regs), NULL);
@@ -771,7 +838,7 @@ static int ov5693_detect(struct ov5693_device *ov5693)
 
 /* V4L2 Framework callbacks */
 
-static unsigned int __ov5693_calc_vts(u32 height)
+static unsigned int __ov5693_calc_vts(struct ov5693_device *ov5693, u32 height)
 {
 	/*
 	 * We need to set a sensible default VTS for whatever format height we
@@ -780,10 +847,17 @@ static unsigned int __ov5693_calc_vts(u32 height)
 	 */
 
 	unsigned int tgt_fps;
+	u64 temp_fps, vts;
 
-	tgt_fps = rounddown(OV5693_PIXEL_RATE / OV5693_FIXED_PPL / height, 30);
+	temp_fps = div_u64(ov5693->pixel_rate, (u64)OV5693_FIXED_PPL * height);
+	tgt_fps = rounddown((u32)temp_fps, 30);
 
-	return ALIGN_DOWN(OV5693_PIXEL_RATE / OV5693_FIXED_PPL / tgt_fps, 2);
+	if (tgt_fps == 0)
+		tgt_fps = 30;
+
+	vts = div_u64(ov5693->pixel_rate, (u64)OV5693_FIXED_PPL * tgt_fps);
+
+	return ALIGN_DOWN(vts, 2);
 }
 
 static struct v4l2_mbus_framefmt *
@@ -879,7 +953,7 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
 	ov5693->mode.binning_y = vratio > 1;
 	ov5693->mode.inc_y_odd = vratio > 1 ? 3 : 1;
 
-	ov5693->mode.vts = __ov5693_calc_vts(fmt->height);
+	ov5693->mode.vts = __ov5693_calc_vts(ov5693, fmt->height);
 
 	__v4l2_ctrl_modify_range(ov5693->ctrls.vblank,
 				 OV5693_TIMING_MIN_VTS,
@@ -1032,7 +1106,7 @@ static int ov5693_get_frame_interval(struct v4l2_subdev *sd,
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
 	unsigned int framesize = OV5693_FIXED_PPL * (ov5693->mode.format.height +
 				 ov5693->ctrls.vblank->val);
-	unsigned int fps = DIV_ROUND_CLOSEST(OV5693_PIXEL_RATE, framesize);
+	unsigned int fps = DIV_U64_ROUND_CLOSEST(ov5693->pixel_rate, framesize);
 
 	/*
 	 * FIXME: Implement support for V4L2_SUBDEV_FORMAT_TRY, using the V4L2
@@ -1119,15 +1193,15 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
 	/* link freq */
 	ctrls->link_freq = v4l2_ctrl_new_int_menu(&ctrls->handler,
 						  NULL, V4L2_CID_LINK_FREQ,
-						  0, 0, link_freq_menu_items);
+						  0, 0, &ov5693->default_link_freq);
 	if (ctrls->link_freq)
 		ctrls->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	/* pixel rate */
 	ctrls->pixel_rate = v4l2_ctrl_new_std(&ctrls->handler, NULL,
 					      V4L2_CID_PIXEL_RATE, 0,
-					      OV5693_PIXEL_RATE, 1,
-					      OV5693_PIXEL_RATE);
+					      ov5693->pixel_rate, 1,
+					      ov5693->pixel_rate);
 
 	/* Exposure */
 	exposure_max = ov5693->mode.vts - OV5693_INTEGRATION_TIME_MARGIN;
@@ -1243,6 +1317,8 @@ static int ov5693_check_hwcfg(struct ov5693_device *ov5693)
 		.bus_type = V4L2_MBUS_CSI2_DPHY,
 	};
 	struct fwnode_handle *endpoint;
+	u64 xvclk_rate, pll1_clk;
+	u32 ndata_lanes;
 	unsigned int i;
 	int ret;
 
@@ -1260,7 +1336,8 @@ static int ov5693_check_hwcfg(struct ov5693_device *ov5693)
 	if (ret)
 		return ret;
 
-	if (bus_cfg.bus.mipi_csi2.num_data_lanes != 2) {
+	ndata_lanes = bus_cfg.bus.mipi_csi2.num_data_lanes;
+	if (ndata_lanes != 2) {
 		dev_err(ov5693->dev, "only a 2-lane CSI2 config is supported");
 		ret = -EINVAL;
 		goto out_free_bus_cfg;
@@ -1272,16 +1349,50 @@ static int ov5693_check_hwcfg(struct ov5693_device *ov5693)
 		goto out_free_bus_cfg;
 	}
 
-	for (i = 0; i < bus_cfg.nr_of_link_frequencies; i++)
-		if (bus_cfg.link_frequencies[i] == OV5693_LINK_FREQ_419_2MHZ)
-			break;
-
-	if (i == bus_cfg.nr_of_link_frequencies) {
-		dev_err(ov5693->dev, "supported link freq %ull not found\n",
-			OV5693_LINK_FREQ_419_2MHZ);
+	xvclk_rate = clk_get_rate(ov5693->xvclk);
+	if (!xvclk_rate) {
+		dev_err(ov5693->dev, "XVCLK rate unknown\n");
 		ret = -EINVAL;
 		goto out_free_bus_cfg;
 	}
+
+	for (i = 0; i < ARRAY_SIZE(ov5693_pll); i++) {
+		if (xvclk_rate == ov5693_pll[i].xvclk_rate) {
+			ov5693->pll = &ov5693_pll[i];
+			break;
+		}
+	}
+	if (!ov5693->pll) {
+		dev_err(ov5693->dev, "Unsupported XVCLK rate %llu\n",
+			xvclk_rate);
+		ret = -EINVAL;
+		goto out_free_bus_cfg;
+	}
+
+	pll1_clk = div_u64(xvclk_rate * ov5693->pll->pll1_mult,
+			   ov5693->pll->pll1_pre_div);
+
+	/*
+	 * The default link frequency is derived from PLL1 divided by the
+	 * number of data lanes.
+	 */
+	ov5693->default_link_freq = div_u64(pll1_clk, ndata_lanes);
+
+	if (bus_cfg.nr_of_link_frequencies != 1 ||
+	    bus_cfg.link_frequencies[0] != ov5693->default_link_freq) {
+		dev_err(ov5693->dev, "Invalid link-frequency, expected %llu\n",
+			ov5693->default_link_freq);
+		ret = -EINVAL;
+		goto out_free_bus_cfg;
+	}
+
+	/*
+	 * The pixel rate is calculated from PLL1 by multiplying by the number
+	 * of data lanes and dividing by the word length of the CSI-2 interface
+	 * (e.g., 10 for RAW10, which is the OV5693 default).
+	 */
+	ov5693->pixel_rate = div_u64(pll1_clk * ndata_lanes,
+				     OV5693_DATA_DEPTH_RAW10);
 
 	ov5693->clock_ncont = bus_cfg.bus.mipi_csi2.flags &
 			      V4L2_MBUS_CSI2_NONCONTINUOUS_CLOCK;
@@ -1295,7 +1406,6 @@ out_free_bus_cfg:
 static int ov5693_probe(struct i2c_client *client)
 {
 	struct ov5693_device *ov5693;
-	u32 xvclk_rate;
 	int ret = 0;
 
 	ov5693 = devm_kzalloc(&client->dev, sizeof(*ov5693), GFP_KERNEL);
@@ -1308,6 +1418,12 @@ static int ov5693_probe(struct i2c_client *client)
 	if (IS_ERR(ov5693->regmap))
 		return PTR_ERR(ov5693->regmap);
 
+	ov5693->xvclk = devm_v4l2_sensor_clk_get(&client->dev, NULL);
+	if (IS_ERR(ov5693->xvclk))
+		return dev_err_probe(&client->dev, PTR_ERR(ov5693->xvclk),
+				     "failed to get xvclk: %pe\n",
+				     ov5693->xvclk);
+
 	ret = ov5693_check_hwcfg(ov5693);
 	if (ret)
 		return ret;
@@ -1315,17 +1431,6 @@ static int ov5693_probe(struct i2c_client *client)
 	mutex_init(&ov5693->lock);
 
 	v4l2_i2c_subdev_init(&ov5693->sd, client, &ov5693_ops);
-
-	ov5693->xvclk = devm_v4l2_sensor_clk_get(&client->dev, "xvclk");
-	if (IS_ERR(ov5693->xvclk))
-		return dev_err_probe(&client->dev, PTR_ERR(ov5693->xvclk),
-				     "failed to get xvclk: %pe\n",
-				     ov5693->xvclk);
-
-	xvclk_rate = clk_get_rate(ov5693->xvclk);
-	if (xvclk_rate != OV5693_XVCLK_FREQ)
-		dev_warn(&client->dev, "Found clk freq %u, expected %u\n",
-			 xvclk_rate, OV5693_XVCLK_FREQ);
 
 	ret = ov5693_configure_gpios(ov5693);
 	if (ret)
@@ -1342,7 +1447,8 @@ static int ov5693_probe(struct i2c_client *client)
 
 	ov5693->mode.crop = ov5693_default_crop;
 	ov5693->mode.format = ov5693_default_fmt;
-	ov5693->mode.vts = __ov5693_calc_vts(ov5693->mode.format.height);
+	ov5693->mode.vts = __ov5693_calc_vts(ov5693,
+					     ov5693->mode.format.height);
 
 	ret = ov5693_init_controls(ov5693);
 	if (ret)
