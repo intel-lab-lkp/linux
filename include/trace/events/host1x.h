@@ -28,11 +28,6 @@ DECLARE_EVENT_CLASS(host1x,
 	TP_printk("name=%s", __get_str(name))
 );
 
-DEFINE_EVENT(host1x, host1x_channel_open,
-	TP_PROTO(const char *name),
-	TP_ARGS(name)
-);
-
 DEFINE_EVENT(host1x, host1x_channel_release,
 	TP_PROTO(const char *name),
 	TP_ARGS(name)
