@@ -5607,16 +5607,21 @@ void btrfs_evict_inode(struct inode *inode)
 	 * the inode update is released.
 	 */
 	ret = btrfs_commit_inode_delayed_inode(BTRFS_I(inode));
-	if (ret)
-		goto out;
 
 	/*
 	 * This drops any pending insert or delete operations we have for this
 	 * inode.  We could have a delayed dir index deletion queued up, but
 	 * we're removing the inode completely so that'll be taken care of in
 	 * the truncate.
+	 *
+	 * We must also clean up delayed inode items when the transaction is
+	 * aborted.
 	 */
-	btrfs_kill_delayed_inode_items(BTRFS_I(inode));
+	if (!ret || test_bit(BTRFS_FS_STATE_TRANS_ABORTED, &fs_info->fs_state))
+		btrfs_kill_delayed_inode_items(BTRFS_I(inode));
+
+	if (ret)
+		goto out;
 
 	btrfs_init_metadata_block_rsv(fs_info, &rsv, BTRFS_BLOCK_RSV_TEMP);
 	rsv.size = btrfs_calc_metadata_size(fs_info, 1);
