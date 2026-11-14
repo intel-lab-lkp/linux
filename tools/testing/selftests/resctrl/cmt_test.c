@@ -42,10 +42,13 @@ static int cmt_init(const struct resctrl_test *test,
 	if (ret)
 		return ret;
 
-	snprintf(schemata, sizeof(schemata), "%lx", ~param->mask & full_mask);
-	ret = write_schemata("", schemata, uparams->cpu, test->resource);
-	if (ret)
-		return ret;
+	/* No bits are left for the default group when all bits are tested. */
+	if (~param->mask & full_mask) {
+		snprintf(schemata, sizeof(schemata), "%lx", ~param->mask & full_mask);
+		ret = write_schemata("", schemata, uparams->cpu, test->resource);
+		if (ret)
+			return ret;
+	}
 
 	snprintf(schemata, sizeof(schemata), "%lx", param->mask);
 	ret = write_schemata(param->ctrlgrp, schemata, uparams->cpu, test->resource);
