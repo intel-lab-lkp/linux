@@ -498,6 +498,7 @@ static void gs_usb_timestamp_init(struct gs_usb *parent)
 	spin_lock_init(&parent->tc_lock);
 
 	INIT_DELAYED_WORK(&parent->timestamp, gs_usb_timestamp_work);
+	disable_delayed_work(&parent->timestamp);
 
 	parent->flags |= GS_USB_PARENT_FLAGS_HW_TIMESTAMP;
 }
@@ -525,6 +526,7 @@ static int gs_usb_timestamp_start(struct gs_usb *parent)
 		cc->read = gs_usb_timestamp_read;
 	}
 
+	enable_delayed_work(&parent->timestamp);
 	schedule_delayed_work(&parent->timestamp,
 			      GS_USB_TIMESTAMP_WORK_DELAY_SEC * HZ);
 
@@ -533,7 +535,7 @@ static int gs_usb_timestamp_start(struct gs_usb *parent)
 
 static void gs_usb_timestamp_stop(struct gs_usb *parent)
 {
-	cancel_delayed_work_sync(&parent->timestamp);
+	disable_delayed_work_sync(&parent->timestamp);
 }
 
 static void gs_update_state(struct gs_can *dev, struct can_frame *cf)
