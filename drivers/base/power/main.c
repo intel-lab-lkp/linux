@@ -1999,8 +1999,14 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 	if (dev->power.syscore)
 		goto Complete;
 
-	/* Avoid direct_complete to let wakeup_path propagate. */
-	if (device_may_wakeup(dev) || device_wakeup_path(dev))
+	/*
+	 * Avoid direct_complete to let wakeup_path propagate.  In
+	 * suspend-to-idle, though, no firmware is involved and a device left in
+	 * runtime suspend keeps the wakeup configuration it got for runtime PM,
+	 * so allow direct_complete there and propagate wakeup_path below.
+	 */
+	if ((device_may_wakeup(dev) || device_wakeup_path(dev)) &&
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE)
 		dev->power.direct_complete = false;
 
 	if (dev->power.direct_complete) {
@@ -2009,6 +2015,10 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 			if (pm_runtime_status_suspended(dev)) {
 				pm_dev_dbg(dev, state, "direct-complete ");
 				dev->power.is_suspended = true;
+				if (device_may_wakeup(dev))
+					dev->power.wakeup_path = true;
+
+				dpm_propagate_wakeup_to_parent(dev);
 				goto Complete;
 			}
 
