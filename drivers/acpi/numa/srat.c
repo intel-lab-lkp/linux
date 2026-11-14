@@ -154,6 +154,8 @@ int __init fix_pxm_node_maps(int max_nid)
 			    "Number of nodes exceeds MAX_NUMNODES\n"))
 				return -1;
 			node_to_pxm_map_copy[j] = node_to_pxm_map[i];
+			/* remember the real node id for emulation distance setup */
+			emu_nid_to_phys[j] = i;
 			node_set(j, nodes_to_enable);
 			count++;
 		}

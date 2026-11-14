@@ -525,18 +525,22 @@ void __init numa_emulation(struct numa_meminfo *numa_meminfo, int numa_dist_cnt)
 			u8 dist;
 
 			/* distance between fake nodes is already ok */
-			if (emu_nid_to_phys[i] != NUMA_NO_NODE &&
-			    emu_nid_to_phys[j] != NUMA_NO_NODE)
+			if (i <= max_emu_nid && j <= max_emu_nid)
 				continue;
-			if (emu_nid_to_phys[i] != NUMA_NO_NODE)
-				physi = emu_nid_to_phys[i];
+			/*
+			 * For real nodes fix_pxm_node_maps() has recorded the
+			 * physical node id in emu_nid_to_phys[], so use it
+			 * instead of deriving a bogus id from the slot.
+			 */
+			physi = emu_nid_to_phys[i];
+			physj = emu_nid_to_phys[j];
+			if (physi >= numa_dist_cnt || physi < 0 ||
+			    physj >= numa_dist_cnt || physj < 0)
+				dist = physi == physj ?
+					LOCAL_DISTANCE : REMOTE_DISTANCE;
 			else
-				physi = i - max_emu_nid;
-			if (emu_nid_to_phys[j] != NUMA_NO_NODE)
-				physj = emu_nid_to_phys[j];
-			else
-				physj = j - max_emu_nid;
-			dist = phys_dist[physi * numa_dist_cnt + physj];
+				dist = phys_dist[physi * numa_dist_cnt + physj];
+
 			numa_set_distance(i, j, dist);
 		}
 	}
