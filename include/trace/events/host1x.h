@@ -33,11 +33,6 @@ DEFINE_EVENT(host1x, host1x_channel_open,
 	TP_ARGS(name)
 );
 
-DEFINE_EVENT(host1x, host1x_channel_release,
-	TP_PROTO(const char *name),
-	TP_ARGS(name)
-);
-
 DEFINE_EVENT(host1x, host1x_cdma_begin,
 	TP_PROTO(const char *name),
 	TP_ARGS(name)
