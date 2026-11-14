@@ -395,7 +395,11 @@ static void __exit z2_exit(void)
 		i = 0;
 
 		for (j = 0; j < z2_count; j++) {
-			set_bit(i++, zorro_unused_z2ram);
+			unsigned long chunk = (z2ram_map[i++] -
+				(unsigned long)ZTWO_VADDR(Z2RAM_START)) >>
+				Z2RAM_CHUNKSHIFT;
+
+			set_bit(chunk, zorro_unused_z2ram);
 		}
 
 		for (j = 0; j < chip_count; j++) {
