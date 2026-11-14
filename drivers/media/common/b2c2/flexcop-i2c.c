@@ -181,6 +181,12 @@ static int flexcop_master_xfer(struct i2c_adapter *i2c_adap,
 		return -ERESTARTSYS;
 
 	for (i = 0; i < num; i++) {
+		/* Both branches use the first byte as the register address. */
+		if (msgs[i].len == 0) {
+			ret = -EINVAL;
+			break;
+		}
+
 		/* reading */
 		if (i+1 < num && (msgs[i+1].flags == I2C_M_RD)) {
 			ret = i2c->fc->i2c_request(i2c, FC_READ, msgs[i].addr,
@@ -214,6 +220,11 @@ static u32 flexcop_i2c_func(struct i2c_adapter *adapter)
 {
 	return I2C_FUNC_I2C;
 }
+
+/* A zero-length write message cannot be represented by this hardware. */
+static const struct i2c_adapter_quirks flexcop_i2c_quirks = {
+	.flags = I2C_AQ_NO_ZERO_LEN_WRITE,
+};
 
 static const struct i2c_algorithm flexcop_algo = {
 	.master_xfer	= flexcop_master_xfer,
@@ -252,6 +263,9 @@ int flexcop_i2c_init(struct flexcop_device *fc)
 	fc->fc_i2c_adap[0].i2c_adap.dev.parent =
 		fc->fc_i2c_adap[1].i2c_adap.dev.parent =
 		fc->fc_i2c_adap[2].i2c_adap.dev.parent = fc->dev;
+	fc->fc_i2c_adap[0].i2c_adap.quirks =
+		fc->fc_i2c_adap[1].i2c_adap.quirks =
+		fc->fc_i2c_adap[2].i2c_adap.quirks = &flexcop_i2c_quirks;
 
 	ret = i2c_add_adapter(&fc->fc_i2c_adap[0].i2c_adap);
 	if (ret < 0)
