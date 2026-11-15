@@ -211,6 +211,9 @@ static void thc_copy_sgls_to_prd(struct thc_device *dev,
 {
 	unsigned int i;
 
+	if (!config->is_enabled)
+		return;
+
 	memset(config->prd_tbls, 0, array_size(PRD_TABLE_SIZE, config->prd_tbl_num));
 
 	for (i = 0; i < config->prd_tbl_num; i++)
@@ -285,6 +288,16 @@ static void thc_reset_dma_settings(struct thc_device *dev)
 	regmap_write_bits(dev->thc_regmap, THC_M_PRT_READ_DMA_CNTRL_SW_OFFSET,
 			  THC_M_PRT_READ_DMA_CNTRL_TPCPR,
 			  THC_M_PRT_READ_DMA_CNTRL_TPCPR);
+
+	if (!dev->dma_ctx)
+		return;
+
+	/*
+	 * Pointers back at the start while the entries keep the lengths the
+	 * controller wrote: restore the capacity for the frames that follow.
+	 */
+	thc_copy_sgls_to_prd(dev, &dev->dma_ctx->dma_config[THC_RXDMA1]);
+	thc_copy_sgls_to_prd(dev, &dev->dma_ctx->dma_config[THC_RXDMA2]);
 }
 
 static void release_dma_buffers(struct thc_device *dev,
