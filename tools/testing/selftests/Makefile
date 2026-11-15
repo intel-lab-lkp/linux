@@ -156,7 +156,20 @@ TARGETS_LIST += zram
 # "make quicktest=1 kselftest" from top level Makefile
 
 # Build and run all targets unless the user asks for specific ones.
-TARGETS ?= $(TARGETS_LIST)
+ifeq ($(strip $(TARGETS)),)
+TARGETS := $(TARGETS_LIST)
+endif
+
+# Expand '*' wildcards in TARGETS, e.g. TARGETS="filesystems/*", against
+# TARGETS_LIST.
+ifneq ($(findstring *,$(TARGETS)),)
+	TMP := $(foreach t,$(TARGETS),\
+		$(if $(findstring *,$(t)),\
+			$(or $(filter $(subst *,%,$(t)),$(TARGETS_LIST)),\
+			     $(error No TARGETS match '$(t)')),\
+			$(t)))
+	override TARGETS := $(TMP)
+endif
 
 TARGETS_HOTPLUG = cpu-hotplug
 TARGETS_HOTPLUG += memory-hotplug
@@ -173,7 +186,7 @@ endif
 # which require more effort to install.
 SKIP_TARGETS ?= bpf sched_ext
 ifneq ($(SKIP_TARGETS),)
-	TMP := $(filter-out $(SKIP_TARGETS), $(TARGETS))
+	TMP := $(filter-out $(subst *,%,$(SKIP_TARGETS)), $(TARGETS))
 	override TARGETS := $(TMP)
 endif
 

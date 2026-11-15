@@ -118,6 +118,17 @@ dedicated skiplist::
 
   $  make TARGETS="breakpoints size timers" SKIP_TARGETS=size kselftest
 
+Entries in TARGETS and SKIP_TARGETS may contain a '*' wildcard, which is
+matched against TARGETS_LIST and may also match '/'. To run all the
+filesystems tests, including those in subdirectories::
+
+  $  make TARGETS="filesystems*" kselftest
+
+To run only the tests in subdirectories of filesystems, but not the
+top-level filesystems tests::
+
+  $  make TARGETS="filesystems/*" kselftest
+
 See TARGETS_LIST in the top-level tools/testing/selftests/Makefile for
 the list of all possible targets.
 
