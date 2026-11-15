@@ -183,6 +183,11 @@ static const struct phy_ops ops = {
 	.owner		= THIS_MODULE,
 };
 
+static void rockchip_usb_phy_reset_put(void *data)
+{
+	reset_control_put(data);
+}
+
 static void rockchip_usb_phy_action(void *data)
 {
 	struct rockchip_usb_phy *rk_phy = data;
@@ -219,8 +224,15 @@ static int rockchip_usb_phy_init(struct rockchip_usb_phy_base *base,
 	}
 
 	rk_phy->reset = of_reset_control_get(child, "phy-reset");
-	if (IS_ERR(rk_phy->reset))
+	if (IS_ERR(rk_phy->reset)) {
 		rk_phy->reset = NULL;
+	} else {
+		err = devm_add_action_or_reset(base->dev,
+					       rockchip_usb_phy_reset_put,
+					       rk_phy->reset);
+		if (err)
+			return err;
+	}
 
 	rk_phy->reg_offset = reg_offset;
 
