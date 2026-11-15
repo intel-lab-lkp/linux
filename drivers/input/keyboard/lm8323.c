@@ -548,6 +548,21 @@ static struct attribute *lm8323_pwm_attrs[] = {
 };
 ATTRIBUTE_GROUPS(lm8323_pwm);
 
+#define LM8323_PWM_SHUTDOWN_ADDR	59
+
+static void lm8323_pwm_shutdown(void *data)
+{
+	struct lm8323_pwm *pwm = data;
+
+	cancel_work_sync(&pwm->work);
+
+	/* The normal brightness scripts use only slots 0 through 3. */
+	lm8323_write_pwm_one(pwm, LM8323_PWM_SHUTDOWN_ADDR, PWM_END(1));
+	lm8323_write(pwm->chip, 2, LM8323_CMD_STOP_PWM, pwm->id);
+	lm8323_write(pwm->chip, 2, LM8323_CMD_START_PWM,
+		     (LM8323_PWM_SHUTDOWN_ADDR << 2) | pwm->id);
+}
+
 static int init_pwm(struct lm8323_chip *lm, int id, struct device *dev,
 		    const char *name)
 {
@@ -569,6 +584,10 @@ static int init_pwm(struct lm8323_chip *lm, int id, struct device *dev,
 	pwm->chip = lm;
 
 	if (name) {
+		err = devm_add_action_or_reset(dev, lm8323_pwm_shutdown, pwm);
+		if (err)
+			return err;
+
 		pwm->cdev.name = name;
 		pwm->cdev.brightness_set = lm8323_pwm_set_brightness;
 		pwm->cdev.groups = lm8323_pwm_groups;
