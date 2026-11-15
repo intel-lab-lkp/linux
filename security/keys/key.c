@@ -442,7 +442,13 @@ static int __key_instantiate_and_link(struct key *key,
 
 	mutex_lock(&key_construction_mutex);
 
-	/* can't instantiate twice */
+	/* can't instantiate twice; key->sem keeps key->user stable against
+	 * keyctl_chown_key() for the instantiate op and the quota update.
+	 * Nested: the caller may hold the destination keyring's sem and the
+	 * key under construction may be a keyring too, but it cannot be
+	 * anyone's destination yet, so there is no cycle.
+	 */
+	down_write_nested(&key->sem, 1);
 	if (key->state == KEY_IS_UNINSTANTIATED) {
 		/* instantiate the key */
 		ret = key->type->instantiate(key, prep);
@@ -472,6 +478,7 @@ static int __key_instantiate_and_link(struct key *key,
 				key_set_expiry(key, prep->expiry);
 		}
 	}
+	up_write(&key->sem);
 
 	mutex_unlock(&key_construction_mutex);
 
@@ -610,7 +617,8 @@ int key_reject_and_link(struct key *key,
 
 	mutex_lock(&key_construction_mutex);
 
-	/* can't instantiate twice */
+	/* can't instantiate twice; see __key_instantiate_and_link() */
+	down_write_nested(&key->sem, 1);
 	if (key->state == KEY_IS_UNINSTANTIATED) {
 		/* mark the key as being negatively instantiated */
 		atomic_inc(&key->user->nikeys);
@@ -631,6 +639,7 @@ int key_reject_and_link(struct key *key,
 		if (authkey)
 			key_invalidate(authkey);
 	}
+	up_write(&key->sem);
 
 	mutex_unlock(&key_construction_mutex);
 
