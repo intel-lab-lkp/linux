@@ -10809,6 +10809,37 @@ lpfc_sli4_release_queues(struct lpfc_queue ***qs, int max)
 	*qs = NULL;
 }
 
+static void lpfc_sli4_disable_cq_work(struct lpfc_queue *cq)
+{
+	if (!cq)
+		return;
+
+	disable_delayed_work_sync(&cq->sched_irqwork);
+	disable_delayed_work_sync(&cq->sched_spwork);
+}
+
+static void lpfc_sli4_drain_cq_work(struct lpfc_hba *phba)
+{
+	struct lpfc_sli4_hba *sli4 = &phba->sli4_hba;
+	unsigned int i;
+
+	if (sli4->hdwq)
+		for (i = 0; i < phba->cfg_hdw_queue; i++)
+			lpfc_sli4_disable_cq_work(sli4->hdwq[i].io_cq);
+
+	if (sli4->nvmet_cqset)
+		for (i = 0; i < phba->cfg_nvmet_mrq; i++)
+			lpfc_sli4_disable_cq_work(sli4->nvmet_cqset[i]);
+
+	lpfc_sli4_disable_cq_work(sli4->els_cq);
+	lpfc_sli4_disable_cq_work(sli4->nvmels_cq);
+	lpfc_sli4_disable_cq_work(sli4->mbx_cq);
+
+	/* Direct CQ work cannot rearm the disabled delayed work. */
+	if (phba->wq)
+		flush_workqueue(phba->wq);
+}
+
 static inline void
 lpfc_sli4_release_hdwq(struct lpfc_hba *phba)
 {
@@ -10869,6 +10900,7 @@ lpfc_sli4_queue_destroy(struct lpfc_hba *phba)
 	spin_unlock_irq(&phba->hbalock);
 
 	lpfc_sli4_cleanup_poll_list(phba);
+	lpfc_sli4_drain_cq_work(phba);
 
 	/* Release HBA eqs */
 	if (phba->sli4_hba.hdwq)
@@ -15131,9 +15163,9 @@ lpfc_sli4_prep_dev_for_reset(struct lpfc_hba *phba)
 	/* stop all timers */
 	lpfc_stop_hba_timers(phba);
 
-	lpfc_sli4_queue_destroy(phba);
-	/* Disable interrupt and pci device */
+	/* Join interrupt handlers before releasing their queues. */
 	lpfc_sli4_disable_intr(phba);
+	lpfc_sli4_queue_destroy(phba);
 	pci_disable_device(phba->pcidev);
 }
 
