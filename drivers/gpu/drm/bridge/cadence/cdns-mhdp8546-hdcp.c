@@ -468,7 +468,7 @@ out:
 	return ret;
 }
 
-static void cdns_mhdp_hdcp_check_work(struct work_struct *work)
+static void cdns_mhdp_hdcp_check_work_active(struct work_struct *work)
 {
 	struct delayed_work *d_work = to_delayed_work(work);
 	struct cdns_mhdp_hdcp *hdcp = container_of(d_work,
@@ -483,31 +483,69 @@ static void cdns_mhdp_hdcp_check_work(struct work_struct *work)
 				      DRM_HDCP_CHECK_PERIOD_MS);
 }
 
-static void cdns_mhdp_hdcp_prop_work(struct work_struct *work)
+static void cdns_mhdp_hdcp_check_work(struct work_struct *work)
 {
-	struct cdns_mhdp_hdcp *hdcp = container_of(work,
-						   struct cdns_mhdp_hdcp,
-						   prop_work);
-	struct cdns_mhdp_device *mhdp = container_of(hdcp,
-						     struct cdns_mhdp_device,
-						     hdcp);
-	struct drm_device *dev = NULL;
-	struct drm_connector_state *state;
+	struct cdns_mhdp_hdcp *hdcp =
+		container_of(to_delayed_work(work), struct cdns_mhdp_hdcp, check_work);
+	struct cdns_mhdp_device *mhdp =
+		container_of(hdcp, struct cdns_mhdp_device, hdcp);
+	int idx;
 
-	if (mhdp->connector)
-		dev = mhdp->connector->dev;
-
-	if (!dev)
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
 		return;
 
-	drm_modeset_lock(&dev->mode_config.connection_mutex, NULL);
-	mutex_lock(&mhdp->hdcp.mutex);
-	if (mhdp->hdcp.value != DRM_MODE_CONTENT_PROTECTION_UNDESIRED) {
-		state = mhdp->connector->state;
-		state->content_protection = mhdp->hdcp.value;
+	cdns_mhdp_hdcp_check_work_active(work);
+	drm_bridge_exit(idx);
+}
+
+static void cdns_mhdp_hdcp_prop_work_active(struct work_struct *work)
+{
+	struct cdns_mhdp_hdcp *hdcp = container_of(work, struct cdns_mhdp_hdcp,
+					       prop_work);
+	struct cdns_mhdp_device *mhdp = container_of(hdcp, struct cdns_mhdp_device,
+						 hdcp);
+	struct drm_connector *conn;
+	struct drm_device *dev;
+
+	mutex_lock(&mhdp->link_mutex);
+	conn = mhdp->connector;
+	if (conn)
+		drm_connector_get(conn);
+	mutex_unlock(&mhdp->link_mutex);
+	if (!conn)
+		return;
+
+	dev = conn->dev;
+	if (!dev) {
+		drm_connector_put(conn);
+		return;
 	}
-	mutex_unlock(&mhdp->hdcp.mutex);
+
+	drm_modeset_lock(&dev->mode_config.connection_mutex, NULL);
+	mutex_lock(&mhdp->link_mutex);
+	mutex_lock(&hdcp->mutex);
+	if (mhdp->connector == conn && conn->state &&
+	    hdcp->value != DRM_MODE_CONTENT_PROTECTION_UNDESIRED)
+		conn->state->content_protection = hdcp->value;
+	mutex_unlock(&hdcp->mutex);
+	mutex_unlock(&mhdp->link_mutex);
 	drm_modeset_unlock(&dev->mode_config.connection_mutex);
+	drm_connector_put(conn);
+}
+
+static void cdns_mhdp_hdcp_prop_work(struct work_struct *work)
+{
+	struct cdns_mhdp_hdcp *hdcp =
+		container_of(work, struct cdns_mhdp_hdcp, prop_work);
+	struct cdns_mhdp_device *mhdp =
+		container_of(hdcp, struct cdns_mhdp_device, hdcp);
+	int idx;
+
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
+		return;
+
+	cdns_mhdp_hdcp_prop_work_active(work);
+	drm_bridge_exit(idx);
 }
 
 int cdns_mhdp_hdcp_enable(struct cdns_mhdp_device *mhdp, u8 content_type)

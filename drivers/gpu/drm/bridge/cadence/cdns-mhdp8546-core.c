@@ -53,7 +53,7 @@
 #include "cdns-mhdp8546-hdcp.h"
 #include "cdns-mhdp8546-j721e.h"
 
-static void cdns_mhdp_bridge_hpd_enable(struct drm_bridge *bridge)
+static void cdns_mhdp_bridge_hpd_enable_active(struct drm_bridge *bridge)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
@@ -64,13 +64,35 @@ static void cdns_mhdp_bridge_hpd_enable(struct drm_bridge *bridge)
 		       mhdp->regs + CDNS_APB_INT_MASK);
 }
 
-static void cdns_mhdp_bridge_hpd_disable(struct drm_bridge *bridge)
+static void cdns_mhdp_bridge_hpd_enable(struct drm_bridge *bridge)
+{
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return;
+
+	cdns_mhdp_bridge_hpd_enable_active(bridge);
+	drm_bridge_exit(idx);
+}
+
+static void cdns_mhdp_bridge_hpd_disable_active(struct drm_bridge *bridge)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
 	writel(readl(mhdp->regs + CDNS_APB_INT_MASK) |
 	       CDNS_APB_INT_MASK_SW_EVENT_INT,
 	       mhdp->regs + CDNS_APB_INT_MASK);
+}
+
+static void cdns_mhdp_bridge_hpd_disable(struct drm_bridge *bridge)
+{
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return;
+
+	cdns_mhdp_bridge_hpd_disable_active(bridge);
+	drm_bridge_exit(idx);
 }
 
 static int cdns_mhdp_mailbox_read(struct cdns_mhdp_device *mhdp)
@@ -702,7 +724,6 @@ static int cdns_mhdp_fw_activate(const struct firmware *fw,
 
 	spin_unlock(&mhdp->start_lock);
 
-	wake_up(&mhdp->fw_load_wq);
 	dev_dbg(mhdp->dev, "DP FW activated\n");
 
 	return 0;
@@ -712,44 +733,42 @@ static void cdns_mhdp_fw_cb(const struct firmware *fw, void *context)
 {
 	struct cdns_mhdp_device *mhdp = context;
 	bool bridge_attached;
-	int ret;
+	int idx, ret;
 
-	dev_dbg(mhdp->dev, "firmware callback\n");
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
+		goto put_bridge;
 
 	if (!fw || !fw->data) {
 		dev_err(mhdp->dev, "%s: No firmware.\n", __func__);
-		return;
+		goto exit_bridge;
 	}
 
 	ret = cdns_mhdp_fw_activate(fw, mhdp);
-
-	release_firmware(fw);
-
 	if (ret)
-		return;
+		goto exit_bridge;
 
-	/*
-	 *  XXX how to make sure the bridge is still attached when
-	 *      calling drm_kms_helper_hotplug_event() after releasing
-	 *      the lock? We should not hold the spin lock when
-	 *      calling drm_kms_helper_hotplug_event() since it may
-	 *      cause a dead lock. FB-dev console calls detect from the
-	 *      same thread just down the call stack started here.
-	 */
 	spin_lock(&mhdp->start_lock);
 	bridge_attached = mhdp->bridge_attached;
 	spin_unlock(&mhdp->start_lock);
 	if (bridge_attached)
 		drm_bridge_hpd_notify(&mhdp->bridge, cdns_mhdp_detect(mhdp));
+
+exit_bridge:
+	drm_bridge_exit(idx);
+put_bridge:
+	release_firmware(fw);
+	drm_bridge_put(&mhdp->bridge);
 }
 
 static int cdns_mhdp_load_firmware(struct cdns_mhdp_device *mhdp)
 {
 	int ret;
 
+	drm_bridge_get(&mhdp->bridge);
 	ret = request_firmware_nowait(THIS_MODULE, true, FW_NAME, mhdp->dev,
 				      GFP_KERNEL, mhdp, cdns_mhdp_fw_cb);
 	if (ret) {
+		drm_bridge_put(&mhdp->bridge);
 		dev_err(mhdp->dev, "failed to load firmware (%s), ret: %d\n",
 			FW_NAME, ret);
 		return ret;
@@ -758,8 +777,8 @@ static int cdns_mhdp_load_firmware(struct cdns_mhdp_device *mhdp)
 	return 0;
 }
 
-static ssize_t cdns_mhdp_transfer(struct drm_dp_aux *aux,
-				  struct drm_dp_aux_msg *msg)
+static ssize_t cdns_mhdp_transfer_active(struct drm_dp_aux *aux,
+					 struct drm_dp_aux_msg *msg)
 {
 	struct cdns_mhdp_device *mhdp = dev_get_drvdata(aux->dev);
 	int ret;
@@ -797,6 +816,22 @@ static ssize_t cdns_mhdp_transfer(struct drm_dp_aux *aux,
 	}
 
 	return msg->size;
+}
+
+static ssize_t cdns_mhdp_transfer(struct drm_dp_aux *aux,
+				  struct drm_dp_aux_msg *msg)
+{
+	struct cdns_mhdp_device *mhdp = dev_get_drvdata(aux->dev);
+	ssize_t ret;
+	int idx;
+
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
+		return -ENODEV;
+
+	ret = cdns_mhdp_transfer_active(aux, msg);
+	drm_bridge_exit(idx);
+
+	return ret;
 }
 
 static int cdns_mhdp_link_training_init(struct cdns_mhdp_device *mhdp)
@@ -1493,9 +1528,9 @@ bool cdns_mhdp_bandwidth_ok(struct cdns_mhdp_device *mhdp,
 	return true;
 }
 
-static int cdns_mhdp_attach(struct drm_bridge *bridge,
-			    struct drm_encoder *encoder,
-			    enum drm_bridge_attach_flags flags)
+static int cdns_mhdp_attach_active(struct drm_bridge *bridge,
+				   struct drm_encoder *encoder,
+				   enum drm_bridge_attach_flags flags)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 	bool hw_ready;
@@ -1530,6 +1565,22 @@ static int cdns_mhdp_attach(struct drm_bridge *bridge,
 	return 0;
 aux_unregister:
 	drm_dp_aux_unregister(&mhdp->aux);
+	return ret;
+}
+
+static int cdns_mhdp_attach(struct drm_bridge *bridge,
+			    struct drm_encoder *encoder,
+			    enum drm_bridge_attach_flags flags)
+{
+	int ret;
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return -ENODEV;
+
+	ret = cdns_mhdp_attach_active(bridge, encoder, flags);
+	drm_bridge_exit(idx);
+
 	return ret;
 }
 
@@ -1749,13 +1800,14 @@ static void cdns_mhdp_sst_enable(struct cdns_mhdp_device *mhdp,
 	cdns_mhdp_configure_video(mhdp, mode);
 }
 
-static void cdns_mhdp_atomic_enable(struct drm_bridge *bridge,
-				    struct drm_atomic_commit *state)
+static void cdns_mhdp_atomic_enable_active(struct drm_bridge *bridge,
+					   struct drm_atomic_commit *state)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 	struct cdns_mhdp_bridge_state *mhdp_state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_connector_state *conn_state;
+	struct drm_connector *connector;
 	struct drm_bridge_state *new_state;
 	const struct drm_display_mode *mode;
 	u32 resp;
@@ -1765,10 +1817,15 @@ static void cdns_mhdp_atomic_enable(struct drm_bridge *bridge,
 
 	mutex_lock(&mhdp->link_mutex);
 
-	mhdp->connector = drm_atomic_get_new_connector_for_encoder(state,
-								   bridge->encoder);
-	if (WARN_ON(!mhdp->connector))
+	connector = drm_atomic_get_new_connector_for_encoder(state,
+							     bridge->encoder);
+	if (WARN_ON(!connector))
 		goto out;
+	if (mhdp->hdcp_supported)
+		mutex_lock(&mhdp->hdcp.mutex);
+	mhdp->connector = connector;
+	if (mhdp->hdcp_supported)
+		mutex_unlock(&mhdp->hdcp.mutex);
 
 	conn_state = drm_atomic_get_new_connector_state(state, mhdp->connector);
 	if (WARN_ON(!conn_state))
@@ -1840,8 +1897,20 @@ out:
 		schedule_work(&mhdp->modeset_retry_work);
 }
 
-static void cdns_mhdp_atomic_disable(struct drm_bridge *bridge,
-				     struct drm_atomic_commit *state)
+static void cdns_mhdp_atomic_enable(struct drm_bridge *bridge,
+				    struct drm_atomic_commit *state)
+{
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return;
+
+	cdns_mhdp_atomic_enable_active(bridge, state);
+	drm_bridge_exit(idx);
+}
+
+static void cdns_mhdp_atomic_disable_active(struct drm_bridge *bridge,
+					    struct drm_atomic_commit *state)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 	u32 resp;
@@ -1869,11 +1938,27 @@ static void cdns_mhdp_atomic_disable(struct drm_bridge *bridge,
 	if (mhdp->info && mhdp->info->ops && mhdp->info->ops->disable)
 		mhdp->info->ops->disable(mhdp);
 
+	if (mhdp->hdcp_supported)
+		mutex_lock(&mhdp->hdcp.mutex);
 	mhdp->connector = NULL;
+	if (mhdp->hdcp_supported)
+		mutex_unlock(&mhdp->hdcp.mutex);
 	mutex_unlock(&mhdp->link_mutex);
 }
 
-static void cdns_mhdp_detach(struct drm_bridge *bridge)
+static void cdns_mhdp_atomic_disable(struct drm_bridge *bridge,
+				     struct drm_atomic_commit *state)
+{
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return;
+
+	cdns_mhdp_atomic_disable_active(bridge, state);
+	drm_bridge_exit(idx);
+}
+
+static void cdns_mhdp_detach_active(struct drm_bridge *bridge)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
@@ -1888,6 +1973,17 @@ static void cdns_mhdp_detach(struct drm_bridge *bridge)
 	spin_unlock(&mhdp->start_lock);
 
 	writel(~0, mhdp->regs + CDNS_APB_INT_MASK);
+}
+
+static void cdns_mhdp_detach(struct drm_bridge *bridge)
+{
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return;
+
+	cdns_mhdp_detach_active(bridge);
+	drm_bridge_exit(idx);
 }
 
 static struct drm_bridge_state *
@@ -1955,19 +2051,20 @@ static u32 *cdns_mhdp_get_input_bus_fmts(struct drm_bridge *bridge,
 	return input_fmts;
 }
 
-static int cdns_mhdp_atomic_check(struct drm_bridge *bridge,
-				  struct drm_bridge_state *bridge_state,
-				  struct drm_crtc_state *crtc_state,
-				  struct drm_connector_state *conn_state)
+static int cdns_mhdp_atomic_check_active(struct drm_bridge *bridge,
+					 struct drm_bridge_state *bridge_state,
+					 struct drm_crtc_state *crtc_state,
+					 struct drm_connector_state *conn_state)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
 	struct drm_connector_state *old_state, *new_state;
 	struct drm_atomic_commit *state = crtc_state->state;
-	struct drm_connector *conn = mhdp->connector;
+	struct drm_connector *conn;
 	u64 old_cp, new_cp;
 
 	mutex_lock(&mhdp->link_mutex);
+	conn = mhdp->connector;
 
 	if (!cdns_mhdp_bandwidth_ok(mhdp, mode, mhdp->link.num_lanes,
 				    mhdp->link.rate)) {
@@ -2008,26 +2105,74 @@ static int cdns_mhdp_atomic_check(struct drm_bridge *bridge,
 	return 0;
 }
 
+static int cdns_mhdp_atomic_check(struct drm_bridge *bridge,
+				  struct drm_bridge_state *bridge_state,
+				  struct drm_crtc_state *crtc_state,
+				  struct drm_connector_state *conn_state)
+{
+	int ret;
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return -ENODEV;
+
+	ret = cdns_mhdp_atomic_check_active(bridge, bridge_state, crtc_state, conn_state);
+	drm_bridge_exit(idx);
+
+	return ret;
+}
+
 static enum drm_connector_status
-cdns_mhdp_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector)
+cdns_mhdp_bridge_detect_active(struct drm_bridge *bridge, struct drm_connector *connector)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
 	return cdns_mhdp_detect(mhdp);
 }
 
-static const struct drm_edid *cdns_mhdp_bridge_edid_read(struct drm_bridge *bridge,
-							 struct drm_connector *connector)
+static enum drm_connector_status
+cdns_mhdp_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector)
+{
+	enum drm_connector_status ret;
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return connector_status_disconnected;
+
+	ret = cdns_mhdp_bridge_detect_active(bridge, connector);
+	drm_bridge_exit(idx);
+
+	return ret;
+}
+
+static const struct drm_edid *
+cdns_mhdp_bridge_edid_read_active(struct drm_bridge *bridge,
+				  struct drm_connector *connector)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
 	return cdns_mhdp_edid_read(mhdp, connector);
 }
 
+static const struct drm_edid *cdns_mhdp_bridge_edid_read(struct drm_bridge *bridge,
+							 struct drm_connector *connector)
+{
+	const struct drm_edid *ret;
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return NULL;
+
+	ret = cdns_mhdp_bridge_edid_read_active(bridge, connector);
+	drm_bridge_exit(idx);
+
+	return ret;
+}
+
 static enum drm_mode_status
-cdns_mhdp_bridge_mode_valid(struct drm_bridge *bridge,
-			    const struct drm_display_info *info,
-			    const struct drm_display_mode *mode)
+cdns_mhdp_bridge_mode_valid_active(struct drm_bridge *bridge,
+				   const struct drm_display_info *info,
+				   const struct drm_display_mode *mode)
 {
 	struct cdns_mhdp_device *mhdp = bridge_to_mhdp(bridge);
 
@@ -2041,6 +2186,23 @@ cdns_mhdp_bridge_mode_valid(struct drm_bridge *bridge,
 
 	mutex_unlock(&mhdp->link_mutex);
 	return MODE_OK;
+}
+
+static enum drm_mode_status
+cdns_mhdp_bridge_mode_valid(struct drm_bridge *bridge,
+			    const struct drm_display_info *info,
+			    const struct drm_display_mode *mode)
+{
+	enum drm_mode_status ret;
+	int idx;
+
+	if (!drm_bridge_enter(bridge, &idx))
+		return MODE_ERROR;
+
+	ret = cdns_mhdp_bridge_mode_valid_active(bridge, info, mode);
+	drm_bridge_exit(idx);
+
+	return ret;
 }
 
 static const struct drm_bridge_funcs cdns_mhdp_bridge_funcs = {
@@ -2172,14 +2334,20 @@ out:
 	return ret;
 }
 
-static void cdns_mhdp_modeset_retry_fn(struct work_struct *work)
+static void cdns_mhdp_modeset_retry_fn_active(struct work_struct *work)
 {
 	struct cdns_mhdp_device *mhdp;
 	struct drm_connector *conn;
 
 	mhdp = container_of(work, typeof(*mhdp), modeset_retry_work);
 
+	mutex_lock(&mhdp->link_mutex);
 	conn = mhdp->connector;
+	if (conn)
+		drm_connector_get(conn);
+	mutex_unlock(&mhdp->link_mutex);
+	if (!conn)
+		return;
 
 	/* Grab the locks before changing connector property */
 	mutex_lock(&conn->dev->mode_config.mutex);
@@ -2192,7 +2360,21 @@ static void cdns_mhdp_modeset_retry_fn(struct work_struct *work)
 	mutex_unlock(&conn->dev->mode_config.mutex);
 
 	/* Send Hotplug uevent so userspace can reprobe */
-	drm_kms_helper_hotplug_event(mhdp->bridge.dev);
+	drm_kms_helper_hotplug_event(conn->dev);
+	drm_connector_put(conn);
+}
+
+static void cdns_mhdp_modeset_retry_fn(struct work_struct *work)
+{
+	struct cdns_mhdp_device *mhdp =
+		container_of(work, struct cdns_mhdp_device, modeset_retry_work);
+	int idx;
+
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
+		return;
+
+	cdns_mhdp_modeset_retry_fn_active(work);
+	drm_bridge_exit(idx);
 }
 
 static irqreturn_t cdns_mhdp_irq_handler(int irq, void *data)
@@ -2248,7 +2430,7 @@ sw_event_out:
 	return ret;
 }
 
-static void cdns_mhdp_hpd_work(struct work_struct *work)
+static void cdns_mhdp_hpd_work_active(struct work_struct *work)
 {
 	struct cdns_mhdp_device *mhdp = container_of(work,
 						     struct cdns_mhdp_device,
@@ -2258,6 +2440,19 @@ static void cdns_mhdp_hpd_work(struct work_struct *work)
 	drm_bridge_hpd_notify(&mhdp->bridge, cdns_mhdp_detect(mhdp));
 }
 
+static void cdns_mhdp_hpd_work(struct work_struct *work)
+{
+	struct cdns_mhdp_device *mhdp =
+		container_of(work, struct cdns_mhdp_device, hpd_work);
+	int idx;
+
+	if (!drm_bridge_enter(&mhdp->bridge, &idx))
+		return;
+
+	cdns_mhdp_hpd_work_active(work);
+	drm_bridge_exit(idx);
+}
+
 static int cdns_mhdp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2265,7 +2460,6 @@ static int cdns_mhdp_probe(struct platform_device *pdev)
 	unsigned long rate;
 	struct clk *clk;
 	int ret;
-	int irq;
 
 	mhdp = devm_drm_bridge_alloc(dev, struct cdns_mhdp_device, bridge,
 				     &cdns_mhdp_bridge_funcs);
@@ -2338,14 +2532,16 @@ static int cdns_mhdp_probe(struct platform_device *pdev)
 
 	writel(~0, mhdp->regs + CDNS_APB_INT_MASK);
 
-	irq = platform_get_irq(pdev, 0);
-	ret = devm_request_threaded_irq(mhdp->dev, irq, NULL,
-					cdns_mhdp_irq_handler, IRQF_ONESHOT,
-					"mhdp8546", mhdp);
-	if (ret) {
-		ret = -EIO;
+	mhdp->irq = platform_get_irq(pdev, 0);
+	if (mhdp->irq < 0) {
+		ret = mhdp->irq;
 		goto plat_fini;
 	}
+	ret = devm_request_threaded_irq(mhdp->dev, mhdp->irq, NULL,
+					cdns_mhdp_irq_handler, IRQF_ONESHOT,
+					"mhdp8546", mhdp);
+	if (ret)
+		goto plat_fini;
 
 	cdns_mhdp_fill_host_caps(mhdp);
 
@@ -2373,7 +2569,6 @@ static int cdns_mhdp_probe(struct platform_device *pdev)
 	INIT_WORK(&mhdp->modeset_retry_work, cdns_mhdp_modeset_retry_fn);
 	INIT_WORK(&mhdp->hpd_work, cdns_mhdp_hpd_work);
 
-	init_waitqueue_head(&mhdp->fw_load_wq);
 	init_waitqueue_head(&mhdp->sw_events_wq);
 
 	ret = cdns_mhdp_load_firmware(mhdp);
@@ -2402,22 +2597,32 @@ runtime_put:
 static void cdns_mhdp_remove(struct platform_device *pdev)
 {
 	struct cdns_mhdp_device *mhdp = platform_get_drvdata(pdev);
-	unsigned long timeout = msecs_to_jiffies(100);
+	bool bridge_attached, hw_ready;
 	int ret;
 
-	drm_bridge_remove(&mhdp->bridge);
+	/* Keep interrupts available to operations already inside the guard. */
+	drm_bridge_unplug(&mhdp->bridge);
 
-	ret = wait_event_timeout(mhdp->fw_load_wq,
-				 mhdp->hw_state == MHDP_HW_READY,
-				 timeout);
 	spin_lock(&mhdp->start_lock);
+	bridge_attached = mhdp->bridge_attached;
+	mhdp->bridge_attached = false;
+	hw_ready = mhdp->hw_state == MHDP_HW_READY;
 	mhdp->hw_state = MHDP_HW_STOPPED;
 	spin_unlock(&mhdp->start_lock);
 
-	if (ret == 0) {
-		dev_err(mhdp->dev, "%s: Timeout waiting for fw loading\n",
-			__func__);
-	} else {
+	writel(~0, mhdp->regs + CDNS_APB_INT_MASK);
+	devm_free_irq(mhdp->dev, mhdp->irq, mhdp);
+	cancel_work_sync(&mhdp->hpd_work);
+	cancel_work_sync(&mhdp->modeset_retry_work);
+	if (mhdp->hdcp_supported) {
+		cancel_delayed_work_sync(&mhdp->hdcp.check_work);
+		cancel_work_sync(&mhdp->hdcp.prop_work);
+	}
+
+	if (bridge_attached)
+		drm_dp_aux_unregister(&mhdp->aux);
+
+	if (hw_ready) {
 		ret = cdns_mhdp_set_firmware_active(mhdp, false);
 		if (ret)
 			dev_err(mhdp->dev, "Failed to stop firmware (%pe)\n",
@@ -2425,16 +2630,10 @@ static void cdns_mhdp_remove(struct platform_device *pdev)
 	}
 
 	phy_exit(mhdp->phy);
-
 	if (mhdp->info && mhdp->info->ops && mhdp->info->ops->exit)
 		mhdp->info->ops->exit(mhdp);
-
 	pm_runtime_put_sync(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
-
-	cancel_work_sync(&mhdp->modeset_retry_work);
-	flush_work(&mhdp->hpd_work);
-	/* Ignoring mhdp->hdcp.check_work and mhdp->hdcp.prop_work here. */
 }
 
 static const struct of_device_id mhdp_ids[] = {
