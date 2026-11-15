@@ -221,6 +221,8 @@ struct mt792x_phy {
 	u32 ampdu_ref;
 
 	struct mt76_mib_stats mib;
+	struct mt76_channel_state state_ts[2];
+	unsigned long survey_hold;
 
 	u8 sta_work_count;
 	u8 clc_chan_conf;
