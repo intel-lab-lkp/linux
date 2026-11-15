@@ -42,6 +42,13 @@ properties:
     minItems: 1
     maxItems: 19
 
+  usb-psy-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description:
+      Name of the power supply that is told the current the USB host
+      grants to the device (e.g. after enumeration), so the charger can
+      draw it.
+
   phy-names:
     minItems: 1
     maxItems: 19
