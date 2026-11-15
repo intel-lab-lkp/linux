@@ -1184,6 +1184,11 @@ struct phy_device *phy_connect(struct net_device *dev, const char *bus_id,
 		pr_err("PHY %s not found\n", bus_id);
 		return ERR_PTR(-ENODEV);
 	}
+	if (!(to_mdio_device(d)->flags & MDIO_DEVICE_FLAG_PHY)) {
+		pr_err("MDIO device %s is not a PHY\n", bus_id);
+		put_device(d);
+		return ERR_PTR(-ENODEV);
+	}
 	phydev = to_phy_device(d);
 
 	rc = phy_connect_direct(dev, phydev, handler, interface);
