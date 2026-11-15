@@ -118,8 +118,8 @@ dedicated skiplist::
 
   $  make TARGETS="breakpoints size timers" SKIP_TARGETS=size kselftest
 
-See the top-level tools/testing/selftests/Makefile for the list of all
-possible targets.
+See TARGETS_LIST in the top-level tools/testing/selftests/Makefile for
+the list of all possible targets.
 
 Requiring all targets to build successfully
 ===========================================
@@ -367,9 +367,9 @@ Contributing new tests (details)
  * Create a .gitignore file inside test directory and add all generated objects
    in it.
 
- * Add new test name in TARGETS in selftests/Makefile::
+ * Add new test name in TARGETS_LIST in selftests/Makefile::
 
-    TARGETS += android
+    TARGETS_LIST += android
 
  * All changes should pass::
 
