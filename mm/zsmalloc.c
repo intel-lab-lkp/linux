@@ -1697,7 +1697,8 @@ static struct zs_handle *find_alloced_obj(struct size_class *class,
 	offset += class->size * index;
 
 	while (offset < page_size) {
-		if (obj_allocated(zpdesc, addr + offset, &handle))
+		handle = obj_allocated(zpdesc, addr + offset);
+		if (handle)
 			break;
 
 		offset += class->size;
