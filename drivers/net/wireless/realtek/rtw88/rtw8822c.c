@@ -4404,7 +4404,7 @@ static void rtw8822c_phy_cck_pd_set(struct rtw_dev *rtwdev, u8 new_lvl)
 	u8 nrx, bw;
 
 	nrx = (u8)rtw_read32_mask(rtwdev, 0x1a2c, 0x60000);
-	bw = (u8)rtw_read32_mask(rtwdev, 0x9b0, 0xc);
+	bw = rtwdev->hal.current_band_width;
 
 	rtw_dbg(rtwdev, RTW_DBG_PHY, "lv: (%d) -> (%d) bw=%d nr=%d cck_fa_avg=%d\n",
 		dm_info->cck_pd_lv[bw][nrx], new_lvl, bw, nrx,
