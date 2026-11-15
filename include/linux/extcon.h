@@ -209,6 +209,10 @@ void devm_extcon_unregister_notifier(struct device *dev,
 				struct extcon_dev *edev, unsigned int id,
 				struct notifier_block *nb);
 
+/*
+ * All-connector callbacks must not sleep. Unregister waits for callbacks and
+ * must be called from process context, outside a notifier callback.
+ */
 int extcon_register_notifier_all(struct extcon_dev *edev,
 				struct notifier_block *nb);
 int extcon_unregister_notifier_all(struct extcon_dev *edev,

@@ -70,7 +70,7 @@ The core structure representing an Extcon device::
         /* Internal data */
         struct device dev;
         unsigned int id;
-        struct raw_notifier_head nh_all;
+        struct atomic_notifier_head nh_all;
         struct raw_notifier_head *nh;
         struct list_head entry;
         int max_supported;

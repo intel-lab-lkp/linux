@@ -456,10 +456,10 @@ int extcon_sync(struct extcon_dev *edev, unsigned int id)
 	raw_notifier_call_chain(&edev->nh[index], state, edev);
 
 	/*
-	 * Call functions in a raw notifier chain for the all supported
+	 * Call functions in the atomic notifier chain for all supported
 	 * external connectors.
 	 */
-	raw_notifier_call_chain(&edev->nh_all, state, edev);
+	atomic_notifier_call_chain(&edev->nh_all, state, edev);
 
 	spin_lock_irqsave(&edev->lock, flags);
 	/* This could be in interrupt handler */
@@ -967,6 +967,7 @@ EXPORT_SYMBOL_GPL(extcon_unregister_notifier);
  *
  * Note that this function registers a notifier block in order to receive
  * the state change of all supported external connectors from extcon device.
+ * Callbacks run under the RCU read-side critical section and must not sleep.
  * And the second parameter given to the callback of nb (val) is
  * the current state and the third pameter is the pointer of extcon device.
  *
@@ -975,17 +976,10 @@ EXPORT_SYMBOL_GPL(extcon_unregister_notifier);
 int extcon_register_notifier_all(struct extcon_dev *edev,
 				struct notifier_block *nb)
 {
-	unsigned long flags;
-	int ret;
-
 	if (!edev || !nb)
 		return -EINVAL;
 
-	spin_lock_irqsave(&edev->lock, flags);
-	ret = raw_notifier_chain_register(&edev->nh_all, nb);
-	spin_unlock_irqrestore(&edev->lock, flags);
-
-	return ret;
+	return atomic_notifier_chain_register(&edev->nh_all, nb);
 }
 EXPORT_SYMBOL_GPL(extcon_register_notifier_all);
 
@@ -995,21 +989,17 @@ EXPORT_SYMBOL_GPL(extcon_register_notifier_all);
  * @nb:		a notifier block to be registered
  *
  * Returns 0 if success or error number if fail.
+ *
+ * Waits for in-flight callbacks. Must be called from process context and
+ * outside a notifier callback.
  */
 int extcon_unregister_notifier_all(struct extcon_dev *edev,
 				struct notifier_block *nb)
 {
-	unsigned long flags;
-	int ret;
-
 	if (!edev || !nb)
 		return -EINVAL;
 
-	spin_lock_irqsave(&edev->lock, flags);
-	ret = raw_notifier_chain_unregister(&edev->nh_all, nb);
-	spin_unlock_irqrestore(&edev->lock, flags);
-
-	return ret;
+	return atomic_notifier_chain_unregister(&edev->nh_all, nb);
 }
 EXPORT_SYMBOL_GPL(extcon_unregister_notifier_all);
 
@@ -1300,7 +1290,7 @@ int extcon_dev_register(struct extcon_dev *edev)
 	for (index = 0; index < edev->max_supported; index++)
 		RAW_INIT_NOTIFIER_HEAD(&edev->nh[index]);
 
-	RAW_INIT_NOTIFIER_HEAD(&edev->nh_all);
+	ATOMIC_INIT_NOTIFIER_HEAD(&edev->nh_all);
 
 	dev_set_drvdata(&edev->dev, edev);
 	dev_set_name(&edev->dev, "extcon%d", edev->id);
