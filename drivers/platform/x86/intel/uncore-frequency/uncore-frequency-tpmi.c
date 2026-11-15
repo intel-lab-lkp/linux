@@ -52,6 +52,8 @@ struct tpmi_uncore_cluster_info {
 	bool elc_supported;
 	u8 __iomem *cluster_base;
 	u16 cdie_id;
+	bool io_domain;
+	u8 partition;
 	struct uncore_data uncore_data;
 	struct tpmi_uncore_struct *uncore_root;
 };
@@ -376,13 +378,16 @@ static void uncore_set_agent_type(struct tpmi_uncore_cluster_info *cluster_info)
 
 #define MAX_PARTITIONS	2
 
-/* IO domain ID start index for a partition */
-static u8 io_die_start[MAX_PARTITIONS];
+/*
+ * Compute die mask and number of IO dies of each partition. The layout is
+ * the same for all packages. A partition only knows its own compute dies,
+ * so IO domain IDs are resolved at read time once all partitions are known.
+ */
+static u16 part_cdie_mask[MAX_PARTITIONS];
+static u8 part_io_dies[MAX_PARTITIONS];
+static u8 part_mask;
 
-/* Next IO domain ID index after the current partition IO die IDs */
-static u8 io_die_index_next;
-
-/* Lock to protect io_die_start, io_die_index_next */
+/* Lock to protect part_cdie_mask, part_io_dies and part_mask */
 static DEFINE_MUTEX(domain_lock);
 
 static inline void set_instance_id(int id, struct tpmi_uncore_cluster_info *cluster_info)
@@ -397,13 +402,74 @@ static inline void set_instance_id(int id, struct tpmi_uncore_cluster_info *clus
 	cluster_info->uncore_data.instance_id = id;
 }
 
-static void set_domain_id(int id, int num_resources,
-			  struct oobmsm_plat_info *plat_info,
+static u8 get_cdie_range(u16 cdie_mask)
+{
+	/* Unlikely but cdie_mask may have holes, so take range */
+	return fls(cdie_mask) - ffs(cdie_mask) + 1;
+}
+
+/*
+ * Get the IO domain ID of a cluster, which is unique in a package. Same as
+ * the Intel Speed Select driver, IO domain IDs start after the highest
+ * compute die ID of the last partition and are then assigned in partition
+ * order. For example:
+ *
+ * Partition 0: cdie_mask 0b0011 with 1 IO die
+ * Partition 1: cdie_mask 0b1100 with 1 IO die
+ *
+ * Domain IDs 0-3 are compute dies, 4 is the IO die of partition 0 and 5 is
+ * the IO die of partition 1.
+ *
+ * Until all partitions are probed, the returned ID may change.
+ */
+static unsigned int get_io_domain_id(struct tpmi_uncore_cluster_info *cluster_info)
+{
+	u8 part = cluster_info->partition;
+	unsigned int io_start, i;
+
+	lockdep_assert_held(&domain_lock);
+
+	io_start = fls(part_cdie_mask[fls(part_mask) - 1]);
+
+	for (i = 0; i < part; i++)
+		io_start += part_io_dies[i];
+
+	/* Compute dies are first in a partition, followed by IO dies */
+	return io_start + cluster_info->uncore_data.instance_id -
+	       get_cdie_range(part_cdie_mask[part]);
+}
+
+/*
+ * Record the compute die mask and number of IO dies of a partition. This is
+ * done for every partition, including partitions without IO dies, as IO
+ * domain IDs depend on the compute dies of all partitions.
+ */
+static void set_partition_info(struct oobmsm_plat_info *plat_info, int num_resources)
+{
+	u8 part = plat_info->partition;
+
+	if (part >= MAX_PARTITIONS || !plat_info->cdie_mask)
+		return;
+
+	guard(mutex)(&domain_lock);
+
+	/* Keep partition data on unbind, so that IDs stay stable */
+	part_cdie_mask[part] = plat_info->cdie_mask;
+	part_io_dies[part] = num_resources - get_cdie_range(plat_info->cdie_mask);
+	part_mask |= BIT(part);
+}
+
+static void set_domain_id(int id, struct oobmsm_plat_info *plat_info,
 			  struct tpmi_uncore_cluster_info *cluster_info)
 {
-	u8 part_io_index, cdie_range, pkg_io_index, max_dies;
+	u8 part = plat_info->partition;
 
-	if (plat_info->partition >= MAX_PARTITIONS) {
+	/*
+	 * Without the hardware provided compute die mask, power domain IDs
+	 * are the same as the resource index, same as the Intel Speed Select
+	 * driver.
+	 */
+	if (part >= MAX_PARTITIONS || !plat_info->cdie_mask) {
 		cluster_info->uncore_data.domain_id = id;
 		return;
 	}
@@ -413,48 +479,12 @@ static void set_domain_id(int id, int num_resources,
 		return;
 	}
 
-	/* Unlikely but cdie_mask may have holes, so take range */
-	cdie_range = fls(plat_info->cdie_mask) - ffs(plat_info->cdie_mask) + 1;
-	max_dies = topology_max_dies_per_package();
-
 	/*
-	 * If the CPU doesn't enumerate dies, then use current cdie range
-	 * as the max.
+	 * The domain ID is resolved in uncore_read() as it depends on all
+	 * partitions. domain_id is zero initialized, which marks it valid.
 	 */
-	if (cdie_range > max_dies)
-		max_dies = cdie_range;
-
-	guard(mutex)(&domain_lock);
-
-	if (!io_die_index_next)
-		io_die_index_next = max_dies;
-
-	if (!io_die_start[plat_info->partition]) {
-		io_die_start[plat_info->partition] = io_die_index_next;
-		/*
-		 * number of IO dies = num_resources - cdie_range. Hence
-		 * next partition io_die_index_next is set after IO dies
-		 * in the current partition.
-		 */
-		io_die_index_next += (num_resources - cdie_range);
-	}
-
-	/*
-	 * Index from IO die start within the partition:
-	 * This is the first valid domain after the cdies.
-	 * For example the current resource index 5 and cdies end at
-	 * index 3 (cdie_cnt = 4). Then the IO only index 5 - 4 = 1.
-	 */
-	part_io_index = id - cdie_range;
-
-	/*
-	 * Add to the IO die start index for this partition in this package
-	 * to make unique in the package.
-	 */
-	pkg_io_index = io_die_start[plat_info->partition] + part_io_index;
-
-	/* Assign this to domain ID */
-	cluster_info->uncore_data.domain_id = pkg_io_index;
+	cluster_info->io_domain = true;
+	cluster_info->partition = part;
 }
 
 /* Callback for sysfs read for TPMI uncore values. Called under mutex locks. */
@@ -486,6 +516,16 @@ static int uncore_read(struct uncore_data *data, unsigned int *value, enum uncor
 
 		*value = ret;
 		return 0;
+
+	case UNCORE_INDEX_DOMAIN_ID: {
+		cluster_info = container_of(data, struct tpmi_uncore_cluster_info, uncore_data);
+		if (!cluster_info->io_domain)
+			break;
+
+		guard(mutex)(&domain_lock);
+		*value = get_io_domain_id(cluster_info);
+		return 0;
+	}
 
 	default:
 		break;
@@ -609,6 +649,8 @@ static int uncore_probe(struct auxiliary_device *auxdev, const struct auxiliary_
 
 	pkg = plat_info->package_id;
 
+	set_partition_info(plat_info, num_resources);
+
 	for (i = 0; i < num_resources; ++i) {
 		struct tpmi_uncore_power_domain_info *pd_info;
 		bool auto_ufs_enabled;
@@ -701,7 +743,7 @@ static int uncore_probe(struct auxiliary_device *auxdev, const struct auxiliary_
 
 			set_cdie_id(i, cluster_info, plat_info);
 
-			set_domain_id(i, num_resources, plat_info, cluster_info);
+			set_domain_id(i, plat_info, cluster_info);
 			set_instance_id(i, cluster_info);
 
 			cluster_info->uncore_root = tpmi_uncore;

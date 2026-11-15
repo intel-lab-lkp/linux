@@ -25,8 +25,20 @@ static int (*uncore_write)(struct uncore_data *data, unsigned int input, enum un
 static ssize_t show_domain_id(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct uncore_data *data = container_of(attr, struct uncore_data, domain_id_kobj_attr);
+	unsigned int value;
+	int ret;
 
-	return sysfs_emit(buf, "%u\n", data->domain_id);
+	/*
+	 * Some domain IDs can only be resolved after all partitions are
+	 * probed. The driver uses its own lock for the domain IDs.
+	 */
+	ret = uncore_read(data, &value, UNCORE_INDEX_DOMAIN_ID);
+	if (ret == -EOPNOTSUPP)
+		value = data->domain_id;
+	else if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%u\n", value);
 }
 
 static ssize_t show_instance_id(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
