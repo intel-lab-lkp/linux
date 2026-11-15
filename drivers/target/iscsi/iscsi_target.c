@@ -4504,8 +4504,8 @@ int iscsit_close_session(struct iscsit_session *sess, bool can_sleep)
 
 	/*
 	 * If any other processes are accessing this session pointer we must
-	 * wait until they have completed.  If we are in an interrupt (the
-	 * time2retain handler) and contain and active session usage count we
+	 * wait until they have completed.  If we are the Time2Retain work
+	 * (can_sleep is false) and contain and active session usage count we
 	 * restart the timer and exit.
 	 */
 	if (iscsit_check_session_usage_count(sess, can_sleep)) {
@@ -4534,6 +4534,13 @@ int iscsit_close_session(struct iscsit_session *sess, bool can_sleep)
 	kfree(sess->sess_ops);
 	sess->sess_ops = NULL;
 	spin_unlock_bh(&se_tpg->session_lock);
+
+	/*
+	 * Wait for a Time2Retain work that was cancelled after it started
+	 * running; can_sleep is false only when that work is the caller.
+	 */
+	if (can_sleep)
+		cancel_delayed_work_sync(&sess->time2retain_work);
 
 	kfree(sess);
 	return 0;
