@@ -252,7 +252,11 @@ static irqreturn_t xsl_fault_handler(int irq, void *data)
 			spa->xsl_fault.dsisr = dsisr;
 			spa->xsl_fault.pe_data = *pe_data;
 			schedule = true;
-			/* mm_users count released by bottom half */
+			/*
+			 * The bottom half drops the mm_users reference, or
+			 * release_xsl_irq() does when the work is still pending
+			 * and gets canceled during teardown.
+			 */
 	}
 	rcu_read_unlock();
 	if (schedule)
@@ -335,6 +339,8 @@ static void release_xsl_irq(struct ocxl_link *link)
 
 	if (spa->virq) {
 		free_irq(spa->virq, link);
+		if (cancel_work_sync(&spa->xsl_fault.fault_work))
+			mmput(spa->xsl_fault.pe_data.mm);
 		irq_dispose_mapping(spa->virq);
 	}
 	kfree(spa->irq_name);
