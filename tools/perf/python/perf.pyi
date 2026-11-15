@@ -353,6 +353,7 @@ class callchain_node:
     symbol: str
     dso: str
     sym_offset: Optional[int]
+    kernel: bool
 
 class callchain:
     """Sequence of callchain frames."""
