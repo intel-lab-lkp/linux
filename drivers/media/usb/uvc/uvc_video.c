@@ -1487,6 +1487,10 @@ static void uvc_video_decode_meta(struct uvc_streaming *stream,
 	if (has_scr)
 		len_std += 6;
 
+	/* A packet shorter than the header it declares is malformed. */
+	if (length < len_std)
+		return;
+
 	if (stream->meta.format == V4L2_META_FMT_UVC)
 		length = len_std;
 
