@@ -22,6 +22,7 @@ Linux驱动实现者的API指南
    :maxdepth: 2
 
    gpio/index
+   i3c/index
    io_ordering
    phy/index
 
@@ -54,7 +55,6 @@ Todolist:
 *   i2c
 *   ipmb
 *   ipmi
-*   i3c/index
 *   interconnect
 *   devfreq
 *   hsi
