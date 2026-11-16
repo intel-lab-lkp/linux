@@ -255,6 +255,12 @@ struct panthor_fw {
 	/** @iface: FW interfaces. */
 	struct panthor_fw_iface iface;
 
+	/** @suspend_size: Size of regular suspend buffer */
+	u32 suspend_size;
+
+	/** @protm_suspend_size: Size of protected suspend buffer size */
+	u32 protm_suspend_size;
+
 	/** @watchdog: Collection of fields relating to the FW watchdog. */
 	struct {
 		/** @ping_work: Delayed work used to ping the FW. */
@@ -547,6 +553,16 @@ panthor_fw_alloc_suspend_buf_mem(struct panthor_device *ptdev, size_t size)
 					DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC,
 					PANTHOR_VM_KERNEL_AUTO_VA,
 					"FW suspend buffer");
+}
+
+u32 panthor_fw_suspend_size(struct panthor_device *ptdev)
+{
+	return ptdev->fw->suspend_size;
+}
+
+u32 panthor_fw_protm_suspend_size(struct panthor_device *ptdev)
+{
+	return ptdev->fw->protm_suspend_size;
 }
 
 static u32 section_vm_map_flags(const struct panthor_fw_section *section)
@@ -983,6 +999,15 @@ static int panthor_init_csg_iface(struct panthor_device *ptdev,
 	if (!csg_iface->input || !csg_iface->output) {
 		drm_err(&ptdev->base, "Invalid group control interface input/output VA");
 		return -EINVAL;
+	}
+
+	if (!csg_idx) {
+		/* We make a copy of these sizes, as csg_iface can read these
+		 * as zero during full GPU reset, between FW sections being
+		 * reloaded and FW fully booted.
+		 */
+		ptdev->fw->suspend_size = csg_iface->control->suspend_size;
+		ptdev->fw->protm_suspend_size = csg_iface->control->protm_suspend_size;
 	}
 
 	if (csg_idx > 0) {
