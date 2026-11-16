@@ -158,6 +158,12 @@ How to run
 
 	$ sudo modprobe ksmbd.ko
 
+   - Optional module parameter ``use_unbound_wq`` (default ``0``) makes ksmbd
+     use an unbound workqueue instead of a per-CPU one for request
+     processing, e.g. when CPUs are isolated (``isolcpus=``, ``nohz_full=``).
+
+	$ sudo modprobe ksmbd use_unbound_wq=1
+
 5. Start ksmbd user space daemon
 
 	$ sudo ksmbd.mountd
