@@ -539,7 +539,6 @@ err_free:
 
 int vmw_kms_ldu_init_display(struct vmw_private *dev_priv)
 {
-	struct drm_device *dev = &dev_priv->drm;
 	int i, ret;
 	int num_display_units = (dev_priv->capabilities & SVGA_CAP_MULTIMON) ?
 					VMWGFX_NUM_DISPLAY_UNITS : 1;
@@ -566,8 +565,6 @@ int vmw_kms_ldu_init_display(struct vmw_private *dev_priv)
 	}
 
 	dev_priv->active_display_unit = vmw_du_legacy;
-
-	drm_mode_config_reset(dev);
 
 	return 0;
 
