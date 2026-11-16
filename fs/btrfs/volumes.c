@@ -1531,6 +1531,85 @@ error_bdev_put:
 	return device;
 }
 
+#ifdef CONFIG_BTRFS_ROOT_SCAN
+/*
+ * Return true if @disk is worth handing to btrfs_scan_one_device().
+ *
+ * A partition always is.  A whole disk only is when it carries no partition
+ * table: if it does, the first partition may well have a signature in the
+ * area btrfs reads from, and picking the disk up as a btrfs device would be
+ * wrong.
+ */
+static bool btrfs_can_scan_disk(struct gendisk *disk, struct block_device *bdev)
+{
+	struct block_device *part;
+	unsigned long idx;
+
+	if (!get_capacity(disk) || (disk->flags & GENHD_FL_HIDDEN))
+		return false;
+	if (bdev_is_partition(bdev))
+		return true;
+
+	rcu_read_lock();
+	xa_for_each_start(&disk->part_tbl, idx, part, 1) {
+		if (bdev_nr_sectors(part)) {
+			rcu_read_unlock();
+			return false;
+		}
+	}
+	rcu_read_unlock();
+
+	return true;
+}
+
+/*
+ * Register every block device that holds a btrfs superblock.
+ *
+ * This is the kernel side of the device scanner userspace normally drives with
+ * the BTRFS_IOC_SCAN_DEV ioctl.  It exists for the case where there is no
+ * userspace around to do it, e.g. a multi-device root filesystem mounted
+ * without an initrd.
+ *
+ * Devices are opened by their /dev name, which is what the rest of btrfs
+ * records in device->name.
+ */
+void btrfs_scan_all_devices(void)
+{
+	struct class_dev_iter iter;
+	struct device *dev;
+
+	lockdep_assert_held(&uuid_mutex);
+
+	/*
+	 * Every block device, not just whole disks: partitions are registered
+	 * with part_type rather than disk_type, and a btrfs filesystem usually
+	 * lives on one, so a type filter here would skip exactly the devices
+	 * we are looking for.  A disk that has partitions is filtered out by
+	 * btrfs_can_scan_disk() below, which can say why.
+	 */
+	class_dev_iter_init(&iter, &block_class, NULL, NULL);
+	while ((dev = class_dev_iter_next(&iter))) {
+		struct gendisk *disk = dev_to_disk(dev);
+		struct block_device *bdev = dev_to_bdev(dev);
+
+		if (btrfs_can_scan_disk(disk, bdev)) {
+			/* Longest is "/dev/" plus a BDEVNAME_SIZE name. */
+			char path[sizeof("/dev/") + BDEVNAME_SIZE];
+			struct btrfs_device *device;
+
+			snprintf(path, sizeof(path), "/dev/%s", dev_name(dev));
+
+			device = btrfs_scan_one_device(path, false);
+			if (IS_ERR(device))
+				btrfs_debug(NULL, "skipping %s: %ld\n", path,
+					    PTR_ERR(device));
+		}
+	}
+	class_dev_iter_exit(&iter);
+}
+
+#endif /* CONFIG_BTRFS_ROOT_SCAN */
+
 /*
  * Find the first pending extent intersecting a range.
  *
