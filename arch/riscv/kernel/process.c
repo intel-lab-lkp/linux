@@ -261,6 +261,15 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		p->thread.s[0] = (unsigned long)args->fn;
 		p->thread.s[1] = (unsigned long)args->fn_arg;
 		p->thread.ra = (unsigned long)ret_from_fork_kernel_asm;
+
+		/*
+		 * User workers (io_uring io-wq/SQPOLL, vhost) share the parent's mm
+		 * but never return to userspace. Don't inherit the parent's shadow
+		 * stack bookkeeping, otherwise shstk_release() on their exit would
+		 * vm_munmap() the parent's live shadow stack.
+		 */
+		set_shstk_base(p, 0, 0);
+		set_active_shstk(p, 0);
 	} else {
 		/* allocate new shadow stack if needed. In case of CLONE_VM we have to */
 		ssp = shstk_alloc_thread_stack(p, args);
