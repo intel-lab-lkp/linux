@@ -25330,6 +25330,7 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mkp/scsi.git
 F:	Documentation/target/
 F:	drivers/target/
 F:	include/target/
+F:	include/uapi/linux/target_core_uring.h
 
 SCTP PROTOCOL
 M:	Marcelo Ricardo Leitner <marcelo.leitner@gmail.com>
