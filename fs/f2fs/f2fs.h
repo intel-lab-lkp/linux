@@ -4804,6 +4804,7 @@ void f2fs_destroy_stats(struct f2fs_sb_info *sbi);
 void __init f2fs_create_root_stats(void);
 void f2fs_destroy_root_stats(void);
 void f2fs_update_sit_info(struct f2fs_sb_info *sbi);
+void update_cp_stats(struct f2fs_sb_info *sbi, struct cp_control *cpc);
 #else
 #define stat_inc_cp_call_count(sbi, foreground)		do { } while (0)
 #define stat_inc_cp_count(sbi)				do { } while (0)
