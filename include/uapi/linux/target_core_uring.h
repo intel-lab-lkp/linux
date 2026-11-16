@@ -3,14 +3,39 @@
 #define _UAPI_LINUX_TARGET_CORE_URING_H
 
 #include <linux/types.h>
+#include <linux/ioctl.h>
 
 /*
  * target_core_uring hands the block commands of a LIO device to a userspace
- * server.
+ * server. The server opens /dev/tcmurN to drive the device.
  */
 
 #define TCMUR_MAX_NR_QUEUES	512
 #define TCMUR_MAX_QUEUE_DEPTH	4096
+
+/**
+ * struct tcmur_dev_info - Geometry of a device
+ * @dev_size:		Size of the device in bytes
+ * @block_size:		Logical block size in bytes
+ * @max_io_size:	Largest amount of data in one command, in bytes
+ * @nr_queues:		Number of queues
+ * @queue_depth:	Number of tags per queue
+ * @reserved0:		Zero
+ * @features:		Zero for now
+ * @reserved1:		Zero
+ */
+struct tcmur_dev_info {
+	__u64	dev_size;
+	__u32	block_size;
+	__u32	max_io_size;
+	__u16	nr_queues;
+	__u16	queue_depth;
+	__u32	reserved0;
+	__u64	features;
+	__u64	reserved1[4];
+};
+
+#define TCMUR_GET_DEV_INFO	_IOR(0xBB, 0x00, struct tcmur_dev_info)
 
 enum tcmur_io_op {
 	TCMUR_OP_READ,

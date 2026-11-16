@@ -7,6 +7,9 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/module.h>
+#include <linux/cdev.h>
+#include <linux/device.h>
+#include <linux/idr.h>
 #include <linux/mm.h>
 #include <linux/parser.h>
 #include <linux/slab.h>
@@ -16,9 +19,13 @@
 #include <uapi/linux/target_core_uring.h>
 
 #define TCMUR_VERSION		"1.0"
+#define TCMUR_MINORS		(1U << MINORBITS)
 #define TCMUR_MAX_IO_SIZE	(4U << 20)
 #define TCMUR_DEF_QUEUE_DEPTH	128
 #define TCMUR_DEF_BLOCK_SIZE	512
+
+/* Set while the file is open, to allow one server at a time */
+#define TCMUR_DEV_OPEN		0
 
 struct tcmur_dev;
 
@@ -34,6 +41,10 @@ struct tcmur_queue {
 
 struct tcmur_dev {
 	struct se_device	se_dev;
+	struct device		cdev_dev;
+	struct cdev		cdev;
+	int			dev_id;
+	unsigned long		flags;
 
 	u64			dev_size;
 	u32			block_size;
@@ -41,6 +52,13 @@ struct tcmur_dev {
 	u16			queue_depth;
 
 	struct tcmur_queue	*queues;
+};
+
+static DEFINE_IDA(tcmur_ida);
+static dev_t tcmur_devt;
+
+static const struct class tcmur_class = {
+	.name = "tcm-uring",
 };
 
 static struct tcmur_dev *TCMUR_DEV(struct se_device *dev)
@@ -60,6 +78,56 @@ static size_t tcmur_desc_area_size(struct tcmur_dev *udev)
 {
 	return PAGE_ALIGN(udev->queue_depth * sizeof(struct tcmur_io_desc));
 }
+
+static long tcmur_ch_ioctl(struct file *filp, unsigned int cmd,
+			   unsigned long arg)
+{
+	struct tcmur_dev *udev = filp->private_data;
+	struct tcmur_dev_info info = {
+		.dev_size	= udev->dev_size,
+		.block_size	= udev->block_size,
+		.max_io_size	= TCMUR_MAX_IO_SIZE,
+		.nr_queues	= udev->nr_queues,
+		.queue_depth	= udev->queue_depth,
+	};
+
+	if (cmd != TCMUR_GET_DEV_INFO)
+		return -ENOTTY;
+
+	if (copy_to_user((void __user *)arg, &info, sizeof(info)))
+		return -EFAULT;
+	return 0;
+}
+
+static int tcmur_ch_open(struct inode *inode, struct file *filp)
+{
+	struct tcmur_dev *udev = container_of(inode->i_cdev, struct tcmur_dev,
+					      cdev);
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (test_and_set_bit(TCMUR_DEV_OPEN, &udev->flags))
+		return -EBUSY;
+
+	filp->private_data = udev;
+	return 0;
+}
+
+static int tcmur_ch_release(struct inode *inode, struct file *filp)
+{
+	struct tcmur_dev *udev = filp->private_data;
+
+	clear_bit(TCMUR_DEV_OPEN, &udev->flags);
+	return 0;
+}
+
+static const struct file_operations tcmur_ch_fops = {
+	.owner		= THIS_MODULE,
+	.open		= tcmur_ch_open,
+	.release	= tcmur_ch_release,
+	.unlocked_ioctl	= tcmur_ch_ioctl,
+	.compat_ioctl	= compat_ptr_ioctl,
+};
 
 static void tcmur_free_queues(struct tcmur_dev *udev)
 {
@@ -104,6 +172,16 @@ static void tcmur_dev_call_rcu(struct rcu_head *p)
 	kfree(TCMUR_DEV(dev));
 }
 
+static void tcmur_cdev_release(struct device *dev)
+{
+	struct tcmur_dev *udev = container_of(dev, struct tcmur_dev, cdev_dev);
+
+	tcmur_free_queues(udev);
+	if (udev->dev_id >= 0)
+		ida_free(&tcmur_ida, udev->dev_id);
+	call_rcu(&udev->se_dev.rcu_head, tcmur_dev_call_rcu);
+}
+
 static int tcmur_attach_hba(struct se_hba *hba, u32 host_id)
 {
 	return 0;
@@ -122,9 +200,14 @@ static struct se_device *tcmur_alloc_device(struct se_hba *hba,
 	if (!udev)
 		return NULL;
 
+	udev->dev_id = -1;
 	udev->nr_queues = 1;
 	udev->queue_depth = TCMUR_DEF_QUEUE_DEPTH;
 	udev->block_size = TCMUR_DEF_BLOCK_SIZE;
+
+	device_initialize(&udev->cdev_dev);
+	udev->cdev_dev.class = &tcmur_class;
+	udev->cdev_dev.release = tcmur_cdev_release;
 
 	return &udev->se_dev;
 }
@@ -143,24 +226,47 @@ static int tcmur_configure_device(struct se_device *dev)
 	if (ret)
 		return ret;
 
+	ret = ida_alloc_max(&tcmur_ida, TCMUR_MINORS - 1, GFP_KERNEL);
+	if (ret < 0)
+		goto free_queues;
+	udev->dev_id = ret;
+
 	dev->dev_attrib.hw_block_size = udev->block_size;
 	dev->dev_attrib.hw_max_sectors = TCMUR_MAX_IO_SIZE / udev->block_size;
 	dev->dev_attrib.hw_queue_depth = udev->nr_queues * udev->queue_depth;
 	dev->dev_attrib.is_nonrot = 1;
 
+	udev->cdev_dev.devt = MKDEV(MAJOR(tcmur_devt), udev->dev_id);
+	ret = dev_set_name(&udev->cdev_dev, "tcmur%d", udev->dev_id);
+	if (ret)
+		goto free_id;
+
+	cdev_init(&udev->cdev, &tcmur_ch_fops);
+	udev->cdev.owner = THIS_MODULE;
+	ret = cdev_device_add(&udev->cdev, &udev->cdev_dev);
+	if (ret)
+		goto free_id;
+
 	return 0;
+
+free_id:
+	ida_free(&tcmur_ida, udev->dev_id);
+	udev->dev_id = -1;
+free_queues:
+	tcmur_free_queues(udev);
+	return ret;
 }
 
 static void tcmur_destroy_device(struct se_device *dev)
 {
 	struct tcmur_dev *udev = TCMUR_DEV(dev);
 
-	tcmur_free_queues(udev);
+	cdev_device_del(&udev->cdev, &udev->cdev_dev);
 }
 
 static void tcmur_free_device(struct se_device *dev)
 {
-	call_rcu(&dev->rcu_head, tcmur_dev_call_rcu);
+	put_device(&TCMUR_DEV(dev)->cdev_dev);
 }
 
 enum {
@@ -239,6 +345,8 @@ static ssize_t tcmur_show_configfs_dev_params(struct se_device *dev, char *b)
 	struct tcmur_dev *udev = TCMUR_DEV(dev);
 	ssize_t bl = 0;
 
+	if (udev->dev_id >= 0)
+		bl += sprintf(b + bl, "Device: /dev/tcmur%d ", udev->dev_id);
 	bl += sprintf(b + bl, "Size: %llu Block size: %u", udev->dev_size,
 		      udev->block_size);
 	bl += sprintf(b + bl, " Queues: %u Queue depth: %u", udev->nr_queues,
@@ -284,13 +392,35 @@ static const struct target_backend_ops tcmur_ops = {
 
 static int __init tcmur_module_init(void)
 {
-	return transport_backend_register(&tcmur_ops);
+	int ret;
+
+	ret = alloc_chrdev_region(&tcmur_devt, 0, TCMUR_MINORS, "tcm-uring");
+	if (ret)
+		return ret;
+
+	ret = class_register(&tcmur_class);
+	if (ret)
+		goto unregister_chrdev;
+
+	ret = transport_backend_register(&tcmur_ops);
+	if (ret)
+		goto unregister_class;
+
+	return 0;
+
+unregister_class:
+	class_unregister(&tcmur_class);
+unregister_chrdev:
+	unregister_chrdev_region(tcmur_devt, TCMUR_MINORS);
+	return ret;
 }
 
 static void __exit tcmur_module_exit(void)
 {
 	target_backend_unregister(&tcmur_ops);
-	/* Wait for the devices that tcmur_free_device() frees with RCU */
+	class_unregister(&tcmur_class);
+	unregister_chrdev_region(tcmur_devt, TCMUR_MINORS);
+	/* Wait for the devices that tcmur_cdev_release() frees with RCU */
 	rcu_barrier();
 }
 
