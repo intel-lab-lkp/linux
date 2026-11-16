@@ -1383,7 +1383,10 @@ static void free_ctx(struct rcu_head *head)
 
 static void put_ctx(struct perf_event_context *ctx)
 {
+	/* The non-final path accesses ctx after dropping its reference. */
+	rcu_read_lock();
 	if (refcount_dec_and_test(&ctx->refcount)) {
+		rcu_read_unlock();
 		if (ctx->parent_ctx)
 			put_ctx(ctx->parent_ctx);
 		if (ctx->task && ctx->task != TASK_TOMBSTONE)
@@ -1391,8 +1394,9 @@ static void put_ctx(struct perf_event_context *ctx)
 		call_rcu(&ctx->rcu_head, free_ctx);
 	} else {
 		smp_mb__after_atomic(); /* pairs with wait_var_event() */
-		if (ctx->task == TASK_TOMBSTONE)
+		if (READ_ONCE(ctx->task) == TASK_TOMBSTONE)
 			wake_up_var(&ctx->refcount);
+		rcu_read_unlock();
 	}
 }
 
