@@ -4096,6 +4096,9 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
 			if (!ret)
 				set_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE,
 					&ab->dev_flags);
+			else
+				set_bit(ATH12K_FLAG_QMI_FAIL,
+					&ab->dev_flags);
 
 			break;
 		case ATH12K_QMI_EVENT_HOST_CAP:

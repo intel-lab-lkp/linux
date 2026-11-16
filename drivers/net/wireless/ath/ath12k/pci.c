@@ -1722,7 +1722,9 @@ static void ath12k_pci_remove(struct pci_dev *pdev)
 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
 
 	if (test_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags)) {
-		ath12k_pci_power_down(ab, false);
+		if (test_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state))
+			ath12k_mhi_stop(ab_pci, false);
+		ath12k_pci_sw_reset(ab_pci->ab, false);
 		goto qmi_fail;
 	}
 
