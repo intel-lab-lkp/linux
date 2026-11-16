@@ -1368,10 +1368,12 @@ static int ngene_start(struct ngene *dev)
 
 	stat = ngene_i2c_init(dev, 1);
 	if (stat < 0)
-		goto fail;
+		goto fail_i2c;
 
 	return 0;
 
+fail_i2c:
+	i2c_del_adapter(&dev->channel[0].i2c_adapter);
 fail:
 	ngwritel(0, NGENE_INT_ENABLE);
 	free_irq(dev->pci_dev->irq, dev);
