@@ -453,6 +453,25 @@ static dev_t __init parse_root_device(char *root_device_name)
 		return Root_NFS;
 	if (strcmp(root_device_name, "/dev/cifs") == 0)
 		return Root_CIFS;
+
+	/*
+	 * A filesystem UUID or label is in the superblock, not in the
+	 * partition table, so it is the filesystem that has to recognise it.
+	 * Try that before early_lookup_bdev(), which would take "UUID=..." for
+	 * a device name and fail.
+	 */
+	if (!strncmp(root_device_name, "UUID=", 5)) {
+		dev = find_dev_by_fs_spec("UUID", root_device_name + 5);
+		if (dev)
+			return dev;
+		return 0;
+	}
+	if (!strncmp(root_device_name, "LABEL=", 6)) {
+		dev = find_dev_by_fs_spec("LABEL", root_device_name + 6);
+		if (dev)
+			return dev;
+		return 0;
+	}
 	if (strcmp(root_device_name, "/dev/ram") == 0)
 		return Root_RAM0;
 

@@ -240,6 +240,43 @@ int __init list_bdev_fs_names(char *buf, size_t size)
 	return count;
 }
 
+/**
+ * find_dev_by_fs_spec - find the block device holding a filesystem by UUID or label
+ * @key: what @value is, "UUID" or "LABEL"
+ * @value: the filesystem UUID, or its label
+ *
+ * A filesystem UUID and label live in the superblock rather than in the
+ * partition metadata, so unlike PARTUUID= and PARTLABEL= they cannot be
+ * resolved from the partition table: the filesystem that knows them has to be
+ * asked.  Offer the value to each registered filesystem until one claims it.
+ *
+ * Return the dev_t found, or 0 if no filesystem recognised it.
+ */
+dev_t find_dev_by_fs_spec(const char *key, const char *value)
+{
+	struct file_system_type *p;
+	dev_t dev = 0;
+
+	guard(rcu)();
+	hlist_for_each_entry_rcu(p, &file_systems, list) {
+		if (!(p->fs_flags & FS_REQUIRES_DEV) || !p->find_by_spec)
+			continue;
+		/*
+		 * The lookup reads devices and so may sleep; hold a module
+		 * reference for as long as we use p, as the comment on
+		 * file_systems above describes.
+		 */
+		if (!try_module_get(p->owner))
+			continue;
+		if (p->find_by_spec(key, value, &dev) && dev)
+			break;
+		module_put(p->owner);
+	}
+
+	return dev;
+}
+EXPORT_SYMBOL_GPL(find_dev_by_fs_spec);
+
 #ifdef CONFIG_PROC_FS
 static void invalidate_filesystems_string(void)
 {

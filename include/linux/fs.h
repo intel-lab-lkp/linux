@@ -2305,6 +2305,15 @@ struct file_system_type {
 #define FS_DISALLOW_NOTIFY	2048	/* No fsnotify marks on its objects */
 #define FS_RENAME_DOES_D_MOVE	32768	/* FS will handle d_move() during rename() internally. */
 	int (*init_fs_context)(struct fs_context *);
+	/*
+	 * Look for the block device holding the filesystem that @key
+	 * identifies as @value, for "root=UUID=" and "root=LABEL=".  Both live
+	 * in the superblock rather than in the partition metadata, so unlike
+	 * PARTUUID= and PARTLABEL= it is the filesystem that has to recognise
+	 * them.  @key is "UUID" or "LABEL".  Set *dev and return 0 on a
+	 * match, or return an error if there is none.
+	 */
+	int (*find_by_spec)(const char *key, const char *value, dev_t *dev);
 	const struct fs_parameter_spec *parameters;
 	void (*kill_sb) (struct super_block *);
 	struct module *owner;
@@ -3576,6 +3585,7 @@ ssize_t simple_attr_write_signed(struct file *file, const char __user *buf,
 				 size_t len, loff_t *ppos);
 
 int __init list_bdev_fs_names(char *buf, size_t size);
+dev_t find_dev_by_fs_spec(const char *key, const char *value);
 
 #define __FMODE_EXEC		((__force int) FMODE_EXEC)
 
