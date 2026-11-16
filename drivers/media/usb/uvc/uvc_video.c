@@ -641,7 +641,7 @@ uvc_video_clock_decode(struct uvc_streaming *stream, struct uvc_buffer *buf,
 	 * clock sample from many and the clock recovery algorithm wouldn't
 	 * suffer from this condition.
 	 */
-	if (buf && buf->bytesused == 0 && len == header_size &&
+	if (buf && buf->bytesused == 0 && len == data[0] &&
 	    sample.dev_stc == 0 && sample.dev_sof == 0)
 		return;
 
