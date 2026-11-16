@@ -8821,8 +8821,8 @@ static void ufshcd_update_rtc(struct ufs_hba *hba)
 	if (ufshcd_rpm_get_if_active(hba) <= 0)
 		return;
 
-	err = ufshcd_query_attr(hba, UPIU_QUERY_OPCODE_WRITE_ATTR, QUERY_ATTR_IDN_SECONDS_PASSED,
-				0, 0, &val);
+	err = ufshcd_query_attr_retry(hba, UPIU_QUERY_OPCODE_WRITE_ATTR,
+				     QUERY_ATTR_IDN_SECONDS_PASSED, 0, 0, &val);
 	ufshcd_rpm_put(hba);
 
 	if (err)
