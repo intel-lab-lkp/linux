@@ -292,14 +292,24 @@ static int uprobe_init_insn(struct arch_uprobe *auprobe, struct insn *insn)
 	else
 		good_insns = good_insns_32;
 
-	if (test_bit(OPCODE1(insn), (unsigned long *)good_insns))
-		return 0;
-
-	if (insn->opcode.nbytes == 2) {
+	switch (insn->opcode.nbytes) {
+	case 1:
+		if (test_bit(OPCODE1(insn), (unsigned long *)good_insns))
+			return 0;
+		break;
+	case 2:
 		if (test_bit(OPCODE2(insn), (unsigned long *)good_2byte_insns))
 			return 0;
+		break;
+	case 3:
+		/*
+		 * As of today, allow three-byte opcodes, although
+		 * one day  we should investigate which instructions may
+		 * not be  compatible with XOL and reject specific
+		 * problematic encodings.
+		 */
+		return 0;
 	}
-
 	return -ENOTSUPP;
 }
 
