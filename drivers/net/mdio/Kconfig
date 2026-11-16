@@ -289,5 +289,17 @@ config MDIO_BUS_MUX_MMIOREG
 
 	  Currently, only 8/16/32 bits registers are supported.
 
+config MDIO_BUS_DEMUX
+	tristate "MDIO bus demultiplexer"
+	depends on OF_MDIO
+	select MULTIPLEXER
+	help
+	  This driver provides child MDIO buses backed by separate parent
+	  MDIO buses. A shared mux control selects which parent bus is
+	  connected to the physical MDIO lines for each transaction.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mdio-demux.
+
 endmenu
 endmenu
