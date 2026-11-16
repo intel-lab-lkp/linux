@@ -106,7 +106,7 @@ unsafe impl super::AtomicType for isize {
     type Repr = isize_atomic_repr;
 }
 
-// SAFETY: The wrapping add result of two `isize_atomic_repr`s is a valid `usize`.
+// SAFETY: The wrapping add result of two `isize_atomic_repr`s is a valid `isize`.
 unsafe impl super::AtomicAdd<isize> for isize {
     fn rhs_into_delta(rhs: isize) -> isize_atomic_repr {
         rhs as isize_atomic_repr
