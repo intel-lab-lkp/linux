@@ -4,6 +4,8 @@
  * policies)
  */
 
+#include <linux/syscore_ops.h>
+
 #include "sched.h"
 #include "pelt.h"
 
@@ -2088,6 +2090,17 @@ static void push_rt_tasks(struct rq *rq)
 #ifdef HAVE_RT_PUSH_IPI
 
 /*
+ * The shutdown paths stop secondary CPUs without hotplug teardown, leaving
+ * their RT overload bits in rto_mask. An rto push relay can then select a
+ * stopped CPU and queue irq_work to it.
+ *
+ * Serialize the final stopped check and the queue operation with the syscore
+ * shutdown hook, so no new work can be queued after the hook returns.
+ */
+static bool rto_push_stopped;
+static DEFINE_RAW_SPINLOCK(rto_push_queue_lock);
+
+/*
  * When a high priority task schedules out from a CPU and a lower priority
  * task is scheduled in, a check is made to see if there's any RT tasks
  * on other CPUs that are waiting to run because a higher priority RT task
@@ -2133,6 +2146,12 @@ static int rto_next_cpu(struct root_domain *rd)
 	int this_cpu = smp_processor_id();
 	int next;
 	int cpu;
+
+	/* Shutdown has disabled rto push queueing. */
+	if (unlikely(READ_ONCE(rto_push_stopped))) {
+		rd->rto_cpu = -1;
+		return -1;
+	}
 
 	/*
 	 * When starting the IPI RT pushing, the rto_cpu is set to -1,
@@ -2190,6 +2209,24 @@ static inline void rto_start_unlock(atomic_t *v)
 	atomic_set_release(v, 0);
 }
 
+/*
+ * Return false if the caller must drop the reference held by the push chain.
+ */
+static bool rto_push_queue(struct root_domain *rd, int cpu)
+{
+	unsigned long flags;
+	bool allowed = false;
+
+	raw_spin_lock_irqsave(&rto_push_queue_lock, flags);
+	if (likely(!READ_ONCE(rto_push_stopped))) {
+		irq_work_queue_on(&rd->rto_push_work, cpu);
+		allowed = true;
+	}
+	raw_spin_unlock_irqrestore(&rto_push_queue_lock, flags);
+
+	return allowed;
+}
+
 static void tell_cpu_to_push(struct rq *rq)
 {
 	int cpu = -1;
@@ -2219,7 +2256,8 @@ static void tell_cpu_to_push(struct rq *rq)
 	if (cpu >= 0) {
 		/* Make sure the rd does not get freed while pushing */
 		sched_get_rd(rq->rd);
-		irq_work_queue_on(&rq->rd->rto_push_work, cpu);
+		if (!rto_push_queue(rq->rd, cpu))
+			sched_put_rd(rq->rd);
 	}
 }
 
@@ -2257,8 +2295,38 @@ void rto_push_irq_work_func(struct irq_work *work)
 	}
 
 	/* Try the next RT overloaded CPU */
-	irq_work_queue_on(&rd->rto_push_work, cpu);
+	if (!rto_push_queue(rd, cpu))
+		sched_put_rd(rd);
 }
+
+/*
+ * Called with all CPUs still running, before machine_*() stops them. A sender
+ * either completes queueing before this hook returns, or observes the stopped
+ * state and drops its chain reference without queueing.
+ */
+static void rto_push_shutdown(void *data)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&rto_push_queue_lock, flags);
+	WRITE_ONCE(rto_push_stopped, true);
+	raw_spin_unlock_irqrestore(&rto_push_queue_lock, flags);
+}
+
+static const struct syscore_ops rto_push_syscore_ops = {
+	.shutdown = rto_push_shutdown,
+};
+
+static struct syscore rto_push_syscore = {
+	.ops = &rto_push_syscore_ops,
+};
+
+static int __init rto_push_syscore_init(void)
+{
+	register_syscore(&rto_push_syscore);
+	return 0;
+}
+device_initcall(rto_push_syscore_init);
 #endif /* HAVE_RT_PUSH_IPI */
 
 static void pull_rt_task(struct rq *this_rq)
