@@ -3,6 +3,8 @@
 #ifndef __LINUX_INITRD_H
 #define __LINUX_INITRD_H
 
+#include <linux/types.h>
+
 /* starting block # of image */
 extern int rd_image_start;
 
@@ -19,9 +21,14 @@ extern void free_initrd_mem(unsigned long, unsigned long);
 #ifdef CONFIG_BLK_DEV_INITRD
 extern void __init reserve_initrd_mem(void);
 extern void wait_for_initramfs(void);
+extern bool initrd_phys_range(phys_addr_t *start, phys_addr_t *end);
 #else
 static inline void __init reserve_initrd_mem(void) {}
 static inline void wait_for_initramfs(void) {}
+static inline bool initrd_phys_range(phys_addr_t *start, phys_addr_t *end)
+{
+	return false;
+}
 #endif
 
 extern phys_addr_t phys_initrd_start;

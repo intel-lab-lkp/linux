@@ -768,6 +768,34 @@ static void __init do_populate_rootfs(void *unused, async_cookie_t cookie)
 	init_flush_fput();
 }
 
+/**
+ * initrd_phys_range() - physical address range occupied by the initrd
+ * @start: output, first byte of the initrd
+ * @end: output, one past the last byte of the initrd
+ *
+ * Return: %false if there is no initrd (never had one, or it has already
+ * been freed), %true otherwise.
+ *
+ * Used by drivers whose memory is described elsewhere (e.g. a ramoops area
+ * coming from the device tree): such a description only exists in the kernel,
+ * so the boot loader that placed the initrd could not have avoided it, and
+ * the initrd may end up inside that memory.
+ *
+ * The range is only reported for as long as the initrd exists.  This function
+ * must not be marked __init: a modular caller may still ask long after the
+ * initmem has been freed.
+ */
+bool initrd_phys_range(phys_addr_t *start, phys_addr_t *end)
+{
+	if (!initrd_start || initrd_end <= initrd_start)
+		return false;
+
+	*start = __pa(initrd_start);
+	*end = __pa(initrd_end);
+	return true;
+}
+EXPORT_SYMBOL_GPL(initrd_phys_range);
+
 static ASYNC_DOMAIN_EXCLUSIVE(initramfs_domain);
 static async_cookie_t initramfs_cookie;
 
