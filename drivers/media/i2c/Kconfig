@@ -158,6 +158,16 @@ config VIDEO_IMX111
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx111.
 
+config VIDEO_IMX175
+	tristate "Sony IMX175 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX175 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx175.
+
 config VIDEO_IMX208
 	tristate "Sony IMX208 sensor support"
 	help
