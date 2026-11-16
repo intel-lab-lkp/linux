@@ -3211,6 +3211,13 @@ Kernel parameters
 			If the value is 0 (the default), KVM will pick a period based
 			on the ratio, such that a page is zapped after 1 hour on average.
 
+	kvm.per_vm_debugfs=
+			[KVM] Create a debugfs directory for each VM and vCPU,
+			containing per-VM stats and architecture specific
+			debug files.  Global stats in debugfs and binary stats
+			are not affected.
+			Default is Y (on).
+
 	kvm-{amd,intel}.enable_mediated_pmu=[KVM,AMD,INTEL]
 			If enabled, KVM will provide a mediated virtual PMU,
 			instead of the default perf-based virtual PMU (if
