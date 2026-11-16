@@ -382,9 +382,11 @@ nf_queue_hook_entry(const struct nf_hook_entries *hooks,
 }
 
 /* caller must hold rcu read-side lock */
-static void nf_reinject(struct nf_queue_entry *entry, unsigned int verdict)
+static void nf_reinject(struct nf_queue_entry *entry,
+			const struct nf_hook_entries *hook_entries,
+			const struct nf_hook_ops *hook,
+			unsigned int verdict)
 {
-	const struct nf_hook_entries *hook_entries;
 	const struct nf_hook_entry *hook_entry;
 	struct sk_buff *skb = entry->skb;
 	bool old_in_nf_duplicate;
@@ -399,13 +401,6 @@ static void nf_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 	old_in_nf_duplicate = current->in_nf_duplicate;
 
 	current->in_nf_duplicate = entry->in_nf_duplicate;
-
-	hook_entries = nf_queue_hook_entries(entry);
-	if (!hook_entries) {
-		kfree_skb_reason(skb, SKB_DROP_REASON_NETFILTER_DROP);
-		nf_queue_entry_free(entry);
-		goto out;
-	}
 
 	hook_entry = nf_queue_hook_entry(hook_entries, entry);
 	if (!hook_entry) {
@@ -515,7 +510,10 @@ static bool nf_bridge_ports_valid(const struct nf_queue_entry *entry)
 	return true;
 }
 
-static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
+static void __nfqnl_reinject(struct nf_queue_entry *entry,
+			     const struct nf_hook_entries *hook_entries,
+			     const struct nf_hook_ops *hook,
+			     unsigned int verdict)
 {
 	const struct nf_ct_hook *ct_hook;
 
@@ -562,8 +560,32 @@ static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 		if (nf_ct_drop_unconfirmed(entry, NULL))
 			verdict = NF_DROP;
 	}
+	nf_reinject(entry, hook_entries, hook, verdict);
+}
 
-	nf_reinject(entry, verdict);
+static void nfqnl_reinject(struct nf_queue_entry *entry,
+			   unsigned int verdict)
+{
+	const struct nf_hook_entries *hook_entries = nf_queue_hook_entries(entry);
+	struct nf_hook_ops **hooks, *hook;
+	unsigned int i;
+
+	if (!hook_entries)
+		goto drop;
+
+	hooks = nf_hook_entries_get_hook_ops(hook_entries);
+
+	i = entry->hook_index;
+	if (i >= hook_entries->num_hook_entries)
+		goto drop;
+
+	hook = READ_ONCE(hooks[i]);
+
+	__nfqnl_reinject(entry, hook_entries, hook, verdict);
+	return;
+drop:
+	kfree_skb_reason(entry->skb, SKB_DROP_REASON_NETFILTER_DROP);
+	nf_queue_entry_free(entry);
 }
 
 static void
@@ -1866,14 +1888,16 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 {
 	struct nfnl_queue_net *q = nfnl_queue_pernet(info->net);
 	u_int16_t queue_num = ntohs(info->nfmsg->res_id);
+	const struct nf_hook_entries *hook_entries;
 	const struct nfnl_ct_hook *nfnl_ct;
 	struct nfqnl_msg_verdict_hdr *vhdr;
+	struct nf_hook_ops **hooks, *hook;
 	enum ip_conntrack_info ctinfo;
 	struct nfqnl_instance *queue;
 	struct nf_queue_entry *entry;
 	struct nf_conn *ct = NULL;
 	unsigned int verdict;
-	int err;
+	int err, i;
 
 	queue = verdict_instance_lookup(q, queue_num,
 					NETLINK_CB(skb).portid);
@@ -1889,6 +1913,23 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 	entry = find_dequeue_entry(queue, ntohl(vhdr->id));
 	if (entry == NULL)
 		return -ENOENT;
+
+	hook_entries = nf_queue_hook_entries(entry);
+	if (!hook_entries) {
+		kfree_skb_reason(entry->skb, SKB_DROP_REASON_NETFILTER_DROP);
+		nf_queue_entry_free(entry);
+		return -ENOENT;
+	}
+
+	hooks = nf_hook_entries_get_hook_ops(hook_entries);
+
+	i = entry->hook_index;
+	if (i >= hook_entries->num_hook_entries) {
+		kfree_skb_reason(entry->skb, SKB_DROP_REASON_NETFILTER_DROP);
+		nf_queue_entry_free(entry);
+		return -ENOENT;
+	}
+	hook = READ_ONCE(hooks[i]);
 
 	/* rcu lock already held from nfnl->call_rcu. */
 	nfnl_ct = rcu_dereference(nfnl_ct_hook);
@@ -1924,7 +1965,8 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 	if (nfqa[NFQA_PRIORITY])
 		entry->skb->priority = ntohl(nla_get_be32(nfqa[NFQA_PRIORITY]));
 
-	nfqnl_reinject(entry, verdict);
+	__nfqnl_reinject(entry, hook_entries, hook, verdict);
+
 	return 0;
 }
 
