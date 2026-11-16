@@ -30,9 +30,9 @@
 
 int root_mountflags = MS_RDONLY | MS_SILENT;
 static char __initdata saved_root_name[64];
-static int root_wait;
 
 dev_t ROOT_DEV;
+int root_wait;
 
 static int __init readonly(char *str)
 {
@@ -372,9 +372,25 @@ static void __init mount_block_root(char *root_device_name)
 		pr_emerg("Failed to create /dev/root: %d\n", err);
 	mount_root_generic("/dev/root", root_device_name, root_mountflags);
 }
+
+/*
+ * Was the filesystem on @dev mounted as the root filesystem?  mount_root()
+ * above is the only thing that mounts from /dev/root, and that name is given
+ * to the root mount alone, so a filesystem being handed that device is being
+ * asked to be the root filesystem.
+ */
+bool is_root_dev(dev_t dev)
+{
+	return dev && dev == ROOT_DEV;
+}
 #else
 static inline void mount_block_root(char *root_device_name)
 {
+}
+
+static inline bool is_root_dev(dev_t dev)
+{
+	return false;
 }
 #endif /* CONFIG_BLOCK */
 
