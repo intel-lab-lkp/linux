@@ -24,3 +24,7 @@ config ACPI_APMT
 
 config ACPI_MPAM
 	bool
+
+config ACPI_PMU
+	depends on ACPI
+	def_bool y
