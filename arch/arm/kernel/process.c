@@ -379,6 +379,14 @@ static unsigned long sigpage_addr(const struct mm_struct *mm,
 static struct page *signal_page;
 extern struct page *get_signal_page(void);
 
+static int __init signal_page_init(void)
+{
+	signal_page = get_signal_page();
+
+	return signal_page ? 0 : -ENOMEM;
+}
+arch_initcall(signal_page_init);
+
 static int sigpage_mremap(const struct vm_special_mapping *sm,
 		struct vm_area_struct *new_vma)
 {
@@ -401,8 +409,6 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	unsigned long hint;
 	int ret = 0;
 
-	if (!signal_page)
-		signal_page = get_signal_page();
 	if (!signal_page)
 		return -ENOMEM;
 

@@ -648,7 +648,7 @@ do_work_pending(struct pt_regs *regs, unsigned int thread_flags, int syscall)
 	return 0;
 }
 
-struct page *get_signal_page(void)
+struct page * __init get_signal_page(void)
 {
 	unsigned long ptr;
 	unsigned offset;
