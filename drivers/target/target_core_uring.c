@@ -237,7 +237,8 @@ static sense_reason_t tcmur_submit(struct se_cmd *se_cmd, u32 op, u64 offset,
 	tcmd->desc.op = op;
 	tcmd->desc.offset = offset;
 	tcmd->desc.len = len;
-	tcmd->desc.data_len = se_cmd->data_length;
+	if (sgl)
+		tcmd->desc.data_len = se_cmd->data_length;
 	if (op == TCMUR_OP_WRITE && (se_cmd->se_cmd_flags & SCF_FUA))
 		tcmd->desc.flags |= TCMUR_IO_F_FUA;
 
@@ -255,6 +256,16 @@ static sense_reason_t tcmur_execute_rw(struct se_cmd *se_cmd,
 							     TCMUR_OP_WRITE,
 			    se_cmd->t_task_lba * block_size,
 			    se_cmd->data_length, sgl, sgl_nents);
+}
+
+static sense_reason_t tcmur_execute_sync_cache(struct se_cmd *se_cmd)
+{
+	u32 block_size = se_cmd->se_dev->dev_attrib.block_size;
+
+	/* Pass a zero length to flush up to the end of the device */
+	return tcmur_submit(se_cmd, TCMUR_OP_FLUSH,
+			    se_cmd->t_task_lba * block_size,
+			    se_cmd->data_length, NULL, 0);
 }
 
 static void tcmur_tmr_notify(struct se_device *dev, enum tcm_tmreq_table tmf,
@@ -929,6 +940,7 @@ static sector_t tcmur_get_blocks(struct se_device *dev)
 
 static struct exec_cmd_ops tcmur_exec_cmd_ops = {
 	.execute_rw		= tcmur_execute_rw,
+	.execute_sync_cache	= tcmur_execute_sync_cache,
 };
 
 static sense_reason_t tcmur_parse_cdb(struct se_cmd *se_cmd)

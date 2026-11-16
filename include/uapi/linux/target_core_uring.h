@@ -67,6 +67,7 @@ struct tcmur_io_cmd {
 enum tcmur_io_op {
 	TCMUR_OP_READ,
 	TCMUR_OP_WRITE,
+	TCMUR_OP_FLUSH,
 };
 
 /* Put the write on stable storage before completing it */
