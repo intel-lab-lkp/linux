@@ -480,6 +480,20 @@ void __init prepare_namespace(void)
 
 	if (root_wait)
 		wait_for_root(saved_root_name);
+
+	/*
+	 * Mount devtmpfs before the root filesystem, so that the filesystem
+	 * mounting it can look devices up by path.  A multi-device btrfs root
+	 * needs this: it has to open its other devices to assemble the
+	 * filesystem, and there is no userspace around to create the nodes.
+	 *
+	 * This one is on the initial root and goes away with it below; the
+	 * mount after mount_root() is the one that sticks around.  Only the
+	 * btrfs root device scan needs it.
+	 */
+	if (IS_ENABLED(CONFIG_BTRFS_ROOT_SCAN))
+		devtmpfs_mount();
+
 	mount_root(saved_root_name);
 	devtmpfs_mount();
 
