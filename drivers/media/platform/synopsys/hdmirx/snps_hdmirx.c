@@ -144,7 +144,8 @@ struct snps_hdmirx_dev {
 	struct mutex phy_rw_lock; /* to protect phy r/w configuration */
 	struct mutex stream_lock; /* to lock video stream capture */
 	struct mutex work_lock; /* to lock the critical section of hotplug event */
-	struct reset_control_bulk_data resets[HDMIRX_NUM_RST];
+	/* devres may release these after the driver data is freed */
+	struct reset_control_bulk_data *resets;
 	struct clk_bulk_data *clks;
 	struct regmap *grf;
 	struct regmap *vo1_grf;
@@ -2295,6 +2296,12 @@ static int hdmirx_parse_dt(struct snps_hdmirx_dev *hdmirx_dev)
 			break;
 		}
 	}
+
+	hdmirx_dev->resets = devm_kcalloc(dev, HDMIRX_NUM_RST,
+					  sizeof(*hdmirx_dev->resets),
+					  GFP_KERNEL);
+	if (!hdmirx_dev->resets)
+		return -ENOMEM;
 
 	hdmirx_dev->resets[HDMIRX_RST_A].id = "axi";
 	hdmirx_dev->resets[HDMIRX_RST_P].id = "apb";
