@@ -7,6 +7,7 @@
  */
 
 #include <linux/container_of.h>
+#include <linux/cpumask.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/export.h>
@@ -21,6 +22,7 @@
 #include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
+#include <linux/xarray.h>
 
 #include "base.h"
 
@@ -31,6 +33,7 @@ struct swnode {
 	int id;
 	/* Device the managed node's lifetime is tied to. */
 	struct device *owner;
+	struct xarray irq_affinity;
 
 	/* hierarchy */
 	struct ida child_ids;
@@ -756,6 +759,13 @@ static int software_node_add_links(struct fwnode_handle *fwnode)
 	return 0;
 }
 
+static const struct cpumask *
+software_node_irq_get_affinity(const struct fwnode_handle *fwnode,
+			       unsigned int index)
+{
+	return xa_load(&to_swnode(fwnode)->irq_affinity, index);
+}
+
 static const struct fwnode_operations software_node_ops = {
 	.get = software_node_get,
 	.put = software_node_put,
@@ -774,6 +784,7 @@ static const struct fwnode_operations software_node_ops = {
 	.graph_get_port_parent = software_node_graph_get_port_parent,
 	.graph_parse_endpoint = software_node_graph_parse_endpoint,
 	.add_links = software_node_add_links,
+	.irq_get_affinity = software_node_irq_get_affinity,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -844,6 +855,8 @@ static void software_node_free(const struct software_node *node)
 static void software_node_release(struct kobject *kobj)
 {
 	struct swnode *swnode = kobj_to_swnode(kobj);
+	struct cpumask *affinity;
+	unsigned long index;
 
 	fwnode_links_purge(&swnode->fwnode);
 
@@ -857,6 +870,9 @@ static void software_node_release(struct kobject *kobj)
 	if (swnode->allocated)
 		software_node_free(swnode->node);
 
+	xa_for_each(&swnode->irq_affinity, index, affinity)
+		kfree(affinity);
+	xa_destroy(&swnode->irq_affinity);
 	ida_destroy(&swnode->child_ids);
 	kfree(swnode);
 }
@@ -891,6 +907,7 @@ swnode_register(const struct software_node *node, struct swnode *parent,
 	fwnode_init(&swnode->fwnode, &software_node_ops);
 
 	ida_init(&swnode->child_ids);
+	xa_init(&swnode->irq_affinity);
 	INIT_LIST_HEAD(&swnode->entry);
 	INIT_LIST_HEAD(&swnode->children);
 
@@ -1049,6 +1066,42 @@ void fwnode_remove_software_node(struct fwnode_handle *fwnode)
 	swnode_put(swnode);
 }
 EXPORT_SYMBOL_GPL(fwnode_remove_software_node);
+
+/**
+ * software_node_add_irq_affinity - Add an IRQ affinity mask to a software node
+ * @fwnode: Software node to associate with the mask
+ * @index: Zero-based IRQ index
+ * @affinity: CPU affinity mask to copy
+ *
+ * The copy remains valid until the software node is released. Call this before
+ * publishing the node to interrupt consumers. An existing mask cannot be
+ * replaced, so masks returned by fwnode_irq_get_affinity() remain valid.
+ *
+ * Return: 0 on success, -EINVAL for an invalid node or mask, -EBUSY if the index
+ * already has a mask, or -ENOMEM if allocation fails.
+ */
+int software_node_add_irq_affinity(struct fwnode_handle *fwnode,
+				   unsigned int index,
+				   const struct cpumask *affinity)
+{
+	struct swnode *swnode = to_swnode(fwnode);
+	struct cpumask *mask;
+	int ret;
+
+	if (!swnode || !affinity)
+		return -EINVAL;
+
+	mask = kmemdup(affinity, cpumask_size(), GFP_KERNEL);
+	if (!mask)
+		return -ENOMEM;
+
+	ret = xa_insert(&swnode->irq_affinity, index, mask, GFP_KERNEL);
+	if (ret)
+		kfree(mask);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(software_node_add_irq_affinity);
 
 /**
  * device_add_software_node - Assign software node to a device

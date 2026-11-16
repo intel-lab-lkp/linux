@@ -618,6 +618,10 @@ fwnode_create_software_node(const struct property_entry *properties,
 			    const struct fwnode_handle *parent);
 void fwnode_remove_software_node(struct fwnode_handle *fwnode);
 
+int software_node_add_irq_affinity(struct fwnode_handle *fwnode,
+				   unsigned int index,
+				   const struct cpumask *affinity);
+
 int device_add_software_node(struct device *dev, const struct software_node *node);
 void device_remove_software_node(struct device *dev);
 
