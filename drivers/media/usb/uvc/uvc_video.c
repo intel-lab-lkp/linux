@@ -593,10 +593,6 @@ uvc_video_clock_decode(struct uvc_streaming *stream, struct uvc_buffer *buf,
 		break;
 	}
 
-	/* Check for invalid headers. */
-	if (len < header_size)
-		return;
-
 	/*
 	 * Extract the timestamps:
 	 *
@@ -980,12 +976,6 @@ static void uvc_video_stats_decode(struct uvc_streaming *stream,
 	default:
 		header_size = 2;
 		break;
-	}
-
-	/* Check for invalid headers. */
-	if (len < header_size || data[0] < header_size) {
-		stream->stats.frame.nb_invalid++;
-		return;
 	}
 
 	/* Extract the timestamps. */
