@@ -2,6 +2,10 @@
 /*
  * LIO backstore that hands block commands to a userspace server through
  * io_uring commands.
+ *
+ * Each device has a character device and a set of queues. A queue holds
+ * queue_depth tags; the server owns a tag from the moment the kernel
+ * completes its fetch command until it commits the result.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -10,6 +14,7 @@
 #include <linux/cdev.h>
 #include <linux/device.h>
 #include <linux/idr.h>
+#include <linux/io_uring/cmd.h>
 #include <linux/mm.h>
 #include <linux/parser.h>
 #include <linux/scatterlist.h>
@@ -47,15 +52,33 @@ struct tcmur_cmd {
 };
 
 /**
+ * struct tcmur_io - State of one tag
+ * @node:	Entry in tcmur_queue.idle while @ucmd waits for a command
+ * @ucmd:	Fetch command of the server
+ * @cmd:	Command the server is working on
+ * @owned:	The server owns the tag and has to commit it
+ */
+struct tcmur_io {
+	struct list_head	node;
+	struct io_uring_cmd	*ucmd;
+	struct tcmur_cmd	*cmd;
+	bool			owned;
+};
+
+/**
  * struct tcmur_queue - One command queue
- * @lock:	Protect the list
+ * @lock:	Protect the lists and the tags
+ * @idle:	Tags with a fetch command waiting for a command
  * @pending:	Commands waiting for a tag
+ * @ios:	Tags of the queue
  * @descs:	Command descriptors, indexed by tag and mapped by the server
  * @udev:	Device the queue belongs to
  */
 struct tcmur_queue {
 	spinlock_t		lock;
+	struct list_head	idle;
 	struct list_head	pending;
+	struct tcmur_io		*ios;
 	struct tcmur_io_desc	*descs;
 	struct tcmur_dev	*udev;
 } ____cacheline_aligned_in_smp;
@@ -66,6 +89,7 @@ struct tcmur_dev {
 	struct cdev		cdev;
 	int			dev_id;
 	unsigned long		flags;
+	bool			dead;
 
 	u64			dev_size;
 	u32			block_size;
@@ -73,6 +97,18 @@ struct tcmur_dev {
 	u16			queue_depth;
 
 	struct tcmur_queue	*queues;
+};
+
+/**
+ * struct tcmur_uring_pdu - State of a parked fetch command
+ * @q:		Queue of the tag
+ * @io:		Tag the command fetches for
+ * @res:	Result to complete the command with
+ */
+struct tcmur_uring_pdu {
+	struct tcmur_queue	*q;
+	struct tcmur_io		*io;
+	int			res;
 };
 
 static struct kmem_cache *tcmur_cmd_cache;
@@ -94,13 +130,46 @@ static struct tcmur_queue *tcmur_cmd_queue(struct tcmur_dev *udev,
 	return &udev->queues[(unsigned int)se_cmd->cpuid % udev->nr_queues];
 }
 
+/* Hand @tcmd to the server through the tag @io */
+static void tcmur_io_start(struct tcmur_queue *q, struct tcmur_io *io,
+			   struct tcmur_cmd *tcmd)
+{
+	lockdep_assert_held(&q->lock);
+
+	io->cmd = tcmd;
+	io->owned = true;
+	q->descs[io - q->ios] = tcmd->desc;
+}
+
+static void tcmur_fetch_tw_cb(struct io_tw_req tw_req, io_tw_token_t tw)
+{
+	struct io_uring_cmd *ucmd = io_uring_cmd_from_tw(tw_req);
+	struct tcmur_uring_pdu *pdu = io_uring_cmd_to_pdu(ucmd,
+						struct tcmur_uring_pdu);
+
+	io_uring_cmd_done(ucmd, pdu->res, IO_URING_CMD_TASK_WORK_ISSUE_FLAGS);
+}
+
 static void tcmur_queue_cmd(struct tcmur_dev *udev, struct tcmur_cmd *tcmd)
 {
 	struct tcmur_queue *q = tcmur_cmd_queue(udev, tcmd->se_cmd);
+	struct io_uring_cmd *ucmd = NULL;
+	struct tcmur_io *io;
 
 	spin_lock(&q->lock);
-	list_add_tail(&tcmd->node, &q->pending);
+	io = list_first_entry_or_null(&q->idle, struct tcmur_io, node);
+	if (io) {
+		list_del(&io->node);
+		ucmd = io->ucmd;
+		io->ucmd = NULL;
+		tcmur_io_start(q, io, tcmd);
+	} else {
+		list_add_tail(&tcmd->node, &q->pending);
+	}
 	spin_unlock(&q->lock);
+
+	if (ucmd)
+		io_uring_cmd_complete_in_task(ucmd, tcmur_fetch_tw_cb);
 }
 
 static sense_reason_t tcmur_submit(struct se_cmd *se_cmd, u32 op, u64 offset,
@@ -138,6 +207,113 @@ static sense_reason_t tcmur_execute_rw(struct se_cmd *se_cmd,
 							     TCMUR_OP_WRITE,
 			    se_cmd->t_task_lba * block_size,
 			    se_cmd->data_length, sgl, sgl_nents);
+}
+
+static void tcmur_cancel_fetch(struct io_uring_cmd *ucmd,
+			       unsigned int issue_flags)
+{
+	struct tcmur_uring_pdu *pdu = io_uring_cmd_to_pdu(ucmd,
+						struct tcmur_uring_pdu);
+	struct tcmur_queue *q = pdu->q;
+	struct tcmur_io *io = pdu->io;
+	bool found = false;
+
+	spin_lock(&q->lock);
+	if (io->ucmd == ucmd) {
+		list_del(&io->node);
+		io->ucmd = NULL;
+		found = true;
+	}
+	spin_unlock(&q->lock);
+
+	if (found)
+		io_uring_cmd_done(ucmd, -ECANCELED, issue_flags);
+}
+
+static int tcmur_fetch(struct tcmur_queue *q, struct tcmur_io *io,
+		       struct io_uring_cmd *ucmd, unsigned int issue_flags)
+{
+	struct tcmur_uring_pdu *pdu = io_uring_cmd_to_pdu(ucmd,
+						struct tcmur_uring_pdu);
+	struct tcmur_cmd *tcmd;
+	int ret = 0;
+
+	spin_lock(&q->lock);
+	if (q->udev->dead) {
+		ret = -ENODEV;
+	} else if (io->ucmd || io->owned) {
+		ret = -EBUSY;
+	} else if (!list_empty(&q->pending)) {
+		tcmd = list_first_entry(&q->pending, struct tcmur_cmd, node);
+		list_del(&tcmd->node);
+		tcmur_io_start(q, io, tcmd);
+	} else {
+		pdu->q = q;
+		pdu->io = io;
+		pdu->res = 0;
+		io->ucmd = ucmd;
+		list_add(&io->node, &q->idle);
+		ret = -EIOCBQUEUED;
+	}
+	spin_unlock(&q->lock);
+
+	if (ret == -EIOCBQUEUED)
+		io_uring_cmd_mark_cancelable(ucmd, issue_flags);
+	return ret;
+}
+
+static int tcmur_ch_uring_cmd_local(struct io_uring_cmd *ucmd,
+				    unsigned int issue_flags)
+{
+	const struct tcmur_io_cmd *ioc = io_uring_sqe_cmd(ucmd->sqe,
+							  struct tcmur_io_cmd);
+	struct tcmur_dev *udev = ucmd->file->private_data;
+	u16 q_id = READ_ONCE(ioc->q_id);
+	u16 tag = READ_ONCE(ioc->tag);
+	struct tcmur_queue *q;
+	struct tcmur_io *io;
+
+	if (q_id >= udev->nr_queues || tag >= udev->queue_depth)
+		return -EINVAL;
+
+	q = &udev->queues[q_id];
+	io = &q->ios[tag];
+
+	switch (ucmd->cmd_op) {
+	case TCMUR_IO_FETCH:
+		return tcmur_fetch(q, io, ucmd, issue_flags);
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static void tcmur_ch_uring_cmd_tw_cb(struct io_tw_req tw_req, io_tw_token_t tw)
+{
+	unsigned int issue_flags = IO_URING_CMD_TASK_WORK_ISSUE_FLAGS;
+	struct io_uring_cmd *ucmd = io_uring_cmd_from_tw(tw_req);
+	int ret = -ECANCELED;
+
+	if (!tw.cancel)
+		ret = tcmur_ch_uring_cmd_local(ucmd, issue_flags);
+	if (ret != -EIOCBQUEUED)
+		io_uring_cmd_done(ucmd, ret, issue_flags);
+}
+
+static int tcmur_ch_uring_cmd(struct io_uring_cmd *ucmd,
+			      unsigned int issue_flags)
+{
+	if (unlikely(issue_flags & IO_URING_F_CANCEL)) {
+		tcmur_cancel_fetch(ucmd, issue_flags);
+		return 0;
+	}
+
+	/* Run in the submitting task, where fetch commands are completed */
+	if (unlikely(issue_flags & IO_URING_F_UNLOCKED)) {
+		io_uring_cmd_complete_in_task(ucmd, tcmur_ch_uring_cmd_tw_cb);
+		return -EIOCBQUEUED;
+	}
+
+	return tcmur_ch_uring_cmd_local(ucmd, issue_flags);
 }
 
 static size_t tcmur_desc_area_size(struct tcmur_dev *udev)
@@ -210,6 +386,7 @@ static const struct file_operations tcmur_ch_fops = {
 	.owner		= THIS_MODULE,
 	.open		= tcmur_ch_open,
 	.release	= tcmur_ch_release,
+	.uring_cmd	= tcmur_ch_uring_cmd,
 	.mmap		= tcmur_ch_mmap,
 	.unlocked_ioctl	= tcmur_ch_ioctl,
 	.compat_ioctl	= compat_ptr_ioctl,
@@ -222,8 +399,10 @@ static void tcmur_free_queues(struct tcmur_dev *udev)
 	if (!udev->queues)
 		return;
 
-	for (i = 0; i < udev->nr_queues; i++)
+	for (i = 0; i < udev->nr_queues; i++) {
 		vfree(udev->queues[i].descs);
+		kvfree(udev->queues[i].ios);
+	}
 	kvfree(udev->queues);
 	udev->queues = NULL;
 }
@@ -242,10 +421,13 @@ static int tcmur_alloc_queues(struct tcmur_dev *udev)
 		q = &udev->queues[i];
 
 		spin_lock_init(&q->lock);
+		INIT_LIST_HEAD(&q->idle);
 		INIT_LIST_HEAD(&q->pending);
 		q->udev = udev;
+		q->ios = kvcalloc(udev->queue_depth, sizeof(*q->ios),
+				  GFP_KERNEL);
 		q->descs = vmalloc_user(tcmur_desc_area_size(udev));
-		if (!q->descs) {
+		if (!q->ios || !q->descs) {
 			tcmur_free_queues(udev);
 			return -ENOMEM;
 		}
@@ -348,8 +530,34 @@ free_queues:
 static void tcmur_destroy_device(struct se_device *dev)
 {
 	struct tcmur_dev *udev = TCMUR_DEV(dev);
+	struct tcmur_uring_pdu *pdu;
+	struct io_uring_cmd *ucmd;
+	struct tcmur_queue *q;
+	struct tcmur_io *io;
+	unsigned int i;
 
 	cdev_device_del(&udev->cdev, &udev->cdev_dev);
+
+	/*
+	 * Tell the server that the device is gone. Complete the fetch
+	 * commands from task work, like tcmur_queue_cmd() does.
+	 */
+	for (i = 0; i < udev->nr_queues; i++) {
+		q = &udev->queues[i];
+
+		spin_lock(&q->lock);
+		udev->dead = true;
+		while (!list_empty(&q->idle)) {
+			io = list_first_entry(&q->idle, struct tcmur_io, node);
+			list_del(&io->node);
+			ucmd = io->ucmd;
+			io->ucmd = NULL;
+			pdu = io_uring_cmd_to_pdu(ucmd, struct tcmur_uring_pdu);
+			pdu->res = -ENODEV;
+			io_uring_cmd_complete_in_task(ucmd, tcmur_fetch_tw_cb);
+		}
+		spin_unlock(&q->lock);
+	}
 }
 
 static void tcmur_free_device(struct se_device *dev)
