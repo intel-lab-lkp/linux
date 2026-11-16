@@ -13,8 +13,10 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/capability.h>
 
 #include <drm/drm_drv.h>
+#include <drm/drm_file.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 
@@ -267,6 +269,18 @@ struct panthor_fw {
 		struct delayed_work ping_work;
 	} watchdog;
 
+	struct  {
+		/** @protm.init_lock: Used to serialize protm initialization. */
+		struct mutex init_lock;
+
+		/** @protm.inited: set to true when protm.section is initialized */
+		bool inited;
+
+		/** @protm.section: The protected mode section. */
+		struct panthor_fw_section *section;
+
+	} protm;
+
 	/**
 	 * @req_waitqueue: FW request waitqueue.
 	 *
@@ -460,13 +474,21 @@ static int panthor_fw_binary_sub_iter_init(struct panthor_device *ptdev,
 static void panthor_fw_init_section_mem(struct panthor_device *ptdev,
 					struct panthor_fw_section *section)
 {
-	bool was_mapped = !!section->mem->kmap;
+	bool was_mapped;
 	struct sg_table *sgt;
 	int ret;
 
 	if (!section->data.size &&
 	    !(section->flags & CSF_FW_BINARY_IFACE_ENTRY_ZERO))
 		return;
+
+	if (section->flags & CSF_FW_BINARY_IFACE_ENTRY_PROT)
+		return;
+
+	if (!section->mem)
+		return;
+
+	was_mapped = !!section->mem->kmap;
 
 	ret = panthor_kernel_bo_vmap(section->mem);
 	if (drm_WARN_ON(&ptdev->base, ret))
@@ -637,12 +659,6 @@ static int panthor_fw_load_section_entry(struct panthor_device *ptdev,
 		return -EINVAL;
 	}
 
-	if (hdr.flags & CSF_FW_BINARY_IFACE_ENTRY_PROT) {
-		drm_warn(&ptdev->base,
-			 "Firmware protected mode entry is not supported, ignoring");
-		return 0;
-	}
-
 	if (hdr.va.start == CSF_MCU_SHARED_REGION_START &&
 	    !(hdr.flags & CSF_FW_BINARY_IFACE_ENTRY_SHARED)) {
 		drm_err(&ptdev->base,
@@ -694,7 +710,22 @@ static int panthor_fw_load_section_entry(struct panthor_device *ptdev,
 	section->size = section_size;
 	section->va = hdr.va.start;
 
-	if (section_size) {
+	if (hdr.flags & CSF_FW_BINARY_IFACE_ENTRY_PROT) {
+		guard(mutex)(&ptdev->fw->protm.init_lock);
+
+		if (ptdev->fw->protm.section) {
+			drm_err(&ptdev->base,
+				"Only one protected section supported\n");
+			return -EINVAL;
+		}
+
+		ptdev->fw->protm.section = section;
+	}
+
+	/* Defer the section->mem creation if this is a protected entry.
+	 * This will be populated when DRM_IOCTL_PANTHOR_PROTM_INIT is called.
+	 */
+	if (section->size && !(hdr.flags & CSF_FW_BINARY_IFACE_ENTRY_PROT)) {
 		u32 vm_map_flags = section_vm_map_flags(section);
 
 		section->mem = panthor_kernel_bo_create(
@@ -1610,6 +1641,101 @@ int panthor_fw_protm_exit(struct panthor_device *ptdev, u32 timeout_ms)
 	return panthor_fw_protm_exit_wait(ptdev, timeout_ms);
 }
 
+int panthor_fw_protm_init(struct drm_file *file,
+			  struct drm_panthor_protm_init *args)
+{
+	struct panthor_file *pfile = file->driver_priv;
+	struct panthor_device *ptdev = pfile->ptdev;
+	ssize_t vm_pgsz = panthor_vm_page_size(ptdev->fw->vm);
+	struct panthor_fw_section *protm_section;
+	struct panthor_kernel_bo *mem;
+	struct drm_gem_object *obj;
+	u32 vm_map_flags;
+	int cookie, ret = 0;
+
+	if (!capable(CAP_SYS_MODULE))
+		return -EPERM;
+
+	if (args->pad)
+		return -EINVAL;
+
+	mutex_lock(&ptdev->fw->protm.init_lock);
+
+	protm_section = ptdev->fw->protm.section;
+
+	if (!protm_section || !protm_section->size) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	if (ptdev->fw->protm.inited)
+		goto out_unlock;
+
+	if (!drm_dev_enter(&ptdev->base, &cookie)) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
+
+	obj = drm_gem_object_lookup(file,
+				    args->fw_protected_sections_bo_handle);
+	if (!obj) {
+		ret = -ENOENT;
+		goto out_dev_exit;
+	}
+
+	if (obj->size < ALIGN(ptdev->fw->protm.section->size, vm_pgsz)) {
+		ret = -EINVAL;
+		goto out_gem_put;
+	}
+
+	vm_map_flags = section_vm_map_flags(protm_section);
+
+	mem = panthor_kernel_bo_create_from_gem(
+		ptdev, panthor_fw_vm(ptdev), to_panthor_bo(obj), vm_map_flags,
+		protm_section->va, protm_section->size);
+	if (IS_ERR(mem)) {
+		ret = PTR_ERR(mem);
+		goto out_gem_put;
+	}
+
+	protm_section->mem = mem;
+
+	ptdev->fw->protm.inited = true;
+
+out_gem_put:
+	drm_gem_object_put(obj);
+
+out_dev_exit:
+	drm_dev_exit(cookie);
+
+out_unlock:
+	mutex_unlock(&ptdev->fw->protm.init_lock);
+
+	return ret;
+}
+
+bool panthor_fw_protm_is_inited(struct panthor_device *ptdev)
+{
+	guard(mutex)(&ptdev->fw->protm.init_lock);
+	return ptdev->fw->protm.inited;
+}
+
+void panthor_fw_query_protm_info(struct drm_file *file,
+				 struct drm_panthor_protm_info *arg)
+{
+	struct panthor_file *pfile = file->driver_priv;
+	struct panthor_device *ptdev = pfile->ptdev;
+	ssize_t vm_pgsz = panthor_vm_page_size(ptdev->fw->vm);
+
+	guard(mutex)(&ptdev->fw->protm.init_lock);
+
+	memset(arg, 0, sizeof(*arg));
+	arg->state = ptdev->fw->protm.inited ? DRM_PANTHOR_PROTM_INITIALIZED : 0;
+	arg->group_protected_suspend_buf_size = ptdev->fw->protm_suspend_size;
+	arg->fw_protected_sections_size =  ALIGN(ptdev->fw->protm.section->size,
+						 vm_pgsz);
+}
+
 /**
  * panthor_fw_init() - Initialize FW related data.
  * @ptdev: Device.
@@ -1630,6 +1756,10 @@ int panthor_fw_init(struct panthor_device *ptdev)
 	init_waitqueue_head(&fw->req_waitqueue);
 	INIT_LIST_HEAD(&fw->sections);
 	INIT_DELAYED_WORK(&fw->watchdog.ping_work, panthor_fw_ping_work);
+
+	ret = drmm_mutex_init(&ptdev->base, &fw->protm.init_lock);
+	if (ret)
+		return ret;
 
 	irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "job");
 	if (irq <= 0)
