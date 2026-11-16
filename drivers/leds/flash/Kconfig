@@ -31,6 +31,18 @@ config LEDS_KTD2692
 
 	  Say Y to enable this driver.
 
+config LEDS_LM3554
+	tristate "LED support for the TI LM3554 flash LED driver"
+	depends on ACPI && I2C && GPIOLIB
+	select REGMAP_I2C
+	help
+	  This option enables support for the Texas Instruments LM3554
+	  flash LED driver, as used for the rear camera flash of the
+	  Lenovo ThinkPad 10 (20C1/20C3).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-lm3554.
+
 config LEDS_LM3601X
 	tristate "LED support for LM3601x Chips"
 	depends on LEDS_CLASS && I2C
