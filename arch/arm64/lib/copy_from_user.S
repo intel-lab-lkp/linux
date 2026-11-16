@@ -64,6 +64,12 @@ srcin	.req	x15
 SYM_FUNC_START(__arch_copy_from_user)
 	add	end, x0, x2
 	mov	srcin, x1
+	/*
+	 * Use the privileged LDP/STP path for large copies.  Below 4096
+	 * bytes the PAN toggle costs more than it saves.
+	 */
+	cmp	x2, #4096
+	b.hs	9002f
 #include "copy_template.S"
 	mov	x0, #0				// Nothing to copy
 	ret
@@ -79,5 +85,7 @@ USER(9998f, ldtrb tmp1w, [srcin])
 	strb	tmp1w, [dst], #1
 9998:	sub	x0, end, dst			// bytes not copied
 	ret
+
+9002:	b	__arch_copy_from_user_opt
 SYM_FUNC_END(__arch_copy_from_user)
 EXPORT_SYMBOL(__arch_copy_from_user)
