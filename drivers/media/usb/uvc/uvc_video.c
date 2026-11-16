@@ -1487,6 +1487,14 @@ static void uvc_video_decode_meta(struct uvc_streaming *stream,
 	if (has_scr)
 		len_std += 6;
 
+	if (length < len_std) {
+		uvc_warn_once(stream->dev, UVC_WARN_META_SHORT,
+			      "UVC non compliance: payload header length %u is shorter than expected %zu (flags 0x%02x).\n",
+			      length, len_std, mem[1]);
+		meta_buf->error = 1;
+		return;
+	}
+
 	if (stream->meta.format == V4L2_META_FMT_UVC)
 		length = len_std;
 
