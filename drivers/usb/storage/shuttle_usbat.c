@@ -1131,6 +1131,13 @@ static int usbat_flash_read_data(struct us_data *us,
 		return result;
 
 	/*
+	 * The sector size is only known once a READ CAPACITY command has
+	 * succeeded; a request can arrive before that.
+	 */
+	if (!info->ssize)
+		return USB_STOR_TRANSPORT_ERROR;
+
+	/*
 	 * we're working in LBA mode.  according to the ATA spec,
 	 * we can support up to 28-bit addressing.  I don't know if Jumpshot
 	 * supports beyond 24-bit addressing.  It's kind of hard to test
@@ -1220,6 +1227,13 @@ static int usbat_flash_write_data(struct us_data *us,
 	result = usbat_flash_check_media(us, info);
 	if (result != USB_STOR_TRANSPORT_GOOD)
 		return result;
+
+	/*
+	 * The sector size is only known once a READ CAPACITY command has
+	 * succeeded; a request can arrive before that.
+	 */
+	if (!info->ssize)
+		return USB_STOR_TRANSPORT_ERROR;
 
 	/*
 	 * we're working in LBA mode.  according to the ATA spec,
