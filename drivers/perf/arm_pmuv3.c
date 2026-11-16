@@ -1636,10 +1636,7 @@ static int __init armv8_pmu_driver_init(void)
 {
 	int ret;
 
-	if (acpi_disabled)
-		ret = platform_driver_register(&armv8_pmu_driver);
-	else
-		ret = arm_pmu_acpi_probe(armv8_pmuv3_pmu_init);
+	ret = platform_driver_register(&armv8_pmu_driver);
 
 	if (!ret)
 		lockup_detector_retry_init();
