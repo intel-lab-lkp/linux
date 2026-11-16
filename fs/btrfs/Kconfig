@@ -83,6 +83,31 @@ config BTRFS_ASSERT
 
 	  If unsure, say N.
 
+config BTRFS_ROOT_SCAN
+	bool "Btrfs multi-device root scan support"
+	select DEVTMPFS
+	depends on BTRFS_FS
+	default y
+	help
+	  When btrfs is the root filesystem and rootwait is given, look in the
+	  kernel for the rest of a multi-device filesystem.  This is for systems
+	  without an initrd to run the device scanner.  It finds devices through
+	  the device nodes that devtmpfs provides.
+
+	  If unsure, say Y.
+
+config BTRFS_ROOT_SCAN_INTERVAL_MS
+	int "Interval between device scans while waiting for root devices (ms)"
+	depends on BTRFS_ROOT_SCAN
+	range 1 10000
+	default 100
+	help
+	  How often, in milliseconds, to re-scan the block devices while
+	  waiting for all of a multi-device root filesystem's devices to
+	  appear.  Only used together with CONFIG_BTRFS_ROOT_SCAN.
+
+	  If unsure, say 100.
+
 config BTRFS_EXPERIMENTAL
 	bool "Btrfs experimental features"
 	depends on BTRFS_FS
