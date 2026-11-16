@@ -312,6 +312,10 @@ void kvm_nested_s2_ptdump_create_debugfs(struct kvm_s2_mmu *mmu, int idx)
 {
 	char file_name[S2FNAMESZ];
 
+	/* The "nested" directory doesn't exist without a VM debugfs directory. */
+	if (IS_ERR_OR_NULL(mmu->arch->debugfs_nv_dentry))
+		return;
+
 	snprintf(file_name, sizeof(file_name), "nested_mmu%d", idx);
 
 	debugfs_create_file(file_name, 0400,
