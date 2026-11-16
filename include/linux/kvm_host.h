@@ -391,6 +391,7 @@ struct kvm_vcpu {
 	bool scheduled_out;
 	struct kvm_vcpu_arch arch;
 	struct kvm_vcpu_stat stat;
+	struct kvm_vcpu_stat_ext *stat_ext;
 	char stats_id[KVM_STATS_NAME_SIZE];
 	struct kvm_dirty_ring dirty_ring;
 
@@ -2029,7 +2030,15 @@ struct kvm_stat_data {
 	.offset = offsetof(struct kvm_vcpu_stat, stat),			\
 	.name = #stat,							\
 }
-/* SCOPE: VM, VM_GENERIC, VCPU, VCPU_GENERIC */
+/* Extended vCPU stats are laid out after struct kvm_vcpu_stat. */
+#define VCPU_EXT_STATS_DESC(stat, type, unit, base, exp, sz, bsz)	\
+{									\
+	STATS_DESC_COMMON(type, unit, base, exp, sz, bsz),		\
+	.offset = sizeof(struct kvm_vcpu_stat) +			\
+		  offsetof(struct kvm_vcpu_stat_ext, stat),		\
+	.name = #stat,							\
+}
+/* SCOPE: VM, VM_GENERIC, VCPU, VCPU_GENERIC, VCPU_EXT */
 #define STATS_DESC(SCOPE, stat, type, unit, base, exp, sz, bsz)		       \
 	SCOPE##_STATS_DESC(stat, type, unit, base, exp, sz, bsz)
 
@@ -2096,17 +2105,18 @@ struct kvm_stat_data {
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_poll_success_ns),	       \
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_poll_fail_ns),		       \
 	STATS_DESC_TIME_NSEC(VCPU_GENERIC, halt_wait_ns),		       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_poll_success_hist,     \
+	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_EXT, halt_poll_success_hist,	       \
 			HALT_POLL_HIST_COUNT),				       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_poll_fail_hist,	       \
+	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_EXT, halt_poll_fail_hist,	       \
 			HALT_POLL_HIST_COUNT),				       \
-	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_GENERIC, halt_wait_hist,	       \
+	STATS_DESC_LOGHIST_TIME_NSEC(VCPU_EXT, halt_wait_hist,		       \
 			HALT_POLL_HIST_COUNT),				       \
 	STATS_DESC_IBOOLEAN(VCPU_GENERIC, blocking)
 
 ssize_t kvm_stats_read(char *id, const struct kvm_stats_header *header,
 		       const struct kvm_stats_desc *desc,
 		       void *stats, size_t size_stats,
+		       void *stats_ext, size_t size_stats_ext,
 		       char __user *user_buffer, size_t size, loff_t *offset);
 
 /**
@@ -2147,6 +2157,12 @@ static inline void kvm_stats_log_hist_update(u64 *data, size_t size, u64 value)
 	kvm_stats_linear_hist_update(array, ARRAY_SIZE(array), value, bsize)
 #define KVM_STATS_LOG_HIST_UPDATE(array, value)				       \
 	kvm_stats_log_hist_update(array, ARRAY_SIZE(array), value)
+
+#define KVM_VCPU_STATS_EXT_LOG_HIST_UPDATE(vcpu, hist, value)		       \
+do {									       \
+	if ((vcpu)->stat_ext)						       \
+		KVM_STATS_LOG_HIST_UPDATE((vcpu)->stat_ext->hist, value);      \
+} while (0)
 
 
 extern const struct kvm_stats_header kvm_vm_stats_header;
