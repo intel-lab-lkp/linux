@@ -2417,6 +2417,11 @@ quirk_flags
           Initialize all channels of the volume controls to the maximum value
           at mixer creation.  For devices that silence their audio path while
           a volume channel sits at the minimum value.
+        * bit 35: ``mixer_state_repush``
+          Defer volume and mute writes into one burst per feature unit, and
+          re-push the complete cached mixer state at every PCM stream open.
+          For devices that silently drop control writes around enumeration
+          and whose controls cannot be read back.
 
 This module supports multiple devices, autoprobe and hotplugging.
 
