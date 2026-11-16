@@ -26,6 +26,7 @@
 #include <linux/freezer.h>
 #include <linux/compat.h>
 #include <linux/module.h>
+#include <linux/suspend.h>
 #include <linux/time_namespace.h>
 
 #include "posix-timers.h"
@@ -53,12 +54,14 @@ static struct alarm_base {
 /**
  * struct rtc_wakeup - State for waking the system from suspend on alarms
  * @rtc:		RTC programmed on suspend, NULL if none
+ * @pdev:		Device whose suspend and resume callbacks program the RTC
  * @timer:		RTC timer started on suspend
  * @freezer_expires:	Earliest expiry per alarm type of the clock_nanosleep()
  *			calls which the freezer interrupted, KTIME_MAX if none
  */
 struct rtc_wakeup {
 	struct rtc_device	*rtc;
+	struct platform_device	*pdev;
 	struct rtc_timer	timer;
 	ktime_t			freezer_expires[ALARM_NUMTYPE];
 };
@@ -71,6 +74,16 @@ static DEFINE_SPINLOCK(freezer_lock);
 #endif
 
 #ifdef CONFIG_RTC_CLASS
+/* Suspend state names as in /sys/power/mem_sleep */
+static const char * const alarmtimer_state_names[PM_SUSPEND_MAX] = {
+	[PM_SUSPEND_TO_IDLE]	= "s2idle",
+	[PM_SUSPEND_STANDBY]	= "shallow",
+	[PM_SUSPEND_MEM]	= "deep",
+};
+
+/* Bounds of suspend_state_t as integers for loops, bit masks and indices */
+#define ALARMTIMER_STATE_MIN	((__force int)PM_SUSPEND_MIN)
+#define ALARMTIMER_STATE_MAX	((__force int)PM_SUSPEND_MAX)
 
 /**
  * alarmtimer_has_rtcdev - Check whether an RTC can wake the system for alarms
@@ -83,10 +96,20 @@ bool alarmtimer_has_rtcdev(void)
 }
 EXPORT_SYMBOL_GPL(alarmtimer_has_rtcdev);
 
+/* Show in sysfs which RTC wakes the system from @state */
+static void alarmtimer_link_state(int state, struct device *dev)
+{
+	const char *name = alarmtimer_state_names[state];
+
+	if (sysfs_create_link(&wakeup_ctl.pdev->dev.kobj, &dev->kobj, name))
+		dev_warn(&wakeup_ctl.pdev->dev, "Cannot link %s to %s\n", name, dev_name(dev));
+}
+
 static int alarmtimer_rtc_add_device(struct device *dev)
 {
 	struct rtc_device *rtc = to_rtc_device(dev);
 	struct platform_device *pdev;
+	int state;
 
 	if (wakeup_ctl.rtc)
 		return -EBUSY;
@@ -96,22 +119,30 @@ static int alarmtimer_rtc_add_device(struct device *dev)
 	if (!device_may_wakeup(rtc->dev.parent))
 		return -1;
 
-	pdev = platform_device_register_data(dev, "alarmtimer",
-					     PLATFORM_DEVID_AUTO, NULL, 0);
-	if (IS_ERR(pdev))
-		return PTR_ERR(pdev);
-
-	device_init_wakeup(&pdev->dev, true);
-
-	if (!try_module_get(rtc->owner)) {
-		platform_device_unregister(pdev);
+	if (!try_module_get(rtc->owner))
 		return -1;
+
+	pdev = platform_device_register_data(NULL, "alarmtimer",
+					     PLATFORM_DEVID_AUTO, NULL, 0);
+	if (IS_ERR(pdev)) {
+		module_put(rtc->owner);
+		return PTR_ERR(pdev);
 	}
+	/* Keep the device after the RTC in dpm_list, so it suspends first */
+	if (!device_link_add(&pdev->dev, dev, DL_FLAG_STATELESS)) {
+		platform_device_unregister(pdev);
+		module_put(rtc->owner);
+		return -ENODEV;
+	}
+	device_init_wakeup(&pdev->dev, true);
+	wakeup_ctl.pdev = pdev;
 
 	WRITE_ONCE(wakeup_ctl.rtc, rtc);
 	/* Hold a reference so it doesn't go away */
 	get_device(dev);
 
+	for (state = ALARMTIMER_STATE_MIN; state < ALARMTIMER_STATE_MAX; state++)
+		alarmtimer_link_state(state, dev);
 	return 0;
 }
 
