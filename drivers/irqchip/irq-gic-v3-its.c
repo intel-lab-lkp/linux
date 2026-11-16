@@ -2716,6 +2716,21 @@ static int its_alloc_tables(struct its_node *its)
 			indirect = its_parse_indirect_baser(its, baser, &order,
 							    ITS_MAX_VPEID_BITS);
 			break;
+
+		case GITS_BASER_TYPE_COLLECTION:
+			/*
+			 * Size the collection table for every possible CPU.
+			 * One collection per CPU is installed via MAPC with
+			 * col_id == cpu, so a table sized only for the
+			 * hardware default page (e.g. 256 entries with
+			 * esz 16 / psz 4K) is too small on systems with more
+			 * CPUs than that: MAPC for the remaining CPUs fails
+			 * with E_ITS_MAPC_COLLECTION_OOR and LPIs targeted at
+			 * those CPUs are never delivered.
+			 */
+			indirect = its_parse_indirect_baser(its, baser, &order,
+							    order_base_2(num_possible_cpus()));
+			break;
 		}
 
 		err = its_setup_baser(its, baser, cache, shr, order, indirect);
