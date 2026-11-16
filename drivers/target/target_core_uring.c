@@ -19,6 +19,7 @@
 #include <linux/parser.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/uio.h>
 #include <linux/vmalloc.h>
 #include <scsi/scsi_proto.h>
 #include <target/target_core_base.h>
@@ -43,7 +44,8 @@ struct tcmur_dev;
  * @sgl:	Data pages of the command
  * @sgl_nents:	Number of entries in @sgl
  * @desc:	What the server is asked to do
- * @ref:	Held by the tag or the pending list
+ * @ref:	Held by the tag or the pending list and by data copies in
+ *		progress
  * @status:	SAM status to complete @se_cmd with
  */
 struct tcmur_cmd {
@@ -232,6 +234,26 @@ static sense_reason_t tcmur_execute_rw(struct se_cmd *se_cmd,
 			    se_cmd->data_length, sgl, sgl_nents);
 }
 
+/* Take a reference on the command the server works on in (@q_id, @tag) */
+static struct tcmur_cmd *tcmur_get_cmd(struct tcmur_dev *udev, u16 q_id,
+				       u16 tag)
+{
+	struct tcmur_cmd *tcmd;
+	struct tcmur_queue *q;
+
+	if (q_id >= udev->nr_queues || tag >= udev->queue_depth)
+		return NULL;
+
+	q = &udev->queues[q_id];
+	spin_lock(&q->lock);
+	tcmd = q->ios[tag].cmd;
+	if (tcmd)
+		refcount_inc(&tcmd->ref);
+	spin_unlock(&q->lock);
+
+	return tcmd;
+}
+
 static void tcmur_cancel_fetch(struct io_uring_cmd *ucmd,
 			       unsigned int issue_flags)
 {
@@ -363,6 +385,69 @@ static int tcmur_ch_uring_cmd(struct io_uring_cmd *ucmd,
 	return tcmur_ch_uring_cmd_local(ucmd, issue_flags);
 }
 
+/* Copy between the data pages of a command and the buffer of the server */
+static ssize_t tcmur_ch_copy(struct kiocb *iocb, struct iov_iter *iter,
+			     bool to_cmd)
+{
+	struct tcmur_dev *udev = iocb->ki_filp->private_data;
+	u32 off = iocb->ki_pos & TCMUR_BUF_OFF_MASK;
+	u16 tag = iocb->ki_pos >> TCMUR_BUF_TAG_SHIFT;
+	u16 q_id = iocb->ki_pos >> TCMUR_BUF_QID_SHIFT;
+	size_t count, n, copied;
+	struct tcmur_cmd *tcmd;
+	struct scatterlist *sg;
+	ssize_t done = 0;
+	int i;
+
+	tcmd = tcmur_get_cmd(udev, q_id, tag);
+	if (!tcmd)
+		return -EINVAL;
+
+	if (to_cmd != (tcmd->desc.op == TCMUR_OP_READ) ||
+	    off > tcmd->desc.data_len) {
+		done = -EINVAL;
+		goto put_cmd;
+	}
+
+	count = min(iov_iter_count(iter), tcmd->desc.data_len - off);
+	for_each_sg(tcmd->sgl, sg, tcmd->sgl_nents, i) {
+		if (!count)
+			break;
+		if (off >= sg->length) {
+			off -= sg->length;
+			continue;
+		}
+
+		n = min(sg->length - off, count);
+		if (to_cmd)
+			copied = copy_page_from_iter(sg_page(sg),
+						     sg->offset + off, n, iter);
+		else
+			copied = copy_page_to_iter(sg_page(sg),
+						   sg->offset + off, n, iter);
+		done += copied;
+		count -= copied;
+		if (copied != n)
+			break;
+		off = 0;
+	}
+	if (!done && count)
+		done = -EFAULT;
+put_cmd:
+	tcmur_cmd_put(tcmd);
+	return done;
+}
+
+static ssize_t tcmur_ch_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	return tcmur_ch_copy(iocb, to, false);
+}
+
+static ssize_t tcmur_ch_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	return tcmur_ch_copy(iocb, from, true);
+}
+
 static size_t tcmur_desc_area_size(struct tcmur_dev *udev)
 {
 	return PAGE_ALIGN(udev->queue_depth * sizeof(struct tcmur_io_desc));
@@ -433,6 +518,8 @@ static const struct file_operations tcmur_ch_fops = {
 	.owner		= THIS_MODULE,
 	.open		= tcmur_ch_open,
 	.release	= tcmur_ch_release,
+	.read_iter	= tcmur_ch_read_iter,
+	.write_iter	= tcmur_ch_write_iter,
 	.uring_cmd	= tcmur_ch_uring_cmd,
 	.mmap		= tcmur_ch_mmap,
 	.unlocked_ioctl	= tcmur_ch_ioctl,

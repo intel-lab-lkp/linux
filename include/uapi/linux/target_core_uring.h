@@ -96,4 +96,19 @@ struct tcmur_io_desc {
 #define TCMUR_DESC_AREA_SIZE \
 	(TCMUR_MAX_QUEUE_DEPTH * sizeof(struct tcmur_io_desc))
 
+/*
+ * The data of a command is read (TCMUR_OP_WRITE) or written
+ * (TCMUR_OP_READ) with pread()/pwrite() on the file, at the position
+ * returned by tcmur_buf_pos().
+ */
+#define TCMUR_BUF_TAG_SHIFT	32
+#define TCMUR_BUF_QID_SHIFT	48
+#define TCMUR_BUF_OFF_MASK	((1ULL << TCMUR_BUF_TAG_SHIFT) - 1)
+
+static inline __u64 tcmur_buf_pos(__u16 q_id, __u16 tag, __u32 off)
+{
+	return ((__u64)q_id << TCMUR_BUF_QID_SHIFT) |
+	       ((__u64)tag << TCMUR_BUF_TAG_SHIFT) | off;
+}
+
 #endif /* _UAPI_LINUX_TARGET_CORE_URING_H */
