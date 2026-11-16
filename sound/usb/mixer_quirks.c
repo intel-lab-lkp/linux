@@ -4603,59 +4603,6 @@ static int snd_audiofuse_controls_create(struct usb_mixer_interface *mixer)
 	return err;
 }
 
-/*
- * Weltrend XiiSound chips (040b:0897, e.g. Redragon H878):
- * the playback feature unit (id 5) is broken; its volume controls act like
- * mute switches below the maximum value and the channel mapping is
- * unreliable, so the unit is hidden from userspace entirely (see the
- * quirk in mixer_maps.c) and userspace falls back to software volume.
- * Pin the unit's master and channel volumes to the reported maximum
- * and unmute them, so the audio path stays fully open.
- */
-static int snd_xiisound_init_fu_pins(struct usb_mixer_interface *mixer)
-{
-	struct snd_usb_audio *chip = mixer->chip;
-	unsigned char buf[2];
-	int ifnum, ch, err;
-
-	if (mixer->protocol != UAC_VERSION_1)
-		return 0;
-
-	ifnum = snd_usb_ctrl_intf(chip->ctrl_intf);
-
-	/* unit 5 is the playback feature unit on these chips */
-	for (ch = 0; ch <= 2; ch++) {
-		err = snd_usb_ctl_msg(chip->dev, usb_rcvctrlpipe(chip->dev, 0),
-				      UAC_GET_MAX,
-				      USB_DIR_IN | USB_TYPE_CLASS |
-				      USB_RECIP_INTERFACE,
-				      (UAC_FU_VOLUME << 8) | ch,
-				      (5 << 8) | ifnum, buf, 2);
-		if (err < 2)
-			return 0; /* no such unit/channels, nothing to pin */
-
-		err = snd_usb_ctl_msg(chip->dev, usb_sndctrlpipe(chip->dev, 0),
-				      UAC_SET_CUR,
-				      USB_DIR_OUT | USB_TYPE_CLASS |
-				      USB_RECIP_INTERFACE,
-				      (UAC_FU_VOLUME << 8) | ch,
-				      (5 << 8) | ifnum, buf, 2);
-		if (err < 0)
-			return err;
-
-		buf[0] = 0; /* unmute */
-		err = snd_usb_ctl_msg(chip->dev, usb_sndctrlpipe(chip->dev, 0),
-				      UAC_SET_CUR,
-				      USB_DIR_OUT | USB_TYPE_CLASS |
-				      USB_RECIP_INTERFACE,
-				      (UAC_FU_MUTE << 8) | ch,
-				      (5 << 8) | ifnum, buf, 1);
-		if (err < 0)
-			return err;
-	}
-	return 0;
-}
-
 int snd_usb_mixer_apply_create_quirk(struct usb_mixer_interface *mixer)
 {
 	int err = 0;
@@ -4668,9 +4615,6 @@ int snd_usb_mixer_apply_create_quirk(struct usb_mixer_interface *mixer)
 	/* Tascam US-16x08 */
 	case USB_ID(0x0644, 0x8047):
 		err = snd_us16x08_controls_create(mixer);
-		break;
-	case USB_ID(0x040b, 0x0897):
-		err = snd_xiisound_init_fu_pins(mixer);
 		break;
 	case USB_ID(0x041e, 0x3020):
 	case USB_ID(0x041e, 0x3040):
@@ -4862,9 +4806,6 @@ void snd_usb_mixer_resume_quirk(struct usb_mixer_interface *mixer)
 	switch (mixer->chip->usb_id) {
 	case USB_ID(0x0bda, 0x4014): /* Dell WD15 dock */
 		dell_dock_mixer_init(mixer);
-		break;
-	case USB_ID(0x040b, 0x0897): /* Weltrend XiiSound (Redragon H878) */
-		snd_xiisound_init_fu_pins(mixer);
 		break;
 	}
 }
@@ -5218,6 +5159,41 @@ triggered:
 	usb_audio_dbg(chip, "something wrong in kctl name %s\n", id->name);
 }
 
+/*
+ * A Feature Unit volume channel left at the minimum value silences its
+ * audio path on some devices.  Write the maximum volume to all channels
+ * once at mixer creation, so that the audio path is open; the controls
+ * remain writable and the hardware volume operates normally afterwards.
+ */
+static void snd_usb_mixer_init_volume_max(struct usb_mixer_interface *mixer,
+					  struct usb_mixer_elem_info *cval)
+{
+	int i, idx, err;
+
+	usb_audio_info(mixer->chip, "applying init volume max quirk\n");
+
+	if (!cval->cmask) {
+		/* master channel */
+		err = snd_usb_set_cur_mix_value(cval, 0, 0, cval->max);
+		if (err < 0)
+			usb_audio_dbg(mixer->chip, "cannot init control %d ch 0 to max: %d\n",
+				      cval->control, err);
+		return;
+	}
+
+	idx = 0;
+	for (i = 0; i < MAX_CHANNELS; i++) {
+		if (!(cval->cmask & BIT(i)))
+			continue;
+		/* per-channel writes apply independently; keep going on error */
+		err = snd_usb_set_cur_mix_value(cval, i + 1, idx, cval->max);
+		if (err < 0)
+			usb_audio_dbg(mixer->chip, "cannot init control %d ch %d to max: %d\n",
+				      cval->control, i + 1, err);
+		idx++;
+	}
+}
+
 void snd_usb_mixer_fu_apply_quirk(struct usb_mixer_interface *mixer,
 				  struct usb_mixer_elem_info *cval, int unitid,
 				  struct snd_kcontrol *kctl)
@@ -5264,6 +5240,11 @@ void snd_usb_mixer_fu_apply_quirk(struct usb_mixer_interface *mixer,
 	if (mixer->chip->quirk_flags & QUIRK_FLAG_MIXER_CAPTURE_LINEAR_VOL)
 		if (cval->control == UAC_FU_VOLUME && strstr(kctl->id.name, "Capture"))
 			snd_usb_mixer_fu_quirk_linear_scale(mixer, cval, kctl);
+
+	/* devices that silence a channel left at the minimum value */
+	if (mixer->chip->quirk_flags & QUIRK_FLAG_MIXER_INIT_VOLUME_MAX)
+		if (cval->control == UAC_FU_VOLUME)
+			snd_usb_mixer_init_volume_max(mixer, cval);
 
 	/* ALSA-ify some Plantronics headset control names */
 	if (USB_ID_VENDOR(mixer->chip->usb_id) == 0x047f &&
