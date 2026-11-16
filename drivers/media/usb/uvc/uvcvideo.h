@@ -525,7 +525,8 @@ struct uvc_streaming {
 		u16 last_sof_raw;
 		u16 sof_offset;
 
-		u8 last_scr[6];
+		u16 last_scr_sof;
+		u32 last_scr_stc;
 
 		spinlock_t lock;
 	} clock;
