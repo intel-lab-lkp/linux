@@ -7127,6 +7127,9 @@ int ext4_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 */
 		if (ext4_has_inline_data(inode) &&
 		    attr->ia_size > EXT4_I(inode)->i_inline_size) {
+			error = ext4_inode_attach_jinode(inode);
+			if (error)
+				goto err_out;
 			error = ext4_convert_inline_data(inode);
 			if (error)
 				goto err_out;
