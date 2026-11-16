@@ -485,13 +485,13 @@ int kvm_arch_irq_bypass_add_producer(struct irq_bypass_consumer *cons,
 	struct kvm_kernel_irqfd *irqfd =
 		container_of(cons, struct kvm_kernel_irqfd, consumer);
 	struct kvm *kvm = irqfd->kvm;
+	bool start_bypass;
 	int ret = 0;
 
 	spin_lock_irq(&kvm->irqfds.lock);
 	irqfd->producer = prod;
 
-	if (!kvm->arch.nr_possible_bypass_irqs++)
-		kvm_x86_call(pi_start_bypass)(kvm);
+	start_bypass = !kvm->arch.nr_possible_bypass_irqs++;
 
 	if (irqfd->irq_entry.type == KVM_IRQ_ROUTING_MSI) {
 		ret = kvm_pi_update_irte(irqfd, &irqfd->irq_entry);
@@ -501,6 +501,13 @@ int kvm_arch_irq_bypass_add_producer(struct irq_bypass_consumer *cons,
 		}
 	}
 	spin_unlock_irq(&kvm->irqfds.lock);
+
+	/*
+	 * Wake vCPUs with IRQs enabled. The IRQ bypass mutex keeps producer
+	 * callbacks serialized after dropping irqfds.lock.
+	 */
+	if (!ret && start_bypass)
+		kvm_x86_call(pi_start_bypass)(kvm);
 
 	return ret;
 }
