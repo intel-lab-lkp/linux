@@ -936,6 +936,33 @@ static void aa_test_random_ops(struct kunit *test)
 	}
 }
 
+/*
+ * Poorly scattered keys: 17 keys share an 8-bit prefix and cluster behind a
+ * shortcut at the root of the tree, then one key diverges a nibble earlier and
+ * splits that root shortcut.  The documentation permits poor scattering (it only
+ * widens and deepens the tree), so every key must still be found.
+ */
+static void aa_test_root_shortcut_split(struct kunit *test)
+{
+	struct aa_ctx *ctx = aa_ctx_new(test, 18, 900);
+	unsigned int i;
+
+	for (i = 0; i < ctx->nr_slots; i++) {
+		struct aa_key *key = &ctx->slots[i].key;
+
+		memset(key, 0, sizeof(*key));
+		aa_key_set_nibble(key, 4, i < 17 ? 0 : 1);	/* nibble 1 */
+		aa_key_set_nibble(key, 8, i & 0xf);		/* nibble 2 */
+		aa_key_set_nibble(key, 12, (i >> 4) & 0xf);	/* nibble 3 */
+		key->w[AA_KEY_WORDS - 1] = 0x100 + i;		/* globally unique */
+	}
+	for (i = 0; i < ctx->nr_slots; i++)
+		aa_insert(ctx, i);
+	aa_check(ctx);
+	aa_check_near_misses(ctx, 200);
+	aa_ctx_finish(ctx);
+}
+
 static struct kunit_case assoc_array_test_cases[] = {
 	KUNIT_CASE(aa_test_empty),
 	KUNIT_CASE(aa_test_replace),
@@ -948,6 +975,7 @@ static struct kunit_case assoc_array_test_cases[] = {
 	KUNIT_CASE_PARAM(aa_test_shortcut, aa_shortcut_gen_params),
 	KUNIT_CASE(aa_test_gc_fold),
 	KUNIT_CASE(aa_test_gc_all_or_nothing),
+	KUNIT_CASE(aa_test_root_shortcut_split),
 	KUNIT_CASE_SLOW(aa_test_random_ops),
 	{}
 };

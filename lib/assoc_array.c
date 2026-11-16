@@ -844,7 +844,8 @@ static bool assoc_array_insert_mid_shortcut(struct assoc_array_edit *edit,
 	 * parent.
 	 */
 	level += ASSOC_ARRAY_LEVEL_STEP;
-	if (diff > level) {
+	if (diff > level ||
+	    (!shortcut->back_pointer && diff > level - ASSOC_ARRAY_LEVEL_STEP)) {
 		pr_devel("pre-shortcut %d...%d\n", level, diff);
 		keylen = round_up(diff, ASSOC_ARRAY_KEY_CHUNK_SIZE);
 		keylen >>= ASSOC_ARRAY_KEY_CHUNK_SHIFT;
