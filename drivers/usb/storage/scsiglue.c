@@ -591,6 +591,8 @@ static ssize_t max_sectors_store(struct device *dev, struct device_attribute *at
 
 	if (sscanf(buf, "%hu", &ms) <= 0)
 		return -EINVAL;
+	if (ms < PAGE_SECTORS)
+		return -EINVAL;
 
 	lim = queue_limits_start_update(sdev->request_queue);
 	lim.max_hw_sectors = ms;
