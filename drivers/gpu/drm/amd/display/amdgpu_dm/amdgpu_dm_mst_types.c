@@ -2066,9 +2066,16 @@ enum dc_status dm_dp_mst_is_port_support_mode(
 			struct drm_dp_mst_port *immediate_upstream_port = NULL;
 			uint32_t end_link_bw = 0;
 
-			/*Get last DP link BW capability. Mode shall be supported by Legacy peer*/
-			if (aconnector->mst_output_port->pdt != DP_PEER_DEVICE_DP_LEGACY_CONV &&
-				aconnector->mst_output_port->pdt != DP_PEER_DEVICE_NONE) {
+			/*
+			 * Get last DP link BW capability. Mode shall be supported by Legacy peer.
+			 *
+			 * Skip logical ports: they are the branch device's own internal sink,
+			 * so no DP link follows them and their link configuration registers
+			 * do not describe one.
+			 */
+			if (!drm_dp_mst_port_is_logical(aconnector->mst_output_port) &&
+			    aconnector->mst_output_port->pdt != DP_PEER_DEVICE_DP_LEGACY_CONV &&
+			    aconnector->mst_output_port->pdt != DP_PEER_DEVICE_NONE) {
 				if (aconnector->vc_full_pbn != aconnector->mst_output_port->full_pbn) {
 					dp_get_link_current_set_bw(&aconnector->mst_output_port->aux, &end_link_bw);
 					aconnector->vc_full_pbn = aconnector->mst_output_port->full_pbn;
