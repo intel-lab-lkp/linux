@@ -3960,6 +3960,8 @@ static int userfaultfd_unregister(struct userfaultfd_ctx *ctx,
 	found = false;
 	cur = vma;
 	do {
+		const struct userfaultfd_ctx *vma_ctx = cur->vm_userfaultfd_ctx.ctx;
+
 		cond_resched();
 
 		VM_WARN_ON_ONCE(!!cur->vm_userfaultfd_ctx.ctx ^
@@ -3982,6 +3984,15 @@ static int userfaultfd_unregister(struct userfaultfd_ctx *ctx,
 		 */
 		if (!vma_can_userfault(cur, cur->vm_flags, wp_async))
 			goto out_unlock;
+
+		/* See the check in userfaultfd_register(). */
+		if (vma_ctx && vma_is_hugetlb(cur) &&
+		    end <= cur->vm_end && end > cur->vm_start) {
+			const unsigned long vma_hpagesize = vma_kernel_pagesize(cur);
+
+			if (!IS_ALIGNED(end, vma_hpagesize))
+				goto out_unlock;
+		}
 
 		found = true;
 	} for_each_vma_range(vmi, cur, end);
