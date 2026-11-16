@@ -258,6 +258,17 @@ static int atomisp_csi2_set_pmc_clk_freq(struct acpi_device *adev, int clock_num
 	}
 
 	/*
+	 * ACPI turns this clock on and off through the sensor's _PR0 power
+	 * resources, without the clk framework knowing. Cycling the clock
+	 * below turns it off underneath ACPI, which keeps considering it on,
+	 * so only do so when the rate must change.
+	 */
+	if (clk_get_rate(clk) == PMC_CLK_RATE_19_2MHZ) {
+		clk_put(clk);
+		return 0;
+	}
+
+	/*
 	 * The firmware might enable the clock at boot, to change
 	 * the rate we must ensure the clock is disabled.
 	 */
