@@ -51,6 +51,8 @@ motivated you to do this work.  Convince the reviewer that there is a
 problem worth fixing and that it makes sense for them to read past the
 first paragraph.
 
+.. _user_visible_impact:
+
 Describe user-visible impact.  Straight up crashes and lockups are
 pretty convincing, but not all bugs are that blatant.  Even if the
 problem was spotted during code review, describe the impact you think
@@ -60,6 +62,15 @@ vendor/product-specific trees that cherry-pick only specific patches
 from upstream, so include anything that could help route your change
 downstream: provoking circumstances, excerpts from dmesg, crash
 descriptions, performance regressions, latency spikes, lockups, etc.
+
+For a bug fix, this means saying what the bug does to a running system:
+the worst that a user can see, and what it takes to trigger it.  An
+account of what the code does wrong is not a substitute, as it leaves
+every reader to work the consequences out again.  If the bug was found
+by review or by a tool and has never been seen to happen, say so.  If
+it has no effect that a user could notice, say that too.  Maintainers
+and the people looking after stable trees decide from this whether the
+fix needs to be backported.
 
 Quantify optimizations and trade-offs.  If you claim improvements in
 performance, memory consumption, stack footprint, or binary size,
