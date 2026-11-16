@@ -1741,16 +1741,26 @@ altr_edac_a10_device_trig(struct file *file, const char __user *user_buf,
 	const struct edac_device_prv_data *priv = drvdata->data;
 	void __iomem *set_addr = (drvdata->base + priv->set_err_ofst);
 	unsigned long flags;
+	u32 mask;
+	u16 half;
 	u8 trig_type;
 
 	if (!user_buf || get_user(trig_type, user_buf))
 		return -EFAULT;
 
-	local_irq_save(flags);
 	if (trig_type == ALTR_UE_TRIGGER_CHAR)
-		writew(priv->ue_set_mask, set_addr);
+		mask = priv->ue_set_mask;
 	else
-		writew(priv->ce_set_mask, set_addr);
+		mask = priv->ce_set_mask;
+
+	local_irq_save(flags);
+	half = lower_16_bits(mask);
+	if (half)
+		writew(half, set_addr);
+
+	half = upper_16_bits(mask);
+	if (half)
+		writew(half, set_addr + ALTR_A10_ECC_INTTEST_PORTB_OFST);
 
 	/* Ensure the interrupt test bits are set */
 	wmb();
