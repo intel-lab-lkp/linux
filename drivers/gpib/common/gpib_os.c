@@ -1661,7 +1661,16 @@ static int autospoll_ioctl(struct gpib_board *board, struct gpib_file_private *f
 	if (retval)
 		return -EFAULT;
 
+	/*
+	 * IBCLOSEDEV removes the board descriptor from the table and frees
+	 * it, so the lookup and the use have to be under descriptors_mutex.
+	 */
+	mutex_lock(&file_priv->descriptors_mutex);
 	desc = handle_to_descriptor(file_priv, 0); /* board handle is 0 */
+	if (!desc) {
+		mutex_unlock(&file_priv->descriptors_mutex);
+		return -EINVAL;
+	}
 
 	if (enable) {
 		if (!desc->autopoll_enabled) {
@@ -1685,6 +1694,7 @@ static int autospoll_ioctl(struct gpib_board *board, struct gpib_file_private *f
 			retval = -EINVAL;
 		}
 	}
+	mutex_unlock(&file_priv->descriptors_mutex);
 	return retval;
 }
 
