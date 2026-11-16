@@ -20,7 +20,9 @@
 #include <linux/perf/arm_pmu.h>
 #include <linux/platform_device.h>
 #include <linux/printk.h>
+#include <linux/slab.h>
 #include <linux/smp.h>
+#include <linux/string.h>
 
 static int probe_current_pmu(struct arm_pmu *pmu,
 			     const struct pmu_probe_info *info)
@@ -185,6 +187,23 @@ static void armpmu_free_irqs(struct arm_pmu *armpmu)
 	}
 }
 
+static const void *pmu_get_match_data(struct platform_device *pdev,
+				      const struct of_device_id *of_table)
+{
+	const struct of_device_id *match;
+
+	if (pdev->dev.of_node)
+		return of_device_get_match_data(&pdev->dev);
+
+	/* ACPI platform devices use a compatible string as their name */
+	for (match = of_table; match && match->compatible[0]; match++) {
+		if (!strcmp(pdev->name, match->compatible))
+			return match->data;
+	}
+
+	return NULL;
+}
+
 int arm_pmu_device_probe(struct platform_device *pdev,
 			 const struct of_device_id *of_table,
 			 const struct pmu_probe_info *probe_table)
@@ -205,7 +224,7 @@ int arm_pmu_device_probe(struct platform_device *pdev,
 	if (ret)
 		goto out_free;
 
-	init_fn = of_device_get_match_data(dev);
+	init_fn = pmu_get_match_data(pdev, of_table);
 	if (init_fn) {
 		pmu->secure_access = of_property_read_bool(dev->of_node,
 							   "secure-reg-access");
@@ -220,11 +239,23 @@ int arm_pmu_device_probe(struct platform_device *pdev,
 	} else if (probe_table) {
 		cpumask_setall(&pmu->supported_cpus);
 		ret = probe_current_pmu(pmu, probe_table);
+	} else {
+		ret = -ENODEV;
 	}
 
 	if (ret) {
 		dev_err(dev, "failed to probe PMU!\n");
 		goto out_free;
+	}
+
+	/* Append instance suffix (for only ACPI devices) */
+	if (pdev->id >= 0) {
+		pmu->name = devm_kasprintf(dev, GFP_KERNEL, "%s_%d",
+					   pmu->name, pdev->id);
+		if (!pmu->name) {
+			ret = -ENOMEM;
+			goto out_free;
+		}
 	}
 
 	ret = armpmu_request_irqs(pmu);
