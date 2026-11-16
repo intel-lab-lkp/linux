@@ -582,8 +582,12 @@ uvc_video_clock_decode(struct uvc_streaming *stream, struct uvc_buffer *buf,
 	}
 
 	/* Check for invalid headers. */
-	if (len < header_size)
+	if (len < header_size || data[0] < header_size) {
+		uvc_warn_once(stream->dev, UVC_WARN_META_SHORT,
+			      "UVC non compliance: payload header length %u is shorter than expected %u (flags 0x%02x).\n",
+			      data[0], header_size, data[1]);
 		return;
+	}
 
 	/*
 	 * Extract the timestamps:
