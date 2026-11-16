@@ -524,6 +524,9 @@ void __pci_restore_msi_state(struct pci_dev *dev)
 	if (!dev->msi_enabled)
 		return;
 
+	if (!pci_dev_config_accessible(dev, "restore MSI state"))
+		return;
+
 	entry = irq_get_msi_desc(dev->irq);
 
 	pci_intx_for_msi(dev, 0);
@@ -875,6 +878,9 @@ void __pci_restore_msix_state(struct pci_dev *dev)
 	u16 cmd;
 
 	if (!dev->msix_enabled)
+		return;
+
+	if (!pci_dev_config_accessible(dev, "restore MSI-X state"))
 		return;
 
 	/* route the table */
