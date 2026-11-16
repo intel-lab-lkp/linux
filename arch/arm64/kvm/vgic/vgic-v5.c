@@ -1248,8 +1248,14 @@ void vgic_v5_put(struct kvm_vcpu *vcpu)
 			 * Make the doorbell affine to this CPU, if it isn't
 			 * already. Actively check the cpumask first as it is
 			 * cheaper than changing the affinity every time.
+			 *
+			 * Don't do it from kvm_sched_out(), which holds the
+			 * runqueue lock: irq_set_affinity() takes the
+			 * doorbell's irq_desc lock and may wake its irq
+			 * thread. The doorbell works from any CPU, and the
+			 * next WFI entry moves it.
 			 */
-			if (!cpumask_test_cpu(cpu, aff)) {
+			if (!vcpu->scheduled_out && !cpumask_test_cpu(cpu, aff)) {
 				int ret;
 
 				ret = irq_set_affinity(db_irq, cpumask_of(cpu));
