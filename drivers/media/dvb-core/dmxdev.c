@@ -1431,6 +1431,12 @@ int dvb_dmxdev_init(struct dmxdev *dmxdev, struct dvb_adapter *dvb_adapter)
 					    DMXDEV_STATE_FREE);
 	}
 
+	/*
+	 * The DVR device node is usable as soon as dvb_register_device()
+	 * creates it, so its ring buffer must be initialized first.
+	 */
+	dvb_ringbuffer_init(&dmxdev->dvr_buffer, NULL, 8192);
+
 	ret = dvb_register_device(dvb_adapter, &dmxdev->dvbdev, &dvbdev_demux, dmxdev,
 			    DVB_DEVICE_DEMUX, dmxdev->filternum);
 	if (ret < 0)
@@ -1440,8 +1446,6 @@ int dvb_dmxdev_init(struct dmxdev *dmxdev, struct dvb_adapter *dvb_adapter)
 			    dmxdev, DVB_DEVICE_DVR, dmxdev->filternum);
 	if (ret < 0)
 		goto err_register_dvr_dvbdev;
-
-	dvb_ringbuffer_init(&dmxdev->dvr_buffer, NULL, 8192);
 
 	return 0;
 
