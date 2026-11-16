@@ -131,6 +131,7 @@ TARGETS += static_keys
 TARGETS += sync
 TARGETS += syscall_user_dispatch
 TARGETS += sysctl
+TARGETS += target_core_uring
 TARGETS += tc-testing
 TARGETS += tdx
 TARGETS += thermal/intel/power_floor
