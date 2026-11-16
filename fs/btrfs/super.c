@@ -2379,6 +2379,7 @@ static struct file_system_type btrfs_fs_type = {
 	.owner			= THIS_MODULE,
 	.name			= "btrfs",
 	.init_fs_context	= btrfs_init_fs_context,
+	.find_by_spec		= btrfs_find_dev_by_spec,
 	.parameters		= btrfs_fs_parameters,
 	.kill_sb		= btrfs_kill_super,
 	.fs_flags		= FS_REQUIRES_DEV | FS_BINARY_MOUNTDATA |

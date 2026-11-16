@@ -772,6 +772,7 @@ struct btrfs_device *btrfs_scan_one_device(const char *path, bool mount_arg_dev)
 #ifdef CONFIG_BTRFS_ROOT_SCAN
 unsigned int btrfs_scan_all_devices(struct btrfs_scan_result *res);
 #endif
+int btrfs_find_dev_by_spec(const char *key, const char *value, dev_t *devt);
 int btrfs_forget_devices(dev_t devt);
 void btrfs_close_devices(struct btrfs_fs_devices *fs_devices);
 void btrfs_release_device_allow_freeze(struct file *bdev_file);

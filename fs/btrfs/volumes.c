@@ -1531,7 +1531,6 @@ error_bdev_put:
 	return device;
 }
 
-#ifdef CONFIG_BTRFS_ROOT_SCAN
 /*
  * Return true if @disk is worth handing to btrfs_scan_one_device().
  *
@@ -1562,6 +1561,7 @@ static bool btrfs_can_scan_disk(struct gendisk *disk, struct block_device *bdev)
 	return true;
 }
 
+#ifdef CONFIG_BTRFS_ROOT_SCAN
 /*
  * Register every block device that holds a btrfs superblock.
  *
@@ -1592,11 +1592,10 @@ unsigned int btrfs_scan_all_devices(struct btrfs_scan_result *res)
 	memset(res, 0, sizeof(*res));
 
 	/*
-	 * Every block device, not just whole disks: partitions are registered
-	 * with part_type rather than disk_type, and a btrfs filesystem usually
-	 * lives on one, so a type filter here would skip exactly the devices
-	 * we are looking for.  A disk that has partitions is filtered out by
-	 * btrfs_can_scan_disk() below, which can say why.
+	 * Iterate every block device, not just whole disks: partitions are
+	 * registered with part_type rather than disk_type, and a btrfs
+	 * filesystem usually lives on one, so filtering on disk_type here
+	 * would skip exactly the devices we are looking for.
 	 */
 	class_dev_iter_init(&iter, &block_class, NULL, NULL);
 	while ((dev = class_dev_iter_next(&iter))) {
@@ -1646,6 +1645,87 @@ unsigned int btrfs_scan_all_devices(struct btrfs_scan_result *res)
 }
 
 #endif /* CONFIG_BTRFS_ROOT_SCAN */
+
+/*
+ * Format the filesystem UUID of a disk superblock, in the same textual form
+ * blkid and the rest of btrfs print it as.
+ */
+static const char *btrfs_sb_uuid_string(struct btrfs_super_block *disk_super)
+{
+	static char buf[UUID_STRING_LEN + 1];
+
+	/* The fsid is stored in the same layout a uuid_t is printed from. */
+	snprintf(buf, sizeof(buf), "%pU", (uuid_t *)disk_super->fsid);
+	return buf;
+}
+
+/*
+ * Read the primary superblock of @bdev and compare the field named by @key
+ * against @value.  @value is in the usual textual form: a UUID, or a label.
+ *
+ * Return 0 on a match, -ENOENT if the device is not btrfs or does not match,
+ * or an error.
+ */
+static int btrfs_dev_spec_matches(struct block_device *bdev, const char *key,
+				  const char *value)
+{
+	struct btrfs_super_block *disk_super;
+	bool matches;
+	int ret;
+
+	disk_super = btrfs_read_disk_super(bdev, 0, false);
+	if (IS_ERR(disk_super))
+		return PTR_ERR(disk_super);
+
+	if (!strcmp(key, "UUID"))
+		matches = !strcasecmp(value, btrfs_sb_uuid_string(disk_super));
+	else
+		matches = !strncmp(value, disk_super->label,
+				   BTRFS_LABEL_SIZE);
+
+	ret = matches ? 0 : -ENOENT;
+
+	btrfs_release_disk_super(disk_super);
+	return ret;
+}
+
+/*
+ * Find the block device holding the btrfs filesystem identified by @key and
+ * @value, for "root=UUID=" and "root=LABEL=".  Both are in the superblock
+ * rather than in the partition table, so unlike PARTUUID= and PARTLABEL= they
+ * can only be recognised by reading devices, and it has to be done by btrfs
+ * rather than by init/.
+ *
+ * Return 0 and the dev_t on a match, -ENODEV if no device matches.
+ */
+int btrfs_find_dev_by_spec(const char *key, const char *value, dev_t *devt)
+{
+	struct class_dev_iter iter;
+	struct device *dev;
+	int ret = -ENODEV;
+
+	if (!key || !value || !value[0])
+		return -EINVAL;
+
+	/* Every block device, disks and partitions alike: see the comment on
+	 * btrfs_scan_all_devices() for why the type filter cannot be used. */
+	class_dev_iter_init(&iter, &block_class, NULL, NULL);
+	while ((dev = class_dev_iter_next(&iter))) {
+		struct gendisk *disk = dev_to_disk(dev);
+		struct block_device *bdev = dev_to_bdev(dev);
+
+		if (!btrfs_can_scan_disk(disk, bdev))
+			continue;
+		if (btrfs_dev_spec_matches(bdev, key, value) == 0) {
+			*devt = bdev->bd_dev;
+			ret = 0;
+			break;
+		}
+	}
+	class_dev_iter_exit(&iter);
+
+	return ret;
+}
 
 /*
  * Find the first pending extent intersecting a range.
