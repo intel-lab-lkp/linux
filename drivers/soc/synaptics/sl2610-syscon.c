@@ -6,6 +6,7 @@
 #include <linux/mfd/core.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 
 struct sl2610_syscon_data {
@@ -56,9 +57,14 @@ static const struct sl2610_syscon_data sl2610_cpu_data = {
 static int sl2610_syscon_probe(struct platform_device *pdev)
 {
 	const struct sl2610_syscon_data *data = device_get_match_data(&pdev->dev);
+	int ret;
 
-	return devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_AUTO,
-				    data->cells, data->num_cells, NULL, 0, NULL);
+	ret = devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_AUTO,
+				   data->cells, data->num_cells, NULL, 0, NULL);
+	if (ret)
+		return ret;
+
+	return devm_of_platform_populate(&pdev->dev);
 }
 
 static const struct of_device_id sl2610_syscon_of_match[] = {
