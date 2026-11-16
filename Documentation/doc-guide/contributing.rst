@@ -128,7 +128,9 @@ looked like this::
 The entire process only took a few minutes.  Of course, I then found that
 somebody else had fixed it in a separate tree, highlighting another lesson:
 always check linux-next to see if a problem has been fixed before you dig
-into it.
+into it.  If the other patch isn't applied yet it's good to give it a
+'Reviewed-by:' tag to help it get applied.  This way your effort is not in
+vain.
 
 Other fixes will take longer, especially those relating to structure
 members or function parameters that lack documentation.  In such cases, it
