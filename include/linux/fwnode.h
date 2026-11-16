@@ -28,6 +28,7 @@ enum dev_dma_attr {
 
 struct fwnode_operations;
 struct device;
+struct cpumask;
 
 /*
  * fwnode flags
@@ -138,6 +139,8 @@ struct fwnode_reference_args {
  * @graph_parse_endpoint: Parse endpoint for port and endpoint id.
  * @iomap: Map the I/O memory of a given index for a fwnode.
  * @irq_get: Get the IRQ of a given index for a fwnode.
+ * @irq_get_affinity: Get the CPU affinity of a given IRQ index, or NULL if
+ *		   unavailable. The returned mask is valid while the fwnode lives.
  * @add_links:	Create fwnode links to all the suppliers of the fwnode. Return
  *		zero on success, a negative error code otherwise.
  */
@@ -186,6 +189,8 @@ struct fwnode_operations {
 				    struct fwnode_endpoint *endpoint);
 	void __iomem *(*iomap)(struct fwnode_handle *fwnode, int index);
 	int (*irq_get)(const struct fwnode_handle *fwnode, unsigned int index);
+	const struct cpumask *(*irq_get_affinity)(const struct fwnode_handle *fwnode,
+						  unsigned int index);
 	int (*add_links)(struct fwnode_handle *fwnode);
 };
 

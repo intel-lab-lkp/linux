@@ -155,12 +155,7 @@ static const struct cpumask *get_irq_affinity(struct platform_device *dev,
 {
 	const struct cpumask *mask = NULL;
 #ifndef CONFIG_SPARC
-	struct fwnode_handle *fwnode = dev_fwnode(&dev->dev);
-
-	if (is_of_node(fwnode))
-		mask = of_irq_get_affinity(to_of_node(fwnode), num);
-	else if (is_acpi_device_node(fwnode))
-		mask = acpi_irq_get_affinity(ACPI_HANDLE_FWNODE(fwnode), num);
+	mask = fwnode_irq_get_affinity(dev_fwnode(&dev->dev), num);
 #endif
 
 	return mask ?: cpu_possible_mask;
