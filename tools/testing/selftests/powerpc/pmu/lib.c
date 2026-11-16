@@ -95,7 +95,10 @@ static int eat_cpu_child(union pipe read_pipe, union pipe write_pipe)
 	wait_for_parent(read_pipe);
 
 	/* Soak up cpu forever */
-	while (1) i++;
+	while (1) {
+		i++;
+		asm volatile("" :: "r"(i) : "memory");
+	}
 
 	return 0;
 }

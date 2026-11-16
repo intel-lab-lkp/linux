@@ -391,6 +391,7 @@ int ebb_child(union pipe read_pipe, union pipe write_pipe)
 		val  = mfspr(SPRN_MMCRA);
 		val |= mfspr(SPRN_MMCR2);
 		val |= mfspr(SPRN_MMCR0);
+		asm volatile("" :: "r"(val) : "memory");
 	}
 
 	ebb_global_disable();
