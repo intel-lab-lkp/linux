@@ -2843,6 +2843,23 @@ config SYSCTL_KUNIT_TEST
 
 	  If unsure, say N.
 
+config ASSOC_ARRAY_KUNIT_TEST
+	tristate "KUnit test for the generic associative array" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	select ASSOCIATIVE_ARRAY
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the KUnit test suite for the generic associative array
+	  (lib/assoc_array.c), which indexes the keys held in keyrings.
+	  It checks insertion, deletion, garbage collection and lookup
+	  against a model of the expected contents, including the tree
+	  shapes behind earlier fixes to the implementation.
+
+	  For more information on KUnit and unit tests in general please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config ERRSEQ_KUNIT_TEST
 	tristate "KUnit test for errseq" if !KUNIT_ALL_TESTS
 	depends on KUNIT
