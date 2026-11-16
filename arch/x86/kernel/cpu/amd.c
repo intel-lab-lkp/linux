@@ -26,6 +26,7 @@
 #include <asm/resctrl.h>
 #include <asm/msr.h>
 #include <asm/sev.h>
+#include <xen/xen.h>
 
 #ifdef CONFIG_X86_64
 # include <asm/mmconfig.h>
@@ -1358,6 +1359,10 @@ static __init int print_s5_reset_status_mmio(void)
 	int i;
 
 	if (!cpu_feature_enabled(X86_FEATURE_ZEN))
+		return 0;
+
+	if (cpu_feature_enabled(X86_FEATURE_HYPERVISOR) &&
+	    !xen_initial_domain())
 		return 0;
 
 	addr = ioremap(FCH_PM_BASE + FCH_PM_S5_RESET_STATUS, sizeof(value));
