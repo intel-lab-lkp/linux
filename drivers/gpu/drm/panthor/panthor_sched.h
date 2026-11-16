@@ -53,6 +53,22 @@ void panthor_sched_report_fw_events(struct panthor_device *ptdev, u32 events);
 
 void panthor_fdinfo_gather_group_samples(struct drm_file *file);
 
+enum protm_block_result {
+	/* GPU is currently, and will stay, in normal mode */
+	PROTM_BLOCK_NORMAL,
+
+	/* GPU might be in protected mode serving another vm */
+	PROTM_BLOCK_DORMANT,
+
+	/* GPU error */
+	PROTM_BLOCK_ERROR
+};
+
+enum protm_block_result
+panthor_sched_protm_block_timeout(struct panthor_device *ptdev,
+				  struct panthor_vm *vm);
+void panthor_sched_protm_unblock(struct panthor_device *ptdev);
+
 #ifdef CONFIG_DEBUG_FS
 void panthor_sched_debugfs_init(struct drm_minor *minor);
 #endif

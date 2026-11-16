@@ -268,6 +268,9 @@ struct panthor_vm {
 	/** @root_page_table: Stores the root page table pointer. */
 	void *root_page_table;
 
+	/** @empty_transtab_offset: Offset to a root page table with no entries */
+	u32 empty_transtab_offset;
+
 	/**
 	 * @op_lock: Lock used to serialize operations on a VM.
 	 *
@@ -450,6 +453,82 @@ struct panthor_vm_bind_job {
  */
 static struct kmem_cache *pt_cache;
 
+static void panthor_mmu_set_empty_pt(struct panthor_vm *vm)
+{
+	struct panthor_device *ptdev = vm->ptdev;
+	struct panthor_mmu *mmu = ptdev->mmu;
+	struct io_pgtable_cfg *cfg =
+		&io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg;
+	u32 empty_transtab_low =
+		(u32)(cfg->arm_lpae_s1_cfg.ttbr + vm->empty_transtab_offset);
+
+	guard(mutex)(&mmu->as.slots_lock);
+
+	if (vm->as.id < 0)
+		return;
+
+	gpu_write(mmu->iomem, AS_TRANSTAB(vm->as.id), empty_transtab_low);
+}
+
+static bool protm_block_timeout(struct panthor_vm *vm)
+{
+	/* Blocking of protected mode needs some explanation.
+	 *
+	 * GPU behavior we try to handle:
+	 * - Issuing MMU/AS commands during protm will have no effect.
+	 * - Exit of protm will resume normal work execution automatically.
+	 *
+	 * We do not want to block VM operations just because we are in protm.
+	 * Process N being blocked from mapping memory just because process P
+	 * is running in protm is seemingly unfair, so we want to avoid that.
+	 *
+	 * We also do not want to unschedule normal groups each time we enter
+	 * protm. This would just add latency before these groups can resume
+	 * execution after protm exit. We want GPU to resume this automatically.
+	 *
+	 * Combining our desires with the GPU protm limitations is challenging,
+	 * but this is how we are doing it:
+	 *
+	 * - Before every affected MMU/AS operations, we block the scheduler/GPU
+	 *   from entering protm.
+	 * - If the GPU is not in protm, then we proceed as normal.
+	 * - If the GPU is in protm (or about to enter, or have just exited),
+	 *   then we proceed with additional logic. This is what we try to
+	 *   handle right here in this function.
+	 *   - Processes which execute work in protm will preempt protm (itself).
+	 *     Preemption is not ideal, but it mainly affects itself.
+	 *   - Processes which do not execute work in protm, but have an active
+	 *     AS, will insert an empty page table (TRANSTAB) before continuing.
+	 *     - Continuing will potentially issue AS commands which will be
+	 *       ignored, but that is fine in this case.
+	 *     - We use the page fault handler to restore the correct page
+	 *       table. We should only see this once GPU have exited protm and
+	 *       resumed execution of normal work.
+	 *   - Processes with no active AS will need no further consideration,
+	 *     since VM ops to these will never touch the GPU HW anyway.
+	 */
+
+	enum protm_block_result res;
+
+	res = panthor_sched_protm_block_timeout(vm->ptdev, vm);
+	if (res == PROTM_BLOCK_ERROR)
+		return false;
+
+	if (res == PROTM_BLOCK_DORMANT)
+		panthor_mmu_set_empty_pt(vm);
+
+	return true;
+}
+
+static void protm_unblock(struct panthor_vm *vm)
+{
+	panthor_sched_protm_unblock(vm->ptdev);
+}
+
+/* Only cond variants can be used, hence the use of WARN_ON() here */
+DEFINE_GUARD(protm_block, struct panthor_vm*, WARN_ON(_T), protm_unblock(_T));
+DEFINE_GUARD_COND(protm_block, _timeout, protm_block_timeout(_T));
+
 /**
  * alloc_pt() - Custom page table allocator
  * @cookie: Cookie passed at page table allocation time.
@@ -475,9 +554,10 @@ static void *alloc_pt(void *cookie, size_t size, gfp_t gfp)
 
 		drm_WARN_ON(&vm->ptdev->base, vm->op_ctx);
 		p = alloc_pages_node(dev_to_node(vm->ptdev->base.dev),
-				     gfp | __GFP_ZERO, get_order(size));
+				     gfp | __GFP_ZERO, get_order(size) * 2);
 		page = p ? page_address(p) : NULL;
 		vm->root_page_table = page;
+		vm->empty_transtab_offset = size;
 		return page;
 	}
 
@@ -1847,6 +1927,79 @@ static void panthor_vm_unlock_region(struct panthor_vm *vm)
 	mutex_unlock(&ptdev->mmu->as.slots_lock);
 }
 
+static bool handle_as_fault_locked(struct panthor_device *ptdev, u32 as)
+{
+	struct panthor_mmu *mmu = ptdev->mmu;
+	struct panthor_vm *vm = mmu->as.slots[as].vm;
+	struct io_pgtable_cfg *cfg;
+	u64 actual_transtab;
+	u32 empty_transtab_low;
+	u32 cur_transtab_low;
+	int ret;
+
+	lockdep_assert_held(&ptdev->mmu->as.slots_lock);
+
+	if (!vm)
+		return false;
+
+	cfg = &io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg;
+	actual_transtab = cfg->arm_lpae_s1_cfg.ttbr;
+	empty_transtab_low = (u32)(actual_transtab + vm->empty_transtab_offset);
+	cur_transtab_low = gpu_read(mmu->iomem, AS_TRANSTAB(as));
+
+	if (cur_transtab_low != empty_transtab_low)
+		return false;
+
+	gpu_write(mmu->iomem, AS_TRANSTAB(as), (u32)actual_transtab);
+	ret = as_send_cmd_and_wait(ptdev, as, AS_COMMAND_UPDATE);
+
+	return ret ? false : true;
+}
+
+static void report_unhandled_as_fault_locked(struct panthor_device *ptdev, u32 as)
+{
+	struct panthor_mmu *mmu = ptdev->mmu;
+	u64 addr;
+	u32 fault_status;
+	u32 exception_type;
+	u32 access_type;
+	u32 source_id;
+
+	lockdep_assert_held(&mmu->as.slots_lock);
+
+	fault_status = gpu_read(mmu->iomem, AS_FAULTSTATUS(as));
+	addr = gpu_read64(mmu->iomem, AS_FAULTADDRESS(as));
+
+	/* decode the fault status */
+	exception_type = fault_status & 0xFF;
+	access_type = (fault_status >> 8) & 0x3;
+	source_id = (fault_status >> 16);
+
+	mmu->as.faulty_mask |= MMU_INT_AS_FAULT(as);
+
+	/* terminal fault, print info about the fault */
+	drm_err(&ptdev->base,
+		"Unhandled Page fault in AS%d at VA 0x%016llX\n"
+		"raw fault status: 0x%X\n"
+		"decoded fault status: %s\n"
+		"exception type 0x%X: %s\n"
+		"access type 0x%X: %s\n"
+		"source id 0x%X\n",
+		as, addr, fault_status,
+		(fault_status & (1 << 10) ? "DECODER FAULT" : "SLAVE FAULT"),
+		exception_type,
+		panthor_exception_name(ptdev, exception_type),
+		access_type,
+		access_type_name(ptdev, fault_status),
+		source_id);
+
+	if (mmu->as.slots[as].vm)
+		mmu->as.slots[as].vm->unhandled_fault = true;
+
+	/* Disable the MMU to kill jobs on this AS. */
+	panthor_mmu_as_disable(ptdev, as);
+}
+
 static void panthor_mmu_irq_handler(struct panthor_irq *pirq, u32 status)
 {
 	struct panthor_device *ptdev = pirq->ptdev;
@@ -1857,55 +2010,19 @@ static void panthor_mmu_irq_handler(struct panthor_irq *pirq, u32 status)
 	while (status) {
 		u32 as = ffs(status | (status >> 16)) - 1;
 		u32 mask = MMU_INT_AS_FAULT(as);
-		u64 addr;
-		u32 fault_status;
-		u32 exception_type;
-		u32 access_type;
-		u32 source_id;
 
-		fault_status = gpu_read(mmu->iomem, AS_FAULTSTATUS(as));
-		addr = gpu_read64(mmu->iomem, AS_FAULTADDRESS(as));
+		mutex_lock(&mmu->as.slots_lock);
 
-		/* decode the fault status */
-		exception_type = fault_status & 0xFF;
-		access_type = (fault_status >> 8) & 0x3;
-		source_id = (fault_status >> 16);
+		if (!handle_as_fault_locked(ptdev, as)) {
+			report_unhandled_as_fault_locked(ptdev, as);
+			has_unhandled_faults = true;
+		}
 
-		mutex_lock(&ptdev->mmu->as.slots_lock);
-
-		ptdev->mmu->as.faulty_mask |= mask;
-
-		/* terminal fault, print info about the fault */
-		drm_err(&ptdev->base,
-			"Unhandled Page fault in AS%d at VA 0x%016llX\n"
-			"raw fault status: 0x%X\n"
-			"decoded fault status: %s\n"
-			"exception type 0x%X: %s\n"
-			"access type 0x%X: %s\n"
-			"source id 0x%X\n",
-			as, addr,
-			fault_status,
-			(fault_status & (1 << 10) ? "DECODER FAULT" : "SLAVE FAULT"),
-			exception_type, panthor_exception_name(ptdev, exception_type),
-			access_type, access_type_name(ptdev, fault_status),
-			source_id);
-
-		/* We don't handle VM faults at the moment, so let's just clear the
-		 * interrupt and let the writer/reader crash.
-		 * Note that COMPLETED irqs are never cleared, but this is fine
-		 * because they are always masked.
-		 */
 		gpu_write(mmu->irq.iomem, INT_CLEAR, mask);
 
-		if (ptdev->mmu->as.slots[as].vm)
-			ptdev->mmu->as.slots[as].vm->unhandled_fault = true;
-
-		/* Disable the MMU to kill jobs on this AS. */
-		panthor_mmu_as_disable(ptdev, as);
-		mutex_unlock(&ptdev->mmu->as.slots_lock);
+		mutex_unlock(&mmu->as.slots_lock);
 
 		status &= ~mask;
-		has_unhandled_faults = true;
 	}
 
 	if (has_unhandled_faults)
@@ -2563,12 +2680,55 @@ static struct panthor_vma *select_evicted_vma(struct drm_gpuvm_bo *vm_bo,
 	return first_evicted_vma;
 }
 
+static int remap_evicted_vma_locked(struct panthor_vm *vm,
+				    struct panthor_vma *evicted_vma,
+				    struct panthor_vm_op_ctx *op_ctx)
+{
+	struct panthor_gem_object *bo =
+		to_panthor_bo(evicted_vma->base.gem.obj);
+	int ret;
+
+	lockdep_assert_held(&vm->op_lock);
+
+	scoped_cond_guard(protm_block_timeout, ret = -ETIMEDOUT, vm)
+	{
+		vm->op_ctx = op_ctx;
+
+		ret = panthor_vm_lock_region(vm, evicted_vma->base.va.addr,
+					     evicted_vma->base.va.range);
+		if (!ret) {
+			struct drm_gpuva_op_map map_op = {
+				.va.addr = evicted_vma->base.va.addr,
+				.va.range = evicted_vma->base.va.range,
+				.gem.obj = &bo->base,
+				.gem.offset = evicted_vma->base.gem.offset,
+			};
+			if (evicted_vma->flags &
+			    DRM_PANTHOR_VM_BIND_OP_MAP_SPARSE)
+				drm_WARN_ON_ONCE(&vm->ptdev->base,
+						 map_op.gem.offset !=
+							 (map_op.va.addr &
+							  (SZ_2M - 1)));
+
+			ret = panthor_vm_exec_map_op(vm, evicted_vma->flags,
+						     &map_op);
+			if (!ret)
+				evicted_vma->evicted = false;
+
+			panthor_vm_unlock_region(vm);
+		}
+
+		vm->op_ctx = NULL;
+	}
+
+	return ret;
+}
+
 static int remap_evicted_vma(struct drm_gpuvm_bo *vm_bo,
 			     struct panthor_vma *evicted_vma,
 			     struct panthor_vm_op_ctx *op_ctx)
 {
 	struct panthor_vm *vm = container_of(vm_bo->vm, struct panthor_vm, base);
-	struct panthor_gem_object *bo = to_panthor_bo(vm_bo->obj);
 	struct drm_gpuva *va;
 	bool found = false;
 	int ret;
@@ -2601,31 +2761,12 @@ static int remap_evicted_vma(struct drm_gpuvm_bo *vm_bo,
 		break;
 	}
 
-	if (found) {
-		vm->op_ctx = op_ctx;
-		ret = panthor_vm_lock_region(vm, evicted_vma->base.va.addr,
-					     evicted_vma->base.va.range);
-		if (!ret) {
-			struct drm_gpuva_op_map map_op = {
-				.va.addr = evicted_vma->base.va.addr,
-				.va.range = evicted_vma->base.va.range,
-				.gem.obj = &bo->base,
-				.gem.offset = evicted_vma->base.gem.offset,
-			};
-			if (evicted_vma->flags & DRM_PANTHOR_VM_BIND_OP_MAP_SPARSE)
-				drm_WARN_ON_ONCE(&vm->ptdev->base, map_op.gem.offset !=
-						 (map_op.va.addr & (SZ_2M - 1)));
+	if (!found)
+		goto out_unlock;
 
-			ret = panthor_vm_exec_map_op(vm, evicted_vma->flags, &map_op);
-			if (!ret)
-				evicted_vma->evicted = false;
+	ret = remap_evicted_vma_locked(vm, evicted_vma, op_ctx);
 
-			panthor_vm_unlock_region(vm);
-		}
-
-		vm->op_ctx = NULL;
-	}
-
+out_unlock:
 	mutex_unlock(&vm->op_lock);
 
 out_cleanup:
@@ -2716,38 +2857,41 @@ panthor_vm_exec_op(struct panthor_vm *vm, struct panthor_vm_op_ctx *op,
 	mutex_lock(&vm->op_lock);
 	vm->op_ctx = op;
 
-	ret = panthor_vm_lock_region(vm, op->va.addr, op->va.range);
-	if (ret)
-		goto out;
+	scoped_cond_guard(protm_block_timeout, ret = -ETIMEDOUT, vm) {
+		ret = panthor_vm_lock_region(vm, op->va.addr, op->va.range);
+		if (ret)
+			goto out;
 
-	switch (op_type) {
-	case DRM_PANTHOR_VM_BIND_OP_TYPE_MAP: {
-		const struct drm_gpuvm_map_req map_req = {
-			.map.va.addr = op->va.addr,
-			.map.va.range = op->va.range,
-			.map.gem.obj = op->map.vm_bo->obj,
-			.map.gem.offset = op->map.bo_offset,
-		};
+		switch (op_type) {
+		case DRM_PANTHOR_VM_BIND_OP_TYPE_MAP: {
+			const struct drm_gpuvm_map_req map_req = {
+				.map.va.addr = op->va.addr,
+				.map.va.range = op->va.range,
+				.map.gem.obj = op->map.vm_bo->obj,
+				.map.gem.offset = op->map.bo_offset,
+			};
 
-		if (vm->unusable) {
+			if (vm->unusable) {
+				ret = -EINVAL;
+				break;
+			}
+
+			ret = drm_gpuvm_sm_map(&vm->base, vm, &map_req);
+			break;
+		}
+
+		case DRM_PANTHOR_VM_BIND_OP_TYPE_UNMAP:
+			ret = drm_gpuvm_sm_unmap(&vm->base, vm, op->va.addr,
+						 op->va.range);
+			break;
+
+		default:
 			ret = -EINVAL;
 			break;
 		}
 
-		ret = drm_gpuvm_sm_map(&vm->base, vm, &map_req);
-		break;
+		panthor_vm_unlock_region(vm);
 	}
-
-	case DRM_PANTHOR_VM_BIND_OP_TYPE_UNMAP:
-		ret = drm_gpuvm_sm_unmap(&vm->base, vm, op->va.addr, op->va.range);
-		break;
-
-	default:
-		ret = -EINVAL;
-		break;
-	}
-
-	panthor_vm_unlock_region(vm);
 
 out:
 	if (ret && flag_vm_unusable_on_failure)
@@ -3557,4 +3701,19 @@ int panthor_mmu_pt_cache_init(void)
 void panthor_mmu_pt_cache_fini(void)
 {
 	kmem_cache_destroy(pt_cache);
+}
+
+bool panthor_vm_for_mcu(struct panthor_vm *vm)
+{
+	return vm->for_mcu;
+}
+
+void panthor_vm_protm_enter(struct panthor_vm *vm)
+{
+	panthor_vm_stop(vm);
+}
+
+void panthor_vm_protm_exit(struct panthor_vm *vm)
+{
+	panthor_vm_start(vm);
 }
