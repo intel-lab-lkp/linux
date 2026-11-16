@@ -553,6 +553,18 @@ static inline u16 sof_diff(u16 a, u16 b)
 	return (a - b) & 2047;
 }
 
+static unsigned int uvc_video_min_header_len(u8 header_info)
+{
+	unsigned int min_header_len = 2;
+
+	if (header_info & UVC_STREAM_PTS)
+		min_header_len += 4;
+	if (header_info & UVC_STREAM_SCR)
+		min_header_len += 6;
+
+	return min_header_len;
+}
+
 static void
 uvc_video_clock_decode(struct uvc_streaming *stream, struct uvc_buffer *buf,
 		       const u8 *data, int len)
@@ -1192,7 +1204,9 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
 	 * Sanity checks:
 	 * - packet must be at least 2 bytes long
 	 * - bHeaderLength value must be at least 2 bytes (see above)
-	 * - bHeaderLength value can't be larger than the packet size.
+	 * - bHeaderLength value can't be larger than the packet size
+	 * - bHeaderLength value must be large enough to contain the PTS and
+	 *   SCR fields signalled in bmHeaderInfo.
 	 */
 	if (len < 2 || data[0] < 2 || data[0] > len) {
 		stream->stats.frame.nb_invalid++;
@@ -1200,6 +1214,14 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
 	}
 
 	header_len = data[0];
+	if (header_len < uvc_video_min_header_len(data[1])) {
+		uvc_warn_once(stream->dev, UVC_WARN_SHORT_HEADER,
+			      "UVC non compliance: payload header length %u is shorter than expected (flags 0x%02x), dropping packet.\n",
+			      header_len, data[1]);
+		stream->stats.frame.nb_invalid++;
+		return -EINVAL;
+	}
+
 	fid = data[1] & UVC_STREAM_FID;
 
 	/*
