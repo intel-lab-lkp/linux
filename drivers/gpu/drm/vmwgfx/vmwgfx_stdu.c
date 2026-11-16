@@ -1685,7 +1685,6 @@ static void vmw_stdu_destroy(struct vmw_screen_target_display_unit *stdu)
  */
 int vmw_kms_stdu_init_display(struct vmw_private *dev_priv)
 {
-	struct drm_device *dev = &dev_priv->drm;
 	int i, ret;
 
 
@@ -1707,8 +1706,6 @@ int vmw_kms_stdu_init_display(struct vmw_private *dev_priv)
 			return ret;
 		}
 	}
-
-	drm_mode_config_reset(dev);
 
 	return 0;
 }

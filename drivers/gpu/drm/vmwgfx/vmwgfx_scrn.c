@@ -923,7 +923,6 @@ err_free:
 
 int vmw_kms_sou_init_display(struct vmw_private *dev_priv)
 {
-	struct drm_device *dev = &dev_priv->drm;
 	int i;
 
 	/* Screen objects won't work if GMR's aren't available */
@@ -938,8 +937,6 @@ int vmw_kms_sou_init_display(struct vmw_private *dev_priv)
 		vmw_sou_init(dev_priv, i);
 
 	dev_priv->active_display_unit = vmw_du_screen_object;
-
-	drm_mode_config_reset(dev);
 
 	return 0;
 }

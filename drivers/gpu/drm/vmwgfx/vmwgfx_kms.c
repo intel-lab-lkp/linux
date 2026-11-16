@@ -1175,11 +1175,23 @@ int vmw_kms_init(struct vmw_private *dev_priv)
 		if (ret) /* Fallback */
 			ret = vmw_kms_ldu_init_display(dev_priv);
 	}
+	if (ret)
+		return ret;
+
 	BUILD_BUG_ON(ARRAY_SIZE(display_unit_names) != (vmw_du_max + 1));
 	drm_info(&dev_priv->drm, "%s display unit initialized\n",
 		 display_unit_names[dev_priv->active_display_unit]);
 
-	return ret;
+	/*
+	 * Create the initial state once, after the display unit that will
+	 * be used has been settled on: a failure in one of the display
+	 * unit initialization functions is used as a fallback condition to
+	 * try the next one, and creating the state on a partially
+	 * initialized device would both leave the KMS objects of the two
+	 * backends on the same drm_device and trip WARN_ON() on the objects
+	 * that don't have a state.
+	 */
+	return drm_mode_config_create_initial_state(dev);
 }
 
 int vmw_kms_close(struct vmw_private *dev_priv)
