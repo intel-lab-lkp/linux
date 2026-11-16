@@ -1091,7 +1091,7 @@ static bool intel_pt_wrapped(struct intel_pt_recording *ptr, int idx,
 				       data, head);
 
 	intel_pt_copy_ref(ref->ref_buf, ptr->snapshot_ref_buf_size, mm->len,
-			  data, head);
+			  data, ref->ref_offset + ptr->snapshot_ref_buf_size);
 
 	return wrapped;
 }
