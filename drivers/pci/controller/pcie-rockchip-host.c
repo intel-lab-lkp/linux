@@ -13,12 +13,14 @@
 
 #include <linux/bitfield.h>
 #include <linux/bitrev.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_pci.h>
@@ -28,6 +30,11 @@
 
 #include "../pci.h"
 #include "pcie-rockchip.h"
+
+#define ROCKCHIP_PCIE_LINK_CHECK_US		5000
+#define ROCKCHIP_PCIE_LINK_CHECK_MAX_RECOVERIES	2
+#define ROCKCHIP_PCIE_LINK_BRING_UP_TRIES	5
+#define ROCKCHIP_PCIE_LINK_RETRY_WAIT_MS	500
 
 static void rockchip_pcie_enable_bw_int(struct rockchip_pcie *rockchip)
 {
@@ -277,9 +284,40 @@ static void rockchip_pcie_set_power_limit(struct rockchip_pcie *rockchip)
 	rockchip_pcie_write(rockchip, status, PCIE_RC_CONFIG_CR + PCI_EXP_DEVCAP);
 }
 
+/*
+ * A bad bring-up re-enters Recovery about every 200 us, and config requests
+ * through it get no completion. A good link settles in L0. Each visit to
+ * Recovery lasts about 5 us, so we busy-poll; the limit of two entries leaves
+ * margin for an occasional retrain of a good link.
+ */
+static bool rockchip_pcie_link_is_stable(struct rockchip_pcie *rockchip)
+{
+	ktime_t end = ktime_add_us(ktime_get(), ROCKCHIP_PCIE_LINK_CHECK_US);
+	bool was_recovery = false, is_recovery;
+	int recoveries = 0;
+	u32 state;
+
+	while (ktime_before(ktime_get(), end)) {
+		state = rockchip_pcie_read(rockchip, PCIE_CLIENT_DEBUG_OUT_0);
+		state &= PCIE_CLIENT_DEBUG_LTSSM_MASK;
+		is_recovery = state >= PCIE_CLIENT_DEBUG_LTSSM_RCVR_LOCK &&
+			      state <= PCIE_CLIENT_DEBUG_LTSSM_RCVR_IDLE;
+
+		if (is_recovery && !was_recovery)
+			recoveries++;
+		was_recovery = is_recovery;
+		udelay(2);
+	}
+
+	return recoveries <= ROCKCHIP_PCIE_LINK_CHECK_MAX_RECOVERIES;
+}
+
 /**
  * rockchip_pcie_host_init_port - Initialize hardware
  * @rockchip: PCIe port information
+ *
+ * Return: 0 on success, -EAGAIN if another bring-up of the link may help, or
+ * another negative error code
  */
 static int rockchip_pcie_host_init_port(struct rockchip_pcie *rockchip)
 {
@@ -325,7 +363,19 @@ static int rockchip_pcie_host_init_port(struct rockchip_pcie *rockchip)
 				 status, PCIE_LINK_UP(status), 20,
 				 500 * USEC_PER_MSEC);
 	if (err) {
-		dev_err(dev, "PCIe link training gen1 timeout!\n");
+		status = rockchip_pcie_read(rockchip, PCIE_CLIENT_DEBUG_OUT_0) &
+			 PCIE_CLIENT_DEBUG_LTSSM_MASK;
+		dev_warn(dev, "PCIe link training gen1 timeout, LTSSM %#x\n",
+			 status);
+		/* An empty slot stays in Detect; another try cannot help. */
+		if (status > PCIE_CLIENT_DEBUG_LTSSM_DETECT_ACTIVE)
+			err = -EAGAIN;
+		goto err_power_off_phy;
+	}
+
+	if (!rockchip_pcie_link_is_stable(rockchip)) {
+		dev_warn(dev, "PCIe link up but keeps entering Recovery\n");
+		err = -EAGAIN;
 		goto err_power_off_phy;
 	}
 
@@ -374,6 +424,30 @@ err_power_off_phy:
 	i = MAX_LANE_NUM;
 	while (i--)
 		phy_exit(rockchip->phys[i]);
+	return err;
+}
+
+static int rockchip_pcie_bring_up_port(struct rockchip_pcie *rockchip)
+{
+	struct device *dev = rockchip->dev;
+	int i, err;
+
+	for (i = 0; i < ROCKCHIP_PCIE_LINK_BRING_UP_TRIES; i++) {
+		if (i) {
+			dev_info(dev, "retrying the link bring-up (%d/%d)\n", i,
+				 ROCKCHIP_PCIE_LINK_BRING_UP_TRIES - 1);
+			msleep(ROCKCHIP_PCIE_LINK_RETRY_WAIT_MS);
+		}
+		err = rockchip_pcie_host_init_port(rockchip);
+		if (err != -EAGAIN)
+			break;
+	}
+
+	if (err == -EAGAIN)
+		err = -ETIMEDOUT;
+	if (err)
+		dev_err(dev, "no usable link: %pe\n", ERR_PTR(err));
+
 	return err;
 }
 
@@ -881,7 +955,7 @@ static int rockchip_pcie_resume_noirq(struct device *dev)
 	if (err)
 		goto err_disable_0v9;
 
-	err = rockchip_pcie_host_init_port(rockchip);
+	err = rockchip_pcie_bring_up_port(rockchip);
 	if (err)
 		goto err_pcie_resume;
 
@@ -938,7 +1012,7 @@ static int rockchip_pcie_probe(struct platform_device *pdev)
 		goto err_set_vpcie;
 	}
 
-	err = rockchip_pcie_host_init_port(rockchip);
+	err = rockchip_pcie_bring_up_port(rockchip);
 	if (err)
 		goto err_vpcie;
 
