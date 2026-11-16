@@ -25331,6 +25331,7 @@ F:	Documentation/target/
 F:	drivers/target/
 F:	include/target/
 F:	include/uapi/linux/target_core_uring.h
+F:	tools/testing/selftests/target_core_uring/
 
 SCTP PROTOCOL
 M:	Marcelo Ricardo Leitner <marcelo.leitner@gmail.com>
