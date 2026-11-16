@@ -168,7 +168,19 @@ static void comedi_device_detach_cleanup(struct comedi_device *dev)
 			comedi_free_subdevice_minor(s);
 			if (s->async) {
 				comedi_buf_alloc(dev, s, 0);
-				kfree(s->async);
+				/*
+				 * A task that is polling the device file may still
+				 * have an entry queued on the wait queue inside the
+				 * async area.  Such a task holds a reference to the
+				 * device file, which keeps the COMEDI device itself
+				 * alive until the poll is done with it, so defer
+				 * the release until the device is released.
+				 */
+				if (wq_has_sleeper(&s->async->wait_head))
+					list_add_tail(&s->async->free_list,
+						      &dev->async_free_list);
+				else
+					kfree(s->async);
 			}
 			kfree(s->readback);
 		}

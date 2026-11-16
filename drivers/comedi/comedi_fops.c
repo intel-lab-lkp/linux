@@ -106,6 +106,7 @@ static struct cdev comedi_cdev;
 static void comedi_device_init(struct comedi_device *dev)
 {
 	kref_init(&dev->refcount);
+	INIT_LIST_HEAD(&dev->async_free_list);
 	spin_lock_init(&dev->spinlock);
 	mutex_init(&dev->mutex);
 	init_rwsem(&dev->attach_lock);
@@ -116,6 +117,13 @@ static void comedi_dev_kref_release(struct kref *kref)
 {
 	struct comedi_device *dev =
 		container_of(kref, struct comedi_device, refcount);
+	struct comedi_async *async, *tmp;
+
+	list_for_each_entry_safe(async, tmp, &dev->async_free_list,
+				 free_list) {
+		list_del(&async->free_list);
+		kfree(async);
+	}
 
 	mutex_destroy(&dev->mutex);
 	put_device(dev->class_dev);

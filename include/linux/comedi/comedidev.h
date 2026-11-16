@@ -15,6 +15,7 @@
 #include <linux/spinlock_types.h>
 #include <linux/rwsem.h>
 #include <linux/kref.h>
+#include <linux/list.h>
 #include <linux/completion.h>
 #include <linux/comedi.h>
 
@@ -365,6 +366,11 @@ struct comedi_async {
 	unsigned int cb_mask;
 	int (*inttrig)(struct comedi_device *dev, struct comedi_subdevice *s,
 		       unsigned int x);
+	/*
+	 * Link in &struct comedi_device.async_free_list when the async area
+	 * cannot be freed at detach time because pollers may still use it.
+	 */
+	struct list_head free_list;
 };
 
 /**
@@ -558,6 +564,8 @@ struct comedi_device {
 
 	int n_subdevices;
 	struct comedi_subdevice *subdevices;
+	/* async areas waiting for the last user of the device */
+	struct list_head async_free_list;
 
 	/* dumb */
 	void __iomem *mmio;
