@@ -520,8 +520,6 @@ static int sysfs_group_attrs_change_owner(struct kobject *kobj,
 					mode = grp->is_visible(kobj, *attr, i);
 				else
 					mode = grp->is_visible_const(kobj, *attr, i);
-				if (mode == SYSFS_GROUP_INVISIBLE)
-					break;
 				if (!mode)
 					continue;
 			}
@@ -542,8 +540,6 @@ static int sysfs_group_attrs_change_owner(struct kobject *kobj,
 		for (i = 0, bin_attr = grp->bin_attrs; *bin_attr; i++, bin_attr++) {
 			if (grp->is_bin_visible) {
 				mode = grp->is_bin_visible(kobj, *bin_attr, i);
-				if (mode == SYSFS_GROUP_INVISIBLE)
-					break;
 				if (!mode)
 					continue;
 			}
@@ -584,6 +580,9 @@ int sysfs_group_change_owner(struct kobject *kobj,
 
 	if (!kobj->state_in_sysfs)
 		return -EINVAL;
+
+	if (__first_visible(grp, kobj) == SYSFS_GROUP_INVISIBLE)
+		return 0;
 
 	if (grp->name) {
 		grp_kn = kernfs_find_and_get(kobj->sd, grp->name);
