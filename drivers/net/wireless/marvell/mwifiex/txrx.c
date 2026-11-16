@@ -43,6 +43,13 @@ int mwifiex_handle_rx_packet(struct mwifiex_adapter *adapter,
 		return -1;
 	}
 
+	if (!priv->netdev) {
+		mwifiex_dbg(adapter, ERROR,
+			    "data: interface is not ready. Drop RX packet\n");
+		dev_kfree_skb_any(skb);
+		return -1;
+	}
+
 	mwifiex_dbg_dump(adapter, DAT_D, "rx pkt:", skb->data,
 			 min_t(size_t, skb->len, DEBUG_DUMP_DATA_MAX_LEN));
 
