@@ -1516,7 +1516,6 @@ static int ni_usb_line_status(const struct gpib_board *board)
 {
 	int retval;
 	struct ni_usb_priv *ni_priv = board->private_data;
-	struct usb_device *usb_dev;
 	u8 *out_data, *in_data;
 	static const int out_data_length = 0x20;
 	static const int  in_data_length = 0x20;
@@ -1528,7 +1527,6 @@ static int ni_usb_line_status(const struct gpib_board *board)
 
 	if (!ni_priv->bus_interface)
 		return -ENODEV;
-	usb_dev = interface_to_usbdev(ni_priv->bus_interface);
 	out_data = kmalloc(out_data_length, GFP_KERNEL);
 	if (!out_data)
 		return -ENOMEM;
@@ -1550,7 +1548,7 @@ static int ni_usb_line_status(const struct gpib_board *board)
 	if (retval || bytes_written != i) {
 		mutex_unlock(&ni_priv->addressed_transfer_lock);
 		if (retval != -EAGAIN)
-			dev_err(&usb_dev->dev, "send_bulk_msg returned %i, bytes_written=%i, i=%i\n",
+			dev_err(board->gpib_dev, "send_bulk_msg returned %i, bytes_written=%i, i=%i\n",
 				retval, bytes_written, i);
 		return retval;
 	}
@@ -1567,7 +1565,7 @@ static int ni_usb_line_status(const struct gpib_board *board)
 
 	if (retval) {
 		if (retval != -EAGAIN)
-			dev_err(&usb_dev->dev, "receive_bulk_msg returned %i, bytes_read=%i\n",
+			dev_err(board->gpib_dev, "receive_bulk_msg returned %i, bytes_read=%i\n",
 				retval, bytes_read);
 		kfree(in_data);
 		return retval;
