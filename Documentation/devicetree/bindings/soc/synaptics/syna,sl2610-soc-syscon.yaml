@@ -45,6 +45,10 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: Phandle to the SoC system control registers for CPU PLL bypass.
 
+  mux-controller:
+    $ref: /schemas/mux/reg-mux.yaml#
+    description: Selector fields in the system control registers.
+
 patternProperties:
   '-(pmux|pins)$':
     type: object
@@ -135,6 +139,12 @@ examples:
         clocks = <&osc>;
         #clock-cells = <1>;
         #reset-cells = <1>;
+
+        mux-controller {
+            compatible = "mmio-mux";
+            #mux-control-cells = <1>;
+            mux-reg-masks = <0xa04 0x10>;
+        };
 
         i2c2-pmux {
             groups = "GPIO23", "GPIO24";
