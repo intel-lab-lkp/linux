@@ -11,6 +11,7 @@
 #include <linux/bcma/bcma.h>
 #include <linux/brcmphy.h>
 #include <linux/etherdevice.h>
+#include <linux/of.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include "bgmac.h"
@@ -129,6 +130,10 @@ static int bgmac_probe(struct bcma_device *core)
 	struct bgmac *bgmac;
 	const u8 *mac;
 	int err;
+
+	if (of_property_present(core->dev.of_node, "brcm,flow-accelerator") &&
+	    core->core_unit != 2)
+		return -EINVAL;
 
 	bgmac = bgmac_alloc(&core->dev);
 	if (!bgmac)
