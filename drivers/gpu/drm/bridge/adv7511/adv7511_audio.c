@@ -105,7 +105,9 @@ int adv7511_hdmi_audio_prepare(struct drm_bridge *bridge,
 		len = ADV7511_I2S_SAMPLE_LEN_20;
 		break;
 	case 32:
-		if (fmt->bit_fmt != SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE)
+		/* Right-justified takes the low 24 bits of a 32-bit slot */
+		if (fmt->fmt == HDMI_RIGHT_J &&
+		    fmt->bit_fmt != SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE)
 			return -EINVAL;
 		fallthrough;
 	case 24:
