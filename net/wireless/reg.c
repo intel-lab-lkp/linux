@@ -1125,8 +1125,15 @@ out_unlock:
 
 static bool reg_query_database(struct regulatory_request *request)
 {
-	if (query_regdb_file(request->alpha2) == 0)
+	int err;
+
+	err = query_regdb_file(request->alpha2);
+	if (!err)
 		return true;
+
+	/* CRDA has the same data, it won't have this country either */
+	if (err == -ENODATA && !IS_ERR_OR_NULL(rcu_access_pointer(global_regdb)))
+		return false;
 
 	if (call_crda(request->alpha2) == 0)
 		return true;
