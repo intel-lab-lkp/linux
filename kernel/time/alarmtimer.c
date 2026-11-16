@@ -53,16 +53,20 @@ static struct alarm_base {
 #if defined(CONFIG_POSIX_TIMERS) || defined(CONFIG_RTC_CLASS)
 /**
  * struct rtc_wakeup - State for waking the system from suspend on alarms
- * @rtc:		RTC programmed on suspend, NULL if none
+ * @rtc:		RTC per suspend state, NULL if none wakes the system from it
+ * @active_rtc:		RTC on which @timer is started, NULL if none
  * @pdev:		Device whose suspend and resume callbacks program the RTC
  * @timer:		RTC timer started on suspend
+ * @assigned:		Mask of the suspend states which have an RTC
  * @freezer_expires:	Earliest expiry per alarm type of the clock_nanosleep()
  *			calls which the freezer interrupted, KTIME_MAX if none
  */
 struct rtc_wakeup {
-	struct rtc_device	*rtc;
+	struct rtc_device	*rtc[PM_SUSPEND_MAX];
+	struct rtc_device	*active_rtc;
 	struct platform_device	*pdev;
 	struct rtc_timer	timer;
+	unsigned long		assigned;
 	ktime_t			freezer_expires[ALARM_NUMTYPE];
 };
 
@@ -85,6 +89,8 @@ static const char * const alarmtimer_state_names[PM_SUSPEND_MAX] = {
 #define ALARMTIMER_STATE_MIN	((__force int)PM_SUSPEND_MIN)
 #define ALARMTIMER_STATE_MAX	((__force int)PM_SUSPEND_MAX)
 
+#define ALARMTIMER_STATES_ALL	GENMASK(ALARMTIMER_STATE_MAX - 1, ALARMTIMER_STATE_MIN)
+
 /**
  * alarmtimer_has_rtcdev - Check whether an RTC can wake the system for alarms
  *
@@ -92,7 +98,7 @@ static const char * const alarmtimer_state_names[PM_SUSPEND_MAX] = {
  */
 bool alarmtimer_has_rtcdev(void)
 {
-	return !!READ_ONCE(wakeup_ctl.rtc);
+	return !!READ_ONCE(wakeup_ctl.assigned);
 }
 EXPORT_SYMBOL_GPL(alarmtimer_has_rtcdev);
 
@@ -105,44 +111,61 @@ static void alarmtimer_link_state(int state, struct device *dev)
 		dev_warn(&wakeup_ctl.pdev->dev, "Cannot link %s to %s\n", name, dev_name(dev));
 }
 
+/* Suspend states from which an alarm of the RTC on @dev wakes the system */
+static unsigned long alarmtimer_wakeup_states(struct device *dev)
+{
+	return ALARMTIMER_STATES_ALL;
+}
+
 static int alarmtimer_rtc_add_device(struct device *dev)
 {
 	struct rtc_device *rtc = to_rtc_device(dev);
 	struct platform_device *pdev;
+	unsigned long states;
 	int state;
-
-	if (wakeup_ctl.rtc)
-		return -EBUSY;
 
 	if (!test_bit(RTC_FEATURE_ALARM, rtc->features))
 		return -1;
 	if (!device_may_wakeup(rtc->dev.parent))
 		return -1;
 
+	/* The first RTC for a suspend state wakes the system from it */
+	states = alarmtimer_wakeup_states(rtc->dev.parent) & ~wakeup_ctl.assigned;
+	if (!states)
+		return -EBUSY;
+
 	if (!try_module_get(rtc->owner))
 		return -1;
 
-	pdev = platform_device_register_data(NULL, "alarmtimer",
-					     PLATFORM_DEVID_AUTO, NULL, 0);
-	if (IS_ERR(pdev)) {
-		module_put(rtc->owner);
-		return PTR_ERR(pdev);
+	pdev = wakeup_ctl.pdev;
+	if (!pdev) {
+		pdev = platform_device_register_data(NULL, "alarmtimer",
+						     PLATFORM_DEVID_AUTO, NULL, 0);
+		if (IS_ERR(pdev)) {
+			module_put(rtc->owner);
+			return PTR_ERR(pdev);
+		}
 	}
 	/* Keep the device after the RTC in dpm_list, so it suspends first */
 	if (!device_link_add(&pdev->dev, dev, DL_FLAG_STATELESS)) {
-		platform_device_unregister(pdev);
+		if (pdev != wakeup_ctl.pdev)
+			platform_device_unregister(pdev);
 		module_put(rtc->owner);
 		return -ENODEV;
 	}
-	device_init_wakeup(&pdev->dev, true);
-	wakeup_ctl.pdev = pdev;
+	if (!wakeup_ctl.pdev) {
+		device_init_wakeup(&pdev->dev, true);
+		wakeup_ctl.pdev = pdev;
+	}
 
-	WRITE_ONCE(wakeup_ctl.rtc, rtc);
 	/* Hold a reference so it doesn't go away */
 	get_device(dev);
 
-	for (state = ALARMTIMER_STATE_MIN; state < ALARMTIMER_STATE_MAX; state++)
+	for_each_set_bit(state, &states, ALARMTIMER_STATE_MAX) {
+		wakeup_ctl.rtc[state] = rtc;
 		alarmtimer_link_state(state, dev);
+	}
+	WRITE_ONCE(wakeup_ctl.assigned, wakeup_ctl.assigned | states);
 	return 0;
 }
 
@@ -255,11 +278,6 @@ static int alarmtimer_suspend(struct device *dev)
 	int i, ret, type = 0;
 	struct rtc_time tm;
 
-	rtc = READ_ONCE(wakeup_ctl.rtc);
-	/* If we have no rtcdev, just return */
-	if (!rtc)
-		return 0;
-
 	/* Find the soonest timer to expire, frozen clock_nanosleep() included */
 	for (i = 0; i < ALARM_NUMTYPE; i++) {
 		struct alarm_base *base = &alarm_bases[i];
@@ -293,6 +311,13 @@ static int alarmtimer_suspend(struct device *dev)
 	if (min == KTIME_MAX)
 		return 0;
 
+	/* No RTC wakes the system from this state for the pending alarm */
+	rtc = wakeup_ctl.rtc[(__force int)pm_suspend_target_state];
+	if (!rtc) {
+		pm_wakeup_event(dev, MSEC_PER_SEC);
+		return -EOPNOTSUPP;
+	}
+
 	if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
 		pm_wakeup_event(dev, 2 * MSEC_PER_SEC);
 		return -EBUSY;
@@ -301,7 +326,6 @@ static int alarmtimer_suspend(struct device *dev)
 	trace_alarmtimer_suspend(expires, type);
 
 	/* Setup an rtc timer to fire that far in the future */
-	rtc_timer_cancel(rtc, &wakeup_ctl.timer);
 	rtc_read_time(rtc, &tm);
 	now = rtc_tm_to_ktime(tm);
 
@@ -319,18 +343,20 @@ static int alarmtimer_suspend(struct device *dev)
 
 	/* Set alarm, if in the past reject suspend briefly to handle */
 	ret = rtc_timer_start(rtc, &wakeup_ctl.timer, now, 0);
-	if (ret < 0)
+	if (ret < 0) {
 		pm_wakeup_event(dev, MSEC_PER_SEC);
-	return ret;
+		return ret;
+	}
+	wakeup_ctl.active_rtc = rtc;
+	return 0;
 }
 
 static int alarmtimer_resume(struct device *dev)
 {
-	struct rtc_device *rtc;
-
-	rtc = READ_ONCE(wakeup_ctl.rtc);
-	if (rtc)
-		rtc_timer_cancel(rtc, &wakeup_ctl.timer);
+	if (wakeup_ctl.active_rtc) {
+		rtc_timer_cancel(wakeup_ctl.active_rtc, &wakeup_ctl.timer);
+		wakeup_ctl.active_rtc = NULL;
+	}
 	return 0;
 }
 
