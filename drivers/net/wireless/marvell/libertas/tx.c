@@ -88,6 +88,22 @@ netdev_tx_t lbs_hard_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		goto free;
 	}
 
+	/*
+	 * A monitor frame carries a radiotap TX header followed by the
+	 * 802.11 header; the destination address is copied from offset 4
+	 * of the latter.  Drop frames too short for that layout instead of
+	 * reading past the end of skb data or underflowing pkt_len.
+	 *
+	 * This must happen while driver_lock is held and before the queues
+	 * are stopped, so that the "goto free" path above stays consistent.
+	 */
+	if (priv->wdev->iftype == NL80211_IFTYPE_MONITOR &&
+	    skb->len < sizeof(struct tx_radiotap_hdr) + 4 + ETH_ALEN) {
+		lbs_deb_tx("tx err: short monitor frame %d\n", skb->len);
+		dev->stats.tx_dropped++;
+		dev->stats.tx_errors++;
+		goto free;
+	}
 
 	netif_stop_queue(priv->dev);
 	if (priv->mesh_dev)
