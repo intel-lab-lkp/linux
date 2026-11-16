@@ -1911,22 +1911,23 @@ max3421_probe(struct spi_device *spi)
 			     IRQF_TRIGGER_LOW, "max3421", hcd);
 	if (retval < 0) {
 		dev_err(&spi->dev, "failed to request irq %d\n", spi->irq);
-		goto error;
+		goto remove_hcd;
 	}
 	return 0;
 
+remove_hcd:
+	usb_remove_hcd(hcd);
 error:
+	if (hcd) {
+		if (!IS_ERR_OR_NULL(max3421_hcd->spi_thread))
+			kthread_stop(max3421_hcd->spi_thread);
+		kfree(max3421_hcd->tx);
+		kfree(max3421_hcd->rx);
+		usb_put_hcd(hcd);
+	}
 	if (IS_ENABLED(CONFIG_OF) && dev->of_node && pdata) {
 		devm_kfree(&spi->dev, pdata);
 		spi->dev.platform_data = NULL;
-	}
-
-	if (hcd) {
-		kfree(max3421_hcd->tx);
-		kfree(max3421_hcd->rx);
-		if (!IS_ERR_OR_NULL(max3421_hcd->spi_thread))
-			kthread_stop(max3421_hcd->spi_thread);
-		usb_put_hcd(hcd);
 	}
 	return retval;
 }
