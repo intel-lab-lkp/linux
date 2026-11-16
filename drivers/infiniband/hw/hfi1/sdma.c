@@ -801,6 +801,7 @@ struct sdma_rht_node {
 	unsigned long cpu_id;
 	struct sdma_rht_map_elem *map[HFI1_MAX_VLS_SUPPORTED];
 	struct rhash_head node;
+	struct rcu_head rcu;
 };
 
 #define NR_CPUS_HINT 192
@@ -884,6 +885,22 @@ static void sdma_cleanup_sde_map(struct sdma_rht_map_elem *map,
 			break;
 		}
 	}
+}
+
+static void sdma_rht_free(void *ptr, void *arg)
+{
+	struct sdma_rht_node *rht_node = ptr;
+	int i;
+
+	for (i = 0; i < HFI1_MAX_VLS_SUPPORTED; i++)
+		kfree(rht_node->map[i]);
+
+	kfree(rht_node);
+}
+
+static void sdma_rht_free_rcu(struct rcu_head *head)
+{
+	sdma_rht_free(container_of(head, struct sdma_rht_node, rcu), NULL);
 }
 
 /*
@@ -1027,10 +1044,11 @@ ssize_t sdma_set_cpu_to_sde_map(struct sdma_engine *sde, const char *buf,
 							     sdma_rht_params);
 				WARN_ON(ret);
 
-				for (i = 0; i < HFI1_MAX_VLS_SUPPORTED; i++)
-					kfree(rht_node->map[i]);
-
-				kfree(rht_node);
+				/*
+				 * sdma_select_user_engine() may still be
+				 * using the node under rcu_read_lock().
+				 */
+				call_rcu(&rht_node->rcu, sdma_rht_free_rcu);
 			}
 		}
 	}
@@ -1055,17 +1073,6 @@ ssize_t sdma_get_cpu_to_sde_map(struct sdma_engine *sde, char *buf)
 	return strnlen(buf, PAGE_SIZE);
 }
 
-static void sdma_rht_free(void *ptr, void *arg)
-{
-	struct sdma_rht_node *rht_node = ptr;
-	int i;
-
-	for (i = 0; i < HFI1_MAX_VLS_SUPPORTED; i++)
-		kfree(rht_node->map[i]);
-
-	kfree(rht_node);
-}
-
 /**
  * sdma_seqfile_dump_cpu_list() - debugfs dump the cpu to sdma mappings
  * @s: seq file
@@ -1081,10 +1088,10 @@ void sdma_seqfile_dump_cpu_list(struct seq_file *s,
 	struct sdma_rht_node *rht_node;
 	int i, j;
 
-	rht_node = rhashtable_lookup_fast(dd->sdma_rht, &cpuid,
-					  sdma_rht_params);
+	rcu_read_lock();
+	rht_node = rhashtable_lookup(dd->sdma_rht, &cpuid, sdma_rht_params);
 	if (!rht_node)
-		return;
+		goto out;
 
 	seq_printf(s, "cpu%3lu: ", cpuid);
 	for (i = 0; i < HFI1_MAX_VLS_SUPPORTED; i++) {
@@ -1107,6 +1114,8 @@ void sdma_seqfile_dump_cpu_list(struct seq_file *s,
 	}
 
 	seq_puts(s, "\n");
+out:
+	rcu_read_unlock();
 }
 
 /*
