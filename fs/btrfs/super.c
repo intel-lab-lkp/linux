@@ -9,6 +9,8 @@
 #include <linux/pagemap.h>
 #include <linux/highmem.h>
 #include <linux/time.h>
+#include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/init.h>
 #include <linux/seq_file.h>
 #include <linux/string.h>
@@ -19,6 +21,7 @@
 #include <linux/compat.h>
 #include <linux/parser.h>
 #include <linux/ctype.h>
+#include <linux/root_dev.h>
 #include <linux/namei.h>
 #include <linux/miscdevice.h>
 #include <linux/magic.h>
@@ -64,6 +67,7 @@
 #include "tree-log.h"
 #define CREATE_TRACE_POINTS
 #include <trace/events/btrfs.h>
+
 
 static const struct super_operations btrfs_super_ops;
 static struct file_system_type btrfs_fs_type;
@@ -1849,6 +1853,133 @@ static int btrfs_fc_test_super(struct super_block *sb, struct fs_context *fc)
 	return fs_info->fs_devices == p->fs_devices;
 }
 
+#ifdef CONFIG_BTRFS_ROOT_SCAN
+/*
+ * How many devices of the filesystem are not registered yet.
+ *
+ * Caller must hold uuid_mutex.
+ */
+static u64 btrfs_missing_devices(struct btrfs_fs_devices *fs_devices)
+{
+	if (fs_devices->num_devices >= fs_devices->total_devices)
+		return 0;
+
+	return fs_devices->total_devices - fs_devices->num_devices;
+}
+
+/*
+ * Scan the block devices until every device of the filesystem is registered,
+ * or until @timeout_ms has passed.
+ *
+ * btrfs only knows about the devices it was handed: the mount source, the
+ * device= mount options, or the device scanner running in userspace.  When
+ * btrfs is the root filesystem and no initrd is around to run that scanner,
+ * the remaining devices have to be discovered here, and they may not have
+ * shown up yet when we are first called.
+ *
+ * The filesystem is left in whatever state it is in when this returns, so the
+ * caller can still mount it in a degraded fashion.
+ */
+static void btrfs_wait_for_devices(struct btrfs_fs_devices *fs_devices,
+				   long timeout_ms)
+{
+	unsigned long end;
+	struct btrfs_scan_result res;
+	unsigned int last_opened = ~0U;
+	unsigned int last_candidates = ~0U;
+	u64 last_missing = ~0ULL;
+	bool explained = false;
+	u64 missing;
+
+	mutex_lock(&uuid_mutex);
+	missing = btrfs_missing_devices(fs_devices);
+	mutex_unlock(&uuid_mutex);
+
+	if (!missing)
+		return;
+
+	/*
+	 * A negative timeout is rootwait without a value, which means wait
+	 * indefinitely; the loop then has no end.
+	 */
+	end = timeout_ms < 0 ? jiffies + MAX_JIFFY_OFFSET :
+			      jiffies + msecs_to_jiffies(timeout_ms);
+
+	if (timeout_ms < 0)
+		btrfs_info(NULL, "fsid %pU is missing %llu device(s), waiting indefinitely",
+			   fs_devices->fsid, missing);
+	else
+		btrfs_info(NULL, "fsid %pU is missing %llu device(s), waiting up to %ld ms",
+			   fs_devices->fsid, missing, timeout_ms);
+
+	while (!time_after(jiffies, end)) {
+		mutex_lock(&uuid_mutex);
+		btrfs_scan_all_devices(&res);
+		missing = btrfs_missing_devices(fs_devices);
+		mutex_unlock(&uuid_mutex);
+
+		if (!missing)
+			break;
+
+		/*
+		 * One line, and only when it says something new.  A wait that
+		 * prints the same numbers every scan interval tells a reader nothing
+		 * that the first line did not, and the console is the scarce
+		 * resource here.  Devices arriving one at a time is the case
+		 * worth seeing, and that is exactly when the numbers move.
+		 */
+		if (res.opened != last_opened ||
+		    res.candidates != last_candidates ||
+		    missing != last_missing) {
+			btrfs_info(NULL,
+				   "fsid %pU: %u of %u device(s) scanned, %u btrfs, %llu missing (%u block devices, %u passed over)",
+				   fs_devices->fsid, res.opened,
+				   res.candidates, res.found, missing,
+				   res.seen, res.skipped);
+			last_opened = res.opened;
+			last_candidates = res.candidates;
+			last_missing = missing;
+		}
+
+		/*
+		 * Say why a scan came back with nothing, once.  The detail is
+		 * what a reader needs and cannot guess from the counts.
+		 */
+		if (!res.opened && !explained) {
+			explained = true;
+			btrfs_warn(NULL,
+				   "fsid %pU: no device could be opened; %u of %u have no node under /dev (e.g. %u:%u: %ld)",
+				   fs_devices->fsid, res.unreachable,
+				   res.candidates, MAJOR(res.first_unreachable),
+				   MINOR(res.first_unreachable), res.first_errno);
+			btrfs_warn(NULL,
+				   "fsid %pU: enable CONFIG_DEVTMPFS_MOUNT, or boot an initrd, to mount a multi-device root filesystem",
+				   fs_devices->fsid);
+			/*
+			 * The device this filesystem was mounted from is always
+			 * a candidate, so opening none of them is not a
+			 * filesystem that is merely incomplete: there is
+			 * nothing here to wait for, and under a bare rootwait
+			 * that would be forever.
+			 */
+			return;
+		}
+
+		msleep(CONFIG_BTRFS_ROOT_SCAN_INTERVAL_MS);
+
+	}
+
+	if (missing)
+		btrfs_warn(NULL,
+			   "fsid %pU: %u of %u device(s) scanned, %u btrfs, still missing %llu; mounting anyway (%u block devices, %u passed over)",
+			   fs_devices->fsid, res.opened, res.candidates, res.found,
+			   missing, res.seen, res.skipped);
+	else
+		btrfs_info(NULL, "all devices of fsid %pU found", fs_devices->fsid);
+}
+
+#endif /* CONFIG_BTRFS_ROOT_SCAN */
+
 static int btrfs_get_tree_super(struct fs_context *fc)
 {
 	struct btrfs_fs_info *fs_info = fc->s_fs_info;
@@ -1883,6 +2014,39 @@ static int btrfs_get_tree_super(struct fs_context *fc)
 	btrfs_fs_devices_inc_holding(fs_devices);
 	fs_info->fs_devices = fs_devices;
 	mutex_unlock(&uuid_mutex);
+
+	/*
+	 * Only the root filesystem needs this, and only when the user asked
+	 * for a rootwait: any other mount of a multi-device filesystem has
+	 * either been given all its devices or is being asked to mount
+	 * degraded, and neither should be delayed.  A "degraded" mount is one
+	 * where the user knows a device is missing and wants the filesystem
+	 * anyway, so it skips the wait too.
+	 */
+#ifdef CONFIG_BTRFS_ROOT_SCAN
+	if (root_wait && is_root_dev(device->devt) &&
+	    !btrfs_raw_test_opt(ctx->mount_opt, DEGRADED)) {
+		btrfs_wait_for_devices(fs_devices, root_wait);
+	} else {
+		u64 missing;
+
+		mutex_lock(&uuid_mutex);
+		missing = btrfs_missing_devices(fs_devices);
+		mutex_unlock(&uuid_mutex);
+
+		/*
+		 * A filesystem that is missing devices but is not being
+		 * waited for is either going to mount degraded, which is
+		 * what was asked for, or is about to fail.  Say which, so a
+		 * wait that did not happen is not a mystery either.
+		 */
+		if (missing)
+			btrfs_info(NULL,
+				   "not waiting for %llu missing device(s): is_root_dev=%u root_wait=%d degraded=%u",
+				   missing, is_root_dev(device->devt), root_wait,
+				   !!btrfs_raw_test_opt(ctx->mount_opt, DEGRADED));
+	}
+#endif
 
 	fc->sb_flags |= SB_NOSEC;
 

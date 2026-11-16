@@ -747,9 +747,30 @@ struct btrfs_block_group *btrfs_create_chunk(struct btrfs_trans_handle *trans,
 void btrfs_mapping_tree_free(struct btrfs_fs_info *fs_info);
 int btrfs_open_devices(struct btrfs_fs_devices *fs_devices,
 		       blk_mode_t flags, void *holder);
+#ifdef CONFIG_BTRFS_ROOT_SCAN
+/*
+ * What a pass of btrfs_scan_all_devices() made of the block devices.
+ *
+ * A scan that finds nothing has to be explained, and the usual reason is
+ * either that the device nodes are not there or that the devices hold no
+ * btrfs filesystem.  Keeping one device and one errno of each is enough to
+ * say which, and costs two lines of output instead of one per device.
+ */
+struct btrfs_scan_result {
+	unsigned int seen;	/* devices the iterator returned at all */
+	unsigned int candidates;
+	unsigned int opened;
+	unsigned int found;
+	unsigned int unreachable;
+	dev_t first_unreachable;
+	long first_errno;
+	unsigned int skipped;
+};
+#endif
+
 struct btrfs_device *btrfs_scan_one_device(const char *path, bool mount_arg_dev);
 #ifdef CONFIG_BTRFS_ROOT_SCAN
-void btrfs_scan_all_devices(void);
+unsigned int btrfs_scan_all_devices(struct btrfs_scan_result *res);
 #endif
 int btrfs_forget_devices(dev_t devt);
 void btrfs_close_devices(struct btrfs_fs_devices *fs_devices);

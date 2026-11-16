@@ -1571,14 +1571,25 @@ static bool btrfs_can_scan_disk(struct gendisk *disk, struct block_device *bdev)
  * without an initrd.
  *
  * Devices are opened by their /dev name, which is what the rest of btrfs
- * records in device->name.
+ * records in device->name, so the scan depends on the device nodes being
+ * there.  That is what res->opened is for: the caller needs to tell a
+ * filesystem that is merely not complete yet from one where the nodes are
+ * missing, and no amount of waiting will help the latter.
+ *
+ * Returns the number of devices that held a btrfs superblock, and fills in
+ * @res.
  */
-void btrfs_scan_all_devices(void)
+unsigned int btrfs_scan_all_devices(struct btrfs_scan_result *res)
 {
 	struct class_dev_iter iter;
 	struct device *dev;
+	unsigned int found = 0;
+	unsigned int opened = 0;
+	unsigned int candidates = 0;
 
 	lockdep_assert_held(&uuid_mutex);
+
+	memset(res, 0, sizeof(*res));
 
 	/*
 	 * Every block device, not just whole disks: partitions are registered
@@ -1591,21 +1602,47 @@ void btrfs_scan_all_devices(void)
 	while ((dev = class_dev_iter_next(&iter))) {
 		struct gendisk *disk = dev_to_disk(dev);
 		struct block_device *bdev = dev_to_bdev(dev);
+		struct btrfs_device *device;
 
-		if (btrfs_can_scan_disk(disk, bdev)) {
-			/* Longest is "/dev/" plus a BDEVNAME_SIZE name. */
-			char path[sizeof("/dev/") + BDEVNAME_SIZE];
-			struct btrfs_device *device;
+		res->seen++;
+		if (!btrfs_can_scan_disk(disk, bdev)) {
+			res->skipped++;
+			continue;
+		}
 
-			snprintf(path, sizeof(path), "/dev/%s", dev_name(dev));
+		/* Longest is "/dev/" plus a BDEVNAME_SIZE name. */
+		char path[sizeof("/dev/") + BDEVNAME_SIZE];
 
-			device = btrfs_scan_one_device(path, false);
-			if (IS_ERR(device))
+		candidates++;
+		snprintf(path, sizeof(path), "/dev/%s", dev_name(dev));
+
+		device = btrfs_scan_one_device(path, false);
+		if (IS_ERR(device)) {
+			/*
+			 * ENOENT is the node not being there, as opposed to
+			 * the node being there and not holding a btrfs
+			 * filesystem.  Keep one of each to explain a scan
+			 * that reaches nothing, rather than one line each.
+			 */
+			if (!res->unreachable++) {
+				res->first_unreachable = dev_to_bdev(dev)->bd_dev;
+				res->first_errno = PTR_ERR(device);
+			}
+			if (PTR_ERR(device) != -ENOENT)
 				btrfs_debug(NULL, "skipping %s: %ld\n", path,
 					    PTR_ERR(device));
+		} else {
+			opened++;
+			found++;
 		}
 	}
 	class_dev_iter_exit(&iter);
+
+	res->candidates = candidates;
+	res->opened = opened;
+	res->found = found;
+
+	return found;
 }
 
 #endif /* CONFIG_BTRFS_ROOT_SCAN */
