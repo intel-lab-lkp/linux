@@ -51,10 +51,10 @@ static int create_files(struct kernfs_node *parent, struct kobject *kobj,
 {
 	struct attribute *const *attr;
 	const struct bin_attribute *const *bin_attr;
-	int error = 0, i;
+	int error, i;
 
 	if (grp->attrs) {
-		for (i = 0, attr = grp->attrs; *attr && !error; i++, attr++) {
+		for (i = 0, attr = grp->attrs; *attr; i++, attr++) {
 			umode_t mode = (*attr)->mode;
 
 			/*
@@ -81,11 +81,7 @@ static int create_files(struct kernfs_node *parent, struct kobject *kobj,
 			error = sysfs_add_file_mode_ns(parent, *attr, mode, uid,
 						       gid, NULL);
 			if (unlikely(error))
-				break;
-		}
-		if (error) {
-			remove_files(parent, grp);
-			goto exit;
+				goto err_remove_files;
 		}
 	}
 
@@ -113,13 +109,15 @@ static int create_files(struct kernfs_node *parent, struct kobject *kobj,
 			error = sysfs_add_bin_file_mode_ns(parent, *bin_attr,
 							   mode, size, uid, gid,
 							   NULL);
-			if (error)
-				break;
+			if (unlikely(error))
+				goto err_remove_files;
 		}
-		if (error)
-			remove_files(parent, grp);
 	}
-exit:
+
+	return 0;
+
+err_remove_files:
+	remove_files(parent, grp);
 	return error;
 }
 
