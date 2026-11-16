@@ -1229,11 +1229,6 @@ properties:
         oneOf:
           - items:
             - enum:
-                - phytec,imx8mp-libra-rdk-fpsc  # i.MX 8M Plus Libra RDK
-            - const: phytec,imx8mp-phycore-fpsc # phyCORE-i.MX 8M Plus FPSC
-            - const: fsl,imx8mp
-          - items:
-            - enum:
                 - phytec,imx8mp-phyflex-libra-rdk # phyFLEX-Libra i.MX 8M Plus RDK
             - const: phytec,imx8mp-phyflex-fpsc-g # phyFLEX-i.MX 8M Plus FPSC
             - const: fsl,imx8mp
