@@ -132,11 +132,62 @@ static void mptcp_token_test_destroyed(struct kunit *test)
 	mptcp_token_destroy(msk);
 }
 
+static void mptcp_token_test_zero(struct kunit *test)
+{
+	struct mptcp_subflow_request_sock *req = build_req_sock(test);
+	struct mptcp_sock *msk = build_msk(test);
+	struct mptcp_sock *null_msk = NULL;
+	u32 token = 0;
+	int i;
+
+	/* An empty chain does not answer a lookup for token 0 either. */
+	KUNIT_EXPECT_PTR_EQ(test, null_msk, mptcp_token_get_sock(&init_net, 0));
+
+	/* Build the state a socket being torn down, or one that has just been
+	 * allocated, presents to a reader: hashed and carrying token 0.  A
+	 * lookup for token 0 only reaches a socket that hashes to bucket 0,
+	 * and the token a connection gets is random, so retry until one lands
+	 * there; mptcp_token_exists() reports that without going through the
+	 * guarded lookup.
+	 */
+	for (i = 0; i < (1 << 20); i++) {
+		/* the token is derived from local_key, so vary it */
+		mptcp_subflow_rsk((struct request_sock *)req)->local_key = i + 1;
+
+		if (mptcp_token_new_request((struct request_sock *)req))
+			continue;
+
+		token = req->token;
+		msk->token = token;
+		if (!mptcp_token_accept(req, msk))
+			continue;
+
+		WRITE_ONCE(msk->token, 0);
+		if (mptcp_token_exists(0))
+			break;
+
+		WRITE_ONCE(msk->token, token);
+		mptcp_token_destroy(msk);
+		token = 0;
+	}
+	KUNIT_ASSERT_LT(test, i, 1 << 20);
+	KUNIT_ASSERT_NE(test, token, 0);
+
+	/* msk is hashed in bucket 0 with token 0: the lookup must not
+	 * return it, even though both of its checks would now compare 0
+	 * with 0.
+	 */
+	KUNIT_EXPECT_PTR_EQ(test, null_msk, mptcp_token_get_sock(&init_net, 0));
+
+	mptcp_token_destroy(msk);
+}
+
 static struct kunit_case mptcp_token_test_cases[] = {
 	KUNIT_CASE(mptcp_token_test_req_basic),
 	KUNIT_CASE(mptcp_token_test_msk_basic),
 	KUNIT_CASE(mptcp_token_test_accept),
 	KUNIT_CASE(mptcp_token_test_destroyed),
+	KUNIT_CASE(mptcp_token_test_zero),
 	{}
 };
 
