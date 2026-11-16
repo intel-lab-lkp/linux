@@ -48,8 +48,8 @@ struct tcmur_dev;
  * @sgl:	Data pages of the command
  * @sgl_nents:	Number of entries in @sgl
  * @desc:	What the server is asked to do
- * @ref:	Held by the tag or the pending list and by data copies in
- *		progress
+ * @ref:	Held by the tag or the pending list, by data copies in
+ *		progress and by registered buffers
  * @deadline:	When to give up waiting for the server
  * @done:	Complete this instead of @se_cmd when the last reference goes
  * @status:	SAM status to complete @se_cmd with
@@ -489,6 +489,56 @@ static int tcmur_commit(struct tcmur_queue *q, struct tcmur_io *io, int result)
 	return 0;
 }
 
+static void tcmur_buf_release(void *priv)
+{
+	tcmur_cmd_put(priv);
+}
+
+static int tcmur_register_buf(struct tcmur_dev *udev, u16 q_id, u16 tag,
+			      struct io_uring_cmd *ucmd, unsigned int index,
+			      unsigned int issue_flags)
+{
+	struct tcmur_cmd *tcmd = tcmur_get_cmd(udev, q_id, tag);
+	unsigned int len, n = 0;
+	struct scatterlist *sg;
+	struct bio_vec *bvs;
+	int ret = -EINVAL;
+	u32 left;
+	int i;
+
+	if (!tcmd)
+		return -EINVAL;
+	if (!tcmd->desc.data_len)
+		goto put_cmd;
+
+	bvs = kmalloc_array(tcmd->sgl_nents, sizeof(*bvs), GFP_KERNEL);
+	if (!bvs) {
+		ret = -ENOMEM;
+		goto put_cmd;
+	}
+
+	left = tcmd->desc.data_len;
+	for_each_sg(tcmd->sgl, sg, tcmd->sgl_nents, i) {
+		len = min(sg->length, left);
+		bvec_set_page(&bvs[n++], sg_page(sg), len, sg->offset);
+		left -= len;
+		if (!left)
+			break;
+	}
+
+	/* Keep the command reference until the buffer is released */
+	ret = io_buffer_register_bvec(ucmd, bvs, n, tcmur_buf_release, tcmd,
+				      tcmd->desc.op == TCMUR_OP_READ ?
+				      IO_BUF_DEST : IO_BUF_SOURCE,
+				      index, issue_flags);
+	kfree(bvs);
+	if (!ret)
+		return 0;
+put_cmd:
+	tcmur_cmd_put(tcmd);
+	return ret;
+}
+
 static int tcmur_ch_uring_cmd_local(struct io_uring_cmd *ucmd,
 				    unsigned int issue_flags)
 {
@@ -515,6 +565,12 @@ static int tcmur_ch_uring_cmd_local(struct io_uring_cmd *ucmd,
 		if (ret)
 			return ret;
 		return tcmur_fetch(q, io, ucmd, issue_flags);
+	case TCMUR_IO_REGISTER_BUF:
+		return tcmur_register_buf(udev, q_id, tag, ucmd,
+					  READ_ONCE(ioc->addr), issue_flags);
+	case TCMUR_IO_UNREGISTER_BUF:
+		return io_buffer_unregister(ucmd, READ_ONCE(ioc->addr),
+					    issue_flags);
 	default:
 		return -EOPNOTSUPP;
 	}

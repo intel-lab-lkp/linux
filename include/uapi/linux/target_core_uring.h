@@ -45,13 +45,14 @@ struct tcmur_dev_info {
  * @tag:	Tag the command is for
  * @result:	TCMUR_IO_COMMIT_AND_FETCH: 0, or a negative errno if the
  *		command failed
- * @reserved1:	Zero
+ * @addr:	TCMUR_IO_REGISTER_BUF and TCMUR_IO_UNREGISTER_BUF: index in the
+ *		buffer table of the ring
  */
 struct tcmur_io_cmd {
 	__u16	q_id;
 	__u16	tag;
 	__s32	result;
-	__u64	reserved1;
+	__u64	addr;
 };
 
 /*
@@ -63,6 +64,14 @@ struct tcmur_io_cmd {
  */
 #define TCMUR_IO_FETCH			_IOWR(0xBB, 0x08, struct tcmur_io_cmd)
 #define TCMUR_IO_COMMIT_AND_FETCH	_IOWR(0xBB, 0x09, struct tcmur_io_cmd)
+
+/*
+ * TCMUR_IO_REGISTER_BUF: register the data pages of the command of
+ * (q_id, tag) as fixed buffer @addr of the ring, so that the server can
+ * do I/O on them without copying. TCMUR_IO_UNREGISTER_BUF removes it.
+ */
+#define TCMUR_IO_REGISTER_BUF		_IOWR(0xBB, 0x0a, struct tcmur_io_cmd)
+#define TCMUR_IO_UNREGISTER_BUF		_IOWR(0xBB, 0x0b, struct tcmur_io_cmd)
 
 enum tcmur_io_op {
 	TCMUR_OP_READ,
