@@ -2003,6 +2003,26 @@ static void dwc3_check_params(struct dwc3 *dwc)
 	}
 }
 
+/*
+ * dwc3_get_dr_mode() can force a fixed role from GHWPARAMS0 or from the
+ * Kconfig role selection, but it runs after the extcon lookup and consumes
+ * dwc->edev, so replicate the parts of that decision which do not.
+ */
+static bool dwc3_role_is_fixed(struct dwc3 *dwc)
+{
+	unsigned int hw_mode = DWC3_GHWPARAMS0_MODE(dwc->hwparams.hwparams0);
+
+	if (dwc->dr_mode == USB_DR_MODE_HOST ||
+	    dwc->dr_mode == USB_DR_MODE_PERIPHERAL)
+		return true;
+
+	if (hw_mode == DWC3_GHWPARAMS0_MODE_HOST ||
+	    hw_mode == DWC3_GHWPARAMS0_MODE_GADGET)
+		return true;
+
+	return !IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE);
+}
+
 static struct extcon_dev *dwc3_get_extcon(struct dwc3 *dwc)
 {
 	struct device *dev = dwc->dev;
@@ -2030,6 +2050,14 @@ static struct extcon_dev *dwc3_get_extcon(struct dwc3 *dwc)
 	 */
 	if (IS_ENABLED(CONFIG_USB_ROLE_SWITCH) &&
 	    device_property_read_bool(dev, "usb-role-switch"))
+		return NULL;
+
+	/*
+	 * An extcon is only used for role switching in OTG mode, and the
+	 * graph walk below cannot tell "no extcon" from "not registered
+	 * yet", so for a fixed role it would defer the probe forever.
+	 */
+	if (dwc3_role_is_fixed(dwc))
 		return NULL;
 
 	/*
