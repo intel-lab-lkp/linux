@@ -43,6 +43,16 @@ config TCM_USER2
 	process to handle requests. This is version 2 of the ABI; version 1
 	is obsolete.
 
+config TCM_URING
+	tristate "TCM/URING Subsystem Plugin for Linux"
+	depends on IO_URING
+	help
+	  Say Y here to enable the TCM/URING subsystem plugin, which lets a
+	  userspace server handle the block commands of a device through
+	  io_uring commands. Unlike TCM/USER, the kernel emulates the SCSI
+	  commands and the server only reads, writes, flushes and unmaps
+	  blocks, on several queues and without copying data twice.
+
 source "drivers/target/loopback/Kconfig"
 source "drivers/target/tcm_fc/Kconfig"
 source "drivers/target/iscsi/Kconfig"
