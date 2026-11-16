@@ -161,6 +161,40 @@ alternative_else_nop_endif
 	*/
 	.p2align	L1_CACHE_SHIFT
 .Lcpy_body_large:
+#ifdef COPY_TEMPLATE_PAIRS
+	/* pre-get 64 bytes data. */
+	ldp2	A_l, A_h, src, #0, 9997f
+	ldp2	B_l, B_h, src, #16, 9997f
+	ldp2	C_l, C_h, src, #32, 9997f
+	ldp2	D_l, D_h, src, #48, 9997f
+	add	src, src, #64
+1:
+	/*
+	* interlace the load of next 64 bytes data block with store of the last
+	* loaded 64 bytes data.
+	*
+	* The loads can fault on user memory.  Since dst is not advanced
+	* per access, each fault is fixed up to account for the 16-byte
+	* blocks already stored.
+	*/
+	stp2	A_l, A_h, dst, #0
+	ldp2	A_l, A_h, src, #0, .Lcopy_opt_fixup16
+	stp2	B_l, B_h, dst, #16
+	ldp2	B_l, B_h, src, #16, .Lcopy_opt_fixup32
+	stp2	C_l, C_h, dst, #32
+	ldp2	C_l, C_h, src, #32, .Lcopy_opt_fixup48
+	stp2	D_l, D_h, dst, #48
+	ldp2	D_l, D_h, src, #48, .Lcopy_opt_fixup64
+	add	dst, dst, #64
+	add	src, src, #64
+	subs	count, count, #64
+	b.ge	1b
+	stp2	A_l, A_h, dst, #0
+	stp2	B_l, B_h, dst, #16
+	stp2	C_l, C_h, dst, #32
+	stp2	D_l, D_h, dst, #48
+	add	dst, dst, #64
+#else
 	/* pre-get 64 bytes data. */
 	ldp1	A_l, A_h, src, #16
 	ldp1	B_l, B_h, src, #16
@@ -185,6 +219,7 @@ alternative_else_nop_endif
 	stp1	B_l, B_h, dst, #16
 	stp1	C_l, C_h, dst, #16
 	stp1	D_l, D_h, dst, #16
+#endif
 
 	tst	count, #0x3f
 	b.ne	.Ltail63
