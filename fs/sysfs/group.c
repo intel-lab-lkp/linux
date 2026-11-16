@@ -69,7 +69,7 @@ static int create_files(struct kernfs_node *parent, struct kobject *kobj,
 					mode = grp->is_visible(kobj, *attr, i);
 				else
 					mode = grp->is_visible_const(kobj, *attr, i);
-				if (!mode || mode == SYSFS_GROUP_INVISIBLE)
+				if (!mode)
 					continue;
 			}
 
@@ -99,7 +99,7 @@ static int create_files(struct kernfs_node *parent, struct kobject *kobj,
 						(*bin_attr)->attr.name);
 			if (grp->is_bin_visible) {
 				mode = grp->is_bin_visible(kobj, *bin_attr, i);
-				if (!mode || mode == SYSFS_GROUP_INVISIBLE)
+				if (!mode)
 					continue;
 			}
 			if (grp->bin_size)
@@ -145,42 +145,56 @@ static int internal_create_group(struct kobject *kobj, int update,
 		return 0;
 	}
 
-	kobject_get_ownership(kobj, &uid, &gid);
 	if (grp->name) {
-		umode_t mode = __first_visible(grp, kobj);
-
-		if (mode == SYSFS_GROUP_INVISIBLE)
-			mode = 0;
-		else
-			mode = S_IRWXU | S_IRUGO | S_IXUGO;
-
 		if (update) {
 			kn = kernfs_find_and_get(kobj->sd, grp->name);
 			if (!kn) {
 				pr_debug("attr grp %s/%s not created yet\n",
 					 kobj->name, grp->name);
-				/* may have been invisible prior to this update */
+				/*
+				 * The group may have been invisible prior to
+				 * this update; treat it as a new creation if
+				 * it becomes visible (or a no-op if it stays
+				 * invisible).
+				 */
 				update = 0;
-			} else if (!mode) {
-				sysfs_remove_group(kobj, grp);
-				kernfs_put(kn);
-				return 0;
-			}
-		}
-
-		if (!update) {
-			if (!mode)
-				return 0;
-			kn = kernfs_create_dir_ns(kobj->sd, grp->name, mode,
-						  uid, gid, kobj, NULL);
-			if (IS_ERR(kn)) {
-				if (PTR_ERR(kn) == -EEXIST)
-					sysfs_warn_dup(kobj->sd, grp->name);
-				return PTR_ERR(kn);
 			}
 		}
 	} else {
 		kn = kobj->sd;
+	}
+
+	/*
+	 * If the group is hidden, remove any existing attributes (and the
+	 * subdirectory for a previously visible named group) when updating,
+	 * and return early.
+	 */
+	if (__first_visible(grp, kobj) == SYSFS_GROUP_INVISIBLE) {
+		if (update) {
+			remove_files(kn, grp);
+			if (grp->name) {
+				kernfs_remove(kn);
+				kernfs_put(kn);
+			}
+		}
+		return 0;
+	}
+
+	kobject_get_ownership(kobj, &uid, &gid);
+
+	/*
+	 * Create the subdirectory on initial creation or when a previously
+	 * hidden named group becomes visible on update.
+	 */
+	if (grp->name && !update) {
+		kn = kernfs_create_dir_ns(kobj->sd, grp->name,
+					  S_IRWXU | S_IRUGO | S_IXUGO,
+					  uid, gid, kobj, NULL);
+		if (IS_ERR(kn)) {
+			if (PTR_ERR(kn) == -EEXIST)
+				sysfs_warn_dup(kobj->sd, grp->name);
+			return PTR_ERR(kn);
+		}
 	}
 
 	kernfs_get(kn);

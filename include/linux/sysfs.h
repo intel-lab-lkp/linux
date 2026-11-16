@@ -68,28 +68,33 @@ do {							\
  * struct attribute_group - data structure used to declare an attribute group.
  * @name:	Optional: Attribute group name
  *		If specified, the attribute group will be created in a
- *		new subdirectory with this name. Additionally when a
- *		group is named, @is_visible and @is_bin_visible may
- *		return SYSFS_GROUP_INVISIBLE to control visibility of
- *		the directory itself.
+ *		new subdirectory with this name.
  * @is_visible:	Optional: Function to return permissions associated with an
  *		attribute of the group. Will be called repeatedly for
  *		each non-binary attribute in the group. Only read/write
- *		permissions as well as SYSFS_PREALLOC are accepted. Must
- *		return 0 if an attribute is not visible. The returned
- *		value will replace static permissions defined in struct
- *		attribute. Use SYSFS_GROUP_VISIBLE() when assigning this
- *		callback to specify separate _group_visible() and
- *		_attr_visible() handlers.
+ *		permissions as well as SYSFS_PREALLOC are accepted,
+ *		except for the first attribute where
+ *		SYSFS_GROUP_INVISIBLE may be returned to hide the entire
+ *		group (both the subdirectory for named groups and all
+ *		attributes for unnamed groups). Must return 0 if an
+ *		attribute is not visible. The returned value will
+ *		replace static permissions defined in struct attribute.
+ *		Use SYSFS_GROUP_VISIBLE() when assigning this callback to
+ *		specify separate _group_visible() and _attr_visible()
+ *		handlers.
  * @is_bin_visible:
  *		Optional: Function to return permissions associated with a
  *		binary attribute of the group. Will be called repeatedly
  *		for each binary attribute in the group. Only read/write
- *		permissions as well as SYSFS_PREALLOC (and the
- *		visibility flags for named groups) are accepted. Must
- *		return 0 if a binary attribute is not visible. The
- *		returned value will replace static permissions defined
- *		in struct bin_attribute. If @is_visible is not set, Use
+ *		permissions as well as SYSFS_PREALLOC are accepted,
+ *		except for the first binary attribute (when the group has
+ *		no regular attributes or neither @is_visible nor
+ *		@is_visible_const is set), where SYSFS_GROUP_INVISIBLE
+ *		may be returned to hide the entire group. Must return 0
+ *		if a binary attribute is not visible. The returned value
+ *		will replace static permissions defined in struct
+ *		bin_attribute. When group visibility is not already
+ *		controlled by @is_visible/@is_visible_const, use
  *		SYSFS_GROUP_VISIBLE() when assigning this callback to
  *		specify separate _group_visible() and _attr_visible()
  *		handlers.
@@ -128,11 +133,13 @@ struct attribute_group {
 /*
  * DEFINE_SYSFS_GROUP_VISIBLE(name):
  *	A helper macro to pair with the assignment of ".is_visible =
- *	SYSFS_GROUP_VISIBLE(name)", that arranges for the directory
- *	associated with a named attribute_group to optionally be hidden.
- *	This allows for static declaration of attribute_groups, and the
+ *	SYSFS_GROUP_VISIBLE(name)", that arranges for an entire
+ *	attribute_group to optionally be hidden (both the directory for
+ *	named groups and all attributes for unnamed groups). This allows
+ *	for static declaration of attribute_groups, and the
  *	simplification of attribute visibility lifetime that implies,
- *	without polluting sysfs with empty attribute directories.
+ *	without polluting sysfs with empty attribute directories or
+ *	unwanted attributes.
  * Ex.
  *
  * static umode_t example_attr_visible(struct kobject *kobj,
@@ -208,9 +215,10 @@ struct attribute_group {
 
 /*
  * Same as DEFINE_SYSFS_GROUP_VISIBLE, but for groups with only binary
- * attributes. If an attribute_group defines both text and binary
- * attributes, the group visibility is determined by the function
- * specified to is_visible() not is_bin_visible()
+ * attributes (or without is_visible()/is_visible_const()). If an
+ * attribute_group defines both regular and binary attributes and sets
+ * is_visible() or is_visible_const(), group visibility is determined by
+ * that callback rather than is_bin_visible().
  */
 #define DEFINE_SYSFS_BIN_GROUP_VISIBLE(name)                                   \
 	static inline umode_t sysfs_group_visible_##name(                      \
