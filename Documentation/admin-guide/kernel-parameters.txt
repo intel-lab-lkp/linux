@@ -3159,6 +3159,12 @@ Kernel parameters
 	kvm.enable_vmware_backdoor=[KVM] Support VMware backdoor PV interface.
 				   Default is false (don't support).
 
+	kvm.extended_stats=
+			[KVM] Allocate the extended per-vCPU stats, e.g. the
+			halt-polling histograms.  If disabled, the extended
+			stats are still reported but always read as zero.
+			Default is Y (on).
+
 	kvm.gmem_in_place_conversion=
 			[KVM] Controls whether KVM enables in-place conversion
 			support for guest_memfd and tracks the private/shared

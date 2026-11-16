@@ -19,6 +19,9 @@
  * @desc: start address of an array of stats descriptors for a vm or a vcpu
  * @stats: start address of stats data block for a vm or a vcpu
  * @size_stats: the size of stats data block pointed by @stats
+ * @stats_ext: start address of the extended stats data block, which follows
+ *             the stats data block, or NULL if it isn't allocated
+ * @size_stats_ext: the size of the extended stats data block
  * @user_buffer: start address of userspace buffer
  * @size: requested read size from userspace
  * @offset: the start position from which the content will be read for the
@@ -32,6 +35,9 @@
  * +-------------+
  * | Descriptors |
  * +-------------+
+ * | Stats Data  |
+ * +-------------+
+ * |  Extended   |
  * | Stats Data  |
  * +-------------+
  * Although this function allows userspace to read any amount of data (as long
@@ -52,6 +58,7 @@
 ssize_t kvm_stats_read(char *id, const struct kvm_stats_header *header,
 		       const struct kvm_stats_desc *desc,
 		       void *stats, size_t size_stats,
+		       void *stats_ext, size_t size_stats_ext,
 		       char __user *user_buffer, size_t size, loff_t *offset)
 {
 	ssize_t len;
@@ -66,7 +73,8 @@ ssize_t kvm_stats_read(char *id, const struct kvm_stats_header *header,
 	size_header = sizeof(*header);
 	size_desc = header->num_desc * sizeof(*desc);
 
-	len = KVM_STATS_NAME_SIZE + size_header + size_desc + size_stats - pos;
+	len = KVM_STATS_NAME_SIZE + size_header + size_desc + size_stats +
+	      size_stats_ext - pos;
 	len = min(len, remain);
 	if (len <= 0)
 		return 0;
@@ -136,6 +144,25 @@ ssize_t kvm_stats_read(char *id, const struct kvm_stats_header *header,
 		src = stats + pos - header->data_offset;
 		if (copy_to_user(dest, src, copylen))
 			return -EFAULT;
+		remain -= copylen;
+		pos += copylen;
+		dest += copylen;
+	}
+
+	/*
+	 * Copy extended kvm stats values, which read as zero if the extended
+	 * stats data block isn't allocated.
+	 */
+	copylen = header->data_offset + size_stats + size_stats_ext - pos;
+	copylen = min(copylen, remain);
+	if (copylen > 0) {
+		if (stats_ext) {
+			src = stats_ext + pos - header->data_offset - size_stats;
+			if (copy_to_user(dest, src, copylen))
+				return -EFAULT;
+		} else if (clear_user(dest, copylen)) {
+			return -EFAULT;
+		}
 		pos += copylen;
 	}
 
