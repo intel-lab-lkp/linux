@@ -20,6 +20,7 @@
 #include <linux/perf/arm_pmu.h>
 #include <linux/platform_device.h>
 #include <linux/printk.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/string.h>
@@ -63,10 +64,23 @@ static bool pmu_has_irq_affinity(struct device_node *node)
 	return of_property_present(node, "interrupt-affinity");
 }
 
-static int pmu_parse_irq_affinity(struct device *dev, int i)
+static const struct cpumask *pmu_get_irq_affinity(struct device *dev)
+{
+	const struct cpumask *affinity;
+
+	affinity = fwnode_irq_get_affinity(dev_fwnode(dev), 0);
+	return affinity ?: cpu_possible_mask;
+}
+
+static int pmu_parse_irq_affinity(struct device *dev, int i,
+				  const struct cpumask *affinity)
 {
 	struct device_node *dn;
 	int cpu;
+
+	/* ACPI software nodes provide a singleton CPU mask for each SPI */
+	if (!dev->of_node)
+		return cpumask_first(affinity);
 
 	/*
 	 * If we don't have an interrupt-affinity property, we guess irq
@@ -104,14 +118,10 @@ static int pmu_parse_irqs(struct arm_pmu *pmu)
 	if (num_irqs < 0)
 		return dev_err_probe(dev, num_irqs, "unable to count PMU IRQs\n");
 
-	/*
-	 * In this case we have no idea which CPUs are covered by the PMU.
-	 * To match our prior behaviour, we assume all CPUs in this case.
-	 */
 	if (num_irqs == 0) {
 		dev_warn(dev, "no irqs for PMU, sampling events not supported\n");
 		pmu->pmu.capabilities |= PERF_PMU_CAP_NO_INTERRUPT;
-		cpumask_setall(&pmu->supported_cpus);
+		cpumask_copy(&pmu->supported_cpus, pmu_get_irq_affinity(dev));
 		return 0;
 	}
 
@@ -124,13 +134,14 @@ static int pmu_parse_irqs(struct arm_pmu *pmu)
 			return pmu_parse_percpu_irq(pmu, irq, affinity);
 	}
 
-	if (nr_cpu_ids != 1 && !pmu_has_irq_affinity(dev->of_node))
+	if (dev->of_node && nr_cpu_ids != 1 && !pmu_has_irq_affinity(dev->of_node))
 		dev_warn(dev, "no interrupt-affinity property, guessing.\n");
 
 	for (i = 0; i < num_irqs; i++) {
+		const struct cpumask *affinity;
 		int cpu, irq;
 
-		irq = platform_get_irq(pdev, i);
+		irq = platform_get_irq_affinity(pdev, i, &affinity);
 		if (WARN_ON(irq <= 0))
 			continue;
 
@@ -139,7 +150,7 @@ static int pmu_parse_irqs(struct arm_pmu *pmu)
 			return -EINVAL;
 		}
 
-		cpu = pmu_parse_irq_affinity(dev, i);
+		cpu = pmu_parse_irq_affinity(dev, i, affinity);
 		if (cpu < 0)
 			return cpu;
 		if (cpu >= nr_cpu_ids)
