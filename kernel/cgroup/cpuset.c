@@ -154,6 +154,12 @@ static cpumask_var_t	isolated_cpus;		/* CSCB */
 static struct list_head remote_children;	/* RWCS */
 
 /*
+ * Temporary cpumask for local cpumask computation
+ * The cpumask may be changed when a cpuset helper is being called.
+ */
+static cpumask_var_t	tmp_cpus;		/* RWCS */
+
+/*
  * Set if housekeeping cpumasks are to be updated.
  */
 static bool		update_housekeeping;	/* RWCS */
@@ -1870,6 +1876,67 @@ static void remote_cpus_update(struct cpuset *cs, struct cpumask *xcpus,
 
 invalidate:
 	remote_partition_disable(cs, tmp);
+}
+
+/**
+ * remote_partition_scan: scan remote partitions to check exclusive CPUs
+ * @tmpmask: ptr to tmpmasks structure
+ *
+ * This function is called in cpuset_handle_hotplug() after the update on
+ * top_cpuset.effective_cpus when there is cpu online/offline operation.
+ * As subpartitions_cpus may have been cleared, we need to check if the remote
+ * partition should acquire the exclusive CPUs again without impacting
+ * effective_cpus or it needs to be disabled when one or more of the following
+ * conditions is true.
+ * 1) All the domain housekeeping CPUs in the top_cpuset will be taken away
+ * 2) A populated partition with no active CPU or no active CPU in
+ *    effective_xcpus
+ */
+static void remote_partition_scan(struct tmpmasks *tmp)
+{
+	struct cpuset *cs, *next;
+
+	rcu_read_lock();
+	list_for_each_entry_safe(cs, next, &remote_children, remote_sibling) {
+		bool noxcpus = !cpumask_subset(cs->effective_xcpus, subpartitions_cpus);
+		bool nocpus = !cpumask_intersects(cs->effective_xcpus, cpu_active_mask) ||
+			      (!cpumask_intersects(cs->effective_cpus, cpu_active_mask) &&
+			       partition_is_populated(cs, NULL));
+		int cpu;
+
+		cpumask_and(tmp_cpus, top_cpuset.effective_cpus,
+			    housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT));
+		if (noxcpus && !nocpus && !cpumask_subset(tmp_cpus, cs->effective_xcpus)) {
+			/*
+			 * Reacquire exclusive CPUs & update top_cpuset.effective_cpus
+			 */
+			spin_lock_irq(&callback_lock);
+			cpumask_andnot(subpartitions_cpus, subpartitions_cpus,
+				       cs->effective_xcpus);
+			cpumask_andnot(top_cpuset.effective_cpus, top_cpuset.effective_xcpus,
+				       cs->effective_xcpus);
+			spin_unlock_irq(&callback_lock);
+			continue;
+		}
+
+		if (noxcpus || nocpus || cpumask_empty(tmp_cpus)) {
+			/*
+			 * Disable remote partition & modifiy effective_cpus
+			 * so that cpus_updated will be set true in
+			 * cpuset_hotplug_update_tasks().
+			 */
+			WRITE_ONCE(cs->prs_err, PERR_HOTPLUG);
+			remote_partition_disable(cs, tmp);
+			cpu = cpumask_first(cs->effective_cpus);
+			spin_lock_irq(&callback_lock);
+			if (cpu < nr_cpu_ids)
+				cpumask_clear_cpu(cpu, cs->effective_cpus);
+			else
+				cpumask_set_cpu(0, cs->effective_cpus);
+			spin_unlock_irq(&callback_lock);
+		}
+	}
+	rcu_read_unlock();
 }
 
 /**
@@ -3918,6 +3985,7 @@ int __init cpuset_init(void)
 	BUG_ON(!zalloc_cpumask_var(&subpartitions_cpus, GFP_KERNEL));
 	BUG_ON(!zalloc_cpumask_var(&isolated_cpus, GFP_KERNEL));
 	BUG_ON(!zalloc_cpumask_var(&isolated_hk_cpus, GFP_KERNEL));
+	BUG_ON(!alloc_cpumask_var(&tmp_cpus, GFP_KERNEL));
 
 	cpumask_setall(top_cpuset.cpus_allowed);
 	nodes_setall(top_cpuset.mems_allowed);
@@ -3991,14 +4059,6 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 
 	if (!tmp || !cs->partition_root_state)
 		goto update_tasks;
-
-	if (is_remote_partition(cs) &&
-	    (!cpumask_subset(cs->effective_xcpus, subpartitions_cpus) ||
-	     (cpumask_empty(&new_cpus) && partition_is_populated(cs, NULL)))) {
-		WRITE_ONCE(cs->prs_err, PERR_HOTPLUG);
-		remote_partition_disable(cs, tmp);
-		compute_effective_cpumask(&new_cpus, cs, parent);
-	}
 
 	/*
 	 * Force the partition to become invalid if either one of
@@ -4103,22 +4163,31 @@ static void cpuset_handle_hotplug(void)
 		if (!on_dfl)
 			cpumask_copy(top_cpuset.cpus_allowed, &new_cpus);
 		/*
-		 * Make sure that CPUs allocated to child partitions
-		 * do not show up in effective_cpus. If no CPU is left,
-		 * we clear the subpartitions_cpus & let the child partitions
-		 * fight for the CPUs again.
+		 * Make sure that CPUs allocated to child partitions do not
+		 * show up in effective_cpus. If no housekeeping CPU is left,
+		 * we clear the subpartitions_cpus, scan the remote partitions
+		 * to determine if they can remain valid & let the descendant
+		 * local partitions fight for the CPUs again.
 		 */
 		if (!cpumask_empty(subpartitions_cpus)) {
+			cpumask_andnot(&new_cpus, cpu_active_mask,
+				       housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT));
 			if (cpumask_subset(&new_cpus, subpartitions_cpus)) {
 				cpumask_clear(subpartitions_cpus);
+				cpumask_copy(&new_cpus, cpu_active_mask);
 			} else {
-				cpumask_andnot(&new_cpus, &new_cpus,
+				cpumask_andnot(&new_cpus, cpu_active_mask,
 					       subpartitions_cpus);
 			}
 		}
 		cpumask_copy(top_cpuset.effective_cpus, &new_cpus);
 		spin_unlock_irq(&callback_lock);
-		/* we don't mess with cpumasks of tasks in top_cpuset */
+		/*
+		 * We don't mess with cpumasks of tasks in top_cpuset, but we
+		 * have to examine impact on remote partition roots if present.
+		 */
+		if (cpuset_v2() && ptmp)
+			remote_partition_scan(ptmp);
 	}
 
 	/* synchronize mems_allowed to N_MEMORY */
