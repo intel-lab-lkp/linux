@@ -129,6 +129,14 @@ static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 	if (ret)
 		goto err_dis_clk;
 
+	if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL && !hsotg->role_sw) {
+		/*
+		 * Gadget code manages low-level hardware on its own. Restore
+		 * peripheral mode after register loss while it was disabled.
+		 */
+		dwc2_force_dr_mode(hsotg);
+	}
+
 	return 0;
 
 err_dis_clk:
@@ -743,10 +751,10 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 		spin_unlock_irqrestore(&dwc2->lock, flags);
 	}
 
-	if (!dwc2->role_sw) {
+	if (!dwc2->role_sw && dwc2->dr_mode != USB_DR_MODE_PERIPHERAL) {
 		/* Need to restore FORCEDEVMODE/FORCEHOSTMODE */
 		dwc2_force_dr_mode(dwc2);
-	} else {
+	} else if (dwc2->role_sw) {
 		dwc2_drd_resume(dwc2);
 	}
 
