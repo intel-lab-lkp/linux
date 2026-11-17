@@ -74,8 +74,10 @@ kunit_software_node_register(struct kunit *test,
 		return ERR_PTR(ret);
 
 	fwnode = software_node_fwnode(swnode);
-	if (WARN_ON(!fwnode))
+	if (WARN_ON(!fwnode)) {
+		software_node_unregister(swnode);
 		return ERR_PTR(-ENOENT);
+	}
 
 	ret = kunit_add_action_or_reset(test, software_node_unregister_wrapper,
 					(void *)swnode);
