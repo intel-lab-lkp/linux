@@ -429,8 +429,6 @@ static int iscsi_prep_scsi_cmd_pdu(struct iscsi_task *task)
 	if (session->tt->init_task && session->tt->init_task(task))
 		return -EIO;
 
-	/* Pairs with the acquire in the RX task lookups. */
-	smp_store_release(&task->state, ISCSI_TASK_RUNNING);
 	session->cmdsn++;
 
 	conn->scsicmd_pdus_cnt++;
@@ -703,8 +701,6 @@ static int iscsi_prep_mgmt_task(struct iscsi_conn *conn,
 	if ((hdr->opcode & ISCSI_OPCODE_MASK) == ISCSI_OP_LOGOUT)
 		session->state = ISCSI_STATE_LOGGING_OUT;
 
-	/* Pairs with the acquire in the RX task lookups. */
-	smp_store_release(&task->state, ISCSI_TASK_RUNNING);
 	ISCSI_DBG_SESSION(session, "mgmtpdu [op 0x%x hdr->itt 0x%x "
 			  "datalen %d]\n", hdr->opcode & ISCSI_OPCODE_MASK,
 			  hdr->itt, task->data_count);
@@ -829,7 +825,20 @@ static int iscsi_send_mgmt_task(struct iscsi_task *task)
 		if (rc)
 			return rc;
 
+		iscsi_get_task(task);
+		/* Pairs with the acquire in the RX task lookups. */
+		smp_store_release(&task->state, ISCSI_TASK_RUNNING);
 		rc = session->tt->xmit_task(task);
+		/* regular RX path uses back_lock */
+		spin_lock_bh(&session->back_lock);
+		/* The RX path completing the task is also a successful send. */
+		if (rc && task->state != ISCSI_TASK_RUNNING)
+			rc = 0;
+		else if (rc)
+			/* Keep the RX path off it; the caller still owns the ref. */
+			task->state = ISCSI_TASK_COMPLETED;
+		__iscsi_put_task(session, task);
+		spin_unlock_bh(&session->back_lock);
 		if (rc)
 			return rc;
 	} else {
@@ -1176,7 +1185,7 @@ static int iscsi_handle_reject(struct iscsi_session *session,
 			if (!iscsi_verify_itt(conn, rejected_pdu.itt))
 				task = iscsi_itt_to_task(session, conn,
 							 rejected_pdu.itt);
-			/* Pairs with the release when the task is prepared. */
+			/* Pairs with the release in the transmit path. */
 			/* A reserved ITT means the transport owns the task. */
 			if (!task || smp_load_acquire(&task->state) != ISCSI_TASK_RUNNING ||
 			    task->sc || task->hdr->itt == RESERVED_ITT) {
@@ -1318,7 +1327,7 @@ int __iscsi_complete_pdu(struct iscsi_session *session, struct iscsi_conn *conn,
 	case ISCSI_OP_SCSI_TMFUNC_RSP:
 	case ISCSI_OP_NOOP_IN:
 		task = iscsi_itt_to_task(session, conn, hdr->itt);
-		/* Pairs with the release when the task is prepared. */
+		/* Pairs with the release in the transmit path. */
 		/* A reserved ITT means the transport owns the task. */
 		if (!task || smp_load_acquire(&task->state) != ISCSI_TASK_RUNNING ||
 		    task->sc || task->hdr->itt == RESERVED_ITT)
@@ -1447,12 +1456,18 @@ struct iscsi_task *iscsi_itt_to_ctask(struct iscsi_session *session,
 	__must_hold(&session->back_lock)
 {
 	struct iscsi_task *task;
+	int state;
 
 	if (iscsi_verify_itt(conn, itt))
 		return NULL;
 
 	task = iscsi_itt_to_task(session, conn, itt);
 	if (!task || !task->sc)
+		return NULL;
+
+	/* Pairs with the transmit path's release; a new slot is FREE too. */
+	state = smp_load_acquire(&task->state);
+	if (state == ISCSI_TASK_PENDING || state == ISCSI_TASK_FREE)
 		return NULL;
 
 	if (iscsi_cmd(task->sc)->age != session->age) {
@@ -1556,6 +1571,9 @@ static int iscsi_xmit_task(struct iscsi_session *session, struct iscsi_conn *con
 			WARN_ON_ONCE(1);
 			return 0;
 		}
+		if (!was_requeue)
+			/* Pairs with the acquire in the RX task lookups. */
+			smp_store_release(&task->state, ISCSI_TASK_RUNNING);
 	} else {
 		/* Already have a ref from when we failed to send it last call */
 		conn->task = NULL;
@@ -1892,10 +1910,25 @@ enum scsi_qc_status iscsi_queuecommand(struct Scsi_Host *host,
 				goto prepd_fault;
 			}
 		}
-		if (session->tt->xmit_task(task)) {
+		iscsi_get_task(task);
+		/* Pairs with the acquire in the RX task lookups. */
+		smp_store_release(&task->state, ISCSI_TASK_RUNNING);
+		reason = session->tt->xmit_task(task);
+		/* regular RX path uses back_lock */
+		spin_lock_bh(&session->back_lock);
+		/* The RX path completing the task is also a successful send. */
+		if (reason && task->state != ISCSI_TASK_RUNNING)
+			reason = 0;
+		else if (reason)
+			/* Give the command back inside the lock, not after it. */
+			iscsi_complete_task(session, task,
+					    ISCSI_TASK_REQUEUE_SCSIQ);
+		__iscsi_put_task(session, task);
+		spin_unlock_bh(&session->back_lock);
+		if (reason) {
 			session->cmdsn--;
 			reason = FAILURE_SESSION_NOT_READY;
-			goto prepd_reject;
+			goto reject;
 		}
 	} else {
 		list_add_tail(&task->running, &conn->cmdqueue);
