@@ -382,6 +382,10 @@ bool nf_conncount_gc_list(struct net *net,
 {
 	bool ret;
 
+	/* don't bother if we just did GC */
+	if ((u32)jiffies == READ_ONCE(list->last_gc))
+		return false;
+
 	/* don't bother if other cpu is already doing GC */
 	if (!spin_trylock_bh(&list->list_lock))
 		return false;
