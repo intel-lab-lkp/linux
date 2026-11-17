@@ -5,19 +5,11 @@
 
 static struct dentry *ras_debugfs_dir;
 
-static atomic_t trace_count = ATOMIC_INIT(0);
-
 struct dentry *ras_get_debugfs_root(void)
 {
 	return ras_debugfs_dir;
 }
 EXPORT_SYMBOL_GPL(ras_get_debugfs_root);
-
-int ras_userspace_consumers(void)
-{
-	return atomic_read(&trace_count);
-}
-EXPORT_SYMBOL_GPL(ras_userspace_consumers);
 
 static int trace_show(struct seq_file *m, void *v)
 {
@@ -26,13 +18,11 @@ static int trace_show(struct seq_file *m, void *v)
 
 static int trace_open(struct inode *inode, struct file *file)
 {
-	atomic_inc(&trace_count);
 	return single_open(file, trace_show, NULL);
 }
 
 static int trace_release(struct inode *inode, struct file *file)
 {
-	atomic_dec(&trace_count);
 	return single_release(inode, file);
 }
 
