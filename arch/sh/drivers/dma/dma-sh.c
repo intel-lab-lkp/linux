@@ -405,10 +405,18 @@ static int __init sh_dmac_init(void)
 	for (i = 0; i < NR_DMAOR; i++) {
 		rc = dmaor_reset(i);
 		if (unlikely(rc != 0))
-			return rc;
+			goto free_irq;
 	}
 
-	return register_dmac(info);
+	rc = register_dmac(info);
+	if (unlikely(rc != 0))
+		goto free_irq;
+
+	return 0;
+
+free_irq:
+	dmae_irq_free();
+	return rc;
 }
 
 static void __exit sh_dmac_exit(void)
