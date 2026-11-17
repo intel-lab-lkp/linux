@@ -59,11 +59,18 @@ static irqreturn_t hibmc_dp_interrupt(int irq, void *arg)
 {
 	struct drm_device *dev = (struct drm_device *)arg;
 	struct hibmc_drm_private *priv = to_hibmc_drm_private(dev);
+	int hpd_status;
 	u32 status;
 
 	status = readl(priv->mmio + HIBMC_DP_INTSTAT);
 	if (status) {
-		priv->dp.irq_status = status;
+		hpd_status = hibmc_dp_get_hpd_status(&priv->dp);
+		WRITE_ONCE(priv->dp.hpd_status, hpd_status);
+
+		/* Reset here so a later plug cannot hide this unplug. */
+		if (hpd_status == HIBMC_HPD_OUT)
+			hibmc_dp_reset_link(&priv->dp);
+
 		writel(status, priv->mmio + HIBMC_DP_INTCLR);
 		return IRQ_WAKE_THREAD;
 	}

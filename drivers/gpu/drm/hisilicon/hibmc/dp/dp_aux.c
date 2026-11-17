@@ -131,6 +131,8 @@ static ssize_t hibmc_dp_aux_xfer(struct drm_dp_aux *aux, struct drm_dp_aux_msg *
 	int ret;
 	u32 val; /* val will be assigned at the beginning of readl_poll_timeout function */
 
+	mutex_lock(&dp->aux_lock);
+
 	writel(0, dp->base + HIBMC_DP_AUX_WR_DATA0);
 	writel(0, dp->base + HIBMC_DP_AUX_WR_DATA1);
 	writel(0, dp->base + HIBMC_DP_AUX_WR_DATA2);
@@ -147,10 +149,15 @@ static ssize_t hibmc_dp_aux_xfer(struct drm_dp_aux *aux, struct drm_dp_aux_msg *
 				 !(val & HIBMC_DP_CFG_AUX_REQ), 50, 5000);
 	if (ret) {
 		hibmc_dp_aux_reset(dp);
-		return ret;
+		goto out_unlock;
 	}
 
-	return hibmc_dp_aux_parse_xfer(dp, msg);
+	ret = hibmc_dp_aux_parse_xfer(dp, msg);
+
+out_unlock:
+	mutex_unlock(&dp->aux_lock);
+
+	return ret;
 }
 
 void hibmc_dp_aux_init(struct hibmc_dp *dp)
