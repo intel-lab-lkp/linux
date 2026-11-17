@@ -25,6 +25,9 @@
 
 #include <linux/phy/phy.h>
 
+#include "core.h"
+#include "glue.h"
+
 /* USB phy reset mask register */
 #define XLNX_USB_PHY_RST_EN			0x001C
 #define XLNX_PHY_RST_MASK			0x1
@@ -42,17 +45,44 @@
 #define XLNX_USB_FPD_POWER_PRSNT		0x80
 #define FPD_POWER_PRSNT_OPTION			BIT(0)
 
+struct dwc3_xlnx;
+
+struct dwc3_xlnx_platdata {
+	int (*init)(struct dwc3_xlnx *priv_data);
+	void (*teardown)(void *data);
+	bool flat;
+};
+
 struct dwc3_xlnx {
 	int				num_clocks;
 	struct clk_bulk_data		*clks;
 	struct device			*dev;
 	void __iomem			*regs;
-	int				(*pltfm_init)(struct dwc3_xlnx *data);
+	const struct dwc3_xlnx_platdata	*plat;
+	struct dwc3			dwc;
 	struct phy			*usb3_phy;
 	struct reset_control		*usb_crst;
 	struct reset_control		*usb_hibrst;
 	struct reset_control		*usb_apbrst;
 };
+
+#define to_dwc3_xlnx(d)	container_of((d), struct dwc3_xlnx, dwc)
+
+/*
+ * The flat model hands the glue device over to the DWC3 core, which stores
+ * its own context in the driver data. The legacy model keeps the glue
+ * context there. Use the match data, which is available either way, to tell
+ * the two apart.
+ */
+static struct dwc3_xlnx *dwc3_xlnx_get_priv(struct device *dev)
+{
+	const struct dwc3_xlnx_platdata *plat = device_get_match_data(dev);
+
+	if (plat && plat->flat)
+		return to_dwc3_xlnx(dev_get_drvdata(dev));
+
+	return dev_get_drvdata(dev);
+}
 
 static void dwc3_xlnx_mask_phy_rst(struct dwc3_xlnx *priv_data, bool mask)
 {
@@ -113,6 +143,59 @@ static int dwc3_xlnx_init_versal(struct dwc3_xlnx *priv_data)
 	return 0;
 }
 
+static void dwc3_xlnx_versal2_teardown(void *data)
+{
+	struct dwc3_xlnx *priv_data = data;
+
+	phy_power_off(priv_data->usb3_phy);
+	reset_control_assert(priv_data->usb_crst);
+	phy_exit(priv_data->usb3_phy);
+}
+
+static int dwc3_xlnx_init_versal2(struct dwc3_xlnx *priv_data)
+{
+	struct device *dev = priv_data->dev;
+	int ret;
+
+	priv_data->usb3_phy = devm_phy_optional_get(dev, "usb3-phy");
+	if (IS_ERR(priv_data->usb3_phy))
+		return dev_err_probe(dev, PTR_ERR(priv_data->usb3_phy),
+				     "failed to get USB3 PHY\n");
+
+	priv_data->usb_crst = devm_reset_control_get_exclusive(dev, NULL);
+	if (IS_ERR(priv_data->usb_crst))
+		return dev_err_probe(dev, PTR_ERR(priv_data->usb_crst),
+				     "failed to get reset signal\n");
+
+	ret = reset_control_assert(priv_data->usb_crst);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "failed to assert reset\n");
+
+	ret = phy_init(priv_data->usb3_phy);
+	if (ret < 0)
+		return ret;
+
+	ret = reset_control_deassert(priv_data->usb_crst);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to deassert reset\n");
+		goto err_phy_exit;
+	}
+
+	ret = phy_power_on(priv_data->usb3_phy);
+	if (ret < 0)
+		goto err_crst_assert;
+
+	return devm_add_action_or_reset(dev, dwc3_xlnx_versal2_teardown,
+					priv_data);
+
+err_crst_assert:
+	reset_control_assert(priv_data->usb_crst);
+err_phy_exit:
+	phy_exit(priv_data->usb3_phy);
+
+	return ret;
+}
+
 static void dwc3_xlnx_zynqmp_teardown(void *data)
 {
 	struct dwc3_xlnx *priv_data = data;
@@ -142,8 +225,10 @@ static void dwc3_xlnx_zynqmp_teardown(void *data)
 static void dwc3_xlnx_release_teardown(struct device *dev,
 				       struct dwc3_xlnx *priv_data)
 {
-	if (devm_is_action_added(dev, dwc3_xlnx_zynqmp_teardown, priv_data))
-		devm_release_action(dev, dwc3_xlnx_zynqmp_teardown, priv_data);
+	void (*teardown)(void *data) = priv_data->plat->teardown;
+
+	if (teardown && devm_is_action_added(dev, teardown, priv_data))
+		devm_release_action(dev, teardown, priv_data);
 }
 
 static int dwc3_xlnx_init_zynqmp(struct dwc3_xlnx *priv_data)
@@ -288,14 +373,33 @@ err:
 	return ret;
 }
 
+static const struct dwc3_xlnx_platdata zynqmp_platdata = {
+	.init = dwc3_xlnx_init_zynqmp,
+	.teardown = dwc3_xlnx_zynqmp_teardown,
+};
+
+static const struct dwc3_xlnx_platdata versal_platdata = {
+	.init = dwc3_xlnx_init_versal,
+};
+
+static const struct dwc3_xlnx_platdata versal2_platdata = {
+	.init = dwc3_xlnx_init_versal2,
+	.teardown = dwc3_xlnx_versal2_teardown,
+	.flat = true,
+};
+
 static const struct of_device_id dwc3_xlnx_of_match[] = {
 	{
 		.compatible = "xlnx,zynqmp-dwc3",
-		.data = &dwc3_xlnx_init_zynqmp,
+		.data = &zynqmp_platdata,
 	},
 	{
 		.compatible = "xlnx,versal-dwc3",
-		.data = &dwc3_xlnx_init_versal,
+		.data = &versal_platdata,
+	},
+	{
+		.compatible = "amd,versal2-mmi-dwc3",
+		.data = &versal2_platdata,
 	},
 	{ /* Sentinel */ }
 };
@@ -326,33 +430,44 @@ static int dwc3_set_swnode(struct device *dev)
 	return ret;
 }
 
-static int dwc3_xlnx_probe(struct platform_device *pdev)
+/*
+ * Steps both probe models share: claim the glue context, map the wrapper
+ * registers where there are any, turn the clocks on and run the platform
+ * init.  The models differ only in what they do with the core afterwards.
+ */
+static int dwc3_xlnx_probe_common(struct platform_device *pdev,
+				  struct dwc3_xlnx **priv)
 {
-	struct dwc3_xlnx		*priv_data;
-	struct device			*dev = &pdev->dev;
-	struct device_node		*np = dev->of_node;
-	void __iomem			*regs;
-	int				ret;
+	const struct dwc3_xlnx_platdata *plat;
+	struct dwc3_xlnx *priv_data;
+	struct device *dev = &pdev->dev;
+	int ret;
+
+	plat = device_get_match_data(dev);
+	if (!plat || !plat->init)
+		return dev_err_probe(dev, -ENODEV,
+				     "missing platform match data\n");
 
 	priv_data = devm_kzalloc_obj(dev, *priv_data);
 	if (!priv_data)
 		return -ENOMEM;
 
-	regs = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(regs))
-		return dev_err_probe(dev, PTR_ERR(regs), "failed to map registers\n");
-
-	priv_data->pltfm_init = device_get_match_data(dev);
-	if (!priv_data->pltfm_init)
-		return dev_err_probe(dev, -ENODEV,
-				     "missing platform init handler\n");
-
-	priv_data->regs = regs;
+	priv_data->plat = plat;
 	priv_data->dev = dev;
-
 	platform_set_drvdata(pdev, priv_data);
 
-	ret = devm_clk_bulk_get_all(priv_data->dev, &priv_data->clks);
+	/*
+	 * Only the wrapper models have glue registers of their own.  The flat
+	 * model hands the controller resource straight to the DWC3 core.
+	 */
+	if (!plat->flat) {
+		priv_data->regs = devm_platform_ioremap_resource(pdev, 0);
+		if (IS_ERR(priv_data->regs))
+			return dev_err_probe(dev, PTR_ERR(priv_data->regs),
+					     "failed to map registers\n");
+	}
+
+	ret = devm_clk_bulk_get_all(dev, &priv_data->clks);
 	if (ret < 0)
 		return ret;
 
@@ -362,9 +477,65 @@ static int dwc3_xlnx_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = priv_data->pltfm_init(priv_data);
+	ret = plat->init(priv_data);
+	if (ret) {
+		/*
+		 * Registering the teardown is the last thing init does, so a
+		 * failure here means it either never registered or has already
+		 * run.  Only the clocks are left to undo.
+		 */
+		clk_bulk_disable_unprepare(priv_data->num_clocks,
+					   priv_data->clks);
+		return ret;
+	}
+
+	*priv = priv_data;
+
+	return 0;
+}
+
+static int dwc3_xlnx_probe_flat(struct platform_device *pdev,
+				struct dwc3_xlnx *priv_data)
+{
+	struct dwc3_probe_data probe_data = {};
+	struct device *dev = &pdev->dev;
+	struct resource *res;
+	int ret;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res) {
+		ret = -ENODEV;
+		goto err_clk_put;
+	}
+
+	priv_data->dwc.dev = dev;
+	probe_data.dwc = &priv_data->dwc;
+	probe_data.res = res;
+	probe_data.ignore_clocks_and_resets = true;
+	probe_data.properties = DWC3_DEFAULT_PROPERTIES;
+
+	if (of_dma_is_coherent(dev->of_node))
+		probe_data.properties.gsbuscfg0_reqinfo = 0xf0f0;
+
+	ret = dwc3_core_probe(&probe_data);
 	if (ret)
 		goto err_clk_put;
+
+	return 0;
+
+err_clk_put:
+	dwc3_xlnx_release_teardown(dev, priv_data);
+	clk_bulk_disable_unprepare(priv_data->num_clocks, priv_data->clks);
+
+	return ret;
+}
+
+static int dwc3_xlnx_probe_legacy(struct platform_device *pdev,
+				  struct dwc3_xlnx *priv_data)
+{
+	struct device_node *np = pdev->dev.of_node;
+	struct device *dev = &pdev->dev;
+	int ret;
 
 	ret = dwc3_set_swnode(dev);
 	if (ret)
@@ -397,12 +568,30 @@ err_clk_put:
 	return ret;
 }
 
+static int dwc3_xlnx_probe(struct platform_device *pdev)
+{
+	struct dwc3_xlnx *priv_data;
+	int ret;
+
+	ret = dwc3_xlnx_probe_common(pdev, &priv_data);
+	if (ret)
+		return ret;
+
+	if (priv_data->plat->flat)
+		return dwc3_xlnx_probe_flat(pdev, priv_data);
+
+	return dwc3_xlnx_probe_legacy(pdev, priv_data);
+}
+
 static void dwc3_xlnx_remove(struct platform_device *pdev)
 {
-	struct dwc3_xlnx	*priv_data = platform_get_drvdata(pdev);
 	struct device		*dev = &pdev->dev;
+	struct dwc3_xlnx	*priv_data = dwc3_xlnx_get_priv(dev);
 
-	of_platform_depopulate(dev);
+	if (priv_data->plat->flat)
+		dwc3_core_remove(&priv_data->dwc);
+	else
+		of_platform_depopulate(dev);
 
 	/*
 	 * This is also what makes .shutdown behave the same as .remove:
@@ -414,13 +603,24 @@ static void dwc3_xlnx_remove(struct platform_device *pdev)
 	clk_bulk_disable_unprepare(priv_data->num_clocks, priv_data->clks);
 	priv_data->num_clocks = 0;
 
+	if (priv_data->plat->flat)
+		return;
+
 	pm_runtime_put_noidle(dev);
 	pm_runtime_set_suspended(dev);
 }
 
 static int __maybe_unused dwc3_xlnx_runtime_suspend(struct device *dev)
 {
-	struct dwc3_xlnx *priv_data = dev_get_drvdata(dev);
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
+	int ret;
+
+	/* Quiesce the core while its register interface is still clocked. */
+	if (priv_data->plat->flat) {
+		ret = dwc3_runtime_suspend(&priv_data->dwc);
+		if (ret)
+			return ret;
+	}
 
 	clk_bulk_disable(priv_data->num_clocks, priv_data->clks);
 
@@ -429,13 +629,29 @@ static int __maybe_unused dwc3_xlnx_runtime_suspend(struct device *dev)
 
 static int __maybe_unused dwc3_xlnx_runtime_resume(struct device *dev)
 {
-	struct dwc3_xlnx *priv_data = dev_get_drvdata(dev);
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
+	int ret;
 
-	return clk_bulk_enable(priv_data->num_clocks, priv_data->clks);
+	ret = clk_bulk_enable(priv_data->num_clocks, priv_data->clks);
+	if (ret)
+		return ret;
+
+	if (priv_data->plat->flat) {
+		ret = dwc3_runtime_resume(&priv_data->dwc);
+		if (ret)
+			clk_bulk_disable(priv_data->num_clocks, priv_data->clks);
+	}
+
+	return ret;
 }
 
 static int __maybe_unused dwc3_xlnx_runtime_idle(struct device *dev)
 {
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
+
+	if (priv_data->plat->flat)
+		return dwc3_runtime_idle(&priv_data->dwc);
+
 	pm_runtime_autosuspend(dev);
 
 	return 0;
@@ -443,12 +659,19 @@ static int __maybe_unused dwc3_xlnx_runtime_idle(struct device *dev)
 
 static int __maybe_unused dwc3_xlnx_suspend(struct device *dev)
 {
-	struct dwc3_xlnx *priv_data = dev_get_drvdata(dev);
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
 	int ret;
+
+	/* Quiesce the core while its register interface is still clocked. */
+	if (priv_data->plat->flat) {
+		ret = dwc3_pm_suspend(&priv_data->dwc);
+		if (ret)
+			return ret;
+	}
 
 	ret = phy_power_off(priv_data->usb3_phy);
 	if (ret < 0)
-		return ret;
+		goto err_core_resume;
 
 	ret = phy_exit(priv_data->usb3_phy);
 	if (ret < 0)
@@ -462,13 +685,16 @@ static int __maybe_unused dwc3_xlnx_suspend(struct device *dev)
 err_phy_power_on:
 	if (phy_power_on(priv_data->usb3_phy))
 		dev_err(dev, "failed to restore PHY power after suspend error\n");
+err_core_resume:
+	if (priv_data->plat->flat)
+		dwc3_pm_resume(&priv_data->dwc);
 
 	return ret;
 }
 
 static int __maybe_unused dwc3_xlnx_resume(struct device *dev)
 {
-	struct dwc3_xlnx *priv_data = dev_get_drvdata(dev);
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
 	int ret;
 
 	ret = clk_bulk_enable(priv_data->num_clocks, priv_data->clks);
@@ -480,23 +706,56 @@ static int __maybe_unused dwc3_xlnx_resume(struct device *dev)
 		goto err_clk_disable;
 
 	ret = phy_power_on(priv_data->usb3_phy);
-	if (ret < 0) {
-		phy_exit(priv_data->usb3_phy);
-		goto err_clk_disable;
+	if (ret < 0)
+		goto err_phy_exit;
+
+	if (priv_data->plat->flat) {
+		ret = dwc3_pm_resume(&priv_data->dwc);
+		if (ret)
+			goto err_phy_power_off;
 	}
 
 	return 0;
 
+err_phy_power_off:
+	phy_power_off(priv_data->usb3_phy);
+err_phy_exit:
+	phy_exit(priv_data->usb3_phy);
 err_clk_disable:
 	clk_bulk_disable(priv_data->num_clocks, priv_data->clks);
 
 	return ret;
 }
 
+#ifdef CONFIG_PM_SLEEP
+static void dwc3_xlnx_complete(struct device *dev)
+{
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
+
+	if (priv_data->plat->flat)
+		dwc3_pm_complete(&priv_data->dwc);
+}
+
+static int dwc3_xlnx_prepare(struct device *dev)
+{
+	struct dwc3_xlnx *priv_data = dwc3_xlnx_get_priv(dev);
+
+	if (priv_data->plat->flat)
+		return dwc3_pm_prepare(&priv_data->dwc);
+
+	return 0;
+}
+#else
+#define dwc3_xlnx_complete NULL
+#define dwc3_xlnx_prepare NULL
+#endif /* CONFIG_PM_SLEEP */
+
 static const struct dev_pm_ops dwc3_xlnx_dev_pm_ops = {
 	SET_SYSTEM_SLEEP_PM_OPS(dwc3_xlnx_suspend, dwc3_xlnx_resume)
 	SET_RUNTIME_PM_OPS(dwc3_xlnx_runtime_suspend,
 			   dwc3_xlnx_runtime_resume, dwc3_xlnx_runtime_idle)
+	.complete = dwc3_xlnx_complete,
+	.prepare = dwc3_xlnx_prepare,
 };
 
 static struct platform_driver dwc3_xlnx_driver = {
