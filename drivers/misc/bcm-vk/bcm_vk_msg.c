@@ -1192,6 +1192,21 @@ ssize_t bcm_vk_write(struct file *p_file,
 		/* Now back up to the start of the pointers */
 		data -= num_planes;
 
+		/*
+		 * 'data' and the num_planes descriptors that follow must lie
+		 * within the message buffer copied from user space.  A crafted
+		 * message with a plane count inconsistent with its size (e.g.
+		 * size 0 with a non-zero plane count) makes 'data' underflow
+		 * below the buffer (or run past its end), leading to an
+		 * out-of-bounds read in bcm_vk_sg_alloc().
+		 */
+		if ((void *)data < (void *)&entry->to_v_msg[0] ||
+		    (void *)(data + num_planes) >
+		    (void *)&entry->to_v_msg[entry->to_v_blks]) {
+			rc = -EINVAL;
+			goto write_free_msgid;
+		}
+
 		/* Convert user addresses to DMA SG List */
 		rc = bcm_vk_sg_alloc(dev, entry->dma, dir, data, num_planes);
 		if (rc)
