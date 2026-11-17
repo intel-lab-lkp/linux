@@ -546,9 +546,18 @@ struct vc4_dsi_variant {
 
 };
 
+/*
+ * The encoder of one DRM device. The DRM device can outlive the unbind of
+ * this component, so a later bind must not reuse the encoder of an earlier
+ * one: allocate one per bind, managed by the DRM device.
+ */
+struct vc4_dsi_encoder {
+	struct vc4_encoder base;
+	struct vc4_dsi *dsi;
+};
+
 /* General DSI hardware state. */
 struct vc4_dsi {
-	struct vc4_encoder encoder;
 	struct mipi_dsi_host dsi_host;
 
 	struct platform_device *pdev;
@@ -601,7 +610,7 @@ struct vc4_dsi {
 	container_of_const(host, struct vc4_dsi, dsi_host)
 
 #define to_vc4_dsi(_encoder)					\
-	container_of_const(_encoder, struct vc4_dsi, encoder.base)
+	(container_of_const(_encoder, struct vc4_dsi_encoder, base.base)->dsi)
 
 #define bridge_to_vc4_dsi(_bridge)				\
 	container_of_const(_bridge, struct vc4_dsi, bridge)
@@ -1626,7 +1635,8 @@ static int vc4_dsi_bind(struct device *dev, struct device *master, void *data)
 	struct platform_device *pdev = to_platform_device(dev);
 	struct drm_device *drm = dev_get_drvdata(master);
 	struct vc4_dsi *dsi = dev_get_drvdata(dev);
-	struct drm_encoder *encoder = &dsi->encoder.base;
+	struct vc4_dsi_encoder *dsi_encoder;
+	struct drm_encoder *encoder;
 	int ret;
 
 	drm_bridge_get(&dsi->bridge);
@@ -1636,9 +1646,6 @@ static int vc4_dsi_bind(struct device *dev, struct device *master, void *data)
 		return ret;
 
 	dsi->variant = of_device_get_match_data(dev);
-
-	dsi->encoder.type = dsi->variant->port ?
-		VC4_ENCODER_TYPE_DSI1 : VC4_ENCODER_TYPE_DSI0;
 
 	dsi->regs = vc4_ioremap_regs(pdev, 0);
 	if (IS_ERR(dsi->regs))
@@ -1758,12 +1765,16 @@ static int vc4_dsi_bind(struct device *dev, struct device *master, void *data)
 	if (ret)
 		return ret;
 
-	ret = drmm_encoder_init(drm, encoder,
-				&vc4_dsi_encoder_funcs,
-				DRM_MODE_ENCODER_DSI,
-				NULL);
-	if (ret)
-		return ret;
+	dsi_encoder = drmm_encoder_alloc(drm, struct vc4_dsi_encoder, base.base,
+					 &vc4_dsi_encoder_funcs,
+					 DRM_MODE_ENCODER_DSI, NULL);
+	if (IS_ERR(dsi_encoder))
+		return PTR_ERR(dsi_encoder);
+
+	dsi_encoder->dsi = dsi;
+	dsi_encoder->base.type = dsi->variant->port ?
+		VC4_ENCODER_TYPE_DSI1 : VC4_ENCODER_TYPE_DSI0;
+	encoder = &dsi_encoder->base.base;
 
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
