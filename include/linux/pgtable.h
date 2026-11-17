@@ -1494,6 +1494,10 @@ static inline void arch_swap_restore(swp_entry_t entry, struct folio *folio)
 #define flush_tlb_fix_spurious_fault_pmd(vma, address, pmdp) do { } while (0)
 #endif
 
+#ifndef flush_tlb_fix_spurious_fault_pud
+#define flush_tlb_fix_spurious_fault_pud(vma, address, pudp) do { } while (0)
+#endif
+
 /*
  * When walking page tables, get the address of the next boundary,
  * or the end address of the range if that comes earlier.  Although no

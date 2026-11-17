@@ -2067,7 +2067,7 @@ out:
 }
 
 #ifdef CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD
-void touch_pud(struct vm_area_struct *vma, unsigned long addr,
+bool touch_pud(struct vm_area_struct *vma, unsigned long addr,
 	       pud_t *pud, bool write)
 {
 	pud_t _pud;
@@ -2076,8 +2076,12 @@ void touch_pud(struct vm_area_struct *vma, unsigned long addr,
 	if (write)
 		_pud = pud_mkdirty(_pud);
 	if (pudp_set_access_flags(vma, addr & HPAGE_PUD_MASK,
-				  pud, _pud, write))
+				  pud, _pud, write)) {
 		update_mmu_cache_pud(vma, addr, pud);
+		return true;
+	}
+
+	return false;
 }
 
 int copy_huge_pud(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
@@ -2134,17 +2138,14 @@ out_unlock:
 	return ret;
 }
 
-void huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud)
+bool huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud)
 {
 	bool write = vmf->flags & FAULT_FLAG_WRITE;
 
-	vmf->ptl = pud_lock(vmf->vma->vm_mm, vmf->pud);
 	if (unlikely(!pud_same(*vmf->pud, orig_pud)))
-		goto unlock;
+		return false;
 
-	touch_pud(vmf->vma, vmf->address, vmf->pud, write);
-unlock:
-	spin_unlock(vmf->ptl);
+	return touch_pud(vmf->vma, vmf->address, vmf->pud, write);
 }
 #endif /* CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD */
 

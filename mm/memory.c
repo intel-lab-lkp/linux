@@ -6639,8 +6639,8 @@ split:
  *
  * Note: flush_tlb_fix_spurious_fault() is defined as flush_tlb_page()
  * by default and used as such on most architectures, while
- * flush_tlb_fix_spurious_fault_pmd() is defined as NOP by default and
- * used as such on most architectures.
+ * flush_tlb_fix_spurious_fault_pmd() and flush_tlb_fix_spurious_fault_pud()
+ * are defined as NOP by default and used as such on most architectures.
  */
 static void fix_spurious_fault(struct vm_fault *vmf,
 			       enum pgtable_level ptlevel)
@@ -6658,9 +6658,12 @@ static void fix_spurious_fault(struct vm_fault *vmf,
 		if (ptlevel == PGTABLE_LEVEL_PTE)
 			flush_tlb_fix_spurious_fault(vmf->vma, vmf->address,
 						     vmf->pte);
-		else
+		else if (ptlevel == PGTABLE_LEVEL_PMD)
 			flush_tlb_fix_spurious_fault_pmd(vmf->vma, vmf->address,
 							 vmf->pmd);
+		else
+			flush_tlb_fix_spurious_fault_pud(vmf->vma, vmf->address,
+							 vmf->pud);
 	}
 }
 /*
@@ -6818,7 +6821,10 @@ retry_pud:
 				if (!(ret & VM_FAULT_FALLBACK))
 					return ret;
 			} else {
-				huge_pud_set_accessed(&vmf, orig_pud);
+				vmf.ptl = pud_lock(vmf.vma->vm_mm, vmf.pud);
+				if (!huge_pud_set_accessed(&vmf, orig_pud))
+					fix_spurious_fault(&vmf, PGTABLE_LEVEL_PUD);
+				spin_unlock(vmf.ptl);
 				return 0;
 			}
 		}

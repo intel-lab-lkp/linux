@@ -16,10 +16,11 @@ int copy_huge_pud(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma
 		pud_t *dst_pud, pud_t *src_pud, unsigned long addr);
 
 #ifdef CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD
-void huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud);
+bool huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud);
 #else
-static inline void huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud)
+static inline bool huge_pud_set_accessed(struct vm_fault *vmf, pud_t orig_pud)
 {
+	return true;
 }
 #endif
 
