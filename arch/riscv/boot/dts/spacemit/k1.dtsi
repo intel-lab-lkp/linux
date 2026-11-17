@@ -456,7 +456,98 @@
 		syscon_rcpu2: system-controller@c0888000 {
 			compatible = "spacemit,k1-syscon-rcpu2";
 			reg = <0x0 0xc0888000 0x0 0x28>;
+			#clock-cells = <1>;
 			#reset-cells = <1>;
+		};
+
+		rpwm0: pwm@c0888100 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888100 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM0>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM0>;
+			status = "disabled";
+		};
+
+		rpwm1: pwm@c0888200 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888200 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM1>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM1>;
+			status = "disabled";
+		};
+
+		rpwm2: pwm@c0888300 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888300 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM2>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM2>;
+			status = "disabled";
+		};
+
+		rpwm3: pwm@c0888400 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888400 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM3>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM3>;
+			status = "disabled";
+		};
+
+		rpwm4: pwm@c0888500 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888500 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM4>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM4>;
+			status = "disabled";
+		};
+
+		rpwm5: pwm@c0888600 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888600 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM5>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM5>;
+			status = "disabled";
+		};
+
+		rpwm6: pwm@c0888700 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888700 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM6>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM6>;
+			status = "disabled";
+		};
+
+		rpwm7: pwm@c0888800 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888800 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM7>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM7>;
+			status = "disabled";
+		};
+
+		rpwm8: pwm@c0888900 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888900 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM8>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM8>;
+			status = "disabled";
+		};
+
+		rpwm9: pwm@c0888a00 {
+			compatible = "spacemit,k1-pwm", "marvell,pxa910-pwm";
+			reg = <0x0 0xc0888a00 0x0 0x10>;
+			#pwm-cells = <3>;
+			clocks = <&syscon_rcpu2 CLK_RCPU2_PWM9>;
+			resets = <&syscon_rcpu2 RESET_RCPU2_PWM9>;
+			status = "disabled";
 		};
 
 		usbphy2: phy@c0a30000 {
