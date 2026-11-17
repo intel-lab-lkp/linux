@@ -45,6 +45,7 @@ struct blk_flush_queue {
 };
 
 bool is_flush_rq(struct request *req);
+enum rq_end_io_ret blk_flush_put_rq_ref(struct request *req);
 
 struct blk_flush_queue *blk_alloc_flush_queue(int node, int cmd_size,
 					      gfp_t flags);

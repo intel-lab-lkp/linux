@@ -198,18 +198,18 @@ static void blk_flush_complete_seq(struct request *rq,
 	blk_kick_flush(q, fq, cmd_flags);
 }
 
-static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
-				       blk_status_t error,
-				       const struct io_comp_batch *iob)
+/*
+ * Drop a reference to a flush request and, if it was the last one, run the
+ * final cleanup.
+ */
+static enum rq_end_io_ret flush_end_io_put_ref(struct request *flush_rq,
+					       struct blk_flush_queue *fq,
+					       blk_status_t error)
+	__must_hold(&fq->mq_flush_lock)
 {
 	struct request_queue *q = flush_rq->q;
 	struct list_head *running;
 	struct request *rq, *n;
-	unsigned long flags = 0;
-	struct blk_flush_queue *fq = blk_get_flush_queue(flush_rq->mq_ctx);
-
-	/* release the tag's ownership to the req cloned from */
-	spin_lock_irqsave(&fq->mq_flush_lock, flags);
 
 	if (!req_ref_put_and_test(flush_rq)) {
 		/*
@@ -219,17 +219,10 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
 		 */
 		if (error != BLK_STS_OK)
 			fq->rq_status = error;
-		spin_unlock_irqrestore(&fq->mq_flush_lock, flags);
 		return RQ_END_IO_NONE;
 	}
 
 	blk_account_io_flush(flush_rq);
-	/*
-	 * Flush request has to be marked as IDLE when it is really ended
-	 * because its .end_io() is called from timeout code path too for
-	 * avoiding use-after-free.
-	 */
-	WRITE_ONCE(flush_rq->state, MQ_RQ_IDLE);
 	if (fq->rq_status != BLK_STS_OK) {
 		error = fq->rq_status;
 		fq->rq_status = BLK_STS_OK;
@@ -257,8 +250,56 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
 		blk_flush_complete_seq(rq, fq, seq, error);
 	}
 
-	spin_unlock_irqrestore(&fq->mq_flush_lock, flags);
 	return RQ_END_IO_NONE;
+}
+
+static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
+				       blk_status_t error,
+				       const struct io_comp_batch *iob)
+{
+	struct blk_flush_queue *fq = blk_get_flush_queue(flush_rq->mq_ctx);
+	enum rq_end_io_ret ret;
+	unsigned long flags;
+
+	/* release the tag's ownership to the req cloned from */
+	spin_lock_irqsave(&fq->mq_flush_lock, flags);
+
+	/*
+	 * Mark the request IDLE as soon as its completion is processed. If an
+	 * iterator holds the last reference (e.g. a request timeout handler),
+	 * leaving it in MQ_RQ_COMPLETE would make
+	 * blk_mq_tagset_wait_completed_request() loop forever. This does not
+	 * allow the request to be reused: blk_kick_flush() only issues a new
+	 * flush request if fq->flush_pending_idx == fq->flush_running_idx, and
+	 * fq->flush_running_idx is only toggled by flush_end_io_put_ref() after
+	 * the last reference has been dropped.
+	 */
+	WRITE_ONCE(flush_rq->state, MQ_RQ_IDLE);
+
+	ret = flush_end_io_put_ref(flush_rq, fq, error);
+	spin_unlock_irqrestore(&fq->mq_flush_lock, flags);
+	return ret;
+}
+
+/*
+ * Called when a tag iterator drops its reference to a flush request. It must
+ * not change the request state: the iterator may be looking at a request that
+ * is still in flight.
+ *
+ * Not touching the state here is fine even when this drops the last reference,
+ * because the initial reference is only dropped by flush_end_io(), which has
+ * already marked the request MQ_RQ_IDLE by the time this can be the last one.
+ */
+enum rq_end_io_ret blk_flush_put_rq_ref(struct request *flush_rq)
+{
+	struct blk_flush_queue *fq = blk_get_flush_queue(flush_rq->mq_ctx);
+	unsigned long flags;
+	enum rq_end_io_ret ret;
+
+	spin_lock_irqsave(&fq->mq_flush_lock, flags);
+	ret = flush_end_io_put_ref(flush_rq, fq, BLK_STS_OK);
+	spin_unlock_irqrestore(&fq->mq_flush_lock, flags);
+	return ret;
 }
 
 bool is_flush_rq(struct request *rq)
