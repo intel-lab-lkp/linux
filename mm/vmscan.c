@@ -379,13 +379,6 @@ static inline bool reclaimable_anon_is_low(struct mem_cgroup *memcg,
 	if (!sc || (sc->gfp_mask & __GFP_IO))
 		return false;
 
-	/*
-	 * FIXME: MGLRU doesn't fully respect can_reclaim_anon_pages() for the
-	 * scanning type, so only apply this to the traditional LRU for now.
-	 */
-	if (lru_gen_enabled())
-		return false;
-
 	if (memcg) {
 		struct lruvec *lruvec = mem_cgroup_lruvec(memcg, pgdat);
 
@@ -2891,6 +2884,9 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
 		return swappiness;
 
 	if (!sc->may_swap)
+		return 0;
+
+	if (!can_reclaim_anon_pages(memcg, pgdat->node_id, sc))
 		return 0;
 
 	if (!can_demote(pgdat->node_id, sc, memcg) &&
