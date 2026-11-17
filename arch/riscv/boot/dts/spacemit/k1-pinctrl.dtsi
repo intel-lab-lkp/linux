@@ -587,6 +587,13 @@
 		};
 	};
 
+	rpwm2_0_cfg: rpwm2-0-cfg {
+		rpwm2-0-pins {
+			pinmux = <K1_PADCONF(79, 2)>;
+			bias-pull-down;
+		};
+	};
+
 	ssp3_0_cfg: ssp3-0-cfg {
 		ssp3-0-pins {
 			pinmux = <K1_PADCONF(75, 2)>,	/* SCLK */
