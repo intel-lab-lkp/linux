@@ -262,6 +262,15 @@ extern bool snd_usb_skip_validation;
  *  The device applies a requested sample rate to the other base-rate family
  *  (44100 <-> 48000, 88200 <-> 96000, 176400 <-> 192000).  Send the partner
  *  rate in SET_CUR so that the device runs at the requested rate.
+ * QUIRK_FLAG_MIXER_INIT_VOLUME_MAX
+ *  A Feature Unit volume channel left at the minimum value silences its
+ *  audio path on some devices; user space that does not write all
+ *  channels of such a control would leave the device silent.  Where
+ *  GET_CUR is broken the kernel additionally discards the test values
+ *  and initializes the channels to the minimum at every mixer build.
+ *  Initialize the volume control channels to the maximum instead of
+ *  the minimum; the controls remain writable and the hardware volume
+ *  operates normally afterwards.
  */
 
 enum {
@@ -299,6 +308,7 @@ enum {
 	QUIRK_TYPE_PLAYBACK_URB_FIXUP		= 31,
 	QUIRK_TYPE_ALWAYS_SET_RATE		= 32,
 	QUIRK_TYPE_SWAP_RATES			= 33,
+	QUIRK_TYPE_MIXER_INIT_VOLUME_MAX	= 34,
 /* Please also edit snd_usb_audio_quirk_flag_names and alsa-configuration.rst */
 };
 
@@ -338,5 +348,6 @@ enum {
 #define QUIRK_FLAG_PLAYBACK_URB_FIXUP		QUIRK_FLAG(PLAYBACK_URB_FIXUP)
 #define QUIRK_FLAG_ALWAYS_SET_RATE		QUIRK_FLAG(ALWAYS_SET_RATE)
 #define QUIRK_FLAG_SWAP_RATES			QUIRK_FLAG(SWAP_RATES)
+#define QUIRK_FLAG_MIXER_INIT_VOLUME_MAX	QUIRK_FLAG(MIXER_INIT_VOLUME_MAX)
 
 #endif /* __USBAUDIO_H */

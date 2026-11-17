@@ -1310,7 +1310,18 @@ static void init_cur_mix_raw(struct usb_mixer_elem_info *cval, int ch, int idx)
 			       "%d:%d: failed to get current value for ch %d (%d)\n",
 			       cval->head.id, mixer_ctrl_intf(cval->head.mixer),
 			       ch, err);
-	snd_usb_set_cur_mix_value(cval, ch, idx, cval->min);
+	/*
+	 * QUIRK_FLAG_MIXER_INIT_VOLUME_MAX: some devices silence an audio
+	 * path while a volume channel sits at the minimum value, so
+	 * initialize those to the maximum instead.  Only volume controls:
+	 * for switches the minimum is the safe (unmuted) value.
+	 */
+	if ((cval->head.mixer->chip->quirk_flags &
+	     QUIRK_FLAG_MIXER_INIT_VOLUME_MAX) &&
+	    cval->control == UAC_FU_VOLUME && !cval->num_outputs)
+		snd_usb_set_cur_mix_value(cval, ch, idx, cval->max);
+	else
+		snd_usb_set_cur_mix_value(cval, ch, idx, cval->min);
 }
 
 /*
