@@ -755,6 +755,10 @@ out:
 
 unlock:
 	rcu_read_unlock();
+
+	/* If stopped before adding, it was because next route too large for skb */
+	if (err > 0 && !skb->len)
+		err = -EMSGSIZE;
 	if (err <= 0)
 		fib6_dump_end(cb);
 	return err;
