@@ -709,7 +709,12 @@ int ext4_generic_write_inline_data(struct address_space *mapping,
 		return ret;
 
 retry_journal:
-	handle = ext4_journal_start(inode, EXT4_HT_INODE, 1);
+	/*
+	 * One credit for the inode table block, plus one for the orphan
+	 * file block or superblock that ext4_write_inline_data_end() may
+	 * dirty via ext4_orphan_add() after a short copy.
+	 */
+	handle = ext4_journal_start(inode, EXT4_HT_INODE, 2);
 	if (IS_ERR(handle)) {
 		ret = PTR_ERR(handle);
 		goto out_release_bh;
