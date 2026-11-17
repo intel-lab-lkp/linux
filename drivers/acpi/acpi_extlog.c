@@ -8,20 +8,13 @@
 
 #include <linux/module.h>
 #include <linux/acpi.h>
-#include <linux/aer.h>
 #include <linux/cper.h>
 #include <linux/ratelimit.h>
-#include <linux/edac.h>
-#include <linux/pci.h>
-#include <linux/ras.h>
-#include <cxl/event.h>
-#include <acpi/ghes.h>
 #include <asm/cpu.h>
 #include <asm/mce.h>
 #include <asm/msr.h>
 
 #include "apei/apei-internal.h"
-#include <ras/ras_event.h>
 
 #define EXT_ELOG_ENTRY_MASK	GENMASK_ULL(51, 0) /* elog entry address mask */
 
@@ -112,42 +105,6 @@ static void print_extlog_rcd(struct acpi_hest_generic_status *estatus, int cpu)
 	cper_estatus_print(pfx_seq, estatus);
 }
 
-static void extlog_print_pcie(struct acpi_hest_generic_data *gdata)
-{
-#ifdef CONFIG_ACPI_APEI_PCIEAER
-	struct cper_sec_pcie *pcie_err = acpi_hest_get_payload(gdata);
-	struct aer_capability_regs aer_regs = {};
-	unsigned int devfn;
-	unsigned int bus;
-	int aer_severity;
-	int domain;
-
-	if (gdata->error_data_length < sizeof(*pcie_err)) {
-		pr_warn_ratelimited(FW_WARN
-				    "PCIe error section too small (%u)\n",
-				    gdata->error_data_length);
-		return;
-	}
-
-	if (!(pcie_err->validation_bits & CPER_PCIE_VALID_DEVICE_ID &&
-	      pcie_err->validation_bits & CPER_PCIE_VALID_AER_INFO))
-		return;
-
-	aer_severity = cper_severity_to_aer(gdata->error_severity);
-	/* A component reset by firmware needs reinitialization. */
-	if (gdata->flags & CPER_SEC_RESET)
-		aer_severity = AER_FATAL;
-
-	aer_cap_regs_unpack(&aer_regs, pcie_err->aer_info, sizeof(pcie_err->aer_info));
-
-	domain = pcie_err->device_id.segment;
-	bus = pcie_err->device_id.bus;
-	devfn = PCI_DEVFN(pcie_err->device_id.device,
-			  pcie_err->device_id.function);
-	aer_recover_queue(domain, bus, devfn, aer_severity, &aer_regs);
-#endif
-}
-
 static int extlog_print(struct notifier_block *nb, unsigned long val,
 			void *data)
 {
@@ -155,11 +112,6 @@ static int extlog_print(struct notifier_block *nb, unsigned long val,
 	int	bank = mce->bank;
 	int	cpu = mce->extcpu;
 	struct acpi_hest_generic_status *estatus, *tmp;
-	struct acpi_hest_generic_data *gdata;
-	const guid_t *fru_id;
-	char *fru_text;
-	guid_t *sec_type;
-	static u32 err_seq;
 
 	estatus = extlog_elog_entry_check(cpu, bank);
 	if (!estatus)
@@ -189,47 +141,7 @@ static int extlog_print(struct notifier_block *nb, unsigned long val,
 	if (tmp->error_severity == CPER_SEV_FATAL)
 		print_extlog_rcd(tmp, cpu);
 
-	/* log event via trace */
-	err_seq++;
-	apei_estatus_for_each_section(tmp, gdata) {
-		if (gdata->validation_bits & CPER_SEC_VALID_FRU_ID)
-			fru_id = (guid_t *)gdata->fru_id;
-		else
-			fru_id = &guid_null;
-		if (gdata->validation_bits & CPER_SEC_VALID_FRU_TEXT)
-			fru_text = gdata->fru_text;
-		else
-			fru_text = "";
-		sec_type = (guid_t *)gdata->section_type;
-		if (guid_equal(sec_type, &CPER_SEC_PLATFORM_MEM)) {
-			struct cper_sec_mem_err *mem = acpi_hest_get_payload(gdata);
-
-			if (gdata->error_data_length >= sizeof(*mem))
-				trace_extlog_mem_event(mem, err_seq, fru_id, fru_text,
-						       (u8)gdata->error_severity);
-		} else if (guid_equal(sec_type, &CPER_SEC_PLATFORM_MEM2)) {
-			struct cper_sec_mem_err2 *mem = acpi_hest_get_payload(gdata);
-
-			if (gdata->error_data_length >= sizeof(*mem))
-				trace_extlog_mem2_event(mem, err_seq, fru_id, fru_text,
-							(u8)gdata->error_severity);
-		} else if (guid_equal(sec_type, &CPER_SEC_CXL_PROT_ERR)) {
-			struct cxl_cper_sec_prot_err *prot_err =
-				acpi_hest_get_payload(gdata);
-
-			cxl_cper_post_prot_err(prot_err,
-					       gdata->error_severity,
-					       gdata->error_data_length);
-		} else if (guid_equal(sec_type, &CPER_SEC_PCIE)) {
-			extlog_print_pcie(gdata);
-		} else {
-			void *err = acpi_hest_get_payload(gdata);
-
-			log_non_standard_event(sec_type, fru_id, fru_text,
-					       gdata->error_severity, err,
-					       gdata->error_data_length);
-		}
-	}
+	acpi_extlog_report(tmp);
 
 	mce->kflags |= MCE_HANDLED_EXTLOG;
 	return NOTIFY_OK;

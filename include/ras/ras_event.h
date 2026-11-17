@@ -14,7 +14,7 @@
 #include <linux/cper.h>
 
 /*
- * MCE Extended Error Log trace event
+ * CPER memory events from MCE Extended Error Log and GHES.
  *
  * These events are generated when hardware detects a corrected or
  * uncorrected event.
@@ -22,7 +22,7 @@
 
 /* memory trace event */
 
-#if defined(CONFIG_ACPI_EXTLOG) || defined(CONFIG_ACPI_EXTLOG_MODULE)
+#ifdef CONFIG_ACPI_APEI_GHES
 TRACE_EVENT(extlog_mem_event,
 	TP_PROTO(struct cper_sec_mem_err *mem,
 		 u32 err_seq,

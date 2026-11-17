@@ -9,6 +9,8 @@
 
 #include <linux/acpi.h>
 
+void acpi_extlog_report(const struct acpi_hest_generic_status *estatus);
+
 struct apei_exec_context;
 
 typedef int (*apei_exec_ins_func_t)(struct apei_exec_context *ctx,
