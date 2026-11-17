@@ -21,6 +21,7 @@
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/delay.h>
+#include <linux/mux/consumer.h>
 #include <linux/dma-mapping.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
@@ -165,7 +166,10 @@ EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
 static void __dwc3_set_mode(struct work_struct *work)
 {
 	struct dwc3 *dwc = work_to_dwc(work);
+	struct dwc3_role_mux *mux = dwc->role_mux;
 	unsigned long flags;
+	bool pending, port_switch;
+	int mux_port = 0;
 	int ret;
 	u32 reg;
 	u32 desired_dr_role;
@@ -174,6 +178,8 @@ static void __dwc3_set_mode(struct work_struct *work)
 	mutex_lock(&dwc->mutex);
 	spin_lock_irqsave(&dwc->lock, flags);
 	desired_dr_role = dwc->desired_dr_role;
+	if (mux)
+		mux_port = mux->desired_port;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	pm_runtime_get_sync(dwc->dev);
@@ -184,7 +190,14 @@ static void __dwc3_set_mode(struct work_struct *work)
 	if (!desired_dr_role)
 		goto out;
 
-	if (desired_dr_role == dwc->current_dr_role)
+	/*
+	 * Moving the shared data path to the other connector is a mode switch even
+	 * when the role does not change: the running host or gadget instance has to
+	 * be torn down while its own data lines are still selected.
+	 */
+	port_switch = mux && mux_port != mux->active_port;
+
+	if (desired_dr_role == dwc->current_dr_role && !port_switch)
 		goto out;
 
 	if (desired_dr_role == DWC3_GCTL_PRTCAP_OTG && dwc->edev)
@@ -233,7 +246,46 @@ static void __dwc3_set_mode(struct work_struct *work)
 		dwc3_writel(dwc, DWC3_GCTL, reg);
 	}
 
+	/*
+	 * The previous host or gadget instance has been torn down above, so the
+	 * shared High Speed data path can now be moved to the requesting
+	 * connector.  A failure here must not abort the mode change half-way:
+	 * the controller would be left with a torn-down role and a stale
+	 * current_dr_role, which the next request would tear down a second time.
+	 */
+	if (port_switch) {
+		/*
+		 * mux_control_select() sleeps while waiting for the controller, so
+		 * the switch is only done here, in the mode worker.  The mux is kept
+		 * selected between switches: dwc3 is its only consumer and always
+		 * drives one of the two connectors.
+		 */
+		mux_control_deselect(mux->ctrl);
+		ret = mux_control_select(mux->ctrl, mux_port);
+		if (ret)
+			dev_err_ratelimited(dwc->dev,
+					    "failed to select USB port %d: %d\n",
+					    mux_port, ret);
+
+		spin_lock_irqsave(&dwc->lock, flags);
+		if (ret)
+			mux->ports[mux_port].errors++;
+		else
+			mux->active_port = mux_port;
+		spin_unlock_irqrestore(&dwc->lock, flags);
+	}
+
 	spin_lock_irqsave(&dwc->lock, flags);
+
+	/*
+	 * dwc3_set_prtcap() only clears GUSB3PIPECTL.SUSPENDENABLE and
+	 * GUSB2PHYCFG.SUSPHY when PRTCAP actually changes, but a same-role port
+	 * switch reinitialises the controller too and must start from the same
+	 * state: the instance created below would otherwise inherit the SUSPHY
+	 * setting of the one torn down above.
+	 */
+	if (port_switch)
+		dwc3_enable_susphy(dwc, false);
 
 	dwc3_set_prtcap(dwc, desired_dr_role, false);
 
@@ -283,22 +335,66 @@ static void __dwc3_set_mode(struct work_struct *work)
 	}
 
 out:
+	/*
+	 * A request that arrived while this work was running did not re-queue it:
+	 * queue_work() returns false for a work item that is already running.  Pick
+	 * such a request up here instead of waiting for the next connector event.
+	 * The pair is compared with the snapshot taken above, so a data-path switch
+	 * that failed is not retried in a loop.
+	 */
+	if (mux) {
+		spin_lock_irqsave(&dwc->lock, flags);
+		pending = dwc->desired_dr_role != desired_dr_role ||
+			  mux->desired_port != mux_port;
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		if (pending)
+			queue_work(system_freezable_wq, &dwc->drd_work);
+	}
+
 	pm_runtime_put_autosuspend(dwc->dev);
 	mutex_unlock(&dwc->mutex);
 }
 
-void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
+static void dwc3_queue_mode(struct dwc3 *dwc, u32 mode, int port)
 {
 	unsigned long flags;
 
 	if (dwc->dr_mode != USB_DR_MODE_OTG)
 		return;
 
+	/*
+	 * The connector that owns the shared data path is published together with
+	 * the mode request: __dwc3_set_mode() snapshots both under dwc->lock, and
+	 * a torn pair would move the data path for the connector that asked last
+	 * while bringing up the role requested by the one before it.
+	 */
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->desired_dr_role = mode;
+	if (dwc->role_mux && port >= 0)
+		dwc->role_mux->desired_port = port;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	queue_work(system_freezable_wq, &dwc->drd_work);
+}
+
+void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
+{
+	dwc3_queue_mode(dwc, mode, -1);
+}
+
+/**
+ * dwc3_set_mode_port - request a mode and the connector that owns the data path
+ * @dwc: pointer to our controller context structure
+ * @mode: mode to be requested
+ * @port: index of the connector that should drive the shared data path
+ *
+ * Same as dwc3_set_mode(), except that the data-path selection is published
+ * atomically with the mode request, so the mode worker never pairs the new
+ * connector with the previous role.
+ */
+void dwc3_set_mode_port(struct dwc3 *dwc, u32 mode, int port)
+{
+	dwc3_queue_mode(dwc, mode, port);
 }
 
 u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type)
