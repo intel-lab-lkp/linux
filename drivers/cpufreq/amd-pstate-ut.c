@@ -315,6 +315,8 @@ static int amd_pstate_ut_epp(u32 index)
 	struct cpufreq_policy *policy = NULL;
 	unsigned long orig_dynamic_epp = 0;
 	enum amd_pstate_mode orig_mode;
+	bool orig_raw_epp = false;
+	u8 orig_epp = 0;
 	struct amd_cpudata *cpudata;
 	unsigned long orig_policy;
 	int ret, cpu = 0;
@@ -329,6 +331,8 @@ static int amd_pstate_ut_epp(u32 index)
 	if (policy->driver_data) {
 		cpudata = policy->driver_data;
 		orig_dynamic_epp = cpudata->dynamic_epp;
+		orig_raw_epp = cpudata->raw_epp;
+		orig_epp = FIELD_GET(AMD_CPPC_EPP_PERF_MASK, cpudata->cppc_req_cached);
 	}
 
 	/* Drop reference before potential driver change. */
@@ -425,16 +429,27 @@ out:
 	if (policy) {
 		cpudata->policy = orig_policy;
 		/*
-		 * If the driver had enabled dynamic_epp to begin with,
-		 * restore it here before dropping policy reference.
+		 * Restore the original EPP state before dropping the policy
+		 * reference. If dynamic_epp was enabled to begin with, enable it
+		 * again. Otherwise the test may have left dynamic_epp enabled
+		 * (leaking the platform profile device) or changed the static
+		 * EPP, so write back the original value, which also tears down
+		 * dynamic_epp.
 		 */
-		if (orig_dynamic_epp) {
-			const char * const dynamic_string = energy_perf_strings[epp_modes[0]];
+		if (orig_mode == AMD_PSTATE_ACTIVE) {
+			char restore[8];
 			int ret2;
 
-			ret2 = store_energy_performance_preference(policy,
-								  dynamic_string,
-								  strlen(dynamic_string));
+			if (orig_dynamic_epp)
+				strscpy(restore, energy_perf_strings[epp_modes[0]],
+					sizeof(restore));
+			else
+				snprintf(restore, sizeof(restore), "%u", orig_epp);
+
+			ret2 = store_energy_performance_preference(policy, restore,
+								  strlen(restore));
+			if (!orig_dynamic_epp && ret2 >= 0)
+				cpudata->raw_epp = orig_raw_epp;
 			if (!ret && (ret2 < 0))
 				ret = ret2;
 		}
