@@ -223,7 +223,16 @@ static const struct dwc3_generic_config spacemit_k1_dwc3 = {
 };
 
 static const struct dwc3_generic_config fsl_ls1028_dwc3 = {
-	.properties.gsbuscfg0_reqinfo = 0x2222,
+	/*
+	 * Spell out every unspecified sentinel. A designated initializer
+	 * cannot override a single member of DWC3_DEFAULT_PROPERTIES without
+	 * tripping -Woverride-init, and a partially initialized struct would
+	 * request a value of zero for the members left out.
+	 */
+	.properties = {
+		.gsbuscfg0_reqinfo = 0x2222,
+		.csr_tx_deemph_field_1 = DWC3_LCSR_TX_DEEMPH_UNSPECIFIED,
+	},
 };
 
 static const struct dwc3_generic_config eic7700_dwc3 =  {

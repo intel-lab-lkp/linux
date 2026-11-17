@@ -45,6 +45,8 @@
 #define XLNX_USB_FPD_POWER_PRSNT		0x80
 #define FPD_POWER_PRSNT_OPTION			BIT(0)
 
+#define XLNX_MMI_USB_TX_DEEMPH_DEF		0x8c45
+
 struct dwc3_xlnx;
 
 struct dwc3_xlnx_platdata {
@@ -516,6 +518,8 @@ static int dwc3_xlnx_probe_flat(struct platform_device *pdev,
 
 	if (of_dma_is_coherent(dev->of_node))
 		probe_data.properties.gsbuscfg0_reqinfo = 0xf0f0;
+
+	probe_data.properties.csr_tx_deemph_field_1 = XLNX_MMI_USB_TX_DEEMPH_DEF;
 
 	ret = dwc3_core_probe(&probe_data);
 	if (ret)
