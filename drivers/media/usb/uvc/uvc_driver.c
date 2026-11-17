@@ -332,6 +332,18 @@ static int uvc_parse_frame(struct uvc_device *dev,
 	return buffer[0];
 }
 
+static bool uvc_format_is_compressed(u32 fcc)
+{
+	switch (fcc) {
+	case V4L2_PIX_FMT_H264:
+	case V4L2_PIX_FMT_HEVC:
+	case V4L2_PIX_FMT_MJPEG:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int uvc_parse_format(struct uvc_device *dev,
 	struct uvc_streaming *streaming, struct uvc_format *format,
 	struct uvc_frame *frames, u32 **intervals, const unsigned char *buffer,
@@ -413,8 +425,14 @@ static int uvc_parse_format(struct uvc_device *dev,
 			ftype = UVC_VS_FRAME_UNCOMPRESSED;
 		} else {
 			ftype = UVC_VS_FRAME_FRAME_BASED;
-			if (buffer[27])
+			if (buffer[27]) {
 				format->flags = UVC_FMT_FLAG_COMPRESSED;
+			} else if (uvc_format_is_compressed(format->fcc)) {
+				dev_warn(&streaming->intf->dev,
+					 "UVC non compliance: forcing format %p4cc as compressed\n",
+					 &format->fcc);
+				format->flags = UVC_FMT_FLAG_COMPRESSED;
+			}
 		}
 		break;
 
