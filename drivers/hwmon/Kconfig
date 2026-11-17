@@ -2622,6 +2622,18 @@ config SENSORS_TMP513
 	  This driver can also be built as a module. If so, the module
 	  will be called tmp513.
 
+config SENSORS_TPS38900X
+	tristate "Texas Instruments TPS389006/TPS389008 voltage supervisors"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  If you say yes here you get support for Texas Instruments
+	  TPS389006 (6 channels) and TPS389008 (8 channels) voltage
+	  supervisors and monitors.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called tps38900x.
+
 config SENSORS_TSC1641
 	tristate "ST Microelectronics TSC1641 Power Monitor"
 	depends on I2C

@@ -1,0 +1,80 @@
+.. SPDX-License-Identifier: GPL-2.0-or-later
+
+Kernel Driver tps38900x
+=======================
+
+Supported chips:
+
+  * Texas Instruments TPS389006
+
+    Prefix: 'tps389006'
+
+    Addresses scanned: -
+
+    Datasheet: https://www.ti.com/lit/ds/symlink/tps389006.pdf
+
+  * Texas Instruments TPS389008
+
+    Prefix: 'tps389008'
+
+    Addresses scanned: -
+
+    Datasheet: https://www.ti.com/lit/ds/symlink/tps389006-q1.pdf
+
+Author:
+
+  - Luna Hart <lhart.opensource@witekio.com>
+
+Description
+-----------
+
+This driver implements support for the TI TPS38900x family of voltage
+supervisors and monitors. Supported chips include the TPS389006 (6 channels)
+and TPS389008 (8 channels).
+
+The driver currently supports reading out current voltage levels from the ADCs.
+
+All ADC measurements are 8 bit, and there are 2 supported measurement scales.
+
+  - 1x scaling: 200 to 1475 mV (5 mV steps)
+  - 4x scaling: 800 to 5500 mV (20 mV steps)
+
+The scale of each channel is taken from the chip configuration at probe time,
+unless the device tree selects one with the ti,vrange-multiplier property.
+Channels already monitoring at probe time, such as ones enabled by the factory
+OTP configuration, keep their scale.
+
+Channel inN is the MON(N+1) input of the datasheet. By default, all channels
+are exposed. A channel can be hidden by setting status = "disabled" in its
+device tree child node.
+
+Known Issues
+------------
+
+Interrupts, limits/alarms, and sequenced readings functions of the tps38900x
+family are not implemented.
+
+The ADC is stopped while the ACT pin is low, and inX_input then returns
+-ENODATA. The ADC is also stopped in DEEP SLEEP, where inX_input returns the
+last measured value.
+
+Sysfs entries
+-------------
+
+The complete list of sysfs attributes provided for each channel. Channels 0-5
+are available on the TPS389006, channels 0-7 on the TPS389008.
+
+=============================== ======= ========================================
+Name                            Perm    Description
+=============================== ======= ========================================
+in[0-7]_input                   RO      Voltage channel input. Returns -ENODATA
+                                        if the channel is disabled or the ACT
+                                        pin is low.
+in[0-7]_label                   RO      Voltage channel label, if set in the
+                                        device tree.
+in[0-7]_enable                  RW      Voltage channel enable. This controls
+                                        the chip's monitoring of the channel,
+                                        not only the readout. Read-only if the
+                                        configuration registers are write
+                                        protected (PROT1/PROT2).
+=============================== ======= ========================================
