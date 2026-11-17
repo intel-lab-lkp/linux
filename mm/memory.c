@@ -2452,8 +2452,9 @@ static int insert_page_into_pte_locked(struct vm_area_struct *vma, pte_t *pte,
 {
 	struct folio *folio = page_folio(page);
 	pte_t pteval = ptep_get(pte);
+	bool uffd_wp_marker = pte_is_uffd_wp_marker(pteval);
 
-	if (pte_none(pteval)) {
+	if (pte_none(pteval) || uffd_wp_marker) {
 		pteval = mk_pte(page, prot);
 		if (unlikely(is_zero_folio(folio))) {
 			pteval = pte_mkspecial(pteval);
@@ -2467,6 +2468,8 @@ static int insert_page_into_pte_locked(struct vm_area_struct *vma, pte_t *pte,
 			inc_mm_counter(vma->vm_mm, mm_counter_file(folio));
 			folio_add_file_rmap_pte(folio, page, vma);
 		}
+		if (uffd_wp_marker && userfaultfd_wp(vma))
+			pteval = pte_mkuffd(pteval);
 		set_pte_at(vma->vm_mm, addr, pte, pteval);
 		return 0;
 	}
