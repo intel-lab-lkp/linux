@@ -211,6 +211,17 @@ static void hi6421v600_irq_init(struct hi6421v600_irq *priv)
 	}
 }
 
+static void hi6421v600_irq_dispose_domain(struct hi6421v600_irq *priv)
+{
+	int i;
+
+	for (i = 0; i < PMIC_IRQ_LIST_MAX; i++) {
+		if (priv->irqs[i])
+			irq_dispose_mapping(priv->irqs[i]);
+	}
+	irq_domain_remove(priv->domain);
+}
+
 static int hi6421v600_irq_probe(struct platform_device *pdev)
 {
 	struct device *pmic_dev = pdev->dev.parent;
@@ -264,7 +275,8 @@ static int hi6421v600_irq_probe(struct platform_device *pdev)
 		virq = irq_create_mapping(priv->domain, i);
 		if (!virq) {
 			dev_err(dev, "Failed to map H/W IRQ\n");
-			return -ENODEV;
+			ret = -ENODEV;
+			goto err_dispose;
 		}
 		priv->irqs[i] = virq;
 	}
@@ -275,9 +287,18 @@ static int hi6421v600_irq_probe(struct platform_device *pdev)
 					IRQF_TRIGGER_LOW | IRQF_SHARED | IRQF_NO_SUSPEND,
 					"pmic", priv);
 	if (ret < 0)
-		return ret;
+		goto err_dispose;
 
 	return 0;
+
+err_dispose:
+	hi6421v600_irq_dispose_domain(priv);
+	return ret;
+}
+
+static void hi6421v600_irq_remove(struct platform_device *pdev)
+{
+	hi6421v600_irq_dispose_domain(platform_get_drvdata(pdev));
 }
 
 static const struct platform_device_id hi6421v600_irq_table[] = {
@@ -292,6 +313,7 @@ static struct platform_driver hi6421v600_irq_driver = {
 		.name = "hi6421v600-irq",
 	},
 	.probe	= hi6421v600_irq_probe,
+	.remove	= hi6421v600_irq_remove,
 };
 module_platform_driver(hi6421v600_irq_driver);
 
