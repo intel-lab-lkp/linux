@@ -24,6 +24,7 @@
 #include "power.h"
 #include "media.h"
 #include "implicit.h"
+#include "mixer.h"
 
 #define SUBSTREAM_FLAG_DATA_EP_STARTED	0
 #define SUBSTREAM_FLAG_SYNC_EP_STARTED	1
@@ -1270,6 +1271,9 @@ static int snd_usb_pcm_open(struct snd_pcm_substream *substream)
 	ret = snd_media_stream_init(subs, as->pcm, direction);
 	if (ret < 0)
 		goto err_resume;
+
+	/* may re-push the cached mixer state (write-loss recovery) */
+	snd_usb_mixer_stream_opened(chip);
 
 	return 0;
 
