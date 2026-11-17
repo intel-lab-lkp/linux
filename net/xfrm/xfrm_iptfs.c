@@ -1099,7 +1099,7 @@ static bool __input_process_payload(struct xfrm_state *x, u32 data,
 
 				skb->protocol = protocol;
 				skb_mac_header_rebuild(skb);
-				if (skb->mac_len)
+				if (skb_mac_header_was_set(skb) && skb->mac_len)
 					eth_hdr(skb)->h_proto = skb->protocol;
 
 				/* all pointers could be changed now reset walk */
