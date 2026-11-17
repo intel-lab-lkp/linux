@@ -31,6 +31,7 @@
 
 #include <linux/aperture.h>
 #include <linux/compat.h>
+#include <linux/kexec.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/vga_switcheroo.h>
@@ -379,6 +380,10 @@ radeon_pci_shutdown(struct pci_dev *pdev)
 	 * it breaks some other boards.
 	 */
 	radeon_suspend_kms(pci_get_drvdata(pdev), true, true, false);
+#else
+	/* Clearing bus master does not stop the IH writing to stale addresses */
+	if (kexec_is_in_progress())
+		radeon_suspend_kms(pci_get_drvdata(pdev), true, true, false);
 #endif
 }
 
