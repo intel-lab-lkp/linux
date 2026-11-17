@@ -1393,6 +1393,21 @@
 	reset-gpios = <&som_gpio_expander 4 GPIO_ACTIVE_HIGH>;
 	ti,syscon-acspcie-proxy-ctrl = <&acspcie0_proxy_ctrl 0x3>;
 	status = "okay";
+
+	pci@0,0 {
+		device_type = "pci";
+		compatible = "pciclass,0604";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		ranges;
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0 {
+			compatible = "pci17cb,1107";
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+			qcom,calibration-variant = "Silex_SX-PCEBE_US_EU_JP";
+		};
+	};
 };
 
 &serdes0 {
