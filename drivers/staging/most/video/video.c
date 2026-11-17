@@ -60,14 +60,27 @@ static inline struct comp_fh *to_comp_fh(struct file *filp)
 static LIST_HEAD(video_devices);
 static DEFINE_SPINLOCK(list_lock);
 
-static inline bool data_ready(struct most_video_dev *mdev)
+static bool data_ready(struct most_video_dev *mdev)
 {
-	return !list_empty(&mdev->pending_mbos);
+	unsigned long flags;
+	bool ready;
+
+	spin_lock_irqsave(&mdev->list_lock, flags);
+	ready = !list_empty(&mdev->pending_mbos);
+	spin_unlock_irqrestore(&mdev->list_lock, flags);
+
+	return ready;
 }
 
-static inline struct mbo *get_top_mbo(struct most_video_dev *mdev)
+static struct mbo *get_top_mbo(struct most_video_dev *mdev)
 {
-	return list_first_entry(&mdev->pending_mbos, struct mbo, list);
+	struct mbo *mbo;
+
+	spin_lock_irq(&mdev->list_lock);
+	mbo = list_first_entry_or_null(&mdev->pending_mbos, struct mbo, list);
+	spin_unlock_irq(&mdev->list_lock);
+
+	return mbo;
 }
 
 static int comp_vdev_open(struct file *filp)
@@ -143,7 +156,9 @@ static int comp_vdev_close(struct file *filp)
 	}
 
 	most_stop_channel(mdev->iface, mdev->ch_idx, &comp);
+	spin_lock_irq(&mdev->list_lock);
 	mdev->mute = false;
+	spin_unlock_irq(&mdev->list_lock);
 
 	v4l2_fh_del(&fh->fh, filp);
 	v4l2_fh_exit(&fh->fh);
@@ -175,10 +190,15 @@ static ssize_t comp_vdev_read(struct file *filp, char __user *buf,
 	if (!data_ready(mdev))
 		return -EAGAIN;
 
-	while (count > 0 && data_ready(mdev)) {
+	while (count > 0) {
 		struct mbo *const mbo = get_top_mbo(mdev);
-		int const rem = mbo->processed_length - fh->offs;
-		int const cnt = rem < count ? rem : count;
+		int rem, cnt;
+
+		if (!mbo)
+			break;
+
+		rem = mbo->processed_length - fh->offs;
+		cnt = rem < count ? rem : count;
 
 		if (copy_to_user(buf, mbo->virt_address + fh->offs, cnt)) {
 			v4l2_err(&mdev->v4l2_dev, "read: copy_to_user failed\n");
