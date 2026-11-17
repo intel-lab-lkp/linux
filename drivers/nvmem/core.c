@@ -70,6 +70,36 @@ static int __nvmem_reg_read(struct nvmem_device *nvmem, unsigned int offset,
 	return ops->reg_read(nvmem->priv, offset, val, bytes);
 }
 
+static int nvmem_wp_write_begin(struct nvmem_device *nvmem)
+{
+	int ret;
+
+	if (!nvmem->wp_gpio)
+		return 0;
+
+	guard(mutex)(&nvmem->wp_lock);
+	if (!nvmem->wp_writers) {
+		ret = gpiod_set_value_cansleep(nvmem->wp_gpio, 0);
+		if (ret)
+			return ret;
+	}
+	nvmem->wp_writers++;
+
+	return 0;
+}
+
+static int nvmem_wp_write_end(struct nvmem_device *nvmem)
+{
+	if (!nvmem->wp_gpio)
+		return 0;
+
+	guard(mutex)(&nvmem->wp_lock);
+	if (--nvmem->wp_writers)
+		return 0;
+
+	return gpiod_set_value_cansleep(nvmem->wp_gpio, 1);
+}
+
 static int __nvmem_reg_write(struct nvmem_device *nvmem, unsigned int offset,
 			     void *val, size_t bytes)
 {
@@ -84,13 +114,13 @@ static int __nvmem_reg_write(struct nvmem_device *nvmem, unsigned int offset,
 	if (!ops->reg_write)
 		return -EOPNOTSUPP;
 
-	ret = gpiod_set_value_cansleep(nvmem->wp_gpio, 0);
+	ret = nvmem_wp_write_begin(nvmem);
 	if (ret)
 		return ret;
 
 	wr_ok = ops->reg_write(nvmem->priv, offset, val, bytes);
 
-	ret = gpiod_set_value_cansleep(nvmem->wp_gpio, 1);
+	ret = nvmem_wp_write_end(nvmem);
 	if (ret)
 		return ret;
 
@@ -930,6 +960,7 @@ struct nvmem_device *nvmem_register(const struct nvmem_config *config)
 	nvmem->dev.bus = &nvmem_bus_type;
 	nvmem->dev.parent = config->dev;
 	INIT_LIST_HEAD(&nvmem->cells);
+	mutex_init(&nvmem->wp_lock);
 
 	/*
 	 * Must happen before we assign the release() callback in
