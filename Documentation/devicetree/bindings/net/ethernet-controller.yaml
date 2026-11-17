@@ -45,6 +45,7 @@ properties:
       - psgmii
       - qsgmii
       - qusgmii
+      - xsgmii
       - tbi
       - rev-mii
       - rmii
