@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/ti,tps389006.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: TI TPS389006/TPS389008 voltage supervisor and monitor
+
+maintainers:
+  - Luna Hart <lhart.opensource@witekio.com>
+
+description: |
+  Voltage supervisor and monitor from TI (TPS389006, TPS389008) on I2C bus.
+
+  Datasheets:
+    https://www.ti.com/lit/ds/symlink/tps389006.pdf
+    https://www.ti.com/lit/ds/symlink/tps389006-q1.pdf
+
+properties:
+  compatible:
+    enum:
+      - ti,tps389006
+      - ti,tps389008
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: NIRQ fault interrupt output (active low).
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+patternProperties:
+  "^channel@[0-7]$":
+    description:
+      A monitored input. Inputs that are not connected can be marked with
+      status set to "disabled".
+    type: object
+    additionalProperties: false
+
+    properties:
+      reg:
+        description: Input index, 0 for MON1 up to 7 for MON8.
+        enum: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+
+      label:
+        description: Name of the input source.
+
+      ti,vrange-multiplier:
+        description:
+          Voltage monitoring range of the input. 1 selects 0.2V to 1.475V in
+          5mV steps, 4 selects 0.8V to 5.5V in 20mV steps. If absent, the
+          range programmed in the device is used.
+        $ref: /schemas/types.yaml#/definitions/uint32
+        enum: [ 1, 4 ]
+
+    required:
+      - reg
+
+required:
+  - compatible
+  - reg
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: ti,tps389006
+    then:
+      patternProperties:
+        "^channel@[67]$": false
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        voltage-monitor@30 {
+            compatible = "ti,tps389008";
+            reg = <0x30>;
+            interrupt-parent = <&gpio1>;
+            interrupts = <12 IRQ_TYPE_LEVEL_LOW>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            channel@0 {
+                reg = <0x0>;
+                label = "input0";
+                ti,vrange-multiplier = <4>;
+            };
+
+            channel@1 {
+                reg = <0x1>;
+                label = "input1";
+                ti,vrange-multiplier = <1>;
+            };
+
+            channel@7 {
+                reg = <0x7>;
+
+                status = "disabled";
+            };
+        };
+    };
