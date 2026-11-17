@@ -86,7 +86,7 @@ static int meson_vrtc_probe(struct platform_device *pdev)
 	return devm_rtc_register_device(rtc);
 }
 
-static int __maybe_unused meson_vrtc_suspend(struct device *dev)
+static int meson_vrtc_suspend(struct device *dev)
 {
 	struct meson_vrtc_data *vrtc = dev_get_drvdata(dev);
 
@@ -115,7 +115,7 @@ static int __maybe_unused meson_vrtc_suspend(struct device *dev)
 	return 0;
 }
 
-static int __maybe_unused meson_vrtc_resume(struct device *dev)
+static int meson_vrtc_resume(struct device *dev)
 {
 	struct meson_vrtc_data *vrtc = dev_get_drvdata(dev);
 
@@ -126,8 +126,12 @@ static int __maybe_unused meson_vrtc_resume(struct device *dev)
 	return 0;
 }
 
-static SIMPLE_DEV_PM_OPS(meson_vrtc_pm_ops,
-			 meson_vrtc_suspend, meson_vrtc_resume);
+static const struct dev_pm_ops meson_vrtc_pm_ops = {
+	.suspend = pm_sleep_ptr(meson_vrtc_suspend),
+	.resume = pm_sleep_ptr(meson_vrtc_resume),
+	.poweroff = pm_sleep_ptr(meson_vrtc_suspend),
+	.restore = pm_sleep_ptr(meson_vrtc_resume),
+};
 
 static const struct of_device_id meson_vrtc_dt_match[] = {
 	{ .compatible = "amlogic,meson-vrtc"},
