@@ -66,8 +66,8 @@ bool isolate_folio_to_list(struct folio *folio, struct list_head *list);
 
 int migrate_huge_page_move_mapping(struct address_space *mapping,
 		struct folio *dst, struct folio *src);
-void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl)
-		__releases(ptl);
+vm_fault_t softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl,
+					 struct vm_fault *vmf) __releases(ptl);
 void folio_migrate_flags(struct folio *newfolio, struct folio *folio);
 int folio_migrate_mapping(struct address_space *mapping,
 		struct folio *newfolio, struct folio *folio, int extra_count);
@@ -99,12 +99,15 @@ static inline int set_movable_ops(const struct movable_operations *ops, enum pag
 	return -ENOSYS;
 }
 
-static inline void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl)
+static inline vm_fault_t softleaf_entry_wait_on_locked(softleaf_t entry,
+						       spinlock_t *ptl,
+						       struct vm_fault *vmf)
 	__releases(ptl)
 {
 	WARN_ON_ONCE(1);
 
 	spin_unlock(ptl);
+	return 0;
 }
 
 #endif /* CONFIG_MIGRATION */

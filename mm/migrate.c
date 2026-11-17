@@ -485,13 +485,9 @@ void remove_migration_ptes(struct folio *src, struct folio *dst,
 		rmap_walk(dst, &rwc);
 }
 
-/*
- * Something used the pte of a page under migration. We need to
- * get to the page and wait until migration is finished.
- * When we return from this function the fault will be retried.
- */
-void migration_entry_wait(struct mm_struct *mm, pmd_t *pmd,
-			  unsigned long address)
+static vm_fault_t __migration_entry_wait(struct mm_struct *mm, pmd_t *pmd,
+					 unsigned long address,
+					 struct vm_fault *vmf)
 {
 	spinlock_t *ptl;
 	pte_t *ptep;
@@ -500,7 +496,7 @@ void migration_entry_wait(struct mm_struct *mm, pmd_t *pmd,
 
 	ptep = pte_offset_map_lock(mm, pmd, address, &ptl);
 	if (!ptep)
-		return;
+		return 0;
 
 	pte = ptep_get(ptep);
 	pte_unmap(ptep);
@@ -512,10 +508,36 @@ void migration_entry_wait(struct mm_struct *mm, pmd_t *pmd,
 	if (!softleaf_is_migration(entry))
 		goto out;
 
-	softleaf_entry_wait_on_locked(entry, ptl);
-	return;
+	return softleaf_entry_wait_on_locked(entry, ptl, vmf);
 out:
 	spin_unlock(ptl);
+	return 0;
+}
+
+/*
+ * Something used the pte of a page under migration. We need to
+ * get to the page and wait until migration is finished.
+ * When we return from this function the fault will be retried.
+ */
+void migration_entry_wait(struct mm_struct *mm, pmd_t *pmd,
+			  unsigned long address)
+{
+	__migration_entry_wait(mm, pmd, address, NULL);
+}
+
+/**
+ * migration_entry_wait_fault - wait for a migration entry from a fault
+ * @vmf: the fault being handled.
+ *
+ * Like migration_entry_wait(), but drops the fault lock before sleeping
+ * when the fault may be retried, and sleeps killably for a killable fault.
+ *
+ * Return: VM_FAULT_RETRY if the fault lock was dropped, 0 otherwise.
+ */
+vm_fault_t migration_entry_wait_fault(struct vm_fault *vmf)
+{
+	return __migration_entry_wait(vmf->vma->vm_mm, vmf->pmd,
+				      vmf->address, vmf);
 }
 
 #ifdef CONFIG_HUGETLB_PAGE
@@ -547,7 +569,7 @@ void migration_entry_wait_huge(struct vm_area_struct *vma, unsigned long addr, p
 		 * lock release in softleaf_entry_wait_on_locked().
 		 */
 		hugetlb_vma_unlock_read(vma);
-		softleaf_entry_wait_on_locked(entry, ptl);
+		softleaf_entry_wait_on_locked(entry, ptl, NULL);
 		return;
 	}
 
@@ -565,7 +587,7 @@ void pmd_migration_entry_wait(struct mm_struct *mm, pmd_t *pmd)
 	ptl = pmd_lock(mm, pmd);
 	if (!pmd_is_migration_entry(*pmd))
 		goto unlock;
-	softleaf_entry_wait_on_locked(softleaf_from_pmd(*pmd), ptl);
+	softleaf_entry_wait_on_locked(softleaf_from_pmd(*pmd), ptl, NULL);
 	return;
 unlock:
 	spin_unlock(ptl);

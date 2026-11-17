@@ -1399,6 +1399,7 @@ repeat:
  * device_private entry to be removed.
  * @entry: migration or device_private swap entry.
  * @ptl: already locked ptl. This function will drop the lock.
+ * @vmf: the fault being handled, or NULL when not called from a fault.
  *
  * Wait for a migration entry referencing the given page, or device_private
  * entry referencing a dvice_private page to be unlocked. This is
@@ -1407,17 +1408,28 @@ repeat:
  * should be called while holding the ptl for @entry referencing
  * the page.
  *
+ * When @vmf is given, the fault lock is handled as in __folio_lock_or_retry():
+ * if the fault may be retried, the mmap_lock or per-VMA lock is dropped
+ * before sleeping, and a FAULT_FLAG_KILLABLE fault sleeps killably.
+ *
  * Returns after unlocking the ptl.
+ *
+ * Return: VM_FAULT_RETRY if the fault lock has been dropped, or if
+ * FAULT_FLAG_RETRY_NOWAIT asked not to wait; 0 otherwise.
  *
  * This follows the same logic as folio_wait_bit_common() so see the comments
  * there.
  */
-void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl)
+vm_fault_t softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl,
+					 struct vm_fault *vmf)
 	__releases(ptl)
 {
 	struct wait_page_queue wait_page;
 	wait_queue_entry_t *wait = &wait_page.wait;
+	unsigned int state = TASK_UNINTERRUPTIBLE;
+	bool interrupted = false;
 	bool thrashing = false;
+	vm_fault_t ret = 0;
 	unsigned long pflags;
 	bool in_thrashing;
 	wait_queue_head_t *q;
@@ -1452,16 +1464,34 @@ void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl)
 	 */
 	spin_unlock(ptl);
 
+	/*
+	 * The wait entry is queued and the entry can only change under the ptl
+	 * dropped above, so no wake up is lost from here on.  The vma is not
+	 * used below, so the fault lock can be dropped before sleeping.
+	 */
+	if (vmf) {
+		if (fault_flag_allow_retry_first(vmf->flags)) {
+			ret = VM_FAULT_RETRY;
+			if (vmf->flags & FAULT_FLAG_RETRY_NOWAIT)
+				goto out;
+			release_fault_lock(vmf);
+		}
+		if (vmf->flags & FAULT_FLAG_KILLABLE)
+			state = TASK_KILLABLE;
+	}
+
 	for (;;) {
 		unsigned int flags;
 
-		set_current_state(TASK_UNINTERRUPTIBLE);
+		set_current_state(state);
 
 		/* Loop until we've been woken or interrupted */
 		flags = smp_load_acquire(&wait->flags);
 		if (!(flags & WQ_FLAG_WOKEN)) {
-			if (signal_pending_state(TASK_UNINTERRUPTIBLE, current))
+			if (signal_pending_state(state, current)) {
+				interrupted = true;
 				break;
+			}
 
 			io_schedule();
 			continue;
@@ -1469,12 +1499,21 @@ void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *ptl)
 		break;
 	}
 
+out:
 	finish_wait(q, wait);
 
 	if (thrashing) {
 		delayacct_thrashing_end(&in_thrashing);
 		psi_memstall_leave(&pflags);
 	}
+
+	/* Let the fault handler see the fatal signal, as for a folio lock. */
+	if (interrupted && !ret) {
+		release_fault_lock(vmf);
+		ret = VM_FAULT_RETRY;
+	}
+
+	return ret;
 }
 #endif
 
