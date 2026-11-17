@@ -26,24 +26,15 @@
 
 #include "internal.h"
 
-void apei_mce_report_mem_error(int severity, struct cper_sec_mem_err *mem_err)
+static void apei_mce_report_mem_error_common(int severity, u64 physical_addr,
+					     u64 physical_addr_mask)
 {
 	struct mce_hw_err err;
 	struct mce *m;
 	int lsb;
 
-	if (!(mem_err->validation_bits & CPER_MEM_VALID_PA))
-		return;
-
-	/*
-	 * Even if the ->validation_bits are set for address mask,
-	 * to be extra safe, check and reject an error radius '0',
-	 * and fall back to the default page size.
-	 */
-	if (mem_err->validation_bits & CPER_MEM_VALID_PA_MASK)
-		lsb = find_first_bit((void *)&mem_err->physical_addr_mask, PAGE_SHIFT);
-	else
-		lsb = PAGE_SHIFT;
+	/* Missing or zero masks default to page granularity. */
+	lsb = find_first_bit((void *)&physical_addr_mask, PAGE_SHIFT);
 
 	mce_prep_record(&err);
 	m = &err.m;
@@ -60,8 +51,20 @@ void apei_mce_report_mem_error(int severity, struct cper_sec_mem_err *mem_err)
 		m->tsc = rdtsc();
 	}
 
-	m->addr = mem_err->physical_addr;
+	m->addr = physical_addr;
 	mce_log(&err);
+}
+
+void apei_mce_report_mem_error(int severity, struct cper_sec_mem_err *mem_err)
+{
+	u64 mask = 0;
+
+	if (!(mem_err->validation_bits & CPER_MEM_VALID_PA))
+		return;
+	if (mem_err->validation_bits & CPER_MEM_VALID_PA_MASK)
+		mask = mem_err->physical_addr_mask;
+
+	apei_mce_report_mem_error_common(severity, mem_err->physical_addr, mask);
 }
 EXPORT_SYMBOL_GPL(apei_mce_report_mem_error);
 
