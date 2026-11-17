@@ -327,6 +327,13 @@ Some of the interface modes are described below:
     This is the Penta SGMII mode, it is similar to QSGMII but it combines 5
     SGMII lines into a single link compared to 4 on QSGMII.
 
+``PHY_INTERFACE_MODE_XSGMII``
+    This is Realtek's proprietary eight-port MAC-PHY interface. A single
+    SerDes lane operating at 10.3125 Gbaud carries eight ports, each supporting
+    speeds of 10Mbps, 100Mbps and 1Gbps. The interface describes the transport
+    capacity, independently of how many ports are enabled. It is distinct
+    from USXGMII and 10G-QXGMII.
+
 ``PHY_INTERFACE_MODE_10G_QXGMII``
     Represents the 10G-QXGMII PHY-MAC interface as defined by the Cisco USXGMII
     Multiport Copper Interface document. It supports 4 ports over a 10.3125 GHz

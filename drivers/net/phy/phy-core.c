@@ -201,6 +201,8 @@ int phy_interface_num_ports(phy_interface_t interface)
 		return 4;
 	case PHY_INTERFACE_MODE_PSGMII:
 		return 5;
+	case PHY_INTERFACE_MODE_XSGMII:
+		return 8;
 	case PHY_INTERFACE_MODE_MAX:
 		WARN_ONCE(1, "PHY_INTERFACE_MODE_MAX isn't a valid interface mode");
 		return 0;
