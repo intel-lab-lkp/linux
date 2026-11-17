@@ -37,6 +37,8 @@ pub struct GenDiskBuilder {
     logical_block_size: u32,
     physical_block_size: u32,
     capacity_sectors: u64,
+    max_hw_discard_sectors: u32,
+    discard_granularity: u32,
 }
 
 impl Default for GenDiskBuilder {
@@ -46,6 +48,8 @@ impl Default for GenDiskBuilder {
             logical_block_size: bindings::PAGE_SIZE as u32,
             physical_block_size: bindings::PAGE_SIZE as u32,
             capacity_sectors: 0,
+            max_hw_discard_sectors: 0,
+            discard_granularity: 0,
         }
     }
 }
@@ -106,6 +110,25 @@ impl GenDiskBuilder {
         self
     }
 
+    /// Set the maximum number of sectors (512 bytes) the device can discard in
+    /// a single request.
+    ///
+    /// Zero, the default, means that the device does not support discard.
+    pub fn max_hw_discard_sectors(mut self, sectors: u32) -> Self {
+        self.max_hw_discard_sectors = sectors;
+        self
+    }
+
+    /// Set the discard granularity of the device in bytes.
+    ///
+    /// This is the internal allocation unit of the device. Discards smaller
+    /// than this, or not aligned to it, may not free any storage. Zero, the
+    /// default, lets the block layer use the logical block size.
+    pub fn discard_granularity(mut self, granularity: u32) -> Self {
+        self.discard_granularity = granularity;
+        self
+    }
+
     /// Build a new `GenDisk` and add it to the VFS.
     pub fn build<T: Operations>(
         self,
@@ -123,6 +146,8 @@ impl GenDiskBuilder {
 
         lim.logical_block_size = self.logical_block_size;
         lim.physical_block_size = self.physical_block_size;
+        lim.max_hw_discard_sectors = self.max_hw_discard_sectors;
+        lim.discard_granularity = self.discard_granularity;
         if self.rotational {
             lim.features = bindings::BLK_FEAT_ROTATIONAL;
         }

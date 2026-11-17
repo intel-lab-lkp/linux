@@ -99,5 +99,8 @@ mod request;
 mod tag_set;
 
 pub use operations::Operations;
-pub use request::Request;
+pub use request::{
+    Command,
+    Request, //
+};
 pub use tag_set::TagSet;

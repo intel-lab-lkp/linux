@@ -6,7 +6,13 @@
 
 use crate::{
     bindings,
-    block::mq::Operations,
+    block::{
+        bio::{
+            Bio,
+            BioIter, //
+        },
+        mq::Operations, //
+    },
     prelude::*,
     sync::{
         aref::{
@@ -165,6 +171,62 @@ impl<T: Operations> Request<T> {
         }
     }
 
+    /// Return the operation requested by this request.
+    pub fn command(&self) -> Command {
+        // SAFETY: By type invariant, `self.0` is a valid `struct request`.
+        // `cmd_flags` is not modified while the request is owned by the driver.
+        let op = unsafe { (*self.0.get()).cmd_flags } & bindings::REQ_OP_MASK;
+
+        match op {
+            bindings::req_op_REQ_OP_READ => Command::Read,
+            bindings::req_op_REQ_OP_WRITE => Command::Write,
+            bindings::req_op_REQ_OP_FLUSH => Command::Flush,
+            bindings::req_op_REQ_OP_DISCARD => Command::Discard,
+            bindings::req_op_REQ_OP_WRITE_ZEROES => Command::WriteZeroes,
+            op => Command::Other(op),
+        }
+    }
+
+    /// Return the start sector of the request.
+    ///
+    /// This is the equivalent of the C `blk_rq_pos()` function.
+    pub fn sector(&self) -> u64 {
+        // SAFETY: By type invariant, `self.0` is a valid `struct request`.
+        // `__sector` is not modified by the block layer while the request is
+        // owned by the driver.
+        unsafe { (*self.0.get()).__sector }
+    }
+
+    /// Return the number of bytes remaining in the request.
+    ///
+    /// This is the equivalent of the C `blk_rq_bytes()` function.
+    pub fn bytes(&self) -> u32 {
+        // SAFETY: By type invariant, `self.0` is a valid `struct request`.
+        // `__data_len` is not modified by the block layer while the request is
+        // owned by the driver.
+        unsafe { (*self.0.get()).__data_len }
+    }
+
+    /// Return an iterator over the [`Bio`]s attached to the request.
+    ///
+    /// Use [`Bio::segment_iter`] on each to visit all data segments, which is
+    /// the equivalent of the C `rq_for_each_segment()` macro.
+    pub fn bio_iter(&self) -> BioIter<'_> {
+        // SAFETY: By type invariant, `self.0` is a valid `struct request`.
+        let bio = unsafe { (*self.0.get()).bio };
+
+        BioIter {
+            bio: if bio.is_null() {
+                None
+            } else {
+                // SAFETY: The existence of `&self` implies the request is
+                // owned by the driver, so its bios stay valid and are not
+                // modified by the block layer for the lifetime of `&self`.
+                Some(unsafe { Bio::from_raw(bio) })
+            },
+        }
+    }
+
     /// Return a pointer to the [`RequestDataWrapper`] stored in the private area
     /// of the request structure.
     ///
@@ -192,6 +254,23 @@ impl<T: Operations> Request<T> {
         // valid as a shared reference.
         unsafe { Self::wrapper_ptr(core::ptr::from_ref(self).cast_mut()).as_ref() }
     }
+}
+
+/// The operation of a [`Request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Read sectors from the device.
+    Read,
+    /// Write sectors to the device.
+    Write,
+    /// Flush the volatile write cache.
+    Flush,
+    /// Discard sectors.
+    Discard,
+    /// Write zeroes to a range of sectors.
+    WriteZeroes,
+    /// Any other operation, carrying the raw C `enum req_op` value.
+    Other(u32),
 }
 
 /// A wrapper around data stored in the private area of the C [`struct request`].
