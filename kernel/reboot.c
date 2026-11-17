@@ -871,9 +871,14 @@ static int run_cmd(const char *cmd)
 
 static int __orderly_reboot(void)
 {
-	int ret;
+	int ret = -EBUSY;
 
-	ret = run_cmd(reboot_cmd);
+	/*
+	 * Before init has started the command can exec from the initramfs
+	 * and do nothing. Don't rely on it then.
+	 */
+	if (system_state >= SYSTEM_RUNNING)
+		ret = run_cmd(reboot_cmd);
 
 	if (ret) {
 		pr_warn("Failed to start orderly reboot: forcing the issue\n");
@@ -886,9 +891,11 @@ static int __orderly_reboot(void)
 
 static int __orderly_poweroff(bool force)
 {
-	int ret;
+	int ret = -EBUSY;
 
-	ret = run_cmd(poweroff_cmd);
+	/* As in __orderly_reboot(), but only if we can force the poweroff. */
+	if (!force || system_state >= SYSTEM_RUNNING)
+		ret = run_cmd(poweroff_cmd);
 
 	if (ret && force) {
 		pr_warn("Failed to start orderly shutdown: forcing the issue\n");
