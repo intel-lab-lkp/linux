@@ -823,42 +823,43 @@ DEFINE_KFIFO(cxl_cper_fifo, struct cxl_cper_work_data, CXL_CPER_FIFO_DEPTH);
 static DEFINE_RAW_SPINLOCK(cxl_cper_work_lock);
 struct work_struct *cxl_cper_work;
 
-void cxl_cper_post_event(enum cxl_event_type event_type,
-			 struct cxl_cper_event_rec *rec, u32 len)
+int cxl_cper_post_event(enum cxl_event_type event_type,
+			struct cxl_cper_event_rec *rec, u32 len)
 {
 	struct cxl_cper_work_data wd;
 
 	if (len < sizeof(*rec)) {
 		pr_err(FW_WARN "CXL CPER section too small (%u)\n", len);
-		return;
+		return 1;
 	}
 
 	if (rec->hdr.length <= sizeof(rec->hdr) ||
 	    rec->hdr.length > sizeof(*rec)) {
 		pr_err(FW_WARN "CXL CPER Invalid section length (%u)\n",
 		       rec->hdr.length);
-		return;
+		return 1;
 	}
 
 	if (!(rec->hdr.validation_bits & CPER_CXL_COMP_EVENT_LOG_VALID)) {
 		pr_err(FW_WARN "CXL CPER invalid event\n");
-		return;
+		return 1;
 	}
 
 	guard(raw_spinlock_irqsave)(&cxl_cper_work_lock);
 
 	if (!cxl_cper_work)
-		return;
+		return 1;
 
 	wd.event_type = event_type;
 	memcpy(&wd.rec, rec, sizeof(wd.rec));
 
 	if (!kfifo_put(&cxl_cper_fifo, wd)) {
 		pr_err_ratelimited("CXL CPER kfifo overflow\n");
-		return;
+		return 1;
 	}
 
 	schedule_work(cxl_cper_work);
+	return 0;
 }
 
 int cxl_cper_register_work(struct work_struct *work)
