@@ -390,6 +390,18 @@ static u32 d350_desc_bytes(struct d350_desc *desc)
 	return ((u32)desc->xsizehi << 16 | desc->xsize) << desc->tsz;
 }
 
+static struct virt_dma_desc *d350_find_queued_desc(struct d350_chan *dch,
+						   dma_cookie_t cookie)
+{
+	struct virt_dma_desc *vd;
+
+	list_for_each_entry(vd, &dch->vc.desc_submitted, node)
+		if (vd->tx.cookie == cookie)
+			return vd;
+
+	return vchan_find_desc(&dch->vc, cookie);
+}
+
 static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie,
 				      struct dma_tx_state *state)
 {
@@ -407,7 +419,7 @@ static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie
 				dch->residue = d350_get_residue(dch);
 			residue = dch->residue;
 		} else {
-			vd = vchan_find_desc(&dch->vc, cookie);
+			vd = d350_find_queued_desc(dch, cookie);
 			if (vd) {
 				residue = d350_desc_bytes(to_d350_desc(vd));
 			} else if (status == DMA_IN_PROGRESS) {
