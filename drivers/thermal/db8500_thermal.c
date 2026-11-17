@@ -148,6 +148,11 @@ static irqreturn_t prcmu_high_irq_handler(int irq, void *irq_data)
 	return IRQ_HANDLED;
 }
 
+static void db8500_thermal_stop_action(void *data)
+{
+	db8500_prcmu_stop_temp_sense();
+}
+
 static int db8500_thermal_probe(struct platform_device *pdev)
 {
 	struct db8500_thermal_zone *th = NULL;
@@ -159,6 +164,23 @@ static int db8500_thermal_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	th->dev = dev;
+
+	/* register of thermal sensor and get info from DT */
+	th->tz = devm_thermal_of_zone_register(dev, 0, th, &thdev_ops);
+	if (IS_ERR(th->tz)) {
+		dev_err(dev, "register thermal zone sensor failed\n");
+		return PTR_ERR(th->tz);
+	}
+	dev_info(dev, "thermal zone sensor registered\n");
+
+	/*
+	 * Registered after the zone and before the interrupts, so devres runs
+	 * it after both handlers have been released: a handler cannot restart
+	 * the measurement behind our back.
+	 */
+	ret = devm_add_action_or_reset(dev, db8500_thermal_stop_action, th);
+	if (ret)
+		return ret;
 
 	low_irq = platform_get_irq_byname(pdev, "IRQ_HOTMON_LOW");
 	if (low_irq < 0)
@@ -179,14 +201,6 @@ static int db8500_thermal_probe(struct platform_device *pdev)
 		"dbx500_temp_high", th);
 	if (ret < 0)
 		return ret;
-
-	/* register of thermal sensor and get info from DT */
-	th->tz = devm_thermal_of_zone_register(dev, 0, th, &thdev_ops);
-	if (IS_ERR(th->tz)) {
-		dev_err(dev, "register thermal zone sensor failed\n");
-		return PTR_ERR(th->tz);
-	}
-	dev_info(dev, "thermal zone sensor registered\n");
 
 	/* Start measuring at the lowest point */
 	db8500_thermal_update_config(th, 0, PRCMU_DEFAULT_LOW_TEMP,
