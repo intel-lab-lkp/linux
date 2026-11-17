@@ -12,6 +12,11 @@ use crate::{
         code::*,
         Result, //
     },
+    ffi::{
+        c_int,
+        c_ulong, //
+    },
+    types::NotThreadSafe,
     uaccess::UserSliceReader, //
 };
 use core::{
@@ -200,6 +205,139 @@ impl Page {
         self.page.as_ptr()
     }
 
+    /// Takes an additional reference on this page.
+    ///
+    /// The returned [`Page`] independently owns one reference to the same page as `self`. The
+    /// page is only actually freed once every such [`Page`], including `self`, has been dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kernel::page::Page;
+    ///
+    /// let page = Page::alloc_page(GFP_KERNEL)?;
+    /// let page2 = page.get();
+    ///
+    /// drop(page);
+    /// // `page2` still keeps the page alive.
+    /// drop(page2);
+    /// # Ok::<(), kernel::alloc::AllocError>(())
+    /// ```
+    #[inline]
+    pub fn get(&self) -> Self {
+        // SAFETY: `self.page` is valid by the type invariant, and calling `get_page` on a page
+        // that is kept alive by `self` is always safe.
+        unsafe { bindings::get_page(self.page.as_ptr()) };
+        // INVARIANT: We just took a new reference to the page pointed to by `self.page`, so the
+        // new `Page` has ownership over that reference.
+        Self { page: self.page }
+    }
+
+    /// Consumes the [`Page`], returning the raw pointer to its `struct page`.
+    ///
+    /// The reference owned by `self` is not dropped: the caller becomes responsible for it, and
+    /// releases it by turning the pointer back into a [`Page`] with [`from_raw`](Self::from_raw).
+    #[inline]
+    pub fn into_raw(self) -> NonNull<bindings::page> {
+        ManuallyDrop::new(self).page
+    }
+
+    /// Takes back ownership of a page from a pointer returned by [`into_raw`](Self::into_raw).
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have been returned by [`Page::into_raw`], and the reference it stands for must
+    /// not have been taken back already, by an earlier call to this function.
+    #[inline]
+    pub unsafe fn from_raw(ptr: NonNull<bindings::page>) -> Self {
+        // INVARIANT: By the safety requirements of this function, `ptr` stands for a reference to a
+        // valid page that nobody else owns.
+        Self { page: ptr }
+    }
+
+    /// Attempts to take ownership of a page from a raw, possibly stale pointer.
+    ///
+    /// On success, returns a new [`Page`] that owns one reference to the page. On failure
+    /// (meaning the page's reference count had already reached zero, i.e. its last owner had
+    /// already released it), returns `None` without otherwise touching the page.
+    ///
+    /// This is the kernel's usual way of giving a lock-free, concurrent lookup (such as one
+    /// protected by the RCU read lock; see [`kernel::sync::rcu`](crate::sync::rcu)) a safe way to
+    /// turn a pointer it found into an owned reference, without taking any lock: unlike
+    /// [`get`](Self::get), this does not assume `ptr` is already known to be alive.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point at a valid `struct page`. Note that, unlike most kernel objects, a
+    /// `struct page` is never freed or reused for a different purpose for as long as the system
+    /// is running: only the memory it describes is freed and may be reused once its reference
+    /// count drops to zero. It is therefore always safe to inspect and modify the reference count
+    /// through a `struct page` pointer that was, at some point, validly obtained, even if the
+    /// page has since been fully released by its last owner, as long as the pointer has not since
+    /// been reused to mean something other than a `struct page` pointer (which can only happen if
+    /// the caller itself reinterprets it as something else).
+    #[inline]
+    pub unsafe fn try_get_raw(ptr: NonNull<bindings::page>) -> Option<Self> {
+        // SAFETY: By the safety requirements of this function, `ptr` points at a valid
+        // `struct page`.
+        //
+        // INVARIANT: If this call returns `true`, then it has just incremented the reference
+        // count of the page pointed to by `ptr`, and we have ownership over that new reference.
+        if unsafe { bindings::get_page_unless_zero(ptr.as_ptr()) } {
+            Some(Self { page: ptr })
+        } else {
+            None
+        }
+    }
+
+    /// Returns a pointer to the `private` field of this page.
+    #[inline]
+    fn private_ptr(&self) -> *mut c_ulong {
+        // SAFETY: `self.page` points to a valid `struct page` by the type invariant. Taking the
+        // address of a field neither reads nor writes it.
+        unsafe { &raw mut (*self.as_ptr()).__bindgen_anon_1.__bindgen_anon_1.private }
+    }
+
+    /// Acquires bit `BIT` of the page's `private` field as a bit spinlock.
+    ///
+    /// Spins until the bit is clear, then sets it. The lock is released when the returned guard
+    /// is dropped. As with any spinlock, preemption is disabled while it is held. Bit spinlocks
+    /// are not tracked by lockdep.
+    ///
+    /// This gives a page that is used as plain memory, such as a page holding the contents of a
+    /// RAM disk, a lock of its own without growing any other structure.
+    ///
+    /// # Safety
+    ///
+    /// The caller must own the page's `private` field, and must only access it through this
+    /// function while the page is shared. This is the case for a page allocated with
+    /// [`Page::alloc_page`], which has `private` zeroed, as long as the page is never handed to
+    /// another user of `private`, such as the page cache.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kernel::page::Page;
+    ///
+    /// let page = Page::alloc_page(GFP_KERNEL)?;
+    /// // SAFETY: `page` was just allocated, and its `private` field is only used here.
+    /// let guard = unsafe { page.lock_private_bit::<0>() };
+    /// drop(guard);
+    /// # Ok::<(), kernel::alloc::AllocError>(())
+    /// ```
+    #[inline]
+    pub unsafe fn lock_private_bit<const BIT: u32>(&self) -> PagePrivateBitGuard<'_, BIT> {
+        const { assert!(BIT < c_ulong::BITS) };
+        // SAFETY: `private_ptr()` returns a valid pointer, and the caller guarantees that the
+        // field is only accessed by bit spinlock operations.
+        unsafe { bindings::bit_spin_lock(BIT as c_int, self.private_ptr()) };
+        // INVARIANT: The lock was just acquired.
+        PagePrivateBitGuard {
+            page: self,
+            _not_send: NotThreadSafe,
+        }
+    }
+
     /// Get the node id containing this page.
     #[inline]
     pub fn nid(&self) -> i32 {
@@ -370,6 +508,28 @@ impl Page {
             // exclusive access to the slice since the caller guarantees that there are no races.
             reader.read_raw(unsafe { core::slice::from_raw_parts_mut(dst.cast(), len) })
         })
+    }
+}
+
+/// A bit spinlock held in the `private` field of a [`Page`].
+///
+/// Created by [`Page::lock_private_bit`]. The lock is released when the guard is dropped.
+///
+/// # Invariants
+///
+/// The guard holds bit `BIT` of the `private` field of `page` locked.
+#[must_use = "the lock is released immediately when the guard is unused"]
+pub struct PagePrivateBitGuard<'a, const BIT: u32> {
+    page: &'a Page,
+    _not_send: NotThreadSafe,
+}
+
+impl<const BIT: u32> Drop for PagePrivateBitGuard<'_, BIT> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `private_ptr()` returns a valid pointer, and the lock is held by the type
+        // invariant.
+        unsafe { bindings::bit_spin_unlock(BIT as c_int, self.page.private_ptr()) };
     }
 }
 
