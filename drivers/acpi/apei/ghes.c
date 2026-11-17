@@ -1030,6 +1030,7 @@ static void ghes_do_proc(struct ghes *ghes,
 			}
 
 			atomic_notifier_call_chain(&ghes_report_mem2_chain, sev, mem_err);
+			arch_apei_report_mem_error2(sev, mem_err);
 			queued |= ghes_handle_memory_failure2(gdata, sev, sync);
 		} else if (guid_equal(sec_type, &CPER_SEC_PCIE)) {
 			ghes_handle_aer(gdata);
