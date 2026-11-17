@@ -19,6 +19,8 @@
 #include <linux/poll.h>
 #include <linux/rcupdate.h>
 #include <linux/file.h>
+#include <linux/spinlock.h>
+#include <linux/timekeeping.h>
 #include <linux/vmalloc.h>
 #include <asm/debugreg.h>
 #include <asm/mshyperv.h>
@@ -102,7 +104,16 @@ static union hv_register_vsm_page_offsets mshv_vsm_page_offsets;
 static union hv_register_vsm_capabilities mshv_vsm_capabilities;
 
 static DEFINE_PER_CPU(struct mshv_vtl_poll_file, mshv_vtl_poll_file);
-static DEFINE_PER_CPU(unsigned long long, num_vtl0_transitions);
+
+struct mshv_vtl_cpu_stats {
+	raw_spinlock_t lock;
+	struct mshv_vtl_stats stats;
+};
+
+static DEFINE_PER_CPU(struct mshv_vtl_cpu_stats, mshv_vtl_stats) = {
+	.lock = __RAW_SPIN_LOCK_UNLOCKED(mshv_vtl_stats.lock),
+};
+
 static DEFINE_PER_CPU(struct mshv_vtl_per_cpu, mshv_vtl_per_cpu);
 
 static const union hv_input_vtl input_vtl_zero;
@@ -649,6 +660,36 @@ hypercall:
 	return 1;
 }
 
+static void mshv_vtl_record_transition(bool entering)
+{
+	struct mshv_vtl_cpu_stats *cpu_stats = this_cpu_ptr(&mshv_vtl_stats);
+	struct mshv_vtl_stats *stats = &cpu_stats->stats;
+	u64 now, elapsed;
+
+	raw_spin_lock(&cpu_stats->lock);
+	now = ktime_get_ns();
+
+	if (entering) {
+		if (stats->state == MSHV_VTL_STATS_STATE_VTL2) {
+			elapsed = now - stats->last_exit_ns;
+			stats->vtl2_total_ns += elapsed;
+			stats->vtl2_max_ns = max(stats->vtl2_max_ns, elapsed);
+		}
+		stats->entry_count++;
+		stats->last_entry_ns = now;
+		stats->state = MSHV_VTL_STATS_STATE_LOWER_VTL;
+	} else {
+		elapsed = now - stats->last_entry_ns;
+		stats->lower_vtl_total_ns += elapsed;
+		stats->lower_vtl_max_ns = max(stats->lower_vtl_max_ns, elapsed);
+		stats->exit_count++;
+		stats->last_exit_ns = now;
+		stats->state = MSHV_VTL_STATS_STATE_VTL2;
+	}
+
+	raw_spin_unlock(&cpu_stats->lock);
+}
+
 static void mshv_vtl_return(struct mshv_vtl_cpu_context *vtl0)
 {
 	struct hv_vp_assist_page *hvp;
@@ -672,7 +713,9 @@ static void mshv_vtl_return(struct mshv_vtl_cpu_context *vtl0)
 		       min_t(u32, offset, sizeof(hvp->vtl_ret_actions)));
 	}
 
+	mshv_vtl_record_transition(true);
 	mshv_vtl_return_call(vtl0);
+	mshv_vtl_record_transition(false);
 }
 
 static bool mshv_vtl_process_intercept(void)
@@ -725,7 +768,6 @@ static int mshv_vtl_ioctl_return_to_lower_vtl(void)
 		local_irq_restore(irq_flags);
 
 		hvp = hv_vp_assist_page[smp_processor_id()];
-		this_cpu_inc(num_vtl0_transitions);
 		switch (hvp->vtl_entry_reason) {
 		case MSHV_ENTRY_REASON_INTERRUPT:
 			if (!mshv_vsm_capabilities.intercept_page_available &&
@@ -807,6 +849,29 @@ mshv_vtl_ioctl_set_regs(void __user *user_args)
 	return ret;
 }
 
+static long mshv_vtl_ioctl_get_stats(struct mshv_vtl_stats __user *user_stats)
+{
+	struct mshv_vtl_cpu_stats *cpu_stats;
+	struct mshv_vtl_stats stats;
+	unsigned long flags;
+	u32 cpu;
+
+	if (get_user(cpu, &user_stats->cpu))
+		return -EFAULT;
+	if (cpu >= nr_cpu_ids || !cpu_possible(cpu))
+		return -EINVAL;
+
+	cpu_stats = per_cpu_ptr(&mshv_vtl_stats, cpu);
+	if (!raw_spin_trylock_irqsave(&cpu_stats->lock, flags))
+		return -EAGAIN;
+	stats = cpu_stats->stats;
+	stats.cpu = cpu;
+	stats.snapshot_ns = ktime_get_ns();
+	raw_spin_unlock_irqrestore(&cpu_stats->lock, flags);
+
+	return copy_to_user(user_stats, &stats, sizeof(stats)) ? -EFAULT : 0;
+}
+
 static long
 mshv_vtl_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 {
@@ -825,6 +890,9 @@ mshv_vtl_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 		break;
 	case MSHV_RETURN_TO_LOWER_VTL:
 		ret = mshv_vtl_ioctl_return_to_lower_vtl();
+		break;
+	case MSHV_GET_VTL_STATS:
+		ret = mshv_vtl_ioctl_get_stats((void __user *)arg);
 		break;
 	case MSHV_ADD_VTL0_MEMORY:
 		ret = mshv_vtl_ioctl_add_vtl0_mem(vtl, (void __user *)arg);

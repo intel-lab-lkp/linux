@@ -365,6 +365,40 @@ struct mshv_vtl_set_poll_file {
 	__u32 fd;
 };
 
+#define MSHV_VTL_STATS_STATE_UNKNOWN	0
+#define MSHV_VTL_STATS_STATE_VTL2		1
+#define MSHV_VTL_STATS_STATE_LOWER_VTL	2
+
+/**
+ * struct mshv_vtl_stats - arguments for MSHV_GET_VTL_STATS
+ * @cpu: Input Linux CPU number; all other fields are output.
+ * @state: Last observed MSHV_VTL_STATS_STATE_* software state.
+ * @entry_count: Number of lower-VTL switch attempts.
+ * @exit_count: Number of switch calls that returned to VTL2.
+ * @last_entry_ns: CLOCK_MONOTONIC timestamp of the last entry attempt.
+ * @last_exit_ns: CLOCK_MONOTONIC timestamp of the last return.
+ * @lower_vtl_total_ns: Total duration of completed entry-to-return intervals.
+ * @lower_vtl_max_ns: Maximum duration of a completed entry-to-return interval.
+ * @vtl2_total_ns: Total duration of completed return-to-next-entry intervals.
+ * @vtl2_max_ns: Maximum duration of a completed return-to-next-entry interval.
+ * @snapshot_ns: CLOCK_MONOTONIC timestamp of this snapshot.
+ *
+ * Durations are elapsed nanoseconds, not exclusive CPU execution time.
+ */
+struct mshv_vtl_stats {
+	__u32 cpu;
+	__u32 state;
+	__u64 entry_count;
+	__u64 exit_count;
+	__u64 last_entry_ns;
+	__u64 last_exit_ns;
+	__u64 lower_vtl_total_ns;
+	__u64 lower_vtl_max_ns;
+	__u64 vtl2_total_ns;
+	__u64 vtl2_max_ns;
+	__u64 snapshot_ns;
+};
+
 struct mshv_vtl_hvcall_setup {
 	__u64 bitmap_array_size; /* stores number of bytes */
 	__u64 allow_bitmap_ptr;
@@ -392,6 +426,7 @@ struct mshv_sint_mask {
 #define MSHV_ADD_VTL0_MEMORY	_IOW(MSHV_IOCTL, 0x21, struct mshv_vtl_ram_disposition)
 #define MSHV_SET_POLL_FILE		_IOW(MSHV_IOCTL, 0x25, struct mshv_vtl_set_poll_file)
 #define MSHV_RETURN_TO_LOWER_VTL	_IO(MSHV_IOCTL, 0x27)
+#define MSHV_GET_VTL_STATS	_IOWR(MSHV_IOCTL, 0x41, struct mshv_vtl_stats)
 #define MSHV_GET_VP_REGISTERS		_IOWR(MSHV_IOCTL, 0x05, struct mshv_vp_registers)
 #define MSHV_SET_VP_REGISTERS		_IOW(MSHV_IOCTL, 0x06, struct mshv_vp_registers)
 
