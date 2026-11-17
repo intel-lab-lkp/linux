@@ -801,8 +801,10 @@ ext4_xattr_ibody_list(struct dentry *dentry, char *buffer, size_t buffer_size)
 		return error;
 	raw_inode = ext4_raw_inode(&iloc);
 	header = IHDR(inode, raw_inode);
-	error = ext4_xattr_list_entries(dentry, IFIRST(header),
-					buffer, buffer_size);
+	error = xattr_check_inode(inode, header, ITAIL(inode, raw_inode));
+	if (!error)
+		error = ext4_xattr_list_entries(dentry, IFIRST(header),
+						buffer, buffer_size);
 
 	brelse(iloc.bh);
 	return error;
