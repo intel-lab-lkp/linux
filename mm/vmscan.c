@@ -3092,6 +3092,7 @@ static bool iterate_mm_list(struct lru_gen_mm_walk *walk, struct mm_struct **ite
 	do {
 		mm_state->head = mm_state->head->next;
 		if (mm_state->head == &mm_list->fifo) {
+			/* head is back at the fifo; keep tail for force_scan below */
 			WRITE_ONCE(mm_state->seq, mm_state->seq + 1);
 			last = true;
 			break;
@@ -3120,6 +3121,18 @@ done:
 	return last;
 }
 
+/*
+ * Advance mm_state->seq without walking the mm_list. The cursor must be
+ * dropped as well: iterate_mm_list() resumes from head, and resets the Bloom
+ * filter only when head == &mm_list->fifo.
+ */
+static void skip_mm_iteration(struct lru_gen_mm_state *mm_state)
+{
+	mm_state->head = NULL;
+	mm_state->tail = NULL;
+	WRITE_ONCE(mm_state->seq, mm_state->seq + 1);
+}
+
 static bool iterate_mm_list_nowalk(struct lruvec *lruvec, unsigned long seq)
 {
 	bool success = false;
@@ -3132,9 +3145,7 @@ static bool iterate_mm_list_nowalk(struct lruvec *lruvec, unsigned long seq)
 	VM_WARN_ON_ONCE(mm_state->seq + 1 < seq);
 
 	if (seq > mm_state->seq) {
-		mm_state->head = NULL;
-		mm_state->tail = NULL;
-		WRITE_ONCE(mm_state->seq, mm_state->seq + 1);
+		skip_mm_iteration(mm_state);
 		success = true;
 	}
 
@@ -4542,15 +4553,11 @@ static void try_to_inc_max_seq_nowalk(struct mem_cgroup *memcg,
 	DEFINE_MAX_SEQ(lruvec);
 	bool success = false;
 
-	/*
-	 * We are not iterating the mm_list here, updating mm_state->seq is just
-	 * to make mm walkers work properly.
-	 */
 	if (mm_state) {
 		spin_lock(&mm_list->lock);
 		VM_WARN_ON_ONCE(mm_state->seq + 1 < max_seq);
 		if (max_seq > mm_state->seq) {
-			WRITE_ONCE(mm_state->seq, mm_state->seq + 1);
+			skip_mm_iteration(mm_state);
 			success = true;
 		}
 		spin_unlock(&mm_list->lock);
