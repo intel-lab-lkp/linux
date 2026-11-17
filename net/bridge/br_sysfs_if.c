@@ -231,12 +231,12 @@ static ssize_t show_backup_port(struct net_bridge_port *p, char *buf)
 static int store_backup_port(struct net_bridge_port *p, char *buf)
 {
 	struct net_device *backup_dev = NULL;
-	char *nl = strchr(buf, '\n');
+	char *nl = strchrnul(buf, '\n');
 
-	if (nl)
+	if (*nl != '\0')
 		*nl = '\0';
 
-	if (strlen(buf) > 0) {
+	if (nl - buf > 0) {
 		backup_dev = __dev_get_by_name(dev_net(p->dev), buf);
 		if (!backup_dev)
 			return -ENOENT;
