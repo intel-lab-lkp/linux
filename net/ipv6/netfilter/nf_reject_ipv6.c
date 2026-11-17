@@ -435,6 +435,19 @@ static bool reject6_csum_ok(struct sk_buff *skb, int hook)
 	return nf_ip6_checksum(skb, hook, thoff, proto) == 0;
 }
 
+static int nf_reject6_ingress_iff(const struct sk_buff *skb)
+{
+	const struct inet6_dev *idev;
+
+	if (skb_valid_dst(skb)) {
+		idev = ip6_dst_idev(skb_dst(skb));
+		if (idev)
+			return idev->dev->ifindex;
+	}
+
+	return skb->dev->ifindex;
+}
+
 void nf_send_unreach6(struct net *net, struct sk_buff *skb_in,
 		      unsigned char code, unsigned int hooknum)
 {
@@ -446,7 +459,7 @@ void nf_send_unreach6(struct net *net, struct sk_buff *skb_in,
 
 	if (hooknum == NF_INET_INGRESS) {
 		memset(IP6CB(skb_in), 0, sizeof(*IP6CB(skb_in)));
-		IP6CB(skb_in)->iif = skb_in->skb_iif;
+		IP6CB(skb_in)->iif = nf_reject6_ingress_iff(skb_in);
 	}
 
 	if (!skb_valid_dst(skb_in) && nf_reject6_fill_skb_dst(skb_in) < 0)
