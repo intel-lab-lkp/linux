@@ -118,6 +118,6 @@ stabilized.
     device tree. This file may disappear when all consumers of
     it finished to interpret their metadata.
 
-``/sys/kernel/debug/kho/in/sub_fdts/``
-    Similar to ``kho/out/sub_fdts/``, but contains sub blobs
-    of KHO producers passed from the old kernel.
+``/sys/kernel/debug/kho/in/blobs``
+    Metadata for the sub-blobs referenced by the incoming FDT. Each line
+    contains the name, physical address and size of a sub-blob.
