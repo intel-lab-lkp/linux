@@ -1185,6 +1185,23 @@ static int swim3_add_device(struct macio_dev *mdev, int index)
 	return rc;
 }
 
+static void swim3_remove_device(struct macio_dev *mdev)
+{
+	struct device_node *swim = mdev->ofdev.dev.of_node;
+	struct floppy_state *fs = macio_get_drvdata(mdev);
+
+	free_irq(fs->swim3_intr, fs);
+
+	if (!mdev->media_bay)
+		pmac_call_feature(PMAC_FTR_SWIM3_ENABLE, swim, 0, 0);
+
+	iounmap(fs->dma);
+	iounmap(fs->swim3);
+
+	macio_release_resource(mdev, 0);
+	macio_release_resource(mdev, 1);
+}
+
 static int swim3_attach(struct macio_dev *mdev,
 			const struct of_device_id *match)
 {
@@ -1232,11 +1249,13 @@ static int swim3_attach(struct macio_dev *mdev,
 	set_capacity(disk, 2880);
 	rc = add_disk(disk);
 	if (rc)
-		goto out_cleanup_disk;
+		goto out_remove_device;
 
 	disks[floppy_count++] = disk;
 	return 0;
 
+out_remove_device:
+	swim3_remove_device(mdev);
 out_cleanup_disk:
 	put_disk(disk);
 out_free_tag_set:
