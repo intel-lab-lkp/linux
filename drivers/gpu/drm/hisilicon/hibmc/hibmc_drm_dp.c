@@ -255,6 +255,7 @@ int hibmc_dp_init(struct hibmc_drm_private *priv)
 	connector->polled = DRM_CONNECTOR_POLL_HPD;
 
 	dp->phys_status = connector_status_disconnected;
+	dp->initialized = true;
 
 	return 0;
 }
