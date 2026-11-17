@@ -39,7 +39,7 @@ TRACE_EVENT(extlog_mem_event,
 		__field(u64, pa)
 		__field(u8, pa_mask_lsb)
 		__field_struct(guid_t, fru_id)
-		__string(fru_text, fru_text)
+		__string_len(fru_text, fru_text, strnlen(fru_text, 20))
 		__field_struct(struct cper_mem_err_compact, data)
 	),
 
@@ -370,7 +370,7 @@ TRACE_EVENT(non_standard_event,
 	TP_STRUCT__entry(
 		__array(char, sec_type, UUID_SIZE)
 		__array(char, fru_id, UUID_SIZE)
-		__string(fru_text, fru_text)
+		__string_len(fru_text, fru_text, strnlen(fru_text, 20))
 		__field(u8, sev)
 		__field(u32, len)
 		__dynamic_array(u8, buf, len)
