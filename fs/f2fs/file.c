@@ -63,6 +63,33 @@ static int do_zero_post_eof_page(struct inode *inode, loff_t new_size)
 			return err;
 	}
 
+#ifdef CONFIG_F2FS_FS_COMPRESSION
+	if (f2fs_compressed_file(inode)) {
+		int log_cluster_size = F2FS_I(inode)->i_log_cluster_size;
+		void *fsdata = NULL;
+		struct folio *folio;
+		struct page *page;
+		loff_t start;
+
+		/* a page of a compressed cluster must be decompressed first */
+		err = f2fs_prepare_compress_overwrite(inode, &page, index,
+						      &fsdata);
+		if (err < 0)
+			return err;
+		if (err) {
+			folio = page_folio(page);
+			folio_zero_range(folio,
+					 offset_in_folio(folio, old_size), len);
+			f2fs_compress_write_end(inode, fsdata, index, true);
+			start = round_down(old_size,
+					   1 << log_cluster_size << PAGE_SHIFT);
+			return filemap_write_and_wait_range(inode->i_mapping,
+							    start,
+							    old_size + len - 1);
+		}
+	}
+#endif
+
 	err = fill_zero(inode, index, offset, len);
 	if (err)
 		return err;
