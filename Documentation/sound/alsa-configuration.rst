@@ -2413,6 +2413,10 @@ quirk_flags
           versa (same for 88200 <-> 96000 and 176400 <-> 192000).  The driver
           sends the partner rate in SET_CUR so the device ends up running at the
           requested one.
+        * bit 34: ``mixer_init_volume_max``
+          Initialize the volume control channels to the maximum value instead
+          of the minimum at mixer creation.  For devices that silence their
+          audio path while a volume channel sits at the minimum value.
 
 This module supports multiple devices, autoprobe and hotplugging.
 
