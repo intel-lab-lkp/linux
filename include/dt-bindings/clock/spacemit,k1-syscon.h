@@ -370,6 +370,18 @@
 #define RESET_RCPU_UART0	5
 #define RESET_RCPU_HDMI_AUDIO	6
 
+/*	RCPU2 clocks	*/
+#define CLK_RCPU2_PWM0		0
+#define CLK_RCPU2_PWM1		1
+#define CLK_RCPU2_PWM2		2
+#define CLK_RCPU2_PWM3		3
+#define CLK_RCPU2_PWM4		4
+#define CLK_RCPU2_PWM5		5
+#define CLK_RCPU2_PWM6		6
+#define CLK_RCPU2_PWM7		7
+#define CLK_RCPU2_PWM8		8
+#define CLK_RCPU2_PWM9		9
+
 /*	RCPU2 resets	*/
 #define RESET_RCPU2_PWM0	0
 #define RESET_RCPU2_PWM1	1
