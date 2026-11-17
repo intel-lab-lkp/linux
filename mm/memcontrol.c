@@ -2531,6 +2531,15 @@ static void high_irq_work_func(struct irq_work *work)
  #define MEMCG_DELAY_PRECISION_SHIFT 20
  #define MEMCG_DELAY_SCALING_SHIFT 14
 
+/*
+ * Cap for the overage passed to calculate_high_delay(). Squaring a larger
+ * overage and scaling it by HZ overflows u64, and the wrapped product may
+ * come out zero, skipping the throttle entirely. At the cap the square
+ * still fits in u64 for any HZ, and the delay has long saturated at
+ * MEMCG_MAX_HIGH_DELAY_JIFFIES, so clamping never shortens it.
+ */
+#define MEMCG_MAX_DELAY_OVERAGE (1ULL << 26)
+
 static u64 calculate_overage(unsigned long usage, unsigned long high)
 {
 	u64 overage;
@@ -2590,6 +2599,8 @@ static unsigned long calculate_high_delay(unsigned int nr_pages,
 
 	if (!max_overage)
 		return 0;
+
+	max_overage = min_t(u64, max_overage, MEMCG_MAX_DELAY_OVERAGE);
 
 	/*
 	 * We use overage compared to memory.high to calculate the number of
