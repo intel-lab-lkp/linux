@@ -318,6 +318,15 @@ static int btrfs_init_dev_replace_tgtdev(struct btrfs_fs_info *fs_info,
 	if (ret)
 		goto error;
 
+	if (srcdev->zone_info &&
+	    !bitmap_equal(srcdev->zone_info->seq_zones, device->zone_info->seq_zones,
+			  srcdev->zone_info->nr_zones)) {
+		btrfs_err(fs_info,
+		"dev-replace: zone types of target device mismatch with source device");
+		ret = -EINVAL;
+		goto error;
+	}
+
 	mutex_lock(&fs_devices->device_list_mutex);
 	list_add(&device->dev_list, &fs_devices->devices);
 	fs_devices->num_devices++;
