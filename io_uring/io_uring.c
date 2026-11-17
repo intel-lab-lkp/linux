@@ -498,11 +498,13 @@ unsigned io_linked_nr(struct io_kiocb *req)
 static __cold noinline bool io_queue_deferred(struct io_ring_ctx *ctx)
 {
 	bool drain_seen = false, first = true, drain_queued = false;
+	bool nothing_alive;
 
 	lockdep_assert_held(&ctx->uring_lock);
 	__io_req_caches_free(ctx);
 	/* nothing outside of ->defer_list is alive */
-	if (ctx->nr_req_allocated == ctx->nr_drained)
+	nothing_alive = ctx->nr_req_allocated == ctx->nr_drained;
+	if (nothing_alive)
 		ctx->drain_req = NULL;
 
 	while (!list_empty(&ctx->defer_list)) {
@@ -525,6 +527,9 @@ static __cold noinline bool io_queue_deferred(struct io_ring_ctx *ctx)
 		kfree(de);
 		first = false;
 	}
+
+	if (nothing_alive && !drain_queued)
+		ctx->int_flags &= ~IO_RING_F_DRAIN_ACTIVE;
 	return drain_queued;
 }
 
@@ -1473,7 +1478,6 @@ static __cold void io_drain_req(struct io_kiocb *req)
 	struct io_ring_ctx *ctx = req->ctx;
 	struct io_defer_entry *de;
 	bool drain_next = false;
-	bool drain;
 
 	de = kmalloc_obj(*de, GFP_KERNEL_ACCOUNT);
 	if (!de) {
@@ -1506,7 +1510,6 @@ static __cold void io_drain_req(struct io_kiocb *req)
 	if (unlikely(drain_next))
 		ctx->int_flags |= IO_RING_F_DRAIN_NEXT;
 	req->flags |= REQ_F_FORCE_ASYNC;
-	drain = req->flags & REQ_F_IO_DRAIN;
 
 	io_prep_async_link(req);
 	trace_io_uring_defer(req);
@@ -1515,8 +1518,6 @@ static __cold void io_drain_req(struct io_kiocb *req)
 	ctx->nr_drained += io_linked_nr(req);
 	list_add_tail(&de->list, &ctx->defer_list);
 	io_queue_deferred(ctx);
-	if (!drain && list_empty(&ctx->defer_list))
-		ctx->int_flags &= ~IO_RING_F_DRAIN_ACTIVE;
 }
 
 #define REQ_ISSUE_SLOW_FLAGS	(REQ_F_CREDS | REQ_F_ARM_LTIMEOUT)
