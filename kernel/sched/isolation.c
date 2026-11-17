@@ -159,6 +159,13 @@ int housekeeping_update(struct cpumask *isol_mask)
 	err = kthreads_update_housekeeping();
 	WARN_ON_ONCE(err < 0);
 
+	/*
+	 * Synchronize with cpuset_mutex to make sure that its critical sections
+	 * afterward will not have access to the old housekeeping cpumask.
+	 */
+	cpuset_lock();
+	cpuset_unlock();
+
 	kfree(old);
 
 	return 0;
