@@ -76,7 +76,7 @@ int qcom_pbs_trigger_event(struct pbs_dev *pbs, u8 bitmap)
 {
 	unsigned int val;
 	u16 bit_pos;
-	int ret;
+	int ret, cleanup_ret;
 
 	if (WARN_ON(!bitmap))
 		return -EINVAL;
@@ -128,7 +128,11 @@ int qcom_pbs_trigger_event(struct pbs_dev *pbs, u8 bitmap)
 	}
 
 	/* Clear all the requested bitmap */
-	return regmap_update_bits(pbs->regmap, pbs->base + PBS_CLIENT_SCRATCH1, bitmap, 0);
+	cleanup_ret = regmap_update_bits(pbs->regmap,
+					 pbs->base + PBS_CLIENT_SCRATCH1,
+					 bitmap, 0);
+
+	return ret < 0 ? ret : cleanup_ret;
 }
 EXPORT_SYMBOL_GPL(qcom_pbs_trigger_event);
 
