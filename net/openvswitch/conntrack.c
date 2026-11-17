@@ -955,6 +955,17 @@ static int ovs_ct_check_limit(struct net *net,
 	if (per_zone_limit == OVS_CT_LIMIT_UNLIMITED)
 		return 0;
 
+	/* Nothing is recorded while the zone has no room for another
+	 * connection: a lookup without an skb is lockless and only runs gc
+	 * on the list, so the count keeps following the real number of
+	 * connections while new ones are being rejected.
+	 */
+	connections = nf_conncount_count_skb(net, NULL, info->family,
+					     ct_limit_info->data,
+					     &conncount_key);
+	if (connections >= per_zone_limit)
+		return -ENOMEM;
+
 	connections = nf_conncount_count_skb(net, skb, info->family,
 					     ct_limit_info->data,
 					     &conncount_key);
