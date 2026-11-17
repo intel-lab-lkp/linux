@@ -4776,9 +4776,8 @@ static int __ieee80211_csa_finalize(struct ieee80211_link_data *link_data)
 					&link_data->csa.chanreq.oper))
 		return -EINVAL;
 
-	link_conf->csa_active = false;
-
 	err = ieee80211_set_after_csa_beacon(link_data, &changed);
+	link_conf->csa_active = false;
 	if (err)
 		return err;
 
