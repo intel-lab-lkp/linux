@@ -91,6 +91,9 @@ static int uvc_queue_setup(struct vb2_queue *vq,
 		break;
 	}
 
+	if (!size)
+		return -EINVAL;
+
 	/*
 	 * When called with plane sizes, validate them. The driver supports
 	 * single planar formats only, and requires buffers to be large enough
