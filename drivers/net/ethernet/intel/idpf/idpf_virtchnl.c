@@ -91,6 +91,9 @@ void idpf_recv_event_msg(struct libie_ctlq_ctx *ctx,
 
 	adapter = container_of(ctx, struct idpf_adapter, ctlq_ctx);
 	if (ctlq_msg->chnl_opcode != VIRTCHNL2_OP_EVENT) {
+		/* Late reply to a PSP request that timed out */
+		idpf_psp_recv_late_reply(adapter, ctlq_msg);
+
 		dev_dbg(&adapter->pdev->dev,
 			"Unhandled message with opcode %u from CP\n",
 			ctlq_msg->chnl_opcode);
