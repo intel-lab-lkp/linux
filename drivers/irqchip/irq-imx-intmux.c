@@ -234,9 +234,11 @@ static int imx_intmux_probe(struct platform_device *pdev)
 	data->channum = channum;
 	raw_spin_lock_init(&data->lock);
 
+	ret = devm_pm_runtime_set_active_enabled(&pdev->dev);
+	if (ret)
+		return ret;
+
 	pm_runtime_get_noresume(&pdev->dev);
-	pm_runtime_set_active(&pdev->dev);
-	pm_runtime_enable(&pdev->dev);
 
 	for (i = 0; i < channum; i++) {
 		data->irqchip_data[i].chanidx = i;
@@ -286,7 +288,6 @@ out:
 							     hwirq));
 		irq_dispose_mapping(data->irqchip_data[i].irq);
 	}
-	pm_runtime_disable(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
 	return ret;
 }
@@ -312,11 +313,8 @@ static void imx_intmux_remove(struct platform_device *pdev)
 		irq_dispose_mapping(data->irqchip_data[i].irq);
 	}
 
-	pm_runtime_disable(&pdev->dev);
-	if (ret >= 0) {
+	if (ret >= 0)
 		pm_runtime_put_noidle(&pdev->dev);
-		pm_runtime_set_suspended(&pdev->dev);
-	}
 }
 
 #ifdef CONFIG_PM
