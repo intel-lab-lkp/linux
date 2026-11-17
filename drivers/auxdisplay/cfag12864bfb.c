@@ -118,13 +118,13 @@ static struct platform_device *cfag12864bfb_device;
 
 static int __init cfag12864bfb_init(void)
 {
-	int ret = -EINVAL;
+	int ret;
 
 	/* cfag12864b_init() must be called first */
 	if (!cfag12864b_isinited()) {
 		printk(KERN_ERR CFAG12864BFB_NAME ": ERROR: "
 			"cfag12864b is not initialized\n");
-		goto none;
+		return -EINVAL;
 	}
 
 	if (cfag12864b_enable()) {
@@ -134,23 +134,27 @@ static int __init cfag12864bfb_init(void)
 	}
 
 	ret = platform_driver_register(&cfag12864bfb_driver);
+	if (ret)
+		goto err_disable;
 
-	if (!ret) {
-		cfag12864bfb_device =
-			platform_device_alloc(CFAG12864BFB_NAME, 0);
-
-		if (cfag12864bfb_device)
-			ret = platform_device_add(cfag12864bfb_device);
-		else
-			ret = -ENOMEM;
-
-		if (ret) {
-			platform_device_put(cfag12864bfb_device);
-			platform_driver_unregister(&cfag12864bfb_driver);
-		}
+	cfag12864bfb_device = platform_device_alloc(CFAG12864BFB_NAME, 0);
+	if (!cfag12864bfb_device) {
+		ret = -ENOMEM;
+		goto err_unregister_driver;
 	}
 
-none:
+	ret = platform_device_add(cfag12864bfb_device);
+	if (ret)
+		goto err_put_device;
+
+	return 0;
+
+err_put_device:
+	platform_device_put(cfag12864bfb_device);
+err_unregister_driver:
+	platform_driver_unregister(&cfag12864bfb_driver);
+err_disable:
+	cfag12864b_disable();
 	return ret;
 }
 
