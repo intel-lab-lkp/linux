@@ -428,21 +428,30 @@ static int nf_tables_register_hook(struct net *net,
 {
 	struct nft_base_chain *basechain;
 	const struct nf_hook_ops *ops;
+	int err;
 
 	if (table->flags & NFT_TABLE_F_DORMANT ||
 	    !nft_is_base_chain(chain))
 		return 0;
 
 	basechain = nft_base_chain(chain);
+	if (basechain->registered)
+		return 0;
+
 	ops = &basechain->ops;
 
 	if (basechain->type->ops_register)
-		return basechain->type->ops_register(net, ops);
+		err = basechain->type->ops_register(net, ops);
+	else if (nft_base_chain_netdev(table->family, basechain->ops.hooknum))
+		err = nft_netdev_register_hooks(net, &basechain->hook_list);
+	else
+		err = nf_register_net_hook(net, &basechain->ops);
 
-	if (nft_base_chain_netdev(table->family, basechain->ops.hooknum))
-		return nft_netdev_register_hooks(net, &basechain->hook_list);
+	if (err < 0)
+		return err;
 
-	return nf_register_net_hook(net, &basechain->ops);
+	basechain->registered = true;
+	return 0;
 }
 
 static void __nf_tables_unregister_hook(struct net *net,
@@ -456,22 +465,30 @@ static void __nf_tables_unregister_hook(struct net *net,
 	if (!nft_is_base_chain(chain))
 		return;
 	basechain = nft_base_chain(chain);
+	if (!basechain->registered)
+		return;
+
 	ops = &basechain->ops;
 
 	/* must also be called for dormant tables */
 	if (nft_base_chain_netdev(table->family, basechain->ops.hooknum)) {
 		nft_netdev_unregister_hooks(net, table, &basechain->hook_list,
 					    release_netdev);
+		basechain->registered = false;
 		return;
 	}
 
 	if (table->flags & NFT_TABLE_F_DORMANT)
 		return;
 
-	if (basechain->type->ops_unregister)
-		return basechain->type->ops_unregister(net, ops);
+	if (basechain->type->ops_unregister) {
+		basechain->type->ops_unregister(net, ops);
+		basechain->registered = false;
+		return;
+	}
 
 	nf_unregister_net_hook(net, &basechain->ops);
+	basechain->registered = false;
 }
 
 static void nf_tables_unregister_hook(struct net *net,

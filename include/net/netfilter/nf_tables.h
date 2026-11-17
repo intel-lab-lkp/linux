@@ -1243,6 +1243,7 @@ struct nft_base_chain {
 	const struct nft_chain_type	*type;
 	u8				policy;
 	u8				flags;
+	bool				registered;
 	struct nft_stats __percpu	*stats;
 	struct nft_chain		chain;
 	struct flow_block		flow_block;
