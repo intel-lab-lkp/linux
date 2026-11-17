@@ -1195,7 +1195,7 @@ static int map_device_va(struct hl_ctx *ctx, struct hl_mem_in *args, u64 *device
 				ctx->asid, ret_vaddr, phys_pg_pack->total_size);
 	mutex_unlock(&hdev->mmu_lock);
 	if (rc)
-		goto map_err;
+		goto range_err;
 
 	/*
 	 * prefetch is done upon user's request. it is performed in WQ as and so can
@@ -1205,7 +1205,7 @@ static int map_device_va(struct hl_ctx *ctx, struct hl_mem_in *args, u64 *device
 		rc = hl_mmu_prefetch_cache_range(ctx, *vm_type, ctx->asid, ret_vaddr,
 							phys_pg_pack->total_size);
 		if (rc)
-			goto map_err;
+			goto range_err;
 	}
 
 	ret_vaddr += phys_pg_pack->offset;
@@ -1225,6 +1225,14 @@ static int map_device_va(struct hl_ctx *ctx, struct hl_mem_in *args, u64 *device
 
 	return rc;
 
+range_err:
+	mutex_lock(&hdev->mmu_lock);
+
+	unmap_phys_pg_pack(ctx, ret_vaddr, phys_pg_pack);
+	hl_mmu_invalidate_cache_range(hdev, true, *vm_type,
+			ctx->asid, ret_vaddr, phys_pg_pack->total_size);
+
+	mutex_unlock(&hdev->mmu_lock);
 map_err:
 	if (add_va_block(hdev, va_range, ret_vaddr,
 				ret_vaddr + phys_pg_pack->total_size - 1))
