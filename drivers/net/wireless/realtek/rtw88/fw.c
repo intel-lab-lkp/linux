@@ -1059,6 +1059,9 @@ void rtw_send_rsvd_page_h2c(struct rtw_dev *rtwdev)
 	u8 h2c_pkt[H2C_PKT_SIZE] = {0};
 	u8 location = 0;
 
+	if (bitmap_empty(rtwdev->hw_port, RTW_PORT_NUM))
+		return;
+
 	SET_H2C_CMD_ID_CLASS(h2c_pkt, H2C_CMD_RSVD_PAGE);
 
 	location = rtw_get_rsvd_page_location(rtwdev, RSVD_PROBE_RESP);
@@ -1764,6 +1767,9 @@ int rtw_fw_download_rsvd_page(struct rtw_dev *rtwdev)
 	u8 *buf;
 	u32 size;
 	int ret;
+
+	if (bitmap_empty(rtwdev->hw_port, RTW_PORT_NUM))
+		return 0;
 
 	buf = rtw_build_rsvd_page(rtwdev, &size);
 	if (!buf) {
