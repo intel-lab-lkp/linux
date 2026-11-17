@@ -1539,7 +1539,12 @@ static struct mm_struct *dup_mm(struct task_struct *tsk,
 		goto fail_uprobe;
 	}
 
-	memcpy(mm, oldmm, sizeof(*mm));
+	/*
+	 * oldmm->lru_gen and oldmm->mmlist may be modified concurrently under
+	 * mm_list->lock / mmlist_lock or locklessly via lru_gen_use_mm(),
+	 * and mm_init() will immediately reinitialize them.
+	 */
+	data_race(memcpy(mm, oldmm, sizeof(*mm)));
 
 	if (!mm_init(mm, tsk)) {
 		mmap_write_unlock(oldmm);
