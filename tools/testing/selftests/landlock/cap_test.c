@@ -10,12 +10,16 @@
 #include <fcntl.h>
 #include <linux/capability.h>
 #include <linux/landlock.h>
+#include <linux/lsm.h>
+#include <linux/xattr.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -741,11 +745,12 @@ TEST(cap_target_userns_independent)
 }
 
 /*
- * Capability checks that commoncap makes from hooks other than the capable
- * hook.  Each test first checks that the operation needs the capability, then
- * checks it with the capability effective.  Variants cover an unsandboxed
- * baseline, a domain that denies the capability, a domain that allows it, and a
- * domain that does not handle capabilities.
+ * Capability checks that do not go through the capable hook: commoncap's checks
+ * from other hooks, and other LSMs' checks for their own policy.  Each test
+ * first checks that the operation needs the capability, then checks it with the
+ * capability effective.  Variants cover an unsandboxed baseline, a domain that
+ * denies the capability, a domain that allows it, and a domain that does not
+ * handle capabilities.
  */
 /* clang-format off */
 FIXTURE(cap_other_hooks) {};
@@ -974,6 +979,190 @@ TEST_F(cap_other_hooks, capset_inheritable)
 		EXPECT_EQ(EPERM, errno);
 	}
 	clear_cap(_metadata, CAP_SETPCAP);
+}
+
+/* Much more than the number of LSMs that can be active at the same time. */
+#define LSM_IDS_MAX 64
+
+static bool is_lsm_active(struct __test_metadata *const _metadata,
+			  const __u64 lsm_id)
+{
+	__u64 ids[LSM_IDS_MAX];
+	__u32 size = sizeof(ids);
+	long count, i;
+
+	count = syscall(__NR_lsm_list_modules, ids, &size, 0);
+	ASSERT_LE(0, count)
+	{
+		TH_LOG("Failed to list LSMs: %s", strerror(errno));
+	}
+	for (i = 0; i < count; i++) {
+		if (ids[i] == lsm_id)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The following tests check capabilities that guard another LSM's policy, which
+ * that LSM checks with security_capable_lsm().  These LSMs are optional, and
+ * are not in the test configuration: each test is skipped if its LSM is not
+ * active (e.g., boot with lsm=landlock,smack).  Not tested here: SELinux only
+ * checks CAP_MAC_ADMIN this way when a policy is loaded, and AppArmor only
+ * checks CAP_MAC_OVERRIDE this way for unconfined profile changes when the
+ * kernel.apparmor_restrict_unprivileged_unconfined sysctl is set.
+ */
+
+/* Returns an FD to a new file on a private tmpfs. */
+static int create_private_file(struct __test_metadata *const _metadata)
+{
+	int fd;
+
+	set_cap(_metadata, CAP_SYS_ADMIN);
+	ASSERT_EQ(0, unshare(CLONE_NEWNS));
+	ASSERT_EQ(0, mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+	ASSERT_EQ(0, mount("test", "/tmp", "tmpfs", 0, NULL));
+	clear_cap(_metadata, CAP_SYS_ADMIN);
+	fd = open("/tmp/f", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	ASSERT_LE(0, fd);
+	return fd;
+}
+
+static const char smack_out_label[] = "landlock-out";
+static const char smack_in_label[] = "landlock-in";
+
+/* Creates connected sockets whose Smack labels deny writes. */
+static void create_smack_socketpair(struct __test_metadata *const _metadata,
+				    int socket_fds[2])
+{
+	ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0,
+				socket_fds));
+	set_cap(_metadata, CAP_MAC_ADMIN);
+	ASSERT_EQ(0,
+		  fsetxattr(socket_fds[0], XATTR_NAME_SMACKIPOUT,
+			    smack_out_label, sizeof(smack_out_label) - 1, 0));
+	ASSERT_EQ(0, fsetxattr(socket_fds[1], XATTR_NAME_SMACKIPIN,
+			       smack_in_label, sizeof(smack_in_label) - 1, 0));
+	clear_cap(_metadata, CAP_MAC_ADMIN);
+}
+
+/* Smack requires CAP_MAC_ADMIN to change a file's Smack label. */
+TEST_F(cap_other_hooks, smack_relabel)
+{
+	int fd;
+
+	if (!is_lsm_active(_metadata, LSM_ID_SMACK))
+		SKIP(return, "Smack is not active");
+
+	fd = create_private_file(_metadata);
+	enforce_cap_variant(_metadata, variant, CAP_MAC_ADMIN);
+
+	EXPECT_EQ(-1, fsetxattr(fd, "security.SMACK64", "_", 1, 0));
+	EXPECT_EQ(EPERM, errno);
+
+	set_cap(_metadata, CAP_MAC_ADMIN);
+	if (variant->is_allowed) {
+		EXPECT_EQ(0, fsetxattr(fd, "security.SMACK64", "_", 1, 0))
+		{
+			TH_LOG("Failed to set the Smack label: %s",
+			       strerror(errno));
+		}
+	} else {
+		EXPECT_EQ(-1, fsetxattr(fd, "security.SMACK64", "_", 1, 0));
+		EXPECT_EQ(EPERM, errno);
+	}
+	clear_cap(_metadata, CAP_MAC_ADMIN);
+	EXPECT_EQ(0, close(fd));
+}
+
+/* CAP_MAC_OVERRIDE bypasses Smack label rules. */
+TEST_F(cap_other_hooks, smack_override)
+{
+	int socket_fds[2];
+
+	if (!is_lsm_active(_metadata, LSM_ID_SMACK))
+		SKIP(return, "Smack is not active");
+
+	create_smack_socketpair(_metadata, socket_fds);
+
+	/* The distinct Smack labels deny writes without an override. */
+	EXPECT_EQ(-1, send(socket_fds[0], "x", 1, 0));
+	EXPECT_EQ(EACCES, errno);
+
+	enforce_cap_variant(_metadata, variant, CAP_MAC_OVERRIDE);
+	set_cap(_metadata, CAP_MAC_OVERRIDE);
+	if (variant->is_allowed) {
+		EXPECT_EQ(1, send(socket_fds[0], "x", 1, 0));
+	} else {
+		EXPECT_EQ(-1, send(socket_fds[0], "x", 1, 0));
+		EXPECT_EQ(EACCES, errno);
+	}
+	clear_cap(_metadata, CAP_MAC_OVERRIDE);
+
+	EXPECT_EQ(0, close(socket_fds[0]));
+	EXPECT_EQ(0, close(socket_fds[1]));
+}
+
+/* Switching to EUID 0 raises all permitted capabilities, so drop them again. */
+static void set_root_euid(struct __test_metadata *const _metadata)
+{
+	set_cap(_metadata, CAP_SETUID);
+	ASSERT_EQ(0, seteuid(0));
+	disable_caps(_metadata);
+}
+
+#define APPARMOR_LOAD_PATH "/sys/kernel/security/apparmor/.load"
+
+/*
+ * Returns the errno of writing to AppArmor's policy load interface, or 0 on
+ * success.  The written data is not a valid policy: a task that may not manage
+ * policy gets EACCES, and any other task gets EPROTONOSUPPORT.
+ */
+static int write_apparmor_load(struct __test_metadata *const _metadata)
+{
+	int fd, err = 0;
+
+	fd = open(APPARMOR_LOAD_PATH, O_WRONLY | O_CLOEXEC);
+	ASSERT_LE(0, fd)
+	{
+		TH_LOG("Failed to open %s: %s", APPARMOR_LOAD_PATH,
+		       strerror(errno));
+	}
+	if (write(fd, "x", 1) < 0)
+		err = errno;
+	EXPECT_EQ(0, close(fd));
+	return err;
+}
+
+/* AppArmor requires CAP_MAC_ADMIN to load policy. */
+TEST_F(cap_other_hooks, apparmor_policy_load)
+{
+	if (!is_lsm_active(_metadata, LSM_ID_APPARMOR))
+		SKIP(return, "AppArmor is not active");
+
+	if (access(APPARMOR_LOAD_PATH, F_OK)) {
+		set_cap(_metadata, CAP_SYS_ADMIN);
+		ASSERT_EQ(0, unshare(CLONE_NEWNS));
+		ASSERT_EQ(0, mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+		ASSERT_EQ(0, mount("securityfs", "/sys/kernel/security",
+				   "securityfs", 0, NULL));
+		clear_cap(_metadata, CAP_SYS_ADMIN);
+	}
+	ASSERT_EQ(0, access(APPARMOR_LOAD_PATH, F_OK));
+
+	/* AppArmor also requires the root UID or GID to manage policy. */
+	set_root_euid(_metadata);
+	enforce_cap_variant(_metadata, variant, CAP_MAC_ADMIN);
+
+	EXPECT_EQ(EACCES, write_apparmor_load(_metadata));
+
+	set_cap(_metadata, CAP_MAC_ADMIN);
+	if (variant->is_allowed) {
+		EXPECT_EQ(EPROTONOSUPPORT, write_apparmor_load(_metadata));
+	} else {
+		EXPECT_EQ(EACCES, write_apparmor_load(_metadata));
+	}
+	clear_cap(_metadata, CAP_MAC_ADMIN);
 }
 
 /*
@@ -1231,6 +1420,47 @@ TEST_F(cap_audit, other_hooks_allowed)
 
 	EXPECT_EQ(0, audit_count_records(self->audit_fd, &records));
 	EXPECT_EQ(0, records.access);
+}
+
+/* Denials in the capable_lsm hook are audited like capable hook denials. */
+TEST_F(cap_audit, smack)
+{
+	struct audit_records records = {};
+	int ruleset_fd, fd, socket_fds[2];
+	__u64 domain_id;
+
+	if (!is_lsm_active(_metadata, LSM_ID_SMACK))
+		SKIP(return, "Smack is not active");
+
+	fd = create_private_file(_metadata);
+	create_smack_socketpair(_metadata, socket_fds);
+	ruleset_fd = create_cap_ruleset();
+	ASSERT_LE(0, ruleset_fd);
+	/* Allow CAP_AUDIT_CONTROL for child-side audit cleanup. */
+	ASSERT_EQ(0, add_cap_rule(ruleset_fd, CAP_AUDIT_CONTROL));
+	enforce_ruleset(_metadata, ruleset_fd);
+	EXPECT_EQ(0, close(ruleset_fd));
+
+	set_cap(_metadata, CAP_MAC_ADMIN);
+	EXPECT_EQ(-1, fsetxattr(fd, "security.SMACK64", "_", 1, 0));
+	EXPECT_EQ(EPERM, errno);
+	clear_cap(_metadata, CAP_MAC_ADMIN);
+	EXPECT_EQ(0, close(fd));
+
+	set_cap(_metadata, CAP_MAC_OVERRIDE);
+	EXPECT_EQ(-1, send(socket_fds[0], "x", 1, 0));
+	EXPECT_EQ(EACCES, errno);
+	clear_cap(_metadata, CAP_MAC_OVERRIDE);
+	EXPECT_EQ(0, close(socket_fds[0]));
+	EXPECT_EQ(0, close(socket_fds[1]));
+
+	EXPECT_EQ(0, matches_log_cap(self->audit_fd, CAP_MAC_ADMIN));
+	EXPECT_EQ(0, matches_log_domain_allocated(self->audit_fd, getpid(),
+						  &domain_id));
+	EXPECT_EQ(0, matches_log_cap(self->audit_fd, CAP_MAC_OVERRIDE));
+	EXPECT_EQ(0, audit_count_records(self->audit_fd, &records));
+	EXPECT_EQ(0, records.access);
+	EXPECT_EQ(0, records.domain);
 }
 
 TEST_F(cap_audit, allowed)

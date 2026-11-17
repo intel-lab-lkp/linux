@@ -41,6 +41,8 @@ static void _init_caps(struct __test_metadata *const _metadata, bool drop_all)
 		/* clang-format off */
 		CAP_AUDIT_CONTROL,
 		CAP_DAC_OVERRIDE,
+		CAP_MAC_ADMIN,
+		CAP_MAC_OVERRIDE,
 		CAP_MKNOD,
 		CAP_NET_ADMIN,
 		CAP_NET_BIND_SERVICE,
