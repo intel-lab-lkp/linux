@@ -2998,6 +2998,23 @@ config BASE64_KUNIT
 
 	  If unsure, say N.
 
+config ASN1_DECODER_KUNIT_TEST
+	tristate "KUnit tests for the ASN.1 BER/DER decoder" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	select ASN1
+	help
+	  This builds the KUnit tests for the ASN.1 BER/DER decoder in
+	  lib/asn1_decoder.c.  A tiny grammar drives asn1_ber_decoder() with
+	  well-formed and malformed input and checks that valid input is
+	  parsed and each class of malformed input is rejected rather than
+	  over-read.
+
+	  For more information on KUnit and unit tests in general please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config BITS_TEST
 	tristate "KUnit test for bit functions and macros" if !KUNIT_ALL_TESTS
 	depends on KUNIT

@@ -60,3 +60,7 @@ obj-$(CONFIG_RATELIMIT_KUNIT_TEST) += test_ratelimit.o
 obj-$(CONFIG_UUID_KUNIT_TEST) += uuid_kunit.o
 
 obj-$(CONFIG_TEST_RUNTIME_MODULE)		+= module/
+
+obj-$(CONFIG_ASN1_DECODER_KUNIT_TEST) += asn1_decoder_kunit_test.o
+asn1_decoder_kunit_test-y := asn1_decoder_kunit.o asn1_test.asn1.o
+$(obj)/asn1_decoder_kunit.o: $(obj)/asn1_test.asn1.h
