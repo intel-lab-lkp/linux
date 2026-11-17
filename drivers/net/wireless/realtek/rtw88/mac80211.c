@@ -68,6 +68,7 @@ static void rtw_ops_stop(struct ieee80211_hw *hw, bool suspend)
 
 	mutex_lock(&rtwdev->mutex);
 	rtw_core_stop(rtwdev);
+	clear_bit(RTW_FLAG_RESTARTING, rtwdev->flags);
 	mutex_unlock(&rtwdev->mutex);
 }
 
