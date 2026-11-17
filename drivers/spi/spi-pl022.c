@@ -2067,9 +2067,8 @@ static int pl022_runtime_resume(struct device *dev)
 	struct pl022 *pl022 = dev_get_drvdata(dev);
 
 	pinctrl_pm_select_default_state(dev);
-	clk_prepare_enable(pl022->clk);
 
-	return 0;
+	return clk_prepare_enable(pl022->clk);
 }
 
 static const struct dev_pm_ops pl022_dev_pm_ops = {
