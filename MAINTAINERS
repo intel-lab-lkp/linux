@@ -23960,7 +23960,7 @@ F:	drivers/thermal/renesas/rzg3s_thermal.c
 RESET CONTROLLER FRAMEWORK
 M:	Philipp Zabel <p.zabel@pengutronix.de>
 S:	Maintained
-T:	git https://git.pengutronix.de/git/pza/linux.git
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/pza/linux.git
 F:	Documentation/devicetree/bindings/reset/
 F:	Documentation/driver-api/reset.rst
 F:	drivers/reset/
