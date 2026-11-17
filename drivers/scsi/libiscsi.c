@@ -1312,7 +1312,7 @@ int __iscsi_complete_pdu(struct iscsi_session *session, struct iscsi_conn *conn,
 	case ISCSI_OP_SCSI_CMD_RSP:
 	case ISCSI_OP_SCSI_DATA_IN:
 		task = iscsi_itt_to_ctask(session, conn, hdr->itt);
-		if (!task)
+		if (!task || task->state == ISCSI_TASK_COMPLETED)
 			return ISCSI_ERR_BAD_ITT;
 		task->last_xfer = jiffies;
 		break;

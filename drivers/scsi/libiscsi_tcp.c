@@ -713,7 +713,8 @@ iscsi_tcp_hdr_dissect(struct iscsi_conn *conn, struct iscsi_hdr *hdr)
 	case ISCSI_OP_SCSI_DATA_IN:
 		spin_lock(&session->back_lock);
 		task = iscsi_itt_to_ctask(session, conn, hdr->itt);
-		if (!task)
+		/* The copy below outlives back_lock, so the command must be live. */
+		if (!task || task->state != ISCSI_TASK_RUNNING)
 			rc = ISCSI_ERR_BAD_ITT;
 		else
 			rc = iscsi_tcp_data_in(conn, task);
