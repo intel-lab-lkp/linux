@@ -7939,6 +7939,8 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 			     dl_entity_preempt(&pi_task->dl, &p->dl))) {
 				p->dl.pi_se = pi_task->dl.pi_se;
 				scope->flags |= ENQUEUE_REPLENISH;
+				if (!scope->queued)
+					dl_boost_blocked(p);
 			} else {
 				dl_deboost(&p->dl);
 				/*
