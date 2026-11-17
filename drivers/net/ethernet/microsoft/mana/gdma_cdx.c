@@ -3,6 +3,7 @@
 #include <linux/module.h>
 #include <linux/bitmap.h>
 #include <linux/cdx/cdx_bus.h>
+#include <linux/device.h>
 #include <linux/msi.h>
 #include <linux/xarray.h>
 
@@ -61,11 +62,8 @@ static int mana_cdx_setup_hwc_irqs(struct gdma_context *gc)
 		return err;
 	}
 
-	/* The PCI path also calls dma_set_max_seg_size(), but that is
-	 * deliberately omitted here: the CDX core does not attach a
-	 * dma_parms to the device, so the helper would only WARN, and MANA
-	 * never builds scatter-gather lists, so the limit is never read.
-	 */
+	dma_set_max_seg_size(gc->dev, UINT_MAX);
+	dma_set_seg_boundary(gc->dev, DMA_BIT_MASK(32));
 
 	err = cdx_enable_msi(cdx_dev);
 	if (err) {
@@ -196,6 +194,13 @@ static const struct gdma_bus_ops mana_cdx_bus_ops = {
 	.dev_reset		= mana_cdx_dev_reset,
 };
 
+static void mana_cdx_clear_dma_parms(void *data)
+{
+	struct device *dev = data;
+
+	dev->dma_parms = NULL;
+}
+
 static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 {
 	struct gdma_context *gc;
@@ -241,6 +246,21 @@ static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 	gc->bar0_va = bar0_va;
 	gc->dev = &cdx_dev->dev;
 	gc->bus_ops = &mana_cdx_bus_ops;
+	if (!gc->dev->dma_parms) {
+		gc->dev->dma_parms = devm_kzalloc(gc->dev,
+						  sizeof(*gc->dev->dma_parms),
+						  GFP_KERNEL);
+		if (!gc->dev->dma_parms) {
+			err = -ENOMEM;
+			goto unmap_bar;
+		}
+
+		/* Clear the pointer before devres frees the allocation. */
+		err = devm_add_action_or_reset(gc->dev, mana_cdx_clear_dma_parms,
+					       gc->dev);
+		if (err)
+			goto unmap_bar;
+	}
 
 	/* gc->is_pf is intentionally left clear: this device uses the VF
 	 * register layout, and the vPort and MAC filter registration that
