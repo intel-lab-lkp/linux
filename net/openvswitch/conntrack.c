@@ -936,6 +936,21 @@ static u32 ct_limit_get(const struct ovs_ct_limit_info *info, u16 zone)
 	return info->default_limit;
 }
 
+/* At most one warning per second. net_warn_ratelimited() would do, but it
+ * serializes its callers on the ratelimit state, and when a zone is above
+ * its limit every rx cpu is a caller for every packet.
+ */
+static void ovs_ct_limit_warn(struct net *net, u16 zone)
+{
+	struct ovs_net *ovs_net = net_generic(net, ovs_net_id);
+
+	if (time_before(jiffies, READ_ONCE(ovs_net->ct_limit_warn_next)))
+		return;
+
+	WRITE_ONCE(ovs_net->ct_limit_warn_next, jiffies + HZ);
+	pr_warn("openvswitch: zone: %u exceeds conntrack limit\n", zone);
+}
+
 static int ovs_ct_check_limit(struct net *net,
 			      const struct sk_buff *skb,
 			      const struct ovs_conntrack_info *info)
@@ -999,9 +1014,7 @@ static int ovs_ct_commit(struct net *net, struct sw_flow_key *key,
 		if (!nf_ct_is_confirmed(ct)) {
 			err = ovs_ct_check_limit(net, skb, info);
 			if (err) {
-				net_warn_ratelimited("openvswitch: zone: %u "
-					"exceeds conntrack limit\n",
-					info->zone.id);
+				ovs_ct_limit_warn(net, info->zone.id);
 				return err;
 			}
 		}
@@ -1638,6 +1651,7 @@ static int ovs_ct_limit_init(struct net *net, struct ovs_net *ovs_net)
 		pr_err("openvswitch: failed to init nf_conncount %d\n", err);
 		return err;
 	}
+	ovs_net->ct_limit_warn_next = jiffies;
 	rcu_assign_pointer(ovs_net->ct_limit_info, info);
 	return 0;
 }
