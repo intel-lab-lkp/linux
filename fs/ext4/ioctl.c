@@ -425,7 +425,12 @@ static long swap_inode_boot_loader(struct super_block *sb,
 	truncate_inode_pages(&inode->i_data, 0);
 	truncate_inode_pages(&inode_bl->i_data, 0);
 
-	handle = ext4_journal_start(inode_bl, EXT4_HT_MOVE_EXTENTS, 2);
+	/*
+	 * Two inode table blocks, plus one quota block per quota type for
+	 * the dquot_free_space()/dquot_alloc_space() update below.
+	 */
+	handle = ext4_journal_start(inode_bl, EXT4_HT_MOVE_EXTENTS,
+				    2 + EXT4_MAXQUOTAS_TRANS_BLOCKS(sb));
 	if (IS_ERR(handle)) {
 		err = -EINVAL;
 		goto err_out;
