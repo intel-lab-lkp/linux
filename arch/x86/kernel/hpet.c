@@ -51,8 +51,8 @@ struct hpet_base {
  * HPET address is set in acpi/boot.c, when an ACPI entry exists
  */
 unsigned long				hpet_address;
-u8					hpet_blockid; /* OS timer block num */
-bool					hpet_msi_disable;
+u8					hpet_blockid __ro_after_init; /* OS timer block num */
+bool					hpet_msi_disable __ro_after_init;
 
 #if defined(CONFIG_X86_LOCAL_APIC) && defined(CONFIG_GENERIC_MSI_IRQ)
 static DEFINE_PER_CPU(struct hpet_channel *, cpu_hpet_channel);
@@ -64,9 +64,9 @@ static void __iomem			*hpet_virt_address;
 static struct hpet_base			hpet_base;
 
 static bool				hpet_legacy_int_enabled;
-static unsigned long			hpet_freq;
+static unsigned long			hpet_freq __ro_after_init;
 
-bool					boot_hpet_disable;
+bool					boot_hpet_disable __ro_after_init;
 bool					hpet_force_user;
 static bool				hpet_verbose;
 
