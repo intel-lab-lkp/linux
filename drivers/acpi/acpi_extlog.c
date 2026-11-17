@@ -208,10 +208,9 @@ static int extlog_print(struct notifier_block *nb, unsigned long val,
 	if (cper_estatus_len(tmp) > ELOG_ENTRY_LEN || cper_estatus_check(tmp))
 		return NOTIFY_DONE;
 
-	if (!ras_userspace_consumers()) {
+	/* Print fatal records regardless of RAS consumer registration. */
+	if (tmp->error_severity == CPER_SEV_FATAL)
 		print_extlog_rcd(NULL, tmp, cpu);
-		goto out;
-	}
 
 	/* log event via trace */
 	err_seq++;
@@ -255,7 +254,6 @@ static int extlog_print(struct notifier_block *nb, unsigned long val,
 		}
 	}
 
-out:
 	mce->kflags |= MCE_HANDLED_EXTLOG;
 	return NOTIFY_OK;
 }
