@@ -1946,6 +1946,92 @@ static struct cpumask		***sched_domains_numa_masks;
 	 SD_NUMA		|	\
 	 SD_ASYM_PACKING)
 
+#ifdef CONFIG_NUMA
+/*
+ * sched_numa_flag_distance=<group>:<distance>[,...]
+ *
+ * Strip a group of balance flags from the NUMA sched domain levels whose
+ * node distance is greater than <distance>. Groups left unset keep the
+ * default: fork/exec and wake_affine are stripped beyond
+ * node_reclaim_distance, newidle is never stripped.
+ *
+ * Node distances grow with the level, so a group is stripped from a level
+ * and every level above it, as the SDF_SHARED_CHILD flags require.
+ */
+enum {
+	SD_DIST_FORKEXEC,
+	SD_DIST_NEWIDLE,
+	SD_DIST_WAKEAFFINE,
+	SD_DIST_NR,
+};
+
+static const struct {
+	const char	*name;
+	unsigned int	flags;
+} sd_dist_groups[SD_DIST_NR] = {
+	[SD_DIST_FORKEXEC]	= { "forkexec",	  SD_BALANCE_FORK | SD_BALANCE_EXEC },
+	[SD_DIST_NEWIDLE]	= { "newidle",	  SD_BALANCE_NEWIDLE },
+	[SD_DIST_WAKEAFFINE]	= { "wakeaffine", SD_WAKE_AFFINE },
+};
+
+/* -1: not set on the command line. */
+static int sd_dist[SD_DIST_NR] __ro_after_init = { -1, -1, -1 };
+
+static int __init setup_sched_numa_flag_distance(char *str)
+{
+	int dist[SD_DIST_NR] = { -1, -1, -1 };
+	char *tok;
+	int i;
+
+	while ((tok = strsep(&str, ",")) != NULL) {
+		char *val = strchr(tok, ':');
+		int d;
+
+		if (!val)
+			goto invalid;
+		*val++ = '\0';
+
+		for (i = 0; i < SD_DIST_NR; i++) {
+			if (!strcmp(tok, sd_dist_groups[i].name))
+				break;
+		}
+		if (i == SD_DIST_NR || kstrtoint(val, 10, &d) || d < 0)
+			goto invalid;
+
+		dist[i] = d;
+	}
+
+	memcpy(sd_dist, dist, sizeof(sd_dist));
+	return 1;
+
+invalid:
+	pr_warn("sched_numa_flag_distance=: invalid entry \"%s\", ignored\n", tok);
+	return 1;
+}
+__setup("sched_numa_flag_distance=", setup_sched_numa_flag_distance);
+
+/* Balance flags to strip from a NUMA level of node distance @distance. */
+static unsigned int sd_numa_strip_flags(int distance)
+{
+	unsigned int flags = 0;
+	int i;
+
+	for (i = 0; i < SD_DIST_NR; i++) {
+		int d = sd_dist[i];
+
+		if (d < 0) {
+			if (i == SD_DIST_NEWIDLE)
+				continue;
+			d = node_reclaim_distance;
+		}
+		if (distance > d)
+			flags |= sd_dist_groups[i].flags;
+	}
+
+	return flags;
+}
+#endif /* CONFIG_NUMA */
+
 static struct sched_domain *
 sd_init(struct sched_domain_topology_level *tl,
 	const struct cpumask *cpu_map,
@@ -2029,11 +2115,7 @@ sd_init(struct sched_domain_topology_level *tl,
 
 		sd->flags &= ~SD_PREFER_SIBLING;
 		sd->flags |= SD_SERIALIZE;
-		if (sched_domains_numa_distance[tl->numa_level] > node_reclaim_distance) {
-			sd->flags &= ~(SD_BALANCE_EXEC |
-				       SD_BALANCE_FORK |
-				       SD_WAKE_AFFINE);
-		}
+		sd->flags &= ~sd_numa_strip_flags(sched_domains_numa_distance[tl->numa_level]);
 
 #endif /* CONFIG_NUMA */
 	} else {

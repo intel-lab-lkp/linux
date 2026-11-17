@@ -6808,6 +6808,21 @@ Kernel parameters
 			cost of significant additional memory use for tables.
 
 
+	sched_numa_flag_distance= [KNL,NUMA]
+			Format: <group>:<distance>[,<group>:<distance>...]
+			Strip a group of scheduler balance flags from the
+			NUMA sched domain levels whose node distance is
+			greater than <distance>. <group> is one of:
+			forkexec   - SD_BALANCE_FORK and SD_BALANCE_EXEC,
+				     default: node_reclaim_distance
+			newidle    - SD_BALANCE_NEWIDLE, default: never
+			wakeaffine - SD_WAKE_AFFINE,
+				     default: node_reclaim_distance
+			node_reclaim_distance is 30 (RECLAIM_DISTANCE), or
+			32 on AMD Zen. A distance of 255 keeps the group on
+			every NUMA level.
+			Example: sched_numa_flag_distance=forkexec:10,newidle:20
+
 	sched_proxy_exec= [KNL]
 			Enables or disables "proxy execution" style
 			solution to mutex-based priority inversion.
