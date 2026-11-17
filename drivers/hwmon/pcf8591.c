@@ -68,6 +68,7 @@ struct pcf8591_data {
 	struct device *hwmon_dev;
 	struct mutex update_lock;
 
+	bool channel_valid;
 	u8 control;
 	u8 aout;
 };
@@ -81,7 +82,11 @@ static ssize_t show_in##channel##_input(struct device *dev,		\
 					struct device_attribute *attr,	\
 					char *buf)			\
 {									\
-	return sprintf(buf, "%d\n", pcf8591_read_channel(dev, channel));\
+	int value = pcf8591_read_channel(dev, channel);			\
+									\
+	if (value < 0)						\
+		return value;						\
+	return sysfs_emit(buf, "%d\n", value);				\
 }									\
 static DEVICE_ATTR(in##channel##_input, S_IRUGO,			\
 		   show_in##channel##_input, NULL);
@@ -255,26 +260,39 @@ static void pcf8591_init_client(struct i2c_client *client)
 
 static int pcf8591_read_channel(struct device *dev, int channel)
 {
-	u8 value;
 	struct i2c_client *client = to_i2c_client(dev);
 	struct pcf8591_data *data = i2c_get_clientdata(client);
+	u8 control;
+	int value;
 
 	mutex_lock(&data->update_lock);
 
-	if ((data->control & PCF8591_CONTROL_AICH_MASK) != channel) {
-		data->control = (data->control & ~PCF8591_CONTROL_AICH_MASK)
-			      | channel;
-		i2c_smbus_write_byte(client, data->control);
+	if (!data->channel_valid ||
+	    (data->control & PCF8591_CONTROL_AICH_MASK) != channel) {
+		control = (data->control & ~PCF8591_CONTROL_AICH_MASK) | channel;
+		data->channel_valid = false;
+		value = i2c_smbus_write_byte(client, control);
+		if (value < 0)
+			goto out;
 
 		/*
 		 * The first byte transmitted contains the conversion code of
 		 * the previous read cycle. FLUSH IT!
 		 */
-		i2c_smbus_read_byte(client);
+		value = i2c_smbus_read_byte(client);
+		if (value < 0)
+			goto out;
+
+		data->control = control;
+		data->channel_valid = true;
 	}
 	value = i2c_smbus_read_byte(client);
 
+out:
 	mutex_unlock(&data->update_lock);
+
+	if (value < 0)
+		return value;
 
 	if ((channel == 2 && input_mode == 2) ||
 	    (channel != 3 && (input_mode == 1 || input_mode == 3)))
