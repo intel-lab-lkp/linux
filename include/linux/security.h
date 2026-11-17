@@ -352,6 +352,8 @@ int security_capable(const struct cred *cred,
 		       struct user_namespace *ns,
 		       int cap,
 		       unsigned int opts);
+int security_capable_lsm(const struct cred *cred, struct user_namespace *ns,
+			 int cap, unsigned int opts, u64 lsm_id);
 int security_quotactl(int cmds, int type, int id, const struct super_block *sb);
 int security_quota_on(struct dentry *dentry);
 int security_syslog(int type);
@@ -706,6 +708,13 @@ static inline int security_capable(const struct cred *cred,
 				   struct user_namespace *ns,
 				   int cap,
 				   unsigned int opts)
+{
+	return cap_capable(cred, ns, cap, opts);
+}
+
+static inline int security_capable_lsm(const struct cred *cred,
+				       struct user_namespace *ns, int cap,
+				       unsigned int opts, u64 lsm_id)
 {
 	return cap_capable(cred, ns, cap, opts);
 }

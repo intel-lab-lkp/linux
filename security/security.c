@@ -664,6 +664,9 @@ int security_capset(struct cred *new, const struct cred *old,
  * credentials.  @cap contains the capability <include/linux/capability.h>.
  * @opts contains options for the capable check <include/linux/security.h>.
  *
+ * An LSM checking a capability that guards its own policy uses
+ * security_capable_lsm() instead.
+ *
  * Return: Returns 0 if the capability is granted.
  */
 int security_capable(const struct cred *cred,
@@ -672,6 +675,50 @@ int security_capable(const struct cred *cred,
 		     unsigned int opts)
 {
 	return call_int_hook(capable, cred, ns, cap, opts);
+}
+
+/**
+ * security_capable_lsm() - Check a capability that guards an LSM's policy
+ * @cred: credentials to examine
+ * @ns: user namespace
+ * @cap: capability requested
+ * @opts: capability check options
+ * @lsm_id: LSM_ID_* of the LSM whose policy the capability guards
+ *
+ * Check whether @cred has the @cap capability, when @cap guards the policy of
+ * the LSM identified by @lsm_id (e.g. CAP_MAC_ADMIN to manage this policy).
+ * @cap is first checked with commoncap, and then the LSMs implementing the
+ * capable_lsm hook may restrict this use of @cap.  LSMs that only implement the
+ * capable hook are not asked, so they do not have to authorize capabilities
+ * that guard another LSM's policy.
+ *
+ * Callers: An LSM uses this function instead of cap_capable() or capable() for
+ * a capability that guards its own policy, with its own LSM_ID_* as @lsm_id,
+ * and then makes its own decision, without calling its own capable hook.  This
+ * function must not be used for other capability checks.
+ *
+ * Implementations: A capable_lsm hook can only deny a capability that commoncap
+ * granted.  It may be called in atomic context, including with interrupts
+ * disabled or from an interrupt handler (e.g. Smack's SIGIO check), and @cred
+ * might be another task's credentials (e.g. a ptrace tracer or a SIGIO
+ * recipient).  An LSM that restricts capability use in general should implement
+ * both the capable and the capable_lsm hooks.  This function calls every
+ * capable_lsm hook, so an LSM implementing this hook and calling this function
+ * should ignore checks for its own @lsm_id.
+ *
+ * Return: Returns 0 if the capability is granted, or a negative error code
+ * (e.g. -EPERM) otherwise.
+ */
+int security_capable_lsm(const struct cred *cred, struct user_namespace *ns,
+			 int cap, unsigned int opts, u64 lsm_id)
+{
+	int rc;
+
+	rc = cap_capable(cred, ns, cap, opts);
+	if (rc)
+		return rc;
+
+	return call_int_hook(capable_lsm, cred, ns, cap, opts, lsm_id);
 }
 
 /**
