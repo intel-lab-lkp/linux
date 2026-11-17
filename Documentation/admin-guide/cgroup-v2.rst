@@ -1608,11 +1608,17 @@ The following nested keys are defined.
 		Amount of cached filesystem data that is swap-backed,
 		such as tmpfs, shm segments, shared anonymous mmap()s
 
-	  zswap
+	  zswap (npn)
 		Amount of memory consumed by the zswap compression backend.
 
-	  zswapped
+	  zswapped (npn)
 		Amount of application memory swapped out to zswap.
+
+	  zswap_incomp (npn)
+		Amount of memory used by incompressible pages currently
+		stored in zswap without compression. These pages could not
+		be compressed to a size smaller than PAGE_SIZE, so they are
+		stored as-is.
 
 	  file_mapped
 		Amount of cached filesystem data mapped with mmap(). Note
@@ -1764,11 +1770,6 @@ The following nested keys are defined.
 
 	  zswpwb
 		Number of pages written from zswap to swap.
-
-	  zswap_incomp
-		Amount of memory used by incompressible pages currently stored in zswap
-		without compression. These pages could not be compressed to
-		a size smaller than PAGE_SIZE, so they are stored as-is.
 
 	  thp_fault_alloc (npn)
 		Number of transparent hugepages which were allocated to satisfy
