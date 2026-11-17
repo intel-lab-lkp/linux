@@ -1201,8 +1201,12 @@ static int at91_adc_resume(struct device *dev)
 {
 	struct iio_dev *idev = dev_get_drvdata(dev);
 	struct at91_adc_state *st = iio_priv(idev);
+	int ret;
 
-	clk_prepare_enable(st->clk);
+	ret = clk_prepare_enable(st->clk);
+	if (ret)
+		return ret;
+
 	pinctrl_pm_select_default_state(dev);
 
 	return 0;
