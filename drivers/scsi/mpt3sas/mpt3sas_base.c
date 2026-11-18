@@ -6396,21 +6396,49 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 	/* reply frame size */
 	ioc->reply_sz = facts->ReplyFrameSize * 4;
 
+	/*
+	 * Enforce minimum reply frame size: the driver casts reply buffers to
+	 * the largest reply type (SCSI IO reply), so it must fit.
+	 */
+	if (ioc->reply_sz < sizeof(Mpi2SCSIIOReply_t)) {
+		ioc_err(ioc,
+			"Firmware reported an invalid ReplyFrameSize (%d bytes). Cannot safely attach.\n",
+			ioc->reply_sz);
+		return -EINVAL;
+	}
+
+	/* calculate the max scatter element size */
+	sge_size = max_t(u16, ioc->sge_size, ioc->sge_size_ieee);
+
 	/* chain segment size */
 	if (ioc->hba_mpi_version_belonged != MPI2_VERSION) {
-		if (facts->IOCMaxChainSegmentSize)
-			ioc->chain_segment_sz =
-					facts->IOCMaxChainSegmentSize *
+		if (facts->IOCMaxChainSegmentSize) {
+			/* compute in 32 bits so the product cannot wrap the u16 field */
+			u32 chain_sz = (u32)facts->IOCMaxChainSegmentSize *
 					MAX_CHAIN_ELEMT_SZ;
-		else
-		/* set to 128 bytes size if IOCMaxChainSegmentSize is zero */
+
+			/* reject values that wrap or leave < 2 SGEs per chain */
+			if (chain_sz < 2 * sge_size || chain_sz > 0xFFFF) {
+				ioc_err(ioc,
+					"IOCMaxChainSegmentSize (%u) is out of range, cannot safely attach\n",
+					facts->IOCMaxChainSegmentSize);
+				return -EINVAL;
+			}
+			ioc->chain_segment_sz = chain_sz;
+		} else
+			/* set to 128 bytes size if IOCMaxChainSegmentSize is zero */
 			ioc->chain_segment_sz = DEFAULT_NUM_FWCHAIN_ELEMTS *
 						    MAX_CHAIN_ELEMT_SZ;
 	} else
 		ioc->chain_segment_sz = ioc->request_sz;
 
-	/* calculate the max scatter element size */
-	sge_size = max_t(u16, ioc->sge_size, ioc->sge_size_ieee);
+	/* every branch above must yield a usable chain segment size */
+	if (ioc->chain_segment_sz < 2 * sge_size) {
+		ioc_err(ioc,
+			"invalid chain segment size (%u), cannot safely attach\n",
+			ioc->chain_segment_sz);
+		return -EINVAL;
+	}
 
  retry_allocation:
 	total_sz = 0;
@@ -6422,6 +6450,13 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 	/* now do the same for a chain buffer */
 	max_sge_elements = ioc->chain_segment_sz - sge_size;
 	ioc->max_sges_in_chain_message = max_sge_elements/sge_size;
+	/* the SGE count is stored in the u8 NextChainOffset field */
+	if (ioc->max_sges_in_chain_message > U8_MAX) {
+		ioc_err(ioc,
+			"too many SGEs per chain segment (%u), cannot safely attach\n",
+			ioc->max_sges_in_chain_message);
+		return -EINVAL;
+	}
 
 	/*
 	 *  MPT3SAS_SG_DEPTH = CONFIG_FUSION_MAX_SGE
