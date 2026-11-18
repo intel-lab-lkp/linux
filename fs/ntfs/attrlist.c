@@ -211,12 +211,15 @@ out_free_data:
 }
 
 int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
-				struct ntfs_inode *locked_ni)
+				struct ntfs_inode *locked_ni, bool *reported)
 {
 	struct inode *attr_vi;
 	struct ntfs_inode *attr_ni;
 	s64 written;
 	int err, retry_err;
+
+	if (reported)
+		*reported = false;
 
 	/*
 	 * generic_shutdown_super() clears SB_ACTIVE before evicting cached
@@ -234,6 +237,8 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 			err = -EFSCORRUPTED;
 			ntfs_report_file_metadata_error(VFS_I(base_ni),
 							-EFSCORRUPTED);
+			if (reported)
+				*reported = true;
 		}
 		return err;
 	}
@@ -311,6 +316,8 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 	if (written != base_ni->attr_list_size) {
 		err = written < 0 ? (int)written : -EIO;
 		ntfs_report_file_metadata_error(attr_vi, err);
+		if (reported)
+			*reported = true;
 		iput(attr_vi);
 		ntfs_error(base_ni->vol->sb,
 			   "Failed to write attribute list of inode %#llx",
@@ -325,7 +332,7 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 
 int ntfs_attrlist_update(struct ntfs_inode *base_ni)
 {
-	return ntfs_attrlist_update_locked(base_ni, NULL);
+	return ntfs_attrlist_update_locked(base_ni, NULL, NULL);
 }
 
 /*
@@ -468,17 +475,20 @@ err_out:
 /*
  * ntfs_attrlist_entry_rm - remove an attribute list attribute entry
  * @ctx:	attribute search context describing the attribute list entry
+ * @reported:	set if the list updater reports the failure
  *
  * Remove the attribute list entry @ctx->al_entry from the attribute list.
  *
  * Return 0 on success and -errno on error.
  */
-int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx)
+int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx, bool *reported)
 {
 	u8 *new_al;
 	int new_al_len;
 	struct ntfs_inode *base_ni;
 	struct attr_list_entry *ale;
+
+	*reported = false;
 
 	if (!ctx || !ctx->ntfs_ino || !ctx->al_entry) {
 		ntfs_debug("Invalid arguments.\n");
@@ -517,5 +527,5 @@ int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx)
 	base_ni->attr_list = new_al;
 	base_ni->attr_list_size = new_al_len;
 
-	return ntfs_attrlist_update(base_ni);
+	return ntfs_attrlist_update_locked(base_ni, NULL, reported);
 }
