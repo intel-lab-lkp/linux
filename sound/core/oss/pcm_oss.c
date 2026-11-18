@@ -861,6 +861,8 @@ static int snd_pcm_oss_change_params_locked(struct snd_pcm_substream *substream)
 
 	if (!runtime->oss.params)
 		return 0;
+	if (atomic_read(&substream->mmap_count))
+		return -EBADFD;
 	sw_params = kzalloc_obj(*sw_params);
 	params = kmalloc_obj(*params);
 	sparams = kmalloc_obj(*sparams);
