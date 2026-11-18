@@ -79,8 +79,14 @@
 /* Number of 64bits arguments for SMC call */
 #define SMC_ARG_CNT_64	8U
 
-/* Number of 32bits arguments for SMC call */
-#define SMC_ARG_CNT_32	13U
+/*
+ * The SMC call provides 16 32-bit argument registers. The header consumes
+ * some of them, so the number left for arguments depends on the SMC format:
+ *  - Extended SMC: 3 used by the header, SMC_ARG_CNT_32 (13) for arguments.
+ *  - Basic SMC:    2 used by the header, SMC_ARG_CNT_BASIC_32 (14) for arguments.
+ */
+#define SMC_ARG_CNT_32		13U	/* Extended SMC 32-bit arg count */
+#define SMC_ARG_CNT_BASIC_32	14U	/* Basic SMC 32-bit arg count */
 
 /* Number of arguments for a callback */
 #define CB_ARG_CNT     4
