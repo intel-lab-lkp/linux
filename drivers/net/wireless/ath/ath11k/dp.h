@@ -35,6 +35,8 @@ struct dp_rx_tid {
 
 	/* Timer info related to fragments */
 	struct timer_list frag_timer;
+	bool frag_timeout_armed;
+	unsigned long frag_deadline;
 	struct ath11k_base *ab;
 	u32 *vaddr_unaligned;
 	dma_addr_t paddr_unaligned;

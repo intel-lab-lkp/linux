@@ -886,6 +886,13 @@ static void ath11k_dp_rx_frags_cleanup(struct dp_rx_tid *rx_tid, bool rel_link_d
 
 	lockdep_assert_held(&ab->base_lock);
 
+	/*
+	 * Whoever cleans the fragments also cancels the sequence that was
+	 * waiting for the timeout, so a callback that already started for it
+	 * has to stay out.
+	 */
+	rx_tid->frag_timeout_armed = false;
+
 	if (rx_tid->dst_ring_desc) {
 		if (rel_link_desc)
 			ath11k_dp_rx_link_desc_return(ab, (u32 *)rx_tid->dst_ring_desc,
@@ -3204,12 +3211,24 @@ static void ath11k_dp_rx_frag_timer(struct timer_list *timer)
 						      frag_timer);
 
 	spin_lock_bh(&rx_tid->ab->base_lock);
+
+	/*
+	 * This callback can have been started for an older fragment sequence
+	 * and only get the lock after a newer one has queued its fragments
+	 * and armed its own timeout.  Only clean up once the timeout of the
+	 * sequence that is currently queued has expired.
+	 */
+	if (!rx_tid->frag_timeout_armed ||
+	    time_before(jiffies, rx_tid->frag_deadline))
+		goto out_unlock;
+
 	if (rx_tid->last_frag_no &&
-	    rx_tid->rx_frag_bitmap == GENMASK(rx_tid->last_frag_no, 0)) {
-		spin_unlock_bh(&rx_tid->ab->base_lock);
-		return;
-	}
+	    rx_tid->rx_frag_bitmap == GENMASK(rx_tid->last_frag_no, 0))
+		goto out_unlock;
+
 	ath11k_dp_rx_frags_cleanup(rx_tid, true);
+
+out_unlock:
 	spin_unlock_bh(&rx_tid->ab->base_lock);
 }
 
@@ -3238,6 +3257,8 @@ int ath11k_peer_rx_frag_setup(struct ath11k *ar, const u8 *peer_mac, int vdev_id
 		rx_tid = &peer->rx_tid[i];
 		rx_tid->ab = ab;
 		timer_setup(&rx_tid->frag_timer, ath11k_dp_rx_frag_timer, 0);
+		rx_tid->frag_timeout_armed = false;
+		rx_tid->frag_deadline = 0;
 		skb_queue_head_init(&rx_tid->rx_frags);
 	}
 
@@ -3698,18 +3719,21 @@ static int ath11k_dp_rx_frag_h_mpdu(struct ath11k *ar,
 
 	if (!rx_tid->last_frag_no ||
 	    rx_tid->rx_frag_bitmap != GENMASK(rx_tid->last_frag_no, 0)) {
-		mod_timer(&rx_tid->frag_timer, jiffies +
-					       ATH11K_DP_RX_FRAGMENT_TIMEOUT_MS);
+		rx_tid->frag_timeout_armed = true;
+		rx_tid->frag_deadline = jiffies +
+					ATH11K_DP_RX_FRAGMENT_TIMEOUT_MS;
+		mod_timer(&rx_tid->frag_timer, rx_tid->frag_deadline);
 		goto out_unlock;
 	}
 
-	spin_unlock_bh(&ab->base_lock);
-	timer_delete_sync(&rx_tid->frag_timer);
-	spin_lock_bh(&ab->base_lock);
-
-	peer = ath11k_peer_find_by_id(ab, peer_id);
-	if (!peer)
-		goto err_frags_cleanup;
+	/*
+	 * The timer callback takes base_lock itself, so it cannot run while
+	 * the lock is held and deleting the timer here is enough.  Waiting
+	 * for it with timer_delete_sync() would require dropping the lock,
+	 * which lets the peer teardown free rx_tid while this path still
+	 * uses it.
+	 */
+	timer_delete(&rx_tid->frag_timer);
 
 	if (!ath11k_dp_rx_h_defrag_validate_incr_pn(ar, rx_tid))
 		goto err_frags_cleanup;

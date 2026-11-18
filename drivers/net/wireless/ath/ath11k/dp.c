@@ -35,8 +35,14 @@ void ath11k_dp_peer_cleanup(struct ath11k *ar, int vdev_id, const u8 *addr)
 		return;
 	}
 
-	ath11k_peer_rx_tid_cleanup(ar, peer);
+	/*
+	 * Stop the RX paths before tearing the TIDs down.  The TID cleanup
+	 * drops base_lock around timer_delete_sync(), and a fragment that
+	 * arrives in that window would otherwise still see dp_setup_done set
+	 * and go on to use an rx_tid that is being cleaned up.
+	 */
 	peer->dp_setup_done = false;
+	ath11k_peer_rx_tid_cleanup(ar, peer);
 	spin_unlock_bh(&ab->base_lock);
 }
 
