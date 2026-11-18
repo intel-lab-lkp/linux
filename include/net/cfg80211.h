@@ -4442,6 +4442,60 @@ struct cfg80211_nan_ndp_initiate {
 };
 
 /**
+ * struct cfg80211_nan_ndp_respond - NAN NDP respond parameters
+ *
+ * @peer_nmi: peer NMI address
+ * @ndp_id: NDP ID from the received NDP Request
+ * @init_ndi: initiator NDI MAC from the received NDP Request
+ * @resp_ndi: responder NDI MAC. The corresponding
+ *	%NL80211_IFTYPE_NAN_DATA interface must exist when accepting.
+ * @accept: if true, accept the NDP; if false, reject it
+ * @reason: Wi-Fi Aware reason code for rejection (valid when @accept is false)
+ * @ssi: response service-specific info (may be NULL)
+ * @ssi_len: length of @ssi
+ * @cipher_suite: NAN cipher suite ID (must match the initiator's)
+ * @pmk: ND-PMK used to derive the PTK; NULL if absent. Its length depends on
+ *	the cipher suite and is given by @pmk_len. Requires non-zero
+ *	@cipher_suite and %NL80211_EXT_FEATURE_SECURE_NAN.
+ * @pmk_len: length of @pmk in bytes
+ * @gtk_required: if true, GTK protection is required for group-addressed data
+ *	frames
+ * @gtk_cipher: GTK cipher suite ID, valid when @gtk_required is true
+ * @ipv6_intf_id: IPv6 link-local interface identifier, or NULL if absent
+ * @transport_info: if true, convey @transport_port and @transport_protocol to
+ *	the peer in the NDPE Service Info TLV (Generic Service Protocol). These
+ *	values are not conveyed if the peer does not support NDPE.
+ * @transport_port: transport port to convey when @transport_info is true
+ * @transport_protocol: IANA protocol number to convey when @transport_info is
+ *	true
+ * @qos_min_slots: minimum number of NAN time slots required for this NDP; 0
+ *	means no preference. Used only when accepting the NDP.
+ * @qos_max_latency: maximum number of NAN slots between two non-contiguous
+ *	NDL CRBs; 0xffff means no preference. Used only when accepting the NDP.
+ */
+struct cfg80211_nan_ndp_respond {
+	const u8 *peer_nmi;
+	u8 ndp_id;
+	const u8 *init_ndi;
+	const u8 *resp_ndi;
+	bool accept;
+	u8 reason;
+	const u8 *ssi;
+	u8 ssi_len;
+	u32 cipher_suite;
+	const u8 *pmk;
+	u8 pmk_len;
+	bool gtk_required;
+	u32 gtk_cipher;
+	const u8 *ipv6_intf_id;
+	bool transport_info;
+	u16 transport_port;
+	u8 transport_protocol;
+	u8 qos_min_slots;
+	u16 qos_max_latency;
+};
+
+/**
  * enum cfg80211_nan_conf_changes - indicates changed fields in NAN
  * configuration
  *
@@ -5435,6 +5489,12 @@ struct mgmt_frame_regs {
  *	status notification, including on failure or timeout. If the device cannot
  *	meet the QoS requirements in @params, it reports setup failure with the
  *	Wi-Fi Aware reason QoS_UNACCEPTABLE.
+ * @nan_ndp_respond: Respond to an incoming NDP request as the responder.
+ *	Only valid if the driver has set %WIPHY_NAN_FLAGS_OFFLOAD_NDP. Returning
+ *	success acknowledges the response command only; setup outcome is reported
+ *	asynchronously after the handshake. If the accepted response's QoS
+ *	requirements cannot be met, the driver reports setup failure with the
+ *	Wi-Fi Aware reason QoS_UNACCEPTABLE.
  *
  * @set_multicast_to_unicast: configure multicast to unicast conversion for BSS
  *
@@ -5853,6 +5913,9 @@ struct cfg80211_ops {
 	int	(*nan_ndp_initiate)(struct wiphy *wiphy,
 				    struct wireless_dev *wdev,
 				    struct cfg80211_nan_ndp_initiate *params);
+	int	(*nan_ndp_respond)(struct wiphy *wiphy,
+				   struct wireless_dev *wdev,
+				   struct cfg80211_nan_ndp_respond *params);
 	int	(*set_multicast_to_unicast)(struct wiphy *wiphy,
 					    struct net_device *dev,
 					    const bool enabled);
