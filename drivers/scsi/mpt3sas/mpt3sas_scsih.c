@@ -6783,7 +6783,7 @@ _scsih_sas_port_refresh(struct MPT3SAS_ADAPTER *ioc)
 
 	port_count = _scsih_get_port_table_after_reset(ioc, port_table);
 	if (!port_count)
-		return;
+		goto out;
 
 	drsprintk(ioc, ioc_info(ioc, "New Port table\n"));
 	for (j = 0; j < port_count; j++)
@@ -6846,6 +6846,8 @@ _scsih_sas_port_refresh(struct MPT3SAS_ADAPTER *ioc)
 	}
 
 	port_table_entry = NULL;
+out:
+	kfree(port_table);
 }
 
 /**
