@@ -27,6 +27,15 @@ properties:
       with remote processor. APU primarily communicates with the RPU for
       accessing the DDRMC address space and getting error notification.
 
+  amd,num-ctrl:
+    description:
+      Number of DDR memory controller (DDRMC) instances enabled in the
+      design.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 8
+    default: 8
+
 required:
   - compatible
   - amd,rproc
