@@ -1483,13 +1483,29 @@ void mwifiex_setup_auto_tdls_timer(struct mwifiex_private *priv)
 
 void mwifiex_clean_auto_tdls(struct mwifiex_private *priv)
 {
-	if (ISSUPP_TDLS_ENABLED(priv->adapter->fw_cap_info) &&
-	    priv->adapter->auto_tdls &&
-	    priv->bss_type == MWIFIEX_BSS_TYPE_STA) {
+	/*
+	 * The timer itself records whether this interface set it up: the
+	 * feature flags and bss_type are re-read on every call and can have
+	 * changed since the association that armed the timer.
+	 */
+	if (priv->auto_tdls_timer_active) {
 		priv->auto_tdls_timer_active = false;
-		timer_delete(&priv->auto_tdls_timer);
-		mwifiex_flush_auto_tdls_list(priv);
+
+		/*
+		 * timer_delete() does not wait for a callback that is
+		 * already running, and that callback rearms the timer when
+		 * it finishes; timer_shutdown_sync() waits for it and
+		 * prevents the rearm.
+		 */
+		timer_shutdown_sync(&priv->auto_tdls_timer);
 	}
+
+	/*
+	 * The peer list does not depend on the timer: entries are added
+	 * whenever adapter->auto_tdls is set, so it has to be flushed even
+	 * when this interface never armed the timer.
+	 */
+	mwifiex_flush_auto_tdls_list(priv);
 }
 
 static int mwifiex_config_tdls(struct mwifiex_private *priv, u8 enable)
