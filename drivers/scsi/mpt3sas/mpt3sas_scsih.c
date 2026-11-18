@@ -12499,6 +12499,10 @@ _scsih_nvme_shutdown(struct MPT3SAS_ADAPTER *ioc)
 	Mpi26IoUnitControlReply_t *mpi_reply;
 	u16 smid;
 
+	/* controller registers unmapped, can't post requests */
+	if (!ioc->chip)
+		return;
+
 	/* are there any NVMe devices ? */
 	if (list_empty(&ioc->pcie_device_list))
 		return;
@@ -12566,6 +12570,10 @@ _scsih_ir_shutdown(struct MPT3SAS_ADAPTER *ioc)
 	Mpi2RaidActionRequest_t *mpi_request;
 	Mpi2RaidActionReply_t *mpi_reply;
 	u16 smid;
+
+	/* controller registers unmapped, can't post requests */
+	if (!ioc->chip)
+		return;
 
 	/* is IR firmware build loaded ? */
 	if (!ioc->ir_firmware)

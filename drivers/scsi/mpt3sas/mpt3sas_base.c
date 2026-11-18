@@ -1645,6 +1645,8 @@ mpt3sas_base_mask_interrupts(struct MPT3SAS_ADAPTER *ioc)
 	u32 him_register;
 
 	ioc->mask_interrupts = 1;
+	if (!ioc->chip)
+		return;
 	him_register = ioc->base_readl(&ioc->chip->HostInterruptMask);
 	him_register |= MPI2_HIM_DIM + MPI2_HIM_RIM + MPI2_HIM_RESET_IRQ_MASK;
 	writel(him_register, &ioc->chip->HostInterruptMask);
@@ -1662,6 +1664,8 @@ mpt3sas_base_unmask_interrupts(struct MPT3SAS_ADAPTER *ioc)
 {
 	u32 him_register;
 
+	if (!ioc->chip)
+		return;
 	him_register = ioc->base_readl(&ioc->chip->HostInterruptMask);
 	him_register &= ~MPI2_HIM_RIM;
 	writel(him_register, &ioc->chip->HostInterruptMask);
@@ -3579,6 +3583,7 @@ mpt3sas_base_unmap_resources(struct MPT3SAS_ADAPTER *ioc)
 
 	if (ioc->chip_phys) {
 		iounmap(ioc->chip);
+		ioc->chip = NULL;
 		ioc->chip_phys = 0;
 	}
 
@@ -3682,9 +3687,11 @@ mpt3sas_base_map_resources(struct MPT3SAS_ADAPTER *ioc)
 		} else if (pci_resource_flags(pdev, i) & IORESOURCE_MEM) {
 			if (memap_sz)
 				continue;
+			memap_sz = pci_resource_len(pdev, i);
+			if (!memap_sz)
+				continue;
 			ioc->chip_phys = pci_resource_start(pdev, i);
 			chip_phys = ioc->chip_phys;
-			memap_sz = pci_resource_len(pdev, i);
 			ioc->chip = ioremap(ioc->chip_phys, memap_sz);
 		}
 	}
@@ -6740,6 +6747,15 @@ mpt3sas_base_get_iocstate(struct MPT3SAS_ADAPTER *ioc, int cooked)
 {
 	u32 s, sc;
 
+	/*
+	 * Registers are unmapped (e.g. after PCI error recovery/suspend).
+	 * Return a state value that matches no real IOC state, so callers
+	 * neither treat the IOC as FAULT (and try a register-based diag
+	 * reset) nor as READY/OPERATIONAL.
+	 */
+	if (!ioc->chip)
+		return MPI2_IOC_STATE_MASK;
+
 	s = ioc->base_readl_ext_retry(&ioc->chip->Doorbell);
 	sc = s & MPI2_IOC_STATE_MASK;
 	return cooked ? sc : s;
@@ -8137,7 +8153,7 @@ mpt3sas_base_make_ioc_ready(struct MPT3SAS_ADAPTER *ioc, enum reset_type type)
 
 	dinitprintk(ioc, ioc_info(ioc, "%s\n", __func__));
 
-	if (ioc->pci_error_recovery)
+	if (ioc->pci_error_recovery || !ioc->chip)
 		return 0;
 
 	ioc_state = mpt3sas_base_get_iocstate(ioc, 0);
@@ -8967,6 +8983,13 @@ mpt3sas_base_hard_reset_handler(struct MPT3SAS_ADAPTER *ioc,
 	if (ioc->pci_error_recovery) {
 		ioc_err(ioc, "%s: pci error recovery reset\n", __func__);
 		r = 0;
+		goto out_unlocked;
+	}
+
+	if (!ioc->chip) {
+		ioc_err(ioc, "%s: controller registers are not mapped\n",
+			__func__);
+		r = -ENODEV;
 		goto out_unlocked;
 	}
 

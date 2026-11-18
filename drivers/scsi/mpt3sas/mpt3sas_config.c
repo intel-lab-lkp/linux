@@ -304,6 +304,10 @@ _config_request(struct MPT3SAS_ADAPTER *ioc, Mpi2ConfigRequest_t
 	struct config_request mem;
 	u32 ioc_status = UINT_MAX;
 
+	/* registers are unmapped (e.g. after PCI error recovery/suspend) */
+	if (!ioc->chip)
+		return -ENODEV;
+
 	mutex_lock(&ioc->config_cmds.mutex);
 	if (ioc->config_cmds.status != MPT3_CMD_NOT_USED) {
 		ioc_err(ioc, "%s: config_cmd in use\n", __func__);
