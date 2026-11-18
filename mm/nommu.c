@@ -1373,8 +1373,10 @@ static int split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 		goto err_vmi_preallocate;
 	}
 
-	if (new->vm_ops && new->vm_ops->open)
-		new->vm_ops->open(new);
+	if (vma_open(new)) {
+		vma_iter_free(vmi);
+		goto err_vmi_preallocate;
+	}
 
 	down_write(&nommu_region_sem);
 	delete_nommu_region(vma->vm_region);
