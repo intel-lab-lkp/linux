@@ -184,6 +184,32 @@ Description:	The "timeouts" property shows the 4 vendor-specific values
 		"[adjusted]" if any value differs from what the chip
 		reported, and "[original]" otherwise.
 
+What:		/sys/class/tpm/tpmX/durations
+Date:		November 2026
+KernelVersion:	7.5
+Contact:	linux-integrity@vger.kernel.org
+Description:	The "durations" property, in the same format as
+		/sys/class/tpm/tpmX/device/durations. On a TPM 1.x chip,
+		device/durations is a compatibility link to this file. A
+		TPM 2.0 chip has only this path. TPM 2.0 has no command
+		that returns these values, so for a TPM 2.0 chip
+		"[adjusted]" is displayed when the tpm.limits= parameter
+		or the driver set one of the values, or the bounds check
+		changed one.
+
+What:		/sys/class/tpm/tpmX/timeouts
+Date:		November 2026
+KernelVersion:	7.5
+Contact:	linux-integrity@vger.kernel.org
+Description:	The "timeouts" property, in the same format as
+		/sys/class/tpm/tpmX/device/timeouts. On a TPM 1.x chip,
+		device/timeouts is a compatibility link to this file. A
+		TPM 2.0 chip has only this path. TPM 2.0 has no command
+		that returns these values, so for a TPM 2.0 chip
+		"[adjusted]" is displayed when the tpm.limits= parameter
+		or the driver set one of the values, or the bounds check
+		changed one.
+
 What:		/sys/class/tpm/tpmX/tpm_version_major
 Date:		October 2019
 KernelVersion:	5.5
