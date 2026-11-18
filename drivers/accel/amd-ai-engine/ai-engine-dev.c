@@ -8,14 +8,18 @@
 #include <linux/amd-ai-engine.h>
 #include <linux/clk.h>
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 
 #include "ai-engine-internal.h"
+
+#define AIE_DMA_BIT_MASK 48
 
 /**
  * aie_partition_request() - Request an AI engine partition
@@ -115,8 +119,15 @@ static int amd_ai_engine_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	/* setup device layout configuration */
+	/* setup dma */
 	adev->dev = &pdev->dev;
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(AIE_DMA_BIT_MASK));
+	if (ret) {
+		dev_err(adev->dev, "Failed to set dma mask\n");
+		return ret;
+	}
+
+	/* setup device layout configuration */
 	adev->range.start.col = 0;
 	adev->range.size.col = match->num_columns;
 	adev->range.start.row = 0;

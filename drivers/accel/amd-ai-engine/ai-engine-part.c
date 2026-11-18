@@ -21,6 +21,7 @@ void aie_part_release(struct aie_partition *apart)
 	struct aie_device *adev = apart->adev;
 
 	list_del(&apart->node);
+	aie_part_pm_ops_destroy(apart);
 	aie_resource_put_region(&adev->cols_res,
 				apart->range.start.col -
 				adev->range.start.col,
@@ -47,6 +48,7 @@ struct aie_partition *aie_part_create(struct aie_device *adev,
 {
 	struct aie_partition *apart;
 	struct device *dev;
+	int ret;
 
 	apart = devm_kzalloc(adev->dev, sizeof(*apart), GFP_KERNEL);
 	if (!apart)
@@ -67,11 +69,22 @@ struct aie_partition *aie_part_create(struct aie_device *adev,
 	dev_set_drvdata(dev, apart);
 	dev->release = aie_part_release_device;
 
-	if (device_register(&apart->dev)) {
+	ret = device_register(&apart->dev);
+	if (ret) {
 		dev_err(adev->dev, "failed to register partition device\n");
 		put_device(dev);
-		return ERR_PTR(-ENODEV);
+		return ERR_PTR(ret);
+	}
+
+	ret = aie_part_pm_ops_create(apart);
+	if (ret) {
+		dev_err(&apart->dev, "failed to create pm ops buffer\n");
+		goto err;
 	}
 
 	return apart;
+
+err:
+	device_unregister(&apart->dev);
+	return ERR_PTR(ret);
 }

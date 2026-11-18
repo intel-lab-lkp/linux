@@ -75,6 +75,166 @@ struct aie_tile_attr {
 };
 
 /**
+ * struct aie_op_start_num_col - start/number of columns op
+ * @type: operation type
+ * @len: operation struct length
+ * @start_col: start column
+ * @num_col: number of columns
+ */
+struct aie_op_start_num_col {
+	u16 type;
+	u16 len;
+	u16 start_col;
+	u16 num_col;
+} __aligned(4);
+
+/**
+ * struct aie_op_l2_ctrl_irq - l2 control irq ops
+ * @type: operation type.
+ * @len: length of the op
+ * @irq: irq value to be written to l2
+ */
+struct  aie_op_l2_ctrl_irq {
+	u16 type;
+	u16 len;
+	u16 irq;
+} __aligned(4);
+
+/**
+ * struct aie_op_type_len - op that just needs type
+ * @type: operation type
+ * @len: length of the op
+ */
+struct aie_op_type_len {
+	u16 type;
+	u16 len;
+} __aligned(4);
+
+/**
+ * struct aie_op_hw_err - hardware error op
+ * @type: operation type
+ * @len: length of the op
+ * @val: value of hardware interrupt mask or irq number
+ */
+struct aie_op_hw_err {
+	u16 type;
+	u16 len;
+	u16 val;
+} __aligned(4);
+
+/**
+ * struct aie_op_uc_zeroisation - zeroize uc memory op
+ * @type: operation type
+ * @len: length of the op
+ * @flag: flag contains the following data:
+ *	  bit(2) - zeroize uc data memory
+ *	  bit(1) - zeroize uc private data memory
+ *	  bit(0) - zeroize uc program memory
+ */
+struct aie_op_uc_zeroisation {
+	u16 type;
+	u16 len;
+	u16 flag;
+} __aligned(4);
+
+/**
+ * struct aie_op_handshake - set handshake region op
+ * @type: operation type
+ * @len: length of the op
+ * @offset: handshake region offset
+ * @high_addr: high part of physical address of buffer with handshake data
+ * @low_addr: low part of physical address of buffer with handshake data
+ */
+struct aie_op_handshake {
+	u16 type;
+	u16 len;
+	u32 offset;
+	u32 high_addr;
+	u32 low_addr;
+} __aligned(4);
+
+/**
+ * struct aie_op_nmu_switch - nmu switch ops
+ * @type: operation type
+ * @len: length of the op
+ * @c0_route: where to route nmu data in col 0
+ * @c1_route: where to route nmu data in col 1
+ */
+struct aie_op_nmu_switch {
+	u16 type;
+	u16 len;
+	u16 c0_route;
+	u16 c1_route;
+} __aligned(4);
+
+/**
+ * struct aie_op_aximm_isolation - set axi isolation ops
+ * @type: operation type
+ * @len: length of the op
+ * @traffic: value to write to axi isolation register
+ */
+struct aie_op_aximm_isolation {
+	u16 type;
+	u16 len;
+	u16 traffic;
+} __aligned(4);
+
+/**
+ * struct aie_op_ecc_scrub_period - set ecc scrub period op
+ * @type: operation type
+ * @len: length of the op
+ * @scrub_period: ECC scrub period
+ */
+struct aie_op_ecc_scrub_period {
+	u16 type;
+	u16 len;
+	u16 scrub_period;
+} __aligned(4);
+
+/**
+ * struct aie_op_tlast - tlast errors op
+ * @type: operation type
+ * @len: length of the op
+ * @state: state of the op
+ */
+struct aie_op_tlast {
+	u16 type;
+	u16 len;
+	u16 state;
+} __aligned(4);
+
+/**
+ * struct aie_pm_ops - AI engine pm calls struct.
+ * @pkt_va: pm ops data virtual address.
+ * @pkt_dma: pm ops data dma address.
+ * @size: size of pkt_va.
+ * @offset: offset within pkt_va;
+ * @op_range: pointer to pkt_va for latest range. All op headers added at offset
+ *	      will be for this range.
+ */
+struct aie_pm_ops {
+	void *pkt_va;
+	dma_addr_t pkt_dma;
+	size_t size;
+	size_t offset;
+	struct aie_op_start_num_col *op_range;
+};
+
+/**
+ * struct aie_op_handshake_addr - AI engine handshake region
+ * @hs_va: virtual address of handshake buffer
+ * @size: size of buffer.
+ * @offset: offset into buffer;
+ * @hs_dma: dma address of handshake buffer
+ */
+struct aie_op_handshake_addr {
+	void *hs_va;
+	size_t size;
+	size_t offset;
+	dma_addr_t hs_dma;
+};
+
+/**
  * struct aie_device - AI engine device structure
  * @partitions: list of partitions
  * @dev: device pointer for the AI engine device
@@ -116,6 +276,7 @@ struct aie_device {
  * @adev: pointer to AI device instance
  * @range: range of partition
  * @mlock: protection for AI engine partition operations
+ * @pm_ops: pm ops pkt and metadata for pm firmware calls
  */
 struct aie_partition {
 	struct list_head node;
@@ -123,6 +284,7 @@ struct aie_partition {
 	struct aie_device *adev;
 	struct aie_range range;
 	struct mutex mlock;
+	struct aie_pm_ops pm_ops;
 };
 
 /**
@@ -156,5 +318,9 @@ int aie_resource_check_region(struct aie_resource *res, u32 start,
 int aie_resource_get_region(struct aie_resource *res, u32 start,
 			    u32 count);
 void aie_resource_put_region(struct aie_resource *res, int start, u32 count);
-
+int aie_part_pm_ops_create(struct aie_partition *apart);
+void aie_part_pm_ops_destroy(struct aie_partition *apart);
+int aie_part_pm_ops_flush(struct aie_partition *apart);
+int aie_part_pm_ops(struct aie_partition *apart, void *data, u32 type,
+		    struct aie_range range, bool flush);
 #endif /* AIE_INTERNAL_H */
