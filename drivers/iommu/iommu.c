@@ -225,10 +225,8 @@ static const char *iommu_domain_type_str(unsigned int t)
 	}
 }
 
-static int __init iommu_subsys_init(void)
+static void __init iommu_init_def_domain_type(void)
 {
-	struct notifier_block *nb;
-
 	if (!(iommu_cmd_line & IOMMU_CMD_LINE_DMA_API)) {
 		if (IS_ENABLED(CONFIG_IOMMU_DEFAULT_PASSTHROUGH))
 			iommu_set_default_passthrough(false);
@@ -254,6 +252,11 @@ static int __init iommu_subsys_init(void)
 			iommu_dma_strict ? "strict" : "lazy",
 			(iommu_cmd_line & IOMMU_CMD_LINE_STRICT) ?
 				" (set via kernel command line)" : "");
+}
+
+static int __init iommu_subsys_init(void)
+{
+	struct notifier_block *nb;
 
 	nb = kzalloc_objs(*nb, ARRAY_SIZE(iommu_buses));
 	if (!nb)
@@ -2951,6 +2954,8 @@ EXPORT_SYMBOL_GPL(report_iommu_fault);
 
 static int __init iommu_init(void)
 {
+	iommu_init_def_domain_type();
+
 	iommu_group_kset = kset_create_and_add("iommu_groups",
 					       NULL, kernel_kobj);
 	BUG_ON(!iommu_group_kset);
