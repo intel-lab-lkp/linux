@@ -130,7 +130,7 @@ struct mutex *hugetlb_fault_mutex_table __ro_after_init;
 static int hugetlb_acct_memory(struct hstate *h, long delta);
 static unsigned int allowed_mems_nr(struct hstate *h);
 static void hugetlb_vma_lock_free(struct vm_area_struct *vma);
-static void hugetlb_vma_lock_alloc(struct vm_area_struct *vma);
+static int hugetlb_vma_lock_alloc(struct vm_area_struct *vma);
 static void __hugetlb_vma_unlock_write_free(struct vm_area_struct *vma);
 static int __huge_pmd_unshare(struct mmu_gather *tlb,
 		struct vm_area_struct *vma, unsigned long addr, pte_t *ptep,
@@ -440,38 +440,27 @@ static void hugetlb_vma_lock_free(struct vm_area_struct *vma)
 	}
 }
 
-static void hugetlb_vma_lock_alloc(struct vm_area_struct *vma)
+static int hugetlb_vma_lock_alloc(struct vm_area_struct *vma)
 {
 	struct hugetlb_vma_lock *vma_lock;
 
 	/* Only establish in (flags) sharable vmas */
 	if (!vma || !(vma->vm_flags & VM_MAYSHARE))
-		return;
+		return 0;
 
 	/* Should never get here with non-NULL vm_private_data */
 	if (vma->vm_private_data)
-		return;
+		return 0;
 
 	vma_lock = kmalloc_obj(*vma_lock);
-	if (!vma_lock) {
-		/*
-		 * If we can not allocate structure, then vma can not
-		 * participate in pmd sharing.  This is only a possible
-		 * performance enhancement and memory saving issue.
-		 * However, the lock is also used to synchronize page
-		 * faults with truncation.  If the lock is not present,
-		 * unlikely races could leave pages in a file past i_size
-		 * until the file is removed.  Warn in the unlikely case of
-		 * allocation failure.
-		 */
-		pr_warn_once("unable to allocate vma specific lock\n");
-		return;
-	}
+	if (!vma_lock)
+		return -ENOMEM;
 
 	kref_init(&vma_lock->refs);
 	init_rwsem(&vma_lock->rw_sema);
 	vma_lock->vma = vma;
 	vma->vm_private_data = vma_lock;
+	return 0;
 }
 
 /* Helper that removes a struct file_region from the resv_map cache and returns
@@ -4784,12 +4773,11 @@ static int hugetlb_vm_op_open(struct vm_area_struct *vma)
 		if (vma_lock) {
 			if (vma_lock->vma != vma) {
 				vma->vm_private_data = NULL;
-				hugetlb_vma_lock_alloc(vma);
-			} else {
-				pr_warn("vma_lock already exists in %s.\n", __func__);
+				return hugetlb_vma_lock_alloc(vma);
 			}
+			pr_warn("vma_lock already exists in %s.\n", __func__);
 		} else {
-			hugetlb_vma_lock_alloc(vma);
+			return hugetlb_vma_lock_alloc(vma);
 		}
 	}
 
@@ -6821,7 +6809,9 @@ long hugetlb_reserve_pages(struct inode *inode,
 	 * vma specific semaphore used for pmd sharing and fault/truncation
 	 * synchronization
 	 */
-	hugetlb_vma_lock_alloc(vma);
+	err = hugetlb_vma_lock_alloc(vma);
+	if (err)
+		return err;
 
 	/*
 	 * Only apply hugepage reservation if asked. At fault time, an
