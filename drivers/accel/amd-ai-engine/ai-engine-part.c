@@ -26,6 +26,8 @@ void aie_part_release(struct aie_partition *apart)
 				apart->range.start.col -
 				adev->range.start.col,
 				apart->range.size.col);
+	aie_resource_uninitialize(&apart->cores_clk_state);
+	aie_resource_uninitialize(&apart->tiles_inuse);
 	device_unregister(&apart->dev);
 }
 
@@ -79,6 +81,22 @@ struct aie_partition *aie_part_create(struct aie_device *adev,
 	ret = aie_part_pm_ops_create(apart);
 	if (ret) {
 		dev_err(&apart->dev, "failed to create pm ops buffer\n");
+		goto err;
+	}
+
+	ret = aie_part_init_clk_state(apart);
+	if (ret) {
+		dev_err(&apart->dev, "failed to initialize clock state\n");
+		aie_part_pm_ops_destroy(apart);
+		goto err;
+	}
+
+	ret = aie_part_scan_clk_state(apart);
+	if (ret) {
+		dev_err(&apart->dev, "failed to scan clock state.");
+		aie_part_pm_ops_destroy(apart);
+		aie_resource_uninitialize(&apart->cores_clk_state);
+		aie_resource_uninitialize(&apart->tiles_inuse);
 		goto err;
 	}
 

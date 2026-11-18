@@ -96,5 +96,4 @@ struct aie_op_handshake_data {
 
 struct device *aie_partition_request(struct device *dev, struct aie_partition_req *req);
 void aie_partition_release(struct device *dev);
-
 #endif
