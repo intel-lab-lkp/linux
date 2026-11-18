@@ -825,20 +825,20 @@ static int cxd2880_set_ber_per_period_t2(struct dvb_frontend *fe)
 
 	ret = cxd2880_tnrdmd_dvbt2_mon_l1_pre(&priv->tnrdmd, &l1pre);
 	if (ret) {
-		pr_info("l1 pre error\n");
+		pr_debug("l1 pre error\n");
 		goto error_ber_setting;
 	}
 
 	ret = cxd2880_tnrdmd_dvbt2_mon_active_plp(&priv->tnrdmd,
 						  CXD2880_DVBT2_PLP_DATA, &plp);
 	if (ret) {
-		pr_info("plp info error\n");
+		pr_debug("plp info error\n");
 		goto error_ber_setting;
 	}
 
 	ret = cxd2880_tnrdmd_dvbt2_mon_l1_post(&priv->tnrdmd, &l1post);
 	if (ret) {
-		pr_info("l1 post error\n");
+		pr_debug("l1 post error\n");
 		goto error_ber_setting;
 	}
 
@@ -906,7 +906,7 @@ static int cxd2880_set_ber_per_period_t2(struct dvb_frontend *fe)
 						CXD2880_DVBT2_PLP_DATA,
 						&bbheader);
 	if (ret) {
-		pr_info("bb header error\n");
+		pr_debug("bb header error\n");
 		goto error_ucblock_setting;
 	}
 
@@ -925,7 +925,7 @@ static int cxd2880_set_ber_per_period_t2(struct dvb_frontend *fe)
 			(pre_ber_rate * kbch_tbl[plp.fec][plp.plp_cr] + 748) /
 			1496;
 	} else {
-		pr_info("plp mode is not Normal or HEM\n");
+		pr_debug("plp mode is not Normal or HEM\n");
 		goto error_ucblock_setting;
 	}
 
@@ -1087,8 +1087,8 @@ static int cxd2880_set_frontend(struct dvb_frontend *fe)
 
 	priv->s = 0;
 
-	pr_info("sys:%d freq:%d bw:%d\n",
-		c->delivery_system, c->frequency, bw);
+	pr_debug("sys:%d freq:%d bw:%d\n",
+		 c->delivery_system, c->frequency, bw);
 	mutex_lock(priv->spi_mutex);
 	if (c->delivery_system == SYS_DVBT) {
 		priv->tnrdmd.sys = CXD2880_DTV_SYS_DVBT;
@@ -1112,7 +1112,7 @@ static int cxd2880_set_frontend(struct dvb_frontend *fe)
 	}
 	mutex_unlock(priv->spi_mutex);
 
-	pr_info("tune result %d\n", ret);
+	pr_debug("tune result %d\n", ret);
 
 	return ret;
 }
