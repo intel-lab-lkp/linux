@@ -1120,6 +1120,50 @@ static int cacheinfo_cpu_pre_down(unsigned int cpu)
 	return 0;
 }
 
+void cacheinfo_teardown(void)
+{
+	unsigned int cpu;
+
+	lockdep_assert_cpus_held();
+
+	/*
+	 * Remove sysfs entries and detach online CPUs from the
+	 * cache-sharing maps before releasing cache leaves that may
+	 * reference firmware nodes.
+	 */
+	for_each_online_cpu(cpu)
+		cacheinfo_cpu_pre_down(cpu);
+
+	for_each_possible_cpu(cpu) {
+		struct cpu_cacheinfo *ci = ci_cacheinfo(cpu);
+
+		kfree(ci->info_list);
+		ci->info_list = NULL;
+		ci->num_levels = 0;
+		ci->num_leaves = 0;
+		ci->per_cpu_data_slice_size = 0;
+		ci->cpu_map_populated = false;
+		ci->early_ci_levels = false;
+	}
+}
+
+int cacheinfo_rebuild(void)
+{
+	unsigned int cpu;
+	int first_err = 0;
+	int ret;
+
+	lockdep_assert_cpus_held();
+
+	for_each_online_cpu(cpu) {
+		ret = cacheinfo_cpu_online(cpu);
+		if (ret && !first_err)
+			first_err = ret;
+	}
+
+	return first_err;
+}
+
 static int __init cacheinfo_sysfs_init(void)
 {
 	return cpuhp_setup_state(CPUHP_AP_BASE_CACHEINFO_ONLINE,
