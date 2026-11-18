@@ -4628,6 +4628,7 @@ mpt3sas_ctl_release(struct MPT3SAS_ADAPTER *ioc)
 	}
 
 	kfree(ioc->event_log);
+	ioc->event_log = NULL;
 }
 
 /**
