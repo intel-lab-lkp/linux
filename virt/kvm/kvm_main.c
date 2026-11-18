@@ -126,7 +126,7 @@ static DEFINE_PER_CPU(struct kvm_vcpu *, kvm_running_vcpu);
 
 static struct dentry *kvm_debugfs_dir;
 
-static const struct file_operations stat_fops_per_vm;
+static struct file_operations stat_fops_per_vm;
 
 static long kvm_vcpu_ioctl(struct file *file, unsigned int ioctl,
 			   unsigned long arg);
@@ -1100,6 +1100,10 @@ void __weak kvm_arch_pre_destroy_vm(struct kvm *kvm)
  * a per-arch destroy interface is not needed.
  */
 void __weak kvm_arch_create_vm_debugfs(struct kvm *kvm)
+{
+}
+
+void __weak kvm_arch_init_debugfs(struct module *module)
 {
 }
 
@@ -4395,7 +4399,7 @@ static int kvm_vcpu_stats_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static const struct file_operations kvm_vcpu_stats_fops = {
+static struct file_operations kvm_vcpu_stats_fops = {
 	.owner = THIS_MODULE,
 	.read = kvm_vcpu_stats_read,
 	.release = kvm_vcpu_stats_release,
@@ -5218,7 +5222,7 @@ static int kvm_vm_stats_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static const struct file_operations kvm_vm_stats_fops = {
+static struct file_operations kvm_vm_stats_fops = {
 	.owner = THIS_MODULE,
 	.read = kvm_vm_stats_read,
 	.release = kvm_vm_stats_release,
@@ -6322,7 +6326,7 @@ static int kvm_stat_data_open(struct inode *inode, struct file *file)
 				kvm_stat_data_clear, "%llu\n");
 }
 
-static const struct file_operations stat_fops_per_vm = {
+static struct file_operations stat_fops_per_vm = {
 	.owner = THIS_MODULE,
 	.open = kvm_stat_data_open,
 	.release = kvm_debugfs_release,
@@ -6633,6 +6637,10 @@ int kvm_init(unsigned vcpu_size, unsigned vcpu_align, struct module *module)
 	kvm_vm_fops.owner = module;
 	kvm_vcpu_fops.owner = module;
 	kvm_device_fops.owner = module;
+	kvm_arch_init_debugfs(module);
+	kvm_vm_stats_fops.owner = module;
+	kvm_vcpu_stats_fops.owner = module;
+	stat_fops_per_vm.owner = module;
 
 	kvm_preempt_ops.sched_in = kvm_sched_in;
 	kvm_preempt_ops.sched_out = kvm_sched_out;
