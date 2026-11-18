@@ -1116,6 +1116,8 @@ complete_xfer:
 		} else if (xfer->cs_change) {
 			tegra_spi_transfer_end(spi);
 			spi_transfer_delay_exec(xfer);
+			/* CS was deasserted, assert it for the next transfer */
+			is_first_msg = true;
 		}
 
 	}
