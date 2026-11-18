@@ -806,6 +806,9 @@ static int ntfs_read_locked_inode(struct inode *vi)
 	m = map_mft_record(ni);
 	if (IS_ERR(m)) {
 		err = PTR_ERR(m);
+		/* MFT and runlist validation already reported corruption. */
+		if (err == -EFSCORRUPTED)
+			vol_err = false;
 		goto err_out;
 	}
 
