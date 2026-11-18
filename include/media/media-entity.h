@@ -325,6 +325,10 @@ enum media_entity_type {
  * @flags:	Entity flags, as defined in
  *		:ref:`include/uapi/linux/media.h <media_header>`
  *		(seek for ``MEDIA_ENT_FL_*``)
+ * @status:	Entity connection status, as defined in
+ *		:ref:`include/uapi/linux/media.h <media_header>`
+ *		(seek for ``MEDIA_ENT_STATUS_*``).
+ *		Access with media_entity_set_status()
  * @num_pads:	Number of sink and source pads.
  * @num_links:	Total number of links, forward and back, enabled and disabled.
  * @num_backlinks: Number of backlinks
@@ -352,6 +356,7 @@ struct media_entity {
 	enum media_entity_type obj_type;
 	u32 function;
 	unsigned long flags;
+	u32 status;
 
 	u16 num_pads;
 	u16 num_links;
@@ -1021,6 +1026,21 @@ static inline bool media_entity_is_streaming(const struct media_entity *entity)
 
 	return false;
 }
+
+void __media_entity_set_status(struct media_entity *entity, u32 status);
+
+/**
+ * media_entity_set_status - Set the connection status of an entity
+ * @entity: The entity
+ * @status: The new status (%MEDIA_ENT_STATUS_CONNECTED or
+ *	                    %MEDIA_ENT_STATUS_DISCONNECTED)
+ *
+ * Update the entity's connection status.
+ *
+ * The entity must be registered with a media device. To set the initial
+ * status before registration, assign entity->status directly.
+ */
+void media_entity_set_status(struct media_entity *entity, u32 status);
 
 /**
  * media_entity_pipeline - Get the media pipeline an entity is part of

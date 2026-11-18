@@ -307,6 +307,7 @@ static long media_device_get_topology(struct media_device *mdev,
 		kentity.id = entity->graph_obj.id;
 		kentity.function = entity->function;
 		kentity.flags = entity->flags;
+		kentity.status = entity->status;
 		strscpy(kentity.name, entity->name,
 			sizeof(kentity.name));
 

@@ -302,12 +302,16 @@ struct media_links_enum {
 #define MEDIA_V2_ENTITY_HAS_FLAGS(media_version) \
 	((media_version) >= ((4U << 16) | (19U << 8) | 0U))
 
+#define MEDIA_ENT_STATUS_CONNECTED		0
+#define MEDIA_ENT_STATUS_DISCONNECTED		1
+
 struct media_v2_entity {
 	__u32 id;
 	char name[64];
 	__u32 function;		/* Main function of the entity */
 	__u32 flags;
-	__u32 reserved[5];
+	__u32 status;
+	__u32 reserved[4];
 } __attribute__ ((packed));
 
 /* Should match the specific fields at media_intf_devnode */

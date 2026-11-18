@@ -1530,6 +1530,35 @@ struct media_pipeline *media_entity_pipeline(struct media_entity *entity)
 }
 EXPORT_SYMBOL_GPL(media_entity_pipeline);
 
+void __media_entity_set_status(struct media_entity *entity, u32 status)
+{
+	struct media_device *mdev = entity->graph_obj.mdev;
+
+	/* Do nothing if the entity is not registered. */
+	if (mdev == NULL)
+		return;
+
+	lockdep_assert_held(&mdev->graph_mutex);
+
+	if (entity->status != status)
+		entity->status = status;
+}
+EXPORT_SYMBOL_GPL(__media_entity_set_status);
+
+void media_entity_set_status(struct media_entity *entity, u32 status)
+{
+	struct media_device *mdev = entity->graph_obj.mdev;
+
+	/* Do nothing if the entity is not registered. */
+	if (mdev == NULL)
+		return;
+
+	mutex_lock(&mdev->graph_mutex);
+	__media_entity_set_status(entity, status);
+	mutex_unlock(&mdev->graph_mutex);
+}
+EXPORT_SYMBOL_GPL(media_entity_set_status);
+
 struct media_pipeline *media_pad_pipeline(struct media_pad *pad)
 {
 	return pad->pipe;
