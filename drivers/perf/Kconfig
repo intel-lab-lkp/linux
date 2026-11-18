@@ -105,6 +105,19 @@ config RISCV_PMU_SBI
 	  full perf feature support i.e. counter overflow, privilege mode
 	  filtering, counter configuration.
 
+config RISCV_PDIS_CSR
+	bool "Experimental RISC-V PDIS CSR-output perf PMU"
+	depends on RISCV_PMU_SBI && 64BIT && MMU && !RISCV_M_MODE && EXPERT
+	help
+	  Build an experimental per-CPU PDIS sampling PMU. This requires a
+	  matching test model and firmware with the temporary CSR encodings.
+	  Firmware must report Sspdis on CPUs authorized to use PDIS.
+	  The riscv_pdis_test=1 boot parameter explicitly authorizes probing.
+	  Task sampling, mixed privilege and KVM are not supported. Do not
+	  enable the boot parameter on existing production hardware.
+
+	  If unsure, say N.
+
 config STARFIVE_STARLINK_PMU
 	depends on ARCH_STARFIVE || COMPILE_TEST
 	depends on 64BIT

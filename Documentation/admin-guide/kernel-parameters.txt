@@ -6722,6 +6722,16 @@ Kernel parameters
 		fcfi	Disable user forward CFI ABI to userspace even if the
 			landing pad extension is available.
 
+	riscv_pdis_test= [RISCV,EARLY]
+			Format: <bool>
+			Authorize the experimental PDIS PMU to probe temporary
+			CSR encodings. Requires CONFIG_RISCV_PDIS_CSR,
+			CONFIG_KVM=n and matching test firmware. The private
+			test DT must mark each matching CPU with
+			riscv,pdis-test-model = "csr-v1".
+			Firmware must also advertise Sspdis on each usable CPU.
+			Default: disabled. Do not enable on production hardware.
+
 	ro		[KNL] Mount root device read-only on boot
 
 	rodata=		[KNL,EARLY]
