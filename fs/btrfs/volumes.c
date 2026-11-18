@@ -9020,9 +9020,8 @@ bool btrfs_pinned_by_swapfile(struct btrfs_fs_info *fs_info, void *ptr)
 	return node != NULL;
 }
 
-static int relocating_repair_kthread(void *data)
+static int relocate_repair_block_group(struct btrfs_block_group *cache)
 {
-	struct btrfs_block_group *cache = data;
 	struct btrfs_fs_info *fs_info = cache->fs_info;
 	u64 target;
 	int ret = 0;
@@ -9067,6 +9066,22 @@ out:
 	return ret;
 }
 
+static int relocating_repair_kthread(void *data)
+{
+	struct btrfs_block_group *cache = data;
+	struct btrfs_fs_info *fs_info = cache->fs_info;
+	int ret;
+
+	ret = relocate_repair_block_group(cache);
+	/*
+	 * Pairs with close_ctree(). Must be the last access to fs_info, the
+	 * unmount may free it as soon as the semaphore is released.
+	 */
+	up(&fs_info->zone_repair_sem);
+
+	return ret;
+}
+
 bool btrfs_repair_one_zone(struct btrfs_fs_info *fs_info, u64 logical)
 {
 	struct btrfs_block_group *cache;
@@ -9079,19 +9094,43 @@ bool btrfs_repair_one_zone(struct btrfs_fs_info *fs_info, u64 logical)
 	if (btrfs_test_opt(fs_info, DEGRADED))
 		return true;
 
+	/*
+	 * Don't start one during mount either: most error paths of
+	 * open_ctree() free fs_info without waiting for the repair in
+	 * close_ctree().
+	 */
+	if (!test_bit(BTRFS_FS_OPEN, &fs_info->flags))
+		return true;
+
+	/*
+	 * One repair at a time, the kthread releases the semaphore when it
+	 * ends. close_ctree() takes it after setting BTRFS_FS_CLOSING_START,
+	 * so either it waits for the kthread or we see the flag here.
+	 */
+	if (down_trylock(&fs_info->zone_repair_sem))
+		return true;
+	if (btrfs_fs_closing(fs_info))
+		goto out_up;
+
 	cache = btrfs_lookup_block_group(fs_info, logical);
 	if (!cache)
-		return true;
+		goto out_up;
 
 	if (test_and_set_bit(BLOCK_GROUP_FLAG_RELOCATING_REPAIR, &cache->runtime_flags)) {
 		btrfs_put_block_group(cache);
-		return true;
+		goto out_up;
 	}
 
 	task = kthread_run(relocating_repair_kthread, cache, "btrfs-relocating-repair");
-	if (IS_ERR(task))
+	if (IS_ERR(task)) {
 		btrfs_put_block_group(cache);
+		goto out_up;
+	}
 
+	return true;
+
+out_up:
+	up(&fs_info->zone_repair_sem);
 	return true;
 }
 

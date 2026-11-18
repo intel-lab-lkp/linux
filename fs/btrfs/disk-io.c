@@ -2952,6 +2952,7 @@ void btrfs_init_fs_info(struct btrfs_fs_info *fs_info)
 	init_rwsem(&fs_info->cleanup_work_sem);
 	init_rwsem(&fs_info->subvol_sem);
 	sema_init(&fs_info->uuid_tree_rescan_sem, 1);
+	sema_init(&fs_info->zone_repair_sem, 1);
 
 	btrfs_init_dev_replace_locks(fs_info);
 	btrfs_init_qgroup(fs_info);
@@ -4390,6 +4391,13 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	 * trying to stop the async reclaim task.
 	 */
 	cancel_work_sync(&fs_info->reclaim_bgs_work);
+	/*
+	 * Same for a zoned repair relocating a block group. Wait for it, no new
+	 * one can start after this since BTRFS_FS_CLOSING_START is set, see
+	 * btrfs_repair_one_zone().
+	 */
+	down(&fs_info->zone_repair_sem);
+	up(&fs_info->zone_repair_sem);
 	/*
 	 * We don't want the cleaner to start new transactions, add more delayed
 	 * iputs, etc. while we're closing. We can't use kthread_stop() yet

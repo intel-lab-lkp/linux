@@ -862,6 +862,12 @@ struct btrfs_fs_info {
 
 	struct semaphore uuid_tree_rescan_sem;
 
+	/*
+	 * Held while a zoned repair kthread relocates a block group, see
+	 * btrfs_repair_one_zone(). close_ctree() waits for it.
+	 */
+	struct semaphore zone_repair_sem;
+
 	/* Used to reclaim the metadata space in the background. */
 	struct work_struct async_reclaim_work;
 	struct work_struct async_data_reclaim_work;
