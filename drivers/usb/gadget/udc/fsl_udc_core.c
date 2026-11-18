@@ -2537,6 +2537,7 @@ static void fsl_udc_remove(struct platform_device *pdev)
 	DECLARE_COMPLETION_ONSTACK(done);
 
 	udc_controller->done = &done;
+	get_device(&udc_controller->gadget.dev);
 	usb_del_gadget_udc(&udc_controller->gadget);
 
 	/* DR has been stopped in usb_gadget_unregister_driver() */
@@ -2554,6 +2555,7 @@ static void fsl_udc_remove(struct platform_device *pdev)
 		release_mem_region(res->start, resource_size(res));
 
 	/* free udc --wait for the release() finished */
+	put_device(&udc_controller->gadget.dev);
 	wait_for_completion(&done);
 
 	/*
