@@ -168,4 +168,16 @@ static inline int v4l2_fh_is_singular_file(struct file *filp)
 	return v4l2_fh_is_singular(filp->private_data);
 }
 
+/**
+ * media_evbase_fh_to_v4l2 - Return the struct v4l2_fh pointer from the
+ *			    media event fh
+ *
+ * @fh: pointer to &struct media_evbase_fh
+ */
+static inline struct v4l2_fh *
+media_evbase_fh_to_v4l2(struct media_evbase_fh *fh)
+{
+	return container_of(fh, struct v4l2_fh, ev_fh);
+}
+
 #endif /* V4L2_EVENT_H */

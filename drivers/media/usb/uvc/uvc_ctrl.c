@@ -2054,7 +2054,7 @@ static void uvc_ctrl_send_event(struct uvc_video_chain *chain,
 	struct uvc_control_mapping *mapping, s32 value, u32 changes)
 {
 	struct v4l2_fh *originator = handle ? &handle->vfh : NULL;
-	struct v4l2_subscribed_event *sev;
+	struct media_subscribed_evbase *mse;
 	struct v4l2_event ev;
 
 	if (list_empty(&mapping->ev_subs))
@@ -2062,11 +2062,15 @@ static void uvc_ctrl_send_event(struct uvc_video_chain *chain,
 
 	uvc_ctrl_fill_event(chain, &ev, ctrl, mapping, value, changes);
 
-	list_for_each_entry(sev, &mapping->ev_subs, node) {
-		if (sev->fh != originator ||
-		    (sev->flags & V4L2_EVENT_SUB_FL_ALLOW_FEEDBACK) ||
+	list_for_each_entry(mse, &mapping->ev_subs, node) {
+		struct v4l2_subscribed_event *sev =
+			to_v4l2_subscribed_event(mse);
+
+		if (media_evbase_fh_to_v4l2(mse->fh) != originator ||
+		    (sev->evspec.flags & V4L2_EVENT_SUB_FL_ALLOW_FEEDBACK) ||
 		    (changes & V4L2_EVENT_CTRL_CH_FLAGS))
-			v4l2_event_queue_fh(sev->fh, &ev);
+			v4l2_event_queue_fh(media_evbase_fh_to_v4l2(mse->fh),
+					    &ev);
 	}
 }
 
@@ -2295,7 +2299,8 @@ static void uvc_ctrl_send_events(struct uvc_fh *handle,
 
 static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 {
-	struct uvc_fh *handle = container_of(sev->fh, struct uvc_fh, vfh);
+	struct uvc_fh *handle = container_of(
+		media_evbase_fh_to_v4l2(sev->mse.fh), struct uvc_fh, vfh);
 	struct uvc_control_mapping *mapping;
 	struct uvc_control *ctrl;
 	int ret;
@@ -2304,18 +2309,18 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 	if (ret < 0)
 		return -ERESTARTSYS;
 
-	if (__uvc_query_v4l2_class(handle->chain, sev->id, 0) >= 0) {
+	if (__uvc_query_v4l2_class(handle->chain, sev->evspec.id, 0) >= 0) {
 		ret = 0;
 		goto done;
 	}
 
-	ctrl = uvc_find_control(handle->chain, sev->id, &mapping);
+	ctrl = uvc_find_control(handle->chain, sev->evspec.id, &mapping);
 	if (ctrl == NULL) {
 		ret = -EINVAL;
 		goto done;
 	}
 
-	if (sev->flags & V4L2_EVENT_SUB_FL_SEND_INITIAL) {
+	if (sev->evspec.flags & V4L2_EVENT_SUB_FL_SEND_INITIAL) {
 		struct v4l2_event ev;
 		u32 changes = V4L2_EVENT_CTRL_CH_FLAGS;
 		s32 val = 0;
@@ -2337,11 +2342,11 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 		 * Mark the queue as active, allowing this initial event to be
 		 * accepted.
 		 */
-		sev->elems = elems;
-		v4l2_event_queue_fh(sev->fh, &ev);
+		sev->mse.elems = elems;
+		v4l2_event_queue_fh(media_evbase_fh_to_v4l2(sev->mse.fh), &ev);
 	}
 
-	list_add_tail(&sev->node, &mapping->ev_subs);
+	list_add_tail(&sev->mse.node, &mapping->ev_subs);
 
 done:
 	mutex_unlock(&handle->chain->ctrl_mutex);
@@ -2350,12 +2355,13 @@ done:
 
 static void uvc_ctrl_del_event(struct v4l2_subscribed_event *sev)
 {
-	struct uvc_fh *handle = container_of(sev->fh, struct uvc_fh, vfh);
+	struct uvc_fh *handle = container_of(
+		media_evbase_fh_to_v4l2(sev->mse.fh), struct uvc_fh, vfh);
 
 	mutex_lock(&handle->chain->ctrl_mutex);
-	if (__uvc_query_v4l2_class(handle->chain, sev->id, 0) >= 0)
+	if (__uvc_query_v4l2_class(handle->chain, sev->evspec.id, 0) >= 0)
 		goto done;
-	list_del(&sev->node);
+	list_del(&sev->mse.node);
 done:
 	mutex_unlock(&handle->chain->ctrl_mutex);
 }

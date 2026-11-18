@@ -1277,29 +1277,33 @@ EXPORT_SYMBOL(v4l2_ctrl_subdev_log_status);
 static int v4l2_ctrl_add_event(struct v4l2_subscribed_event *sev,
 			       unsigned int elems)
 {
-	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(sev->fh->ctrl_handler, sev->id);
+	struct v4l2_fh *fh = media_evbase_fh_to_v4l2(sev->mse.fh);
+	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(fh->ctrl_handler,
+						sev->evspec.id);
 
 	if (!ctrl)
 		return -EINVAL;
 
 	v4l2_ctrl_lock(ctrl);
-	list_add_tail(&sev->node, &ctrl->ev_subs);
+	list_add_tail(&sev->mse.node, &ctrl->ev_subs);
 	if (ctrl->type != V4L2_CTRL_TYPE_CTRL_CLASS &&
-	    (sev->flags & V4L2_EVENT_SUB_FL_SEND_INITIAL))
-		send_initial_event(sev->fh, ctrl);
+	    (sev->evspec.flags & V4L2_EVENT_SUB_FL_SEND_INITIAL))
+		send_initial_event(media_evbase_fh_to_v4l2(sev->mse.fh), ctrl);
 	v4l2_ctrl_unlock(ctrl);
 	return 0;
 }
 
 static void v4l2_ctrl_del_event(struct v4l2_subscribed_event *sev)
 {
-	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(sev->fh->ctrl_handler, sev->id);
+	struct v4l2_fh *fh = media_evbase_fh_to_v4l2(sev->mse.fh);
+	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(fh->ctrl_handler,
+						sev->evspec.id);
 
 	if (!ctrl)
 		return;
 
 	v4l2_ctrl_lock(ctrl);
-	list_del(&sev->node);
+	list_del(&sev->mse.node);
 	v4l2_ctrl_unlock(ctrl);
 }
 

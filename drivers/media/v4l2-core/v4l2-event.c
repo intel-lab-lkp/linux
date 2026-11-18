@@ -18,11 +18,69 @@
 #include <linux/slab.h>
 #include <linux/export.h>
 
-static unsigned int sev_pos(const struct v4l2_subscribed_event *sev, unsigned int idx)
+static inline size_t media_evbase_pos(const struct media_subscribed_evbase *mse,
+				      unsigned int idx)
 {
-	idx += sev->first;
-	return idx >= sev->elems ? idx - sev->elems : idx;
+	idx += mse->first;
+	return idx >= mse->elems ? idx - mse->elems : idx;
 }
+
+static inline struct media_evbase *
+media_evbase_ptr(const struct media_subscribed_evbase *mse, unsigned int idx)
+{
+	return (void *)(mse + 1) +
+		media_evbase_pos(mse, idx) * mse->ev_size;
+}
+
+static int v4l2_evop_add(struct media_subscribed_evbase *mse, unsigned int elems)
+{
+	struct v4l2_subscribed_event *sev = to_v4l2_subscribed_event(mse);
+
+	if (sev->ops && sev->ops->add)
+		return sev->ops->add(sev, elems);
+
+	return 0;
+}
+
+static void v4l2_evop_del(struct media_subscribed_evbase *mse)
+{
+	struct v4l2_subscribed_event *sev = to_v4l2_subscribed_event(mse);
+
+	if (sev->ops && sev->ops->del)
+		sev->ops->del(sev);
+}
+
+static bool v4l2_evop_replace(struct media_subscribed_evbase *mse,
+			      struct media_evbase *old,
+			      const void *new)
+{
+	struct v4l2_subscribed_event *sev = to_v4l2_subscribed_event(mse);
+
+	if (sev->ops && sev->ops->replace) {
+		sev->ops->replace(&to_v4l2_kevent(old)->event, new);
+		return true;
+	}
+
+	return false;
+}
+
+static void v4l2_evop_merge(struct media_subscribed_evbase *mse,
+			    const struct media_evbase *old,
+			    struct media_evbase *new)
+{
+	struct v4l2_subscribed_event *sev = to_v4l2_subscribed_event(mse);
+
+	if (sev->ops && sev->ops->merge)
+		sev->ops->merge(&to_v4l2_kevent_const(old)->event,
+				&to_v4l2_kevent(new)->event);
+}
+
+static const struct media_subscribed_evbase_ops v4l2_event_ops = {
+	.add            = v4l2_evop_add,
+	.del            = v4l2_evop_del,
+	.replace        = v4l2_evop_replace,
+	.merge          = v4l2_evop_merge,
+};
 
 static int __v4l2_event_dequeue(struct media_evbase_fh *fh,
 				struct v4l2_event *event)
@@ -40,8 +98,9 @@ static int __v4l2_event_dequeue(struct media_evbase_fh *fh,
 
 	WARN_ON(fh->navailable == 0);
 
-	kev = list_first_entry(&fh->available, struct v4l2_kevent, list);
-	list_del(&kev->list);
+	kev = to_v4l2_kevent(list_first_entry(&fh->available,
+					      struct media_evbase, list));
+	list_del(&kev->mev.list);
 	fh->navailable--;
 
 	kev->event.pending = fh->navailable;
@@ -49,8 +108,8 @@ static int __v4l2_event_dequeue(struct media_evbase_fh *fh,
 	ts = ns_to_timespec64(kev->ts);
 	event->timestamp.tv_sec = ts.tv_sec;
 	event->timestamp.tv_nsec = ts.tv_nsec;
-	kev->sev->first = sev_pos(kev->sev, 1);
-	kev->sev->in_use--;
+	kev->mev.mse->first = media_evbase_pos(kev->mev.mse, 1);
+	kev->mev.mse->in_use--;
 
 	spin_unlock_irqrestore(fh->lock, flags);
 
@@ -89,13 +148,17 @@ EXPORT_SYMBOL_GPL(v4l2_event_dequeue);
 static struct v4l2_subscribed_event *v4l2_event_subscribed(
 	struct media_evbase_fh *fh, u32 type, u32 id)
 {
-	struct v4l2_subscribed_event *sev;
+	struct media_subscribed_evbase *mse;
 
 	assert_spin_locked(fh->lock);
 
-	list_for_each_entry(sev, &fh->subscribed, list)
-		if (sev->type == type && sev->id == id)
+	list_for_each_entry(mse, &fh->subscribed, list) {
+		struct v4l2_subscribed_event *sev =
+			to_v4l2_subscribed_event(mse);
+
+		if (sev->evspec.type == type && sev->evspec.id == id)
 			return sev;
+	}
 
 	return NULL;
 }
@@ -116,35 +179,35 @@ static void __v4l2_event_queue_fh(struct media_evbase_fh *fh,
 	fh->sequence++;
 
 	/* Do we have any free events? */
-	if (sev->in_use == sev->elems) {
+	if (sev->mse.in_use == sev->mse.elems) {
 		/* no, remove the oldest one */
-		kev = sev->events + sev_pos(sev, 0);
-		list_del(&kev->list);
-		sev->in_use--;
-		sev->first = sev_pos(sev, 1);
+		kev = to_v4l2_kevent(media_evbase_ptr(&sev->mse, 0));
+		list_del(&kev->mev.list);
+		sev->mse.in_use--;
+		sev->mse.first = media_evbase_pos(&sev->mse, 1);
 		fh->navailable--;
-		if (sev->elems == 1) {
+		if (sev->mse.elems == 1) {
 			if (sev->ops && sev->ops->replace) {
 				sev->ops->replace(&kev->event, ev);
 				copy_payload = false;
 			}
 		} else if (sev->ops && sev->ops->merge) {
 			struct v4l2_kevent *second_oldest =
-				sev->events + sev_pos(sev, 0);
+				to_v4l2_kevent(media_evbase_ptr(&sev->mse, 0));
 			sev->ops->merge(&kev->event, &second_oldest->event);
 		}
 	}
 
 	/* Take one and fill it. */
-	kev = sev->events + sev_pos(sev, sev->in_use);
+	kev = to_v4l2_kevent(media_evbase_ptr(&sev->mse, sev->mse.in_use));
 	kev->event.type = ev->type;
 	if (copy_payload)
 		kev->event.u = ev->u;
 	kev->event.id = ev->id;
 	kev->ts = ts;
 	kev->event.sequence = fh->sequence;
-	sev->in_use++;
-	list_add_tail(&kev->list, &fh->available);
+	sev->mse.in_use++;
+	list_add_tail(&kev->mev.list, &fh->available);
 
 	fh->navailable++;
 
@@ -207,18 +270,19 @@ EXPORT_SYMBOL_GPL(v4l2_event_wake_all);
 
 static void __v4l2_event_unsubscribe(struct v4l2_subscribed_event *sev)
 {
-	struct v4l2_fh *fh = sev->fh;
+	struct media_evbase_fh *ev_fh = sev->mse.fh;
+	struct v4l2_fh *fh = container_of(ev_fh, struct v4l2_fh, ev_fh);
 	unsigned int i;
 
 	lockdep_assert_held(&fh->ev_fh.subscribe_lock);
 	assert_spin_locked(&fh->vdev->fh_lock);
 
 	/* Remove any pending events for this subscription */
-	for (i = 0; i < sev->in_use; i++) {
-		list_del(&sev->events[sev_pos(sev, i)].list);
+	for (i = 0; i < sev->mse.in_use; i++) {
+		list_del(&media_evbase_ptr(&sev->mse, i)->list);
 		fh->ev_fh.navailable--;
 	}
-	list_del(&sev->list);
+	list_del(&sev->mse.list);
 }
 
 int v4l2_event_subscribe(struct v4l2_fh *fh,
@@ -236,16 +300,18 @@ int v4l2_event_subscribe(struct v4l2_fh *fh,
 	if (elems < 1)
 		elems = 1;
 
-	sev = kvzalloc_flex(*sev, events, elems);
+	sev = kvzalloc(sizeof(*sev) + array_size(sizeof(struct v4l2_kevent),
+						 elems), GFP_KERNEL);
 	if (!sev)
 		return -ENOMEM;
-	sev->elems = elems;
+	sev->mse.elems = elems;
+	sev->mse.ev_size = sizeof(struct v4l2_kevent);
 	for (i = 0; i < elems; i++)
-		sev->events[i].sev = sev;
-	sev->type = sub->type;
-	sev->id = sub->id;
-	sev->flags = sub->flags;
-	sev->fh = fh;
+		media_evbase_ptr(&sev->mse, i)->mse = &sev->mse;
+	sev->evspec.type = sub->type;
+	sev->evspec.id = sub->id;
+	sev->evspec.flags = sub->flags;
+	sev->mse.fh = &fh->ev_fh;
 	sev->ops = ops;
 
 	mutex_lock(&fh->ev_fh.subscribe_lock);
@@ -253,7 +319,7 @@ int v4l2_event_subscribe(struct v4l2_fh *fh,
 	spin_lock_irqsave(fh->ev_fh.lock, flags);
 	found_ev = v4l2_event_subscribed(&fh->ev_fh, sub->type, sub->id);
 	if (!found_ev)
-		list_add(&sev->list, &fh->ev_fh.subscribed);
+		list_add(&sev->mse.list, &fh->ev_fh.subscribed);
 	spin_unlock_irqrestore(fh->ev_fh.lock, flags);
 
 	if (found_ev) {
@@ -286,10 +352,12 @@ void v4l2_event_unsubscribe_all(struct v4l2_fh *fh)
 
 		spin_lock_irqsave(fh->ev_fh.lock, flags);
 		if (!list_empty(&fh->ev_fh.subscribed)) {
-			sev = list_first_entry(&fh->ev_fh.subscribed,
-					struct v4l2_subscribed_event, list);
-			sub.type = sev->type;
-			sub.id = sev->id;
+			sev = to_v4l2_subscribed_event(
+				list_first_entry(&fh->ev_fh.subscribed,
+						 struct media_subscribed_evbase,
+						 list));
+			sub.type = sev->evspec.type;
+			sub.id = sev->evspec.id;
 		}
 		spin_unlock_irqrestore(fh->ev_fh.lock, flags);
 		if (sev)

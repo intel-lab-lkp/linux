@@ -16,23 +16,24 @@
 #include <linux/videodev2.h>
 #include <linux/wait.h>
 
-struct v4l2_fh;
+#include <media/v4l2-fh.h>
+#include <media/media-evbase.h>
+
 struct v4l2_subdev;
 struct v4l2_subscribed_event;
 struct video_device;
 
 /**
- * struct v4l2_kevent - Internal kernel event struct.
- * @list:	List node for the v4l2_fh->available list.
- * @sev:	Pointer to parent v4l2_subscribed_event.
- * @event:	The event itself.
- * @ts:		The timestamp of the event.
+ * struct v4l2_event_spec - Event subscription parameters
+ *
+ * @type:	V4L2 event type, V4L2_EVENT_*.
+ * @id:		V4L2 event id.
+ * @flags:	V4L2 event flags, V4L2_EVENT_SUB_FL_*.
  */
-struct v4l2_kevent {
-	struct list_head	list;
-	struct v4l2_subscribed_event *sev;
-	struct v4l2_event	event;
-	u64			ts;
+struct v4l2_event_spec {
+	u32 type;
+	u32 id;
+	u32 flags;
 };
 
 /**
@@ -51,34 +52,63 @@ struct v4l2_subscribed_event_ops {
 };
 
 /**
- * struct v4l2_subscribed_event - Internal struct representing a subscribed
- *		event.
+ * struct v4l2_subscribed_event - Describes a single subscribed V4L2 event.
  *
- * @list:	List node for the v4l2_fh->subscribed list.
- * @type:	Event type.
- * @id:	Associated object ID (e.g. control ID). 0 if there isn't any.
- * @flags:	Copy of v4l2_event_subscription->flags.
- * @fh:	Filehandle that subscribed to this event.
- * @node:	List node that hooks into the object's event list
- *		(if there is one).
- * @ops:	v4l2_subscribed_event_ops
- * @elems:	The number of elements in the events array.
- * @first:	The index of the events containing the oldest available event.
- * @in_use:	The number of queued events.
- * @events:	An array of @elems events.
+ * @evspec:	Parameters of the subscribed event.
+ * @ops:	Operations for the subscribed event.
+ * @mse:	Common media event descriptor.
  */
 struct v4l2_subscribed_event {
-	struct list_head	list;
-	u32			type;
-	u32			id;
-	u32			flags;
-	struct v4l2_fh		*fh;
-	struct list_head	node;
+	struct v4l2_event_spec evspec;
 	const struct v4l2_subscribed_event_ops *ops;
-	unsigned int		elems;
-	unsigned int		first;
-	unsigned int		in_use;
-	struct v4l2_kevent	events[] __counted_by(elems);
+	struct media_subscribed_evbase mse;
+};
+
+/**
+ * struct v4l2_kevent - Internal kernel event struct.
+ * @mev:	generic media subsystem kernel event
+ * @event:	The V4L2 event itself.
+ * @ts:		The timestamp of the event.
+ */
+struct v4l2_kevent {
+	struct media_evbase mev;
+	struct v4l2_event event;
+	u64 ts;
+};
+
+/**
+ * to_v4l2_kevent - Convert a generic media kevent into a v4l2_kevent
+ *
+ * @mev: The generic media event
+ */
+static inline struct v4l2_kevent *to_v4l2_kevent(struct media_evbase *mev)
+{
+	return container_of(mev, struct v4l2_kevent, mev);
+}
+
+/**
+ * to_v4l2_kevent - Convert a const generic media_evbase into a v4l2_kevent
+ *
+ * @mev: The generic media event
+ *
+ * This is just like @to_v4l2_event, but const.
+ */
+static inline const struct v4l2_kevent *
+to_v4l2_kevent_const(const struct media_evbase *mev)
+{
+	return container_of(mev, const struct v4l2_kevent, mev);
+}
+
+/**
+ * to_v4l2_subscribed_event - Convert a generic media_subscribed_evbase into
+ *			      a v4l2_subscribed_event.
+ *
+ * @mse: The generic media event
+ */
+static inline struct v4l2_subscribed_event *
+to_v4l2_subscribed_event(struct media_subscribed_evbase *mse)
+{
+	return container_of(mse, struct v4l2_subscribed_event, mse);
 };
 
 /**
