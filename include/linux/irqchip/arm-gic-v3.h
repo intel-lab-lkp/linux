@@ -498,6 +498,7 @@
 #define GITS_BASER_TYPE_RESERVED7	7
 
 #define GITS_LVL1_ENTRY_SIZE           (8UL)
+#define GITS_LVL1_ADDRESS(entry)	((entry) & GENMASK_ULL(51, 12))
 
 /*
  * ITS commands
@@ -691,11 +692,15 @@ struct its_pkvm_device {
 	u8		event_bits;
 };
 
-/* Passed to the hypervisor at setup. Every address is physical and page-aligned. */
+/*
+ * Passed to the hypervisor at setup. Every address is physical and page-aligned,
+ * and dev_l1_copy_pa is 0 unless the device table is indirect.
+ */
 struct its_pkvm_desc {
 	phys_addr_t		priv_pa;
 	u64			priv_pages;
 	phys_addr_t		cmdq_copy_pa;
+	phys_addr_t		dev_l1_copy_pa;
 	u32			nr_devices;
 	struct its_pkvm_device	devices[];
 };
