@@ -2593,7 +2593,7 @@ static void unregister_region(struct cxl_region *cxlr)
 	trace_cxl_unregister_region(&cxlr->dev, "done");
 }
 
-static void endpoint_unregister_region(void *_cxlr)
+void endpoint_unregister_region(void *_cxlr)
 {
 	struct cxl_region *cxlr = _cxlr;
 	struct cxl_root_decoder *cxlrd = to_cxl_root_decoder(cxlr->dev.parent);
@@ -4177,11 +4177,33 @@ int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
 	/* Only teardown regions that pass validation, ignore the rest */
 	get_device(&cxlr->dev);
 
-	rc = devm_add_action_or_reset(&endpoint->dev,
-				      endpoint_unregister_region, cxlr);
+	/*
+	 * While region in use by the Type2 device driver, no unbinding can
+	 * happen. Keeping a reference to the endpoint device avoids release.
+	 * The endpoint can be released after unwinding from the memdev forced
+	 * with the below actions.
+	 */
+	get_device(&endpoint->dev);
+
+	/*
+	 * All these next devm actions are necessary for dealing with unbind
+	 * triggered through sysfs with the CXL objects linked to a Type2.
+	 */
+	rc = devm_add_action_or_reset(&cxlr->dev, schedule_detach, cxlmd);
 	if (rc)
 		return rc;
 
+	rc = devm_add_action_or_reset(&endpoint->dev, schedule_detach, cxlmd);
+
+	if (rc)
+		return rc;
+
+	rc = devm_add_action_or_reset(&cxlmd->dev, schedule_detach, cxlmd);
+	if (rc)
+		return rc;
+
+	attach->cxlr = cxlr;
+	attach->cxled = cxled;
 	attach->hpa_range = (struct range) {
 		.start = cxlr->params.res->start,
 		.end = cxlr->params.res->end,

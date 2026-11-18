@@ -758,6 +758,14 @@ static void cxl_memdev_unregister(void *_cxlmd)
 	struct device *dev = &cxlmd->dev;
 
 	trace_cxl_memdev_unregister(cxlmd, "start");
+
+	/*
+	 * Type2 requires to explicitly remove endpoint while Type3 relies on
+	 * devm mechanisms.
+	 */
+	if (cxlmd->attach)
+		delete_endpoint(cxlmd);
+
 	cdev_device_del(&cxlmd->cdev, dev);
 	cxl_memdev_shutdown(dev);
 	put_device(dev);
@@ -776,10 +784,14 @@ static void detach_memdev(struct work_struct *work)
 	 * is required. In that case, @cxlmd detach escalates to parent device
 	 * detach.
 	 */
-	if (cxlmd->attach)
+	if (cxlmd->attach) {
 		device_release_driver(cxlmd->dev.parent);
-	else
+
+		/* Type2 attach region did a get. */
+		put_device(&cxlmd->endpoint->dev);
+	} else {
 		device_release_driver(&cxlmd->dev);
+	}
 
 	put_device(&cxlmd->dev);
 	trace_cxl_memdev_detach(cxlmd, "done");

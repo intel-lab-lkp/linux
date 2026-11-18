@@ -26,11 +26,6 @@
  * PCIe topology.
  */
 
-static void schedule_detach(void *cxlmd)
-{
-	schedule_cxl_memdev_detach(cxlmd);
-}
-
 static int discover_region(struct device *dev, void *unused)
 {
 	struct cxl_endpoint_decoder *cxled;

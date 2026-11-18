@@ -51,6 +51,7 @@
  * @err_rec_array: List of xarrarys to store the memdev error records to
  *		   check attributes for a memory repair operation are from
  *		   current boot.
+ * @detach_scheduled: shows if work does exist already for detaching the memdev.
  */
 struct cxl_memdev {
 	struct device dev;
@@ -66,7 +67,13 @@ struct cxl_memdev {
 	u8 scrub_cycle;
 	int scrub_region_id;
 	struct cxl_mem_err_rec *err_rec_array;
+	bool detach_scheduled;
 };
+
+static inline void schedule_detach(void *cxlmd)
+{
+	schedule_cxl_memdev_detach(cxlmd);
+}
 
 static inline struct cxl_memdev *to_cxl_memdev(struct device *dev)
 {
@@ -104,6 +111,8 @@ struct cxl_memdev_attach {
 /**
  * struct cxl_attach_region - coordinate mapping a region at memdev registration
  * @attach: common core attachment descriptor
+ * @cxlr: region attached.
+ * @cxled: endpoint decoder linked to the region.
  * @hpa_range: physical address range of the region
  *
  * For the common simple case of a CXL device with private (non-general purpose
@@ -112,6 +121,8 @@ struct cxl_memdev_attach {
  */
 struct cxl_attach_region {
 	struct cxl_memdev_attach attach;
+	struct cxl_region *cxlr;
+	struct cxl_endpoint_decoder *cxled;
 	struct range hpa_range;
 };
 

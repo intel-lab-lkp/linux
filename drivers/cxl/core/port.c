@@ -1480,13 +1480,23 @@ static struct device *grandparent(struct device *dev)
 	return NULL;
 }
 
-static void delete_endpoint(void *data)
+static void cxld_unregister(void *dev);
+
+void delete_endpoint(void *data)
 {
 	struct cxl_memdev *cxlmd = data;
 	struct cxl_port *endpoint = cxlmd->endpoint;
 	struct device *host = port_to_host(endpoint);
+	struct cxl_attach_region *attach =
+		container_of(cxlmd->attach, typeof(*attach), attach);
 
 	trace_cxl_delete_endpoint(&endpoint->dev, "start");
+
+	/* Type2 requires to explicitly remove region and decoder */
+	if (attach && attach->cxlr) {
+		endpoint_unregister_region(attach->cxlr);
+		cxld_unregister(&attach->cxled->cxld.dev);
+	}
 
 	scoped_guard(device, host) {
 		if (host->driver && !endpoint->dead) {
@@ -1509,7 +1519,10 @@ int cxl_endpoint_autoremove(struct cxl_memdev *cxlmd, struct cxl_port *endpoint)
 	get_device(host);
 	get_device(&endpoint->dev);
 	cxlmd->depth = endpoint->depth;
-	return devm_add_action_or_reset(dev, delete_endpoint, cxlmd);
+	/* Only Type3 relies on devm for decoder unwinding. */
+	if (cxlmd->cxlds->type == CXL_DEVTYPE_CLASSMEM)
+		return devm_add_action_or_reset(dev, delete_endpoint, cxlmd);
+	return 0;
 }
 EXPORT_SYMBOL_NS_GPL(cxl_endpoint_autoremove, "CXL");
 
@@ -2413,6 +2426,12 @@ EXPORT_SYMBOL_NS_GPL(cxl_bus_drain, "CXL");
 bool schedule_cxl_memdev_detach(struct cxl_memdev *cxlmd)
 {
 	trace_schedule_cxl_memdev_detach(cxlmd);
+
+	if (cxlmd->detach_scheduled)
+		return 0;
+
+	cxlmd->detach_scheduled = true;
+
 	return queue_work(cxl_bus_wq, &cxlmd->detach_work);
 }
 EXPORT_SYMBOL_NS_GPL(schedule_cxl_memdev_detach, "CXL");
