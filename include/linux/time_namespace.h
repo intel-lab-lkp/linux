@@ -173,9 +173,17 @@ static inline ktime_t timens_ktime_to_host(clockid_t clockid, ktime_t tim)
 
 #ifdef CONFIG_TIME_NS_VDSO
 extern void timens_commit(struct task_struct *tsk, struct time_namespace *ns);
+void timens_commit_fork(struct task_struct *tsk, struct time_namespace *ns,
+			bool shared_vm);
 struct page *find_timens_vvar_page(struct vm_area_struct *vma);
 #else /* !CONFIG_TIME_NS_VDSO */
 static inline void timens_commit(struct task_struct *tsk, struct time_namespace *ns)
+{
+}
+
+static inline void timens_commit_fork(struct task_struct *tsk,
+				      struct time_namespace *ns,
+				      bool shared_vm)
 {
 }
 

@@ -142,6 +142,14 @@ void timens_commit(struct task_struct *tsk, struct time_namespace *ns)
 	vdso_join_timens(tsk, ns);
 }
 
+void timens_commit_fork(struct task_struct *tsk, struct time_namespace *ns,
+			bool shared_vm)
+{
+	timens_set_vvar_page(tsk, ns);
+	if (!shared_vm)
+		vdso_join_timens(tsk, ns);
+}
+
 int timens_vdso_alloc_vvar_page(struct time_namespace *ns)
 {
 	ns->vvar_page = alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
