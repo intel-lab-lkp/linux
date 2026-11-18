@@ -82,17 +82,18 @@ static unsigned int is_core_symbol(struct module *mod,
 {
 	const Elf_Shdr *sec;
 	enum mod_mem_type type;
+	bool is_lp = is_livepatch_module(mod);
 
-	if (symnum == 0 || is_livepatch_module(mod))
+	if (symnum == 0)
 		return 1;
 
 	if (src->st_shndx == SHN_UNDEF ||
 	    src->st_shndx >= info->hdr->e_shnum ||
 	    !src->st_name)
-		return 0;
+		return is_lp;
 
 	if (is_ignored_kernel_symbol(&info->strtab[src->st_name]))
-		return 0;
+		return is_lp;
 
 #ifdef CONFIG_KALLSYMS_ALL
 	if (src->st_shndx == info->index.pcpu)
@@ -106,7 +107,7 @@ static unsigned int is_core_symbol(struct module *mod,
 	    || !(sec->sh_flags & SHF_EXECINSTR)
 #endif
 	    || mod_mem_type_is_init(type))
-		return 0;
+		return is_lp;
 
 	return 1 << (type == MOD_TEXT);
 }
