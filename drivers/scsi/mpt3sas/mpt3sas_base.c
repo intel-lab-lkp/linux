@@ -6453,6 +6453,13 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 				(ioc->reply_post_queue_depth % 16);
 	}
 
+	if (facts->MaxReplyDescriptorPostQueueDepth <
+	    MPT3SAS_MIN_REPLY_POST_QUEUE_DEPTH) {
+		ioc_err(ioc, "MaxReplyDescriptorPostQueueDepth is too small (%u)\n",
+			facts->MaxReplyDescriptorPostQueueDepth);
+		return -EINVAL;
+	}
+
 	if (ioc->reply_post_queue_depth >
 	    facts->MaxReplyDescriptorPostQueueDepth) {
 		ioc->reply_post_queue_depth =
@@ -6461,6 +6468,17 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 		ioc->hba_queue_depth =
 				((ioc->reply_post_queue_depth - 64) / 2) - 1;
 		ioc->reply_free_queue_depth = ioc->hba_queue_depth + 64;
+	}
+
+	/*
+	 * Ensure that scsiio_depth and can_queue cannot underflow
+	 * after the clamp above.
+	 */
+	if (ioc->hba_queue_depth <= ioc->hi_priority_depth +
+	    ioc->internal_depth + INTERNAL_SCSIIO_CMDS_COUNT) {
+		ioc_err(ioc, "hba_queue_depth(%u) is too small for the reserved command depths\n",
+			ioc->hba_queue_depth);
+		return -EINVAL;
 	}
 
 	ioc_info(ioc,
