@@ -12172,7 +12172,7 @@ mpt3sas_scsih_event_callback(struct MPT3SAS_ADAPTER *ioc, u8 msix_index,
 	struct fw_event_work *fw_event;
 	Mpi2EventNotificationReply_t *mpi_reply;
 	u16 event;
-	u16 sz;
+	u32 sz, max_dwords;
 	Mpi26EventDataActiveCableExcept_t *ActiveCableEventData;
 
 	/* events turned off due to host reset */
@@ -12191,6 +12191,28 @@ mpt3sas_scsih_event_callback(struct MPT3SAS_ADAPTER *ioc, u8 msix_index,
 
 	if (event != MPI2_EVENT_LOG_ENTRY_ADDED)
 		mpt3sas_trigger_event(ioc, event, 0);
+
+	/*
+	 * Ensure EventDataLength does not exceed the maximum allocated reply size
+	 */
+	max_dwords = 0;
+	if (ioc->reply_sz > offsetof(Mpi2EventNotificationReply_t, EventData))
+		max_dwords = (ioc->reply_sz -
+		    offsetof(Mpi2EventNotificationReply_t, EventData)) / 4;
+	if (le16_to_cpu(mpi_reply->EventDataLength) > max_dwords)
+		mpi_reply->EventDataLength = cpu_to_le16(max_dwords);
+	sz = le16_to_cpu(mpi_reply->EventDataLength) * 4;
+
+	/*
+	 * reject events too short to contain the header.
+	 */
+	if ((event == MPI2_EVENT_SAS_TOPOLOGY_CHANGE_LIST &&
+	     sz < offsetof(Mpi2EventDataSasTopologyChangeList_t, PHY)) ||
+	    (event == MPI2_EVENT_PCIE_TOPOLOGY_CHANGE_LIST &&
+	     sz < offsetof(Mpi26EventDataPCIeTopologyChangeList_t, PortEntry)) ||
+	    (event == MPI2_EVENT_IR_CONFIGURATION_CHANGE_LIST &&
+	     sz < offsetof(Mpi2EventDataIrConfigChangeList_t, ConfigElement)))
+		return 1;
 
 	switch (event) {
 	/* handle these */
@@ -12213,9 +12235,20 @@ mpt3sas_scsih_event_callback(struct MPT3SAS_ADAPTER *ioc, u8 msix_index,
 	}
 
 	case MPI2_EVENT_SAS_TOPOLOGY_CHANGE_LIST:
-		_scsih_check_topo_delete_events(ioc,
+	{
+		Mpi2EventDataSasTopologyChangeList_t *topo_data =
 		    (Mpi2EventDataSasTopologyChangeList_t *)
-		    mpi_reply->EventData);
+		    mpi_reply->EventData;
+		u32 data_len = sz;
+		size_t hdr_size =
+		    offsetof(Mpi2EventDataSasTopologyChangeList_t, PHY);
+		u16 max_entries;
+
+		max_entries = (data_len - hdr_size) /
+		    sizeof(Mpi2EventSasTopoPhyEntry_t);
+		if (topo_data->NumEntries > max_entries)
+			topo_data->NumEntries = max_entries;
+		_scsih_check_topo_delete_events(ioc, topo_data);
 		/*
 		 * No need to add the topology change list
 		 * event to fw event work queue when
@@ -12227,18 +12260,43 @@ mpt3sas_scsih_event_callback(struct MPT3SAS_ADAPTER *ioc, u8 msix_index,
 		if (ioc->shost_recovery)
 			return 1;
 		break;
+	}
 	case MPI2_EVENT_PCIE_TOPOLOGY_CHANGE_LIST:
-	_scsih_check_pcie_topo_remove_events(ioc,
+	{
+		Mpi26EventDataPCIeTopologyChangeList_t *pcie_topo_data =
 		    (Mpi26EventDataPCIeTopologyChangeList_t *)
-		    mpi_reply->EventData);
+		    mpi_reply->EventData;
+		u32 data_len = sz;
+		size_t hdr_size =
+		    offsetof(Mpi26EventDataPCIeTopologyChangeList_t, PortEntry);
+		u16 max_entries;
+
+		max_entries = (data_len - hdr_size) /
+		    sizeof(MPI26_EVENT_PCIE_TOPO_PORT_ENTRY);
+		if (pcie_topo_data->NumEntries > max_entries)
+			pcie_topo_data->NumEntries = max_entries;
+		_scsih_check_pcie_topo_remove_events(ioc, pcie_topo_data);
 		if (ioc->shost_recovery)
 			return 1;
 		break;
+	}
 	case MPI2_EVENT_IR_CONFIGURATION_CHANGE_LIST:
-		_scsih_check_ir_config_unhide_events(ioc,
+	{
+		Mpi2EventDataIrConfigChangeList_t *ir_config_data =
 		    (Mpi2EventDataIrConfigChangeList_t *)
-		    mpi_reply->EventData);
+		    mpi_reply->EventData;
+		u32 data_len = sz;
+		size_t hdr_size =
+		    offsetof(Mpi2EventDataIrConfigChangeList_t, ConfigElement);
+		u16 max_elements;
+
+		max_elements = (data_len - hdr_size) /
+		    sizeof(MPI2_EVENT_IR_CONFIG_ELEMENT);
+		if (ir_config_data->NumElements > max_elements)
+			ir_config_data->NumElements = max_elements;
+		_scsih_check_ir_config_unhide_events(ioc, ir_config_data);
 		break;
+	}
 	case MPI2_EVENT_IR_VOLUME:
 		_scsih_check_volume_delete_events(ioc,
 		    (Mpi2EventDataIrVolume_t *)
