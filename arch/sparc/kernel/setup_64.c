@@ -489,6 +489,10 @@ static unsigned long __init mdesc_cpu_hwcap_list(void)
 	while (len) {
 		int i, plen;
 
+		plen = strnlen(prop, len) + 1;
+		if (plen > len)
+			break;
+
 		for (i = 0; i < ARRAY_SIZE(hwcaps); i++) {
 			unsigned long bit = 1UL << i;
 
@@ -502,7 +506,6 @@ static unsigned long __init mdesc_cpu_hwcap_list(void)
 				caps |= HWCAP_SPARC_CRYPTO;
 		}
 
-		plen = strlen(prop) + 1;
 		prop += plen;
 		len -= plen;
 	}
