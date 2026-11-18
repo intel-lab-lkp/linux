@@ -24,7 +24,6 @@
 #include <asm/idle.h>
 #include <asm/svm.h>
 
-#include "cacheinfo.h"
 #include "setup.h"
 
 #ifdef CONFIG_PPC64
@@ -928,7 +927,6 @@ static int register_cpu_online(unsigned int cpu)
 		device_create_file(s, &dev_attr_altivec_idle_wait_time);
 	}
 #endif
-	cacheinfo_cpu_online(cpu);
 	return 0;
 }
 
@@ -1024,7 +1022,6 @@ static int unregister_cpu_online(unsigned int cpu)
 		device_remove_file(s, &dev_attr_altivec_idle_wait_time);
 	}
 #endif
-	cacheinfo_cpu_offline(cpu);
 	of_node_put(s->of_node);
 	s->of_node = NULL;
 	return 0;

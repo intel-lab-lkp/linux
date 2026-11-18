@@ -9,6 +9,7 @@
 
 #define pr_fmt(fmt) "mobility: " fmt
 
+#include <linux/cacheinfo.h>
 #include <linux/cpu.h>
 #include <linux/kernel.h>
 #include <linux/kobject.h>
@@ -29,7 +30,6 @@
 #include "pseries.h"
 #include "vas.h"	/* vas_migration_handler() */
 #include "papr-hvpipe.h"	/* hvpipe_migration_handler() */
-#include "../../kernel/cacheinfo.h"
 
 static struct kobject *mobility_kobj;
 
