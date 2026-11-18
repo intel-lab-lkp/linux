@@ -2460,6 +2460,28 @@ TRACE_EVENT(rdev_add_nan_func,
 		  __entry->cookie)
 );
 
+TRACE_EVENT(rdev_nan_update_publish,
+	TP_PROTO(struct wiphy *wiphy, struct wireless_dev *wdev,
+		 const struct cfg80211_nan_update_publish *params),
+	TP_ARGS(wiphy, wdev, params),
+	TP_STRUCT__entry(
+		WIPHY_ENTRY
+		WDEV_ENTRY
+		__field(u64, cookie)
+		__field(u8, serv_spec_info_len)
+	),
+	TP_fast_assign(
+		WIPHY_ASSIGN;
+		WDEV_ASSIGN;
+		__entry->cookie = params->cookie;
+		__entry->serv_spec_info_len = params->serv_spec_info_len;
+	),
+	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT
+		  ", cookie=%llu, ssi_len=%u",
+		  WIPHY_PR_ARG, WDEV_PR_ARG, __entry->cookie,
+		  __entry->serv_spec_info_len)
+);
+
 TRACE_EVENT(rdev_del_nan_func,
 	TP_PROTO(struct wiphy *wiphy, struct wireless_dev *wdev,
 		 u64 cookie),

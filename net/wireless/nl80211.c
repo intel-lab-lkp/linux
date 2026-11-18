@@ -3538,6 +3538,7 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 
 			if (rdev->wiphy.flags & WIPHY_FLAG_SMD_TRANSITION_CLIENT)
 				CMD(execute_st, EXECUTE_SMD_TRANSITION);
+			CMD(nan_update_publish, UPDATE_NAN_PUBLISH);
 		}
 #undef CMD
 
@@ -17908,6 +17909,69 @@ nla_put_failure:
 	return -ENOBUFS;
 }
 
+static int nl80211_nan_update_publish(struct sk_buff *skb,
+				      struct genl_info *info)
+{
+	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+	struct wireless_dev *wdev = info->user_ptr[1];
+	struct nlattr *tb[NUM_NL80211_NAN_FUNC_ATTR];
+	struct nlattr *func_attr, *attr;
+	struct cfg80211_nan_update_publish params = {};
+	int rem, err;
+
+	if (wdev->iftype != NL80211_IFTYPE_NAN)
+		return -EOPNOTSUPP;
+
+	if (!wdev_running(wdev))
+		return -ENOTCONN;
+
+	if (wdev->wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_USERSPACE_DE) {
+		NL_SET_ERR_MSG(info->extack,
+			       "NAN Discovery Engine is in userspace");
+		return -EOPNOTSUPP;
+	}
+
+	if (!info->attrs[NL80211_ATTR_COOKIE] ||
+	    !info->attrs[NL80211_ATTR_NAN_FUNC])
+		return -EINVAL;
+
+	params.cookie = nla_get_u64(info->attrs[NL80211_ATTR_COOKIE]);
+	if (!params.cookie) {
+		NL_SET_ERR_MSG_ATTR(info->extack,
+				    info->attrs[NL80211_ATTR_COOKIE],
+				    "NAN publish cookie must be non-zero");
+		return -EINVAL;
+	}
+
+	func_attr = info->attrs[NL80211_ATTR_NAN_FUNC];
+	nla_for_each_nested(attr, func_attr, rem) {
+		if (nla_type(attr) == NL80211_NAN_FUNC_SERVICE_INFO)
+			continue;
+
+		NL_SET_ERR_MSG_ATTR(info->extack, attr,
+				    "Only service-specific information can be updated");
+		return -EINVAL;
+	}
+
+	err = nla_parse_nested(tb, NL80211_NAN_FUNC_ATTR_MAX, func_attr,
+			       nl80211_nan_func_policy, info->extack);
+	if (err)
+		return err;
+
+	if (!tb[NL80211_NAN_FUNC_SERVICE_INFO]) {
+		NL_SET_ERR_MSG_ATTR(info->extack, func_attr,
+				    "Service-specific information is required");
+		return -EINVAL;
+	}
+
+	params.serv_spec_info =
+		nla_data(tb[NL80211_NAN_FUNC_SERVICE_INFO]);
+	params.serv_spec_info_len =
+		nla_len(tb[NL80211_NAN_FUNC_SERVICE_INFO]);
+
+	return rdev_nan_update_publish(rdev, wdev, &params);
+}
+
 static int nl80211_nan_del_func(struct sk_buff *skb,
 			       struct genl_info *info)
 {
@@ -22183,6 +22247,12 @@ static const struct genl_small_ops nl80211_small_ops[] = {
 		.flags = GENL_ADMIN_PERM,
 		.internal_flags = IFLAGS(NL80211_FLAG_NEED_WDEV_UP |
 					 NL80211_FLAG_CLEAR_SKB),
+	},
+	{
+		.cmd = NL80211_CMD_UPDATE_NAN_PUBLISH,
+		.doit = nl80211_nan_update_publish,
+		.flags = GENL_ADMIN_PERM,
+		.internal_flags = IFLAGS(NL80211_FLAG_NEED_WDEV_UP),
 	},
 	{
 		.cmd = NL80211_CMD_DEL_NAN_FUNCTION,
