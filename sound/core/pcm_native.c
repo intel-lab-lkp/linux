@@ -3942,11 +3942,13 @@ static int snd_pcm_mmap_control(struct snd_pcm_substream *substream, struct file
 /*
  * snd_pcm_mmap_data_open - increase the mmap counter
  */
-static void snd_pcm_mmap_data_open(struct vm_area_struct *area)
+static int snd_pcm_mmap_data_open(struct vm_area_struct *area)
 {
 	struct snd_pcm_substream *substream = area->vm_private_data;
 
 	atomic_inc(&substream->mmap_count);
+
+	return 0;
 }
 
 /*

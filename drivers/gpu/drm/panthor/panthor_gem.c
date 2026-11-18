@@ -927,7 +927,7 @@ static vm_fault_t panthor_gem_fault(struct vm_fault *vmf)
 	return panthor_gem_any_fault(vmf, 0);
 }
 
-static void panthor_gem_vm_open(struct vm_area_struct *vma)
+static int panthor_gem_vm_open(struct vm_area_struct *vma)
 {
 	struct panthor_gem_object *bo = to_panthor_bo(vma->vm_private_data);
 
@@ -935,6 +935,8 @@ static void panthor_gem_vm_open(struct vm_area_struct *vma)
 	drm_WARN_ON(bo->base.dev, !refcount_inc_not_zero(&bo->cmap.mmap_count));
 
 	drm_gem_vm_open(vma);
+
+	return 0;
 }
 
 static void panthor_gem_vm_close(struct vm_area_struct *vma)

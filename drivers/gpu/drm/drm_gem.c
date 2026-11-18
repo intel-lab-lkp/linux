@@ -1174,12 +1174,16 @@ EXPORT_SYMBOL(drm_gem_object_free);
  *
  * This function implements the #vm_operations_struct open() callback for GEM
  * drivers. This must be used together with drm_gem_vm_close().
+ *
+ * Returns: Always 0.
  */
-void drm_gem_vm_open(struct vm_area_struct *vma)
+int drm_gem_vm_open(struct vm_area_struct *vma)
 {
 	struct drm_gem_object *obj = vma->vm_private_data;
 
 	drm_gem_object_get(obj);
+
+	return 0;
 }
 EXPORT_SYMBOL(drm_gem_vm_open);
 

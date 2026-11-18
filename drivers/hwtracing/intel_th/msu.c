@@ -1587,12 +1587,14 @@ put_count:
  * vm operations callbacks (vm_ops)
  */
 
-static void msc_mmap_open(struct vm_area_struct *vma)
+static int msc_mmap_open(struct vm_area_struct *vma)
 {
 	struct msc_iter *iter = vma->vm_file->private_data;
 	struct msc *msc = iter->msc;
 
 	atomic_inc(&msc->mmap_count);
+
+	return 0;
 }
 
 static void msc_mmap_close(struct vm_area_struct *vma)

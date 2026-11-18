@@ -119,16 +119,21 @@ finish_read:
 	return ret;
 }
 
-static void
+static int
 coda_vm_open(struct vm_area_struct *vma)
 {
 	struct coda_vm_ops *cvm_ops =
 		container_of(vma->vm_ops, struct coda_vm_ops, vm_ops);
+	int ret = 0;
 
 	refcount_inc(&cvm_ops->refcnt);
 
 	if (cvm_ops->host_vm_ops && cvm_ops->host_vm_ops->open)
-		cvm_ops->host_vm_ops->open(vma);
+		ret = cvm_ops->host_vm_ops->open(vma);
+	if (ret)
+		refcount_dec(&cvm_ops->refcnt);
+
+	return ret;
 }
 
 static void

@@ -564,11 +564,13 @@ static long iommufd_fops_ioctl(struct file *filp, unsigned int cmd,
 	return ret;
 }
 
-static void iommufd_fops_vma_open(struct vm_area_struct *vma)
+static int iommufd_fops_vma_open(struct vm_area_struct *vma)
 {
 	struct iommufd_mmap *immap = vma->vm_private_data;
 
 	refcount_inc(&immap->owner->users);
+
+	return 0;
 }
 
 static void iommufd_fops_vma_close(struct vm_area_struct *vma)

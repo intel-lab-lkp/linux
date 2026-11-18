@@ -2442,12 +2442,14 @@ done:
 	return rc;
 }
 
-static void comedi_vm_open(struct vm_area_struct *area)
+static int comedi_vm_open(struct vm_area_struct *area)
 {
 	struct comedi_buf_map *bm;
 
 	bm = area->vm_private_data;
 	comedi_buf_map_get(bm);
+
+	return 0;
 }
 
 static void comedi_vm_close(struct vm_area_struct *area)

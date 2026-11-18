@@ -693,15 +693,17 @@ static long leapraid_ctl_ioctl(struct file *file, unsigned int cmd,
 	return leapraid_ctl_ioctl_main(file, cmd, (void __user *)arg);
 }
 
-static void leapraid_fw_mmap_open(struct vm_area_struct *vma)
+static int leapraid_fw_mmap_open(struct vm_area_struct *vma)
 {
 	struct leapraid_adapter *adapter = vma->vm_private_data;
 
 	if (!adapter)
-		return;
+		return 0;
 
 	get_device(&adapter->shost->shost_gendev);
 	atomic_inc(&adapter->fw_log_desc.mmap_refcnt);
+
+	return 0;
 }
 
 static void leapraid_fw_mmap_close(struct vm_area_struct *vma)

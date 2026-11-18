@@ -1232,11 +1232,13 @@ static void __mon_bin_vma_open(struct mon_reader_bin *rp)
  * open and close: just keep track of how many times the device is
  * mapped, to use the proper memory allocation function.
  */
-static void mon_bin_vma_open(struct vm_area_struct *vma)
+static int mon_bin_vma_open(struct vm_area_struct *vma)
 {
 	struct mon_reader_bin *rp = vma->vm_private_data;
 
 	__mon_bin_vma_open(rp);
+
+	return 0;
 }
 
 static void __mon_bin_vma_close(struct mon_reader_bin *rp)

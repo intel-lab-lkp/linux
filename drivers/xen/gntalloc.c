@@ -454,16 +454,18 @@ static long gntalloc_ioctl(struct file *filp, unsigned int cmd,
 	return 0;
 }
 
-static void gntalloc_vma_open(struct vm_area_struct *vma)
+static int gntalloc_vma_open(struct vm_area_struct *vma)
 {
 	struct gntalloc_vma_private_data *priv = vma->vm_private_data;
 
 	if (!priv)
-		return;
+		return 0;
 
 	mutex_lock(&gref_mutex);
 	priv->users++;
 	mutex_unlock(&gref_mutex);
+
+	return 0;
 }
 
 static void gntalloc_vma_close(struct vm_area_struct *vma)

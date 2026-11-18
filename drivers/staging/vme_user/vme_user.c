@@ -446,11 +446,13 @@ vme_user_unlocked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return ret;
 }
 
-static void vme_user_vm_open(struct vm_area_struct *vma)
+static int vme_user_vm_open(struct vm_area_struct *vma)
 {
 	struct vme_user_vma_priv *vma_priv = vma->vm_private_data;
 
 	refcount_inc(&vma_priv->refcnt);
+
+	return 0;
 }
 
 static void vme_user_vm_close(struct vm_area_struct *vma)

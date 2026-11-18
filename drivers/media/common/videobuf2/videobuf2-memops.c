@@ -86,8 +86,10 @@ EXPORT_SYMBOL(vb2_destroy_framevec);
  *
  * This function adds another user to the provided vma. It expects
  * struct vb2_vmarea_handler pointer in vma->vm_private_data.
+ *
+ * Returns: Always 0.
  */
-static void vb2_common_vm_open(struct vm_area_struct *vma)
+static int vb2_common_vm_open(struct vm_area_struct *vma)
 {
 	struct vb2_vmarea_handler *h = vma->vm_private_data;
 
@@ -96,6 +98,8 @@ static void vb2_common_vm_open(struct vm_area_struct *vma)
 	       vma->vm_end);
 
 	refcount_inc(h->refcount);
+
+	return 0;
 }
 
 /**

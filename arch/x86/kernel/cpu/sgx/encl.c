@@ -484,7 +484,7 @@ static vm_fault_t sgx_vma_fault(struct vm_fault *vmf)
 	return VM_FAULT_NOPAGE;
 }
 
-static void sgx_vma_open(struct vm_area_struct *vma)
+static int sgx_vma_open(struct vm_area_struct *vma)
 {
 	struct sgx_encl *encl = vma->vm_private_data;
 
@@ -494,10 +494,12 @@ static void sgx_vma_open(struct vm_area_struct *vma)
 	 * failed to allocate memory in this callback.
 	 */
 	if (unlikely(!encl))
-		return;
+		return 0;
 
 	if (sgx_encl_mm_add(encl, vma->vm_mm))
 		vma->vm_private_data = NULL;
+
+	return 0;
 }
 
 

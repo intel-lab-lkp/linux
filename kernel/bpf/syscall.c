@@ -1072,12 +1072,14 @@ static ssize_t bpf_dummy_write(struct file *filp, const char __user *buf,
 }
 
 /* called for any extra memory-mapped regions (except initial) */
-static void bpf_map_mmap_open(struct vm_area_struct *vma)
+static int bpf_map_mmap_open(struct vm_area_struct *vma)
 {
 	struct bpf_map *map = vma->vm_file->private_data;
 
 	if (vma->vm_flags & VM_MAYWRITE)
 		bpf_map_write_active_inc(map);
+
+	return 0;
 }
 
 /* called for all unmapped memory region (including initial) */

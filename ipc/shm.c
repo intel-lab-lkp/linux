@@ -99,7 +99,7 @@ static const struct vm_operations_struct shm_vm_ops;
 	ipc_unlock(&(shp)->shm_perm)
 
 static int newseg(struct ipc_namespace *, struct ipc_params *);
-static void shm_open(struct vm_area_struct *vma);
+static int shm_open(struct vm_area_struct *vma);
 static void shm_close(struct vm_area_struct *vma);
 static void shm_destroy(struct ipc_namespace *ns, struct shmid_kernel *shp);
 #ifdef CONFIG_PROC_FS
@@ -299,15 +299,18 @@ static int __shm_open(struct shm_file_data *sfd)
 }
 
 /* This is called by fork, once for every shm attach. */
-static void shm_open(struct vm_area_struct *vma)
+static int shm_open(struct vm_area_struct *vma)
 {
 	struct file *file = vma->vm_file;
 	struct shm_file_data *sfd = shm_file_data(file);
 	int err;
 
 	/* Always call underlying open if present */
-	if (sfd->vm_ops->open)
-		sfd->vm_ops->open(vma);
+	if (sfd->vm_ops->open) {
+		err = sfd->vm_ops->open(vma);
+		if (err)
+			return err;
+	}
 
 	err = __shm_open(sfd);
 	/*
@@ -315,6 +318,8 @@ static void shm_open(struct vm_area_struct *vma)
 	 * Either way, the ID is busted.
 	 */
 	WARN_ON_ONCE(err);
+
+	return 0;
 }
 
 /*

@@ -1063,13 +1063,15 @@ static int omapfb_pan_display(struct fb_var_screeninfo *var,
 	return r;
 }
 
-static void mmap_user_open(struct vm_area_struct *vma)
+static int mmap_user_open(struct vm_area_struct *vma)
 {
 	struct omapfb2_mem_region *rg = vma->vm_private_data;
 
 	omapfb_get_mem_region(rg);
 	atomic_inc(&rg->map_count);
 	omapfb_put_mem_region(rg);
+
+	return 0;
 }
 
 static void mmap_user_close(struct vm_area_struct *vma)

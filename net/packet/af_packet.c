@@ -4394,7 +4394,7 @@ static __poll_t packet_poll(struct file *file, struct socket *sock,
  * for user mmaps.
  */
 
-static void packet_mm_open(struct vm_area_struct *vma)
+static int packet_mm_open(struct vm_area_struct *vma)
 {
 	struct file *file = vma->vm_file;
 	struct socket *sock = file->private_data;
@@ -4402,6 +4402,8 @@ static void packet_mm_open(struct vm_area_struct *vma)
 
 	if (sk)
 		atomic_long_inc(&pkt_sk(sk)->mapped);
+
+	return 0;
 }
 
 static void packet_mm_close(struct vm_area_struct *vma)

@@ -450,11 +450,13 @@ static int remember_vma(struct bpf_arena *arena, struct vm_area_struct *vma)
 	return 0;
 }
 
-static void arena_vm_open(struct vm_area_struct *vma)
+static int arena_vm_open(struct vm_area_struct *vma)
 {
 	struct vma_list *vml = vma->vm_private_data;
 
 	refcount_inc(&vml->mmap_count);
+
+	return 0;
 }
 
 static int arena_vm_may_split(struct vm_area_struct *vma, unsigned long addr)

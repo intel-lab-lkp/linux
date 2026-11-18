@@ -687,7 +687,7 @@ static vm_fault_t drm_gem_shmem_fault(struct vm_fault *vmf)
 	return drm_gem_shmem_any_fault(vmf, 0);
 }
 
-static void drm_gem_shmem_vm_open(struct vm_area_struct *vma)
+static int drm_gem_shmem_vm_open(struct vm_area_struct *vma)
 {
 	struct drm_gem_object *obj = vma->vm_private_data;
 	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
@@ -707,6 +707,8 @@ static void drm_gem_shmem_vm_open(struct vm_area_struct *vma)
 	dma_resv_unlock(shmem->base.resv);
 
 	drm_gem_vm_open(vma);
+
+	return 0;
 }
 
 static void drm_gem_shmem_vm_close(struct vm_area_struct *vma)

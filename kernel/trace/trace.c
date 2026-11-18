@@ -7428,12 +7428,14 @@ static long tracing_buffers_ioctl(struct file *file, unsigned int cmd, unsigned 
  * This is called when a VMA is duplicated (e.g., on fork()) to increment
  * the user_mapped counter without remapping pages.
  */
-static void tracing_buffers_mmap_open(struct vm_area_struct *vma)
+static int tracing_buffers_mmap_open(struct vm_area_struct *vma)
 {
 	struct ftrace_buffer_info *info = vma->vm_file->private_data;
 	struct trace_iterator *iter = &info->iter;
 
 	ring_buffer_map_dup(iter->array_buffer->buffer, iter->cpu_file);
+
+	return 0;
 }
 
 static void tracing_buffers_mmap_close(struct vm_area_struct *vma)

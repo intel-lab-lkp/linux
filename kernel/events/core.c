@@ -7020,7 +7020,7 @@ typedef void (*mapped_f)(struct perf_event *event, struct mm_struct *mm);
 	f;					\
 })
 
-static void perf_mmap_open(struct vm_area_struct *vma)
+static int perf_mmap_open(struct vm_area_struct *vma)
 {
 	struct perf_event *event = vma->vm_file->private_data;
 	mapped_f mapped = get_mapped(event, event_mapped);
@@ -7033,6 +7033,8 @@ static void perf_mmap_open(struct vm_area_struct *vma)
 
 	if (mapped)
 		mapped(event, vma->vm_mm);
+
+	return 0;
 }
 
 static void perf_pmu_output_stop(struct perf_event *event);

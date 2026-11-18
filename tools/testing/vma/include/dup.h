@@ -640,9 +640,16 @@ struct vm_operations_struct {
 	/**
 	 * @open: Called when a VMA is remapped, split or forked. Not called
 	 * upon first mapping a VMA.
+	 *
+	 * Returns %0 on success, or an error otherwise. On error the operation
+	 * fails, the new VMA is discarded and @close is not called for it, so
+	 * undo anything done here first. The split or remap may be the last step
+	 * of a larger operation that can't be fully undone, so only fail if the
+	 * VMA can't work otherwise, such as when an allocation fails.
+	 *
 	 * Context: User context.  May sleep.  Caller holds mmap_lock.
 	 */
-	void (*open)(struct vm_area_struct *vma);
+	int (*open)(struct vm_area_struct *vma);
 	/**
 	 * @close: Called when the VMA is being removed from the MM.
 	 * Context: User context.  May sleep.  Caller holds mmap_lock.

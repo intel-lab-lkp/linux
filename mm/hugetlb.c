@@ -4754,7 +4754,7 @@ out:
 	return ret;
 }
 
-static void hugetlb_vm_op_open(struct vm_area_struct *vma)
+static int hugetlb_vm_op_open(struct vm_area_struct *vma)
 {
 	struct resv_map *resv = vma_resv_map(vma);
 
@@ -4792,6 +4792,8 @@ static void hugetlb_vm_op_open(struct vm_area_struct *vma)
 			hugetlb_vma_lock_alloc(vma);
 		}
 	}
+
+	return 0;
 }
 
 static void hugetlb_vm_op_close(struct vm_area_struct *vma)

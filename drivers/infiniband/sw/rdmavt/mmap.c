@@ -44,11 +44,13 @@ void rvt_release_mmap_info(struct kref *ref)
 	kfree(ip);
 }
 
-static void rvt_vma_open(struct vm_area_struct *vma)
+static int rvt_vma_open(struct vm_area_struct *vma)
 {
 	struct rvt_mmap_info *ip = vma->vm_private_data;
 
 	kref_get(&ip->ref);
+
+	return 0;
 }
 
 static void rvt_vma_close(struct vm_area_struct *vma)

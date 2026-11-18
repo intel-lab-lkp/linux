@@ -1871,13 +1871,15 @@ static int tcmu_vma_mapped(unsigned long start, unsigned long end, pgoff_t pgoff
 	return 0;
 }
 
-static void tcmu_vma_open(struct vm_area_struct *vma)
+static int tcmu_vma_open(struct vm_area_struct *vma)
 {
 	struct tcmu_dev *udev = vma->vm_private_data;
 
 	pr_debug("vma_open\n");
 
 	kref_get(&udev->kref);
+
+	return 0;
 }
 
 static void tcmu_vma_close(struct vm_area_struct *vma)

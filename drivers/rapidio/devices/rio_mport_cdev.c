@@ -2156,12 +2156,14 @@ static void mport_release_mapping(struct kref *ref)
 	kfree(map);
 }
 
-static void mport_mm_open(struct vm_area_struct *vma)
+static int mport_mm_open(struct vm_area_struct *vma)
 {
 	struct rio_mport_mapping *map = vma->vm_private_data;
 
 	rmcd_debug(MMAP, "%pad", &map->phys_addr);
 	kref_get(&map->ref);
+
+	return 0;
 }
 
 static void mport_mm_close(struct vm_area_struct *vma)

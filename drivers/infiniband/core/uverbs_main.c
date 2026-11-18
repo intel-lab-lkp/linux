@@ -662,14 +662,14 @@ out:
  * The VMA has been dup'd, initialize the vm_private_data with a new tracking
  * struct
  */
-static void rdma_umap_open(struct vm_area_struct *vma)
+static int rdma_umap_open(struct vm_area_struct *vma)
 {
 	struct ib_uverbs_file *ufile = vma->vm_file->private_data;
 	struct rdma_umap_priv *opriv = vma->vm_private_data;
 	struct rdma_umap_priv *priv;
 
 	if (!opriv)
-		return;
+		return 0;
 
 	/* We are racing with disassociation */
 	if (!down_read_trylock(&ufile->hw_destroy_rwsem))
@@ -687,7 +687,7 @@ static void rdma_umap_open(struct vm_area_struct *vma)
 	rdma_umap_priv_init(priv, vma, opriv->entry);
 
 	up_read(&ufile->hw_destroy_rwsem);
-	return;
+	return 0;
 
 out_unlock:
 	up_read(&ufile->hw_destroy_rwsem);
@@ -699,6 +699,8 @@ out_zap:
 	 */
 	vma->vm_private_data = NULL;
 	zap_special_vma_range(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+
+	return 0;
 }
 
 static void rdma_umap_close(struct vm_area_struct *vma)

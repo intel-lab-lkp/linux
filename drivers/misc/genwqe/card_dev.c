@@ -376,9 +376,11 @@ static int genwqe_release(struct inode *inode, struct file *filp)
 	return 0;
 }
 
-static void genwqe_vma_open(struct vm_area_struct *vma)
+static int genwqe_vma_open(struct vm_area_struct *vma)
 {
 	/* nothing ... */
+
+	return 0;
 }
 
 /**

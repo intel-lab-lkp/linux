@@ -360,21 +360,24 @@ out_free:
 	return len;
 }
 
-static void kernfs_vma_open(struct vm_area_struct *vma)
+static int kernfs_vma_open(struct vm_area_struct *vma)
 {
 	struct file *file = vma->vm_file;
 	struct kernfs_open_file *of = kernfs_of(file);
+	int ret = 0;
 
 	if (!of->vm_ops)
-		return;
+		return 0;
 
 	if (!kernfs_get_active_of(of))
-		return;
+		return 0;
 
 	if (of->vm_ops->open)
-		of->vm_ops->open(vma);
+		ret = of->vm_ops->open(vma);
 
 	kernfs_put_active_of(of);
+
+	return ret;
 }
 
 static vm_fault_t kernfs_vma_fault(struct vm_fault *vmf)

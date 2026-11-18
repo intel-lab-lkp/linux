@@ -608,7 +608,7 @@ out:
 	return ret;
 }
 
-static void amdxdna_gem_mixedmap_vm_open(struct vm_area_struct *vma)
+static int amdxdna_gem_mixedmap_vm_open(struct vm_area_struct *vma)
 {
 	struct drm_gem_object *gobj = vma->vm_private_data;
 	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(gobj);
@@ -622,6 +622,8 @@ static void amdxdna_gem_mixedmap_vm_open(struct vm_area_struct *vma)
 	dma_resv_unlock(gobj->resv);
 
 	drm_gem_vm_open(vma);
+
+	return 0;
 }
 
 static void amdxdna_gem_mixedmap_vm_close(struct vm_area_struct *vma)

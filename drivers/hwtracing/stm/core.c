@@ -676,12 +676,14 @@ static int stm_mmap_mapped(unsigned long start, unsigned long end, pgoff_t pgoff
 	return 0;
 }
 
-static void stm_mmap_open(struct vm_area_struct *vma)
+static int stm_mmap_open(struct vm_area_struct *vma)
 {
 	struct stm_file *stmf = vma->vm_file->private_data;
 	struct stm_device *stm = stmf->stm;
 
 	pm_runtime_get(&stm->dev);
+
+	return 0;
 }
 
 static void stm_mmap_close(struct vm_area_struct *vma)

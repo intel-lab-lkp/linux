@@ -1166,13 +1166,15 @@ vm_access_ttm(struct vm_area_struct *area, unsigned long addr,
 	return ttm_bo_vm_access(area, addr, buf, len, write);
 }
 
-static void ttm_vm_open(struct vm_area_struct *vma)
+static int ttm_vm_open(struct vm_area_struct *vma)
 {
 	struct drm_i915_gem_object *obj =
 		i915_ttm_to_gem(vma->vm_private_data);
 
 	GEM_BUG_ON(i915_ttm_is_ghost_object(vma->vm_private_data));
 	i915_gem_object_get(obj);
+
+	return 0;
 }
 
 static void ttm_vm_close(struct vm_area_struct *vma)

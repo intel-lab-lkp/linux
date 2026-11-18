@@ -106,12 +106,14 @@ static void fb_deferred_io_state_put(struct fb_deferred_io_state *fbdefio_state)
  * struct vm_operations_struct
  */
 
-static void fb_deferred_io_vm_open(struct vm_area_struct *vma)
+static int fb_deferred_io_vm_open(struct vm_area_struct *vma)
 {
 	struct fb_deferred_io_state *fbdefio_state = vma->vm_private_data;
 
 	WARN_ON_ONCE(!try_module_get(THIS_MODULE));
 	fb_deferred_io_state_get(fbdefio_state);
+
+	return 0;
 }
 
 static void fb_deferred_io_vm_close(struct vm_area_struct *vma)

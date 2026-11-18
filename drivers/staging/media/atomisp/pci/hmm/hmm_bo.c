@@ -982,11 +982,11 @@ void hmm_bo_unref(struct hmm_buffer_object *bo)
 	kref_put(&bo->kref, kref_hmm_bo_release);
 }
 
-static void hmm_bo_vm_open(struct vm_area_struct *vma)
+static int hmm_bo_vm_open(struct vm_area_struct *vma)
 {
 	struct hmm_buffer_object *bo = vma->vm_private_data;
 
-	check_bo_null_return_void(bo);
+	check_bo_null_return(bo, 0);
 
 	hmm_bo_ref(bo);
 
@@ -997,6 +997,8 @@ static void hmm_bo_vm_open(struct vm_area_struct *vma)
 	bo->mmap_count++;
 
 	mutex_unlock(&bo->mutex);
+
+	return 0;
 }
 
 static void hmm_bo_vm_close(struct vm_area_struct *vma)

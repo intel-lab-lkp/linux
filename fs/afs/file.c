@@ -25,7 +25,7 @@ static ssize_t afs_file_read_iter(struct kiocb *iocb, struct iov_iter *iter);
 static ssize_t afs_file_splice_read(struct file *in, loff_t *ppos,
 				    struct pipe_inode_info *pipe,
 				    size_t len, unsigned int flags);
-static void afs_vm_open(struct vm_area_struct *area);
+static int afs_vm_open(struct vm_area_struct *area);
 static void afs_vm_close(struct vm_area_struct *area);
 static vm_fault_t afs_vm_map_pages(struct vm_fault *vmf, pgoff_t start_pgoff, pgoff_t end_pgoff);
 static int afs_mapped(unsigned long start, unsigned long end, pgoff_t pgoff,
@@ -528,12 +528,14 @@ static int afs_mapped(unsigned long start, unsigned long end, pgoff_t pgoff,
 	return 0;
 }
 
-static void afs_vm_open(struct vm_area_struct *vma)
+static int afs_vm_open(struct vm_area_struct *vma)
 {
 	struct file *file = vma->vm_file;
 	struct afs_vnode *vnode = AFS_FS_I(file_inode(file));
 
 	afs_add_open_mmap(vnode);
+
+	return 0;
 }
 
 static void afs_vm_close(struct vm_area_struct *vma)

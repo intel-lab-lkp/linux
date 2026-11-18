@@ -500,12 +500,14 @@ static void unmap_grant_pages(struct gntdev_grant_map *map, int offset,
 
 /* ------------------------------------------------------------------ */
 
-static void gntdev_vma_open(struct vm_area_struct *vma)
+static int gntdev_vma_open(struct vm_area_struct *vma)
 {
 	struct gntdev_grant_map *map = vma->vm_private_data;
 
 	pr_debug("gntdev_vma_open %p\n", vma);
 	refcount_inc(&map->users);
+
+	return 0;
 }
 
 static void gntdev_vma_close(struct vm_area_struct *vma)

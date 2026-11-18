@@ -573,7 +573,7 @@ vm_operations_struct
 
 prototypes::
 
-	void (*open)(struct vm_area_struct *);
+	int (*open)(struct vm_area_struct *);
 	void (*close)(struct vm_area_struct *);
 	vm_fault_t (*fault)(struct vm_fault *);
 	vm_fault_t (*huge_fault)(struct vm_fault *, unsigned int order);

@@ -84,16 +84,18 @@ static int privcmd_buf_release(struct inode *ino, struct file *file)
 	return 0;
 }
 
-static void privcmd_buf_vma_open(struct vm_area_struct *vma)
+static int privcmd_buf_vma_open(struct vm_area_struct *vma)
 {
 	struct privcmd_buf_vma_private *vma_priv = vma->vm_private_data;
 
 	if (!vma_priv)
-		return;
+		return 0;
 
 	mutex_lock(&vma_priv->file_priv->lock);
 	vma_priv->users++;
 	mutex_unlock(&vma_priv->file_priv->lock);
+
+	return 0;
 }
 
 static void privcmd_buf_vma_close(struct vm_area_struct *vma)

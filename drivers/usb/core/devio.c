@@ -205,7 +205,7 @@ static void dec_usb_memory_use_count(struct usb_memory *usbm, int *count)
 	}
 }
 
-static void usbdev_vm_open(struct vm_area_struct *vma)
+static int usbdev_vm_open(struct vm_area_struct *vma)
 {
 	struct usb_memory *usbm = vma->vm_private_data;
 	unsigned long flags;
@@ -213,6 +213,8 @@ static void usbdev_vm_open(struct vm_area_struct *vma)
 	spin_lock_irqsave(&usbm->ps->lock, flags);
 	++usbm->vma_use_count;
 	spin_unlock_irqrestore(&usbm->ps->lock, flags);
+
+	return 0;
 }
 
 static void usbdev_vm_close(struct vm_area_struct *vma)

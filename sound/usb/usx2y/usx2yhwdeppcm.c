@@ -658,8 +658,9 @@ static int snd_usx2y_hwdep_pcm_release(struct snd_hwdep *hw, struct file *file)
 	return err;
 }
 
-static void snd_usx2y_hwdep_pcm_vm_open(struct vm_area_struct *area)
+static int snd_usx2y_hwdep_pcm_vm_open(struct vm_area_struct *area)
 {
+	return 0;
 }
 
 static void snd_usx2y_hwdep_pcm_vm_close(struct vm_area_struct *area)

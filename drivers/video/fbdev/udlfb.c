@@ -321,11 +321,13 @@ static int dlfb_set_video_mode(struct dlfb_data *dlfb,
 	return retval;
 }
 
-static void dlfb_vm_open(struct vm_area_struct *vma)
+static int dlfb_vm_open(struct vm_area_struct *vma)
 {
 	struct dlfb_data *dlfb = vma->vm_private_data;
 
 	atomic_inc(&dlfb->mmap_count);
+
+	return 0;
 }
 
 static void dlfb_vm_close(struct vm_area_struct *vma)
