@@ -18,6 +18,7 @@
 #include <linux/kernel.h>
 #include <linux/mutex.h>
 #include <linux/overflow.h>
+#include <linux/rcupdate.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -608,10 +609,10 @@ void pvr_kccb_fence_put(struct dma_fence *fence)
 	if (!fence)
 		return;
 
-	if (!fence->ops) {
+	if (!rcu_access_pointer(fence->ops)) {
 		dma_fence_free(fence);
 	} else {
-		WARN_ON(fence->ops != &pvr_kccb_fence_ops);
+		WARN_ON(rcu_access_pointer(fence->ops) != &pvr_kccb_fence_ops);
 		dma_fence_put(fence);
 	}
 }
