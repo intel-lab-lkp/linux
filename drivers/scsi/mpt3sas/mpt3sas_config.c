@@ -263,7 +263,7 @@ mpt3sas_config_done(struct MPT3SAS_ADAPTER *ioc, u16 smid, u8 msix_index,
 	if (mpi_reply) {
 		ioc->config_cmds.status |= MPT3_CMD_REPLY_VALID;
 		memcpy(ioc->config_cmds.reply, mpi_reply,
-		    mpi_reply->MsgLength*4);
+		       min_t(u32, mpi_reply->MsgLength * 4, ioc->reply_sz));
 	}
 	ioc->config_cmds.status &= ~MPT3_CMD_PENDING;
 	if (ioc->logging_level & MPT_DEBUG_CONFIG)
