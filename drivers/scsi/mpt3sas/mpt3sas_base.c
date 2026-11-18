@@ -6296,7 +6296,7 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 	u16 max_sge_elements;
 	u16 chains_needed_per_io;
 	u32 sz, total_sz, reply_post_free_sz, reply_post_free_array_sz;
-	u32 retry_sz;
+	u32 retry_sz, req_sz;
 	u32 rdpq_sz = 0, sense_sz = 0;
 	u16 max_request_credit, nvme_blocks_needed;
 	unsigned short sg_tablesize;
@@ -6371,8 +6371,15 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 	 */
 	ioc->hba_queue_depth = max_request_credit + ioc->hi_priority_depth;
 
-	/* request frame size */
-	ioc->request_sz = facts->IOCRequestFrameSize * 4;
+	req_sz = (u32)facts->IOCRequestFrameSize * 4;
+	if (req_sz < offsetof(Mpi25SCSIIORequest_t, SGL) +
+	    2 * sizeof(MPI25_SGE_IO_UNION) || req_sz > U16_MAX) {
+		ioc_err(ioc,
+		    "IOCFacts reported invalid RequestFrameSize (%u bytes)\n",
+		    req_sz);
+		return -EINVAL;
+	}
+	ioc->request_sz = req_sz;
 
 	/* reply frame size */
 	ioc->reply_sz = facts->ReplyFrameSize * 4;
