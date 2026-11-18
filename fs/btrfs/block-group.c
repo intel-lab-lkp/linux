@@ -2018,10 +2018,11 @@ static int btrfs_reclaim_block_group(struct btrfs_block_group *bg, int *reclaime
 	/*
 	 * Get out fast, in case we're read-only or unmounting the
 	 * filesystem. It is OK to drop block groups from the list even
-	 * for the read-only case. As we did take the super write lock,
-	 * "mount -o remount,ro" won't happen and read-only filesystem
-	 * means it is forced read-only due to a fatal error. So, it
-	 * never gets back to read-write to let us reclaim again.
+	 * for the read-only case, after a remount read-write they come
+	 * back when they are marked for reclaim again. The super write
+	 * lock doesn't hold off "mount -o remount,ro", but
+	 * btrfs_remount_ro() sets read-only under reclaim_bgs_lock, which
+	 * we hold, so a remount waits for the block group we relocate.
 	 */
 	if (btrfs_need_cleaner_sleep(fs_info)) {
 		up_write(&space_info->groups_sem);
