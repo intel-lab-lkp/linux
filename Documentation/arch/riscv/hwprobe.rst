@@ -61,7 +61,9 @@ The following keys are defined:
   * :c:macro:`RISCV_HWPROBE_BASE_BEHAVIOR_IMA`: Support for rv32ima or
     rv64ima, as defined by version 2.2 of the user ISA and version 1.10 of the
     privileged ISA, with the following known exceptions (more exceptions may be
-    added, but only if it can be demonstrated that the user ABI is not broken):
+    added, but only if it can be demonstrated that the user ABI is not broken).
+    This bit is clear on a hart that implements Zalrsc without Zaamo; such a
+    hart lists its atomic support in :c:macro:`RISCV_HWPROBE_KEY_IMA_EXT_0`.
 
     * The ``fence.i`` instruction cannot be directly executed by userspace
       programs (it may still be executed in userspace via a

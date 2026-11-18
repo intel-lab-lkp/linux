@@ -213,6 +213,18 @@ static void hwprobe_isa_ext1(struct riscv_hwprobe *pair,
 	pair->value &= ~missing;
 }
 
+static bool hwprobe_all_cpus_have(const struct cpumask *cpus, unsigned long ext)
+{
+	int cpu;
+
+	for_each_cpu(cpu, cpus) {
+		if (!__riscv_isa_extension_available(hart_isa[cpu].isa, ext))
+			return false;
+	}
+
+	return true;
+}
+
 static bool hwprobe_ext0_has(const struct cpumask *cpus, u64 ext)
 {
 	struct riscv_hwprobe pair;
@@ -306,13 +318,14 @@ static void hwprobe_one_pair(struct riscv_hwprobe *pair,
 		hwprobe_arch_id(pair, cpus);
 		break;
 	/*
-	 * The kernel already assumes that the base single-letter ISA
-	 * extensions are supported on all harts, and only supports the
-	 * IMA base, so just cheat a bit here and tell that to
-	 * userspace.
+	 * The kernel requires I and M on every hart, so IMA holds when
+	 * every selected hart has A as well. A hart that lists only
+	 * Zalrsc boots on a kernel built without Zaamo, but it has no
+	 * AMO instructions and must not be reported as IMA.
 	 */
 	case RISCV_HWPROBE_KEY_BASE_BEHAVIOR:
-		pair->value = RISCV_HWPROBE_BASE_BEHAVIOR_IMA;
+		if (hwprobe_all_cpus_have(cpus, RISCV_ISA_EXT_A))
+			pair->value = RISCV_HWPROBE_BASE_BEHAVIOR_IMA;
 		break;
 
 	case RISCV_HWPROBE_KEY_IMA_EXT_0:
