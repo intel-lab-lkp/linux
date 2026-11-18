@@ -40,7 +40,6 @@ enum tpm_timeout {
 	TPM_TIMEOUT = 5,	/* msecs */
 	TPM_TIMEOUT_RETRY = 100, /* msecs */
 	TPM_TIMEOUT_RANGE_US = 300,	/* usecs */
-	TPM_TIMEOUT_POLL = 1,	/* msecs */
 	TPM_TIMEOUT_USECS_MIN = 100,      /* usecs */
 	TPM_TIMEOUT_USECS_MAX = 500      /* usecs */
 };
@@ -79,6 +78,7 @@ unsigned long tpm_calc_ordinal_duration(struct tpm_chip *chip, u32 ordinal);
 void tpm_limits_init(struct tpm_chip *chip);
 void tpm_limits_update(struct tpm_chip *chip, const u32 *reported);
 void tpm_limits_driver_set(struct tpm_limits *p, enum tpm_limit limit, u32 us);
+u32 tpm_limits_retry_us(struct tpm_chip *chip);
 u32 tpm_limits_us(struct tpm_chip *chip, enum tpm_limit limit);
 int __tpm_poll(struct tpm_chip *chip, u32 timeout_us, enum tpm_limit limit,
 	       bool (*cond)(struct tpm_chip *chip, void *arg), void *arg);
