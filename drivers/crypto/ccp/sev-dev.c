@@ -2648,10 +2648,13 @@ static int sev_ioctl_do_snp_platform_status(struct sev_issue_cmd *argp)
 	return ret;
 }
 
-static int sev_ioctl_do_snp_commit(struct sev_issue_cmd *argp)
+static int sev_ioctl_do_snp_commit(struct sev_issue_cmd *argp, bool writable)
 {
 	struct sev_data_snp_commit buf;
 	int ret;
+
+	if (!writable)
+		return -EPERM;
 
 	buf.len = sizeof(buf);
 
@@ -2778,7 +2781,7 @@ static long sev_ioctl(struct file *file, unsigned int ioctl, unsigned long arg)
 		ret = sev_ioctl_do_snp_platform_status(&input);
 		break;
 	case SNP_COMMIT:
-		ret = sev_ioctl_do_snp_commit(&input);
+		ret = sev_ioctl_do_snp_commit(&input, writable);
 		break;
 	case SNP_SET_CONFIG:
 		ret = sev_ioctl_do_snp_set_config(&input, writable);
