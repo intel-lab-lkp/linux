@@ -355,7 +355,7 @@ static int phy_meson_axg_mipi_dphy_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->regmap))
 		return PTR_ERR(priv->regmap);
 
-	priv->clk = devm_clk_get(dev, "pclk");
+	priv->clk = devm_clk_get_enabled(dev, "pclk");
 	if (IS_ERR(priv->clk))
 		return PTR_ERR(priv->clk);
 
@@ -366,10 +366,6 @@ static int phy_meson_axg_mipi_dphy_probe(struct platform_device *pdev)
 	priv->analog = devm_phy_get(dev, "analog");
 	if (IS_ERR(priv->analog))
 		return PTR_ERR(priv->analog);
-
-	ret = clk_prepare_enable(priv->clk);
-	if (ret)
-		return ret;
 
 	ret = reset_control_deassert(priv->reset);
 	if (ret)
