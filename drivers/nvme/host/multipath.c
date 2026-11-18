@@ -1242,6 +1242,17 @@ static ssize_t delayed_removal_secs_store(struct device *dev,
 	mutex_lock(&head->subsys->lock);
 	head->delayed_removal_secs = sec;
 	assign_bit(NVME_NSHEAD_QUEUE_IF_NO_PATH, &head->flags, sec);
+	/*
+	 * Apply the new delay to a removal that is still pending. If a path
+	 * came back and nvme_init_ns_head() hasn't cancelled the removal yet,
+	 * cancel it here and drop the module reference it held.
+	 */
+	if (cancel_delayed_work(&head->remove_work)) {
+		if (list_empty(&head->list))
+			queue_delayed_work(nvme_wq, &head->remove_work, sec * HZ);
+		else
+			module_put(THIS_MODULE);
+	}
 	mutex_unlock(&head->subsys->lock);
 	/*
 	 * Ensure that update to NVME_NSHEAD_QUEUE_IF_NO_PATH is seen
