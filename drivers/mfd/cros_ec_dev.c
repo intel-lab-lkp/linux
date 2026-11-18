@@ -184,6 +184,7 @@ static int ec_device_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct cros_ec_platform *ec_platform = dev_get_platdata(dev);
 	struct cros_ec_dev *ec = kzalloc_obj(*ec);
+	struct device_node *np;
 	struct ec_response_pchg_count pchg_count;
 	int i;
 
@@ -269,10 +270,12 @@ static int ec_device_probe(struct platform_device *pdev)
 	 * the required nodes. On PDC systems without FW nodes for cros_ec_ucsi,
 	 * the driver should be added as an mfd subdevice.
 	 */
+	np = of_find_compatible_node(NULL, NULL, "google,cros-ec-ucsi");
+	of_node_put(np);
+
 	if (cros_ec_check_features(ec, EC_FEATURE_USB_PD) &&
 	    cros_ec_check_features(ec, EC_FEATURE_UCSI_PPM) &&
-	    !acpi_dev_found("GOOG0021") &&
-	    !of_find_compatible_node(NULL, NULL, "google,cros-ec-ucsi")) {
+	    !acpi_dev_found("GOOG0021") && !np) {
 		retval = mfd_add_hotplug_devices(ec->dev,
 						 cros_ec_ucsi_cells,
 						 ARRAY_SIZE(cros_ec_ucsi_cells));
