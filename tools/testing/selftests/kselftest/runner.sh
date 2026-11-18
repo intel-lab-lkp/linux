@@ -58,13 +58,18 @@ tap_timeout()
 
 run_one()
 {
+	local DIR TEST BASENAME_TEST BASENAME_SANITIZED SETTINGS TEST_HDR_MSG
+	local line field value interpreter stdbuf cmd rc
+
 	DIR="$1"
 	TEST="$2"
 
 	BASENAME_TEST=$(basename $TEST)
 
 	# Reset any "settings"-file variables.
-	export kselftest_timeout="$kselftest_default_timeout"
+	local kselftest_timeout="$kselftest_default_timeout"
+	# Make kselftest_timeout variables available to tests
+	export kselftest_timeout
 
 	# Safe default if tr not available
 	kselftest_cmd_args_ref="KSELFTEST_ARGS"
@@ -91,8 +96,8 @@ run_one()
 	fi
 
 	# Load per-test-directory kselftest "settings" file.
-	settings="$BASE_DIR/$DIR/settings"
-	if [ -r "$settings" ] ; then
+	SETTINGS="$BASE_DIR/$DIR/settings"
+	if [ -r "$SETTINGS" ] ; then
 		while read line ; do
 			# Skip comments.
 			if echo "$line" | grep -q '^#'; then
@@ -100,8 +105,8 @@ run_one()
 			fi
 			field=$(echo "$line" | cut -d= -f1)
 			value=$(echo "$line" | cut -d= -f2-)
-			eval "kselftest_$field"="$value"
-		done < "$settings"
+			eval "local kselftest_$field"="$value"
+		done < "$SETTINGS"
 	fi
 
 	# Command line timeout overrides the settings file
@@ -164,8 +169,8 @@ run_one()
 
 in_netns()
 {
-	local name=$1
-	ip netns exec $name bash <<-EOF
+	local NAME=$1
+	ip netns exec $NAME bash <<-EOF
 		BASE_DIR=$BASE_DIR
 		source $BASE_DIR/kselftest/runner.sh
 		logfile=$logfile
@@ -175,9 +180,9 @@ in_netns()
 
 run_in_netns()
 {
-	local tmplog="/tmp/$(mktemp -u ${BASENAME_TEST}-XXXXXX)"
-	local netns=$(mktemp -u ${BASENAME_TEST}-XXXXXX)
-	local rc
+	local tmplog netns rc
+	tmplog="/tmp/$(mktemp -u ${BASENAME_TEST}-XXXXXX)"
+	netns=$(mktemp -u ${BASENAME_TEST}-XXXXXX)
 
 	ip netns add $netns
 	if [ $? -ne 0 ]; then
@@ -198,8 +203,10 @@ run_in_netns()
 
 run_many()
 {
+	local DIR TEST BASENAME_TEST
+	local pids pid rc
+
 	DIR="${PWD#${BASE_DIR}/}"
-	local rc
 	pids=
 
 	for TEST in "$@"; do
