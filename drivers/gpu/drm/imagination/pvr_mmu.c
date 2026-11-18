@@ -1388,24 +1388,24 @@ struct pvr_mmu_op_context {
 	/** @map: Data specifically for map operations. */
 	struct {
 		/**
-		 * @sgt: Scatter gather table containing pages pinned for use by
+		 * @map.sgt: Scatter gather table containing pages pinned for use by
 		 * this context - these are currently pinned when initialising
 		 * the VM bind operation.
 		 */
 		struct sg_table *sgt;
 
-		/** @sgt_offset: Offset into @sgt of the start of the mapping. */
+		/** @map.sgt_offset: Offset into @map.sgt of the start of the mapping. */
 		u64 sgt_offset;
 
 		/**
-		 * @l1_prealloc_tables: Preallocated l1 page table objects
+		 * @map.l1_prealloc_tables: Preallocated l1 page table objects
 		 * use by this context when creating a page mapping. Linked list
 		 * fully created during initialisation.
 		 */
 		struct pvr_page_table_l1 *l1_prealloc_tables;
 
 		/**
-		 * @l0_prealloc_tables: Preallocated l0 page table objects
+		 * @map.l0_prealloc_tables: Preallocated l0 page table objects
 		 * use by this context when creating a page mapping. Linked list
 		 * fully created during initialisation.
 		 */
@@ -1415,13 +1415,13 @@ struct pvr_mmu_op_context {
 	/** @unmap: Data specifically for unmap operations. */
 	struct {
 		/**
-		 * @l1_free_tables: Collects page table objects freed by unmap
+		 * @unmap.l1_free_tables: Collects page table objects freed by unmap
 		 * ops. Linked list empty at creation.
 		 */
 		struct pvr_page_table_l1 *l1_free_tables;
 
 		/**
-		 * @l0_free_tables: Collects page table objects freed by unmap
+		 * @unmap.l0_free_tables: Collects page table objects freed by unmap
 		 * ops. Linked list empty at creation.
 		 */
 		struct pvr_page_table_l0 *l0_free_tables;
