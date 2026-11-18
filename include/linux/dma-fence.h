@@ -496,7 +496,18 @@ const char __rcu *dma_fence_timeline_name(struct dma_fence *fence);
 static inline bool
 dma_fence_test_signaled_flag(struct dma_fence *fence)
 {
-	return test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags);
+	/*
+	 * Best-effort ordering of the locklessly evaluated signaled-bit,
+	 * especially so that reads of fence->error are not misordered.
+	 *
+	 * The release counterpart is typically ensured like this:
+	 *   a) Error codes must only be set before a fence signals and
+	 *   b) The fence's spinlock's barriers effective in dma_fence_signal()
+	 *      ensure ordering.
+	 *   c) For users of dma_fence_signal_locked(), the barrier implied in
+	 *      test_and_set_bit() should do the trick.
+	 */
+	return test_bit_acquire(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags);
 }
 
 /**
