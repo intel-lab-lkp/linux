@@ -184,7 +184,7 @@ int cxd2880_tnrdmd_dvbt_mon_carrier_offset(struct cxd2880_tnrdmd
 	    ((rdata[0] & 0x1f) << 24) | (rdata[1] << 16) | (rdata[2] << 8) |
 	    (rdata[3]);
 	*offset = cxd2880_convert2s_complement(ctl_val, 29);
-	*offset = -1 * ((*offset) * tnr_dmd->bandwidth / 235);
+	*offset = -1 * ((*offset) * (int)tnr_dmd->bandwidth / 235);
 
 	return ret;
 }
