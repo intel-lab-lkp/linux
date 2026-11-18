@@ -746,6 +746,11 @@ int __must_check media_device_register_entity(struct media_device *mdev,
 	}
 	mutex_unlock(&mdev->graph_mutex);
 
+	media_event_queue(mdev, &(struct media_event){
+		.type = MEDIA_EVENT_ENTITY_REGISTRATION,
+		.u.entity_reg.entity_id = entity->graph_obj.id,
+	});
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(media_device_register_entity);
