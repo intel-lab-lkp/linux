@@ -83,6 +83,8 @@ static struct ice_adapter *ice_adapter_new(struct pci_dev *pdev)
 
 	mutex_init(&adapter->ps_lock);
 
+	mutex_init(&adapter->phc.lock);
+
 	return adapter;
 }
 
@@ -97,6 +99,8 @@ static void ice_adapter_free(struct ice_adapter *adapter)
 
 	cleanup_srcu_struct(&adapter->ports.srcu);
 	mutex_destroy(&adapter->ps_lock);
+
+	mutex_destroy(&adapter->phc.lock);
 
 	kfree(adapter);
 }
