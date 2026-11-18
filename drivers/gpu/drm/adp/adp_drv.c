@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/bitfield.h>
 #include <linux/component.h>
 #include <linux/iopoll.h>
 #include <linux/of.h>
