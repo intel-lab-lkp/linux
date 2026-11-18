@@ -507,24 +507,27 @@ static int tegra_smmu_attach_dev(struct iommu_domain *domain,
 	if (!fwspec)
 		return -ENOENT;
 
+	if (!fwspec->num_ids)
+		return -ENODEV;
+
 	for (index = 0; index < fwspec->num_ids; index++) {
 		err = tegra_smmu_as_prepare(smmu, as);
 		if (err)
-			goto disable;
-
-		tegra_smmu_enable(smmu, fwspec->ids[index], as->id);
+			goto unprepare;
 	}
 
-	if (index == 0)
-		return -ENODEV;
+	for (index = 0; index < fwspec->num_ids; index++)
+		tegra_smmu_enable(smmu, fwspec->ids[index], as->id);
+
+	if (old && (old->type & __IOMMU_DOMAIN_PAGING))
+		for (index = 0; index < fwspec->num_ids; index++)
+			tegra_smmu_as_unprepare(smmu, to_smmu_as(old));
 
 	return 0;
 
-disable:
-	while (index--) {
-		tegra_smmu_disable(smmu, fwspec->ids[index], as->id);
+unprepare:
+	while (index--)
 		tegra_smmu_as_unprepare(smmu, as);
-	}
 
 	return err;
 }
