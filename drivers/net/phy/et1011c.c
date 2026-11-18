@@ -44,6 +44,12 @@ MODULE_DESCRIPTION("LSI ET1011C PHY driver");
 MODULE_AUTHOR("Chaithrika U S");
 MODULE_LICENSE("GPL");
 
+static int et1011c_probe(struct phy_device *phydev)
+{
+	phydev->priv = devm_kzalloc_obj(&phydev->mdio.dev, int);
+	return phydev->priv ? 0 : -ENOMEM;
+}
+
 static int et1011c_config_aneg(struct phy_device *phydev)
 {
 	int ctl = phy_read(phydev, MII_BMCR);
@@ -60,25 +66,33 @@ static int et1011c_config_aneg(struct phy_device *phydev)
 
 static int et1011c_read_status(struct phy_device *phydev)
 {
-	static int speed;
+	int *configured_speed = phydev->priv;
+	bool was_up = phydev->link;
+	int val;
 	int ret;
-	u32 val;
 
 	ret = genphy_read_status(phydev);
+	if (ret < 0 || !phydev->link) {
+		*configured_speed = SPEED_UNKNOWN;
+		return ret;
+	}
 
-	if (speed != phydev->speed) {
-		speed = phydev->speed;
+	if (!was_up || *configured_speed <= 0 ||
+	    *configured_speed != phydev->speed) {
+		*configured_speed = SPEED_UNKNOWN;
 		val = phy_read(phydev, ET1011C_STATUS_REG);
+		if (val < 0)
+			return val;
+
 		if ((val & ET1011C_SPEED_MASK) ==
 					ET1011C_GIGABIT_SPEED) {
-			val = phy_read(phydev, ET1011C_CONFIG_REG);
-			val &= ~ET1011C_TX_FIFO_MASK;
-			phy_write(phydev, ET1011C_CONFIG_REG, val |
-					  ET1011C_GMII_INTERFACE |
-					  ET1011C_SYS_CLK_EN |
-					  ET1011C_TX_FIFO_DEPTH_16);
-
+			ret = phy_modify(phydev, ET1011C_CONFIG_REG,
+					 ET1011C_TX_FIFO_MASK, ET1011C_GMII_INTERFACE |
+					 ET1011C_SYS_CLK_EN | ET1011C_TX_FIFO_DEPTH_16);
+			if (ret < 0)
+				return ret;
 		}
+		*configured_speed = phydev->speed;
 	}
 	return ret;
 }
@@ -88,6 +102,7 @@ static struct phy_driver et1011c_driver[] = { {
 	.name		= "ET1011C",
 	.phy_id_mask	= 0xfffffff0,
 	/* PHY_GBIT_FEATURES */
+	.probe		= et1011c_probe,
 	.config_aneg	= et1011c_config_aneg,
 	.read_status	= et1011c_read_status,
 } };
