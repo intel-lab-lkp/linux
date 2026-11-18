@@ -501,6 +501,14 @@ static int ramoops_init_przs(const char *name,
 		return 0;
 	}
 
+	if (mem_sz > cxt->size - (*paddr - cxt->phys_addr)) {
+		dev_err(dev, "no room for %s mem region (0x%zx@0x%llx) in (0x%lx@0x%llx)\n",
+			name,
+			mem_sz, (unsigned long long)*paddr,
+			cxt->size, (unsigned long long)cxt->phys_addr);
+		goto fail;
+	}
+
 	/*
 	 * If we have a negative record size, calculate it based on
 	 * mem_sz / *cnt. If we have a positive record size, calculate
@@ -522,14 +530,6 @@ static int ramoops_init_przs(const char *name,
 				name, mem_sz, record_size);
 			goto fail;
 		}
-	}
-
-	if (*paddr + mem_sz - cxt->phys_addr > cxt->size) {
-		dev_err(dev, "no room for %s mem region (0x%zx@0x%llx) in (0x%lx@0x%llx)\n",
-			name,
-			mem_sz, (unsigned long long)*paddr,
-			cxt->size, (unsigned long long)cxt->phys_addr);
-		goto fail;
 	}
 
 	zone_sz = mem_sz / *cnt;
@@ -591,7 +591,7 @@ static int ramoops_init_prz(const char *name,
 	if (!sz)
 		return 0;
 
-	if (*paddr + sz - cxt->phys_addr > cxt->size) {
+	if (sz > cxt->size - (*paddr - cxt->phys_addr)) {
 		dev_err(dev, "no room for %s mem region (0x%zx@0x%llx) in (0x%lx@0x%llx)\n",
 			name, sz, (unsigned long long)*paddr,
 			cxt->size, (unsigned long long)cxt->phys_addr);
