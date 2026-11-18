@@ -1367,6 +1367,9 @@ _ctl_eventreport(struct MPT3SAS_ADAPTER *ioc, void __user *arg)
 	dctlprintk(ioc, ioc_info(ioc, "%s: enter\n",
 				 __func__));
 
+	if (karg.hdr.max_data_size < sizeof(struct mpt3_ioctl_header))
+		return -EINVAL;
+
 	number_bytes = karg.hdr.max_data_size -
 	    sizeof(struct mpt3_ioctl_header);
 	max_events = number_bytes/sizeof(struct MPT3_IOCTL_EVENTS);
