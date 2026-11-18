@@ -8,6 +8,7 @@
  *	     Sakari Ailus <sakari.ailus@iki.fi>
  */
 
+#include <linux/atomic.h>
 #include <linux/compat.h>
 #include <linux/export.h>
 #include <linux/idr.h>
@@ -22,6 +23,7 @@
 #include <media/media-device.h>
 #include <media/media-devnode.h>
 #include <media/media-entity.h>
+#include <media/media-event.h>
 #include <media/media-fh.h>
 #include <media/media-request.h>
 
@@ -57,6 +59,14 @@ static int media_device_open(struct file *filp)
 		return -ENOMEM;
 
 	filp->private_data = &fh->fh;
+	init_waitqueue_head(&fh->wait);
+
+	fh->ev_fh.lock = &mdev->fh_list_lock;
+	fh->ev_fh.wait = &fh->wait;
+	INIT_LIST_HEAD(&fh->ev_fh.available);
+	INIT_LIST_HEAD(&fh->ev_fh.subscribed);
+	fh->ev_fh.sequence = -1;
+	mutex_init(&fh->ev_fh.subscribe_lock);
 
 	spin_lock_irqsave(&mdev->fh_list_lock, flags);
 	list_add(&fh->mdev_list, &mdev->fh_list);
@@ -77,6 +87,9 @@ static int media_device_close(struct file *filp)
 		list_del(&fh->mdev_list);
 		spin_unlock_irqrestore(&mdev->fh_list_lock, flags);
 	}
+
+	media_event_unsubscribe_all(fh);
+	mutex_destroy(&fh->ev_fh.subscribe_lock);
 
 	kfree(fh);
 
@@ -414,6 +427,25 @@ static long media_device_request_alloc(struct media_device *mdev,
 	return media_request_alloc(mdev, alloc_fd);
 }
 
+static long media_device_event_dequeue(struct media_device *mdev,
+				       struct file *file, void *arg)
+{
+	return media_event_dequeue(media_device_fh(file), arg,
+				   file->f_flags & O_NONBLOCK);
+}
+
+static long media_device_event_subscribe(struct media_device *mdev,
+					 struct file *file, void *arg)
+{
+	return media_event_subscribe(media_device_fh(file), arg, 0, NULL);
+}
+
+static long media_device_event_unsubscribe(struct media_device *mdev,
+					   struct file *file, void *arg)
+{
+	return media_event_unsubscribe(media_device_fh(file), arg);
+}
+
 static long copy_arg_from_user(void *karg, void __user *uarg, unsigned int cmd)
 {
 	if ((_IOC_DIR(cmd) & _IOC_WRITE) &&
@@ -464,6 +496,9 @@ static const struct media_ioctl_info ioctl_info[] = {
 	MEDIA_IOC(SETUP_LINK, media_device_setup_link, MEDIA_IOC_FL_GRAPH_MUTEX),
 	MEDIA_IOC(G_TOPOLOGY, media_device_get_topology, MEDIA_IOC_FL_GRAPH_MUTEX),
 	MEDIA_IOC(REQUEST_ALLOC, media_device_request_alloc, 0),
+	MEDIA_IOC(DQEVENT, media_device_event_dequeue, 0),
+	MEDIA_IOC(SUBSCRIBE_EVENT, media_device_event_subscribe, 0),
+	MEDIA_IOC(UNSUBSCRIBE_EVENT, media_device_event_unsubscribe, 0),
 };
 
 static long media_device_ioctl(struct file *filp, unsigned int cmd,
@@ -574,9 +609,22 @@ static long media_device_compat_ioctl(struct file *filp, unsigned int cmd,
 }
 #endif /* CONFIG_COMPAT */
 
+static __poll_t media_device_poll(struct file *filp,
+				  struct poll_table_struct *wait)
+{
+	struct media_device_fh *fh = media_device_fh(filp);
+
+	poll_wait(filp, &fh->wait, wait);
+	if (media_event_pending(fh))
+		return EPOLLPRI;
+
+	return 0;
+}
+
 static const struct media_file_operations media_device_fops = {
 	.owner = THIS_MODULE,
 	.open = media_device_open,
+	.poll = media_device_poll,
 	.ioctl = media_device_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl = media_device_compat_ioctl,

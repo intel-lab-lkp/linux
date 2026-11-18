@@ -12,6 +12,7 @@ source "drivers/media/cec/Kconfig"
 menuconfig MEDIA_SUPPORT
 	tristate "Multimedia support"
 	depends on HAS_IOMEM
+	select MEDIA_EVENT
 	help
 	  If you want to use media devices, including Webcams, Video grabber
 	  devices and/or TV devices, V4L2 codecs, etc, enable this option

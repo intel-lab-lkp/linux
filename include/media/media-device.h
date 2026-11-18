@@ -19,9 +19,12 @@
 
 #include <media/media-devnode.h>
 #include <media/media-entity.h>
+#include <media/media-evbase.h>
 
 struct ida;
 struct media_device;
+
+#include <uapi/linux/media.h>
 
 /**
  * struct media_entity_notify - Media Entity Notify

@@ -373,6 +373,27 @@ struct media_v2_topology {
 	__u64 ptr_links;
 } __attribute__ ((packed));
 
+#define MEDIA_EVENT_ALL		0
+
+struct media_event {
+	__u32 type;
+	union {
+		__u8 data[64];
+	} u;
+	__u32 reserved[8];
+	__u32 pending;
+	__u32 sequence;
+	__u64 timestamp;
+	__u32 id;
+} __attribute__((packed));
+
+struct media_event_subscription {
+	__u32 type;
+	__u32 id;
+	__u32 flags;
+	__u32 reserved[5];
+} __attribute__((packed));
+
 /* ioctls */
 
 #define MEDIA_IOC_DEVICE_INFO	_IOWR('|', 0x00, struct media_device_info)
@@ -381,6 +402,9 @@ struct media_v2_topology {
 #define MEDIA_IOC_SETUP_LINK	_IOWR('|', 0x03, struct media_link_desc)
 #define MEDIA_IOC_G_TOPOLOGY	_IOWR('|', 0x04, struct media_v2_topology)
 #define MEDIA_IOC_REQUEST_ALLOC	_IOR ('|', 0x05, int)
+#define MEDIA_IOC_SUBSCRIBE_EVENT _IOWR ('|', 0x06, struct media_event_subscription)
+#define MEDIA_IOC_UNSUBSCRIBE_EVENT _IOWR ('|', 0x07, struct media_event_subscription)
+#define MEDIA_IOC_DQEVENT	_IOWR('|', 0x08, struct media_event)
 
 /*
  * These ioctls are called on the request file descriptor as returned
