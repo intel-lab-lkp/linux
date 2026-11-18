@@ -1539,7 +1539,7 @@ static int hifn_setup_session(struct skcipher_request *req)
 	sg_num = hifn_cipher_walk(req, &rctx->walk);
 	if (sg_num < 0) {
 		err = sg_num;
-		goto err_out_exit;
+		goto err_out_free;
 	}
 
 	spin_lock_irqsave(&dev->lock, flags);
@@ -1561,6 +1561,9 @@ static int hifn_setup_session(struct skcipher_request *req)
 
 err_out:
 	spin_unlock_irqrestore(&dev->lock, flags);
+err_out_free:
+	if (rctx->walk.flags & ASYNC_FLAGS_MISALIGNED)
+		hifn_cipher_walk_exit(&rctx->walk);
 err_out_exit:
 	if (err) {
 		dev_info(&dev->pdev->dev, "iv: %p [%d], key: %p [%d], mode: %u, op: %u, "
