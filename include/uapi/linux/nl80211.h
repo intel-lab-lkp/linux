@@ -1593,6 +1593,12 @@
  *	Aware reason QoS_UNACCEPTABLE.
  *	Each accepted setup attempt completes asynchronously with exactly one
  *	%NL80211_CMD_NAN_NDP_STATUS notification, including on failure or timeout.
+ *	This command is also used as a notification when an NDP Request is
+ *	received from a peer. The notification carries %NL80211_ATTR_MAC and
+ *	%NL80211_ATTR_NAN_NDP with the received parameters. Userspace must ensure
+ *	the responder NDI exists before sending @NL80211_CMD_NAN_NDP_RESPOND.
+ *	Each indicated request is a setup attempt and completes with exactly one
+ *	%NL80211_CMD_NAN_NDP_STATUS notification, including on failure or timeout.
  * @NL80211_CMD_NAN_NDP_RESPOND: Respond to a received NDP request as
  *	the responder. Requires %NL80211_NAN_CAPA_OFFLOAD_NDP. The NDI
  *	interface specified in %NL80211_NAN_NDP_ATTR_RESP_NDI must already
@@ -8212,7 +8218,8 @@ enum nl80211_nan_conf_attributes {
  *	%NL80211_CMD_NAN_NDP_INITIATE and in an accepting
  *	%NL80211_CMD_NAN_NDP_RESPOND. The driver carries these values in the NDPE
  *	Service Info TLV (Generic Service Protocol). If the peer does not support
- *	NDPE, these values are not conveyed.
+ *	NDPE, these values are not conveyed. Peer-request notifications include
+ *	the pair when it was included by the peer.
  * @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL: u8 IANA protocol number. Must be
  *	supplied with @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT.
  * @NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS: optional u8 Minimum Time Slots field
