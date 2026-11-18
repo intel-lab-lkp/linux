@@ -3498,10 +3498,10 @@ static noinline_for_stack void kdamond_apply_schemes(struct damon_ctx *c)
 		if (time_before(c->passed_sample_intervals, s->next_apply_sis))
 			continue;
 
+		has_schemes_to_apply = true;
+
 		if (!s->wmarks.activated)
 			continue;
-
-		has_schemes_to_apply = true;
 
 		damos_adjust_quota(c, s);
 	}
