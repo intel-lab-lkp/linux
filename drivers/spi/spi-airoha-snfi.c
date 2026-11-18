@@ -1018,6 +1018,10 @@ static const struct spi_controller_mem_ops airoha_snand_nodma_mem_ops = {
 	.exec_op = airoha_snand_exec_op,
 };
 
+static const struct spi_controller_mem_caps airoha_snand_mem_caps = {
+	.no_cs_assertion = true,
+};
+
 static int airoha_snand_setup(struct spi_device *spi)
 {
 	struct airoha_snand_ctrl *as_ctrl;
@@ -1121,6 +1125,7 @@ static int airoha_snand_probe(struct platform_device *pdev)
 	ctrl->num_chipselect = 2;
 	ctrl->mem_ops = dma_enable ? &airoha_snand_mem_ops
 				   : &airoha_snand_nodma_mem_ops;
+	ctrl->mem_caps = &airoha_snand_mem_caps;
 	ctrl->bits_per_word_mask = SPI_BPW_MASK(8);
 	ctrl->mode_bits = SPI_RX_DUAL;
 	ctrl->setup = airoha_snand_setup;
