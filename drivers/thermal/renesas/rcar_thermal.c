@@ -39,11 +39,17 @@
 /* THSSR */
 #define CTEMP	0x3f
 
+/* .nirqs of every supported chip is at most this */
+#define RCAR_THERMAL_MAX_IRQ	2
+
 struct rcar_thermal_common {
 	void __iomem *base;
 	struct device *dev;
 	struct list_head head;
 	spinlock_t lock;
+	bool shutdown;
+	int irqs[RCAR_THERMAL_MAX_IRQ];
+	int nirqs;
 };
 
 struct rcar_thermal_chip {
@@ -301,6 +307,15 @@ static void _rcar_thermal_irq_ctrl(struct rcar_thermal_priv *priv, int enable)
 
 	spin_lock_irqsave(&common->lock, flags);
 
+	/*
+	 * rcar_thermal_work() re-enables its source when it finishes, so a
+	 * work that was still running when the device went away would undo
+	 * the mask that rcar_thermal_remove() writes.  Once the shutdown
+	 * state is visible nothing may enable the sources again.
+	 */
+	if (common->shutdown)
+		enable = 0;
+
 	rcar_thermal_common_bset(common, INTMSK, mask, enable ? 0 : mask);
 
 	spin_unlock_irqrestore(&common->lock, flags);
@@ -376,9 +391,33 @@ static void rcar_thermal_remove(struct platform_device *pdev)
 	struct rcar_thermal_common *common = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
 	struct rcar_thermal_priv *priv;
+	unsigned long flags;
+	int i;
+
+	/*
+	 * Publish the shutdown state before anything else: a work that is
+	 * still running re-enables its interrupt source on its way out, and
+	 * has to be prevented from undoing the mask written below.
+	 */
+	spin_lock_irqsave(&common->lock, flags);
+	common->shutdown = true;
+	spin_unlock_irqrestore(&common->lock, flags);
+
+	/*
+	 * Mask the sources, then wait for a handler that sampled the status
+	 * before the mask was written.  The handler drops common->lock
+	 * before it queues the work, so without the wait it could queue
+	 * priv->work after cancel_delayed_work_sync() has returned and leave
+	 * the work running on a priv that devres frees once ->remove() has
+	 * finished.
+	 */
+	rcar_thermal_for_each_priv(priv, common)
+		rcar_thermal_irq_disable(priv);
+
+	for (i = 0; i < common->nirqs; i++)
+		synchronize_irq(common->irqs[i]);
 
 	rcar_thermal_for_each_priv(priv, common) {
-		rcar_thermal_irq_disable(priv);
 		cancel_delayed_work_sync(&priv->work);
 		if (priv->chip->use_of_thermal)
 			thermal_remove_hwmon_sysfs(priv->zone);
@@ -448,6 +487,8 @@ static int rcar_thermal_probe(struct platform_device *pdev)
 				       IRQF_SHARED, dev_name(dev), common);
 		if (ret)
 			goto error_unregister;
+
+		common->irqs[common->nirqs++] = irq;
 
 		/* update ENR bits */
 		if (chip->irq_per_ch)
