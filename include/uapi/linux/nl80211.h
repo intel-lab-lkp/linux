@@ -1605,6 +1605,12 @@
  *	NDL QoS attributes may also be supplied only when accepting. If the device
  *	cannot meet the QoS requirements in an accepted response, setup fails and
  *	the status notification reports the Wi-Fi Aware reason QoS_UNACCEPTABLE.
+ * @NL80211_CMD_NAN_NDP_TERMINATE: Terminate an NDP or cancel setup in progress.
+ *	Requires %NL80211_NAN_CAPA_OFFLOAD_NDP. Carries %NL80211_ATTR_NAN_NDP
+ *	nested with %NL80211_NAN_NDP_ATTR_ID, %NL80211_NAN_NDP_ATTR_INIT_NDI
+ *	and optionally %NL80211_NAN_NDP_ATTR_REASON.
+ *	The command reply acknowledges the request; teardown completion is
+ *	reported asynchronously by the termination notification.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1895,6 +1901,7 @@ enum nl80211_commands {
 
 	NL80211_CMD_NAN_NDP_INITIATE,
 	NL80211_CMD_NAN_NDP_RESPOND,
+	NL80211_CMD_NAN_NDP_TERMINATE,
 
 	/* add new commands above here */
 

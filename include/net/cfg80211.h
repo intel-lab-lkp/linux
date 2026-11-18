@@ -4496,6 +4496,21 @@ struct cfg80211_nan_ndp_respond {
 };
 
 /**
+ * struct cfg80211_nan_ndp_terminate - NAN NDP terminate parameters
+ *
+ * @peer_nmi: peer NMI address
+ * @ndp_id: NDP ID to terminate
+ * @init_ndi: initiator NDI MAC address
+ * @reason: Wi-Fi Aware reason code for termination
+ */
+struct cfg80211_nan_ndp_terminate {
+	const u8 *peer_nmi;
+	u8 ndp_id;
+	const u8 *init_ndi;
+	u8 reason;
+};
+
+/**
  * enum cfg80211_nan_conf_changes - indicates changed fields in NAN
  * configuration
  *
@@ -5495,6 +5510,12 @@ struct mgmt_frame_regs {
  *	asynchronously after the handshake. If the accepted response's QoS
  *	requirements cannot be met, the driver reports setup failure with the
  *	Wi-Fi Aware reason QoS_UNACCEPTABLE.
+ * @nan_ndp_terminate: Terminate an NDP session or cancel NDP setup in
+ *	progress. cfg80211 also uses it to cancel a locally initiated setup
+ *	whose NDP ID reply could not be delivered to userspace. Only valid if
+ *	the driver has set %WIPHY_NAN_FLAGS_OFFLOAD_NDP. Returning success
+ *	acknowledges the request; report completion asynchronously with
+ *	cfg80211_nan_ndp_terminated().
  *
  * @set_multicast_to_unicast: configure multicast to unicast conversion for BSS
  *
@@ -5916,6 +5937,9 @@ struct cfg80211_ops {
 	int	(*nan_ndp_respond)(struct wiphy *wiphy,
 				   struct wireless_dev *wdev,
 				   struct cfg80211_nan_ndp_respond *params);
+	int	(*nan_ndp_terminate)(struct wiphy *wiphy,
+				     struct wireless_dev *wdev,
+				     struct cfg80211_nan_ndp_terminate *params);
 	int	(*set_multicast_to_unicast)(struct wiphy *wiphy,
 					    struct net_device *dev,
 					    const bool enabled);
