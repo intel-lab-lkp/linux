@@ -266,10 +266,14 @@ out:
 	return ret;
 }
 
+static int fat_cont_expand(struct inode *inode, loff_t new_size);
+
 static ssize_t fat_file_write_iter_buffered(struct kiocb *iocb,
 					    struct iov_iter *iter)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
+	struct msdos_sb_info *sbi = MSDOS_SB(inode->i_sb);
+	loff_t offset, old_size, old_alloc, keep_alloc;
 	ssize_t ret;
 
 	inode_lock(inode);
@@ -281,7 +285,26 @@ static ssize_t fat_file_write_iter_buffered(struct kiocb *iocb,
 	if (ret)
 		goto out;
 
-	ret = generic_perform_write(iocb, iter);
+	offset = iocb->ki_pos;
+	old_size = i_size_read(inode);
+	if (offset > old_size) {
+		/* We need to fill this hole */
+		ret = fat_cont_expand(inode, offset);
+		if (ret)
+			goto out;
+	}
+
+	inode_dio_wait(inode);
+	old_alloc = inode_get_bytes(inode);
+	ret = iomap_file_buffered_write(iocb, iter, fat_iomap_next_write,
+					NULL, NULL);
+	if (ret < 0 || iov_iter_count(iter)) {
+		keep_alloc = max(old_alloc, round_up(i_size_read(inode),
+						     sbi->cluster_size));
+		if (inode_get_bytes(inode) > keep_alloc)
+			fat_truncate_blocks(inode, keep_alloc);
+	}
+
 out:
 	inode_unlock(inode);
 	return ret;
@@ -291,8 +314,12 @@ static ssize_t fat_file_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 {
 	ssize_t ret;
 
-	if ((iocb->ki_flags & IOCB_DIRECT) == 0)
-		return generic_file_write_iter(iocb, iter);
+	if ((iocb->ki_flags & IOCB_DIRECT) == 0) {
+		ret = fat_file_write_iter_buffered(iocb, iter);
+		if (ret > 0)
+			ret = generic_write_sync(iocb, ret);
+		return ret;
+	}
 
 	ret = fat_file_dio_write_iter(iocb, iter);
 	if (ret == -ENOTBLK)
@@ -323,7 +350,7 @@ const struct file_operations fat_file_operations = {
 	.setlease	= generic_setlease,
 };
 
-static int fat_preallocate(struct inode *inode, loff_t new_size)
+int fat_preallocate(struct inode *inode, loff_t new_size)
 {
 	int nr_cluster; /* Number of clusters to be allocated */
 	loff_t mm_bytes; /* Number of bytes to be allocated for file */
@@ -395,7 +422,7 @@ static int fat_zero_and_extend(struct inode *inode, loff_t new_size)
 			folio_zero_segment(folio, from, to);
 		} else {
 			folio_zero_segment(folio, 0, folio_size(folio));
-			folio_mark_uptodate(folio);
+			iomap_folio_mark_uptodate(folio);
 		}
 		folio_mark_dirty(folio);
 		mi->mmu_private = max(mi->mmu_private, next);
@@ -762,11 +789,16 @@ int fat_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	}
 
 	if (attr->ia_valid & ATTR_SIZE) {
-		error = fat_block_truncate_page(inode, attr->ia_size);
+		filemap_invalidate_lock(inode->i_mapping);
+		error = iomap_truncate_page(inode, attr->ia_size, NULL,
+					    fat_iomap_next, NULL, NULL);
+		if (!error) {
+			truncate_setsize(inode, attr->ia_size);
+			fat_truncate_blocks(inode, attr->ia_size);
+		}
+		filemap_invalidate_unlock(inode->i_mapping);
 		if (error)
 			goto out;
-		truncate_setsize(inode, attr->ia_size);
-		fat_truncate_blocks(inode, attr->ia_size);
 	}
 
 	/*
