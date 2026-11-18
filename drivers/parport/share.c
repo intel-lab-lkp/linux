@@ -999,7 +999,7 @@ int parport_claim(struct pardevice *dev)
 		dev->waiting = 0;
 
 		/* Take ourselves out of the wait list again.  */
-		spin_lock_irq(&port->waitlist_lock);
+		spin_lock(&port->waitlist_lock);
 		if (dev->waitprev)
 			dev->waitprev->waitnext = dev->waitnext;
 		else
@@ -1008,7 +1008,7 @@ int parport_claim(struct pardevice *dev)
 			dev->waitnext->waitprev = dev->waitprev;
 		else
 			port->waittail = dev->waitprev;
-		spin_unlock_irq(&port->waitlist_lock);
+		spin_unlock(&port->waitlist_lock);
 		dev->waitprev = dev->waitnext = NULL;
 	}
 
