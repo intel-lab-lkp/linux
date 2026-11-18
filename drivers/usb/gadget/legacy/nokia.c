@@ -267,6 +267,7 @@ err_get_acm:
 static int nokia_bind(struct usb_composite_dev *cdev)
 {
 	struct usb_gadget	*gadget = cdev->gadget;
+	struct usb_function	*f, *tmp;
 	struct fsg_opts		*fsg_opts;
 	struct fsg_config	fsg_config;
 	int			status;
@@ -357,6 +358,9 @@ static int nokia_bind(struct usb_composite_dev *cdev)
 	return 0;
 
 err_put_cfg1:
+	list_for_each_entry_safe(f, tmp, &nokia_config_500ma_driver.functions, list)
+		usb_remove_function(&nokia_config_500ma_driver, f);
+	usb_put_function(f_msg_cfg1);
 	usb_put_function(f_acm_cfg1);
 	if (!IS_ERR_OR_NULL(f_obex1_cfg1))
 		usb_put_function(f_obex1_cfg1);
