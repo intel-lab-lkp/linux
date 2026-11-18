@@ -13,7 +13,7 @@
 	tilcdc-panel-dpi {
 		compatible = "panel-dpi";
 		port {
-			panel_in: endpoint@0 {
+			panel_in: endpoint {
 				remote-endpoint = <&lcd_0>;
 			};
 		};
@@ -22,7 +22,7 @@
 
 &lcdc {
 	port {
-		lcd_0: endpoint@0 {
+		lcd_0: endpoint {
 			remote-endpoint = <&panel_in>;
 		};
 	};
