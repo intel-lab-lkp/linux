@@ -49,22 +49,62 @@ _debugfs_iocdump_read(struct file *filp, char __user *ubuf, size_t cnt,
 	return simple_read_from_buffer(ubuf, cnt, ppos, debug->buf, debug->len);
 }
 
+/* Buffer size for the text dump */
+#define MPT3SAS_IOCDUMP_BUF_SZ 1024
+
 /*
- * _debugfs_iocdump_open :	open the ioc_dump debugfs attribute file
+ * _debugfs_iocdump_open: open the ioc_dump debugfs attribute file.
+ * Populates the debugfs buffer with a summary of key adapter properties.
  */
 static int
 _debugfs_iocdump_open(struct inode *inode, struct file *file)
 {
 	struct MPT3SAS_ADAPTER *ioc = inode->i_private;
 	struct mpt3sas_debugfs_buffer *debug;
+	char *buf;
+	size_t len = 0;
 
 	debug = kzalloc_obj(struct mpt3sas_debugfs_buffer);
 	if (!debug)
 		return -ENOMEM;
 
-	debug->buf = (void *)ioc;
-	debug->len = sizeof(struct MPT3SAS_ADAPTER);
+	buf = kzalloc(MPT3SAS_IOCDUMP_BUF_SZ, GFP_KERNEL);
+	if (!buf) {
+		kfree(debug);
+		return -ENOMEM;
+	}
+
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "name:           %s\n", ioc->name);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "fw_version:     %02d.%02d.%02d.%02d\n",
+	    (ioc->facts.FWVersion.Word & 0xFF000000) >> 24,
+	    (ioc->facts.FWVersion.Word & 0x00FF0000) >> 16,
+	    (ioc->facts.FWVersion.Word & 0x0000FF00) >> 8,
+	    ioc->facts.FWVersion.Word & 0x000000FF);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "request_sz:     %d\n", ioc->request_sz);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "reply_sz:       %d\n", ioc->reply_sz);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "chain_segment_sz: %d\n", ioc->chain_segment_sz);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "hba_queue_depth: %d\n", ioc->hba_queue_depth);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "scsiio_depth:   %d\n", ioc->scsiio_depth);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "max_dev_handle: %d\n", ioc->facts.MaxDevHandle);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "shost_recovery: %d\n", ioc->shost_recovery);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "pci_error_recovery: %d\n", ioc->pci_error_recovery);
+	len += scnprintf(buf + len, MPT3SAS_IOCDUMP_BUF_SZ - len,
+	    "remove_host:    %d\n", ioc->remove_host);
+
+	debug->buf = buf;
+	debug->len = len;
 	file->private_data = debug;
+
 	return 0;
 }
 
@@ -82,6 +122,7 @@ _debugfs_iocdump_release(struct inode *inode, struct file *file)
 		return 0;
 
 	file->private_data = NULL;
+	kfree(debug->buf);
 	kfree(debug);
 	return 0;
 }
@@ -132,7 +173,7 @@ mpt3sas_setup_debugfs(struct MPT3SAS_ADAPTER *ioc)
 	}
 
 	snprintf(name, sizeof(name), "ioc_dump");
-	ioc->ioc_dump =	debugfs_create_file(name, 0444,
+	ioc->ioc_dump =	debugfs_create_file(name, 0400,
 	    ioc->debugfs_root, ioc, &mpt3sas_debugfs_iocdump_fops);
 	if (!ioc->ioc_dump) {
 		dev_err(&ioc->pdev->dev,
