@@ -7,6 +7,8 @@
  *   Copyright (c) 2002 by Takashi Iwai <tiwai@suse.de>
  */
 
+#include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <sound/core.h>
 
 /* handling of USB vendor/product ID pairs as 32-bit numbers */
@@ -43,6 +45,10 @@ struct snd_usb_audio {
 	unsigned int system_suspend;
 	atomic_t active;
 	atomic_t shutdown;
+	/* Protects reset queueing against concurrent device shutdown. */
+	spinlock_t resume_reset_lock;
+	struct work_struct resume_reset_work;
+	bool resume_reset_queued;
 	struct snd_refcount usage_count;
 	u64 quirk_flags;
 	unsigned int need_delayed_register:1; /* warn for delayed registration */

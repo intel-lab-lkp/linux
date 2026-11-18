@@ -11,6 +11,7 @@
 #include <linux/usb.h>
 #include <linux/usb/audio.h>
 #include <linux/usb/midi.h>
+#include <linux/workqueue.h>
 #include <linux/bits.h>
 
 #include <sound/control.h>
@@ -1706,6 +1707,66 @@ int snd_usb_apply_interface_quirk(struct snd_usb_audio *chip,
 	}
 
 	return 0;
+}
+
+/* Blue Yeti Classic firmware 0.20 stops capturing after system resume. */
+bool snd_usb_yeti_fw_020(struct usb_device *dev)
+{
+	return le16_to_cpu(dev->descriptor.idVendor) == 0x046d &&
+	       le16_to_cpu(dev->descriptor.idProduct) == 0x0ab7 &&
+	       le16_to_cpu(dev->descriptor.bcdDevice) == 0x0020;
+}
+
+/* The device-specific SET_CUR command reboots the MCU and USB device. */
+static void snd_usb_yeti_reset_work(struct work_struct *work)
+{
+	struct snd_usb_audio *chip =
+		container_of(work, struct snd_usb_audio, resume_reset_work);
+	static const u8 reset_cmd[] = { 0x00, 0x09, 0, 0, 0, 0, 0, 0 };
+	int err;
+	unsigned long flags;
+
+	if (atomic_read(&chip->shutdown))
+		return;
+
+	err = usb_control_msg_send(chip->dev, 0, UAC_SET_CUR,
+				   USB_DIR_OUT | USB_TYPE_CLASS |
+				   USB_RECIP_INTERFACE,
+				   0x0a00, 0x1900, reset_cmd,
+				   sizeof(reset_cmd), USB_CTRL_SET_TIMEOUT,
+				   GFP_KERNEL);
+	if (err && err != -ENODEV)
+		usb_audio_warn(chip, "Blue Yeti resume reset failed: %d\n", err);
+	if (err) {
+		/* Retry only on a later system resume if still connected. */
+		spin_lock_irqsave(&chip->resume_reset_lock, flags);
+		if (!atomic_read(&chip->shutdown))
+			chip->resume_reset_queued = false;
+		spin_unlock_irqrestore(&chip->resume_reset_lock, flags);
+	}
+}
+
+void snd_usb_init_resume_quirk(struct snd_usb_audio *chip)
+{
+	spin_lock_init(&chip->resume_reset_lock);
+	INIT_WORK(&chip->resume_reset_work, snd_usb_yeti_reset_work);
+	chip->resume_reset_queued = false;
+}
+
+void snd_usb_apply_resume_quirk(struct snd_usb_audio *chip)
+{
+	unsigned long flags;
+
+	if (!snd_usb_yeti_fw_020(chip->dev))
+		return;
+
+	/* Keep queueing atomic with disconnect's shutdown transition. */
+	spin_lock_irqsave(&chip->resume_reset_lock, flags);
+	if (!atomic_read(&chip->shutdown) && !chip->resume_reset_queued) {
+		chip->resume_reset_queued = true;
+		queue_work(system_freezable_wq, &chip->resume_reset_work);
+	}
+	spin_unlock_irqrestore(&chip->resume_reset_lock, flags);
 }
 
 int snd_usb_apply_boot_quirk(struct usb_device *dev,

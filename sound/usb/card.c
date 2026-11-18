@@ -756,6 +756,7 @@ static int snd_usb_audio_create(struct usb_interface *intf,
 	atomic_set(&chip->active, 1); /* avoid autopm during probing */
 	snd_refcount_init(&chip->usage_count);
 	atomic_set(&chip->shutdown, 0);
+	snd_usb_init_resume_quirk(chip);
 
 	chip->usb_id = usb_id;
 	INIT_LIST_HEAD(&chip->pcm_list);
@@ -767,6 +768,8 @@ static int snd_usb_audio_create(struct usb_interface *intf,
 	INIT_LIST_HEAD(&chip->mixer_list);
 
 	snd_usb_init_quirk_flags(idx, chip);
+	if (snd_usb_yeti_fw_020(dev))
+		chip->quirk_flags |= QUIRK_FLAG_DISABLE_AUTOSUSPEND;
 
 	card->private_free = snd_usb_audio_free;
 
@@ -1104,12 +1107,20 @@ static bool __usb_audio_disconnect(struct usb_interface *intf,
 				   struct snd_usb_audio *chip,
 				   struct snd_card *card)
 {
+	unsigned long flags;
+	bool first_disconnect;
+
 	guard(mutex)(&register_mutex);
 
 	if (platform_ops && platform_ops->disconnect_cb)
 		platform_ops->disconnect_cb(chip);
 
-	if (atomic_inc_return(&chip->shutdown) == 1) {
+	/* Exclude new reset work before waiting for pending work to exit. */
+	spin_lock_irqsave(&chip->resume_reset_lock, flags);
+	first_disconnect = atomic_inc_return(&chip->shutdown) == 1;
+	spin_unlock_irqrestore(&chip->resume_reset_lock, flags);
+	if (first_disconnect) {
+		cancel_work_sync(&chip->resume_reset_work);
 		/* wait until all pending tasks done;
 		 * they are protected by snd_usb_lock_shutdown()
 		 */
@@ -1248,6 +1259,7 @@ static int usb_audio_resume(struct usb_interface *intf)
 	struct snd_usb_stream *as;
 	struct usb_mixer_interface *mixer;
 	struct list_head *p;
+	bool system_resume = false;
 	int err = 0;
 
 	if (chip == USB_AUDIO_IFACE_UNUSED)
@@ -1291,12 +1303,15 @@ static int usb_audio_resume(struct usb_interface *intf)
  out:
 	if (chip->num_suspended_intf == chip->system_suspend) {
 		snd_power_change_state(chip->card, SNDRV_CTL_POWER_D0);
+		system_resume = chip->system_suspend != 0;
 		chip->system_suspend = 0;
 	}
 	chip->num_suspended_intf--;
 
 err_out:
 	atomic_dec(&chip->active); /* allow autopm after this point */
+	if (system_resume)
+		snd_usb_apply_resume_quirk(chip);
 	return err;
 }
 
