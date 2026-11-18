@@ -366,8 +366,19 @@ mpt3sas_ctl_add_to_event_log(struct MPT3SAS_ADAPTER *ioc,
 		event_log[i].event = event;
 		event_log[i].context = ioc->event_context++;
 
+		/*
+		 * Bound the copy by the reply frame ctl owns, not just the
+		 * log entry size, in case the scsih-side clamp was skipped.
+		 * Skip the copy when the frame is too small to hold the
+		 * header, since computing a size from it would wrap.
+		 */
 		event_data_sz = le16_to_cpu(mpi_reply->EventDataLength)*4;
-		sz = min_t(u32, event_data_sz, MPT3_EVENT_DATA_SIZE);
+		if (ioc->reply_sz > offsetof(Mpi2EventNotificationReply_t, EventData))
+			sz = min_t(u32, event_data_sz,
+				   min_t(u32, (u32)MPT3_EVENT_DATA_SIZE,
+				   ioc->reply_sz - offsetof(Mpi2EventNotificationReply_t, EventData)));
+		else
+			sz = 0;
 		memset(event_log[i].data, 0, MPT3_EVENT_DATA_SIZE);
 		memcpy(event_log[i].data, mpi_reply->EventData, sz);
 		send_aen = 1;
