@@ -4588,6 +4588,25 @@ struct cfg80211_nan_ndp_status_params {
 };
 
 /**
+ * struct cfg80211_nan_ndp_terminated_params - NAN NDP terminated event
+ *
+ * @peer_nmi: peer NMI address
+ * @ndp_id: NDP ID
+ * @init_ndi: initiator NDI MAC address
+ * @reason: Wi-Fi Aware reason code for termination
+ * @locally_generated: if true, teardown was initiated or detected locally
+ *	(userspace or device) rather than by a peer termination request. Includes
+ *	NDI down/removal, NAN stop, and peer loss.
+ */
+struct cfg80211_nan_ndp_terminated_params {
+	const u8 *peer_nmi;
+	u8 ndp_id;
+	const u8 *init_ndi;
+	u8 reason;
+	bool locally_generated;
+};
+
+/**
  * enum cfg80211_nan_conf_changes - indicates changed fields in NAN
  * configuration
  *
@@ -11781,6 +11800,22 @@ void cfg80211_nan_ndp_request(struct wireless_dev *wdev,
 void cfg80211_nan_ndp_status(struct wireless_dev *wdev,
 			     const struct cfg80211_nan_ndp_status_params *params,
 			     gfp_t gfp);
+
+/**
+ * cfg80211_nan_ndp_terminated - notify userspace that an NDP was terminated
+ * @wdev: the wireless device reporting the event
+ * @params: NDP termination parameters
+ * @gfp: allocation flags
+ *
+ * Notify userspace that a NAN Data Path was torn down. Call exactly once for
+ * each established NDP, including teardown due to NDI down/removal, NAN stop,
+ * or peer loss. Only valid when %WIPHY_NAN_FLAGS_OFFLOAD_NDP is set.
+ * The locally_generated field is true when teardown was initiated or detected
+ * locally (userspace or device), and false when the peer initiated it.
+ */
+void cfg80211_nan_ndp_terminated(struct wireless_dev *wdev,
+				 const struct cfg80211_nan_ndp_terminated_params *params,
+				 gfp_t gfp);
 
 /**
  * cfg80211_incumbent_signal_notify - Notify userspace of incumbent signal detection

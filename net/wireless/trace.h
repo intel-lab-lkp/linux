@@ -4846,6 +4846,35 @@ TRACE_EVENT(cfg80211_nan_ndp_status,
 #undef CFG_NDP_STATUS_FMT_2
 #undef CFG_NDP_STATUS_FMT_3
 
+TRACE_EVENT(cfg80211_nan_ndp_terminated,
+	TP_PROTO(struct wiphy *wiphy, struct wireless_dev *wdev,
+		 const struct cfg80211_nan_ndp_terminated_params *params),
+	TP_ARGS(wiphy, wdev, params),
+	TP_STRUCT__entry(
+		WIPHY_ENTRY
+		WDEV_ENTRY
+		__array(u8, peer_nmi, ETH_ALEN)
+		__field(u8, ndp_id)
+		__array(u8, init_ndi, ETH_ALEN)
+		__field(u8, reason)
+		__field(bool, locally_generated)
+	),
+	TP_fast_assign(
+		WIPHY_ASSIGN;
+		WDEV_ASSIGN;
+		memcpy(__entry->peer_nmi, params->peer_nmi, ETH_ALEN);
+		__entry->ndp_id = params->ndp_id;
+		memcpy(__entry->init_ndi, params->init_ndi, ETH_ALEN);
+		__entry->reason = params->reason;
+		__entry->locally_generated = params->locally_generated;
+	),
+	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT
+		  ", peer_nmi: %pM, ndp_id: %u, init_ndi: %pM, reason: %u, locally_generated: %d",
+		  WIPHY_PR_ARG, WDEV_PR_ARG, __entry->peer_nmi,
+		  __entry->ndp_id, __entry->init_ndi, __entry->reason,
+		  __entry->locally_generated)
+);
+
 TRACE_EVENT(cfg80211_incumbent_signal_notify,
 	TP_PROTO(struct wiphy *wiphy,
 		 const struct cfg80211_chan_def *chandef,
