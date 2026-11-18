@@ -1575,6 +1575,25 @@
  *	addresses (%NL80211_ATTR_MLO_LINKS, each nested link with
  *	%NL80211_ATTR_MLO_LINK_ID, %NL80211_ATTR_BSSID and %NL80211_ATTR_MAC).
  *
+ * @NL80211_CMD_NAN_NDP_INITIATE: Initiate NAN Data Path (NDP) setup
+ *	as the initiator. Requires %NL80211_NAN_CAPA_OFFLOAD_NDP,
+ *	%NL80211_ATTR_MAC (peer NMI), and %NL80211_ATTR_NAN_NDP. The NDI
+ *	interface specified in %NL80211_NAN_NDP_ATTR_INIT_NDI must already
+ *	exist as a %NL80211_IFTYPE_NAN_DATA interface. For a locally
+ *	initiated NDP, the driver assigns the NDP ID and returns it in the
+ *	%NL80211_ATTR_NAN_NDP reply.
+ *	%NL80211_NAN_NDP_ATTR_TRANSPORT_PORT and
+ *	%NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL may be supplied together to
+ *	include transport information in the NDPE Service Info TLV.
+ *	%NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS and
+ *	%NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY may be supplied as NDL QoS
+ *	requirements. The device uses them to allocate the NDL schedule within the
+ *	user-configured local schedule. If the device cannot meet the QoS
+ *	requirements, setup fails and the status notification reports the Wi-Fi
+ *	Aware reason QoS_UNACCEPTABLE.
+ *	Each accepted setup attempt completes asynchronously with exactly one
+ *	%NL80211_CMD_NAN_NDP_STATUS notification, including on failure or timeout.
+ *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
  */
@@ -1861,6 +1880,8 @@ enum nl80211_commands {
 	NL80211_CMD_ABANDON_SMD_TRANSITION,
 	NL80211_CMD_EXECUTE_SMD_TRANSITION,
 	NL80211_CMD_COMPLETED_SMD_TRANSITION,
+
+	NL80211_CMD_NAN_NDP_INITIATE,
 
 	/* add new commands above here */
 
@@ -3356,6 +3377,9 @@ enum nl80211_commands {
  * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
  *	requires protected TWT support (flag attribute)
  *
+ * @NL80211_ATTR_NAN_NDP: nested attribute carrying NAN Data Path parameters.
+ *	See &enum nl80211_nan_ndp_attributes.
+ *
  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
  * @NL80211_ATTR_MAX: highest attribute number currently defined
  * @__NL80211_ATTR_AFTER_LAST: internal use
@@ -3962,6 +3986,8 @@ enum nl80211_attrs {
 	NL80211_ATTR_CIP_CAPABILITIES,
 
 	NL80211_ATTR_ASSOC_PROTECTED_TWT,
+
+	NL80211_ATTR_NAN_NDP,
 
 	/* add attributes here, update the policy in nl80211.c */
 
@@ -8118,6 +8144,85 @@ enum nl80211_nan_conf_attributes {
 	/* keep last */
 	NUM_NL80211_NAN_CONF_ATTR,
 	NL80211_NAN_CONF_ATTR_MAX = NUM_NL80211_NAN_CONF_ATTR - 1,
+};
+
+#define NL80211_NAN_NDP_IPV6_INTF_ID_LEN	8
+
+/**
+ * enum nl80211_nan_ndp_attributes - NAN Data Path attributes
+ *
+ * Nested attributes used within %NL80211_ATTR_NAN_NDP for NDP setup commands
+ * and events.
+ *
+ * @__NL80211_NAN_NDP_ATTR_INVALID: Invalid.
+ * @NL80211_NAN_NDP_ATTR_ID: u8 NDP ID (1-255), assigned by the NDP initiator.
+ *	For locally initiated NDPs the driver assigns it and returns it in the
+ *	%NL80211_CMD_NAN_NDP_INITIATE reply; do not include it in that request.
+ * @NL80211_NAN_NDP_ATTR_PUBLISH_ID: u8 publisher's service instance ID, used
+ *	to match the NDP to a service.
+ * @NL80211_NAN_NDP_ATTR_SERVICE_ID: binary NAN service ID derived from the
+ *	service name, %NL80211_NAN_FUNC_SERVICE_ID_LEN bytes.
+ * @NL80211_NAN_NDP_ATTR_INIT_NDI: ETH_ALEN-byte initiator NDI MAC address.
+ *	For locally initiated NDPs, the corresponding
+ *	%NL80211_IFTYPE_NAN_DATA interface must exist.
+ * @NL80211_NAN_NDP_ATTR_RESP_NDI: ETH_ALEN-byte responder NDI MAC address.
+ * @NL80211_NAN_NDP_ATTR_SSI: binary. Service-specific info carried in
+ *	the NDP setup frames.
+ * @NL80211_NAN_NDP_ATTR_CIPHER_SUITE: u32 NAN cipher suite ID; 0 for open NDP.
+ *	See the Wi-Fi Aware Specification for values.
+ * @NL80211_NAN_NDP_ATTR_PMK: binary ND-PMK used to derive the PTK; its length
+ *	depends on the cipher suite. Requires non-zero
+ *	@NL80211_NAN_NDP_ATTR_CIPHER_SUITE and %NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_NDP_ATTR_PMKID: 16-octet PMKID. In
+ *	%NL80211_CMD_NAN_NDP_INITIATE requests it identifies the PMK and is
+ *	included in the SCIA of the NDP Request. In a peer-request notification,
+ *	it carries the PMKID received in the peer's SCIA for cached-PMK lookup.
+ * @NL80211_NAN_NDP_ATTR_GTK_REQUIRED: flag indicating that GTK protection is
+ *	required for group-addressed data frames. Requires
+ *	@NL80211_NAN_NDP_ATTR_GTK_CIPHER; IGTK and BIGTK are not covered.
+ * @NL80211_NAN_NDP_ATTR_GTK_CIPHER: u32 GTK cipher suite ID. Required if
+ *	@NL80211_NAN_NDP_ATTR_GTK_REQUIRED is set.
+ * @NL80211_NAN_NDP_ATTR_IPV6_INTF_ID: binary IPv6 link-local interface
+ *	identifier, %NL80211_NAN_NDP_IPV6_INTF_ID_LEN bytes. The driver conveys it
+ *	in the NDPE attribute and selects NDP or NDPE based on peer capabilities.
+ * @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT: u16 transport port. Must be supplied
+ *	with @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL. The driver carries the pair
+ *	in the NDPE Service Info TLV (Generic Service Protocol). If the peer does
+ *	not support NDPE, the values are not conveyed.
+ * @NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL: u8 IANA protocol number. Must be
+ *	supplied with @NL80211_NAN_NDP_ATTR_TRANSPORT_PORT.
+ * @NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS: optional u8 Minimum Time Slots field
+ *	of the NDL QoS attribute, specifying the minimum number of NAN time slots
+ *	required for this NDP. Absent or 0 means no preference.
+ * @NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY: optional u16 Maximum Latency field of
+ *	the NDL QoS attribute, specifying the maximum number of NAN slots between
+ *	two non-contiguous NDL CRBs. Absent or 0xffff means no preference.
+ * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
+ * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
+ */
+enum nl80211_nan_ndp_attributes {
+	__NL80211_NAN_NDP_ATTR_INVALID,
+
+	NL80211_NAN_NDP_ATTR_ID,
+	NL80211_NAN_NDP_ATTR_PUBLISH_ID,
+	NL80211_NAN_NDP_ATTR_SERVICE_ID,
+	NL80211_NAN_NDP_ATTR_INIT_NDI,
+	NL80211_NAN_NDP_ATTR_RESP_NDI,
+	NL80211_NAN_NDP_ATTR_SSI,
+	NL80211_NAN_NDP_ATTR_CIPHER_SUITE,
+	NL80211_NAN_NDP_ATTR_PMK,
+	NL80211_NAN_NDP_ATTR_PMKID,
+	NL80211_NAN_NDP_ATTR_GTK_REQUIRED,
+	NL80211_NAN_NDP_ATTR_GTK_CIPHER,
+	NL80211_NAN_NDP_ATTR_IPV6_INTF_ID,
+	NL80211_NAN_NDP_ATTR_TRANSPORT_PORT,
+	NL80211_NAN_NDP_ATTR_TRANSPORT_PROTOCOL,
+	NL80211_NAN_NDP_ATTR_QOS_MIN_SLOTS,
+	NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY,
+
+	/* keep last */
+	__NL80211_NAN_NDP_ATTR_LAST,
+	NL80211_NAN_NDP_ATTR_MAX = __NL80211_NAN_NDP_ATTR_LAST - 1,
 };
 
 /**

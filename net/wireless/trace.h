@@ -2552,6 +2552,99 @@ TRACE_EVENT(rdev_nan_set_non_evac_channels,
 				__entry->n_channels, sizeof(u32)))
 );
 
+#define RDEV_NAN_NDP_INITIATE_FMT_1 \
+	", peer: %pM, init_ndi: %pM, publish_id: %u, "
+#define RDEV_NAN_NDP_INITIATE_FMT_2 \
+	"service_id: %s, ssi_len: %u, ssi: %s, "
+#define RDEV_NAN_NDP_INITIATE_FMT_3 \
+	"cipher_suite: %u, pmk_len: %u, pmkid_present: %d, "
+#define RDEV_NAN_NDP_INITIATE_FMT_4 \
+	"gtk_required: %d, gtk_cipher: %u, ipv6_intf_id_present: %d, "
+#define RDEV_NAN_NDP_INITIATE_FMT_5 \
+	"ipv6_intf_id: %s, qos_min_slots: %u, qos_max_latency: %u"
+TRACE_EVENT(rdev_nan_ndp_initiate,
+	TP_PROTO(struct wiphy *wiphy, struct wireless_dev *wdev,
+		 struct cfg80211_nan_ndp_initiate *params),
+	TP_ARGS(wiphy, wdev, params),
+	TP_STRUCT__entry(
+		WIPHY_ENTRY
+		WDEV_ENTRY
+		__array(u8, peer_nmi, ETH_ALEN)
+		__array(u8, init_ndi, ETH_ALEN)
+		__field(u8, publish_id)
+		__array(u8, service_id, NL80211_NAN_FUNC_SERVICE_ID_LEN)
+		__field(u8, ssi_len)
+		__dynamic_array(u8, ssi, params->ssi_len)
+		__field(u32, cipher_suite)
+		__field(u8, pmk_len)
+		__field(bool, pmkid_present)
+		__field(bool, gtk_required)
+		__field(u32, gtk_cipher)
+		__field(bool, transport_info)
+		__field(u16, transport_port)
+		__field(u8, transport_protocol)
+		__field(bool, ipv6_intf_id_present)
+		__array(u8, ipv6_intf_id, NL80211_NAN_NDP_IPV6_INTF_ID_LEN)
+		__field(u8, qos_min_slots)
+		__field(u16, qos_max_latency)
+	),
+	TP_fast_assign(
+		WIPHY_ASSIGN;
+		WDEV_ASSIGN;
+		memcpy(__entry->peer_nmi, params->peer_nmi, ETH_ALEN);
+		memcpy(__entry->init_ndi, params->init_ndi, ETH_ALEN);
+		__entry->publish_id = params->publish_id;
+		memcpy(__entry->service_id, params->service_id,
+		       NL80211_NAN_FUNC_SERVICE_ID_LEN);
+		__entry->ssi_len = params->ssi_len;
+		if (params->ssi_len)
+			memcpy(__get_dynamic_array(ssi), params->ssi,
+			       params->ssi_len);
+		__entry->cipher_suite = params->cipher_suite;
+		__entry->pmk_len = params->pmk ? params->pmk_len : 0;
+		__entry->pmkid_present = !!params->pmkid;
+		__entry->gtk_required = params->gtk_required;
+		__entry->gtk_cipher = params->gtk_cipher;
+		__entry->transport_info = params->transport_info;
+		__entry->transport_port = params->transport_port;
+		__entry->transport_protocol = params->transport_protocol;
+		__entry->ipv6_intf_id_present = !!params->ipv6_intf_id;
+		if (params->ipv6_intf_id)
+			memcpy(__entry->ipv6_intf_id, params->ipv6_intf_id,
+			       NL80211_NAN_NDP_IPV6_INTF_ID_LEN);
+		else
+			memset(__entry->ipv6_intf_id, 0,
+			       NL80211_NAN_NDP_IPV6_INTF_ID_LEN);
+		__entry->qos_min_slots = params->qos_min_slots;
+		__entry->qos_max_latency = params->qos_max_latency;
+	),
+	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT
+		  RDEV_NAN_NDP_INITIATE_FMT_1 RDEV_NAN_NDP_INITIATE_FMT_2
+		  RDEV_NAN_NDP_INITIATE_FMT_3 RDEV_NAN_NDP_INITIATE_FMT_4
+		  RDEV_NAN_NDP_INITIATE_FMT_5
+		  ", transport_info: %d, transport_port: %u, transport_protocol: %u",
+		  WIPHY_PR_ARG, WDEV_PR_ARG, __entry->peer_nmi, __entry->init_ndi,
+		  __entry->publish_id,
+		  __print_array(__entry->service_id,
+				NL80211_NAN_FUNC_SERVICE_ID_LEN, sizeof(u8)),
+		  __entry->ssi_len,
+		  __print_array(__get_dynamic_array(ssi), __entry->ssi_len,
+				sizeof(u8)),
+		  __entry->cipher_suite, __entry->pmk_len,
+		  __entry->pmkid_present, __entry->gtk_required,
+		  __entry->gtk_cipher, __entry->ipv6_intf_id_present,
+		  __print_array(__entry->ipv6_intf_id,
+				NL80211_NAN_NDP_IPV6_INTF_ID_LEN, sizeof(u8)),
+		  __entry->qos_min_slots, __entry->qos_max_latency,
+		  __entry->transport_info, __entry->transport_port,
+		  __entry->transport_protocol)
+);
+#undef RDEV_NAN_NDP_INITIATE_FMT_1
+#undef RDEV_NAN_NDP_INITIATE_FMT_2
+#undef RDEV_NAN_NDP_INITIATE_FMT_3
+#undef RDEV_NAN_NDP_INITIATE_FMT_4
+#undef RDEV_NAN_NDP_INITIATE_FMT_5
+
 TRACE_EVENT(rdev_set_mac_acl,
 	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
 		 struct cfg80211_acl_data *params),
