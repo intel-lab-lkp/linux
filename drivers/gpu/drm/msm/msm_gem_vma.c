@@ -63,6 +63,12 @@ struct msm_vm_unmap_op {
 	 * a submitqueue (ie. process cleanup)
 	 */
 	int queue_id;
+
+	/**
+	 * @map_done: For an unmap queued by a VM_BIND job, tells whether the
+	 * map that it undoes has been applied.
+	 */
+	struct msm_vm_bind_done *map_done;
 };
 
 /**
@@ -98,6 +104,20 @@ struct msm_vm_op {
 };
 
 /**
+ * struct msm_vm_bind_done - Whether a VM_BIND job has applied its updates
+ *
+ * The VMAs that a VM_BIND job maps, and the unmap ops that undo them later,
+ * hold a reference to it, so that such an unmap can tell whether the map it
+ * undoes has been applied to the pgtables yet.
+ */
+struct msm_vm_bind_done {
+	/** @ref: reference count */
+	struct kref ref;
+	/** @done: the job has applied its updates, protected by vm->mmu_lock */
+	bool done;
+};
+
+/**
  * struct msm_vm_bind_job - Tracking for a VM_BIND ioctl
  *
  * A table of userspace requested VM updates (MSM_VM_BIND_OP_UNMAP/MAP/MAP_NULL)
@@ -119,6 +139,8 @@ struct msm_vm_bind_job {
 	struct msm_mmu_prealloc prealloc;
 	/** @vm_ops: a list of struct msm_vm_op */
 	struct list_head vm_ops;
+	/** @bind_done: whether the job has applied its updates to the pgtables */
+	struct msm_vm_bind_done *bind_done;
 	/** @bos_pinned: are the GEM objects being bound pinned? */
 	bool bos_pinned;
 	/** @nr_ops: the number of userspace requested ops */
@@ -154,6 +176,27 @@ struct msm_vm_bind_job {
 static inline struct msm_vm_bind_job *to_msm_vm_bind_job(struct drm_sched_job *job)
 {
 	return container_of(job, struct msm_vm_bind_job, base);
+}
+
+static struct msm_vm_bind_done *
+vm_bind_done_get(struct msm_vm_bind_done *done)
+{
+	if (done)
+		kref_get(&done->ref);
+	return done;
+}
+
+static void
+vm_bind_done_release(struct kref *ref)
+{
+	kfree(container_of(ref, struct msm_vm_bind_done, ref));
+}
+
+static void
+vm_bind_done_put(struct msm_vm_bind_done *done)
+{
+	if (done)
+		kref_put(&done->ref, vm_bind_done_release);
 }
 
 static void
@@ -243,7 +286,7 @@ vm_log(struct msm_gem_vm *vm, const char *op, uint64_t iova, uint64_t range, int
 	vm->log_idx = (vm->log_idx + 1) & ((1 << vm->log_shift) - 1);
 }
 
-static void
+static int
 vm_unmap_op(struct msm_gem_vm *vm, const struct msm_vm_unmap_op *op)
 {
 	const char *reason = op->reason;
@@ -253,7 +296,7 @@ vm_unmap_op(struct msm_gem_vm *vm, const struct msm_vm_unmap_op *op)
 
 	vm_log(vm, reason, op->iova, op->range, op->queue_id);
 
-	vm->mmu->funcs->unmap(vm->mmu, op->iova, op->range);
+	return vm->mmu->funcs->unmap(vm->mmu, op->iova, op->range);
 }
 
 static int
@@ -361,6 +404,7 @@ void msm_gem_vma_close(struct drm_gpuva *vma)
 	drm_gpuva_remove(vma);
 	drm_gpuva_unlink(vma);
 
+	vm_bind_done_put(msm_vma->map_done);
 	kfree(vma);
 }
 
@@ -484,6 +528,9 @@ vm_op_enqueue(struct op_arg *arg, struct msm_vm_op _op)
 	if (op->obj)
 		drm_gem_object_get(op->obj);
 
+	if (op->op == MSM_VM_OP_UNMAP)
+		vm_bind_done_get(op->unmap.map_done);
+
 	return 0;
 }
 
@@ -541,6 +588,7 @@ msm_gem_vm_sm_step_map(struct drm_gpuva_op *op, void *_arg)
 
 	vma->flags = ((struct op_arg *)arg)->flags;
 	to_msm_vma(vma)->mapped = true;
+	to_msm_vma(vma)->map_done = vm_bind_done_get(job->bind_done);
 
 	return 0;
 }
@@ -554,6 +602,7 @@ msm_gem_vm_sm_step_remap(struct drm_gpuva_op *op, void *arg)
 	struct drm_gpuva *prev_vma = NULL, *next_vma = NULL;
 	struct drm_gpuvm_bo *vm_bo = orig_vma->vm_bo;
 	bool mapped = to_msm_vma(orig_vma)->mapped;
+	struct msm_vm_bind_done *map_done;
 	unsigned flags;
 	int ret;
 
@@ -571,6 +620,7 @@ msm_gem_vm_sm_step_remap(struct drm_gpuva_op *op, void *arg)
 				.iova = unmap_start,
 				.range = unmap_range,
 				.queue_id = job->queue->id,
+				.map_done = to_msm_vma(orig_vma)->map_done,
 			},
 			.obj = orig_vma->gem.obj,
 		});
@@ -601,25 +651,34 @@ msm_gem_vm_sm_step_remap(struct drm_gpuva_op *op, void *arg)
 	 */
 	flags = orig_vma->flags;
 
+	/* The pages of prev_vma and next_vma were mapped with orig_vma: */
+	map_done = vm_bind_done_get(to_msm_vma(orig_vma)->map_done);
+
 	msm_gem_vma_close(orig_vma);
 
 	if (op->remap.prev) {
 		prev_vma = vma_from_op(arg, op->remap.prev);
-		if (WARN_ON(IS_ERR(prev_vma)))
+		if (WARN_ON(IS_ERR(prev_vma))) {
+			vm_bind_done_put(map_done);
 			return PTR_ERR(prev_vma);
+		}
 
 		vm_dbg("prev_vma: %p:%p: %016llx %016llx", vm, prev_vma, prev_vma->va.addr, prev_vma->va.range);
 		to_msm_vma(prev_vma)->mapped = mapped;
+		to_msm_vma(prev_vma)->map_done = vm_bind_done_get(map_done);
 		prev_vma->flags = flags;
 	}
 
 	if (op->remap.next) {
 		next_vma = vma_from_op(arg, op->remap.next);
-		if (WARN_ON(IS_ERR(next_vma)))
+		if (WARN_ON(IS_ERR(next_vma))) {
+			vm_bind_done_put(map_done);
 			return PTR_ERR(next_vma);
+		}
 
 		vm_dbg("next_vma: %p:%p: %016llx %016llx", vm, next_vma, next_vma->va.addr, next_vma->va.range);
 		to_msm_vma(next_vma)->mapped = mapped;
+		to_msm_vma(next_vma)->map_done = vm_bind_done_get(map_done);
 		next_vma->flags = flags;
 	}
 
@@ -628,6 +687,7 @@ msm_gem_vm_sm_step_remap(struct drm_gpuva_op *op, void *arg)
 
 	/* Drop the previous ref: */
 	drm_gpuvm_bo_put(vm_bo);
+	vm_bind_done_put(map_done);
 
 	return 0;
 }
@@ -678,6 +738,7 @@ msm_gem_vm_sm_step_unmap(struct drm_gpuva_op *op, void *_arg)
 			.iova = vma->va.addr,
 			.range = vma->va.range,
 			.queue_id = job->queue->id,
+			.map_done = msm_vma->map_done,
 		},
 		.obj = vma->gem.obj,
 	});
@@ -701,6 +762,16 @@ static const struct drm_gpuvm_ops msm_gpuvm_ops = {
 	.sm_step_unmap = msm_gem_vm_sm_step_unmap,
 };
 
+/*
+ * Whether the map that an unmap op of @job undoes has been applied.  The ops
+ * of @job itself are applied in order, so its own maps come first.
+ */
+static bool
+vm_bind_map_done(struct msm_vm_bind_job *job, struct msm_vm_bind_done *map_done)
+{
+	return !map_done || map_done == job->bind_done || map_done->done;
+}
+
 static struct dma_fence *
 msm_vma_job_run(struct drm_sched_job *_job)
 {
@@ -708,12 +779,15 @@ msm_vma_job_run(struct drm_sched_job *_job)
 	struct drm_device *dev = job->vm->drm;
 	struct msm_gem_vm *vm = to_msm_vm(job->vm);
 	struct drm_gem_object *obj;
-	int ret = vm->unusable ? -EINVAL : 0;
+	int ret;
 
 	vm_dbg("");
 
 	mutex_lock(&vm->mmu_lock);
 	vm->mmu->prealloc = &job->prealloc;
+
+	/* vm->unusable is checked and set under mmu_lock, see below: */
+	ret = vm->unusable ? -EINVAL : 0;
 
 	while (!list_empty(&job->vm_ops)) {
 		struct msm_vm_op *op =
@@ -730,13 +804,32 @@ msm_vma_job_run(struct drm_sched_job *_job)
 				ret = vm_map_op(vm, &op->map);
 			break;
 		case MSM_VM_OP_UNMAP:
-			vm_unmap_op(vm, &op->unmap);
+			/*
+			 * An unmap that finds part of its range not mapped, or
+			 * that comes before the map it undoes, means that the
+			 * jobs that touch this range were not ordered.  If the
+			 * map was applied after the unmap, nothing would track
+			 * its pages, so handle this like a failed map.
+			 */
+			if (vm_unmap_op(vm, &op->unmap) ||
+			    !vm_bind_map_done(job, op->unmap.map_done))
+				ret = ret ?: -EINVAL;
+			vm_bind_done_put(op->unmap.map_done);
 			break;
 		}
 		drm_gem_object_put(op->obj);
 		list_del(&op->node);
 		kfree(op);
 	}
+
+	/*
+	 * Mark the VM unusable before dropping mmu_lock, so that the maps of
+	 * a job that applies its updates after an out of order unmap are
+	 * skipped.
+	 */
+	if (ret)
+		vm->unusable = true;
+	job->bind_done->done = true;
 
 	vm->mmu->prealloc = NULL;
 	mutex_unlock(&vm->mmu_lock);
@@ -783,9 +876,13 @@ msm_vma_job_free(struct drm_sched_job *_job)
 	while (!list_empty(&job->vm_ops)) {
 		struct msm_vm_op *op =
 			list_first_entry(&job->vm_ops, struct msm_vm_op, node);
+		if (op->op == MSM_VM_OP_UNMAP)
+			vm_bind_done_put(op->unmap.map_done);
 		list_del(&op->node);
 		kfree(op);
 	}
+
+	vm_bind_done_put(job->bind_done);
 
 	wake_up(&vm->prealloc_throttle.wait);
 
@@ -968,9 +1065,17 @@ vm_bind_job_create(struct drm_device *dev, struct drm_file *file, struct drm_gpu
 	if (!job)
 		return ERR_PTR(-ENOMEM);
 
+	job->bind_done = kzalloc_obj(*job->bind_done);
+	if (!job->bind_done) {
+		kfree(job);
+		return ERR_PTR(-ENOMEM);
+	}
+	kref_init(&job->bind_done->ref);
+
 	ret = drm_sched_job_init(&job->base, queue->entity, 1, queue,
 				 file->client_id);
 	if (ret) {
+		kfree(job->bind_done);
 		kfree(job);
 		return ERR_PTR(ret);
 	}
@@ -1603,6 +1708,15 @@ msm_ioctl_vm_bind(struct drm_device *dev, void *data, struct drm_file *file)
 out:
 	if (ret)
 		vm_bind_job_unpin_objects(job);
+
+	/*
+	 * A job that fails after it queued pgtable updates is freed without
+	 * applying them, so the VM no longer matches its pgtables, and a
+	 * later unmap of one of its VMAs would be taken for an out of order
+	 * one.
+	 */
+	if (ret && !list_empty(&job->vm_ops))
+		msm_gem_vm_unusable(job->vm);
 
 	drm_exec_fini(&exec);
 out_unlock:
