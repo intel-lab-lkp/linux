@@ -33,11 +33,11 @@ struct dim_ch_state {
 };
 
 struct int_ch_state {
-	/* changed only in interrupt context */
-	volatile int request_counter;
+	/* protected by dim_lock; incremented in interrupt context */
+	int request_counter;
 
-	/* changed only in task context */
-	volatile int service_counter;
+	/* protected by dim_lock; updated in task context */
+	int service_counter;
 
 	u8 idx1;
 	u8 idx2;
