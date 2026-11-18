@@ -2487,8 +2487,16 @@ int btrfs_sysfs_add_qgroups(struct btrfs_fs_info *fs_info)
 
 	ret = kobject_init_and_add(fs_info->qgroups_kobj, &qgroups_ktype,
 				   fsid_kobj, "qgroups");
-	if (ret < 0)
-		goto out;
+	if (ret < 0) {
+		/*
+		 * The kobject is not added into sysfs, so we can only free it
+		 * manually. kobject_del() from btrfs_del_qgroups() will
+		 * trigger a warning.
+		 */
+		kobject_put(fs_info->qgroups_kobj);
+		fs_info->qgroups_kobj = NULL;
+		return ret;
+	}
 
 	rbtree_postorder_for_each_entry_safe(qgroup, next,
 					     &fs_info->qgroup_tree, node) {
