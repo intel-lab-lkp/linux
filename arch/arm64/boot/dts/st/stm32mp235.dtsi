@@ -32,3 +32,8 @@
 		access-controllers = <&rifsc 89>;
 	};
 };
+
+&syscfg {
+	clocks = <&rcc CK_KER_LTDC>, <&lvds>, <&clk_dsi_txbyte>;
+	clock-names = "ltdc", "lvds", "dsi";
+};
