@@ -393,13 +393,15 @@ static int __init check_unaligned_access_all_cpus(void)
 	modify_unaligned_access_branches(cpu_online_mask);
 	cpus_read_unlock();
 
+	/* The vDSO was filled before the probes ran; give it the results. */
+	riscv_hwprobe_update_vdso_data();
+
 	return 0;
 }
 
 /*
  * Run after clocksource_done_booting() so measure_cycles() uses a stable
- * clocksource, but before rootfs_initcall() enables usermode helpers. Those
- * helpers can reach hwprobe and populate the vDSO cache, so async hwprobe
- * probes must be registered first.
+ * clocksource, but before rootfs_initcall() enables usermode helpers, which
+ * can reach hwprobe and must see the results in the vDSO data.
  */
 fs_initcall_sync(check_unaligned_access_all_cpus);
