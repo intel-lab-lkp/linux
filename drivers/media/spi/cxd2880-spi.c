@@ -278,18 +278,17 @@ static int cxd2880_ts_read(void *arg)
 	}
 
 	ret = cxd2880_spi_clear_ts_buffer(dvb_spi->spi);
-	if (ret) {
+	if (ret)
 		pr_err("set_clear_ts_buffer failed\n");
-		return ret;
-	}
 
 	start = ktime_get();
 	while (!kthread_should_stop()) {
 		ret = cxd2880_spi_read_ts_buffer_info(dvb_spi->spi,
 						      &info);
 		if (ret) {
-			pr_err("spi_read_ts_buffer_info error\n");
-			return ret;
+			pr_err_ratelimited("spi_read_ts_buffer_info error\n");
+			usleep_range(10000, 11000);
+			continue;
 		}
 
 		if (info.pkt_num > MAX_TRANS_PKT) {
