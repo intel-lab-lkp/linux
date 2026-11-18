@@ -570,11 +570,12 @@ __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 	if (err)
 		goto out_free_mpol;
 
+	err = vma_open(new);
+	if (err)
+		goto out_unlink_anon;
+
 	if (new->vm_file)
 		get_file(new->vm_file);
-
-	if (new->vm_ops && new->vm_ops->open)
-		new->vm_ops->open(new);
 
 	vma_start_write(new);
 
@@ -611,6 +612,8 @@ __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 
 	return 0;
 
+out_unlink_anon:
+	unlink_anon_vmas(new);
 out_free_mpol:
 	mpol_put(vma_policy(new));
 out_free_vmi:

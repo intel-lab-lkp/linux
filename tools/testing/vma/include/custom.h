@@ -35,7 +35,8 @@ struct anon_vma {
 static inline void unlink_anon_vmas(struct vm_area_struct *vma)
 {
 	/* For testing purposes, indicate that the anon_vma was unlinked. */
-	vma->anon_vma->was_unlinked = true;
+	if (vma->anon_vma)
+		vma->anon_vma->was_unlinked = true;
 }
 
 static inline void vma_start_write(struct vm_area_struct *vma)

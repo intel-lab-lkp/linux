@@ -219,6 +219,21 @@ static inline void *folio_raw_mapping(const struct folio *folio)
 }
 
 /*
+ * vma_open - Call vm_ops->open() for a new VMA, if there is one.
+ * @vma: The new VMA, which isn't in the VMA tree yet.
+ *
+ * On failure the caller discards the VMA without calling vma_close().
+ *
+ * Returns: 0 on success, or an error otherwise.
+ */
+static inline int vma_open(struct vm_area_struct *vma)
+{
+	if (vma->vm_ops && vma->vm_ops->open)
+		return vma->vm_ops->open(vma);
+	return 0;
+}
+
+/*
  * If the VMA has a close hook then close it, and since closing it might leave
  * it in an inconsistent state which makes the use of any hooks suspect, clear
  * them down by installing dummy empty hooks.

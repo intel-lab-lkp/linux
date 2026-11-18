@@ -1307,6 +1307,13 @@ static inline int vma_iter_clear_gfp(struct vma_iterator *vmi,
 	return 0;
 }
 
+static inline int vma_open(struct vm_area_struct *vma)
+{
+	if (vma->vm_ops && vma->vm_ops->open)
+		return vma->vm_ops->open(vma);
+	return 0;
+}
+
 static inline void vma_set_anonymous(struct vm_area_struct *vma)
 {
 	vma->vm_ops = NULL;
