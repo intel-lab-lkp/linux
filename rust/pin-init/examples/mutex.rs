@@ -163,7 +163,7 @@ struct WaitEntry {
 
 impl WaitEntry {
     #[inline]
-    fn insert_new(list: &ListHead) -> impl PinInit<Self> + '_ {
+    fn insert_new(list: &ListHead) -> impl PinInit<Self> + use<'_> {
         #[cfg(feature = "std")]
         {
             pin_init!(Self {

@@ -39,7 +39,7 @@ impl ListHead {
 
     #[inline]
     #[allow(dead_code)]
-    pub fn insert_next(list: &ListHead) -> impl PinInit<Self> + '_ {
+    pub fn insert_next(list: &ListHead) -> impl PinInit<Self> + use<'_> {
         pin_init!(&this in Self {
             prev: list.next.prev().replace(unsafe { Link::new_unchecked(this)}),
             next: list.next.replace(unsafe { Link::new_unchecked(this)}),
@@ -48,7 +48,7 @@ impl ListHead {
     }
 
     #[inline]
-    pub fn insert_prev(list: &ListHead) -> impl PinInit<Self> + '_ {
+    pub fn insert_prev(list: &ListHead) -> impl PinInit<Self> + use<'_> {
         pin_init!(&this in Self {
             next: list.prev.next().replace(unsafe { Link::new_unchecked(this)}),
             prev: list.prev.replace(unsafe { Link::new_unchecked(this)}),
