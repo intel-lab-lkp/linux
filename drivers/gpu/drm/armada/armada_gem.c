@@ -61,7 +61,7 @@ void armada_gem_free_object(struct drm_gem_object *obj)
 		mutex_unlock(&priv->linear_lock);
 		kfree(dobj->linear);
 		if (dobj->addr)
-			iounmap(dobj->addr);
+			iounmap((void __iomem __force *)dobj->addr);
 	}
 
 	if (dobj->obj.import_attach) {
@@ -183,7 +183,8 @@ armada_gem_map_object(struct drm_device *dev, struct armada_gem_object *dobj)
 {
 	/* only linear objects need to be ioremap'd */
 	if (!dobj->addr && dobj->linear)
-		dobj->addr = ioremap_wc(dobj->phys_addr, dobj->obj.size);
+		dobj->addr = (void __force *)ioremap_wc(dobj->phys_addr,
+							dobj->obj.size);
 	return dobj->addr;
 }
 

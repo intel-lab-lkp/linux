@@ -95,7 +95,7 @@ int armada_fbdev_driver_fbdev_probe(struct drm_fb_helper *fbh,
 	info->fix.smem_start = obj->phys_addr;
 	info->fix.smem_len = obj->obj.size;
 	info->screen_size = obj->obj.size;
-	info->screen_base = ptr;
+	info->screen_base = (void __iomem __force *)ptr;
 	fbh->funcs = &armada_fbdev_helper_funcs;
 	fbh->fb = &dfb->fb;
 
