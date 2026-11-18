@@ -4548,7 +4548,8 @@ out:
 	return err ? err : allocated;
 }
 
-int ext4_ext_truncate(handle_t *handle, struct inode *inode)
+int ext4_ext_truncate(handle_t *handle, struct inode *inode,
+		      bool update_disksize)
 {
 	struct super_block *sb = inode->i_sb;
 	ext4_lblk_t last_block;
@@ -4560,11 +4561,16 @@ int ext4_ext_truncate(handle_t *handle, struct inode *inode)
 	 * because page truncation is enough.
 	 */
 
-	/* we have to know where to truncate from in crash case */
-	__ext4_set_i_disksize(inode, inode->i_size);
-	err = ext4_mark_inode_dirty(handle, inode);
-	if (err)
-		return err;
+	/*
+	 * A size-preserving truncate must not expose delalloc-only data by
+	 * advancing the on-disk size before writeback.
+	 */
+	if (update_disksize) {
+		__ext4_set_i_disksize(inode, inode->i_size);
+		err = ext4_mark_inode_dirty(handle, inode);
+		if (err)
+			return err;
+	}
 
 	last_block = (inode->i_size + sb->s_blocksize - 1)
 			>> EXT4_BLOCK_SIZE_BITS(sb);

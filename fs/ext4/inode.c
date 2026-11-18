@@ -5439,7 +5439,7 @@ int ext4_inode_attach_jinode(struct inode *inode)
  * that's fine - as long as they are linked from the inode, the post-crash
  * ext4_truncate() run will find them and release them.
  */
-int ext4_truncate(struct inode *inode)
+static int __ext4_truncate(struct inode *inode, bool update_disksize)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	unsigned int credits;
@@ -5512,9 +5512,9 @@ int ext4_truncate(struct inode *inode)
 	ext4_discard_preallocations(inode);
 
 	if (ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS))
-		err = ext4_ext_truncate(handle, inode);
+		err = ext4_ext_truncate(handle, inode, update_disksize);
 	else
-		ext4_ind_truncate(handle, inode);
+		ext4_ind_truncate(handle, inode, update_disksize);
 
 	up_write(&ei->i_data_sem);
 	if (err)
@@ -5543,6 +5543,11 @@ out_stop:
 out_trace:
 	trace_ext4_truncate_exit(inode);
 	return err;
+}
+
+int ext4_truncate(struct inode *inode)
+{
+	return __ext4_truncate(inode, true);
 }
 
 static inline u64 ext4_inode_peek_iversion(const struct inode *inode)
@@ -6907,6 +6912,48 @@ static inline void ext4_set_inode_size(struct inode *inode, loff_t newsize)
 	up_write(&EXT4_I(inode)->i_data_sem);
 }
 
+/*
+ * Write back delalloc data before covering it with a new on-disk size.
+ *
+ * DIO and fallocate can advance i_disksize over older delalloc extents, so
+ * include the first delayed extent in the surviving range when choosing the
+ * start.  The inode and invalidate locks held by ext4_setattr() prevent new
+ * delalloc extents; concurrent writeback can only remove them and make the
+ * flush more conservative.
+ *
+ * Read i_disksize under i_data_sem to serialize with writeback and avoid a
+ * torn read on 32-bit systems.  Drop the lock before waiting because
+ * writeback needs it to advance i_disksize.
+ *
+ * Inline data is committed with the inode and needs no separate flush.
+ * Must be called without a journal handle and before i_size is lowered.
+ */
+static int ext4_ordered_flush_to(struct inode *inode, loff_t newsize)
+{
+	struct extent_status es;
+	ext4_lblk_t end_lblk;
+	loff_t start;
+
+	if (!ext4_should_order_data(inode) || ext4_has_inline_data(inode) ||
+	    newsize <= 0)
+		return 0;
+
+	end_lblk = (newsize - 1) >> inode->i_blkbits;
+	ext4_es_find_extent_range(inode, ext4_es_is_delayed, 0, end_lblk, &es);
+
+	down_read(&EXT4_I(inode)->i_data_sem);
+	start = EXT4_I(inode)->i_disksize;
+	up_read(&EXT4_I(inode)->i_data_sem);
+
+	if (es.es_len && es.es_lblk <= end_lblk)
+		start = min(start, EXT4_LBLK_TO_B(inode, es.es_lblk));
+	if (newsize <= start)
+		return 0;
+
+	return filemap_write_and_wait_range(inode->i_mapping, start,
+					    newsize - 1);
+}
+
 static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize)
 {
 	ext4_lblk_t old_lblk, new_lblk;
@@ -6925,6 +6972,10 @@ static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize)
 		if (ret)
 			return ret;
 	}
+
+	ret = ext4_ordered_flush_to(inode, newsize);
+	if (ret)
+		return ret;
 
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 3);
 	if (IS_ERR(handle))
@@ -6957,10 +7008,20 @@ static int ext4_truncate_down(struct inode *inode, loff_t oldsize,
 	int ret;
 
 	/* Do not change i_size. */
-	if (newsize == oldsize)
-		goto truncate;
+	if (newsize == oldsize) {
+		/*
+		 * Only blocks past i_size need to be discarded.  Do not advance
+		 * i_disksize past data that may still be delalloc-only.
+		 */
+		truncate_pagecache(inode, newsize);
+		return __ext4_truncate(inode, false);
+	}
 
 	/* Shrink. */
+	ret = ext4_ordered_flush_to(inode, newsize);
+	if (ret)
+		return ret;
+
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 3);
 	if (IS_ERR(handle))
 		return PTR_ERR(handle);
@@ -6997,11 +7058,9 @@ static int ext4_truncate_down(struct inode *inode, loff_t oldsize,
 
 	if (ext4_should_journal_data(inode))
 		ext4_wait_for_tail_page_commit(inode);
-truncate:
 	/*
 	 * Truncate pagecache after we've waited for commit in data=journal
-	 * mode to make pages freeable.  Call ext4_truncate() even if
-	 * i_size didn't change to truncate possible preallocated blocks.
+	 * mode to make pages freeable.
 	 */
 	truncate_pagecache(inode, newsize);
 	return ext4_truncate(inode);

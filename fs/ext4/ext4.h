@@ -3262,7 +3262,8 @@ static inline bool is_special_ino(struct super_block *sb, unsigned long ino)
 extern int ext4_ind_map_blocks(handle_t *handle, struct inode *inode,
 				struct ext4_map_blocks *map, int flags);
 extern int ext4_ind_trans_blocks(struct inode *inode, int nrblocks);
-extern void ext4_ind_truncate(handle_t *, struct inode *inode);
+extern void ext4_ind_truncate(handle_t *handle, struct inode *inode,
+			      bool update_disksize);
 extern int ext4_ind_remove_space(handle_t *handle, struct inode *inode,
 				 ext4_lblk_t start, ext4_lblk_t end);
 
@@ -3964,7 +3965,8 @@ extern int ext4_ext_map_blocks(handle_t *handle, struct inode *inode,
 ext4_lblk_t ext4_determine_insert_hole(struct inode *inode, ext4_lblk_t lblk,
 				       ext4_lblk_t hole_start,
 				       ext4_lblk_t hole_len);
-extern int ext4_ext_truncate(handle_t *, struct inode *);
+extern int ext4_ext_truncate(handle_t *handle, struct inode *inode,
+			     bool update_disksize);
 extern int ext4_ext_remove_space(struct inode *inode, ext4_lblk_t start,
 				 ext4_lblk_t end);
 extern void ext4_ext_init(struct super_block *);

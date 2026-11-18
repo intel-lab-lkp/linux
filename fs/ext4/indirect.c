@@ -1126,7 +1126,8 @@ static void ext4_free_branches(handle_t *handle, struct inode *inode,
 	}
 }
 
-void ext4_ind_truncate(handle_t *handle, struct inode *inode)
+void ext4_ind_truncate(handle_t *handle, struct inode *inode,
+		       bool update_disksize)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	__le32 *i_data = ei->i_data;
@@ -1158,8 +1159,11 @@ void ext4_ind_truncate(handle_t *handle, struct inode *inode)
 	 * the new, shorter inode size (held for now in i_size) into the
 	 * on-disk inode. We do this via i_disksize, which is the value which
 	 * ext4 *really* writes onto the disk inode.
+	 *
+	 * A size-preserving truncate must not advance it past delalloc data.
 	 */
-	ei->i_disksize = inode->i_size;
+	if (update_disksize)
+		ei->i_disksize = inode->i_size;
 
 	if (last_block == max_block) {
 		/*
