@@ -140,10 +140,16 @@ static const struct drm_connector_helper_funcs amdgpu_vkms_conn_helper_funcs = {
 	.get_modes    = amdgpu_vkms_conn_get_modes,
 };
 
+static void amdgpu_vkms_plane_fini(struct drm_plane *plane)
+{
+	drm_plane_cleanup(plane);
+	kfree(plane);
+}
+
 static const struct drm_plane_funcs amdgpu_vkms_plane_funcs = {
 	.update_plane		= drm_atomic_helper_update_plane,
 	.disable_plane		= drm_atomic_helper_disable_plane,
-	.destroy		= drm_plane_cleanup,
+	.destroy		= amdgpu_vkms_plane_fini,
 	.atomic_create_state = drm_atomic_helper_plane_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state	= drm_atomic_helper_plane_destroy_state,
@@ -375,7 +381,7 @@ err_connector:
 	drm_crtc_cleanup(crtc);
 
 err_crtc:
-	drm_plane_cleanup(primary);
+	amdgpu_vkms_plane_fini(primary);
 
 	return ret;
 }
