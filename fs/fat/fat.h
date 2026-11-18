@@ -492,6 +492,7 @@ extern const struct export_operations fat_export_ops_nostale;
 /* fat/iomap.c */
 DECLARE_IOMAP_ITER_NEXT(fat_iomap_next);
 DECLARE_IOMAP_ITER_NEXT(fat_iomap_next_bmap);
+extern const struct iomap_dio_ops fat_iomap_write_dio_ops;
 
 /* helper for printk */
 typedef unsigned long long	llu;
