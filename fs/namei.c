@@ -2100,10 +2100,16 @@ static noinline const char *pick_link(struct nameidata *nd, struct path *link,
 
 	res = READ_ONCE(inode->i_link);
 	if (!res) {
+		const struct inode_operations *i_op;
 		const char * (*get)(struct dentry *, struct inode *,
 				struct delayed_call *);
-		get = inode->i_op->get_link;
+		i_op = READ_ONCE(inode->i_op);
+		get = READ_ONCE(i_op->get_link);
 		if (nd->flags & LOOKUP_RCU) {
+			/* Reject a stale snapshot before invoking the callback. */
+			if (unlikely(read_seqcount_retry(&link->dentry->d_seq,
+							last->seq) || !get))
+				return ERR_PTR(-ECHILD);
 			res = get(NULL, inode, &last->done);
 			if (res == ERR_PTR(-ECHILD) && try_to_unlazy(nd))
 				res = get(link->dentry, inode, &last->done);
