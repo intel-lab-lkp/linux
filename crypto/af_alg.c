@@ -840,7 +840,6 @@ static int af_alg_wait_for_wmem(struct sock *sk, unsigned int flags)
 {
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 	int err = -ERESTARTSYS;
-	long timeout;
 
 	if (flags & MSG_DONTWAIT)
 		return -EAGAIN;
@@ -849,13 +848,15 @@ static int af_alg_wait_for_wmem(struct sock *sk, unsigned int flags)
 
 	add_wait_queue(sk_sleep(sk), &wait);
 	for (;;) {
-		if (signal_pending(current))
-			break;
-		timeout = MAX_SCHEDULE_TIMEOUT;
-		if (sk_wait_event(sk, &timeout, af_alg_writable(sk), &wait)) {
+		if (af_alg_writable(sk)) {
 			err = 0;
 			break;
 		}
+		if (signal_pending(current))
+			break;
+		release_sock(sk);
+		wait_woken(&wait, TASK_INTERRUPTIBLE, MAX_SCHEDULE_TIMEOUT);
+		lock_sock(sk);
 	}
 	remove_wait_queue(sk_sleep(sk), &wait);
 
@@ -898,7 +899,6 @@ int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min)
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 	struct alg_sock *ask = alg_sk(sk);
 	struct af_alg_ctx *ctx = ask->private;
-	long timeout;
 	int err = -ERESTARTSYS;
 
 	if (flags & MSG_DONTWAIT)
@@ -908,16 +908,15 @@ int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min)
 
 	add_wait_queue(sk_sleep(sk), &wait);
 	for (;;) {
-		if (signal_pending(current))
-			break;
-		timeout = MAX_SCHEDULE_TIMEOUT;
-		if (sk_wait_event(sk, &timeout,
-				  ctx->init && (!ctx->more ||
-						(min && ctx->used >= min)),
-				  &wait)) {
+		if (ctx->init && (!ctx->more || (min && ctx->used >= min))) {
 			err = 0;
 			break;
 		}
+		if (signal_pending(current))
+			break;
+		release_sock(sk);
+		wait_woken(&wait, TASK_INTERRUPTIBLE, MAX_SCHEDULE_TIMEOUT);
+		lock_sock(sk);
 	}
 	remove_wait_queue(sk_sleep(sk), &wait);
 
