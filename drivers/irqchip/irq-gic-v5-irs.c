@@ -217,6 +217,10 @@ int gicv5_irs_iste_alloc(const u32 lpi)
 	if (FIELD_GET(GICV5_ISTL1E_VALID, le64_to_cpu(l1ist[index])))
 		return 0;
 
+	/* A previous map timed out; do not overwrite its pending L1 entry. */
+	if (READ_ONCE(l1ist[index]))
+		return -EBUSY;
+
 	l2ist = kzalloc(l2size, GFP_KERNEL);
 	if (!l2ist)
 		return -ENOMEM;
@@ -235,13 +239,11 @@ int gicv5_irs_iste_alloc(const u32 lpi)
 	l2istr = FIELD_PREP(GICV5_IRS_MAP_L2_ISTR_ID, lpi);
 	irs_writel_relaxed(irs_data, l2istr, GICV5_IRS_MAP_L2_ISTR);
 
-	ret = gicv5_irs_ist_synchronise(irs_data);
-	if (ret) {
-		l1ist[index] = 0;
-		kfree(l2ist);
-		return ret;
-	}
+	/* The map cannot be cancelled, so retain the table even on timeout. */
 	kmemleak_ignore(l2ist);
+	ret = gicv5_irs_ist_synchronise(irs_data);
+	if (ret)
+		return ret;
 
 	/*
 	 * Make sure we invalidate the cache line pulled before the IRS
