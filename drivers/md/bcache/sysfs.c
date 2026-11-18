@@ -15,6 +15,7 @@
 
 #include <linux/blkdev.h>
 #include <linux/sort.h>
+#include <linux/uuid.h>
 #include <linux/sched/clock.h>
 
 extern bool bcache_is_reboot;
@@ -428,14 +429,15 @@ STORE(__cached_dev)
 	}
 
 	if (attr == &sysfs_attach) {
-		uint8_t		set_uuid[16];
+		uuid_t		set_uuid;
 
-		if (bch_parse_uuid(buf, set_uuid) < 16)
-			return -EINVAL;
+		v = uuid_parse(buf, &set_uuid);
+		if (v)
+			return v;
 
 		v = -ENOENT;
 		list_for_each_entry(c, &bch_cache_sets, list) {
-			v = bch_cached_dev_attach(dc, c, set_uuid);
+			v = bch_cached_dev_attach(dc, c, set_uuid.b);
 			if (!v)
 				return size;
 		}
