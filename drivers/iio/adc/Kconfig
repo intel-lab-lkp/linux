@@ -1516,14 +1516,15 @@ config RN5T618_ADC
 	  will be called rn5t618-adc.
 
 config ROHM_BD79112
-	tristate "Rohm BD79112 ADC driver"
+	tristate "ROHM BD79112 and BD79111 ADC/GPIO driver"
 	depends on SPI && GPIOLIB
 	select REGMAP_SPI
 	select IIO_ADC_HELPER
 	help
-	  Say yes here to build support for the ROHM BD79112 ADC. The
-	  ROHM BD79112 is a 12-bit, 32-channel, SAR ADC. Analog inputs
-	  can also be used for GPIO.
+	  Say yes here to build support for the ROHM BD79112 and BD79111
+	  ADCs. Both of the ICs are 12-bit SAR ADCs. The ROHM BD79112 has
+	  32-channels, the BD79111 has 16. Analog inputs can also be used
+	  for GPIO.
 
 config ROHM_BD79124
 	tristate "Rohm BD79124 ADC driver"
