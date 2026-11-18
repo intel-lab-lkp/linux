@@ -5,6 +5,7 @@ config SOC_STM32MP2
 	bool "STM32MP2 SoC family support"
 	depends on ARCH_STM32 || COMPILE_TEST
 	default ARCH_STM32 && ARM64
+	select AUXILIARY_BUS
 	select MFD_SYSCON
 	select REGMAP_MMIO
 	select SOC_BUS
