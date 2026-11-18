@@ -327,9 +327,9 @@ int ipu6_dma_mmap(struct ipu6_bus_device *sys, struct vm_area_struct *vma,
 	return 0;
 }
 
-void ipu6_dma_unmap_sg(struct ipu6_bus_device *sys, struct scatterlist *sglist,
-		       int nents, enum dma_data_direction dir,
-		       unsigned long attrs)
+static void ipu6_dma_unmap_sg(struct ipu6_bus_device *sys,
+			      struct scatterlist *sglist, int nents,
+			      enum dma_data_direction dir, unsigned long attrs)
 {
 	struct device *dev = &sys->auxdev.dev;
 	struct ipu6_mmu *mmu = sys->mmu;
@@ -369,7 +369,6 @@ void ipu6_dma_unmap_sg(struct ipu6_bus_device *sys, struct scatterlist *sglist,
 	mmu->ops->tlb_invalidate(mmu);
 	__free_iova(&mmu->dmap->iovad, iova);
 }
-EXPORT_SYMBOL_NS_GPL(ipu6_dma_unmap_sg, "INTEL_IPU6");
 
 static struct iova *ipu7_get_fw_code_region(struct ipu6_bus_device *sys)
 {
@@ -382,9 +381,9 @@ static struct iova *ipu7_get_fw_code_region(struct ipu6_bus_device *sys)
 	return reserve_iova(&mmu->dmap->iovad, lo, hi);
 }
 
-int ipu6_dma_map_sg(struct ipu6_bus_device *sys, struct scatterlist *sglist,
-		    int nents, enum dma_data_direction dir,
-		    unsigned long attrs)
+static int ipu6_dma_map_sg(struct ipu6_bus_device *sys,
+			   struct scatterlist *sglist, int nents,
+			   enum dma_data_direction dir, unsigned long attrs)
 {
 	struct device *dev = &sys->auxdev.dev;
 	struct ipu6_mmu *mmu = sys->mmu;
@@ -448,7 +447,6 @@ out_fail:
 
 	return 0;
 }
-EXPORT_SYMBOL_NS_GPL(ipu6_dma_map_sg, "INTEL_IPU6");
 
 int ipu6_dma_map_sgtable(struct ipu6_bus_device *sys, struct sg_table *sgt,
 			 enum dma_data_direction dir, unsigned long attrs)
