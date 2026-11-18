@@ -3739,11 +3739,11 @@ int ntfs_attr_record_move_to(struct ntfs_attr_search_ctx *ctx, struct ntfs_inode
 put_err_out:
 	ntfs_attr_put_search_ctx(nctx);
 	if (remove_err) {
-		NVolSetErrors(ni->vol);
+		ntfs_report_file_metadata_error(VFS_I(ni), remove_err);
 		ntfs_error(sb, "Failed to remove source attribute record");
 	}
 	if (cleanup_err) {
-		NVolSetErrors(ni->vol);
+		ntfs_report_file_metadata_error(VFS_I(ni), cleanup_err);
 		ntfs_error(sb, "Failed to remove destination attribute copy");
 	}
 	return err;
