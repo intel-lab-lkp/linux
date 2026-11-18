@@ -323,6 +323,12 @@ struct scrub_error_records {
 	 */
 	unsigned long init_error_bitmap;
 
+	/*
+	 * Set if the repaired blocks could not be written back, thus all the
+	 * initial errors are still on disk.
+	 */
+	bool repair_skipped;
+
 	unsigned int nr_io_errors;
 	unsigned int nr_csum_errors;
 	unsigned int nr_meta_errors;
@@ -992,7 +998,7 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	struct btrfs_device *dev = NULL;
 	const unsigned long extent_bitmap = scrub_bitmap_read_has_extent(stripe);
-	const unsigned long error_bitmap = scrub_bitmap_read_error(stripe);
+	unsigned long error_bitmap = scrub_bitmap_read_error(stripe);
 	u64 physical = 0;
 	int nr_data_sectors = 0;
 	int nr_meta_sectors = 0;
@@ -1002,6 +1008,11 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 
 	if (test_bit(SCRUB_STRIPE_FLAG_NO_REPORT, &stripe->state))
 		return;
+
+	/* Not written back, the repaired blocks are still bad on disk. */
+	if (errors->repair_skipped)
+		bitmap_or(&error_bitmap, &error_bitmap,
+			  &errors->init_error_bitmap, stripe->nr_sectors);
 
 	/*
 	 * Init needed infos for error reporting.
@@ -1227,6 +1238,15 @@ out:
 	if (!sctx->readonly && !bitmap_empty(&repaired, stripe->nr_sectors)) {
 		if (btrfs_is_zoned(fs_info)) {
 			btrfs_repair_one_zone(fs_info, sctx->stripes[0].bg->start);
+			/*
+			 * On a degraded mount btrfs_repair_one_zone() does not
+			 * relocate the block group and the bad copies stay,
+			 * unless dev-replace writes the repaired blocks to the
+			 * target device.
+			 */
+			if (btrfs_test_opt(fs_info, DEGRADED) &&
+			    !sctx->is_dev_replace)
+				errors.repair_skipped = true;
 		} else {
 			scrub_write_sectors(sctx, stripe, repaired, false);
 			wait_scrub_stripe_io(stripe);
