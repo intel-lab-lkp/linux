@@ -607,6 +607,13 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 	length = result[MSG_ERR_LENGTH];
 	offset = result[MSG_ERR_OFFSET];
 
+	if (length > REG_MAX || offset > REG_MAX - length ||
+	    result[TOTAL_ERR_LENGTH] > REG_MAX) {
+		dev_warn_ratelimited(&rpdev->dev,
+				     "Rejecting the faulty message\n");
+		return -EINVAL;
+	}
+
 	/*
 	 * The data can come in two stretches. Construct the regs from two
 	 * messages. The offset indicates the offset from which the data is to
