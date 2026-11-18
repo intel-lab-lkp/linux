@@ -8200,6 +8200,8 @@ enum nl80211_nan_band_conf_attributes {
  *	start Instant Communication (IC) as defined in Chapter 13 of the
  *	Wi-Fi Aware Specification v4.0.
  *	%NL80211_NAN_CONF_DISCOVERY_BEACON_INTERVAL must be set as well.
+ *	If %NL80211_NAN_CONF_INSTANT_COMM_5GHZ is set, IC uses the configured 5 GHz
+ *	NAN discovery channel; otherwise it uses the 2.4 GHz discovery channel.
  *	This is a flag attribute.
  * @NL80211_NAN_CONF_PAIRING_SETUP: flag attribute. Enables NAN pairing setup
  *	and is advertised as "Pairing Setup Enabled" in the DCEA. Only valid for
@@ -8211,6 +8213,11 @@ enum nl80211_nan_band_conf_attributes {
  *	valid for devices that offload the NAN Discovery Engine (i.e. without
  *	%NL80211_NAN_CAPA_USERSPACE_DE) and requires
  *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_CONF_INSTANT_COMM_5GHZ: optional flag, valid only together with
+ *	%NL80211_NAN_CONF_INSTANT_COMM and when a 5 GHz NAN band configuration
+ *	provides a discovery channel. When set, IC uses that 5 GHz channel;
+ *	otherwise IC uses the 2.4 GHz NAN discovery channel. Wi-Fi Aware v4.0 uses
+ *	5 GHz when the intended peer is known to support it.
  * @NUM_NL80211_NAN_CONF_ATTR: Internal.
  * @NL80211_NAN_CONF_ATTR_MAX: Highest NAN configuration attribute.
  *
@@ -8229,6 +8236,7 @@ enum nl80211_nan_conf_attributes {
 	NL80211_NAN_CONF_INSTANT_COMM,
 	NL80211_NAN_CONF_PAIRING_SETUP,
 	NL80211_NAN_CONF_PAIRING_NPK_CACHING,
+	NL80211_NAN_CONF_INSTANT_COMM_5GHZ,
 
 	/* keep last */
 	NUM_NL80211_NAN_CONF_ATTR,
