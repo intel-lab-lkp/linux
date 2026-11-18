@@ -92,11 +92,45 @@ static void set_randconfig_seed(void)
 
 	env = getenv("KCONFIG_SEED");
 	if (env && *env) {
+		const char *p = env;
+		const char *digits;
 		char *endp;
+		unsigned long long val = 0;
+		bool has_bin_prefix;
+		bool warned = false;
 
-		seed = strtol(env, &endp, 0);
-		if (*endp == '\0')
-			seed_set = true;
+		while (isspace((unsigned char)*p))
+			p++;
+
+		digits = (*p == '+' || *p == '-') ? p + 1 : p;
+		has_bin_prefix = digits[0] == '0' &&
+				 (digits[1] == 'b' || digits[1] == 'B');
+
+		errno = 0;
+		if (!has_bin_prefix)
+			val = strtoull(p, &endp, 0);
+		else
+			endp = (char *)p;
+
+		if (p != env || !isdigit((unsigned char)*p) || *endp != '\0' ||
+		    errno == ERANGE || val > UINT_MAX) {
+			fprintf(stderr,
+				"warning: KCONFIG_SEED has malformed format\n");
+			warned = true;
+		}
+
+		if (endp != p && errno != ERANGE) {
+			while (isspace((unsigned char)*endp))
+				endp++;
+
+			if (*endp == '\0') {
+				seed = (unsigned int)val;
+				seed_set = true;
+			}
+		}
+
+		if (warned && getenv("KCONFIG_WERROR"))
+			exit(1);
 	}
 
 	if (!seed_set) {
