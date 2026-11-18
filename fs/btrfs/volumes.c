@@ -9046,6 +9046,10 @@ static int relocating_repair_kthread(void *data)
 	if (!cache)
 		goto out;
 
+	/* Don't relocate after a remount read-only, see btrfs_remount_ro(). */
+	if (btrfs_need_cleaner_sleep(fs_info))
+		goto out;
+
 	if (!test_bit(BLOCK_GROUP_FLAG_RELOCATING_REPAIR, &cache->runtime_flags))
 		goto out;
 

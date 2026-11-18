@@ -1328,13 +1328,6 @@ static int btrfs_remount_rw(struct btrfs_fs_info *fs_info)
 
 static int btrfs_remount_ro(struct btrfs_fs_info *fs_info)
 {
-	/*
-	 * This also happens on 'umount -rf' or on shutdown, when the
-	 * filesystem is busy.
-	 */
-	cancel_work_sync(&fs_info->async_reclaim_work);
-	cancel_work_sync(&fs_info->async_data_reclaim_work);
-
 	btrfs_discard_cleanup(fs_info);
 
 	/* Wait for the uuid_scan task to finish */
@@ -1342,7 +1335,19 @@ static int btrfs_remount_ro(struct btrfs_fs_info *fs_info)
 	/* Avoid complains from lockdep et al. */
 	up(&fs_info->uuid_tree_rescan_sem);
 
+	/*
+	 * Nothing holds off a remount read-only while the reclaim work or a
+	 * zoned repair relocates a block group, not even the super write lock
+	 * they take. Every relocation runs under reclaim_bgs_lock, so wait for
+	 * the one in progress and set read-only under the lock. The reclaim
+	 * work and the zoned repair check for read-only under it before they
+	 * relocate. Do this before setting read-only, as a relocation may wait
+	 * for unfinished snapshot drops, which the cleaner stops working on
+	 * once the filesystem is read-only.
+	 */
+	mutex_lock(&fs_info->reclaim_bgs_lock);
 	btrfs_set_sb_rdonly(fs_info->sb);
+	mutex_unlock(&fs_info->reclaim_bgs_lock);
 
 	/*
 	 * Setting SB_RDONLY will put the cleaner thread to sleep at the next
@@ -1365,6 +1370,14 @@ static int btrfs_remount_ro(struct btrfs_fs_info *fs_info)
 	wait_on_bit(&fs_info->flags, BTRFS_FS_CLEANER_RUNNING, TASK_UNINTERRUPTIBLE);
 
 	/*
+	 * The reclaim work doesn't relocate on a read-only filesystem, but
+	 * it still deletes unused block groups between the ones it skips, and
+	 * the cleaner may have queued it again before going to sleep. Stop
+	 * it, so it can't start a transaction after btrfs_commit_super().
+	 */
+	cancel_work_sync(&fs_info->reclaim_bgs_work);
+
+	/*
 	 * We've set the superblock to RO mode, so we might have made the
 	 * cleaner task sleep without running all pending delayed iputs. Go
 	 * through all the delayed iputs here, so that if an unmount happens
@@ -1384,6 +1397,15 @@ static int btrfs_remount_ro(struct btrfs_fs_info *fs_info)
 	 * the transaction and/or crash.
 	 */
 	btrfs_qgroup_wait_for_completion(fs_info, false);
+
+	/*
+	 * Stop the space reclaim works last, as what we waited for above may
+	 * have queued them again. Run the delayed iputs before, as a work may
+	 * wait for them and the cleaner no longer runs them.
+	 */
+	btrfs_run_delayed_iputs(fs_info);
+	cancel_work_sync(&fs_info->async_reclaim_work);
+	cancel_work_sync(&fs_info->async_data_reclaim_work);
 
 	return btrfs_commit_super(fs_info);
 }
