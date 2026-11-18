@@ -748,7 +748,12 @@ static int stm32_mdf_core_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
+	INIT_LIST_HEAD(&priv->mdf.sitf_list);
 	INIT_LIST_HEAD(&priv->mdf.filter_list);
+
+	ret = stm32_mdf_sitf_init(&pdev->dev, &priv->mdf);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, priv);
 
@@ -785,7 +790,14 @@ static int stm32_mdf_core_suspend(struct device *dev)
 {
 	struct stm32_mdf *mdf = dev_get_drvdata(dev);
 	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	struct stm32_mdf_sitf *sitf;
 	int ret;
+
+	list_for_each_entry(sitf, &mdf->sitf_list, entry) {
+		ret = regmap_read(sitf->regmap, MDF_SITFCR_REG, &sitf->sitfcr);
+		if (ret)
+			return ret;
+	}
 
 	ret = pm_runtime_force_suspend(dev);
 	if (ret)
@@ -794,7 +806,9 @@ static int stm32_mdf_core_suspend(struct device *dev)
 	regcache_cache_only(priv->regmap, true);
 	regcache_mark_dirty(priv->regmap);
 
-	/* Balance regmap_mmio_attach_clk() clk_prepare() */
+	/* Balance regmap_mmio_attach_clk() for the SITFs and the core. */
+	list_for_each_entry(sitf, &mdf->sitf_list, entry)
+		clk_unprepare(priv->kclk);
 	clk_unprepare(priv->kclk);
 
 	return pinctrl_pm_select_sleep_state(dev);
@@ -804,6 +818,8 @@ static int stm32_mdf_core_resume(struct device *dev)
 {
 	struct stm32_mdf *mdf = dev_get_drvdata(dev);
 	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	struct stm32_mdf_sitf *sitf;
+	unsigned int prepared = 0;
 	int ret;
 
 	ret = pinctrl_pm_select_default_state(dev);
@@ -825,8 +841,24 @@ static int stm32_mdf_core_resume(struct device *dev)
 		goto err_cache;
 	}
 
+	list_for_each_entry(sitf, &mdf->sitf_list, entry) {
+		ret = clk_prepare(priv->kclk);
+		if (ret)
+			goto err_sitf;
+		prepared++;
+
+		ret = regmap_write(sitf->regmap, MDF_SITFCR_REG, sitf->sitfcr);
+		if (ret)
+			goto err_sitf;
+	}
+
 	return pm_runtime_force_resume(dev);
 
+err_sitf:
+	while (prepared) {
+		clk_unprepare(priv->kclk);
+		prepared--;
+	}
 err_cache:
 	clk_unprepare(priv->kclk);
 err_clk:
