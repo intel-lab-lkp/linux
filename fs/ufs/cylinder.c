@@ -69,6 +69,44 @@ static bool ufs_read_cylinder(struct super_block *sb,
 	ucpi->c_clusteroff = fs32_to_cpu(sb, ucg->cg_u.cg_44.cg_clusteroff);
 	ucpi->c_nclusterblks = fs32_to_cpu(sb, ucg->cg_u.cg_44.cg_nclusterblks);
 
+	/*
+	 * cluster accounting derives indices from on-disk fields:
+	 *
+	 *   c_clustersumoff + (i << 2)   with i <= s_contigsumsize
+	 *   c_clustersumoff + (back << 2) with back possibly negative
+	 *   c_clusteroff + (block >> 3)
+	 *
+	 * and ubh_get_addr() turns the result into ubh->bh[index >>
+	 * s_fshift].  Bound every one of these against the CG block size
+	 * here, where the fields are read, so no later consumer can index
+	 * past ucpi->c_ubh.bh[].  Using a trusted bound (s_cgsize) rather
+	 * than another on-disk offset is essential.
+	 */
+	if ((sbi->s_flags & UFS_CG_MASK) == UFS_CG_44BSD) {
+		u64 cgsize = uspi->s_cgsize;
+		u64 cssz = uspi->s_contigsumsize > 0 ?
+			   (u64)uspi->s_contigsumsize : 0;
+		u64 sum_end = (u64)ucpi->c_clustersumoff +
+			      (cssz + 1) * sizeof(__fs32);
+
+		/* summary array (incl. the negative-back slot) and the
+		 * cluster bitmap must both fit inside the CG block, and
+		 * the summary must end before the bitmap starts */
+		u64 bitmap_end = (u64)ucpi->c_clusteroff +
+				 DIV_ROUND_UP(ucpi->c_nclusterblks, 8);
+
+		if (sum_end > cgsize || bitmap_end > cgsize ||
+		    sum_end > ucpi->c_clusteroff ||
+		    ucpi->c_clusteroff < 1 ||
+		    ucpi->c_clustersumoff < sizeof(__fs32) ||
+		    ucpi->c_nclusterblks > uspi->s_fpg) {
+			ufs_error(sb, __func__,
+				  "invalid cluster layout in cylinder group %u\n",
+				  cgno);
+			goto failed;
+		}
+	}
+
 	/* these on-disk values become array and bitmap indices */
 	if (ucpi->c_cgx != cgno ||
 	    ucpi->c_rotor >= uspi->s_fpg ||
