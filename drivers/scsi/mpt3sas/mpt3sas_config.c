@@ -2655,6 +2655,7 @@ mpt3sas_config_get_volume_handle(struct MPT3SAS_ADAPTER *ioc, u16 pd_handle,
 	int config_num;
 	u16 element_type;
 	u16 phys_disk_dev_handle;
+	int max_num_elements;
 
 	*volume_handle = 0;
 	memset(&mpi_request, 0, sizeof(Mpi2ConfigRequest_t));
@@ -2672,7 +2673,15 @@ mpt3sas_config_get_volume_handle(struct MPT3SAS_ADAPTER *ioc, u16 pd_handle,
 
 	mpi_request.Action = MPI2_CONFIG_ACTION_PAGE_READ_CURRENT;
 	config_page_sz = (le16_to_cpu(mpi_reply.ExtPageLength) * 4);
-	config_page = kmalloc(config_page_sz, GFP_KERNEL);
+	/* _config_request() takes a u16 size, so larger pages can't be handled */
+	if (config_page_sz < offsetof(Mpi2RaidConfigurationPage0_t,
+				      ConfigElement) || config_page_sz > U16_MAX) {
+		ioc_err(ioc, "%s: RAID configuration page length (%d) is invalid\n",
+			__func__, config_page_sz);
+		r = -EIO;
+		goto out;
+	}
+	config_page = kzalloc(config_page_sz, GFP_KERNEL);
 	if (!config_page) {
 		r = -1;
 		goto out;
@@ -2692,7 +2701,11 @@ mpt3sas_config_get_volume_handle(struct MPT3SAS_ADAPTER *ioc, u16 pd_handle,
 		    MPI2_IOCSTATUS_MASK;
 		if (ioc_status != MPI2_IOCSTATUS_SUCCESS)
 			goto out;
-		for (i = 0; i < config_page->NumElements; i++) {
+		max_num_elements = (config_page_sz -
+		    offsetof(Mpi2RaidConfigurationPage0_t, ConfigElement)) /
+		    sizeof(config_page->ConfigElement[0]);
+		for (i = 0; i < config_page->NumElements &&
+		     i < max_num_elements; i++) {
 			element_type = le16_to_cpu(config_page->
 			    ConfigElement[i].ElementFlags) &
 			    MPI2_RAIDCONFIG0_EFLAGS_MASK_ELEMENT_TYPE;
