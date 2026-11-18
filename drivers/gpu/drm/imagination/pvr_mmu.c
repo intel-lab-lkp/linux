@@ -219,8 +219,6 @@ static_assert(PAGE_SIZE >= PVR_MMU_BACKING_PAGE_SIZE);
  *                              table of any level.
  * @dma_addr: DMA address of this page.
  * @host_ptr: CPU address of this page.
- * @pvr_dev: The PowerVR device to which this page is associated. **For
- *           internal use only.**
  */
 struct pvr_mmu_backing_page {
 	dma_addr_t dma_addr;
