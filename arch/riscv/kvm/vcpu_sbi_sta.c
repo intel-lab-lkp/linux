@@ -31,7 +31,7 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 	__le32 sequence_le;
 	__le64 steal_le;
 	u32 sequence;
-	u64 steal;
+	u64 steal, run_delay;
 	unsigned long hva;
 	bool dirty = false, success = false;
 	gfn_t gfn;
@@ -52,6 +52,10 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 		return;
 	}
 
+	run_delay = READ_ONCE(current->sched_info.run_delay);
+	if (run_delay == last_steal)
+		return;
+
 	st = (struct sbi_sta_struct __user *)(hva + offset_in_page(shmem));
 	might_fault();
 	if (WARN_ON(!user_access_begin(st, sizeof(*st))))
@@ -66,7 +70,7 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 	smp_wmb();
 	unsafe_get_user(steal_le, &st->steal, update_sequence);
 	steal = le64_to_cpu(steal_le);
-	vcpu->arch.sta.last_steal = READ_ONCE(current->sched_info.run_delay);
+	vcpu->arch.sta.last_steal = run_delay;
 	steal += vcpu->arch.sta.last_steal - last_steal;
 	unsafe_put_user(cpu_to_le64(steal), &st->steal, update_sequence);
 	success = true;
