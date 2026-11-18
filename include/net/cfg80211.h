@@ -5354,7 +5354,8 @@ struct mgmt_frame_regs {
  *	in which each entry maps each time slot to the channel on which the
  *	radio should operate on. If the chandef of a NAN channel is not
  *	changed, the channel entry must also remain unchanged. It is the
- *	driver's responsibility to verify this.
+ *	driver's responsibility to verify this. For offloaded NDPs, the device
+ *	negotiates each NDL within this user-configured local schedule.
  * @nan_set_peer_sched: configure the peer schedule for NAN. The schedule
  *	consists of an array of %cfg80211_nan_channel and the schedule itself,
  *	in which each entry maps each time slot to a channel on which the
@@ -5362,12 +5363,16 @@ struct mgmt_frame_regs {
  *	information such as committed DW, etc. When updating an existing peer
  *	schedule, the full new schedule is provided - partial updates are not
  *	supported, and the new schedule completely replaces the previous one.
+ *	Not supported when %WIPHY_NAN_FLAGS_OFFLOAD_NDP is set; the device learns
+ *	and manages peer schedules for offloaded NDPs.
  *
  * @nan_set_non_evac_channels: set the list of local schedule channels that
  *	must not be evacuated for concurrent operations. The provided list
  *	replaces the previous set; channels of the current schedule that are
  *	not included become evacuable again. All provided channels are
- *	guaranteed by cfg80211 to belong to the current local schedule.
+ *	guaranteed by cfg80211 to belong to the current local schedule. For
+ *	offloaded NDPs, userspace configures these channels for the device to
+ *	consider while negotiating NDL schedules.
  *
  * @set_multicast_to_unicast: configure multicast to unicast conversion for BSS
  *
@@ -6485,12 +6490,39 @@ struct wiphy_radio {
  * @WIPHY_NAN_FLAGS_OFFLOAD_RANGING: Firmware supports fully offloaded NAN
  *	ranging procedure, including ranging session setup, update, and
  *	termination, FTM protocol and procedure, and ranging report.
+ * @WIPHY_NAN_FLAGS_OFFLOAD_NDP: Device offloads the complete NDP setup and
+ *	teardown handshake with its peer, including NDP Request/Response/Confirm
+ *	and security handshakes. Within the local NAN schedule configured by
+ *	userspace, the device negotiates NDLs for offloaded NDPs, including NDC,
+ *	immutable schedules, and schedule updates, honoring NDP QoS requirements.
+ *	Userspace continues to configure the local schedule with
+ *	%NL80211_CMD_NAN_SET_LOCAL_SCHED and its non-evacuable channels with
+ *	%NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS. The device learns and manages peer
+ *	NAN schedules; userspace must not set them with
+ *	%NL80211_CMD_NAN_SET_PEER_SCHED. The device assigns NDP IDs for locally
+ *	initiated NDPs, derives, installs, and removes PTKs and, when requested,
+ *	GTKs. The device creates and removes NDI peer stations for offloaded NDPs.
+ *	Userspace must not add those NDI peer stations or their
+ *	keys. NDP offload is supported on all bands in
+ *	&struct wiphy.nan_supported_bands. The device supplies the band-specific
+ *	capabilities, such as the HE 6 GHz band and EHT capabilities, and the
+ *	regulatory information in the frames it builds. The driver implements
+ *	@nan_ndp_initiate,
+ *	@nan_ndp_respond, and
+ *	@nan_ndp_terminate callbacks. It supports
+ *	%NL80211_CMD_NAN_NDP_INITIATE, %NL80211_CMD_NAN_NDP_RESPOND, and
+ *	%NL80211_CMD_NAN_NDP_TERMINATE, and
+ *	reports peer requests, setup status, and termination with
+ *	cfg80211_nan_ndp_request(), cfg80211_nan_ndp_status(), and
+ *	cfg80211_nan_ndp_terminated(). Secure NDPs require
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
  */
 enum wiphy_nan_flags {
 	WIPHY_NAN_FLAGS_CONFIGURABLE_SYNC = BIT(0),
 	WIPHY_NAN_FLAGS_USERSPACE_DE   = BIT(1),
 	WIPHY_NAN_FLAGS_INSTANT_COMM = BIT(2),
 	WIPHY_NAN_FLAGS_OFFLOAD_RANGING = BIT(3),
+	WIPHY_NAN_FLAGS_OFFLOAD_NDP = BIT(4),
 };
 
 /**
