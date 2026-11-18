@@ -1002,13 +1002,6 @@ void sched_cache_active_set(void)
  * Update the bottom sched_domain's llc_bytes for @cpus sharing a physical
  * LLC. Called from cacheinfo_cpu_online() or
  * cacheinfo_cpu_pre_down() with cpu hotplug lock held.
- *
- * Note: get_effective_llc_bytes() returns 0 on PowerPC.
- * thus cache aware scheduling is disabled on PowerPC for
- * now. PowerPC does not use the generic cacheinfo framework --
- * it has its own cacheinfo with a separate struct cache hierarchy
- * and does not populates the per-CPU struct cpu_cacheinfo array
- * that get_cpu_cacheinfo_llc() reads.
  */
 void sched_update_llc_bytes(const struct cpumask *cpus)
 {
