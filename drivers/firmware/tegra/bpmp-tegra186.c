@@ -180,8 +180,10 @@ static void tegra186_bpmp_teardown_channels(struct tegra_bpmp *bpmp)
 		tegra186_bpmp_channel_cleanup(&bpmp->threaded_channels[i]);
 	}
 
-	tegra186_bpmp_channel_cleanup(bpmp->rx_channel);
-	tegra186_bpmp_channel_cleanup(bpmp->tx_channel);
+	if (bpmp->rx_channel->bpmp)
+		tegra186_bpmp_channel_cleanup(bpmp->rx_channel);
+	if (bpmp->tx_channel->bpmp)
+		tegra186_bpmp_channel_cleanup(bpmp->tx_channel);
 
 	if (priv->tx.pool) {
 		gen_pool_free(priv->tx.pool, (unsigned long)priv->tx.sram, 4096);
@@ -284,14 +286,12 @@ static int tegra186_bpmp_setup_channels(struct tegra_bpmp *bpmp)
 	err = tegra186_bpmp_channel_init(bpmp->tx_channel, bpmp,
 					 bpmp->soc->channels.cpu_tx.offset);
 	if (err < 0)
-		return err;
+		goto err_teardown;
 
 	err = tegra186_bpmp_channel_init(bpmp->rx_channel, bpmp,
 					 bpmp->soc->channels.cpu_rx.offset);
-	if (err < 0) {
-		tegra186_bpmp_channel_cleanup(bpmp->tx_channel);
-		return err;
-	}
+	if (err < 0)
+		goto err_teardown;
 
 	for (i = 0; i < bpmp->threaded.count; i++) {
 		unsigned int index = bpmp->soc->channels.thread.offset + i;
@@ -299,11 +299,13 @@ static int tegra186_bpmp_setup_channels(struct tegra_bpmp *bpmp)
 		err = tegra186_bpmp_channel_init(&bpmp->threaded_channels[i],
 						 bpmp, index);
 		if (err < 0)
-			break;
+			goto err_teardown;
 	}
 
-	if (err < 0)
-		tegra186_bpmp_teardown_channels(bpmp);
+	return 0;
+
+err_teardown:
+	tegra186_bpmp_teardown_channels(bpmp);
 
 	return err;
 }
