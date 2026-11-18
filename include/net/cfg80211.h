@@ -10716,8 +10716,20 @@ void cfg80211_free_nan_func(struct cfg80211_nan_func *f);
  * @inst_id: the local instance id
  * @peer_inst_id: the instance id of the peer's function
  * @addr: the MAC address of the peer
- * @info_len: the length of the &info
- * @info: the Service Specific Info from the peer (if any)
+ * @info_len: the length of @info
+ * @info: SSI from the peer, i.e. the Service Info of the Service Descriptor
+ *	attribute (SDA) or the Service Info of the Service Descriptor Extension
+ *	attribute (SDEA; extended SSI), whichever the peer used.
+ * @frame: complete management frame containing the received NAN SDF,
+ *	including the 802.11 header (optional). It is reported as received and,
+ *	for protected frames, after decryption, as with received frames reported
+ *	with %NL80211_CMD_FRAME. This lets userspace distinguish protected
+ *	(Protected Dual of Public Action) and unprotected frames.
+ * @frame_len: length of @frame
+ * @freq: frequency in MHz on which @frame was received, or 0 if unknown
+ * @rssi: received signal strength in dBm at the time of the match.
+ *	Only valid when @rssi_valid is true.
+ * @rssi_valid: if true, @rssi contains a valid RSSI measurement.
  * @cookie: unique identifier of the corresponding function
  */
 struct cfg80211_nan_match_params {
@@ -10727,6 +10739,11 @@ struct cfg80211_nan_match_params {
 	const u8 *addr;
 	u8 info_len;
 	const u8 *info;
+	const u8 *frame;
+	size_t frame_len;
+	u32 freq;
+	s32 rssi;
+	bool rssi_valid;
 	u64 cookie;
 };
 
