@@ -17,6 +17,9 @@
 #include <cxl.h>
 #include "core.h"
 
+#define CREATE_TRACE_POINTS
+#include "cxl_port_tracepoints.h"
+
 /**
  * DOC: cxl core
  *
@@ -33,6 +36,7 @@
 
 static DEFINE_IDA(cxl_port_ida);
 static DEFINE_XARRAY(cxl_root_buses);
+
 
 /*
  * The terminal device in PCI is NULL and @platform_bus
@@ -540,8 +544,10 @@ EXPORT_SYMBOL_NS_GPL(to_cxl_switch_decoder, "CXL");
 
 static void cxl_ep_release(struct cxl_ep *ep)
 {
+	trace_cxl_ep_release(ep->ep, "start");
 	put_device(ep->ep);
 	kfree(ep);
+	trace_cxl_ep_release(ep->ep, "done");
 }
 
 static void cxl_ep_remove(struct cxl_port *port, struct cxl_ep *ep)
@@ -558,6 +564,7 @@ static void cxl_port_release(struct device *dev)
 	unsigned long index;
 	struct cxl_ep *ep;
 
+	trace_cxl_port_release(dev, "start");
 	xa_for_each(&port->endpoints, index, ep)
 		cxl_ep_remove(port, ep);
 	xa_destroy(&port->endpoints);
@@ -571,6 +578,7 @@ static void cxl_port_release(struct device *dev)
 		put_device(dev->parent);
 		kfree(port);
 	}
+	trace_cxl_port_release(dev, "done");
 }
 
 static ssize_t decoders_committed_show(struct device *dev,
@@ -1478,6 +1486,8 @@ static void delete_endpoint(void *data)
 	struct cxl_port *endpoint = cxlmd->endpoint;
 	struct device *host = port_to_host(endpoint);
 
+	trace_cxl_delete_endpoint(&endpoint->dev, "start");
+
 	scoped_guard(device, host) {
 		if (host->driver && !endpoint->dead) {
 			devm_release_action(host, cxl_unlink_parent_dport, endpoint);
@@ -1488,6 +1498,7 @@ static void delete_endpoint(void *data)
 	}
 	put_device(&endpoint->dev);
 	put_device(host);
+	trace_cxl_delete_endpoint(&endpoint->dev, "done");
 }
 
 int cxl_endpoint_autoremove(struct cxl_memdev *cxlmd, struct cxl_port *endpoint)
@@ -1553,6 +1564,7 @@ static void cxl_detach_ep(void *data)
 {
 	struct cxl_memdev *cxlmd = data;
 
+	trace_cxl_detach_ep(&cxlmd->dev, "start");
 	for (int i = cxlmd->depth - 1; i >= 1; i--) {
 		struct cxl_port *port, *parent_port;
 		struct detach_ctx ctx = {
@@ -1595,6 +1607,7 @@ static void cxl_detach_ep(void *data)
 		}
 		device_unlock(&parent_port->dev);
 	}
+	trace_cxl_detach_ep(&cxlmd->dev, "done");
 }
 
 static resource_size_t find_component_registers(struct device *dev)
@@ -2283,6 +2296,7 @@ EXPORT_SYMBOL_NS_GPL(cxl_decoder_add, "CXL");
 
 static void cxld_unregister(void *dev)
 {
+	trace_cxld_unregister(dev, "start");
 	if (is_endpoint_decoder(dev))
 		cxl_decoder_detach(NULL, to_cxl_endpoint_decoder(dev), -1,
 				   DETACH_INVALIDATE);
@@ -2290,6 +2304,7 @@ static void cxld_unregister(void *dev)
 		kill_regions(to_cxl_root_decoder(dev));
 
 	device_unregister(dev);
+	trace_cxld_unregister(dev, "done");
 }
 
 int cxl_decoder_autoremove(struct device *host, struct cxl_decoder *cxld)
@@ -2397,6 +2412,7 @@ EXPORT_SYMBOL_NS_GPL(cxl_bus_drain, "CXL");
 
 bool schedule_cxl_memdev_detach(struct cxl_memdev *cxlmd)
 {
+	trace_schedule_cxl_memdev_detach(cxlmd);
 	return queue_work(cxl_bus_wq, &cxlmd->detach_work);
 }
 EXPORT_SYMBOL_NS_GPL(schedule_cxl_memdev_detach, "CXL");

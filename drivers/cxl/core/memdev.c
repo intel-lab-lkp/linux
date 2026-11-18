@@ -11,6 +11,9 @@
 #include "trace.h"
 #include "core.h"
 
+#define CREATE_TRACE_POINTS
+#include "cxl_memdev_tracepoints.h"
+
 static DECLARE_RWSEM(cxl_memdev_rwsem);
 
 /*
@@ -27,9 +30,11 @@ static void cxl_memdev_release(struct device *dev)
 	struct cxl_memdev *cxlmd = to_cxl_memdev(dev);
 	struct device *parent = dev->parent;
 
+	trace_cxl_memdev_release(cxlmd, "start");
 	ida_free(&cxl_memdev_ida, cxlmd->id);
 	kfree(cxlmd);
 	put_device(parent);
+	trace_cxl_memdev_release(cxlmd, "done");
 }
 
 static char *cxl_memdev_devnode(const struct device *dev, umode_t *mode, kuid_t *uid,
@@ -752,9 +757,11 @@ static void cxl_memdev_unregister(void *_cxlmd)
 	struct cxl_memdev *cxlmd = _cxlmd;
 	struct device *dev = &cxlmd->dev;
 
+	trace_cxl_memdev_unregister(cxlmd, "start");
 	cdev_device_del(&cxlmd->cdev, dev);
 	cxl_memdev_shutdown(dev);
 	put_device(dev);
+	trace_cxl_memdev_unregister(cxlmd, "done");
 }
 
 static void detach_memdev(struct work_struct *work)
@@ -763,6 +770,7 @@ static void detach_memdev(struct work_struct *work)
 
 	cxlmd = container_of(work, typeof(*cxlmd), detach_work);
 
+	trace_cxl_memdev_detach(cxlmd, "start");
 	/*
 	 * When the creator of @cxlmd sets ->attach it indicates CXL operation
 	 * is required. In that case, @cxlmd detach escalates to parent device
@@ -772,7 +780,9 @@ static void detach_memdev(struct work_struct *work)
 		device_release_driver(cxlmd->dev.parent);
 	else
 		device_release_driver(&cxlmd->dev);
+
 	put_device(&cxlmd->dev);
+	trace_cxl_memdev_detach(cxlmd, "done");
 }
 
 static struct lock_class_key cxl_memdev_key;

@@ -18,6 +18,9 @@
 #include "core.h"
 #include "mce.h"
 
+#define CREATE_TRACE_POINTS
+#include "cxl_region_tracepoints.h"
+
 /**
  * DOC: cxl core region
  *
@@ -2275,6 +2278,7 @@ __cxl_decoder_detach(struct cxl_region *cxlr,
 	lockdep_assert_held_write(&cxl_rwsem.region);
 
 	if (!cxled) {
+		trace_cxl_decoder_detach(&cxlr->dev, "start");
 		p = &cxlr->params;
 
 		if (pos >= p->interleave_ways) {
@@ -2292,6 +2296,7 @@ __cxl_decoder_detach(struct cxl_region *cxlr,
 			cxl_cancel_auto_attach(cxled);
 			return NULL;
 		}
+		trace_cxl_decoder_detach(&cxlr->dev, "start");
 		p = &cxlr->params;
 	}
 
@@ -2329,6 +2334,7 @@ __cxl_decoder_detach(struct cxl_region *cxlr,
 	};
 
 	get_device(&cxlr->dev);
+	trace_cxl_decoder_detach(&cxlr->dev, "done");
 	return cxlr;
 }
 
@@ -2360,6 +2366,7 @@ int cxl_decoder_detach(struct cxl_region *cxlr,
 	}
 
 	if (detach) {
+		trace_cxl_decoder_detach_release_driver(&detach->dev);
 		device_release_driver(&detach->dev);
 		put_device(&detach->dev);
 	}
@@ -2521,6 +2528,7 @@ static void cxl_region_release(struct device *dev)
 	struct cxl_root_decoder *cxlrd = cxlr->cxlrd;
 	int id = atomic_read(&cxlrd->region_id);
 
+	trace_cxl_region_release(dev, "start");
 	/*
 	 * Try to reuse the recently idled id rather than the cached
 	 * next id to prevent the region id space from increasing
@@ -2536,6 +2544,7 @@ static void cxl_region_release(struct device *dev)
 out:
 	put_device(dev->parent);
 	kfree(cxlr);
+	trace_cxl_region_release(dev, "done");
 }
 
 const struct device_type cxl_region_type = {
@@ -2565,6 +2574,7 @@ static void unregister_region(struct cxl_region *cxlr)
 	struct cxl_region_params *p = &cxlr->params;
 	int i;
 
+	trace_cxl_unregister_region(&cxlr->dev, "start");
 	xa_erase(&cxlrd->regions, cxlr->id);
 	device_del(&cxlr->dev);
 
@@ -2580,6 +2590,7 @@ static void unregister_region(struct cxl_region *cxlr)
 
 	cxl_region_iomem_release(cxlr);
 	put_device(&cxlr->dev);
+	trace_cxl_unregister_region(&cxlr->dev, "done");
 }
 
 static void endpoint_unregister_region(void *_cxlr)
@@ -2587,10 +2598,12 @@ static void endpoint_unregister_region(void *_cxlr)
 	struct cxl_region *cxlr = _cxlr;
 	struct cxl_root_decoder *cxlrd = to_cxl_root_decoder(cxlr->dev.parent);
 
+	trace_cxl_endpoint_unregister_region(&cxlr->dev, "start");
 	guard(mutex)(&cxlrd->regions_lock);
 	if (xa_load(&cxlrd->regions, cxlr->id))
 		unregister_region(cxlr);
 	put_device(&cxlr->dev);
+	trace_cxl_endpoint_unregister_region(&cxlr->dev, "done");
 }
 
 static struct lock_class_key cxl_region_key;
@@ -4163,6 +4176,7 @@ int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
 
 	/* Only teardown regions that pass validation, ignore the rest */
 	get_device(&cxlr->dev);
+
 	rc = devm_add_action_or_reset(&endpoint->dev,
 				      endpoint_unregister_region, cxlr);
 	if (rc)
