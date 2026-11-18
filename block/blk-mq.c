@@ -1307,6 +1307,15 @@ static void blk_mq_raise_softirq(struct request *rq)
 
 bool blk_mq_complete_request_remote(struct request *rq)
 {
+	/*
+	 * Validate request is not freed (__blk_mq_free_request() sets
+	 * mq_hctx = NULL).
+	 */
+	if (unlikely(!rq->mq_hctx)) {
+		WARN_ONCE(1, "%s: attempt to complete freed request", __func__);
+		return true;
+	}
+
 	WRITE_ONCE(rq->state, MQ_RQ_COMPLETE);
 
 	/*
