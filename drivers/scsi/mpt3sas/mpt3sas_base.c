@@ -7553,12 +7553,20 @@ _base_get_ioc_facts(struct MPT3SAS_ADAPTER *ioc)
 	facts->CurrentHostPageSize = mpi_reply.CurrentHostPageSize;
 
 	/*
-	 * Get the Page Size from IOC Facts. If it's 0, default to 4k.
+	 * Get the Page Size from IOC Facts. If it's 0, or outside the range
+	 * of page sizes (4k..64k) the driver can safely handle, default to 4k.
 	 */
-	ioc->page_size = 1 << facts->CurrentHostPageSize;
+	if (facts->CurrentHostPageSize != 0 &&
+	    (facts->CurrentHostPageSize < MPT3SAS_HOST_PAGE_SIZE_4K ||
+	     facts->CurrentHostPageSize > MPT3SAS_HOST_PAGE_SIZE_64K)) {
+		ioc_warn(ioc, "CurrentHostPageSize(%d) is invalid: Setting default host page size to 4k\n",
+			 facts->CurrentHostPageSize);
+		facts->CurrentHostPageSize = MPT3SAS_HOST_PAGE_SIZE_4K;
+	}
+	ioc->page_size = 1U << facts->CurrentHostPageSize;
 	if (ioc->page_size == 1) {
 		ioc_info(ioc, "CurrentHostPageSize is 0: Setting default host page size to 4k\n");
-		ioc->page_size = 1 << MPT3SAS_HOST_PAGE_SIZE_4K;
+		ioc->page_size = 1U << MPT3SAS_HOST_PAGE_SIZE_4K;
 	}
 	dinitprintk(ioc,
 		    ioc_info(ioc, "CurrentHostPageSize(%d)\n",
