@@ -542,6 +542,14 @@ static int ufs_mtk_mphy_power_on(struct ufs_hba *hba, bool on)
 			ufs_mtk_va09_pwr_ctrl(res, 0);
 			ret = regulator_disable(host->reg_va09);
 		}
+		/*
+		 * The M-PHY is off regardless of the va09 result, so keep
+		 * the state in sync with the hardware.  Otherwise the next
+		 * power-on bails out through the
+		 * !(on ^ host->mphy_powered_on) check without powering the
+		 * M-PHY back on.
+		 */
+		host->mphy_powered_on = false;
 	}
 out:
 	if (ret) {
