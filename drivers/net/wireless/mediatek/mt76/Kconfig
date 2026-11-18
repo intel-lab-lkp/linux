@@ -33,6 +33,18 @@ config MT792x_LIB
 	tristate
 	select MT76_CONNAC_LIB
 
+config MT792x_VENDOR_CMD
+	bool "MediaTek MT792x nl80211 vendor command support"
+	depends on MT792x_LIB
+	default y
+	help
+	  Advertise the MediaTek OUI (0x000CE7) nl80211 vendor command
+	  interface, allowing user space (e.g. wpa_supplicant) to query
+	  chip information. This is a read-only query interface and has no
+	  effect unless a matching vendor command is issued from user space.
+
+	  Say N to disable the interface entirely.
+
 config MT792x_USB
 	tristate
 	select MT76_USB
