@@ -50,6 +50,7 @@ struct amdgpu_coredump_info {
 
 	bool                            skip_vram_check;
 	bool                            reset_vram_lost;
+	struct amdgpu_vm_fault_info     fault_info;
 	struct amdgpu_ring              *ring;
 
 	struct amdgpu_coredump_ring	*rings;
@@ -69,7 +70,8 @@ struct amdgpu_coredump_info {
 #endif
 
 void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
-		     bool vram_lost, struct amdgpu_job *job);
+		     bool vram_lost, struct amdgpu_job *job,
+		     const struct amdgpu_vm_fault_info *fault_info);
 void amdgpu_coredump_init(struct amdgpu_device *adev);
 void amdgpu_coredump_fini(struct amdgpu_device *adev);
 #endif
