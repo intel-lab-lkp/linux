@@ -258,6 +258,8 @@ kunit_alloc_and_get_resource(struct kunit *test,
 		kunit_get_resource(res);
 		return res;
 	}
+
+	kfree(res);
 	return NULL;
 }
 
@@ -293,6 +295,7 @@ static inline void *kunit_alloc_resource(struct kunit *test,
 	if (!__kunit_add_resource(test, init, free, res, context))
 		return res->data;
 
+	kfree(res);
 	return NULL;
 }
 
