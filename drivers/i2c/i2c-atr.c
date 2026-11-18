@@ -788,9 +788,12 @@ int i2c_atr_add_adapter(struct i2c_atr *atr, struct i2c_atr_adap_desc *desc)
 	struct fwnode_handle *bus_handle = desc->bus_handle;
 	struct i2c_adapter *parent = atr->parent;
 	char symlink_name[ATR_MAX_SYMLINK_LEN];
+	struct device *parent_physdev;
 	struct device *dev = atr->dev;
 	u32 chan_id = desc->chan_id;
 	struct i2c_atr_chan *chan;
+	struct i2c_client *client;
+	struct device_link *dl;
 	int ret, idx;
 
 	if (chan_id >= atr->max_adapters) {
@@ -862,6 +865,49 @@ int i2c_atr_add_adapter(struct i2c_atr *atr, struct i2c_atr_adap_desc *desc)
 			chan->alias_pool->aliases[idx] = desc->aliases[idx];
 	} else {
 		chan->alias_pool = atr->alias_pool;
+	}
+
+	/*
+	 * There is no relationship set between the device registering the ATR
+	 * channel adapter and the physical device handling the parent adapter.
+	 * Create this missing relationship so that the consumer device (the one
+	 * owning the ATR channel adapter) and the downstream adapters attached
+	 * to it are removed before the supplier (the physical device handling
+	 * the ATR upstream adapter).
+	 */
+	parent_physdev = i2c_get_adapter_physdev(parent);
+	client = i2c_verify_client(desc->parent);
+	if (!parent_physdev) {
+		dev_warn(dev,
+			 "no physical device for the parent adapter, skip device link\n");
+	} else if (parent_physdev == desc->parent) {
+		/*
+		 * The parent physical device is the parent adapter itself
+		 * itself. Skip the device link
+		 */
+		put_device(parent_physdev);
+	} else if (client && client->adapter == parent) {
+		/*
+		 * The device owning this ATR channel adapter is an I2C
+		 * client on the parent adapter. i2c_del_adapter(parent)
+		 * will unregister it and remove the channel adapters it
+		 * owns before waiting for the parent adapter to be
+		 * released. No device link is needed, and adding one
+		 * would make the driver core unbind it before the parent
+		 * physical device's .remove() callback.
+		 */
+		put_device(parent_physdev);
+	} else {
+		dl = device_link_add(desc->parent, parent_physdev,
+				     DL_FLAG_AUTOREMOVE_CONSUMER);
+		if (!dl) {
+			dev_err(dev, "failed to create device link to %s\n",
+				dev_name(parent_physdev));
+			put_device(parent_physdev);
+			ret = -EINVAL;
+			goto err_free_alias_pool;
+		}
+		put_device(parent_physdev);
 	}
 
 	atr->adapter[chan_id] = &chan->adap;
