@@ -269,6 +269,12 @@ struct media_pad {
  *			media_entity_has_pad_interdep().
  *			Optional: If the operation isn't implemented all pads
  *			will be considered as interdependent.
+ * @detect:		Query whether the entity's hardware is physically
+ *			connected and reachable. Must not modify entity state.
+ *			Returns a %MEDIA_ENT_STATUS_* value on success, or
+ *			a negative error code on failure.
+ *			Optional: If the operation isn't implemented the
+ *			entity will be considered as connected
  *
  * .. note::
  *
@@ -284,6 +290,7 @@ struct media_entity_operations {
 	int (*link_validate)(struct media_link *link);
 	bool (*has_pad_interdep)(struct media_entity *entity, unsigned int pad0,
 				 unsigned int pad1);
+	int (*detect)(struct media_entity *entity);
 };
 
 /**
@@ -1041,6 +1048,23 @@ void __media_entity_set_status(struct media_entity *entity, u32 status);
  * status before registration, assign entity->status directly.
  */
 void media_entity_set_status(struct media_entity *entity, u32 status);
+
+/**
+ * media_entity_detect_or_fail - Detect entity hardware and fail if disconnected
+ * @entity: The entity
+ *
+ * Call the entity's &media_entity_operations.detect() operation to probe
+ * the hardware. If the entity is disconnected, the entity status is updated
+ * and a %MEDIA_EVENT_ENTITY_STATUS_CHANGE event is queued.
+ *
+ * Intended to be called by drivers at the beginning of their
+ * &v4l2_subdev_pad_ops.enable_streams() callback
+ *
+ * Return: 0 if the entity is connected or does not implement .detect(),
+ * -ENOLINK if the entity is disconnected, or a negative error code on
+ * failure.
+ */
+int media_entity_detect_or_fail(struct media_entity *entity);
 
 /**
  * media_entity_pipeline - Get the media pipeline an entity is part of

@@ -14,6 +14,7 @@
 #include <linux/idr.h>
 #include <linux/ioctl.h>
 #include <linux/media.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/pci.h>
@@ -26,6 +27,16 @@
 #include <media/media-event.h>
 #include <media/media-fh.h>
 #include <media/media-request.h>
+
+static bool fault_tolerance;
+module_param(fault_tolerance, bool, 0444);
+MODULE_PARM_DESC(fault_tolerance, "Enable fault-tolerant support");
+
+bool media_fault_tolerance_enabled(void)
+{
+	return fault_tolerance;
+}
+EXPORT_SYMBOL_GPL(media_fault_tolerance_enabled);
 
 #ifdef CONFIG_MEDIA_CONTROLLER
 

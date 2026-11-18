@@ -204,6 +204,16 @@ struct media_device {
 /* We don't need to include usb.h here */
 struct usb_device;
 
+/**
+ * media_fault_tolerance_enabled - Check if media fault tolerance is enabled
+ *
+ * Returns true when the mc.fault_tolerance module parameter is set.
+ * Drivers should call this to decide whether to enable fault-tolerant
+ * behavior (e.g. probing without the underlying hardware being
+ * physically connected).
+ */
+bool media_fault_tolerance_enabled(void);
+
 #ifdef CONFIG_MEDIA_CONTROLLER
 
 /* Supported link_notify @notification values. */

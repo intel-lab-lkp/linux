@@ -1559,6 +1559,28 @@ void media_entity_set_status(struct media_entity *entity, u32 status)
 }
 EXPORT_SYMBOL_GPL(media_entity_set_status);
 
+int media_entity_detect_or_fail(struct media_entity *entity)
+{
+	int ret;
+
+	if (!media_fault_tolerance_enabled())
+		return 0;
+
+	ret = media_entity_call(entity, detect);
+	if (ret == -ENOIOCTLCMD)
+		return 0;
+	if (ret < 0)
+		return ret;
+
+	media_entity_set_status(entity, ret);
+
+	if (ret == MEDIA_ENT_STATUS_DISCONNECTED)
+		return -ENOLINK;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(media_entity_detect_or_fail);
+
 struct media_pipeline *media_pad_pipeline(struct media_pad *pad)
 {
 	return pad->pipe;
