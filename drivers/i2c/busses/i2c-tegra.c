@@ -731,6 +731,12 @@ static int tegra_i2c_init_dma(struct tegra_i2c_dev *i2c_dev)
 	i2c_dev->dma_buf = dma_buf;
 	i2c_dev->dma_phys = dma_phys;
 
+	if (!device_link_add(i2c_dev->dev, i2c_dev->dma_chan->device->dev,
+			     DL_FLAG_AUTOREMOVE_CONSUMER)) {
+		err = -ENOMEM;
+		goto err_out;
+	}
+
 	return 0;
 
 err_out:
