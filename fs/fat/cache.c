@@ -76,7 +76,7 @@ static int fat_cache_lookup(struct inode *inode, int fclus,
 			    struct fat_cache_id *cid,
 			    int *cached_fclus, int *cached_dclus)
 {
-	static struct fat_cache nohit = { .fcluster = 0, };
+	static struct fat_cache nohit = { .fcluster = -1, };
 
 	struct fat_cache *hit = &nohit, *p;
 	int offset = -1;
@@ -129,9 +129,6 @@ static struct fat_cache *fat_cache_merge(struct inode *inode,
 static void fat_cache_add(struct inode *inode, struct fat_cache_id *new)
 {
 	struct fat_cache *cache, *tmp;
-
-	if (new->fcluster == -1) /* dummy cache */
-		return;
 
 	spin_lock(&MSDOS_I(inode)->cache_lru_lock);
 	if (new->id != FAT_CACHE_VALID &&
@@ -217,14 +214,32 @@ static inline void cache_init(struct fat_cache_id *cid, int fclus, int dclus)
 	cid->nr_contig = 0;
 }
 
-int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
+static int fat_cache_contig_end(struct inode *inode, int fclus, int dclus,
+				int end)
+{
+	struct fat_cache *p;
+
+	spin_lock(&MSDOS_I(inode)->cache_lru_lock);
+	list_for_each_entry(p, &MSDOS_I(inode)->cache_lru, cache_list) {
+		if (p->fcluster > fclus && p->fcluster <= end &&
+		    p->dcluster - p->fcluster != dclus - fclus)
+			end = p->fcluster - 1;
+	}
+	spin_unlock(&MSDOS_I(inode)->cache_lru_lock);
+
+	return end;
+}
+
+static int __fat_get_cluster(struct inode *inode, int cluster, int *fclus,
+			     int *dclus, int *nr_cont)
 {
 	struct super_block *sb = inode->i_sb;
 	struct msdos_sb_info *sbi = MSDOS_SB(sb);
 	const int limit = sb->s_maxbytes >> sbi->cluster_bits;
 	struct fat_entry fatent;
 	struct fat_cache_id cid;
-	int nr;
+	int last = nr_cont ? cluster + *nr_cont - 1 : cluster;
+	int fcluster, dcluster, nr;
 
 	BUG_ON(MSDOS_I(inode)->i_start == 0);
 
@@ -236,16 +251,11 @@ int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
 			__func__, MSDOS_I(inode)->i_pos, *dclus);
 		return -EIO;
 	}
-	if (cluster == 0)
+	if (last == 0)
 		return 0;
 
-	if (fat_cache_lookup(inode, cluster, &cid, fclus, dclus) < 0) {
-		/*
-		 * dummy, always not contiguous
-		 * This is reinitialized by cache_init(), later.
-		 */
-		cache_init(&cid, -1, -1);
-	}
+	if (fat_cache_lookup(inode, cluster, &cid, fclus, dclus) < 0)
+		cache_init(&cid, 0, *dclus);
 
 	fatent_init(&fatent);
 	while (*fclus < cluster) {
@@ -276,11 +286,58 @@ int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
 		if (!cache_contiguous(&cid, *dclus))
 			cache_init(&cid, *fclus, *dclus);
 	}
+
+	if (nr_cont) {
+		fcluster = min(last, cid.fcluster + cid.nr_contig);
+		if (fcluster < last)
+			last = fat_cache_contig_end(inode, cluster, *dclus, last);
+		dcluster = *dclus + fcluster - cluster;
+		while (fcluster < last) {
+			nr = fat_ent_read(inode, &fatent, dcluster);
+			if (nr < 0)
+				goto out;
+			if (nr != dcluster + 1) {
+				if (nr != FAT_ENT_EOF && nr != FAT_ENT_FREE) {
+					fat_cache_add(inode, &cid);
+					cache_init(&cid, fcluster + 1, nr);
+				}
+				break;
+			}
+			fcluster++;
+			dcluster++;
+			cid.nr_contig++;
+		}
+		*nr_cont = fcluster - cluster + 1;
+	}
 	nr = 0;
 	fat_cache_add(inode, &cid);
 out:
 	fatent_brelse(&fatent);
 	return nr;
+}
+
+int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
+{
+	return __fat_get_cluster(inode, cluster, fclus, dclus, NULL);
+}
+
+int fat_get_cont_clusters(struct inode *inode, int cluster, int *nr)
+{
+	int ret, fclus, dclus;
+
+	if (!MSDOS_I(inode)->i_start)
+		return -EIO;
+
+	ret = __fat_get_cluster(inode, cluster, &fclus, &dclus, nr);
+	if (ret < 0)
+		return ret;
+	if (ret == FAT_ENT_EOF) {
+		fat_fs_error(inode->i_sb,
+			     "%s: request beyond EOF (i_pos %lld)",
+			     __func__, MSDOS_I(inode)->i_pos);
+		return -EIO;
+	}
+	return dclus;
 }
 
 static int fat_bmap_cluster(struct inode *inode, int cluster)
