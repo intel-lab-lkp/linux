@@ -581,7 +581,7 @@ struct kmb_plane *kmb_plane_init(struct drm_device *drm)
 				  BIT(DRM_MODE_BLEND_COVERAGE);
 
 	for (i = 0; i < KMB_MAX_PLANES; i++) {
-		plane = drmm_kzalloc(drm, sizeof(*plane), GFP_KERNEL);
+		plane = kzalloc_obj(*plane);
 
 		if (!plane) {
 			drm_err(drm, "Failed to allocate plane\n");
@@ -636,6 +636,6 @@ struct kmb_plane *kmb_plane_init(struct drm_device *drm)
 
 	return primary;
 cleanup:
-	drmm_kfree(drm, plane);
+	kfree(plane);
 	return ERR_PTR(ret);
 }
