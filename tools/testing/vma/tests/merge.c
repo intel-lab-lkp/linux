@@ -248,6 +248,85 @@ static bool test_simple_shrink(void)
 	return true;
 }
 
+static int failing_open_calls;
+
+static int failing_open(struct vm_area_struct *vma)
+{
+	failing_open_calls++;
+	return -ENOMEM;
+}
+
+static const struct vm_operations_struct failing_open_ops = {
+	.open = failing_open,
+};
+
+static bool test_split_open_fails(void)
+{
+	vma_flags_t vma_flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT, VMA_MAYREAD_BIT,
+					     VMA_MAYWRITE_BIT);
+	struct mm_struct mm = {};
+	struct vm_area_struct *vma = alloc_vma(&mm, 0, 0x3000, 0, vma_flags);
+	VMA_ITERATOR(vmi, &mm, 0x1000);
+
+	vma->vm_ops = &failing_open_ops;
+	vma->anon_vma = &dummy_anon_vma;
+	failing_open_calls = 0;
+	reset_dummy_anon_vma();
+	ASSERT_FALSE(attach_vma(&mm, vma));
+
+	ASSERT_EQ(__split_vma(&vmi, vma, 0x1000, 0), -ENOMEM);
+
+	/* It failed in vm_ops->open() and undid the clone of the anon_vma. */
+	ASSERT_EQ(failing_open_calls, 1);
+	ASSERT_TRUE(dummy_anon_vma.was_cloned);
+	ASSERT_TRUE(dummy_anon_vma.was_unlinked);
+
+	/* The VMA is as it was and there's nothing else in the tree. */
+	ASSERT_EQ(vma->vm_start, 0);
+	ASSERT_EQ(vma->vm_end, 0x3000);
+	vma_iter_set(&vmi, 0);
+	ASSERT_EQ(vma_next(&vmi), vma);
+	ASSERT_EQ(vma_next(&vmi), NULL);
+
+	detach_free_vma(vma);
+	mtree_destroy(&mm.mm_mt);
+
+	return true;
+}
+
+static bool test_copy_vma_open_fails(void)
+{
+	vma_flags_t vma_flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT, VMA_MAYREAD_BIT,
+					     VMA_MAYWRITE_BIT);
+	struct mm_struct mm = {};
+	struct vm_area_struct *vma = alloc_vma(&mm, 0, 0x1000, 0, vma_flags);
+	struct vm_area_struct *src = vma;
+	VMA_ITERATOR(vmi, &mm, 0);
+	bool need_locks = false;
+
+	vma->vm_ops = &failing_open_ops;
+	vma->anon_vma = &dummy_anon_vma;
+	failing_open_calls = 0;
+	reset_dummy_anon_vma();
+	ASSERT_FALSE(attach_vma(&mm, vma));
+
+	ASSERT_EQ(copy_vma(&src, 0x10000, 0x1000, 0x10, 0x10, &need_locks, false), NULL);
+
+	/* It failed in vm_ops->open() and undid the clone of the anon_vma. */
+	ASSERT_EQ(failing_open_calls, 1);
+	ASSERT_TRUE(dummy_anon_vma.was_cloned);
+	ASSERT_TRUE(dummy_anon_vma.was_unlinked);
+
+	/* Only the source VMA is in the tree. */
+	ASSERT_EQ(vma_next(&vmi), vma);
+	ASSERT_EQ(vma_next(&vmi), NULL);
+
+	detach_free_vma(vma);
+	mtree_destroy(&mm.mm_mt);
+
+	return true;
+}
+
 static bool __test_merge_new(bool is_sticky, bool a_is_sticky, bool b_is_sticky, bool c_is_sticky)
 {
 	vma_flags_t vma_flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT,
@@ -1495,6 +1574,8 @@ static void run_merge_tests(int *num_tests, int *num_fail)
 	TEST(simple_modify);
 	TEST(simple_expand);
 	TEST(simple_shrink);
+	TEST(split_open_fails);
+	TEST(copy_vma_open_fails);
 
 	TEST(merge_new);
 	TEST(vma_merge_special_flags);
