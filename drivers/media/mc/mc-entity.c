@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <media/media-entity.h>
 #include <media/media-device.h>
+#include <media/media-event.h>
 
 static inline const char *intf_type(struct media_interface *intf)
 {
@@ -1540,8 +1541,15 @@ void __media_entity_set_status(struct media_entity *entity, u32 status)
 
 	lockdep_assert_held(&mdev->graph_mutex);
 
-	if (entity->status != status)
+	if (entity->status != status) {
 		entity->status = status;
+
+		media_event_queue(mdev, &(struct media_event){
+			.type = MEDIA_EVENT_ENTITY_STATUS_CHANGE,
+			.u.entity_status.entity_id = entity->graph_obj.id,
+			.u.entity_status.status = status,
+		});
+	}
 }
 EXPORT_SYMBOL_GPL(__media_entity_set_status);
 

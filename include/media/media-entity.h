@@ -1042,7 +1042,8 @@ void __media_entity_set_status(struct media_entity *entity, u32 status);
  * @status: The new status (%MEDIA_ENT_STATUS_CONNECTED or
  *	                    %MEDIA_ENT_STATUS_DISCONNECTED)
  *
- * Update the entity's connection status.
+ * Update the entity's connection status. If the status has changed, a
+ * %MEDIA_EVENT_ENTITY_STATUS_CHANGE event is queued to the media device.
  *
  * The entity must be registered with a media device. To set the initial
  * status before registration, assign entity->status directly.

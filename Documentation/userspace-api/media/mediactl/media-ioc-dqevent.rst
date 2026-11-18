@@ -112,6 +112,11 @@ subscribe the events.
 	known to be still missing. This number may be less than the total
 	number of all missing entities. However if this number is zero, then
 	all entities have been registered to the media device.
+    * - ``MEDIA_EVENT_ENTITY_STATUS_CHANGE``
+      - 2
+      - Triggered when a media entity connection status changes. The entity
+        id is in ``entity_id`` and the status is encoded in ``status``.
+        See :ref:`MEDIA_IOC_G_ENTITY_STATUS` for details about entity status.
 
 Return Value
 ============

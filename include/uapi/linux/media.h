@@ -385,16 +385,23 @@ struct media_entity_status {
 
 #define MEDIA_EVENT_ALL			0
 #define MEDIA_EVENT_ENTITY_REGISTRATION	1
+#define MEDIA_EVENT_ENTITY_STATUS_CHANGE	2
 
 struct media_event_entity_reg {
 	__u32 entity_id;
 	__u32 pending;
 } __attribute__ ((packed));
 
+struct media_event_entity_status {
+	__u32 entity_id;
+	__u32 status;
+} __attribute__ ((packed));
+
 struct media_event {
 	__u32 type;
 	union {
 		struct media_event_entity_reg entity_reg;
+		struct media_event_entity_status entity_status;
 		__u8 data[64];
 	} u;
 	__u32 reserved[8];
