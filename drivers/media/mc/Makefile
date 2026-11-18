@@ -8,3 +8,4 @@ ifneq ($(CONFIG_USB),)
 endif
 
 obj-$(CONFIG_MEDIA_SUPPORT) += mc.o
+obj-$(CONFIG_MEDIA_EVENT) += mc-evbase.o

@@ -148,7 +148,11 @@ void v4l2_event_queue(struct video_device *vdev, const struct v4l2_event *ev);
  *    The driver's only responsibility is to fill in the type and the data
  *    fields. The other fields will be filled in by V4L2.
  */
-void v4l2_event_queue_fh(struct v4l2_fh *fh, const struct v4l2_event *ev);
+static inline void v4l2_event_queue_fh(struct v4l2_fh *fh,
+				       const struct v4l2_event *ev)
+{
+	media_evbase_queue_fh(&fh->ev_fh, ev, ktime_get_ns());
+}
 
 /**
  * v4l2_event_wake_all - Wake all filehandles.

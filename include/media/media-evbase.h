@@ -61,6 +61,10 @@ struct media_evbase_fh {
  *		Returns true if the payload of 'new' was consumed, false if
  *		the caller still needs to copy it.
  * @merge:	Callback that can merge event 'old' into event 'new'.
+ * @queue:	Copy a user-provided event to the event queue.
+ * @is_subscribed: Tell whether a specified subscription already exists.
+ * @is_queueable: Tell whether a given event matches a subscription.
+ * @release:	Called to release a media event subscription.
  */
 struct media_subscribed_evbase_ops {
 	int  (*add)(struct media_subscribed_evbase *mse, unsigned int elems);
@@ -69,6 +73,13 @@ struct media_subscribed_evbase_ops {
 			struct media_evbase *old, const void *new);
 	void (*merge)(struct media_subscribed_evbase *mse,
 		      const struct media_evbase *old, struct media_evbase *new);
+	void (*queue)(struct media_evbase *kev, const void *__ev, u64 ts,
+		      u32 sequence, bool copy_payload);
+	bool (*is_subscribed)(struct media_subscribed_evbase *mse,
+			      const void *evspec);
+	bool (*is_queueable)(struct media_subscribed_evbase *mse,
+			     const void *ev);
+	void (*release)(struct media_subscribed_evbase *mse);
 };
 
 /**
@@ -114,5 +125,76 @@ struct media_subscribed_evbase {
  */
 struct media_evbase_subscription {
 };
+
+/**
+ * media_evbase_pos - Tell the position of the event structure in the event array
+ *
+ * @mse: The media event subscription
+ * @idx: Position in the event array from the first used event (mse->first)
+ */
+static inline size_t media_evbase_pos(const struct media_subscribed_evbase *mse,
+				     unsigned int idx)
+{
+	idx += mse->first;
+	return idx >= mse->elems ? idx - mse->elems : idx;
+}
+
+/**
+ * media_evbase_ptr - Tell the pointer to the next event structure in the event
+ *		     array
+ *
+ * @mse: The media event subscription
+ * @idx: Position in the event array from the first used event (mse->first)
+ */
+static inline struct media_evbase *
+media_evbase_ptr(const struct media_subscribed_evbase *mse, unsigned int idx)
+{
+	return (void *)(mse + 1) +
+		media_evbase_pos(mse, idx) * mse->ev_size;
+}
+
+/* Caller must hold fh->lock! */
+struct media_subscribed_evbase *
+media_evbase_is_subscribed(struct media_evbase_fh *fh, const void *evspec);
+
+struct media_evbase *__media_evbase_dequeue(struct media_evbase_fh *fh);
+
+void media_evbase_unsubscribe(struct media_evbase_fh *fh, const void *evspec);
+
+void media_evbase_unsubscribe_all(struct media_evbase_fh *fh);
+
+/**
+ * __media_evbase_queue_fh - Queue events to the media event file descriptor
+ *
+ * @fh: pointer to &struct media_evbase_fh
+ * @ev: pointer to &struct v4l2_event
+ *
+ * Queue an event to the media event file descriptor. The caller is responsible
+ * for acquiring fh->lock before calling this function.
+ */
+void __media_evbase_queue_fh(struct media_evbase_fh *fh, const void *ev, u64 ts);
+
+/**
+ * __media_evbase_queue_fh - Queue events to the media event file descriptor
+ *
+ * @fh: pointer to &struct media_evbase_fh
+ * @ev: pointer to &struct v4l2_event
+ *
+ * Queue an event to the media event file descriptor. This function acquires and
+ * releases fh->lock.
+ */
+void media_evbase_queue_fh(struct media_evbase_fh *fh, const void *ev, u64 ts);
+
+static inline int media_evbase_pending(struct media_evbase_fh *fh)
+{
+	return fh->navailable;
+}
+
+int media_evbase_subscribe(struct media_evbase_fh *fh,
+			  struct media_subscribed_evbase *mse,
+			  unsigned int elems);
+
+struct media_subscribed_evbase *
+media_evbase_is_queueable(struct media_evbase_fh *fh, const void *ev);
 
 #endif /* MEDIA_EVBASE_H */
