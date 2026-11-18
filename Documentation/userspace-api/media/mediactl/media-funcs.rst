@@ -21,6 +21,7 @@ Function Reference
     media-ioc-request-alloc
     media-ioc-subscribe-event
     media-ioc-dqevent
+    media-ioc-g-entity-status
     request-func-close
     request-func-ioctl
     request-func-poll

@@ -501,6 +501,28 @@ struct media_ioctl_info {
 	long (*arg_to_user)(void __user *uarg, void *karg, unsigned int cmd);
 };
 
+static long media_device_get_entity_status(struct media_device *mdev,
+					   struct file *file, void *arg)
+{
+	struct media_entity_status *estatus = arg;
+	struct media_entity *entity;
+	int ret;
+
+	entity = find_entity(mdev, estatus->id);
+	if (!entity)
+		return -EINVAL;
+
+	ret = media_entity_call(entity, detect);
+	if (ret >= 0)
+		__media_entity_set_status(entity, ret);
+
+	memset(estatus->reserved, 0, sizeof(estatus->reserved));
+	estatus->id = media_entity_id(entity);
+	estatus->status = entity->status;
+
+	return 0;
+}
+
 static const struct media_ioctl_info ioctl_info[] = {
 	MEDIA_IOC(DEVICE_INFO, media_device_get_info, MEDIA_IOC_FL_GRAPH_MUTEX),
 	MEDIA_IOC(ENUM_ENTITIES, media_device_enum_entities, MEDIA_IOC_FL_GRAPH_MUTEX),
@@ -511,6 +533,7 @@ static const struct media_ioctl_info ioctl_info[] = {
 	MEDIA_IOC(DQEVENT, media_device_event_dequeue, 0),
 	MEDIA_IOC(SUBSCRIBE_EVENT, media_device_event_subscribe, 0),
 	MEDIA_IOC(UNSUBSCRIBE_EVENT, media_device_event_unsubscribe, 0),
+	MEDIA_IOC(G_ENTITY_STATUS, media_device_get_entity_status, MEDIA_IOC_FL_GRAPH_MUTEX),
 };
 
 static long media_device_ioctl(struct file *filp, unsigned int cmd,

@@ -377,6 +377,12 @@ struct media_v2_topology {
 	__u64 ptr_links;
 } __attribute__ ((packed));
 
+struct media_entity_status {
+	__u32 id;
+	__u32 status;
+	__u32 reserved[6];
+} __attribute__ ((packed));
+
 #define MEDIA_EVENT_ALL			0
 #define MEDIA_EVENT_ENTITY_REGISTRATION	1
 
@@ -416,6 +422,7 @@ struct media_event_subscription {
 #define MEDIA_IOC_SUBSCRIBE_EVENT _IOWR ('|', 0x06, struct media_event_subscription)
 #define MEDIA_IOC_UNSUBSCRIBE_EVENT _IOWR ('|', 0x07, struct media_event_subscription)
 #define MEDIA_IOC_DQEVENT	_IOWR('|', 0x08, struct media_event)
+#define MEDIA_IOC_G_ENTITY_STATUS _IOWR('|', 0x09, struct media_entity_status)
 
 /*
  * These ioctls are called on the request file descriptor as returned
