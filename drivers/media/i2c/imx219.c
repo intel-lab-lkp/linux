@@ -28,6 +28,7 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-mediabus.h>
+#include <media/v4l2-subdev.h>
 
 /* Chip ID */
 #define IMX219_REG_CHIP_ID		CCI_REG16(0x0000)
@@ -742,6 +743,10 @@ static int imx219_enable_streams(struct v4l2_subdev *sd,
 	if (ret < 0)
 		return ret;
 
+	ret = media_entity_detect_or_fail(&sd->entity);
+	if (ret)
+		goto err_rpm_put;
+
 	/* Send all registers that are common to all modes */
 	ret = cci_multi_reg_write(imx219->regmap, imx219_common_regs,
 				  ARRAY_SIZE(imx219_common_regs), NULL);
@@ -780,6 +785,8 @@ static int imx219_enable_streams(struct v4l2_subdev *sd,
 	__v4l2_ctrl_grab(imx219->vflip, true);
 	__v4l2_ctrl_grab(imx219->hflip, true);
 
+	media_detect_poll_enable(&sd->entity);
+
 	return 0;
 
 err_rpm_put:
@@ -794,6 +801,8 @@ static int imx219_disable_streams(struct v4l2_subdev *sd,
 	struct imx219 *imx219 = to_imx219(sd);
 	struct i2c_client *client = v4l2_get_subdevdata(&imx219->sd);
 	int ret;
+
+	media_detect_poll_disable(&sd->entity);
 
 	/* set stream off register */
 	ret = cci_write(imx219->regmap, IMX219_REG_MODE_SELECT,
@@ -1006,6 +1015,33 @@ static int imx219_init_state(struct v4l2_subdev *sd,
 	return imx219_set_pad_format(sd, NULL, state, &fmt);
 }
 
+static int imx219_read_chip_id(struct imx219 *imx219, u64 *chip_id)
+{
+	return cci_read(imx219->regmap, IMX219_REG_CHIP_ID, chip_id, NULL);
+}
+
+static int imx219_detect(struct media_entity *entity)
+{
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+	struct i2c_client *client = v4l2_get_subdevdata(sd);
+	struct imx219 *imx219 = to_imx219(sd);
+	u64 chip_id;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(&client->dev);
+	if (ret < 0)
+		return ret;
+
+	if (imx219_read_chip_id(imx219, &chip_id))
+		ret = MEDIA_ENT_STATUS_DISCONNECTED;
+	else
+		ret = MEDIA_ENT_STATUS_CONNECTED;
+
+	pm_runtime_put_autosuspend(&client->dev);
+
+	return ret;
+}
+
 static const struct v4l2_subdev_video_ops imx219_video_ops = {
 	.s_stream = v4l2_subdev_s_stream_helper,
 };
@@ -1027,6 +1063,10 @@ static const struct v4l2_subdev_ops imx219_subdev_ops = {
 
 static const struct v4l2_subdev_internal_ops imx219_internal_ops = {
 	.init_state = imx219_init_state,
+};
+
+static const struct media_entity_operations imx219_entity_ops = {
+	.detect = imx219_detect,
 };
 
 /* -----------------------------------------------------------------------------
@@ -1097,11 +1137,6 @@ static int imx219_get_regulators(struct imx219 *imx219)
 	return devm_regulator_bulk_get(&client->dev,
 				       IMX219_NUM_SUPPLIES,
 				       imx219->supplies);
-}
-
-static int imx219_read_chip_id(struct imx219 *imx219, u64 *chip_id)
-{
-	return cci_read(imx219->regmap, IMX219_REG_CHIP_ID, chip_id, NULL);
 }
 
 static int imx219_check_hwcfg(struct device *dev, struct imx219 *imx219)
@@ -1237,6 +1272,7 @@ static int imx219_probe(struct i2c_client *client)
 			goto error_power_off;
 		}
 		dev_dbg(&client->dev, "failed to read chip id %x\n", IMX219_CHIP_ID);
+		imx219->sd.entity.status = MEDIA_ENT_STATUS_DISCONNECTED;
 	} else if (val != IMX219_CHIP_ID) {
 		ret = dev_err_probe(&client->dev, -EIO,
 				    "chip id mismatch: %x!=%llx\n",
@@ -1271,6 +1307,7 @@ static int imx219_probe(struct i2c_client *client)
 	/* Initialize subdev */
 	imx219->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	imx219->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
+	imx219->sd.entity.ops = &imx219_entity_ops;
 
 	/* Initialize source pad */
 	imx219->pad.flags = MEDIA_PAD_FL_SOURCE;
