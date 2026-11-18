@@ -1077,8 +1077,9 @@ int build_sec_desc(const struct mnt_idmap *idmap,
 	pntsd->sacloffset = 0;
 	pntsd->revision = cpu_to_le16(1);
 	pntsd->type = cpu_to_le16(SELF_RELATIVE);
+	/* DACL_PRESENT is set below when the DACL is requested */
 	if (ppntsd)
-		pntsd->type |= ppntsd->type;
+		pntsd->type |= ppntsd->type & ~cpu_to_le16(DACL_PRESENT);
 
 	if (addition_info & OWNER_SECINFO) {
 		pntsd->osidoffset = cpu_to_le32(offset);
