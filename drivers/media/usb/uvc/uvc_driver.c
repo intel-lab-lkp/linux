@@ -332,6 +332,18 @@ static int uvc_parse_frame(struct uvc_device *dev,
 	return buffer[0];
 }
 
+/*
+ * A descriptor's length is supplied by the device, and nothing constrains it
+ * before the walks below step the cursor by it.  Below the two-byte
+ * descriptor minimum the cursor does not move at all and the walk spins on
+ * data the device chose; longer than the extra data still unparsed and the
+ * cursor would step outside that buffer.
+ */
+static bool uvc_desc_walkable(const unsigned char *buffer, int buflen)
+{
+	return buffer[0] >= 2 && buffer[0] <= buflen;
+}
+
 static int uvc_parse_format(struct uvc_device *dev,
 	struct uvc_streaming *streaming, struct uvc_format *format,
 	struct uvc_frame *frames, u32 **intervals, const unsigned char *buffer,
@@ -486,8 +498,8 @@ static int uvc_parse_format(struct uvc_device *dev,
 	 * based formats have frame descriptors.
 	 */
 	if (ftype) {
-		while (buflen > 2 && buffer[1] == USB_DT_CS_INTERFACE &&
-		       buffer[2] == ftype) {
+		while (buflen > 2 && uvc_desc_walkable(buffer, buflen) &&
+		       buffer[1] == USB_DT_CS_INTERFACE && buffer[2] == ftype) {
 			frame = &frames[format->nframes];
 			ret = uvc_parse_frame(dev, streaming, format, frame,
 					      intervals, ftype, width_multiplier,
@@ -591,7 +603,8 @@ static int uvc_parse_streaming(struct uvc_device *dev,
 	}
 
 	/* Skip the standard interface descriptors. */
-	while (buflen > 2 && buffer[1] != USB_DT_CS_INTERFACE) {
+	while (buflen > 2 && uvc_desc_walkable(buffer, buflen) &&
+	       buffer[1] != USB_DT_CS_INTERFACE) {
 		buflen -= buffer[0];
 		buffer += buffer[0];
 	}
@@ -658,7 +671,8 @@ static int uvc_parse_streaming(struct uvc_device *dev,
 	_buflen = buflen;
 
 	/* Count the format and frame descriptors. */
-	while (_buflen > 2 && _buffer[1] == USB_DT_CS_INTERFACE) {
+	while (_buflen > 2 && uvc_desc_walkable(_buffer, _buflen) &&
+	       _buffer[1] == USB_DT_CS_INTERFACE) {
 		switch (_buffer[2]) {
 		case UVC_VS_FORMAT_UNCOMPRESSED:
 		case UVC_VS_FORMAT_MJPEG:
@@ -734,7 +748,8 @@ static int uvc_parse_streaming(struct uvc_device *dev,
 	streaming->nformats = 0;
 
 	/* Parse the format descriptors. */
-	while (buflen > 2 && buffer[1] == USB_DT_CS_INTERFACE) {
+	while (buflen > 2 && uvc_desc_walkable(buffer, buflen) &&
+	       buffer[1] == USB_DT_CS_INTERFACE) {
 		switch (buffer[2]) {
 		case UVC_VS_FORMAT_UNCOMPRESSED:
 		case UVC_VS_FORMAT_MJPEG:
