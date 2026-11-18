@@ -1300,6 +1300,13 @@ static const struct of_device_id aspeed_gpio_of_table[] = {
 };
 MODULE_DEVICE_TABLE(of, aspeed_gpio_of_table);
 
+static void aspeed_gpio_free_copro_bankmap(void *data)
+{
+	struct aspeed_gpio *gpio = data;
+
+	kfree(gpio->cf_copro_bankmap);
+}
+
 static int aspeed_gpio_probe(struct platform_device *pdev)
 {
 	struct gpio_irq_chip *girq;
@@ -1363,6 +1370,10 @@ static int aspeed_gpio_probe(struct platform_device *pdev)
 			gpio->dcache[i] =
 				gpio->config->llops->reg_bank_get(gpio, (i << 5), reg_rdata);
 	}
+
+	rc = devm_add_action_or_reset(&pdev->dev, aspeed_gpio_free_copro_bankmap, gpio);
+	if (rc)
+		return rc;
 
 	if (gpio->config->llops->privilege_init)
 		gpio->config->llops->privilege_init(gpio);
