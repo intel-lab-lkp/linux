@@ -16,6 +16,20 @@ struct scatterlist;
 typedef void (*mei_cldev_cb_t)(struct mei_cl_device *cldev);
 
 /**
+ * enum mei_cb_state - lifecycle state of an mei client callback
+ * @MEI_CB_IDLE: no callback registered
+ * @MEI_CB_REGISTERING: a registration is in progress
+ * @MEI_CB_ACTIVE: the callback is published
+ * @MEI_CB_STOPPING: the callback is being drained
+ */
+enum mei_cb_state {
+	MEI_CB_IDLE,
+	MEI_CB_REGISTERING,
+	MEI_CB_ACTIVE,
+	MEI_CB_STOPPING,
+};
+
+/**
  * struct mei_cl_device - MEI device handle
  * An mei_cl_device pointer is returned from mei_add_device()
  * and links MEI bus clients to their actual ME host client pointer.
@@ -31,12 +45,18 @@ typedef void (*mei_cldev_cb_t)(struct mei_cl_device *cldev);
  * @rx_work: async work to execute Rx event callback
  * @rx_cb: Drivers register this callback to get asynchronous ME
  *	Rx buffer pending notifications.
+ * @rx_state: lifecycle state of @rx_cb
  * @notif_work: async work to execute FW notify event callback
  * @notif_cb: Drivers register this callback to get asynchronous ME
  *	FW notification pending notifications.
+ * @notif_state: lifecycle state of @notif_cb
+ * @cb_lock: serialises the lifecycle of both callbacks
+ * @conn_lock: serialises enable/disable and the binding state
  *
  * @do_match: whether the device can be matched with a driver
  * @is_added: device is already scanned
+ * @disabling: the device is disabled until the next successful enable
+ * @unbinding: the driver is being unbound from the device
  * @priv_data: client private data
  */
 struct mei_cl_device {
@@ -50,11 +70,19 @@ struct mei_cl_device {
 
 	struct work_struct rx_work;
 	mei_cldev_cb_t rx_cb;
+	enum mei_cb_state rx_state;
 	struct work_struct notif_work;
 	mei_cldev_cb_t notif_cb;
+	enum mei_cb_state notif_state;
+	/* serialises the lifecycle of both callbacks */
+	struct mutex cb_lock;
+	/* Serialises enable/disable and binding-state transitions. */
+	struct mutex conn_lock;
 
 	unsigned int do_match:1;
 	unsigned int is_added:1;
+	unsigned int disabling:1;
+	unsigned int unbinding:1;
 
 	void *priv_data;
 };

@@ -426,13 +426,18 @@ static void mei_cl_bus_rx_work(struct work_struct *work)
 {
 	struct mei_cl_device *cldev;
 	struct mei_device *bus;
+	mei_cldev_cb_t rx_cb;
 
 	cldev = container_of(work, struct mei_cl_device, rx_work);
 
 	bus = cldev->bus;
 
-	if (cldev->rx_cb)
-		cldev->rx_cb(cldev);
+	mutex_lock(&bus->device_lock);
+	rx_cb = cldev->rx_cb;
+	mutex_unlock(&bus->device_lock);
+
+	if (rx_cb)
+		rx_cb(cldev);
 
 	mutex_lock(&bus->device_lock);
 	if (mei_cl_is_connected(cldev->cl))
@@ -448,11 +453,19 @@ static void mei_cl_bus_rx_work(struct work_struct *work)
 static void mei_cl_bus_notif_work(struct work_struct *work)
 {
 	struct mei_cl_device *cldev;
+	struct mei_device *bus;
+	mei_cldev_cb_t notif_cb;
 
 	cldev = container_of(work, struct mei_cl_device, notif_work);
 
-	if (cldev->notif_cb)
-		cldev->notif_cb(cldev);
+	bus = cldev->bus;
+
+	mutex_lock(&bus->device_lock);
+	notif_cb = cldev->notif_cb;
+	mutex_unlock(&bus->device_lock);
+
+	if (notif_cb)
+		notif_cb(cldev);
 }
 
 /**
@@ -517,24 +530,63 @@ int mei_cldev_register_rx_cb(struct mei_cl_device *cldev, mei_cldev_cb_t rx_cb)
 
 	if (!rx_cb)
 		return -EINVAL;
-	if (cldev->rx_cb)
-		return -EALREADY;
 
-	cldev->rx_cb = rx_cb;
-	INIT_WORK(&cldev->rx_work, mei_cl_bus_rx_work);
+	/*
+	 * cb_lock serialises every transition of rx_state, so a
+	 * registration that fails unwinds only the callback it published
+	 * itself and never one that a later registration installed.
+	 */
+	mutex_lock(&cldev->cb_lock);
 
 	mutex_lock(&bus->device_lock);
+	if (cldev->disabling || cldev->unbinding) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return -ENODEV;
+	}
+	if (cldev->rx_state != MEI_CB_IDLE) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return -EALREADY;
+	}
+
+	/*
+	 * The callback pointer and the work item are published under
+	 * device_lock, which every producer of the work takes, so an event
+	 * cannot observe a callback that is not backed by an initialized
+	 * work item.
+	 */
+	cldev->rx_state = MEI_CB_REGISTERING;
+	INIT_WORK(&cldev->rx_work, mei_cl_bus_rx_work);
+	cldev->rx_cb = rx_cb;
 	if (mei_cl_is_connected(cldev->cl))
 		ret = mei_cl_read_start(cldev->cl, mei_cl_mtu(cldev->cl), NULL);
 	else
 		ret = -ENODEV;
+
+	if (ret && ret != -EBUSY)
+		cldev->rx_state = MEI_CB_STOPPING;
+	else
+		cldev->rx_state = MEI_CB_ACTIVE;
 	mutex_unlock(&bus->device_lock);
+
 	if (ret && ret != -EBUSY) {
-		cancel_work_sync(&cldev->rx_work);
+		/*
+		 * cb_lock is held and rx_state is STOPPING, so neither a
+		 * stop nor a new registration can run here: the drain
+		 * below cannot disable or clear a newer callback.
+		 */
+		disable_work_sync(&cldev->rx_work);
+
+		mutex_lock(&bus->device_lock);
 		cldev->rx_cb = NULL;
+		cldev->rx_state = MEI_CB_IDLE;
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
 		return ret;
 	}
 
+	mutex_unlock(&cldev->cb_lock);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mei_cldev_register_rx_cb);
@@ -558,21 +610,47 @@ int mei_cldev_register_notif_cb(struct mei_cl_device *cldev,
 	if (!notif_cb)
 		return -EINVAL;
 
-	if (cldev->notif_cb)
-		return -EALREADY;
-
-	cldev->notif_cb = notif_cb;
-	INIT_WORK(&cldev->notif_work, mei_cl_bus_notif_work);
+	/* See mei_cldev_register_rx_cb() for the locking rules. */
+	mutex_lock(&cldev->cb_lock);
 
 	mutex_lock(&bus->device_lock);
+	if (cldev->disabling || cldev->unbinding) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return -ENODEV;
+	}
+	if (cldev->notif_state != MEI_CB_IDLE) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return -EALREADY;
+	}
+
+	cldev->notif_state = MEI_CB_REGISTERING;
+	INIT_WORK(&cldev->notif_work, mei_cl_bus_notif_work);
+	cldev->notif_cb = notif_cb;
 	ret = mei_cl_notify_request(cldev->cl, NULL, 1);
+	if (ret)
+		cldev->notif_state = MEI_CB_STOPPING;
+	else
+		cldev->notif_state = MEI_CB_ACTIVE;
 	mutex_unlock(&bus->device_lock);
+
 	if (ret) {
-		cancel_work_sync(&cldev->notif_work);
+		/*
+		 * See mei_cldev_register_rx_cb(): cb_lock keeps the unwind
+		 * private to this registration.
+		 */
+		disable_work_sync(&cldev->notif_work);
+
+		mutex_lock(&bus->device_lock);
 		cldev->notif_cb = NULL;
+		cldev->notif_state = MEI_CB_IDLE;
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
 		return ret;
 	}
 
+	mutex_unlock(&cldev->cb_lock);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mei_cldev_register_notif_cb);
@@ -815,7 +893,14 @@ int mei_cldev_enable(struct mei_cl_device *cldev)
 
 	cl = cldev->cl;
 
+	mutex_lock(&cldev->conn_lock);
+
 	mutex_lock(&bus->device_lock);
+	if (cldev->unbinding) {
+		ret = -ENODEV;
+		goto notlinked;
+	}
+
 	if (cl->state == MEI_FILE_UNINITIALIZED) {
 		ret = mei_cl_link(cl);
 		if (ret)
@@ -849,11 +934,78 @@ out:
 	if (ret)
 		mei_cl_unlink(cl);
 notlinked:
+	/* Reopen registrations only once the device is connected again. */
+	if (!ret)
+		cldev->disabling = false;
 	mutex_unlock(&bus->device_lock);
 
+	mutex_unlock(&cldev->conn_lock);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mei_cldev_enable);
+
+/*
+ * Stop one callback for good.  cb_lock serialises registration and
+ * stopping, so a second stop waits for the first one to finish.
+ *
+ * The lock order is cb_lock -> bus->device_lock.  device_lock is dropped
+ * before disable_work_sync(), because the work handler and its producers
+ * may acquire device_lock; neither takes cb_lock.
+ */
+static void mei_cldev_stop_rx(struct mei_cl_device *cldev)
+{
+	struct mei_device *bus = cldev->bus;
+
+	mutex_lock(&cldev->cb_lock);
+
+	mutex_lock(&bus->device_lock);
+	if (cldev->rx_state == MEI_CB_IDLE) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return;
+	}
+	cldev->rx_state = MEI_CB_STOPPING;
+	mutex_unlock(&bus->device_lock);
+
+	/*
+	 * The producers take device_lock, so the drain must happen without
+	 * it or they would wait for us while we wait for the work.
+	 */
+	disable_work_sync(&cldev->rx_work);
+
+	mutex_lock(&bus->device_lock);
+	cldev->rx_cb = NULL;
+	cldev->rx_state = MEI_CB_IDLE;
+	mutex_unlock(&bus->device_lock);
+
+	mutex_unlock(&cldev->cb_lock);
+}
+
+/* See mei_cldev_stop_rx(). */
+static void mei_cldev_stop_notif(struct mei_cl_device *cldev)
+{
+	struct mei_device *bus = cldev->bus;
+
+	mutex_lock(&cldev->cb_lock);
+
+	mutex_lock(&bus->device_lock);
+	if (cldev->notif_state == MEI_CB_IDLE) {
+		mutex_unlock(&bus->device_lock);
+		mutex_unlock(&cldev->cb_lock);
+		return;
+	}
+	cldev->notif_state = MEI_CB_STOPPING;
+	mutex_unlock(&bus->device_lock);
+
+	disable_work_sync(&cldev->notif_work);
+
+	mutex_lock(&bus->device_lock);
+	cldev->notif_cb = NULL;
+	cldev->notif_state = MEI_CB_IDLE;
+	mutex_unlock(&bus->device_lock);
+
+	mutex_unlock(&cldev->cb_lock);
+}
 
 /**
  * mei_cldev_unregister_callbacks - internal wrapper for unregistering
@@ -863,15 +1015,8 @@ EXPORT_SYMBOL_GPL(mei_cldev_enable);
  */
 static void mei_cldev_unregister_callbacks(struct mei_cl_device *cldev)
 {
-	if (cldev->rx_cb) {
-		cancel_work_sync(&cldev->rx_work);
-		cldev->rx_cb = NULL;
-	}
-
-	if (cldev->notif_cb) {
-		cancel_work_sync(&cldev->notif_work);
-		cldev->notif_cb = NULL;
-	}
+	mei_cldev_stop_rx(cldev);
+	mei_cldev_stop_notif(cldev);
 }
 
 /**
@@ -894,6 +1039,24 @@ int mei_cldev_disable(struct mei_cl_device *cldev)
 	cl = cldev->cl;
 
 	bus = cldev->bus;
+
+	/*
+	 * Serialise the connection lifecycle: enable(), disable() and the
+	 * removal all change the same state and only one of them may run
+	 * at a time, so the gate below is stable for the rest of this
+	 * function.
+	 */
+	mutex_lock(&cldev->conn_lock);
+
+	/*
+	 * Refuse new registrations for the whole disconnect: the callbacks
+	 * are stopped below, and one published after that would survive
+	 * the disconnect.  The gate stays set until a later
+	 * mei_cldev_enable() connects again.
+	 */
+	mutex_lock(&bus->device_lock);
+	cldev->disabling = true;
+	mutex_unlock(&bus->device_lock);
 
 	mei_cldev_unregister_callbacks(cldev);
 
@@ -919,6 +1082,8 @@ out:
 	}
 
 	mutex_unlock(&bus->device_lock);
+
+	mutex_unlock(&cldev->conn_lock);
 	return err;
 }
 EXPORT_SYMBOL_GPL(mei_cldev_disable);
@@ -1147,8 +1312,33 @@ static int mei_cl_device_probe(struct device *dev)
 		return -ENODEV;
 	}
 
+	/*
+	 * A driver is being bound again: reopen the gate that the previous
+	 * unbind closed.  Only the connection gate is left alone; a new
+	 * driver has to connect the device again with mei_cldev_enable()
+	 * before it may register callbacks.
+	 */
+	mutex_lock(&cldev->conn_lock);
+	mutex_lock(&cldev->bus->device_lock);
+	cldev->unbinding = false;
+	mutex_unlock(&cldev->bus->device_lock);
+	mutex_unlock(&cldev->conn_lock);
+
 	ret = cldrv->probe(cldev, id);
 	if (ret) {
+		/*
+		 * A failed probe must not leave an open gate or a callback
+		 * behind: close both again and drain what the probe
+		 * registered before handing the device over.
+		 */
+		mutex_lock(&cldev->conn_lock);
+		mutex_lock(&cldev->bus->device_lock);
+		cldev->unbinding = true;
+		cldev->disabling = true;
+		mutex_unlock(&cldev->bus->device_lock);
+		mutex_unlock(&cldev->conn_lock);
+
+		mei_cldev_unregister_callbacks(cldev);
 		mei_cl_bus_module_put(cldev);
 		return ret;
 	}
@@ -1168,6 +1358,21 @@ static void mei_cl_device_remove(struct device *dev)
 {
 	struct mei_cl_device *cldev = to_mei_cl_device(dev);
 	struct mei_cl_driver *cldrv = to_mei_cl_driver(dev->driver);
+
+	/*
+	 * Close the registration gate before the driver is asked to remove
+	 * the device: a registration that races with the unbind must fail
+	 * instead of installing a callback that nobody would stop.  The
+	 * flags are published and both locks dropped before the driver
+	 * callback runs, because it may still use the callbacks it
+	 * registered and may call mei_cldev_disable() itself.
+	 */
+	mutex_lock(&cldev->conn_lock);
+	mutex_lock(&cldev->bus->device_lock);
+	cldev->unbinding = true;
+	cldev->disabling = true;
+	mutex_unlock(&cldev->bus->device_lock);
+	mutex_unlock(&cldev->conn_lock);
 
 	if (cldrv->remove)
 		cldrv->remove(cldev);
@@ -1397,6 +1602,8 @@ static struct mei_cl_device *mei_cl_bus_dev_alloc(struct mei_device *bus,
 	cldev->cl         = cl;
 	mei_cl_bus_set_name(cldev);
 	cldev->is_added   = 0;
+	mutex_init(&cldev->cb_lock);
+	mutex_init(&cldev->conn_lock);
 	INIT_LIST_HEAD(&cldev->bus_list);
 	device_enable_async_suspend(&cldev->dev);
 
