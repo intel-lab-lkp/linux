@@ -536,7 +536,7 @@ int iscsit_handle_data_ack(
 {
 	struct iscsit_cmd *cmd = NULL;
 
-	cmd = iscsit_find_cmd_from_ttt(conn, targ_xfer_tag);
+	cmd = iscsit_find_cmd_from_ttt(conn, targ_xfer_tag, ISCSI_OP_SCSI_CMD);
 	if (!cmd) {
 		pr_err("Data ACK SNACK for TTT: 0x%08x is"
 			" invalid.\n", targ_xfer_tag);

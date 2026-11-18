@@ -383,13 +383,15 @@ EXPORT_SYMBOL(iscsit_find_cmd_from_itt_or_dump);
 
 struct iscsit_cmd *iscsit_find_cmd_from_ttt(
 	struct iscsit_conn *conn,
-	u32 targ_xfer_tag)
+	u32 targ_xfer_tag,
+	u8 iscsi_opcode)
 {
 	struct iscsit_cmd *cmd = NULL;
 
 	spin_lock_bh(&conn->cmd_lock);
 	list_for_each_entry(cmd, &conn->conn_cmd_list, i_conn_node) {
-		if (cmd->targ_xfer_tag == targ_xfer_tag) {
+		if (cmd->iscsi_opcode == iscsi_opcode &&
+		    cmd->targ_xfer_tag == targ_xfer_tag) {
 			spin_unlock_bh(&conn->cmd_lock);
 			return cmd;
 		}
