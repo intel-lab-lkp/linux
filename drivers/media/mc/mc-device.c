@@ -20,6 +20,7 @@
 #include <linux/pci.h>
 #include <linux/usb.h>
 #include <linux/version.h>
+#include <linux/workqueue.h>
 
 #include <media/media-device.h>
 #include <media/media-devnode.h>
@@ -700,6 +701,9 @@ static void __media_device_unregister_entity(struct media_entity *entity)
 
 	ida_free(&mdev->entity_internal_idx, entity->internal_idx);
 
+	if (!list_empty(&entity->detect_list))
+		list_del_init(&entity->detect_list);
+
 	/* Remove all interface links pointing to this entity */
 	list_for_each_entry(intf, &mdev->interfaces, graph_obj.list) {
 		list_for_each_entry_safe(link, tmp, &intf->links, list) {
@@ -738,6 +742,7 @@ int __must_check media_device_register_entity(struct media_device *mdev,
 	WARN_ON(entity->graph_obj.mdev != NULL);
 	entity->graph_obj.mdev = mdev;
 	INIT_LIST_HEAD(&entity->links);
+	INIT_LIST_HEAD(&entity->detect_list);
 	entity->num_links = 0;
 	entity->num_backlinks = 0;
 
@@ -820,6 +825,76 @@ static int media_device_requests(struct seq_file *file, void *priv)
 }
 #endif
 
+#define MEDIA_DETECT_POLL_INTERVAL_MS	10000
+
+static void media_detect_work_fn(struct work_struct *work)
+{
+	struct media_device *mdev = container_of(to_delayed_work(work),
+						 struct media_device,
+						 detect_work);
+	struct media_entity *entity;
+	int ret;
+
+	if (!mutex_trylock(&mdev->graph_mutex)) {
+		schedule_delayed_work(&mdev->detect_work,
+				      msecs_to_jiffies(MEDIA_DETECT_POLL_INTERVAL_MS));
+		return;
+	}
+
+	list_for_each_entry(entity, &mdev->detect_entities, detect_list) {
+		ret = media_entity_call(entity, detect);
+		if (ret >= 0)
+			__media_entity_set_status(entity, ret);
+	}
+
+	if (!list_empty(&mdev->detect_entities))
+		schedule_delayed_work(&mdev->detect_work,
+				      msecs_to_jiffies(MEDIA_DETECT_POLL_INTERVAL_MS));
+
+	mutex_unlock(&mdev->graph_mutex);
+}
+
+void media_detect_poll_enable(struct media_entity *entity)
+{
+	struct media_device *mdev = entity->graph_obj.mdev;
+
+	if (!media_fault_tolerance_enabled())
+		return;
+
+	mutex_lock(&mdev->graph_mutex);
+
+	if (!list_empty(&entity->detect_list))
+		goto out;
+
+	list_add_tail(&entity->detect_list, &mdev->detect_entities);
+	schedule_delayed_work(&mdev->detect_work,
+			      msecs_to_jiffies(MEDIA_DETECT_POLL_INTERVAL_MS));
+out:
+	mutex_unlock(&mdev->graph_mutex);
+}
+EXPORT_SYMBOL_GPL(media_detect_poll_enable);
+
+void media_detect_poll_disable(struct media_entity *entity)
+{
+	struct media_device *mdev = entity->graph_obj.mdev;
+
+	if (!media_fault_tolerance_enabled())
+		return;
+
+	mutex_lock(&mdev->graph_mutex);
+
+	if (list_empty(&entity->detect_list))
+		goto out;
+
+	list_del_init(&entity->detect_list);
+
+	if (list_empty(&mdev->detect_entities))
+		cancel_delayed_work(&mdev->detect_work);
+out:
+	mutex_unlock(&mdev->graph_mutex);
+}
+EXPORT_SYMBOL_GPL(media_detect_poll_disable);
+
 void media_device_init(struct media_device *mdev)
 {
 	INIT_LIST_HEAD(&mdev->entities);
@@ -828,6 +903,8 @@ void media_device_init(struct media_device *mdev)
 	INIT_LIST_HEAD(&mdev->links);
 	INIT_LIST_HEAD(&mdev->entity_notify);
 	INIT_LIST_HEAD(&mdev->fh_list);
+	INIT_LIST_HEAD(&mdev->detect_entities);
+	INIT_DELAYED_WORK(&mdev->detect_work, media_detect_work_fn);
 
 	mutex_init(&mdev->req_queue_mutex);
 	mutex_init(&mdev->graph_mutex);
@@ -849,6 +926,7 @@ EXPORT_SYMBOL_GPL(media_device_init);
 
 void media_device_cleanup(struct media_device *mdev)
 {
+	cancel_delayed_work_sync(&mdev->detect_work);
 	ida_destroy(&mdev->entity_internal_idx);
 	mdev->entity_internal_idx_max = 0;
 	media_graph_walk_cleanup(&mdev->pm_count_walk);
@@ -944,6 +1022,8 @@ void media_device_unregister(struct media_device *mdev)
 
 	if (mdev == NULL)
 		return;
+
+	cancel_delayed_work_sync(&mdev->detect_work);
 
 	mutex_lock(&mdev->graph_mutex);
 

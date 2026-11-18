@@ -343,6 +343,9 @@ enum media_entity_type {
  *		re-used if entities are unregistered or registered again.
  * @pads:	Pads array with the size defined by @num_pads.
  * @links:	List of data links.
+ * @detect_list: Entry in &media_device.detect_entities for poll-based
+ *		detection. Managed by media_detect_poll_enable() /
+ *		media_detect_poll_disable().
  * @ops:	Entity operations.
  * @use_count:	Use count for the entity.
  * @info:	Union with devnode information.  Kept just for backward
@@ -372,6 +375,7 @@ struct media_entity {
 
 	struct media_pad *pads;
 	struct list_head links;
+	struct list_head detect_list;
 
 	const struct media_entity_operations *ops;
 
@@ -1066,6 +1070,34 @@ void media_entity_set_status(struct media_entity *entity, u32 status);
  * failure.
  */
 int media_entity_detect_or_fail(struct media_entity *entity);
+
+/**
+ * media_detect_poll_enable - Enable periodic .detect() polling for an entity
+ * @entity: The entity to poll
+ *
+ * Add @entity to the media device's detect poll list and schedule the
+ * detect worker if not already running. The worker periodically calls
+ * the entity's &media_entity_operations.detect() operation and updates
+ * the entity status on change.
+ *
+ * Intended to be called from the driver's enable_streams() callback,
+ * so that detection polling only runs while the entity is powered and
+ * streaming.
+ *
+ * The entity must implement the .detect() operation.
+ */
+void media_detect_poll_enable(struct media_entity *entity);
+
+/**
+ * media_detect_poll_disable - Disable periodic .detect() polling for an entity
+ * @entity: The entity to stop polling
+ *
+ * Remove @entity from the media device's detect poll list. If no more
+ * entities are being polled, the detect worker is cancelled.
+ *
+ * Intended to be called from the driver's disable_streams() callback.
+ */
+void media_detect_poll_disable(struct media_entity *entity);
 
 /**
  * media_entity_pipeline - Get the media pipeline an entity is part of

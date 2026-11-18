@@ -16,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 
 #include <media/media-devnode.h>
 #include <media/media-entity.h>
@@ -199,6 +200,9 @@ struct media_device {
 
 	struct list_head fh_list;
 	spinlock_t fh_list_lock;
+
+	struct list_head detect_entities;
+	struct delayed_work detect_work;
 };
 
 /* We don't need to include usb.h here */
