@@ -904,7 +904,6 @@ vm_bind_job_free(struct msm_vm_bind_job *job)
 	job_foreach_bo (obj, job)
 		drm_gem_object_put(obj);
 
-	msm_submitqueue_put(job->queue);
 	dma_fence_put(job->fence);
 
 	/* In error paths, we could have unexecuted ops: */
@@ -920,6 +919,12 @@ vm_bind_job_free(struct msm_vm_bind_job *job)
 	vm_bind_done_put(job->bind_done);
 
 	wake_up(&vm->prealloc_throttle.wait);
+
+	/*
+	 * The queue may hold the last reference to the context, and so to the
+	 * VM, so put it only once we are done with the VM.
+	 */
+	msm_submitqueue_put(job->queue);
 
 	kfree(job);
 }
