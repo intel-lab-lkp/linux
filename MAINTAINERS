@@ -1080,6 +1080,15 @@ L:	linux-sound@vger.kernel.org
 S:	Supported
 F:	sound/soc/amd/
 
+AMD AI ENGINE DRIVER
+M:	Gregory Williams <gregory.williams@amd.com>
+L:	dri-devel@lists.freedesktop.org
+S:	Maintained
+T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
+F:	Documentation/devicetree/bindings/soc/xilinx/xlnx,ai-engine.yaml
+F:	drivers/accel/amd-ai-engine/
+F:	include/linux/amd-ai-engine.h
+
 AMD AXI I3C MASTER DRIVER
 M:	Shubhrajyoti Datta <shubhrajyoti.datta@amd.com>
 M:	Shubham Patil <shubhamsanjay.patil@amd.com>

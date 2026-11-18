@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * AMD AI Engine partition implementation
+ *
+ * Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ */
+
+#include <linux/amd-ai-engine.h>
+#include <linux/device.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+
+#include "ai-engine-internal.h"
+
+/**
+ * aie_part_release() - release an AI engine partition instance
+ * @apart: AI engine partition device
+ */
+void aie_part_release(struct aie_partition *apart)
+{
+	struct aie_device *adev = apart->adev;
+
+	list_del(&apart->node);
+	aie_resource_put_region(&adev->cols_res,
+				apart->range.start.col -
+				adev->range.start.col,
+				apart->range.size.col);
+	device_unregister(&apart->dev);
+}
+
+static void aie_part_release_device(struct device *dev)
+{
+	(void)dev;
+}
+
+/**
+ * aie_part_create() - create AI engine partition instance
+ * @adev: AI engine device
+ * @start_col: start column of AI engine partition
+ * @num_col: number of columns of AI engine partition
+ *
+ * Return: created AI engine partition pointer for success, and PTR_ERR
+ *	   for failure.
+ */
+struct aie_partition *aie_part_create(struct aie_device *adev,
+				      u8 start_col, u8 num_col)
+{
+	struct aie_partition *apart;
+	struct device *dev;
+
+	apart = devm_kzalloc(adev->dev, sizeof(*apart), GFP_KERNEL);
+	if (!apart)
+		return ERR_PTR(-ENOMEM);
+
+	apart->adev = adev;
+	mutex_init(&apart->mlock);
+	apart->range.start.col = start_col;
+	apart->range.size.col = num_col;
+	apart->range.start.row = adev->range.start.row;
+	apart->range.size.row = adev->range.size.row;
+
+	/* create partition device */
+	dev = &apart->dev;
+	dev->parent = apart->adev->dev;
+	dev_set_name(dev, "aiepart_%u_%u", apart->range.start.col,
+		     apart->range.size.col);
+	dev_set_drvdata(dev, apart);
+	dev->release = aie_part_release_device;
+
+	if (device_register(&apart->dev)) {
+		dev_err(adev->dev, "failed to register partition device\n");
+		put_device(dev);
+		return ERR_PTR(-ENODEV);
+	}
+
+	return apart;
+}
