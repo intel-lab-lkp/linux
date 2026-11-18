@@ -49,6 +49,7 @@
 #define ITS_FLAGS_WORKAROUND_CAVIUM_23144	(1ULL << 2)
 #define ITS_FLAGS_FORCE_NON_SHAREABLE		(1ULL << 3)
 #define ITS_FLAGS_WORKAROUND_HISILICON_162100801	(1ULL << 4)
+#define ITS_FLAGS_HYP_OWNED			(1ULL << 5)
 
 #define RD_LOCAL_LPI_ENABLED                    BIT(0)
 #define RD_LOCAL_PENDTABLE_PREALLOCATED         BIT(1)
@@ -128,6 +129,9 @@ struct its_node {
 	u32			pre_its_base; /* for Socionext Synquacer */
 	int			vlpi_redist_offset;
 	struct its_pkvm_state	*pkvm;
+	u32			pkvm_max_devices;
+	/* Freed devices whose ITT the hypervisor keeps. Protected by dev_alloc_lock. */
+	struct list_head	pkvm_retired;
 };
 
 static DEFINE_PER_CPU(struct its_node *, local_4_1_its);
@@ -3344,6 +3348,18 @@ static struct its_device *its_find_device(struct its_node *its, u32 dev_id)
 	return its_dev;
 }
 
+static struct its_device *its_find_retired(struct its_node *its, u32 dev_id)
+{
+	struct its_device *its_dev;
+
+	list_for_each_entry(its_dev, &its->pkvm_retired, entry) {
+		if (its_dev->device_id == dev_id)
+			return its_dev;
+	}
+
+	return NULL;
+}
+
 static struct its_baser *its_get_baser(struct its_node *its, u32 type)
 {
 	int i;
@@ -3457,7 +3473,7 @@ static bool its_alloc_vpe_table(u32 vpe_id)
 static struct its_device *its_create_device(struct its_node *its, u32 dev_id,
 					    int nvecs, bool alloc_lpis)
 {
-	struct its_device *dev;
+	struct its_device *dev, *retired;
 	unsigned long *lpi_map = NULL;
 	unsigned long flags;
 	u16 *col_map = NULL;
@@ -3467,6 +3483,14 @@ static struct its_device *its_create_device(struct its_node *its, u32 dev_id,
 	int nr_ites;
 	int id_bits;
 	int sz;
+
+	retired = its_find_retired(its, dev_id);
+
+	/* The hypervisor rejects a MAPD past its device tracker's capacity. */
+	if ((its->flags & ITS_FLAGS_HYP_OWNED) && !retired &&
+	    list_count_nodes(&its->its_device_list) + list_count_nodes(&its->pkvm_retired) >=
+	    its->pkvm_max_devices)
+		return NULL;
 
 	if (!its_alloc_device_table(its, dev_id))
 		return NULL;
@@ -3488,7 +3512,15 @@ static struct its_device *its_create_device(struct its_node *its, u32 dev_id,
 	if (gic_is_protected_kvm())
 		sz = PAGE_ALIGN(sz);
 
-	itt = itt_alloc_pool(its->numa_node, sz);
+	/* The hypervisor zeroes and flushes a retired ITT when its device is mapped again. */
+	if (retired && retired->itt_sz >= sz) {
+		itt = retired->itt;
+		sz = retired->itt_sz;
+	} else {
+		itt = itt_alloc_pool(its->numa_node, sz);
+		if (itt)
+			gic_flush_dcache_to_poc(itt, sz);
+	}
 
 	dev = kzalloc_obj(*dev);
 
@@ -3504,13 +3536,18 @@ static struct its_device *its_create_device(struct its_node *its, u32 dev_id,
 
 	if (!dev || !itt || !col_map || (!lpi_map && alloc_lpis)) {
 		kfree(dev);
-		itt_free_pool(itt, sz);
+		if (!retired || itt != retired->itt)
+			itt_free_pool(itt, sz);
 		bitmap_free(lpi_map);
 		kfree(col_map);
 		return NULL;
 	}
 
-	gic_flush_dcache_to_poc(itt, sz);
+	/* An ITT too small to reuse stays with the hypervisor, so drop its record too. */
+	if (retired) {
+		list_del(&retired->entry);
+		kfree(retired);
+	}
 
 	dev->its = its;
 	dev->itt = itt;
@@ -3542,6 +3579,13 @@ static void its_free_device(struct its_device *its_dev)
 	list_del(&its_dev->entry);
 	raw_spin_unlock_irqrestore(&its_dev->its->lock, flags);
 	kfree(its_dev->event_map.col_map);
+
+	/* The hypervisor keeps the ITT, for the next mapping of this DeviceID. */
+	if (its_dev->its->flags & ITS_FLAGS_HYP_OWNED) {
+		list_add(&its_dev->entry, &its_dev->its->pkvm_retired);
+		return;
+	}
+
 	itt_free_pool(its_dev->itt, its_dev->itt_sz);
 	kfree(its_dev);
 }
@@ -5250,6 +5294,7 @@ static int __init its_compute_its_list_map(struct its_node *its)
  * each one before the ITS sees it.
  */
 struct its_pkvm_state {
+	u32			max_devices;
 	void			*priv;
 	void			*cmdq;
 	struct its_baser	*dev_baser;
@@ -5261,7 +5306,7 @@ struct its_pkvm_state {
 /* Held, with every ITS's dev_alloc_lock, from prepare to finish. */
 static DEFINE_MUTEX(its_pkvm_lock);
 
-/* Pages for the hypervisor's per-ITS state. */
+/* The hypervisor's per-ITS state, its device tracker included. */
 #define ITS_PKVM_PRIV_ORDER	3
 
 static int __init its_pkvm_alloc_copies(struct its_node *its,
@@ -5344,11 +5389,17 @@ static int __init its_pkvm_hand_over(struct its_node *its,
 				     its_pkvm_setup_fn setup)
 {
 	struct its_pkvm_state *st = its->pkvm;
+	int ret;
 
 	if (st->dev_l1)
 		memcpy(st->dev_l1, st->dev_baser->base, PAGE_ORDER_TO_SIZE(st->dev_baser->order));
 
-	return setup(its->phys_base, st->desc, st->desc_size);
+	ret = setup(its->phys_base, st->desc, st->desc_size);
+	if (ret < 0)
+		return ret;
+
+	st->max_devices = ret;
+	return 0;
 }
 
 static void __init its_pkvm_switch(struct its_node *its)
@@ -5357,6 +5408,8 @@ static void __init its_pkvm_switch(struct its_node *its)
 
 	its->cmd_write = (struct its_cmd_block *)st->cmdq + (its->cmd_write - its->cmd_base);
 	its->cmd_base = st->cmdq;
+	its->pkvm_max_devices = st->max_devices;
+	its->flags |= ITS_FLAGS_HYP_OWNED;
 	st->cmdq = NULL;
 	st->priv = NULL;
 
@@ -5747,6 +5800,7 @@ static struct its_node __init *its_node_init(struct resource *res,
 	mutex_init(&its->dev_alloc_lock);
 	INIT_LIST_HEAD(&its->entry);
 	INIT_LIST_HEAD(&its->its_device_list);
+	INIT_LIST_HEAD(&its->pkvm_retired);
 
 	its->typer = gic_read_typer(its_base + GITS_TYPER);
 	its->base = its_base;
