@@ -34,7 +34,12 @@ properties:
     maxItems: 1
 
   clocks:
-    maxItems: 1
+    minItems: 1
+    maxItems: 3
+
+  clock-names:
+    minItems: 1
+    maxItems: 3
 
   "#clock-cells":
     const: 0
@@ -62,6 +67,8 @@ allOf:
             enum:
               - st,stm32mp157-syscfg
               - st,stm32f4-gcan
+              - st,stm32mp23-syscfg
+              - st,stm32mp25-syscfg
     then:
       required:
         - clocks
@@ -76,10 +83,26 @@ allOf:
               - st,stm32mp23-syscfg
               - st,stm32mp25-syscfg
     then:
+      properties:
+        clocks:
+          minItems: 1
+          items:
+            - description: LTDC kernel clock
+            - description: LVDS PHY pixel clock
+            - description: DSI PHY byte lane clock
+
+        clock-names:
+          minItems: 1
+          items:
+            - const: ltdc
+            - const: lvds
+            - const: dsi
+
       required:
         - "#address-cells"
         - "#clock-cells"
         - "#size-cells"
+        - clock-names
         - phy@2400
         - phy@2800
     else:
@@ -87,6 +110,9 @@ allOf:
         '#address-cells': false
         '#clock-cells': false
         '#size-cells': false
+        clocks:
+          maxItems: 1
+        clock-names: false
         phy@2400: false
         phy@2800: false
 
