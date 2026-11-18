@@ -1879,7 +1879,7 @@ struct dvb_frontend *cxd2880_attach(struct dvb_frontend *fe,
 	int ret;
 	enum cxd2880_tnrdmd_chip_id chipid =
 					CXD2880_TNRDMD_CHIP_ID_UNKNOWN;
-	static struct cxd2880_priv *priv;
+	struct cxd2880_priv *priv;
 	u8 data = 0;
 
 	if (!fe) {
