@@ -1783,6 +1783,9 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 		if (vma_is_hugetlb(tmp))
 			hugetlb_dup_vma_private(tmp);
 
+		if (vma_open(tmp))
+			goto fail_nomem_open;
+
 		/*
 		 * Link the vma into the MT. After using __mt_dup(), memory
 		 * allocation is not necessary here, so it cannot fail.
@@ -1790,9 +1793,6 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 		vma_iter_bulk_store(&vmi, tmp);
 
 		mm->map_count++;
-
-		if (tmp->vm_ops && tmp->vm_ops->open)
-			tmp->vm_ops->open(tmp);
 
 		file = tmp->vm_file;
 		if (file) {
@@ -1883,6 +1883,8 @@ out:
 		dup_userfaultfd_fail(&uf);
 	return retval;
 
+fail_nomem_open:
+	unlink_anon_vmas(tmp);
 fail_nomem_anon_vma_fork:
 	mpol_put(vma_policy(tmp));
 fail_nomem_policy:
