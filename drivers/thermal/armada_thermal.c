@@ -68,6 +68,8 @@ struct armada_thermal_priv {
 	struct thermal_zone_device *overheat_sensor;
 	int interrupt_source;
 	int current_channel;
+	int irq;
+	bool shutdown;
 	long current_threshold;
 	long current_hysteresis;
 };
@@ -297,8 +299,7 @@ static void armada_enable_overheat_interrupt(struct armada_thermal_priv *priv)
 	regmap_write(priv->syscon, data->syscon_control1_off, reg);
 }
 
-static void __maybe_unused
-armada_disable_overheat_interrupt(struct armada_thermal_priv *priv)
+static void armada_disable_overheat_interrupt(struct armada_thermal_priv *priv)
 {
 	struct armada_thermal_data *data = priv->data;
 	u32 reg;
@@ -517,14 +518,22 @@ static irqreturn_t armada_overheat_isr(int irq, void *blob)
 static irqreturn_t armada_overheat_isr_thread(int irq, void *blob)
 {
 	struct armada_thermal_priv *priv = blob;
+	struct thermal_zone_device *zone;
 	int low_threshold = priv->current_threshold - priv->current_hysteresis;
 	int temperature;
 	u32 dummy;
 	int ret;
 
+	/*
+	 * The interrupt is requested before the thermal zones are
+	 * registered, so overheat_sensor can still be NULL here.
+	 */
+	zone = READ_ONCE(priv->overheat_sensor);
+	if (READ_ONCE(priv->shutdown) || !zone)
+		goto enable_irq;
+
 	/* Notify the core in thread context */
-	thermal_zone_device_update(priv->overheat_sensor,
-				   THERMAL_EVENT_UNSPECIFIED);
+	thermal_zone_device_update(zone, THERMAL_EVENT_UNSPECIFIED);
 
 	/*
 	 * The overheat interrupt must be cleared by reading the DFX interrupt
@@ -538,13 +547,15 @@ static irqreturn_t armada_overheat_isr_thread(int irq, void *blob)
 		mutex_unlock(&priv->update_lock);
 		if (ret)
 			goto enable_irq;
-	} while (temperature >= low_threshold);
+	} while (temperature >= low_threshold && !READ_ONCE(priv->shutdown));
+
+	if (READ_ONCE(priv->shutdown))
+		goto enable_irq;
 
 	regmap_read(priv->syscon, priv->data->dfx_irq_cause_off, &dummy);
 
 	/* Notify the thermal core that the temperature is acceptable again */
-	thermal_zone_device_update(priv->overheat_sensor,
-				   THERMAL_EVENT_UNSPECIFIED);
+	thermal_zone_device_update(zone, THERMAL_EVENT_UNSPECIFIED);
 
 enable_irq:
 	enable_irq(irq);
@@ -807,6 +818,29 @@ static int armada_configure_overheat_int(struct armada_thermal_priv *priv,
 	return 0;
 }
 
+/*
+ * Stop the overheat interrupt for good.  Both ->remove() and the probe
+ * rollback after the interrupt was requested go through here, so that a
+ * failed probe cannot leave a handler behind either.
+ */
+static void armada_thermal_quiesce_irq(struct armada_thermal_priv *priv)
+{
+	if (priv->irq <= 0)
+		return;
+
+	/*
+	 * devres unregisters the thermal zones before it frees the
+	 * interrupt, because the zones were registered after it.  Stop the
+	 * handler here so that it cannot touch a zone that is already gone.
+	 * Tell the poll loop to give up as well, or free_irq() waits for the
+	 * sensor to cool down before the removal can finish.
+	 */
+	WRITE_ONCE(priv->shutdown, true);
+	armada_disable_overheat_interrupt(priv);
+	devm_free_irq(priv->dev, priv->irq, priv);
+	priv->irq = 0;
+}
+
 static int armada_thermal_probe(struct platform_device *pdev)
 {
 	struct thermal_zone_device *tz;
@@ -903,6 +937,8 @@ static int armada_thermal_probe(struct platform_device *pdev)
 						0, NULL, priv);
 		if (ret)
 			return ret;
+
+		priv->irq = irq;
 	}
 
 	/*
@@ -912,8 +948,10 @@ static int armada_thermal_probe(struct platform_device *pdev)
 	for (sensor_id = 0; sensor_id <= priv->data->cpu_nr; sensor_id++) {
 		sensor = devm_kzalloc_obj(&pdev->dev,
 					  struct armada_thermal_sensor);
-		if (!sensor)
-			return -ENOMEM;
+		if (!sensor) {
+			ret = -ENOMEM;
+			goto err_irq;
+		}
 
 		/* Register the sensor */
 		sensor->priv = priv;
@@ -942,14 +980,22 @@ static int armada_thermal_probe(struct platform_device *pdev)
 		dev_warn(&pdev->dev, "Overheat interrupt not available\n");
 
 	return 0;
+
+err_irq:
+	armada_thermal_quiesce_irq(priv);
+	return ret;
 }
 
 static void armada_thermal_exit(struct platform_device *pdev)
 {
 	struct armada_drvdata *drvdata = platform_get_drvdata(pdev);
 
-	if (drvdata->type == LEGACY)
+	if (drvdata->type == LEGACY) {
 		thermal_zone_device_unregister(drvdata->data.tz);
+		return;
+	}
+
+	armada_thermal_quiesce_irq(drvdata->data.priv);
 }
 
 static struct platform_driver armada_thermal_driver = {
