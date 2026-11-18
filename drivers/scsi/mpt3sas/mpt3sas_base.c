@@ -3362,6 +3362,7 @@ mpt3sas_base_disable_msix(struct MPT3SAS_ADAPTER *ioc)
 	pci_free_irq_vectors(ioc->pdev);
 	ioc->msix_enable = 0;
 	kfree(ioc->io_uring_poll_queues);
+	ioc->io_uring_poll_queues = NULL;
 }
 
 /**
@@ -3541,6 +3542,8 @@ _base_enable_msix(struct MPT3SAS_ADAPTER *ioc)
 
 /* failback to io_apic interrupt routing */
  try_ioapic:
+	kfree(ioc->io_uring_poll_queues);
+	ioc->io_uring_poll_queues = NULL;
 	ioc->high_iops_queues = 0;
 	ioc_info(ioc, "High IOPs queues : disabled\n");
 	ioc->reply_queue_count = 1;
