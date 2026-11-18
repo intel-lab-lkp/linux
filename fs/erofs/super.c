@@ -1000,6 +1000,13 @@ static int erofs_init_fs_context(struct fs_context *fc)
 	idr_init(&sbi->devs->tree);
 	init_rwsem(&sbi->devs->rwsem);
 	erofs_default_options(sbi);
+	/*
+	 * On remount, start from the current option set so that options
+	 * left unspecified this round keep their existing values rather
+	 * than being silently reset to defaults.
+	 */
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
+		sbi->opt = EROFS_SB(fc->root->d_sb)->opt;
 	fc->ops = &erofs_context_ops;
 	return 0;
 }
