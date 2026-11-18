@@ -140,6 +140,7 @@ struct ecc_status {
  * struct mc_priv - DDR memory controller private instance data.
  * @message:		Buffer for framing the event specific info.
  * @stat:		ECC status information.
+ * @num_ctrl:		Number of DDR memory controllers.
  * @error_id:		The error id.
  * @error_level:	The error level.
  * @dwidth:		Per-controller width of data bus excluding ECC bits.
@@ -168,6 +169,7 @@ struct ecc_status {
 struct mc_priv {
 	char message[256];
 	struct ecc_status stat;
+	u32 num_ctrl;
 	u32 error_id;
 	u32 error_level;
 	enum dev_type dwidth[NUM_CONTROLLERS];
@@ -456,7 +458,7 @@ static void handle_error(struct mc_priv  *priv, struct ecc_status *stat,
 	phys_addr_t pfn;
 	int err;
 
-	if (WARN_ON_ONCE(ctl_num >= NUM_CONTROLLERS))
+	if (WARN_ON_ONCE(ctl_num >= priv->num_ctrl))
 		return;
 
 	mci = priv->mci[ctl_num];
@@ -713,7 +715,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_CE;
-		for (i = 0 ; i < NUM_CONTROLLERS; i++) {
+		for (i = 0 ; i < mc_priv->num_ctrl; i++) {
 			if (get_ddr_info(&mc_priv->regs[i * REGS_PER_CONTROLLER], mc_priv)) {
 				adec_data = mc_priv->adec + ADEC_NUM * i;
 				handle_error(mc_priv, &mc_priv->stat, i, adec_data);
@@ -724,7 +726,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_UE;
-		for (i = 0 ; i < NUM_CONTROLLERS; i++) {
+		for (i = 0 ; i < mc_priv->num_ctrl; i++) {
 			if (get_ddr_info(&mc_priv->regs[i * REGS_PER_CONTROLLER], mc_priv)) {
 				adec_data = mc_priv->adec + ADEC_NUM * i;
 				handle_error(mc_priv, &mc_priv->stat, i, adec_data);
@@ -956,7 +958,7 @@ static int init_versalnet(struct mc_priv *priv)
 {
 	int rc, i;
 
-	for (i = 0; i < NUM_CONTROLLERS; i++) {
+	for (i = 0; i < priv->num_ctrl; i++) {
 		rc = init_one_mc(priv, i);
 		if (rc) {
 			while (i--)
@@ -970,7 +972,7 @@ static int init_versalnet(struct mc_priv *priv)
 
 static void remove_versalnet(struct mc_priv *priv)
 {
-	for (int i = 0; i < NUM_CONTROLLERS; i++)
+	for (int i = 0; i < priv->num_ctrl; i++)
 		remove_one_mc(priv, i);
 }
 
@@ -978,6 +980,7 @@ static int mc_probe(struct platform_device *pdev)
 {
 	struct mc_priv *priv;
 	struct rproc *rp;
+	u32 num_ctrl;
 	int rc, i;
 
 	struct device_node *r5_core_node __free(device_node) =
@@ -986,6 +989,18 @@ static int mc_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "amd,rproc: invalid phandle\n");
 		return -EINVAL;
 	}
+
+	rc = of_property_read_u32(pdev->dev.of_node, "amd,num-ctrl", &num_ctrl);
+	if (rc == -EINVAL) {
+		num_ctrl = NUM_CONTROLLERS;
+	} else if (rc) {
+		dev_err(&pdev->dev, "amd,num-ctrl: failed to read property: %d\n", rc);
+		return rc;
+	}
+
+	if (!num_ctrl || num_ctrl > NUM_CONTROLLERS)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+			      "amd,num-ctrl: invalid value %u\n", num_ctrl);
 
 	rp = rproc_get_by_phandle(r5_core_node->phandle);
 	if (!rp)
@@ -1003,6 +1018,7 @@ static int mc_probe(struct platform_device *pdev)
 		goto err_alloc;
 	}
 
+	priv->num_ctrl = num_ctrl;
 	priv->dev = &pdev->dev;
 	platform_set_drvdata(pdev, priv);
 	mutex_init(&priv->ept_lock);
@@ -1027,7 +1043,7 @@ static int mc_probe(struct platform_device *pdev)
 
 	priv->mcdi->r5_rproc = rp;
 
-	for (i = 0; i < NUM_CONTROLLERS; i++)
+	for (i = 0; i < priv->num_ctrl; i++)
 		get_ddr_config(i, &priv->adec[ADEC_NUM * i], priv->mcdi);
 
 	rc = init_versalnet(priv);
