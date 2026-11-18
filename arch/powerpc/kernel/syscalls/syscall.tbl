@@ -563,3 +563,6 @@
 470	common	listns				sys_listns
 471	nospu	rseq_slice_yield		sys_rseq_slice_yield
 472	common	fchroot				sys_fchroot
+473	nospu	rootns_create			sys_rootns_create
+474	nospu	rootns_wait			sys_rootns_wait			compat_sys_rootns_wait
+475	nospu	rootns_kill			sys_rootns_kill
