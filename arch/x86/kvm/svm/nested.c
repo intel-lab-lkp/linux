@@ -378,6 +378,8 @@ static bool nested_svm_event_inj_valid_exept(struct kvm_vcpu *vcpu, u8 vector)
  * set and:
  * - The type of event_inj is not one of the defined values.
  * - The type is SVM_EVTINJ_TYPE_EXEPT, but the vector is not a valid exception.
+ * - The event is impossible in the guest's mode. However this depends on
+ *   save state, see nested_svm_check_event_inj_mode().
  */
 static bool nested_svm_check_event_inj(struct kvm_vcpu *vcpu, u32 event_inj)
 {
@@ -393,6 +395,31 @@ static bool nested_svm_check_event_inj(struct kvm_vcpu *vcpu, u32 event_inj)
 
 	if (type == SVM_EVTINJ_TYPE_EXEPT &&
 	    !nested_svm_event_inj_valid_exept(vcpu, vector))
+		return false;
+
+	return true;
+}
+
+/*
+ * #BR and #OF are invalid in 64-bit mode, but not in compatibility mode,
+ * hence the CS.L check. VMRUN ignores EFER.LMA and derives
+ * long mode from EFER.LME, CR0.PG and CR4.PAE, so do the same.
+ */
+static bool nested_svm_check_event_inj_mode(u32 event_inj,
+					    struct vmcb_save_area_cached *save)
+{
+	u32 type = event_inj & SVM_EVTINJ_TYPE_MASK;
+	u8 vector = event_inj & SVM_EVTINJ_VEC_MASK;
+
+	if (!(event_inj & SVM_EVTINJ_VALID))
+		return true;
+
+	if (!((save->efer & EFER_LME) && (save->cr0 & X86_CR0_PG) &&
+	     (save->cr4 & X86_CR4_PAE) && (save->cs.attrib & SVM_SELECTOR_L_MASK)))
+		return true;
+
+	if (type == SVM_EVTINJ_TYPE_EXEPT &&
+	    (vector == BR_VECTOR || vector == OF_VECTOR))
 		return false;
 
 	return true;
@@ -486,6 +513,11 @@ int nested_svm_check_cached_vmcb12(struct kvm_vcpu *vcpu)
 	if (!nested_vmcb_check_save(vcpu, &svm->nested.save,
 				    l2_has_separate_pat(vcpu)) ||
 	    !nested_vmcb_check_controls(vcpu, &svm->nested.ctl))
+		return -EINVAL;
+
+	/* This check requires both save and control state. */
+	if (CC(!nested_svm_check_event_inj_mode(svm->nested.ctl.event_inj,
+						&svm->nested.save)))
 		return -EINVAL;
 
 	return 0;
