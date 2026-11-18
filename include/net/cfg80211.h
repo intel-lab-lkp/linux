@@ -4404,7 +4404,8 @@ struct cfg80211_nan_peer_sched {
  * @pmk_len: length of @pmk in bytes
  * @pmkid: PMKID (16 octets) to include in the NDP Request, or NULL if absent
  * @gtk_required: if true, GTK protection is required for group-addressed data
- *	frames
+ *	frames. IGTK and BIGTK follow the service group-key support, see
+ *	&struct cfg80211_nan_func.group_keys.
  * @gtk_cipher: GTK cipher suite ID, valid when @gtk_required is true
  * @ipv6_intf_id: IPv6 link-local interface identifier, or NULL if absent
  * @ndp_id: output NDP ID assigned by the driver on success (1-255)
@@ -4459,7 +4460,8 @@ struct cfg80211_nan_ndp_initiate {
  *	@cipher_suite and %NL80211_EXT_FEATURE_SECURE_NAN.
  * @pmk_len: length of @pmk in bytes
  * @gtk_required: if true, GTK protection is required for group-addressed data
- *	frames
+ *	frames. IGTK and BIGTK follow the service group-key support, see
+ *	&struct cfg80211_nan_func.group_keys.
  * @gtk_cipher: GTK cipher suite ID, valid when @gtk_required is true
  * @ipv6_intf_id: IPv6 link-local interface identifier, or NULL if absent
  * @transport_info: if true, convey @transport_port and @transport_protocol to
@@ -4523,7 +4525,9 @@ struct cfg80211_nan_ndp_terminate {
  * @ssi_len: length of @ssi
  * @cipher_suite: initiator's cipher suite ID
  * @pmkid: PMKID from the peer's SCIA attribute (16 bytes), or NULL if absent
- * @gtk_required: if true, initiator requires GTK protection
+ * @gtk_required: if true, the initiator requires GTK protection. IGTK and
+ *	BIGTK follow the service group-key support, see
+ *	&struct cfg80211_nan_func.group_keys.
  * @gtk_cipher: GTK cipher suite ID, included when @gtk_required is true
  * @ipv6_intf_id: initiator's IPv6 link-local interface identifier, or NULL
  *	if absent
@@ -4668,7 +4672,20 @@ struct cfg80211_nan_func_filter {
  * @security_required: if true, the SDEA Security Required bit is set. Requires
  *	@data_path_required and %NL80211_EXT_FEATURE_SECURE_NAN.
  * @gtk_required: if true, the SDEA GTK Required bit is set for GTK protection
- *	of group-addressed data frames. Requires %NL80211_EXT_FEATURE_SECURE_NAN.
+ *	of group-addressed data frames. This is independent of @group_keys, which
+ *	advertises service group-key support. Requires
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @group_keys: group-key support of the service, advertised in the Cipher
+ *	Suite Info attribute of the Service Discovery Frames of this function, as
+ *	defined by &enum nl80211_nan_group_keys. With
+ *	%WIPHY_NAN_FLAGS_OFFLOAD_NDP the device also uses it for NDPs of the
+ *	service: it advertises it in NDP setup frames (an NDP initiator uses its
+ *	subscribe function) and establishes the group keys that both peers
+ *	support. If zero, no group-key support is advertised. Requires
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @bip_gmac_256: if true, IGTK and BIGTK use NCS-BIP-GMAC-256 instead of
+ *	NCS-BIP-CMAC-128. Requires @group_keys and
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
  * @pairing_bootstrap_methods: bitmap of supported NAN pairing
  *	bootstrapping methods per the Wi-Fi Aware Specification Table 9-321.
  * @csids: array of u32 NAN Cipher Suite ID (CSID) selectors supported by
@@ -4727,6 +4744,8 @@ struct cfg80211_nan_func {
 	bool data_path_required;
 	bool security_required;
 	bool gtk_required;
+	u8 group_keys;
+	bool bip_gmac_256;
 	u16 pairing_bootstrap_methods;
 	u32 *csids;
 	u8 num_csids;
@@ -6781,15 +6800,15 @@ struct wiphy_radio {
  *	%NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS. The device learns and manages peer
  *	NAN schedules; userspace must not set them with
  *	%NL80211_CMD_NAN_SET_PEER_SCHED. The device assigns NDP IDs for locally
- *	initiated NDPs, derives, installs, and removes PTKs and, when requested,
- *	GTKs. The device creates and removes NDI peer stations for offloaded NDPs.
- *	Userspace must not add those NDI peer stations or their
+ *	initiated NDPs, derives, installs, and removes PTKs and, when negotiated,
+ *	GTKs, IGTKs, and BIGTKs (see &struct cfg80211_nan_func.group_keys). The
+ *	device creates and removes NDI peer stations for offloaded NDPs. Userspace
+ *	must not add those NDI peer stations or their
  *	keys. NDP offload is supported on all bands in
  *	&struct wiphy.nan_supported_bands. The device supplies the band-specific
  *	capabilities, such as the HE 6 GHz band and EHT capabilities, and the
  *	regulatory information in the frames it builds. The driver implements
- *	@nan_ndp_initiate,
- *	@nan_ndp_respond, and
+ *	@nan_ndp_initiate, @nan_ndp_respond, and
  *	@nan_ndp_terminate callbacks. It supports
  *	%NL80211_CMD_NAN_NDP_INITIATE, %NL80211_CMD_NAN_NDP_RESPOND, and
  *	%NL80211_CMD_NAN_NDP_TERMINATE, and

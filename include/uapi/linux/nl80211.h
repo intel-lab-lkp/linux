@@ -7889,6 +7889,17 @@ enum nl80211_nan_publish_type {
 };
 
 /**
+ * enum nl80211_nan_group_keys - NAN group key support
+ * @NL80211_NAN_GROUP_KEYS_GTK_IGTK: the service supports GTK and IGTK.
+ * @NL80211_NAN_GROUP_KEYS_GTK_IGTK_BIGTK: the service supports GTK, IGTK,
+ *	and BIGTK.
+ */
+enum nl80211_nan_group_keys {
+	NL80211_NAN_GROUP_KEYS_GTK_IGTK = 1,
+	NL80211_NAN_GROUP_KEYS_GTK_IGTK_BIGTK = 2,
+};
+
+/**
  * enum nl80211_nan_func_term_reason - NAN functions termination reason
  *
  * Defines termination reasons of a NAN function
@@ -7953,7 +7964,9 @@ enum nl80211_nan_func_term_reason {
  *	%NL80211_EXT_FEATURE_SECURE_NAN.
  * @NL80211_NAN_FUNC_GTK_REQUIRED: flag attribute. Sets the SDEA "GTK
  *	Required" bit for GTK protection of group-addressed data frames.
- *	Requires %NL80211_EXT_FEATURE_SECURE_NAN.
+ *	This is separate from @NL80211_NAN_FUNC_GROUP_KEYS, which advertises the
+ *	service's group-key support in its Cipher Suite Info attribute. Requires
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
  * @NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS: u16 bitmap of supported
  *	NAN pairing bootstrapping methods as defined in Wi-Fi Aware
  *	specification Table 9-321. Each bit corresponds to one method. Requires
@@ -7989,6 +8002,17 @@ enum nl80211_nan_func_term_reason {
  *	uses include the NAN Identity Resolution attribute for pairing
  *	verification in Publish and Subscribe messages. Requires
  *	%NL80211_NAN_CAPA_FUNC_EXTRA_ATTRS.
+ * @NL80211_NAN_FUNC_GROUP_KEYS: u8 attribute, see &enum nl80211_nan_group_keys.
+ *	Group-key support of the service, advertised in the Cipher Suite Info
+ *	attribute of the Service Discovery Frames of this function. With
+ *	%NL80211_NAN_CAPA_OFFLOAD_NDP the device also uses it for NDPs of the
+ *	service: it advertises it in the NDP setup frames (an NDP initiator uses
+ *	its subscribe function) and establishes the group keys that both peers
+ *	support. If absent, no group-key support is advertised. Requires
+ *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_FUNC_BIP_GMAC_256: flag attribute. IGTK and BIGTK use
+ *	NCS-BIP-GMAC-256 instead of NCS-BIP-CMAC-128. Requires
+ *	@NL80211_NAN_FUNC_GROUP_KEYS and %NL80211_EXT_FEATURE_SECURE_NAN.
  *
  * @NUM_NL80211_NAN_FUNC_ATTR: internal
  * @NL80211_NAN_FUNC_ATTR_MAX: highest NAN function attribute
@@ -8026,6 +8050,8 @@ enum nl80211_nan_func_attributes {
 	NL80211_NAN_FUNC_CHAN,
 	NL80211_NAN_FUNC_RANGE_REPORT,
 	NL80211_NAN_FUNC_EXTRA_ATTRS,
+	NL80211_NAN_FUNC_GROUP_KEYS,
+	NL80211_NAN_FUNC_BIP_GMAC_256,
 
 	/* keep last */
 	NUM_NL80211_NAN_FUNC_ATTR,
@@ -8244,7 +8270,8 @@ enum nl80211_nan_conf_attributes {
  *	it carries the PMKID received in the peer's SCIA for cached-PMK lookup.
  * @NL80211_NAN_NDP_ATTR_GTK_REQUIRED: flag indicating that GTK protection is
  *	required for group-addressed data frames. Requires
- *	@NL80211_NAN_NDP_ATTR_GTK_CIPHER; IGTK and BIGTK are not covered.
+ *	@NL80211_NAN_NDP_ATTR_GTK_CIPHER. IGTK and BIGTK are set up according to
+ *	the group-key support of the service, see %NL80211_NAN_FUNC_GROUP_KEYS.
  * @NL80211_NAN_NDP_ATTR_GTK_CIPHER: u32 GTK cipher suite ID. Required if
  *	@NL80211_NAN_NDP_ATTR_GTK_REQUIRED is set.
  * @NL80211_NAN_NDP_ATTR_IPV6_INTF_ID: binary IPv6 link-local interface
@@ -9562,7 +9589,8 @@ enum nl80211_s1g_short_beacon_attrs {
  *	device learns and manages peer NAN schedules; userspace must not set them
  *	with %NL80211_CMD_NAN_SET_PEER_SCHED. The device assigns NDP IDs for
  *	locally initiated NDPs and derives, installs, and removes data path keys
- *	(PTK and, when requested, GTK). The device creates and removes NDI peer
+ *	(PTK and, when negotiated, GTK, IGTK, and BIGTK, see
+ *	%NL80211_NAN_FUNC_GROUP_KEYS). The device creates and removes NDI peer
  *	stations for offloaded NDPs. Userspace must not add those NDI peer stations
  *	or their keys. NDP offload is supported on every band that the device
  *	reports for NAN in %NL80211_ATTR_BANDS. The device supplies the band-specific

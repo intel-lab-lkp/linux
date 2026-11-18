@@ -1477,6 +1477,10 @@ nl80211_nan_func_policy[NL80211_NAN_FUNC_ATTR_MAX + 1] = {
 		NLA_POLICY_VALIDATE_FN(NLA_BINARY,
 				       validate_nan_func_extra_attrs,
 				       IEEE80211_MAX_DATA_LEN),
+	[NL80211_NAN_FUNC_GROUP_KEYS] =
+		NLA_POLICY_RANGE(NLA_U8, NL80211_NAN_GROUP_KEYS_GTK_IGTK,
+				 NL80211_NAN_GROUP_KEYS_GTK_IGTK_BIGTK),
+	[NL80211_NAN_FUNC_BIP_GMAC_256] = { .type = NLA_FLAG },
 };
 
 /* policy for Service Response Filter attributes */
@@ -17787,6 +17791,11 @@ static int nl80211_nan_add_func(struct sk_buff *skb,
 	func->security_required =
 		nla_get_flag(tb[NL80211_NAN_FUNC_SECURITY_REQUIRED]);
 	func->gtk_required = nla_get_flag(tb[NL80211_NAN_FUNC_GTK_REQUIRED]);
+	if (tb[NL80211_NAN_FUNC_GROUP_KEYS])
+		func->group_keys =
+			nla_get_u8(tb[NL80211_NAN_FUNC_GROUP_KEYS]);
+	func->bip_gmac_256 =
+		nla_get_flag(tb[NL80211_NAN_FUNC_BIP_GMAC_256]);
 
 	if (func->security_required && !func->data_path_required) {
 		NL_SET_ERR_MSG(info->extack,
@@ -17796,6 +17805,8 @@ static int nl80211_nan_add_func(struct sk_buff *skb,
 	}
 
 	if (func->security_required || func->gtk_required ||
+	    tb[NL80211_NAN_FUNC_GROUP_KEYS] ||
+	    tb[NL80211_NAN_FUNC_BIP_GMAC_256] ||
 	    tb[NL80211_NAN_FUNC_PAIRING_BOOTSTRAP_METHODS] ||
 	    tb[NL80211_NAN_FUNC_CSIDS] || tb[NL80211_NAN_FUNC_ND_PMK]) {
 		if (!wiphy_ext_feature_isset(wdev->wiphy,
@@ -17803,6 +17814,13 @@ static int nl80211_nan_add_func(struct sk_buff *skb,
 			NL_SET_ERR_MSG(info->extack,
 				       "Security attributes require SECURE_NAN");
 			err = -EOPNOTSUPP;
+			goto out;
+		}
+
+		if (func->bip_gmac_256 && !func->group_keys) {
+			NL_SET_ERR_MSG(info->extack,
+				       "BIP-GMAC-256 requires group key support");
+			err = -EINVAL;
 			goto out;
 		}
 
