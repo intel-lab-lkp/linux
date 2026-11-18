@@ -1092,24 +1092,23 @@ static irqreturn_t pmu_sbi_ovf_handler(int irq, void *dev)
 	struct cpu_hw_events *cpu_hw_evt = dev;
 	u64 start_clock = sched_clock();
 	struct riscv_pmu_snapshot_data *sdata;
+	bool handled;
 
 	if (WARN_ON_ONCE(!cpu_hw_evt))
 		return IRQ_NONE;
 
 	sdata = cpu_hw_evt->snapshot_addr;
+	/* Inhibit and collect PDIS before any shared pending bit is cleared. */
+	handled = riscv_pdis_irq_prepare();
 
 	/* Firmware counter don't support overflow yet */
 	fidx = find_first_bit(cpu_hw_evt->used_hw_ctrs, RISCV_MAX_COUNTERS);
-	if (fidx == RISCV_MAX_COUNTERS) {
-		csr_clear(CSR_SIP, BIT(riscv_pmu_irq_num));
-		return IRQ_NONE;
-	}
+	if (fidx == RISCV_MAX_COUNTERS)
+		goto out_clear;
 
 	event = cpu_hw_evt->events[fidx];
-	if (!event) {
-		ALT_SBI_PMU_OVF_CLEAR_PENDING(riscv_pmu_irq_mask);
-		return IRQ_NONE;
-	}
+	if (!event)
+		goto out_clear;
 
 	pmu = to_riscv_pmu(event->pmu);
 	pmu_sbi_stop_hw_ctrs(pmu);
@@ -1128,7 +1127,7 @@ static irqreturn_t pmu_sbi_ovf_handler(int irq, void *dev)
 
 	/* No overflow bit is set */
 	if (!overflow)
-		return IRQ_NONE;
+		goto restart;
 
 	regs = get_irq_regs();
 
@@ -1181,10 +1180,20 @@ static irqreturn_t pmu_sbi_ovf_handler(int irq, void *dev)
 		hw_evt->state = 0;
 	}
 
-	pmu_sbi_start_overflow_mask(pmu, overflowed_ctrs);
-	perf_sample_event_took(sched_clock() - start_clock);
+	handled = true;
 
-	return IRQ_HANDLED;
+restart:
+	/* A PDIS-only interrupt must also resume the ordinary HPM counters. */
+	pmu_sbi_start_overflow_mask(pmu, overflowed_ctrs);
+out:
+	/* PDIS can restart only after all sources and shared pending are serviced. */
+	riscv_pdis_irq_finish();
+	if (handled)
+		perf_sample_event_took(sched_clock() - start_clock);
+	return handled ? IRQ_HANDLED : IRQ_NONE;
+out_clear:
+	ALT_SBI_PMU_OVF_CLEAR_PENDING(riscv_pmu_irq_mask);
+	goto out;
 }
 
 static int pmu_sbi_starting_cpu(unsigned int cpu, struct hlist_node *node)
@@ -1563,6 +1572,11 @@ static int pmu_sbi_device_probe(struct platform_device *pdev)
 	ret = cpuhp_state_add_instance(CPUHP_AP_PERF_RISCV_STARTING, &pmu->node);
 	if (ret)
 		goto out_unregister;
+	if (irq_requested && riscv_pmu_irq_num == RV_IRQ_PMU) {
+		ret = riscv_pdis_register(&pdev->dev);
+		if (ret && ret != -ENODEV)
+			pr_warn("PDIS test PMU registration failed: %d\n", ret);
+	}
 
 	/* Asynchronously check which standard events are available */
 	schedule_work(&check_std_events_work);

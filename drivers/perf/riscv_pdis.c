@@ -3,6 +3,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/cpu.h>
+#include <linux/cpu_pm.h>
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/init.h>
@@ -13,10 +14,12 @@
 #include <asm/asm-extable.h>
 #include <asm/cpufeature.h>
 #include <asm/csr.h>
+#include <asm/ptrace.h>
 
 #include "riscv_pdis.h"
 
 /* Draft spdis.adoc at 2de60e18118ce78e2da82ec33296345c94d8560c. */
+#define RISCV_PDIS_ISELECT		0x60
 #define RISCV_PDIS_COUNTER_BIT		BIT(1)
 /* Local experimental encodings, not architectural CSR allocations. */
 #define RISCV_PDIS_CSR_CTL		0x5e0
@@ -26,6 +29,7 @@
 #define RISCV_PDIS_CSR_FILTER		0x5e4
 #define RISCV_PDIS_CSR_VSCTL		0x6d0
 #define RISCV_PDIS_STATEEN		BIT_ULL(55)
+#define RISCV_PDIS_CTL_OF		BIT_ULL(63)
 #define RISCV_PDIS_CTL_SEL		GENMASK_ULL(2, 0)
 #define RISCV_PDIS_CTL_ACC		BIT_ULL(33)
 #define RISCV_PDIS_CTL_U		BIT_ULL(60)
@@ -38,6 +42,9 @@ enum riscv_pdis_select {
 	RISCV_PDIS_SELECT_LOAD_STORE,
 	RISCV_PDIS_SELECT_CONTROL,
 };
+
+#define RISCV_PDIS_HDR_TYPE		GENMASK_ULL(2, 0)
+#define RISCV_PDIS_HDR_FMT		GENMASK_ULL(63, 61)
 
 #define RISCV_PDIS_SAMPLE_TYPES (PERF_SAMPLE_IP | PERF_SAMPLE_TID | \
 				 PERF_SAMPLE_TIME | PERF_SAMPLE_ID | \
@@ -54,7 +61,9 @@ struct pdis_cpu {
 	struct perf_event *event;
 	bool ready;
 	bool counter_valid;
+	bool irq_running;
 	bool switching;
+	bool pm_resume;
 };
 
 static DEFINE_PER_CPU(struct pdis_cpu, pdis_cpu);
@@ -399,6 +408,64 @@ static void pdis_sched_task(struct perf_event_pmu_context *ctx,
 		csr_clear(CSR_SCOUNTINHIBIT, RISCV_PDIS_COUNTER_BIT);
 }
 
+/* Called with local IRQs disabled and the PDIS counter inhibited. */
+static int pdis_overflow(struct perf_event *event)
+{
+	struct perf_sample_data data;
+	struct pt_regs regs = {};
+	unsigned long selector, header, pc;
+
+	selector = csr_swap(CSR_SISELECT, RISCV_PDIS_ISELECT);
+	header = csr_read(CSR_SIREG);
+	pc = csr_read(CSR_SIREG2);
+	csr_write(CSR_SISELECT, selector);
+
+	if (FIELD_GET(RISCV_PDIS_HDR_FMT, header) ||
+	    FIELD_GET(RISCV_PDIS_HDR_TYPE, header) > 4)
+		return perf_event_account_interrupt(event);
+
+	/* The draft record has no privilege field. Only one mode is enabled. */
+	regs.epc = pc;
+	if (event->hw.config & RISCV_PDIS_CTL_S)
+		regs.status = SR_SPP;
+	perf_sample_data_init(&data, 0, event->hw.last_period);
+	data.ip = pc;
+	data.sample_flags |= PERF_SAMPLE_IP;
+	return perf_event_overflow(event, &data, &regs);
+}
+
+bool riscv_pdis_irq_prepare(void)
+{
+	struct pdis_cpu *pcpu = this_cpu_ptr(&pdis_cpu);
+	struct perf_event *event = pcpu->event;
+	bool pending;
+
+	if (!pcpu->ready)
+		return false;
+	pcpu->irq_running = event && !(event->hw.state & PERF_HES_STOPPED);
+	csr_set(CSR_SCOUNTINHIBIT, RISCV_PDIS_COUNTER_BIT);
+	pending = csr_read(CSR_SCOUNTOVF) & RISCV_PDIS_COUNTER_BIT;
+	if (pending && pcpu->irq_running && !pcpu->switching) {
+		pdis_event_update(event);
+		if (pdis_overflow(event))
+			pdis_stop(event, PERF_EF_UPDATE);
+	}
+	csr_clear(RISCV_PDIS_CSR_CTL, RISCV_PDIS_CTL_OF);
+	if (pending)
+		pdis_clear_accounted(event);
+	return pending;
+}
+
+void riscv_pdis_irq_finish(void)
+{
+	struct pdis_cpu *pcpu = this_cpu_ptr(&pdis_cpu);
+
+	if (pcpu->ready && pcpu->irq_running && pcpu->event &&
+	    !pcpu->switching && !(pcpu->event->hw.state & PERF_HES_STOPPED))
+		csr_clear(CSR_SCOUNTINHIBIT, RISCV_PDIS_COUNTER_BIT);
+	pcpu->irq_running = false;
+}
+
 void riscv_pdis_cpu_dying(void)
 {
 	struct pdis_cpu *pcpu = this_cpu_ptr(&pdis_cpu);
@@ -412,6 +479,32 @@ void riscv_pdis_cpu_dying(void)
 	pcpu->ready = false;
 	cpumask_clear_cpu(smp_processor_id(), &pdis_cpus);
 }
+
+static int pdis_cpu_pm_notify(struct notifier_block *nb, unsigned long cmd, void *v)
+{
+	struct pdis_cpu *pcpu = this_cpu_ptr(&pdis_cpu);
+	struct perf_event *event = pcpu->event;
+
+	if (!pcpu->ready)
+		return NOTIFY_DONE;
+	if (cmd == CPU_PM_ENTER) {
+		pcpu->pm_resume = event && !(event->hw.state & PERF_HES_STOPPED);
+		if (event)
+			pdis_stop(event, PERF_EF_UPDATE);
+		else
+			pdis_quiesce();
+	} else if (cmd == CPU_PM_EXIT || cmd == CPU_PM_ENTER_FAILED) {
+		riscv_pdis_cpu_starting();
+		if (pcpu->pm_resume && pcpu->ready && event)
+			pdis_start(event, PERF_EF_RELOAD);
+		pcpu->pm_resume = false;
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block pdis_cpu_pm_nb = {
+	.notifier_call = pdis_cpu_pm_notify,
+};
 
 PMU_FORMAT_ATTR(select, "config:0-2");
 static struct attribute *pdis_format_attrs[] = { &format_attr_select.attr, NULL };
@@ -444,3 +537,22 @@ static struct pmu pdis_pmu = {
 	.check_period = pdis_check_period,
 	.sched_task = pdis_sched_task,
 };
+
+int riscv_pdis_register(struct device *parent)
+{
+	int ret;
+
+	if (cpumask_empty(&pdis_cpus)) {
+		if (pdis_test)
+			dev_info(parent, "PDIS test PMU unavailable on all online CPUs\n");
+		return -ENODEV;
+	}
+	ret = cpu_pm_register_notifier(&pdis_cpu_pm_nb);
+	if (ret)
+		return ret;
+	pdis_pmu.parent = parent;
+	ret = perf_pmu_register(&pdis_pmu, "riscv_pdis_test", -1);
+	if (ret)
+		cpu_pm_unregister_notifier(&pdis_cpu_pm_nb);
+	return ret;
+}
