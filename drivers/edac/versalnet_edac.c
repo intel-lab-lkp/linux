@@ -767,8 +767,8 @@ static void remove_one_mc(struct mc_priv *priv, int i)
 	struct mem_ctl_info *mci;
 
 	mci = priv->mci[i];
-	device_unregister(mci->pdev);
 	edac_mc_del_mc(mci->pdev);
+	device_unregister(mci->pdev);
 	edac_mc_free(mci);
 }
 
