@@ -487,6 +487,14 @@ int bio_integrity_map_iter(struct bio *bio, struct uio_meta *meta)
 		return -EINVAL;
 
 	it.count = integrity_bytes;
+
+	/*
+	 * blk_integrity_prepare() remaps the reference tags of a write in
+	 * place, so the PI pages are written. Pin them for writing.
+	 */
+	if (bio_op(bio) == REQ_OP_WRITE && (bi->flags & BLK_INTEGRITY_REF_TAG))
+		it.data_source = ITER_DEST;
+
 	ret = bio_integrity_map_user(bio, &it);
 	if (!ret) {
 		bio_uio_meta_to_bip(bio, meta);
