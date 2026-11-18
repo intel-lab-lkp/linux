@@ -6,6 +6,7 @@
  */
 
 #include <linux/amd-ai-engine.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -105,4 +106,35 @@ struct aie_partition *aie_part_create(struct aie_device *adev,
 err:
 	device_unregister(&apart->dev);
 	return ERR_PTR(ret);
+}
+
+/**
+ * aie_part_maskpoll_register() - Mask polls an address for a data in a partition.
+ * @apart: AI engine partition.
+ * @offset: AI engine register offset.
+ * @data: data to poll.
+ * @mask: if it is non 0, it is mask read.
+ * @timeout: Timeout in microseconds.
+ *
+ * Return: zero for success, or -EBUSY for failure
+ */
+int aie_part_maskpoll_register(struct aie_partition *apart, u32 offset, u32 data,
+			       u32 mask, u32 timeout)
+{
+	u32 usleep_time = 10;
+	u32 value;
+	u32 i;
+
+	for (i = 0; i < timeout; i += usleep_time) {
+		value = readl(apart->adev->base + offset);
+		if ((value & mask) == data)
+			return 0;
+		usleep_range(usleep_time, usleep_time + 10);
+	}
+
+	value = readl(apart->adev->base + offset);
+	if ((value & mask) == data)
+		return 0;
+
+	return -EBUSY;
 }

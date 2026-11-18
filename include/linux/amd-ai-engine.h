@@ -94,6 +94,22 @@ struct aie_op_handshake_data {
 	struct aie_location loc;
 };
 
+/*
+ * struct aie_partition_init_args - AIE partition initialization arguments
+ * @locs: Allocated array of tile locations that will be used
+ * @num_tiles: Number of tiles to use
+ * @init_opts: Partition initialization options
+ * @ecc_scrub: ecc_scrub period.
+ */
+struct aie_partition_init_args {
+	struct aie_location *locs;
+	u32 num_tiles;
+	u32 init_opts;
+	u32 ecc_scrub;
+};
+
 struct device *aie_partition_request(struct device *dev, struct aie_partition_req *req);
 void aie_partition_release(struct device *dev);
+int aie_partition_initialize(struct device *dev, struct aie_partition_init_args *args);
+int aie_partition_teardown(struct device *dev);
 #endif

@@ -49,6 +49,8 @@ struct aie_partition;
  *		     caller to apply partition lock before calling this
  *		     function. The caller function will need to set the bitmap
  *		     on which tiles are required to be clocked on.
+ * @part_init: initialize partition with user options.
+ * @part_teardown: teardown partition
  * Different AI engine device version has its own device
  * operation.
  */
@@ -56,6 +58,9 @@ struct aie_tile_operations {
 	u32 (*get_tile_type)(struct aie_device *adev, struct aie_location *loc);
 	int (*scan_part_clocks)(struct aie_partition *apart);
 	int (*set_part_clocks)(struct aie_partition *apart);
+	int (*part_init)(struct aie_partition *apart,
+			 struct aie_partition_init_args *args);
+	int (*part_teardown)(struct aie_partition *apart);
 };
 
 /**
@@ -360,10 +365,13 @@ int aie_resource_get_region(struct aie_resource *res, u32 start,
 void aie_resource_put_region(struct aie_resource *res, int start, u32 count);
 int aie_resource_set(struct aie_resource *res, u32 start, u32 count);
 int aie_resource_clear(struct aie_resource *res, u32 start, u32 count);
+int aie_resource_clear_all(struct aie_resource *res);
 bool aie_resource_testbit(struct aie_resource *res, u32 bit);
 int aie_part_pm_ops_create(struct aie_partition *apart);
 void aie_part_pm_ops_destroy(struct aie_partition *apart);
 int aie_part_pm_ops_flush(struct aie_partition *apart);
 int aie_part_pm_ops(struct aie_partition *apart, void *data, u32 type,
 		    struct aie_range range, bool flush);
+int aie_part_maskpoll_register(struct aie_partition *apart, u32 offset, u32 data,
+			       u32 mask, u32 timeout);
 #endif /* AIE_INTERNAL_H */
