@@ -4,6 +4,7 @@
  * timeouts and the SHORT to DEFAULT command durations. Each chip owns one
  * table, built from the family defaults, the values a TPM chip reports and
  * the driver's ->adjust_limits() hook, each overriding the one before.
+ * Every TPM wait on one of these limits reads it from this table.
  */
 
 #include <linux/kernel.h>
@@ -176,20 +177,6 @@ static void tpm_limits_commit(struct tpm_chip *chip,
 	int limit;
 
 	chip->limits = *p;
-
-	/* Copy the limits into the jiffies fields that the waits still read. */
-	chip->timeout_a = usecs_to_jiffies(e[TPM_LIMIT_A].time_us);
-	chip->timeout_b = usecs_to_jiffies(e[TPM_LIMIT_B].time_us);
-	chip->timeout_c = usecs_to_jiffies(e[TPM_LIMIT_C].time_us);
-	chip->timeout_d = usecs_to_jiffies(e[TPM_LIMIT_D].time_us);
-	chip->duration[TPM_SHORT] =
-		usecs_to_jiffies(e[TPM_LIMIT_SHORT].time_us);
-	chip->duration[TPM_MEDIUM] =
-		usecs_to_jiffies(e[TPM_LIMIT_MEDIUM].time_us);
-	chip->duration[TPM_LONG] =
-		usecs_to_jiffies(e[TPM_LIMIT_LONG].time_us);
-	chip->duration[TPM_LONG_LONG] =
-		usecs_to_jiffies(e[TPM_LIMIT_LONG_LONG].time_us);
 
 	for (limit = 0; limit < TPM_NR_LIMITS; limit++)
 		dev_dbg(&chip->dev, "limit %s = %u us (%s%s)\n",

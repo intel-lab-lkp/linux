@@ -406,8 +406,8 @@ int tpm1_get_timeouts(struct tpm_chip *chip)
 
 	/* The Broadcom BCM0102 chipset in a Dell Latitude D820 gets the above
 	 * value wrong and apparently reports msecs rather than usecs. So we
-	 * fix up the resulting too-small TPM_SHORT value to make things work.
-	 * We also scale the TPM_MEDIUM and -_LONG values by 1000.
+	 * fix up the resulting too-small SHORT value to make things work.
+	 * We also scale the MEDIUM and LONG values by 1000.
 	 */
 	if ((mask & BIT(TPM_LIMIT_SHORT)) &&
 	    val[TPM_LIMIT_SHORT] < 10 * USEC_PER_MSEC) {

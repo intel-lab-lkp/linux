@@ -275,16 +275,13 @@ static ssize_t durations_show(struct device *dev, struct device_attribute *attr,
 			      char *buf)
 {
 	struct tpm_chip *chip = to_tpm_chip(dev);
+	const struct tpm_limit_entry *e = chip->limits.entry;
 
-	if (chip->duration[TPM_LONG] == 0)
-		return 0;
-
-	return sprintf(buf, "%d %d %d [%s]\n",
-		       jiffies_to_usecs(chip->duration[TPM_SHORT]),
-		       jiffies_to_usecs(chip->duration[TPM_MEDIUM]),
-		       jiffies_to_usecs(chip->duration[TPM_LONG]),
-		       chip->duration_adjusted
-		       ? "adjusted" : "original");
+	return sysfs_emit(buf, "%u %u %u [%s]\n",
+			  e[TPM_LIMIT_SHORT].time_us,
+			  e[TPM_LIMIT_MEDIUM].time_us,
+			  e[TPM_LIMIT_LONG].time_us,
+			  chip->duration_adjusted ? "adjusted" : "original");
 }
 static DEVICE_ATTR_RO(durations);
 
@@ -292,14 +289,12 @@ static ssize_t timeouts_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
 	struct tpm_chip *chip = to_tpm_chip(dev);
+	const struct tpm_limit_entry *e = chip->limits.entry;
 
-	return sprintf(buf, "%d %d %d %d [%s]\n",
-		       jiffies_to_usecs(chip->timeout_a),
-		       jiffies_to_usecs(chip->timeout_b),
-		       jiffies_to_usecs(chip->timeout_c),
-		       jiffies_to_usecs(chip->timeout_d),
-		       chip->timeout_adjusted
-		       ? "adjusted" : "original");
+	return sysfs_emit(buf, "%u %u %u %u [%s]\n",
+			  e[TPM_LIMIT_A].time_us, e[TPM_LIMIT_B].time_us,
+			  e[TPM_LIMIT_C].time_us, e[TPM_LIMIT_D].time_us,
+			  chip->timeout_adjusted ? "adjusted" : "original");
 }
 static DEVICE_ATTR_RO(timeouts);
 

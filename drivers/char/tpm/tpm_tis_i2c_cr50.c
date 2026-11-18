@@ -95,6 +95,7 @@ static irqreturn_t tpm_cr50_i2c_int_handler(int dummy, void *tpm_info)
 static int tpm_cr50_i2c_wait_tpm_ready(struct tpm_chip *chip)
 {
 	struct tpm_i2c_cr50_priv_data *priv = dev_get_drvdata(&chip->dev);
+	unsigned long timeout = tpm_limits_jiffies(chip, TPM_LIMIT_A);
 
 	/* Use a safe fixed delay if interrupt is not supported */
 	if (priv->irq <= 0) {
@@ -103,7 +104,7 @@ static int tpm_cr50_i2c_wait_tpm_ready(struct tpm_chip *chip)
 	}
 
 	/* Wait for interrupt to indicate TPM is ready to respond */
-	if (!wait_for_completion_timeout(&priv->tpm_ready, chip->timeout_a)) {
+	if (!wait_for_completion_timeout(&priv->tpm_ready, timeout)) {
 		dev_warn(&chip->dev, "Timeout waiting for TPM ready\n");
 		return -ETIMEDOUT;
 	}
@@ -362,7 +363,7 @@ static int tpm_cr50_request_locality(struct tpm_chip *chip, int loc)
 	if (rc < 0)
 		goto unlock_out;
 
-	stop = jiffies + chip->timeout_a;
+	stop = jiffies + tpm_limits_jiffies(chip, TPM_LIMIT_A);
 	do {
 		if (tpm_cr50_check_locality(chip, loc) == loc)
 			return loc;
@@ -433,7 +434,7 @@ static int tpm_cr50_i2c_get_burst_and_status(struct tpm_chip *chip, u8 mask,
 	*status = 0;
 
 	/* wait for burstcount */
-	stop = jiffies + chip->timeout_b;
+	stop = jiffies + tpm_limits_jiffies(chip, TPM_LIMIT_B);
 
 	do {
 		if (tpm_cr50_i2c_read(chip, TPM_I2C_STS(chip->locality), buf, sizeof(buf)) < 0) {
@@ -563,7 +564,7 @@ static int tpm_cr50_i2c_tis_send(struct tpm_chip *chip, u8 *buf, size_t bufsiz,
 	int rc;
 
 	/* Wait until TPM is ready for a command */
-	stop = jiffies + chip->timeout_b;
+	stop = jiffies + tpm_limits_jiffies(chip, TPM_LIMIT_B);
 	while (!(tpm_cr50_i2c_tis_status(chip) & TPM_STS_COMMAND_READY)) {
 		if (time_after(jiffies, stop)) {
 			rc = -ETIMEDOUT;
@@ -737,12 +738,6 @@ static int tpm_cr50_i2c_probe(struct i2c_client *client)
 	chip->flags |= TPM_CHIP_FLAG_TPM2;
 	if (tpm_cr50_i2c_is_firmware_power_managed(dev))
 		chip->flags |= TPM_CHIP_FLAG_FIRMWARE_POWER_MANAGED;
-
-	/* Default timeouts */
-	chip->timeout_a = msecs_to_jiffies(TIS_SHORT_TIMEOUT);
-	chip->timeout_b = msecs_to_jiffies(TIS_LONG_TIMEOUT);
-	chip->timeout_c = msecs_to_jiffies(TIS_SHORT_TIMEOUT);
-	chip->timeout_d = msecs_to_jiffies(TIS_SHORT_TIMEOUT);
 
 	dev_set_drvdata(&chip->dev, priv);
 	init_completion(&priv->tpm_ready);

@@ -79,6 +79,12 @@ void tpm_limits_init(struct tpm_chip *chip);
 void tpm_limits_update(struct tpm_chip *chip, const u32 *reported);
 void tpm_limits_driver_set(struct tpm_limits *p, enum tpm_limit limit, u32 us);
 u32 tpm_limits_retry_us(struct tpm_chip *chip);
+static inline unsigned long tpm_limits_jiffies(struct tpm_chip *chip,
+					       enum tpm_limit limit)
+{
+	return usecs_to_jiffies(chip->limits.entry[limit].time_us);
+}
+
 u32 tpm_limits_us(struct tpm_chip *chip, enum tpm_limit limit);
 int __tpm_poll(struct tpm_chip *chip, u32 timeout_us, enum tpm_limit limit,
 	       bool (*cond)(struct tpm_chip *chip, void *arg), void *arg);
