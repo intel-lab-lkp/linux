@@ -74,14 +74,28 @@ struct hfs_bnode {
 #define HFS_BNODE_NEW		1
 #define HFS_BNODE_DELETED	2
 
+/* hfs_find_init() allocates search_key and key as one buffer */
+#define HFS_FIND_KEY_BUFS	2
+
+/* Largest key length field: u16 in trees with HFS_TREE_BIGKEYS */
+#define HFS_KEY_LEN_MAX_SIZE	sizeof(__be16)
+
+/*
+ * State of one b-tree search. hfs_find_init() sets up the key buffers
+ * and the tree, the search functions fill in the rest.
+ */
 struct hfs_find_data {
-	btree_key *key;
-	btree_key *search_key;
-	struct hfs_btree *tree;
-	struct hfs_bnode *bnode;
-	int record;
-	int keyoffset, keylength;
-	int entryoffset, entrylength;
+	/* filled by caller */
+	btree_key *key;			/* key of the found record */
+	btree_key *search_key;		/* key to search for */
+	u32 key_buf_size;		/* size of each of search_key and key */
+	/* filled by find */
+	struct hfs_btree *tree;		/* tree being searched */
+	struct hfs_bnode *bnode;	/* node with the found record */
+	/* filled by findrec */
+	int record;			/* index of the record in bnode */
+	int keyoffset, keylength;	/* offset and length of its key */
+	int entryoffset, entrylength;	/* offset and length of its data */
 };
 
 static inline bool is_hfs_bnode_range_valid(struct hfs_find_data *fd,
@@ -117,7 +131,8 @@ extern void hfs_bmap_free(struct hfs_bnode *node);
 extern void hfs_bnode_read(struct hfs_bnode *node, void *buf, u32 off, u32 len);
 extern u16 hfs_bnode_read_u16(struct hfs_bnode *node, u32 off);
 extern u8 hfs_bnode_read_u8(struct hfs_bnode *node, u32 off);
-extern void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off);
+void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
+			u32 key_buf_size);
 extern void hfs_bnode_write(struct hfs_bnode *node, void *buf, u32 off, u32 len);
 extern void hfs_bnode_write_u16(struct hfs_bnode *node, u32 off, u16 data);
 extern void hfs_bnode_write_u8(struct hfs_bnode *node, u32 off, u8 data);
