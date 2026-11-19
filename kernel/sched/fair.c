@@ -15082,7 +15082,9 @@ static void rq_online_fair(struct rq *rq, bool hotplug)
 {
 	update_sysctl();
 
-	update_runtime_enabled(rq);
+	/* tg_set_cfs_bandwidth() keeps an online CPU in sync */
+	if (hotplug)
+		update_runtime_enabled(rq);
 }
 
 static void rq_offline_fair(struct rq *rq, bool hotplug)
