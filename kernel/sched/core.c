@@ -1561,7 +1561,12 @@ static inline void sched_rwsem_fork_init(struct task_struct *p)
 	INIT_LIST_HEAD(&p->rwsem_rq_node);
 }
 
-static int sched_rwsem_compute_boost_prio(struct task_struct *p)
+static inline void sched_rwsem_rq_init(struct rq *rq)
+{
+	INIT_LIST_HEAD(&rq->held_rwsem_tasks);
+}
+
+int sched_rwsem_compute_boost_prio(struct task_struct *p)
 {
 	int best = MAX_PRIO;
 	int i;
@@ -1613,10 +1618,88 @@ bool sched_rwsem_check_boost(struct task_struct *p, bool update_load)
 	return true;
 }
 
+static inline void sched_rwsem_track_on_rq(struct rq *rq, struct task_struct *p)
+{
+	if (list_empty(&p->rwsem_rq_node))
+		list_add(&p->rwsem_rq_node, &rq->held_rwsem_tasks);
+}
+
+/*
+ * Safe to inspect p->held_rwsems[] here because ttwu() holds p->pi_lock
+ * after smp_cond_load_acquire(&p->on_cpu, !VAL), so @p is off-CPU and
+ * cannot concurrently run up_read()/kfree(sem).
+ */
+static inline void sched_rwsem_wakeup_boost(struct task_struct *p)
+{
+	if (READ_ONCE(p->nr_held_rwsems))
+		sched_rwsem_check_boost(p, false);
+}
+
+static inline void sched_rwsem_enqueue_locked(struct rq *rq,
+					      struct task_struct *p)
+{
+	if (!READ_ONCE(p->nr_held_rwsems) ||
+	    p->sched_class != &fair_sched_class)
+		return;
+
+	sched_rwsem_check_boost(p, false);
+	sched_rwsem_track_on_rq(rq, p);
+}
+
+static inline void sched_rwsem_on_preempt_locked(struct rq *rq,
+						 struct task_struct *prev)
+{
+	if (!READ_ONCE(prev->nr_held_rwsems) || task_rq(prev) != rq ||
+	    !task_on_rq_queued(prev) || prev->se.sched_delayed ||
+	    prev->sched_class != &fair_sched_class)
+		return;
+
+	sched_rwsem_track_on_rq(rq, prev);
+	sched_rwsem_check_boost(prev, true);
+}
+
+static inline void sched_rwsem_tick_locked(struct rq *rq)
+{
+	struct task_struct *curr = rq->curr;
+	struct task_struct *p, *tmp;
+	bool need_resched = false;
+
+	if (READ_ONCE(curr->nr_held_rwsems) &&
+	    curr->sched_class == &fair_sched_class &&
+	    task_rq(curr) == rq && task_on_rq_queued(curr) &&
+	    !curr->se.sched_delayed) {
+		sched_rwsem_track_on_rq(rq, curr);
+		sched_rwsem_check_boost(curr, true);
+	}
+
+	/*
+	 * Lazily unlink tasks whose unlock fastpath skipped rq->lock because
+	 * they were never boosted (!nr_held_rwsems short-circuits sem access),
+	 * or if proxy/delayed-dequeue movement left a stale rq link.
+	 */
+	list_for_each_entry_safe(p, tmp, &rq->held_rwsem_tasks, rwsem_rq_node) {
+		if (!READ_ONCE(p->nr_held_rwsems) ||
+		    task_rq(p) != rq || !task_on_rq_queued(p)) {
+			sched_rwsem_dequeue_locked(p);
+			continue;
+		}
+		if (p == curr || task_on_cpu(rq, p) || p->se.sched_delayed)
+			continue;
+		sched_rwsem_check_boost(p, true);
+		if (p->rwsem_boost_prio < curr->prio)
+			need_resched = true;
+	}
+
+	if (need_resched)
+		resched_curr(rq);
+}
+
 void sched_rwsem_recalc_boost(struct task_struct *p)
 {
 	guard(task_rq_lock)(p);
 
+	if (!READ_ONCE(p->nr_held_rwsems))
+		sched_rwsem_dequeue_locked(p);
 	if (p->sched_class == &fair_sched_class) {
 		update_rq_clock(task_rq(p));
 		sched_rwsem_check_boost(p, !p->se.sched_delayed);
@@ -1629,6 +1712,16 @@ static inline bool sched_rwsem_is_boosted(const struct task_struct *p)
 }
 
 static inline void sched_rwsem_fork_init(struct task_struct *p) { }
+static inline void sched_rwsem_rq_init(struct rq *rq) { }
+static inline void sched_rwsem_wakeup_boost(struct task_struct *p) { }
+
+static inline void sched_rwsem_enqueue_locked(struct rq *rq,
+					      struct task_struct *p) { }
+
+static inline void sched_rwsem_on_preempt_locked(struct rq *rq,
+						 struct task_struct *prev) { }
+
+static inline void sched_rwsem_tick_locked(struct rq *rq) { }
 #endif
 
 void set_load_weight(struct task_struct *p, bool update_load)
@@ -2284,6 +2377,8 @@ void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 	if (!(flags & ENQUEUE_NOCLOCK))
 		update_rq_clock(rq);
 
+	sched_rwsem_enqueue_locked(rq, p);
+
 	/*
 	 * Can be before ->enqueue_task() because uclamp considers the
 	 * ENQUEUE_DELAYED task before its ->sched_delayed gets cleared
@@ -2323,7 +2418,11 @@ inline bool dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	 * and mark the task ->sched_delayed.
 	 */
 	uclamp_rq_dec(rq, p);
-	return p->sched_class->dequeue_task(rq, p, flags);
+	if (p->sched_class->dequeue_task(rq, p, flags)) {
+		sched_rwsem_dequeue_locked(p);
+		return true;
+	}
+	return false;
 }
 
 void activate_task(struct rq *rq, struct task_struct *p, int flags)
@@ -4566,6 +4665,8 @@ int try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 		 */
 		smp_cond_load_acquire(&p->on_cpu, !VAL);
 
+		sched_rwsem_wakeup_boost(p);
+
 		cpu = select_task_rq(p, p->wake_cpu, &wake_flags);
 		if (task_cpu(p) != cpu) {
 			wake_flags |= WF_MIGRATED;
@@ -5957,6 +6058,7 @@ void sched_tick(void)
 		resched_curr(rq);
 
 	donor->sched_class->task_tick(rq, donor, 0);
+	sched_rwsem_tick_locked(rq);
 	if (sched_feat(LATENCY_WARN))
 		resched_latency = cpu_resched_latency(rq);
 	calc_global_load_tick(rq);
@@ -7390,6 +7492,8 @@ static void __sched notrace __schedule(int sched_mode)
 				  !task_is_blocked(prev) || !scx_allow_proxy_exec(prev));
 		switch_count = &prev->nvcsw;
 	}
+
+	sched_rwsem_on_preempt_locked(rq, prev);
 
 pick_again:
 	assert_balance_callbacks_empty(rq);
@@ -9132,6 +9236,7 @@ void __init sched_init(void)
 		rq->max_idle_balance_cost = sysctl_sched_migration_cost;
 
 		INIT_LIST_HEAD(&rq->cfs_tasks);
+		sched_rwsem_rq_init(rq);
 
 		rq_attach_root(rq, &def_root_domain);
 #ifdef CONFIG_NO_HZ_COMMON

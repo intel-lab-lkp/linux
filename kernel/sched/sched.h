@@ -1336,6 +1336,13 @@ struct rq {
 	int			online;
 
 	struct list_head cfs_tasks;
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+	/*
+	 * Queued fair tasks holding an rwsem; protected by rq->lock and
+	 * unlinked on dequeue_task() (incl. migration and TASK_DEAD).
+	 */
+	struct list_head	held_rwsem_tasks;
+#endif
 
 	struct sched_avg	avg_rt;
 	struct sched_avg	avg_dl;
@@ -4429,7 +4436,18 @@ static inline int sched_rwsem_effective_prio(struct task_struct *p)
 	return sched_rwsem_prio(p, p->normal_prio);
 }
 
+int sched_rwsem_compute_boost_prio(struct task_struct *p);
 bool sched_rwsem_check_boost(struct task_struct *p, bool update_load);
+
+/*
+ * Remove @p when it leaves an rq (sleep, migration, class change,
+ * TASK_DEAD via DEQUEUE_SPECIAL, or stale cross-rq cleanup).
+ */
+static inline void sched_rwsem_dequeue_locked(struct task_struct *p)
+{
+	if (!list_empty(&p->rwsem_rq_node))
+		list_del_init(&p->rwsem_rq_node);
+}
 #else
 static inline int sched_rwsem_cfs_prio(const struct task_struct *p)
 {
@@ -4441,10 +4459,19 @@ static inline int sched_rwsem_effective_prio(const struct task_struct *p)
 	return p->normal_prio;
 }
 
+static inline int sched_rwsem_compute_boost_prio(struct task_struct *p)
+{
+	return MAX_PRIO;
+}
+
 static inline bool sched_rwsem_check_boost(struct task_struct *p,
 					   bool update_load)
 {
 	return false;
+}
+
+static inline void sched_rwsem_dequeue_locked(struct task_struct *p)
+{
 }
 #endif
 

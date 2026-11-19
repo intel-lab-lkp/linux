@@ -11360,6 +11360,53 @@ static struct task_struct *detach_one_task(struct lb_env *env)
 	return NULL;
 }
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+/*
+ * On idle pull, prioritize migrating a fair task holding a contended rwsem
+ * so a blocked high-priority waiter is not starved on a busy little core.
+ */
+static int detach_boosted_rwsem_task(struct lb_env *env)
+{
+	struct task_struct *p, *tmp;
+
+	if (env->idle != CPU_IDLE && env->idle != CPU_NEWLY_IDLE)
+		return 0;
+
+	list_for_each_entry_safe(p, tmp, &env->src_rq->held_rwsem_tasks,
+				 rwsem_rq_node) {
+		if (env->src_rq->nr_running <= 1)
+			break;
+		if (task_rq(p) != env->src_rq || !task_on_rq_queued(p)) {
+			sched_rwsem_dequeue_locked(p);
+			continue;
+		}
+		if (task_on_cpu(env->src_rq, p) || p->se.sched_delayed)
+			continue;
+		if (sched_rwsem_compute_boost_prio(p) >= MAX_PRIO)
+			continue;
+		if (!can_migrate_task(p, env))
+			continue;
+
+		/*
+		 * enqueue_task() on dst_rq updates the boosted weight
+		 * via sched_rwsem_enqueue_locked(), avoiding a redundant
+		 * reweight_eevdf() on src_rq before detaching.
+		 */
+		detach_task(p, env);
+		list_add(&p->se.group_node, &env->tasks);
+		env->imbalance = 0;
+		return 1;
+	}
+
+	return 0;
+}
+#else
+static inline int detach_boosted_rwsem_task(struct lb_env *env)
+{
+	return 0;
+}
+#endif
+
 /*
  * detach_tasks() -- tries to detach up to imbalance load/util/tasks from
  * busiest_rq, as part of a balancing operation within domain "sd".
@@ -11386,6 +11433,10 @@ static int detach_tasks(struct lb_env *env)
 
 	if (env->imbalance <= 0)
 		return 0;
+
+	detached = detach_boosted_rwsem_task(env);
+	if (detached)
+		return detached;
 
 	while (!list_empty(tasks)) {
 		/*
