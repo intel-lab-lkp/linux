@@ -159,6 +159,23 @@ inline int nci_request(struct nci_dev *ndev,
 	return rc;
 }
 
+/**
+ * nci_cancel_pending_cmds - stop and discard queued NCI commands
+ * @ndev: NCI device
+ *
+ * The caller must first prevent command producers from submitting new work.
+ * This helper may sleep and must not be called from cmd_work.
+ */
+void nci_cancel_pending_cmds(struct nci_dev *ndev)
+{
+	timer_delete_sync(&ndev->cmd_timer);
+	atomic_set(&ndev->cmd_cnt, 0);
+	cancel_work_sync(&ndev->cmd_work);
+	timer_delete_sync(&ndev->cmd_timer);
+	skb_queue_purge(&ndev->cmd_q);
+}
+EXPORT_SYMBOL(nci_cancel_pending_cmds);
+
 static void nci_reset_req(struct nci_dev *ndev, const void *opt)
 {
 	struct nci_core_reset_cmd cmd;
@@ -596,11 +613,7 @@ static int nci_close_device(struct nci_dev *ndev)
 	flush_workqueue(ndev->tx_wq);
 
 	/* Stop command producers before flushing the transport backlog. */
-	timer_delete_sync(&ndev->cmd_timer);
-	skb_queue_purge(&ndev->cmd_q);
-	flush_workqueue(ndev->cmd_wq);
-	timer_delete_sync(&ndev->cmd_timer);
-	flush_workqueue(ndev->cmd_wq);
+	nci_cancel_pending_cmds(ndev);
 	if (ndev->ops->flush)
 		flush_rc = ndev->ops->flush(ndev);
 
@@ -619,11 +632,7 @@ static int nci_close_device(struct nci_dev *ndev)
 		 * Remove that command before admitting a driver close callback,
 		 * some of which issue their own synchronous NCI command.
 		 */
-		timer_delete_sync(&ndev->cmd_timer);
-		atomic_set(&ndev->cmd_cnt, 0);
-		cancel_work_sync(&ndev->cmd_work);
-		timer_delete_sync(&ndev->cmd_timer);
-		skb_queue_purge(&ndev->cmd_q);
+		nci_cancel_pending_cmds(ndev);
 		atomic_set(&ndev->cmd_cnt, 1);
 		clear_bit(NCI_CLOSING, &ndev->flags);
 	}
@@ -633,11 +642,7 @@ static int nci_close_device(struct nci_dev *ndev)
 
 	set_bit(NCI_CLOSING, &ndev->flags);
 	clear_bit(NCI_INIT, &ndev->flags);
-	timer_delete_sync(&ndev->cmd_timer);
-	atomic_set(&ndev->cmd_cnt, 0);
-	cancel_work_sync(&ndev->cmd_work);
-	timer_delete_sync(&ndev->cmd_timer);
-	skb_queue_purge(&ndev->cmd_q);
+	nci_cancel_pending_cmds(ndev);
 
 	timer_delete_sync(&ndev->data_timer);
 
@@ -1358,6 +1363,8 @@ void nci_unregister_device(struct nci_dev *ndev)
 	struct nci_conn_info *conn_info, *n;
 
 	nfc_unregister_rfkill(ndev->nfc_dev);
+	if (ndev->ops->shutdown)
+		ndev->ops->shutdown(ndev);
 	/* This set_bit is not protected with specialized barrier,
 	 * However, it is fine because the mutex_lock(&ndev->req_lock);
 	 * in nci_close_device() will help to emit one.

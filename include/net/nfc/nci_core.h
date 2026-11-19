@@ -78,6 +78,13 @@ struct nci_ops {
 	 * will then skip the reset exchange.
 	 */
 	int   (*flush)(struct nci_dev *ndev);
+	/*
+	 * Stop driver-private asynchronous activity after NFC admission has
+	 * closed and before core queues are destroyed.  This callback may sleep,
+	 * runs without req_lock held, and may use the still-live core workqueues
+	 * while draining.  It must not leave work which can submit new commands.
+	 */
+	void  (*shutdown)(struct nci_dev *ndev);
 	int   (*setup)(struct nci_dev *ndev);
 	int   (*post_setup)(struct nci_dev *ndev);
 	int   (*fw_download)(struct nci_dev *ndev, const char *firmware_name);
@@ -303,6 +310,7 @@ int nci_core_init(struct nci_dev *ndev);
 
 int nci_recv_frame(struct nci_dev *ndev, struct sk_buff *skb);
 int nci_send_frame(struct nci_dev *ndev, struct sk_buff *skb);
+void nci_cancel_pending_cmds(struct nci_dev *ndev);
 int nci_set_config(struct nci_dev *ndev, __u8 id, size_t len, const __u8 *val);
 
 int nci_nfcee_discover(struct nci_dev *ndev, u8 action);
