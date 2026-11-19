@@ -2874,7 +2874,7 @@ static int only_one_child(struct pci_bus *bus)
  */
 int pci_scan_slot(struct pci_bus *bus, int devfn)
 {
-	struct pci_dev *dev;
+	struct pci_dev *dev, *dev0 = NULL;
 	int fn = 0, nr = 0;
 
 	if (only_one_child(bus) && (devfn > 0))
@@ -2887,6 +2887,8 @@ int pci_scan_slot(struct pci_bus *bus, int devfn)
 				nr++;
 			if (fn > 0)
 				dev->multifunction = 1;
+			else
+				dev0 = dev;
 		} else if (fn == 0) {
 			/*
 			 * Function 0 is required unless we are running on
@@ -2898,6 +2900,18 @@ int pci_scan_slot(struct pci_bus *bus, int devfn)
 		}
 		fn = next_fn(bus, dev, fn);
 	} while (fn >= 0);
+
+	/*
+	 * Function 0's reset methods were probed before the other functions
+	 * were on bus->devices, so a bus reset looked possible then.  Its
+	 * "reset_method" file already exists and userspace may have changed
+	 * the list, so only drop the methods that can't work now.  The device
+	 * lock keeps a write to that file from landing in the middle.
+	 */
+	if (dev0 && !pci_dev_is_added(dev0) && nr > 1) {
+		guard(device)(&dev0->dev);
+		pci_prune_reset_methods(dev0);
+	}
 
 	/* Only one slot has PCIe device */
 	if (bus->self && nr)

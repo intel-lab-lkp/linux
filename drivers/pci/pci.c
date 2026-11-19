@@ -5335,6 +5335,41 @@ void pci_init_reset_methods(struct pci_dev *dev)
 }
 
 /**
+ * pci_prune_reset_methods - drop reset methods that no longer work
+ * @dev: PCI device to check
+ *
+ * Probe each of @dev's current reset methods again and remove the ones
+ * that fail, keeping the order of the rest.  Unlike pci_init_reset_methods(),
+ * this never adds a method, so a list set through sysfs is kept, except for
+ * methods that can no longer work.
+ *
+ * Context: The caller must hold the device lock of @dev, which serializes
+ * this against resets and writes to the "reset_method" sysfs file.
+ */
+void pci_prune_reset_methods(struct pci_dev *dev)
+{
+	u8 methods[PCI_NUM_RESET_METHODS] = {};
+	int m, i, n = 0, rc;
+
+	might_sleep();
+	device_lock_assert(&dev->dev);
+
+	for (i = 0; i < PCI_NUM_RESET_METHODS; i++) {
+		m = dev->reset_methods[i];
+		if (!m)
+			break;
+
+		rc = pci_reset_fn_methods[m].reset_fn(dev, PCI_RESET_PROBE);
+		if (!rc)
+			methods[n++] = m;
+		else if (rc != -ENOTTY)
+			break;
+	}
+
+	memcpy(dev->reset_methods, methods, sizeof(dev->reset_methods));
+}
+
+/**
  * pci_reset_function - quiesce and reset a PCI device function
  * @dev: PCI device to reset
  *
