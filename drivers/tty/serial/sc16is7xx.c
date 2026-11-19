@@ -1605,13 +1605,9 @@ int sc16is7xx_probe(struct device *dev, const struct sc16is7xx_devtype *devtype,
 		dev_dbg(dev,
 			"No interrupt pin definition, falling back to polling mode\n");
 
-	s->clk = devm_clk_get_optional(dev, NULL);
+	s->clk = devm_clk_get_optional_enabled(dev, NULL);
 	if (IS_ERR(s->clk))
 		return PTR_ERR(s->clk);
-
-	ret = clk_prepare_enable(s->clk);
-	if (ret)
-		return ret;
 
 	freq = clk_get_rate(s->clk);
 	if (freq == 0) {
