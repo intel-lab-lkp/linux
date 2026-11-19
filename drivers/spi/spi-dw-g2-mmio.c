@@ -11,12 +11,161 @@
 
 #include "spi-dw-g2.h"
 
+/*
+ * Module parameter: select transfer mode at load time.
+ *   1 = XIP (memory-mapped direct access)
+ *   0 = indirect (default, FIFO-based, uses exec_mem_op path)
+ *
+ * Can also be changed at runtime via sysfs:
+ *   /sys/devices/.../xip_mode
+ */
+static int xip_mode;
+module_param(xip_mode, int, 0644);
+MODULE_PARM_DESC(xip_mode, "Transfer mode: 0=indirect (default), 1=XIP");
+
+/*
+ * XIP Performance Optimization Parameters
+ *
+ * xip_continuous_mode / xip_prefetch_mode:
+ *   -1 = auto / use DT property (default; DT also defaults to disabled)
+ *    0 = force disabled (overrides DT)
+ *    1 = force enabled (overrides DT, requires flash support, e.g., 0xEB)
+ *
+ * Both modes default to DISABLED unless explicitly enabled via DT or
+ * module parameter, because they require flash commands that support
+ * continuous read mode. Using them with incompatible commands like 0x6B
+ * (Fast Read Quad Output) causes data corruption.
+ */
+static int xip_continuous_mode = -1;
+module_param(xip_continuous_mode, int, 0644);
+MODULE_PARM_DESC(xip_continuous_mode,
+		 "XIP continuous transfer mode: -1=auto/DT (default), 0=disabled, 1=enabled");
+
+static int xip_prefetch_mode = -1;
+module_param(xip_prefetch_mode, int, 0644);
+MODULE_PARM_DESC(xip_prefetch_mode,
+		 "XIP prefetch mode: -1=auto/DT (default), 0=disabled, 1=enabled");
+
+
 struct dw_spi_g2_mmio {
 	struct dw_spi_g2	dws;
 	struct clk		*clk;
 	struct clk		*pclk;
 	struct reset_control	*rstc;
 };
+
+static ssize_t xip_mode_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+
+	return sysfs_emit(buf, "%d\n", dws->use_xip ? 1 : 0);
+}
+
+static ssize_t xip_mode_store(struct device *dev,
+			      struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+	int val;
+
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+
+	if (val != 0 && val != 1)
+		return -EINVAL;
+
+	if (val && !dws->xip_mem) {
+		dev_err(dev, "Cannot enable XIP: no memory-mapped region available\n");
+		return -EINVAL;
+	}
+
+	dws->use_xip = !!val;
+	dev_info(dev, "Transfer mode set to %s\n",
+		 dws->use_xip ? "XIP (direct)" : "indirect (FIFO)");
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(xip_mode);
+
+static ssize_t xip_continuous_mode_show(struct device *dev,
+					struct device_attribute *attr,
+					char *buf)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+
+	return sysfs_emit(buf, "%d\n", dws->xip_continuous_mode ? 1 : 0);
+}
+
+static ssize_t xip_continuous_mode_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+	int val;
+
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+
+	if (val != 0 && val != 1)
+		return -EINVAL;
+
+	if (val && !dws->xip_mem) {
+		dev_err(dev, "Cannot enable continuous mode: no XIP region\n");
+		return -EINVAL;
+	}
+
+	dws->xip_continuous_mode = !!val;
+	dev_info(dev, "XIP continuous transfer mode: %s\n",
+		 dws->xip_continuous_mode ? "enabled" : "disabled");
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(xip_continuous_mode);
+
+static ssize_t xip_prefetch_mode_show(struct device *dev,
+				      struct device_attribute *attr,
+				      char *buf)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+
+	return sysfs_emit(buf, "%d\n", dws->xip_prefetch_mode ? 1 : 0);
+}
+
+static ssize_t xip_prefetch_mode_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct spi_controller *ctlr = dev_get_drvdata(dev);
+	struct dw_spi_g2 *dws = spi_controller_get_devdata(ctlr);
+	int val;
+
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+
+	if (val != 0 && val != 1)
+		return -EINVAL;
+
+	if (val && !dws->xip_mem) {
+		dev_err(dev, "Cannot enable prefetch: no XIP region\n");
+		return -EINVAL;
+	}
+
+	dws->xip_prefetch_mode = !!val;
+	dev_info(dev, "XIP prefetch mode: %s\n",
+		 dws->xip_prefetch_mode ? "enabled" : "disabled");
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(xip_prefetch_mode);
 
 static int dw_spi_g2_mmio_probe(struct platform_device *pdev)
 {
@@ -45,6 +194,24 @@ static int dw_spi_g2_mmio_probe(struct platform_device *pdev)
 	if (IS_ERR(dws->regs)) {
 		ret = PTR_ERR(dws->regs);
 		goto err_put;
+	}
+
+	/* XIP memory region for direct mapping */
+	mem = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (mem) {
+		dws->xip_mem = devm_ioremap_resource(&pdev->dev, mem);
+		if (IS_ERR(dws->xip_mem)) {
+			dev_warn(&pdev->dev, "Failed to map XIP region, direct mapping disabled\n");
+			dws->xip_mem = NULL;
+		} else {
+			dws->xip_phys = mem->start;
+			dws->xip_len = resource_size(mem);
+			dev_info(&pdev->dev, "XIP region mapped: phys=0x%llx len=0x%zx\n",
+				 (unsigned long long)dws->xip_phys, dws->xip_len);
+		}
+	} else {
+		dws->xip_mem = NULL;
+		dev_dbg(&pdev->dev, "XIP memory region not specified, direct mapping disabled\n");
 	}
 
 	/*
@@ -126,6 +293,74 @@ static int dw_spi_g2_mmio_probe(struct platform_device *pdev)
 	dev_dbg(dws->dev, "HW_CAPS = 0x%08x\n", dws->hw_caps);
 
 	dws->max_freq = clk_get_rate(dwsmmio->clk);
+
+	/*
+	 * XIP (Direct Mapping) mode configuration.
+	 *
+	 * XIP is enabled ONLY if ALL conditions are met:
+	 *   1. XIP memory region available in DT
+	 *   2. Device tree has snps,xip-enabled property
+	 *   3. Module parameter xip_mode=1 (or runtime sysfs)
+	 *
+	 * This provides safe default (disabled) while allowing controlled enabling.
+	 * Runtime control via sysfs: /sys/devices/.../xip_mode
+	 */
+	bool dt_xip_enabled = device_property_read_bool(&pdev->dev, "snps,xip-enabled");
+	bool param_xip_enabled = xip_mode != 0;
+
+	dws->use_xip = dws->xip_mem && dt_xip_enabled && param_xip_enabled;
+
+	if (dws->xip_mem) {
+		dev_info(&pdev->dev, "XIP mode: %s (DT=%s, param=%s, both required)\n",
+			 dws->use_xip ? "enabled" : "disabled",
+			 dt_xip_enabled ? "yes" : "no",
+			 param_xip_enabled ? "yes" : "no");
+	} else {
+		dev_info(&pdev->dev, "XIP mode: disabled (no memory region in DT)\n");
+	}
+
+	/*
+	 * XIP Performance Optimization Configuration
+	 *
+	 * Both modes default to DISABLED for safety - they require flash
+	 * commands that support continuous read mode (e.g., 0xEB Quad I/O).
+	 * Standard 0x6B (Fast Read Quad Output) does NOT support these
+	 * optimizations and will cause data corruption.
+	 *
+	 * Resolution order (last wins):
+	 *   1. Default: false
+	 *   2. DT property (snps,xip-{continuous,prefetch}-mode) enables
+	 *   3. Module parameter (xip_{continuous,prefetch}_mode) overrides DT
+	 *      Use module param value 0 to force-disable even when DT enables.
+	 *
+	 * Runtime override is also possible via debugfs/sysfs after probe.
+	 */
+	dws->xip_continuous_mode = false;
+	dws->xip_prefetch_mode = false;
+
+	if (dws->xip_mem) {
+		if (device_property_read_bool(&pdev->dev,
+					      "snps,xip-continuous-mode"))
+			dws->xip_continuous_mode = true;
+		if (device_property_read_bool(&pdev->dev,
+					      "snps,xip-prefetch-mode"))
+			dws->xip_prefetch_mode = true;
+
+		/* Module params override DT (>=0 forces explicit value) */
+		if (xip_continuous_mode >= 0)
+			dws->xip_continuous_mode = !!xip_continuous_mode;
+		if (xip_prefetch_mode >= 0)
+			dws->xip_prefetch_mode = !!xip_prefetch_mode;
+
+		dev_info(&pdev->dev, "XIP continuous transfer mode: %s\n",
+			 dws->xip_continuous_mode ? "enabled" : "disabled");
+		dev_info(&pdev->dev, "XIP prefetch mode: %s\n",
+			 dws->xip_prefetch_mode ? "enabled" : "disabled");
+		if (dws->xip_continuous_mode || dws->xip_prefetch_mode)
+			dev_info(&pdev->dev,
+				 "XIP optimizations require flash supporting continuous read (e.g., 0xEB)\n");
+	}
+
 	/* SPI Controller Setup */
 	ctlr->bus_num = of_alias_get_id(pdev->dev.of_node, "spi");
 	if (ctlr->bus_num < 0)
@@ -151,7 +386,29 @@ static int dw_spi_g2_mmio_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_pm;
 
-	dev_info(&pdev->dev, "DW SSI G2 MMIO probed\n");
+	ret = device_create_file(&pdev->dev, &dev_attr_xip_mode);
+	if (ret)
+		dev_warn(&pdev->dev,
+			 "Failed to create xip_mode sysfs attribute: %d\n",
+			 ret);
+
+	if (dws->xip_mem) {
+		ret = device_create_file(&pdev->dev,
+					 &dev_attr_xip_continuous_mode);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "Failed to create xip_continuous_mode sysfs: %d\n",
+				 ret);
+
+		ret = device_create_file(&pdev->dev,
+					 &dev_attr_xip_prefetch_mode);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "Failed to create xip_prefetch_mode sysfs: %d\n",
+				 ret);
+	}
+	dev_info(&pdev->dev, "DW SSI G2 MMIO probed (mode=%s)\n",
+		 dws->use_xip ? "XIP" : "indirect");
 	return 0;
 
 err_pm:
@@ -168,10 +425,14 @@ static void dw_spi_g2_mmio_remove(struct platform_device *pdev)
 	struct spi_controller *ctlr = platform_get_drvdata(pdev);
 	struct dw_spi_g2_mmio *dwsmmio = spi_controller_get_devdata(ctlr);
 
+	device_remove_file(&pdev->dev, &dev_attr_xip_mode);
+	device_remove_file(&pdev->dev, &dev_attr_xip_continuous_mode);
+	device_remove_file(&pdev->dev, &dev_attr_xip_prefetch_mode);
 	spi_unregister_controller(ctlr);
 	dw_spi_g2_deinit(&dwsmmio->dws);
 	pm_runtime_disable(&pdev->dev);
 	reset_control_assert(dwsmmio->rstc);
+	dw_spi_g2_enable(&dwsmmio->dws, false);
 }
 
 static const struct of_device_id dw_spi_g2_of_match[] = {
