@@ -134,7 +134,7 @@
 #define RDES3_INT_ON_COMPLETION_EN	BIT(30)
 
 /* TDS3 use for both format (read and write back) */
-#define RDES3_OWN			BIT(31)
+#define RDES3_OWN			((u32)BIT(31))	/* silence sparse */
 
 extern const struct stmmac_mode_ops dwmac4_ring_mode_ops;
 extern const struct stmmac_desc_ops dwmac4_desc_ops;
