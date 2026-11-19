@@ -202,6 +202,12 @@ andx_again:
 		return SERVER_HANDLER_ABORT;
 	}
 
+	/* MS-SMB2 3.3.5.2.9: a session that must encrypt takes no plaintext */
+	if (work->sess && work->sess->enc_required && !work->encrypted) {
+		conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
+		return SERVER_HANDLER_ABORT;
+	}
+
 	signed_req = conn->ops->is_sign_req && conn->ops->is_sign_req(work, command);
 	/*
 	 * sess->sign is cleared once encryption is negotiated, even when the
