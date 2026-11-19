@@ -126,7 +126,7 @@ static int debugfs_print_run(struct seq_file *seq, void *v)
 	struct kunit_suite *suite = (struct kunit_suite *)seq->private;
 
 	seq_puts(seq, "Write to this file to trigger the test suite to run.\n");
-	seq_printf(seq, "usage: echo \"any string\" > /sys/kernel/debugfs/kunit/%s/run\n",
+	seq_printf(seq, "usage: echo \"any string\" > /sys/kernel/debug/kunit/%s/run\n",
 			suite->name);
 	return 0;
 }
