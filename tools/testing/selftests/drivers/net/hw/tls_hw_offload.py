@@ -3,15 +3,20 @@
 
 """Test kTLS hardware offload using a C helper binary."""
 
+import time
 from collections import defaultdict
 
 from lib.py import (
     CmdExitFailure,
+    KsftFailEx,
     KsftNamedVariant,
     KsftSkipEx,
     NetDrvEpEnv,
     bkg,
     cmd,
+    defer,
+    ip,
+    ksft_disruptive,
     ksft_eq,
     ksft_exit,
     ksft_ge,
@@ -19,8 +24,19 @@ from lib.py import (
     ksft_run,
     ksft_variants,
     rand_port,
+    wait_file,
     wait_port_listen,
 )
+
+BOND_IFNAME = "tlsbond0"
+
+# Send/recv timeout (-T) for -P cases: the echo stalls for as long as the
+# bounced link takes to retrain, seconds on a real NIC.
+PAUSE_IO_TIMEOUT_S = 45
+
+# How long bounce_inflight() keeps the slave down: far longer than the
+# released client takes to send, and well inside PAUSE_IO_TIMEOUT_S.
+INFLIGHT_OUTAGE_S = 2
 
 # `ethtool -S` counters on the DUT NIC, from the minimum set every TLS
 # offload driver should report (Documentation/networking/tls-offload.rst,
@@ -198,7 +214,7 @@ def verify_tls_counters(stats_before, stats_after, is_dut, hw_directions=()):
 
 def run_tls_test(cfg, cipher="128", tls_version="1.2",
                  buffer_size=None, random_max=None, ipver="4",
-                 record_type=None):
+                 record_type=None, pause=None):
     """Run the TLS offload test.
 
     The DUT runs the TLS client and the remote runs the echo server.
@@ -213,6 +229,11 @@ def run_tls_test(cfg, cipher="128", tls_version="1.2",
     kTLS because TLS is pairwise, but verify_tls_counters() requires HW
     offload only in enabled DUT directions. The peer and the DUT's other
     direction may use SW kTLS.
+
+    pause: if set, the client stops halfway through the echo, pause(cfg)
+           runs, and the client resumes once it returns. pause() may hand
+           back a handle to work it scheduled to run after that point,
+           which is reaped here once the echo is done.
     """
     require_tls_setup(cfg)
 
@@ -228,8 +249,14 @@ def run_tls_test(cfg, cipher="128", tls_version="1.2",
     port = rand_port()
     send_size = random_max or buffer_size
 
+    # -T only for -P cases; the rest keep the short, loud timeouts.
+    io_opt = f"-T {PAUSE_IO_TIMEOUT_S}" if pause else None
+    budget = {"timeout": 2 * PAUSE_IO_TIMEOUT_S + 30} if pause else {}
+
     server_parts = [f"{cfg.bin_remote} server -p {port} -c {cipher}",
                     f"-v {tls_version}", f"-{ipver}"]
+    if io_opt:
+        server_parts.append(io_opt)
     if send_size:
         server_parts.append(f"-b {send_size}")
     if record_type:
@@ -244,6 +271,10 @@ def run_tls_test(cfg, cipher="128", tls_version="1.2",
         client_parts.append(f"-b {buffer_size}")
     if record_type:
         client_parts.append(f"-t {record_type}")
+    if pause:
+        client_parts.append("-P")
+        if io_opt:
+            client_parts.append(io_opt)
     client_cmd = " ".join(client_parts)
 
     stats_before_local = read_tls_stats()
@@ -254,11 +285,33 @@ def run_tls_test(cfg, cipher="128", tls_version="1.2",
     # once it exits, so the helper keeps its per-connection output small
     # (see the note on verbose in tls_hw_offload.c); do not pass -V.
     #
-    # Both helpers exit on their own within HELPER_TIMEOUT_S (see
+    # Both helpers exit on their own within their SIGALRM lifetime (see
     # tls_hw_offload.c), so nothing outlives the variant even on failure.
-    with bkg(server_cmd, host=cfg.remote, exit_wait=True):
+    with bkg(server_cmd, host=cfg.remote, exit_wait=True, **budget):
         wait_port_listen(port, host=cfg.remote)
-        cmd(client_cmd)
+        if pause:
+            # bkg() returns once the client is paused; leaving the block
+            # resumes it and waits for the echo.
+            pending = None
+            reap_timeout = INFLIGHT_OUTAGE_S + 10
+            try:
+                # The client reports ready only after half the echo, over
+                # a link that has just retrained.
+                with bkg(client_cmd, ksft_wait=30, **budget):
+                    pending = pause(cfg)
+            except BaseException:
+                # Cut what pause() scheduled short without masking the
+                # failure: restore_nic() brings the link back regardless.
+                if pending:
+                    pending.process(terminate=True, fail=False,
+                                    timeout=reap_timeout)
+                raise
+            # The echo needed the link back, so this has finished.
+            if pending:
+                pending.process(terminate=False, fail=True,
+                                timeout=reap_timeout)
+        else:
+            cmd(client_cmd)
 
     cfg.wait_hw_stats_settle()
     stats_after_local = read_tls_stats()
@@ -305,6 +358,145 @@ def test_tls_offload_record_type(cfg, record_type):
     run_tls_test(cfg, record_type=record_type)
 
 
+def wait_carrier(ifname, deadline=30):
+    """Wait for carrier, which can take a NIC well over wait_file()'s
+    default 5s after a flap.
+    """
+    wait_file(f"/sys/class/net/{ifname}/carrier",
+              lambda x: x.strip() == "1", deadline=deadline)
+
+
+def wait_reachable(bond, peer, deadline=30):
+    """Wait until the bond carries traffic to the peer.
+
+    Carrier is not enough: the peer can take a moment to answer after the
+    flap. Fail here rather than with an opaque connect() error in the
+    helper.
+    """
+    family = "-6" if ":" in peer else "-4"
+    end = time.monotonic() + deadline
+    while cmd(f"ping {family} -c1 -W1 -I {bond} {peer}",
+              fail=False).ret != 0:
+        if time.monotonic() > end:
+            raise KsftFailEx(f"{peer} unreachable through {bond}")
+        time.sleep(0.5)
+
+
+def restore_nic(cfg, addrs):
+    """Bring the NIC back up as a standalone link with its addresses."""
+    ip(f"link set dev {cfg.ifname} up")
+    for addr in addrs:
+        nodad = " nodad" if addr["family"] == "inet6" else ""
+        ip(f"addr replace {addr['local']}/{addr['prefixlen']} "
+           f"dev {cfg.ifname}{nodad}")
+    # Best effort: a raising defer() callback fails the case, and the next
+    # case waits for carrier itself.
+    try:
+        wait_carrier(cfg.ifname, deadline=10)
+    except TimeoutError:
+        ksft_pr(f"NOTE: {cfg.ifname} still without carrier, "
+                f"leaving it to the next case to wait for")
+
+
+def setup_bond(cfg):
+    """Enslave the DUT NIC to a single-slave bond for the rest of the case.
+
+    The bond offloads kTLS to a slave only when it maps each socket to a
+    fixed lower device (bond_sk_get_lower_dev()), which means balance-xor
+    or 802.3ad with xmit_hash_policy layer3+4. Use balance-xor: with one
+    slave it needs no LACP partner or switch setup.
+
+    The NIC's global addresses move to the bond and back on cleanup;
+    anything else on the NIC (routes, etc.) is lost, so use a dedicated
+    test interface.
+    """
+    # Give the bond the NIC's MAC rather than a random one that enslaving
+    # would impose on the NIC, so the peer's neighbour entries stay valid.
+    link = ip(f"link show dev {cfg.ifname}", json=True)[0]
+    mtu, mac = link["mtu"], link["address"]
+    addrs = [a for a in
+             ip(f"addr show dev {cfg.ifname}", json=True)[0]["addr_info"]
+             if a.get("scope") == "global"]
+    if not addrs:
+        raise KsftSkipEx(f"No global address on {cfg.ifname} to move to "
+                         f"{BOND_IFNAME}")
+
+    ip(f"link add {BOND_IFNAME} address {mac} mtu {mtu} type bond "
+       "mode balance-xor xmit_hash_policy layer3+4 miimon 100")
+    # defer() runs LIFO: delete the bond (releasing the NIC) first.
+    defer(restore_nic, cfg, addrs)
+    defer(ip, f"link del {BOND_IFNAME}")
+
+    for addr in addrs:
+        ip(f"addr del {addr['local']}/{addr['prefixlen']} dev {cfg.ifname}")
+    ip(f"link set dev {cfg.ifname} down")
+    ip(f"link set dev {cfg.ifname} master {BOND_IFNAME}")
+    ip(f"link set dev {BOND_IFNAME} up")
+    for addr in addrs:
+        nodad = " nodad" if addr["family"] == "inet6" else ""
+        ip(f"addr replace {addr['local']}/{addr['prefixlen']} "
+           f"dev {BOND_IFNAME}{nodad}")
+    wait_carrier(cfg.ifname)
+    wait_carrier(BOND_IFNAME)
+
+    for peer in filter(None, cfg.remote_addr_v.values()):
+        wait_reachable(BOND_IFNAME, peer)
+
+
+@ksft_variants([
+    KsftNamedVariant("tls12_aes128", "128"),
+    KsftNamedVariant("tls12_aes256", "256"),
+])
+@ksft_disruptive
+def test_tls_offload_bond(cfg, cipher):
+    """kTLS offload to the slave NIC through a bond."""
+    require_tls_setup(cfg)
+    setup_bond(cfg)
+    run_tls_test(cfg, cipher=cipher)
+
+
+def bounce_idle(cfg):
+    """Bounce the slave while the socket is idle, then resume the echo."""
+    ip(f"link set dev {cfg.ifname} down")
+    ip(f"link set dev {cfg.ifname} up")
+    wait_carrier(BOND_IFNAME)
+
+
+def bounce_inflight(cfg):
+    """Send the resumed echo into a bond that has no usable slave.
+
+    The client is released only after this returns, so bringing the slave
+    back here would race with it: a NIC that retrains quickly could be back
+    before the client sends. Instead, schedule the link-up after a fixed
+    outage, so the first record always hits a bond without an active
+    slave, is dropped, and leaves through the TX fallback on retransmit.
+
+    Returns the scheduled link-up for run_tls_test() to reap.
+    """
+    ip(f"link set dev {cfg.ifname} down")
+    return bkg(f"sleep {INFLIGHT_OUTAGE_S} && ip link set dev {cfg.ifname} up",
+               shell=True, exit_wait=True)
+
+
+@ksft_variants([
+    KsftNamedVariant("idle", bounce_idle),
+    KsftNamedVariant("inflight", bounce_inflight),
+])
+@ksft_disruptive
+def test_tls_offload_bond_bounce(cfg, bounce):
+    """Bounce the bond slave under an open offloaded socket.
+
+    NETDEV_DOWN on the slave moves the socket to the TX SW fallback, which
+    then runs at both the bond master and the slave and must encrypt only
+    once. Encrypting again with the same IV puts plaintext on the wire,
+    which the peer either fails to decrypt or, for a complete record,
+    accepts with a valid tag, giving an echo mismatch.
+    """
+    require_tls_setup(cfg)
+    setup_bond(cfg)
+    run_tls_test(cfg, pause=bounce)
+
+
 def main() -> None:
     """Set up the DUT/peer environment and run the offload test suites."""
     with NetDrvEpEnv(__file__, nsim_test=False) as cfg:
@@ -313,7 +505,8 @@ def main() -> None:
         cfg.tls_skip_reason = None
 
         ksft_run([test_tls_offload, test_tls_offload_sizes,
-                  test_tls_offload_record_type], args=(cfg, ))
+                  test_tls_offload_record_type, test_tls_offload_bond,
+                  test_tls_offload_bond_bounce], args=(cfg, ))
     ksft_exit()
 
 
