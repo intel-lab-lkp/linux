@@ -264,9 +264,61 @@ static int rzg2l_cru_pm_runtime_resume(struct device *dev)
 	return ret;
 }
 
+static int rzg2l_cru_pm_suspend(struct device *dev)
+{
+	struct rzg2l_cru_dev *cru = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&cru->lock);
+
+	if (cru->running) {
+		ret = rzg2l_cru_set_stream(cru, 0);
+		if (ret)
+			dev_warn(dev, "Failed to stop streaming: %d\n", ret);
+
+		rzg2l_cru_requeue_active_buffers(cru);
+	}
+
+	return pm_runtime_force_suspend(dev);
+}
+
+static int rzg2l_cru_pm_resume(struct device *dev)
+{
+	struct rzg2l_cru_dev *cru = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&cru->lock);
+
+	ret = pm_runtime_force_resume(dev);
+	if (!cru->running)
+		return ret;
+	if (ret)
+		goto err_running;
+
+	ret = reset_control_deassert(cru->aresetn);
+	if (ret)
+		goto err_running;
+
+	ret = rzg2l_cru_set_stream(cru, 1);
+	if (ret)
+		goto err_assert_aresetn;
+
+	return 0;
+
+err_assert_aresetn:
+	reset_control_assert(cru->aresetn);
+err_running:
+	dev_err(dev, "Failed to restart streaming: %d\n", ret);
+	cru->running = false;
+	vb2_queue_error(&cru->queue);
+
+	return ret;
+}
+
 static const struct dev_pm_ops rzg2l_cru_pm_ops = {
 	RUNTIME_PM_OPS(rzg2l_cru_pm_runtime_suspend,
 		       rzg2l_cru_pm_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(rzg2l_cru_pm_suspend, rzg2l_cru_pm_resume)
 };
 
 static int rzg2l_cru_probe(struct platform_device *pdev)
