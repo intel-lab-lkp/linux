@@ -3371,7 +3371,6 @@ static ssize_t ioc_qos_write(struct kernfs_open_file *of, char *input,
 			     size_t nbytes, loff_t off)
 {
 	struct blkg_conf_ctx ctx;
-	struct request_queue *q;
 	struct gendisk *disk;
 	struct ioc *ioc;
 	u32 qos[NR_QOS_PARAMS];
@@ -3512,9 +3511,8 @@ static ssize_t ioc_qos_write(struct kernfs_open_file *of, char *input,
 	blk_mq_unquiesce_queue(disk->queue);
 
 close_bdev:
-	q = ctx.bdev->bd_queue;
+	blk_mq_unfreeze_queue(ctx.bdev->bd_queue, memflags);
 	blkg_conf_close_bdev(&ctx);
-	blk_mq_unfreeze_queue(q, memflags);
 	return ret ?: nbytes;
 
 einval:
