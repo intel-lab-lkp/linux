@@ -2217,7 +2217,10 @@ static void shrink_active_list(unsigned long nr_to_scan,
 		if (unlikely(buffer_heads_over_limit)) {
 			if (folio_needs_release(folio) &&
 			    folio_trylock(folio)) {
-				filemap_release_folio(folio, 0);
+				if (!folio_mapped(folio) &&
+				    filemap_may_release_folio(folio, 1)) {
+					filemap_release_folio(folio, 0);
+				}
 				folio_unlock(folio);
 			}
 		}
