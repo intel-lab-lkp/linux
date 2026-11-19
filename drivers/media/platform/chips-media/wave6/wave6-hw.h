@@ -32,6 +32,8 @@ enum product_id {
 #define WTL_PIXEL_16BIT			1
 #define WTL_PIXEL_32BIT			2
 
+#define MAX_CSC_COEFF_NUM		4
+
 #define H265_NAL_UNIT_TYPE_IDR_W_RADL	19
 #define H265_NAL_UNIT_TYPE_IDR_N_LP	20
 
@@ -45,5 +47,10 @@ int wave6_vpu_build_up_dec_param(struct vpu_instance *inst, struct dec_open_para
 int wave6_vpu_dec_get_seq_info(struct vpu_instance *inst, struct dec_seq_info *info);
 int wave6_vpu_dec_fini_seq(struct vpu_instance *inst, u32 *fail_res);
 dma_addr_t wave6_vpu_dec_get_rd_ptr(struct vpu_instance *inst);
+
+int wave6_vpu_build_up_enc_param(struct device *dev, struct vpu_instance *inst,
+				 struct enc_open_param *param);
+int wave6_vpu_enc_get_seq_info(struct vpu_instance *inst, struct enc_seq_info *info);
+int wave6_vpu_enc_fini_seq(struct vpu_instance *inst, u32 *fail_res);
 
 #endif /* __WAVE6_HW_H__ */

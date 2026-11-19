@@ -92,7 +92,8 @@ static irqreturn_t wave6_vpu_core_irq_thread(int irq, void *dev_id)
 		if (!inst)
 			continue;
 
-		if (irq_info.status & BIT(W6_INT_BIT_INIT_SEQ)) {
+		if ((irq_info.status & BIT(W6_INT_BIT_INIT_SEQ)) ||
+		    (irq_info.status & BIT(W6_INT_BIT_ENC_SET_PARAM))) {
 			complete(&inst->irq_done);
 			continue;
 		}
