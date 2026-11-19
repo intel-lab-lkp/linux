@@ -1951,6 +1951,13 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
 	    !grp->pcpu_sched)
 		return;
 
+	/*
+	 * We got here from a sched_tick_remote(), meaning @p is making use of
+	 * NOHZ_FULL. Don't disturb it with a task_work() IPI.
+	 */
+	if (cpu_of(rq) != smp_processor_id())
+		return;
+
 	epoch = rq->cpu_epoch;
 	/* avoid moving backwards */
 	if (time_after_eq(grp->epoch, epoch))
