@@ -219,7 +219,8 @@ TEST_FILES := \
 # end of TEST_FILES
 
 # YNL files, must be before "include ..lib.mk"
-YNL_GEN_FILES := busy_poller
+# xsk_uso needs root and a NIC with loopback or a connected peer; see the source.
+YNL_GEN_FILES := busy_poller xsk_uso
 YNL_GEN_PROGS := \
 	netlink-dumps \
 	tun \
@@ -273,3 +274,10 @@ $(OUTPUT)/xdp_hw_metadata: xdp_hw_metadata.c xdp_metadata.h lib/xsk/xsk.c \
 	$(Q)$(CC) -I$(top_srcdir)/tools/include $(CFLAGS) -I$(OUTPUT) \
 		-I$(SCRATCH_DIR)/include \
 		$(filter %.c,$^) $(BPFOBJ) $(LDLIBS) -lelf -lz -o $@
+
+$(OUTPUT)/xsk_uso: xsk_uso.c lib/xsk/xsk.c lib/xsk/xsk.h $(BPFOBJ) \
+		   $(OUTPUT)/libynl.a
+	$(call msg,CC,,$@)
+	$(Q)$(CC) -I$(top_srcdir)/tools/include $(CFLAGS) \
+		-I$(SCRATCH_DIR)/include \
+		$(filter %.c,$^) $(BPFOBJ) $(OUTPUT)/libynl.a $(LDLIBS) -lelf -lz -o $@
