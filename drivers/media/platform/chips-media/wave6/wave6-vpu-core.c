@@ -181,6 +181,11 @@ static void wave6_vpu_core_free_temp_vbuf(void *data)
 	wave6_vdi_free_dma(&core->temp_vbuf);
 }
 
+static void wave6_vpu_core_unregister_dec(void *data)
+{
+	wave6_vpu_dec_unregister_device(data);
+}
+
 static int wave6_vpu_core_probe(struct platform_device *pdev)
 {
 	struct vpu_core_device *core;
@@ -277,6 +282,22 @@ static int wave6_vpu_core_probe(struct platform_device *pdev)
 	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)
 		return ret;
+
+	if (core->res->codec_types & WAVE6_IS_DEC) {
+		ret = wave6_vpu_dec_register_device(core);
+		if (ret) {
+			dev_err(&pdev->dev,
+				"failed to register video_dev_dec: %d\n", ret);
+			return ret;
+		}
+
+		ret = devm_add_action_or_reset(&pdev->dev, wave6_vpu_core_unregister_dec, core);
+		if (ret)
+			return ret;
+	}
+
+	dev_dbg(&pdev->dev, "Added wave6 driver with caps %s\n",
+		core->res->codec_types & WAVE6_IS_DEC ? "'DECODE'" : "");
 
 	return 0;
 }

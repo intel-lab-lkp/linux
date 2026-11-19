@@ -92,6 +92,8 @@ const char *wave6_vpu_instance_state_name(enum vpu_instance_state state);
 void wave6_vpu_set_instance_state(struct vpu_instance *inst,
 				  enum vpu_instance_state state);
 int wave6_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout);
+int wave6_vpu_dec_register_device(struct vpu_core_device *core);
+void wave6_vpu_dec_unregister_device(struct vpu_core_device *core);
 void wave6_vpu_device_run_timeout(struct work_struct *work);
 void wave6_vpu_finish_job(struct vpu_instance *inst);
 int wave6_vpu_init_m2m_dev(struct vpu_core_device *core);
