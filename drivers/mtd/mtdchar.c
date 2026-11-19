@@ -148,7 +148,13 @@ static ssize_t mtdchar_read(struct file *file, char __user *buf, size_t count,
 	if (!count)
 		return 0;
 
-	kbuf = mtd_kmalloc_up_to(mtd, &size);
+	/*
+	 * Cap the buffer like mtd_kmalloc_up_to() used to; kvmalloc()
+	 * then falls back to vmalloc() when the fragmented buddy
+	 * allocator cannot serve the request contiguously.
+	 */
+	size = min_t(size_t, count, KMALLOC_MAX_SIZE);
+	kbuf = kvmalloc(size, GFP_KERNEL);
 	if (!kbuf)
 		return -ENOMEM;
 
@@ -192,7 +198,7 @@ static ssize_t mtdchar_read(struct file *file, char __user *buf, size_t count,
 		if (!ret || mtd_is_bitflip_or_eccerr(ret)) {
 			*ppos += retlen;
 			if (copy_to_user(buf, kbuf, retlen)) {
-				kfree(kbuf);
+				kvfree(kbuf);
 				return -EFAULT;
 			}
 			else
@@ -204,13 +210,13 @@ static ssize_t mtdchar_read(struct file *file, char __user *buf, size_t count,
 				count = 0;
 		}
 		else {
-			kfree(kbuf);
+			kvfree(kbuf);
 			return ret;
 		}
 
 	}
 
-	kfree(kbuf);
+	kvfree(kbuf);
 	return total_retlen;
 } /* mtdchar_read */
 
@@ -237,7 +243,13 @@ static ssize_t mtdchar_write(struct file *file, const char __user *buf, size_t c
 	if (!count)
 		return 0;
 
-	kbuf = mtd_kmalloc_up_to(mtd, &size);
+	/*
+	 * Cap the buffer like mtd_kmalloc_up_to() used to; kvmalloc()
+	 * then falls back to vmalloc() when the fragmented buddy
+	 * allocator cannot serve the request contiguously.
+	 */
+	size = min_t(size_t, count, KMALLOC_MAX_SIZE);
+	kbuf = kvmalloc(size, GFP_KERNEL);
 	if (!kbuf)
 		return -ENOMEM;
 
@@ -245,7 +257,7 @@ static ssize_t mtdchar_write(struct file *file, const char __user *buf, size_t c
 		len = min_t(size_t, count, size);
 
 		if (copy_from_user(kbuf, buf, len)) {
-			kfree(kbuf);
+			kvfree(kbuf);
 			return -EFAULT;
 		}
 
@@ -292,12 +304,12 @@ static ssize_t mtdchar_write(struct file *file, const char __user *buf, size_t c
 			buf += retlen;
 		}
 		else {
-			kfree(kbuf);
+			kvfree(kbuf);
 			return ret;
 		}
 	}
 
-	kfree(kbuf);
+	kvfree(kbuf);
 	return total_retlen;
 } /* mtdchar_write */
 
