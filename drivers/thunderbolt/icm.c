@@ -75,6 +75,8 @@ struct usb4_switch_nvm_auth {
  * @max_boot_acl: Maximum number of preboot ACL entries (%0 if not supported)
  * @rpm: Does the controller support runtime PM (RTD3)
  * @can_upgrade_nvm: Can the NVM firmware be upgrade on this controller
+ * @stopped: Set while the domain is being removed; late NVM_AUTH results
+ *	     are dropped instead of touching the request that is gone
  * @proto_version: Firmware protocol version
  * @last_nvm_auth: Last USB4 router NVM_AUTH result (or %NULL if not set)
  * @veto: Is RTD3 veto in effect
@@ -100,6 +102,8 @@ struct icm {
 	size_t max_boot_acl;
 	bool rpm;
 	bool can_upgrade_nvm;
+	/* set while the domain is being removed; late responses are dropped */
+	bool stopped;
 	u8 proto_version;
 	struct usb4_switch_nvm_auth *last_nvm_auth;
 	bool veto;
@@ -2229,6 +2233,7 @@ static void icm_stop(struct tb *tb)
 	tb_switch_remove(tb->root_switch);
 	tb->root_switch = NULL;
 	nhi_mailbox_cmd(tb->nhi, NHI_MAILBOX_DRV_UNLOADS, 0);
+	icm->stopped = true;
 	kfree(icm->last_nvm_auth);
 	icm->last_nvm_auth = NULL;
 }
@@ -2249,10 +2254,25 @@ static void icm_usb4_switch_nvm_auth_complete(void *data)
 	       auth->reply.hdr.flags, auth->reply.status);
 
 	mutex_lock(&tb->lock);
+	/*
+	 * The domain may have been stopped while the response was on its way.
+	 * @last_nvm_auth was released by icm_stop() already, so release the
+	 * response here instead of leaking it.
+	 */
+	if (icm->stopped) {
+		mutex_unlock(&tb->lock);
+		kfree(auth);
+		return;
+	}
 	if (WARN_ON(icm->last_nvm_auth))
 		kfree(icm->last_nvm_auth);
 	icm->last_nvm_auth = auth;
 	mutex_unlock(&tb->lock);
+}
+
+static void icm_usb4_switch_nvm_auth_cancel(void *data)
+{
+	kfree(data);
 }
 
 static int icm_usb4_switch_nvm_authenticate(struct tb *tb, u64 route)
@@ -2280,6 +2300,7 @@ static int icm_usb4_switch_nvm_authenticate(struct tb *tb, u64 route)
 
 	req->match = icm_match;
 	req->copy = icm_copy;
+	req->cancel = icm_usb4_switch_nvm_auth_cancel;
 	req->request = &auth->request;
 	req->request_size = sizeof(auth->request);
 	req->request_type = TB_CFG_PKG_ICM_CMD;
