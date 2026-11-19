@@ -773,7 +773,29 @@ static struct platform_driver wave6_vpu_driver = {
 	.remove = wave6_vpu_remove,
 };
 
-module_platform_driver(wave6_vpu_driver);
+static int __init wave6_vpu_init(void)
+{
+	int ret;
+
+	ret = wave6_vpu_core_register_driver();
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&wave6_vpu_driver);
+	if (ret)
+		wave6_vpu_core_unregister_driver();
+
+	return ret;
+}
+module_init(wave6_vpu_init);
+
+static void __exit wave6_vpu_exit(void)
+{
+	platform_driver_unregister(&wave6_vpu_driver);
+	wave6_vpu_core_unregister_driver();
+}
+module_exit(wave6_vpu_exit);
+
 MODULE_DESCRIPTION("chips&media Wave6 VPU driver");
 MODULE_AUTHOR("CHIPS&MEDIA INC");
 MODULE_FIRMWARE("cnm/wave633c_imx9_codec_fw.bin");

@@ -133,5 +133,7 @@ int wave6_vpu_get(struct wave6_vpu_device *vpu, void __iomem *core_base);
 void wave6_vpu_put(struct wave6_vpu_device *vpu, void __iomem *core_base);
 void wave6_vpu_require_work_buffer(struct wave6_vpu_device *vpu,
 				   void __iomem *core_base);
+int wave6_vpu_core_register_driver(void);
+void wave6_vpu_core_unregister_driver(void);
 
 #endif /* __WAVE6_VPU_H__ */

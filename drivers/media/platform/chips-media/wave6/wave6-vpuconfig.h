@@ -18,13 +18,19 @@
 #define W6_VPU_MAX_NUM_CORE		4
 #define MAX_NUM_INSTANCE		32
 
+#define W6_MAX_PIC_STRIDE		(4096 * 4)
+#define W6_PIC_STRIDE_ALIGNMENT		32
+
 #define W6_VPU_POLL_DELAY_US		10
 #define W6_VPU_POLL_TIMEOUT		300000
+#define W6_BOOT_WAIT_TIMEOUT		10000
+#define W6_VPU_TIMEOUT			6000
 
 #define W6_MAX_REMAP_PAGE_SIZE		(1024 * 1024)
 #define W6_MAX_CODE_BUF_SIZE		(4 * 1024 * 1024)
 #define W6_CODE_BUF_SIZE		(1 * 1024 * 1024)
 #define W6_EXTRA_CODE_BUF_SIZE		(256 * 1024)
+#define W6_TEMPBUF_SIZE			(3 * 1024 * 1024)
 #define W637DEC_WORKBUF_SIZE_FOR_CQ	(3 * 512 * 1024)
 
 static inline bool wave6_is_product_w_series(u32 code)
