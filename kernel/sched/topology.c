@@ -488,14 +488,16 @@ static void free_rootdomain(struct rcu_head *rcu)
 void rq_attach_root(struct rq *rq, struct root_domain *rd)
 {
 	struct root_domain *old_rd = NULL;
+	bool was_online = false;
 	struct rq_flags rf;
 
 	rq_lock_irqsave(rq, &rf);
 
 	old_rd = rcu_dereference_root_domain(rq->rd);
 	if (old_rd) {
-		if (cpumask_test_cpu(rq->cpu, old_rd->online))
-			set_rq_offline(rq);
+		was_online = cpumask_test_cpu(rq->cpu, old_rd->online);
+		if (was_online)
+			set_rq_offline(rq, false);
 
 		cpumask_clear_cpu(rq->cpu, old_rd->span);
 
@@ -512,8 +514,13 @@ void rq_attach_root(struct rq *rq, struct root_domain *rd)
 	rcu_assign_pointer(rq->rd, rd);
 
 	cpumask_set_cpu(rq->cpu, rd->span);
+	/*
+	 * A CPU that comes up is first put online here, by the sched domain
+	 * rebuild of sched_cpu_activate(). Any other CPU only moves between
+	 * root domains.
+	 */
 	if (cpumask_test_cpu(rq->cpu, cpu_active_mask))
-		set_rq_online(rq);
+		set_rq_online(rq, !was_online);
 
 	/*
 	 * Because the rq is not a task, dl_add_task_root_domain() did not
