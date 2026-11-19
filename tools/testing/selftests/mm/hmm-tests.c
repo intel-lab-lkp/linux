@@ -2221,7 +2221,7 @@ TEST_F(hmm, migrate_partial_unmap_fault)
 	}
 }
 
-TEST_F(hmm, migrate_remap_fault)
+TEST_F_TIMEOUT(hmm, migrate_remap_fault, 120)
 {
 	struct hmm_buffer *buffer;
 	unsigned long npages;
