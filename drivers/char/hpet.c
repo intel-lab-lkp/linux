@@ -290,6 +290,7 @@ hpet_read(struct file *file, char __user *buf, size_t count, loff_t * ppos)
 		spin_unlock_irq(&hpet_lock);
 
 		if (data) {
+			set_current_state(TASK_RUNNING);
 			break;
 		} else if (file->f_flags & O_NONBLOCK) {
 			retval = -EAGAIN;
