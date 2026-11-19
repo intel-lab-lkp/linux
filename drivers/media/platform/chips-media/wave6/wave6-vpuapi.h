@@ -784,6 +784,7 @@ struct vpu_irq {
  * @instances:		List of VPU instances
  * @inst_lock:		Spinlock protecting instance list
  * @video_dev_dec:	Video device node for decoder
+ * @video_dev_enc:	Video device node for encoder
  * @dev_lock:		Mutex protecting video_device, src, dst vb2_queue
  * @hw_lock:		Mutex protecting register access
  * @attr:		Hardware attributes retrieved after boot
@@ -806,6 +807,7 @@ struct vpu_core_device {
 	struct list_head instances;
 	spinlock_t inst_lock; /* Protects instance list */
 	struct video_device *video_dev_dec;
+	struct video_device *video_dev_enc;
 	struct mutex dev_lock; /* Protects video_device, src, dst vb2_queue */
 	struct mutex hw_lock; /* Protects register access */
 	struct vpu_attr	attr;

@@ -131,6 +131,12 @@ static bool wave6_vpu_valid_instance_transition(struct vpu_instance *inst,
 			    next == VPU_INST_STATE_INIT_SEQ ||
 			    next == VPU_INST_STATE_SEEK)
 				return true;
+		} else {
+			/* to NONE: instance destroyed */
+			/* to INIT_SEQ: encoder parameter configured */
+			if (next == VPU_INST_STATE_NONE ||
+			    next == VPU_INST_STATE_INIT_SEQ)
+				return true;
 		}
 		break;
 	case VPU_INST_STATE_INIT_SEQ:
@@ -141,6 +147,12 @@ static bool wave6_vpu_valid_instance_transition(struct vpu_instance *inst,
 			if (next == VPU_INST_STATE_NONE ||
 			    next == VPU_INST_STATE_PIC_RUN ||
 			    next == VPU_INST_STATE_SEEK)
+				return true;
+		} else {
+			/* to NONE: instance destroyed */
+			/* to PIC_RUN: frame buffers registered */
+			if (next == VPU_INST_STATE_NONE ||
+			    next == VPU_INST_STATE_PIC_RUN)
 				return true;
 		}
 		break;
@@ -153,6 +165,12 @@ static bool wave6_vpu_valid_instance_transition(struct vpu_instance *inst,
 			if (next == VPU_INST_STATE_NONE ||
 			    next == VPU_INST_STATE_INIT_SEQ ||
 			    next == VPU_INST_STATE_SEEK ||
+			    next == VPU_INST_STATE_ERROR)
+				return true;
+		} else {
+			/* to NONE: instance destroyed */
+			/* to ERROR: encode command failed, encode frame failed */
+			if (next == VPU_INST_STATE_NONE ||
 			    next == VPU_INST_STATE_ERROR)
 				return true;
 		}
@@ -176,6 +194,10 @@ static bool wave6_vpu_valid_instance_transition(struct vpu_instance *inst,
 			/* to SEEK: output stop_streaming called */
 			if (next == VPU_INST_STATE_NONE ||
 			    next == VPU_INST_STATE_SEEK)
+				return true;
+		} else {
+			/* to NONE: instance destroyed */
+			if (next == VPU_INST_STATE_NONE)
 				return true;
 		}
 		break;

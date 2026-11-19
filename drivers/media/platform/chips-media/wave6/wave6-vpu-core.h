@@ -27,6 +27,12 @@ struct vpu_buffer {
 	bool consumed;
 	bool used;
 	bool error;
+	bool force_key_frame;
+	bool force_frame_qp;
+	u32 force_i_frame_qp;
+	u32 force_p_frame_qp;
+	u32 force_b_frame_qp;
+	u32 average_qp;
 };
 
 enum vpu_fmt_type {
@@ -36,6 +42,9 @@ enum vpu_fmt_type {
 
 #define VPU_FMT_FLAG_CBCR_INTERLEAVED	BIT(0)
 #define VPU_FMT_FLAG_CRCB_ORDER		BIT(1)
+#define VPU_FMT_FLAG_10BIT		BIT(2)
+#define VPU_FMT_FLAG_RGB		BIT(3)
+#define VPU_FMT_FLAG_SUPPORT_ROT_MIR	BIT(4)
 
 struct vpu_format {
 	unsigned int v4l2_pix_fmt;
@@ -46,6 +55,7 @@ struct vpu_format {
 	unsigned int num_planes;
 	enum frame_buffer_format fb_fmt;
 	enum endian_mode endian;
+	enum csc_format_order csc_fmt_order;
 	unsigned int flags;
 };
 
@@ -94,6 +104,8 @@ void wave6_vpu_set_instance_state(struct vpu_instance *inst,
 int wave6_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout);
 int wave6_vpu_dec_register_device(struct vpu_core_device *core);
 void wave6_vpu_dec_unregister_device(struct vpu_core_device *core);
+int wave6_vpu_enc_register_device(struct vpu_core_device *core);
+void wave6_vpu_enc_unregister_device(struct vpu_core_device *core);
 void wave6_vpu_device_run_timeout(struct work_struct *work);
 void wave6_vpu_finish_job(struct vpu_instance *inst);
 int wave6_vpu_init_m2m_dev(struct vpu_core_device *core);

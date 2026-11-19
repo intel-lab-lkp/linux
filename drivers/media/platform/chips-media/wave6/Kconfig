@@ -10,7 +10,7 @@ config VIDEO_WAVE6_VPU
 	select GENERIC_ALLOCATOR
 	help
 	  Chips&Media Wave6 stateful codec driver.
-	  It provides decoding capabilities for H.264, HEVC,
+	  It provides encoding and decoding capabilities for H.264, HEVC,
 	  and other video formats.
 	  To compile this driver as a module, choose M here: the
 	  module will be called wave6.
