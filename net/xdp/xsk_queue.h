@@ -390,6 +390,12 @@ static inline void xskq_cons_release(struct xsk_queue *q)
 	q->cached_cons++;
 }
 
+/* Entries consumed locally but not yet released to the producer. */
+static inline u32 xskq_cons_nb_unreleased(struct xsk_queue *q)
+{
+	return q->cached_cons - q->ring->consumer;
+}
+
 static inline void xskq_cons_cancel_n(struct xsk_queue *q, u32 cnt)
 {
 	q->cached_cons -= cnt;
