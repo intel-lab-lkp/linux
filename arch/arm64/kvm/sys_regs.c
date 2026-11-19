@@ -1949,6 +1949,14 @@ static u64 __kvm_read_sanitised_id_reg(const struct kvm_vcpu *vcpu,
 	case SYS_ID_AA64PFR2_EL1:
 		val = sanitise_id_aa64pfr2_el1(vcpu, val);
 		break;
+	case SYS_ID_AA64ISAR0_EL1:
+		if (cpus_have_final_cap(ARM64_WORKAROUND_FUJITSU_030001)) {
+			/* disable TLBI range operatoins on guest */
+			val &= ~ID_AA64ISAR0_EL1_TLB_MASK;
+			val |= SYS_FIELD_PREP(ID_AA64ISAR0_EL1, TLB,
+				ID_AA64ISAR0_EL1_TLB_OS);
+		}
+		break;
 	case SYS_ID_AA64ISAR1_EL1:
 		if (!vcpu_has_ptrauth(vcpu))
 			val &= ~(ID_AA64ISAR1_EL1_APA |
