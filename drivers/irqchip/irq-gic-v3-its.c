@@ -67,6 +67,9 @@ static u32 lpi_id_bits;
 
 static u8 __ro_after_init lpi_prop_prio;
 static struct its_node *find_4_1_its(void);
+static struct its_baser *its_get_baser(struct its_node *its, u32 type);
+static bool its_alloc_table_entry(struct its_node *its,
+				  struct its_baser *baser, u32 id);
 
 /*
  * Collection structure - just an ID, and a redistributor address to
@@ -2601,16 +2604,43 @@ static struct its_node *find_sibling_its(struct its_node *cur_its)
 	return NULL;
 }
 
+static void its_free_l1_entries(struct its_baser *baser)
+{
+	__le64 *table = baser->base;
+	u32 i, nr_entries;
+
+	if (!(baser->val & GITS_BASER_INDIRECT))
+		return;
+
+	nr_entries = PAGE_ORDER_TO_SIZE(baser->order) / GITS_LVL1_ENTRY_SIZE;
+
+	for (i = 0; i < nr_entries; i++) {
+		u64 entry = le64_to_cpu(table[i]);
+
+		if (entry & GITS_LVL1_ENTRY_VALID)
+			its_free_pages(phys_to_virt(entry & GITS_LVL1_ENTRY_ADDR),
+				       get_order(baser->psz));
+		table[i] = 0;
+	}
+}
+
 static void its_free_tables(struct its_node *its)
 {
 	int i;
 
 	for (i = 0; i < GITS_BASER_NR_REGS; i++) {
-		if (its->tables[i].base) {
-			if (!its->tables[i].shared)
-				its_free_pages(its->tables[i].base, its->tables[i].order);
-			its->tables[i].base = NULL;
+		struct its_baser *baser = &its->tables[i];
+		u64 type = GITS_BASER_TYPE(baser->val);
+
+		if (!baser->base)
+			continue;
+
+		if (!baser->shared) {
+			if (type == GITS_BASER_TYPE_COLLECTION)
+				its_free_l1_entries(baser);
+			its_free_pages(baser->base, baser->order);
 		}
+		baser->base = NULL;
 	}
 }
 
@@ -2682,7 +2712,7 @@ static int its_alloc_tables(struct its_node *its)
 		u64 val = its_read_baser(its, baser);
 		u64 type = GITS_BASER_TYPE(val);
 		bool indirect = false;
-		u32 order;
+		u32 order, nr_ids;
 
 		if (type == GITS_BASER_TYPE_NONE)
 			continue;
@@ -2696,8 +2726,7 @@ static int its_alloc_tables(struct its_node *its)
 
 		switch (type) {
 		case GITS_BASER_TYPE_DEVICE:
-			indirect = its_parse_indirect_baser(its, baser, &order,
-							    device_ids(its));
+			nr_ids = device_ids(its);
 			break;
 
 		case GITS_BASER_TYPE_VCPU:
@@ -2713,11 +2742,21 @@ static int its_alloc_tables(struct its_node *its)
 				}
 			}
 
-			indirect = its_parse_indirect_baser(its, baser, &order,
-							    ITS_MAX_VPEID_BITS);
+			nr_ids = ITS_MAX_VPEID_BITS;
 			break;
+
+		case GITS_BASER_TYPE_COLLECTION:
+			nr_ids = order_base_2(nr_cpu_ids);
+			break;
+
+		default:
+			pr_err("ITS@%pa: BASER%d has invalid type 0x%llx\n",
+			       &its->phys_base, i, type);
+			its_free_tables(its);
+			return -ENXIO;
 		}
 
+		indirect = its_parse_indirect_baser(its, baser, &order, nr_ids);
 		err = its_setup_baser(its, baser, cache, shr, order, indirect);
 		if (err < 0) {
 			its_free_tables(its);
@@ -2885,7 +2924,7 @@ static bool allocate_vpe_l2_table(int cpu, u32 id)
 		if (!(val & GICR_VPROPBASER_SHAREABILITY_MASK))
 			gic_flush_dcache_to_poc(page_address(page), psz);
 
-		table[idx] = cpu_to_le64(page_to_phys(page) | GITS_BASER_VALID);
+		table[idx] = cpu_to_le64(page_to_phys(page) | GITS_LVL1_ENTRY_VALID);
 
 		/* Flush Lvl1 entry to PoC if hw doesn't support coherency */
 		if (!(val & GICR_VPROPBASER_SHAREABILITY_MASK))
@@ -3025,6 +3064,7 @@ out:
 
 static int its_alloc_collections(struct its_node *its)
 {
+	struct its_baser *baser;
 	int i;
 
 	its->collections = kzalloc_objs(*its->collections, nr_cpu_ids);
@@ -3033,6 +3073,15 @@ static int its_alloc_collections(struct its_node *its)
 
 	for (i = 0; i < nr_cpu_ids; i++)
 		its->collections[i].target_address = ~0ULL;
+
+	baser = its_get_baser(its, GITS_BASER_TYPE_COLLECTION);
+	if (!baser || !(baser->val & GITS_BASER_INDIRECT))
+		return 0;
+
+	for (i = 0; i < nr_cpu_ids; i++) {
+		if (!its_alloc_table_entry(its, baser, i))
+			return -ENOMEM;
+	}
 
 	return 0;
 }
@@ -3395,7 +3444,7 @@ static bool its_alloc_table_entry(struct its_node *its,
 		if (!(baser->val & GITS_BASER_SHAREABILITY_MASK))
 			gic_flush_dcache_to_poc(page_address(page), baser->psz);
 
-		table[idx] = cpu_to_le64(page_to_phys(page) | GITS_BASER_VALID);
+		table[idx] = cpu_to_le64(page_to_phys(page) | GITS_LVL1_ENTRY_VALID);
 
 		/* Flush Lvl1 entry to PoC if hw doesn't support coherency */
 		if (!(baser->val & GITS_BASER_SHAREABILITY_MASK))
@@ -5306,7 +5355,7 @@ static int __init its_probe_one(struct its_node *its)
 
 	err = its_alloc_collections(its);
 	if (err)
-		goto out_free_tables;
+		goto out_free_collection;
 
 	baser = (virt_to_phys(its->cmd_base)	|
 		 GITS_CBASER_RaWaWb		|
@@ -5357,7 +5406,6 @@ static int __init its_probe_one(struct its_node *its)
 
 out_free_collection:
 	kfree(its->collections);
-out_free_tables:
 	its_free_tables(its);
 out_free_cmd:
 	its_free_pages(its->cmd_base, get_order(ITS_CMD_QUEUE_SZ));

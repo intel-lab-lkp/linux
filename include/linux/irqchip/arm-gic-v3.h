@@ -493,6 +493,8 @@
 #define GITS_BASER_TYPE_RESERVED7	7
 
 #define GITS_LVL1_ENTRY_SIZE           (8UL)
+#define GITS_LVL1_ENTRY_VALID          (1ULL << 63)
+#define GITS_LVL1_ENTRY_ADDR           GENMASK_ULL(51, 12)
 
 /*
  * ITS commands
