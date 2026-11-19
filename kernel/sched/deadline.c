@@ -411,7 +411,7 @@ static void task_non_contending(struct sched_dl_entity *dl_se, bool dl_task)
 	struct hrtimer *timer = &dl_se->inactive_timer;
 	struct rq *rq = rq_of_dl_se(dl_se);
 	struct dl_rq *dl_rq = &rq->dl;
-	s64 zerolag_time;
+	s64 zerolag_time, left;
 
 	/*
 	 * If this is a non-deadline task that has been boosted,
@@ -425,15 +425,50 @@ static void task_non_contending(struct sched_dl_entity *dl_se, bool dl_task)
 
 	WARN_ON(dl_se->dl_non_contending);
 
-	zerolag_time = dl_se->deadline -
-		 div64_long((dl_se->runtime * dl_se->dl_period),
-			dl_se->dl_runtime);
-
 	/*
-	 * Using relative times instead of the absolute "0-lag time"
-	 * allows to simplify the code
+	 * The 0-lag time is the deadline minus the runtime left, scaled by
+	 * dl_period / dl_runtime. The product of the runtime and dl_period
+	 * can overflow s64 with periods of a few seconds, so multiply on 128
+	 * bits. Compute the 0-lag time relative to now.
+	 *
+	 * After a change of parameters, the runtime and the deadline stay
+	 * those of the old parameters until the next period. The 0-lag time
+	 * uses the new dl_runtime and dl_period. The runtime left can then be
+	 * far above dl_runtime, and the quotient too large for 64 bits. So
+	 * first compare the runtime left with the runtime that the new
+	 * parameters give until the deadline:
+	 *
+	 *   (deadline - now) * dl_runtime / dl_period
+	 *
+	 * If it is larger, the 0-lag time has passed, and the bandwidth is
+	 * released now.
+	 *
+	 * The runtime is negative after an overrun. An overrun lasts at most
+	 * about a tick, unless the CPU stalls. After a stall of seconds, with
+	 * a long period and a short dl_runtime, the 0-lag time can overflow
+	 * s64. It would be centuries away. In that case, release the bandwidth
+	 * now.
 	 */
-	zerolag_time -= rq_clock(rq);
+	left = dl_se->deadline - rq_clock(rq);
+	if (dl_se->runtime < 0) {
+		u64 room = S64_MAX - max(left, 0LL);
+
+		if (-dl_se->runtime > mul_u64_u64_div_u64(room, dl_se->dl_runtime,
+							  dl_se->dl_period))
+			zerolag_time = -1;
+		else
+			zerolag_time = left +
+				mul_u64_u64_div_u64(-dl_se->runtime,
+						    dl_se->dl_period,
+						    dl_se->dl_runtime);
+	} else if (left < 0 ||
+		 dl_se->runtime > mul_u64_u64_div_u64(left, dl_se->dl_runtime,
+						      dl_se->dl_period))
+		zerolag_time = -1;
+	else
+		zerolag_time = left -
+			mul_u64_u64_div_u64(dl_se->runtime, dl_se->dl_period,
+					    dl_se->dl_runtime);
 
 	/*
 	 * If the "0-lag time" already passed, decrease the active
