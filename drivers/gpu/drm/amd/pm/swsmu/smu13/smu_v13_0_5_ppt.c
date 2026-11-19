@@ -51,19 +51,16 @@
 #define mmMP1_C2PMSG_33                                                                                (0xbee261 + 0xb00000 / 4)
 #define mmMP1_C2PMSG_33_BASE_IDX                                                                   0
 
-static const struct smu_feature_bits smu_v13_0_5_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_CCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_FCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_LCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_GFX_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_VCN_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DCFCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SOCCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_MP0CLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SHUBCLK_DPM_BIT)
-	}
-};
+static const struct smu_feature_bits smu_v13_0_5_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_CCLK_DPM_BIT,
+			      FEATURE_FCLK_DPM_BIT,
+			      FEATURE_LCLK_DPM_BIT,
+			      FEATURE_GFX_DPM_BIT,
+			      FEATURE_VCN_DPM_BIT,
+			      FEATURE_DCFCLK_DPM_BIT,
+			      FEATURE_SOCCLK_DPM_BIT,
+			      FEATURE_MP0CLK_DPM_BIT,
+			      FEATURE_SHUBCLK_DPM_BIT);
 
 static struct cmn2asic_msg_mapping smu_v13_0_5_message_map[SMU_MSG_MAX_COUNT] = {
 	MSG_MAP(TestMessage,                    PPSMC_MSG_TestMessage,			1),

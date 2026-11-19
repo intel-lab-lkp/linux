@@ -55,19 +55,16 @@
 #define SMU_13_0_1_UMD_PSTATE_SOCCLK		              678
 #define SMU_13_0_1_UMD_PSTATE_FCLK			          1800
 
-static const struct smu_feature_bits yellow_carp_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_CCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_VCN_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_FCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SOCCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_MP0CLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_LCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SHUBCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DCFCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_GFX_DPM_BIT)
-	}
-};
+static const struct smu_feature_bits yellow_carp_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_CCLK_DPM_BIT,
+			      FEATURE_VCN_DPM_BIT,
+			      FEATURE_FCLK_DPM_BIT,
+			      FEATURE_SOCCLK_DPM_BIT,
+			      FEATURE_MP0CLK_DPM_BIT,
+			      FEATURE_LCLK_DPM_BIT,
+			      FEATURE_SHUBCLK_DPM_BIT,
+			      FEATURE_DCFCLK_DPM_BIT,
+			      FEATURE_GFX_DPM_BIT);
 
 static struct cmn2asic_msg_mapping yellow_carp_message_map[SMU_MSG_MAX_COUNT] = {
 	MSG_MAP(TestMessage,                    PPSMC_MSG_TestMessage,			1),

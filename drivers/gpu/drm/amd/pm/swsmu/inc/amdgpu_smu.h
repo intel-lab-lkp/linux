@@ -23,6 +23,9 @@
 #define __AMDGPU_SMU_H__
 
 #include <linux/acpi_amd_wbrf.h>
+#include <linux/args.h>
+#include <linux/bitmap.h>
+#include <linux/build_bug.h>
 #include <linux/units.h>
 
 #include "amdgpu.h"
@@ -499,21 +502,37 @@ struct smu_feature_bits {
 };
 
 /*
- * Helpers for initializing smu_feature_bits statically.
- * Use SMU_FEATURE_BIT_INIT() which automatically handles array indexing:
- *   static const struct smu_feature_bits example = {
- *       .bits = {
- *           SMU_FEATURE_BIT_INIT(5),
- *           SMU_FEATURE_BIT_INIT(10),
- *           SMU_FEATURE_BIT_INIT(65),
- *           SMU_FEATURE_BIT_INIT(100)
- *       }
- *   };
+ * Helpers for initializing smu_feature_bits statically:
+ *   static const struct smu_feature_bits example =
+ *       SMU_FEATURE_BITS_INIT(5, 10, 65, 100);
  */
-#define SMU_FEATURE_BITS_ELEM(bit) ((bit) / BITS_PER_LONG)
-#define SMU_FEATURE_BITS_POS(bit) ((bit) % BITS_PER_LONG)
-#define SMU_FEATURE_BIT_INIT(bit) \
-	[SMU_FEATURE_BITS_ELEM(bit)] = (1UL << SMU_FEATURE_BITS_POS(bit))
+static_assert(SMU_FEATURE_MAX == 128);
+#define __SMU_FEAT_U64(w, b) \
+	(BUILD_BUG_ON_ZERO((unsigned int)(b) >= SMU_FEATURE_MAX) + \
+	 (((b) / 64 == (w)) ? BIT_ULL((b) % 64) : 0ULL))
+#define __SMU_FEAT_OR_1(w, b)		__SMU_FEAT_U64(w, b)
+#define __SMU_FEAT_OR_2(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_1(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_3(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_2(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_4(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_3(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_5(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_4(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_6(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_5(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_7(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_6(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_8(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_7(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_9(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_8(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_10(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_9(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_11(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_10(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_12(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_11(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_13(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_12(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_14(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_13(w, __VA_ARGS__))
+#define __SMU_FEAT_OR_15(w, b, ...)	(__SMU_FEAT_U64(w, b) | __SMU_FEAT_OR_14(w, __VA_ARGS__))
+#define __SMU_FEAT_WORD(w, ...) \
+	(CONCATENATE(__SMU_FEAT_OR_, COUNT_ARGS(__VA_ARGS__))(w, __VA_ARGS__))
+#define SMU_FEATURE_BITS_INIT(...) { \
+	.bits = { \
+		BITMAP_FROM_U64(__SMU_FEAT_WORD(0, __VA_ARGS__)), \
+		BITMAP_FROM_U64(__SMU_FEAT_WORD(1, __VA_ARGS__)), \
+	} \
+}
 
 enum smu_feature_list {
 	SMU_FEATURE_LIST_SUPPORTED,

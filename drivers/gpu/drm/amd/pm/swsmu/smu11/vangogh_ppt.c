@@ -60,19 +60,16 @@
 
 static int vangogh_init_ppt_limits(struct smu_context *smu);
 
-static const struct smu_feature_bits vangogh_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_CCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_VCN_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_FCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SOCCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_MP0CLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_LCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SHUBCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DCFCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_GFX_DPM_BIT)
-	}
-};
+static const struct smu_feature_bits vangogh_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_CCLK_DPM_BIT,
+			      FEATURE_VCN_DPM_BIT,
+			      FEATURE_FCLK_DPM_BIT,
+			      FEATURE_SOCCLK_DPM_BIT,
+			      FEATURE_MP0CLK_DPM_BIT,
+			      FEATURE_LCLK_DPM_BIT,
+			      FEATURE_SHUBCLK_DPM_BIT,
+			      FEATURE_DCFCLK_DPM_BIT,
+			      FEATURE_GFX_DPM_BIT);
 
 /*
  * SMU support new GFXOFF residency log interface since version 4.63.62.00,

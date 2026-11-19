@@ -63,13 +63,12 @@ static int smu_v14_0_2_init_ppt_limits(struct smu_context *smu);
 static int smu_v14_0_2_get_overdrive_table(struct smu_context *smu,
 					   OverDriveTableExternal_t *od_table);
 
-static const struct smu_feature_bits smu_v14_0_2_dpm_features = {
-	.bits = { SMU_FEATURE_BIT_INIT(FEATURE_DPM_GFXCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_UCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_LINK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_SOCCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_FCLK_BIT) }
-};
+static const struct smu_feature_bits smu_v14_0_2_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_DPM_GFXCLK_BIT,
+			      FEATURE_DPM_UCLK_BIT,
+			      FEATURE_DPM_LINK_BIT,
+			      FEATURE_DPM_SOCCLK_BIT,
+			      FEATURE_DPM_FCLK_BIT);
 
 #define SMU14_DRIVER_IF_VERSION_SMU_V14_0_2 0x2E
 

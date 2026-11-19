@@ -78,18 +78,15 @@ MODULE_FIRMWARE("amdgpu/smu_13_0_14.bin");
 
 static int smu_v13_0_6_init_ppt_limits(struct smu_context *smu);
 
-static const struct smu_feature_bits smu_v13_0_6_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_DATA_CALCULATION),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_GFXCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_UCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_SOCCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_FCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_LCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_XGMI),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_VCN)
-	}
-};
+static const struct smu_feature_bits smu_v13_0_6_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_DATA_CALCULATION,
+			      FEATURE_DPM_GFXCLK,
+			      FEATURE_DPM_UCLK,
+			      FEATURE_DPM_SOCCLK,
+			      FEATURE_DPM_FCLK,
+			      FEATURE_DPM_LCLK,
+			      FEATURE_DPM_XGMI,
+			      FEATURE_DPM_VCN);
 
 #define smnPCIE_ESM_CTRL 0x93D0
 #define smnPCIE_LC_LINK_WIDTH_CNTL 0x1a340288

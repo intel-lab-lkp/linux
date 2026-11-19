@@ -85,13 +85,12 @@
 
 static int smu_v15_0_8_init_ppt_limits(struct smu_context *smu);
 
-static const struct smu_feature_bits smu_v15_0_8_dpm_features = {
-	.bits = { SMU_FEATURE_BIT_INIT(FEATURE_ID_DATA_CALCULATION),
-		  SMU_FEATURE_BIT_INIT(FEATURE_ID_DPM_GFXCLK),
-		  SMU_FEATURE_BIT_INIT(FEATURE_ID_DPM_UCLK),
-		  SMU_FEATURE_BIT_INIT(FEATURE_ID_DPM_FCLK),
-		  SMU_FEATURE_BIT_INIT(FEATURE_ID_DPM_GL2CLK) }
-};
+static const struct smu_feature_bits smu_v15_0_8_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_ID_DATA_CALCULATION,
+			      FEATURE_ID_DPM_GFXCLK,
+			      FEATURE_ID_DPM_UCLK,
+			      FEATURE_ID_DPM_FCLK,
+			      FEATURE_ID_DPM_GL2CLK);
 
 static const struct cmn2asic_msg_mapping smu_v15_0_8_message_map[SMU_MSG_MAX_COUNT] = {
 	MSG_MAP(TestMessage,			     PPSMC_MSG_TestMessage,			0),

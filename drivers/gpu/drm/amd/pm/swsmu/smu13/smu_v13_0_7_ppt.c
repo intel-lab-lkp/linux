@@ -67,16 +67,13 @@ static int
 smu_v13_0_7_upload_overdrive_table(struct smu_context *smu,
 				   OverDriveTableExternal_t *od_table);
 
-static const struct smu_feature_bits smu_v13_0_7_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_GFXCLK_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_UCLK_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_LINK_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_SOCCLK_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_FCLK_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_MP0CLK_BIT)
-	}
-};
+static const struct smu_feature_bits smu_v13_0_7_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_DPM_GFXCLK_BIT,
+			      FEATURE_DPM_UCLK_BIT,
+			      FEATURE_DPM_LINK_BIT,
+			      FEATURE_DPM_SOCCLK_BIT,
+			      FEATURE_DPM_FCLK_BIT,
+			      FEATURE_DPM_MP0CLK_BIT);
 
 #define smnMP1_FIRMWARE_FLAGS_SMU_13_0_7   0x3b10028
 

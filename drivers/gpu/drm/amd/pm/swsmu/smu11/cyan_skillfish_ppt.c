@@ -60,13 +60,10 @@ static struct gfx_user_settings {
 
 static uint32_t cyan_skillfish_sclk_default;
 
-static const struct smu_feature_bits cyan_skillfish_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_FCLK_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_SOC_DPM_BIT),
-		SMU_FEATURE_BIT_INIT(FEATURE_GFX_DPM_BIT)
-	}
-};
+static const struct smu_feature_bits cyan_skillfish_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_FCLK_DPM_BIT,
+			      FEATURE_SOC_DPM_BIT,
+			      FEATURE_GFX_DPM_BIT);
 
 static struct cmn2asic_msg_mapping cyan_skillfish_message_map[SMU_MSG_MAX_COUNT] = {
 	MSG_MAP(TestMessage,                    PPSMC_MSG_TestMessage,			0),

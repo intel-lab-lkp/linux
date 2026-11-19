@@ -60,13 +60,10 @@
 #define SMU_13_0_12_FEA_MAP(smu_feature, smu_13_0_12_feature)                    \
 	[smu_feature] = { 1, (smu_13_0_12_feature) }
 
-static const struct smu_feature_bits smu_v13_0_12_dpm_features = {
-	.bits = {
-		SMU_FEATURE_BIT_INIT(FEATURE_DATA_CALCULATION),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_GFXCLK),
-		SMU_FEATURE_BIT_INIT(FEATURE_DPM_FCLK)
-	}
-};
+static const struct smu_feature_bits smu_v13_0_12_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_DATA_CALCULATION,
+			      FEATURE_DPM_GFXCLK,
+			      FEATURE_DPM_FCLK);
 
 #define NUM_JPEG_RINGS_FW	10
 #define NUM_JPEG_RINGS_GPU_METRICS(gpu_metrics) \

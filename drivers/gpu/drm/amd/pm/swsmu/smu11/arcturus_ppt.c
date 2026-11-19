@@ -69,15 +69,14 @@
 
 static int arcturus_init_ppt_limits(struct smu_context *smu);
 
-static const struct smu_feature_bits arcturus_dpm_features = {
-	.bits = { SMU_FEATURE_BIT_INIT(FEATURE_DPM_PREFETCHER_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_GFXCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_UCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_SOCCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_MP0CLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_FCLK_BIT),
-		  SMU_FEATURE_BIT_INIT(FEATURE_DPM_XGMI_BIT) }
-};
+static const struct smu_feature_bits arcturus_dpm_features =
+	SMU_FEATURE_BITS_INIT(FEATURE_DPM_PREFETCHER_BIT,
+			      FEATURE_DPM_GFXCLK_BIT,
+			      FEATURE_DPM_UCLK_BIT,
+			      FEATURE_DPM_SOCCLK_BIT,
+			      FEATURE_DPM_MP0CLK_BIT,
+			      FEATURE_DPM_FCLK_BIT,
+			      FEATURE_DPM_XGMI_BIT);
 
 #define smnPCIE_ESM_CTRL			0x111003D0
 
