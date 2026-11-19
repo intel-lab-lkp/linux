@@ -10,12 +10,18 @@
 #include <linux/clk.h>
 #include <linux/interrupt.h>
 #include <linux/pm_runtime.h>
+#include <linux/debugfs.h>
 #include <linux/iopoll.h>
 
 #include "wave6-vpu-core.h"
 #include "wave6-regdefine.h"
 #include "wave6-vpuconfig.h"
 #include "wave6-hw.h"
+
+#define CREATE_TRACE_POINTS
+#include "wave6-trace.h"
+
+#define WAVE6_VPU_DEBUGFS_DIR "wave6"
 
 static irqreturn_t wave6_vpu_core_irq(int irq, void *dev_id)
 {
@@ -31,6 +37,8 @@ static irqreturn_t wave6_vpu_core_irq(int irq, void *dev_id)
 	vpu_write_reg(core, W6_RET_INT_INSTANCE_INFO, INT_INSTANCE_INFO_CLEAR);
 	vpu_write_reg(core, W6_VPU_VINT_REASON_CLEAR, irq_info.status);
 	vpu_write_reg(core, W6_VPU_VINT_CLEAR, VINT_CLEAR);
+
+	trace_wave6_vpu_irq(core, irq_info.status, irq_info.inst_idc);
 
 	if (irq_info.status & BIT(W6_INT_BIT_REQ_WORK_BUF)) {
 		wave6_vpu_require_work_buffer(core->vpu, core->reg_base);
@@ -284,6 +292,12 @@ static int wave6_vpu_core_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(&pdev->dev, wave6_vpu_core_free_temp_vbuf, core);
 	if (ret)
 		return ret;
+
+	core->debugfs = debugfs_lookup(WAVE6_VPU_DEBUGFS_DIR, NULL);
+	if (!IS_ERR_OR_NULL(core->debugfs))
+		dput(core->debugfs);
+	else
+		core->debugfs = debugfs_create_dir(WAVE6_VPU_DEBUGFS_DIR, NULL);
 
 	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)

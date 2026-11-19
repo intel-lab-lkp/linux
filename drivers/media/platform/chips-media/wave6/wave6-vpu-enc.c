@@ -9,6 +9,8 @@
 #include <linux/pm_runtime.h>
 
 #include "wave6-vpu-core.h"
+#include "wave6-vpu-dbg.h"
+#include "wave6-trace.h"
 
 #define VPU_ENC_DEV_NAME "C&M Wave6 VPU encoder"
 #define VPU_ENC_DRV_NAME "wave6-enc"
@@ -366,12 +368,15 @@ static void wave6_vpu_enc_release_fb(struct vpu_instance *inst)
 	}
 }
 
-static void wave6_vpu_enc_destroy_instance(struct vpu_instance *inst)
+static void wave6_vpu_enc_destroy_instance(struct vpu_instance *inst, bool remove_dbgfs)
 {
 	u32 fail_res = 0;
 	int ret;
 
 	wave6_vpu_disable_instance(inst);
+
+	if (remove_dbgfs)
+		wave6_vpu_remove_dbgfs_file(inst);
 
 	ret = wave6_vpu_enc_close(inst, &fail_res);
 	if (ret) {
@@ -817,6 +822,8 @@ static int wave6_vpu_enc_start_encode(struct vpu_instance *inst)
 	}
 	wave6_set_csc(inst, &pic_param);
 
+	trace_wave6_vpu_enc_pic(inst, &pic_param);
+
 	ret = wave6_vpu_enc_start_one_frame(inst, &pic_param, &fail_res);
 	if (ret) {
 		dev_err(inst->dev->dev, "[%d] %s: fail %d\n", inst->id, __func__, ret);
@@ -930,6 +937,8 @@ static void wave6_vpu_enc_finish_encode(struct vpu_instance *inst, bool error)
 		dev_dbg(inst->dev->dev, "vpu_enc_get_output_info fail %d\n", ret);
 		goto finish_encode;
 	}
+
+	trace_wave6_vpu_enc_done(inst, &info);
 
 	if (info.enc_src_idx >= 0 && info.recon_frame_index >= 0)
 		wave6_handle_encoded_frame(inst, &info);
@@ -1425,6 +1434,8 @@ static int wave6_vpu_enc_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct vpu_instance *inst = wave6_ctrl_to_vpu_inst(ctrl);
 	struct enc_controls *p = &inst->enc_ctrls;
+
+	trace_wave6_vpu_s_ctrl(inst, ctrl);
 
 	dev_dbg(inst->dev->dev, "%s: name %s value %d\n",
 		__func__, ctrl->name, ctrl->val);
@@ -2040,6 +2051,7 @@ static int wave6_vpu_enc_create_instance(struct vpu_instance *inst)
 	scoped_guard(spinlock, &inst->dev->inst_lock)
 		list_add_tail(&inst->list, &inst->dev->instances);
 	wave6_vpu_enable_instance(inst);
+	wave6_vpu_create_dbgfs_file(inst);
 	wave6_vpu_set_instance_state(inst, VPU_INST_STATE_OPEN);
 
 	return 0;
@@ -2304,6 +2316,8 @@ static int wave6_vpu_enc_start_streaming(struct vb2_queue *q, unsigned int count
 	struct vpu_instance *inst = vb2_get_drv_priv(q);
 	int ret = 0;
 
+	trace_wave6_vpu_start_streaming(inst, V4L2_TYPE_IS_OUTPUT(q->type));
+
 	v4l2_m2m_update_start_streaming_state(inst->v4l2_fh.m2m_ctx, q);
 
 	if (inst->state == VPU_INST_STATE_NONE) {
@@ -2315,7 +2329,7 @@ static int wave6_vpu_enc_start_streaming(struct vb2_queue *q, unsigned int count
 	if (inst->state == VPU_INST_STATE_OPEN) {
 		ret = wave6_vpu_enc_initialize_instance(inst);
 		if (ret) {
-			wave6_vpu_enc_destroy_instance(inst);
+			wave6_vpu_enc_destroy_instance(inst, true);
 			goto exit;
 		}
 	}
@@ -2323,7 +2337,7 @@ static int wave6_vpu_enc_start_streaming(struct vb2_queue *q, unsigned int count
 	if (inst->state == VPU_INST_STATE_INIT_SEQ) {
 		ret = wave6_vpu_enc_prepare_fb(inst);
 		if (ret) {
-			wave6_vpu_enc_destroy_instance(inst);
+			wave6_vpu_enc_destroy_instance(inst, true);
 			goto exit;
 		}
 	}
@@ -2338,6 +2352,8 @@ exit:
 static void wave6_vpu_enc_stop_streaming(struct vb2_queue *q)
 {
 	struct vpu_instance *inst = vb2_get_drv_priv(q);
+
+	trace_wave6_vpu_stop_streaming(inst, V4L2_TYPE_IS_OUTPUT(q->type));
 
 	dev_dbg(inst->dev->dev, "[%d] %s, input %d, encode %d\n",
 		inst->id, V4L2_TYPE_IS_OUTPUT(q->type) ? "output" : "capture",
@@ -2356,7 +2372,7 @@ static void wave6_vpu_enc_stop_streaming(struct vb2_queue *q)
 	}
 
 	if (V4L2_TYPE_IS_CAPTURE(q->type) && inst->state != VPU_INST_STATE_NONE)
-		wave6_vpu_enc_destroy_instance(inst);
+		wave6_vpu_enc_destroy_instance(inst, true);
 
 exit:
 	wave6_vpu_return_buffers(inst, q->type, VB2_BUF_STATE_ERROR);
@@ -2673,10 +2689,11 @@ static int wave6_vpu_enc_release(struct file *filp)
 {
 	struct vpu_instance *inst = wave6_file_to_vpu_inst(filp);
 
+	wave6_vpu_remove_dbgfs_file(inst);
 	v4l2_m2m_ctx_release(inst->v4l2_fh.m2m_ctx);
 
 	if (inst->state != VPU_INST_STATE_NONE)
-		wave6_vpu_enc_destroy_instance(inst);
+		wave6_vpu_enc_destroy_instance(inst, false);
 
 	v4l2_ctrl_handler_free(&inst->v4l2_ctrl_hdl);
 	v4l2_fh_del(&inst->v4l2_fh, filp);
