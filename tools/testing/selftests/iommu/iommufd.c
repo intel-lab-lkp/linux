@@ -536,9 +536,16 @@ TEST_F(iommufd_ioas, alloc_hwpt_nested)
 					 sizeof(*inv_reqs), &num_inv);
 		assert(!num_inv);
 
+		/* Negative test: Invalid data_type with zero-length array */
+		num_inv = 0;
+		test_err_hwpt_invalidate(EOPNOTSUPP, nested_hwpt_id[0], inv_reqs,
+					 IOMMU_HWPT_INVALIDATE_DATA_SELFTEST_INVALID,
+					 sizeof(*inv_reqs), &num_inv);
+		assert(!num_inv);
+
 		/* Negative test: Invalid data_type */
 		num_inv = 1;
-		test_err_hwpt_invalidate(EINVAL, nested_hwpt_id[0], inv_reqs,
+		test_err_hwpt_invalidate(EOPNOTSUPP, nested_hwpt_id[0], inv_reqs,
 					 IOMMU_HWPT_INVALIDATE_DATA_SELFTEST_INVALID,
 					 sizeof(*inv_reqs), &num_inv);
 		assert(!num_inv);
@@ -3090,9 +3097,16 @@ TEST_F(iommufd_viommu, vdevice_cache)
 				   &num_inv);
 	assert(!num_inv);
 
+	/* Negative test: Invalid data_type with zero-length array */
+	num_inv = 0;
+	test_err_viommu_invalidate(EOPNOTSUPP, viommu_id, inv_reqs,
+				   IOMMU_VIOMMU_INVALIDATE_DATA_SELFTEST_INVALID,
+				   sizeof(*inv_reqs), &num_inv);
+	assert(!num_inv);
+
 	/* Negative test: Invalid data_type */
 	num_inv = 1;
-	test_err_viommu_invalidate(EINVAL, viommu_id, inv_reqs,
+	test_err_viommu_invalidate(EOPNOTSUPP, viommu_id, inv_reqs,
 				   IOMMU_VIOMMU_INVALIDATE_DATA_SELFTEST_INVALID,
 				   sizeof(*inv_reqs), &num_inv);
 	assert(!num_inv);

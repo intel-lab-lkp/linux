@@ -641,7 +641,7 @@ static int mock_viommu_cache_invalidate(struct iommufd_viommu *viommu,
 	int i;
 
 	if (array->type != IOMMU_VIOMMU_INVALIDATE_DATA_SELFTEST) {
-		rc = -EINVAL;
+		rc = -EOPNOTSUPP;
 		goto out;
 	}
 
@@ -874,7 +874,7 @@ mock_domain_cache_invalidate_user(struct iommu_domain *domain,
 	int i;
 
 	if (array->type != IOMMU_HWPT_INVALIDATE_DATA_SELFTEST) {
-		rc = -EINVAL;
+		rc = -EOPNOTSUPP;
 		goto out;
 	}
 

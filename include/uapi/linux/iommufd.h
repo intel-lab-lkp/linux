@@ -986,7 +986,8 @@ struct iommu_viommu_arm_smmuv3_invalidate {
  *
  * An empty invalidation request array by setting @entry_num==0 is allowed, and
  * @entry_len and @data_uptr would be ignored in this case. This can be used to
- * check if the given @data_type is supported or not by kernel.
+ * check if the given @data_type is supported or not by kernel: the ioctl fails
+ * with -EOPNOTSUPP for an unsupported @data_type.
  */
 struct iommu_hwpt_invalidate {
 	__u32 size;

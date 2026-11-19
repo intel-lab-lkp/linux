@@ -470,7 +470,7 @@ static inline int __iommu_copy_struct_from_user(
 	if (WARN_ON(!dst_data || !src_data))
 		return -EINVAL;
 	if (src_data->type != data_type)
-		return -EINVAL;
+		return -EOPNOTSUPP;
 	if (src_data->len < min_len || data_len < src_data->len)
 		return -EINVAL;
 	return copy_struct_from_user(dst_data, data_len, src_data->uptr,
@@ -567,7 +567,7 @@ iommu_copy_struct_from_full_user_array(void *kdst, size_t kdst_entry_size,
 	int ret;
 
 	if (user_array->type != data_type)
-		return -EINVAL;
+		return -EOPNOTSUPP;
 	if (!user_array->entry_num)
 		return -EINVAL;
 	if (likely(user_array->entry_len == kdst_entry_size)) {
@@ -609,7 +609,7 @@ __iommu_copy_struct_to_user(const struct iommu_user_data *dst_data,
 	if (WARN_ON(!dst_data || !src_data))
 		return -EINVAL;
 	if (dst_data->type != data_type)
-		return -EINVAL;
+		return -EOPNOTSUPP;
 	if (dst_data->len < min_len || data_len < dst_data->len)
 		return -EINVAL;
 	return copy_struct_to_user(dst_data->uptr, dst_data->len, src_data,

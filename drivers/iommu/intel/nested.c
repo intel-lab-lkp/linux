@@ -99,7 +99,7 @@ static int intel_nested_cache_invalidate_user(struct iommu_domain *domain,
 	int ret = 0;
 
 	if (array->type != IOMMU_HWPT_INVALIDATE_DATA_VTD_S1) {
-		ret = -EINVAL;
+		ret = -EOPNOTSUPP;
 		goto out;
 	}
 
