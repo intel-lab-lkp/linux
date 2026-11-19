@@ -69,12 +69,26 @@
 #define SECBIT_EXEC_DENY_INTERACTIVE_LOCKED \
 			(issecure_mask(SECURE_EXEC_DENY_INTERACTIVE_LOCKED))
 
+/*
+ * When set, creating or entering a user namespace only grants capabilities
+ * present in cap_userns (ignoring cap_permitted), and PR_CAP_USERNS_RAISE
+ * is disabled.
+ */
+#define SECURE_CAP_USERNS_STRICT		12
+#define SECURE_CAP_USERNS_STRICT_LOCKED		13 /* make bit-12 immutable */
+
+#define SECBIT_CAP_USERNS_STRICT \
+			(issecure_mask(SECURE_CAP_USERNS_STRICT))
+#define SECBIT_CAP_USERNS_STRICT_LOCKED \
+			(issecure_mask(SECURE_CAP_USERNS_STRICT_LOCKED))
+
 #define SECURE_ALL_BITS		(issecure_mask(SECURE_NOROOT) | \
 				 issecure_mask(SECURE_NO_SETUID_FIXUP) | \
 				 issecure_mask(SECURE_KEEP_CAPS) | \
 				 issecure_mask(SECURE_NO_CAP_AMBIENT_RAISE) | \
 				 issecure_mask(SECURE_EXEC_RESTRICT_FILE) | \
-				 issecure_mask(SECURE_EXEC_DENY_INTERACTIVE))
+				 issecure_mask(SECURE_EXEC_DENY_INTERACTIVE) | \
+				 issecure_mask(SECURE_CAP_USERNS_STRICT))
 #define SECURE_ALL_LOCKS	(SECURE_ALL_BITS << 1)
 
 #define SECURE_ALL_UNPRIVILEGED (issecure_mask(SECURE_EXEC_RESTRICT_FILE) | \

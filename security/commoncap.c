@@ -88,11 +88,15 @@ static inline int cap_capable_helper(const struct cred *cred,
 		if (ns->level <= cred_ns->level)
 			return -EPERM;
 
-		/* 
+		/*
 		 * The owner of the user namespace in the parent of the
-		 * user namespace has all caps.
+		 * user namespace has all caps within the owned namespace's
+		 * bounding set, as long as it does not exceed the caller's
+		 * userns capability ceiling.
 		 */
-		if ((ns->parent == cred_ns) && uid_eq(ns->owner, cred->euid))
+		if (ns->parent == cred_ns && uid_eq(ns->owner, cred->euid) &&
+		    cap_issubset(ns->cap_bset, cred_userns_bset(cred)) &&
+		    userns_has_cap(ns, cap))
 			return 0;
 
 		/*
@@ -1283,6 +1287,59 @@ static int cap_prctl_drop(unsigned long cap)
 	return commit_creds(new);
 }
 
+static int prctl_cap_userns(unsigned long op, unsigned long cap)
+{
+	const struct cred *cred = current_cred();
+	kernel_cap_t userns = cred->cap_userns;
+	struct cred *new;
+
+	switch (op) {
+	case PR_CAP_USERNS_IS_SET:
+		if (!cap_valid(cap))
+			return -EINVAL;
+		return cap_raised(userns, cap);
+
+	case PR_CAP_USERNS_RAISE:
+		if (!cap_valid(cap))
+			return -EINVAL;
+		if (!cap_raised(cred->cap_permitted, cap) ||
+		    (cred->securebits & SECBIT_CAP_USERNS_STRICT))
+			return -EPERM;
+		cap_raise(userns, cap);
+		break;
+
+	case PR_CAP_USERNS_LOWER:
+		if (!cap_valid(cap))
+			return -EINVAL;
+		if (!task_no_new_privs(current) &&
+		    !ns_capable(current_user_ns(), CAP_SETPCAP))
+			return -EPERM;
+		cap_lower(userns, cap);
+		break;
+
+	case PR_CAP_USERNS_CLEAR_ALL:
+		if (cap)
+			return -EINVAL;
+		if (!task_no_new_privs(current) &&
+		    !ns_capable(current_user_ns(), CAP_SETPCAP))
+			return -EPERM;
+		cap_clear(userns);
+		break;
+
+	default:
+		return -EINVAL;
+	}
+
+	if (cap_isidentical(userns, cred->cap_userns))
+		return 0;
+
+	new = prepare_creds();
+	if (!new)
+		return -ENOMEM;
+	new->cap_userns = userns;
+	return commit_creds(new);
+}
+
 /**
  * cap_task_prctl - Implement process control functions for this security module
  * @option: The process control function requested
@@ -1433,6 +1490,11 @@ int cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
 				cap_lower(new->cap_ambient, arg3);
 			return commit_creds(new);
 		}
+
+	case PR_CAP_USERNS:
+		if (arg4 || arg5)
+			return -EINVAL;
+		return prctl_cap_userns(arg2, arg3);
 
 	default:
 		/* No functionality available - continue with default */

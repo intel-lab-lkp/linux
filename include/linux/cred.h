@@ -14,6 +14,7 @@
 #include <linux/atomic.h>
 #include <linux/refcount.h>
 #include <linux/uidgid.h>
+#include <linux/securebits.h>
 #include <linux/sched.h>
 #include <linux/sched/user.h>
 
@@ -128,6 +129,7 @@ struct cred {
 	kernel_cap_t	cap_effective;	/* caps we can actually use */
 	kernel_cap_t	cap_bset;	/* capability bounding set */
 	kernel_cap_t	cap_ambient;	/* Ambient capability set */
+	kernel_cap_t	cap_userns;	/* userns capability set */
 #ifdef CONFIG_KEYS
 	unsigned char	jit_keyring;	/* default keyring to attach requested
 					 * keys to */
@@ -176,6 +178,26 @@ static inline bool cap_ambient_invariant_ok(const struct cred *cred)
 	return cap_issubset(cred->cap_ambient,
 			    cap_intersect(cred->cap_permitted,
 					  cred->cap_inheritable));
+}
+
+/**
+ * cred_userns_bset - Ceiling on capabilities a userns may grant @cred
+ * @cred: Credentials to evaluate
+ *
+ * By default, capabilities already held in cap_permitted are also allowed
+ * (matching what @cred could raise via PR_CAP_USERNS_RAISE). When
+ * SECBIT_CAP_USERNS_STRICT is set, cap_userns is enforced strictly and
+ * cap_permitted is ignored. Because both cap_userns and cap_permitted are
+ * bounded by cred->user_ns->cap_bset, the returned mask never exceeds the
+ * enclosing user namespace's bounding set.
+ *
+ * Return: Capability mask @cred may acquire in or exercise over a userns.
+ */
+static inline kernel_cap_t cred_userns_bset(const struct cred *cred)
+{
+	if (cred->securebits & SECBIT_CAP_USERNS_STRICT)
+		return cred->cap_userns;
+	return cap_combine(cred->cap_userns, cred->cap_permitted);
 }
 
 static inline const struct cred *override_creds(const struct cred *override_cred)

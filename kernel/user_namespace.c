@@ -4,6 +4,7 @@
 #include <linux/export.h>
 #include <linux/nsproxy.h>
 #include <linux/slab.h>
+#include <linux/capability.h>
 #include <linux/sched/signal.h>
 #include <linux/user_namespace.h>
 #include <linux/proc_ns.h>
@@ -44,18 +45,30 @@ static void dec_user_namespaces(struct ucounts *ucounts)
 
 static void set_cred_user_ns(struct cred *cred, struct user_namespace *user_ns)
 {
-	/* Start with the same capabilities as init but useless for doing
-	 * anything as the capabilities are bound to the new user namespace.
-	 * The exec securebits grant nothing, they are restrictions the task
-	 * placed on itself. Keep them and their locks.
+	unsigned int keep_secbits;
+	kernel_cap_t caps;
+
+	/*
+	 * Preserve unprivileged and userns-strict securebits and their locks
+	 * across user namespace transitions.
 	 */
-	cred->securebits = SECUREBITS_DEFAULT |
-		(cred->securebits & (SECURE_ALL_UNPRIVILEGED | SECURE_ALL_UNPRIVILEGED << 1));
+	keep_secbits = SECURE_ALL_UNPRIVILEGED | SECBIT_CAP_USERNS_STRICT;
+	cred->securebits &= keep_secbits | (keep_secbits << 1);
+	cred->securebits |= SECUREBITS_DEFAULT;
+
+	/*
+	 * Invariant: for every credential in a user namespace, all six task
+	 * capability masks (effective, permitted, inheritable, ambient, bset,
+	 * and userns) are subsets of user_ns->cap_bset.
+	 */
+	caps = cap_intersect(user_ns->cap_bset, cred_userns_bset(cred));
+
 	cred->cap_inheritable = CAP_EMPTY_SET;
-	cred->cap_permitted = CAP_FULL_SET;
-	cred->cap_effective = CAP_FULL_SET;
+	cred->cap_permitted = caps;
+	cred->cap_effective = caps;
 	cred->cap_ambient = CAP_EMPTY_SET;
-	cred->cap_bset = CAP_FULL_SET;
+	cred->cap_bset = caps;
+	cred->cap_userns = cap_intersect(user_ns->cap_bset, cred->cap_userns);
 #ifdef CONFIG_KEYS
 	key_put(cred->request_key_auth);
 	cred->request_key_auth = NULL;
@@ -148,6 +161,8 @@ int create_user_ns(struct cred *new)
 	set_userns_rlimit_max(ns, UCOUNT_RLIMIT_SIGPENDING, rlimit(RLIMIT_SIGPENDING));
 	set_userns_rlimit_max(ns, UCOUNT_RLIMIT_MEMLOCK, rlimit(RLIMIT_MEMLOCK));
 	ns->ucounts = ucounts;
+	ns->cap_bset = cap_intersect(parent_ns->cap_bset,
+				     cred_userns_bset(new));
 
 	/* Inherit USERNS_SETGROUPS_ALLOWED from our parent */
 	mutex_lock(&userns_state_mutex);

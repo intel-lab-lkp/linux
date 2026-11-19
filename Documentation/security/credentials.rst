@@ -149,6 +149,7 @@ The Linux kernel supports the following types of credentials:
 	- Set of inheritable capabilities
 	- Set of effective capabilities
 	- Capability bounding set
+	- Set of userns capabilities
 
      These are only carried by tasks.  They indicate superior capabilities
      granted piecemeal to a task that an ordinary task wouldn't otherwise have.
@@ -170,12 +171,19 @@ The Linux kernel supports the following types of credentials:
      ``execve()``, especially when a binary is executed that will execute as
      UID 0.
 
+     The userns capabilities (manipulated via ``prctl(PR_CAP_USERNS)``) define
+     a ceiling on the capabilities a task may acquire when creating or entering
+     a user namespace, and prevent exercising implicit owner capabilities via
+     any owned user namespace whose bounding set exceeds this ceiling.
+     Capabilities held in the permitted set remain included in this ceiling by
+     default unless ``SECBIT_CAP_USERNS_STRICT`` is set.
+
  3. Secure management flags (securebits).
 
      These are only carried by tasks.  These govern the way the above
      credentials are manipulated and inherited over certain operations such as
-     execve().  They aren't used directly as objective or subjective
-     credentials.
+     execve() and user namespace transitions. They aren't used directly as
+     objective or subjective credentials.
 
  4. Keys and keyrings.
 
