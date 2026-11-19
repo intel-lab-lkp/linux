@@ -4281,45 +4281,80 @@ static const struct nfsd4_operation nfsd4_ops[] = {
 	},
 };
 
-/**
- * nfsd4_spo_must_allow - Determine if the compound op contains an
- * operation that is allowed to be sent with machine credentials
- *
- * @rqstp: a pointer to the struct svc_rqst
- *
- * Checks to see if the compound contains a spo_must_allow op
- * and confirms that it was sent with the proper machine creds.
- */
+static bool nfsd4_spo_cleanup_companion_ok(const struct nfsd4_op *op)
+{
+	switch (op->opnum) {
+	case OP_LAYOUTRETURN:
+		return true;
+	case OP_SETATTR:
+		return !op->u.setattr.sa_bmval[0] &&
+		       !op->u.setattr.sa_bmval[1] &&
+		       op->u.setattr.sa_bmval[2] &&
+		       !(op->u.setattr.sa_bmval[2] &
+			 ~(FATTR4_WORD2_TIME_DELEG_ACCESS |
+			   FATTR4_WORD2_TIME_DELEG_MODIFY));
+	case OP_GETATTR:
+		return !(op->u.getattr.ga_bmval[0] & FATTR4_WORD0_ACL) &&
+		       !(op->u.getattr.ga_bmval[2] &
+			 (FATTR4_WORD2_SECURITY_LABEL |
+			  FATTR4_WORD2_POSIX_DEFAULT_ACL |
+			  FATTR4_WORD2_POSIX_ACCESS_ACL));
+	default:
+		return false;
+	}
+}
 
+/**
+ * nfsd4_spo_must_allow - Check if compound is allowed with machine creds
+ * @rqstp: RPC transaction context
+ *
+ * Validates that the NFSv4.1+ compound is a bounded SP4_MACH_CRED state
+ * cleanup or stateid management compound and was sent with the client's
+ * negotiated machine credentials.
+ *
+ * Return: true if the compound may bypass export security flavor checks.
+ */
 bool nfsd4_spo_must_allow(struct svc_rqst *rqstp)
 {
 	struct nfsd4_compoundres *resp = rqstp->rq_resp;
 	struct nfsd4_compoundargs *argp = rqstp->rq_argp;
-	struct nfsd4_op *this;
 	struct nfsd4_compound_state *cstate = &resp->cstate;
-	struct nfs4_op_map *allow = &cstate->clp->cl_spo_must_allow;
-	u32 opiter;
+	struct nfs4_op_map *allow;
+	struct nfsd4_op *last;
+	u32 i;
 
 	if (rqstp->rq_procinfo != &nfsd_version4.vs_proc[NFSPROC4_COMPOUND] ||
-	    cstate->minorversion == 0)
+	    cstate->minorversion == 0 || !cstate->clp || !resp->opcnt ||
+	    argp->opcnt < 2 || argp->opcnt > 6)
 		return false;
 
-	if (cstate->spo_must_allowed)
-		return true;
+	if (!cstate->clp->cl_mach_cred ||
+	    !nfsd4_mach_creds_match(cstate->clp, rqstp))
+		return false;
 
-	opiter = resp->opcnt;
-	while (opiter < argp->opcnt) {
-		this = &argp->ops[opiter++];
-		if (this->opnum <= LAST_NFS4_OP &&
-		    test_bit(this->opnum, allow->u.longs) &&
-		    cstate->clp->cl_mach_cred &&
-		    nfsd4_mach_creds_match(cstate->clp, rqstp)) {
-			cstate->spo_must_allowed = true;
-			return true;
-		}
+	allow = &cstate->clp->cl_spo_must_allow;
+	last = &argp->ops[argp->opcnt - 1];
+	if (last->status || last->opnum > LAST_NFS4_OP ||
+	    !test_bit(last->opnum, allow->u.longs))
+		return false;
+
+	if (argp->opcnt == 2)
+		return !(OPDESC(last)->op_flags & OP_IS_PUTFH_LIKE);
+
+	if (OPDESC(last)->op_flags & ALLOWED_WITHOUT_FH)
+		return false;
+
+	if (argp->ops[1].status || argp->ops[1].opnum != OP_PUTFH)
+		return false;
+
+	for (i = 2; i < argp->opcnt - 1; i++) {
+		if (argp->ops[i].status ||
+		    argp->ops[i].opnum > LAST_NFS4_OP ||
+		    !nfsd4_spo_cleanup_companion_ok(&argp->ops[i]))
+			return false;
 	}
-	cstate->spo_must_allowed = false;
-	return false;
+
+	return true;
 }
 
 int nfsd4_max_reply(struct svc_rqst *rqstp, struct nfsd4_op *op)
