@@ -12,6 +12,7 @@
 #include <linux/device.h>
 
 #include "wave6-vpuconfig.h"
+#include "wave6-vpu-thermal.h"
 #include "wave6-vdi.h"
 
 #define WAVE6_VPU_PLATFORM_DRIVER_NAME "wave6-vpu"
@@ -93,6 +94,7 @@ struct wave6_vpu_core_resource {
  * @work_buffers:	Array of work buffers
  * @work_buffers_alloc:	Number of allocated work buffers
  * @work_buffers_avail:	Number of available work buffers
+ * @thermal:		Thermal cooling device
  * @core_count:		Number of VPU cores holding a wave6_vpu_get() reference
  * @num_pm_domains:	Number of attached power domains
  * @pd_list:		List of attached power domains
@@ -121,6 +123,7 @@ struct wave6_vpu_device {
 	u32 work_buffers_alloc;
 	u32 work_buffers_avail;
 
+	struct vpu_thermal_cooling thermal;
 	atomic_t core_count;
 
 	int num_pm_domains;

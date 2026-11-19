@@ -4,6 +4,7 @@
 CFLAGS_wave6-vpu-core.o := -I$(src)
 
 wave6-objs += wave6-vpu.o \
+	      wave6-vpu-thermal.o \
 	      wave6-vpu-core.o \
 	      wave6-vpu-v4l2.o \
 	      wave6-vpu-dbg.o \

@@ -613,6 +613,21 @@ static int wave6_vpu_attach_pm_domains(struct wave6_vpu_device *vpu)
 	return 0;
 }
 
+static struct device *wave6_vpu_get_performance_dev(struct wave6_vpu_device *vpu)
+{
+	int index;
+
+	if (!vpu->num_pm_domains)
+		return vpu->dev;
+
+	index = of_property_match_string(vpu->dev->of_node,
+					 "power-domain-names", "perf");
+	if (index < 0 || index >= vpu->num_pm_domains)
+		return NULL;
+
+	return vpu->pd_list->pd_devs[index];
+}
+
 static int wave6_vpu_probe(struct platform_device *pdev)
 {
 	struct device_node *np;
@@ -694,6 +709,13 @@ static int wave6_vpu_probe(struct platform_device *pdev)
 				memset(&vpu->sram_buf, 0, sizeof(vpu->sram_buf));
 			}
 		}
+	}
+
+	vpu->thermal.dev = wave6_vpu_get_performance_dev(vpu);
+	if (vpu->thermal.dev) {
+		ret = wave6_vpu_cooling_init(vpu->dev, &vpu->thermal);
+		if (ret)
+			dev_err(&pdev->dev, "failed to initialize thermal cooling, %d\n", ret);
 	}
 
 	wave6_vpu_allocate_work_buffers(vpu);
