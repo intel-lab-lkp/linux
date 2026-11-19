@@ -3590,6 +3590,15 @@ static ssize_t ioc_cost_model_write(struct kernfs_open_file *of, char *input,
 	ret = blkg_conf_open_bdev(&ctx);
 	if (ret)
 		return ret;
+	/*
+	 * Nothing is protecting QoS state yet, so release q->rq_qos_mutex,
+	 * which was first acquired in blkg_conf_open_bdev, and re-acquire it
+	 * after freezing the queue to maintain the correct locking order.
+	 */
+	mutex_unlock(&ctx.bdev->bd_queue->rq_qos_mutex);
+
+	memflags = blk_mq_freeze_queue(ctx.bdev->bd_queue);
+	mutex_lock(&ctx.bdev->bd_queue->rq_qos_mutex);
 
 	body = ctx.body;
 	q = bdev_get_queue(ctx.bdev);
@@ -3606,7 +3615,6 @@ static ssize_t ioc_cost_model_write(struct kernfs_open_file *of, char *input,
 		ioc = q_to_ioc(q);
 	}
 
-	memflags = blk_mq_freeze_queue(q);
 	blk_mq_quiesce_queue(q);
 
 	spin_lock_irq(&ioc->lock);
@@ -3664,9 +3672,9 @@ unlock:
 	spin_unlock_irq(&ioc->lock);
 
 	blk_mq_unquiesce_queue(q);
-	blk_mq_unfreeze_queue(q, memflags);
 
 close_bdev:
+	blk_mq_unfreeze_queue(q, memflags);
 	blkg_conf_close_bdev(&ctx);
 	return ret ?: nbytes;
 }
