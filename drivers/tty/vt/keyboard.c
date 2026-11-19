@@ -509,20 +509,22 @@ static void fn_show_ptregs(struct vc_data *vc)
 
 static void fn_hold(struct vc_data *vc)
 {
-	struct tty_struct *tty = vc->port.tty;
-
-	if (rep || !tty)
+	if (rep)
 		return;
 
-	/*
-	 * Note: SCROLLOCK will be set (cleared) by stop_tty (start_tty);
-	 * these routines are also activated by ^S/^Q.
-	 * (And SCROLLOCK can also be set by the ioctl KDSKBLED.)
-	 */
-	if (tty->flow.stopped)
-		start_tty(tty);
-	else
-		stop_tty(tty);
+	scoped_guard(tty_port_tty, &vc->port) {
+		struct tty_struct *tty = scoped_tty();
+
+		/*
+		 * Note: SCROLLOCK will be set (cleared) by stop_tty (start_tty);
+		 * these routines are also activated by ^S/^Q.
+		 * (And SCROLLOCK can also be set by the ioctl KDSKBLED.)
+		 */
+		if (tty->flow.stopped)
+			start_tty(tty);
+		else
+			stop_tty(tty);
+	}
 }
 
 static void fn_num(struct vc_data *vc)
