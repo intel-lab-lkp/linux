@@ -157,8 +157,8 @@
  * DEFINE_FREE(name, type, free):
  *	simple helper macro that defines the required wrapper for a __free()
  *	based cleanup function. @free is an expression using '_T' to access the
- *	variable. @free should typically include a NULL test before calling a
- *	function, see the example below.
+ *	variable. @free should typically include a NULL or IS_ERR_OR_NULL()
+ *      test before calling a function, see the example below.
  *
  * __free(name):
  *	variable attribute to add a scoped based cleanup to the variable.
@@ -175,7 +175,7 @@
  *
  * Ex.
  *
- * DEFINE_FREE(kfree, void *, if (_T) kfree(_T))
+ * DEFINE_FREE(kfree, void *, if (!IS_ERR_OR_NULL(_T)) kfree(_T))
  *
  * void *alloc_obj(...)
  * {
