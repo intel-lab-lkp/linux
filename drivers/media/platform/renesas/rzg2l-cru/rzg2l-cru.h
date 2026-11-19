@@ -102,7 +102,7 @@ struct rzg2l_cru_info {
  * @ip:			Image processing subdev info
  * @csi:		CSI info
  * @mdev:		media device
- * @mdev_lock:		protects the count, notifier and csi members
+ * @mdev_lock:		protects the count and notifier members
  * @pad:		media pad for the video device entity
  *
  * @hw_lock:		protects the @active_slot counter, hardware programming

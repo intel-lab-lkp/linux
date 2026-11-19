@@ -97,14 +97,10 @@ static void rzg2l_cru_group_notify_unbind(struct v4l2_async_notifier *notifier,
 
 	rzg2l_cru_ip_subdev_unregister(cru);
 
-	mutex_lock(&cru->mdev_lock);
-
 	if (cru->csi.asd == asd) {
 		cru->csi.subdev = NULL;
 		dev_dbg(cru->dev, "Unbind CSI-2 %s\n", subdev->name);
 	}
-
-	mutex_unlock(&cru->mdev_lock);
 }
 
 static int rzg2l_cru_group_notify_bound(struct v4l2_async_notifier *notifier,
@@ -113,14 +109,10 @@ static int rzg2l_cru_group_notify_bound(struct v4l2_async_notifier *notifier,
 {
 	struct rzg2l_cru_dev *cru = notifier_to_cru(notifier);
 
-	mutex_lock(&cru->mdev_lock);
-
 	if (cru->csi.asd == asd) {
 		cru->csi.subdev = subdev;
 		dev_dbg(cru->dev, "Bound CSI-2 %s\n", subdev->name);
 	}
-
-	mutex_unlock(&cru->mdev_lock);
 
 	return 0;
 }
