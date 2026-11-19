@@ -68,6 +68,7 @@ struct armada_thermal_priv {
 	struct thermal_zone_device *overheat_sensor;
 	int interrupt_source;
 	int current_channel;
+	bool shutdown;
 	long current_threshold;
 	long current_hysteresis;
 };
@@ -297,11 +298,18 @@ static void armada_enable_overheat_interrupt(struct armada_thermal_priv *priv)
 	regmap_write(priv->syscon, data->syscon_control1_off, reg);
 }
 
-static void __maybe_unused
-armada_disable_overheat_interrupt(struct armada_thermal_priv *priv)
+static void armada_disable_overheat_interrupt(struct armada_thermal_priv *priv)
 {
 	struct armada_thermal_data *data = priv->data;
 	u32 reg;
+
+	/*
+	 * Only the variants that describe the overheat interrupt as a DFX
+	 * cause have this source; leave the control register alone on the
+	 * others.
+	 */
+	if (!data->dfx_overheat_irq)
+		return;
 
 	regmap_read(priv->syscon, data->syscon_control1_off, &reg);
 	FIELD_MODIFY(CONTROL1_TSEN_INT_EN, &reg, 0);
@@ -538,7 +546,7 @@ static irqreturn_t armada_overheat_isr_thread(int irq, void *blob)
 		mutex_unlock(&priv->update_lock);
 		if (ret)
 			goto enable_irq;
-	} while (temperature >= low_threshold);
+	} while (temperature >= low_threshold && !READ_ONCE(priv->shutdown));
 
 	regmap_read(priv->syscon, priv->data->dfx_irq_cause_off, &dummy);
 
@@ -802,7 +810,6 @@ static int armada_configure_overheat_int(struct armada_thermal_priv *priv,
 	armada_set_overheat_thresholds(priv, temperature, 0);
 	priv->overheat_sensor = tz;
 	priv->interrupt_source = sensor_id;
-	armada_enable_overheat_interrupt(priv);
 
 	return 0;
 }
@@ -891,19 +898,15 @@ static int armada_thermal_probe(struct platform_device *pdev)
 	drvdata->data.priv = priv;
 	platform_set_drvdata(pdev, drvdata);
 
+	/*
+	 * The firmware may have left the overheat source enabled.  Keep it
+	 * masked until a handler is in place.
+	 */
+	armada_disable_overheat_interrupt(priv);
+
 	irq = platform_get_irq(pdev, 0);
 	if (irq == -EPROBE_DEFER)
 		return irq;
-
-	/* The overheat interrupt feature is not mandatory */
-	if (irq > 0) {
-		ret = devm_request_threaded_irq(&pdev->dev, irq,
-						armada_overheat_isr,
-						armada_overheat_isr_thread,
-						0, NULL, priv);
-		if (ret)
-			return ret;
-	}
 
 	/*
 	 * There is one channel for the IC and one per CPU (if any), each
@@ -938,9 +941,29 @@ static int armada_thermal_probe(struct platform_device *pdev)
 			armada_configure_overheat_int(priv, tz, sensor->id);
 	}
 
-	/* Just complain if no overheat interrupt was set up */
-	if (!priv->overheat_sensor)
+	/*
+	 * The overheat interrupt is optional: a device without one keeps
+	 * working, and an invalid IRQ number must not be requested.
+	 */
+	if (irq <= 0 || !priv->overheat_sensor) {
 		dev_warn(&pdev->dev, "Overheat interrupt not available\n");
+		return 0;
+	}
+
+	/*
+	 * Request the interrupt only now that the thermal zones are
+	 * registered: devres releases what was registered last first, so the
+	 * handler is freed before the zones it updates.  The source stays
+	 * masked until the handler is in place, so the device cannot raise an
+	 * interrupt that nobody handles.
+	 */
+	ret = devm_request_threaded_irq(&pdev->dev, irq, armada_overheat_isr,
+					armada_overheat_isr_thread, 0, NULL,
+					priv);
+	if (ret)
+		return ret;
+
+	armada_enable_overheat_interrupt(priv);
 
 	return 0;
 }
@@ -949,8 +972,20 @@ static void armada_thermal_exit(struct platform_device *pdev)
 {
 	struct armada_drvdata *drvdata = platform_get_drvdata(pdev);
 
-	if (drvdata->type == LEGACY)
+	if (drvdata->type == LEGACY) {
 		thermal_zone_device_unregister(drvdata->data.tz);
+		return;
+	}
+
+	/*
+	 * devres frees the interrupt before the thermal zones, so the thread
+	 * is waited for in free_irq().  Mask the source so that no new
+	 * interrupt is raised for a handler that is about to go away, and let
+	 * the poll loop give up instead of keeping ->remove() blocked until
+	 * the sensor cools down.
+	 */
+	WRITE_ONCE(drvdata->data.priv->shutdown, true);
+	armada_disable_overheat_interrupt(drvdata->data.priv);
 }
 
 static struct platform_driver armada_thermal_driver = {
