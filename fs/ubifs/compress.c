@@ -73,11 +73,12 @@ static struct ubifs_compressor zstd_compr = {
 /* All UBIFS compressors */
 struct ubifs_compressor *ubifs_compressors[UBIFS_COMPR_TYPES_CNT];
 
-static void ubifs_compress_common(int *compr_type, union ubifs_in_ptr in_ptr,
-				  size_t in_offset, int in_len, bool in_folio,
-				  void *out_buf, int *out_len)
+static void ubifs_compress_common(const struct ubifs_info *c, int *compr_type,
+				  union ubifs_in_ptr in_ptr, size_t in_offset,
+				  int in_len, bool in_folio, void *out_buf,
+				  int *out_len)
 {
-	struct ubifs_compressor *compr = ubifs_compressors[*compr_type];
+	struct ubifs_compressor *compr;
 	int dlen = *out_len;
 	int err;
 
@@ -87,6 +88,19 @@ static void ubifs_compress_common(int *compr_type, union ubifs_in_ptr in_ptr,
 	/* If the input data is small, do not even try to compress it */
 	if (in_len < UBIFS_MIN_COMPR_LEN)
 		goto no_compr;
+
+	if (unlikely(*compr_type < 0 || *compr_type >= UBIFS_COMPR_TYPES_CNT)) {
+		ubifs_warn(c, "invalid compression type %d, leave data uncompressed",
+			   *compr_type);
+		goto no_compr;
+	}
+
+	compr = ubifs_compressors[*compr_type];
+	if (unlikely(!compr->capi_name)) {
+		ubifs_warn(c, "%s compression is not compiled in, leave data uncompressed",
+			   compr->name);
+		goto no_compr;
+	}
 
 	dlen = min(dlen, in_len - UBIFS_MIN_COMPRESS_DIFF);
 
@@ -154,7 +168,7 @@ void ubifs_compress(const struct ubifs_info *c, const void *in_buf,
 {
 	union ubifs_in_ptr in_ptr = { .buf = in_buf };
 
-	ubifs_compress_common(compr_type, in_ptr, 0, in_len, false,
+	ubifs_compress_common(c, compr_type, in_ptr, 0, in_len, false,
 			      out_buf, out_len);
 }
 
@@ -184,7 +198,7 @@ void ubifs_compress_folio(const struct ubifs_info *c, struct folio *in_folio,
 {
 	union ubifs_in_ptr in_ptr = { .folio = in_folio };
 
-	ubifs_compress_common(compr_type, in_ptr, in_offset, in_len, true,
+	ubifs_compress_common(c, compr_type, in_ptr, in_offset, in_len, true,
 			      out_buf, out_len);
 }
 

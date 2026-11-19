@@ -1019,7 +1019,7 @@ struct ubifs_fs_context {
 	char *auth_hash_name;
 	unsigned int no_chk_data_crc:1;
 	unsigned int bulk_read:1;
-	unsigned int default_compr:2;
+	unsigned int default_compr:16;
 	unsigned int assert_action:2;
 };
 
@@ -2424,12 +2424,13 @@ static int __init ubifs_init(void)
 	BUILD_BUG_ON(UBIFS_REF_NODE_SZ != 64);
 
 	/*
-	 * We use 2 bit wide bit-fields to store compression type, which should
-	 * be amended if more compressors are added. The bit-fields are:
+	 * We use 16 bit wide bit-fields to store compression type, matching
+	 * the 16-bit on-flash fields. The bit-fields are:
 	 * @compr_type in 'struct ubifs_inode', @default_compr in
-	 * 'struct ubifs_info' and @compr_type in 'struct ubifs_mount_opts'.
+	 * 'struct ubifs_info' and 'struct ubifs_fs_context', and @compr_type
+	 * in 'struct ubifs_mount_opts'.
 	 */
-	BUILD_BUG_ON(UBIFS_COMPR_TYPES_CNT > 4);
+	BUILD_BUG_ON(UBIFS_COMPR_TYPES_CNT > (1 << 16));
 
 	/*
 	 * We require that PAGE_SIZE is greater-than-or-equal-to
