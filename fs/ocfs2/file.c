@@ -48,6 +48,7 @@
 #include "quota.h"
 #include "refcounttree.h"
 #include "ocfs2_trace.h"
+#include "namei.h"
 
 #include "buffer_head_io.h"
 
@@ -134,6 +135,14 @@ static int ocfs2_file_open(struct inode *inode, struct file *file)
 	}
 
 	file->f_mode |= FMODE_NOWAIT;
+
+	/*
+	 * Direct I/O is served through iomap_dio_rw() from
+	 * ocfs2_file_{read,write}_iter() rather than an a_ops->direct_IO
+	 * method, so advertise O_DIRECT capability explicitly here.
+	 */
+	file->f_mode |= FMODE_CAN_ODIRECT;
+
 
 leave:
 	return status;
@@ -1195,9 +1204,9 @@ int ocfs2_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	size_change = S_ISREG(inode->i_mode) && attr->ia_valid & ATTR_SIZE;
 	if (size_change) {
 		/*
-		 * Here we should wait dio to finish before inode lock
-		 * to avoid a deadlock between ocfs2_setattr() and
-		 * ocfs2_dio_end_io_write()
+		 * Here we should wait for in-flight direct I/O to finish
+		 * before taking the inode lock, to avoid a deadlock between
+		 * ocfs2_setattr() and direct I/O completion.
 		 */
 		inode_dio_wait(inode);
 
@@ -2437,6 +2446,9 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 			i_size_read(inode) ? 1 : 0);
 	int direct_io = iocb->ki_flags & IOCB_DIRECT ? 1 : 0;
 	int nowait = iocb->ki_flags & IOCB_NOWAIT ? 1 : 0;
+	int dio_flags = 0;
+	unsigned int dio_align = bdev_logical_block_size(inode->i_sb->s_bdev);
+	bool use_dio = false;
 
 	if (trace_ocfs2_file_write_iter_enabled()) {
 		struct dentry *dentry = file->f_path.dentry;
@@ -2461,8 +2473,6 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 			return -EAGAIN;
 	} else
 		inode_lock(inode);
-
-	ocfs2_iocb_init_rw_locked(iocb);
 
 	/*
 	 * Concurrent O_DIRECT writes are allowed with
@@ -2519,6 +2529,10 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 		goto out;
 	}
 
+	ret = kiocb_modified(iocb);
+	if (ret < 0)
+		goto out;
+
 	if (direct_io && !is_sync_kiocb(iocb) &&
 	    ocfs2_is_io_unaligned(inode, count, iocb->ki_pos)) {
 		/*
@@ -2527,31 +2541,133 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 		saved_ki_complete = xchg(&iocb->ki_complete, NULL);
 	}
 
-	/* communicate with ocfs2_dio_end_io */
-	ocfs2_iocb_set_rw_locked(iocb, rw_level);
+	if (direct_io && ocfs2_should_use_dio(iocb, from, inode)) {
+		use_dio = true;
+		/* if we do not alignment. */
+		if (!IS_ALIGNED(iocb->ki_pos | iov_iter_alignment(from),
+				dio_align)) {
+			ret = -EINVAL;
+			goto out;
+		}
 
-	written = __generic_file_write_iter(iocb, from);
+		/* reload value after inode_lock() and cluster lock */
+		append_write = ((iocb->ki_pos + count) >=
+				i_size_read(inode) ? 1 : 0);
+
+		/*
+		 * Extending the file means the gap between i_size and the
+		 * write is zeroed below, against the i_size we have now, and
+		 * that the next writer has to see the new size.  That takes
+		 * cluster locks and a transaction, which IOCB_NOWAIT forbids.
+		 */
+		if (nowait && append_write) {
+			ret = -EAGAIN;
+			goto out;
+		}
+
+		if (iocb->ki_pos > i_size_read(inode) &&
+		    fault_in_iov_iter_readable(from, count)) {
+			ret = -EFAULT;
+			goto out;
+		}
+
+		if (append_write) {
+			/*
+			 * Complete before i_rwsem is dropped: i_size is only
+			 * updated by ->end_io(), and the next writer would
+			 * zero the gap between the size it still sees and its
+			 * own write, over the data this one has just written.
+			 */
+			dio_flags |= IOMAP_DIO_FORCE_WAIT;
+
+			if (ocfs2_clusters_for_bytes(inode->i_sb,
+						     iocb->ki_pos + count) >
+			    ocfs2_clusters_for_bytes(inode->i_sb,
+						     i_size_read(inode))) {
+				/*
+				 * when we are going to alloc extents beyond file size, add the
+				 * inode to orphan dir, so we can recall those spaces when
+				 * system crashed during write.
+				 */
+				ret = ocfs2_add_inode_to_orphan(osb, inode);
+				if (ret < 0) {
+					mlog_errno(ret);
+					goto out;
+				}
+				WRITE_ONCE(OCFS2_I(inode)->ip_dio_orphan_pid,
+					   task_pid_nr(current));
+				WRITE_ONCE(OCFS2_I(inode)->ip_dio_orphan_end,
+					   iocb->ki_pos + count);
+			}
+		}
+
+		ret = ocfs2_dio_zero_eof(inode, iocb->ki_pos, count);
+		if (ret < 0)
+			goto out;
+
+		const struct iomap_dio_ops *dops = rw_level ?
+			&ocfs2_iomap_dio_ops_w_ex : &ocfs2_iomap_dio_ops_w_pr;
+		struct iomap_dio *dio;
+
+		/*
+		 * The kiocb is the owner of the unwritten clusters which
+		 * ->iomap_begin() records for ->end_io() to convert, see
+		 * ocfs2_iomap_next().
+		 */
+		dio = __iomap_dio_rw(iocb, from, ocfs2_iomap_next,
+				     dops, dio_flags, iocb, 0);
+		if (dio == NULL) {
+			/* No I/O issued; rw_lock still held. */
+			written = 0;
+		} else if (IS_ERR(dio)) {
+			written = PTR_ERR(dio);
+			/*
+			 * -EIOCBQUEUED: async I/O; end_io will drop the lock on
+			 * completion. Any other error means no I/O started and
+			 * end_io was not called, so the cleanup path below drops
+			 * the lock.
+			 */
+			if (written == -EIOCBQUEUED)
+				rw_level = -1;
+		} else {
+			/*
+			 * Synchronous completion. iomap_dio_complete() runs
+			 * end_io, which drops the lock unless the mapping
+			 * bounced us back to buffered I/O (returns 0, lock
+			 * retained).
+			 */
+			written = iomap_dio_complete(dio);
+			if (written != 0)
+				rw_level = -1;
+		}
+
+		/*
+		 * __iomap_dio_rw() returns -ENOTBLK when it could not invalidate
+		 * the page cache for the DIO range (e.g. racing buffered/mmap
+		 * I/O on the same file, as exercised by generic/095). Fall back
+		 * to a buffered write for the remaining data, the same way
+		 * ext4/xfs do, instead of leaking -ENOTBLK to userspace.
+		 */
+		if (written == -ENOTBLK)
+			written = 0;
+		if (written == 0 && iov_iter_count(from)) {
+			written = direct_write_fallback(iocb, from, 0,
+					generic_perform_write(iocb, from));
+		}
+	} else if (direct_io) {
+		written = direct_write_fallback(iocb, from, 0,
+				generic_perform_write(iocb, from));
+	} else {
+		written = __generic_file_write_iter(iocb, from);
+	}
+
 	/* buffered aio wouldn't have proper lock coverage today */
 	BUG_ON(written == -EIOCBQUEUED && !direct_io);
-
-	/*
-	 * deep in g_f_a_w_n()->ocfs2_direct_IO we pass in a ocfs2_dio_end_io
-	 * function pointer which is called when o_direct io completes so that
-	 * it can unlock our rw lock.
-	 * Unfortunately there are error cases which call end_io and others
-	 * that don't.  so we don't have to unlock the rw_lock if either an
-	 * async dio is going to do it in the future or an end_io after an
-	 * error has already done it.
-	 */
-	if ((written == -EIOCBQUEUED) || (!ocfs2_iocb_is_rw_locked(iocb))) {
-		rw_level = -1;
-	}
 
 	if (unlikely(written <= 0))
 		goto out;
 
-	if (((file->f_flags & O_DSYNC) && !direct_io) ||
-	    IS_SYNC(inode)) {
+	if (((file->f_flags & O_DSYNC) && !use_dio) || IS_SYNC(inode)) {
 		ret = filemap_fdatawrite_range(file->f_mapping,
 					       iocb->ki_pos - written,
 					       iocb->ki_pos - 1);
@@ -2571,6 +2687,10 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 	}
 
 out:
+	/*
+	 * IOMAP_DIO_FORCE_WAIT made an extending dio complete synchronously,
+	 * so its end_io has already updated i_size.
+	 */
 	if (saved_ki_complete)
 		xchg(&iocb->ki_complete, saved_ki_complete);
 
