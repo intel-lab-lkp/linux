@@ -186,13 +186,8 @@ static inline u32 dw_spi_g2_addr_len(unsigned int addr_nbytes)
 	return addr_nbytes ? addr_nbytes * 2U : 0U;
 }
 
-/*
- * Maximum chunk size for indirect reads.
- * 64KB allows efficient large transfers while staying well within typical
- * controller limits. The FIFO (256 bytes) drains continuously during
- * the transfer via polling.
- */
-#define DW_G2_MAX_CHUNK		256U
+/* Maximum data chunk per spi_mem_op. */
+#define DW_G2_MAX_CHUNK		(64 * 1024U)
 
 /* Timeout in microseconds for polling operations */
 #define DW_SPI_G2_TIMEOUT_US	200000U
@@ -222,7 +217,13 @@ static inline u32 dw_spi_g2_addr_len(unsigned int addr_nbytes)
  *   - etc.
  * Larger transfers use indirect read/write with FIFO (up to DW_G2_MAX_CHUNK).
  */
-#define DW_SPI_G2_REG_OP_MAX_DATA	15U
+/*
+ * Maximum total transfer size (cmd + addr + dummy + data) for reg_op
+ * (TR mode). Must fit within both the TX and RX FIFOs. Each FIFO has
+ * fifo_len entries (typically 256); we use a compile-time cap here and
+ * check against the runtime fifo_len in is_reg_op().
+ */
+ #define DW_SPI_G2_REG_OP_BUF_SIZE	256U
 
 struct dw_spi_g2_cfg {
 	u8 tmode;
@@ -258,6 +259,9 @@ struct dw_spi_g2 {
 	struct spi_device       *curr_spi;
 	struct completion       mem_done;
 	int                     error;
+
+	/* Flash type detection for timing workarounds */
+	bool			is_nand;
 
 #ifdef CONFIG_DEBUG_FS
 	struct dentry *debugfs;
