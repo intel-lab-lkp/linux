@@ -118,7 +118,7 @@ static void vkms_wb_cleanup_job(struct drm_writeback_connector *connector,
 
 	drm_framebuffer_put(vkmsjob->wb_frame_info.fb);
 
-	vkms_set_composer(vkms_output, false);
+	vkms_composer_put(vkms_output, &vkmsjob->composer_wb_holds);
 	kfree(vkmsjob);
 }
 
@@ -141,10 +141,10 @@ static void vkms_wb_atomic_commit(struct drm_connector *conn,
 	if (!conn_state)
 		return;
 
-	vkms_set_composer(output, true);
-
 	active_wb = conn_state->writeback_job->priv;
 	wb_frame_info = &active_wb->wb_frame_info;
+
+	vkms_composer_get(output, &active_wb->composer_wb_holds);
 
 	spin_lock_irq(&output->composer_lock);
 	crtc_state->active_writeback = active_wb;
