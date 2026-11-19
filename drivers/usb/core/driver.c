@@ -1620,6 +1620,23 @@ static void choose_wakeup(struct usb_device *udev, pm_message_t msg)
 	udev->do_remote_wakeup = w;
 }
 
+/*
+ * Check whether a child of @hdev wants @hdev disconnected during system
+ * suspend. The caller must hold @hdev's device lock, which keeps the set of
+ * children stable.
+ */
+static bool usb_child_wants_parent_disconnect(struct usb_device *hdev)
+{
+	struct usb_device *child;
+	int port1;
+
+	usb_hub_for_each_child(hdev, port1, child) {
+		if (child->quirks & USB_QUIRK_DISCONNECT_PARENT_SUSPEND)
+			return true;
+	}
+	return false;
+}
+
 /* The device lock is held by the PM core */
 int usb_suspend(struct device *dev, pm_message_t msg)
 {
@@ -1637,7 +1654,8 @@ int usb_suspend(struct device *dev, pm_message_t msg)
 	if (r)
 		return r;
 
-	if (udev->quirks & USB_QUIRK_DISCONNECT_SUSPEND)
+	if ((udev->quirks & USB_QUIRK_DISCONNECT_SUSPEND) ||
+	    (udev->parent && usb_child_wants_parent_disconnect(udev)))
 		usb_port_disable(udev);
 
 	return 0;

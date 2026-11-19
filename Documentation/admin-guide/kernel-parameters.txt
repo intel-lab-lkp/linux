@@ -8235,6 +8235,11 @@ Kernel parameters
 					9-bytes configuration descriptor request.
 					Ask for 255-bytes request instead to mirror
 					Windows' behavior);
+				s = USB_QUIRK_DISCONNECT_PARENT_SUSPEND
+					(Device sits behind a hub that signals
+					a spurious wakeup when the device drops
+					off the bus during suspend; disconnect
+					the hub before suspend);
 			Example: quirks=0781:5580:bk,0a5c:5834:gij
 
 	usbhid.mousepoll=
