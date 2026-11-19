@@ -28,11 +28,17 @@ static unsigned int break_control;
 
 static int nfcmrvl_uart_nci_open(struct nfcmrvl_private *priv)
 {
-	return 0;
+	struct nci_uart *nu = priv->drv_data;
+
+	/* A failed close-time flush poisons this line-discipline instance. */
+	return nci_uart_tx_flush(nu);
 }
 
 static int nfcmrvl_uart_nci_close(struct nfcmrvl_private *priv)
 {
+	if (test_bit(NFCMRVL_PHY_ERROR, &priv->flags))
+		nfcmrvl_chip_halt(priv);
+
 	return 0;
 }
 
@@ -42,6 +48,48 @@ static int nfcmrvl_uart_nci_send(struct nfcmrvl_private *priv,
 	struct nci_uart *nu = priv->drv_data;
 
 	return nu->ops.send(nu, skb);
+}
+
+static void nfcmrvl_uart_nci_ready(struct nfcmrvl_private *priv)
+{
+	struct nci_uart *nu = priv->drv_data;
+
+	nci_uart_set_ready(nu);
+}
+
+static int nfcmrvl_uart_nci_flush(struct nfcmrvl_private *priv)
+{
+	struct nci_uart *nu = priv->drv_data;
+	int ret;
+
+	ret = nci_uart_tx_flush(nu);
+	if (ret) {
+		set_bit(NFCMRVL_PHY_ERROR, &priv->flags);
+		nci_uart_tx_abort(nu);
+	}
+	nci_uart_rx_clear(nu);
+
+	return ret;
+}
+
+static void nfcmrvl_uart_nci_prepare(struct nfcmrvl_private *priv)
+{
+	struct nci_uart *nu = priv->drv_data;
+
+	priv->support_fw_dnld = true;
+	nu->drv_data = priv;
+	nu->ndev = priv->ndev;
+}
+
+static void nfcmrvl_uart_nci_quiesce(struct nfcmrvl_private *priv)
+{
+	struct nci_uart *nu = priv->drv_data;
+
+	nci_uart_rx_stop(nu);
+	nci_uart_tx_stop(nu);
+	nfcmrvl_chip_halt(priv);
+	nu->drv_data = NULL;
+	nu->ndev = NULL;
 }
 
 static void nfcmrvl_uart_nci_update_config(struct nfcmrvl_private *priv,
@@ -58,6 +106,10 @@ static const struct nfcmrvl_if_ops uart_ops = {
 	.nci_open = nfcmrvl_uart_nci_open,
 	.nci_close = nfcmrvl_uart_nci_close,
 	.nci_send = nfcmrvl_uart_nci_send,
+	.nci_ready = nfcmrvl_uart_nci_ready,
+	.nci_flush = nfcmrvl_uart_nci_flush,
+	.nci_prepare = nfcmrvl_uart_nci_prepare,
+	.nci_quiesce = nfcmrvl_uart_nci_quiesce,
 	.nci_update_config = nfcmrvl_uart_nci_update_config
 };
 
@@ -136,11 +188,6 @@ static int nfcmrvl_nci_uart_open(struct nci_uart *nu)
 	if (IS_ERR(priv))
 		return PTR_ERR(priv);
 
-	priv->support_fw_dnld = true;
-
-	nu->drv_data = priv;
-	nu->ndev = priv->ndev;
-
 	return 0;
 }
 
@@ -199,6 +246,7 @@ static struct nci_uart nfcmrvl_nci_uart = {
 		.tx_done	= nfcmrvl_nci_uart_tx_done,
 	}
 };
+
 module_driver(nfcmrvl_nci_uart, nci_uart_register, nci_uart_unregister);
 
 MODULE_AUTHOR("Marvell International Ltd.");

@@ -553,6 +553,8 @@ done:
 
 static int nci_close_device(struct nci_dev *ndev)
 {
+	int flush_rc = 0;
+
 	nci_req_cancel(ndev, ENODEV);
 
 	/* This mutex needs to be held as a barrier for
@@ -574,33 +576,69 @@ static int nci_close_device(struct nci_dev *ndev)
 		mutex_unlock(&ndev->req_lock);
 		return 0;
 	}
+	set_bit(NCI_CLOSING, &ndev->flags);
 
 	/* Drop RX and TX queues */
 	skb_queue_purge(&ndev->rx_q);
 	skb_queue_purge(&ndev->tx_q);
 
-	/* Flush TX wq, RX wq flush can't be under the lock */
+	/*
+	 * An RX worker may already own a response which can make another
+	 * command runnable.  No new frame is admitted after NCI_UP was
+	 * cleared.  Drop req_lock so an old RX worker can finish a request,
+	 * then cancel every command it made runnable.
+	 */
+	mutex_unlock(&ndev->req_lock);
+	flush_workqueue(ndev->rx_wq);
+	mutex_lock(&ndev->req_lock);
+
+	/* Flush TX wq after the last pre-close RX work has completed. */
 	flush_workqueue(ndev->tx_wq);
 
-	/* Reset device */
+	/* Stop command producers before flushing the transport backlog. */
+	timer_delete_sync(&ndev->cmd_timer);
 	skb_queue_purge(&ndev->cmd_q);
-	atomic_set(&ndev->cmd_cnt, 1);
+	flush_workqueue(ndev->cmd_wq);
+	timer_delete_sync(&ndev->cmd_timer);
+	flush_workqueue(ndev->cmd_wq);
+	if (ndev->ops->flush)
+		flush_rc = ndev->ops->flush(ndev);
 
-	set_bit(NCI_INIT, &ndev->flags);
-	__nci_request(ndev, nci_reset_req, (void *)0,
-		      msecs_to_jiffies(NCI_RESET_TIMEOUT));
+	if (!flush_rc) {
+		/* Reset device only when the transport preserved framing. */
+		atomic_set(&ndev->cmd_cnt, 1);
 
-	/* After this point our queues are empty
-	 * rx work may be running but will see that NCI_UP was cleared
-	 */
+		set_bit(NCI_INIT, &ndev->flags);
+		clear_bit(NCI_CLOSING, &ndev->flags);
+		__nci_request(ndev, nci_reset_req, (void *)0,
+			      msecs_to_jiffies(NCI_RESET_TIMEOUT));
+		set_bit(NCI_CLOSING, &ndev->flags);
+
+		/*
+		 * A signal can end the request before cmd_work dequeues its skb.
+		 * Remove that command before admitting a driver close callback,
+		 * some of which issue their own synchronous NCI command.
+		 */
+		timer_delete_sync(&ndev->cmd_timer);
+		atomic_set(&ndev->cmd_cnt, 0);
+		cancel_work_sync(&ndev->cmd_work);
+		timer_delete_sync(&ndev->cmd_timer);
+		skb_queue_purge(&ndev->cmd_q);
+		atomic_set(&ndev->cmd_cnt, 1);
+		clear_bit(NCI_CLOSING, &ndev->flags);
+	}
+
+	/* Let driver close callbacks complete their final command exchange. */
 	ndev->ops->close(ndev);
 
+	set_bit(NCI_CLOSING, &ndev->flags);
 	clear_bit(NCI_INIT, &ndev->flags);
-
-	/* Flush cmd and tx wq */
-	flush_workqueue(ndev->cmd_wq);
-
 	timer_delete_sync(&ndev->cmd_timer);
+	atomic_set(&ndev->cmd_cnt, 0);
+	cancel_work_sync(&ndev->cmd_work);
+	timer_delete_sync(&ndev->cmd_timer);
+	skb_queue_purge(&ndev->cmd_q);
+
 	timer_delete_sync(&ndev->data_timer);
 
 	if (test_bit(NCI_DATA_EXCHANGE, &ndev->flags))
@@ -1254,8 +1292,6 @@ int nci_register_device(struct nci_dev *ndev)
 	struct device *dev = &ndev->nfc_dev->dev;
 	char name[32];
 
-	ndev->flags = 0;
-
 	INIT_WORK(&ndev->cmd_work, nci_cmd_work);
 	snprintf(name, sizeof(name), "%s_nci_cmd_wq", dev_name(dev));
 	ndev->cmd_wq = create_singlethread_workqueue(name);
@@ -1289,6 +1325,8 @@ int nci_register_device(struct nci_dev *ndev)
 
 	mutex_init(&ndev->req_lock);
 	INIT_LIST_HEAD(&ndev->conn_info_list);
+	if (ndev->ops->ready)
+		ndev->ops->ready(ndev);
 
 	rc = nfc_register_device(ndev->nfc_dev);
 	if (rc)
@@ -1320,7 +1358,6 @@ void nci_unregister_device(struct nci_dev *ndev)
 	struct nci_conn_info *conn_info, *n;
 
 	nfc_unregister_rfkill(ndev->nfc_dev);
-
 	/* This set_bit is not protected with specialized barrier,
 	 * However, it is fine because the mutex_lock(&ndev->req_lock);
 	 * in nci_close_device() will help to emit one.
@@ -1614,6 +1651,8 @@ static void nci_cmd_work(struct work_struct *work)
 	struct sk_buff *skb;
 
 	pr_debug("cmd_cnt %d\n", atomic_read(&ndev->cmd_cnt));
+	if (test_bit(NCI_CLOSING, &ndev->flags))
+		return;
 
 	/* Send queued command */
 	if (atomic_read(&ndev->cmd_cnt)) {

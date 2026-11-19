@@ -34,6 +34,8 @@
 /* TX states  */
 #define NCI_UART_SENDING	1
 #define NCI_UART_TX_WAKEUP	2
+#define NCI_UART_CLOSING	3
+#define NCI_UART_TX_STARTED	4
 
 /* UART flags */
 #define NCI_UART_DRIVER_SET	0
@@ -42,7 +44,7 @@
 static struct nci_uart *nci_uart_drivers[NCI_UART_DRIVER_MAX];
 static DEFINE_MUTEX(nci_uart_drivers_lock);
 
-static inline struct sk_buff *nci_uart_dequeue(struct nci_uart *nu)
+static struct sk_buff *nci_uart_dequeue_locked(struct nci_uart *nu)
 {
 	struct sk_buff *skb = nu->tx_skb;
 
@@ -54,63 +56,322 @@ static inline struct sk_buff *nci_uart_dequeue(struct nci_uart *nu)
 	return skb;
 }
 
-static inline int nci_uart_queue_empty(struct nci_uart *nu)
+static bool nci_uart_queue_empty_locked(struct nci_uart *nu)
 {
 	if (nu->tx_skb)
-		return 0;
+		return false;
 
 	return skb_queue_empty(&nu->tx_q);
 }
 
+static bool nci_uart_tx_idle(struct nci_uart *nu)
+{
+	unsigned long flags;
+	bool idle;
+
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	idle = nci_uart_queue_empty_locked(nu) &&
+	       !test_bit(NCI_UART_SENDING, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+
+	return idle;
+}
+
 static int nci_uart_tx_wakeup(struct nci_uart *nu)
 {
-	if (test_and_set_bit(NCI_UART_SENDING, &nu->tx_state)) {
-		set_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
-		return 0;
-	}
+	unsigned long flags;
 
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	if (test_bit(NCI_UART_CLOSING, &nu->tx_state) ||
+	    !test_bit_acquire(NCI_UART_READY, &nu->flags))
+		goto unlock;
+
+	if (test_bit(NCI_UART_SENDING, &nu->tx_state)) {
+		set_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+		goto unlock;
+	}
+	if (nci_uart_queue_empty_locked(nu))
+		goto unlock;
+
+	set_bit(NCI_UART_SENDING, &nu->tx_state);
 	schedule_work(&nu->write_work);
+
+unlock:
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
 
 	return 0;
 }
+
+/**
+ * nci_uart_tx_stop - stop UART transmit callbacks
+ * @nu: NCI UART transport
+ *
+ * Prevent new transmit work, wait for an active worker, and balance an
+ * outstanding tx_start() callback.  This function may sleep and the caller
+ * must keep @nu->tty and transport-private state valid until it returns.
+ * Queued skbs are left for the caller to release and the closing state stays
+ * set until the transport instance is either freed or explicitly unwound.
+ */
+void nci_uart_tx_stop(struct nci_uart *nu)
+{
+	unsigned long flags;
+	bool tx_started;
+
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	set_bit(NCI_UART_CLOSING, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+
+	cancel_work_sync(&nu->write_work);
+	clear_bit(TTY_DO_WRITE_WAKEUP, &nu->tty->flags);
+
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	tx_started = test_and_clear_bit(NCI_UART_TX_STARTED,
+					&nu->tx_state);
+	clear_bit(NCI_UART_SENDING, &nu->tx_state);
+	clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+
+	if (tx_started && nu->ops.tx_done)
+		nu->ops.tx_done(nu);
+	wake_up_all(&nu->tx_wait);
+}
+EXPORT_SYMBOL_GPL(nci_uart_tx_stop);
+
+/**
+ * nci_uart_tx_flush - finish queued UART frames before a controller reset
+ * @nu: NCI UART transport
+ *
+ * Wait until the transport queue and the tty driver have transmitted every
+ * complete frame.  The caller must first prevent producers from submitting
+ * new frames and must keep the tty valid.  Return an error instead of
+ * discarding a partial frame, so the NCI core can skip its reset exchange
+ * rather than append the reset bytes to that frame.
+ */
+int nci_uart_tx_flush(struct nci_uart *nu)
+{
+	long timeout = msecs_to_jiffies(NCI_RESET_TIMEOUT);
+	long retry = max_t(long, 1, msecs_to_jiffies(20));
+	unsigned long deadline = jiffies + timeout;
+	unsigned long flags;
+	bool closing;
+
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	closing = test_bit(NCI_UART_CLOSING, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+	if (closing)
+		return -ESHUTDOWN;
+
+	for (;;) {
+		long remaining;
+
+		nci_uart_tx_wakeup(nu);
+		if (nci_uart_tx_idle(nu))
+			break;
+		remaining = deadline - jiffies;
+		if (remaining <= 0)
+			return -ETIMEDOUT;
+
+		/*
+		 * Line-discipline close holds ldisc_sem write-locked, so the tty
+		 * cannot deliver write_wakeup.  Retry a partial write here rather
+		 * than depending on that callback to reschedule write_work.
+		 */
+		wait_event_timeout(nu->tx_wait, nci_uart_tx_idle(nu),
+				   min(retry, remaining));
+	}
+
+	timeout = deadline - jiffies;
+	if (tty_chars_in_buffer(nu->tty) && timeout > 0)
+		tty_wait_until_sent(nu->tty, timeout);
+	if (tty_chars_in_buffer(nu->tty))
+		return -ETIMEDOUT;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(nci_uart_tx_flush);
+
+/**
+ * nci_uart_tx_abort - discard a transport which cannot preserve framing
+ * @nu: NCI UART transport
+ *
+ * Stop the writer, flush the tty driver's output buffer, and release the
+ * unsent suffix and queued frames.  Transmit remains stopped so a later NCI
+ * open cannot append bytes to the incomplete frame.  Recovery requires the
+ * line discipline to be closed and selected again.
+ */
+void nci_uart_tx_abort(struct nci_uart *nu)
+{
+	struct sk_buff *skb;
+	unsigned long flags;
+
+	nci_uart_tx_stop(nu);
+	tty_driver_flush_buffer(nu->tty);
+
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	skb = nu->tx_skb;
+	nu->tx_skb = NULL;
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+	kfree_skb(skb);
+	skb_queue_purge(&nu->tx_q);
+	wake_up_all(&nu->tx_wait);
+}
+EXPORT_SYMBOL_GPL(nci_uart_tx_abort);
 
 static void nci_uart_write_work(struct work_struct *work)
 {
 	struct nci_uart *nu = container_of(work, struct nci_uart, write_work);
 	struct tty_struct *tty = nu->tty;
 	struct sk_buff *skb;
+	unsigned long flags;
+	bool tx_started;
 
 restart:
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	if (test_bit(NCI_UART_CLOSING, &nu->tx_state)) {
+		tx_started = test_and_clear_bit(NCI_UART_TX_STARTED,
+						&nu->tx_state);
+		clear_bit(NCI_UART_SENDING, &nu->tx_state);
+		clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		if (tx_started && nu->ops.tx_done)
+			nu->ops.tx_done(nu);
+		wake_up_all(&nu->tx_wait);
+		return;
+	}
 	clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+	tx_started = !test_and_set_bit(NCI_UART_TX_STARTED,
+					&nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
 
-	if (nu->ops.tx_start)
+	if (tx_started && nu->ops.tx_start)
 		nu->ops.tx_start(nu);
 
-	while ((skb = nci_uart_dequeue(nu))) {
+	for (;;) {
 		int len;
+
+		spin_lock_irqsave(&nu->tx_lock, flags);
+		skb = nci_uart_dequeue_locked(nu);
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		if (!skb)
+			break;
 
 		set_bit(TTY_DO_WRITE_WAKEUP, &tty->flags);
 		len = tty->ops->write(tty, skb->data, skb->len);
 		skb_pull(skb, len);
 		if (skb->len) {
+			spin_lock_irqsave(&nu->tx_lock, flags);
 			nu->tx_skb = skb;
+			spin_unlock_irqrestore(&nu->tx_lock, flags);
 			break;
 		}
 		kfree_skb(skb);
 	}
 
-	if (test_bit(NCI_UART_TX_WAKEUP, &nu->tx_state))
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	if (test_bit(NCI_UART_CLOSING, &nu->tx_state)) {
+		tx_started = test_and_clear_bit(NCI_UART_TX_STARTED,
+						&nu->tx_state);
+		clear_bit(NCI_UART_SENDING, &nu->tx_state);
+		clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		if (tx_started && nu->ops.tx_done)
+			nu->ops.tx_done(nu);
+		wake_up_all(&nu->tx_wait);
+		return;
+	}
+	if (test_and_clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state)) {
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
 		goto restart;
+	}
+	if (!nci_uart_queue_empty_locked(nu)) {
+		clear_bit(NCI_UART_SENDING, &nu->tx_state);
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		wake_up_all(&nu->tx_wait);
+		return;
+	}
+	tx_started = test_and_clear_bit(NCI_UART_TX_STARTED,
+					&nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
 
-	if (nu->ops.tx_done && nci_uart_queue_empty(nu))
+	if (tx_started && nu->ops.tx_done)
 		nu->ops.tx_done(nu);
 
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	if (test_bit(NCI_UART_CLOSING, &nu->tx_state)) {
+		clear_bit(NCI_UART_SENDING, &nu->tx_state);
+		clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		wake_up_all(&nu->tx_wait);
+		return;
+	}
+	if (test_and_clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state) ||
+	    !nci_uart_queue_empty_locked(nu)) {
+		spin_unlock_irqrestore(&nu->tx_lock, flags);
+		goto restart;
+	}
 	clear_bit(NCI_UART_SENDING, &nu->tx_state);
+	clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+	wake_up_all(&nu->tx_wait);
 }
+
+/**
+ * nci_uart_set_ready - admit UART callbacks after transport setup
+ * @nu: NCI UART transport
+ *
+ * Publish fully initialized transport state and schedule any frame queued
+ * while the transport was opening.  The line discipline and transmit locks
+ * must already be initialized.
+ */
+void nci_uart_set_ready(struct nci_uart *nu)
+{
+	/* Publish transport fields before callbacks observe READY. */
+	smp_mb__before_atomic();
+	set_bit(NCI_UART_READY, &nu->flags);
+	nci_uart_tx_wakeup(nu);
+}
+EXPORT_SYMBOL_GPL(nci_uart_set_ready);
+
+/**
+ * nci_uart_rx_clear - discard an incomplete UART receive frame
+ * @nu: NCI UART transport
+ *
+ * Clear parser state without changing callback admission.  The caller may
+ * use this immediately before a framed close-time exchange.
+ */
+void nci_uart_rx_clear(struct nci_uart *nu)
+{
+	spin_lock(&nu->rx_lock);
+	kfree_skb(nu->rx_skb);
+	nu->rx_skb = NULL;
+	nu->rx_packet_len = -1;
+	spin_unlock(&nu->rx_lock);
+}
+EXPORT_SYMBOL_GPL(nci_uart_rx_clear);
+
+/**
+ * nci_uart_rx_stop - stop UART receive callbacks
+ * @nu: NCI UART transport
+ *
+ * Withdraw receive callback admission and discard an incomplete frame before
+ * transport-private state is released.  The caller must keep @nu valid until
+ * any line-discipline callback already holding rx_lock has completed.
+ */
+void nci_uart_rx_stop(struct nci_uart *nu)
+{
+	spin_lock(&nu->rx_lock);
+	clear_bit(NCI_UART_READY, &nu->flags);
+	kfree_skb(nu->rx_skb);
+	nu->rx_skb = NULL;
+	nu->rx_packet_len = -1;
+	spin_unlock(&nu->rx_lock);
+}
+EXPORT_SYMBOL_GPL(nci_uart_rx_stop);
 
 static int nci_uart_set_driver(struct nci_uart *nu, unsigned int driver)
 {
 	struct nci_uart *template;
+	unsigned long flags;
 	int ret;
 
 	if (driver >= NCI_UART_DRIVER_MAX)
@@ -136,21 +397,19 @@ static int nci_uart_set_driver(struct nci_uart *nu, unsigned int driver)
 	if (ret)
 		goto err_module;
 
-	/* Publish transport fields before callbacks observe READY. */
-	smp_mb__before_atomic();
-	set_bit(NCI_UART_READY, &nu->flags);
+	nci_uart_set_ready(nu);
 
 	return 0;
 
 err_module:
-	cancel_work_sync(&nu->write_work);
+	nci_uart_rx_stop(nu);
+	nci_uart_tx_stop(nu);
 	kfree_skb(nu->tx_skb);
 	nu->tx_skb = NULL;
-	kfree_skb(nu->rx_skb);
-	nu->rx_skb = NULL;
 	skb_queue_purge(&nu->tx_q);
-	clear_bit(NCI_UART_SENDING, &nu->tx_state);
-	clear_bit(NCI_UART_TX_WAKEUP, &nu->tx_state);
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	clear_bit(NCI_UART_CLOSING, &nu->tx_state);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
 	module_put(nu->owner);
 	nu->owner = NULL;
 	goto err_clear;
@@ -173,6 +432,8 @@ static int nci_uart_tty_alloc(struct tty_struct *tty)
 	nu->tty = tty;
 	skb_queue_head_init(&nu->tx_q);
 	INIT_WORK(&nu->write_work, nci_uart_write_work);
+	init_waitqueue_head(&nu->tx_wait);
+	spin_lock_init(&nu->tx_lock);
 	spin_lock_init(&nu->rx_lock);
 
 	tty->disc_data = nu;
@@ -213,25 +474,24 @@ static void nci_uart_tty_close(struct tty_struct *tty)
 {
 	struct nci_uart *nu = tty->disc_data;
 
-	/* Detach from the tty */
-	tty->disc_data = NULL;
-
 	if (!nu)
 		return;
 
 	if (test_bit(NCI_UART_DRIVER_SET, &nu->flags)) {
-		kfree_skb(nu->tx_skb);
-		kfree_skb(nu->rx_skb);
+		nu->ops.close(nu);
 
+		nci_uart_rx_stop(nu);
+		nci_uart_tx_stop(nu);
+
+		kfree_skb(nu->tx_skb);
+		nu->tx_skb = NULL;
 		skb_queue_purge(&nu->tx_q);
 
-		nu->ops.close(nu);
 		module_put(nu->owner);
 	}
 
+	tty->disc_data = NULL;
 	nu->tty = NULL;
-
-	cancel_work_sync(&nu->write_work);
 
 	kfree(nu);
 }
@@ -326,6 +586,17 @@ static int nci_uart_default_recv_buf(struct nci_uart *nu, const u8 *data,
 	return 0;
 }
 
+static bool nci_uart_rx_active(struct nci_uart *nu)
+{
+	if (!nu->ndev)
+		return false;
+
+	/* Firmware and close-time reset responses bypass the normal UP gate. */
+	return READ_ONCE(nu->ndev->nfc_dev->fw_download_in_progress) ||
+	       test_bit(NCI_UP, &nu->ndev->flags) ||
+	       test_bit(NCI_INIT, &nu->ndev->flags);
+}
+
 /* nci_uart_tty_receive()
  *
  *     Called by tty low level driver when receive data is
@@ -345,12 +616,21 @@ static void nci_uart_tty_receive(struct tty_struct *tty, const u8 *data,
 
 	if (!nu || tty != nu->tty ||
 	    !test_bit_acquire(NCI_UART_READY, &nu->flags))
-		return;
+		goto unthrottle;
 
 	spin_lock(&nu->rx_lock);
+	if (!test_bit(NCI_UART_READY, &nu->flags) ||
+	    !nci_uart_rx_active(nu)) {
+		kfree_skb(nu->rx_skb);
+		nu->rx_skb = NULL;
+		nu->rx_packet_len = -1;
+		spin_unlock(&nu->rx_lock);
+		goto unthrottle;
+	}
 	nci_uart_default_recv_buf(nu, data, count);
 	spin_unlock(&nu->rx_lock);
 
+unthrottle:
 	tty_unthrottle(tty);
 }
 
@@ -402,8 +682,21 @@ static ssize_t nci_uart_tty_write(struct tty_struct *tty, struct file *file,
 
 static int nci_uart_send(struct nci_uart *nu, struct sk_buff *skb)
 {
+	unsigned long flags;
+	int ret = 0;
+
 	/* Queue TX packet */
-	skb_queue_tail(&nu->tx_q, skb);
+	spin_lock_irqsave(&nu->tx_lock, flags);
+	if (test_bit(NCI_UART_CLOSING, &nu->tx_state) ||
+	    !test_bit(NCI_UART_READY, &nu->flags))
+		ret = -ESHUTDOWN;
+	else
+		skb_queue_tail(&nu->tx_q, skb);
+	spin_unlock_irqrestore(&nu->tx_lock, flags);
+	if (ret) {
+		kfree_skb(skb);
+		return ret;
+	}
 
 	/* Try to start TX (if possible) */
 	nci_uart_tx_wakeup(nu);

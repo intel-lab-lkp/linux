@@ -20,6 +20,7 @@
 #include <linux/interrupt.h>
 #include <linux/skbuff.h>
 #include <linux/tty.h>
+#include <linux/wait.h>
 
 #include <net/nfc/nfc.h>
 #include <net/nfc/nci.h>
@@ -28,6 +29,7 @@
 enum nci_flag {
 	NCI_INIT,
 	NCI_UP,
+	NCI_CLOSING,
 	NCI_DATA_EXCHANGE,
 	NCI_DATA_EXCHANGE_TO,
 	NCI_UNREG,
@@ -67,6 +69,15 @@ struct nci_ops {
 	int   (*open)(struct nci_dev *ndev);
 	int   (*close)(struct nci_dev *ndev);
 	int   (*send)(struct nci_dev *ndev, struct sk_buff *skb);
+	/* Publish transport callbacks after core setup, before registration. */
+	void  (*ready)(struct nci_dev *ndev);
+	/*
+	 * Flush transport-owned frames before the close-time reset.  This may
+	 * sleep and is called with req_lock held after command producers have
+	 * stopped.  Return an error if framing cannot be preserved; the core
+	 * will then skip the reset exchange.
+	 */
+	int   (*flush)(struct nci_dev *ndev);
 	int   (*setup)(struct nci_dev *ndev);
 	int   (*post_setup)(struct nci_dev *ndev);
 	int   (*fw_download)(struct nci_dev *ndev, const char *firmware_name);
@@ -436,6 +447,7 @@ struct nci_uart;
 
 struct nci_uart_ops {
 	int (*open)(struct nci_uart *nci_uart);
+	/* Quiesce callbacks before releasing transport-private state. */
 	void (*close)(struct nci_uart *nci_uart);
 	int (*recv)(struct nci_uart *nci_uart, struct sk_buff *skb);
 	int (*send)(struct nci_uart *nci_uart, struct sk_buff *skb);
@@ -452,7 +464,9 @@ struct nci_uart {
 	/* Dynamic data */
 	struct nci_dev		*ndev;
 	spinlock_t		rx_lock;
+	spinlock_t		tx_lock; /* protects tx_state and tx_skb */
 	struct work_struct	write_work;
+	wait_queue_head_t	tx_wait;
 	struct tty_struct	*tty;
 	unsigned long		flags;
 	unsigned long		tx_state;
@@ -466,5 +480,11 @@ struct nci_uart {
 int nci_uart_register(struct nci_uart *nu);
 void nci_uart_unregister(struct nci_uart *nu);
 void nci_uart_set_config(struct nci_uart *nu, int baudrate, int flow_ctrl);
+void nci_uart_set_ready(struct nci_uart *nu);
+void nci_uart_rx_clear(struct nci_uart *nu);
+void nci_uart_rx_stop(struct nci_uart *nu);
+void nci_uart_tx_stop(struct nci_uart *nu);
+void nci_uart_tx_abort(struct nci_uart *nu);
+int nci_uart_tx_flush(struct nci_uart *nu);
 
 #endif /* __NCI_CORE_H */
