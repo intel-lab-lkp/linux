@@ -145,16 +145,15 @@ static netdev_tx_t wilc_wfi_mon_xmit(struct sk_buff *skb,
 	struct ieee80211_radiotap_header_fixed *rtap_hdr;
 	struct ieee80211_hdr_3addr *hdr;
 	unsigned int hdr_len;
-	u32 rtap_len, ret = 0;
+	u32 rtap_len;
 	struct wilc_wfi_mon_priv  *mon_priv;
 	struct sk_buff *skb2;
 	struct wilc_wfi_radiotap_cb_hdr *cb_hdr;
 	u8 srcadd[ETH_ALEN];
 	u8 bssid[ETH_ALEN];
+	int err;
 
 	mon_priv = netdev_priv(dev);
-	if (!mon_priv)
-		return -EFAULT;
 
 	if (skb->len < sizeof(*rtap_hdr))
 		goto drop;
@@ -178,7 +177,7 @@ static netdev_tx_t wilc_wfi_mon_xmit(struct sk_buff *skb,
 	    is_broadcast_ether_addr(hdr->addr1)) {
 		skb2 = dev_alloc_skb(skb->len + sizeof(*cb_hdr));
 		if (!skb2)
-			return -ENOMEM;
+			goto drop;
 
 		skb_put_data(skb2, skb->data, skb->len);
 
@@ -202,8 +201,9 @@ static netdev_tx_t wilc_wfi_mon_xmit(struct sk_buff *skb,
 		memset(skb2->cb, 0, sizeof(skb2->cb));
 
 		netif_rx(skb2);
+		dev_consume_skb_any(skb);
 
-		return 0;
+		return NETDEV_TX_OK;
 	}
 	skb->dev = mon_priv->real_ndev;
 
@@ -214,15 +214,14 @@ static netdev_tx_t wilc_wfi_mon_xmit(struct sk_buff *skb,
 	 * fields are equal send it to mgmt frames handler
 	 */
 	if (!(memcmp(srcadd, bssid, 6))) {
-		ret = mon_mgmt_tx(mon_priv->real_ndev, skb->data, skb->len);
-		if (ret)
+		err = mon_mgmt_tx(mon_priv->real_ndev, skb->data, skb->len);
+		if (err)
 			netdev_err(dev, "fail to mgmt tx\n");
 		dev_kfree_skb(skb);
-	} else {
-		ret = wilc_mac_xmit(skb, mon_priv->real_ndev);
+		return NETDEV_TX_OK;
 	}
 
-	return ret;
+	return wilc_mac_xmit(skb, mon_priv->real_ndev);
 
 drop:
 	dev_kfree_skb(skb);
