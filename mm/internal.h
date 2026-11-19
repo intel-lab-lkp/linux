@@ -718,6 +718,54 @@ static inline bool folio_needs_release(struct folio *folio)
 		(mapping && mapping_release_always(mapping));
 }
 
+static inline bool filemap_may_release_folio(struct folio *folio, int extra_refs)
+{
+	/*
+	 * Whether we may "release a folio" (drop attached buffers,
+	 * etc) is a bit more complex than what you could be hoping for.
+	 * There are two types of dirtying users in the kernel:
+	 * 1) ones which take the regular page fault/write(2) paths.
+	 * These regular paths (which fall into ->page_mkwrite or ->write_begin)
+	 * take enough care to e.g establish buffers and attach them to the folio.
+	 *
+	 * 2) ones that don't necessarily do that.
+	 * Essentially, the act of writing to a pinned/GUP'd page relies on the
+	 * above (for GUP-like operations, ->page_mkwrite). However, the folio
+	 * does not stay locked all the time. It is released somewhere in between
+	 * get_user_pages() and whatever it is you're doing with the page (e.g IO
+	 * submission). These users rely on the following logic:
+	 *
+	 *    [get_user_pages(), etc]
+	 *       ->page_mkwrite() called here, or before
+	 *         ->private correctly populated with whatever the filesystem
+	 *           expects.
+	 *         folio is marked as dirty, initially.
+	 *   *write finishes*
+	 *   folio_lock();
+	 *   folio_mark_dirty();
+	 *     ->dirty_folio()
+	 *          dirty_folio expects ->private to be populated by
+	 *          ->page_mkwrite(), ->write_begin().
+	 *   folio_unlock();
+	 *
+	 * Thus, it's not possible to call filemap_release_folio() if _anyone_
+	 * has a reference we don't expect, that can plausibly dirty the folio.
+	 * Additionally, we can't have mappings for these. These checks are
+	 * racy, but the folio lock guarantees that whomever is e.g starting IO
+	 * on these pages will inevitably wait for us to finish.
+	 */
+	VM_WARN_ON_FOLIO(!folio_test_locked(folio), folio);
+	if (!folio_needs_release(folio))
+		return true;
+
+	/* There's no way to know whether these are write-mapped, so give up. */
+	if (folio_mapped(folio))
+		return false;
+	if (folio_ref_count(folio) != extra_refs + folio_expected_ref_count(folio))
+		return false;
+	return true;
+}
+
 extern unsigned long highest_memmap_pfn;
 
 /*

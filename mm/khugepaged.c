@@ -2396,6 +2396,15 @@ retry:
 			goto out_unlock;
 		}
 
+		if (!folio_isolate_lru(folio)) {
+			result = SCAN_DEL_PAGE_LRU;
+			goto out_unlock;
+		}
+
+		if (folio_mapped(folio))
+			try_to_unmap(folio,
+					TTU_IGNORE_MLOCK | TTU_BATCH_FLUSH);
+
 		if (!is_shmem && (folio_test_dirty(folio) ||
 				  folio_test_writeback(folio))) {
 			/*
@@ -2404,11 +2413,13 @@ retry:
 			 * since first write.
 			 */
 			result = SCAN_PAGE_DIRTY_OR_WRITEBACK;
+			folio_putback_lru(folio);
 			goto out_unlock;
 		}
 
-		if (!folio_isolate_lru(folio)) {
-			result = SCAN_DEL_PAGE_LRU;
+		if (!filemap_may_release_folio(folio, 2)) {
+			result = SCAN_PAGE_COUNT;
+			folio_putback_lru(folio);
 			goto out_unlock;
 		}
 
@@ -2417,10 +2428,6 @@ retry:
 			folio_putback_lru(folio);
 			goto out_unlock;
 		}
-
-		if (folio_mapped(folio))
-			try_to_unmap(folio,
-					TTU_IGNORE_MLOCK | TTU_BATCH_FLUSH);
 
 		xas_lock_irq(&xas);
 
