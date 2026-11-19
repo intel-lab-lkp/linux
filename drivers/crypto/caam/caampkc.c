@@ -226,7 +226,7 @@ static int caam_rsa_count_leading_zeros(struct scatterlist *sgl,
 			buff++;
 		}
 
-		if (len && *buff)
+		if (lzeros == nbytes || (len && *buff))
 			break;
 
 		if (!sg_miter_next(&miter))
