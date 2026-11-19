@@ -236,6 +236,39 @@ static int rzg2l_cru_media_init(struct rzg2l_cru_dev *cru)
 	return 0;
 }
 
+static int rzg2l_cru_pm_runtime_suspend(struct device *dev)
+{
+	struct rzg2l_cru_dev *cru = dev_get_drvdata(dev);
+
+	reset_control_assert(cru->presetn);
+	clk_disable_unprepare(cru->vclk);
+
+	return 0;
+}
+
+static int rzg2l_cru_pm_runtime_resume(struct device *dev)
+{
+	struct rzg2l_cru_dev *cru = dev_get_drvdata(dev);
+	int ret;
+
+	ret = clk_prepare_enable(cru->vclk);
+	if (ret)
+		return ret;
+
+	ret = reset_control_deassert(cru->presetn);
+	if (ret) {
+		dev_err(dev, "failed to deassert presetn\n");
+		clk_disable_unprepare(cru->vclk);
+	}
+
+	return ret;
+}
+
+static const struct dev_pm_ops rzg2l_cru_pm_ops = {
+	RUNTIME_PM_OPS(rzg2l_cru_pm_runtime_suspend,
+		       rzg2l_cru_pm_runtime_resume, NULL)
+};
+
 static int rzg2l_cru_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -428,6 +461,7 @@ static struct platform_driver rzg2l_cru_driver = {
 	.driver = {
 		.name = "rzg2l-cru",
 		.of_match_table = rzg2l_cru_of_id_table,
+		.pm = pm_ptr(&rzg2l_cru_pm_ops),
 	},
 	.probe = rzg2l_cru_probe,
 	.remove = rzg2l_cru_remove,

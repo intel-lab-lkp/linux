@@ -677,22 +677,11 @@ static int rzg2l_cru_start_streaming_vq(struct vb2_queue *vq, unsigned int count
 	if (ret)
 		return ret;
 
-	ret = clk_prepare_enable(cru->vclk);
-	if (ret)
-		goto err_pm_put;
-
 	/* Release reset state */
 	ret = reset_control_deassert(cru->aresetn);
 	if (ret) {
 		dev_err(cru->dev, "failed to deassert aresetn\n");
-		goto err_vclk_disable;
-	}
-
-	ret = reset_control_deassert(cru->presetn);
-	if (ret) {
-		reset_control_assert(cru->aresetn);
-		dev_err(cru->dev, "failed to deassert presetn\n");
-		goto assert_aresetn;
+		goto err_pm_put;
 	}
 
 	/* Allocate scratch buffer */
@@ -702,7 +691,7 @@ static int rzg2l_cru_start_streaming_vq(struct vb2_queue *vq, unsigned int count
 		rzg2l_cru_return_buffers(cru, VB2_BUF_STATE_QUEUED);
 		dev_err(cru->dev, "Failed to allocate scratch buffer\n");
 		ret = -ENOMEM;
-		goto assert_presetn;
+		goto err_assert_aresetn;
 	}
 
 	cru->active_slot = 0;
@@ -721,14 +710,9 @@ out:
 	if (ret)
 		dma_free_coherent(cru->dev, cru->format.sizeimage, cru->scratch,
 				  cru->scratch_phys);
-assert_presetn:
-	reset_control_assert(cru->presetn);
 
-assert_aresetn:
+err_assert_aresetn:
 	reset_control_assert(cru->aresetn);
-
-err_vclk_disable:
-	clk_disable_unprepare(cru->vclk);
 
 err_pm_put:
 	pm_runtime_put_sync(cru->dev);
@@ -748,8 +732,6 @@ static void rzg2l_cru_stop_streaming_vq(struct vb2_queue *vq)
 
 	rzg2l_cru_return_buffers(cru, VB2_BUF_STATE_ERROR);
 
-	reset_control_assert(cru->presetn);
-	clk_disable_unprepare(cru->vclk);
 	pm_runtime_put_sync(cru->dev);
 }
 
