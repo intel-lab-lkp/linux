@@ -1019,51 +1019,94 @@ static int gic_iterate_rdists(int (*fn)(struct redist_region *, void __iomem *))
 	return ret ? -ENODEV : 0;
 }
 
-static int __gic_populate_rdist(struct redist_region *region, void __iomem *ptr)
+/*
+ * Convert a CPU's affinity to a 32bit value that can be matched to
+ * GICR_TYPER bits [63:32].
+ */
+static u32 gic_cpu_to_rdist_aff(int cpu)
 {
-	unsigned long mpidr;
-	u64 typer;
-	u32 aff;
+	u64 mpidr = gic_cpu_to_affinity(cpu);
 
-	/*
-	 * Convert affinity to a 32bit value that can be matched to
-	 * GICR_TYPER bits [63:32].
-	 */
-	mpidr = gic_cpu_to_affinity(smp_processor_id());
+	return (MPIDR_AFFINITY_LEVEL(mpidr, 3) << 24 |
+		MPIDR_AFFINITY_LEVEL(mpidr, 2) << 16 |
+		MPIDR_AFFINITY_LEVEL(mpidr, 1) << 8 |
+		MPIDR_AFFINITY_LEVEL(mpidr, 0));
+}
 
-	aff = (MPIDR_AFFINITY_LEVEL(mpidr, 3) << 24 |
-	       MPIDR_AFFINITY_LEVEL(mpidr, 2) << 16 |
-	       MPIDR_AFFINITY_LEVEL(mpidr, 1) << 8 |
-	       MPIDR_AFFINITY_LEVEL(mpidr, 0));
+/* Give @cpu the redistributor frame at @ptr */
+static void gic_assign_rdist(int cpu, struct redist_region *region,
+			     void __iomem *ptr)
+{
+	raw_spin_lock_init(&per_cpu_ptr(gic_data.rdists.rdist, cpu)->rd_lock);
+	per_cpu_ptr(gic_data.rdists.rdist, cpu)->rd_base = ptr;
+	per_cpu_ptr(gic_data.rdists.rdist, cpu)->phys_base =
+		region->phys_base + (ptr - region->redist_base);
+}
 
-	typer = gic_read_typer(ptr + GICR_TYPER);
-	if ((typer >> 32) == aff) {
-		u64 offset = ptr - region->redist_base;
-		raw_spin_lock_init(&gic_data_rdist()->rd_lock);
-		gic_data_rdist_rd_base() = ptr;
-		gic_data_rdist()->phys_base = region->phys_base + offset;
+static int __gic_find_rdist(struct redist_region *region, void __iomem *ptr)
+{
+	u64 typer = gic_read_typer(ptr + GICR_TYPER);
 
-		pr_info("CPU%d: found redistributor %lx region %d:%pa\n",
-			smp_processor_id(), mpidr,
-			(int)(region - gic_data.redist_regions),
-			&gic_data_rdist()->phys_base);
-		return 0;
+	if ((typer >> 32) != gic_cpu_to_rdist_aff(smp_processor_id()))
+		return 1;	/* Try next one */
+
+	gic_assign_rdist(smp_processor_id(), region, ptr);
+	return 0;
+}
+
+/* The region holding @ptr: the one with the highest base not above it */
+static int gic_rdist_region_index(void __iomem *ptr)
+{
+	int i, idx = 0;
+
+	for (i = 1; i < gic_data.nr_redist_regions; i++) {
+		if (gic_data.redist_regions[i].redist_base <= ptr &&
+		    gic_data.redist_regions[i].redist_base >
+		    gic_data.redist_regions[idx].redist_base)
+			idx = i;
 	}
 
-	/* Try next one */
-	return 1;
+	return idx;
 }
 
 static int gic_populate_rdist(void)
 {
-	if (gic_iterate_rdists(__gic_populate_rdist) == 0)
-		return 0;
+	/*
+	 * The frame is normally assigned at init by
+	 * gic_update_rdist_properties(). A CPU that was absent then, such as
+	 * an ACPI online-capable CPU, scans for its frame instead.
+	 */
+	if (!gic_data_rdist_rd_base() &&
+	    gic_iterate_rdists(__gic_find_rdist)) {
+		/* We couldn't even deal with ourselves... */
+		WARN(true, "CPU%d: mpidr %lx has no re-distributor!\n",
+		     smp_processor_id(),
+		     (unsigned long)cpu_logical_map(smp_processor_id()));
+		return -ENODEV;
+	}
 
-	/* We couldn't even deal with ourselves... */
-	WARN(true, "CPU%d: mpidr %lx has no re-distributor!\n",
-	     smp_processor_id(),
-	     (unsigned long)cpu_logical_map(smp_processor_id()));
-	return -ENODEV;
+	gic_data_rdist()->flags |= RD_LOCAL_POPULATED;
+
+	pr_info("CPU%d: found redistributor %lx region %d:%pa\n",
+		smp_processor_id(),
+		(unsigned long)gic_cpu_to_affinity(smp_processor_id()),
+		gic_rdist_region_index(gic_data_rdist_rd_base()),
+		&gic_data_rdist()->phys_base);
+	return 0;
+}
+
+/* Give the frame at @ptr to the possible CPU whose affinity it reports */
+static void gic_find_rdist_cpu(struct redist_region *region, void __iomem *ptr,
+			       u64 typer)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		if (gic_cpu_to_rdist_aff(cpu) == (typer >> 32)) {
+			gic_assign_rdist(cpu, region, ptr);
+			return;
+		}
+	}
 }
 
 static int __gic_update_rdist_properties(struct redist_region *region,
@@ -1071,6 +1114,8 @@ static int __gic_update_rdist_properties(struct redist_region *region,
 {
 	u64 typer = gic_read_typer(ptr + GICR_TYPER);
 	u32 ctlr = readl_relaxed(ptr + GICR_CTLR);
+
+	gic_find_rdist_cpu(region, ptr, typer);
 
 	/* Boot-time cleanup */
 	if ((typer & GICR_TYPER_VLPIS) && (typer & GICR_TYPER_RVPEID)) {
