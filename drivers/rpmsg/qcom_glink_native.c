@@ -1165,8 +1165,11 @@ static void qcom_glink_handle_signals(struct qcom_glink *glink,
 
 	enable = sigs & NATIVE_DSR_SIG || sigs & NATIVE_CTS_SIG;
 
+	spin_lock_irqsave(&channel->recv_lock, flags);
 	if (channel->ept.flow_cb)
-		channel->ept.flow_cb(channel->ept.rpdev, channel->ept.priv, enable);
+		channel->ept.flow_cb(channel->ept.rpdev, channel->ept.priv,
+				     enable);
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
 }
 
 void qcom_glink_native_rx(struct qcom_glink *glink)
@@ -1408,16 +1411,23 @@ static void qcom_glink_remove_rpmsg_device(struct qcom_glink *glink, struct glin
 	channel->rpdev = NULL;
 }
 
-static void qcom_glink_destroy_ept(struct rpmsg_endpoint *ept)
+static void qcom_glink_quiesce_ept(struct rpmsg_endpoint *ept)
 {
 	struct glink_channel *channel = to_glink_channel(ept);
-	struct qcom_glink *glink = channel->glink;
 	unsigned long flags;
 
 	spin_lock_irqsave(&channel->recv_lock, flags);
 	channel->ept.cb = NULL;
+	channel->ept.flow_cb = NULL;
 	spin_unlock_irqrestore(&channel->recv_lock, flags);
+}
 
+static void qcom_glink_destroy_ept(struct rpmsg_endpoint *ept)
+{
+	struct glink_channel *channel = to_glink_channel(ept);
+	struct qcom_glink *glink = channel->glink;
+
+	qcom_glink_quiesce_ept(ept);
 	qcom_glink_send_close_req(glink, channel);
 }
 
@@ -1611,6 +1621,7 @@ static const struct rpmsg_device_ops glink_device_ops = {
 };
 
 static const struct rpmsg_endpoint_ops glink_endpoint_ops = {
+	.quiesce_ept = qcom_glink_quiesce_ept,
 	.destroy_ept = qcom_glink_destroy_ept,
 	.send = qcom_glink_send,
 	.sendto = qcom_glink_sendto,

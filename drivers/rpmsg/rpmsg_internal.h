@@ -61,6 +61,24 @@ struct rpmsg_device_ops {
  * @trysend, while the variants sending data off-channel are optional.
  */
 struct rpmsg_endpoint_ops {
+	/*
+	 * Stop the inbound callbacks of the endpoint without releasing it.
+	 * Optional: a transport that does not implement it keeps delivering
+	 * messages until the endpoint is destroyed, so only the transports
+	 * that do can promise that no callback is left when the driver
+	 * remove callback returns.
+	 *
+	 * Called from a sleepable context.  An implementation must wait for
+	 * the endpoint callbacks that are in flight before it returns, with
+	 * whatever lock already serializes them with its receive path.
+	 *
+	 * The context the callbacks themselves run in is transport
+	 * specific: a callback invoked under a spinlock or an RCU read side
+	 * section must not sleep.  A transport keeps the context it already
+	 * used for its callbacks.
+	 */
+	void (*quiesce_ept)(struct rpmsg_endpoint *ept);
+
 	void (*destroy_ept)(struct rpmsg_endpoint *ept);
 
 	int (*send)(struct rpmsg_endpoint *ept, const void *data, int len);

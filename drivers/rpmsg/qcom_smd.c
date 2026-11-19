@@ -558,9 +558,11 @@ static int qcom_smd_channel_recv_single(struct qcom_smd_channel *channel)
 		len = channel->pkt_size;
 	}
 
-	ret = ept->cb(ept->rpdev, ptr, len, ept->priv, RPMSG_ADDR_ANY);
-	if (ret < 0)
-		return ret;
+	if (ept->cb) {
+		ret = ept->cb(ept->rpdev, ptr, len, ept->priv, RPMSG_ADDR_ANY);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Only forward the tail if the client consumed the data */
 	qcom_smd_channel_advance(channel, len);
@@ -950,6 +952,17 @@ free_ept:
 	return NULL;
 }
 
+static void qcom_smd_quiesce_ept(struct rpmsg_endpoint *ept)
+{
+	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
+	struct qcom_smd_channel *channel = qsept->qsch;
+	unsigned long flags;
+
+	spin_lock_irqsave(&channel->recv_lock, flags);
+	ept->cb = NULL;
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
+}
+
 static void qcom_smd_destroy_ept(struct rpmsg_endpoint *ept)
 {
 	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
@@ -1052,6 +1065,7 @@ static const struct rpmsg_device_ops qcom_smd_device_ops = {
 };
 
 static const struct rpmsg_endpoint_ops qcom_smd_endpoint_ops = {
+	.quiesce_ept = qcom_smd_quiesce_ept,
 	.destroy_ept = qcom_smd_destroy_ept,
 	.send = qcom_smd_send,
 	.sendto = qcom_smd_sendto,

@@ -138,6 +138,7 @@ struct virtio_rpmsg_channel {
  */
 #define RPMSG_RESERVED_ADDRESSES	(1024)
 
+static void virtio_rpmsg_quiesce_ept(struct rpmsg_endpoint *ept);
 static void virtio_rpmsg_destroy_ept(struct rpmsg_endpoint *ept);
 static int virtio_rpmsg_send(struct rpmsg_endpoint *ept, const void *data, int len);
 static int virtio_rpmsg_sendto(struct rpmsg_endpoint *ept, const void *data,
@@ -153,6 +154,7 @@ static struct rpmsg_device *__rpmsg_create_channel(struct virtproc_info *vrp,
 						   struct rpmsg_channel_info *chinfo);
 
 static const struct rpmsg_endpoint_ops virtio_endpoint_ops = {
+	.quiesce_ept = virtio_rpmsg_quiesce_ept,
 	.destroy_ept = virtio_rpmsg_destroy_ept,
 	.send = virtio_rpmsg_send,
 	.sendto = virtio_rpmsg_sendto,
@@ -293,6 +295,15 @@ static struct rpmsg_endpoint *virtio_rpmsg_create_ept(struct rpmsg_device *rpdev
  * name service endpoint, which isn't bound to an rpmsg channel.
  * See also __rpmsg_create_ept().
  */
+static void virtio_rpmsg_quiesce_ept(struct rpmsg_endpoint *ept)
+{
+	/* make sure in-flight inbound messages won't invoke cb anymore */
+	mutex_lock(&ept->cb_lock);
+	ept->cb = NULL;
+	ept->flow_cb = NULL;
+	mutex_unlock(&ept->cb_lock);
+}
+
 static void
 __rpmsg_destroy_ept(struct virtproc_info *vrp, struct rpmsg_endpoint *ept)
 {
@@ -301,10 +312,7 @@ __rpmsg_destroy_ept(struct virtproc_info *vrp, struct rpmsg_endpoint *ept)
 	idr_remove(&vrp->endpoints, ept->addr);
 	mutex_unlock(&vrp->endpoints_lock);
 
-	/* make sure in-flight inbound messages won't invoke cb anymore */
-	mutex_lock(&ept->cb_lock);
-	ept->cb = NULL;
-	mutex_unlock(&ept->cb_lock);
+	virtio_rpmsg_quiesce_ept(ept);
 
 	kref_put(&ept->refcount, __ept_release);
 }

@@ -481,6 +481,9 @@ static int rpmsg_dev_probe(struct device *dev)
 	return 0;
 
 remove_rpdev:
+	if (ept && ept->ops->quiesce_ept)
+		ept->ops->quiesce_ept(ept);
+
 	if (rpdrv->remove)
 		rpdrv->remove(rpdev);
 destroy_ept:
@@ -497,6 +500,14 @@ static void rpmsg_dev_remove(struct device *dev)
 
 	if (rpdev->ops->announce_destroy)
 		rpdev->ops->announce_destroy(rpdev);
+
+	/*
+	 * Stop the inbound callbacks before the driver releases the data
+	 * reachable through @ept->priv.  The endpoint itself is destroyed
+	 * below, once the driver does not need it anymore.
+	 */
+	if (rpdev->ept && rpdev->ept->ops->quiesce_ept)
+		rpdev->ept->ops->quiesce_ept(rpdev->ept);
 
 	if (rpdrv->remove)
 		rpdrv->remove(rpdev);

@@ -73,12 +73,23 @@ static void mtk_rpmsg_ipi_handler(void *data, unsigned int len, void *priv)
 {
 	struct mtk_rpmsg_endpoint *mept = priv;
 	struct rpmsg_endpoint *ept = &mept->ept;
+	rpmsg_rx_cb_t cb;
 	int ret;
 
-	ret = (*ept->cb)(ept->rpdev, data, len, ept->priv, ept->addr);
-	if (ret)
-		dev_warn(&ept->rpdev->dev, "rpmsg handler return error = %d",
-			 ret);
+	/*
+	 * The warning has to be inside the read side section as well: @ept and
+	 * the device it points to are released once quiesce_ept() has waited
+	 * for the readers, and that wait would be over right after the unlock.
+	 */
+	rcu_read_lock();
+	cb = rcu_dereference(ept->cb);
+	if (cb) {
+		ret = cb(ept->rpdev, data, len, ept->priv, ept->addr);
+		if (ret)
+			dev_warn(&ept->rpdev->dev,
+				 "rpmsg handler return error = %d", ret);
+	}
+	rcu_read_unlock();
 }
 
 static struct rpmsg_endpoint *
@@ -100,7 +111,7 @@ __mtk_create_ept(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
 	kref_init(&ept->refcount);
 
 	ept->rpdev = rpdev;
-	ept->cb = cb;
+	RCU_INIT_POINTER(ept->cb, cb);
 	ept->priv = priv;
 	ept->ops = &mtk_rpmsg_endpoint_ops;
 	ept->addr = id;
@@ -124,6 +135,12 @@ mtk_rpmsg_create_ept(struct rpmsg_device *rpdev, rpmsg_rx_cb_t cb, void *priv,
 		to_mtk_rpmsg_device(rpdev)->mtk_subdev;
 
 	return __mtk_create_ept(mtk_subdev, rpdev, cb, priv, chinfo.src);
+}
+
+static void mtk_rpmsg_quiesce_ept(struct rpmsg_endpoint *ept)
+{
+	rcu_assign_pointer(ept->cb, NULL);
+	synchronize_rcu();
 }
 
 static void mtk_rpmsg_destroy_ept(struct rpmsg_endpoint *ept)
@@ -158,6 +175,7 @@ static int mtk_rpmsg_trysend(struct rpmsg_endpoint *ept, const void *data, int l
 }
 
 static const struct rpmsg_endpoint_ops mtk_rpmsg_endpoint_ops = {
+	.quiesce_ept = mtk_rpmsg_quiesce_ept,
 	.destroy_ept = mtk_rpmsg_destroy_ept,
 	.send = mtk_rpmsg_send,
 	.trysend = mtk_rpmsg_trysend,
