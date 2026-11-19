@@ -5849,6 +5849,13 @@ struct wmi_peer_sta_ps_state_chg_event {
 	u32 peer_ps_timestamp;
 } __packed;
 
+enum ath11k_wmi_svc_rdy {
+	ATH11K_WMI_SVC_RDY_NONE,
+	ATH11K_WMI_SVC_RDY,
+	ATH11K_WMI_SVC_RDY_EXT,
+	ATH11K_WMI_SVC_RDY_EXT2,
+};
+
 struct ath11k_wmi_base {
 	struct ath11k_base *ab;
 	struct ath11k_pdev_wmi wmi[MAX_RADIOS];
@@ -5857,6 +5864,8 @@ struct ath11k_wmi_base {
 
 	struct completion service_ready;
 	struct completion unified_ready;
+	/* Next service ready event this start accepts */
+	enum ath11k_wmi_svc_rdy svc_rdy_next;
 	DECLARE_BITMAP(svc_map, WMI_MAX_EXT2_SERVICE);
 	wait_queue_head_t tx_credits_wq;
 	u32 num_mem_chunks;
