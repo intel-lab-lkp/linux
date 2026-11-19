@@ -1718,6 +1718,14 @@ static void set_pcie_cxl(struct pci_dev *dev)
 		return;
 
 	/*
+	 * A CXL device exposes its Flex Bus Port DVSEC through Function 0,
+	 * so a VF has none. Its upstream bridge is the PF's, which was
+	 * updated when the PF was added.
+	 */
+	if (dev->is_virtfn)
+		return;
+
+	/*
 	 * Update parent's CXL state because alternate protocol training
 	 * may have changed
 	 */
