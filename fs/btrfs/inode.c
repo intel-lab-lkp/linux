@@ -5243,6 +5243,23 @@ int btrfs_cont_expand(struct btrfs_inode *inode, loff_t oldsize, loff_t size)
 	int ret = 0;
 
 	/*
+	 * Before zeroing the tail of the block, wait for any async direct IO
+	 * writes in progress to complete, otherwise if they complete after we
+	 * dirty the folio, they will trigger a warning when trying to
+	 * invalidate the page cache and call errseq_set() on the mapping (which
+	 * makes the next fsync fail with -EIO), because the folio is dirty:
+	 *
+	 * iomap_dio_complete()
+	 *    kiocb_invalidate_post_direct_write()
+	 *       invalidate_inode_pages2_range()
+	 *       dio_warn_stale_pagecache()
+	 *          --> calls errseq_set() making next fsync fail
+	 *          --> triggers warning
+	 */
+	if (!IS_ALIGNED(oldsize, fs_info->sectorsize))
+		inode_dio_wait(&inode->vfs_inode);
+
+	/*
 	 * If our size started in the middle of a block we need to zero out the
 	 * rest of the block before we expand the i_size, otherwise we could
 	 * expose stale data.
