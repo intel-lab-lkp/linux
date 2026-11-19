@@ -4571,8 +4571,11 @@ bool filemap_release_folio(struct folio *folio, gfp_t gfp)
 	struct address_space * const mapping = folio->mapping;
 
 	BUG_ON(!folio_test_locked(folio));
+	VM_WARN_ON_FOLIO(folio_mapped(folio), folio);
 	if (!folio_needs_release(folio))
 		return true;
+	if (folio_maybe_dma_pinned(folio))
+		return false;
 	if (folio_test_writeback(folio))
 		return false;
 
