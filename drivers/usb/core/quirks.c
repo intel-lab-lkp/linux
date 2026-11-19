@@ -428,6 +428,12 @@ static const struct usb_device_id usb_quirk_list[] = {
 	/* Kingston DataTraveler 3.0 */
 	{ USB_DEVICE(0x0951, 0x1666), .driver_info = USB_QUIRK_NO_LPM },
 
+	/* HyperX QuadCast S, audio and HID functions behind its built-in hub */
+	{ USB_DEVICE(0x0951, 0x171d), .driver_info =
+			USB_QUIRK_DISCONNECT_PARENT_SUSPEND },
+	{ USB_DEVICE(0x0951, 0x171f), .driver_info =
+			USB_QUIRK_DISCONNECT_PARENT_SUSPEND },
+
 	/* TOSHIBA TransMemory-Mx */
 	{ USB_DEVICE(0x0930, 0x1408), .driver_info = USB_QUIRK_NO_LPM },
 
