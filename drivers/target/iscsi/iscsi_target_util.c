@@ -963,6 +963,16 @@ void __iscsit_start_nopin_timer(struct iscsit_conn *conn)
 	lockdep_assert_held(&conn->nopin_timer_lock);
 
 	/*
+	 * FIXME: Unsolicited NopIN support for ISER
+	 *
+	 * iscsit_add_nopin() builds the NOP-In from a command the core
+	 * allocated itself, and isert releases such a command on the send
+	 * completion, so the answer could not be matched back to it.
+	 */
+	if (conn->conn_transport->transport_type == ISCSI_INFINIBAND)
+		return;
+
+	/*
 	* NOPIN timeout is disabled.
 	 */
 	if (!na->nopin_timeout)
