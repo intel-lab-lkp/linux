@@ -863,11 +863,17 @@ static int isl29501_set_calibbias(struct isl29501_private *isl29501,
 static int isl29501_set_freq(struct isl29501_private *isl29501,
 			     int val, int val2)
 {
-	int freq;
+	unsigned int freq;
 	unsigned long long sample_time;
 
+	if (val < 0 || val2 < 0 || val > 2222)
+		return -ERANGE;
+
 	/* sample_freq = 1 / (0.000450 * (sample_time + 1) * 10^-6) */
-	freq = val * 1000000 + val2 % 1000000;
+	freq = val * 1000000U + val2 % 1000000U;
+	if (!freq || freq > 2222000000U)
+		return -ERANGE;
+
 	sample_time = 2222ULL * 1000000ULL;
 	do_div(sample_time, freq);
 
