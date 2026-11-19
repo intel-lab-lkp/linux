@@ -1685,6 +1685,17 @@ void dpcm_be_dai_stop(struct snd_soc_pcm_runtime *fe, int stream,
 		if (!snd_soc_dpcm_can_be_update(fe, be, stream))
 			continue;
 
+		/*
+		 * A pause may survive until close, e.g. after system suspend.
+		 * Drop the pause this link still holds.
+		 */
+		if (dpcm->paused) {
+			snd_pcm_stream_lock_irq(be_substream);
+			dpcm->paused = false;
+			be->dpcm[stream].be_pause--;
+			snd_pcm_stream_unlock_irq(be_substream);
+		}
+
 		if (be->dpcm[stream].users == 0) {
 			dev_err(be->dev, "ASoC: no users %s at close - state %s\n",
 				snd_pcm_direction_name(stream),
@@ -2220,7 +2231,7 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			       int cmd)
 {
 	struct snd_soc_pcm_runtime *be;
-	bool pause_stop_transition;
+	bool was_paused;
 	struct snd_soc_dpcm *dpcm;
 	unsigned long flags;
 	int ret = 0;
@@ -2248,6 +2259,16 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_PAUSED))
 				goto next;
 
+			/*
+			 * A stream suspended while paused and prepared again
+			 * starts without a PAUSE_RELEASE: drop its pause here.
+			 */
+			was_paused = dpcm->paused;
+			if (was_paused) {
+				dpcm->paused = false;
+				be->dpcm[stream].be_pause--;
+			}
+
 			be->dpcm[stream].be_start++;
 			if (be->dpcm[stream].be_start != 1)
 				goto next;
@@ -2260,6 +2281,10 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 						      SNDRV_PCM_TRIGGER_START);
 			if (ret) {
 				be->dpcm[stream].be_start--;
+				if (was_paused) {
+					dpcm->paused = true;
+					be->dpcm[stream].be_pause++;
+				}
 				goto next;
 			}
 
@@ -2287,7 +2312,11 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_PAUSED))
 				goto next;
 
-			fe->dpcm[stream].fe_pause = false;
+			/* nothing to release if this FE didn't pause this BE */
+			if (!dpcm->paused)
+				goto next;
+
+			dpcm->paused = false;
 			be->dpcm[stream].be_pause--;
 
 			be->dpcm[stream].be_start++;
@@ -2297,6 +2326,8 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			ret = soc_pcm_trigger(be_substream, cmd);
 			if (ret) {
 				be->dpcm[stream].be_start--;
+				dpcm->paused = true;
+				be->dpcm[stream].be_pause++;
 				goto next;
 			}
 
@@ -2307,18 +2338,20 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_PAUSED))
 				goto next;
 
-			if (be->dpcm[stream].state == SND_SOC_DPCM_STATE_START)
+			/*
+			 * A paused FE left be_start when it paused and only
+			 * holds a pause on this BE.
+			 */
+			was_paused = dpcm->paused;
+			if (was_paused) {
+				dpcm->paused = false;
+				be->dpcm[stream].be_pause--;
+			} else if (be->dpcm[stream].state == SND_SOC_DPCM_STATE_START) {
 				be->dpcm[stream].be_start--;
+			}
 
 			if (be->dpcm[stream].be_start != 0)
 				goto next;
-
-			pause_stop_transition = false;
-			if (fe->dpcm[stream].fe_pause) {
-				pause_stop_transition = true;
-				fe->dpcm[stream].fe_pause = false;
-				be->dpcm[stream].be_pause--;
-			}
 
 			if (be->dpcm[stream].be_pause != 0)
 				ret = soc_pcm_trigger(be_substream, SNDRV_PCM_TRIGGER_PAUSE_PUSH);
@@ -2326,11 +2359,11 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 				ret = soc_pcm_trigger(be_substream, SNDRV_PCM_TRIGGER_STOP);
 
 			if (ret) {
-				if (be->dpcm[stream].state == SND_SOC_DPCM_STATE_START)
-					be->dpcm[stream].be_start++;
-				if (pause_stop_transition) {
-					fe->dpcm[stream].fe_pause = true;
+				if (was_paused) {
+					dpcm->paused = true;
 					be->dpcm[stream].be_pause++;
+				} else if (be->dpcm[stream].state == SND_SOC_DPCM_STATE_START) {
+					be->dpcm[stream].be_start++;
 				}
 				goto next;
 			}
@@ -2361,7 +2394,11 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			if (be->dpcm[stream].state != SND_SOC_DPCM_STATE_START)
 				goto next;
 
-			fe->dpcm[stream].fe_pause = true;
+			/* this FE's pause is already counted on this BE */
+			if (dpcm->paused)
+				goto next;
+
+			dpcm->paused = true;
 			be->dpcm[stream].be_pause++;
 
 			be->dpcm[stream].be_start--;
@@ -2371,6 +2408,8 @@ int dpcm_be_dai_trigger(struct snd_soc_pcm_runtime *fe, int stream,
 			ret = soc_pcm_trigger(be_substream, cmd);
 			if (ret) {
 				be->dpcm[stream].be_start++;
+				dpcm->paused = false;
+				be->dpcm[stream].be_pause--;
 				goto next;
 			}
 

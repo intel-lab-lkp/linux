@@ -73,6 +73,9 @@ struct snd_soc_dpcm {
 	/* link state */
 	enum snd_soc_dpcm_link_state state;
 
+	/* FE paused this BE: counted in be_pause, not in be_start */
+	bool paused;
+
 	/* list of BE and FE for this DPCM link */
 	struct list_head list_be;
 	struct list_head list_fe;
@@ -100,7 +103,6 @@ struct snd_soc_dpcm_runtime {
 
 	int be_start; /* refcount protected by BE stream pcm lock */
 	int be_pause; /* refcount protected by BE stream pcm lock */
-	bool fe_pause; /* used to track STOP after PAUSE */
 };
 
 #define for_each_dpcm_fe(be, stream, _dpcm)				\
