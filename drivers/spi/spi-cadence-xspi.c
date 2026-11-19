@@ -1319,6 +1319,8 @@ static int cdns_xspi_transfer_one_message_b0(struct spi_controller *controller,
 				cdns_xspi->current_xfer_qword %= MRVL_XFER_QWORD_COUNT;
 			}
 			cs_change = t->cs_change;
+			if (t->tx_buf)
+				txd += current_transfer_len;
 			t->len -= current_transfer_len;
 		}
 		spi_transfer_delay_exec(t);
