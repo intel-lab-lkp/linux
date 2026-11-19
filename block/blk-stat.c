@@ -24,7 +24,10 @@ void blk_rq_stat_init(struct blk_rq_stat *stat)
 	stat->batch = 0;
 }
 
-/* src is a per-cpu stat, mean isn't initialized */
+/*
+ * The mean of @src must have been calculated or set to zero by
+ * blk_rq_stat_init() before calling this.
+ */
 void blk_rq_stat_sum(struct blk_rq_stat *dst, struct blk_rq_stat *src)
 {
 	if (dst->nr_samples + src->nr_samples <= dst->nr_samples)
@@ -33,7 +36,8 @@ void blk_rq_stat_sum(struct blk_rq_stat *dst, struct blk_rq_stat *src)
 	dst->min = min(dst->min, src->min);
 	dst->max = max(dst->max, src->max);
 
-	dst->mean = div_u64(src->batch + dst->mean * dst->nr_samples,
+	dst->mean = div_u64(dst->mean * dst->nr_samples +
+				src->mean * src->nr_samples + src->batch,
 				dst->nr_samples + src->nr_samples);
 
 	dst->nr_samples += src->nr_samples;
