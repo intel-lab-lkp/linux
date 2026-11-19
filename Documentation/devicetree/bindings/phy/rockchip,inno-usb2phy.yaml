@@ -106,7 +106,6 @@ properties:
       phy-supply:
         description:
           Phandle to a regulator that provides power to VBUS.
-          See ./phy-bindings.txt for details.
 
     required:
       - "#phy-cells"
@@ -135,7 +134,6 @@ properties:
       phy-supply:
         description:
           Phandle to a regulator that provides power to VBUS.
-          See ./phy-bindings.txt for details.
 
     required:
       - "#phy-cells"

@@ -46,7 +46,6 @@ properties:
     description:
       PHY specifier for the USB3.0 PHY. Some SoCs need the USB3.0 PHY
       to be turned on before the controller.
-      Documentation/devicetree/bindings/phy/phy-bindings.txt
 
   phy-names:
     items:

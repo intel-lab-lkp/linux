@@ -30,7 +30,7 @@ description: |
   Pads will be represented as children of the top-level XUSB pad controller
   device tree node. Each lane exposed by the pad will be represented by its
   own subnode and can be referenced by users of the lane using the standard
-  PHY bindings, as described by the phy-bindings.txt file in this directory.
+  PHY bindings.
 
   The Tegra hardware documentation refers to the connection between the XUSB
   pad controller and the XUSB controller as "ports". This is confusing since

@@ -209,4 +209,6 @@ DeviceTree绑定
 ==============
 
 PHY dt 绑定的文档可以在以下位置找到 @
-Documentation/devicetree/bindings/phy/phy-bindings.txt
+
+- https://github.com/devicetree-org/dt-schema/blob/main/dtschema/schemas/phy/phy-provider.yaml
+- https://github.com/devicetree-org/dt-schema/blob/main/dtschema/schemas/phy/phy-consumer.yaml

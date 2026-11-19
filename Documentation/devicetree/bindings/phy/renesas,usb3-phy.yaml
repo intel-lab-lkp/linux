@@ -39,7 +39,6 @@ properties:
       - const: usb_extal # The usb2's external clock
 
   '#phy-cells':
-    # see phy-bindings.txt in the same directory
     const: 0
 
   power-domains:

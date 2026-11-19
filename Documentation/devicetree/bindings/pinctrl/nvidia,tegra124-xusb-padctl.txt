@@ -14,8 +14,7 @@ associated PHY that must be powered up before the pad can be used.
 This document defines the device-specific binding for the XUSB pad controller.
 
 Refer to pinctrl-bindings.txt in this directory for generic information about
-pin controller device tree bindings and ../phy/phy-bindings.txt for details on
-how to describe and reference PHYs in device trees.
+pin controller device tree bindings.
 
 Required properties:
 --------------------

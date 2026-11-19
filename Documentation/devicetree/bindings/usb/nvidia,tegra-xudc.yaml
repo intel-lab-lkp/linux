@@ -94,7 +94,6 @@ properties:
     maxItems: 2
     description:
       Must contain an entry for each entry in phy-names.
-      See ../phy/phy-bindings.txt for details.
 
   phy-names:
     minItems: 1

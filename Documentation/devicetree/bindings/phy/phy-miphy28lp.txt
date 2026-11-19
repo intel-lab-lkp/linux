@@ -103,7 +103,7 @@ Specifying phy control of devices
 
 Device nodes should specify the configuration required in their "phys"
 property, containing a phandle to the miphy device node and an index
-specifying which configuration to use, as described in phy-bindings.txt.
+specifying which configuration to use.
 
 example:
 		sata0: sata@9b20000  {
