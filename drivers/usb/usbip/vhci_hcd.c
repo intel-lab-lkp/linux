@@ -480,6 +480,9 @@ static int vhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 					vhci_hcd->port_status[rhport] |=
 					      USB_PORT_STAT_HIGH_SPEED;
 					break;
+				case USB_SPEED_FULL:
+					/* this is the default, no flag needed */
+					break;
 				case USB_SPEED_LOW:
 					vhci_hcd->port_status[rhport] |=
 						USB_PORT_STAT_LOW_SPEED;
