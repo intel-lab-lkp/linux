@@ -475,6 +475,9 @@ struct hfs_bnode_desc {
 	u16 reserved;
 } __packed;
 
+/* Size of the node descriptor, which is also the offset of record 0 */
+#define HFS_BNODE_DESC_SIZE	sizeof(struct hfs_bnode_desc)
+
 /* HFS/HFS+ BTree node types */
 #define HFS_NODE_INDEX	0x00	/* An internal (index) node */
 #define HFS_NODE_HEADER	0x01	/* The tree header node (node 0) */
