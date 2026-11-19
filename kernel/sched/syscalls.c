@@ -58,7 +58,7 @@ static int effective_prio(struct task_struct *p)
 	 * to the normal priority:
 	 */
 	if (!rt_or_dl_prio(p->prio))
-		return p->normal_prio;
+		return sched_rwsem_effective_prio(p);
 	return p->prio;
 }
 

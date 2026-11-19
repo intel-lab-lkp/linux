@@ -78,6 +78,7 @@ struct rcu_node;
 struct reclaim_state;
 struct root_domain;
 struct rq;
+struct rw_semaphore;
 struct sched_attr;
 struct sched_dl_entity;
 struct seq_file;
@@ -1266,6 +1267,13 @@ struct task_struct {
 	struct rt_mutex_waiter		*pi_blocked_on;
 #endif
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+	struct rw_semaphore		*held_rwsems[CONFIG_RWSEM_SCHED_BOOST_SLOTS];
+	u8				nr_held_rwsems;
+	int				rwsem_boost_prio;
+	struct list_head		rwsem_rq_node;
+#endif
+
 	struct mutex			*blocked_on;	/* lock we're blocked on */
 	raw_spinlock_t			blocked_lock;
 
@@ -2249,6 +2257,14 @@ static inline void clear_task_blocked_on(struct task_struct *p, struct rt_mutex 
 {
 }
 #endif /* !CONFIG_PREEMPT_RT */
+
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+void sched_rwsem_recalc_boost(struct task_struct *p);
+#else
+static inline void sched_rwsem_recalc_boost(struct task_struct *p)
+{
+}
+#endif
 
 static __always_inline bool need_resched(void)
 {

@@ -30,6 +30,80 @@
 #include <linux/hung_task.h>
 #include <trace/events/lock.h>
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+/*
+ * Record @sem in a free per-task slot for scheduler boost inspection.
+ * Trylock callers can run in IRQ/atomic contexts (e.g. BPF helpers whose
+ * deferred irq_work uses up_read_non_owner() when irqs_disabled() was true),
+ * while process-context non-owner callers use down_read_non_owner(). Guard
+ * trylocks with @check_atomic so skipped contexts never strand @sem in slots.
+ */
+static inline void rwsem_record_hold(struct rw_semaphore *sem,
+				     bool check_atomic)
+{
+	struct task_struct *curr = current;
+	u8 nr;
+	int i;
+
+	if (!static_branch_likely(&rwsem_sched_boost_key))
+		return;
+	if (unlikely(!in_task() ||
+		     (check_atomic && (irqs_disabled() || in_atomic()))))
+		return;
+
+	nr = READ_ONCE(curr->nr_held_rwsems);
+	for (i = 0; i < CONFIG_RWSEM_SCHED_BOOST_SLOTS; i++) {
+		if (!curr->held_rwsems[i]) {
+			WRITE_ONCE(curr->held_rwsems[i], sem);
+			WRITE_ONCE(curr->nr_held_rwsems, nr + 1);
+			return;
+		}
+	}
+}
+
+/*
+ * Clear @sem from held_rwsems[] under preempt_disable() BEFORE
+ * releasing sem->count so another CPU cannot acquire/free @sem after
+ * unlock while scheduler inspection still sees it in held_rwsems[].
+ */
+static inline void rwsem_record_release(struct rw_semaphore *sem)
+{
+	struct task_struct *curr = current;
+	u8 nr = READ_ONCE(curr->nr_held_rwsems);
+	int i;
+
+	if (unlikely(!in_task() || !nr))
+		return;
+
+	for (i = 0; i < CONFIG_RWSEM_SCHED_BOOST_SLOTS; i++) {
+		if (curr->held_rwsems[i] == sem) {
+			WRITE_ONCE(curr->held_rwsems[i], NULL);
+			WRITE_ONCE(curr->nr_held_rwsems, nr - 1);
+			return;
+		}
+	}
+}
+
+static inline void rwsem_sched_unboost_if_needed(void)
+{
+	if (unlikely(in_task() && current->rwsem_boost_prio < MAX_PRIO))
+		sched_rwsem_recalc_boost(current);
+}
+#else
+static inline void rwsem_record_hold(struct rw_semaphore *sem,
+				     bool check_atomic)
+{
+}
+
+static inline void rwsem_record_release(struct rw_semaphore *sem)
+{
+}
+
+static inline void rwsem_sched_unboost_if_needed(void)
+{
+}
+#endif
+
 #ifndef CONFIG_PREEMPT_RT
 #include "lock_events.h"
 
@@ -324,6 +398,9 @@ void __init_rwsem(struct rw_semaphore *sem, const char *name,
 	scoped_guard (raw_spinlock_init, &sem->wait_lock) {
 		sem->first_waiter = NULL;
 	}
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+	atomic_set(&sem->max_waiter_prio, MAX_PRIO);
+#endif
 #ifdef CONFIG_RWSEM_SPIN_ON_OWNER
 	osq_lock_init(&sem->osq);
 #endif
@@ -348,6 +425,50 @@ enum rwsem_wake_type {
 	RWSEM_WAKE_READERS,	/* Wake readers only */
 	RWSEM_WAKE_READ_OWNED	/* Waker thread holds the read lock */
 };
+
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+static inline int rwsem_clamp_waiter_prio(struct task_struct *tsk)
+{
+	/* Cap boost at CFS highest priority (nice -20) to protect RT tasks. */
+	return max_t(int, READ_ONCE(tsk->prio), MAX_RT_PRIO);
+}
+
+static inline void rwsem_update_max_waiter_prio(struct rw_semaphore *sem,
+						struct task_struct *waiter_task)
+{
+	int prio = rwsem_clamp_waiter_prio(waiter_task);
+
+	lockdep_assert_held(&sem->wait_lock);
+	if (prio < atomic_read(&sem->max_waiter_prio))
+		atomic_set(&sem->max_waiter_prio, prio);
+}
+
+static void rwsem_recalc_max_waiter_prio(struct rw_semaphore *sem)
+{
+	struct rwsem_waiter *first = sem->first_waiter;
+	struct rwsem_waiter *w;
+	int prio = MAX_PRIO;
+
+	lockdep_assert_held(&sem->wait_lock);
+	if (first) {
+		prio = min(prio, rwsem_clamp_waiter_prio(first->task));
+		list_for_each_entry(w, &first->list, list)
+			prio = min(prio, rwsem_clamp_waiter_prio(w->task));
+	}
+
+	if (atomic_read(&sem->max_waiter_prio) != prio)
+		atomic_set(&sem->max_waiter_prio, prio);
+}
+#else
+static inline void rwsem_update_max_waiter_prio(struct rw_semaphore *sem,
+						struct task_struct *waiter_task)
+{
+}
+
+static inline void rwsem_recalc_max_waiter_prio(struct rw_semaphore *sem)
+{
+}
+#endif
 
 /*
  * The typical HZ value is either 250 or 1000. So set the minimum waiting
@@ -394,9 +515,12 @@ static inline bool
 rwsem_del_waiter(struct rw_semaphore *sem, struct rwsem_waiter *waiter)
 {
 	lockdep_assert_held(&sem->wait_lock);
-	if (__rwsem_del_waiter(sem, waiter))
+	if (__rwsem_del_waiter(sem, waiter)) {
+		rwsem_recalc_max_waiter_prio(sem);
 		return true;
+	}
 	atomic_long_andnot(RWSEM_FLAG_HANDOFF | RWSEM_FLAG_WAITERS, &sem->count);
+	rwsem_recalc_max_waiter_prio(sem);
 	return false;
 }
 
@@ -542,6 +666,8 @@ static void rwsem_mark_wake(struct rw_semaphore *sem,
 			break;
 	} while ((waiter = next) != NULL);
 
+	rwsem_recalc_max_waiter_prio(sem);
+
 	adjustment = woken * RWSEM_READER_BIAS - adjustment;
 	lockevent_cond_inc(rwsem_wake_reader, woken);
 
@@ -683,6 +809,7 @@ static inline bool rwsem_try_write_lock(struct rw_semaphore *sem,
 	 * success.
 	 */
 	__rwsem_del_waiter(sem, waiter);
+	rwsem_recalc_max_waiter_prio(sem);
 
 	rwsem_set_owner(sem);
 	return true;
@@ -1081,6 +1208,7 @@ queue:
 	} else {
 		list_add_tail(&waiter.list, &first->list);
 	}
+	rwsem_update_max_waiter_prio(sem, current);
 
 	/* we're now waiting on the lock, but no longer actively locking */
 	count = atomic_long_add_return(adjustment, &sem->count);
@@ -1177,6 +1305,7 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 		sem->first_waiter = &waiter;
 		atomic_long_or(RWSEM_FLAG_WAITERS, &sem->count);
 	}
+	rwsem_update_max_waiter_prio(sem, current);
 
 	/* wait until we successfully acquire the lock */
 	set_current_state(state);
@@ -1376,7 +1505,7 @@ static inline int __down_write_trylock(struct rw_semaphore *sem)
 /*
  * unlock after reading
  */
-static inline void __up_read(struct rw_semaphore *sem)
+static inline void __up_read_common(struct rw_semaphore *sem, bool track_owner)
 {
 	long tmp;
 
@@ -1384,6 +1513,8 @@ static inline void __up_read(struct rw_semaphore *sem)
 	DEBUG_RWSEMS_WARN_ON(!is_rwsem_reader_owned(sem), sem);
 
 	preempt_disable();
+	if (track_owner)
+		rwsem_record_release(sem);
 	rwsem_clear_reader_owned(sem);
 	tmp = atomic_long_add_return_release(-RWSEM_READER_BIAS, &sem->count);
 	DEBUG_RWSEMS_WARN_ON(tmp < 0, sem);
@@ -1395,6 +1526,20 @@ static inline void __up_read(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+
+	/* Drop boost after waking waiters and re-enabling preemption. */
+	if (track_owner)
+		rwsem_sched_unboost_if_needed();
+}
+
+static inline void __up_read(struct rw_semaphore *sem)
+{
+	__up_read_common(sem, true);
+}
+
+static inline void __up_read_non_owner(struct rw_semaphore *sem)
+{
+	__up_read_common(sem, false);
 }
 
 /*
@@ -1413,6 +1558,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 			    !rwsem_test_oflags(sem, RWSEM_NONSPINNABLE), sem);
 
 	preempt_disable();
+	rwsem_record_release(sem);
 	rwsem_clear_owner(sem);
 	tmp = atomic_long_fetch_add_release(-RWSEM_WRITER_LOCKED, &sem->count);
 	if (unlikely(tmp & RWSEM_FLAG_WAITERS)) {
@@ -1420,6 +1566,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+	rwsem_sched_unboost_if_needed();
 }
 
 /*
@@ -1517,9 +1664,14 @@ static inline int __down_read_trylock(struct rw_semaphore *sem)
 	return rwbase_read_trylock(&sem->rwbase);
 }
 
-static inline void __up_read(struct rw_semaphore *sem)
+static inline void __up_read_non_owner(struct rw_semaphore *sem)
 {
 	rwbase_read_unlock(&sem->rwbase, TASK_NORMAL);
+}
+
+static inline void __up_read(struct rw_semaphore *sem)
+{
+	__up_read_non_owner(sem);
 }
 
 static inline void __sched __down_write(struct rw_semaphore *sem)
@@ -1574,6 +1726,7 @@ void __sched down_read(struct rw_semaphore *sem)
 	rwsem_acquire_read(&sem->dep_map, 0, 0, _RET_IP_);
 
 	LOCK_CONTENDED(sem, __down_read_trylock, __down_read);
+	rwsem_record_hold(sem, false);
 }
 EXPORT_SYMBOL(down_read);
 
@@ -1588,6 +1741,7 @@ int __sched down_read_interruptible(struct rw_semaphore *sem)
 		return -EINTR;
 	}
 
+	rwsem_record_hold(sem, false);
 	return 0;
 }
 EXPORT_SYMBOL(down_read_interruptible);
@@ -1603,6 +1757,7 @@ int __sched down_read_killable(struct rw_semaphore *sem)
 		return -EINTR;
 	}
 
+	rwsem_record_hold(sem, false);
 	return 0;
 }
 EXPORT_SYMBOL(down_read_killable);
@@ -1615,8 +1770,10 @@ int down_read_trylock(struct rw_semaphore *sem)
 {
 	int ret = __down_read_trylock(sem);
 
-	if (ret == 1)
+	if (ret == 1) {
 		rwsem_acquire_read(&sem->dep_map, 0, 1, _RET_IP_);
+		rwsem_record_hold(sem, true);
+	}
 	return ret;
 }
 EXPORT_SYMBOL(down_read_trylock);
@@ -1630,6 +1787,7 @@ void __sched down_write(struct rw_semaphore *sem)
 	might_sleep();
 	rwsem_acquire(&sem->dep_map, 0, 0, _RET_IP_);
 	LOCK_CONTENDED(sem, __down_write_trylock, __down_write);
+	rwsem_record_hold(sem, false);
 }
 EXPORT_SYMBOL(down_write);
 
@@ -1648,6 +1806,7 @@ int __sched down_write_killable(struct rw_semaphore *sem)
 		return -EINTR;
 	}
 
+	rwsem_record_hold(sem, false);
 	return 0;
 }
 EXPORT_SYMBOL(down_write_killable);
@@ -1660,8 +1819,10 @@ int down_write_trylock(struct rw_semaphore *sem)
 {
 	int ret = __down_write_trylock(sem);
 
-	if (ret == 1)
+	if (ret == 1) {
 		rwsem_acquire(&sem->dep_map, 0, 1, _RET_IP_);
+		rwsem_record_hold(sem, true);
+	}
 
 	return ret;
 }
@@ -1708,6 +1869,7 @@ void down_read_nested(struct rw_semaphore *sem, int subclass)
 	might_sleep();
 	rwsem_acquire_read(&sem->dep_map, subclass, 0, _RET_IP_);
 	LOCK_CONTENDED(sem, __down_read_trylock, __down_read);
+	rwsem_record_hold(sem, false);
 }
 EXPORT_SYMBOL(down_read_nested);
 
@@ -1722,6 +1884,7 @@ int down_read_killable_nested(struct rw_semaphore *sem, int subclass)
 		return -EINTR;
 	}
 
+	rwsem_record_hold(sem, false);
 	return 0;
 }
 EXPORT_SYMBOL(down_read_killable_nested);
@@ -1732,23 +1895,9 @@ void _down_write_nest_lock(struct rw_semaphore *sem, struct lockdep_map *nest)
 	might_sleep();
 	rwsem_acquire_nest(&sem->dep_map, 0, 0, nest, _RET_IP_);
 	LOCK_CONTENDED(sem, __down_write_trylock, __down_write);
+	rwsem_record_hold(sem, false);
 }
 EXPORT_SYMBOL(_down_write_nest_lock);
-
-void down_read_non_owner(struct rw_semaphore *sem)
-	__no_context_analysis
-{
-	might_sleep();
-	__down_read(sem);
-	/*
-	 * The owner value for a reader-owned lock is mostly for debugging
-	 * purpose only and is not critical to the correct functioning of
-	 * rwsem. So it is perfectly fine to set it in a preempt-enabled
-	 * context here.
-	 */
-	__rwsem_set_reader_owned(sem, NULL);
-}
-EXPORT_SYMBOL(down_read_non_owner);
 
 void down_write_nested(struct rw_semaphore *sem, int subclass)
 	__no_context_analysis
@@ -1756,6 +1905,7 @@ void down_write_nested(struct rw_semaphore *sem, int subclass)
 	might_sleep();
 	rwsem_acquire(&sem->dep_map, subclass, 0, _RET_IP_);
 	LOCK_CONTENDED(sem, __down_write_trylock, __down_write);
+	rwsem_record_hold(sem, false);
 }
 EXPORT_SYMBOL(down_write_nested);
 
@@ -1771,15 +1921,34 @@ int __sched down_write_killable_nested(struct rw_semaphore *sem, int subclass)
 		return -EINTR;
 	}
 
+	rwsem_record_hold(sem, false);
 	return 0;
 }
 EXPORT_SYMBOL(down_write_killable_nested);
+
+#endif
+
+#if defined(CONFIG_DEBUG_LOCK_ALLOC) || defined(CONFIG_RWSEM_SCHED_BOOST)
+void down_read_non_owner(struct rw_semaphore *sem)
+	__no_context_analysis
+{
+	might_sleep();
+	__down_read(sem);
+	/*
+	 * The owner value for a reader-owned lock is mostly for debugging
+	 * purpose only and is not critical to the correct functioning of
+	 * rwsem. So it is perfectly fine to set it in a preempt-enabled
+	 * context here.
+	 */
+	__rwsem_set_reader_owned(sem, NULL);
+}
+EXPORT_SYMBOL(down_read_non_owner);
 
 void up_read_non_owner(struct rw_semaphore *sem)
 	__no_context_analysis
 {
 	DEBUG_RWSEMS_WARN_ON(!is_rwsem_reader_owned(sem), sem);
-	__up_read(sem);
+	__up_read_non_owner(sem);
 }
 EXPORT_SYMBOL(up_read_non_owner);
 

@@ -279,3 +279,18 @@ config ARCH_HAS_MMIOWB
 config MMIOWB
 	def_bool y if ARCH_HAS_MMIOWB
 	depends on SMP
+
+config RWSEM_SCHED_BOOST_SLOTS
+	int "Maximum held rw_semaphores tracked per task for priority boost"
+	range 0 16
+	default 4
+	depends on !PREEMPT_RT
+	help
+	  Number of rw_semaphore pointers recorded per task_struct so the
+	  scheduler can detect and boost holders blocking higher-priority
+	  waiters across wakeup, preemption, tick, and idle-balance hooks.
+	  Set to 0 to disable.
+
+config RWSEM_SCHED_BOOST
+	def_bool y
+	depends on RWSEM_SCHED_BOOST_SLOTS > 0

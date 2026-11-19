@@ -4405,4 +4405,47 @@ void sched_push_current_non_preferred_cpu(struct rq *rq);
 static inline void sched_push_current_non_preferred_cpu(struct rq *rq) { }
 #endif
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+static inline int sched_rwsem_prio(struct task_struct *p, int base_prio)
+{
+	/*
+	 * SCHED_IDLE tasks carry static_prio == NICE_TO_PRIO(0) despite
+	 * WEIGHT_IDLEPRIO; use rwsem_boost_prio directly so low-priority
+	 * waiters do not boost a SCHED_IDLE holder up to nice 0.
+	 */
+	if (task_has_idle_policy(p))
+		return p->rwsem_boost_prio < MAX_PRIO ? p->rwsem_boost_prio
+						      : base_prio;
+	return min(base_prio, p->rwsem_boost_prio);
+}
+
+static inline int sched_rwsem_cfs_prio(struct task_struct *p)
+{
+	return sched_rwsem_prio(p, p->static_prio);
+}
+
+static inline int sched_rwsem_effective_prio(struct task_struct *p)
+{
+	return sched_rwsem_prio(p, p->normal_prio);
+}
+
+bool sched_rwsem_check_boost(struct task_struct *p, bool update_load);
+#else
+static inline int sched_rwsem_cfs_prio(const struct task_struct *p)
+{
+	return p->static_prio;
+}
+
+static inline int sched_rwsem_effective_prio(const struct task_struct *p)
+{
+	return p->normal_prio;
+}
+
+static inline bool sched_rwsem_check_boost(struct task_struct *p,
+					   bool update_load)
+{
+	return false;
+}
+#endif
+
 #endif /* _KERNEL_SCHED_SCHED_H */

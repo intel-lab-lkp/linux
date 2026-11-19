@@ -39,6 +39,7 @@
 #include <linux/sched/nohz.h>
 #include <linux/sched/rseq_api.h>
 #include <linux/sched/rt.h>
+#include <linux/rwsem.h>
 
 #include <linux/context_tracking.h>
 #include <linux/cpuset.h>
@@ -1534,12 +1535,108 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+DEFINE_STATIC_KEY_TRUE(rwsem_sched_boost_key);
+
+static int __init rwsem_sched_boost_cmdline(char *str)
+{
+	bool val;
+
+	if (str && !kstrtobool(str, &val) && !val)
+		static_branch_disable(&rwsem_sched_boost_key);
+	return 1;
+}
+__setup("rwsem_sched_boost=", rwsem_sched_boost_cmdline);
+
+static inline bool sched_rwsem_is_boosted(const struct task_struct *p)
+{
+	return p->rwsem_boost_prio < MAX_PRIO;
+}
+
+static inline void sched_rwsem_fork_init(struct task_struct *p)
+{
+	memset(p->held_rwsems, 0, sizeof(p->held_rwsems));
+	p->nr_held_rwsems = 0;
+	p->rwsem_boost_prio = MAX_PRIO;
+	INIT_LIST_HEAD(&p->rwsem_rq_node);
+}
+
+static int sched_rwsem_compute_boost_prio(struct task_struct *p)
+{
+	int best = MAX_PRIO;
+	int i;
+
+	if (!READ_ONCE(p->nr_held_rwsems))
+		return MAX_PRIO;
+
+	for (i = 0; i < CONFIG_RWSEM_SCHED_BOOST_SLOTS; i++) {
+		struct rw_semaphore *sem = READ_ONCE(p->held_rwsems[i]);
+		int wprio;
+
+		if (!sem)
+			continue;
+		wprio = atomic_read(&sem->max_waiter_prio);
+		if (wprio < best)
+			best = wprio;
+	}
+
+	if (best >= MAX_PRIO)
+		return MAX_PRIO;
+	if (best < MAX_RT_PRIO)
+		best = MAX_RT_PRIO;
+	if (best >= p->static_prio && !task_has_idle_policy(p))
+		return MAX_PRIO;
+
+	return best;
+}
+
+/*
+ * Recompute @p's effective priority and EEVDF weight from its held rwsems.
+ * Callers must hold @p's rq->lock (or pi_lock while @p is WAKING) and ensure
+ * @p cannot concurrently execute up_read() + kfree(sem) on another CPU.
+ */
+bool sched_rwsem_check_boost(struct task_struct *p, bool update_load)
+{
+	int new_boost;
+
+	if (p->sched_class != &fair_sched_class)
+		return false;
+
+	new_boost = sched_rwsem_compute_boost_prio(p);
+	if (new_boost == p->rwsem_boost_prio)
+		return false;
+
+	p->rwsem_boost_prio = new_boost;
+	if (!rt_or_dl_prio(p->prio))
+		p->prio = sched_rwsem_effective_prio(p);
+	set_load_weight(p, update_load);
+	return true;
+}
+
+void sched_rwsem_recalc_boost(struct task_struct *p)
+{
+	guard(task_rq_lock)(p);
+
+	if (p->sched_class == &fair_sched_class) {
+		update_rq_clock(task_rq(p));
+		sched_rwsem_check_boost(p, !p->se.sched_delayed);
+	}
+}
+#else
+static inline bool sched_rwsem_is_boosted(const struct task_struct *p)
+{
+	return false;
+}
+
+static inline void sched_rwsem_fork_init(struct task_struct *p) { }
+#endif
+
 void set_load_weight(struct task_struct *p, bool update_load)
 {
-	int prio = p->static_prio - MAX_RT_PRIO;
+	int prio = sched_rwsem_cfs_prio(p) - MAX_RT_PRIO;
 	struct load_weight lw;
 
-	if (task_has_idle_policy(p)) {
+	if (task_has_idle_policy(p) && !sched_rwsem_is_boosted(p)) {
 		lw.weight = scale_load(WEIGHT_IDLEPRIO);
 		lw.inv_weight = WMULT_IDLEPRIO;
 	} else {
@@ -4888,6 +4985,7 @@ int sched_fork(u64 clone_flags, struct task_struct *p)
 	 * Make sure we do not leak PI boosting priority to the child.
 	 */
 	p->prio = current->normal_prio;
+	sched_rwsem_fork_init(p);
 
 	uclamp_fork(p);
 
