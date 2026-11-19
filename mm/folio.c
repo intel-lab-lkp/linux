@@ -423,6 +423,14 @@ static bool lru_gen_clear_refs(struct folio *folio)
 	return gen == lru_gen_from_seq(seq);
 }
 
+/* add the folio to the head of the oldest generation */
+static bool lru_gen_add_deactivated_folio(struct lruvec *lruvec, struct folio *folio)
+{
+	int type = folio_is_file_lru(folio);
+
+	return lru_gen_add_folio(lruvec, folio, -1UL, lruvec->lrugen.min_seq[type], false);
+}
+
 #else /* !CONFIG_LRU_GEN */
 
 static void lru_gen_inc_refs(struct folio *folio)
@@ -430,6 +438,11 @@ static void lru_gen_inc_refs(struct folio *folio)
 }
 
 static bool lru_gen_clear_refs(struct folio *folio)
+{
+	return false;
+}
+
+static bool lru_gen_add_deactivated_folio(struct lruvec *lruvec, struct folio *folio)
 {
 	return false;
 }
@@ -609,7 +622,8 @@ static void lru_deactivate(struct lruvec *lruvec, struct folio *folio)
 	lruvec_del_folio(lruvec, folio);
 	folio_clear_active(folio);
 	folio_clear_referenced(folio);
-	lruvec_add_folio(lruvec, folio);
+	if (!lru_gen_add_deactivated_folio(lruvec, folio))
+		lruvec_add_folio(lruvec, folio);
 
 	__count_vm_events(PGDEACTIVATE, nr_pages);
 	count_memcg_events(lruvec_memcg(lruvec), PGDEACTIVATE, nr_pages);
