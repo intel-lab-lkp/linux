@@ -5,6 +5,9 @@
  * Copyright (C) 2026 CHIPS&MEDIA INC
  */
 
+#include <linux/clk.h>
+#include <linux/math64.h>
+
 #include "wave6-vpu.h"
 #include "wave6-vpu-core.h"
 #include "wave6-trace.h"
@@ -228,6 +231,20 @@ void wave6_vpu_set_instance_state(struct vpu_instance *inst,
 	inst->state = state;
 }
 
+u64 wave6_vpu_cycle_to_ns(struct vpu_core_device *core, u64 cycle)
+{
+	unsigned long rate;
+
+	if (!core->num_clks || !core->clks)
+		return 0;
+
+	rate = clk_get_rate(core->clks[0].clk);
+	if (!rate)
+		return 0;
+
+	return div64_ul(cycle * NSEC_PER_SEC, rate);
+}
+
 int wave6_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout)
 {
 	int ret;
@@ -385,6 +402,80 @@ void wave6_vpu_finish_job(struct vpu_instance *inst)
 {
 	cancel_delayed_work(&inst->task_timer);
 	v4l2_m2m_job_finish(inst->dev->m2m_dev, inst->v4l2_fh.m2m_ctx);
+}
+
+void wave6_vpu_record_performance_timestamps(struct vpu_instance *inst)
+{
+	if (WARN_ON(!inst))
+		return;
+
+	if (inst->state == VPU_INST_STATE_NONE &&
+	    !inst->performance.ts_start)
+		inst->performance.ts_start = ktime_get_raw();
+
+	if (inst->state == VPU_INST_STATE_PIC_RUN &&
+	    !inst->performance.ts_first)
+		inst->performance.ts_first = ktime_get_raw();
+}
+
+void wave6_vpu_handle_performance(struct vpu_instance *inst, struct vpu_buffer *vpu_buf)
+{
+	s64 latency, time_spent;
+
+	if (WARN_ON(!inst || !vpu_buf))
+		return;
+
+	inst->performance.ts_last = vpu_buf->ts_output;
+
+	latency = vpu_buf->ts_output - vpu_buf->ts_input;
+	time_spent = vpu_buf->ts_finish - vpu_buf->ts_start;
+
+	if (!inst->performance.latency_first)
+		inst->performance.latency_first = latency;
+	inst->performance.latency_max = max_t(s64, latency, inst->performance.latency_max);
+
+	if (!inst->performance.min_process_time)
+		inst->performance.min_process_time = time_spent;
+	else if (inst->performance.min_process_time > time_spent)
+		inst->performance.min_process_time = time_spent;
+
+	if (inst->performance.max_process_time < time_spent)
+		inst->performance.max_process_time = time_spent;
+
+	inst->performance.total_sw_time += time_spent;
+	inst->performance.total_hw_time += vpu_buf->hw_time;
+}
+
+void wave6_vpu_reset_performance(struct vpu_instance *inst)
+{
+	if (WARN_ON(!inst))
+		return;
+
+	if (inst->processed_buf_num) {
+		s64 tmp;
+		s64 fps_act = 0, fps_sw = 0, fps_hw = 0;
+		s64 duration;
+		s64 latency_ms;
+		s32 latency_ns;
+		struct vpu_performance_info *perf = &inst->performance;
+
+		tmp = MSEC_PER_SEC * inst->processed_buf_num;
+		duration = ktime_ms_delta(perf->ts_last, perf->ts_first);
+		if (duration > 0)
+			fps_act = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		duration = div_u64(perf->total_sw_time, NSEC_PER_MSEC);
+		if (duration > 0)
+			fps_sw = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		duration = div_u64(perf->total_hw_time, NSEC_PER_MSEC);
+		if (duration)
+			fps_hw = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		latency_ms = div_s64_rem(perf->latency_first, NSEC_PER_MSEC, &latency_ns);
+		dev_dbg(inst->dev->dev,
+			"[%d] fps actual: %lld, sw: %lld, hw: %lld, latency(ms) %lld.%06d\n",
+			inst->id, fps_act, fps_sw, fps_hw, latency_ms, latency_ns);
+	}
+
+	memset(&inst->performance, 0, sizeof(inst->performance));
 }
 
 static const struct v4l2_m2m_ops wave6_vpu_m2m_ops = {

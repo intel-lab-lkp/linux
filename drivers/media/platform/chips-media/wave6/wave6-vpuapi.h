@@ -339,6 +339,18 @@ struct instance_buffer {
 	dma_addr_t ar_base;
 };
 
+struct report_cycle {
+	u32 host_cmd_s;
+	u32 host_cmd_e;
+	u32 proc_s;
+	u32 proc_e;
+	u32 vpu_s;
+	u32 vpu_e;
+	u32 frame_cycle;
+	u32 proc_cycle;
+	u32 vpu_cycle;
+};
+
 struct color_param {
 	u32 color_range;
 	u32 matrix_coefficients;
@@ -423,6 +435,7 @@ struct dec_output_info {
 	int error_reason;
 	int warn_info;
 	unsigned int sequence_no;
+	struct report_cycle cycle;
 	dma_addr_t release_disp_frame_addr[WAVE6_MAX_FBS];
 	dma_addr_t disp_frame_addr[WAVE6_MAX_FBS];
 	u64 timestamp;
@@ -671,6 +684,7 @@ struct enc_output_info {
 	bool encoding_success;
 	struct enc_report_fme_sum fme_sum;
 	struct enc_report_mv_histo mv_histo;
+	struct report_cycle cycle;
 	u64 timestamp;
 	dma_addr_t src_y_addr;
 	dma_addr_t custom_map_addr;
@@ -839,6 +853,18 @@ struct vpu_instance_ops {
 	void (*finish_process)(struct vpu_instance *inst, bool error);
 };
 
+struct vpu_performance_info {
+	ktime_t ts_start;
+	ktime_t ts_first;
+	ktime_t ts_last;
+	s64 latency_first;
+	s64 latency_max;
+	s64 min_process_time;
+	s64 max_process_time;
+	u64 total_sw_time;
+	u64 total_hw_time;
+};
+
 /**
  * struct vpu_instance - VPU instance structure
  * @list:		List head for VPU core device instance list
@@ -883,6 +909,7 @@ struct vpu_instance_ops {
  * @error_recovery:	Error recovery flag
  * @disp_mode:		Display mode for decoder V4L2 control
  * @enc_ctrls:		Encoder V4L2 control and streaming parameters
+ * @performance:	Performance information
  * @debugfs:		Debugfs entry
  */
 struct vpu_instance {
@@ -943,6 +970,7 @@ struct vpu_instance {
 	enum display_mode disp_mode;
 	struct enc_controls enc_ctrls;
 
+	struct vpu_performance_info performance;
 	struct dentry *debugfs;
 };
 

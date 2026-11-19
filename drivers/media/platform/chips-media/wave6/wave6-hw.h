@@ -34,6 +34,8 @@ enum product_id {
 
 #define MAX_CSC_COEFF_NUM		4
 
+#define CYCLE_PER_TICK_VALUE		256
+
 #define H265_NAL_UNIT_TYPE_IDR_W_RADL	19
 #define H265_NAL_UNIT_TYPE_IDR_N_LP	20
 

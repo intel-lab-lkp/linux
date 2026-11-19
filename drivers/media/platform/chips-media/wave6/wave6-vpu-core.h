@@ -32,6 +32,11 @@ struct vpu_buffer {
 	u32 force_i_frame_qp;
 	u32 force_p_frame_qp;
 	u32 force_b_frame_qp;
+	ktime_t ts_input;
+	ktime_t ts_start;
+	ktime_t ts_finish;
+	ktime_t ts_output;
+	u64 hw_time;
 	u32 average_qp;
 };
 
@@ -101,6 +106,7 @@ enum codec_std wave6_to_codec_std(enum vpu_instance_type type, unsigned int v4l2
 const char *wave6_vpu_instance_state_name(enum vpu_instance_state state);
 void wave6_vpu_set_instance_state(struct vpu_instance *inst,
 				  enum vpu_instance_state state);
+u64 wave6_vpu_cycle_to_ns(struct vpu_core_device *core, u64 cycle);
 int wave6_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout);
 int wave6_vpu_dec_register_device(struct vpu_core_device *core);
 void wave6_vpu_dec_unregister_device(struct vpu_core_device *core);
@@ -108,6 +114,10 @@ int wave6_vpu_enc_register_device(struct vpu_core_device *core);
 void wave6_vpu_enc_unregister_device(struct vpu_core_device *core);
 void wave6_vpu_device_run_timeout(struct work_struct *work);
 void wave6_vpu_finish_job(struct vpu_instance *inst);
+void wave6_vpu_record_performance_timestamps(struct vpu_instance *inst);
+void wave6_vpu_handle_performance(struct vpu_instance *inst,
+				  struct vpu_buffer *vpu_buf);
+void wave6_vpu_reset_performance(struct vpu_instance *inst);
 int wave6_vpu_init_m2m_dev(struct vpu_core_device *core);
 void wave6_vpu_release_m2m_dev(struct vpu_core_device *core);
 int wave6_vpu_subscribe_event(struct v4l2_fh *fh,

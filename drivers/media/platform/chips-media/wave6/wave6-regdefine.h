@@ -110,6 +110,12 @@ enum wave6_interrupt_bit {
 #define W6_RET_INT_INSTANCE_INFO			(W6_REG_BASE + 0x21C)
 #define		INT_INSTANCE_INFO_CLEAR			0
 #define W6_RET_INSTANCE_ID				(W6_REG_BASE + 0x220)
+#define W6_RET_CQ_IN_TICK				(W6_REG_BASE + 0x23C)
+#define W6_RET_FW_RUN_TICK				(W6_REG_BASE + 0x240)
+#define W6_RET_HW_RUN_TICK				(W6_REG_BASE + 0x244)
+#define W6_RET_HW_DONE_TICK				(W6_REG_BASE + 0x248)
+#define W6_RET_FW_DONE_TICK				(W6_REG_BASE + 0x24C)
+#define W6_RET_RQ_OUT_TICK				(W6_REG_BASE + 0x250)
 
 /* COMMON - QUERY : GET_VPU_INFO */
 #define W6_RET_FW_VERSION				(W6_REG_BASE + 0x300)

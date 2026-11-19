@@ -15,7 +15,13 @@
 static int wave6_vpu_dbg_instance(struct seq_file *s, void *data)
 {
 	struct vpu_instance *inst = s->private;
+	struct vpu_performance_info *perf = &inst->performance;
 	struct vb2_queue *vq;
+	s64 tmp;
+	s64 fps;
+	s64 duration;
+	s64 ms[3];
+	s32 ns[3];
 
 	if (!inst->v4l2_fh.m2m_ctx)
 		return 0;
@@ -76,6 +82,36 @@ static int wave6_vpu_dbg_instance(struct seq_file *s, void *data)
 		   inst->sequence,
 		   inst->error_buf_num,
 		   v4l2_m2m_has_stopped(inst->v4l2_fh.m2m_ctx));
+
+	seq_puts(s, "fps");
+	tmp = MSEC_PER_SEC * inst->processed_buf_num;
+	if (perf->ts_last > perf->ts_first + NSEC_PER_MSEC) {
+		duration = ktime_ms_delta(perf->ts_last, perf->ts_first);
+		fps = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		seq_printf(s, " actual: %lld;", fps);
+	}
+	duration = div_u64(perf->total_sw_time, NSEC_PER_MSEC);
+	if (duration > 0) {
+		fps = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		seq_printf(s, " sw: %lld;", fps);
+	}
+	duration = div_u64(perf->total_hw_time, NSEC_PER_MSEC);
+	if (duration > 0) {
+		fps = DIV64_U64_ROUND_CLOSEST(tmp, duration);
+		seq_printf(s, " hw: %lld", fps);
+	}
+	seq_putc(s, '\n');
+
+	ms[0] = div_s64_rem(perf->latency_first, NSEC_PER_MSEC, &ns[0]);
+	ms[1] = div_s64_rem(perf->latency_max, NSEC_PER_MSEC, &ns[1]);
+	ms[2] = div_s64_rem(ktime_sub(perf->ts_first, perf->ts_start), NSEC_PER_MSEC, &ns[2]);
+	seq_printf(s, "latency(ms) first: %lld.%06d, max %lld.%06d, setup %lld.%06d\n",
+		   ms[0], ns[0], ms[1], ns[1], ms[2], ns[2]);
+
+	ms[0] = div_s64_rem(perf->min_process_time, NSEC_PER_MSEC, &ns[0]);
+	ms[1] = div_s64_rem(perf->max_process_time, NSEC_PER_MSEC, &ns[1]);
+	seq_printf(s, "process frame time(ms) min: %lld.%06d, max %lld.%06d\n",
+		   ms[0], ns[0], ms[1], ns[1]);
 
 	if (inst->type == VPU_INST_TYPE_DEC) {
 		seq_printf(s, "%s order\n",
