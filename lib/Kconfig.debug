@@ -1692,6 +1692,16 @@ config WW_MUTEX_SELFTEST
 	  Say M if you want these self tests to build as a module.
 	  Say N if you are unsure.
 
+config RWSEM_SCHED_BOOST_KUNIT_TEST
+	bool "KUnit tests for rw_semaphore scheduler priority boost"
+	depends on KUNIT && RWSEM_SCHED_BOOST
+	default KUNIT_ALL_TESTS
+	help
+	  Enable KUnit tests verifying per-task rw_semaphore hold tracking,
+	  atomic max_waiter_prio updates, contention-driven priority boosting,
+	  and zero false promotion when uncontended.
+	  If unsure, say N.
+
 config SCF_TORTURE_TEST
 	tristate "torture tests for smp_call_function*()"
 	depends on DEBUG_KERNEL
