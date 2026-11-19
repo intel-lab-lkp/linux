@@ -1619,7 +1619,7 @@ static void super_90_sync(struct mddev *mddev, struct md_rdev *rdev)
 {
 	mdp_super_t *sb;
 	struct md_rdev *rdev2;
-	int next_spare = mddev->raid_disks;
+	int next_spare = min_t(int, mddev->raid_disks, MD_SB_DISKS);
 
 	/* make rdev->sb match mddev data..
 	 *
@@ -1652,7 +1652,7 @@ static void super_90_sync(struct mddev *mddev, struct md_rdev *rdev)
 	sb->ctime = clamp_t(time64_t, mddev->ctime, 0, U32_MAX);
 	sb->level = mddev->level;
 	sb->size = mddev->dev_sectors / 2;
-	sb->raid_disks = mddev->raid_disks;
+	sb->raid_disks = min_t(int, mddev->raid_disks, MD_SB_DISKS);
 	sb->md_minor = mddev->md_minor;
 	sb->not_persistent = 0;
 	sb->utime = clamp_t(time64_t, mddev->utime, 0, U32_MAX);
@@ -1736,7 +1736,7 @@ static void super_90_sync(struct mddev *mddev, struct md_rdev *rdev)
 			d->state |= (1<<MD_DISK_FAILFAST);
 	}
 	/* now set the "removed" and "faulty" bits on any missing devices */
-	for (i=0 ; i < mddev->raid_disks ; i++) {
+	for (i=0 ; i < min_t(int, mddev->raid_disks, MD_SB_DISKS) ; i++) {
 		mdp_disk_t *d = &sb->disks[i];
 		if (d->state == 0 && d->number == 0) {
 			d->number = i;
@@ -4462,6 +4462,8 @@ raid_disks_store(struct mddev *mddev, const char *buf, size_t len)
 		mddev->delta_disks = n - olddisks;
 		mddev->raid_disks = n;
 		mddev->reshape_backwards = (mddev->delta_disks < 0);
+	} else if (mddev->max_disks && n >= mddev->max_disks) {
+		err = -EINVAL;
 	} else
 		mddev->raid_disks = n;
 out_unlock:
@@ -5056,6 +5058,13 @@ metadata_store(struct mddev *mddev, const char *buf, size_t len)
 	err = -ENOENT;
 	if (major >= ARRAY_SIZE(super_types) || super_types[major].name == NULL)
 		goto out_unlock;
+	err = -EINVAL;
+	if (major == 0 && mddev->raid_disks >= MD_SB_DISKS)
+		goto out_unlock;
+	if (major == 0)
+		mddev->max_disks = MD_SB_DISKS;
+	else
+		mddev->max_disks = (4096 - 256) / 2;
 	mddev->major_version = major;
 	mddev->minor_version = minor;
 	mddev->persistent = 1;
