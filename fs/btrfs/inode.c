@@ -1441,6 +1441,14 @@ static noinline int cow_file_range(struct btrfs_inode *inode,
 
 out_unlock:
 	/*
+	 * If the initial allocation fails, no ordered extent exists to
+	 * report the error. Record it before ending writeback for the
+	 * failed range.
+	 */
+	if (start == orig_start && !cur_alloc_size)
+		mapping_set_error(inode->vfs_inode.i_mapping, ret);
+
+	/*
 	 * Now, we have three regions to clean up:
 	 *
 	 * |-------(1)----|---(2)---|-------------(3)----------|
