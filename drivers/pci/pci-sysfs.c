@@ -1643,6 +1643,9 @@ static ssize_t reset_method_store(struct device *dev,
 	int m, n;
 	u8 reset_methods[PCI_NUM_RESET_METHODS] = {};
 
+	/* Serialize against resets and other updates of the list */
+	guard(device)(dev);
+
 	if (sysfs_streq(buf, "")) {
 		pdev->reset_methods[0] = 0;
 		pci_warn(pdev, "All device reset methods disabled by user");
