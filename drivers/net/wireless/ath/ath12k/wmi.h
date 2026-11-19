@@ -5397,6 +5397,13 @@ struct ath12k_hw_mode_info {
 							    [MAX_RADIOS];
 };
 
+enum ath12k_wmi_svc_rdy {
+	ATH12K_WMI_SVC_RDY_NONE,
+	ATH12K_WMI_SVC_RDY,
+	ATH12K_WMI_SVC_RDY_EXT,
+	ATH12K_WMI_SVC_RDY_EXT2,
+};
+
 struct ath12k_wmi_base {
 	struct ath12k_base *ab;
 	struct ath12k_wmi_pdev wmi[MAX_RADIOS];
@@ -5405,6 +5412,8 @@ struct ath12k_wmi_base {
 
 	struct completion service_ready;
 	struct completion unified_ready;
+	/* Next service ready event this start accepts */
+	enum ath12k_wmi_svc_rdy svc_rdy_next;
 	DECLARE_BITMAP(svc_map, WMI_MAX_EXT2_SERVICE);
 	wait_queue_head_t tx_credits_wq;
 	u32 num_mem_chunks;
