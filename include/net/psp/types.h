@@ -107,6 +107,7 @@ struct psp_dev {
 	struct list_head active_assocs;
 	struct list_head prev_assocs;
 	struct list_head stale_assocs;
+	struct list_head sockless_assocs;
 
 	struct {
 		unsigned long rotations;
@@ -154,6 +155,7 @@ struct psp_key_parsed {
 
 struct psp_assoc {
 	struct psp_dev *psd;
+	u32 id;
 
 	u16 dev_id;
 	u8 generation;
