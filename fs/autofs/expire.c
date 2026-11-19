@@ -208,15 +208,18 @@ static int autofs_tree_busy(struct vfsmount *mnt,
 			}
 		} else {
 			struct autofs_info *ino = autofs_dentry_ino(p);
-			unsigned int ino_count = READ_ONCE(ino->count);
+			unsigned int use_count;
+
+			/* allow for 1 if there are any children */
+			use_count = READ_ONCE(ino->count) > 0;
 
 			/* allow for dget above and top is already dgot */
 			if (p == top)
-				ino_count += 2;
+				use_count += 2;
 			else
-				ino_count++;
+				use_count++;
 
-			if (d_count(p) > ino_count) {
+			if (d_count(p) > use_count) {
 				top_ino->last_used = jiffies;
 				dput(p);
 				return 1;
@@ -321,7 +324,7 @@ static struct dentry *should_expire(struct dentry *dentry,
 				    unsigned int how)
 {
 	struct autofs_info *ino = autofs_dentry_ino(dentry);
-	unsigned int ino_count;
+	unsigned int use_count;
 
 	/* No point expiring a pending mount */
 	if (ino->flags & AUTOFS_INF_PENDING)
@@ -375,9 +378,11 @@ static struct dentry *should_expire(struct dentry *dentry,
 	if (!(how & AUTOFS_EXP_LEAVES)) {
 		/* Not a forced expire? */
 		if (!(how & AUTOFS_EXP_FORCED)) {
+			/* dentry has any children? */
+			use_count = READ_ONCE(ino->count) > 0;
 			/* ref-walk currently on this dentry? */
-			ino_count = READ_ONCE(ino->count) + 1;
-			if (d_count(dentry) > ino_count)
+			use_count += 1;
+			if (d_count(dentry) > use_count)
 				return NULL;
 		}
 
@@ -392,9 +397,11 @@ static struct dentry *should_expire(struct dentry *dentry,
 
 		/* Not a forced expire? */
 		if (!(how & AUTOFS_EXP_FORCED)) {
+			/* dentry has any children? */
+			use_count = READ_ONCE(ino->count) > 0;
 			/* ref-walk currently on this dentry? */
-			ino_count = READ_ONCE(ino->count) + 1;
-			if (d_count(dentry) > ino_count)
+			use_count += 1;
+			if (d_count(dentry) > use_count)
 				return NULL;
 		}
 
