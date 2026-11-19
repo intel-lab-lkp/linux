@@ -3120,8 +3120,12 @@ int smb2_tree_connect(struct ksmbd_work *work)
 		rsp->hdr.Id.SyncId.TreeId = cpu_to_le32(status.tree_conn->id);
 		share = status.tree_conn->share_conf;
 
-		/* A share that requires encryption needs a negotiated SMB3 cipher. */
-		if (test_share_config_flag(share, KSMBD_SHARE_FLAG_ENCRYPT_DATA) &&
+		/*
+		 * A share that requires encryption, or a server configured with
+		 * mandatory encryption, needs a negotiated SMB3 cipher.
+		 */
+		if ((test_share_config_flag(share, KSMBD_SHARE_FLAG_ENCRYPT_DATA) ||
+		     server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) &&
 		    !smb3_encryption_negotiated(conn)) {
 			ksmbd_tree_conn_disconnect(sess, status.tree_conn);
 			status.tree_conn = NULL;
