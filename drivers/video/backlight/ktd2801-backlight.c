@@ -58,6 +58,9 @@ static const struct backlight_ops ktd2801_backlight_ops = {
 
 static int ktd2801_backlight_probe(struct platform_device *pdev)
 {
+	struct backlight_properties props = {
+		.type = BACKLIGHT_RAW,
+	};
 	struct device *dev = &pdev->dev;
 	struct backlight_device *bd;
 	struct ktd2801_backlight *ktd2801;
@@ -92,14 +95,14 @@ static int ktd2801_backlight_probe(struct platform_device *pdev)
 				"failed to get backlight GPIO");
 	gpiod_set_consumer_name(ktd2801->props.ctrl_gpio, dev_name(dev));
 
+	props.max_brightness = max_brightness;
+	props.brightness = brightness;
+
 	bd = devm_backlight_device_register(dev, dev_name(dev), dev, ktd2801,
-			&ktd2801_backlight_ops, NULL);
+			&ktd2801_backlight_ops, &props);
 	if (IS_ERR(bd))
 		return dev_err_probe(dev, PTR_ERR(bd),
 				"failed to register backlight");
-
-	bd->props.max_brightness = max_brightness;
-	bd->props.brightness = brightness;
 
 	ktd2801->bd = bd;
 	platform_set_drvdata(pdev, bd);
