@@ -184,19 +184,31 @@ END_MMU_FTR_SECTION_IFSET(MMU_FTR_USE_HIGH_BATS)
 	addi	r5,r5,grackle_wake_up@l
 	tophys(r5,r5)
 	stw	r5,SL_PC(r11)
-	lis	r4,KERNELBASE@h
 	tophys(r5,r11)
 	addi	r5,r5,SL_PC
 	lis	r6,MAGIC@ha
 	addi	r6,r6,MAGIC@l
-	stw	r5,0(r4)
-	stw	r6,4(r4)
-	/* Setup stuffs at 0x80-0x84 for Core99 */
 	lis	r3,core99_wake_up@ha
 	addi	r3,r3,core99_wake_up@l
 	tophys(r3,r3)
+
+	/* With STRICT_KERNEL_RWX, the kernel mapping of page 0 is
+	 * read-only. Write the vectors with data relocation off.
+	 */
+	mfmsr	r7
+	rlwinm	r8,r7,0,~MSR_DR
+	sync
+	mtmsr	r8
+	isync
+	li	r4,0
+	stw	r5,0(r4)
+	stw	r6,4(r4)
+	/* Setup stuffs at 0x80-0x84 for Core99 */
 	stw	r3,0x80(r4)
 	stw	r5,0x84(r4)
+	sync
+	mtmsr	r7
+	isync
 
 	.globl	low_cpu_offline_self
 low_cpu_offline_self:
