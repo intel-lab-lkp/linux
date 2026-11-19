@@ -45,6 +45,7 @@
 #include "netns.h"
 #include "stats.h"
 #include "vfs.h"
+#include "auth.h"
 #include "filecache.h"
 #include "trace.h"
 
@@ -1993,6 +1994,11 @@ out:
 	return err;
 }
 
+static int exp_rdonly(struct svc_cred *cred, struct svc_export *exp)
+{
+	return nfsexp_flags(cred, exp) & NFSEXP_READONLY;
+}
+
 /**
  * nfsd_link - create a link
  * @rqstp: RPC transaction context
@@ -2011,6 +2017,7 @@ nfsd_link(struct svc_rqst *rqstp, struct svc_fh *ffhp,
 {
 	struct dentry	*ddir, *dnew, *dold;
 	struct inode	*dirp;
+	struct path	old_path;
 	int		type;
 	__be32		err;
 	int		host_err;
@@ -2032,6 +2039,28 @@ nfsd_link(struct svc_rqst *rqstp, struct svc_fh *ffhp,
 	err = nfserr_exist;
 	if (name_is_dot_dotdot(name, len))
 		goto out;
+	err = nfserr_xdev;
+	if (!path_equal(&ffhp->fh_export->ex_path, &tfhp->fh_export->ex_path))
+		goto out;
+	if (ffhp->fh_export != tfhp->fh_export) {
+		if (exp_rdonly(&rqstp->rq_cred, tfhp->fh_export)) {
+			err = nfserr_rofs;
+			goto out;
+		}
+		host_err = nfsd_setuser(&rqstp->rq_cred, ffhp->fh_export);
+		if (host_err) {
+			err = nfserrno(host_err);
+			goto out;
+		}
+	}
+
+	old_path.mnt = tfhp->fh_export->ex_path.mnt;
+	old_path.dentry = tfhp->fh_dentry;
+	host_err = may_linkat(&nop_mnt_idmap, &old_path);
+	if (host_err) {
+		err = host_err == -EOVERFLOW ? nfserr_perm : nfserrno(host_err);
+		goto out;
+	}
 
 	err = nfs_ok;
 	type = d_inode(tfhp->fh_dentry)->i_mode & S_IFMT;
@@ -2590,11 +2619,6 @@ nfsd_statfs(struct svc_rqst *rqstp, struct svc_fh *fhp, struct kstatfs *stat, in
 			err = nfserr_io;
 	}
 	return err;
-}
-
-static int exp_rdonly(struct svc_cred *cred, struct svc_export *exp)
-{
-	return nfsexp_flags(cred, exp) & NFSEXP_READONLY;
 }
 
 #ifdef CONFIG_NFSD_V4
