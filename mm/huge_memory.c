@@ -3630,13 +3630,13 @@ void vma_adjust_trans_huge(struct vm_area_struct *vma,
  * still have failed, but remap_anon_folio() must be called afterwards,
  * for anon folios.
  */
-static int unmap_folio(struct folio *folio)
+static int unmap_folio(struct folio *folio, bool locked)
 {
-	enum ttu_flags ttu_flags = TTU_RMAP_LOCKED | TTU_SYNC |
-		TTU_BATCH_FLUSH;
+	enum ttu_flags ttu_flags = TTU_SYNC | TTU_BATCH_FLUSH;
 
 	VM_BUG_ON_FOLIO(!folio_test_large(folio), folio);
-
+	if (locked)
+		ttu_flags |= TTU_RMAP_LOCKED;
 	/* Racy check if we can split the page, before we split PMDs */
 	if (folio_expected_ref_count(folio) != folio_ref_count(folio) - 1)
 		return -EAGAIN;
@@ -4170,7 +4170,7 @@ static int __folio_freeze_split_anon(struct folio *folio,
 		if (!anon_vma)
 			return -EBUSY;
 		anon_vma_lock_write(anon_vma);
-		ret = unmap_folio(folio);
+		ret = unmap_folio(folio, true);
 		if (ret)
 			goto out_unlock;
 	}
@@ -4271,8 +4271,13 @@ static int __folio_freeze_split_file(struct folio *folio,
 	memcg = get_mem_cgroup_from_folio(folio);
 	old_memcg = set_active_memcg(memcg);
 
+	ret = unmap_folio(folio, false);
+	if (ret)
+		goto fail_free;
+
 	gfp = current_gfp_context(mapping_gfp_mask(mapping) & GFP_RECLAIM_MASK);
-	if (!filemap_release_folio(folio, gfp)) {
+	if (!filemap_may_release_folio(folio, 1) ||
+	    !filemap_release_folio(folio, gfp)) {
 		ret = -EBUSY;
 		goto fail_free;
 	}
@@ -4305,10 +4310,6 @@ static int __folio_freeze_split_file(struct folio *folio,
 	end = DIV_ROUND_UP(i_size_read(mapping->host), PAGE_SIZE);
 	if (shmem_mapping(mapping))
 		end = shmem_fallocend(mapping->host, end);
-
-	ret = unmap_folio(folio);
-	if (ret)
-		goto fail_mmap_unlock;
 
 	xas_lock_irq(&xas);
 
@@ -4384,7 +4385,6 @@ static int __folio_freeze_split_file(struct folio *folio,
 	lruvec_unlock(lruvec);
 fail:
 	xas_unlock_irq(&xas);
-fail_mmap_unlock:
 	if (nr_shmem_dropped)
 		shmem_uncharge(mapping->host, nr_shmem_dropped);
 	/*
