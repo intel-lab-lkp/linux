@@ -764,6 +764,7 @@ void exynos_drm_ipp_task_done(struct exynos_drm_ipp_task *task, int ret)
 {
 	struct exynos_drm_ipp *ipp = task->ipp;
 	unsigned long flags;
+	bool async;
 
 	DRM_DEV_DEBUG_DRIVER(task->dev, "ipp: %d, task %p done: %d\n",
 			     ipp->id, task, ret);
@@ -771,17 +772,36 @@ void exynos_drm_ipp_task_done(struct exynos_drm_ipp_task *task, int ret)
 	spin_lock_irqsave(&ipp->lock, flags);
 	if (ipp->task == task)
 		ipp->task = NULL;
-	task->flags |= DRM_EXYNOS_IPP_TASK_DONE;
+
+	/*
+	 * A synchronous waiter evaluates DRM_EXYNOS_IPP_TASK_DONE without
+	 * taking @ipp->lock and frees the task as soon as it observes the
+	 * flag, so @ret and the decision whether the cleanup work takes the
+	 * task over have to be settled before it becomes visible.
+	 */
 	task->ret = ret;
+	async = task->flags & DRM_EXYNOS_IPP_TASK_ASYNC;
+
+	/* Publish the completion last; the waiter pairs with an acquire. */
+	smp_store_release(&task->flags,
+			  task->flags | DRM_EXYNOS_IPP_TASK_DONE);
 	spin_unlock_irqrestore(&ipp->lock, flags);
 
 	exynos_drm_ipp_next_task(ipp);
-	wake_up(&ipp->done_wq);
 
-	if (task->flags & DRM_EXYNOS_IPP_TASK_ASYNC) {
+	/*
+	 * The task is not touched after the flag became visible, except for
+	 * this hand-over, which only runs for tasks no synchronous caller can
+	 * release: @async was sampled before the publication, and it is set
+	 * either for a non-blocking commit, whose ioctl does not wait, or by
+	 * exynos_drm_ipp_task_abort() under @ipp->lock.
+	 */
+	if (async) {
 		INIT_WORK(&task->cleanup_work, exynos_drm_ipp_cleanup_work);
 		schedule_work(&task->cleanup_work);
 	}
+
+	wake_up(&ipp->done_wq);
 }
 
 static void exynos_drm_ipp_next_task(struct exynos_drm_ipp *ipp)
@@ -929,7 +949,9 @@ int exynos_drm_ipp_commit_ioctl(struct drm_device *dev, void *data,
 				     ipp->id, task);
 		exynos_drm_ipp_schedule_task(ipp, task);
 		ret = wait_event_interruptible(ipp->done_wq,
-					task->flags & DRM_EXYNOS_IPP_TASK_DONE);
+					/* pairs with the release above */
+					smp_load_acquire(&task->flags) &
+					DRM_EXYNOS_IPP_TASK_DONE);
 		if (ret)
 			exynos_drm_ipp_task_abort(ipp, task);
 		else
