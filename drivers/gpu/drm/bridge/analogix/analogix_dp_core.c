@@ -1021,7 +1021,7 @@ static int analogix_dp_set_bridge(struct analogix_dp_device *dp)
 	return 0;
 
 out_dp_init:
-	pm_runtime_put_sync(dp->dev);
+	pm_runtime_put_sync_suspend(dp->dev);
 
 	return ret;
 }
@@ -1163,7 +1163,7 @@ static void analogix_dp_bridge_disable(struct drm_bridge *bridge)
 
 	analogix_dp_set_analog_power_down(dp, POWER_ALL, 1);
 
-	pm_runtime_put_sync(dp->dev);
+	pm_runtime_put_sync_suspend(dp->dev);
 
 	dp->fast_train_enable = false;
 	dp->psr_supported = false;
