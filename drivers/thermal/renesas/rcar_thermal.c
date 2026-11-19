@@ -39,11 +39,15 @@
 /* THSSR */
 #define CTEMP	0x3f
 
+/* .nirqs of every supported chip is at most this */
+#define RCAR_THERMAL_MAX_IRQ	2
+
 struct rcar_thermal_common {
 	void __iomem *base;
 	struct device *dev;
 	struct list_head head;
 	spinlock_t lock;
+	int irqs[RCAR_THERMAL_MAX_IRQ];
 };
 
 struct rcar_thermal_chip {
@@ -376,10 +380,34 @@ static void rcar_thermal_remove(struct platform_device *pdev)
 	struct rcar_thermal_common *common = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
 	struct rcar_thermal_priv *priv;
+	int i;
+
+	/*
+	 * Stop the work from being queued again and wait for a running one to
+	 * finish before the interrupt source is masked: rcar_thermal_work()
+	 * re-enables its source when it is done, so it has to be gone before
+	 * the source is disabled for good.
+	 */
+	rcar_thermal_for_each_priv(priv, common)
+		disable_delayed_work_sync(&priv->work);
+
+	rcar_thermal_for_each_priv(priv, common)
+		rcar_thermal_irq_disable(priv);
+
+	/*
+	 * The handler is shared, so waiting for it once is not enough: another
+	 * user of the line can invoke it again after that, when the zones and
+	 * the sensors it walks are already gone.  Unregister it here; that
+	 * waits for a handler that is running right now as well.
+	 */
+	for (i = 0; i < RCAR_THERMAL_MAX_IRQ; i++) {
+		if (common->irqs[i] < 0)
+			continue;
+		devm_free_irq(dev, common->irqs[i], common);
+		common->irqs[i] = -ENOENT;
+	}
 
 	rcar_thermal_for_each_priv(priv, common) {
-		rcar_thermal_irq_disable(priv);
-		cancel_delayed_work_sync(&priv->work);
 		if (priv->chip->use_of_thermal)
 			thermal_remove_hwmon_sysfs(priv->zone);
 		else
@@ -412,6 +440,9 @@ static int rcar_thermal_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&common->head);
 	spin_lock_init(&common->lock);
 	common->dev = dev;
+
+	for (i = 0; i < RCAR_THERMAL_MAX_IRQ; i++)
+		common->irqs[i] = -ENOENT;
 
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
@@ -448,6 +479,8 @@ static int rcar_thermal_probe(struct platform_device *pdev)
 				       IRQF_SHARED, dev_name(dev), common);
 		if (ret)
 			goto error_unregister;
+
+		common->irqs[i] = irq;
 
 		/* update ENR bits */
 		if (chip->irq_per_ch)
