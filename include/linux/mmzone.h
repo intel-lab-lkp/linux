@@ -624,7 +624,9 @@ struct lru_gen_mm_walk {
  * An onlining memcg is added to the tail of a random bin in the old generation.
  * The eviction starts at the head of a random bin in the old generation. The
  * per-node memcg generation counter, whose reminder (mod MEMCG_NR_GENS) indexes
- * the old generation, is incremented when all its bins become empty.
+ * the old generation, is incremented when all its bins become empty, or when
+ * there are more reclaimers than non-empty old bins and advancing adds bins
+ * (see try_to_inc_memcg_seq()).
  *
  * There are two operations:
  * 1. MEMCG_LRU_TAIL, which moves a memcg to the tail of a random bin in its
@@ -649,7 +651,8 @@ struct lru_gen_mm_walk {
  *    memcgs. For memcg reclaim, it still relies on mem_cgroup_iter().
  * 2. There are only two valid generations: old (seq) and young (seq+1).
  *    MEMCG_NR_GENS is set to three so that when reading the generation counter
- *    locklessly, a stale value (seq-1) does not wraparound to young.
+ *    locklessly, a stale value (seq-1) does not wraparound to young. Walkers
+ *    that can be more stale, e.g. across shrink_one(), recheck seq.
  */
 #define MEMCG_NR_GENS	3
 #define MEMCG_NR_BINS	8
@@ -663,6 +666,8 @@ struct lru_gen_memcg {
 	struct hlist_nulls_head	fifo[MEMCG_NR_GENS][MEMCG_NR_BINS];
 	/* protects the above */
 	spinlock_t lock;
+	/* the number of reclaimers in shrink_many() */
+	atomic_t nr_reclaimers;
 };
 
 void lru_gen_init_pgdat(struct pglist_data *pgdat);

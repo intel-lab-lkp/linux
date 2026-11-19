@@ -5340,6 +5340,76 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 	       MEMCG_LRU_TAIL : MEMCG_LRU_YOUNG;
 }
 
+/*
+ * Advance the memcg generation when there are more reclaimers than non-empty
+ * old bins and advancing adds bins, so that they spread over more bins.
+ */
+static bool should_inc_memcg_seq(struct lru_gen_memcg *memcg_lru, int old)
+{
+	int bin;
+	int nr_old = 0, nr_new = 0;
+	int young = get_memcg_gen(old + 1);
+
+	/* non-empty old bins now and after the splice */
+	for (bin = 0; bin < MEMCG_NR_BINS; bin++) {
+		bool o = !hlist_nulls_empty(&memcg_lru->fifo[old][bin]);
+		bool y = !hlist_nulls_empty(&memcg_lru->fifo[young][bin]);
+
+		nr_old += o;
+		nr_new += o || y;
+	}
+
+	return atomic_read(&memcg_lru->nr_reclaimers) > nr_old && nr_new > nr_old;
+}
+
+static void try_to_inc_memcg_seq(struct pglist_data *pgdat)
+{
+	int old, young, bin;
+	unsigned long flags;
+	struct lru_gen_memcg *memcg_lru = &pgdat->memcg_lru;
+
+	old = get_memcg_gen(READ_ONCE(memcg_lru->seq));
+	if (!should_inc_memcg_seq(memcg_lru, old))
+		return;
+
+	young = get_memcg_gen(old + 1);
+
+	spin_lock_irqsave(&memcg_lru->lock, flags);
+
+	/* recheck under the lock, the bins may have changed */
+	if (old != get_memcg_gen(memcg_lru->seq) ||
+	    !should_inc_memcg_seq(memcg_lru, old))
+		goto unlock;
+
+	for (bin = 0; bin < MEMCG_NR_BINS; bin++) {
+		struct hlist_nulls_head *src = &memcg_lru->fifo[old][bin];
+		struct hlist_nulls_head *dst = &memcg_lru->fifo[young][bin];
+		struct hlist_nulls_node *node, *last = NULL;
+		struct lru_gen_folio *lrugen;
+
+		hlist_nulls_for_each_entry(lrugen, node, src, list) {
+			WRITE_ONCE(lrugen->gen, young);
+			last = node;
+		}
+		if (!last)
+			continue;
+
+		/* splice src in front of dst */
+		WRITE_ONCE(last->next, dst->first);
+		if (!is_a_nulls(dst->first))
+			WRITE_ONCE(dst->first->pprev, &last->next);
+		WRITE_ONCE(src->first->pprev, &dst->first);
+		rcu_assign_pointer(hlist_nulls_first_rcu(dst), src->first);
+		WRITE_ONCE(src->first, (struct hlist_nulls_node *)NULLS_MARKER(old));
+	}
+
+	memcg_lru->nr_memcgs[young] += memcg_lru->nr_memcgs[old];
+	memcg_lru->nr_memcgs[old] = 0;
+	WRITE_ONCE(memcg_lru->seq, memcg_lru->seq + 1);
+unlock:
+	spin_unlock_irqrestore(&memcg_lru->lock, flags);
+}
+
 static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	int op;
@@ -5351,9 +5421,14 @@ static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
 	struct mem_cgroup *memcg;
 	struct hlist_nulls_node *pos;
 
-	gen = get_memcg_gen(READ_ONCE(pgdat->memcg_lru.seq));
+	atomic_inc(&pgdat->memcg_lru.nr_reclaimers);
+
 	bin = first_bin = get_random_u32_below(MEMCG_NR_BINS);
 restart:
+	/* advance the generation if needed and walk the current old one */
+	try_to_inc_memcg_seq(pgdat);
+	gen = get_memcg_gen(READ_ONCE(pgdat->memcg_lru.seq));
+
 	op = 0;
 	memcg = NULL;
 
@@ -5368,7 +5443,9 @@ restart:
 		mem_cgroup_put(memcg);
 		memcg = NULL;
 
-		if (gen != READ_ONCE(lrugen->gen))
+		/* skip the rest if gen has gone stale, e.g. across shrink_one() */
+		if (gen != READ_ONCE(lrugen->gen) ||
+		    gen != get_memcg_gen(READ_ONCE(pgdat->memcg_lru.seq)))
 			continue;
 
 		lruvec = container_of(lrugen, struct lruvec, lrugen);
@@ -5398,7 +5475,7 @@ restart:
 	mem_cgroup_put(memcg);
 
 	if (!is_a_nulls(pos))
-		return;
+		goto done;
 
 	/* restart if raced with lru_gen_rotate_memcg() */
 	if (gen != get_nulls_value(pos))
@@ -5408,6 +5485,8 @@ restart:
 	bin = get_memcg_bin(bin + 1);
 	if (bin != first_bin)
 		goto restart;
+done:
+	atomic_dec(&pgdat->memcg_lru.nr_reclaimers);
 }
 
 static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
@@ -6084,6 +6163,7 @@ void lru_gen_init_pgdat(struct pglist_data *pgdat)
 	int i, j;
 
 	spin_lock_init(&pgdat->memcg_lru.lock);
+	atomic_set(&pgdat->memcg_lru.nr_reclaimers, 0);
 
 	for (i = 0; i < MEMCG_NR_GENS; i++) {
 		for (j = 0; j < MEMCG_NR_BINS; j++)
