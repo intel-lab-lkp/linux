@@ -189,17 +189,6 @@ depot_stack_handle_t stack_depot_save(unsigned long *entries,
 struct stack_record *__stack_depot_get_stack_record(depot_stack_handle_t handle);
 
 /**
- * stack_depot_fetch - Fetch a stack trace from stack depot
- *
- * @handle:	Stack depot handle returned from stack_depot_save()
- * @entries:	Pointer to store the address of the stack trace
- *
- * Return: Number of frames for the fetched stack
- */
-unsigned int stack_depot_fetch(depot_stack_handle_t handle,
-			       unsigned long **entries);
-
-/**
  * stack_depot_fetch_into - Fetch a stack trace into caller-owned storage
  *
  * @handle:	Stack depot handle
