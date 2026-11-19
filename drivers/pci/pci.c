@@ -5058,6 +5058,21 @@ static bool cxl_sbr_masked(struct pci_dev *dev)
 	return true;
 }
 
+/*
+ * Reset "dev" through its hotplug slot or, failing that, a Secondary Bus
+ * Reset of its parent bridge.  Callers deal with CXL SBR masking.
+ */
+static int __pci_reset_bus_function(struct pci_dev *dev, bool probe)
+{
+	int rc;
+
+	rc = pci_dev_reset_slot_function(dev, probe);
+	if (rc != -ENOTTY)
+		return rc;
+
+	return pci_parent_bus_reset(dev, probe);
+}
+
 static int pci_reset_bus_function(struct pci_dev *dev, bool probe)
 {
 	struct pci_dev *bridge = pci_upstream_bridge(dev);
@@ -5076,12 +5091,8 @@ static int pci_reset_bus_function(struct pci_dev *dev, bool probe)
 		return rc;
 	}
 
-	rc = pci_dev_reset_slot_function(dev, probe);
-	if (rc != -ENOTTY)
-		goto done;
+	rc = __pci_reset_bus_function(dev, probe);
 
-	rc = pci_parent_bus_reset(dev, probe);
-done:
 	pci_dev_reset_iommu_done(dev);
 	return rc;
 }
@@ -5100,8 +5111,12 @@ static int cxl_reset_bus_function(struct pci_dev *dev, bool probe)
 	if (!dvsec)
 		return -ENOTTY;
 
+	/*
+	 * Unmasking SBR only helps if a slot or bus reset can reach "dev" at
+	 * all, e.g., not when other functions share its bus.
+	 */
 	if (probe)
-		return 0;
+		return __pci_reset_bus_function(dev, probe);
 
 	rc = pci_read_config_word(bridge, dvsec + PCI_DVSEC_CXL_PORT_CTL, &reg);
 	if (rc)
