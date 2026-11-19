@@ -40,6 +40,8 @@ static int enable_pwrrail(struct msm_gpu *gpu)
 		ret = regulator_enable(gpu->gpu_cx);
 		if (ret) {
 			DRM_DEV_ERROR(dev->dev, "failed to enable 'gpu_cx': %d\n", ret);
+			if (gpu->gpu_reg)
+				regulator_disable(gpu->gpu_reg);
 			return ret;
 		}
 	}
@@ -110,17 +112,24 @@ int msm_gpu_pm_resume(struct msm_gpu *gpu)
 
 	ret = enable_clk(gpu);
 	if (ret)
-		return ret;
+		goto err_disable_pwrrail;
 
 	ret = enable_axi(gpu);
 	if (ret)
-		return ret;
+		goto err_disable_clk;
 
 	msm_devfreq_resume(gpu);
 
 	gpu->needs_hw_init = true;
 
 	return 0;
+
+err_disable_clk:
+	disable_clk(gpu);
+
+err_disable_pwrrail:
+	disable_pwrrail(gpu);
+	return ret;
 }
 
 int msm_gpu_pm_suspend(struct msm_gpu *gpu)
