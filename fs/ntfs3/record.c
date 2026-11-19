@@ -317,10 +317,10 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 	 * since "(u64)-1 + 1" is 0 and "0 > 0" is false.
 	 *
 	 * For a non-empty attribute evcn is a cluster index and must lie
-	 * within the volume (sbi->used.bitmap.nbits, set up in
-	 * ntfs_init_from_boot() before any caller of mi_enum_attr() runs).
-	 * Bounding evcn also prevents a malformed value close to U64_MAX
-	 * from slipping through the near-wrap "evcn + 1" upper bound.
+	 * within the volume rounded up to a whole cluster: $BadClus:$Bad
+	 * may cover the partial cluster at the end.  Bounding evcn also
+	 * prevents a malformed value close to U64_MAX from slipping through
+	 * the near-wrap "evcn + 1" upper bound.
 	 */
 	svcn = le64_to_cpu(attr->nres.svcn);
 	evcn = le64_to_cpu(attr->nres.evcn);
@@ -338,7 +338,9 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 #endif
 	} else {
 		/* Check out of volume for normal attribute. */
-		if (evcn != U64_MAX && evcn >= mi->sbi->used.bitmap.nbits)
+		if (evcn != U64_MAX &&
+		    evcn >= ntfs_up_cluster(mi->sbi, mi->sbi->volume.size) >>
+				    mi->sbi->cluster_bits)
 			goto out;
 	}
 
@@ -370,7 +372,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 		if (attr->nres.c_unit)
 			goto out;
 
-		if (alloc_size > mi->sbi->volume.size)
+		if (alloc_size > ntfs_up_cluster(mi->sbi, mi->sbi->volume.size))
 			goto out;
 	}
 
