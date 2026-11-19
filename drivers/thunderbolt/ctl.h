@@ -25,6 +25,7 @@ struct tb_ctl *tb_ctl_alloc(struct tb_nhi *nhi, int index, int timeout_msec,
 			    event_cb cb, void *cb_data);
 void tb_ctl_start(struct tb_ctl *ctl);
 void tb_ctl_stop(struct tb_ctl *ctl);
+void tb_ctl_cancel_requests(struct tb_ctl *ctl);
 void tb_ctl_free(struct tb_ctl *ctl);
 
 /* configuration commands */
@@ -65,6 +66,8 @@ struct ctl_pkg {
  * @copy: Function used to copy the incoming packet to @response
  * @callback: Callback called when the request is finished successfully
  * @callback_data: Data to be passed to @callback
+ * @cancel: Callback called when the request is canceled before @callback
+ *	    had a chance to run
  * @flags: Flags for the request
  * @work: Work item used to complete the request
  * @result: Result after the request has been completed
@@ -89,6 +92,9 @@ struct tb_cfg_request {
 	bool (*copy)(struct tb_cfg_request *req, const struct ctl_pkg *pkg);
 	void (*callback)(void *callback_data);
 	void *callback_data;
+	void (*cancel)(void *callback_data);
+	/* serializes the publication of the terminal error */
+	spinlock_t result_lock;
 	unsigned long flags;
 	struct work_struct work;
 	struct tb_cfg_result result;
@@ -97,6 +103,9 @@ struct tb_cfg_request {
 
 #define TB_CFG_REQUEST_ACTIVE		0
 #define TB_CFG_REQUEST_CANCELED		1
+#define TB_CFG_REQUEST_COMPLETED	2
+#define TB_CFG_REQUEST_CANCEL_HANDLED	3
+#define TB_CFG_REQUEST_ERROR_SET	4
 
 struct tb_cfg_request *tb_cfg_request_alloc(void);
 void tb_cfg_request_get(struct tb_cfg_request *req);

@@ -488,6 +488,14 @@ err_ctl_stop:
 	tb_ctl_stop(tb->ctl);
 	mutex_unlock(&tb->lock);
 
+	/*
+	 * A failing driver_ready() or start() can leave requests behind, and
+	 * this domain is released without tb_domain_remove(), so the queue has
+	 * to be canceled here.  The callbacks take tb->lock, hence the unlock
+	 * above.
+	 */
+	tb_ctl_cancel_requests(tb->ctl);
+
 	return ret;
 }
 
@@ -506,6 +514,12 @@ void tb_domain_remove(struct tb *tb)
 	/* Stop the domain control traffic */
 	tb_ctl_stop(tb->ctl);
 	mutex_unlock(&tb->lock);
+
+	/*
+	 * The requests that were still in the queue are canceled here, outside
+	 * of tb->lock, because their callbacks take it.
+	 */
+	tb_ctl_cancel_requests(tb->ctl);
 
 	flush_workqueue(tb->wq);
 
