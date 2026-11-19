@@ -733,6 +733,20 @@ check_length:
 	if (bytes < lrh_length(lr))
 		return false;
 
+	if (lr->redo_len) {
+		u32 rend = le16_to_cpu(lr->redo_off) +
+			   le16_to_cpu(lr->redo_len);
+		if (rend > bytes)
+			return false;
+	}
+
+	if (lr->undo_len) {
+		u32 uend = le16_to_cpu(lr->undo_off) +
+			   le16_to_cpu(lr->undo_len);
+		if (uend > bytes)
+			return false;
+	}
+
 	return true;
 }
 
