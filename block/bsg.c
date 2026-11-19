@@ -12,10 +12,12 @@
 #include <linux/idr.h>
 #include <linux/bsg.h>
 #include <linux/slab.h>
+#include <linux/bitmap.h>
 #include <linux/io_uring/cmd.h>
 
 #include <scsi/scsi.h>
 #include <scsi/scsi_ioctl.h>
+#include <scsi/scsi_device.h>
 #include <scsi/sg.h>
 
 #define BSG_DESCRIPTION	"Block layer SCSI generic (bsg) driver"
@@ -30,6 +32,7 @@ struct bsg_device {
 	unsigned int reserved_size;
 	bsg_sg_io_fn *sg_io_fn;
 	bsg_uring_cmd_fn *uring_cmd_fn;
+	struct bsg_completion_pool *completion_pool;
 };
 
 static inline struct bsg_device *to_bsg_device(struct inode *inode)
@@ -39,6 +42,116 @@ static inline struct bsg_device *to_bsg_device(struct inode *inode)
 
 #define BSG_DEFAULT_CMDS	64
 #define BSG_MAX_DEVS		(1 << MINORBITS)
+
+/*
+ * Per-device pool of fixed-size completion buffers for uring_cmd drivers that
+ * need data to outlive the block request until task work.  Allocated when the
+ * queue is registered with a uring_cmd handler; freed when the bsg device is
+ * released.  Callers check a buffer out at issue time and return it from task
+ * work.  When the pool is exhausted the caller can reject the command with
+ * -EAGAIN instead of allocating or sleeping in the I/O path.
+ *
+ * The pool has BSG_DEFAULT_CMDS buffers of SCSI_SENSE_BUFFERSIZE (the only
+ * in-tree uring_cmd user is scsi_bsg).
+ */
+struct bsg_completion_pool {
+	spinlock_t lock;		/* protects checked_out */
+	size_t buf_size;		/* size of each buffer */
+	u8 *bufs;			/* BSG_DEFAULT_CMDS buffers */
+	unsigned long *checked_out;	/* bitmap: 1 while borrowed, 0 free */
+};
+
+static struct bsg_completion_pool *bsg_completion_pool_alloc(void)
+{
+	struct bsg_completion_pool *pool;
+
+	pool = kzalloc(sizeof(*pool), GFP_KERNEL);
+	if (!pool)
+		return NULL;
+	pool->bufs = kcalloc(BSG_DEFAULT_CMDS, SCSI_SENSE_BUFFERSIZE,
+			     GFP_KERNEL);
+	pool->checked_out = bitmap_zalloc(BSG_DEFAULT_CMDS, GFP_KERNEL);
+	if (!pool->bufs || !pool->checked_out) {
+		bitmap_free(pool->checked_out);
+		kfree(pool->bufs);
+		kfree(pool);
+		return NULL;
+	}
+	pool->buf_size = SCSI_SENSE_BUFFERSIZE;
+	spin_lock_init(&pool->lock);
+	return pool;
+}
+
+static void bsg_completion_pool_free(struct bsg_completion_pool *pool)
+{
+	if (!pool)
+		return;
+	WARN_ON(!bitmap_empty(pool->checked_out, BSG_DEFAULT_CMDS));
+	bitmap_free(pool->checked_out);
+	kfree(pool->bufs);
+	kfree(pool);
+}
+
+/**
+ * bsg_uring_cmd_get_completion_buf - check out a per-device completion buffer
+ * @ioucmd: the uring command being issued
+ * @len: required buffer size
+ *
+ * Check a buffer out of the pool of the bsg device.  The caller must return
+ * the buffer with bsg_uring_cmd_put_completion_buf() before it completes or
+ * fails the command.
+ *
+ * Return: the buffer, or NULL if the device has no pool, @len exceeds the
+ * buffer size, or the pool is exhausted.
+ */
+void *bsg_uring_cmd_get_completion_buf(struct io_uring_cmd *ioucmd, size_t len)
+{
+	struct bsg_device *bd = to_bsg_device(file_inode(ioucmd->file));
+	struct bsg_completion_pool *pool = bd->completion_pool;
+	unsigned int index;
+	void *buf;
+
+	if (!pool || WARN_ON_ONCE(len > pool->buf_size))
+		return NULL;
+
+	spin_lock(&pool->lock);
+	index = find_first_zero_bit(pool->checked_out, BSG_DEFAULT_CMDS);
+	if (index >= BSG_DEFAULT_CMDS) {
+		spin_unlock(&pool->lock);
+		return NULL;
+	}
+	__set_bit(index, pool->checked_out);
+	buf = pool->bufs + (size_t)index * pool->buf_size;
+	spin_unlock(&pool->lock);
+	return buf;
+}
+EXPORT_SYMBOL_GPL(bsg_uring_cmd_get_completion_buf);
+
+/**
+ * bsg_uring_cmd_put_completion_buf - return a per-device completion buffer
+ * @ioucmd: the uring command being completed
+ * @buf: buffer previously returned by bsg_uring_cmd_get_completion_buf()
+ *
+ * Return the buffer to the pool of the bsg device.  Each buffer must be
+ * returned exactly once.  The pool warns if a buffer is returned while it
+ * is already free.
+ */
+void bsg_uring_cmd_put_completion_buf(struct io_uring_cmd *ioucmd, void *buf)
+{
+	struct bsg_device *bd = to_bsg_device(file_inode(ioucmd->file));
+	struct bsg_completion_pool *pool = bd->completion_pool;
+	unsigned int index;
+
+	if (WARN_ON_ONCE(!buf))
+		return;
+	index = ((u8 *)buf - pool->bufs) / pool->buf_size;
+	if (WARN_ON_ONCE(index >= BSG_DEFAULT_CMDS))
+		return;
+	spin_lock(&pool->lock);
+	WARN_ON_ONCE(!__test_and_clear_bit(index, pool->checked_out));
+	spin_unlock(&pool->lock);
+}
+EXPORT_SYMBOL_GPL(bsg_uring_cmd_put_completion_buf);
 
 static DEFINE_IDA(bsg_minor_ida);
 static const struct class bsg_class;
@@ -203,6 +316,7 @@ static void bsg_device_release(struct device *dev)
 {
 	struct bsg_device *bd = container_of(dev, struct bsg_device, device);
 
+	bsg_completion_pool_free(bd->completion_pool);
 	ida_free(&bsg_minor_ida, MINOR(bd->device.devt));
 	kfree(bd);
 }
@@ -234,10 +348,23 @@ struct bsg_device *bsg_register_queue(struct request_queue *q,
 	bd->sg_io_fn = sg_io_fn;
 	bd->uring_cmd_fn = uring_cmd_fn;
 
+	/*
+	 * Only queues with a uring_cmd handler need completion buffers.
+	 * Transport bsg devices pass a NULL handler and allocate no pool.
+	 */
+	if (uring_cmd_fn) {
+		bd->completion_pool = bsg_completion_pool_alloc();
+		if (!bd->completion_pool) {
+			kfree(bd);
+			return ERR_PTR(-ENOMEM);
+		}
+	}
+
 	ret = ida_alloc_max(&bsg_minor_ida, BSG_MAX_DEVS - 1, GFP_KERNEL);
 	if (ret < 0) {
 		if (ret == -ENOSPC)
 			dev_err(parent, "bsg: too many bsg devices\n");
+		bsg_completion_pool_free(bd->completion_pool);
 		kfree(bd);
 		return ERR_PTR(ret);
 	}
