@@ -1036,6 +1036,9 @@ int io_poll_remove(struct io_kiocb *req, unsigned int issue_flags)
 		/* request completed as part of the update, complete it */
 		else if (ret2 == IOU_COMPLETE)
 			goto complete;
+		ret = ret2;
+		io_req_set_res(preq, ret2, 0);
+		goto complete;
 	}
 
 	io_req_set_res(preq, -ECANCELED, 0);
