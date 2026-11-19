@@ -201,12 +201,13 @@ static void schedule_iso_resource_auto(struct iso_resource_auto *r, unsigned lon
 }
 
 /*
- * dequeue_event() just kfree()'s the event, so the event has to be
+ * free_event() releases an event with kfree(), so the event has to be
  * the first field in a struct XYZ_event.
  */
 struct event {
 	struct { void *data; size_t size; } v[2];
 	struct list_head link;
+	void (*release)(struct event *event);
 };
 
 struct bus_reset_event {
@@ -226,6 +227,7 @@ struct outbound_transaction_event {
 
 struct inbound_transaction_event {
 	struct event event;
+	struct fw_request *request;
 	union {
 		struct fw_cdev_event_request request;
 		struct fw_cdev_event_request2 request2;
@@ -330,6 +332,13 @@ static int fw_device_op_open(struct inode *inode, struct file *file)
 	return nonseekable_open(inode, file);
 }
 
+static void free_event(struct event *event)
+{
+	if (event->release)
+		event->release(event);
+	kfree(event);
+}
+
 static void queue_event(struct client *client, struct event *event,
 			void *data0, size_t size0, void *data1, size_t size1)
 {
@@ -340,7 +349,7 @@ static void queue_event(struct client *client, struct event *event,
 
 	scoped_guard(mutex, &client->mutex) {
 		if (client->in_shutdown) {
-			kfree(event);
+			free_event(event);
 		} else {
 			list_add_tail(&event->link, &client->event_list);
 
@@ -393,7 +402,7 @@ static ssize_t dequeue_event(struct client *client, char __user *buffer, size_t 
 		ret += size;
 	}
 
-	kfree(event);
+	free_event(event);
 
 	return ret;
 }
@@ -756,6 +765,14 @@ static void release_request(struct client *client,
 	kfree(r);
 }
 
+static void inbound_transaction_event_release(struct event *event)
+{
+	struct inbound_transaction_event *e =
+			container_of(event, struct inbound_transaction_event, event);
+
+	fw_request_put(e->request);
+}
+
 static void handle_request(struct fw_card *card, struct fw_request *request,
 			   int tcode, int destination, int source,
 			   int generation, unsigned long long offset,
@@ -777,7 +794,7 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		fw_request_get(request);
 
 	r = kmalloc_obj(*r);
-	e = kmalloc_obj(*e);
+	e = kzalloc_obj(*e);
 	if (r == NULL || e == NULL)
 		goto failed;
 
@@ -834,6 +851,15 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		req->tstamp	= fw_request_get_timestamp(request);
 		event_size0	= sizeof(*req);
 	}
+
+	/*
+	 * Hold a reference for the event so that the payload stays valid until
+	 * userspace has copied it, even if the client releases the request
+	 * from another thread in the meantime.
+	 */
+	fw_request_get(request);
+	e->request = request;
+	e->event.release = inbound_transaction_event_release;
 
 	queue_event(handler->client, &e->event,
 		    &e->req, event_size0, r->data, length);
@@ -1027,7 +1053,7 @@ static void iso_mc_callback(struct fw_iso_context *context,
 	struct client *client = data;
 	struct iso_interrupt_mc_event *e;
 
-	e = kmalloc_obj(*e);
+	e = kzalloc_obj(*e);
 	if (e == NULL)
 		return;
 
@@ -1441,8 +1467,8 @@ static void release_iso_resource_auto(struct client *client, struct client_resou
 static int ioctl_allocate_iso_resource(struct client *client, union ioctl_arg *arg)
 {
 	struct fw_cdev_allocate_iso_resource *request = &arg->allocate_iso_resource;
-	struct iso_resource_event *e1 __free(kfree) = kmalloc_obj(*e1);
-	struct iso_resource_event *e2 __free(kfree) = kmalloc_obj(*e2);
+	struct iso_resource_event *e1 __free(kfree) = kzalloc_obj(*e1);
+	struct iso_resource_event *e2 __free(kfree) = kzalloc_obj(*e2);
 	struct iso_resource_auto *r  __free(kfree) = kmalloc_obj(*r);
 	int err;
 
@@ -1514,7 +1540,7 @@ static void iso_resource_once_work(struct work_struct *work)
 static int init_iso_resource_once(struct client *client,
 				  struct fw_cdev_allocate_iso_resource *request, int todo)
 {
-	struct iso_resource_event *e __free(kfree) = kmalloc_obj(*e);
+	struct iso_resource_event *e __free(kfree) = kzalloc_obj(*e);
 	struct iso_resource_once *r __free(kfree) = kmalloc_obj(*r);
 	int err;
 
@@ -1949,7 +1975,7 @@ static int fw_device_op_release(struct inode *inode, struct file *file)
 
 	scoped_guard(mutex, &client->mutex) {
 		list_for_each_entry_safe(event, next_event, &client->event_list, link)
-			kfree(event);
+			free_event(event);
 	}
 
 	client_put(client);
