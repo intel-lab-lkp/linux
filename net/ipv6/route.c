@@ -5258,8 +5258,18 @@ static int rtm_to_fib6_config(struct sk_buff *skb, struct nlmsghdr *nlh,
 	cfg->fc_flags |= (rtm->rtm_flags & RTNH_F_ONLINK);
 
 	if (tb[RTA_NH_ID]) {
-		if (tb[RTA_GATEWAY]   || tb[RTA_OIF] ||
-		    tb[RTA_MULTIPATH] || tb[RTA_ENCAP]) {
+		/* A dump expands the nexthop object into the legacy
+		 * attributes too. Ignore those on delete so the dump can be
+		 * fed back as-is; the id identifies the nexthop on its own.
+		 */
+		if (!newroute) {
+			tb[RTA_GATEWAY] = NULL;
+			tb[RTA_OIF] = NULL;
+			tb[RTA_MULTIPATH] = NULL;
+			tb[RTA_ENCAP] = NULL;
+			tb[RTA_ENCAP_TYPE] = NULL;
+		} else if (tb[RTA_GATEWAY] || tb[RTA_OIF] ||
+			   tb[RTA_MULTIPATH] || tb[RTA_ENCAP]) {
 			NL_SET_ERR_MSG(extack,
 				       "Nexthop specification and nexthop id are mutually exclusive");
 			goto errout;

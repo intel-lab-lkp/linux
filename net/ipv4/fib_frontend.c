@@ -869,8 +869,21 @@ static int rtm_to_fib_config(struct net *net, struct sk_buff *skb,
 	}
 
 	if (cfg->fc_nh_id) {
-		if (cfg->fc_oif || cfg->fc_gw_family ||
-		    cfg->fc_encap || cfg->fc_mp) {
+		if (nlh->nlmsg_type == RTM_DELROUTE) {
+			/* A dump of a route using a nexthop object expands
+			 * that nexthop into the legacy attributes too. Ignore
+			 * those here so the dump can be fed back as-is; the id
+			 * identifies the nexthop on its own.
+			 */
+			cfg->fc_oif = 0;
+			cfg->fc_gw_family = 0;
+			memset(&cfg->fc_gw6, 0, sizeof(cfg->fc_gw6));
+			cfg->fc_encap = NULL;
+			cfg->fc_encap_type = LWTUNNEL_ENCAP_NONE;
+			cfg->fc_mp = NULL;
+			cfg->fc_mp_len = 0;
+		} else if (cfg->fc_oif || cfg->fc_gw_family ||
+			   cfg->fc_encap || cfg->fc_mp) {
 			NL_SET_ERR_MSG(extack,
 				       "Nexthop specification and nexthop id are mutually exclusive");
 			err = -EINVAL;
