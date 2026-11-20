@@ -2650,6 +2650,14 @@ static inline blk_opf_t f2fs_ra_op_flags(struct readahead_control *rac)
 	return rac ? REQ_RAHEAD : 0;
 }
 
+static struct inode *f2fs_read_map_inode(struct inode *inode)
+{
+	if (is_inode_flag_set(inode, FI_ATOMIC_REPLACE) &&
+	    !is_inode_flag_set(inode, FI_ATOMIC_COMMITTED))
+		return F2FS_I(inode)->cow_inode;
+	return inode;
+}
+
 static int f2fs_read_single_page(struct inode *inode, struct fsverity_info *vi,
 				 struct folio *folio, unsigned int nr_pages,
 				 struct f2fs_map_blocks *map,
@@ -2695,7 +2703,8 @@ static int f2fs_read_single_page(struct inode *inode, struct fsverity_info *vi,
 	map->m_lblk = block_in_file;
 	map->m_len = last_block - block_in_file;
 
-	ret = f2fs_map_blocks(inode, map, F2FS_GET_BLOCK_DEFAULT);
+	ret = f2fs_map_blocks(f2fs_read_map_inode(inode), map,
+			      F2FS_GET_BLOCK_DEFAULT);
 	if (ret)
 		goto out;
 got_it:
@@ -3490,7 +3499,8 @@ next_folio:
 		map.m_lblk = index;
 		map.m_len = max_nr_blocks;
 
-		ret = f2fs_map_blocks(inode, &map, F2FS_GET_BLOCK_DEFAULT);
+		ret = f2fs_map_blocks(f2fs_read_map_inode(inode), &map,
+				      F2FS_GET_BLOCK_DEFAULT);
 		if (ret)
 			goto err_out;
 got_it:
