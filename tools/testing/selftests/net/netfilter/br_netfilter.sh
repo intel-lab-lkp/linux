@@ -33,9 +33,10 @@ do_ping()
 {
 	fromns="$1"
 	dstip="$2"
+	shift 2
 
-	if ! ip netns exec "$fromns" ping -c 1 -q "$dstip" > /dev/null; then
-		echo "ERROR: ping from $fromns to $dstip"
+	if ! ip netns exec "$fromns" ping -c 1 -q "$@" "$dstip" > /dev/null; then
+		echo "ERROR: ping${@:+ $@} from $fromns to $dstip"
 		ip netns exec "$ns0" nft list ruleset
 		ret=1
 	fi
@@ -162,6 +163,24 @@ bcast_ping "$ns3" 10.23.0.255
 
 # same, this time via veth4:macvlan4.
 bcast_ping "$ns4" 10.23.0.255
+
+# test vlan filtering
+# veth1 -> trunk
+# veth2 -> pvid 2
+checktool "bridge -Version" "run test without bridge tool"
+ip -net "$ns0" link set br0 type bridge vlan_filtering 1
+ip netns exec "$ns0" bridge vlan add dev veth1 vid 2
+ip netns exec "$ns0" bridge vlan del dev veth2 vid 1
+ip netns exec "$ns0" bridge vlan add dev veth2 vid 2 pvid untagged
+ip -net "$ns1" link add link eth0 name eth0.2 type vlan id 2
+ip -net "$ns1" link set eth0.2 up
+ip -net "$ns1" addr del 10.0.0.11/24 dev eth0
+ip -net "$ns1" addr add 10.0.0.11/24 dev eth0.2
+do_ping "$ns2" 10.0.0.11
+do_ping "$ns1" 10.0.0.12
+# make sure defrag'n'refrag work
+do_ping "$ns2" 10.0.0.11 -s 1477 -M dont
+do_ping "$ns1" 10.0.0.12 -s 1477 -M dont
 
 read t < /proc/sys/kernel/tainted
 if [ "$t" -eq 0 ];then
