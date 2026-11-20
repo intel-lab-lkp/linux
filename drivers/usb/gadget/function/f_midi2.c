@@ -1245,6 +1245,13 @@ static void f_midi2_stop_eps(struct f_midi2_usb_ep *ep_in,
 	f_midi2_free_ep_reqs(ep_out);
 }
 
+/* Disable an EP before its descriptors are released. */
+static void f_midi2_disable_ep(struct f_midi2_usb_ep *usb_ep)
+{
+	if (usb_ep->usb_ep)
+		usb_ep_disable(usb_ep->usb_ep);
+}
+
 /* start/queue both IN and OUT EPs */
 static int f_midi2_start_eps(struct f_midi2_usb_ep *ep_in,
 			     struct f_midi2_usb_ep *ep_out,
@@ -1432,8 +1439,17 @@ static int f_midi2_setup(struct usb_function *fn,
 static void f_midi2_disable(struct usb_function *fn)
 {
 	struct f_midi2 *midi2 = func_to_midi2(fn);
+	struct f_midi2_ep *ep;
+	int i;
 
 	midi2->operation_mode = MIDI_OP_MODE_UNSET;
+	f_midi2_disable_ep(&midi2->midi1_ep_in);
+	f_midi2_disable_ep(&midi2->midi1_ep_out);
+	for (i = 0; i < midi2->num_eps; i++) {
+		ep = &midi2->midi2_eps[i];
+		f_midi2_disable_ep(&ep->ep_in);
+		f_midi2_disable_ep(&ep->ep_out);
+	}
 }
 
 /*
