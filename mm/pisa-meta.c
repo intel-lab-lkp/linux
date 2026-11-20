@@ -176,6 +176,19 @@ struct pisa_meta *pisa_meta_of_pfn(unsigned long pfn)
 	return &pisa_meta_array[slot - 1];
 }
 
+bool __is_pisa_direct(phys_addr_t phys, size_t size)
+{
+	u32 flags = pisa_pfn_flags(PHYS_PFN(phys));
+
+	/*
+	 * Only decrypted active pages can bypass swiotlb bouncing, and the
+	 * transfer must not straddle the end of the PISA frame.
+	 */
+	return (flags & (PISA_ACTIVE | PISA_DECRYPTED)) ==
+	       (PISA_ACTIVE | PISA_DECRYPTED) &&
+	       (phys & (PISA_SIZE - 1)) + size <= PISA_SIZE;
+}
+
 /*
  * Update @meta's position on @pa's lists under @pa->lock. When all blocks
  * become available (avail == bpp), either queues @meta to @pisa_free_list (and
@@ -716,6 +729,9 @@ int pisa_meta_init(void)
 
 	if (pisa_enabled())
 		return 0;
+	/* Never hand a device memory that it cannot access. */
+	if (pisa_cc_unsupported())
+		return -EOPNOTSUPP;
 
 	mutex_lock(&pisa_meta_mutex);
 	if (pisa_init_err) {
@@ -790,6 +806,7 @@ int pisa_meta_init(void)
 	mutex_unlock(&pisa_meta_mutex);
 out_enable:
 	static_branch_enable(&pisa_key);
+	pisa_reservoir_prime();
 	pisa_schedule_reservoir();
 	return 0;
 

@@ -121,6 +121,21 @@ static inline bool pisa_writeback_upgrade(const struct address_space *mapping,
 	       __pisa_writeback_upgrade(mapping, folio, index, fbatch);
 }
 
+/*
+ * Hook for the paths that build a user PTE for a page that may be a decrypted
+ * PISA page (CoCo guests, @pisa_decrypt_key). Not tied to @pisa_user_key: RX
+ * buffers and coherent memory are mapped to user space too, and decrypted user
+ * pages outlive pisa.user_max_pages=0.
+ */
+static inline pgprot_t pisa_pgprot_decrypted(const struct page *page, pgprot_t prot)
+{
+	if (pisa_decrypt_enabled() &&
+	    (pisa_pfn_flags(page_to_pfn(page)) & (PISA_ACTIVE | PISA_DECRYPTED)) ==
+	    (PISA_ACTIVE | PISA_DECRYPTED))
+		return pgprot_decrypted(prot);
+	return prot;
+}
+
 #else /* !CONFIG_PISA */
 
 static inline unsigned long
@@ -173,6 +188,11 @@ static inline bool pisa_writeback_upgrade(const struct address_space *mapping,
 					  struct folio_batch *fbatch)
 {
 	return false;
+}
+
+static inline pgprot_t pisa_pgprot_decrypted(const struct page *page, pgprot_t prot)
+{
+	return prot;
 }
 
 static inline int pisa_madvise(struct vm_area_struct *vma, unsigned long start,

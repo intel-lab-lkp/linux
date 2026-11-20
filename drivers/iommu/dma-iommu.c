@@ -37,6 +37,7 @@
 
 #include "dma-iommu.h"
 #include <linux/pisa.h>
+#include <linux/pisa-mm.h>
 #include "iommu-pages.h"
 #include "iommu-priv.h"
 
@@ -1780,6 +1781,9 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
 		pfn = vmalloc_to_pfn(cpu_addr);
 	} else {
 		pfn = page_to_pfn(virt_to_page(cpu_addr));
+		/* A decrypted PISA page (CoCo guest) needs a decrypted user mapping too. */
+		vma->vm_page_prot = pisa_pgprot_decrypted(virt_to_page(cpu_addr),
+							  vma->vm_page_prot);
 	}
 
 	return remap_pfn_range(vma, vma->vm_start, pfn + off,

@@ -709,6 +709,10 @@ dma_addr_t dma_direct_map_phys(struct device *dev, phys_addr_t phys,
 		return swiotlb_map(dev, phys, size, dir, attrs);
 	}
 
+	if (force_dma_unencrypted(dev) && !is_swiotlb_for_alloc(dev) &&
+	    is_pisa_direct(phys, size))
+		attrs |= DMA_ATTR_CC_SHARED;
+
 	if (attrs & DMA_ATTR_CC_SHARED)
 		dma_addr = phys_to_dma_unencrypted(dev, phys);
 	else
