@@ -74,7 +74,7 @@ static int shrinker_debugfs_count_show(struct seq_file *m, void *v)
 			seq_putc(m, '\n');
 		}
 
-		if (!memcg_aware) {
+		if (!memcg_aware || seq_has_overflowed(m)) {
 			mem_cgroup_iter_break(NULL, memcg);
 			break;
 		}
