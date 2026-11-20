@@ -30,6 +30,12 @@ static __always_inline __crc128 __m128i loadu128(const u8 *p)
 	return _mm_loadu_si128((const __m128i *)p);
 }
 
+/* Load 16 bytes, and reflect the bytes within each 128-bit lane. */
+static __always_inline __crc128 __m128i load_bswap128(const u8 *p, __m128i bswap)
+{
+	return _mm_shuffle_epi8(loadu128(p), bswap);
+}
+
 /*
  * Fold acc into data, across the distance that k was generated for: the qwords
  * of k and acc with the same index are multiplied.  The compilers turn the
@@ -48,6 +54,12 @@ static __always_inline __crc256 __m256i loadu256(const u8 *p)
 	return _mm256_loadu_si256((const __m256i *)p);
 }
 
+/* Load 32 bytes, and reflect the bytes within each 128-bit lane. */
+static __always_inline __crc256 __m256i load_bswap256(const u8 *p, __m256i bswap)
+{
+	return _mm256_shuffle_epi8(loadu256(p), bswap);
+}
+
 static __always_inline __crc256 __m256i fold256(__m256i acc, __m256i data, __m256i k)
 {
 	__m256i lo = _mm256_clmulepi64_epi128(acc, k, 0x00);
@@ -59,6 +71,12 @@ static __always_inline __crc256 __m256i fold256(__m256i acc, __m256i data, __m25
 static __always_inline __crc512 __m512i loadu512(const u8 *p)
 {
 	return _mm512_loadu_si512(p);
+}
+
+/* Load 64 bytes, and reflect the bytes within each 128-bit lane. */
+static __always_inline __crc512 __m512i load_bswap512(const u8 *p, __m512i bswap)
+{
+	return _mm512_shuffle_epi8(loadu512(p), bswap);
 }
 
 static __always_inline __crc512 __m512i fold512(__m512i acc, __m512i data, __m512i k)

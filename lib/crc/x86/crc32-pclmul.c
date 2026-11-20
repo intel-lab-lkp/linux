@@ -8,6 +8,7 @@
 #include <linux/types.h>
 
 #define CRC_BITS 32
+#define CRC_MSB 0
 
 #define VL 16
 #define CRC_FUNC crc32_lsb_pclmul_sse
