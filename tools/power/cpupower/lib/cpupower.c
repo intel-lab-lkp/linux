@@ -178,6 +178,7 @@ int get_cpu_topology(struct cpupower_topology *cpu_top)
 	for (cpu = 0; cpu < cpus; cpu++) {
 		cpu_top->core_info[cpu].cpu = cpu;
 		cpu_top->core_info[cpu].is_online = cpupower_is_cpu_online(cpu);
+		strcpy(cpu_top->core_info[cpu].core_cpu_list, "-1");
 		if(sysfs_topology_read_file(
 			cpu,
 			"physical_package_id",
