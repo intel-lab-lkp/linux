@@ -14,6 +14,7 @@
 
 struct iommu_domain;
 struct iova_domain;
+struct iov_iter;
 
 /**
  * struct pisa_iova - A domain's IOVA window reserved for PISA pages
@@ -70,9 +71,11 @@ enum {
  * Static keys guarding all kernel hooks:
  * - @pisa_key: enabled on first device opt-in (pisa_meta_init()).
  * - @pisa_recycle_check_key: enabled when pisa.compact or pisa.target_usage_percent > 0.
+ * - @pisa_user_key: enabled when pisa.user_max_pages > 0.
  */
 DECLARE_STATIC_KEY_FALSE(pisa_key);
 DECLARE_STATIC_KEY_FALSE(pisa_recycle_check_key);
+DECLARE_STATIC_KEY_FALSE(pisa_user_key);
 
 extern u32 *pisa_pfn2slot;
 extern unsigned int pisa_nr_slots;
@@ -89,10 +92,17 @@ void *__pisa_alloc_map_coherent_dev(struct device *dev, size_t size,
 				    unsigned long attrs);
 bool __pisa_has_free_blocks_rx(unsigned int order, int nid);
 bool __pisa_page_can_recycle(const struct page *page);
+bool pisa_upgrade_user_pages(struct iov_iter *iter, struct page **pages,
+			     size_t size, size_t offset);
 
 static inline bool pisa_enabled(void)
 {
 	return static_branch_unlikely(&pisa_key);
+}
+
+static inline bool pisa_user_enabled(void)
+{
+	return static_branch_unlikely(&pisa_user_key);
 }
 
 static inline u32 pisa_pfn_flags(unsigned long pfn)
@@ -195,6 +205,7 @@ static inline bool pisa_page_can_recycle(const struct page *page)
 
 static inline int pisa_meta_init(void) { return -EOPNOTSUPP; }
 static inline bool pisa_enabled(void) { return false; }
+static inline bool pisa_user_enabled(void) { return false; }
 static inline bool is_pisa_pfn(unsigned long pfn) { return false; }
 static inline bool is_pisa_page(const struct page *page) { return false; }
 static inline bool is_pisa_phys(phys_addr_t phys) { return false; }
@@ -226,6 +237,13 @@ static inline bool pisa_has_free_blocks_rx(const struct device *dev,
 static inline bool pisa_page_can_recycle(const struct page *page)
 {
 	return true;
+}
+
+static inline bool pisa_upgrade_user_pages(struct iov_iter *iter,
+					   struct page **pages, size_t size,
+					   size_t offset)
+{
+	return false;
 }
 
 #endif /* CONFIG_PISA */

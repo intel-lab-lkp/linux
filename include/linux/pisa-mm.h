@@ -11,6 +11,8 @@ unsigned long __pisa_alloc_pages_bulk(gfp_t gfp, unsigned int order,
 				      int preferred_nid, int nr_pages,
 				      struct page **page_array, bool frozen);
 bool __pisa_free_page(struct page *page, unsigned int order);
+int pisa_madvise(struct vm_area_struct *vma, unsigned long start,
+		 unsigned long end, bool to_pisa);
 
 /*
  * ============================================================================
@@ -75,6 +77,12 @@ pisa_alloc_pages(gfp_t *gfp, unsigned int order, int preferred_nid,
 static inline bool pisa_free_page(struct page *page, unsigned int order)
 {
 	return false;
+}
+
+static inline int pisa_madvise(struct vm_area_struct *vma, unsigned long start,
+			       unsigned long end, bool to_pisa)
+{
+	return -EINVAL;
 }
 
 #endif /* CONFIG_PISA */

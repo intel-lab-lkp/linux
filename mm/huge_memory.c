@@ -4113,7 +4113,8 @@ static void folio_reset_partially_mapped(struct folio *folio)
 
 static int __folio_freeze_split_anon(struct folio *folio,
 		unsigned int new_order, struct page *split_at, bool do_lru,
-		struct list_head *list, enum split_type split_type)
+		struct list_head *list, enum split_type split_type,
+		bool keep_zero)
 {
 	struct folio *end_folio = folio_next(folio);
 	struct swap_cluster_info *ci = NULL;
@@ -4207,7 +4208,13 @@ static int __folio_freeze_split_anon(struct folio *folio,
 out_no_split:
 	local_irq_enable();
 	if (anon_vma) {
-		if (!ret && !folio_is_device_private(folio))
+		/*
+		 * Zero-filled anon subpages are normally unmapped, freed and
+		 * replaced by the shared zeropage. A @keep_zero caller needs
+		 * the subpages themselves, e.g. to migrate them before a
+		 * device writes to them.
+		 */
+		if (!ret && !folio_is_device_private(folio) && !keep_zero)
 			ttu_flags = TTU_USE_SHARED_ZEROPAGE;
 		remap_anon_folio(folio, 1 << old_order, ttu_flags);
 	}
@@ -4387,6 +4394,7 @@ fail_free:
  * @lock_at: a page within @folio to be left locked to caller
  * @list: after-split folios will be put on it if non NULL
  * @split_type: perform uniform split or not (non-uniform split)
+ * @keep_zero: do not remap zero-filled anon subpages to the shared zeropage
  *
  * It calls __split_frozen_folio() to perform uniform and non-uniform split.
  * It is in charge of checking whether the split is supported or not and
@@ -4402,7 +4410,8 @@ fail_free:
  */
 static int __folio_split(struct folio *folio, unsigned int new_order,
 		struct page *split_at, struct page *lock_at,
-		struct list_head *list, enum split_type split_type)
+		struct list_head *list, enum split_type split_type,
+		bool keep_zero)
 {
 	struct folio *end_folio = folio_next(folio);
 	const bool is_anon = folio_test_anon(folio);
@@ -4432,7 +4441,8 @@ static int __folio_split(struct folio *folio, unsigned int new_order,
 
 	if (is_anon)
 		ret = __folio_freeze_split_anon(folio, new_order, split_at,
-						true, list, split_type);
+						true, list, split_type,
+						keep_zero);
 	else
 		ret = __folio_freeze_split_file(folio, new_order, split_at,
 						list, split_type);
@@ -4495,7 +4505,7 @@ int folio_split_unmapped(struct folio *folio, unsigned int new_order)
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_anon(folio), folio);
 
 	return __folio_freeze_split_anon(folio, new_order, &folio->page,
-					 false, NULL, SPLIT_TYPE_UNIFORM);
+					 false, NULL, SPLIT_TYPE_UNIFORM, false);
 }
 
 /*
@@ -4551,7 +4561,7 @@ int __split_huge_page_to_list_to_order(struct page *page, struct list_head *list
 	struct folio *folio = page_folio(page);
 
 	return __folio_split(folio, new_order, &folio->page, page, list,
-			     SPLIT_TYPE_UNIFORM);
+			     SPLIT_TYPE_UNIFORM, false);
 }
 
 /**
@@ -4582,7 +4592,7 @@ int folio_split(struct folio *folio, unsigned int new_order,
 		struct page *split_at, struct list_head *list)
 {
 	return __folio_split(folio, new_order, split_at, &folio->page, list,
-			     SPLIT_TYPE_NON_UNIFORM);
+			     SPLIT_TYPE_NON_UNIFORM, false);
 }
 
 /**
@@ -4615,6 +4625,18 @@ unsigned int min_order_for_split(struct folio *folio)
 int split_folio_to_list(struct folio *folio, struct list_head *list)
 {
 	return split_huge_page_to_list_to_order(&folio->page, list, 0);
+}
+
+/*
+ * As split_folio_to_list(), but zero-filled subpages of an anon folio stay
+ * mapped instead of being remapped to the shared zeropage. For callers that
+ * are about to take write references on the subpages: PISA uses it to migrate
+ * the pages of an I/O buffer, e.g. the target of an O_DIRECT read.
+ */
+int split_folio_to_list_keep_zero(struct folio *folio, struct list_head *list)
+{
+	return __folio_split(folio, 0, &folio->page, &folio->page, list,
+			     SPLIT_TYPE_UNIFORM, true);
 }
 
 /*
