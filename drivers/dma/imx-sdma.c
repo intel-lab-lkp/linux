@@ -2161,7 +2161,7 @@ static int sdma_init(struct sdma_engine *sdma)
 
 	ret = sdma_request_channel0(sdma);
 	if (ret)
-		goto err_dma_alloc;
+		goto free_channel_control;
 
 	sdma_config_ownership(&sdma->channel[0], false, true, false);
 
@@ -2184,6 +2184,13 @@ static int sdma_init(struct sdma_engine *sdma)
 
 	return 0;
 
+free_channel_control:
+	if (sdma->iram_pool)
+		gen_pool_free(sdma->iram_pool,
+			      (unsigned long)sdma->channel_control, ccbsize);
+	else
+		dma_free_coherent(sdma->dev, ccbsize, sdma->channel_control,
+				  ccb_phys);
 err_dma_alloc:
 	clk_disable(sdma->clk_ahb);
 disable_clk_ipg:
