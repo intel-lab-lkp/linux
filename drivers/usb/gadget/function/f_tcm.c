@@ -510,17 +510,25 @@ static unsigned char uasp_to_tcm_func(int code)
 
 static void uasp_cleanup_one_stream(struct f_uas *fu, struct uas_stream *stream)
 {
-	/* We have either all three allocated or none */
-	if (!stream->req_in)
-		return;
+	struct usb_request *req_in, *req_out, *req_status;
+	unsigned long flags;
 
-	usb_ep_free_request(fu->ep_in, stream->req_in);
-	usb_ep_free_request(fu->ep_out, stream->req_out);
-	usb_ep_free_request(fu->ep_status, stream->req_status);
-
+	spin_lock_irqsave(&fu->stream_lock, flags);
+	req_in = stream->req_in;
+	req_out = stream->req_out;
+	req_status = stream->req_status;
 	stream->req_in = NULL;
 	stream->req_out = NULL;
 	stream->req_status = NULL;
+	spin_unlock_irqrestore(&fu->stream_lock, flags);
+
+	/* We have either all three allocated or none */
+	if (!req_in)
+		return;
+
+	usb_ep_free_request(fu->ep_in, req_in);
+	usb_ep_free_request(fu->ep_out, req_out);
+	usb_ep_free_request(fu->ep_status, req_status);
 }
 
 static void uasp_free_cmdreq(struct f_uas *fu)
@@ -876,28 +884,35 @@ static void uasp_cmd_complete(struct usb_ep *ep, struct usb_request *req)
 
 static int uasp_alloc_stream_res(struct f_uas *fu, struct uas_stream *stream)
 {
+	struct usb_request *req_in, *req_out, *req_status;
+	unsigned long flags;
+
 	init_completion(&stream->cmd_completion);
 
-	stream->req_in = usb_ep_alloc_request(fu->ep_in, GFP_KERNEL);
-	if (!stream->req_in)
+	req_in = usb_ep_alloc_request(fu->ep_in, GFP_KERNEL);
+	if (!req_in)
 		goto out;
 
-	stream->req_out = usb_ep_alloc_request(fu->ep_out, GFP_KERNEL);
-	if (!stream->req_out)
+	req_out = usb_ep_alloc_request(fu->ep_out, GFP_KERNEL);
+	if (!req_out)
 		goto err_out;
 
-	stream->req_status = usb_ep_alloc_request(fu->ep_status, GFP_KERNEL);
-	if (!stream->req_status)
+	req_status = usb_ep_alloc_request(fu->ep_status, GFP_KERNEL);
+	if (!req_status)
 		goto err_sts;
+
+	spin_lock_irqsave(&fu->stream_lock, flags);
+	stream->req_in = req_in;
+	stream->req_out = req_out;
+	stream->req_status = req_status;
+	spin_unlock_irqrestore(&fu->stream_lock, flags);
 
 	return 0;
 
 err_sts:
-	usb_ep_free_request(fu->ep_out, stream->req_out);
-	stream->req_out = NULL;
+	usb_ep_free_request(fu->ep_out, req_out);
 err_out:
-	usb_ep_free_request(fu->ep_in, stream->req_in);
-	stream->req_in = NULL;
+	usb_ep_free_request(fu->ep_in, req_in);
 out:
 	return -ENOMEM;
 }
@@ -1612,14 +1627,19 @@ static void usbg_aborted_task(struct se_cmd *se_cmd)
 	struct f_uas *fu = cmd->fu;
 	struct usb_gadget *gadget = fuas_to_gadget(fu);
 	struct uas_stream *stream = &fu->stream[se_cmd->map_tag];
+	unsigned long flags;
 	int ret = 0;
 
-	if (stream->req_out->status == -EINPROGRESS)
+	/* the stream requests are NULL in BOT mode and freed on an alt change */
+	spin_lock_irqsave(&fu->stream_lock, flags);
+	if (stream->req_out && stream->req_out->status == -EINPROGRESS)
 		ret = usb_ep_dequeue(fu->ep_out, stream->req_out);
-	else if (stream->req_in->status == -EINPROGRESS)
+	else if (stream->req_in && stream->req_in->status == -EINPROGRESS)
 		ret = usb_ep_dequeue(fu->ep_in, stream->req_in);
-	else if (stream->req_status->status == -EINPROGRESS)
+	else if (stream->req_status &&
+		 stream->req_status->status == -EINPROGRESS)
 		ret = usb_ep_dequeue(fu->ep_status, stream->req_status);
+	spin_unlock_irqrestore(&fu->stream_lock, flags);
 
 	if (ret)
 		dev_err(&gadget->dev, "Failed to abort cmd tag %d, (%d)\n",
@@ -2757,6 +2777,7 @@ static struct usb_function *tcm_alloc(struct usb_function_instance *fi)
 	fu->tpg = tpg_instances[i].tpg;
 	INIT_WORK(&fu->delayed_set_alt, tcm_delayed_set_alt);
 	spin_lock_init(&fu->delayed_set_alt_lock);
+	spin_lock_init(&fu->stream_lock);
 
 	hash_init(fu->stream_hash);
 	mutex_unlock(&tpg_instances_lock);
