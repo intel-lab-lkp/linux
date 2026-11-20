@@ -114,6 +114,7 @@ crc_generate_worker(struct work_struct *work)
 	u64 frame_start, frame_end;
 	u32 crc32 = 0;
 	struct vmw_surface *surf = 0;
+	bool valid_crc = false;
 
 	spin_lock_irq(&du->vkms.crc_state_lock);
 	crc_pending = du->vkms.crc_pending;
@@ -131,6 +132,7 @@ crc_generate_worker(struct work_struct *work)
 	spin_unlock_irq(&du->vkms.crc_state_lock);
 
 	if (surf) {
+		int ret;
 		if (vmw_surface_sync(vmw, surf)) {
 			drm_warn(
 				crtc->dev,
@@ -138,9 +140,34 @@ crc_generate_worker(struct work_struct *work)
 			return;
 		}
 
-		compute_crc(crtc, surf, &crc32);
+		if (surf->res.guest_memory_bo) {
+			struct vmw_resource *res = &surf->res;
+
+			mutex_lock(&res->dev_priv->cmdbuf_mutex);
+			ret = vmw_resource_reserve(res, false, true);
+			if (ret != 0)
+				goto no_res_reserve;
+			ret = ttm_bo_reserve(&res->guest_memory_bo->tbo, false,
+					     false, NULL);
+			if (ret != 0) {
+				drm_warn(&vmw->drm, "%s: failed reserve\n",
+					 __func__);
+				goto no_tbo_reserve;
+			}
+			compute_crc(crtc, surf, &crc32);
+			valid_crc = true;
+			ttm_bo_unreserve(&res->guest_memory_bo->tbo);
+no_tbo_reserve:
+			vmw_resource_unreserve(res, true, false, false, NULL,
+					       0);
+no_res_reserve:
+			mutex_unlock(&res->dev_priv->cmdbuf_mutex);
+		}
 		vmw_surface_unreference(&surf);
 	}
+
+	if (!valid_crc)
+		return;
 
 	spin_lock_irq(&du->vkms.crc_state_lock);
 	frame_start = du->vkms.frame_start;
