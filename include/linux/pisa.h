@@ -7,9 +7,35 @@
 #include <linux/bitops.h>
 #include <linux/dma-mapping.h>
 #include <linux/jump_label.h>
+#include <linux/device.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>
 #include <linux/rcupdate.h>
+
+struct iommu_domain;
+struct iova_domain;
+
+/**
+ * struct pisa_iova - A domain's IOVA window reserved for PISA pages
+ * @iovad: Domain's IOVA allocator (&domain->iova_cookie->iovad)
+ * @base: Window base IOVA (PISA_SIZE aligned), or 0 if unassigned
+ * @domain_idx: Dense index + PISA_IDX_FIRST, or PISA_IDX_* sentinel while @base == 0
+ * @idx_gen: Value of pisa_domains_generation when @domain_idx was set to NOIDX
+ *
+ * Lives in iommu_dma_cookie. Active PISA pages map at @base + slot * PISA_SIZE.
+ */
+struct pisa_iova {
+	struct iova_domain *iovad;
+	dma_addr_t base;
+	u16 domain_idx;
+	u32 idx_gen;
+};
+
+#ifdef CONFIG_IOMMU_DMA
+struct pisa_iova *pisa_dma_iova(struct iommu_domain *domain);
+#else
+static inline struct pisa_iova *pisa_dma_iova(struct iommu_domain *domain) { return NULL; }
+#endif
 
 #ifdef CONFIG_PISA
 
@@ -49,6 +75,13 @@ DECLARE_STATIC_KEY_FALSE(pisa_key);
 DECLARE_STATIC_KEY_FALSE(pisa_recycle_check_key);
 
 extern u32 *pisa_pfn2slot;
+extern unsigned int pisa_nr_slots;
+
+/* Size of the IOVA window each domain reserves for PISA pages: one per metadata slot. */
+static inline u64 pisa_iova_size(void)
+{
+	return (u64)pisa_nr_slots << PISA_SHIFT;
+}
 
 int pisa_meta_init(void);
 bool __pisa_page_can_recycle(const struct page *page);
@@ -131,4 +164,66 @@ static inline bool pisa_page_can_recycle(const struct page *page)
 }
 
 #endif /* CONFIG_PISA */
+
+#if defined(CONFIG_PISA) && defined(CONFIG_IOMMU_DMA)
+
+bool __pisa_map_phys(dma_addr_t *iova, struct device *dev,
+		     struct iommu_domain *domain, phys_addr_t phys,
+		     size_t size, int prot);
+void __pisa_domain_release(struct iommu_domain *domain);
+void __pisa_domain_quiesce(struct iommu_domain *domain);
+
+/* Hook for __iommu_dma_map() and iommu_dma_map_sg() (guarded by @pisa_key). */
+static inline bool pisa_map_phys(dma_addr_t *iova, struct device *dev,
+				 struct iommu_domain *domain, phys_addr_t phys,
+				 size_t size, int prot)
+{
+	return is_pisa_phys(phys) &&
+	       __pisa_map_phys(iova, dev, domain, phys, size, prot);
+}
+
+/* Hook for __iommu_dma_unmap() and __iommu_dma_unmap_phys() (guarded by @pisa_key). */
+static inline bool is_pisa_iova(const struct pisa_iova *pi, dma_addr_t dma)
+{
+	dma_addr_t base;
+
+	if (!pisa_enabled())
+		return false;
+	/* Acquire pairs with the release of @base in pisa_domain_init(). */
+	base = smp_load_acquire(&pi->base);
+	return base && dma - base < pisa_iova_size();
+}
+
+/* Hook for iommu_put_dma_cookie() (guarded by @pisa_key). */
+static inline void pisa_domain_release(struct iommu_domain *domain)
+{
+	if (pisa_enabled())
+		__pisa_domain_release(domain);
+}
+
+/* Hook for iommu_device_unuse_default_domain() (guarded by @pisa_key). */
+static inline void pisa_domain_quiesce(struct iommu_domain *domain)
+{
+	if (pisa_enabled())
+		__pisa_domain_quiesce(domain);
+}
+
+#else /* !CONFIG_PISA || !CONFIG_IOMMU_DMA */
+
+static inline bool pisa_map_phys(dma_addr_t *iova, struct device *dev,
+				 struct iommu_domain *domain, phys_addr_t phys,
+				 size_t size, int prot)
+{
+	return false;
+}
+
+static inline bool is_pisa_iova(const struct pisa_iova *pi, dma_addr_t dma)
+{
+	return false;
+}
+
+static inline void pisa_domain_release(struct iommu_domain *domain) {}
+static inline void pisa_domain_quiesce(struct iommu_domain *domain) {}
+
+#endif /* CONFIG_PISA && CONFIG_IOMMU_DMA */
 #endif /* _LINUX_PISA_H */
