@@ -37,6 +37,7 @@ crc32-$(CONFIG_SPARC) += sparc/crc32c_asm.o
 crc32-$(CONFIG_X86) += x86/crc32-pclmul.o
 crc32-$(CONFIG_X86_64) += x86/crc32c-3way.o
 CFLAGS_x86/crc32c-3way.o += $(x86-intrin-cflags)
+CFLAGS_x86/crc32-pclmul.o += $(x86-intrin-cflags)
 endif
 
 obj-$(CONFIG_CRC64) += crc64.o
