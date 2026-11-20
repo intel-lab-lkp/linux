@@ -41,6 +41,13 @@ void slim_msg_response(struct slim_controller *ctrl, u8 *reply, u8 tid, u8 len)
 		return;
 	}
 
+	if (len > msg->num_bytes) {
+		dev_err(ctrl->dev,
+			"Got response with invalid length:%d for TID:%d, expected:%d\n",
+			len, tid, msg->num_bytes);
+		len = msg->num_bytes;
+	}
+
 	slim_free_txn_tid(ctrl, txn);
 	memcpy(msg->rbuf, reply, len);
 	if (txn->comp)
