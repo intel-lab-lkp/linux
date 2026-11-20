@@ -26,6 +26,8 @@
 #include <linux/ioport.h>
 #include <linux/cache.h>
 #include <linux/limits.h>
+#include <linux/lockdep.h>
+#include <linux/rwsem.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/acpi.h>
@@ -2374,8 +2376,9 @@ static int pbus_reassign_bridge_resources(struct pci_bus *bus, struct resource *
 	return 0;
 }
 
-int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size,
-				       int exclude_bars)
+static int __pci_do_resource_release_and_resize(struct pci_dev *pdev,
+						int resno, int size,
+						int exclude_bars)
 {
 	struct resource *res = pci_resource_n(pdev, resno);
 	struct pci_dev_resource *dev_res;
@@ -2385,6 +2388,8 @@ int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size
 	LIST_HEAD(saved);
 	unsigned int i;
 	int old, ret;
+
+	lockdep_assert_held(&pci_bus_sem);
 
 	b_win = pbus_select_window(bus, res);
 	if (!b_win)
@@ -2397,8 +2402,6 @@ int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size
 	ret = pci_rebar_set_size(pdev, resno, size);
 	if (ret)
 		return ret;
-
-	down_read(&pci_bus_sem);
 
 	pci_dev_for_each_resource(pdev, r, i) {
 		if (i >= PCI_BRIDGE_RESOURCES)
@@ -2435,7 +2438,6 @@ int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size
 	}
 
 out:
-	up_read(&pci_bus_sem);
 	pci_dev_res_free_list(&saved);
 	return ret;
 
@@ -2476,6 +2478,15 @@ restore:
 			pci_setup_bridge(dev->subordinate);
 	}
 	goto out;
+}
+
+int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size,
+				       int exclude_bars)
+{
+	guard(rwsem_read)(&pci_bus_sem);
+
+	return __pci_do_resource_release_and_resize(pdev, resno, size,
+						    exclude_bars);
 }
 
 void pci_assign_unassigned_bus_resources(struct pci_bus *bus)
