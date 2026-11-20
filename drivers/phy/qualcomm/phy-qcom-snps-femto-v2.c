@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
@@ -130,6 +131,7 @@ struct phy_config_data {
 	const struct phy_reg_config *post_tuning;
 	const u32 num_pre_tuning;
 	const u32 num_post_tuning;
+	bool fw_managed;
 };
 
 #define NUM_HSPHY_TUNING_PARAMS	(9)
@@ -149,6 +151,7 @@ struct phy_config_data {
  * @phy_initialized: if PHY has been initialized correctly
  * @mode: contains the current mode the PHY is in
  * @update_seq_cfg: tuning parameters for phy init
+ * @pd_list: list of power domains associated with the device
  */
 struct qcom_snps_hsphy {
 	struct device *dev;
@@ -164,7 +167,81 @@ struct qcom_snps_hsphy {
 	bool phy_initialized;
 	enum phy_mode mode;
 	struct phy_override_seq update_seq_cfg[NUM_HSPHY_TUNING_PARAMS];
+
+	struct dev_pm_domain_list *pd_list;
 };
+
+static void qcom_snps_domain_detach(void *data)
+{
+	struct qcom_snps_hsphy *hsphy = data;
+
+	dev_pm_domain_detach_list(hsphy->pd_list);
+}
+
+static int qcom_snps_domain_attach(struct qcom_snps_hsphy *hsphy)
+{
+	struct dev_pm_domain_attach_data pd_data = {
+		.pd_flags       = PD_FLAG_NO_DEV_LINK,
+		.pd_names       = (const char*[]) { "core", "transfer" },
+		.num_pd_names   = 2,
+	};
+	struct device *dev = hsphy->dev;
+	int ret;
+
+	ret = dev_pm_domain_attach_list(dev, &pd_data, &hsphy->pd_list);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "domain attach failed\n");
+
+	return 0;
+}
+
+static bool qcom_snps_is_fw_managed(struct qcom_snps_hsphy *hsphy)
+{
+	return hsphy->pd_list != NULL;
+}
+
+static int qcom_snps_pds_enable_all(struct qcom_snps_hsphy *hsphy)
+{
+	int ret;
+
+	if (!qcom_snps_is_fw_managed(hsphy))
+		return 0;
+
+	ret = pm_runtime_resume_and_get(hsphy->pd_list->pd_devs[0]);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(hsphy->pd_list->pd_devs[1]);
+	if (ret)
+		pm_runtime_put_sync(hsphy->pd_list->pd_devs[0]);
+
+	return ret;
+}
+
+static void qcom_snps_pds_disable_all(struct qcom_snps_hsphy *hsphy)
+{
+	if (!qcom_snps_is_fw_managed(hsphy))
+		return;
+
+	pm_runtime_put_sync(hsphy->pd_list->pd_devs[1]);
+	pm_runtime_put_sync(hsphy->pd_list->pd_devs[0]);
+}
+
+static int qcom_snps_pd_enable_transfer(struct qcom_snps_hsphy *hsphy)
+{
+	if (!qcom_snps_is_fw_managed(hsphy))
+		return 0;
+
+	return pm_runtime_resume_and_get(hsphy->pd_list->pd_devs[1]);
+}
+
+static void qcom_snps_pd_disable_transfer(struct qcom_snps_hsphy *hsphy)
+{
+	if (!qcom_snps_is_fw_managed(hsphy))
+		return;
+
+	pm_runtime_put_sync(hsphy->pd_list->pd_devs[1]);
+}
 
 static int qcom_snps_hsphy_clk_init(struct qcom_snps_hsphy *hsphy)
 {
@@ -224,6 +301,8 @@ static int qcom_snps_hsphy_suspend(struct qcom_snps_hsphy *hsphy)
 					   USB2_AUTO_RESUME, 0);
 	}
 
+	qcom_snps_pd_disable_transfer(hsphy);
+
 	return 0;
 }
 
@@ -231,7 +310,7 @@ static int qcom_snps_hsphy_resume(struct qcom_snps_hsphy *hsphy)
 {
 	dev_dbg(&hsphy->phy->dev, "Resume QCOM SNPS PHY, mode\n");
 
-	return 0;
+	return qcom_snps_pd_enable_transfer(hsphy);
 }
 
 static int __maybe_unused qcom_snps_hsphy_runtime_suspend(struct device *dev)
@@ -469,17 +548,44 @@ static const struct phy_reg_config hs_6nm_phy_post_tuning[] = {
 	{ USB2_PHY_USB_PHY_CFG0, UTMI_PHY_CMN_CTRL_OVERRIDE_EN, 0 },
 };
 
-static int qcom_snps_hsphy_init(struct phy *phy)
+static int qcom_snps_hsphy_configure(struct qcom_snps_hsphy *hsphy)
 {
-	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
 	const struct phy_config_data *data;
-	int ret, i;
-
-	dev_vdbg(&phy->dev, "%s(): Initializing SNPS HS phy\n", __func__);
+	int i;
 
 	data = of_device_get_match_data(hsphy->dev);
 	if (!data)
 		return -ENODEV;
+
+	for (i = 0; i < data->num_pre_tuning; i++)
+		qcom_snps_hsphy_write_mask(hsphy->base,
+					   data->pre_tuning[i].offset,
+					   data->pre_tuning[i].mask,
+					   data->pre_tuning[i].val);
+
+	for (i = 0; i < ARRAY_SIZE(hsphy->update_seq_cfg); i++) {
+		if (hsphy->update_seq_cfg[i].need_update)
+			qcom_snps_hsphy_write_mask(hsphy->base,
+					hsphy->update_seq_cfg[i].offset,
+					hsphy->update_seq_cfg[i].mask,
+					hsphy->update_seq_cfg[i].value);
+	}
+
+	for (i = 0; i < data->num_post_tuning; i++)
+		qcom_snps_hsphy_write_mask(hsphy->base,
+					   data->post_tuning[i].offset,
+					   data->post_tuning[i].mask,
+					   data->post_tuning[i].val);
+
+	return 0;
+}
+
+static int qcom_snps_hsphy_init(struct phy *phy)
+{
+	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
+	int ret;
+
+	dev_vdbg(&phy->dev, "%s(): Initializing SNPS HS phy\n", __func__);
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(hsphy->vregs), hsphy->vregs);
 	if (ret)
@@ -505,30 +611,18 @@ static int qcom_snps_hsphy_init(struct phy *phy)
 		goto disable_clks;
 	}
 
-	for (i = 0; i < data->num_pre_tuning; i++)
-		qcom_snps_hsphy_write_mask(hsphy->base,
-					   data->pre_tuning[i].offset,
-					   data->pre_tuning[i].mask,
-					   data->pre_tuning[i].val);
-
-	for (i = 0; i < ARRAY_SIZE(hsphy->update_seq_cfg); i++) {
-		if (hsphy->update_seq_cfg[i].need_update)
-			qcom_snps_hsphy_write_mask(hsphy->base,
-					hsphy->update_seq_cfg[i].offset,
-					hsphy->update_seq_cfg[i].mask,
-					hsphy->update_seq_cfg[i].value);
+	ret = qcom_snps_hsphy_configure(hsphy);
+	if (ret) {
+		dev_err(&phy->dev, "failed to configure phy, %d\n", ret);
+		goto assert_reset;
 	}
-
-	for (i = 0; i < data->num_post_tuning; i++)
-		qcom_snps_hsphy_write_mask(hsphy->base,
-					   data->post_tuning[i].offset,
-					   data->post_tuning[i].mask,
-					   data->post_tuning[i].val);
 
 	hsphy->phy_initialized = true;
 
 	return 0;
 
+assert_reset:
+	reset_control_assert(hsphy->phy_reset);
 disable_clks:
 	clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
 poweroff_phy:
@@ -556,11 +650,59 @@ static const struct phy_ops qcom_snps_hsphy_gen_ops = {
 	.owner		= THIS_MODULE,
 };
 
+static int qcom_snps_hsphy_fw_managed_init(struct phy *phy)
+{
+	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
+	int ret;
+
+	ret = qcom_snps_pds_enable_all(hsphy);
+	if (ret) {
+		dev_err(&phy->dev, "failed to enable pds, %d\n", ret);
+		return ret;
+	}
+
+	ret = qcom_snps_hsphy_configure(hsphy);
+	if (ret) {
+		dev_err(&phy->dev, "failed to configure phy, %d\n", ret);
+		qcom_snps_pds_disable_all(hsphy);
+		return ret;
+	}
+
+	hsphy->phy_initialized = true;
+
+	return 0;
+}
+
+static int qcom_snps_hsphy_fw_managed_exit(struct phy *phy)
+{
+	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
+
+	qcom_snps_pds_disable_all(hsphy);
+	hsphy->phy_initialized = false;
+
+	return 0;
+}
+
+static const struct phy_ops qcom_snps_hsphy_fw_managed_ops = {
+	.init		= qcom_snps_hsphy_fw_managed_init,
+	.exit		= qcom_snps_hsphy_fw_managed_exit,
+	.set_mode	= qcom_snps_hsphy_set_mode,
+	.owner		= THIS_MODULE,
+};
+
 static const struct phy_config_data hs_5nm_phy = {
 	.pre_tuning = hs_5nm_phy_pre_tuning,
 	.num_pre_tuning = ARRAY_SIZE(hs_5nm_phy_pre_tuning),
 	.post_tuning = hs_5nm_phy_post_tuning,
 	.num_post_tuning = ARRAY_SIZE(hs_5nm_phy_post_tuning),
+};
+
+static const struct phy_config_data hs_5nm_fw_managed_phy = {
+	.pre_tuning = hs_5nm_phy_pre_tuning,
+	.num_pre_tuning = ARRAY_SIZE(hs_5nm_phy_pre_tuning),
+	.post_tuning = hs_5nm_phy_post_tuning,
+	.num_post_tuning = ARRAY_SIZE(hs_5nm_phy_post_tuning),
+	.fw_managed = true,
 };
 
 static const struct phy_config_data hs_6nm_phy = {
@@ -591,6 +733,10 @@ static const struct of_device_id qcom_snps_hsphy_of_match_table[] = {
 	{
 		.compatible	= "qcom,ipq9650-usb-hs-phy",
 		.data		= &hs_6nm_phy,
+	},
+	{
+		.compatible	= "qcom,sa8255p-usb-hs-phy",
+		.data		= &hs_5nm_fw_managed_phy,
 	},
 	{
 		.compatible	= "qcom,usb-snps-hs-7nm-phy",
@@ -661,30 +807,16 @@ static void qcom_snps_hsphy_read_override_param_seq(struct device *dev)
 	}
 }
 
-static int qcom_snps_hsphy_probe(struct platform_device *pdev)
+static int qcom_snps_hsphy_init_resources(struct qcom_snps_hsphy *hsphy)
 {
-	struct device *dev = &pdev->dev;
-	struct qcom_snps_hsphy *hsphy;
-	struct phy_provider *phy_provider;
-	struct phy *generic_phy;
-	int ret, i;
-	int num;
-
-	hsphy = devm_kzalloc(dev, sizeof(*hsphy), GFP_KERNEL);
-	if (!hsphy)
-		return -ENOMEM;
-
-	hsphy->dev = dev;
-
-	hsphy->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(hsphy->base))
-		return PTR_ERR(hsphy->base);
+	struct device *dev = hsphy->dev;
+	int ret, i, num;
 
 	ret = qcom_snps_hsphy_clk_init(hsphy);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize clocks\n");
 
-	hsphy->phy_reset = devm_reset_control_get_exclusive(&pdev->dev, NULL);
+	hsphy->phy_reset = devm_reset_control_get_exclusive(dev, NULL);
 	if (IS_ERR(hsphy->phy_reset)) {
 		dev_err(dev, "failed to get phy core reset\n");
 		return PTR_ERR(hsphy->phy_reset);
@@ -697,7 +829,50 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 	ret = devm_regulator_bulk_get(dev, num, hsphy->vregs);
 	if (ret)
 		return dev_err_probe(dev, ret,
-				     "failed to get regulator supplies\n");
+				"failed to get regulator supplies\n");
+
+	return 0;
+}
+
+static int qcom_snps_hsphy_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct qcom_snps_hsphy *hsphy;
+	const struct phy_config_data *data;
+	struct phy_provider *phy_provider;
+	const struct phy_ops *phy_ops;
+	struct phy *generic_phy;
+	int ret;
+
+	hsphy = devm_kzalloc(dev, sizeof(*hsphy), GFP_KERNEL);
+	if (!hsphy)
+		return -ENOMEM;
+
+	hsphy->dev = dev;
+
+	hsphy->base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(hsphy->base))
+		return PTR_ERR(hsphy->base);
+
+	data = of_device_get_match_data(dev);
+	if (!data)
+		return -ENODEV;
+
+	if (data->fw_managed) {
+		phy_ops = &qcom_snps_hsphy_fw_managed_ops;
+		ret = qcom_snps_domain_attach(hsphy);
+		if (ret)
+			return ret;
+
+		ret = devm_add_action_or_reset(dev, qcom_snps_domain_detach, hsphy);
+		if (ret)
+			return ret;
+	} else {
+		phy_ops = &qcom_snps_hsphy_gen_ops;
+		ret = qcom_snps_hsphy_init_resources(hsphy);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Enable runtime PM before creating the PHY, phy_create() only enables
@@ -717,7 +892,7 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 	 */
 	pm_runtime_forbid(dev);
 
-	generic_phy = devm_phy_create(dev, NULL, &qcom_snps_hsphy_gen_ops);
+	generic_phy = devm_phy_create(dev, NULL, phy_ops);
 	if (IS_ERR(generic_phy)) {
 		ret = PTR_ERR(generic_phy);
 		dev_err(dev, "failed to create phy, %d\n", ret);
