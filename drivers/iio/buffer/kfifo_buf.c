@@ -29,10 +29,14 @@ static inline int __iio_allocate_kfifo(struct iio_kfifo *buf,
 		return -EINVAL;
 
 	/*
-	 * Make sure we don't overflow an unsigned int after kfifo rounds up to
-	 * the next power of 2.
+	 * The kfifo memory is allocated with kmalloc(), which cannot serve
+	 * more than KMALLOC_MAX_SIZE.  A larger request needs an allocation
+	 * order above MAX_PAGE_ORDER and is refused by the page allocator
+	 * with a warning.  KMALLOC_MAX_SIZE is far below UINT_MAX, so this
+	 * also keeps the element count rounded up by kfifo within an
+	 * unsigned int.
 	 */
-	if (roundup_pow_of_two(length) > UINT_MAX / bytes_per_datum)
+	if (roundup_pow_of_two(length) > KMALLOC_MAX_SIZE / bytes_per_datum)
 		return -EINVAL;
 
 	return __kfifo_alloc((struct __kfifo *)&buf->kf, length,
