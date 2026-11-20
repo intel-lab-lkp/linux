@@ -3027,12 +3027,9 @@ s8 mt76_connac_get_rate_power_limit(struct mt76_phy *phy,
 				    struct mt76_power_limits *limits)
 {
 	s8 reg_power, sar_power;
-	int tx_power;
+	int tx_power = phy->hw->conf.power_level * 2;
 
-	tx_power = 2 * phy->hw->conf.power_level;
-	if (!tx_power)
-		tx_power = 127;
-
+	tx_power = min_t(int, tx_power, is_connac2(phy->dev) ? 127 : 63);
 	reg_power = mt76_connac_get_ch_power(phy, chan, tx_power);
 	sar_power = mt76_get_sar_power(phy, chan, reg_power);
 	return mt76_get_rate_power_limits(phy, chan, limits, sar_power);
