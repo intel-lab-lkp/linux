@@ -334,6 +334,11 @@ void bnxt_ulp_start(struct bnxt *bp)
 			goto clear_flag_continue;
 		}
 
+		if (edev->ulp_tbl->msix_requested && !bp->irq_tbl) {
+			/* Stay stopped if there are no vectors */
+			mutex_unlock(&edev->en_dev_lock);
+			continue;
+		}
 		if (edev->ulp_tbl->msix_requested)
 			bnxt_fill_msix_vecs(bp, edev->msix_entries);
 
@@ -396,7 +401,7 @@ void bnxt_ulp_irq_restart(struct bnxt *bp, int err)
 		if (!ops || !ops->ulp_irq_restart)
 			return;
 
-		if (!err) {
+		if (!err && bp->irq_tbl) {
 			ent = kzalloc_objs(*ent, ulp->msix_requested);
 			if (!ent)
 				return;
