@@ -214,8 +214,9 @@ static void ljca_handle_event(struct ljca_adapter *adap,
 			unsigned long flags;
 
 			spin_lock_irqsave(&client->event_cb_lock, flags);
-			client->event_cb(client->context, header->cmd,
-					 header->data, header->len);
+			if (client->event_cb)
+				client->event_cb(client->context, header->cmd,
+						 header->data, header->len);
 			spin_unlock_irqrestore(&client->event_cb_lock, flags);
 
 			break;
