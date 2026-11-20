@@ -76,7 +76,6 @@ properties:
 required:
   - compatible
   - reg
-  - interrupts
 
 # Can't have both clock input and output at the same time.
 not:
