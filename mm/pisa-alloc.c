@@ -11,6 +11,7 @@
 #include <linux/cache.h>
 #include <linux/cc_platform.h>
 #include <linux/cpuhotplug.h>
+#include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/dma-direct.h>
 #include <linux/dma-map-ops.h>
@@ -35,6 +36,7 @@
 #include <linux/rcupdate.h>
 #include <linux/sched/clock.h>
 #include <linux/sched/mm.h>
+#include <linux/seq_file.h>
 #include <linux/shrinker.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
@@ -87,6 +89,9 @@ module_param_named(idle_ms, pisa_idle_ms, uint, 0644);
 /* Max pages zeroed in each scrubber run (0 = disabled, capped at PISA_SCRUB_MAX_LIMIT). */
 unsigned int pisa_scrub_max __read_mostly;
 #define PISA_SCRUB_MAX_LIMIT	65536U
+
+/* Reclaim statistics, see pisa_allocs_show(). */
+struct pisa_reclaim_stats pisa_reclaim_stats;
 
 /* All live allocators, protected by pisa_allocs_lock. */
 static LIST_HEAD(pisa_allocs);
@@ -152,6 +157,9 @@ static void pisa_reclaim_work_fn(struct work_struct *work)
 	struct pisa_meta *meta, *tmp;
 	struct llist_node *node;
 	struct pisa_alloc *pa;
+	unsigned int n = 0;
+
+	pisa_stat_inc(pisa_reclaim_stats.reclaim_run);
 
 	read_lock(&pisa_allocs_lock);
 	list_for_each_entry(pa, &pisa_allocs, node) {
@@ -178,8 +186,11 @@ static void pisa_reclaim_work_fn(struct work_struct *work)
 	read_unlock(&pisa_allocs_lock);
 
 	node = llist_del_all(&pisa_free_list);
-	llist_for_each_entry_safe(meta, tmp, node, llnode)
+	llist_for_each_entry_safe(meta, tmp, node, llnode) {
 		__pisa_release_page(meta);
+		n++;
+	}
+	pisa_stat_add(pisa_reclaim_stats.reclaim_pages, n);
 
 	if (next_delay != MAX_JIFFY_OFFSET)
 		queue_delayed_work(pisa_wq ?: system_wq, &pisa_reclaim_work, next_delay);
@@ -203,7 +214,8 @@ bool pisa_quarantine_page(struct pisa_meta *meta)
 	struct pisa_alloc *pa;
 	unsigned long flags;
 
-	set_bit(_PISA_QUARANTINED, &meta->flags);
+	if (!test_and_set_bit(_PISA_QUARANTINED, &meta->flags))
+		pisa_stat_atomic_inc(pisa_reclaim_stats.quarantined);
 	pa = READ_ONCE(meta->pa);
 	if (!pa || READ_ONCE(meta->on_list) == PISA_LIST_NONE)
 		return false;
@@ -361,6 +373,7 @@ static unsigned long pisa_alloc_scrub_blocks(struct pisa_alloc *pa)
 		__set_bit(idxs[idx], meta->clean_bitmap);
 	meta->nr_clean += count;
 	meta->nr_scrub = 0;
+	pisa_stat_add(pa->stats.block_scrub, count);
 	pa->scrub_demand -= min(count, pa->scrub_demand);
 	should_release = pisa_place_meta(meta);
 	spin_unlock_irqrestore(&pa->lock, flags);
@@ -484,6 +497,7 @@ static bool pisa_return_block_locked(struct pisa_alloc *pa, struct page *block)
 		meta->nr_dirty++;
 	}
 	pa->blocks_in_use--;
+	pisa_stat_inc(pa->stats.block_free);
 	return pisa_place_meta(meta);
 }
 
@@ -511,10 +525,19 @@ static void pisa_free_bulk(struct pisa_alloc *pa, unsigned int n, struct page **
  */
 #define PISA_PCP_BATCH	32U	/* blocks moved per refill or flush */
 
+struct pisa_pcp_stats {
+	u64	alloc;
+	u64	alloc_ks;
+	u64	alloc_as;
+	u64	miss;
+	u64	free;
+};
+
 struct pisa_pcp {
-	spinlock_t	lock;	/* by this CPU, or by a drain from any CPU */
-	unsigned int	count;
-	struct page	*blocks[PISA_PCP_HIGH];
+	spinlock_t		lock;	/* by this CPU, or by a drain from any CPU */
+	unsigned int		count;
+	struct pisa_pcp_stats	stats;
+	struct page		*blocks[PISA_PCP_HIGH];
 };
 
 /* Max blocks moved per per-CPU cache refill or flush (1..PISA_PCP_BATCH). */
@@ -537,7 +560,8 @@ static inline unsigned int pisa_pcp_batch_order(const struct pisa_alloc *pa)
 }
 
 /* Cache @n blocks at refcount 0 on this CPU, @n <= PISA_PCP_BATCH. */
-static void pisa_pcp_push(struct pisa_alloc *pa, unsigned int n, struct page **blocks)
+static void pisa_pcp_push(struct pisa_alloc *pa, unsigned int n, struct page **blocks,
+			  bool is_free)
 {
 	unsigned int batch = pisa_pcp_batch_order(pa);
 	unsigned int high = max(2U, PISA_PCP_HIGH >> pa->order);
@@ -547,6 +571,8 @@ static void pisa_pcp_push(struct pisa_alloc *pa, unsigned int n, struct page **b
 	/* @pcp->lock protects the cache: migrating to another CPU here is harmless. */
 	pcp = raw_cpu_ptr(pa->pcp);
 	spin_lock_irqsave(&pcp->lock, flags);
+	if (is_free)
+		pisa_stat_add(pcp->stats.free, n);
 	for (unsigned int i = 0; i < n; i++) {
 		if (pcp->count >= high) {
 			/* Keep the most recently freed, likely still in cache. */
@@ -617,17 +643,29 @@ void pisa_pcp_drain(struct pisa_alloc *pa)
 		pisa_pcp_drain_cpu(pa, cpu);
 }
 
-/* Blocks in @pa's caches, for shrinker and debugfs. */
-static unsigned long pisa_pcp_count(struct pisa_alloc *pa)
+/* Return cached block count across @pa's per-CPU caches, and sum counters into @st. */
+static unsigned long pisa_pcp_stats(struct pisa_alloc *pa, struct pisa_pcp_stats *st)
 {
+	struct pisa_pcp_stats tmp;
 	unsigned long n = 0;
 	int cpu;
 
+	if (!st)
+		st = &tmp;
+	memset(st, 0, sizeof(*st));
 	if (!pa->pcp)
 		return 0;
+
 	for_each_possible_cpu(cpu) {
+		const struct pisa_pcp *pcp = per_cpu_ptr(pa->pcp, cpu);
+
 		/* A racy sum is good enough for reclaim and statistics. */
-		n += data_race(per_cpu_ptr(pa->pcp, cpu)->count);
+		n += READ_ONCE(pcp->count);
+		st->alloc += READ_ONCE(pcp->stats.alloc);
+		st->alloc_ks += READ_ONCE(pcp->stats.alloc_ks);
+		st->alloc_as += READ_ONCE(pcp->stats.alloc_as);
+		st->miss += READ_ONCE(pcp->stats.miss);
+		st->free += READ_ONCE(pcp->stats.free);
 	}
 	return n;
 }
@@ -900,6 +938,7 @@ static unsigned int pisa_scan_bitmap(struct pisa_meta *meta, bool dirty,
 	}
 	*countp -= used;
 	pa->blocks_in_use += used;
+	pisa_stat_add(pa->stats.block_alloc, used);
 	return got;
 }
 
@@ -948,7 +987,8 @@ static struct pisa_meta *pisa_pick_meta(struct pisa_alloc *pa, bool zero)
 
 /* Extract up to @want blocks from @meta under @pa->lock. */
 static unsigned int take_blocks(struct pisa_meta *meta, unsigned int want,
-				struct page **out, bool zero, bool frozen)
+				struct page **out, bool can_block, bool zero,
+				bool frozen)
 {
 	unsigned int avail_before = pisa_meta_avail(meta), got = 0, used;
 	struct pisa_alloc *pa = meta->pa;
@@ -963,12 +1003,23 @@ static unsigned int take_blocks(struct pisa_meta *meta, unsigned int want,
 		dirty = pisa_scan_bitmap(meta, true, want - got, out + got, false);
 		for (unsigned int i = got; i < got + dirty; i++)
 			set_page_private(out[i], 1);
+		if (can_block) {
+			pisa_stat_add(pa->stats.alloc_kc, got);
+			pisa_stat_add(pa->stats.alloc_ks, dirty);
+		} else {
+			pisa_stat_add(pa->stats.alloc_ac, got);
+			pisa_stat_add(pa->stats.alloc_as, dirty);
+		}
 		got += dirty;
 		pa->scrub_demand = min(pa->scrub_demand + dirty, PISA_SCRUB_DEMAND_MAX);
 	} else {
 		/* First choice are dirty blocks, followed by clean */
 		got += pisa_scan_bitmap(meta, true, want, out, !frozen);
 		got += pisa_scan_bitmap(meta, false, want - got, out + got, !frozen);
+		if (can_block)
+			pisa_stat_add(pa->stats.alloc_kd, got);
+		else
+			pisa_stat_add(pa->stats.alloc_ad, got);
 	}
 
 	used = avail_before - pisa_meta_avail(meta);
@@ -980,14 +1031,35 @@ static unsigned int take_blocks(struct pisa_meta *meta, unsigned int want,
 	if (READ_ONCE(meta->drain))
 		WRITE_ONCE(meta->drain, false);
 	pisa_place_meta(meta);
+	if (page_to_nid(pisa_meta_to_page(meta)) != pa->nid)
+		pisa_stat_add(pa->stats.numa_mismatch, used);
 
 	return got;
+}
+
+/* Count a failed pisa_alloc_split_page(); @none if the caller got no block at all. */
+static void pisa_alloc_count_failure(struct pisa_alloc *pa, long err, bool none)
+{
+	if (err == -EAGAIN) {
+		pisa_stat_atomic_inc(pa->stats.fail_backoff);
+	} else if (err == -ENOSPC) {
+		pisa_stat_atomic_inc(pa->stats.fail_budget);
+	} else if (err == -ENOMEM) {
+		pisa_stat_atomic_inc(pa->stats.fail_nomem);
+		pr_warn_once("pisa: order-%u allocation failed for allocator %p; further failures are counted in debugfs only\n",
+			     PISA_ORDER, pa);
+	} else if (err == -EBUSY) {
+		pisa_stat_atomic_inc(pa->stats.fail_split);
+	}
+	if (none)
+		pisa_stat_atomic_inc(pa->stats.block_alloc_fail);
 }
 
 /* Allocate @nr_pages blocks from @pa. */
 static unsigned long __pisa_alloc_bulk(struct pisa_alloc *pa, gfp_t gfp, unsigned long nr_pages,
 				       struct page **pages, bool zero, bool frozen)
 {
+	bool can_block = gfpflags_allow_blocking(gfp);
 	bool should_scrub = false;
 	unsigned long n, flags;
 	struct pisa_meta *meta;
@@ -995,7 +1067,8 @@ static unsigned long __pisa_alloc_bulk(struct pisa_alloc *pa, gfp_t gfp, unsigne
 
 	/* Held across bitmap scans; dropped around slow-path pisa_alloc_split_page(). */
 	spin_lock_irqsave(&pa->lock, flags);
-	for (n = 0; n < nr_pages; n += take_blocks(meta, want, &pages[n], zero, frozen)) {
+	for (n = 0; n < nr_pages;
+	     n += take_blocks(meta, want, &pages[n], can_block, zero, frozen)) {
 		want = min_t(unsigned long, nr_pages - n, PISA_BLOCKS(pa->order));
 		meta = pisa_pick_meta(pa, zero);
 		if (meta)
@@ -1006,15 +1079,17 @@ static unsigned long __pisa_alloc_bulk(struct pisa_alloc *pa, gfp_t gfp, unsigne
 		spin_unlock_irqrestore(&pa->lock, flags);
 		/* With @zero, fresh dirty blocks are zeroed below. */
 		meta = pisa_alloc_split_page(pa->order, gfp, pa->nid);
-		if (IS_ERR(meta))
+		if (IS_ERR(meta)) {
+			pisa_alloc_count_failure(pa, PTR_ERR(meta), !n);
 			goto out;
+		}
 		spin_lock_irqsave(&pa->lock, flags);
 		meta->pa = pa;
 		meta->prot = pa->prot;
 		WRITE_ONCE(meta->alloc_jiffies, jiffies);
 		/* Set PISA_ACTIVE after @meta is fully set up. */
 		pisa_meta_set_flags(meta, PISA_ACTIVE);
-		pa->stats.page_alloc++;
+		pisa_stat_inc(pa->stats.page_alloc);
 	}
 	/* Queue the scrubber when the inline zeroing crosses the trigger. */
 	should_scrub |= pa->scrub_demand >= PISA_SCRUB_TRIGGER;
@@ -1042,9 +1117,11 @@ static unsigned long pisa_pcp_alloc(struct pisa_alloc *pa, gfp_t gfp, unsigned l
 				    struct page **page_array, bool frozen)
 {
 	unsigned int pcp_batch = pisa_pcp_batch_order(pa);
-	unsigned long got, j = 0;
+	bool zero = want_init_on_alloc(gfp);
+	unsigned long got, local, j = 0;
 
 	got = pisa_pcp_pop(pa, nr_pages, page_array);
+	local = got;
 	if (got < nr_pages) {
 		if (nr_pages - got >= pcp_batch) {
 			got += __pisa_alloc_bulk(pa, gfp, nr_pages - got,
@@ -1058,7 +1135,7 @@ static unsigned long pisa_pcp_alloc(struct pisa_alloc *pa, gfp_t gfp, unsigned l
 				page_array[got++] = batch[i];
 			if (i < n) {
 				if (pa->nid == numa_mem_id())
-					pisa_pcp_push(pa, n - i, batch + i);
+					pisa_pcp_push(pa, n - i, batch + i, false);
 				else
 					pisa_free_bulk(pa, n - i, batch + i);
 			}
@@ -1070,10 +1147,13 @@ static unsigned long pisa_pcp_alloc(struct pisa_alloc *pa, gfp_t gfp, unsigned l
 
 		page_array[i] = NULL;
 		/* Poisoned while cached: leak it, as pisa_scan_bitmap() does. */
-		if (is_pisa_block_poisoned(pa, block))
+		if (is_pisa_block_poisoned(pa, block)) {
+			if (i < local)
+				local--;
 			continue;
+		}
 		pisa_block_prep(block);
-		if (want_init_on_alloc(gfp)) {
+		if (zero) {
 			memset(page_address(block), 0, PAGE_SIZE << pa->order);
 			if (frozen) /* Order zeroing before caller publishes the page. */
 				smp_wmb();
@@ -1084,8 +1164,16 @@ static unsigned long pisa_pcp_alloc(struct pisa_alloc *pa, gfp_t gfp, unsigned l
 	}
 	/* Replace blocks dropped as poisoned, so that callers do not see a short allocation. */
 	if (unlikely(j < got))
-		j += __pisa_alloc_bulk(pa, gfp, nr_pages - j, page_array + j,
-				       want_init_on_alloc(gfp), frozen);
+		j += __pisa_alloc_bulk(pa, gfp, nr_pages - j, page_array + j, zero, frozen);
+	this_cpu_add(pa->pcp->stats.alloc, j);
+	if (zero) {
+		if (gfpflags_allow_blocking(gfp))
+			this_cpu_add(pa->pcp->stats.alloc_ks, j);
+		else
+			this_cpu_add(pa->pcp->stats.alloc_as, j);
+	}
+	if (j > local)
+		this_cpu_inc(pa->pcp->stats.miss);
 	return j;
 }
 
@@ -1108,9 +1196,13 @@ unsigned long pisa_alloc_bulk(struct pisa_alloc *pa, gfp_t gfp,
 	/* Skip any already populated prefix, as alloc_pages_bulk_node() does. */
 	while (i < nr_pages && page_array[i])
 		i++;
-	if (unlikely(!pa || i == nr_pages ||
-		     (gfp & (__GFP_DMA | __GFP_DMA32 | __GFP_THISNODE | __GFP_ACCOUNT))))
+	if (unlikely(!pa || i == nr_pages))
 		return i;
+
+	if (unlikely(gfp & (__GFP_DMA | __GFP_DMA32 | __GFP_THISNODE | __GFP_ACCOUNT))) {
+		pisa_stat_atomic_inc(pa->stats.fail_gfp);
+		return i;
+	}
 	gfp = current_gfp_context(gfp);
 
 	while (i < nr_pages) {
@@ -1211,6 +1303,11 @@ static struct page *pisa_take_contig(struct pisa_meta *meta, unsigned int nblock
 		page_ref_unfreeze(page + i, 1);
 	}
 	pa->blocks_in_use += nblocks;
+	pisa_stat_add(pa->stats.block_alloc, nblocks);
+	pisa_stat_add(pa->stats.alloc_kc, nblocks - dirty);
+	pisa_stat_add(pa->stats.alloc_ks, dirty);
+	if (page_to_nid(pisa_meta_to_page(meta)) != pa->nid)
+		pisa_stat_add(pa->stats.numa_mismatch, nblocks);
 	pa->scrub_demand = min(pa->scrub_demand + dirty, PISA_SCRUB_DEMAND_MAX);
 	*clean = !dirty;
 	pisa_place_meta(meta);
@@ -1298,6 +1395,7 @@ __pisa_alloc_map_coherent(struct device *dev, struct iommu_domain *domain,
 		spin_unlock_irqrestore(&pa->lock, flags);
 		meta = pisa_alloc_split_page(0, gfp, pa->nid);
 		if (IS_ERR(meta)) {
+			pisa_alloc_count_failure(pa, PTR_ERR(meta), true);
 			if (should_scrub)
 				pisa_schedule_scrub(pa->nid);
 			return NULL;
@@ -1307,7 +1405,7 @@ __pisa_alloc_map_coherent(struct device *dev, struct iommu_domain *domain,
 		meta->prot = pa->prot;
 		WRITE_ONCE(meta->alloc_jiffies, jiffies);
 		pisa_meta_set_flags(meta, PISA_ACTIVE);
-		pa->stats.page_alloc++;
+		pisa_stat_inc(pa->stats.page_alloc);
 		page = pisa_take_contig(meta, nblocks, align_mask, &clean);
 		if (unlikely(!page))
 			should_release = pisa_place_meta(meta);
@@ -1336,6 +1434,11 @@ __pisa_alloc_map_coherent(struct device *dev, struct iommu_domain *domain,
 		*dma_handle = phys_to_dma_unencrypted(dev, page_to_phys(page));
 	} else {
 		*dma_handle = phys_to_dma(dev, page_to_phys(page));
+	}
+	/* Pairs with cmpxchg_release() in pisa_enable_pcp(). */
+	if (smp_load_acquire(&pa->pcp)) {
+		this_cpu_add(pa->pcp->stats.alloc, nblocks);
+		this_cpu_inc(pa->pcp->stats.miss);
 	}
 	if (!clean)
 		memset(page_address(page), 0, size);
@@ -1390,9 +1493,10 @@ bool __pisa_free_page(struct page *page, unsigned int order)
 	if (smp_load_acquire(&pa->pcp) && pa->nid == numa_mem_id() &&
 	    page_to_nid(page) == numa_mem_id()) {
 		if (pisa_page_can_recycle(page)) {
-			pisa_pcp_push(pa, 1, &page);
+			pisa_pcp_push(pa, 1, &page, true);
 			return true;
 		}
+		this_cpu_inc(pa->pcp->stats.free);
 		/* A compaction target drains the caches once, when it is done. */
 		if (!(READ_ONCE(meta->on_list) & PISA_LIST_HOLD))
 			pisa_pcp_drain_cpu(pa, raw_smp_processor_id());
@@ -1417,7 +1521,7 @@ static unsigned long pisa_shrink_count(struct shrinker *shrink, struct shrink_co
 	guard(read_lock)(&pisa_allocs_lock);
 	list_for_each_entry(pa, &pisa_allocs, node) {
 		nr += (unsigned long)READ_ONCE(pa->num_idle_pages) << PISA_ORDER;
-		nr += pisa_pcp_count(pa) << pa->order;
+		nr += pisa_pcp_stats(pa, NULL) << pa->order;
 	}
 
 	return nr;
@@ -1447,11 +1551,14 @@ unsigned long pisa_shrink_list(spinlock_t *lock, struct list_head *list,
 VISIBLE_IF_KUNIT unsigned long pisa_shrink_scan(struct shrinker *shrink, struct shrink_control *sc)
 {
 	struct pisa_meta *meta, *tmp;
+	unsigned long freed, res_freed;
 	struct pisa_alloc *pa;
-	unsigned long freed;
 	LIST_HEAD(release_list);
 
 	freed = pisa_reservoir_shrink(&release_list, sc->nr_to_scan);
+	res_freed = freed;
+	pisa_stat_atomic_inc(pisa_reclaim_stats.shrink_scan);
+	pisa_stat_atomic_add(pisa_reclaim_stats.pte_pages_res, res_freed);
 
 	if (freed < sc->nr_to_scan) {
 		read_lock(&pisa_allocs_lock);
@@ -1466,6 +1573,7 @@ VISIBLE_IF_KUNIT unsigned long pisa_shrink_scan(struct shrinker *shrink, struct 
 				break;
 		}
 		read_unlock(&pisa_allocs_lock);
+		pisa_stat_atomic_add(pisa_reclaim_stats.pte_pages_idle, freed - res_freed);
 	}
 
 	/* Retiring must not run under @pa->lock. */
@@ -1479,6 +1587,114 @@ VISIBLE_IF_KUNIT unsigned long pisa_shrink_scan(struct shrinker *shrink, struct 
 
 	return freed ?: SHRINK_STOP;
 }
+
+/* See pisa_seq_kv(). */
+void __pisa_seq_kv(struct seq_file *s, const char *title, const struct pisa_kv *st, unsigned int n)
+{
+	seq_printf(s, "  %-12s", title);
+	for (; n; n--, st++)
+		seq_printf(s, " %-10s%11lld", st->name, st->val);
+	seq_putc(s, '\n');
+}
+
+/* Output global and active per-allocator statistics in /sys/kernel/debug/pisa/allocs. */
+static int pisa_allocs_show(struct seq_file *s, void *unused)
+{
+	struct pisa_reclaim_stats *rs = &pisa_reclaim_stats;
+	char no_pages[16], *pages = no_pages + 3;
+	struct pisa_alloc *pa;
+
+	snprintf(no_pages, sizeof(no_pages), "no_pages_%luM", PISA_SIZE >> 20);
+
+	seq_puts(s, "global (allocators with no activity are omitted)\n");
+	pisa_seq_kv(s, pages, { "in_use", atomic_long_read(&pisa_nr_pages) },
+		    { "max", pisa_max_pages },
+		    { "slots", pisa_nr_slots });
+	pisa_domains_show(s);
+	pisa_seq_kv(s, "reservoir", { pages, pisa_reservoir_count() },
+		    { "max_node", pisa_reservoir_max });
+	pisa_seq_kv(s, "shrinker",
+		    { "scan", pisa_stat_atomic_read(rs->shrink_scan) },
+		    { "from_res", pisa_stat_atomic_read(rs->pte_pages_res) },
+		    { "from_idle", pisa_stat_atomic_read(rs->pte_pages_idle) });
+	pisa_seq_kv(s, "reclaim",
+		    { "runs", pisa_stat_read(rs->reclaim_run) },
+		    { pages, pisa_stat_read(rs->reclaim_pages) },
+		    { "quarantined", pisa_stat_atomic_read(rs->quarantined) });
+	pisa_reservoir_show(s);
+	pisa_user_show(s);
+
+	guard(read_lock)(&pisa_allocs_lock);
+	list_for_each_entry(pa, &pisa_allocs, node) {
+		u64 pages_in_use, blocks_in_use, used_pct = 0, cached;
+		struct pisa_alloc_stats st = data_race(pa->stats); /* debugfs snapshot */
+		struct pisa_pcp_stats pcp;
+
+		cached = pisa_pcp_stats(pa, &pcp);
+		/* Omit allocators that have never allocated or failed an allocation. */
+		if (!st.page_alloc && !st.block_alloc &&
+		    !pisa_stat_atomic_read(st.block_alloc_fail) &&
+		    !pisa_stat_atomic_read(st.fail_gfp))
+			continue;
+
+		u64 page_free = atomic64_read(&st.page_free);
+
+		pages_in_use = st.page_alloc > page_free ?
+			       st.page_alloc - page_free : 0;
+		blocks_in_use = st.block_alloc > st.block_free + cached ?
+				st.block_alloc - st.block_free - cached : 0;
+		if (pages_in_use)
+			used_pct = div64_u64((blocks_in_use << pa->order) * 100,
+					     pages_in_use << PISA_ORDER);
+
+		seq_printf(s, "alloc %s order %u nid %d%s\n", pa->name, pa->order,
+			   pa->nid, pa->prot == IOMMU_READ ? " tx-only" :
+			   pa->prot == IOMMU_WRITE ? " rx-only" : "");
+		pisa_seq_kv(s, pages, { "got", st.page_alloc },
+			    { "put", page_free }, { "in_use", pages_in_use },
+			    { "idle", READ_ONCE(pa->num_idle_pages) },
+			    { "idle_max", READ_ONCE(pa->max_idle_pages) });
+		pisa_seq_kv(s, no_pages,
+			    { "backoff", pisa_stat_atomic_read(st.fail_backoff) },
+			    { "budget", pisa_stat_atomic_read(st.fail_budget) },
+			    { "nomem", pisa_stat_atomic_read(st.fail_nomem) },
+			    { "split", pisa_stat_atomic_read(st.fail_split) });
+		pisa_seq_kv(s, "blocks", { "alloc", st.block_alloc },
+			    { "free", st.block_free }, { "in_use", blocks_in_use },
+			    { "used_pct", used_pct }, { "scrub", st.block_scrub });
+		pisa_seq_kv(s, "blocks",
+			    { "failed", pisa_stat_atomic_read(st.block_alloc_fail) },
+			    { "gfp", pisa_stat_atomic_read(st.fail_gfp) },
+			    { "numa_miss", st.numa_mismatch });
+		pisa_seq_kv(s, "allocations",
+			    { "KD", st.alloc_kd }, { "KC", st.alloc_kc }, { "KS", st.alloc_ks },
+			    { "AD", st.alloc_ad }, { "AC", st.alloc_ac }, { "AS", st.alloc_as });
+		if (pa->pcp) {
+			int cpu;
+
+			pisa_seq_kv(s, "pcpu", { "alloc", pcp.alloc },
+				    { "miss", pcp.miss },
+				    { "free", pcp.free }, { "cached", cached },
+				    { "KS", pcp.alloc_ks }, { "AS", pcp.alloc_as });
+			for_each_possible_cpu(cpu) {
+				const struct pisa_pcp *pcp = per_cpu_ptr(pa->pcp, cpu);
+				struct pisa_pcp_stats stats = data_race(pcp->stats); /* debugfs snapshot */
+				unsigned int c = READ_ONCE(pcp->count);
+				char title[16];
+
+				if (!stats.alloc && !stats.free && !c)
+					continue;
+				snprintf(title, sizeof(title), "pcpu_%u", cpu);
+				pisa_seq_kv(s, title, { "alloc", stats.alloc },
+					    { "miss", stats.miss },
+					    { "free", stats.free }, { "cached", c });
+			}
+		}
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(pisa_allocs);
 
 /* Return the blocks a dead CPU cached, which nothing else would. */
 static int pisa_cpu_dead(unsigned int cpu)
@@ -1521,6 +1737,10 @@ static int __init pisa_init(void)
 	if (cpuhp_setup_state_nocalls(CPUHP_BP_PREPARE_DYN, "iommu/pisa:dead", NULL,
 				      pisa_cpu_dead) < 0)
 		pr_warn("pisa: no CPU hotplug callback, offline CPUs keep cached blocks\n");
+
+	/* Built-in and never unloaded; debugfs stubs are no-ops when disabled. */
+	debugfs_create_file("allocs", 0444, debugfs_create_dir("pisa", NULL),
+			    NULL, &pisa_allocs_fops);
 
 	shrink = shrinker_alloc(0, "pisa");
 	if (!shrink) {

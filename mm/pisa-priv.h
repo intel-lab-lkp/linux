@@ -91,10 +91,38 @@ static inline unsigned int pisa_meta_avail(const struct pisa_meta *meta)
 	return meta->nr_clean + meta->nr_dirty;
 }
 
+#define pisa_stat_add(var, val)		((var) += (val))
+#define pisa_stat_inc(var)		pisa_stat_add(var, 1)
+#define pisa_stat_dec(var)		pisa_stat_add(var, -1)
+#define pisa_stat_read(var)		READ_ONCE(var)
+
+#define pisa_stat_atomic_add(var, val)	atomic64_add(val, &(var))
+#define pisa_stat_atomic_inc(var)	atomic64_inc(&(var))
+#define pisa_stat_atomic_read(var)	atomic64_read(&(var))
+
 /* Per-allocator statistics, see pisa_allocs_show(). */
 struct pisa_alloc_stats {
-	u64		page_alloc;
-	atomic64_t	page_free;
+	/* Updated under @pa->lock. */
+	u64		page_alloc;	/* PISA pages allocated */
+	u64		block_alloc;	/* block allocations satisfied */
+	u64		block_free;	/* block frees recycled */
+	u64		block_scrub;	/* dirty blocks zeroed by scrubber */
+	u64		numa_mismatch;	/* blocks from non-target NUMA node */
+	u64		alloc_kd;	/* sleepable non-zeroing */
+	u64		alloc_kc;	/* sleepable zeroing from clean_bitmap */
+	u64		alloc_ks;	/* sleepable zeroing inline */
+	u64		alloc_ad;	/* atomic non-zeroing */
+	u64		alloc_ac;	/* atomic zeroing from clean_bitmap */
+	u64		alloc_as;	/* atomic zeroing inline */
+
+	/* Updated without @pa->lock (e.g. pisa_alloc_split_page()). */
+	atomic64_t	page_free;		/* PISA pages released to buddy */
+	atomic64_t	fail_backoff;		/* skipped due to atomic backoff */
+	atomic64_t	fail_budget;		/* refused by pisa_max_pages */
+	atomic64_t	fail_nomem;		/* buddy allocation failed */
+	atomic64_t	fail_split;		/* split_page_compound() failed */
+	atomic64_t	block_alloc_fail;	/* failed on empty allocator */
+	atomic64_t	fail_gfp;		/* declined unsupported GFP */
 };
 
 /* Allocator managing blocks of a fixed order, carved from PISA pages. */
@@ -144,7 +172,29 @@ struct pisa_node {
 	struct list_head	pages;		/* reservoir */
 	unsigned long		flags;		/* PISA_NODE_* requests */
 	struct work_struct	work;		/* refill/trim/scrub, on this node */
+	struct {
+		u64		hit;		/* requests for this node it served */
+		u64		refill;		/* PISA pages added by the refill */
+		u64		refill_err;	/* refill allocations that failed */
+		u64		trim;		/* PISA pages released by the trim */
+		atomic64_t	miss;		/* requests that found it empty */
+	} stats;
 } ____cacheline_aligned_in_smp;
+
+/* Global reclaim and shrinker statistics, see pisa_allocs_show(). */
+struct pisa_reclaim_stats {
+	/* Updated by singleton pisa_reclaim_work. */
+	u64		reclaim_run;	/* pisa_reclaim_work_fn() runs */
+	u64		reclaim_pages;	/* PISA pages it released */
+
+	/* Updated locklessly. */
+	atomic64_t	shrink_scan;	/* pisa_shrink_scan() calls */
+	atomic64_t	pte_pages_res;	/* PTE pages taken from the reservoirs */
+	atomic64_t	pte_pages_idle;	/* PTE pages taken from idle allocators */
+	atomic64_t	quarantined;	/* PISA pages quarantined */
+};
+
+extern struct pisa_reclaim_stats pisa_reclaim_stats;
 
 /* Per-NUMA-node PISA state (ring/TX/user allocators, reservoir). */
 extern struct pisa_node pisa_nodes[MAX_NUMNODES];
@@ -260,6 +310,9 @@ void pisa_schedule_scrub_all(void);
 struct pisa_meta *pisa_reservoir_pop(int nid, gfp_t gfp, bool decrypt, bool *clean);
 unsigned long pisa_reservoir_count(void);
 unsigned long pisa_reservoir_shrink(struct list_head *release_list, unsigned long nr_to_scan);
+
+void pisa_reservoir_show(struct seq_file *s);
+void pisa_user_show(struct seq_file *s);
 void pisa_user_boot_enable(void);
 
 #endif /* CONFIG_PISA */

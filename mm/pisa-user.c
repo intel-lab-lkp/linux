@@ -19,6 +19,7 @@
 #include <linux/pagewalk.h>
 #include <linux/folio_batch.h>
 #include <linux/sched/clock.h>
+#include <linux/seq_file.h>
 #include <linux/swap.h>
 #include <linux/uio.h>
 
@@ -48,6 +49,26 @@ static const struct kernel_param_ops pisa_scrub_migrate_ops = {
 	.get = param_get_uint,
 };
 module_param_cb(scrub_migrate, &pisa_scrub_migrate_ops, &pisa_scrub_migrate, 0644);
+
+/* Statistics, see pisa_user_show(). */
+struct pisa_user_stats {
+	atomic64_t	in;		/* pages migrated into PISA blocks */
+	atomic64_t	in_fail;	/* ... isolated but not migrated */
+	atomic64_t	out;		/* pages migrated back to ordinary pages */
+	atomic64_t	out_fail;	/* ... isolated but not migrated */
+	atomic64_t	no_budget;	/* pages not moved in: cap reached */
+	atomic64_t	busy;		/* pages skipped: referenced elsewhere */
+	atomic64_t	large;		/* pages skipped: large anon folio not split */
+	atomic64_t	copy;		/* TCP chunks copied: page not in PISA */
+};
+
+static struct pisa_user_stats pisa_user_stats;
+
+/* Called by zerocopy_fill_skb_from_iter() when it asks TCP to copy. */
+void pisa_stats_inc_user_copy(void)
+{
+	pisa_stat_atomic_inc(pisa_user_stats.copy);
+}
 
 /* Create per-node user allocators and enable pisa_user_key (serialized by param_lock/init). */
 static int pisa_user_init(void)
@@ -269,7 +290,8 @@ static unsigned int pisa_user_migrate_dir(struct list_head *list, bool to_pisa,
 		.same_alloc = same_alloc,
 	};
 	enum migrate_mode mode = MIGRATE_SYNC;
-	unsigned int done = 0;
+	unsigned int nr = 0, done = 0;
+	struct folio *folio;
 
 	if (list_empty(list))
 		return 0;
@@ -278,10 +300,19 @@ static unsigned int pisa_user_migrate_dir(struct list_head *list, bool to_pisa,
 		if (!gfpflags_allow_blocking(gfp))
 			mode = MIGRATE_ASYNC;
 	}
+	list_for_each_entry(folio, list, lru)
+		nr += folio_nr_pages(folio);
 	if (migrate_pages(list, to_pisa ? pisa_user_new_folio : pisa_user_old_folio,
 			  to_pisa ? pisa_user_put_folio : NULL, (unsigned long)&mtc,
 			  mode, MR_SYSCALL, &done))
 		putback_movable_pages(list);
+	if (to_pisa) {
+		pisa_stat_atomic_add(pisa_user_stats.in, done);
+		pisa_stat_atomic_add(pisa_user_stats.in_fail, nr - done);
+	} else {
+		pisa_stat_atomic_add(pisa_user_stats.out, done);
+		pisa_stat_atomic_add(pisa_user_stats.out_fail, nr - done);
+	}
 	return done;
 }
 
@@ -313,7 +344,7 @@ static unsigned int pisa_user_split_isolated(struct folio *folio, struct list_he
 					     struct page **pages, unsigned int nr, bool split)
 {
 	const struct page *lo = NULL, *hi = NULL;
-	unsigned int kept = 0;
+	unsigned int kept = 0, skipped = 0;
 	struct folio *f, *next;
 	LIST_HEAD(pieces);
 
@@ -325,9 +356,14 @@ static unsigned int pisa_user_split_isolated(struct folio *folio, struct list_he
 			lo = pages[i];
 		if (!hi || pages[i] > hi)
 			hi = pages[i];
+		skipped++;
 	}
 	list_move(&folio->lru, &pieces);
-	if (split && pisa_user_split(folio, &pieces, false)) {
+	if (!split) {
+		pisa_stat_atomic_add(pisa_user_stats.no_budget, skipped);
+	} else if (!pisa_user_split(folio, &pieces, false)) {
+		pisa_stat_atomic_add(pisa_user_stats.large, skipped);
+	} else {
 		list_for_each_entry_safe(f, next, &pieces, lru) {
 			if (!folio_test_large(f) && &f->page >= lo && &f->page <= hi) {
 				list_move_tail(&f->lru, out);
@@ -380,6 +416,7 @@ bool pisa_upgrade_user_pages(struct iov_iter *iter, struct page **pages,
 	if (!want)
 		return false;
 	if (need_budget && pisa_user_budget() <= 0) {
+		pisa_stat_atomic_add(pisa_user_stats.no_budget, need_budget);
 		if (want == need_budget)
 			return false;
 		no_budget = true;
@@ -402,8 +439,10 @@ bool pisa_upgrade_user_pages(struct iov_iter *iter, struct page **pages,
 			continue;
 		for (unsigned int j = 0; j < nr; j++)
 			refs += page_folio(pages[j]) == folio;
-		if (pisa_user_batch_busy(folio, refs, pinned))
+		if (pisa_user_batch_busy(folio, refs, pinned)) {
+			pisa_stat_atomic_inc(pisa_user_stats.busy);
 			continue;
+		}
 		if (isolate_folio_to_list(folio, &list))
 			list_move_tail(&folio->lru, &list);
 	}
@@ -789,6 +828,9 @@ static int pisa_madvise_pmd_entry(pmd_t *pmd, unsigned long addr, unsigned long 
 				/* Look at @addr again: it now maps an order-0 folio. */
 				if (split)
 					continue;
+				pisa_stat_atomic_add(pisa_user_stats.large, nr);
+			} else if (busy) {
+				pisa_stat_atomic_add(pisa_user_stats.busy, nr);
 			}
 		}
 		if (w->n >= PISA_USER_BATCH) {
@@ -832,4 +874,25 @@ int pisa_madvise(struct vm_area_struct *vma, unsigned long start, unsigned long 
 	ret = walk_page_range_vma(vma, start, end, &pisa_madvise_walk_ops, &w);
 	pisa_user_migrate_dir(&w.list, to_pisa, DMA_TO_DEVICE, false, PISA_MADVISE_GFP);
 	return ret < 0 ? ret : 0;
+}
+
+/* Print user page state and migration statistics to debugfs seq_file @s. */
+void pisa_user_show(struct seq_file *s)
+{
+	char pages[16];
+
+	snprintf(pages, sizeof(pages), "pages_%luK", PAGE_SIZE >> 10);
+	seq_puts(s, "user\n");
+	pisa_seq_kv(s, pages, { "in_use", pisa_user_in_use(true) },
+		    { "max", pisa_user_max_pages << PISA_ORDER });
+	pisa_seq_kv(s, "migrate",
+		    { "in", pisa_stat_atomic_read(pisa_user_stats.in) },
+		    { "in_fail", pisa_stat_atomic_read(pisa_user_stats.in_fail) },
+		    { "out", pisa_stat_atomic_read(pisa_user_stats.out) },
+		    { "out_fail", pisa_stat_atomic_read(pisa_user_stats.out_fail) });
+	pisa_seq_kv(s, "skipped",
+		    { "no_budget", pisa_stat_atomic_read(pisa_user_stats.no_budget) },
+		    { "busy", pisa_stat_atomic_read(pisa_user_stats.busy) },
+		    { "large", pisa_stat_atomic_read(pisa_user_stats.large) },
+		    { "copy", pisa_stat_atomic_read(pisa_user_stats.copy) });
 }
