@@ -574,6 +574,20 @@ static unsigned int pisa_pcp_pop(struct pisa_alloc *pa, unsigned int nr, struct 
 	return got;
 }
 
+/* Free blocks in the per-CPU caches of @pa, which @pa->blocks_in_use counts as in use. */
+unsigned long pisa_pcp_cached(struct pisa_alloc *pa)
+{
+	unsigned long n = 0;
+	int cpu;
+
+	/* Pairs with smp_store_release() in pisa_enable_pcp(). */
+	if (!smp_load_acquire(&pa->pcp))
+		return 0;
+	for_each_possible_cpu(cpu)
+		n += READ_ONCE(per_cpu_ptr(pa->pcp, cpu)->count);
+	return n;
+}
+
 /* Return the blocks @cpu caches for @pa. */
 static void pisa_pcp_drain_cpu(struct pisa_alloc *pa, int cpu)
 {
@@ -1316,7 +1330,9 @@ bool __pisa_free_page(struct page *page, unsigned int order)
 			pisa_pcp_push(pa, 1, &page);
 			return true;
 		}
-		pisa_pcp_drain_cpu(pa, raw_smp_processor_id());
+		/* A compaction target drains the caches once, when it is done. */
+		if (!(READ_ONCE(meta->on_list) & PISA_LIST_HOLD))
+			pisa_pcp_drain_cpu(pa, raw_smp_processor_id());
 	}
 
 	spin_lock_irqsave(&pa->lock, flags);

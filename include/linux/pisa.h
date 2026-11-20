@@ -93,7 +93,8 @@ void *__pisa_alloc_map_coherent_dev(struct device *dev, size_t size,
 bool __pisa_has_free_blocks_rx(unsigned int order, int nid);
 bool __pisa_page_can_recycle(const struct page *page);
 bool pisa_upgrade_user_pages(struct iov_iter *iter, struct page **pages,
-			     size_t size, size_t offset);
+			     size_t size, size_t offset,
+			     enum dma_data_direction dir, bool pinned);
 
 static inline bool pisa_enabled(void)
 {
@@ -241,7 +242,9 @@ static inline bool pisa_page_can_recycle(const struct page *page)
 
 static inline bool pisa_upgrade_user_pages(struct iov_iter *iter,
 					   struct page **pages, size_t size,
-					   size_t offset)
+					   size_t offset,
+					   enum dma_data_direction dir,
+					   bool pinned)
 {
 	return false;
 }

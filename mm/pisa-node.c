@@ -248,7 +248,7 @@ void pisa_schedule_scrub(int nid)
 {
 	struct pisa_node *node;
 
-	if (!READ_ONCE(pisa_scrub_max))
+	if (!READ_ONCE(pisa_scrub_max) && !READ_ONCE(pisa_scrub_migrate))
 		return;
 
 	node = &pisa_nodes[nid];
@@ -277,8 +277,12 @@ static void pisa_node_work_fn(struct work_struct *work)
 	if (pisa_enabled() && READ_ONCE(pisa_reservoir_max))
 		pisa_reservoir_refill_node(node, nid);
 
-	if (test_and_clear_bit(PISA_NODE_SCRUB, &node->flags) && pisa_scrub_node(nid))
-		pisa_schedule_scrub(nid);
+	if (test_and_clear_bit(PISA_NODE_SCRUB, &node->flags)) {
+		bool more = pisa_scrub_node(nid);
+
+		if (pisa_user_scrub_node(nid) || more)
+			pisa_schedule_scrub(nid);
+	}
 }
 
 /* Queue node @nid's work if its reservoir is below or above the target. */

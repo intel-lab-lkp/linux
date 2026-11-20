@@ -85,8 +85,8 @@ DEFINE_STATIC_KEY_FALSE(pisa_key);
 EXPORT_SYMBOL(pisa_key);
 
 static unsigned int pisa_compact __read_mostly;
-static unsigned int pisa_target_usage_percent __read_mostly;
-static unsigned int pisa_old_ms __read_mostly;
+unsigned int pisa_target_usage_percent __read_mostly;
+unsigned int pisa_old_ms __read_mostly;
 
 /* Enabled when pisa.compact > 0 or pisa.target_usage_percent > 0. */
 DEFINE_STATIC_KEY_FALSE(pisa_recycle_check_key);
@@ -189,6 +189,10 @@ bool pisa_place_meta(struct pisa_meta *meta)
 
 	lockdep_assert_held(&pa->lock);
 
+	/* A compaction target stays parked until pisa_user_scrub_alloc() is done. */
+	if (meta->on_list & PISA_LIST_HOLD)
+		return false;
+
 	if (avail == bpp) {
 		/* All blocks free: retire immediately if quarantined or over idle cap with idle_ms == 0. */
 		if (pa->num_idle_pages >= pa->max_idle_pages)
@@ -283,6 +287,10 @@ static bool pisa_meta_can_recycle(struct pisa_meta *meta)
 	if (unlikely(READ_ONCE(meta->flags) & PISA_QUARANTINED))
 		return false;
 
+	/* Blocks freed from a compaction target go back to it, not to a cache. */
+	if (READ_ONCE(meta->on_list) & PISA_LIST_HOLD)
+		return false;
+
 	if (!(READ_ONCE(meta->on_list) & PISA_LIST_SPARSE))
 		return true;
 
@@ -317,6 +325,9 @@ static bool pisa_meta_can_recycle(struct pisa_meta *meta)
 	}
 
 	WRITE_ONCE(meta->drain, true);
+	/* Let scrub migration move out what the callers still hold on @meta. */
+	if (READ_ONCE(pisa_scrub_migrate))
+		pisa_schedule_scrub(pa->nid);
 	return false;
 }
 
