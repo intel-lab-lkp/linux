@@ -221,11 +221,12 @@ static void test_invalid_shrunk_xstate_size(void)
 int main(void)
 {
 	ksft_print_header();
-	ksft_set_plan(2);
 
 	self_pid = getpid();
 
 	check_avx_support();
+
+	ksft_set_plan(2);
 
 	test_valid_shrunk_xstate_size();
 	test_invalid_shrunk_xstate_size();
