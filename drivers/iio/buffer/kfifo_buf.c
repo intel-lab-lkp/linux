@@ -35,6 +35,15 @@ static inline int __iio_allocate_kfifo(struct iio_kfifo *buf,
 	if (roundup_pow_of_two(length) > UINT_MAX / bytes_per_datum)
 		return -EINVAL;
 
+	/*
+	 * The kfifo memory is allocated with kmalloc(), so the size must also
+	 * fit into the largest allocation kmalloc() can serve.  Larger
+	 * requests need an order above MAX_PAGE_ORDER and are refused by the
+	 * page allocator with a warning.
+	 */
+	if (roundup_pow_of_two(length) > KMALLOC_MAX_SIZE / bytes_per_datum)
+		return -EINVAL;
+
 	return __kfifo_alloc((struct __kfifo *)&buf->kf, length,
 			     bytes_per_datum, GFP_KERNEL);
 }
