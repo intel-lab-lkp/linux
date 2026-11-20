@@ -95,6 +95,7 @@ bool __pisa_page_can_recycle(const struct page *page);
 bool pisa_upgrade_user_pages(struct iov_iter *iter, struct page **pages,
 			     size_t size, size_t offset,
 			     enum dma_data_direction dir, bool pinned);
+bool pisa_page_tx_ok(const struct page *page);
 
 static inline bool pisa_enabled(void)
 {
@@ -263,6 +264,8 @@ static inline bool pisa_upgrade_user_pages(struct iov_iter *iter,
 {
 	return false;
 }
+
+static inline bool pisa_page_tx_ok(const struct page *page) { return false; }
 
 #endif /* CONFIG_PISA */
 
