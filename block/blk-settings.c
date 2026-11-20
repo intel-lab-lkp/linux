@@ -643,6 +643,10 @@ static unsigned int queue_limit_discard_alignment(
 	alignment = lim->discard_alignment >> SECTOR_SHIFT;
 	granularity = lim->discard_granularity >> SECTOR_SHIFT;
 
+	/* sub-sector granularity: no meaningful alignment, avoid div by 0 */
+	if (!granularity)
+		return 0;
+
 	/* Offset of the partition start in 'granularity' sectors */
 	offset = sector_div(sector, granularity);
 
