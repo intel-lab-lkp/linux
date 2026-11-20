@@ -1140,6 +1140,9 @@ rcu_scale_init(void)
 		if (kthread_tp)
 			kthread_stime = kthread_tp->stime;
 	}
+
+	if (gp_exp && !cur_ops->exp_completed)
+		gp_exp = false;
 	nrealexp = nexp;
 	if (kfree_rcu_test)
 		return kfree_scale_init();
