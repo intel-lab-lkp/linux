@@ -320,6 +320,15 @@ config EDAC_MPC85XX
 	  Support for error detection and correction on the Freescale
 	  MPC8349, MPC8560, MPC8540, MPC8548, T4240
 
+config EDAC_MPC7448_L2
+	tristate "Freescale MPC7448 L2 cache"
+	depends on PPC_BOOK3S_32
+	help
+	  Support for error detection and correction on the L2 cache of
+	  the Freescale MPC7448 processor.  Correctable errors are found
+	  by polling the L2 error counter, and uncorrectable errors are
+	  reported by the machine check handler.
+
 config EDAC_LAYERSCAPE
 	tristate "Freescale Layerscape DDR"
 	depends on ARCH_LAYERSCAPE || SOC_LS1021A

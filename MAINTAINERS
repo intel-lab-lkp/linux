@@ -9754,6 +9754,7 @@ L:	linuxppc-dev@lists.ozlabs.org
 S:	Maintained
 F:	arch/powerpc/include/asm/mpc7448_l2.h
 F:	arch/powerpc/kernel/mpc7448_l2.c
+F:	drivers/edac/mpc7448_l2_edac.c
 
 EDAC-MPC85XX
 L:	linux-edac@vger.kernel.org
