@@ -71,8 +71,6 @@
 #define A5PSW_VLAN_RES_WR_PORTMASK	BIT(30)
 #define A5PSW_VLAN_RES_WR_TAGMASK	BIT(29)
 #define A5PSW_VLAN_RES_RD_TAGMASK	BIT(28)
-#define A5PSW_VLAN_RES_VLANID		GENMASK(16, 5)
-#define A5PSW_VLAN_RES_PORTMASK		GENMASK(4, 0)
 
 #define A5PSW_RXMATCH_CONFIG(base, port)	((base) + 4 * (port))
 #define A5PSW_RXMATCH_CONFIG_PATTERN(p)	BIT(p)
@@ -241,6 +239,8 @@ union lk_data {
  *   port to account for the HW issue.
  * @rxmatch_config_base: Offset of the RXMATCH_CONFIG register of port 0
  * @pattern_ctrl_base: Offset of the PATTERN_CTRL register of pattern 0
+ * @vlan_res_vlanid: VLANID field mask of the VLAN_RES registers
+ * @vlan_res_portmask: PORTMASK field mask of the VLAN_RES registers
  */
 struct a5psw_of_data {
 	unsigned int nports;
@@ -250,6 +250,8 @@ struct a5psw_of_data {
 	unsigned int management_port_fixed_frame_len;
 	u16 rxmatch_config_base;
 	u16 pattern_ctrl_base;
+	u32 vlan_res_vlanid;
+	u32 vlan_res_portmask;
 };
 
 /**
