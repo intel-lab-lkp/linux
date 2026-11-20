@@ -938,7 +938,7 @@ static void af_alg_data_wakeup(struct sock *sk)
 	struct af_alg_ctx *ctx = ask->private;
 	struct socket_wq *wq;
 
-	if (!ctx->used)
+	if (!ctx->init || (ctx->more && !ctx->used))
 		return;
 
 	rcu_read_lock();
