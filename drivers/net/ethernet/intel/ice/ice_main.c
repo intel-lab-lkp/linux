@@ -2815,12 +2815,16 @@ free_qmap:
 	}
 	mutex_unlock(&pf->avail_q_mutex);
 
+	/* Let in-progress ndo_xdp_xmit and ndo_xsk_wakeup calls finish before
+	 * the rings they may be using are freed. The VSI is down at this
+	 * point, so one grace period is enough for all rings.
+	 */
+	synchronize_net();
+
 	ice_for_each_xdp_txq(vsi, i)
 		if (vsi->xdp_rings[i]) {
-			if (vsi->xdp_rings[i]->desc) {
-				synchronize_rcu();
+			if (vsi->xdp_rings[i]->desc)
 				ice_free_tx_ring(vsi->xdp_rings[i]);
-			}
 			kfree_rcu(vsi->xdp_rings[i]->ring_stats, rcu);
 			vsi->xdp_rings[i]->ring_stats = NULL;
 			kfree_rcu(vsi->xdp_rings[i], rcu);
