@@ -143,13 +143,15 @@ static int activate_token(struct dell_wmi_smbios_buffer *buffer,
 static int query_buffer_size(__u64 *buffer_size)
 {
 	FILE *f;
+	int ret;
 
 	f = fopen(ioctl_devfs, "rb");
 	if (!f)
-		return -EINVAL;
-	fread(buffer_size, sizeof(__u64), 1, f);
+		return -errno;
+	ret = fread(buffer_size, sizeof(*buffer_size), 1, f) == 1 ? 0 : -EIO;
 	fclose(f);
-	return EXIT_SUCCESS;
+
+	return ret;
 }
 
 int main(void)
@@ -159,9 +161,9 @@ int main(void)
 	__u64 value = 0;
 
 	ret = query_buffer_size(&value);
-	if (ret == EXIT_FAILURE || !value) {
+	if (ret || !value) {
 		printf("Unable to read buffer size\n");
-		goto out;
+		return EXIT_FAILURE;
 	}
 	printf("Detected required buffer size %lld\n", value);
 
