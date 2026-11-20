@@ -17,6 +17,7 @@
 #include <linux/find.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/property.h>
 #include <linux/slab.h>
@@ -42,6 +43,8 @@
 #define AD_SD_REG_DATA		0x03
 
 #define AD_SD_REG_STATUS_RDY	0x80
+
+#define AD_SD_POLL_PERIOD_US	(20 * USEC_PER_MSEC)
 
 /**
  * ad_sd_set_comm() - Set communications register
@@ -347,6 +350,22 @@ static int ad_sigma_delta_clear_pending_event(struct ad_sigma_delta *sigma_delta
 	return ret;
 }
 
+static int ad_sd_poll_rdy(struct ad_sigma_delta *sigma_delta,
+			  unsigned int timeout_us)
+{
+	unsigned int status;
+	int ret, ret_read;
+
+	ret = read_poll_timeout(ad_sd_read_reg, ret_read,
+				ret_read || !(status & AD_SD_REG_STATUS_RDY),
+				AD_SD_POLL_PERIOD_US, timeout_us, false,
+				sigma_delta, AD_SD_REG_STATUS, 1, &status);
+	if (ret)
+		return ret;
+
+	return ret_read;
+}
+
 int ad_sd_calibrate(struct ad_sigma_delta *sigma_delta,
 	unsigned int mode, unsigned int channel)
 {
@@ -369,6 +388,11 @@ int ad_sd_calibrate(struct ad_sigma_delta *sigma_delta,
 	ret = ad_sigma_delta_set_mode(sigma_delta, mode);
 	if (ret < 0)
 		goto out;
+
+	if (!sigma_delta->irq_line) {
+		ret = ad_sd_poll_rdy(sigma_delta, 2 * USEC_PER_SEC);
+		goto out;
+	}
 
 	ad_sd_enable_irq(sigma_delta);
 	time_left = wait_for_completion_timeout(&sigma_delta->completion, 2 * HZ);
@@ -447,12 +471,16 @@ int ad_sigma_delta_single_conversion(struct iio_dev *indio_dev,
 
 	ad_sigma_delta_set_mode(sigma_delta, AD_SD_MODE_SINGLE);
 
-	ad_sd_enable_irq(sigma_delta);
-	ret = wait_for_completion_interruptible_timeout(
-			&sigma_delta->completion, HZ);
+	if (sigma_delta->irq_line) {
+		ad_sd_enable_irq(sigma_delta);
+		ret = wait_for_completion_interruptible_timeout(&sigma_delta->completion,
+								HZ);
 
-	if (ret == 0)
-		ret = -EIO;
+		if (ret == 0)
+			ret = -EIO;
+	} else {
+		ret = ad_sd_poll_rdy(sigma_delta, USEC_PER_SEC);
+	}
 	if (ret < 0)
 		goto out;
 
@@ -466,7 +494,8 @@ int ad_sigma_delta_single_conversion(struct iio_dev *indio_dev,
 		&raw_sample);
 
 out:
-	ad_sd_disable_irq(sigma_delta);
+	if (sigma_delta->irq_line)
+		ad_sd_disable_irq(sigma_delta);
 
 out_unlock:
 	sigma_delta->keep_cs_asserted = false;
@@ -816,11 +845,17 @@ static int devm_ad_sd_probe_trigger(struct device *dev, struct iio_dev *indio_de
  * devm_ad_sd_setup_buffer_and_trigger() - Device-managed buffer & trigger setup
  * @dev: Device object to which to bind the life-time of the resources attached
  * @indio_dev: The IIO device
+ *
+ * Nothing is set up for devices with registers but without R̅D̅Y̅ interrupt:
+ * they only support direct mode, with polled conversions.
  */
 int devm_ad_sd_setup_buffer_and_trigger(struct device *dev, struct iio_dev *indio_dev)
 {
 	struct ad_sigma_delta *sigma_delta = iio_device_get_drvdata(indio_dev);
 	int ret;
+
+	if (!sigma_delta->irq_line && sigma_delta->info->has_registers)
+		return 0;
 
 	sigma_delta->slots = devm_kcalloc(dev, sigma_delta->num_slots,
 					  sizeof(*sigma_delta->slots), GFP_KERNEL);
