@@ -49,6 +49,12 @@
 	};
 };
 
+&lpi2c2 {
+	pmic@25 {
+		nxp,i2c-lt-enable;
+	};
+};
+
 &mqs1 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_mqs1>;
