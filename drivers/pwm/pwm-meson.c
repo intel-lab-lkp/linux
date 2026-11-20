@@ -119,6 +119,8 @@ struct meson_pwm {
 	 * that is shared between the two PWMs.
 	 */
 	spinlock_t lock;
+	u32 saved_pwm[MESON_NUM_PWMS];
+	u32 saved_misc;
 };
 
 static inline struct meson_pwm *to_meson_pwm(struct pwm_chip *chip)
@@ -732,13 +734,54 @@ static int meson_pwm_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, err,
 				     "failed to register PWM chip\n");
 
+	platform_set_drvdata(pdev, chip);
+
 	return 0;
 }
+
+/*
+ * After a power loss the registers are reset, but the PWM core and the clock
+ * framework keep their state and skip unchanged writes.
+ */
+static int meson_pwm_suspend(struct device *dev)
+{
+	struct pwm_chip *chip = dev_get_drvdata(dev);
+	struct meson_pwm *meson = to_meson_pwm(chip);
+	unsigned int i;
+
+	for (i = 0; i < MESON_NUM_PWMS; i++)
+		meson->saved_pwm[i] = readl(meson->base +
+					    meson_pwm_per_channel_data[i].reg_offset);
+	meson->saved_misc = readl(meson->base + REG_MISC_AB);
+
+	return 0;
+}
+
+static int meson_pwm_resume(struct device *dev)
+{
+	struct pwm_chip *chip = dev_get_drvdata(dev);
+	struct meson_pwm *meson = to_meson_pwm(chip);
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&meson->lock, flags);
+	for (i = 0; i < MESON_NUM_PWMS; i++)
+		writel(meson->saved_pwm[i], meson->base +
+		       meson_pwm_per_channel_data[i].reg_offset);
+	writel(meson->saved_misc, meson->base + REG_MISC_AB);
+	spin_unlock_irqrestore(&meson->lock, flags);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(meson_pwm_pm_ops, meson_pwm_suspend,
+				meson_pwm_resume);
 
 static struct platform_driver meson_pwm_driver = {
 	.driver = {
 		.name = "meson-pwm",
 		.of_match_table = meson_pwm_matches,
+		.pm = pm_sleep_ptr(&meson_pwm_pm_ops),
 	},
 	.probe = meson_pwm_probe,
 };
