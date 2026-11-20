@@ -34,7 +34,7 @@ static inline u32 crc32_le_arch(u32 crc, const u8 *p, size_t len)
  */
 #define CRC32C_PCLMUL_BREAKEVEN	512
 
-asmlinkage u32 crc32c_x86_3way(u32 crc, const u8 *buffer, size_t len);
+u32 crc32c_x86_3way(u32 crc, const u8 *buffer, size_t len);
 
 static inline u32 crc32c_arch(u32 crc, const u8 *p, size_t len)
 {

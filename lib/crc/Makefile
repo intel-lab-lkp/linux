@@ -9,6 +9,10 @@ obj-$(CONFIG_CRC16) += crc16.o
 obj-$(CONFIG_CRC_CCITT) += crc-ccitt.o
 obj-$(CONFIG_CRC_ITU_T) += crc-itu-t.o
 
+ifdef CONFIG_X86
+x86-intrin-cflags := -isystem $(shell $(CC) -print-file-name=include)
+endif
+
 obj-$(CONFIG_CRC_T10DIF) += crc-t10dif.o
 crc-t10dif-y := crc-t10dif-main.o
 ifeq ($(CONFIG_CRC_T10DIF_ARCH),y)
@@ -32,6 +36,7 @@ crc32-$(CONFIG_S390) += s390/crc32le-vx.o s390/crc32be-vx.o
 crc32-$(CONFIG_SPARC) += sparc/crc32c_asm.o
 crc32-$(CONFIG_X86) += x86/crc32-pclmul.o
 crc32-$(CONFIG_X86_64) += x86/crc32c-3way.o
+CFLAGS_x86/crc32c-3way.o += $(x86-intrin-cflags)
 endif
 
 obj-$(CONFIG_CRC64) += crc64.o
