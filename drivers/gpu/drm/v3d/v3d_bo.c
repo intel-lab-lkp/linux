@@ -185,6 +185,13 @@ v3d_prime_import_sg_table(struct drm_device *dev,
 
 	ret = v3d_bo_create_finish(obj);
 	if (ret) {
+		/*
+		 * The sg_table still belongs to drm_gem_prime_import_dev(),
+		 * which unmaps it when we return an error. import_attach is
+		 * not set yet, so drm_gem_shmem_free() would otherwise unmap
+		 * and free it as if it were ours.
+		 */
+		to_v3d_bo(obj)->base.sgt = NULL;
 		drm_gem_shmem_free(&to_v3d_bo(obj)->base);
 		return ERR_PTR(ret);
 	}
