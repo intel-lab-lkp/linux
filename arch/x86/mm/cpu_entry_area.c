@@ -132,7 +132,7 @@ static void __init percpu_setup_debug_store(unsigned int cpu)
 
 #define cea_map_stack(name) do {					\
 	npages = sizeof(estacks->name## _stack) / PAGE_SIZE;		\
-	cea_map_percpu_pages(cea->estacks.name## _stack,		\
+	cea_map_percpu_pages(cea->estacks.stacks[name].stack,		\
 			estacks->name## _stack, npages, PAGE_KERNEL);	\
 	} while (0)
 
