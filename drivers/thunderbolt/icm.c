@@ -75,6 +75,8 @@ struct usb4_switch_nvm_auth {
  * @max_boot_acl: Maximum number of preboot ACL entries (%0 if not supported)
  * @rpm: Does the controller support runtime PM (RTD3)
  * @can_upgrade_nvm: Can the NVM firmware be upgrade on this controller
+ * @stopped: Set while the domain is being removed; late NVM_AUTH results
+ *	     are dropped instead of touching the request that is gone
  * @proto_version: Firmware protocol version
  * @last_nvm_auth: Last USB4 router NVM_AUTH result (or %NULL if not set)
  * @veto: Is RTD3 veto in effect
@@ -100,6 +102,8 @@ struct icm {
 	size_t max_boot_acl;
 	bool rpm;
 	bool can_upgrade_nvm;
+	/* set while the domain is being removed; late responses are dropped */
+	bool stopped;
 	u8 proto_version;
 	struct usb4_switch_nvm_auth *last_nvm_auth;
 	bool veto;
@@ -301,14 +305,21 @@ static int icm_request(struct tb *tb, const void *request, size_t request_size,
 		       int retries, unsigned int timeout_msec)
 {
 	struct icm *icm = tb_priv(tb);
+	int ret;
+
+	ret = tb_ctl_sync_enter(tb->ctl);
+	if (ret)
+		return ret;
 
 	do {
 		struct tb_cfg_request *req;
 		struct tb_cfg_result res;
 
 		req = tb_cfg_request_alloc();
-		if (!req)
+		if (!req) {
+			tb_ctl_sync_exit(tb->ctl);
 			return -ENOMEM;
+		}
 
 		req->match = icm_match;
 		req->copy = icm_copy;
@@ -326,12 +337,16 @@ static int icm_request(struct tb *tb, const void *request, size_t request_size,
 
 		tb_cfg_request_put(req);
 
-		if (res.err != -ETIMEDOUT)
-			return res.err == 1 ? -EIO : res.err;
+		if (res.err != -ETIMEDOUT) {
+			ret = res.err == 1 ? -EIO : res.err;
+			tb_ctl_sync_exit(tb->ctl);
+			return ret;
+		}
 
 		usleep_range(20, 50);
 	} while (retries--);
 
+	tb_ctl_sync_exit(tb->ctl);
 	return -ETIMEDOUT;
 }
 
@@ -2229,6 +2244,7 @@ static void icm_stop(struct tb *tb)
 	tb_switch_remove(tb->root_switch);
 	tb->root_switch = NULL;
 	nhi_mailbox_cmd(tb->nhi, NHI_MAILBOX_DRV_UNLOADS, 0);
+	icm->stopped = true;
 	kfree(icm->last_nvm_auth);
 	icm->last_nvm_auth = NULL;
 }
@@ -2249,10 +2265,25 @@ static void icm_usb4_switch_nvm_auth_complete(void *data)
 	       auth->reply.hdr.flags, auth->reply.status);
 
 	mutex_lock(&tb->lock);
+	/*
+	 * The domain may have been stopped while the response was on its way.
+	 * @last_nvm_auth was released by icm_stop() already, so release the
+	 * response here instead of leaking it.
+	 */
+	if (icm->stopped) {
+		mutex_unlock(&tb->lock);
+		kfree(auth);
+		return;
+	}
 	if (WARN_ON(icm->last_nvm_auth))
 		kfree(icm->last_nvm_auth);
 	icm->last_nvm_auth = auth;
 	mutex_unlock(&tb->lock);
+}
+
+static void icm_usb4_switch_nvm_auth_cancel(void *data)
+{
+	kfree(data);
 }
 
 static int icm_usb4_switch_nvm_authenticate(struct tb *tb, u64 route)
@@ -2280,6 +2311,7 @@ static int icm_usb4_switch_nvm_authenticate(struct tb *tb, u64 route)
 
 	req->match = icm_match;
 	req->copy = icm_copy;
+	req->cancel = icm_usb4_switch_nvm_auth_cancel;
 	req->request = &auth->request;
 	req->request_size = sizeof(auth->request);
 	req->request_type = TB_CFG_PKG_ICM_CMD;

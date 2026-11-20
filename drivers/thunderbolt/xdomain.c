@@ -150,6 +150,12 @@ static int __tb_xdomain_response(struct tb_ctl *ctl, const void *response,
 	req->request = response;
 	req->request_size = size;
 	req->request_type = type;
+	/*
+	 * The reference taken here belongs to the callback once the request is
+	 * submitted.  A teardown that cancels the request never runs the
+	 * callback, so the same function has to release it.
+	 */
+	req->cancel = response_ready;
 
 	ret = tb_cfg_request(ctl, req, response_ready, req);
 	if (ret)

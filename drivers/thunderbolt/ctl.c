@@ -31,6 +31,9 @@
  * @request_queue_lock: Lock protecting @request_queue
  * @request_queue: List of outstanding requests
  * @running: Is the control channel running at the moment
+ * @submitting: Requests between the queue and the TX ring
+ * @sync_users: Synchronous users inside tb_cfg_request_sync()
+ * @idle_wait: Woken when the last submitter or synchronous user leaves
  * @timeout_msec: Default timeout for non-raw control messages
  * @callback: Callback called when hotplug message is received
  * @callback_data: Data passed to @callback
@@ -46,6 +49,9 @@ struct tb_ctl {
 	struct mutex request_queue_lock;
 	struct list_head request_queue;
 	bool running;
+	int submitting;
+	int sync_users;
+	wait_queue_head_t idle_wait;
 
 	int timeout_msec;
 	event_cb callback;
@@ -528,10 +534,72 @@ static void tb_cfg_request_work(struct work_struct *work)
 {
 	struct tb_cfg_request *req = container_of(work, typeof(*req), work);
 
-	if (!tb_cfg_request_is_canceled(req))
+	if (!tb_cfg_request_is_canceled(req)) {
 		req->callback(req->callback_data);
+		set_bit(TB_CFG_REQUEST_COMPLETED, &req->flags);
+	}
 
 	tb_cfg_request_dequeue(req);
+}
+
+/*
+ * Admission for everything that uses the channel.  tb_ctl_stop() clears
+ * @running under @request_queue_lock, so taking the same lock here is what
+ * makes the waits below complete: once the channel has been stopped no new
+ * user can appear.
+ *
+ * @submitting covers a request from the moment it is admitted until it has
+ * been handed to the TX ring.  Such a request is already queued, so the
+ * teardown cancels it, but it still dereferences @ctl in tb_ctl_tx() and the
+ * rings must not be stopped under it.
+ *
+ * @sync_users covers every synchronous user of @ctl, from the moment it
+ * starts using the channel until its last access: a single request that
+ * waits, times out and cancels, and also the retry loops and error paths
+ * that keep using the channel after one request has finished.
+ */
+static int tb_ctl_submit_enter(struct tb_ctl *ctl)
+{
+	int ret = 0;
+
+	mutex_lock(&ctl->request_queue_lock);
+	if (ctl->running)
+		ctl->submitting++;
+	else
+		ret = -ENOTCONN;
+	mutex_unlock(&ctl->request_queue_lock);
+
+	return ret;
+}
+
+static void tb_ctl_submit_exit(struct tb_ctl *ctl)
+{
+	mutex_lock(&ctl->request_queue_lock);
+	ctl->submitting--;
+	wake_up_all(&ctl->idle_wait);
+	mutex_unlock(&ctl->request_queue_lock);
+}
+
+int tb_ctl_sync_enter(struct tb_ctl *ctl)
+{
+	int ret = 0;
+
+	mutex_lock(&ctl->request_queue_lock);
+	if (ctl->running)
+		ctl->sync_users++;
+	else
+		ret = -ENOTCONN;
+	mutex_unlock(&ctl->request_queue_lock);
+
+	return ret;
+}
+
+void tb_ctl_sync_exit(struct tb_ctl *ctl)
+{
+	mutex_lock(&ctl->request_queue_lock);
+	ctl->sync_users--;
+	wake_up_all(&ctl->idle_wait);
+	mutex_unlock(&ctl->request_queue_lock);
 }
 
 /**
@@ -551,7 +619,13 @@ int tb_cfg_request(struct tb_ctl *ctl, struct tb_cfg_request *req,
 {
 	int ret;
 
+	ret = tb_ctl_submit_enter(ctl);
+	if (ret)
+		return ret;
+
 	req->flags = 0;
+	spin_lock_init(&req->result_lock);
+	mutex_init(&req->cancel_lock);
 	req->callback = callback;
 	req->callback_data = callback_data;
 	INIT_WORK(&req->work, tb_cfg_request_work);
@@ -559,21 +633,68 @@ int tb_cfg_request(struct tb_ctl *ctl, struct tb_cfg_request *req,
 
 	ret = tb_cfg_request_enqueue(ctl, req);
 	if (ret)
-		return ret;
+		goto out;
 
 	ret = tb_ctl_tx(ctl, req->request, req->request_size,
 			req->request_type);
-	if (ret)
-		goto err_dequeue;
+	if (ret) {
+		tb_cfg_request_dequeue(req);
+		goto out;
+	}
 
 	if (!req->response)
 		schedule_work(&req->work);
 
-	return 0;
+out:
+	tb_ctl_submit_exit(ctl);
 
-err_dequeue:
-	tb_cfg_request_dequeue(req);
 	return ret;
+}
+
+/*
+ * The terminal error is published once.  A request can be canceled by its
+ * owner after a timeout and by tb_ctl_cancel_requests() at the same time;
+ * the error is written before the flag that announces it, both under
+ * @result_lock, so a canceler that loses the race never observes the flag
+ * before the value it guards.
+ */
+static void tb_cfg_request_set_error(struct tb_cfg_request *req, int err)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&req->result_lock, flags);
+	if (!test_bit(TB_CFG_REQUEST_ERROR_SET, &req->flags)) {
+		req->result.err = err;
+		set_bit(TB_CFG_REQUEST_ERROR_SET, &req->flags);
+	}
+	spin_unlock_irqrestore(&req->result_lock, flags);
+}
+
+/*
+ * Terminal state of a request that is canceled instead of completed.  If
+ * @callback did not get a chance to run then the owner of @callback_data
+ * did not get a chance to release it either, so the cancel hook releases it
+ * instead; it runs at most once because a request can be canceled by its
+ * owner and by tb_ctl_cancel_requests() at the same time.
+ *
+ * @cancel_lock serializes the hook with the synchronous owner, which takes
+ * the same lock before the completion it passed as @callback_data goes
+ * away.  Both callers reach this after cancel_work_sync(), so the completion
+ * work cannot be finishing the request at the same time: a request whose
+ * callback already ran keeps the result it published.
+ */
+static void tb_cfg_request_finish_cancel(struct tb_cfg_request *req, int err)
+{
+	mutex_lock(&req->cancel_lock);
+	if (!test_bit(TB_CFG_REQUEST_COMPLETED, &req->flags)) {
+		tb_cfg_request_set_error(req, err);
+
+		if (req->cancel &&
+		    !test_and_set_bit(TB_CFG_REQUEST_CANCEL_HANDLED,
+				      &req->flags))
+			req->cancel(req->callback_data);
+	}
+	mutex_unlock(&req->cancel_lock);
 }
 
 /**
@@ -590,7 +711,7 @@ void tb_cfg_request_cancel(struct tb_cfg_request *req, int err)
 		set_bit(TB_CFG_REQUEST_CANCELED, &req->flags);
 	cancel_work_sync(&req->work);
 	tb_cfg_request_dequeue(req);
-	req->result.err = err;
+	tb_cfg_request_finish_cancel(req, err);
 }
 
 static void tb_cfg_request_complete(void *data)
@@ -612,6 +733,7 @@ static void tb_cfg_request_complete(void *data)
  * Return: &struct tb_cfg_result with non-zero @err field if error
  * has occurred.
  */
+
 struct tb_cfg_result tb_cfg_request_sync(struct tb_ctl *ctl,
 					 struct tb_cfg_request *req,
 					 int timeout_msec)
@@ -621,10 +743,29 @@ struct tb_cfg_result tb_cfg_request_sync(struct tb_ctl *ctl,
 	DECLARE_COMPLETION_ONSTACK(done);
 	int ret;
 
-	ret = tb_cfg_request(ctl, req, tb_cfg_request_complete, &done);
+	/*
+	 * A user that times out goes on to call tb_cfg_request_cancel(), which
+	 * dereferences @ctl.  Register so that the channel is not freed under
+	 * it.
+	 */
+	ret = tb_ctl_sync_enter(ctl);
 	if (ret) {
 		res.err = ret;
 		return res;
+	}
+
+	/*
+	 * A synchronous request is completed by its callback, so the same
+	 * function serves as the cancel hook: a teardown that cancels the
+	 * request then wakes the waiter instead of leaving it to its timeout
+	 * with the control channel already gone.
+	 */
+	req->cancel = tb_cfg_request_complete;
+
+	ret = tb_cfg_request(ctl, req, tb_cfg_request_complete, &done);
+	if (ret) {
+		res.err = ret;
+		goto out;
 	}
 
 	if (!wait_for_completion_timeout(&done, timeout))
@@ -632,7 +773,20 @@ struct tb_cfg_result tb_cfg_request_sync(struct tb_ctl *ctl,
 
 	flush_work(&req->work);
 
-	return req->result;
+	/*
+	 * A teardown can cancel the request on another thread and run the
+	 * hook above while this one is already returning.  Taking the same
+	 * lock waits for that invocation, and clearing the hook keeps it away
+	 * from @done once this function returns.
+	 */
+	mutex_lock(&req->cancel_lock);
+	res = req->result;
+	req->cancel = NULL;
+	mutex_unlock(&req->cancel_lock);
+out:
+	tb_ctl_sync_exit(ctl);
+
+	return res;
 }
 
 /* public interface, alloc/start/stop/free */
@@ -664,6 +818,7 @@ struct tb_ctl *tb_ctl_alloc(struct tb_nhi *nhi, int index, int timeout_msec,
 	ctl->callback_data = cb_data;
 
 	mutex_init(&ctl->request_queue_lock);
+	init_waitqueue_head(&ctl->idle_wait);
 	INIT_LIST_HEAD(&ctl->request_queue);
 	ctl->frame_pool = dma_pool_create("thunderbolt_ctl", nhi->dev,
 					  TB_FRAME_SIZE, 4, 0);
@@ -735,7 +890,9 @@ void tb_ctl_start(struct tb_ctl *ctl)
 	for (i = 0; i < TB_CTL_RX_PKG_COUNT; i++)
 		tb_ctl_rx_submit(ctl->rx_packets[i]);
 
+	mutex_lock(&ctl->request_queue_lock);
 	ctl->running = true;
+	mutex_unlock(&ctl->request_queue_lock);
 }
 
 /**
@@ -743,7 +900,8 @@ void tb_ctl_start(struct tb_ctl *ctl)
  * @ctl: Control channel to stop
  *
  * All invocations of ctl->callback will have finished after this method
- * returns.
+ * returns.  The requests that are still in the request queue are left for
+ * tb_ctl_cancel_requests() to cancel.
  *
  * Must NOT be called from ctl->callback.
  */
@@ -753,13 +911,88 @@ void tb_ctl_stop(struct tb_ctl *ctl)
 	ctl->running = false;
 	mutex_unlock(&ctl->request_queue_lock);
 
+	/*
+	 * A request that passed the admission check is between the queue and
+	 * the TX ring and still hands its packet to the ring, so wait for it
+	 * before the rings are stopped.
+	 */
+	wait_event(ctl->idle_wait, !READ_ONCE(ctl->submitting));
+
+	/*
+	 * The submitter that dropped @submitting still holds
+	 * @request_queue_lock until tb_ctl_submit_exit() returns.  Taking the
+	 * lock here waits for that, so the channel is not freed while the
+	 * last user is still inside it.
+	 */
+	mutex_lock(&ctl->request_queue_lock);
+	mutex_unlock(&ctl->request_queue_lock);
+
+	/*
+	 * The RX callback acks notifications and hot plug events through
+	 * tb_cfg_ack_notification() and tb_cfg_ack_plug(), which submit on
+	 * the TX ring.  Stopping the RX ring waits for the callbacks it has
+	 * dispatched, so it has to happen before the TX ring is stopped.
+	 */
 	tb_ring_stop(ctl->rx);
 	tb_ring_stop(ctl->tx);
 
-	if (!list_empty(&ctl->request_queue))
-		tb_ctl_WARN(ctl, "dangling request in request_queue\n");
-	INIT_LIST_HEAD(&ctl->request_queue);
 	tb_ctl_dbg(ctl, "control channel stopped\n");
+}
+
+/**
+ * tb_ctl_cancel_requests() - cancel the requests that are still queued
+ * @ctl: Control channel whose requests are canceled
+ *
+ * Cancels all the requests that are still in the request queue and releases
+ * the reference taken by tb_cfg_request_enqueue().  The request callbacks
+ * may take locks that the caller holds, so this must be called after
+ * tb_ctl_stop() and outside of any such lock.  Each request is kept alive
+ * until it has been canceled, so a completion work that runs in the
+ * meantime cannot free it under this function.
+ *
+ * Must NOT be called from ctl->callback.
+ */
+void tb_ctl_cancel_requests(struct tb_ctl *ctl)
+{
+	struct tb_cfg_request *req, *n;
+	LIST_HEAD(requests);
+
+	mutex_lock(&ctl->request_queue_lock);
+	list_for_each_entry_safe(req, n, &ctl->request_queue, list) {
+		/*
+		 * Take a reference and drop the one held by the queue while
+		 * the request is still protected by the lock.  The requests
+		 * are canceled outside of it and their completion work may
+		 * run in the meantime: without the extra reference it could
+		 * drop the last one and free the request under us.
+		 */
+		tb_cfg_request_get(req);
+		set_bit(TB_CFG_REQUEST_CANCELED, &req->flags);
+		clear_bit(TB_CFG_REQUEST_ACTIVE, &req->flags);
+		list_del_init(&req->list);
+		list_add_tail(&req->list, &requests);
+		tb_cfg_request_put(req);
+	}
+	mutex_unlock(&ctl->request_queue_lock);
+
+	list_for_each_entry_safe(req, n, &requests, list) {
+		cancel_work_sync(&req->work);
+		list_del_init(&req->list);
+		tb_cfg_request_finish_cancel(req, -ENOTCONN);
+		tb_cfg_request_put(req);
+	}
+
+	/*
+	 * @running has been cleared, so no new synchronous user can register.
+	 * Wait for the ones that did: a user whose wait timed out is about to
+	 * take @request_queue_lock in tb_cfg_request_cancel(), and the channel
+	 * must not be freed before it has returned.
+	 */
+	wait_event(ctl->idle_wait, !READ_ONCE(ctl->sync_users));
+
+	/* As in tb_ctl_stop(): wait for the last user to leave the lock. */
+	mutex_lock(&ctl->request_queue_lock);
+	mutex_unlock(&ctl->request_queue_lock);
 }
 
 /* public interface, commands */
@@ -904,6 +1137,9 @@ static bool tb_cfg_copy(struct tb_cfg_request *req, const struct ctl_pkg *pkg)
  * reply (even though the switch will reset). The caller should check for
  * -ETIMEDOUT and attempt to reconfigure the switch.
  *
+ * Must be called with the domain lock held: the control channel is
+ * released from a context that takes the same lock.
+ *
  * Return: &struct tb_cfg_result with non-zero @err field if error
  * has occurred.
  */
@@ -968,6 +1204,13 @@ struct tb_cfg_result tb_cfg_read_raw(struct tb_ctl *ctl, void *buffer,
 	};
 	struct cfg_write_pkg reply;
 	int retries = 0;
+	int ret;
+
+	ret = tb_ctl_sync_enter(ctl);
+	if (ret) {
+		res.err = ret;
+		return res;
+	}
 
 	while (retries < TB_CTL_RETRIES) {
 		struct tb_cfg_request *req;
@@ -975,7 +1218,7 @@ struct tb_cfg_result tb_cfg_read_raw(struct tb_ctl *ctl, void *buffer,
 		req = tb_cfg_request_alloc();
 		if (!req) {
 			res.err = -ENOMEM;
-			return res;
+			goto out;
 		}
 
 		request.addr.seq = retries++;
@@ -1001,12 +1244,14 @@ struct tb_cfg_result tb_cfg_read_raw(struct tb_ctl *ctl, void *buffer,
 	}
 
 	if (res.err)
-		return res;
+		goto out;
 
 	res.response_port = reply.addr.port;
 	res.err = check_config_address(reply.addr, space, offset, length);
 	if (!res.err)
 		memcpy(buffer, &reply.data, 4 * length);
+out:
+	tb_ctl_sync_exit(ctl);
 	return res;
 }
 
@@ -1042,8 +1287,15 @@ struct tb_cfg_result tb_cfg_write_raw(struct tb_ctl *ctl, const void *buffer,
 	};
 	struct cfg_read_pkg reply;
 	int retries = 0;
+	int ret;
 
 	memcpy(&request.data, buffer, length * 4);
+
+	ret = tb_ctl_sync_enter(ctl);
+	if (ret) {
+		res.err = ret;
+		return res;
+	}
 
 	while (retries < TB_CTL_RETRIES) {
 		struct tb_cfg_request *req;
@@ -1051,7 +1303,7 @@ struct tb_cfg_result tb_cfg_write_raw(struct tb_ctl *ctl, const void *buffer,
 		req = tb_cfg_request_alloc();
 		if (!req) {
 			res.err = -ENOMEM;
-			return res;
+			goto out;
 		}
 
 		request.addr.seq = retries++;
@@ -1077,10 +1329,12 @@ struct tb_cfg_result tb_cfg_write_raw(struct tb_ctl *ctl, const void *buffer,
 	}
 
 	if (res.err)
-		return res;
+		goto out;
 
 	res.response_port = reply.addr.port;
 	res.err = check_config_address(reply.addr, space, offset, length);
+out:
+	tb_ctl_sync_exit(ctl);
 	return res;
 }
 
@@ -1110,8 +1364,16 @@ static int tb_cfg_get_error(struct tb_ctl *ctl, enum tb_cfg_space space,
 int tb_cfg_read(struct tb_ctl *ctl, void *buffer, u64 route, u32 port,
 		enum tb_cfg_space space, u32 offset, u32 length)
 {
-	struct tb_cfg_result res = tb_cfg_read_raw(ctl, buffer, route, port,
-			space, offset, length, ctl->timeout_msec);
+	struct tb_cfg_result res;
+	int ret;
+
+	ret = tb_ctl_sync_enter(ctl);
+	if (ret)
+		return ret;
+
+	res = tb_cfg_read_raw(ctl, buffer, route, port, space, offset, length,
+			      ctl->timeout_msec);
+
 	switch (res.err) {
 	case 0:
 		/* Success */
@@ -1119,25 +1381,41 @@ int tb_cfg_read(struct tb_ctl *ctl, void *buffer, u64 route, u32 port,
 
 	case 1:
 		/* Thunderbolt error, tb_error holds the actual number */
-		return tb_cfg_get_error(ctl, space, &res);
+		ret = tb_cfg_get_error(ctl, space, &res);
+		goto out;
 
 	case -ETIMEDOUT:
 		tb_ctl_warn(ctl, "%llx: timeout reading config space %u from %#x\n",
 			    route, space, offset);
 		break;
 
+	case -ENOTCONN:
+		/* The channel is being torn down, this is not an error. */
+		break;
+
 	default:
 		WARN(1, "tb_cfg_read: %d\n", res.err);
 		break;
 	}
-	return res.err;
+	ret = res.err;
+out:
+	tb_ctl_sync_exit(ctl);
+	return ret;
 }
 
 int tb_cfg_write(struct tb_ctl *ctl, const void *buffer, u64 route, u32 port,
 		 enum tb_cfg_space space, u32 offset, u32 length)
 {
-	struct tb_cfg_result res = tb_cfg_write_raw(ctl, buffer, route, port,
-			space, offset, length, ctl->timeout_msec);
+	struct tb_cfg_result res;
+	int ret;
+
+	ret = tb_ctl_sync_enter(ctl);
+	if (ret)
+		return ret;
+
+	res = tb_cfg_write_raw(ctl, buffer, route, port, space, offset, length,
+			       ctl->timeout_msec);
+
 	switch (res.err) {
 	case 0:
 		/* Success */
@@ -1145,18 +1423,26 @@ int tb_cfg_write(struct tb_ctl *ctl, const void *buffer, u64 route, u32 port,
 
 	case 1:
 		/* Thunderbolt error, tb_error holds the actual number */
-		return tb_cfg_get_error(ctl, space, &res);
+		ret = tb_cfg_get_error(ctl, space, &res);
+		goto out;
 
 	case -ETIMEDOUT:
 		tb_ctl_warn(ctl, "%llx: timeout writing config space %u to %#x\n",
 			    route, space, offset);
 		break;
 
+	case -ENOTCONN:
+		/* The channel is being torn down, this is not an error. */
+		break;
+
 	default:
 		WARN(1, "tb_cfg_write: %d\n", res.err);
 		break;
 	}
-	return res.err;
+	ret = res.err;
+out:
+	tb_ctl_sync_exit(ctl);
+	return ret;
 }
 
 /**
@@ -1172,12 +1458,22 @@ int tb_cfg_write(struct tb_ctl *ctl, const void *buffer, u64 route, u32 port,
 int tb_cfg_get_upstream_port(struct tb_ctl *ctl, u64 route)
 {
 	u32 dummy;
-	struct tb_cfg_result res = tb_cfg_read_raw(ctl, &dummy, route, 0,
-						   TB_CFG_SWITCH, 0, 1,
-						   ctl->timeout_msec);
+	struct tb_cfg_result res;
+	int ret;
+
+	ret = tb_ctl_sync_enter(ctl);
+	if (ret)
+		return ret;
+
+	res = tb_cfg_read_raw(ctl, &dummy, route, 0, TB_CFG_SWITCH, 0, 1,
+			      ctl->timeout_msec);
 	if (res.err == 1)
-		return -EIO;
-	if (res.err)
-		return res.err;
-	return res.response_port;
+		ret = -EIO;
+	else if (res.err)
+		ret = res.err;
+	else
+		ret = res.response_port;
+
+	tb_ctl_sync_exit(ctl);
+	return ret;
 }
