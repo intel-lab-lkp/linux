@@ -10,6 +10,7 @@
 #include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/iommu.h>
+#include <linux/iommu-dma.h>
 #include <linux/iova.h>
 #include <linux/log2.h>
 #include <linux/mm.h>
@@ -17,6 +18,8 @@
 #include <linux/pisa-iommu.h>
 #include <linux/spinlock.h>
 #include <linux/srcu.h>
+
+#include "iommu-priv.h"
 
 
 /*
@@ -189,6 +192,19 @@ void __pisa_domain_quiesce(struct iommu_domain *domain)
 	if (done)
 		pr_debug("pisa: unmapped %u PISA pages from idle domain %p (index %d)\n",
 			 done, domain, idx);
+}
+
+/*
+ * Set *@domain to the DMA domain of @dev, or to NULL if @dev does not use
+ * dma-iommu. Returns an error if a deferred attach of @dev fails.
+ */
+int pisa_dev_dma_domain(struct device *dev, struct iommu_domain **domain)
+{
+	*domain = NULL;
+	if (!use_dma_iommu(dev))
+		return 0;
+	*domain = iommu_get_dma_domain(dev);
+	return iommu_deferred_attach(dev, *domain);
 }
 
 /* Return negative errno if @pi's domain was permanently/currently declined, or 0. */
