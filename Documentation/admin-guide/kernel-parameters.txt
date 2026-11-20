@@ -5345,6 +5345,13 @@ Kernel parameters
 	pirq=		[SMP,APIC] Manual mp-table setup
 			See Documentation/arch/x86/i386/IO-APIC.rst.
 
+	pisa.*=		[ARM64,X86-64] Pre-mapped IOVA Superpage Allocator (PISA)
+			tuning parameters (max_pages, max_idle, idle_ms,
+			reservoir_max, scrub_max, compact,
+			target_usage_percent, old_ms, pcp_batch, user_max_pages,
+			scrub_migrate).
+			See Documentation/core-api/pisa.rst.
+
 	plip=		[PPT,NET] Parallel port network link
 			Format: { parport<nr> | timid | 0 }
 			See also Documentation/admin-guide/parport.rst.
