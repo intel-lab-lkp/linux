@@ -511,6 +511,7 @@ int ia_css_binary_uninit(void)
 		binary_infos[i] = NULL;
 	}
 	kvfree(all_binaries);
+	all_binaries = NULL;
 	return 0;
 }
 

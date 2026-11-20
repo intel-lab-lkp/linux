@@ -1423,7 +1423,7 @@ static int atomisp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	err = atomisp_css_load_firmware(isp);
 	if (err) {
 		dev_err(&pdev->dev, "Failed to init css.\n");
-		goto error_free_irq;
+		goto error_unload_css;
 	}
 	/* Clear FW image from memory */
 	release_firmware(isp->firmware);
@@ -1442,8 +1442,8 @@ static int atomisp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 
 error_unload_firmware:
 	atomisp_pm_uninit(isp);
+error_unload_css:
 	ia_css_unload_firmware();
-error_free_irq:
 	devm_free_irq(&pdev->dev, pdev->irq, isp);
 error_unregister_entities:
 	hmm_cleanup();
