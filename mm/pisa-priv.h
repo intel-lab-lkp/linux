@@ -5,15 +5,44 @@
 
 #include <linux/moduleparam.h>
 #include <linux/pisa-iommu.h>
+#include <linux/pisa-mm.h>
 
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "pisa."
+#include <linux/nodemask.h>
 #include <linux/spinlock.h>
+#include <linux/topology.h>
+
 
 #ifdef CONFIG_PISA
 
 /* Number of order-@order blocks in one PISA page. */
 #define PISA_BLOCKS(order)	(1U << (PISA_ORDER - (order)))
+
+/*
+ * Locking (disjoint groups; locks in different groups do not nest):
+ *
+ * 1. Allocators (mm/pisa-alloc.c, mm/pisa-node.c):
+ *    pisa_allocs_lock (rwlock) -> pa->lock (spinlock)
+ *
+ * 2. Metadata tables (mm/pisa-meta.c):
+ *    pisa_meta_mutex (mutex): init and hotplug page-table population.
+ *    pisa_slot_lock (spinlock): slot allocation and @pisa_meta_array PTE install.
+ */
+
+/*
+ * Value of @meta->on_list: low bits select the target list in @pa, and
+ * PISA_LIST_SPARSE selects tail (list_move_tail) vs head (list_move).
+ */
+enum {
+	PISA_LIST_NONE		= 0,		/* not on an allocator list */
+	PISA_LIST_FULL		= BIT(0),	/* on @pa->full (0 free blocks) */
+	PISA_LIST_IDLE		= BIT(1),	/* on @pa->idle (all blocks free) */
+	PISA_LIST_CLEAN		= BIT(2),	/* on @pa->partial */
+	PISA_LIST_DIRTY		= BIT(3),	/* on @pa->partial_dirty */
+	PISA_LIST_MASK		= 0xf,
+	PISA_LIST_SPARSE	= BIT(4),	/* tail: list_move_tail() */
+};
 
 /* Publish meta->flags into the pfn2slot array. */
 static inline void pisa_pfn2slot_update(const struct pisa_meta *meta)
@@ -42,6 +71,40 @@ static inline void pisa_meta_clear_flags(struct pisa_meta *meta, unsigned long m
 	pisa_pfn2slot_update(meta);
 }
 
+static inline unsigned int pisa_meta_avail(const struct pisa_meta *meta)
+{
+	return meta->nr_clean + meta->nr_dirty;
+}
+
+/* Allocator managing blocks of a fixed order, carved from PISA pages. */
+struct pisa_alloc {
+	/* First cacheline: hot fields touched on block alloc and free. */
+	spinlock_t		lock;
+	u8			order;		/* block order (<= PISA_ORDER) */
+	struct list_head	partial;	/* partial pages with nr_clean > 0 */
+	struct list_head	partial_dirty;	/* partial pages with nr_clean == 0 */
+	struct list_head	idle;		/* completely free PISA pages */
+	struct list_head	full;		/* PISA pages with 0 free blocks */
+	unsigned int		num_idle_pages;
+	unsigned int		max_idle_pages;
+	unsigned long		idle_jiffies;	/* last change of @idle at/above @max_idle_pages */
+	/* Cold. */
+	int			nid;		/* home NUMA node */
+	struct list_head	node;		/* node in pisa_allocs */
+	char			name[48];
+} ____cacheline_aligned;
+
+/* Max block order for predefined per-node allocators in pisa_node.pa[][]. */
+#define PISA_MAX_ALLOC_ORDER	3U
+
+/* Per-NUMA-node PISA state. */
+struct pisa_node {
+	struct pisa_alloc	*pa[2][PISA_MAX_ALLOC_ORDER + 1]; /* [0]=RW, [1]=RO */
+} ____cacheline_aligned_in_smp;
+
+/* Per-NUMA-node PISA state (ring/TX/user allocators, reservoir). */
+extern struct pisa_node pisa_nodes[MAX_NUMNODES];
+
 int pisa_meta_ensure_pfn(unsigned long pfn, bool can_block);
 void pisa_slots_configure(void);
 
@@ -56,6 +119,31 @@ static inline struct page *pisa_meta_to_page(const struct pisa_meta *meta)
 }
 
 void pisa_slot_free(struct pisa_meta *meta);
+
+static inline int pisa_sanitize_nid(int nid)
+{
+	if ((unsigned int)nid >= MAX_NUMNODES || !node_state(nid, N_MEMORY))
+		nid = numa_mem_id();
+	if (!node_state(nid, N_MEMORY))
+		nid = first_memory_node;
+	return nid;
+}
+
+/* Return the predefined per-node allocator for (@nid, @order, @read_only), or NULL. */
+static inline struct pisa_alloc *pisa_node_pa(int nid, unsigned int order, bool read_only)
+{
+	return order > PISA_MAX_ALLOC_ORDER ? NULL :
+	       pisa_nodes[pisa_sanitize_nid(nid)].pa[read_only][order];
+}
+
+/* pisa-alloc.c, also used by the per-node code in pisa-node.c */
+struct pisa_alloc *pisa_alloc_create(int nid, unsigned int order, enum dma_data_direction dir);
+__printf(2, 3)
+void pisa_alloc_set_name(struct pisa_alloc *pa, const char *fmt, ...);
+bool pisa_place_meta(struct pisa_meta *meta);
+extern struct llist_head pisa_free_list;
+extern unsigned int pisa_idle_ms;
+void pisa_release_page(struct pisa_meta *meta);
 
 #endif /* CONFIG_PISA */
 #endif /* _MM_PISA_PRIV_H */

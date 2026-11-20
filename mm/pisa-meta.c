@@ -48,6 +48,7 @@
 #include <linux/pisa.h>
 #include <linux/export.h>
 #include <linux/gfp.h>
+#include <linux/jiffies.h>
 #include <linux/memblock.h>
 #include <linux/memory.h>
 #include <linux/moduleparam.h>
@@ -133,6 +134,76 @@ struct pisa_meta *pisa_meta_of_pfn(unsigned long pfn)
 		return &pisa_meta_nil;
 
 	return &pisa_meta_array[slot - 1];
+}
+
+/*
+ * Update @meta's position on @pa's lists under @pa->lock. When all blocks
+ * become available (avail == bpp), either queues @meta to @pisa_free_list (and
+ * returns true so the caller schedules reclaim) or moves it to @pa->idle.
+ */
+bool pisa_place_meta(struct pisa_meta *meta)
+{
+	struct pisa_alloc *pa = meta->pa;
+	unsigned int avail = pisa_meta_avail(meta), bpp = PISA_BLOCKS(pa->order);
+	u8 to_list;
+
+	lockdep_assert_held(&pa->lock);
+
+	if (avail == bpp) {
+		/* All blocks free: retire immediately if quarantined or over idle cap with idle_ms == 0. */
+		if (pa->num_idle_pages >= pa->max_idle_pages)
+			WRITE_ONCE(pa->idle_jiffies, jiffies);
+		if (unlikely(meta->flags & PISA_QUARANTINED) ||
+		    (pa->num_idle_pages >= pa->max_idle_pages && !READ_ONCE(pisa_idle_ms))) {
+			WRITE_ONCE(meta->on_list, PISA_LIST_NONE);
+			list_del_init(&meta->list);
+			llist_add(&meta->llnode, &pisa_free_list);
+			return true;
+		}
+		pa->num_idle_pages++;
+		/* Clean pages go to the head of @idle, dirty pages to the tail. */
+		to_list = PISA_LIST_IDLE | (meta->nr_dirty ? PISA_LIST_SPARSE : 0);
+	} else if (!avail || unlikely(meta->flags & PISA_QUARANTINED)) {
+		/* Quarantined pages stay on pa->full until all blocks drain. */
+		to_list = PISA_LIST_FULL;
+	} else {
+		/*
+		 * Classify partial pages with hysteresis: >= 75% free is sparse
+		 * (tail of partial list, eligible to drain), <= 50% free is dense
+		 * (head of partial list, preferred for allocation). In between,
+		 * keep the current dense/sparse state.
+		 */
+		to_list = meta->nr_clean ? PISA_LIST_CLEAN : PISA_LIST_DIRTY;
+		if (avail >= bpp - (bpp >> 2))
+			to_list |= PISA_LIST_SPARSE;
+		else if (avail > (bpp >> 1))
+			to_list |= meta->on_list & PISA_LIST_SPARSE;
+	}
+
+	if (to_list != meta->on_list) {
+		struct list_head *head;
+
+		WRITE_ONCE(meta->on_list, to_list);
+		switch (to_list & PISA_LIST_MASK) {
+		case PISA_LIST_FULL:
+			head = &pa->full;
+			break;
+		case PISA_LIST_IDLE:
+			head = &pa->idle;
+			break;
+		case PISA_LIST_CLEAN:
+			head = &pa->partial;
+			break;
+		default:
+			head = &pa->partial_dirty;
+			break;
+		}
+		if (to_list & PISA_LIST_SPARSE)
+			list_move_tail(&meta->list, head);
+		else
+			list_move(&meta->list, head);
+	}
+	return avail == bpp && pa->num_idle_pages > pa->max_idle_pages;
 }
 
 /* PTE for @addr in a vmalloc metadata table, or NULL if not allocated. */

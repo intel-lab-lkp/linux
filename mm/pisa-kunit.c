@@ -3,6 +3,7 @@
  * KUnit tests for the opaque struct pisa_meta table API.
  */
 #include <kunit/test.h>
+#include <linux/delay.h>
 #include <linux/gfp.h>
 #include <linux/pisa.h>
 #include <linux/mm.h>
@@ -95,10 +96,108 @@ static void test_meta_active_toggle(struct kunit *test)
 	__free_pages(page, PISA_ORDER);
 }
 
+static void test_alloc_and_recycle(struct kunit *test)
+{
+	KUNIT_EXPECT_NULL(test, pisa_alloc_create(first_memory_node, 0, DMA_NONE));
+	KUNIT_EXPECT_NULL(test, pisa_alloc_create(first_memory_node, PISA_ORDER + 1,
+						  DMA_BIDIRECTIONAL));
+	pisa_alloc_set_name(NULL, "ignored");
+}
+
+/* Wait for the reclaim worker and its RCU callback to retire @meta. */
+static bool pisa_test_wait_retired(struct pisa_meta *meta)
+{
+	for (int i = 0; i < 250 && READ_ONCE(meta->pa); i++)
+		msleep(20);
+	rcu_barrier();
+	return !READ_ONCE(meta->pa);
+}
+
+/*
+ * A quarantined page serves no allocation, and once its blocks are back it is
+ * retired without giving its slot or its memory back. The state of the page is
+ * built by hand, in a private allocator that nothing else allocates from.
+ */
+static void test_quarantine(struct kunit *test)
+{
+	const unsigned int bpp = PISA_BLOCKS(0);
+	unsigned long pfn, flags;
+	struct pisa_alloc *pa;
+	struct pisa_meta *meta;
+	struct page *page;
+	bool released;
+
+	KUNIT_ASSERT_EQ(test, pisa_meta_init(), 0);
+	pa = pisa_alloc_create(first_memory_node, 0, DMA_BIDIRECTIONAL);
+	KUNIT_ASSERT_NOT_NULL(test, pa);
+	pisa_alloc_set_name(pa, "kunit_quarantine");
+
+	page = alloc_pages(GFP_KERNEL, PISA_ORDER);
+	KUNIT_ASSERT_NOT_NULL(test, page);
+	pfn = page_to_pfn(page);
+	if (pisa_meta_ensure_pfn(pfn, true)) {
+		__free_pages(page, PISA_ORDER);
+		KUNIT_FAIL(test, "pisa_meta_ensure_pfn(%lu) failed", pfn);
+		return;
+	}
+	meta = pisa_meta_of_pfn(pfn);
+
+	/* A page that no allocator owns is only flagged, and keeps its slot. */
+	KUNIT_EXPECT_FALSE(test, pisa_quarantine_page(meta));
+	KUNIT_EXPECT_TRUE(test, meta->flags & PISA_QUARANTINED);
+	pisa_slot_free(meta);
+	KUNIT_EXPECT_PTR_EQ(test, pisa_meta_of_pfn(pfn), meta);
+	pisa_meta_clear_flags(meta, PISA_QUARANTINED);
+
+	/* Give the page to @pa with half of its blocks in use. */
+	spin_lock_irqsave(&pa->lock, flags);
+	meta->pa = pa;
+	meta->nr_clean = bpp / 2;
+	pisa_meta_set_flags(meta, PISA_ACTIVE);
+	pisa_place_meta(meta);
+	spin_unlock_irqrestore(&pa->lock, flags);
+	KUNIT_EXPECT_EQ(test, (unsigned int)meta->on_list, (unsigned int)PISA_LIST_CLEAN);
+	KUNIT_EXPECT_TRUE(test, is_pisa_pfn(pfn));
+
+	/* Quarantined with blocks in use: parked on @full, where nothing allocates from it. */
+	KUNIT_EXPECT_FALSE(test, pisa_quarantine_page(meta));
+	KUNIT_EXPECT_EQ(test, (unsigned int)meta->on_list, (unsigned int)PISA_LIST_FULL);
+	KUNIT_EXPECT_TRUE(test, list_empty(&pa->partial));
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&pa->full));
+
+	/* Last block returned: queued for release, not kept on @idle for reuse. */
+	spin_lock_irqsave(&pa->lock, flags);
+	meta->nr_clean = bpp;
+	released = pisa_place_meta(meta);
+	spin_unlock_irqrestore(&pa->lock, flags);
+	KUNIT_ASSERT_TRUE(test, released);
+	KUNIT_EXPECT_EQ(test, (unsigned int)meta->on_list, (unsigned int)PISA_LIST_NONE);
+	KUNIT_EXPECT_TRUE(test, list_empty(&pa->full));
+	KUNIT_EXPECT_TRUE(test, list_empty(&pa->idle));
+	KUNIT_EXPECT_EQ(test, pa->num_idle_pages, 0U);
+
+	pisa_schedule_reclaim();
+	KUNIT_ASSERT_TRUE(test, pisa_test_wait_retired(meta));
+
+	/* Retired and leaked: not a PISA page any more, slot and memory still held. */
+	KUNIT_EXPECT_FALSE(test, is_pisa_pfn(pfn));
+	KUNIT_EXPECT_TRUE(test, meta->flags & PISA_QUARANTINED);
+	KUNIT_EXPECT_PTR_EQ(test, pisa_meta_of_pfn(pfn), meta);
+	KUNIT_EXPECT_EQ(test, page_count(page), 1);
+
+	/* Undo the quarantine by hand, so that the test itself leaks nothing. */
+	pisa_meta_clear_flags(meta, PISA_QUARANTINED);
+	pisa_slot_free(meta);
+	KUNIT_EXPECT_PTR_NE(test, pisa_meta_of_pfn(pfn), meta);
+	__free_pages(page, PISA_ORDER);
+}
+
 static struct kunit_case pisa_meta_test_cases[] = {
 	KUNIT_CASE(test_meta_init_and_roundtrip),
 	KUNIT_CASE(test_meta_invalid_phys),
 	KUNIT_CASE(test_meta_active_toggle),
+	KUNIT_CASE(test_alloc_and_recycle),
+	KUNIT_CASE(test_quarantine),
 	{}
 };
 
@@ -108,5 +207,5 @@ static struct kunit_suite pisa_meta_test_suite = {
 };
 
 kunit_test_suite(pisa_meta_test_suite);
-MODULE_DESCRIPTION("KUnit tests for struct pisa_meta table");
+MODULE_DESCRIPTION("KUnit tests for struct pisa_meta table and PISA allocator");
 MODULE_LICENSE("Dual BSD/GPL");
