@@ -700,6 +700,14 @@ static int erofs_fc_fill_super(struct super_block *sb, struct fs_context *fc)
 		errorfc(fc, "superblock_share does not support extra devices");
 		return -EINVAL;
 	}
+	if (!erofs_is_fileio_mode(sbi)) {
+		/*
+		 * Follow other filesystems by supporting FAN_PRE_ACCESS events
+		 * only on bdev-backed mount. Don't bother with file-backed
+		 * mounts.
+		 */
+		sb->s_iflags |= SB_I_ALLOW_HSM;
+	}
 
 	sbi->blkszbits = PAGE_SHIFT;
 	if (erofs_is_fileio_mode(sbi)) {
