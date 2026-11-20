@@ -172,14 +172,9 @@ static ssize_t ufs_saved_err_write(struct file *file, const char __user *buf,
 {
 	struct ufs_debugfs_attr *attr = file->f_inode->i_private;
 	struct ufs_hba *hba = hba_from_file(file);
-	char val_str[16] = { };
 	int val, ret;
 
-	if (count >= sizeof(val_str))
-		return -EINVAL;
-	if (copy_from_user(val_str, buf, count))
-		return -EFAULT;
-	ret = kstrtoint(val_str, 0, &val);
+	ret = kstrtoint_from_user(buf, count, 0, &val);
 	if (ret < 0)
 		return ret;
 
