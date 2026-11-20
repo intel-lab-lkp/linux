@@ -141,13 +141,16 @@ static int refresh_exported_devices(struct usbip_host_driver *hdriver)
 			edev = usbip_exported_device_new(hdriver, path);
 			if (!edev) {
 				dbg("usbip_exported_device_new failed");
+				udev_device_unref(dev);
 				continue;
 			}
 
 			list_add(&edev->node, &hdriver->edev_list);
 			hdriver->ndevs++;
 		}
+		udev_device_unref(dev);
 	}
+	udev_enumerate_unref(enumerate);
 
 	if (hdriver->ndevs == 0)
 		info("Please load appropriate modules or export devices.");
@@ -163,6 +166,7 @@ static void usbip_exported_device_destroy(struct list_head *devs)
 	list_for_each_safe(i, tmp, devs) {
 		edev = list_entry(i, struct usbip_exported_device, node);
 		list_del(i);
+		udev_device_unref(edev->sudev);
 		free(edev);
 	}
 }
