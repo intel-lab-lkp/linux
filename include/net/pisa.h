@@ -7,6 +7,11 @@
 #include <linux/tcp.h>
 #include <net/sock.h>
 
+struct sk_buff *__sock_alloc_send_pskb(struct sock *sk, unsigned long header_len,
+				       unsigned long data_len, int noblock,
+				       int *errcode, int max_page_order,
+				       gfp_t gfp);
+
 /*
  * struct net_device caches the PISA enable flags for tx_bufs and tx_heads used
  * by the leaf device, refreshed every 256 jiffies. The helpers below decide
@@ -16,6 +21,7 @@
 
 enum pisa_tx_flags {
 	PISA_TX_FLAG_BUFS	= BIT(0),
+	PISA_TX_FLAG_HEADS	= BIT(1),
 	PISA_TX_XFRM_OK		= BIT(2),
 	PISA_TX_TSTAMP_MASK	= ~0xffU,
 };
@@ -23,10 +29,13 @@ enum pisa_tx_flags {
 /*
  * Static keys guarding networking hooks:
  * - @net_pisa_tx_bufs_key: enabled while any device has pisa_tx_bufs set.
+ * - @net_pisa_tx_skb_heads_key: enabled while any device has pisa_tx_skb_heads set.
  */
 DECLARE_STATIC_KEY_FALSE(net_pisa_tx_bufs_key);
+DECLARE_STATIC_KEY_FALSE(net_pisa_tx_skb_heads_key);
 
 u32 pisa_tx_flags_refresh(struct net_device *dev, u32 now);
+void *__pisa_skb_head_alloc_node(gfp_t flags, int node);
 
 /*
  * May TX data routed through @dst use PISA pages? Those pages stay readable by
@@ -58,6 +67,48 @@ static inline gfp_t __pisa_tx_gfp(const struct dst_entry *dst,
  * Networking hooks (every hook starts inline with a static-key check)
  * ============================================================================
  */
+
+/* Hook for kmalloc_reserve() small skb head allocation (@net_pisa_tx_skb_heads_key). */
+static inline void *pisa_skb_head_alloc_node(gfp_t flags, int node)
+{
+	return static_branch_unlikely(&net_pisa_tx_skb_heads_key) ?
+	       __pisa_skb_head_alloc_node(flags, node) : NULL;
+}
+
+/* Hook for route-based skb head allocation (@net_pisa_tx_skb_heads_key). */
+static inline gfp_t pisa_tx_head_gfp(const struct dst_entry *dst)
+{
+	return static_branch_unlikely(&net_pisa_tx_skb_heads_key) ?
+	       __pisa_tx_gfp(dst, PISA_TX_FLAG_HEADS) : 0;
+}
+
+/* Hook for socket-based TCP skb head allocation (@net_pisa_tx_skb_heads_key). */
+static inline gfp_t pisa_tx_head_sk_gfp(const struct sock *sk)
+{
+	if (!static_branch_unlikely(&net_pisa_tx_skb_heads_key) || !sk)
+		return 0;
+	guard(rcu)();
+	return __pisa_tx_gfp(rcu_dereference(sk->sk_dst_cache), PISA_TX_FLAG_HEADS);
+}
+
+/* Hook for skb_copy*() / pskb_expand_head() (@net_pisa_tx_skb_heads_key). */
+static inline gfp_t skb_head_pisa_gfp(const struct sk_buff *skb)
+{
+	if (static_branch_unlikely(&net_pisa_tx_skb_heads_key) &&
+	    !skb->head_frag && pisa_virt_to_page(skb->head))
+		return __GFP_PISA;
+	return 0;
+}
+
+/* Hook for UDP/raw sock_alloc_send_skb() with @dst (@net_pisa_tx_skb_heads_key). */
+static inline struct sk_buff *sock_alloc_send_skb_dst(struct sock *sk,
+						      unsigned long size,
+						      int noblock, int *errcode,
+						      const struct dst_entry *dst)
+{
+	return __sock_alloc_send_pskb(sk, size, 0, noblock, errcode, 0,
+				      pisa_tx_head_gfp(dst));
+}
 
 /* Hook for route-based TX payload fragment selection (@net_pisa_tx_bufs_key). */
 static inline bool use_pisa_tx_bufs(const struct dst_entry *dst)
@@ -94,6 +145,19 @@ static inline struct page_frag *sk_page_frag_dst(struct sock *sk,
 }
 
 #else /* !CONFIG_PISA */
+
+static inline void *pisa_skb_head_alloc_node(gfp_t flags, int node) { return NULL; }
+static inline gfp_t pisa_tx_head_gfp(const struct dst_entry *dst) { return 0; }
+static inline gfp_t pisa_tx_head_sk_gfp(const struct sock *sk) { return 0; }
+static inline gfp_t skb_head_pisa_gfp(const struct sk_buff *skb) { return 0; }
+
+static inline struct sk_buff *sock_alloc_send_skb_dst(struct sock *sk,
+						      unsigned long size,
+						      int noblock, int *errcode,
+						      const struct dst_entry *dst)
+{
+	return __sock_alloc_send_pskb(sk, size, 0, noblock, errcode, 0, 0);
+}
 
 static inline bool use_pisa_tx_bufs(const struct dst_entry *dst) { return false; }
 static inline gfp_t pisa_tx_bufs_gfp(const struct sk_buff *skb) { return 0; }
