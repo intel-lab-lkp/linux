@@ -1960,7 +1960,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 					       MAX310X_PORT_STARTUP_TIMEOUT_US);
 		if (ret) {
 			ret = dev_err_probe(dev, -EAGAIN, "port reset failed\n");
-			goto out_uart;
+			goto out_clk;
 		}
 
 		regmap_write(regmaps[i], MAX310X_MODE1_REG, devtype->mode1);
@@ -1968,7 +1968,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 
 	ret = max310x_set_ref_clk(dev, s, freq, &uartclk, xtal);
 	if (ret < 0)
-		goto out_uart;
+		goto out_clk;
 
 	dev_dbg(dev, "Reference clock set to %i Hz\n", uartclk);
 
@@ -2029,7 +2029,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	s->gpio.can_sleep	= 1;
 	ret = devm_gpiochip_add_data(dev, &s->gpio, s);
 	if (ret)
-		goto out_uart;
+		goto out_clk;
 #endif
 
 	for (i = 0; i < devtype->nr; i++) {
@@ -2099,9 +2099,9 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	dev_err(dev, "Unable to request IRQ %i\n", irq);
 
 out_uart:
-	for (i = 0; i < devtype->nr; i++) {
-		if (test_and_clear_bit(s->p[i].port.line, max310x_lines))
-			uart_remove_one_port(&max310x_uart, &s->p[i].port);
+	while (i--) {
+		max310x_port_unregister(&s->p[i]);
+		max310x_port_cancel_work(&s->p[i]);
 	}
 
 out_clk:
