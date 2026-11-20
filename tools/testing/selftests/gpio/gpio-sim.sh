@@ -181,7 +181,7 @@ echo "1.1. Chip name is communicated to user"
 create_chip chip
 create_bank chip bank
 enable_chip chip
-test -n `cat $CONFIGFS_DIR/chip/bank/chip_name` || fail "chip_name doesn't work"
+test -n "`cat $CONFIGFS_DIR/chip/bank/chip_name`" || fail "chip_name doesn't work"
 disable_chip chip
 remove_chip chip
 
@@ -196,7 +196,7 @@ echo "1.3. Device name is communicated to user"
 create_chip chip
 create_bank chip bank
 enable_chip chip
-test -n `cat $CONFIGFS_DIR/chip/dev_name` || fail "dev_name doesn't work"
+test -n "`cat $CONFIGFS_DIR/chip/dev_name`" || fail "dev_name doesn't work"
 disable_chip chip
 remove_chip chip
 
