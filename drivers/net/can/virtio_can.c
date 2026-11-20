@@ -116,6 +116,19 @@ static void virtio_can_napi_enable(struct virtio_can_priv *priv)
 	if (!priv->napi_active) {
 		napi_enable(&priv->napi);
 		napi_enable(&priv->napi_tx);
+
+		/* An interrupt that arrived while NAPI was disabled has
+		 * disabled the virtqueue callback but could not schedule
+		 * NAPI, so no further interrupt may come. Schedule NAPI once
+		 * to process pending buffers and re-enable the callback.
+		 */
+		local_bh_disable();
+		virtqueue_napi_schedule(&priv->napi,
+					priv->vqs[VIRTIO_CAN_QUEUE_RX]);
+		virtqueue_napi_schedule(&priv->napi_tx,
+					priv->vqs[VIRTIO_CAN_QUEUE_TX]);
+		local_bh_enable();
+
 		priv->napi_active = true;
 	}
 }
