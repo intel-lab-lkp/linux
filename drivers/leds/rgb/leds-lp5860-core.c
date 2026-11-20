@@ -19,10 +19,73 @@ static struct lp5860_led *mcled_cdev_to_led(struct led_classdev_mc *mc_cdev)
 	return container_of(mc_cdev, struct lp5860_led, mc_cdev);
 }
 
+// Per the datasheet for the TI LP5860 the DOT_ONOFFn registers group the 18
+// current sink lines across 3 registers, starting at offset 0x43.
+// From https://www.ti.com/lit/ds/symlink/lp5860.pdf:
+//
+// |  Register   | Address |    D7   |    D6   |    D5   |    D4   |    D3   |    D2   |    D1   |    D0   |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF0  |  043h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         |  L0-CS7 |  L0-CS6 |  L0-CS5 |  L0-CS4 |  L0-CS3 |  L0-CS2 |  L0-CS1 |  L0-CS0 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF1  |  044h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         | L0-CS15 | L0-CS14 | L0-CS13 | L0-CS12 | L0-CS11 | L0-CS10 |  L0-CS9 |  L0-CS8 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF2  |  045h   | Reserved                                                  |   Dot   |   Dot   |
+// |             |         |                                                           | L0-CS17 | L0-CS16 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF3  |  046h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         |  L1-CS7 |  L1-CS6 |  L1-CS5 |  L1-CS4 |  L1-CS3 |  L1-CS2 |  L1-CS1 |  L1-CS0 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF4  |  047h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         | L1-CS15 | L1-CS14 | L1-CS13 | L1-CS12 | L1-CS11 | L1-CS10 |  L1-CS9 |  L1-CS8 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF5  |  048h   | Reserved                                                  |   Dot   |   Dot   |
+// |             |         |                                                           | L1-CS17 | L1-CS16 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// ... (049h ... 060h)
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF30 |  061h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         | L10-CS7 | L10-CS6 | L10-CS5 | L10-CS4 | L10-CS3 | L10-CS2 | L10-CS1 | L10-CS0 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF31 |  062h   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |   Dot   |
+// |             |         |L10-CS15 |L10-CS14 |L10-CS13 |L10-CS12 |L10-CS11 |L10-CS10 | L10-CS9 | L10-CS8 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+// | DOT_ONOFF32 |  063h   | Reserved                                                  |   Dot   |   Dot   |
+// |             |         |                                                           |L10-CS17 |L10-CS16 |
+// +-------------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+//
+// LP5860_MAX_LED_CONSTANT is the number of LEDs per line.
+// LP5860_MAX_DOT_ONOFF_GROUP_NUM is the number of LEDs per register.
+// These are 18 and 8, respectively, for the LP5860.
+//
+// So to calculate which register to write, we do the following:
+//
+//   Which line? (NOTE: integer division, rounding to 0)
+//     line = dot / LP5860_MAX_LED_CONSTANT
+//
+//   Which current sink channel on the line?
+//     channel = dot % LP5860_MAX_LED_CONSTANT
+//
+//   Number of registers per line:
+//     ceil(LP5860_MAX_LED_CONSTANT / LP5860_MAX_DOT_ONOFF_GROUP_NUM)
+//
+//   Starting register for the line:
+//     line * DIV_ROUND_UP(LP5860_MAX_LED_CONSTANT, LP5860_MAX_DOT_ONOFF_GROUP_NUM)
+//
+//   Offset within the line:
+//     channel / LP5860_MAX_DOT_ONOFF_GROUP_NUM
 static int lp5860_set_dot_onoff(struct lp5860_led *led, unsigned int dot, bool enable)
 {
-	unsigned int offset = dot / LP5860_MAX_DOT_ONOFF_GROUP_NUM;
-	unsigned int mask = BIT(dot % LP5860_MAX_DOT_ONOFF_GROUP_NUM);
+	unsigned int line = dot / LP5860_MAX_LED_CONSTANT;
+	unsigned int channel = dot % LP5860_MAX_LED_CONSTANT;
+
+	// Calculate the register offset.
+	unsigned int offset = line * DIV_ROUND_UP(LP5860_MAX_LED_CONSTANT, LP5860_MAX_DOT_ONOFF_GROUP_NUM) +
+		channel / LP5860_MAX_DOT_ONOFF_GROUP_NUM;
+
+	// The bit within the register.
+	unsigned int mask = BIT(channel % LP5860_MAX_DOT_ONOFF_GROUP_NUM);
 
 	if (dot > LP5860_MAX_LED)
 		return -EINVAL;
