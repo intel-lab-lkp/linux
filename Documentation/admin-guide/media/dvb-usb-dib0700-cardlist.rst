@@ -146,6 +146,8 @@ dvb-usb-dib0700 cards list
      - 0ccd:0062
    * - Terratec Cinergy T USB XXS (HD)/ T3
      - 0ccd:0078, 0ccd:10a0, 0ccd:00ab
+   * - Trek ThumbDrive Tuner
+     - 0a16:3630
    * - Uniwill STK7700P based (Hama and others)
      - 1584:6003
    * - YUAN High-Tech DiBcom STK7700D
