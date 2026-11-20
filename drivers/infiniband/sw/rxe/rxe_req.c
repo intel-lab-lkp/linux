@@ -48,6 +48,12 @@ static void req_retry(struct rxe_qp *qp)
 	cons = queue_get_consumer(q, QUEUE_TYPE_FROM_CLIENT);
 	prod = queue_get_producer(q, QUEUE_TYPE_FROM_CLIENT);
 
+	/* The producer index is written by user space and cannot
+	 * be trusted; treat an out of range index as an empty queue.
+	 */
+	if (unlikely(prod & ~q->index_mask))
+		prod = cons;
+
 	qp->req.wqe_index	= cons;
 	qp->req.psn		= qp->comp.psn;
 	qp->req.opcode		= -1;
@@ -188,7 +194,7 @@ static struct rxe_send_wqe *__req_next_wqe(struct rxe_qp *qp)
 	unsigned int prod;
 
 	prod = queue_get_producer(q, QUEUE_TYPE_FROM_CLIENT);
-	if (index == prod)
+	if (unlikely(prod & ~q->index_mask) || index == prod)
 		return NULL;
 	else
 		return queue_addr_from_index(q, index);
