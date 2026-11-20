@@ -5444,26 +5444,61 @@ static bool pci_bus_resettable(struct pci_bus *bus)
 	return true;
 }
 
-static void pci_bus_lock(struct pci_bus *bus);
 static void pci_bus_unlock(struct pci_bus *bus);
 static int pci_bus_trylock(struct pci_bus *bus);
 
-/* Lock devices from the top of the tree down */
-static void __pci_bus_lock(struct pci_bus *bus, struct pci_slot *slot)
+/* Take the device locks from the top of the tree down */
+static void __pci_bus_device_lock(struct pci_bus *bus, struct pci_slot *slot)
 {
 	struct pci_dev *dev, *bridge = bus->self;
 
 	if (bridge)
-		pci_dev_lock(bridge);
+		device_lock(&bridge->dev);
 
 	list_for_each_entry(dev, &bus->devices, bus_list) {
 		if (slot && (!dev->slot || dev->slot != slot))
 			continue;
 		if (dev->subordinate)
-			pci_bus_lock(dev->subordinate);
+			__pci_bus_device_lock(dev->subordinate, NULL);
 		else
-			pci_dev_lock(dev);
+			device_lock(&dev->dev);
 	}
+}
+
+/* Block config access from the top of the tree down */
+static void __pci_bus_cfg_access_lock(struct pci_bus *bus,
+				      struct pci_slot *slot)
+{
+	struct pci_dev *dev, *bridge = bus->self;
+
+	if (bridge)
+		pci_cfg_access_lock(bridge);
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (slot && (!dev->slot || dev->slot != slot))
+			continue;
+		if (dev->subordinate)
+			__pci_bus_cfg_access_lock(dev->subordinate, NULL);
+		else
+			pci_cfg_access_lock(dev);
+	}
+}
+
+/*
+ * Lock devices from the top of the tree down.
+ *
+ * Take all device locks before blocking config access to any device.
+ * device_lock() can sleep for as long as another task holds it, e.g. a
+ * driver unbind waiting for a vfio user to release the device.  If config
+ * access to the bridge and the devices locked so far were already blocked
+ * at that point, every config read of them (lspci, sysfs "config") would
+ * sleep in pci_wait_cfg() for the same time.  The order in which the
+ * device locks are taken is unchanged.
+ */
+static void __pci_bus_lock(struct pci_bus *bus, struct pci_slot *slot)
+{
+	__pci_bus_device_lock(bus, slot);
+	__pci_bus_cfg_access_lock(bus, slot);
 }
 
 /* Unlock devices from the bottom of the tree up */
