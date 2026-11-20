@@ -84,6 +84,41 @@ static_assert(PISA_SHIFT <= SUBSECTION_SHIFT);
 DEFINE_STATIC_KEY_FALSE(pisa_key);
 EXPORT_SYMBOL(pisa_key);
 
+static unsigned int pisa_compact __read_mostly;
+static unsigned int pisa_target_usage_percent __read_mostly;
+static unsigned int pisa_old_ms __read_mostly;
+
+/* Enabled when pisa.compact > 0 or pisa.target_usage_percent > 0. */
+DEFINE_STATIC_KEY_FALSE(pisa_recycle_check_key);
+EXPORT_SYMBOL(pisa_recycle_check_key);
+
+static int pisa_recycle_param_set(const char *val, const struct kernel_param *kp)
+{
+	int ret;
+
+	ret = (kp->arg == &pisa_target_usage_percent) ?
+	      param_set_uint_minmax(val, kp, 0, 100) : param_set_uint(val, kp);
+
+	if (!ret) {
+		if (pisa_compact || pisa_target_usage_percent)
+			static_branch_enable(&pisa_recycle_check_key);
+		else
+			static_branch_disable(&pisa_recycle_check_key);
+	}
+	return ret;
+}
+
+static const struct kernel_param_ops pisa_recycle_param_ops = {
+	.set = pisa_recycle_param_set,
+	.get = param_get_uint,
+};
+
+/* Stop recycling partial-page blocks when free blocks exceed @pisa_compact PISA pages. */
+module_param_cb(compact, &pisa_recycle_param_ops, &pisa_compact, 0644);
+/* Stop recycling partial pages older than @pisa_old_ms when usage < @pisa_target_usage_percent%. */
+module_param_cb(target_usage_percent, &pisa_recycle_param_ops, &pisa_target_usage_percent, 0644);
+module_param_cb(old_ms, &pisa_recycle_param_ops, &pisa_old_ms, 0644);
+
 /*
  * Number of compact metadata / PISA-page IOVA slots (half of physical RAM). Each
  * PISA page holds one slot in [0, pisa_nr_slots), indexing @pisa_meta_array[slot]
@@ -121,8 +156,13 @@ static unsigned int pisa_slot_hint;	/* no free slot below this */
  */
 void pisa_slots_configure(void)
 {
-	pisa_nr_slots = min_t(unsigned long, totalram_pages() >> (PISA_ORDER + 1),
-			      PISA_MAX_SLOTS);
+	unsigned long max_slots = min_t(unsigned long, totalram_pages() >> (PISA_ORDER + 1),
+					PISA_MAX_SLOTS);
+
+	if (!pisa_max_pages)
+		pisa_max_pages = pisa_default_max_pages();
+	pisa_max_pages = min(pisa_max_pages, max_slots);
+	pisa_nr_slots = max_slots;
 }
 
 /* Return metadata for @pfn, or shared sink @pisa_meta_nil (flags == 0) if unbacked. */
@@ -180,6 +220,10 @@ bool pisa_place_meta(struct pisa_meta *meta)
 			to_list |= meta->on_list & PISA_LIST_SPARSE;
 	}
 
+	/* Done draining once idle or dense (on @idle, PISA_LIST_SPARSE only means dirty). */
+	if ((avail == bpp || !(to_list & PISA_LIST_SPARSE)) && READ_ONCE(meta->drain))
+		WRITE_ONCE(meta->drain, false);
+
 	if (to_list != meta->on_list) {
 		struct list_head *head;
 
@@ -205,6 +249,81 @@ bool pisa_place_meta(struct pisa_meta *meta)
 	}
 	return avail == bpp && pa->num_idle_pages > pa->max_idle_pages;
 }
+
+/*
+ * __pisa_page_can_recycle - Check if a block can stay cached in a caller pool
+ * @page: Block head page
+ *
+ * Called on the recycle fast path (per-CPU cache, TX page_frag) while the
+ * caller still owns @page (so its PISA page cannot be retired).
+ *
+ * Allow recycling when:
+ * - @meta is dense (not on a sparse partial list),
+ * - @meta is not already marked @drain and was recently allocated (within
+ *   @pisa_old_ms), or
+ * - unused blocks in @pa are within @pisa_compact * bpp or used capacity is
+ *   at least @pisa_target_usage_percent%.
+ * Otherwise mark @meta->drain and refuse recycling until @meta drains to idle
+ * or becomes dense again on allocation.
+ *
+ * Return: true if @page can be recycled in place, false if it should be
+ * released back to its allocator so sparse PISA pages can drain.
+ */
+static bool pisa_meta_can_recycle(struct pisa_meta *meta)
+{
+	unsigned int compact, target_pct, old_ms;
+	unsigned long bpp, in_use, free_blocks, max_age;
+	const struct pisa_alloc *pa;
+	long held;
+
+	/* Let a quarantined page drain: never recycle its blocks in place. */
+	if (unlikely(READ_ONCE(meta->flags) & PISA_QUARANTINED))
+		return false;
+
+	if (!(READ_ONCE(meta->on_list) & PISA_LIST_SPARSE))
+		return true;
+
+	if (READ_ONCE(meta->drain))
+		return false;
+
+	old_ms = READ_ONCE(pisa_old_ms);
+	if (old_ms) {
+		max_age = msecs_to_jiffies(min(old_ms, PISA_OLD_MS_MAX));
+		if (!time_after(jiffies, READ_ONCE(meta->alloc_jiffies) + max_age))
+			return true;
+	}
+
+	pa = READ_ONCE(meta->pa);
+	if (!pa || READ_ONCE(meta->list.prev) == &pa->partial ||
+	    READ_ONCE(meta->list.prev) == &pa->partial_dirty)
+		return true;
+
+	bpp = PISA_BLOCKS(pa->order);
+	held = pisa_alloc_held_pages(pa);
+	in_use = READ_ONCE(pa->blocks_in_use);
+	free_blocks = held > 0 && (unsigned long)held * bpp > in_use ?
+		      (unsigned long)held * bpp - in_use : 0;
+
+	compact = READ_ONCE(pisa_compact);
+	target_pct = READ_ONCE(pisa_target_usage_percent);
+	if ((!compact && !target_pct) ||
+	    (compact && free_blocks <= (unsigned long)compact * bpp) ||
+	    (target_pct && in_use * 100 >= (unsigned long)held * bpp * target_pct)) {
+		WRITE_ONCE(meta->alloc_jiffies, jiffies);
+		return true;
+	}
+
+	WRITE_ONCE(meta->drain, true);
+	return false;
+}
+
+bool __pisa_page_can_recycle(const struct page *page)
+{
+	unsigned long pfn = page_to_pfn(page);
+
+	return !is_pisa_pfn(pfn) || pisa_meta_can_recycle(pisa_meta_of_pfn(pfn));
+}
+EXPORT_SYMBOL(__pisa_page_can_recycle);
 
 /* PTE for @addr in a vmalloc metadata table, or NULL if not allocated. */
 static pte_t *pisa_meta_pte(unsigned long addr)
