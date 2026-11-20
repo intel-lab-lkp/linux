@@ -3389,11 +3389,14 @@ static int spi_nor_set_mtd_info(struct spi_nor *nor)
 
 static int spi_nor_hw_reset(struct spi_nor *nor)
 {
-	struct gpio_desc *reset;
+	struct gpio_desc *reset = nor->reset;
 
-	reset = devm_gpiod_get_optional(nor->dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR_OR_NULL(reset))
-		return PTR_ERR_OR_ZERO(reset);
+	if (!reset) {
+		reset = devm_gpiod_get_optional(nor->dev, "reset", GPIOD_OUT_LOW);
+		if (IS_ERR_OR_NULL(reset))
+			return PTR_ERR_OR_ZERO(reset);
+		nor->reset = reset;
+	}
 
 	/*
 	 * Experimental delay values by looking at different flash device
