@@ -125,7 +125,7 @@ static inline bool rxe_check_pagefault(struct ib_umem_odp *umem_odp, u64 iova,
 	bool need_fault = false;
 	u64 access = HMM_PFN_VALID;
 	u64 addr;
-	int idx;
+	unsigned long idx;
 
 	if (write)
 		access |= HMM_PFN_WRITE;
@@ -170,6 +170,9 @@ static int rxe_odp_map_range_and_lock(struct rxe_mr *mr, u64 iova, int length, u
 
 	if (unlikely(length < 1))
 		return -EINVAL;
+
+	if (unlikely(iova + length < iova))
+		return -EFAULT;
 
 	mutex_lock(&umem_odp->umem_mutex);
 
