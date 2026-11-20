@@ -5667,7 +5667,7 @@ static void leapraid_request_descript_handler(
 		break;
 	case LEAPRAID_RPY_DESC_FLG_ADDRESS_REPLY:
 		rep = le32_to_cpu(rpf->addr_rep.rep_frame_addr);
-		if (rep > (u32)adapter->mem_desc.rep_msg_dma +
+		if (rep >= (u32)adapter->mem_desc.rep_msg_dma +
 			   adapter->adapter_attr.rep_msg_qd *
 			   LEAPRAID_REPLY_SIZE ||
 		    rep < (u32)adapter->mem_desc.rep_msg_dma)
