@@ -10,7 +10,8 @@
  * VL		The vector length in bytes: 16 (PCLMULQDQ with SSE4.1), 32
  *		(VPCLMULQDQ with AVX2) or 64 (VPCLMULQDQ with AVX512BW/VL).  The
  *		function gets the matching target attribute.
- * CRC_BITS	The number of bits in the CRC.  Currently only 32 is supported.
+ * CRC_BITS	The number of bits in the CRC.  Currently 16, 32 and 64 are
+ *		supported.
  * CRC_MSB	1 if the CRC processes the most significant bit of each byte
  *		first, i.e. maps bit0 to x^0, ..., bit7 to x^7.  0 if it
  *		processes the least significant bit first, i.e. maps bit0 to x^7,
@@ -37,6 +38,9 @@
 #if CRC_BITS == 64
 #define crc_t		u64
 #define CRC_TO_VEC(crc)	_mm_cvtsi64_si128(crc)
+#elif CRC_BITS == 16
+#define crc_t		u16
+#define CRC_TO_VEC(crc)	_mm_cvtsi32_si128(crc)
 #else
 #define crc_t		u32
 #define CRC_TO_VEC(crc)	_mm_cvtsi32_si128(crc)
@@ -255,6 +259,8 @@ fold_done:
 	x0 = _mm_xor_si128(x0, x1);
 #if CRC_BITS == 64
 	return _mm_cvtsi128_si64(x0);
+#elif CRC_BITS == 16
+	return _mm_extract_epi16(x0, 3);
 #endif /* CRC_BITS == 64 */
 #elif CRC_BITS == 32
 	x1 = _mm_clmulepi64_si128(x0, k128, 0x10);

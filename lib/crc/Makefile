@@ -22,6 +22,7 @@ crc-t10dif-$(CONFIG_ARM64) += arm64/crc-t10dif-core.o
 crc-t10dif-$(CONFIG_PPC) += powerpc/crct10dif-vpmsum_asm.o
 crc-t10dif-$(CONFIG_RISCV) += riscv/crc16_msb.o
 crc-t10dif-$(CONFIG_X86) += x86/crc16-msb-pclmul.o
+CFLAGS_x86/crc16-msb-pclmul.o += $(x86-intrin-cflags)
 endif
 
 obj-$(CONFIG_CRC32) += crc32.o
