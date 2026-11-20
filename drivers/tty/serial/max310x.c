@@ -331,6 +331,7 @@ struct max310x_port {
 	const struct max310x_if_cfg *if_cfg;
 	struct regmap		*regmap;
 	struct clk		*clk;
+	unsigned long		poll_ports;	/* ports to service once without an IRQ */
 #ifdef CONFIG_GPIOLIB
 	struct gpio_chip	gpio;
 #endif
@@ -1076,7 +1077,7 @@ static irqreturn_t max310x_ist(int irq, void *dev_id)
 			WARN_ON_ONCE(regmap_read(s->regmap,
 						 MAX310X_GLOBALIRQ_REG, &val));
 
-			irq = val;
+			irq = val & ~xchg(&s->poll_ports, 0);
 
 			for_each_clear_bit(port, &irq, s->devtype->nr) {
 				done = false;
@@ -1539,6 +1540,7 @@ static int max310x_rs485_config(struct uart_port *port, struct ktermios *termios
 
 static int max310x_startup(struct uart_port *port)
 {
+	struct max310x_port *s = dev_get_drvdata(port->dev);
 	struct max310x_one *one = to_max310x_port(port);
 	unsigned int val;
 
@@ -1595,11 +1597,19 @@ static int max310x_startup(struct uart_port *port)
 	val = MAX310X_IRQ_RXEMPTY_BIT | MAX310X_IRQ_TXEMPTY_BIT;
 	max310x_port_write(port, MAX310X_IRQEN_REG, val | MAX310X_IRQ_CTS_BIT);
 
+	/*
+	 * A character received since the FIFO reset has lost its interrupt
+	 * to the status read above: have the handler look at this port once.
+	 */
+	set_bit(one - s->p, &s->poll_ports);
+	irq_wake_thread(port->irq, s);
+
 	return 0;
 }
 
 static void max310x_shutdown(struct uart_port *port)
 {
+	struct max310x_port *s = dev_get_drvdata(port->dev);
 	struct max310x_one *one = to_max310x_port(port);
 
 	/*
@@ -1612,6 +1622,7 @@ static void max310x_shutdown(struct uart_port *port)
 	scoped_guard(spinlock_irqsave, &port->lock)
 		one->tx_teardown = true;
 	max310x_port_write(port, MAX310X_IRQEN_REG, 0);
+	clear_bit(one - s->p, &s->poll_ports);
 
 	/*
 	 * Stop the transmitter: the character in flight completes, data
