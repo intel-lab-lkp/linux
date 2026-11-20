@@ -136,6 +136,9 @@ void ksmbd_vfs_query_maximal_access(const struct mnt_idmap *idmap,
 				FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
 				FILE_DELETE_CHILD);
 
+	if (IS_APPEND(d_inode(dentry)) && !S_ISDIR(d_inode(dentry)->i_mode))
+		*daccess &= ~(FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE);
+
 	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_READ))
 		*daccess |= FILE_READ_DATA_LE | FILE_READ_EA_LE;
 

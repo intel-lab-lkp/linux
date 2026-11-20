@@ -5122,6 +5122,13 @@ resolve_path:
 		goto err_out;
 	}
 
+	if (IS_APPEND(d_inode(path.dentry)) && !(open_flags & O_APPEND) &&
+	    (open_flags & O_ACCMODE) != O_RDONLY &&
+	    daccess & (FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE)) {
+		rc = -EACCES;
+		goto err_out;
+	}
+
 	rc = 0;
 	filp = dentry_open(&path, open_flags, current_cred());
 	if (IS_ERR(filp)) {
