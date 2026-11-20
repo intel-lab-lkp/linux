@@ -63,6 +63,15 @@ void ath6kl_core_rx_complete(struct ath6kl *ar, struct sk_buff *skb, u8 pipe)
 }
 EXPORT_SYMBOL(ath6kl_core_rx_complete);
 
+static void ath6kl_core_free_firmwares(struct ath6kl *ar)
+{
+	kfree(ar->fw_board);
+	kfree(ar->fw_otp);
+	vfree(ar->fw);
+	kfree(ar->fw_patch);
+	kfree(ar->fw_testscript);
+}
+
 int ath6kl_core_init(struct ath6kl *ar, enum ath6kl_htc_type htc_type)
 {
 	struct ath6kl_bmi_target_info targ_info;
@@ -122,8 +131,6 @@ int ath6kl_core_init(struct ath6kl *ar, enum ath6kl_htc_type htc_type)
 	ret = ath6kl_init_fetch_firmwares(ar);
 	if (ret)
 		goto err_htc_cleanup;
-
-	/* FIXME: we should free all firmwares in the error cases below */
 
 	/*
 	 * Backwards compatibility support for older ar6004 firmware images
@@ -252,6 +259,7 @@ err_rxbuf_cleanup:
 	clear_bit(WMI_ENABLED, &ar->flag);
 	ar->wmi = NULL;
 err_htc_cleanup:
+	ath6kl_core_free_firmwares(ar);
 	ath6kl_htc_cleanup(ar->htc_target);
 err_power_off:
 	ath6kl_hif_power_off(ar);
@@ -346,11 +354,7 @@ void ath6kl_core_cleanup(struct ath6kl *ar)
 
 	ath6kl_debug_cleanup(ar);
 
-	kfree(ar->fw_board);
-	kfree(ar->fw_otp);
-	vfree(ar->fw);
-	kfree(ar->fw_patch);
-	kfree(ar->fw_testscript);
+	ath6kl_core_free_firmwares(ar);
 
 	ath6kl_cfg80211_cleanup(ar);
 }
