@@ -43,8 +43,13 @@ static LIST_HEAD(phram_list);
 static int phram_erase(struct mtd_info *mtd, struct erase_info *instr)
 {
 	u_char *start = mtd->priv;
+	struct device_node *np = mtd_get_of_node(mtd);
+	bool cached = np ? !of_property_read_bool(np, "no-map") : false;
 
-	memset(start + instr->addr, 0xff, instr->len);
+	if (cached)
+		memset(start + instr->addr, 0xff, instr->len);
+	else
+		memset_io(start + instr->addr, 0xff, instr->len);
 
 	return 0;
 }
@@ -66,8 +71,13 @@ static int phram_read(struct mtd_info *mtd, loff_t from, size_t len,
 		size_t *retlen, u_char *buf)
 {
 	u_char *start = mtd->priv;
+	struct device_node *np = mtd_get_of_node(mtd);
+	bool cached = np ? !of_property_read_bool(np, "no-map") : false;
 
-	memcpy(buf, start + from, len);
+	if (cached)
+		memcpy(buf, start + from, len);
+	else
+		memcpy_fromio(buf, start + from, len);
 	*retlen = len;
 	return 0;
 }
@@ -76,8 +86,13 @@ static int phram_write(struct mtd_info *mtd, loff_t to, size_t len,
 		size_t *retlen, const u_char *buf)
 {
 	u_char *start = mtd->priv;
+	struct device_node *np = mtd_get_of_node(mtd);
+	bool cached = np ? !of_property_read_bool(np, "no-map") : false;
 
-	memcpy(start + to, buf, len);
+	if (cached)
+		memcpy(start + to, buf, len);
+	else
+		memcpy_fromio(start + to, buf, len);
 	*retlen = len;
 	return 0;
 }
