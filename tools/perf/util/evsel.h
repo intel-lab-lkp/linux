@@ -99,6 +99,7 @@ struct evsel {
 		bool			skippable;
 		bool			retire_lat;
 		bool			dont_regroup;
+		bool			has_user_cpus;
 		bool			default_metricgroup; /* A member of the Default metricgroup */
 		bool			default_show_events; /* If a default group member, show the event */
 		struct list_head	config_terms;
