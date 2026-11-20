@@ -49,6 +49,17 @@ Run dd to read a file and see if rate is throttled to 1MB/s or not::
 
 Limits for writes can be put using blkio.throttle.write_bps_device file.
 
+I/O statistics without throttling
+---------------------------------
+
+By default, ``blkio.throttle.io_service_bytes``,
+``blkio.throttle.io_serviced`` and their recursive variants start counting
+I/O for a disk on the first write to a throttle limit file for that disk.
+
+To collect these statistics without setting upper I/O rate limits, add
+``blk_throttle.eager_init=1`` to the kernel command line. This activates
+the throttling policy as each disk is created.
+
 Hierarchical Cgroups
 ====================
 

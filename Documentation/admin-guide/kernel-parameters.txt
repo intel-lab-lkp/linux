@@ -646,6 +646,17 @@ Kernel parameters
 			embedded devices based on command line input.
 			See Documentation/block/cmdline-partition.rst
 
+	blk_throttle.eager_init=
+			[KNL] Format: <bool>
+			Requires CONFIG_BLK_DEV_THROTTLING=y.
+			Enable cgroup v1 throttle statistics without setting
+			upper I/O rate limits.
+			Activate blk-throttle when each disk is created.
+			Eager initialization uses additional memory for each disk.
+			The parameter is read-only at runtime.
+			Default: off (initialize on the first throttle limit
+			write).
+
 	boot_delay=	[KNL,EARLY]
 			Milliseconds to delay each printk during boot.
 			Only works if CONFIG_BOOT_PRINTK_DELAY is enabled,

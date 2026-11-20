@@ -1490,6 +1490,7 @@ int blkcg_init_disk(struct gendisk *disk)
 	struct request_queue *q = disk->queue;
 	struct blkcg_gq *new_blkg, *blkg;
 	bool preloaded;
+	int ret;
 
 	/*
 	 * If the queue is shared across disk rebind (e.g., SCSI), the
@@ -1521,7 +1522,11 @@ int blkcg_init_disk(struct gendisk *disk)
 	if (preloaded)
 		radix_tree_preload_end();
 
-	return 0;
+	ret = blk_throtl_init_disk(disk);
+	if (ret)
+		blkg_destroy_all(disk);
+
+	return ret;
 
 err_unlock:
 	spin_unlock_irq(&q->queue_lock);

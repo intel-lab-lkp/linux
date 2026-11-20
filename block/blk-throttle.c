@@ -26,6 +26,10 @@
 /* A workqueue to queue throttle related work */
 static struct workqueue_struct *kthrotld_workqueue;
 
+static bool eager_init;
+module_param(eager_init, bool, 0444);
+MODULE_PARM_DESC(eager_init, "Initialize blk-throttle eagerly for each disk");
+
 #define rb_entry_tg(node)	rb_entry((node), struct throtl_grp, rb_node)
 
 struct throtl_data
@@ -1349,6 +1353,13 @@ static int blk_throtl_init(struct gendisk *disk)
 	return ret;
 }
 
+int blk_throtl_init_disk(struct gendisk *disk)
+{
+	if (!eager_init)
+		return 0;
+
+	return blk_throtl_init(disk);
+}
 
 static ssize_t tg_set_conf(struct kernfs_open_file *of,
 			   char *buf, size_t nbytes, loff_t off, bool is_u64)
