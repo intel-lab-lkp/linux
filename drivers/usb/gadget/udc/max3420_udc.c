@@ -1198,7 +1198,7 @@ static void max3420_eps_init(struct max3420_udc *udc)
 static int max3420_probe(struct spi_device *spi)
 {
 	struct max3420_udc *udc;
-	int err, irq;
+	int err, irq, udc_irq;
 	u8 reg[8];
 
 	if (spi->controller->flags & SPI_CONTROLLER_HALF_DUPLEX) {
@@ -1252,8 +1252,8 @@ static int max3420_probe(struct spi_device *spi)
 
 	spi_set_drvdata(spi, udc);
 
-	irq = of_irq_get_byname(spi->dev.of_node, "udc");
-	err = devm_request_irq(&spi->dev, irq, max3420_irq_handler, 0,
+	udc_irq = of_irq_get_byname(spi->dev.of_node, "udc");
+	err = devm_request_irq(&spi->dev, udc_irq, max3420_irq_handler, 0,
 			       "max3420", udc);
 	if (err < 0)
 		goto del_gadget;
@@ -1283,10 +1283,16 @@ static int max3420_probe(struct spi_device *spi)
 		err = devm_request_irq(&spi->dev, irq,
 				       max3420_vbus_handler, 0, "vbus", udc);
 		if (err < 0)
-			goto del_gadget;
+			goto stop_thread;
 	}
 
 	return 0;
+
+stop_thread:
+	usb_del_gadget_udc(&udc->gadget);
+	disable_irq(udc_irq);
+	kthread_stop(udc->thread_task);
+	return err;
 
 del_gadget:
 	usb_del_gadget_udc(&udc->gadget);
