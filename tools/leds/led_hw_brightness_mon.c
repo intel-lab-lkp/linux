@@ -14,6 +14,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,12 +22,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <linux/uleds.h>
-
 int main(int argc, char const *argv[])
 {
 	int fd, ret;
-	char brightness_file_path[LED_MAX_NAME_SIZE + 11];
+	char brightness_file_path[PATH_MAX];
 	struct pollfd pollfd;
 	struct timespec ts;
 	char buf[11];
@@ -36,8 +35,12 @@ int main(int argc, char const *argv[])
 		return 1;
 	}
 
-	snprintf(brightness_file_path, LED_MAX_NAME_SIZE,
-		 "/sys/class/leds/%s/brightness_hw_changed", argv[1]);
+	ret = snprintf(brightness_file_path, sizeof(brightness_file_path),
+		       "/sys/class/leds/%s/brightness_hw_changed", argv[1]);
+	if (ret < 0 || (size_t)ret >= sizeof(brightness_file_path)) {
+		fprintf(stderr, "Invalid LED brightness path\n");
+		return 1;
+	}
 
 	fd = open(brightness_file_path, O_RDONLY);
 	if (fd == -1) {
