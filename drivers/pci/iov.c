@@ -420,10 +420,28 @@ static ssize_t sriov_numvfs_show(struct device *dev,
 	struct pci_dev *pdev = to_pci_dev(dev);
 	u16 num_vfs;
 
-	/* Serialize vs sriov_numvfs_store() so readers see valid num_VFs */
-	device_lock(&pdev->dev);
-	num_vfs = pdev->sriov->num_VFs;
-	device_unlock(&pdev->dev);
+	/*
+	 * Serialize vs sriov_numvfs_store() so readers see valid num_VFs
+	 * while VFs are being enabled.  num_VFs is only set once the VFs
+	 * have been added, and only cleared once they have all been
+	 * removed, so a non-zero value never reports fewer VFs than exist
+	 * and can be returned without waiting.  Disabling SR-IOV can hold
+	 * the device lock for a long time, e.g. while a VF driver unbind
+	 * waits for a vfio user to release the VF, and readers should not
+	 * sleep behind that.
+	 */
+	if (device_trylock(&pdev->dev)) {
+		num_vfs = pdev->sriov->num_VFs;
+		device_unlock(&pdev->dev);
+	} else {
+		num_vfs = READ_ONCE(pdev->sriov->num_VFs);
+		if (!num_vfs) {
+			if (device_lock_interruptible(&pdev->dev))
+				return -EINTR;
+			num_vfs = pdev->sriov->num_VFs;
+			device_unlock(&pdev->dev);
+		}
+	}
 
 	return sysfs_emit(buf, "%u\n", num_vfs);
 }
@@ -716,7 +734,7 @@ static int sriov_enable(struct pci_dev *dev, int nr_virtfn)
 		goto err_pcibios;
 
 	kobject_uevent(&dev->dev.kobj, KOBJ_CHANGE);
-	iov->num_VFs = nr_virtfn;
+	WRITE_ONCE(iov->num_VFs, nr_virtfn);
 
 	return 0;
 
@@ -764,7 +782,7 @@ static void sriov_disable(struct pci_dev *dev)
 	if (iov->link != dev->devfn)
 		sysfs_remove_link(&dev->dev.kobj, "dep_link");
 
-	iov->num_VFs = 0;
+	WRITE_ONCE(iov->num_VFs, 0);
 	pci_iov_set_numvfs(dev, 0);
 }
 
