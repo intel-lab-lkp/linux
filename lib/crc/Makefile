@@ -53,8 +53,9 @@ crc64-$(CONFIG_ARM) += crc64-neon.o
 crc64-$(CONFIG_ARM64) += crc64-neon.o
 
 crc64-$(CONFIG_RISCV) += riscv/crc64_lsb.o riscv/crc64_msb.o
-crc64-$(CONFIG_X86) += x86/crc64-pclmul.o x86/crc64-msb-pclmul.o
+crc64-$(CONFIG_X86) += x86/crc64-msb-pclmul.o x86/crc64-lsb-pclmul.o
 CFLAGS_x86/crc64-msb-pclmul.o += $(x86-intrin-cflags)
+CFLAGS_x86/crc64-lsb-pclmul.o += $(x86-intrin-cflags)
 endif # CONFIG_CRC64_ARCH
 
 obj-y += tests/

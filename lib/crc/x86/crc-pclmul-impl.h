@@ -264,6 +264,20 @@ fold_done:
 	x1 = _mm_clmulepi64_si128(x1, k128, 0x10);
 	x0 = _mm_xor_si128(x0, x1);
 	return _mm_extract_epi32(x0, 2);
+#else
+	/*
+	 * For an LSB-first CRC-64 the low qword of x1, floor(t0 / G), must also
+	 * be XORed into the CRC.  Move it to the high qword, the one that is
+	 * extracted, so that the two XORs can be done together.
+	 */
+	x1 = _mm_clmulepi64_si128(x0, k128, 0x10);
+	x0 = _mm_xor_si128(_mm_srli_si128(x0, 8), x1);
+	k128 = consts[4];
+	x1 = _mm_clmulepi64_si128(x0, k128, 0x00);
+	x0 = _mm_xor_si128(x0, _mm_unpacklo_epi64(x1, x1));
+	x1 = _mm_clmulepi64_si128(x1, k128, 0x10);
+	x0 = _mm_xor_si128(x0, x1);
+	return _mm_extract_epi64(x0, 1);
 #endif /* CRC_MSB */
 }
 
