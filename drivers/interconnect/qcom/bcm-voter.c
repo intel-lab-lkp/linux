@@ -390,6 +390,46 @@ out:
 }
 EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
 
+/*
+ * ALC is not modeled by any icc node, but the bootloader may leave it voted,
+ * which prevents the SoC from reaching CX collapse and AOSS shutdown.
+ */
+static void bcm_voter_clear_alc(struct bcm_voter *voter)
+{
+	struct tcs_cmd cmd;
+	u32 addr;
+	int ret;
+
+	addr = cmd_db_read_addr("ALC");
+	if (!addr)
+		return;
+
+	tcs_cmd_gen(&cmd, 12, 0, addr, true,
+		    voter->tcs_wait & BIT(QCOM_ICC_BUCKET_AMC));
+
+	ret = rpmh_write(voter->dev, RPMH_ACTIVE_ONLY_STATE, &cmd, 1);
+	if (ret) {
+		dev_err(voter->dev, "Error sending ALC AMC RPMH request (%d)\n", ret);
+		return;
+	}
+
+	tcs_cmd_gen(&cmd, 0, 0, addr, true,
+		    voter->tcs_wait & BIT(QCOM_ICC_BUCKET_WAKE));
+
+	ret = rpmh_write(voter->dev, RPMH_WAKE_ONLY_STATE, &cmd, 1);
+	if (ret) {
+		dev_err(voter->dev, "Error sending ALC WAKE RPMH request (%d)\n", ret);
+		return;
+	}
+
+	tcs_cmd_gen(&cmd, 0, 0, addr, true,
+		    voter->tcs_wait & BIT(QCOM_ICC_BUCKET_SLEEP));
+
+	ret = rpmh_write(voter->dev, RPMH_SLEEP_STATE, &cmd, 1);
+	if (ret)
+		dev_err(voter->dev, "Error sending ALC SLEEP RPMH request (%d)\n", ret);
+}
+
 static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -408,6 +448,8 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 	mutex_init(&voter->lock);
 	INIT_LIST_HEAD(&voter->commit_list);
 	INIT_LIST_HEAD(&voter->ws_list);
+
+	bcm_voter_clear_alc(voter);
 
 	mutex_lock(&bcm_voter_lock);
 	list_add_tail(&voter->voter_node, &bcm_voters);
