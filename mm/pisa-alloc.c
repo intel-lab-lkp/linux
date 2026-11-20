@@ -42,6 +42,8 @@
 #include <linux/workqueue.h>
 #include <net/sock.h>
 
+#include "internal.h"
+#include "page_alloc.h"
 #include "pisa-priv.h"
 
 /* Idle PISA pages over the allocator watermark queued locklessly for release. */
@@ -708,6 +710,64 @@ unsigned long __pisa_alloc_pages_bulk(gfp_t gfp, unsigned int order,
 	if (!order || (gfp & __GFP_COMP))
 		pa = pisa_node_pa(preferred_nid, order, !(gfp & __GFP_WRITE));
 	return pisa_alloc_bulk(pa, gfp & ~__GFP_PISA_RW, nr_pages, page_array, frozen);
+}
+
+static struct pisa_alloc *pisa_slab_pa_ensure(int nid, unsigned int order)
+{
+	return pisa_alloc_ensure(&pisa_nodes[nid].slab_pa[order], nid, order,
+				 DMA_TO_DEVICE, false, "pisa_slab_o%u_n%d", order, nid);
+}
+
+/**
+ * pisa_slab_cache_init - Create the allocators behind a SLAB_CACHE_PISA_RO cache
+ * @order: Slab page order of the cache
+ *
+ * Called at cache creation, so that the first allocations, which may be atomic
+ * or node-bound, find the allocator of every memory node.
+ *
+ * Return: 0, -EINVAL for an unsupported @order, or -ENOMEM.
+ */
+int pisa_slab_cache_init(unsigned int order)
+{
+	int nid;
+
+	if (order > PISA_MAX_ALLOC_ORDER)
+		return -EINVAL;
+	for_each_node_state(nid, N_MEMORY) {
+		if (!pisa_slab_pa_ensure(nid, order))
+			return -ENOMEM;
+	}
+	return 0;
+}
+
+/* Allocate a zeroed read-only PISA folio for SLAB_CACHE_PISA_RO. */
+struct folio *__pisa_alloc_folio(gfp_t gfp, unsigned int order, int nid)
+{
+	int target_nid = pisa_sanitize_nid(nid);
+	struct page *page = NULL;
+	struct pisa_alloc *pa;
+
+	if (order > PISA_MAX_ALLOC_ORDER)
+		return NULL;
+	/* Pairs with smp_store_release() in pisa_alloc_ensure(). */
+	pa = smp_load_acquire(&pisa_nodes[target_nid].slab_pa[order]);
+	if (unlikely(!pa)) {
+		gfp_t ctx = current_gfp_context(gfp);
+
+		/* Only for a node that got memory after pisa_slab_cache_init(). */
+		if (!gfpflags_allow_blocking(ctx) ||
+		    (ctx & (__GFP_FS | __GFP_IO)) != (__GFP_FS | __GFP_IO))
+			return NULL;
+		pa = pisa_slab_pa_ensure(target_nid, order);
+	}
+	pisa_alloc_bulk(pa, gfp & ~__GFP_THISNODE, 1, &page, true);
+	if (page && (gfp & __GFP_THISNODE) && nid != NUMA_NO_NODE &&
+	    page_to_nid(page) != nid) {
+		/* @page is frozen (refcount 0): __free_pages() would underflow it. */
+		free_frozen_pages(page, order);
+		return NULL;
+	}
+	return page ? page_folio(page) : NULL;
 }
 
 /**

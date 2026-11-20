@@ -14,6 +14,8 @@ struct folio_batch;
 unsigned long __pisa_alloc_pages_bulk(gfp_t gfp, unsigned int order,
 				      int preferred_nid, int nr_pages,
 				      struct page **page_array, bool frozen);
+struct folio *__pisa_alloc_folio(gfp_t gfp, unsigned int order, int nid);
+int pisa_slab_cache_init(unsigned int order);
 bool __pisa_free_page(struct page *page, unsigned int order);
 bool __pisa_bio_migrate_pages(struct bio *bio, struct iov_iter *iter,
 			      enum dma_data_direction dir);
@@ -61,6 +63,13 @@ pisa_alloc_pages(gfp_t *gfp, unsigned int order, int preferred_nid,
 
 	pisa_alloc_pages_bulk(gfp, order, preferred_nid, nodemask, 1, &page, true);
 	return page;
+}
+
+/* Hook for SLAB_CACHE_PISA_RO in alloc_slab_page() (guarded by @pisa_key). */
+static inline struct folio *
+pisa_alloc_folio(gfp_t gfp, unsigned int order, int nid)
+{
+	return pisa_enabled() ? __pisa_alloc_folio(gfp, order, nid) : NULL;
 }
 
 /* Hook for __free_pages_prepare() (guarded by @pisa_key). */
@@ -127,6 +136,17 @@ pisa_alloc_pages(gfp_t *gfp, unsigned int order, int preferred_nid,
 		 nodemask_t *nodemask)
 {
 	return NULL;
+}
+
+static inline struct folio *
+pisa_alloc_folio(gfp_t gfp, unsigned int order, int nid)
+{
+	return NULL;
+}
+
+static inline int pisa_slab_cache_init(unsigned int order)
+{
+	return 0;
 }
 
 static inline bool pisa_free_page(struct page *page, unsigned int order)
