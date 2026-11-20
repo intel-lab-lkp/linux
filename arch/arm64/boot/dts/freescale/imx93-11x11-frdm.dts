@@ -75,7 +75,7 @@
 };
 
 &usdhc3 {
-	bus-width = <4>;
+	bus-width = <8>;
 	keep-power-in-suspend;
 	mmc-pwrseq = <&usdhc3_pwrseq>;
 	non-removable;
