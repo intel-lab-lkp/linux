@@ -2250,7 +2250,7 @@ static bool perf_pmu_alias__check_deprecated(struct perf_pmu *pmu, struct perf_p
 	const char *check_terms;
 	bool has_legacy_config;
 
-	if (alias->legacy_deprecated_checked)
+	if (pmu->from_env || alias->legacy_deprecated_checked)
 		return alias->deprecated;
 
 	alias->legacy_deprecated_checked = true;
@@ -2583,6 +2583,37 @@ free_caps:
 	return -ENOMEM;
 }
 
+int perf_pmu__add_cap(struct perf_pmu *pmu, const char *name, const char *value)
+{
+	struct perf_pmu_caps *caps;
+
+	if (!pmu || !name || !value)
+		return -EINVAL;
+	if (perf_pmu__get_cap(pmu, name))
+		return 0;
+
+	caps = zalloc(sizeof(*caps));
+	if (!caps)
+		return -ENOMEM;
+
+	caps->name = strdup(name);
+	if (!caps->name) {
+		free(caps);
+		return -ENOMEM;
+	}
+	caps->value = strdup(value);
+	if (!caps->value) {
+		zfree(&caps->name);
+		free(caps);
+		return -ENOMEM;
+	}
+	list_add_tail(&caps->list, &pmu->caps);
+	pmu->nr_caps++;
+	if (!strcmp(name, "max_precise"))
+		pmu->max_precise = atoi(value);
+	return 0;
+}
+
 static void perf_pmu__del_caps(struct perf_pmu *pmu)
 {
 	struct perf_pmu_caps *caps, *tmp;
@@ -2881,6 +2912,28 @@ int perf_pmu__for_each_name_from_config(struct perf_pmu *pmu, __u32 type, u64 co
 	if (!pmu)
 		return 0;
 
+	/*
+	 * PMUs reconstructed from perf.data headers lack sysfs format files, so
+	 * format-based JSON aliases cannot be parsed directly. Delegate to the
+	 * matching live host PMU when available, otherwise only resolve legacy
+	 * hardware and cache encodings.
+	 */
+	if (pmu->from_env && list_empty(&pmu->format) &&
+	    pmu->events_table != perf_pmu__default_core_events_table()) {
+		struct perf_pmu *host_pmu =
+			perf_pmus__find(perf_env__pmus(host_env()), pmu->name);
+
+		if (host_pmu && !host_pmu->from_env &&
+		    host_pmu->events_table == pmu->events_table &&
+		    (pmu->events_table || !pmu->is_core)) {
+			__u32 match_type = (type == pmu->type) ? host_pmu->type : type;
+
+			return perf_pmu__for_each_name_from_config(host_pmu, match_type,
+								   config, cb, data);
+		}
+		goto legacy_names;
+	}
+
 	pmu_aliases_parse(pmu);
 	pmu_add_cpu_aliases(pmu);
 	hashmap__for_each_entry(pmu->aliases, entry, bkt) {
@@ -2894,6 +2947,7 @@ int perf_pmu__for_each_name_from_config(struct perf_pmu *pmu, __u32 type, u64 co
 		if (ret)
 			return ret;
 	}
+legacy_names:
 	if (pmu->is_core && (type == PERF_TYPE_HARDWARE || type == PERF_TYPE_HW_CACHE)) {
 		struct legacy_name_args args = {
 			.type = type,
