@@ -178,7 +178,9 @@ static int usbio_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int nu
 	struct usbio_i2c *i2c = i2c_get_adapdata(adap);
 	int ret;
 
-	usbio_acquire(i2c->adev);
+	ret = usbio_acquire(i2c->adev);
+	if (ret)
+		return ret;
 
 	ret = usbio_i2c_init(adap, msgs);
 	if (ret)
