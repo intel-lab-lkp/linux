@@ -106,6 +106,19 @@ static bool mm81x_usb_urb_status_is_disconnect(const struct urb *urb)
 		(urb->status == -ETIME) || (urb->status == -EPIPE));
 }
 
+static void mm81x_usb_clear_halt(struct mm81x *mors, struct mm81x_usb *musb,
+				 struct mm81x_usb_endpoint *ep, bool dir_in)
+{
+	int ret;
+
+	ret = usb_clear_halt(musb->udev,
+			     dir_in ? usb_rcvbulkpipe(musb->udev, ep->addr) :
+				      usb_sndbulkpipe(musb->udev, ep->addr));
+	if (ret)
+		dev_err(mors->dev, "failed to clear halt of endpoint %u: %d\n",
+			ep->addr, ret);
+}
+
 static void mm81x_usb_int_handler(struct urb *urb)
 {
 	int ret;
@@ -266,6 +279,10 @@ static int mm81x_usb_cmd(struct mm81x_usb *musb,
 	}
 
 	musb->ongoing_cmd = false;
+
+	if (musb->errors == -EPIPE)
+		mm81x_usb_clear_halt(mors, musb, ep, false);
+
 	return musb->errors ? musb->errors : writesize;
 
 error:
@@ -374,6 +391,9 @@ static int mm81x_usb_mem_read(struct mm81x_usb *musb, u32 address, u8 *data,
 
 	if (musb->errors) {
 		ret = musb->errors;
+		if (ret == -EPIPE)
+			mm81x_usb_clear_halt(mors, musb,
+					     &musb->endpoints[MM81X_EP_MEM_RD], true);
 		dev_err(mors->dev, "mem read error %d", ret);
 		goto error;
 	}
@@ -444,6 +464,9 @@ static int mm81x_usb_mem_write(struct mm81x_usb *musb, u32 address, u8 *data,
 
 	if (musb->errors) {
 		ret = musb->errors;
+		if (ret == -EPIPE)
+			mm81x_usb_clear_halt(mors, musb,
+					     &musb->endpoints[MM81X_EP_MEM_WR], false);
 		dev_err(mors->dev, "error %d", ret);
 		goto error;
 	}
