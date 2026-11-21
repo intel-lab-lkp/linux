@@ -373,10 +373,16 @@ EXPORT_SYMBOL(key_alloc);
  */
 int key_payload_reserve(struct key *key, size_t datalen)
 {
-	int delta = (int)datalen - key->datalen;
+	int delta;
 	int ret = 0;
 
 	key_check(key);
+
+	/* key->quotalen is an unsigned short and cannot represent this. */
+	if (test_bit(KEY_FLAG_IN_QUOTA, &key->flags) && datalen > USHRT_MAX)
+		return -EDQUOT;
+
+	delta = (int)datalen - key->datalen;
 
 	/* contemplate the quota adjustment */
 	if (delta != 0 && test_bit(KEY_FLAG_IN_QUOTA, &key->flags)) {
@@ -386,9 +392,15 @@ int key_payload_reserve(struct key *key, size_t datalen)
 
 		spin_lock_irqsave(&key->user->lock, flags);
 
+		/*
+		 * key->quotalen is an unsigned short.  Reject a charge that
+		 * would wrap it; key_put() refunds only the stored value, so
+		 * a wrap would leak quota.
+		 */
 		if (delta > 0 &&
 		    (key->user->qnbytes + delta > maxbytes ||
-		     key->user->qnbytes + delta < key->user->qnbytes)) {
+		     key->user->qnbytes + delta < key->user->qnbytes ||
+		     (size_t)key->quotalen + delta > USHRT_MAX)) {
 			ret = -EDQUOT;
 		}
 		else {
