@@ -631,6 +631,18 @@ static u32 convert_ltr_scale(u32 val)
 	return 1U << (5 * val);
 }
 
+/*
+ * Every ltr_show map ends with CURRENT_PLATFORM and AGGREGATED_SYSTEM. Unlike
+ * the per-IP rows, these PMC registers do not hold an LTR message payload as
+ * defined by PCIe; on Tiger Lake, for example, AGGREGATED_SYSTEM has the
+ * reserved bits 14:13 set and reads 0x7fffdff. Do not decode them.
+ */
+static bool pmc_core_ltr_is_summary(const struct pmc_bit_map *map,
+				    unsigned int index)
+{
+	return !map[index + 1].name || !map[index + 2].name;
+}
+
 static int pmc_core_ltr_show(struct seq_file *s, void *unused)
 {
 	struct pmc_dev *pmcdev = s->private;
@@ -654,6 +666,7 @@ static int pmc_core_ltr_show(struct seq_file *s, void *unused)
 		map = pmc->map->ltr_show_sts;
 		for (index = 0; map[index].name; index++) {
 			bool ltr_ign_data;
+			bool summary = pmc_core_ltr_is_summary(map, index);
 
 			if (index > pmc->map->ltr_ignore_max)
 				ltr_ign_data = false;
@@ -666,12 +679,12 @@ static int pmc_core_ltr_show(struct seq_file *s, void *unused)
 			snoop_ltr = ltr_raw_data & ~MTPMC_MASK;
 			nonsnoop_ltr = (ltr_raw_data >> 0x10) & ~MTPMC_MASK;
 
-			if (FIELD_GET(LTR_REQ_NONSNOOP, ltr_raw_data)) {
+			if (!summary && FIELD_GET(LTR_REQ_NONSNOOP, ltr_raw_data)) {
 				scale = FIELD_GET(LTR_DECODED_SCALE, nonsnoop_ltr);
 				val = FIELD_GET(LTR_DECODED_VAL, nonsnoop_ltr);
 				decoded_non_snoop_ltr = val * convert_ltr_scale(scale);
 			}
-			if (FIELD_GET(LTR_REQ_SNOOP, ltr_raw_data)) {
+			if (!summary && FIELD_GET(LTR_REQ_SNOOP, ltr_raw_data)) {
 				scale = FIELD_GET(LTR_DECODED_SCALE, snoop_ltr);
 				val = FIELD_GET(LTR_DECODED_VAL, snoop_ltr);
 				decoded_snoop_ltr = val * convert_ltr_scale(scale);
