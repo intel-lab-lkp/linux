@@ -363,9 +363,32 @@ static void ath11k_ahb_ce_irqs_disable(struct ath11k_base *ab)
 	}
 }
 
+static void ath11k_ahb_ce_irq_lines(struct ath11k_base *ab, bool enable)
+{
+	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
+	int i, irq;
+
+	if (ab_ahb->ce_irqs_masked == !enable)
+		return;
+
+	for (i = 0; i < ab->hw_params.ce_count; i++) {
+		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
+			continue;
+
+		irq = ab->irq_num[ATH11K_IRQ_CE0_OFFSET + i];
+		if (enable)
+			enable_irq(irq);
+		else
+			disable_irq(irq);
+	}
+
+	ab_ahb->ce_irqs_masked = !enable;
+}
+
 static int ath11k_ahb_start(struct ath11k_base *ab)
 {
 	ath11k_ahb_ce_irqs_enable(ab);
+	ath11k_ahb_ce_irq_lines(ab, true);
 	ath11k_ce_rx_post_buf(ab);
 
 	return 0;
@@ -656,8 +679,8 @@ static int ath11k_ahb_config_irq(struct ath11k_base *ab)
 		tasklet_setup(&ce_pipe->intr_tq, ath11k_ahb_ce_tasklet);
 		irq = platform_get_irq_byname(ab->pdev, irq_name[irq_idx]);
 		ret = request_irq(irq, ath11k_ahb_ce_interrupt_handler,
-				  IRQF_TRIGGER_RISING, irq_name[irq_idx],
-				  ce_pipe);
+				  IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+				  irq_name[irq_idx], ce_pipe);
 		if (ret) {
 			ath11k_err(ab, "failed request_irq for %d\n", irq);
 			ath11k_ahb_free_ce_irqs(ab, i);
@@ -841,15 +864,45 @@ static int ath11k_ahb_ssr_notifier(struct notifier_block *nb,
 					      drv_priv);
 	struct qcom_ssr_notify_data *notify = data;
 
-	if (action != QCOM_SSR_BEFORE_SHUTDOWN || !notify->crashed)
+	switch (action) {
+	case QCOM_SSR_BEFORE_SHUTDOWN:
+		break;
+	case QCOM_SSR_AFTER_SHUTDOWN:
+		/* The GLINK edge, and the QRTR node behind it, is gone now */
+		ath11k_qmi_firmware_went_down(ab);
+		return NOTIFY_OK;
+	default:
 		return NOTIFY_DONE;
+	}
 
-	/* WCSS can be reset before the QMI server exit event sets the flag.
-	 * ath11k_dp_tx() runs in RCU read-side sections or with BHs disabled
-	 * and ath11k_ce_send() checks the flag under ce_lock, so after
-	 * synchronize_rcu() no new TX descriptors are queued.
+	/*
+	 * remoteproc takes WCSS down once this returns, crashed or not, and a
+	 * register access after that ends in an asynchronous SError. WCSS is
+	 * still accessible here: stop every user of it before returning.
 	 */
-	ath11k_dbg(ab, ATH11K_DBG_AHB, "firmware crashed, stopping tx\n");
+	ath11k_dbg(ab, ATH11K_DBG_AHB, "firmware going down, crashed %d\n",
+		   notify->crashed);
+	ath11k_core_firmware_going_down(ab);
+
+	/*
+	 * The restart work is gone, so nothing enables the interrupts again
+	 * until the restart work of the next firmware calls
+	 * ath11k_ahb_start() and ath11k_hif_irq_enable(). disable_irq() keeps
+	 * a CE interrupt that is still pending from calling the handler.
+	 */
+	mutex_lock(&ab->core_lock);
+	ath11k_ahb_ext_irq_disable(ab);
+	ath11k_ahb_ce_irq_lines(ab, false);
+	ath11k_ahb_kill_tasklets(ab);
+	timer_delete_sync(&ab->rx_replenish_retry);
+	mutex_unlock(&ab->core_lock);
+
+	/*
+	 * ath11k_dp_tx() runs in RCU read-side sections or with BHs disabled,
+	 * REO commands are sent with BHs disabled and ath11k_ce_send() checks
+	 * the flag under ce_lock, so after synchronize_rcu() nothing is queued
+	 * to the rings. Set it only now, as the restart work clears it.
+	 */
 	set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
 	synchronize_rcu();
 
@@ -1291,6 +1344,8 @@ static int ath11k_ahb_probe(struct platform_device *pdev)
 		goto err_ce_free;
 	}
 
+	/* requested with IRQF_NO_AUTOEN, enabled in ath11k_ahb_start() */
+	ath11k_ahb_priv(ab)->ce_irqs_masked = true;
 	ath11k_ahb_register_ssr_notifier(ab);
 
 	ret = ath11k_core_init(ab);

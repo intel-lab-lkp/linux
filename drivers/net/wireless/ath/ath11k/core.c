@@ -2471,6 +2471,76 @@ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
 	reinit_completion(&ab->driver_recovery);
 }
 
+/**
+ * ath11k_core_wait_for_fw() - wait for an event of the firmware start sequence
+ * @ab: device
+ * @done: completion of the event, reinitialised by the caller before the
+ *	request that triggers the event is sent
+ * @timeout: timeout in jiffies
+ *
+ * Return: the remaining jiffies, 0 on timeout, or -ESHUTDOWN when the firmware
+ * is going down, see ath11k_core_firmware_going_down().
+ */
+long ath11k_core_wait_for_fw(struct ath11k_base *ab, struct completion *done,
+			     unsigned long timeout)
+{
+	long time_left;
+
+	/*
+	 * Pairs with smp_mb() in ath11k_core_firmware_going_down():
+	 * either the flag is seen here, or its complete_all() comes after the
+	 * caller reinitialised @done and ends the wait.
+	 */
+	smp_mb();
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags))
+		return -ESHUTDOWN;
+
+	time_left = wait_for_completion_timeout(done, timeout);
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags))
+		return -ESHUTDOWN;
+
+	return time_left;
+}
+
+/**
+ * ath11k_core_firmware_going_down() - stop using a firmware that goes down
+ * @ab: device
+ *
+ * Called by the bus before the firmware and the hardware it runs on are taken
+ * down, while the hardware is still accessible. Every wait of the firmware
+ * start sequence ends with -ESHUTDOWN, no WMI command is sent, and the
+ * function returns once the restart work and the QMI event work have
+ * finished, so neither of them accesses the hardware afterwards or talks to
+ * the next firmware. QMI events other than a server exit are dropped until
+ * the client started by ath11k_qmi_firmware_went_down() finds the server of
+ * the next firmware, which clears ATH11K_FLAG_FW_DOWN.
+ *
+ * Context: process context, not from the restart work or the QMI event work.
+ */
+void ath11k_core_firmware_going_down(struct ath11k_base *ab)
+{
+	int i;
+
+	ath11k_qmi_firmware_going_down(ab);
+	/* Pairs with smp_mb() in ath11k_core_wait_for_fw() */
+	smp_mb();
+
+	ath11k_qmi_abort_txns(ab);
+	complete_all(&ab->htc.ctl_resp);
+	complete_all(&ab->wmi_ab.service_ready);
+	complete_all(&ab->wmi_ab.unified_ready);
+	complete_all(&ab->dp.htt_tgt_version_received);
+	wake_up(&ab->wmi_ab.tx_credits_wq);
+	for (i = 0; i < ARRAY_SIZE(ab->wmi_ab.wmi); i++)
+		wake_up(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
+	wake_up(&ab->qmi.cold_boot_waitq);
+
+	/* The QMI event work queues the restart work, so flush it first */
+	flush_work(&ab->qmi.event_work);
+	cancel_work_sync(&ab->restart_work);
+}
+EXPORT_SYMBOL(ath11k_core_firmware_going_down);
+
 static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 {
 	struct ath11k *ar;
@@ -2783,6 +2853,11 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
 		init_waitqueue_head(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
 
 	init_waitqueue_head(&ab->qmi.cold_boot_waitq);
+	ath11k_qmi_init_state(ab);
+	init_completion(&ab->htc.ctl_resp);
+	init_completion(&ab->wmi_ab.service_ready);
+	init_completion(&ab->wmi_ab.unified_ready);
+	init_completion(&ab->dp.htt_tgt_version_received);
 	INIT_WORK(&ab->restart_work, ath11k_core_restart);
 	INIT_WORK(&ab->update_11d_work, ath11k_update_11d);
 	INIT_WORK(&ab->reset_work, ath11k_core_reset);
