@@ -1282,6 +1282,15 @@ config NET_NS
 
 endif # NAMESPACES
 
+config ROOTNS
+	bool "Root namespace descriptor support"
+	depends on NAMESPACES && USER_NS && PID_NS && UTS_NS && IPC_NS && NET_NS && CGROUPS
+	help
+	  Allow user space to create and manage isolated namespace sets and
+	  their init process lifecycle through an anonymous-inode control file
+	  descriptor via rootns(), rootns ioctls, FSCONFIG_SET_ROOTNS, and
+	  clone3() with CLONE_INTO_ROOTNS.
+
 config CHECKPOINT_RESTORE
 	bool "Checkpoint/restore support"
 	depends on PROC_FS
