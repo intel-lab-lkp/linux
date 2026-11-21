@@ -4688,36 +4688,62 @@ void iscsit_stop_session(
 	int session_sleep,
 	int connection_sleep)
 {
-	u16 conn_count = atomic_read(&sess->nconn);
-	struct iscsit_conn *conn, *conn_tmp = NULL;
-	int is_last;
+	struct iscsit_conn *conn, **conns = NULL;
+	unsigned int i, n, conn_count = 0;
+
+	/*
+	 * sess_conn_list may only be walked while holding sess->conn_lock: a
+	 * connection that is being shut down concurrently runs
+	 * iscsit_close_connection(), which removes itself from that list with
+	 * list_del() under the same lock and leaves LIST_POISON1 in
+	 * conn->conn_list.next.  Pinning the connection itself is not enough,
+	 * because the list links are poisoned as well, so take a snapshot of
+	 * the connections (with a reference on each) and work on that snapshot
+	 * only.
+	 *
+	 * The sleeping variant is called from process context only --
+	 * iscsi_target_tx_thread(), the login workqueue (session
+	 * reinstatement), configfs, iscsit_release_sessions_for_tpg() -- with
+	 * no locks held, and this function already blocks below in
+	 * iscsit_cause_connection_reinstatement(conn, 1) and in
+	 * wait_for_completion(&sess->session_wait_comp), so the GFP_KERNEL
+	 * allocation does not add a new constraint.
+	 */
+	if (connection_sleep) {
+		conn_count = atomic_read(&sess->nconn);
+		if (conn_count) {
+			conns = kcalloc(conn_count, sizeof(*conns), GFP_KERNEL);
+			if (!conns)
+				pr_warn("Unable to allocate %u connection slots for session %u, shutting down without waiting\n",
+					conn_count, sess->sid);
+		}
+	}
 
 	spin_lock_bh(&sess->conn_lock);
 
-	if (connection_sleep) {
-		list_for_each_entry_safe(conn, conn_tmp, &sess->sess_conn_list,
-				conn_list) {
-			if (conn_count == 0)
+	if (connection_sleep && conns) {
+		i = 0;
+		list_for_each_entry(conn, &sess->sess_conn_list, conn_list) {
+			if (i == conn_count)
 				break;
-
-			if (list_is_last(&conn->conn_list, &sess->sess_conn_list)) {
-				is_last = 1;
-			} else {
-				iscsit_inc_conn_usage_count(conn_tmp);
-				is_last = 0;
-			}
 			iscsit_inc_conn_usage_count(conn);
-
-			spin_unlock_bh(&sess->conn_lock);
-			iscsit_cause_connection_reinstatement(conn, 1);
-			spin_lock_bh(&sess->conn_lock);
-
-			iscsit_dec_conn_usage_count(conn);
-			if (is_last == 0)
-				iscsit_dec_conn_usage_count(conn_tmp);
-			conn_count--;
+			conns[i++] = conn;
 		}
-	} else {
+		spin_unlock_bh(&sess->conn_lock);
+
+		for (n = 0; n < i; n++) {
+			conn = conns[n];
+			iscsit_cause_connection_reinstatement(conn, 1);
+			iscsit_dec_conn_usage_count(conn);
+		}
+		kfree(conns);
+
+		spin_lock_bh(&sess->conn_lock);
+	} else if (!connection_sleep || conn_count) {
+		/*
+		 * Either the caller does not want to wait, or the snapshot could
+		 * not be allocated: tear the connections down without waiting.
+		 */
 		list_for_each_entry(conn, &sess->sess_conn_list, conn_list)
 			iscsit_cause_connection_reinstatement(conn, 0);
 	}
