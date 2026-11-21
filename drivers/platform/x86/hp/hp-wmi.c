@@ -730,8 +730,9 @@ static inline int encode_outsize_for_pvsz(int outsize)
  *       buffer = kzalloc(128, GFP_KERNEL);
  *       ret = hp_wmi_perform_query(HPWMI_BATTERY_QUERY, HPWMI_READ, buffer, 1, 128)
  */
-static int hp_wmi_perform_query(int query, enum hp_wmi_command command,
-				void *buffer, int insize, int outsize)
+static int __hp_wmi_perform_query(int query, enum hp_wmi_command command,
+				   void *buffer, int insize, int outsize,
+				   bool quiet)
 {
 	struct acpi_buffer input, output = { ACPI_ALLOCATE_BUFFER, NULL };
 	struct bios_return *bios_return;
@@ -772,7 +773,9 @@ static int hp_wmi_perform_query(int query, enum hp_wmi_command command,
 
 	if (obj->type != ACPI_TYPE_BUFFER ||
 	    obj->buffer.length < sizeof(*bios_return)) {
-		pr_warn("query 0x%x returned wrong type or too small buffer\n", query);
+		if (!quiet)
+			pr_warn("query 0x%x returned wrong type or too small buffer\n",
+				query);
 		ret = -EINVAL;
 		goto out_free;
 	}
@@ -781,7 +784,8 @@ static int hp_wmi_perform_query(int query, enum hp_wmi_command command,
 	ret = bios_return->return_code;
 
 	if (ret) {
-		if (ret != HPWMI_RET_UNKNOWN_COMMAND &&
+		if (!quiet &&
+		    ret != HPWMI_RET_UNKNOWN_COMMAND &&
 		    ret != HPWMI_RET_UNKNOWN_CMDTYPE)
 			pr_warn("query 0x%x returned error 0x%x\n", query, ret);
 		goto out_free;
@@ -799,6 +803,13 @@ out_free:
 	kfree(obj);
 	kfree(args);
 	return ret;
+}
+
+static int hp_wmi_perform_query(int query, enum hp_wmi_command command,
+				void *buffer, int insize, int outsize)
+{
+	return __hp_wmi_perform_query(query, command, buffer, insize, outsize,
+				      false);
 }
 
 /*
@@ -2760,10 +2771,15 @@ static int thermal_profile_setup(struct platform_device *device)
 
 		ops = &platform_profile_victus_s_ops;
 	} else {
-		tp = thermal_profile_get();
+		int val = 0;
 
-		if (tp < 0)
-			return tp;
+		err = __hp_wmi_perform_query(HPWMI_THERMAL_PROFILE_QUERY,
+					     HPWMI_READ, &val, zero_if_sup(val),
+					     sizeof(val), true);
+		if (err)
+			return 0;
+
+		tp = val;
 
 		/*
 		 * call thermal profile write command to ensure that the
@@ -2771,7 +2787,7 @@ static int thermal_profile_setup(struct platform_device *device)
 		 */
 		err = thermal_profile_set(tp);
 		if (err)
-			return err;
+			return 0;
 
 		ops = &hp_wmi_platform_profile_ops;
 	}
@@ -3222,8 +3238,16 @@ static int hp_wmi_hwmon_init(void)
 	}
 
 	ret = hp_wmi_apply_fan_settings(priv);
-	if (ret)
-		dev_warn(dev, "Failed to apply initial fan settings: %d\n", ret);
+	if (ret) {
+		if (!hp_wmi_fan_control_supported() && ret == -EINVAL) {
+			dev_dbg(dev,
+				"Fan control not supported by BIOS, disabling fan support\n");
+			priv->fan_count = 0;
+		} else {
+			dev_warn(dev, "Failed to apply initial fan settings: %d\n",
+				 ret);
+		}
+	}
 
 	return 0;
 }
