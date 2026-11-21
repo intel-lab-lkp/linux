@@ -5606,6 +5606,12 @@ static void __ieee80211_rx_handle_packet(struct ieee80211_hw *hw,
 		/* No station, try to resolve the link and RX */
 		link = ieee80211_link_from_freq(sdata, status->freq);
 
+		/* a mesh only peers on its own channel, not via other radios */
+		if (ieee80211_vif_is_mesh(&sdata->vif) &&
+		    sdata->u.mesh.mesh_id_len &&
+		    !ieee80211_rx_valid_freq(status, link))
+			continue;
+
 		if (rx_data_pending) {
 			ieee80211_prepare_and_rx_handle(&rx, skb, false);
 			rx_data_pending = false;
