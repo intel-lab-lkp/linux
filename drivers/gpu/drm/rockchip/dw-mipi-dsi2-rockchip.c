@@ -23,8 +23,6 @@
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_of.h>
 
-#include <uapi/linux/videodev2.h>
-
 #include "rockchip_drm_drv.h"
 
 #define PSEC_PER_SEC			1000000000000LL
@@ -268,7 +266,6 @@ dw_mipi_dsi2_encoder_atomic_check(struct drm_encoder *encoder,
 
 	s->output_type = DRM_MODE_CONNECTOR_DSI;
 	s->bus_flags = info->bus_flags;
-	s->color_space = V4L2_COLORSPACE_DEFAULT;
 
 	return 0;
 }
