@@ -1388,8 +1388,15 @@ int drm_dp_downstream_max_tmds_clock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 			return 300000;
 		return port_cap[1] * 2500;
 	case DP_DS_PORT_TYPE_DVI:
-		if ((dpcd[DP_DOWNSTREAMPORT_PRESENT] & DP_DETAILED_CAP_INFO_AVAILABLE) == 0)
+		if ((dpcd[DP_DOWNSTREAMPORT_PRESENT] &
+		     DP_DETAILED_CAP_INFO_AVAILABLE) == 0) {
+			if (drm_edid &&
+			    drm_edid_get_panel_id(drm_edid) ==
+			    drm_edid_encode_panel_id('A', 'P', 'P', 0x9221))
+				return 300000;
 			return 165000;
+		}
+
 		/* FIXME what to do about DVI dual link? */
 		return port_cap[1] * 2500;
 	default:
