@@ -204,8 +204,11 @@ static void nft_exthdr_tcp_eval(const struct nft_expr *expr,
 	for (i = sizeof(*tcph); i < tcphdr_len - 1; i += optl) {
 		optl = optlen(opt, i);
 
-		if (priv->type != opt[i])
+		if (priv->type != opt[i]) {
+			if (opt[i] == TCPOPT_EOL)
+				break;
 			continue;
+		}
 
 		if (i + optl > tcphdr_len || priv->len + priv->offset > optl)
 			goto err;
@@ -264,8 +267,11 @@ static void nft_exthdr_tcp_set_eval(const struct nft_expr *expr,
 
 		optl = optlen(opt, i);
 
-		if (priv->type != opt[i])
+		if (priv->type != opt[i]) {
+			if (opt[i] == TCPOPT_EOL)
+				break;
 			continue;
+		}
 
 		if (i + optl > tcphdr_len || priv->len + priv->offset > optl)
 			goto err;
@@ -347,8 +353,11 @@ static void nft_exthdr_tcp_strip_eval(const struct nft_expr *expr,
 		unsigned int j;
 
 		optl = optlen(opt, i);
-		if (priv->type != opt[i])
+		if (priv->type != opt[i]) {
+			if (opt[i] == TCPOPT_EOL)
+				break;
 			continue;
+		}
 
 		if (i + optl > tcphdr_len)
 			goto drop;
