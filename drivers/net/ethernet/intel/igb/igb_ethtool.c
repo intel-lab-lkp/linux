@@ -322,8 +322,6 @@ static int igb_set_link_ksettings(struct net_device *netdev,
 						     ADVERTISED_Autoneg;
 		}
 		advertising = hw->phy.autoneg_advertised;
-		if (adapter->fc_autoneg)
-			hw->fc.requested_mode = e1000_fc_default;
 	} else {
 		u32 speed = cmd->base.speed;
 		/* calling this overrides forced MDI setting */
