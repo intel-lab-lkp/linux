@@ -1043,7 +1043,8 @@ static s32 igb_phy_setup_autoneg(struct e1000_hw *hw)
 		/* Flow control (both RX and TX) is enabled by a software
 		 * over-ride.
 		 */
-		mii_autoneg_adv_reg |= (NWAY_AR_ASM_DIR | NWAY_AR_PAUSE);
+		mii_autoneg_adv_reg |= NWAY_AR_PAUSE;
+		mii_autoneg_adv_reg &= ~NWAY_AR_ASM_DIR;
 		break;
 	default:
 		hw_dbg("Flow control param set incorrectly\n");
