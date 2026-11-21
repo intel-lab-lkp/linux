@@ -373,6 +373,8 @@ struct ath10k_hw_values {
 	u32 rtc_state_val_on;
 	u8 ce_count;
 	u8 msi_assign_ce_max;
+	/* PCI: one MSI vector per copy engine, spread over the CPUs */
+	bool ce_msi_spread;
 	u8 num_target_ce_config_wlan;
 	u16 ce_desc_meta_data_mask;
 	u8 ce_desc_meta_data_lsb;
