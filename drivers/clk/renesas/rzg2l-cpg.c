@@ -2080,10 +2080,11 @@ static int rzg2l_mod_clock_endisable(struct clk_hw *hw, bool enable)
 static int rzg2l_mod_clock_enable(struct clk_hw *hw)
 {
 	struct mod_clock *clock = to_mod_clock(hw);
+	struct rzg2l_cpg_priv *priv = clock->priv;
+	unsigned long flags;
+	int ret;
 
 	if (clock->sibling) {
-		struct rzg2l_cpg_priv *priv = clock->priv;
-		unsigned long flags;
 		bool enabled;
 
 		spin_lock_irqsave(&priv->rmw_lock, flags);
@@ -2094,7 +2095,15 @@ static int rzg2l_mod_clock_enable(struct clk_hw *hw)
 			return 0;
 	}
 
-	return rzg2l_mod_clock_endisable(hw, true);
+	ret = rzg2l_mod_clock_endisable(hw, true);
+	if (ret && clock->sibling) {
+		/* the clock core will not disable it, so don't count it */
+		spin_lock_irqsave(&priv->rmw_lock, flags);
+		clock->enabled = false;
+		spin_unlock_irqrestore(&priv->rmw_lock, flags);
+	}
+
+	return ret;
 }
 
 static void rzg2l_mod_clock_disable(struct clk_hw *hw)
