@@ -1434,7 +1434,7 @@ void rvin_stop_streaming(struct rvin_dev *vin)
 	for (unsigned int i = 0; i < HW_BUFFER_NUM; i++) {
 		if (vin->buf_hw[i].buffer)
 			vb2_buffer_done(&vin->buf_hw[i].buffer->vb2_buf,
-					VB2_BUF_STATE_ERROR);
+					VB2_BUF_STATE_DONE);
 	}
 
 }
@@ -1449,7 +1449,7 @@ static void rvin_stop_streaming_vq(struct vb2_queue *vq)
 	dma_free_coherent(vin->dev, vin->format.sizeimage, vin->scratch,
 			  vin->scratch_phys);
 
-	return_unused_buffers(vin, VB2_BUF_STATE_ERROR);
+	return_unused_buffers(vin, VB2_BUF_STATE_DONE);
 }
 
 static const struct vb2_ops rvin_qops = {
