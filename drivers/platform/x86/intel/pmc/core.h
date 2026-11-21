@@ -214,7 +214,7 @@ enum ppfear_regs {
 #define TGL_PMC_SLP_S0_RES_COUNTER_STEP		0x7A
 #define TGL_PMC_LTR_THC0			0x1C04
 #define TGL_PMC_LTR_THC1			0x1C08
-#define TGL_NUM_IP_IGN_ALLOWED			23
+#define TGL_NUM_IP_IGN_ALLOWED			22
 #define TGL_PMC_LPM_RES_COUNTER_STEP_X2		61	/* 30.5us * 2 */
 
 #define ADL_PMC_LTR_SPF				0x1C00
