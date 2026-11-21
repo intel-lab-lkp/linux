@@ -601,6 +601,20 @@ can_bittiming_const_valid(const struct can_bittiming_const *btc)
 	if (!btc)
 		return true;
 
+	/* can_calc_bittiming() rounds the bit-rate prescaler to a multiple of
+	 * brp_inc and divides priv->clock.freq by brp. A zero brp_inc divides
+	 * by zero directly, a zero brp_min lets brp become zero.
+	 */
+	if (!btc->brp_min || !btc->brp_inc)
+		return false;
+
+	/* The time segment loop counts down to tseg1_min + tseg2_min. If both
+	 * are zero the unsigned loop counter wraps around and the loop does
+	 * not terminate.
+	 */
+	if (!btc->tseg1_min || !btc->tseg2_min)
+		return false;
+
 	if (!btc->sjw_max)
 		return false;
 
