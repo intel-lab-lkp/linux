@@ -996,6 +996,16 @@ static bool __fdb_mark_active(struct net_bridge_fdb_entry *fdb)
 		  test_and_clear_bit(BR_FDB_NOTIFY_INACTIVE, &fdb->flags));
 }
 
+/* Called before @fdb becomes an entry that the user added as dynamic, which
+ * br_switchdev_fdb_notify() does not report: report the deletion of the entry
+ * switchdev was told about, if it was
+ */
+static void fdb_switchdev_hide(struct net_bridge *br,
+			       const struct net_bridge_fdb_entry *fdb)
+{
+	br_switchdev_fdb_notify(br, fdb, RTM_DELNEIGH);
+}
+
 static void __fdb_update(struct net_bridge *br,
 			 struct net_bridge_fdb_entry *fdb,
 			 struct net_bridge_port *source,
@@ -1005,6 +1015,7 @@ static void __fdb_update(struct net_bridge *br,
 	struct net_bridge_port *old_port;
 	struct net_bridge_dst old_dst;
 	bool fdb_modified = false;
+	bool roamed = false;
 	unsigned long now;
 
 	/* attempt to update an entry for a local interface */
@@ -1032,6 +1043,7 @@ static void __fdb_update(struct net_bridge *br,
 			br_switchdev_fdb_notify(br, fdb, RTM_DELNEIGH);
 			br_fdb_dst_write(fdb, dst);
 			fdb_modified = true;
+			roamed = true;
 			/* take over HW learned entry */
 			if (unlikely(test_bit(BR_FDB_ADDED_BY_EXT_LEARN,
 					      &fdb->flags)))
@@ -1048,7 +1060,12 @@ static void __fdb_update(struct net_bridge *br,
 		}
 	}
 
+	/* Only from netlink (NTF_USE), with the user's flag in @flags */
 	if (unlikely(test_bit(BR_FDB_ADDED_BY_USER, &flags))) {
+		/* After a roam the deletion was reported above */
+		if (!roamed && !test_bit(BR_FDB_STATIC, &fdb->flags) &&
+		    !test_bit(BR_FDB_ADDED_BY_EXT_LEARN, &fdb->flags))
+			fdb_switchdev_hide(br, fdb);
 		set_bit(BR_FDB_ADDED_BY_USER, &fdb->flags);
 		if (test_and_clear_bit(BR_FDB_DYNAMIC_LEARNED, &fdb->flags))
 			atomic_dec(&br->fdb_n_learned);
@@ -1261,6 +1278,10 @@ static int fdb_add_entry(struct net_bridge *br, struct net_bridge_dst dst,
 
 		if (flags & NLM_F_EXCL)
 			return -EEXIST;
+
+		if (!(state & (NUD_PERMANENT | NUD_NOARP)) &&
+		    !test_bit(BR_FDB_ADDED_BY_EXT_LEARN, &fdb->flags))
+			fdb_switchdev_hide(br, fdb);
 
 		old_dst = br_fdb_dst_read(fdb);
 		modified = fdb_update_dst(fdb, old_dst, dst);
