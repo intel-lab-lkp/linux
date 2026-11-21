@@ -488,14 +488,26 @@ static void free_rootdomain(struct rcu_head *rcu)
 void rq_attach_root(struct rq *rq, struct root_domain *rd)
 {
 	struct root_domain *old_rd = NULL;
+	bool active, move = false;
 	struct rq_flags rf;
 
 	rq_lock_irqsave(rq, &rf);
 
+	active = cpumask_test_cpu(rq->cpu, cpu_active_mask);
+
 	old_rd = rcu_dereference_root_domain(rq->rd);
 	if (old_rd) {
-		if (cpumask_test_cpu(rq->cpu, old_rd->online))
-			set_rq_offline(rq);
+		if (cpumask_test_cpu(rq->cpu, old_rd->online)) {
+			/*
+			 * Keep an online CPU that stays active online and move
+			 * only its root domain state.
+			 */
+			move = active;
+			if (move)
+				rq_detach_root_domain(rq);
+			else
+				set_rq_offline(rq);
+		}
 
 		cpumask_clear_cpu(rq->cpu, old_rd->span);
 
@@ -512,7 +524,9 @@ void rq_attach_root(struct rq *rq, struct root_domain *rd)
 	rcu_assign_pointer(rq->rd, rd);
 
 	cpumask_set_cpu(rq->cpu, rd->span);
-	if (cpumask_test_cpu(rq->cpu, cpu_active_mask))
+	if (move)
+		rq_attach_root_domain(rq);
+	else if (active)
 		set_rq_online(rq);
 
 	/*

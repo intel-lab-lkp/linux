@@ -8580,6 +8580,33 @@ void set_rq_offline(struct rq *rq)
 	}
 }
 
+void rq_attach_root_domain(struct rq *rq)
+{
+	struct root_domain *rd = rcu_dereference_root_domain(rq->rd);
+	const struct sched_class *class;
+
+	cpumask_set_cpu(rq->cpu, rd->online);
+
+	for_each_class(class) {
+		if (class->rq_attach_root)
+			class->rq_attach_root(rq);
+	}
+}
+
+void rq_detach_root_domain(struct rq *rq)
+{
+	struct root_domain *rd = rcu_dereference_root_domain(rq->rd);
+	const struct sched_class *class;
+
+	update_rq_clock(rq);
+	for_each_class(class) {
+		if (class->rq_detach_root)
+			class->rq_detach_root(rq);
+	}
+
+	cpumask_clear_cpu(rq->cpu, rd->online);
+}
+
 static inline void sched_set_rq_online(struct rq *rq, int cpu)
 {
 	struct root_domain *rd;
