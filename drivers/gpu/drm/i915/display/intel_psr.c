@@ -1704,10 +1704,38 @@ static inline bool compute_link_off_after_as_sdp_when_pr_active(struct intel_con
 		DP_PANEL_REPLAY_LINK_OFF_SUPPORTED_IN_PR_AFTER_ADAPTIVE_SYNC_SDP);
 }
 
-static inline bool compute_disable_as_sdp_when_pr_active(struct intel_connector *connector)
+static bool compute_disable_as_sdp_when_pr_active(struct intel_dp *intel_dp,
+						  const struct intel_crtc_state *crtc_state)
 {
-	return !(connector->dp.panel_replay_caps.dpcd[INTEL_PR_DPCD_INDEX(DP_PANEL_REPLAY_CAP_CAPABILITY)] &
-		 DP_PANEL_REPLAY_ASYNC_VIDEO_TIMING_NOT_SUPPORTED_IN_PR);
+	struct intel_connector *connector = intel_dp->attached_connector;
+	const u8 *pr_dpcd = connector->dp.panel_replay_caps.dpcd;
+
+	if (pr_dpcd[INTEL_PR_DPCD_INDEX(DP_PANEL_REPLAY_CAP_CAPABILITY)] &
+	    DP_PANEL_REPLAY_ASYNC_VIDEO_TIMING_NOT_SUPPORTED_IN_PR)
+		return false;
+
+	/* AS SDP skip frames needs the AS SDP to keep flowing in PR Active */
+	if (intel_alpm_pr_as_sdp_skip_frames_enabled(intel_dp, crtc_state))
+		return false;
+
+	return intel_psr_needs_alpm_aux_less(intel_dp, crtc_state) &&
+		(crtc_state->infoframes.enable &
+		 intel_hdmi_infoframe_enable(DP_SDP_ADAPTIVE_SYNC));
+}
+
+/**
+ * intel_psr_compute_as_sdp_config - compute whether the AS SDP is suspended in PR Active
+ * @intel_dp: Intel DP struct
+ * @crtc_state: crtc state
+ *
+ * Must be called after the AS SDP infoframe has been computed.
+ */
+void intel_psr_compute_as_sdp_config(struct intel_dp *intel_dp,
+				     struct intel_crtc_state *crtc_state)
+{
+	crtc_state->disable_as_sdp_when_pr_active =
+		crtc_state->has_panel_replay &&
+		compute_disable_as_sdp_when_pr_active(intel_dp, crtc_state);
 }
 
 static bool _panel_replay_compute_config(struct intel_crtc_state *crtc_state,
@@ -1745,7 +1773,6 @@ static bool _panel_replay_compute_config(struct intel_crtc_state *crtc_state,
 	}
 
 	crtc_state->link_off_after_as_sdp_when_pr_active = compute_link_off_after_as_sdp_when_pr_active(connector);
-	crtc_state->disable_as_sdp_when_pr_active = compute_disable_as_sdp_when_pr_active(connector);
 
 	if (!intel_dp_is_edp(intel_dp))
 		return true;
@@ -2183,6 +2210,47 @@ no_err:
 	return true;
 }
 
+/*
+ * Sinks that support async video timing in PR get the AS SDP suspended in PR
+ * Active. Some of them then drift out of phase with the source and judder
+ * while frames are being updated. Send the AS SDP in PR Active from the first
+ * frame update and suspend it again once the display has been idle for
+ * as_sdp_idle_delay. DC5/DC6 needs the same number of idle frames, so little
+ * DC5/DC6 residency is lost.
+ */
+static void intel_psr_pr_as_sdp_suspend_work(struct work_struct *work)
+{
+	struct intel_dp *intel_dp =
+		container_of(work, typeof(*intel_dp), psr.as_sdp_work.work);
+
+	mutex_lock(&intel_dp->psr.lock);
+	if (intel_dp->psr.enabled && intel_dp->psr.as_sdp_in_active) {
+		intel_alpm_pr_as_sdp_in_active_disable(intel_dp, intel_dp->psr.transcoder,
+						       true);
+		intel_dp->psr.as_sdp_in_active = false;
+	}
+	mutex_unlock(&intel_dp->psr.lock);
+}
+
+static void intel_psr_pr_as_sdp_flush_locked(struct intel_dp *intel_dp)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+
+	lockdep_assert_held(&intel_dp->psr.lock);
+
+	if (!intel_dp->psr.disable_as_sdp_when_pr_active)
+		return;
+
+	if (!intel_dp->psr.as_sdp_in_active) {
+		intel_alpm_pr_as_sdp_in_active_disable(intel_dp, intel_dp->psr.transcoder,
+						       false);
+		intel_dp->psr.as_sdp_in_active = true;
+	}
+
+	mod_delayed_work(display->wq.unordered, &intel_dp->psr.as_sdp_work,
+			 intel_dp->psr.as_sdp_idle_delay);
+}
+
 static void intel_psr_enable_locked(struct intel_dp *intel_dp,
 				    const struct intel_crtc_state *crtc_state)
 {
@@ -2201,6 +2269,7 @@ static void intel_psr_enable_locked(struct intel_dp *intel_dp,
 	/* DC5/DC6 requires at least 6 idle frames */
 	val = usecs_to_jiffies(intel_get_frame_time_us(crtc_state) * 6);
 	intel_dp->psr.dc3co_exit_delay = val;
+	intel_dp->psr.as_sdp_idle_delay = val;
 	intel_dp->psr.psr2_sel_fetch_enabled = crtc_state->enable_psr2_sel_fetch;
 	intel_dp->psr.su_region_et_enabled = crtc_state->enable_psr2_su_region_et;
 	intel_dp->psr.psr2_sel_fetch_cff_enabled = false;
@@ -2211,6 +2280,9 @@ static void intel_psr_enable_locked(struct intel_dp *intel_dp,
 	intel_dp->psr.io_wake_lines = crtc_state->alpm_state.io_wake_lines;
 	intel_dp->psr.fast_wake_lines = crtc_state->alpm_state.fast_wake_lines;
 	intel_dp->psr.entry_setup_frames = crtc_state->entry_setup_frames;
+	intel_dp->psr.disable_as_sdp_when_pr_active =
+		crtc_state->disable_as_sdp_when_pr_active;
+	intel_dp->psr.as_sdp_in_active = false;
 
 	if (!psr_interrupt_error_check(intel_dp))
 		return;
@@ -2242,6 +2314,10 @@ static void intel_psr_enable_locked(struct intel_dp *intel_dp,
 	intel_psr_enable_source(intel_dp, crtc_state);
 	intel_dp->psr.enabled = true;
 	intel_dp->psr.pause_counter = 0;
+
+	if (intel_dp->psr.disable_as_sdp_when_pr_active)
+		intel_alpm_pr_as_sdp_in_active_disable(intel_dp, intel_dp->psr.transcoder,
+						       true);
 
 	/*
 	 * Link_ok is sticky and set here on PSR enable. We can assume link
@@ -2419,6 +2495,8 @@ static void intel_psr_disable_locked(struct intel_dp *intel_dp)
 	intel_dp->psr.pipe_mask = 0;
 	cancel_delayed_work(&intel_dp->psr.dc3co_work);
 	intel_dp->psr.dc3co_allowed = false;
+	cancel_delayed_work(&intel_dp->psr.as_sdp_work);
+	intel_dp->psr.as_sdp_in_active = false;
 }
 
 /**
@@ -2449,6 +2527,7 @@ void intel_psr_disable(struct intel_dp *intel_dp,
 	mutex_unlock(&intel_dp->psr.lock);
 	cancel_work_sync(&intel_dp->psr.work);
 	cancel_delayed_work_sync(&intel_dp->psr.dc3co_work);
+	cancel_delayed_work_sync(&intel_dp->psr.as_sdp_work);
 }
 
 /**
@@ -3853,6 +3932,8 @@ void intel_psr_flush(struct intel_display *display,
 
 		intel_dp->psr.busy_frontbuffer_bits &= ~pipe_frontbuffer_bits;
 
+		intel_psr_pr_as_sdp_flush_locked(intel_dp);
+
 		if (intel_dp->psr.pause_counter)
 			goto rearm;
 
@@ -3931,6 +4012,7 @@ void intel_psr_init(struct intel_dp *intel_dp)
 
 	INIT_WORK(&intel_dp->psr.work, intel_psr_work);
 	INIT_DELAYED_WORK(&intel_dp->psr.dc3co_work, psr2_dc3co_disable_work);
+	INIT_DELAYED_WORK(&intel_dp->psr.as_sdp_work, intel_psr_pr_as_sdp_suspend_work);
 	mutex_init(&intel_dp->psr.lock);
 }
 
