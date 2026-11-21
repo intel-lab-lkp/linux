@@ -185,8 +185,9 @@ void cpudl_clear(struct cpudl *cp, int cpu, bool online)
 	if (old_idx == IDX_INVALID) {
 		/*
 		 * Nothing to remove if old_idx was invalid.
-		 * This could happen if rq_online_dl or rq_offline_dl is
-		 * called for a CPU without -dl tasks running.
+		 * This could happen if rq_attach_root_dl() or
+		 * rq_detach_root_dl() is called for a CPU without -dl
+		 * tasks running.
 		 */
 	} else {
 		new_cpu = cp->elements[cp->size - 1].cpu;

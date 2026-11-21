@@ -8553,6 +8553,8 @@ void set_rq_online(struct rq *rq)
 		rq->online = 1;
 
 		for_each_class(class) {
+			if (class->rq_attach_root)
+				class->rq_attach_root(rq);
 			if (class->rq_online)
 				class->rq_online(rq);
 		}
@@ -8569,6 +8571,8 @@ void set_rq_offline(struct rq *rq)
 		for_each_class(class) {
 			if (class->rq_offline)
 				class->rq_offline(rq);
+			if (class->rq_detach_root)
+				class->rq_detach_root(rq);
 		}
 
 		cpumask_clear_cpu(rq->cpu, rd->online);

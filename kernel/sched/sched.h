@@ -2800,6 +2800,12 @@ struct sched_class {
 	void (*rq_offline)(struct rq *rq);
 
 	/*
+	 * Move an online rq to or from a root domain: rq->lock
+	 */
+	void (*rq_attach_root)(struct rq *rq);
+	void (*rq_detach_root)(struct rq *rq);
+
+	/*
 	 * push_cpu_stop: p->pi_lock && rq->lock
 	 */
 	struct rq *(*find_lock_rq)(struct task_struct *p, struct rq *rq);
