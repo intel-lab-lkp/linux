@@ -159,6 +159,25 @@ static bool pci_bridge_d3_disable;
 /* Force bridge_d3 for all PCIe ports */
 static bool pci_bridge_d3_force;
 
+/*
+ * Effective timeout (ms) for waiting on PCIe link training / state changes.
+ * Defaults to the spec-mandated 1 sec floor.  Devices or device/board
+ * combinations that legitimately need longer than 1 sec to train the link
+ * can raise this at boot via "pcie_link_timeout=<ms>".
+ */
+unsigned int pcie_link_retrain_timeout_ms = PCIE_LINK_RETRAIN_TIMEOUT_MS;
+EXPORT_SYMBOL_GPL(pcie_link_retrain_timeout_ms);
+
+/*
+ * Upper bound for pcie_link_timeout=.  Generous headroom for slower link
+ * training, yet far below the ~30 sec abort threshold used by block/NVMe
+ * error handling so a single link wait cannot cascade into abort/reset
+ * loops above us.  On ports without Link Active Reporting the wait is a
+ * blind sleep that runs even for healthy devices, so the ceiling must
+ * bound that cost as well.
+ */
+#define PCIE_LINK_RETRAIN_TIMEOUT_MAX_MS	10000
+
 static int __init pcie_port_pm_setup(char *str)
 {
 	if (!strcmp(str, "off"))
@@ -168,6 +187,37 @@ static int __init pcie_port_pm_setup(char *str)
 	return 1;
 }
 __setup("pcie_port_pm=", pcie_port_pm_setup);
+
+static int __init pcie_link_timeout_setup(char *str)
+{
+	unsigned int timeout;
+
+	if (kstrtouint(str, 10, &timeout)) {
+		pr_warn("PCIe: invalid pcie_link_timeout=%s, using default %u ms\n",
+			str, PCIE_LINK_RETRAIN_TIMEOUT_MS);
+		return 1;
+	}
+
+	/*
+	 * Floor: PCIe spec requires at least 1 sec before declaring a device
+	 * that has not responded as broken.  Ceiling: keep a single link wait
+	 * well below upper-layer timeouts so failure detection stays bounded
+	 * (see PCIE_LINK_RETRAIN_TIMEOUT_MAX_MS).
+	 */
+	if (timeout < PCIE_LINK_RETRAIN_TIMEOUT_MS ||
+	    timeout > PCIE_LINK_RETRAIN_TIMEOUT_MAX_MS) {
+		pr_warn("PCIe: pcie_link_timeout=%u out of range [%u, %u] ms, using default %u ms\n",
+			timeout, (unsigned int)PCIE_LINK_RETRAIN_TIMEOUT_MS,
+			(unsigned int)PCIE_LINK_RETRAIN_TIMEOUT_MAX_MS,
+			PCIE_LINK_RETRAIN_TIMEOUT_MS);
+		return 1;
+	}
+
+	pcie_link_retrain_timeout_ms = timeout;
+	pr_info("PCIe: link wait timeout set to %u ms\n", timeout);
+	return 1;
+}
+__setup("pcie_link_timeout=", pcie_link_timeout_setup);
 
 /**
  * pci_bus_max_busnr - returns maximum PCI bus number of given bus' children
@@ -4616,7 +4666,7 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
  * @active: Waiting for active or inactive?
  *
  * Return 0 if successful, or -ETIMEDOUT if status has not changed within
- * PCIE_LINK_RETRAIN_TIMEOUT_MS milliseconds.
+ * pcie_link_retrain_timeout_ms milliseconds.
  */
 static int pcie_wait_for_link_status(struct pci_dev *pdev,
 				     bool use_lt, bool active)
@@ -4628,7 +4678,7 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
 	lnksta_mask = use_lt ? PCI_EXP_LNKSTA_LT : PCI_EXP_LNKSTA_DLLLA;
 	lnksta_match = active ? lnksta_mask : 0;
 
-	end_jiffies = jiffies + msecs_to_jiffies(PCIE_LINK_RETRAIN_TIMEOUT_MS);
+	end_jiffies = jiffies + msecs_to_jiffies(pcie_link_retrain_timeout_ms);
 	do {
 		pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
 		if ((lnksta & lnksta_mask) == lnksta_match)
@@ -4654,7 +4704,7 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
  * bit is valid.
  *
  * Return 0 if successful, or -ETIMEDOUT if training has not completed
- * within PCIE_LINK_RETRAIN_TIMEOUT_MS milliseconds.
+ * within pcie_link_retrain_timeout_ms milliseconds.
  */
 int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
 {
@@ -4719,10 +4769,11 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
 
 	/*
 	 * Some controllers might not implement link active reporting. In this
-	 * case, we wait for 1000 ms + any delay requested by the caller.
+	 * case, we wait for pcie_link_retrain_timeout_ms + any delay requested
+	 * by the caller.
 	 */
 	if (!pdev->link_active_reporting) {
-		msleep(PCIE_LINK_RETRAIN_TIMEOUT_MS + delay);
+		msleep(pcie_link_retrain_timeout_ms + delay);
 		return true;
 	}
 

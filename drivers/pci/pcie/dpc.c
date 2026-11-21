@@ -153,7 +153,8 @@ pci_ers_result_t dpc_reset_link(struct pci_dev *pdev)
 	 * to allow the Port to leave DPC.
 	 */
 	if (!pcie_wait_for_link(pdev, false))
-		pci_info(pdev, "Data Link Layer Link Active not cleared in 1000 msec\n");
+		pci_info(pdev, "Data Link Layer Link Active not cleared in %u msec\n",
+			 pcie_link_retrain_timeout_ms);
 
 	if (pdev->dpc_rp_extensions && dpc_wait_rp_inactive(pdev)) {
 		clear_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
@@ -334,7 +335,8 @@ static void pci_clear_surpdn_errors(struct pci_dev *pdev)
 static void dpc_handle_surprise_removal(struct pci_dev *pdev)
 {
 	if (!pcie_wait_for_link(pdev, false)) {
-		pci_info(pdev, "Data Link Layer Link Active not cleared in 1000 msec\n");
+		pci_info(pdev, "Data Link Layer Link Active not cleared in %u msec\n",
+			 pcie_link_retrain_timeout_ms);
 		goto out;
 	}
 

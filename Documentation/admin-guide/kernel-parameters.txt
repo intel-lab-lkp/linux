@@ -5305,6 +5305,20 @@ Kernel parameters
 		force	Enable ASPM even on devices that claim not to support it.
 			WARNING: Forcing ASPM on may cause system lockups.
 
+	pcie_link_timeout=
+			[PCIE] Timeout in milliseconds to wait for PCIe link
+			training and link state (up/down) transitions, e.g.
+			during hot-plug power-on, error recovery resets and
+			runtime resume.
+			Some devices, or specific device/board combinations,
+			may need more than the PCIe spec's 1 sec to train the
+			link; use this to raise the wait, e.g.
+			pcie_link_timeout=3000
+			Range: [1000, 10000] ms. Values out of range are
+			ignored with a warning and the 1000 ms default is
+			used. Only affects failure detection latency; healthy
+			links return as soon as training completes.
+
 	pcie_ports=	[PCIE] PCIe port services handling:
 		native	Use native PCIe services (PME, AER, DPC, PCIe hotplug)
 			even if the platform doesn't give the OS permission to

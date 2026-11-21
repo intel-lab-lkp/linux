@@ -22,7 +22,17 @@ struct pcie_tlp_log;
 
 #define PCI_VSEC_ID_INTEL_TBT	0x1234	/* Thunderbolt */
 
+/*
+ * Default timeout for link retraining / link state transitions.  PCIe spec
+ * says software must allow at least 1 sec before declaring a device that
+ * has not responded as broken; keep that as the floor.  The effective value
+ * can be raised at boot via the "pcie_link_timeout=" parameter for devices
+ * that need longer to bring the link up.
+ */
 #define PCIE_LINK_RETRAIN_TIMEOUT_MS	1000
+
+/* Effective, boot-configurable link wait timeout in milliseconds. */
+extern unsigned int pcie_link_retrain_timeout_ms;
 
 /*
  * Power stable to PERST# inactive.
