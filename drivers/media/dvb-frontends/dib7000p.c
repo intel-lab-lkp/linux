@@ -1515,6 +1515,20 @@ static int dib7000p_set_frontend(struct dvb_frontend *fe)
 	struct dib7000p_state *state = fe->demodulator_priv;
 	int time, ret;
 
+	/*
+	 * dib7000p_tune() scales its TIMF and spur protection settings
+	 * with the channel bandwidth and divides by it: by bandwidth / 50
+	 * in dib7000p_update_timf() and by bandwidth / 100 in
+	 * dib7000p_spur_protect().  A zero bandwidth, which is what the
+	 * legacy BANDWIDTH_AUTO and an out-of-range bandwidth from
+	 * dtv_property_cache_sync() leave in the cache, or one below that
+	 * resolution, divides by zero.  Fall back to the 8 MHz default
+	 * the demodulator is reset with, as dib7000m does for a zero
+	 * bandwidth.
+	 */
+	if (fep->bandwidth_hz < 100000)
+		fep->bandwidth_hz = 8000000;
+
 	if (state->version == SOC7090)
 		dib7090_set_diversity_in(fe, 0);
 	else
