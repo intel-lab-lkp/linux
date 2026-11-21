@@ -59,9 +59,8 @@ struct f_ecm {
 	atomic_t			notify_count;
 	bool				is_open;
 
-	/* FIXME is_open needs some irq-ish locking
-	 * ... possibly the same as port.ioport
-	 */
+	/* protects the notification state machine */
+	spinlock_t			lock;
 };
 
 static inline struct f_ecm *func_to_ecm(struct usb_function *f)
@@ -414,7 +413,11 @@ static void ecm_do_notify(struct f_ecm *ecm)
 	event->wIndex = cpu_to_le16(ecm->ctrl_id);
 
 	atomic_inc(&ecm->notify_count);
+
+	/* ecm_notify_complete() can run before usb_ep_queue() returns */
+	spin_unlock(&ecm->lock);
 	status = usb_ep_queue(ecm->notify, req, GFP_ATOMIC);
+	spin_lock(&ecm->lock);
 	if (status < 0) {
 		atomic_dec(&ecm->notify_count);
 		DBG(cdev, "notify --> %d\n", status);
@@ -437,6 +440,8 @@ static void ecm_notify_complete(struct usb_ep *ep, struct usb_request *req)
 	struct f_ecm			*ecm = req->context;
 	struct usb_composite_dev	*cdev = ecm->port.func.config->cdev;
 	struct usb_cdc_notification	*event = req->buf;
+
+	guard(spinlock)(&ecm->lock);
 
 	switch (req->status) {
 	case 0:
@@ -588,7 +593,8 @@ static int ecm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		 * follow another (if the first is in flight), and instead
 		 * just guarantee that a speed notification is always sent.
 		 */
-		ecm_notify(ecm);
+		scoped_guard(spinlock, &ecm->lock)
+			ecm_notify(ecm);
 	} else
 		goto fail;
 
@@ -653,6 +659,8 @@ static void ecm_open(struct gether *geth)
 
 	DBG(ecm->port.func.config->cdev, "%s\n", __func__);
 
+	guard(spinlock)(&ecm->lock);
+
 	ecm->is_open = true;
 	ecm_notify(ecm);
 }
@@ -662,6 +670,8 @@ static void ecm_close(struct gether *geth)
 	struct f_ecm		*ecm = func_to_ecm(&geth->func);
 
 	DBG(ecm->port.func.config->cdev, "%s\n", __func__);
+
+	guard(spinlock)(&ecm->lock);
 
 	ecm->is_open = false;
 	ecm_notify(ecm);
@@ -941,6 +951,8 @@ static struct usb_function *ecm_alloc(struct usb_function_instance *fi)
 	ecm = kzalloc_obj(*ecm);
 	if (!ecm)
 		return ERR_PTR(-ENOMEM);
+
+	spin_lock_init(&ecm->lock);
 
 	opts = container_of(fi, struct f_ecm_opts, func_inst);
 	mutex_lock(&opts->lock);
