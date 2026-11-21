@@ -84,6 +84,30 @@ static inline __sum16 gso_make_checksum(struct sk_buff *skb, __wsum res)
 	return csum_fold(csum_partial(csum_start, plen, partial));
 }
 
+/* Whether a GRE or UDP tunnel segmenter computes the outer checksum of a
+ * segment with gso_make_checksum(): when it does not offload it, and for each
+ * segment that is CHECKSUM_PARTIAL, as it then sets skb->encapsulation. Every
+ * segment of skb_segment_list() has the ip_summed of the head.
+ */
+static inline bool skb_gso_tnl_csum_sw(const struct sk_buff *skb,
+				       bool need_csum, bool offload_csum)
+{
+	return need_csum &&
+	       (!offload_csum || skb->ip_summed == CHECKSUM_PARTIAL);
+}
+
+/* skb_segment_list() sets no SKB_GSO_CB() checksum state for the segments it
+ * builds, and gso_make_checksum() reads it: a fraglist packet whose tunnel
+ * computes the outer checksum that way (encap_hdr_csum) has to be segmented
+ * by skb_segment().
+ */
+static inline bool skb_gso_list_csum_ok(const struct sk_buff *skb)
+{
+	return !(skb->encap_hdr_csum &&
+		 (skb_shinfo(skb)->gso_type &
+		  (SKB_GSO_GRE_CSUM | SKB_GSO_UDP_TUNNEL_CSUM)));
+}
+
 struct sk_buff *__skb_gso_segment(struct sk_buff *skb,
 				  netdev_features_t features, bool tx_path,
 				  unsigned int max_segs);
