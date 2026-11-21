@@ -141,6 +141,10 @@ v3d_job_free(struct kref *ref)
 
 	dma_fence_put(job->irq_fence);
 	dma_fence_put(job->done_fence);
+	dma_fence_put(job->prev_fence);
+	for (i = 0; i < job->dep_count; i++)
+		dma_fence_put(job->dep_fences[i]);
+	kfree(job->dep_fences);
 
 	if (job->perfmon)
 		v3d_perfmon_put(job->perfmon);
@@ -203,6 +207,34 @@ void v3d_job_put(struct v3d_job *job)
 	kref_put(&job->refcount, job->free);
 }
 
+/* Remember the fence a syncobj dependency waits on, so that run_job() can
+ * tell whether the work this job depends on failed.
+ */
+static int
+v3d_job_add_syncobj_dep(struct v3d_job *job, struct drm_file *file_priv,
+			u32 handle, u32 max_deps)
+{
+	struct dma_fence *fence = NULL;
+	int ret;
+
+	ret = drm_sched_job_add_syncobj_dependency(&job->base, file_priv, handle, 0);
+	if (ret)
+		return ret;
+
+	if (!job->dep_fences) {
+		job->dep_fences = kcalloc(max_deps, sizeof(*job->dep_fences),
+					  GFP_KERNEL);
+		if (!job->dep_fences)
+			return -ENOMEM;
+	}
+
+	if (job->dep_count < max_deps &&
+	    !drm_syncobj_find_fence(file_priv, handle, 0, 0, &fence) && fence)
+		job->dep_fences[job->dep_count++] = fence;
+
+	return 0;
+}
+
 static int
 v3d_job_add_syncobjs(struct v3d_job *job, struct drm_file *file_priv,
 		     u32 in_sync, struct v3d_submit_ext *se)
@@ -214,8 +246,7 @@ v3d_job_add_syncobjs(struct v3d_job *job, struct drm_file *file_priv,
 	if (!has_multisync) {
 		/* Ignore syncobj if its handle is zero */
 		if (in_sync)
-			ret = drm_sched_job_add_syncobj_dependency(&job->base, file_priv,
-								   in_sync, 0);
+			ret = v3d_job_add_syncobj_dep(job, file_priv, in_sync, 1);
 		return ret;
 	}
 
@@ -232,8 +263,8 @@ v3d_job_add_syncobjs(struct v3d_job *job, struct drm_file *file_priv,
 
 			/* Ignore syncobj if its handle is zero */
 			if (in.handle) {
-				ret = drm_sched_job_add_syncobj_dependency(&job->base,
-									   file_priv, in.handle, 0);
+				ret = v3d_job_add_syncobj_dep(job, file_priv, in.handle,
+							      se->in_sync_count);
 				if (ret)
 					return ret;
 			}
@@ -494,6 +525,9 @@ v3d_submit_jobs(struct v3d_submit *submit, struct drm_syncobj *sync_out,
 						   dma_fence_get(submit->jobs[i - 1]->done_fence));
 		if (ret)
 			goto err;
+
+		submit->jobs[i]->prev_fence =
+			dma_fence_get(submit->jobs[i - 1]->done_fence);
 	}
 
 	for (int i = 0; i < submit->job_count; i++) {

@@ -367,6 +367,13 @@ struct v3d_job {
 	 */
 	struct dma_fence *done_fence;
 
+	/* Done fence of the previous job of the submission, if any. */
+	struct dma_fence *prev_fence;
+
+	/* Fences of the syncobjs this job waits on, as found at submit. */
+	struct dma_fence **dep_fences;
+	u32 dep_count;
+
 	/* Pointer to a performance monitor object if the user requested it,
 	 * NULL otherwise.
 	 */

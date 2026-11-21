@@ -165,6 +165,32 @@ v3d_job_update_stats(struct v3d_job *job)
 	preempt_enable();
 }
 
+/*
+ * drm_sched does not propagate a failed dependency to the job that waits on
+ * it, and the jobs of a submission run on different queues. Take the error of
+ * the previous job of the submission, or of a syncobj it waited on, so that
+ * this job is skipped and the fence userspace waits for reports the failure.
+ */
+static bool v3d_job_failed(struct v3d_job *job)
+{
+	struct dma_fence *finished = &job->base.s_fence->finished;
+	int err, i;
+
+	for (i = 0; i < job->dep_count && !finished->error; i++) {
+		err = dma_fence_get_status(job->dep_fences[i]);
+		if (err < 0)
+			dma_fence_set_error(finished, err);
+	}
+
+	if (job->prev_fence) {
+		err = dma_fence_get_status(job->prev_fence);
+		if (err < 0)
+			dma_fence_set_error(finished, err);
+	}
+
+	return finished->error;
+}
+
 static struct dma_fence *v3d_bin_job_run(struct drm_sched_job *sched_job)
 {
 	struct v3d_bin_job *job = to_bin_job(sched_job);
@@ -174,7 +200,7 @@ static struct dma_fence *v3d_bin_job_run(struct drm_sched_job *sched_job)
 	struct dma_fence *fence = NULL;
 	unsigned long irqflags;
 
-	if (unlikely(job->base.base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(&job->base)))
 		goto out_clean_job;
 
 	/* Lock required around bin_job update vs
@@ -235,7 +261,7 @@ static struct dma_fence *v3d_render_job_run(struct drm_sched_job *sched_job)
 	struct drm_device *dev = &v3d->drm;
 	struct dma_fence *fence = NULL;
 
-	if (unlikely(job->base.base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(&job->base)))
 		goto out_clean_job;
 
 	v3d->queue[V3D_RENDER].active_job = &job->base;
@@ -285,7 +311,7 @@ v3d_tfu_job_run(struct drm_sched_job *sched_job)
 	struct drm_device *dev = &v3d->drm;
 	struct dma_fence *fence = NULL;
 
-	if (unlikely(job->base.base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(&job->base)))
 		goto out_clean_job;
 
 	v3d->queue[V3D_TFU].active_job = &job->base;
@@ -351,7 +377,7 @@ v3d_csd_job_run(struct drm_sched_job *sched_job)
 	struct dma_fence *fence = NULL;
 	int i, csd_cfg0_reg;
 
-	if (unlikely(job->base.base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(&job->base)))
 		goto out_clean_job;
 
 	/* The HW interprets a workgroup size of 0 as 65536; however, the
@@ -662,7 +688,7 @@ v3d_cpu_job_run(struct drm_sched_job *sched_job)
 	struct v3d_cpu_job *job = to_cpu_job(sched_job);
 	struct v3d_dev *v3d = job->base.v3d;
 
-	if (unlikely(job->base.base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(&job->base)))
 		return NULL;
 
 	if (job->job_type >= ARRAY_SIZE(cpu_job_function)) {
@@ -688,7 +714,7 @@ v3d_cache_clean_job_run(struct drm_sched_job *sched_job)
 	struct v3d_job *job = to_v3d_job(sched_job);
 	struct v3d_dev *v3d = job->v3d;
 
-	if (unlikely(job->base.s_fence->finished.error))
+	if (unlikely(v3d_job_failed(job)))
 		return NULL;
 
 	v3d_job_start_stats(job);
