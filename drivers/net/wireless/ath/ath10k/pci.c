@@ -3716,6 +3716,7 @@ err_free_irq:
 	ath10k_pci_free_irq(ar);
 
 err_deinit_irq:
+	ath10k_pci_deinit_irq(ar);
 	ath10k_pci_release_resource(ar);
 
 err_sleep:
