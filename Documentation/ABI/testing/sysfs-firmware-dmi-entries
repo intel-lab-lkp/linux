@@ -1,6 +1,6 @@
 What:		/sys/firmware/dmi/entries/
 Date:		February 2011
-Contact:	Mike Waychison <mikew@google.com>
+Contact:	Mike Waychison <mike@waychison.com>
 Description:
 		Many machines' firmware (x86 and arm64) export DMI /
 		SMBIOS tables to the operating system.  Getting at this
