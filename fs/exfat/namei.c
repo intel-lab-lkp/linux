@@ -776,7 +776,11 @@ out:
 }
 
 /* remove an entry, BUT don't truncate */
-static int exfat_unlink(struct inode *dir, struct dentry *dentry)
+/*
+ * Delete the entry set of a regular file.  Called through ->unlink and by
+ * EXFAT_IOC_COMBINE, with @dir and the inode of @dentry locked.
+ */
+int __exfat_unlink(struct inode *dir, struct dentry *dentry)
 {
 	struct super_block *sb = dir->i_sb;
 	struct inode *inode = dentry->d_inode;
@@ -826,6 +830,11 @@ static int exfat_unlink(struct inode *dir, struct dentry *dentry)
 unlock:
 	mutex_unlock(&EXFAT_SB(sb)->s_lock);
 	return err;
+}
+
+static int exfat_unlink(struct inode *dir, struct dentry *dentry)
+{
+	return __exfat_unlink(dir, dentry);
 }
 
 static struct dentry *exfat_mkdir(const struct mnt_idmap *idmap, struct inode *dir,
