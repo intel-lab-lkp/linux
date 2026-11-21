@@ -58,9 +58,8 @@ static void imx_fim_wait_first_timestamp(void *priv)
 	struct imx_media_fim *fim = priv;
 	unsigned long ret;
 
-	ret = wait_for_completion_timeout(
-			&fim->icap_first_event,
-			msecs_to_jiffies(IMX_MEDIA_EOF_TIMEOUT));
+	ret = wait_for_completion_timeout(&fim->icap_first_event,
+					  msecs_to_jiffies(IMX_MEDIA_EOF_TIMEOUT));
 	if (ret == 0)
 		v4l2_warn(fim->sd, "wait first icap event timeout\n");
 }
@@ -74,6 +73,8 @@ static int fim_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_IMX_FIM_ICAP_EDGE:
 		if (v4l2_fim_is_streaming(fim->core))
 			ret = -EBUSY;
+		break;
+	case V4L2_CID_IMX_FIM_ICAP_CHANNEL:
 		break;
 	default:
 		ret = -EINVAL;
