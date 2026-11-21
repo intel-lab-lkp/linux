@@ -10,6 +10,7 @@
 #include <linux/bitops.h>
 #include <linux/interrupt.h>
 #include <linux/dmaengine.h>
+#include <linux/rbtree.h>
 
 #include <linux/io-64-nonatomic-hi-lo.h>
 
@@ -276,10 +277,8 @@ struct dw_dma_chan {
 
 	/* these other elements are all protected by vc.lock */
 	unsigned long		flags;
-	struct list_head	active_list;
-	struct list_head	queue;
-
-	unsigned int		descs_allocated;
+	struct dw_desc		*desc;
+	struct rb_root		errors;
 
 	/* hardware configuration */
 	unsigned int		block_size;
@@ -380,6 +379,12 @@ struct dw_lli {
 	__le32		dstat;
 };
 
+struct dw_dma_error {
+	struct rb_node		node;
+	dma_cookie_t		cookie;
+	u32			residue;
+};
+
 struct dw_desc {
 	/* FIRST values the hardware uses */
 	struct dw_lli			lli;
@@ -390,18 +395,19 @@ struct dw_desc {
 #define lli_write(d, reg, v)		((d)->lli.reg = cpu_to_le32(v))
 
 	/* THEN values for driver housekeeping */
-	struct list_head		desc_node;
+	/* Only the first block is submitted to virt-dma. */
 	struct list_head		tx_list;
-	struct dma_async_tx_descriptor	txd;
+	struct virt_dma_desc		vd;
+	struct dw_dma_error		*error;
 	size_t				len;
 	size_t				total_len;
-	u32				residue;
+	size_t				residue;
 };
 
-#define to_dw_desc(h)	list_entry(h, struct dw_desc, desc_node)
+#define to_dw_desc(h)	list_entry(h, struct dw_desc, vd.node)
 
 static inline struct dw_desc *
-txd_to_dw_desc(struct dma_async_tx_descriptor *txd)
+vd_to_dw_desc(struct virt_dma_desc *vd)
 {
-	return container_of(txd, struct dw_desc, txd);
+	return container_of(vd, struct dw_desc, vd);
 }
