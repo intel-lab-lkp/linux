@@ -61,6 +61,7 @@ static const char * const perr_strings[] = {
 	[PERR_ACCESS]    = "Enable partition not permitted",
 	[PERR_REMOTE]    = "Have remote partition underneath",
 	[PERR_ISOPARENT] = "Root partition is not allowed with isolated parent",
+	[PERR_ISOLCPU0]  = "Boot CPU (cpu 0) cannot be isolated",
 };
 
 /*
@@ -1452,6 +1453,9 @@ static enum prs_errcode validate_partition(struct cpuset *cs,
 
 	if (tasks_nocpu_error(parent, cs, new_excpus))
 		return PERR_NOCPUS;
+
+	if ((new_prs == PRS_ISOLATED) && cpumask_test_cpu(0, new_excpus))
+		return PERR_ISOLCPU0;
 
 	return PERR_NONE;
 }
@@ -3002,6 +3006,8 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 			err = PERR_HKEEPING;
 		else if (parent_prs == PRS_ISOLATED)
 			err = PERR_ISOPARENT;	/* old_prs should be isolated */
+		else if ((new_prs == PRS_ISOLATED) && cpumask_test_cpu(0, cs->effective_xcpus))
+			err = PERR_ISOLCPU0;
 
 		if (err) {
 			disable_partition = true;
