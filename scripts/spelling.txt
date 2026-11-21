@@ -190,6 +190,7 @@ assum||assume
 assumtpion||assumption
 asume||assume
 asuming||assuming
+aswell||as well
 asychronous||asynchronous
 asycronous||asynchronous
 asymetric||asymmetric
