@@ -595,13 +595,48 @@ static int can_get_termination(struct net_device *ndev)
 	return 0;
 }
 
+/* Upper bound for the bit time in time quanta. The bit times of the
+ * currently supported CAN controllers are well below it, the limit keeps the
+ * time segment scan in can_calc_bittiming() bounded.
+ */
+#define CAN_MAX_BIT_TIME_TQ 1024
+
 static bool
 can_bittiming_const_valid(const struct can_bittiming_const *btc)
 {
+	u64 bit_time;
+
 	if (!btc)
 		return true;
 
 	if (!btc->sjw_max)
+		return false;
+
+	/* can_calc_bittiming() rounds the bit-rate prescaler to a multiple of
+	 * brp_inc and divides priv->clock.freq by brp. A zero brp_inc divides
+	 * by zero directly, a zero brp_min lets brp become zero.
+	 */
+	if (!btc->brp_min || btc->brp_min > btc->brp_max || !btc->brp_inc)
+		return false;
+
+	/* The time segment loop counts down from the maxima to the minima.
+	 * Zero minima make the unsigned loop counter wrap around, a minimum
+	 * above its maximum makes the loop bounds inconsistent.
+	 */
+	if (!btc->tseg1_min || btc->tseg1_min > btc->tseg1_max)
+		return false;
+
+	if (!btc->tseg2_min || btc->tseg2_min > btc->tseg2_max)
+		return false;
+
+	bit_time = (u64)btc->tseg1_max + btc->tseg2_max + CAN_SYNC_SEG;
+	if (bit_time > CAN_MAX_BIT_TIME_TQ)
+		return false;
+
+	/* can_calc_bittiming() and can_fixup_bittiming() multiply the prescaler
+	 * by the bit time, keep the product inside 32 bits.
+	 */
+	if (bit_time * btc->brp_max > UINT_MAX)
 		return false;
 
 	return true;
