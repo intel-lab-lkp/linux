@@ -2,10 +2,13 @@
 // Copyright (C) 2023 Cirrus Logic, Inc. and
 //                    Cirrus Logic International Semiconductor Ltd.
 
+#include <linux/cleanup.h>
 #include <linux/device.h>
 #include <linux/fwnode.h>
+#include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/rwsem.h>
 #include <linux/soundwire/sdw.h>
 #include "irq.h"
 
@@ -49,15 +52,40 @@ void sdw_irq_delete(struct sdw_bus *bus)
 static void sdw_irq_dispose_mapping(void *data)
 {
 	struct sdw_slave *slave = data;
+	unsigned int irq;
 
-	irq_dispose_mapping(slave->irq);
+	scoped_guard(rwsem_write, &slave->irq_lock) {
+		irq = slave->irq;
+		slave->irq = 0;
+	}
+
+	irq_dispose_mapping(irq);
 }
 
 void sdw_irq_create_mapping(struct sdw_slave *slave)
 {
-	slave->irq = irq_create_mapping(slave->bus->domain, slave->index);
-	if (!slave->irq)
-		dev_warn(&slave->dev, "Failed to map IRQ\n");
+	unsigned int irq;
 
-	devm_add_action_or_reset(&slave->dev, sdw_irq_dispose_mapping, slave);
+	irq = irq_create_mapping(slave->bus->domain, slave->index);
+	if (!irq) {
+		dev_warn(&slave->dev, "Failed to map IRQ\n");
+		return;
+	}
+
+	if (devm_add_action(&slave->dev, sdw_irq_dispose_mapping, slave)) {
+		irq_dispose_mapping(irq);
+		dev_warn(&slave->dev, "Failed to register IRQ mapping cleanup\n");
+		return;
+	}
+
+	guard(rwsem_write)(&slave->irq_lock);
+	slave->irq = irq;
+}
+
+void sdw_irq_handle(struct sdw_slave *slave)
+{
+	guard(rwsem_read)(&slave->irq_lock);
+
+	if (slave->irq)
+		handle_nested_irq(slave->irq);
 }

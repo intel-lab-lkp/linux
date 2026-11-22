@@ -1781,8 +1781,8 @@ static int sdw_handle_slave_alerts(struct sdw_slave *slave)
 
 		/* Update the Slave driver */
 		if (slave_notify) {
-			if (slave->prop.use_domain_irq && slave->irq)
-				handle_nested_irq(slave->irq);
+			if (slave->prop.use_domain_irq)
+				sdw_irq_handle(slave);
 
 			mutex_lock(&slave->sdw_dev_lock);
 

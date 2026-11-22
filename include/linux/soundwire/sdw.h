@@ -15,6 +15,7 @@
 #include <linux/lockdep_types.h>
 #include <linux/device-id/sdw.h>
 #include <linux/mutex.h>
+#include <linux/rwsem.h>
 #include <linux/types.h>
 #include <sound/sdca.h>
 
@@ -643,6 +644,7 @@ struct sdw_slave_ops {
  * @id: MIPI device ID
  * @dev: Linux device
  * @index: internal ID for this slave
+ * @irq_lock: protects the IRQ mapping during nested interrupt handling
  * @irq: IRQ number
  * @status: Status reported by the Slave
  * @bus: Bus handle
@@ -676,6 +678,7 @@ struct sdw_slave {
 	struct sdw_slave_id id;
 	struct device dev;
 	int index;
+	struct rw_semaphore irq_lock;
 	int irq;
 	enum sdw_slave_status status;
 	struct sdw_bus *bus;
