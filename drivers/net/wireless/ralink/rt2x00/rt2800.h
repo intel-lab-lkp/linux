@@ -3117,6 +3117,12 @@ enum rt2800_eeprom_word {
 #define TXWI_W1_PACKETID_ENTRY		FIELD32(0xc0000000)
 
 /*
+ * PACKETID bit of rate control samples (REQUIRE_TXSTATUS_SAMPLING), see
+ * rt2800_tx_packet_id().
+ */
+#define RT2800_PID_SAMPLE		0x8
+
+/*
  * Word2
  */
 #define TXWI_W2_IV			FIELD32(0xffffffff)
