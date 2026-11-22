@@ -273,8 +273,12 @@ int line_setup_irq(int fd, int input, int output, struct line *line, void *data)
 		err = um_request_irq(UM_IRQ_ALLOC, fd, IRQ_WRITE,
 				     line_write_interrupt, 0,
 				     driver->write_irq_name, data);
-		if (err < 0)
+		if (err < 0) {
+			/* the caller won't free it, the channel isn't enabled */
+			if (input)
+				um_free_irq(line->read_irq, data);
 			return err;
+		}
 
 		line->write_irq = err;
 	}
