@@ -2280,10 +2280,23 @@ EXPORT_SYMBOL_GPL(fuse_dev_release);
 
 static int fuse_dev_fasync(int fd, struct file *file, int on)
 {
-	struct fuse_dev *fud = fuse_get_dev(file);
+	struct fuse_dev *fud;
 
-	if (IS_ERR(fud))
-		return PTR_ERR(fud);
+	/*
+	 * Only an installed device can be on fiq->fasync, so there is nothing
+	 * to remove before the mount.  Don't wait for it then: __fput() calls
+	 * this for every O_ASYNC file, also one that is never mounted, and
+	 * also from a kworker, which no signal ends the wait for.
+	 */
+	if (!on) {
+		fud = __fuse_get_dev(file);
+		if (!fud)
+			return 0;
+	} else {
+		fud = fuse_get_dev(file);
+		if (IS_ERR(fud))
+			return PTR_ERR(fud);
+	}
 
 	/* No locking - fasync_helper does its own locking */
 	return fasync_helper(fd, file, on, &fud->chan->iq.fasync);
