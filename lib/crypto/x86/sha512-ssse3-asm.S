@@ -86,6 +86,7 @@ XW5 =		%xmm11
 XW6 =		%xmm12
 XW7 =		%xmm13
 XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
+XROR8 =		%xmm15	# XMM_QWORD_ROR8
 
 # Useful QWORD "arrays" for simpler memory references
 # MSG, DIGEST, K_t are arrays
@@ -201,31 +202,31 @@ XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
 	psrlq	$61-19, %xmm0		    # XMM0 = W[t-2] >> 42
 	xor	e_64, tmp0
 	ror	$14, tmp0 # 14
-	psrlq	$(8-7), %xmm3		    # XMM3 = W[t-15] >> 1
+	pshufb	XROR8, %xmm3		    # XMM3 = W[t-15] ror 8
 	add	tmp0, T1
 	add	h_64, T1
 	pxor	XW7, %xmm0		    # XMM0 = (W[t-2] >> 42) ^ W[t-2]
 	mov	a_64, T2
 	xor	c_64, T2
-	pxor	%xmm2, %xmm3                # XMM3 = (W[t-15] >> 1) ^ W[t-15]
+	movdqa	%xmm2, %xmm4		    # XMM4 = W[t-15]
 	and	b_64, T2
 	mov	a_64, tmp0
 	psrlq	$(19-6), %xmm0		    # XMM0 = ((W[t-2]>>42)^W[t-2])>>13
 	and	c_64, tmp0
 	xor	tmp0, T2
-	psrlq	$(7-1), %xmm3		    # XMM3 = ((W[t-15]>>1)^W[t-15])>>6
+	psllq	$63, %xmm4		    # XMM4 = W[t-15] << 63
 	mov	a_64, tmp0
 	ror	$5, tmp0 # 39
 	pxor	XW7, %xmm0		    # XMM0 = (((W[t-2]>>42)^W[t-2])>>13)^W[t-2]
 	xor	a_64, tmp0
 	ror	$6, tmp0 # 34
-	pxor	%xmm2, %xmm3                # XMM3 = (((W[t-15]>>1)^W[t-15])>>6)^W[t-15]
+	psrlq	$1, %xmm2		    # XMM2 = W[t-15] >> 1
 	xor	a_64, tmp0
 	ror	$28, tmp0 # 28
 	psrlq	$6, %xmm0                   # XMM0 = ((((W[t-2]>>42)^W[t-2])>>13)^W[t-2])>>6
 	add	tmp0, T2
 	add	T1, d_64
-	psrlq	$1, %xmm3                   # XMM3 = (((W[t-15]>>1)^W[t-15])>>6)^W[t-15]>>1
+	pxor	%xmm4, %xmm3                # XMM3 = (W[t-15] ror 8) ^ (W[t-15] << 63)
 	lea	(T1, T2), h_64
 	RotateState
 	psrldq	$8, XWK
@@ -233,25 +234,24 @@ XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
 	movdqa	XW7, %xmm1		    # XMM1 = W[t-2]
 	mov	f_64, T1
 	xor	g_64, T1
-	movdqa	%xmm2, %xmm4		    # XMM4 = W[t-15]
+	pxor	%xmm2, %xmm3		    # XMM3 = (W[t-15] ror 8) ^ (W[t-15] ror 1)
 	and	e_64, T1
 	xor	g_64, T1
 	psllq	$(64-19)-(64-61) , %xmm1    # XMM1 = W[t-2] << 42
 	add	T2, T1
 	mov	e_64, tmp0
-	psllq	$(64-1)-(64-8), %xmm4	    # XMM4 = W[t-15] << 7
+	psrlq	$6, %xmm2		    # XMM2 = W[t-15] >> 7
 	ror	$23, tmp0 # 41
 	xor	e_64, tmp0
 	pxor	XW7, %xmm1		    # XMM1 = (W[t-2] << 42)^W[t-2]
 	ror	$4, tmp0 # 18
 	xor	e_64, tmp0
-	pxor	%xmm2, %xmm4		    # XMM4 = (W[t-15]<<7)^W[t-15]
+	pxor	%xmm2, %xmm3		    # XMM3 = s0(W[t-15])
 	ror	$14, tmp0 # 14
 	add	tmp0, T1
 	psllq	$(64-61), %xmm1		    # XMM1 = ((W[t-2] << 42)^W[t-2])<<3
 	add	h_64, T1
 	mov	a_64, T2
-	psllq	$(64-8), %xmm4		    # XMM4 = ((W[t-15]<<7)^W[t-15])<<56
 	xor	c_64, T2
 	and	b_64, T2
 	pxor	%xmm1, %xmm0		    # XMM0 = s1(W[t-2])
@@ -259,7 +259,6 @@ XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
 	and	c_64, tmp0
 	movdqa	XW5, %xmm1		    # XMM1 = W[t-6]
 	xor	tmp0, T2
-	pxor	%xmm4, %xmm3                # XMM3 = s0(W[t-15])
 	mov	a_64, tmp0
 	paddq	%xmm3, %xmm0		    # XMM0 = s1(W[t-2]) + s0(W[t-15])
 	ror	$5, tmp0 # 39
@@ -303,6 +302,7 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	push	digest
 
 	movdqa	XMM_QWORD_BSWAP(%rip), XBSWAP
+	movdqa	XMM_QWORD_ROR8(%rip), XROR8
 
 .Lupdateblock:
 
@@ -410,6 +410,12 @@ SYM_FUNC_END(sha512_transform_ssse3)
 # Mask for byte-swapping a couple of qwords in an XMM register using (v)pshufb.
 XMM_QWORD_BSWAP:
 	.octa 0x08090a0b0c0d0e0f0001020304050607
+
+.section	.rodata.cst16.XMM_QWORD_ROR8, "aM", @progbits, 16
+.align 16
+# Mask for rotating each qword in an XMM register right by 8 bits using pshufb.
+XMM_QWORD_ROR8:
+	.octa 0x080f0e0d0c0b0a090007060504030201
 
 # Mergeable 640-byte rodata section. This allows linker to merge the table
 # with other, exactly the same 640-byte fragment of another rodata section
