@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/edac/xlnx,xilsem.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Xilinx XilSEM EDAC
+
+maintainers:
+  - Rama devi Veggalam <rama.devi.veggalam@amd.com>
+
+description:
+  Xilinx Soft Error Mitigation (XilSEM) is part of the Platform Loader and
+  Manager (PLM) which is loaded into and runs on the Platform Management
+  Controller (PMC) of Versal and Versal NET devices. XilSEM is responsible for
+  detecting and optionally correcting soft errors in Configuration RAM (CRAM)
+  and the NoC Programming Interface (NPI) registers. Whenever an error is
+  detected, be it correctable or uncorrectable, XilSEM notifies the errors to
+  user applications via the firmware's event notification interface, so no
+  interrupt property is needed.
+
+  Only monolithic (single Super Logic Region, SLR) devices are supported.
+  Multi-SLR devices, built with Stacked Silicon Interconnect Technology
+  (SSIT), are not supported, and this node must not be used on them.
+
+properties:
+  compatible:
+    const: xlnx,xilsem
+
+  reg:
+    items:
+      - description:
+          XilSEM region in the PLM Run-Time Configuration Area (RTCA), which
+          the PLM firmware updates and Linux only reads, used to read the CRAM
+          and NPI scan status
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    bus {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        edac@f2014050 {
+            compatible = "xlnx,xilsem";
+            reg = <0x0 0xf2014050 0x0 0xc4>;
+        };
+    };
