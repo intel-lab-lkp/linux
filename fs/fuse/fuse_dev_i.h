@@ -305,6 +305,9 @@ struct fuse_dev {
 	/** @sync_init: Issue FUSE_INIT synchronously */
 	bool sync_init;
 
+	/** @mount_fwd_queued: @mount_fwd is on chan->iq.waitq */
+	bool mount_fwd_queued;
+
 	/** @chan: Fuse channel for this device */
 	struct fuse_chan *chan;
 
@@ -313,6 +316,12 @@ struct fuse_dev {
 
 	/** @entry: list entry on fch->devices */
 	struct list_head entry;
+
+	/** @mount_waitq: pollers that came before the mount wait here */
+	wait_queue_head_t mount_waitq;
+
+	/** @mount_fwd: passes wakeups of chan->iq.waitq on to @mount_waitq */
+	wait_queue_entry_t mount_fwd;
 };
 
 struct fuse_copy_state {

@@ -439,6 +439,7 @@ static struct fuse_dev *fuse_dev_alloc_no_pq(void)
 
 	refcount_set(&fud->ref, 1);
 	fuse_pqueue_init(&fud->pq);
+	init_waitqueue_head(&fud->mount_waitq);
 
 	return fud;
 }
@@ -456,6 +457,35 @@ struct fuse_dev *fuse_dev_alloc(void)
 	return no_free_ptr(fud);
 }
 EXPORT_SYMBOL_GPL(fuse_dev_alloc);
+
+/*
+ * Pollers of a sync-init device that came before the mount are queued on
+ * fud->mount_waitq, and poll(2), epoll and io_uring don't register again
+ * later. Pass every wakeup of fiq->waitq on to them: a sync one as it is,
+ * any other to all of them, since it may come from wake_up_all().
+ */
+static int fuse_dev_mount_wake(struct wait_queue_entry *wait, unsigned int mode,
+			       int wake_flags, void *key)
+{
+	struct fuse_dev *fud = container_of(wait, struct fuse_dev, mount_fwd);
+
+	/*
+	 * Nobody to pass the wakeup on to.  Every waker of fiq->waitq holds
+	 * fiq->lock, and the pollers on mount_waitq were woken by the mount
+	 * and look at the queue under fiq->lock again.  If that look came
+	 * first, this waker sees them here; if it came later, it sees the
+	 * new request.
+	 */
+	if (!waitqueue_active(&fud->mount_waitq))
+		return 0;
+
+	/* fiq->waitq is woken only by wake_up{,_all,_sync}(): 0 or WF_SYNC */
+	if (wake_flags)
+		__wake_up_sync_key(&fud->mount_waitq, mode, key);
+	else
+		__wake_up(&fud->mount_waitq, mode, 0, key);
+	return 0;
+}
 
 /*
  * Installs @fch into @fud, return true on success.  "Consumes" @pq in either case.
@@ -490,6 +520,19 @@ static bool fuse_dev_install_with_pq(struct fuse_dev *fud, struct fuse_chan *fch
 	}
 	list_add_tail(&fud->entry, &fch->devices);
 	fuse_conn_get(fch->conn);
+
+	if (fud->sync_init) {
+		/* Removed in fuse_dev_release(), before the conn ref is put */
+		init_waitqueue_func_entry(&fud->mount_fwd, fuse_dev_mount_wake);
+		add_wait_queue(&fch->iq.waitq, &fud->mount_fwd);
+		fud->mount_fwd_queued = true;
+		/*
+		 * The device is writable now.  Wake without a key: a poller
+		 * that waits only for EPOLLIN has to look again as well, see
+		 * fuse_dev_mount_wake().
+		 */
+		wake_up_all(&fud->mount_waitq);
+	}
 	wake_up_all(&fuse_dev_waitq);
 	return true;
 }
@@ -2102,16 +2145,33 @@ out_free:
 	return ret;
 }
 
+/*
+ * Before the mount, a sync-init device has no fiq->waitq to wait on. Its
+ * pollers wait on fud->mount_waitq instead, and the mount passes the
+ * wakeups of fiq->waitq on to it, see fuse_dev_mount_wake().
+ */
 static __poll_t fuse_dev_poll(struct file *file, poll_table *wait)
 {
 	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
 	struct fuse_iqueue *fiq;
-	struct fuse_dev *fud = _fuse_get_dev(file);
+	struct fuse_dev *fud = fuse_file_to_fud(file);
+	struct fuse_chan *fch = fuse_dev_chan_get(fud);
 
-	if (IS_ERR(fud))
-		return EPOLLERR;
+	if (unlikely(!fch)) {
+		if (!fud->sync_init)
+			return EPOLLERR;
 
-	fiq = &fud->chan->iq;
+		poll_wait(file, &fud->mount_waitq, wait);
+		/*
+		 * Check again after queueing: fuse_dev_install_with_pq() sets
+		 * the channel before it wakes fud->mount_waitq.
+		 */
+		fch = fuse_dev_chan_get(fud);
+		if (!fch)
+			return 0;
+	}
+
+	fiq = &fch->iq;
 	poll_wait(file, &fiq->waitq, wait);
 
 	spin_lock(&fiq->lock);
@@ -2264,6 +2324,8 @@ int fuse_dev_release(struct inode *inode, struct file *file)
 		/* Are we the last open device? */
 		last = list_empty(&fch->devices);
 		spin_unlock(&fch->lock);
+		if (fud->mount_fwd_queued)
+			remove_wait_queue(&fch->iq.waitq, &fud->mount_fwd);
 
 		fuse_dev_end_requests(&to_end);
 
