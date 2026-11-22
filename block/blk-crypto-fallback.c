@@ -89,17 +89,24 @@ static struct bio_set enc_bio_set;
  */
 static u8 blank_key[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
 
+/*
+ * setkey can allocate while profile->lock is held, and reclaim takes that lock
+ * to evict a key.  Use NOIO so those allocations can't recurse into the fs.
+ */
 static void blk_crypto_fallback_evict_keyslot(unsigned int slot)
 {
 	struct blk_crypto_fallback_keyslot *slotp = &blk_crypto_keyslots[slot];
 	enum blk_crypto_mode_num crypto_mode = slotp->crypto_mode;
+	unsigned int memflags;
 	int err;
 
 	WARN_ON(slotp->crypto_mode == BLK_ENCRYPTION_MODE_INVALID);
 
 	/* Clear the key in the skcipher */
+	memflags = memalloc_noio_save();
 	err = crypto_sync_skcipher_setkey(slotp->tfms[crypto_mode], blank_key,
 				     blk_crypto_modes[crypto_mode].keysize);
+	memalloc_noio_restore(memflags);
 	WARN_ON(err);
 	slotp->crypto_mode = BLK_ENCRYPTION_MODE_INVALID;
 }
@@ -112,6 +119,7 @@ blk_crypto_fallback_keyslot_program(struct blk_crypto_profile *profile,
 	struct blk_crypto_fallback_keyslot *slotp = &blk_crypto_keyslots[slot];
 	const enum blk_crypto_mode_num crypto_mode =
 						key->crypto_cfg.crypto_mode;
+	unsigned int memflags;
 	int err;
 
 	if (crypto_mode != slotp->crypto_mode &&
@@ -119,8 +127,10 @@ blk_crypto_fallback_keyslot_program(struct blk_crypto_profile *profile,
 		blk_crypto_fallback_evict_keyslot(slot);
 
 	slotp->crypto_mode = crypto_mode;
+	memflags = memalloc_noio_save();
 	err = crypto_sync_skcipher_setkey(slotp->tfms[crypto_mode], key->bytes,
 				     key->size);
+	memalloc_noio_restore(memflags);
 	if (err) {
 		blk_crypto_fallback_evict_keyslot(slot);
 		return err;
