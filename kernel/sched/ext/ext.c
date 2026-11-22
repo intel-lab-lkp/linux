@@ -26,10 +26,14 @@ DEFINE_RAW_SPINLOCK(scx_sched_lock);
 
 /*
  * Block a retained proxy donor, telling put_prev_task_scx() that the donor is
- * about to be dequeued and must not be reenqueued.
+ * about to be dequeued and must not be reenqueued. Caller holds @p->pi_lock
+ * and @rq's lock and has already updated @rq's clock.
  */
-static void scx_block_proxy_donor(struct rq *rq, struct task_struct *p)
+void scx_block_proxy_donor(struct rq *rq, struct task_struct *p)
 {
+	lockdep_assert_held(&p->pi_lock);
+	lockdep_assert_rq_held(rq);
+
 	rq->scx.flags |= SCX_RQ_PROXY_BLOCKING;
 	sched_proxy_block_task(rq, p);
 	rq->scx.flags &= ~SCX_RQ_PROXY_BLOCKING;
