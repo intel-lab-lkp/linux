@@ -47,8 +47,6 @@ void host1x_intr_add_fence_locked(struct host1x *host, struct host1x_syncpt_fenc
 {
 	struct host1x_fence_list *fence_list = &fence->sp->fences;
 
-	INIT_LIST_HEAD(&fence->list);
-
 	host1x_intr_add_fence_to_list(fence_list, fence);
 	host1x_intr_update_hw_state(host, fence->sp);
 }
