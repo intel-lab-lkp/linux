@@ -2043,8 +2043,8 @@ void scx_dispatch_dequeue(struct rq *rq, struct task_struct *p)
 		 * but @p->scx.holding_cpu may be set. Clearing holding_cpu
 		 * tells dispatch_to_local_dsq() that it lost to a dequeue.
 		 */
-		if (p->scx.holding_cpu >= 0)
-			p->scx.holding_cpu = -1;
+		if (READ_ONCE(p->scx.holding_cpu) >= 0)
+			WRITE_ONCE(p->scx.holding_cpu, -1);
 
 		return;
 	}
@@ -2067,7 +2067,7 @@ void scx_dispatch_dequeue(struct rq *rq, struct task_struct *p)
 		 * unlink_dsq_and_switch_rq_lock() that it lost the race.
 		 */
 		WARN_ON_ONCE(!list_empty(&p->scx.dsq_list.node));
-		p->scx.holding_cpu = -1;
+		WRITE_ONCE(p->scx.holding_cpu, -1);
 	}
 	p->scx.dsq = NULL;
 
@@ -2978,7 +2978,7 @@ static bool unlink_dsq_and_switch_rq_lock(struct task_struct *p,
 
 	WARN_ON_ONCE(p->scx.holding_cpu >= 0);
 	scx_task_unlink_from_dsq(p, dsq);
-	p->scx.holding_cpu = cpu;
+	WRITE_ONCE(p->scx.holding_cpu, cpu);
 
 	raw_spin_unlock(&dsq->lock);
 	switch_rq_lock(locked_rq, src_rq);
@@ -2993,7 +2993,7 @@ static bool unlink_dsq_and_switch_rq_lock(struct task_struct *p,
 		 * holding_cpu with it so that no caller has to.
 		 */
 		p->scx.dsq = NULL;
-		p->scx.holding_cpu = -1;
+		WRITE_ONCE(p->scx.holding_cpu, -1);
 		scx_wait_dispatching(p);
 		return true;
 	}
@@ -3213,7 +3213,7 @@ static void dispatch_to_local_dsq(struct scx_sched *sch, struct rq *rq,
 	 * under transfer with holding_cpu, release DISPATCHING and then follow
 	 * the same protocol. See unlink_dsq_and_switch_rq_lock().
 	 */
-	p->scx.holding_cpu = raw_smp_processor_id();
+	WRITE_ONCE(p->scx.holding_cpu, raw_smp_processor_id());
 
 	/* store_release ensures that dequeue sees the above */
 	atomic_long_set_release(&p->scx.ops_state, SCX_OPSS_NONE);
@@ -3230,7 +3230,7 @@ static void dispatch_to_local_dsq(struct scx_sched *sch, struct rq *rq,
 		bool fallback = false;
 
 		/* the handshake is over, see unlink_dsq_and_switch_rq_lock() */
-		p->scx.holding_cpu = -1;
+		WRITE_ONCE(p->scx.holding_cpu, -1);
 
 		/*
 		 * If @p is staying on the same rq, there's no need to go

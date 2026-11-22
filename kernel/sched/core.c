@@ -7108,6 +7108,15 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 		if (!task_on_rq_queued(owner) || task_cpu(owner) != this_cpu)
 			return NULL;
 
+		/*
+		 * Do not proxy-execute a sched_ext owner while another CPU has
+		 * claimed holding_cpu to transfer it off a DSQ before locking
+		 * this rq; yield the rq lock so the transfer can finish
+		 * without bouncing the owner into reject_dsq.
+		 */
+		if (unlikely(scx_task_held(owner)))
+			goto resched_idle;
+
 		if (owner == p) {
 			/*
 			 * It's possible we interleave with mutex_unlock like:
