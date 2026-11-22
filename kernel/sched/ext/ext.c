@@ -3579,6 +3579,15 @@ static void set_next_task_scx(struct rq *rq, struct task_struct *p, enum snt_e t
 	if (unlikely(rq->scx.kick_sync_pending) && (type == SNT_PICK || type == SNT_REPICK))
 		queue_balance_callback(rq, &rq->scx.kick_sync_bal_cb, kick_sync_wait_bal_cb);
 
+	/*
+	 * Refresh other-class (RT/DL/IRQ/HW) load averages before ops.running()
+	 * (or returning on SNT_REPICK) so BPF callbacks such as
+	 * scx_bpf_cpuperf_set() observe fresh utilization while CFS PELT is
+	 * dormant. In the future, we might want to add a mechanism to update
+	 * load_avgs periodically on tick-stopped CPUs.
+	 */
+	update_other_load_avgs(rq);
+
 	if (type == SNT_REPICK)
 		return;
 
@@ -3619,10 +3628,6 @@ static void set_next_task_scx(struct rq *rq, struct task_struct *p, enum snt_e t
 	 * @p is getting newly scheduled or got kicked after someone updated its
 	 * slice. Update SCX_RQ_CAN_STOP_TICK to reflect whether the tick can be
 	 * stopped. See scx_can_stop_tick().
-	 *
-	 * Moreover, refresh the load_avgs just when transitioning in and out of
-	 * nohz. In the future, we might want to add a mechanism to update
-	 * load_avgs periodically on tick-stopped CPUs.
 	 */
 	if (can_stop_tick) {
 		if (!(rq->scx.flags & SCX_RQ_CAN_STOP_TICK)) {
@@ -3634,14 +3639,10 @@ static void set_next_task_scx(struct rq *rq, struct task_struct *p, enum snt_e t
 			 */
 			rq->scx.flags |= SCX_RQ_CAN_STOP_TICK;
 			sched_update_tick_dependency(rq);
-
-			update_other_load_avgs(rq);
 		}
 	} else {
-		if (rq->scx.flags & SCX_RQ_CAN_STOP_TICK) {
+		if (rq->scx.flags & SCX_RQ_CAN_STOP_TICK)
 			rq->scx.flags &= ~SCX_RQ_CAN_STOP_TICK;
-			update_other_load_avgs(rq);
-		}
 
 		/*
 		 * @rq still references the outgoing scheduling context. A finite
@@ -3863,6 +3864,14 @@ switch_class:
 	if (next && next->sched_class != &ext_sched_class) {
 		scx_cid_sched_update(rq, NULL);
 		switch_class(rq, next);
+
+		/*
+		 * Refresh other-class load averages before entering idle so
+		 * ops.update_idle() and update_idle_rq_clock_pelt() observe
+		 * decayed RT/DL/IRQ/HW metrics while CFS PELT is dormant.
+		 */
+		if (sched_class_above(&ext_sched_class, next->sched_class))
+			update_other_load_avgs(rq);
 	}
 }
 
