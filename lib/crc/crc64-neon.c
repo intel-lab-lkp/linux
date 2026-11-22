@@ -32,8 +32,15 @@ static inline uint64x2_t fold_single_round(uint64x2_t fold, uint64x2_t temp,
 	return temp ^ temp1 ^ temp2;
 }
 
-#ifdef CONFIG_ARM64
-/* vqtbl1q_u8 is not available on AArch32. */
+/*
+ * Fold in the final 1 <= len <= 15 bytes. With A = fold, the remaining
+ * polynomial is A*x^(8*len) + B. Rewrite it as C1*x^128 + C2, where
+ * C1 = floor(A / x^(128 - 8*len)) and C2 = (A*x^(8*len) mod x^128) + B,
+ * then fold C1 into C2. t1 selects the len highest-degree bytes of A to
+ * form C1; ~t1 selects the remaining bytes to form A*x^(8*len) mod x^128,
+ * since tbl returns 0 for any index >= 16. The sign of t1 then selects
+ * which bytes of C2 come from B.
+ */
 static inline uint64x2_t fold_partial_block(uint64x2_t fold, uint64x2_t consts,
 					    const u8 *p, size_t len)
 {
@@ -52,16 +59,15 @@ static inline uint64x2_t fold_partial_block(uint64x2_t fold, uint64x2_t consts,
 	a  = vreinterpretq_u64_u8(vqtbl1q_u8(vreinterpretq_u8_u64(fold), t1));
 	t2 = vmvnq_u8(t1);
 	t2 = vqtbl1q_u8(vreinterpretq_u8_u64(fold), t2);
-	t1 = vcgezq_s8(vreinterpretq_s8_u8(t1));
-	b  = vreinterpretq_u64_u8(vbslq_u8(t1, last16, t2));
+	t1 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(t1), 7));
+	b  = vreinterpretq_u64_u8(vbslq_u8(t1, t2, last16));
 
 	return fold_single_round(a, b, consts);
 }
-#endif
 
 u64 crc64_nvme_neon(u64 crc, const u8 *p, size_t len)
 {
-	/* Assumes len >= 64. AArch32 also assumes len is multiple of 16. */
+	/* Assumes len >= 128. */
 	uint64x2_t fold_consts = vld1q_u64(fold_consts_val);
 	uint64x2_t fold_consts_4x = vld1q_u64(fold_consts_4x_val);
 	uint64x2_t fold_consts_2x = vld1q_u64(fold_consts_2x_val);
@@ -76,7 +82,7 @@ u64 crc64_nvme_neon(u64 crc, const u8 *p, size_t len)
 
 	p += 64;
 	len -= 64;
-	while (len >= 64) {
+	do {
 		uint64x2_t t0 = vreinterpretq_u64_u8(vld1q_u8(p +  0));
 		uint64x2_t t1 = vreinterpretq_u64_u8(vld1q_u8(p + 16));
 		uint64x2_t t2 = vreinterpretq_u64_u8(vld1q_u8(p + 32));
@@ -88,7 +94,7 @@ u64 crc64_nvme_neon(u64 crc, const u8 *p, size_t len)
 		v3 = fold_single_round(v3, t3, fold_consts_4x);
 		p += 64;
 		len -= 64;
-	}
+	} while (len >= 64);
 
 	v0 = fold_single_round(v0, v2, fold_consts_2x);
 	v1 = fold_single_round(v1, v3, fold_consts_2x);
@@ -113,10 +119,8 @@ u64 crc64_nvme_neon(u64 crc, const u8 *p, size_t len)
 		len -= 16;
 	}
 
-#ifdef CONFIG_ARM64
 	if (len)
 		v0 = fold_partial_block(v0, fold_consts, p, len);
-#endif
 
 	/* Multiply the 128-bit value by x^64 and reduce it back to 128 bits. */
 	v0 = vextq_u64(v0, zero, 1) ^ pmull64_hi_lo(fold_consts, v0);
