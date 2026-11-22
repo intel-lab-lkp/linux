@@ -636,7 +636,7 @@ impl Node {
         }
         if no_active_inc_refs && !weak {
             // Remove the node if there are no references to it.
-            guard.remove_node(self.ptr);
+            guard.remove_node(self);
         }
         drop(guard);
 

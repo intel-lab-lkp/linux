@@ -221,8 +221,21 @@ impl ProcessInner {
         }
     }
 
-    pub(crate) fn remove_node(&mut self, ptr: u64) {
-        self.nodes.remove(&ptr);
+    /// Removes `node` from the `nodes` tree.
+    ///
+    /// The tree is keyed by the userspace address of the node. A node that has lost all its
+    /// references can be removed while one of its work items is still queued; userspace may then
+    /// create a new node with the same address before that work item runs. Only remove the entry
+    /// if it still refers to `node`, so that a stale work item cannot remove the newer node.
+    pub(crate) fn remove_node(&mut self, node: &Node) {
+        let (ptr, _cookie) = node.get_id();
+        if self
+            .nodes
+            .get(&ptr)
+            .is_some_and(|cur| cur.global_id() == node.global_id())
+        {
+            self.nodes.remove(&ptr);
+        }
     }
 
     /// Updates the reference count on the given node.
