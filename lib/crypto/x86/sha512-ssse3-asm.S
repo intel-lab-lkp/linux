@@ -100,6 +100,12 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 # SHA Constants (static mem)
 #define K_t(i)    8*i+K512(%rip)
 
+# Add \mem to \reg, then copy the result back to \mem.
+.macro addm mem reg
+	add	\mem, \reg
+	mov	\reg, \mem
+.endm
+
 .macro RotateXW
 	# Rotate symbols XW0..XW7 left
 	XWTMP = XW0
@@ -304,8 +310,6 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	movdqa	XMM_QWORD_BSWAP(%rip), XBSWAP
 	movdqa	XMM_QWORD_ROR8(%rip), XROR8
 
-.Lupdateblock:
-
 	# Load state variables
 	mov	DIGEST(0), a_64
 	mov	DIGEST(1), b_64
@@ -315,6 +319,8 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	mov	DIGEST(5), f_64
 	mov	DIGEST(6), g_64
 	mov	DIGEST(7), h_64
+
+.Lupdateblock:
 
 	# Rounds 0 - 13: BSWAP W[0..15] into XW0..XW7 and compute rounds 0..13.
 	movdqu	MSG(0), XW0
@@ -375,14 +381,14 @@ SYM_FUNC_START(sha512_transform_ssse3)
 
 	# Update digest
 	mov	0(%rsp), digest
-	add	a_64, DIGEST(0)
-	add	b_64, DIGEST(1)
-	add	c_64, DIGEST(2)
-	add	d_64, DIGEST(3)
-	add	e_64, DIGEST(4)
-	add	f_64, DIGEST(5)
-	add	g_64, DIGEST(6)
-	add	h_64, DIGEST(7)
+	addm	DIGEST(0), a_64
+	addm	DIGEST(1), b_64
+	addm	DIGEST(2), c_64
+	addm	DIGEST(3), d_64
+	addm	DIGEST(4), e_64
+	addm	DIGEST(5), f_64
+	addm	DIGEST(6), g_64
+	addm	DIGEST(7), h_64
 
 	# Decrement msglen, and advance to next message block if needed
 	add	$16*8, msg
