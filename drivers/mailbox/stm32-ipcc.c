@@ -242,29 +242,21 @@ static int stm32_ipcc_probe(struct platform_device *pdev)
 	ipcc->reg_proc = ipcc->reg_base + ipcc->proc_id * IPCC_PROC_OFFST;
 
 	/* clock */
-	ipcc->clk = devm_clk_get(dev, NULL);
+	ipcc->clk = devm_clk_get_enabled(dev, NULL);
 	if (IS_ERR(ipcc->clk))
 		return PTR_ERR(ipcc->clk);
-
-	ret = clk_prepare_enable(ipcc->clk);
-	if (ret) {
-		dev_err(dev, "can not enable the clock\n");
-		return ret;
-	}
 
 	/* irq */
 	for (i = 0; i < IPCC_IRQ_NUM; i++) {
 		ipcc->irqs[i] = platform_get_irq_byname(pdev, irq_name[i]);
-		if (ipcc->irqs[i] < 0) {
-			ret = ipcc->irqs[i];
-			goto err_clk;
-		}
+		if (ipcc->irqs[i] < 0)
+			return ipcc->irqs[i];
 
 		ret = devm_request_threaded_irq(dev, ipcc->irqs[i], NULL,
 						irq_thread[i], IRQF_ONESHOT,
 						dev_name(dev), ipcc);
 		if (ret)
-			goto err_clk;
+			return ret;
 	}
 
 	/* mask and enable rx/tx irq */
@@ -324,8 +316,6 @@ err_irq_wkp:
 		dev_pm_clear_wake_irq(dev);
 err_init_wkp:
 	device_set_wakeup_capable(dev, false);
-err_clk:
-	clk_disable_unprepare(ipcc->clk);
 	return ret;
 }
 
