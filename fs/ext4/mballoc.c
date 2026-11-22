@@ -1093,7 +1093,7 @@ static int ext4_mb_scan_groups_best_avail(struct ext4_allocation_context *ac,
 	}
 
 	if (1 << min_order < ac->ac_o_ex.fe_len)
-		min_order = fls(ac->ac_o_ex.fe_len);
+		min_order = order_base_2(ac->ac_o_ex.fe_len);
 
 	start = group;
 	end = ext4_get_allocation_groups_count(ac);
