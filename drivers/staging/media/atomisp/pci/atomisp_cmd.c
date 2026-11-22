@@ -2629,6 +2629,16 @@ int atomisp_cp_dvs_6axis_config(struct atomisp_sub_device *asd,
 				return -ENOMEM;
 		}
 
+		if (t_6axis_config.width_y != dvs_6axis_config->width_y ||
+		    t_6axis_config.height_y != dvs_6axis_config->height_y ||
+		    t_6axis_config.width_uv != dvs_6axis_config->width_uv ||
+		    t_6axis_config.height_uv != dvs_6axis_config->height_uv) {
+			dev_err_ratelimited(asd->isp->dev, "invalid DVS 6-axis table dimensions\n");
+			if (dvs_6axis_config != css_param->dvs_6axis)
+				ia_css_dvs2_6axis_config_free(dvs_6axis_config);
+			return -EINVAL;
+		}
+
 		dvs_6axis_config->exp_id = t_6axis_config.exp_id;
 
 		if (copy_from_compatible(dvs_6axis_config->xcoords_y,
@@ -2679,6 +2689,16 @@ int atomisp_cp_dvs_6axis_config(struct atomisp_sub_device *asd,
 				ret = -ENOMEM;
 				goto error;
 			}
+		}
+
+		if (source_6axis_config->width_y != dvs_6axis_config->width_y ||
+		    source_6axis_config->height_y != dvs_6axis_config->height_y ||
+		    source_6axis_config->width_uv != dvs_6axis_config->width_uv ||
+		    source_6axis_config->height_uv != dvs_6axis_config->height_uv) {
+			dev_err_ratelimited(asd->isp->dev, "invalid DVS 6-axis table dimensions\n");
+			if (dvs_6axis_config != css_param->dvs_6axis)
+				ia_css_dvs2_6axis_config_free(dvs_6axis_config);
+			return -EINVAL;
 		}
 
 		dvs_6axis_config->exp_id = source_6axis_config->exp_id;
