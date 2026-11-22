@@ -66,6 +66,8 @@ allOf:
           items:
             - const: hub
             - const: core0
+      required:
+        - resets
   - if:
       properties:
         compatible:
@@ -83,6 +85,8 @@ allOf:
             - const: hub
             - const: core0
             - const: sms
+      required:
+        - resets
   - if:
       properties:
         compatible:
