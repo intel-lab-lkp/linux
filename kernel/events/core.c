@@ -15617,6 +15617,17 @@ static void perf_cgroup_attach(struct cgroup_taskset *tset)
 	struct task_struct *task;
 	struct cgroup_subsys_state *css;
 
+	/*
+	 * A cgroup event enables perf_sched_events and waits for a grace
+	 * period in account_event() before it is installed, so with the key
+	 * disabled no CPU tracks a cgroup yet. Order the cgroup changes of the
+	 * migrated tasks before the key check, pairing with that grace period,
+	 * so that the event picks up the new cgroup of the running task.
+	 */
+	smp_mb();
+	if (!static_branch_unlikely(&perf_sched_events))
+		return;
+
 	cgroup_taskset_for_each(task, css, tset)
 		task_function_call(task, __perf_cgroup_move, task);
 }
