@@ -1664,9 +1664,15 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	if (!(issue_flags & IO_URING_F_SQE128))
 		return -EINVAL;
 
-	fud = _fuse_get_dev(cmd->file);
+	/*
+	 * Don't wait for the mount of a sync-init device: this may run in
+	 * the task that called io_uring_enter(), and the ring can't be
+	 * registered before FUSE_INIT anyway, see the -EAGAIN below.
+	 */
+	fud = fuse_get_dev_nowait(cmd->file);
 	if (IS_ERR(fud)) {
-		pr_info_ratelimited("No fuse device found\n");
+		if (PTR_ERR(fud) != -EAGAIN)
+			pr_info_ratelimited("No fuse device found\n");
 		return PTR_ERR(fud);
 	}
 	fch = fud->chan;
