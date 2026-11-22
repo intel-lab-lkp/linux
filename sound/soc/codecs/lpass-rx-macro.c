@@ -3998,6 +3998,8 @@ static const struct of_device_id rx_macro_dt_match[] = {
 	}, {
 		.compatible = "qcom,sm8550-lpass-rx-macro",
 	}, {
+		.compatible = "qcom,hawi-lpass-rx-macro",
+	}, {
 		.compatible = "qcom,sc8280xp-lpass-rx-macro",
 		.data = (void *)LPASS_MACRO_FLAG_HAS_NPL_CLOCK,
 	}, {
