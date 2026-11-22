@@ -85,6 +85,7 @@ XW4 =		%xmm10
 XW5 =		%xmm11
 XW6 =		%xmm12
 XW7 =		%xmm13
+XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
 
 # Useful QWORD "arrays" for simpler memory references
 # MSG, DIGEST, K_t are arrays
@@ -301,6 +302,8 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	push	msglen
 	push	digest
 
+	movdqa	XMM_QWORD_BSWAP(%rip), XBSWAP
+
 .Lupdateblock:
 
 	# Load state variables
@@ -314,15 +317,14 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	mov	DIGEST(7), h_64
 
 	# Rounds 0 - 13: BSWAP W[0..15] into XW0..XW7 and compute rounds 0..13.
-	movdqa	XMM_QWORD_BSWAP(%rip), %xmm1
 	movdqu	MSG(0), XW0
-	pshufb	%xmm1, XW0	# BSWAP
+	pshufb	XBSWAP, XW0	# BSWAP
 	movdqa	XW0, XWK
 	paddq	K_t(0), XWK	# Compute W[0..1]+K[0..1]
 	t = 2
 	.irp reg, XW1,XW2,XW3,XW4,XW5,XW6,XW7
 		movdqu	MSG(t), \reg
-		pshufb	%xmm1, \reg	# BSWAP
+		pshufb	XBSWAP, \reg	# BSWAP
 		SHA512_Round (t-2)	# Round t-2
 		movdqa	\reg, %xmm0
 		paddq	K_t(t), %xmm0	# Compute W[t]+K[t]
