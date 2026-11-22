@@ -355,11 +355,12 @@ TEST_F(memory_failure, dirty_pagecache)
 	fs_type = get_fs_type(fd);
 	/*
 	 * MADV_HARD poisoning of dirty page-cache data records an expected
-	 * -EIO in the file mapping. NFS reports this error on close(), so
-	 * skip this variant.
+	 * -EIO in the file mapping. NFS and FUSE report this error on
+	 * close(), so skip this variant.
 	 */
 	if (!fs_type || fs_type == TMPFS_MAGIC ||
-	    (fs_type == NFS_SUPER_MAGIC && variant->type == MADV_HARD)) {
+	    ((fs_type == NFS_SUPER_MAGIC || fs_type == FUSE_SUPER_MAGIC) &&
+	     variant->type == MADV_HARD)) {
 		close(fd);
 		SKIP(return, "unsupported filesystem :%x\n", fs_type);
 	}
