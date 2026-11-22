@@ -17,17 +17,21 @@ description:
 
 properties:
   compatible:
-    enum:
-      - sharp,ls010b7dh04
-      - sharp,ls011b7dh03
-      - sharp,ls012b7dd01
-      - sharp,ls013b7dh03
-      - sharp,ls013b7dh05
-      - sharp,ls018b7dh02
-      - sharp,ls027b7dh01
-      - sharp,ls027b7dh01a
-      - sharp,ls032b7dd02
-      - sharp,ls044q7dh01
+    oneOf:
+      - enum:
+          - sharp,ls010b7dh04
+          - sharp,ls011b7dh03
+          - sharp,ls012b7dd01
+          - sharp,ls013b7dh03
+          - sharp,ls013b7dh05
+          - sharp,ls018b7dh02
+          - sharp,ls027b7dh01
+          - sharp,ls027b7dh01a
+          - sharp,ls032b7dd02
+          - sharp,ls044q7dh01
+      - items:
+          - const: sharp,ls013b7dh01
+          - const: sharp,ls013b7dh05
 
   reg:
     maxItems: 1
