@@ -2822,6 +2822,7 @@ ssize_t filemap_read(struct kiocb *iocb, struct iov_iter *iter,
 	struct file_ra_state *ra = &filp->f_ra;
 	struct address_space *mapping = filp->f_mapping;
 	struct inode *inode = mapping->host;
+	gfp_t high_gfp = mapping_gfp_constraint(mapping, GFP_KERNEL);
 	struct folio_batch fbatch;
 	int i, error = 0;
 	bool writably_mapped;
@@ -2912,6 +2913,28 @@ ssize_t filemap_read(struct kiocb *iocb, struct iov_iter *iter,
 			if (copied < bytes) {
 				error = -EFAULT;
 				break;
+			}
+
+			/*
+			 * A large read can charge a lot, for the page cache and
+			 * for faulting in the buffer. Handle memory.high
+			 * overage after each folio, as a batch of large folios
+			 * can be big. Keep the batch, or reclaim could free
+			 * folios not copied yet and they would be read again.
+			 * The file may change meanwhile, so check its size and
+			 * mappings again. Reads into kernel buffers skip this:
+			 * their callers may hold other locks.
+			 */
+			if (user_backed_iter(iter) &&
+			    !(iocb->ki_flags & (IOCB_NOWAIT | IOCB_WAITQ)) &&
+			    mem_cgroup_over_high_pending()) {
+				mem_cgroup_handle_over_high(high_gfp);
+				isize = i_size_read(inode);
+				if (iocb->ki_pos >= isize)
+					break;
+				end_offset = min_t(loff_t, isize,
+						   iocb->ki_pos + iter->count);
+				writably_mapped = mapping_writably_mapped(mapping);
 			}
 		}
 put_folios:
@@ -4385,6 +4408,7 @@ ssize_t generic_perform_write(struct kiocb *iocb, struct iov_iter *i)
 	struct address_space *mapping = file->f_mapping;
 	const struct address_space_operations *a_ops = mapping->a_ops;
 	size_t chunk = mapping_max_folio_size(mapping);
+	gfp_t high_gfp = mapping_gfp_constraint(mapping, GFP_KERNEL);
 	long status = 0;
 	ssize_t written = 0;
 
@@ -4400,6 +4424,13 @@ retry:
 		offset = pos & (chunk - 1);
 		bytes = min(chunk - offset, bytes);
 		balance_dirty_pages_ratelimited(mapping);
+
+		/*
+		 * A large write can charge a lot before the task returns to
+		 * userspace. Handle memory.high overage here too.
+		 */
+		if (!(iocb->ki_flags & IOCB_NOWAIT))
+			mem_cgroup_over_high_throttle(high_gfp);
 
 		if (fatal_signal_pending(current)) {
 			status = -EINTR;

@@ -18,6 +18,7 @@
 #include <linux/uio.h>
 #include <linux/iversion.h>
 #include <linux/fsverity.h>
+#include <linux/memcontrol.h>
 #include "ctree.h"
 #include "direct-io.h"
 #include "disk-io.h"
@@ -1320,6 +1321,7 @@ ssize_t btrfs_buffered_write(struct kiocb *iocb, struct iov_iter *iter)
 	struct file *file = iocb->ki_filp;
 	loff_t pos;
 	struct inode *inode = file_inode(file);
+	const gfp_t high_gfp = btrfs_alloc_write_mask(inode->i_mapping);
 	struct extent_changeset *data_reserved = NULL;
 	size_t num_written = 0;
 	ssize_t ret;
@@ -1356,6 +1358,13 @@ ssize_t btrfs_buffered_write(struct kiocb *iocb, struct iov_iter *iter)
 			break;
 		pos += ret;
 		num_written += ret;
+		/*
+		 * A large write can charge a lot before the task returns to
+		 * userspace. Handle memory.high overage between ranges, where
+		 * btrfs holds only the inode lock.
+		 */
+		if (!nowait)
+			mem_cgroup_over_high_throttle(high_gfp);
 		cond_resched();
 	}
 

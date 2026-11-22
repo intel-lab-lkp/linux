@@ -7,6 +7,7 @@
 #include <linux/buffer_head.h>
 #include <linux/writeback.h>
 #include <linux/swap.h>
+#include <linux/memcontrol.h>
 #include <linux/migrate.h>
 #include <linux/fserror.h>
 #include <linux/fsverity.h>
@@ -1193,6 +1194,7 @@ static int iomap_write_iter(struct iomap_iter *iter, struct iov_iter *i,
 	struct address_space *mapping = iter->inode->i_mapping;
 	size_t chunk = mapping_max_folio_size(mapping);
 	unsigned int bdp_flags = (iter->flags & IOMAP_NOWAIT) ? BDP_ASYNC : 0;
+	gfp_t high_gfp = mapping_gfp_constraint(mapping, GFP_KERNEL);
 
 	do {
 		struct folio *folio;
@@ -1211,6 +1213,13 @@ retry:
 							       bdp_flags);
 		if (unlikely(status))
 			break;
+
+		/*
+		 * A large write can charge a lot before the task returns to
+		 * userspace. Handle memory.high overage here too.
+		 */
+		if (!(iter->flags & IOMAP_NOWAIT))
+			mem_cgroup_over_high_throttle(high_gfp);
 
 		if (bytes > iomap_length(iter))
 			bytes = iomap_length(iter);
