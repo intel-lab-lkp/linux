@@ -617,13 +617,9 @@ static int rockchip_pdm_probe(struct platform_device *pdev)
 	if (IS_ERR(pdm->clk))
 		return PTR_ERR(pdm->clk);
 
-	pdm->hclk = devm_clk_get(&pdev->dev, "pdm_hclk");
+	pdm->hclk = devm_clk_get_enabled(&pdev->dev, "pdm_hclk");
 	if (IS_ERR(pdm->hclk))
 		return PTR_ERR(pdm->hclk);
-
-	ret = clk_prepare_enable(pdm->hclk);
-	if (ret)
-		return ret;
 
 	pm_runtime_enable(&pdev->dev);
 	if (!pm_runtime_enabled(&pdev->dev)) {
@@ -656,9 +652,6 @@ err_suspend:
 		rockchip_pdm_runtime_suspend(&pdev->dev);
 err_pm_disable:
 	pm_runtime_disable(&pdev->dev);
-
-	clk_disable_unprepare(pdm->hclk);
-
 	return ret;
 }
 
@@ -671,7 +664,6 @@ static void rockchip_pdm_remove(struct platform_device *pdev)
 		rockchip_pdm_runtime_suspend(&pdev->dev);
 
 	clk_disable_unprepare(pdm->clk);
-	clk_disable_unprepare(pdm->hclk);
 }
 
 static int rockchip_pdm_suspend(struct device *dev)
