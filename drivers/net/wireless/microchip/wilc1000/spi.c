@@ -169,6 +169,9 @@ static int wilc_parse_gpios(struct wilc *wilc)
 	/* get ENABLE pin and deassert it (if it is defined): */
 	gpios->enable = devm_gpiod_get_optional(&spi->dev,
 						"enable", GPIOD_OUT_LOW);
+	if (IS_ERR(gpios->enable))
+		return PTR_ERR(gpios->enable);
+
 	/* get RESET pin and assert it (if it is defined): */
 	if (gpios->enable) {
 		/* if enable pin exists, reset must exist as well */
@@ -181,6 +184,8 @@ static int wilc_parse_gpios(struct wilc *wilc)
 	} else {
 		gpios->reset = devm_gpiod_get_optional(&spi->dev,
 						       "reset", GPIOD_OUT_HIGH);
+		if (IS_ERR(gpios->reset))
+			return PTR_ERR(gpios->reset);
 	}
 	return 0;
 }
