@@ -7306,6 +7306,18 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
 			    arvif->vdev_id, ret);
 	}
 
+	/* The firmware counts the Mesh Control in the length of a mesh
+	 * A-MSDU subframe, which 802.11-2020 excludes. Receivers that
+	 * de-aggregate in hardware, e.g. mt7996, lose all subframes but
+	 * the first, so do not send A-MSDUs on a mesh interface.
+	 */
+	if (arvif->vdev_subtype == WMI_VDEV_SUBTYPE_MESH_11S) {
+		ret = ath11k_wmi_vdev_set_max_amsdu(ar, arvif->vdev_id, 1);
+		if (ret)
+			ath11k_warn(ar->ab, "failed to disable A-MSDU for mesh vdev %d: %d\n",
+				    arvif->vdev_id, ret);
+	}
+
 	ath11k_dp_vdev_tx_attach(ar, arvif);
 
 	if (vif->type != NL80211_IFTYPE_MONITOR &&

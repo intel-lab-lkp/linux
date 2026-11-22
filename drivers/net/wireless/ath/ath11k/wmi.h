@@ -3535,6 +3535,22 @@ struct wmi_force_fw_hang_cmd {
 	u32 delay_time_ms;
 };
 
+#define WMI_VDEV_CUSTOM_AGGR_TYPE		BIT(2)
+#define WMI_VDEV_CUSTOM_RX_AGGR_SIZE_DIS	BIT(4)
+
+enum wmi_vdev_custom_aggr_type {
+	WMI_VDEV_CUSTOM_AGGR_TYPE_AMPDU,
+	WMI_VDEV_CUSTOM_AGGR_TYPE_AMSDU,
+};
+
+struct wmi_vdev_set_custom_aggr_size_cmd {
+	u32 tlv_header;
+	u32 vdev_id;
+	u32 tx_aggr_size;
+	u32 rx_aggr_size;
+	u32 enable_bitmap;
+} __packed;
+
 struct wmi_vdev_set_param_cmd {
 	u32 tlv_header;
 	u32 vdev_id;
@@ -6497,6 +6513,8 @@ int ath11k_wmi_vdev_install_key(struct ath11k *ar,
 				struct wmi_vdev_install_key_arg *arg);
 int ath11k_wmi_pdev_bss_chan_info_request(struct ath11k *ar,
 					  enum wmi_bss_chan_info_req_type type);
+int ath11k_wmi_vdev_set_max_amsdu(struct ath11k *ar, u32 vdev_id,
+				  u32 num_msdu);
 int ath11k_wmi_send_stats_request_cmd(struct ath11k *ar,
 				      struct stats_request_params *param);
 int ath11k_wmi_send_pdev_temperature_cmd(struct ath11k *ar);
