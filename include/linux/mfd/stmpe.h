@@ -122,6 +122,8 @@ struct stmpe_platform_data;
 struct stmpe {
 	struct regulator *vcc;
 	struct regulator *vio;
+	bool vcc_enabled;
+	bool vio_enabled;
 	struct mutex lock;
 	struct mutex irq_lock;
 	struct device *dev;
