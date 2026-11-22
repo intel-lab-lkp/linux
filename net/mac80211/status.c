@@ -769,11 +769,24 @@ static void ieee80211_report_used_skb(struct ieee80211_local *local,
 		acked = false;
 
 	if (tx_time_est) {
-		struct sta_info *sta;
+		struct ieee80211_sub_if_data *sdata;
+		struct sta_info *sta = NULL;
 
 		rcu_read_lock();
 
-		sta = sta_info_get_by_addrs(local, hdr->addr1, hdr->addr2);
+		/* An encap offloaded frame still starts with its 802.3
+		 * header; find its station as the transmit path did.
+		 */
+		if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)) {
+			sta = sta_info_get_by_addrs(local, hdr->addr1,
+						    hdr->addr2);
+		} else {
+			sdata = ieee80211_sdata_from_skb(local, skb);
+			if (!sdata ||
+			    ieee80211_lookup_ra_sta(sdata, skb, &sta, false) ||
+			    IS_ERR(sta))
+				sta = NULL;
+		}
 		ieee80211_sta_update_pending_airtime(local, sta,
 						     skb_get_queue_mapping(skb),
 						     tx_time_est,

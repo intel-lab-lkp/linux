@@ -2626,9 +2626,9 @@ static inline bool ieee80211_is_tdls_setup(struct sk_buff *skb)
  *  - NULL: frame will be unicast to a yet unknown station
  *  - ERR_PTR(-ENOENT): frame will be group addressed
  */
-static int ieee80211_lookup_ra_sta(struct ieee80211_sub_if_data *sdata,
-				   struct sk_buff *skb,
-				   struct sta_info **sta_out, bool bss)
+int ieee80211_lookup_ra_sta(struct ieee80211_sub_if_data *sdata,
+			    struct sk_buff *skb, struct sta_info **sta_out,
+			    bool bss)
 {
 	struct sta_info *sta;
 
