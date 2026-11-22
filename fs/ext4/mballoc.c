@@ -1097,7 +1097,6 @@ static int ext4_mb_scan_groups_best_avail(struct ext4_allocation_context *ac,
 
 	start = group;
 	end = ext4_get_allocation_groups_count(ac);
-wrap_around:
 	for (i = order; i >= min_order; i--) {
 		int frag_order;
 		/*
@@ -1120,15 +1119,20 @@ wrap_around:
 		frag_order = mb_avg_fragment_size_order(ac->ac_sb,
 							ac->ac_g_ex.fe_len);
 
+		/*
+		 * A lower order means a smaller allocation, so search all
+		 * groups at this order before trimming the goal further.
+		 */
 		ret = ext4_mb_scan_groups_avg_frag_order_range(ac, frag_order,
 							       start, end);
 		if (ret || ac->ac_status != AC_STATUS_CONTINUE)
 			return ret;
-	}
-	if (start) {
-		end = start;
-		start = 0;
-		goto wrap_around;
+		if (start) {
+			ret = ext4_mb_scan_groups_avg_frag_order_range(ac,
+							frag_order, 0, start);
+			if (ret || ac->ac_status != AC_STATUS_CONTINUE)
+				return ret;
+		}
 	}
 
 	/* Reset goal length to original goal length before falling into CR_GOAL_LEN_SLOW */
