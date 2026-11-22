@@ -104,6 +104,14 @@ static bool rt2800usb_tx_sta_fifo_read_completed(struct rt2x00_dev *rt2x00dev,
 	}
 
 	valid = rt2x00_get_field32(tx_status, TX_STA_FIFO_VALID);
+
+	/*
+	 * Rate control samples may produce more than one report each (A-MPDU),
+	 * so the sample slots are only given back once the FIFO is empty.
+	 */
+	if (!valid)
+		atomic_set(&rt2x00dev->txstatus_samples, 0);
+
 	if (valid) {
 		if (!kfifo_put(&rt2x00dev->txstatus_fifo, tx_status))
 			rt2x00_warn(rt2x00dev, "TX status FIFO overrun\n");
@@ -156,7 +164,12 @@ static void rt2800usb_tx_dma_done(struct queue_entry *entry)
 {
 	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
 
-	rt2800usb_async_read_tx_status(rt2x00dev);
+	if (test_bit(ENTRY_DATA_NO_TXSTATUS, &entry->flags))
+		queue_work(rt2x00dev->workqueue, &rt2x00dev->txdone_work);
+
+	if (!test_bit(ENTRY_DATA_NO_TXSTATUS, &entry->flags) ||
+	    test_bit(ENTRY_DATA_TXSTATUS_SAMPLE, &entry->flags))
+		rt2800usb_async_read_tx_status(rt2x00dev);
 }
 
 static enum hrtimer_restart rt2800usb_tx_sta_fifo_timeout(struct hrtimer *timer)
@@ -458,10 +471,14 @@ static void rt2800usb_work_txdone(struct work_struct *work)
 	struct rt2x00_dev *rt2x00dev =
 	    container_of(work, struct rt2x00_dev, txdone_work);
 
+	rt2800_txdone_unreported(rt2x00dev);
+
 	while (!kfifo_is_empty(&rt2x00dev->txstatus_fifo) ||
 	       rt2800_txstatus_timeout(rt2x00dev)) {
 
 		rt2800_txdone(rt2x00dev, UINT_MAX);
+
+		rt2800_txdone_unreported(rt2x00dev);
 
 		rt2800_txdone_nostatus(rt2x00dev);
 
@@ -614,6 +631,14 @@ static int rt2800usb_probe_hw(struct rt2x00_dev *rt2x00dev)
 	retval = rt2800_probe_hw(rt2x00dev);
 	if (retval)
 		return retval;
+
+	/*
+	 * Each TX status read is a USB control transfer, which can take
+	 * several milliseconds. Holding every frame until its status has
+	 * been read caps TX at one frame per transfer, so only frames that
+	 * need a status wait for it.
+	 */
+	__set_bit(REQUIRE_TXSTATUS_SAMPLING, &rt2x00dev->cap_flags);
 
 	/*
 	 * Set txstatus timer function.
