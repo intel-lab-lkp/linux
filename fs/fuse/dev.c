@@ -1687,7 +1687,7 @@ static int fuse_dev_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
-struct fuse_dev *fuse_get_dev(struct file *file)
+struct fuse_dev *_fuse_get_dev(struct file *file)
 {
 	struct fuse_dev *fud = fuse_file_to_fud(file);
 	int err;
@@ -2106,7 +2106,7 @@ static __poll_t fuse_dev_poll(struct file *file, poll_table *wait)
 {
 	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
 	struct fuse_iqueue *fiq;
-	struct fuse_dev *fud = fuse_get_dev(file);
+	struct fuse_dev *fud = _fuse_get_dev(file);
 
 	if (IS_ERR(fud))
 		return EPOLLERR;
@@ -2293,7 +2293,7 @@ static int fuse_dev_fasync(int fd, struct file *file, int on)
 		if (!fud)
 			return 0;
 	} else {
-		fud = fuse_get_dev(file);
+		fud = _fuse_get_dev(file);
 		if (IS_ERR(fud))
 			return PTR_ERR(fud);
 	}
@@ -2322,7 +2322,7 @@ static long fuse_dev_ioctl_clone(struct file *file, __u32 __user *argp)
 	if (fd_file(f)->f_op != file->f_op)
 		return -EINVAL;
 
-	fud = fuse_get_dev(fd_file(f));
+	fud = _fuse_get_dev(fd_file(f));
 	if (IS_ERR(fud))
 		return PTR_ERR(fud);
 
@@ -2339,7 +2339,7 @@ static long fuse_dev_ioctl_clone(struct file *file, __u32 __user *argp)
 
 static struct fuse_conn *fuse_get_conn_for_passthrough(struct file *file)
 {
-	struct fuse_dev *fud = fuse_get_dev(file);
+	struct fuse_dev *fud = _fuse_get_dev(file);
 
 	if (IS_ERR(fud))
 		return ERR_CAST(fud);

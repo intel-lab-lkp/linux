@@ -1664,7 +1664,7 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	if (!(issue_flags & IO_URING_F_SQE128))
 		return -EINVAL;
 
-	fud = fuse_get_dev(cmd->file);
+	fud = _fuse_get_dev(cmd->file);
 	if (IS_ERR(fud)) {
 		pr_info_ratelimited("No fuse device found\n");
 		return PTR_ERR(fud);

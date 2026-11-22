@@ -367,9 +367,35 @@ static inline struct fuse_dev *__fuse_get_dev(struct file *file)
 	return fud;
 }
 
-void fuse_iqueue_init(struct fuse_iqueue *fiq, const struct fuse_iqueue_ops *ops, void *priv);
+/* Get the device, waiting for the mount of a sync-init device */
+struct fuse_dev *_fuse_get_dev(struct file *file);
 
-struct fuse_dev *fuse_get_dev(struct file *file);
+/*
+ * Like _fuse_get_dev(), but don't wait for the mount of a sync-init device:
+ * return -EAGAIN instead.
+ */
+static inline struct fuse_dev *fuse_get_dev_nowait(struct file *file)
+{
+	struct fuse_dev *fud = fuse_file_to_fud(file);
+
+	if (unlikely(!fuse_dev_chan_get(fud)))
+		return ERR_PTR(fud->sync_init ? -EAGAIN : -EPERM);
+
+	return fud;
+}
+
+/*
+ * For read(2) and splice(2): an O_NONBLOCK device doesn't wait for the
+ * mount of a sync-init device.
+ */
+static inline struct fuse_dev *fuse_get_dev(struct file *file)
+{
+	if (file->f_flags & O_NONBLOCK)
+		return fuse_get_dev_nowait(file);
+	return _fuse_get_dev(file);
+}
+
+void fuse_iqueue_init(struct fuse_iqueue *fiq, const struct fuse_iqueue_ops *ops, void *priv);
 
 unsigned int fuse_req_hash(u64 unique);
 struct fuse_req *fuse_request_find(struct fuse_pqueue *fpq, u64 unique);
