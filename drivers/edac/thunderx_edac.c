@@ -227,9 +227,9 @@ static ssize_t thunderx_##_type##_##_field##_read(struct file *file,	    \
 	struct thunderx_##_type *pdata = file->private_data;		    \
 	char buf[20];							    \
 									    \
-	snprintf(buf, count, "0x%016llx", pdata->_field);		    \
+	snprintf(buf, sizeof(buf), "0x%016llx", pdata->_field);		    \
 	return simple_read_from_buffer(data, count, ppos,		    \
-				       buf, sizeof(buf));		    \
+				       buf, strlen(buf));		    \
 }									    \
 									    \
 static ssize_t thunderx_##_type##_##_field##_write(struct file *file,	    \
@@ -258,7 +258,7 @@ static ssize_t thunderx_##_type##_##_name##_read(struct file *file,	    \
 									    \
 	sprintf(buf, "0x%016llx", readq(pdata->regs + _reg));		    \
 	return simple_read_from_buffer(data, count, ppos,		    \
-				       buf, sizeof(buf));		    \
+				       buf, strlen(buf));		    \
 }									    \
 									    \
 static ssize_t thunderx_##_type##_##_name##_write(struct file *file,	    \
@@ -322,7 +322,7 @@ static ssize_t thunderx_lmc_int_read(struct file *file,
 	u64 lmc_int = readq(lmc->regs + LMC_INT);
 
 	snprintf(buf, sizeof(buf), "0x%016llx", lmc_int);
-	return simple_read_from_buffer(data, count, ppos, buf, sizeof(buf));
+	return simple_read_from_buffer(data, count, ppos, buf, strlen(buf));
 }
 
 #define TEST_PATTERN 0xa5
