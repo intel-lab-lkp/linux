@@ -736,6 +736,8 @@ static struct media_request *fops_media_request_alloc(struct media_device *mdev)
 	struct mtk_vcodec_dec_request *req;
 
 	req = kzalloc_obj(*req);
+	if (!req)
+		return NULL;
 
 	return &req->req;
 }
