@@ -1218,6 +1218,8 @@ media_graph_error:
 
 	smsdvb_debugfs_release(client);
 
+	smscore_unregister_client(client->smsclient);
+
 client_error:
 	dvb_unregister_frontend(&client->frontend);
 
