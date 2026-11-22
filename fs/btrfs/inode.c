@@ -3931,8 +3931,6 @@ static int btrfs_init_file_extent_tree(struct btrfs_inode *inode)
 		return 0;
 	if (!S_ISREG(inode->vfs_inode.i_mode))
 		return 0;
-	if (btrfs_is_free_space_inode(inode))
-		return 0;
 
 	inode->file_extent_tree = kmalloc_obj(struct extent_io_tree);
 	if (!inode->file_extent_tree)
@@ -4288,14 +4286,9 @@ int btrfs_update_inode(struct btrfs_trans_handle *trans,
 	int ret;
 
 	/*
-	 * If the inode is a free space inode, we can deadlock during commit
-	 * if we put it into the delayed code.
-	 *
-	 * The data relocation inode should also be directly updated
-	 * without delay
+	 * The data relocation inode should be directly updated without delay.
 	 */
-	if (!btrfs_is_free_space_inode(inode)
-	    && !btrfs_is_data_reloc_root(root)
+	if (!btrfs_is_data_reloc_root(root)
 	    && !test_bit(BTRFS_FS_LOG_RECOVERING, &fs_info->flags)) {
 		btrfs_update_root_times(trans, root);
 
@@ -5586,8 +5579,7 @@ void btrfs_evict_inode(struct inode *inode)
 
 	if (inode->i_nlink &&
 	    ((btrfs_root_refs(&root->root_item) != 0 &&
-	      btrfs_root_id(root) != BTRFS_ROOT_TREE_OBJECTID) ||
-	     btrfs_is_free_space_inode(BTRFS_I(inode))))
+	      btrfs_root_id(root) != BTRFS_ROOT_TREE_OBJECTID)))
 		goto out;
 
 	if (is_bad_inode(inode))
@@ -5848,11 +5840,6 @@ static int btrfs_init_locked_inode(struct inode *inode, void *p)
 
 	btrfs_set_inode_number(BTRFS_I(inode), args->ino);
 	BTRFS_I(inode)->root = btrfs_grab_root(args->root);
-
-	if (args->root && args->root == args->root->fs_info->tree_root &&
-	    args->ino != BTRFS_BTREE_INODE_OBJECTID)
-		set_bit(BTRFS_INODE_FREE_SPACE_INODE,
-			&BTRFS_I(inode)->runtime_flags);
 	return 0;
 }
 
