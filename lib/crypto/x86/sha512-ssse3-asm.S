@@ -91,10 +91,10 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 # Useful QWORD "arrays" for simpler memory references
 # MSG, DIGEST, K_t are arrays
 
-# Input message (arg1)
+# Input message (arg2)
 #define MSG(i)    8*i(msg)
 
-# Output Digest (arg2)
+# Output Digest (arg1)
 #define DIGEST(i) 8*i(digest)
 
 # SHA Constants (static mem)
@@ -134,7 +134,7 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 
 .macro SHA512_Round rnd
 
-	# Compute Round %%t
+	# Compute Round \rnd
 	.if ((\rnd) % 2) == 0
 		movq	XWK, T2
 	.else
@@ -154,7 +154,7 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 	mov	a_64, T2          # T2 = a
 	add	h_64, T1          # T1 = CH(e,f,g) + W[t] + K[t] + h
 	ror	$14, tmp0 # 14    # tmp = ((((e ror23)^e)ror4)^e)ror14 = S1(e)
-	add	tmp0, T1          # T1 = CH(e,f,g) + W[t] + K[t] + S1(e)
+	add	tmp0, T1          # T1 = CH(e,f,g) + W[t] + K[t] + h + S1(e)
 	mov	a_64, tmp0        # tmp = a
 	xor	c_64, T2          # T2 = a ^ c
 	and	c_64, tmp0        # tmp = a & c
@@ -166,9 +166,9 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 	add	T1, d_64          # e(next_state) = d + T1
 	ror	$6, tmp0 # 34     # tmp = ((a ror 5) ^ a) ror 6
 	xor	a_64, tmp0        # tmp = (((a ror 5) ^ a) ror 6) ^ a
-	lea	(T1, T2), h_64    # a(next_state) = T1 + Maj(a,b,c)
 	ror	$28, tmp0 # 28    # tmp = ((((a ror5)^a)ror6)^a)ror28 = S0(a)
-	add	tmp0, h_64        # a(next_state) = T1 + Maj(a,b,c) S0(a)
+	add	tmp0, T2          # T2 = Maj(a,b,c) + S0(a)
+	lea	(T1, T2), h_64    # a(next_state) = T1 + Maj(a,b,c) + S0(a)
 	RotateState
 .endm
 
@@ -209,8 +209,8 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 	xor	e_64, tmp0
 	ror	$14, tmp0 # 14
 	pshufb	XROR8, %xmm3		    # XMM3 = W[t-15] ror 8
-	add	tmp0, T1
 	add	h_64, T1
+	add	tmp0, T1
 	pxor	XW7, %xmm0		    # XMM0 = (W[t-2] >> 42) ^ W[t-2]
 	mov	a_64, T2
 	xor	c_64, T2
@@ -254,9 +254,9 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 	xor	e_64, tmp0
 	pxor	%xmm2, %xmm3		    # XMM3 = s0(W[t-15])
 	ror	$14, tmp0 # 14
-	add	tmp0, T1
-	psllq	$(64-61), %xmm1		    # XMM1 = ((W[t-2] << 42)^W[t-2])<<3
 	add	h_64, T1
+	psllq	$(64-61), %xmm1		    # XMM1 = ((W[t-2] << 42)^W[t-2])<<3
+	add	tmp0, T1
 	mov	a_64, T2
 	xor	c_64, T2
 	and	b_64, T2
@@ -413,7 +413,7 @@ SYM_FUNC_END(sha512_transform_ssse3)
 
 .section	.rodata.cst16.XMM_QWORD_BSWAP, "aM", @progbits, 16
 .align 16
-# Mask for byte-swapping a couple of qwords in an XMM register using (v)pshufb.
+# Mask for byte-swapping a couple of qwords in an XMM register using pshufb.
 XMM_QWORD_BSWAP:
 	.octa 0x08090a0b0c0d0e0f0001020304050607
 
