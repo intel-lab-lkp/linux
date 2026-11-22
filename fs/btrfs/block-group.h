@@ -266,6 +266,12 @@ struct btrfs_block_group {
 	u64 alloc_offset;
 	u64 zone_unusable;
 	u64 zone_capacity;
+	/*
+	 * Bytes of allocated data whose write has completed. Only used for
+	 * data block groups with the raid stripe tree on a zoned filesystem.
+	 * Protected by the spinlock 'lock'.
+	 */
+	u64 zone_written;
 	u64 meta_write_pointer;
 	struct btrfs_chunk_map *physical_map;
 	struct list_head active_bg_list;

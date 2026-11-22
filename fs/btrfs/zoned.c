@@ -18,6 +18,7 @@
 #include "bio.h"
 #include "transaction.h"
 #include "sysfs.h"
+#include "raid-stripe-tree.h"
 
 /* Maximum number of zones to report per blkdev_report_zones() call */
 #define BTRFS_REPORT_NR_ZONES   4096
@@ -2015,6 +2016,8 @@ out:
 
 	if (!ret) {
 		cache->meta_write_pointer = cache->alloc_offset + cache->start;
+		/* Everything allocated at load time is written. */
+		cache->zone_written = cache->alloc_offset;
 		if (test_bit(BLOCK_GROUP_FLAG_ZONE_IS_ACTIVE, &cache->runtime_flags)) {
 			spin_lock(&fs_info->zone_active_bgs_lock);
 			if (list_empty(&cache->active_bg_list)) {
@@ -2594,7 +2597,9 @@ static int do_zone_finish(struct btrfs_block_group *block_group, bool fully_writ
 	 * new allocation) and the IO for the last usable block is completed, we
 	 * don't need to wait for the other IOs. This holds because we ensure
 	 * the sequential IO submissions using the ZONE_APPEND command for data
-	 * and block_group->meta_write_pointer for metadata.
+	 * and block_group->meta_write_pointer for metadata. With the raid
+	 * stripe tree, btrfs_zone_finish_endio() calls this only once all
+	 * allocated data is written.
 	 */
 	if (!fully_written) {
 		if (test_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &block_group->runtime_flags)) {
@@ -2798,10 +2803,29 @@ int btrfs_zone_finish_endio(struct btrfs_fs_info *fs_info, u64 logical, u64 leng
 	else
 		min_alloc_bytes = fs_info->nodesize;
 
-	/* Bail out if we can allocate more data from this block group. */
-	if (logical + length + min_alloc_bytes <=
-	    block_group->start + block_group->zone_capacity)
+	if (btrfs_need_stripe_tree_update(fs_info, block_group->flags)) {
+		bool written;
+
+		/*
+		 * With the raid stripe tree, an extent keeps the address it was
+		 * allocated at, and zone append places its stripes wherever the
+		 * device writes them. The extent at the end of the block group
+		 * can complete before other extents of it are written, so only
+		 * finish the zones once all allocated data is written.
+		 */
+		spin_lock(&block_group->lock);
+		block_group->zone_written += length;
+		written = (block_group->alloc_offset + min_alloc_bytes >
+			   block_group->zone_capacity &&
+			   block_group->zone_written >= block_group->alloc_offset);
+		spin_unlock(&block_group->lock);
+		if (!written)
+			goto out;
+	} else if (logical + length + min_alloc_bytes <=
+		   block_group->start + block_group->zone_capacity) {
+		/* Bail out if we can allocate more data from this block group. */
 		goto out;
+	}
 
 	ret = do_zone_finish(block_group, true);
 
@@ -3282,6 +3306,7 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 		reclaimed = bg->alloc_offset;
 		bg->zone_unusable = bg->length - bg->zone_capacity;
 		bg->alloc_offset = 0;
+		bg->zone_written = 0;
 		/*
 		 * The zone was just reset to empty, so alloc_offset went back to
 		 * the start of the zone. For metadata/system block groups the
