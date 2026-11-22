@@ -2,6 +2,7 @@
 # Implement fast SHA-512 with SSSE3 instructions. (x86_64)
 #
 # Copyright (C) 2013 Intel Corporation.
+# Copyright 2026 Google LLC
 #
 # Authors:
 #     James Guilford <james.guilford@intel.com>
@@ -73,19 +74,28 @@ tmp0 =		%rax
 kptr =		%rdi	# Pointer to K512[72]
 toff =		%rdx	# 8*(t - 80), where W[t] is the first QWORD scheduled in the iteration.
 
+# Rolling window of the last 16 message schedule QWORDs:
+# XW0 = {W[t-16], W[t-15]}, ..., XW7 = {W[t-2], W[t-1]}
+XW0 =		%xmm6
+XW1 =		%xmm7
+XW2 =		%xmm8
+XW3 =		%xmm9
+XW4 =		%xmm10
+XW5 =		%xmm11
+XW6 =		%xmm12
+XW7 =		%xmm13
+
 # Local variables (stack frame)
 
-W_SIZE = 80*8
 WK_SIZE = 2*8
 
 frame_WK = 0
-frame_W = frame_WK + WK_SIZE
-frame_digest = frame_W + W_SIZE
+frame_digest = frame_WK + WK_SIZE
 frame_msglen = frame_digest + 8
 frame_size = frame_msglen + 8
 
 # Useful QWORD "arrays" for simpler memory references
-# MSG, DIGEST, K_t, W_t are arrays
+# MSG, DIGEST, K_t are arrays
 # WK_2(t) points to 1 of 2 qwords at frame.WK depending on t being odd/even
 
 # Input message (arg1)
@@ -97,11 +107,21 @@ frame_size = frame_msglen + 8
 # SHA Constants (static mem)
 #define K_t(i)    8*i+K512(%rip)
 
-# Message Schedule (stack frame)
-#define W_t(i)    8*i+frame_W(%rsp)
-
 # W[t]+K[t] (stack frame)
 #define WK_2(i)   8*((i%2))+frame_WK(%rsp)
+
+.macro RotateXW
+	# Rotate symbols XW0..XW7 left
+	XWTMP = XW0
+	XW0   = XW1
+	XW1   = XW2
+	XW2   = XW3
+	XW3   = XW4
+	XW4   = XW5
+	XW5   = XW6
+	XW6   = XW7
+	XW7   = XWTMP
+.endm
 
 .macro RotateState
 	# Rotate symbols a..h right
@@ -160,26 +180,25 @@ frame_size = frame_msglen + 8
 	#   Two rounds are computed based on the values for K[t-2]+W[t-2] and
 	# K[t-1]+W[t-1] which were previously stored at WK_2 by the message
 	# scheduler.
-	#   The two new schedule QWORDS are stored at
-	# (frame_W + W_SIZE + \offset)(%rsp, toff) and
-	# (frame_W + W_SIZE + \offset + 8)(%rsp, toff).
+	#   The two new schedule QWORDS are stored in XW0 (which previously held
+	# W[t-16] and W[t-15], and is rotated to XW7 at the end of the macro).
 	# They are then added to their respective SHA512 constants at
 	# (\offset + 64)(kptr, toff) and (\offset + 72)(kptr, toff) and stored at
 	# dqword WK_2(0).
 	#   For brevity, the comments following vectored instructions only refer to
 	# the first of a pair of QWORDS.
-	# Eg. XMM2=W[t-2] really means XMM2={W[t-2]|W[t-1]}
+	# Eg. XW7=W[t-2] really means XW7={W[t-2]|W[t-1]}
 	#   The computation of the message schedule and the rounds are tightly
 	# stitched to take advantage of instruction-level parallelism.
 
 	mov	f_64, T1
-	movdqa	(frame_W + W_SIZE + \offset - 16)(%rsp, toff), %xmm2	    # XMM2 = W[t-2]
+	movdqa	XW1, %xmm5		    # XMM5 = W[t-14]
 	xor	g_64, T1
 	and	e_64, T1
-	movdqa	%xmm2, %xmm0	            # XMM0 = W[t-2]
+	movdqa	XW7, %xmm0		    # XMM0 = W[t-2]
 	xor	g_64, T1
 	add	WK_2(0), T1
-	movdqu	(frame_W + W_SIZE + \offset - 120)(%rsp, toff), %xmm5	    # XMM5 = W[t-15]
+	palignr	$8, XW0, %xmm5		    # XMM5 = W[t-15]
 	mov	e_64, tmp0
 	ror	$23, tmp0 # 41
 	movdqa	%xmm5, %xmm3	            # XMM3 = W[t-15]
@@ -191,7 +210,7 @@ frame_size = frame_msglen + 8
 	psrlq	$(8-7), %xmm3		    # XMM3 = W[t-15] >> 1
 	add	tmp0, T1
 	add	h_64, T1
-	pxor	%xmm2, %xmm0                # XMM0 = (W[t-2] >> 42) ^ W[t-2]
+	pxor	XW7, %xmm0		    # XMM0 = (W[t-2] >> 42) ^ W[t-2]
 	mov	a_64, T2
 	xor	c_64, T2
 	pxor	%xmm5, %xmm3                # XMM3 = (W[t-15] >> 1) ^ W[t-15]
@@ -203,7 +222,7 @@ frame_size = frame_msglen + 8
 	psrlq	$(7-1), %xmm3		    # XMM3 = ((W[t-15]>>1)^W[t-15])>>6
 	mov	a_64, tmp0
 	ror	$5, tmp0 # 39
-	pxor	%xmm2, %xmm0	            # XMM0 = (((W[t-2]>>42)^W[t-2])>>13)^W[t-2]
+	pxor	XW7, %xmm0		    # XMM0 = (((W[t-2]>>42)^W[t-2])>>13)^W[t-2]
 	xor	a_64, tmp0
 	ror	$6, tmp0 # 34
 	pxor	%xmm5, %xmm3                # XMM3 = (((W[t-15]>>1)^W[t-15])>>6)^W[t-15]
@@ -215,7 +234,7 @@ frame_size = frame_msglen + 8
 	psrlq	$1, %xmm3                   # XMM3 = (((W[t-15]>>1)^W[t-15])>>6)^W[t-15]>>1
 	lea	(T1, T2), h_64
 	RotateState
-	movdqa	%xmm2, %xmm1	            # XMM1 = W[t-2]
+	movdqa	XW7, %xmm1		    # XMM1 = W[t-2]
 	mov	f_64, T1
 	xor	g_64, T1
 	movdqa	%xmm5, %xmm4		    # XMM4 = W[t-15]
@@ -227,7 +246,7 @@ frame_size = frame_msglen + 8
 	psllq	$(64-1)-(64-8), %xmm4	    # XMM4 = W[t-15] << 7
 	ror	$23, tmp0 # 41
 	xor	e_64, tmp0
-	pxor	%xmm2, %xmm1		    # XMM1 = (W[t-2] << 42)^W[t-2]
+	pxor	XW7, %xmm1		    # XMM1 = (W[t-2] << 42)^W[t-2]
 	ror	$4, tmp0 # 18
 	xor	e_64, tmp0
 	pxor	%xmm5, %xmm4		    # XMM4 = (W[t-15]<<7)^W[t-15]
@@ -242,25 +261,27 @@ frame_size = frame_msglen + 8
 	pxor	%xmm1, %xmm0		    # XMM0 = s1(W[t-2])
 	mov	a_64, tmp0
 	and	c_64, tmp0
-	movdqu	(frame_W + W_SIZE + \offset - 56)(%rsp, toff), %xmm1 # XMM1 = W[t-7]
+	movdqa	XW5, %xmm1		    # XMM1 = W[t-6]
 	xor	tmp0, T2
 	pxor	%xmm4, %xmm3                # XMM3 = s0(W[t-15])
 	mov	a_64, tmp0
 	paddq	%xmm3, %xmm0		    # XMM0 = s1(W[t-2]) + s0(W[t-15])
 	ror	$5, tmp0 # 39
-	paddq	(frame_W + W_SIZE + \offset - 128)(%rsp, toff), %xmm0 # XMM0 = s1(W[t-2]) + s0(W[t-15]) + W[t-16]
+	palignr	$8, XW4, %xmm1		    # XMM1 = W[t-7]
 	xor	a_64, tmp0
-	paddq	%xmm1, %xmm0	            # XMM0 = s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16]
+	paddq	XW0, %xmm0		    # XMM0 = s1(W[t-2]) + s0(W[t-15]) + W[t-16]
 	ror	$6, tmp0 # 34
-	movdqa	%xmm0, (frame_W + W_SIZE + \offset)(%rsp, toff)	    # Store scheduled qwords
+	paddq	%xmm1, %xmm0		    # XMM0 = s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16]
 	xor	a_64, tmp0
-	paddq	(\offset + 64)(kptr, toff), %xmm0  # Compute W[t]+K[t]
+	movdqa	%xmm0, XW0		    # Store scheduled qwords
 	ror	$28, tmp0 # 28
-	movdqa	%xmm0, WK_2(0)		    # Store W[t]+K[t] for next rounds
+	paddq	(\offset + 64)(kptr, toff), %xmm0  # Compute W[t]+K[t]
 	add	tmp0, T2
+	movdqa	%xmm0, WK_2(0)		    # Store W[t]+K[t] for next rounds
 	add	T1, d_64
 	lea	(T1, T2), h_64
 	RotateState
+	RotateXW
 .endm
 
 ########################################################################
@@ -304,19 +325,19 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	mov	DIGEST(6), g_64
 	mov	DIGEST(7), h_64
 
-	# Rounds 0 - 13: BSWAP W[0..15] and compute rounds 0..13.
+	# Rounds 0 - 13: BSWAP W[0..15] into XW0..XW7 and compute rounds 0..13.
 	movdqa	XMM_QWORD_BSWAP(%rip), %xmm1
-	movdqu	MSG(0), %xmm0
-	pshufb	%xmm1, %xmm0	# BSWAP
-	movdqa	%xmm0, W_t(0)	# Store Scheduled Pair
+	movdqu	MSG(0), XW0
+	pshufb	%xmm1, XW0	# BSWAP
+	movdqa	XW0, %xmm0
 	paddq	K_t(0), %xmm0	# Compute W[t]+K[t]
 	movdqa	%xmm0, WK_2(0)	# Store into WK for rounds
 	t = 2
-	.rept 7
-		movdqu	MSG(t), %xmm0
-		pshufb	%xmm1, %xmm0	# BSWAP
+	.irp reg, XW1,XW2,XW3,XW4,XW5,XW6,XW7
+		movdqu	MSG(t), \reg
+		pshufb	%xmm1, \reg	# BSWAP
 		SHA512_Round (t-2)	# Round t-2
-		movdqa	%xmm0, W_t(t)	# Store Scheduled Pair
+		movdqa	\reg, %xmm0
 		paddq	K_t(t), %xmm0	# Compute W[t]+K[t]
 		SHA512_Round (t-1)	# Round t-1
 		movdqa	%xmm0, WK_2(t)	# Store W[t]+K[t] into WK
@@ -324,7 +345,10 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	.endr
 
 	# Rounds 14 - 77: Schedule W[16..79] and compute rounds 14..77,
-	# rolled into 8 iterations of 8 rounds each.
+	# rolled into 8 iterations of 8 rounds each.  Unrolling to 16 rounds per
+	# iteration would avoid the register swap below, but 8 rounds per
+	# iteration saves ~1.1 KB of code size, which is worthwhile for this
+	# fallback implementation and improves I-cache residency.
 	lea	K512+72*8(%rip), kptr
 	mov	$-(80-16)*8, toff
 
@@ -334,6 +358,24 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	SHA512_2Sched_2Round_sse 16
 	SHA512_2Sched_2Round_sse 32
 	SHA512_2Sched_2Round_sse 48
+
+	# Swap XW0..XW3 (%xmm10..%xmm13) and XW4..XW7 (%xmm6..%xmm9) so the
+	# rolling window is back in %xmm6..%xmm13 for the next 8-round iteration.
+	movdqa	%xmm6, %xmm0
+	movdqa	%xmm7, %xmm1
+	movdqa	%xmm8, %xmm2
+	movdqa	%xmm9, %xmm3
+	movdqa	%xmm10, %xmm6
+	movdqa	%xmm11, %xmm7
+	movdqa	%xmm12, %xmm8
+	movdqa	%xmm13, %xmm9
+	movdqa	%xmm0, %xmm10
+	movdqa	%xmm1, %xmm11
+	movdqa	%xmm2, %xmm12
+	movdqa	%xmm3, %xmm13
+	.rept 4
+		RotateXW
+	.endr
 
 	add	$8*8, toff
 	jnz	.Lsched_loop
