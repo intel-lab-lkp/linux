@@ -2707,6 +2707,7 @@ retry_reclaim:
 out:
 	css_put(&memcg->css);
 }
+EXPORT_SYMBOL_GPL(__mem_cgroup_handle_over_high);
 
 /*
  * Called after @nr_pages were charged to @memcg. If @memcg or one of its
