@@ -71,7 +71,7 @@ g_64 =		%r15
 h_64 =		%rbx
 tmp0 =		%rax
 # Used in the rounds 14-77 loop, while digest and msglen are spilled
-kptr =		%rdi	# Pointer to K512[72]
+kptr =		%rdi	# Pointer to .L_K512[72]
 toff =		%rdx	# 8*(t - 80), where W[t] is the first QWORD scheduled in the iteration.
 
 XWK =		%xmm5	# {W[t]+K[t], W[t+1]+K[t+1]} for the next two rounds
@@ -85,8 +85,8 @@ XW4 =		%xmm10
 XW5 =		%xmm11
 XW6 =		%xmm12
 XW7 =		%xmm13
-XBSWAP =	%xmm14	# XMM_QWORD_BSWAP
-XROR8 =		%xmm15	# XMM_QWORD_ROR8
+XBSWAP =	%xmm14	# .L_XMM_QWORD_BSWAP
+XROR8 =		%xmm15	# .L_XMM_QWORD_ROR8
 
 # Useful QWORD "arrays" for simpler memory references
 # MSG, DIGEST, K_t are arrays
@@ -98,7 +98,7 @@ XROR8 =		%xmm15	# XMM_QWORD_ROR8
 #define DIGEST(i) 8*i(digest)
 
 # SHA Constants (static mem)
-#define K_t(i)    8*i+K512(%rip)
+#define K_t(i)    8*i+.L_K512(%rip)
 
 # Add \mem to \reg, then copy the result back to \mem.
 .macro addm mem reg
@@ -307,8 +307,8 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	push	msglen
 	push	digest
 
-	movdqa	XMM_QWORD_BSWAP(%rip), XBSWAP
-	movdqa	XMM_QWORD_ROR8(%rip), XROR8
+	movdqa	.L_XMM_QWORD_BSWAP(%rip), XBSWAP
+	movdqa	.L_XMM_QWORD_ROR8(%rip), XROR8
 
 	# Load state variables
 	mov	DIGEST(0), a_64
@@ -344,7 +344,7 @@ SYM_FUNC_START(sha512_transform_ssse3)
 	# iteration would avoid the register swap below, but 8 rounds per
 	# iteration saves ~1.1 KB of code size, which is worthwhile for this
 	# fallback implementation and improves I-cache residency.
-	lea	K512+72*8(%rip), kptr
+	lea	.L_K512+72*8(%rip), kptr
 	mov	$-(80-16)*8, toff
 
 .align 16
@@ -414,13 +414,13 @@ SYM_FUNC_END(sha512_transform_ssse3)
 .section	.rodata.cst16.XMM_QWORD_BSWAP, "aM", @progbits, 16
 .align 16
 # Mask for byte-swapping a couple of qwords in an XMM register using pshufb.
-XMM_QWORD_BSWAP:
+.L_XMM_QWORD_BSWAP:
 	.octa 0x08090a0b0c0d0e0f0001020304050607
 
 .section	.rodata.cst16.XMM_QWORD_ROR8, "aM", @progbits, 16
 .align 16
 # Mask for rotating each qword in an XMM register right by 8 bits using pshufb.
-XMM_QWORD_ROR8:
+.L_XMM_QWORD_ROR8:
 	.octa 0x080f0e0d0c0b0a090007060504030201
 
 # Mergeable 640-byte rodata section. This allows linker to merge the table
@@ -429,7 +429,7 @@ XMM_QWORD_ROR8:
 .section	.rodata.cst640.K512, "aM", @progbits, 640
 .align 64
 # K[t] used in SHA512 hashing
-K512:
+.L_K512:
 	.quad 0x428a2f98d728ae22,0x7137449123ef65cd
 	.quad 0xb5c0fbcfec4d3b2f,0xe9b5dba58189dbbc
 	.quad 0x3956c25bf348b538,0x59f111f1b605d019
