@@ -1,0 +1,188 @@
+What:		/sys/devices/system/edac/xilsem/xsem_scan_control_ops
+Date:		November 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for doing requested scan operation in
+		Configuration RAM (CRAM) or NPI of Versal and Versal NET monolithic devices.
+		User needs to provide the scan operation id (init, start,
+		stop).
+		Write format: <scan operation id>, in decimal or 0x-prefixed
+		hex. Extra values are rejected with -EINVAL.
+		The scan operation id values are as given below:
+		1 - Initialize the scan
+		2 - Start CRAM scan
+		3 - Stop CRAM scan
+		5 - Start NPI scan
+		6 - Stop NPI scan
+		7 - Inject NPI error in first descriptor
+		Id 4 (CRAM error injection) is reserved for the separate
+		xsem_cram_injecterr attribute below; writing 4, or any other value not
+		listed above, returns -EINVAL.
+
+		When read, it shows the current scan status with error code.
+		The format is [header][error code][status word 1]
+		[status word 2][status word 3], where header is
+		(0x10300 | operation Id) and the three trailing status words
+		are additional firmware status data returned alongside the
+		error code.
+		The different error codes are as given below:
+		==========	=====
+		Error Code	Cause
+		==========	=====
+		0x0			Scan operation success
+		0x1			Failure in NPI scan
+		0x80		Calibration timeout
+		0x2000		Internal error
+		0x500000	CRAM initialization not yet done
+		0x600000	Start scan failed
+		0x700000	Stop scan failed
+		0xF00000	Active CRC/UE error
+		0x1000000	ECC/CRC error detected during calibration
+		==========	=====
+
+		Note: the result read back is that of the last command the
+		firmware executed for this attribute, held in state shared by
+		every opener of this file, not per-caller state. If the firmware
+		call itself fails, the stored result is cleared and reads back as
+		all zeros, including the header. A valid result always has a non-zero
+		header. A request that the driver rejects (invalid input) leaves the
+		previous result unchanged. Concurrent writers must serialize their
+		own access if they need a guaranteed request/response pairing.
+		A write fails with -EIO if the firmware reports an error for the
+		request; the error code can then be read back from this file.
+
+What:		/sys/devices/system/edac/xilsem/xsem_cram_injecterr
+Date:		November 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for doing error injection in
+		Configuration RAM (CRAM) of Versal and Versal NET monolithic devices.
+		User needs to provide the location details of CRAM
+		(frame, qword, bit number, row number) to inject the error.
+		Write format: <frame> <qword> <bit number> <row number>,
+		space-separated, each value in decimal or 0x-prefixed hex.
+		Extra values are rejected with -EINVAL.
+		The row number must be in the range 0 to 4; a larger value returns
+		-EINVAL.
+		When read, it shows the current error injection status. The
+		format is [header][error code].
+		Example: [0x10304][0x0]
+		The different error codes are as given below:
+		==========	=====
+		Error Code	Cause
+		==========	=====
+		0x0			Error injection success
+		0x2000		Internal NULL pointer error
+		0x500000	CRAM initialization not yet done
+		0x800000	Invalid row
+		0x900000	Invalid qword
+		0xA00000	Invalid bit
+		0xB00000	Invalid frame address
+		0xC00000	Unexpected bits flipped
+		0xD00000	Masked bit
+		0xE00000	Invalid block type
+		0xF00000	Active CRC/UE error in CRAM
+		==========	=====
+
+		Note: the result read back is that of the last command the
+		firmware executed for this attribute, held in state shared by
+		every opener of this file, not per-caller state. If the firmware
+		call itself fails, the stored result is cleared and reads back as
+		all zeros, including the header. A valid result always has a non-zero
+		header. A request that the driver rejects (invalid input) leaves the
+		previous result unchanged. Concurrent writers must serialize their
+		own access if they need a guaranteed request/response pairing.
+		A write fails with -EIO if the firmware reports an error for the
+		request; the error code can then be read back from this file.
+
+What:		/sys/devices/system/edac/xilsem/xsem_cram_framecc_read
+Date:		November 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for reading frame ECC values in
+		Configuration RAM (CRAM) of Versal and Versal NET monolithic devices.
+		User needs to provide the location details of CRAM
+		(frame, row number) to read the ECC values.
+		Write format: <frame> <row number>, space-separated, each
+		value in decimal or 0x-prefixed hex. Extra values are rejected with
+		-EINVAL.
+		The row number must be in the range 0 to 4; a larger value returns
+		-EINVAL.
+		When read, it shows the ECC values for the requested frame.
+		The format is <header> <ECC_0> <ECC_1> <status>
+		Example:
+		Read Frame ECC Cmd: [0x3030b]
+		Frame ECC Word_0: [0x52f245]
+		Frame ECC Word_1: [0x7c5a6b]
+		Cmd Status: [0x0]
+
+		Note: the result read back is that of the last command the
+		firmware executed for this attribute, held in state shared by
+		every opener of this file, not per-caller state. If the firmware
+		call itself fails, the stored result is cleared and reads back as
+		all zeros, including the header. A valid result always has a non-zero
+		header. A request that the driver rejects (invalid input) leaves the
+		previous result unchanged. Concurrent writers must serialize their
+		own access if they need a guaranteed request/response pairing.
+		A write fails with -EIO if the firmware reports an error for the
+		request; the error code can then be read back from this file.
+
+What:		/sys/devices/system/edac/xilsem/xsem_read_config
+Date:		November 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for reading Xilsem configuration.
+		Any value written triggers the read; the value is ignored.
+		When read, it shows the CRAM and NPI scan configuration.
+		The format is <header> <CRAM config> <NPI config> <status>
+		Example: Read Config Cmd: [0x30309]
+		CRAM Scan Config: [0x2e]
+		NPI Scan Config: [0x5016]
+		Cmd Status: [0x0]
+
+		Note: the result read back is that of the last command the
+		firmware executed for this attribute, held in state shared by
+		every opener of this file, not per-caller state. If the firmware
+		call itself fails, the stored result is cleared and reads back as
+		all zeros, including the header. A valid result always has a non-zero
+		header. A request that the driver rejects (invalid input) leaves the
+		previous result unchanged. Concurrent writers must serialize their
+		own access if they need a guaranteed request/response pairing.
+		A write fails with -EIO if the firmware reports an error for the
+		request; the error code can then be read back from this file.
+
+What:		/sys/devices/system/edac/xilsem/xsem_read_status
+Date:		November 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to read the Xilsem status. User needs to provide
+		the module id for status. The module id values are as given below:
+		1 - CRAM scan
+		2 - NPI scan
+		Write format: <module id>, in decimal or 0x-prefixed hex. Any other
+		value returns -EINVAL.
+		When read, it shows the status of the requested module. The
+		format is always [value 0][value 1][value 2].
+		For CRAM: value 0 is status, value 1 is CE count, value 2 is
+		always 0 (unused for this module).
+		Example: [0x10005][0x0][0x0]
+		For NPI: value 0 is status, value 1 is scan count, value 2 is
+		heartbeat count.
+		Example: [0xA01][0x10][0x1]
+
+		Note: the result read back is that of the last status read for this
+		attribute, held in state shared by every opener of this file, not
+		per-caller state. A request that the driver rejects (invalid module
+		id) leaves the previous result unchanged. Concurrent writers must
+		serialize their own access if they need a guaranteed
+		request/response pairing.

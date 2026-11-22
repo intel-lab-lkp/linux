@@ -30783,6 +30783,18 @@ F:	drivers/dma/xilinx/xdma.c
 F:	include/linux/dma/amd_xdma.h
 F:	include/linux/platform_data/amd_xdma.h
 
+XILINX XILSEM EDAC DRIVER
+M:	Rama devi Veggalam <rama.devi.veggalam@amd.com>
+R:	Radhey Shyam Pandey <radhey.shyam.pandey@amd.com>
+L:	linux-edac@vger.kernel.org
+S:	Maintained
+F:	Documentation/ABI/testing/sysfs-devices-xilsem-edac
+F:	Documentation/devicetree/bindings/edac/xlnx,xilsem.yaml
+F:	drivers/edac/xilsem_edac.c
+F:	drivers/edac/xilsem_edac.h
+F:	drivers/firmware/xilinx/zynqmp-sem.c
+F:	include/linux/firmware/xlnx-zynqmp-sem.h
+
 XILINX ZYNQMP DPDMA DRIVER
 M:	Laurent Pinchart <laurent.pinchart@ideasonboard.com>
 L:	dmaengine@vger.kernel.org
