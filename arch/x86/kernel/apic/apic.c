@@ -592,7 +592,7 @@ static void setup_APIC_timer(void)
 
 	if (this_cpu_has(X86_FEATURE_TSC_DEADLINE_TIMER)) {
 		levt->name = "lapic-deadline";
-		levt->features &= ~(CLOCK_EVT_FEAT_PERIODIC | CLOCK_EVT_FEAT_DUMMY);
+		levt->features &= ~CLOCK_EVT_FEAT_PERIODIC;
 		levt->features |= CLOCK_EVT_FEAT_CLOCKSOURCE_COUPLED;
 		levt->cs_id = CSID_X86_TSC;
 		levt->set_next_event = lapic_next_deadline;
@@ -782,16 +782,14 @@ bool __init apic_needs_pit(void)
 	if (!boot_cpu_has(X86_FEATURE_ARAT))
 		return true;
 
-	if (disable_apic_timer && num_possible_cpus() == 1)
+	/* APIC timer disabled? */
+	if (disable_apic_timer)
 		return true;
 
 	/* Deadline timer is based on TSC so no further PIT action required */
 	if (boot_cpu_has(X86_FEATURE_TSC_DEADLINE_TIMER))
 		return false;
 
-	/* APIC timer disabled? */
-	if (disable_apic_timer)
-		return true;
 	/*
 	 * The APIC timer frequency is known already, no PIT calibration
 	 * required. If unknown, let the PIT be initialized.
