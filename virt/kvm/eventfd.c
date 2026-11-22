@@ -444,14 +444,18 @@ kvm_irqfd_assign(struct kvm *kvm, struct kvm_irqfd *args)
 			resampler->notifier.irq_acked = irqfd_resampler_ack;
 			INIT_LIST_HEAD(&resampler->link);
 
-			list_add_rcu(&resampler->link, &kvm->irqfds.resampler_list);
-			kvm_register_irq_ack_notifier(kvm,
-						      &resampler->notifier);
 			irqfd->resampler = resampler;
-		}
 
-		list_add_rcu(&irqfd->resampler_link, &irqfd->resampler->list);
-		synchronize_srcu_expedited(&kvm->irq_srcu);
+			/*
+			 * Publish last so no reader sees an empty member list.
+			 */
+			list_add_rcu(&irqfd->resampler_link, &resampler->list);
+			list_add_rcu(&resampler->link, &kvm->irqfds.resampler_list);
+			kvm_register_irq_ack_notifier(kvm, &resampler->notifier);
+		} else {
+			list_add_rcu(&irqfd->resampler_link, &irqfd->resampler->list);
+			synchronize_srcu_expedited(&kvm->irq_srcu);
+		}
 
 		mutex_unlock(&kvm->irqfds.resampler_lock);
 	}
