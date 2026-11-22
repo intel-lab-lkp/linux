@@ -387,6 +387,9 @@ static void rt2x00lib_clear_entry(struct rt2x00_dev *rt2x00dev,
 	/*
 	 * Make this entry available for reuse.
 	 */
+	if (test_bit(ENTRY_DATA_TXSTATUS_ACCT, &entry->flags))
+		atomic_dec(&entry->queue->txstatus_inflight);
+
 	entry->skb = NULL;
 	entry->flags = 0;
 
@@ -457,15 +460,11 @@ void rt2x00lib_txdone_nomatch(struct queue_entry *entry,
 }
 EXPORT_SYMBOL_GPL(rt2x00lib_txdone_nomatch);
 
-void rt2x00lib_txdone(struct queue_entry *entry,
-		      struct txdone_entry_desc *txdesc)
+static void rt2x00lib_txdone_restore_skb(struct queue_entry *entry)
 {
 	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
-	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(entry->skb);
 	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
-	u8 skbdesc_flags = skbdesc->flags;
 	unsigned int header_length;
-	bool success;
 
 	/*
 	 * Unmap the skb.
@@ -507,6 +506,18 @@ void rt2x00lib_txdone(struct queue_entry *entry,
 	 * we are going to overwrite the skb->cb array.
 	 */
 	rt2x00debug_dump_frame(rt2x00dev, DUMP_FRAME_TXDONE, entry);
+}
+
+void rt2x00lib_txdone(struct queue_entry *entry,
+		      struct txdone_entry_desc *txdesc)
+{
+	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
+	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(entry->skb);
+	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
+	u8 skbdesc_flags = skbdesc->flags;
+	bool success;
+
+	rt2x00lib_txdone_restore_skb(entry);
 
 	/*
 	 * Determine if the frame has been successfully transmitted and
@@ -544,6 +555,64 @@ void rt2x00lib_txdone(struct queue_entry *entry,
 	rt2x00lib_clear_entry(rt2x00dev, entry);
 }
 EXPORT_SYMBOL_GPL(rt2x00lib_txdone);
+
+/*
+ * Complete a frame for which the hardware was asked not to report a TX
+ * status (see %REQUIRE_TXSTATUS_SAMPLING). Nothing is known about the
+ * transmission, so the frame is given back without a station: mac80211
+ * then frees it without feeding rate control or the ACK tracking.
+ */
+void rt2x00lib_txdone_unreported(struct queue_entry *entry)
+{
+	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
+	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(entry->skb);
+	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
+	struct ieee80211_tx_status status = {
+		.skb = entry->skb,
+		.info = tx_info,
+	};
+	u8 skbdesc_flags = skbdesc->flags;
+
+	rt2x00lib_txdone_restore_skb(entry);
+
+	if (!(skbdesc_flags & SKBDESC_NOT_MAC80211)) {
+		memset(&tx_info->status, 0, sizeof(tx_info->status));
+		tx_info->status.rates[0].idx = -1;
+
+		if (rt2x00_has_cap_flag(rt2x00dev, REQUIRE_TASKLET_CONTEXT)) {
+			ieee80211_tx_status_ext(rt2x00dev->hw, &status);
+		} else {
+			local_bh_disable();
+			ieee80211_tx_status_ext(rt2x00dev->hw, &status);
+			local_bh_enable();
+		}
+	} else {
+		dev_kfree_skb_any(entry->skb);
+	}
+
+	rt2x00lib_clear_entry(rt2x00dev, entry);
+}
+EXPORT_SYMBOL_GPL(rt2x00lib_txdone_unreported);
+
+/*
+ * Report a TX status that belongs to no queue entry (any more), only to
+ * update rate control and the station statistics.
+ */
+void rt2x00lib_txdone_sample(struct rt2x00_dev *rt2x00dev,
+			     struct ieee80211_sta *sta,
+			     struct skb_frame_desc *skbdesc,
+			     struct txdone_entry_desc *txdesc)
+{
+	struct ieee80211_tx_info txinfo = {};
+	bool success = test_bit(TXDONE_SUCCESS, &txdesc->flags);
+
+	rt2x00dev->link.qual.tx_success += success;
+	rt2x00dev->link.qual.tx_failed += !success;
+
+	rt2x00lib_fill_tx_status(rt2x00dev, &txinfo, skbdesc, txdesc, success);
+	ieee80211_tx_status_noskb(rt2x00dev->hw, sta, &txinfo);
+}
+EXPORT_SYMBOL_GPL(rt2x00lib_txdone_sample);
 
 void rt2x00lib_txdone_noinfo(struct queue_entry *entry, u32 status)
 {

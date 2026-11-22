@@ -687,6 +687,7 @@ enum rt2x00_capability_flags {
 	REQUIRE_COPY_IV,
 	REQUIRE_L2PAD,
 	REQUIRE_TXSTATUS_FIFO,
+	REQUIRE_TXSTATUS_SAMPLING,
 	REQUIRE_TASKLET_CONTEXT,
 	REQUIRE_SW_SEQNO,
 	REQUIRE_HT_TX_DESC,
@@ -975,6 +976,13 @@ struct rt2x00_dev {
 	 * FIFO for storing tx status reports between isr and tasklet.
 	 */
 	DECLARE_KFIFO_PTR(txstatus_fifo, u32);
+
+	/*
+	 * Rate control sample slots taken since the TX status FIFO was
+	 * last seen empty (REQUIRE_TXSTATUS_SAMPLING). A sample sent in an
+	 * A-MPDU takes all of them.
+	 */
+	atomic_t txstatus_samples;
 
 	/*
 	 * Timer to ensure tx status reports are read (rt2800usb).
@@ -1403,6 +1411,15 @@ void rt2x00queue_stop_queues(struct rt2x00_dev *rt2x00dev);
  */
 void rt2x00queue_flush_queues(struct rt2x00_dev *rt2x00dev, bool drop);
 
+/**
+ * rt2x00queue_txstatus_tracked - Check for frames waiting for a TX status
+ * @rt2x00dev: Pointer to &struct rt2x00_dev.
+ *
+ * With %REQUIRE_TXSTATUS_SAMPLING, return true if any TX queue holds a
+ * frame that waits for its TX status report.
+ */
+bool rt2x00queue_txstatus_tracked(struct rt2x00_dev *rt2x00dev);
+
 /*
  * Debugfs handlers.
  */
@@ -1442,6 +1459,11 @@ void rt2x00lib_txdone(struct queue_entry *entry,
 void rt2x00lib_txdone_nomatch(struct queue_entry *entry,
 			      struct txdone_entry_desc *txdesc);
 void rt2x00lib_txdone_noinfo(struct queue_entry *entry, u32 status);
+void rt2x00lib_txdone_unreported(struct queue_entry *entry);
+void rt2x00lib_txdone_sample(struct rt2x00_dev *rt2x00dev,
+			     struct ieee80211_sta *sta,
+			     struct skb_frame_desc *skbdesc,
+			     struct txdone_entry_desc *txdesc);
 void rt2x00lib_rxdone(struct queue_entry *entry, gfp_t gfp);
 
 /*

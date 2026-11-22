@@ -596,6 +596,96 @@ static void rt2x00queue_bar_check(struct queue_entry *entry)
 	spin_unlock_bh(&rt2x00dev->bar_list_lock);
 }
 
+/*
+ * Upper bound of rate control samples sent between two times the
+ * hardware TX status FIFO, which holds 16 reports, is seen empty.
+ */
+#define RT2X00_TXSTATUS_MAX_SAMPLES	8
+
+bool rt2x00queue_txstatus_tracked(struct rt2x00_dev *rt2x00dev)
+{
+	struct data_queue *queue;
+
+	tx_queue_for_each(rt2x00dev, queue) {
+		if (atomic_read(&queue->txstatus_inflight))
+			return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL_GPL(rt2x00queue_txstatus_tracked);
+
+/*
+ * Take a rate control sample slot. The hardware reports every MPDU of an
+ * A-MPDU with the packet id of the first one, so a sample sent as part of
+ * an A-MPDU can produce as many reports as the aggregate has frames: it
+ * takes all remaining slots.
+ */
+static bool rt2x00queue_txstatus_take_sample(struct rt2x00_dev *rt2x00dev,
+					     bool ampdu)
+{
+	int samples = atomic_read(&rt2x00dev->txstatus_samples);
+
+	do {
+		if (samples >= RT2X00_TXSTATUS_MAX_SAMPLES)
+			return false;
+	} while (!atomic_try_cmpxchg(&rt2x00dev->txstatus_samples, &samples,
+				     ampdu ? RT2X00_TXSTATUS_MAX_SAMPLES :
+					     samples + 1));
+
+	return true;
+}
+
+/*
+ * With REQUIRE_TXSTATUS_SAMPLING only frames that need a TX status
+ * (mac80211 asked for one, or BARs which are tracked on the BAR list)
+ * wait for their report. All other frames are completed as soon as they
+ * are handed to the hardware, so they don't wait for a status report that
+ * is slow to fetch over USB. Some of those still ask the hardware for a
+ * report, which only feeds rate control; they are not sent while a
+ * tracked frame is pending, and only a few are sent until the status
+ * FIFO is seen empty, so the FIFO is unlikely to overflow and lose the
+ * report of a tracked frame.
+ */
+static void rt2x00queue_txstatus_select(struct queue_entry *entry,
+					struct ieee80211_tx_info *tx_info,
+					struct ieee80211_sta *sta)
+{
+	struct data_queue *queue = entry->queue;
+	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)entry->skb->data;
+	bool ampdu;
+
+	if (!rt2x00_has_cap_flag(rt2x00dev, REQUIRE_TXSTATUS_SAMPLING))
+		return;
+
+	if ((tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS) ||
+	    ieee80211_is_back_req(hdr->frame_control)) {
+		atomic_inc(&queue->txstatus_inflight);
+		set_bit(ENTRY_DATA_TXSTATUS_ACCT, &entry->flags);
+		return;
+	}
+
+	set_bit(ENTRY_DATA_NO_TXSTATUS, &entry->flags);
+
+	/* Rate control can only use reports of acked unicast frames. */
+	if (!sta || (tx_info->flags & IEEE80211_TX_CTL_NO_ACK) ||
+	    is_multicast_ether_addr(hdr->addr1))
+		return;
+
+	ampdu = tx_info->flags & IEEE80211_TX_CTL_AMPDU;
+	if (!rt2x00queue_txstatus_tracked(rt2x00dev) &&
+	    rt2x00queue_txstatus_take_sample(rt2x00dev, ampdu))
+		set_bit(ENTRY_DATA_TXSTATUS_SAMPLE, &entry->flags);
+}
+
+static void rt2x00queue_txstatus_unselect(struct queue_entry *entry)
+{
+	clear_bit(ENTRY_DATA_NO_TXSTATUS, &entry->flags);
+	clear_bit(ENTRY_DATA_TXSTATUS_SAMPLE, &entry->flags);
+	if (test_and_clear_bit(ENTRY_DATA_TXSTATUS_ACCT, &entry->flags))
+		atomic_dec(&entry->queue->txstatus_inflight);
+}
+
 int rt2x00queue_write_tx_frame(struct data_queue *queue, struct sk_buff *skb,
 			       struct ieee80211_sta *sta, bool local)
 {
@@ -681,12 +771,15 @@ int rt2x00queue_write_tx_frame(struct data_queue *queue, struct sk_buff *skb,
 
 	entry->skb = skb;
 
+	rt2x00queue_txstatus_select(entry, tx_info, sta);
+
 	/*
 	 * It could be possible that the queue was corrupted and this
 	 * call failed. Since we always return NETDEV_TX_OK to mac80211,
 	 * this frame will simply be dropped.
 	 */
 	if (unlikely(rt2x00queue_write_tx_data(entry, &txdesc))) {
+		rt2x00queue_txstatus_unselect(entry);
 		clear_bit(ENTRY_OWNER_DEVICE_DATA, &entry->flags);
 		entry->skb = NULL;
 		ret = -EIO;

@@ -342,6 +342,12 @@ struct txentry_desc {
  * @ENTRY_DATA_STATUS_PENDING: The entry has been send to the device and
  *	returned. It is now waiting for the status reporting before the
  *	entry can be reused again.
+ * @ENTRY_DATA_NO_TXSTATUS: The entry does not wait for a TX status report;
+ *	it is completed as soon as the DMA is done.
+ * @ENTRY_DATA_TXSTATUS_SAMPLE: The hardware reports a TX status for this
+ *	%ENTRY_DATA_NO_TXSTATUS entry, used only to feed rate control.
+ * @ENTRY_DATA_TXSTATUS_ACCT: The entry waits for its TX status report and
+ *	is counted in &data_queue.txstatus_inflight.
  */
 enum queue_entry_flags {
 	ENTRY_BCN_ASSIGNED,
@@ -350,6 +356,9 @@ enum queue_entry_flags {
 	ENTRY_DATA_PENDING,
 	ENTRY_DATA_IO_FAILED,
 	ENTRY_DATA_STATUS_PENDING,
+	ENTRY_DATA_NO_TXSTATUS,
+	ENTRY_DATA_TXSTATUS_SAMPLE,
+	ENTRY_DATA_TXSTATUS_ACCT,
 };
 
 /**
@@ -438,6 +447,8 @@ enum data_queue_flags {
  * @wd_count: watchdog counter number of times entry does change
  *      in the queue
  * @wd_idx: index of queue entry saved by watchdog
+ * @txstatus_inflight: number of entries for which a TX status report is
+ *	expected (only with %REQUIRE_TXSTATUS_SAMPLING).
  * @txop: maximum burst time.
  * @aifs: The aifs value for outgoing frames (field ignored in RX queue).
  * @cw_min: The cw min value for outgoing frames (field ignored in RX queue).
@@ -467,6 +478,8 @@ struct data_queue {
 
 	unsigned short wd_count;
 	unsigned int wd_idx;
+
+	atomic_t txstatus_inflight;
 
 	unsigned short txop;
 	unsigned short aifs;
