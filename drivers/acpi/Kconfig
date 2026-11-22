@@ -393,6 +393,22 @@ config ACPI_TABLE_OVERRIDE_VIA_BUILTIN_INITRD
 
 	  See Documentation/admin-guide/acpi/initrd_table_override.rst for details
 
+config ACPI_AML_QUIRKS
+	bool "Workarounds for known AML bugs in system firmware"
+	depends on X86
+	help
+	  Some systems ship AML that cannot work as written, for example a
+	  method that notifies a device which does not exist in the namespace.
+	  This option builds workarounds for such firmware bugs. Each one is
+	  enabled only on the specific systems it is known to be needed on
+	  (matched by DMI), and loads small built-in tables and/or takes over
+	  an ACPI event from the firmware's own method on those systems.
+
+	  Currently this covers the AMD CPM D3cold dGPU hotplug GPE on the
+	  ASUS ROG Strix G513QY.
+
+	  Systems that are not on the list are unaffected. If unsure, say N.
+
 config ACPI_DEBUG
 	bool "Debug Statements"
 	default y
