@@ -98,13 +98,9 @@ static int mxc_w1_probe(struct platform_device *pdev)
 	if (!mdev)
 		return -ENOMEM;
 
-	mdev->clk = devm_clk_get(&pdev->dev, NULL);
+	mdev->clk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(mdev->clk))
 		return PTR_ERR(mdev->clk);
-
-	err = clk_prepare_enable(mdev->clk);
-	if (err)
-		return err;
 
 	clkrate = clk_get_rate(mdev->clk);
 	if (clkrate < 10000000)
@@ -118,10 +114,8 @@ static int mxc_w1_probe(struct platform_device *pdev)
 			 "Incorrect time base frequency %lu Hz\n", clkrate);
 
 	mdev->regs = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(mdev->regs)) {
-		err = PTR_ERR(mdev->regs);
-		goto out_disable_clk;
-	}
+	if (IS_ERR(mdev->regs))
+		return PTR_ERR(mdev->regs);
 
 	/* Software reset 1-Wire module */
 	writeb(MXC_W1_RESET_RST, mdev->regs + MXC_W1_RESET);
@@ -137,13 +131,9 @@ static int mxc_w1_probe(struct platform_device *pdev)
 
 	err = w1_add_master_device(&mdev->bus_master);
 	if (err)
-		goto out_disable_clk;
+		return err;
 
 	return 0;
-
-out_disable_clk:
-	clk_disable_unprepare(mdev->clk);
-	return err;
 }
 
 /*
@@ -154,8 +144,6 @@ static void mxc_w1_remove(struct platform_device *pdev)
 	struct mxc_w1_device *mdev = platform_get_drvdata(pdev);
 
 	w1_remove_master_device(&mdev->bus_master);
-
-	clk_disable_unprepare(mdev->clk);
 }
 
 static const struct of_device_id mxc_w1_dt_ids[] = {
