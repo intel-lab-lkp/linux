@@ -122,6 +122,32 @@ struct io_uring_sqe {
 /* sqe->attr_type_mask flags */
 #define IORING_RW_ATTR_FLAG_PI	(1U << 0)
 
+/*
+ * sqe->write_stream reserved value for explicitly requesting the
+ * device-default write stream.
+ *
+ * sqe->write_stream carries a per-I/O write stream identifier for write
+ * requests to block devices that support write streams (e.g. NVMe FDP):
+ *
+ *   0			the issuer does not express a stream; the kernel may
+ *			then derive one from the file's write lifetime hint
+ *			or, if configured, from the cgroup's io.stream
+ *			policy.
+ *   1..max		an explicit stream identifier, validated against the
+ *			device's max_write_streams.
+ *   255 (below)	an explicit request for the device-default stream.
+ *			This overrides both the inode write hint and any
+ *			cgroup io.stream value: the I/O is placed as if no
+ *			stream had been requested by anyone.
+ *
+ * Any other value above the device's max_write_streams is rejected with
+ * -EINVAL, as before. Note that a value of 255 can therefore no longer
+ * select stream 255 on a hypothetical device offering that many streams;
+ * the bio-level write stream field uses 255 as its "unset" sentinel, so
+ * stream identifiers are effectively limited to 1..254 through this
+ * interface.
+ */
+#define IORING_WRITE_STREAM_DEFAULT	((__u8)-1)
 /* PI attribute information in sqe->attr_ptr for IORING_RW_ATTR_FLAG_PI: */
 struct io_uring_attr_pi {
 	__u16	flags;

@@ -273,6 +273,8 @@ static int __io_prep_rw(struct io_kiocb *req, const struct io_uring_sqe *sqe,
 	}
 	rw->kiocb.ki_flags = 0;
 	rw->kiocb.ki_write_stream = READ_ONCE(sqe->write_stream);
+	if (rw->kiocb.ki_write_stream == IORING_WRITE_STREAM_DEFAULT)
+		io_req_set_flags(req, REQ_F_STREAM_DEFAULT);
 
 	if (req->ctx->flags & IORING_SETUP_IOPOLL)
 		rw->kiocb.ki_complete = io_complete_rw_iopoll;
@@ -850,6 +852,20 @@ static int io_rw_init_file(struct io_kiocb *req, fmode_t mode, int rw_type)
 	ret = kiocb_set_rw_flags(kiocb, rw->flags, rw_type);
 	if (unlikely(ret))
 		return ret;
+
+	/*
+	 * IORING_WRITE_STREAM_DEFAULT is an explicit request for the
+	 * device-default stream: carry it as a concrete stream 0 plus a
+	 * marker, so neither the inode write hint nor a cgroup io.stream
+	 * value can override the issuer's choice. The request flag is set
+	 * once at prep time and survives the ki_flags reinitialization
+	 * above as well as async re-issues, where ki_write_stream has
+	 * already been rewritten to 0.
+	 */
+	if (req->flags & REQ_F_STREAM_DEFAULT) {
+		kiocb->ki_write_stream = 0;
+		kiocb->ki_flags |= IOCB_WRITE_STREAM_EXPLICIT;
+	}
 
 	/*
 	 * If the file is marked O_NONBLOCK, still allow retry for it if it

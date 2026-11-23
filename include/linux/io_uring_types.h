@@ -622,6 +622,8 @@ enum {
 	REQ_F_SQE_COPIED_BIT,
 	REQ_F_IOPOLL_BIT,
 	REQ_F_DMABUF_BIT,
+	/* sqe->write_stream is IORING_WRITE_STREAM_DEFAULT */
+	REQ_F_STREAM_DEFAULT_BIT,
 
 	/* not a real bit, just to check we're not overflowing the space */
 	__REQ_F_LAST_BIT,
@@ -719,6 +721,8 @@ enum {
 	REQ_F_IOPOLL		= IO_REQ_FLAG(REQ_F_IOPOLL_BIT),
 	/* there is a dma map attached to request that needs to be dropped */
 	REQ_F_DMABUF		= IO_REQ_FLAG(REQ_F_DMABUF_BIT),
+	/* sqe->write_stream was IORING_WRITE_STREAM_DEFAULT (see io_rw_init_file()) */
+	REQ_F_STREAM_DEFAULT	= IO_REQ_FLAG(REQ_F_STREAM_DEFAULT_BIT),
 };
 
 struct io_tw_req {
