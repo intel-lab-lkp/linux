@@ -778,7 +778,9 @@ int iser_connect(struct iser_conn *iser_conn, struct sockaddr *src_addr,
 	}
 
 	if (!non_blocking) {
+		mutex_unlock(&iser_conn->state_mutex);
 		wait_for_completion_interruptible(&iser_conn->up_completion);
+		mutex_lock(&iser_conn->state_mutex);
 
 		if (iser_conn->state != ISER_CONN_UP) {
 			err =  -EIO;
