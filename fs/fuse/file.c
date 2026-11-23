@@ -538,12 +538,13 @@ static int fuse_flush(struct file *file, fl_owner_t id)
 		return 0;
 
 	err = write_inode_now(inode, 1);
-	if (err)
-		return err;
 
 	inode_lock(inode);
 	fuse_sync_writes(inode);
 	inode_unlock(inode);
+
+	if (err)
+		return err;
 
 	err = filemap_check_errors(file->f_mapping);
 	if (err)
