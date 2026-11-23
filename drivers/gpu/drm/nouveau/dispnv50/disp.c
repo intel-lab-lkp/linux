@@ -423,6 +423,21 @@ nv50_outp_atomic_check(struct drm_encoder *encoder,
 	/* We might have to reduce the bpc */
 	nv50_outp_atomic_fix_depth(encoder, crtc_state);
 
+	/* Reject a mode that does not fit the DP link even at the lowest bpc:
+	 * link training would fail and the display would stay dark.  Only
+	 * when the link capabilities are known, so that a sink that is
+	 * asleep or still resuming does not make every commit fail.
+	 */
+	if (crtc_state->mode_changed && crtc_state->active) {
+		struct nouveau_encoder *nv_encoder = nouveau_encoder(encoder);
+
+		if (nv_encoder->dcb->type == DCB_OUTPUT_DP &&
+		    nv_encoder->dp.link_nr && nv_encoder->dp.link_bw &&
+		    nv50_dp_mode_valid(nv_encoder, &crtc_state->adjusted_mode,
+				       NULL) != MODE_OK)
+			return -EINVAL;
+	}
+
 	return 0;
 }
 
