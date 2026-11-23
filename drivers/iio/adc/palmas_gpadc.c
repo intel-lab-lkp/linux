@@ -17,6 +17,7 @@
 #include <linux/pm.h>
 #include <linux/mfd/palmas.h>
 #include <linux/completion.h>
+#include <linux/cleanup.h>
 #include <linux/of.h>
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
@@ -548,20 +549,23 @@ static int palmas_gpadc_read_raw(struct iio_dev *indio_dev,
 	if (adc_chan >= PALMAS_ADC_CH_MAX)
 		return -EINVAL;
 
-	mutex_lock(&adc->lock);
+	guard(mutex)(&adc->lock);
 
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
 	case IIO_CHAN_INFO_PROCESSED:
 		ret = palmas_gpadc_read_prepare(adc, adc_chan);
-		if (ret < 0)
-			goto out;
+		if (ret < 0) {
+			palmas_gpadc_read_done(adc, adc_chan);
+			return ret;
+		}
 
 		ret = palmas_gpadc_start_conversion(adc, adc_chan);
 		if (ret < 0) {
 			dev_err(adc->dev,
 			"ADC start conversion failed\n");
-			goto out;
+			palmas_gpadc_read_done(adc, adc_chan);
+			return ret;
 		}
 
 		if (mask == IIO_CHAN_INFO_PROCESSED)
@@ -571,19 +575,12 @@ static int palmas_gpadc_read_raw(struct iio_dev *indio_dev,
 		*val = ret;
 
 		ret = IIO_VAL_INT;
-		goto out;
+		palmas_gpadc_read_done(adc, adc_chan);
+		return ret;
 	}
-
-	mutex_unlock(&adc->lock);
-	return ret;
-
-out:
-	palmas_gpadc_read_done(adc, adc_chan);
-	mutex_unlock(&adc->lock);
 
 	return ret;
 }
-
 static int palmas_gpadc_read_event_config(struct iio_dev *indio_dev,
 					  const struct iio_chan_spec *chan,
 					  enum iio_event_type type,
@@ -596,12 +593,10 @@ static int palmas_gpadc_read_event_config(struct iio_dev *indio_dev,
 	if (adc_chan >= PALMAS_ADC_CH_MAX || type != IIO_EV_TYPE_THRESH)
 		return -EINVAL;
 
-	mutex_lock(&adc->lock);
+	guard(mutex)(&adc->lock);
 
 	if (palmas_gpadc_get_event(adc, adc_chan, dir))
 		ret = 1;
-
-	mutex_unlock(&adc->lock);
 
 	return ret;
 }
@@ -685,14 +680,12 @@ static int palmas_gpadc_write_event_config(struct iio_dev *indio_dev,
 	if (adc_chan >= PALMAS_ADC_CH_MAX || type != IIO_EV_TYPE_THRESH)
 		return -EINVAL;
 
-	mutex_lock(&adc->lock);
+	guard(mutex)(&adc->lock);
 
 	if (state)
 		ret = palmas_gpadc_enable_event_config(adc, chan, dir);
 	else
 		ret = palmas_gpadc_disable_event_config(adc, chan, dir);
-
-	mutex_unlock(&adc->lock);
 
 	return ret;
 }
@@ -711,7 +704,7 @@ static int palmas_gpadc_read_event_value(struct iio_dev *indio_dev,
 	if (adc_chan >= PALMAS_ADC_CH_MAX || type != IIO_EV_TYPE_THRESH)
 		return -EINVAL;
 
-	mutex_lock(&adc->lock);
+	guard(mutex)(&adc->lock);
 
 	switch (info) {
 	case IIO_EV_INFO_VALUE:
@@ -724,8 +717,6 @@ static int palmas_gpadc_read_event_value(struct iio_dev *indio_dev,
 		ret = -EINVAL;
 		break;
 	}
-
-	mutex_unlock(&adc->lock);
 
 	return ret;
 }
@@ -745,12 +736,13 @@ static int palmas_gpadc_write_event_value(struct iio_dev *indio_dev,
 	if (adc_chan >= PALMAS_ADC_CH_MAX || type != IIO_EV_TYPE_THRESH)
 		return -EINVAL;
 
-	mutex_lock(&adc->lock);
+	guard(mutex)(&adc->lock);
+
 	switch (info) {
 	case IIO_EV_INFO_VALUE:
 		if (val < 0 || val > 0xFFF) {
 			ret = -EINVAL;
-			goto out_unlock;
+			return ret;
 		}
 		if (dir == IIO_EV_DIR_RISING) {
 			old = adc->thresholds[adc_chan].high;
@@ -763,15 +755,11 @@ static int palmas_gpadc_write_event_value(struct iio_dev *indio_dev,
 		break;
 	default:
 		ret = -EINVAL;
-		goto out_unlock;
+		return ret;
 	}
 
 	if (val != old && palmas_gpadc_get_event(adc, adc_chan, dir))
 		ret = palmas_gpadc_reconfigure_event_channels(adc);
-
-out_unlock:
-	mutex_unlock(&adc->lock);
-
 	return ret;
 }
 
