@@ -263,4 +263,14 @@ static inline int inat_is_invalid64(insn_attr_t attr)
 {
 	return attr & INAT_INV64;
 }
+
+static inline int inat_is_no_rex2(insn_attr_t attr)
+{
+	return attr & INAT_NO_REX2;
+}
+
+static inline int inat_is_rex2_variant(insn_attr_t attr)
+{
+	return attr & INAT_REX2_VARIANT;
+}
 #endif

@@ -335,6 +335,22 @@ int insn_get_opcode(struct insn *insn)
 			insn->attr = inat_get_escape_attribute(op, pfx_id, esc_attr);
 		} else {
 			insn->attr = inat_get_opcode_attribute(op);
+			if (inat_is_legacy_prefix(insn->attr) ||
+			    inat_is_rex_prefix(insn->attr) ||
+			    inat_is_rex2_prefix(insn->attr) ||
+			    inat_is_vex_prefix(insn->attr) ||
+			    inat_is_invalid64(insn->attr)) {
+				insn->attr = 0;
+				return -EINVAL;
+			}
+		}
+		if (inat_is_escape(insn->attr) ||
+		    inat_must_vex(insn->attr) ||
+		    (inat_is_no_rex2(insn->attr) &&
+		     !inat_is_rex2_variant(insn->attr))) {
+			/* This instruction is bad */
+			insn->attr = 0;
+			return -EINVAL;
 		}
 		goto end;
 	}
