@@ -400,7 +400,7 @@ static int p9_check_errors(struct p9_client *c, struct p9_req_t *req)
 {
 	s8 type;
 	int err;
-	int ecode;
+	int ecode = 0;
 
 	err = p9_parse_header(&req->rc, NULL, &type, NULL, 0);
 	if (req->rc.size > req->rc.capacity && !req->rc.zc) {
