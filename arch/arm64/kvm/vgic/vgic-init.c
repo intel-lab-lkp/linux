@@ -180,7 +180,7 @@ int kvm_vgic_create(struct kvm *kvm, u32 type)
 	 * We've now created the GIC. Update the system register state
 	 * to accurately reflect what we've created.
 	 */
-	kvm_vgic_finalize_idregs(kvm);
+	kvm_idregs_enforce_dependencies(kvm);
 
 	kvm_for_each_vcpu(i, vcpu, kvm) {
 		ret = vgic_allocate_private_irqs_locked(vcpu, type);
@@ -768,35 +768,6 @@ out_slots:
 	mutex_unlock(&kvm->slots_lock);
 
 	return ret;
-}
-
-void kvm_vgic_finalize_idregs(struct kvm *kvm)
-{
-	u32 type = kvm->arch.vgic.vgic_model;
-	u64 aa64pfr0, aa64pfr2, pfr1;
-
-	aa64pfr0 = kvm_read_vm_id_reg(kvm, SYS_ID_AA64PFR0_EL1) & ~ID_AA64PFR0_EL1_GIC;
-	aa64pfr2 = kvm_read_vm_id_reg(kvm, SYS_ID_AA64PFR2_EL1) & ~ID_AA64PFR2_EL1_GCIE;
-	pfr1 = kvm_read_vm_id_reg(kvm, SYS_ID_PFR1_EL1) & ~ID_PFR1_EL1_GIC;
-
-	switch (type) {
-	case KVM_DEV_TYPE_ARM_VGIC_V2:
-		break;
-	case KVM_DEV_TYPE_ARM_VGIC_V3:
-		aa64pfr0 |= SYS_FIELD_PREP_ENUM(ID_AA64PFR0_EL1, GIC, IMP);
-		if (kvm_supports_32bit_el0())
-			pfr1 |= SYS_FIELD_PREP_ENUM(ID_PFR1_EL1, GIC, GICv3);
-		break;
-	case KVM_DEV_TYPE_ARM_VGIC_V5:
-		aa64pfr2 |= SYS_FIELD_PREP_ENUM(ID_AA64PFR2_EL1, GCIE, IMP);
-		break;
-	default:
-		WARN_ONCE(1, "Unknown VGIC type!!!\n");
-	}
-
-	kvm_set_vm_id_reg(kvm, SYS_ID_AA64PFR0_EL1, aa64pfr0);
-	kvm_set_vm_id_reg(kvm, SYS_ID_AA64PFR2_EL1, aa64pfr2);
-	kvm_set_vm_id_reg(kvm, SYS_ID_PFR1_EL1, pfr1);
 }
 
 /* GENERIC PROBE */
