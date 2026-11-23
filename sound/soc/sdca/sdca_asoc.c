@@ -1645,7 +1645,14 @@ int sdca_asoc_set_constraints(struct device *dev, struct sdw_slave *sdw,
 
 	constraints->channels.count = ARRAY_SIZE(channel_list);
 	constraints->channels.list = channel_list;
-	constraints->channels.mask = cluster_ch_mask & port_ch_mask;
+	/*
+	 * OT paths may re-channelize downstream of the port, so only
+	 * narrow with port_ch_mask for Input Terminals.
+	 */
+	if (entity->type == SDCA_ENTITY_TYPE_IT)
+		constraints->channels.mask = cluster_ch_mask & port_ch_mask;
+	else
+		constraints->channels.mask = cluster_ch_mask;
 
 	if (!constraints->channels.mask || !constraints->width) {
 		dev_err(dev, "%s: no valid constraint masks channel: %#x,%#x width: %#llx\n",
