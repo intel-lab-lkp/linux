@@ -34,7 +34,7 @@ static irqreturn_t isr_uh_routine(int irq, void *user_data)
 	struct wilc *wilc = user_data;
 
 	if (wilc->close) {
-		pr_err("Can't handle UH interrupt\n");
+		dev_err(wilc->dev, "Can't handle UH interrupt\n");
 		return IRQ_HANDLED;
 	}
 	return IRQ_WAKE_THREAD;
@@ -45,7 +45,7 @@ static irqreturn_t isr_bh_routine(int irq, void *userdata)
 	struct wilc *wilc = userdata;
 
 	if (wilc->close) {
-		pr_err("Can't handle BH interrupt\n");
+		dev_err(wilc->dev, "Can't handle BH interrupt\n");
 		return IRQ_HANDLED;
 	}
 
