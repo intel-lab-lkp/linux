@@ -866,7 +866,9 @@ void fpu__clear_user_states(struct fpu *fpu)
 
 void fpu_flush_thread(void)
 {
+	fpregs_lock();
 	fpstate_reset(x86_task_fpu(current));
+	fpregs_unlock();
 	fpu_reset_fpstate_regs();
 }
 /*
