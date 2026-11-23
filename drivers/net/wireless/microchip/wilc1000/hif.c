@@ -1031,7 +1031,7 @@ void wilc_set_wowlan_trigger(struct wilc_vif *vif, bool enabled)
 
 	ret = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
 	if (ret)
-		pr_err("Failed to send wowlan trigger config packet\n");
+		netdev_err(vif->ndev, "Failed to send wowlan trigger config packet\n");
 }
 
 int wilc_set_external_auth_param(struct wilc_vif *vif,
