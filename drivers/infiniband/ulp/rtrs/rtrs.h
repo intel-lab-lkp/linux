@@ -55,7 +55,7 @@ struct rtrs_clt_ops {
 };
 
 struct rtrs_clt_sess *rtrs_clt_open(struct rtrs_clt_ops *ops,
-				 const char *pathname,
+				 const char *sessname,
 				 const struct rtrs_addr *paths,
 				 size_t path_cnt, u16 port,
 				 size_t pdu_sz, u8 reconnect_delay_sec,

@@ -2832,7 +2832,7 @@ static void free_clt(struct rtrs_clt_sess *clt)
 /**
  * rtrs_clt_open() - Open a path to an RTRS server
  * @ops: holds the link event callback and the private pointer.
- * @pathname: name of the path to an RTRS server
+ * @sessname: name of the RTRS session
  * @paths: Paths to be established defined by their src and dst addresses
  * @paths_num: Number of elements in the @paths array
  * @port: port to be used by the RTRS session
@@ -2848,7 +2848,7 @@ static void free_clt(struct rtrs_clt_sess *clt)
  * Return a valid pointer on success otherwise PTR_ERR.
  */
 struct rtrs_clt_sess *rtrs_clt_open(struct rtrs_clt_ops *ops,
-				 const char *pathname,
+				 const char *sessname,
 				 const struct rtrs_addr *paths,
 				 size_t paths_num, u16 port,
 				 size_t pdu_sz, u8 reconnect_delay_sec,
@@ -2858,13 +2858,13 @@ struct rtrs_clt_sess *rtrs_clt_open(struct rtrs_clt_ops *ops,
 	struct rtrs_clt_sess *clt;
 	int err, i;
 
-	if (strchr(pathname, '/') || strchr(pathname, '.')) {
-		pr_err("pathname cannot contain / and .\n");
+	if (strchr(sessname, '/') || strchr(sessname, '.')) {
+		pr_err("sessname cannot contain / and .\n");
 		err = -EINVAL;
 		goto out;
 	}
 
-	clt = alloc_clt(pathname, paths_num, port, pdu_sz, ops->priv,
+	clt = alloc_clt(sessname, paths_num, port, pdu_sz, ops->priv,
 			ops->link_ev,
 			reconnect_delay_sec,
 			max_reconnect_attempts);
