@@ -62,6 +62,18 @@
 
 static bool sdei_nmi_available;
 
+/*
+ * Mirrors irqchip.gicv3_pseudo_nmi=: the architected NMI path
+ * is preferred when asked for, and SDEI stays out of the way.
+ */
+static bool sdei_nmi_disabled __ro_after_init;
+
+static int __init sdei_nmi_disable_setup(char *str)
+{
+	return kstrtobool(str, &sdei_nmi_disabled);
+}
+early_param("sdei_nmi.disabled", sdei_nmi_disable_setup);
+
 #define SDEI_NMI_EVENT			0
 
 /*
@@ -168,7 +180,7 @@ static void sdei_nmi_raise_backtrace(cpumask_t *mask)
  */
 bool sdei_nmi_trigger_cpumask_backtrace(const cpumask_t *mask, int exclude_cpu)
 {
-	if (!sdei_nmi_available)
+	if (!sdei_nmi_available || sdei_nmi_disabled)
 		return false;
 
 	nmi_trigger_cpumask_backtrace(mask, exclude_cpu,
@@ -178,7 +190,7 @@ bool sdei_nmi_trigger_cpumask_backtrace(const cpumask_t *mask, int exclude_cpu)
 
 bool sdei_nmi_active(void)
 {
-	return sdei_nmi_available;
+	return sdei_nmi_available && !sdei_nmi_disabled;
 }
 
 /*
@@ -193,6 +205,9 @@ bool sdei_nmi_active(void)
 void sdei_nmi_stop_cpus(const cpumask_t *mask)
 {
 	unsigned int cpu;
+
+	if (sdei_nmi_disabled)
+		return;
 
 	WRITE_ONCE(sdei_nmi_stopping, true);
 
@@ -238,6 +253,10 @@ static int __init sdei_nmi_init(void)
 	}
 
 	sdei_nmi_available = true;
+	if (sdei_nmi_disabled) {
+		pr_info("SDEI cross-CPU NMI disabled by sdei_nmi.disabled.\n");
+		return 0;
+	}
 	pr_info("using SDEI cross-CPU NMI (SDEI_EVENT_SIGNAL, event %u)\n",
 		SDEI_NMI_EVENT);
 

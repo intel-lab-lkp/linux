@@ -6965,6 +6965,14 @@ Kernel parameters
 			1 -- enable.
 			Default value is 1.
 
+	sdei_nmi.disabled= [ARM64,EARLY]
+			Disable SDEI-based cross-CPU NMI and leave the GIC NMI
+			path in place. Requires the kernel to be built with
+			CONFIG_ARM_SDEI_NMI.
+			Format: { "0" | "1" }
+			0 -- enable (default).
+			1 -- disable.
+
 	serialnumber	[BUGS=X86-32]
 
 	sev=option[,option...] [X86-64]
