@@ -9,6 +9,18 @@
 #define UNIWILL_WMI_H
 
 #include <linux/init.h>
+#include <linux/types.h>
+
+#define UNIWILL_PLATFORM_NAME		"uniwill"
+#define UNIWILL_WMI_EC_GUID		"ABBC0F6F-8EA1-11D1-00A0-C90629100000"
+
+/*
+ * Used when the BIOS does not expose the INOU0000 ACPI device and the EC
+ * is only reachable through the AcpiTest_MULong WMI interface.
+ */
+struct uniwill_wmi_platform_data {
+	bool read_only;
+};
 
 #define UNIWILL_OSD_CAPSLOCK			0x01
 #define UNIWILL_OSD_NUMLOCK			0x02

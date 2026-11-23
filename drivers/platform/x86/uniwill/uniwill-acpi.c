@@ -42,10 +42,12 @@
 #include <linux/pm.h>
 #include <linux/printk.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
 #include <linux/units.h>
+#include <linux/wmi.h>
 
 #include <acpi/battery.h>
 
@@ -338,7 +340,7 @@
 
 #define EC_ADDR_PWM_2_WRITEABLE		0x1809
 
-#define DRIVER_NAME	"uniwill"
+#define DRIVER_NAME	UNIWILL_PLATFORM_NAME
 
 /*
  * The OEM software always sleeps up to 6 ms after reading/writing EC
@@ -380,7 +382,9 @@ struct uniwill_data {
 	struct device *dev;
 	acpi_handle handle;
 	struct regmap *regmap;
+	struct mutex wmi_lock;	/* Protects WMI EC transactions */
 	unsigned int features;
+	bool wmi_ec;
 	u8 project_id;
 	struct acpi_battery_hook hook;
 	struct mutex battery_lock;	/* Protects the list of currently registered batteries */
@@ -596,6 +600,55 @@ static const struct regmap_bus uniwill_ec_bus = {
 	.val_format_endian_default = REGMAP_ENDIAN_LITTLE,
 };
 
+#define UNIWILL_WMI_EC_METHOD		4
+#define UNIWILL_WMI_EC_READ_OP		0x01
+#define UNIWILL_WMI_EC_FAIL_MARKER	0xfe
+
+static int uniwill_wmi_ec_reg_read(void *context, unsigned int reg, unsigned int *val)
+{
+	struct uniwill_data *data = context;
+	u32 args[10] = { };
+	u8 *bytes = (u8 *)args;
+	struct acpi_buffer in = { .length = sizeof(args), .pointer = args };
+	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
+	union acpi_object *obj;
+	acpi_status status;
+	int ret = 0;
+
+	bytes[0] = reg & 0xff;
+	bytes[1] = reg >> 8;
+	bytes[5] = UNIWILL_WMI_EC_READ_OP;
+
+	guard(mutex)(&data->wmi_lock);
+	status = wmi_evaluate_method(UNIWILL_WMI_EC_GUID, 0, UNIWILL_WMI_EC_METHOD,
+				     &in, &out);
+	obj = out.pointer;
+	if (ACPI_FAILURE(status) || !obj || obj->type != ACPI_TYPE_BUFFER ||
+	    obj->buffer.length < 1)
+		ret = -EIO;
+	else if (obj->buffer.length >= 4 &&
+		 obj->buffer.pointer[0] == UNIWILL_WMI_EC_FAIL_MARKER &&
+		 obj->buffer.pointer[1] == UNIWILL_WMI_EC_FAIL_MARKER &&
+		 obj->buffer.pointer[2] == UNIWILL_WMI_EC_FAIL_MARKER &&
+		 obj->buffer.pointer[3] == UNIWILL_WMI_EC_FAIL_MARKER)
+		ret = -EIO;
+	else
+		*val = obj->buffer.pointer[0];
+
+	kfree(obj);
+
+	if (!ret)
+		usleep_range(UNIWILL_EC_DELAY_US, UNIWILL_EC_DELAY_US * 2);
+
+	return ret;
+}
+
+static const struct regmap_bus uniwill_wmi_ec_bus = {
+	.reg_read = uniwill_wmi_ec_reg_read,
+	.reg_format_endian_default = REGMAP_ENDIAN_LITTLE,
+	.val_format_endian_default = REGMAP_ENDIAN_LITTLE,
+};
+
 static bool uniwill_writeable_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
@@ -714,6 +767,18 @@ static const struct regmap_config uniwill_ec_config = {
 	.cache_type = REGCACHE_MAPLE,
 	.use_single_read = true,
 	.use_single_write = true,
+};
+
+/* The WMI EC interface is only used for read-only sensor access. */
+static const struct regmap_config uniwill_wmi_ec_config = {
+	.reg_bits = 16,
+	.val_bits = 8,
+	.readable_reg = uniwill_readable_reg,
+	.volatile_reg = uniwill_volatile_reg,
+	.can_sleep = true,
+	.max_register = 0xFFF,
+	.cache_type = REGCACHE_NONE,
+	.use_single_read = true,
 };
 
 static int uniwill_write_fn_lock(struct uniwill_data *data, bool status)
@@ -2363,14 +2428,18 @@ static int uniwill_ec_init(struct uniwill_data *data)
 
 static int uniwill_probe(struct platform_device *pdev)
 {
+	struct uniwill_wmi_platform_data *pdata = dev_get_platdata(&pdev->dev);
 	struct uniwill_data *data;
 	struct regmap *regmap;
-	acpi_handle handle;
+	acpi_handle handle = NULL;
+	bool wmi_ec = pdata && pdata->read_only;
 	int ret;
 
-	handle = ACPI_HANDLE(&pdev->dev);
-	if (!handle)
-		return -ENODEV;
+	if (!wmi_ec) {
+		handle = ACPI_HANDLE(&pdev->dev);
+		if (!handle)
+			return -ENODEV;
+	}
 
 	data = devm_kzalloc_obj(&pdev->dev, *data);
 	if (!data)
@@ -2378,9 +2447,20 @@ static int uniwill_probe(struct platform_device *pdev)
 
 	data->dev = &pdev->dev;
 	data->handle = handle;
+	data->wmi_ec = wmi_ec;
 	platform_set_drvdata(pdev, data);
 
-	regmap = devm_regmap_init(&pdev->dev, &uniwill_ec_bus, data, &uniwill_ec_config);
+	if (wmi_ec) {
+		ret = devm_mutex_init(&pdev->dev, &data->wmi_lock);
+		if (ret < 0)
+			return ret;
+
+		regmap = devm_regmap_init(&pdev->dev, &uniwill_wmi_ec_bus, data,
+					  &uniwill_wmi_ec_config);
+	} else {
+		regmap = devm_regmap_init(&pdev->dev, &uniwill_ec_bus, data,
+					  &uniwill_ec_config);
+	}
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
@@ -2390,14 +2470,30 @@ static int uniwill_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
-	ret = uniwill_ec_init(data);
-	if (ret < 0)
-		return ret;
+	if (!wmi_ec) {
+		ret = uniwill_ec_init(data);
+		if (ret < 0)
+			return ret;
+	}
 
 	data->features = device_descriptor.features;
 	data->kbd_led_single_color = device_descriptor.kbd_led_single_color;
 	data->kbd_led_max_brightness = device_descriptor.kbd_led_max_brightness;
 	data->lightbar_max_intensity = device_descriptor.lightbar_max_intensity;
+
+	if (wmi_ec) {
+		/*
+		 * The WMI EC interface only supports read-only access. Do not
+		 * touch any write-oriented feature, including the manual
+		 * control bit set by uniwill_ec_init().
+		 */
+		data->features = UNIWILL_FEATURE_CPU_TEMP |
+				 UNIWILL_FEATURE_GPU_TEMP |
+				 UNIWILL_FEATURE_PRIMARY_FAN |
+				 UNIWILL_FEATURE_SECONDARY_FAN;
+
+		return uniwill_hwmon_init(data);
+	}
 
 	/*
 	 * Some devices might need to perform some device-specific initialization steps
@@ -2440,6 +2536,9 @@ static int uniwill_probe(struct platform_device *pdev)
 static void uniwill_shutdown(struct platform_device *pdev)
 {
 	struct uniwill_data *data = platform_get_drvdata(pdev);
+
+	if (data->wmi_ec)
+		return;
 
 	regmap_clear_bits(data->regmap, EC_ADDR_AP_OEM, ENABLE_MANUAL_CTRL);
 }
@@ -2543,6 +2642,9 @@ static int uniwill_suspend(struct device *dev)
 {
 	struct uniwill_data *data = dev_get_drvdata(dev);
 	int ret;
+
+	if (data->wmi_ec)
+		return 0;
 
 	ret = uniwill_suspend_fn_lock(data);
 	if (ret < 0)
@@ -2660,6 +2762,9 @@ static int uniwill_resume(struct device *dev)
 {
 	struct uniwill_data *data = dev_get_drvdata(dev);
 	int ret;
+
+	if (data->wmi_ec)
+		return 0;
 
 	regcache_cache_only(data->regmap, false);
 
@@ -3072,6 +3177,14 @@ static struct uniwill_device_descriptor x4sp4nal_descriptor __initdata = {
 	.kbd_led_max_brightness = 2,
 };
 
+static struct uniwill_device_descriptor avell_a62_liv_descriptor __initdata = {
+	/* Sensors are accessible through the read-only WMI EC interface. */
+	.features = UNIWILL_FEATURE_CPU_TEMP |
+		    UNIWILL_FEATURE_GPU_TEMP |
+		    UNIWILL_FEATURE_PRIMARY_FAN |
+		    UNIWILL_FEATURE_SECONDARY_FAN,
+};
+
 static const struct dmi_system_id uniwill_dmi_table[] __initconst = {
 	{
 		.ident = "AiStone X4SP4NAL",
@@ -3127,6 +3240,13 @@ static const struct dmi_system_id uniwill_dmi_table[] __initconst = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "A60 MUV"),
 		},
 		.driver_data = &lapqc71a_lapqc71b_descriptor,
+	},
+	{
+		.ident = "Avell A62 LIV",
+		.matches = {
+			DMI_MATCH(DMI_PRODUCT_NAME, "A62 LIV"),
+		},
+		.driver_data = &avell_a62_liv_descriptor,
 	},
 	{
 		.ident = "Intel NUC x15",
