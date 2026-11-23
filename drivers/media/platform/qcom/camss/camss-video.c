@@ -7,12 +7,14 @@
  * Copyright (c) 2013-2015, The Linux Foundation. All rights reserved.
  * Copyright (C) 2015-2018 Linaro Ltd.
  */
+#include <linux/bits.h>
 #include <linux/slab.h>
 #include <media/media-entity.h>
 #include <media/v4l2-dev.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mc.h>
+#include <media/v4l2-subdev.h>
 #include <media/videobuf2-dma-sg.h>
 
 #include "camss-video.h"
@@ -249,13 +251,73 @@ static int video_prepare_streaming(struct vb2_queue *q)
 	return ret;
 }
 
+/*
+ * camss_subdev_pipeline_set_stream - Enable or disable subdevices in pipeline
+ * @video: CAMSS video device
+ * @entity: Media entity whose upstream subdevices are toggled
+ * @enable: true to enable streams, false to disable streams
+ *
+ * Walk upstream across all sink pads of @entity so entities with multiple
+ * active sink links (such as a VFE fed by both a CSID subdevice and a
+ * parameters video output node) do not fail uniqueness checks.
+ *
+ * Return: 0 on success, or the error code of the first subdevice that failed.
+ */
+static int camss_subdev_pipeline_set_stream(struct camss_video *video,
+					    struct media_entity *entity,
+					    bool enable)
+{
+	struct media_pad *sink_pad;
+	int ret = 0;
+
+	media_entity_for_each_pad(entity, sink_pad) {
+		struct v4l2_subdev *subdev;
+		struct media_pad *pad;
+		int err;
+
+		if (!(sink_pad->flags & MEDIA_PAD_FL_SINK))
+			continue;
+
+		pad = media_pad_remote_pad_first(sink_pad);
+		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+			continue;
+
+		subdev = media_entity_to_v4l2_subdev(pad->entity);
+		if (enable)
+			err = v4l2_subdev_enable_streams(subdev, pad->index,
+							 BIT_ULL(0));
+		else
+			err = v4l2_subdev_disable_streams(subdev, pad->index,
+							  BIT_ULL(0));
+
+		if (err && err != -EALREADY && err != -ENOIOCTLCMD) {
+			if (enable)
+				return err;
+
+			dev_err(video->camss->dev,
+				"Failed to stop %s pad %u: %d\n",
+				pad->entity->name, pad->index, err);
+			if (!ret)
+				ret = err;
+		}
+
+		err = camss_subdev_pipeline_set_stream(video, pad->entity,
+						       enable);
+		if (err) {
+			if (enable)
+				return err;
+			if (!ret)
+				ret = err;
+		}
+	}
+
+	return ret;
+}
+
 static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
 	struct video_device *vdev = &video->vdev;
-	struct media_entity *entity;
-	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
 	int ret;
 
 	ret = video_device_pipeline_alloc_start(vdev);
@@ -268,25 +330,14 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0)
 		goto error;
 
-	entity = &vdev->entity;
-	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
-			break;
-
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
-			break;
-
-		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
-
-		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
-		if (ret < 0 && ret != -ENOIOCTLCMD)
-			goto error;
-	}
+	ret = camss_subdev_pipeline_set_stream(video, &vdev->entity, true);
+	if (ret < 0)
+		goto error_stop_subdevs;
 
 	return 0;
+
+error_stop_subdevs:
+	camss_subdev_pipeline_set_stream(video, &vdev->entity, false);
 
 error:
 	video_device_pipeline_stop(vdev);
@@ -301,31 +352,8 @@ static void video_stop_streaming(struct vb2_queue *q)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
 	struct video_device *vdev = &video->vdev;
-	struct media_entity *entity;
-	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
-	int ret;
 
-	entity = &vdev->entity;
-	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
-			break;
-
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
-			break;
-
-		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
-
-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
-
-		if (ret) {
-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
-			return;
-		}
-	}
+	camss_subdev_pipeline_set_stream(video, &vdev->entity, false);
 
 	video_device_pipeline_stop(vdev);
 
