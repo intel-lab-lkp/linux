@@ -721,7 +721,9 @@ static int create_perf_stat_counter(struct evsel *evsel,
 	 * the group read (for leader) and ID retrieval for all
 	 * members.
 	 */
-	if (leader->core.nr_members > 1)
+	if (leader->core.nr_members > 1 &&
+	    !evsel__is_non_perf_event_open_pmu(leader) &&
+	    !evsel__is_non_perf_event_open_pmu(evsel))
 		attr->read_format |= PERF_FORMAT_ID|PERF_FORMAT_GROUP;
 
 	attr->inherit = !config->no_inherit && list_empty(&evsel->bpf_counter_list);
@@ -750,7 +752,8 @@ static int create_perf_stat_counter(struct evsel *evsel,
 	 * either manually by us or by kernel via enable_on_exec
 	 * set later.
 	 */
-	if (evsel__is_group_leader(evsel)) {
+	if (evsel__is_group_leader(evsel) ||
+	    evsel__is_non_perf_event_open_pmu(leader)) {
 		attr->disabled = 1;
 
 		if (target__enable_on_exec(&target))

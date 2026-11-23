@@ -430,7 +430,8 @@ void evsel__set_sample_id(struct evsel *evsel,
 
 bool evsel__is_non_perf_event_open_pmu(const struct evsel *evsel)
 {
-	return evsel->pmu && evsel->pmu->type > PERF_PMU_TYPE_PE_END;
+	return evsel->pmu && evsel->pmu->type > PERF_PMU_TYPE_PE_END &&
+	       !perf_pmu__is_fake(evsel->pmu);
 }
 
 /**
@@ -1916,13 +1917,33 @@ int evsel__enable_cpu(struct evsel *evsel, int cpu_map_idx)
 			if (evsel__is_non_perf_event_open_pmu(evsel) ||
 			    evsel__is_non_perf_event_open_pmu(member)) {
 				/*
-				 * In a mixed PMU group, userspace PMUs are not
-				 * grouped in the kernel (opened with group_fd = -1)
-				 * and are skipped by the kernel when enabling the
-				 * group leader. We must manually enable them in
-				 * userspace.
+				 * Userspace PMUs are not grouped in the kernel
+				 * (opened with group_fd = -1) and may have
+				 * different CPU maps (e.g. duration_time sets
+				 * reads_only_on_cpu_idx0 while user_time has
+				 * all CPUs). Enable matching member CPUs.
 				 */
-				int mem_err = evsel__enable_cpu(member, cpu_map_idx);
+				int mem_err = 0;
+
+				if (evsel->core.reads_only_on_cpu_idx0) {
+					if (cpu_map_idx == 0) {
+						int nr = perf_cpu_map__nr(member->core.cpus);
+
+						for (int m = 0; m < nr && !mem_err; m++)
+							mem_err = evsel__enable_cpu(member, m);
+					}
+				} else if (member->core.reads_only_on_cpu_idx0) {
+					if (cpu_map_idx == 0 &&
+					    perf_cpu_map__nr(member->core.cpus) > 0)
+						mem_err = evsel__enable_cpu(member, 0);
+				} else {
+					struct perf_cpu cpu = perf_cpu_map__cpu(evsel->core.cpus,
+										cpu_map_idx);
+					int mem_idx = perf_cpu_map__idx(member->core.cpus, cpu);
+
+					if (mem_idx >= 0)
+						mem_err = evsel__enable_cpu(member, mem_idx);
+				}
 
 				if (mem_err)
 					return mem_err;
@@ -1986,12 +2007,33 @@ int evsel__disable_cpu(struct evsel *evsel, int cpu_map_idx)
 			if (evsel__is_non_perf_event_open_pmu(evsel) ||
 			    evsel__is_non_perf_event_open_pmu(member)) {
 				/*
-				 * In a mixed PMU group, userspace PMUs are not
-				 * grouped in the kernel and are skipped by the
-				 * kernel when disabling the group leader. We must
-				 * manually disable them in userspace.
+				 * Userspace PMUs are not grouped in the kernel
+				 * and may have different CPU maps (e.g.
+				 * duration_time sets reads_only_on_cpu_idx0
+				 * while user_time has all CPUs). Disable
+				 * matching member CPUs.
 				 */
-				int mem_err = evsel__disable_cpu(member, cpu_map_idx);
+				int mem_err = 0;
+
+				if (evsel->core.reads_only_on_cpu_idx0) {
+					if (cpu_map_idx == 0) {
+						int nr = perf_cpu_map__nr(member->core.cpus);
+
+						for (int m = 0; m < nr && !mem_err; m++)
+							mem_err = evsel__disable_cpu(member, m);
+					}
+				} else if (member->core.reads_only_on_cpu_idx0) {
+					if (cpu_map_idx == 0 &&
+					    perf_cpu_map__nr(member->core.cpus) > 0)
+						mem_err = evsel__disable_cpu(member, 0);
+				} else {
+					struct perf_cpu cpu = perf_cpu_map__cpu(evsel->core.cpus,
+										cpu_map_idx);
+					int mem_idx = perf_cpu_map__idx(member->core.cpus, cpu);
+
+					if (mem_idx >= 0)
+						mem_err = evsel__disable_cpu(member, mem_idx);
+				}
 
 				if (mem_err)
 					return mem_err;
@@ -2167,7 +2209,8 @@ static bool evsel__group_has_tpebs(struct evsel *leader)
 	struct evsel *evsel;
 
 	for_each_group_evsel(evsel, leader) {
-		if (evsel__is_retire_lat(evsel))
+		if (evsel__is_retire_lat(evsel) ||
+		    evsel__is_non_perf_event_open_pmu(evsel))
 			return true;
 	}
 	return false;
@@ -2179,7 +2222,8 @@ static u64 evsel__group_read_nr_members(struct evsel *leader)
 	struct evsel *evsel;
 
 	for_each_group_evsel(evsel, leader) {
-		if (evsel__is_retire_lat(evsel))
+		if (evsel__is_retire_lat(evsel) ||
+		    evsel__is_non_perf_event_open_pmu(evsel))
 			nr--;
 	}
 	return nr;
@@ -2367,7 +2411,9 @@ static int get_group_fd(struct evsel *evsel, int cpu_map_idx, int thread)
 	struct evsel *leader = evsel__leader(evsel);
 	int fd;
 
-	if (!evsel->supported || evsel__is_group_leader(evsel))
+	if (!evsel->supported || evsel__is_group_leader(evsel) ||
+	    evsel__is_non_perf_event_open_pmu(leader) ||
+	    evsel__is_non_perf_event_open_pmu(evsel))
 		return -1;
 
 	/*

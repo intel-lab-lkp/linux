@@ -2027,13 +2027,17 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 	group_pmu_name = pmu->name;
 	/*
 	 * Software events may be in a group with other uncore PMU events. Use
-	 * the pmu_name of the first non-software event to avoid breaking the
-	 * software event out of the group.
+	 * the pmu_name of the first non-software perf_event_open PMU event to
+	 * avoid breaking the software event out of the group. Userspace PMUs
+	 * (tool, hwmon, drm, bpf) do not open perf_event file descriptors and
+	 * cannot share a kernel group_fd.
 	 *
 	 * Aux event leaders, like intel_pt, expect a group with events from
 	 * other PMUs, so substitute the AUX event's PMU in this case.
 	 */
-	if (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader)) {
+	if ((perf_pmu__kind(pmu) == PERF_PMU_KIND_PE ||
+	     perf_pmu__kind(pmu) == PERF_PMU_KIND_FAKE) &&
+	    (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader))) {
 		struct perf_pmu *leader_pmu = evsel__find_pmu(leader);
 
 		if (!leader_pmu) {
@@ -2042,11 +2046,13 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 		}
 		/*
 		 * Starting with the leader, find the first event with a named
-		 * non-software PMU. for_each_group_(member|evsel) isn't used as
-		 * the list isn't yet sorted putting evsel's in the same group
-		 * together.
+		 * non-software perf_event_open PMU. for_each_group_(member|evsel)
+		 * isn't used as the list isn't yet sorted putting evsel's in
+		 * the same group together.
 		 */
-		if (leader_pmu && !perf_pmu__is_software(leader_pmu)) {
+		if (leader_pmu && !perf_pmu__is_software(leader_pmu) &&
+		    (perf_pmu__kind(leader_pmu) == PERF_PMU_KIND_PE ||
+		     perf_pmu__kind(leader_pmu) == PERF_PMU_KIND_FAKE)) {
 			group_pmu_name = leader_pmu->name;
 		} else if (leader->core.nr_members > 1) {
 			list_for_each_entry(pos, head, core.node) {
@@ -2059,7 +2065,9 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 					/* As with determining pmu above. */
 					pos_pmu = perf_pmus__scan_core(NULL);
 				}
-				if (pos_pmu && !perf_pmu__is_software(pos_pmu)) {
+				if (pos_pmu && !perf_pmu__is_software(pos_pmu) &&
+				    (perf_pmu__kind(pos_pmu) == PERF_PMU_KIND_PE ||
+				     perf_pmu__kind(pos_pmu) == PERF_PMU_KIND_FAKE)) {
 					group_pmu_name = pos_pmu->name;
 					break;
 				}
