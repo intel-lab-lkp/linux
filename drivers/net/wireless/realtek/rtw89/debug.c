@@ -5255,7 +5255,7 @@ static ssize_t rtw89_mac_diag_iter_all(struct rtw89_dev *rtwdev,
 {
 	const struct rtw89_fw_element_hdr *elm = rtwdev->fw.elm_info.diag_mac;
 	u32 n_plains = 0, n_rules = 0, n_positive = 0, n_ignore = 0;
-	char *p = buf, *end = buf + bufsz, *p_rewind;
+	char *p = buf, *end = buf + bufsz, *p_rewind = NULL;
 	const void *rule, *rule_end;
 	u32 elm_size, rule_size;
 	const void *msg_start;
@@ -5323,11 +5323,11 @@ static ssize_t rtw89_mac_diag_iter_all(struct rtw89_dev *rtwdev,
 			break;
 		}
 
+		prev_seq = seq;
+		prev_sheet = sheet;
 next:
 		n_plains++;
 		rule += rh->len * 4;
-		prev_seq = seq;
-		prev_sheet = sheet;
 	}
 
 	if (positive_bmp) {
