@@ -835,7 +835,15 @@ void perf_evlist__go_system_wide(struct perf_evlist *evlist, struct perf_evsel *
 {
 	if (!evsel->system_wide) {
 		evsel->system_wide = true;
-		if (evlist->needs_map_propagation)
-			__perf_evlist__propagate_maps(evlist, evsel);
+		if (evlist->needs_map_propagation) {
+			perf_cpu_map__put(evsel->cpus);
+			evsel->cpus = NULL;
+			/*
+			 * Propagate the maps of all evsels, rather than just
+			 * this one, so that evlist->all_cpus is rebuilt and
+			 * doesn't retain this evsel's previous CPUs.
+			 */
+			perf_evlist__propagate_maps(evlist);
+		}
 	}
 }
