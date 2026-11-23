@@ -1301,6 +1301,7 @@ static void perf_ibs_parse_ld_st_data(__u64 sample_type,
 		if (sample_type & PERF_SAMPLE_WEIGHT_STRUCT) {
 			data->weight.var1_dw = op_data3.dc_miss_lat;
 			data->weight.var2_w = op_data.tag_to_ret_ctr;
+			data->weight.var3_w = 0;
 		} else if (sample_type & PERF_SAMPLE_WEIGHT) {
 			data->weight.full = op_data3.dc_miss_lat;
 		}
