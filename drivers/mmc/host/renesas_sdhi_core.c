@@ -741,7 +741,7 @@ static int renesas_sdhi_execute_tuning(struct mmc_host *mmc, u32 opcode)
 	return ret;
 }
 
-static bool renesas_sdhi_manual_correction(struct tmio_mmc_host *host, bool use_4tap)
+static bool renesas_sdhi_manual_correction(struct tmio_mmc_host *host)
 {
 	struct renesas_sdhi *priv = host_to_priv(host);
 	unsigned int new_tap = priv->tap_set, error_tap = priv->tap_set;
@@ -783,7 +783,7 @@ static bool renesas_sdhi_manual_correction(struct tmio_mmc_host *host, bool use_
 		if (bad_taps & BIT(new_tap % priv->tap_num))
 			return test_bit(error_tap % priv->tap_num, priv->smpcmp);
 	} else {
-		if (!priv->card_is_sdio &&
+		if (priv->card_is_sdio &&
 		    !(val & SH_MOBILE_SDHI_SCC_RVSREQ_RVSERR)) {
 			u32 smpcmp = sd_scc_read32(host, priv, SH_MOBILE_SDHI_SCC_SMPCMP);
 
@@ -802,8 +802,7 @@ static bool renesas_sdhi_manual_correction(struct tmio_mmc_host *host, bool use_
 	}
 
 	priv->tap_set = (new_tap % priv->tap_num);
-	sd_scc_write32(host, priv, SH_MOBILE_SDHI_SCC_TAPSET,
-		       priv->tap_set / (use_4tap ? 2 : 1));
+	sd_scc_write32(host, priv, SH_MOBILE_SDHI_SCC_TAPSET, priv->tap_set);
 
 	return false;
 }
@@ -854,7 +853,7 @@ static bool renesas_sdhi_check_scc_error(struct tmio_mmc_host *host,
 	    SH_MOBILE_SDHI_SCC_RVSCNTL_RVSEN)
 		ret |= renesas_sdhi_auto_correction(host);
 	else
-		ret |= renesas_sdhi_manual_correction(host, use_4tap);
+		ret |= renesas_sdhi_manual_correction(host);
 
 	return ret;
 }
