@@ -1869,7 +1869,13 @@ static ssize_t ufshcd_clkscale_enable_store(struct device *dev,
 		goto out;
 	ufshcd_hold(hba);
 
-	hba->clk_scaling.is_enabled = value;
+	/*
+	 * ufshcd_clk_scaling_start_busy() reads is_enabled and queues
+	 * resume_work under clk_scaling.lock; update it under the same lock
+	 * so that no resume_work is queued after it is cancelled below.
+	 */
+	scoped_guard(spinlock_irqsave, &hba->clk_scaling.lock)
+		hba->clk_scaling.is_enabled = value;
 
 	if (value) {
 		ufshcd_resume_clkscaling(hba);
