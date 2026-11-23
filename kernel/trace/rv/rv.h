@@ -6,12 +6,12 @@ struct rv_interface {
 	struct dentry		*monitors_dir;
 };
 
-#include "../trace.h"
+#include <linux/tracepoint.h>
 #include <linux/tracefs.h>
 #include <linux/rv.h>
 
-#define RV_MODE_WRITE			TRACE_MODE_WRITE
-#define RV_MODE_READ			TRACE_MODE_READ
+#define RV_MODE_WRITE			0640
+#define RV_MODE_READ			0440
 
 #define rv_create_dir			tracefs_create_dir
 #define rv_create_file			tracefs_create_file
