@@ -760,7 +760,11 @@ struct kvm_vcpu_arch {
 	u64 arch_capabilities;
 	u64 perf_capabilities;
 
-#define KVM_NESTED_IN_GUEST	BIT(8)
+#define KVM_NESTED_PI_VECTOR_MASK	0xFF
+#define KVM_NESTED_IN_GUEST		BIT(8)
+#define KVM_NESTED_PI_ACTIVE		BIT(9)
+#define KVM_NESTED_PI_PENDING		BIT(10)
+
 	/* Non zero when the guest is executing another guest */
 	atomic_t nested_guest_state;
 
