@@ -28,6 +28,7 @@ struct reg_bits_to_feat_map {
 #define	REQUIRES_E2H1	BIT(5)	/* Add HCR_EL2.E2H RES1 as a pre-condition */
 #define	RES1_WHEN_E2H0	BIT(6)	/* RES1 when E2H=0 and not supported */
 #define	RES1_WHEN_E2H1	BIT(7)	/* RES1 when E2H=1 and not supported */
+#define	IDREG_FIELDS	BIT(8)	/* idreg fields */
 
 	unsigned long	flags;
 
@@ -40,6 +41,7 @@ struct reg_bits_to_feat_map {
 			s8	lo_lim;
 		};
 		bool	(*match)(struct kvm *);
+		const struct reg_bits_to_feat_map *idreg_field_deps;
 	};
 };
 
@@ -73,6 +75,13 @@ struct reg_feat_map_desc {
 		.lo_lim	= id ##_## fld ##_## lim	\
 	}
 
+#define __NEEDS_FEAT_2(m, f, w, dummy, deps)		\
+	{						\
+		.w	= (m),				\
+		.flags = (f),				\
+		.idreg_field_deps = (deps),		\
+	}
+
 #define __NEEDS_FEAT_1(m, f, w, fun)			\
 	{						\
 		.w	= (m),				\
@@ -94,6 +103,11 @@ struct reg_feat_map_desc {
 
 #define NEEDS_FEAT_MASKS(p, ...)				\
 	__NEEDS_FEAT_FLAG(p, MASKS_POINTER, masks, __VA_ARGS__)
+
+#define NEEDS_FEAT_FIELD(m, ...)				\
+	__NEEDS_FEAT_FLAG(m, IDREG_FIELDS, bits, blah, __VA_ARGS__)
+
+#define ENUM_FEAT(e, f)	{ .bits = e, .match = f }
 
 /*
  * Declare the dependency between a set of bits and a set of features,
@@ -1456,6 +1470,27 @@ static const struct reg_feat_map_desc *idreg_feat_maps[] = {
 	&id_aa64mmfr3_el1_desc,
 };
 
+static struct resx compute_idreg_field_deps(struct kvm *kvm,
+					    const struct reg_bits_to_feat_map *map)
+{
+	const struct reg_bits_to_feat_map *tmp;
+	struct resx resx;
+
+	/*
+	 * Assume the enum values are ordered in reverse order of
+	 * capability (from most to least capable). A NULL callback
+	 * value indicates the ultimate fallback (not implemented).
+	 */
+	for (tmp = map->idreg_field_deps; tmp->match; tmp++)
+		if (tmp->match(kvm))
+			break;
+
+	resx.res0 = field_prep(map->bits, ~(tmp->bits));
+	resx.res1 = field_prep(map->bits, tmp->bits);
+
+	return resx;
+}
+
 static bool idreg_apply_deps(struct kvm *kvm, const struct reg_feat_map_desc *r)
 {
 	struct resx resx = {};
@@ -1463,8 +1498,15 @@ static bool idreg_apply_deps(struct kvm *kvm, const struct reg_feat_map_desc *r)
 
 	for (int i = 0; i < r->bit_feat_map_sz; i++) {
 		if ((r->bit_feat_map[i].flags & CALL_FUNC) &&
-		    !r->bit_feat_map[i].match(kvm))
+		    !r->bit_feat_map[i].match(kvm)) {
 			resx.res0 |= reg_feat_map_bits(&r->bit_feat_map[i]);
+		} else if (r->bit_feat_map[i].flags & IDREG_FIELDS) {
+			struct resx tmp;
+
+			tmp = compute_idreg_field_deps(kvm, &r->bit_feat_map[i]);
+			resx.res0 |= tmp.res0;
+			resx.res1 |= tmp.res1;
+		}
 	}
 
 	val = kvm->arch.id_regs[r->idreg_idx];
