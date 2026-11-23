@@ -541,8 +541,9 @@ req_retry_pinned:
 		// The device may report more than the buffers we posted
 		req->rc.size = umin(req->rc.size, in_hdr_len + inlen);
 
-		// RERROR needs reply (== error string) in static data
-		if (unlikely(req->rc.sdata[4] == P9_RERROR))
+		// RERROR/RLERROR needs reply (== error string) in static data
+		if (unlikely(req->rc.sdata[4] == P9_RERROR ||
+			     req->rc.sdata[4] == P9_RLERROR))
 			handle_rerror(req, in_hdr_len, offs, in_pages);
 	}
 
