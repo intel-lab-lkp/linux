@@ -1144,8 +1144,12 @@ static void e1000_print_hw_hang(struct work_struct *work)
 		return;
 	}
 
-	/* Real hang detected */
-	netif_stop_queue(netdev);
+	/* Real hang detected. The hang is reported every two seconds, but
+	 * stop the queue only once: stopping it again would also restart
+	 * the Tx timeout, so dev_watchdog() would never reset the adapter.
+	 */
+	if (!netif_queue_stopped(netdev))
+		netif_stop_queue(netdev);
 
 	e1e_rphy(hw, MII_BMSR, &phy_status);
 	e1e_rphy(hw, MII_STAT1000, &phy_1000t_status);
