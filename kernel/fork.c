@@ -2574,6 +2574,7 @@ __latent_entropy struct task_struct *copy_process(
 			task_join_group_stop(p);
 			list_add_tail_rcu(&p->thread_node,
 					  &p->signal->thread_head);
+			sched_cgroup_fork_sync(p, args);
 		}
 		attach_pid(p, PIDTYPE_PID);
 		nr_threads++;

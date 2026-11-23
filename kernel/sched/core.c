@@ -4975,6 +4975,35 @@ int sched_cgroup_fork(struct task_struct *p, struct kernel_clone_args *kargs)
 	return scx_fork(p, kargs);
 }
 
+#ifdef CONFIG_SCHED_AUTOGROUP
+/*
+ * sched_cgroup_fork() pinned @p to the autogroup that signal->autogroup
+ * pointed at back then, without ->siglock.  A concurrent
+ * autogroup_move_group() that ran before @p became visible in thread_head
+ * could not see it in for_each_thread() and destroyed that autogroup,
+ * leaving @p->sched_task_group dangling.
+ *
+ * Now that @p is visible, such a move_group() either already ran (and
+ * missed @p) or is serialized behind the ->siglock its sweep needs.  In the
+ * former case @p is still tied to the destroyed task_group and must be
+ * re-synced.  @p->sched_task_group is only compared here, never
+ * dereferenced: it may already be freed.
+ */
+void sched_cgroup_fork_sync(struct task_struct *p,
+			    struct kernel_clone_args *kargs)
+{
+	struct task_group *tg = p->sched_task_group;
+
+	/* Only the autogroup path can leave @p on a destroyed task_group. */
+	if (kargs->cset->subsys[cpu_cgrp_id] != &root_task_group.css)
+		return;
+	if (tg == &root_task_group || tg == p->signal->autogroup->tg)
+		return;
+
+	sched_move_task(p, true);
+}
+#endif /* CONFIG_SCHED_AUTOGROUP */
+
 void sched_cancel_fork(struct task_struct *p)
 {
 	scx_cancel_fork(p);
