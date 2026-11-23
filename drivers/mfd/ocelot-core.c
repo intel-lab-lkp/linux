@@ -28,9 +28,9 @@
 
 #include "ocelot.h"
 
-#define REG_GCB_SOFT_RST		0x0008
+#define VSC7512_GCB_SOFT_RST		0x0008
 
-#define BIT_SOFT_CHIP_RST		BIT(0)
+#define VSC7512_SOFT_CHIP_RST		BIT(0)
 
 #define VSC7512_MIIM0_RES_START		0x7107009c
 #define VSC7512_MIIM1_RES_START		0x710700c0
@@ -84,11 +84,23 @@
 #define VSC7512_GCB_RST_SLEEP_US	100
 #define VSC7512_GCB_RST_TIMEOUT_US	100000
 
+struct ocelot_soft_rst {
+	unsigned int reg;
+	u32 mask;
+};
+
+static const struct ocelot_soft_rst ocelot_soft_rst[] = {
+	[OCELOT_CHIP_VSC7512] = {
+		.reg = VSC7512_GCB_SOFT_RST,
+		.mask = VSC7512_SOFT_CHIP_RST,
+	},
+};
+
 static int ocelot_gcb_chip_rst_status(struct ocelot_ddata *ddata)
 {
 	int val, err;
 
-	err = regmap_read(ddata->gcb_regmap, REG_GCB_SOFT_RST, &val);
+	err = regmap_read(ddata->gcb_regmap, ocelot_soft_rst[ddata->chip].reg, &val);
 	if (err)
 		return err;
 
@@ -98,7 +110,10 @@ static int ocelot_gcb_chip_rst_status(struct ocelot_ddata *ddata)
 int ocelot_chip_reset(struct device *dev)
 {
 	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
+	const struct ocelot_soft_rst *rst;
 	int ret, val;
+
+	rst = &ocelot_soft_rst[ddata->chip];
 
 	/*
 	 * Reset the entire chip here to put it into a completely known state.
@@ -106,7 +121,7 @@ int ocelot_chip_reset(struct device *dev)
 	 * self-clears, so one write is all that is needed and wait for it to
 	 * clear.
 	 */
-	ret = regmap_write(ddata->gcb_regmap, REG_GCB_SOFT_RST, BIT_SOFT_CHIP_RST);
+	ret = regmap_write(ddata->gcb_regmap, rst->reg, rst->mask);
 	if (ret)
 		return ret;
 
@@ -197,6 +212,18 @@ static const struct mfd_cell vsc7512_devs[] = {
 	},
 };
 
+struct ocelot_cells {
+	const struct mfd_cell *cells;
+	unsigned int num_cells;
+};
+
+static const struct ocelot_cells ocelot_cells[] = {
+	[OCELOT_CHIP_VSC7512] = {
+		.cells = vsc7512_devs,
+		.num_cells = ARRAY_SIZE(vsc7512_devs),
+	},
+};
+
 static void ocelot_core_try_add_regmap(struct device *dev,
 				       const struct resource *res)
 {
@@ -217,14 +244,17 @@ static void ocelot_core_try_add_regmaps(struct device *dev,
 
 int ocelot_core_init(struct device *dev)
 {
-	int i, ndevs;
+	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
+	const struct ocelot_cells *c;
+	int i;
 
-	ndevs = ARRAY_SIZE(vsc7512_devs);
+	c = &ocelot_cells[ddata->chip];
 
-	for (i = 0; i < ndevs; i++)
-		ocelot_core_try_add_regmaps(dev, &vsc7512_devs[i]);
+	for (i = 0; i < c->num_cells; i++)
+		ocelot_core_try_add_regmaps(dev, &c->cells[i]);
 
-	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, vsc7512_devs, ndevs, NULL, 0, NULL);
+	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, c->cells, c->num_cells,
+				    NULL, 0, NULL);
 }
 EXPORT_SYMBOL_NS(ocelot_core_init, "MFD_OCELOT");
 
