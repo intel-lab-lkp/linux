@@ -204,7 +204,8 @@ static ssize_t bq32k_sysfs_show_tricklecharge_bypass(struct device *dev,
 					       struct device_attribute *attr,
 					       char *buf)
 {
-	int reg, error;
+	u8 reg;
+	int error;
 
 	error = bq32k_read(dev, &reg, BQ32K_CFG2, 1);
 	if (error)
@@ -217,7 +218,8 @@ static ssize_t bq32k_sysfs_store_tricklecharge_bypass(struct device *dev,
 						struct device_attribute *attr,
 						const char *buf, size_t count)
 {
-	int reg, enable, error;
+	int enable, error;
+	u8 reg;
 
 	if (kstrtoint(buf, 0, &enable))
 		return -EINVAL;
