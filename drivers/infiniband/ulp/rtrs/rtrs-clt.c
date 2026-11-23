@@ -39,6 +39,13 @@
 MODULE_DESCRIPTION("RDMA Transport Client");
 MODULE_LICENSE("GPL");
 
+static int mpath_policy = MP_POLICY_MIN_INFLIGHT;
+module_param_named(mpath_policy, mpath_policy, int, 0644);
+MODULE_PARM_DESC(mpath_policy,
+		 "Default multipath policy for new sessions (default: "
+		 __stringify(MP_POLICY_MIN_INFLIGHT)
+		 " (min-inflight), 0: round-robin, 1: min-inflight, 2: min-latency)");
+
 static const struct rtrs_rdma_dev_pd_ops dev_pd_ops;
 static struct rtrs_rdma_dev_pd dev_pd = {
 	.ops = &dev_pd_ops
@@ -2758,7 +2765,7 @@ static struct rtrs_clt_sess *alloc_clt(const char *sessname, size_t paths_num,
 	clt->max_reconnect_attempts = max_reconnect_attempts;
 	clt->priv = priv;
 	clt->link_ev = link_ev;
-	clt->mp_policy = MP_POLICY_MIN_INFLIGHT;
+	clt->mp_policy = mpath_policy;
 	strscpy(clt->sessname, sessname, sizeof(clt->sessname));
 	init_waitqueue_head(&clt->permits_wait);
 	mutex_init(&clt->paths_ev_mutex);
@@ -3220,6 +3227,10 @@ static int __init rtrs_client_init(void)
 	int ret = 0;
 
 	rtrs_rdma_dev_pd_init(0, &dev_pd);
+
+	/* Validate and clamp mpath_policy to valid range */
+	mpath_policy = clamp(mpath_policy, MP_POLICY_RR, MP_POLICY_MIN_LATENCY);
+
 	ret = class_register(&rtrs_clt_dev_class);
 	if (ret) {
 		pr_err("Failed to create rtrs-client dev class\n");
