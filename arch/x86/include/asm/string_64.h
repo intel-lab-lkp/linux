@@ -55,7 +55,7 @@ static inline void *memset32(uint32_t *s, uint32_t v, size_t n)
 }
 
 #define __HAVE_ARCH_MEMSET64
-static inline void *memset64(uint64_t *s, uint64_t v, size_t n)
+static __always_inline void *memset64(uint64_t *s, uint64_t v, size_t n)
 {
 	const auto s0 = s;
 	asm volatile (
