@@ -1740,7 +1740,8 @@ static int rtw89_board_elm_seek(const struct firmware *board_elm,
 	ofst = le32_to_cpu(ent->ofst);
 	size = le32_to_cpu(ent->size);
 
-	if (unlikely(board_elm->size < ofst + size))
+	if (unlikely(ofst > board_elm->size ||
+		     size > board_elm->size - ofst))
 		return -EFAULT;
 
 	memset(pseudo_fw, 0, sizeof(*pseudo_fw));
