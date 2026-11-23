@@ -32,7 +32,8 @@ enum ocelot_chip {
  *			reset default of the chip around a chip reset.
  * @dummy_buf:		Zero-filled buffer of at least spi_padding_bytes size.
  *			The dummy bytes that will be sent out between the
- *			address and data of a SPI read operation.
+ *			address and data of a SPI read operation. Not
+ *			allocated when reads are done in a single transfer.
  */
 struct ocelot_ddata {
 	enum ocelot_chip chip;
