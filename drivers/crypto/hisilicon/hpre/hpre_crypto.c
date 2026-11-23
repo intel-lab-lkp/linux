@@ -4,6 +4,7 @@
 #include <crypto/dh.h>
 #include <crypto/ecc_curve.h>
 #include <crypto/ecdh.h>
+#include <crypto/internal/ecc.h>
 #include <crypto/rng.h>
 #include <crypto/internal/akcipher.h>
 #include <crypto/internal/kpp.h>
@@ -471,6 +472,69 @@ static int hpre_send(struct hpre_ctx *ctx, struct hpre_sqe *msg)
 	return ret;
 }
 
+/* Returns true iff 2 <= y <= p - 2, given big-endian buffers of key_sz bytes. */
+static bool hpre_dh_pubkey_in_range(const u8 *y, const u8 *p_minus_1,
+				    unsigned int key_sz)
+{
+	bool is_zero_or_one = true;
+	unsigned int i;
+
+	for (i = 0; i < key_sz - 1; i++) {
+		if (y[i]) {
+			is_zero_or_one = false;
+			break;
+		}
+	}
+
+	if (is_zero_or_one && y[key_sz - 1] <= 1)
+		return false;
+
+	return memcmp(y, p_minus_1, key_sz) < 0;
+}
+
+static int hpre_dh_peer_pubkey_valid(struct hpre_ctx *ctx,
+				     struct scatterlist *src,
+				     unsigned int src_len, gfp_t gfp)
+{
+	unsigned int key_sz = ctx->key_sz;
+	u8 *p_minus_1, *y;
+	size_t copied;
+	int i, ret = 0;
+
+	if (!src_len || src_len > key_sz)
+		return -EINVAL;
+
+	y = kzalloc(key_sz, gfp);
+	if (!y)
+		return -ENOMEM;
+
+	copied = sg_copy_to_buffer(src, sg_nents_for_len(src, src_len),
+				   y + (key_sz - src_len), src_len);
+	if (copied != src_len) {
+		ret = -EINVAL;
+		goto free_y;
+	}
+
+	p_minus_1 = kmemdup(ctx->dh.xa_p + key_sz, key_sz, gfp);
+	if (!p_minus_1) {
+		ret = -ENOMEM;
+		goto free_y;
+	}
+
+	for (i = key_sz - 1; i >= 0; i--) {
+		if (p_minus_1[i]-- != 0)
+			break;
+	}
+
+	if (!hpre_dh_pubkey_in_range(y, p_minus_1, key_sz))
+		ret = -EINVAL;
+
+	kfree(p_minus_1);
+free_y:
+	kfree(y);
+	return ret;
+}
+
 static int hpre_dh_compute_value(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -485,6 +549,15 @@ static int hpre_dh_compute_value(struct kpp_request *req)
 		return ret;
 
 	if (req->src) {
+		gfp_t gfp = hpre_req->flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
+			    GFP_KERNEL : GFP_ATOMIC;
+
+		ret = hpre_dh_peer_pubkey_valid(ctx, req->src, req->src_len, gfp);
+		if (unlikely(ret)) {
+			dev_err(ctx->dev, "invalid peer public key, ret = %d!\n", ret);
+			return ret;
+		}
+
 		ret = hpre_hw_data_init(hpre_req, req->src, req->src_len, 1, 1);
 		if (unlikely(ret))
 			goto clear_all;
@@ -1526,6 +1599,54 @@ static int hpre_ecdh_dst_data_init(struct hpre_asym_request *hpre_req,
 	return 0;
 }
 
+static int hpre_ecdh_peer_pubkey_valid(struct hpre_ctx *ctx,
+				       struct scatterlist *src,
+				       unsigned int src_len)
+{
+	const struct ecc_curve *curve = ecc_get_curve(ctx->curve_id);
+	unsigned int nbytes = ctx->key_sz;
+	unsigned int half = src_len >> 1;
+	u8 coord_buf[2 * ECC_MAX_BYTES] = { };
+	struct ecc_point *pk;
+	size_t copied;
+	int ret;
+
+	if (!curve)
+		return -EINVAL;
+
+	/*
+	 * Src_data is gx and gy concatenated, each zero-padded up to
+	 * nbytes, matching the convention hpre_ecdh_src_data_init() uses
+	 * for the hardware submission path.
+	 */
+	if (!half || half > nbytes || 2 * nbytes > sizeof(coord_buf))
+		return -EINVAL;
+
+	copied = sg_pcopy_to_buffer(src, sg_nents_for_len(src, src_len),
+				    coord_buf + (nbytes - half), half, 0);
+	if (copied != half)
+		return -EINVAL;
+
+	copied = sg_pcopy_to_buffer(src, sg_nents_for_len(src, src_len),
+				    coord_buf + nbytes + (nbytes - half),
+				    half, half);
+	if (copied != half)
+		return -EINVAL;
+
+	pk = ecc_alloc_point(curve->g.ndigits);
+	if (!pk)
+		return -ENOMEM;
+
+	ecc_swap_digits(coord_buf, pk->x, curve->g.ndigits);
+	ecc_swap_digits(coord_buf + nbytes, pk->y, curve->g.ndigits);
+
+	ret = ecc_is_pubkey_valid_partial(curve, pk);
+
+	ecc_free_point(pk);
+
+	return ret;
+}
+
 static int hpre_ecdh_compute_value(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -1543,6 +1664,12 @@ static int hpre_ecdh_compute_value(struct kpp_request *req)
 	}
 
 	if (req->src) {
+		ret = hpre_ecdh_peer_pubkey_valid(ctx, req->src, req->src_len);
+		if (unlikely(ret)) {
+			dev_err(dev, "invalid peer public key, ret = %d!\n", ret);
+			return ret;
+		}
+
 		ret = hpre_ecdh_src_data_init(hpre_req, req->src, req->src_len);
 		if (unlikely(ret)) {
 			dev_err(dev, "failed to init src data, ret = %d!\n", ret);
