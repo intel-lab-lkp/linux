@@ -313,10 +313,11 @@ static int atlantis_clk_pll_enable(struct clk_hw *hw)
 			   PLL_CFG_EN_BIT, PLL_CFG_EN_BIT);
 
 	/* Step 3: Wait for PLL lock */
-	ret = regmap_read_poll_timeout(pll->common.regmap,
-				       pll->config.reg_offset, val,
-				       val & PLL_CFG_LOCK_BIT,
-				       PLL_BYPASS_WAIT_US, PLL_LOCK_TIMEOUT_US);
+	ret = regmap_read_poll_timeout_atomic(pll->common.regmap,
+					      pll->config.reg_offset, val,
+					      val & PLL_CFG_LOCK_BIT,
+					      PLL_BYPASS_WAIT_US,
+					      PLL_LOCK_TIMEOUT_US);
 	if (ret) {
 		pr_err("PLL failed to lock within timeout\n");
 		return ret;
