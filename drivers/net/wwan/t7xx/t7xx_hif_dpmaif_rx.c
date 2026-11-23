@@ -282,7 +282,7 @@ static int t7xx_frag_bat_cur_bid_check(struct dpmaif_rx_queue *rxq,
 	if (cur_bid >= DPMAIF_FRG_COUNT)
 		return -EINVAL;
 
-	bat_page = bat_frag->bat_skb + cur_bid;
+	bat_page = (struct dpmaif_bat_page *)bat_frag->bat_skb + cur_bid;
 	if (!bat_page->page)
 		return -EINVAL;
 
@@ -392,17 +392,15 @@ int t7xx_dpmaif_rx_frag_alloc(struct dpmaif_ctrl *dpmaif_ctrl, struct dpmaif_bat
 
 static int t7xx_dpmaif_set_frag_to_skb(const struct dpmaif_rx_queue *rxq,
 				       const struct dpmaif_pit *pkt_info,
-				       struct sk_buff *skb)
+				       unsigned int cur_bid, struct sk_buff *skb)
 {
-	unsigned long long data_bus_addr, data_base_addr;
+	unsigned long long data_bus_addr, data_base_addr, dma_offset;
 	struct skb_shared_info *shinfo = skb_shinfo(skb);
 	struct device *dev = rxq->dpmaif_ctrl->dev;
 	struct dpmaif_bat_page *page_info;
-	unsigned int data_len;
-	int data_offset;
+	unsigned int data_len, data_offset;
 
-	page_info = rxq->bat_frag->bat_skb;
-	page_info += t7xx_normal_pit_bid(pkt_info);
+	page_info = (struct dpmaif_bat_page *)rxq->bat_frag->bat_skb + cur_bid;
 
 	if (!page_info->page)
 		return -EINVAL;
@@ -410,14 +408,26 @@ static int t7xx_dpmaif_set_frag_to_skb(const struct dpmaif_rx_queue *rxq,
 	if (shinfo->nr_frags >= MAX_SKB_FRAGS)
 		return -EINVAL;
 
-	dma_unmap_page(dev, page_info->data_bus_addr, page_info->data_len, DMA_FROM_DEVICE);
-
 	data_bus_addr = le32_to_cpu(pkt_info->pd.data_addr_h);
 	data_bus_addr = (data_bus_addr << 32) + le32_to_cpu(pkt_info->pd.data_addr_l);
 	data_base_addr = page_info->data_bus_addr;
-	data_offset = data_bus_addr - data_base_addr;
-	data_offset += page_info->offset;
 	data_len = FIELD_GET(PD_PIT_DATA_LEN, le32_to_cpu(pkt_info->header));
+
+	if (data_bus_addr < data_base_addr) {
+		dev_err_ratelimited(dev, "Invalid PIT frag data address\n");
+		return -EINVAL;
+	}
+
+	dma_offset = data_bus_addr - data_base_addr;
+	if (dma_offset > page_info->data_len ||
+	    data_len > page_info->data_len - dma_offset) {
+		dev_err_ratelimited(dev, "Invalid PIT frag data offset or length\n");
+		return -EINVAL;
+	}
+
+	dma_unmap_page(dev, page_info->data_bus_addr, page_info->data_len, DMA_FROM_DEVICE);
+
+	data_offset = page_info->offset + dma_offset;
 	skb_add_rx_frag(skb, shinfo->nr_frags, page_info->page,
 			data_offset, data_len, page_info->data_len);
 
@@ -438,22 +448,44 @@ static int t7xx_dpmaif_get_frag(struct dpmaif_rx_queue *rxq,
 	if (ret < 0)
 		return ret;
 
-	ret = t7xx_dpmaif_set_frag_to_skb(rxq, pkt_info, skb_info->cur_skb);
+	ret = t7xx_dpmaif_set_frag_to_skb(rxq, pkt_info, cur_bid, skb_info->cur_skb);
+	/* Mark the entry consumed on failure too, so release can reuse it. */
+	t7xx_dpmaif_set_bat_mask(rxq->bat_frag, cur_bid);
 	if (ret < 0) {
-		dev_err(rxq->dpmaif_ctrl->dev, "Failed to set frag data to skb: %d\n", ret);
+		dev_err_ratelimited(rxq->dpmaif_ctrl->dev,
+				    "Failed to set frag data to skb: %d\n", ret);
 		return ret;
 	}
 
-	t7xx_dpmaif_set_bat_mask(rxq->bat_frag, cur_bid);
 	return 0;
+}
+
+/* Consume a fragment PIT belonging to a packet that is already dropped. */
+static int t7xx_dpmaif_drop_frag(struct dpmaif_rx_queue *rxq,
+				 const struct dpmaif_pit *pkt_info)
+{
+	unsigned int cur_bid = t7xx_normal_pit_bid(pkt_info);
+
+	if (t7xx_frag_bat_cur_bid_check(rxq, cur_bid))
+		return -EINVAL;
+
+	/*
+	 * The page is still mapped and owned by the BAT entry; marking it
+	 * consumed lets release advance and the allocator reuse the page.
+	 */
+	t7xx_dpmaif_set_bat_mask(rxq->bat_frag, cur_bid);
+	return -EINVAL;
 }
 
 static int t7xx_bat_cur_bid_check(struct dpmaif_rx_queue *rxq, const unsigned int cur_bid)
 {
-	struct dpmaif_bat_skb *bat_skb = rxq->bat_req->bat_skb;
+	struct dpmaif_bat_skb *bat_skb;
 
-	bat_skb += cur_bid;
-	if (cur_bid >= DPMAIF_BAT_COUNT || !bat_skb->skb)
+	if (cur_bid >= DPMAIF_BAT_COUNT)
+		return -EINVAL;
+
+	bat_skb = (struct dpmaif_bat_skb *)rxq->bat_req->bat_skb + cur_bid;
+	if (!bat_skb->skb)
 		return -EINVAL;
 
 	return 0;
@@ -627,38 +659,50 @@ static void t7xx_dpmaif_parse_msg_pit(const struct dpmaif_rx_queue *rxq,
 
 static int t7xx_dpmaif_set_data_to_skb(const struct dpmaif_rx_queue *rxq,
 				       const struct dpmaif_pit *pkt_info,
+				       unsigned int cur_bid,
 				       struct dpmaif_cur_rx_skb_info *skb_info)
 {
-	unsigned long long data_bus_addr, data_base_addr;
+	unsigned long long data_bus_addr, data_base_addr, data_offset;
 	struct device *dev = rxq->dpmaif_ctrl->dev;
 	struct dpmaif_bat_skb *bat_skb;
-	unsigned int data_len;
+	unsigned int data_len, tailroom, max_len;
 	struct sk_buff *skb;
-	int data_offset;
 
-	bat_skb = rxq->bat_req->bat_skb;
-	bat_skb += t7xx_normal_pit_bid(pkt_info);
+	bat_skb = (struct dpmaif_bat_skb *)rxq->bat_req->bat_skb + cur_bid;
 	dma_unmap_single(dev, bat_skb->data_bus_addr, bat_skb->data_len, DMA_FROM_DEVICE);
 
 	data_bus_addr = le32_to_cpu(pkt_info->pd.data_addr_h);
 	data_bus_addr = (data_bus_addr << 32) + le32_to_cpu(pkt_info->pd.data_addr_l);
 	data_base_addr = bat_skb->data_bus_addr;
-	data_offset = data_bus_addr - data_base_addr;
 	data_len = FIELD_GET(PD_PIT_DATA_LEN, le32_to_cpu(pkt_info->header));
 	skb = bat_skb->skb;
 	skb->len = 0;
 	skb_reset_tail_pointer(skb);
-	skb_reserve(skb, data_offset);
 
-	if (skb->tail + data_len > skb->end) {
-		dev_err(dev, "No buffer space available\n");
-		return -ENOBUFS;
+	if (data_bus_addr < data_base_addr) {
+		dev_err_ratelimited(dev, "Invalid PIT data address\n");
+		goto err_drop;
 	}
 
+	data_offset = data_bus_addr - data_base_addr;
+	tailroom = skb_tailroom(skb);
+	max_len = min(tailroom, bat_skb->data_len);
+	if (data_offset > max_len || data_len > max_len - data_offset) {
+		dev_err_ratelimited(dev, "Invalid PIT data offset or length\n");
+		goto err_drop;
+	}
+
+	skb_reserve(skb, (int)data_offset);
 	skb_put(skb, data_len);
 	skb_info->cur_skb = skb;
 	bat_skb->skb = NULL;
 	return 0;
+
+err_drop:
+	dev_kfree_skb_any(skb);
+	bat_skb->skb = NULL;
+	t7xx_dpmaif_set_bat_mask(rxq->bat_req, cur_bid);
+	return -ENOBUFS;
 }
 
 static int t7xx_dpmaif_get_rx_pkt(struct dpmaif_rx_queue *rxq,
@@ -672,9 +716,9 @@ static int t7xx_dpmaif_get_rx_pkt(struct dpmaif_rx_queue *rxq,
 	if (ret < 0)
 		return ret;
 
-	ret = t7xx_dpmaif_set_data_to_skb(rxq, pkt_info, skb_info);
+	ret = t7xx_dpmaif_set_data_to_skb(rxq, pkt_info, cur_bid, skb_info);
 	if (ret < 0) {
-		dev_err(rxq->dpmaif_ctrl->dev, "RX set data to skb failed: %d\n", ret);
+		dev_err_ratelimited(rxq->dpmaif_ctrl->dev, "RX set data to skb failed: %d\n", ret);
 		return ret;
 	}
 
@@ -726,7 +770,7 @@ static int t7xx_dpmaif_rx_start(struct dpmaif_rx_queue *rxq, const unsigned int 
 	unsigned int cur_pit, pit_len, rx_cnt, recv_skb_cnt = 0;
 	struct device *dev = rxq->dpmaif_ctrl->dev;
 	struct dpmaif_cur_rx_skb_info *skb_info;
-	int ret = 0;
+	int ret = 0, pkt_ret;
 
 	pit_len = rxq->pit_size_cnt;
 	skb_info = &rxq->rx_data_info;
@@ -756,13 +800,13 @@ static int t7xx_dpmaif_rx_start(struct dpmaif_rx_queue *rxq, const unsigned int 
 		} else { /* DES_PT_PD */
 			val = FIELD_GET(PD_PIT_BUFFER_TYPE, le32_to_cpu(pkt_info->header));
 			if (val != PKT_BUF_FRAG)
-				ret = t7xx_dpmaif_get_rx_pkt(rxq, pkt_info, skb_info);
-			else if (!skb_info->cur_skb)
-				ret = -EINVAL;
+				pkt_ret = t7xx_dpmaif_get_rx_pkt(rxq, pkt_info, skb_info);
+			else if (skb_info->err_payload || !skb_info->cur_skb)
+				pkt_ret = t7xx_dpmaif_drop_frag(rxq, pkt_info);
 			else
-				ret = t7xx_dpmaif_get_frag(rxq, pkt_info, skb_info);
+				pkt_ret = t7xx_dpmaif_get_frag(rxq, pkt_info, skb_info);
 
-			if (ret < 0) {
+			if (pkt_ret < 0) {
 				skb_info->err_payload = 1;
 				dev_err_ratelimited(dev, "RXQ%u error payload\n", rxq->index);
 			}
