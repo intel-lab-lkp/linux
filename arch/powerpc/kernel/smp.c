@@ -1106,6 +1106,11 @@ const struct cpumask *arch_llc_mask(int cpu)
 
 static int __init set_llc_override(char *str)
 {
+	if (is_shared_processor()) {
+		pr_warn("llc_override is not supported on Shared Processor LPARs\n");
+		return 1;
+	}
+
 	if (!strcasecmp(str, "mc") && has_coregroup_support())
 		llc_override = LLC_OVERRIDE_MC;
 	else if (!strcasecmp(str, "pkg"))
