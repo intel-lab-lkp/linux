@@ -327,6 +327,46 @@ static inline int insn_offset_immediate(struct insn *insn)
 #define MOV_SREG_OPCODE 0x8e
 
 /*
+ * Return the logical opcode map number for @insn:
+ *  0: 1-byte opcode map (legacy / REX / REX2 M0=0)
+ *  1: 2-byte opcode map (0x0f / REX2 M0=1 / VEX m=1 / EVEX m=1)
+ *  2: 3-byte opcode map (0x0f 0x38 / VEX m=2 / EVEX m=2)
+ *  3: 3-byte opcode map (0x0f 0x3a / VEX m=3 / EVEX m=3)
+ *  4..7: EVEX/VEX maps 4..7
+ *  8..31: XOP maps
+ */
+static inline int insn_opcode_map(struct insn *insn)
+{
+	if (insn_is_avx_or_xop(insn)) {
+		if (avx_insn_is_xop(insn))
+			return insn_xop_map_bits(insn);
+		return insn_vex_m_bits(insn);
+	}
+
+	if (insn_is_rex2(insn))
+		return insn_rex2_m_bit(insn) ? 1 : 0;
+
+	if (insn->opcode.nbytes == 1)
+		return 0;
+	if (insn->opcode.nbytes == 2)
+		return 1;
+	if (insn->opcode.nbytes == 3) {
+		if (insn->opcode.bytes[1] == 0x38)
+			return 2;
+		if (insn->opcode.bytes[1] == 0x3a)
+			return 3;
+	}
+	return -1;
+}
+
+static inline insn_byte_t insn_last_opcode(struct insn *insn)
+{
+	if (!insn->opcode.nbytes)
+		return 0;
+	return insn->opcode.bytes[insn->opcode.nbytes - 1];
+}
+
+/*
  * Intel SDM Vol.3A 6.8.3 states;
  * "Any single-step trap that would be delivered following the MOV to SS
  * instruction or POP to SS instruction (because EFLAGS.TF is 1) is
@@ -336,6 +376,9 @@ static inline int insn_offset_immediate(struct insn *insn)
  */
 static inline int insn_masking_exception(struct insn *insn)
 {
+	if (insn_opcode_map(insn) != 0)
+		return 0;
+
 	return insn->opcode.bytes[0] == POP_SS_OPCODE ||
 		(insn->opcode.bytes[0] == MOV_SREG_OPCODE &&
 		 X86_MODRM_REG(insn->modrm.bytes[0]) == 2);
