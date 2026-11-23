@@ -52,7 +52,8 @@ enum {
 	IP_VS_FTP_EPSV,
 };
 
-static bool exiting_module;
+static bool defer_unreg; /* Defer unreg on cleanup_net */
+
 /*
  * List of ports (up to IP_VS_APP_MAX_PORTS) to be handled by helper
  * First port is set to the default port.
@@ -611,10 +612,12 @@ static void __ip_vs_ftp_exit(struct net *net)
 {
 	struct netns_ipvs *ipvs = net_ipvs(net);
 
-	if (!ipvs || !exiting_module)
-		return;
-
-	unregister_ip_vs_app(ipvs, &ip_vs_ftp);
+	/* Unregister app only on module init/exit, on netns cleanup
+	 * it is done later in ip_vs_app_net_cleanup().
+	 * It is equally correct to check for !net->is_dying.
+	 */
+	if (ipvs && !defer_unreg)
+		unregister_ip_vs_app(ipvs, &ip_vs_ftp);
 }
 
 static struct pernet_operations ip_vs_ftp_ops = {
@@ -625,7 +628,14 @@ static struct pernet_operations ip_vs_ftp_ops = {
 static int __init ip_vs_ftp_init(void)
 {
 	/* rcu_barrier() is called by netns on error */
-	return register_pernet_subsys(&ip_vs_ftp_ops);
+	int ret = register_pernet_subsys(&ip_vs_ftp_ops);
+
+	if (ret >= 0) {
+		defer_unreg = true;
+		/* commit before switching to MODULE_STATE_LIVE */
+		smp_wmb();
+	}
+	return ret;
 }
 
 /*
@@ -633,7 +643,7 @@ static int __init ip_vs_ftp_init(void)
  */
 static void __exit ip_vs_ftp_exit(void)
 {
-	exiting_module = true;
+	defer_unreg = false;
 	unregister_pernet_subsys(&ip_vs_ftp_ops);
 	/* rcu_barrier() is called by netns */
 }

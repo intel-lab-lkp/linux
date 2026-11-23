@@ -43,7 +43,14 @@ static DEFINE_MUTEX(__ip_vs_app_mutex);
  */
 static inline int ip_vs_app_get(struct ip_vs_app *app)
 {
-	return try_module_get(app->module);
+	struct module *mod = app->module;
+
+	/* Failed module init should return without any module references,
+	 * so allow access to the module only after the init phase.
+	 */
+	if (mod && module_is_coming(mod))
+		return false;
+	return try_module_get(mod);
 }
 
 
