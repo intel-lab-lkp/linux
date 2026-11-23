@@ -436,6 +436,19 @@ static void complete_rdma_req(struct rtrs_clt_io_req *req, int errno,
 			if (err) {
 				rtrs_err_rl(con->c.path, "Send INV WR key=%#x: %pe\n",
 					    req->mr->rkey, ERR_PTR(err));
+				/*
+				 * No LOCAL_INV completion will fire, so the
+				 * rkey is still live on the HCA but we cannot
+				 * invalidate it from this context.  Clear
+				 * need_inval so subsequent reapers don't
+				 * wait on an invalidate that will never
+				 * happen, and kick off error recovery so the
+				 * QP (and MR) is torn down cleanly via
+				 * fail_all_outstanding_reqs() ->
+				 * complete_rdma_req(can_wait=true).
+				 */
+				req->mr->need_inval = false;
+				rtrs_rdma_error_recovery(con);
 			} else if (can_wait) {
 				wait_for_completion(&req->inv_comp);
 			}
