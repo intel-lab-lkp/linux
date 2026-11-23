@@ -360,8 +360,9 @@ static inline int twl6030_gpadc_read(u8 reg, u8 *val)
 	return twl_i2c_read(TWL6030_MODULE_GPADC, val, reg, 2);
 }
 
-static int twl6030_gpadc_enable_irq(u8 mask)
+static int twl6030_gpadc_enable_irq(void)
 {
+	u8 mask = TWL6030_GPADC_RT_SW1_EOC_MASK;
 	int ret;
 
 	ret = twl6030_interrupt_unmask(mask, REG_INT_MSK_LINE_B);
@@ -373,8 +374,10 @@ static int twl6030_gpadc_enable_irq(u8 mask)
 	return ret;
 }
 
-static void twl6030_gpadc_disable_irq(u8 mask)
+static void twl6030_gpadc_disable_irq(void *data)
 {
+	u8 mask = TWL6030_GPADC_RT_SW1_EOC_MASK;
+
 	twl6030_interrupt_mask(mask, REG_INT_MSK_LINE_B);
 	twl6030_interrupt_mask(mask, REG_INT_MSK_STS_B);
 }
@@ -923,11 +926,15 @@ static int twl6030_gpadc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = twl6030_gpadc_enable_irq(TWL6030_GPADC_RT_SW1_EOC_MASK);
+	ret = twl6030_gpadc_enable_irq();
 	if (ret < 0) {
 		dev_err(dev, "failed to enable GPADC interrupt\n");
 		return ret;
 	}
+
+	ret = devm_add_action_or_reset(dev, twl6030_gpadc_disable_irq, NULL);
+	if (ret)
+		return ret;
 
 	ret = twl_i2c_write_u8(TWL6030_MODULE_ID1, TWL6030_GPADCS,
 					TWL6030_REG_TOGGLE1);
@@ -969,7 +976,6 @@ static void twl6030_gpadc_remove(struct platform_device *pdev)
 {
 	struct iio_dev *indio_dev = platform_get_drvdata(pdev);
 
-	twl6030_gpadc_disable_irq(TWL6030_GPADC_RT_SW1_EOC_MASK);
 	iio_device_unregister(indio_dev);
 }
 
