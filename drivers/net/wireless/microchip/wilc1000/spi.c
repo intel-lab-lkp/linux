@@ -255,7 +255,7 @@ static int wilc_bus_probe(struct spi_device *spi)
 
 	ret = wilc_load_mac_from_nv(wilc);
 	if (ret) {
-		pr_err("Can not retrieve MAC address from chip\n");
+		dev_err(&spi->dev, "Can not retrieve MAC address from chip\n");
 		goto unregister_wiphy;
 	}
 
