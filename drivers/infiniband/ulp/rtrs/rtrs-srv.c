@@ -210,8 +210,8 @@ static int rdma_write_sg(struct rtrs_srv_op *id)
 	struct ib_sge *plist;
 	struct ib_sge list;
 
-	sg_cnt = le16_to_cpu(id->rd_msg->sg_cnt);
-	need_inval = le16_to_cpu(id->rd_msg->flags) & RTRS_MSG_NEED_INVAL_F;
+	sg_cnt = id->sg_cnt;
+	need_inval = id->need_inval;
 	if (sg_cnt != 1)
 		return -EINVAL;
 
@@ -220,7 +220,7 @@ static int rdma_write_sg(struct rtrs_srv_op *id)
 	wr		= &id->tx_wr;
 	plist		= &id->tx_sg;
 	plist->addr	= dma_addr + offset;
-	plist->length	= le32_to_cpu(id->rd_msg->desc[0].len);
+	plist->length	= le32_to_cpu(id->desc.len);
 
 	/* WR will fail with length error
 	 * if this is 0
@@ -236,8 +236,8 @@ static int rdma_write_sg(struct rtrs_srv_op *id)
 
 	wr->wr.sg_list	= plist;
 	wr->wr.num_sge	= 1;
-	wr->remote_addr	= le64_to_cpu(id->rd_msg->desc[0].addr);
-	wr->rkey	= le32_to_cpu(id->rd_msg->desc[0].key);
+	wr->remote_addr	= le64_to_cpu(id->desc.addr);
+	wr->rkey	= le32_to_cpu(id->desc.key);
 
 	wr->wr.opcode = IB_WR_RDMA_WRITE;
 	wr->wr.wr_cqe   = &io_comp_cqe;
@@ -347,15 +347,10 @@ static int send_io_resp_imm(struct rtrs_srv_con *con, struct rtrs_srv_op *id,
 	int err;
 
 	if (id->dir == READ) {
-		struct rtrs_msg_rdma_read *rd_msg = id->rd_msg;
-		size_t sg_cnt;
-
-		need_inval = le16_to_cpu(rd_msg->flags) &
-				RTRS_MSG_NEED_INVAL_F;
-		sg_cnt = le16_to_cpu(rd_msg->sg_cnt);
+		need_inval = id->need_inval;
 
 		if (need_inval) {
-			if (sg_cnt) {
+			if (id->sg_cnt) {
 				inv_wr.wr_cqe   = &io_comp_cqe;
 				inv_wr.sg_list = NULL;
 				inv_wr.num_sge = 0;
@@ -363,7 +358,7 @@ static int send_io_resp_imm(struct rtrs_srv_con *con, struct rtrs_srv_op *id,
 				inv_wr.send_flags = 0;
 				/* Only one key is actually used */
 				inv_wr.ex.invalidate_rkey =
-					le32_to_cpu(rd_msg->desc[0].key);
+					le32_to_cpu(id->desc.key);
 			} else {
 				WARN_ON_ONCE(1);
 				need_inval = false;
@@ -512,7 +507,7 @@ bool rtrs_srv_resp_rdma(struct rtrs_srv_op *id, int status)
 		return false;
 	}
 
-	if (status || id->dir == WRITE || !id->rd_msg->sg_cnt)
+	if (status || id->dir == WRITE || !id->sg_cnt)
 		err = send_io_resp_imm(con, id, status);
 	else
 		err = rdma_write_sg(id);
@@ -1072,7 +1067,15 @@ static void process_read(struct rtrs_srv_con *con,
 	id->con		= con;
 	id->dir		= READ;
 	id->msg_id	= buf_id;
-	id->rd_msg	= msg;
+	/*
+	 * Take a private copy of everything we still need once the I/O
+	 * completes: by then the chunk is not guaranteed to still hold
+	 * this request's header, see struct rtrs_srv_op.
+	 */
+	id->sg_cnt	= sg_cnt;
+	id->need_inval	= le16_to_cpu(msg->flags) & RTRS_MSG_NEED_INVAL_F;
+	if (sg_cnt)
+		id->desc = msg->desc[0];
 	data_len = off - usr_len;
 	data = page_address(srv->chunks[buf_id]);
 	ret = ctx->ops.rdma_ev(srv->priv, id, data, data_len,
