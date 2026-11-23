@@ -170,6 +170,22 @@ config BLK_CGROUP_IOPRIO
 	scheduler and block devices process requests. Only some I/O schedulers
 	and some block devices support I/O priorities.
 
+config BLK_CGROUP_IOSTREAM
+	bool "Cgroup I/O controller for assigning a per-device write stream"
+	depends on BLK_CGROUP
+	help
+	Enable the io.stream interface that lets a cgroup associate a
+	block-layer write stream tag with a specific block device. Writes
+	attributed to the cgroup then carry that tag via
+	bio->bi_write_stream. This covers direct I/O issued by tasks in
+	the cgroup as well as buffered writeback owned by the cgroup
+	(which requires CONFIG_CGROUP_WRITEBACK), so devices that support
+	write streams (e.g. NVMe FDP) can group similarly-aged data into
+	the same reclaim unit, reducing write amplification and tail
+	latency for multi-tenant workloads.
+
+	If unsure, say N.
+
 config BLK_DEBUG_FS
 	bool "Block layer debugging information in debugfs"
 	default y

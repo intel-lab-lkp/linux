@@ -51,6 +51,7 @@
 #include "blk-cgroup.h"
 #include "blk-throttle.h"
 #include "blk-ioprio.h"
+#include "blk-iostream.h"
 #include "error-injection.h"
 
 struct dentry *blk_debugfs_root;
@@ -952,6 +953,7 @@ static void bio_set_ioprio(struct bio *bio)
 	if (IOPRIO_PRIO_CLASS(bio->bi_ioprio) == IOPRIO_CLASS_NONE)
 		bio->bi_ioprio = get_current_ioprio();
 	blkcg_set_ioprio(bio);
+	blkcg_set_iostream(bio);
 }
 
 /**

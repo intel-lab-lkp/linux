@@ -2020,8 +2020,9 @@ blk-throttle and apply to all devices, while weight based proportional
 distribution is provided by the iocost cost model controller
 (CONFIG_BLK_CGROUP_IOCOST) and, when the BFQ I/O scheduler is in use
 for a device, by BFQ's own cgroup support.  Latency-based protection
-(CONFIG_BLK_CGROUP_IOLATENCY) and I/O priority assignment
-(CONFIG_BLK_CGROUP_IOPRIO) are also available.
+(CONFIG_BLK_CGROUP_IOLATENCY), I/O priority assignment
+(CONFIG_BLK_CGROUP_IOPRIO), and per-device write stream placement
+(CONFIG_BLK_CGROUP_IOSTREAM) are also available.
 
 
 IO Interface Files
@@ -2442,6 +2443,59 @@ The algorithm to set the I/O priority class for a request is as follows:
   class policy into a number, then change the request I/O priority class
   into the maximum of the I/O priority class policy number and the numerical
   I/O priority class.
+
+IO Stream Placement
+~~~~~~~~~~~~~~~~~~~
+
+The stream placement cgroup policy (CONFIG_BLK_CGROUP_IOSTREAM) allows
+an operator to assign write streams on a per-device basis for write
+I/O attributed to a cgroup.  Write streams are a block-layer hint
+(bio->bi_write_stream) that devices which support write placement
+directives, such as NVMe Flexible Data Placement (FDP), translate into
+placement identifiers, so that data with similar lifetimes is grouped
+into the same reclaim unit.  Write I/O is attributed to the cgroup as
+follows: direct writes issued by tasks in the cgroup, and buffered
+writeback owned by the cgroup; the writeback case requires
+CONFIG_CGROUP_WRITEBACK.
+
+Only bios that do not already carry a stream are affected: a stream
+explicitly assigned by an application or by a file system always
+wins, and a write that expresses no stream at all is placed in the
+device-default stream.
+
+  io.stream
+	A read-write flat-keyed file which exists on non-root
+	cgroups.  Lines are keyed by $MAJ:$MIN device numbers.
+
+	Writing "MAJ:MIN <stream>" assigns the write stream to use on
+	that device.  Valid stream numbers are 0 up to the device's
+	maximum write stream count: 0 explicitly selects the
+	device-default stream, larger values select the corresponding
+	device stream.  Writing the same device twice replaces the
+	previous value.  Writing "MAJ:MIN inherit" restores the
+	default state, and a cgroup in the default state adopts the
+	effective stream of the closest ancestor with an entry for
+	that device; an explicit 0 is a real entry which stops this
+	inheritance walk.
+
+	Stream numbers above the device's maximum, and the reserved
+	value 255, are rejected with -EINVAL.  Configuring a device
+	which does not support write streams is rejected with
+	-EOPNOTSUPP.
+
+	Reading returns only the explicit entries; a cgroup in the
+	inherit state has no line for the device.  For example::
+
+	  8:16 3
+
+	To place the writes of a cgroup in stream 3 of a device
+	currently exposed as 8:16, write::
+
+	  echo "8:16 3" > io.stream
+
+On direct I/O to a raw block device, the file's write lifetime hint
+(F_SET_RW_HINT) takes precedence over the cgroup value; the cgroup
+value only applies to writes that express no stream.
 
 PID
 ---
