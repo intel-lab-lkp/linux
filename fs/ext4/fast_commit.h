@@ -110,8 +110,8 @@ enum {
  */
 struct ext4_fc_dentry_update {
 	int fcd_op;		/* Type of update create / unlink / link */
-	int fcd_parent;		/* Parent inode number */
-	int fcd_ino;		/* Inode number */
+	unsigned int fcd_parent;	/* Parent inode number */
+	unsigned int fcd_ino;		/* Inode number */
 	struct name_snapshot fcd_name;	/* Dirent name */
 	struct list_head fcd_list;
 	struct list_head fcd_dilist;
@@ -153,7 +153,7 @@ struct ext4_fc_replay_state {
 	int fc_crc;
 	struct ext4_fc_alloc_region *fc_regions;
 	int fc_regions_size, fc_regions_used, fc_regions_valid;
-	int *fc_modified_inodes;
+	unsigned int *fc_modified_inodes;
 	int fc_modified_inodes_used, fc_modified_inodes_size;
 };
 

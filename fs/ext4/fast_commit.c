@@ -1763,7 +1763,8 @@ static void ext4_fc_cleanup(journal_t *journal, int full, tid_t tid)
 
 /* Helper struct for dentry replay routines */
 struct dentry_info_args {
-	int parent_ino, dname_len, ino, inode_len;
+	unsigned int parent_ino, ino;
+	int dname_len, inode_len;
 	char *dname;
 };
 
@@ -1814,14 +1815,14 @@ static int ext4_fc_replay_unlink(struct super_block *sb,
 	inode = ext4_iget(sb, darg.ino, EXT4_IGET_NORMAL);
 
 	if (IS_ERR(inode)) {
-		ext4_debug("Inode %d not found", darg.ino);
+		ext4_debug("Inode %u not found", darg.ino);
 		return 0;
 	}
 
 	old_parent = ext4_iget(sb, darg.parent_ino,
 				EXT4_IGET_NORMAL);
 	if (IS_ERR(old_parent)) {
-		ext4_debug("Dir with inode %d not found", darg.parent_ino);
+		ext4_debug("Dir with inode %u not found", darg.parent_ino);
 		iput(inode);
 		return 0;
 	}
@@ -1845,7 +1846,7 @@ static int ext4_fc_replay_link_internal(struct super_block *sb,
 
 	dir = ext4_iget(sb, darg->parent_ino, EXT4_IGET_NORMAL);
 	if (IS_ERR(dir)) {
-		ext4_debug("Dir with inode %d not found.", darg->parent_ino);
+		ext4_debug("Dir with inode %u not found.", darg->parent_ino);
 		dir = NULL;
 		goto out;
 	}
@@ -1897,7 +1898,8 @@ static int ext4_fc_replay_link(struct super_block *sb,
  * Record all the modified inodes during replay. We use this later to setup
  * block bitmaps correctly.
  */
-static int ext4_fc_record_modified_inode(struct super_block *sb, int ino)
+static int ext4_fc_record_modified_inode(struct super_block *sb,
+					 unsigned int ino)
 {
 	struct ext4_fc_replay_state *state;
 	int i;
@@ -1907,10 +1909,11 @@ static int ext4_fc_record_modified_inode(struct super_block *sb, int ino)
 		if (state->fc_modified_inodes[i] == ino)
 			return 0;
 	if (state->fc_modified_inodes_used == state->fc_modified_inodes_size) {
-		int *fc_modified_inodes;
+		unsigned int *fc_modified_inodes;
 
 		fc_modified_inodes = krealloc(state->fc_modified_inodes,
-				sizeof(int) * (state->fc_modified_inodes_size +
+				sizeof(*fc_modified_inodes) *
+				(state->fc_modified_inodes_size +
 				EXT4_FC_REPLAY_REALLOC_INCREMENT),
 				GFP_KERNEL);
 		if (!fc_modified_inodes)
@@ -1934,7 +1937,8 @@ static int ext4_fc_replay_inode(struct super_block *sb,
 	struct ext4_inode *raw_fc_inode;
 	struct inode *inode = NULL;
 	struct ext4_iloc iloc;
-	int inode_len, ino, ret, tag = tl->fc_tag;
+	int inode_len, ret, tag = tl->fc_tag;
+	unsigned int ino;
 	struct ext4_extent_header *eh;
 	size_t off_gen = offsetof(struct ext4_inode, i_generation);
 
@@ -2058,7 +2062,7 @@ static int ext4_fc_replay_create(struct super_block *sb,
 
 	inode = ext4_iget(sb, darg.ino, EXT4_IGET_NORMAL);
 	if (IS_ERR(inode)) {
-		ext4_debug("inode %d not found.", darg.ino);
+		ext4_debug("inode %u not found.", darg.ino);
 		inode = NULL;
 		ret = -EINVAL;
 		goto out;
@@ -2071,7 +2075,7 @@ static int ext4_fc_replay_create(struct super_block *sb,
 		 */
 		dir = ext4_iget(sb, darg.parent_ino, EXT4_IGET_NORMAL);
 		if (IS_ERR(dir)) {
-			ext4_debug("Dir %d not found.", darg.ino);
+			ext4_debug("Dir %u not found.", darg.parent_ino);
 			ret = PTR_ERR(dir);
 			goto out;
 		}
@@ -2280,7 +2284,7 @@ ext4_fc_replay_del_range(struct super_block *sb, u8 *val)
 
 	inode = ext4_iget(sb, le32_to_cpu(lrange.fc_ino), EXT4_IGET_NORMAL);
 	if (IS_ERR(inode)) {
-		ext4_debug("Inode %d not found", le32_to_cpu(lrange.fc_ino));
+		ext4_debug("Inode %u not found", le32_to_cpu(lrange.fc_ino));
 		return 0;
 	}
 
@@ -2338,7 +2342,7 @@ static int ext4_fc_set_bitmaps_and_counters(struct super_block *sb)
 		inode = ext4_iget(sb, state->fc_modified_inodes[i],
 			EXT4_IGET_NORMAL);
 		if (IS_ERR(inode)) {
-			ext4_debug("Inode %d not found.",
+			ext4_debug("Inode %u not found.",
 				state->fc_modified_inodes[i]);
 			continue;
 		}
