@@ -89,7 +89,7 @@
 static volatile u32 good_insns_32[256 / 32] = {
 	/*      0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f         */
 	/*      ----------------------------------------------         */
-	W(0x00, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1) | /* 00 */
+	W(0x00, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0) | /* 00 */
 	W(0x10, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0) , /* 10 */
 	W(0x20, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1) | /* 20 */
 	W(0x30, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1) , /* 30 */
@@ -151,7 +151,7 @@ static volatile u32 good_insns_32[256 / 32] = {
 static volatile u32 good_insns_64[256 / 32] = {
 	/*      0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f         */
 	/*      ----------------------------------------------         */
-	W(0x00, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1) | /* 00 */
+	W(0x00, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0) | /* 00 */
 	W(0x10, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0) , /* 10 */
 	W(0x20, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0) | /* 20 */
 	W(0x30, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0) , /* 30 */
@@ -279,6 +279,7 @@ static bool is_prefix_bad(struct insn *insn)
 static int uprobe_init_insn(struct arch_uprobe *auprobe, struct insn *insn)
 {
 	u32 volatile *good_insns;
+	int map;
 
 	if (is_prefix_bad(insn))
 		return -ENOTSUPP;
@@ -287,17 +288,44 @@ static int uprobe_init_insn(struct arch_uprobe *auprobe, struct insn *insn)
 	if (insn_masking_exception(insn))
 		return -ENOTSUPP;
 
+	map = insn_opcode_map(insn);
+
+	if (insn_is_avx_or_xop(insn)) {
+		/*
+		 * EVEX map 4 (APX) includes control-flow and privileged
+		 * instructions (e.g. Grp5 indirect call/jmp, INVEPT/INVPCID)
+		 * that are not yet handled by uprobes.
+		 */
+		if (insn_is_evex(insn) && map == 4)
+			return -ENOTSUPP;
+		return 0;
+	}
+
 	if (insn->x86_64)
 		good_insns = good_insns_64;
 	else
 		good_insns = good_insns_32;
 
-	if (test_bit(OPCODE1(insn), (unsigned long *)good_insns))
-		return 0;
-
-	if (insn->opcode.nbytes == 2) {
-		if (test_bit(OPCODE2(insn), (unsigned long *)good_2byte_insns))
+	switch (map) {
+	case 0:
+		/* REX2 0xa1 is JMPABS, which is not yet supported by uprobes. */
+		if (insn_is_rex2(insn) && OPCODE1(insn) == 0xa1)
+			return -ENOTSUPP;
+		if (test_bit(OPCODE1(insn), (unsigned long *)good_insns))
 			return 0;
+		break;
+	case 1:
+		if (test_bit(insn_last_opcode(insn), (unsigned long *)good_2byte_insns))
+			return 0;
+		break;
+	case 2:
+	case 3:
+		/*
+		 * Preserve existing behavior for legacy three-byte opcodes
+		 * (0f 38 / 0f 3a), which have not yet been audited against
+		 * a dedicated allowlist.
+		 */
+		return 0;
 	}
 
 	return -ENOTSUPP;
@@ -470,10 +498,14 @@ static void riprel_analyze(struct arch_uprobe *auprobe, struct insn *insn)
 	 * Clear REX.b bit (extension of MODRM.rm field):
 	 * we want to encode low numbered reg, not r8+.
 	 */
-	if (insn->rex_prefix.nbytes) {
+	if (insn->rex_prefix.nbytes == 1) {
 		cursor = auprobe->insn + insn_offset_rex_prefix(insn);
 		/* REX byte has 0100wrxb layout, clearing REX.b bit */
 		*cursor &= 0xfe;
+	} else if (insn->rex_prefix.nbytes == 2) {
+		cursor = auprobe->insn + insn_offset_rex_prefix(insn) + 1;
+		/* REX2 payload has M0 R4 X4 B4 W R3 X3 B3 layout, clear B4 and B3 */
+		*cursor &= 0xee;
 	}
 	/*
 	 * Similar treatment for VEX3/EVEX prefix.
@@ -1493,6 +1525,9 @@ static int branch_setup_xol_ops(struct arch_uprobe *auprobe, struct insn *insn)
 	if (insn_is_nop(insn))
 		goto setup;
 
+	if (insn_is_avx_or_xop(insn) || insn_is_rex2(insn))
+		return -ENOSYS;
+
 	switch (opc1) {
 	case 0xeb:	/* jmp 8 */
 	case 0xe9:	/* jmp 32 */
@@ -1658,31 +1693,35 @@ int arch_uprobe_analyze_insn(struct arch_uprobe *auprobe, struct mm_struct *mm, 
 	 * Figure out which fixups default_post_xol_op() will need to perform,
 	 * and annotate defparam->fixups accordingly.
 	 */
-	switch (OPCODE1(&insn)) {
-	case 0x9d:		/* popf */
-		auprobe->defparam.fixups |= UPROBE_FIX_SETF;
-		break;
-	case 0xc3:		/* ret or lret -- ip is correct */
-	case 0xcb:
-	case 0xc2:
-	case 0xca:
-	case 0xea:		/* jmp absolute -- ip is correct */
-		fix_ip_or_call = 0;
-		break;
-	case 0x9a:		/* call absolute - Fix return addr, not ip */
-		fix_ip_or_call = UPROBE_FIX_CALL;
-		break;
-	case 0xff:
-		switch (MODRM_REG(&insn)) {
-		case 2: case 3:			/* call or lcall, indirect */
-			fix_ip_or_call = UPROBE_FIX_CALL;
+	if (insn_opcode_map(&insn) == 0) {
+		switch (OPCODE1(&insn)) {
+		case 0x9d:		/* popf */
+			auprobe->defparam.fixups |= UPROBE_FIX_SETF;
 			break;
-		case 4: case 5:			/* jmp or ljmp, indirect */
+		case 0xc3:		/* ret or lret -- ip is correct */
+		case 0xcb:
+		case 0xc2:
+		case 0xca:
+		case 0xea:		/* jmp absolute -- ip is correct */
 			fix_ip_or_call = 0;
 			break;
+		case 0x9a:		/* call absolute - Fix return addr, not ip */
+			fix_ip_or_call = UPROBE_FIX_CALL;
+			break;
+		case 0xff:
+			switch (MODRM_REG(&insn)) {
+			case 2: case 3:			/* call or lcall, indirect */
+				fix_ip_or_call = UPROBE_FIX_CALL;
+				break;
+			case 4: case 5:			/* jmp or ljmp, indirect */
+				fix_ip_or_call = 0;
+				break;
+			}
+			fallthrough;
+		default:
+			riprel_analyze(auprobe, &insn);
 		}
-		fallthrough;
-	default:
+	} else {
 		riprel_analyze(auprobe, &insn);
 	}
 
