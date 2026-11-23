@@ -765,6 +765,18 @@ void submit_bio_noacct_nocheck(struct bio *bio, bool split)
 
 	blk_cgroup_bio_start(bio);
 
+	/*
+	 * Resolve the write-stream sentinel before the bio can be turned into
+	 * a request or merged. By now every higher-precedence producer has had
+	 * its chance (an io_uring per-I/O attribute at init time, io.stream via
+	 * bio_set_ioprio()); a field still holding WRITE_STREAM_NONE expressed
+	 * no stream, so it falls back to the device default (0). This is the
+	 * single point that guarantees the sentinel never reaches the driver,
+	 * independent of CONFIG_BLK_CGROUP_IOSTREAM.
+	 */
+	if (bio->bi_write_stream == WRITE_STREAM_NONE)
+		bio->bi_write_stream = 0;
+
 	if (!bio_flagged(bio, BIO_TRACE_COMPLETION)) {
 		trace_block_bio_queue(bio);
 		/*

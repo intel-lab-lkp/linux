@@ -417,20 +417,33 @@ static ssize_t blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 	if (iov_iter_rw(iter) == WRITE) {
 		u16 max_write_streams = bdev_max_write_streams(bdev);
 
-		if (iocb->ki_write_stream) {
+		if (iocb->ki_write_stream &&
+		    iocb->ki_write_stream != WRITE_STREAM_NONE) {
 			if (iocb->ki_write_stream > max_write_streams)
 				return -EINVAL;
-		} else if (max_write_streams) {
+		} else if (max_write_streams &&
+			   !(iocb->ki_flags & IOCB_WRITE_STREAM_EXPLICIT)) {
 			enum rw_hint write_hint =
 				file_inode(iocb->ki_filp)->i_write_hint;
 
 			/*
-			 * Just use the write hint as write stream for block
-			 * device writes.  This assumes no file system is
-			 * mounted that would use the streams differently.
+			 * No concrete stream was expressed on this I/O and
+			 * the issuer did not request the device default
+			 * explicitly either (in which case the concrete
+			 * stream 0 is kept so neither the inode write hint
+			 * nor a cgroup io.stream value applies). Use the
+			 * inode write hint as the write stream for block
+			 * device writes (this assumes no file system is
+			 * mounted that would use the streams differently);
+			 * otherwise leave the field as WRITE_STREAM_NONE so a
+			 * lower-precedence producer (io.stream) can fill it
+			 * in at submit time.
 			 */
-			if (write_hint <= max_write_streams)
+			if (write_hint != WRITE_LIFE_NOT_SET &&
+			    write_hint <= max_write_streams)
 				iocb->ki_write_stream = write_hint;
+			else
+				iocb->ki_write_stream = WRITE_STREAM_NONE;
 		}
 	}
 
