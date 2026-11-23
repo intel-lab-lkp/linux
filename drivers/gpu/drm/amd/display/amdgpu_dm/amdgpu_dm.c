@@ -5451,8 +5451,8 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
 }
 
 /*
- * Grabs all modesetting locks to serialize against any blocking commits,
- * Waits for completion of all non blocking commits.
+ * Grabs all modesetting locks to serialize against blocking commits, and
+ * waits for pending programming and, where needed, flip completion.
  */
 STATIC_IFN_KUNIT int do_aquire_global_lock(struct drm_device *dev,
 					   struct drm_atomic_commit *state)
@@ -5481,13 +5481,14 @@ STATIC_IFN_KUNIT int do_aquire_global_lock(struct drm_device *dev,
 		if (!commit)
 			continue;
 
-		/*
-		 * Make sure all pending HW programming completed and
-		 * page flips done
-		 */
+		/* DC validation can inspect the programmed pipe topology. */
 		ret = wait_for_completion_interruptible_timeout(&commit->hw_done, 10*HZ);
 
-		if (ret > 0)
+		/*
+		 * Tests don't publish state or reconfigure interrupts. Limit
+		 * overlap with pending flips to tests that disallow modesets.
+		 */
+		if (ret > 0 && (!state->test_only || state->allow_modeset))
 			ret = wait_for_completion_interruptible_timeout(
 					&commit->flip_done, 10*HZ);
 
