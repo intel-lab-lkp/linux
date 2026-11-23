@@ -381,13 +381,13 @@ unsigned long klp_find_sympos(struct elf *elf, struct symbol *sym)
 	bool has_dup = false;
 	struct symbol *s;
 
+	if (is_undef_sym(sym))
+		return 0;
+
 	if (is_init_sym(sym)) {
 		ERROR("%s: can't patch or reference init code/data", sym->name);
 		return ULONG_MAX;
 	}
-
-	if (sym->bind != STB_LOCAL)
-		return 0;
 
 	/*
 	 * vmlinux: the final link reorders symbols relative to vmlinux.o,
@@ -403,6 +403,9 @@ unsigned long klp_find_sympos(struct elf *elf, struct symbol *sym)
 	 * module_kallsyms_on_each_symbol().
 	 */
 	for_each_sym(elf, s) {
+		if (is_sec_sym(s) || is_file_sym(s) || is_undef_sym(s) ||
+		    !(s->sec->sh.sh_flags & SHF_ALLOC))
+			continue;
 		if (!strcmp(s->name, sym->name)) {
 			nr_matches++;
 			if (s == sym)
