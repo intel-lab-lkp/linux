@@ -192,7 +192,7 @@ static int wilc_sdio_probe(struct sdio_func *func,
 
 	ret = wilc_load_mac_from_nv(wilc);
 	if (ret) {
-		pr_err("Can not retrieve MAC address from chip\n");
+		dev_err(&func->dev, "Can not retrieve MAC address from chip\n");
 		goto unregister_wiphy;
 	}
 
