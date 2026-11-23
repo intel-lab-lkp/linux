@@ -2,6 +2,8 @@
 #ifndef __PERF_BPF_COUNTER_H
 #define __PERF_BPF_COUNTER_H 1
 
+#include <stdbool.h>
+
 struct evsel;
 struct target;
 
@@ -30,6 +32,8 @@ int bpf_counter__disable(struct evsel *evsel);
 int bpf_counter__read(struct evsel *evsel);
 void bpf_counter__destroy(struct evsel *evsel);
 int bpf_counter__install_pe(struct evsel *evsel, int cpu_map_idx, int fd);
+bool bpf_counter__can_use_bperf(const struct evsel *evsel);
+bool bpf_counter__can_use_bperf_cgrp(const struct evsel *evsel);
 
 int bperf_trigger_reading(int prog_fd, int cpu);
 void set_max_rlimit(void);
@@ -68,6 +72,16 @@ static inline int bpf_counter__install_pe(struct evsel *evsel __maybe_unused,
 					  int fd __maybe_unused)
 {
 	return 0;
+}
+
+static inline bool bpf_counter__can_use_bperf(const struct evsel *evsel __maybe_unused)
+{
+	return false;
+}
+
+static inline bool bpf_counter__can_use_bperf_cgrp(const struct evsel *evsel __maybe_unused)
+{
+	return false;
 }
 
 #endif /* HAVE_BPF_SKEL */

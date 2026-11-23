@@ -477,6 +477,8 @@ static void evsel__init(struct evsel *evsel,
 	evsel->alternate_hw_config = PERF_COUNT_HW_MAX;
 	evsel->script_output_type = -1; // FIXME: OUTPUT_TYPE_UNSET, see builtin-script.c
 	evsel->probe_type = PROBE__UNKNOWN;
+	evsel->bperf_leader_prog_fd = -1;
+	evsel->bperf_leader_link_fd = -1;
 }
 
 struct evsel *evsel__new_idx(struct perf_event_attr *attr, int idx)
@@ -557,6 +559,7 @@ struct evsel *evsel__clone(struct evsel *orig)
 	evsel->core.requires_cpu = orig->core.requires_cpu;
 	evsel->core.is_pmu_core = orig->core.is_pmu_core;
 	evsel->core.is_pmu_uncore = orig->core.is_pmu_uncore;
+	evsel->core.reads_only_on_cpu_idx0 = orig->core.reads_only_on_cpu_idx0;
 
 	if (orig->name) {
 		evsel->name = strdup(orig->name);
@@ -4810,7 +4813,7 @@ static int store_evsel_ids(struct evsel *evsel, struct evlist *evlist)
 {
 	int cpu_map_idx, thread;
 
-	if (evsel__is_retire_lat(evsel) ||
+	if (evsel__is_retire_lat(evsel) || evsel__is_bperf(evsel) ||
 	    perf_pmu__kind(evsel->pmu) != PERF_PMU_KIND_PE) {
 		struct xyarray *sample_id = evsel->core.sample_id;
 
@@ -4832,6 +4835,9 @@ static int store_evsel_ids(struct evsel *evsel, struct evlist *evlist)
 		}
 		return 0;
 	}
+
+	if (!evsel->core.fd)
+		return 0;
 
 	for (cpu_map_idx = 0; cpu_map_idx < xyarray__max_x(evsel->core.fd); cpu_map_idx++) {
 		for (thread = 0; thread < xyarray__max_y(evsel->core.fd);

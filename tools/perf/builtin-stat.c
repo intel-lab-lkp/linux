@@ -802,6 +802,8 @@ static int __run_perf_stat(int argc, const char **argv, int run_idx)
 		child_pid = evlist__workload_pid(evsel_list);
 	}
 
+	all_counters_use_bpf = true;
+
 	evlist__for_each_entry(evsel_list, counter) {
 		counter->reset_group = false;
 		if (bpf_counter__load(counter, &target)) {
@@ -818,7 +820,7 @@ static int __run_perf_stat(int argc, const char **argv, int run_idx)
 	 * bperf calls evsel__open_per_cpu() in bperf__load(), so
 	 * no need to call it again here.
 	 */
-	if (!target.use_bpf) {
+	if (!all_counters_use_bpf) {
 		evlist__for_each_cpu(evlist_cpu_itr, evsel_list) {
 			counter = evlist_cpu_itr.evsel;
 
@@ -2908,6 +2910,15 @@ int cmd_stat(int argc, const char **argv)
 			goto out;
 		}
 
+		if (target.use_bpf) {
+			evlist__for_each_entry(evsel_list, counter) {
+				if (!bpf_counter__can_use_bperf_cgrp(counter)) {
+					target.use_bpf = false;
+					break;
+				}
+			}
+		}
+
 		if (evlist__expand_cgroup(evsel_list, stat_config.cgroup_list,
 					  !target.use_bpf) < 0) {
 			parse_options_usage(stat_usage, stat_options,
@@ -2927,6 +2938,18 @@ int cmd_stat(int argc, const char **argv)
 	evlist__warn_user_requested_cpus(evsel_list, target.cpu_list);
 
 	evlist__for_each_entry(evsel_list, counter) {
+		bool needs_bperf_cpu =
+			(counter->bpf_counter || target.use_bpf ||
+			 evsel__match_bpf_counter_events(evsel__name(counter))) &&
+			(stat_config.cgroup_list ?
+			 (target.use_bpf && !evsel__is_non_perf_event_open_pmu(counter)) :
+			 bpf_counter__can_use_bperf(counter));
+
+		if (counter->bpf_counter && counter->core.leader->nr_members > 1) {
+			pr_err("bpf managed perf events do not yet support groups.\n");
+			goto out;
+		}
+
 		/*
 		 * Setup BPF counters to require CPUs as any(-1) isn't
 		 * supported. evlist__create_maps below will propagate this
@@ -2934,7 +2957,7 @@ int cmd_stat(int argc, const char **argv)
 		 * set up, and this change must happen early, so directly use
 		 * the bpf_counter variable and target information.
 		 */
-		if ((counter->bpf_counter || target.use_bpf) && !target__has_cpu(&target))
+		if (needs_bperf_cpu && !target__has_cpu(&target))
 			counter->core.requires_cpu = true;
 	}
 

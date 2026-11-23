@@ -6,6 +6,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/time.h>
@@ -14,6 +16,7 @@
 #include <linux/perf_event.h>
 #include <api/fs/fs.h>
 #include <bpf/bpf.h>
+#include <bpf/libbpf.h>
 #include <perf/bpf_perf.h>
 
 #include "affinity.h"
@@ -23,7 +26,9 @@
 #include "debug.h"
 #include "evsel.h"
 #include "evlist.h"
+#include "pmu.h"
 #include "target.h"
+#include "tool_pmu.h"
 #include "cpumap.h"
 #include "thread_map.h"
 
@@ -39,7 +44,9 @@ static struct perf_event_attr cgrp_switch_attr = {
 };
 
 static struct evsel *cgrp_switch;
+static struct evsel *bperf_cgrp_leader;
 static struct bperf_cgroup_bpf *skel;
+static bool bperf_loaded;
 
 #define FD(evt, cpu) (*(int *)xyarray__entry(evt->core.fd, cpu, 0))
 
@@ -150,25 +157,31 @@ static int bperf_load_program(struct evlist *evlist)
 
 	evlist__for_each_entry(evlist, evsel) {
 		if (cgrp == NULL || evsel->cgrp == leader_cgrp) {
-			unsigned int j;
-
 			leader_cgrp = evsel->cgrp;
-			evsel->cgrp = NULL;
 
-			/* open single copy of the events w/o cgroup */
-			err = evsel__open_per_cpu(evsel, evsel->core.cpus, -1);
-			if (err == 0)
-				evsel->supported = true;
+			if (!evsel__is_tool(evsel) &&
+			    !perf_cpu_map__has_any_cpu_or_is_empty(evsel->core.cpus)) {
+				unsigned int j;
 
-			map_fd = bpf_map__fd(skel->maps.events);
-			perf_cpu_map__for_each_cpu(cpu, j, evsel->core.cpus) {
-				int fd = FD(evsel, j);
-				__u32 idx = evsel->core.idx * total_cpus + cpu.cpu;
+				evsel->cgrp = NULL;
 
-				bpf_map_update_elem(map_fd, &idx, &fd, BPF_ANY);
+				/* open single copy of the events w/o cgroup */
+				err = evsel__open_per_cpu(evsel, evsel->core.cpus, -1);
+				if (err == 0) {
+					evsel->supported = true;
+					map_fd = bpf_map__fd(skel->maps.events);
+					perf_cpu_map__for_each_cpu(cpu, j, evsel->core.cpus) {
+						int fd = FD(evsel, j);
+						__u32 idx = evsel->core.idx * total_cpus + cpu.cpu;
+
+						bpf_map_update_elem(map_fd, &idx, &fd, BPF_ANY);
+					}
+				} else {
+					evsel->supported = false;
+				}
+
+				evsel->cgrp = leader_cgrp;
 			}
-
-			evsel->cgrp = leader_cgrp;
 		}
 
 		if (evsel->cgrp == cgrp)
@@ -200,6 +213,8 @@ static int bperf_load_program(struct evlist *evlist)
 		int num_events = evlist__nr_entries(evlist) / nr_cgroups;
 
 		evlist__for_each_entry(evlist, evsel) {
+			if (evsel__is_tool(evsel))
+				continue;
 			leader = evlist__find_evsel(evlist, evsel->core.idx % num_events);
 			if (leader)
 				evsel->supported = leader->supported;
@@ -219,33 +234,16 @@ static int bperf_load_program(struct evlist *evlist)
 	}
 
 out:
+	if (err) {
+		bperf_cgroup_bpf__destroy(skel);
+		skel = NULL;
+		if (cgrp_switch) {
+			evsel__close(cgrp_switch);
+			evsel__put(cgrp_switch);
+			cgrp_switch = NULL;
+		}
+	}
 	return err;
-}
-
-static int bperf_cgrp__load(struct evsel *evsel,
-			    struct target *target __maybe_unused)
-{
-	static bool bperf_loaded = false;
-
-	evsel->bperf_leader_prog_fd = -1;
-	evsel->bperf_leader_link_fd = -1;
-
-	if (!bperf_loaded && bperf_load_program(evsel->evlist))
-		return -1;
-
-	bperf_loaded = true;
-	/* just to bypass bpf_counter_skip() */
-	evsel->follower_skel = (struct bperf_follower_bpf *)skel;
-
-	return 0;
-}
-
-static int bperf_cgrp__install_pe(struct evsel *evsel __maybe_unused,
-				  int cpu_map_idx __maybe_unused,
-				  int fd __maybe_unused)
-{
-	/* nothing to do */
-	return 0;
 }
 
 /*
@@ -264,9 +262,70 @@ static int bperf_cgrp__sync_counters(struct evlist *evlist)
 	return 0;
 }
 
+static int bperf_cgrp__reset_readings(struct evlist *evlist)
+{
+	int nr_cpus = libbpf_num_possible_cpus();
+	int total_cpus = cpu__max_cpu().cpu;
+	struct bpf_perf_event_value *values;
+	int reading_map_fd, err = 0;
+	__u32 nr_entries = evlist__nr_entries(evlist);
+
+	if (nr_cpus > total_cpus)
+		total_cpus = nr_cpus;
+	if (total_cpus <= 0)
+		return -EINVAL;
+
+	skel->bss->enabled = 0;
+	bperf_cgrp__sync_counters(evlist);
+
+	values = calloc(total_cpus, sizeof(*values));
+	if (!values)
+		return -ENOMEM;
+
+	reading_map_fd = bpf_map__fd(skel->maps.cgrp_readings);
+	for (__u32 idx = 0; idx < nr_entries; idx++) {
+		err = bpf_map_update_elem(reading_map_fd, &idx, values, BPF_ANY);
+		if (err)
+			break;
+	}
+
+	free(values);
+	return err;
+}
+
+static int bperf_cgrp__load(struct evsel *evsel,
+			    struct target *target __maybe_unused)
+{
+	evsel->bperf_leader_prog_fd = -1;
+	evsel->bperf_leader_link_fd = -1;
+
+	if (!bperf_loaded) {
+		if (bperf_load_program(evsel->evlist))
+			return -1;
+		bperf_loaded = true;
+		bperf_cgrp_leader = evsel;
+	} else if (evsel == bperf_cgrp_leader) {
+		if (bperf_cgrp__reset_readings(evsel->evlist))
+			return -1;
+	}
+
+	/* just to bypass bpf_counter_skip() */
+	evsel->follower_skel = (struct bperf_follower_bpf *)skel;
+
+	return 0;
+}
+
+static int bperf_cgrp__install_pe(struct evsel *evsel __maybe_unused,
+				  int cpu_map_idx __maybe_unused,
+				  int fd __maybe_unused)
+{
+	/* nothing to do */
+	return 0;
+}
+
 static int bperf_cgrp__enable(struct evsel *evsel)
 {
-	if (evsel->core.idx)
+	if (evsel != bperf_cgrp_leader)
 		return 0;
 
 	bperf_cgrp__sync_counters(evsel->evlist);
@@ -277,7 +336,7 @@ static int bperf_cgrp__enable(struct evsel *evsel)
 
 static int bperf_cgrp__disable(struct evsel *evsel)
 {
-	if (evsel->core.idx)
+	if (evsel != bperf_cgrp_leader)
 		return 0;
 
 	bperf_cgrp__sync_counters(evsel->evlist);
@@ -294,7 +353,7 @@ static int bperf_cgrp__read(struct evsel *evsel)
 	struct bpf_perf_event_value *values;
 	int reading_map_fd, err = 0;
 
-	if (evsel->core.idx)
+	if (evsel != bperf_cgrp_leader)
 		return 0;
 
 	bperf_cgrp__sync_counters(evsel->evlist);
@@ -309,6 +368,9 @@ static int bperf_cgrp__read(struct evsel *evsel)
 		__u32 idx = evsel->core.idx;
 		unsigned int i;
 		struct perf_cpu cpu;
+
+		if (evsel__is_tool(evsel))
+			continue;
 
 		err = bpf_map_lookup_elem(reading_map_fd, &idx, values);
 		if (err) {
@@ -332,11 +394,16 @@ out:
 
 static int bperf_cgrp__destroy(struct evsel *evsel)
 {
-	if (evsel->core.idx)
+	if (evsel != bperf_cgrp_leader)
 		return 0;
 
 	bperf_cgroup_bpf__destroy(skel);
+	skel = NULL;
+	evsel__close(cgrp_switch);
 	evsel__put(cgrp_switch);  // it'll destroy on_switch progs too
+	cgrp_switch = NULL;
+	bperf_cgrp_leader = NULL;
+	bperf_loaded = false;
 
 	return 0;
 }

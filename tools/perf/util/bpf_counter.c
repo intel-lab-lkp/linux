@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/resource.h>
@@ -22,7 +23,9 @@
 #include "debug.h"
 #include "evsel.h"
 #include "evlist.h"
+#include "pmu.h"
 #include "target.h"
+#include "tool_pmu.h"
 #include "cgroup.h"
 #include "cpumap.h"
 #include "thread_map.h"
@@ -230,6 +233,9 @@ static int bpf_program_profiler__load(struct evsel *evsel, struct target *target
 	u32 prog_id;
 	int ret;
 
+	if (!list_empty(&evsel->bpf_counter_list))
+		bpf_program_profiler__destroy(evsel);
+
 	bpf_str_ = bpf_str = strdup(target->bpf_str);
 	if (!bpf_str)
 		return -1;
@@ -240,6 +246,7 @@ static int bpf_program_profiler__load(struct evsel *evsel, struct target *target
 		    (*p != '\0' && *p != ',')) {
 			pr_err("Failed to parse bpf prog ids %s\n",
 			       target->bpf_str);
+			bpf_program_profiler__destroy(evsel);
 			free(bpf_str_);
 			return -1;
 		}
@@ -454,8 +461,6 @@ static int bperf_check_target(struct evsel *evsel,
 	return 0;
 }
 
-static __u32 filter_entry_cnt;
-
 static int bperf_reload_leader_program(struct evsel *evsel, int attr_map_fd,
 				       struct perf_event_attr_map_entry *entry)
 {
@@ -505,6 +510,7 @@ static int bperf_reload_leader_program(struct evsel *evsel, int attr_map_fd,
 	perf_thread_map__put(threads);
 
 out:
+	evsel->leader_skel = NULL;
 	bperf_leader_bpf__destroy(skel);
 	bpf_link__destroy(link);
 	return err;
@@ -523,11 +529,27 @@ static int bperf_attach_follower_program(struct bperf_follower_bpf *skel,
 		err = bperf_follower_bpf__attach(skel);
 	else {
 		link = bpf_program__attach(skel->progs.fexit_XXX);
-		if (IS_ERR(link))
-			err = PTR_ERR(link);
+		err = libbpf_get_error(link);
+		if (!err)
+			skel->links.fexit_XXX = link;
 	}
 
 	return err;
+}
+
+static int bperf__destroy(struct evsel *evsel)
+{
+	bperf_follower_bpf__destroy(evsel->follower_skel);
+	evsel->follower_skel = NULL;
+	if (evsel->bperf_leader_prog_fd >= 0) {
+		close(evsel->bperf_leader_prog_fd);
+		evsel->bperf_leader_prog_fd = -1;
+	}
+	if (evsel->bperf_leader_link_fd >= 0) {
+		close(evsel->bperf_leader_link_fd);
+		evsel->bperf_leader_link_fd = -1;
+	}
+	return 0;
 }
 
 static int bperf__load(struct evsel *evsel, struct target *target)
@@ -535,7 +557,10 @@ static int bperf__load(struct evsel *evsel, struct target *target)
 	struct perf_event_attr_map_entry entry = {0xffffffff, 0xffffffff};
 	int attr_map_fd, diff_map_fd = -1, err;
 	enum bperf_filter_type filter_type;
-	__u32 i;
+	__u32 filter_entry_cnt, i;
+
+	if (evsel->follower_skel)
+		bperf__destroy(evsel);
 
 	if (bperf_check_target(evsel, target, &filter_type, &filter_entry_cnt))
 		return -1;
@@ -641,10 +666,18 @@ static int bperf__load(struct evsel *evsel, struct target *target)
 					    target->inherit);
 
 out:
-	if (err && evsel->bperf_leader_link_fd >= 0)
-		close(evsel->bperf_leader_link_fd);
-	if (err && evsel->bperf_leader_prog_fd >= 0)
-		close(evsel->bperf_leader_prog_fd);
+	if (err) {
+		bperf_follower_bpf__destroy(evsel->follower_skel);
+		evsel->follower_skel = NULL;
+		if (evsel->bperf_leader_link_fd >= 0) {
+			close(evsel->bperf_leader_link_fd);
+			evsel->bperf_leader_link_fd = -1;
+		}
+		if (evsel->bperf_leader_prog_fd >= 0) {
+			close(evsel->bperf_leader_prog_fd);
+			evsel->bperf_leader_prog_fd = -1;
+		}
+	}
 	if (diff_map_fd >= 0)
 		close(diff_map_fd);
 
@@ -697,11 +730,13 @@ static int bperf__read(struct evsel *evsel)
 	struct bpf_perf_event_value values[num_cpu_bpf];
 	struct perf_counts_values *counts;
 	int reading_map_fd, err = 0;
+	__u32 entry_cnt;
 
 	bperf_sync_counters(evsel);
 	reading_map_fd = bpf_map__fd(skel->maps.accum_readings);
+	entry_cnt = bpf_map__max_entries(skel->maps.accum_readings);
 
-	for (__u32 i = 0; i < filter_entry_cnt; i++) {
+	for (__u32 i = 0; i < entry_cnt; i++) {
 		struct perf_cpu entry;
 		__u32 cpu;
 
@@ -748,14 +783,6 @@ static int bperf__read(struct evsel *evsel)
 	}
 out:
 	return err;
-}
-
-static int bperf__destroy(struct evsel *evsel)
-{
-	bperf_follower_bpf__destroy(evsel->follower_skel);
-	close(evsel->bperf_leader_prog_fd);
-	close(evsel->bperf_leader_link_fd);
-	return 0;
 }
 
 /*
@@ -856,18 +883,56 @@ int bpf_counter__install_pe(struct evsel *evsel, int cpu_map_idx, int fd)
 	return evsel->bpf_counter_ops->install_pe(evsel, cpu_map_idx, fd);
 }
 
+bool bpf_counter__can_use_bperf(const struct evsel *evsel)
+{
+	return !evsel__is_non_perf_event_open_pmu(evsel) &&
+	       !evsel__is_retire_lat(evsel) &&
+	       !evsel->core.is_pmu_uncore &&
+	       !(evsel->pmu && evsel->pmu->is_uncore) &&
+	       !evsel->cgrp &&
+	       !evsel->filter &&
+	       list_empty(&evsel->bpf_filters) &&
+	       evsel->core.leader->nr_members <= 1;
+}
+
+bool bpf_counter__can_use_bperf_cgrp(const struct evsel *evsel)
+{
+	if (evsel__is_tool(evsel)) {
+		enum tool_pmu_event ev = evsel__tool_event(evsel);
+
+		return ev != TOOL_PMU__EVENT_USER_TIME &&
+		       ev != TOOL_PMU__EVENT_SYSTEM_TIME;
+	}
+
+	return !evsel__is_non_perf_event_open_pmu(evsel) &&
+	       !evsel__is_retire_lat(evsel) &&
+	       !evsel->core.is_pmu_uncore &&
+	       !(evsel->pmu && evsel->pmu->is_uncore) &&
+	       !evsel->filter &&
+	       list_empty(&evsel->bpf_filters);
+}
+
 int bpf_counter__load(struct evsel *evsel, struct target *target)
 {
-	if (target->bpf_str)
+	if (target->bpf_str) {
 		evsel->bpf_counter_ops = &bpf_program_profiler_ops;
-	else if (cgrp_event_expanded && target->use_bpf)
-		evsel->bpf_counter_ops = &bperf_cgrp_ops;
-	else if (target->use_bpf || evsel->bpf_counter ||
-		 evsel__match_bpf_counter_events(evsel->name))
+	} else if (cgrp_event_expanded && target->use_bpf) {
+		if (!evsel__is_tool(evsel))
+			evsel->bpf_counter_ops = &bperf_cgrp_ops;
+	} else if ((target->use_bpf || evsel->bpf_counter ||
+		    evsel__match_bpf_counter_events(evsel__name(evsel))) &&
+		   bpf_counter__can_use_bperf(evsel) &&
+		   !perf_cpu_map__has_any_cpu_or_is_empty(evsel->core.cpus)) {
 		evsel->bpf_counter_ops = &bperf_ops;
+	}
 
-	if (evsel->bpf_counter_ops)
-		return evsel->bpf_counter_ops->load(evsel, target);
+	if (evsel->bpf_counter_ops) {
+		int err = evsel->bpf_counter_ops->load(evsel, target);
+
+		if (err)
+			bpf_counter__destroy(evsel);
+		return err;
+	}
 	return 0;
 }
 
