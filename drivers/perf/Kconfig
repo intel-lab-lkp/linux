@@ -75,6 +75,18 @@ config ARM_XSCALE_PMU
 	depends on ARM_PMU && CPU_XSCALE
 	def_bool y
 
+config MIPS_CM3_PMU
+	tristate "MIPS Coherence Manager 3 (CM3) PMU"
+	depends on MIPS_CM
+	help
+	  Support for the performance counters of the MIPS Coherence Manager 3
+	  (CM3) found in the I6500 multiprocessing system. The CM3 provides two
+	  programmable event counters and a cycle counter which can count
+	  requests serialized by the coherence manager, I/O and memory interface
+	  traffic, and AXI bus utilization, each refined by a qualifier.
+
+	  If compiled as a module, it will be called mips_cm3_pmu.
+
 config RISCV_PMU
 	depends on RISCV
 	bool "RISC-V PMU framework"
