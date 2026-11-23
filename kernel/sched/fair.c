@@ -5518,9 +5518,15 @@ update_tg_cfs_util(struct cfs_rq *cfs_rq, struct sched_entity *se, struct cfs_rq
 	long delta_sum, delta_avg = gcfs_rq->avg.util_avg - se->avg.util_avg;
 	u32 new_sum, divider;
 
-	/* Nothing to update */
-	if (!delta_avg)
-		return;
+	if (delta_avg == 0) {
+		/* Keep util_sum as-is for unchanged non-zero avg */
+		if (gcfs_rq->avg.util_avg != 0)
+			return;
+
+		/* Nothing to clear once se->avg.util_sum is also 0 */
+		if (se->avg.util_sum == 0)
+			return;
+	}
 
 	/*
 	 * cfs_rq->avg.period_contrib can be used for both cfs_rq and se.
@@ -5545,9 +5551,15 @@ update_tg_cfs_runnable(struct cfs_rq *cfs_rq, struct sched_entity *se, struct cf
 	u64 new_sum;
 	u32 divider;
 
-	/* Nothing to update */
-	if (!delta_avg)
-		return;
+	if (delta_avg == 0) {
+		/* Keep runnable_sum as-is for unchanged non-zero avg */
+		if (gcfs_rq->avg.runnable_avg != 0)
+			return;
+
+		/* Nothing to clear once se->avg.runnable_sum is 0 */
+		if (se->avg.runnable_sum == 0)
+			return;
+	}
 
 	/*
 	 * cfs_rq->avg.period_contrib can be used for both cfs_rq and se.
@@ -5619,8 +5631,15 @@ update_tg_cfs_load(struct cfs_rq *cfs_rq, struct sched_entity *se, struct cfs_rq
 	load_avg = div_u64(load_sum, divider);
 
 	delta_avg = load_avg - se->avg.load_avg;
-	if (!delta_avg)
-		return;
+	if (delta_avg == 0) {
+		/* Keep load_sum as-is while child load is non-zero */
+		if (load_sum != 0)
+			return;
+
+		/* Nothing to clear once se->avg.load_sum is also 0 */
+		if (se->avg.load_sum == 0)
+			return;
+	}
 
 	delta_sum = load_sum - (s64)se_weight(se) * se->avg.load_sum;
 
