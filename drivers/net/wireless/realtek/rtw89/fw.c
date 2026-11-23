@@ -1671,11 +1671,12 @@ static int __rtw89_fw_recognize_elements(struct rtw89_dev *rtwdev,
 	u32 elem_id;
 	int ret;
 
-	while (offset + sizeof(*hdr) < firmware->size) {
+	while (offset < firmware->size &&
+	       firmware->size - offset > sizeof(*hdr)) {
 		hdr = (const struct rtw89_fw_element_hdr *)(firmware->data + offset);
 
 		elm_size = le32_to_cpu(hdr->size);
-		if (offset + elm_size >= firmware->size) {
+		if (elm_size > firmware->size - offset - sizeof(*hdr)) {
 			rtw89_warn(rtwdev, "firmware element size exceeds\n");
 			break;
 		}
