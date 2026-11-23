@@ -2862,6 +2862,38 @@ static void free_clt(struct rtrs_clt_sess *clt)
 	device_unregister(&clt->dev);
 }
 
+/*
+ * Close and free every path of @clt.  The caller has torn down sysfs, so
+ * no paths can be added or removed, and does not use the session any more
+ * (no IO, no rtrs_clt_query()).
+ *
+ * Until its close work has finished, a path can still reconnect (firing
+ * link_ev, whose user may call rtrs_clt_query()) or fail requests over,
+ * and both walk clt->paths_list.  So move every path to CLOSING first,
+ * which keeps further reconnect attempts from starting, wait for all of
+ * them, and only then free.
+ */
+static void rtrs_clt_destroy_all_paths(struct rtrs_clt_sess *clt)
+{
+	struct rtrs_clt_path *clt_path, *tmp;
+
+	list_for_each_entry(clt_path, &clt->paths_list, s.entry)
+		rtrs_clt_close_conns(clt_path, false);
+	list_for_each_entry(clt_path, &clt->paths_list, s.entry)
+		flush_work(&clt_path->close_work);
+
+	/*
+	 * The close works have flushed every reconnect and stopped the
+	 * heartbeat, and the caller issues nothing, so nobody walks the list
+	 * any more and no grace period is needed.
+	 */
+	list_for_each_entry_safe(clt_path, tmp, &clt->paths_list, s.entry) {
+		list_del(&clt_path->s.entry);
+		rtrs_clt_destroy_path_files(clt_path, NULL);
+		kobject_put(&clt_path->kobj);
+	}
+}
+
 /**
  * rtrs_clt_open() - Open a path to an RTRS server
  * @ops: holds the link event callback and the private pointer.
@@ -2887,7 +2919,6 @@ struct rtrs_clt_sess *rtrs_clt_open(struct rtrs_clt_ops *ops,
 				 size_t pdu_sz, u8 reconnect_delay_sec,
 				 s16 max_reconnect_attempts, u32 nr_poll_queues)
 {
-	struct rtrs_clt_path *clt_path, *tmp;
 	struct rtrs_clt_sess *clt;
 	int err, i;
 
@@ -2943,12 +2974,8 @@ struct rtrs_clt_sess *rtrs_clt_open(struct rtrs_clt_ops *ops,
 	return clt;
 
 close_all_path:
-	list_for_each_entry_safe(clt_path, tmp, &clt->paths_list, s.entry) {
-		rtrs_clt_destroy_path_files(clt_path, NULL);
-		rtrs_clt_close_conns(clt_path, true);
-		kobject_put(&clt_path->kobj);
-	}
 	rtrs_clt_destroy_sysfs_root(clt);
+	rtrs_clt_destroy_all_paths(clt);
 	free_clt(clt);
 
 out:
@@ -2962,17 +2989,9 @@ EXPORT_SYMBOL(rtrs_clt_open);
  */
 void rtrs_clt_close(struct rtrs_clt_sess *clt)
 {
-	struct rtrs_clt_path *clt_path, *tmp;
-
 	/* Firstly forbid sysfs access */
 	rtrs_clt_destroy_sysfs_root(clt);
-
-	/* Now it is safe to iterate over all paths without locks */
-	list_for_each_entry_safe(clt_path, tmp, &clt->paths_list, s.entry) {
-		rtrs_clt_close_conns(clt_path, true);
-		rtrs_clt_destroy_path_files(clt_path, NULL);
-		kobject_put(&clt_path->kobj);
-	}
+	rtrs_clt_destroy_all_paths(clt);
 	free_permits(clt);
 	free_clt(clt);
 }
