@@ -1,7 +1,9 @@
 .. SPDX-License-Identifier: GPL-2.0
 
-V4L2 generic ISP parameters and statistics support
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. _v4l2_isp_parameters_statistics_api:
+
+V4L2 generic ISP parameters and statistics API
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Design rationale
 ================
