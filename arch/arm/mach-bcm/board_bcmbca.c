@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (C) 2024 Linus Walleij <linus.walleij@linaro.org>
 
+#include <linux/cache.h>
+#include <linux/cacheflush.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/smp.h>
+#include <linux/units.h>
 
 #include <asm/mach/arch.h>
 #include <asm/mach/map.h>
 #include <asm/smp_plat.h>
+
+#include "bcmbca_smp.h"
 
 #ifdef CONFIG_DEBUG_BCMBCA
 /* This is needed for LL-debug/earlyprintk/debug-macro.S */
@@ -29,16 +35,28 @@ static void __init bcmbca_map_io(void)
 }
 
 #ifdef CONFIG_SMP
+int bcmbca_cpu_release __cacheline_aligned = -1;
+
+static void bcmbca_write_cpu_release(int val)
+{
+	WRITE_ONCE(bcmbca_cpu_release, val);
+	/* Order release write before cache clean and wakeup IPI */
+	smp_wmb();
+	sync_cache_w(&bcmbca_cpu_release);
+}
+
+static void bcmbca_secondary_init(unsigned int cpu)
+{
+	/* Let the primary processor know we're out of the pen */
+	bcmbca_write_cpu_release(-1);
+}
+
 static int bcmbca_boot_secondary(unsigned int cpu, struct task_struct *idle)
 {
 	struct device_node *np;
 	void __iomem *mailbox;
 	u32 release_addr;
-	int ret;
-
-	/* CFE has already powered up CPU1 and left it waiting in WFI. */
-	if (cpu_logical_map(cpu) != 1)
-		return -EINVAL;
+	int release, ret;
 
 	np = of_get_cpu_node(cpu, NULL);
 	if (!np)
@@ -58,17 +76,27 @@ static int bcmbca_boot_secondary(unsigned int cpu, struct task_struct *idle)
 	/*
 	 * The CFE stub reads GPIO GeneralPurpose after an interrupt and
 	 * branches to it in ARM state. Clear any Thumb function pointer
-	 * tag and complete the MMIO write before sending the wakeup IPI.
+	 * tag and complete the MMIO write before opening the pen and
+	 * sending the wakeup IPI.
 	 */
-	writel(__pa_symbol(secondary_startup_arm) & ~1, mailbox);
+	writel(__pa_symbol(bcmbca_secondary_startup) & ~1, mailbox);
 	dsb(sy);
-	arch_send_wakeup_ipi_mask(cpumask_of(cpu));
 	iounmap(mailbox);
 
-	return 0;
+	bcmbca_write_cpu_release(cpu_logical_map(cpu));
+	arch_send_wakeup_ipi_mask(cpumask_of(cpu));
+
+	ret = read_poll_timeout_atomic(smp_load_acquire, release,
+				       release == -1, 10, USEC_PER_SEC, false,
+				       &bcmbca_cpu_release);
+	if (ret)
+		bcmbca_write_cpu_release(-1);
+
+	return ret;
 }
 
 static const struct smp_operations bcmbca_smp_ops __initconst = {
+	.smp_secondary_init = bcmbca_secondary_init,
 	.smp_boot_secondary = bcmbca_boot_secondary,
 };
 
