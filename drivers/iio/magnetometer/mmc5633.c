@@ -63,6 +63,7 @@
 
 #define MMC5633_CTRL1_BW_MASK		GENMASK(1, 0)
 
+/* tSR: minimum time between SET or RESET and other operations */
 #define MMC5633_WAIT_SET_RESET_US	(1 * USEC_PER_MSEC)
 
 #define MMC5633_HDR_CTRL0_MEAS_M	0x01
