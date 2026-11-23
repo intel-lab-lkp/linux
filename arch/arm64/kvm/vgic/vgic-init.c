@@ -825,7 +825,7 @@ static irqreturn_t vgic_maintenance_handler(int irq, void *data)
 	 * Of course, NV throws a wrench in this plan, and needs
 	 * something special.
 	 */
-	if (vcpu && vgic_state_is_nested(vcpu))
+	if (vcpu && vcpu_has_run_once(vcpu) && vgic_state_is_nested(vcpu))
 		vgic_v3_handle_nested_maint_irq(vcpu);
 
 	return IRQ_HANDLED;
