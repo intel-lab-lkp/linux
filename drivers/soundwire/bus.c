@@ -1667,15 +1667,44 @@ static int sdw_handle_slave_alerts(struct sdw_slave *slave)
 	u8 buf, buf2[2];
 	bool parity_check;
 	bool parity_quirk;
+	bool have_pm_ref = false;
 
 	sdw_modify_slave_status(slave, SDW_SLAVE_ALERT);
 
-	ret = pm_runtime_get_sync(&slave->dev);
-	if (ret < 0 && ret != -EACCES) {
-		dev_err(&slave->dev, "Failed to resume device: %d\n", ret);
-		pm_runtime_put_noidle(&slave->dev);
-		return ret;
+	ret = pm_runtime_get_if_active(&slave->dev);
+	if (ret == 0 && pm_runtime_status_suspended(&slave->dev)) {
+		/*
+		 * Slave device is genuinely suspended. Return early to avoid
+		 * I/O on an inaccessible device and to prevent a deadlock:
+		 * children suspend before parents, so a suspended slave
+		 * implies the parent manager may be in RPM_SUSPENDING, where
+		 * its runtime_suspend callback blocks in cancel_work_sync().
+		 * Calling pm_runtime_get_sync() here would propagate up to
+		 * the manager and deadlock.
+		 *
+		 * When the SoundWire link enters clock-stop mode, the MIPI
+		 * SoundWire spec guarantees the peripheral re-asserts the
+		 * alert after clock resume, so the interrupt is deferred
+		 * rather than dropped. When the link fully powers off
+		 * (e.g. D3 or equivalent), the peripheral loses power and
+		 * its alert state does not survive; the early return is
+		 * harmless.
+		 */
+		dev_dbg(&slave->dev, "Alert deferred: slave suspended\n");
+		return 0;
 	}
+	/*
+	 * ret == 0 but slave not suspended (RPM_RESUMING or RPM_SUSPENDING):
+	 * hardware is accessible and no deadlock risk applies since the parent
+	 * manager must be active for the slave to be resuming. Proceed
+	 * without a PM reference to read and clear interrupt registers.
+	 * ret < 0 (-EINVAL): PM is disabled (disable_depth > 0 or CONFIG_PM=n);
+	 * proceed without a reference, consistent with the previous
+	 * -EACCES exemption. Skip PM release inside io_err: since no reference
+	 * was taken.
+	 */
+	if (ret > 0)
+		have_pm_ref = true;
 
 	/* Read Intstat 1, Intstat 2 and Intstat 3 registers */
 	ret = sdw_read_no_pm(slave, SDW_SCP_INT1);
@@ -1861,8 +1890,10 @@ static int sdw_handle_slave_alerts(struct sdw_slave *slave)
 		dev_warn(&slave->dev, "Reached MAX_RETRY on alert read\n");
 
 io_err:
-	pm_runtime_mark_last_busy(&slave->dev);
-	pm_runtime_put_autosuspend(&slave->dev);
+	if (have_pm_ref) {
+		pm_runtime_mark_last_busy(&slave->dev);
+		pm_runtime_put_autosuspend(&slave->dev);
+	}
 
 	return ret;
 }
