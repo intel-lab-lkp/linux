@@ -4715,11 +4715,13 @@ EXPORT_SYMBOL(ceph_osdc_wait_request);
 
 /*
  * sync - wait for all in-flight requests to flush.  avoid starvation.
+ * Returns 0, or -ERESTARTSYS if a fatal signal is pending.
  */
-void ceph_osdc_sync(struct ceph_osd_client *osdc)
+int ceph_osdc_sync(struct ceph_osd_client *osdc)
 {
 	struct rb_node *n, *p;
 	u64 last_tid = atomic64_read(&osdc->last_tid);
+	int ret;
 
 again:
 	down_read(&osdc->lock);
@@ -4742,8 +4744,10 @@ again:
 			up_read(&osdc->lock);
 			dout("%s waiting on req %p tid %llu last_tid %llu\n",
 			     __func__, req, req->r_tid, last_tid);
-			wait_for_completion(&req->r_completion);
+			ret = wait_for_completion_killable(&req->r_completion);
 			ceph_osdc_put_request(req);
+			if (ret)
+				return ret;
 			goto again;
 		}
 
@@ -4752,6 +4756,7 @@ again:
 
 	up_read(&osdc->lock);
 	dout("%s done last_tid %llu\n", __func__, last_tid);
+	return 0;
 }
 EXPORT_SYMBOL(ceph_osdc_sync);
 
