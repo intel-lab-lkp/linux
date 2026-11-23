@@ -1106,18 +1106,18 @@ static int emif_probe(struct platform_device *pdev)
 
 	emif->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(emif->base))
-		goto error;
+		goto put_node;
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
-		goto error;
+		goto put_node;
 
 	emif_onetime_settings(emif);
 	emif_debugfs_init(emif);
 	disable_and_clear_all_interrupts(emif);
 	ret = setup_interrupts(emif, irq);
 	if (ret)
-		goto error;
+		goto put_node;
 
 	/* One-time actions taken on probing the first device */
 	if (!emif1) {
@@ -1134,6 +1134,8 @@ static int emif_probe(struct platform_device *pdev)
 		__func__, emif->base, irq);
 
 	return 0;
+put_node:
+	of_node_put(emif->np_ddr);
 error:
 	return -ENODEV;
 }
