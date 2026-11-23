@@ -23,12 +23,16 @@
 #define CAAM_BLOB_DESC_BYTES_MAX					\
 	/* Command to initialize & stating length of descriptor */	\
 	(CAAM_CMD_SZ +							\
+	/* Commands to load plain key, store protected key and jump */	\
+	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
+	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
+	 CAAM_CMD_SZ +							\
 	/* Command to append the key-modifier + key-modifier data */	\
 	 CAAM_CMD_SZ + CAAM_BLOB_KEYMOD_LENGTH +			\
-	/* Command to include input key + pointer to the input key */	\
-	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
-	/* Command to include output key + pointer to the output key */	\
-	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
+	/* Command to include input key + pointer and length */		\
+	 2 * CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
+	/* Command to include output key + pointer and length */	\
+	 2 * CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
 	/* Command describing the operation to perform */		\
 	 CAAM_CMD_SZ)
 
