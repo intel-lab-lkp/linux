@@ -1045,7 +1045,7 @@ static void process_read(struct rtrs_srv_con *con,
 	struct rtrs_srv_ctx *ctx = srv->ctx;
 	struct rtrs_srv_op *id;
 
-	size_t usr_len, data_len;
+	size_t usr_len, data_len, sg_cnt;
 	void *data;
 	int ret;
 
@@ -1055,7 +1055,8 @@ static void process_read(struct rtrs_srv_con *con,
 			     rtrs_srv_state_str(srv_path->state));
 		return;
 	}
-	if (msg->sg_cnt != 1 && msg->sg_cnt != 0) {
+	sg_cnt = le16_to_cpu(msg->sg_cnt);
+	if (sg_cnt != 1 && sg_cnt != 0) {
 		rtrs_err_rl(s,
 			    "Processing read request failed, invalid message\n");
 		return;
