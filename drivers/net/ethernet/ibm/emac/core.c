@@ -2677,9 +2677,16 @@ static int emac_init_phy(struct emac_instance *dev)
 				return res;
 
 			if (!of_phy_connect(ndev, np, &emac_adjust_link, 0,
-					    dev->phy_mode)) {
+					    dev->phy_mode))
+				res = -EINVAL;
+			else
+				res = phy_read_status(ndev->phydev);
+
+			if (res) {
+				if (ndev->phydev)
+					phy_disconnect(ndev->phydev);
 				of_phy_deregister_fixed_link(np);
-				return -EINVAL;
+				return res;
 			}
 
 			emac_adjust_link(ndev);
