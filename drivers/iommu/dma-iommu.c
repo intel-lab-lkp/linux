@@ -1187,7 +1187,8 @@ static phys_addr_t iommu_dma_map_swiotlb(struct device *dev, phys_addr_t phys,
 	 * Untrusted devices should not see padding areas with random leftover
 	 * kernel data, so zero the pre- and post-padding.
 	 * swiotlb_tbl_map_single() has initialized the bounce buffer proper to
-	 * the contents of the original memory buffer.
+	 * the contents of the original memory buffer, or to zero for a read on
+	 * a confidential guest.
 	 */
 	if (phys != (phys_addr_t)DMA_MAPPING_ERROR && dev_is_untrusted(dev)) {
 		size_t start, virt = (size_t)phys_to_virt(phys);
