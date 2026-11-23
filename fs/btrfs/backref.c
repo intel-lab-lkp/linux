@@ -3564,6 +3564,21 @@ out:
 	return ret;
 }
 
+static bool backref_uppers_checked(struct btrfs_backref_node *node)
+{
+	struct btrfs_backref_edge *edge;
+
+	list_for_each_entry(edge, &node->upper, list[LOWER]) {
+		struct btrfs_backref_node *upper = edge->node[UPPER];
+
+		if (upper->detached || !RB_EMPTY_NODE(&upper->rb_node))
+			continue;
+		if (!upper->checked || !backref_uppers_checked(upper))
+			return false;
+	}
+	return true;
+}
+
 /*
  * Finish the upwards linkage created by btrfs_backref_add_tree_node()
  */
@@ -3576,6 +3591,11 @@ int btrfs_backref_finish_upper_links(struct btrfs_backref_cache *cache,
 	LIST_HEAD(pending_edge);
 
 	ASSERT(start->checked);
+
+	if (unlikely(!backref_uppers_checked(start))) {
+		DEBUG_WARN("we should not have any unchecked nodes");
+		return -EUCLEAN;
+	}
 
 	rb_node = rb_simple_insert(&cache->rb_root, &start->simple_node);
 	if (rb_node)
@@ -3622,11 +3642,7 @@ int btrfs_backref_finish_upper_links(struct btrfs_backref_cache *cache,
 			continue;
 		}
 
-		/* Sanity check, we shouldn't have any unchecked nodes */
-		if (unlikely(!upper->checked)) {
-			DEBUG_WARN("we should not have any unchecked nodes");
-			return -EUCLEAN;
-		}
+		ASSERT(upper->checked);
 
 		rb_node = rb_simple_insert(&cache->rb_root, &upper->simple_node);
 		if (unlikely(rb_node))
