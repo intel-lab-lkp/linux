@@ -354,6 +354,10 @@ function convert_operands(count,opnd,       i,j,imm,mod)
 		if (match(ext, no_rex2_expr))
 			flags = add_flags(flags, "INAT_NO_REX2")
 
+		# check REX2 variant
+		if (match(ext, rex2_expr))
+			flags = add_flags(flags, "INAT_REX2_VARIANT")
+
 		# check REX prefix
 		if (match(opcode, rex_expr))
 			flags = add_flags(flags, "INAT_MAKE_PREFIX(INAT_PFX_REX)")
@@ -395,8 +399,6 @@ function convert_operands(count,opnd,       i,j,imm,mod)
 			lptable3[idx] = add_flags(lptable3[idx],flags)
 			variant = "INAT_VARIANT"
 		}
-		if (match(ext, rex2_expr))
-			table[idx] = add_flags(table[idx], "INAT_REX2_VARIANT")
 		if (!match(ext, lprefix_expr)){
 			table[idx] = add_flags(table[idx],flags)
 		}
