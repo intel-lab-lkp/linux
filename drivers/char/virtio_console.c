@@ -464,6 +464,8 @@ static struct port_buffer *alloc_buf(struct virtio_device *vdev, size_t buf_size
 	return buf;
 
 free_buf:
+	if (buf->dev)
+		put_device(buf->dev);
 	kfree(buf);
 fail:
 	return NULL;
