@@ -26,8 +26,8 @@
  * The content of this cache includes some of the outputs of GSS_Accept_sec_context,
  * being major_status, minor_status, context_handle, reply_token.
  * These are sent back to the client.
- * Sequence window management is handled by the kernel.  The window size if currently
- * a compile time constant.
+ * Sequence window management is handled by the kernel.  The window size is tunable
+ * via sysctl.
  *
  * When user-space is happy that a context is established, it places an entry
  * in the rpcsec_context cache. The key for this cache is the context_handle.
@@ -42,6 +42,7 @@
 #include <linux/types.h>
 #include <linux/module.h>
 #include <linux/pagemap.h>
+#include <linux/sysctl.h>
 #include <linux/user_namespace.h>
 
 #include <linux/sunrpc/auth_gss.h>
@@ -354,14 +355,35 @@ static struct rsi *rsi_update(struct cache_detail *cd, struct rsi *new, struct r
 #define	RSC_HASHBITS	10
 #define	RSC_HASHMAX	(1<<RSC_HASHBITS)
 
-#define GSS_SEQ_WIN	128
+#define GSS_SEQ_WIN_MIN		    0x80
+#define GSS_SEQ_WIN_DEFAULT	   0x400
+#define GSS_SEQ_WIN_MAX		0x100000
+
+static unsigned int gss_seq_win_size = GSS_SEQ_WIN_DEFAULT;
+
+static struct ctl_table_header *sysctl_table_header;
+
+static struct ctl_table gss_tunables_table[] = {
+	{
+		.procname	= "gss_seq_win_size",
+		.data		= &gss_seq_win_size,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= &(unsigned int[]){GSS_SEQ_WIN_MIN},
+		.extra2		= &(unsigned int[]){GSS_SEQ_WIN_MAX}
+	},
+};
+
 
 struct gss_svc_seq_data {
+	/* size of this context's sequence window.: */
+	u32			sd_size;
 	/* highest seq number seen so far: */
 	u32			sd_max;
-	/* for i such that sd_max-GSS_SEQ_WIN < i <= sd_max, the i-th bit of
+	/* for i such that sd_max-sd_size < i <= sd_max, the i-th bit of
 	 * sd_win is nonzero iff sequence number i has been seen already: */
-	unsigned long		sd_win[GSS_SEQ_WIN/BITS_PER_LONG];
+	unsigned long		*sd_win;
 	spinlock_t		sd_lock;
 };
 
@@ -390,6 +412,7 @@ static void rsc_free_rcu(struct rcu_head *head)
 	struct rsc *rsci = container_of(head, struct rsc, rcu_head);
 
 	kfree(rsci->handle.data);
+	bitmap_free(rsci->seqdata.sd_win);
 	kfree(rsci);
 }
 
@@ -437,11 +460,13 @@ update_rsc(struct cache_head *cnew, struct cache_head *ctmp)
 {
 	struct rsc *new = container_of(cnew, struct rsc, h);
 	struct rsc *tmp = container_of(ctmp, struct rsc, h);
+	struct gss_svc_seq_data *sd = &new->seqdata;
 
 	new->mechctx = tmp->mechctx;
 	tmp->mechctx = NULL;
-	memset(&new->seqdata, 0, sizeof(new->seqdata));
-	spin_lock_init(&new->seqdata.sd_lock);
+	sd->sd_max = 0;
+	bitmap_zero(sd->sd_win, sd->sd_size);
+	spin_lock_init(&sd->sd_lock);
 	new->cred = tmp->cred;
 	init_svc_cred(&tmp->cred);
 }
@@ -449,11 +474,24 @@ update_rsc(struct cache_head *cnew, struct cache_head *ctmp)
 static struct cache_head *
 rsc_alloc(void)
 {
-	struct rsc *rsci = kmalloc_obj(*rsci);
+	struct rsc *rsci = NULL;
+	struct gss_svc_seq_data *sd = NULL;
+
+	rsci = kzalloc_obj(*rsci, GFP_KERNEL);
+	if (!rsci)
+		goto error;
+	sd = &rsci->seqdata;
+	sd->sd_size = READ_ONCE(gss_seq_win_size);
+	sd->sd_win = bitmap_zalloc(sd->sd_size, GFP_KERNEL);
+	if (!sd->sd_win)
+		goto error;
+	return &rsci->h;
+error:
+	if (sd && sd->sd_win)
+		bitmap_free(sd->sd_win);
 	if (rsci)
-		return &rsci->h;
-	else
-		return NULL;
+		kfree(rsci);
+	return NULL;
 }
 
 static int rsc_upcall(struct cache_detail *cd, struct cache_head *h)
@@ -660,19 +698,19 @@ static bool gss_check_seq_num(const struct svc_rqst *rqstp, struct rsc *rsci,
 
 	spin_lock(&sd->sd_lock);
 	if (seq_num > sd->sd_max) {
-		if (seq_num >= sd->sd_max + GSS_SEQ_WIN) {
-			memset(sd->sd_win, 0, sizeof(sd->sd_win));
+		if (seq_num >= sd->sd_max + sd->sd_size) {
+			bitmap_zero(sd->sd_win, sd->sd_size);
 			sd->sd_max = seq_num;
 		} else while (sd->sd_max < seq_num) {
 			sd->sd_max++;
-			__clear_bit(sd->sd_max % GSS_SEQ_WIN, sd->sd_win);
+			__clear_bit(sd->sd_max % sd->sd_size, sd->sd_win);
 		}
-		__set_bit(seq_num % GSS_SEQ_WIN, sd->sd_win);
+		__set_bit(seq_num % sd->sd_size, sd->sd_win);
 		goto ok;
-	} else if (seq_num + GSS_SEQ_WIN <= sd->sd_max) {
+	} else if (seq_num + sd->sd_size <= sd->sd_max) {
 		goto toolow;
 	}
-	if (__test_and_set_bit(seq_num % GSS_SEQ_WIN, sd->sd_win))
+	if (__test_and_set_bit(seq_num % sd->sd_size, sd->sd_win))
 		goto alreadyseen;
 
 ok:
@@ -683,7 +721,7 @@ out:
 
 toolow:
 	trace_rpcgss_svc_seqno_low(rqstp, seq_num,
-				   sd->sd_max - GSS_SEQ_WIN,
+				   sd->sd_max - sd->sd_size,
 				   sd->sd_max);
 	goto out;
 alreadyseen:
@@ -1015,24 +1053,20 @@ svcauth_gss_set_client(struct svc_rqst *rqstp)
 }
 
 static bool
-svcauth_gss_proc_init_verf(struct cache_detail *cd, struct svc_rqst *rqstp,
-			   struct xdr_netobj *out_handle, int *major_status,
-			   u32 seq_num)
+svcauth_gss_proc_init_verf(struct rsc *rsci, struct svc_rqst *rqstp,
+			   int *major_status)
 {
 	struct xdr_stream *xdr = &rqstp->rq_res_stream;
-	struct rsc *rsci;
 	bool rc;
 
 	if (*major_status != GSS_S_COMPLETE)
 		goto null_verifier;
-	rsci = gss_svc_searchbyctx(cd, out_handle);
 	if (rsci == NULL) {
 		*major_status = GSS_S_NO_CONTEXT;
 		goto null_verifier;
 	}
 
-	rc = svcauth_gss_encode_verf(rqstp, rsci->mechctx, seq_num);
-	cache_put(&rsci->h, cd);
+	rc = svcauth_gss_encode_verf(rqstp, rsci->mechctx, rsci->seqdata.sd_size);
 	return rc;
 
 null_verifier:
@@ -1166,11 +1200,13 @@ svcauth_gss_legacy_init(struct svc_rqst *rqstp,
 {
 	struct xdr_stream *xdr = &rqstp->rq_arg_stream;
 	struct rsi *rsip, rsikey;
+	struct rsc *rscp;
 	__be32 *p;
 	u32 len;
 	int ret;
 	struct sunrpc_net *sn = net_generic(SVC_NET(rqstp), sunrpc_net_id);
 
+	rscp = NULL;
 	memset(&rsikey, 0, sizeof(rsikey));
 	if (dup_netobj(&rsikey.in_handle, &gc->gc_ctx))
 		return SVC_CLOSE;
@@ -1209,18 +1245,23 @@ svcauth_gss_legacy_init(struct svc_rqst *rqstp,
 		return SVC_CLOSE;
 
 	ret = SVC_CLOSE;
-	if (!svcauth_gss_proc_init_verf(sn->rsc_cache, rqstp, &rsip->out_handle,
-					&rsip->major_status, GSS_SEQ_WIN))
+	if (rsip->major_status == GSS_S_COMPLETE)
+		rscp = gss_svc_searchbyctx(sn->rsc_cache, &rsip->out_handle);
+	if (!svcauth_gss_proc_init_verf(rscp, rqstp, &rsip->major_status))
 		goto out;
 	if (!svcxdr_set_accept_stat(rqstp))
 		goto out;
 	if (!svcxdr_encode_gss_init_res(&rqstp->rq_res_stream, &rsip->out_handle,
 					&rsip->out_token, rsip->major_status,
-					rsip->minor_status, GSS_SEQ_WIN))
+					rsip->minor_status,
+					(rscp != NULL) ? rscp->seqdata.sd_size
+					: READ_ONCE(gss_seq_win_size)))
 		goto out;
 
 	ret = SVC_COMPLETE;
 out:
+	if (rscp != NULL)
+		cache_put(&rscp->h, sn->rsc_cache);
 	cache_put(&rsip->h, sn->rsi_cache);
 	return ret;
 }
@@ -1302,12 +1343,14 @@ static int svcauth_gss_proxy_init(struct svc_rqst *rqstp,
 {
 	struct xdr_netobj cli_handle;
 	struct gssp_upcall_data ud;
+	struct rsc *rscp;
 	uint64_t handle;
 	int status;
 	int ret;
 	struct net *net = SVC_NET(rqstp);
 	struct sunrpc_net *sn = net_generic(net, sunrpc_net_id);
 
+	rscp = NULL;
 	memset(&ud, 0, sizeof(ud));
 	ret = gss_read_proxy_verf(rqstp, gc, &ud.in_handle, &ud.in_token);
 	if (ret)
@@ -1337,18 +1380,23 @@ static int svcauth_gss_proxy_init(struct svc_rqst *rqstp,
 		goto out;
 	}
 
-	if (!svcauth_gss_proc_init_verf(sn->rsc_cache, rqstp, &cli_handle,
-					&ud.major_status, GSS_SEQ_WIN))
+	if (ud.major_status == GSS_S_COMPLETE)
+		rscp = gss_svc_searchbyctx(sn->rsc_cache, &cli_handle);
+	if (!svcauth_gss_proc_init_verf(rscp, rqstp, &ud.major_status))
 		goto out;
 	if (!svcxdr_set_accept_stat(rqstp))
 		goto out;
 	if (!svcxdr_encode_gss_init_res(&rqstp->rq_res_stream, &cli_handle,
 					&ud.out_token, ud.major_status,
-					ud.minor_status, GSS_SEQ_WIN))
+					ud.minor_status,
+					(rscp != NULL) ? rscp->seqdata.sd_size
+					: READ_ONCE(gss_seq_win_size)))
 		goto out;
 
 	ret = SVC_COMPLETE;
 out:
+	if (rscp != NULL)
+		cache_put(&rscp->h, sn->rsc_cache);
 	gss_free_in_token_pages(&ud.in_token);
 	gssp_free_upcall_data(&ud);
 	return ret;
@@ -2139,11 +2187,22 @@ gss_svc_shutdown_net(struct net *net)
 int
 gss_svc_init(void)
 {
-	return svc_auth_register(RPC_AUTH_GSS, &svcauthops_gss);
+	int err;
+
+	err = svc_auth_register(RPC_AUTH_GSS, &svcauthops_gss);
+	if (err)
+		return err;
+	if (!sysctl_table_header)
+		sysctl_table_header = register_sysctl("sunrpc", gss_tunables_table);
+	return 0;
 }
 
 void
 gss_svc_shutdown(void)
 {
+	if (sysctl_table_header) {
+		unregister_sysctl_table(sysctl_table_header);
+		sysctl_table_header = NULL;
+	}
 	svc_auth_unregister(RPC_AUTH_GSS);
 }
