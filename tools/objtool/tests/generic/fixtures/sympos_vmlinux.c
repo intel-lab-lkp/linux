@@ -26,8 +26,14 @@ static const char __modinfo[]
 	__attribute__((section(".modinfo"), used, aligned(1))) = "\0name=vmlinux";
 #endif
 
+#ifdef GLOBAL_DUP
+int dup_counter = 2;
+#elif defined(EXTERN_DUP)
+extern int dup_counter;
+#else
 /* volatile so it survives as an STT_OBJECT rather than being folded away */
 static volatile int dup_counter __attribute__((section(VARSEC))) = 1;
+#endif
 
 int FUNC_NAME(int x)
 {
