@@ -538,6 +538,13 @@ struct drm_atomic_commit {
 	 */
 	bool allow_modeset : 1;
 	/**
+	 * @test_only:
+	 *
+	 * This transaction is built for a DRM_MODE_ATOMIC_TEST_ONLY ioctl
+	 * and will not be passed to the driver's atomic commit hook.
+	 */
+	bool test_only : 1;
+	/**
 	 * @legacy_cursor_update:
 	 *
 	 * Hint to enforce legacy cursor IOCTL semantics.
