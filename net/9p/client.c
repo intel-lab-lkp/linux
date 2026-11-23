@@ -707,9 +707,17 @@ static struct p9_req_t *p9_client_zc_rpc(struct p9_client *c, int8_t type,
 		if (c->trans_mod->cancel(c, req))
 			p9_client_flush(c, req);
 
-		/* if we received the response anyway, don't signal error */
-		if (READ_ONCE(req->status) == REQ_STATUS_RCVD)
-			err = 0;
+		/* if we received the response anyway, don't signal error.
+		 * zc_request() may have returned without clamping the size
+		 * or handling RERROR/RLERROR, so only accept a response
+		 * within in_hdrlen.
+		 */
+		if (READ_ONCE(req->status) == REQ_STATUS_RCVD) {
+			/* echoes to wmb() in the callback */
+			smp_rmb();
+			if (req->rc.size <= in_hdrlen)
+				err = 0;
+		}
 	}
 recalc_sigpending:
 	if (sigpending) {
