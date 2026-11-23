@@ -153,6 +153,9 @@ static int exynos_audss_clk_probe(struct platform_device *pdev)
 
 	pll_ref = devm_clk_get(dev, "pll_ref");
 	pll_in = devm_clk_get(dev, "pll_in");
+	if (pll_in == ERR_PTR(-EPROBE_DEFER))
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "pll_in clock not ready\n");
 	if (!IS_ERR(pll_ref))
 		mout_audss_p[0] = __clk_get_name(pll_ref);
 	if (!IS_ERR(pll_in)) {
