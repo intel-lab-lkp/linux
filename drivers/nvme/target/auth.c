@@ -67,7 +67,9 @@ int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 		return 0;
 	}
 	len = strcspn(secret, "\n");
-	key = nvme_auth_extract_key(NULL, secret, len, &generated);
+	down_read(&nvmet_config_sem);
+	key = nvme_auth_extract_key(host->dhchap_keyring, secret, len, &generated);
+	up_read(&nvmet_config_sem);
 	if (IS_ERR(key)) {
 		pr_debug("%s: invalid key specification\n", __func__);
 		return PTR_ERR(key);
