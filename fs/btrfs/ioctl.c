@@ -289,6 +289,7 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	int ret;
 	const char *comp = NULL;
 	u32 inode_flags;
+	bool need_set_prop = false;
 	bool prop_set = false;
 
 	if (btrfs_root_readonly(root))
@@ -307,6 +308,7 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	if (ret)
 		return ret;
 
+	spin_lock(&inode->lock);
 	inode_flags = inode->flags;
 	if (fsflags & FS_SYNC_FL)
 		inode_flags |= BTRFS_INODE_SYNC;
@@ -330,13 +332,8 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 		inode_flags &= ~BTRFS_INODE_NOATIME;
 
 	/* If coming from FS_IOC_FSSETXATTR then skip unconverted flags */
-	if (!fa->flags_valid) {
-		/* 1 item for the inode */
-		trans = btrfs_start_transaction(root, 1);
-		if (IS_ERR(trans))
-			return PTR_ERR(trans);
+	if (!fa->flags_valid)
 		goto update_flags;
-	}
 
 	if (fsflags & FS_DIRSYNC_FL)
 		inode_flags |= BTRFS_INODE_DIRSYNC;
@@ -380,13 +377,8 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	 * flags and the compression property if FS_COMPR_FL or FS_NOCOMP_FL
 	 * changes.
 	 */
-	if (!((fsflags ^ old_fsflags) & (FS_COMPR_FL | FS_NOCOMP_FL))) {
-		/* 1 item for the inode */
-		trans = btrfs_start_transaction(root, 1);
-		if (IS_ERR(trans))
-			return PTR_ERR(trans);
+	if (!((fsflags ^ old_fsflags) & (FS_COMPR_FL | FS_NOCOMP_FL)))
 		goto update_flags;
-	}
 
 	/*
 	 * The COMPRESS flag can only be changed by users, while the NOCOMPRESS
@@ -399,8 +391,10 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	} else if (fsflags & FS_COMPR_FL) {
 		enum btrfs_compression_type comp_type;
 
-		if (IS_SWAPFILE(&inode->vfs_inode))
+		if (IS_SWAPFILE(&inode->vfs_inode)) {
+			spin_unlock(&inode->lock);
 			return -ETXTBSY;
+		}
 
 		inode_flags |= BTRFS_INODE_COMPRESS;
 		inode_flags &= ~BTRFS_INODE_NOCOMPRESS;
@@ -426,30 +420,40 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 		inode_flags &= ~(BTRFS_INODE_COMPRESS | BTRFS_INODE_NOCOMPRESS);
 	}
 
+	need_set_prop = true;
+
+update_flags:
+	inode->flags = inode_flags;
+	spin_unlock(&inode->lock);
+
 	/*
 	 * 1 for inode item
 	 * 1 for property
 	 */
-	trans = btrfs_start_transaction(root, 2);
+	trans = btrfs_start_transaction(root, need_set_prop ? 2 : 1);
 	if (IS_ERR(trans))
 		return PTR_ERR(trans);
 
-	if (comp) {
-		ret = btrfs_set_prop(trans, inode, "btrfs.compression",
-				     comp, strlen(comp), 0);
-		if (ret)
-			goto out_end_trans;
-		prop_set = true;
-	} else {
-		ret = btrfs_set_prop(trans, inode, "btrfs.compression", NULL, 0, 0);
-		prop_set = (ret == 0);
-		/* If ret == -ENODATA ignore and proceed to update inode item. */
-		if (ret && ret != -ENODATA)
-			goto out_end_trans;
+	if (need_set_prop) {
+		if (comp) {
+			ret = btrfs_set_prop(trans, inode, "btrfs.compression",
+					     comp, strlen(comp), 0);
+			if (ret)
+				goto out_end_trans;
+			prop_set = true;
+		} else {
+			ret = btrfs_set_prop(trans, inode, "btrfs.compression",
+					     NULL, 0, 0);
+			prop_set = (ret == 0);
+			/*
+			 * If ret == -ENODATA ignore and proceed to update inode
+			 * item.
+			 */
+			if (ret && ret != -ENODATA)
+				goto out_end_trans;
+		}
 	}
 
-update_flags:
-	inode->flags = inode_flags;
 	btrfs_update_inode_mapping_flags(inode);
 	btrfs_sync_inode_flags_to_i_flags(inode);
 	inode_inc_iversion(&inode->vfs_inode);
