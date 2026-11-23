@@ -10333,6 +10333,14 @@ static int check_helper_call(struct bpf_verifier_env *env, struct bpf_insn *insn
 		return -EINVAL;
 	}
 
+	if (fn->needs_rcu && in_sleepable(env) &&
+	    !env->cur_state->active_rcu_locks) {
+		verbose(env,
+			"helper %s#%d requires bpf_rcu_read_lock() in sleepable context\n",
+			func_id_name(func_id), func_id);
+		return -EINVAL;
+	}
+
 	/* Track non-sleepable context for helpers. */
 	if (!in_sleepable_context(env))
 		env->insn_aux_data[insn_idx].non_sleepable = true;
