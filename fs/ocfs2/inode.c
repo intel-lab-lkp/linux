@@ -1320,11 +1320,12 @@ static void ocfs2_clear_inode(struct inode *inode)
 	/*
 	 * ip_jinode is used to track txns against this inode. The journal is
 	 * flushed before it is shut down, so an inode cleaned up after that
-	 * has nothing left to release. Hold the shutdown lock so a journal
-	 * found here stays allocated until the release has finished.
+	 * has nothing left to release; shutdown detaches j_journal first.
+	 * Hold the shutdown lock so a journal found here stays allocated
+	 * until the release has finished.
 	 */
 	down_read(&osb->journal_shutdown_sem);
-	if (osb->journal)
+	if (osb->journal && osb->journal->j_journal)
 		jbd2_journal_release_jbd_inode(osb->journal->j_journal,
 					       &oi->ip_jinode);
 	up_read(&osb->journal_shutdown_sem);
