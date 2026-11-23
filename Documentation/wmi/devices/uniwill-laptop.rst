@@ -191,6 +191,14 @@ Indexed IO with IO ports with a granularity of a single byte can be performed us
 (read) and ``WIOP`` (write) ACPI control methods. Those ACPI methods are unused because they
 provide no benefit when compared to the native IO port access functions provided by the kernel.
 
+EC WMI fallback
+---------------
+
+Some devices do not expose the ``INOU0000`` ACPI device. On those devices the driver falls back to
+the EC WMI interface described in the previous sections (``GetSetULong``, method 4). Because this
+interface is only used for read-only access, the driver exposes the CPU/GPU temperature, fan speed
+and PWM sensors, but none of the features that require writing to the EC.
+
 Special thanks go to github user `pobrn` which developed the
 `qc71_laptop <https://github.com/pobrn/qc71_laptop>`_ driver on which this driver is partly based.
 The same is true for Tuxedo Computers, which developed the
