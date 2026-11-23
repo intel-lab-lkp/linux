@@ -11,6 +11,8 @@ void nf_defrag_ipv6_disable(struct net *net);
 int nf_ct_frag6_init(void);
 void nf_ct_frag6_cleanup(void);
 int nf_ct_frag6_gather(struct net *net, struct sk_buff *skb, u32 user);
+int nf_ct_frag6_gather_hook(struct net *net, struct sk_buff *skb, u32 user,
+			    bool preserve_transport);
 
 struct inet_frags_ctl;
 

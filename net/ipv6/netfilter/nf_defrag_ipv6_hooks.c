@@ -64,8 +64,10 @@ static unsigned int ipv6_defrag(void *priv,
 		return NF_ACCEPT;
 #endif
 
-	err = nf_ct_frag6_gather(state->net, skb,
-				 nf_ct6_defrag_user(state->hook, skb));
+	err = nf_ct_frag6_gather_hook(state->net, skb,
+				      nf_ct6_defrag_user(state->hook, skb),
+				      state->hook == NF_INET_PRE_ROUTING &&
+				      !nf_bridge_in_prerouting(skb));
 	/* queued */
 	if (err == -EINPROGRESS)
 		return NF_STOLEN;
