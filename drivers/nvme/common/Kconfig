@@ -3,6 +3,7 @@
 config NVME_KEYRING
        tristate
        select KEYS
+       select CRC32
 
 config NVME_AUTH
 	tristate
