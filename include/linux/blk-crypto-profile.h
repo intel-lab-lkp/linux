@@ -174,6 +174,7 @@ struct blk_crypto_profile {
 	 */
 	struct rw_semaphore lock;
 	struct lock_class_key lockdep_key;
+	unsigned int memflags;
 
 	/* List of idle slots, with least recently used slot at front */
 	wait_queue_head_t idle_slots_wait_queue;
