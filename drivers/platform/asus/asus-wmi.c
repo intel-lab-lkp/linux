@@ -660,6 +660,24 @@ static bool asus_wmi_dev_is_present(struct asus_wmi *asus, u32 dev_id)
 	return status == 0 && (retval & ASUS_WMI_DSTS_PRESENCE_BIT);
 }
 
+/*
+ * Some BIOSes implement the Vivobook-style thermal policy device but leave
+ * ASUS_WMI_DSTS_PRESENCE_BIT clear in its DSTS reply. The ProArt Studiobook 16
+ * (H7604JV) for instance returns the current mode with the USER and BIOS bits
+ * set (e.g. 0x02060002), while unsupported device IDs still fail with -ENODEV.
+ * Accept that pattern as well so platform_profile works on these machines.
+ */
+static bool asus_wmi_throttle_thermal_policy_vivo_is_present(struct asus_wmi *asus)
+{
+	const u32 mask = ASUS_WMI_DSTS_USER_BIT | ASUS_WMI_DSTS_BIOS_BIT;
+	u32 retval;
+
+	if (asus_wmi_get_devstate(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO, &retval))
+		return false;
+
+	return (retval & ASUS_WMI_DSTS_PRESENCE_BIT) || (retval & mask) == mask;
+}
+
 /* Keystone *******************************************************************/
 
 static int keystone_check_present(struct asus_wmi *asus)
@@ -5222,7 +5240,7 @@ static int asus_wmi_add(struct platform_device *pdev)
 
 	if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY))
 		asus->throttle_thermal_policy_dev = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY;
-	else if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO))
+	else if (asus_wmi_throttle_thermal_policy_vivo_is_present(asus))
 		asus->throttle_thermal_policy_dev = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO;
 
 	if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_TUF_RGB_MODE))
