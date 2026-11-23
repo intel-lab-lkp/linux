@@ -34,6 +34,26 @@
  */
 #define RTRS_RECONNECT_SEED 8000
 
+/*
+ * Delay before the first reconnect attempt after a failure, doubled on each
+ * further consecutive failure and capped at reconnect_delay_sec. Lets a path
+ * that recovers quickly (a transient CM error, a brief port flap) start
+ * retrying off this short initial delay instead of the full configured
+ * delay, while a path facing a genuinely dead fabric still settles at the
+ * same steady state as before. RTRS_RECONNECT_SEED jitter is added on top
+ * of every attempt as before, so the actual first retry lands anywhere in
+ * [RTRS_RECONNECT_BACKOFF_INIT_MS, RTRS_RECONNECT_BACKOFF_INIT_MS +
+ * RTRS_RECONNECT_SEED).
+ */
+/* Matches RTRS_RECONNECT_BACKOFF's value by coincidence, not by shared purpose. */
+#define RTRS_RECONNECT_BACKOFF_INIT_MS 1000
+/*
+ * Shifting RTRS_RECONNECT_BACKOFF_INIT_MS by more than this always exceeds
+ * reconnect_delay_sec's range (u8, so at most 255000 ms); capping the shift
+ * avoids relying on shift-by-large-amount being well defined.
+ */
+#define RTRS_RECONNECT_BACKOFF_MAX_SHIFT 8
+
 #define FIRST_CONN 0x01
 /* limit to 128 * 4k = 512k max IO */
 #define RTRS_MAX_SEGMENTS          128
@@ -1537,11 +1557,22 @@ static void rtrs_clt_err_recovery_work(struct work_struct *work)
 {
 	struct rtrs_clt_path *clt_path;
 	struct rtrs_clt_sess *clt;
-	int delay_ms;
+	unsigned int shift;
+	u32 delay_ms;
 
 	clt_path = container_of(work, struct rtrs_clt_path, err_recovery_work);
 	clt = clt_path->clt;
-	delay_ms = clt->reconnect_delay_sec * 1000;
+	/*
+	 * reconnect_attempts counts consecutive failures since the path last
+	 * came up (rtrs_clt_path_up() resets it to 0), so it doubles as the
+	 * backoff step: 0 failures so far -> the initial delay, each further
+	 * failure doubles it, capped once it reaches the configured steady
+	 * state delay.
+	 */
+	shift = min_t(unsigned int, clt_path->reconnect_attempts,
+		      RTRS_RECONNECT_BACKOFF_MAX_SHIFT);
+	delay_ms = min_t(u32, clt->reconnect_delay_sec * 1000,
+			 RTRS_RECONNECT_BACKOFF_INIT_MS << shift);
 	rtrs_clt_stop_and_destroy_conns(clt_path);
 	queue_delayed_work(rtrs_wq, &clt_path->reconnect_dwork,
 			   msecs_to_jiffies(delay_ms +
