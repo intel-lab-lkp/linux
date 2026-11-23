@@ -416,6 +416,9 @@ int omap_rtc_power_off_program(void)
 	int seconds;
 	u32 val;
 
+	if (!rtc)
+		return -ENODEV;
+
 	rtc->type->unlock(rtc);
 	/* enable pmic_power_en control */
 	val = rtc_readl(rtc, OMAP_RTC_PMIC_REG);
@@ -481,17 +484,19 @@ EXPORT_SYMBOL(omap_rtc_power_off_program);
  */
 static void omap_rtc_power_off(void)
 {
+	struct omap_rtc *rtc = omap_rtc_power_off_rtc;
 	u32 val;
 
-	omap_rtc_power_off_program();
+	if (omap_rtc_power_off_program())
+		return;
 
 	/* Set PMIC power enable and EXT_WAKEUP in case PB power on is used */
-	omap_rtc_power_off_rtc->type->unlock(omap_rtc_power_off_rtc);
-	val = rtc_readl(omap_rtc_power_off_rtc, OMAP_RTC_PMIC_REG);
+	rtc->type->unlock(rtc);
+	val = rtc_readl(rtc, OMAP_RTC_PMIC_REG);
 	val |= OMAP_RTC_PMIC_POWER_EN_EN | OMAP_RTC_PMIC_EXT_WKUP_POL(0) |
 			OMAP_RTC_PMIC_EXT_WKUP_EN(0);
-	rtc_writel(omap_rtc_power_off_rtc, OMAP_RTC_PMIC_REG, val);
-	omap_rtc_power_off_rtc->type->lock(omap_rtc_power_off_rtc);
+	rtc_writel(rtc, OMAP_RTC_PMIC_REG, val);
+	rtc->type->lock(rtc);
 
 	/*
 	 * Wait for alarm to trigger (within one second) and external PMIC to
@@ -913,9 +918,9 @@ static void omap_rtc_remove(struct platform_device *pdev)
 	struct omap_rtc *rtc = platform_get_drvdata(pdev);
 	u8 reg;
 
-	if (pm_power_off == omap_rtc_power_off &&
-			omap_rtc_power_off_rtc == rtc) {
-		pm_power_off = NULL;
+	if (omap_rtc_power_off_rtc == rtc) {
+		if (pm_power_off == omap_rtc_power_off)
+			pm_power_off = NULL;
 		omap_rtc_power_off_rtc = NULL;
 	}
 
