@@ -455,142 +455,145 @@ impl<'gpu> Gpu<'gpu> {
     ) -> impl PinInit<Self, Error> + use<'gpu, 'a> {
         let dev = pdev.as_ref();
 
-        try_pin_init!(Self {
-            spec: Spec::new(dev, bar).inspect(|spec| {
-                dev_info!(dev,"NVIDIA ({})\n", spec);
-            })?,
+        pin_init::pin_init_scope(move || {
+            let spec = Spec::new(dev, bar).inspect(|spec| {
+                dev_info!(dev, "NVIDIA ({})\n", spec);
+            })?;
+            let dma_mask = hal::gpu_hal(spec.chipset).dma_mask();
+            // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
+            // still constructing it, so no concurrent DMA allocations can exist.
+            unsafe { pdev.dma_set_mask_and_coherent(dma_mask)? };
 
-            tree: Tree::new(pdev, bar, spec.chipset, irq::gsp::GSP_SUBTREE.into())?,
+            // Nova walks SG segments to build page tables, so their length is
+            // irrelevant to the device.
+            //
+            // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
+            // still constructing it, so no concurrent DMA allocations can exist.
+            unsafe { pdev.dma_set_max_seg_size(u32::MAX) };
 
-            _: {
-                let dma_mask = hal::gpu_hal(spec.chipset).dma_mask();
+            Ok(try_pin_init!(Self {
+                spec,
 
-                // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
-                // still constructing it, so no concurrent DMA allocations can exist.
-                unsafe { pdev.dma_set_mask_and_coherent(dma_mask)? };
+                tree: Tree::new(pdev, bar, spec.chipset, irq::gsp::GSP_SUBTREE.into())?,
 
-                // Nova walks SG segments to build page tables, so their length is
-                // irrelevant to the device.
-                //
-                // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
-                // still constructing it, so no concurrent DMA allocations can exist.
-                unsafe { pdev.dma_set_max_seg_size(u32::MAX) };
+                _: {
+                    // We must wait for GFW_BOOT completion before doing any significant setup on
+                    // the GPU.
+                    Self::wait_gfw_boot_completion(dev, bar, spec.chipset)?;
+                },
 
-                // We must wait for GFW_BOOT completion before doing any significant setup on the GPU.
-                Self::wait_gfw_boot_completion(dev, bar, spec.chipset)?;
-            },
+                // Initialize this early because `gsp_resources` depends on it.
+                sysmem_flush: SysmemFlush::register(dev, bar, spec.chipset)?,
 
-            // Initialize this early because `gsp_resources` depends on it.
-            sysmem_flush: SysmemFlush::register(dev, bar, spec.chipset)?,
+                gsp_resources <- try_pin_init!(GspResources {
+                    device: pdev,
 
-            gsp_resources <- try_pin_init!(GspResources {
-                device: pdev,
+                    spec: *spec,
 
-                spec: *spec,
-
-                bar,
-
-                gsp_falcon: Falcon::new(dev, spec.chipset, bar)?,
-
-                sec2_falcon: Falcon::new(dev, spec.chipset, bar)?,
-
-                fsp: Fsp::try_new(dev, bar, spec.chipset)?,
-
-                timer: Timer::setup(dev, bar, spec.chipset, fsp.as_ref())?,
-
-                vgpu: VgpuManager::new(pdev, spec.chipset, fsp.as_mut()),
-
-                gsp <- Gsp::new(pdev, bar),
-
-                // This member must be initialized last, so the `UnloadBundle` can never be dropped
-                // from outside of the constructed `GspResources`, ensuring that the unload sequence
-                // is properly run in case of failure.
-                unload_bundle: gsp.boot(GspBootContext {
-                    pdev,
                     bar,
-                    chipset: spec.chipset,
-                    gsp_falcon,
-                    sec2_falcon,
-                    fsp: fsp.as_mut(),
-                    vgpu,
-                })?,
-            }),
 
-            _: {
-                irq::gsp::quiesce(tree.get_ref(), &gsp_resources.gsp_falcon);
-            },
+                    gsp_falcon: Falcon::new(dev, spec.chipset, bar)?,
 
-            // SAFETY: The registration is owned by `Gpu`, which is dropped when the device is
-            // unbound, so the registration's `Drop` runs.
-            _gsp_subtree <- unsafe {
-                GspSubtree::new(
-                    pdev,
-                    tree.get_ref(),
-                    &gsp_resources.get_ref().gsp_falcon,
-                    &gsp_resources.get_ref().gsp.cmdq,
-                )
-            },
+                    sec2_falcon: Falcon::new(dev, spec.chipset, bar)?,
 
-            // No interrupt announces the messages that the GSP posted during boot, before the
-            // SWGEN0 latch was cleared.
-            _: {
-                gsp_resources.gsp.cmdq.drain()?;
-            },
+                    fsp: Fsp::try_new(dev, bar, spec.chipset)?,
 
-            gsp_static_info: {
-                // Obtain and display basic GPU information.
-                let info = gsp_resources.gsp.get_static_info()?;
-                match info.gpu_name() {
-                    Ok(name) => dev_info!(dev, "GPU name: {}\n", name),
-                    Err(e) => dev_warn!(dev, "GPU name unavailable: {:?}\n", e),
-                }
+                    timer: Timer::setup(dev, bar, spec.chipset, fsp.as_ref())?,
 
-                if !info.usable_fb_regions.is_empty() {
-                    dev_dbg!(dev, "Usable FB regions:\n");
-                    for region in &info.usable_fb_regions {
-                        dev_dbg!(dev, "  - {:#x?}\n", region);
+                    vgpu: VgpuManager::new(pdev, spec.chipset, fsp.as_mut()),
+
+                    gsp <- Gsp::new(pdev, bar),
+
+                    // This member must be initialized last, so the `UnloadBundle` can never be
+                    // dropped from outside of the constructed `GspResources`, ensuring that the
+                    // unload sequence is properly run in case of failure.
+                    unload_bundle: gsp.boot(GspBootContext {
+                        pdev,
+                        bar,
+                        chipset: spec.chipset,
+                        gsp_falcon,
+                        sec2_falcon,
+                        fsp: fsp.as_mut(),
+                        vgpu,
+                    })?,
+                }),
+
+                _: {
+                    irq::gsp::quiesce(tree.get_ref(), &gsp_resources.gsp_falcon);
+                },
+
+                // SAFETY: The registration is owned by `Gpu`, which is dropped when the device is
+                // unbound, so the registration's `Drop` runs.
+                _gsp_subtree <- unsafe {
+                    GspSubtree::new(
+                        pdev,
+                        tree.get_ref(),
+                        &gsp_resources.get_ref().gsp_falcon,
+                        &gsp_resources.get_ref().gsp.cmdq,
+                    )
+                },
+
+                // No interrupt announces the messages that the GSP posted during boot, before the
+                // SWGEN0 latch was cleared.
+                _: {
+                    gsp_resources.gsp.cmdq.drain()?;
+                },
+
+                gsp_static_info: {
+                    // Obtain and display basic GPU information.
+                    let info = gsp_resources.gsp.get_static_info()?;
+                    match info.gpu_name() {
+                        Ok(name) => dev_info!(dev, "GPU name: {}\n", name),
+                        Err(e) => dev_warn!(dev, "GPU name unavailable: {:?}\n", e),
                     }
 
-                    dev_dbg!(
-                        dev,
-                        "Total usable VRAM: {} MiB\n",
-                        info.vram_size() / u64::SZ_1M
-                    );
-                }
+                    if !info.usable_fb_regions.is_empty() {
+                        dev_dbg!(dev, "Usable FB regions:\n");
+                        for region in &info.usable_fb_regions {
+                            dev_dbg!(dev, "  - {:#x?}\n", region);
+                        }
 
-                info
-            },
+                        dev_dbg!(
+                            dev,
+                            "Total usable VRAM: {} MiB\n",
+                            info.vram_size() / u64::SZ_1M
+                        );
+                    }
 
-            // Create GPU memory manager owning memory management resources.
-            mm: {
-                let usable_vram = gsp_static_info.usable_fb_regions.first().ok_or(ENODEV)?;
-                let buddy_params = GpuBuddyParams {
-                    base_offset: usable_vram.start,
-                    size: usable_vram.end - usable_vram.start,
-                    chunk_size: Alignment::SZ_4K,
-                };
+                    info
+                },
 
-                GpuMm::new(
-                    bar,
-                    gsp_resources.spec.chipset,
-                    buddy_params,
-                    VramAddress::from_raw(gsp_static_info.total_fb_end),
-                )?
-            },
+                // Create GPU memory manager owning memory management resources.
+                mm: {
+                    let usable_vram = gsp_static_info.usable_fb_regions.first().ok_or(ENODEV)?;
+                    let buddy_params = GpuBuddyParams {
+                        base_offset: usable_vram.start,
+                        size: usable_vram.end - usable_vram.start,
+                        chunk_size: Alignment::SZ_4K,
+                    };
 
-            // Create BAR1 user interface for CPU access to GPU virtual memory.
-            bar_user <- {
-                let pdb_addr = VramAddress::from_raw(gsp_static_info.bar1_pde_base);
-                let bar1_idx = crate::driver::bar1_resource_index(pdev)?;
-                let bar1_size = pdev.resource_len(bar1_idx)?;
+                    GpuMm::new(
+                        bar,
+                        gsp_resources.spec.chipset,
+                        buddy_params,
+                        VramAddress::from_raw(gsp_static_info.total_fb_end),
+                    )?
+                },
 
-                BarUser::new(
-                    pdb_addr,
-                    gsp_resources.spec.chipset,
-                    bar1_size,
-                    bar1,
-                )
-            },
+                // Create BAR1 user interface for CPU access to GPU virtual memory.
+                bar_user <- {
+                    let pdb_addr = VramAddress::from_raw(gsp_static_info.bar1_pde_base);
+                    let bar1_idx = crate::driver::bar1_resource_index(pdev)?;
+                    let bar1_size = pdev.resource_len(bar1_idx)?;
+
+                    BarUser::new(
+                        pdb_addr,
+                        gsp_resources.spec.chipset,
+                        bar1_size,
+                        bar1,
+                    )
+                },
+            }))
         })
     }
 
