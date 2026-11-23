@@ -1577,7 +1577,7 @@ static struct wireless_dev *add_virtual_intf(struct wiphy *wiphy,
 validate_interface:
 	mutex_lock(&wl->vif_mutex);
 	if (wl->vif_num == WILC_NUM_CONCURRENT_IFC) {
-		pr_err("Reached maximum number of interface\n");
+		wiphy_err(wiphy, "Reached maximum number of interface\n");
 		mutex_unlock(&wl->vif_mutex);
 		return ERR_PTR(-EINVAL);
 	}
