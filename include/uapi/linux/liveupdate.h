@@ -252,4 +252,52 @@ struct liveupdate_session_get_name {
 #define LIVEUPDATE_SESSION_GET_NAME					\
 	_IO(LIVEUPDATE_IOCTL_TYPE, LIVEUPDATE_CMD_SESSION_GET_NAME)
 
+/**
+ * struct liveupdate_shmem_retrieve_arg - Argument to retrieve a tmpfs file
+ * @size: Input; sizeof(struct liveupdate_shmem_retrieve_arg)
+ * @fd:   Input; The file to restore the preserved file into.
+ *
+ * Passed via &struct liveupdate_session_retrieve_fd.arg to retrieve a file that
+ * was preserved from a tmpfs mount. Such files can only be retrieved with this
+ * argument, and memfds can only be retrieved without it. Otherwise, the
+ * retrieve fails with -EINVAL.
+ *
+ * The kernel restores the contents and size of the preserved file into @fd,
+ * which must be an empty regular file on a tmpfs mount, opened for writing, and
+ * returns a new file descriptor for the same open file as @fd in &struct
+ * liveupdate_session_retrieve_fd.fd. Userspace creates the file, and its path,
+ * owner, mode and file status flags are left unchanged. To keep anyone from
+ * accessing the file before it is complete, userspace can create it with
+ * O_TMPFILE and link it with linkat() after the retrieve. The blocks of the
+ * file are charged to the mount of @fd, and its memory to the memory cgroup of
+ * the caller.
+ *
+ * Userspace must not use the file, e.g. map it, until the retrieve returns.
+ * Otherwise, the retrieve can fail permanently.
+ *
+ * LUO keeps a reference to the file until the session is finished. Since the
+ * file is open for writing, it can't be executed until then (execve() fails
+ * with -ETXTBSY).
+ *
+ * The following errors can be retried, e.g. with another file:
+ *
+ * - EBADF: @fd is not a file descriptor opened for writing.
+ * - EINVAL: @fd is not an empty regular file on a tmpfs mount.
+ * - EPERM: @fd is immutable.
+ * - EBUSY: LUO already manages @fd, e.g. because it is preserved in an
+ *   outgoing session.
+ *
+ * The following errors happen while restoring the contents, or because this
+ * kernel can't restore the preserved file. They are permanent, and retrieving
+ * the token again returns the same error. @fd is left empty.
+ *
+ * - ENOMEM: Out of memory.
+ * - ENOSPC: The contents don't fit on the mount of @fd.
+ * - EOPNOTSUPP, EINVAL: This kernel can't restore the preserved file.
+ */
+struct liveupdate_shmem_retrieve_arg {
+	__u32	size;
+	__s32	fd;
+};
+
 #endif /* _UAPI_LIVEUPDATE_H */
