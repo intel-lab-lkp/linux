@@ -2870,6 +2870,7 @@ __bpf_kfunc s32 scx_bpf_sub_grant(u64 cgroup_id, u64 caps,
 	LIST_HEAD(to_deliver);
 	s32 si, ret;
 
+	guard(rcu)();
 	guard(irqsave)();
 
 	ret = sub_cap_preamble(cgroup_id, caps, aux, &parent, &child);
@@ -2999,6 +3000,7 @@ __bpf_kfunc void scx_bpf_sub_revoke(u64 cgroup_id, u64 caps,
 	LIST_HEAD(to_deliver);
 	s32 si, ret;
 
+	guard(rcu)();
 	guard(irqsave)();
 
 	if (sub_cap_preamble(cgroup_id, caps, aux, &parent, &child))
@@ -3092,6 +3094,7 @@ __bpf_kfunc s32 scx_bpf_sub_caps(u64 cgroup_id, u64 caps, struct scx_cmask *out_
 	struct scx_pshard **pshard;
 	s32 si, ret;
 
+	guard(rcu)();
 	guard(irqsave)();
 
 	sch = scx_prog_sched(aux);
