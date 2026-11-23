@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0
 # description: Test ftrace direct functions against tracers
 
+# Make sure trace_printk goes to the main buffer
+if [ -f options/trace_printk_dest ]; then
+	echo 1 > options/trace_printk_dest
+fi
+
 rmmod ftrace-direct ||:
 if ! modprobe ftrace-direct ; then
   echo "No ftrace-direct sample module - please make CONFIG_SAMPLE_FTRACE_DIRECT=m"
