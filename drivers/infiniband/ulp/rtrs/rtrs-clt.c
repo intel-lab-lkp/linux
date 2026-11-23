@@ -26,11 +26,13 @@
  */
 #define RTRS_RECONNECT_BACKOFF 1000
 /*
- * Wait for additional random time between 0 and 8 seconds
+ * Wait for additional random time in the range [0, 8) seconds
  * before starting to reconnect to avoid clients reconnecting
- * all at once in case of a major network outage
+ * all at once in case of a major network outage.
+ * Expressed in milliseconds, like RTRS_RECONNECT_BACKOFF, since
+ * it is added to a millisecond delay before conversion to jiffies.
  */
-#define RTRS_RECONNECT_SEED 8
+#define RTRS_RECONNECT_SEED 8000
 
 #define FIRST_CONN 0x01
 /* limit to 128 * 4k = 512k max IO */
