@@ -77,6 +77,14 @@ test_stat_record_report() {
     err=1
     return
   fi
+  cpu=$(sed 's/[-,].*//' /sys/devices/system/cpu/online)
+  if ! perf stat record -e "task-clock/cpu=${cpu}/,task-clock" -o - true | \
+    perf stat report -i - 2>&1 | grep -E -q "task-clock/cpu=${cpu}/"
+  then
+    echo "stat record and report test [Failed per-evsel CPU]"
+    err=1
+    return
+  fi
   echo "stat record and report test [Success]"
 }
 
@@ -86,6 +94,14 @@ test_stat_record_script() {
     grep -E -q "CPU[[:space:]]+THREAD[[:space:]]+VAL[[:space:]]+ENA[[:space:]]+RUN[[:space:]]+TIME[[:space:]]+EVENT"
   then
     echo "stat record and script test [Failed]"
+    err=1
+    return
+  fi
+  cpu=$(sed 's/[-,].*//' /sys/devices/system/cpu/online)
+  if ! perf stat record -e "task-clock/cpu=${cpu}/,task-clock" -o - true | \
+    perf script -i - 2>&1 | grep -E -q "task-clock/cpu=${cpu}/"
+  then
+    echo "stat record and script test [Failed per-evsel CPU]"
     err=1
     return
   fi

@@ -1822,7 +1822,7 @@ void evsel__config(struct evsel *evsel, const struct record_opts *opts,
 		attr->exclude_user   = 1;
 	}
 
-	if (evsel->core.pmu_cpus || evsel->unit)
+	if (evsel->core.cpus || evsel->core.pmu_cpus || evsel->unit)
 		evsel->core.attr.read_format |= PERF_FORMAT_ID;
 
 	/*

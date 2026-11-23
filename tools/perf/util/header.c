@@ -5962,6 +5962,11 @@ int perf_event__process_event_update(const struct perf_tool *tool __maybe_unused
 		if (map) {
 			perf_cpu_map__put(evsel->core.pmu_cpus);
 			evsel->core.pmu_cpus = map;
+			if (!evsel->counts) {
+				perf_cpu_map__put(evsel->core.cpus);
+				evsel->core.cpus = perf_cpu_map__get(map);
+				evsel->core.requires_cpu = !perf_cpu_map__has_any_cpu(map);
+			}
 		} else
 			pr_err("failed to get event_update cpus\n");
 		break;

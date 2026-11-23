@@ -8,6 +8,7 @@
 
 #include <linux/err.h>
 #include <linux/zalloc.h>
+#include <perf/cpumap.h>
 
 #include "counts.h"
 #include "cpumap.h"
@@ -674,6 +675,23 @@ int perf_event__process_stat_event(const struct perf_tool *tool __maybe_unused,
 		return -EINVAL;
 	}
 	cpu_map_idx = perf_cpu_map__idx(evsel__cpus(counter), (struct perf_cpu){.cpu = st->cpu});
+	if (cpu_map_idx == -1 && (s32)st->cpu == -1 && counter->counts &&
+	    evsel__nr_cpus(counter) > 0) {
+		/*
+		 * Older perf tools wrote pmu_cpus instead of cpus in
+		 * PERF_EVENT_UPDATE__CPUS, leaving per-task counters with a
+		 * CPU list instead of the "any CPU" (-1) map used by their
+		 * PERF_RECORD_STAT events.
+		 */
+		struct perf_cpu_map *any_cpu = perf_cpu_map__new_any_cpu();
+
+		if (any_cpu) {
+			perf_cpu_map__put(counter->core.cpus);
+			counter->core.cpus = any_cpu;
+			counter->core.requires_cpu = false;
+			cpu_map_idx = 0;
+		}
+	}
 	if (cpu_map_idx == -1) {
 		pr_err("Invalid CPU %d for event %s.\n", st->cpu, evsel__name(counter));
 		return -EINVAL;
