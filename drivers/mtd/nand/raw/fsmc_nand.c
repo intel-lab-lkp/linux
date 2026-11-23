@@ -871,7 +871,7 @@ static int fsmc_nand_probe_config_dt(struct platform_device *pdev,
 	u32 val;
 	int ret;
 
-	nand->options = 0;
+	nand->options = NAND_USES_DMA;
 
 	if (!of_property_read_u32(np, "bank-width", &val)) {
 		if (val == 2) {
