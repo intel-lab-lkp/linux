@@ -1208,7 +1208,7 @@ config MFD_OCELOT
 	  through different interfaces, including SPI, I2C, and PCIe.
 
 	  Say yes here to add support for Ocelot chips (VSC7511, VSC7512,
-	  VSC7513, VSC7514) controlled externally.
+	  VSC7513, VSC7514) and LAN9645x chips controlled externally.
 
 	  To compile this driver as a module, choose M here: the module will be
 	  called ocelot-soc.
