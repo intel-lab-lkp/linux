@@ -244,6 +244,9 @@ static int _div_round_closest(const struct clk_div_table *table,
 	int up, down;
 	unsigned long up_rate, down_rate;
 
+	if (rate >= parent_rate)
+		return table ? _round_up_table(table, 1) : 1;
+
 	up = DIV_ROUND_UP_ULL((u64)parent_rate, rate);
 	down = parent_rate / rate;
 
