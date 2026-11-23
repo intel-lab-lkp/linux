@@ -261,15 +261,9 @@ static int asm9260_rtc_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->iobase))
 		return PTR_ERR(priv->iobase);
 
-	priv->clk = devm_clk_get(dev, "ahb");
+	priv->clk = devm_clk_get_enabled(dev, "ahb");
 	if (IS_ERR(priv->clk))
 		return PTR_ERR(priv->clk);
-
-	ret = clk_prepare_enable(priv->clk);
-	if (ret) {
-		dev_err(dev, "Failed to enable clk!\n");
-		return ret;
-	}
 
 	ccr = ioread32(priv->iobase + HW_CCR);
 	/* if dev is not enabled, reset it */
@@ -287,7 +281,7 @@ static int asm9260_rtc_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->rtc)) {
 		ret = PTR_ERR(priv->rtc);
 		dev_err(dev, "Failed to register RTC device: %d\n", ret);
-		goto err_return;
+		return ret;
 	}
 
 	ret = devm_request_threaded_irq(dev, irq_alarm, NULL,
@@ -296,14 +290,10 @@ static int asm9260_rtc_probe(struct platform_device *pdev)
 	if (ret < 0) {
 		dev_err(dev, "can't get irq %i, err %d\n",
 			irq_alarm, ret);
-		goto err_return;
+		return ret;
 	}
 
 	return 0;
-
-err_return:
-	clk_disable_unprepare(priv->clk);
-	return ret;
 }
 
 static void asm9260_rtc_remove(struct platform_device *pdev)
@@ -312,7 +302,6 @@ static void asm9260_rtc_remove(struct platform_device *pdev)
 
 	/* Disable alarm matching */
 	iowrite32(BM_AMR_OFF, priv->iobase + HW_AMR);
-	clk_disable_unprepare(priv->clk);
 }
 
 static const struct of_device_id asm9260_dt_ids[] = {
