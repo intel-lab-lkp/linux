@@ -11138,6 +11138,8 @@ __bpf_kfunc struct task_struct *scx_bpf_dsq_peek(u64 dsq_id,
 	struct scx_sched *sch;
 	struct scx_dispatch_q *dsq;
 
+	guard(rcu)();
+
 	sch = scx_prog_sched(aux);
 	if (unlikely(!sch))
 		return NULL;
@@ -11942,6 +11944,8 @@ __bpf_kfunc struct task_struct *scx_bpf_cid_curr(s32 cid, const struct bpf_prog_
 __bpf_kfunc struct task_struct *scx_bpf_tid_to_task(u64 tid)
 {
 	struct sched_ext_entity *scx;
+
+	guard(rcu)();
 
 	if (!scx_tid_to_task_enabled()) {
 		struct scx_sched *sch = rcu_dereference(scx_root);
