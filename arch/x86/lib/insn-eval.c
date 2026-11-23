@@ -1700,6 +1700,7 @@ bool insn_is_nop(struct insn *insn)
 	u8 sib = 0, sib_scale, sib_index, sib_base;
 	u8 nrex, rex;
 	u8 p, rep = 0;
+	u8 op0, op1;
 
 	if ((nrex = insn->rex_prefix.nbytes)) {
 		rex = insn->rex_prefix.bytes[nrex-1];
@@ -1745,21 +1746,25 @@ bool insn_is_nop(struct insn *insn)
 	}
 
 	/*
-	 * Opcode map munging:
+	 * Opcode map handling:
 	 *
 	 * REX2: 0 - single byte opcode
 	 *       1 - 0f second byte opcode
 	 */
 	switch (m) {
-	case 0: break;
-	case 1: insn->opcode.value <<= 8;
-		insn->opcode.value |= 0x0f;
+	case 0:
+		op0 = insn->opcode.bytes[0];
+		op1 = insn->opcode.nbytes == 2 ? insn->opcode.bytes[1] : 0;
+		break;
+	case 1:
+		op0 = 0x0f;
+		op1 = insn->opcode.bytes[0];
 		break;
 	default:
 		return false;
 	}
 
-	switch (insn->opcode.bytes[0]) {
+	switch (op0) {
 	case 0x0f: /* 2nd byte */
 		break;
 
@@ -1811,7 +1816,7 @@ bool insn_is_nop(struct insn *insn)
 		return false;
 	}
 
-	switch (insn->opcode.bytes[1]) {
+	switch (op1) {
 	case 0x1f:
 		return modrm_reg == 0; /* 0f 1f /0 -- NOPL */
 
