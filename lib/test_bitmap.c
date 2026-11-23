@@ -1138,7 +1138,7 @@ static struct test_bitmap_cut test_cut[] = {
 	},
 	{ 16, BITS_PER_LONG * 2 + 1, BITS_PER_LONG * 2 + 1 + 16,
 		{ 0x0000ffffUL, 0x5a5a5a5aUL, 0x5a5a5a5aUL, 0x5a5a5a5aUL },
-		{ 0x2d2dffffUL, },
+		{ 0x0000ffffUL, },
 	},
 };
 

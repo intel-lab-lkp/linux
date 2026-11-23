@@ -210,6 +210,8 @@ void bitmap_cut(unsigned long *dst, const unsigned long *src,
 	}
 
 	memmove(dst, src, len * sizeof(*dst));
+	if (nbits % BITS_PER_LONG)
+		dst[len - 1] &= BITMAP_LAST_WORD_MASK(nbits);
 
 	while (cut--) {
 		for (i = first / BITS_PER_LONG; i < len; i++) {
