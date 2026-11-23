@@ -9,7 +9,8 @@
  *		- X2A
  *		- Xlite V3
  *	- Kysona
- *		-M600
+ *		- M600
+ *		- M600 V2
  *	- ATK
  *		- VXE R1 SE+
  *	- VXE
