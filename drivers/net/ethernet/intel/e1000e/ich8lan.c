@@ -4834,9 +4834,11 @@ static s32 e1000_get_bus_info_ich8lan(struct e1000_hw *hw)
 static s32 e1000_reset_hw_ich8lan(struct e1000_hw *hw)
 {
 	struct e1000_dev_spec_ich8lan *dev_spec = &hw->dev_spec.ich8lan;
+	struct e1000_adapter *adapter = hw->adapter;
 	u16 kum_cfg;
 	u32 ctrl, reg;
 	s32 ret_val;
+	int tries;
 
 	/* Prevent the PCI-E bus from sticking if there is no TLP connection
 	 * on the last TLP read/write transaction when MAC is reset.
@@ -4895,10 +4897,27 @@ static s32 e1000_reset_hw_ich8lan(struct e1000_hw *hw)
 			e1000_gate_hw_phy_config_ich8lan(hw, true);
 	}
 	ret_val = e1000_acquire_swflag_ich8lan(hw);
-	e_dbg("Issuing a global reset to ich8lan\n");
-	ew32(CTRL, (ctrl | E1000_CTRL_RST));
-	/* cannot issue a flush here because it hangs the hardware */
-	msleep(20);
+	for (tries = 0; ; tries++) {
+		e_dbg("Issuing a global reset to ich8lan\n");
+		ew32(CTRL, (ctrl | E1000_CTRL_RST));
+		/* cannot issue a flush here because it hangs the hardware */
+		msleep(20);
+
+		/* Some I219 occasionally ignore the reset of the MAC, mostly
+		 * right after a previous reset, and CTRL keeps its value.
+		 * GIO_MASTER_DISABLE then stays set from
+		 * e1000e_disable_pcie_master() above, so the MAC can't fetch
+		 * descriptors and Tx hangs. Issue the reset again.
+		 */
+		reg = er32(CTRL);
+		if (!(reg & E1000_CTRL_GIO_MASTER_DISABLE) || tries >= 2)
+			break;
+		e_warn("Global reset not applied (CTRL 0x%08x), retrying\n",
+		       reg);
+	}
+	if (reg & E1000_CTRL_GIO_MASTER_DISABLE)
+		e_err("Global reset not applied after %d tries (CTRL 0x%08x)\n",
+		      tries + 1, reg);
 
 	/* Set Phy Config Counter to 50msec */
 	if (hw->mac.type == e1000_pch2lan) {
