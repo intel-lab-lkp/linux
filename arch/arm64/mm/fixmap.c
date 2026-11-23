@@ -126,12 +126,19 @@ void __set_fixmap(enum fixed_addresses idx,
 
 	ptep = fixmap_pte(addr);
 
-	if (pgprot_val(flags)) {
-		__set_pte(ptep, pfn_pte(phys >> PAGE_SHIFT, flags));
-	} else {
+	/*
+	 * Break-before-make: when the slot still holds a valid mapping
+	 * (e.g. earlycon re-mapping FIX_EARLYCON_MEM_BASE), invalidate the
+	 * old entry and flush the TLB entries caching it before a new
+	 * mapping is installed, so old and new translations never coexist.
+	 */
+	if (pte_valid(__ptep_get(ptep))) {
 		__pte_clear(&init_mm, addr, ptep);
-		flush_tlb_kernel_range(addr, addr+PAGE_SIZE);
+		flush_tlb_kernel_range(addr, addr + PAGE_SIZE);
 	}
+
+	if (pgprot_val(flags))
+		__set_pte(ptep, pfn_pte(phys >> PAGE_SHIFT, flags));
 }
 
 void *__init fixmap_remap_fdt(phys_addr_t dt_phys, int *size, pgprot_t prot)
