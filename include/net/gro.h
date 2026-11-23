@@ -292,6 +292,19 @@ static inline void skb_gro_incr_csum_unnecessary(struct sk_buff *skb)
 #define skb_gro_checksum_simple_validate(skb)				\
 	__skb_gro_checksum_validate(skb, 0, false, 0, null_compute_pseudo)
 
+/* A TCP fraglist GRO skb is only built for packets that are not for a local
+ * socket, and is segmented back into the original packets, each with its own
+ * checksum. Leave the checksum of such a packet unverified when that would
+ * mean computing it in software: the merged skb stays CHECKSUM_NONE, and
+ * __skb_checksum_complete() verifies the packets one by one if anything on the
+ * way asks for it.
+ */
+static inline bool skb_gro_flist_skip_csum(const struct sk_buff *skb)
+{
+	return NAPI_GRO_CB(skb)->is_flist && !NAPI_GRO_CB(skb)->encap_mark &&
+	       skb->ip_summed == CHECKSUM_NONE;
+}
+
 static inline bool __skb_gro_checksum_convert_check(struct sk_buff *skb)
 {
 	return (NAPI_GRO_CB(skb)->csum_cnt == 0 &&

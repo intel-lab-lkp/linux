@@ -4087,6 +4087,68 @@ __sum16 __skb_checksum_complete_head(struct sk_buff *skb, int len)
 }
 EXPORT_SYMBOL(__skb_checksum_complete_head);
 
+/* Verify the TCP checksum of one packet of a TCP fraglist GRO skb: the
+ * head, whose data starts at or before its TCP header, or one of the skbs on
+ * its frag_list, whose data starts at the payload with the headers in front
+ * of it.
+ */
+static bool skb_flist_tcp_csum_ok(const struct sk_buff *skb, bool ipv6)
+{
+	const struct iphdr *iph = ip_hdr(skb);
+	const unsigned char *th;
+	unsigned int len;
+	__wsum csum;
+	int off;
+
+	if (!ipv6)
+		th = skb_network_header(skb) + iph->ihl * 4;
+	else if (ipv6_hdr(skb)->nexthdr == IPPROTO_TCP)
+		th = skb_network_header(skb) + sizeof(struct ipv6hdr);
+	else
+		return false;
+
+	off = th - skb->data;
+	if (off > (int)skb_headlen(skb) || -off > (int)skb_headroom(skb))
+		return false;
+
+	len = skb_pagelen(skb) - off;
+	csum = 0;
+	if (skb_checksum_full(skb, off, len, &csum))
+		return false;
+
+	if (!ipv6)
+		return !csum_tcpudp_magic(iph->saddr, iph->daddr, len,
+					  IPPROTO_TCP, csum);
+
+	return !csum_ipv6_magic(&ipv6_hdr(skb)->saddr, &ipv6_hdr(skb)->daddr,
+				len, IPPROTO_TCP, csum);
+}
+
+/* TCP fraglist GRO may leave the checksum unverified, see
+ * skb_gro_flist_skip_csum(). The checksum of the head does not cover the
+ * packets on its frag_list, which all still carry their own headers, so
+ * verify each of them.
+ */
+static bool skb_flist_csum_ok(struct sk_buff *skb)
+{
+	bool ipv6 = skb_shinfo(skb)->gso_type & SKB_GSO_TCPV6;
+	struct sk_buff *seg;
+
+	if (skb->encapsulation || !skb_flist_tcp_csum_ok(skb, ipv6))
+		return false;
+
+	skb_walk_frags(skb, seg)
+		if (!skb_flist_tcp_csum_ok(seg, ipv6))
+			return false;
+
+	if (!skb_shared(skb)) {
+		skb->ip_summed = CHECKSUM_UNNECESSARY;
+		skb->csum_level = 0;
+	}
+
+	return true;
+}
+
 /* This function assumes skb->csum already holds pseudo header's checksum,
  * which has been changed from the hardware checksum, for example, by
  * __skb_checksum_validate_complete(). And, the original skb->csum must
@@ -4101,6 +4163,11 @@ __sum16 __skb_checksum_complete(struct sk_buff *skb)
 {
 	__wsum csum = 0;
 	__sum16 sum;
+
+	if (unlikely(skb->ip_summed == CHECKSUM_NONE && skb_is_gso(skb) &&
+		     (skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST) &&
+		     (skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))))
+		return skb_flist_csum_ok(skb) ? 0 : (__force __sum16)1;
 
 	if (skb_checksum_full(skb, 0, skb->len, &csum))
 		return skb_checksum_complete_failed(skb);

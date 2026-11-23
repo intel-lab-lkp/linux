@@ -1919,14 +1919,6 @@ enum skb_drop_reason tcp_add_backlog(struct sock *sk, struct sk_buff *skb)
 	int delta;
 	int err;
 
-	/* In case all data was pulled from skb frags (in __pskb_pull_tail()),
-	 * we can fix skb->truesize to its real value to avoid future drops.
-	 * This is valid because skb is not yet charged to the socket.
-	 * It has been noticed pure SACK packets were sometimes dropped
-	 * (if cooked by drivers without copybreak feature).
-	 */
-	skb_condense(skb);
-
 	tcp_cleanup_skb(skb);
 
 	if (unlikely(tcp_checksum_complete(skb))) {
@@ -1936,6 +1928,17 @@ enum skb_drop_reason tcp_add_backlog(struct sock *sk, struct sk_buff *skb)
 		__TCP_INC_STATS(sock_net(sk), TCP_MIB_INERRS);
 		return SKB_DROP_REASON_TCP_CSUM;
 	}
+
+	/* Verify the checksum first: a TCP fraglist GRO skb left unverified
+	 * can only be checked while its packets are still on its frag_list.
+	 *
+	 * In case all data was pulled from skb frags (in __pskb_pull_tail()),
+	 * we can fix skb->truesize to its real value to avoid future drops.
+	 * This is valid because skb is not yet charged to the socket.
+	 * It has been noticed pure SACK packets were sometimes dropped
+	 * (if cooked by drivers without copybreak feature).
+	 */
+	skb_condense(skb);
 
 	/* Attempt coalescing to last skb in backlog, even if we are
 	 * above the limits.

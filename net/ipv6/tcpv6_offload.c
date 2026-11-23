@@ -32,8 +32,11 @@ static void tcp6_check_fraglist_gro(struct list_head *head, struct sk_buff *skb,
 			return;
 		}
 
-		/* Fall back to the regular GRO path */
-		if (NAPI_GRO_CB(p)->count == 1)
+		/* Fall back to the regular GRO path, unless the checksum of p
+		 * was left unverified: regular GRO would compute a new one on
+		 * the way out. p is flushed instead.
+		 */
+		if (NAPI_GRO_CB(p)->count == 1 && p->ip_summed != CHECKSUM_NONE)
 			NAPI_GRO_CB(p)->is_flist = 0;
 
 		NAPI_GRO_CB(skb)->is_flist = 0;
@@ -56,10 +59,23 @@ static void tcp6_check_fraglist_gro(struct list_head *head, struct sk_buff *skb,
 static __always_inline struct sk_buff *tcp6_gro_receive(struct list_head *head,
 							struct sk_buff *skb)
 {
+	const struct ipv6hdr *iph = skb_gro_network_header(skb);
+	unsigned int off = skb_gro_offset(skb);
 	struct tcphdr *th;
 
-	/* Don't bother verifying checksum if we're going to flush anyway. */
+	th = skb_gro_header(skb, off + sizeof(*th), off);
+	if (unlikely(!th))
+		goto flush;
+
+	if (unlikely(skb->dev->features & NETIF_F_GRO_FRAGLIST))
+		tcp6_check_fraglist_gro(head, skb, th);
+
+	/* Don't bother verifying checksum if we're going to flush anyway.
+	 * __skb_checksum_complete() can only verify the packets of a fraglist
+	 * skb without extension headers.
+	 */
 	if (!NAPI_GRO_CB(skb)->flush &&
+	    !(skb_gro_flist_skip_csum(skb) && iph->nexthdr == IPPROTO_TCP) &&
 	    skb_gro_checksum_validate(skb, IPPROTO_TCP,
 				      ip6_gro_compute_pseudo))
 		goto flush;
@@ -67,9 +83,6 @@ static __always_inline struct sk_buff *tcp6_gro_receive(struct list_head *head,
 	th = tcp_gro_pull_header(skb);
 	if (!th)
 		goto flush;
-
-	if (unlikely(skb->dev->features & NETIF_F_GRO_FRAGLIST))
-		tcp6_check_fraglist_gro(head, skb, th);
 
 	return tcp_gro_receive(head, skb, th);
 
@@ -88,7 +101,9 @@ static __always_inline int tcp6_gro_complete(struct sk_buff *skb, int thoff)
 		skb_shinfo(skb)->gso_type |= SKB_GSO_FRAGLIST | SKB_GSO_TCPV6;
 		skb_shinfo(skb)->gso_segs = NAPI_GRO_CB(skb)->count;
 
-		__skb_incr_checksum_unnecessary(skb);
+		/* not verified, see skb_gro_flist_skip_csum() */
+		if (skb->ip_summed != CHECKSUM_NONE)
+			__skb_incr_checksum_unnecessary(skb);
 
 		return 0;
 	}
