@@ -106,6 +106,14 @@ int can_calc_bittiming(const struct net_device *dev, struct can_bittiming *bt,
 	u64 v64;
 	int err;
 
+	/* gs_usb and ucan take the clock frequency from the device as well, a
+	 * zero frequency would divide by zero at the end of this function.
+	 */
+	if (!priv->clock.freq) {
+		NL_SET_ERR_MSG(extack, "CAN clock frequency is not set");
+		return -EINVAL;
+	}
+
 	if (bt->sample_point)
 		sample_point_reference = bt->sample_point;
 	else if (btc == priv->xl.data_bittiming_const &&

@@ -595,13 +595,72 @@ static int can_get_termination(struct net_device *ndev)
 	return 0;
 }
 
+/* Upper bound for the bit time in time quanta. The bit times of the
+ * currently supported CAN controllers are well below it, the limit keeps the
+ * time segment scan in can_calc_bittiming() bounded.
+ */
+#define CAN_MAX_BIT_TIME_TQ 1024
+
 static bool
 can_bittiming_const_valid(const struct can_bittiming_const *btc)
 {
+	u64 bit_time;
+
 	if (!btc)
 		return true;
 
 	if (!btc->sjw_max)
+		return false;
+
+	/* can_calc_bittiming() rounds the bit-rate prescaler to a multiple of
+	 * brp_inc and divides priv->clock.freq by the result. A zero brp_inc
+	 * divides by zero directly, a zero brp_min lets the prescaler become
+	 * zero, and a prescaler range with the minimum above the maximum has
+	 * no valid value at all.
+	 */
+	if (!btc->brp_min || btc->brp_min > btc->brp_max || !btc->brp_inc)
+		return false;
+
+	/* A time segment is at least one time quantum wide, so a zero minimum
+	 * does not describe a working controller. A zero sum of the minima
+	 * would additionally make the unsigned loop bounds of
+	 * can_calc_bittiming() wrap around.
+	 */
+	if (!btc->tseg1_min || btc->tseg1_min > btc->tseg1_max)
+		return false;
+
+	if (!btc->tseg2_min || btc->tseg2_min > btc->tseg2_max)
+		return false;
+
+	bit_time = (u64)btc->tseg1_max + btc->tseg2_max + CAN_SYNC_SEG;
+	if (bit_time > CAN_MAX_BIT_TIME_TQ)
+		return false;
+
+	/* can_calc_bittiming() and can_fixup_bittiming() multiply the prescaler
+	 * by the bit time, keep the product inside 32 bits.
+	 */
+	if (bit_time * btc->brp_max > UINT_MAX)
+		return false;
+
+	return true;
+}
+
+static bool
+can_pwm_const_valid(const struct can_pwm_const *pwm_const)
+{
+	u64 shortest_symbol;
+
+	if (!pwm_const)
+		return true;
+
+	if (pwm_const->pwms_min > pwm_const->pwms_max ||
+	    pwm_const->pwml_min > pwm_const->pwml_max ||
+	    pwm_const->pwmo_min > pwm_const->pwmo_max)
+		return false;
+
+	/* can_calc_pwm() divides by the shortest PWM symbol. */
+	shortest_symbol = (u64)pwm_const->pwms_min + pwm_const->pwml_min;
+	if (!shortest_symbol || shortest_symbol > UINT_MAX)
 		return false;
 
 	return true;
@@ -633,7 +692,9 @@ int register_candev(struct net_device *dev)
 		return -EINVAL;
 
 	if (!can_bittiming_const_valid(priv->bittiming_const) ||
-	    !can_bittiming_const_valid(priv->fd.data_bittiming_const))
+	    !can_bittiming_const_valid(priv->fd.data_bittiming_const) ||
+	    !can_bittiming_const_valid(priv->xl.data_bittiming_const) ||
+	    !can_pwm_const_valid(priv->xl.pwm_const))
 		return -EINVAL;
 
 	if (!priv->termination_const) {
