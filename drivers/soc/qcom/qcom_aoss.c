@@ -381,10 +381,9 @@ static int qmp_cooling_device_add(struct qmp *qmp,
 	qmp_cdev->qmp = qmp;
 	qmp_cdev->state = !qmp_cdev_max_state;
 	qmp_cdev->name = cdev_name;
-	qmp_cdev->cdev = devm_thermal_of_child_cooling_device_register
-				(qmp->dev, node,
-				cdev_name,
-				qmp_cdev, &qmp_cooling_device_ops);
+	qmp_cdev->cdev = thermal_of_cooling_device_register(node, 0, cdev_name,
+							    qmp_cdev,
+							    &qmp_cooling_device_ops);
 
 	if (IS_ERR(qmp_cdev->cdev))
 		dev_err(qmp->dev, "unable to register %s cooling device\n",
@@ -410,22 +409,25 @@ static int qmp_cooling_devices_register(struct qmp *qmp)
 	for_each_available_child_of_node_scoped(np, child) {
 		if (!of_property_present(child, "#cooling-cells"))
 			continue;
-		ret = qmp_cooling_device_add(qmp, &qmp->cooling_devs[count++],
+		ret = qmp_cooling_device_add(qmp, &qmp->cooling_devs[count],
 					     child);
 		if (ret)
 			goto unroll;
+		count++;
 	}
 
-	if (!count)
+	if (!count) {
 		devm_kfree(qmp->dev, qmp->cooling_devs);
+		qmp->cooling_devs = NULL;
+	}
 
 	return 0;
 
 unroll:
 	while (--count >= 0)
-		thermal_cooling_device_unregister
-			(qmp->cooling_devs[count].cdev);
+		thermal_cooling_device_unregister(qmp->cooling_devs[count].cdev);
 	devm_kfree(qmp->dev, qmp->cooling_devs);
+	qmp->cooling_devs = NULL;
 
 	return ret;
 }
@@ -433,6 +435,9 @@ unroll:
 static void qmp_cooling_devices_remove(struct qmp *qmp)
 {
 	int i;
+
+	if (!qmp->cooling_devs)
+		return;
 
 	for (i = 0; i < QMP_NUM_COOLING_RESOURCES; i++)
 		thermal_cooling_device_unregister(qmp->cooling_devs[i].cdev);
