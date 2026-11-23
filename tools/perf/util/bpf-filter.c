@@ -515,6 +515,8 @@ err:
 		struct pinned_filter_idx *pfi, *tmp;
 
 		list_for_each_entry_safe(pfi, tmp, &pinned_filters, list) {
+			if (pfi->evsel != evsel)
+				continue;
 			destroy_idx_hash(pfi);
 			list_del(&pfi->list);
 			free(pfi);
@@ -524,22 +526,71 @@ err:
 	return ret;
 }
 
-int perf_bpf_filter__destroy(struct evsel *evsel)
+static void free_filter_expr_list(struct list_head *head)
 {
 	struct perf_bpf_filter_expr *expr, *tmp;
-	struct pinned_filter_idx *pfi, *pos;
+	struct perf_bpf_filter_expr *grp, *gtmp;
 
-	list_for_each_entry_safe(expr, tmp, &evsel->bpf_filters, list) {
+	list_for_each_entry_safe(expr, tmp, head, list) {
+		list_for_each_entry_safe(grp, gtmp, &expr->groups, list) {
+			list_del(&grp->list);
+			free(grp);
+		}
 		list_del(&expr->list);
 		free(expr);
 	}
+}
+
+int perf_bpf_filter__copy(struct list_head *dst, const struct list_head *src)
+{
+	const struct perf_bpf_filter_expr *expr, *grp;
+
+	list_for_each_entry(expr, src, list) {
+		struct perf_bpf_filter_expr *copy;
+
+		copy = perf_bpf_filter_expr__new(expr->term, expr->part,
+						 expr->op, expr->val);
+		if (!copy)
+			goto err;
+		list_add_tail(&copy->list, dst);
+
+		list_for_each_entry(grp, &expr->groups, list) {
+			struct perf_bpf_filter_expr *gcopy;
+
+			gcopy = perf_bpf_filter_expr__new(grp->term, grp->part,
+							  grp->op, grp->val);
+			if (!gcopy)
+				goto err;
+			list_add_tail(&gcopy->list, &copy->groups);
+		}
+	}
+	return 0;
+
+err:
+	free_filter_expr_list(dst);
+	return -ENOMEM;
+}
+
+void perf_bpf_filter__close(struct evsel *evsel)
+{
+	struct pinned_filter_idx *pfi, *pos;
+
 	sample_filter_bpf__destroy(evsel->bpf_skel);
+	evsel->bpf_skel = NULL;
 
 	list_for_each_entry_safe(pfi, pos, &pinned_filters, list) {
+		if (pfi->evsel != evsel)
+			continue;
 		destroy_idx_hash(pfi);
 		list_del(&pfi->list);
 		free(pfi);
 	}
+}
+
+int perf_bpf_filter__destroy(struct evsel *evsel)
+{
+	free_filter_expr_list(&evsel->bpf_filters);
+	perf_bpf_filter__close(evsel);
 	return 0;
 }
 

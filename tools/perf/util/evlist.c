@@ -1708,6 +1708,8 @@ void evlist__close(struct evlist *evlist)
 	}
 
 	evlist__for_each_entry_reverse(evlist, evsel) {
+		if (!evsel__is_bpf(evsel))
+			perf_bpf_filter__close(evsel);
 		perf_evsel__free_fd(&evsel->core);
 		perf_evsel__free_id(&evsel->core);
 	}

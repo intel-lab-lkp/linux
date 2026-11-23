@@ -581,6 +581,8 @@ struct evsel *evsel__clone(struct evsel *orig)
 		if (evsel->filter == NULL)
 			goto out_err;
 	}
+	if (perf_bpf_filter__copy(&evsel->bpf_filters, &orig->bpf_filters) < 0)
+		goto out_err;
 	if (orig->metric_id) {
 		evsel->metric_id = strdup(orig->metric_id);
 		if (evsel->metric_id == NULL)
@@ -3261,6 +3263,8 @@ void evsel__close(struct evsel *evsel)
 {
 	if (evsel__is_retire_lat(evsel))
 		evsel__tpebs_close(evsel);
+	if (!evsel__is_bpf(evsel))
+		perf_bpf_filter__close(evsel);
 	perf_evsel__close(&evsel->core);
 	perf_evsel__free_id(&evsel->core);
 }

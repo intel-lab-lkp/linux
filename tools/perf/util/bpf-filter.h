@@ -28,7 +28,9 @@ struct perf_bpf_filter_expr *perf_bpf_filter_expr__new(enum perf_bpf_filter_term
 						       enum perf_bpf_filter_op op,
 						       unsigned long val);
 int perf_bpf_filter__parse(struct list_head *expr_head, const char *str);
+int perf_bpf_filter__copy(struct list_head *dst, const struct list_head *src);
 int perf_bpf_filter__prepare(struct evsel *evsel, struct target *target);
+void perf_bpf_filter__close(struct evsel *evsel);
 int perf_bpf_filter__destroy(struct evsel *evsel);
 u64 perf_bpf_filter__lost_count(struct evsel *evsel);
 int perf_bpf_filter__pin(void);
@@ -45,10 +47,18 @@ static inline int perf_bpf_filter__parse(struct list_head *expr_head __maybe_unu
 		"\tPlease make sure to build with libbpf and BPF skeleton.\n");
 	return -EOPNOTSUPP;
 }
+static inline int perf_bpf_filter__copy(struct list_head *dst __maybe_unused,
+					const struct list_head *src __maybe_unused)
+{
+	return 0;
+}
 static inline int perf_bpf_filter__prepare(struct evsel *evsel __maybe_unused,
 					   struct target *target __maybe_unused)
 {
 	return -EOPNOTSUPP;
+}
+static inline void perf_bpf_filter__close(struct evsel *evsel __maybe_unused)
+{
 }
 static inline int perf_bpf_filter__destroy(struct evsel *evsel __maybe_unused)
 {
