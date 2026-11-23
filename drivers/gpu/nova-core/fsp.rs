@@ -12,7 +12,10 @@
 
 use kernel::{
     device,
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     io::poll::read_poll_timeout,
     num::TryIntoBounded,
     prelude::*,
@@ -359,7 +362,7 @@ impl<'a> FmcBootArgs<'a> {
     /// Builds FMC boot arguments, allocating the DMA-coherent boot parameter
     /// structure that FSP will read.
     pub(crate) fn new(
-        dev: &'a device::Device<device::Bound>,
+        dma: dma::Handle<'a>,
         chipset: Chipset,
         wpr_meta: Coherent<'a, GspFwWprMeta>,
         libos: &'a Coherent<'a, [LibosMemoryRegionInitArgument]>,
@@ -369,7 +372,7 @@ impl<'a> FmcBootArgs<'a> {
 
         Ok(Self {
             chipset,
-            fmc_boot_params: Coherent::init(dev, GFP_KERNEL, init)?,
+            fmc_boot_params: Coherent::init(dma, GFP_KERNEL, init)?,
             resume,
             _wpr_meta: wpr_meta,
             _libos: libos,
@@ -401,13 +404,13 @@ impl<'a> Fsp<'a> {
     ///
     /// If `chipset` doesn't support FSP, `Ok(None)` is returned.
     pub(crate) fn try_new(
-        dev: &'a device::Device<device::Bound>,
+        dma: dma::Handle<'a>,
         bar: Bar0<'a>,
         chipset: Chipset,
     ) -> Result<Option<Self>> {
         match hal::fsp_hal(chipset) {
             None => Ok(None),
-            Some(hal) => Self::wait_secure_boot(dev, bar, chipset, hal).map(Option::Some),
+            Some(hal) => Self::wait_secure_boot(dma, bar, chipset, hal).map(Option::Some),
         }
     }
 
@@ -417,7 +420,7 @@ impl<'a> Fsp<'a> {
     /// elapses. Returning an [`Fsp`] only on success guarantees, at the API level, that the
     /// interface is not used before secure boot has completed.
     fn wait_secure_boot(
-        dev: &'a device::Device<device::Bound>,
+        dma: dma::Handle<'a>,
         bar: Bar0<'a>,
         chipset: Chipset,
         hal: &'static dyn hal::FspHal,
@@ -425,8 +428,9 @@ impl<'a> Fsp<'a> {
         /// FSP secure boot completion timeout in milliseconds.
         const FSP_SECURE_BOOT_TIMEOUT_MS: i64 = 5000;
 
-        let falcon = Falcon::<FspEngine>::new(dev, chipset, bar)?;
-        let fmc_fw = GspFmcFirmware::new(dev, chipset)?;
+        let dev = dma.device();
+        let falcon = Falcon::<FspEngine>::new(dma, chipset, bar)?;
+        let fmc_fw = GspFmcFirmware::new(dma, chipset)?;
 
         read_poll_timeout(
             || Ok(hal.fsp_boot_status(bar)),

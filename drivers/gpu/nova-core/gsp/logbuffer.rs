@@ -5,7 +5,10 @@
 use kernel::{
     debugfs,
     device,
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     io::{
         io_project,
         Io, //
@@ -47,9 +50,9 @@ const LOG_BUFFER_SIZE: usize = RM_LOG_BUFFER_NUM_PAGES * GSP_PAGE_SIZE;
 pub(super) struct LogBuffer<'a>(pub(super) Coherent<'a, [u8; LOG_BUFFER_SIZE]>);
 
 impl<'a> LogBuffer<'a> {
-    /// Creates a new `LogBuffer` mapped on `dev`.
-    fn new(dev: &'a device::Device<device::Bound>) -> Result<Self> {
-        let obj = Self(Coherent::zeroed(dev, GFP_KERNEL)?);
+    /// Creates a new `LogBuffer` mapped on the device.
+    fn new(dma: dma::Handle<'a>) -> Result<Self> {
+        let obj = Self(Coherent::zeroed(dma, GFP_KERNEL)?);
 
         let start_addr = obj.0.dma_address();
 
@@ -98,13 +101,13 @@ pub(super) struct LogBuffers<'a> {
 }
 
 impl<'a> LogBuffers<'a> {
-    /// Allocates the log buffers of `dev`.
-    pub(super) fn new(dev: &'a device::Device<device::Bound>) -> Result<Self> {
+    /// Allocates the log buffers of the device.
+    pub(super) fn new(dma: dma::Handle<'a>) -> Result<Self> {
         Ok(Self {
-            dev,
-            loginit: LogBuffer::new(dev)?,
-            logintr: LogBuffer::new(dev)?,
-            logrm: LogBuffer::new(dev)?,
+            dev: dma.device(),
+            loginit: LogBuffer::new(dma)?,
+            logintr: LogBuffer::new(dma)?,
+            logrm: LogBuffer::new(dma)?,
         })
     }
 

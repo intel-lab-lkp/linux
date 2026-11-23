@@ -11,7 +11,10 @@ use kernel::{
         self,
         Device, //
     },
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     prelude::*, //
 };
 
@@ -45,14 +48,14 @@ pub(crate) struct FwsecFirmwareWithBl<'a> {
 }
 
 impl<'a> FwsecFirmwareWithBl<'a> {
-    /// Loads the bootloader firmware for `dev` and `chipset`, and wrap `firmware` so it can be
+    /// Loads the bootloader firmware for the device and `chipset`, and wrap `firmware` so it can be
     /// loaded using it.
     pub(crate) fn new(
         firmware: FwsecFirmware,
-        dev: &'a Device<device::Bound>,
+        dma: dma::Handle<'a>,
         chipset: Chipset,
     ) -> Result<Self> {
-        let bootloader = GenericBootloader::new(dev, chipset)?;
+        let bootloader = GenericBootloader::new(dma.device(), chipset)?;
 
         // `BootloaderDmemDescV2` expects the source to be a mirror image of the destination and
         // uses the same offset parameter for both.
@@ -77,7 +80,7 @@ impl<'a> FwsecFirmwareWithBl<'a> {
 
             (
                 align_padding,
-                Coherent::from_slice(dev, firmware_obj.as_slice(), GFP_KERNEL)?,
+                Coherent::from_slice(dma, firmware_obj.as_slice(), GFP_KERNEL)?,
             )
         };
 

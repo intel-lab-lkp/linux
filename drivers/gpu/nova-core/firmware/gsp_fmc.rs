@@ -6,7 +6,10 @@
 
 use kernel::{
     device,
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     prelude::*, //
 };
 
@@ -48,7 +51,8 @@ pub(crate) struct GspFmcFirmware<'a> {
 }
 
 impl<'a> GspFmcFirmware<'a> {
-    pub(crate) fn new(dev: &'a device::Device<device::Bound>, chipset: Chipset) -> Result<Self> {
+    pub(crate) fn new(dma: dma::Handle<'a>, chipset: Chipset) -> Result<Self> {
+        let dev = dma.device();
         let fw = request_tlv(dev, chipset, "fmc")?;
         let tlv = Tlv::new(fw.data())?;
         dev_dbg!(
@@ -58,7 +62,7 @@ impl<'a> GspFmcFirmware<'a> {
         );
 
         let fmc_image_data = tlv.get_bytes(b"BLOB")?;
-        let fmc_image = Coherent::from_slice(dev, fmc_image_data, GFP_KERNEL)?;
+        let fmc_image = Coherent::from_slice(dma, fmc_image_data, GFP_KERNEL)?;
 
         Ok(Self {
             fmc_image,

@@ -154,9 +154,12 @@ impl GspHal for Gh100 {
         let fb_sizes = FbSizes::new(chipset, ctx.bar, ctx.vgpu.state())?;
         dev_dbg!(dev, "{:#x?}\n", fb_sizes);
 
-        let wpr_meta =
-            Coherent::init(dev, GFP_KERNEL, GspFwWprMeta::from_sizes(gsp_fw, &fb_sizes))?;
-        let args = FmcBootArgs::new(dev, chipset, wpr_meta, &gsp.libos, false)?;
+        let wpr_meta = Coherent::init(
+            ctx.dma,
+            GFP_KERNEL,
+            GspFwWprMeta::from_sizes(gsp_fw, &fb_sizes),
+        )?;
+        let args = FmcBootArgs::new(ctx.dma, chipset, wpr_meta, &gsp.libos, false)?;
 
         let unload_bundle = crate::gsp::UnloadBundle(
             KBox::new(FspUnloadBundle, GFP_KERNEL)? as KBox<dyn UnloadBundle + 'gpu>

@@ -12,6 +12,7 @@ use core::mem;
 use kernel::{
     device,
     dma::{
+        self,
         Coherent,
         CoherentBox,
         DmaAddress, //
@@ -174,12 +175,12 @@ struct DmaGspMem<'a> {
 }
 
 impl<'a> DmaGspMem<'a> {
-    /// Allocate a new instance and map it for `dev`.
-    fn new(dev: &'a device::Device<device::Bound>, bar: Bar0<'a>) -> Result<Self> {
+    /// Allocate a new instance and map it for the device.
+    fn new(dma: dma::Handle<'a>, bar: Bar0<'a>) -> Result<Self> {
         const MSGQ_SIZE: u32 = cv!(size_of::<Msgq>());
         const RX_HDR_OFF: u32 = cv!(mem::offset_of!(Msgq, rx));
 
-        let mut gsp_mem = CoherentBox::<'_, GspMem>::zeroed(dev, GFP_KERNEL)?;
+        let mut gsp_mem = CoherentBox::<'_, GspMem>::zeroed(dma, GFP_KERNEL)?;
         gsp_mem.cpuq.tx = MsgqTxHeader::new(MSGQ_SIZE, RX_HDR_OFF, MSGQ_NUM_PAGES);
         gsp_mem.cpuq.rx = MsgqRxHeader::new();
 
@@ -489,13 +490,14 @@ impl<'cmdq> Cmdq<'cmdq> {
     /// Default timeout for receiving a message from the GSP.
     pub(super) const RECEIVE_TIMEOUT: Delta = Delta::from_secs(5);
 
-    /// Creates a new command queue for `dev`.
+    /// Creates a new command queue for the device.
     pub(crate) fn new(
-        dev: &'cmdq device::Device<device::Bound>,
+        dma: dma::Handle<'cmdq>,
         bar: Bar0<'cmdq>,
     ) -> impl PinInit<Self, Error> + 'cmdq {
         pin_init_scope(move || {
-            let gsp_mem = DmaGspMem::new(dev, bar)?;
+            let dev = dma.device();
+            let gsp_mem = DmaGspMem::new(dma, bar)?;
 
             Ok(try_pin_init!(Self {
                 dma_addr: gsp_mem.mem.dma_address(),

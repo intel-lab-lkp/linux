@@ -9,8 +9,7 @@ use crate::{
     debugfs,
     device::{
         self,
-        Bound,
-        Core, //
+        Bound, //
     },
     error::to_result,
     fs::file,
@@ -31,6 +30,7 @@ use crate::{
     uaccess::UserSliceWriter, //
 };
 use core::{
+    num::NonZeroU32,
     ops::{
         Deref,
         DerefMut, //
@@ -48,83 +48,124 @@ use core::{
 /// Note that this may be `u64` even on 32-bit architectures.
 pub type DmaAddress = bindings::dma_addr_t;
 
-/// Trait to be implemented by DMA capable bus devices.
+/// DMA parameters passed to [`Setup::configure`].
 ///
-/// The [`dma::Device`](Device) trait should be implemented by bus specific device representations,
-/// where the underlying bus is DMA capable, such as:
-#[cfg_attr(CONFIG_PCI, doc = "* [`pci::Device`](kernel::pci::Device)")]
-/// * [`platform::Device`](::kernel::platform::Device)
-pub trait Device<'a>: AsRef<device::Device<Core<'a>>> {
-    /// Set up the device's DMA streaming addressing capabilities.
+/// `Some(value)` sets a parameter and `None` keeps its current value. The current value is whatever
+/// the bus set up or a previously bound driver left behind, so it is not necessarily the bus
+/// default. There is intentionally no `Default` implementation, so drivers have to decide on every
+/// parameter, including ones added later.
+///
+/// # Examples
+///
+/// ```
+/// # use core::num::NonZeroU32;
+/// use kernel::dma::{self, Coherent, DmaMask};
+///
+/// # fn test(setup: dma::Setup<'_>) -> Result {
+/// let dma = setup.configure(dma::Params {
+///     streaming_mask: Some(DmaMask::new::<64>()),
+///     coherent_mask: Some(DmaMask::new::<64>()),
+///     max_seg_size: Some(NonZeroU32::MAX),
+/// })?;
+///
+/// let _buf = Coherent::<u64>::zeroed(dma, GFP_KERNEL)?;
+/// # Ok::<(), Error>(()) }
+/// ```
+pub struct Params {
+    /// Address mask for streaming DMA mappings.
+    pub streaming_mask: Option<DmaMask>,
+    /// Address mask for coherent DMA allocations.
+    pub coherent_mask: Option<DmaMask>,
+    /// Maximum length in bytes of a DMA segment supported by the device.
     ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
+    /// Use `Some(NonZeroU32::MAX)` if the device has no segment size limit.
+    pub max_seg_size: Option<NonZeroU32>,
+}
+
+/// Token for configuring a device's DMA parameters.
+///
+/// The bus passes it to the driver's `probe()` callback. The driver can access the device, e.g. to
+/// read its capabilities, before calling [`Setup::configure`], which consumes the token. Drivers
+/// that don't use DMA can drop it.
+///
+/// # Invariants
+///
+/// - The bus has initialized the device's DMA parameters.
+/// - There is only one `Setup` per driver binding, and no [`Handle`] has been created for it yet.
+/// - No DMA allocation or mapping for this device can run concurrently with
+///   [`Setup::configure`], and nothing else changes the DMA parameters while the device is bound.
+pub struct Setup<'bound> {
+    dev: &'bound device::Device<Bound>,
+}
+
+impl<'bound> Setup<'bound> {
+    /// Creates the setup token passed to a driver's probe callback.
     ///
     /// # Safety
     ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_mask(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe { bindings::dma_set_mask(self.as_ref().as_raw(), mask.value()) })
+    /// The caller must ensure the invariants of [`Self`], including uniqueness of the token.
+    pub(crate) unsafe fn new(dev: &'bound device::Device<Bound>) -> Self {
+        Self { dev }
     }
 
-    /// Set up the device's DMA coherent addressing capabilities.
+    /// Applies `params` and returns a [`Handle`] for DMA allocations and mappings.
     ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_coherent_mask(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe { bindings::dma_set_coherent_mask(self.as_ref().as_raw(), mask.value()) })
+    /// If a setter fails, its error is returned and parameters applied before it are not restored.
+    pub fn configure(self, params: Params) -> Result<Handle<'bound>> {
+        let dev = self.dev.as_raw();
+
+        if let Some(mask) = params.streaming_mask {
+            // SAFETY: `dev` is valid. The `Setup` invariants exclude concurrent DMA operations
+            // and other parameter setters, and consuming the token prevents reconfiguration.
+            to_result(unsafe { bindings::dma_set_mask(dev, mask.value()) })?;
+        }
+        if let Some(mask) = params.coherent_mask {
+            // SAFETY: `dev` is valid. The `Setup` invariants exclude concurrent DMA operations
+            // and other parameter setters, and consuming the token prevents reconfiguration.
+            to_result(unsafe { bindings::dma_set_coherent_mask(dev, mask.value()) })?;
+        }
+        if let Some(size) = params.max_seg_size {
+            // SAFETY: `dev` is valid and its DMA parameters are initialized. The `Setup`
+            // invariants exclude concurrent DMA operations and other parameter setters,
+            // and consuming the token prevents reconfiguration.
+            unsafe { bindings::dma_set_max_seg_size(dev, size.get()) };
+        }
+
+        // INVARIANT: All requested setters succeeded. The `Setup` invariants prevent further
+        // changes while the device is bound to the driver.
+        Ok(Handle { dev: self.dev })
+    }
+}
+
+/// Handle for DMA allocations and mappings on a configured device.
+///
+/// Returned by [`Setup::configure`]. It can be copied freely, but cannot change the DMA parameters.
+///
+/// # Invariants
+///
+/// The requested DMA parameters have been applied and do not change during `'bound`.
+#[derive(Clone, Copy)]
+pub struct Handle<'bound> {
+    dev: &'bound device::Device<Bound>,
+}
+
+impl<'bound> Handle<'bound> {
+    /// Returns the device associated with this DMA handle.
+    pub fn device(self) -> &'bound device::Device<Bound> {
+        self.dev
     }
 
-    /// Set up the device's DMA addressing capabilities.
-    ///
-    /// This is a combination of [`Device::dma_set_mask`] and [`Device::dma_set_coherent_mask`].
-    ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_mask_and_coherent(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe {
-            bindings::dma_set_mask_and_coherent(self.as_ref().as_raw(), mask.value())
-        })
+    pub(crate) fn as_raw(self) -> *mut bindings::device {
+        self.dev.as_raw()
     }
 
-    /// Set the maximum size of a single DMA segment the device may request.
+    /// Creates a handle for `dev` without calling [`Setup::configure`].
     ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_max_seg_size(&self, size: u32) {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this parameter.
-        unsafe { bindings::dma_set_max_seg_size(self.as_ref().as_raw(), size) }
+    /// For tests only.
+    #[cfg(CONFIG_KUNIT = "y")]
+    #[allow(dead_code)] // Only used by tests of other, optional abstractions.
+    pub(crate) fn new_for_test(dev: &'bound device::Device<Bound>) -> Self {
+        Self { dev }
     }
 }
 
@@ -217,10 +258,9 @@ impl DmaMask {
 /// # Examples
 ///
 /// ```
-/// # use kernel::device::{Bound, Device};
 /// use kernel::dma::{attrs::*, Coherent};
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
+/// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
 /// let attribs = DMA_ATTR_FORCE_CONTIGUOUS | DMA_ATTR_NO_WARN;
 /// let c: Coherent<'_, [u64]> =
 ///     Coherent::zeroed_slice_with_attrs(dev, 4, GFP_KERNEL, attribs)?;
@@ -380,16 +420,12 @@ impl From<DataDirection> for bindings::dma_data_direction {
 /// `CoherentBox<T>`:
 ///
 /// ```
-/// # use kernel::device::{
-/// #     Bound,
-/// #     Device,
-/// # };
 /// use kernel::dma::{attrs::*,
 ///     Coherent,
 ///     CoherentBox,
 /// };
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
+/// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
 /// let mut dmem: CoherentBox<'_, u64> = CoherentBox::zeroed(dev, GFP_KERNEL)?;
 /// *dmem = 42;
 /// let dmem: Coherent<'_, u64> = dmem.into();
@@ -400,16 +436,12 @@ impl From<DataDirection> for bindings::dma_data_direction {
 ///
 ///
 /// ```
-/// # use kernel::device::{
-/// #     Bound,
-/// #     Device,
-/// # };
 /// use kernel::dma::{attrs::*,
 ///     Coherent,
 ///     CoherentBox,
 /// };
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
+/// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
 /// let mut dmem: CoherentBox<'_, [u64]> = CoherentBox::zeroed_slice(dev, 4, GFP_KERNEL)?;
 /// dmem.fill(42);
 /// let dmem: Coherent<'_, [u64]> = dmem.into();
@@ -421,7 +453,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// [`CoherentBox`] variant of [`Coherent::zeroed_slice_with_attrs`].
     #[inline]
     pub fn zeroed_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         count: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -432,7 +464,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// Same as [CoherentBox::zeroed_slice_with_attrs], but with `dma::Attrs(0)`.
     #[inline]
     pub fn zeroed_slice(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         count: usize,
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Self> {
@@ -472,13 +504,12 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// ```
     /// use core::ops::Deref;
     ///
-    /// # use kernel::device::{Bound, Device};
     /// use kernel::dma::{
     ///     attrs::*,
     ///     CoherentBox
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
     /// let data = [0u8, 1u8, 2u8, 3u8];
     /// let c: CoherentBox<'_, [u8]> =
     ///     CoherentBox::from_slice_with_attrs(dev, &data, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
@@ -487,7 +518,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// # Ok::<(), Error>(()) }
     /// ```
     pub fn from_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -511,11 +542,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// Performs the same functionality as [`CoherentBox::from_slice_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
-    pub fn from_slice(
-        dev: &'a device::Device<Bound>,
-        data: &[T],
-        gfp_flags: kernel::alloc::Flags,
-    ) -> Result<Self>
+    pub fn from_slice(dev: Handle<'a>, data: &[T], gfp_flags: kernel::alloc::Flags) -> Result<Self>
     where
         T: Copy,
     {
@@ -527,7 +554,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, T> {
     /// Same as [`CoherentBox::zeroed_slice_with_attrs`], but for a single element.
     #[inline]
     pub fn zeroed_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
@@ -536,7 +563,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, T> {
 
     /// Same as [`CoherentBox::zeroed_slice`], but for a single element.
     #[inline]
-    pub fn zeroed(dev: &'a device::Device<Bound>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
+    pub fn zeroed(dev: Handle<'a>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
         Self::zeroed_with_attrs(dev, gfp_flags, Attrs(0))
     }
 }
@@ -595,7 +622,7 @@ impl<'a, T: AsBytes + FromBytes + KnownSize + ?Sized> From<CoherentBox<'a, T>> f
 // constructors `unsafe` to prevent this is considered too restrictive for the common case; this
 // soundness hole is accepted for now.
 pub struct Coherent<'a, T: KnownSize + ?Sized> {
-    dev: &'a device::Device<Bound>,
+    dev: Handle<'a>,
     dma_addr: DmaAddress,
     cpu_addr: NonNull<T>,
     dma_attrs: Attrs,
@@ -660,7 +687,7 @@ impl<T: KnownSize + ?Sized> Coherent<'_, T> {
 impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// Allocates a region of `T` of coherent memory.
     fn alloc_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
@@ -672,7 +699,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         }
 
         let mut dma_addr = 0;
-        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `Device`.
+        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `device::Device`.
         let addr = unsafe {
             bindings::dma_alloc_attrs(
                 dev.as_raw(),
@@ -686,7 +713,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         // INVARIANT:
         // - We just successfully allocated a coherent region which is adequately sized for `T`,
         //   hence the cpu address is valid.
-        // - `dev` is a valid reference to a bound device that outlives this allocation.
+        // - `dev` is a configured DMA handle for a device that outlives this allocation.
         Ok(Self {
             dev,
             dma_addr,
@@ -700,23 +727,19 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{
-    /// #     Bound,
-    /// #     Device,
-    /// # };
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent,
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
     /// let c: Coherent<'_, [u64; 4]> =
     ///     Coherent::zeroed_with_attrs(dev, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     /// # Ok::<(), Error>(()) }
     /// ```
     #[inline]
     pub fn zeroed_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
@@ -726,14 +749,14 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// Performs the same functionality as [`Coherent::zeroed_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
-    pub fn zeroed(dev: &'a device::Device<Bound>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
+    pub fn zeroed(dev: Handle<'a>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
         Self::zeroed_with_attrs(dev, gfp_flags, Attrs(0))
     }
 
     /// Same as [`Coherent::zeroed_with_attrs`], but instead of a zero-initialization the memory is
     /// initialized with `init`.
     pub fn init_with_attrs<E>(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
         init: impl Init<T, E>,
@@ -758,7 +781,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// with `init`.
     #[inline]
     pub fn init<E>(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         init: impl Init<T, E>,
     ) -> Result<Self>
@@ -770,7 +793,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
 
     /// Allocates a region of `[T; len]` of coherent memory.
     fn alloc_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -789,7 +812,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
 
         let size = core::mem::size_of::<T>().checked_mul(len).ok_or(ENOMEM)?;
         let mut dma_addr = 0;
-        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `Device`.
+        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `device::Device`.
         let addr = unsafe {
             bindings::dma_alloc_attrs(
                 dev.as_raw(),
@@ -803,7 +826,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         // INVARIANT:
         // - We just successfully allocated a coherent region which is adequately sized for
         //   `[T; len]`, hence the cpu address is valid.
-        // - `dev` is a valid reference to a bound device that outlives this allocation.
+        // - `dev` is a configured DMA handle for a device that outlives this allocation.
         Ok(Coherent {
             dev,
             dma_addr,
@@ -820,23 +843,19 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{
-    /// #     Bound,
-    /// #     Device,
-    /// # };
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent,
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
     /// let c: Coherent<'_, [u64]> =
     ///     Coherent::zeroed_slice_with_attrs(dev, 4, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     /// # Ok::<(), Error>(()) }
     /// ```
     #[inline]
     pub fn zeroed_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -848,7 +867,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// `dma_attrs` is 0 by default.
     #[inline]
     pub fn zeroed_slice(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Coherent<'a, [T]>> {
@@ -861,13 +880,12 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{Bound, Device};
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dev: kernel::dma::Handle<'_>) -> Result {
     /// let data = [0u8, 1u8, 2u8, 3u8];
     /// // `c` has the same content as `data`.
     /// let c: Coherent<'_, [u8]> =
@@ -877,7 +895,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// ```
     #[inline]
     pub fn from_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -892,7 +910,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// `dma_attrs` is 0 by default.
     #[inline]
     pub fn from_slice(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Coherent<'a, [T]>>
@@ -991,7 +1009,7 @@ impl<T: KnownSize + AsBytes + ?Sized> debugfs::BinaryWriter for Coherent<'_, T> 
 /// - `dma_attrs` contains the attributes used for the allocation, always including
 ///   `DMA_ATTR_NO_KERNEL_MAPPING`.
 pub struct CoherentHandle<'a> {
-    dev: &'a device::Device<Bound>,
+    dev: Handle<'a>,
     dma_addr: DmaAddress,
     cpu_handle: NonNull<c_void>,
     size: usize,
@@ -1006,7 +1024,7 @@ impl<'a> CoherentHandle<'a> {
     ///
     /// Returns `EINVAL` if `size` is zero, `ENOMEM` if the allocation fails.
     pub fn alloc_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dev: Handle<'a>,
         size: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -1032,7 +1050,7 @@ impl<'a> CoherentHandle<'a> {
 
         // INVARIANT: `cpu_handle` is the opaque handle from a successful `dma_alloc_attrs` call
         // with `DMA_ATTR_NO_KERNEL_MAPPING`, `dma_addr` is the corresponding DMA address,
-        // and `dev` is a valid reference to a bound device that outlives this allocation.
+        // and `dev` is a configured DMA handle for a device that outlives this allocation.
         Ok(Self {
             dev,
             dma_addr,
@@ -1044,11 +1062,7 @@ impl<'a> CoherentHandle<'a> {
 
     /// Allocates `size` bytes of coherent DMA memory without creating a kernel virtual mapping.
     #[inline]
-    pub fn alloc(
-        dev: &'a device::Device<Bound>,
-        size: usize,
-        gfp_flags: kernel::alloc::Flags,
-    ) -> Result<Self> {
+    pub fn alloc(dev: Handle<'a>, size: usize, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
         Self::alloc_with_attrs(dev, size, gfp_flags, Attrs(0))
     }
 

@@ -12,7 +12,8 @@ use kernel::{
     device::{
         Bound,
         Device, //
-    }, //
+    },
+    dma,
     error::Result,
     io::{
         poll,
@@ -89,7 +90,7 @@ impl<'drm> VmAsData<'drm> {
     /// Creates VM address space data by initializing all of its fields.
     pub(crate) fn new<'a>(
         mmu: &'a Mmu<'drm>,
-        dev: &'drm Device<Bound>,
+        dma: dma::Handle<'drm>,
         va_bits: u32,
         pa_bits: u32,
     ) -> impl pin_init::PinInit<VmAsData<'drm>, Error> + 'a {
@@ -101,7 +102,7 @@ impl<'drm> VmAsData<'drm> {
             coherent_walk: false,
         };
 
-        let page_table_init = IoPageTable::new(dev, pt_config);
+        let page_table_init = IoPageTable::new(dma, pt_config);
 
         try_pin_init!(Self {
             as_seat: LockedBy::new(&mmu.as_manager, Seat::NoSeat),

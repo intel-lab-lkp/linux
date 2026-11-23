@@ -5,7 +5,10 @@ use kernel::prelude::*;
 
 use kernel::{
     device,
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     io::Io,
     types::ScopeGuard, //
 };
@@ -136,13 +139,15 @@ impl Tu102 {
     /// created the WPR2 region.
     fn run_fwsec_frts(
         &self,
-        dev: &device::Device<device::Bound>,
+        dma: dma::Handle<'_>,
         chipset: Chipset,
         falcon: &Falcon<'_, GspEngine>,
         bar: Bar0<'_>,
         bios: &Vbios,
         fb_ranges: &FbRanges,
     ) -> Result {
+        let dev = dma.device();
+
         // Check that the WPR2 region does not already exist - if it does, we cannot run
         // FWSEC-FRTS until the GPU is reset.
         if wpr2_range(bar).is_some() {
@@ -165,7 +170,7 @@ impl Tu102 {
         )?;
 
         if self.needs_fwsec_bootloader {
-            let fwsec_frts_bl = FwsecFirmwareWithBl::new(fwsec_frts, dev, chipset)?;
+            let fwsec_frts_bl = FwsecFirmwareWithBl::new(fwsec_frts, dma, chipset)?;
             // Load and run the bootloader, which will load FWSEC-FRTS and run it.
             fwsec_frts_bl.run(dev, falcon)?;
         } else {
@@ -214,16 +219,18 @@ impl Tu102 {
     /// Load and prepare the resources required to properly reset the GSP after it has been stopped.
     fn build_unload_bundle<'gpu>(
         &self,
-        dev: &'gpu device::Device<device::Bound>,
+        dma: dma::Handle<'gpu>,
         chipset: Chipset,
         bios: &Vbios,
         gsp_falcon: &Falcon<'_, GspEngine>,
         sec2_falcon: &Falcon<'_, Sec2>,
     ) -> Result<crate::gsp::UnloadBundle<'gpu>> {
+        let dev = dma.device();
+
         // Load the FWSEC SB firmware, as well as its bootloader if required.
         let fwsec_sb = FwsecFirmware::new(dev, gsp_falcon, bios, FwsecCommand::Sb)?;
         let fwsec_sb = if self.needs_fwsec_bootloader {
-            FwsecUnloadFirmware::WithBl(FwsecFirmwareWithBl::new(fwsec_sb, dev, chipset)?)
+            FwsecUnloadFirmware::WithBl(FwsecFirmwareWithBl::new(fwsec_sb, dma, chipset)?)
         } else {
             FwsecUnloadFirmware::WithoutBl(fwsec_sb)
         };
@@ -252,6 +259,7 @@ impl GspHal for Tu102 {
         ctx: &mut GspBootContext<'_, 'gpu>,
         gsp_fw: &GspFirmware<'gpu>,
     ) -> Result<Option<crate::gsp::UnloadBundle<'gpu>>> {
+        let dma = ctx.dma;
         let dev = ctx.dev();
         let bar = ctx.bar;
         let chipset = ctx.chipset;
@@ -264,7 +272,7 @@ impl GspHal for Tu102 {
         // Declared before the unload guard so that if Booter fails while running, SEC2 is reset
         // by the guard before this allocation is freed.
         let wpr_meta = Coherent::init(
-            dev,
+            dma,
             GFP_KERNEL,
             GspFwWprMeta::from_ranges(gsp_fw, &fb_ranges),
         )?;
@@ -276,7 +284,7 @@ impl GspHal for Tu102 {
         // If the unload bundle creation fails, the GPU will need to be reset before the driver can
         // be probed again.
         let unload_bundle = self
-            .build_unload_bundle(dev, chipset, &bios, gsp_falcon, sec2_falcon)
+            .build_unload_bundle(dma, chipset, &bios, gsp_falcon, sec2_falcon)
             .inspect_err(|e| dev_warn!(dev, "Failed to prepare unload firmware: {:?}\n", e))
             .ok();
 
@@ -289,7 +297,7 @@ impl GspHal for Tu102 {
 
         // FWSEC-FRTS is not executed on chips where the FRTS region size is 0 (e.g. GA100).
         if !fb_ranges.frts.is_empty() {
-            self.run_fwsec_frts(dev, chipset, gsp_falcon, bar, &bios, &fb_ranges)?;
+            self.run_fwsec_frts(dma, chipset, gsp_falcon, bar, &bios, &fb_ranges)?;
         }
 
         gsp_falcon.reset()?;

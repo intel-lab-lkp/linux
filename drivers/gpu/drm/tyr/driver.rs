@@ -12,7 +12,7 @@ use kernel::{
         DeviceContext, //
     },
     dma::{
-        Device as DmaDevice,
+        self,
         DmaMask, //
     },
     drm,
@@ -119,9 +119,10 @@ impl platform::Driver for TyrPlatformDriver {
 
     fn probe<'bound>(
         pdev: &'bound platform::Device<Core<'_>>,
-        _tokens: platform::InitTokens<'bound>,
+        tokens: platform::InitTokens<'bound>,
         _info: Option<&'bound Self::IdInfo>,
     ) -> impl PinInit<Self::Data<'bound>, Error> + 'bound {
+        let platform::InitTokens { dma: setup, .. } = tokens;
         pin_init::pin_init_scope(move || {
             let core_clk = Clk::get(pdev.as_ref(), Some(c"core"))?;
             let stacks_clk = OptionalClk::get(pdev.as_ref(), Some(c"stacks"))?;
@@ -147,17 +148,21 @@ impl platform::Driver for TyrPlatformDriver {
             let pa_bits = MMU_FEATURES::from_raw(gpu_info.mmu_features)
                 .pa_bits()
                 .get();
-            // SAFETY: No concurrent DMA allocations or mappings can be made because
-            // the device is still being probed and therefore isn't being used by
-            // other threads of execution.
-            unsafe { pdev.dma_set_mask_and_coherent(DmaMask::try_new(pa_bits)?)? };
+            let mask = DmaMask::try_new(pa_bits)?;
+            let dma = setup.configure(dma::Params {
+                streaming_mask: Some(mask),
+                coherent_mask: Some(mask),
+                // TODO: Panthor calls `dma_set_max_seg_size(dev, UINT_MAX)`; Tyr probably wants
+                // `Some(NonZeroU32::MAX)` here as well.
+                max_seg_size: None,
+            })?;
 
             let unreg_dev = drm::UnregisteredDevice::<TyrDrmDriver>::new(pdev)?;
 
             let mmu = Mmu::new(pdev.as_ref(), iomem.as_arc_borrow(), &gpu_info)?;
 
             let firmware = Firmware::new(
-                pdev.as_ref(),
+                dma,
                 iomem.clone(),
                 &unreg_dev,
                 mmu.as_arc_borrow(),

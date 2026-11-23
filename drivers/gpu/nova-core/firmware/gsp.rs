@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use kernel::{
-    device,
     dma::{
+        self,
         Coherent,
         DmaAddress, //
     },
@@ -37,12 +37,10 @@ pub(crate) struct GspFirmware<'a> {
 }
 
 impl<'a> GspFirmware<'a> {
-    /// Loads the GSP firmware binaries, map them into `dev`'s address-space, and creates the page
-    /// tables expected by the GSP bootloader to load it.
-    pub(crate) fn new(
-        dev: &'a device::Device<device::Bound>,
-        chipset: Chipset,
-    ) -> impl PinInit<Self, Error> + 'a {
+    /// Loads the GSP firmware binaries, maps them into the device's address space, and creates
+    /// the page tables expected by the GSP bootloader to load it.
+    pub(crate) fn new(dma: dma::Handle<'a>, chipset: Chipset) -> impl PinInit<Self, Error> + 'a {
+        let dev = dma.device();
         pin_init::pin_init_scope(move || {
             let firmware = request_tlv(dev, chipset, "gsp")?;
             let tlv = Tlv::new(firmware.data())?;
@@ -56,15 +54,15 @@ impl<'a> GspFirmware<'a> {
             let filename = CString::try_from_fmt(fmt!("nvidia/{chip_name}/gsp/{file}"))?;
             firmware::request_into_buf(&filename, dev, fw_vvec.as_mut_slice())?;
 
-            let signatures = Coherent::from_slice(dev, tlv.get_bytes(b"SIGN")?, GFP_KERNEL)?;
+            let signatures = Coherent::from_slice(dma, tlv.get_bytes(b"SIGN")?, GFP_KERNEL)?;
 
             Ok(try_pin_init!(Self {
-                radix3 <- Radix3::new(dev, fw_vvec),
+                radix3 <- Radix3::new(dma, fw_vvec),
                 signatures,
                 bootloader: {
                     let bl = request_tlv(dev, chipset, "gsp_bootloader")?;
 
-                    RiscvFirmware::new(dev, &bl)?
+                    RiscvFirmware::new(dma, &bl)?
                 },
             }))
         })

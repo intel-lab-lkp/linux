@@ -7,6 +7,7 @@ use hal::FalconHal;
 use kernel::{
     device,
     dma::{
+        self,
         Coherent,
         CoherentBox,
         DmaAddress, //
@@ -374,6 +375,7 @@ pub(crate) trait FalconFirmware {
 pub(crate) struct Falcon<'a, E: FalconEngine> {
     hal: KBox<dyn FalconHal<E>>,
     dev: &'a device::Device<device::Bound>,
+    dma: dma::Handle<'a>,
     bar: Bar0<'a>,
     // TODO: make private
     pub(crate) pfalcon: Mmio<'a, PFalconRegisters>,
@@ -382,14 +384,11 @@ pub(crate) struct Falcon<'a, E: FalconEngine> {
 
 impl<'a, E: FalconEngine + 'static> Falcon<'a, E> {
     /// Create a new falcon instance.
-    pub(crate) fn new(
-        dev: &'a device::Device<device::Bound>,
-        chipset: Chipset,
-        bar: Bar0<'a>,
-    ) -> Result<Self> {
+    pub(crate) fn new(dma: dma::Handle<'a>, chipset: Chipset, bar: Bar0<'a>) -> Result<Self> {
         Ok(Self {
             hal: hal::falcon_hal(chipset)?,
-            dev,
+            dev: dma.device(),
+            dma,
             bar,
             pfalcon: E::pfalcon(bar),
             pfalcon2: E::pfalcon2(bar),
@@ -651,7 +650,7 @@ impl<'a, E: FalconEngine + 'static> Falcon<'a, E> {
             // DMA copies are done in chunks of `MEM_BLOCK_ALIGNMENT`, so pad the length
             // accordingly and fill with `0`.
             let mut dma_obj = CoherentBox::zeroed_slice(
-                self.dev,
+                self.dma,
                 fw_slice.len().next_multiple_of(MEM_BLOCK_ALIGNMENT),
                 GFP_KERNEL,
             )?;

@@ -7,7 +7,10 @@ use core::ops::{
 
 use kernel::{
     device,
-    dma::CoherentHandle,
+    dma::{
+        self,
+        CoherentHandle, //
+    },
     fmt,
     io::Io,
     prelude::*,
@@ -55,17 +58,17 @@ pub(crate) struct SysmemFlush<'sys> {
 impl<'sys> SysmemFlush<'sys> {
     /// Allocate a memory page and register it as the sysmem flush page.
     pub(crate) fn register(
-        dev: &'sys device::Device<device::Bound>,
+        dma: dma::Handle<'sys>,
         bar: Bar0<'sys>,
         chipset: Chipset,
     ) -> Result<Self> {
-        let page = CoherentHandle::alloc(dev, kernel::page::PAGE_SIZE, GFP_KERNEL)?;
+        let page = CoherentHandle::alloc(dma, kernel::page::PAGE_SIZE, GFP_KERNEL)?;
 
         hal::fb_hal(chipset).write_sysmem_flush_page(bar, page.dma_address())?;
 
         Ok(Self {
             chipset,
-            device: dev,
+            device: dma.device(),
             bar,
             page,
         })

@@ -333,12 +333,13 @@ impl<P> Owned<P>
 where
     for<'a> P: page::AsPageIter<Iter<'a> = VmallocPageIter<'a>> + 'static,
 {
-    fn new(
-        dev: &Device<Bound>,
+    fn new<'a>(
+        dma: dma::Handle<'a>,
         mut pages: P,
         dir: dma::DataDirection,
         flags: alloc::Flags,
-    ) -> Result<impl PinInit<Self, Error> + '_> {
+    ) -> Result<impl PinInit<Self, Error> + 'a> {
+        let dev = dma.device();
         let page_iter = pages.page_iter();
         let size = page_iter.size();
 
@@ -406,7 +407,7 @@ where
     ///
     /// # Parameters
     ///
-    /// * `dev`: The [`Device`] that will be performing the DMA.
+    /// * `dma`: A handle for the device whose DMA parameters have been configured.
     /// * `pages`: The entity providing the backing pages. It must implement [`page::AsPageIter`].
     ///   The ownership of this entity is moved into the new [`SGTable<Owned>`].
     /// * `dir`: The [`dma::DataDirection`] of the DMA transfer.
@@ -416,13 +417,12 @@ where
     ///
     /// ```
     /// use kernel::{
-    ///     device::{Bound, Device},
     ///     dma, page,
     ///     prelude::*,
     ///     scatterlist::{SGTable, Owned},
     /// };
     ///
-    /// fn test(dev: &Device<Bound>) -> Result {
+    /// fn test(dev: dma::Handle<'_>) -> Result {
     ///     let size = 4 * page::PAGE_SIZE;
     ///     let pages = VVec::<u8>::with_capacity(size, GFP_KERNEL)?;
     ///
@@ -436,14 +436,14 @@ where
     ///     Ok(())
     /// }
     /// ```
-    pub fn new(
-        dev: &Device<Bound>,
+    pub fn new<'a>(
+        dma: dma::Handle<'a>,
         pages: P,
         dir: dma::DataDirection,
         flags: alloc::Flags,
-    ) -> impl PinInit<Self, Error> + '_ {
+    ) -> impl PinInit<Self, Error> + 'a {
         try_pin_init!(Self {
-            inner <- Owned::new(dev, pages, dir, flags)?
+            inner <- Owned::new(dma, pages, dir, flags)?
         })
     }
 }

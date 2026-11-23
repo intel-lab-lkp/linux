@@ -175,6 +175,10 @@ pub struct Registration<'a, T: Driver> {
 impl<'a, T: Driver> Registration<'a, T> {
     /// Register a new [`UnregisteredDevice`](drm::UnregisteredDevice) with userspace.
     ///
+    /// If the driver's C callbacks allocate or map DMA memory, DMA must be configured for the
+    /// device before calling this, and its DMA parameters must not change while those callbacks
+    /// can run.
+    ///
     /// # Safety
     ///
     /// The caller must not `mem::forget()` the returned [`Registration`] or otherwise prevent its

@@ -15,6 +15,7 @@ use kernel::{
         Bound,
         Device, //
     },
+    dma,
     drm::{
         gem::BaseObject,
         gpuvm::{
@@ -219,8 +220,10 @@ enum PtOpType {
 /// Memory Management Unit (MMU) state is properly managed and Translation
 /// Lookaside Buffer (TLB) entries are flushed.
 pub(crate) struct PtUpdateContext<'ctx, 'drm> {
-    /// Device used for DMA-mapping GEM shmem SG tables.
+    /// Device used for log messages.
     dev: &'ctx Device<Bound>,
+    /// DMA handle used to map GEM shmem SG tables.
+    dma: dma::Handle<'ctx>,
 
     /// Page table.
     pt: &'ctx IoPageTable<'drm, ARM64LPAES1>,
@@ -248,7 +251,7 @@ impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
     /// The context will automatically flush the TLB and
     /// complete the update when dropped.
     fn new(
-        dev: &'ctx Device<Bound>,
+        dma: dma::Handle<'ctx>,
         pt: &'ctx IoPageTable<'drm, ARM64LPAES1>,
         mmu: &'ctx Mmu<'drm>,
         as_data: &'ctx VmAsData<'drm>,
@@ -259,7 +262,8 @@ impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
         mmu.start_vm_update(as_data, &region)?;
 
         Ok(Self {
-            dev,
+            dev: dma.device(),
+            dma,
             pt,
             mmu,
             as_data,
@@ -321,8 +325,10 @@ pub(crate) struct Vm<'drm> {
     as_data: Arc<VmAsData<'drm>>,
     /// MMU manager.
     mmu: Arc<Mmu<'drm>>,
-    /// Parent device used for DMA mapping and page-table operations.
+    /// Parent device.
     dev: &'drm Device<Bound>,
+    /// DMA handle used for mappings and page-table operations.
+    dma: dma::Handle<'drm>,
     /// DRM GPUVM core for managing virtual address space.
     #[pin]
     gpuvm_unique: Mutex<UniqueRefGpuVm<GpuVmData<'drm>>>,
@@ -339,11 +345,12 @@ impl<'drm> Vm<'drm> {
     /// The VM is initialized with a page table configured according to the GPU's
     /// address translation capabilities and registered with the GPUVM framework.
     pub(crate) fn new(
-        dev: &'drm Device<Bound>,
+        dma: dma::Handle<'drm>,
         ddev: &TyrDrmDevice,
         mmu: ArcBorrow<'_, Mmu<'drm>>,
         gpu_info: &GpuInfo,
     ) -> Result<Arc<Vm<'drm>>> {
+        let dev = dma.device();
         let mmu_features = MMU_FEATURES::from_raw(gpu_info.mmu_features);
         let va_bits = mmu_features.va_bits().get();
         let pa_bits = mmu_features.pa_bits().get();
@@ -371,12 +378,13 @@ impl<'drm> Vm<'drm> {
         })?;
         let gpuvm = ARef::from(&*gpuvm_unique);
 
-        let as_data = Arc::pin_init(VmAsData::new(&mmu, dev, va_bits, pa_bits), GFP_KERNEL)?;
+        let as_data = Arc::pin_init(VmAsData::new(&mmu, dma, va_bits, pa_bits), GFP_KERNEL)?;
 
         let vm = Arc::pin_init(
             pin_init!(Self{
                 as_data,
                 dev,
+                dma,
                 mmu: mmu.into(),
                 gpuvm,
                 gpuvm_unique <- new_mutex!(gpuvm_unique),
@@ -388,7 +396,7 @@ impl<'drm> Vm<'drm> {
         Ok(vm)
     }
 
-    /// Returns the parent device used by this VM for DMA mapping and page-table operations.
+    /// Returns the parent device.
     pub(crate) fn dev(&self) -> &'drm Device<Bound> {
         self.dev
     }
@@ -435,7 +443,7 @@ impl<'drm> Vm<'drm> {
         match req.op_type {
             VmOpType::Map(args) => {
                 let mut pt_upd = PtUpdateContext::new(
-                    self.dev,
+                    self.dma,
                     pt,
                     &self.mmu,
                     &self.as_data,
@@ -457,7 +465,7 @@ impl<'drm> Vm<'drm> {
             }
             VmOpType::Unmap => {
                 let mut pt_upd = PtUpdateContext::new(
-                    self.dev,
+                    self.dma,
                     pt,
                     &self.mmu,
                     &self.as_data,
@@ -630,7 +638,7 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
             return Err(EINVAL);
         }
 
-        let sgt = op.obj().sg_table(context.dev).inspect_err(|e| {
+        let sgt = op.obj().sg_table(context.dma).inspect_err(|e| {
             dev_err!(context.dev, "Failed to get sg_table: {:?}", e);
         })?;
         let prot = match &context.op_type {

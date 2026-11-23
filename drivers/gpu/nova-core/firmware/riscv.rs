@@ -4,8 +4,10 @@
 //! dedicated header.
 
 use kernel::{
-    device,
-    dma::Coherent,
+    dma::{
+        self,
+        Coherent, //
+    },
     firmware::Firmware,
     prelude::*, //
 };
@@ -28,7 +30,8 @@ pub(crate) struct RiscvFirmware<'a> {
 
 impl<'a> RiscvFirmware<'a> {
     /// Parses the RISC-V firmware image contained in `fw`.
-    pub(crate) fn new(dev: &'a device::Device<device::Bound>, fw: &Firmware) -> Result<Self> {
+    pub(crate) fn new(dma: dma::Handle<'a>, fw: &Firmware) -> Result<Self> {
+        let dev = dma.device();
         let tlv = Tlv::new(fw.data())?;
         dev_dbg!(
             dev,
@@ -41,7 +44,7 @@ impl<'a> RiscvFirmware<'a> {
         let manifest_offset = tlv.get_u32(b"MFOF")?;
         let app_version = tlv.get_u32(b"APPV")?;
 
-        let ucode = Coherent::from_slice(dev, tlv.get_bytes(b"BLOB")?, GFP_KERNEL)?;
+        let ucode = Coherent::from_slice(dma, tlv.get_bytes(b"BLOB")?, GFP_KERNEL)?;
 
         Ok(Self {
             ucode,

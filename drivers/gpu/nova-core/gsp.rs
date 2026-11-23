@@ -7,6 +7,7 @@ use kernel::{
     debugfs,
     device,
     dma::{
+        self,
         Coherent,
         CoherentBox,
         CoherentView,
@@ -64,6 +65,7 @@ pub(crate) const GSP_PAGE_SIZE: usize = 1 << GSP_PAGE_SHIFT;
 /// - `'ctx` is a shorter lifetime during which this context borrows those subdevices.
 pub(crate) struct GspBootContext<'ctx, 'gpu> {
     pub(crate) pdev: &'gpu pci::Device<device::Bound>,
+    pub(crate) dma: dma::Handle<'gpu>,
     pub(crate) bar: Bar0<'gpu>,
     pub(crate) chipset: Chipset,
     pub(crate) gsp_falcon: &'ctx Falcon<'gpu, GspFalcon>,
@@ -114,25 +116,20 @@ pub(crate) struct Gsp<'gsp> {
 }
 
 impl<'gsp> Gsp<'gsp> {
-    // Creates an in-place initializer for a `Gsp` manager for `pdev`.
-    pub(crate) fn new(
-        pdev: &'gsp pci::Device<device::Bound>,
-        bar: Bar0<'gsp>,
-    ) -> impl PinInit<Self, Error> + 'gsp {
+    // Creates an in-place initializer for a `Gsp` manager for the device.
+    pub(crate) fn new(dma: dma::Handle<'gsp>, bar: Bar0<'gsp>) -> impl PinInit<Self, Error> + 'gsp {
         pin_init::pin_init_scope(move || {
-            let dev = pdev.as_ref();
-
-            let log_buffers = LogBuffers::new(dev)?;
+            let log_buffers = LogBuffers::new(dma)?;
 
             // Initialise the logging structures. The OpenRM equivalents are in:
             // _kgspInitLibosLoggingStructures (allocates memory for buffers)
             // kgspSetupLibosInitArgs_IMPL (creates pLibosInitArgs[] array)
             Ok(try_pin_init!(Self {
-                cmdq <- Cmdq::new(dev, bar),
-                rmargs: Coherent::init(dev, GFP_KERNEL, GspArgumentsPadded::new(&cmdq))?,
+                cmdq <- Cmdq::new(dma, bar),
+                rmargs: Coherent::init(dma, GFP_KERNEL, GspArgumentsPadded::new(&cmdq))?,
                 libos: {
                     let mut libos = CoherentBox::zeroed_slice(
-                        dev,
+                        dma,
                         GSP_PAGE_SIZE / size_of::<LibosMemoryRegionInitArgument>(),
                         GFP_KERNEL,
                     )?;
