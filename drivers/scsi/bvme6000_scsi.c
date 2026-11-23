@@ -82,6 +82,8 @@ bvme6000_probe(struct platform_device *dev)
 	return 0;
 
  out_put_host:
+	scsi_remove_host(host);
+	NCR_700_release(host);
 	scsi_host_put(host);
  out_free:
 	kfree(hostdata);
