@@ -170,6 +170,23 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 	{}
 };
 
+static const struct dmi_system_id dmi_lid_no_wakeup_quirks[] = {
+	{
+		/*
+		 * MSI Creator A16 AI+ A3HVFG (MS-15FK): LID0 declares a
+		 * handlerless _PRW GPE (0x03) with S0 wake state whose status
+		 * bit stays asserted regardless of lid state, aborting s2idle
+		 * immediately when armed for wakeup.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR,
+				  "Micro-Star International Co., Ltd."),
+			DMI_MATCH(DMI_BOARD_NAME, "MS-15FK"),
+		},
+	},
+	{}
+};
+
 static int acpi_button_probe(struct platform_device *pdev);
 static void acpi_button_remove(struct platform_device *pdev);
 
@@ -570,9 +587,15 @@ static void acpi_button_wakeup_cleanup(void *data)
 	device_init_wakeup(data, false);
 }
 
-static int devm_acpi_button_init_wakeup(struct device *dev)
+static int devm_acpi_button_init_wakeup(struct device *dev, u8 button_type)
 {
-	device_init_wakeup(dev, true);
+	if (button_type == ACPI_BUTTON_TYPE_LID &&
+	    dmi_first_match(dmi_lid_no_wakeup_quirks)) {
+		dev_info(dev, "Disabling default wakeup due to DMI quirk\n");
+		device_set_wakeup_capable(dev, true);
+	} else {
+		device_init_wakeup(dev, true);
+	}
 	return devm_add_action_or_reset(dev, acpi_button_wakeup_cleanup, dev);
 }
 
@@ -747,7 +770,7 @@ static int acpi_button_probe(struct platform_device *pdev)
 	if (error)
 		return error;
 
-	error = devm_acpi_button_init_wakeup(dev);
+	error = devm_acpi_button_init_wakeup(dev, button_type);
 	if (error)
 		return error;
 
