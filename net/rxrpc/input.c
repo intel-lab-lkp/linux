@@ -275,7 +275,8 @@ static bool rxrpc_rotate_tx_window(struct rxrpc_call *call, rxrpc_seq_t to,
 			/* Packet directly hard ACK'd. */
 			tq->nr_reported_acks++;
 			rxrpc_input_rack_one(call, summary, tq, ix);
-			if (seq == call->tlp_seq)
+			if (call->tlp_serial &&
+			    seq == call->tlp_seq)
 				summary->tlp_probe_acked = true;
 			summary->nr_new_hacks++;
 			__set_bit(ix, &tq->segment_acked);
@@ -288,7 +289,8 @@ static bool rxrpc_rotate_tx_window(struct rxrpc_call *call, rxrpc_seq_t to,
 			/* Soft NAK -> hard ACK. */
 			call->acks_nr_snacks--;
 			rxrpc_input_rack_one(call, summary, tq, ix);
-			if (seq == call->tlp_seq)
+			if (call->tlp_serial &&
+			    seq == call->tlp_seq)
 				summary->tlp_probe_acked = true;
 			summary->nr_new_hacks++;
 			__set_bit(ix, &tq->segment_acked);
@@ -1139,7 +1141,7 @@ static void rxrpc_input_ack(struct rxrpc_call *call, struct sk_buff *skb)
 	/* Discard any out-of-order or duplicate ACKs (outside lock). */
 	if (!rxrpc_is_ack_valid(call, hard_ack, prev_pkt)) {
 		trace_rxrpc_rx_discard_ack(call, summary.ack_serial, hard_ack, prev_pkt);
-		goto send_response; /* Still respond if requested. */
+		goto check_for_tlp_probe; /* Still respond if requested. */
 	}
 
 	trailer.maxMTU = 0;
@@ -1217,9 +1219,16 @@ static void rxrpc_input_ack(struct rxrpc_call *call, struct sk_buff *skb)
 	 */
 	rxrpc_congestion_management(call, &summary);
 	rxrpc_rack_detect_loss_and_arm_timer(call, &summary);
-	rxrpc_tlp_process_ack(call, &summary);
-	if (call->tlp_serial && after_eq(summary.acked_serial, call->tlp_serial))
-		call->tlp_serial = 0;
+
+check_for_tlp_probe:
+	if (call->tlp_serial) {
+		/* Need to check to see if the ACK is a TLP probe response,
+		 * even if the ACKs may have come out of order.
+		 */
+		rxrpc_tlp_process_ack(call, &summary);
+		if (after_eq(summary.acked_serial, call->tlp_serial))
+			call->tlp_serial = 0;
+	}
 
 send_response:
 	if (summary.ack_reason == RXRPC_ACK_PING)
