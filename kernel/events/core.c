@@ -802,6 +802,18 @@ static bool perf_skip_pmu_ctx(struct perf_event_pmu_context *pmu_ctx,
 	if ((event_type & EVENT_GUEST) &&
 	    !(pmu_ctx->pmu->capabilities & PERF_PMU_CAP_MEDIATED_VPMU))
 		return true;
+
+	/*
+	 * Except when loading/putting the guest vPMU context, accessing a
+	 * mediated PMU while the guest vPMU context is loaded would clobber
+	 * guest state.
+	 */
+	if (!(event_type & EVENT_GUEST) && is_guest_mediated_pmu_loaded() &&
+	    (pmu_ctx->pmu->capabilities & PERF_PMU_CAP_MEDIATED_VPMU)) {
+		WARN_ON_ONCE(perf_pmu_ctx_is_active(pmu_ctx));
+		return true;
+	}
+
 	return false;
 }
 
@@ -4139,13 +4151,15 @@ static int merge_sched_in(struct perf_event *event, void *data)
 		return 0;
 
 	/*
-	 * Don't schedule in any host events from PMU with
-	 * PERF_PMU_CAP_MEDIATED_VPMU, while a guest is running.
+	 * perf_skip_pmu_ctx() skips mediated PMUs while the guest vPMU context
+	 * is loaded, except when loading/putting it.
 	 */
 	if (is_guest_mediated_pmu_loaded() &&
 	    event->pmu_ctx->pmu->capabilities & PERF_PMU_CAP_MEDIATED_VPMU &&
-	    !(msd->event_type & EVENT_GUEST))
+	    !(msd->event_type & EVENT_GUEST)) {
+		WARN_ON_ONCE(1);
 		return 0;
+	}
 
 	if (group_can_go_on(event, msd->can_add_hw)) {
 		if (!group_sched_in(event, ctx))
