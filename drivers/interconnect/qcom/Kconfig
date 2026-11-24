@@ -158,6 +158,17 @@ config INTERCONNECT_QCOM_MSM8996
 	  This is a driver for the Qualcomm Network-on-Chip on msm8996-based
 	  platforms.
 
+config INTERCONNECT_QCOM_NETRANI
+	tristate "Qualcomm Netrani interconnect driver"
+	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
+	select INTERCONNECT_QCOM_RPMH
+	select INTERCONNECT_QCOM_BCM_VOTER
+	help
+	  Support for the RPMh interconnect fabrics on Qualcomm Netrani.
+	  This driver describes the paths between bus masters and memory
+	  and applies bandwidth votes through RPMh as clients request them.
+	  Enable it for peripherals that use these interconnect paths.
+
 config INTERCONNECT_QCOM_NORD
 	tristate "Qualcomm Nord interconnect driver"
 	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
