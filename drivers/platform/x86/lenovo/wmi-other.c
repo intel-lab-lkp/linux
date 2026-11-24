@@ -134,15 +134,23 @@ struct tunable_attr_01 {
 	u8 device_id;
 	u8 feature_id;
 	u8 type_id;
+	u8 ctx_id; /* Index to tunable_attr_01_ctx[] */
+};
+
+struct tunable_attr_01_ctx {
 	u8 cd_mode_id; /* mode arg for searching capdata */
 	u8 cv_mode_id; /* mode arg for set/get current_value */
 };
 
+enum { TUNABLE_ATTR_01_COUNTER_BASE = __COUNTER__ + 1 };
+#define TUNABLE_ATTR_01_COUNTER (__COUNTER__ - TUNABLE_ATTR_01_COUNTER_BASE)
+
 #define DEFINE_TUNABLE_ATTR_01(_name, _device, _feature, _type)	\
-	static struct tunable_attr_01 _name = {			\
+	static const struct tunable_attr_01 _name = {		\
 		.device_id = LWMI_DEVICE_ID_##_device,		\
 		.feature_id = LWMI_FEATURE_ID_##_feature,	\
 		.type_id = LWMI_TYPE_ID_##_type,		\
+		.ctx_id = TUNABLE_ATTR_01_COUNTER,		\
 	}
 
 DEFINE_TUNABLE_ATTR_01(ppt_pl1_spl, CPU, CPU_SPL, NONE);
@@ -168,6 +176,10 @@ DEFINE_TUNABLE_ATTR_01(dgpu_didvid, GPU, DGPU_DIDVID, NONE);
 DEFINE_TUNABLE_ATTR_01(gpu_nv_bpl, GPU, GPU_NV_BPL, NONE);
 DEFINE_TUNABLE_ATTR_01(gpu_nv_cpu_boost, GPU, GPU_NV_CPU_BOOST, NONE);
 
+enum { TUNABLE_ATTR_01_NR = TUNABLE_ATTR_01_COUNTER };
+
+static_assert(TUNABLE_ATTR_01_NR > 0 && TUNABLE_ATTR_01_NR < U8_MAX);
+
 struct lwmi_om_priv {
 	struct component_master_ops *ops;
 
@@ -182,6 +194,8 @@ struct lwmi_om_priv {
 	int ida_id;
 
 	struct lwmi_fan_info fan_info[LWMI_FAN_NR];
+
+	struct tunable_attr_01_ctx tunable_attr_ctx[TUNABLE_ATTR_01_NR];
 
 	struct {
 		bool capdata00_collected : 1;
@@ -1018,7 +1032,7 @@ static u32 tunable_attr_01_id(const struct tunable_attr_01 *attr, u8 mode)
 
 struct capdata01_attr {
 	struct kobj_attribute kobj_attr;
-	struct tunable_attr_01 *tunable_attr;
+	const struct tunable_attr_01 *tunable_attr;
 	union {
 		enum attribute_property prop;
 		const char *display_name;
@@ -1027,7 +1041,7 @@ struct capdata01_attr {
 
 struct capdata01_attr_group {
 	const struct attribute_group *attr_group;
-	struct tunable_attr_01 *tunable_attr;
+	const struct tunable_attr_01 *tunable_attr;
 };
 
 static inline struct lwmi_om_priv *kobj_to_om_priv(const struct kobject *kobj)
@@ -1039,6 +1053,12 @@ static inline const struct capdata01_attr *
 kobj_attr_to_cd01_attr(const struct kobj_attribute *kattr)
 {
 	return container_of_const(kattr, struct capdata01_attr, kobj_attr);
+}
+
+static inline struct tunable_attr_01_ctx *tunable_to_ctx(struct lwmi_om_priv *priv,
+							 const struct tunable_attr_01 *tunable_attr)
+{
+	return &priv->tunable_attr_ctx[tunable_attr->ctx_id];
 }
 
 /* Attribute Methods */
@@ -1098,12 +1118,13 @@ static ssize_t attr_capdata01_show(struct kobject *kobj,
 	struct lwmi_om_priv *priv = kobj_to_om_priv(kobj);
 	const struct capdata01_attr *cd01_attr = kobj_attr_to_cd01_attr(kattr);
 	const struct tunable_attr_01 *tunable_attr = cd01_attr->tunable_attr;
+	struct tunable_attr_01_ctx *ctx = tunable_to_ctx(priv, tunable_attr);
 	enum attribute_property prop = cd01_attr->prop;
 	struct capdata01 capdata;
 	u32 attribute_id;
 	int value, ret;
 
-	attribute_id = tunable_attr_01_id(tunable_attr, tunable_attr->cd_mode_id);
+	attribute_id = tunable_attr_01_id(tunable_attr, ctx->cd_mode_id);
 
 	ret = lwmi_cd01_get_data(priv->cd01_list, attribute_id, &capdata);
 	if (ret)
@@ -1152,6 +1173,7 @@ static ssize_t attr_current_value_store(struct kobject *kobj,
 	struct lwmi_om_priv *priv = kobj_to_om_priv(kobj);
 	const struct capdata01_attr *cd01_attr = kobj_attr_to_cd01_attr(kattr);
 	const struct tunable_attr_01 *tunable_attr = cd01_attr->tunable_attr;
+	struct tunable_attr_01_ctx *ctx = tunable_to_ctx(priv, tunable_attr);
 	struct wmi_method_args_32 args = {};
 	struct capdata01 capdata;
 	enum thermal_mode mode;
@@ -1165,7 +1187,7 @@ static ssize_t attr_current_value_store(struct kobject *kobj,
 	if (mode != LWMI_GZ_THERMAL_MODE_CUSTOM)
 		return -EBUSY;
 
-	args.arg0 = tunable_attr_01_id(tunable_attr, tunable_attr->cd_mode_id);
+	args.arg0 = tunable_attr_01_id(tunable_attr, ctx->cd_mode_id);
 
 	ret = lwmi_cd01_get_data(priv->cd01_list, args.arg0, &capdata);
 	if (ret)
@@ -1178,7 +1200,7 @@ static ssize_t attr_current_value_store(struct kobject *kobj,
 	if (value < capdata.min_value || value > capdata.max_value)
 		return -EINVAL;
 
-	args.arg0 = tunable_attr_01_id(tunable_attr, tunable_attr->cv_mode_id);
+	args.arg0 = tunable_attr_01_id(tunable_attr, ctx->cv_mode_id);
 	args.arg1 = value;
 
 	ret = lwmi_dev_evaluate_int(priv->wdev, 0x0, LWMI_FEATURE_VALUE_SET,
@@ -1208,6 +1230,7 @@ static ssize_t attr_current_value_show(struct kobject *kobj,
 	struct lwmi_om_priv *priv = kobj_to_om_priv(kobj);
 	const struct capdata01_attr *cd01_attr = kobj_attr_to_cd01_attr(kattr);
 	const struct tunable_attr_01 *tunable_attr = cd01_attr->tunable_attr;
+	struct tunable_attr_01_ctx *ctx = tunable_to_ctx(priv, tunable_attr);
 	struct wmi_method_args_32 args = {};
 	enum thermal_mode mode;
 	int retval;
@@ -1218,8 +1241,8 @@ static ssize_t attr_current_value_show(struct kobject *kobj,
 		return ret;
 
 	/* If "no-mode" is the supported mode, ensure we never send current mode */
-	if (tunable_attr->cv_mode_id == LWMI_GZ_THERMAL_MODE_NONE)
-		mode = tunable_attr->cv_mode_id;
+	if (ctx->cv_mode_id == LWMI_GZ_THERMAL_MODE_NONE)
+		mode = ctx->cv_mode_id;
 
 	args.arg0 = tunable_attr_01_id(tunable_attr, mode);
 
@@ -1243,21 +1266,22 @@ static ssize_t attr_current_value_show(struct kobject *kobj,
  * First check if the attribute has a corresponding data table under custom mode
  * (0xff), then under no mode (0x00). If either of those passes, check if the
  * supported field of the capdata struct is > 0. If it is supported, store the
- * successful mode in the cd_mode_id field of tunable_attr.
+ * successful mode in the cd_mode_id field of tunable_attr_01_ctx.
  *
  * If the attribute capdata shows it is supported, attempt to determine the mode
  * for the current value property get/set methods using a similar pattern to the
  * capdata table check. If the value returned by either mode is 0 or an error,
  * assume that mode is not supported. Otherwise, store the successful mode in the
- * cv_mode_id field of tunable_attr.
+ * cv_mode_id field of tunable_attr_01_ctx.
  *
  * If any of the above checks fail then the attribute is not fully supported.
  *
  * Return: true if capdata and set/get modes are found, otherwise false.
  */
 static bool lwmi_attr_01_is_supported(struct lwmi_om_priv *priv,
-				      struct tunable_attr_01 *tunable_attr)
+				      const struct tunable_attr_01 *tunable_attr)
 {
+	struct tunable_attr_01_ctx *ctx = tunable_to_ctx(priv, tunable_attr);
 	u8 modes[2] = { LWMI_GZ_THERMAL_MODE_CUSTOM, LWMI_GZ_THERMAL_MODE_NONE };
 	struct wmi_method_args_32 args = {};
 	bool cd_mode_found = false;
@@ -1265,7 +1289,7 @@ static bool lwmi_attr_01_is_supported(struct lwmi_om_priv *priv,
 	struct capdata01 capdata;
 	int retval, ret, i;
 
-	/* Determine tunable_attr->cd_mode_id */
+	/* Determine cd_mode_id  */
 	for (i = 0; i < ARRAY_SIZE(modes); i++) {
 		args.arg0 = tunable_attr_01_id(tunable_attr, modes[i]);
 
@@ -1273,7 +1297,7 @@ static bool lwmi_attr_01_is_supported(struct lwmi_om_priv *priv,
 		if (ret || !capdata.supported)
 			continue;
 
-		tunable_attr->cd_mode_id = modes[i];
+		ctx->cd_mode_id = modes[i];
 		cd_mode_found = true;
 		break;
 	}
@@ -1283,7 +1307,7 @@ static bool lwmi_attr_01_is_supported(struct lwmi_om_priv *priv,
 
 	dev_dbg(&priv->wdev->dev, "cd_mode_id: %#010x\n", args.arg0);
 
-	/* Determine tunable_attr->cv_mode_id, returns 1 if supported */
+	/* Determine cv_mode_id, returns 1 if supported  */
 	for (i = 0; i < ARRAY_SIZE(modes); i++) {
 		args.arg0 = tunable_attr_01_id(tunable_attr, modes[i]);
 
@@ -1293,7 +1317,7 @@ static bool lwmi_attr_01_is_supported(struct lwmi_om_priv *priv,
 		if (ret || !retval)
 			continue;
 
-		tunable_attr->cv_mode_id = modes[i];
+		ctx->cv_mode_id = modes[i];
 		cv_mode_found = true;
 		break;
 	}
