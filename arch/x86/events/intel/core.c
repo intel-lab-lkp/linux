@@ -6203,6 +6203,10 @@ static void intel_pmu_check_extra_regs(struct extra_reg *extra_regs);
 
 static inline bool intel_pmu_broken_perf_cap(void)
 {
+	/* Don't inflate capabilities when running as a guest. */
+	if (boot_cpu_has(X86_FEATURE_HYPERVISOR))
+		return false;
+
 	/*
 	 * The Perf Metric (Bit 15) is always cleared on P-core of
 	 * RPL and MTL. Details can be found in RPL018 erratum.
