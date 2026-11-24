@@ -6599,6 +6599,7 @@ static struct perf_guest_info_callbacks kvm_guest_cbs = {
 	.get_ip			= kvm_guest_get_ip,
 	.handle_intel_pt_intr	= NULL,
 	.handle_mediated_pmi	= NULL,
+	.reclaim_mediated_pmu	= NULL,
 };
 
 void __kvm_register_perf_callbacks(unsigned int (*pt_intr_handler)(void),
