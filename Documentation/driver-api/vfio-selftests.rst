@@ -39,9 +39,13 @@ includes driver support for the following devices:
 - Intel IOAT (I/O Acceleration Technology) DMA engines
 - Intel DSA (Data Streaming Accelerator)
 - NVIDIA Falcon engines (found in many NVIDIA GPUs, e.g., GTX 1080 or RTX 2080)
+- NVMe controllers
 
 Note that using Intel DSA devices requires setting the module parameter
 ``vfio_pci.disable_denylist=Y`` to allow ``vfio-pci`` to bind to DSA devices.
+
+Note that the NVMe driver overwrites the start of the first active namespace.
+Do not use an NVMe device that holds data you want to keep.
 
 Setting up Devices
 ------------------

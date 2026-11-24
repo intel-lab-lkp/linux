@@ -18,6 +18,7 @@ endif
 LIBVFIO_C += drivers/mlx5/mlx5.c
 LIBVFIO_C += drivers/nv_falcon/nv_falcon.c
 LIBVFIO_C += drivers/igb/igb.c
+LIBVFIO_C += drivers/nvme/nvme.c
 
 LIBVFIO_OUTPUT := $(OUTPUT)/libvfio
 

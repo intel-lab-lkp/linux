@@ -9,6 +9,7 @@ extern struct vfio_pci_driver_ops ioat_ops;
 extern struct vfio_pci_driver_ops mlx5st_ops;
 extern struct vfio_pci_driver_ops nv_falcon_ops;
 extern struct vfio_pci_driver_ops igb_ops;
+extern struct vfio_pci_driver_ops nvme_ops;
 
 static struct vfio_pci_driver_ops *driver_ops[] = {
 #ifdef __x86_64__
@@ -18,6 +19,7 @@ static struct vfio_pci_driver_ops *driver_ops[] = {
 	&mlx5st_ops,
 	&nv_falcon_ops,
 	&igb_ops,
+	&nvme_ops,
 };
 
 void vfio_pci_driver_probe(struct vfio_pci_device *device)
