@@ -1403,6 +1403,21 @@ static void kvm_pmu_load_guest_pmcs(struct kvm_vcpu *vcpu)
 	}
 }
 
+/*
+ * Mirror a change of the guest's virtual LVTPC into hardware if the guest's
+ * mediated PMU context is loaded. Only the mask bit of the guest's LVTPC is
+ * reflected in hardware (perf owns the vector and delivery mode).
+ */
+void kvm_pmu_sync_lvtpc(struct kvm_vcpu *vcpu, u32 lvtpc)
+{
+	if (!kvm_vcpu_has_mediated_pmu(vcpu))
+		return;
+
+	guard(irqsave)();
+	if (is_guest_mediated_pmu_loaded())
+		perf_load_guest_lvtpc(lvtpc);
+}
+
 void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu)
 {
 	if (!kvm_vcpu_has_mediated_pmu(vcpu) ||

@@ -46,6 +46,7 @@
 #include "cpuid.h"
 #include "hyperv.h"
 #include "smm.h"
+#include "pmu.h"
 
 #ifndef CONFIG_X86_64
 #define mod_64(x, y) ((x) - (y) * div64_u64(x, y))
@@ -94,6 +95,9 @@ static int kvm_lapic_msr_write(struct kvm_lapic *apic, u32 reg, u64 data);
 static inline void kvm_lapic_set_reg(struct kvm_lapic *apic, int reg_off, u32 val)
 {
 	apic_set_reg(apic->regs, reg_off, val);
+
+	if (reg_off == APIC_LVTPC)
+		kvm_pmu_sync_lvtpc(apic->vcpu, val);
 }
 
 static __always_inline u64 kvm_lapic_get_reg64(struct kvm_lapic *apic, int reg)
