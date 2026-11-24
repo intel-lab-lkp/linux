@@ -9832,7 +9832,8 @@ static ssize_t tpacpi_battery_store(int what,
 		/* valid values are [0, 99] */
 		if (value > 99)
 			return -EINVAL;
-		if (value > battery_info.batteries[battery].charge_stop)
+		if (battery_info.batteries[battery].stop_support &&
+		    value > battery_info.batteries[battery].charge_stop)
 			return -EINVAL;
 		if (tpacpi_battery_set(THRESHOLD_START, battery, value))
 			return -ENODEV;
