@@ -3825,14 +3825,14 @@ void __ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 	    ieee80211_amsdu_aggregate(sdata, sta, fast_tx, skb, da, sa))
 		return;
 
-	/* will not be crypto-handled beyond what we do here, so use false
-	 * as the may-encrypt argument for the resize to not account for
-	 * more room than we already have in 'extra_head'
+	/* the key may require tailroom to be reserved, e.g. when the
+	 * driver encrypts in software (IEEE80211_KEY_FLAG_RESERVE_TAILROOM),
+	 * so ask for encryption tailroom even though we don't encrypt here
 	 */
 	if (unlikely(ieee80211_skb_resize(sdata, skb,
 					  max_t(int, extra_head + hw_headroom -
 						     skb_headroom(skb), 0),
-					  ENCRYPT_NO)))
+					  ENCRYPT_DATA)))
 		goto free;
 
 	hdr = skb_push(skb, extra_head);
