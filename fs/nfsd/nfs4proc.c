@@ -2776,8 +2776,10 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 	__be32 status;
 
 	status = nfsd_file_acquire_dir(rqstp, &cstate->current_fh, &nf);
-	if (status != nfs_ok)
-		return status;
+	if (status != nfs_ok) {
+		gdd->gddrnf_status = GDD4_UNAVAIL;
+		return nfs_ok;
+	}
 
 	/*
 	 * Offer no notifications to an order-aware client. RFC8881bis section
