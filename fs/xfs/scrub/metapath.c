@@ -400,7 +400,13 @@ xrep_metadir_add_child(
 
 	xfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
 
-	xfs_bumplink(tp, ip);
+	if (VFS_I(ip)->i_nlink == 0) {
+		xfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
+		set_nlink(VFS_I(ip), 1);
+		xfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+	} else {
+		xfs_bumplink(tp, ip);
+	}
 
 	/* update dotdot entry in child */
 	if (S_ISDIR(VFS_I(ip)->i_mode)) {
