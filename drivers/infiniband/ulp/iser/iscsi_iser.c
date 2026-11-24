@@ -843,7 +843,16 @@ static int iscsi_iser_ep_poll(struct iscsi_endpoint *ep, int timeout_ms)
 	rc = wait_for_completion_interruptible_timeout(&iser_conn->up_completion,
 						       msecs_to_jiffies(timeout_ms));
 	/* if conn establishment failed, return error code to iscsi */
-	if (rc == 0) {
+	if (rc > 0) {
+		/*
+		 * up_completion is also signalled when the connection attempt
+		 * failed, don't report that as a successful connection.
+		 */
+		mutex_lock(&iser_conn->state_mutex);
+		if (iser_conn->state != ISER_CONN_UP)
+			rc = -1;
+		mutex_unlock(&iser_conn->state_mutex);
+	} else if (rc == 0) {
 		mutex_lock(&iser_conn->state_mutex);
 		if (iser_conn->state == ISER_CONN_TERMINATING ||
 		    iser_conn->state == ISER_CONN_DOWN)

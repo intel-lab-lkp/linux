@@ -480,7 +480,18 @@ static void iser_connect_error(struct rdma_cm_id *cma_id)
 
 	lockdep_assert_held(&iser_conn->state_mutex);
 
+	/*
+	 * A failed iser_connect() moves the connection to DOWN and drops
+	 * state_mutex before the cma_id is destroyed.  A late error event
+	 * must not move it back: iser_conn_release() would then destroy
+	 * the endpoint that iscsi_iser_ep_connect() destroys as well.
+	 */
+	if (iser_conn->state == ISER_CONN_DOWN)
+		return;
+
 	iser_conn->state = ISER_CONN_TERMINATING;
+	/* Wake up a blocking iser_connect() waiting for the result */
+	complete(&iser_conn->up_completion);
 }
 
 static void iser_calc_scsi_params(struct iser_conn *iser_conn,
@@ -652,6 +663,19 @@ static void iser_cleanup_handler(struct rdma_cm_id *cma_id,
 	struct iser_conn *iser_conn = cma_id->context;
 
 	lockdep_assert_held(&iser_conn->state_mutex);
+
+	/*
+	 * A cleanup event during connection setup ends the attempt before
+	 * it reaches ISER_CONN_UP.  iser_conn_terminate() only acts on an
+	 * established connection, so wake up iser_connect() and
+	 * iscsi_iser_ep_poll() here.  A late event after a failed connect()
+	 * finds the connection DOWN and leaves it alone.
+	 */
+	if (iser_conn->state == ISER_CONN_PENDING) {
+		iser_conn->state = ISER_CONN_TERMINATING;
+		complete(&iser_conn->up_completion);
+	}
+
 	/*
 	 * We are not guaranteed that we visited disconnected_handler
 	 * by now, call it here to be safe that we handle CM drep
@@ -778,7 +802,21 @@ int iser_connect(struct iser_conn *iser_conn, struct sockaddr *src_addr,
 	}
 
 	if (!non_blocking) {
-		wait_for_completion_interruptible(&iser_conn->up_completion);
+		int ret;
+
+		/*
+		 * The connection state machine is driven from the RDMA CM
+		 * callback, which needs state_mutex: don't hold it while
+		 * waiting for the connection to be established or to fail.
+		 */
+		mutex_unlock(&iser_conn->state_mutex);
+		ret = wait_for_completion_interruptible(&iser_conn->up_completion);
+		mutex_lock(&iser_conn->state_mutex);
+
+		if (ret) {
+			err = ret;
+			goto connect_failure;
+		}
 
 		if (iser_conn->state != ISER_CONN_UP) {
 			err =  -EIO;
@@ -795,8 +833,16 @@ int iser_connect(struct iser_conn *iser_conn, struct sockaddr *src_addr,
 id_failure:
 	ib_conn->cma_id = NULL;
 addr_failure:
-	iser_conn->state = ISER_CONN_DOWN;
 connect_failure:
+	/*
+	 * The connection never made it to ISER_CONN_UP.  Terminate it in
+	 * case the wait raced with a successful establishment, and mark it
+	 * DOWN so iser_conn_release() leaves iser_conn->ep alone: on this
+	 * path the endpoint is still owned by iscsi_iser_ep_connect(),
+	 * which destroys it when we return an error.
+	 */
+	iser_conn_terminate(iser_conn);
+	iser_conn->state = ISER_CONN_DOWN;
 	mutex_unlock(&iser_conn->state_mutex);
 	iser_conn_release(iser_conn);
 	return err;
