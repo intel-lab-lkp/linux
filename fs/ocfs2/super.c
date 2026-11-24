@@ -1645,6 +1645,7 @@ static void ocfs2_inode_init_once(void *data)
 	ocfs2_extent_map_init(&oi->vfs_inode);
 	INIT_LIST_HEAD(&oi->ip_io_markers);
 	INIT_LIST_HEAD(&oi->ip_unwritten_list);
+	init_waitqueue_head(&oi->ip_unwritten_wq);
 	oi->ip_dir_start_lookup = 0;
 	init_rwsem(&oi->ip_alloc_sem);
 	init_rwsem(&oi->ip_xattr_sem);
@@ -1653,6 +1654,8 @@ static void ocfs2_inode_init_once(void *data)
 	oi->ip_blkno = 0ULL;
 	oi->ip_clusters = 0;
 	oi->ip_next_orphan = NULL;
+	oi->ip_dio_orphan_pid = 0;
+	oi->ip_dio_orphan_end = 0ULL;
 
 	ocfs2_resv_init_once(&oi->ip_la_data_resv);
 
