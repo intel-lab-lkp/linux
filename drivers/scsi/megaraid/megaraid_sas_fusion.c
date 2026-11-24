@@ -36,6 +36,7 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 #include <linux/irq_poll.h>
+#include <linux/ratelimit.h>
 
 #include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
@@ -2064,7 +2065,24 @@ map_cmd_status(struct fusion_context *fusion,
 		resid = (scsi_bufflen(scmd) - data_length);
 		scsi_set_resid(scmd, resid);
 
-		if (resid &&
+		/*
+		 * A GOOD status with nothing transferred makes the SCSI
+		 * midlayer requeue the remaining bytes without consuming a
+		 * retry, so the command would be resubmitted forever. Ask
+		 * for a bounded retry instead.
+		 */
+		if (ext_status == SAM_STAT_GOOD && data_length == 0 &&
+		    scsi_bufflen(scmd)) {
+			static DEFINE_RATELIMIT_STATE(rs,
+						      DEFAULT_RATELIMIT_INTERVAL,
+						      DEFAULT_RATELIMIT_BURST);
+
+			scmd->result = DID_SOFT_ERROR << 16;
+			if (__ratelimit(&rs))
+				scmd_printk(KERN_WARNING, scmd,
+					    "mfi stat 0x%x with no data transferred (requested 0x%x), retrying\n",
+					    status, scsi_bufflen(scmd));
+		} else if (resid &&
 			((cmd_type == READ_WRITE_LDIO) ||
 			(cmd_type == READ_WRITE_SYSPDIO)))
 			scmd_printk(KERN_INFO, scmd, "BRCM Debug mfi stat 0x%x, data len"
