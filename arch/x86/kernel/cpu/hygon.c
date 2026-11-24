@@ -10,6 +10,7 @@
 
 #include <asm/apic.h>
 #include <asm/cpu.h>
+#include <asm/cpu_device_id.h>
 #include <asm/cpuid/api.h>
 #include <asm/smp.h>
 #include <asm/numa.h>
@@ -170,11 +171,56 @@ static void early_init_hygon(struct cpuinfo_x86 *c)
 	set_cpu_cap(c, X86_FEATURE_VMMCALL);
 }
 
+#define X86_MATCH_HYGON_MODEL_STEP_UCODE(model, step, ucode) \
+	X86_MATCH_VFM_STEPS(VFM_MAKE(X86_VENDOR_HYGON, 0x18, model), \
+			    step, step, ucode)
+
+static const struct x86_cpu_id erratum_1386_microcode[] = {
+	X86_MATCH_HYGON_MODEL_STEP_UCODE(0x04, 0x00, 0x9040000f),
+	X86_MATCH_HYGON_MODEL_STEP_UCODE(0x04, 0x01, 0x9041000f),
+	X86_MATCH_HYGON_MODEL_STEP_UCODE(0x06, 0x00, 0x9060000f),
+	X86_MATCH_HYGON_MODEL_STEP_UCODE(0x06, 0x01, 0x9061000f),
+	X86_MATCH_HYGON_MODEL_STEP_UCODE(0x10, 0x00, 0x91000004),
+	{}
+};
+
+static const struct x86_cpu_id erratum_1386_cpus[] = {
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x01, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x02, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x03, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x04, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x05, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x06, NULL),
+	X86_MATCH_VENDOR_FAM_MODEL(HYGON, 0x18, 0x10, NULL),
+	{}
+};
+
+static void fix_erratum_1386(struct cpuinfo_x86 *c)
+{
+	/*
+	 * Work around Erratum 1386.  The XSAVES instruction malfunctions in
+	 * certain circumstances on affected Hygon processors. Clear the feature
+	 * flag only on microcode revisions without the fix.
+	 */
+	if (x86_match_min_microcode_rev(erratum_1386_microcode))
+		return;
+
+	clear_cpu_cap(c, X86_FEATURE_XSAVES);
+}
+
 static void init_hygon(struct cpuinfo_x86 *c)
 {
 	u64 vm_cr;
 
 	early_init_hygon(c);
+	/*
+	 * Model 00h is a valid Hygon processor model, but x86_match_cpu()
+	 * treats a model value of 0 as X86_MODEL_ANY. Match Model 00h
+	 * explicitly.
+	 */
+	if ((c->x86 == 0x18 && c->x86_model == 0x00) ||
+	    x86_match_cpu(erratum_1386_cpus))
+		fix_erratum_1386(c);
 
 	set_cpu_cap(c, X86_FEATURE_REP_GOOD);
 
