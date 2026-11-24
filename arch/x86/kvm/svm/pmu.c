@@ -242,6 +242,11 @@ static bool amd_pmu_is_mediated_pmu_supported(struct x86_pmu_capability *host_pm
 	return host_pmu->version >= 2;
 }
 
+static void amd_pmu_write_global_ctrl(u64 global_ctrl)
+{
+	kvm_pmu_guest_context_wrmsr(MSR_AMD64_PERF_CNTR_GLOBAL_CTL, global_ctrl);
+}
+
 static void amd_mediated_pmu_load(struct kvm_vcpu *vcpu)
 {
 	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
@@ -313,6 +318,7 @@ struct kvm_pmu_ops amd_pmu_ops __initdata = {
 	.is_mediated_pmu_supported = amd_pmu_is_mediated_pmu_supported,
 	.mediated_load = amd_mediated_pmu_load,
 	.mediated_put = amd_mediated_pmu_put,
+	.write_global_ctrl = amd_pmu_write_global_ctrl,
 
 	.EVENTSEL_EVENT = AMD64_EVENTSEL_EVENT,
 	.EVENTSEL_HW_SET = AMD64_EVENTSEL_GUESTONLY,

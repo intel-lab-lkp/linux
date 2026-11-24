@@ -175,12 +175,14 @@ static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
  *    guest context is put (counters) must be read from hardware, and
  *    written to both hardware and the software copy.
  *
- *  - Controls whose software copy is always up to date (event selectors
- *    and FIXED_CTR_CTRL) can be read from the software copy, but writes
- *    must be propagated to hardware.  Guest writes to event selectors and
- *    FIXED_CTR_CTRL are always intercepted.  Note, the value written to
- *    hardware may differ from the guest-visible value, e.g. eventsel_hw
- *    vs. eventsel.
+ *  - Controls whose software copy is always up to date (event selectors,
+ *    FIXED_CTR_CTRL and GLOBAL_CTRL) can be read from the software copy,
+ *    but writes must be propagated to hardware.  Guest writes to event
+ *    selectors and FIXED_CTR_CTRL are always intercepted, and GLOBAL_CTRL
+ *    is saved on every VM-Exit if guest writes aren't intercepted.  Note,
+ *    the value written to hardware may differ from the guest-visible
+ *    value, e.g. eventsel_hw vs. eventsel, and the guest's GLOBAL_CTRL
+ *    lives in the VMCS on Intel.
  *
  * Write a guest PMU MSR, but only if the guest context is loaded on this
  * CPU.  Callers must keep IRQs disabled across updating KVM's software copy
