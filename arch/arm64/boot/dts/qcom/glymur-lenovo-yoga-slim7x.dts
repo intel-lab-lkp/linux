@@ -870,11 +870,13 @@
 	vdd3-supply = <&vreg_l7b_e0>;
 };
 
+&smb2370_l_e2 {
+	status = "okay";
+};
+
 &smb2370_l_e2_eusb2_repeater {
 	vdd18-supply = <&vreg_l15b_e0>;
 	vdd3-supply = <&vreg_l7b_e0>;
-
-	status = "okay";
 };
 
 &swr0 {
