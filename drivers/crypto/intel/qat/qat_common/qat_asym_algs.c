@@ -216,6 +216,63 @@ static unsigned long qat_dh_fn_id(unsigned int len, bool g2)
 	}
 }
 
+/* Returns true iff 2 <= y <= p - 2, given big-endian buffers of p_size bytes. */
+static bool qat_dh_pubkey_in_range(const u8 *y, const u8 *p_minus_1,
+				   unsigned int p_size)
+{
+	bool is_zero_or_one = true;
+	unsigned int i;
+
+	for (i = 0; i < p_size - 1; i++) {
+		if (y[i]) {
+			is_zero_or_one = false;
+			break;
+		}
+	}
+
+	if (is_zero_or_one && y[p_size - 1] <= 1)
+		return false;
+
+	return memcmp(y, p_minus_1, p_size) < 0;
+}
+
+static int qat_dh_peer_pubkey_valid(struct qat_dh_ctx *ctx,
+				    struct scatterlist *src,
+				    unsigned int src_len, gfp_t flags)
+{
+	unsigned int p_size = ctx->p_size;
+	u8 *p_minus_1, *y;
+	int i, ret = 0;
+
+	if (!src_len || src_len > p_size)
+		return -EINVAL;
+
+	y = kzalloc(p_size, flags);
+	if (!y)
+		return -ENOMEM;
+
+	scatterwalk_map_and_copy(y + (p_size - src_len), src, 0, src_len, 0);
+
+	p_minus_1 = kmemdup(ctx->p, p_size, flags);
+	if (!p_minus_1) {
+		ret = -ENOMEM;
+		goto free_y;
+	}
+
+	for (i = p_size - 1; i >= 0; i--) {
+		if (p_minus_1[i]-- != 0)
+			break;
+	}
+
+	if (!qat_dh_pubkey_in_range(y, p_minus_1, p_size))
+		ret = -EINVAL;
+
+	kfree_sensitive(p_minus_1);
+free_y:
+	kfree_sensitive(y);
+	return ret;
+}
+
 static int qat_dh_compute_value(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -240,6 +297,12 @@ static int qat_dh_compute_value(struct kpp_request *req)
 
 	if (req->src_len > ctx->p_size)
 		return -EINVAL;
+
+	if (req->src) {
+		ret = qat_dh_peer_pubkey_valid(ctx, req->src, req->src_len, flags);
+		if (unlikely(ret))
+			return ret;
+	}
 
 	memset(msg, '\0', sizeof(*msg));
 	ICP_QAT_FW_PKE_HDR_VALID_FLAG_SET(msg->pke_hdr,
