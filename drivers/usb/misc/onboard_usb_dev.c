@@ -329,6 +329,8 @@ static int onboard_dev_5744_i2c_read_byte(struct i2c_client *client, u16 addr, u
 	ret = i2c_transfer(client->adapter, msg, 1);
 	if (ret < 0)
 		return ret;
+	if (ret != 1)
+		return -EIO;
 
 	wr_buf[0] = USB5744_CMD_CREG_ACCESS;
 	wr_buf[1] = USB5744_CMD_CREG_ACCESS_LSB;
@@ -338,6 +340,8 @@ static int onboard_dev_5744_i2c_read_byte(struct i2c_client *client, u16 addr, u
 	ret = i2c_transfer(client->adapter, msg, 1);
 	if (ret < 0)
 		return ret;
+	if (ret != 1)
+		return -EIO;
 
 	wr_buf[0] = 0;
 	wr_buf[1] = USB5744_CREG_MEM_RD_ADDR;
@@ -351,6 +355,9 @@ static int onboard_dev_5744_i2c_read_byte(struct i2c_client *client, u16 addr, u
 	ret = i2c_transfer(client->adapter, msg, 2);
 	if (ret < 0)
 		return ret;
+	if (ret != 2)
+		return -EIO;
+
 	*data = rd_buf[1];
 
 	return 0;
@@ -374,6 +381,8 @@ static int onboard_dev_5744_i2c_write_byte(struct i2c_client *client, u16 addr, 
 	ret = i2c_transfer(client->adapter, msg, 1);
 	if (ret < 0)
 		return ret;
+	if (ret != 1)
+		return -EIO;
 
 	msg[0].len = 3;
 	wr_buf[0] = USB5744_CMD_CREG_ACCESS;
@@ -383,6 +392,8 @@ static int onboard_dev_5744_i2c_write_byte(struct i2c_client *client, u16 addr, 
 	ret = i2c_transfer(client->adapter, msg, 1);
 	if (ret < 0)
 		return ret;
+	if (ret != 1)
+		return -EIO;
 
 	return 0;
 }
