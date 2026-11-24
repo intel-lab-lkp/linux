@@ -486,6 +486,7 @@ struct uvc_streaming {
 		bool in_flight;
 		bool streaming;
 		spinlock_t irqlock; /* Protects in_flight and streaming. */
+		wait_queue_head_t wq;
 	} meta;
 
 	/* Context data used by the bulk completion handler. */
