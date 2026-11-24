@@ -488,7 +488,7 @@ xprt_rdma_connect(struct rpc_xprt *xprt, struct rpc_task *task)
 	WARN_ON_ONCE(!xprt_lock_connect(xprt, task, r_xprt));
 
 	delay = 0;
-	if (ep && ep->re_connect_status != 0) {
+	if (ep && READ_ONCE(ep->re_connect_status)) {
 		delay = xprt_reconnect_delay(xprt);
 		xprt_reconnect_backoff(xprt, RPCRDMA_INIT_REEST_TO);
 	}

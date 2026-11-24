@@ -75,7 +75,7 @@ static void rpcrdma_reps_unmap(struct rpcrdma_xprt *r_xprt);
 static void rpcrdma_mrs_create(struct rpcrdma_xprt *r_xprt);
 static void rpcrdma_mrs_destroy(struct rpcrdma_xprt *r_xprt);
 static void rpcrdma_ep_get(struct rpcrdma_ep *ep);
-static int rpcrdma_ep_put(struct rpcrdma_ep *ep);
+static void rpcrdma_ep_put(struct rpcrdma_ep *ep);
 static struct rpcrdma_regbuf *
 rpcrdma_regbuf_alloc_node(size_t size, enum dma_data_direction direction,
 			  int node);
@@ -122,6 +122,23 @@ void rpcrdma_force_disconnect(struct rpcrdma_ep *ep)
 {
 	if (atomic_add_unless(&ep->re_force_disconnect, 1, 1))
 		xprt_force_disconnect(ep->re_xprt);
+}
+
+/* Device removal takes precedence over other connection failures. */
+static void rpcrdma_ep_disconnect(struct rpcrdma_ep *ep, int status,
+				  bool force_disconnect)
+{
+	int old = READ_ONCE(ep->re_connect_status);
+
+	do {
+		if (old == -ENODEV || (old < 0 && status != -ENODEV))
+			return;
+	} while (!try_cmpxchg(&ep->re_connect_status, &old, status));
+
+	if (!old)
+		wake_up_all(&ep->re_connect_wait);
+	else if (old == 1 && force_disconnect)
+		rpcrdma_force_disconnect(ep);
 }
 
 /**
@@ -222,13 +239,14 @@ static void rpcrdma_update_cm_private(struct rpcrdma_ep *ep,
  * @id: rdma_cm_id on which an event has occurred
  * @event: details of the event
  *
- * Called with @id's mutex held. Returns 1 if caller should
- * destroy @id, otherwise 0.
+ * Called with @id's mutex held. Always returns 0: the endpoint owner
+ * destroys @id and waits for these callbacks before freeing @id's context.
  */
 static int
 rpcrdma_cm_event_handler(struct rdma_cm_id *id, struct rdma_cm_event *event)
 {
 	struct rpcrdma_ep *ep = id->context;
+	int status;
 
 	might_sleep();
 
@@ -247,41 +265,32 @@ rpcrdma_cm_event_handler(struct rdma_cm_id *id, struct rdma_cm_event *event)
 		complete(&ep->re_done);
 		return 0;
 	case RDMA_CM_EVENT_ADDR_CHANGE:
-		switch (xchg(&ep->re_connect_status, -ENODEV)) {
-		case 0:
-			goto wake_connect_worker;
-		case 1:
-			/* The later DISCONNECTED event balances the
-			 * ESTABLISHED get; do not put here.
-			 */
-			rpcrdma_force_disconnect(ep);
-			return 0;
-		}
+		rpcrdma_ep_disconnect(ep, -ENODEV, true);
 		return 0;
 	case RDMA_CM_EVENT_ESTABLISHED:
-		rpcrdma_ep_get(ep);
-		ep->re_connect_status = 1;
+		if (READ_ONCE(ep->re_connect_status))
+			return 0;
 		rpcrdma_update_cm_private(ep, &event->param.conn);
+		if (cmpxchg(&ep->re_connect_status, 0, 1))
+			return 0;
 		trace_xprtrdma_inline_thresh(ep);
 		wake_up_all(&ep->re_connect_wait);
-		break;
+		return 0;
 	case RDMA_CM_EVENT_CONNECT_ERROR:
-		ep->re_connect_status = -ENOTCONN;
-		goto wake_connect_worker;
+		rpcrdma_ep_disconnect(ep, -ENOTCONN, true);
+		return 0;
 	case RDMA_CM_EVENT_UNREACHABLE:
-		ep->re_connect_status = -ENETUNREACH;
-		goto wake_connect_worker;
+		rpcrdma_ep_disconnect(ep, -ENETUNREACH, true);
+		return 0;
 	case RDMA_CM_EVENT_REJECTED:
-		ep->re_connect_status = -ECONNREFUSED;
+		status = -ECONNREFUSED;
 		if (event->status == IB_CM_REJ_STALE_CONN)
-			ep->re_connect_status = -ENOTCONN;
-wake_connect_worker:
-		wake_up_all(&ep->re_connect_wait);
+			status = -ENOTCONN;
+		rpcrdma_ep_disconnect(ep, status, true);
 		return 0;
 	case RDMA_CM_EVENT_DISCONNECTED:
-		ep->re_connect_status = -ECONNABORTED;
-		rpcrdma_force_disconnect(ep);
-		return rpcrdma_ep_put(ep);
+		rpcrdma_ep_disconnect(ep, -ECONNABORTED, true);
+		return 0;
 	default:
 		break;
 	}
@@ -308,11 +317,18 @@ static void rpcrdma_ep_removal_done(struct rpcrdma_notification *rn,
 	 * for the connect worker, which may need the mutex to unregister.
 	 */
 	xprt = xprt_get(ep->re_xprt);
-	if (!xprt)
+	if (!xprt) {
+		/*
+		 * The final xprt_put() can be waiting for the connect worker's
+		 * XPRT_LOCKED bit. The device mutex protects @ep until
+		 * unregister. Wake pending connects without using the transport.
+		 */
+		rpcrdma_ep_disconnect(ep, -ENODEV, false);
 		return;
+	}
 	release->release = rpcrdma_xprt_removal_put;
 	release->data = xprt;
-	rpcrdma_force_disconnect(ep);
+	rpcrdma_ep_disconnect(ep, -ENODEV, true);
 }
 
 static struct rdma_cm_id *rpcrdma_create_id(struct rpcrdma_xprt *r_xprt,
@@ -369,6 +385,7 @@ out:
 static void rpcrdma_ep_destroy(struct kref *kref)
 {
 	struct rpcrdma_ep *ep = container_of(kref, struct rpcrdma_ep, re_kref);
+	struct ib_device *device = ep->re_id->device;
 
 	if (ep->re_id->qp) {
 		rdma_destroy_qp(ep->re_id);
@@ -386,7 +403,14 @@ static void rpcrdma_ep_destroy(struct kref *kref)
 		ib_dealloc_pd(ep->re_pd);
 	ep->re_pd = NULL;
 
-	rpcrdma_rn_unregister(ep->re_id->device, &ep->re_rn);
+	/* Removal callbacks also access re_id, including from tracepoints. */
+	rpcrdma_rn_unregister(device, &ep->re_rn);
+
+	/*
+	 * All puts occur outside CM callbacks. Fence queued and running
+	 * callbacks before freeing the context, even if no connection formed.
+	 */
+	rdma_destroy_id(ep->re_id);
 
 	kfree(ep);
 	module_put(THIS_MODULE);
@@ -397,13 +421,10 @@ static noinline void rpcrdma_ep_get(struct rpcrdma_ep *ep)
 	kref_get(&ep->re_kref);
 }
 
-/* Returns:
- *     %0 if @ep still has a positive kref count, or
- *     %1 if @ep was destroyed successfully.
- */
-static noinline int rpcrdma_ep_put(struct rpcrdma_ep *ep)
+/* Must not be called from an RDMA CM event handler. */
+static noinline void rpcrdma_ep_put(struct rpcrdma_ep *ep)
 {
-	return kref_put(&ep->re_kref, rpcrdma_ep_destroy);
+	kref_put(&ep->re_kref, rpcrdma_ep_destroy);
 }
 
 static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
@@ -419,6 +440,7 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 		return -ENOTCONN;
 	ep->re_xprt = &r_xprt->rx_xprt;
 	kref_init(&ep->re_kref);
+	init_waitqueue_head(&ep->re_connect_wait);
 
 	id = rpcrdma_create_id(r_xprt, ep);
 	if (IS_ERR(id)) {
@@ -446,7 +468,6 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 
 	ep->re_send_batch = ep->re_max_requests >> 3;
 	ep->re_send_count = ep->re_send_batch;
-	init_waitqueue_head(&ep->re_connect_wait);
 
 	ep->re_attr.send_cq = ib_alloc_cq_any(device, r_xprt,
 					      ep->re_attr.cap.max_send_wr,
@@ -514,7 +535,6 @@ static int rpcrdma_ep_create(struct rpcrdma_xprt *r_xprt)
 
 out_destroy:
 	rpcrdma_ep_put(ep);
-	rdma_destroy_id(id);
 	return rc;
 }
 
@@ -550,12 +570,17 @@ int rpcrdma_xprt_connect(struct rpcrdma_xprt *r_xprt)
 
 	if (xprt->reestablish_timeout < RPCRDMA_INIT_REEST_TO)
 		xprt->reestablish_timeout = RPCRDMA_INIT_REEST_TO;
-	wait_event_interruptible(ep->re_connect_wait,
-				 ep->re_connect_status != 0);
-	if (ep->re_connect_status <= 0) {
-		rc = ep->re_connect_status;
+	rc = wait_event_interruptible(ep->re_connect_wait,
+				      READ_ONCE(ep->re_connect_status));
+	if (rc)
 		goto out;
-	}
+	/* The ESTABLISHED cmpxchg publishes the negotiated CM parameters. */
+	rc = smp_load_acquire(&ep->re_connect_status);
+	/* Let pending RPC tasks retry after the device disappears. */
+	if (rc == -ENODEV)
+		rc = -ENOTCONN;
+	if (rc < 0)
+		goto out;
 
 	rc = rpcrdma_sendctxs_create(r_xprt);
 	if (rc) {
@@ -622,8 +647,11 @@ void rpcrdma_xprt_disconnect(struct rpcrdma_xprt *r_xprt)
 	rpcrdma_reqs_reset(r_xprt);
 	rpcrdma_mrs_destroy(r_xprt);
 
-	if (rpcrdma_ep_put(ep))
-		rdma_destroy_id(id);
+	/*
+	 * The destructor destroys the CM ID, fencing any callback still
+	 * returning before the endpoint context is freed.
+	 */
+	rpcrdma_ep_put(ep);
 
 	r_xprt->rx_ep = NULL;
 
@@ -920,7 +948,7 @@ void rpcrdma_mrs_refresh(struct rpcrdma_xprt *r_xprt)
 	/* If there is no underlying connection, it's no use
 	 * to wake the refresh worker.
 	 */
-	if (ep->re_connect_status != 1)
+	if (READ_ONCE(ep->re_connect_status) != 1)
 		return;
 	queue_work(system_highpri_wq, &buf->rb_refresh_worker);
 }
