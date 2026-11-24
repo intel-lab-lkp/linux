@@ -176,7 +176,8 @@ enum event_type_t {
 	 * - In for_each_epc() to skip PMUs that don't support events in a
 	 *   MEDIATED_VPMU guest, i.e. don't need to be context switched.
 	 * - To indicate the start/end point of the events in a guest.  Guest
-	 *   running time is deducted for host-only (exclude_guest) events.
+	 *   running time is deducted for host-only (exclude_guest) events of
+	 *   MEDIATED_VPMU PMUs, which are scheduled out while the guest runs.
 	 */
 	EVENT_GUEST	= 0x40,
 	EVENT_FLAGS	= EVENT_CGROUP | EVENT_GUEST,
@@ -872,12 +873,22 @@ static_assert(offsetof(struct perf_event_context, timeguest) -
 #define T_TOTAL		0
 #define T_GUEST		1
 
+/*
+ * Exclude guest time only for host-only events in a mediated PMU context, as
+ * those are scheduled out while a guest with a mediated vPMU runs.
+ */
+static inline bool perf_event_exclude_guest_time(struct perf_event *event)
+{
+	return event->attr.exclude_guest &&
+	       (event->pmu_ctx->pmu->capabilities & PERF_PMU_CAP_MEDIATED_VPMU);
+}
+
 static inline u64 __perf_event_time_ctx(struct perf_event *event,
 					struct perf_time_ctx *times)
 {
 	u64 time = times[T_TOTAL].time;
 
-	if (event->attr.exclude_guest)
+	if (perf_event_exclude_guest_time(event))
 		time -= times[T_GUEST].time;
 
 	return time;
@@ -890,7 +901,7 @@ static inline u64 __perf_event_time_ctx_now(struct perf_event *event,
 	u64 time = now + READ_ONCE(times[T_TOTAL].offset);
 	u64 guest_time;
 
-	if (event->attr.exclude_guest) {
+	if (perf_event_exclude_guest_time(event)) {
 		if (is_guest_mediated_pmu_loaded())
 			guest_time = now + READ_ONCE(times[T_GUEST].offset);
 		else
