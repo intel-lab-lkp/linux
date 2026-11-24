@@ -219,61 +219,10 @@ sanity_checks:
 	GUEST_ASSERT_EQ(_rdpmc(pmc), 0xdead);
 }
 
-/*
- * Enable and disable the PMC in a monolithic asm blob to ensure that the
- * compiler can't insert _any_ code into the measured sequence.
- *
- * If CLFLUSH{,OPT} is supported, flush and reload a dummy cacheline on each
- * loop iteration to force LLC references and misses, i.e. to allow testing
- * that those events actually count.
- *
- * If forced emulation is enabled (and specified), force emulation on a subset
- * of the measured code to verify that KVM correctly emulates instructions and
- * branches retired events in conjunction with hardware also counting said
- * events.
- */
-#define GUEST_MEASURE_EVENT(_msr, _value, clflush, FEP, _loops)		\
-do {									\
-	u32 _a = (u32)(_value), _d = (u32)((_value) >> 32);		\
-	u32 _c = (_msr);						\
-	u32 _dummy = 0;							\
-									\
-	__asm__ __volatile__("wrmsr\n\t"				\
-			     "mov %[loops], %%ecx\n\t"			\
-			     "1:\n\t"					\
-			     FEP "enter $0, $0\n\t"			\
-			     clflush "\n\t"				\
-			     "mfence\n\t"				\
-			     "mov (%[ptr]), %%eax\n\t"			\
-			     FEP "leave\n\t"				\
-			     FEP "loop 1b\n\t"				\
-			     FEP "mov %%edi, %%ecx\n\t"			\
-			     FEP "xor %%eax, %%eax\n\t"			\
-			     FEP "xor %%edx, %%edx\n\t"			\
-			     "wrmsr\n\t"				\
-			     : "+a"(_a), "+d"(_d), "+c"(_c)		\
-			     : "D"(_msr), [ptr]"S"(&_dummy),		\
-			       [loops]"i"(_loops)			\
-			     : "memory", "cc"				\
-	);								\
-} while (0)
-
 #define GUEST_TEST_EVENT(_idx, _pmc, _pmc_msr, _ctrl_msr, _value, FEP)	\
 do {									\
 	wrmsr(_pmc_msr, 0);						\
-									\
-	if (this_cpu_has(X86_FEATURE_CLFLUSHOPT))			\
-		GUEST_MEASURE_EVENT(_ctrl_msr, _value,			\
-				    "clflushopt (%[ptr])",		\
-				    FEP, NUM_LOOPS);			\
-	else if (this_cpu_has(X86_FEATURE_CLFLUSH))			\
-		GUEST_MEASURE_EVENT(_ctrl_msr, _value,			\
-				    "clflush (%[ptr])",		\
-				    FEP, NUM_LOOPS);			\
-	else								\
-		GUEST_MEASURE_EVENT(_ctrl_msr, _value, "nop",		\
-				    FEP, NUM_LOOPS);			\
-									\
+	GUEST_RUN_PAYLOAD(_ctrl_msr, _value, FEP, NUM_LOOPS);		\
 	guest_assert_event_count(_idx, _pmc, _pmc_msr);			\
 } while (0)
 
