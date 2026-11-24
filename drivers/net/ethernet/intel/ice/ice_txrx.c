@@ -228,6 +228,7 @@ tx_skip_free:
 
 	tx_ring->next_to_use = 0;
 	tx_ring->next_to_clean = 0;
+	tx_ring->xdp_tx_active = 0;
 
 	if (!tx_ring->netdev)
 		return;
