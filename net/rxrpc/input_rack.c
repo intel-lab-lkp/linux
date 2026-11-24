@@ -23,12 +23,13 @@ static bool rxrpc_rack_sent_after(ktime_t t1, rxrpc_seq_t seq1,
 static void rxrpc_rack_mark_lost(struct rxrpc_call *call,
 				 struct rxrpc_txqueue *tq, unsigned int ix)
 {
-	if (__test_and_set_bit(ix, &tq->segment_lost)) {
-		if (__test_and_clear_bit(ix, &tq->segment_retransmitted))
-			call->tx_nr_resent--;
-	} else {
+	if (__test_and_set_bit(ix, &tq->segment_lost))
+		__clear_bit(ix, &tq->segment_retransmitted);
+	else
 		call->tx_nr_lost++;
-	}
+
+	if (__test_and_clear_bit(ix, &tq->in_flight))
+		call->tx_in_flight--;
 	tq->segment_xmit_ts[ix] = UINT_MAX;
 }
 
@@ -304,7 +305,7 @@ static void rxrpc_rack_mark_losses_on_rto(struct rxrpc_call *call)
  */
 ktime_t rxrpc_tlp_calc_pto(struct rxrpc_call *call, ktime_t now)
 {
-	unsigned int flight_size = rxrpc_tx_in_flight(call);
+	unsigned int flight_size = call->tx_in_flight;
 	ktime_t rto_at = ktime_add(call->tx_last_sent,
 				   rxrpc_get_rto_backoff(call, false));
 	ktime_t pto;
@@ -341,23 +342,18 @@ void rxrpc_tlp_send_probe(struct rxrpc_call *call)
 		if (after(call->send_top, call->tx_transmitted) &&
 		    rxrpc_tx_window_space(call) > 0) {
 			/* Transmit the lowest-sequence unsent DATA */
-			call->tx_last_serial = 0;
-			rxrpc_transmit_some_data(call, 1, rxrpc_txdata_tlp_new_data);
-			call->tlp_serial = call->tx_last_serial;
-			call->tlp_seq = call->tx_transmitted;
+			rxrpc_transmit_some_data(call, 1, true, rxrpc_txdata_tlp_new_data);
 			trace_rxrpc_tlp_probe(call, rxrpc_tlp_probe_trace_transmit_new);
 		} else {
 			/* Retransmit the highest-sequence DATA sent */
-			call->tx_last_serial = 0;
 			rxrpc_resend_tlp(call);
-			call->tlp_is_retrans = true;
 			trace_rxrpc_tlp_probe(call, rxrpc_tlp_probe_trace_retransmit);
 		}
 	} else {
 		trace_rxrpc_tlp_probe(call, rxrpc_tlp_probe_trace_busy);
 	}
 
-	if (rxrpc_tx_in_flight(call) != 0) {
+	if (call->tx_in_flight != 0) {
 		ktime_t rto = rxrpc_get_rto_backoff(call, false);
 
 		call->rack_timer_mode = RXRPC_CALL_RACKTIMER_RTO;
@@ -379,16 +375,16 @@ void rxrpc_tlp_process_ack(struct rxrpc_call *call, struct rxrpc_ack_summary *su
 	if (!call->tlp_is_retrans) {
 		/* TLP of new data delivered */
 		trace_rxrpc_tlp_ack(call, summary, rxrpc_tlp_ack_trace_new_data);
-		call->tlp_serial = 0;
+		rxrpc_tlp_end_probe(call);
 	} else if (summary->ack_reason == RXRPC_ACK_DUPLICATE &&
 		   summary->acked_serial == call->tlp_serial) {
 		/* General Case: Detected packet losses using RACK [7.4.1] */
 		trace_rxrpc_tlp_ack(call, summary, rxrpc_tlp_ack_trace_dup_acked);
-		call->tlp_serial = 0;
+		rxrpc_tlp_end_probe(call);
 	} else if (after(call->acks_hard_ack, call->tlp_seq)) {
 		/* Repaired the single loss */
 		trace_rxrpc_tlp_ack(call, summary, rxrpc_tlp_ack_trace_hard_beyond);
-		call->tlp_serial = 0;
+		rxrpc_tlp_end_probe(call);
 		// TODO: Invoke congestion control to react to the loss
 		// event the probe has repaired
 	} else if (summary->tlp_probe_acked) {
@@ -396,10 +392,30 @@ void rxrpc_tlp_process_ack(struct rxrpc_call *call, struct rxrpc_ack_summary *su
 		/* Special Case: Detected a single loss repaired by the loss
 		 * probe [7.4.2]
 		 */
-		call->tlp_serial = 0;
+		rxrpc_tlp_end_probe(call);
 	} else {
 		trace_rxrpc_tlp_ack(call, summary, rxrpc_tlp_ack_trace_incomplete);
 	}
+}
+
+/*
+ * Handle TLP probe loss.
+ */
+static void rxrpc_tlp_probe_loss(struct rxrpc_call *call)
+{
+	ktime_t lost_at, now;
+
+	if (!call->tlp_serial)
+		return;
+
+	lost_at = ktime_add(call->tlp_xmit_ts, rxrpc_get_rto_backoff(call, false));
+	now = ktime_get_real();
+
+	if (ktime_before(now, lost_at))
+		return;
+
+	/* Presume the probe to be lost.  Cancel it so we can have a new one. */
+	rxrpc_tlp_end_probe(call);
 }
 
 /*
@@ -423,6 +439,7 @@ void rxrpc_rack_timer_expired(struct rxrpc_call *call, ktime_t overran_by)
 	case RXRPC_CALL_RACKTIMER_RTO:
 		rxrpc_congestion_timeout(call);
 		rxrpc_rack_mark_losses_on_rto(call);
+		rxrpc_tlp_probe_loss(call);
 		break;
 	//case RXRPC_CALL_RACKTIMER_ZEROWIN:
 	default:

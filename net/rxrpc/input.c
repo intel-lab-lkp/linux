@@ -33,7 +33,7 @@ static void rxrpc_congestion_management(struct rxrpc_call *call,
 					struct rxrpc_ack_summary *summary)
 {
 	summary->change = rxrpc_cong_no_change;
-	summary->in_flight = rxrpc_tx_in_flight(call);
+	summary->in_flight = call->tx_in_flight;
 
 	if (test_and_clear_bit(RXRPC_CALL_RETRANS_TIMEOUT, &call->flags))
 		summary->retrans_timeo = true;
@@ -196,7 +196,7 @@ void rxrpc_congestion_degrade(struct rxrpc_call *call)
 void rxrpc_congestion_timeout(struct rxrpc_call *call)
 {
 	set_bit(RXRPC_CALL_RETRANS_TIMEOUT, &call->flags);
-	call->cong_ssthresh = umax(rxrpc_tx_in_flight(call) / 2, 2);
+	call->cong_ssthresh = umax(call->tx_in_flight / 2, 2);
 	call->cong_cwnd = 1;
 	if (call->cong_cwnd >= call->cong_ssthresh &&
 	    call->cong_ca_state == RXRPC_CA_SLOW_START) {
@@ -276,8 +276,10 @@ static bool rxrpc_rotate_tx_window(struct rxrpc_call *call, rxrpc_seq_t to,
 			tq->nr_reported_acks++;
 			rxrpc_input_rack_one(call, summary, tq, ix);
 			if (call->tlp_serial &&
-			    seq == call->tlp_seq)
+			    seq == call->tlp_seq) {
 				summary->tlp_probe_acked = true;
+				rxrpc_tlp_end_probe(call);
+			}
 			summary->nr_new_hacks++;
 			__set_bit(ix, &tq->segment_acked);
 			trace_rxrpc_rotate(call, tq, summary, seq, rxrpc_rotate_trace_hack);
@@ -290,18 +292,20 @@ static bool rxrpc_rotate_tx_window(struct rxrpc_call *call, rxrpc_seq_t to,
 			call->acks_nr_snacks--;
 			rxrpc_input_rack_one(call, summary, tq, ix);
 			if (call->tlp_serial &&
-			    seq == call->tlp_seq)
+			    seq == call->tlp_seq) {
 				summary->tlp_probe_acked = true;
+				rxrpc_tlp_end_probe(call);
+			}
 			summary->nr_new_hacks++;
 			__set_bit(ix, &tq->segment_acked);
 			trace_rxrpc_rotate(call, tq, summary, seq, rxrpc_rotate_trace_snak);
 		}
 
-		call->tx_nr_sent--;
+		if (__test_and_clear_bit(ix, &tq->in_flight))
+			call->tx_in_flight--;
 		if (__test_and_clear_bit(ix, &tq->segment_lost))
 			call->tx_nr_lost--;
-		if (__test_and_clear_bit(ix, &tq->segment_retransmitted))
-			call->tx_nr_resent--;
+		__clear_bit(ix, &tq->segment_retransmitted);
 		__clear_bit(ix, &tq->ever_retransmitted);
 
 		rxrpc_put_txbuf(tq->bufs[ix], rxrpc_txbuf_put_rotated);
@@ -960,6 +964,11 @@ static void rxrpc_input_soft_ack_tq(struct rxrpc_call *call,
 		rxrpc_input_soft_rtt(call, summary, tq);
 
 	new_acks |= n_to_a;
+	if (new_acks & tq->in_flight) {
+		call->tx_in_flight -= hweight_long(new_acks & tq->in_flight);
+		tq->in_flight &= ~new_acks;
+	}
+
 	if (new_acks || a_to_n)
 		rxrpc_input_rack(call, summary, tq, new_acks, a_to_n);
 
@@ -1227,7 +1236,7 @@ check_for_tlp_probe:
 		 */
 		rxrpc_tlp_process_ack(call, &summary);
 		if (after_eq(summary.acked_serial, call->tlp_serial))
-			call->tlp_serial = 0;
+			rxrpc_tlp_end_probe(call);
 	}
 
 send_response:

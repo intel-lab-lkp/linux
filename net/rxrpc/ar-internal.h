@@ -780,11 +780,9 @@ struct rxrpc_call {
 	rxrpc_seq_t		tx_bottom;	/* First packet in buffer */
 	rxrpc_seq_t		tx_transmitted;	/* Highest packet transmitted */
 	rxrpc_seq_t		tx_top;		/* Highest Tx slot allocated. */
-	rxrpc_serial_t		tx_last_serial;	/* Serial of last DATA transmitted */
 	u16			tx_backoff;	/* Delay to insert due to Tx failure (ms) */
-	u16			tx_nr_sent;	/* Number of packets sent, but unacked */
+	u16			tx_in_flight;	/* Number of packets considered "in flight" */
 	u16			tx_nr_lost;	/* Number of packets marked lost */
-	u16			tx_nr_resent;	/* Number of packets resent, but unacked */
 	u16			tx_winsize;	/* Maximum size of Tx window */
 #define RXRPC_TX_MAX_WINDOW	128
 	u8			tx_jumbo_max;	/* Maximum subpkts peer will accept */
@@ -832,11 +830,13 @@ struct rxrpc_call {
 	bool			rack_dsack_round_none; /* T if dsack_round is "None" */
 	bool			rack_reordering_seen; /* T if detected reordering event */
 	enum rxrpc_rack_timer_mode rack_timer_mode; /* Current mode of RACK timer */
+	bool			tlp_in_flight;	/* T if duplicate probe is in flight */
 	bool			tlp_is_retrans;	/* T if unacked TLP retransmission */
 	rxrpc_serial_t		tlp_serial;	/* Serial of TLP probe (or 0 if none in progress) */
 	rxrpc_seq_t		tlp_seq;	/* Sequence of TLP probe */
 	unsigned int		tlp_rtt_taken;	/* Last time RTT taken */
 	ktime_t			tlp_max_ack_delay; /* Sender budget for max delayed ACK interval */
+	ktime_t			tlp_xmit_ts;	/* Transmission timestamp for TLP probe */
 
 	/* Receive-phase ACK management (ACKs we send). */
 	u8			ackr_reason;	/* reason to ACK */
@@ -980,6 +980,7 @@ struct rxrpc_txqueue {
 	unsigned long		segment_acked;	/* Bit-per-buf: Set if ACK'd */
 	unsigned long		segment_lost;	/* Bit-per-buf: Set if declared lost */
 	unsigned long		segment_retransmitted; /* Bit-per-buf: Set if retransmitted */
+	unsigned long		in_flight;	/* Bit-per-buf: Set if "in flight" */
 	unsigned long		rtt_samples;	/* Bit-per-buf: Set if available for RTT */
 	unsigned long		ever_retransmitted; /* Bit-per-buf: Set if ever retransmitted */
 
@@ -1065,7 +1066,7 @@ void rxrpc_propose_delay_ACK(struct rxrpc_call *, rxrpc_serial_t,
 			     enum rxrpc_propose_ack_trace);
 void rxrpc_resend_tlp(struct rxrpc_call *call);
 void rxrpc_transmit_some_data(struct rxrpc_call *call, unsigned int limit,
-			      enum rxrpc_txdata_trace trace);
+			      bool tlp_probe, enum rxrpc_txdata_trace trace);
 bool rxrpc_input_call_event(struct rxrpc_call *call);
 
 /*
@@ -1266,10 +1267,19 @@ void rxrpc_tlp_send_probe(struct rxrpc_call *call);
 void rxrpc_tlp_process_ack(struct rxrpc_call *call, struct rxrpc_ack_summary *summary);
 void rxrpc_rack_timer_expired(struct rxrpc_call *call, ktime_t overran_by);
 
+static inline void rxrpc_tlp_end_probe(struct rxrpc_call *call)
+{
+	call->tlp_serial = 0;
+	if (call->tlp_in_flight) {
+		call->tlp_in_flight = false;
+		call->tx_in_flight--;
+	}
+}
+
 /* Initialise TLP state [RFC8958 7.1]. */
 static inline void rxrpc_tlp_init(struct rxrpc_call *call)
 {
-	call->tlp_serial = 0;
+	rxrpc_tlp_end_probe(call);
 	call->tlp_seq = call->acks_hard_ack;
 	call->tlp_is_retrans = false;
 }
@@ -1601,20 +1611,6 @@ static inline unsigned int rxrpc_tx_window_space(const struct rxrpc_call *call)
 	int transmitted = call->tx_top - call->tx_bottom;
 
 	return max(winsize - transmitted, 0);
-}
-
-static inline unsigned int rxrpc_left_out(const struct rxrpc_call *call)
-{
-	return call->acks_nr_sacks + call->tx_nr_lost;
-}
-
-/*
- * Calculate the number of transmitted DATA packets assumed to be in flight
- * [approx RFC6675].
- */
-static inline unsigned int rxrpc_tx_in_flight(const struct rxrpc_call *call)
-{
-	return call->tx_nr_sent - rxrpc_left_out(call) + call->tx_nr_resent;
 }
 
 /*
