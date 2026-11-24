@@ -1420,10 +1420,11 @@ void kvm_pmu_sync_lvtpc(struct kvm_vcpu *vcpu, u32 lvtpc)
 
 void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu)
 {
-	if (KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
-		return;
-
 	lockdep_assert_irqs_disabled();
+
+	if (is_guest_mediated_pmu_loaded() ||
+	    KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
+		return;
 
 	perf_load_guest_context();
 
@@ -1480,10 +1481,11 @@ static void kvm_pmu_put_guest_pmcs(struct kvm_vcpu *vcpu)
 
 void kvm_mediated_pmu_put(struct kvm_vcpu *vcpu)
 {
-	if (KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
-		return;
-
 	lockdep_assert_irqs_disabled();
+
+	if (!is_guest_mediated_pmu_loaded() ||
+	    KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
+		return;
 
 	/*
 	 * Defer handling of PERF_GLOBAL_CTRL to vendor code.  On Intel, it's
