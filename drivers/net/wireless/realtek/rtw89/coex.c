@@ -11,6 +11,11 @@
 #include "ps.h"
 #include "reg.h"
 
+static bool rtw89_btc_5g_a2dp_tdma;
+module_param_named(btc_5g_a2dp_tdma, rtw89_btc_5g_a2dp_tdma, bool, 0644);
+MODULE_PARM_DESC(btc_5g_a2dp_tdma,
+		 "Share air time with BT A2DP when WiFi is on 5GHz with a shared antenna (RTL8852C)");
+
 #define RTW89_COEX_VERSION 0x09180213
 #define FCXDEF_STEP 50 /* MUST <= FCXMAX_STEP and match with wl fw*/
 #define BTC_E2G_LIMIT_DEF 80
@@ -1017,6 +1022,7 @@ enum btc_reason_and_action {
 	BTC_ACT_WL_2G_GO,
 	BTC_ACT_WL_2G_GC,
 	BTC_ACT_WL_2G_NAN,
+	BTC_ACT_WL_5G_A2DP,
 	BTC_ACT_LAST,
 	BTC_ACT_NUM = BTC_ACT_LAST - BTC_ACT_NONE,
 	BTC_ACT_EXT_BIT = BIT(14),
@@ -6474,8 +6480,55 @@ static void _action_bt_a2dp_pan_hid(struct rtw89_dev *rtwdev)
 	}
 }
 
+static bool _wl_is_station_only(struct rtw89_btc *btc)
+{
+	return btc->cx.wl.role_info.role_map[RTW89_MAC_0] ==
+	       BIT(RTW89_WIFI_ROLE_STATION);
+}
+
+static bool _need_5g_a2dp_tdma(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_btc *btc = &rtwdev->btc;
+
+	return rtw89_btc_5g_a2dp_tdma &&
+	       rtwdev->chip->chip_id == RTL8852C &&
+	       btc->ant_type == BTC_ANT_SHARED &&
+	       btc->cx.bt0.link_info.a2dp_desc.exist &&
+	       _wl_is_station_only(btc);
+}
+
+static bool _action_wl_5g_a2dp_tdma(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_btc *btc = &rtwdev->btc;
+	struct rtw89_btc_dm *dm = &btc->dm;
+	u16 policy;
+
+	switch (btc->cx.state_map) {
+	case BTC_WBUSY_BNOSCAN:
+		policy = BTC_CXP_PAUTO_TDW1B1;
+		break;
+	case BTC_WBUSY_BSCAN:
+		policy = BTC_CXP_PAUTO2_TD3050;
+		break;
+	case BTC_WIDLE:
+		policy = BTC_CXP_AUTO_TD20B1;
+		break;
+	default:
+		return false;
+	}
+
+	_set_ant(rtwdev, NM_EXEC, BTC_PHY_ALL, BTC_ANT_W25G);
+	dm->slot_dur[CXST_W1] = 20;
+	dm->slot_dur[CXST_B1] = BTC_B1_MAX;
+	_set_policy(rtwdev, policy, BTC_ACT_WL_5G_A2DP);
+	return true;
+}
+
 static void _action_wl_5g(struct rtw89_dev *rtwdev)
 {
+	if (_need_5g_a2dp_tdma(rtwdev) && _action_wl_5g_a2dp_tdma(rtwdev))
+		return;
+
 	_set_ant(rtwdev, NM_EXEC, BTC_PHY_ALL, BTC_ANT_FDD);
 	_set_policy(rtwdev, BTC_CXP_OFF_EQ0, BTC_ACT_WL_5G);
 }
@@ -11287,6 +11340,7 @@ static const char *steps_to_str(u16 step)
 	CASE_BTC_ACT_STR(WL_2G_GO);
 	CASE_BTC_ACT_STR(WL_2G_GC);
 	CASE_BTC_ACT_STR(WL_2G_NAN);
+	CASE_BTC_ACT_STR(WL_5G_A2DP);
 
 	CASE_BTC_POLICY_STR(OFF_BT);
 	CASE_BTC_POLICY_STR(OFF_WL);
