@@ -3711,6 +3711,7 @@ TEST(user_notification_child_pid_ns)
 {
 	pid_t pid;
 	int status, listener;
+	long ret;
 	struct seccomp_notif req = {};
 	struct seccomp_notif_resp resp = {};
 
@@ -3718,6 +3719,18 @@ TEST(user_notification_child_pid_ns)
 		if (errno == EINVAL)
 			SKIP(return, "kernel missing CLONE_NEWUSER support");
 	};
+
+	/*
+	 * Installing a filter requires CAP_SYS_ADMIN in the caller's user
+	 * namespace unless no_new_privs is set.  This task has that
+	 * capability in the user namespace created above, but an LSM
+	 * policy can still deny the check, so ask for no_new_privs first,
+	 * as the other notification tests do.
+	 */
+	ret = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	ASSERT_EQ(0, ret) {
+		TH_LOG("Kernel does not support PR_SET_NO_NEW_PRIVS!");
+	}
 
 	listener = user_notif_syscall(__NR_getppid,
 				      SECCOMP_FILTER_FLAG_NEW_LISTENER);
@@ -3829,12 +3842,24 @@ TEST(user_notification_fault_recv)
 {
 	pid_t pid;
 	int status, listener;
+	long ret;
 	struct seccomp_notif req = {};
 	struct seccomp_notif_resp resp = {};
 
 	ASSERT_EQ(unshare(CLONE_NEWUSER), 0) {
 		if (errno == EINVAL)
 			SKIP(return, "kernel missing CLONE_NEWUSER support");
+	}
+
+	/*
+	 * As in user_notification_child_pid_ns, ask for no_new_privs
+	 * before installing the filter: the capability check can be
+	 * denied by an LSM policy even though the task holds
+	 * CAP_SYS_ADMIN in the user namespace created above.
+	 */
+	ret = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	ASSERT_EQ(0, ret) {
+		TH_LOG("Kernel does not support PR_SET_NO_NEW_PRIVS!");
 	}
 
 	listener = user_notif_syscall(__NR_getppid,
