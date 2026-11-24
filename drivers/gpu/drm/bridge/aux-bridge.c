@@ -126,7 +126,8 @@ static int drm_aux_bridge_probe(struct auxiliary_device *auxdev,
 	data->next_bridge = devm_drm_of_get_bridge(&auxdev->dev, auxdev->dev.of_node, 0, 0);
 	if (IS_ERR(data->next_bridge))
 		return dev_err_probe(&auxdev->dev, PTR_ERR(data->next_bridge),
-				     "failed to acquire drm_bridge\n");
+				     "failed to acquire drm_bridge for %s\n",
+				     dev_name(auxdev->dev.parent));
 
 	data->bridge.of_node = data->dev->of_node;
 
