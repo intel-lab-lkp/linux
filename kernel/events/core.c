@@ -850,7 +850,7 @@ static void ctx_sched_in(struct perf_event_context *ctx, struct pmu *pmu, enum e
 static inline void update_perf_time_ctx(struct perf_time_ctx *time, u64 now, bool adv)
 {
 	if (adv)
-		time->time += now - time->stamp;
+		WRITE_ONCE(time->time, time->time + now - time->stamp);
 	time->stamp = now;
 
 	/*
@@ -887,15 +887,19 @@ static inline u64 __perf_event_time_ctx_now(struct perf_event *event,
 					    struct perf_time_ctx *times,
 					    u64 now)
 {
-	if (is_guest_mediated_pmu_loaded() && event->attr.exclude_guest) {
-		/*
-		 * (now + times[total].offset) - (now + times[guest].offset) :=
-		 * times[total].offset - times[guest].offset
-		 */
-		return READ_ONCE(times[T_TOTAL].offset) - READ_ONCE(times[T_GUEST].offset);
+	u64 time = now + READ_ONCE(times[T_TOTAL].offset);
+	u64 guest_time;
+
+	if (event->attr.exclude_guest) {
+		if (is_guest_mediated_pmu_loaded())
+			guest_time = now + READ_ONCE(times[T_GUEST].offset);
+		else
+			guest_time = READ_ONCE(times[T_GUEST].time);
+
+		time -= guest_time;
 	}
 
-	return now + READ_ONCE(times[T_TOTAL].offset);
+	return time;
 }
 
 #ifdef CONFIG_CGROUP_PERF
