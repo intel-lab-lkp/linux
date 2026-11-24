@@ -668,14 +668,23 @@ xfs_droplink(
 }
 
 /*
- * Increment the link count on an inode & log the change.
+ * Increment the link count on an inode & log the change.  Returns
+ * -EFSCORRUPTED if the inode has zero links and is not I_LINKABLE.
  */
-void
+int
 xfs_bumplink(
 	struct xfs_trans	*tp,
 	struct xfs_inode	*ip)
 {
 	struct inode		*inode = VFS_I(ip);
+
+	if (inode->i_nlink == 0 &&
+	    !(inode_state_read_once(inode) & I_LINKABLE)) {
+		xfs_info_ratelimited(tp->t_mountp,
+				"%s: Attempt to bump inode 0x%llx with nlink zero.",
+				__func__, I_INO(ip));
+		return -EFSCORRUPTED;
+	}
 
 	xfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
 
@@ -687,6 +696,7 @@ xfs_bumplink(
 		inc_nlink(inode);
 
 	xfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+	return 0;
 }
 
 /* Free an inode in the ondisk index and zero it out. */

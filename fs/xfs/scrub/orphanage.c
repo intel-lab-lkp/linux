@@ -567,13 +567,18 @@ xrep_adoption_move(
 	 */
 	xfs_trans_ichgtime(sc->tp, sc->orphanage,
 			XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
-	if (isdir)
-		xfs_bumplink(sc->tp, sc->orphanage);
+	if (isdir) {
+		error = xfs_bumplink(sc->tp, sc->orphanage);
+		if (error)
+			return error;
+	}
 	xfs_trans_log_inode(sc->tp, sc->orphanage, XFS_ILOG_CORE);
 
 	/* Bump the link count of the child. */
 	if (adopt->bump_child_nlink) {
-		xfs_bumplink(sc->tp, sc->ip);
+		error = xfs_bumplink(sc->tp, sc->ip);
+		if (error)
+			return error;
 		xfs_trans_log_inode(sc->tp, sc->ip, XFS_ILOG_CORE);
 	}
 

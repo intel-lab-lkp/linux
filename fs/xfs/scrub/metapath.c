@@ -405,12 +405,16 @@ xrep_metadir_add_child(
 		set_nlink(VFS_I(ip), 1);
 		xfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 	} else {
-		xfs_bumplink(tp, ip);
+		error = xfs_bumplink(tp, ip);
+		if (error)
+			return error;
 	}
 
 	/* update dotdot entry in child */
 	if (S_ISDIR(VFS_I(ip)->i_mode)) {
-		xfs_bumplink(tp, dp);
+		error = xfs_bumplink(tp, dp);
+		if (error)
+			return error;
 
 		/* Replace the dotdot entry in the child */
 		if (old_dotdot != I_INO(dp)) {

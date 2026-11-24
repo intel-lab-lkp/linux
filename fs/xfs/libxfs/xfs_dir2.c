@@ -869,7 +869,9 @@ xfs_dir_create_child(
 		if (error)
 			return error;
 
-		xfs_bumplink(tp, dp);
+		error = xfs_bumplink(tp, dp);
+		if (error)
+			return error;
 	}
 
 	/*
@@ -933,7 +935,9 @@ xfs_dir_add_child(
 	xfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 	xfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
 
-	xfs_bumplink(tp, ip);
+	error = xfs_bumplink(tp, ip);
+	if (error)
+		return error;
 
 	/*
 	 * If we have parent pointers, we now need to add the parent record to
@@ -1087,7 +1091,9 @@ xfs_dir_exchange_children(
 				error = xfs_droplink(tp, dp2);
 				if (error)
 					return error;
-				xfs_bumplink(tp, dp1);
+				error = xfs_bumplink(tp, dp1);
+				if (error)
+					return error;
 			}
 
 			/*
@@ -1111,7 +1117,9 @@ xfs_dir_exchange_children(
 				error = xfs_droplink(tp, dp1);
 				if (error)
 					return error;
-				xfs_bumplink(tp, dp2);
+				error = xfs_bumplink(tp, dp2);
+				if (error)
+					return error;
 			}
 
 			/*
@@ -1252,7 +1260,9 @@ xfs_dir_rename_children(
 		if (error)
 			return error;
 
-		xfs_bumplink(tp, du_wip->ip);
+		error = xfs_bumplink(tp, du_wip->ip);
+		if (error)
+			return error;
 	}
 
 	/*
@@ -1273,7 +1283,9 @@ xfs_dir_rename_children(
 					XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 
 		if (new_parent && src_is_directory) {
-			xfs_bumplink(tp, target_dp);
+			error = xfs_bumplink(tp, target_dp);
+			if (error)
+				return error;
 		}
 	} else { /* target_ip != NULL */
 		/*
