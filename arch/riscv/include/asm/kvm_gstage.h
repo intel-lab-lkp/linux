@@ -84,6 +84,9 @@ bool kvm_riscv_gstage_unmap_all(struct kvm_gstage *gstage);
 
 bool kvm_riscv_gstage_wp_range(struct kvm_gstage *gstage, gpa_t start, gpa_t end);
 
+bool kvm_riscv_gstage_test_clear_young(struct kvm_gstage *gstage, gpa_t start,
+				       gpa_t end, bool mkold);
+
 bool kvm_riscv_gstage_wp_pt_masked(struct kvm_gstage *gstage, gfn_t base_gfn,
 				   unsigned long mask);
 
