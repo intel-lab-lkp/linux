@@ -5237,6 +5237,7 @@ void igc_update_stats(struct igc_adapter *adapter)
 
 	/* read stats registers */
 	adapter->stats.crcerrs += rd32(IGC_CRCERRS);
+	adapter->stats.symerrs += rd32(IGC_SYMERRS);
 	adapter->stats.gprc += rd32(IGC_GPRC);
 	adapter->stats.gorc += rd32(IGC_GORCL);
 	rd32(IGC_GORCH); /* clear GORCL */

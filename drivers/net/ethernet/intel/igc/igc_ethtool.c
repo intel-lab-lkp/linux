@@ -35,6 +35,7 @@ static const struct igc_stats igc_gstrings_stats[] = {
 	IGC_STAT("multicast", stats.mprc),
 	IGC_STAT("collisions", stats.colc),
 	IGC_STAT("rx_crc_errors", stats.crcerrs),
+	IGC_STAT("rx_symbol_errors", stats.symerrs),
 	IGC_STAT("rx_no_buffer_count", stats.rnbc),
 	IGC_STAT("rx_missed_errors", stats.mpc),
 	IGC_STAT("tx_aborted_errors", stats.ecol),
