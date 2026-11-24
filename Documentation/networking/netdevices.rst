@@ -458,6 +458,18 @@ Packets built by ip_append_data() or ip6_append_data(), raw packets with
 IP_HDRINCL, AF_PACKET and AF_XDP copy-mode packets reserve
 ``tx_extra_headroom``.
 
+The kernel sets ``tx_extra_headroom`` of a device to the sum of these
+values:
+
+* ``XDP_PACKET_HEADROOM`` (256 bytes) minus ``needed_headroom``, when the
+  peer of a veth or netkit device has an XDP program
+
+The kernel updates ``tx_extra_headroom`` when an XDP program is attached
+to or detached from the peer, to reserve the headroom that XDP needs.
+Native XDP on veth still copies locally generated packets, because
+their head is not a page fragment. ``tx_extra_headroom`` is not updated
+when a bridge or openvswitch changes ``needed_headroom`` later.
+
 NETDEV_INTERNAL symbol namespace
 ================================
 
