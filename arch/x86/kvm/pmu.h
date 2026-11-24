@@ -44,6 +44,8 @@ struct kvm_pmu_ops {
 	void (*write_global_ctrl)(u64 global_ctrl);
 
 	const u64 EVENTSEL_EVENT;
+	const u64 EVENTSEL_HW_SET;
+	const u64 EVENTSEL_HW_CLR;
 	const int MAX_NR_GP_COUNTERS;
 	const int MIN_NR_GP_COUNTERS;
 

@@ -166,8 +166,7 @@ static int amd_pmu_set_msr(struct kvm_vcpu *vcpu, struct msr_data *msr_info)
 		data &= ~pmu->reserved_bits;
 		if (data != pmc->eventsel) {
 			pmc->eventsel = data;
-			pmc->eventsel_hw = (data & ~AMD64_EVENTSEL_HOSTONLY) |
-					   AMD64_EVENTSEL_GUESTONLY;
+			pmc->eventsel_hw = data;
 
 			if (data & AMD64_EVENTSEL_HOST_GUEST_MASK)
 				__set_bit(pmc->idx, pmu->pmc_has_mode_specific_enables);
@@ -317,6 +316,8 @@ struct kvm_pmu_ops amd_pmu_ops __initdata = {
 	.mediated_put = amd_mediated_pmu_put,
 
 	.EVENTSEL_EVENT = AMD64_EVENTSEL_EVENT,
+	.EVENTSEL_HW_SET = AMD64_EVENTSEL_GUESTONLY,
+	.EVENTSEL_HW_CLR = AMD64_EVENTSEL_HOSTONLY,
 	.MAX_NR_GP_COUNTERS = KVM_MAX_NR_AMD_GP_COUNTERS,
 	.MIN_NR_GP_COUNTERS = AMD64_NUM_COUNTERS,
 
