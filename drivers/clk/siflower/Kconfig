@@ -9,3 +9,15 @@ config CLK_SF19A2890
 	  and the muxes and dividers that feed the CPU, the buses and the
 	  peripherals. The GIC timer runs from the CPU clock, so a kernel
 	  for this SoC needs it built in.
+
+config CLK_SF19A2890_PERIPHCRM
+	bool "Clock driver for Siflower SF19A2890 peripherals"
+	depends on MACH_SIFLOWER_MIPS || COMPILE_TEST
+	default MACH_SIFLOWER_MIPS
+	select AUXILIARY_BUS
+	select RESET_CONTROLLER
+	help
+	  Supports the clocks of the peripheral clock and reset managers of
+	  the Siflower SF19A2890. Each peripheral block has one, with its
+	  clock gates, its resets and the bus output enable it needs to
+	  answer bus requests. The resets have a driver of their own.
