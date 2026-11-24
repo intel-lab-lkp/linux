@@ -3005,6 +3005,7 @@ static inline bool sched_fair_runnable(struct rq *rq)
 
 extern struct task_struct *pick_task_fair(struct rq *rq, struct rq_flags *rf);
 extern struct task_struct *pick_task_idle(struct rq *rq, struct rq_flags *rf);
+void charge_idle_to_dl_servers(struct rq *rq, bool span_was_forced_idle);
 
 #define SCA_CHECK		0x01
 #define SCA_MIGRATE_DISABLE	0x02

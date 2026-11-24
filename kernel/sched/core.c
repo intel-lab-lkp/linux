@@ -6451,6 +6451,14 @@ restart:
 		if (i != cpu && (rq_i != rq->core || !core_clock_updated))
 			update_rq_clock(rq_i);
 
+		/*
+		 * This pick can start or end forced idle on rq_i while its
+		 * idle task runs on, and the old state is already reset.
+		 * Charge the idle time so far under the old state.
+		 */
+		if (rq_i->curr == rq_i->idle)
+			charge_idle_to_dl_servers(rq_i, fi_before && rq_i->nr_running);
+
 		p = pick_task(rq_i, rf);
 		if (unlikely(p == RETRY_TASK)) {
 			/* rq lock may have been dropped, clocks invalidated */

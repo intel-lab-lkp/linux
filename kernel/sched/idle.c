@@ -561,7 +561,14 @@ prio_changed_idle(struct rq *rq, struct task_struct *p, u64 oldprio)
 	BUG();
 }
 
-static void update_curr_idle(struct rq *rq)
+/*
+ * Charge the time the idle task of @rq ran since its se.exec_start to the
+ * fair and ext servers, and advance se.exec_start to now. Nothing is
+ * charged if @span_was_forced_idle: forced idle was not time available to
+ * any class on @rq, so the deferred servers must not consume their runtime
+ * on it.
+ */
+void charge_idle_to_dl_servers(struct rq *rq, bool span_was_forced_idle)
 {
 	struct sched_entity *se = &rq->idle->se;
 	u64 now = rq_clock_task(rq);
@@ -573,17 +580,23 @@ static void update_curr_idle(struct rq *rq)
 
 	se->exec_start = now;
 
-	/*
-	 * Forced idle was not time available to any class on this rq, so
-	 * don't let the deferred servers consume their runtime on it.
-	 */
-	if (forced_idle_rq(rq))
+	if (span_was_forced_idle)
 		return;
 
 	dl_server_update_idle(&rq->fair_server, delta_exec);
 #ifdef CONFIG_SCHED_CLASS_EXT
 	dl_server_update_idle(&rq->ext_server, delta_exec);
 #endif
+}
+
+/*
+ * Only the core-wide pick starts or ends forced idle, and it charges the
+ * idle time up to that point under the old state, so the current state is
+ * the state of the whole span here.
+ */
+static void update_curr_idle(struct rq *rq)
+{
+	charge_idle_to_dl_servers(rq, forced_idle_rq(rq));
 }
 
 /*
