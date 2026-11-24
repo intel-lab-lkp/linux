@@ -130,8 +130,17 @@ void rxrpc_input_rack_one(struct rxrpc_call *call,
 void rxrpc_input_rack(struct rxrpc_call *call,
 		      struct rxrpc_ack_summary *summary,
 		      struct rxrpc_txqueue *tq,
-		      unsigned long new_acks)
+		      unsigned long new_acks,
+		      unsigned long reneged_acks)
 {
+	/* Packets that got un-ACK'd get marked lost. */
+	while (reneged_acks) {
+		unsigned int ix = __ffs(reneged_acks);
+
+		__clear_bit(ix, &reneged_acks);
+		rxrpc_rack_mark_lost(call, tq, ix);
+	}
+
 	while (new_acks) {
 		unsigned int ix = __ffs(new_acks);
 
