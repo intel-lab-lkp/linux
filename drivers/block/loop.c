@@ -179,11 +179,11 @@ static loff_t lo_calculate_size(struct loop_device *lo, struct file *file)
  * of backing device, and the logical block size of loop is bigger than that of
  * the backing device.
  */
-static bool lo_can_use_dio(struct loop_device *lo)
+static bool lo_can_use_dio(struct loop_device *lo, unsigned int bsize)
 {
 	if (!(lo->lo_backing_file->f_mode & FMODE_CAN_ODIRECT))
 		return false;
-	if (queue_logical_block_size(lo->lo_queue) < lo->lo_min_dio_size)
+	if (bsize < lo->lo_min_dio_size)
 		return false;
 	if (lo->lo_offset & (lo->lo_min_dio_size - 1))
 		return false;
@@ -204,7 +204,8 @@ static inline void loop_update_dio(struct loop_device *lo)
 	WARN_ON_ONCE(lo->lo_state == Lo_bound &&
 		     lo->lo_queue->mq_freeze_depth == 0);
 
-	if ((lo->lo_flags & LO_FLAGS_DIRECT_IO) && !lo_can_use_dio(lo))
+	if ((lo->lo_flags & LO_FLAGS_DIRECT_IO) &&
+	    !lo_can_use_dio(lo, queue_logical_block_size(lo->lo_queue)))
 		lo->lo_flags &= ~LO_FLAGS_DIRECT_IO;
 }
 
@@ -847,13 +848,17 @@ static unsigned int loop_default_blocksize(struct loop_device *lo)
 	return SECTOR_SIZE;
 }
 
-static void loop_set_dma_limit(struct loop_device *lo, struct queue_limits *lim)
+static void loop_set_dma_limit(struct loop_device *lo, struct queue_limits *lim,
+		unsigned int bsize)
 {
 	/*
 	 * Direct I/O forwards the user pages to the backing file unchanged, so
 	 * track the backing's DMA alignment requirement as the mode is toggled.
+	 * Judge usability against @bsize rather than the committed block size,
+	 * so limits computed for a pending change match the flag state that
+	 * loop_update_dio() settles on right after the commit.
 	 */
-	if (lo->lo_flags & LO_FLAGS_DIRECT_IO)
+	if ((lo->lo_flags & LO_FLAGS_DIRECT_IO) && lo_can_use_dio(lo, bsize))
 		lim->dma_alignment = max_t(unsigned int, lo->lo_dio_mem_align,
 					   SECTOR_SIZE - 1);
 	else
@@ -881,7 +886,7 @@ static void loop_update_limits(struct loop_device *lo, struct queue_limits *lim,
 	lim->logical_block_size = bsize;
 	lim->physical_block_size = bsize;
 	lim->io_min = bsize;
-	loop_set_dma_limit(lo, lim);
+	loop_set_dma_limit(lo, lim, bsize);
 	lim->features &= ~(BLK_FEAT_WRITE_CACHE | BLK_FEAT_ROTATIONAL);
 	if (file->f_op->fsync && !(lo->lo_flags & LO_FLAGS_READ_ONLY))
 		lim->features |= BLK_FEAT_WRITE_CACHE;
@@ -1141,6 +1146,7 @@ loop_set_status(struct loop_device *lo, blk_mode_t mode,
 		struct block_device *bdev, const struct loop_info64 *info)
 {
 	struct block_device *claim_bdev = bdev_whole(bdev);
+	struct queue_limits lim;
 	int err;
 	bool partscan = false;
 	bool size_changed = false;
@@ -1195,6 +1201,15 @@ retry:
 
 	/* update the direct I/O flag if lo_offset changed */
 	loop_update_dio(lo);
+
+	/*
+	 * The offset change may have silently dropped LO_FLAGS_DIRECT_IO;
+	 * refresh the DMA alignment so the queue limits match the new flag
+	 * state.
+	 */
+	lim = queue_limits_start_update(lo->lo_queue);
+	loop_set_dma_limit(lo, &lim, queue_logical_block_size(lo->lo_queue));
+	queue_limits_commit_update(lo->lo_queue, &lim);
 
 	blk_mq_unfreeze_queue(lo->lo_queue, memflags);
 	if (partscan)
@@ -1368,7 +1383,7 @@ static int loop_set_dio(struct loop_device *lo, unsigned long arg)
 		return 0;
 
 	if (use_dio) {
-		if (!lo_can_use_dio(lo))
+		if (!lo_can_use_dio(lo, queue_logical_block_size(lo->lo_queue)))
 			return -EINVAL;
 		/* flush dirty pages before starting to use direct I/O */
 		vfs_fsync(lo->lo_backing_file, 0);
@@ -1380,7 +1395,7 @@ static int loop_set_dio(struct loop_device *lo, unsigned long arg)
 		lo->lo_flags |= LO_FLAGS_DIRECT_IO;
 	else
 		lo->lo_flags &= ~LO_FLAGS_DIRECT_IO;
-	loop_set_dma_limit(lo, &lim);
+	loop_set_dma_limit(lo, &lim, queue_logical_block_size(lo->lo_queue));
 	queue_limits_commit_update(lo->lo_queue, &lim);
 	blk_mq_unfreeze_queue(lo->lo_queue, memflags);
 	return 0;
