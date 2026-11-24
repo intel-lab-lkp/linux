@@ -6320,11 +6320,23 @@ static void intel_update_pmu_caps(struct pmu *pmu)
 
 		/*
 		 * Restore perf_metrics on platforms with broken
-		 * perf_capablities.
+		 * perf_capabilities.
 		 */
 		if (intel_pmu_broken_perf_cap() &&
-		    hybrid_pmu(pmu)->pmu_type == hybrid_big)
+		    hybrid_pmu(pmu)->pmu_type == hybrid_big) {
 			hybrid(pmu, intel_cap).perf_metrics = 1;
+			if (!cpu_feature_enabled(X86_FEATURE_HYBRID_CPU))
+				x86_pmu.intel_cap.perf_metrics = 1;
+		}
+
+		/*
+		 * For hybrid, x86_pmu.intel_cap tracks common capabilities
+		 * across all online PMU types. A bitwise AND is safe because
+		 * multi-bit PEBS/LBR format fields are identical across core
+		 * types when supported, or zero if unsupported on a core.
+		 */
+		x86_pmu.intel_cap.capabilities &=
+			hybrid(pmu, intel_cap).capabilities;
 	}
 }
 
@@ -7820,14 +7832,10 @@ static __always_inline int intel_pmu_init_hybrid(enum hybrid_pmu_type pmus)
 				     __EVENT_CONSTRAINT(0, pmu->cntr_mask64,
 							0, x86_pmu_num_counters(&pmu->pmu), 0, 0);
 
-		pmu->intel_cap.capabilities = x86_pmu.intel_cap.capabilities;
-		if (pmu->pmu_type & hybrid_small_tiny) {
-			pmu->intel_cap.perf_metrics = 0;
+		if (pmu->pmu_type & hybrid_small_tiny)
 			pmu->mid_ack = true;
-		} else if (pmu->pmu_type & hybrid_big) {
-			pmu->intel_cap.perf_metrics = 1;
+		else if (pmu->pmu_type & hybrid_big)
 			pmu->late_ack = true;
-		}
 	}
 
 	return 0;
