@@ -255,6 +255,26 @@ fixed; it cannot fall back to unrestricted.
 Drivers that manage DMA themselves must provide their own containment.
 Drivers that do not use DMA need no domain.
 
+PCI classification
+==================
+
+PCI selects adversarial as the initial policy for devices that the
+platform reports as removable through external-facing ports, and for
+devices below a bridge with adversarial policy. IOMMU domain selection,
+ATS, and ACS Translation Blocking follow the policy at discovery; DMA
+bouncing follows the active level. Without device trust boot options this
+classification cannot change, so PCI devices keep the restrictions they
+had before device trust.
+
+Boot options are an explicit opt-in to replace it. A global value other
+than default and a device rule replace the classification at discovery.
+Global blocked and adversarial therefore restrict every PCI device, and
+authorization does not revisit those discovery-time decisions. PCI has no
+``trust_resolve`` callback, so a device rule of default resolves to
+unrestricted. Devices below a bridge inherit adversarial policy only while
+the bridge's policy is adversarial. A matching driver rule applies when
+the driver binds and changes only DMA bouncing.
+
 Initrd attestation sequence
 ===========================
 
