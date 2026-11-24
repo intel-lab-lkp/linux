@@ -60,6 +60,7 @@ static const struct e1000_stats e1000_gstrings_stats[] = {
 	E1000_NETDEV_STAT("rx_length_errors", rx_length_errors),
 	E1000_NETDEV_STAT("rx_over_errors", rx_over_errors),
 	E1000_STAT("rx_crc_errors", stats.crcerrs),
+	E1000_STAT("rx_symbol_errors", stats.symerrs),
 	E1000_NETDEV_STAT("rx_frame_errors", rx_frame_errors),
 	E1000_STAT("rx_no_buffer_count", stats.rnbc),
 	E1000_STAT("rx_missed_errors", stats.mpc),

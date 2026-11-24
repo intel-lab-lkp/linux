@@ -5036,6 +5036,7 @@ static void e1000e_update_stats(struct e1000_adapter *adapter)
 		return;
 
 	adapter->stats.crcerrs += er32(CRCERRS);
+	adapter->stats.symerrs += er32(SYMERRS);
 	adapter->stats.gprc += er32(GPRC);
 	adapter->stats.gorc += er32(GORCL);
 	er32(GORCH);		/* Clear gorc */
