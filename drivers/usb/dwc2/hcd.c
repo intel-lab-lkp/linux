@@ -5377,6 +5377,14 @@ void dwc2_hcd_remove(struct dwc2_hsotg *hsotg)
 	if (!IS_ERR_OR_NULL(hsotg->uphy))
 		otg_set_host(hsotg->uphy->otg, NULL);
 
+	/*
+	 * Shut down the wakeup timer before the HCD is removed: its callback
+	 * reaches usb_hcd_resume_root_hub(hsotg->priv), which must never see
+	 * hsotg->priv == NULL.  The call in dwc2_hcd_release() is idempotent
+	 * and still covers the probe error path.
+	 */
+	timer_shutdown_sync(&hsotg->wkp_timer);
+
 	usb_remove_hcd(hcd);
 	hsotg->priv = NULL;
 
