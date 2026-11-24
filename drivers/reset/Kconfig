@@ -295,6 +295,17 @@ config RESET_SCMI
 	  This driver uses SCMI Message Protocol to interact with the
 	  firmware controlling all the reset signals.
 
+config RESET_SF19A2890_PERIPHCRM
+	tristate "Siflower SF19A2890 peripheral reset controller"
+	depends on MACH_SIFLOWER_MIPS || COMPILE_TEST
+	select AUXILIARY_BUS
+	default CLK_SF19A2890_PERIPHCRM
+	help
+	  Supports the resets of the peripheral clock and reset managers of
+	  the Siflower SF19A2890, one manager for each peripheral block.
+	  The driver binds to the auxiliary device that their clock driver
+	  creates, so it needs CLK_SF19A2890_PERIPHCRM to do anything.
+
 config RESET_SIMPLE
 	bool "Simple Reset Controller Driver" if COMPILE_TEST || EXPERT
 	default ARCH_ASPEED || ARCH_BCMBCA || ARCH_BITMAIN || ARCH_REALTEK || ARCH_SOPHGO || ARCH_STM32 || (ARCH_INTEL_SOCFPGA && ARM64) || ARCH_SUNXI || ARC
