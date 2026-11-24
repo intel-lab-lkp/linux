@@ -3165,6 +3165,8 @@ void perf_get_x86_pmu_capability(struct x86_pmu_capability *cap)
 	cap->pebs_ept		= x86_pmu.pebs_ept;
 	cap->mediated		= !!(pmu.capabilities & PERF_PMU_CAP_MEDIATED_VPMU);
 	cap->perf_capabilities	= x86_pmu.intel_cap.capabilities;
+	cap->num_topdown_events	= x86_pmu.intel_cap.perf_metrics ?
+				  x86_pmu.num_topdown_events : 0;
 }
 EXPORT_SYMBOL_FOR_KVM(perf_get_x86_pmu_capability);
 
