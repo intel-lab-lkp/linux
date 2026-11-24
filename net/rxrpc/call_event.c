@@ -312,7 +312,7 @@ bool rxrpc_input_call_event(struct rxrpc_call *call)
 {
 	struct sk_buff *skb;
 	ktime_t now, t;
-	bool did_receive = false, saw_ack = false;
+	bool did_receive = false, saw_ack = false, in_rto = false;
 	s32 abort_code;
 
 	rxrpc_see_call(call, rxrpc_call_see_input);
@@ -330,6 +330,8 @@ bool rxrpc_input_call_event(struct rxrpc_call *call)
 		goto out;
 	}
 
+	clear_bit(RXRPC_CALL_NEW_DATA_ACKED, &call->flags);
+	in_rto = call->rack_timer_mode == RXRPC_CALL_RACKTIMER_RTO;
 	do {
 		skb = __skb_dequeue(&call->rx_queue);
 		if (skb) {
@@ -446,6 +448,24 @@ bool rxrpc_input_call_event(struct rxrpc_call *call)
 		else
 			rxrpc_send_ACK(call, RXRPC_ACK_IDLE, 0,
 				       rxrpc_propose_ack_input_data);
+	}
+
+	/* Need to rearm the RTO timer if we don't start the TLP-PTO
+	 * timer [RFC8985 7.3].
+	 */
+	if (call->rack_timer_mode == RXRPC_CALL_RACKTIMER_OFF &&
+	    call->tx_in_flight > 0) {
+		ktime_t rto = rxrpc_get_rto_backoff(call, false);
+
+		call->rack_timer_mode = RXRPC_CALL_RACKTIMER_RTO;
+		call->rack_timo_at = ktime_add(ktime_get_real(), rto);
+		trace_rxrpc_rack_timer(call, rto, false);
+		trace_rxrpc_timer_set(call, rto, rxrpc_timer_trace_rack_rto);
+	} else if (call->rack_timer_mode == RXRPC_CALL_RACKTIMER_RTO &&
+		   test_bit(RXRPC_CALL_NEW_DATA_ACKED, &call->flags) &&
+		   in_rto) {
+		/* Update the RTO timer if we saw an ACK. */
+		rxrpc_update_rack_rto_timer(call);
 	}
 
 	/* Make sure the timer is restarted */

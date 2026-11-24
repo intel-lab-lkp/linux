@@ -30,7 +30,6 @@ static void rxrpc_rack_mark_lost(struct rxrpc_call *call,
 
 	if (__test_and_clear_bit(ix, &tq->in_flight))
 		call->tx_in_flight--;
-	tq->segment_xmit_ts[ix] = UINT_MAX;
 }
 
 /*
@@ -146,6 +145,7 @@ void rxrpc_input_rack(struct rxrpc_call *call,
 
 		__clear_bit(ix, &reneged_acks);
 		rxrpc_rack_mark_lost(call, tq, ix);
+		tq->segment_xmit_ts[ix] = UINT_MAX;
 	}
 
 	while (new_acks) {
@@ -197,7 +197,7 @@ static ktime_t rxrpc_rack_update_reo_wnd(struct rxrpc_call *call,
 	}
 
 	if (!call->rack_reordering_seen) {
-		if (summary->in_fast_or_rto_recovery)
+		if (call->cong_in_recovery)
 			return 0;
 		if (call->acks_nr_sacks >= dup_thresh)
 			return 0;
@@ -243,6 +243,7 @@ static ktime_t rxrpc_rack_detect_loss(struct rxrpc_call *call,
 				remaining = ktime_sub(ktime_add(xmit_ts, lost_after), now);
 				if (remaining <= 0) {
 					rxrpc_rack_mark_lost(call, tq, ix);
+					tq->segment_xmit_ts[ix] = UINT_MAX;
 					trace_rxrpc_rack_detect_loss(call, summary, seq);
 				} else {
 					timeout = max(remaining, timeout);
@@ -313,7 +314,7 @@ ktime_t rxrpc_tlp_calc_pto(struct rxrpc_call *call, ktime_t now)
 	if (call->rtt_count > 0) {
 		/* Use 2*SRTT as the timeout. */
 		pto = ns_to_ktime((u64)call->srtt_us * (NSEC_PER_USEC / 4));
-		if (flight_size)
+		if (flight_size <= max(call->peer->pmtud_jumbo, 1))
 			pto = ktime_add(pto, call->tlp_max_ack_delay);
 	} else {
 		pto = NSEC_PER_SEC;
@@ -444,5 +445,52 @@ void rxrpc_rack_timer_expired(struct rxrpc_call *call, ktime_t overran_by)
 	//case RXRPC_CALL_RACKTIMER_ZEROWIN:
 	default:
 		pr_warn("Unexpected rack timer %u", mode);
+	}
+}
+
+/*
+ * Update the RACK RTO timer after new data is ACK'd.
+ */
+void rxrpc_update_rack_rto_timer(struct rxrpc_call *call)
+{
+	struct rxrpc_txqueue *tq;
+	ktime_t earliest = KTIME_MAX, rto;
+
+	if (!call->tx_in_flight)
+		return;
+
+	for (tq = call->tx_queue; tq; tq = tq->next) {
+		unsigned long nacks = ~tq->segment_acked;
+		int nr_sent;
+
+		if (after(tq->qbase, call->tx_transmitted))
+			break;
+
+		nr_sent = (call->tx_transmitted - tq->qbase) + 1;
+		if (nr_sent < RXRPC_NR_TXQUEUE)
+			nacks &= (1UL << nr_sent) - 1;
+
+		while (nacks) {
+			unsigned int ix = __ffs(nacks);
+			ktime_t xmit_ts;
+
+			__clear_bit(ix, &nacks);
+
+			if (tq->segment_xmit_ts[ix] != UINT_MAX) {
+				xmit_ts = rxrpc_get_xmit_ts(tq, ix);
+				if (ktime_before(xmit_ts, earliest))
+					earliest = xmit_ts;
+			}
+		}
+	}
+
+	if (earliest != KTIME_MAX) {
+		rto = ktime_add(earliest, rxrpc_get_rto_backoff(call, false));
+		if (ktime_after(rto, call->rack_timo_at)) {
+			call->rack_timer_mode = RXRPC_CALL_RACKTIMER_RTO;
+			call->rack_timo_at = rto;
+			trace_rxrpc_rack_timer(call, rto, false);
+			trace_rxrpc_timer_set(call, rto, rxrpc_timer_trace_rack_rto);
+		}
 	}
 }
