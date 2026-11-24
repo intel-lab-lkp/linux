@@ -2586,14 +2586,30 @@ static void prepare_vmcs02_early(struct vcpu_vmx *vmx, struct loaded_vmcs *vmcs0
 	 * Interrupt/Exception Fields
 	 */
 	if (vmx->vcpu.arch.nested_run_pending) {
-		vmcs_write32(VM_ENTRY_INTR_INFO_FIELD,
-			     vmcs12->vm_entry_intr_info_field);
+		u32 intr_info = vmcs12->vm_entry_intr_info_field;
+		u32 interruptibility = vmcs12->guest_interruptibility_info;
+
+		/*
+		 * vmcs02 uses virtual NMIs if KVM does (i.e. enable_vnmi=true),
+		 * regardless of vmcs12, in which case the CPU rejects VM-Enter
+		 * if an NMI is being injected while blocking by NMI is set.
+		 * Architecturally, there is no such restriction for L1 if
+		 * vmcs12 doesn't use virtual NMIs, so clear blocking by NMI in
+		 * vmcs02 if L1 is injecting an NMI.  Delivering the NMI blocks
+		 * NMIs, i.e. L2 still ends up with blocking by NMI set, the same
+		 * as it would on bare metal.  Note, nmi_known_unmasked is derived
+		 * from vmcs12's original value and so stays false, as required.
+		 */
+		if ((pin_controls_get(vmx) & PIN_BASED_VIRTUAL_NMIS) &&
+		    !nested_cpu_has_virtual_nmis(vmcs12) && is_nmi(intr_info))
+			interruptibility &= ~GUEST_INTR_STATE_NMI;
+
+		vmcs_write32(VM_ENTRY_INTR_INFO_FIELD, intr_info);
 		vmcs_write32(VM_ENTRY_EXCEPTION_ERROR_CODE,
 			     vmcs12->vm_entry_exception_error_code);
 		vmcs_write32(VM_ENTRY_INSTRUCTION_LEN,
 			     vmcs12->vm_entry_instruction_len);
-		vmcs_write32(GUEST_INTERRUPTIBILITY_INFO,
-			     vmcs12->guest_interruptibility_info);
+		vmcs_write32(GUEST_INTERRUPTIBILITY_INFO, interruptibility);
 		vmx->loaded_vmcs->nmi_known_unmasked =
 			!(vmcs12->guest_interruptibility_info & GUEST_INTR_STATE_NMI);
 	} else {
