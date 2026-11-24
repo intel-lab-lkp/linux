@@ -166,7 +166,6 @@ static int amd_pmu_set_msr(struct kvm_vcpu *vcpu, struct msr_data *msr_info)
 		data &= ~pmu->reserved_bits;
 		if (data != pmc->eventsel) {
 			pmc->eventsel = data;
-			pmc->eventsel_hw = data;
 
 			if (data & AMD64_EVENTSEL_HOST_GUEST_MASK)
 				__set_bit(pmc->idx, pmu->pmc_has_mode_specific_enables);

@@ -575,6 +575,8 @@ static void kvm_mediated_pmu_reprogram_counter(struct kvm_pmc *pmc)
 	bool allowed = pmc_is_locally_enabled(pmc) && pmc_is_event_allowed(pmc);
 	struct kvm_pmu *pmu = pmc_to_pmu(pmc);
 
+	guard(irqsave)();
+
 	if (pmc_is_gp(pmc)) {
 		/*
 		 * Leave eventsel_hw zero for counters that can't count, so that
@@ -584,12 +586,17 @@ static void kvm_mediated_pmu_reprogram_counter(struct kvm_pmc *pmc)
 		if (allowed)
 			pmc->eventsel_hw = (pmc->eventsel | kvm_pmu_ops.EVENTSEL_HW_SET) &
 					   ~kvm_pmu_ops.EVENTSEL_HW_CLR;
+
+		kvm_pmu_guest_context_wrmsr(gp_eventsel_msr(pmc->idx), pmc->eventsel_hw);
 	} else {
 		u64 mask = intel_fixed_bits_by_idx(pmc->idx - KVM_FIXED_PMC_BASE_IDX, 0xf);
 
 		pmu->fixed_ctr_ctrl_hw &= ~mask;
 		if (allowed)
 			pmu->fixed_ctr_ctrl_hw |= pmu->fixed_ctr_ctrl & mask;
+
+		kvm_pmu_guest_context_wrmsr(MSR_CORE_PERF_FIXED_CTR_CTRL,
+					    pmu->fixed_ctr_ctrl_hw);
 	}
 }
 

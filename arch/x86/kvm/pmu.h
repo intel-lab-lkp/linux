@@ -169,9 +169,18 @@ static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
 
 /*
  * While the guest's mediated PMU context is loaded, the guest's PMU state
- * lives in hardware.  State that changes while the guest runs and is only
- * saved when the guest context is put (counters) must be read from
- * hardware, and written to both hardware and the software copy.
+ * lives in hardware.  Guest PMU registers fall into two categories:
+ *
+ *  - State that changes while the guest runs and is only saved when the
+ *    guest context is put (counters) must be read from hardware, and
+ *    written to both hardware and the software copy.
+ *
+ *  - Controls whose software copy is always up to date (event selectors
+ *    and FIXED_CTR_CTRL) can be read from the software copy, but writes
+ *    must be propagated to hardware.  Guest writes to event selectors and
+ *    FIXED_CTR_CTRL are always intercepted.  Note, the value written to
+ *    hardware may differ from the guest-visible value, e.g. eventsel_hw
+ *    vs. eventsel.
  *
  * Write a guest PMU MSR, but only if the guest context is loaded on this
  * CPU.  Callers must keep IRQs disabled across updating KVM's software copy
