@@ -3956,7 +3956,7 @@ void delta_core(struct core_data *new, struct core_data *old)
 	}
 
 	for (i = 0, pp = sys.perf_cp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
+		if (pp->format == FORMAT_RAW || pp->format == FORMAT_AVERAGE)
 			old->perf_counter[i] = new->perf_counter[i];
 		else
 			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
@@ -4079,7 +4079,7 @@ int delta_thread(struct thread_data *new, struct thread_data *old, struct core_d
 	}
 
 	for (i = 0, pp = sys.perf_tp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
+		if (pp->format == FORMAT_RAW || pp->format == FORMAT_AVERAGE)
 			old->perf_counter[i] = new->perf_counter[i];
 		else
 			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
