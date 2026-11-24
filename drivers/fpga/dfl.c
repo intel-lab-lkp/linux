@@ -503,6 +503,16 @@ void dfl_fpga_dev_feature_uinit(struct platform_device *pdev)
 			feature->ops = NULL;
 		}
 	}
+
+	/*
+	 * The device file may still be open with eventfd triggers bound.
+	 * Release them now: the parent frees the irq vectors right after
+	 * this device is removed, and release() may run much later.
+	 */
+	mutex_lock(&fdata->lock);
+	dfl_fpga_dev_for_each_feature(fdata, feature)
+		dfl_fpga_set_irq_triggers(feature, 0, feature->nr_irqs, NULL);
+	mutex_unlock(&fdata->lock);
 }
 EXPORT_SYMBOL_GPL(dfl_fpga_dev_feature_uinit);
 
