@@ -388,6 +388,16 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
 exit:
 	mutex_unlock(&core->lock);
 
+	/*
+	 * iris_vpu_power_off() uses disable_irq_nosync() to avoid a deadlock
+	 * where disable_irq() would wait for the threaded IRQ handler to finish,
+	 * while the threaded handler is itself blocked waiting for core->lock.
+	 * Synchronize here, after releasing the lock, to ensure any in-flight
+	 * threaded IRQ handler has completed before returning from suspend.
+	 */
+	if (!ret)
+		synchronize_irq(core->irq);
+
 	return ret;
 }
 
