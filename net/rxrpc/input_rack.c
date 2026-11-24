@@ -75,7 +75,7 @@ static void rxrpc_rack_update(struct rxrpc_call *call,
 		/* Use Rx.serial instead of TCP.ACK.ts_option.echo_reply. */
 		if (before(call->acks_highest_serial, tq->segment_serial[ix]))
 			return;
-		if (rtt < minmax_get(&call->min_rtt))
+		if (rtt < us_to_ktime(minmax_get(&call->min_rtt)))
 			return;
 	}
 
