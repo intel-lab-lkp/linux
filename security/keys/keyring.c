@@ -1262,7 +1262,14 @@ int __key_link_lock(struct key *keyring,
 	if (keyring->type != &key_type_keyring)
 		return -ENOTDIR;
 
-	down_write(&keyring->sem);
+	/*
+	 * key_instantiate_and_link() links a newly allocated keyring into this
+	 * one while holding the new keyring's semaphore for reading as
+	 * subclass 0, so take the destination keyring at subclass 1 to keep
+	 * the same 0 -> 1 order that __key_move_lock() uses.  None of the
+	 * other callers of this function hold a key semaphore.
+	 */
+	down_write_nested(&keyring->sem, 1);
 
 	/* Serialise link/link calls to prevent parallel calls causing a cycle
 	 * when linking two keyring in opposite orders.
