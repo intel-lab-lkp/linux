@@ -12,8 +12,6 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 #endif
 
-#include <linux/mempool.h>
-
 #include "incore.h"
 
 #define fs_emerg(fs, fmt, ...)						\
@@ -165,7 +163,6 @@ extern struct kmem_cache *gfs2_rgrpd_cachep;
 extern struct kmem_cache *gfs2_quotad_cachep;
 extern struct kmem_cache *gfs2_qadata_cachep;
 extern struct kmem_cache *gfs2_trans_cachep;
-extern mempool_t *gfs2_page_pool;
 extern struct workqueue_struct *gfs2_control_wq;
 
 static inline unsigned int gfs2_tune_get_i(struct gfs2_tune *gt,
