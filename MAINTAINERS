@@ -11703,6 +11703,12 @@ L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	drivers/hid/hid-pulsar.c
 
+HID RDMCTMZT DRIVER
+M:	Erlend Jacobsen <erlendjacobsen@pm.me>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	drivers/hid/hid-rdmctmzt.c
+
 HID SENSOR HUB DRIVERS
 M:	Jiri Kosina <jikos@kernel.org>
 M:	Jonathan Cameron <jic23@kernel.org>
