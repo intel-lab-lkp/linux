@@ -1501,7 +1501,7 @@ static struct rt6_info *ip6_rt_pcpu_alloc(const struct fib6_result *res)
 	pcpu_rt->rt6i_flags |= RTF_PCPU;
 
 	if (f6i->nh)
-		pcpu_rt->sernum = rt_genid_ipv6(dev_net(dev));
+		pcpu_rt->sernum = res->gen;
 
 	return pcpu_rt;
 }
@@ -1511,6 +1511,33 @@ static bool rt6_is_valid(const struct rt6_info *rt6)
 	return rt6->sernum == rt_genid_ipv6(dev_net(rt6->dst.dev));
 }
 
+static bool rt6_stamp_matches(const struct rt6_info *rt,
+			      const struct fib6_result *res)
+{
+	if (rt->sernum || res->f6i->nh)
+		return res->gen && rt->sernum == res->gen;
+
+	return res->cookie && rt->cookie == res->cookie;
+}
+
+static void rt6_pcpu_release_rcu(struct rcu_head *head)
+{
+	struct dst_entry *dst = container_of(head, struct dst_entry, rcu_head);
+
+	dst_release(dst);
+}
+
+/* Release a pcpu dst taken out of its slot. Lookups may have read the slot
+ * without taking a reference, so drop the slot's own only after a grace
+ * period: an xfrm bundle holding the dst as its child releases its
+ * reference without waiting for one.
+ */
+static void rt6_pcpu_release(struct rt6_info *rt)
+{
+	dst_dev_put(&rt->dst);
+	call_rcu(&rt->dst.rcu_head, rt6_pcpu_release_rcu);
+}
+
 /* It should be called with rcu_read_lock() acquired */
 static struct rt6_info *rt6_get_pcpu_route(const struct fib6_result *res)
 {
@@ -1518,16 +1545,19 @@ static struct rt6_info *rt6_get_pcpu_route(const struct fib6_result *res)
 
 	pcpu_rt = this_cpu_read(*res->nh->rt6i_pcpu);
 
-	if (pcpu_rt && pcpu_rt->sernum && !rt6_is_valid(pcpu_rt)) {
+	/* A pcpu dst is shared by all its holders, so it is never re-stamped.
+	 * Reuse it only if it was built under the state this lookup found,
+	 * otherwise replace it: a dst rebuilt by another lookup after a FIB
+	 * change must not be returned to a lookup that selected before it.
+	 */
+	if (pcpu_rt && !rt6_stamp_matches(pcpu_rt, res)) {
 		struct rt6_info *prev, **p;
 
 		p = this_cpu_ptr(res->nh->rt6i_pcpu);
 		/* Paired with READ_ONCE() in __fib6_drop_pcpu_from() */
 		prev = xchg(p, NULL);
-		if (prev) {
-			dst_dev_put(&prev->dst);
-			dst_release(&prev->dst);
-		}
+		if (prev)
+			rt6_pcpu_release(prev);
 
 		pcpu_rt = NULL;
 	}
@@ -1550,13 +1580,21 @@ static struct rt6_info *rt6_make_pcpu_route(struct net *net,
 		/*
 		 * Another task on this CPU already installed a pcpu_rt.
 		 * This can happen on PREEMPT_RT where preemption is possible.
-		 * Free our allocation and return the existing one.
+		 * Free our allocation and return the existing one if it was
+		 * built under the state this lookup found, otherwise replace
+		 * it as rt6_get_pcpu_route does.
 		 */
 		WARN_ON_ONCE(!IS_ENABLED(CONFIG_PREEMPT_RT));
 
-		dst_dev_put(&pcpu_rt->dst);
-		dst_release(&pcpu_rt->dst);
-		return prev;
+		if (rt6_stamp_matches(prev, res)) {
+			dst_dev_put(&pcpu_rt->dst);
+			dst_release(&pcpu_rt->dst);
+			return prev;
+		}
+
+		prev = xchg(p, pcpu_rt);
+		if (prev)
+			rt6_pcpu_release(prev);
 	}
 
 	if (res->f6i->fib6_destroying) {
@@ -2864,11 +2902,16 @@ INDIRECT_CALLABLE_SCOPE struct dst_entry *ip6_dst_check(struct dst_entry *dst,
 	struct dst_entry *dst_ret;
 	struct fib6_info *from;
 	struct rt6_info *rt;
+	bool exception;
 
 	rt = dst_rt6_info(dst);
 
+	/* a nexthop-object pcpu dst replaced by another lookup has been
+	 * released with dst_dev_put and must fail even if its stamp is current
+	 */
 	if (rt->sernum)
-		return rt6_is_valid(rt) ? dst : NULL;
+		return (READ_ONCE(rt->dst.obsolete) == DST_OBSOLETE_FORCE_CHK &&
+			rt6_is_valid(rt)) ? dst : NULL;
 
 	rcu_read_lock();
 
@@ -2879,9 +2922,16 @@ INDIRECT_CALLABLE_SCOPE struct dst_entry *ip6_dst_check(struct dst_entry *dst,
 
 	from = rcu_dereference(rt->from);
 
-	if (from && (rt->rt6i_flags & RTF_PCPU ||
-	    unlikely(rt->dst.rt_uncached_list)))
-		dst_ret = rt6_dst_from_check(rt, from, cookie);
+	/* Exceptions are validated against the holder's cookie, every other
+	 * dst against the stamp of the lookup that built it rather than the
+	 * cookie its holder read afterwards, which may postdate a FIB change
+	 * the lookup did not see.
+	 */
+	exception = (rt->rt6i_flags & RTF_CACHE) && !rt->dst.rt_uncached_list;
+	if (from && !exception)
+		dst_ret = rt->cookie ?
+				  rt6_dst_from_check(rt, from, rt->cookie) :
+				  NULL;
 	else
 		dst_ret = rt6_check(rt, from, cookie);
 
