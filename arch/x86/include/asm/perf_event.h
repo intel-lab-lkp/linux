@@ -308,6 +308,7 @@ struct x86_pmu_capability {
 	int		events_mask_len;
 	unsigned int	pebs_ept	:1;
 	unsigned int	mediated	:1;
+	u64		perf_capabilities;
 };
 
 /*
