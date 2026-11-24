@@ -244,6 +244,17 @@ config CLK_MAILI_VIDEOCC
 	  Say Y if you want to support video devices and functionality such as
 	  video encode/decode.
 
+config CLK_NETRANI_GCC
+	tristate "Netrani Global Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select QCOM_GDSC
+	default ARCH_QCOM
+	help
+	  Support for the global clock controller on Qualcomm Netrani.
+	  This controller supplies clocks and resets to peripheral blocks,
+	  including the serial engines, USB and UFS controllers.
+	  Enable it to use these peripherals on Netrani-based systems.
+
 config CLK_NORD_DISPCC
 	tristate "Nord Display Clock Controller"
 	depends on ARM64 || COMPILE_TEST
