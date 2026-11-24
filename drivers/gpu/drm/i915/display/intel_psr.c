@@ -2234,6 +2234,42 @@ static void intel_psr_pr_as_sdp_flush_locked(struct intel_dp *intel_dp)
 			 intel_dp->psr.as_sdp_idle_delay);
 }
 
+/**
+ * intel_psr_pr_as_sdp_update - reprogram the AS SDP on a seamless VRR toggle
+ * @intel_dp: Intel DP
+ * @crtc_state: new CRTC state
+ *
+ * A seamless VRR toggle can change whether periodic AS SDP is used, and with
+ * it whether the AS SDP is suspended in PR Active between frame updates.
+ * Latch the new setting under psr.lock together with the PR_ALPM_CTL update,
+ * so the idle work cannot set AS SDP Transmission in Active Disable while
+ * periodic AS SDP is programmed.
+ */
+void intel_psr_pr_as_sdp_update(struct intel_dp *intel_dp,
+				const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+
+	mutex_lock(&intel_dp->psr.lock);
+
+	if (intel_dp->psr.enabled) {
+		intel_dp->psr.disable_as_sdp_when_pr_active =
+			crtc_state->disable_as_sdp_when_pr_active;
+		intel_dp->psr.as_sdp_in_active = false;
+		cancel_delayed_work(&intel_dp->psr.as_sdp_work);
+	}
+
+	intel_alpm_pr_as_sdp_configure(intel_dp, crtc_state);
+
+	if (intel_dp->psr.enabled && intel_dp->psr.disable_as_sdp_when_pr_active) {
+		intel_dp->psr.as_sdp_in_active = true;
+		mod_delayed_work(display->wq.unordered, &intel_dp->psr.as_sdp_work,
+				 intel_dp->psr.as_sdp_idle_delay);
+	}
+
+	mutex_unlock(&intel_dp->psr.lock);
+}
+
 static void intel_psr_enable_locked(struct intel_dp *intel_dp,
 				    const struct intel_crtc_state *crtc_state)
 {

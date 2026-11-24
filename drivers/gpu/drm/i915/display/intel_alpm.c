@@ -439,6 +439,8 @@ bool intel_alpm_pr_as_sdp_skip_frames_enabled(struct intel_dp *intel_dp,
  * bits. This is a full recompute of those fields (the base value is built from
  * scratch, not read back), so it can be called both at PR enable time and when
  * VRR is toggled seamlessly - which changes whether periodic AS SDP is used.
+ * AS SDP Transmission in Active Disable is left clear here, PSR code sets it
+ * once the display is idle.
  *
  * Caller must hold intel_dp->alpm.lock.
  */
@@ -467,9 +469,6 @@ static void intel_alpm_configure_pr_as_sdp(struct intel_dp *intel_dp,
 		pr_alpm_ctl &= ~PR_ALPM_CTL_USE_DC3CO_IDLE_PROTOCOL;
 	} else {
 		pr_alpm_ctl &= ~PR_ALPM_CTL_AS_SDP_SKIP_FRAMES_MASK;
-
-		if (crtc_state->disable_as_sdp_when_pr_active)
-			pr_alpm_ctl |= PR_ALPM_CTL_AS_SDP_TRANSMISSION_IN_ACTIVE_DISABLE;
 
 		if (intel_display_power_dc3co_allowed(display))
 			pr_alpm_ctl |= PR_ALPM_CTL_USE_DC3CO_IDLE_PROTOCOL;
@@ -506,10 +505,23 @@ void intel_alpm_pr_as_sdp_update(const struct intel_crtc_state *crtc_state)
 		    !intel_alpm_is_alpm_aux_less(intel_dp, crtc_state))
 			continue;
 
-		mutex_lock(&intel_dp->alpm.lock);
-		intel_alpm_configure_pr_as_sdp(intel_dp, crtc_state);
-		mutex_unlock(&intel_dp->alpm.lock);
+		intel_psr_pr_as_sdp_update(intel_dp, crtc_state);
 	}
+}
+
+/**
+ * intel_alpm_pr_as_sdp_configure - program the AS SDP portion of PR_ALPM_CTL
+ * @intel_dp: Intel DP struct
+ * @crtc_state: CRTC state
+ *
+ * Locked wrapper of intel_alpm_configure_pr_as_sdp() for PSR code.
+ */
+void intel_alpm_pr_as_sdp_configure(struct intel_dp *intel_dp,
+				    const struct intel_crtc_state *crtc_state)
+{
+	mutex_lock(&intel_dp->alpm.lock);
+	intel_alpm_configure_pr_as_sdp(intel_dp, crtc_state);
+	mutex_unlock(&intel_dp->alpm.lock);
 }
 
 /**
