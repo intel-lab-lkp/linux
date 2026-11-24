@@ -333,7 +333,7 @@ void kvm_pmu_instruction_retired(struct kvm_vcpu *vcpu);
 void kvm_pmu_branch_retired(struct kvm_vcpu *vcpu);
 void kvm_pmu_sync_lvtpc(struct kvm_vcpu *vcpu, u32 lvtpc);
 void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu);
-void kvm_mediated_pmu_put(struct kvm_vcpu *vcpu);
+bool kvm_mediated_pmu_put(struct kvm_vcpu *vcpu);
 
 bool is_vmware_backdoor_pmc(u32 pmc_idx);
 bool kvm_need_perf_global_ctrl_intercept(struct kvm_vcpu *vcpu);

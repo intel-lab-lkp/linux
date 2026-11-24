@@ -299,6 +299,9 @@ const struct kvm_stats_desc kvm_vcpu_stats_desc[] = {
 	STATS_DESC_COUNTER(VCPU, preemption_other),
 	STATS_DESC_IBOOLEAN(VCPU, guest_mode),
 	STATS_DESC_COUNTER(VCPU, notify_window_exits),
+	STATS_DESC_COUNTER(VCPU, pmu_ctx_switches),
+	STATS_DESC_COUNTER(VCPU, pmu_ctx_switches_vmexit),
+	STATS_DESC_COUNTER(VCPU, pmu_ctx_switches_reclaim),
 };
 
 const struct kvm_stats_header kvm_vcpu_stats_header = {
@@ -8439,8 +8442,10 @@ static int vcpu_enter_guest(struct kvm_vcpu *vcpu)
 
 	kvm_load_host_pkru(vcpu);
 
-	if (kvm_vcpu_has_mediated_pmu(vcpu) && perf_has_mediated_pmu_conflicts())
-		kvm_mediated_pmu_put(vcpu);
+	if (kvm_vcpu_has_mediated_pmu(vcpu) && perf_has_mediated_pmu_conflicts()) {
+		WARN_ON_ONCE(!kvm_mediated_pmu_put(vcpu));
+		++vcpu->stat.pmu_ctx_switches_vmexit;
+	}
 
 	/*
 	 * Do this here before restoring debug registers on the host.  And

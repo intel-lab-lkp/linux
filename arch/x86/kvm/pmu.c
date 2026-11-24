@@ -230,7 +230,8 @@ void kvm_handle_mediated_pmu_reclaim(void)
 	if (WARN_ON_ONCE(!vcpu || !kvm_vcpu_has_mediated_pmu(vcpu)))
 		return;
 
-	kvm_mediated_pmu_put(vcpu);
+	if (kvm_mediated_pmu_put(vcpu))
+		++vcpu->stat.pmu_ctx_switches_reclaim;
 }
 
 static inline void __kvm_perf_overflow(struct kvm_pmc *pmc, bool in_pmi)
@@ -1489,13 +1490,14 @@ static void kvm_pmu_put_guest_pmcs(struct kvm_vcpu *vcpu)
 	}
 }
 
-void kvm_mediated_pmu_put(struct kvm_vcpu *vcpu)
+/* Returns true if the guest context was loaded and is now put. */
+bool kvm_mediated_pmu_put(struct kvm_vcpu *vcpu)
 {
 	lockdep_assert_irqs_disabled();
 
 	if (!is_guest_mediated_pmu_loaded() ||
 	    KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
-		return;
+		return false;
 
 	/*
 	 * Defer handling of PERF_GLOBAL_CTRL to vendor code.  On Intel, it's
@@ -1508,4 +1510,7 @@ void kvm_mediated_pmu_put(struct kvm_vcpu *vcpu)
 	perf_put_guest_lvtpc();
 
 	perf_put_guest_context();
+
+	++vcpu->stat.pmu_ctx_switches;
+	return true;
 }
