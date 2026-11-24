@@ -13181,6 +13181,13 @@ T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
 F:	drivers/gpu/drm/bridge/inno-hdmi.c
 F:	include/drm/bridge/inno_hdmi.h
 
+INNOSILICON HDMI PHY LIBRARY
+M:	Michal Wilczynski <m.wilczynski@samsung.com>
+L:	linux-phy@lists.infradead.org
+S:	Maintained
+F:	drivers/phy/phy-inno-hdmi.c
+F:	include/linux/phy/inno-hdmi-phy.h
+
 INOTIFY
 M:	Jan Kara <jack@suse.cz>
 R:	Amir Goldstein <amir73il@gmail.com>
@@ -26730,6 +26737,12 @@ M:	Keith Zhao <keith.zhao@starfivetech.com>
 S:	Supported
 F:	Documentation/devicetree/bindings/phy/starfive,jh7110-dphy-tx.yaml
 F:	drivers/phy/starfive/phy-jh7110-dphy-tx.c
+
+STARFIVE JH7110 HDMI PHY DRIVER
+M:	Michal Wilczynski <m.wilczynski@samsung.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/phy/starfive,jh7110-inno-hdmi-phy.yaml
+F:	drivers/phy/starfive/phy-jh7110-inno-hdmi.c
 
 STARFIVE JH7110 MMC/SD/SDIO DRIVER
 M:	William Qiu <william.qiu@starfivetech.com>
