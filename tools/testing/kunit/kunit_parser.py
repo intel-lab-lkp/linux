@@ -423,11 +423,6 @@ def parse_test_result(lines: LineStream, test: Test,
 	else:
 		test.name = match.group(4)
 
-	# Check test num
-	num = int(match.group(2))
-	if num != expected_num:
-		test.add_error(printer, f'Expected test number {expected_num} but found {num}')
-
 	# Set status of test object
 	status = match.group(1)
 	if skip_match:
@@ -436,6 +431,12 @@ def parse_test_result(lines: LineStream, test: Test,
 	elif status == 'ok':
 		test.status = TestStatus.SUCCESS
 	else:
+		test.status = TestStatus.FAILURE
+
+	# A malformed result must not make the run successful.
+	num = int(match.group(2))
+	if num != expected_num:
+		test.add_error(printer, f'Expected test number {expected_num} but found {num}')
 		test.status = TestStatus.FAILURE
 	return True
 
