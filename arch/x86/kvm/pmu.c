@@ -419,10 +419,19 @@ static __always_inline u32 gp_eventsel_msr(u32 idx)
 	return kvm_pmu_ops.GP_EVENTSEL_BASE + idx * kvm_pmu_ops.MSR_STRIDE;
 }
 
+static u32 pmc_counter_msr(struct kvm_pmc *pmc)
+{
+	return pmc_is_fixed(pmc) ?
+	       fixed_counter_msr(pmc->idx - KVM_FIXED_PMC_BASE_IDX) :
+	       gp_counter_msr(pmc->idx);
+}
+
 void pmc_write_counter(struct kvm_pmc *pmc, u64 val)
 {
 	if (kvm_vcpu_has_mediated_pmu(pmc->vcpu)) {
+		guard(irqsave)();
 		pmc->counter = val & pmc_bitmask(pmc);
+		kvm_pmu_guest_context_wrmsr(pmc_counter_msr(pmc), pmc->counter);
 		return;
 	}
 
@@ -1082,6 +1091,7 @@ static bool pmc_is_pmi_enabled(struct kvm_pmc *pmc)
 static void kvm_pmu_incr_counter(struct kvm_pmc *pmc)
 {
 	struct kvm_vcpu *vcpu = pmc->vcpu;
+	u64 counter;
 
 	/*
 	 * For perf-based PMUs, accumulate software-emulated events separately
@@ -1096,12 +1106,13 @@ static void kvm_pmu_incr_counter(struct kvm_pmc *pmc)
 	}
 
 	/*
-	 * For mediated PMUs, pmc->counter is updated when the vCPU's PMU is
-	 * put, and will be loaded into hardware when the PMU is loaded. Simply
-	 * increment the counter and signal overflow if it wraps to zero.
+	 * For mediated PMUs, the counter may be live in hardware or in
+	 * pmc->counter; the helpers will access it as needed. Signal overflow
+	 * if the counter wraps to zero after the increment.
 	 */
-	pmc->counter = (pmc->counter + 1) & pmc_bitmask(pmc);
-	if (!pmc->counter) {
+	counter = (pmc_read_counter(pmc) + 1) & pmc_bitmask(pmc);
+	pmc_write_counter(pmc, counter);
+	if (!counter) {
 		pmc_to_pmu(pmc)->global_status |= BIT_ULL(pmc->idx);
 		if (pmc_is_pmi_enabled(pmc))
 			kvm_make_request(KVM_REQ_PMI, vcpu);

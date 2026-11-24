@@ -137,12 +137,24 @@ static inline bool pmc_is_fixed(struct kvm_pmc *pmc)
 	return pmc->type == KVM_PMC_FIXED;
 }
 
+static inline u64 pmc_rdpmc(struct kvm_pmc *pmc)
+{
+	if (pmc_is_fixed(pmc))
+		return rdpmc(INTEL_PMC_FIXED_RDPMC_BASE | (pmc->idx - KVM_FIXED_PMC_BASE_IDX));
+
+	return rdpmc(pmc->idx);
+}
+
 static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
 {
 	u64 counter, enabled, running;
 
-	if (kvm_vcpu_has_mediated_pmu(pmc->vcpu))
+	if (kvm_vcpu_has_mediated_pmu(pmc->vcpu)) {
+		guard(irqsave)();
+		if (is_guest_mediated_pmu_loaded())
+			pmc->counter = pmc_rdpmc(pmc);
 		return pmc->counter & pmc_bitmask(pmc);
+	}
 
 	counter = pmc->counter + pmc->emulated_counter;
 
@@ -151,6 +163,24 @@ static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
 						 &enabled, &running);
 	/* FIXME: Scaling needed? */
 	return counter & pmc_bitmask(pmc);
+}
+
+/*
+ * While the guest's mediated PMU context is loaded, the guest's PMU state
+ * lives in hardware.  State that changes while the guest runs and is only
+ * saved when the guest context is put (counters) must be read from
+ * hardware, and written to both hardware and the software copy.
+ *
+ * Write a guest PMU MSR, but only if the guest context is loaded on this
+ * CPU.  Callers must keep IRQs disabled across updating KVM's software copy
+ * and calling this, so that the two are atomic with respect to perf
+ * reclaiming the mediated PMU (via IPI) and putting the guest context.
+ */
+static inline void kvm_pmu_guest_context_wrmsr(u32 msr, u64 val)
+{
+	lockdep_assert_irqs_disabled();
+	if (is_guest_mediated_pmu_loaded())
+		wrmsrq(msr, val);
 }
 
 void pmc_write_counter(struct kvm_pmc *pmc, u64 val);
