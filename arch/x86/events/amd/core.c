@@ -931,13 +931,12 @@ static int amd_pmu_handle_irq(struct pt_regs *regs)
 static int amd_pmu_v2_snapshot_branch_stack(struct perf_branch_entry *entries, unsigned int cnt)
 {
 	struct cpu_hw_events *cpuc;
-	unsigned long flags;
 
 	/*
 	 * The sequence of steps to freeze LBR should be completely inlined
 	 * and contain no branches to minimize contamination of LBR snapshot
 	 */
-	local_irq_save(flags);
+	guard(irqsave)();
 	amd_pmu_core_disable_all();
 	__amd_pmu_lbr_disable();
 
@@ -948,7 +947,6 @@ static int amd_pmu_v2_snapshot_branch_stack(struct perf_branch_entry *entries, u
 	memcpy(entries, cpuc->lbr_entries, sizeof(struct perf_branch_entry) * cnt);
 
 	amd_pmu_v2_enable_all(0);
-	local_irq_restore(flags);
 
 	return cnt;
 }
