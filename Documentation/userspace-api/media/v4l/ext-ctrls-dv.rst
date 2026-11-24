@@ -158,3 +158,13 @@ enum v4l2_dv_it_content_type -
     from a computer as opposed to content from a TV broadcast or an
     analog source. See ``V4L2_CID_DV_TX_IT_CONTENT_TYPE`` for the
     available content types.
+
+``V4L2_CID_DV_RX_AUDIO_SAMPLING_RATE (integer)``
+    Reads the sampling rate, in Hz, of the audio that the receiver
+    receives from the source. It is 0 if no audio is received, or if the
+    receiver cannot determine the sampling rate. This read-only control
+    is applicable to HDMI and DisplayPort connectors.
+
+``V4L2_CID_DV_RX_AUDIO_PRESENT (boolean)``
+    Detects whether the receiver receives audio from the source. This
+    read-only control is applicable to HDMI and DisplayPort connectors.
