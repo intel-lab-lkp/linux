@@ -86,6 +86,7 @@ struct mpam_msc {
 	struct mpam_msc * __percpu	*error_dev_id;
 
 	atomic_t		online_refs;
+	bool			pm_suspended;
 
 	/*
 	 * probe_lock is only taken during discovery. After discovery these
