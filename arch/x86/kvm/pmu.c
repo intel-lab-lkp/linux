@@ -220,6 +220,14 @@ void kvm_handle_guest_mediated_pmi(void)
 	if (WARN_ON_ONCE(!vcpu || !kvm_vcpu_has_mediated_pmu(vcpu)))
 		return;
 
+	/*
+	 * Guest PMIs are delivered while KVM handles IRQs that are pending after
+	 * a VM-Exit, as guest counters don't count while host code runs.  A PMI
+	 * arriving at any other time was raised by a host PMU that perf failed
+	 * to account for, and was misrouted to the guest.
+	 */
+	WARN_ON_ONCE(vcpu->arch.handling_intr_from_guest != KVM_HANDLING_IRQ);
+
 	kvm_make_request(KVM_REQ_PMI, vcpu);
 }
 
