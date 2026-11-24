@@ -391,11 +391,16 @@ out:
 			      cifs_trace_rw_credits_write_prepare);
 
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->smbd_conn) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+	{
+		struct smbd_connection *conn = smbd_conn_get(server);
 
-		stream->sreq_max_segs = sp->max_frmr_depth;
+		if (conn) {
+			const struct smbdirect_socket_parameters *sp =
+				smbd_get_parameters(conn);
+
+			stream->sreq_max_segs = sp->max_frmr_depth;
+			smbd_conn_put(conn);
+		}
 	}
 #endif
 }
@@ -610,11 +615,16 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 			      cifs_trace_rw_credits_read_submit);
 
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->smbd_conn) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+	{
+		struct smbd_connection *conn = smbd_conn_get(server);
 
-		rreq->io_streams[0].sreq_max_segs = sp->max_frmr_depth;
+		if (conn) {
+			const struct smbdirect_socket_parameters *sp =
+				smbd_get_parameters(conn);
+
+			rreq->io_streams[0].sreq_max_segs = sp->max_frmr_depth;
+			smbd_conn_put(conn);
+		}
 	}
 #endif
 	return 0;

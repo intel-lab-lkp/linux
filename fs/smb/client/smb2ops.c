@@ -520,22 +520,26 @@ smb3_negotiate_wsize(struct cifs_tcon *tcon, struct smb3_fs_context *ctx)
 	wsize = min_t(unsigned int, wsize, server->max_write);
 #ifdef CONFIG_CIFS_SMB_DIRECT
 	if (server->rdma) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+		struct smbd_connection *conn = smbd_conn_get(server);
 
-		if (server->sign)
-			/*
-			 * Account for SMB2 data transfer packet header and
-			 * possible encryption header
-			 */
-			wsize = min_t(unsigned int,
-				wsize,
-				sp->max_fragmented_send_size -
-					SMB2_READWRITE_PDU_HEADER_SIZE -
-					sizeof(struct smb2_transform_hdr));
-		else
-			wsize = min_t(unsigned int,
-				wsize, sp->max_read_write_size);
+		if (conn) {
+			const struct smbdirect_socket_parameters *sp =
+				smbd_get_parameters(conn);
+
+			if (server->sign)
+				/*
+				 * Account for SMB2 data transfer packet header and
+				 * possible encryption header
+				 */
+				wsize = min_t(unsigned int, wsize,
+					      sp->max_fragmented_send_size -
+					      SMB2_READWRITE_PDU_HEADER_SIZE -
+					      sizeof(struct smb2_transform_hdr));
+			else
+				wsize = min_t(unsigned int, wsize,
+					      sp->max_read_write_size);
+			smbd_conn_put(conn);
+		}
 	}
 #endif
 	if (!(server->capabilities & SMB2_GLOBAL_CAP_LARGE_MTU))
@@ -571,22 +575,26 @@ smb3_negotiate_rsize(struct cifs_tcon *tcon, struct smb3_fs_context *ctx)
 	rsize = min_t(unsigned int, rsize, server->max_read);
 #ifdef CONFIG_CIFS_SMB_DIRECT
 	if (server->rdma) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+		struct smbd_connection *conn = smbd_conn_get(server);
 
-		if (server->sign)
-			/*
-			 * Account for SMB2 data transfer packet header and
-			 * possible encryption header
-			 */
-			rsize = min_t(unsigned int,
-				rsize,
-				sp->max_fragmented_recv_size -
-					SMB2_READWRITE_PDU_HEADER_SIZE -
-					sizeof(struct smb2_transform_hdr));
-		else
-			rsize = min_t(unsigned int,
-				rsize, sp->max_read_write_size);
+		if (conn) {
+			const struct smbdirect_socket_parameters *sp =
+				smbd_get_parameters(conn);
+
+			if (server->sign)
+				/*
+				 * Account for SMB2 data transfer packet header and
+				 * possible encryption header
+				 */
+				rsize = min_t(unsigned int, rsize,
+					      sp->max_fragmented_recv_size -
+					      SMB2_READWRITE_PDU_HEADER_SIZE -
+					      sizeof(struct smb2_transform_hdr));
+			else
+				rsize = min_t(unsigned int, rsize,
+					      sp->max_read_write_size);
+			smbd_conn_put(conn);
+		}
 	}
 #endif
 
