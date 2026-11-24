@@ -2435,6 +2435,19 @@ static inline bool may_unfreeze(struct super_block *sb, enum freeze_holder who,
 	return false;
 }
 
+/* Unblock deferred inode reclaim and wake workers */
+static void sb_unblock_deferred_reclaim(struct super_block *sb)
+{
+	atomic_set(&sb->s_deferred_reclaim_running, 0);
+	/*
+	 * Make sure we see all queued inodes added while deferred reclaim was
+	 * blocked. Pairs with the barrier in queue_deferred_reclaim()
+	 */
+	smp_mb();
+	wake_deferred_reclaim_workers(sb,
+		atomic_read(&sb->s_deferred_reclaim_count));
+}
+
 /**
  * freeze_super - lock the filesystem and force it into a consistent state
  * @sb: the super to lock
@@ -2561,9 +2574,25 @@ retry:
 		sb->s_writers.frozen = SB_UNFROZEN;
 		sb_freeze_unlock(sb, SB_FREEZE_PAGEFAULT);
 		sb_freeze_wake(sb);
+		/*
+		 * Deferred reclaim of some inodes could have been skipped
+		 * while sb->s_writers.frozen was set. Requeue work now.
+		 */
+		wake_deferred_reclaim_workers(sb,
+			atomic_read(&sb->s_deferred_reclaim_count));
 		deactivate_locked_super(sb);
 		return ret;
 	}
+
+	/*
+	 * Block deferred reclaim so that workers don't hang on frozen fs. We
+	 * wait for outstanding deferred reclaim here. Because the filesystem
+	 * is already partially frozen, workers will not start new deferred
+	 * reclaim for this sb.
+	 */
+	while (atomic_cmpxchg(&sb->s_deferred_reclaim_running, 0, -1))
+		wait_var_event(&sb->s_deferred_reclaim_running,
+			atomic_read(&sb->s_deferred_reclaim_running) == 0);
 
 	/* Now wait for internal filesystem counter */
 	sb->s_writers.frozen = SB_FREEZE_FS;
@@ -2577,6 +2606,7 @@ retry:
 			sb->s_writers.frozen = SB_UNFROZEN;
 			sb_freeze_unlock(sb, SB_FREEZE_FS);
 			sb_freeze_wake(sb);
+			sb_unblock_deferred_reclaim(sb);
 			deactivate_locked_super(sb);
 			return ret;
 		}
@@ -2648,6 +2678,7 @@ static int thaw_super_locked(struct super_block *sb, enum freeze_holder who,
 	sb->s_writers.freeze_owner = NULL;
 	sb_freeze_wake(sb);
 	sb_freeze_unlock(sb, SB_FREEZE_FS);
+	sb_unblock_deferred_reclaim(sb);
 out_deactivate:
 	deactivate_locked_super(sb);
 	return 0;
