@@ -2381,6 +2381,15 @@ static int get_group_fd(struct evsel *evsel, int cpu_map_idx, int thread)
 		return -1;
 
 	fd = FD(leader, cpu_map_idx, thread);
+	if (fd == -1 && evsel__is_tool(leader)) {
+		/*
+		 * A tool event has no perf_event_open() descriptor, so -1 is
+		 * normal for it and the members cannot be in the kernel group.
+		 * builtin-stat.c decides on the weak group split from errno.
+		 */
+		errno = EINVAL;
+		return -2;
+	}
 	BUG_ON(fd == -1 && leader->supported);
 
 	/*
