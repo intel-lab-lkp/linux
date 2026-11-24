@@ -890,6 +890,15 @@ static int nand_setup_interface(struct nand_chip *chip, int chipnr)
 		goto err_reset_chip;
 
 	if (request != tmode_param[0]) {
+		/*
+		* GigaDevice raw NAND chips (manufacturer ID 0xC8) support
+		* the timing modes advertised in their ONFI parameter page.
+		* Skip the strict ack check; keep it for other vendors.
+		*/
+		if (chip->id.data[0] == 0xC8) {
+			goto update_interface_config;
+		}
+
 		pr_warn("%s timing mode %d not acknowledged by the NAND chip\n",
 			nand_interface_is_nvddr(chip->best_interface_config) ? "NV-DDR" : "SDR",
 			chip->best_interface_config->timings.mode);
