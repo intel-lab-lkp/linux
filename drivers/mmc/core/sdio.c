@@ -7,6 +7,7 @@
 
 #include <linux/err.h>
 #include <linux/pm_runtime.h>
+#include <linux/spinlock.h>
 #include <linux/sysfs.h>
 
 #include <linux/mmc/host.h>
@@ -1041,17 +1042,40 @@ remove:
 }
 
 /*
+ * The host must be claimed for SDIO suspend/resume unless the card keeps
+ * power, uses no SDIO IRQs and nobody holds the host. In that case no bus
+ * I/O is needed, so skip the claim to avoid waking a runtime-suspended host.
+ *
+ * If somebody holds the host, claim it to wait for them, as before. A claim
+ * taken after this check is not waited for, same as a claim taken after
+ * mmc_release_host() before.
+ */
+static bool mmc_sdio_need_claim_host(struct mmc_host *host)
+{
+	if (!mmc_card_keep_power(host) || mmc_card_wake_sdio_irq(host) ||
+	    host->sdio_irqs)
+		return true;
+
+	guard(spinlock_irqsave)(&host->lock);
+	return host->claimed;
+}
+
+/*
  * SDIO suspend.  Suspend all functions separately.
  */
 static int mmc_sdio_suspend(struct mmc_host *host)
 {
+	bool need_claim;
+
 	WARN_ON(host->sdio_irqs && !mmc_card_keep_power(host));
 
 	/* Prevent processing of SDIO IRQs in suspended state. */
 	mmc_card_set_suspended(host->card);
 	cancel_work_sync(&host->sdio_irq_work);
 
-	mmc_claim_host(host);
+	need_claim = mmc_sdio_need_claim_host(host);
+	if (need_claim)
+		mmc_claim_host(host);
 
 	if (mmc_card_keep_power(host) && mmc_card_wake_sdio_irq(host))
 		sdio_disable_4bit_bus(host->card);
@@ -1063,17 +1087,20 @@ static int mmc_sdio_suspend(struct mmc_host *host)
 		mmc_retune_needed(host);
 	}
 
-	mmc_release_host(host);
+	if (need_claim)
+		mmc_release_host(host);
 
 	return 0;
 }
 
 static int mmc_sdio_resume(struct mmc_host *host)
 {
+	bool need_claim = mmc_sdio_need_claim_host(host);
 	int err = 0;
 
 	/* Basic card reinitialization. */
-	mmc_claim_host(host);
+	if (need_claim)
+		mmc_claim_host(host);
 
 	/*
 	 * Restore power and reinitialize the card when needed. Note that a
@@ -1119,7 +1146,8 @@ static int mmc_sdio_resume(struct mmc_host *host)
 	}
 
 out:
-	mmc_release_host(host);
+	if (need_claim)
+		mmc_release_host(host);
 
 	host->pm_flags &= ~MMC_PM_KEEP_POWER;
 	return err;
