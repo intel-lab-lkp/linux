@@ -1688,8 +1688,15 @@ delete_item:
 	if (ret < 0 && ret != -ENOENT)
 		return ret;
 	ret2 = del_qgroup_relation_item(trans, dst, src);
-	if (ret2 < 0 && ret2 != -ENOENT)
+	if (ret2 < 0 && ret2 != -ENOENT) {
+		/*
+		 * Abort to avoid inconsistency caused by
+		 * half deleted relationship.
+		 */
+		if (unlikely(!ret))
+			btrfs_abort_transaction(trans, ret2);
 		return ret2;
+	}
 
 	/* At least one deletion succeeded, return 0 */
 	if (!ret || !ret2)
