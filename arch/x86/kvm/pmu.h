@@ -127,6 +127,16 @@ static inline u64 pmc_bitmask(struct kvm_pmc *pmc)
 	return pmu->counter_bitmask[pmc->type];
 }
 
+static inline bool pmc_is_gp(struct kvm_pmc *pmc)
+{
+	return pmc->type == KVM_PMC_GP;
+}
+
+static inline bool pmc_is_fixed(struct kvm_pmc *pmc)
+{
+	return pmc->type == KVM_PMC_FIXED;
+}
+
 static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
 {
 	u64 counter, enabled, running;
@@ -144,16 +154,6 @@ static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
 }
 
 void pmc_write_counter(struct kvm_pmc *pmc, u64 val);
-
-static inline bool pmc_is_gp(struct kvm_pmc *pmc)
-{
-	return pmc->type == KVM_PMC_GP;
-}
-
-static inline bool pmc_is_fixed(struct kvm_pmc *pmc)
-{
-	return pmc->type == KVM_PMC_FIXED;
-}
 
 static inline bool kvm_valid_perf_global_ctrl(struct kvm_pmu *pmu,
 						 u64 data)
