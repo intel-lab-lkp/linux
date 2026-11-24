@@ -2418,6 +2418,12 @@ static int rp1_clk_probe(struct platform_device *pdev)
 
 	for (i = 0; i < asize; i++) {
 		desc = clk_desc_array[i];
+		if (desc)
+			desc->cached_rate = 0;
+	}
+
+	for (i = 0; i < asize; i++) {
+		desc = clk_desc_array[i];
 		if (desc && desc->clk_register && desc->data)
 			hws[i] = desc->clk_register(clockman, desc);
 	}
