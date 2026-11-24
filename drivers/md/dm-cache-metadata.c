@@ -877,15 +877,16 @@ struct dm_cache_metadata *dm_cache_metadata_open(struct block_device *bdev,
 
 void dm_cache_metadata_close(struct dm_cache_metadata *cmd)
 {
-	if (refcount_dec_and_test(&cmd->ref_count)) {
-		mutex_lock(&table_lock);
-		list_del(&cmd->list);
-		mutex_unlock(&table_lock);
+	/* Drop the last ref under table_lock so lookup() never sees it at 0. */
+	if (!refcount_dec_and_mutex_lock(&cmd->ref_count, &table_lock))
+		return;
 
-		if (!cmd->fail_io)
-			__destroy_persistent_data_objects(cmd, true);
-		kfree(cmd);
-	}
+	list_del(&cmd->list);
+	mutex_unlock(&table_lock);
+
+	if (!cmd->fail_io)
+		__destroy_persistent_data_objects(cmd, true);
+	kfree(cmd);
 }
 
 /*
