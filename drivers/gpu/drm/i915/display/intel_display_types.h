@@ -1823,6 +1823,11 @@ struct intel_psr {
 	bool dc3co_allowed;
 	/* DC3CO disable work */
 	struct delayed_work dc3co_work;
+	/* AS SDP in PR Active is sent while frames are being updated */
+	bool disable_as_sdp_when_pr_active;
+	bool as_sdp_in_active;
+	unsigned long as_sdp_idle_delay;
+	struct delayed_work as_sdp_work;
 	u16 su_w_granularity;
 	u16 su_y_granularity;
 	bool source_panel_replay_support;
