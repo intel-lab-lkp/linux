@@ -71,6 +71,12 @@ static void rxrpc_rack_update(struct rxrpc_call *call,
 	if (__test_and_clear_bit(ix, &tq->segment_lost))
 		call->tx_nr_lost--;
 
+	/* A packet may get marked lost and then ACK'd before we get to
+	 * retransmitting which can result in xmit_ts having been reset.
+	 */
+	if (tq->segment_xmit_ts[ix] == UINT_MAX)
+		return;
+
 	if (test_bit(ix, &tq->segment_retransmitted)) {
 		/* Use Rx.serial instead of TCP.ACK.ts_option.echo_reply. */
 		if (before(call->acks_highest_serial, tq->segment_serial[ix]))
