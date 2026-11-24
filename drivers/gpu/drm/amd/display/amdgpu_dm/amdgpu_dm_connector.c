@@ -3122,7 +3122,8 @@ STATIC_IFN_KUNIT uint add_fs_modes(struct amdgpu_dm_connector *aconnector)
 		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(common_rates); i++) {
-		u64 target_vtotal, target_vtotal_diff;
+		u64 target_vtotal;
+		int target_vtotal_diff;
 		u64 num, den;
 
 		if (drm_mode_vrefresh(m) * 1000 < common_rates[i])
@@ -3135,7 +3136,9 @@ STATIC_IFN_KUNIT uint add_fs_modes(struct amdgpu_dm_connector *aconnector)
 		num = (unsigned long long)m->clock * 1000 * 1000;
 		den = common_rates[i] * (unsigned long long)m->htotal;
 		target_vtotal = div_u64(num, den);
-		target_vtotal_diff = target_vtotal - m->vtotal;
+		if (target_vtotal > U16_MAX)
+			continue;
+		target_vtotal_diff = (int)target_vtotal - m->vtotal;
 
 		/* Check for illegal modes */
 		if (m->vsync_start + target_vtotal_diff < m->vdisplay ||
