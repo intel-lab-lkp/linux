@@ -214,6 +214,7 @@ static __init int sysfb_init(void)
 	goto put_device;
 err:
 	platform_device_put(pd);
+	pd = NULL;
 put_device:
 	put_device(parent);
 unlock_mutex:
