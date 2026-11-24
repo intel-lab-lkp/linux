@@ -275,6 +275,19 @@ struct omap_mcbsp {
 	unsigned int latency[2];
 	int clk_div;
 	int wlen;
+	unsigned int slots;
+	unsigned int slot_width;
+	unsigned int tx_slots;
+	unsigned int rx_slots;
+	/* Rate and sysclk the slots were configured for */
+	unsigned int slot_rate;
+	unsigned int slot_sysclk;
+	/* Directions configured with slots, BIT(stream) */
+	unsigned int slot_streams;
+	/* in_freq was set outside a stream */
+	bool sysclk_static;
+	/* The SRG runs from the internal fclk */
+	bool sysclk_fclk;
 
 	struct pm_qos_request pm_qos_req;
 };
