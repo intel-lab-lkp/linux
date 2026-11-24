@@ -1874,11 +1874,106 @@ int vfio_pci_core_mmap(struct vfio_device *core_vdev, struct vm_area_struct *vma
 	 */
 	vm_flags_set(vma, VM_ALLOW_ANY_UNCACHED | VM_IO | VM_PFNMAP |
 			VM_DONTEXPAND | VM_DONTDUMP);
+#ifdef CONFIG_ARCH_SUPPORTS_HUGE_PFNMAP
+	vm_flags_set(vma, VM_HUGEPAGE);
+#endif
 	vma->vm_ops = &vfio_pci_mmap_ops;
 
 	return 0;
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_mmap);
+
+#ifdef CONFIG_ARCH_SUPPORTS_HUGE_PFNMAP
+/*
+ * Return an mmap() address for a BAR that is aligned to the largest page
+ * size the BAR can be faulted in with, so that vfio_pci_mmap_huge_fault()
+ * can install PMD or PUD sized pfnmaps rather than silently falling back to
+ * PAGE_SIZE mappings.
+ *
+ * Both ends have to play together for a huge pfnmap: the address of the
+ * mapping has to be aligned such that the whole huge page fits within the
+ * VMA (see is_aligned_for_order() and insert_pmd()), and the pfn has to be
+ * aligned to the huge page size.  The latter is a property of the BAR
+ * itself, the former is what we can influence here.  The offset of the
+ * mapping within the file is preserved relative to the returned address,
+ * therefore aligning the address also aligns the pfn as long as the mapping
+ * starts at a BAR offset that is itself aligned, which is the common case.
+ *
+ * Anything we can't handle, including a user provided address hint and
+ * regions that are not mmap'able BARs, falls back to the generic address
+ * selection.
+ */
+unsigned long vfio_pci_core_get_unmapped_area(struct vfio_device *core_vdev,
+					      struct file *filp,
+					      unsigned long addr,
+					      unsigned long len,
+					      unsigned long pgoff,
+					      unsigned long flags)
+{
+	struct vfio_pci_core_device *vdev =
+		container_of(core_vdev, struct vfio_pci_core_device, vdev);
+	struct pci_dev *pdev = vdev->pdev;
+	unsigned long align, off, off_end, off_align, len_align, addr_align;
+	unsigned int index;
+	u64 bar_len;
+
+	/* The user asked for a specific address, don't second guess it */
+	if (addr)
+		goto out;
+
+	index = pgoff >> (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT);
+	if (index >= VFIO_PCI_ROM_REGION_INDEX || !vdev->bar_mmap_supported[index])
+		goto out;
+
+	bar_len = pci_resource_len(pdev, index);
+	if (!bar_len)
+		goto out;
+
+	/* The BAR size caps the page size we can map it with */
+	align = min_t(unsigned long, PUD_SIZE,
+		      rounddown_pow_of_two((unsigned long)bar_len));
+	if (align < PMD_SIZE)
+		goto out;
+	if (!IS_ENABLED(CONFIG_ARCH_SUPPORTS_PUD_PFNMAP) && align > PMD_SIZE)
+		align = PMD_SIZE;
+
+	/* Only an alignment that fits within the mapping length is useful */
+	while (align > PMD_SIZE && len < align)
+		align >>= 1;
+	if (align < PMD_SIZE)
+		goto out;
+
+	off = pgoff << PAGE_SHIFT;
+	off_end = off + len;
+	if (off_end < off)
+		goto out;
+	off_align = round_up(off, align);
+
+	/* The mapping has to span at least one fully aligned huge page */
+	if (off_end <= off_align || off_end - off_align < align)
+		goto out;
+
+	len_align = len + align;
+	if (len_align < len)
+		goto out;
+
+	/*
+	 * Find an area that can hold the mapping plus the slack needed to
+	 * shift it up to the next aligned address, then apply that shift.
+	 * The shift preserves the relative alignment of the file offset,
+	 * which is what makes the pfn alignment work out.
+	 */
+	addr_align = mm_get_unmapped_area(filp, addr, len_align, pgoff, flags);
+	if (!IS_ERR_VALUE(addr_align)) {
+		addr_align += (off - addr_align) & (align - 1);
+		return addr_align;
+	}
+
+out:
+	return mm_get_unmapped_area(filp, addr, len, pgoff, flags);
+}
+EXPORT_SYMBOL_GPL(vfio_pci_core_get_unmapped_area);
+#endif
 
 void vfio_pci_core_request(struct vfio_device *core_vdev, unsigned int count)
 {
