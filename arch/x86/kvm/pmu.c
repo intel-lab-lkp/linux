@@ -576,7 +576,11 @@ static void kvm_mediated_pmu_reprogram_counter(struct kvm_pmc *pmc)
 	struct kvm_pmu *pmu = pmc_to_pmu(pmc);
 
 	if (pmc_is_gp(pmc)) {
-		pmc->eventsel_hw &= ~ARCH_PERFMON_EVENTSEL_ENABLE;
+		/*
+		 * Leave eventsel_hw zero for counters that can't count, so that
+		 * they don't need to be cleared when putting the guest context.
+		 */
+		pmc->eventsel_hw = 0;
 		if (allowed)
 			pmc->eventsel_hw = (pmc->eventsel | kvm_pmu_ops.EVENTSEL_HW_SET) &
 					   ~kvm_pmu_ops.EVENTSEL_HW_CLR;
