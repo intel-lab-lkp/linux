@@ -24,6 +24,7 @@
 #include <asm/fpsimd.h>
 #include <asm/kvm.h>
 #include <asm/kvm_emulate.h>
+#include <asm/kvm_mmu.h>
 #include <asm/kvm_nested.h>
 #include <asm/sigcontext.h>
 
@@ -1057,27 +1058,16 @@ int kvm_vm_ioctl_mte_copy_tags(struct kvm *kvm,
 			kvm_release_page_clean(page);
 		} else {
 			/*
-			 * Only locking to serialise with a concurrent
-			 * __set_ptes() in the VMM but still overriding the
-			 * tags. A hugetlb folio is marked tagged as a whole,
-			 * so its first tagging clears every page.
+			 * The user copy can fault on this page, and that fault
+			 * spins until PG_mte_tagged is set, so set it first.
 			 */
-			if (folio_test_hugetlb(folio)) {
-				if (folio_try_hugetlb_mte_tagging(folio))
-					mte_clear_folio_tags(folio);
-			} else {
-				try_page_mte_tagging(page);
-			}
+			sanitise_mte_tags(kvm, page_to_pfn(page), PAGE_SIZE);
 			num_tags = mte_copy_tags_from_user(maddr, tags,
 							MTE_GRANULES_PER_PAGE);
 
 			/* uaccess failed, don't leave stale tags */
 			if (num_tags != MTE_GRANULES_PER_PAGE)
 				mte_clear_page_tags(maddr);
-			if (folio_test_hugetlb(folio))
-				folio_set_hugetlb_mte_tagged(folio);
-			else
-				set_page_mte_tagged(page);
 
 			kvm_release_page_dirty(page);
 		}
