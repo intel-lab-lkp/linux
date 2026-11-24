@@ -208,6 +208,10 @@ struct rt6_info {
 	struct dst_entry		dst;
 	struct fib6_info __rcu		*from;
 	int				sernum;
+	/* fn_sernum of the route's node, sampled by the lookup that built
+	 * this dst, 0 if the lookup raced with a generation change
+	 */
+	u32				cookie;
 
 	struct rt6key			rt6i_dst;
 	struct rt6key			rt6i_src;
@@ -225,6 +229,12 @@ struct fib6_result {
 	u32			fib6_flags;
 	u8			fib6_type;
 	struct rt6_info		*rt6;
+	/* sampled by rt6_lookup_stamp: the IPv6 generation and the route
+	 * node's fn_sernum, both 0 if the generation changed during the
+	 * lookup
+	 */
+	int			gen;
+	u32			cookie;
 };
 
 #define for_each_fib6_node_rt_rcu(fn)					\

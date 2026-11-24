@@ -1216,9 +1216,46 @@ static void ip6_rt_copy_init(struct rt6_info *rt, const struct fib6_result *res)
 		rt->rt6i_flags |= RTF_GATEWAY;
 	}
 	rt6_set_from(rt, f6i);
+	rt->cookie = res->cookie;
 #ifdef CONFIG_IPV6_SUBTREES
 	rt->rt6i_src = f6i->fib6_src;
 #endif
+}
+
+static int rt6_lookup_gen(const struct net *net)
+{
+	/* the acquire pairs with the full barrier in fib6_new_sernum */
+	return atomic_read_acquire(&net->ipv6.fib6_sernum);
+}
+
+/* Record in @res the state the selected route was found under: the
+ * generation read by rt6_lookup_gen and the fn_sernum of the route's
+ * node. If a FIB change advanced the generation during the lookup, the
+ * selection may predate it, so record 0, which never validates.
+ */
+static void rt6_lookup_stamp(const struct net *net, struct fib6_result *res,
+			     int gen)
+{
+	bool linked;
+	u32 cookie;
+
+	/* a route unlinked by a concurrent deletion has no node left, so no
+	 * dst built from it should validate: treat it like a generation change
+	 */
+	linked = fib6_get_cookie_safe(res->f6i, &cookie);
+
+	/* keep the FIB and fn_sernum reads before the final generation read,
+	 * pairs with the full barrier in fib6_new_sernum
+	 */
+	smp_rmb();
+	if (unlikely(!linked || rt_genid_ipv6(net) != gen)) {
+		res->gen = 0;
+		res->cookie = 0;
+		return;
+	}
+
+	res->gen = gen;
+	res->cookie = cookie;
 }
 
 static struct fib6_node* fib6_backtrack(struct fib6_node *fn,
@@ -1291,8 +1328,11 @@ INDIRECT_CALLABLE_SCOPE struct rt6_info *ip6_pol_route_lookup(struct net *net,
 	struct fib6_result res = {};
 	struct fib6_node *fn;
 	struct rt6_info *rt;
+	int gen;
 
 	rcu_read_lock();
+	/* read before walking the FIB, rt6_lookup_stamp checks it again */
+	gen = rt6_lookup_gen(net);
 	fn = fib6_node_lookup(&table->tb6_root, &fl6->daddr, &fl6->saddr);
 restart:
 	res.f6i = rcu_dereference(fn->leaf);
@@ -1311,11 +1351,13 @@ restart:
 		dst_hold(&rt->dst);
 		goto out;
 	} else if (res.fib6_flags & RTF_REJECT) {
+		rt6_lookup_stamp(net, &res, gen);
 		goto do_create;
 	}
 
 	fib6_select_path(net, &res, fl6, fl6->flowi6_oif,
 			 fl6->flowi6_oif != 0, skb, flags);
+	rt6_lookup_stamp(net, &res, gen);
 
 	/* Search through exception table */
 	rt = rt6_find_cached_rt(&res, &fl6->daddr, &fl6->saddr);
@@ -2278,9 +2320,15 @@ struct rt6_info *ip6_pol_route(struct net *net, struct fib6_table *table,
 	struct rt6_info *rt = NULL;
 	bool have_oif_match;
 	int strict = 0;
+	int gen;
 
 	WARN_ON_ONCE((flags & RT6_LOOKUP_F_DST_NOREF) &&
 		     !rcu_read_lock_held());
+
+	/* read before the forwarding mode and the FIB, rt6_lookup_stamp
+	 * checks it again
+	 */
+	gen = rt6_lookup_gen(net);
 
 	strict |= flags & RT6_LOOKUP_F_IFACE;
 	strict |= flags & RT6_LOOKUP_F_IGNORE_LINKSTATE;
@@ -2296,6 +2344,7 @@ struct rt6_info *ip6_pol_route(struct net *net, struct fib6_table *table,
 	have_oif_match = fl6->flowi6_iif == LOOPBACK_IFINDEX &&
 			 oif == res.nh->fib_nh_dev->ifindex;
 	fib6_select_path(net, &res, fl6, oif, have_oif_match, skb, strict);
+	rt6_lookup_stamp(net, &res, gen);
 
 	/*Search through exception table */
 	rt = rt6_find_cached_rt(&res, &fl6->daddr, &fl6->saddr);
