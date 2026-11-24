@@ -24,6 +24,7 @@
 #define VMWARE_BACKDOOR_PMC_APPARENT_TIME	0x10002
 
 #define KVM_FIXED_PMC_BASE_IDX INTEL_PMC_IDX_FIXED
+#define KVM_FIXED_SLOTS_IDX    (INTEL_PMC_IDX_FIXED_SLOTS - INTEL_PMC_IDX_FIXED)
 
 struct kvm_pmu_ops {
 	struct kvm_pmc *(*rdpmc_ecx_to_pmc)(struct kvm_vcpu *vcpu,
