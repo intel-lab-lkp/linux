@@ -231,6 +231,7 @@ struct ath11k_hw_params {
 	bool cfr_support;
 	u32 cfr_num_stream_bufs;
 	u32 cfr_stream_buf_size;
+	bool clamp_survey_noise_floor;
 };
 
 struct ath11k_hw_ops {

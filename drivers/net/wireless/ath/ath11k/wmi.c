@@ -7970,6 +7970,22 @@ static void ath11k_roam_event(struct ath11k_base *ab, struct sk_buff *skb)
 	rcu_read_unlock();
 }
 
+/* The firmware of some chips reports channel noise floor values far below
+ * the actual noise floor, e.g. -111 to -118 dBm on QCA6390. Signal levels
+ * of received management frames are calculated as rx_ev.snr +
+ * ATH11K_DEFAULT_NOISE_FLOOR in ath11k_mgmt_rx_event(), so user space
+ * calculates a far too high SNR for scan results from such a noise floor.
+ * On these chips, don't report noise floor values below
+ * ATH11K_DEFAULT_NOISE_FLOOR.
+ */
+static s8 ath11k_wmi_survey_noise_floor(struct ath11k_base *ab, s32 noise_floor)
+{
+	if (ab->hw_params.clamp_survey_noise_floor)
+		return max_t(s32, noise_floor, ATH11K_DEFAULT_NOISE_FLOOR);
+
+	return noise_floor;
+}
+
 static void ath11k_chan_info_event(struct ath11k_base *ab, struct sk_buff *skb)
 {
 	struct wmi_chan_info_event ch_info_ev = {};
@@ -8032,7 +8048,7 @@ static void ath11k_chan_info_event(struct ath11k_base *ab, struct sk_buff *skb)
 	if (ch_info_ev.cmd_flags == WMI_CHAN_INFO_START_RESP) {
 		survey = &ar->survey[idx];
 		memset(survey, 0, sizeof(*survey));
-		survey->noise = ch_info_ev.noise_floor;
+		survey->noise = ath11k_wmi_survey_noise_floor(ab, ch_info_ev.noise_floor);
 		survey->filled = SURVEY_INFO_NOISE_DBM | SURVEY_INFO_TIME |
 				 SURVEY_INFO_TIME_BUSY;
 		survey->time = div_u64(ch_info_ev.cycle_count, cc_freq_hz);
@@ -8099,7 +8115,7 @@ ath11k_pdev_bss_chan_info_event(struct ath11k_base *ab, struct sk_buff *skb)
 
 	survey = &ar->survey[idx];
 
-	survey->noise     = bss_ch_info_ev.noise_floor;
+	survey->noise     = ath11k_wmi_survey_noise_floor(ab, bss_ch_info_ev.noise_floor);
 	survey->time      = div_u64(total, cc_freq_hz);
 	survey->time_busy = div_u64(busy, cc_freq_hz);
 	survey->time_rx   = div_u64(rx_bss, cc_freq_hz);
