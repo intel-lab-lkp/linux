@@ -1989,6 +1989,22 @@ static inline bool has_inherit_and_sample_read(struct perf_event_attr *attr)
 	return attr->inherit && (attr->sample_type & PERF_SAMPLE_READ);
 }
 
+#ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
+static void account_mediated_pmu_conflicts(struct perf_event *event,
+					   struct perf_event_context *ctx,
+					   int nr)
+{
+	if (event->pmu_ctx->pmu->capabilities &
+	    (PERF_PMU_CAP_MEDIATED_VPMU | PERF_PMU_CAP_USES_MEDIATED_PMI))
+		WRITE_ONCE(ctx->nr_mediated_pmu_conflicts,
+			   ctx->nr_mediated_pmu_conflicts + nr);
+}
+#else
+static inline void account_mediated_pmu_conflicts(struct perf_event *event,
+						  struct perf_event_context *ctx,
+						  int nr) { }
+#endif
+
 /*
  * Add an event from the lists for its context.
  * Must be called with ctx->mutex and ctx->lock held.
@@ -2027,6 +2043,8 @@ list_add_event(struct perf_event *event, struct perf_event_context *ctx)
 
 	ctx->generation++;
 	event->pmu_ctx->nr_events++;
+
+	account_mediated_pmu_conflicts(event, ctx, 1);
 }
 
 /*
@@ -2255,6 +2273,8 @@ list_del_event(struct perf_event *event, struct perf_event_context *ctx)
 
 	ctx->generation++;
 	event->pmu_ctx->nr_events--;
+
+	account_mediated_pmu_conflicts(event, ctx, -1);
 }
 
 static int
@@ -6537,6 +6557,40 @@ void perf_put_guest_context(void)
 	__this_cpu_write(perf_guest_ctx_loaded, false);
 }
 EXPORT_SYMBOL_GPL(perf_put_guest_context);
+
+/*
+ * Return true if this CPU's or the current task's perf context has events that
+ * conflict with a loaded guest context: events on PMUs with
+ * PERF_PMU_CAP_MEDIATED_VPMU, whose state is guest state while a guest context
+ * is loaded, or on PMUs with PERF_PMU_CAP_USES_MEDIATED_PMI, which deliver
+ * interrupts through the same mechanism as guest PMIs (the LVTPC on x86).  The
+ * latter should not raise interrupts while a guest context is loaded, or they
+ * would be delivered to the guest.  KVM uses this to determine whether the
+ * guest context needs to be put before running host code.
+ *
+ * Note, Intel PT and BTS events are not scheduled out when a guest context is
+ * loaded, so interrupts they raise while it is loaded are still delivered to
+ * the guest.
+ *
+ * Must be called with IRQs disabled.
+ */
+bool perf_has_mediated_pmu_conflicts(void)
+{
+	struct perf_cpu_context *cpuctx = this_cpu_ptr(&perf_cpu_context);
+	struct perf_event_context *task_ctx = cpuctx->task_ctx;
+
+	lockdep_assert_irqs_disabled();
+
+	/*
+	 * nr_mediated_pmu_conflicts is read locklessly, and can be updated
+	 * remotely without an IPI when a disabled event is installed. A stale
+	 * read is fine: such an event is disabled, and enabling it reclaims the
+	 * PMU first. A stale non-zero read only causes an unnecessary put.
+	 */
+	return READ_ONCE(cpuctx->ctx.nr_mediated_pmu_conflicts) ||
+	       (task_ctx && READ_ONCE(task_ctx->nr_mediated_pmu_conflicts));
+}
+EXPORT_SYMBOL_FOR_KVM(perf_has_mediated_pmu_conflicts);
 #else
 static int mediated_pmu_account_event(struct perf_event *event) { return 0; }
 static void mediated_pmu_unaccount_event(struct perf_event *event) {}

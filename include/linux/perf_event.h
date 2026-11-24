@@ -306,6 +306,7 @@ struct perf_event_pmu_context;
 #define PERF_PMU_CAP_AUX_PAUSE		0x0200
 #define PERF_PMU_CAP_MEDIATED_VPMU	0x0400
 #define PERF_PMU_CAP_SIMD_REGS		0x0800
+#define PERF_PMU_CAP_USES_MEDIATED_PMI	0x1000
 
 /**
  * pmu::scope
@@ -1031,6 +1032,10 @@ struct perf_event_context {
 	int				nr_events;
 	int				nr_user;
 	int				is_active;
+
+#ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
+	int				nr_mediated_pmu_conflicts;
+#endif
 
 	int				nr_stat;
 	int				nr_freq;
@@ -1939,6 +1944,7 @@ extern u64 perf_event_pause(struct perf_event *event, bool reset);
 int perf_create_mediated_pmu(void);
 void perf_release_mediated_pmu(void);
 void perf_reclaim_mediated_pmu(void);
+bool perf_has_mediated_pmu_conflicts(void);
 void perf_load_guest_context(void);
 void perf_put_guest_context(void);
 
@@ -1956,6 +1962,11 @@ static __always_inline bool is_guest_mediated_pmu_loaded(void)
 }
 
 static __always_inline void perf_reclaim_mediated_pmu(void) { }
+
+static __always_inline bool perf_has_mediated_pmu_conflicts(void)
+{
+	return false;
+}
 #endif
 
 #else /* !CONFIG_PERF_EVENTS: */
