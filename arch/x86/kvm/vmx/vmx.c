@@ -7099,6 +7099,14 @@ bool vmx_has_emulated_msr(struct kvm *kvm, u32 index)
 		if (!IS_ENABLED(CONFIG_KVM_SMM))
 			return false;
 		/*
+		 * SMM uses a second (SMRAM) address space.  A VM with private
+		 * memory exposes only one address space (see
+		 * kvm_arch_nr_memslot_as_ids()), so SMM is not supported for
+		 * such VMs; advertising it leads to memslot aliasing.
+		 */
+		if (kvm && kvm_arch_has_private_mem(kvm))
+			return false;
+		/*
 		 * We cannot do SMM unless we can run the guest in big
 		 * real mode.
 		 */
