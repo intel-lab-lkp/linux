@@ -7944,7 +7944,8 @@ static __init u64 vmx_get_perf_capabilities(void)
 	 */
 	if (enable_mediated_pmu && kvm_pmu_cap.num_topdown_events &&
 	    kvm_pmu_cap.num_counters_fixed > KVM_FIXED_SLOTS_IDX)
-		perf_cap |= kvm_pmu_cap.perf_capabilities & PERF_CAP_PERF_METRICS;
+		perf_cap |= kvm_pmu_cap.perf_capabilities &
+			    (PERF_CAP_PERF_METRICS | PERF_CAP_RDPMC_METRICS_CLEAR);
 
 	return perf_cap;
 }
