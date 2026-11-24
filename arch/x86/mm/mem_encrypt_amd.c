@@ -545,6 +545,12 @@ void __init mem_encrypt_free_decrypted_mem(void)
 	unsigned long vaddr, vaddr_end, npages;
 	int r;
 
+	vaddr = (unsigned long)__start_bss_decrypted_gap;
+	vaddr_end = (unsigned long)__start_bss_decrypted;
+
+	free_init_pages("unused kernel image (bss_decrypted gap)",
+			vaddr, vaddr_end);
+
 	vaddr = (unsigned long)__start_bss_decrypted_unused;
 	vaddr_end = (unsigned long)__end_bss_decrypted;
 	npages = (vaddr_end - vaddr) >> PAGE_SHIFT;
