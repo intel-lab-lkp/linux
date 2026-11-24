@@ -3826,7 +3826,17 @@ int nvme_init_ctrl_finish(struct nvme_ctrl *ctrl, bool was_suspended)
 		/*
 		 * An admin controller has one admin queue, but no I/O queues.
 		 * Override queue_count so it only creates an admin queue.
+		 *
+		 * Only do that for a controller that has not been initialized
+		 * yet: dropping the I/O queues of a controller that already
+		 * has namespaces leaves them without a transport queue to
+		 * submit to.
 		 */
+		if (ctrl->identified && ctrl->queue_count > 1) {
+			dev_err(ctrl->device,
+				"rejecting administrative controller type for an initialized I/O controller\n");
+			return -EINVAL;
+		}
 		dev_dbg(ctrl->device,
 			"Subsystem %s is an administrative controller",
 			ctrl->subsys->subnqn);
