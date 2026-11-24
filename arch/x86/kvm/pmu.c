@@ -778,7 +778,7 @@ int kvm_pmu_rdpmc(struct kvm_vcpu *vcpu, unsigned idx, u64 *data)
 	return 0;
 }
 
-static bool kvm_need_any_pmc_intercept(struct kvm_vcpu *vcpu)
+static bool kvm_pmu_incomplete_passthrough(struct kvm_vcpu *vcpu)
 {
 	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
 
@@ -790,13 +790,25 @@ static bool kvm_need_any_pmc_intercept(struct kvm_vcpu *vcpu)
 	 * KVM's capabilities are constrained based on KVM support, i.e. KVM's
 	 * capabilities themselves may be a subset of hardware capabilities.
 	 */
-	return pmu->nr_arch_gp_counters != kvm_host_pmu.num_counters_gp ||
-	       pmu->nr_arch_fixed_counters != kvm_host_pmu.num_counters_fixed;
+	if (pmu->nr_arch_gp_counters != kvm_host_pmu.num_counters_gp ||
+	    pmu->nr_arch_fixed_counters != kvm_host_pmu.num_counters_fixed)
+		return true;
+
+	/*
+	 * RDPMC passthrough must be blocked if fixed counter 3 is missing
+	 * to avoid leaking host metrics, as IA32_PERF_METRICS is not
+	 * context-switched without it.
+	 *
+	 * That condition is already caught by the counter count check above,
+	 * so only check for PERF_METRICS here.
+	 */
+	return (kvm_host_pmu.perf_capabilities & PERF_CAP_PERF_METRICS) &&
+	       !kvm_vcpu_has_perf_metrics(vcpu);
 }
 
 bool kvm_need_perf_global_ctrl_intercept(struct kvm_vcpu *vcpu)
 {
-	return kvm_need_any_pmc_intercept(vcpu) ||
+	return kvm_pmu_incomplete_passthrough(vcpu) ||
 	       !kvm_pmu_has_perf_global_ctrl(vcpu_to_pmu(vcpu));
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_need_perf_global_ctrl_intercept);
@@ -812,7 +824,7 @@ bool kvm_need_rdpmc_intercept(struct kvm_vcpu *vcpu)
 	if (enable_vmware_backdoor)
 		return true;
 
-	return kvm_need_any_pmc_intercept(vcpu) ||
+	return kvm_pmu_incomplete_passthrough(vcpu) ||
 	       pmu->counter_bitmask[KVM_PMC_GP] != (BIT_ULL(kvm_host_pmu.bit_width_gp) - 1) ||
 	       pmu->counter_bitmask[KVM_PMC_FIXED] != (BIT_ULL(kvm_host_pmu.bit_width_fixed) - 1);
 }
