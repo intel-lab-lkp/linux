@@ -8484,6 +8484,16 @@ static unsigned int vmx_handle_intel_pt_intr(void)
 	if (!vcpu || !kvm_handling_nmi_from_guest(vcpu))
 		return 0;
 
+	/*
+	 * With a mediated PMU, LVTPC points at the mediated PMI vector while the
+	 * guest runs, so a guest ToPA PMI should never arrive as an NMI. Also,
+	 * hardware GLOBAL_STATUS is authoritative while the guest context is
+	 * loaded, and pmu->global_status is overwritten when it is put, so the
+	 * bit set below would be lost. The GLOBAL_STATUS accessors can't be used
+	 * here either, as this runs in NMI context.
+	 */
+	WARN_ON_ONCE(kvm_vcpu_has_mediated_pmu(vcpu));
+
 	kvm_make_request(KVM_REQ_PMI, vcpu);
 	__set_bit(MSR_CORE_PERF_GLOBAL_OVF_CTRL_TRACE_TOPA_PMI_BIT,
 		  (unsigned long *)&vcpu->arch.pmu.global_status);
