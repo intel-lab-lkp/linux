@@ -6603,10 +6603,12 @@ static struct perf_guest_info_callbacks kvm_guest_cbs = {
 };
 
 void __kvm_register_perf_callbacks(unsigned int (*pt_intr_handler)(void),
-				   void (*mediated_pmi_handler)(void))
+				   void (*mediated_pmi_handler)(void),
+				   void (*mediated_pmu_reclaim_handler)(void))
 {
 	kvm_guest_cbs.handle_intel_pt_intr = pt_intr_handler;
 	kvm_guest_cbs.handle_mediated_pmi = mediated_pmi_handler;
+	kvm_guest_cbs.reclaim_mediated_pmu = mediated_pmu_reclaim_handler;
 
 	perf_register_guest_info_callbacks(&kvm_guest_cbs);
 }

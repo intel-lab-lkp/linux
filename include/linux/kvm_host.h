@@ -1825,11 +1825,12 @@ static inline bool kvm_arch_intc_initialized(struct kvm *kvm)
 unsigned long kvm_arch_vcpu_get_ip(struct kvm_vcpu *vcpu);
 
 void __kvm_register_perf_callbacks(unsigned int (*pt_intr_handler)(void),
-				   void (*mediated_pmi_handler)(void));
+				   void (*mediated_pmi_handler)(void),
+				   void (*mediated_pmu_reclaim_handler)(void));
 
 static inline void kvm_register_perf_callbacks(void)
 {
-	__kvm_register_perf_callbacks(NULL, NULL);
+	__kvm_register_perf_callbacks(NULL, NULL, NULL);
 }
 
 void kvm_unregister_perf_callbacks(void);

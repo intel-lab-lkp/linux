@@ -2708,6 +2708,11 @@ void kvm_arch_vcpu_put(struct kvm_vcpu *vcpu)
 		srcu_read_unlock(&vcpu->kvm->srcu, idx);
 	}
 
+	if (kvm_vcpu_has_mediated_pmu(vcpu)) {
+		scoped_guard(irqsave)
+			kvm_mediated_pmu_put(vcpu);
+	}
+
 	kvm_x86_call(vcpu_put)(vcpu);
 	vcpu->arch.last_host_tsc = rdtsc();
 }
@@ -7176,7 +7181,8 @@ int kvm_x86_vendor_init(struct kvm_x86_init_ops *ops)
 #endif
 
 	__kvm_register_perf_callbacks(ops->handle_intel_pt_intr,
-				      enable_mediated_pmu ? kvm_handle_guest_mediated_pmi : NULL);
+				      enable_mediated_pmu ? kvm_handle_guest_mediated_pmi : NULL,
+				      enable_mediated_pmu ? kvm_handle_mediated_pmu_reclaim : NULL);
 
 	if (IS_ENABLED(CONFIG_KVM_SW_PROTECTED_VM) && tdp_mmu_enabled)
 		kvm_caps.supported_vm_types |= BIT(KVM_X86_SW_PROTECTED_VM);
@@ -8433,7 +8439,7 @@ static int vcpu_enter_guest(struct kvm_vcpu *vcpu)
 
 	kvm_load_host_pkru(vcpu);
 
-	if (kvm_vcpu_has_mediated_pmu(vcpu))
+	if (kvm_vcpu_has_mediated_pmu(vcpu) && perf_has_mediated_pmu_conflicts())
 		kvm_mediated_pmu_put(vcpu);
 
 	/*
