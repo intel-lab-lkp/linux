@@ -9668,7 +9668,10 @@ static int __perf_event_overflow(struct perf_event *event,
 		irq_work_queue(&event->pending_irq);
 	}
 
-	READ_ONCE(event->overflow_handler)(event, data, regs);
+	/*
+	 * matches smp_store_release() in perf_event_set_bpf_handler().
+	 */
+	smp_load_acquire(&event->overflow_handler)(event, data, regs);
 
 	if (*perf_event_fasync(event) && event->pending_kill) {
 		event->pending_wakeup = 1;
@@ -10577,7 +10580,12 @@ static int perf_event_set_bpf_handler(struct perf_event *event,
 	event->prog = prog;
 	event->bpf_cookie = bpf_cookie;
 	event->orig_overflow_handler = READ_ONCE(event->overflow_handler);
-	WRITE_ONCE(event->overflow_handler, bpf_overflow_handler);
+	/*
+	 * Ensure the update of overflow_handler is after
+	 * orig_overflow_handler. Otherwise, we may call a NULL
+	 * orig_overflow_handler in bpf_overflow_handler.
+	 */
+	smp_store_release(&event->overflow_handler, bpf_overflow_handler);
 	return 0;
 }
 
