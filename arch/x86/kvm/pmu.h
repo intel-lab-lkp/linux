@@ -50,6 +50,9 @@ struct kvm_pmu_ops {
 	const int MIN_NR_GP_COUNTERS;
 
 	const u32 PERF_GLOBAL_CTRL;
+	const u32 PERF_GLOBAL_STATUS;
+	const u32 PERF_GLOBAL_STATUS_CLR;
+	const u32 PERF_GLOBAL_STATUS_SET;
 	const u32 GP_EVENTSEL_BASE;
 	const u32 GP_COUNTER_BASE;
 	const u32 FIXED_COUNTER_BASE;
@@ -172,8 +175,8 @@ static inline u64 pmc_read_counter(struct kvm_pmc *pmc)
  * lives in hardware.  Guest PMU registers fall into two categories:
  *
  *  - State that changes while the guest runs and is only saved when the
- *    guest context is put (counters) must be read from hardware, and
- *    written to both hardware and the software copy.
+ *    guest context is put (counters and GLOBAL_STATUS) must be read from
+ *    hardware, and written to both hardware and the software copy.
  *
  *  - Controls whose software copy is always up to date (event selectors,
  *    FIXED_CTR_CTRL and GLOBAL_CTRL) can be read from the software copy,

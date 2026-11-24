@@ -187,6 +187,32 @@ void kvm_init_pmu_capability(struct kvm_pmu_ops *pmu_ops)
 		perf_get_hw_event_config(PERF_COUNT_HW_BRANCH_INSTRUCTIONS);
 }
 
+/*
+ * GLOBAL_STATUS is updated by hardware (counter overflow) while the guest's
+ * mediated PMU context is loaded, so hardware is authoritative while loaded.
+ */
+static u64 kvm_pmu_read_global_status(struct kvm_pmu *pmu)
+{
+	guard(irqsave)();
+	if (is_guest_mediated_pmu_loaded())
+		rdmsrq(kvm_pmu_ops.PERF_GLOBAL_STATUS, pmu->global_status);
+	return pmu->global_status;
+}
+
+static void kvm_pmu_clear_global_status(struct kvm_pmu *pmu, u64 bits)
+{
+	guard(irqsave)();
+	pmu->global_status &= ~bits;
+	kvm_pmu_guest_context_wrmsr(kvm_pmu_ops.PERF_GLOBAL_STATUS_CLR, bits);
+}
+
+static void kvm_pmu_set_global_status(struct kvm_pmu *pmu, u64 bits)
+{
+	guard(irqsave)();
+	pmu->global_status |= bits;
+	kvm_pmu_guest_context_wrmsr(kvm_pmu_ops.PERF_GLOBAL_STATUS_SET, bits);
+}
+
 void kvm_handle_guest_mediated_pmi(void)
 {
 	struct kvm_vcpu *vcpu = kvm_get_running_vcpu();
@@ -891,7 +917,7 @@ int kvm_pmu_get_msr(struct kvm_vcpu *vcpu, struct msr_data *msr_info)
 	switch (msr) {
 	case MSR_CORE_PERF_GLOBAL_STATUS:
 	case MSR_AMD64_PERF_CNTR_GLOBAL_STATUS:
-		msr_info->data = pmu->global_status;
+		msr_info->data = kvm_pmu_read_global_status(pmu);
 		break;
 	case MSR_AMD64_PERF_CNTR_GLOBAL_CTL:
 	case MSR_CORE_PERF_GLOBAL_CTRL:
@@ -962,11 +988,11 @@ int kvm_pmu_set_msr(struct kvm_vcpu *vcpu, struct msr_data *msr_info)
 		fallthrough;
 	case MSR_AMD64_PERF_CNTR_GLOBAL_STATUS_CLR:
 		if (!msr_info->host_initiated)
-			pmu->global_status &= ~(data & ~pmu->global_status_rsvd);
+			kvm_pmu_clear_global_status(pmu, data & ~pmu->global_status_rsvd);
 		break;
 	case MSR_AMD64_PERF_CNTR_GLOBAL_STATUS_SET:
 		if (!msr_info->host_initiated)
-			pmu->global_status |= data & ~pmu->global_status_rsvd;
+			kvm_pmu_set_global_status(pmu, data & ~pmu->global_status_rsvd);
 		break;
 	default:
 		kvm_pmu_mark_pmc_in_use(vcpu, msr_info->index);
@@ -1124,14 +1150,17 @@ static void kvm_pmu_incr_counter(struct kvm_pmc *pmc)
 	}
 
 	/*
-	 * For mediated PMUs, the counter may be live in hardware or in
-	 * pmc->counter; the helpers will access it as needed. Signal overflow
-	 * if the counter wraps to zero after the increment.
+	 * For mediated PMUs, the counter and GLOBAL_STATUS may be live in
+	 * hardware or in software fields; the helpers will update them as
+	 * needed. Disable IRQs throughout to avoid toggling IRQs in every
+	 * helper. Signal overflow if the counter wraps to zero after the
+	 * increment.
 	 */
+	guard(irqsave)();
 	counter = (pmc_read_counter(pmc) + 1) & pmc_bitmask(pmc);
 	pmc_write_counter(pmc, counter);
 	if (!counter) {
-		pmc_to_pmu(pmc)->global_status |= BIT_ULL(pmc->idx);
+		kvm_pmu_set_global_status(pmc_to_pmu(pmc), BIT_ULL(pmc->idx));
 		if (pmc_is_pmi_enabled(pmc))
 			kvm_make_request(KVM_REQ_PMI, vcpu);
 	}
