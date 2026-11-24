@@ -473,20 +473,6 @@ static cpumask_var_t perf_online_pkg_mask;
 static cpumask_var_t perf_online_sys_mask;
 static struct kmem_cache *perf_event_cache;
 
-#ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
-static DEFINE_PER_CPU(bool, guest_ctx_loaded);
-
-static __always_inline bool is_guest_mediated_pmu_loaded(void)
-{
-	return __this_cpu_read(guest_ctx_loaded);
-}
-#else
-static __always_inline bool is_guest_mediated_pmu_loaded(void)
-{
-	return false;
-}
-#endif
-
 /*
  * perf event paranoia level:
  *  -1 - not paranoid at all
@@ -6377,6 +6363,9 @@ u64 perf_event_pause(struct perf_event *event, bool reset)
 EXPORT_SYMBOL_GPL(perf_event_pause);
 
 #ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
+DEFINE_PER_CPU(bool, perf_guest_ctx_loaded);
+EXPORT_SYMBOL_FOR_KVM(perf_guest_ctx_loaded);
+
 static atomic_t nr_include_guest_events __read_mostly;
 
 static atomic_t nr_mediated_pmu_vms __read_mostly;
@@ -6464,7 +6453,7 @@ void perf_load_guest_context(void)
 
 	guard(perf_ctx_lock)(cpuctx, cpuctx->task_ctx);
 
-	if (WARN_ON_ONCE(__this_cpu_read(guest_ctx_loaded)))
+	if (WARN_ON_ONCE(__this_cpu_read(perf_guest_ctx_loaded)))
 		return;
 
 	perf_ctx_disable(&cpuctx->ctx, EVENT_GUEST);
@@ -6478,7 +6467,7 @@ void perf_load_guest_context(void)
 	if (cpuctx->task_ctx)
 		perf_ctx_enable(cpuctx->task_ctx, EVENT_GUEST);
 
-	__this_cpu_write(guest_ctx_loaded, true);
+	__this_cpu_write(perf_guest_ctx_loaded, true);
 }
 EXPORT_SYMBOL_GPL(perf_load_guest_context);
 
@@ -6490,7 +6479,7 @@ void perf_put_guest_context(void)
 
 	guard(perf_ctx_lock)(cpuctx, cpuctx->task_ctx);
 
-	if (WARN_ON_ONCE(!__this_cpu_read(guest_ctx_loaded)))
+	if (WARN_ON_ONCE(!__this_cpu_read(perf_guest_ctx_loaded)))
 		return;
 
 	perf_ctx_disable(&cpuctx->ctx, EVENT_GUEST);
@@ -6503,7 +6492,7 @@ void perf_put_guest_context(void)
 		perf_ctx_enable(cpuctx->task_ctx, EVENT_GUEST);
 	perf_ctx_enable(&cpuctx->ctx, EVENT_GUEST);
 
-	__this_cpu_write(guest_ctx_loaded, false);
+	__this_cpu_write(perf_guest_ctx_loaded, false);
 }
 EXPORT_SYMBOL_GPL(perf_put_guest_context);
 #else

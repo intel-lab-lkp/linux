@@ -1933,6 +1933,19 @@ int perf_create_mediated_pmu(void);
 void perf_release_mediated_pmu(void);
 void perf_load_guest_context(void);
 void perf_put_guest_context(void);
+
+DECLARE_PER_CPU(bool, perf_guest_ctx_loaded);
+
+static __always_inline bool is_guest_mediated_pmu_loaded(void)
+{
+	return __this_cpu_read(perf_guest_ctx_loaded);
+}
+
+#else /* !CONFIG_PERF_GUEST_MEDIATED_PMU */
+static __always_inline bool is_guest_mediated_pmu_loaded(void)
+{
+	return false;
+}
 #endif
 
 #else /* !CONFIG_PERF_EVENTS: */
