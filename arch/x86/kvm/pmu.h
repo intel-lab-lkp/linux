@@ -287,6 +287,19 @@ static inline bool kvm_vcpu_has_perf_metrics(struct kvm_vcpu *vcpu)
 	return kvm_vcpu_get_perf_caps(vcpu) & PERF_CAP_PERF_METRICS;
 }
 
+static inline bool kvm_pmu_has_fixed_counter(struct kvm_pmu *pmu,
+					     unsigned int idx)
+{
+	return idx < pmu->nr_arch_fixed_counters;
+}
+
+/* Functional Topdown metrics in hardware also require fixed counter 3 (SLOTS). */
+static inline bool kvm_vcpu_can_enable_perf_metrics(struct kvm_vcpu *vcpu)
+{
+	return kvm_vcpu_has_perf_metrics(vcpu) &&
+	       kvm_pmu_has_fixed_counter(vcpu_to_pmu(vcpu), KVM_FIXED_SLOTS_IDX);
+}
+
 void kvm_pmu_deliver_pmi(struct kvm_vcpu *vcpu);
 int kvm_pmu_rdpmc(struct kvm_vcpu *vcpu, unsigned pmc, u64 *data);
 int kvm_pmu_check_rdpmc_early(struct kvm_vcpu *vcpu, unsigned int idx);

@@ -4289,6 +4289,10 @@ static void vmx_recalc_pmu_msr_intercepts(struct kvm_vcpu *vcpu)
 				  MSR_TYPE_RW, intercept);
 	vmx_set_intercept_for_msr(vcpu, MSR_CORE_PERF_GLOBAL_OVF_CTRL,
 				  MSR_TYPE_RW, intercept);
+
+	intercept = !has_mediated_pmu || !kvm_vcpu_can_enable_perf_metrics(vcpu);
+	vmx_set_intercept_for_msr(vcpu, MSR_PERF_METRICS,
+				  MSR_TYPE_RW, intercept);
 }
 
 static void vmx_recalc_msr_intercepts(struct kvm_vcpu *vcpu)
@@ -7933,6 +7937,14 @@ static __init u64 vmx_get_perf_capabilities(void)
 		 */
 		perf_cap &= ~PERF_CAP_PEBS_BASELINE;
 	}
+
+	/*
+	 * In addition to fixed counter 3, gate on num_topdown_events to
+	 * avoid advertising on generic arch setups (e.g. virtualized hosts).
+	 */
+	if (enable_mediated_pmu && kvm_pmu_cap.num_topdown_events &&
+	    kvm_pmu_cap.num_counters_fixed > KVM_FIXED_SLOTS_IDX)
+		perf_cap |= kvm_pmu_cap.perf_capabilities & PERF_CAP_PERF_METRICS;
 
 	return perf_cap;
 }
