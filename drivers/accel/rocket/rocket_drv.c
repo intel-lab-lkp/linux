@@ -195,6 +195,18 @@ static int rocket_core_hw_index(struct device *dev)
 	return -ENODEV;
 }
 
+static unsigned int rocket_count_cores(struct device *dev)
+{
+	struct device_node *np;
+	unsigned int num_cores = 0;
+
+	for_each_matching_node(np, dev->driver->of_match_table)
+		if (of_device_is_available(np))
+			num_cores++;
+
+	return num_cores;
+}
+
 static int rocket_probe(struct platform_device *pdev)
 {
 	u32 hw_version = (uintptr_t)device_get_match_data(&pdev->dev);
@@ -212,7 +224,8 @@ static int rocket_probe(struct platform_device *pdev)
 		rdev_group = devres_open_group(&drm_dev->dev, NULL, GFP_KERNEL);
 		if (!rdev_group)
 			return -ENOMEM;
-		rdev = rocket_device_init(drm_dev, &rocket_drm_driver, hw_version);
+		rdev = rocket_device_init(drm_dev, &rocket_drm_driver,
+					  rocket_count_cores(&pdev->dev), hw_version);
 		if (IS_ERR(rdev)) {
 			int err = PTR_ERR(rdev);
 
@@ -274,6 +287,7 @@ static void rocket_remove(struct platform_device *pdev)
 
 static const struct of_device_id dt_match[] = {
 	{ .compatible = "rockchip,rk3588-rknn-core", .data = (void *)DRM_ROCKET_HW_RK3588 },
+	{ .compatible = "rockchip,rk3576-rknn-core", .data = (void *)DRM_ROCKET_HW_RK3576 },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dt_match);
