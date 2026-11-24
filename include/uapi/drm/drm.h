@@ -963,6 +963,7 @@ struct drm_syncobj_wait {
 	__u64 handles;
 	/* absolute timeout */
 	__s64 timeout_nsec;
+	/* at most 1M (1 << 20) handles, more return -EINVAL */
 	__u32 count_handles;
 	__u32 flags;
 	__u32 first_signaled; /* only valid when not waiting all */
@@ -983,6 +984,7 @@ struct drm_syncobj_timeline_wait {
 	__u64 points;
 	/* absolute timeout */
 	__s64 timeout_nsec;
+	/* at most 1M (1 << 20) handles, more return -EINVAL */
 	__u32 count_handles;
 	__u32 flags;
 	__u32 first_signaled; /* only valid when not waiting all */
@@ -1021,6 +1023,7 @@ struct drm_syncobj_eventfd {
 
 struct drm_syncobj_array {
 	__u64 handles;
+	/* at most 1M (1 << 20) handles, more return -EINVAL */
 	__u32 count_handles;
 	__u32 pad;
 };
@@ -1029,6 +1032,7 @@ struct drm_syncobj_array {
 struct drm_syncobj_timeline_array {
 	__u64 handles;
 	__u64 points;
+	/* at most 1M (1 << 20) handles, more return -EINVAL */
 	__u32 count_handles;
 	__u32 flags;
 };
