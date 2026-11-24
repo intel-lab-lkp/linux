@@ -2340,6 +2340,8 @@ static void wm5110_component_remove(struct snd_soc_component *component)
 	struct wm5110_priv *priv = snd_soc_component_get_drvdata(component);
 	int i;
 
+	arizona_jack_set_jack(component, NULL, NULL);
+
 	for (i = 0; i < WM5110_NUM_ADSP; ++i)
 		wm_adsp2_component_remove(&priv->core.adsp[i], component);
 

@@ -1077,6 +1077,8 @@ static void wm8997_component_remove(struct snd_soc_component *component)
 {
 	struct wm8997_priv *priv = snd_soc_component_get_drvdata(component);
 
+	arizona_jack_set_jack(component, NULL, NULL);
+
 	priv->core.arizona->dapm = NULL;
 }
 
