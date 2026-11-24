@@ -35,17 +35,8 @@ static void rxrpc_congestion_management(struct rxrpc_call *call,
 	summary->change = rxrpc_cong_no_change;
 	summary->in_flight = rxrpc_tx_in_flight(call);
 
-	if (test_and_clear_bit(RXRPC_CALL_RETRANS_TIMEOUT, &call->flags)) {
+	if (test_and_clear_bit(RXRPC_CALL_RETRANS_TIMEOUT, &call->flags))
 		summary->retrans_timeo = true;
-		call->cong_ssthresh = umax(summary->in_flight / 2, 2);
-		call->cong_cwnd = 1;
-		if (call->cong_cwnd >= call->cong_ssthresh &&
-		    call->cong_ca_state == RXRPC_CA_SLOW_START) {
-			call->cong_ca_state = RXRPC_CA_CONGEST_AVOIDANCE;
-			call->cong_tstamp = call->acks_latest_ts;
-			call->cong_cumul_acks = 0;
-		}
-	}
 
 	call->cong_cumul_acks += summary->nr_new_sacks;
 	call->cong_cumul_acks += summary->nr_new_hacks;
@@ -197,6 +188,22 @@ void rxrpc_congestion_degrade(struct rxrpc_call *call)
 	call->cong_ca_state = RXRPC_CA_SLOW_START;
 	call->cong_ssthresh = umax(call->cong_ssthresh, call->cong_cwnd * 3 / 4);
 	call->cong_cwnd = umax(call->cong_cwnd / 2, RXRPC_MIN_CWND);
+}
+
+/*
+ * Handle congestion being detected by the retransmit timeout.
+ */
+void rxrpc_congestion_timeout(struct rxrpc_call *call)
+{
+	set_bit(RXRPC_CALL_RETRANS_TIMEOUT, &call->flags);
+	call->cong_ssthresh = umax(rxrpc_tx_in_flight(call) / 2, 2);
+	call->cong_cwnd = 1;
+	if (call->cong_cwnd >= call->cong_ssthresh &&
+	    call->cong_ca_state == RXRPC_CA_SLOW_START) {
+		call->cong_ca_state = RXRPC_CA_CONGEST_AVOIDANCE;
+		call->cong_tstamp = call->acks_latest_ts;
+		call->cong_cumul_acks = 0;
+	}
 }
 
 /*

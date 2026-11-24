@@ -420,7 +420,7 @@ void rxrpc_rack_timer_expired(struct rxrpc_call *call, ktime_t overran_by)
 		rxrpc_tlp_send_probe(call);
 		break;
 	case RXRPC_CALL_RACKTIMER_RTO:
-		// Might need to poke the congestion algo in some way
+		rxrpc_congestion_timeout(call);
 		rxrpc_rack_mark_losses_on_rto(call);
 		break;
 	//case RXRPC_CALL_RACKTIMER_ZEROWIN:
