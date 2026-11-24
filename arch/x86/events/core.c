@@ -3026,6 +3026,14 @@ void perf_clear_dirty_counters(void)
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
 	int i;
 
+	/*
+	 * Reclaim the mediated vPMU from any loaded guest context before
+	 * accessing counters to avoid clobbering guest state.  Do so before
+	 * filtering out assigned counters, as putting the guest context can
+	 * schedule in host events.
+	 */
+	perf_reclaim_mediated_pmu();
+
 	 /* Don't need to clear the assigned counter. */
 	for (i = 0; i < cpuc->n_events; i++)
 		__clear_bit(cpuc->assign[i], cpuc->dirty);
