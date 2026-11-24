@@ -2079,20 +2079,33 @@ void jbd2_journal_update_sb_errno(journal_t *journal)
 EXPORT_SYMBOL(jbd2_journal_update_sb_errno);
 
 /**
- * jbd2_journal_load() - Read journal from disk.
+ * jbd2_journal_load_with_callback() - Read journal from disk.
  * @journal: Journal to act on.
+ * @callback: Optional validation callback for recovery.
+ * @data: Private data for @callback, valid until this function returns.
  *
- * Given a journal_t structure which tells us which disk blocks contain
- * a journal, read the journal from disk to initialise the in-memory
- * structures.
+ * Read the journal from disk and initialise the in-memory structures.
+ * Call @callback with after_fast_commit false after block replay,
+ * including for an empty journal, and with true after fast commit
+ * replay. A callback error stops recovery before the journal is reset.
+ * Recovery skips the callback if the journal scan recorded a failed
+ * commit.
+ *
+ * JBD2 invokes @callback synchronously in the loading task, with no
+ * JBD2 locks held. It may sleep and issue filesystem I/O. A callback
+ * may update metadata using nonjournaled I/O. It must not start a
+ * transaction or reenter recovery on @journal. On the empty journal
+ * path, the callback is responsible for synchronizing any writes it
+ * needs completed before the journal is reset.
  */
-int jbd2_journal_load(journal_t *journal)
+int jbd2_journal_load_with_callback(journal_t *journal,
+				    jbd2_replay_callback_t callback, void *data)
 {
 	int err;
 
 	/* Let the recovery code check whether it needs to recover any
 	 * data from the journal. */
-	err = jbd2_journal_recover(journal);
+	err = jbd2_journal_recover(journal, callback, data);
 	if (err) {
 		pr_warn("JBD2: journal recovery failed\n");
 		return err;
@@ -2124,6 +2137,12 @@ int jbd2_journal_load(journal_t *journal)
 	journal->j_flags |= JBD2_LOADED;
 	write_unlock(&journal->j_state_lock);
 	return 0;
+}
+EXPORT_SYMBOL(jbd2_journal_load_with_callback);
+
+int jbd2_journal_load(journal_t *journal)
+{
+	return jbd2_journal_load_with_callback(journal, NULL, NULL);
 }
 
 /**
