@@ -6,6 +6,8 @@
 
 #include <asm/kvm_host.h>
 
+#include "cpuid.h"
+
 #define vcpu_to_pmu(vcpu) (&(vcpu)->arch.pmu)
 #define pmu_to_vcpu(pmu)  (container_of((pmu), struct kvm_vcpu, arch.pmu))
 #define pmc_to_pmu(pmc)   (&(pmc)->vcpu->arch.pmu)
@@ -269,6 +271,14 @@ static inline bool kvm_pmu_is_fastpath_emulation_allowed(struct kvm_vcpu *vcpu)
 	       !bitmap_intersects(pmu->pmc_counting_instructions,
 				  (unsigned long *)&pmu->global_ctrl,
 				  X86_PMC_IDX_MAX);
+}
+
+static inline u64 kvm_vcpu_get_perf_caps(struct kvm_vcpu *vcpu)
+{
+	if (!guest_cpu_cap_has(vcpu, X86_FEATURE_PDCM))
+		return 0;
+
+	return vcpu->arch.perf_capabilities;
 }
 
 void kvm_pmu_deliver_pmi(struct kvm_vcpu *vcpu);
