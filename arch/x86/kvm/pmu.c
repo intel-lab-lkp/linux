@@ -1420,8 +1420,7 @@ void kvm_pmu_sync_lvtpc(struct kvm_vcpu *vcpu, u32 lvtpc)
 
 void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu)
 {
-	if (!kvm_vcpu_has_mediated_pmu(vcpu) ||
-	    KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
+	if (KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
 		return;
 
 	lockdep_assert_irqs_disabled();
@@ -1481,8 +1480,7 @@ static void kvm_pmu_put_guest_pmcs(struct kvm_vcpu *vcpu)
 
 void kvm_mediated_pmu_put(struct kvm_vcpu *vcpu)
 {
-	if (!kvm_vcpu_has_mediated_pmu(vcpu) ||
-	    KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
+	if (KVM_BUG_ON(!lapic_in_kernel(vcpu), vcpu->kvm))
 		return;
 
 	lockdep_assert_irqs_disabled();
