@@ -492,12 +492,21 @@ int saa7164_dvb_unregister(struct saa7164_port *port)
 	if (dvb->frontend == NULL)
 		return 0;
 
+	dvb_net_release(&dvb->net);
+	dvb->demux.dmx.remove_frontend(&dvb->demux.dmx, &dvb->fe_mem);
+	dvb->demux.dmx.remove_frontend(&dvb->demux.dmx, &dvb->fe_hw);
+	dvb_dmxdev_release(&dvb->dmxdev);
+	dvb_dmx_release(&dvb->demux);
+	dvb_unregister_frontend(dvb->frontend);
+
 	/* remove I2C client for tuner */
 	client = port->i2c_client_tuner;
 	if (client) {
 		module_put(client->dev.driver->owner);
 		i2c_unregister_device(client);
 	}
+
+	dvb_frontend_detach(dvb->frontend);
 
 	/* remove I2C client for demodulator */
 	client = port->i2c_client_demod;
@@ -506,13 +515,6 @@ int saa7164_dvb_unregister(struct saa7164_port *port)
 		i2c_unregister_device(client);
 	}
 
-	dvb_net_release(&dvb->net);
-	dvb->demux.dmx.remove_frontend(&dvb->demux.dmx, &dvb->fe_mem);
-	dvb->demux.dmx.remove_frontend(&dvb->demux.dmx, &dvb->fe_hw);
-	dvb_dmxdev_release(&dvb->dmxdev);
-	dvb_dmx_release(&dvb->demux);
-	dvb_unregister_frontend(dvb->frontend);
-	dvb_frontend_detach(dvb->frontend);
 	dvb_unregister_adapter(&dvb->adapter);
 	return 0;
 }
@@ -735,6 +737,8 @@ int saa7164_dvb_register(struct saa7164_port *port)
 	return 0;
 
 frontend_detach:
+	port->i2c_client_demod = NULL;
+	dvb->frontend = NULL;
 	printk(KERN_ERR "%s() Frontend/I2C initialization failed\n", __func__);
 	return -1;
 }
