@@ -694,7 +694,9 @@ def bubble_up_test_results(test: Test) -> None:
 	elif test.counts.get_status() == TestStatus.TEST_CRASHED:
 		test.status = TestStatus.TEST_CRASHED
 
-	if status == TestStatus.FAILURE and test.counts.get_status() == TestStatus.SUCCESS:
+	# Preserve a failing suite result when its children all pass or skip.
+	if (status == TestStatus.FAILURE and
+			test.counts.get_status() in (TestStatus.SUCCESS, TestStatus.SKIPPED)):
 		counts.add_status(status)
 
 def parse_test(lines: LineStream, expected_num: int, log: List[str], is_subtest: bool, printer: Printer) -> Test:
