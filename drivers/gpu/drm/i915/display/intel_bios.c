@@ -42,10 +42,8 @@
 #include "intel_display_utils.h"
 #include "intel_gmbus.h"
 #include "intel_rom.h"
-#include "intel_vdsc.h"
-
-#define _INTEL_BIOS_PRIVATE
 #include "intel_vbt_defs.h"
+#include "intel_vdsc.h"
 
 /**
  * DOC: Video BIOS Table (VBT)

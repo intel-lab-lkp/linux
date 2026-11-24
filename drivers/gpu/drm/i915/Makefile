@@ -446,14 +446,8 @@ ifdef CONFIG_DRM_I915_WERROR
 endif
 
 # header test
-
-# exclude some broken headers from the test coverage
-no-header-test := \
-	display/intel_vbt_defs.h
-
 always-$(CONFIG_DRM_I915_WERROR) += \
-	$(patsubst %.h,%.hdrtest, $(filter-out $(no-header-test), \
-		$(shell cd $(src) && find * -name '*.h')))
+	$(patsubst %.h,%.hdrtest, $(shell cd $(src) && find * -name '*.h'))
 
 quiet_cmd_hdrtest = HDRTEST $(patsubst %.hdrtest,%.h,$@)
       cmd_hdrtest = $(CC) $(filter-out $(CFLAGS_GCOV), $(c_flags)) -S -o /dev/null -x c /dev/null -include $<; \

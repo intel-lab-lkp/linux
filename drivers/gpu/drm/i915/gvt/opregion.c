@@ -30,7 +30,6 @@
  * Note: Only for GVT-g virtual VBT generation, other usage must
  * not do like this.
  */
-#define _INTEL_BIOS_PRIVATE
 #include "display/intel_vbt_defs.h"
 
 #define OPREGION_SIGNATURE "IntelGraphicsMem"
