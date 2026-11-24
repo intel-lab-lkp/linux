@@ -937,6 +937,14 @@ static int amd_pmu_v2_snapshot_branch_stack(struct perf_branch_entry *entries, u
 	 * and contain no branches to minimize contamination of LBR snapshot
 	 */
 	guard(irqsave)();
+
+	/*
+	 * Bail if the guest owns the PMU.  unlikely() hints the compiler to not
+	 * take a branch on the common path, which would pollute the snapshot.
+	 */
+	if (unlikely(is_guest_mediated_pmu_loaded()))
+		return 0;
+
 	amd_pmu_core_disable_all();
 	__amd_pmu_lbr_disable();
 
