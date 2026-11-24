@@ -50,11 +50,17 @@
 #define INTEL_RDPMC_FAST			BIT_ULL(31)
 
 /* Fixed PMC controls, Intel only. */
+#define FIXED_PMC_SLOTS_IDX			3
 #define FIXED_PMC_GLOBAL_CTRL_ENABLE(_idx)	BIT_ULL((32 + (_idx)))
+
+/* PERF_METRICS enable, Intel only. */
+#define GLOBAL_CTRL_EN_PERF_METRICS		BIT_ULL(48)
 
 #define FIXED_PMC_KERNEL			BIT_ULL(0)
 #define FIXED_PMC_USER				BIT_ULL(1)
 #define FIXED_PMC_ANYTHREAD			BIT_ULL(2)
+/* Fixed counter 3 reuses bit 2 for METRICS_CLEAR_EN (Intel only). */
+#define FIXED_PMC_METRICS_CLEAR			BIT_ULL(2)
 #define FIXED_PMC_ENABLE_PMI			BIT_ULL(3)
 #define FIXED_PMC_NR_BITS			4
 #define FIXED_PMC_CTRL(_idx, _val)		((_val) << ((_idx) * FIXED_PMC_NR_BITS))
