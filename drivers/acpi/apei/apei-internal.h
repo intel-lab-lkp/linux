@@ -137,6 +137,13 @@ int einj_error_inject(u32 type, u32 flags, u64 param1, u64 param2, u64 param3,
 int einj_cxl_rch_error_inject(u32 type, u32 flags, u64 param1, u64 param2,
 			      u64 param3, u64 param4);
 bool einj_is_cxl_error_type(u64 type);
+
+/* Notified from einj_init() once the CXL side may set up its debugfs */
+#if IS_ENABLED(CONFIG_ACPI_APEI_EINJ_CXL)
+void einj_cxl_notify_ready(void);
+#else
+static inline void einj_cxl_notify_ready(void) { }
+#endif
 int einj_validate_error_type(u64 type);
 
 #ifndef ACPI_EINJ_CXL_CACHE_CORRECTABLE

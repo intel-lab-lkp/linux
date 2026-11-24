@@ -802,6 +802,8 @@ static int cxl_dport_setup_regs(struct device *host, struct cxl_dport *dport,
 
 DEFINE_SHOW_ATTRIBUTE(einj_cxl_available_error_type);
 
+static struct dentry *cxl_debugfs;
+
 static int cxl_einj_inject(void *data, u64 type)
 {
 	struct cxl_dport *dport = data;
@@ -823,6 +825,17 @@ static void cxl_debugfs_create_dport_dir(struct cxl_dport *dport)
 		return;
 
 	/*
+	 * Skip dports that already got a directory when they came up.  The
+	 * lookup returns an ERR_PTR when CONFIG_DEBUG_FS is off, so it must
+	 * not be handed to dput() unchecked.
+	 */
+	dir = debugfs_lookup(dev_name(dport->dport_dev), cxl_debugfs);
+	if (!IS_ERR_OR_NULL(dir)) {
+		dput(dir);
+		return;
+	}
+
+	/*
 	 * Protocol error injection is only available for CXL 2.0+ root ports
 	 * and CXL 1.1 downstream ports
 	 */
@@ -834,6 +847,54 @@ static void cxl_debugfs_create_dport_dir(struct cxl_dport *dport)
 
 	debugfs_create_file("einj_inject", 0200, dir, dport,
 			    &cxl_einj_inject_fops);
+}
+
+static struct dentry *einj_types_dentry;
+
+/*
+ * einj_types cannot be created from cxl_core_init(): EINJ is not up yet at
+ * that point, so create it once EINJ reports it is initialized.
+ */
+static void cxl_einj_debugfs_add_types(void)
+{
+	if (einj_types_dentry)
+		return;
+
+	if (!einj_cxl_is_initialized())
+		return;
+
+	einj_types_dentry = debugfs_create_file("einj_types", 0400, cxl_debugfs,
+						NULL,
+						&einj_cxl_available_error_type_fops);
+}
+
+static int cxl_einj_debugfs_create_dport_dirs(struct device *dev, void *data)
+{
+	struct cxl_dport *dport;
+	struct cxl_port *port;
+	unsigned long index;
+
+	if (!is_cxl_port(dev))
+		return 0;
+
+	port = to_cxl_port(dev);
+
+	guard(device)(dev);
+	xa_for_each(&port->dports, index, dport)
+		cxl_debugfs_create_dport_dir(dport);
+
+	return 0;
+}
+
+/*
+ * Called from einj_cxl_notify_ready(), or directly from
+ * einj_cxl_register_ready_cb() when EINJ is already up.
+ */
+static void cxl_einj_debugfs_setup(void)
+{
+	cxl_einj_debugfs_add_types();
+	bus_for_each_dev(&cxl_bus_type, NULL, NULL,
+			 cxl_einj_debugfs_create_dport_dirs);
 }
 
 static int cxl_port_add(struct cxl_port *port,
@@ -2501,8 +2562,6 @@ const struct bus_type cxl_bus_type = {
 };
 EXPORT_SYMBOL_NS_GPL(cxl_bus_type, "CXL");
 
-static struct dentry *cxl_debugfs;
-
 struct dentry *cxl_debugfs_create_dir(const char *dir)
 {
 	return debugfs_create_dir(dir, cxl_debugfs);
@@ -2514,10 +2573,6 @@ static __init int cxl_core_init(void)
 	int rc;
 
 	cxl_debugfs = debugfs_create_dir("cxl", NULL);
-
-	if (einj_cxl_is_initialized())
-		debugfs_create_file("einj_types", 0400, cxl_debugfs, NULL,
-				    &einj_cxl_available_error_type_fops);
 
 	cxl_mbox_init();
 
@@ -2541,6 +2596,8 @@ static __init int cxl_core_init(void)
 
 	cxl_ras_init();
 
+	einj_cxl_register_ready_cb(cxl_einj_debugfs_setup);
+
 	return 0;
 
 err_region:
@@ -2554,6 +2611,7 @@ err_wq:
 
 static void cxl_core_exit(void)
 {
+	einj_cxl_register_ready_cb(NULL);
 	cxl_ras_exit();
 	cxl_region_exit();
 	bus_unregister(&cxl_bus_type);
