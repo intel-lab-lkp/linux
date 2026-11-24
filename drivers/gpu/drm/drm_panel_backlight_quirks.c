@@ -53,6 +53,16 @@ static const struct drm_get_panel_backlight_quirk drm_panel_min_backlight_quirks
 		.ident.name = "NE135A1M-NY1",
 		.quirk = { .min_brightness = 1, },
 	},
+	/* ASUS Vivobook 14 M1407KA: ATIF caps keep the PWM minimum at 12/255,
+	 * which is far brighter than the panel can safely go
+	 */
+	{
+		.dmi_match.field = DMI_SYS_VENDOR,
+		.dmi_match.value = "ASUSTeK COMPUTER INC.",
+		.ident.panel_id = drm_edid_encode_panel_id('C', 'S', 'W', 0x143f),
+		.ident.name = "MNE007QS3-6",
+		.quirk = { .min_brightness = 2, },
+	},
 	/* Steam Deck models */
 	{
 		.dmi_match.field = DMI_SYS_VENDOR,
