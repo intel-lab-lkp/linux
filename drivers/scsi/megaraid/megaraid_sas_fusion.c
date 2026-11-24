@@ -3173,6 +3173,16 @@ megasas_build_syspd_fusion(struct megasas_instance *instance,
 		}
 	}
 
+	/*
+	 * Without a valid device handle the fast path cannot address the
+	 * drive and the firmware fails the I/O with "devHandle out of
+	 * range". This happens when the JBOD sequence map is not in use
+	 * (e.g. it is disabled under reset_devices in a kdump kernel), so
+	 * send the I/O down the firmware path instead.
+	 */
+	if (io_request->DevHandle == cpu_to_le16(0xFFFF))
+		fp_possible = false;
+
 	cmd->request_desc->SCSIIO.DevHandle = io_request->DevHandle;
 
 	megasas_get_msix_index(instance, scmd, cmd, 1);
