@@ -25,6 +25,27 @@
 DEFINE_PER_CPU(unsigned long, fred_rsp0);
 EXPORT_PER_CPU_SYMBOL(fred_rsp0);
 
+static unsigned long this_cpu_fred_sp(u32 msr)
+{
+	switch (msr) {
+	case MSR_IA32_FRED_RSP0:
+		return __this_cpu_read(fred_rsp0);
+	case MSR_IA32_FRED_RSP1:
+		return __this_cpu_ist_top_va(ESTACK_DB);
+	case MSR_IA32_FRED_RSP2:
+		/*
+		 * NMI and #MC both use the NMI stack so ESTACK_MCE is left
+		 * unused on a FRED system.
+		 */
+		return __this_cpu_ist_top_va(ESTACK_NMI);
+	case MSR_IA32_FRED_RSP3:
+		return __this_cpu_ist_top_va(ESTACK_DF);
+	default:
+		WARN_ONCE(1, "Unexpected FRED stack pointer MSR 0x%x\n", msr);
+		return 0;
+	}
+}
+
 void cpu_init_fred_exceptions(void)
 {
 	/*
@@ -53,7 +74,7 @@ void cpu_init_fred_exceptions(void)
 	 * Ater a CPU offline/online cycle, the FRED RSP0 MSR should be
 	 * resynchronized with its per-CPU cache.
 	 */
-	wrmsrq(MSR_IA32_FRED_RSP0, __this_cpu_read(fred_rsp0));
+	wrmsrq(MSR_IA32_FRED_RSP0, this_cpu_fred_sp(MSR_IA32_FRED_RSP0));
 
 	wrmsrq(MSR_IA32_FRED_RSP1, 0);
 	wrmsrq(MSR_IA32_FRED_RSP2, 0);
@@ -84,7 +105,7 @@ void cpu_init_fred_rsps(void)
 	       FRED_STKLVL(X86_TRAP_DF,  FRED_DF_STACK_LEVEL));
 
 	/* The FRED equivalents to IST stacks... */
-	wrmsrq(MSR_IA32_FRED_RSP1, __this_cpu_ist_top_va(ESTACK_DB));
-	wrmsrq(MSR_IA32_FRED_RSP2, __this_cpu_ist_top_va(ESTACK_NMI));
-	wrmsrq(MSR_IA32_FRED_RSP3, __this_cpu_ist_top_va(ESTACK_DF));
+	wrmsrq(MSR_IA32_FRED_RSP1, this_cpu_fred_sp(MSR_IA32_FRED_RSP1));
+	wrmsrq(MSR_IA32_FRED_RSP2, this_cpu_fred_sp(MSR_IA32_FRED_RSP2));
+	wrmsrq(MSR_IA32_FRED_RSP3, this_cpu_fred_sp(MSR_IA32_FRED_RSP3));
 }
