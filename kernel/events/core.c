@@ -93,6 +93,13 @@ static void remote_function(void *data)
 			return;
 	}
 
+	/*
+	 * Reclaim the mediated vPMU from any potentially loaded guest context
+	 * before executing the remote function call, as it may alter the PMU
+	 * state (e.g. by installing new events).
+	 */
+	perf_reclaim_mediated_pmu();
+
 	tfc->ret = tfc->func(tfc->info);
 }
 
@@ -6423,6 +6430,27 @@ static void mediated_pmu_unaccount_event(struct perf_event *event)
 		return;
 
 	atomic_dec(&nr_include_guest_events);
+}
+
+/*
+ * Reclaim the mediated vPMU from any loaded guest context on this CPU. This
+ * must be called with IRQs disabled and without any perf ctx locks held, and is
+ * not NMI-safe.
+ */
+void perf_reclaim_mediated_pmu(void)
+{
+	struct perf_cpu_context *cpuctx = this_cpu_ptr(&perf_cpu_context);
+
+	WARN_ON_ONCE(in_nmi());
+	lockdep_assert_irqs_disabled();
+	lockdep_assert_not_held(&cpuctx->ctx.lock);
+	if (cpuctx->task_ctx)
+		lockdep_assert_not_held(&cpuctx->task_ctx->lock);
+
+	if (is_guest_mediated_pmu_loaded()) {
+		perf_guest_reclaim_mediated_pmu();
+		WARN_ON_ONCE(is_guest_mediated_pmu_loaded());
+	}
 }
 
 /*

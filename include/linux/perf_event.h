@@ -1938,6 +1938,7 @@ extern u64 perf_event_pause(struct perf_event *event, bool reset);
 #ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
 int perf_create_mediated_pmu(void);
 void perf_release_mediated_pmu(void);
+void perf_reclaim_mediated_pmu(void);
 void perf_load_guest_context(void);
 void perf_put_guest_context(void);
 
@@ -1953,6 +1954,8 @@ static __always_inline bool is_guest_mediated_pmu_loaded(void)
 {
 	return false;
 }
+
+static __always_inline void perf_reclaim_mediated_pmu(void) { }
 #endif
 
 #else /* !CONFIG_PERF_EVENTS: */
