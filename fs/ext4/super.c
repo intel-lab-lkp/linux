@@ -66,7 +66,8 @@ static DEFINE_MUTEX(ext4_li_mtx);
 static struct ratelimit_state ext4_mount_msg_ratelimit;
 
 static int ext4_load_journal(struct super_block *, struct ext4_super_block *,
-			     unsigned long journal_devnum);
+			     unsigned long journal_devnum,
+			     ext4_group_t *first_not_zeroed);
 static int ext4_show_options(struct seq_file *seq, struct dentry *root);
 static void ext4_update_super(struct super_block *sb);
 static int ext4_commit_super(struct super_block *sb);
@@ -87,6 +88,7 @@ static struct inode *ext4_get_journal_inode(struct super_block *sb,
 static int ext4_validate_options(struct fs_context *fc);
 static int ext4_check_opt_consistency(struct fs_context *fc,
 				      struct super_block *sb);
+static int ext4_check_large_folio(struct super_block *sb);
 static void ext4_apply_options(struct fs_context *fc, struct super_block *sb);
 static int ext4_parse_param(struct fs_context *fc, struct fs_parameter *param);
 static int ext4_get_tree(struct fs_context *fc);
@@ -3366,7 +3368,9 @@ void ext4_group_desc_csum_set(struct super_block *sb, __u32 block_group,
 /* Called at mount-time, super-block is locked */
 static int ext4_check_descriptors(struct super_block *sb,
 				  ext4_fsblk_t sb_block,
-				  ext4_group_t *first_not_zeroed)
+				  unsigned int journal_inum,
+				  ext4_group_t *first_not_zeroed,
+				  bool readonly)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	ext4_fsblk_t first_block = le32_to_cpu(sbi->s_es->s_first_data_block);
@@ -3376,15 +3380,27 @@ static int ext4_check_descriptors(struct super_block *sb,
 	ext4_fsblk_t inode_bitmap;
 	ext4_fsblk_t inode_table;
 	int flexbg_flag = 0;
-	ext4_group_t i, grp = sbi->s_groups_count;
+	ext4_group_t i = 0, end = sbi->s_groups_count, grp = end;
 
 	if (ext4_has_feature_flex_bg(sb))
 		flexbg_flag = 1;
 
+	/* Before recovery, check the group needed to load the journal inode. */
+	if (journal_inum) {
+		if (journal_inum < EXT4_ROOT_INO ||
+		    journal_inum > le32_to_cpu(sbi->s_es->s_inodes_count))
+			return 0;
+		i = (journal_inum - 1) / EXT4_INODES_PER_GROUP(sb);
+		end = i + 1;
+		if (!flexbg_flag)
+			first_block = ext4_group_first_block_no(sb, i);
+	}
+
 	ext4_debug("Checking group descriptors");
 
-	for (i = 0; i < sbi->s_groups_count; i++) {
+	for (; i < end; i++) {
 		struct ext4_group_desc *gdp = ext4_get_group_desc(sb, i, NULL);
+		unsigned int free_clusters = 0;
 
 		if (i == sbi->s_groups_count - 1 || flexbg_flag)
 			last_block = ext4_blocks_count(sbi->s_es) - 1;
@@ -3401,7 +3417,7 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Block bitmap for group %u overlaps "
 				 "superblock", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (block_bitmap >= sb_block + 1 &&
@@ -3409,7 +3425,7 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Block bitmap for group %u overlaps "
 				 "block group descriptors", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (block_bitmap < first_block || block_bitmap > last_block) {
@@ -3423,7 +3439,7 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Inode bitmap for group %u overlaps "
 				 "superblock", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (inode_bitmap >= sb_block + 1 &&
@@ -3431,7 +3447,7 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Inode bitmap for group %u overlaps "
 				 "block group descriptors", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (inode_bitmap < first_block || inode_bitmap > last_block) {
@@ -3445,7 +3461,7 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Inode table for group %u overlaps "
 				 "superblock", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (inode_table >= sb_block + 1 &&
@@ -3453,11 +3469,12 @@ static int ext4_check_descriptors(struct super_block *sb,
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 				 "Inode table for group %u overlaps "
 				 "block group descriptors", i);
-			if (!sb_rdonly(sb))
+			if (!readonly)
 				return 0;
 		}
 		if (inode_table < first_block ||
-		    inode_table + sbi->s_itb_per_group - 1 > last_block) {
+		    inode_table > last_block ||
+		    sbi->s_itb_per_group - 1 > last_block - inode_table) {
 			ext4_msg(sb, KERN_ERR, "ext4_check_descriptors: "
 			       "Inode table for group %u not in group "
 			       "(block %llu)!", i, inode_table);
@@ -3469,16 +3486,30 @@ static int ext4_check_descriptors(struct super_block *sb,
 				 "Checksum for group %u failed (%u!=%u)",
 				 i, le16_to_cpu(ext4_group_desc_csum(sb, i,
 				     gdp)), le16_to_cpu(gdp->bg_checksum));
-			if (!sb_rdonly(sb)) {
+			if (!readonly) {
 				ext4_unlock_group(sb, i);
 				return 0;
 			}
 		}
+		/* Sample both halves of the count under the group lock. */
+		if (!journal_inum)
+			free_clusters = ext4_free_group_clusters(sb, gdp);
 		ext4_unlock_group(sb, i);
+
+		if (!journal_inum) {
+			unsigned int capacity = ext4_num_clusters_in_group(sb, i);
+
+			if (free_clusters > capacity) {
+				ext4_msg(sb, KERN_ERR,
+					 "group %u has invalid free clusters count %u > %u",
+					 i, free_clusters, capacity);
+				return 0;
+			}
+		}
 		if (!flexbg_flag)
 			first_block += EXT4_BLOCKS_PER_GROUP(sb);
 	}
-	if (NULL != first_not_zeroed)
+	if (first_not_zeroed)
 		*first_not_zeroed = grp;
 	return 1;
 }
@@ -4614,10 +4645,35 @@ static void ext4_fast_commit_init(struct super_block *sb)
 	sbi->s_fc_replay_state.fc_modified_inodes_used = 0;
 }
 
+static int ext4_check_extra_isize(struct super_block *sb,
+				  struct ext4_super_block *es)
+{
+	unsigned int inode_size = EXT4_INODE_SIZE(sb);
+	unsigned int max;
+
+	if (inode_size <= EXT4_GOOD_OLD_INODE_SIZE ||
+	    !ext4_has_feature_extra_isize(sb))
+		return 0;
+
+	max = inode_size - EXT4_GOOD_OLD_INODE_SIZE;
+	if (le16_to_cpu(es->s_want_extra_isize) > max) {
+		ext4_msg(sb, KERN_ERR, "bad s_want_extra_isize: %u",
+			 le16_to_cpu(es->s_want_extra_isize));
+		return -EINVAL;
+	}
+	if (le16_to_cpu(es->s_min_extra_isize) > max) {
+		ext4_msg(sb, KERN_ERR, "bad s_min_extra_isize: %u",
+			 le16_to_cpu(es->s_min_extra_isize));
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int ext4_inode_info_init(struct super_block *sb,
 				struct ext4_super_block *es)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	int err;
 
 	if (le32_to_cpu(es->s_rev_level) == EXT4_GOOD_OLD_REV) {
 		sbi->s_inode_size = EXT4_GOOD_OLD_INODE_SIZE;
@@ -4656,30 +4712,19 @@ static int ext4_inode_info_init(struct super_block *sb,
 		sb->s_time_min = EXT4_TIMESTAMP_MIN;
 	}
 
+	err = ext4_check_extra_isize(sb, es);
+	if (err)
+		return err;
+
 	if (sbi->s_inode_size > EXT4_GOOD_OLD_INODE_SIZE) {
 		sbi->s_want_extra_isize = sizeof(struct ext4_inode) -
 			EXT4_GOOD_OLD_INODE_SIZE;
 		if (ext4_has_feature_extra_isize(sb)) {
-			unsigned v, max = (sbi->s_inode_size -
-					   EXT4_GOOD_OLD_INODE_SIZE);
+			unsigned int want = le16_to_cpu(es->s_want_extra_isize);
+			unsigned int min = le16_to_cpu(es->s_min_extra_isize);
 
-			v = le16_to_cpu(es->s_want_extra_isize);
-			if (v > max) {
-				ext4_msg(sb, KERN_ERR,
-					 "bad s_want_extra_isize: %d", v);
-				return -EINVAL;
-			}
-			if (sbi->s_want_extra_isize < v)
-				sbi->s_want_extra_isize = v;
-
-			v = le16_to_cpu(es->s_min_extra_isize);
-			if (v > max) {
-				ext4_msg(sb, KERN_ERR,
-					 "bad s_min_extra_isize: %d", v);
-				return -EINVAL;
-			}
-			if (sbi->s_want_extra_isize < v)
-				sbi->s_want_extra_isize = v;
+			sbi->s_want_extra_isize =
+				max3(sbi->s_want_extra_isize, want, min);
 		}
 	}
 
@@ -4734,6 +4779,16 @@ static inline int ext4_encoding_init(struct super_block *sb, struct ext4_super_b
 }
 #endif
 
+static u32 ext4_metadata_csum_seed(struct super_block *sb,
+				   struct ext4_super_block *es)
+{
+	if (ext4_has_feature_csum_seed(sb))
+		return le32_to_cpu(es->s_checksum_seed);
+	if (ext4_has_feature_metadata_csum(sb) || ext4_has_feature_ea_inode(sb))
+		return ext4_chksum(~0, es->s_uuid, sizeof(es->s_uuid));
+	return 0;
+}
+
 static int ext4_init_metadata_csum(struct super_block *sb, struct ext4_super_block *es)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
@@ -4761,12 +4816,7 @@ static int ext4_init_metadata_csum(struct super_block *sb, struct ext4_super_blo
 	}
 
 	/* Precompute checksum seed for all metadata */
-	if (ext4_has_feature_csum_seed(sb))
-		sbi->s_csum_seed = le32_to_cpu(es->s_checksum_seed);
-	else if (ext4_has_feature_metadata_csum(sb) ||
-		 ext4_has_feature_ea_inode(sb))
-		sbi->s_csum_seed = ext4_chksum(~0, es->s_uuid,
-					       sizeof(es->s_uuid));
+	sbi->s_csum_seed = ext4_metadata_csum_seed(sb, es);
 	return 0;
 }
 
@@ -4875,7 +4925,8 @@ static int ext4_check_feature_compatibility(struct super_block *sb,
 }
 
 static int ext4_check_geometry(struct super_block *sb,
-			       struct ext4_super_block *es)
+			       struct ext4_super_block *es,
+			       ext4_group_t *groups_count)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	__u64 blocks_count;
@@ -4939,88 +4990,254 @@ static int ext4_check_geometry(struct super_block *sb,
 		       EXT4_BLOCKS_PER_GROUP(sb));
 		return -EINVAL;
 	}
-	sbi->s_groups_count = blocks_count;
-	sbi->s_blockfile_groups = min(sbi->s_groups_count,
-			(EXT4_MAX_BLOCK_FILE_PHYS / EXT4_BLOCKS_PER_GROUP(sb)));
-	if (((u64)sbi->s_groups_count * sbi->s_inodes_per_group) !=
+	if (blocks_count * sbi->s_inodes_per_group !=
 	    le32_to_cpu(es->s_inodes_count)) {
 		ext4_msg(sb, KERN_ERR, "inodes count not valid: %u vs %llu",
 			 le32_to_cpu(es->s_inodes_count),
-			 ((u64)sbi->s_groups_count * sbi->s_inodes_per_group));
+			 blocks_count * sbi->s_inodes_per_group);
 		return -EINVAL;
 	}
 
+	*groups_count = blocks_count;
 	return 0;
 }
 
-static int ext4_group_desc_init(struct super_block *sb,
-				struct ext4_super_block *es,
+/* Mount and recovery load the table before publishing the superblock. */
+static int ext4_load_group_desc(struct super_block *sb,
 				ext4_fsblk_t logical_sb_block,
-				ext4_group_t *first_not_zeroed)
+				ext4_group_t groups_count)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	struct ext4_super_block *es = sbi->s_es;
+	struct buffer_head **group_desc;
 	unsigned int db_count;
 	ext4_fsblk_t block;
-	int i;
+	int err, i;
 
-	db_count = (sbi->s_groups_count + EXT4_DESC_PER_BLOCK(sb) - 1) /
-		   EXT4_DESC_PER_BLOCK(sb);
-	if (ext4_has_feature_meta_bg(sb)) {
-		if (le32_to_cpu(es->s_first_meta_bg) > db_count) {
-			ext4_msg(sb, KERN_WARNING,
-				 "first meta block group too large: %u "
-				 "(group descriptor block count %u)",
-				 le32_to_cpu(es->s_first_meta_bg), db_count);
-			return -EINVAL;
-		}
+	db_count = DIV_ROUND_UP(groups_count, EXT4_DESC_PER_BLOCK(sb));
+	if (ext4_has_feature_meta_bg(sb) &&
+	    le32_to_cpu(es->s_first_meta_bg) > db_count) {
+		ext4_msg(sb, KERN_ERR,
+			 "first meta block group too large: %u (group descriptor block count %u)",
+			 le32_to_cpu(es->s_first_meta_bg), db_count);
+		return -EINVAL;
 	}
-	rcu_assign_pointer(sbi->s_group_desc,
-			   kvmalloc_objs(struct buffer_head *, db_count));
-	if (sbi->s_group_desc == NULL) {
-		ext4_msg(sb, KERN_ERR, "not enough memory");
+
+	group_desc = kvmalloc_objs(struct buffer_head *, db_count);
+	if (!group_desc)
 		return -ENOMEM;
-	}
 
-	bgl_lock_init(sbi->s_blockgroup_lock);
-
-	/* Pre-read the descriptors into the buffer cache */
+	/* Pre-read the descriptors into the buffer cache. */
 	for (i = 0; i < db_count; i++) {
 		block = descriptor_loc(sb, logical_sb_block, i);
+		if (block >= ext4_blocks_count(es)) {
+			ext4_msg(sb, KERN_ERR,
+				 "group descriptor block %d outside filesystem", i);
+			kvfree(group_desc);
+			return -EFSCORRUPTED;
+		}
 		ext4_sb_breadahead_unmovable(sb, block);
 	}
 
 	for (i = 0; i < db_count; i++) {
-		struct buffer_head *bh;
-
 		block = descriptor_loc(sb, logical_sb_block, i);
-		bh = ext4_sb_bread_unmovable(sb, block);
-		if (IS_ERR(bh)) {
+		group_desc[i] = ext4_sb_bread_unmovable(sb, block);
+		if (IS_ERR(group_desc[i])) {
 			ext4_msg(sb, KERN_ERR,
-			       "can't read group descriptor %d", i);
-			sbi->s_gdb_count = i;
-			return PTR_ERR(bh);
+				 "can't read group descriptor %d", i);
+			err = PTR_ERR(group_desc[i]);
+			goto out_free;
 		}
-		rcu_read_lock();
-		rcu_dereference(sbi->s_group_desc)[i] = bh;
-		rcu_read_unlock();
 	}
+
+	ext4_group_desc_free(sbi);
+	rcu_assign_pointer(sbi->s_group_desc, group_desc);
 	sbi->s_gdb_count = db_count;
-	if (!ext4_check_descriptors(sb, logical_sb_block, first_not_zeroed)) {
-		ext4_msg(sb, KERN_ERR, "group descriptors corrupted!");
+	sbi->s_groups_count = groups_count;
+	sbi->s_blockfile_groups = min(groups_count,
+				      EXT4_MAX_BLOCK_FILE_PHYS / EXT4_BLOCKS_PER_GROUP(sb));
+	return 0;
+
+out_free:
+	while (i--)
+		brelse(group_desc[i]);
+	kvfree(group_desc);
+	return err;
+}
+
+struct ext4_replay_callback_data {
+	struct ext4_super_block super;
+	ext4_group_t *first_not_zeroed;
+	bool readonly;
+};
+
+static int ext4_validate_replayed_metadata(journal_t *journal, void *data,
+					   bool after_fast_commit)
+{
+	struct ext4_replay_callback_data *replay = data;
+	struct super_block *sb = journal->j_private;
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	struct ext4_super_block *es = sbi->s_es;
+	struct ext4_super_block *old = &replay->super;
+	ext4_fsblk_t sb_block = sbi->s_sbh->b_blocknr;
+	ext4_group_t groups_count;
+	unsigned int inode_size, first_ino;
+	u32 old_incompat, incompat, ro_compat, csum_seed;
+	int err;
+
+	/* Fast commits only change descriptor contents, such as counts. */
+	if (after_fast_commit) {
+		if (!(sbi->s_mount_state & EXT4_FC_REPLAY))
+			return 0;
+		/* Deferred EA inode eviction can change group free counts. */
+		flush_delayed_work(&sbi->s_ea_inode_work);
+		goto check_descriptors;
+	}
+
+	if (!ext4_has_feature_journal(sb)) {
+		ext4_msg(sb, KERN_ERR, "journal feature lost during journal replay");
 		return -EFSCORRUPTED;
 	}
 
+	old_incompat = le32_to_cpu(old->s_feature_incompat);
+	incompat = le32_to_cpu(es->s_feature_incompat) ^ old_incompat;
+	ro_compat = le32_to_cpu(es->s_feature_ro_compat ^ old->s_feature_ro_compat);
+	if (es->s_rev_level == cpu_to_le32(EXT4_GOOD_OLD_REV)) {
+		inode_size = EXT4_GOOD_OLD_INODE_SIZE;
+		first_ino = EXT4_GOOD_OLD_FIRST_INO;
+	} else {
+		inode_size = le16_to_cpu(es->s_inode_size);
+		first_ino = le32_to_cpu(es->s_first_ino);
+	}
+
+	/* Online resize can grow the filesystem without changing group units. */
+	if (es->s_magic != old->s_magic ||
+	    es->s_log_block_size != old->s_log_block_size ||
+	    es->s_log_cluster_size != old->s_log_cluster_size ||
+	    es->s_blocks_per_group != old->s_blocks_per_group ||
+	    es->s_clusters_per_group != old->s_clusters_per_group ||
+	    es->s_inodes_per_group != old->s_inodes_per_group ||
+	    es->s_first_data_block != old->s_first_data_block ||
+	    inode_size != sbi->s_inode_size || first_ino != sbi->s_first_ino ||
+	    es->s_desc_size != old->s_desc_size ||
+	    es->s_log_groups_per_flex != old->s_log_groups_per_flex ||
+	    ext4_blocks_count(es) < ext4_blocks_count(old) ||
+	    (incompat & (EXT4_FEATURE_INCOMPAT_64BIT |
+			 EXT4_FEATURE_INCOMPAT_FLEX_BG)) ||
+	    (ro_compat & (EXT4_FEATURE_RO_COMPAT_BIGALLOC |
+			  EXT4_FEATURE_RO_COMPAT_METADATA_CSUM |
+			  EXT4_FEATURE_RO_COMPAT_GDT_CSUM |
+			  EXT4_FEATURE_RO_COMPAT_READONLY))) {
+		ext4_msg(sb, KERN_ERR, "invalid filesystem geometry after journal replay");
+		return -EFSCORRUPTED;
+	}
+
+	/* An unreplayed superblock can contain mount-time hash flags. */
+	if (memcmp(es, old, sizeof(*es)) &&
+	    (!ext4_verify_csum_type(sb, es) ||
+	     !ext4_superblock_csum_verify(sb, es))) {
+		ext4_msg(sb, KERN_ERR, "invalid superblock checksum after journal replay");
+		return -EFSBADCRC;
+	}
+
+	/*
+	 * These settings have already affected mount setup. Online tuning
+	 * can enable some features, but cannot remove them.
+	 */
+	if (es->s_creator_os != old->s_creator_os ||
+	    (incompat & EXT4_FEATURE_INCOMPAT_INLINE_DATA) ||
+	    (ro_compat & EXT4_FEATURE_RO_COMPAT_HUGE_FILE) ||
+	    (ro_compat & le32_to_cpu(old->s_feature_ro_compat) &
+	     EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE) ||
+	    (incompat & old_incompat & (EXT4_FEATURE_INCOMPAT_EA_INODE |
+				       EXT4_FEATURE_INCOMPAT_CSUM_SEED |
+				       EXT4_FEATURE_INCOMPAT_ENCRYPT |
+				       EXT4_FEATURE_INCOMPAT_CASEFOLD)) ||
+	    (test_opt2(sb, HURD_COMPAT) && ext4_has_feature_ea_inode(sb))) {
+		ext4_msg(sb, KERN_ERR, "incompatible mount settings after journal replay");
+		return -EFSCORRUPTED;
+	}
+
+	err = ext4_check_extra_isize(sb, es);
+	if (err)
+		return err;
+	if (es->s_min_extra_isize != old->s_min_extra_isize ||
+	    es->s_want_extra_isize != old->s_want_extra_isize) {
+		ext4_msg(sb, KERN_ERR, "extra inode size settings changed during journal replay");
+		return -EFSCORRUPTED;
+	}
+
+	csum_seed = ext4_metadata_csum_seed(sb, es);
+	if ((ext4_has_feature_metadata_csum(sb) ||
+	     ext4_has_feature_csum_seed(sb) ||
+	     (old_incompat & EXT4_FEATURE_INCOMPAT_EA_INODE)) &&
+	    csum_seed != sbi->s_csum_seed) {
+		ext4_msg(sb, KERN_ERR, "metadata checksum seed changed during journal replay");
+		return -EFSCORRUPTED;
+	}
+	sbi->s_csum_seed = csum_seed;
+
+	/* Keep the VFS encoding already initialized for existing casefold. */
+	if ((old_incompat & EXT4_FEATURE_INCOMPAT_CASEFOLD) &&
+	    (es->s_encoding != old->s_encoding ||
+	     es->s_encoding_flags != old->s_encoding_flags)) {
+		ext4_msg(sb, KERN_ERR, "casefold settings changed during journal replay");
+		return -EFSCORRUPTED;
+	}
+
+	if (!ext4_feature_set_ok(sb, replay->readonly))
+		return -EINVAL;
+
+	if (ext4_has_feature_encrypt(sb) && es->s_encryption_level) {
+		ext4_msg(sb, KERN_ERR, "unsupported encryption level after journal replay");
+		return -EFSCORRUPTED;
+	}
+	if (incompat & EXT4_FEATURE_INCOMPAT_ENCRYPT) {
+		err = ext4_check_large_folio(sb);
+		if (err)
+			return err;
+		sbi->s_max_folio_order = 0;
+	}
+	if (incompat & EXT4_FEATURE_INCOMPAT_CASEFOLD) {
+		err = ext4_encoding_init(sb, es);
+		if (err)
+			return err;
+	}
+
+	err = ext4_check_geometry(sb, es, &groups_count);
+	if (err)
+		return err;
+
+	if (groups_count != sbi->s_groups_count ||
+	    es->s_first_meta_bg != old->s_first_meta_bg ||
+	    (incompat & EXT4_FEATURE_INCOMPAT_META_BG) ||
+	    (ro_compat & EXT4_FEATURE_RO_COMPAT_SPARSE_SUPER) ||
+	    ((es->s_feature_compat ^ old->s_feature_compat) &
+	     cpu_to_le32(EXT4_FEATURE_COMPAT_SPARSE_SUPER2)) ||
+	    memcmp(es->s_backup_bgs, old->s_backup_bgs, sizeof(es->s_backup_bgs))) {
+		err = ext4_load_group_desc(sb, sb_block, groups_count);
+		if (err)
+			return err;
+	}
+
+	super_set_uuid(sb, es->s_uuid, sizeof(es->s_uuid));
+
+check_descriptors:
+	if (!ext4_check_descriptors(sb, sb_block, 0, replay->first_not_zeroed,
+				    replay->readonly))
+		return -EFSCORRUPTED;
 	return 0;
 }
 
 static int ext4_load_and_init_journal(struct super_block *sb,
 				      struct ext4_super_block *es,
-				      struct ext4_fs_context *ctx)
+				      struct ext4_fs_context *ctx,
+				      ext4_group_t *first_not_zeroed)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	int err;
 
-	err = ext4_load_journal(sb, es, ctx->journal_devnum);
+	err = ext4_load_journal(sb, es, ctx->journal_devnum, first_not_zeroed);
 	if (err)
 		return err;
 
@@ -5406,7 +5623,7 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	struct inode *root;
 	int needs_recovery;
 	int err;
-	ext4_group_t first_not_zeroed;
+	ext4_group_t first_not_zeroed, groups_count;
 	struct ext4_fs_context *ctx = fc->fs_private;
 	int silent = fc->sb_flags & SB_SILENT;
 
@@ -5496,7 +5713,7 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	if (err)
 		goto failed_mount;
 
-	err = ext4_check_geometry(sb, es);
+	err = ext4_check_geometry(sb, es, &groups_count);
 	if (err)
 		goto failed_mount;
 
@@ -5505,9 +5722,18 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	mutex_init(&sbi->s_error_notify_mutex);
 	INIT_WORK(&sbi->s_sb_upd_work, update_super_work);
 
-	err = ext4_group_desc_init(sb, es, logical_sb_block, &first_not_zeroed);
+	bgl_lock_init(sbi->s_blockgroup_lock);
+	err = ext4_load_group_desc(sb, logical_sb_block, groups_count);
 	if (err)
 		goto failed_mount3;
+
+	if ((test_opt(sb, NOLOAD) || !ext4_has_feature_journal(sb) ||
+	     !ext4_has_feature_journal_needs_recovery(sb)) &&
+	    !ext4_check_descriptors(sb, logical_sb_block, 0, &first_not_zeroed,
+				    sb_rdonly(sb))) {
+		err = -EFSCORRUPTED;
+		goto failed_mount3;
+	}
 
 	err = ext4_es_register_shrinker(sbi);
 	if (err)
@@ -5574,7 +5800,7 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	 * root first: it may be modified in the journal!
 	 */
 	if (!test_opt(sb, NOLOAD) && ext4_has_feature_journal(sb)) {
-		err = ext4_load_and_init_journal(sb, es, ctx);
+		err = ext4_load_and_init_journal(sb, es, ctx, &first_not_zeroed);
 		if (err)
 			goto failed_mount3a;
 		if (bdev_read_only(sb->s_bdev))
@@ -6169,10 +6395,15 @@ out_bdev:
 
 static int ext4_load_journal(struct super_block *sb,
 			     struct ext4_super_block *es,
-			     unsigned long journal_devnum)
+			     unsigned long journal_devnum,
+			     ext4_group_t *first_not_zeroed)
 {
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	struct ext4_replay_callback_data *replay = NULL;
+	jbd2_replay_callback_t callback = NULL;
 	journal_t *journal;
 	unsigned int journal_inum = le32_to_cpu(es->s_journal_inum);
+	bool recover = ext4_has_feature_journal_needs_recovery(sb);
 	dev_t journal_dev;
 	int err = 0;
 	int really_read_only;
@@ -6197,6 +6428,10 @@ static int ext4_load_journal(struct super_block *sb,
 	}
 
 	if (journal_inum) {
+		if (recover &&
+		    !ext4_check_descriptors(sb, sbi->s_sbh->b_blocknr,
+					    journal_inum, NULL, sb_rdonly(sb)))
+			return -EFSCORRUPTED;
 		journal = ext4_open_inode_journal(sb, journal_inum);
 		if (IS_ERR(journal))
 			return PTR_ERR(journal);
@@ -6221,7 +6456,7 @@ static int ext4_load_journal(struct super_block *sb,
 	 * crash?  For recovery, we need to check in advance whether we
 	 * can get read-write access to the device.
 	 */
-	if (ext4_has_feature_journal_needs_recovery(sb)) {
+	if (recover) {
 		if (sb_rdonly(sb)) {
 			ext4_msg(sb, KERN_INFO, "INFO: recovery "
 					"required on readonly filesystem");
@@ -6241,8 +6476,19 @@ static int ext4_load_journal(struct super_block *sb,
 	if (!(journal->j_flags & JBD2_BARRIER))
 		ext4_msg(sb, KERN_INFO, "barriers disabled");
 
-	if (!ext4_has_feature_journal_needs_recovery(sb))
+	if (recover) {
+		replay = kmalloc_obj(*replay);
+		if (!replay) {
+			err = -ENOMEM;
+			goto err_out;
+		}
+		replay->super = *es;
+		replay->first_not_zeroed = first_not_zeroed;
+		replay->readonly = sb_rdonly(sb);
+		callback = ext4_validate_replayed_metadata;
+	} else {
 		err = jbd2_journal_wipe(journal, !really_read_only);
+	}
 	if (!err) {
 		char *save = kmalloc(EXT4_S_ERR_LEN, GFP_KERNEL);
 		__le16 orig_state;
@@ -6261,9 +6507,24 @@ static int ext4_load_journal(struct super_block *sb,
 		 */
 		if (enable_write)
 			sb->s_flags &= ~SB_RDONLY;
-		err = jbd2_journal_load(journal);
+		err = jbd2_journal_load_with_callback(journal, callback, replay);
+		/*
+		 * A replay error can bypass post-FC validation. Drain any
+		 * deferred EA inode evictions while still writable and in
+		 * replay mode.
+		 */
+		if (err && (sbi->s_mount_state & EXT4_FC_REPLAY))
+			flush_delayed_work(&sbi->s_ea_inode_work);
 		if (enable_write)
 			sb->s_flags |= SB_RDONLY;
+		kfree(replay);
+
+		/* Preserve the replay error without updating the superblock. */
+		if (err) {
+			kfree(save);
+			goto err_load;
+		}
+
 		if (save && memcmp(((char *) es) + EXT4_S_ERR_START,
 				   save, EXT4_S_ERR_LEN)) {
 			memcpy(((char *) es) + EXT4_S_ERR_START,
@@ -6277,17 +6538,12 @@ static int ext4_load_journal(struct super_block *sb,
 		if (orig_state != es->s_state)
 			changed = true;
 		/* Write out restored error information to the superblock */
-		if (changed && !really_read_only) {
-			int err2;
-			err2 = ext4_commit_super(sb);
-			err = err ? : err2;
-		}
+		if (changed && !really_read_only)
+			err = ext4_commit_super(sb);
 	}
 
-	if (err) {
-		ext4_msg(sb, KERN_ERR, "error loading journal");
-		goto err_out;
-	}
+	if (err)
+		goto err_load;
 
 	EXT4_SB(sb)->s_journal = journal;
 	err = ext4_clear_journal_err(sb, es);
@@ -6309,6 +6565,8 @@ static int ext4_load_journal(struct super_block *sb,
 
 	return 0;
 
+err_load:
+	ext4_msg(sb, KERN_ERR, "error loading journal");
 err_out:
 	ext4_journal_destroy(EXT4_SB(sb), journal);
 	return err;
