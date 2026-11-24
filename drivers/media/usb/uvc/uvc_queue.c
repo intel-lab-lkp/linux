@@ -206,11 +206,35 @@ static void uvc_stop_streaming_video(struct vb2_queue *vq)
 	uvc_queue_return_buffers(queue, UVC_BUF_STATE_ERROR);
 }
 
+static int uvc_start_streaming_meta(struct vb2_queue *vq, unsigned int count)
+{
+	struct uvc_video_queue *queue = vb2_get_drv_priv(vq);
+	struct uvc_streaming *stream = queue->stream;
+
+	lockdep_assert_irqs_enabled();
+
+	guard(spinlock_irq)(&stream->meta.irqlock);
+
+	stream->meta.streaming = true;
+
+	return 0;
+}
+
 static void uvc_stop_streaming_meta(struct vb2_queue *vq)
 {
 	struct uvc_video_queue *queue = vb2_get_drv_priv(vq);
+	struct uvc_streaming *stream = queue->stream;
 
 	lockdep_assert_irqs_enabled();
+
+	spin_lock_irq(&stream->meta.irqlock);
+	stream->meta.streaming = false;
+	while (stream->meta.in_flight) {
+		spin_unlock_irq(&stream->meta.irqlock);
+		schedule();
+		spin_lock_irq(&stream->meta.irqlock);
+	}
+	spin_unlock_irq(&stream->meta.irqlock);
 
 	uvc_queue_return_buffers(queue, UVC_BUF_STATE_ERROR);
 }
@@ -229,10 +253,10 @@ static const struct vb2_ops uvc_meta_queue_qops = {
 	.buf_prepare = uvc_buffer_prepare,
 	.buf_queue = uvc_buffer_queue,
 	/*
-	 * .start_streaming is not provided here. Metadata relies on video
-	 * streaming being active. If video isn't streaming, then no metadata
-	 * will arrive either.
+	 * Metadata relies on video streaming being active. If video isn't
+	 * streaming, then no metadata will arrive either.
 	 */
+	.start_streaming = uvc_start_streaming_meta,
 	.stop_streaming = uvc_stop_streaming_meta,
 };
 

@@ -483,6 +483,9 @@ struct uvc_streaming {
 		struct uvc_video_queue queue;
 		u32 format;
 		u32 buffersize;
+		bool in_flight;
+		bool streaming;
+		spinlock_t irqlock; /* Protects in_flight and streaming. */
 	} meta;
 
 	/* Context data used by the bulk completion handler. */
