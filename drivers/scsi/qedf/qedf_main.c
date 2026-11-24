@@ -1113,11 +1113,12 @@ static int qedf_xmit(struct fc_lport *lport, struct fc_frame *fp)
 	}
 	if (vn_port && ntoh24(fh->fh_d_id) != FC_FID_FLOGI) {
 		struct fc_rport_priv *rdata = NULL;
+		u32 d_id = ntoh24(fh->fh_d_id);
 
 		QEDF_INFO(&(qedf->dbg_ctx), QEDF_LOG_LL2,
-		    "Dropping FCoE frame to %06x.\n", ntoh24(fh->fh_d_id));
+			  "Dropping FCoE frame to %06x.\n", d_id);
 		kfree_skb(skb);
-		rdata = fc_rport_lookup(lport, ntoh24(fh->fh_d_id));
+		rdata = fc_rport_lookup(lport, d_id);
 		if (rdata) {
 			rdata->retries = lport->max_rport_retry_count;
 			kref_put(&rdata->kref, fc_rport_destroy);
