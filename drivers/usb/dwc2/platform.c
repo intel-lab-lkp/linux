@@ -658,6 +658,7 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 		return 0;
 
 	is_device_mode = dwc2_is_device_mode(dwc2);
+	dwc2->suspended_in_device_mode = is_device_mode;
 	if (is_device_mode)
 		dwc2_hsotg_suspend(dwc2);
 
@@ -738,7 +739,7 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
 	unsigned long flags;
-	bool lost;
+	bool lost, role_changed;
 	int ret = 0;
 
 	if (!dwc2->ll_hw_enabled)
@@ -790,7 +791,25 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 	 * registers must be restored.
 	 */
 	lost = !(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK);
-	if (lost) {
+	role_changed = lost && dwc2->dr_mode == USB_DR_MODE_OTG &&
+		       dwc2->suspended_in_device_mode != dwc2_is_device_mode(dwc2);
+	if (role_changed) {
+		/*
+		 * The ID pin changed while the registers were lost: no
+		 * connector ID interrupt reports it and the register backup
+		 * belongs to the old role. Clean up the old role and
+		 * initialize the new one instead of restoring.
+		 */
+		if (dwc2->suspended_in_device_mode) {
+			dwc2_hsotg_role_lost(dwc2);
+			ret = dwc2_hcd_restore(dwc2);
+		} else {
+			dwc2_hcd_role_lost(dwc2);
+			ret = dwc2_core_init(dwc2, true);
+		}
+		if (ret)
+			return ret;
+	} else if (lost) {
 		spin_lock_irqsave(&dwc2->lock, flags);
 		ret = dwc2_restore_critical_registers(dwc2);
 		/*
@@ -806,7 +825,7 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 
 	if (dwc2_is_device_mode(dwc2))
 		ret = dwc2_hsotg_resume(dwc2, lost);
-	else if (lost)
+	else if (lost && !role_changed)
 		dwc2_hcd_lost_state(dwc2);
 
 	/* Global interrupts are off after a restore, enable them back */

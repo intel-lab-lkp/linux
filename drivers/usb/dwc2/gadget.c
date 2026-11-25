@@ -5252,6 +5252,26 @@ int dwc2_hsotg_resume(struct dwc2_hsotg *hsotg, bool lost)
 }
 
 /**
+ * dwc2_hsotg_role_lost - drop gadget state after a role change in suspend
+ * @hsotg: Programming view of the DWC_otg controller
+ *
+ * The core came back from register loss in host mode while the gadget was
+ * active at suspend. Disconnect the gadget and clear stale software state
+ * without touching the endpoint registers, which are not usable in host mode.
+ */
+void dwc2_hsotg_role_lost(struct dwc2_hsotg *hsotg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hsotg->lock, flags);
+	dwc2_hsotg_disconnect(hsotg);
+	dwc2_clear_fifo_map(hsotg);
+	hsotg->gadget.speed = USB_SPEED_UNKNOWN;
+	dwc2_clear_lost_state(hsotg);
+	spin_unlock_irqrestore(&hsotg->lock, flags);
+}
+
+/**
  * dwc2_backup_device_registers() - Backup controller device registers.
  * When suspending usb bus, registers needs to be backuped
  * if controller power is disabled once suspended.
