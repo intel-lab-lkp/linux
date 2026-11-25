@@ -30,6 +30,10 @@ allOf:
           minItems: 2
         reg-names:
           minItems: 2
+        clocks:
+          maxItems: 2
+        clock-names:
+          maxItems: 2
         dr_mode:
           const: peripheral
     else:
@@ -38,6 +42,10 @@ allOf:
           maxItems: 1
         reg-names:
           maxItems: 1
+        clocks:
+          minItems: 3
+        clock-names:
+          minItems: 3
 
 properties:
   compatible:
@@ -59,12 +67,14 @@ properties:
     maxItems: 1
 
   clocks:
+    minItems: 2
     items:
       - description: USB main enable clk
       - description: DWC3 bus early clock
       - description: DWC3 ref clock
 
   clock-names:
+    minItems: 2
     items:
       - const: main
       - const: bus_early
@@ -94,4 +104,16 @@ examples:
         resets = <&usbcrg 4>;
         interrupts = <105>;
         dr_mode = "host";
+    };
+  - |
+    usb@10600000 {
+        compatible = "starfive,jhb100-dwc3";
+        reg = <0x10600000 0x10000>, <0x10695800 0x100>;
+        reg-names = "core", "adapter";
+        clocks = <&usbdcrg 30>,
+                 <&usbdcrg 31>;
+        clock-names = "main", "bus_early";
+        resets = <&usbdcrg 12>;
+        interrupts = <106>;
+        dr_mode = "peripheral";
     };
