@@ -1774,6 +1774,11 @@ static int acm_pre_reset(struct usb_interface *intf)
 
 static const struct usb_device_id acm_ids[] = {
 	/* quirky and broken devices */
+	/* Creative Sound Blaster X3 */
+	{ USB_DEVICE_INTERFACE_NUMBER(0x041e, 0x3264, 1),
+	  .driver_info = IGNORE_DEVICE,
+	},
+
 	{ USB_DEVICE(0x0424, 0x274e), /* Microchip Technology, Inc. (formerly SMSC) */
 	  .driver_info = DISABLE_ECHO, }, /* DISABLE ECHO in termios flag */
 	{ USB_DEVICE(0x076d, 0x0006), /* Denso Cradle CU-321 */
