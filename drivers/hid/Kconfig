@@ -434,17 +434,24 @@ config HOLTEK_FF
 	  and want to have force feedback support for it.
 
 config HID_HYPERX
-	tristate "HyperX microphones"
+	tristate "HyperX microphones and headsets"
 	depends on USB_HID
+	select POWER_SUPPLY
 	help
-	  Support for the mute button of HyperX microphones.
+	  Support for the mute button of HyperX microphones and the battery
+	  of HyperX wireless headsets.
 
-	  The button is handled in the device firmware and only reports the
-	  resulting mute state through a vendor-defined collection, so without
-	  this driver userspace never learns that the microphone was muted.
+	  The microphone mute button is handled in the device firmware and only
+	  reports the resulting mute state through a vendor-defined collection,
+	  so without this driver userspace never learns that the microphone was
+	  muted.
+
+	  The headset battery level and charging state are reported through
+	  vendor-defined reports and exposed as a power supply.
 
 	  Supported devices:
 	  - HyperX QuadCast 2
+	  - HyperX Cloud Alpha Wireless
 
 config HID_VIVALDI_COMMON
 	tristate
