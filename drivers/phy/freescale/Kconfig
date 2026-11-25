@@ -77,3 +77,16 @@ config PHY_FSL_LYNX_28G
 	  found on NXP's Layerscape platforms such as LX2160A.
 	  Used to change the protocol running on SerDes lanes at runtime.
 	  Only useful for a restricted set of Ethernet protocols.
+
+config PHY_S32G_SERDES
+	tristate "NXP S32G SERDES support"
+	depends on ARCH_S32 || COMPILE_TEST
+	depends on NETDEVICES
+	select GENERIC_PHY
+	select PCS_XPCS
+	select PCS_NXP_S32G_XPCS
+	help
+	  Enable this to support the SerDes subsystems of the NXP S32G2 and
+	  S32G3 SoCs. Each one has a two-lane combo PHY shared between a PCIe
+	  controller and two XPCS instances, used by the PCIe host driver
+	  and, for SGMII, by the GMAC Ethernet driver.
