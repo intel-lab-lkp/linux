@@ -38,6 +38,19 @@ allOf:
     then:
       properties:
         thead,vlenb: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: esp,esp32p4-hp
+      required:
+        - compatible
+    then:
+      properties:
+        interrupt-controller: false
+    else:
+      required:
+        - interrupt-controller
 
 properties:
   compatible:
@@ -48,6 +61,7 @@ properties:
               - amd,mbv64
               - andestech,ax45mp
               - canaan,k210
+              - esp,esp32p4-hp
               - nuclei,ux900
               - sifive,bullet0
               - sifive,e5
@@ -153,9 +167,6 @@ anyOf:
 dependencies:
   riscv,isa-base: ["riscv,isa-extensions"]
   riscv,isa-extensions: ["riscv,isa-base"]
-
-required:
-  - interrupt-controller
 
 unevaluatedProperties: false
 
