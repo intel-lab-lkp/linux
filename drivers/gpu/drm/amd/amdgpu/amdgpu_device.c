@@ -4778,10 +4778,13 @@ exit:
 #ifdef CONFIG_PM
 		dev->dev->power.disable_depth++;
 #endif
+		/*
+		 * Display Core detects sink changes and sends any required
+		 * hotplug event from dm_resume(). Avoid sending a duplicate
+		 * event here.
+		 */
 		if (!adev->dc_enabled)
 			drm_helper_hpd_irq_event(dev);
-		else
-			drm_kms_helper_hotplug_event(dev);
 #ifdef CONFIG_PM
 		dev->dev->power.disable_depth--;
 #endif
