@@ -666,3 +666,104 @@ where
 /// Error message for calling a default function of a [`#[vtable]`](macros::vtable) trait.
 pub const VTABLE_DEFAULT_ERROR: &str =
     "This function must not be called, see the #[vtable] documentation.";
+
+#[cfg(CONFIG_RUST_ERROR_KUNIT_TEST)]
+#[macros::kunit_tests(rust_kernel_error)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_constants_round_trip() {
+        macro_rules! check {
+            ($($errno:ident),* $(,)?) => {
+                $(
+                    assert_eq!(code::$errno.to_errno(), -(crate::bindings::$errno as i32));
+                    assert_eq!(
+                        Error::from_errno(-(crate::bindings::$errno as i32)),
+                        code::$errno
+                    );
+                )*
+            };
+        }
+
+        check!(
+            EPERM, ENOENT, EINTR, EIO, ENOMEM, EACCES, EFAULT, EBUSY, EEXIST, EINVAL, ENOSPC,
+            EPIPE, ERANGE, EOPNOTSUPP, ETIMEDOUT,
+        );
+    }
+
+    #[test]
+    fn try_from_errno_bounds() {
+        let max_errno = crate::bindings::MAX_ERRNO as i32;
+
+        // In-range values round-trip.
+        assert_eq!(Error::try_from_errno(-1).map(Error::to_errno), Some(-1));
+        assert_eq!(
+            Error::try_from_errno(-max_errno).map(Error::to_errno),
+            Some(-max_errno)
+        );
+
+        // Out-of-range values are rejected.
+        assert_eq!(Error::try_from_errno(0), None);
+        assert_eq!(Error::try_from_errno(1), None);
+        assert_eq!(Error::try_from_errno(-max_errno - 1), None);
+        assert_eq!(Error::try_from_errno(i32::MIN), None);
+    }
+
+    #[test]
+    fn to_result_converts() {
+        // Zero and positive values signal success.
+        assert_eq!(to_result(0), Ok(()));
+        assert_eq!(to_result(1), Ok(()));
+
+        // In-range negative values are errors.
+        assert_eq!(
+            to_result(-(crate::bindings::EINVAL as i32)),
+            Err(code::EINVAL)
+        );
+        let max_errno = crate::bindings::MAX_ERRNO as i32;
+        assert_eq!(
+            to_result(-max_errno).map_err(Error::to_errno),
+            Err(-max_errno)
+        );
+    }
+
+    #[test]
+    fn err_ptr_round_trip() {
+        // An error pointer is converted back to the same error.
+        let err = code::ENOMEM;
+        assert_eq!(from_err_ptr(err.to_ptr::<crate::ffi::c_void>()), Err(err));
+
+        // `NULL` and regular pointers are not errors.
+        let null = core::ptr::null_mut::<crate::ffi::c_void>();
+        assert_eq!(from_err_ptr(null), Ok(null));
+
+        let ptr = 0x1234 as *mut crate::ffi::c_void;
+        assert_eq!(from_err_ptr(ptr), Ok(ptr));
+    }
+
+    #[test]
+    fn conversions_from_error_types() {
+        // Allocation errors map to `ENOMEM`.
+        assert_eq!(Error::from(crate::alloc::AllocError), code::ENOMEM);
+        assert_eq!(Error::from(crate::alloc::layout::LayoutError), code::ENOMEM);
+
+        // Conversion, UTF-8 and formatting errors map to `EINVAL`.
+        assert_eq!(
+            Error::from(u8::try_from(u32::MAX).unwrap_err()),
+            code::EINVAL
+        );
+        // Deliberately invalid UTF-8 to exercise the error conversion.
+        #[expect(invalid_from_utf8)]
+        let utf8_err = core::str::from_utf8(&[0xff]).unwrap_err();
+        assert_eq!(Error::from(utf8_err), code::EINVAL);
+        assert_eq!(Error::from(crate::fmt::Error), code::EINVAL);
+    }
+
+    #[test]
+    fn name_reports_errno_name() {
+        assert_eq!(code::EPERM.name().unwrap().to_bytes(), b"EPERM");
+        assert_eq!(code::EINVAL.name().unwrap().to_bytes(), b"EINVAL");
+        assert_eq!(code::ENOMEM.name().unwrap().to_bytes(), b"ENOMEM");
+    }
+}
