@@ -649,6 +649,8 @@ error:
 static int __maybe_unused dwc2_suspend(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
+	struct dwc2_gregs_backup *gr;
+	unsigned long flags;
 	bool is_device_mode;
 	int ret = 0;
 
@@ -692,10 +694,15 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 		regulator_disable(dwc2->usb33d);
 	}
 
-	if (is_device_mode)
-		ret = dwc2_gadget_backup_critical_registers(dwc2);
-	else
-		ret = dwc2_host_backup_critical_registers(dwc2);
+	spin_lock_irqsave(&dwc2->lock, flags);
+	gr = &dwc2->gr_backup;
+	if (!gr->valid) {
+		if (is_device_mode)
+			ret = dwc2_gadget_backup_critical_registers(dwc2);
+		else
+			ret = dwc2_host_backup_critical_registers(dwc2);
+	}
+	spin_unlock_irqrestore(&dwc2->lock, flags);
 
 	if (ret)
 		return ret;
@@ -730,6 +737,7 @@ static int dwc2_restore_critical_registers(struct dwc2_hsotg *hsotg)
 static int __maybe_unused dwc2_resume(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
+	unsigned long flags;
 	int ret = 0;
 
 	if (!dwc2->ll_hw_enabled)
@@ -741,18 +749,6 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 			return ret;
 	}
 	dwc2->phy_off_for_suspend = false;
-
-	/*
-	 * During suspend it's possible that the power domain for the
-	 * DWC2 controller is disabled and all register values get lost.
-	 * In case the GUSBCFG register is not initialized, it's clear the
-	 * registers must be restored.
-	 */
-	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK)) {
-		ret = dwc2_restore_critical_registers(dwc2);
-		if (ret)
-			return ret;
-	}
 
 	if (dwc2->params.activate_stm_id_vb_detection) {
 		unsigned long flags;
@@ -784,6 +780,20 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 		dwc2_force_dr_mode(dwc2);
 	} else {
 		dwc2_drd_resume(dwc2);
+	}
+
+	/*
+	 * During suspend it's possible that the power domain for the
+	 * DWC2 controller is disabled and all register values get lost.
+	 * In case the GUSBCFG register is not initialized, it's clear the
+	 * registers must be restored.
+	 */
+	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK)) {
+		spin_lock_irqsave(&dwc2->lock, flags);
+		ret = dwc2_restore_critical_registers(dwc2);
+		spin_unlock_irqrestore(&dwc2->lock, flags);
+		if (ret)
+			return ret;
 	}
 
 	if (dwc2_is_device_mode(dwc2))

@@ -5935,6 +5935,14 @@ void dwc2_host_enter_clock_gating(struct dwc2_hsotg *hsotg)
 	u32 pcgctl;
 
 	dev_dbg(hsotg->dev, "Entering host clock gating.\n");
+	/*
+	 * Clock gating doesn't need a register backup. Do it here anyway, in
+	 * anticipation of a platform PM suspend: once the USB bus is suspended
+	 * and the clock gated, registers can't be read safely (access may hang
+	 * on some platforms). dwc2_resume() uses this backup to restore the
+	 * registers if the PM domain was turned off.
+	 */
+	dwc2_host_backup_critical_registers(hsotg);
 
 	/* Put this port in suspend mode. */
 	hprt0 = dwc2_read_hprt0(hsotg);
@@ -5967,6 +5975,7 @@ void dwc2_host_enter_clock_gating(struct dwc2_hsotg *hsotg)
  */
 void dwc2_host_exit_clock_gating(struct dwc2_hsotg *hsotg, int rem_wakeup)
 {
+	struct dwc2_gregs_backup *gr = &hsotg->gr_backup;
 	u32 hprt0;
 	u32 pcgctl;
 
@@ -6006,4 +6015,7 @@ void dwc2_host_exit_clock_gating(struct dwc2_hsotg *hsotg, int rem_wakeup)
 		mod_timer(&hsotg->wkp_timer,
 			  jiffies + msecs_to_jiffies(71));
 	}
+
+	/* Discard previously stored registers */
+	gr->valid = false;
 }
