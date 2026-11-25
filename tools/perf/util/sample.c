@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include <elf.h>
+#include <linux/bits.h>
 #include <linux/zalloc.h>
+#include <perf/event.h>
 
 #include "../../arch/x86/include/asm/insn.h"
 #include "debug.h"
@@ -24,12 +26,16 @@ void perf_sample__init(struct perf_sample *sample, bool all)
 	if (all) {
 		memset(sample, 0, sizeof(*sample));
 	} else {
+		sample->ip = 0;
 		sample->evsel = NULL;
 		sample->user_regs = NULL;
 		sample->intr_regs = NULL;
 		sample->merged_callchain = false;
 		sample->callchain = NULL;
 		sample->ret_addr = 0;
+		sample->allocated_callchain_bids = false;
+		sample->merged_callchain_bids = false;
+		memset(&sample->callchain_bid, 0, sizeof(sample->callchain_bid));
 	}
 }
 
@@ -43,6 +49,84 @@ void perf_sample__exit(struct perf_sample *sample)
 		zfree(&sample->callchain);
 		sample->merged_callchain = false;
 	}
+	if (sample->allocated_callchain_bids) {
+		zfree(&sample->callchain_bid.build_ids);
+		memset(&sample->callchain_bid, 0, sizeof(sample->callchain_bid));
+		sample->allocated_callchain_bids = false;
+		sample->merged_callchain_bids = false;
+	}
+}
+
+void perf_sample__callchain_bid_entry(const struct perf_sample *sample,
+				      u32 idx, struct perf_build_id *bid_out,
+				      u64 *offset_out)
+{
+	bool is_user_ctx = true;
+	u64 raw_offset;
+	u8 bid_idx;
+	u32 pos = 0;
+	u8 sz;
+
+	if (bid_out)
+		memset(bid_out, 0, sizeof(*bid_out));
+	if (idx >= sample->callchain_bid.nr_offsets ||
+	    !sample->callchain_bid.offsets) {
+		*offset_out = 0;
+		return;
+	}
+
+	raw_offset = sample->callchain_bid.offsets[idx];
+	if (raw_offset >= PERF_CONTEXT_MAX) {
+		*offset_out = raw_offset;
+		return;
+	}
+
+	for (u32 k = 0; k < idx; k++) {
+		u64 v = sample->callchain_bid.offsets[k];
+
+		if (v < PERF_CONTEXT_MAX)
+			continue;
+		if (v == PERF_CONTEXT_USER_DEFERRED) {
+			is_user_ctx = true;
+			if (!sample->merged_callchain_bids) {
+				if (k + 1 == idx) {
+					*offset_out = raw_offset;
+					return;
+				}
+				k++;
+			}
+		} else if (v == PERF_CONTEXT_USER ||
+			   v == PERF_CONTEXT_GUEST_USER) {
+			is_user_ctx = true;
+		} else {
+			is_user_ctx = false;
+		}
+	}
+
+	if (!is_user_ctx) {
+		*offset_out = raw_offset;
+		return;
+	}
+
+	bid_idx = raw_offset >> 56;
+	if (bid_idx == 0 || bid_idx == 0xff ||
+	    bid_idx > sample->callchain_bid.nr_build_ids ||
+	    !sample->callchain_bid.build_ids) {
+		*offset_out = raw_offset;
+		return;
+	}
+
+	if (bid_out) {
+		for (u32 b = 0; b < (u32)(bid_idx - 1); b++)
+			pos += 1 + sample->callchain_bid.build_ids[pos];
+
+		sz = sample->callchain_bid.build_ids[pos];
+		if (sz > sizeof(bid_out->data))
+			sz = sizeof(bid_out->data);
+		bid_out->size = sz;
+		memcpy(bid_out->data, &sample->callchain_bid.build_ids[pos + 1], sz);
+	}
+	*offset_out = raw_offset & GENMASK_ULL(55, 0);
 }
 
 struct regs_dump *perf_sample__user_regs(struct perf_sample *sample)

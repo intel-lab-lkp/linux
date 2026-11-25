@@ -1712,6 +1712,15 @@ size_t perf_event__sample_event_size(const struct perf_sample *sample, u64 type,
 	if (type & PERF_SAMPLE_CODE_PAGE_SIZE)
 		result += sizeof(u64);
 
+	if (type & PERF_SAMPLE_BUILD_ID_OFFSET)
+		result += sizeof(struct perf_build_id) + sizeof(u64);
+
+	if (type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET) {
+		result += sizeof(u64) +
+			  ALIGN(sample->callchain_bid.build_ids_len, sizeof(u64)) +
+			  sample->callchain_bid.nr_offsets * sizeof(u64);
+	}
+
 	if (type & PERF_SAMPLE_AUX) {
 		result += sizeof(u64);
 		result += sample->aux_sample.size;
@@ -1964,6 +1973,38 @@ int perf_event__synthesize_sample(union perf_event *event, u64 type, u64 read_fo
 	if (type & PERF_SAMPLE_CODE_PAGE_SIZE) {
 		*array = sample->code_page_size;
 		array++;
+	}
+
+	if (type & PERF_SAMPLE_BUILD_ID_OFFSET) {
+		if (sample->bid.bid) {
+			memcpy(array, sample->bid.bid, sizeof(struct perf_build_id));
+			array += sizeof(struct perf_build_id) / sizeof(u64);
+			*array++ = sample->bid.offset;
+		} else {
+			memset(array, 0, sizeof(struct perf_build_id));
+			array += sizeof(struct perf_build_id) / sizeof(u64);
+			*array++ = sample->ip;
+		}
+	}
+
+	if (type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET) {
+		u32 aligned_bids_len =
+			ALIGN(sample->callchain_bid.build_ids_len, sizeof(u64));
+
+		u.val32[0] = sample->callchain_bid.nr_build_ids;
+		u.val32[1] = sample->callchain_bid.nr_offsets;
+		*array++ = u.val64;
+		if (aligned_bids_len && sample->callchain_bid.build_ids) {
+			memset(array, 0, aligned_bids_len);
+			memcpy(array, sample->callchain_bid.build_ids,
+			       sample->callchain_bid.build_ids_len);
+			array += aligned_bids_len / sizeof(u64);
+		}
+		if (sample->callchain_bid.nr_offsets && sample->callchain_bid.offsets) {
+			sz = sample->callchain_bid.nr_offsets * sizeof(u64);
+			memcpy(array, sample->callchain_bid.offsets, sz);
+			array += sample->callchain_bid.nr_offsets;
+		}
 	}
 
 	if (type & PERF_SAMPLE_AUX) {

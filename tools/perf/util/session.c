@@ -21,6 +21,7 @@
 
 #include "map_symbol.h"
 #include "branch.h"
+#include "build-id.h"
 #include "debug.h"
 #include "dwarf-regs.h"
 #include "env.h"
@@ -1186,6 +1187,59 @@ static int perf_event__header_feature_swap(union perf_event *event,
 	return 0;
 }
 
+static int perf_event__callchain_deferred_swap(union perf_event *event,
+					       bool sample_id_all)
+{
+	u32 nr_build_ids, nr_offsets, pos = 0, aligned_bids_len;
+	const void *endp = (void *)event + event->header.size;
+	u8 *build_ids;
+	u64 *offsets;
+
+	if (!(event->header.misc & PERF_RECORD_MISC_MMAP_BUILD_ID))
+		return perf_event__all64_swap(event, sample_id_all);
+
+	if (event->header.size < sizeof(event->callchain_deferred))
+		return -1;
+
+	event->callchain_deferred.cookie = bswap_64(event->callchain_deferred.cookie);
+	event->callchain_deferred.nr_build_ids =
+		bswap_32(event->callchain_deferred.nr_build_ids);
+	event->callchain_deferred.nr_offsets =
+		bswap_32(event->callchain_deferred.nr_offsets);
+
+	nr_build_ids = event->callchain_deferred.nr_build_ids;
+	nr_offsets = event->callchain_deferred.nr_offsets;
+	if (nr_build_ids > 254)
+		return -1;
+
+	build_ids = event->callchain_deferred.build_ids;
+	for (u32 i = 0; i < nr_build_ids; i++) {
+		u8 bid_size;
+
+		if ((void *)(build_ids + pos + 1) > endp)
+			return -1;
+		bid_size = build_ids[pos];
+		if (bid_size == 0 || bid_size > 20 ||
+		    (void *)(build_ids + pos + 1 + bid_size) > endp)
+			return -1;
+		pos += 1 + bid_size;
+	}
+	aligned_bids_len = ALIGN(pos, sizeof(u64));
+	if ((void *)(build_ids + aligned_bids_len) > endp)
+		return -1;
+
+	offsets = (u64 *)(build_ids + aligned_bids_len);
+	if (nr_offsets > (size_t)((const u8 *)endp - (const u8 *)offsets) / sizeof(u64))
+		return -1;
+
+	for (u32 i = 0; i < nr_offsets; i++)
+		offsets[i] = bswap_64(offsets[i]);
+
+	if (sample_id_all)
+		swap_sample_id_all(event, &offsets[nr_offsets]);
+	return 0;
+}
+
 typedef int (*perf_event__swap_op)(union perf_event *event,
 				   bool sample_id_all);
 
@@ -1211,7 +1265,7 @@ static perf_event__swap_op perf_event__swap_ops[] = {
 	[PERF_RECORD_BPF_EVENT]		  = perf_event__bpf_event_swap,
 	[PERF_RECORD_TEXT_POKE]		  = perf_event__text_poke_swap,
 	[PERF_RECORD_AUX_OUTPUT_HW_ID]	  = perf_event__all64_swap,
-	[PERF_RECORD_CALLCHAIN_DEFERRED]  = perf_event__all64_swap,
+	[PERF_RECORD_CALLCHAIN_DEFERRED]  = perf_event__callchain_deferred_swap,
 	[PERF_RECORD_HEADER_ATTR]	  = perf_event__hdr_attr_swap,
 	[PERF_RECORD_HEADER_EVENT_TYPE]	  = perf_event__event_type_swap,
 	[PERF_RECORD_HEADER_TRACING_DATA] = perf_event__tracing_data_swap,
@@ -1294,11 +1348,18 @@ static void callchain__lbr_callstack_printf(struct perf_sample *sample)
 	struct ip_callchain *callchain = sample->callchain;
 	struct branch_stack *lbr_stack = sample->branch_stack;
 	struct branch_entry *entries = perf_sample__branch_entries(sample);
-	u64 kernel_callchain_nr = callchain->nr;
+	u64 kernel_callchain_nr = callchain ? callchain->nr : sample->callchain_bid.nr_offsets;
 	unsigned int i;
 
 	for (i = 0; i < kernel_callchain_nr; i++) {
-		if (callchain->ips[i] == PERF_CONTEXT_USER)
+		u64 ip = 0;
+
+		if (callchain)
+			ip = callchain->ips[i];
+		else
+			perf_sample__callchain_bid_entry(sample, i, NULL, &ip);
+
+		if (ip == PERF_CONTEXT_USER)
 			break;
 	}
 
@@ -1325,9 +1386,16 @@ static void callchain__lbr_callstack_printf(struct perf_sample *sample)
 
 		printf("... LBR call chain: nr:%" PRIu64 "\n", total_nr);
 
-		for (i = 0; i < kernel_callchain_nr; i++)
-			printf("..... %2d: %016" PRIx64 "\n",
-			       i, callchain->ips[i]);
+		for (i = 0; i < kernel_callchain_nr; i++) {
+			u64 ip = 0;
+
+			if (callchain)
+				ip = callchain->ips[i];
+			else
+				perf_sample__callchain_bid_entry(sample, i, NULL, &ip);
+
+			printf("..... %2d: %016" PRIx64 "\n", i, ip);
+		}
 
 		printf("..... %2d: %016" PRIx64 "\n",
 		       (int)(kernel_callchain_nr), entries[0].to);
@@ -1368,12 +1436,33 @@ static void callchain__printf(struct evsel *evsel,
 	if (evsel__has_branch_callstack(evsel))
 		callchain__lbr_callstack_printf(sample);
 
-	printf("... FP chain: nr:%" PRIu64 "\n", callchain->nr);
+	if (callchain) {
+		printf("... FP chain: nr:%" PRIu64 "\n", callchain->nr);
 
-	for (i = 0; i < callchain->nr; i++)
-		printf("..... %2d: %016" PRIx64 "%s\n",
-		       i, callchain->ips[i],
-		       callchain_context_str(callchain->ips[i]));
+		for (i = 0; i < callchain->nr; i++)
+			printf("..... %2d: %016" PRIx64 "%s\n",
+			       i, callchain->ips[i],
+			       callchain_context_str(callchain->ips[i]));
+	} else if (sample->callchain_bid.nr_offsets) {
+		printf("... FP chain (build ID + offset): nr:%u (build IDs:%u)\n",
+		       sample->callchain_bid.nr_offsets,
+		       sample->callchain_bid.nr_build_ids);
+
+		for (i = 0; i < sample->callchain_bid.nr_offsets; i++) {
+			struct perf_build_id bid;
+			u64 offset = 0;
+			u8 bid_idx = sample->callchain_bid.offsets[i] >> 56;
+
+			perf_sample__callchain_bid_entry(sample, i, &bid, &offset);
+			if (bid.size > 0) {
+				printf("..... %2d: %016" PRIx64 " (build ID %u)\n",
+				       i, offset, bid_idx - 1);
+			} else {
+				printf("..... %2d: %016" PRIx64 "%s\n",
+				       i, offset, callchain_context_str(offset));
+			}
+		}
+	}
 
 	if (sample->deferred_callchain)
 		printf("...... (deferred)\n");
@@ -1698,6 +1787,17 @@ static void dump_sample(struct machine *machine, union perf_event *event,
 	       event->header.misc, sample->pid, sample->tid, sample->ip,
 	       sample->period, sample->addr);
 
+	if (sample_type & PERF_SAMPLE_BUILD_ID_OFFSET) {
+		struct build_id bid;
+		char sbuild_id[SBUILD_ID_SIZE] = "";
+
+		if (sample->bid.bid) {
+			build_id__init(&bid, sample->bid.bid->data, sample->bid.bid->size);
+			build_id__snprintf(&bid, sbuild_id, sizeof(sbuild_id));
+		}
+		printf("... build_id: %s offset: %#" PRIx64 "\n", sbuild_id, sample->bid.offset);
+	}
+
 	if (evsel__has_callchain(evsel))
 		callchain__printf(evsel, sample);
 
@@ -1751,7 +1851,7 @@ static void dump_deferred_callchain(union perf_event *event, struct perf_sample 
 	printf("(IP, 0x%x): %d/%d: %#" PRIx64 "\n",
 	       event->header.misc, sample->pid, sample->tid, sample->deferred_cookie);
 
-	if (evsel__has_callchain(evsel))
+	if (evsel__has_callchain(evsel) || sample->callchain_bid.nr_offsets)
 		callchain__printf(evsel, sample);
 }
 

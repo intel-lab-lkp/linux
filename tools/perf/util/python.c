@@ -1745,6 +1745,18 @@ static int pyrf_event__copy(struct pyrf_event *pevent)
 				       sizeof(pevent->sample_storage.insn));
 				pevent->sample_storage.insn_len = orig_sample->insn_len;
 			}
+			if (orig_sample->bid.bid ==
+			    (const struct perf_build_id *)orig_sample->bid.deferred_storage) {
+				memcpy(pevent->sample_storage.bid.deferred_storage,
+				       orig_sample->bid.deferred_storage,
+				       sizeof(pevent->sample_storage.bid.deferred_storage));
+				pevent->sample_storage.bid.bid =
+					(struct perf_build_id *)
+					pevent->sample_storage.bid.deferred_storage;
+				pevent->sample_storage.bid.offset = orig_sample->bid.offset;
+				pevent->sample_storage.ip = orig_sample->ip;
+				pevent->sample_storage.deferred_bid = false;
+			}
 		}
 		pevent->sample = &pevent->sample_storage;
 	} else if (orig_sample != &pevent->sample_storage) {
@@ -1761,6 +1773,11 @@ static int pyrf_event__copy(struct pyrf_event *pevent)
 				evsel__get(pevent->sample_storage.evsel);
 		pevent->sample_storage.callchain = NULL;
 		pevent->sample_storage.merged_callchain = false;
+		pevent->sample_storage.bid.bid = NULL;
+		memset(&pevent->sample_storage.callchain_bid, 0,
+		       sizeof(pevent->sample_storage.callchain_bid));
+		pevent->sample_storage.allocated_callchain_bids = false;
+		pevent->sample_storage.merged_callchain_bids = false;
 		pevent->sample_storage.raw_data = NULL;
 		pevent->sample_storage.raw_size = 0;
 		pevent->sample_storage.branch_stack = NULL;

@@ -3445,6 +3445,89 @@ out_efault:
 	return -EFAULT;
 }
 
+/*
+ * Before __evsel__parse_sample() is called on a cross-endian perf.data file,
+ * perf_event__all64_swap() has already byte-swapped the entire PERF_RECORD_SAMPLE
+ * payload in 64-bit chunks. That leaves 64-bit fields (like offset, ip, cookie)
+ * in host endianness, but scrambles the 24-byte struct perf_build_id (which
+ * contains a 16-bit reserved field, a 1-byte size, and a 20-byte byte array).
+ * Undo the 64-bit chunk swap on struct perf_build_id and byte-swap its 16-bit
+ * field.
+ */
+static void perf_build_id__undo_bswap_64(struct perf_build_id *bid)
+{
+	mem_bswap_64(bid, sizeof(*bid));
+	bid->__reserved_2 = bswap_16(bid->__reserved_2);
+}
+
+static int parse_callchain_build_id_offset(const __u64 **arrayp, const void *endp,
+					   struct perf_sample *data, bool swapped)
+{
+	const __u64 *array = *arrayp;
+	__u64 *hdr;
+	union u64_swap u;
+	u32 nr_build_ids, nr_offsets;
+	u32 pos = 0, aligned_bids_len;
+	u8 *raw_bytes;
+	u8 *build_ids = NULL;
+	u64 *offsets = NULL;
+
+	if ((const void *)(array + 1) > endp)
+		return -EFAULT;
+
+	hdr = (__u64 *)array++;
+	u.val64 = *hdr;
+	if (swapped) {
+		/* undo swap of words, then swap_32 */
+		u.val64 = bswap_64(u.val64);
+		u.val32[0] = bswap_32(u.val32[0]);
+		u.val32[1] = bswap_32(u.val32[1]);
+	}
+	nr_build_ids = u.val32[0];
+	nr_offsets = u.val32[1];
+	if (nr_build_ids > 254)
+		return -EFAULT;
+
+	raw_bytes = (u8 *)array;
+	for (u32 i = 0; i < nr_build_ids; i++) {
+		u32 byte_idx = swapped ? (pos ^ 7) : pos;
+		u8 bid_size;
+
+		if ((const void *)(raw_bytes + (pos | 7) + 1) > endp)
+			return -EFAULT;
+		bid_size = raw_bytes[byte_idx];
+		if (bid_size == 0 || bid_size > 20)
+			return -EFAULT;
+		pos += 1 + bid_size;
+	}
+	aligned_bids_len = ALIGN(pos, sizeof(u64));
+	if ((const void *)(raw_bytes + aligned_bids_len) > endp)
+		return -EFAULT;
+
+	array += aligned_bids_len / sizeof(u64);
+	if (nr_offsets > (size_t)((const u8 *)endp - (const u8 *)array) / sizeof(u64))
+		return -EFAULT;
+
+	if (swapped) {
+		*hdr = u.val64;
+		if (aligned_bids_len > 0)
+			mem_bswap_64(raw_bytes, aligned_bids_len);
+	}
+	if (aligned_bids_len > 0)
+		build_ids = raw_bytes;
+	if (nr_offsets > 0)
+		offsets = (u64 *)array;
+	array += nr_offsets;
+
+	data->callchain_bid.nr_build_ids = nr_build_ids;
+	data->callchain_bid.nr_offsets = nr_offsets;
+	data->callchain_bid.build_ids_len = aligned_bids_len;
+	data->callchain_bid.build_ids = build_ids;
+	data->callchain_bid.offsets = offsets;
+	*arrayp = array;
+	return 0;
+}
+
 int __evsel__parse_sample(struct evsel *evsel, union perf_event *event,
 			  struct perf_sample *data, bool needs_swap)
 {
@@ -3472,14 +3555,21 @@ int __evsel__parse_sample(struct evsel *evsel, union perf_event *event,
 	data->vcpu = -1;
 
 	if (event->header.type == PERF_RECORD_CALLCHAIN_DEFERRED) {
-		const u64 max_callchain_nr = UINT64_MAX / sizeof(u64);
-
 		OVERFLOW_CHECK_u64(&event->callchain_deferred.nr);
-		data->callchain = (struct ip_callchain *)&event->callchain_deferred.nr;
-		if (data->callchain->nr > max_callchain_nr)
-			goto out_efault;
-		OVERFLOW_CHECK(event->callchain_deferred.ips,
-			       data->callchain->nr * sizeof(u64), max_size);
+		if (event->header.misc & PERF_RECORD_MISC_MMAP_BUILD_ID) {
+			array = (const __u64 *)&event->callchain_deferred.nr_build_ids;
+			if (parse_callchain_build_id_offset(&array, endp, data,
+							    /*swapped=*/false))
+				goto out_efault;
+		} else {
+			const u64 max_callchain_nr = UINT64_MAX / sizeof(u64);
+
+			data->callchain = (struct ip_callchain *)&event->callchain_deferred.nr;
+			if (data->callchain->nr > max_callchain_nr)
+				goto out_efault;
+			OVERFLOW_CHECK(event->callchain_deferred.ips,
+				       data->callchain->nr * sizeof(u64), max_size);
+		}
 
 		data->deferred_cookie = event->callchain_deferred.cookie;
 
@@ -3903,6 +3993,55 @@ int __evsel__parse_sample(struct evsel *evsel, union perf_event *event,
 	if (type & PERF_SAMPLE_CODE_PAGE_SIZE) {
 		data->code_page_size = *array;
 		array++;
+	}
+
+	if (type & PERF_SAMPLE_BUILD_ID_OFFSET) {
+		const struct perf_sample_build_id_offset *entry =
+			(const struct perf_sample_build_id_offset *)array;
+
+		OVERFLOW_CHECK(array, sizeof(*entry), max_size);
+		if (evsel->core.attr.defer_callchain && entry->zero == 0 &&
+		    entry->context == PERF_CONTEXT_USER_DEFERRED) {
+			data->deferred_bid = true;
+			data->deferred_callchain = true;
+			data->deferred_cookie = entry->cookie;
+			data->bid.bid = (struct perf_build_id *)&entry->bid;
+			data->bid.offset = entry->ip;
+		} else {
+			struct perf_build_id *bid =
+				(struct perf_build_id *)&entry->bid;
+
+			/*
+			 * perf_event__all64_swap() already swapped the sample
+			 * in 64-bit chunks, so entry->offset is already in host
+			 * endianness; undo the 64-bit swap on the build ID
+			 * bytes in-place so re-parsing with needs_swap=false
+			 * sees host layout.
+			 */
+			if (swapped)
+				perf_build_id__undo_bswap_64(bid);
+			data->bid.bid = bid;
+			data->bid.offset = entry->offset;
+		}
+		if (!(type & PERF_SAMPLE_IP))
+			data->ip = data->bid.offset;
+		array += sizeof(*entry) / sizeof(u64);
+	} else {
+		data->bid.bid = NULL;
+		data->bid.offset = 0;
+	}
+
+	if (type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET) {
+		if (parse_callchain_build_id_offset(&array, endp, data, swapped))
+			goto out_efault;
+		if (evsel->core.attr.defer_callchain &&
+		    data->callchain_bid.nr_offsets >= 2 &&
+		    data->callchain_bid.offsets[data->callchain_bid.nr_offsets - 2] ==
+			    PERF_CONTEXT_USER_DEFERRED) {
+			data->deferred_cookie =
+				data->callchain_bid.offsets[data->callchain_bid.nr_offsets - 1];
+			data->deferred_callchain = true;
+		}
 	}
 
 	if (type & PERF_SAMPLE_AUX) {
