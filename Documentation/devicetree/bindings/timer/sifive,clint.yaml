@@ -27,6 +27,7 @@ description:
 properties:
   compatible:
     oneOf:
+      - const: esp,esp32p4-clint
       - items:
           - enum:
               - canaan,k210-clint       # Canaan Kendryte K210
@@ -74,6 +75,17 @@ properties:
     minItems: 1
     maxItems: 4095
 
+if:
+  properties:
+    compatible:
+      const: esp,esp32p4-clint
+then:
+  properties:
+    interrupts-extended:
+      items:
+        - description: Machine-mode software interrupt
+        - description: Machine-mode timer interrupt
+
 additionalProperties: false
 
 required:
@@ -90,5 +102,21 @@ examples:
                             <&cpu3intc 3>, <&cpu3intc 7>,
                             <&cpu4intc 3>, <&cpu4intc 7>;
       reg = <0x2000000 0x10000>;
+    };
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    timer@20000000 {
+        compatible = "esp,esp32p4-clint";
+        reg = <0x20000000 0x10000>;
+        interrupts-extended = <&clic 3 IRQ_TYPE_LEVEL_HIGH>,
+                              <&clic 7 IRQ_TYPE_LEVEL_HIGH>;
+    };
+
+    clic: interrupt-controller@20800000 {
+        compatible = "esp,esp32p4-clic";
+        reg = <0x20800000 0x10000>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
     };
 ...
