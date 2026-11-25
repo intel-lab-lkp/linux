@@ -218,14 +218,12 @@ static unsigned int ccp5_get_free_slots(struct ccp_cmd_queue *cmd_q)
 	return n % COMMANDS_PER_QUEUE; /* Always one unused spot */
 }
 
-static int ccp5_do_cmd(struct ccp5_desc *desc,
-		       struct ccp_cmd_queue *cmd_q)
+static void ccp5_submit_cmd(struct ccp5_desc *desc,
+			    struct ccp_cmd_queue *cmd_q)
 {
 	__le32 *mP;
 	u32 *dP;
-	u32 tail;
-	int	i;
-	int ret = 0;
+	int i;
 
 	cmd_q->total_ops++;
 
@@ -233,6 +231,7 @@ static int ccp5_do_cmd(struct ccp5_desc *desc,
 		CCP5_CMD_IOC(desc) = 1;
 		CCP5_CMD_SOC(desc) = 0;
 	}
+
 	mutex_lock(&cmd_q->q_mutex);
 
 	mP = (__le32 *)&cmd_q->qbase[cmd_q->qidx];
@@ -241,6 +240,16 @@ static int ccp5_do_cmd(struct ccp5_desc *desc,
 		mP[i] = cpu_to_le32(dP[i]); /* handle endianness */
 
 	cmd_q->qidx = (cmd_q->qidx + 1) % COMMANDS_PER_QUEUE;
+
+	mutex_unlock(&cmd_q->q_mutex);
+}
+
+static int ccp5_run_queue(struct ccp_cmd_queue *cmd_q, bool wait)
+{
+	u32 tail;
+	int ret = 0;
+
+	mutex_lock(&cmd_q->q_mutex);
 
 	/* The data used by this command must be flushed to memory */
 	wmb();
@@ -253,7 +262,7 @@ static int ccp5_do_cmd(struct ccp5_desc *desc,
 	iowrite32(cmd_q->qcontrol | CMD5_Q_RUN, cmd_q->reg_control);
 	mutex_unlock(&cmd_q->q_mutex);
 
-	if (CCP5_CMD_IOC(desc)) {
+	if (wait) {
 		/* Wait for the job to complete */
 		ret = wait_event_interruptible(cmd_q->int_queue,
 					       cmd_q->int_rcvd);
@@ -262,8 +271,7 @@ static int ccp5_do_cmd(struct ccp5_desc *desc,
 			 * moving the head pointer
 			 */
 			if (cmd_q->cmd_error)
-				ccp_log_error(cmd_q->ccp,
-					      cmd_q->cmd_error);
+				ccp_log_error(cmd_q->ccp, cmd_q->cmd_error);
 			iowrite32(tail, cmd_q->reg_head_lo);
 			if (!ret)
 				ret = -EIO;
@@ -272,6 +280,19 @@ static int ccp5_do_cmd(struct ccp5_desc *desc,
 	}
 
 	return ret;
+}
+
+static int ccp5_run_cmd(struct ccp_op *op)
+{
+	return ccp5_run_queue(op->cmd_q, op->ioc);
+}
+
+static int ccp5_do_cmd(struct ccp5_desc *desc,
+		       struct ccp_cmd_queue *cmd_q)
+{
+	ccp5_submit_cmd(desc, cmd_q);
+
+	return ccp5_run_queue(cmd_q, CCP5_CMD_IOC(desc));
 }
 
 static int ccp5_perform_aes(struct ccp_op *op)
@@ -1111,6 +1132,7 @@ static const struct ccp_actions ccp5_actions = {
 	.rsa = ccp5_perform_rsa,
 	.passthru = ccp5_perform_passthru,
 	.ecc = ccp5_perform_ecc,
+	.run = ccp5_run_cmd,
 	.sballoc = ccp_lsb_alloc,
 	.sbfree = ccp_lsb_free,
 	.init = ccp5_init,
