@@ -1731,7 +1731,9 @@ static void iwl_mvm_rx_tx_cmd_single(struct iwl_mvm *mvm,
 		    mvmsta->sta_state < IEEE80211_STA_AUTHORIZED)
 			iwl_mvm_toggle_tx_ant(mvm, &mvmsta->tx_ant);
 
-		if (sta->wme && tid != IWL_MGMT_TID) {
+		if (sta->wme && tid != IWL_MGMT_TID &&
+		    !IWL_FW_CHECK(mvm, tid >= ARRAY_SIZE(mvmsta->tid_data),
+				  "invalid TID %d in TX response\n", tid)) {
 			struct iwl_mvm_tid_data *tid_data =
 				&mvmsta->tid_data[tid];
 			bool send_eosp_ndp = false;
@@ -1863,6 +1865,10 @@ static void iwl_mvm_rx_tx_cmd_agg(struct iwl_mvm *mvm,
 
 	if (WARN_ON_ONCE(queue < IWL_MVM_DQA_MIN_DATA_QUEUE &&
 			 (queue != IWL_MVM_DQA_BSS_CLIENT_QUEUE)))
+		return;
+
+	if (IWL_FW_CHECK(mvm, tid >= ARRAY_SIZE(mvmsta->tid_data),
+			 "invalid TID %d in agg TX response\n", tid))
 		return;
 
 	iwl_mvm_rx_tx_cmd_agg_dbg(mvm, pkt);
