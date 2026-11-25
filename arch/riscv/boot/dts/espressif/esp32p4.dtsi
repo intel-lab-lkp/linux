@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		/* Firmware supplies the timebase-frequency before boot. */
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "esp,esp32p4-hp", "riscv";
+			reg = <0>;
+			mmu-type = "riscv,none";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "a", "f", "c",
+					       "zicsr", "zifencei";
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "esp,esp32p4-hp", "riscv";
+			reg = <1>;
+			mmu-type = "riscv,none";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "a", "f", "c",
+					       "zicsr", "zifencei";
+		};
+	};
+
+	clic: interrupt-controller@20800000 {
+		compatible = "esp,esp32p4-clic";
+		reg = <0x20800000 0x10000>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+
+	intmtx0: interrupt-controller@500d6000 {
+		compatible = "esp,esp32p4-intmtx";
+		reg = <0x500d6000 0x400>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#address-cells = <0>;
+		interrupt-parent = <&clic>;
+
+		status = "disabled";
+	};
+
+	uart0: serial@500ca000 {
+		compatible = "esp,esp32p4-uart";
+		reg = <0x500ca000 0x1000>;
+		interrupts-extended = <&intmtx0 31 IRQ_TYPE_LEVEL_HIGH>;
+
+		status = "disabled";
+	};
+
+	timer@20000000 {
+		compatible = "esp,esp32p4-clint";
+		reg = <0x20000000 0x10000>;
+		interrupts-extended = <&clic 3 IRQ_TYPE_LEVEL_HIGH>,
+				      <&clic 7 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};

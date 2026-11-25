@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "esp32p4.dtsi"
+
+/ {
+	model = "Waveshare ESP32-P4-Module-DEV-KIT";
+	compatible = "waveshare,esp32-p4-module-dev-kit", "esp,esp32p4";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	xtal40m: clock-40000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <40000000>;
+	};
+
+	memory@48000000 {
+		device_type = "memory";
+		reg = <0x48000000 0x02000000>;
+	};
+};
+
+&clic {
+	compatible = "esp,esp32p4-v3-clic";
+};
+
+&intmtx0 {
+	compatible = "esp,esp32p4-v3-intmtx";
+
+	status = "okay";
+};
+
+&uart0 {
+	clocks = <&xtal40m>;
+
+	status = "okay";
+};
