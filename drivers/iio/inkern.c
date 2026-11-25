@@ -145,6 +145,7 @@ static int __fwnode_iio_channel_get(struct iio_channel *channel,
 				    struct fwnode_handle *fwnode, int index)
 {
 	struct fwnode_reference_args iiospec;
+	struct iio_dev_opaque *iio_dev_opaque;
 	struct device *idev;
 	struct iio_dev *indio_dev;
 	int err;
@@ -162,15 +163,23 @@ static int __fwnode_iio_channel_get(struct iio_channel *channel,
 	}
 
 	indio_dev = dev_to_iio_dev(idev);
+	iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	channel->indio_dev = indio_dev;
-	if (indio_dev->info->fwnode_xlate)
-		index = indio_dev->info->fwnode_xlate(indio_dev, &iiospec);
-	else
-		index = __fwnode_iio_simple_xlate(indio_dev, &iiospec);
+	scoped_guard(mutex, &iio_dev_opaque->info_exist_lock) {
+		if (!indio_dev->info)
+			index = -ENODEV;
+		else if (indio_dev->info->fwnode_xlate)
+			index = indio_dev->info->fwnode_xlate(indio_dev, &iiospec);
+		else
+			index = __fwnode_iio_simple_xlate(indio_dev, &iiospec);
+		if (index >= indio_dev->num_channels)
+			index = -EINVAL;
+		if (index >= 0)
+			channel->channel = &indio_dev->channels[index];
+	}
 	fwnode_handle_put(iiospec.fwnode);
 	if (index < 0)
 		goto err_put;
-	channel->channel = &indio_dev->channels[index];
 
 	return 0;
 
