@@ -447,8 +447,24 @@ static void tegra20_channel_host1x_syncpt_free(struct tegra_vi_channel *chan)
 	host1x_syncpt_put(chan->frame_start_sp[0]);
 }
 
-static void tegra20_fmt_align(struct v4l2_pix_format *pix, unsigned int bpp)
+static void tegra20_fmt_align(struct v4l2_pix_format *pix,
+			      struct v4l2_frmsize_stepwise *stepwise,
+			      unsigned int bpp)
 {
+	if (stepwise) {
+		stepwise->min_width = TEGRA20_MIN_WIDTH;
+		stepwise->min_height = TEGRA20_MIN_HEIGHT;
+
+		stepwise->max_width = TEGRA20_MAX_WIDTH;
+		stepwise->max_height = TEGRA20_MAX_HEIGHT;
+
+		/* Size must be div2 */
+		stepwise->step_width = 2;
+		stepwise->step_height = 2;
+
+		return;
+	}
+
 	pix->width  = clamp(pix->width,  TEGRA20_MIN_WIDTH,  TEGRA20_MAX_WIDTH);
 	pix->height = clamp(pix->height, TEGRA20_MIN_HEIGHT, TEGRA20_MAX_HEIGHT);
 

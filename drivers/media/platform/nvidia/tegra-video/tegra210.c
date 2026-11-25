@@ -229,11 +229,27 @@ static void tegra210_channel_host1x_syncpt_free(struct tegra_vi_channel *chan)
 	}
 }
 
-static void tegra210_fmt_align(struct v4l2_pix_format *pix, unsigned int bpp)
+static void tegra210_fmt_align(struct v4l2_pix_format *pix,
+			       struct v4l2_frmsize_stepwise *stepwise,
+			       unsigned int bpp)
 {
 	unsigned int min_bpl;
 	unsigned int max_bpl;
 	unsigned int bpl;
+
+	if (stepwise) {
+		stepwise->min_width = TEGRA210_MIN_WIDTH;
+		stepwise->min_height = TEGRA210_MAX_WIDTH;
+
+		stepwise->max_width = TEGRA210_MIN_HEIGHT;
+		stepwise->max_height = TEGRA210_MAX_HEIGHT;
+
+		/* Size must be div2 */
+		stepwise->step_width = 2;
+		stepwise->step_height = 2;
+
+		return;
+	}
 
 	/*
 	 * The transfer alignment requirements are expressed in bytes.
