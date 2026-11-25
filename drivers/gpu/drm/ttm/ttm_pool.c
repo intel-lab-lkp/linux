@@ -36,7 +36,10 @@
 #include <linux/dma-mapping.h>
 #include <linux/debugfs.h>
 #include <linux/highmem.h>
+#include <linux/jiffies.h>
 #include <linux/sched/mm.h>
+#include <linux/sizes.h>
+#include <linux/workqueue.h>
 
 #ifdef CONFIG_X86
 #include <asm/set_memory.h>
@@ -134,8 +137,20 @@ static unsigned long page_pool_size;
 MODULE_PARM_DESC(page_pool_size, "Number of pages in the WC/UC/DMA pool per NUMA node");
 module_param(page_pool_size, ulong, 0644);
 
+static unsigned int page_pool_idle_ms = 5000;
+
+MODULE_PARM_DESC(page_pool_idle_ms, "TTM page pool reclaim delay in ms (0 disables it)");
+module_param(page_pool_idle_ms, uint, 0444);
+
+static unsigned long page_pool_idle_reserve = SZ_128M / PAGE_SIZE;
+
+MODULE_PARM_DESC(page_pool_idle_reserve, "Target pages to retain per NUMA node after delayed reclaim");
+module_param(page_pool_idle_reserve, ulong, 0444);
+
 static unsigned long pool_node_limit[MAX_NUMNODES];
 static atomic_long_t allocated_pages[MAX_NUMNODES];
+static struct delayed_work pool_idle_work;
+static unsigned long pool_idle_delay;
 
 static struct ttm_pool_type global_write_combined[NR_PAGE_ORDERS];
 static struct ttm_pool_type global_uncached[NR_PAGE_ORDERS];
@@ -322,6 +337,21 @@ static void ttm_pool_unmap(struct ttm_pool *pool, dma_addr_t dma_addr,
 		       DMA_BIDIRECTIONAL);
 }
 
+/* Start one reclaim window for the shared pool when a node exceeds its reserve. */
+static void ttm_pool_note_return(int nid)
+{
+	unsigned long reserve = min(page_pool_idle_reserve, pool_node_limit[nid]);
+	long pages;
+
+	if (!pool_idle_delay || delayed_work_pending(&pool_idle_work))
+		return;
+
+	pages = atomic_long_read(&allocated_pages[nid]);
+	if (pages > 0 && pages > reserve)
+		queue_delayed_work(system_dfl_long_wq, &pool_idle_work,
+				   pool_idle_delay);
+}
+
 /* Give pages into a specific pool_type */
 static void ttm_pool_type_give(struct ttm_pool_type *pt, struct page *p)
 {
@@ -335,14 +365,17 @@ static void ttm_pool_type_give(struct ttm_pool_type *pt, struct page *p)
 			clear_page(page_address(p + i));
 	}
 
+	/* Account for the pages before a concurrent shrinker can take them. */
+	atomic_long_add(num_pages, &allocated_pages[nid]);
+	mod_lruvec_page_state(p, NR_GPU_ACTIVE, -num_pages);
+	mod_lruvec_page_state(p, NR_GPU_RECLAIM, num_pages);
+
 	INIT_LIST_HEAD(&p->lru);
 	rcu_read_lock();
 	list_lru_add(&pt->pages, &p->lru, nid, NULL);
 	rcu_read_unlock();
 
-	atomic_long_add(num_pages, &allocated_pages[nid]);
-	mod_lruvec_page_state(p, NR_GPU_ACTIVE, -num_pages);
-	mod_lruvec_page_state(p, NR_GPU_RECLAIM, num_pages);
+	ttm_pool_note_return(nid);
 }
 
 static enum lru_status take_one_from_lru(struct list_head *item,
@@ -452,7 +485,8 @@ static struct ttm_pool_type *ttm_pool_select_type(struct ttm_pool *pool,
 }
 
 /* Free pages using the per-node shrinker list */
-static unsigned int ttm_pool_shrink(int nid, unsigned long num_to_free)
+static unsigned int ttm_pool_shrink(int nid, unsigned long num_to_free,
+				    unsigned long page_budget)
 {
 	LIST_HEAD(dispose);
 	struct ttm_pool_type *pt;
@@ -464,6 +498,10 @@ static unsigned int ttm_pool_shrink(int nid, unsigned long num_to_free)
 	list_move_tail(&pt->shrinker_list, &shrinker_list);
 	spin_unlock(&shrinker_lock);
 
+	/* A list entry represents a whole compound allocation. */
+	if (page_budget)
+		num_to_free = min(num_to_free, ((page_budget - 1) >> pt->order) + 1);
+
 	num_pages = list_lru_walk_node(&pt->pages, nid, pool_move_to_dispose_list, &dispose, &num_to_free);
 	num_pages *= 1 << pt->order;
 
@@ -471,6 +509,46 @@ static unsigned int ttm_pool_shrink(int nid, unsigned long num_to_free)
 	up_read(&pool_shrink_rwsem);
 
 	return num_pages;
+}
+
+/* Trim excess pooled pages when the fixed reclaim window expires. */
+static void ttm_pool_shrink_idle(struct work_struct *work)
+{
+	const unsigned long batch = 1UL << (MAX_PAGE_ORDER / 2);
+	size_t nr_types;
+	int nid;
+
+	spin_lock(&shrinker_lock);
+	nr_types = list_count_nodes(&shrinker_list);
+	spin_unlock(&shrinker_lock);
+
+	for_each_node_state(nid, N_MEMORY) {
+		unsigned long reserve = min(page_pool_idle_reserve,
+					    pool_node_limit[nid]);
+		long pages = atomic_long_read(&allocated_pages[nid]);
+		unsigned long budget;
+		size_t empty = 0;
+
+		if (pages <= 0 || pages <= reserve)
+			continue;
+
+		/* Bound freed pages and scans that make no progress. */
+		budget = pages - reserve;
+		while (budget && empty < nr_types && pages > 0 && pages > reserve) {
+			unsigned long freed;
+
+			freed = ttm_pool_shrink(nid, batch, min(budget, pages - reserve));
+			budget -= min(budget, freed);
+			empty = freed ? 0 : empty + 1;
+			cond_resched();
+			pages = atomic_long_read(&allocated_pages[nid]);
+		}
+
+		/* Concurrent returns or scans of empty lists can leave excess. */
+		if (pages > 0 && pages > reserve)
+			queue_delayed_work(system_dfl_long_wq, &pool_idle_work,
+					   pool_idle_delay);
+	}
 }
 
 /* Return the allocation order based for a page */
@@ -978,13 +1056,14 @@ int ttm_pool_restore_and_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 void ttm_pool_free(struct ttm_pool *pool, struct ttm_tt *tt)
 {
 	int nid = ttm_pool_nid(pool);
+	unsigned long limit = pool_node_limit[nid];
+	long pages;
 
 	ttm_pool_free_range(pool, tt, tt->caching, 0, tt->num_pages);
 
-	while (atomic_long_read(&allocated_pages[nid]) > pool_node_limit[nid]) {
-		unsigned long diff = atomic_long_read(&allocated_pages[nid]) - pool_node_limit[nid];
-		ttm_pool_shrink(nid, diff);
-	}
+	while ((pages = atomic_long_read(&allocated_pages[nid])) > 0 &&
+	       pages > limit)
+		ttm_pool_shrink(nid, pages - limit, 0);
 }
 EXPORT_SYMBOL(ttm_pool_free);
 
@@ -1309,7 +1388,7 @@ static unsigned long ttm_pool_shrinker_scan(struct shrinker *shrink,
 	unsigned long num_freed = 0;
 
 	do
-		num_freed += ttm_pool_shrink(sc->nid, sc->nr_to_scan);
+		num_freed += ttm_pool_shrink(sc->nid, sc->nr_to_scan, 0);
 	while (num_freed < sc->nr_to_scan &&
 	       atomic_long_read(&allocated_pages[sc->nid]));
 
@@ -1492,8 +1571,11 @@ static inline u64 ttm_get_node_memory_size(int nid)
 int ttm_pool_mgr_init(unsigned long num_pages)
 {
 	unsigned int i;
-
 	int nid;
+
+	pool_idle_delay = msecs_to_jiffies(page_pool_idle_ms);
+	INIT_DELAYED_WORK(&pool_idle_work, ttm_pool_shrink_idle);
+
 	for_each_node(nid) {
 		if (!page_pool_size) {
 			u64 node_size = ttm_get_node_memory_size(nid);
@@ -1550,6 +1632,8 @@ int ttm_pool_mgr_init(unsigned long num_pages)
 void ttm_pool_mgr_fini(void)
 {
 	unsigned int i;
+
+	disable_delayed_work_sync(&pool_idle_work);
 
 	for (i = 0; i < NR_PAGE_ORDERS; ++i) {
 		ttm_pool_type_fini(&global_write_combined[i]);
