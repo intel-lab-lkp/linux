@@ -949,10 +949,18 @@ static int cxl_mem_activate_fw(struct cxl_memdev_state *mds, int slot)
 	if (slot == 0 || slot > mds->fw.num_slots)
 		return -EINVAL;
 
+	/*
+	 * Activate FW may complete as a background operation. Without a
+	 * poll budget the mailbox gives up at once and reports a timeout
+	 * even though the device is still activating. Use the same budget
+	 * as Transfer FW.
+	 */
 	mbox_cmd = (struct cxl_mbox_cmd) {
 		.opcode = CXL_MBOX_OP_ACTIVATE_FW,
 		.size_in = sizeof(activate),
 		.payload_in = &activate,
+		.poll_interval_ms = 1000,
+		.poll_count = 30,
 	};
 
 	/* Only offline activation supported for now */
