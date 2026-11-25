@@ -6,6 +6,7 @@
 #include <linux/compiler.h>
 #include <asm/synch.h>
 #include <linux/bug.h>
+#include <linux/types.h>
 
 #ifdef __BIG_ENDIAN
 #define BITOFF_CAL(size, off)	((sizeof(u32) - size - off) * BITS_PER_BYTE)
@@ -615,6 +616,65 @@ __cmpxchg_u64_acquire(u64 *p, unsigned long old, unsigned long new)
 
 	return prev;
 }
+#endif
+
+#ifdef CONFIG_HAVE_CMPXCHG_DOUBLE
+union __u128_halves {
+	u128 full __mode(PTI);
+	struct {
+		u64 low, high;
+	};
+};
+
+#define __CMPXCHG128(name, entry_mb, exit_mb)			\
+static __always_inline u128					\
+__cmpxchg_u128##name(volatile u128 *p, u128 old, u128 new)	\
+{								\
+	union __u128_halves tmp, r, o = { .full = (old) };	\
+								\
+	__asm__ __volatile__ (					\
+	entry_mb						\
+"1:     lqarx   %[r],0,%[ptr]\n"				\
+"       xor     %L[t],%L[r],%[ol]\n"				\
+"       xor     %[t],%[r],%[oh]\n"				\
+"       or.     %[t],%[t],%L[t]\n"				\
+"       bne-    2f\n"						\
+"       mr      %L[t],%[n]\n"					\
+"       mr      %[t],%L[n]\n"					\
+"       stqcx.  %[t],0,%[ptr]\n"				\
+"       bne-    1b\n"						\
+	exit_mb							\
+"2:     mr      %[t],%[r]\n"					\
+"       mr      %[r],%L[r]\n"					\
+"       mr      %L[r],%[t]\n"					\
+	: [r] "=&r" (r.full),					\
+	  [t] "=&r" (tmp.full), "+m" (*p)			\
+	: [ptr] "r" (p),					\
+	  [ol] "r" (o.low), [oh] "r" (o.high),			\
+	  [n] "r" (new)						\
+	: "cc", "memory");					\
+								\
+	return r.full;						\
+}
+
+__CMPXCHG128(, PPC_ATOMIC_ENTRY_BARRIER, PPC_ATOMIC_EXIT_BARRIER)
+__CMPXCHG128(_local, ,)
+
+#undef __CMPXCHG128
+
+#define system_has_cmpxchg128() 1
+
+#define arch_cmpxchg128(ptr, o, n)				\
+({								\
+	BUILD_BUG_ON(sizeof(*(ptr)) != 16);			\
+	__cmpxchg_u128((ptr), (o), (n));			\
+})
+
+#define arch_cmpxchg128_local(ptr, o, n)			\
+({								\
+	BUILD_BUG_ON(sizeof(*(ptr)) != 16);			\
+	__cmpxchg_u128_local((ptr), (o), (n));			\
+})
 #endif
 
 static __always_inline unsigned long
