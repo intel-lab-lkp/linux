@@ -107,6 +107,8 @@ struct rcar_gen3_thermal_priv {
 	struct rcar_gen3_thermal_tsc *tscs[TSC_MAX_NUM];
 	struct thermal_zone_device_ops ops;
 	unsigned int num_tscs;
+	int irqs[2];
+	unsigned int num_irqs;
 	int ptat[3];
 	int tj_t;
 	const struct rcar_thermal_info *info;
@@ -466,9 +468,25 @@ static const struct of_device_id rcar_gen3_thermal_dt_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, rcar_gen3_thermal_dt_ids);
 
+static void rcar_gen3_thermal_free_irqs(struct device *dev,
+					struct rcar_gen3_thermal_priv *priv)
+{
+	while (priv->num_irqs)
+		devm_free_irq(dev, priv->irqs[--priv->num_irqs], priv);
+}
+
 static void rcar_gen3_thermal_remove(struct platform_device *pdev)
 {
+	struct rcar_gen3_thermal_priv *priv = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
+	unsigned int i;
+
+	for (i = 0; i < priv->num_tscs; i++) {
+		rcar_gen3_thermal_write(priv->tscs[i], REG_GEN3_IRQEN, 0);
+		rcar_gen3_thermal_write(priv->tscs[i], REG_GEN3_IRQMSK, 0);
+	}
+
+	rcar_gen3_thermal_free_irqs(dev, priv);
 
 	pm_runtime_put(dev);
 	pm_runtime_disable(dev);
@@ -491,22 +509,32 @@ static int rcar_gen3_thermal_request_irqs(struct rcar_gen3_thermal_priv *priv,
 
 	for (i = 0; i < 2; i++) {
 		irq = platform_get_irq_optional(pdev, i);
-		if (irq < 0)
-			return irq;
+		if (irq < 0) {
+			ret = irq;
+			goto release;
+		}
 
 		irqname = devm_kasprintf(dev, GFP_KERNEL, "%s:ch%d",
 					 dev_name(dev), i);
-		if (!irqname)
-			return -ENOMEM;
+		if (!irqname) {
+			ret = -ENOMEM;
+			goto release;
+		}
 
 		ret = devm_request_threaded_irq(dev, irq, NULL,
 						rcar_gen3_thermal_irq,
 						IRQF_ONESHOT, irqname, priv);
 		if (ret)
-			return ret;
+			goto release;
+
+		priv->irqs[priv->num_irqs++] = irq;
 	}
 
 	return 0;
+
+release:
+	rcar_gen3_thermal_free_irqs(dev, priv);
+	return ret;
 }
 
 static int rcar_gen3_thermal_probe(struct platform_device *pdev)
