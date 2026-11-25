@@ -13,7 +13,8 @@ maintainers:
 description:
   ESP32 UART controller is a part of the ESP32 SoC.
   ESP32S3 UART controller is a part of the ESP32S3 SoC.
-  Both SoCs are produced by Espressif Systems Co. Ltd.
+  ESP32-P4 UART controller is a part of the ESP32-P4 SoC.
+  These SoCs are produced by Espressif Systems Co. Ltd.
 
 allOf:
   - $ref: serial.yaml#
@@ -22,6 +23,7 @@ properties:
   compatible:
     enum:
       - esp,esp32-uart
+      - esp,esp32p4-uart
       - esp,esp32s3-uart
 
   reg:
