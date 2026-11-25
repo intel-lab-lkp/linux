@@ -57,7 +57,9 @@ properties:
         maxItems: 1
 
       phys:
-        maxItems: 1
+        minItems: 1
+        maxItems: 2
+        description: One entry per SerDes lane of the link.
 
     required:
       - reg
@@ -124,7 +126,7 @@ examples:
                 ranges;
 
                 device_type = "pci";
-                phys = <&serdes0 PHY_TYPE_PCIE 0 0>;
+                phys = <&serdes0 0 PHY_TYPE_PCIE 0 0>;
             };
         };
     };
