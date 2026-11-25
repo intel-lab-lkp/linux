@@ -1356,7 +1356,7 @@ static int wil_cfg80211_connect(struct wiphy *wiphy,
 	rc = wil_get_wmi_edmg_channel(wil, sme->edmg.bw_config,
 				      sme->edmg.channels, &conn.edmg_channel);
 	if (rc < 0)
-		return rc;
+		goto out;
 
 	ether_addr_copy(conn.bssid, bss->bssid);
 	ether_addr_copy(conn.dst_mac, bss->bssid);
