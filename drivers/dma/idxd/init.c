@@ -197,6 +197,8 @@ static int idxd_setup_wqs(struct idxd_device *idxd)
 		conf_dev = wq_confdev(wq);
 		wq->id = i;
 		wq->idxd = idxd;
+		mutex_init(&wq->uc_lock);
+		xa_init(&wq->upasid_xa);
 		device_initialize(conf_dev);
 		conf_dev->parent = idxd_confdev(idxd);
 		conf_dev->bus = &dsa_bus_type;
@@ -231,8 +233,6 @@ static int idxd_setup_wqs(struct idxd_device *idxd)
 			}
 			bitmap_copy(wq->opcap_bmap, idxd->opcap_bmap, IDXD_MAX_OPCAP_BITS);
 		}
-		mutex_init(&wq->uc_lock);
-		xa_init(&wq->upasid_xa);
 		idxd->wqs[i] = wq;
 	}
 
