@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mmdvfs.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek Multimedia Dynamic Voltage and Frequency Scaling (MMDVFS)
+
+maintainers:
+  - MediaTek MMDVFS Team <linux-mediatek@lists.infradead.org>
+
+description:
+  MediaTek MMDVFS provides dynamic voltage and frequency scaling for multimedia
+  hardware accelerators. The controller exposes virtual clocks that multimedia
+  consumers use through the common clock framework. The driver aggregates
+  consumer rate requests and sends the resulting DVFS votes to the multimedia
+  hardware voter and VCP firmware.
+
+select: false
+
+properties:
+  mediatek,vcp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the MediaTek VCP remote processor used for MMDVFS shared
+      memory, feature registration, notifier, and IPI operations.
+
+  mediatek,mmup-sram:
+    type: boolean
+    description:
+      Use the MMUP SRAM window for MMDVFS callback records and status data.
+
+  mediatek,mmup-enable:
+    type: boolean
+    description:
+      Enable the MMUP path for MMDVFS shared memory and IPI handling.
+
+  mediatek,vcp-ipi-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      VCP IPI channel id for MMDVFS. If omitted, the driver uses the platform
+      default.
+
+  mediatek,mmup-ipi-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      MMUP IPI channel id for MMDVFS. If omitted, the driver uses the platform
+      default.
+
+  "#clock-cells":
+    const: 1
+    description:
+      MMDVFS clock specifier. Consumers pass an SoC-specific MMDVFS clock
+      index.
+
+required:
+  - mediatek,vcp
+  - "#clock-cells"
+
+additionalProperties: true

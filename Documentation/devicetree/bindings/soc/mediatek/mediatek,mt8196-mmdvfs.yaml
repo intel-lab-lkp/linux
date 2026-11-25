@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt8196-mmdvfs.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT8196 Multimedia Dynamic Voltage and Frequency Scaling
+
+maintainers:
+  - MediaTek MMDVFS Team <linux-mediatek@lists.infradead.org>
+
+allOf:
+  - $ref: mediatek,mmdvfs.yaml#
+
+select:
+  properties:
+    compatible:
+      contains:
+        enum:
+          - mediatek,mt8196-mmdvfs
+  required:
+    - compatible
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt8196-mmdvfs
+
+  mediatek,hwccf:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the MT8196 multimedia hardware clock control fabric syscon
+      used for AP-side hardware votes.
+
+  mediatek,mux-opp-tables:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    minItems: 7
+    maxItems: 7
+    description: |
+      OPP tables for the seven MT8196 MMDVFS muxes, in this order:
+      display, MDP, SMI, VENC, VDEC, IMG, CAM. MDP and MML share
+      the MDP mux. Each OPP entry must have opp-hz and opp-level.
+
+required:
+  - compatible
+  - mediatek,hwccf
+  - mediatek,mux-opp-tables
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt8196-mmdvfs.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        vcp: remoteproc@31800000 {
+            compatible = "mediatek,mt8196-vcp";
+            reg = <0 0x31800000 0 0x100000>;
+        };
+
+        mm_hwv: syscon@31b00000 {
+            compatible = "mediatek,mt8196-mm-hwv", "syscon";
+            reg = <0 0x31b00000 0 0x6000>;
+        };
+
+        mmdvfs_opp: opp-table {
+            compatible = "operating-points-v2";
+            opp-0 {
+                opp-hz = /bits/ 64 <100000000>;
+                opp-level = <0>;
+            };
+        };
+
+        mmdvfs: mmdvfs-mux {
+            compatible = "mediatek,mt8196-mmdvfs";
+            mediatek,vcp = <&vcp>;
+            mediatek,hwccf = <&mm_hwv>;
+            mediatek,mux-opp-tables = <&mmdvfs_opp>, <&mmdvfs_opp>,
+                                      <&mmdvfs_opp>, <&mmdvfs_opp>,
+                                      <&mmdvfs_opp>, <&mmdvfs_opp>,
+                                      <&mmdvfs_opp>;
+            #clock-cells = <1>;
+        };
+    };
