@@ -193,6 +193,7 @@ config DWMAC_S32
 	tristate "NXP S32G/S32R GMAC support"
 	default ARCH_S32
 	depends on OF && (ARCH_S32 || COMPILE_TEST)
+	select PHY_S32G_SERDES
 	help
 	  Support for ethernet controller on NXP S32CC SOCs.
 

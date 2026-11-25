@@ -16,12 +16,14 @@
 #include <linux/of_mdio.h>
 #include <linux/of_address.h>
 #include <linux/phy.h>
+#include <linux/phy/nxp-s32g-serdes.h>
 #include <linux/phylink.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/stmmac.h>
 
 #include "stmmac_platform.h"
+#include "stmmac.h"
 
 #define GMAC_INTF_RATE_125M	125000000	/* 125MHz */
 
@@ -38,23 +40,80 @@ struct s32_priv_data {
 	unsigned int sts_offset;
 	struct device *dev;
 	phy_interface_t *intf_mode;
+	u32 intf_sel;
 	struct clk *tx_clk;
 	struct clk *rx_clk;
 };
+
+static int s32_gmac_phy_intf_sel(phy_interface_t interface)
+{
+	switch (interface) {
+	case PHY_INTERFACE_MODE_SGMII:
+		return S32_PHY_INTF_SEL_SGMII;
+	case PHY_INTERFACE_MODE_RGMII:
+	case PHY_INTERFACE_MODE_RGMII_ID:
+	case PHY_INTERFACE_MODE_RGMII_RXID:
+	case PHY_INTERFACE_MODE_RGMII_TXID:
+		return S32_PHY_INTF_SEL_RGMII;
+	default:
+		return -EINVAL;
+	}
+}
 
 static int s32_gmac_write_phy_intf_select(struct s32_priv_data *gmac)
 {
 	int ret = 0;
 
 	if (gmac->ctrl_sts)
-		writel(S32_PHY_INTF_SEL_RGMII, gmac->ctrl_sts);
+		writel(gmac->intf_sel, gmac->ctrl_sts);
 	else
 		ret = regmap_write(gmac->sts_regmap, gmac->sts_offset,
-				   S32_PHY_INTF_SEL_RGMII);
+				   gmac->intf_sel);
 
 	dev_dbg(gmac->dev, "PHY mode set to %s\n", phy_modes(*gmac->intf_mode));
 
 	return ret;
+}
+
+static int s32_gmac_pcs_init(struct stmmac_priv *priv)
+{
+	struct s32_priv_data *gmac = priv->plat->bsp_priv;
+	struct device_node *np = gmac->dev->of_node;
+	struct phylink_pcs *pcs;
+
+	if (*gmac->intf_mode != PHY_INTERFACE_MODE_SGMII)
+		return 0;
+
+	if (!of_property_present(np, "pcs-handle"))
+		return dev_err_probe(gmac->dev, -EINVAL,
+				     "SGMII needs a pcs-handle\n");
+
+	pcs = s32g_serdes_pcs_create(gmac->dev, np);
+	if (IS_ERR(pcs))
+		return PTR_ERR(pcs);
+
+	priv->hw->phylink_pcs = pcs;
+
+	return 0;
+}
+
+static struct phylink_pcs *s32_gmac_select_pcs(struct stmmac_priv *priv,
+					       phy_interface_t interface)
+{
+	return priv->hw->phylink_pcs;
+}
+
+static int s32_gmac_set_clk_tx_rate(void *bsp_priv, struct clk *clk_tx_i,
+				    phy_interface_t interface, int speed)
+{
+	/*
+	 * With SGMII the MAC transmit clock stays at the 125 MHz set in
+	 * s32_gmac_init(): 10M and 100M use symbol replication in the PCS.
+	 */
+	if (interface == PHY_INTERFACE_MODE_SGMII)
+		return 0;
+
+	return stmmac_set_clk_tx_rate(bsp_priv, clk_tx_i, interface, speed);
 }
 
 static int s32_gmac_init(struct device *dev, void *priv)
@@ -192,10 +251,24 @@ static int s32_dwmac_probe(struct platform_device *pdev)
 	gmac->intf_mode = &plat->phy_interface;
 	gmac->ioaddr = res.addr;
 
+	ret = s32_gmac_phy_intf_sel(plat->phy_interface);
+	if (ret < 0)
+		return dev_err_probe(dev, ret,
+				     "Unsupported phy interface mode: %s\n",
+				     phy_modes(plat->phy_interface));
+	gmac->intf_sel = ret;
+
 	/* S32CC core feature set */
 	plat->core_type = DWMAC_CORE_GMAC4;
 	plat->pmt = true;
 	plat->flags |= STMMAC_FLAG_SPH_DISABLE;
+
+	/*
+	 * The SerDes XPCS has no EEE support, but stmmac assumes LPI works
+	 * through any external PCS.
+	 */
+	if (plat->phy_interface == PHY_INTERFACE_MODE_SGMII)
+		plat->flags |= STMMAC_FLAG_EEE_DISABLE;
 
 	s32_gmac_setup_multi_irq(dev, plat, &res);
 
@@ -204,9 +277,11 @@ static int s32_dwmac_probe(struct platform_device *pdev)
 
 	plat->init = s32_gmac_init;
 	plat->exit = s32_gmac_exit;
+	plat->pcs_init = s32_gmac_pcs_init;
+	plat->select_pcs = s32_gmac_select_pcs;
 
 	plat->clk_tx_i = gmac->tx_clk;
-	plat->set_clk_tx_rate = stmmac_set_clk_tx_rate;
+	plat->set_clk_tx_rate = s32_gmac_set_clk_tx_rate;
 
 	plat->bsp_priv = gmac;
 
