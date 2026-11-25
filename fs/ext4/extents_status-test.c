@@ -145,7 +145,7 @@ static void es_cache_extent(struct inode *inode, ext4_lblk_t lblk,
 			    unsigned int status)
 {
 	down_read(&EXT4_I(inode)->i_data_sem);
-	ext4_es_cache_extent(inode, lblk, len, pblk, status);
+	ext4_es_cache_extent(inode, lblk, len, pblk, status, false);
 	up_read(&EXT4_I(inode)->i_data_sem);
 }
 
