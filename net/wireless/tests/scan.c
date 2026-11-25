@@ -790,6 +790,104 @@ static void test_inform_bss_ml_sta(struct kunit *test)
 	cfg80211_put_bss(wiphy, link_bss);
 }
 
+static const struct inform_bss_ml_band_case {
+	const char *desc;
+	u32 freq_khz;
+} inform_bss_ml_band_cases[] = {
+	{ .desc = "60ghz", .freq_khz = MHZ_TO_KHZ(60480), },
+	{ .desc = "s1ghz", .freq_khz = 902500, },
+};
+KUNIT_ARRAY_PARAM_DESC(inform_bss_ml_band, inform_bss_ml_band_cases, desc)
+
+/*
+ * A multi-link probe response received on a band without multi-link
+ * operation must neither warn nor create BSS entries for the other links.
+ */
+static void test_inform_bss_ml_sta_band(struct kunit *test)
+{
+	const struct inform_bss_ml_band_case *params = test->param_value;
+	struct inform_bss ctx = {
+		.test = test,
+	};
+	struct wiphy *wiphy = T_WIPHY(test, ctx);
+	struct cfg80211_inform_bss inform_bss = {
+		.signal = 50,
+		.drv_data = &ctx,
+	};
+	const u8 bssid[ETH_ALEN] = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x66 };
+	const u8 link_bssid[ETH_ALEN] = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x67 };
+	struct sk_buff *input = kunit_zalloc_skb(test, 256, GFP_KERNEL);
+	struct {
+		__le16 control;
+		u8 var_len;
+		u8 mld_mac_addr[ETH_ALEN];
+		u8 link_id_info;
+		u8 params_change_count;
+		__le16 mld_caps_and_ops;
+	} __packed mle_basic_common_info = {
+		.control =
+			cpu_to_le16(IEEE80211_ML_CONTROL_TYPE_BASIC |
+				    IEEE80211_MLC_BASIC_PRES_BSS_PARAM_CH_CNT |
+				    IEEE80211_MLC_BASIC_PRES_LINK_ID |
+				    IEEE80211_MLC_BASIC_PRES_MLD_CAPA_OP),
+		.var_len = sizeof(mle_basic_common_info) - 2,
+		.mld_mac_addr = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x60 },
+	};
+	struct {
+		__le16 control;
+		u8 var_len;
+		u8 bssid[ETH_ALEN];
+		__le16 capabilities;
+	} __packed sta_prof = {
+		.control =
+			cpu_to_le16(IEEE80211_MLE_STA_CONTROL_COMPLETE_PROFILE |
+				    IEEE80211_MLE_STA_CONTROL_STA_MAC_ADDR_PRESENT |
+				    u16_encode_bits(2,
+						    IEEE80211_MLE_STA_CONTROL_LINK_ID)),
+		.var_len = 1 + ETH_ALEN,
+		.capabilities = cpu_to_le16(0x1234),
+	};
+	struct cfg80211_bss *bss = NULL;
+
+	KUNIT_ASSERT_NOT_NULL(test, input);
+	memcpy(sta_prof.bssid, link_bssid, ETH_ALEN);
+
+	inform_bss.chan = ieee80211_get_channel_khz(wiphy, params->freq_khz);
+	KUNIT_ASSERT_NOT_NULL(test, inform_bss.chan);
+
+	skb_put_u8(input, WLAN_EID_SSID);
+	skb_put_u8(input, 4);
+	skb_put_data(input, "TEST", 4);
+
+	/* no Supported Operating Classes element, MLD ID 0 */
+	skb_put_u8(input, WLAN_EID_EXTENSION);
+	skb_put_u8(input, 1 + sizeof(mle_basic_common_info) + 2 +
+			  sizeof(sta_prof));
+	skb_put_u8(input, WLAN_EID_EXT_EHT_MULTI_LINK);
+	skb_put_data(input, &mle_basic_common_info,
+		     sizeof(mle_basic_common_info));
+	skb_put_u8(input, IEEE80211_MLE_SUBELEM_PER_STA_PROFILE);
+	skb_put_u8(input, sizeof(sta_prof));
+	skb_put_data(input, &sta_prof, sizeof(sta_prof));
+
+	kunit_warning_suppress(test) {
+		bss = cfg80211_inform_bss_data(wiphy, &inform_bss,
+					       CFG80211_BSS_FTYPE_PRESP,
+					       bssid, 0, 0x1234, 100,
+					       input->data, input->len,
+					       GFP_KERNEL);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 0);
+	}
+	KUNIT_EXPECT_NOT_NULL(test, bss);
+	KUNIT_EXPECT_NULL(test, __cfg80211_get_bss(wiphy, NULL, link_bssid,
+						   NULL, 0,
+						   IEEE80211_BSS_TYPE_ANY,
+						   IEEE80211_PRIVACY_ANY,
+						   0, NULL));
+
+	cfg80211_put_bss(wiphy, bss);
+}
+
 static struct cfg80211_parse_colocated_ap_case {
 	const char *desc;
 	u8 op_class;
@@ -972,6 +1070,7 @@ static struct kunit_suite gen_new_ie = {
 kunit_test_suite(gen_new_ie);
 
 static struct kunit_case inform_bss_test_cases[] = {
+	KUNIT_CASE_PARAM(test_inform_bss_ml_sta_band, inform_bss_ml_band_gen_params),
 	KUNIT_CASE(test_inform_bss_ssid_only),
 	KUNIT_CASE(test_get_bss_miss_reason),
 	KUNIT_CASE_PARAM(test_inform_bss_ml_sta, inform_bss_ml_sta_gen_params),

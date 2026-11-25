@@ -30,6 +30,19 @@ static const struct ieee80211_channel channels_2ghz[] = {
 	CHAN2G(2484), /* Channel 14 */
 };
 
+static const struct ieee80211_channel channels_60ghz[] = {
+	{ .band = NL80211_BAND_60GHZ, .center_freq = 60480, .hw_value = 2 },
+};
+
+static const struct ieee80211_channel channels_s1ghz[] = {
+	{
+		.band = NL80211_BAND_S1GHZ,
+		.center_freq = 902,
+		.freq_offset = 500,
+		.hw_value = 1,
+	},
+};
+
 struct t_wiphy_priv {
 	struct kunit *test;
 	struct cfg80211_ops *ops;
@@ -38,6 +51,10 @@ struct t_wiphy_priv {
 
 	struct ieee80211_supported_band band_2ghz;
 	struct ieee80211_channel channels_2ghz[ARRAY_SIZE(channels_2ghz)];
+	struct ieee80211_supported_band band_60ghz;
+	struct ieee80211_channel channels_60ghz[ARRAY_SIZE(channels_60ghz)];
+	struct ieee80211_supported_band band_s1ghz;
+	struct ieee80211_channel channels_s1ghz[ARRAY_SIZE(channels_s1ghz)];
 };
 
 #define T_WIPHY(test, ctx) ({						\
