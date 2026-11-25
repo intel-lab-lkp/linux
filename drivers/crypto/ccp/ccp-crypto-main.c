@@ -325,7 +325,7 @@ static int ccp_register_algs(void)
 {
 	int ret;
 
-	if (!aes_disable) {
+	if (!aes_disable && ccp_has_cap(CCP_CAPS_AES)) {
 		ret = ccp_register_aes_algs(&skcipher_algs);
 		if (ret)
 			return ret;
@@ -334,28 +334,30 @@ static int ccp_register_algs(void)
 		if (ret)
 			return ret;
 
-		ret = ccp_register_aes_xts_algs(&skcipher_algs);
-		if (ret)
-			return ret;
-
 		ret = ccp_register_aes_aeads(&aead_algs);
 		if (ret)
 			return ret;
 	}
 
-	if (!des3_disable) {
+	if (!aes_disable && ccp_has_cap(CCP_CAPS_AES_XTS)) {
+		ret = ccp_register_aes_xts_algs(&skcipher_algs);
+		if (ret)
+			return ret;
+	}
+
+	if (!des3_disable && ccp_has_cap(CCP_CAPS_DES3)) {
 		ret = ccp_register_des3_algs(&skcipher_algs);
 		if (ret)
 			return ret;
 	}
 
-	if (!sha_disable) {
+	if (!sha_disable && ccp_has_cap(CCP_CAPS_SHA)) {
 		ret = ccp_register_sha_algs(&hash_algs);
 		if (ret)
 			return ret;
 	}
 
-	if (!rsa_disable) {
+	if (!rsa_disable && ccp_has_cap(CCP_CAPS_RSA)) {
 		ret = ccp_register_rsa_algs(&akcipher_algs);
 		if (ret)
 			return ret;
