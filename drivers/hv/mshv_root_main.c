@@ -1394,6 +1394,11 @@ mshv_map_user_memory(struct mshv_partition *partition,
 		 * the hypervisor track dirty pages, enabling pre-copy live
 		 * migration.
 		 */
+		ret = hv_pre_commit_gpa(region->partition->pt_id,
+					region->start_gfn, region->nr_pages);
+		if (ret)
+			break;
+
 		ret = hv_call_map_gpa_pages(partition->pt_id,
 					    region->start_gfn,
 					    region->nr_pages,

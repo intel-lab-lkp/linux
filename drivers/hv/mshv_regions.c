@@ -266,6 +266,12 @@ static int mshv_region_remap_pages(struct mshv_mem_region *region,
 int mshv_region_map(struct mshv_mem_region *region)
 {
 	u32 map_flags = region->hv_map_flags;
+	int ret;
+
+	ret = hv_pre_commit_gpa(region->partition->pt_id,
+				region->start_gfn, region->nr_pages);
+	if (ret)
+		return ret;
 
 	return mshv_region_remap_pages(region, map_flags,
 				       0, region->nr_pages);
