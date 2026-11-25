@@ -196,6 +196,22 @@ SYM_CODE_START(handle_exception)
 	csrr s2, CSR_EPC
 	csrr s3, CSR_TVAL
 	csrr s4, CSR_CAUSE
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	REG_S s4, PT_CLIC_MCAUSE(sp)
+	/* Translate CLIC MPP and MPIE into the saved mstatus layout. */
+	li t0, ~(SR_MPP | SR_MPIE)
+	and s1, s1, t0
+	srli t0, s4, 28 - 11
+	li t1, SR_MPP
+	and t0, t0, t1
+	or s1, s1, t0
+	srli t0, s4, 27 - 7
+	andi t0, t0, SR_MPIE
+	or s1, s1, t0
+	/* Keep the interrupt flag and the six bit CLIC cause code. */
+	li t0, CAUSE_IRQ_FLAG | 0x3f
+	and s4, s4, t0
+#endif
 	csrr s5, CSR_SCRATCH
 	REG_S s0, PT_SP(sp)
 	REG_S s1, PT_STATUS(sp)
@@ -311,6 +327,25 @@ SYM_CODE_START_NOALIGN(ret_from_exception)
 
 	csrw CSR_STATUS, a0
 	csrw CSR_EPC, a2
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	/*
+	 * Preserve INT, MPIL and CODE from the saved trap.
+	 * Clear MINHV so mret uses mepc as an instruction address.
+	 */
+	REG_L a3, PT_CLIC_MCAUSE(sp)
+	li a4, CAUSE_IRQ_FLAG | (0xff << 16) | 0x3f
+	and a3, a3, a4
+
+	/* Rebuild MPP and MPIE from the current pt_regs status. */
+	li a4, SR_MPP
+	and a4, a0, a4
+	slli a4, a4, 28 - 11
+	or a3, a3, a4
+	andi a4, a0, SR_MPIE
+	slli a4, a4, 27 - 7
+	or a3, a3, a4
+	csrw CSR_CAUSE, a3
+#endif
 
 	REG_L x1,  PT_RA(sp)
 	REG_L x3,  PT_GP(sp)
@@ -328,6 +363,32 @@ SYM_CODE_START_NOALIGN(ret_from_exception)
 SYM_INNER_LABEL(ret_from_exception_end, SYM_L_GLOBAL)
 SYM_CODE_END(ret_from_exception)
 ASM_NOKPROBE(ret_from_exception)
+
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+/* Restore MPIL from the IRQ frame without leaving M-mode. */
+SYM_FUNC_START(esp32p4_clic_restore_irq_level)
+	csrr t0, CSR_CAUSE
+	csrr t1, CSR_EPC
+	csrrci t2, CSR_STATUS, SR_IE
+
+	li t3, CAUSE_IRQ_FLAG | (0xff << 16) | 0x3f
+	and a0, a0, t3
+	/* MPP=M and MPIE=0 keep interrupts disabled on the synthetic return. */
+	li t3, 3 << 28
+	or a0, a0, t3
+	csrw CSR_CAUSE, a0
+	lla a0, .Lclic_irq_level_restored
+	csrw CSR_EPC, a0
+	mret
+
+.Lclic_irq_level_restored:
+	csrw CSR_CAUSE, t0
+	csrw CSR_EPC, t1
+	csrw CSR_STATUS, t2
+	ret
+SYM_FUNC_END(esp32p4_clic_restore_irq_level)
+ASM_NOKPROBE(esp32p4_clic_restore_irq_level)
+#endif
 
 #ifdef CONFIG_VMAP_STACK
 SYM_CODE_START_LOCAL(handle_kernel_stack_overflow)

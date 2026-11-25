@@ -428,6 +428,10 @@ static void noinstr handle_riscv_irq(struct pt_regs *regs)
 	old_regs = set_irq_regs(regs);
 	handle_arch_irq(regs);
 	set_irq_regs(old_regs);
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	/* Restore the interrupted level before irq_exit_rcu() can run softirqs. */
+	esp32p4_clic_restore_irq_level(regs->clic_mcause);
+#endif
 	irq_exit_rcu();
 }
 

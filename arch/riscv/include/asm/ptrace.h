@@ -53,6 +53,10 @@ struct pt_regs {
 	unsigned long cause;
 	/* a0 value before the syscall */
 	unsigned long orig_a0;
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	/* Raw mcause for CLIC trap return */
+	unsigned long clic_mcause;
+#endif
 };
 
 #define PTRACE_SYSEMU			0x1f
