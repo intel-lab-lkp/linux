@@ -17081,6 +17081,17 @@ F:	Documentation/devicetree/bindings/media/mediatek,mt8173-vpu.yaml
 F:	drivers/media/platform/mediatek/vcodec/
 F:	drivers/media/platform/mediatek/vpu/
 
+MEDIATEK MMDVFS DRIVER
+M:	Echo Zhang <echo.zhang@mediatek.com>
+L:	kyrie.wu@mediatek.com
+L:	ming-fan.chen@mediatek.com
+S:	Supported
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mmdvfs.yaml
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt8196-mmdvfs.yaml
+F:	drivers/soc/mediatek/mmdvfs/
+F:	include/dt-bindings/clock/mediatek,mt8196-mmdvfs.h
+F:	include/soc/mediatek/mmdvfs.h
+
 MEDIATEK MIPI-CSI CDPHY DRIVER
 M:	Julien Stephan <jstephan@baylibre.com>
 M:	Andy Hsieh <andy.hsieh@mediatek.com>
