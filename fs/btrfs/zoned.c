@@ -968,6 +968,54 @@ static inline bool is_sb_log_zone(struct btrfs_zoned_device_info *zinfo,
 	return true;
 }
 
+u64 btrfs_zoned_dev_avail_bytes(struct btrfs_device *device, u64 avail)
+{
+	struct btrfs_zoned_device_info *zinfo = device->zone_info;
+	const u64 total = round_down(btrfs_device_get_total_bytes(device),
+				     zinfo->zone_size);
+	const u64 total_zones = total >> zinfo->zone_size_shift;
+	u32 excluded_zones[BTRFS_SUPER_MIRROR_MAX * (BTRFS_NR_SB_LOG_ZONES + 1)];
+	int nr_excluded = 0;
+	u64 sb_bytes = 0;
+
+	if (!zinfo || device->bytes_used >= total)
+		return 0;
+
+	for (int i = 0; i < BTRFS_SUPER_MIRROR_MAX; i++) {
+		const u32 sb_zone = sb_zone_number(zinfo->zone_size_shift, i);
+		const u32 reg_zone = btrfs_sb_offset(i) >> zinfo->zone_size_shift;
+
+		for (int j = 0; j < BTRFS_NR_SB_LOG_ZONES; j++) {
+			u32 zone = sb_zone + j;
+
+			if (zone < total_zones)
+				excluded_zones[nr_excluded++] = zone;
+		}
+
+		if (reg_zone < total_zones)
+			excluded_zones[nr_excluded++] = reg_zone;
+	}
+
+	for (int i = 0; i < nr_excluded; i++) {
+		bool dup = false;
+
+		for (int j = 0; j < i; j++) {
+			if (excluded_zones[j] == excluded_zones[i]) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup)
+			sb_bytes += zinfo->zone_size;
+	}
+
+	avail = total - device->bytes_used;
+	if (avail <= sb_bytes)
+		return 0;
+
+	return avail - sb_bytes;
+}
+
 int btrfs_advance_sb_log(struct btrfs_device *device, int mirror)
 {
 	struct btrfs_zoned_device_info *zinfo = device->zone_info;
