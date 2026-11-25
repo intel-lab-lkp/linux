@@ -976,3 +976,7 @@ void zoran_queue_exit(struct zoran *zr)
 {
 	vb2_queue_release(zr->video_dev->queue);
 }
+
+#if IS_ENABLED(CONFIG_VIDEO_ZORAN_KUNIT_TEST)
+#include "zoran_driver_test.c"
+#endif

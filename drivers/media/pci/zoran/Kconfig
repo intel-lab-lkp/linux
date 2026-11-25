@@ -24,6 +24,20 @@ config VIDEO_ZORAN
 	  To compile this driver as a module, choose M here: the
 	  module will be called zr36067.
 
+config VIDEO_ZORAN_KUNIT_TEST
+	bool "KUnit tests for the Zoran driver" if !KUNIT_ALL_TESTS
+	depends on VIDEO_ZORAN && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Enable the KUnit tests for the Zoran capture format negotiation.
+	  They check that a format which fails validation leaves the buffer
+	  size and the capture geometry describing the previously accepted
+	  format.
+
+	  For more information on KUnit see Documentation/dev-tools/kunit.
+
+	  If you are unsure, say N.
+
 config VIDEO_ZORAN_DC30
 	bool "Pinnacle/Miro DC30(+) support"
 	depends on VIDEO_ZORAN
