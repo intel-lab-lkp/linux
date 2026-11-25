@@ -85,6 +85,7 @@ static struct clk_alpha_pll camcc_pll0 = {
 
 static const struct clk_div_table post_div_table_camcc_pll0_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll0_out_even = {
@@ -107,6 +108,7 @@ static struct clk_alpha_pll_postdiv camcc_pll0_out_even = {
 
 static const struct clk_div_table post_div_table_camcc_pll0_out_odd[] = {
 	{ 0x3, 3 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll0_out_odd = {
@@ -160,6 +162,7 @@ static struct clk_alpha_pll camcc_pll1 = {
 
 static const struct clk_div_table post_div_table_camcc_pll1_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll1_out_even = {
@@ -238,6 +241,7 @@ static struct clk_alpha_pll camcc_pll3 = {
 
 static const struct clk_div_table post_div_table_camcc_pll3_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll3_out_even = {
@@ -291,6 +295,7 @@ static struct clk_alpha_pll camcc_pll4 = {
 
 static const struct clk_div_table post_div_table_camcc_pll4_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll4_out_even = {
@@ -344,6 +349,7 @@ static struct clk_alpha_pll camcc_pll5 = {
 
 static const struct clk_div_table post_div_table_camcc_pll5_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll5_out_even = {
@@ -397,6 +403,7 @@ static struct clk_alpha_pll camcc_pll6 = {
 
 static const struct clk_div_table post_div_table_camcc_pll6_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll6_out_even = {
@@ -450,6 +457,7 @@ static struct clk_alpha_pll camcc_pll7 = {
 
 static const struct clk_div_table post_div_table_camcc_pll7_out_even[] = {
 	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll7_out_even = {
@@ -472,6 +480,7 @@ static struct clk_alpha_pll_postdiv camcc_pll7_out_even = {
 
 static const struct clk_div_table post_div_table_camcc_pll7_out_odd[] = {
 	{ 0x3, 3 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv camcc_pll7_out_odd = {
