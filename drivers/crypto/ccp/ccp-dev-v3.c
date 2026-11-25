@@ -343,10 +343,13 @@ static void ccp_irq_bh(unsigned long data)
 			if ((q_int & cmd_q->int_err) && !cmd_q->cmd_error)
 				cmd_q->cmd_error = CMD_Q_ERROR(cmd_q->q_status);
 
-			cmd_q->int_rcvd = 1;
-
-			/* Acknowledge the interrupt and wake the kthread */
+			/*
+			 * Acknowledge the interrupt before waking the kthread,
+			 * otherwise a fast waiter can start a new command while
+			 * the old interrupt is still pending.
+			 */
 			iowrite32(q_int, ccp->io_regs + IRQ_STATUS_REG);
+			cmd_q->int_rcvd = 1;
 			wake_up_interruptible(&cmd_q->int_queue);
 		}
 	}
