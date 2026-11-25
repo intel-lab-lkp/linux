@@ -251,7 +251,7 @@ Below shows the SoundWire stream states and state transition diagram. ::
 	         +----------+           +------------+        +----------+
 
 NOTE: State transitions between ``SDW_STREAM_ENABLED`` and
-``SDW_STREAM_DISABLED`` are only relevant when then INFO_PAUSE flag is
+``SDW_STREAM_DISABLED`` are only relevant when the INFO_PAUSE flag is
 supported at the ALSA/ASoC level. Likewise the transition between
 ``SDW_DISABLED_STATE`` and ``SDW_PREPARED_STATE`` depends on the
 INFO_RESUME flag.
