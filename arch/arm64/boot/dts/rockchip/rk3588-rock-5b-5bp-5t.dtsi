@@ -504,10 +504,12 @@
 
 &pd_gpu {
 	domain-supply = <&vdd_gpu_s0>;
+	post-init-providers = <&vdd_gpu_s0>;
 };
 
 &pd_npu {
 	domain-supply = <&vdd_npu_s0>;
+	post-init-providers = <&vdd_npu_s0>;
 };
 
 &pinctrl {
