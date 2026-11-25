@@ -1198,3 +1198,35 @@ const struct ccp_vdata ccpv5b = {
 	.rsamax = CCP5_RSA_MAX_WIDTH,
 	.get_caps = ccp5_get_caps,
 };
+
+/*
+ * Hygon CCP is a v5 derivative with the SM3/SM4 engines added.  It
+ * uses the same queue, LSB and interrupt model as the AMD v5 CCP.
+ *
+ * TODO: derive the legacy engines from the Hygon engine register once
+ * its layout is confirmed.  Until then only the engines that cannot be
+ * detected from a register are advertised.
+ */
+static void ccp5_hygon_get_caps(struct ccp_device *ccp)
+{
+	ccp->caps.engines = CCP_CAPS_SM3 | CCP_CAPS_SM4 | CCP_CAPS_SM4_CTR;
+}
+
+const struct ccp_vdata ccpv5a_hygon = {
+	.version = CCP_VERSION(5, 0),
+	.setup = ccp5_config,
+	.perform = &ccp5_actions,
+	.offset = 0x0,
+	.rsamax = CCP5_RSA_MAX_WIDTH,
+	.get_caps = ccp5_hygon_get_caps,
+};
+
+const struct ccp_vdata ccpv5b_hygon = {
+	.version = CCP_VERSION(5, 0),
+	.dma_chan_attr = DMA_PRIVATE,
+	.setup = ccp5other_config,
+	.perform = &ccp5_actions,
+	.offset = 0x0,
+	.rsamax = CCP5_RSA_MAX_WIDTH,
+	.get_caps = ccp5_hygon_get_caps,
+};
