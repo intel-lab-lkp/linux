@@ -201,10 +201,11 @@ do_next_sb:
 	/*
 	 * Have we reached the end of the compression block or the end of the
 	 * decompressed data?  The latter can happen for example if the current
-	 * position in the compression block is one byte before its end so the
-	 * first two checks do not detect it.
+	 * position in the compression block is fewer than two bytes before its
+	 * end, so a complete sub-block header is no longer available.
 	 */
-	if (cb == cb_end || !le16_to_cpup((__le16 *)cb) ||
+	if (cb_end - cb < sizeof(__le16) ||
+	    !le16_to_cpup((__le16 *)cb) ||
 			(*dest_index == dest_max_index &&
 			*dest_ofs == dest_max_ofs)) {
 		int i;
