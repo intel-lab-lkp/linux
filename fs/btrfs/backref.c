@@ -3221,6 +3221,17 @@ static int handle_direct_tree_backref(struct btrfs_backref_cache *cache,
 		return 0;
 	}
 
+	/*
+	 * Self-parent already checked, and if we're at MAX_LEVEL -1,
+	 * there can not be any higher level parent.
+	 */
+	if (cur->level >= BTRFS_MAX_LEVEL - 1) {
+		btrfs_err(cache->fs_info,
+			  "tree block at %llu level %u can not have any parent",
+			  cur->bytenr, cur->level);
+		return -EUCLEAN;
+	}
+
 	edge = btrfs_backref_alloc_edge(cache);
 	if (!edge)
 		return -ENOMEM;
