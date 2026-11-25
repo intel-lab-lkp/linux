@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 
 #include <drm/display/drm_dsc.h>
+#include <drm/drm_hotplug_event_notifier.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_print.h>
 
@@ -385,6 +386,8 @@ int mipi_dsi_attach(struct mipi_dsi_device *dsi)
 		return ret;
 
 	dsi->attached = true;
+
+	drm_hotplug_event_notifier_notify(DRM_MIPI_DSI_ATTACHED, dsi);
 
 	return 0;
 }
