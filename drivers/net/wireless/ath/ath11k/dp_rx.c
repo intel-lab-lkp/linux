@@ -955,6 +955,9 @@ static int ath11k_peer_rx_tid_reo_update(struct ath11k *ar,
 	if (update_ssn) {
 		cmd.upd0 |= HAL_REO_CMD_UPD0_SSN;
 		cmd.upd2 = FIELD_PREP(HAL_REO_CMD_UPD2_SSN, ssn);
+	} else {
+		/* drop the old window head, as for a newly set up queue */
+		cmd.upd0 |= HAL_REO_CMD_UPD0_SVLD;
 	}
 
 	ret = ath11k_dp_tx_send_reo_cmd(ar->ab, rx_tid,
