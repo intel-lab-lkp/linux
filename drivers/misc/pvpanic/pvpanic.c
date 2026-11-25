@@ -16,6 +16,7 @@
 #include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
@@ -35,12 +36,14 @@ struct pvpanic_instance {
 	void __iomem *base;
 	unsigned int capability;
 	unsigned int events;
-	struct sys_off_handler *sys_off;
 	struct list_head list;
 };
 
 static struct list_head pvpanic_list;
 static spinlock_t pvpanic_lock;
+static DEFINE_MUTEX(pvpanic_sys_off_lock);
+static struct sys_off_handler *pvpanic_sys_off_handler;
+static unsigned int pvpanic_sys_off_users;
 
 static void
 pvpanic_send_event(unsigned int event)
@@ -51,7 +54,7 @@ pvpanic_send_event(unsigned int event)
 		return;
 
 	list_for_each_entry(pi_cur, &pvpanic_list, list) {
-		if (event & pi_cur->capability & pi_cur->events)
+		if (event & pi_cur->capability & READ_ONCE(pi_cur->events))
 			iowrite8(event, pi_cur->base);
 	}
 	spin_unlock(&pvpanic_lock);
@@ -86,30 +89,34 @@ static int pvpanic_sys_off(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
-static void pvpanic_synchronize_sys_off_handler(struct device *dev, struct pvpanic_instance *pi)
+static void pvpanic_set_events(struct device *dev, struct pvpanic_instance *pi,
+			       unsigned int events)
 {
-	/* The kernel core has logic to fall back to system halt if no
-	 * sys_off_handler is registered.
-	 * When the pvpanic sys_off_handler is disabled via sysfs the kernel
-	 * should use that fallback logic, so the handler needs to be unregistered.
-	 */
-
 	struct sys_off_handler *sys_off;
 
-	if (!(pi->events & PVPANIC_SHUTDOWN) == !pi->sys_off)
-		return;
+	mutex_lock(&pvpanic_sys_off_lock);
+	if ((pi->events ^ events) & PVPANIC_SHUTDOWN) {
+		if (events & PVPANIC_SHUTDOWN)
+			pvpanic_sys_off_users++;
+		else
+			pvpanic_sys_off_users--;
+	}
+	WRITE_ONCE(pi->events, events);
 
-	if (!pi->sys_off) {
-		sys_off = register_sys_off_handler(SYS_OFF_MODE_POWER_OFF, SYS_OFF_PRIO_LOW,
+	if (!pvpanic_sys_off_users) {
+		/* Allow the kernel to fall back to halt if no handler remains. */
+		unregister_sys_off_handler(pvpanic_sys_off_handler);
+		pvpanic_sys_off_handler = NULL;
+	} else if (dev && !pvpanic_sys_off_handler) {
+		sys_off = register_sys_off_handler(SYS_OFF_MODE_POWER_OFF,
+						   SYS_OFF_PRIO_LOW,
 						   pvpanic_sys_off, NULL);
 		if (IS_ERR(sys_off))
 			dev_warn(dev, "Could not register sys_off_handler: %pe\n", sys_off);
 		else
-			pi->sys_off = sys_off;
-	} else {
-		unregister_sys_off_handler(pi->sys_off);
-		pi->sys_off = NULL;
+			pvpanic_sys_off_handler = sys_off;
 	}
+	mutex_unlock(&pvpanic_sys_off_lock);
 }
 
 static void pvpanic_remove(void *param)
@@ -126,7 +133,7 @@ static void pvpanic_remove(void *param)
 	}
 	spin_unlock(&pvpanic_lock);
 
-	unregister_sys_off_handler(pi->sys_off);
+	pvpanic_set_events(NULL, pi, 0);
 }
 
 static ssize_t capability_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -141,7 +148,7 @@ static ssize_t events_show(struct device *dev, struct device_attribute *attr, ch
 {
 	struct pvpanic_instance *pi = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%x\n", pi->events);
+	return sysfs_emit(buf, "%x\n", READ_ONCE(pi->events));
 }
 
 static ssize_t events_store(struct device *dev, struct device_attribute *attr,
@@ -158,8 +165,7 @@ static ssize_t events_store(struct device *dev, struct device_attribute *attr,
 	if ((tmp & pi->capability) != tmp)
 		return -EINVAL;
 
-	pi->events = tmp;
-	pvpanic_synchronize_sys_off_handler(dev, pi);
+	pvpanic_set_events(dev, pi, tmp);
 
 	return count;
 }
@@ -197,10 +203,8 @@ int devm_pvpanic_probe(struct device *dev, void __iomem *base)
 
 	/* initlize capability by RDPT */
 	pi->capability &= ioread8(base);
-	pi->events = pi->capability;
-
-	pi->sys_off = NULL;
-	pvpanic_synchronize_sys_off_handler(dev, pi);
+	pi->events = 0;
+	pvpanic_set_events(dev, pi, pi->capability);
 
 	spin_lock(&pvpanic_lock);
 	list_add(&pi->list, &pvpanic_list);
