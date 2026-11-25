@@ -60,6 +60,25 @@ config MTK_REGULATOR_COUPLER
 	default ARCH_MEDIATEK
 	depends on REGULATOR
 
+config MTK_MMDVFS
+	tristate "MediaTek MMDVFS support"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on MTK_VCP_RPROC
+	help
+	  Say yes here to add support for the MediaTek Multimedia Dynamic
+	  Voltage and Frequency Scaling controller. The controller provides
+	  virtual clocks for multimedia hardware blocks and coordinates
+	  performance votes with platform voltage resources.
+
+config MTK_MMDVFS_MT8196
+	bool "MediaTek MT8196 MMDVFS support"
+	depends on MTK_MMDVFS
+	help
+	  Enable MMDVFS support for the MediaTek MT8196 platform.
+	  This adds the MT8196 multimedia clock voter topology and
+	  hardware voter operations used by the common MMDVFS driver.
+	  Select this option only on MT8196 based systems.
+
 config MTK_MMSYS
 	tristate "MediaTek MMSYS Support"
 	default ARCH_MEDIATEK
