@@ -5838,9 +5838,11 @@ S:	Maintained
 W:	https://btrfs.readthedocs.io
 Q:	https://patchwork.kernel.org/project/linux-btrfs/list/
 C:	irc://irc.libera.chat/btrfs
+P:	Documentation/process/maintainer-btrfs.rst
 T:	git https://github.com/btrfs/linux.git for-next
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/kdave/linux.git for-next
 F:	Documentation/filesystems/btrfs.rst
+F:	Documentation/process/maintainer-btrfs.rst
 F:	fs/btrfs/
 F:	include/linux/btrfs*
 F:	include/trace/events/btrfs.h
