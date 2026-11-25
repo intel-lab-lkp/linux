@@ -3,8 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/zalloc.h>
+#include "build-id.h"
 #include "debug.h"
 #include "dso.h"
+#include "dsos.h"
+#include "machine.h"
 #include "map.h"
 #include "maps.h"
 #include "rwsem.h"
@@ -1301,6 +1304,76 @@ static int map__strcmp_name(const void *name, const void *b)
 	const struct dso *dso = map__dso(*(const struct map **)b);
 
 	return strcmp(name, dso__short_name(dso));
+}
+
+struct map *maps__find_by_build_id(struct maps *maps, struct build_id *bid)
+{
+	struct machine *machine = maps__machine(maps);
+	bool is_kmaps = RC_CHK_EQUAL(maps, machine__kernel_maps(machine));
+	enum dso_space_type dso_space = is_kmaps
+		? (machine__is_host(machine) ? DSO_SPACE__KERNEL : DSO_SPACE__KERNEL_GUEST)
+		: DSO_SPACE__USER;
+	struct map *result = NULL;
+
+	if (!build_id__is_defined(bid))
+		return NULL;
+
+	down_read(maps__lock(maps));
+	for (unsigned int i = 0, n = __maps__nr_maps(maps); i < n; i++) {
+		struct map *map = maps__maps_by_address(maps)[i];
+		struct dso *dso = map__dso(map);
+
+		if (dso && dso__kernel(dso) == dso_space &&
+		    dso__has_build_id(dso) &&
+		    dso__build_id_equal(dso, bid)) {
+			result = map__get(map);
+			break;
+		}
+	}
+	up_read(maps__lock(maps));
+
+	if (!result) {
+		struct dso *dso = dsos__find_by_build_id(&machine->dsos, bid, dso_space);
+
+		if (!dso) {
+			char sbuild_id[SBUILD_ID_SIZE];
+			char *origname;
+
+			build_id__snprintf(bid, sbuild_id, sizeof(sbuild_id));
+			origname = build_id_cache__origname(sbuild_id);
+			if (origname) {
+				struct dso_id id = { .build_id = *bid };
+
+				dso = dsos__findnew_id_space(&machine->dsos, machine,
+							     origname, &id, dso_space);
+				free(origname);
+			}
+		}
+		if (dso) {
+			down_write(maps__lock(maps));
+			for (unsigned int i = 0, n = __maps__nr_maps(maps); i < n; i++) {
+				struct map *map = maps__maps_by_address(maps)[i];
+				struct dso *map_dso = map__dso(map);
+
+				if (map_dso && dso__kernel(map_dso) == dso_space &&
+				    dso__has_build_id(map_dso) &&
+				    dso__build_id_equal(map_dso, bid)) {
+					result = map__get(map);
+					break;
+				}
+			}
+			if (!result) {
+				result = map__new2(0, dso);
+				if (result && __maps__insert(maps, result)) {
+					map__put(result);
+					result = NULL;
+				}
+			}
+			up_write(maps__lock(maps));
+			dso__put(dso);
+		}
+	}
+	return result;
 }
 
 struct map *maps__find_by_name(struct maps *maps, const char *name)

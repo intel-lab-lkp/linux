@@ -304,6 +304,40 @@ struct dso *dsos__find(struct dsos *dsos, const char *name, bool cmp_short)
 	return res;
 }
 
+struct dsos__find_build_id_cb_args {
+	const struct build_id *bid;
+	enum dso_space_type dso_space;
+	struct dso *res;
+};
+
+static int dsos__find_build_id_cb(struct dso *dso, void *data)
+{
+	struct dsos__find_build_id_cb_args *args = data;
+
+	if (dso__kernel(dso) == args->dso_space &&
+	    dso__has_build_id(dso) && dso__build_id_equal(dso, args->bid)) {
+		args->res = dso__get(dso);
+		return 1;
+	}
+	return 0;
+}
+
+struct dso *dsos__find_by_build_id(struct dsos *dsos, const struct build_id *bid,
+				   int dso_space)
+{
+	struct dsos__find_build_id_cb_args args = {
+		.bid = bid,
+		.dso_space = dso_space,
+		.res = NULL,
+	};
+
+	if (!build_id__is_defined(bid))
+		return NULL;
+
+	dsos__for_each_dso(dsos, dsos__find_build_id_cb, &args);
+	return args.res;
+}
+
 static void dso__set_basename(struct dso *dso)
 {
 	bool allocated = false;
@@ -366,6 +400,40 @@ struct dso *dsos__findnew_id(struct dsos *dsos, const char *name, const struct d
 
 	down_write(&dsos->lock);
 	dso = __dsos__findnew_id(dsos, name, id);
+	up_write(&dsos->lock);
+	return dso;
+}
+
+struct dso *dsos__findnew_id_space(struct dsos *dsos, struct machine *machine,
+				   const char *name, const struct dso_id *id,
+				   int dso_space)
+{
+	enum dso_space_type space = dso_space;
+	struct dso *dso;
+
+	down_write(&dsos->lock);
+	dso = __dsos__find_id(dsos, name, id, false, /*write_locked=*/true);
+	if (dso) {
+		if (dso__kernel(dso) == space)
+			__dso__improve_id(dso, id);
+		else
+			dso__zput(dso);
+	} else {
+		dso = dso__new_id(name, id);
+		if (dso) {
+			dso__set_basename(dso);
+			if (space != DSO_SPACE__USER) {
+				struct kmod_path m = { .name = NULL };
+
+				if (!kmod_path__parse_name(&m, name) && m.kmod)
+					dso__set_module_info(dso, &m, machine);
+				dso__set_kernel(dso, space);
+				free(m.name);
+			}
+			if (__dsos__add(dsos, dso))
+				dso__zput(dso);
+		}
+	}
 	up_write(&dsos->lock);
 	return dso;
 }
