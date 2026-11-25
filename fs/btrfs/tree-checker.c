@@ -1537,6 +1537,7 @@ static int check_extent_item(struct extent_buffer *leaf,
 	struct btrfs_fs_info *fs_info = leaf->fs_info;
 	struct btrfs_extent_item *ei;
 	bool is_tree_block = false;
+	u8 level = 0;		/* Tree block level, only for tree blocks */
 	unsigned long ptr;	/* Current pointer inside inline refs */
 	unsigned long end;	/* Extent item end */
 	const u32 item_size = btrfs_item_size(leaf, slot);
@@ -1666,14 +1667,17 @@ static int check_extent_item(struct extent_buffer *leaf,
 		struct btrfs_tree_block_info *info;
 
 		info = (struct btrfs_tree_block_info *)ptr;
-		if (unlikely(btrfs_tree_block_level(leaf, info) >= BTRFS_MAX_LEVEL)) {
+		level = btrfs_tree_block_level(leaf, info);
+		if (unlikely(level >= BTRFS_MAX_LEVEL)) {
 			extent_err(leaf, slot,
 			"invalid tree block info level, have %u expect [0, %u]",
-				   btrfs_tree_block_level(leaf, info),
-				   BTRFS_MAX_LEVEL - 1);
+				   level, BTRFS_MAX_LEVEL - 1);
 			return -EUCLEAN;
 		}
 		ptr = (unsigned long)(struct btrfs_tree_block_info *)(info + 1);
+	} else if (is_tree_block) {
+		/* METADATA_ITEM_KEY, key->offset is already verified. */
+		level = key->offset;
 	}
 
 	/* Check inline refs */
@@ -1717,6 +1721,20 @@ static int check_extent_item(struct extent_buffer *leaf,
 				extent_err(leaf, slot,
 		"invalid tree parent bytenr, have %llu expect aligned to %u",
 					   inline_offset, fs_info->sectorsize);
+				return -EUCLEAN;
+			}
+			/*
+			 * A tree block at the highest level can not have a
+			 * parent node.
+			 * The exception is the root of a reloc tree, or of a
+			 * legacy tree with backref_rev < BTRFS_MIXED_BACKREF_REV,
+			 * which use the block itself as the parent.
+			 */
+			if (unlikely(level == BTRFS_MAX_LEVEL - 1 &&
+				     inline_offset != key->objectid)) {
+				extent_err(leaf, slot,
+	"invalid inline shared block ref, tree block at level %u can not have parent %llu",
+					   level, inline_offset);
 				return -EUCLEAN;
 			}
 			inline_refs++;
