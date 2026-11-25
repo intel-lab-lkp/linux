@@ -99,12 +99,14 @@ config SERIAL_EARLYCON_RISCV_SBI
 
 config SERIAL_ESP32
 	tristate "Espressif ESP32 UART support"
-	depends on COMPILE_TEST && OF && HAS_IOMEM
+	depends on OF && HAS_IOMEM
+	depends on RISCV_ESP32P4_CLIC || COMPILE_TEST
 	select SERIAL_CORE
 	select SERIAL_CORE_CONSOLE
 	select SERIAL_EARLYCON
 	help
-	  Driver for the UART controllers of the Espressif ESP32xx SoCs.
+	  Driver for the UART controllers of the Espressif ESP32xx SoCs,
+	  including the ESP32-P4.
 	  When earlycon option is enabled the following kernel command line
 	  snippets may be used:
 	    earlycon=esp32s3uart,mmio32,0x60000000,115200n8,40000000

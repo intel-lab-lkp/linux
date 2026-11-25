@@ -6,10 +6,13 @@
 #include <linux/console.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/printk.h>
 #include <linux/property.h>
 #include <linux/serial_core.h>
 #include <linux/slab.h>
@@ -89,6 +92,22 @@
 	 ESP32S3_UART_SCLK_EN | \
 	 FIELD_PREP(ESP32S3_UART_SCLK_SEL, XTAL_CLK))
 
+#define ESP32P4_UART_CLKDIV			GENMASK(11, 0)
+#define ESP32P4_UART_RXFIFO_CNT			GENMASK(7, 0)
+#define ESP32P4_UART_TXFIFO_CNT			GENMASK(23, 16)
+#define ESP32P4_UART_TXFIFO_EMPTY_THRHD_SHIFT	8
+
+/* ESP32-P4 uses a dedicated register for RX flow control. */
+#define ESP32P4_UART_HWFC_CONF_REG		0x2c
+#define ESP32P4_UART_RX_FLOW_EN			BIT(8)
+#define ESP32P4_UART_REG_UPDATE_REG		0x98
+#define ESP32P4_UART_REG_UPDATE			BIT(0)
+#define ESP32P4_UART_LOOPBACK			BIT(12)
+#define ESP32P4_UART_SW_RTS			BIT(21)
+#define ESP32P4_UART_SW_DTR			BIT(20)
+#define ESP32P4_UART_RTS_INV			BIT(18)
+#define ESP32P4_UART_DTR_INV			BIT(19)
+
 struct esp32_port {
 	struct uart_port port;
 	struct clk *clk;
@@ -99,9 +118,16 @@ struct esp32_uart_variant {
 	u32 rxfifo_cnt_mask;
 	u32 txfifo_cnt_mask;
 	u32 txfifo_empty_thrhd_shift;
+	u32 rx_flow_reg;
 	u32 rx_flow_en;
+	u32 loopback_mask;
+	u32 sw_rts_mask;
+	u32 sw_dtr_reg;
+	u32 sw_dtr_mask;
+	u32 mctrl_inv_mask;
 	const char *type;
 	bool has_clkconf;
+	bool needs_reg_update;
 };
 
 static const struct esp32_uart_variant esp32_variant = {
@@ -109,8 +135,14 @@ static const struct esp32_uart_variant esp32_variant = {
 	.rxfifo_cnt_mask = ESP32_UART_RXFIFO_CNT,
 	.txfifo_cnt_mask = ESP32_UART_TXFIFO_CNT,
 	.txfifo_empty_thrhd_shift = ESP32_UART_TXFIFO_EMPTY_THRHD_SHIFT,
+	.rx_flow_reg = UART_CONF1_REG,
 	.rx_flow_en = ESP32_UART_RX_FLOW_EN,
 	.type = "ESP32 UART",
+	.loopback_mask = UART_LOOPBACK,
+	.sw_rts_mask = UART_SW_RTS,
+	.sw_dtr_reg = UART_CONF0_REG,
+	.sw_dtr_mask = UART_SW_DTR,
+	.mctrl_inv_mask = UART_RTS_INV | UART_DTR_INV,
 };
 
 static const struct esp32_uart_variant esp32s3_variant = {
@@ -118,9 +150,31 @@ static const struct esp32_uart_variant esp32s3_variant = {
 	.rxfifo_cnt_mask = ESP32S3_UART_RXFIFO_CNT,
 	.txfifo_cnt_mask = ESP32S3_UART_TXFIFO_CNT,
 	.txfifo_empty_thrhd_shift = ESP32S3_UART_TXFIFO_EMPTY_THRHD_SHIFT,
+	.rx_flow_reg = UART_CONF1_REG,
 	.rx_flow_en = ESP32S3_UART_RX_FLOW_EN,
 	.type = "ESP32S3 UART",
 	.has_clkconf = true,
+	.loopback_mask = UART_LOOPBACK,
+	.sw_rts_mask = UART_SW_RTS,
+	.sw_dtr_reg = UART_CONF0_REG,
+	.sw_dtr_mask = UART_SW_DTR,
+	.mctrl_inv_mask = UART_RTS_INV | UART_DTR_INV,
+};
+
+static const struct esp32_uart_variant esp32p4_variant = {
+	.clkdiv_mask = ESP32P4_UART_CLKDIV,
+	.rxfifo_cnt_mask = ESP32P4_UART_RXFIFO_CNT,
+	.txfifo_cnt_mask = ESP32P4_UART_TXFIFO_CNT,
+	.txfifo_empty_thrhd_shift = ESP32P4_UART_TXFIFO_EMPTY_THRHD_SHIFT,
+	.rx_flow_reg = ESP32P4_UART_HWFC_CONF_REG,
+	.rx_flow_en = ESP32P4_UART_RX_FLOW_EN,
+	.type = "ESP32-P4 UART",
+	.needs_reg_update = true,
+	.loopback_mask = ESP32P4_UART_LOOPBACK,
+	.sw_rts_mask = ESP32P4_UART_SW_RTS,
+	.sw_dtr_reg = UART_CONF1_REG,
+	.sw_dtr_mask = ESP32P4_UART_SW_DTR,
+	.mctrl_inv_mask = ESP32P4_UART_RTS_INV | ESP32P4_UART_DTR_INV,
 };
 
 static const struct of_device_id esp32_uart_dt_ids[] = {
@@ -130,10 +184,14 @@ static const struct of_device_id esp32_uart_dt_ids[] = {
 	}, {
 		.compatible = "esp,esp32s3-uart",
 		.data = &esp32s3_variant,
+	}, {
+		.compatible = "esp,esp32p4-uart",
+		.data = &esp32p4_variant,
 	}, { /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, esp32_uart_dt_ids);
 
+static DEFINE_MUTEX(esp32_uart_ports_lock);
 static struct esp32_port *esp32_uart_ports[UART_NR];
 
 static const struct esp32_uart_variant *port_variant(struct uart_port *port)
@@ -143,7 +201,24 @@ static const struct esp32_uart_variant *port_variant(struct uart_port *port)
 
 static void esp32_uart_write(struct uart_port *port, unsigned long reg, u32 v)
 {
+	void __iomem *update = port->membase + ESP32P4_UART_REG_UPDATE_REG;
+	u32 status;
+
 	writel(v, port->membase + reg);
+
+	if (reg != UART_CLKDIV_REG && reg != UART_CONF0_REG &&
+	    reg != ESP32P4_UART_HWFC_CONF_REG)
+		return;
+
+	if (!port_variant(port)->needs_reg_update)
+		return;
+
+	/* Commit configuration to UART core clock domain. */
+	writel(ESP32P4_UART_REG_UPDATE, update);
+	if (readl_poll_timeout_atomic(update, status,
+				      !(status & ESP32P4_UART_REG_UPDATE),
+				      1, 100))
+		printk_deferred_once(DRIVER_NAME ": UART register update timed out\n");
 }
 
 static u32 esp32_uart_read(struct uart_port *port, unsigned long reg)
@@ -173,18 +248,29 @@ static unsigned int esp32_uart_tx_empty(struct uart_port *port)
 
 static void esp32_uart_set_mctrl(struct uart_port *port, unsigned int mctrl)
 {
-	u32 conf0 = esp32_uart_read(port, UART_CONF0_REG);
+	const struct esp32_uart_variant *variant = port_variant(port);
+	bool dtr_in_conf0 = variant->sw_dtr_reg == UART_CONF0_REG;
+	u32 conf0, dtr_conf;
 
-	conf0 &= ~(UART_LOOPBACK |
-		   UART_SW_RTS | UART_RTS_INV |
-		   UART_SW_DTR | UART_DTR_INV);
+	conf0 = esp32_uart_read(port, UART_CONF0_REG);
+	conf0 &= ~(variant->loopback_mask | variant->sw_rts_mask);
 
 	if (mctrl & TIOCM_RTS)
-		conf0 |= UART_SW_RTS;
-	if (mctrl & TIOCM_DTR)
-		conf0 |= UART_SW_DTR;
+		conf0 |= variant->sw_rts_mask;
 	if (mctrl & TIOCM_LOOP)
-		conf0 |= UART_LOOPBACK;
+		conf0 |= variant->loopback_mask;
+
+	/* Software DTR and RTS/DTR inversion share a register. */
+	dtr_conf = dtr_in_conf0 ? conf0 : esp32_uart_read(port, variant->sw_dtr_reg);
+	dtr_conf &= ~(variant->sw_dtr_mask | variant->mctrl_inv_mask);
+
+	if (mctrl & TIOCM_DTR)
+		dtr_conf |= variant->sw_dtr_mask;
+
+	if (dtr_in_conf0)
+		conf0 = dtr_conf;
+	else
+		esp32_uart_write(port, variant->sw_dtr_reg, dtr_conf);
 
 	esp32_uart_write(port, UART_CONF0_REG, conf0);
 }
@@ -387,13 +473,37 @@ static bool esp32_uart_set_baud(struct uart_port *port, u32 baud)
 	return false;
 }
 
+static void esp32p4_uart_limit_baud_rate(struct ktermios *termios,
+					 const struct ktermios *old,
+					 u32 min_baud, u32 max_baud)
+{
+	u32 baud = tty_termios_baud_rate(termios);
+
+	if (!baud || (baud >= min_baud && baud <= max_baud))
+		return;
+
+	if (old) {
+		u32 old_baud = tty_termios_baud_rate(old);
+
+		if (old_baud && old_baud >= min_baud && old_baud <= max_baud)
+			baud = old_baud;
+	}
+
+	baud = clamp(baud, min_baud, max_baud);
+	/* Keep the fallback exact near a standard rate outside the range. */
+	termios->c_cflag &= ~(CBAUD | (CBAUD << IBSHIFT));
+	termios->c_cflag |= BOTHER;
+	tty_termios_encode_baud_rate(termios, baud, baud);
+}
+
 static void esp32_uart_set_termios(struct uart_port *port,
 				   struct ktermios *termios,
 				   const struct ktermios *old)
 {
 	unsigned long flags;
-	u32 conf0, conf1;
-	u32 baud;
+	u32 conf0, flow;
+	u32 baud, min_baud, max_baud;
+	const u32 rx_flow_reg = port_variant(port)->rx_flow_reg;
 	const u32 rx_flow_en = port_variant(port)->rx_flow_en;
 	u32 max_div = port_variant(port)->clkdiv_mask;
 
@@ -402,17 +512,19 @@ static void esp32_uart_set_termios(struct uart_port *port,
 	if (port_variant(port)->has_clkconf)
 		max_div *= FIELD_MAX(ESP32S3_UART_SCLK_DIV_NUM);
 
-	baud = uart_get_baud_rate(port, termios, old,
-				  port->uartclk / max_div,
-				  port->uartclk / 16);
+	min_baud = port->uartclk / max_div;
+	max_baud = port->uartclk / 16;
+	if (port_variant(port) == &esp32p4_variant)
+		esp32p4_uart_limit_baud_rate(termios, old, min_baud, max_baud);
+	baud = uart_get_baud_rate(port, termios, old, min_baud, max_baud);
 
 	spin_lock_irqsave(&port->lock, flags);
 
 	conf0 = esp32_uart_read(port, UART_CONF0_REG);
 	conf0 &= ~(UART_PARITY_EN | UART_PARITY | UART_BIT_NUM | UART_STOP_BIT_NUM);
 
-	conf1 = esp32_uart_read(port, UART_CONF1_REG);
-	conf1 &= ~rx_flow_en;
+	flow = esp32_uart_read(port, rx_flow_reg);
+	flow &= ~rx_flow_en;
 
 	if (termios->c_cflag & PARENB) {
 		conf0 |= UART_PARITY_EN;
@@ -441,10 +553,10 @@ static void esp32_uart_set_termios(struct uart_port *port,
 		conf0 |= FIELD_PREP(UART_STOP_BIT_NUM, UART_STOP_BIT_NUM_1);
 
 	if (termios->c_cflag & CRTSCTS)
-		conf1 |= rx_flow_en;
+		flow |= rx_flow_en;
 
 	esp32_uart_write(port, UART_CONF0_REG, conf0);
-	esp32_uart_write(port, UART_CONF1_REG, conf1);
+	esp32_uart_write(port, rx_flow_reg, flow);
 
 	if (baud) {
 		esp32_uart_set_baud(port, baud);
@@ -715,29 +827,44 @@ static int esp32_uart_probe(struct platform_device *pdev)
 	if (IS_ERR(sport->clk))
 		return PTR_ERR(sport->clk);
 
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0)
+		return ret;
+
 	port->uartclk = clk_get_rate(sport->clk);
 	port->dev = &pdev->dev;
 	port->type = PORT_GENERIC;
 	port->iotype = UPIO_MEM;
-	port->irq = platform_get_irq(pdev, 0);
+	port->irq = ret;
 	port->ops = &esp32_uart_pops;
 	port->flags = UPF_BOOT_AUTOCONF;
 	port->has_sysrq = 1;
 	port->fifosize = ESP32_UART_TX_FIFO_SIZE;
 	port->private_data = (void *)device_get_match_data(&pdev->dev);
 
+	guard(mutex)(&esp32_uart_ports_lock);
+	if (esp32_uart_ports[port->line])
+		return -EBUSY;
+
+	/* Console setup can look up the port during registration. */
 	esp32_uart_ports[port->line] = sport;
+	ret = uart_add_one_port(&esp32_uart_reg, port);
+	if (ret) {
+		esp32_uart_ports[port->line] = NULL;
+		return ret;
+	}
 
 	platform_set_drvdata(pdev, port);
-
-	return uart_add_one_port(&esp32_uart_reg, port);
+	return 0;
 }
 
 static void esp32_uart_remove(struct platform_device *pdev)
 {
 	struct uart_port *port = platform_get_drvdata(pdev);
 
+	guard(mutex)(&esp32_uart_ports_lock);
 	uart_remove_one_port(&esp32_uart_reg, port);
+	esp32_uart_ports[port->line] = NULL;
 }
 
 
