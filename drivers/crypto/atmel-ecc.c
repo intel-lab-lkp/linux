@@ -19,7 +19,9 @@
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <crypto/internal/kpp.h>
+#include <crypto/ecc_curve.h>
 #include <crypto/ecdh.h>
+#include <crypto/internal/ecc.h>
 #include <crypto/kpp.h>
 #include "atmel-i2c.h"
 
@@ -146,6 +148,34 @@ static int atmel_ecdh_generate_public_key(struct kpp_request *req)
 	return 0;
 }
 
+static int atmel_ecdh_peer_pubkey_valid(struct scatterlist *src,
+					unsigned int src_len)
+{
+	const struct ecc_curve *curve = ecc_get_curve(ECC_CURVE_NIST_P256);
+	u8 pubkey_buf[ATMEL_ECC_PUBKEY_SIZE];
+	u64 x[ECC_CURVE_NIST_P256_DIGITS], y[ECC_CURVE_NIST_P256_DIGITS];
+	struct ecc_point pk;
+	size_t copied;
+
+	if (!curve)
+		return -EINVAL;
+
+	if (src_len != ATMEL_ECC_PUBKEY_SIZE)
+		return -EINVAL;
+
+	copied = sg_copy_to_buffer(src, sg_nents_for_len(src, src_len),
+				   pubkey_buf, src_len);
+	if (copied != src_len)
+		return -EINVAL;
+
+	ecc_swap_digits(pubkey_buf, x, ECC_CURVE_NIST_P256_DIGITS);
+	ecc_swap_digits(pubkey_buf + ATMEL_ECC_NIST_P256_N_SIZE, y,
+			ECC_CURVE_NIST_P256_DIGITS);
+	pk = ECC_POINT_INIT(x, y, ECC_CURVE_NIST_P256_DIGITS);
+
+	return ecc_is_pubkey_valid_partial(curve, &pk);
+}
+
 static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -165,6 +195,10 @@ static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 	/* A P-256 public key must contain two 32-byte coordinates */
 	if (req->src_len != ATMEL_ECC_PUBKEY_SIZE)
 		return -EINVAL;
+
+	ret = atmel_ecdh_peer_pubkey_valid(req->src, req->src_len);
+	if (ret)
+		return ret;
 
 	gfp = (req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP) ? GFP_KERNEL :
 							     GFP_ATOMIC;
