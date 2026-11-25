@@ -73,11 +73,9 @@ struct cs35l41_hda {
 	unsigned volatile long irq_errors;
 	const char *amp_name;
 	const char *acpi_subsystem_id;
-	int firmware_type;
 	int speaker_id;
 	struct mutex fw_mutex;
 	struct work_struct fw_load_work;
-	struct snd_kcontrol *fw_type_ctl;
 	struct snd_kcontrol *fw_load_ctl;
 	struct snd_kcontrol *mute_override_ctl;
 
