@@ -11,6 +11,8 @@
 #if !defined(_TRACE_IOMMU_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _TRACE_IOMMU_H
 
+#include <linux/device.h>
+#include <linux/iommu.h>
 #include <linux/tracepoint.h>
 
 struct device;
@@ -155,6 +157,40 @@ DEFINE_EVENT(iommu_error, io_page_fault,
 	TP_PROTO(struct device *dev, unsigned long iova, int flags),
 
 	TP_ARGS(dev, iova, flags)
+);
+
+TRACE_EVENT(iopf_latency,
+
+	TP_PROTO(struct device *dev, const struct iopf_fault *evt,
+		 const struct iommu_page_response *resp, u64 duration_ns),
+
+	TP_ARGS(dev, evt, resp, duration_ns),
+
+	TP_STRUCT__entry(
+		__string(device, dev_name(dev))
+		__field(u32, pasid)
+		__field(bool, pasid_valid)
+		__field(u32, grpid)
+		__field(u64, addr)
+		__field(u32, response)
+		__field(u64, duration_ns)
+	),
+
+	TP_fast_assign(
+		__assign_str(device);
+		__entry->pasid = evt->fault.prm.pasid;
+		__entry->pasid_valid = evt->fault.prm.flags &
+			IOMMU_FAULT_PAGE_REQUEST_PASID_VALID;
+		__entry->grpid = resp->grpid;
+		__entry->addr = evt->fault.prm.addr;
+		__entry->response = resp->code;
+		__entry->duration_ns = duration_ns;
+	),
+
+	TP_printk("device=%s pasid(%c)=%u grpid=%u addr=0x%llx response=%u duration_ns=%llu",
+		  __get_str(device), __entry->pasid_valid ? 'v' : 'i', __entry->pasid,
+		  __entry->grpid, __entry->addr, __entry->response,
+		  __entry->duration_ns)
 );
 #endif /* _TRACE_IOMMU_H */
 

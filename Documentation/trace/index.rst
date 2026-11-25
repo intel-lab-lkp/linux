@@ -57,6 +57,7 @@ applications.
    events-landlock
    events-pci
    events-pci-controller
+   iommu-iopf
    boottime-trace
    histogram
    histogram-design

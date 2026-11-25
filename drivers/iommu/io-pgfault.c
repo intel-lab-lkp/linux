@@ -6,10 +6,13 @@
  */
 
 #include <linux/iommu.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
+
+#include <trace/events/iommu.h>
 
 #include "iommu-priv.h"
 
@@ -96,6 +99,7 @@ static struct iopf_group *iopf_group_alloc(struct iommu_fault_param *iopf_param,
 
 	group->fault_param = iopf_param;
 	group->last_fault.fault = evt->fault;
+	group->last_fault.report_time_ns = evt->report_time_ns;
 	INIT_LIST_HEAD(&group->faults);
 	INIT_LIST_HEAD(&group->pending_node);
 	list_add(&group->last_fault.list, &group->faults);
@@ -155,6 +159,14 @@ static struct iommu_attach_handle *find_fault_handler(struct device *dev,
 	return attach_handle;
 }
 
+static void iopf_trace_response(struct device *dev, const struct iopf_fault *evt,
+				const struct iommu_page_response *resp)
+{
+	if (trace_iopf_latency_enabled() && evt->report_time_ns)
+		trace_iopf_latency(dev, evt, resp,
+				   ktime_get_ns() - evt->report_time_ns);
+}
+
 static void iopf_error_response(struct device *dev, struct iopf_fault *evt)
 {
 	const struct iommu_ops *ops = dev_iommu_ops(dev);
@@ -166,6 +178,7 @@ static void iopf_error_response(struct device *dev, struct iopf_fault *evt)
 	};
 
 	ops->page_response(dev, evt, &resp);
+	iopf_trace_response(dev, evt, &resp);
 }
 
 /**
@@ -218,6 +231,9 @@ int iommu_report_device_fault(struct device *dev, struct iopf_fault *evt)
 	struct iommu_fault_param *iopf_param;
 	struct iopf_group abort_group = {};
 	struct iopf_group *group;
+
+	/* Error paths may respond synchronously before reporting returns. */
+	evt->report_time_ns = trace_iopf_latency_enabled() ? ktime_get_ns() : 0;
 
 	attach_handle = find_fault_handler(dev, evt);
 	if (!attach_handle)
@@ -334,6 +350,7 @@ void iopf_group_response(struct iopf_group *group,
 
 	mutex_lock(&fault_param->lock);
 	ops->page_response(dev, &group->last_fault, &resp);
+	iopf_trace_response(dev, iopf, &resp);
 	list_del_init(&group->pending_node);
 	mutex_unlock(&fault_param->lock);
 }

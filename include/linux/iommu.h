@@ -125,6 +125,8 @@ struct iopf_fault {
 	struct iommu_fault fault;
 	/* node for pending lists */
 	struct list_head list;
+	/* Fault report timestamp in ns, or zero if not sampled. */
+	u64 report_time_ns;
 };
 
 struct iopf_group {
