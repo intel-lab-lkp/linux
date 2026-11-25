@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/interrupt-controller/esp,esp32p4-clic.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Espressif ESP32-P4 Core-Local Interrupt Controller
+
+maintainers:
+  - Vítor Hugo Silva <vitorhg20080@gmail.com>
+
+description:
+  Each high-performance RISC-V core has a CLIC that receives the local
+  software and timer interrupts and interrupts from the interrupt matrix.
+
+properties:
+  compatible:
+    enum:
+      - esp,esp32p4-clic
+      - esp,esp32p4-v3-clic
+
+  reg:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+    description:
+      The first cell is the CLIC interrupt number. Interrupts 3 and 7 are
+      the local machine-mode software and timer interrupts, respectively.
+      Interrupts 16 through 47 are inputs from the interrupt matrix.
+
+      The second cell is the trigger type defined in
+      dt-bindings/interrupt-controller/irq.h. Use IRQ_TYPE_LEVEL_HIGH for
+      the local CLINT interrupts and for signals from the interrupt matrix.
+
+required:
+  - compatible
+  - reg
+  - interrupt-controller
+  - '#interrupt-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    interrupt-controller@20800000 {
+        compatible = "esp,esp32p4-clic";
+        reg = <0x20800000 0x10000>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
+    };
