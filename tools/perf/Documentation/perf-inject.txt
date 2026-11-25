@@ -32,6 +32,14 @@ OPTIONS
 	Inject build-ids of all DSOs into the output stream regardless of hits
 	and skip SAMPLE processing.
 
+-S::
+--sample-buildids::
+	Drop user-space MMAP and MMAP2 events, inject build-id records for DSOs
+	hit by samples, and rewrite PERF_SAMPLE_IP, PERF_SAMPLE_CALLCHAIN, and
+	PERF_RECORD_CALLCHAIN_DEFERRED records to use build IDs and DSO file
+	offsets instead of virtual addresses. Mutually exclusive with --aslr
+	and --convert-callchain.
+
 --known-build-ids=::
 	Override build-ids to inject using these comma-separated pairs of
 	build-id and path. Understands file://filename to read these pairs
