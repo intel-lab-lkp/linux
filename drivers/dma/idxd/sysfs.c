@@ -1864,7 +1864,7 @@ const struct device_type iax_device_type = {
 static int idxd_register_engine_devices(struct idxd_device *idxd)
 {
 	struct idxd_engine *engine;
-	int i, j, rc;
+	int i, rc;
 
 	for (i = 0; i < idxd->max_engines; i++) {
 		engine = idxd->engines[i];
@@ -1876,15 +1876,9 @@ static int idxd_register_engine_devices(struct idxd_device *idxd)
 	return 0;
 
 cleanup:
-	j = i - 1;
-	for (; i < idxd->max_engines; i++) {
+	while (i--) {
 		engine = idxd->engines[i];
-		put_device(engine_confdev(engine));
-	}
-
-	while (j--) {
-		engine = idxd->engines[j];
-		device_unregister(engine_confdev(engine));
+		device_del(engine_confdev(engine));
 	}
 	return rc;
 }
@@ -1892,7 +1886,7 @@ cleanup:
 static int idxd_register_group_devices(struct idxd_device *idxd)
 {
 	struct idxd_group *group;
-	int i, j, rc;
+	int i, rc;
 
 	for (i = 0; i < idxd->max_groups; i++) {
 		group = idxd->groups[i];
@@ -1904,15 +1898,9 @@ static int idxd_register_group_devices(struct idxd_device *idxd)
 	return 0;
 
 cleanup:
-	j = i - 1;
-	for (; i < idxd->max_groups; i++) {
+	while (i--) {
 		group = idxd->groups[i];
-		put_device(group_confdev(group));
-	}
-
-	while (j--) {
-		group = idxd->groups[j];
-		device_unregister(group_confdev(group));
+		device_del(group_confdev(group));
 	}
 	return rc;
 }
@@ -1920,7 +1908,7 @@ cleanup:
 static int idxd_register_wq_devices(struct idxd_device *idxd)
 {
 	struct idxd_wq *wq;
-	int i, rc, j;
+	int i, rc;
 
 	for (i = 0; i < idxd->max_wqs; i++) {
 		wq = idxd->wqs[i];
@@ -1932,15 +1920,9 @@ static int idxd_register_wq_devices(struct idxd_device *idxd)
 	return 0;
 
 cleanup:
-	j = i - 1;
-	for (; i < idxd->max_wqs; i++) {
+	while (i--) {
 		wq = idxd->wqs[i];
-		put_device(wq_confdev(wq));
-	}
-
-	while (j--) {
-		wq = idxd->wqs[j];
-		device_unregister(wq_confdev(wq));
+		device_del(wq_confdev(wq));
 	}
 	return rc;
 }
@@ -1976,10 +1958,10 @@ int idxd_register_devices(struct idxd_device *idxd)
 
  err_group:
 	for (i = 0; i < idxd->max_engines; i++)
-		device_unregister(engine_confdev(idxd->engines[i]));
+		device_del(engine_confdev(idxd->engines[i]));
  err_engine:
 	for (i = 0; i < idxd->max_wqs; i++)
-		device_unregister(wq_confdev(idxd->wqs[i]));
+		device_del(wq_confdev(idxd->wqs[i]));
  err_wq:
 	device_del(idxd_confdev(idxd));
 	return rc;
