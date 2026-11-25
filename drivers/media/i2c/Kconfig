@@ -43,7 +43,6 @@ config VIDEO_CCS_PLL
 
 config VIDEO_ALVIUM_CSI2
 	tristate "Allied Vision ALVIUM MIPI CSI-2 camera support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor-level driver for the Allied Vision
 	  ALVIUM camera connected via MIPI CSI-2 interface.
@@ -62,7 +61,6 @@ config VIDEO_AR0521
 
 config VIDEO_GC0308
 	tristate "GalaxyCore GC0308 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the GalaxyCore
 	  GC0308 camera.
@@ -72,7 +70,6 @@ config VIDEO_GC0308
 
 config VIDEO_GC0310
 	tristate "GalaxyCore GC0310 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor-level driver for the Galaxycore
 	  GC0310 0.3MP sensor.
@@ -82,7 +79,6 @@ config VIDEO_GC0310
 
 config VIDEO_GC05A2
 	tristate "GalaxyCore gc05a2 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the GalaxyCore gc05a2
 	  camera.
@@ -92,7 +88,6 @@ config VIDEO_GC05A2
 
 config VIDEO_GC08A3
 	tristate "GalaxyCore gc08a3 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the GalaxyCore gc08a3
 	  camera.
@@ -101,7 +96,6 @@ config VIDEO_GC08A3
 	  module will be called gc08a3.
 
 config VIDEO_GC2145
-	select V4L2_CCI_I2C
 	tristate "GalaxyCore GC2145 sensor support"
 	help
 	  This is a V4L2 sensor-level driver for GalaxyCore GC2145
@@ -140,7 +134,6 @@ config VIDEO_HI847
 config VIDEO_HM1246
 	tristate "Himax HM1246 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Himax
 	  HM1246 camera.
@@ -150,7 +143,6 @@ config VIDEO_HM1246
 
 config VIDEO_IMX111
 	tristate "Sony IMX111 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a V4L2 sensor driver for the Sony IMX111 camera
 	  sensors.
@@ -171,7 +163,6 @@ config VIDEO_IMX214
 	tristate "Sony IMX214 sensor support"
 	depends on GPIOLIB
 	select REGMAP_I2C
-	select V4L2_CCI_I2C
 	select VIDEO_CCS_PLL
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
@@ -182,7 +173,6 @@ config VIDEO_IMX214
 
 config VIDEO_IMX219
 	tristate "Sony IMX219 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX219 camera.
@@ -192,7 +182,6 @@ config VIDEO_IMX219
 
 config VIDEO_IMX258
 	tristate "Sony IMX258 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX258 camera.
@@ -209,7 +198,6 @@ config VIDEO_IMX274
 
 config VIDEO_IMX283
 	tristate "Sony IMX283 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a V4L2 sensor driver for the Sony IMX283
 	  CMOS image sensor.
@@ -220,7 +208,6 @@ config VIDEO_IMX283
 config VIDEO_IMX290
 	tristate "Sony IMX290 sensor support"
 	select REGMAP_I2C
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX290 camera sensor.
@@ -249,7 +236,6 @@ config VIDEO_IMX319
 config VIDEO_IMX334
 	tristate "Sony IMX334 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX334 camera.
@@ -260,7 +246,6 @@ config VIDEO_IMX334
 config VIDEO_IMX335
 	tristate "Sony IMX335 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX335 camera.
@@ -270,7 +255,6 @@ config VIDEO_IMX335
 
 config VIDEO_IMX355
 	tristate "Sony IMX355 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX355 camera.
@@ -281,7 +265,6 @@ config VIDEO_IMX355
 config VIDEO_IMX412
 	tristate "Sony IMX412 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX412 camera.
@@ -292,7 +275,6 @@ config VIDEO_IMX412
 config VIDEO_IMX415
 	tristate "Sony IMX415 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX415 camera.
@@ -302,7 +284,6 @@ config VIDEO_IMX415
 
 config VIDEO_IMX471
 	tristate "Sony IMX471 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX471 camera.
@@ -312,7 +293,6 @@ config VIDEO_IMX471
 
 config VIDEO_IMX576
         tristate "Sony IMX576 sensor support"
-        select V4L2_CCI_I2C
 	select VIDEO_CCS_PLL
         help
           This is a Video4Linux2 sensor driver for the Sony
@@ -333,7 +313,6 @@ config VIDEO_IMX678
 config VIDEO_IMX908
 	tristate "Sony IMX908 sensor support"
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX908 CMOS image sensor.
@@ -345,7 +324,6 @@ config VIDEO_MIRA016
 	tristate "ams OSRAM MIRA016 sensor support"
 	depends on I2C && VIDEO_DEV
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the ams OSRAM
 	  MIRA016 camera.
@@ -360,7 +338,6 @@ config VIDEO_MIRA220
 	tristate "ams OSRAM MIRA220 sensor support"
 	depends on I2C && VIDEO_DEV
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the ams OSRAM
 	  MIRA220 camera.
@@ -382,7 +359,6 @@ config VIDEO_MT9M111
 
 config VIDEO_MT9M114
 	tristate "onsemi MT9M114 sensor support"
-	select V4L2_CCI_I2C
 	select VIDEO_APTINA_PLL
 	help
 	  This is a Video4Linux2 sensor-level driver for the onsemi MT9M114
@@ -433,7 +409,6 @@ config VIDEO_MT9V111
 
 config VIDEO_OG01A1B
 	tristate "OmniVision OG01A1B sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OG01A1B camera.
@@ -443,7 +418,6 @@ config VIDEO_OG01A1B
 
 config VIDEO_OG0VE1B
 	tristate "OmniVision OG0VE1B sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OG0VE1B camera.
@@ -453,7 +427,6 @@ config VIDEO_OG0VE1B
 
 config VIDEO_OS02G10
 	tristate "OmniVision OS02G10 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for Omnivision
 	  OS02G10 camera sensor.
@@ -463,7 +436,6 @@ config VIDEO_OS02G10
 
 config VIDEO_OS05B10
         tristate "OmniVision OS05B10 sensor support"
-        select V4L2_CCI_I2C
         help
           This is a Video4Linux2 sensor driver for Omnivision
           OS05B10 camera sensor.
@@ -473,7 +445,6 @@ config VIDEO_OS05B10
 
 config VIDEO_OV01A10
 	tristate "OmniVision OV01A10 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV01A10 camera.
@@ -492,7 +463,6 @@ config VIDEO_OV02A10
 
 config VIDEO_OV02E10
 	tristate "OmniVision OV02E10 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV02E10 camera.
@@ -502,7 +472,6 @@ config VIDEO_OV02E10
 
 config VIDEO_OV02C10
 	tristate "OmniVision OV02C10 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV02C10 camera.
@@ -512,7 +481,6 @@ config VIDEO_OV02C10
 
 config VIDEO_OV05C10
 	tristate "OmniVision OV05C10 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV05C10 camera.
@@ -537,6 +505,15 @@ config VIDEO_OV08X40
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov08x40.
+
+config VIDEO_OV12A10
+	tristate "OmniVision OV12A10 sensor support"
+	help
+	  This is a Video4Linux2 sensor-level driver for the OmniVision
+	  OV12A10 12-megapixel MIPI CSI-2 CMOS image sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov12a10.
 
 config VIDEO_OV13858
 	tristate "OmniVision OV13858 sensor support"
@@ -571,7 +548,6 @@ config VIDEO_OV2659
 
 config VIDEO_OV2680
 	tristate "OmniVision OV2680 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV2680 camera.
@@ -592,7 +568,6 @@ config VIDEO_OV2732
 	tristate "OmniVision OV2732 sensor support"
 	depends on OF
 	select MEDIA_CONTROLLER
-	select V4L2_CCI_I2C
 	select VIDEO_V4L2_SUBDEV_API
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
@@ -603,7 +578,6 @@ config VIDEO_OV2732
 
 config VIDEO_OV2735
 	tristate "OmniVision OV2735 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV2735 camera.
@@ -625,7 +599,6 @@ config VIDEO_OV2740
 config VIDEO_OV4689
 	tristate "OmniVision OV4689 sensor support"
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor-level driver for the OmniVision
 	  OV4689 camera.
@@ -653,7 +626,6 @@ config VIDEO_OV5645
 
 config VIDEO_OV5647
 	tristate "OmniVision OV5647 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV5647 camera.
@@ -691,7 +663,6 @@ config VIDEO_OV5675
 
 config VIDEO_OV5693
 	tristate "OmniVision OV5693 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV5693 camera.
@@ -710,7 +681,6 @@ config VIDEO_OV5695
 
 config VIDEO_OV6211
 	tristate "OmniVision OV6211 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV6211 camera.
@@ -720,7 +690,6 @@ config VIDEO_OV6211
 
 config VIDEO_OV64A40
 	tristate "OmniVision OV64A40 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV64A40 camera.
@@ -802,7 +771,6 @@ config VIDEO_OV8865
 config VIDEO_OV9282
 	tristate "OmniVision OV9282 sensor support"
 	depends on OF
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV9282 camera sensor.
@@ -871,7 +839,6 @@ config VIDEO_S5C73M3
 
 config VIDEO_S5K3M5
 	tristate "Samsung S5K3M5 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a V4L2 sensor driver for Samsung S5K3M5 13MP raw
 	  camera sensor.
@@ -893,7 +860,6 @@ config VIDEO_S5K6A3
 
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
-	select V4L2_CCI_I2C
 	help
 	  This is a V4L2 sensor driver for Samsung S5KJN1 50MP raw
 	  camera sensor.
@@ -904,7 +870,6 @@ config VIDEO_S5KJN1
 config VIDEO_S5KJN5
 	tristate "Samsung S5KJN5 sensor support"
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a V4L2 sensor driver for Samsung S5KJN5 50MP
 	  10-bit RAW MIPI CSI-2 camera sensor.
@@ -915,7 +880,6 @@ config VIDEO_S5KJN5
 config VIDEO_SONY_STARVIS2
 	tristate "Sony Starvis 2 sensor support"
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony Starvis
 	  2 image sensors.
@@ -927,7 +891,6 @@ config VIDEO_T4KA3
 	tristate "Toshiba T4KA3 sensor support"
 	depends on ACPI || COMPILE_TEST
 	depends on GPIOLIB
-	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Toshiba T4KA3 8 MP
 	  camera sensor.
@@ -937,7 +900,6 @@ config VIDEO_T4KA3
 
 config VIDEO_VD55G1
 	tristate "ST VD55G1 sensor support"
-	select V4L2_CCI_I2C
 	depends on GPIOLIB
 	help
 	  This is a Video4Linux2 sensor driver for the ST VD55G1
@@ -948,7 +910,6 @@ config VIDEO_VD55G1
 
 config VIDEO_VD56G3
 	tristate "ST VD56G3 sensor support"
-	select V4L2_CCI_I2C
 	depends on GPIOLIB
 	help
 	  This is a Video4Linux2 sensor driver for the ST VD56G3
@@ -959,7 +920,6 @@ config VIDEO_VD56G3
 
 config VIDEO_VGXY61
 	tristate "ST VGXY61 sensor support"
-	select V4L2_CCI_I2C
 	depends on OF && GPIOLIB
 	help
 	  This is a Video4Linux2 sensor driver for the ST VGXY61
@@ -979,7 +939,6 @@ config VIDEO_THP7312
 	select FW_LOADER
 	select FW_UPLOAD
 	select MEDIA_CONTROLLER
-	select V4L2_CCI_I2C
 	select V4L2_FWNODE
 	select VIDEO_V4L2_SUBDEV_API
 	help
@@ -1024,7 +983,6 @@ config VIDEO_DW9714
 
 config VIDEO_DW9719
 	tristate "DW9719 lens voice coil support"
-	select V4L2_CCI_I2C
 	help
 	  This is a driver for the DW9719 camera lens voice coil.
 	  This is designed for linear control of voice coil motors,
@@ -1421,7 +1379,6 @@ config VIDEO_LT6911UXE
 	tristate "Lontium LT6911UXE decoder"
 	depends on ACPI && VIDEO_DEV && I2C
 	select V4L2_FWNODE
-	select V4L2_CCI_I2C
 	select MEDIA_CONTROLLER
 	select VIDEO_V4L2_SUBDEV_API
 	help
@@ -1826,7 +1783,6 @@ config VIDEO_ST_MIPID02
 	depends on I2C && VIDEO_DEV
 	select MEDIA_CONTROLLER
 	select VIDEO_V4L2_SUBDEV_API
-	select V4L2_CCI_I2C
 	select V4L2_FWNODE
 	help
 	  Support for STMicroelectronics MIPID02 CSI-2 to PARALLEL bridge.
