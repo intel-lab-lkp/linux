@@ -33,6 +33,13 @@ config PCS_XPCS_ROCKCHIP
 
 	  If you have a Rockchip SoC with this interface, say Y or M here.
 
+config PCS_NXP_S32G_XPCS
+	tristate
+	help
+	  Glue between the XPCS instances of the NXP S32G SerDes subsystem
+	  and the Synopsys DesignWare XPCS driver. Selected by the S32G
+	  SerDes PHY driver.
+
 endif # PCS_XPCS
 
 config PCS_LYNX
