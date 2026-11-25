@@ -64,7 +64,8 @@ static bool afs_start_fs_iteration(struct afs_operation *op,
 		s->endpoint_state = afs_get_endpoint_state(estate,
 							   afs_estate_trace_get_server_state);
 		s->probe_seq = estate->probe_seq;
-		s->untried_addrs = (1UL << estate->addresses->nr_addrs) - 1;
+		s->untried_addrs = estate->addresses->nr_addrs ?
+			GENMASK(estate->addresses->nr_addrs - 1, 0) : 0;
 		init_waitqueue_entry(&s->probe_waiter, current);
 		afs_get_address_preferences(op->net, estate->addresses);
 	}
@@ -556,7 +557,7 @@ pick_server:
 
 		afs_get_address_preferences_rcu(op->net, sal);
 		for (j = 0; j < sal->nr_addrs; j++) {
-			if (es->failed_set & (1 << j))
+			if (test_bit(j, &es->failed_set))
 				continue;
 			if (!sal->addrs[j].peer)
 				continue;
@@ -617,7 +618,7 @@ iterate_address:
 	best_prio = -1;
 	addr_index = 0;
 	for (i = 0; i < alist->nr_addrs; i++) {
-		if (!(set & (1 << i)))
+		if (!test_bit(i, &set))
 			continue;
 		if (alist->addrs[i].prio > best_prio) {
 			addr_index = i;
