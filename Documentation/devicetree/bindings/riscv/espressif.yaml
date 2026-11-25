@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/riscv/espressif.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Espressif ESP32-P4-based boards
+
+maintainers:
+  - Vítor Hugo Silva <vitorhg20080@gmail.com>
+
+properties:
+  $nodename:
+    const: '/'
+  compatible:
+    items:
+      - const: waveshare,esp32-p4-module-dev-kit
+      - const: esp,esp32p4
+
+additionalProperties: true
+
+...
