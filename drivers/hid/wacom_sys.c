@@ -2657,7 +2657,7 @@ static void wacom_wireless_work(struct work_struct *work)
 
 		/* Stylus interface */
 		wacom_wac1->features =
-			*((struct wacom_features *)id->driver_data);
+			*(const struct wacom_features *)id->driver_data_ptr;
 
 		wacom_wac1->pid = wacom_wac->pid;
 		hid_hw_stop(hdev1);
@@ -2670,7 +2670,7 @@ static void wacom_wireless_work(struct work_struct *work)
 		    (wacom_wac1->features.type >= INTUOSHT &&
 		    wacom_wac1->features.type <= BAMBOO_PT)) {
 			wacom_wac2->features =
-				*((struct wacom_features *)id->driver_data);
+				*(const struct wacom_features *)id->driver_data;
 			wacom_wac2->pid = wacom_wac->pid;
 			hid_hw_stop(hdev2);
 			error = wacom_parse_and_register(wacom2, true);
@@ -2927,7 +2927,7 @@ static int wacom_probe(struct hid_device *hdev,
 	struct wacom_features *features;
 	int error;
 
-	if (!id->driver_data)
+	if (!id->driver_data_ptr)
 		return -EINVAL;
 
 	hdev->quirks |= HID_QUIRK_NO_INIT_REPORTS;
@@ -2943,7 +2943,7 @@ static int wacom_probe(struct hid_device *hdev,
 	wacom->hdev = hdev;
 
 	wacom_wac = &wacom->wacom_wac;
-	wacom_wac->features = *((struct wacom_features *)id->driver_data);
+	wacom_wac->features = *(const struct wacom_features *)id->driver_data_ptr;
 	features = &wacom_wac->features;
 
 	if (features->check_for_hid_type && features->hid_type != hdev->type)
