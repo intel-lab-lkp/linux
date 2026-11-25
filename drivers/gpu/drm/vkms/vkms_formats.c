@@ -578,6 +578,25 @@ static void planar_yuv_read_line(const struct vkms_plane_state *plane, int x_sta
 	}
 }
 
+static void Y8_read_line(const struct vkms_plane_state *plane, int x_start,
+				 int y_start, enum pixel_read_direction direction, int count,
+				 struct pixel_argb_u16 out_pixel[])
+{
+	u8 *y_plane;
+
+	packed_pixels_addr_1x1(&plane->frame_info, x_start, y_start, 0,
+			       &y_plane);
+	int step_y = get_block_step_bytes(plane->frame_info.fb, direction, 0);
+	const struct conversion_matrix *conversion_matrix = &plane->conversion_matrix;
+
+	for (int i = 0; i < count; i++) {
+		*out_pixel = argb_u16_from_yuv161616(conversion_matrix,
+						     *y_plane * 257, 0x8080, 0x8080);
+		out_pixel += 1;
+		y_plane += step_y;
+	}
+}
+
 /*
  * The following functions take one &struct pixel_argb_u16 and convert it to a specific format.
  * The result is stored in @out_pixel.
@@ -737,6 +756,8 @@ pixel_read_line_t get_pixel_read_line_function(u32 format)
 	case DRM_FORMAT_YVU422:
 	case DRM_FORMAT_YVU444:
 		return &planar_yuv_read_line;
+	case DRM_FORMAT_Y8:
+		return &Y8_read_line;
 	case DRM_FORMAT_R1:
 		return &R1_read_line;
 	case DRM_FORMAT_R2:
