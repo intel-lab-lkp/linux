@@ -3121,7 +3121,8 @@ static bool btrfs_set_data_reloc_bg(struct btrfs_fs_info *fs_info,
 	return true;
 }
 
-static int zoned_reset_bg_in_place(struct btrfs_block_group *bg, u64 *reclaimed)
+static int zoned_reset_bg_in_place(struct btrfs_block_group *bg, bool promote,
+				   u64 *reclaimed)
 {
 	struct btrfs_fs_info *fs_info = bg->fs_info;
 	struct btrfs_space_info *space_info = bg->space_info;
@@ -3181,8 +3182,42 @@ static int zoned_reset_bg_in_place(struct btrfs_block_group *bg, u64 *reclaimed)
 	bg->free_space_ctl->free_space += *reclaimed;
 	btrfs_space_info_update_bytes_zone_unusable(space_info, -*reclaimed);
 	spin_unlock(&bg->lock);
-	btrfs_return_free_space(space_info, *reclaimed);
+
+	/*
+	 * If we need a data relocation target, promote this just
+	 * evacuated and reset zone to be it directly, instead of
+	 * returning its free space to the data space_info. Otherwise the
+	 * returned space could be handed out to a waiting data write and
+	 * then yanked away by the migration into the relocation
+	 * space_info.
+	 */
+	promote = promote && (space_info->flags & BTRFS_BLOCK_GROUP_DATA);
+	if (!promote)
+		btrfs_return_free_space(space_info, *reclaimed);
 	spin_unlock(&space_info->lock);
+
+	if (promote) {
+		struct btrfs_space_info *sinfo = bg->space_info;
+
+		if (btrfs_set_data_reloc_bg(fs_info, bg)) {
+			spin_lock(&sinfo->lock);
+			btrfs_try_granting_tickets(sinfo);
+			spin_unlock(&sinfo->lock);
+		} else {
+			spin_lock(&sinfo->lock);
+			btrfs_return_free_space(sinfo, *reclaimed);
+			spin_unlock(&sinfo->lock);
+		}
+	} else if (space_info->flags & BTRFS_BLOCK_GROUP_DATA) {
+		struct btrfs_space_info *data_sinfo = fs_info->data_sinfo;
+		struct btrfs_space_info *reloc_sinfo = data_sinfo->sub_group[0];
+
+		if (space_info == reloc_sinfo &&
+		    !btrfs_inc_block_group_ro_notrans(bg)) {
+			zoned_move_bg_to_space_info(fs_info, bg, reloc_sinfo, data_sinfo);
+			zoned_dec_bg_ro(bg);
+		}
+	}
 
 	return 0;
 }
@@ -3582,7 +3617,8 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 		list_del_init(&bg->bg_list);
 		spin_unlock(&fs_info->unused_bgs_lock);
 
-		ret = zoned_reset_bg_in_place(bg, &reclaimed);
+		ret = zoned_reset_bg_in_place(bg, data_race(!fs_info->data_reloc_bg),
+				&reclaimed);
 		if (ret || !reclaimed)
 			goto requeue;
 
