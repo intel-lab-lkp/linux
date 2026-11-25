@@ -333,6 +333,13 @@ static void macronix_nor_default_init(struct spi_nor *nor)
 {
 	nor->params->qe_mask[0] = BIT(6);
 	nor->params->qe_mask[1] = 0;
+
+	/*
+	 * The JEDEC RDCR opcode (0x35) is not valid for Macronix: some parts
+	 * have no CR at all, others use 0x15. Clear the core default. Parts
+	 * that do support the vendor opcode can opt-in from their own fixup.
+	 */
+	nor->params->opcodes.read_sr2 = 0;
 }
 
 static int macronix_nor_late_init(struct spi_nor *nor)
