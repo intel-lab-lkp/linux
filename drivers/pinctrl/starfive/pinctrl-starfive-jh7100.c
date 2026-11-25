@@ -491,24 +491,34 @@ static int starfive_dt_node_to_map(struct pinctrl_dev *pctldev,
 	nmaps = 0;
 	ngroups = 0;
 	for_each_available_child_of_node_scoped(np, child) {
-		int npinmux = of_property_count_u32_elems(child, "pinmux");
-		int npins   = of_property_count_u32_elems(child, "pins");
+		bool has_pinmux = of_property_present(child, "pinmux");
+		bool has_pins = of_property_present(child, "pins");
+		int npins;
 
-		if (npinmux > 0 && npins > 0) {
+		if (has_pinmux && has_pins) {
 			dev_err(dev, "invalid pinctrl group %pOFn.%pOFn: both pinmux and pins set\n",
 				np, child);
 			return -EINVAL;
 		}
-		if (npinmux == 0 && npins == 0) {
+		if (!has_pinmux && !has_pins) {
 			dev_err(dev, "invalid pinctrl group %pOFn.%pOFn: neither pinmux nor pins set\n",
 				np, child);
 			return -EINVAL;
 		}
 
-		if (npinmux > 0)
+		if (has_pinmux) {
+			npins = of_property_count_u32_elems(child, "pinmux");
+			if (npins < 1)
+				return npins ?: -EINVAL;
+
 			nmaps += 2;
-		else
+		} else {
+			npins = of_property_count_u32_elems(child, "pins");
+			if (npins < 1)
+				return npins ?: -EINVAL;
+
 			nmaps += 1;
+		}
 		ngroups += 1;
 	}
 
@@ -535,7 +545,13 @@ static int starfive_dt_node_to_map(struct pinctrl_dev *pctldev,
 
 		pgnames[ngroups++] = grpname;
 
-		if ((npins = of_property_count_u32_elems(child, "pinmux")) > 0) {
+		if (of_property_present(child, "pinmux")) {
+			npins = of_property_count_u32_elems(child, "pinmux");
+			if (npins < 1) {
+				ret = npins ?: -EINVAL;
+				goto free_map;
+			}
+
 			pins = devm_kzalloc_objs(dev, *pins, npins);
 			if (!pins) {
 				ret = -ENOMEM;
@@ -562,7 +578,13 @@ static int starfive_dt_node_to_map(struct pinctrl_dev *pctldev,
 			map[nmaps].data.mux.function = np->name;
 			map[nmaps].data.mux.group = grpname;
 			nmaps += 1;
-		} else if ((npins = of_property_count_u32_elems(child, "pins")) > 0) {
+		} else {
+			npins = of_property_count_u32_elems(child, "pins");
+			if (npins < 1) {
+				ret = npins ?: -EINVAL;
+				goto free_map;
+			}
+
 			pins = devm_kzalloc_objs(dev, *pins, npins);
 			if (!pins) {
 				ret = -ENOMEM;
@@ -579,9 +601,6 @@ static int starfive_dt_node_to_map(struct pinctrl_dev *pctldev,
 					goto free_map;
 				pins[i] = v;
 			}
-		} else {
-			ret = -EINVAL;
-			goto free_map;
 		}
 
 		ret = pinctrl_generic_add_group(pctldev, grpname, pins, npins, pinmux);
