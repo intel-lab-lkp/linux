@@ -12,6 +12,15 @@ config ARCH_ANLOGIC
 	help
 	  This enables support for Anlogic SoC platform hardware.
 
+config RISCV_ESP32P4_CLIC
+	bool "Espressif ESP32-P4 early CLIC setup"
+	depends on ARCH_RV32I && RISCV_M_MODE && !SMP
+	help
+	  Enable early machine-mode trap setup for a single ESP32-P4 hart.
+	  This aligns the trap vectors to 64 bytes as required by the CLIC.
+	  During kernel entry, it clears mstatus.MIE to mask interrupts,
+	  since the legacy mie and mip CSRs do not control the CLIC.
+
 config ARCH_ESWIN
 	bool "ESWIN SoCs"
 	help

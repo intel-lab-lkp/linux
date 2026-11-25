@@ -125,7 +125,13 @@
 		CONFIG_RISCV_USER_CFI)
 .endm
 
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	/* mtvec.BASE starts at bit 6 in CLIC mode. */
+	.balign 64
+SYM_CODE_START_NOALIGN(handle_exception)
+#else
 SYM_CODE_START(handle_exception)
+#endif
 	/*
 	 * If coming from userspace, preserve the user thread pointer and load
 	 * the kernel thread pointer.  If we came from the kernel, the scratch
