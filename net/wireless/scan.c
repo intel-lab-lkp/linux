@@ -3270,6 +3270,15 @@ static void cfg80211_parse_ml_sta_data(struct wiphy *wiphy,
 	if (tx_data->ftype != CFG80211_BSS_FTYPE_PRESP)
 		return;
 
+	switch (source_bss->channel->band) {
+	case NL80211_BAND_2GHZ:
+	case NL80211_BAND_5GHZ:
+	case NL80211_BAND_6GHZ:
+		break;
+	default:
+		return;
+	}
+
 	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK,
 			       tx_data->ie, tx_data->ielen)
 		cfg80211_parse_ml_elem_sta_data(wiphy, tx_data, source_bss,
