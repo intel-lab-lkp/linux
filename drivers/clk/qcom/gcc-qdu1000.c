@@ -65,7 +65,8 @@ static struct clk_alpha_pll gcc_gpll0 = {
 };
 
 static const struct clk_div_table post_div_table_gcc_gpll0_out_even[] = {
-	{ 0x1, 2 }
+	{ 0x1, 2 },
+	{ }
 };
 
 static struct clk_alpha_pll_postdiv gcc_gpll0_out_even = {
