@@ -13707,10 +13707,12 @@ L:	iommu@lists.linux.dev
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/iommu/linux.git
 F:	Documentation/devicetree/bindings/iommu/
+F:	Documentation/trace/iommu-iopf.rst
 F:	drivers/iommu/
 F:	include/linux/iommu.h
 F:	include/linux/iova.h
 F:	include/linux/of_iommu.h
+F:	include/trace/events/iommu.h
 F:	rust/kernel/iommu/
 
 IOMMUFD
