@@ -2645,6 +2645,7 @@ int uvc_ctrl_get(struct uvc_video_chain *chain, u32 which,
 {
 	struct uvc_control *ctrl;
 	struct uvc_control_mapping *mapping;
+	int ret;
 
 	if (__uvc_query_v4l2_class(chain, xctrl->id, 0) >= 0)
 		return -EACCES;
@@ -2653,7 +2654,14 @@ int uvc_ctrl_get(struct uvc_video_chain *chain, u32 which,
 	if (!ctrl)
 		return -EINVAL;
 
-	return uvc_mapping_get_xctrl(chain, ctrl, mapping, which, xctrl);
+	if (mapping->disabled && which != V4L2_CTRL_WHICH_CUR_VAL)
+		return -EINVAL;
+
+	ret = uvc_mapping_get_xctrl(chain, ctrl, mapping, which, xctrl);
+	if (ret == -EIO && mapping->disabled)
+		return -EINVAL;
+
+	return ret;
 }
 
 static int uvc_ctrl_clamp(struct uvc_video_chain *chain,
