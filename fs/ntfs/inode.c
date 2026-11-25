@@ -3854,18 +3854,22 @@ static inline int ntfs_enlarge_attribute(struct inode *vi, s64 pos, s64 count,
 	struct super_block *sb = vi->i_sb;
 	unsigned long flags;
 	s64 old_data_size;
+	s64 new_initialized_size = pos + count;
+	s64 initialized_size;
+	s64 data_size;
 	int ret;
 
 	/*
-	 * Snapshot the old data_size under size_lock: it is the rollback
-	 * target, the other sizes are updated by ntfs_attr_truncate()
-	 * itself
+	 * Snapshot the old sizes under size_lock: data_size is the
+	 * rollback target, initialized_size is compared below, the other
+	 * sizes are updated by ntfs_attr_truncate() itself
 	 */
 	read_lock_irqsave(&ni->size_lock, flags);
 	old_data_size = ni->data_size;
+	initialized_size = ni->initialized_size;
 	read_unlock_irqrestore(&ni->size_lock, flags);
 
-	if (pos + count <= ni->initialized_size)
+	if (new_initialized_size <= initialized_size)
 		return 0;
 
 	if (NInoEncrypted(ni) && NInoNonResident(ni))
@@ -3874,7 +3878,7 @@ static inline int ntfs_enlarge_attribute(struct inode *vi, s64 pos, s64 count,
 	if (NInoCompressed(ni))
 		return -EOPNOTSUPP;
 
-	if (pos + count > old_data_size) {
+	if (new_initialized_size > old_data_size) {
 		ret = ntfs_attr_truncate(ni, pos + count);
 		if (ret) {
 			ntfs_debug("Failed to truncate attribute");
@@ -3924,25 +3928,39 @@ static inline int ntfs_enlarge_attribute(struct inode *vi, s64 pos, s64 count,
 		}
 	}
 
+	/* ntfs_attr_truncate() may have updated data_size, re-read it */
+	read_lock_irqsave(&ni->size_lock, flags);
+	data_size = ni->data_size;
+	read_unlock_irqrestore(&ni->size_lock, flags);
+
 	if (!NInoNonResident(ni)) {
-		if (likely(i_size_read(vi) < ni->data_size))
-			i_size_write(vi, ni->data_size);
+		if (likely(i_size_read(vi) < data_size))
+			i_size_write(vi, data_size);
 		return 0;
 	}
 
 	/* Named streams initialize gaps after dropping the MFT record lock. */
 	if (ntfs_inode_is_named_stream(ni)) {
-		if (i_size_read(vi) < ni->data_size)
-			i_size_write(vi, ni->data_size);
+		if (i_size_read(vi) < data_size)
+			i_size_write(vi, data_size);
 		return 0;
 	}
 
-	if (pos + count > ni->initialized_size) {
+	/* Re-read to avoid race after possible truncate */
+	read_lock_irqsave(&ni->size_lock, flags);
+	initialized_size = ni->initialized_size;
+	read_unlock_irqrestore(&ni->size_lock, flags);
+
+	if (new_initialized_size > initialized_size) {
 		ctx->attr->data.non_resident.initialized_size = cpu_to_le64(pos + count);
 		mark_mft_record_dirty(ctx->ntfs_ino);
+
+		write_lock_irqsave(&ni->size_lock, flags);
 		ni->initialized_size = pos + count;
-		if (i_size_read(vi) < ni->initialized_size)
-			i_size_write(vi, ni->initialized_size);
+		write_unlock_irqrestore(&ni->size_lock, flags);
+
+		if (i_size_read(vi) < new_initialized_size)
+			i_size_write(vi, new_initialized_size);
 	}
 	return 0;
 }
