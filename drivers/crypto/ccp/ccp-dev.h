@@ -23,6 +23,7 @@
 #include <linux/interrupt.h>
 #include <linux/irqreturn.h>
 #include <linux/dmaengine.h>
+#include <linux/ccp.h>
 
 #include "sp-dev.h"
 
@@ -340,6 +341,7 @@ struct ccp_device {
 	struct list_head entry;
 
 	struct ccp_vdata *vdata;
+	struct ccp_caps caps;
 	unsigned int ord;
 	char name[MAX_CCP_NAME_LEN];
 	char rngname[MAX_CCP_NAME_LEN];

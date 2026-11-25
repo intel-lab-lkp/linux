@@ -1118,12 +1118,27 @@ static const struct ccp_actions ccp5_actions = {
 	.get_free_slots = ccp5_get_free_slots,
 };
 
+/*
+ * Engines implemented by the AMD v5 CCP variants.  They are described
+ * statically, there is no engine presence register to read.
+ */
+#define CCP5_BASE_ENGINES	(CCP_CAPS_AES | CCP_CAPS_AES_XTS |	\
+				 CCP_CAPS_DES3 | CCP_CAPS_SHA |		\
+				 CCP_CAPS_RSA | CCP_CAPS_PASSTHRU |	\
+				 CCP_CAPS_ECC)
+
+static void ccp5_get_caps(struct ccp_device *ccp)
+{
+	ccp->caps.engines = CCP5_BASE_ENGINES;
+}
+
 const struct ccp_vdata ccpv5a = {
 	.version = CCP_VERSION(5, 0),
 	.setup = ccp5_config,
 	.perform = &ccp5_actions,
 	.offset = 0x0,
 	.rsamax = CCP5_RSA_MAX_WIDTH,
+	.get_caps = ccp5_get_caps,
 };
 
 const struct ccp_vdata ccpv5b = {
@@ -1133,4 +1148,5 @@ const struct ccp_vdata ccpv5b = {
 	.perform = &ccp5_actions,
 	.offset = 0x0,
 	.rsamax = CCP5_RSA_MAX_WIDTH,
+	.get_caps = ccp5_get_caps,
 };

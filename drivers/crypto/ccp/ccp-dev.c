@@ -243,6 +243,40 @@ int ccp_present(void)
 EXPORT_SYMBOL_GPL(ccp_present);
 
 /**
+ * ccp_has_cap - check whether any CCP device provides a capability
+ *
+ * @cap: mask of BIT(enum ccp_engine) values
+ *
+ * Returns true if at least one registered CCP device provides all the
+ * engines in @cap.
+ *
+ * Commands are dispatched to the devices by round-robin without checking
+ * their capabilities, so a caller may only rely on this result when all
+ * the CCP devices of the system provide the same engines, as they do when
+ * they are instances of the same hardware.  A system mixing devices with
+ * different engines would need per-command capability filtering in the
+ * dispatch path.
+ */
+bool ccp_has_cap(unsigned int cap)
+{
+	struct ccp_device *dp;
+	unsigned long flags;
+	bool ret = false;
+
+	read_lock_irqsave(&ccp_unit_lock, flags);
+	list_for_each_entry(dp, &ccp_units, entry) {
+		if ((dp->caps.engines & cap) == cap) {
+			ret = true;
+			break;
+		}
+	}
+	read_unlock_irqrestore(&ccp_unit_lock, flags);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(ccp_has_cap);
+
+/**
  * ccp_version - get the version of the CCP device
  *
  * Returns the version from the first unit on the list;
@@ -633,6 +667,9 @@ int ccp_dev_init(struct sp_device *sp)
 	ccp->io_regs = sp->io_map + ccp->vdata->offset;
 	if (ccp->vdata->setup)
 		ccp->vdata->setup(ccp);
+
+	if (ccp->vdata->get_caps)
+		ccp->vdata->get_caps(ccp);
 
 	ret = ccp->vdata->perform->init(ccp);
 	if (ret) {

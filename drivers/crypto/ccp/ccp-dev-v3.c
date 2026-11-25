@@ -587,12 +587,23 @@ static const struct ccp_actions ccp3_actions = {
 	.irqhandler = ccp_irq_handler,
 };
 
+/* Engines implemented for the v3 CCP.  3DES is not wired up for it. */
+#define CCP3_BASE_ENGINES	(CCP_CAPS_AES | CCP_CAPS_AES_XTS |	\
+				 CCP_CAPS_SHA | CCP_CAPS_RSA |		\
+				 CCP_CAPS_PASSTHRU | CCP_CAPS_ECC)
+
+static void ccp3_get_caps(struct ccp_device *ccp)
+{
+	ccp->caps.engines = CCP3_BASE_ENGINES;
+}
+
 const struct ccp_vdata ccpv3_platform = {
 	.version = CCP_VERSION(3, 0),
 	.setup = NULL,
 	.perform = &ccp3_actions,
 	.offset = 0,
 	.rsamax = CCP_RSA_MAX_WIDTH,
+	.get_caps = ccp3_get_caps,
 };
 
 const struct ccp_vdata ccpv3 = {
@@ -601,4 +612,5 @@ const struct ccp_vdata ccpv3 = {
 	.perform = &ccp3_actions,
 	.offset = 0x20000,
 	.rsamax = CCP_RSA_MAX_WIDTH,
+	.get_caps = ccp3_get_caps,
 };

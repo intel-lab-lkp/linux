@@ -11,6 +11,7 @@
 #ifndef __CCP_H__
 #define __CCP_H__
 
+#include <linux/bits.h>
 #include <linux/scatterlist.h>
 #include <linux/workqueue.h>
 #include <linux/list.h>
@@ -29,6 +30,13 @@ struct ccp_cmd;
  * Returns: zero if a CCP device is present, -ENODEV otherwise.
  */
 int ccp_present(void);
+
+/**
+ * ccp_has_cap - check whether any CCP device provides a capability
+ *
+ * Returns: true if at least one registered CCP device provides it.
+ */
+bool ccp_has_cap(unsigned int cap);
 
 #define	CCP_VSIZE 16
 #define	CCP_VMASK		((unsigned int)((1 << CCP_VSIZE) - 1))
@@ -77,6 +85,11 @@ static inline int ccp_present(void)
 static inline unsigned int ccp_version(void)
 {
 	return 0;
+}
+
+static inline bool ccp_has_cap(unsigned int cap)
+{
+	return false;
 }
 
 static inline int ccp_enqueue_cmd(struct ccp_cmd *cmd)
@@ -629,6 +642,15 @@ enum ccp_engine {
 	/* private: */
 	CCP_ENGINE__LAST,
 };
+
+/* Engine capability bits, indexed by enum ccp_engine */
+#define CCP_CAPS_AES		BIT(CCP_ENGINE_AES)
+#define CCP_CAPS_AES_XTS	BIT(CCP_ENGINE_XTS_AES_128)
+#define CCP_CAPS_DES3		BIT(CCP_ENGINE_DES3)
+#define CCP_CAPS_SHA		BIT(CCP_ENGINE_SHA)
+#define CCP_CAPS_RSA		BIT(CCP_ENGINE_RSA)
+#define CCP_CAPS_PASSTHRU	BIT(CCP_ENGINE_PASSTHRU)
+#define CCP_CAPS_ECC		BIT(CCP_ENGINE_ECC)
 
 /* Flag values for flags member of ccp_cmd */
 #define CCP_CMD_MAY_BACKLOG		0x00000001

@@ -35,6 +35,17 @@
 
 /* Structure to hold CCP device data */
 struct ccp_device;
+
+/*
+ * Engines implemented by a CCP device, plus the CCP and engine
+ * versions.  A version of 0 means that it is not known.
+ */
+struct ccp_caps {
+	unsigned int engines;		/* BIT(enum ccp_engine) */
+	unsigned int ccp_version;
+	unsigned int engine_version;
+};
+
 struct ccp_vdata {
 	const unsigned int version;
 	const unsigned int dma_chan_attr;
@@ -42,6 +53,7 @@ struct ccp_vdata {
 	const struct ccp_actions *perform;
 	const unsigned int offset;
 	const unsigned int rsamax;
+	void (*get_caps)(struct ccp_device *ccp);
 };
 
 struct sev_vdata {
