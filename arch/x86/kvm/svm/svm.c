@@ -2087,6 +2087,18 @@ static int db_interception(struct kvm_vcpu *vcpu)
 	}
 
 	if (svm->nmi_singlestep) {
+		/*
+		 * If the single-step trap fired, the stepped instruction has
+		 * completed and RF now holds the guest's value: the CPU clears
+		 * RF when an instruction completes, unless the instruction
+		 * loaded RFLAGS, e.g. an IRET returning to an instruction
+		 * breakpoint that the guest has already handled.  Don't let
+		 * disable_nmi_singlestep() clear the guest's RF.
+		 */
+		if (svm->vmcb->save.dr6 & DR_STEP)
+			svm->nmi_singlestep_guest_rflags |=
+				svm->vmcb->save.rflags & X86_EFLAGS_RF;
+
 		disable_nmi_singlestep(svm);
 		/* Make sure we check for pending NMIs upon entry */
 		kvm_make_request(KVM_REQ_EVENT, vcpu);
