@@ -367,6 +367,12 @@ static int ccp_register_algs(void)
 			return ret;
 	}
 
+	if (!sm_disable && ccp_has_cap(CCP_CAPS_SM3)) {
+		ret = ccp_register_sm3_algs(&hash_algs);
+		if (ret)
+			return ret;
+	}
+
 	if (!sm_disable && ccp_has_cap(CCP_CAPS_SM4)) {
 		ret = ccp_register_sm4_algs(&skcipher_algs);
 		if (ret)

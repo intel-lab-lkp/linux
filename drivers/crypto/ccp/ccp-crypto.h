@@ -262,7 +262,6 @@ struct ccp_rsa_req_ctx {
 
 /***** SM3 related defines *****/
 struct ccp_sm3_ctx {
-	u32 key_len;
 	u8 key[SM3_BLOCK_SIZE];
 
 	u8 ipad[SM3_BLOCK_SIZE];
