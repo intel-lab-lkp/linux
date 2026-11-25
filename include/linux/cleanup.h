@@ -145,12 +145,10 @@
  * statement and not group variable definitions at the top of the
  * function when __free() is used.
  *
- * Lastly, given that the benefit of cleanup helpers is removal of
- * "goto", and that the "goto" statement can jump between scopes, the
- * expectation is that usage of "goto" and cleanup helpers is never
- * mixed in the same function. I.e. for a given routine, convert all
- * resources that need a "goto" cleanup to scope-based cleanup, or
- * convert none of them.
+ * Lastly, avoid mixing __free() with goto-based resource cleanup in
+ * the same function. This recommendation applies specifically to
+ * resources managed with __free(); it does not preclude using
+ * guard(), scoped_guard(), or ACQUIRE() in a function that uses goto.
  */
 
 /*
