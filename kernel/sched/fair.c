@@ -9208,6 +9208,10 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	unsigned long task_util, util_min, util_max;
 	int i, recent_used_cpu, prev_aff = -1;
 
+	/* Do not search for idle CPUs if target has no sched domain. */
+	if (!rcu_dereference_all(cpu_rq(target)->sd))
+		return target;
+
 	/*
 	 * On asymmetric system, update task utilization because we will check
 	 * that the task fits with CPU's capacity.
