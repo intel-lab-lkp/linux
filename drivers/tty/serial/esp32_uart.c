@@ -25,6 +25,7 @@
 
 #define ESP32_UART_TX_FIFO_SIZE	127
 #define ESP32_UART_RX_FIFO_SIZE	127
+#define ESP32_UART_TX_POLLS		1000000
 
 #define UART_FIFO_REG			0x00
 #define UART_INT_RAW_REG		0x04
@@ -107,6 +108,7 @@
 #define ESP32P4_UART_SW_DTR			BIT(20)
 #define ESP32P4_UART_RTS_INV			BIT(18)
 #define ESP32P4_UART_DTR_INV			BIT(19)
+#define ESP32P4_EARLYCON_TX_POLLS	10000
 
 struct esp32_port {
 	struct uart_port port;
@@ -334,18 +336,18 @@ static void esp32_uart_put_char(struct uart_port *port, u8 c)
 	esp32_uart_write(port, UART_FIFO_REG, c);
 }
 
-static void esp32_uart_put_char_sync(struct uart_port *port, u8 c)
+static void esp32_uart_put_char_sync(struct uart_port *port, u8 c,
+				     unsigned int polls)
 {
-	unsigned long timeout = jiffies + HZ;
-
-	while (esp32_uart_tx_fifo_cnt(port) >= ESP32_UART_TX_FIFO_SIZE) {
-		if (time_after(jiffies, timeout)) {
-			dev_warn(port->dev, "timeout waiting for TX FIFO\n");
+	/* Console writes can run before timer init or with interrupts disabled. */
+	while (polls--) {
+		if (esp32_uart_tx_fifo_cnt(port) < ESP32_UART_TX_FIFO_SIZE) {
+			esp32_uart_put_char(port, c);
 			return;
 		}
+
 		cpu_relax();
 	}
-	esp32_uart_put_char(port, c);
 }
 
 static void esp32_uart_transmit_buffer(struct uart_port *port)
@@ -601,7 +603,7 @@ static int esp32_uart_poll_init(struct uart_port *port)
 
 static void esp32_uart_poll_put_char(struct uart_port *port, unsigned char c)
 {
-	esp32_uart_put_char_sync(port, c);
+	esp32_uart_put_char_sync(port, c, ESP32_UART_TX_POLLS);
 }
 
 static int esp32_uart_poll_get_char(struct uart_port *port)
@@ -635,7 +637,7 @@ static const struct uart_ops esp32_uart_pops = {
 
 static void esp32_uart_console_putchar(struct uart_port *port, u8 c)
 {
-	esp32_uart_put_char_sync(port, c);
+	esp32_uart_put_char_sync(port, c, ESP32_UART_TX_POLLS);
 }
 
 static void esp32_uart_string_write(struct uart_port *port, const char *s,
@@ -718,7 +720,7 @@ static struct console esp32_uart_console = {
 
 static void esp32_uart_earlycon_putchar(struct uart_port *port, u8 c)
 {
-	esp32_uart_put_char_sync(port, c);
+	esp32_uart_put_char_sync(port, c, ESP32_UART_TX_POLLS);
 }
 
 static void esp32_uart_earlycon_write(struct console *con, const char *s,
@@ -783,6 +785,34 @@ static int __init esp32s3_uart_early_console_setup(struct earlycon_device *devic
 
 OF_EARLYCON_DECLARE(esp32s3uart, "esp,esp32s3-uart",
 		    esp32s3_uart_early_console_setup);
+
+static void esp32p4_uart_earlycon_putchar(struct uart_port *port, u8 c)
+{
+	esp32_uart_put_char_sync(port, c, ESP32P4_EARLYCON_TX_POLLS);
+}
+
+static void esp32p4_uart_earlycon_write(struct console *con, const char *s,
+					unsigned int n)
+{
+	struct earlycon_device *dev = con->data;
+
+	uart_console_write(&dev->port, s, n, esp32p4_uart_earlycon_putchar);
+}
+
+static int __init esp32p4_uart_early_console_setup(struct earlycon_device *device,
+						   const char *options)
+{
+	if (!device->port.membase)
+		return -ENODEV;
+
+	/* Use the UART configuration left by firmware. */
+	device->port.private_data = (void *)&esp32p4_variant;
+	device->con->write = esp32p4_uart_earlycon_write;
+
+	return 0;
+}
+OF_EARLYCON_DECLARE(esp32p4, "esp,esp32p4-uart",
+		    esp32p4_uart_early_console_setup);
 
 static struct uart_driver esp32_uart_reg = {
 	.owner		= THIS_MODULE,
