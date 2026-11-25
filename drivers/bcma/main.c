@@ -123,6 +123,7 @@ static void bcma_release_core_dev(struct device *dev)
 		iounmap(core->io_addr);
 	if (core->io_wrap)
 		iounmap(core->io_wrap);
+	of_node_put(dev->of_node);
 	kfree(core);
 }
 
