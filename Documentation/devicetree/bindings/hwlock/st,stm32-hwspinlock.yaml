@@ -9,15 +9,29 @@ title: STMicroelectronics STM32 Hardware Spinlock
 maintainers:
   - Fabien Dessenne <fabien.dessenne@foss.st.com>
 
+description: |
+  Hardware semaphores, which also ring doorbells between the cores of a
+  multi-core part: releasing a semaphore raises the interrupt of each core
+  that enabled it, and the core taking the doorbell clears it in its
+  interrupt status.
+
 properties:
   "#hwlock-cells":
     const: 1
+
+  "#mbox-cells":
+    const: 1
+    description: The semaphore ringing the doorbell.
 
   compatible:
     const: st,stm32-hwspinlock
 
   reg:
     maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: The interrupt of the semaphores for the CPU the description is for.
 
   clocks:
     maxItems: 1
