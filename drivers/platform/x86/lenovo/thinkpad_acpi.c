@@ -2451,9 +2451,6 @@ static int hotkey_kthread(void *data)
 	unsigned int poll_freq;
 	bool was_frozen;
 
-	if (tpacpi_lifecycle == TPACPI_LIFE_EXITING)
-		return 0;
-
 	set_freezable();
 
 	so = 0;
