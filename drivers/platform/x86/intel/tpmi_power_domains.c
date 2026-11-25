@@ -70,8 +70,6 @@ static DEFINE_PER_CPU(struct tpmi_cpu_info, tpmi_cpu_info);
 /* The dynamically assigned cpu hotplug state to free later */
 static enum cpuhp_state tpmi_hp_state __read_mostly;
 
-#define MAX_POWER_DOMAINS	8
-
 static cpumask_t *tpmi_power_domain_mask;
 
 static u16 *domain_die_map;
