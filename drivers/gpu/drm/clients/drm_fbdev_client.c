@@ -50,6 +50,9 @@ static int drm_fbdev_client_restore(struct drm_client_dev *client, bool force)
 	if (!fb_helper->info || !fb_helper->fb)
 		return 0;
 
+	if (!force && !fb_helper->info->fbcon_par)
+		return 0;
+
 	drm_fb_helper_restore_fbdev_mode_unlocked(fb_helper, force);
 
 	return 0;
