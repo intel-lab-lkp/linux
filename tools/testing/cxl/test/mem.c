@@ -23,6 +23,11 @@
 #define MOCK_INJECT_DEV_MAX 8
 #define MOCK_INJECT_TEST_MAX 128
 
+static bool fw_online_activation;
+module_param(fw_online_activation, bool, 0444);
+MODULE_PARM_DESC(fw_online_activation,
+		 "Advertise online FW activation in Get FW Info");
+
 static unsigned int poison_inject_dev_max = MOCK_INJECT_DEV_MAX;
 
 enum cxl_command_effects {
@@ -1327,7 +1332,8 @@ static int mock_fw_info(struct cxl_mockmem_data *mdata,
 		.num_slots = FW_SLOTS,
 		.slot_info = (mdata->fw_slot & 0x7) |
 			     ((mdata->fw_staged & 0x7) << 3),
-		.activation_cap = 0,
+		.activation_cap = fw_online_activation ?
+			CXL_FW_INFO_ACTIVATION_CAP_HAS_LIVE_ACTIVATE : 0,
 	};
 
 	strcpy(fw_info.slot_1_revision, "cxl_test_fw_001");
