@@ -453,7 +453,8 @@ static int isl12026_probe(struct i2c_client *client)
 
 	isl12026_force_power_modes(client);
 
-	priv->nvm_client = i2c_new_dummy_device(client->adapter, ISL12026_EEPROM_ADDR);
+	priv->nvm_client = devm_i2c_new_dummy_device(&client->dev, client->adapter,
+						     ISL12026_EEPROM_ADDR);
 	if (IS_ERR(priv->nvm_client))
 		return PTR_ERR(priv->nvm_client);
 
@@ -469,13 +470,6 @@ static int isl12026_probe(struct i2c_client *client)
 		return ret;
 
 	return devm_rtc_register_device(priv->rtc);
-}
-
-static void isl12026_remove(struct i2c_client *client)
-{
-	struct isl12026 *priv = i2c_get_clientdata(client);
-
-	i2c_unregister_device(priv->nvm_client);
 }
 
 static const struct of_device_id isl12026_dt_match[] = {
@@ -496,7 +490,6 @@ static struct i2c_driver isl12026_driver = {
 		.of_match_table = isl12026_dt_match,
 	},
 	.probe		= isl12026_probe,
-	.remove		= isl12026_remove,
 	.id_table	= isl12026_id,
 };
 
