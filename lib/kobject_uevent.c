@@ -459,6 +459,7 @@ static void zap_modalias_env(struct kobj_uevent_env *env)
 		}
 
 		env->envp_idx--;
+		env->envp[env->envp_idx] = NULL;
 		env->buflen -= len;
 	}
 }
@@ -673,7 +674,7 @@ int add_uevent_var(struct kobj_uevent_env *env, const char *format, ...)
 	va_list args;
 	int len;
 
-	if (env->envp_idx >= ARRAY_SIZE(env->envp)) {
+	if (env->envp_idx >= UEVENT_NUM_ENVP) {
 		WARN(1, KERN_ERR "add_uevent_var: too many keys\n");
 		return -ENOMEM;
 	}
@@ -690,6 +691,7 @@ int add_uevent_var(struct kobj_uevent_env *env, const char *format, ...)
 	}
 
 	env->envp[env->envp_idx++] = &env->buf[env->buflen];
+	env->envp[env->envp_idx] = NULL;
 	env->buflen += len + 1;
 	return 0;
 }
