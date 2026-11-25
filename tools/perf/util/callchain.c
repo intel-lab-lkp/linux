@@ -1175,7 +1175,8 @@ int sample__resolve_callchain(struct perf_sample *sample,
 			      struct addr_location *al,
 			      int max_stack)
 {
-	if (sample->callchain == NULL && !symbol_conf.show_branchflag_count)
+	if (sample->callchain == NULL && sample->callchain_bid.nr_offsets == 0 &&
+	    !symbol_conf.show_branchflag_count)
 		return 0;
 
 	if (symbol_conf.use_callchain || symbol_conf.cumulate_callchain ||
@@ -1188,7 +1189,8 @@ int sample__resolve_callchain(struct perf_sample *sample,
 
 int hist_entry__append_callchain(struct hist_entry *he, struct perf_sample *sample)
 {
-	if ((!symbol_conf.use_callchain || sample->callchain == NULL) &&
+	if ((!symbol_conf.use_callchain ||
+	     (sample->callchain == NULL && sample->callchain_bid.nr_offsets == 0)) &&
 		!symbol_conf.show_branchflag_count)
 		return 0;
 	return callchain_append(he->callchain, get_tls_callchain_cursor(), sample->period);
@@ -1914,32 +1916,137 @@ int sample__for_each_callchain_node(struct thread *thread,
 int sample__merge_deferred_callchain(struct perf_sample *sample_orig,
 				     struct perf_sample *sample_callchain)
 {
-	u64 nr_orig = sample_orig->callchain->nr - 1;
-	u64 nr_deferred = sample_callchain->callchain->nr;
-	struct ip_callchain *callchain;
+	if (sample_orig->deferred_bid && sample_callchain->callchain_bid.nr_offsets > 0) {
+		struct perf_build_id *bid =
+			(struct perf_build_id *)sample_orig->bid.deferred_storage;
+		u64 offset = 0;
 
-	if (sample_orig->merged_callchain) {
-		/* Already merged. */
-		return -EINVAL;
+		perf_sample__callchain_bid_entry(sample_callchain, 0, bid, &offset);
+		sample_orig->bid.bid = bid;
+		sample_orig->bid.offset = offset;
+		if (!sample_orig->evsel ||
+		    !(sample_orig->evsel->core.attr.sample_type & PERF_SAMPLE_IP))
+			sample_orig->ip = offset;
+		sample_orig->deferred_bid = false;
 	}
 
-	if (sample_orig->callchain->nr < 2) {
-		sample_orig->deferred_callchain = false;
-		return -EINVAL;
+	if (sample_orig->callchain_bid.nr_offsets >= 2 &&
+	    sample_callchain->callchain_bid.nr_offsets > 0) {
+		u32 nr_orig = sample_orig->callchain_bid.nr_offsets - 1;
+		u32 nr_deferred = sample_callchain->callchain_bid.nr_offsets;
+
+		if (sample_orig->merged_callchain_bids)
+			return -EINVAL;
+
+		if (sample_orig->callchain_bid.offsets[nr_orig - 1] ==
+		    PERF_CONTEXT_USER_DEFERRED) {
+			u32 max_orig_idx = 0, orig_bids_bytes = 0, def_bids_bytes = 0;
+			u32 total_bids, aligned_bids_len;
+			u32 total_offsets = nr_orig + nr_deferred;
+			u8 *buf;
+			u64 *offsets;
+
+			bool is_user_ctx = true;
+
+			for (u32 i = 0; i < nr_orig; i++) {
+				u64 raw = sample_orig->callchain_bid.offsets[i];
+				u8 idx;
+
+				if (raw >= PERF_CONTEXT_MAX) {
+					is_user_ctx = (raw == PERF_CONTEXT_USER ||
+						       raw == PERF_CONTEXT_GUEST_USER ||
+						       raw == PERF_CONTEXT_USER_DEFERRED);
+					continue;
+				}
+				if (!is_user_ctx)
+					continue;
+				idx = raw >> 56;
+				if (idx >= 1 && idx <= sample_orig->callchain_bid.nr_build_ids &&
+				    idx > max_orig_idx)
+					max_orig_idx = idx;
+			}
+			for (u32 i = 0; i < max_orig_idx; i++) {
+				u8 sz = sample_orig->callchain_bid.build_ids[orig_bids_bytes];
+
+				orig_bids_bytes += 1 + sz;
+			}
+			for (u32 i = 0; i < sample_callchain->callchain_bid.nr_build_ids; i++) {
+				u8 sz = sample_callchain->callchain_bid.build_ids[def_bids_bytes];
+
+				def_bids_bytes += 1 + sz;
+			}
+
+			total_bids = max_orig_idx + sample_callchain->callchain_bid.nr_build_ids;
+			if (total_bids > 254)
+				return -EINVAL;
+			aligned_bids_len = ALIGN(orig_bids_bytes + def_bids_bytes, sizeof(u64));
+			buf = zalloc(aligned_bids_len + total_offsets * sizeof(u64));
+			if (!buf)
+				return -ENOMEM;
+
+			if (orig_bids_bytes)
+				memcpy(buf, sample_orig->callchain_bid.build_ids, orig_bids_bytes);
+			if (def_bids_bytes)
+				memcpy(buf + orig_bids_bytes,
+				       sample_callchain->callchain_bid.build_ids, def_bids_bytes);
+
+			offsets = (u64 *)(buf + aligned_bids_len);
+			memcpy(offsets, sample_orig->callchain_bid.offsets,
+			       nr_orig * sizeof(u64));
+			for (u32 i = 0; i < nr_deferred; i++) {
+				u64 raw = sample_callchain->callchain_bid.offsets[i];
+				u8 idx = raw >> 56;
+
+				if (idx >= 1 &&
+				    idx <= sample_callchain->callchain_bid.nr_build_ids) {
+					u8 new_idx = idx + max_orig_idx;
+
+					raw = (raw & ((1ULL << 56) - 1)) | ((u64)new_idx << 56);
+				}
+				offsets[nr_orig + i] = raw;
+			}
+
+			if (sample_orig->allocated_callchain_bids)
+				free(sample_orig->callchain_bid.build_ids);
+			sample_orig->callchain_bid.nr_build_ids = total_bids;
+			sample_orig->callchain_bid.nr_offsets = total_offsets;
+			sample_orig->callchain_bid.build_ids_len = aligned_bids_len;
+			sample_orig->callchain_bid.build_ids = buf;
+			sample_orig->callchain_bid.offsets = offsets;
+			sample_orig->allocated_callchain_bids = true;
+			sample_orig->merged_callchain_bids = true;
+		}
 	}
 
-	callchain = calloc(1 + nr_orig + nr_deferred, sizeof(u64));
-	if (callchain == NULL)
-		return -ENOMEM;
+	if (sample_orig->callchain && sample_callchain->callchain) {
+		u64 nr_orig = sample_orig->callchain->nr - 1;
+		u64 nr_deferred = sample_callchain->callchain->nr;
+		struct ip_callchain *callchain;
 
-	callchain->nr = nr_orig + nr_deferred;
-	/* copy original including PERF_CONTEXT_USER_DEFERRED (but the cookie) */
-	memcpy(callchain->ips, sample_orig->callchain->ips, nr_orig * sizeof(u64));
-	/* copy deferred user callchains */
-	memcpy(&callchain->ips[nr_orig], sample_callchain->callchain->ips,
-	       nr_deferred * sizeof(u64));
+		if (sample_orig->merged_callchain) {
+			/* Already merged. */
+			return -EINVAL;
+		}
 
-	sample_orig->merged_callchain = true;
-	sample_orig->callchain = callchain;
+		if (sample_orig->callchain->nr < 2) {
+			sample_orig->deferred_callchain = false;
+			return -EINVAL;
+		}
+
+		callchain = calloc(1 + nr_orig + nr_deferred, sizeof(u64));
+		if (callchain == NULL)
+			return -ENOMEM;
+
+		callchain->nr = nr_orig + nr_deferred;
+		/* copy original including PERF_CONTEXT_USER_DEFERRED (but the cookie) */
+		memcpy(callchain->ips, sample_orig->callchain->ips, nr_orig * sizeof(u64));
+		/* copy deferred user callchains */
+		memcpy(&callchain->ips[nr_orig], sample_callchain->callchain->ips,
+		       nr_deferred * sizeof(u64));
+
+		sample_orig->merged_callchain = true;
+		sample_orig->callchain = callchain;
+	}
+
 	return 0;
 }
