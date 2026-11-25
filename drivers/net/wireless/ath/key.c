@@ -593,8 +593,6 @@ void ath_key_delete(struct ath_common *common, u8 hw_key_idx)
 		ath_hw_keysetmac(common, hw_key_idx, NULL);
 	else
 		ath_hw_keyreset(common, hw_key_idx);
-	if (hw_key_idx < IEEE80211_WEP_NKID)
-		return;
 
 	clear_bit(hw_key_idx, common->keymap);
 	clear_bit(hw_key_idx, common->ccmp_keymap);
