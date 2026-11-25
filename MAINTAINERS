@@ -24162,6 +24162,20 @@ F:	arch/riscv/
 N:	riscv
 K:	riscv
 
+RISC-V ESPRESSIF ESP32-P4 SUPPORT
+M:	Vítor Hugo Silva <vitorhg20080@gmail.com>
+L:	linux-riscv@lists.infradead.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/interrupt-controller/esp,esp32p4-clic.yaml
+F:	Documentation/devicetree/bindings/interrupt-controller/esp,esp32p4-intmtx.yaml
+F:	Documentation/devicetree/bindings/riscv/espressif.yaml
+F:	arch/riscv/boot/dts/espressif/Makefile
+F:	arch/riscv/boot/dts/espressif/esp32p4*
+F:	drivers/irqchip/irq-esp32p4-clic.c
+F:	drivers/irqchip/irq-esp32p4-intmtx.c
+K:	\b(CONFIG_)?RISCV_ESP32P4_CLIC\b
+K:	\b(esp32p4|ESP32P4)(\b|_)
+
 RISC-V IOMMU
 M:	Tomasz Jeznach <tomasz.jeznach@linux.dev>
 L:	iommu@lists.linux.dev
