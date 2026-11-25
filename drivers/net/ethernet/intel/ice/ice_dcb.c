@@ -357,6 +357,20 @@ ice_parse_ieee_tlv(struct ice_lldp_org_tlv *tlv, struct ice_dcbx_cfg *dcbcfg)
 }
 
 /**
+ * ice_cee_pgid_is_valid
+ * @pgid: CEE priority-group ID as it appears on the wire
+ *
+ * The CEE priority-group ID is a four-bit field, so a peer can name a
+ * priority group this driver has no traffic class for.  Only
+ * 0..ICE_MAX_TRAFFIC_CLASS-1 and the strict-priority sentinel
+ * ICE_CEE_PGID_STRICT are meaningful values.
+ */
+static bool ice_cee_pgid_is_valid(u8 pgid)
+{
+	return pgid < ICE_MAX_TRAFFIC_CLASS || pgid == ICE_CEE_PGID_STRICT;
+}
+
+/**
  * ice_parse_cee_pgcfg_tlv
  * @tlv: CEE DCBX PG CFG TLV
  * @dcbcfg: Local store to update ETS CFG data
@@ -373,6 +387,21 @@ ice_parse_cee_pgcfg_tlv(struct ice_cee_feat_tlv *tlv,
 	int i;
 
 	etscfg = &dcbcfg->etscfg;
+
+	/* Several consumers use prio_table[] directly as an index into
+	 * ICE_MAX_TRAFFIC_CLASS-sized objects, so reject a Priority Group
+	 * Table that names a group outside that range before any part of
+	 * this TLV is applied, rather than substituting a value the peer
+	 * did not send.  The four octets read here are already read
+	 * unconditionally below.
+	 */
+	for (i = 0; i < 4; i++) {
+		if (!ice_cee_pgid_is_valid(FIELD_GET(ICE_CEE_PGID_PRIO_0_M,
+						     buf[i])) ||
+		    !ice_cee_pgid_is_valid(FIELD_GET(ICE_CEE_PGID_PRIO_1_M,
+						     buf[i])))
+			return;
+	}
 
 	if (tlv->en_will_err & ICE_CEE_FEAT_TLV_WILLING_M)
 		etscfg->willing = 1;
@@ -403,10 +432,16 @@ ice_parse_cee_pgcfg_tlv(struct ice_cee_feat_tlv *tlv,
 	ice_for_each_traffic_class(i) {
 		etscfg->tcbwtable[i] = buf[offset++];
 
-		if (etscfg->prio_table[i] == ICE_CEE_PGID_STRICT)
+		if (etscfg->prio_table[i] == ICE_CEE_PGID_STRICT) {
+			/* Strict priority is carried by tsatable[].  The
+			 * sentinel is not a traffic class, so replace it
+			 * instead of leaving it for consumers to index with.
+			 */
+			etscfg->prio_table[i] = 0;
 			dcbcfg->etscfg.tsatable[i] = ICE_IEEE_TSA_STRICT;
-		else
+		} else {
 			dcbcfg->etscfg.tsatable[i] = ICE_IEEE_TSA_ETS;
+		}
 	}
 
 	/* Number of TCs supported (1 octet) */
