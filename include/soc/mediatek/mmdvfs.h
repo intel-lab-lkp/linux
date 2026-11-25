@@ -18,54 +18,72 @@ enum mmdvfs_version_type {
 };
 
 enum {
-	CCU_PWR_USR_MMDVFS,
-	CCU_PWR_USR_IMG,
-	CCU_PWR_USR_NUM
+	VCP_PWR_USR_MMDVFS_INIT,
+	VCP_PWR_USR_MMDVFS_RESERVED1,
+	VCP_PWR_USR_MMDVFS_RESERVED2,
+	VCP_PWR_USR_MMDVFS_VOTE,
+	VCP_PWR_USR_MMDVFS_CCU,
+	VCP_PWR_USR_MMDVFS_RST,
+	VCP_PWR_USR_MMQOS,
+	VCP_PWR_USR_CAM,
+	VCP_PWR_USR_IMG,
+	VCP_PWR_USR_PDA,
+	VCP_PWR_USR_SENIF,
+	VCP_PWR_USR_VDEC,
+	VCP_PWR_USR_VFMT,
+	VCP_PWR_USR_SMI,
+	VCP_PWR_USR_DISP,
+	VCP_PWR_USR_MDP,
+	VCP_PWR_USR_MML,
+	VCP_PWR_USR_VENC,
+	VCP_PWR_USR_JPEGDEC,
+	VCP_PWR_USR_JPEGENC,
+	VCP_PWR_USR_NUM
 };
 
-#if IS_ENABLED(CONFIG_MTK_MMDVFS) && IS_ENABLED(CONFIG_MTK_VCP_RPROC)
-int mtk_mmdvfs_enable_ccu(const bool enable, const u8 idx);
-int mtk_mmdvfs_camera_notify(const bool enable);
-int mtk_mmdvfs_camsv_dc_enable(const u8 idx, const bool enable);
-int mtk_mmdvfs_genpd_notify(const u8 idx, const bool enable);
-int mtk_mmdvfs_set_avs(const u8 idx, const u32 aging, const u32 fresh);
-int mmdvfs_set_lp_mode(bool lp_mode);
+#if IS_REACHABLE(CONFIG_MTK_MMDVFS)
+int mtk_mmdvfs_enable_vcp(const bool enable, const u8 idx);
 u32 mmdvfs_get_version(void);
+void *mmdvfs_get_mmup_base(phys_addr_t *pa);
+void *mmdvfs_get_vcp_base(phys_addr_t *pa);
+bool mmdvfs_get_mmup_sram_enable(void);
+void __iomem *mmdvfs_get_mmup_sram(void);
+bool mmdvfs_get_mmup_enable(void);
 #else
 
-static inline int mtk_mmdvfs_enable_ccu(const bool enable, const u8 idx)
+static inline int mtk_mmdvfs_enable_vcp(const bool enable, const u8 idx)
 {
-	return -EOPNOTSUPP;
-}
-
-static inline int mtk_mmdvfs_camera_notify(const bool enable)
-{
-	return 0;
-}
-
-static inline int mtk_mmdvfs_camsv_dc_enable(const u8 idx, const bool enable)
-{
-	return 0;
-}
-
-static inline int mtk_mmdvfs_genpd_notify(const u8 idx, const bool enable)
-{
-	return 0;
-}
-
-static inline int mtk_mmdvfs_set_avs(const u8 idx, const u32 aging, const u32 fresh)
-{
-	return 0;
-}
-
-static inline int mmdvfs_set_lp_mode(bool lp_mode)
-{
-	return -EOPNOTSUPP;
+	return -ENODEV;
 }
 
 static inline u32 mmdvfs_get_version(void)
 {
 	return MMDVFS_VERSION_NONE;
+}
+
+static inline void *mmdvfs_get_mmup_base(phys_addr_t *pa)
+{
+	return NULL;
+}
+
+static inline void *mmdvfs_get_vcp_base(phys_addr_t *pa)
+{
+	return NULL;
+}
+
+static inline bool mmdvfs_get_mmup_sram_enable(void)
+{
+	return false;
+}
+
+static inline void __iomem *mmdvfs_get_mmup_sram(void)
+{
+	return NULL;
+}
+
+static inline bool mmdvfs_get_mmup_enable(void)
+{
+	return false;
 }
 #endif
 

@@ -15,7 +15,6 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
-#include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -27,8 +26,17 @@
 
 static const char *mmdvfs_get_clkdev_name(const char *name, char *buf, size_t size)
 {
+	int ret;
+
 	if (strlen(name) < MMDVFS_CLKDEV_CON_ID_MAX)
 		return name;
+
+	if (str_has_prefix(name, "mmdvfs-vcp-")) {
+		ret = snprintf(buf, size, "mmdvfs-v-%s",
+			       name + strlen("mmdvfs-vcp-"));
+		if (ret > 0 && ret < (int)size)
+			return buf;
+	}
 
 	return NULL;
 }
@@ -66,7 +74,7 @@ static int mmdvfs_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	data = mmdvfs->data;
 
-	if (!data->init_done)
+	if (!READ_ONCE(data->init_done))
 		return -EPROBE_DEFER;
 
 	if (!mmdvfs_is_valid_user_id(user->id) ||
@@ -74,12 +82,6 @@ static int mmdvfs_set_rate(struct clk_hw *hw, unsigned long rate,
 		mmdvfs_err(mmdvfs->dev, "Invalid user config: id=%d, mux=%d\n",
 			   user->id, user->mux);
 		return -EINVAL;
-	}
-
-	if (rate == 0) {
-		mmdvfs_dbg(mmdvfs->dev, "Zero rate request for user %s\n",
-			   user->name);
-		return 0;
 	}
 
 	mux = &data->mux[user->mux];
@@ -118,16 +120,16 @@ static int mmdvfs_set_rate(struct clk_hw *hw, unsigned long rate,
 		return -EINVAL;
 	}
 
+	mutex_lock(&mux->lock);
 	if (user->level == level) {
 		mmdvfs_dbg(mmdvfs->dev, "user %s: already at level %d, skip\n",
 			   user->name, level);
+		mutex_unlock(&mux->lock);
 		return 0;
 	}
 
 	mmdvfs_dbg(mmdvfs->dev, "user %s: rate %lu -> level %d (freq=%llu)\n",
 		   user->name, rate, level, mux->freq[level]);
-
-	mutex_lock(&mux->lock);
 
 	if (data->ops && data->ops->hw_vote) {
 		ret = data->ops->hw_vote(mmdvfs, user->id, level);
@@ -235,13 +237,6 @@ static long mmdvfs_round_rate(struct clk_hw *hw, unsigned long rate,
 	    !mmdvfs_is_valid_mux_id(user->mux)) {
 		mmdvfs_err(mmdvfs->dev, "Invalid user config in round_rate\n");
 		return -EINVAL;
-	}
-
-	if (rate == 0) {
-		mmdvfs_dbg(mmdvfs->dev,
-			   "Zero rate request in round_rate for user %s\n",
-			   user->name);
-		return 0;
 	}
 
 	mux = &data->mux[user->mux];
@@ -449,14 +444,4 @@ cleanup_clocks:
 	mmdvfs->clk_data = NULL;
 	mmdvfs_err(mmdvfs->dev, "Clock registration failed, cleanup completed\n");
 	return ret;
-}
-
-/*
- * mmdvfs_unregister_clocks - Unregister clock providers
- * @mmdvfs: MMDVFS device structure
- */
-void mmdvfs_unregister_clocks(struct mmdvfs_device *mmdvfs)
-{
-	if (mmdvfs && mmdvfs->dev)
-		mmdvfs_dbg(mmdvfs->dev, "MMDVFS clocks unregistered\n");
 }

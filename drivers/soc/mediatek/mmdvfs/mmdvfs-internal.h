@@ -10,9 +10,11 @@
 
 #include <linux/clk-provider.h>
 #include <linux/device.h>
+#include <linux/kthread.h>
 #include <linux/mutex.h>
-#include <linux/notifier.h>
 #include <linux/platform_device.h>
+
+#include "mmdvfs-up-priv.h"
 
 struct dentry;
 
@@ -26,6 +28,60 @@ enum mmdvfs_version_type {
 	MMDVFS_VERSION_NONE = 0,		/* No hardware voter */
 	MMDVFS_VERSION_HWCCF_DVFS_VOTER = 1,	/* HWCCF DVFS voter */
 };
+
+/* HWCCF voter configuration - Power User Definitions */
+/*
+ * VCP Power User Index - must match VCP firmware definition
+ * Used by mtk_mmdvfs_enable_vcp() to track per-user power reference count
+ */
+enum mmdvfs_vcp_pwr_usr {
+	VCP_PWR_USR_MMDVFS_INIT = 0,
+	VCP_PWR_USR_MMDVFS_RESERVED1,
+	VCP_PWR_USR_MMDVFS_RESERVED2,
+	VCP_PWR_USR_MMDVFS_VOTE,
+	VCP_PWR_USR_MMDVFS_CCU,
+	VCP_PWR_USR_MMDVFS_RST,
+	VCP_PWR_USR_MMQOS,
+	VCP_PWR_USR_CAM,
+	VCP_PWR_USR_IMG,
+	VCP_PWR_USR_PDA,
+	VCP_PWR_USR_SENIF,
+	VCP_PWR_USR_VDEC,
+	VCP_PWR_USR_VFMT,
+	VCP_PWR_USR_SMI,
+	VCP_PWR_USR_DISP,
+	VCP_PWR_USR_MDP,
+	VCP_PWR_USR_MML,
+	VCP_PWR_USR_VENC,
+	VCP_PWR_USR_JPEGDEC,
+	VCP_PWR_USR_JPEGENC,
+	VCP_PWR_USR_NUM
+};
+
+/* IPI function codes used by this driver; values match VCP/MMUP firmware. */
+enum mmdvfs_ipi_func {
+	FUNC_MMDVFS_INIT = 0,		/* Initialize firmware-side MMDVFS */
+	FUNC_MMDVFSRC_INIT = 9,	/* Initialize resource controller */
+};
+
+/**
+ * struct mmdvfs_vcp_ipi_data - VCP IPI message format
+ * @func: Function code
+ * @idx: Index parameter
+ * @opp: OPP level
+ * @ack: High 32-bit of 64-bit parameter
+ * @base: Low 32-bit of 64-bit parameter
+ *
+ * For FUNC_MMDVFS_INIT/MMDVFSRC_INIT, the 64-bit shared memory IOVA is split
+ * across ack and base.
+ */
+struct mmdvfs_vcp_ipi_data {
+	u8 func;
+	u8 idx;
+	u8 opp;
+	u8 ack;
+	u32 base;
+} __packed;
 
 #define MAX_OPP				8
 
@@ -102,35 +158,16 @@ struct mmdvfs_user {
 	struct mmdvfs_device *mmdvfs;
 };
 
-/**
- * struct mmdvfs_hwccf_voter_priv - HWCCF DVFS Voter specific data
- * @hwccf_voter_support: HWCCF voter support flag
- * @step_idx: Step index
- * @dpsw_thr: DPSW threshold
- * @mmdvfs: MMDVFS device reference
- * @genpd_wq: GenPD workqueue
- */
-struct mmdvfs_hwccf_voter_priv {
-	bool hwccf_voter_support;
-	u8 step_idx;
-	int dpsw_thr;
-	struct mmdvfs_device *mmdvfs;
-	struct workqueue_struct *genpd_wq;
-};
+/* Forward declarations for internal types */
+struct mmdvfs_up_instance;
+struct mmdvfs_up_ops;
 
 /**
  * struct mmdvfs_ops - Platform-specific operations
  * @probe: Platform-specific probe function
  * @hw_vote: Submit frequency/voltage vote to hardware
- * @get_current_level: Get current hardware level
  * @init_hw: Initialize hardware
  * @deinit_hw: Deinitialize hardware
- * @suspend_prepare: Prepare for suspend
- * @post_suspend: Post-suspend cleanup
- * @camera_notify: Camera power notification
- * @genpd_notify: Generic power domain notification
- * @set_avs: Set AVS (Adaptive Voltage Scaling) parameters
- * @camsv_dc_enable: Enable/disable CAMSV DC mode
  *
  * MT8196 implements hw_vote through the HWCCF voter.
  */
@@ -139,21 +176,9 @@ struct mmdvfs_ops {
 	int (*probe)(struct mmdvfs_device *mmdvfs);
 
 	int (*hw_vote)(struct mmdvfs_device *mmdvfs, const u8 user_id, const u8 level);
-	int (*get_current_level)(struct mmdvfs_device *mmdvfs, u32 pwr_id);
-	int (*dvfsrc_rg_dump)(struct mmdvfs_device *mmdvfs);
-	int (*dvfsrc_record_dump)(struct mmdvfs_device *mmdvfs);
 	int (*init_hw)(struct mmdvfs_device *mmdvfs);
 	void (*deinit_hw)(struct mmdvfs_device *mmdvfs);
 
-	/* Power management operations */
-	void (*suspend_prepare)(struct mmdvfs_device *mmdvfs);
-	void (*post_suspend)(struct mmdvfs_device *mmdvfs);
-
-	/* HWCCF DVFS voter - Extended operations */
-	int (*camera_notify)(struct mmdvfs_device *mmdvfs, bool enable);
-	int (*genpd_notify)(struct mmdvfs_device *mmdvfs, u8 idx, bool enable);
-	int (*set_avs)(struct mmdvfs_device *mmdvfs, u8 idx, u32 aging, u32 fresh);
-	int (*camsv_dc_enable)(struct mmdvfs_device *mmdvfs, u8 idx, bool enable);
 };
 
 /**
@@ -169,10 +194,10 @@ struct mmdvfs_ops {
  * @mux_num: Number of MUXes
  * @user_num: Number of Users
  * @lock: Device-wide mutex for synchronization
- * @hwccf_voter_priv: HWCCF DVFS Voter private data (dynamically allocated)
+ * @up_instances: Multiple UP instances (VCP+MMUP simultaneous support)
+ * @up_count: Number of UP instances
  * @init_done: Initialization completion flag
- * @pm_notifier: Suspend/resume notifier
- * @pm_suspended: Whether system suspend is in progress
+ * @init_task: Async initialization thread
  */
 struct mmdvfs_data {
 	struct device *dev;
@@ -185,19 +210,18 @@ struct mmdvfs_data {
 	u8 rc_num;
 	u8 mux_num;
 	u8 user_num;
-	/* Protects device-wide state. */
+	/* Protects UP instance registration. */
 	struct mutex lock;
 
-	/* Hardware-specific private data (dynamically allocated) */
-	struct mmdvfs_hwccf_voter_priv *hwccf_voter_priv;
+	/* Multiple UP instances (VCP+MMUP simultaneous support) */
+	struct mmdvfs_up_instance up_instances[MMDVFS_UP_MAX];
+	u8 up_count;
 
 	/* Shared status and control */
 	bool init_done;
 
-	/* PM notifier for suspend/resume handling */
-	struct notifier_block pm_notifier;
-	bool pm_suspended;
-
+	/* Async initialization thread */
+	struct task_struct *init_task;
 };
 
 /**
@@ -210,6 +234,9 @@ struct mmdvfs_device {
 	struct device *dev;
 	struct mmdvfs_data *data;
 	struct clk_hw_onecell_data *clk_data;
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+	struct dentry *debugfs_dir;
+#endif
 };
 
 /* Helper macros */
@@ -224,6 +251,7 @@ struct mmdvfs_device {
  * @user_table: Array of User/Client configurations
  * @user_num: Number of Users in this SoC
  * @version: MMDVFS voting mechanism
+ * @vote_requires_up_ready: User votes require the UP backend to be ready
  *
  * This structure defines the per-SoC topology statically in code.
  * Allocated and configured by each per-SoC driver file.
@@ -236,6 +264,7 @@ struct mmdvfs_soc_data {
 	const struct mmdvfs_user *user_table;
 	u8 user_num;
 	enum mmdvfs_version_type version;
+	bool vote_requires_up_ready;
 };
 
 /**
@@ -253,7 +282,6 @@ struct mmdvfs_platform_data {
 
 /* Core functions */
 int mmdvfs_register_clocks(struct mmdvfs_device *mmdvfs);
-void mmdvfs_unregister_clocks(struct mmdvfs_device *mmdvfs);
 int mmdvfs_parse_dt(struct mmdvfs_device *mmdvfs);
 
 /* Platform-specific functions to be implemented */
@@ -262,14 +290,26 @@ extern const struct mmdvfs_ops mmdvfs_mt8196_ops;
 /* Per-SoC topology data */
 extern const struct mmdvfs_soc_data mmdvfs_mt8196_soc_data;
 
+/* UP management functions (public API) */
+int mmdvfs_up_register(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type);
+void mmdvfs_up_unregister(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type);
+struct mmdvfs_up_instance *mmdvfs_up_get_instance(struct mmdvfs_device *mmdvfs,
+						  enum mmdvfs_up_type type);
+const struct mmdvfs_up_ops *mmdvfs_up_get_ops(enum mmdvfs_up_type type);
+void *mmdvfs_up_get_priv(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type);
+int mmdvfs_up_set_priv(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type, void *priv);
+int mmdvfs_up_send_ipi(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type,
+		       void *ipi_data, u32 len, const bool vcp);
+bool mmdvfs_up_get_cb_ready(struct mmdvfs_device *mmdvfs, enum mmdvfs_up_type type);
+
 /* Platform-specific operations */
 u32 mmdvfs_get_version(void);
-int mtk_mmdvfs_enable_ccu(const bool enable, const u8 idx);
-int mtk_mmdvfs_camera_notify(bool enable);
-int mtk_mmdvfs_camsv_dc_enable(const u8 idx, const bool enable);
-int mtk_mmdvfs_genpd_notify(u8 idx, bool enable);
-int mtk_mmdvfs_set_avs(u8 idx, u32 aging, u32 fresh);
-int mmdvfs_set_lp_mode(bool enable);
+void *mmdvfs_get_mmup_base(phys_addr_t *pa);
+void *mmdvfs_get_vcp_base(phys_addr_t *pa);
+bool mmdvfs_get_mmup_sram_enable(void);
+void __iomem *mmdvfs_get_mmup_sram(void);
+bool mmdvfs_get_mmup_enable(void);
+int mtk_mmdvfs_enable_vcp(const bool enable, const u8 idx);
 
 /* Utility functions */
 static inline bool mmdvfs_is_valid_user_id(u8 user_id)
@@ -291,6 +331,22 @@ static inline bool mmdvfs_is_valid_mux_id(u8 mux_id)
 {
 	return mux_id < MMDVFS_MAX_MUXES;
 }
+
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+void mmdvfs_debug_init(struct mmdvfs_device *mmdvfs);
+void mmdvfs_debug_exit(struct mmdvfs_device *mmdvfs);
+#else
+static inline void mmdvfs_debug_init(struct mmdvfs_device *mmdvfs) { }
+static inline void mmdvfs_debug_exit(struct mmdvfs_device *mmdvfs) { }
+#endif
+
+/* VCP power info for debug */
+int mmdvfs_vcp_get_power_info(struct mmdvfs_device *mmdvfs, int *power, int *pwr_usage);
+bool mmdvfs_vcp_get_mmup_enable(struct mmdvfs_device *mmdvfs);
+bool mmdvfs_vcp_get_mmup_sram_enable(struct mmdvfs_device *mmdvfs);
+void mmdvfs_vcp_lock_cb_mutex(struct mmdvfs_device *mmdvfs);
+void mmdvfs_vcp_unlock_cb_mutex(struct mmdvfs_device *mmdvfs);
+int mmdvfs_vcp_release_init(struct mmdvfs_device *mmdvfs);
 
 /* Logging macros */
 #define mmdvfs_dbg(dev, fmt, args...) \

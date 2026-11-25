@@ -4,3 +4,5 @@ obj-$(CONFIG_MTK_MMDVFS) += mtk-mmdvfs.o
 
 mtk-mmdvfs-y += mmdvfs-core.o
 mtk-mmdvfs-y += mmdvfs-clk.o
+mtk-mmdvfs-y += mmdvfs-up.o
+mtk-mmdvfs-y += mmdvfs-vcp.o

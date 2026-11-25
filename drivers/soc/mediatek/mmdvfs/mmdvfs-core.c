@@ -7,22 +7,23 @@
 
 #include <linux/atomic.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/io.h>
+#include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
-#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/remoteproc/mtk_vcp_public.h>
 #include <linux/sched/clock.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#include <linux/suspend.h>
-#include <linux/workqueue.h>
 
 #include "mmdvfs-internal.h"
+#include "mmdvfs-up-priv.h"
 
 static int mmdvfs_register_device(struct mmdvfs_device *mmdvfs);
 static void mmdvfs_unregister_device(struct mmdvfs_device *mmdvfs);
@@ -34,14 +35,13 @@ struct mmdvfs_device *mmdvfs_find_device_any(void)
 {
 	return mmdvfs_find_device_by_version(MMDVFS_VERSION_HWCCF_DVFS_VOTER);
 }
-EXPORT_SYMBOL_GPL(mmdvfs_find_device_any);
 
 /**
  * mmdvfs_get_version - Get MMDVFS voting mechanism type
  *
  * Return:
  *   0 - No hardware voter
- *   1 - HWCCF DVFS voter
+ *   1 - HWCCF DVFS voter (VCP IPI with MMUP SRAM)
  */
 u32 mmdvfs_get_version(void)
 {
@@ -96,7 +96,8 @@ static int mmdvfs_validate_topology(struct mmdvfs_device *mmdvfs)
 			return -EINVAL;
 		}
 
-		if (mux->freq_num == 0 || mux->freq_num > MMDVFS_MAX_LEVELS) {
+		if (mux->freq_num == 0 || mux->freq_num > rc->level_num ||
+		    mux->freq_num > MMDVFS_MAX_LEVELS) {
 			mmdvfs_err(mmdvfs->dev,
 				   "MUX %d (%s): invalid freq_num: %d\n",
 				   i, mux->name, mux->freq_num);
@@ -112,10 +113,11 @@ static int mmdvfs_validate_topology(struct mmdvfs_device *mmdvfs)
 			}
 
 			if (j > 0 && mux->freq[j] <= mux->freq[j - 1]) {
-				mmdvfs_warn(mmdvfs->dev,
-					    "MUX %d (%s): freq not ascending: freq[%d]=%llu <= freq[%d]=%llu\n",
-					    i, mux->name, j, mux->freq[j],
-					    j - 1, mux->freq[j - 1]);
+				mmdvfs_err(mmdvfs->dev,
+					   "MUX %d (%s): freq not ascending: freq[%d]=%llu <= freq[%d]=%llu\n",
+					   i, mux->name, j, mux->freq[j],
+					   j - 1, mux->freq[j - 1]);
+				return -EINVAL;
 			}
 		}
 
@@ -249,45 +251,61 @@ int mmdvfs_parse_dt(struct mmdvfs_device *mmdvfs)
 	return 0;
 }
 
-/*
- * mmdvfs_pm_notifier_callback - PM notifier callback for suspend/resume handling
- * @nb: Notifier block
- * @event: PM event type
- * @data: Event data
- *
- * Return: NOTIFY_DONE
- */
-static int mmdvfs_pm_notifier_callback(struct notifier_block *nb, unsigned long event,
-				       void *data)
+static int mmdvfs_init_up(struct mmdvfs_device *mmdvfs, bool stoppable)
 {
-	struct mmdvfs_data *mdata =
-		container_of(nb, struct mmdvfs_data, pm_notifier);
-	struct mmdvfs_device *mmdvfs = dev_get_drvdata(mdata->dev);
+	struct mmdvfs_data *mdata = mmdvfs->data;
+	int retry = 0;
+	int ret;
 
-	switch (event) {
-	case PM_SUSPEND_PREPARE:
-		mmdvfs_dbg(mmdvfs->dev, "System suspending...\n");
-
-		if (mdata->ops && mdata->ops->suspend_prepare)
-			mdata->ops->suspend_prepare(mmdvfs);
-
-		mdata->pm_suspended = true;
-		break;
-
-	case PM_POST_SUSPEND:
-		mmdvfs_dbg(mmdvfs->dev, "System resumed\n");
-
-		mdata->pm_suspended = false;
-
-		if (mdata->ops && mdata->ops->post_suspend)
-			mdata->ops->post_suspend(mmdvfs);
-		break;
-
-	default:
-		break;
+	ret = mmdvfs_up_register(mmdvfs, MMDVFS_UP_VCP);
+	if (ret) {
+		mmdvfs_err(mmdvfs->dev, "Failed to register HFRP: %d\n", ret);
+		return ret;
 	}
 
-	return NOTIFY_DONE;
+	while (!mmdvfs_up_get_cb_ready(mmdvfs, MMDVFS_UP_VCP)) {
+		if (stoppable && kthread_should_stop()) {
+			ret = -ECANCELED;
+			goto err_unregister_up;
+		}
+
+		if (++retry > 100) {
+			mmdvfs_err(mmdvfs->dev,
+				   "Init timeout: VCP/MMUP callback not ready after %d seconds\n",
+				   retry);
+			ret = -ETIMEDOUT;
+			goto err_unregister_up;
+		}
+		ssleep(1);
+	}
+
+	mmdvfs_dbg(mmdvfs->dev, "Init complete after %d seconds\n", retry);
+	ret = mmdvfs_vcp_release_init(mmdvfs);
+	if (ret) {
+		mmdvfs_err(mmdvfs->dev, "Failed to release VCP INIT feature: %d\n", ret);
+		goto err_unregister_up;
+	}
+
+	return 0;
+
+err_unregister_up:
+	if (mdata->up_count)
+		mmdvfs_up_unregister(mmdvfs, MMDVFS_UP_VCP);
+
+	return ret;
+}
+
+/*
+ * mmdvfs_init_kthread - Async initialization thread
+ * @data: MMDVFS device pointer
+ *
+ * Wait for VCP/MMUP ready before completing initialization.
+ *
+ * Return: 0 on success, -ETIMEDOUT on timeout
+ */
+static int mmdvfs_init_kthread(void *data)
+{
+	return mmdvfs_init_up(data, true);
 }
 
 /*
@@ -328,16 +346,6 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	data->ops = pdata->ops;
 	data->version = pdata->soc_data->version;
 
-	if (data->version == MMDVFS_VERSION_HWCCF_DVFS_VOTER) {
-		data->hwccf_voter_priv = devm_kzalloc(&pdev->dev,
-						      sizeof(*data->hwccf_voter_priv),
-						      GFP_KERNEL);
-		if (!data->hwccf_voter_priv)
-			return -ENOMEM;
-
-		data->hwccf_voter_priv->mmdvfs = mmdvfs;
-	}
-
 	ret = mmdvfs_parse_dt(mmdvfs);
 	if (ret) {
 		mmdvfs_err(mmdvfs->dev, "Failed to parse device tree: %d\n", ret);
@@ -358,38 +366,52 @@ static int mmdvfs_probe(struct platform_device *pdev)
 		}
 	}
 
-	data->init_done = true;
+	if (pdata->soc_data->vote_requires_up_ready) {
+		ret = mmdvfs_init_up(mmdvfs, false);
+		if (ret) {
+			mmdvfs_err(mmdvfs->dev,
+				   "Failed to initialize UP before clock registration: %d\n",
+				   ret);
+			goto err_deinit_hw;
+		}
+	}
 
 	ret = mmdvfs_register_clocks(mmdvfs);
 	if (ret) {
 		mmdvfs_err(mmdvfs->dev, "Failed to register clocks: %d\n", ret);
-		goto err_deinit_hw;
+		goto err_unregister_up;
 	}
-
-	data->pm_notifier.notifier_call = mmdvfs_pm_notifier_callback;
-	data->pm_notifier.priority = 0;
-	data->pm_suspended = false;
-	ret = register_pm_notifier(&data->pm_notifier);
-	if (ret) {
-		mmdvfs_err(mmdvfs->dev, "Failed to register PM notifier: %d\n", ret);
-		goto err_unregister_clocks;
-	}
-	mmdvfs_info(mmdvfs->dev, "PM notifier registered\n");
 
 	ret = mmdvfs_register_device(mmdvfs);
 	if (ret) {
 		mmdvfs_err(mmdvfs->dev, "Failed to register device: %d\n", ret);
-		goto err_unregister_pm_notifier;
+		goto err_unregister_up;
 	}
 
+	if (pdata->soc_data->vote_requires_up_ready) {
+		mmdvfs_dbg(mmdvfs->dev,
+			   "UP ready before MMDVFS clock provider registration\n");
+	} else {
+		/* Initialize VCP/MMUP asynchronously and wait for callback ready. */
+		data->init_task = kthread_run(mmdvfs_init_kthread, mmdvfs,
+					      "mmdvfs-init-kthread");
+		if (IS_ERR(data->init_task)) {
+			mmdvfs_warn(mmdvfs->dev,
+				    "Failed to launch init kthread: %ld (non-fatal)\n",
+				    PTR_ERR(data->init_task));
+			data->init_task = NULL;
+		} else {
+			mmdvfs_dbg(mmdvfs->dev, "Init kthread launched successfully\n");
+		}
+	}
+
+	mmdvfs_debug_init(mmdvfs);
 	mmdvfs_info(mmdvfs->dev, "MMDVFS driver probed successfully\n");
 	return 0;
 
-err_unregister_pm_notifier:
-	unregister_pm_notifier(&data->pm_notifier);
-
-err_unregister_clocks:
-	mmdvfs_unregister_clocks(mmdvfs);
+err_unregister_up:
+	if (data->up_count)
+		mmdvfs_up_unregister(mmdvfs, MMDVFS_UP_VCP);
 
 err_deinit_hw:
 	if (data->ops && data->ops->deinit_hw)
@@ -409,13 +431,19 @@ static void mmdvfs_remove(struct platform_device *pdev)
 	struct mmdvfs_device *mmdvfs = platform_get_drvdata(pdev);
 	struct mmdvfs_data *data = mmdvfs->data;
 
-	unregister_pm_notifier(&data->pm_notifier);
-	mmdvfs_dbg(mmdvfs->dev, "PM notifier unregistered\n");
+	mmdvfs_debug_exit(mmdvfs);
 
-	mmdvfs_unregister_clocks(mmdvfs);
+	if (data->init_task) {
+		kthread_stop(data->init_task);
+		data->init_task = NULL;
+		mmdvfs_dbg(mmdvfs->dev, "Init kthread stopped\n");
+	}
 
 	if (data->ops && data->ops->deinit_hw)
 		data->ops->deinit_hw(mmdvfs);
+
+	if (data->up_count)
+		mmdvfs_up_unregister(mmdvfs, MMDVFS_UP_VCP);
 
 	mmdvfs_unregister_device(mmdvfs);
 
@@ -447,6 +475,7 @@ static struct platform_driver mmdvfs_driver = {
 	.driver = {
 		.name = "mediatek-mmdvfs",
 		.of_match_table = mmdvfs_of_match,
+		.suppress_bind_attrs = true,
 	},
 };
 
@@ -478,7 +507,6 @@ struct mmdvfs_device *mmdvfs_find_device_by_version(enum mmdvfs_version_type ver
 
 	return found;
 }
-EXPORT_SYMBOL_GPL(mmdvfs_find_device_by_version);
 
 static int mmdvfs_register_device(struct mmdvfs_device *mmdvfs)
 {
@@ -512,69 +540,111 @@ static void mmdvfs_unregister_device(struct mmdvfs_device *mmdvfs)
 	mutex_unlock(&mmdvfs_device_list_lock);
 }
 
-int mtk_mmdvfs_camera_notify(bool enable)
+/* HWCCF voter - Memory and SRAM management via multi-UP architecture */
+void *mmdvfs_get_mmup_base(phys_addr_t *pa)
+{
+	struct mmdvfs_device *mmdvfs;
+	struct mmdvfs_up_instance *hfrp_instance;
+
+	mmdvfs = mmdvfs_find_device_any();
+	if (!mmdvfs || !mmdvfs->data)
+		return NULL;
+
+	/* HFRP UP returns MMUP base with MMDVFS_MMUP_MEM_ID */
+	hfrp_instance = mmdvfs_up_get_instance(mmdvfs, MMDVFS_UP_VCP);
+	if (!hfrp_instance || !hfrp_instance->ops || !hfrp_instance->ops->get_base)
+		return NULL;
+
+	return hfrp_instance->ops->get_base(mmdvfs, MMDVFS_MMUP_MEM_ID, pa);
+}
+EXPORT_SYMBOL_GPL(mmdvfs_get_mmup_base);
+
+void *mmdvfs_get_vcp_base(phys_addr_t *pa)
+{
+	struct mmdvfs_device *mmdvfs;
+	struct mmdvfs_up_instance *hfrp_instance;
+
+	mmdvfs = mmdvfs_find_device_any();
+	if (!mmdvfs || !mmdvfs->data)
+		return NULL;
+
+	/* HFRP UP returns VCP base with MMDVFS_VCP_MEM_ID */
+	hfrp_instance = mmdvfs_up_get_instance(mmdvfs, MMDVFS_UP_VCP);
+	if (!hfrp_instance || !hfrp_instance->ops || !hfrp_instance->ops->get_base)
+		return NULL;
+
+	return hfrp_instance->ops->get_base(mmdvfs, MMDVFS_VCP_MEM_ID, pa);
+}
+EXPORT_SYMBOL_GPL(mmdvfs_get_vcp_base);
+
+bool mmdvfs_get_mmup_sram_enable(void)
 {
 	struct mmdvfs_device *mmdvfs;
 
 	mmdvfs = mmdvfs_find_device_any();
-	if (!mmdvfs || !mmdvfs->data || !mmdvfs->data->ops ||
-	    !mmdvfs->data->ops->camera_notify)
+	if (!mmdvfs)
+		return false;
+
+	return mmdvfs_vcp_get_mmup_sram_enable(mmdvfs);
+}
+EXPORT_SYMBOL_GPL(mmdvfs_get_mmup_sram_enable);
+
+void __iomem *mmdvfs_get_mmup_sram(void)
+{
+	struct mmdvfs_device *mmdvfs;
+	struct mmdvfs_up_instance *hfrp_instance;
+
+	mmdvfs = mmdvfs_find_device_any();
+	if (!mmdvfs || !mmdvfs->data)
+		return NULL;
+
+	/* HFRP UP manages MMUP SRAM */
+	hfrp_instance = mmdvfs_up_get_instance(mmdvfs, MMDVFS_UP_VCP);
+	if (!hfrp_instance || !hfrp_instance->ops || !hfrp_instance->ops->get_sram)
+		return NULL;
+
+	return hfrp_instance->ops->get_sram(mmdvfs);
+}
+EXPORT_SYMBOL_GPL(mmdvfs_get_mmup_sram);
+
+/* HWCCF voter - Power management through HFRP UP architecture */
+int mtk_mmdvfs_enable_vcp(const bool enable, const u8 idx)
+{
+	struct mmdvfs_device *mmdvfs;
+	struct mmdvfs_up_instance *hfrp_instance;
+	int ret;
+
+	mmdvfs = mmdvfs_find_device_any();
+	if (!mmdvfs || !mmdvfs->data)
+		return -ENODEV;
+
+	mmdvfs_dbg(mmdvfs->dev, "[VCP] %s VCP (idx=%u)\n",
+		   enable ? "enable" : "disable", idx);
+
+	/* Get HFRP UP instance (VCP + MMUP unified) */
+	hfrp_instance = mmdvfs_up_get_instance(mmdvfs, MMDVFS_UP_VCP);
+	if (!hfrp_instance || !hfrp_instance->ops || !hfrp_instance->ops->enable)
 		return -EOPNOTSUPP;
 
-	return mmdvfs->data->ops->camera_notify(mmdvfs, enable);
-}
-EXPORT_SYMBOL_GPL(mtk_mmdvfs_camera_notify);
+	ret = hfrp_instance->ops->enable(mmdvfs, enable, idx);
+	mmdvfs_dbg(mmdvfs->dev, "[VCP] %s complete, ret=%d\n",
+		   enable ? "enable" : "disable", ret);
 
-int mtk_mmdvfs_genpd_notify(u8 idx, bool enable)
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_mmdvfs_enable_vcp);
+
+bool mmdvfs_get_mmup_enable(void)
 {
 	struct mmdvfs_device *mmdvfs;
 
 	mmdvfs = mmdvfs_find_device_any();
-	if (!mmdvfs || !mmdvfs->data || !mmdvfs->data->ops ||
-	    !mmdvfs->data->ops->genpd_notify)
-		return -EOPNOTSUPP;
+	if (!mmdvfs)
+		return false;
 
-	return mmdvfs->data->ops->genpd_notify(mmdvfs, idx, enable);
+	return mmdvfs_vcp_get_mmup_enable(mmdvfs);
 }
-EXPORT_SYMBOL_GPL(mtk_mmdvfs_genpd_notify);
-
-int mtk_mmdvfs_set_avs(u8 idx, u32 aging, u32 fresh)
-{
-	struct mmdvfs_device *mmdvfs;
-
-	mmdvfs = mmdvfs_find_device_any();
-	if (!mmdvfs || !mmdvfs->data || !mmdvfs->data->ops ||
-	    !mmdvfs->data->ops->set_avs)
-		return -EOPNOTSUPP;
-
-	return mmdvfs->data->ops->set_avs(mmdvfs, idx, aging, fresh);
-}
-EXPORT_SYMBOL_GPL(mtk_mmdvfs_set_avs);
-
-int mmdvfs_set_lp_mode(bool enable)
-{
-	return -EOPNOTSUPP;
-}
-EXPORT_SYMBOL_GPL(mmdvfs_set_lp_mode);
-
-int mtk_mmdvfs_camsv_dc_enable(const u8 idx, const bool enable)
-{
-	struct mmdvfs_device *mmdvfs;
-
-	mmdvfs = mmdvfs_find_device_any();
-	if (!mmdvfs || !mmdvfs->data || !mmdvfs->data->ops ||
-	    !mmdvfs->data->ops->camsv_dc_enable)
-		return -EOPNOTSUPP;
-
-	return mmdvfs->data->ops->camsv_dc_enable(mmdvfs, idx, enable);
-}
-EXPORT_SYMBOL_GPL(mtk_mmdvfs_camsv_dc_enable);
-
-int mtk_mmdvfs_enable_ccu(const bool enable, const u8 idx)
-{
-	return -EOPNOTSUPP;
-}
-EXPORT_SYMBOL_GPL(mtk_mmdvfs_enable_ccu);
+EXPORT_SYMBOL_GPL(mmdvfs_get_mmup_enable);
 
 MODULE_DESCRIPTION("MediaTek MMDVFS Driver");
 MODULE_AUTHOR("MediaTek Inc.");
