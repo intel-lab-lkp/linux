@@ -8,6 +8,7 @@
 #include <linux/dmaengine.h>
 #include <linux/platform_device.h>
 #include <linux/platform_data/dma-mcf-edma.h>
+#include <linux/pm_runtime.h>
 
 #include "fsl-edma-common.h"
 
@@ -192,7 +193,9 @@ static int mcf_edma_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&mcf_edma->dma_dev.channels);
 	for (i = 0; i < mcf_edma->n_chans; i++) {
 		struct fsl_edma_chan *mcf_chan = &mcf_edma->chans[i];
+		struct device *chan_dev;
 
+		chan_dev = &mcf_chan->vchan.chan.dev->device;
 		mcf_chan->edma = mcf_edma;
 		mcf_chan->srcid = i;
 		mcf_chan->dma_dir = DMA_NONE;
@@ -201,6 +204,10 @@ static int mcf_edma_probe(struct platform_device *pdev)
 		mcf_chan->tcd = mcf_edma->membase + EDMA_TCD
 				+ i * sizeof(struct fsl_edma_hw_tcd);
 		edma_write_tcdreg(mcf_chan, cpu_to_le32(0), csr);
+		ret = devm_pm_runtime_enable(chan_dev);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "Can't enable eDMA channel PM runtime!\n");
 	}
 
 	iowrite32(~0, regs->inth);
@@ -239,6 +246,10 @@ static int mcf_edma_probe(struct platform_device *pdev)
 	mcf_edma->dma_dev.filter.mapcnt = pdata->slavecnt;
 
 	platform_set_drvdata(pdev, mcf_edma);
+
+	ret = devm_pm_runtime_enable(&pdev->dev);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Can't enable eDMA engine PM runtime!\n");
 
 	ret = dma_async_device_register(&mcf_edma->dma_dev);
 	if (ret) {
