@@ -465,6 +465,22 @@ static const struct dmi_system_id gpiolib_acpi_quirks[] __initconst = {
 			.ignore_wake = "GTCH7503:00@10",
 		},
 	},
+	{
+		/*
+		 * Spurious wakeups from the dGPU event pin (_AEI pin 4, handled
+		 * by _EVT -> Notify(\_SB.PCI0.GPP0.PEGP, 0x81)): the system
+		 * resumes from S3 immediately unless an external display is
+		 * driven by the dGPU. Lid wake uses the EC GPE and is unaffected.
+		 * Found in BIOS RLCN29WW, hybrid graphics mode.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83LT"),
+		},
+		.driver_data = &(struct acpi_gpiolib_dmi_quirk) {
+			.ignore_wake = "AMDI0030:00@4",
+		},
+	},
 	{} /* Terminating entry */
 };
 
