@@ -914,15 +914,20 @@ static int qcom_edp_com_configure_ssc_v8(const struct qcom_edp *edp)
 	u32 step1;
 	u32 step2;
 
+	/* Per-rate SSC step sizes from the v8 DP PLL programming sequence */
 	switch (dp_opts->link_rate) {
 	case 1620:
-	case 2700:
-	case 8100:
-		step1 = 0x5b;
+		step1 = 0x83;
 		step2 = 0x02;
 		break;
 
+	case 2700:
 	case 5400:
+		step1 = 0x18;
+		step2 = 0x02;
+		break;
+
+	case 8100:
 		step1 = 0x5b;
 		step2 = 0x02;
 		break;
@@ -953,31 +958,53 @@ static int qcom_edp_com_configure_pll_v8(const struct qcom_edp *edp)
 	u32 code1_mode0;
 	u32 code2_mode0;
 	u32 hsclk_sel;
+	u32 vco_tune1_mode0;
+	u32 vco_tune2_mode0;
 
+	/*
+	 * Per-rate PLL values from the v8 DP PLL programming sequence, as
+	 * used for the v8 DP PHY in the QMP combo PHY driver.
+	 */
 	switch (dp_opts->link_rate) {
 	case 1620:
 		hsclk_sel = 0x5;
-		dec_start_mode0 = 0x34;
-		div_frac_start2_mode0 = 0xc0;
-		div_frac_start3_mode0 = 0x0b;
-		lock_cmp1_mode0 = 0x37;
-		lock_cmp2_mode0 = 0x04;
-		code1_mode0 = 0x71;
-		code2_mode0 = 0x0c;
+		dec_start_mode0 = 0x54;
+		div_frac_start2_mode0 = 0x00;
+		div_frac_start3_mode0 = 0x06;
+		lock_cmp1_mode0 = 0x1c;
+		lock_cmp2_mode0 = 0x02;
+		code1_mode0 = 0x8d;
+		code2_mode0 = 0x27;
+		vco_tune1_mode0 = 0xfe;
+		vco_tune2_mode0 = 0x00;
 		break;
 
 	case 2700:
-		hsclk_sel = 0x3;
-		dec_start_mode0 = 0x34;
-		div_frac_start2_mode0 = 0xc0;
-		div_frac_start3_mode0 = 0x0b;
-		lock_cmp1_mode0 = 0x07;
+		hsclk_sel = 0x4;
+		dec_start_mode0 = 0x46;
+		div_frac_start2_mode0 = 0x00;
+		div_frac_start3_mode0 = 0x05;
+		lock_cmp1_mode0 = 0x08;
 		lock_cmp2_mode0 = 0x07;
-		code1_mode0 = 0x71;
-		code2_mode0 = 0x0c;
+		code1_mode0 = 0xf6;
+		code2_mode0 = 0x20;
+		vco_tune1_mode0 = 0xae;
+		vco_tune2_mode0 = 0x02;
 		break;
 
 	case 5400:
+		hsclk_sel = 0x3;
+		dec_start_mode0 = 0x46;
+		div_frac_start2_mode0 = 0x00;
+		div_frac_start3_mode0 = 0x05;
+		lock_cmp1_mode0 = 0x10;
+		lock_cmp2_mode0 = 0x0e;
+		code1_mode0 = 0xf6;
+		code2_mode0 = 0x20;
+		vco_tune1_mode0 = 0xae;
+		vco_tune2_mode0 = 0x02;
+		break;
+
 	case 8100:
 		hsclk_sel = 0x2;
 		dec_start_mode0 = 0x4f;
@@ -987,6 +1014,8 @@ static int qcom_edp_com_configure_pll_v8(const struct qcom_edp *edp)
 		lock_cmp2_mode0 = 0x15;
 		code1_mode0 = 0x14;
 		code2_mode0 = 0x25;
+		vco_tune1_mode0 = 0xa0;
+		vco_tune2_mode0 = 0x01;
 		break;
 
 	default:
@@ -1022,11 +1051,12 @@ static int qcom_edp_com_configure_pll_v8(const struct qcom_edp *edp)
 	writel(0x00, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE_CTRL);
 	writel(0x1f, edp->pll + DP_QSERDES_V8_COM_BIAS_EN_CLKBUFLR_EN);
 	writel(0x00, edp->pll + DP_QSERDES_V8_COM_CORE_CLK_EN);
-	writel(0xa0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE1_MODE0);
-	writel(0x01, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE2_MODE0);
+	writel(vco_tune1_mode0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE1_MODE0);
+	writel(vco_tune2_mode0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE2_MODE0);
 
 	writel(code1_mode0, edp->pll + DP_QSERDES_V8_COM_BIN_VCOCAL_CMP_CODE1_MODE0);
 	writel(code2_mode0, edp->pll + DP_QSERDES_V8_COM_BIN_VCOCAL_CMP_CODE2_MODE0);
+	writel(hsclk_sel, edp->pll + DP_QSERDES_V8_COM_BIN_VCOCAL_HSCLK_SEL_1);
 
 	return 0;
 }
