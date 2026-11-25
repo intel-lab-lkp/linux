@@ -215,7 +215,6 @@ struct imx335_mode {
  * @lane_mode: Mode for number of connected data lanes
  * @cur_mode: Pointer to current selected sensor mode
  * @link_freq_bitmap: Menu bitmap for link_freq_ctrl
- * @cur_mbus_code: Currently selected media bus format code
  */
 struct imx335 {
 	struct device *dev;
@@ -241,7 +240,6 @@ struct imx335 {
 	u32 lane_mode;
 	const struct imx335_mode *cur_mode;
 	unsigned long link_freq_bitmap;
-	u32 cur_mbus_code;
 };
 
 static const char * const imx335_tpg_menu[] = {
@@ -825,17 +823,16 @@ static int imx335_enum_frame_size(struct v4l2_subdev *sd,
 /**
  * imx335_fill_pad_format() - Fill subdevice pad format
  *                            from selected sensor mode
- * @imx335: pointer to imx335 device
  * @mode: pointer to imx335_mode sensor mode
+ * @code: media bus format code to report
  * @fmt: V4L2 sub-device format need to be filled
  */
-static void imx335_fill_pad_format(struct imx335 *imx335,
-				   const struct imx335_mode *mode,
+static void imx335_fill_pad_format(const struct imx335_mode *mode, u32 code,
 				   struct v4l2_subdev_format *fmt)
 {
 	fmt->format.width = mode->width;
 	fmt->format.height = mode->height;
-	fmt->format.code = imx335->cur_mbus_code;
+	fmt->format.code = code;
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
@@ -853,20 +850,24 @@ static int imx335_set_pad_format(struct v4l2_subdev *sd,
 	const struct imx335_mode *mode;
 	struct v4l2_rect *crop;
 	int i, ret = 0;
+	u32 code;
 
 	mode = v4l2_find_nearest_size(supported_modes,
 				      ARRAY_SIZE(supported_modes),
 				      width, height,
 				      fmt->format.width, fmt->format.height);
 
+	format = v4l2_subdev_state_get_format(sd_state, fmt->pad);
+
+	/* Keep the current code if the requested one is not supported. */
+	code = format->code;
 	for (i = 0; i < ARRAY_SIZE(imx335_mbus_codes); i++) {
 		if (imx335_mbus_codes[i] == fmt->format.code)
-			imx335->cur_mbus_code = imx335_mbus_codes[i];
+			code = imx335_mbus_codes[i];
 	}
 
-	imx335_fill_pad_format(imx335, mode, fmt);
+	imx335_fill_pad_format(mode, code, fmt);
 
-	format = v4l2_subdev_state_get_format(sd_state, fmt->pad);
 	*format = fmt->format;
 
 	crop = v4l2_subdev_state_get_crop(sd_state, fmt->pad);
@@ -895,7 +896,8 @@ static int imx335_init_state(struct v4l2_subdev *sd,
 	struct v4l2_subdev_format fmt = { 0 };
 
 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
-	imx335_fill_pad_format(imx335, &supported_modes[0], &fmt);
+	imx335_fill_pad_format(&supported_modes[0], imx335_mbus_codes[0],
+			       &fmt);
 
 	__v4l2_ctrl_modify_range(imx335->link_freq_ctrl, 0,
 				 __fls(imx335->link_freq_bitmap),
@@ -929,7 +931,7 @@ static int imx335_get_selection(struct v4l2_subdev *sd,
 	return -EINVAL;
 }
 
-static int imx335_set_framefmt(struct imx335 *imx335)
+static int imx335_set_framefmt(struct imx335 *imx335, u32 code)
 {
 	/*
 	 * In the all-pixel scan mode the AD conversion shall match the output
@@ -940,7 +942,7 @@ static int imx335_set_framefmt(struct imx335 *imx335)
 	 * That's as much as the documentation gives us...
 	 */
 	int ret = 0;
-	u8 bpp = imx335->cur_mbus_code == MEDIA_BUS_FMT_SRGGB10_1X10 ? 10 : 12;
+	u8 bpp = code == MEDIA_BUS_FMT_SRGGB10_1X10 ? 10 : 12;
 	u8 ad_conv = bpp;
 
 	/* Start with the output mode */
@@ -967,6 +969,7 @@ static int imx335_enable_streams(struct v4l2_subdev *sd,
 				 u64 streams_mask)
 {
 	struct imx335 *imx335 = to_imx335(sd);
+	const struct v4l2_mbus_framefmt *fmt;
 	const struct imx335_reg_list *reg_list;
 	int ret;
 
@@ -1000,7 +1003,8 @@ static int imx335_enable_streams(struct v4l2_subdev *sd,
 		goto err_rpm_put;
 	}
 
-	ret = imx335_set_framefmt(imx335);
+	fmt = v4l2_subdev_state_get_format(state, pad);
+	ret = imx335_set_framefmt(imx335, fmt->code);
 	if (ret) {
 		dev_err(imx335->dev, "%s failed to set frame format: %d\n",
 			__func__, ret);
@@ -1398,7 +1402,6 @@ static int imx335_probe(struct i2c_client *client)
 
 	/* Set default mode to max resolution */
 	imx335->cur_mode = &supported_modes[0];
-	imx335->cur_mbus_code = imx335_mbus_codes[0];
 	imx335->vblank = imx335->cur_mode->vblank;
 
 	ret = imx335_init_controls(imx335);
