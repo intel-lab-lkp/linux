@@ -2364,14 +2364,21 @@ void iwl_pcie_reclaim(struct iwl_trans *trans, int txq_id, int ssn,
 		      struct sk_buff_head *skbs, bool is_flush)
 {
 	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
-	struct iwl_txq *txq = trans_pcie->txqs.txq[txq_id];
+	struct iwl_txq *txq;
 	int tfd_num, read_ptr, last_to_free;
 	int txq_read_ptr, txq_write_ptr;
+
+	if (IWL_FW_CHECK(trans,
+			 txq_id < 0 ||
+			 txq_id >= trans->mac_cfg->base->num_of_queues,
+			 "queue %d out of range\n", txq_id))
+		return;
 
 	/* This function is not meant to release cmd queue*/
 	if (WARN_ON(txq_id == trans->conf.cmd_queue))
 		return;
 
+	txq = trans_pcie->txqs.txq[txq_id];
 	if (WARN_ON(!txq))
 		return;
 
