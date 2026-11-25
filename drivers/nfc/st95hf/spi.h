@@ -9,6 +9,7 @@
 #ifndef __LINUX_ST95HF_SPI_H
 #define __LINUX_ST95HF_SPI_H
 
+#include <linux/dma-mapping.h>
 #include <linux/spi/spi.h>
 
 /* Basic ST95HF SPI CMDs */
@@ -17,6 +18,7 @@
 #define ST95HF_COMMAND_RECEIVE	0x2
 
 #define ST95HF_RESET_CMD_LEN	0x1
+#define ST95HF_MAX_RESPONSE_BUFFER_SIZE	280
 
 /*
  * structure to contain st95hf spi communication specific information.
@@ -25,12 +27,20 @@
  * @done: completion structure to wait for st95hf response
  *	for synchronous calls.
  * @spi_lock: mutex to allow only one spi transfer at a time.
+ * @cmd_buf: DMA-safe buffer for command byte.
+ * @rx_buf: DMA-safe buffer for response transfers.
  */
 struct st95hf_spi_context {
 	bool req_issync;
 	struct spi_device *spidev;
 	struct completion done;
 	struct mutex spi_lock;
+	__dma_from_device_group_begin(cmd);
+	u8 cmd_buf;
+	__dma_from_device_group_end(cmd);
+	__dma_from_device_group_begin(rx);
+	u8 rx_buf[ST95HF_MAX_RESPONSE_BUFFER_SIZE];
+	__dma_from_device_group_end(rx);
 };
 
 /* flag to differentiate synchronous & asynchronous spi request */
