@@ -447,7 +447,6 @@ static struct platform_driver mei_vsc_drv = {
 	.driver = {
 		.name = MEI_VSC_DRV_NAME,
 		.pm = &mei_vsc_pm_ops,
-		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(mei_vsc_drv);
