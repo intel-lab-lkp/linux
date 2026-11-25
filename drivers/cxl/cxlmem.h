@@ -379,6 +379,8 @@ struct cxl_mbox_activate_fw {
 /* FW state bits */
 #define CXL_FW_STATE_BITS		32
 #define CXL_FW_CANCEL			0
+#define CXL_FW_BUSY			1
+#define CXL_FW_ACTIVATING		2
 
 /**
  * struct cxl_fw_state - Firmware upload / activation state
@@ -390,6 +392,7 @@ struct cxl_mbox_activate_fw {
  * @next_slot: Slot number for the new firmware
  * @pending_slot: Slot to be activated on the next cold reset, 0 if none
  * @activation_cap: FW Activation Capabilities from Get FW Info
+ * @activating_slot: Slot of an online activation that timed out, 0 if none
  */
 struct cxl_fw_state {
 	DECLARE_BITMAP(state, CXL_FW_STATE_BITS);
@@ -399,6 +402,7 @@ struct cxl_fw_state {
 	int next_slot;
 	int pending_slot;
 	u8 activation_cap;
+	int activating_slot;
 };
 
 /**

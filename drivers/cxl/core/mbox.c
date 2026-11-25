@@ -1339,6 +1339,11 @@ int cxl_mem_sanitize(struct cxl_memdev *cxlmd, u16 cmd)
 	guard(device)(&cxlmd->dev);
 	endpoint = cxlmd->endpoint;
 	guard(rwsem_read)(&cxl_rwsem.region);
+
+	/* An online FW activation that timed out may still be running */
+	if (test_bit(CXL_FW_ACTIVATING, mds->fw.state))
+		return -EBUSY;
+
 	/*
 	 * Require an endpoint to be safe otherwise the driver can not
 	 * be sure that the device is unmapped.

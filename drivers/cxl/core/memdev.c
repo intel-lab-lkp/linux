@@ -51,6 +51,35 @@ static ssize_t firmware_version_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(firmware_version);
 
+static int cxl_mem_activate_fw_online(struct cxl_memdev_state *mds,
+				      unsigned int slot);
+
+static ssize_t firmware_activate_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t len)
+{
+	struct cxl_memdev *cxlmd = to_cxl_memdev(dev);
+	struct cxl_memdev_state *mds = to_cxl_memdev_state(cxlmd->cxlds);
+	unsigned int slot;
+	int rc;
+
+	if (!mds)
+		return -EOPNOTSUPP;
+
+	rc = kstrtouint(buf, 0, &slot);
+	if (rc)
+		return rc;
+
+	/* Exclude a firmware upload and a second activation */
+	if (test_and_set_bit(CXL_FW_BUSY, mds->fw.state))
+		return -EBUSY;
+	rc = cxl_mem_activate_fw_online(mds, slot);
+	clear_bit(CXL_FW_BUSY, mds->fw.state);
+
+	return rc ? rc : len;
+}
+static DEVICE_ATTR_WO(firmware_activate);
+
 static ssize_t payload_max_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
@@ -412,6 +441,7 @@ EXPORT_SYMBOL_NS_GPL(cxl_clear_poison, "CXL");
 static struct attribute *cxl_memdev_attributes[] = {
 	&dev_attr_serial.attr,
 	&dev_attr_firmware_version.attr,
+	&dev_attr_firmware_activate.attr,
 	&dev_attr_payload_max.attr,
 	&dev_attr_label_storage_size.attr,
 	&dev_attr_numa_node.attr,
@@ -475,6 +505,18 @@ static umode_t cxl_memdev_visible(struct kobject *kobj, struct attribute *a,
 {
 	if (!IS_ENABLED(CONFIG_NUMA) && a == &dev_attr_numa_node.attr)
 		return 0;
+
+	if (a == &dev_attr_firmware_activate.attr) {
+		struct device *dev = kobj_to_dev(kobj);
+		struct cxl_memdev *cxlmd = to_cxl_memdev(dev);
+		struct cxl_memdev_state *mds = to_cxl_memdev_state(cxlmd->cxlds);
+
+		/* Same condition as devm_cxl_setup_fw_upload() */
+		if (!mds || !test_bit(CXL_MEM_COMMAND_ID_GET_FW_INFO,
+				      mds->cxlds.cxl_mbox.enabled_cmds))
+			return 0;
+	}
+
 	return a->mode;
 }
 
@@ -936,6 +978,7 @@ static int cxl_mem_get_fw_info(struct cxl_memdev_state *mds)
  * cxl_mem_activate_fw - Activate Firmware
  * @mds: The device data for the operation
  * @slot: slot number to activate
+ * @action: CXL_FW_ACTIVATE_ONLINE or CXL_FW_ACTIVATE_OFFLINE
  *
  * Activate firmware in a given slot for the device specified.
  *
@@ -943,7 +986,8 @@ static int cxl_mem_get_fw_info(struct cxl_memdev_state *mds)
  *
  * See CXL-3.0 8.2.9.3.3 Activate FW
  */
-static int cxl_mem_activate_fw(struct cxl_memdev_state *mds, int slot)
+static int cxl_mem_activate_fw(struct cxl_memdev_state *mds, int slot,
+			       u8 action)
 {
 	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
 	struct cxl_mbox_activate_fw activate;
@@ -966,11 +1010,134 @@ static int cxl_mem_activate_fw(struct cxl_memdev_state *mds, int slot)
 		.poll_count = 30,
 	};
 
-	/* Only offline activation supported for now */
-	activate.action = CXL_FW_ACTIVATE_OFFLINE;
+	activate.action = action;
 	activate.slot = slot;
 
 	return cxl_internal_send_cmd(cxl_mbox, &mbox_cmd);
+}
+
+/*
+ * cxl_mem_activate_fw_online - Activate a FW slot without a reset
+ *
+ * How long a device holds CXL.mem requests while it switches to the new
+ * firmware is not known here, and a stall the platform does not tolerate
+ * would take the memory down. Like sanitize, only proceed when the device
+ * is not decoding any HPA range, i.e. no endpoint decoder is committed,
+ * and set CXL_FW_ACTIVATING under cxl_rwsem.region so that none can be
+ * committed until the command has completed. After a timeout the device
+ * may still be activating: keep CXL_FW_ACTIVATING until Get FW Info
+ * reports the slot as running or an activation succeeds. A device that
+ * keeps its old firmware then refuses regions until cxl_pci is bound
+ * again.
+ *
+ * Decoders of other hosts sharing the device are not visible here.
+ */
+static int cxl_mem_activate_fw_online(struct cxl_memdev_state *mds,
+				      unsigned int slot)
+{
+	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
+	struct cxl_memdev *cxlmd = mds->cxlds.cxlmd;
+	int rc, info_rc;
+
+	rc = cxl_mem_get_fw_info(mds);
+	if (rc)
+		return rc;
+
+	/* An activation that timed out has completed (cur_slot is never 0) */
+	if (mds->fw.activating_slot == mds->fw.cur_slot) {
+		mds->fw.activating_slot = 0;
+		clear_bit(CXL_FW_ACTIVATING, mds->fw.state);
+	}
+
+	if (!(mds->fw.activation_cap &
+	      CXL_FW_INFO_ACTIVATION_CAP_HAS_LIVE_ACTIVATE))
+		return -EOPNOTSUPP;
+
+	if (!slot || slot > mds->fw.num_slots || slot == mds->fw.cur_slot)
+		return -EINVAL;
+
+	/*
+	 * A different slot set up for activation on the next cold reset
+	 * would silently replace this firmware at that reset.
+	 */
+	if (mds->fw.pending_slot && mds->fw.pending_slot != slot &&
+	    mds->fw.pending_slot != mds->fw.cur_slot) {
+		dev_err(&cxlmd->dev,
+			"slot %d is pending activation on reset, not activating slot %u\n",
+			mds->fw.pending_slot, slot);
+		return -EBUSY;
+	}
+
+	/*
+	 * synchronize with cxl_mem_probe(), sanitize and decoder write
+	 * operations
+	 */
+	guard(device)(&cxlmd->dev);
+
+	/* A running sanitize owns the device until it completes */
+	scoped_guard(mutex, &cxl_mbox->mbox_mutex) {
+		if (mds->security.sanitize_active)
+			return -EBUSY;
+	}
+
+	scoped_guard(rwsem_read, &cxl_rwsem.region) {
+		/* Without a bound endpoint the device may still be mapped */
+		if (!cxlmd->dev.driver ||
+		    cxl_num_decoders_committed(cxlmd->endpoint)) {
+			dev_err(&cxlmd->dev,
+				"device is decoding memory, not activating firmware online\n");
+			return -EBUSY;
+		}
+		set_bit(CXL_FW_ACTIVATING, mds->fw.state);
+	}
+
+	rc = cxl_mem_activate_fw(mds, slot, CXL_FW_ACTIVATE_ONLINE);
+	if (rc == -ETIMEDOUT) {
+		mds->fw.activating_slot = slot;
+		dev_warn(&cxlmd->dev,
+			 "slot %u may still be activating, refusing regions on this device\n",
+			 slot);
+	} else if (!rc || !mds->fw.activating_slot) {
+		/*
+		 * After a timeout only a success shows that the device is
+		 * done. Any error may come while it is still busy with the
+		 * activation that timed out, so the mark stays.
+		 */
+		mds->fw.activating_slot = 0;
+		clear_bit(CXL_FW_ACTIVATING, mds->fw.state);
+	}
+
+	/* Report the slot the device runs now, also after a failure */
+	info_rc = cxl_mem_get_fw_info(mds);
+	if (info_rc)
+		dev_warn(&cxlmd->dev, "cannot read FW slot state: %d\n",
+			 info_rc);
+
+	if (rc) {
+		if (info_rc)
+			dev_err(&cxlmd->dev,
+				"online activation of slot %u failed: %d\n",
+				slot, rc);
+		else
+			dev_err(&cxlmd->dev,
+				"online activation of slot %u failed: %d, active slot %d\n",
+				slot, rc, mds->fw.cur_slot);
+		return rc;
+	}
+
+	dev_info(&cxlmd->dev, "firmware slot %u activated online\n", slot);
+
+	/*
+	 * Whether a reset-activation set up by the upload stays pending
+	 * after an online activation is up to the device. Tell the user if
+	 * the next cold reset would switch to another slot.
+	 */
+	if (!info_rc && mds->fw.pending_slot &&
+	    mds->fw.pending_slot != mds->fw.cur_slot)
+		dev_warn(&cxlmd->dev,
+			 "slot %d is still set up for activation on the next cold reset\n",
+			 mds->fw.pending_slot);
+	return 0;
 }
 
 /**
@@ -1015,6 +1182,7 @@ static void cxl_fw_cleanup(struct fw_upload *fwl)
 	struct cxl_memdev_state *mds = fwl->dd_handle;
 
 	mds->fw.next_slot = 0;
+	clear_bit(CXL_FW_BUSY, mds->fw.state);
 }
 
 static int cxl_fw_do_cancel(struct fw_upload *fwl)
@@ -1041,18 +1209,33 @@ static enum fw_upload_err cxl_fw_prepare(struct fw_upload *fwl, const u8 *data,
 	if (!size)
 		return FW_UPLOAD_ERR_INVALID_SIZE;
 
+	/* Exclude an online activation running from sysfs */
+	if (test_and_set_bit(CXL_FW_BUSY, mds->fw.state))
+		return FW_UPLOAD_ERR_BUSY;
+
+	/* ... and one that timed out, which the device may still be running */
+	if (test_bit(CXL_FW_ACTIVATING, mds->fw.state)) {
+		clear_bit(CXL_FW_BUSY, mds->fw.state);
+		return FW_UPLOAD_ERR_BUSY;
+	}
+
 	mds->fw.oneshot = struct_size(transfer, data, size) <=
 			    cxl_mbox->payload_size;
 
-	if (cxl_mem_get_fw_info(mds))
+	if (cxl_mem_get_fw_info(mds)) {
+		clear_bit(CXL_FW_BUSY, mds->fw.state);
 		return FW_UPLOAD_ERR_HW_ERROR;
+	}
 
 	/*
 	 * So far no state has been changed, hence no other cleanup is
-	 * necessary. Simply return the cancelled status.
+	 * necessary. Simply return the cancelled status. ->cleanup() is
+	 * not called when ->prepare() fails.
 	 */
-	if (test_and_clear_bit(CXL_FW_CANCEL, mds->fw.state))
+	if (test_and_clear_bit(CXL_FW_CANCEL, mds->fw.state)) {
+		clear_bit(CXL_FW_BUSY, mds->fw.state);
 		return FW_UPLOAD_ERR_CANCELED;
+	}
 
 	return FW_UPLOAD_ERR_NONE;
 }
@@ -1142,7 +1325,8 @@ static enum fw_upload_err cxl_fw_write(struct fw_upload *fwl, const u8 *data,
 	if (mds->fw.oneshot || remaining == 0) {
 		dev_dbg(&cxlmd->dev, "Activating firmware slot: %d\n",
 			mds->fw.next_slot);
-		rc = cxl_mem_activate_fw(mds, mds->fw.next_slot);
+		rc = cxl_mem_activate_fw(mds, mds->fw.next_slot,
+					 CXL_FW_ACTIVATE_OFFLINE);
 		if (rc < 0) {
 			dev_err(&cxlmd->dev, "Error activating firmware: %d\n",
 				rc);

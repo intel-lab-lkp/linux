@@ -923,6 +923,7 @@ static int cxl_decoder_commit(struct cxl_decoder *cxld)
 	/*
 	 * For endpoint decoders hosted on CXL memory devices that
 	 * support the sanitize operation, make sure sanitize is not in-flight.
+	 * Likewise for an online firmware activation.
 	 */
 	if (is_endpoint_decoder(&cxld->dev)) {
 		struct cxl_endpoint_decoder *cxled =
@@ -934,6 +935,12 @@ static int cxl_decoder_commit(struct cxl_decoder *cxld)
 		if (mds && mds->security.sanitize_active) {
 			dev_dbg(&cxlmd->dev,
 				"attempted to commit %s during sanitize\n",
+				dev_name(&cxld->dev));
+			return -EBUSY;
+		}
+		if (mds && test_bit(CXL_FW_ACTIVATING, mds->fw.state)) {
+			dev_dbg(&cxlmd->dev,
+				"attempted to commit %s during firmware activation\n",
 				dev_name(&cxld->dev));
 			return -EBUSY;
 		}

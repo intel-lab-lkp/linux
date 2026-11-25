@@ -18,6 +18,45 @@ Description:
 		specification.
 
 
+What:		/sys/bus/cxl/devices/memX/firmware_activate
+Date:		November, 2026
+KernelVersion:	v7.6
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(WO) Write a firmware slot number to activate the firmware in
+		that slot now, without a reset ("online" activation in the
+		Activate FW command). Firmware uploaded through
+		/sys/class/firmware/memX/ is set up for activation on the next
+		cold reset; this attribute lets userspace switch to it earlier.
+		Like sanitize, this requires the device to be disabled, that
+		is, not actively decoding any HPA ranges, so the caller has to
+		take its memory offline and destroy its regions first. The
+		write fails with EOPNOTSUPP if the device does not support
+		online activation, EINVAL for an invalid or already active
+		slot, and EBUSY if the device is decoding memory, a firmware
+		upload or a sanitize is in progress, or a different slot is set
+		up for activation on the next cold reset. Only the decoders of
+		this host are checked. If the device fails the command, the
+		write fails with the error of the mailbox command: ENXIO for
+		most device errors, including a device still busy with an
+		earlier activation, or ETIMEDOUT if the command does not
+		complete in time. While the device activates, committing a
+		region on it fails with EBUSY. If the command times out, the
+		device may still be activating. Until a later write finds the
+		slot running or an activation succeeds, committing a region
+		still fails with EBUSY, a firmware upload fails with the error
+		device-busy, and sanitize and secure erase fail with EBUSY. If
+		the device ends up keeping its old firmware, this lasts until
+		cxl_pci is bound again; firmware can be uploaded again after
+		that. If the device still reports another slot set up for
+		activation on the next cold reset after the online activation,
+		a warning is logged. The firmware_version attribute is read
+		once at probe and is not updated by an online activation; the
+		version of each slot is available from the Get FW Info command.
+		If this file is not present, the device does not support
+		firmware update.
+
+
 What:		/sys/bus/cxl/devices/memX/payload_max
 Date:		December, 2020
 KernelVersion:	v5.12
@@ -140,6 +179,9 @@ Description:
 		transitions between software programmed and hardware committed
 		states. If this file is not present, then there is no hardware
 		support for the operation.
+		While an online firmware activation started through
+		firmware_activate may still be running, the write fails with
+		EBUSY.
 
 
 What            /sys/bus/cxl/devices/memX/security/erase
@@ -156,6 +198,9 @@ Description:
 		transitions between software programmed and hardware committed
 		states. If this file is not present, then there is no hardware
 		support for the operation.
+		While an online firmware activation started through
+		firmware_activate may still be running, the write fails with
+		EBUSY.
 
 
 What:		/sys/bus/cxl/devices/memX/firmware/
