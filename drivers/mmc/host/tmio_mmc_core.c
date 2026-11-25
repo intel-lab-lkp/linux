@@ -135,6 +135,16 @@ static int tmio_mmc_next_sg(struct tmio_mmc_host *host)
 
 #define CMDREQ_TIMEOUT	5000
 
+static unsigned long tmio_mmc_req_timeout(struct mmc_request *mrq)
+{
+	unsigned int ms = CMDREQ_TIMEOUT;
+
+	if (mrq->data)
+		ms += mrq->data->blocks * mrq->data->blksz / SZ_1K;
+
+	return msecs_to_jiffies(ms);
+}
+
 static void tmio_mmc_enable_sdio_irq(struct mmc_host *mmc, int enable)
 {
 	struct tmio_mmc_host *host = mmc_priv(mmc);
@@ -243,7 +253,7 @@ static void tmio_mmc_reset_work(struct work_struct *work)
 	 */
 	if (IS_ERR_OR_NULL(mrq) ||
 	    time_is_after_jiffies(host->last_req_ts +
-				  msecs_to_jiffies(CMDREQ_TIMEOUT))) {
+				  tmio_mmc_req_timeout(mrq))) {
 		spin_unlock_irqrestore(&host->lock, flags);
 		return;
 	}
@@ -818,7 +828,7 @@ static void tmio_process_mrq(struct tmio_mmc_host *host,
 		goto fail;
 
 	schedule_delayed_work(&host->delayed_reset_work,
-			      msecs_to_jiffies(CMDREQ_TIMEOUT));
+			      tmio_mmc_req_timeout(mrq));
 	return;
 
 fail:
