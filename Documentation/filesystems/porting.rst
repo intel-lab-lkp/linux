@@ -1422,3 +1422,17 @@ helpers take a const struct mnt_idmap *. mnt_idmap() and file_mnt_idmap()
 return one. The idmapping is immutable so nothing should have modified it
 anyway. References are taken and dropped via mnt_idmap_get() and
 mnt_idmap_put() as before, both accept a const pointer.
+
+---
+
+**mandatory**
+
+All start_creating and start_renaming functions may return a
+d_in_lookup() dentry.  end_dirop() calls the necessary d_lookup_done().
+If the caller *knows* which filesystem is being used, it may know that
+this is not possible.  Otherwise it must be careful testing if the
+dentry is positive or negative as the lookup may not have been performed
+yet.
+
+inode_operations.lookup() is now only ever called with a d_in_lookup()
+dentry.
