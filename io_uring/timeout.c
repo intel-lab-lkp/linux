@@ -114,6 +114,7 @@ static void io_timeout_complete(struct io_tw_req tw_req, io_tw_token_t tw)
 	struct io_timeout_data *data = req->async_data;
 	struct io_ring_ctx *ctx = req->ctx;
 
+	atomic_dec(&ctx->cq_timeouts_pending);
 	if (!io_timeout_finish(timeout, data)) {
 		if (!tw.cancel &&
 		    io_req_post_cqe(req, -ETIME, IORING_CQE_F_MORE)) {
@@ -127,6 +128,18 @@ static void io_timeout_complete(struct io_tw_req tw_req, io_tw_token_t tw)
 	}
 
 	io_req_task_complete(tw_req, tw);
+}
+
+static void io_timeout_complete_killed(struct io_tw_req tw_req, io_tw_token_t tw)
+{
+	atomic_dec(&tw_req.req->ctx->cq_timeouts_pending);
+	io_req_task_complete(tw_req, tw);
+}
+
+static void io_timeout_complete_cancelled(struct io_tw_req tw_req, io_tw_token_t tw)
+{
+	atomic_dec(&tw_req.req->ctx->cq_timeouts_pending);
+	io_req_task_queue_fail(tw_req.req, -ECANCELED);
 }
 
 static __cold bool io_flush_killed_timeouts(struct list_head *list, int err)
@@ -143,7 +156,9 @@ static __cold bool io_flush_killed_timeouts(struct list_head *list, int err)
 		req = cmd_to_io_kiocb(timeout);
 		if (err)
 			req_set_fail(req);
-		io_req_queue_tw_complete(req, err);
+		io_req_set_res(req, err, 0);
+		req->io_task_work.func = io_timeout_complete_killed;
+		io_req_task_work_add(req);
 	}
 
 	return true;
@@ -159,8 +174,21 @@ static void io_kill_timeout(struct io_kiocb *req, struct list_head *list)
 
 		atomic_set(&req->ctx->cq_timeouts,
 			atomic_read(&req->ctx->cq_timeouts) + 1);
+		atomic_inc(&req->ctx->cq_timeouts_pending);
 		list_move_tail(&timeout->list, list);
 	}
+}
+
+/*
+ * Number of CQEs posted that were not timeouts, i.e. the sequence counted
+ * timeouts are ordered by. A timeout bumps ->cq_timeouts when it fires,
+ * before its CQE is posted, so subtract the ones still in flight - a
+ * reading taken then is otherwise low by that much.
+ */
+static u32 io_timeout_seq(struct io_ring_ctx *ctx)
+{
+	return READ_ONCE(ctx->cached_cq_tail) - atomic_read(&ctx->cq_timeouts) +
+		atomic_read(&ctx->cq_timeouts_pending);
 }
 
 __cold void io_flush_timeouts(struct io_ring_ctx *ctx)
@@ -170,13 +198,8 @@ __cold void io_flush_timeouts(struct io_ring_ctx *ctx)
 	u32 seq;
 
 	raw_spin_lock_irq(&ctx->timeout_lock);
-	seq = READ_ONCE(ctx->cached_cq_tail) - atomic_read(&ctx->cq_timeouts);
+	seq = io_timeout_seq(ctx);
 
-	/*
-	 * A fired timeout bumps ->cq_timeouts before its CQE is posted, which
-	 * leaves the sequence behind the last flush until it is. No event has
-	 * happened then, see io_timeout().
-	 */
 	if ((s32)(seq - ctx->cq_last_tm_flush) < 0)
 		seq = ctx->cq_last_tm_flush;
 
@@ -319,6 +342,7 @@ static enum hrtimer_restart io_timeout_fn(struct hrtimer *timer)
 	list_del_init(&timeout->list);
 	atomic_set(&ctx->cq_timeouts,
 		atomic_read(&ctx->cq_timeouts) + 1);
+	atomic_inc(&ctx->cq_timeouts_pending);
 	raw_spin_unlock_irqrestore(&ctx->timeout_lock, flags);
 
 	if (!(data->flags & IORING_TIMEOUT_ETIME_SUCCESS))
@@ -371,14 +395,18 @@ int io_timeout_cancel(struct io_ring_ctx *ctx, struct io_cancel_data *cd)
 
 	raw_spin_lock_irq(&ctx->timeout_lock);
 	req = io_timeout_extract(ctx, cd);
-	if (!IS_ERR(req))
+	if (!IS_ERR(req)) {
 		atomic_set(&ctx->cq_timeouts,
 			   atomic_read(&ctx->cq_timeouts) + 1);
+		atomic_inc(&ctx->cq_timeouts_pending);
+	}
 	raw_spin_unlock_irq(&ctx->timeout_lock);
 
 	if (IS_ERR(req))
 		return PTR_ERR(req);
-	io_req_task_queue_fail(req, -ECANCELED);
+	io_req_set_res(req, -ECANCELED, 0);
+	req->io_task_work.func = io_timeout_complete_cancelled;
+	io_req_task_work_add(req);
 	return 0;
 }
 
@@ -706,7 +734,7 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 		goto add;
 	}
 
-	tail = data_race(ctx->cached_cq_tail) - atomic_read(&ctx->cq_timeouts);
+	tail = io_timeout_seq(ctx);
 
 	/*
 	 * Update the last seq here in case io_flush_timeouts() hasn't, it only
@@ -720,11 +748,6 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 		ctx->cq_last_tm_flush = tail;
 	base = ctx->cq_last_tm_flush;
 
-	/*
-	 * A fired timeout bumps ->cq_timeouts before its CQE is posted, which
-	 * leaves the sequence behind the last flush until it is. Nothing else
-	 * separates the two then, so count from the flush.
-	 */
 	if ((s32)(tail - base) < 0)
 		tail = base;
 	timeout->target_seq = tail + off;
