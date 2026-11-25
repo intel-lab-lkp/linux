@@ -153,8 +153,16 @@ static void idxd_cleanup_interrupts(struct idxd_device *idxd)
 
 	ie = idxd_get_ie(idxd, 0);
 	idxd_mask_error_interrupts(idxd);
+
+	/* Drain IRQ enqueues before cancelling work, keeping command IRQs live. */
+	WRITE_ONCE(idxd->int_handle_revoke_stop, true);
+	synchronize_irq(ie->vector);
+	cancel_work_sync(&idxd->int_handle_revoke_work);
+
 	free_irq(ie->vector, ie);
 	pci_free_irq_vectors(pdev);
+
+	WRITE_ONCE(idxd->int_handle_revoke_stop, false);
 }
 
 static void idxd_clean_wqs(struct idxd_device *idxd)
@@ -433,6 +441,8 @@ static int idxd_setup_internals(struct idxd_device *idxd)
 	int rc;
 
 	init_waitqueue_head(&idxd->cmd_waitq);
+	/* Once per device: idxd_setup_interrupts() runs again after FLR */
+	INIT_WORK(&idxd->int_handle_revoke_work, idxd_int_handle_revoke);
 
 	rc = idxd_setup_wqs(idxd);
 	if (rc < 0)
