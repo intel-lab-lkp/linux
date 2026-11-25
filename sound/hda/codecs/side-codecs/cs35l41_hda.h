@@ -93,7 +93,10 @@ struct cs35l41_hda {
 	unsigned int tuning_gain;
 	struct cirrus_amp_cal_data cal_data;
 	bool cal_data_valid;
+	bool skip_tuning_params;
 
+	char *coeff_filename;
+	char *wmfw_filename;
 };
 
 enum halo_state {
