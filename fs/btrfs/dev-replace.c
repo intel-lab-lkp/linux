@@ -318,6 +318,26 @@ static int btrfs_init_dev_replace_tgtdev(struct btrfs_fs_info *fs_info,
 	if (ret)
 		goto error;
 
+	if (srcdev->zone_info) {
+		struct btrfs_zoned_device_info *src_zinfo = srcdev->zone_info;
+		u64 num_zones = srcdev->total_bytes >> src_zinfo->zone_size_shift;
+
+		if (device->zone_info->nr_zones < num_zones) {
+			btrfs_err(fs_info,
+				  "dev-replace: target device has too few zones");
+			ret = -EINVAL;
+			goto error;
+		}
+
+		if (!bitmap_equal(src_zinfo->seq_zones,
+				  device->zone_info->seq_zones, num_zones)) {
+			btrfs_err(fs_info,
+				  "dev-replace: zone types of target device mismatch with source device");
+			ret = -EINVAL;
+			goto error;
+		}
+	}
+
 	mutex_lock(&fs_devices->device_list_mutex);
 	list_add_rcu(&device->dev_list, &fs_devices->devices);
 	fs_devices->num_devices++;
