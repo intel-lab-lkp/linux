@@ -64,13 +64,14 @@ mx25l3255e_late_init_fixups(struct spi_nor *nor)
 	struct spi_nor_flash_parameter *params = nor->params;
 
 	/*
-	 * SFDP of MX25L3255E is JESD216, which does not include the Quad
-	 * Enable bit Requirement in BFPT. As a result, during BFPT parsing
-	 * the quad_enable mask is reset. Therefore, it is necessary to
-	 * correct this setting by late_init.
+	 * SFDP of MX25L3255E does not include the Quad Enable bit
+	 * Requirement in BFPT. As a result, during BFPT parsing the
+	 * quad_enable mask and RDCR opcode are reset. Ensure these
+	 * values remain valid.
 	 */
 	params->qe_mask[0] = BIT(6);
 	params->qe_mask[1] = 0;
+	params->opcodes.read_sr2 = 0;
 
 	/*
 	 * In addition, MX25L3255E also supports 1-4-4 page program in 3-byte
