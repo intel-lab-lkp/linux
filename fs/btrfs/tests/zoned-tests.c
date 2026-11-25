@@ -44,6 +44,7 @@ static int test_load_zone_info(struct btrfs_fs_info *fs_info,
 	struct btrfs_chunk_map *map __free(btrfs_free_chunk_map) = NULL;
 	struct zone_info AUTO_KFREE(zone_info);
 	unsigned long AUTO_KFREE(active);
+	unsigned int nr_active, nr_missing = 0;
 	int ret;
 
 	bg = btrfs_alloc_dummy_block_group(fs_info, test->bg_length);
@@ -80,7 +81,10 @@ static int test_load_zone_info(struct btrfs_fs_info *fs_info,
 		zone_info[i].capacity = ZONE_SIZE;
 		if (zone_info[i].alloc_offset && zone_info[i].alloc_offset < ZONE_SIZE)
 			__set_bit(i, active);
+		if (zone_info[i].alloc_offset == WP_MISSING_DEV)
+			nr_missing++;
 	}
+	nr_active = bitmap_weight(active, test->num_stripes);
 	if (test->degraded)
 		btrfs_set_opt(fs_info->mount_opt, DEGRADED);
 	else
@@ -98,6 +102,18 @@ static int test_load_zone_info(struct btrfs_fs_info *fs_info,
 	if (!ret && bg->alloc_offset != test->expected_alloc_offset) {
 		test_err("unexpected alloc_offset: alloc_offset %llu expected %llu",
 			 bg->alloc_offset, test->expected_alloc_offset);
+		return -EINVAL;
+	}
+
+	if ((ret || nr_active + nr_missing != test->num_stripes) &&
+	    test_bit(BLOCK_GROUP_FLAG_ZONE_IS_ACTIVE, &bg->runtime_flags)) {
+		test_err("block group marked active before all stripes were checked");
+		return -EINVAL;
+	}
+
+	if (!ret && nr_active && nr_active + nr_missing == test->num_stripes &&
+	    !test_bit(BLOCK_GROUP_FLAG_ZONE_IS_ACTIVE, &bg->runtime_flags)) {
+		test_err("block group with all present stripes active not marked active");
 		return -EINVAL;
 	}
 
