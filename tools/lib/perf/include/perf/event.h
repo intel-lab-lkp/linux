@@ -3,6 +3,7 @@
 #define __LIBPERF_EVENT_H
 
 #include <linux/perf_event.h>
+#include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/limits.h>
 #include <linux/bpf.h>
@@ -168,6 +169,21 @@ struct perf_record_switch {
 	__u32			 next_prev_tid;
 };
 
+struct perf_sample_build_id_offset {
+	union {
+		struct perf_build_id	bid;
+		struct {
+			__u64		zero;
+			__u64		context;
+			__u64		cookie;
+		};
+	};
+	union {
+		__u64			offset;
+		__u64			ip;
+	};
+};
+
 struct perf_record_callchain_deferred {
 	struct perf_event_header header;
 	/*
@@ -176,8 +192,17 @@ struct perf_record_callchain_deferred {
 	 * the PERF_CONTEXT_USER_DEFERRED entry.
 	 */
 	__u64			 cookie;
-	__u64			 nr;
-	__u64			 ips[];
+	union {
+		struct {
+			__u64	 nr;
+			__u64	 ips[];
+		};
+		struct {
+			__u32	 nr_build_ids;
+			__u32	 nr_offsets;
+			__u8	 build_ids[];
+		};
+	};
 };
 
 struct perf_record_header_attr {
