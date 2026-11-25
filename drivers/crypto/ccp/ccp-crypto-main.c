@@ -42,6 +42,10 @@ static unsigned int rsa_disable;
 module_param(rsa_disable, uint, 0444);
 MODULE_PARM_DESC(rsa_disable, "Disable use of RSA - any non-zero value");
 
+static unsigned int sm_disable;
+module_param(sm_disable, uint, 0444);
+MODULE_PARM_DESC(sm_disable, "Disable use of SM3/SM4 - any non-zero value");
+
 /* List heads for the supported algorithms */
 static LIST_HEAD(hash_algs);
 static LIST_HEAD(skcipher_algs);
@@ -359,6 +363,18 @@ static int ccp_register_algs(void)
 
 	if (!rsa_disable && ccp_has_cap(CCP_CAPS_RSA)) {
 		ret = ccp_register_rsa_algs(&akcipher_algs);
+		if (ret)
+			return ret;
+	}
+
+	if (!sm_disable && ccp_has_cap(CCP_CAPS_SM4)) {
+		ret = ccp_register_sm4_algs(&skcipher_algs);
+		if (ret)
+			return ret;
+	}
+
+	if (!sm_disable && ccp_has_cap(CCP_CAPS_SM4_CTR)) {
+		ret = ccp_register_sm4_ctr_algs(&skcipher_algs);
 		if (ret)
 			return ret;
 	}

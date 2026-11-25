@@ -349,5 +349,6 @@ int ccp_register_des3_algs(struct list_head *head);
 int ccp_register_rsa_algs(struct list_head *head);
 int ccp_register_sm3_algs(struct list_head *head);
 int ccp_register_sm4_algs(struct list_head *head);
+int ccp_register_sm4_ctr_algs(struct list_head *head);
 
 #endif
