@@ -66,21 +66,22 @@ EXPORT_SYMBOL_GPL(st95hf_spi_send);
 
 /* Function to Receive command Response */
 int st95hf_spi_recv_response(struct st95hf_spi_context *spicontext,
-			     unsigned char *receivebuff)
+			     unsigned char *receivebuff,
+			     size_t max_len)
 {
-	int len = 0;
-	struct spi_transfer tx_takedata;
-	struct spi_message m;
-	struct spi_device *spidev = spicontext->spidev;
 	unsigned char readdata_cmd = ST95HF_COMMAND_RECEIVE;
+	struct spi_device *spidev = spicontext->spidev;
+	struct spi_transfer tx_takedata;
 	struct spi_transfer t[2] = {
-		{.tx_buf = &readdata_cmd, .len = 1,},
-		{.rx_buf = receivebuff, .len = 2, .cs_change = 1,},
+		{ .tx_buf = &readdata_cmd, .len = 1 },
+		{ .rx_buf = receivebuff, .len = 2, .cs_change = 1 },
 	};
-
+	struct spi_message m;
+	int len = 0;
 	int ret = 0;
 
-	memset(&tx_takedata, 0x0, sizeof(struct spi_transfer));
+	if (max_len < 2)
+		return -EINVAL;
 
 	mutex_lock(&spicontext->spi_lock);
 
@@ -106,7 +107,19 @@ int st95hf_spi_recv_response(struct st95hf_spi_context *spicontext,
 	else
 		len += receivebuff[1];
 
+	if (len > max_len) {
+		dev_err(&spidev->dev, "spi_recv_resp, invalid response len = %d\n",
+			len);
+		memset(&tx_takedata, 0x0, sizeof(struct spi_transfer));
+		spi_message_init(&m);
+		spi_message_add_tail(&tx_takedata, &m);
+		spi_sync(spidev, &m);
+		mutex_unlock(&spicontext->spi_lock);
+		return -EMSGSIZE;
+	}
+
 	/* Now make a transfer to read only relevant bytes */
+	memset(&tx_takedata, 0x0, sizeof(struct spi_transfer));
 	tx_takedata.rx_buf = &receivebuff[2];
 	tx_takedata.len = len - 2;
 
