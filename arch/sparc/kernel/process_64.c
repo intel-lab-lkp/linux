@@ -518,6 +518,8 @@ void fault_in_user_windows(struct pt_regs *regs)
 {
 	struct thread_info *t = current_thread_info();
 	unsigned long window;
+	unsigned long sp;
+	int si_code;
 
 	flush_user_windows();
 	window = get_thread_wsaved();
@@ -527,7 +529,7 @@ void fault_in_user_windows(struct pt_regs *regs)
 		do {
 			struct reg_window *rwin = &t->reg_window[window];
 			int winsize = sizeof(struct reg_window);
-			unsigned long sp, orig_sp;
+			unsigned long orig_sp;
 
 			orig_sp = sp = t->rwbuf_stkptrs[window];
 
@@ -557,7 +559,13 @@ void fault_in_user_windows(struct pt_regs *regs)
 
 barf:
 	set_thread_wsaved(window + 1);
-	force_sig(SIGSEGV);
+	mmap_read_lock(current->mm);
+	if (vma_lookup(current->mm, sp))
+		si_code = SEGV_ACCERR;
+	else
+		si_code = SEGV_MAPERR;
+	mmap_read_unlock(current->mm);
+	force_sig_fault(SIGSEGV, si_code, (void __user *) sp);
 }
 
 /* Copy a Sparc thread.  The fork() return value conventions
