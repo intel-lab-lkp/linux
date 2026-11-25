@@ -147,6 +147,9 @@ $defs:
           A number of phandles to qos blocks which need to be saved and restored
           while power domain switches state.
 
+      post-init-providers:
+        $ref: /schemas/post-init-providers.yaml#/properties/post-init-providers
+
       "#power-domain-cells":
         enum: [0, 1]
         description:
