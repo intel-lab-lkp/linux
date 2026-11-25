@@ -9,6 +9,7 @@ RISC-V architecture
     boot
     boot-image-header
     vm-layout
+    tlb-trace
     hwprobe
     patch-acceptance
     uabi
