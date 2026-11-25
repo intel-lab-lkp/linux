@@ -816,6 +816,8 @@ int kvm_riscv_mmu_alloc_pgd(struct kvm *kvm)
 	if (!pgd_page)
 		return -ENOMEM;
 	kvm->arch.pgd = page_to_virt(pgd_page);
+	kvm_account_pgtable_pages(kvm->arch.pgd,
+				kvm_riscv_gstage_pgd_size >> PAGE_SHIFT);
 	kvm->arch.pgd_phys = page_to_phys(pgd_page);
 	kvm->arch.pgd_levels = kvm_riscv_gstage_max_pgd_levels;
 	kvm->arch.pgd_split_page_cache.gfp_zero = __GFP_ZERO;
@@ -843,8 +845,11 @@ void kvm_riscv_mmu_free_pgd(struct kvm *kvm)
 	if (flush)
 		kvm_flush_remote_tlbs(kvm);
 
-	if (pgd)
+	if (pgd) {
+		kvm_account_pgtable_pages(pgd,
+				-(kvm_riscv_gstage_pgd_size >> PAGE_SHIFT));
 		free_pages((unsigned long)pgd, get_order(kvm_riscv_gstage_pgd_size));
+	}
 }
 
 void kvm_riscv_mmu_update_hgatp(struct kvm_vcpu *vcpu)
