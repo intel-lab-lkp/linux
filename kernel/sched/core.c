@@ -2226,7 +2226,8 @@ void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 
 	psi_enqueue(p, flags);
 
-	if (!(flags & ENQUEUE_RESTORE))
+	/* Delayed tasks remain asleep across migration requeues. */
+	if (!(flags & ENQUEUE_RESTORE) && !p->se.sched_delayed)
 		sched_info_enqueue(rq, p);
 
 	if (sched_core_enabled(rq))
