@@ -3027,22 +3027,29 @@ static bool zoned_move_bg_to_space_info(struct btrfs_fs_info *fs_info,
 	spin_lock_nested(&reloc_sinfo->lock, SINGLE_DEPTH_NESTING);
 	spin_lock(&bg->lock);
 
-	if (bg->space_info != from || bg->ro != 1 || btrfs_is_block_group_used(bg))
+	if (bg->space_info != from || bg->ro != 1)
 		goto out;
-	if (to == reloc_sinfo && bg->alloc_offset)
+	if (to == reloc_sinfo && (bg->alloc_offset || btrfs_is_block_group_used(bg)))
 		goto out;
+	if (to == data_sinfo) {
+		if (bg->start == READ_ONCE(fs_info->data_reloc_bg))
+			goto out;
+		clear_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &bg->runtime_flags);
+	}
 
 	readonly = btrfs_block_group_available_space(bg);
 
 	from->total_bytes -= bg->length;
 	from->disk_total -= bg->length * factor;
 	from->bytes_readonly -= readonly;
+	from->bytes_used -= bg->used;
 	btrfs_space_info_update_bytes_zone_unusable(from, -(s64)bg->zone_unusable);
 	from->max_extent_size = 0;
 
 	to->total_bytes += bg->length;
 	to->disk_total += bg->length * factor;
 	to->bytes_readonly += readonly;
+	to->bytes_used += bg->used;
 	btrfs_space_info_update_bytes_zone_unusable(to, bg->zone_unusable);
 	to->full = false;
 
@@ -3311,6 +3318,58 @@ again:
 		 */
 		did_chunk_alloc = true;
 		start = 0;
+		goto again;
+	}
+}
+
+void btrfs_zoned_return_data_reloc_bgs(struct btrfs_fs_info *fs_info)
+{
+	struct btrfs_space_info *data_sinfo = fs_info->data_sinfo;
+	struct btrfs_space_info *reloc_sinfo;
+
+	if (!btrfs_is_zoned(fs_info) || !data_sinfo)
+		return;
+
+	reloc_sinfo = data_sinfo->sub_group[0];
+	if (!reloc_sinfo || reloc_sinfo->subgroup_id != BTRFS_SUB_GROUP_DATA_RELOC)
+		return;
+
+again:
+	for (int raid = 0; raid < BTRFS_NR_RAID_TYPES; raid++) {
+		struct btrfs_block_group *bg;
+		struct btrfs_block_group *found = NULL;
+		bool moved;
+
+		down_read(&reloc_sinfo->groups_sem);
+		list_for_each_entry(bg, &reloc_sinfo->block_groups[raid], list) {
+			spin_lock(&bg->lock);
+			/*
+			 * Only return written but now empty block groups that are
+			 * no longer the active relocation destination.
+			 */
+			if (!bg->ro && bg->alloc_offset &&
+			    bg->start != READ_ONCE(fs_info->data_reloc_bg)) {
+				found = bg;
+				btrfs_get_block_group(bg);
+				spin_unlock(&bg->lock);
+				break;
+			}
+			spin_unlock(&bg->lock);
+		}
+		up_read(&reloc_sinfo->groups_sem);
+
+		if (!found)
+			continue;
+
+		if (btrfs_inc_block_group_ro_notrans(found)) {
+			btrfs_put_block_group(found);
+			return;
+		}
+		moved = zoned_move_bg_to_space_info(fs_info, found, reloc_sinfo, data_sinfo);
+		zoned_dec_bg_ro(found);
+		btrfs_put_block_group(found);
+		if (!moved)
+			return;
 		goto again;
 	}
 }
