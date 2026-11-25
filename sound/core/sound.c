@@ -442,7 +442,6 @@ static int __init alsa_sound_init(void)
 {
 	int err;
 
-	snd_major = major;
 	snd_ecards_limit = cards_limit;
 
 	err = register_chrdev(major, "alsa", &snd_fops);
@@ -450,6 +449,10 @@ static int __init alsa_sound_init(void)
 		pr_err("ALSA core: unable to register native major device number %d\n", major);
 		return err;
 	}
+
+	if (major == 0)
+		major = err;
+	snd_major = major;
 
 	err = snd_info_init();
 	if (err < 0) {
