@@ -619,13 +619,20 @@ __cmpxchg_u64_acquire(u64 *p, unsigned long old, unsigned long new)
 #endif
 
 #ifdef CONFIG_HAVE_CMPXCHG_DOUBLE
+#ifdef CONFIG_CC_HAS_PTI_MODE_VAR_ATTR
+#define __PPC_PTI_MODE __mode(PTI)
+#else
+#define __PPC_PTI_MODE
+#endif
+
 union __u128_halves {
-	u128 full __mode(PTI);
+	u128 full __PPC_PTI_MODE;
 	struct {
 		u64 low, high;
 	};
 };
 
+#ifdef CONFIG_CC_HAS_PTI_MODE_VAR_ATTR
 #define __CMPXCHG128(name, entry_mb, exit_mb)			\
 static __always_inline u128					\
 __cmpxchg_u128##name(volatile u128 *p, u128 old, u128 new)	\
@@ -656,6 +663,39 @@ __cmpxchg_u128##name(volatile u128 *p, u128 old, u128 new)	\
 								\
 	return r.full;						\
 }
+#else
+#define __CMPXCHG128(name, entry_mb, exit_mb)			\
+static __always_inline u128					\
+__cmpxchg_u128##name(volatile u128 *p, u128 old, u128 new)	\
+{								\
+	union __u128_halves tmp, r, o = { .full = (old) },	\
+				    n = { .full = (new) };	\
+								\
+	__asm__ __volatile__ (					\
+	entry_mb						\
+"1:     lqarx   14,0,%[ptr]\n"					\
+"       xor     %[tl],15,%[ol]\n"				\
+"       xor     %[th],14,%[oh]\n"				\
+"       or.     %[th],%[th],%[tl]\n"				\
+"       bne-    2f\n"						\
+"       mr      17,%[nl]\n"					\
+"       mr      16,%[nh]\n"					\
+"       stqcx.  16,0,%[ptr]\n"					\
+"       bne-    1b\n"						\
+	exit_mb							\
+"2:     mr      %[rh],14\n"					\
+"       mr      %[rl],15\n"					\
+	: [rl] "=&r" (r.low), [rh] "=&r" (r.high),		\
+	  [tl] "=&r" (tmp.low), [th] "=&r" (tmp.high),		\
+	  "+m" (*p)						\
+	: [ptr] "r" (p),					\
+	  [ol] "r" (o.low), [oh] "r" (o.high),			\
+	  [nl] "r" (n.low), [nh] "r" (n.high)			\
+	: "r14", "r15", "r16", "r17", "cc", "memory");		\
+								\
+	return r.full;						\
+}
+#endif
 
 __CMPXCHG128(, PPC_ATOMIC_ENTRY_BARRIER, PPC_ATOMIC_EXIT_BARRIER)
 __CMPXCHG128(_local, ,)
