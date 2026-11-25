@@ -264,8 +264,12 @@ static int idxd_cdev_open(struct inode *inode, struct file *filp)
 		mutex_lock(&wq->uc_lock);
 		rc = xa_insert(&wq->upasid_xa, pasid, ctx, GFP_KERNEL);
 		mutex_unlock(&wq->uc_lock);
-		if (rc < 0)
-			dev_warn(dev, "PASID entry already exist in xarray.\n");
+		if (rc == -EBUSY) {
+			/* Another open of this WQ by the same mm added it */
+			dev_warn(dev, "PASID entry already exists in xarray.\n");
+		} else if (rc < 0) {
+			goto failed_get_pasid;
+		}
 
 		if (wq_dedicated(wq)) {
 			rc = idxd_wq_set_pasid(wq, pasid);
@@ -279,6 +283,7 @@ static int idxd_cdev_open(struct inode *inode, struct file *filp)
 	idxd_cdev = wq->idxd_cdev;
 	ctx->id = ida_alloc(&file_ida, GFP_KERNEL);
 	if (ctx->id < 0) {
+		rc = ctx->id;
 		dev_warn(dev, "ida alloc failure\n");
 		goto failed_ida;
 	}
@@ -311,6 +316,9 @@ failed_dev_name:
 	put_device(fdev);
 	return rc;
 failed_ida:
+	if (device_user_pasid_enabled(idxd) && wq_dedicated(wq) &&
+	    idxd_wq_disable_pasid(wq) < 0)
+		dev_err(dev, "wq disable pasid failed.\n");
 failed_set_pasid:
 	if (device_user_pasid_enabled(idxd))
 		idxd_xa_pasid_remove(ctx);
