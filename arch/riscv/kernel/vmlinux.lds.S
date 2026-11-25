@@ -78,6 +78,10 @@ SECTIONS
 	. = ALIGN(PECOFF_SECTION_ALIGNMENT);
 	__pecoff_text_end = .;
 #endif
+#ifdef CONFIG_RISCV_ESP32P4_CLIC
+	/* Keep init data outside the last executable PMP granule. */
+	. = ALIGN(SZ_128);
+#endif
 	/* Start of init data section */
 	__init_data_begin = .;
 	INIT_DATA_SECTION(16)
