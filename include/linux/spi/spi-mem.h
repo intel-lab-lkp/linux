@@ -75,9 +75,22 @@
 		.buswidth = __buswidth,				\
 	}
 
+#define SPI_MEM_OP_DUMMY_CYCLES(__ncycles, __buswidth)		\
+	{							\
+		.ncycles = __ncycles,				\
+		.buswidth = __buswidth,				\
+	}
+
 #define SPI_MEM_DTR_OP_DUMMY(__nbytes, __buswidth)		\
 	{							\
 		.nbytes = __nbytes,				\
+		.buswidth = __buswidth,				\
+		.dtr = true,					\
+	}
+
+#define SPI_MEM_DTR_OP_DUMMY_CYCLES(__ncycles, __buswidth)	\
+	{							\
+		.ncycles = __ncycles,				\
 		.buswidth = __buswidth,				\
 		.dtr = true,					\
 	}
@@ -154,10 +167,18 @@ enum spi_mem_data_dir {
  *	      address value, so users should make sure the value fits in the
  *	      assigned number of bytes.
  * @dummy: data for dummy operation
- * @dummy.nbytes: number of dummy bytes to send after an opcode or address. Can
- *		  be zero if the operation does not require dummy bytes
- * @dummy.buswidth: number of IO lanes used to transmit the dummy bytes
- * @dummy.dtr: whether the dummy bytes should be sent in DTR mode or not
+ * @dummy.ncycles: number of dummy clock cycles to insert after an opcode or
+ *		   address. Can be zero if the operation does not require
+ *		   dummy cycles. Mutually exclusive with @dummy.nbytes.
+ * @dummy.nbytes: legacy number of dummy bytes to send after an opcode or
+ *		  address. Can be zero if the operation does not require dummy
+ *		  bytes. Mutually exclusive with @dummy.ncycles.
+ * @dummy.buswidth: number of IO lanes used during the dummy phase. It is
+ *		    also used to convert @dummy.ncycles to bytes for controllers
+ *		    that can only insert a whole number of dummy bytes.
+ * @dummy.dtr: whether the dummy phase is clocked in DTR mode. This only
+ *	       describes the pin state and does not change the number of
+ *	       clock cycles.
  * @data: the data attributes
  * @data.buswidth: number of IO lanes used to send/receive the data
  * @data.dtr: whether the data should be sent in DTR mode or not
@@ -191,6 +212,7 @@ struct spi_mem_op {
 	} addr;
 
 	struct {
+		u8 ncycles;
 		u8 nbytes;
 		u8 buswidth;
 		u8 dtr : 1;
@@ -392,6 +414,11 @@ struct spi_controller_mem_ops {
  *                   is a pause in the transfer (eg. internal bus contention or
  *                   DMA arbitration on an interconnect). Features such as NAND
  *                   continuous reads shall not be leveraged.
+ * @dummy_cycles: Supports programming the exact number of dummy clock cycles.
+ *                When set, the core converts the legacy @dummy.nbytes to clock
+ *                cycles. When unset, the core converts @dummy.ncycles to whole
+ *                dummy bytes for the controller and rejects operations that
+ *                cannot be converted exactly.
  */
 struct spi_controller_mem_caps {
 	bool dtr;
@@ -400,6 +427,7 @@ struct spi_controller_mem_caps {
 	bool per_op_freq;
 	bool secondary_op_tmpl;
 	bool no_cs_assertion;
+	bool dummy_cycles;
 };
 
 #define spi_mem_controller_is_capable(ctlr, cap)	\
