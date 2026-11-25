@@ -44,13 +44,13 @@
  * beacon's information.
  *
  * Reference counting is done for all these references except for
- * the hidden_list, so that a beacon BSS struct that is otherwise
- * not referenced has one reference for being on the bss_list and
- * one for each probe response entry that points to it using the
- * hidden_beacon_bss pointer. When a BSS struct that has such a
- * pointer is get/put, the refcount update is also propagated to
- * the referenced struct, this ensure that it cannot get removed
- * while somebody is using the probe response version.
+ * the hidden_list, so that a BSS struct that is otherwise not
+ * referenced has one reference for being on the bss_list and one
+ * for each entry that points to it using the hidden_beacon_bss or
+ * transmitted_bss pointer. Those references are only dropped when
+ * the pointing entry is freed, which ensures that a referenced
+ * struct cannot get removed while any entry pointing to it, e.g.
+ * the probe response version, still exists.
  *
  * Note that the hidden_beacon_bss pointer never changes, due to
  * the reference counting. Therefore, no locking is needed for
@@ -107,40 +107,47 @@ static inline void bss_ref_get(struct cfg80211_registered_device *rdev,
 	lockdep_assert_held(&rdev->bss_lock);
 
 	bss->refcount++;
-
-	if (bss->pub.hidden_beacon_bss)
-		bss_from_pub(bss->pub.hidden_beacon_bss)->refcount++;
-
-	if (bss->pub.transmitted_bss)
-		bss_from_pub(bss->pub.transmitted_bss)->refcount++;
 }
 
-static inline void bss_ref_put(struct cfg80211_registered_device *rdev,
-			       struct cfg80211_internal_bss *bss)
+static void bss_put_link(struct cfg80211_bss *pub, struct list_head *free_list)
 {
+	struct cfg80211_internal_bss *bss;
+
+	if (!pub)
+		return;
+
+	bss = bss_from_pub(pub);
+	if (--bss->refcount == 0)
+		list_add_tail(&bss->list, free_list);
+}
+
+static void bss_ref_put(struct cfg80211_registered_device *rdev,
+			struct cfg80211_internal_bss *bss)
+{
+	LIST_HEAD(free_list);
+
 	lockdep_assert_held(&rdev->bss_lock);
 
-	if (bss->pub.hidden_beacon_bss) {
-		struct cfg80211_internal_bss *hbss;
+	if (--bss->refcount)
+		return;
 
-		hbss = bss_from_pub(bss->pub.hidden_beacon_bss);
-		hbss->refcount--;
-		if (hbss->refcount == 0)
-			bss_free(hbss);
-	}
-
-	if (bss->pub.transmitted_bss) {
-		struct cfg80211_internal_bss *tbss;
-
-		tbss = bss_from_pub(bss->pub.transmitted_bss);
-		tbss->refcount--;
-		if (tbss->refcount == 0)
-			bss_free(tbss);
-	}
-
-	bss->refcount--;
-	if (bss->refcount == 0)
+	/*
+	 * Freeing an entry drops the references it holds on the entries
+	 * it points to, which may free those in turn. Use the list member
+	 * to do this without recursion: an entry whose last reference is
+	 * gone is no longer on the bss_list, other than when the whole
+	 * list is torn down in cfg80211_dev_free(), and an entry still on
+	 * the bss_list always holds its own reference for being there.
+	 */
+	list_add_tail(&bss->list, &free_list);
+	while (!list_empty(&free_list)) {
+		bss = list_first_entry(&free_list, struct cfg80211_internal_bss,
+				       list);
+		list_del(&bss->list);
+		bss_put_link(bss->pub.hidden_beacon_bss, &free_list);
+		bss_put_link(bss->pub.transmitted_bss, &free_list);
 		bss_free(bss);
+	}
 }
 
 static bool __cfg80211_unlink_bss(struct cfg80211_registered_device *rdev,
@@ -1856,7 +1863,7 @@ static bool cfg80211_combine_bsses(struct cfg80211_registered_device *rdev,
 		/* combine them */
 		list_add(&bss->hidden_list, &new->hidden_list);
 		bss->pub.hidden_beacon_bss = &new->pub;
-		new->refcount += bss->refcount;
+		new->refcount++;
 		rcu_assign_pointer(bss->pub.beacon_ies,
 				   new->pub.beacon_ies);
 	}
@@ -2119,10 +2126,9 @@ __cfg80211_bss_update(struct cfg80211_registered_device *rdev,
 			return NULL;
 		}
 
-		/* This must be before the call to bss_ref_get */
 		if (tmp->pub.transmitted_bss) {
 			new->pub.transmitted_bss = tmp->pub.transmitted_bss;
-			bss_ref_get(rdev, bss_from_pub(tmp->pub.transmitted_bss));
+			bss_from_pub(tmp->pub.transmitted_bss)->refcount++;
 		}
 
 		cfg80211_insert_bss(rdev, new);
