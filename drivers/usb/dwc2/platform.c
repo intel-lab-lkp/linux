@@ -738,6 +738,7 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
 	unsigned long flags;
+	bool lost;
 	int ret = 0;
 
 	if (!dwc2->ll_hw_enabled)
@@ -788,16 +789,29 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 	 * In case the GUSBCFG register is not initialized, it's clear the
 	 * registers must be restored.
 	 */
-	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK)) {
+	lost = !(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK);
+	if (lost) {
 		spin_lock_irqsave(&dwc2->lock, flags);
 		ret = dwc2_restore_critical_registers(dwc2);
+		/*
+		 * The restore re-enables global interrupts: keep them off
+		 * until the stale state is cleaned up below.
+		 */
+		if (!ret)
+			dwc2_disable_global_interrupts(dwc2);
 		spin_unlock_irqrestore(&dwc2->lock, flags);
 		if (ret)
 			return ret;
 	}
 
 	if (dwc2_is_device_mode(dwc2))
-		ret = dwc2_hsotg_resume(dwc2);
+		ret = dwc2_hsotg_resume(dwc2, lost);
+	else if (lost)
+		dwc2_hcd_lost_state(dwc2);
+
+	/* Global interrupts are off after a restore, enable them back */
+	if (lost)
+		dwc2_enable_global_interrupts(dwc2);
 
 	return ret;
 }
