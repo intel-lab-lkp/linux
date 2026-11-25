@@ -3838,3 +3838,50 @@ void btrfs_show_zoned_stats(struct btrfs_fs_info *fs_info, struct seq_file *seq)
 	}
 	spin_unlock(&fs_info->zone_active_bgs_lock);
 }
+
+bool btrfs_zoned_data_chunk_allowed(struct btrfs_space_info *space_info, u64 flags)
+{
+	struct btrfs_fs_info *fs_info = space_info->fs_info;
+	const int index = btrfs_bg_flags_to_raid_index(flags);
+	const struct btrfs_raid_attr *raid = &btrfs_raid_array[index];
+	const u64 stripe_size = fs_info->zone_size * raid->dev_stripes;
+	struct btrfs_device *device;
+	int nr_two = 0;
+	int nr_one = 0;
+
+	ASSERT(btrfs_is_zoned(fs_info));
+
+	if (space_info != fs_info->data_sinfo)
+		return true;
+
+	lockdep_assert_held(&fs_info->chunk_mutex);
+
+	list_for_each_entry(device, &fs_info->fs_devices->alloc_list, dev_alloc_list) {
+		u64 total;
+		u64 used;
+		u64 avail_bytes;
+		u64 dev_stripes;
+
+		if (!test_bit(BTRFS_DEV_STATE_IN_FS_METADATA, &device->dev_state) ||
+		    test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &device->dev_state) ||
+		    !test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state))
+			continue;
+
+		total = btrfs_device_get_total_bytes(device);
+		used = max(btrfs_device_get_bytes_used(device), device->commit_bytes_used);
+		if (total <= used)
+			continue;
+
+		avail_bytes = btrfs_zoned_dev_avail_bytes(device, total - used);
+		dev_stripes = avail_bytes / stripe_size;
+		if (dev_stripes >= 2)
+			nr_two++;
+		else if (dev_stripes == 1)
+			nr_one++;
+	}
+
+	if (nr_two + nr_one < raid->devs_min)
+		return false;
+
+	return (2 * nr_two + nr_one) >= 2 * raid->devs_min;
+}
