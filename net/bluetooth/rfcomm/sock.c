@@ -737,8 +737,7 @@ static int rfcomm_sock_setsockopt(struct socket *sock, int level, int optname,
 	return err;
 }
 
-static int rfcomm_sock_getsockopt_old(struct socket *sock, int optname,
-				      sockopt_t *sopt)
+static int rfcomm_sock_getconninfo(struct socket *sock, sockopt_t *sopt)
 {
 	struct sock *sk = sock->sk;
 	struct sock *l2cap_sk;
@@ -746,11 +745,59 @@ static int rfcomm_sock_getsockopt_old(struct socket *sock, int optname,
 	struct rfcomm_conninfo cinfo;
 	int err = 0;
 	size_t len;
+
+	len = min_t(size_t, sopt->optlen, sizeof(cinfo));
+
+	/* The CONNINFO branch follows dlc->session, which
+	 * rfcomm_session_close() unlinks and frees under rfcomm_mutex.
+	 * Take the mutex first, like every other path that walks
+	 * dlc->session: it must be held before lock_sock().
+	 */
+	rfcomm_lock();
+	lock_sock(sk);
+
+	if ((sk->sk_state != BT_CONNECTED &&
+	     !(sk->sk_state == BT_CONNECT2 &&
+	       rfcomm_pi(sk)->dlc->defer_setup)) ||
+	    !rfcomm_pi(sk)->dlc->session) {
+		err = -ENOTCONN;
+		goto out;
+	}
+
+	l2cap_sk = rfcomm_pi(sk)->dlc->session->sock->sk;
+	conn = l2cap_pi(l2cap_sk)->chan->conn;
+
+	memset(&cinfo, 0, sizeof(cinfo));
+	cinfo.hci_handle = conn->hcon->handle;
+	memcpy(cinfo.dev_class, conn->hcon->dev_class, 3);
+
+out:
+	release_sock(sk);
+	rfcomm_unlock();
+
+	/* Copy out after dropping the locks: a faulting user buffer must
+	 * not stall the session thread.
+	 */
+	if (!err && copy_to_iter(&cinfo, len, &sopt->iter_out) != len)
+		err = -EFAULT;
+
+	return err;
+}
+
+static int rfcomm_sock_getsockopt_old(struct socket *sock, int optname,
+				      sockopt_t *sopt)
+{
+	struct sock *sk = sock->sk;
+	int err = 0;
+	size_t len;
 	u32 opt;
 
 	BT_DBG("sk %p", sk);
 
 	len = sopt->optlen;
+
+	if (optname == RFCOMM_CONNINFO)
+		return rfcomm_sock_getconninfo(sock, sopt);
 
 	lock_sock(sk);
 
@@ -781,28 +828,6 @@ static int rfcomm_sock_getsockopt_old(struct socket *sock, int optname,
 
 		if (copy_to_iter(&opt, sizeof(opt), &sopt->iter_out) !=
 		    sizeof(opt))
-			err = -EFAULT;
-
-		break;
-
-	case RFCOMM_CONNINFO:
-		if ((sk->sk_state != BT_CONNECTED &&
-		     !(sk->sk_state == BT_CONNECT2 &&
-		       rfcomm_pi(sk)->dlc->defer_setup)) ||
-		    !rfcomm_pi(sk)->dlc->session) {
-			err = -ENOTCONN;
-			break;
-		}
-
-		l2cap_sk = rfcomm_pi(sk)->dlc->session->sock->sk;
-		conn = l2cap_pi(l2cap_sk)->chan->conn;
-
-		memset(&cinfo, 0, sizeof(cinfo));
-		cinfo.hci_handle = conn->hcon->handle;
-		memcpy(cinfo.dev_class, conn->hcon->dev_class, 3);
-
-		len = min(len, sizeof(cinfo));
-		if (copy_to_iter(&cinfo, len, &sopt->iter_out) != len)
 			err = -EFAULT;
 
 		break;
