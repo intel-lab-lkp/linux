@@ -2450,17 +2450,30 @@ struct dentry *d_add_ci(struct dentry *dentry, struct inode *inode,
 		iput(inode);
 		return found;
 	}
+	/*
+	 * We are holding parent lock and mustn't wait
+	 * for a d_in_lookup() dentry.  We can safely drop the
+	 * parent lock and reclaim it as we have exclusive
+	 * access to dentry as it is d_in_lookup() (so
+	 * ->d_parent is stable) and we are near the end
+	 * ->lookup() and will shortly drop the lock anyway.
+	 * We cannot retake the lock while the new dentry is in-lookup
+	 */
+	inode_unlock_shared(d_inode(dentry->d_parent));
 	found = d_alloc_parallel(dentry->d_parent, name);
 	if (IS_ERR(found) || !d_in_lookup(found)) {
 		iput(inode);
-		return found;
+		goto out_relock;
 	}
 	res = d_splice_alias(inode, found);
 	if (res) {
 		d_lookup_done(found);
 		dput(found);
-		return res;
+		found = res;
 	}
+out_relock:
+	d_lookup_done(dentry);
+	inode_lock_shared(d_inode(dentry->d_parent));
 	return found;
 }
 EXPORT_SYMBOL(d_add_ci);
