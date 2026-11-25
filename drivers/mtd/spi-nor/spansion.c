@@ -53,10 +53,10 @@
 		   SPI_MEM_OP_NO_DUMMY,					\
 		   SPI_MEM_OP_DATA_OUT(ndata, buf, 0))
 
-#define CYPRESS_NOR_RD_ANY_REG_OP(naddr, addr, ndummy, buf)		\
+#define CYPRESS_NOR_RD_ANY_REG_OP(naddr, addr, ncycles, buf)		\
 	SPI_MEM_OP(SPI_MEM_OP_CMD(SPINOR_OP_RD_ANY_REG, 0),		\
 		   SPI_MEM_OP_ADDR(naddr, addr, 0),			\
-		   SPI_MEM_OP_DUMMY(ndummy, 0),				\
+		   SPI_MEM_OP_DUMMY_CYCLES(ncycles, 0),			\
 		   SPI_MEM_OP_DATA_IN(1, buf, 0))
 
 #define CYPRESS_NOR_EN4B_EX4B_OP(enable)				\
@@ -115,7 +115,7 @@ static int cypress_nor_sr_ready_and_clear_reg(struct spi_nor *nor, u64 addr)
 
 	if (nor->reg_proto == SNOR_PROTO_8_8_8_DTR) {
 		op.addr.nbytes = nor->addr_nbytes;
-		op.dummy.nbytes = params->rdsr_dummy;
+		op.dummy.ncycles = params->rdsr_dummy;
 		op.data.nbytes = 2;
 	}
 
