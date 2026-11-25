@@ -568,6 +568,11 @@ static int verify_patch(const u8 *buf, size_t buf_size, u32 *patch_size)
 	if (cur_rev > cutoff && patch_rev > cutoff)
 		goto ok;
 
+	if (cur_rev <= cutoff &&
+	    ucode_rev_to_cpuid(patch_rev).full == bsp_cpuid_1_eax)
+		pr_warn_once("Patch 0x%08x skipped: current revision 0x%08x is at or below the Entrysign cutoff 0x%08x, a BIOS update is required\n",
+			     patch_rev, cur_rev, cutoff);
+
 	return 1;
 
 ok:
