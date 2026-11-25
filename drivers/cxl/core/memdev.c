@@ -925,6 +925,9 @@ static int cxl_mem_get_fw_info(struct cxl_memdev_state *mds)
 	mds->fw.num_slots = info.num_slots;
 	mds->fw.cur_slot = FIELD_GET(CXL_FW_INFO_SLOT_INFO_CUR_MASK,
 				       info.slot_info);
+	mds->fw.pending_slot = FIELD_GET(CXL_FW_INFO_SLOT_INFO_NEXT_MASK,
+					 info.slot_info);
+	mds->fw.activation_cap = info.activation_cap;
 
 	return 0;
 }
