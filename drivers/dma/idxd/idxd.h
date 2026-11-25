@@ -185,6 +185,8 @@ enum idxd_op_type {
 struct idxd_dma_chan {
 	struct dma_chan chan;
 	struct idxd_wq *wq;
+	/* Set by terminate_all(), until synchronize() */
+	bool terminated;
 };
 
 struct idxd_wq {
@@ -803,6 +805,7 @@ void idxd_wq_quiesce(struct idxd_wq *wq);
 int idxd_wq_init_percpu_ref(struct idxd_wq *wq);
 void idxd_wq_free_irq(struct idxd_wq *wq);
 int idxd_wq_request_irq(struct idxd_wq *wq);
+void idxd_flush_pending_descs(struct idxd_irq_entry *ie);
 void idxd_wq_flush_descs(struct idxd_wq *wq);
 void idxd_wq_release_int_handle(struct idxd_wq *wq);
 

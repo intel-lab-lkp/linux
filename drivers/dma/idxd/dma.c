@@ -7,17 +7,20 @@
 #include <linux/device.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/dmaengine.h>
+#include <linux/interrupt.h>
 #include <uapi/linux/idxd.h>
 #include "../dmaengine.h"
 #include "registers.h"
 #include "idxd.h"
 
+static inline struct idxd_dma_chan *to_idxd_dma_chan(struct dma_chan *c)
+{
+	return container_of(c, struct idxd_dma_chan, chan);
+}
+
 static inline struct idxd_wq *to_idxd_wq(struct dma_chan *c)
 {
-	struct idxd_dma_chan *idxd_chan;
-
-	idxd_chan = container_of(c, struct idxd_dma_chan, chan);
-	return idxd_chan->wq;
+	return to_idxd_dma_chan(c)->wq;
 }
 
 void idxd_dma_complete_txd(struct idxd_desc *desc,
@@ -47,7 +50,8 @@ void idxd_dma_complete_txd(struct idxd_desc *desc,
 	if (complete && tx->cookie) {
 		dma_cookie_complete(tx);
 		dma_descriptor_unmap(tx);
-		dmaengine_desc_get_callback_invoke(tx, &res);
+		if (!READ_ONCE(to_idxd_dma_chan(tx->chan)->terminated))
+			dmaengine_desc_get_callback_invoke(tx, &res);
 		tx->callback = NULL;
 		tx->callback_result = NULL;
 	}
@@ -196,18 +200,43 @@ static void idxd_dma_release(struct dma_device *device)
 
 static int idxd_dma_terminate_all(struct dma_chan *c)
 {
-	struct idxd_wq *wq = to_idxd_wq(c);
-
-	idxd_wq_flush_descs(wq);
+	/* The device still runs them, synchronize() waits for it */
+	WRITE_ONCE(to_idxd_dma_chan(c)->terminated, true);
 
 	return 0;
 }
 
 static void idxd_dma_synchronize(struct dma_chan *c)
 {
-	struct idxd_wq *wq = to_idxd_wq(c);
+	struct idxd_dma_chan *idxd_chan = to_idxd_dma_chan(c);
+	struct idxd_wq *wq = idxd_chan->wq;
 
 	idxd_wq_drain(wq);
+	if (!READ_ONCE(idxd_chan->terminated))
+		return;
+
+	/*
+	 * Not wq_lock: dma_release_channel() calls this under dma_list_mutex,
+	 * which the WQ removal takes under wq_lock. The removal waits for
+	 * wq_active instead.
+	 */
+	if (!percpu_ref_tryget_live(&wq->wq_active)) {
+		wait_for_completion(&wq->wq_resurrect);
+		/* The WQ is quiesced, disabling it flushes them */
+		if (!percpu_ref_tryget_live(&wq->wq_active))
+			return;
+	}
+
+	/*
+	 * The IRQ thread can still put back the descriptors it saw running
+	 * before the drain, or complete the ones it took: wait for it on both
+	 * sides of the flush.
+	 */
+	synchronize_irq(wq->ie.vector);
+	idxd_flush_pending_descs(&wq->ie);
+	synchronize_irq(wq->ie.vector);
+	WRITE_ONCE(idxd_chan->terminated, false);
+	percpu_ref_put(&wq->wq_active);
 }
 
 int idxd_register_dma_device(struct idxd_device *idxd)
