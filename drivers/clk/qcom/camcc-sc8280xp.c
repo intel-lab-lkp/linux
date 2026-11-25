@@ -70,7 +70,7 @@ static struct clk_alpha_pll camcc_pll0 = {
 	.offset = 0x0,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll0",
@@ -93,7 +93,7 @@ static struct clk_alpha_pll_postdiv camcc_pll0_out_even = {
 	.post_div_table = post_div_table_camcc_pll0_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll0_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll0_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -115,7 +115,7 @@ static struct clk_alpha_pll_postdiv camcc_pll0_out_odd = {
 	.post_div_table = post_div_table_camcc_pll0_out_odd,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll0_out_odd),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll0_out_odd",
 		.parent_hws = (const struct clk_hw*[]){
@@ -145,7 +145,7 @@ static struct clk_alpha_pll camcc_pll1 = {
 	.offset = 0x1000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll1",
@@ -168,7 +168,7 @@ static struct clk_alpha_pll_postdiv camcc_pll1_out_even = {
 	.post_div_table = post_div_table_camcc_pll1_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll1_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll1_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -223,7 +223,7 @@ static struct clk_alpha_pll camcc_pll3 = {
 	.offset = 0x3000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll3",
@@ -246,7 +246,7 @@ static struct clk_alpha_pll_postdiv camcc_pll3_out_even = {
 	.post_div_table = post_div_table_camcc_pll3_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll3_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll3_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -276,7 +276,7 @@ static struct clk_alpha_pll camcc_pll4 = {
 	.offset = 0x4000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll4",
@@ -299,7 +299,7 @@ static struct clk_alpha_pll_postdiv camcc_pll4_out_even = {
 	.post_div_table = post_div_table_camcc_pll4_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll4_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll4_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -329,7 +329,7 @@ static struct clk_alpha_pll camcc_pll5 = {
 	.offset = 0x10000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll5",
@@ -352,7 +352,7 @@ static struct clk_alpha_pll_postdiv camcc_pll5_out_even = {
 	.post_div_table = post_div_table_camcc_pll5_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll5_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll5_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -382,7 +382,7 @@ static struct clk_alpha_pll camcc_pll6 = {
 	.offset = 0x11000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll6",
@@ -405,7 +405,7 @@ static struct clk_alpha_pll_postdiv camcc_pll6_out_even = {
 	.post_div_table = post_div_table_camcc_pll6_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll6_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll6_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -435,7 +435,7 @@ static struct clk_alpha_pll camcc_pll7 = {
 	.offset = 0x12000,
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "camcc_pll7",
@@ -458,7 +458,7 @@ static struct clk_alpha_pll_postdiv camcc_pll7_out_even = {
 	.post_div_table = post_div_table_camcc_pll7_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll7_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll7_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -480,7 +480,7 @@ static struct clk_alpha_pll_postdiv camcc_pll7_out_odd = {
 	.post_div_table = post_div_table_camcc_pll7_out_odd,
 	.num_post_div = ARRAY_SIZE(post_div_table_camcc_pll7_out_odd),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "camcc_pll7_out_odd",
 		.parent_hws = (const struct clk_hw*[]){
@@ -3012,14 +3012,14 @@ static int camcc_sc8280xp_probe(struct platform_device *pdev)
 		goto err_put_rpm;
 	}
 
-	clk_lucid_pll_configure(&camcc_pll0, regmap, &camcc_pll0_config);
-	clk_lucid_pll_configure(&camcc_pll1, regmap, &camcc_pll1_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll0, regmap, &camcc_pll0_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll1, regmap, &camcc_pll1_config);
 	clk_zonda_pll_configure(&camcc_pll2, regmap, &camcc_pll2_config);
-	clk_lucid_pll_configure(&camcc_pll3, regmap, &camcc_pll3_config);
-	clk_lucid_pll_configure(&camcc_pll4, regmap, &camcc_pll4_config);
-	clk_lucid_pll_configure(&camcc_pll5, regmap, &camcc_pll5_config);
-	clk_lucid_pll_configure(&camcc_pll6, regmap, &camcc_pll6_config);
-	clk_lucid_pll_configure(&camcc_pll7, regmap, &camcc_pll7_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll3, regmap, &camcc_pll3_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll4, regmap, &camcc_pll4_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll5, regmap, &camcc_pll5_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll6, regmap, &camcc_pll6_config);
+	clk_lucid_5lpe_pll_configure(&camcc_pll7, regmap, &camcc_pll7_config);
 
 	ret = qcom_cc_really_probe(&pdev->dev, &camcc_sc8280xp_desc, regmap);
 	if (ret)

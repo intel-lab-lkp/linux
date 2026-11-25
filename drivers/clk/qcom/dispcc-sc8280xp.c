@@ -85,7 +85,7 @@ static struct clk_alpha_pll disp0_cc_pll0 = {
 	.offset = 0x0,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp0_cc_pll0",
@@ -100,7 +100,7 @@ static struct clk_alpha_pll disp1_cc_pll0 = {
 	.offset = 0x0,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp1_cc_pll0",
@@ -129,7 +129,7 @@ static struct clk_alpha_pll disp0_cc_pll1 = {
 	.offset = 0x1000,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp0_cc_pll1",
@@ -144,7 +144,7 @@ static struct clk_alpha_pll disp1_cc_pll1 = {
 	.offset = 0x1000,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp1_cc_pll1",
@@ -166,7 +166,7 @@ static struct clk_alpha_pll_postdiv disp0_cc_pll1_out_even = {
 	.post_div_table = post_div_table_disp_cc_pll1_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_disp_cc_pll1_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "disp0_cc_pll1_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -183,7 +183,7 @@ static struct clk_alpha_pll_postdiv disp1_cc_pll1_out_even = {
 	.post_div_table = post_div_table_disp_cc_pll1_out_even,
 	.num_post_div = ARRAY_SIZE(post_div_table_disp_cc_pll1_out_even),
 	.width = 4,
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "disp1_cc_pll1_out_even",
 		.parent_hws = (const struct clk_hw*[]){
@@ -212,7 +212,7 @@ static struct clk_alpha_pll disp0_cc_pll2 = {
 	.offset = 0x9000,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp0_cc_pll2",
@@ -227,7 +227,7 @@ static struct clk_alpha_pll disp1_cc_pll2 = {
 	.offset = 0x9000,
 	.vco_table = lucid_5lpe_vco,
 	.num_vco = ARRAY_SIZE(lucid_5lpe_vco),
-	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_5LPE],
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "disp1_cc_pll2",
@@ -3173,9 +3173,12 @@ static int disp_cc_sc8280xp_probe(struct platform_device *pdev)
 		goto out_pm_runtime_put;
 	}
 
-	clk_lucid_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL0]), regmap, &disp_cc_pll0_config);
-	clk_lucid_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL1]), regmap, &disp_cc_pll1_config);
-	clk_lucid_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL2]), regmap, &disp_cc_pll2_config);
+	clk_lucid_5lpe_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL0]),
+				     regmap, &disp_cc_pll0_config);
+	clk_lucid_5lpe_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL1]),
+				     regmap, &disp_cc_pll1_config);
+	clk_lucid_5lpe_pll_configure(clkr_to_alpha_clk_pll(desc->clks[DISP_CC_PLL2]),
+				     regmap, &disp_cc_pll2_config);
 
 	ret = qcom_cc_really_probe(&pdev->dev, desc, regmap);
 	if (ret)
