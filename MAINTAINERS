@@ -14454,6 +14454,7 @@ F:	scripts/Kbuild*
 F:	scripts/Makefile*
 F:	scripts/bash-completion/
 F:	scripts/basic/
+F:	scripts/check-cross-compiling.sh
 F:	scripts/clang-tools/
 F:	scripts/container
 F:	scripts/dummy-tools/

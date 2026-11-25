@@ -32,6 +32,9 @@ config CLANG_VERSION
 	default $(cc-version) if CC_IS_CLANG
 	default 0
 
+config CROSS_COMPILING
+	def_bool $(success,$(srctree)/scripts/check-cross-compiling.sh "$(HOSTCC)" "$(CC) $(CLANG_FLAGS)")
+
 config AS_IS_GNU
 	def_bool $(success,test "$(as-name)" = GNU)
 
