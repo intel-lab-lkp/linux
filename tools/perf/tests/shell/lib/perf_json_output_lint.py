@@ -6,6 +6,15 @@ import argparse
 import sys
 import json
 
+def open_input(path):
+    """Open path for reading, or hand back stdin for '-'."""
+    if path == '-':
+        return sys.stdin
+    try:
+        return open(path, encoding='utf-8')
+    except OSError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
 ap = argparse.ArgumentParser()
 ap.add_argument('--no-args', action='store_true')
 ap.add_argument('--interval', action='store_true')
@@ -20,7 +29,7 @@ ap.add_argument('--per-die', action='store_true')
 ap.add_argument('--per-node', action='store_true')
 ap.add_argument('--per-socket', action='store_true')
 ap.add_argument('--metric-only', action='store_true')
-ap.add_argument('--file', type=argparse.FileType('r'), default=sys.stdin)
+ap.add_argument('--file', type=open_input, default=sys.stdin)
 args = ap.parse_args()
 
 Lines = args.file.readlines()

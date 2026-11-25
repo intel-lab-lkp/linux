@@ -7,7 +7,7 @@ import json
 import metric
 import os
 import sys
-from typing import (Callable, Dict, Optional, Sequence, Set, Tuple)
+from typing import (Callable, Dict, Optional, Sequence, Set, TextIO, Tuple)
 import collections
 
 # Global command line arguments.
@@ -1450,6 +1450,19 @@ def _init_worker(std_events: dict) -> None:
   global _arch_std_events
   _arch_std_events = std_events
 
+def open_output(path: str) -> TextIO:
+  """Open path for writing, or hand back stdout for '-'.
+
+  argparse.FileType is deprecated (its own docstring says so in 3.14) and
+  pylint 4 reports it, which fails the pylint-pmu-events target `all` needs.
+  """
+  if path == '-':
+    return sys.stdout
+  try:
+    return open(path, 'w', encoding='utf-8')
+  except OSError as exc:
+    raise argparse.ArgumentTypeError(str(exc)) from exc
+
 def main() -> None:
   global _args
 
@@ -1491,9 +1504,9 @@ such as "arm/cortex-a34".''',
       help='Root of tree containing architecture directories containing json files'
   )
   ap.add_argument(
-      'output_file', type=argparse.FileType('w', encoding='utf-8'), nargs='?', default=sys.stdout)
+      'output_file', type=open_output, nargs='?', default=sys.stdout)
   ap.add_argument(
-      'output_string_file', type=argparse.FileType('w', encoding='utf-8'), nargs='?', default=None)
+      'output_string_file', type=open_output, nargs='?', default=None)
   _args = ap.parse_args()
 
   _args.output_file.write(f"""/* SPDX-License-Identifier: GPL-2.0 */
