@@ -128,6 +128,13 @@ static void dwc2_gusbcfg_init(struct dwc2_hsotg *hsotg)
 		break;
 	}
 
+	/*
+	 * dwc2_resume() uses TOUTCAL to detect register loss. Set it here
+	 * for dual-role device mode before a gadget driver binds.
+	 */
+	usbcfg &= ~GUSBCFG_TOUTCAL_MASK;
+	usbcfg |= GUSBCFG_TOUTCAL(7);
+
 	dwc2_writel(hsotg, usbcfg, GUSBCFG);
 }
 
