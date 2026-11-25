@@ -148,6 +148,10 @@ static u64 aslr_tool__remap_address(struct aslr_tool *aslr,
 	struct remap_addresses_key key;
 	u64 *remapped_invariant_ptr = NULL;
 	u64 remap_addr = 0;
+	struct perf_sample sample = {
+		.cpumode = cpumode,
+		.ip = addr,
+	};
 	u8 effective_cpumode = cpumode;
 	struct dso *dso;
 	const char *dso_name;
@@ -156,7 +160,7 @@ static u64 aslr_tool__remap_address(struct aslr_tool *aslr,
 		return 0; /* No thread. */
 
 	addr_location__init(&al);
-	if (!thread__find_map(aslr_thread, cpumode, addr, &al)) {
+	if (!thread__find_map(aslr_thread, &sample, &al)) {
 		/*
 		 * If lookup fails with specified cpumode, try fallback to the other space
 		 * to be robust against bad cpumode in samples.
@@ -170,7 +174,8 @@ static u64 aslr_tool__remap_address(struct aslr_tool *aslr,
 		else if (cpumode == PERF_RECORD_MISC_GUEST_USER)
 			effective_cpumode = PERF_RECORD_MISC_GUEST_KERNEL;
 
-		if (!thread__find_map(aslr_thread, effective_cpumode, addr, &al)) {
+		sample.cpumode = effective_cpumode;
+		if (!thread__find_map(aslr_thread, &sample, &al)) {
 			addr_location__exit(&al);
 			return 0; /* No mmap. */
 		}
@@ -289,18 +294,25 @@ static u64 aslr_tool__findnew_mapping(struct aslr_tool *aslr,
 	remap_key.pid = (cpumode == PERF_RECORD_MISC_KERNEL ||
 			 cpumode == PERF_RECORD_MISC_GUEST_KERNEL) ?
 			kernel_pid : thread__pid(aslr_thread);
-	if (thread__find_map(aslr_thread, cpumode, start, &al)) {
-		struct dso *dso = map__dso(al.map);
-		const char *dso_name = dso ? dso__long_name(dso) : NULL;
+	{
+		struct perf_sample sample = {
+			.cpumode = cpumode,
+			.ip = start,
+		};
 
-		remap_key.dso = dso;
-		if (dso && !is_anon_memory(dso_name) && !is_no_dso_memory(dso_name))
-			remap_key.invariant = map__start(al.map) - map__pgoff(al.map);
-		else
-			remap_key.invariant = map__start(al.map);
-	} else {
-		remap_key.dso = NULL;
-		remap_key.invariant = start;
+		if (thread__find_map(aslr_thread, &sample, &al)) {
+			struct dso *dso = map__dso(al.map);
+			const char *dso_name = dso ? dso__long_name(dso) : NULL;
+
+			remap_key.dso = dso;
+			if (dso && !is_anon_memory(dso_name) && !is_no_dso_memory(dso_name))
+				remap_key.invariant = map__start(al.map) - map__pgoff(al.map);
+			else
+				remap_key.invariant = map__start(al.map);
+		} else {
+			remap_key.dso = NULL;
+			remap_key.invariant = start;
+		}
 	}
 
 	/* The key to look up top allocated address. */
@@ -340,13 +352,17 @@ static u64 aslr_tool__findnew_mapping(struct aslr_tool *aslr,
 	/* No mmap, create an entry from the top address. */
 	if (hashmap__find(&aslr->top_addresses, &top_addr_key, &top)) {
 		struct addr_location prev_al;
+		struct perf_sample prev_sample = {
+			.cpumode = cpumode,
+			.ip = start - 1,
+		};
 		bool is_contiguous = false;
 
 		/* Current max allocated mmap address within the process. */
 		remap_addr = top->remapped_max;
 
 		addr_location__init(&prev_al);
-		if (thread__find_map(aslr_thread, cpumode, start - 1, &prev_al)) {
+		if (thread__find_map(aslr_thread, &prev_sample, &prev_al)) {
 			if (map__end(prev_al.map) == start)
 				is_contiguous = true;
 		}

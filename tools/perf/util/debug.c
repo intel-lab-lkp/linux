@@ -336,10 +336,14 @@ void __dump_stack(FILE *file, void **stackdump, size_t stackdump_size)
 	for (size_t i = 0; i < stackdump_size; i++) {
 		struct addr_location al;
 		u64 addr = (u64)(uintptr_t)stackdump[i];
+		struct perf_sample sample = {
+			.cpumode = PERF_RECORD_MISC_USER,
+			.ip = addr,
+		};
 		bool printed = false;
 
 		addr_location__init(&al);
-		if (thread && thread__find_map(thread, PERF_RECORD_MISC_USER, addr, &al)) {
+		if (thread && thread__find_map(thread, &sample, &al)) {
 			al.sym = map__find_symbol(al.map, al.addr);
 			if (al.sym) {
 				fprintf(file, "    #%zd %p in %s ", i, stackdump[i], al.sym->name);
