@@ -2893,8 +2893,9 @@ static void adjust_numa_imbalance(struct sched_domain *sd_llc)
 {
 	struct sched_domain *parent;
 	unsigned int imb_span = 1;
+	unsigned int nr_llcs = 0;
+	struct sched_group *sg;
 	unsigned int imb = 0;
-	unsigned int nr_llcs;
 
 	WARN_ON(!(sd_llc->flags & SD_SHARE_LLC));
 	WARN_ON(!sd_llc->parent);
@@ -2918,8 +2919,19 @@ static void adjust_numa_imbalance(struct sched_domain *sd_llc)
 	 * enough logical CPUs per LLC to avoid SMT
 	 * factors and that there is a correlation
 	 * between LLCs and memory channels.
+	 *
+	 * Count the LLCs through the parent's groups, one
+	 * per LLC, rather than dividing the spans: LLCs
+	 * in a node need not be the same size (e.g. when
+	 * some cores of a CCX are fused off), and the
+	 * quotient then depends on which LLC the CPU is in.
 	 */
-	nr_llcs = sd_llc->parent->span_weight / sd_llc->span_weight;
+	sg = sd_llc->parent->groups;
+	do {
+		nr_llcs++;
+		sg = sg->next;
+	} while (sg != sd_llc->parent->groups);
+
 	if (nr_llcs == 1)
 		imb = sd_llc->parent->span_weight >> 3;
 	else
