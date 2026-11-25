@@ -1303,16 +1303,20 @@ xfs_swap_extent_rmap(
 	xfs_filblks_t			rlen;
 	int				nimaps;
 	uint64_t			tip_flags2;
+	uint64_t			ip_flags2;
 
 	/*
-	 * If the source file has shared blocks, we must flag the donor
-	 * file as having shared blocks so that we get the shared-block
-	 * rmap functions when we go to fix up the rmaps.  The flags
-	 * will be switch for reals later.
+	 * If either file has shared blocks, flag both files as having shared
+	 * blocks so that we get the shared-block rmap functions when we remap
+	 * the extents to their new owners.
+	 * The flags will be switch for real later.
 	 */
 	tip_flags2 = tip->i_diflags2;
-	if (ip->i_diflags2 & XFS_DIFLAG2_REFLINK)
+	ip_flags2 = ip->i_diflags2;
+	if ((ip->i_diflags2 | tip->i_diflags2) & XFS_DIFLAG2_REFLINK) {
+		ip->i_diflags2 |= XFS_DIFLAG2_REFLINK;
 		tip->i_diflags2 |= XFS_DIFLAG2_REFLINK;
+	}
 
 	offset_fsb = 0;
 	end_fsb = XFS_B_TO_FSB(ip->i_mount, i_size_read(VFS_I(ip)));
@@ -1400,11 +1404,13 @@ xfs_swap_extent_rmap(
 	}
 
 	tip->i_diflags2 = tip_flags2;
+	ip->i_diflags2 = ip_flags2;
 	return 0;
 
 out:
 	trace_xfs_swap_extent_rmap_error(ip, error, _RET_IP_);
 	tip->i_diflags2 = tip_flags2;
+	ip->i_diflags2 = ip_flags2;
 	return error;
 }
 
