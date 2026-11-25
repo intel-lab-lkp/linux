@@ -1271,10 +1271,11 @@ void amdgpu_dm_hpd_rx_irq_work_suspend(struct amdgpu_display_manager *dm)
 }
 EXPORT_IF_KUNIT(amdgpu_dm_hpd_rx_irq_work_suspend);
 
-STATIC_IFN_KUNIT bool are_sinks_equal(const struct dc_sink *sink1, const struct dc_sink *sink2)
+bool are_sinks_equal(const struct dc_sink *sink1, const struct dc_sink *sink2)
 {
+	/* Both NULL is the same disconnected state. One NULL is a change. */
 	if (!sink1 || !sink2)
-		return false;
+		return sink1 == sink2;
 	if (sink1->sink_signal != sink2->sink_signal)
 		return false;
 

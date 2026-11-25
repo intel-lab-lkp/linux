@@ -151,6 +151,7 @@ struct hpd_rx_irq_offload_work_queue *amdgpu_dm_hpd_rx_irq_create_workqueue(stru
 void amdgpu_dm_hpd_rx_irq_work_suspend(struct amdgpu_display_manager *dm);
 int amdgpu_dm_register_hpd_handlers(struct amdgpu_device *adev);
 void amdgpu_dm_hdmi_hpd_debounce_work(struct work_struct *work);
+bool are_sinks_equal(const struct dc_sink *sink1, const struct dc_sink *sink2);
 
 /* IRQ handlers */
 struct amdgpu_crtc *amdgpu_dm_get_crtc_by_otg_inst(struct amdgpu_device *adev,
@@ -165,7 +166,6 @@ struct amdgpu_iv_entry;
 enum amdgpu_interrupt_state;
 
 enum dc_irq_source amdgpu_dm_hpd_to_dal_irq_source(unsigned int type);
-bool are_sinks_equal(const struct dc_sink *sink1, const struct dc_sink *sink2);
 const char *dmub_notification_type_str(enum dmub_notification_type e);
 int amdgpu_dm_set_hpd_irq_state(struct amdgpu_device *adev,
 				struct amdgpu_irq_src *source,

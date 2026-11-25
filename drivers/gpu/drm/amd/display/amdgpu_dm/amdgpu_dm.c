@@ -1892,6 +1892,43 @@ STATIC_IFN_KUNIT void amdgpu_dm_dump_links_and_sinks(struct amdgpu_device *adev)
 }
 EXPORT_IF_KUNIT(amdgpu_dm_dump_links_and_sinks);
 
+/*
+ * Compare link type and local_sink from before dc_link_detect() with the
+ * values after detection.
+ *
+ * A type change is a plug or unplug. When the type is unchanged,
+ * are_sinks_equal() compares the sinks. Both NULL is unchanged: a
+ * disconnected link, or an MST root after discover_dp_mst_topology()
+ * calls link_disconnect_sink(). Downstream MST port changes are
+ * reported by drm_dp_mst_topology_queue_probe().
+ */
+static bool dm_resume_connector_changed(struct drm_connector *connector,
+					struct dc_link *link,
+					enum dc_connection_type old_type,
+					struct dc_sink *old_sink)
+{
+	enum dc_connection_type new_type = link->type;
+	struct dc_sink *new_sink = link->local_sink;
+	bool changed = false;
+
+	if (old_type != new_type)
+		changed = true;
+	else
+		changed = !are_sinks_equal(old_sink, new_sink);
+
+	if (!old_sink && !new_sink)
+		drm_dbg_kms(connector->dev,
+			    "resume: %s both sinks NULL, type %d -> %d\n",
+			    connector->name, old_type, new_type);
+
+	drm_dbg_kms(connector->dev,
+		    "resume: %s type %d -> %d, sink %p -> %p, changed=%d\n",
+		    connector->name, old_type, new_type,
+		    old_sink, new_sink, changed);
+
+	return changed;
+}
+
 static int dm_resume(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
@@ -1904,6 +1941,7 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 	enum dc_connection_type new_connection_type = dc_connection_none;
 	struct dc_state *dc_state;
 	int i, r, j;
+	unsigned int connector_changes = 0;
 	struct dc_commit_streams_params commit_params = {};
 
 	if (dm->dc->caps.ips_support) {
@@ -2032,6 +2070,8 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 	drm_connector_list_iter_begin(ddev, &iter);
 	drm_for_each_connector_iter(connector, &iter) {
 		bool ret;
+		enum dc_connection_type old_type;
+		struct dc_sink *old_sink;
 
 		if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
 			continue;
@@ -2042,8 +2082,8 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 			continue;
 
 		/*
-		 * this is the case when traversing through already created end sink
-		 * MST connectors, should be skipped
+		 * Leaf connectors set mst_root to the root connector.
+		 * The root connector itself has mst_root == NULL.
 		 */
 		if (aconnector->mst_root)
 			continue;
@@ -2054,6 +2094,12 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 			continue;
 
 		guard(mutex)(&aconnector->hpd_lock);
+
+		old_type = aconnector->dc_link->type;
+		old_sink = aconnector->dc_link->local_sink;
+		if (old_sink)
+			dc_sink_retain(old_sink);
+
 		if (!dc_link_detect_connection_type(aconnector->dc_link, &new_connection_type))
 			drm_err(adev_to_drm(adev), "KMS: Failed to detect connector\n");
 
@@ -2071,6 +2117,13 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		if (aconnector->fake_enable && aconnector->dc_link->local_sink)
 			aconnector->fake_enable = false;
+
+		if (dm_resume_connector_changed(connector, aconnector->dc_link,
+						old_type, old_sink))
+			connector_changes++;
+
+		if (old_sink)
+			dc_sink_release(old_sink);
 
 		if (aconnector->dc_sink)
 			dc_sink_release(aconnector->dc_sink);
@@ -2115,7 +2168,11 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 	amdgpu_dm_smu_write_watermarks_table(adev);
 
-	drm_kms_helper_hotplug_event(ddev);
+	if (connector_changes) {
+		drm_dbg_kms(ddev, "resume: hotplug, changes %u\n",
+			    connector_changes);
+		drm_kms_helper_hotplug_event(ddev);
+	}
 
 	return 0;
 }
