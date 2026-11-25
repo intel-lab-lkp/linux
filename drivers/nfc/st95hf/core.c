@@ -869,9 +869,12 @@ end:
 	kfree_skb(skb_resp);
 	wtx = false;
 	cb_arg->rats = false;
-	skb_resp = ERR_PTR(result);
-	/* call of callback with error */
-	cb_arg->complete_cb(stcontext->ddev, cb_arg->cb_usrarg, skb_resp);
+	if (!stcontext->nfcdev_free) {
+		skb_resp = ERR_PTR(result);
+		/* call of callback with error */
+		cb_arg->complete_cb(stcontext->ddev, cb_arg->cb_usrarg,
+				    skb_resp);
+	}
 	/* up the semaphore before returning */
 	up(&stcontext->exchange_lock);
 	mutex_unlock(&stcontext->rm_lock);
@@ -1076,10 +1079,9 @@ MODULE_DEVICE_TABLE(of, st95hf_spi_of_match);
 static int st95hf_probe(struct spi_device *nfc_spi_dev)
 {
 	struct device *dev = &nfc_spi_dev->dev;
-	int ret;
-
-	struct st95hf_context *st95context;
 	struct st95hf_spi_context *spicontext;
+	struct st95hf_context *st95context;
+	int ret;
 
 	nfc_info(&nfc_spi_dev->dev, "ST95HF driver probe called.\n");
 
@@ -1093,6 +1095,17 @@ static int st95hf_probe(struct spi_device *nfc_spi_dev)
 
 	st95context->fwi =
 		cmd_array[CMD_ISO14443A_PROTOCOL_SELECT].cmd_params[2];
+
+	init_completion(&spicontext->done);
+	mutex_init(&spicontext->spi_lock);
+	sema_init(&st95context->exchange_lock, 1);
+	mutex_init(&st95context->rm_lock);
+
+	/*
+	 * Store spicontext in spi device object for using it in
+	 * remove function
+	 */
+	dev_set_drvdata(&nfc_spi_dev->dev, spicontext);
 
 	if (device_property_present(&nfc_spi_dev->dev, "st95hfvin")) {
 		st95context->st95hf_supply =
@@ -1110,15 +1123,6 @@ static int st95hf_probe(struct spi_device *nfc_spi_dev)
 		}
 	}
 
-	init_completion(&spicontext->done);
-	mutex_init(&spicontext->spi_lock);
-
-	/*
-	 * Store spicontext in spi device object for using it in
-	 * remove function
-	 */
-	dev_set_drvdata(&nfc_spi_dev->dev, spicontext);
-
 	st95context->enable_gpiod = devm_gpiod_get(dev, "enable", GPIOD_OUT_HIGH);
 	if (IS_ERR(st95context->enable_gpiod)) {
 		ret = PTR_ERR(st95context->enable_gpiod);
@@ -1130,44 +1134,7 @@ static int st95hf_probe(struct spi_device *nfc_spi_dev)
 	if (ret)
 		goto err_disable_regulator;
 
-	if (nfc_spi_dev->irq > 0) {
-		if (devm_request_threaded_irq(&nfc_spi_dev->dev,
-					      nfc_spi_dev->irq,
-					      st95hf_irq_handler,
-					      st95hf_irq_thread_handler,
-					      IRQF_TRIGGER_FALLING,
-					      "st95hf",
-					      (void *)st95context) < 0) {
-			dev_err(&nfc_spi_dev->dev, "err: irq request for st95hf is failed\n");
-			ret =  -EINVAL;
-			goto err_disable_regulator;
-		}
-	} else {
-		dev_err(&nfc_spi_dev->dev, "not a valid IRQ associated with ST95HF\n");
-		ret = -EINVAL;
-		goto err_disable_regulator;
-	}
-
-	/*
-	 * First reset SPI to handle warm reset of the system.
-	 * It will put the ST95HF device in Power ON state
-	 * which make the state of device identical to state
-	 * at the time of cold reset of the system.
-	 */
-	ret = st95hf_send_spi_reset_sequence(st95context);
-	if (ret) {
-		dev_err(&nfc_spi_dev->dev, "err: spi_reset_sequence failed\n");
-		goto err_disable_regulator;
-	}
-
-	/* call PowerOnReset sequence of ST95hf to activate it */
-	ret = st95hf_por_sequence(st95context);
-	if (ret) {
-		dev_err(&nfc_spi_dev->dev, "err: por seq failed for st95hf\n");
-		goto err_disable_regulator;
-	}
-
-	/* create NFC dev object and register with NFC Subsystem */
+	/* create NFC dev object before requesting IRQ */
 	st95context->ddev = nfc_digital_allocate_device(&st95hf_nfc_digital_ops,
 							ST95HF_SUPPORTED_PROT,
 							ST95HF_CAPABILITIES,
@@ -1180,21 +1147,55 @@ static int st95hf_probe(struct spi_device *nfc_spi_dev)
 
 	st95context->nfcdev = st95context->ddev->nfc_dev;
 	nfc_digital_set_parent_dev(st95context->ddev, &nfc_spi_dev->dev);
+	nfc_digital_set_drvdata(st95context->ddev, st95context);
 
-	ret =  nfc_digital_register_device(st95context->ddev);
-	if (ret) {
-		dev_err(&st95context->nfcdev->dev, "st95hf registration failed\n");
+	if (nfc_spi_dev->irq <= 0) {
+		dev_err(&nfc_spi_dev->dev, "not a valid IRQ associated with ST95HF\n");
+		ret = -EINVAL;
 		goto err_free_digital_device;
 	}
 
-	/* store st95context in nfc device object */
-	nfc_digital_set_drvdata(st95context->ddev, st95context);
+	ret = devm_request_threaded_irq(&nfc_spi_dev->dev,
+					nfc_spi_dev->irq,
+					st95hf_irq_handler,
+					st95hf_irq_thread_handler,
+					IRQF_TRIGGER_FALLING,
+					"st95hf",
+					(void *)st95context);
+	if (ret < 0) {
+		dev_err(&nfc_spi_dev->dev, "err: irq request for st95hf is failed\n");
+		goto err_free_digital_device;
+	}
 
-	sema_init(&st95context->exchange_lock, 1);
-	mutex_init(&st95context->rm_lock);
+	/*
+	 * First reset SPI to handle warm reset of the system.
+	 * It will put the ST95HF device in Power ON state
+	 * which make the state of device identical to state
+	 * at the time of cold reset of the system.
+	 */
+	ret = st95hf_send_spi_reset_sequence(st95context);
+	if (ret) {
+		dev_err(&nfc_spi_dev->dev, "err: spi_reset_sequence failed\n");
+		goto err_free_irq;
+	}
 
-	return ret;
+	/* call PowerOnReset sequence of ST95hf to activate it */
+	ret = st95hf_por_sequence(st95context);
+	if (ret) {
+		dev_err(&nfc_spi_dev->dev, "err: por seq failed for st95hf\n");
+		goto err_free_irq;
+	}
 
+	ret = nfc_digital_register_device(st95context->ddev);
+	if (ret) {
+		dev_err(&st95context->nfcdev->dev, "st95hf registration failed\n");
+		goto err_free_irq;
+	}
+
+	return 0;
+
+err_free_irq:
+	devm_free_irq(&nfc_spi_dev->dev, nfc_spi_dev->irq, st95context);
 err_free_digital_device:
 	nfc_digital_free_device(st95context->ddev);
 err_disable_regulator:
@@ -1206,18 +1207,16 @@ err_disable_regulator:
 
 static void st95hf_remove(struct spi_device *nfc_spi_dev)
 {
-	int result = 0;
-	unsigned char reset_cmd = ST95HF_COMMAND_RESET;
 	struct st95hf_spi_context *spictx = dev_get_drvdata(&nfc_spi_dev->dev);
-
 	struct st95hf_context *stcontext = container_of(spictx,
 							struct st95hf_context,
 							spicontext);
+	unsigned char reset_cmd = ST95HF_COMMAND_RESET;
+	int result = 0;
 
 	mutex_lock(&stcontext->rm_lock);
 
 	nfc_digital_unregister_device(stcontext->ddev);
-	nfc_digital_free_device(stcontext->ddev);
 	stcontext->nfcdev_free = true;
 
 	mutex_unlock(&stcontext->rm_lock);
@@ -1226,6 +1225,9 @@ static void st95hf_remove(struct spi_device *nfc_spi_dev)
 	result = down_killable(&stcontext->exchange_lock);
 	if (result == -EINTR)
 		dev_err(&spictx->spidev->dev, "sleep for semaphore interrupted by signal\n");
+
+	devm_free_irq(&nfc_spi_dev->dev, nfc_spi_dev->irq, stcontext);
+	nfc_digital_free_device(stcontext->ddev);
 
 	/* next reset the ST95HF controller */
 	result = st95hf_spi_send(&stcontext->spicontext,
