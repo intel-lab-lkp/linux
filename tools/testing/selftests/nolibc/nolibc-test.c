@@ -1908,6 +1908,44 @@ int test_difftime(void)
 	return 0;
 }
 
+int test_flock_type(void)
+{
+	/* Kernel type */
+	struct flock64 fl64;
+
+	/* Nolibc type */
+	struct flock fl;
+
+	if (sizeof(fl) != sizeof(fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_type, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_whence, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_start, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_len, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_pid, fl, fl64))
+		return __LINE__;
+
+	if (sizeof(fl.l_start) != sizeof(off_t))
+		return __LINE__;
+
+	if (sizeof(fl.l_len) != sizeof(off_t))
+		return __LINE__;
+
+	if (sizeof(fl.l_pid) != sizeof(pid_t))
+		return __LINE__;
+
+	return 0;
+}
+
 int test_time_types(void)
 {
 #ifdef NOLIBC
@@ -2128,6 +2166,7 @@ int run_stdlib(int min, int max)
 		CASE_TEST(abs_noop);                EXPECT_EQ(1, abs(10), 10); break;
 		CASE_TEST(alloca);                  EXPECT_ZR(1, test_alloca()); break;
 		CASE_TEST(difftime);                EXPECT_ZR(1, test_difftime()); break;
+		CASE_TEST(flock_type);              EXPECT_ZR(is_nolibc, test_flock_type()); break;
 		CASE_TEST(memchr_foobar6_o);        EXPECT_STREQ(1, memchr("foobar", 'o', 6), "oobar"); break;
 		CASE_TEST(memchr_foobar3_b);        EXPECT_STRZR(1, memchr("foobar", 'b', 3)); break;
 		CASE_TEST(time_types);              EXPECT_ZR(is_nolibc, test_time_types()); break;

@@ -71,4 +71,39 @@ int creat(const char *path, mode_t mode)
 	return open(path, O_CREAT | O_WRONLY | O_TRUNC, mode);
 }
 
+/*
+ * int fcntl(int fd, int cmd, ...);
+ */
+
+static __attribute__((unused))
+int _sys_fcntl(int fd, int cmd, unsigned long arg)
+{
+#if defined(__NR_fcntl64)
+	return __nolibc_syscall3(__NR_fcntl64, fd, cmd, arg);
+#else
+	__nolibc_static_assert(sizeof(struct flock) == sizeof(struct __nolibc_kernel_flock));
+	__nolibc_static_assert(offsetof(struct flock, l_start) ==
+			       offsetof(struct __nolibc_kernel_flock, l_start));
+	__nolibc_static_assert(offsetof(struct flock, l_len) ==
+			       offsetof(struct __nolibc_kernel_flock, l_len));
+	__nolibc_static_assert(offsetof(struct flock, l_pid) ==
+			       offsetof(struct __nolibc_kernel_flock, l_pid));
+
+	return __nolibc_syscall3(__NR_fcntl, fd, cmd, arg);
+#endif
+}
+
+static __attribute__((unused))
+int fcntl(int fd, int cmd, ...)
+{
+	unsigned long arg;
+	va_list args;
+
+	va_start(args, cmd);
+	arg = va_arg(args, unsigned long);
+	va_end(args);
+
+	return __sysret(_sys_fcntl(fd, cmd, arg));
+}
+
 #endif /* _NOLIBC_FCNTL_H */
