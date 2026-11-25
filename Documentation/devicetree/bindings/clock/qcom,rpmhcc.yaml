@@ -24,6 +24,7 @@ properties:
           - qcom,kaanapali-rpmh-clk
           - qcom,kuno-rpmh-clk
           - qcom,milos-rpmh-clk
+          - qcom,netrani-rpmh-clk
           - qcom,nord-rpmh-clk
           - qcom,qcs615-rpmh-clk
           - qcom,qdu1000-rpmh-clk
@@ -67,6 +68,16 @@ properties:
 required:
   - compatible
   - '#clock-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,netrani-rpmh-clk
+    then:
+      required:
+        - clocks
+        - clock-names
 
 additionalProperties: false
 
