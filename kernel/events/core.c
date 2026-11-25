@@ -2094,6 +2094,9 @@ static void __perf_event_header_size(struct perf_event *event, u64 sample_type)
 	if (sample_type & PERF_SAMPLE_CODE_PAGE_SIZE)
 		size += sizeof(data->code_page_size);
 
+	if (sample_type & PERF_SAMPLE_BUILD_ID_OFFSET)
+		size += sizeof(struct perf_sample_build_id_offset);
+
 	event->header_size = size;
 }
 
@@ -5784,6 +5787,9 @@ static void __free_event(struct perf_event *event)
 
 	security_perf_event_free(event);
 
+	if (event->attach_state & PERF_ATTACH_CALLCHAIN_BUILD_ID)
+		put_callchain_build_id_buffers();
+
 	if (event->attach_state & PERF_ATTACH_CALLCHAIN)
 		put_callchain_buffers();
 
@@ -8394,6 +8400,78 @@ static void perf_output_read(struct perf_output_handle *handle,
 		perf_output_read_one(handle, event, enabled, running);
 }
 
+static void perf_bpf_to_sample_bid_offset(struct bpf_stack_build_id *bpf_bid)
+{
+	struct perf_sample_build_id_offset *bid = (void *)bpf_bid;
+	u8 size = 0;
+
+	static_assert(sizeof(*bid) == sizeof(*bpf_bid));
+	static_assert(offsetof(struct perf_sample_build_id_offset, build_id) ==
+		      offsetof(struct bpf_stack_build_id, build_id));
+	static_assert(offsetof(struct perf_sample_build_id_offset, offset) ==
+		      offsetof(struct bpf_stack_build_id, offset));
+
+	if (bpf_bid->status == BPF_STACK_BUILD_ID_VALID)
+		size = BUILD_ID_SIZE_MAX;
+	else
+		memset(bid->build_id, 0, sizeof(bid->build_id));
+
+	bid->size = size;
+	bid->res1 = 0;
+	bid->res2 = 0;
+}
+
+static void perf_output_sample_build_id(struct perf_output_handle *handle,
+					struct perf_event_header *header,
+					struct perf_sample_data *data,
+					struct perf_event *event)
+{
+	u64 sample_type = data->type;
+	bool sample_bid = sample_type & PERF_SAMPLE_BUILD_ID_OFFSET;
+	bool callchain_bid = sample_type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET;
+	bool crosstask = event->ctx->task && event->ctx->task != current;
+	bool has_user_ctx = is_user_task(current) && current->mm && !crosstask;
+	bool is_user = (header->misc & PERF_RECORD_MISC_CPUMODE_MASK) ==
+		       PERF_RECORD_MISC_USER;
+
+	if (sample_bid) {
+		if (is_user && has_user_ctx) {
+			if (callchain_bid && data->callchain_build_id &&
+			    data->callchain_build_id->has_ip_bid) {
+				perf_output_put(handle,
+						data->callchain_build_id->ip_bid);
+			} else {
+				struct bpf_stack_build_id bpf_bid = {
+					.ip = data->ip,
+				};
+
+				stack_map_get_build_id_offset(&bpf_bid, 1, true,
+							      false);
+				perf_bpf_to_sample_bid_offset(&bpf_bid);
+				perf_output_put(handle, bpf_bid);
+			}
+		} else {
+			struct perf_sample_build_id_offset bid_offset = {
+				.offset = data->ip,
+			};
+
+			perf_output_put(handle, bid_offset);
+		}
+	}
+
+	if (callchain_bid) {
+		struct perf_callchain_build_id_entry *entry =
+			data->callchain_build_id;
+
+		__output_copy(handle, &entry->nr_build_ids,
+			      sizeof(u64) + entry->build_ids_len);
+		if (entry->nr_offsets) {
+			__output_copy(handle, entry->offsets,
+				      entry->nr_offsets * sizeof(u64));
+		}
+	}
+}
+
 void perf_output_sample(struct perf_output_handle *handle,
 			struct perf_event_header *header,
 			struct perf_sample_data *data,
@@ -8579,6 +8657,10 @@ void perf_output_sample(struct perf_output_handle *handle,
 
 	if (sample_type & PERF_SAMPLE_CODE_PAGE_SIZE)
 		perf_output_put(handle, data->code_page_size);
+
+	if (sample_type &
+	    (PERF_SAMPLE_BUILD_ID_OFFSET | PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET))
+		perf_output_sample_build_id(handle, header, data, event);
 
 	if (sample_type & PERF_SAMPLE_AUX) {
 		perf_output_put(handle, data->aux_size);
@@ -8802,7 +8884,9 @@ void perf_prepare_sample(struct perf_sample_data *data,
 	 * sample flags that have already been done by the PMU driver.
 	 */
 	filtered_sample_type = sample_type;
-	filtered_sample_type |= __cond_set(sample_type, PERF_SAMPLE_CODE_PAGE_SIZE,
+	filtered_sample_type |= __cond_set(sample_type,
+					   PERF_SAMPLE_CODE_PAGE_SIZE |
+					   PERF_SAMPLE_BUILD_ID_OFFSET,
 					   PERF_SAMPLE_IP);
 	filtered_sample_type |= __cond_set(sample_type, PERF_SAMPLE_DATA_PAGE_SIZE |
 					   PERF_SAMPLE_PHYS_ADDR, PERF_SAMPLE_ADDR);
@@ -8823,8 +8907,13 @@ void perf_prepare_sample(struct perf_sample_data *data,
 		data->sample_flags |= PERF_SAMPLE_IP;
 	}
 
-	if (filtered_sample_type & PERF_SAMPLE_CALLCHAIN)
-		perf_sample_save_callchain(data, event, regs);
+	if (filtered_sample_type & PERF_SAMPLE_CALLCHAIN_TYPE) {
+		if (!(data->sample_flags & PERF_SAMPLE_CALLCHAIN))
+			perf_sample_save_callchain(data, event, regs);
+		if (filtered_sample_type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET)
+			data->dyn_size += sizeof(u64);
+	}
+
 
 	if (filtered_sample_type & PERF_SAMPLE_RAW) {
 		data->raw = NULL;
@@ -8961,6 +9050,24 @@ void perf_prepare_sample(struct perf_sample_data *data,
 	if (filtered_sample_type & PERF_SAMPLE_CODE_PAGE_SIZE) {
 		data->code_page_size = perf_get_page_size(data->ip);
 		data->sample_flags |= PERF_SAMPLE_CODE_PAGE_SIZE;
+	}
+
+	if (filtered_sample_type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET) {
+		u32 header_size = perf_sample_data_size(data, event);
+		u32 max_size = 0;
+		struct perf_callchain_build_id_entry *entry;
+
+		if (header_size < U16_MAX)
+			max_size = round_down(U16_MAX - header_size, sizeof(u64));
+
+		entry = perf_callchain_build_id(event, data->callchain,
+						data->ip,
+						!!(sample_type & PERF_SAMPLE_BUILD_ID_OFFSET),
+						max_size);
+		data->callchain_build_id = entry;
+		data->dyn_size += entry->build_ids_len +
+				  entry->nr_offsets * sizeof(u64);
+		data->sample_flags |= PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET;
 	}
 
 	if (filtered_sample_type & PERF_SAMPLE_AUX) {
@@ -10823,7 +10930,7 @@ static int bpf_overflow_handler(struct perf_event *event,
 		/* bpf_perf_event_data::addr is readable without PERF_SAMPLE_ADDR */
 		if (!(data->sample_flags & PERF_SAMPLE_ADDR))
 			data->addr = 0;
-		if (data->sample_flags & PERF_SAMPLE_CALLCHAIN)
+		if (data->sample_flags & PERF_SAMPLE_CALLCHAIN_TYPE)
 			callchain = get_callchain_entry(&callchain_rctx);
 		ret = bpf_prog_run(prog, &ctx);
 		if (callchain)
@@ -10852,7 +10959,7 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 
 	if (event->attr.precise_ip &&
 	    prog->call_get_stack &&
-	    (!(event->attr.sample_type & PERF_SAMPLE_CALLCHAIN) ||
+	    (!(event->attr.sample_type & PERF_SAMPLE_CALLCHAIN_TYPE) ||
 	     event->attr.exclude_callchain_kernel ||
 	     event->attr.exclude_callchain_user)) {
 		/*
@@ -13710,11 +13817,18 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	}
 
 	if (!event->parent) {
-		if (event->attr.sample_type & PERF_SAMPLE_CALLCHAIN) {
+		if (event->attr.sample_type & PERF_SAMPLE_CALLCHAIN_TYPE) {
 			err = get_callchain_buffers(attr->sample_max_stack);
 			if (err)
 				return ERR_PTR(err);
 			event->attach_state |= PERF_ATTACH_CALLCHAIN;
+		}
+		if (event->attr.sample_type &
+		    PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET) {
+			err = get_callchain_build_id_buffers(attr->sample_max_stack);
+			if (err)
+				return ERR_PTR(err);
+			event->attach_state |= PERF_ATTACH_CALLCHAIN_BUILD_ID;
 		}
 	}
 
@@ -13865,6 +13979,15 @@ static int perf_copy_attr(struct perf_event_attr __user *uattr,
 	if (attr->sample_type & PERF_SAMPLE_CGROUP)
 		return -EINVAL;
 #endif
+#ifndef CONFIG_BPF_SYSCALL
+	if (attr->sample_type &
+	    (PERF_SAMPLE_BUILD_ID_OFFSET | PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET))
+		return -EINVAL;
+#endif
+	if (attr->defer_callchain &&
+	    (attr->sample_type & PERF_SAMPLE_CALLCHAIN) &&
+	    (attr->sample_type & PERF_SAMPLE_CALLCHAIN_BUILD_ID_OFFSET))
+		return -EINVAL;
 	if ((attr->sample_type & PERF_SAMPLE_WEIGHT) &&
 	    (attr->sample_type & PERF_SAMPLE_WEIGHT_STRUCT))
 		return -EINVAL;
@@ -14093,7 +14216,7 @@ SYSCALL_DEFINE5(perf_event_open,
 		return err;
 
 	if (!attr.exclude_kernel || attr.text_poke ||
-	    ((attr.sample_type & PERF_SAMPLE_CALLCHAIN) &&
+	    ((attr.sample_type & PERF_SAMPLE_CALLCHAIN_TYPE) &&
 	     !attr.exclude_callchain_kernel)) {
 		err = perf_allow_kernel();
 		if (err)

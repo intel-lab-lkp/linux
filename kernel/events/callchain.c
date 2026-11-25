@@ -9,6 +9,7 @@
  */
 
 #include <linux/perf_event.h>
+#include <linux/bpf.h>
 #include <linux/slab.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uprobes.h>
@@ -31,10 +32,31 @@ static inline size_t perf_callchain_entry__sizeof(void)
 				 sysctl_perf_event_max_contexts_per_stack));
 }
 
+static inline size_t perf_callchain_build_id_entry__sizeof(void)
+{
+	return (sizeof(struct perf_callchain_build_id_entry) +
+		sizeof(__u64) * (sysctl_perf_event_max_stack +
+				 sysctl_perf_event_max_contexts_per_stack));
+}
+
+static inline size_t perf_callchain_bpf_build_id__sizeof(void)
+{
+	return sizeof(struct bpf_stack_build_id) *
+	       (sysctl_perf_event_max_stack + 1);
+}
+
+static inline size_t perf_callchain_build_id_slot__sizeof(void)
+{
+	return perf_callchain_build_id_entry__sizeof() +
+	       perf_callchain_bpf_build_id__sizeof();
+}
+
 static DEFINE_PER_CPU(u8, callchain_recursion[PERF_NR_CONTEXTS]);
 static atomic_t nr_callchain_events;
+static atomic_t nr_callchain_build_id_events;
 static DEFINE_MUTEX(callchain_mutex);
 static struct callchain_cpus_entries *callchain_cpus_entries;
+static struct callchain_cpus_entries *callchain_build_id_cpus_entries;
 
 
 __weak void perf_callchain_kernel(struct perf_callchain_entry_ctx *entry,
@@ -69,11 +91,21 @@ static void release_callchain_buffers(void)
 	call_rcu(&entries->rcu_head, release_callchain_buffers_rcu);
 }
 
-static int alloc_callchain_buffers(void)
+static void release_callchain_build_id_buffers(void)
 {
-	int cpu;
-	int size;
 	struct callchain_cpus_entries *entries;
+
+	entries = callchain_build_id_cpus_entries;
+	RCU_INIT_POINTER(callchain_build_id_cpus_entries, NULL);
+	call_rcu(&entries->rcu_head, release_callchain_buffers_rcu);
+}
+
+static struct callchain_cpus_entries *
+alloc_callchain_cpus_entries(size_t slot_size)
+{
+	struct callchain_cpus_entries *entries;
+	size_t size;
+	int cpu;
 
 	/*
 	 * We can't use the percpu allocation API for data that can be
@@ -84,9 +116,9 @@ static int alloc_callchain_buffers(void)
 
 	entries = kzalloc(size, GFP_KERNEL);
 	if (!entries)
-		return -ENOMEM;
+		return NULL;
 
-	size = perf_callchain_entry__sizeof() * PERF_NR_CONTEXTS;
+	size = slot_size * PERF_NR_CONTEXTS;
 
 	for_each_possible_cpu(cpu) {
 		entries->cpu_entries[cpu] = kmalloc_node(size, GFP_KERNEL,
@@ -95,16 +127,41 @@ static int alloc_callchain_buffers(void)
 			goto fail;
 	}
 
-	rcu_assign_pointer(callchain_cpus_entries, entries);
-
-	return 0;
+	return entries;
 
 fail:
 	for_each_possible_cpu(cpu)
 		kfree(entries->cpu_entries[cpu]);
 	kfree(entries);
 
-	return -ENOMEM;
+	return NULL;
+}
+
+static int alloc_callchain_buffers(void)
+{
+	struct callchain_cpus_entries *entries;
+
+	entries = alloc_callchain_cpus_entries(perf_callchain_entry__sizeof());
+	if (!entries)
+		return -ENOMEM;
+
+	rcu_assign_pointer(callchain_cpus_entries, entries);
+
+	return 0;
+}
+
+static int alloc_callchain_build_id_buffers(void)
+{
+	struct callchain_cpus_entries *entries;
+
+	entries = alloc_callchain_cpus_entries(
+			perf_callchain_build_id_slot__sizeof());
+	if (!entries)
+		return -ENOMEM;
+
+	rcu_assign_pointer(callchain_build_id_cpus_entries, entries);
+
+	return 0;
 }
 
 int get_callchain_buffers(int event_max_stack)
@@ -151,6 +208,44 @@ void put_callchain_buffers(void)
 	}
 }
 
+int get_callchain_build_id_buffers(int event_max_stack)
+{
+	int err = 0;
+	int count;
+
+	mutex_lock(&callchain_mutex);
+
+	count = atomic_inc_return(&nr_callchain_build_id_events);
+	if (WARN_ON_ONCE(count < 1)) {
+		err = -EINVAL;
+		goto exit;
+	}
+
+	if (event_max_stack > sysctl_perf_event_max_stack) {
+		err = -EOVERFLOW;
+		goto exit;
+	}
+
+	if (count == 1)
+		err = alloc_callchain_build_id_buffers();
+exit:
+	if (err)
+		atomic_dec(&nr_callchain_build_id_events);
+
+	mutex_unlock(&callchain_mutex);
+
+	return err;
+}
+
+void put_callchain_build_id_buffers(void)
+{
+	if (atomic_dec_and_mutex_lock(&nr_callchain_build_id_events,
+				      &callchain_mutex)) {
+		release_callchain_build_id_buffers();
+		mutex_unlock(&callchain_mutex);
+	}
+}
+
 struct perf_callchain_entry *get_callchain_entry(int *rctx)
 {
 	int cpu;
@@ -172,10 +267,202 @@ struct perf_callchain_entry *get_callchain_entry(int *rctx)
 		(*rctx * perf_callchain_entry__sizeof()));
 }
 
+struct perf_callchain_build_id_entry *
+get_callchain_build_id_entry(int *rctx, struct bpf_stack_build_id **bpf_bids)
+{
+	struct callchain_cpus_entries *entries;
+	void *base;
+	int cpu;
+
+	*rctx = get_recursion_context(this_cpu_ptr(callchain_recursion));
+	if (*rctx == -1)
+		return NULL;
+
+	entries = rcu_dereference(callchain_build_id_cpus_entries);
+	if (!entries) {
+		put_recursion_context(this_cpu_ptr(callchain_recursion), *rctx);
+		return NULL;
+	}
+
+	cpu = smp_processor_id();
+	base = ((void *)entries->cpu_entries[cpu]) +
+	       (*rctx * perf_callchain_build_id_slot__sizeof());
+	if (bpf_bids)
+		*bpf_bids = base + perf_callchain_build_id_entry__sizeof();
+
+	return base;
+}
+
 void
 put_callchain_entry(int rctx)
 {
 	put_recursion_context(this_cpu_ptr(callchain_recursion), rctx);
+}
+
+void perf_callchain_encode_build_ids(struct perf_callchain_build_id_entry *entry,
+				     const u64 *ips, u32 nr, u32 user_start,
+				     const struct bpf_stack_build_id *bpf_bids,
+				     u32 nr_bpf_bids, u32 max_size)
+{
+	u32 nr_build_ids = 0, nr_offsets = 0;
+	u32 raw_bids_len = 0, aligned_bids_len = 0;
+
+	static_assert(BUILD_ID_SIZE_MAX == PERF_CALLCHAIN_BUILD_ID_MAX_SIZE);
+
+	for (u32 i = 0; i < nr; i++) {
+		u64 ip = ips[i];
+		u64 encoded_offset;
+		const struct bpf_stack_build_id *bpf_bid = NULL;
+
+		if (i >= user_start && i - user_start < nr_bpf_bids)
+			bpf_bid = &bpf_bids[i - user_start];
+
+		if (bpf_bid && bpf_bid->status == BPF_STACK_BUILD_ID_VALID) {
+			u32 pos = 0, found_idx = 0;
+
+			for (u32 b = 0; b < nr_build_ids; b++) {
+				u8 sz = entry->build_ids[pos];
+
+				if (sz == BUILD_ID_SIZE_MAX &&
+				    !memcmp(&entry->build_ids[pos + 1],
+					    bpf_bid->build_id,
+					    BUILD_ID_SIZE_MAX)) {
+					found_idx = b + 1;
+					break;
+				}
+				pos += 1 + sz;
+			}
+
+			if (!found_idx &&
+			    nr_build_ids < PERF_CALLCHAIN_BUILD_ID_MAX_NRS) {
+				u32 next_raw_len = raw_bids_len + 1 + BUILD_ID_SIZE_MAX;
+				u32 next_aligned_len = ALIGN(next_raw_len, sizeof(u64));
+
+				if (next_aligned_len + (i + 1) * sizeof(u64) > max_size)
+					break;
+				entry->build_ids[raw_bids_len] = BUILD_ID_SIZE_MAX;
+				memcpy(&entry->build_ids[raw_bids_len + 1],
+				       bpf_bid->build_id, BUILD_ID_SIZE_MAX);
+				nr_build_ids++;
+				raw_bids_len = next_raw_len;
+				aligned_bids_len = next_aligned_len;
+				found_idx = nr_build_ids;
+			}
+
+			if (aligned_bids_len + (i + 1) * sizeof(u64) > max_size)
+				break;
+
+			if (found_idx) {
+				encoded_offset = ((u64)found_idx << 56) |
+						 (bpf_bid->offset & GENMASK_ULL(55, 0));
+			} else {
+				encoded_offset = ip & GENMASK_ULL(55, 0);
+			}
+		} else {
+			if (aligned_bids_len + (i + 1) * sizeof(u64) > max_size)
+				break;
+			if (i >= user_start && ip < PERF_CONTEXT_MAX)
+				encoded_offset = ip & GENMASK_ULL(55, 0);
+			else
+				encoded_offset = ip;
+		}
+
+		entry->offsets[i] = encoded_offset;
+		nr_offsets = i + 1;
+	}
+
+	if (nr_offsets > 0 && nr_offsets <= user_start &&
+	    entry->offsets[nr_offsets - 1] == PERF_CONTEXT_USER_DEFERRED &&
+	    (nr_offsets < 2 ||
+	     entry->offsets[nr_offsets - 2] != PERF_CONTEXT_USER_DEFERRED))
+		nr_offsets--;
+
+	if (aligned_bids_len > raw_bids_len) {
+		memset(&entry->build_ids[raw_bids_len], 0,
+		       aligned_bids_len - raw_bids_len);
+	}
+	entry->nr_build_ids = nr_build_ids;
+	entry->nr_offsets = nr_offsets;
+	entry->build_ids_len = aligned_bids_len;
+}
+
+static struct perf_callchain_build_id_entry __empty_callchain_build_id = {};
+
+struct perf_callchain_build_id_entry *
+perf_callchain_build_id(struct perf_event *event,
+			struct perf_callchain_entry *callchain,
+			u64 ip, bool resolve_ip, u32 max_size)
+{
+	bool crosstask = event->ctx->task && event->ctx->task != current;
+	bool has_user_ctx = is_user_task(current) && current->mm && !crosstask;
+	struct perf_callchain_build_id_entry *entry;
+	struct bpf_stack_build_id *bpf_bids;
+	u32 nr, user_start, nr_bpf_bids = 0, ip_slot = 0;
+	int rctx;
+
+	if (!callchain || !callchain->nr || max_size < sizeof(u64))
+		return &__empty_callchain_build_id;
+
+	entry = get_callchain_build_id_entry(&rctx, &bpf_bids);
+	if (!entry)
+		return &__empty_callchain_build_id;
+
+	entry->has_ip_bid = false;
+	nr = min_t(u64, callchain->nr,
+		   sysctl_perf_event_max_stack +
+		   sysctl_perf_event_max_contexts_per_stack);
+	user_start = nr;
+	if (has_user_ctx) {
+		for (u32 i = 0; i < nr; i++) {
+			if (callchain->ip[i] == PERF_CONTEXT_USER) {
+				user_start = i + 1;
+				break;
+			}
+		}
+		if (user_start < nr) {
+			nr_bpf_bids = min_t(u32, nr - user_start,
+					    sysctl_perf_event_max_stack);
+			nr_bpf_bids = min_t(u32, nr_bpf_bids,
+					    max_size / sizeof(u64));
+		}
+		if (nr_bpf_bids > 0) {
+			if (resolve_ip) {
+				bpf_bids[0].ip = ip;
+				ip_slot = 1;
+			}
+			for (u32 i = 0; i < nr_bpf_bids; i++) {
+				bpf_bids[ip_slot + i].ip =
+					callchain->ip[user_start + i];
+			}
+			stack_map_get_build_id_offset(bpf_bids,
+						      ip_slot + nr_bpf_bids,
+						      true, false);
+			if (resolve_ip) {
+				memset(&entry->ip_bid, 0,
+				       sizeof(entry->ip_bid));
+				if (bpf_bids[0].status ==
+				    BPF_STACK_BUILD_ID_VALID) {
+					entry->ip_bid.size =
+						BUILD_ID_SIZE_MAX;
+					memcpy(entry->ip_bid.build_id,
+					       bpf_bids[0].build_id,
+					       BUILD_ID_SIZE_MAX);
+					entry->ip_bid.offset =
+						bpf_bids[0].offset;
+				} else {
+					entry->ip_bid.offset = ip;
+				}
+				entry->has_ip_bid = true;
+			}
+		}
+	}
+
+	perf_callchain_encode_build_ids(entry, callchain->ip, nr, user_start,
+					bpf_bids + ip_slot, nr_bpf_bids,
+					max_size);
+	put_callchain_entry(rctx);
+
+	return entry;
 }
 
 static void fixup_uretprobe_trampoline_entries(struct perf_callchain_entry *entry,
@@ -290,7 +577,8 @@ static int perf_event_max_stack_handler(const struct ctl_table *table, int write
 		return ret;
 
 	mutex_lock(&callchain_mutex);
-	if (atomic_read(&nr_callchain_events))
+	if (atomic_read(&nr_callchain_events) ||
+	    atomic_read(&nr_callchain_build_id_events))
 		ret = -EBUSY;
 	else
 		*value = new_value;

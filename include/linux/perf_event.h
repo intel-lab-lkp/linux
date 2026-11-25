@@ -61,6 +61,31 @@ struct perf_callchain_entry {
 	u64				ip[]; /* /proc/sys/kernel/perf_event_max_stack */
 };
 
+#define PERF_CALLCHAIN_BUILD_ID_MAX_NRS		254
+#define PERF_CALLCHAIN_BUILD_ID_MAX_SIZE	20
+#define PERF_CALLCHAIN_BUILD_ID_TABLE_MAX_SIZE	\
+	ALIGN(PERF_CALLCHAIN_BUILD_ID_MAX_NRS * (1 + PERF_CALLCHAIN_BUILD_ID_MAX_SIZE), sizeof(u64))
+
+struct perf_sample_build_id_offset {
+	u8				size;
+	u8				res1;
+	u16				res2;
+	u8				build_id[PERF_CALLCHAIN_BUILD_ID_MAX_SIZE];
+	u64				offset;
+};
+
+struct perf_callchain_build_id_entry {
+	u32				build_ids_len;
+	bool				has_ip_bid;
+	struct perf_sample_build_id_offset ip_bid;
+	struct {
+		u32			nr_build_ids;
+		u32			nr_offsets;
+		u8			build_ids[PERF_CALLCHAIN_BUILD_ID_TABLE_MAX_SIZE];
+	};
+	u64				offsets[]; /* /proc/sys/kernel/perf_event_max_stack */
+};
+
 struct perf_callchain_entry_ctx {
 	struct perf_callchain_entry	*entry;
 	u32				max_stack;
@@ -729,6 +754,7 @@ struct swevent_hlist {
 #define PERF_ATTACH_EXCLUSIVE		0x0080
 #define PERF_ATTACH_CALLCHAIN		0x0100
 #define PERF_ATTACH_ITRACE		0x0200
+#define PERF_ATTACH_CALLCHAIN_BUILD_ID	0x0400
 
 struct bpf_prog;
 struct perf_cgroup;
@@ -1347,6 +1373,7 @@ struct perf_sample_data {
 	u64				data_page_size;
 	u64				code_page_size;
 	u64				aux_size;
+	struct perf_callchain_build_id_entry *callchain_build_id;
 } ____cacheline_aligned;
 
 /* default value for data source */
@@ -1377,7 +1404,7 @@ static inline void perf_sample_save_callchain(struct perf_sample_data *data,
 {
 	int size = 1;
 
-	if (!(event->attr.sample_type & PERF_SAMPLE_CALLCHAIN))
+	if (!(event->attr.sample_type & PERF_SAMPLE_CALLCHAIN_TYPE))
 		return;
 	if (WARN_ON_ONCE(data->sample_flags & PERF_SAMPLE_CALLCHAIN))
 		return;
@@ -1385,7 +1412,8 @@ static inline void perf_sample_save_callchain(struct perf_sample_data *data,
 	data->callchain = perf_callchain(event, regs);
 	size += data->callchain->nr;
 
-	data->dyn_size += size * sizeof(u64);
+	if (event->attr.sample_type & PERF_SAMPLE_CALLCHAIN)
+		data->dyn_size += size * sizeof(u64);
 	data->sample_flags |= PERF_SAMPLE_CALLCHAIN;
 }
 
@@ -1745,8 +1773,21 @@ get_perf_callchain(struct pt_regs *regs, bool kernel, bool user,
 		   u32 max_stack, bool crosstask, bool add_mark, u64 defer_cookie);
 extern int get_callchain_buffers(int max_stack);
 extern void put_callchain_buffers(void);
+extern int get_callchain_build_id_buffers(int max_stack);
+extern void put_callchain_build_id_buffers(void);
 extern struct perf_callchain_entry *get_callchain_entry(int *rctx);
 extern void put_callchain_entry(int rctx);
+struct bpf_stack_build_id;
+extern struct perf_callchain_build_id_entry *
+get_callchain_build_id_entry(int *rctx, struct bpf_stack_build_id **bpf_bids);
+extern void perf_callchain_encode_build_ids(struct perf_callchain_build_id_entry *entry,
+					    const u64 *ips, u32 nr, u32 user_start,
+					    const struct bpf_stack_build_id *bpf_bids,
+					    u32 nr_bpf_bids, u32 max_size);
+extern struct perf_callchain_build_id_entry *
+perf_callchain_build_id(struct perf_event *event,
+			struct perf_callchain_entry *callchain,
+			u64 ip, bool resolve_ip, u32 max_size);
 
 extern int sysctl_perf_event_max_stack;
 extern int sysctl_perf_event_max_contexts_per_stack;

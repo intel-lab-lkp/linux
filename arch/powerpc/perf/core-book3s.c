@@ -2271,10 +2271,11 @@ static void record_and_restart(struct perf_event *event, unsigned long val,
 
 			/*
 			 * If address is not requested in the sample via
-			 * PERF_SAMPLE_IP, just record that sample irrespective
-			 * of SIAR valid check.
+			 * PERF_SAMPLE_IP or PERF_SAMPLE_BUILD_ID_OFFSET, just
+			 * record that sample irrespective of SIAR valid check.
 			 */
-			if (event->attr.sample_type & PERF_SAMPLE_IP)
+			if (event->attr.sample_type &
+			    (PERF_SAMPLE_IP | PERF_SAMPLE_BUILD_ID_OFFSET))
 				record = siar_valid(regs);
 			else
 				record = 1;
@@ -2297,7 +2298,8 @@ static void record_and_restart(struct perf_event *event, unsigned long val,
 	 * these cases.
 	 */
 	if (event->attr.exclude_kernel &&
-	    (event->attr.sample_type & PERF_SAMPLE_IP) &&
+	    (event->attr.sample_type &
+	     (PERF_SAMPLE_IP | PERF_SAMPLE_BUILD_ID_OFFSET)) &&
 	    is_kernel_addr(mfspr(SPRN_SIAR)))
 		record = 0;
 
