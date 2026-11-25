@@ -520,6 +520,135 @@ static void test_get_bss_miss_reason(struct kunit *test)
 	cfg80211_put_bss(wiphy, bss);
 }
 
+static const u8 mbssid_hidden_beacon_ies[] = {
+	WLAN_EID_SSID, 0,
+};
+
+static const u8 mbssid_hidden_presp_ies[] = {
+	WLAN_EID_SSID, 4, 'T', 'E', 'S', 'T',
+	WLAN_EID_MULTIPLE_BSSID, 15,
+		2,				/* MaxBSSID Indicator */
+		0, 12,				/* Nontransmitted BSSID Profile */
+			WLAN_EID_NON_TX_BSSID_CAP, 2, 0x01, 0x00,
+			WLAN_EID_SSID, 3, 'N', 'T', 'X',
+			WLAN_EID_MULTI_BSSID_IDX, 1, 1,
+};
+
+static const struct mbssid_hidden_case {
+	const char *desc;
+	bool beacon_first;
+} mbssid_hidden_cases[] = {
+	{ .desc = "beacon_first", .beacon_first = true, },
+	{ .desc = "presp_first", .beacon_first = false, },
+};
+KUNIT_ARRAY_PARAM_DESC(mbssid_hidden, mbssid_hidden_cases, desc)
+
+/*
+ * Inform a hidden-SSID beacon and a probe response for the same BSSID that
+ * carries a Multiple BSSID element, in the order given by the test
+ * parameter, so that the probe response entry is grouped with the beacon
+ * entry and is the transmitting BSS of one nontransmitted BSS.
+ */
+static void mbssid_hidden_setup(struct kunit *test, struct wiphy *wiphy,
+				struct cfg80211_inform_bss *inform_bss,
+				struct cfg80211_bss **beacon,
+				struct cfg80211_bss **trans)
+{
+	const struct mbssid_hidden_case *params = test->param_value;
+	const u8 bssid[ETH_ALEN] = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x60 };
+	int i;
+
+	wiphy->support_mbssid = true;
+
+	inform_bss->chan = ieee80211_get_channel_khz(wiphy, MHZ_TO_KHZ(2412));
+	KUNIT_ASSERT_NOT_NULL(test, inform_bss->chan);
+
+	for (i = 0; i < 2; i++) {
+		if (i == 0 ? params->beacon_first : !params->beacon_first) {
+			*beacon = cfg80211_inform_bss_data(wiphy, inform_bss,
+							   CFG80211_BSS_FTYPE_BEACON,
+							   bssid, 0, 0x1234, 100,
+							   mbssid_hidden_beacon_ies,
+							   sizeof(mbssid_hidden_beacon_ies),
+							   GFP_KERNEL);
+			KUNIT_ASSERT_NOT_NULL(test, *beacon);
+		} else {
+			*trans = cfg80211_inform_bss_data(wiphy, inform_bss,
+							  CFG80211_BSS_FTYPE_PRESP,
+							  bssid, 0, 0x1234, 100,
+							  mbssid_hidden_presp_ies,
+							  sizeof(mbssid_hidden_presp_ies),
+							  GFP_KERNEL);
+			KUNIT_ASSERT_NOT_NULL(test, *trans);
+		}
+	}
+
+	KUNIT_ASSERT_PTR_EQ(test, (*trans)->hidden_beacon_bss, *beacon);
+	KUNIT_ASSERT_FALSE(test, list_empty(&(*trans)->nontrans_list));
+}
+
+static void test_inform_bss_mbssid_hidden(struct kunit *test)
+{
+	struct inform_bss ctx = {
+		.test = test,
+	};
+	struct wiphy *wiphy = T_WIPHY(test, ctx);
+	struct cfg80211_inform_bss inform_bss = {
+		.signal = 50,
+		.drv_data = &ctx,
+	};
+	struct cfg80211_bss *beacon, *trans;
+
+	mbssid_hidden_setup(test, wiphy, &inform_bss, &beacon, &trans);
+
+	/* drop the transmitting BSS together with its nontransmitted BSS */
+	cfg80211_unlink_bss(wiphy, trans);
+	cfg80211_put_bss(wiphy, trans);
+	cfg80211_unlink_bss(wiphy, beacon);
+
+	/* only the reference returned to us is left */
+	KUNIT_EXPECT_EQ(test, bss_from_pub(beacon)->refcount, 1);
+	cfg80211_put_bss(wiphy, beacon);
+}
+
+static void test_inform_bss_mbssid_hidden_held_nontx(struct kunit *test)
+{
+	struct inform_bss ctx = {
+		.test = test,
+	};
+	struct wiphy *wiphy = T_WIPHY(test, ctx);
+	struct cfg80211_inform_bss inform_bss = {
+		.signal = 50,
+		.drv_data = &ctx,
+	};
+	struct cfg80211_bss *beacon, *trans, *nontx;
+
+	mbssid_hidden_setup(test, wiphy, &inform_bss, &beacon, &trans);
+
+	nontx = list_first_entry(&trans->nontrans_list, struct cfg80211_bss,
+				 nontrans_list);
+	cfg80211_ref_bss(wiphy, nontx);
+
+	/* drop everything except our reference to the nontransmitted BSS */
+	cfg80211_unlink_bss(wiphy, trans);
+	cfg80211_put_bss(wiphy, trans);
+	cfg80211_unlink_bss(wiphy, beacon);
+	cfg80211_put_bss(wiphy, beacon);
+
+	/*
+	 * The nontransmitted BSS keeps the transmitting BSS alive, and that
+	 * keeps the beacon entry it points to alive, each by exactly one
+	 * reference.
+	 */
+	KUNIT_ASSERT_PTR_EQ(test, nontx->transmitted_bss, trans);
+	KUNIT_ASSERT_PTR_EQ(test, trans->hidden_beacon_bss, beacon);
+	KUNIT_EXPECT_EQ(test, bss_from_pub(nontx)->refcount, 1);
+	KUNIT_EXPECT_EQ(test, bss_from_pub(trans)->refcount, 1);
+	KUNIT_EXPECT_EQ(test, bss_from_pub(beacon)->refcount, 1);
+
+	cfg80211_put_bss(wiphy, nontx);
+}
+
 static struct inform_bss_ml_sta_case {
 	const char *desc;
 	int mld_id;
@@ -975,6 +1104,9 @@ static struct kunit_case inform_bss_test_cases[] = {
 	KUNIT_CASE(test_inform_bss_ssid_only),
 	KUNIT_CASE(test_get_bss_miss_reason),
 	KUNIT_CASE_PARAM(test_inform_bss_ml_sta, inform_bss_ml_sta_gen_params),
+	KUNIT_CASE_PARAM(test_inform_bss_mbssid_hidden, mbssid_hidden_gen_params),
+	KUNIT_CASE_PARAM(test_inform_bss_mbssid_hidden_held_nontx,
+			 mbssid_hidden_gen_params),
 	{}
 };
 
