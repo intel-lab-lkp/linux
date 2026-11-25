@@ -171,12 +171,15 @@ bool afs_select_vlserver(struct afs_vl_cursor *vc)
 
 restart_from_beginning:
 	_debug("restart");
-	if (vc->call_responded &&
-	    vc->addr_index != vc->alist->preferred &&
-	    test_bit(alist->preferred, &vc->addr_tried))
-		WRITE_ONCE(alist->preferred, vc->addr_index);
-	afs_put_addrlist(alist, afs_alist_trace_put_vlrotate_restart);
-	alist = vc->alist = NULL;
+	if (alist) {
+		if (vc->call_responded &&
+		    vc->addr_index != alist->preferred &&
+		    test_bit(alist->preferred, &vc->addr_tried))
+			WRITE_ONCE(alist->preferred, vc->addr_index);
+		afs_put_addrlist(alist, afs_alist_trace_put_vlrotate_restart);
+		vc->alist = NULL;
+		alist = NULL;
+	}
 
 	afs_put_vlserverlist(vc->cell->net, vc->server_list);
 	vc->server_list = NULL;
