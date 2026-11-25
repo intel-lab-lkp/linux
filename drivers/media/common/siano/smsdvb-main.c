@@ -655,12 +655,12 @@ static void smsdvb_unregister_client(struct smsdvb_client_t *client)
 	list_del(&client->entry);
 
 	smsdvb_debugfs_release(client);
-	smscore_unregister_client(client->smsclient);
 	dvb_unregister_frontend(&client->frontend);
 	dvb_dmxdev_release(&client->dmxdev);
 	dvb_dmx_release(&client->demux);
 	smsdvb_media_device_unregister(client);
 	dvb_unregister_adapter(&client->adapter);
+	smscore_unregister_client(client->smsclient);
 	kfree(client);
 }
 
