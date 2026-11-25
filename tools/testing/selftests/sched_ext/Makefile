@@ -196,6 +196,7 @@ auto-test-targets :=			\
 	select_cpu_dispatch_bad_dsq	\
 	select_cpu_dispatch_dbl_dsp	\
 	select_cpu_vtime		\
+	sub_caps_ctx			\
 	rt_stall			\
 	test_example			\
 	total_bw			\
