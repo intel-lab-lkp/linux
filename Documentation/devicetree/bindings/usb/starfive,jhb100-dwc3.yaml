@@ -10,17 +10,50 @@ maintainers:
   - Minda Chen <minda.chen@starfivetech.com>
 
 description:
-  The USB DRD controller on JHB100 BMC SoC.
+  The USB DRD controllers and the USB device-only controllers on the
+  JHB100 BMC SoC. The device-only controllers are not connected to a USB
+  PHY. Each one is connected through a PHY adapter to an xHCI port that
+  is exported to the server host.
 
 allOf:
   - $ref: snps,dwc3-common.yaml#
+  - if:
+      required:
+        - reg-names
+      properties:
+        reg-names:
+          contains:
+            const: adapter
+    then:
+      properties:
+        reg:
+          minItems: 2
+        reg-names:
+          minItems: 2
+        dr_mode:
+          const: peripheral
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        reg-names:
+          maxItems: 1
 
 properties:
   compatible:
     const: starfive,jhb100-dwc3
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: DWC3 core registers
+      - description: DWC3 device controller PHY adapter registers
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: core
+      - const: adapter
 
   interrupts:
     maxItems: 1
