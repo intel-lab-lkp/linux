@@ -65,6 +65,24 @@ report::
 	Multiple PMU instances are typical for uncore PMUs, so the prefix
 	'uncore_' is also ignored when performing this match.
 
+	Tool events such as duration_time and user_time are read by perf
+	itself and have no event in the kernel.  A group of a tool event and
+	an event from a different software PMU, such as cpu-clock, is split by
+	the parser, which warns that events were regrouped; -a and -C split
+	a group whose members do not share the CPUs of the leader in the
+	same way.  A group that is not split and mixes a tool event with an
+	event the kernel opens is refused, as in -e '{user_time,cycles}',
+	instead of printing the tool event and leaving the rest of the group
+	uncounted.  Put the tool event outside the braces instead, as in
+	-e '{cycles,instructions},duration_time'.  A group of tool events
+	only is accepted.  A weak group (:W) led by a tool event is left to
+	the weak group handling, which splits it when a member fails to
+	open with EINVAL or EBADF; a member perf stat does not open
+	itself, such as a retire-latency event, keeps no descriptor and
+	is skipped when the group is enabled or disabled.  A strong group
+	that mixes a tool event with a kernel event is still refused,
+	even when perf stat does not open that event itself.  Any other
+	weak group that mixes them is refused like a strong group.
 
 -i::
 --no-inherit::
