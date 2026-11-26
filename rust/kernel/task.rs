@@ -12,6 +12,7 @@ use crate::{
     sync::aref::ARef,
     types::{NotThreadSafe, Opaque},
 };
+use core::ptr::NonNull;
 use core::{
     ops::Deref,
     ptr, //
@@ -349,9 +350,9 @@ impl CurrentTask {
 // SAFETY: The type invariants guarantee that `Task` is always refcounted.
 unsafe impl crate::sync::aref::AlwaysRefCounted for Task {
     #[inline]
-    fn inc_ref(&self) {
-        // SAFETY: The existence of a shared reference means that the refcount is nonzero.
-        unsafe { bindings::get_task_struct(self.as_ptr()) };
+    unsafe fn inc_ref(obj: NonNull<Self>) {
+        // SAFETY: The safety requirements guarantee that `obj` points to a valid object.
+        unsafe { bindings::get_task_struct(obj.as_ref().as_ptr()) };
     }
 
     #[inline]
