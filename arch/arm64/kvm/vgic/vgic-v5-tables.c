@@ -1207,6 +1207,14 @@ static unsigned int vgic_v5_ist_istsz(unsigned int id_bits)
 	return GICV5_IRS_IST_CFGR_ISTSZ_8;
 }
 
+bool vgic_v5_lpi_ist_id_bits_valid(unsigned int id_bits)
+{
+	if (vgic_v5_irs_ist_levels(&irs_caps))
+		return true;
+
+	return GICV5_LINEAR_IST_SIZE(id_bits, vgic_v5_ist_istsz(id_bits)) <= KMALLOC_MAX_SIZE;
+}
+
 /*
  * Allocate an IST for SPIs.
  *
