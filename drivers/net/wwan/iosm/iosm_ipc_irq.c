@@ -25,6 +25,9 @@ static void ipc_write_dbell_reg(struct iosm_pcie *ipc_pcie, int irq_n, u32 data)
 
 void ipc_doorbell_fire(struct iosm_pcie *ipc_pcie, int irq_n, u32 data)
 {
+	if (ipc_pcie->imem && test_bit(IOSM_MODEM_GONE, &ipc_pcie->imem->flag))
+		return;
+
 	ipc_write_dbell_reg(ipc_pcie, irq_n, data);
 }
 

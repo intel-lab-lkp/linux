@@ -218,6 +218,9 @@ void ipc_imem_sys_port_close(struct iosm_imem *ipc_imem,
 		return;
 	}
 
+	if (test_bit(IOSM_MODEM_GONE, &ipc_imem->flag))
+		goto close;
+
 	/* If there are any pending TDs then wait for Timeout/Completion before
 	 * closing pipe.
 	 */
@@ -267,6 +270,7 @@ void ipc_imem_sys_port_close(struct iosm_imem *ipc_imem,
 		ipc_imem->app_notify_dl_pend = 0;
 	}
 
+close:
 	/* Due to wait for completion in messages, there is a small window
 	 * between closing the pipe and updating the channel is closed. In this
 	 * small window there could be HP update from Host Driver. Hence update

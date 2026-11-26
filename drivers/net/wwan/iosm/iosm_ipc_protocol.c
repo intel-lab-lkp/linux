@@ -69,6 +69,9 @@ int ipc_protocol_msg_send(struct iosm_protocol *ipc_protocol,
 	/* Trap if called from non-preemptible context */
 	might_sleep();
 
+	if (test_bit(IOSM_MODEM_GONE, &ipc_protocol->imem->flag))
+		return -EIO;
+
 	response.status = IPC_MEM_MSG_CS_INVALID;
 	init_completion(&response.completion);
 

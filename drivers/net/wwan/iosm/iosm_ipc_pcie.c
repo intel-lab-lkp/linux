@@ -427,6 +427,10 @@ static int __maybe_unused ipc_pcie_resume_cb(struct device *dev)
 
 	ipc_pcie = pci_get_drvdata(pdev);
 
+	/* pm_notify() re-binds the driver for a modem that booted again */
+	if (ipc_imem_modem_rebooted(ipc_pcie->imem))
+		set_bit(IOSM_MODEM_GONE, &ipc_pcie->imem->flag);
+
 	switch (ipc_pcie->d3l2_support) {
 	case IPC_PCIE_D0L12:
 		ipc_pcie_resume_s2idle(ipc_pcie);
@@ -532,6 +536,37 @@ void ipc_pcie_kfree_skb(struct iosm_pcie *ipc_pcie, struct sk_buff *skb)
 	dev_kfree_skb(skb);
 }
 
+static void ipc_pcie_rebind_if_rebooted(struct pci_dev *pdev)
+{
+	struct iosm_pcie *ipc_pcie;
+	bool rebooted = false;
+
+	device_lock(&pdev->dev);
+	if (pdev->dev.driver == &iosm_ipc_driver.driver) {
+		ipc_pcie = pci_get_drvdata(pdev);
+		rebooted = test_bit(IOSM_MODEM_GONE, &ipc_pcie->imem->flag);
+		/* Let probe find it in the run stage, as after a cold boot */
+		if (rebooted && !ipc_imem_wait_for_run(ipc_pcie->imem))
+			dev_warn(&pdev->dev, "modem not running after resume");
+	}
+	device_unlock(&pdev->dev);
+
+	if (rebooted && device_reprobe(&pdev->dev))
+		dev_err(&pdev->dev, "re-binding the driver failed");
+}
+
+static void ipc_pcie_rebind_rebooted(void)
+{
+	const struct pci_device_id *id;
+	struct pci_dev *pdev;
+
+	for (id = iosm_ipc_ids; id->vendor; id++) {
+		pdev = NULL;
+		while ((pdev = pci_get_device(id->vendor, id->device, pdev)))
+			ipc_pcie_rebind_if_rebooted(pdev);
+	}
+}
+
 static int pm_notify(struct notifier_block *nb, unsigned long mode, void *_unused)
 {
 	if (mode == PM_HIBERNATION_PREPARE || mode == PM_RESTORE_PREPARE) {
@@ -551,6 +586,8 @@ static int pm_notify(struct notifier_block *nb, unsigned long mode, void *_unuse
 				pci_registered = true;
 			}
 		}
+	} else if (mode == PM_POST_SUSPEND) {
+		ipc_pcie_rebind_rebooted();
 	}
 
 	return 0;

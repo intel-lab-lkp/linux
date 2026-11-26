@@ -102,6 +102,8 @@ struct ipc_chnl_cfg;
 
 #define FULLY_FUNCTIONAL 0
 #define IOSM_DEVLINK_INIT 1
+/* The modem rebooted: don't talk to it or wait for it until the re-bind */
+#define IOSM_MODEM_GONE 2
 
 /* List of the supported UL/DL pipes. */
 enum ipc_mem_pipes {
@@ -403,6 +405,22 @@ void ipc_imem_pm_s2idle_sleep(struct iosm_imem *ipc_imem, bool sleep);
  * @ipc_imem:	Pointer to imem data-struct
  */
 void ipc_imem_pm_suspend(struct iosm_imem *ipc_imem);
+
+/**
+ * ipc_imem_modem_rebooted - Check whether the modem booted again
+ * @ipc_imem:	Pointer to imem data-struct
+ *
+ * Returns: true if it did after the driver had brought it up
+ */
+bool ipc_imem_modem_rebooted(struct iosm_imem *ipc_imem);
+
+/**
+ * ipc_imem_wait_for_run - Wait up to about 10 s for the run stage
+ * @ipc_imem:	Pointer to imem data-struct
+ *
+ * Returns: true if the modem reached it
+ */
+bool ipc_imem_wait_for_run(struct iosm_imem *ipc_imem);
 
 /**
  * ipc_imem_pm_resume - The HAL shall inform the shared memory layer

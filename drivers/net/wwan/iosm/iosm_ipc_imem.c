@@ -208,6 +208,9 @@ void ipc_imem_hrtimer_stop(struct hrtimer *hr_timer)
  */
 void ipc_imem_adb_timer_start(struct iosm_imem *ipc_imem)
 {
+	if (test_bit(IOSM_MODEM_GONE, &ipc_imem->flag))
+		return;
+
 	if (!hrtimer_active(&ipc_imem->adb_timer)) {
 		ipc_imem->hrtimer_period =
 			ktime_set(0, IOSM_AGGR_MUX_ADB_FINISH_TIMEOUT_NSEC);
@@ -1042,6 +1045,44 @@ void ipc_imem_pm_s2idle_sleep(struct iosm_imem *ipc_imem, bool sleep)
 	ipc_protocol_s2idle_sleep(ipc_imem->ipc_protocol, sleep);
 }
 
+bool ipc_imem_modem_rebooted(struct iosm_imem *ipc_imem)
+{
+	if (!test_bit(FULLY_FUNCTIONAL, &ipc_imem->flag))
+		return false;
+
+	switch (ipc_mmio_get_exec_stage(ipc_imem->mmio)) {
+	case IPC_MEM_EXEC_STAGE_RUN:
+		return ipc_mmio_get_ipc_state(ipc_imem->mmio) ==
+		       IPC_MEM_DEVICE_IPC_UNINIT;
+	case IPC_MEM_EXEC_STAGE_CRASH:
+	case IPC_MEM_EXEC_STAGE_CD_READY:
+	case IPC_MEM_EXEC_STAGE_INVALID:
+		return false;
+	default:
+		return true;
+	}
+}
+
+bool ipc_imem_wait_for_run(struct iosm_imem *ipc_imem)
+{
+	int timeout = IPC_MODEM_BOOT_TIMEOUT;
+
+	for (;;) {
+		switch (ipc_mmio_get_exec_stage(ipc_imem->mmio)) {
+		case IPC_MEM_EXEC_STAGE_RUN:
+			return true;
+		case IPC_MEM_EXEC_STAGE_CRASH:
+		case IPC_MEM_EXEC_STAGE_CD_READY:
+			return false;
+		default:
+			break;
+		}
+		if (!--timeout)
+			return false;
+		msleep(20);
+	}
+}
+
 void ipc_imem_pm_resume(struct iosm_imem *ipc_imem)
 {
 	enum ipc_mem_exec_stage stage;
@@ -1203,6 +1244,9 @@ static void ipc_imem_device_ipc_uninit(struct iosm_imem *ipc_imem)
 {
 	int timeout = IPC_MODEM_UNINIT_TIMEOUT_MS;
 	enum ipc_mem_device_ipc_state ipc_state;
+
+	if (test_bit(IOSM_MODEM_GONE, &ipc_imem->flag))
+		return;
 
 	/* When PCIe link is up set IPC_UNINIT
 	 * of the modem otherwise ignore it when PCIe link down happens.
@@ -1440,7 +1484,8 @@ mmio_init_fail:
 void ipc_imem_irq_process(struct iosm_imem *ipc_imem, int irq)
 {
 	/* Debounce IPC_EV_IRQ. */
-	if (ipc_imem && !ipc_imem->ev_irq_pending[irq]) {
+	if (ipc_imem && !ipc_imem->ev_irq_pending[irq] &&
+	    !test_bit(IOSM_MODEM_GONE, &ipc_imem->flag)) {
 		ipc_imem->ev_irq_pending[irq] = true;
 		ipc_task_queue_send_task(ipc_imem, ipc_imem_tq_irq_cb, irq,
 					 NULL, 0, false);

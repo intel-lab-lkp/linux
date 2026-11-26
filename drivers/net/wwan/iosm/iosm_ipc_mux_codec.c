@@ -150,6 +150,9 @@ int ipc_mux_dl_acb_send_cmds(struct iosm_mux *ipc_mux, u32 cmd_type, u8 if_id,
 	union mux_type_cmdh cmdh;
 	int ret = 0;
 
+	if (test_bit(IOSM_MODEM_GONE, &ipc_mux->imem->flag))
+		return -EIO;
+
 	acb->if_id = if_id;
 	ret = ipc_mux_acb_alloc(ipc_mux);
 	if (ret)
@@ -1524,6 +1527,9 @@ int ipc_mux_ul_trigger_encode(struct iosm_mux *ipc_mux, int if_id,
 {
 	struct mux_session *session = &ipc_mux->session[if_id];
 	int ret = -EINVAL;
+
+	if (test_bit(IOSM_MODEM_GONE, &ipc_mux->imem->flag))
+		return -EIO;
 
 	if (ipc_mux->channel &&
 	    ipc_mux->channel->state != IMEM_CHANNEL_ACTIVE) {
