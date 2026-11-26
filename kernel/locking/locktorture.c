@@ -1148,6 +1148,7 @@ static void call_rcu_chain_cleanup(void)
 		return;
 	for (i = 0; i < call_rcu_chains; i++)
 		smp_store_release(&call_rcu_chain_list[i].crc_stop, true);
+	synchronize_rcu();
 	rcu_barrier();
 	kfree(call_rcu_chain_list);
 	call_rcu_chain_list = NULL;
