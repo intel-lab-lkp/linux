@@ -13,6 +13,7 @@
 
 #include "ice_type.h"
 
+struct dpll_pin;
 struct pci_dev;
 struct ice_pf;
 
@@ -35,6 +36,18 @@ struct ice_port_list {
 };
 
 /**
+ * struct ice_dpll_rclk_mux - recovered clock mux of the E825C CGU
+ * @src: recovered clock pin of the port that the mux routes to its output,
+ *	 NULL when it routes no port of a bound PF or the routing is unknown
+ *
+ * The CGU routes the recovered clock of one port of the adapter to each of
+ * its two SyncE outputs. Writers of @src hold cgu_synce_lock of the adapter.
+ */
+struct ice_dpll_rclk_mux {
+	struct dpll_pin *src;
+};
+
+/**
  * struct ice_adapter - PCI adapter resources shared across PFs
  * @devlink: ice adapter's devlink (whole dev devlink)
  * @ptp_gltsyn_time_lock: Spinlock protecting access to the GLTSYN_TIME
@@ -44,6 +57,7 @@ struct ice_port_list {
  *               Index 0 = PHY0, index 1 = PHY1. Used on E825C devices.
  * @cgu_synce_lock: Mutex serializing changes of the CGU registers R10 and R11,
  *                  which all PFs reach. Used on E825C devices.
+ * @rclk_mux: Recovered clock muxes of the CGU. Used on E825C devices.
  * @ctrl_pf: Control PF of the adapter
  * @ports: Ports list
  */
@@ -58,6 +72,7 @@ struct ice_adapter {
 	struct mutex cpi_phy_lock[ICE_E825_MAX_PHYS];
 	/* Serialize changes of the SyncE CGU registers (E825C only) */
 	struct mutex cgu_synce_lock;
+	struct ice_dpll_rclk_mux rclk_mux[ICE_SYNCE_CLK_NUM];
 
 	struct ice_pf *ctrl_pf;
 	struct ice_port_list ports;

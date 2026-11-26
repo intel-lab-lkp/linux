@@ -557,6 +557,37 @@ ice_dpll_pin_store_state(struct ice_dpll_pin *pin, int parent, bool state)
 }
 
 /**
+ * ice_dpll_rclk_mux_sel_get - get the input selected by a recovered clock mux
+ * @hw: pointer to the HW struct
+ * @output: SyncE output of the CGU fed by the mux
+ * @sel: on success holds the selected input
+ *
+ * Return:
+ * * 0 - OK
+ * * negative - error
+ */
+static int ice_dpll_rclk_mux_sel_get(struct ice_hw *hw,
+				     enum ice_synce_clk output, u8 *sel)
+{
+	int err;
+	u32 reg;
+
+	if (output == ICE_SYNCE_CLK0) {
+		err = ice_read_cgu_reg(hw, ICE_CGU_R10, &reg);
+		if (err)
+			return err;
+		*sel = FIELD_GET(ICE_CGU_R10_SYNCE_S_REF_CLK, reg);
+	} else {
+		err = ice_read_cgu_reg(hw, ICE_CGU_R11, &reg);
+		if (err)
+			return err;
+		*sel = FIELD_GET(ICE_CGU_R11_SYNCE_S_BYP_CLK, reg);
+	}
+
+	return 0;
+}
+
+/**
  * ice_dpll_rclk_update_e825c - updates the state of rclk pin on e825c device
  * @pf: private board struct
  * @pin: pointer to a pin
@@ -571,28 +602,19 @@ ice_dpll_pin_store_state(struct ice_dpll_pin *pin, int parent, bool state)
 static int ice_dpll_rclk_update_e825c(struct ice_pf *pf,
 				      struct ice_dpll_pin *pin)
 {
-	u8 rclk_bits;
-	int err;
-	u32 reg;
+	u8 port = pf->ptp.port.port_num + ICE_CGU_BYPASS_MUX_OFFSET_E825C;
+	int err, i;
+	u8 sel;
 
 	if (pf->dplls.rclk.num_parents > ICE_SYNCE_CLK_NUM)
 		return -EINVAL;
 
-	err = ice_read_cgu_reg(&pf->hw, ICE_CGU_R10, &reg);
-	if (err)
-		return err;
-
-	rclk_bits = FIELD_GET(ICE_CGU_R10_SYNCE_S_REF_CLK, reg);
-	ice_dpll_pin_store_state(pin, ICE_SYNCE_CLK0, rclk_bits ==
-		(pf->ptp.port.port_num + ICE_CGU_BYPASS_MUX_OFFSET_E825C));
-
-	err = ice_read_cgu_reg(&pf->hw, ICE_CGU_R11, &reg);
-	if (err)
-		return err;
-
-	rclk_bits = FIELD_GET(ICE_CGU_R11_SYNCE_S_BYP_CLK, reg);
-	ice_dpll_pin_store_state(pin, ICE_SYNCE_CLK1, rclk_bits ==
-		(pf->ptp.port.port_num + ICE_CGU_BYPASS_MUX_OFFSET_E825C));
+	for (i = 0; i < ICE_SYNCE_CLK_NUM; i++) {
+		err = ice_dpll_rclk_mux_sel_get(&pf->hw, i, &sel);
+		if (err)
+			return err;
+		ice_dpll_pin_store_state(pin, i, sel == port);
+	}
 
 	return 0;
 }
@@ -2021,6 +2043,40 @@ ice_dpll_phase_offset_get(const struct dpll_pin *pin, void *pin_priv,
 }
 
 /**
+ * ice_dpll_rclk_src_sync - record the port a recovered clock mux routes
+ * @pf: board private structure
+ * @output: SyncE output of the CGU fed by the mux
+ *
+ * Read the input selected by the mux. Record the recovered clock pin of the
+ * PF as the source of the mux when the mux routes the port of the PF, and no
+ * pin when it routes no port. When it routes another port, keep the record
+ * unless it names the PF.
+ *
+ * Context: Called under adapter->cgu_synce_lock
+ * Return:
+ * * 0 - OK
+ * * negative - error
+ */
+static int ice_dpll_rclk_src_sync(struct ice_pf *pf, enum ice_synce_clk output)
+{
+	u8 port = pf->ptp.port.port_num + ICE_CGU_BYPASS_MUX_OFFSET_E825C;
+	struct ice_dpll_rclk_mux *mux = &pf->adapter->rclk_mux[output];
+	struct dpll_pin *pin = pf->dplls.rclk.pin;
+	int err;
+	u8 sel;
+
+	err = ice_dpll_rclk_mux_sel_get(&pf->hw, output, &sel);
+	if (err)
+		return err;
+	if (sel == port)
+		WRITE_ONCE(mux->src, pin);
+	else if (sel < ICE_CGU_BYPASS_MUX_OFFSET_E825C || mux->src == pin)
+		WRITE_ONCE(mux->src, NULL);
+
+	return 0;
+}
+
+/**
  * ice_dpll_synce_update_e825c - setting PHY recovered clock pins on e825c
  * @hw: Pointer to the HW struct
  * @ena: true if enable, false in disable
@@ -2028,6 +2084,7 @@ ice_dpll_phase_offset_get(const struct dpll_pin *pin, void *pin_priv,
  * @output: output pin, we have two in E825C
  *
  * DPLL subsystem callback. Set proper signals to recover clock from port.
+ * Record in the adapter which port the mux routes.
  *
  * Context: Called under pf->dplls.lock, acquires adapter->cgu_synce_lock
  * Return:
@@ -2043,8 +2100,17 @@ static int ice_dpll_synce_update_e825c(struct ice_hw *hw, bool ena,
 	mutex_lock(&pf->adapter->cgu_synce_lock);
 	/* configure the mux to deliver proper signal to DPLL from the MUX */
 	err = ice_tspll_cfg_bypass_mux_e825c(hw, ena, port_num, output);
-	if (!err)
+	if (!err) {
+		/* A disabled mux routes no port, whichever it routed before */
+		WRITE_ONCE(pf->adapter->rclk_mux[output].src,
+			   ena ? pf->dplls.rclk.pin : NULL);
 		err = ice_tspll_cfg_synce_ethdiv_e825c(hw, output);
+	} else if (ice_dpll_rclk_src_sync(pf, output)) {
+		/* The routing is unknown after a partial write that cannot
+		 * be read back, record no port.
+		 */
+		WRITE_ONCE(pf->adapter->rclk_mux[output].src, NULL);
+	}
 	mutex_unlock(&pf->adapter->cgu_synce_lock);
 	if (err)
 		return err;
@@ -2053,6 +2119,48 @@ static int ice_dpll_synce_update_e825c(struct ice_hw *hw, bool ena,
 		output, str_enabled_disabled(ena));
 
 	return 0;
+}
+
+/**
+ * ice_dpll_rclk_src_init - record the muxes that route the port of the PF
+ * @pf: board private structure
+ *
+ * Record the recovered clock pin of the PF as the source of the recovered
+ * clock muxes that route the port of the PF, see ice_dpll_rclk_src_sync().
+ *
+ * Context: Acquires adapter->cgu_synce_lock
+ * Return:
+ * * 0 - success
+ * * negative - error
+ */
+static int ice_dpll_rclk_src_init(struct ice_pf *pf)
+{
+	int err = 0, i;
+
+	mutex_lock(&pf->adapter->cgu_synce_lock);
+	for (i = 0; !err && i < ICE_SYNCE_CLK_NUM; i++)
+		err = ice_dpll_rclk_src_sync(pf, i);
+	mutex_unlock(&pf->adapter->cgu_synce_lock);
+
+	return err;
+}
+
+/**
+ * ice_dpll_rclk_src_fini - drop the PF as the source of recovered clock muxes
+ * @pf: board private structure
+ *
+ * Context: Acquires adapter->cgu_synce_lock
+ */
+static void ice_dpll_rclk_src_fini(struct ice_pf *pf)
+{
+	struct ice_adapter *adapter = pf->adapter;
+	int i;
+
+	mutex_lock(&adapter->cgu_synce_lock);
+	for (i = 0; i < ICE_SYNCE_CLK_NUM; i++)
+		if (adapter->rclk_mux[i].src == pf->dplls.rclk.pin)
+			WRITE_ONCE(adapter->rclk_mux[i].src, NULL);
+	mutex_unlock(&adapter->cgu_synce_lock);
 }
 
 /**
@@ -3745,6 +3853,8 @@ static void ice_dpll_deinit_rclk_pin(struct ice_pf *pf)
 		dpll_pin_on_pin_unregister(parent->pin, rclk->pin,
 					   &ice_dpll_rclk_ops, rclk);
 	}
+	if (pf->hw.mac_type == ICE_MAC_GENERIC_3K_E825)
+		ice_dpll_rclk_src_fini(pf);
 	if (WARN_ON_ONCE(!vsi || !vsi->netdev))
 		return;
 	dpll_netdev_pin_clear(vsi->netdev);
@@ -4327,6 +4437,12 @@ static int ice_dpll_init_pins_e825(struct ice_pf *pf)
 
 	if (ret)
 		goto unregister_pins;
+
+	ret = ice_dpll_rclk_src_init(pf);
+	if (ret) {
+		ice_dpll_deinit_rclk_pin(pf);
+		goto unregister_pins;
+	}
 
 	ret = ice_dpll_init_txclk_pins(pf);
 	if (ret) {
