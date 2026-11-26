@@ -8,7 +8,9 @@
 //! [`include/linux/pid.h`](srctree/include/linux/pid.h)
 
 use crate::{bindings, sync::aref::AlwaysRefCounted, types::Opaque};
-use core::ptr;
+use core::ptr::{
+    NonNull, //
+};
 
 /// Wraps the kernel's `struct pid_namespace`. Thread safe.
 ///
@@ -43,13 +45,13 @@ impl PidNamespace {
 // SAFETY: Instances of `PidNamespace` are always reference-counted.
 unsafe impl AlwaysRefCounted for PidNamespace {
     #[inline]
-    fn inc_ref(&self) {
-        // SAFETY: The existence of a shared reference means that the refcount is nonzero.
-        unsafe { bindings::get_pid_ns(self.as_ptr()) };
+    unsafe fn inc_ref(obj: NonNull<Self>) {
+        // SAFETY: The safety requirements guarantee that `obj` points to a valid object.
+        unsafe { bindings::get_pid_ns(obj.as_ref().as_ptr()) };
     }
 
     #[inline]
-    unsafe fn dec_ref(obj: ptr::NonNull<PidNamespace>) {
+    unsafe fn dec_ref(obj: NonNull<PidNamespace>) {
         // SAFETY: The safety requirements guarantee that the refcount is non-zero.
         unsafe { bindings::put_pid_ns(obj.cast().as_ptr()) }
     }
