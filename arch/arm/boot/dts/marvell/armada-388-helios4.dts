@@ -300,11 +300,11 @@
 						       "mpp54";
 					marvell,function = "gpio";
 				};
-				helios_fan1_pins: helios_fan1_pins {
+				helios_fan1_pins: helios-fan1-pins {
 					marvell,pins = "mpp41", "mpp43";
 					marvell,function = "gpio";
 				};
-				helios_fan2_pins: helios_fan2_pins {
+				helios_fan2_pins: helios-fan2-pins {
 					marvell,pins = "mpp48", "mpp55";
 					marvell,function = "gpio";
 				};
