@@ -57,7 +57,6 @@
  * Similarly allow for ISA level checks that take into account knowledge of the
  * ISA targeted by the kernel build, provided by MIPS_ISA_REV.
  */
-#define __isa_ge_and_flag(isa, flag)	((MIPS_ISA_REV >= (isa)) && __isa(flag))
 #define __isa_ge_or_flag(isa, flag)	((MIPS_ISA_REV >= (isa)) || __isa(flag))
 #define __isa_lt_and_flag(isa, flag)	((MIPS_ISA_REV < (isa)) && __isa(flag))
 #define __isa_range(ge, lt) \
@@ -317,7 +316,8 @@
 				 __isa_range_or_flag(5, 6, MIPS_CPU_ISA_M64R5))
 #endif
 #ifndef cpu_has_mips64r6
-# define cpu_has_mips64r6	__isa_ge_and_flag(6, MIPS_CPU_ISA_M64R6)
+# define cpu_has_mips64r6	(cpu_has_64bits && \
+				 __isa_ge_or_flag(6, MIPS_CPU_ISA_M64R6))
 #endif
 
 /*
