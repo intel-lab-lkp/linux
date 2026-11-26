@@ -40,6 +40,18 @@ properties:
     default: 200
     $ref: /schemas/types.yaml#/definitions/uint32
 
+  smsc,led-mode:
+    description: |
+      LED function mode.
+
+      This value will apply a predefined configuration to all six LED pins of
+      both external ports. See the "LED Operation" section of the datasheet.
+
+      When the property is absent, the value sampled from the configuration
+      straps is kept.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 0
+
 required:
   - compatible
   - reg
@@ -48,6 +60,19 @@ unevaluatedProperties: false
 
 allOf:
   - $ref: dsa.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: microchip,lan9354-mdio
+    then:
+      properties:
+        smsc,led-mode:
+          enum: [0, 1, 2, 3, 4, 5, 7]
+    else:
+      properties:
+        smsc,led-mode:
+          maximum: 3
 
 examples:
   - |
