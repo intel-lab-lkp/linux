@@ -61,19 +61,6 @@ static int call_dpll_notifiers(unsigned long action, void *info)
 	return raw_notifier_call_chain(&dpll_notifier_chain, action, info);
 }
 
-void dpll_device_notify(struct dpll_device *dpll, unsigned long action)
-{
-	struct dpll_device_notifier_info info = {
-		.dpll = dpll,
-		.id = dpll->id,
-		.idx = dpll->device_idx,
-		.clock_id = dpll->clock_id,
-		.type = dpll->type,
-	};
-
-	call_dpll_notifiers(action, &info);
-}
-
 void dpll_pin_notify(struct dpll_pin *pin, unsigned long action)
 {
 	struct dpll_pin_notifier_info info = {

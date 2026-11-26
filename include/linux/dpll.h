@@ -211,20 +211,9 @@ typedef struct ref_tracker *dpll_tracker;
 typedef struct {} dpll_tracker;
 #endif
 
-#define DPLL_DEVICE_CREATED	1
-#define DPLL_DEVICE_DELETED	2
-#define DPLL_DEVICE_CHANGED	3
 #define DPLL_PIN_CREATED	4
 #define DPLL_PIN_DELETED	5
 #define DPLL_PIN_CHANGED	6
-
-struct dpll_device_notifier_info {
-	struct dpll_device *dpll;
-	u32 id;
-	u32 idx;
-	u64 clock_id;
-	enum dpll_type type;
-};
 
 struct dpll_pin_notifier_info {
 	struct dpll_pin *pin;

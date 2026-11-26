@@ -891,13 +891,11 @@ err_free_msg:
 
 int dpll_device_create_ntf(struct dpll_device *dpll)
 {
-	dpll_device_notify(dpll, DPLL_DEVICE_CREATED);
 	return dpll_device_event_send(DPLL_CMD_DEVICE_CREATE_NTF, dpll);
 }
 
 int dpll_device_delete_ntf(struct dpll_device *dpll)
 {
-	dpll_device_notify(dpll, DPLL_DEVICE_DELETED);
 	return dpll_device_event_send(DPLL_CMD_DEVICE_DELETE_NTF, dpll);
 }
 
@@ -912,7 +910,6 @@ int dpll_device_delete_ntf(struct dpll_device *dpll)
 int __dpll_device_change_ntf(struct dpll_device *dpll)
 {
 	lockdep_assert_held(&dpll_lock);
-	dpll_device_notify(dpll, DPLL_DEVICE_CHANGED);
 	return dpll_device_event_send(DPLL_CMD_DEVICE_CHANGE_NTF, dpll);
 }
 EXPORT_SYMBOL_GPL(__dpll_device_change_ntf);
