@@ -43,13 +43,48 @@ static const struct drm_connector_funcs vkms_connector_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
 
+static int vkms_connector_read_block(void *context, u8 *buf, unsigned int block, size_t len)
+{
+	struct vkms_config_connector *config = context;
+	unsigned int edid_len;
+	const u8 *edid = vkms_config_connector_get_edid(config, &edid_len);
+
+	if (block * len + len > edid_len)
+		return 1;
+	memcpy(buf, &edid[block * len], len);
+	return 0;
+}
+
 static int vkms_conn_get_modes(struct drm_connector *connector)
 {
-	int count;
+	struct vkms_connector *vkms_connector = drm_connector_to_vkms_connector(connector);
+	const struct drm_edid *drm_edid = NULL;
+	int count = 0;
+	struct vkms_config_connector *cfg = vkms_config_connector_get(vkms_connector->cfg);
 
-	/* Use the default modes list from DRM */
-	count = drm_add_modes_noedid(connector, XRES_MAX, YRES_MAX);
-	drm_set_preferred_mode(connector, XRES_DEF, YRES_DEF);
+	if (vkms_config_connector_get_edid_enabled(cfg)) {
+		/*
+		 * Hold rcu_read_lock() for the entire duration so that
+		 * the EDID data accessed via the callback remains valid.
+		 */
+		rcu_read_lock();
+		drm_edid = drm_edid_read_custom(connector,
+						vkms_connector_read_block, cfg);
+
+		drm_edid_connector_update(connector, drm_edid);
+
+		count = drm_edid_connector_add_modes(connector);
+
+		drm_edid_free(drm_edid);
+		rcu_read_unlock();
+	} else {
+		drm_edid_connector_update(connector, NULL);
+
+		count = drm_add_modes_noedid(connector, XRES_MAX, YRES_MAX);
+		drm_set_preferred_mode(connector, XRES_DEF, YRES_DEF);
+	}
+
+	vkms_config_connector_put(cfg);
 
 	return count;
 }
@@ -119,6 +154,13 @@ static int __must_check vkms_connector_init(struct vkms_connector *connector,
 			drm_connector_attach_hdr_output_metadata_property(&connector->base);
 		}
 	}
+
+	/*
+	 * The DRM core skips Virtual connectors when attaching the EDID
+	 * property; attach it here so an EDID set later can be stored.
+	 */
+	if (connector_cfg->type == DRM_MODE_CONNECTOR_VIRTUAL)
+		drm_connector_attach_edid_property(&connector->base);
 
 	return 0;
 }

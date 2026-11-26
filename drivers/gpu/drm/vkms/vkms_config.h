@@ -146,6 +146,22 @@ struct vkms_config_encoder {
 };
 
 /**
+ * struct vkms_config_edid - RCU-protected EDID data
+ *
+ * @edid: Pointer to the EDID data buffer
+ * @edid_len: Length of the EDID data
+ * @rcu: RCU head for safe freeing
+ *
+ * This struct ensures EDID data and its length are always accessed
+ * coherently by readers without requiring locks.
+ */
+struct vkms_config_edid {
+	const u8 *edid;
+	unsigned int edid_len;
+	struct rcu_head rcu;
+};
+
+/**
  * struct vkms_config_connector
  *
  * @link: Link to the others connector in vkms_config
@@ -157,6 +173,8 @@ struct vkms_config_encoder {
  *                         are the sames as ones accepted by
  *                         drm_mode_create_hdmi_colorspace_property() and
  *                         drm_mode_create_dp_colorspace_property()
+ * @edid_enabled: If true, create the EDID property
+ * @edid: RCU-protected EDID data. Readers must use rcu_read_lock() to access.
  * @possible_encoders: Array of encoders that can be used with this connector
  * @unlinked: Set when the connector was unlinked from config->connectors
  *            by vkms_config_destroy_connector()
@@ -175,6 +193,8 @@ struct vkms_config_connector {
 	int type;
 	enum drm_connector_status status;
 	u32 supported_colorspaces;
+	bool edid_enabled;
+	struct vkms_config_edid __rcu *edid;
 	struct xarray possible_encoders;
 	bool unlinked;
 
@@ -326,6 +346,61 @@ vkms_config_connector_get_supported_colorspaces(const struct vkms_config_connect
 {
 	return connector_cfg->supported_colorspaces;
 }
+
+/**
+ * vkms_config_connector_get_edid_enabled() - Check if EDID is enabled for a connector
+ * @connector_cfg: Connector configuration to check
+ *
+ * Returns:
+ * True if EDID is enabled for this connector, false otherwise.
+ */
+static inline bool
+vkms_config_connector_get_edid_enabled(const struct vkms_config_connector *connector_cfg)
+{
+	return connector_cfg->edid_enabled;
+}
+
+/**
+ * vkms_config_connector_set_edid_enabled() - Enable or disable EDID for a connector
+ * @connector_cfg: Connector configuration to modify
+ * @enabled: Whether to enable EDID for this connector
+ */
+static inline void
+vkms_config_connector_set_edid_enabled(struct vkms_config_connector *connector_cfg,
+				       bool enabled)
+{
+	connector_cfg->edid_enabled = enabled;
+}
+
+/**
+ * vkms_config_connector_get_edid() - Get the EDID data for a connector
+ * @connector_cfg: Connector configuration to get the EDID from
+ * @len: Pointer to store the length of the EDID data
+ *
+ * The caller must hold rcu_read_lock() when calling this function and
+ * while using the returned pointer.
+ *
+ * Returns:
+ * Pointer to the EDID data buffer, or NULL if no EDID is set.
+ * The length of the EDID data is stored in @len.
+ */
+static inline const u8 *
+vkms_config_connector_get_edid(const struct vkms_config_connector *connector_cfg, int *len)
+{
+	const struct vkms_config_edid *edid = rcu_dereference(connector_cfg->edid);
+
+	if (edid) {
+		*len = edid->edid_len;
+		return edid->edid;
+	}
+
+	*len = 0;
+	return NULL;
+}
+
+int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
+				   const u8 *edid, unsigned int len);
+
 
 /**
  * vkms_config_get_device_name() - Return the name of the device
