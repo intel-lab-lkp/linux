@@ -125,13 +125,13 @@ unsigned long norm_to_sys_addr(u8 socket_id, u8 die_id, u8 coh_st_inst_id, unsig
 	ctx.inputs.die_id = die_id;
 	ctx.inputs.coh_st_inst_id = coh_st_inst_id;
 
-	if (legacy_hole_en(&ctx) && !df_cfg.dram_hole_base)
-		return -EINVAL;
-
 	if (determine_node_id(&ctx, socket_id, die_id))
 		return -EINVAL;
 
 	if (get_address_map(&ctx))
+		return -EINVAL;
+
+	if (legacy_hole_en(&ctx) && !df_cfg.dram_hole_base)
 		return -EINVAL;
 
 	if (denormalize_address(&ctx))
