@@ -12,6 +12,7 @@
  */
 
 #include <linux/filelock.h>
+#include <linux/sched/signal.h>
 #include "qnx6.h"
 
 static unsigned qnx6_lfile_checksum(char *name, unsigned size)
@@ -131,8 +132,14 @@ static int qnx6_readdir(struct file *file, struct dir_context *ctx)
 	for ( ; !done && n < npages; n++, offset = 0) {
 		struct qnx6_dir_entry *de;
 		struct folio *folio;
-		char *kaddr = qnx6_get_folio(inode, n, &folio);
+		char *kaddr;
 		struct qnx6_dir_entry *limit;
+
+		if (fatal_signal_pending(current))
+			return -EINTR;
+		cond_resched();
+
+		kaddr = qnx6_get_folio(inode, n, &folio);
 
 		if (IS_ERR(kaddr)) {
 			pr_err("%s(): read failed\n", __func__);
