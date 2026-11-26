@@ -2416,8 +2416,7 @@ static int nvme_tcp_alloc_admin_queue(struct nvme_ctrl *ctrl)
 		if (ctrl->opts->tls_key)
 			pskid = key_serial(ctrl->opts->tls_key);
 		else if (ctrl->opts->tls) {
-			pskid = nvme_tls_psk_default(ctrl->opts->keyring,
-						      ctrl->opts->host->nqn,
+			pskid = nvme_tls_psk_default(ctrl->opts->host->nqn,
 						      ctrl->opts->subsysnqn);
 			if (!pskid) {
 				dev_err(ctrl->device, "no valid PSK found\n");

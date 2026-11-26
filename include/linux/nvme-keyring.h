@@ -10,20 +10,22 @@
 
 #if IS_ENABLED(CONFIG_NVME_KEYRING)
 
-struct key *nvme_tls_psk_refresh(struct key *keyring,
-		const char *hostnqn, const char *subnqn, u8 hmac_id,
-		u8 *data, size_t data_len, const char *digest);
-key_serial_t nvme_tls_psk_default(struct key *keyring,
-		const char *hostnqn, const char *subnqn);
+struct key *nvme_tls_psk_refresh(const char *hostnqn, const char *subnqn,
+		u8 hmac_id, u8 *data, size_t data_len, const char *digest);
+key_serial_t nvme_tls_psk_default(const char *hostnqn, const char *subnqn);
 
 key_serial_t nvme_keyring_id(void);
+const char *nvme_keyring_name(void);
+int nvme_keyring_link(struct key *keyring);
+int nvme_keyring_unlink(struct key *keyring);
 struct key *nvme_tls_key_lookup(key_serial_t key_id);
+
 #else
 static inline struct key *nvme_tls_psk_refresh(struct key *keyring,
-		const char *hostnqn, char *subnqn, u8 hmac_id,
+		const char *hostnqn, const char *subnqn, u8 hmac_id,
 		u8 *data, size_t data_len, const char *digest)
 {
-	return ERR_PTR(-ENOTSUPP);
+	return ERR_PTR(-EOPNOTSUPP);
 }
 static inline key_serial_t nvme_tls_psk_default(struct key *keyring,
 		const char *hostnqn, const char *subnqn)
@@ -34,9 +36,21 @@ static inline key_serial_t nvme_keyring_id(void)
 {
 	return 0;
 }
+static const char *nvme_keyring_name(void)
+{
+	return NULL;
+}
+static int nvme_keyring_link(struct key *keyring)
+{
+	return 0;
+}
+int nvme_keyring_unlink(struct key *keyring)
+{
+	return 0;
+}
 static inline struct key *nvme_tls_key_lookup(key_serial_t key_id)
 {
-	return ERR_PTR(-ENOTSUPP);
+	return ERR_PTR(-EOPNOTSUPP);
 }
 #endif /* !CONFIG_NVME_KEYRING */
 #endif /* _NVME_KEYRING_H */

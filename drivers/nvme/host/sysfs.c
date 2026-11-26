@@ -6,6 +6,7 @@
  */
 
 #include <linux/nvme-auth.h>
+#include <linux/nvme-keyring.h>
 #include <linux/blkdev.h>
 
 #include "nvme.h"
@@ -1069,6 +1070,8 @@ static ssize_t tls_keyring_show(struct device *dev,
 	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
 	struct key *keyring = ctrl->opts->keyring;
 
+	if (!keyring)
+		return sysfs_emit(buf, "%s\n", nvme_keyring_name());
 	return sysfs_emit(buf, "%s\n", keyring->description);
 }
 static DEVICE_ATTR_RO(tls_keyring);

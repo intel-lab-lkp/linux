@@ -22,6 +22,24 @@ key_serial_t nvme_keyring_id(void)
 }
 EXPORT_SYMBOL_GPL(nvme_keyring_id);
 
+const char *nvme_keyring_name(void)
+{
+	return nvme_keyring->description;
+}
+EXPORT_SYMBOL_GPL(nvme_keyring_name);
+
+int nvme_keyring_link(struct key *keyring)
+{
+	return key_link(nvme_keyring, keyring);
+}
+EXPORT_SYMBOL_GPL(nvme_keyring_link);
+
+int nvme_keyring_unlink(struct key *keyring)
+{
+	return key_unlink(nvme_keyring, keyring);
+}
+EXPORT_SYMBOL_GPL(nvme_keyring_unlink);
+
 struct key *nvme_tls_key_lookup(key_serial_t key_id)
 {
 	struct key *key = key_lookup(key_id);
@@ -88,14 +106,12 @@ static struct key_type nvme_tls_psk_key_type = {
 	.read           = user_read,
 };
 
-static struct key *nvme_tls_psk_lookup(struct key *keyring,
-		const char *hostnqn, const char *subnqn,
+static struct key *nvme_tls_psk_lookup(const char *hostnqn, const char *subnqn,
 		u8 hmac, u8 psk_ver, bool generated)
 {
 	char *identity;
 	size_t identity_len = (NVMF_NQN_SIZE) * 2 + 11;
 	key_ref_t keyref;
-	key_serial_t keyring_id;
 
 	identity = kzalloc(identity_len, GFP_KERNEL);
 	if (!identity)
@@ -104,12 +120,8 @@ static struct key *nvme_tls_psk_lookup(struct key *keyring,
 	snprintf(identity, identity_len, "NVMe%u%c%02u %s %s",
 		 psk_ver, generated ? 'G' : 'R', hmac, hostnqn, subnqn);
 
-	if (!keyring)
-		keyring = nvme_keyring;
-	keyring_id = key_serial(keyring);
-	pr_debug("keyring %x lookup tls psk '%s'\n",
-		 keyring_id, identity);
-	keyref = keyring_search(make_key_ref(keyring, true),
+	pr_debug("lookup tls psk '%s'\n", identity);
+	keyref = keyring_search(make_key_ref(nvme_keyring, true),
 				&nvme_tls_psk_key_type,
 				identity, false);
 	if (IS_ERR(keyref)) {
@@ -125,7 +137,6 @@ static struct key *nvme_tls_psk_lookup(struct key *keyring,
 
 /**
  * nvme_tls_psk_refresh - Refresh TLS PSK
- * @keyring: Keyring holding the TLS PSK
  * @hostnqn: Host NQN to use
  * @subnqn: Subsystem NQN to use
  * @hmac_id: Hash function identifier
@@ -139,9 +150,8 @@ static struct key *nvme_tls_psk_lookup(struct key *keyring,
  *
  * Returns the updated key success or an error pointer otherwise.
  */
-struct key *nvme_tls_psk_refresh(struct key *keyring,
-		const char *hostnqn, const char *subnqn, u8 hmac_id,
-		u8 *data, size_t data_len, const char *digest)
+struct key *nvme_tls_psk_refresh(const char *hostnqn, const char *subnqn,
+		u8 hmac_id, u8 *data, size_t data_len, const char *digest)
 {
 	key_perm_t keyperm =
 		KEY_POS_SEARCH | KEY_POS_VIEW | KEY_POS_READ |
@@ -149,7 +159,6 @@ struct key *nvme_tls_psk_refresh(struct key *keyring,
 		KEY_USR_SEARCH | KEY_USR_VIEW | KEY_USR_READ;
 	char *identity;
 	key_ref_t keyref;
-	key_serial_t keyring_id;
 	struct key *key;
 
 	if (!hostnqn || !subnqn || !data || !data_len)
@@ -160,12 +169,8 @@ struct key *nvme_tls_psk_refresh(struct key *keyring,
 	if (!identity)
 		return ERR_PTR(-ENOMEM);
 
-	if (!keyring)
-		keyring = nvme_keyring;
-	keyring_id = key_serial(keyring);
-	pr_debug("keyring %x refresh tls psk '%s'\n",
-		 keyring_id, identity);
-	keyref = key_create_or_update(make_key_ref(keyring, true),
+	pr_debug("refresh tls psk '%s'\n", identity);
+	keyref = key_create_or_update(make_key_ref(nvme_keyring, true),
 				"psk", identity, data, data_len,
 				keyperm, KEY_ALLOC_NOT_IN_QUOTA |
 				      KEY_ALLOC_BUILT_IN |
@@ -226,10 +231,18 @@ static struct nvme_tls_psk_priority_list {
 };
 
 /*
- * nvme_tls_psk_default - Return the preferred PSK to use for TLS ClientHello
+ * nvme_tls_psk_default - Select the preferred PSK to use for TLS ClientHello
+ * @hostnqn: Host NQN of the NVME TLS connection
+ * @subnqn: Subsystem NQN of the NVME TLS connection
+ *
+ * Looks up the preferred PSK to be used for the TLC ClientHello.
+ * The preferred PSK is the first matching PSK from the nvme_tls_psk_prio
+ * array.
+ *
+ * Returns: the key serial number of the preferred PSK or 0 if no matchine
+ * PSK was found.
  */
-key_serial_t nvme_tls_psk_default(struct key *keyring,
-		      const char *hostnqn, const char *subnqn)
+key_serial_t nvme_tls_psk_default(const char *hostnqn, const char *subnqn)
 {
 	struct key *tls_key;
 	key_serial_t tls_key_id;
@@ -240,8 +253,8 @@ key_serial_t nvme_tls_psk_default(struct key *keyring,
 		u8 ver = nvme_tls_psk_prio[prio].psk_ver;
 		enum nvme_tcp_tls_cipher cipher = nvme_tls_psk_prio[prio].cipher;
 
-		tls_key = nvme_tls_psk_lookup(keyring, hostnqn, subnqn,
-					      cipher, ver, generated);
+		tls_key = nvme_tls_psk_lookup(hostnqn, subnqn, cipher,
+					      ver, generated);
 		if (!IS_ERR(tls_key)) {
 			tls_key_id = tls_key->serial;
 			key_put(tls_key);

@@ -726,8 +726,7 @@ static int nvme_auth_secure_concat(struct nvme_ctrl *ctrl,
 		goto out_free_digest;
 	}
 
-	tls_key = nvme_tls_psk_refresh(ctrl->opts->keyring,
-				       ctrl->opts->host->nqn,
+	tls_key = nvme_tls_psk_refresh(ctrl->opts->host->nqn,
 				       ctrl->opts->subsysnqn, chap->hash_id,
 				       tls_psk, psk_len, digest);
 	if (IS_ERR(tls_key)) {

@@ -995,7 +995,11 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 				ret = PTR_ERR(key);
 				goto out;
 			}
-			key_put(opts->keyring);
+			ret = nvme_keyring_link(opts->keyring);
+			if (ret) {
+				key_put(key);
+				goto out;
+			}
 			opts->keyring = key;
 			break;
 		case NVMF_OPT_TLS_KEY:
@@ -1296,7 +1300,12 @@ static int nvmf_check_allowed_opts(struct nvmf_ctrl_options *opts,
 void nvmf_free_options(struct nvmf_ctrl_options *opts)
 {
 	nvmf_host_put(opts->host);
-	key_put(opts->keyring);
+	if (opts->keyring) {
+		int ret = nvme_keyring_unlink(opts->keyring);
+
+		WARN_ON(ret);
+		key_put(opts->keyring);
+	}
 	key_put(opts->tls_key);
 	kfree(opts->transport);
 	kfree(opts->traddr);
