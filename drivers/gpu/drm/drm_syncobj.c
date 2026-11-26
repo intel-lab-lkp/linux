@@ -1252,59 +1252,38 @@ static int drm_syncobj_array_wait(struct drm_device *dev,
 	return 0;
 }
 
-static int drm_syncobj_array_find(struct drm_file *file_private,
-				  void __user *user_handles,
-				  uint32_t count_handles,
-				  struct drm_syncobj ***syncobjs_out)
-{
-	uint32_t i, *handles;
+struct syncobj_array {
 	struct drm_syncobj **syncobjs;
-	int ret;
+	unsigned int count;
+};
 
-	if (count_handles > DRM_SYNCOBJ_MAX_HANDLES)
-		return -EINVAL;
-
-	handles = vmemdup_array_user(user_handles, count_handles,
-				     sizeof(*handles));
-	if (IS_ERR(handles))
-		return PTR_ERR(handles);
-
-	syncobjs = kvmalloc_objs(*syncobjs, count_handles);
-	if (syncobjs == NULL) {
-		ret = -ENOMEM;
-		goto err_free_handles;
-	}
-
-	for (i = 0; i < count_handles; i++) {
-		syncobjs[i] = drm_syncobj_find(file_private, handles[i]);
-		if (!syncobjs[i]) {
-			ret = -ENOENT;
-			goto err_put_syncobjs;
-		}
-	}
-
-	kvfree(handles);
-	*syncobjs_out = syncobjs;
-	return 0;
-
-err_put_syncobjs:
-	while (i-- > 0)
-		drm_syncobj_put(syncobjs[i]);
-	kvfree(syncobjs);
-err_free_handles:
-	kvfree(handles);
-
-	return ret;
+static void syncobj_array_free(struct syncobj_array *a)
+{
+	for (unsigned int i = 0; i < a->count; i++)
+		drm_syncobj_put(a->syncobjs[i]);
 }
 
-static void drm_syncobj_array_free(struct drm_syncobj **syncobjs,
-				   uint32_t count)
-{
-	uint32_t i;
+DEFINE_FREE(syncobj_array, struct syncobj_array, syncobj_array_free(&_T))
 
-	for (i = 0; i < count; i++)
-		drm_syncobj_put(syncobjs[i]);
-	kvfree(syncobjs);
+static int drm_syncobj_array_find(struct drm_file *file_private,
+				  void __user *user_handles, unsigned int count,
+				  struct syncobj_array *array)
+{
+	u32 *handles __free(kvfree) = NULL;
+	unsigned int i;
+
+	handles = vmemdup_array_user(user_handles, count, sizeof(*handles));
+	if (IS_ERR(handles))
+		return PTR_ERR(no_free_ptr(handles));
+
+	for (i = 0; i < count; i++) {
+		array->syncobjs[i] = drm_syncobj_find(file_private, handles[i]);
+		if (!array->syncobjs[i])
+			return -ENOENT;
+		array->count++;
+	}
+
+	return 0;
 }
 
 int
@@ -1312,10 +1291,11 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 		       struct drm_file *file_private)
 {
 	struct drm_syncobj_wait *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
-	int ret = 0;
+	int ret;
 
 	if (!drm_core_check_feature(dev, DRIVER_SYNCOBJ))
 		return -EOPNOTSUPP;
@@ -1329,11 +1309,17 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 
 	if (args->count_handles == 0)
 		return 0;
+	else if (args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
+		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
@@ -1345,8 +1331,6 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_wait(dev, file_private,
 				     args, NULL, syncobjs, false, tp);
 
-	drm_syncobj_array_free(syncobjs, args->count_handles);
-
 	return ret;
 }
 
@@ -1355,7 +1339,8 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 				struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_wait *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
 	int ret = 0;
@@ -1373,11 +1358,17 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 
 	if (args->count_handles == 0)
 		return 0;
+	else if (args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
+		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
@@ -1388,8 +1379,6 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 
 	ret = drm_syncobj_array_wait(dev, file_private,
 				     NULL, args, syncobjs, true, tp);
-
-	drm_syncobj_array_free(syncobjs, args->count_handles);
 
 	return ret;
 }
@@ -1502,7 +1491,8 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 			struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	uint32_t i;
 	int ret;
 
@@ -1512,20 +1502,23 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 	if (args->pad != 0)
 		return -EINVAL;
 
-	if (args->count_handles == 0)
+	if (args->count_handles == 0 ||
+	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
 	for (i = 0; i < args->count_handles; i++)
 		drm_syncobj_replace_fence(syncobjs[i], NULL);
-
-	drm_syncobj_array_free(syncobjs, args->count_handles);
 
 	return 0;
 }
@@ -1535,7 +1528,8 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 			 struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	uint32_t i;
 	int ret;
 
@@ -1545,13 +1539,18 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 	if (args->pad != 0)
 		return -EINVAL;
 
-	if (args->count_handles == 0)
+	if (args->count_handles == 0 ||
+	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
@@ -1560,8 +1559,6 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 		if (ret < 0)
 			break;
 	}
-
-	drm_syncobj_array_free(syncobjs, args->count_handles);
 
 	return ret;
 }
@@ -1589,9 +1586,10 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 				  struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	struct syncobj_chains chains __free(syncobj_chains) = {};
 	u64 *points __free(kvfree) = NULL;
-	struct drm_syncobj **syncobjs;
 	unsigned int i;
 	int ret;
 
@@ -1601,40 +1599,39 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 	if (args->flags != 0)
 		return -EINVAL;
 
-	if (args->count_handles == 0)
+	if (args->count_handles == 0 ||
+	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
 	points = kvmalloc_objs(*points, args->count_handles);
-	if (!points) {
-		ret = -ENOMEM;
-		goto out;
-	}
-	if (!u64_to_user_ptr(args->points)) {
+	if (!points)
+		return -ENOMEM;
+
+	if (!u64_to_user_ptr(args->points))
 		memset(points, 0, args->count_handles * sizeof(u64));
-	} else if (copy_from_user(points, u64_to_user_ptr(args->points),
-				  sizeof(u64) * args->count_handles)) {
-		ret = -EFAULT;
-		goto out;
-	}
+	else if (copy_from_user(points, u64_to_user_ptr(args->points),
+				sizeof(u64) * args->count_handles))
+		return -EFAULT;
 
 	chains.chains = kvmalloc_objs(*chains.chains, args->count_handles);
-	if (!chains.chains) {
-		ret = -ENOMEM;
-		goto out;
-	}
+	if (!chains.chains)
+		return -ENOMEM;
+
 	for (i = 0; i < args->count_handles; i++) {
 		chains.chains[i] = dma_fence_chain_alloc();
-		if (!chains.chains[i]) {
-			ret = -ENOMEM;
-			goto out;
-		}
+		if (!chains.chains[i])
+			return -ENOMEM;
 		chains.count++;
 	}
 
@@ -1647,9 +1644,6 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 		dma_fence_put(fence);
 	}
 
-out:
-	drm_syncobj_array_free(syncobjs, args->count_handles);
-
 	return ret;
 }
 
@@ -1657,7 +1651,8 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 			    struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	struct syncobj_array array __free(syncobj_array) = {};
 	uint64_t __user *points = u64_to_user_ptr(args->points);
 	uint32_t i;
 	int ret;
@@ -1668,13 +1663,18 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 	if (args->flags & ~DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED)
 		return -EINVAL;
 
-	if (args->count_handles == 0)
+	if (args->count_handles == 0 ||
+	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
+	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
+	if (!syncobjs)
+		return -ENOMEM;
+
+	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
-				     args->count_handles,
-				     &syncobjs);
+				     args->count_handles, &array);
 	if (ret < 0)
 		return ret;
 
@@ -1717,7 +1717,6 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 		if (ret)
 			break;
 	}
-	drm_syncobj_array_free(syncobjs, args->count_handles);
 
 	return ret;
 }
