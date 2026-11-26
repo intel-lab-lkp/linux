@@ -19,19 +19,20 @@
 
 #include "nvmet.h"
 
-static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
+static int nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 				  struct key *new_key, bool new_generated)
 {
 	key_serial_t old_key_id = 0, new_key_id = key_serial(new_key);
 	struct key *key = NULL;
 	bool generated = false;
+	int ret;
 
 	if (set_ctrl) {
 		if (host->dhchap_ctrl_key) {
 			if (host->dhchap_ctrl_key == new_key_id) {
 				if (new_key && new_generated)
 					key_revoke(new_key);
-				return;
+				return 0;
 			}
 			old_key_id = host->dhchap_ctrl_key;
 			generated = host->dhchap_ctrl_key_generated;
@@ -44,7 +45,7 @@ static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 			if (host->dhchap_key == new_key_id) {
 				if (new_key && new_generated)
 					key_revoke(new_key);
-				return;
+				return 0;
 			}
 			old_key_id = host->dhchap_key;
 			generated = host->dhchap_key_generated;
@@ -53,18 +54,37 @@ static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 		host->dhchap_key = new_key_id;
 		host->dhchap_key_generated = new_generated;
 	}
+	if (new_key && !new_generated) {
+		ret = nvme_keyring_link(new_key);
+		if (ret < 0) {
+			pr_warn("%s: failed to link %s key %08x\n",
+				__func__, set_ctrl ? "ctrl" : "host",
+				key_serial(new_key));
+			return ret;
+		}
+	}
+
 	if (!old_key_id)
-		return;
+		return 0;
 
 	key = key_lookup(old_key_id);
 	if (IS_ERR(key))
-		return;
+		return PTR_ERR(key);
 	if (generated) {
 		pr_debug("%s: revoke %s key %08x\n", __func__,
 			 set_ctrl ? "ctrl" : "host", key_serial(key));
 		key_revoke(key);
+		ret = 0;
+	} else {
+		ret = nvme_keyring_unlink(key);
+		if (ret < 0) {
+			pr_warn("%s: failed to unlink %s key %08x\n",
+				__func__, set_ctrl ? "ctrl" : "host",
+				key_serial(new_key));
+		}
 	}
 	key_put(key);
+	return ret;
 }
 
 void nvmet_auth_clear_key(struct nvmet_host *host)
@@ -79,12 +99,13 @@ int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 	bool generated = false;
 	struct key *key;
 	size_t len;
+	int ret;
 
 	if (!secret || !strlen(secret)) {
 		down_write(&nvmet_config_sem);
-		nvmet_auth_update_key(host, set_ctrl, NULL, false);
+		ret = nvmet_auth_update_key(host, set_ctrl, NULL, false);
 		up_write(&nvmet_config_sem);
-		return 0;
+		return ret;
 	}
 	len = strcspn(secret, "\n");
 	key = nvme_auth_extract_key(secret, len, &generated);
@@ -102,10 +123,10 @@ int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 	}
 	up_read(&key->sem);
 	down_write(&nvmet_config_sem);
-	nvmet_auth_update_key(host, set_ctrl, key, generated);
+	ret = nvmet_auth_update_key(host, set_ctrl, key, generated);
 	up_write(&nvmet_config_sem);
 	key_put(key);
-	return 0;
+	return ret;
 }
 
 int nvmet_setup_dhgroup(struct nvmet_ctrl *ctrl, u8 dhgroup_id)

@@ -1115,7 +1115,17 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			ret = PTR_ERR(key);
 			goto out;
 		}
-		pr_debug("using dhchap host key %08x\n", key_serial(key));
+		if (!opts->dhchap_key_generated) {
+			pr_debug("linking dhchap host key %08x\n", key_serial(key));
+			ret = nvme_keyring_link(key);
+			if (ret) {
+				pr_debug("failed to link dhchap host key %08x\n",
+					 key_serial(key));
+				key_put(key);
+				goto out;
+			}
+		} else
+			pr_debug("using dhchap host key %08x\n", key_serial(key));
 		opts->dhchap_key = key_serial(key);
 		key_put(key);
 #endif
@@ -1133,7 +1143,17 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			ret = PTR_ERR(key);
 			goto out;
 		}
-		pr_debug("using dhchap ctrl key %08x\n", key_serial(key));
+		if (!opts->dhchap_ctrl_key_generated) {
+			pr_debug("linking dhchap ctrl key %08x\n", key_serial(key));
+			ret = nvme_keyring_link(key);
+			if (ret) {
+				pr_warn("failed to link dhchap ctrl key %08x\n",
+					key_serial(key));
+				key_put(key);
+				goto out;
+			}
+		} else
+			pr_debug("using dhchap ctrl key %08x\n", key_serial(key));
 		opts->dhchap_ctrl_key = key_serial(key);
 		key_put(key);
 #endif
@@ -1346,23 +1366,27 @@ void nvmf_free_options(struct nvmf_ctrl_options *opts)
 	struct key *key;
 
 	nvmf_host_put(opts->host);
-	if (opts->dhchap_key &&
-	    opts->dhchap_key_generated) {
+	if (opts->dhchap_key) {
 		key = key_lookup(opts->dhchap_key);
 		if (!IS_ERR(key)) {
-			pr_debug("revoke dhchap host key %08x\n",
-				 opts->dhchap_key);
-			key_revoke(key);
+			if (opts->dhchap_key_generated) {
+				pr_debug("revoke dhchap host key %08x\n",
+					 opts->dhchap_key);
+				key_revoke(key);
+			} else
+				nvme_keyring_unlink(key);
 			key_put(key);
 		}
 	}
-	if (opts->dhchap_ctrl_key &&
-	    opts->dhchap_ctrl_key_generated) {
+	if (opts->dhchap_ctrl_key) {
 		key = key_lookup(opts->dhchap_ctrl_key);
 		if (!IS_ERR(key)) {
-			pr_debug("revoke dhchap ctrl key %08x\n",
-				 opts->dhchap_ctrl_key);
-			key_revoke(key);
+			if (opts->dhchap_ctrl_key_generated) {
+				pr_debug("revoke dhchap ctrl key %08x\n",
+					 opts->dhchap_ctrl_key);
+				key_revoke(key);
+			} else
+				nvme_keyring_unlink(key);
 			key_put(key);
 		}
 	}
