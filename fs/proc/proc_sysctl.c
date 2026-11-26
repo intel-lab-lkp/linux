@@ -205,6 +205,7 @@ static void init_header(struct ctl_table_header *head,
 	head->parent = NULL;
 	head->node = node;
 	INIT_HLIST_HEAD(&head->inodes);
+	memset(&head->ctx, 0, sizeof(head->ctx));
 	if (node) {
 		const struct ctl_table *entry __maybe_unused;
 
@@ -446,12 +447,63 @@ static int sysctl_perm(struct ctl_table_header *head, const struct ctl_table *ta
 	return test_perm(mode, op);
 }
 
+/*
+ * Replace .data, .extra{1,2} or .mode when flagged. An unflagged entry is
+ * returned as it is.
+ */
+static const struct ctl_table *sysctl_overlay(struct ctl_table_header *head,
+					      const struct ctl_table *entry,
+					      struct ctl_table *buf)
+{
+	const struct sysctl_context *ctx = &head->ctx;
+	size_t idx;
+
+	if (!(entry->flags & SYSCTL_OVERLAY_MASK))
+		return entry;
+
+	/* The entry and the header arrive as a pair; anything else is a bug. */
+	idx = entry - head->ctl_table;
+	if (WARN_ON_ONCE(idx >= (size_t)head->ctl_table_size))
+		return ERR_PTR(-EINVAL);
+	*buf = *entry;
+
+	if (entry->flags & SYSCTL_OVERLAY_DATA) {
+		if (!ctx->data || !ctx->data[idx])
+			return ERR_PTR(-EINVAL);
+		buf->data = ctx->data[idx];
+	}
+	if (entry->flags & SYSCTL_OVERLAY_EXTRA1) {
+		if (!ctx->extra1 || !ctx->extra1[idx])
+			return ERR_PTR(-EINVAL);
+		buf->extra1 = ctx->extra1[idx];
+	}
+	if (entry->flags & SYSCTL_OVERLAY_EXTRA2) {
+		if (!ctx->extra2 || !ctx->extra2[idx])
+			return ERR_PTR(-EINVAL);
+		buf->extra2 = ctx->extra2[idx];
+	}
+	if (entry->flags & SYSCTL_OVERLAY_MODE) {
+		if (!ctx->mode || !ctx->mode[idx])
+			return ERR_PTR(-EINVAL);
+		buf->mode = ctx->mode[idx];
+	}
+
+	return buf;
+}
+
 static struct inode *proc_sys_make_inode(struct super_block *sb,
 		struct ctl_table_header *head, const struct ctl_table *table)
 {
 	struct ctl_table_root *root = head->root;
+	const struct ctl_table *view;
+	struct ctl_table overlaid;
 	struct inode *inode;
 	struct proc_inode *ei;
+
+	/* The mode comes from the overlaid entry; sysctl_entry keeps @table. */
+	view = sysctl_overlay(head, table, &overlaid);
+	if (IS_ERR(view))
+		return ERR_CAST(view);
 
 	inode = new_inode(sb);
 	if (!inode)
@@ -474,8 +526,8 @@ static struct inode *proc_sys_make_inode(struct super_block *sb,
 	spin_unlock(&sysctl_lock);
 
 	simple_inode_init_ts(inode);
-	inode->i_mode = table->mode;
-	if (!S_ISDIR(table->mode)) {
+	inode->i_mode = view->mode;
+	if (!S_ISDIR(view->mode)) {
 		inode->i_mode |= S_IFREG;
 		inode->i_op = &proc_sys_inode_operations;
 		inode->i_fop = &proc_sys_file_operations;
@@ -556,6 +608,7 @@ static ssize_t proc_sys_call_handler(struct kiocb *iocb, struct iov_iter *iter,
 	struct inode *inode = file_inode(iocb->ki_filp);
 	struct ctl_table_header *head = grab_header(inode);
 	const struct ctl_table *table = PROC_I(inode)->sysctl_entry;
+	struct ctl_table overlaid;
 	size_t count = iov_iter_count(iter);
 	char *kbuf;
 	ssize_t error;
@@ -567,6 +620,12 @@ static ssize_t proc_sys_call_handler(struct kiocb *iocb, struct iov_iter *iter,
 	 * At this point we know that the sysctl was not unregistered
 	 * and won't be until we finish.
 	 */
+	table = sysctl_overlay(head, table, &overlaid);
+	if (IS_ERR(table)) {
+		error = PTR_ERR(table);
+		goto out;
+	}
+
 	error = -EPERM;
 	if (sysctl_perm(head, table, write ? MAY_WRITE : MAY_READ))
 		goto out;
@@ -797,6 +856,7 @@ static int proc_sys_permission(const struct mnt_idmap *idmap,
 	 */
 	struct ctl_table_header *head;
 	const struct ctl_table *table;
+	struct ctl_table overlaid;
 	int error;
 
 	/* Executable files are not allowed under /proc/sys/ */
@@ -810,8 +870,14 @@ static int proc_sys_permission(const struct mnt_idmap *idmap,
 	table = PROC_I(inode)->sysctl_entry;
 	if (!table) /* global root - r-xr-xr-x */
 		error = mask & MAY_WRITE ? -EACCES : 0;
-	else /* Use the permissions on the sysctl table entry */
-		error = sysctl_perm(head, table, mask & ~MAY_NOT_BLOCK);
+	else {
+		/* ->permissions may inspect the entry, so overlay it first. */
+		table = sysctl_overlay(head, table, &overlaid);
+		if (IS_ERR(table))
+			error = PTR_ERR(table);
+		else
+			error = sysctl_perm(head, table, mask & ~MAY_NOT_BLOCK);
+	}
 
 	sysctl_head_finish(head);
 	return error;
@@ -841,16 +907,23 @@ static int proc_sys_getattr(const struct mnt_idmap *idmap,
 	struct inode *inode = d_inode(path->dentry);
 	struct ctl_table_header *head = grab_header(inode);
 	const struct ctl_table *table = PROC_I(inode)->sysctl_entry;
+	struct ctl_table overlaid;
+	int error = 0;
 
 	if (IS_ERR(head))
 		return PTR_ERR(head);
 
 	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
-	if (table)
-		stat->mode = (stat->mode & S_IFMT) | table->mode;
+	if (table) {
+		table = sysctl_overlay(head, table, &overlaid);
+		if (IS_ERR(table))
+			error = PTR_ERR(table);
+		else
+			stat->mode = (stat->mode & S_IFMT) | table->mode;
+	}
 
 	sysctl_head_finish(head);
-	return 0;
+	return error;
 }
 
 static const struct file_operations proc_sys_file_operations = {
@@ -1118,13 +1191,13 @@ static int sysctl_check_table_array(const char *path, const struct ctl_table *ta
 		if (table->maxlen != sizeof(u8))
 			err |= sysctl_err(path, table, "array not allowed");
 
-		if (table->extra1) {
+		if (table->extra1 && !(table->flags & SYSCTL_OVERLAY_EXTRA1)) {
 			extra = *(unsigned int *) table->extra1;
 			if (extra > 255U)
 				err |= sysctl_err(path, table,
 						"range value too large for proc_dou8vec_minmax");
 		}
-		if (table->extra2) {
+		if (table->extra2 && !(table->flags & SYSCTL_OVERLAY_EXTRA2)) {
 			extra = *(unsigned int *) table->extra2;
 			if (extra > 255U)
 				err |= sysctl_err(path, table,
@@ -1159,7 +1232,8 @@ static int sysctl_check_table(const char *path, struct ctl_table_header *header)
 		    (entry->proc_handler == proc_dointvec_ms_jiffies) ||
 		    (entry->proc_handler == proc_doulongvec_minmax) ||
 		    (entry->proc_handler == proc_doulongvec_ms_jiffies_minmax)) {
-			if (!entry->data)
+			/* Can be NULL when overlaid */
+			if (!entry->data && !(entry->flags & SYSCTL_OVERLAY_DATA))
 				err |= sysctl_err(path, entry, "No data");
 			if (!entry->maxlen)
 				err |= sysctl_err(path, entry, "No maxlen");
@@ -1169,7 +1243,8 @@ static int sysctl_check_table(const char *path, struct ctl_table_header *header)
 		if (!entry->proc_handler)
 			err |= sysctl_err(path, entry, "No proc_handler");
 
-		if ((entry->mode & (S_IRUGO|S_IWUGO)) != entry->mode)
+		if (!(entry->flags & SYSCTL_OVERLAY_MODE) &&
+		    (entry->mode & (S_IRUGO|S_IWUGO)) != entry->mode)
 			err |= sysctl_err(path, entry, "bogus .mode 0%o",
 				entry->mode);
 	}
