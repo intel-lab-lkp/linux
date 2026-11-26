@@ -99,14 +99,19 @@ nvkm_runl_rc(struct nvkm_runl *runl)
 
 	/* Look for engines that are still on flagged channel groups - reset them. */
 	nvkm_runl_foreach_engn_cond(engn, runl, engn->func->cxid) {
+		bool faulted = atomic_xchg(&engn->rc_reset, 0);
+
 		cgrp = nvkm_engn_cgrp_get(engn, &flags);
-		if (!cgrp) {
+		if (!cgrp && !faulted) {
 			ENGN_DEBUG(engn, "cxid not valid");
 			continue;
 		}
 
-		reset = atomic_read(&cgrp->rc) == NVKM_CGRP_RC_RUNNING;
-		nvkm_cgrp_put(&cgrp, flags);
+		reset = faulted;
+		if (cgrp) {
+			reset |= atomic_read(&cgrp->rc) == NVKM_CGRP_RC_RUNNING;
+			nvkm_cgrp_put(&cgrp, flags);
+		}
 		if (!reset) {
 			ENGN_DEBUG(engn, "cxid not in recovery");
 			continue;

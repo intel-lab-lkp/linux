@@ -597,9 +597,16 @@ gf100_fifo_mmu_fault_recover(struct nvkm_fifo *fifo, struct nvkm_fault_data *inf
 		   info->reason, er ? er->name : "",
 		   chan ? chan->id : -1, info->inst, chan ? chan->name : "unknown");
 
-	/* Handle host/engine faults. */
-	if (chan)
+	/* Handle host/engine faults.  The engine that reported the fault must
+	 * be reset even if it has already switched to another channel (its
+	 * status then no longer points at the faulting channel), otherwise it
+	 * stays stalled and the runlist update never completes.
+	 */
+	if (chan) {
+		if (engine)
+			atomic_set(&engn->rc_reset, 1);
 		nvkm_runl_rc_cgrp(chan->cgrp);
+	}
 
 	nvkm_chan_put(&chan, flags);
 }

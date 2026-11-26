@@ -28,6 +28,7 @@ struct nvkm_engn {
 	struct nvkm_engine *engine;
 
 	int fault;
+	atomic_t rc_reset; /* engine reported a fault: reset it during RC */
 
 	struct {
 		u32 desc;
