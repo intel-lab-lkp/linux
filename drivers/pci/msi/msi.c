@@ -871,6 +871,7 @@ int __pci_enable_msix_range(struct pci_dev *dev, struct msix_entry *entries, int
 void __pci_restore_msix_state(struct pci_dev *dev)
 {
 	struct msi_desc *entry;
+	struct msi_msg actual;
 	bool write_msg;
 	u16 cmd;
 
@@ -896,6 +897,15 @@ void __pci_restore_msix_state(struct pci_dev *dev)
 		msi_for_each_desc(entry, &dev->dev, MSI_DESC_ALL) {
 			if (write_msg)
 				__pci_write_msi_msg(entry, &entry->msg);
+			if (write_msg && dev->current_state == PCI_D0 &&
+			    !pci_dev_is_disconnected(dev) &&
+			    !entry->pci.msi_attrib.is_virtual) {
+				__pci_read_msi_msg(entry, &actual);
+				if (actual.address_lo != entry->msg.address_lo ||
+				    actual.address_hi != entry->msg.address_hi ||
+				    actual.data != entry->msg.data)
+					__pci_write_msi_msg(entry, &entry->msg);
+			}
 			pci_msix_write_vector_ctrl(entry, entry->pci.msix_ctrl);
 		}
 	}
