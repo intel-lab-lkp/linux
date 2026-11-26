@@ -7540,6 +7540,7 @@ static u64 power_of_ten(int power)
  */
 int cgroup_parse_float(const char *input, unsigned dec_shift, s64 *v)
 {
+	bool negative = *skip_spaces(input) == '-';
 	s64 whole, frac = 0;
 	int fstart = 0, fend = 0, flen;
 
@@ -7554,7 +7555,11 @@ int cgroup_parse_float(const char *input, unsigned dec_shift, s64 *v)
 	else
 		frac = DIV_ROUND_CLOSEST_ULL(frac, power_of_ten(flen - dec_shift));
 
-	*v = whole * power_of_ten(dec_shift) + frac;
+	if (whole < 0 || negative)
+		*v = whole * power_of_ten(dec_shift) - frac;
+	else
+		*v = whole * power_of_ten(dec_shift) + frac;
+
 	return 0;
 }
 
