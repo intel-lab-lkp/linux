@@ -13,6 +13,8 @@
 #include "xfs_inode.h"
 #include "xfs_trans.h"
 #include "xfs_btree.h"
+#include "xfs_error.h"
+#include "xfs_health.h"
 #include "xfs_rmap_btree.h"
 #include "xfs_trace.h"
 #include "xfs_rmap.h"
@@ -161,6 +163,9 @@ struct xfs_getfsmap_info {
 	struct xfs_fsmap_head	*head;
 	struct fsmap		*fsmap_recs;	/* mapping records */
 	struct xfs_buf		*agf_bp;	/* AGF, for refcount queries */
+	struct xfs_btree_cur	*refcount_cur;	/* cached refcountbt cursor */
+	struct xfs_refcount_irec rc_cur;	/* current refcount record */
+	bool			rc_eof;		/* refcount cursor past end */
 	struct xfs_group	*group;		/* group info, if applicable */
 	xfs_daddr_t		next_daddr;	/* next daddr we expect */
 	/* daddr of low fsmap key when we're using the rtbitmap */
@@ -205,15 +210,79 @@ xfs_getfsmap_dev_compare(
 /* Delete the btree cursors used by a getfsmap group walk. */
 static void
 xfs_getfsmap_del_cursors(
-	struct xfs_btree_cur	*bt_cur,
-	int			error)
+	struct xfs_getfsmap_info	*info,
+	struct xfs_btree_cur		*bt_cur,
+	int				error)
 {
+	if (info->refcount_cur) {
+		xfs_btree_del_cursor(info->refcount_cur, error < 0 ?
+				XFS_BTREE_ERROR : XFS_BTREE_NOERROR);
+		info->refcount_cur = NULL;
+		info->rc_eof = false;
+	}
 	if (bt_cur)
 		xfs_btree_del_cursor(bt_cur, error < 0 ?
 				XFS_BTREE_ERROR : XFS_BTREE_NOERROR);
 }
 
-/* Decide if this mapping is shared. */
+/*
+ * Allocate the refcount cursor for this group and position it at the last
+ * record at or before agbno, or the first record if there is none.  Set
+ * rc_eof if the btree has no records at or after agbno.
+ */
+static int
+xfs_getfsmap_refcount_init(
+	struct xfs_trans		*tp,
+	struct xfs_getfsmap_info	*info,
+	xfs_agblock_t			agbno)
+{
+	struct xfs_mount		*mp = tp->t_mountp;
+	struct xfs_btree_cur		*cur;
+	int				have, i, error;
+
+	if (info->group->xg_type == XG_TYPE_RTG)
+		cur = xfs_rtrefcountbt_init_cursor(tp, to_rtg(info->group));
+	else
+		cur = xfs_refcountbt_init_cursor(mp, tp, info->agf_bp,
+				to_perag(info->group));
+	info->refcount_cur = cur;
+
+	error = xfs_refcount_lookup_le(cur, XFS_REFC_DOMAIN_SHARED, agbno,
+			&have);
+	if (error)
+		goto out_error;
+	if (!have) {
+		error = xfs_btree_increment(cur, 0, &have);
+		if (error)
+			goto out_error;
+		if (!have) {
+			info->rc_eof = true;
+			return 0;
+		}
+	}
+	error = xfs_refcount_get_rec(cur, &info->rc_cur, &i);
+	if (error)
+		goto out_error;
+	if (XFS_IS_CORRUPT(mp, i != 1)) {
+		xfs_btree_mark_sick(cur);
+		error = -EFSCORRUPTED;
+		goto out_error;
+	}
+	return 0;
+
+out_error:
+	xfs_getfsmap_del_cursors(info, NULL, error);
+	return error;
+}
+
+/*
+ * Decide if this mapping is shared.
+ *
+ * The rmapbt walk visits records in increasing startblock order, so the
+ * refcount cursor cached in @info only ever advances forward: position it
+ * once per group, then step with xfs_btree_increment() instead of
+ * re-searching from the root for every record.
+ */
 STATIC int
 xfs_getfsmap_is_shared(
 	struct xfs_trans		*tp,
@@ -223,31 +292,55 @@ xfs_getfsmap_is_shared(
 {
 	struct xfs_mount		*mp = tp->t_mountp;
 	struct xfs_btree_cur		*cur;
-	xfs_agblock_t			fbno;
-	xfs_extlen_t			flen = 0;
-	int				error;
+	struct xfs_refcount_irec *rc = &info->rc_cur;
+	xfs_agblock_t			agbno = frec->rec_key;
+	xfs_extlen_t		aglen = XFS_BB_TO_FSBT(mp, frec->len_daddr);
+	int				have, i, error;
 
 	*stat = false;
 	if (!xfs_has_reflink(mp) || !info->group)
 		return 0;
 
-	if (info->group->xg_type == XG_TYPE_RTG)
-		cur = xfs_rtrefcountbt_init_cursor(tp, to_rtg(info->group));
-	else
-		cur = xfs_refcountbt_init_cursor(mp, tp, info->agf_bp,
-				to_perag(info->group));
+	if (info->rc_eof)
+		return 0;
 
-	/* Are there any shared blocks here? */
-	error = xfs_refcount_find_shared(cur, frec->rec_key,
-			XFS_BB_TO_FSBT(mp, frec->len_daddr), &fbno, &flen,
-			false);
+	if (!info->refcount_cur) {
+		error = xfs_getfsmap_refcount_init(tp, info, agbno);
+		if (error)
+			return error;
+		if (info->rc_eof)
+			return 0;
+	}
+	cur = info->refcount_cur;
 
-	xfs_btree_del_cursor(cur, error);
-	if (error)
-		return error;
+	/* Advance to the first SHARED record that ends after agbno. */
+	while (rc->rc_domain != XFS_REFC_DOMAIN_SHARED ||
+	       rc->rc_startblock + rc->rc_blockcount <= agbno) {
+		error = xfs_btree_increment(cur, 0, &have);
+		if (error)
+			goto out_error;
+		if (!have) {
+			info->rc_eof = true;
+			return 0;
+		}
+		error = xfs_refcount_get_rec(cur, &info->rc_cur, &i);
+		if (error)
+			goto out_error;
+		if (XFS_IS_CORRUPT(mp, i != 1)) {
+			xfs_btree_mark_sick(cur);
+			error = -EFSCORRUPTED;
+			goto out_error;
+		}
+	}
 
-	*stat = flen > 0;
+	/* Shared iff this SHARED record overlaps [agbno, agbno + aglen). */
+	if (rc->rc_startblock < agbno + aglen)
+		*stat = true;
 	return 0;
+
+out_error:
+	xfs_getfsmap_del_cursors(info, NULL, error);
+	return error;
 }
 
 static inline void
@@ -556,7 +649,7 @@ __xfs_getfsmap_datadev(
 		}
 
 		if (bt_cur) {
-			xfs_getfsmap_del_cursors(bt_cur, 0);
+			xfs_getfsmap_del_cursors(info, bt_cur, 0);
 			bt_cur = NULL;
 			xfs_trans_brelse(tp, info->agf_bp);
 			info->agf_bp = NULL;
@@ -596,7 +689,7 @@ __xfs_getfsmap_datadev(
 		info->group = NULL;
 	}
 
-	xfs_getfsmap_del_cursors(bt_cur, error);
+	xfs_getfsmap_del_cursors(info, bt_cur, error);
 	if (info->agf_bp) {
 		xfs_trans_brelse(tp, info->agf_bp);
 		info->agf_bp = NULL;
@@ -998,7 +1091,7 @@ xfs_getfsmap_rtdev_rmapbt(
 			xfs_rtgroup_unlock(to_rtg(bt_cur->bc_group),
 					XFS_RTGLOCK_RMAP |
 					XFS_RTGLOCK_REFCOUNT);
-			xfs_getfsmap_del_cursors(bt_cur, 0);
+			xfs_getfsmap_del_cursors(info, bt_cur, 0);
 			bt_cur = NULL;
 		}
 
@@ -1036,7 +1129,7 @@ xfs_getfsmap_rtdev_rmapbt(
 	if (bt_cur) {
 		xfs_rtgroup_unlock(to_rtg(bt_cur->bc_group),
 				XFS_RTGLOCK_RMAP | XFS_RTGLOCK_REFCOUNT);
-		xfs_getfsmap_del_cursors(bt_cur, error);
+		xfs_getfsmap_del_cursors(info, bt_cur, error);
 	}
 
 	/* loop termination case */
