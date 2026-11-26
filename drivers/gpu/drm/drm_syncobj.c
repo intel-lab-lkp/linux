@@ -214,6 +214,53 @@
 
 #include "drm_internal.h"
 
+/*
+ * Empirically vast majority of ioctls pass in a single syncobj (96%) and never
+ * more than three points. Therefore implement a fast path with a small stack
+ * array to avoid going into the allocator sometimes several times per
+ * userspace rendered frame.
+ */
+#define DRM_SYNCOBJ_FAST_PATH_ENTRIES 4
+
+#define DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(_type, _name)	\
+	_type _name##_stack[DRM_SYNCOBJ_FAST_PATH_ENTRIES];	\
+	_type * _name##_heap __free(kvfree) = NULL;		\
+	_type * _name
+
+#define DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(_name, _src, _count) ({		\
+	int __ret = 0;							\
+									\
+	if ((_count) > ARRAY_SIZE(_name##_stack)) {			\
+		if (_src) {						\
+			_name##_heap = vmemdup_array_user((_src),	\
+							  (_count),	\
+							  sizeof(*(_name))); \
+			if (IS_ERR(_name##_heap)) {			\
+				__ret = PTR_ERR(no_free_ptr(_name##_heap)); \
+			} else {					\
+				_name = _name##_heap;			\
+			}						\
+		} else {						\
+			_name##_heap = kvzalloc_objs(*(_name), (_count)); \
+			if (!_name##_heap)				\
+				__ret = -ENOMEM;			\
+			else						\
+				_name = _name##_heap;			\
+		}							\
+	} else {							\
+		size_t __size = (_count) * sizeof(*(_name));		\
+									\
+		_name = _name##_stack;					\
+		if (_src) {						\
+			if (copy_from_user(_name, (_src), __size))	\
+				__ret = -EFAULT;			\
+		} else {						\
+			memset(_name, 0, __size);			\
+		}							\
+	}								\
+	__ret;								\
+})
+
 struct syncobj_wait_entry {
 	struct list_head node;
 	struct task_struct *task;
@@ -1062,8 +1109,6 @@ static void syncobj_wait_entries_free(struct syncobj_wait_entries *e)
 						  &e->entries[i].fence_cb);
 		dma_fence_put(e->entries[i].fence);
 	}
-
-	kvfree(e->entries);
 }
 
 DEFINE_FREE(syncobj_wait_entries, struct syncobj_wait_entries,
@@ -1077,11 +1122,12 @@ static signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
 						  uint32_t *idx,
 						  ktime_t *deadline)
 {
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct syncobj_wait_entry, entries);
 	struct syncobj_wait_entries cleanup __free(syncobj_wait_entries) = {};
-	struct syncobj_wait_entry *entries;
-	u64 *points __free(kvfree) = NULL;
-	struct dma_fence *fence;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(u64, points);
 	uint32_t signaled_count, i;
+	struct dma_fence *fence;
+	int ret;
 
 	if (flags & (DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT |
 		     DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE)) {
@@ -1089,18 +1135,13 @@ static signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
 		lockdep_assert_none_held_once();
 	}
 
-	points = kvmalloc_objs(*points, count);
-	if (!points)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(points, user_points, count);
+	if (ret)
+		return ret;
 
-	if (!user_points)
-		memset(points, 0, count * sizeof(u64));
-	else if (copy_from_user(points, user_points, sizeof(u64) * count))
-		return -EFAULT;
-
-	entries = kvzalloc_objs(*entries, count);
-	if (!entries)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(entries, NULL, count);
+	if (ret)
+		return ret;
 
 	/* After this the entries cleanup is fully automatic. */
 	cleanup.syncobjs = syncobjs;
@@ -1291,7 +1332,7 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 		       struct drm_file *file_private)
 {
 	struct drm_syncobj_wait *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
@@ -1312,9 +1353,10 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 	else if (args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
@@ -1339,11 +1381,11 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 				struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_wait *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
-	int ret = 0;
+	int ret;
 
 	if (!drm_core_check_feature(dev, DRIVER_SYNCOBJ_TIMELINE))
 		return -EOPNOTSUPP;
@@ -1361,9 +1403,10 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 	else if (args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
@@ -1491,7 +1534,7 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 			struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
 	uint32_t i;
 	int ret;
@@ -1506,9 +1549,10 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
@@ -1528,7 +1572,7 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 			 struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
 	uint32_t i;
 	int ret;
@@ -1543,9 +1587,9 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL, args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
@@ -1575,8 +1619,6 @@ static void syncobj_chains_free(struct syncobj_chains *c)
 
 	for (unsigned int i = 0; i < c->count; i++)
 		dma_fence_chain_free(c->chains[i]);
-
-	kvfree(c->chains);
 }
 
 DEFINE_FREE(syncobj_chains, struct syncobj_chains, syncobj_chains_free(&_T))
@@ -1586,10 +1628,11 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 				  struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
-	struct syncobj_chains chains __free(syncobj_chains) = {};
-	u64 *points __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct dma_fence_chain *, chains);
+	struct syncobj_chains cleanup_chains __free(syncobj_chains) = {};
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(u64, points);
 	unsigned int i;
 	int ret;
 
@@ -1603,9 +1646,10 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
@@ -1614,33 +1658,31 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 	if (ret < 0)
 		return ret;
 
-	points = kvmalloc_objs(*points, args->count_handles);
-	if (!points)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(points,
+					      u64_to_user_ptr(args->points),
+					      args->count_handles);
+	if (ret)
+		return ret;
 
-	if (!u64_to_user_ptr(args->points))
-		memset(points, 0, args->count_handles * sizeof(u64));
-	else if (copy_from_user(points, u64_to_user_ptr(args->points),
-				sizeof(u64) * args->count_handles))
-		return -EFAULT;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(chains, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
-	chains.chains = kvmalloc_objs(*chains.chains, args->count_handles);
-	if (!chains.chains)
-		return -ENOMEM;
-
+	cleanup_chains.chains = chains;
 	for (i = 0; i < args->count_handles; i++) {
-		chains.chains[i] = dma_fence_chain_alloc();
-		if (!chains.chains[i])
+		chains[i] = dma_fence_chain_alloc();
+		if (!chains[i])
 			return -ENOMEM;
-		chains.count++;
+		cleanup_chains.count++;
 	}
 
 	for (i = 0; i < args->count_handles; i++) {
 		struct dma_fence *fence = dma_fence_get_stub();
 
-		drm_syncobj_add_point(syncobjs[i], chains.chains[i],
+		drm_syncobj_add_point(syncobjs[i], chains[i],
 				      fence, points[i]);
-		chains.chains[i] = NULL; /* Ownership transferred to syncobj */
+		chains[i] = NULL; /* Ownership transferred to syncobj */
 		dma_fence_put(fence);
 	}
 
@@ -1651,7 +1693,7 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 			    struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
-	struct drm_syncobj **syncobjs __free(kvfree) = NULL;
+	DRM_SYNCOBJ_DECLARE_FASTPATH_ARRAY(struct drm_syncobj *, syncobjs);
 	struct syncobj_array array __free(syncobj_array) = {};
 	uint64_t __user *points = u64_to_user_ptr(args->points);
 	uint32_t i;
@@ -1667,9 +1709,10 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 	    args->count_handles > DRM_SYNCOBJ_MAX_HANDLES)
 		return -EINVAL;
 
-	syncobjs = kvmalloc_objs(*syncobjs, args->count_handles);
-	if (!syncobjs)
-		return -ENOMEM;
+	ret = DRM_SYNCOBJ_INIT_FASTPATH_ARRAY(syncobjs, NULL,
+					      args->count_handles);
+	if (ret)
+		return ret;
 
 	array.syncobjs = syncobjs;
 	ret = drm_syncobj_array_find(file_private,
