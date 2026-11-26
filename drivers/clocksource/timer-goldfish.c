@@ -117,6 +117,7 @@ int __init goldfish_timer_init(int irq, void __iomem *base)
 	timerdrv->ced = (struct clock_event_device){
 		.name			= "goldfish_timer",
 		.features		= CLOCK_EVT_FEAT_ONESHOT,
+		.rating			= 100,
 		.cpumask		= cpu_possible_mask,
 		.irq			= irq,
 		.set_state_shutdown	= goldfish_timer_shutdown,
