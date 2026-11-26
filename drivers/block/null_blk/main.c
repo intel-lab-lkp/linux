@@ -1893,6 +1893,11 @@ static int null_setup_tagset(struct nullb *nullb)
 
 static int null_validate_conf(struct nullb_device *dev)
 {
+	if (dev->size > LLONG_MAX / SZ_1M) {
+		pr_err("Device size is too large\n");
+		return -EINVAL;
+	}
+
 	if (dev->queue_mode == NULL_Q_RQ) {
 		pr_err("legacy IO path is no longer available\n");
 		return -EINVAL;
