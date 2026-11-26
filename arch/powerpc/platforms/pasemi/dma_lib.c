@@ -356,14 +356,15 @@ EXPORT_SYMBOL(pasemi_dma_alloc_buf);
 /* pasemi_dma_free_buf - Free a buffer used for DMA
  * @chan: Channel the buffer was allocated for
  * @size: Size of buffer in bytes
+ * @buf: Virtual address of the buffer
  * @handle: DMA handle
  *
  * Frees a previously allocated buffer.
  */
-void pasemi_dma_free_buf(struct pasemi_dmachan *chan, int size,
+void pasemi_dma_free_buf(struct pasemi_dmachan *chan, int size, void *buf,
 			 dma_addr_t *handle)
 {
-	dma_free_coherent(&dma_pdev->dev, size, handle, GFP_KERNEL);
+	dma_free_coherent(&dma_pdev->dev, size, buf, *handle);
 }
 EXPORT_SYMBOL(pasemi_dma_free_buf);
 
