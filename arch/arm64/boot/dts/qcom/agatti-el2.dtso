@@ -17,3 +17,9 @@
 &remoteproc_adsp {
 	iommus = <&apps_smmu 0x1c0 0x0>;
 };
+
+&wifi {
+	wifi-firmware {
+		iommus = <&apps_smmu 0x1a2 0x1>;
+	};
+};
