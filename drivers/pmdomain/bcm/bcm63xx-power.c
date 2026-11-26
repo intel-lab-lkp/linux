@@ -86,6 +86,21 @@ static int bcm63xx_power_off(struct generic_pm_domain *genpd)
 	return bcm63xx_power_set_state(pmd, false);
 }
 
+static void bcm63xx_power_remove_domains(struct bcm63xx_power *power)
+{
+	int i;
+
+	for (i = power->genpd_data.num_domains - 1; i >= 0; i--)
+		if (power->genpd[i])
+			pm_genpd_remove(power->genpd[i]);
+}
+
+static void bcm63xx_power_remove(struct platform_device *pdev)
+{
+	of_genpd_del_provider(pdev->dev.of_node);
+	bcm63xx_power_remove_domains(platform_get_drvdata(pdev));
+}
+
 static int bcm63xx_power_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -150,7 +165,9 @@ static int bcm63xx_power_probe(struct platform_device *pdev)
 		pmd->genpd.power_on = bcm63xx_power_on;
 		pmd->genpd.power_off = bcm63xx_power_off;
 
-		pm_genpd_init(&pmd->genpd, NULL, !is_on);
+		ret = pm_genpd_init(&pmd->genpd, NULL, !is_on);
+		if (ret)
+			goto err_remove_domains;
 		power->genpd[entry->bit] = &pmd->genpd;
 
 		ndom++;
@@ -161,12 +178,17 @@ static int bcm63xx_power_probe(struct platform_device *pdev)
 	ret = of_genpd_add_provider_onecell(np, &power->genpd_data);
 	if (ret) {
 		dev_err(dev, "failed to register genpd driver: %d\n", ret);
-		return ret;
+		goto err_remove_domains;
 	}
 
+	platform_set_drvdata(pdev, power);
 	dev_info(dev, "registered %u power domains\n", ndom);
 
 	return 0;
+
+err_remove_domains:
+	bcm63xx_power_remove_domains(power);
+	return ret;
 }
 
 static const struct bcm63xx_power_data bcm6318_power_domains[] = {
@@ -369,5 +391,6 @@ static struct platform_driver bcm63xx_power_driver = {
 		.of_match_table = bcm63xx_power_of_match,
 	},
 	.probe  = bcm63xx_power_probe,
+	.remove = bcm63xx_power_remove,
 };
 builtin_platform_driver(bcm63xx_power_driver);
