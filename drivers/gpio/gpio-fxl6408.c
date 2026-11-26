@@ -13,11 +13,14 @@
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/regmap.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 
 #define FXL6408_REG_DEVICE_ID		0x01
 #define FXL6408_MF_FAIRCHILD		0b101
@@ -35,6 +38,12 @@
 /* Bits here make the output High-Z, instead of the OUTPUT value. */
 #define FXL6408_REG_OUTPUT_HIGH_Z	0x07
 
+/*
+ * Bits here define the expected input state of the GPIO.
+ * INT_STS bits are set when the input transitions away from this value.
+ */
+#define FXL6408_REG_INPUT_DEFAULT_STATE	0x09
+
 /* Bits here enable either pull-up or pull-down according to FXL6408_REG_PULL_UP. */
 #define FXL6408_REG_PULL_ENABLE		0x0b
 
@@ -43,6 +52,9 @@
 
 /* Returns the current status (1 = HIGH) of the input pins. */
 #define FXL6408_REG_INPUT_STATUS	0x0f
+
+/* Bits set here mask (disable) interrupts from the corresponding input pins. */
+#define FXL6408_REG_INT_MASK		0x11
 
 /*
  * Return the current interrupt status
@@ -59,9 +71,12 @@ static const struct regmap_range rd_range[] = {
 	{ FXL6408_REG_IO_DIR, FXL6408_REG_IO_DIR },
 	{ FXL6408_REG_OUTPUT, FXL6408_REG_OUTPUT },
 	{ FXL6408_REG_OUTPUT_HIGH_Z, FXL6408_REG_OUTPUT_HIGH_Z },
+	{ FXL6408_REG_INPUT_DEFAULT_STATE, FXL6408_REG_INPUT_DEFAULT_STATE },
 	{ FXL6408_REG_PULL_ENABLE, FXL6408_REG_PULL_ENABLE },
 	{ FXL6408_REG_PULL_UP, FXL6408_REG_PULL_UP },
 	{ FXL6408_REG_INPUT_STATUS, FXL6408_REG_INPUT_STATUS },
+	{ FXL6408_REG_INT_MASK, FXL6408_REG_INT_MASK },
+	{ FXL6408_REG_INT_STS, FXL6408_REG_INT_STS },
 };
 
 static const struct regmap_range wr_range[] = {
@@ -69,13 +84,21 @@ static const struct regmap_range wr_range[] = {
 	{ FXL6408_REG_IO_DIR, FXL6408_REG_IO_DIR },
 	{ FXL6408_REG_OUTPUT, FXL6408_REG_OUTPUT },
 	{ FXL6408_REG_OUTPUT_HIGH_Z, FXL6408_REG_OUTPUT_HIGH_Z },
+	{ FXL6408_REG_INPUT_DEFAULT_STATE, FXL6408_REG_INPUT_DEFAULT_STATE },
 	{ FXL6408_REG_PULL_ENABLE, FXL6408_REG_PULL_ENABLE },
 	{ FXL6408_REG_PULL_UP, FXL6408_REG_PULL_UP },
+	{ FXL6408_REG_INT_MASK, FXL6408_REG_INT_MASK },
 };
 
 static const struct regmap_range volatile_range[] = {
 	{ FXL6408_REG_DEVICE_ID, FXL6408_REG_DEVICE_ID },
 	{ FXL6408_REG_INPUT_STATUS, FXL6408_REG_INPUT_STATUS },
+	{ FXL6408_REG_INT_STS, FXL6408_REG_INT_STS },
+};
+
+static const struct regmap_range precious_range[] = {
+	{ FXL6408_REG_DEVICE_ID, FXL6408_REG_DEVICE_ID },
+	{ FXL6408_REG_INT_STS, FXL6408_REG_INT_STS },
 };
 
 static const struct regmap_access_table rd_table = {
@@ -93,6 +116,11 @@ static const struct regmap_access_table volatile_table = {
 	.n_yes_ranges = ARRAY_SIZE(volatile_range),
 };
 
+static const struct regmap_access_table precious_table = {
+	.yes_ranges = precious_range,
+	.n_yes_ranges = ARRAY_SIZE(precious_range),
+};
+
 static const struct regmap_config regmap = {
 	.reg_bits = 8,
 	.val_bits = 8,
@@ -103,10 +131,52 @@ static const struct regmap_config regmap = {
 	.wr_table = &wr_table,
 	.rd_table = &rd_table,
 	.volatile_table = &volatile_table,
+	.precious_table = &precious_table,
 
 	.cache_type = REGCACHE_MAPLE,
 	.num_reg_defaults_raw = FXL6408_REG_INT_STS + 1,
 };
+
+static const unsigned int fxl6408_irq_config_base[] = {
+	FXL6408_REG_INPUT_DEFAULT_STATE,
+};
+
+#define FXL6408_REGMAP_IRQ(_n)						\
+	[_n] = {							\
+		.mask = BIT(_n),					\
+		.type = {						\
+			.types_supported = IRQ_TYPE_SENSE_MASK,		\
+		},							\
+	}
+
+static const struct regmap_irq fxl6408_regmap_irqs[FXL6408_NGPIO] = {
+	FXL6408_REGMAP_IRQ(0),
+	FXL6408_REGMAP_IRQ(1),
+	FXL6408_REGMAP_IRQ(2),
+	FXL6408_REGMAP_IRQ(3),
+	FXL6408_REGMAP_IRQ(4),
+	FXL6408_REGMAP_IRQ(5),
+	FXL6408_REGMAP_IRQ(6),
+	FXL6408_REGMAP_IRQ(7),
+};
+
+static int fxl6408_irq_set_type_config(unsigned int **buf, unsigned int type,
+				       const struct regmap_irq *irq_data,
+				       int idx, void *irq_drv_data)
+{
+	switch (type) {
+	case IRQ_TYPE_EDGE_FALLING:
+		buf[0][idx] |= irq_data->mask;
+		break;
+	case IRQ_TYPE_EDGE_RISING:
+		buf[0][idx] &= ~irq_data->mask;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
 
 static int fxl6408_gpio_set_config(struct gpio_regmap *gpio,
 				   struct gpio_chip *chip,
@@ -206,12 +276,43 @@ static int fxl6408_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to write 'output high Z' register\n");
 
+	if (client->irq > 0) {
+		struct regmap_irq_chip *irq_chip;
+
+		irq_chip = devm_kzalloc_obj(dev, *irq_chip);
+		if (!irq_chip)
+			return -ENOMEM;
+
+		irq_chip->name = dev_name(dev);
+		irq_chip->status_base = FXL6408_REG_INT_STS;
+		irq_chip->mask_base = FXL6408_REG_INT_MASK;
+		irq_chip->config_base = fxl6408_irq_config_base;
+		irq_chip->num_config_bases = ARRAY_SIZE(fxl6408_irq_config_base);
+		irq_chip->num_config_regs = 1;
+		irq_chip->num_regs = 1;
+		irq_chip->irqs = fxl6408_regmap_irqs;
+		irq_chip->num_irqs = ARRAY_SIZE(fxl6408_regmap_irqs);
+		irq_chip->init_ack_masked = true;
+		irq_chip->clear_on_unmask = true;
+		irq_chip->set_type_config = fxl6408_irq_set_type_config;
+
+		gpio_config.regmap_irq_chip = irq_chip;
+		gpio_config.regmap_irq_line = client->irq;
+		gpio_config.regmap_irq_flags = IRQF_ONESHOT | IRQF_SHARED;
+	}
+
 	return PTR_ERR_OR_ZERO(devm_gpio_regmap_register(dev, &gpio_config));
 }
 
 static int fxl6408_resume(struct device *dev)
 {
 	struct regmap *regmap = dev_get_drvdata(dev);
+	int val, ret;
+
+	/* Clear RST_INT in case power was lost during suspend. */
+	ret = regmap_read(regmap, FXL6408_REG_DEVICE_ID, &val);
+	if (ret)
+		return ret;
 
 	regcache_mark_dirty(regmap);
 	return regcache_sync(regmap);

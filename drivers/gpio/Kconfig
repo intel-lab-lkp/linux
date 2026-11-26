@@ -1204,8 +1204,10 @@ config GPIO_ADNP
 
 config GPIO_FXL6408
 	tristate "FXL6408 I2C GPIO expander"
+	select GPIOLIB_IRQCHIP
 	select GPIO_REGMAP
 	select REGMAP_I2C
+	select REGMAP_IRQ
 	help
 	  GPIO driver for Fairchild Semiconductor FXL6408 GPIO expander.
 
