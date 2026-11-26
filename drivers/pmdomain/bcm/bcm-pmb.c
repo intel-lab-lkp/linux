@@ -270,6 +270,21 @@ static int bcm_pmb_power_off(struct generic_pm_domain *genpd)
 	}
 }
 
+static void bcm_pmb_remove_domains(struct bcm_pmb *pmb)
+{
+	int i;
+
+	for (i = pmb->genpd_onecell_data.num_domains - 1; i >= 0; i--)
+		if (pmb->genpd_onecell_data.domains[i])
+			pm_genpd_remove(pmb->genpd_onecell_data.domains[i]);
+}
+
+static void bcm_pmb_remove(struct platform_device *pdev)
+{
+	of_genpd_del_provider(pdev->dev.of_node);
+	bcm_pmb_remove_domains(platform_get_drvdata(pdev));
+}
+
 static int bcm_pmb_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -311,8 +326,10 @@ static int bcm_pmb_probe(struct platform_device *pdev)
 	for (e = table; e->name; e++) {
 		struct bcm_pmb_pm_domain *pd = devm_kzalloc_obj(dev, *pd);
 
-		if (!pd)
-			return -ENOMEM;
+		if (!pd) {
+			err = -ENOMEM;
+			goto err_remove_domains;
+		}
 
 		pd->pmb = pmb;
 		pd->data = e;
@@ -320,17 +337,24 @@ static int bcm_pmb_probe(struct platform_device *pdev)
 		pd->genpd.power_on = bcm_pmb_power_on;
 		pd->genpd.power_off = bcm_pmb_power_off;
 
-		pm_genpd_init(&pd->genpd, NULL, true);
+		err = pm_genpd_init(&pd->genpd, NULL, true);
+		if (err)
+			goto err_remove_domains;
 		pmb->genpd_onecell_data.domains[e->id] = &pd->genpd;
 	}
 
 	err = of_genpd_add_provider_onecell(dev->of_node, &pmb->genpd_onecell_data);
 	if (err) {
 		dev_err(dev, "failed to add genpd provider: %d\n", err);
-		return err;
+		goto err_remove_domains;
 	}
 
+	platform_set_drvdata(pdev, pmb);
 	return 0;
+
+err_remove_domains:
+	bcm_pmb_remove_domains(pmb);
+	return err;
 }
 
 static const struct bcm_pmb_pd_data bcm_pmb_bcm4908_data[] = {
@@ -358,6 +382,7 @@ static struct platform_driver bcm_pmb_driver = {
 		.of_match_table = bcm_pmb_of_match,
 	},
 	.probe  = bcm_pmb_probe,
+	.remove = bcm_pmb_remove,
 };
 
 builtin_platform_driver(bcm_pmb_driver);
