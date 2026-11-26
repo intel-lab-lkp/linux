@@ -64,8 +64,7 @@ static int spmi_device_match(struct device *dev, const struct device_driver *drv
 		return 1;
 
 	if (drv->name)
-		return strncmp(dev_name(dev), drv->name,
-			       SPMI_NAME_SIZE) == 0;
+		return strcmp(dev_name(dev), drv->name) == 0;
 
 	return 0;
 }
