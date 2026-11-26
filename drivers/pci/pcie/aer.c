@@ -1149,6 +1149,10 @@ static int add_error_device(struct aer_err_info *e_info, struct pci_dev *dev)
 
 static bool source_id_valid(struct pci_dev *root, u16 id)
 {
+	/* ID is zero prior to initial device config (PCIe r7.1 sec 2.2.9.1) */
+	if (id == 0)
+		return true;
+
 	/* The Root Port or RCEC can itself be a valid Error Source */
 	if (pci_dev_id(root) == id)
 		return true;
@@ -1177,7 +1181,7 @@ static bool is_error_source(struct pci_dev *dev, struct aer_err_info *e_info)
 	u16 reg16;
 
 	/* Some Root Ports report an invalid Error Source ID */
-	if (e_info->id_valid &&
+	if (e_info->id && e_info->id_valid &&
 	    !(dev->bus->bus_flags & PCI_BUS_FLAGS_NO_AERSID)) {
 		/* Device ID match? */
 		if (e_info->id == pci_dev_id(dev))
