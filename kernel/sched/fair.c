@@ -1470,17 +1470,17 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 	return false;
 }
 
-static bool invalid_llc_nr(struct sched_cache_group *grp, struct task_struct *p,
-			   int cpu)
+static bool invalid_llc_nr(struct sched_cache_group *grp, int cpu)
 {
 	int scale;
 
-	if (get_nr_threads(p) <= 1)
+	/* Skip if the cache group has at most one member. */
+	if (atomic_read(&grp->nr_threads) <= 1)
 		return true;
 
 	/*
 	 * Scale the number of 'cores' in a LLC by llc_aggr_tolerance
-	 * and compare it to the task's active threads.
+	 * and compare it to the group's active threads.
 	 */
 	scale = get_sched_cache_scale(1);
 	if (scale == INT_MAX)
@@ -1745,7 +1745,7 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 	 * its preferred state.
 	 */
 	if ((long)(epoch - READ_ONCE(grp->epoch)) > llc_epoch_affinity_timeout ||
-	    invalid_llc_nr(grp, p, cpu_of(rq)) ||
+	    invalid_llc_nr(grp, cpu_of(rq)) ||
 	    exceed_llc_capacity(grp, cpu_of(rq))) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
@@ -1889,7 +1889,7 @@ static void task_cache_work(struct callback_head *work)
 		return;
 
 	curr_cpu = task_cpu(p);
-	if (invalid_llc_nr(grp, p, curr_cpu) ||
+	if (invalid_llc_nr(grp, curr_cpu) ||
 	    exceed_llc_capacity(grp, curr_cpu)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
@@ -10841,7 +10841,7 @@ static enum llc_mig can_migrate_llc_task(struct lb_env *env,
 		return mig_unrestricted;
 
 	/* skip cache aware load balance for too many threads */
-	if (invalid_llc_nr(grp, p, dst_cpu) ||
+	if (invalid_llc_nr(grp, dst_cpu) ||
 	    exceed_llc_capacity(grp, dst_cpu)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);

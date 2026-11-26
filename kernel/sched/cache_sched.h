@@ -13,6 +13,7 @@
 struct sched_cache_group *
 sched_cache_alloc_group(struct sched_cache_time __percpu *_pcpu_sched);
 void sched_cache_group_put(struct sched_cache_group *grp);
+void sched_cache_group_detach(struct sched_cache_group *grp);
 
 #endif /* CONFIG_SCHED_CACHE */
 
