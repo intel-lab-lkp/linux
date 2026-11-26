@@ -391,6 +391,9 @@ static int vkms_config_show(struct seq_file *m, void *data)
 			seq_puts(m, "plane:\n");
 			seq_printf(m, "\ttype=%s\n",
 				   drm_get_plane_type_name(vkms_config_plane_get_type(plane_cfg)));
+			seq_printf(m, "\tname=%s\n",
+				   vkms_config_plane_get_name(plane_cfg) ?
+				   vkms_config_plane_get_name(plane_cfg) : "(null)");
 		}
 
 		vkms_config_for_each_crtc(vkmsdev->config, crtc_cfg) {
@@ -436,24 +439,56 @@ struct vkms_config_plane __must_check *vkms_config_create_plane(struct vkms_conf
 	plane_cfg->config = config;
 	plane_cfg->default_pipeline = false;
 	vkms_config_plane_set_type(plane_cfg, DRM_PLANE_TYPE_OVERLAY);
+
+	ret = vkms_config_plane_set_name(plane_cfg, NULL, 0);
+	if (ret)
+		goto cleanup_plane_cfg;
+
 	xa_init_flags(&plane_cfg->possible_crtcs, XA_FLAGS_ALLOC);
 
 	list_add_tail_rcu(&plane_cfg->link, &config->planes);
 
 	return plane_cfg;
 
+cleanup_plane_cfg:
+	kfree(plane_cfg);
 fail:
 	return ERR_PTR(ret);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_create_plane);
 
+static void vkms_config_plane_rcu_free(struct rcu_head *head)
+{
+	struct vkms_config_plane *plane_cfg =
+		container_of(head, struct vkms_config_plane, rcu);
+
+	kfree(plane_cfg->name);
+	kfree(plane_cfg);
+}
+
 void vkms_config_destroy_plane(struct vkms_config_plane *plane_cfg)
 {
 	xa_destroy(&plane_cfg->possible_crtcs);
 	list_del_rcu(&plane_cfg->link);
-	kfree_rcu(plane_cfg, rcu);
+	call_rcu(&plane_cfg->rcu, vkms_config_plane_rcu_free);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_plane);
+
+int __must_check vkms_config_plane_set_name(struct vkms_config_plane *plane_cfg,
+					    const char *name, size_t name_len)
+{
+	char *new_name;
+
+	new_name = kmemdup_nul(name, name_len, GFP_KERNEL);
+	if (name && !new_name)
+		return -ENOMEM;
+
+	kfree(plane_cfg->name);
+	plane_cfg->name = new_name;
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_plane_set_name);
 
 int __must_check vkms_config_plane_attach_crtc(struct vkms_config_plane *plane_cfg,
 					       struct vkms_config_crtc *crtc_cfg)

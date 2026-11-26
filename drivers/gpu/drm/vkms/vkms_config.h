@@ -50,6 +50,7 @@ struct vkms_config {
  * @link: Link to the others planes in vkms_config
  * @rcu: RCU head for deferred freeing of this object
  * @config: The vkms_config this plane belongs to
+ * @name: Name of the plane
  * @type: Type of the plane. The creator of configuration needs to ensures that
  *        at least one primary plane is present.
  * @possible_crtcs: Array of CRTCs that can be used with this plane
@@ -63,6 +64,7 @@ struct vkms_config_plane {
 	struct rcu_head rcu;
 	struct vkms_config *config;
 
+	const char *name;
 	enum drm_plane_type type;
 	struct xarray possible_crtcs;
 	bool default_pipeline;
@@ -366,6 +368,26 @@ vkms_config_plane_set_default_pipeline(struct vkms_config_plane *plane_cfg,
 				       bool default_pipeline)
 {
 	plane_cfg->default_pipeline = default_pipeline;
+}
+
+/**
+ * vkms_config_plane_set_name() - Set the plane name
+ * @plane_cfg: Plane to set the name to
+ * @name: New plane name. The name is copied.
+ *
+ * Returns: -ENOMEM if the memory allocation failed, 0 in case of success
+ */
+int __must_check vkms_config_plane_set_name(struct vkms_config_plane *plane_cfg,
+					    const char *name, size_t name_len);
+
+/**
+ * vkms_config_plane_get_name - Get the plane name
+ * @plane_cfg: Plane to get the name from
+ */
+static inline const char *
+vkms_config_plane_get_name(const struct vkms_config_plane *plane_cfg)
+{
+	return plane_cfg->name;
 }
 
 /**
