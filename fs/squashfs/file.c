@@ -681,9 +681,12 @@ static loff_t seek_hole_data(struct file *file, loff_t offset, int whence)
 	if ((unsigned long long)offset >= i_size_read(inode))
 		return -ENXIO;
 
+	/* A fragment tail has no block-list entry. */
+	if (squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK)
+		file_end--;
+
 	/* is offset within tailend and is tailend packed into a fragment? */
-	if (index + 1 == file_end &&
-			squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK) {
+	if (index == file_end && squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK) {
 		if (whence == SEEK_DATA)
 			return offset;
 
@@ -737,7 +740,10 @@ static loff_t seek_hole_data(struct file *file, loff_t offset, int whence)
 
 not_found:
 	/* whence value determines what happens */
-	if (whence == SEEK_DATA)
+	if (whence == SEEK_DATA &&
+	    squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK)
+		offset = file_end << msblk->block_log;
+	else if (whence == SEEK_DATA)
 		offset = -ENXIO;
 	else
 		/* there is an implicit hole at the end of any file */
