@@ -73,7 +73,7 @@ static int spmi_device_match(struct device *dev, const struct device_driver *drv
  * spmi_device_add() - add a device previously constructed via spmi_device_alloc()
  * @sdev:	spmi_device to be added
  */
-int spmi_device_add(struct spmi_device *sdev)
+static int spmi_device_add(struct spmi_device *sdev)
 {
 	struct spmi_controller *ctrl = sdev->ctrl;
 	int err;
@@ -89,7 +89,6 @@ int spmi_device_add(struct spmi_device *sdev)
 	dev_dbg(&sdev->dev, "device registered\n");
 	return 0;
 }
-EXPORT_SYMBOL_GPL(spmi_device_add);
 
 /**
  * spmi_device_remove(): remove an SPMI device

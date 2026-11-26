@@ -65,8 +65,6 @@ static inline void spmi_device_put(struct spmi_device *sdev)
 		put_device(&sdev->dev);
 }
 
-int spmi_device_add(struct spmi_device *sdev);
-
 void spmi_device_remove(struct spmi_device *sdev);
 
 /**
