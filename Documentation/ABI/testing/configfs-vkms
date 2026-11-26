@@ -60,6 +60,27 @@ Description:
 	with -EBUSY if the device is enabled. See enum
 	drm_colorspace for the full list.
 
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/edid_enabled
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Enable or disable EDID for this connector. Value:
+	1 - enabled, 0 - disabled. Changing it triggers a
+	connector hotplug if the device is enabled and the
+	connector status is not disconnected.
+
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/edid
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Raw content of the EDID for this connector. Writing stores
+	the given bytes and triggers a connector hotplug if the
+	device is enabled and the connector status is not
+	disconnected; writing zero bytes clears the EDID. Reading
+	returns up to PAGE_SIZE bytes of the stored EDID. The EDID
+	is only used to generate connector modes when edid_enabled
+	is set.
+
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/possible_encoders
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
