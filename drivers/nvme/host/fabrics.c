@@ -742,7 +742,9 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 	opts->keyring = NULL;
 	opts->concat = false;
 	opts->dhchap_key = 0;
+	opts->dhchap_key_generated = false;
 	opts->dhchap_ctrl_key = 0;
+	opts->dhchap_ctrl_key_generated = false;
 
 	options = o = kstrdup(buf, GFP_KERNEL);
 	if (!options)
@@ -1094,7 +1096,8 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 	if (host_secret) {
 #ifdef CONFIG_NVME_HOST_AUTH
 		pr_debug("lookup dhchap host secret '%s'\n", host_secret);
-		key = nvme_auth_extract_key(host_secret, strlen(host_secret));
+		key = nvme_auth_extract_key(host_secret, strlen(host_secret),
+					    &opts->dhchap_key_generated);
 		if (IS_ERR(key)) {
 			ret = PTR_ERR(key);
 			goto out;
@@ -1111,7 +1114,8 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			goto out;
 		}
 		pr_debug("lookup dhchap ctrl secret '%s'\n", ctrl_secret);
-		key = nvme_auth_extract_key(ctrl_secret, strlen(ctrl_secret));
+		key = nvme_auth_extract_key(ctrl_secret, strlen(ctrl_secret),
+					    &opts->dhchap_ctrl_key_generated);
 		if (IS_ERR(key)) {
 			ret = PTR_ERR(key);
 			goto out;
@@ -1326,7 +1330,29 @@ static int nvmf_check_allowed_opts(struct nvmf_ctrl_options *opts,
 
 void nvmf_free_options(struct nvmf_ctrl_options *opts)
 {
+	struct key *key;
+
 	nvmf_host_put(opts->host);
+	if (opts->dhchap_key &&
+	    opts->dhchap_key_generated) {
+		key = key_lookup(opts->dhchap_key);
+		if (!IS_ERR(key)) {
+			pr_debug("revoke dhchap host key %08x\n",
+				 opts->dhchap_key);
+			key_revoke(key);
+			key_put(key);
+		}
+	}
+	if (opts->dhchap_ctrl_key &&
+	    opts->dhchap_ctrl_key_generated) {
+		key = key_lookup(opts->dhchap_ctrl_key);
+		if (!IS_ERR(key)) {
+			pr_debug("revoke dhchap ctrl key %08x\n",
+				 opts->dhchap_ctrl_key);
+			key_revoke(key);
+			key_put(key);
+		}
+	}
 	if (opts->keyring) {
 		int ret = nvme_keyring_unlink(opts->keyring);
 
