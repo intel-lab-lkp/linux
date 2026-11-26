@@ -923,6 +923,7 @@ static struct symbol *__clone_symbol(struct elf *elf, struct symbol *patched_sym
 
 	if (data_too && !is_undef_sym(patched_sym)) {
 		struct section *patched_sec = patched_sym->sec;
+		size_t sym_size = patched_sym->len;
 
 		out_sec = find_section_by_name(elf, patched_sec->name);
 		if (!out_sec) {
@@ -935,7 +936,12 @@ static struct symbol *__clone_symbol(struct elf *elf, struct symbol *patched_sym
 				return NULL;
 		}
 
-		if (is_string_sec(patched_sym->sec)) {
+		/* String at the label will be copied as normal data. */
+		if (is_string_sec(patched_sec) && !is_sec_sym(patched_sym) && !sym_size)
+			sym_size = elf_strlen(patched_sec, patched_sym->offset) +
+				   (patched_sec->sh.sh_entsize ?: 1);
+
+		if (is_string_sec(patched_sec) && is_sec_sym(patched_sym)) {
 			out_sym = elf_create_section_symbol(elf, out_sec);
 			if (!out_sym)
 				return NULL;
@@ -946,7 +952,7 @@ static struct symbol *__clone_symbol(struct elf *elf, struct symbol *patched_sym
 		if (!is_sec_sym(patched_sym))
 			offset = ALIGN(sec_size(out_sec), out_sec->sh.sh_addralign);
 
-		if (patched_sym->len || is_sec_sym(patched_sym)) {
+		if (sym_size || is_sec_sym(patched_sym)) {
 			void *data = NULL;
 			size_t size;
 
@@ -957,7 +963,7 @@ static struct symbol *__clone_symbol(struct elf *elf, struct symbol *patched_sym
 			if (is_sec_sym(patched_sym))
 				size = sec_size(patched_sym->sec);
 			else
-				size = patched_sym->len;
+				size = sym_size;
 
 			if (!elf_add_data(elf, out_sec, data, size))
 				return NULL;
@@ -1217,6 +1223,26 @@ static bool klp_reloc_needed(struct reloc *patched_reloc)
 	return true;
 }
 
+/*
+ * String relocations can be used for string loads or sentinel checks.
+ * For a string sentinel, we must keep its offset from the string's start.
+ * To achieve this, keep both relocations relative to the same string label
+ * when it can be identified.
+ */
+static struct symbol *find_string_label(struct reloc *reloc)
+{
+	struct symbol *sym = reloc->sym;
+	struct section *sec = sym->sec;
+
+	if (!is_string_sec(sec) || !(sec->sh.sh_flags & SHF_MERGE))
+		return NULL;
+
+	if (is_sec_sym(sym))
+		sym = find_symbol_by_offset(sec, arch_adjusted_addend(reloc));
+
+	return sym && is_local_label(sym) ? sym : NULL;
+}
+
 /* Return -1 error, 0 success, 1 skip */
 static int convert_reloc_sym_to_secsym(struct elf *elf, struct reloc *reloc)
 {
@@ -1247,6 +1273,10 @@ static int convert_reloc_secsym_to_sym(struct elf *elf, struct reloc *reloc)
 	/* If the symbol has a dedicated section, it's easy to find */
 	sym = find_symbol_by_offset(sec, 0);
 	if (sym && sym->len == sec_size(sec))
+		goto found_sym;
+
+	sym = find_string_label(reloc);
+	if (sym)
 		goto found_sym;
 
 	/* No dedicated section; find the symbol manually */
@@ -1286,7 +1316,7 @@ found_sym:
 
 /*
  * Sections with anonymous or uncorrelated data (strings, UBSAN data, Clang
- * anonymous constants) need section symbol references.
+ * anonymous constants) normally use section symbol references.
  */
 static bool is_uncorrelated_section(struct section *sec)
 {
@@ -1307,7 +1337,7 @@ static int convert_reloc_sym(struct elf *elf, struct reloc *reloc)
 	if (reloc_type(reloc) == R_NONE)
 		return 1;
 
-	if (is_uncorrelated_section(sec))
+	if (is_uncorrelated_section(sec) && !find_string_label(reloc))
 		return convert_reloc_sym_to_secsym(elf, reloc);
 
 	/* Everything else: references should use named symbols. */
@@ -1558,7 +1588,7 @@ static int clone_reloc(struct elfs *e, struct reloc *patched_reloc,
 	 * "offset is outside the section".
 	 * So for this case, create temp symbol to use symbol-based relocation.
 	 */
-	if (is_string_sec(patched_sym->sec)) {
+	if (is_string_sec(patched_sym->sec) && is_sec_sym(patched_sym)) {
 		long str_off = arch_adjusted_addend(patched_reloc);
 		const char *str = patched_sym->sec->data->d_buf + str_off;
 		struct section *out_sec = out_sym->sec;

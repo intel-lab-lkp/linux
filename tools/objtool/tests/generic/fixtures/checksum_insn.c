@@ -50,6 +50,21 @@ void set_priv(int i, int v)
 #define MESSAGE "original"
 #endif
 
+#ifdef STRING_END
+int walk(const char *start, const char *end);
+
+int range_string(void)
+{
+	const char *p = "[range ";
+	const char *end = p + sizeof("[range ");
+
+#if defined(MOVE_END) && !defined(PATCHED)
+	end--;
+#endif
+	return walk(p, end);
+}
+#endif
+
 int target(int x)
 {
 	int r;

@@ -67,6 +67,36 @@ static bool is_anonymous_const_data(struct symbol *sym)
 	       (is_sec_sym(sym) || strstarts(sym->name, ".LC"));
 }
 
+/*
+ * Encode a string reference as [byte offset, whole string]. This can express
+ * differences in either the offset or the string.
+ *
+ * - For a string sentinel, the compiler uses this relocation for a boundary
+ *   check without reading from the referenced address.
+ * - The referenced part stays the same but the whole string changes, for
+ *   example when the code uses &s[1] and s changes from "kfree" to "vfree".
+ */
+static void checksum_update_string(struct symbol *sym, struct instruction *insn,
+				   struct reloc *reloc, s64 offset)
+{
+	struct symbol *target = reloc->sym;
+	unsigned long start = is_sec_sym(target) ? offset : target->offset;
+	s64 addend = is_sec_sym(target) ? 0 : offset;
+	const char *str = target->sec->data->d_buf + start;
+	size_t len = elf_strlen(target->sec, start);
+
+	if (insn) {
+		__checksum_update_insn(sym, insn, &addend, sizeof(addend));
+		__checksum_update_insn(sym, insn, str, len);
+	} else {
+		unsigned long sym_offset = reloc_offset(reloc) - sym->offset;
+
+		__checksum_update_object(sym, sym_offset, "reloc addend",
+					 &addend, sizeof(addend));
+		__checksum_update_object(sym, sym_offset, "reloc string", str, len);
+	}
+}
+
 static void checksum_update_insn(struct objtool_file *file, struct symbol *func,
 				 struct instruction *insn)
 {
@@ -135,11 +165,7 @@ static void checksum_update_insn(struct objtool_file *file, struct symbol *func,
 	offset = arch_insn_adjusted_addend(insn, reloc);
 
 	if (is_string_sec(sym->sec)) {
-		char *str;
-
-		str = sym->sec->data->d_buf + sym->offset + offset;
-		__checksum_update_insn(func, insn, str,
-				       elf_strlen(sym->sec, sym->offset + offset));
+		checksum_update_string(func, insn, reloc, offset);
 		goto alts;
 	}
 
@@ -212,12 +238,7 @@ static void checksum_update_object(struct objtool_file *file, struct symbol *sym
 		offset = reloc_addend(reloc);
 
 		if (is_string_sec(target->sec)) {
-			char *str;
-
-			str = target->sec->data->d_buf + target->offset + offset;
-			__checksum_update_object(sym, sym_offset,
-						 "reloc string", str,
-						 elf_strlen(target->sec, target->offset + offset));
+			checksum_update_string(sym, NULL, reloc, offset);
 			continue;
 		}
 
