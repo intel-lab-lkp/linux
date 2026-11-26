@@ -184,6 +184,11 @@ static int lpc32xx_dmamux_probe(struct platform_device *pdev)
 				      &dmamux->dmarouter);
 }
 
+static void lpc32xx_dmamux_remove(struct platform_device *pdev)
+{
+	of_dma_router_free(pdev->dev.of_node);
+}
+
 static const struct of_device_id lpc32xx_dmamux_match[] = {
 	{ .compatible = "nxp,lpc3220-dmamux" },
 	{},
@@ -191,6 +196,7 @@ static const struct of_device_id lpc32xx_dmamux_match[] = {
 
 static struct platform_driver lpc32xx_dmamux_driver = {
 	.probe	= lpc32xx_dmamux_probe,
+	.remove	= lpc32xx_dmamux_remove,
 	.driver = {
 		.name = "lpc32xx-dmamux",
 		.of_match_table = lpc32xx_dmamux_match,
