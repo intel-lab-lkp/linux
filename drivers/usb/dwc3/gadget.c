@@ -2884,8 +2884,12 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 	ret = pm_runtime_get_sync(dwc->dev);
 	if (!ret || ret < 0) {
 		pm_runtime_put(dwc->dev);
-		if (ret < 0)
+		if (ret < 0) {
 			pm_runtime_set_suspended(dwc->dev);
+			spin_lock_irqsave(&dwc->lock, flags);
+			dwc->softconnect = 0;
+			spin_unlock_irqrestore(&dwc->lock, flags);
+		}
 		return ret;
 	}
 
@@ -2902,6 +2906,11 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 		ret = dwc3_gadget_soft_disconnect(dwc);
 	else
 		ret = dwc3_gadget_soft_connect(dwc);
+	if (ret) {
+		spin_lock_irqsave(&dwc->lock, flags);
+		dwc->softconnect = 0;
+		spin_unlock_irqrestore(&dwc->lock, flags);
+	}
 	mutex_unlock(&dwc->connect_mutex);
 
 	pm_runtime_put(dwc->dev);
@@ -3130,10 +3139,13 @@ static int dwc3_gadget_stop(struct usb_gadget *g)
 	if (dwc->sys_wakeup)
 		device_wakeup_disable(dwc->sysdev);
 
+	mutex_lock(&dwc->connect_mutex);
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->gadget_driver	= NULL;
+	dwc->softconnect = 0;
 	dwc->max_cfg_eps = 0;
 	spin_unlock_irqrestore(&dwc->lock, flags);
+	mutex_unlock(&dwc->connect_mutex);
 
 	free_irq(dwc->irq_gadget, dwc->ev_buf);
 
