@@ -178,7 +178,8 @@ void ipc_imem_msg_send_feature_set(struct iosm_imem *ipc_imem,
 void ipc_imem_td_update_timer_start(struct iosm_imem *ipc_imem)
 {
 	/* Use the TD update timer only in the runtime phase */
-	if (!ipc_imem->enter_runtime || ipc_imem->td_update_timer_suspended) {
+	if (!ipc_imem->enter_runtime || ipc_imem->td_update_timer_suspended ||
+	    ipc_imem->phase == IPC_P_OFF_REQ) {
 		/* trigger the doorbell irq on CP directly. */
 		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol,
 					      IPC_HP_TD_UPD_TMR_START);
@@ -1244,10 +1245,10 @@ void ipc_imem_cleanup(struct iosm_imem *ipc_imem)
 	cancel_work_sync(&ipc_imem->run_state_worker);
 
 	if (test_and_clear_bit(FULLY_FUNCTIONAL, &ipc_imem->flag)) {
-		ipc_mux_deinit(ipc_imem->mux);
 		ipc_debugfs_deinit(ipc_imem);
-		ipc_wwan_deinit(ipc_imem->wwan);
 		ipc_port_deinit(ipc_imem->ipc_port);
+		ipc_wwan_deinit(ipc_imem->wwan);
+		ipc_mux_deinit(ipc_imem->mux);
 	}
 
 	if (test_and_clear_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag))
