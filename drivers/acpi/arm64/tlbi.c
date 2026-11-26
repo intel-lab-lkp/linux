@@ -208,4 +208,10 @@ void __init acpi_tlbi_init(void)
 		pr_err("Failed to parse ACPI table\n");
 		return;
 	}
+
+	ret = arm64_tlbid_init(domains, domain_count);
+	if (ret)
+		pr_err("Failed to initialize domains\n");
+
+	free_tlbi_domains();
 }
