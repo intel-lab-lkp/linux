@@ -211,7 +211,7 @@ pub trait InPlaceInit<T>: Sized {
 ///     fn new() -> impl Init<Self, Error> {
 ///         try_init!(Self {
 ///             big: KBox::init(init_zeroed(), GFP_KERNEL)?,
-///             small: [0; 1024 * 1024],
+///             small <- init_zeroed(),
 ///         }? Error)
 ///     }
 /// }
@@ -263,7 +263,7 @@ macro_rules! try_init {
 ///     fn new() -> impl PinInit<Self, Error> {
 ///         try_pin_init!(Self {
 ///             big: KBox::init(init_zeroed(), GFP_KERNEL)?,
-///             small: [0; 1024 * 1024],
+///             small <- init_zeroed(),
 ///             ptr: core::ptr::null_mut(),
 ///         }? Error)
 ///     }
