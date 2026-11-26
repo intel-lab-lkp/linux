@@ -22,13 +22,13 @@ use crate::{
         gsp::Gsp,
         Falcon,
         FalconBromParams,
-        FalconDmaLoadTarget,
         FalconDmemSegment,
         FalconFbifMemType,
         FalconFbifTarget,
         FalconFirmware,
         FalconImage,
         FalconImemSegment,
+        FalconLoadTarget,
         FalconSegmentSource, //
     },
     firmware::tlv::{
@@ -97,9 +97,9 @@ impl BootloaderDmemDescV2 {
     /// layout, because the bootloader uses the destination offset of each code segment as its
     /// source offset too.
     pub(crate) fn new(
-        imem_ns: &FalconDmaLoadTarget,
-        imem_sec: &FalconDmaLoadTarget,
-        dmem: &FalconDmaLoadTarget,
+        imem_ns: &FalconLoadTarget,
+        imem_sec: &FalconLoadTarget,
+        dmem: &FalconLoadTarget,
         code_dma_base: u64,
         data_dma_base: u64,
     ) -> Self {

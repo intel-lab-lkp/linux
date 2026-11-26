@@ -14,8 +14,8 @@ use kernel::{
 
 use crate::{
     falcon::{
-        FalconDmaLoadTarget,
-        FalconFirmware, //
+        FalconFirmware,
+        FalconLoadTarget, //
     },
     gpu,
     gsp::boot_firmware_files,
@@ -149,9 +149,9 @@ pub(crate) trait FalconUCodeDescriptor {
         ((hdr & HDR_SIZE_MASK) >> HDR_SIZE_SHIFT).into_safe_cast()
     }
 
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget;
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget>;
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget;
+    fn imem_sec_load_params(&self) -> FalconLoadTarget;
+    fn imem_ns_load_params(&self) -> Option<FalconLoadTarget>;
+    fn dmem_load_params(&self) -> FalconLoadTarget;
 }
 
 impl FalconUCodeDescriptor for FalconUCodeDescV2 {
@@ -183,20 +183,20 @@ impl FalconUCodeDescriptor for FalconUCodeDescV2 {
         0
     }
 
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
+    fn imem_sec_load_params(&self) -> FalconLoadTarget {
         // `imem_sec_base` is the *virtual* start address of the secure IMEM segment, so subtract
         // `imem_virt_base` to get its physical offset.
         let imem_sec_start = self.imem_sec_base.saturating_sub(self.imem_virt_base);
 
-        FalconDmaLoadTarget {
+        FalconLoadTarget {
             src_start: imem_sec_start,
             dst_start: self.imem_phys_base.saturating_add(imem_sec_start),
             len: self.imem_sec_size,
         }
     }
 
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        Some(FalconDmaLoadTarget {
+    fn imem_ns_load_params(&self) -> Option<FalconLoadTarget> {
+        Some(FalconLoadTarget {
             // Non-secure code always starts at offset 0.
             src_start: 0,
             dst_start: self.imem_phys_base,
@@ -206,8 +206,8 @@ impl FalconUCodeDescriptor for FalconUCodeDescV2 {
         })
     }
 
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
+    fn dmem_load_params(&self) -> FalconLoadTarget {
+        FalconLoadTarget {
             src_start: self.dmem_offset,
             dst_start: self.dmem_phys_base,
             len: self.dmem_load_size,
@@ -244,8 +244,8 @@ impl FalconUCodeDescriptor for FalconUCodeDescV3 {
         self.signature_versions
     }
 
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
+    fn imem_sec_load_params(&self) -> FalconLoadTarget {
+        FalconLoadTarget {
             // IMEM segment always starts at offset 0.
             src_start: 0,
             dst_start: self.imem_phys_base,
@@ -253,13 +253,13 @@ impl FalconUCodeDescriptor for FalconUCodeDescV3 {
         }
     }
 
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
+    fn imem_ns_load_params(&self) -> Option<FalconLoadTarget> {
         // Not used on V3 platforms
         None
     }
 
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
+    fn dmem_load_params(&self) -> FalconLoadTarget {
+        FalconLoadTarget {
             // DMEM segment starts right after the IMEM one.
             src_start: self.imem_load_size,
             dst_start: self.dmem_phys_base,

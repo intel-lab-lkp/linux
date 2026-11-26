@@ -18,11 +18,11 @@ use crate::{
         sec2::Sec2,
         Falcon,
         FalconBromParams,
-        FalconDmaLoadTarget,
         FalconDmemSegment,
         FalconFirmware,
         FalconImage,
-        FalconImemSegment, //
+        FalconImemSegment,
+        FalconLoadTarget, //
     },
     firmware::{
         tlv::{
@@ -53,12 +53,12 @@ impl<'a> FirmwareSignature<BooterFirmware> for BooterSignature<'a> {}
 /// The `Booter` loader firmware, responsible for loading the GSP.
 pub(crate) struct BooterFirmware {
     // Load parameters for Secure `IMEM` falcon memory.
-    imem_sec_load_target: FalconDmaLoadTarget,
+    imem_sec_load_target: FalconLoadTarget,
     // Load parameters for Non-Secure `IMEM` falcon memory,
     // used only on Turing and GA100
-    imem_ns_load_target: Option<FalconDmaLoadTarget>,
+    imem_ns_load_target: Option<FalconLoadTarget>,
     // Load parameters for `DMEM` falcon memory.
-    dmem_load_target: FalconDmaLoadTarget,
+    dmem_load_target: FalconLoadTarget,
     // BROM falcon parameters.
     brom_params: FalconBromParams,
     // Device-mapped firmware image.
@@ -153,7 +153,7 @@ impl BooterFirmware {
         let (imem_sec_dst_start, imem_ns_load_target) = if chipset <= Chipset::GA100 {
             (
                 app0_code_offset,
-                Some(FalconDmaLoadTarget {
+                Some(FalconLoadTarget {
                     src_start: 0,
                     dst_start: os_code_offset,
                     len: os_code_size,
@@ -164,13 +164,13 @@ impl BooterFirmware {
         };
 
         Ok(Self {
-            imem_sec_load_target: FalconDmaLoadTarget {
+            imem_sec_load_target: FalconLoadTarget {
                 src_start: app0_code_offset,
                 dst_start: imem_sec_dst_start,
                 len: app0_code_size,
             },
             imem_ns_load_target,
-            dmem_load_target: FalconDmaLoadTarget {
+            dmem_load_target: FalconLoadTarget {
                 src_start: os_data_offset,
                 dst_start: 0,
                 len: os_data_size,

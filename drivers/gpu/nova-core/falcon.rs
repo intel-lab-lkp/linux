@@ -181,10 +181,9 @@ pub(crate) trait FalconEngine: Send + Sync + Sized {
     fn pfalcon2(io: Bar0<'_>) -> Mmio<'_, PFalcon2Registers>;
 }
 
-/// Represents a portion of the firmware to be loaded into a particular memory (e.g. IMEM or DMEM)
-/// using DMA.
+/// Represents a portion of the firmware to be loaded into a particular memory (e.g. IMEM or DMEM).
 #[derive(Debug, Clone)]
-pub(crate) struct FalconDmaLoadTarget {
+pub(crate) struct FalconLoadTarget {
     /// Offset from the start of the source object to copy from.
     pub(crate) src_start: u32,
     /// Offset from the start of the destination memory to copy into.
@@ -193,7 +192,7 @@ pub(crate) struct FalconDmaLoadTarget {
     pub(crate) len: u32,
 }
 
-impl FalconDmaLoadTarget {
+impl FalconLoadTarget {
     /// Returns the data that should be copied to the falcon from `blob`.
     fn data<'a>(&self, blob: &'a [u8]) -> Result<&'a [u8]> {
         let start = usize::from_safe_cast(self.src_start);
@@ -242,7 +241,7 @@ pub(crate) struct FalconImemSegment<'a> {
 
 impl<'a> FalconImemSegment<'a> {
     /// Returns the code of `blob` that `target` describes, to be tagged with `va`.
-    pub(crate) fn from_blob(blob: &'a [u8], target: &FalconDmaLoadTarget, va: u32) -> Result<Self> {
+    pub(crate) fn from_blob(blob: &'a [u8], target: &FalconLoadTarget, va: u32) -> Result<Self> {
         Ok(Self {
             source: FalconSegmentSource::Sysmem(target.data(blob)?),
             dst_start: target.dst_start,
@@ -264,7 +263,7 @@ pub(crate) struct FalconDmemSegment<'a> {
 
 impl<'a> FalconDmemSegment<'a> {
     /// Returns the data of `blob` that `target` describes (untagged).
-    pub(crate) fn from_blob(blob: &'a [u8], target: &FalconDmaLoadTarget) -> Result<Self> {
+    pub(crate) fn from_blob(blob: &'a [u8], target: &FalconLoadTarget) -> Result<Self> {
         Ok(Self {
             source: FalconSegmentSource::Sysmem(target.data(blob)?),
             dst_start: target.dst_start,
