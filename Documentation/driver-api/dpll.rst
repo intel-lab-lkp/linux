@@ -350,8 +350,12 @@ bound to only one other pin at any given time.
     ``DPLL_A_PIN_STATE``         state of Reference SYNC connection
   ============================== ==========================================
 
-Pin links
-=========
+Pin ownership and links
+=======================
+
+The owner of a dpll device or a pin is identified by the module and the
+clock_id passed to dpll_device_get() or dpll_pin_get(). dpll_pin_register()
+accepts only a dpll device of the same owner as the pin.
 
 A pin represents a pad of the device whose driver registers it. When the
 board connects a pad of one device to a pad of another one, for example an

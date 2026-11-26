@@ -983,6 +983,9 @@ ref_pin_del:
  * @ops: ops for a dpll pin ops
  * @priv: pointer to private information of owner
  *
+ * The @dpll and the @pin must have the same owner, they must be created with
+ * the same module and clock_id.
+ *
  * Context: Acquires a lock (dpll_lock)
  * Return:
  * * 0 on success
@@ -1015,13 +1018,10 @@ dpll_pin_register(struct dpll_device *dpll, struct dpll_pin *pin,
 		goto out_unlock;
 	}
 
-	/*
-	 * For pins identified via firmware (pin->fwnode), allow registration
-	 * even if the pin's (module, clock_id) differs from the target DPLL.
-	 * For non-fwnode pins, require a strict (module, clock_id) match.
+	/* A pin of another owner is connected by a link, see
+	 * dpll_pin_link_add().
 	 */
-	if (!pin->fwnode &&
-	    WARN_ON_ONCE(dpll->module != pin->module ||
+	if (WARN_ON_ONCE(dpll->module != pin->module ||
 			 dpll->clock_id != pin->clock_id)) {
 		ret = -EINVAL;
 		goto out_unlock;
