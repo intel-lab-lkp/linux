@@ -83,6 +83,7 @@ struct mpam_msc {
 	bool			has_extd_esr;
 
 	int				reenable_error_ppi;
+	int				error_shared_irq;
 	struct mpam_msc * __percpu	*error_dev_id;
 
 	atomic_t		online_refs;

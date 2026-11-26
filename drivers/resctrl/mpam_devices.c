@@ -2959,49 +2959,124 @@ static irqreturn_t mpam_ppi_handler(int irq, void *dev_id)
 	return __mpam_irq_handler(irq, msc);
 }
 
+/* One action per shared Linux IRQ, regardless of the number of MSCs. */
+struct mpam_shared_irq {
+	struct list_head list;
+	int irq;
+	bool requested;
+	bool has_fb;
+	atomic_t hard_handled;
+};
+
+static LIST_HEAD(mpam_shared_irqs);
+
 /*
- * MMIO based MSC accesses must run in non-preemptible context, as they
- * might have affinity requirements to check.
- * MPAM-Fb based MSC accesses must NOT run in hard-IRQ context, as they
- * can sleep.
- * So split the IRQ handling up, depending on the MSC access type.
+ * The MSC list is protected by SRCU, including during device removal.
+ * MMIO accesses must run in hard IRQ context for the CPU affinity check;
+ * firmware accesses must run in the thread because they can sleep.
  */
 static irqreturn_t mpam_shared_hard_irq(int irq, void *dev_id)
 {
-	struct mpam_msc *msc = dev_id;
+	struct mpam_shared_irq *shared = dev_id;
+	struct mpam_msc *msc;
+	irqreturn_t ret = IRQ_NONE;
 
-	if (msc->iface == MPAM_IFACE_MMIO)
-		return __mpam_irq_handler(irq, msc);
+	guard(srcu)(&mpam_srcu);
+	list_for_each_entry_srcu(msc, &mpam_all_msc, all_msc_list,
+				 srcu_read_lock_held(&mpam_srcu)) {
+		if (msc->error_shared_irq != irq || msc->iface != MPAM_IFACE_MMIO)
+			continue;
+		if (__mpam_irq_handler(irq, msc) == IRQ_HANDLED)
+			ret = IRQ_HANDLED;
+	}
 
+	if (!shared->has_fb)
+		return ret;
+
+	/* Preserve hard IRQ handling for the threaded spurious-IRQ accounting. */
+	if (ret == IRQ_HANDLED)
+		atomic_set(&shared->hard_handled, 1);
 	return IRQ_WAKE_THREAD;
 }
 
 static irqreturn_t mpam_shared_thread_irq(int irq, void *dev_id)
 {
-	struct mpam_msc *msc = dev_id;
+	struct mpam_shared_irq *shared = dev_id;
+	struct mpam_msc *msc;
+	irqreturn_t ret = IRQ_RETVAL(atomic_xchg(&shared->hard_handled, 0));
 
-	if (msc->iface == MPAM_IFACE_MMIO)
-		return IRQ_HANDLED;
+	guard(srcu)(&mpam_srcu);
+	list_for_each_entry_srcu(msc, &mpam_all_msc, all_msc_list,
+				 srcu_read_lock_held(&mpam_srcu)) {
+		if (msc->error_shared_irq != irq || msc->iface == MPAM_IFACE_MMIO)
+			continue;
+		if (__mpam_irq_handler(irq, msc) == IRQ_HANDLED)
+			ret = IRQ_HANDLED;
+	}
 
-	return __mpam_irq_handler(irq, msc);
+	return ret;
+}
+
+static int mpam_add_shared_irq(struct mpam_msc *msc, int irq)
+{
+	struct mpam_shared_irq *shared;
+
+	list_for_each_entry(shared, &mpam_shared_irqs, list) {
+		if (shared->irq == irq)
+			goto found;
+	}
+
+	shared = kzalloc_obj(*shared);
+	if (!shared)
+		return -ENOMEM;
+	shared->irq = irq;
+	list_add_tail(&shared->list, &mpam_shared_irqs);
+
+found:
+	msc->error_shared_irq = irq;
+	if (msc->iface != MPAM_IFACE_MMIO)
+		shared->has_fb = true;
+	return 0;
 }
 
 static int mpam_register_irqs(void)
 {
-	int err, irq;
+	struct mpam_shared_irq *shared;
 	struct mpam_msc *msc;
+	int err, irq;
 
 	lockdep_assert_cpus_held();
+	lockdep_assert_held(&mpam_list_lock);
 
 	guard(srcu)(&mpam_srcu);
+	/* Complete every group before any shared IRQ can invoke its handler. */
+	list_for_each_entry_srcu(msc, &mpam_all_msc, all_msc_list,
+				 srcu_read_lock_held(&mpam_srcu)) {
+		irq = platform_get_irq_byname_optional(msc->pdev, "error");
+		if (irq <= 0 || irq_is_percpu(irq))
+			continue;
+		err = mpam_add_shared_irq(msc, irq);
+		if (err)
+			return err;
+	}
+
+	list_for_each_entry(shared, &mpam_shared_irqs, list) {
+		err = request_threaded_irq(shared->irq, mpam_shared_hard_irq,
+					   mpam_shared_thread_irq,
+					   IRQF_SHARED | IRQF_ONESHOT,
+					   "mpam:msc:error", shared);
+		if (err)
+			return err;
+		shared->requested = true;
+	}
+
 	list_for_each_entry_srcu(msc, &mpam_all_msc, all_msc_list,
 				 srcu_read_lock_held(&mpam_srcu)) {
 		irq = platform_get_irq_byname_optional(msc->pdev, "error");
 		if (irq <= 0)
 			continue;
 
-		/* The MPAM spec says the interrupt can be SPI, PPI or LPI */
-		/* We anticipate sharing the interrupt with other MSCs */
+		/* The MPAM spec says the interrupt can be SPI, PPI or LPI. */
 		if (irq_is_percpu(irq)) {
 			if (msc->iface != MPAM_IFACE_MMIO) {
 				dev_err(&msc->pdev->dev,
@@ -3018,14 +3093,6 @@ static int mpam_register_irqs(void)
 			smp_call_function_many(&msc->accessibility,
 					       &_enable_percpu_irq, &irq,
 					       true);
-		} else {
-			err = devm_request_threaded_irq(&msc->pdev->dev, irq,
-							&mpam_shared_hard_irq,
-							&mpam_shared_thread_irq,
-							IRQF_SHARED | IRQF_ONESHOT,
-							"mpam:msc:error", msc);
-			if (err)
-				return err;
 		}
 
 		guard(mutex)(&msc->error_irq_lock);
@@ -3041,8 +3108,9 @@ static int mpam_register_irqs(void)
 
 static void mpam_unregister_irqs(void)
 {
-	int irq;
+	struct mpam_shared_irq *shared, *tmp;
 	struct mpam_msc *msc;
+	int irq;
 
 	guard(cpus_read_lock)();
 	guard(srcu)(&mpam_srcu);
@@ -3062,12 +3130,17 @@ static void mpam_unregister_irqs(void)
 			if (irq_is_percpu(irq)) {
 				msc->reenable_error_ppi = 0;
 				free_percpu_irq(irq, msc->error_dev_id);
-			} else {
-				devm_free_irq(&msc->pdev->dev, irq, msc);
 			}
 			msc->error_irq_req = false;
 		}
 		mutex_unlock(&msc->error_irq_lock);
+	}
+
+	list_for_each_entry_safe(shared, tmp, &mpam_shared_irqs, list) {
+		if (shared->requested)
+			free_irq(shared->irq, shared);
+		list_del(&shared->list);
+		kfree(shared);
 	}
 }
 
