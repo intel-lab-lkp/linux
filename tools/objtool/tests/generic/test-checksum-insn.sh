@@ -46,4 +46,22 @@ build_pair checksum_insn.c
 run_checksum
 assert_checksum_matches target
 
+# The wide character changes while its low byte stays zero.
+build_pair checksum_insn.c -DWIDE_STRING -fno-pic
+assert_checksum_differs wide_string
+run_diff
+for obj in patched out; do
+	$OBJCOPY -O binary --only-section='*.str2.*' "$workdir/$obj.o" \
+		"$workdir/$obj.bin" || fail "cannot extract wide string from $obj.o"
+done
+[ -s "$workdir/patched.bin" ] || fail "fixture produced no two-byte string section"
+cmp -s "$workdir/patched.bin" "$workdir/out.bin" ||
+	fail "wide string was copied incorrectly"
+
+# The x86-64 RIP-relative load needs a string label with addend -4.
+if $READELF -h "$workdir/patched.o" | grep -q 'Machine:.*X86-64'; then
+	section_relocs .text.wide_string | grep -Eq 'R_X86_64_PC32.* \.L[^ ]* - 4$' ||
+		fail "wide_string() lost its PC-relative string reference"
+fi
+
 pass "instruction checksums cover reloc targets, addends and string contents"

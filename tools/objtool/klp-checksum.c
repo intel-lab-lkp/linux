@@ -138,7 +138,8 @@ static void checksum_update_insn(struct objtool_file *file, struct symbol *func,
 		char *str;
 
 		str = sym->sec->data->d_buf + sym->offset + offset;
-		__checksum_update_insn(func, insn, str, strlen(str));
+		__checksum_update_insn(func, insn, str,
+				       elf_strlen(sym->sec, sym->offset + offset));
 		goto alts;
 	}
 
@@ -215,7 +216,8 @@ static void checksum_update_object(struct objtool_file *file, struct symbol *sym
 
 			str = target->sec->data->d_buf + target->offset + offset;
 			__checksum_update_object(sym, sym_offset,
-						 "reloc string", str, strlen(str));
+						 "reloc string", str,
+						 elf_strlen(target->sec, target->offset + offset));
 			continue;
 		}
 

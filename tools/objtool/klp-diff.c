@@ -1543,18 +1543,43 @@ static int clone_reloc(struct elfs *e, struct reloc *patched_reloc,
 		return -1;
 
 	/*
-	 * For strings, all references use section symbols, thanks to
-	 * convert_reloc_sym().  clone_symbol() has cloned an empty
-	 * version of the string section.  Now copy the string itself.
+	 * For string relocations, in some cases, compilers generate
+	 * PC-relative code like:
+	 *
+	 *   xorw 0(%rip), %dx    # "mnt", R_X86_64_PC32, addend -4
+	 *   (from proc_ns_dir_lookup(), Clang ThinLTO).
+	 *
+	 * In that case, str_off is not equal to the addend.
+	 * To read the string, use arch_adjusted_addend instead.
+	 *
+	 * To write the string, we could use out_off + (addend - str_off)
+	 * as the section-based addend.
+	 * The addend may become negative, and make lld report
+	 * "offset is outside the section".
+	 * So for this case, create temp symbol to use symbol-based relocation.
 	 */
 	if (is_string_sec(patched_sym->sec)) {
-		const char *str = patched_sym->sec->data->d_buf + addend;
+		long str_off = arch_adjusted_addend(patched_reloc);
+		const char *str = patched_sym->sec->data->d_buf + str_off;
+		struct section *out_sec = out_sym->sec;
+		unsigned int out_off;
 
 		__dbg_clone("\"%s\"", escape_str(str));
 
-		addend = elf_add_string(e->out, out_sym->sec, str);
-		if (addend == -1)
+		out_off = elf_add_string(e->out, out_sec, str);
+		if (out_off == -1)
 			return -1;
+
+		if (addend != str_off) {
+			out_sym = elf_create_symbol(e->out, ".L.str", out_sec,
+						    STB_LOCAL, STT_NOTYPE, out_off, 0);
+			if (!out_sym)
+				return -1;
+
+			addend -= str_off;
+		} else {
+			addend = out_off;
+		}
 	}
 
 	if (!elf_create_reloc(e->out, sec, offset, out_sym, addend,

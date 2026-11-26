@@ -1382,9 +1382,32 @@ struct elf *elf_create_file(GElf_Ehdr *ehdr, const char *name)
 	return elf;
 }
 
+static size_t __elf_strlen(const char *str, size_t width, size_t size)
+{
+	size_t len;
+
+	for (len = 0; size - len >= width; len += width) {
+		if (!memchr_inv(str + len, 0, width))
+			return len;
+	}
+	return 0;
+}
+
+/*
+ * Same as strlen, add support for wide strings like:
+ *   u16 psr_setup_time_us[] from the DRM DisplayPort helpers.
+ * Clang puts this data into a wide string section with sh_entsize = 2.
+ */
+size_t elf_strlen(struct section *sec, unsigned long offset)
+{
+	return __elf_strlen(sec->data->d_buf + offset, sec->sh.sh_entsize ?: 1,
+			    sec_size(sec) - offset);
+}
+
 unsigned int elf_add_string(struct elf *elf, struct section *strtab, const char *str)
 {
 	unsigned int offset;
+	size_t width, len;
 
 	if (!strtab)
 		strtab = find_section_by_name(elf, ".strtab");
@@ -1399,8 +1422,10 @@ unsigned int elf_add_string(struct elf *elf, struct section *strtab, const char 
 	}
 
 	offset = ALIGN(sec_size(strtab), strtab->sh.sh_addralign);
+	width = strtab->sh.sh_entsize ?: 1;
+	len = __elf_strlen(str, width, SIZE_MAX);
 
-	if (!elf_add_data(elf, strtab, str, strlen(str) + 1))
+	if (!elf_add_data(elf, strtab, str, len + width))
 		return -1;
 
 	return offset;

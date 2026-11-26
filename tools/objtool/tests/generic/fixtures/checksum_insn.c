@@ -76,3 +76,14 @@ int target(int x)
 
 	return r;
 }
+
+#ifdef WIDE_STRING
+unsigned short wide_string(void)
+{
+#ifdef PATCHED
+	return *(const volatile unsigned short *)u"\u0200";
+#else
+	return *(const volatile unsigned short *)u"\u0100";
+#endif
+}
+#endif
