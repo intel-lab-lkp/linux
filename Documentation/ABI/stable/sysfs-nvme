@@ -166,7 +166,9 @@ Description:
 		sqsize: Shows the submission queue size for this controller.
 
 What:		/sys/class/nvme/nvmeX/dhchap_secret
+What:		/sys/class/nvme/nvmeX/dhchap_key
 What:		/sys/class/nvme/nvmeX/dhchap_ctrl_secret
+What:		/sys/class/nvme/nvmeX/dhchap_ctrl_key
 Date:		June 2022
 KernelVersion:	6.0
 Contact:	Hannes Reinecke <hare@suse.de>
@@ -176,9 +178,17 @@ Description:
 		Writing must use the "DHHC-1:" key format and triggers
 		re-authentication.
 
+		dhchap_key: Shows the key serial of the key containing
+		the DH-HMAC-CHAP secret for this controller.
+		Reading returns "none" if not set.
+
 		dhchap_ctrl_secret: Shows or sets the controller
 		DH-HMAC-CHAP secret for bidirectional authentication.
 		Same format as dhchap_secret.
+
+		dhchap_ctrl_key: Shows the key serial of the key containing
+		the DH-HMAC-CHAP controller secret for bidirectional authentication.
+		Reading returns "none" if not set.
 
 		Only available when CONFIG_NVME_HOST_AUTH is enabled and
 		for fabrics controllers.

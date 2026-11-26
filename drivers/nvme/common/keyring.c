@@ -469,7 +469,8 @@ static struct key_type nvme_dhchap_psk_key_type = {
  * @data: Key data
  * @data_len: Length of @data
  *
- * Creates a new DH-HMAC-CHAP key with a random UUID as the key identity.
+ * Creates a new DH-HMAC-CHAP key in the default .nvme keyring
+ * with a random UUID as the key identity.
  * Returns the new key or an error pointer on failure.
  */
 struct key *nvme_dhchap_psk_create(const char *data, size_t data_len)
@@ -514,7 +515,10 @@ EXPORT_SYMBOL_GPL(nvme_dhchap_psk_create);
  * nvme_dhchap_psk_lookup - Lookup DH-HMAC-CHAP key
  * @identity: key identity to search
  *
- * Looks up a key with identity @identity from keyring @keyring.
+ * Looks up a key with identity @identity from the .nvme.
+ * Other keyrings might be linked into the .nvme keyring
+ * to facilitate lookup from there keyring in addition
+ * to the default .nvme keyring.
  * Returns the key or an error pointer if not found.
  */
 struct key *nvme_dhchap_psk_lookup(const char *identity)
