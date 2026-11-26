@@ -19,7 +19,6 @@ use crate::{
     falcon::{
         gsp::Gsp,
         Falcon,
-        FalconDmaLoadable,
         FalconFbifTarget, //
     },
     firmware::{
@@ -63,7 +62,7 @@ impl<'a> FwsecFirmwareWithBl<'a> {
         // In practice, this is expected to always be zero but is required for code correctness.
         let (align_padding, firmware_dma) = {
             let align_padding = {
-                let imem_sec = firmware.imem_sec_load_params();
+                let imem_sec = firmware.desc.imem_sec_load_params();
 
                 imem_sec
                     .dst_start
@@ -82,9 +81,9 @@ impl<'a> FwsecFirmwareWithBl<'a> {
         };
 
         let dmem_desc = {
-            let imem_sec = firmware.imem_sec_load_params();
-            let imem_ns = firmware.imem_ns_load_params().ok_or(EINVAL)?;
-            let dmem = firmware.dmem_load_params();
+            let imem_sec = firmware.desc.imem_sec_load_params();
+            let imem_ns = firmware.desc.imem_ns_load_params().ok_or(EINVAL)?;
+            let dmem = firmware.desc.dmem_load_params();
 
             // The bootloader does not have a data destination offset field and copies the data at
             // the start of DMEM, so it can only be used if the destination offset of the firmware

@@ -19,8 +19,10 @@ use crate::{
         Falcon,
         FalconBromParams,
         FalconDmaLoadTarget,
-        FalconDmaLoadable,
-        FalconFirmware, //
+        FalconDmemSegment,
+        FalconFirmware,
+        FalconImage,
+        FalconImemSegment, //
     },
     firmware::{
         tlv::{
@@ -207,26 +209,27 @@ impl BooterFirmware {
     }
 }
 
-impl FalconDmaLoadable for BooterFirmware {
-    fn as_slice(&self) -> &[u8] {
-        self.ucode.0.as_slice()
-    }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        self.imem_sec_load_target.clone()
-    }
-
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        self.imem_ns_load_target.clone()
-    }
-
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        self.dmem_load_target.clone()
-    }
-}
-
 impl FalconFirmware for BooterFirmware {
     type Target = Sec2;
+
+    fn image(&self) -> Result<FalconImage<'_>> {
+        let blob = self.ucode.0.as_slice();
+        let imem_sec = &self.imem_sec_load_target;
+
+        Ok(FalconImage {
+            imem_ns: self
+                .imem_ns_load_target
+                .as_ref()
+                .map(|target| FalconImemSegment::from_blob(blob, target, target.dst_start))
+                .transpose()?,
+            imem_sec: Some(FalconImemSegment::from_blob(
+                blob,
+                imem_sec,
+                imem_sec.src_start,
+            )?),
+            dmem: FalconDmemSegment::from_blob(blob, &self.dmem_load_target)?,
+        })
+    }
 
     fn brom_params(&self) -> FalconBromParams {
         self.brom_params.clone()

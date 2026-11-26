@@ -31,9 +31,10 @@ use crate::{
         gsp::Gsp,
         Falcon,
         FalconBromParams,
-        FalconDmaLoadTarget,
-        FalconDmaLoadable,
-        FalconFirmware, //
+        FalconDmemSegment,
+        FalconFirmware,
+        FalconImage,
+        FalconImemSegment, //
     },
     firmware::{
         FalconUCodeDesc,
@@ -180,26 +181,25 @@ pub(crate) struct FwsecFirmware {
     ucode: FirmwareObject<Self, Signed>,
 }
 
-impl FalconDmaLoadable for FwsecFirmware {
-    fn as_slice(&self) -> &[u8] {
-        self.ucode.0.as_slice()
-    }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        self.desc.imem_sec_load_params()
-    }
-
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        self.desc.imem_ns_load_params()
-    }
-
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        self.desc.dmem_load_params()
-    }
-}
-
 impl FalconFirmware for FwsecFirmware {
     type Target = Gsp;
+
+    fn image(&self) -> Result<FalconImage<'_>> {
+        match self.desc {
+            // V2 FWSEC only boots through the generic bootloader.
+            FalconUCodeDesc::V2(_) => return Err(EINVAL),
+            FalconUCodeDesc::V3(_) => {}
+        }
+
+        let blob = self.ucode.0.as_slice();
+        let imem = self.desc.imem_sec_load_params();
+
+        Ok(FalconImage {
+            imem_ns: None,
+            imem_sec: Some(FalconImemSegment::from_blob(blob, &imem, self.boot_addr())?),
+            dmem: FalconDmemSegment::from_blob(blob, &self.desc.dmem_load_params())?,
+        })
+    }
 
     fn brom_params(&self) -> FalconBromParams {
         FalconBromParams {
