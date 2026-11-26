@@ -100,6 +100,17 @@ static int ljca_spi_read_write(struct ljca_spi_dev *ljca_spi, const u8 *w_data,
 		memcpy(w_packet->data, w_data, len);
 	}
 
+	/*
+	 * Each acked chunk is a USB round trip of about 0.3 ms on the Full
+	 * Speed adapter. Request an ack only for the last chunk of a write;
+	 * the bulk messages arrive in order, so the transfer still ends only
+	 * after the adapter has handled all chunks.
+	 */
+	if (cmd == LJCA_SPI_WRITE && !complete)
+		return ljca_transfer_noack(ljca_spi->ljca, cmd, (u8 *)w_packet,
+					   struct_size(w_packet, data,
+						       w_packet->len));
+
 	ret = ljca_transfer(ljca_spi->ljca, cmd, (u8 *)w_packet,
 			    struct_size(w_packet, data, w_packet->len),
 			    (u8 *)r_packet, LJCA_SPI_BUF_SIZE);
