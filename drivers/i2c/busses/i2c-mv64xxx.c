@@ -122,6 +122,8 @@ struct mv64xxx_i2c_data {
 	u32			state;
 	u32			action;
 	u32			aborting;
+	/* Set when bus recovery restored a bus the transfer timed out on */
+	bool			bus_recovered;
 	u32			cntl_bits;
 	void __iomem		*reg_base;
 	struct mv64xxx_i2c_regs	reg_offsets;
@@ -578,8 +580,11 @@ mv64xxx_i2c_wait_for_completion(struct mv64xxx_i2c_data *drv_data)
 				"mv64xxx: I2C bus locked, block: %d, "
 				"time_left: %d\n", drv_data->block,
 				(int)time_left);
-			mv64xxx_i2c_hw_init(drv_data);
-			i2c_recover_bus(&drv_data->adapter);
+
+			if (i2c_recover_bus(&drv_data->adapter) == 0)
+				drv_data->bus_recovered = true;
+			else
+				mv64xxx_i2c_hw_init(drv_data);
 		}
 	} else
 		spin_unlock_irqrestore(&drv_data->lock, flags);
@@ -745,20 +750,34 @@ static int
 mv64xxx_i2c_xfer_core(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 {
 	struct mv64xxx_i2c_data *drv_data = i2c_get_adapdata(adap);
-	int rc, ret = num;
+	int rc, ret = num, try;
 
 	rc = pm_runtime_resume_and_get(&adap->dev);
 	if (rc)
 		return rc;
 
 	BUG_ON(drv_data->msgs != NULL);
-	drv_data->msgs = msgs;
-	drv_data->num_msgs = num;
 
-	if (mv64xxx_i2c_can_offload(drv_data) && !drv_data->atomic)
-		rc = mv64xxx_i2c_offload_xfer(drv_data);
-	else
-		rc = mv64xxx_i2c_execute_msg(drv_data, &msgs[0], num == 1);
+	/*
+	 * If the transfer timed out but was rescued by i2c bus recovery,
+	 * retry the transfer.
+	 */
+	for (try = 0; try <= 1; try++) {
+		drv_data->msgs = msgs;
+		drv_data->num_msgs = num;
+		drv_data->aborting = 0;
+		drv_data->rc = 0;
+		drv_data->bus_recovered = false;
+
+		if (mv64xxx_i2c_can_offload(drv_data) && !drv_data->atomic)
+			rc = mv64xxx_i2c_offload_xfer(drv_data);
+		else
+			rc = mv64xxx_i2c_execute_msg(drv_data, &msgs[0],
+						     num == 1);
+
+		if (rc >= 0 || !drv_data->bus_recovered)
+			break;
+	}
 
 	if (rc < 0)
 		ret = rc;
