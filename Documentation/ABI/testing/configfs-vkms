@@ -106,6 +106,15 @@ Description:
 	the device is disabled, the value is only stored and takes
 	effect when the device is enabled.
 
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/port_id
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Port number of the connector, used together with parent to
+	build the MST PATH property. Value is a decimal number
+	between 0 and 255. Writing fails with -EBUSY if the device
+	is enabled and the connector is enabled.
+
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/possible_encoders
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
@@ -115,6 +124,25 @@ Description:
 	connector is enabled, linking an encoder into a dynamic
 	connector attaches it immediately, and linking into a
 	static connector fails with -EBUSY.
+
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/parent
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	This group contains a symbolic link to the parent
+	connector, to emulate a DP MST topology. The target must
+	be a connector of the same VKMS device. Creating the link
+	fails with -EMLINK if the connector already has a parent,
+	and with -EBUSY if the device is enabled and the connector
+	is enabled. Removing the link detaches the parent. A
+	connector with a parent exposes a PATH property of the
+	form "mst:<root connector DRM ID>-<port_id>...", listing
+	the port IDs along the path from the first connector below
+	the root down to this one (up to 16 levels of nesting).
+	Creating a link that forms a parent cycle (A becoming the
+	parent of B while B is already the parent of A) is accepted,
+	but such a cycle is rejected when the device is enabled,
+	during configuration validation (-EINVAL).
 
 What:		/sys/kernel/config/vkms/<device>/crtcs
 Date:		Nov 2025
