@@ -2068,8 +2068,8 @@ F:	Documentation/netlink/specs/binder.yaml
 F:	drivers/android/
 
 ANDROID GOLDFISH PIC DRIVER
-M:	Miodrag Dinic <miodrag.dinic@mips.com>
-S:	Supported
+M:	Kuan-Wei Chiu <visitorckw@gmail.com>
+S:	Maintained
 F:	Documentation/devicetree/bindings/interrupt-controller/google,goldfish-pic.yaml
 F:	drivers/irqchip/irq-goldfish-pic.c
 F:	include/linux/irqchip/irq-goldfish-pic.h
