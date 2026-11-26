@@ -57,6 +57,7 @@ struct hibmc_dp {
 	struct hibmc_dp_cbar_cfg cfg;
 	int hpd_status;
 	int phys_status;
+	bool initialized;
 };
 
 int hibmc_dp_hw_init(struct hibmc_dp *dp);
