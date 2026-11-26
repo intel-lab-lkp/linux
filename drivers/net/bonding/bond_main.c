@@ -1892,6 +1892,7 @@ int bond_enslave(struct net_device *bond_dev, struct net_device *slave_dev,
 	const struct net_device_ops *slave_ops = slave_dev->netdev_ops;
 	struct slave *new_slave = NULL, *prev_slave;
 	struct sockaddr_storage ss;
+	bool upper_linked = false;
 	int res = 0, i;
 
 	if (slave_dev->type == ARPHRD_CAN) {
@@ -2182,19 +2183,6 @@ skip_mac_set:
 		 * aggregator
 		 */
 		bond_set_slave_inactive_flags(new_slave, BOND_SLAVE_NOTIFY_NOW);
-		/* if this is the first slave */
-		if (!prev_slave) {
-			SLAVE_AD_INFO(new_slave)->id = 1;
-			/* Initialize AD with the number of times that the AD timer is called in 1 second
-			 * can be called only after the mac address of the bond is set
-			 */
-			bond_3ad_initialize(bond);
-		} else {
-			SLAVE_AD_INFO(new_slave)->id =
-				SLAVE_AD_INFO(prev_slave)->id + 1;
-		}
-
-		bond_3ad_bind_slave(new_slave);
 		break;
 	case BOND_MODE_TLB:
 	case BOND_MODE_ALB:
@@ -2243,13 +2231,30 @@ skip_mac_set:
 		slave_dbg(bond_dev, slave_dev, "Error %d calling bond_master_upper_dev_link\n", res);
 		goto err_unregister;
 	}
+	upper_linked = true;
 
 	bond_lower_state_changed(new_slave);
+
+	if (BOND_MODE(bond) == BOND_MODE_8023AD) {
+		if (!prev_slave) {
+			SLAVE_AD_INFO(new_slave)->id = 1;
+			/* Initialize AD with the number of times that the AD
+			 * timer is called in 1 second; can be called only after
+			 * the mac address of the bond is set
+			 */
+			bond_3ad_initialize(bond);
+		} else {
+			SLAVE_AD_INFO(new_slave)->id =
+				SLAVE_AD_INFO(prev_slave)->id + 1;
+		}
+
+		bond_3ad_bind_slave(new_slave);
+	}
 
 	res = bond_sysfs_slave_add(new_slave);
 	if (res) {
 		slave_dbg(bond_dev, slave_dev, "Error %d calling bond_sysfs_slave_add\n", res);
-		goto err_upper_unlink;
+		goto err_unregister;
 	}
 
 	/* If the mode uses primary, then the following is handled by
@@ -2354,11 +2359,18 @@ err_dec_slave_cnt:
 err_sysfs_del:
 	bond_sysfs_slave_del(new_slave);
 
-err_upper_unlink:
-	bond_upper_dev_unlink(bond, new_slave);
-
 err_unregister:
 	netdev_rx_handler_unregister(slave_dev);
+	if (upper_linked) {
+		if (BOND_MODE(bond) == BOND_MODE_8023AD)
+			bond_3ad_unbind_slave(new_slave);
+		bond_upper_dev_unlink(bond, new_slave);
+		if (BOND_MODE(bond) == BOND_MODE_8023AD) {
+			bond_set_carrier(bond);
+			if (bond_update_slave_arr(bond, new_slave))
+				bond_slave_arr_work_rearm(bond, 0);
+		}
+	}
 
 err_detach:
 	vlan_vids_del_by_dev(slave_dev, bond_dev);
