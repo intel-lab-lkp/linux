@@ -161,6 +161,7 @@ static void tegra_xusb_pad_release(struct device *dev)
 {
 	struct tegra_xusb_pad *pad = to_tegra_xusb_pad(dev);
 
+	of_node_put(pad->dev.of_node);
 	pad->soc->ops->remove(pad);
 }
 
@@ -178,7 +179,7 @@ int tegra_xusb_pad_init(struct tegra_xusb_pad *pad,
 	INIT_LIST_HEAD(&pad->list);
 	pad->dev.parent = padctl->dev;
 	pad->dev.type = &tegra_xusb_pad_type;
-	pad->dev.of_node = np;
+	pad->dev.of_node = of_node_get(np);
 	pad->padctl = padctl;
 
 	err = dev_set_name(&pad->dev, "%s", pad->soc->name);
@@ -249,6 +250,8 @@ int tegra_xusb_pad_register(struct tegra_xusb_pad *pad,
 		goto remove;
 	}
 
+	of_node_put(children);
+
 	return 0;
 
 remove:
@@ -285,6 +288,7 @@ tegra_xusb_pad_create(struct tegra_xusb_padctl *padctl,
 		return NULL;
 
 	pad = soc->ops->probe(padctl, soc, np);
+	of_node_put(np);
 	if (IS_ERR(pad)) {
 		err = PTR_ERR(pad);
 		dev_err(padctl->dev, "failed to create pad %s: %d\n",
