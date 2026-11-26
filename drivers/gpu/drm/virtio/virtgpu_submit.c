@@ -482,7 +482,10 @@ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
 	u64 fence_ctx = vgdev->fence_drv.context;
 	struct drm_virtgpu_execbuffer *exbuf = data;
 	struct virtio_gpu_submit submit;
+	u64 command_sgs;
+	unsigned int max_sgs;
 	u32 ring_idx = 0;
+	int idx;
 	int ret = -EINVAL;
 
 	if (!vgdev->has_virgl_3d)
@@ -490,6 +493,20 @@ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
 
 	if (exbuf->flags & ~VIRTGPU_EXECBUF_FLAGS)
 		return ret;
+
+	/*
+	 * The command contributes one SG entry per vmalloc page in addition
+	 * to the fixed request and response entries.  Virtio requires both
+	 * direct and indirect descriptor chains to fit the device queue.
+	 * Reject oversized commands before copying or queueing them.
+	 */
+	command_sgs = DIV_ROUND_UP((u64)exbuf->size, PAGE_SIZE);
+	if (!drm_dev_enter(dev, &idx))
+		return -ENODEV;
+	max_sgs = virtqueue_get_vring_size(vgdev->ctrlq.vq);
+	drm_dev_exit(idx);
+	if (max_sgs < 2 || command_sgs > max_sgs - 2)
+		return -E2BIG;
 
 	if (exbuf->flags & VIRTGPU_EXECBUF_RING_IDX) {
 		if (exbuf->ring_idx >= vfpriv->num_rings)
