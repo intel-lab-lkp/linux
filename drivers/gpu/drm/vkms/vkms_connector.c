@@ -149,6 +149,7 @@ static int __must_check vkms_connector_init(struct vkms_connector *connector,
 			if (ret) {
 				drm_property_destroy(connector->base.dev,
 						     connector->base.colorspace_property);
+				connector->base.colorspace_property = NULL;
 				return ret;
 			}
 			drm_connector_attach_hdr_output_metadata_property(&connector->base);
@@ -197,9 +198,146 @@ struct vkms_connector *vkms_connector_init_static(struct vkms_device *vkmsdev,
 	return connector;
 }
 
+static void vkms_connector_dynamic_destroy(struct drm_connector *connector)
+{
+	struct vkms_connector *vkms_connector = drm_connector_to_vkms_connector(connector);
+
+	if (connector->colorspace_property) {
+		drm_property_destroy(connector->dev,
+				     connector->colorspace_property);
+		connector->colorspace_property = NULL;
+	}
+
+	drm_connector_cleanup(connector);
+
+	if (vkms_connector->cfg)
+		vkms_config_connector_put(vkms_connector->cfg);
+	kfree(vkms_connector);
+}
+
+static const struct drm_connector_funcs vkms_dynamic_connector_funcs = {
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.atomic_create_state = drm_atomic_helper_connector_create_state,
+	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+	.destroy = vkms_connector_dynamic_destroy,
+	.detect = vkms_connector_detect,
+};
+
 void vkms_trigger_connector_hotplug(struct vkms_device *vkmsdev)
 {
 	struct drm_device *dev = &vkmsdev->drm;
 
 	drm_kms_helper_hotplug_event(dev);
+}
+
+struct vkms_connector *vkms_connector_hot_add(struct vkms_device *vkmsdev,
+					      struct vkms_config_connector *connector_cfg)
+{
+	struct vkms_config_encoder *encoder_cfg;
+	struct vkms_connector *connector = NULL;
+	struct drm_connector_state *conn_state;
+	int ret;
+	unsigned long idx = 0;
+
+	connector = kzalloc_obj(*connector, GFP_KERNEL);
+	if (!connector)
+		return ERR_PTR(-ENOMEM);
+
+	ret = drm_connector_dynamic_init(&vkmsdev->drm,
+					 &connector->base,
+					 &vkms_dynamic_connector_funcs,
+					 connector_cfg->type,
+					 NULL);
+	if (ret) {
+		kfree(connector);
+		return ERR_PTR(ret);
+	}
+
+	drm_connector_helper_add(&connector->base, &vkms_conn_helper_funcs);
+
+	vkms_config_connector_for_each_possible_encoder(connector_cfg, idx, encoder_cfg) {
+		ret = drm_connector_attach_encoder(&connector->base,
+						   encoder_cfg->encoder);
+		if (ret) {
+			drm_connector_put(&connector->base);
+			return ERR_PTR(ret);
+		}
+	}
+
+	conn_state = drm_atomic_helper_connector_create_state(&connector->base);
+	if (IS_ERR(conn_state)) {
+		drm_connector_put(&connector->base);
+		return ERR_CAST(conn_state);
+	}
+	connector->base.state = conn_state;
+
+	ret = vkms_connector_init(connector, connector_cfg);
+	if (ret) {
+		drm_connector_put(&connector->base);
+		return ERR_PTR(ret);
+	}
+
+	/*
+	 * Attach the configuration before registration and serialize the
+	 * registration with in-flight probes: drm_mode_getconnector() holds
+	 * dev->mode_config.mutex for the whole duration of the probe and the
+	 * detect()/get_modes() callbacks read connector->cfg. Registering
+	 * under the same mutex prevents a probe from observing the new
+	 * connector before it is fully set up.
+	 */
+	vkms_config_connector_get(connector_cfg);
+	connector->cfg = connector_cfg;
+
+	mutex_lock(&connector->base.dev->mode_config.mutex);
+	ret = drm_connector_dynamic_register(&connector->base);
+	mutex_unlock(&connector->base.dev->mode_config.mutex);
+
+	if (ret) {
+		drm_connector_put(&connector->base);
+		return ERR_PTR(ret);
+	}
+
+	return connector;
+}
+
+void vkms_connector_hot_remove(struct vkms_connector *connector)
+{
+	/*
+	 * Userspace probes are serialized by mode_config.mutex:
+	 * drm_mode_getconnector() holds it for the whole duration of the
+	 * probe and the detect()/get_modes() callbacks read the connector
+	 * state, including connector->cfg. Take the same mutex here so the
+	 * unregistration and the config detachment are not visible in the
+	 * middle of an in-flight probe.
+	 */
+	mutex_lock(&connector->base.dev->mode_config.mutex);
+
+	drm_connector_unregister(&connector->base);
+
+	/*
+	 * Only detach the config from the connector: in-flight userspace
+	 * probes may still be reading connector->cfg (see vkms_connector_detect()
+	 * and vkms_conn_get_modes()), so the reference taken in
+	 * vkms_connector_hot_add() must be kept until the connector is
+	 * finally destroyed. vkms_connector_dynamic_destroy() releases it.
+	 */
+	if (connector->cfg)
+		connector->cfg->connector = NULL;
+
+	mutex_unlock(&connector->base.dev->mode_config.mutex);
+
+	drm_connector_put(&connector->base);
+}
+
+int vkms_connector_hot_attach_encoder(struct vkms_connector *connector,
+				      struct drm_encoder *encoder)
+{
+	return drm_connector_attach_encoder(&connector->base, encoder);
+}
+
+int vkms_connector_hot_detach_encoder(struct vkms_connector *connector,
+				      struct drm_encoder *encoder)
+{
+	return drm_connector_detach_encoder(&connector->base, encoder);
 }

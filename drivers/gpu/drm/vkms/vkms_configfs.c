@@ -1358,6 +1358,11 @@ static void connector_possible_encoders_drop_link(struct config_item *src,
 	encoder = encoder_item_to_vkms_configfs_encoder(target);
 
 	scoped_guard(mutex, &connector->dev->config->lock) {
+		if (connector->dev->enabled && connector->config->dynamic &&
+		    connector->config->enabled && connector->config->connector)
+			vkms_connector_hot_detach_encoder(connector->config->connector,
+							  encoder->config->encoder);
+
 		vkms_config_connector_detach_encoder(connector->config,
 						     encoder->config);
 	}
