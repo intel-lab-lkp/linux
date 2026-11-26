@@ -28,6 +28,7 @@
 #include <linux/hashtable_api.h>
 #include <linux/irq.h>
 #include <linux/kobject_api.h>
+#include <linux/llist.h>
 #include <linux/membarrier.h>
 #include <linux/mempolicy.h>
 #include <linux/nmi.h>

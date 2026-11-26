@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sched.h"
 #include "cache_sched.h"
+#include <linux/smpboot.h>
+#include <linux/irq_work.h>
 
 #define rcu_deref_sched_cache_grp(tsk) \
 	rcu_dereference_check((tsk)->sched_cache_grp, (tsk) == current)
@@ -522,3 +524,360 @@ struct sched_cache_group *sched_grp_refresh(struct task_struct *p,
 
 	return new_root;
 }
+
+/*
+ * The hint queue: producers submit hints locklessly, per-CPU workers consume
+ * them.  sched_cache_hint() sleeps and takes the hinted tasks' rq locks,
+ * which a producer may already hold, so submitting only queues the hint;
+ * everything that sleeps or locks runs in the worker's own context.
+ *
+ * The queue is one lock-free llist per CPU, the shape irq_work uses:
+ * submitting is one atomic on a local cache line, and the worker takes its
+ * CPU's worth with another atomic, so producers append to the now-empty
+ * list without contending with the consumer.  The worker runs on the CPU
+ * the hints were submitted on, so the queue, the hints and the tasks the
+ * batch connects stay cache- and node-local.
+ *
+ * A per-CPU smpboot thread drains the queue and sleeps when it is empty; a
+ * submitter raises it with irq_work only when it is not already running.
+ * SCG_HINT_LIMIT bounds the backlog: past it a hint is dropped - hints are
+ * advisory, and whatever still observes the relation submits it again.
+ */
+struct scg_hint {
+	struct task_struct	*t1;
+	struct task_struct	*t2;
+	struct llist_node	node;
+};
+
+struct scg_hint_queue {
+	struct llist_head hints;
+	struct llist_head free;
+	atomic_t cnt;
+	struct irq_work waker;
+	/*
+	 * The worker task that drains this queue.  The waker and the
+	 * submitters reach the worker through the queue - never through the
+	 * CPU they happen to run on - so a preemptible producer that
+	 * migrates still wakes the worker that owns the queue it filled.
+	 * Filled in by the smpboot .create callback.
+	 */
+	struct task_struct *thread;
+};
+
+#define SCG_HINT_LIMIT		128	/* per-CPU backlog before dropping */
+
+static struct scg_hint_queue __percpu *scg_hint_queues;
+
+/* The per-CPU worker itself; owned by the smpboot machinery. */
+static DEFINE_PER_CPU(struct task_struct *, scg_hint_thread);
+
+static inline struct scg_hint *scg_hint_alloc(struct scg_hint_queue *q)
+{
+	struct llist_node *node = llist_del_first(&q->free);
+
+	if (node)
+		return container_of(node, struct scg_hint, node);
+	return NULL;
+}
+
+static inline void scg_hint_free(struct scg_hint_queue *q, struct scg_hint *h)
+{
+	llist_add(&h->node, &q->free);
+}
+
+static inline s32 __scg_submit_hint(struct scg_hint_queue *q, struct scg_hint *h)
+{
+	s32 err = 0;
+
+	/* A full queue sheds load; the hint is dropped, and it will come. */
+	if (atomic_read(&q->cnt) >= SCG_HINT_LIMIT) {
+		err = -EBUSY;
+		goto err_free;
+	}
+	/*
+	 * Count before publishing: the worker decrements the count per hint
+	 * as it consumes each slot, so publishing first could let the count
+	 * dip below what is queued; the xchg in llist_add() orders the count
+	 * before the hint becomes visible, so the count only ever
+	 * overcounts, briefly, never undercounts - the worker can gate on it.
+	 */
+	atomic_inc(&q->cnt);
+	llist_add(&h->node, &q->hints);
+
+	return 0;
+
+err_free:
+	scg_hint_free(q, h);
+	return err;
+}
+
+/*
+ * Best-effort, lockless check whether @t1 and @t2 already account in
+ * one group: in one affinity group, or in one mm's group.  A stale read
+ * can cause a false negative, and the queued hint then runs as a no-op;
+ * it never causes a false positive.
+ */
+static inline bool scg_same_group(struct task_struct *t1,
+				   struct task_struct *t2)
+{
+	struct sched_cache_group *g1, *g2;
+	struct mm_struct *mm;
+	bool same = false;
+
+	rcu_read_lock();
+	g1 = rcu_dereference(t1->sched_cache_grp);
+	g2 = rcu_dereference(t2->sched_cache_grp);
+
+	if (g1 && g1 == g2) {
+		if (READ_ONCE(g1->type) == CACHE_GROUP_AFFINITY) {
+			/* One affinity group: the two account in one group. */
+			same = true;
+		} else {
+			/*
+			 * A shared mm group means one accounting only while
+			 * the two really share the mm: exec installs the new
+			 * mm before the new group, so a task mid-exec still
+			 * points at the old mm's group from a new mm, and
+			 * such a pair is already two processes.
+			 */
+			mm = READ_ONCE(t1->mm);
+			same = mm && mm == READ_ONCE(t2->mm);
+		}
+	}
+	rcu_read_unlock();
+
+	return same;
+}
+
+/*
+ * The producer holds preemption off from the this_cpu_ptr() to the
+ * queueing, so the queue it filled is the queue whose worker drains it;
+ * the callback itself may fire on a different CPU.  Find the owning worker
+ * through the queue, not through the CPU it runs on.
+ */
+static void scg_waker_fn(struct irq_work *work)
+{
+	struct scg_hint_queue *q =
+		container_of(work, struct scg_hint_queue, waker);
+	struct task_struct *tsk = READ_ONCE(q->thread);
+
+	/*
+	 * Wake only a worker that is not running; waking a running one just
+	 * burns a runqueue operation.  The smpboot loop publishes
+	 * TASK_INTERRUPTIBLE - a full barrier - before it re-checks the
+	 * queue, and the submitter's list update precedes its state read,
+	 * so if the worker still reads as running here it is bound to
+	 * observe the new hint and keep draining.
+	 */
+	if (tsk && !task_is_running(tsk))
+		wake_up_process(tsk);
+}
+
+/*
+ * Queue a hint connecting @t1 and @t2.  The caller must already hold a
+ * reference on each task: once the hint is queued it owns both, and the
+ * worker drops them; every path that does not queue drops both here.
+ */
+static inline s32 scg_submit_hint_pinned(struct task_struct *t1,
+					 struct task_struct *t2)
+{
+	struct scg_hint_queue *q;
+	struct task_struct *tsk;
+	struct scg_hint *h;
+	s32 ret;
+
+	/*
+	 * The cheapest gate first, before any pinning: the sched_feat gate
+	 * on the wake path does not imply this one, and with the feature
+	 * statically off every affine wakeup would otherwise pay the task
+	 * pinning and the queue dance only to be discarded in here.
+	 */
+	if (!sched_cache_enabled()) {
+		ret = -EOPNOTSUPP;
+		goto out_drop;
+	}
+
+	if (unlikely(!READ_ONCE(scg_hint_queues))) {
+		ret = -ENOMEM;
+		goto out_drop;
+	}
+
+	/*
+	 * preempt_disable() keeps a second submitter on this CPU off, but
+	 * interrupt contexts bypass it - a hardirq, softirq or NMI program
+	 * runs regardless - so refuse those instead of racing them; the
+	 * hint is advisory and will come again.
+	 */
+	if (!in_task()) {
+		ret = -EOPNOTSUPP;
+		goto out_drop;
+	}
+	preempt_disable();
+
+	q = this_cpu_ptr(scg_hint_queues);
+
+	if (scg_same_group(t1, t2)) {
+		ret = 0;
+		goto out_enable;
+	}
+
+	h = scg_hint_alloc(q);
+	if (!h) {
+		ret = -ENOMEM;
+		goto out_enable;
+	}
+	h->t1 = t1;
+	h->t2 = t2;
+
+	ret = __scg_submit_hint(q, h);
+	if (ret)
+		goto out_enable;
+
+	/*
+	 * The smpboot loop publishes TASK_INTERRUPTIBLE before its last look
+	 * at the queue, so a worker that still reads as running here will
+	 * pick this hint up itself; only wake one that is not.
+	 */
+	tsk = READ_ONCE(q->thread);
+	if (tsk && !task_is_running(tsk))
+		irq_work_queue(&q->waker);
+
+	preempt_enable();
+	return 0;		/* queued: the hint owns both references */
+
+out_enable:
+	preempt_enable();
+out_drop:
+	put_task_struct(t1);
+	put_task_struct(t2);
+	return ret;
+}
+
+static int scg_hint_should_run(unsigned int cpu)
+{
+	return !llist_empty(&per_cpu_ptr(scg_hint_queues, cpu)->hints);
+}
+
+static void scg_hint_thread_fn(unsigned int cpu)
+{
+	struct scg_hint_queue *q = per_cpu_ptr(scg_hint_queues, cpu);
+	struct llist_node *llnode = llist_del_all(&q->hints);
+	struct scg_hint *h, *n;
+
+	/*
+	 * Consume one hint at a time: each slot returns to the pool and drops
+	 * the count as it is processed, so a submitter sees the freed capacity
+	 * immediately instead of only after the whole batch.
+	 */
+	llist_for_each_entry_safe(h, n, llnode, node) {
+		sched_cache_hint(h->t1, h->t2);
+		put_task_struct(h->t1);
+		put_task_struct(h->t2);
+		scg_hint_free(q, h);
+		atomic_dec(&q->cnt);
+	}
+
+	/* A full batch may have taken a while; yield before the next one. */
+	cond_resched();
+}
+
+/*
+ * The smpboot layer stores the freshly created thread and only then calls
+ * back, so the just-stored task is already visible here.  The queues are
+ * published before the threads are registered, and a later hotplug bringup
+ * goes through the same store-then-create path.
+ */
+static void scg_hint_create(unsigned int cpu)
+{
+	WRITE_ONCE(per_cpu_ptr(scg_hint_queues, cpu)->thread,
+		   per_cpu(scg_hint_thread, cpu));
+}
+
+/*
+ * A CPU going offline parks its worker with the queue undrained: drop what
+ * is left so the pinned task references do not sit on an offline CPU
+ * forever.  The hints are dropped rather than processed - they are
+ * advisory, and park context is not the place for sched_cache_hint()'s
+ * sleepable work.  Hints queued after the offline sit until the CPU comes
+ * back, bounded by the queue limit.
+ */
+static void scg_hint_park(unsigned int cpu)
+{
+	struct scg_hint_queue *q = per_cpu_ptr(scg_hint_queues, cpu);
+	struct llist_node *llnode = llist_del_all(&q->hints);
+	struct scg_hint *h, *n;
+
+	llist_for_each_entry_safe(h, n, llnode, node) {
+		put_task_struct(h->t1);
+		put_task_struct(h->t2);
+		scg_hint_free(q, h);
+		atomic_dec(&q->cnt);
+	}
+}
+
+static struct smp_hotplug_thread scg_hint_threads = {
+	.store			= &scg_hint_thread,
+	.thread_should_run	= scg_hint_should_run,
+	.thread_fn		= scg_hint_thread_fn,
+	.create			= scg_hint_create,
+	.park			= scg_hint_park,
+	.thread_comm		= "scg_hints/%u",
+};
+
+/*
+ * Late, on purpose: smpboot threads need the scheduler up, and the queues
+ * must be published before any hint can be submitted.
+ */
+static int __init scg_hint_init(void)
+{
+	struct scg_hint_queue __percpu *queues;
+	struct scg_hint __percpu *pool;
+	int cpu, ret;
+
+	queues = alloc_percpu(struct scg_hint_queue);
+	if (!queues)
+		return -ENOMEM;
+
+	pool = (struct scg_hint __percpu *)
+		__alloc_percpu(sizeof(struct scg_hint) * SCG_HINT_LIMIT,
+			       __alignof__(struct scg_hint));
+	if (!pool) {
+		free_percpu(queues);
+		return -ENOMEM;
+	}
+
+	for_each_possible_cpu(cpu) {
+		struct scg_hint_queue *q = per_cpu_ptr(queues, cpu);
+		struct scg_hint *hpool = per_cpu_ptr(pool, cpu);
+		int i;
+
+		init_llist_head(&q->hints);
+		init_llist_head(&q->free);
+		for (i = 0; i < SCG_HINT_LIMIT; i++)
+			llist_add(&hpool[i].node, &q->free);
+		atomic_set(&q->cnt, 0);
+		init_irq_work(&q->waker, scg_waker_fn);
+	}
+
+	/*
+	 * Publish first: the workers - and the .create callbacks the smpboot
+	 * registration below runs - consult the queues as soon as they run.
+	 */
+	scg_hint_queues = queues;
+
+	ret = smpboot_register_percpu_thread(&scg_hint_threads);
+	if (ret) {
+		/*
+		 * Leak the queues rather than tear them down: they are already
+		 * published, and no producer can exist this early - the kfuncs
+		 * are not registered and CACHE_WAKE_HINT is off until debugfs
+		 * is up - so the only cost is that this feature fails to boot.
+		 */
+		pr_err("sched_cache: Failed to register the hint workers (%d)\n",
+		       ret);
+		return ret;
+	}
+
+	return 0;
+}
+late_initcall(scg_hint_init);
