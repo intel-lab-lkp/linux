@@ -3461,11 +3461,16 @@ static int allegro_s_fmt_vid_out(struct file *file, void *fh,
 				 struct v4l2_format *f)
 {
 	struct allegro_channel *channel = file_to_channel(file);
+	struct vb2_queue *vq;
 	int err;
 
 	err = allegro_try_fmt_vid_out(file, fh, f);
 	if (err)
 		return err;
+
+	vq = v4l2_m2m_get_vq(channel->fh.m2m_ctx, f->type);
+	if (vb2_is_busy(vq))
+		return -EBUSY;
 
 	channel->width = f->fmt.pix.width;
 	channel->height = f->fmt.pix.height;
