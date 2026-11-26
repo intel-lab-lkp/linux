@@ -100,6 +100,7 @@ static struct key_type nvme_tls_psk_key_type = {
 	.free_preparse  = user_free_preparse,
 	.match_preparse = nvme_tls_psk_match_preparse,
 	.instantiate    = generic_key_instantiate,
+	.update         = user_update,
 	.revoke         = user_revoke,
 	.destroy        = user_destroy,
 	.describe       = nvme_tls_psk_describe,

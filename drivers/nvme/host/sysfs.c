@@ -887,9 +887,17 @@ static ssize_t dhchap_secret_store(struct device *dev,
 		kfree_sensitive(dhchap_secret);
 		return ret;
 	}
+	if (!generated &&
+	    key_serial(old_key) != key_serial(key)) {
+		dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+			 key_serial(old_key));
+		key_put(key);
+		kfree_sensitive(dhchap_secret);
+		return -EPERM;
+	}
 	mutex_lock(&ctrl->dhchap_auth_mutex);
 	old_key = ctrl->host_key;
-	if (old_key && key_serial(old_key) == key_serial(key)) {
+	if (old_key && old_key == key) {
 		dev_warn(ctrl->device, "using existing key %08x\n",
 			 key_serial(old_key));
 		old_key = key;
@@ -984,9 +992,17 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 		kfree_sensitive(dhchap_secret);
 		return ret;
 	}
+	if (!generated &&
+	    key_serial(old_key) != key_serial(key)) {
+		dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+			 key_serial(old_key));
+		key_put(key);
+		kfree_sensitive(dhchap_secret);
+		return -EPERM;
+	}
 	mutex_lock(&ctrl->dhchap_auth_mutex);
 	old_key = ctrl->ctrl_key;
-	if (old_key && key_serial(old_key) == key_serial(key)) {
+	if (old_key && old_key == key) {
 		dev_warn(ctrl->device, "using existing ctrl key %08x\n",
 			 key_serial(old_key));
 		old_key = key;
