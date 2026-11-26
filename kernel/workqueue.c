@@ -53,6 +53,7 @@
 #include <linux/uaccess.h>
 #include <linux/sched/isolation.h>
 #include <linux/sched/debug.h>
+#include <sched/sched.h>
 #include <linux/nmi.h>
 #include <linux/kvm_para.h>
 #include <linux/delay.h>
@@ -8303,6 +8304,8 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 		 * is a hotter path.
 		 */
 		if (time_after(now, ts + thresh)) {
+			struct task_struct *p;
+
 			scoped_guard(raw_spinlock_irqsave, &pool->lock) {
 				pool_ts = pool->last_progress_ts;
 				if (time_after(pool_ts, touched))
@@ -8311,6 +8314,11 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 					ts = touched;
 			}
 			if (!time_after(now, ts + thresh))
+				continue;
+
+			p = pool->cpu >= 0 ? cpu_curr(pool->cpu) : NULL;
+			if (p && (p->policy == SCHED_FIFO ||
+				  p->policy == SCHED_RR))
 				continue;
 
 			lockup_detected = true;
