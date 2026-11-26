@@ -207,20 +207,27 @@ static int geni_i2c_clk_map_idx(struct geni_i2c_dev *gi2c)
 {
 	const struct geni_i2c_clk_fld *itr;
 	unsigned long req_freq, res_freq;
+	unsigned long rate;
 	int ret;
 
 	/*
 	 * Use 32 MHz only if already selected, otherwise use 19.2 MHz.
 	 * Preferring 32 MHz merely because DFS supports it breaks I2C
 	 * transfers on X1E80100 CRD.
+	 * The clock's rate may not exactly match 32 MHz. It is slightly off
+	 * due to the calculation in mult_frac() in clk-rcg2.c:calc_rate().
 	 */
-	if (clk_get_rate(gi2c->se.clk) == GENI_SE_CLK_32MHZ) {
+	rate = clk_get_rate(gi2c->se.clk);
+
+	if (abs_diff(rate, GENI_SE_CLK_32MHZ) <= HZ_PER_KHZ) {
 		req_freq = GENI_SE_CLK_32MHZ;
 		itr = geni_i2c_clk_map_32mhz;
 	} else {
 		req_freq = GENI_SE_CLK_19P2MHZ;
 		itr = geni_i2c_clk_map_19p2mhz;
 	}
+
+	dev_dbg(gi2c->se.dev, "rate: %lu req_freq: %lu\n", rate, req_freq);
 
 	ret = geni_se_clk_freq_match(&gi2c->se, req_freq, &gi2c->clk_idx,
 				     &res_freq, true);
