@@ -138,7 +138,7 @@ struct ice_dpll {
  * @outputs: output pins pointer
  * @rclk: recovered pins pointer
  * @txclks: TX clock reference pins pointer
- * @tspll_in: TSPLL TIME_REF fwnode input pin (E825 only)
+ * @tspll_in: TSPLL TIME_REF input pin (E825 only)
  * @num_inputs: number of input pins available on dpll
  * @num_outputs: number of output pins available on dpll
  * @cgu_state_acq_err_num: number of errors returned during periodic work
