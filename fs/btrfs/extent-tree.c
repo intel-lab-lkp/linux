@@ -4472,7 +4472,8 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 				    struct find_free_extent_ctl *ffe_ctl,
 				    struct btrfs_space_info *space_info)
 {
-	struct btrfs_block_group *block_group;
+	struct btrfs_block_group *block_group, *fallback = NULL;
+	u64 hint = ffe_ctl->hint_byte;
 
 	if (ffe_ctl->for_treelog) {
 		spin_lock(&fs_info->treelog_bg_lock);
@@ -4501,13 +4502,41 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 		 */
 		u64 avail = block_group->zone_capacity - block_group->alloc_offset;
 
-		if (block_group_bits(block_group, ffe_ctl->flags) &&
-		    block_group->space_info == space_info &&
-		    avail >= ffe_ctl->num_bytes) {
-			ffe_ctl->hint_byte = block_group->start;
+		if (!block_group_bits(block_group, ffe_ctl->flags))
+			continue;
+
+		if (block_group->space_info != space_info)
+			continue;
+
+		if (test_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC,
+					&block_group->runtime_flags))
+			continue;
+
+		if (avail < ffe_ctl->num_bytes)
+			continue;
+
+		/*
+		 * Remember the first block-group that fits the allocation. Then
+		 * check if the hint in ffe_ctl::hint_byte is in the active_bgs
+		 * list and has enough space available. If yes pick it. If not,
+		 * use the fallback block-group.
+		 */
+		if (!fallback)
+			fallback = block_group;
+
+		if (in_range(ffe_ctl->hint_byte, block_group->start,
+			     block_group->length))
 			break;
-		}
 	}
+
+	if (list_entry_is_head(block_group, &fs_info->zone_active_bgs,
+				active_bg_list))
+		block_group = fallback;
+
+	if (block_group)
+		ffe_ctl->hint_byte = block_group->start;
+
+	trace_prepare_allocation_zoned(fs_info, hint, block_group);
 	spin_unlock(&fs_info->zone_active_bgs_lock);
 
 	return 0;
