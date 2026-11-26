@@ -1859,10 +1859,12 @@ static bool pwq_tryinc_nr_active(struct pool_workqueue *pwq, bool fill)
 	lockdep_assert_held(&pool->lock);
 
 	/*
-	 * A concurrency-managed per-cpu pool accounts nr_active per pwq, so
-	 * pwq->nr_active against wq->percpu_max_active is sufficient.
+	 * A concurrency-managed per-cpu workqueue accounts nr_active per pwq,
+	 * so pwq->nr_active against wq->percpu_max_active is sufficient. This
+	 * includes WQ_PREFER_PERCPU pwqs backed by an unbound pool on isolated
+	 * CPUs: the workqueue isn't WQ_UNBOUND and has no node_nr_active.
 	 */
-	if (is_percpu_pool(pool)) {
+	if (wq->flags & WQ_PERCPU) {
 		obtained = pwq->nr_active < READ_ONCE(wq->percpu_max_active);
 		goto out;
 	}
@@ -2100,10 +2102,11 @@ static void pwq_dec_nr_active(struct pool_workqueue *pwq)
 	pwq->nr_active--;
 
 	/*
-	 * A concurrency-managed per-cpu pool only needs to kick the first
-	 * inactive work item on @pwq itself.
+	 * A concurrency-managed WQ_PERCPU pwq only needs to kick the first
+	 * inactive work item on @pwq itself; see the matching comment in
+	 * pwq_tryinc_nr_active().
 	 */
-	if (is_percpu_pool(pool)) {
+	if (pwq->wq->flags & WQ_PERCPU) {
 		pwq_activate_first_inactive(pwq, false);
 		return;
 	}
@@ -2508,14 +2511,15 @@ retry:
 	}
 
 	/*
-	 * pwq is determined and locked. For unbound pools, we could have raced
+	 * pwq is determined and locked. For unbound and WQ_PREFER_PERCPU
+	 * workqueues, whose pwqs get replaced at runtime, we could have raced
 	 * with pwq release and it could already be dead. If its refcnt is zero,
-	 * repeat pwq selection. Note that unbound pwqs never die without
-	 * another pwq replacing it in cpu_pwq or while work items are executing
-	 * on it, so the retrying is guaranteed to make forward-progress.
+	 * repeat pwq selection. Note that such pwqs never die without another
+	 * pwq replacing it in cpu_pwq or while work items are executing on it,
+	 * so the retrying is guaranteed to make forward-progress.
 	 */
 	if (unlikely(!pwq->refcnt)) {
-		if (wq->flags & WQ_UNBOUND) {
+		if (wq->flags & (WQ_UNBOUND | WQ_PREFER_PERCPU)) {
 			raw_spin_unlock(&pool->lock);
 			cpu_relax();
 			goto retry;
@@ -5649,9 +5653,27 @@ static struct worker_pool *get_percpu_pool(struct workqueue_struct *wq, int cpu)
 }
 
 /*
+ * Whether @wq's pwq on @cpu must be backed by the per-cpu pool of @cpu: true
+ * for WQ_PERCPU workqueues, except for WQ_PREFER_PERCPU ones while @cpu is
+ * isolated, which are backed by an unbound pool on the housekeeping CPUs.
+ */
+static bool wq_cpu_wants_percpu_pool(struct workqueue_struct *wq, int cpu)
+{
+	if (!(wq->flags & WQ_PERCPU))
+		return false;
+	if (!(wq->flags & WQ_PREFER_PERCPU))
+		return true;
+
+	/* the HK_TYPE_DOMAIN cpumask is freed under RCU when isolation changes */
+	guard(rcu)();
+	return !cpu_is_isolated(cpu);
+}
+
+/*
  * Obtain the pool backing @wq on @cpu and create a pwq associating the two.
- * A WQ_PERCPU workqueue is backed by the static per-cpu pool of @cpu,
- * everything else by a pool matching @attrs. @cpu < 0 is always unbound.
+ * A WQ_PERCPU workqueue is backed by the static per-cpu pool of @cpu, unless
+ * it is WQ_PREFER_PERCPU and @cpu is isolated; everything else by a pool
+ * matching @attrs. @cpu < 0 is always unbound.
  */
 static struct pool_workqueue *alloc_pwq(struct workqueue_struct *wq,
 					const struct workqueue_attrs *attrs,
@@ -5664,7 +5686,7 @@ static struct pool_workqueue *alloc_pwq(struct workqueue_struct *wq,
 
 	WARN_ON_ONCE((wq->flags & WQ_PERCPU) && cpu < 0);
 
-	if (cpu >= 0 && (wq->flags & WQ_PERCPU)) {
+	if (cpu >= 0 && wq_cpu_wants_percpu_pool(wq, cpu)) {
 		pool = get_percpu_pool(wq, cpu);
 	} else {
 		pool = get_unbound_pool(attrs);
@@ -6183,6 +6205,15 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
 	}
 
 	/*
+	 * WQ_PREFER_PERCPU behaves like WQ_PERCPU unless the target CPU is
+	 * isolated; see its definition. Force WQ_PERCPU here, before the
+	 * WQ_UNBOUND defaulting below, so that a bare WQ_PREFER_PERCPU caller
+	 * ends up percpu by default.
+	 */
+	if (flags & WQ_PREFER_PERCPU)
+		flags |= WQ_PERCPU;
+
+	/*
 	 * Default to WQ_UNBOUND if neither WQ_PERCPU nor WQ_UNBOUND is set,
 	 * and drop WQ_PERCPU if both are. This must happen before the WQ_RT
 	 * check, which rejects workqueues without WQ_UNBOUND, and before
@@ -6205,6 +6236,10 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
 	/* see the comment above the definition of WQ_POWER_EFFICIENT */
 	if ((flags & WQ_POWER_EFFICIENT) && wq_power_efficient)
 		flags = (flags & ~WQ_PERCPU) | WQ_UNBOUND;
+
+	/* WQ_PREFER_PERCPU is meaningless on an unbound workqueue */
+	if (flags & WQ_UNBOUND)
+		flags &= ~WQ_PREFER_PERCPU;
 
 	/* allocate wq and format name */
 	if (flags & WQ_UNBOUND)
@@ -7542,6 +7577,63 @@ static int workqueue_apply_unbound_cpumask(const cpumask_var_t unbound_cpumask)
 	return ret;
 }
 
+/*
+ * Back @cpu's pwq of the WQ_PREFER_PERCPU @wq with the pool matching @cpu's
+ * isolation state: the per-cpu pool, or an unbound pool if @cpu is isolated.
+ * Nothing is done if the installed pwq already uses the right pool.
+ */
+static void prefer_percpu_wq_update_pwq(struct workqueue_struct *wq, int cpu)
+{
+	struct workqueue_attrs *attrs = unbound_wq_update_pwq_attrs_buf;
+	struct worker_pool *pool = installed_pwq(wq, cpu)->pool;
+	struct pool_workqueue *old_pwq, *pwq;
+
+	lockdep_assert_held(&wq_pool_mutex);
+
+	if (wq_cpu_wants_percpu_pool(wq, cpu)) {
+		if (is_percpu_pool(pool))
+			return;
+	} else {
+		copy_workqueue_attrs(attrs, wq->attrs);
+		wqattrs_actualize_cpumask(attrs, wq_unbound_cpumask);
+		wq_calc_pod_cpumask(attrs, cpu);
+		if (!is_percpu_pool(pool) && wqattrs_equal(attrs, pool->attrs))
+			return;
+	}
+
+	pwq = alloc_pwq(wq, attrs, cpu);
+	if (!pwq) {
+		pr_warn("workqueue: allocation failed while updating \"%s\" on CPU %d\n",
+			wq->name, cpu);
+		return;
+	}
+
+	mutex_lock(&wq->mutex);
+	old_pwq = install_pwq(wq, cpu, pwq);
+	mutex_unlock(&wq->mutex);
+	put_pwq_unlocked(old_pwq);
+}
+
+/*
+ * Update the pwqs of every WQ_PREFER_PERCPU workqueue on @cpus. These
+ * workqueues are WQ_PERCPU, so workqueue_apply_unbound_cpumask() never
+ * iterates them.
+ */
+static void wq_update_prefer_percpu_pwqs(const struct cpumask *cpus)
+{
+	struct workqueue_struct *wq;
+	int cpu;
+
+	lockdep_assert_held(&wq_pool_mutex);
+
+	list_for_each_entry(wq, &workqueues, list) {
+		if (!(wq->flags & WQ_PREFER_PERCPU) || (wq->flags & __WQ_DESTROYING))
+			continue;
+		for_each_cpu(cpu, cpus)
+			prefer_percpu_wq_update_pwq(wq, cpu);
+	}
+}
+
 /**
  * workqueue_unbound_housekeeping_update - Propagate housekeeping cpumask update
  * @hk: the new housekeeping cpumask
@@ -7549,6 +7641,10 @@ static int workqueue_apply_unbound_cpumask(const cpumask_var_t unbound_cpumask)
  * Update the unbound workqueue cpumask on top of the new housekeeping cpumask such
  * that the effective unbound affinity is the intersection of the new housekeeping
  * with the requested affinity set via nohz_full=/isolcpus= or sysfs.
+ *
+ * The pwqs of WQ_PREFER_PERCPU workqueues on newly isolated CPUs are moved to
+ * unbound pools, and back to their per-cpu pools once the CPUs stop being
+ * isolated.
  *
  * Return: 0 on success and -errno on failure.
  */
@@ -7574,8 +7670,18 @@ int workqueue_unbound_housekeeping_update(const struct cpumask *hk)
 		ret = workqueue_apply_unbound_cpumask(cpumask);
 
 	/* Save the current isolated cpumask & export it via sysfs */
-	if (!ret)
-		cpumask_andnot(wq_isolated_cpumask, cpu_possible_mask, hk);
+	if (!ret) {
+		cpumask_andnot(cpumask, cpu_possible_mask, hk);
+		if (!cpumask_equal(cpumask, wq_isolated_cpumask)) {
+			/*
+			 * CPUs that stay isolated are included too: their
+			 * unbound pool may run on a CPU that is now isolated.
+			 */
+			cpumask_or(cpumask, cpumask, wq_isolated_cpumask);
+			cpumask_andnot(wq_isolated_cpumask, cpu_possible_mask, hk);
+			wq_update_prefer_percpu_pwqs(cpumask);
+		}
+	}
 
 	mutex_unlock(&wq_pool_mutex);
 	free_cpumask_var(cpumask);
@@ -7946,8 +8052,11 @@ static int workqueue_set_unbound_cpumask(cpumask_var_t cpumask)
 	if (!cpumask_empty(cpumask)) {
 		ret = 0;
 		mutex_lock(&wq_pool_mutex);
-		if (!cpumask_equal(cpumask, wq_unbound_cpumask))
+		if (!cpumask_equal(cpumask, wq_unbound_cpumask)) {
 			ret = workqueue_apply_unbound_cpumask(cpumask);
+			if (!ret)
+				wq_update_prefer_percpu_pwqs(wq_isolated_cpumask);
+		}
 		if (!ret)
 			cpumask_copy(wq_requested_unbound_cpumask, cpumask);
 		mutex_unlock(&wq_pool_mutex);
