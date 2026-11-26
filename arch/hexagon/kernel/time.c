@@ -175,9 +175,6 @@ static void __init time_init_deferred(void)
 	/*  ioremap here means this has to run later, after paging init  */
 	rtos_timer = ioremap(resource->start, resource_size(resource));
 
-	if (!rtos_timer) {
-		release_mem_region(resource->start, resource_size(resource));
-	}
 	clocksource_register_khz(&hexagon_clocksource, pcycle_freq_mhz * 1000);
 
 	/*  Note: the sim generic RTOS clock is apparently really 18750Hz  */
