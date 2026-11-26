@@ -23,6 +23,22 @@ config DPLL_REFCNT_TRACKER
 
 	  If unsure, say N.
 
+config DPLL_KUNIT_TEST
+	tristate "KUnit tests for DPLL core" if !KUNIT_ALL_TESTS
+	depends on KUNIT && NET
+	select DPLL
+	default KUNIT_ALL_TESTS
+	help
+	  KUnit tests for the DPLL core. They use a mock driver to check
+	  that links between pins of two devices are reported and notified
+	  while the pins at both ends are registered.
+
+	  The mock devices and pins are registered with the DPLL subsystem,
+	  so user space sees them and their notifications while the tests
+	  run.
+
+	  If unsure, say N.
+
 source "drivers/dpll/zl3073x/Kconfig"
 
 endmenu

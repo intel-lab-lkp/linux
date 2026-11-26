@@ -6,6 +6,7 @@
  *  Copyright (c) 2023 Intel and affiliates
  *
  */
+#include <kunit/visibility.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/netdevice.h>
@@ -735,7 +736,7 @@ static int dpll_msg_add_pin_links(struct sk_buff *msg, struct dpll_pin *pin)
 	return 0;
 }
 
-static int
+VISIBLE_IF_KUNIT int
 dpll_cmd_pin_get_one(struct sk_buff *msg, struct dpll_pin *pin,
 		     struct netlink_ext_ack *extack)
 {
@@ -811,6 +812,7 @@ dpll_cmd_pin_get_one(struct sk_buff *msg, struct dpll_pin *pin,
 
 	return dpll_msg_add_pin_links(msg, pin);
 }
+EXPORT_SYMBOL_IF_KUNIT(dpll_cmd_pin_get_one);
 
 static int
 dpll_device_get_one(struct dpll_device *dpll, struct sk_buff *msg,
