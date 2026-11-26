@@ -26,7 +26,10 @@ Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
 Description:
 	This group contains attributes corresponding to the
-	connector <connector> of the VKMS device <device>.
+	connector <connector> of the VKMS device <device>. If the
+	directory is created while the device is enabled, the new
+	connector is automatically marked dynamic and disabled,
+	ready to be hot-added through the enabled attribute.
 
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/status
 Date:		Nov 2025
@@ -35,7 +38,7 @@ Description:
 	Connection status of the connector. Possible values:
 	1 - connected, 2 - disconnected, 3 - unknown. Changing
 	the status triggers a connector hotplug if the device is
-	enabled.
+	enabled and the connector is enabled.
 
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/type
 Date:		Nov 2025
@@ -48,7 +51,6 @@ Description:
 	USB. Writing fails with -EBUSY if the device is enabled and the
 	connector is enabled.
 
-
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/supported_colorspaces
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
@@ -57,8 +59,10 @@ Description:
 	Value is a decimal number, where bit 0 = NO_DATA,
 	bit 1 = SMPTE_170M_YCC, etc. Bits beyond
 	DRM_MODE_COLORIMETRY_COUNT are rejected. Writing fails
-	with -EBUSY if the device is enabled. See enum
-	drm_colorspace for the full list.
+	with -EBUSY if the device is enabled and the connector is
+	enabled; a dynamic connector disabled with enabled=0
+	remains writable. See enum drm_colorspace for the full
+	list.
 
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/edid_enabled
 Date:		Nov 2025
@@ -81,12 +85,36 @@ Description:
 	is only used to generate connector modes when edid_enabled
 	is set.
 
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/dynamic
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Set to 1 to create a dynamic connector (emulates DP MST).
+	Value: 1 - dynamic, 0 - static. Cannot be changed while
+	the device is enabled (-EBUSY).
+
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/enabled
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	For dynamic connectors, set to 1 to create the connector,
+	0 to remove it. Value: 1 - enabled, 0 - disabled. While
+	the device is enabled, only dynamic connectors can be
+	changed (-EBUSY for static connectors), enabling validates
+	the whole device configuration (-EINVAL if invalid), and
+	toggling actually creates or removes the connector. While
+	the device is disabled, the value is only stored and takes
+	effect when the device is enabled.
+
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/possible_encoders
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
 Description:
 	This group contains symbolic links to possible encoders
-	for this connector.
+	for this connector. While the device is enabled and the
+	connector is enabled, linking an encoder into a dynamic
+	connector attaches it immediately, and linking into a
+	static connector fails with -EBUSY.
 
 What:		/sys/kernel/config/vkms/<device>/crtcs
 Date:		Nov 2025
