@@ -8442,6 +8442,62 @@ exit:
 	return err;
 }
 
+static u64 brcmf_chan_mask(struct ieee80211_supported_band *band, u32 reject)
+{
+	u64 mask = 0;
+	int i;
+
+	if (!band)
+		return 0;
+
+	for (i = 0; i < band->n_channels && i < 64; i++) {
+		if (!(band->channels[i].flags & reject))
+			mask |= BIT_ULL(i);
+	}
+	return mask;
+}
+
+static void brcmf_probe_vht80_regrev(struct wiphy *wiphy,
+				     struct brcmf_if *ifp,
+				     struct brcmf_cfg80211_info *cfg,
+				     const struct brcmf_fil_country_le *base_cc)
+{
+	struct ieee80211_supported_band *b2 = wiphy->bands[NL80211_BAND_2GHZ];
+	struct ieee80211_supported_band *b5 = wiphy->bands[NL80211_BAND_5GHZ];
+	const u32 no80 = IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_80MHZ;
+	struct brcmf_fil_country_le probe;
+	u64 base_2g, base_5g;
+	bool dirty = false;
+	int rev;
+
+	if (!b5 || !b5->vht_cap.vht_supported || brcmf_chan_mask(b5, no80))
+		return;
+
+	base_2g = brcmf_chan_mask(b2, IEEE80211_CHAN_DISABLED);
+	base_5g = brcmf_chan_mask(b5, IEEE80211_CHAN_DISABLED);
+
+	for (rev = 1; rev <= 15; rev++) {
+		probe = *base_cc;
+		probe.rev = cpu_to_le32(rev);
+		if (brcmf_fil_iovar_data_set(ifp, "country", &probe,
+					     sizeof(probe)))
+			continue;
+
+		dirty = true;
+		brcmf_setup_wiphybands(cfg);
+		if (brcmf_chan_mask(b5, no80) &&
+		    !(brcmf_chan_mask(b2, IEEE80211_CHAN_DISABLED) & ~base_2g) &&
+		    !(base_5g & ~brcmf_chan_mask(b5, IEEE80211_CHAN_DISABLED)))
+			return;
+	}
+
+	if (dirty) {
+		probe = *base_cc;
+		brcmf_fil_iovar_data_set(ifp, "country", &probe, sizeof(probe));
+		brcmf_setup_wiphybands(cfg);
+	}
+}
+
 static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 					struct regulatory_request *req)
 {
@@ -8483,6 +8539,9 @@ static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 		return;
 	}
 	brcmf_setup_wiphybands(cfg);
+	if (ifp->drvr->bus_if->chip == BRCM_CC_43602_CHIP_ID &&
+	    !ifp->drvr->settings->country_codes && !ccreq.rev)
+		brcmf_probe_vht80_regrev(wiphy, ifp, cfg, &ccreq);
 }
 
 static void brcmf_free_wiphy(struct wiphy *wiphy)
