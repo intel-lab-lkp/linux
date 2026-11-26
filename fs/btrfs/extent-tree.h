@@ -87,6 +87,9 @@ struct find_free_extent_ctl {
 
 	/* Size class of block groups to prefer in early loops */
 	enum btrfs_block_group_size_class size_class;
+
+	/* Allocate a fresh block-group */
+	bool want_fresh;
 };
 
 enum btrfs_inline_ref_type {
