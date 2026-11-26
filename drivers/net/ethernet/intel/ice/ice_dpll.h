@@ -39,12 +39,6 @@ enum ice_dpll_pin_sw {
 	ICE_DPLL_PIN_SW_NUM
 };
 
-struct ice_dpll_pin_work {
-	struct work_struct work;
-	unsigned long action;
-	struct ice_dpll_pin *pin;
-};
-
 /** ice_dpll_pin - store info about pins
  * @pin: dpll pin structure
  * @pf: pointer to pf, which has registered the dpll_pin
@@ -64,8 +58,6 @@ struct ice_dpll_pin {
 	struct dpll_pin *pin;
 	struct ice_pf *pf;
 	dpll_tracker tracker;
-	struct fwnode_handle *fwnode;
-	struct notifier_block nb;
 	u8 idx;
 	u8 num_parents;
 	u8 parent_idx[ICE_DPLL_RCLK_NUM_MAX];
@@ -179,7 +171,6 @@ struct ice_dplls {
 	struct kthread_delayed_work work;
 	struct workqueue_struct *wq;
 	struct mutex lock;
-	struct completion dpll_init;
 	struct ice_dpll eec;
 	struct ice_dpll pps;
 	struct ice_dpll txc;
