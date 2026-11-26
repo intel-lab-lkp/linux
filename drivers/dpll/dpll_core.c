@@ -147,6 +147,16 @@ static void __dpll_pin_hold(struct dpll_pin *pin, dpll_tracker *tracker)
 static void dpll_pin_idx_free(u32 pin_idx);
 static void dpll_pin_prop_free(struct dpll_pin_properties *prop);
 
+static void dpll_pin_links_free(struct dpll_pin *pin)
+{
+	struct dpll_pin_link *link, *tmp;
+
+	list_for_each_entry_safe(link, tmp, &pin->links, list) {
+		fwnode_handle_put(link->peer);
+		kfree(link);
+	}
+}
+
 static void __dpll_pin_put(struct dpll_pin *pin, dpll_tracker *tracker)
 {
 	dpll_pin_tracker_free(pin, tracker);
@@ -155,6 +165,7 @@ static void __dpll_pin_put(struct dpll_pin *pin, dpll_tracker *tracker)
 		xa_destroy(&pin->dpll_refs);
 		xa_destroy(&pin->parent_refs);
 		xa_destroy(&pin->ref_sync_pins);
+		dpll_pin_links_free(pin);
 		dpll_pin_prop_free(&pin->prop);
 		fwnode_handle_put(pin->fwnode);
 		dpll_pin_idx_free(pin->pin_idx);
@@ -665,6 +676,7 @@ dpll_pin_alloc(u64 clock_id, u32 pin_idx, struct module *module,
 	if (ret)
 		goto err_pin_prop;
 	refcount_set(&pin->refcount, 1);
+	INIT_LIST_HEAD(&pin->links);
 	xa_init_flags(&pin->dpll_refs, XA_FLAGS_ALLOC);
 	xa_init_flags(&pin->parent_refs, XA_FLAGS_ALLOC);
 	xa_init_flags(&pin->ref_sync_pins, XA_FLAGS_ALLOC);
@@ -837,6 +849,65 @@ struct dpll_pin *fwnode_dpll_pin_find(struct fwnode_handle *fwnode,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(fwnode_dpll_pin_find);
+
+static bool dpll_pin_has_link(const struct dpll_pin *pin,
+			      const struct fwnode_handle *peer)
+{
+	struct dpll_pin_link *link;
+
+	list_for_each_entry(link, &pin->links, list)
+		if (link->peer == peer)
+			return true;
+
+	return false;
+}
+
+/**
+ * dpll_pin_link_add - add a link from a pin to another pin
+ * @pin: pointer to a dpll pin
+ * @peer: firmware node of the pin at the other end
+ *
+ * Describe a fixed board connection between @pin and the pin of another
+ * device that its driver associates with @peer by dpll_pin_fwnode_set().
+ * The other pin does not need to exist yet. The link is kept until @pin is
+ * released. An existing link is reported also when @pin is registered, so
+ * each user of a shared pin can add the same link.
+ *
+ * Context: Acquires a lock (dpll_lock). Must be called before @pin is
+ *	    registered.
+ * Return:
+ * * 0 on success
+ * * -EEXIST if @pin already has a link to @peer
+ * * -EBUSY if @pin is already registered
+ * * -ENOMEM if the link cannot be allocated
+ */
+int dpll_pin_link_add(struct dpll_pin *pin, struct fwnode_handle *peer)
+{
+	struct dpll_pin_link *link;
+	int ret = 0;
+
+	mutex_lock(&dpll_lock);
+	if (dpll_pin_has_link(pin, peer)) {
+		ret = -EEXIST;
+		goto unlock;
+	}
+	if (WARN_ON(xa_get_mark(&dpll_pin_xa, pin->id, DPLL_REGISTERED))) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	link = kzalloc_obj(*link);
+	if (!link) {
+		ret = -ENOMEM;
+		goto unlock;
+	}
+	link->peer = fwnode_handle_get(peer);
+	list_add_tail(&link->list, &pin->links);
+unlock:
+	mutex_unlock(&dpll_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(dpll_pin_link_add);
 
 static int
 __dpll_pin_register(struct dpll_device *dpll, struct dpll_pin *pin,

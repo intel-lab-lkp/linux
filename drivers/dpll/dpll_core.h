@@ -47,6 +47,7 @@ struct dpll_device {
  * @module:		module of creator
  * @module_name:	module name of creator
  * @fwnode:		optional reference to firmware node
+ * @links:		links to other pins (struct dpll_pin_link)
  * @dpll_refs:		hold referencees to dplls pin was registered with
  * @parent_refs:	hold references to parent pins pin was registered with
  * @ref_sync_pins:	hold references to pins for Reference SYNC feature
@@ -62,6 +63,7 @@ struct dpll_pin {
 	struct module *module;
 	char module_name[MODULE_NAME_LEN];
 	struct fwnode_handle *fwnode;
+	struct list_head links;
 	struct xarray dpll_refs;
 	struct xarray parent_refs;
 	struct xarray ref_sync_pins;
@@ -69,6 +71,16 @@ struct dpll_pin {
 	refcount_t refcount;
 	struct ref_tracker_dir refcnt_tracker;
 	struct rcu_head rcu;
+};
+
+/**
+ * struct dpll_pin_link - wire between a pin and another pin
+ * @list:		entry in the links list of the pin
+ * @peer:		firmware node of the pin at the other end
+ **/
+struct dpll_pin_link {
+	struct list_head list;
+	struct fwnode_handle *peer;
 };
 
 /**
