@@ -36,6 +36,7 @@
 #include "xe_gt_mcr.h"
 #include "xe_gt_printk.h"
 #include "xe_gt_sriov_pf.h"
+#include "xe_gt_sriov_printk.h"
 #include "xe_gt_sriov_vf.h"
 #include "xe_gt_stats.h"
 #include "xe_gt_sysfs.h"
@@ -563,6 +564,25 @@ static void dump_pat_on_error(struct xe_gt *gt)
 	xe_pat_dump(gt, &p);
 }
 
+static void gt_init_lmtt(struct xe_gt *gt)
+{
+	struct xe_lmtt *lmtt = &gt_to_tile(gt)->sriov.pf.lmtt;
+	int err;
+
+	if (!IS_SRIOV_PF(gt_to_xe(gt)))
+		return;
+
+	/*
+	 * LMTT is required to enable VFs only, so keep the PF usable even if
+	 * the allocation failed. VF operations are then refused by
+	 * xe_sriov_pf_wait_ready().
+	 */
+	err = xe_lmtt_init(lmtt);
+	if (err)
+		xe_gt_sriov_err(gt, "LMTT init failed (%pe), VFs will be unavailable\n",
+				ERR_PTR(err));
+}
+
 static int gt_init_with_gt_forcewake(struct xe_gt *gt)
 {
 	int err;
@@ -584,8 +604,8 @@ static int gt_init_with_gt_forcewake(struct xe_gt *gt)
 		err = xe_ggtt_init(gt_to_tile(gt)->mem.ggtt);
 		if (err)
 			return err;
-		if (IS_SRIOV_PF(gt_to_xe(gt)))
-			xe_lmtt_init(&gt_to_tile(gt)->sriov.pf.lmtt);
+
+		gt_init_lmtt(gt);
 	}
 
 	/* Enable per hw engine IRQs */

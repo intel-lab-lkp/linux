@@ -11,6 +11,7 @@
 #include "xe_configfs.h"
 #include "xe_device.h"
 #include "xe_gt_sriov_pf.h"
+#include "xe_lmtt.h"
 #include "xe_module.h"
 #include "xe_sriov.h"
 #include "xe_sriov_pf.h"
@@ -19,6 +20,7 @@
 #include "xe_sriov_pf_service.h"
 #include "xe_sriov_pf_sysfs.h"
 #include "xe_sriov_printk.h"
+#include "xe_tile.h"
 
 static unsigned int wanted_max_vfs(struct xe_device *xe)
 {
@@ -143,6 +145,18 @@ int xe_sriov_pf_init_late(struct xe_device *xe)
 	return 0;
 }
 
+static int pf_check_lmtt(struct xe_device *xe)
+{
+	struct xe_tile *tile;
+	unsigned int id;
+
+	for_each_tile(tile, xe, id)
+		if (!xe_lmtt_is_ready(&tile->sriov.pf.lmtt))
+			return -ENODEV;
+
+	return 0;
+}
+
 /**
  * xe_sriov_pf_wait_ready() - Wait until PF is ready to operate.
  * @xe: the &xe_device to test
@@ -159,6 +173,10 @@ int xe_sriov_pf_wait_ready(struct xe_device *xe)
 
 	if (xe_device_wedged(xe))
 		return -ECANCELED;
+
+	err = pf_check_lmtt(xe);
+	if (err)
+		return err;
 
 	for_each_gt(gt, xe, id) {
 		err = xe_gt_sriov_pf_wait_ready(gt);

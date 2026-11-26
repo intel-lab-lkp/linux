@@ -212,6 +212,22 @@ fail:
 	return err;
 }
 
+/**
+ * xe_lmtt_is_ready() - Check if LMTT is ready to be used.
+ * @lmtt: the &xe_lmtt to check
+ *
+ * This function shall be called only by PF.
+ *
+ * Return: true if LMTT is not needed on this device or was successfully
+ * initialized by xe_lmtt_init(), false otherwise.
+ */
+bool xe_lmtt_is_ready(struct xe_lmtt *lmtt)
+{
+	lmtt_assert(lmtt, IS_SRIOV_PF(lmtt_to_xe(lmtt)));
+
+	return !xe_device_has_lmtt(lmtt_to_xe(lmtt)) || lmtt->pd;
+}
+
 static void lmtt_setup_dir_ptr_gt(struct xe_gt *gt, u32 config)
 {
 	struct xe_device *xe = gt_to_xe(gt);
