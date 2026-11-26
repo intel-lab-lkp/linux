@@ -391,11 +391,21 @@ out:
 			      cifs_trace_rw_credits_write_prepare);
 
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->smbd_conn) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+	if (server->rdma) {
+		struct smbd_connection *conn;
 
-		stream->sreq_max_segs = sp->max_frmr_depth;
+		/* A plain rcu read is enough here: smbd_destroy() clears
+		 * server->smbd_conn and then waits for synchronize_rcu()
+		 * before releasing the socket and freeing the connection,
+		 * so the parameters memory stays valid for the read-side
+		 * critical section.
+		 */
+		rcu_read_lock();
+		conn = rcu_dereference(server->smbd_conn);
+		if (conn)
+			stream->sreq_max_segs =
+				smbd_get_parameters(conn)->max_frmr_depth;
+		rcu_read_unlock();
 	}
 #endif
 }
@@ -610,11 +620,16 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 			      cifs_trace_rw_credits_read_submit);
 
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->smbd_conn) {
-		const struct smbdirect_socket_parameters *sp =
-			smbd_get_parameters(server->smbd_conn);
+	if (server->rdma) {
+		struct smbd_connection *conn;
 
-		rreq->io_streams[0].sreq_max_segs = sp->max_frmr_depth;
+		/* See cifs_prepare_write() for why a plain rcu read is safe. */
+		rcu_read_lock();
+		conn = rcu_dereference(server->smbd_conn);
+		if (conn)
+			rreq->io_streams[0].sreq_max_segs =
+				smbd_get_parameters(conn)->max_frmr_depth;
+		rcu_read_unlock();
 	}
 #endif
 	return 0;

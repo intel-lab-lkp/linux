@@ -194,6 +194,25 @@ static int smbd_post_send_full_iter(struct smbdirect_socket *sc,
 	return bytes;
 }
 
+struct smbd_connection *smbd_conn_get(struct TCP_Server_Info *server)
+{
+	struct smbd_connection *info;
+
+	rcu_read_lock();
+	info = rcu_dereference(server->smbd_conn);
+	if (info && !refcount_inc_not_zero(&info->refcount))
+		info = NULL;
+	rcu_read_unlock();
+
+	return info;
+}
+
+void smbd_conn_put(struct smbd_connection *info)
+{
+	if (info && refcount_dec_and_test(&info->refcount))
+		complete(&info->destroy_done);
+}
+
 /*
  * Destroy the transport and related RDMA and memory resources
  * Need to go through all the pending counters and make sure on one is using
@@ -201,17 +220,22 @@ static int smbd_post_send_full_iter(struct smbdirect_socket *sc,
  */
 void smbd_destroy(struct TCP_Server_Info *server)
 {
-	struct smbd_connection *info = server->smbd_conn;
+	struct smbd_connection *info =
+		rcu_dereference_protected(server->smbd_conn, 1);
 
 	if (!info) {
 		log_rdma_event(INFO, "rdma session already destroyed\n");
 		return;
 	}
 
-	smbdirect_socket_release(info->socket);
+	RCU_INIT_POINTER(server->smbd_conn, NULL);
+	smbdirect_socket_shutdown(info->socket);
+	if (!refcount_dec_and_test(&info->refcount))
+		wait_for_completion(&info->destroy_done);
+	synchronize_rcu();
 
+	smbdirect_socket_release(info->socket);
 	kfree(info);
-	server->smbd_conn = NULL;
 }
 
 /*
@@ -222,7 +246,7 @@ int smbd_reconnect(struct TCP_Server_Info *server)
 {
 	log_rdma_event(INFO, "reconnecting rdma session\n");
 
-	if (!server->smbd_conn) {
+	if (!rcu_access_pointer(server->smbd_conn)) {
 		log_rdma_event(INFO, "rdma session already destroyed\n");
 		goto create_conn;
 	}
@@ -236,10 +260,11 @@ int smbd_reconnect(struct TCP_Server_Info *server)
 
 create_conn:
 	log_rdma_event(INFO, "creating rdma session\n");
-	server->smbd_conn = smbd_get_connection(
-		server, (struct sockaddr *) &server->dstaddr);
+	rcu_assign_pointer(server->smbd_conn,
+			   smbd_get_connection(server,
+					       (struct sockaddr *)&server->dstaddr));
 
-	if (server->smbd_conn) {
+	if (rcu_access_pointer(server->smbd_conn)) {
 		cifs_dbg(VFS, "RDMA transport re-established\n");
 		trace_smb3_smbd_connect_done(server->hostname, server->conn_id, &server->dstaddr);
 		return 0;
@@ -303,6 +328,8 @@ static struct smbd_connection *_smbd_get_connection(
 	info = kzalloc_obj(*info);
 	if (!info)
 		return NULL;
+	refcount_set(&info->refcount, 1);
+	init_completion(&info->destroy_done);
 	ret = smbdirect_socket_create_kern(net, &sc);
 	if (ret)
 		goto socket_init_failed;
@@ -393,14 +420,23 @@ try_again:
  * consumed. But this will require more changes to upper layer code, and also
  * need to consider packet boundaries while they still being reassembled.
  */
-int smbd_recv(struct smbd_connection *info, struct msghdr *msg)
+int smbd_recv(struct TCP_Server_Info *server, struct msghdr *msg)
 {
-	struct smbdirect_socket *sc = info->socket;
+	struct smbd_connection *info = smbd_conn_get(server);
+	struct smbdirect_socket *sc;
+	int rc;
 
-	if (!smbdirect_connection_is_connected(sc))
+	if (!info)
 		return -ENOTCONN;
 
-	return smbdirect_connection_recvmsg(sc, msg, 0);
+	sc = info->socket;
+	if (!smbdirect_connection_is_connected(sc))
+		rc = -ENOTCONN;
+	else
+		rc = smbdirect_connection_recvmsg(sc, msg, 0);
+
+	smbd_conn_put(info);
+	return rc;
 }
 
 /*
@@ -412,9 +448,9 @@ int smbd_recv(struct smbd_connection *info, struct msghdr *msg)
 int smbd_send(struct TCP_Server_Info *server,
 	int num_rqst, struct smb_rqst *rqst_array)
 {
-	struct smbd_connection *info = server->smbd_conn;
-	struct smbdirect_socket *sc = info->socket;
-	const struct smbdirect_socket_parameters *sp = smbd_get_parameters(info);
+	struct smbd_connection *info = smbd_conn_get(server);
+	const struct smbdirect_socket_parameters *sp;
+	struct smbdirect_socket *sc;
 	struct smb_rqst *rqst;
 	struct iov_iter iter;
 	struct smbdirect_send_batch_storage bstorage;
@@ -423,8 +459,15 @@ int smbd_send(struct TCP_Server_Info *server,
 	int rc, i, rqst_idx;
 	int error = 0;
 
-	if (!smbdirect_connection_is_connected(sc))
+	if (!info)
 		return -EAGAIN;
+
+	sc = info->socket;
+	sp = smbd_get_parameters(info);
+	if (!smbdirect_connection_is_connected(sc)) {
+		error = -EAGAIN;
+		goto out;
+	}
 
 	/*
 	 * Add in the page array if there is one. The caller needs to set
@@ -439,7 +482,8 @@ int smbd_send(struct TCP_Server_Info *server,
 		/* assertion: payload never exceeds negotiated maximum */
 		log_write(ERR, "payload size %d > max size %d\n",
 			remaining_data_length, sp->max_fragmented_send_size);
-		return -EINVAL;
+		error = -EINVAL;
+		goto out;
 	}
 
 	log_write(INFO, "num_rqst=%d total length=%u\n",
@@ -501,10 +545,9 @@ int smbd_send(struct TCP_Server_Info *server,
 	if (unlikely(rc && !error))
 		error = -EAGAIN;
 
-	if (unlikely(error))
-		return error;
-
-	return 0;
+out:
+	smbd_conn_put(info);
+	return error;
 }
 
 /*
@@ -514,16 +557,24 @@ int smbd_send(struct TCP_Server_Info *server,
  * need_invalidate: true if this MR needs to be locally invalidated after I/O
  * return value: the MR registered, NULL if failed.
  */
-struct smbdirect_mr_io *smbd_register_mr(struct smbd_connection *info,
-				 struct iov_iter *iter,
-				 bool writing, bool need_invalidate)
+struct smbdirect_mr_io *smbd_register_mr(struct TCP_Server_Info *server,
+					 struct iov_iter *iter,
+					 bool writing, bool need_invalidate)
 {
-	struct smbdirect_socket *sc = info->socket;
+	struct smbd_connection *info = smbd_conn_get(server);
+	struct smbdirect_mr_io *mr = NULL;
+	struct smbdirect_socket *sc;
 
-	if (!smbdirect_connection_is_connected(sc))
+	if (!info)
 		return NULL;
 
-	return smbdirect_connection_register_mr_io(sc, iter, writing, need_invalidate);
+	sc = info->socket;
+	if (smbdirect_connection_is_connected(sc))
+		mr = smbdirect_connection_register_mr_io(sc, iter, writing,
+							 need_invalidate);
+
+	smbd_conn_put(info);
+	return mr;
 }
 
 void smbd_mr_fill_buffer_descriptor(struct smbdirect_mr_io *mr,
@@ -545,17 +596,21 @@ void smbd_deregister_mr(struct smbdirect_mr_io *mr)
 
 void smbd_debug_proc_show(struct TCP_Server_Info *server, struct seq_file *m)
 {
+	struct smbd_connection *info;
+
 	if (!server->rdma)
 		return;
 
-	if (!server->smbd_conn) {
+	info = smbd_conn_get(server);
+	if (!info) {
 		seq_puts(m, "\nSMBDirect transport not available");
 		return;
 	}
 
-	smbdirect_connection_legacy_debug_proc_show(server->smbd_conn->socket,
+	smbdirect_connection_legacy_debug_proc_show(info->socket,
 						    server->rdma_readwrite_threshold,
 						    m);
+	smbd_conn_put(info);
 }
 
 MODULE_IMPORT_NS("SMBDIRECT");
