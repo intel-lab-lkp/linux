@@ -145,6 +145,25 @@ Description:
 	must be a single bit: 1 - YCBCR_BT601, 2 - YCBCR_BT709,
 	4 - YCBCR_BT2020.
 
+What:		/sys/kernel/config/vkms/<device>/planes/<plane>/supported_color_ranges
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Available color ranges for the plane, as a bitmask:
+	0x1 - DRM_COLOR_YCBCR_LIMITED_RANGE,
+	0x2 - DRM_COLOR_YCBCR_FULL_RANGE. The value may be
+	written in decimal or hexadecimal (with a 0x prefix) and
+	is read back as a decimal number.
+
+What:		/sys/kernel/config/vkms/<device>/planes/<plane>/default_color_range
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Default color range presented to userspace. Value is a
+	decimal number with exactly one bit set: 1 -
+	DRM_COLOR_YCBCR_LIMITED_RANGE, 2 -
+	DRM_COLOR_YCBCR_FULL_RANGE.
+
 What:		/sys/kernel/config/vkms/<device>/planes/<plane>/possible_crtcs
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
