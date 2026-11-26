@@ -370,6 +370,12 @@ each of them with the id of the pin at the other end:
     ``DPLL_A_PIN_ID``            id of the pin at the other end
   ============================== ==========================================
 
+When a pin gets its first registration or loses its last one, the
+subsystem sends ``DPLL_CMD_PIN_CHANGE_NTF`` for the registered pins
+linked with it. A pin with a link or a firmware node has to be
+unregistered before the dpll devices it is registered with, otherwise
+its links disappear without a notification.
+
 For example, an output of a DPLL chip wired to an input of a network
 controller::
 

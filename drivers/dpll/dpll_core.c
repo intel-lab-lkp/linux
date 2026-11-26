@@ -929,10 +929,30 @@ unlock:
 }
 EXPORT_SYMBOL_GPL(dpll_pin_link_add);
 
+/**
+ * dpll_pin_links_ntf - notify the pins linked with a pin
+ * @pin: pin that was registered or unregistered
+ *
+ * A link is reported only while the pins at both ends are registered, so
+ * send a change notification for every registered pin linked with @pin.
+ */
+static void dpll_pin_links_ntf(struct dpll_pin *pin)
+{
+	struct dpll_pin *pos;
+	unsigned long i;
+
+	if (list_empty(&pin->links) && !pin->fwnode)
+		return;
+	xa_for_each_marked(&dpll_pin_xa, i, pos, DPLL_REGISTERED)
+		if (pos != pin && dpll_pins_linked(pin, pos))
+			__dpll_pin_change_ntf(pos);
+}
+
 static int
 __dpll_pin_register(struct dpll_device *dpll, struct dpll_pin *pin,
 		    const struct dpll_pin_ops *ops, void *priv, void *cookie)
 {
+	bool registered;
 	int ret;
 
 	ret = dpll_xa_ref_pin_add(&dpll->pin_refs, pin, ops, priv, cookie);
@@ -941,8 +961,11 @@ __dpll_pin_register(struct dpll_device *dpll, struct dpll_pin *pin,
 	ret = dpll_xa_ref_dpll_add(&pin->dpll_refs, dpll, ops, priv, cookie);
 	if (ret)
 		goto ref_pin_del;
+	registered = xa_get_mark(&dpll_pin_xa, pin->id, DPLL_REGISTERED);
 	xa_set_mark(&dpll_pin_xa, pin->id, DPLL_REGISTERED);
 	dpll_pin_create_ntf(pin, dpll->clock_id);
+	if (!registered)
+		dpll_pin_links_ntf(pin);
 
 	return ret;
 
@@ -1035,6 +1058,7 @@ __dpll_pin_unregister(struct dpll_device *dpll, struct dpll_pin *pin,
 	if (xa_empty(&pin->dpll_refs)) {
 		dpll_pin_ref_sync_pair_del(pin->id);
 		xa_clear_mark(&dpll_pin_xa, pin->id, DPLL_REGISTERED);
+		dpll_pin_links_ntf(pin);
 	}
 }
 
