@@ -1151,8 +1151,9 @@ int run_unpack(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 		} else if (next_vcn > vcn) {
 			u64 dlen = vcn - vcn64;
 
-			if (!run_add_entry(run, vcn, lcn + dlen, len - dlen,
-					   is_mft))
+			if (lcn != SPARSE_LCN64)
+				lcn += dlen;
+			if (!run_add_entry(run, vcn, lcn, len - dlen, is_mft))
 				return -ENOMEM;
 		}
 
