@@ -9,6 +9,8 @@
 
 #include "vkms_config.h"
 
+static void vkms_config_connector_release(struct kref *ref);
+
 struct vkms_config *vkms_config_create(const char *dev_name)
 {
 	struct vkms_config *config;
@@ -27,6 +29,8 @@ struct vkms_config *vkms_config_create(const char *dev_name)
 	INIT_LIST_HEAD(&config->crtcs);
 	INIT_LIST_HEAD(&config->encoders);
 	INIT_LIST_HEAD(&config->connectors);
+	/* refcnt starts at 1: the caller owns this initial reference */
+	kref_init(&config->refcnt);
 	mutex_init(&config->lock);
 
 	return config;
@@ -112,8 +116,9 @@ err_alloc:
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_default_create);
 
-void vkms_config_destroy(struct vkms_config *config)
+static void vkms_config_release(struct kref *ref)
 {
+	struct vkms_config *config = container_of(ref, struct vkms_config, refcnt);
 	struct vkms_config_plane *plane_cfg, *plane_tmp;
 	struct vkms_config_crtc *crtc_cfg, *crtc_tmp;
 	struct vkms_config_encoder *encoder_cfg, *encoder_tmp;
@@ -128,12 +133,31 @@ void vkms_config_destroy(struct vkms_config *config)
 	list_for_each_entry_safe(encoder_cfg, encoder_tmp, &config->encoders, link)
 		vkms_config_destroy_encoder(config, encoder_cfg);
 
-	list_for_each_entry_safe(connector_cfg, connector_tmp, &config->connectors, link)
-		vkms_config_destroy_connector(connector_cfg);
+	list_for_each_entry_safe(connector_cfg, connector_tmp, &config->connectors, link) {
+		/* The config is dying: drop the list's reference on each connector */
+		vkms_config_connector_put(connector_cfg);
+	}
 
 	mutex_destroy(&config->lock);
 	kfree_const(config->dev_name);
-	kfree(config);
+	kfree_rcu(config, rcu);
+}
+
+void vkms_config_get(struct vkms_config *config)
+{
+	kref_get(&config->refcnt);
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_get);
+
+void vkms_config_put(struct vkms_config *config)
+{
+	kref_put(&config->refcnt, vkms_config_release);
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_put);
+
+void vkms_config_destroy(struct vkms_config *config)
+{
+	vkms_config_put(config);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy);
 
@@ -611,6 +635,8 @@ struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *c
 	connector_cfg->config = config;
 	connector_cfg->status = connector_status_connected;
 	xa_init_flags(&connector_cfg->possible_encoders, XA_FLAGS_ALLOC);
+	/* refcnt starts at 1: this reference is owned by config->connectors */
+	kref_init(&connector_cfg->refcnt);
 
 	list_add_tail_rcu(&connector_cfg->link, &config->connectors);
 
@@ -618,11 +644,47 @@ struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *c
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_create_connector);
 
+static void vkms_config_connector_release(struct kref *ref)
+{
+	struct vkms_config_connector *connector_cfg =
+		container_of(ref, struct vkms_config_connector, refcnt);
+	xa_destroy(&connector_cfg->possible_encoders);
+	if (connector_cfg->unlinked) {
+		/* Detached by vkms_config_destroy_connector(): drop its config pin */
+		vkms_config_put(connector_cfg->config);
+	} else {
+		/* The config is dying and is draining us: just unlink */
+		list_del_init(&connector_cfg->link);
+	}
+	kfree_rcu(connector_cfg, rcu);
+}
+
+struct vkms_config_connector *vkms_config_connector_get(struct vkms_config_connector *connector_cfg)
+{
+	kref_get(&connector_cfg->refcnt);
+	return connector_cfg;
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_get);
+
+void vkms_config_connector_put(struct vkms_config_connector *connector_cfg)
+{
+	kref_put(&connector_cfg->refcnt, vkms_config_connector_release);
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_put);
+
 void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
 {
-	xa_destroy(&connector_cfg->possible_encoders);
+	/*
+	 * Pin the config, then unlink and drop the list's reference. If this
+	 * was the last connector reference the release callback runs right
+	 * here, so it must not walk config->connectors (already unlinked)
+	 * nor free the config (pinned). list_del_rcu() because a concurrent
+	 * dump may still be walking this connector.
+	 */
+	vkms_config_get(connector_cfg->config);
 	list_del_rcu(&connector_cfg->link);
-	kfree_rcu(connector_cfg, rcu);
+	connector_cfg->unlinked = true;
+	vkms_config_connector_put(connector_cfg);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_connector);
 

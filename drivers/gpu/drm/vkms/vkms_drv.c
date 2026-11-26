@@ -163,6 +163,10 @@ int vkms_create(struct vkms_config *config)
 	struct faux_device *fdev;
 	struct vkms_device *vkms_device;
 	const char *dev_name;
+	/* The device keeps the config alive for its whole lifetime */
+	struct vkms_config *cfg __free(vkms_config_put) = config;
+
+	vkms_config_get(cfg);
 
 	dev_name = vkms_config_get_device_name(config);
 	fdev = faux_device_create(dev_name, NULL, NULL);
@@ -276,7 +280,7 @@ static void __exit vkms_exit(void)
 		return;
 
 	vkms_destroy(default_config);
-	vkms_config_destroy(default_config);
+	vkms_config_put(default_config);
 }
 
 module_init(vkms_init);
