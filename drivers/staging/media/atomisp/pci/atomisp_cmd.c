@@ -2718,7 +2718,7 @@ int atomisp_cp_dvs_6axis_config(struct atomisp_sub_device *asd,
 	return 0;
 
 error:
-	if (dvs_6axis_config)
+	if (dvs_6axis_config && dvs_6axis_config != css_param->dvs_6axis)
 		ia_css_dvs2_6axis_config_free(dvs_6axis_config);
 	return ret;
 }
