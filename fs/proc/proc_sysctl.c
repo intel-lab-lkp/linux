@@ -1176,6 +1176,53 @@ static int sysctl_err(const char *path, const struct ctl_table *table, char *fmt
 	return -EINVAL;
 }
 
+/* Move the flagged members into the header sysctl context. */
+static int sysctl_ctx_fill(const char *path, struct ctl_table_header *head,
+			   const struct ctl_table *overlay)
+{
+	struct sysctl_context *ctx = &head->ctx;
+	const struct ctl_table *tmpl;
+
+	list_for_each_table_entry(tmpl, head) {
+		size_t idx = tmpl - head->ctl_table;
+		const struct ctl_table *ovl = &overlay[idx];
+		u8 flags = tmpl->flags;
+
+		/* An unflagged member must match the template. */
+		if (ovl->procname != tmpl->procname ||
+		    ovl->maxlen != tmpl->maxlen ||
+		    ovl->proc_handler != tmpl->proc_handler ||
+		    ovl->poll != tmpl->poll ||
+		    ovl->flags != flags ||
+		    (!(flags & SYSCTL_OVERLAY_DATA) && ovl->data != tmpl->data) ||
+		    (!(flags & SYSCTL_OVERLAY_EXTRA1) && ovl->extra1 != tmpl->extra1) ||
+		    (!(flags & SYSCTL_OVERLAY_EXTRA2) && ovl->extra2 != tmpl->extra2) ||
+		    (!(flags & SYSCTL_OVERLAY_MODE) && ovl->mode != tmpl->mode))
+			goto err;
+
+		/* A flagged one must be set: an empty slot means "not overlaid". */
+		if (((flags & SYSCTL_OVERLAY_DATA) && !ovl->data) ||
+		    ((flags & SYSCTL_OVERLAY_EXTRA1) && !ovl->extra1) ||
+		    ((flags & SYSCTL_OVERLAY_EXTRA2) && !ovl->extra2) ||
+		    ((flags & SYSCTL_OVERLAY_MODE) && !ovl->mode))
+			goto err;
+
+		if (flags & SYSCTL_OVERLAY_DATA)
+			ctx->data[idx] = ovl->data;
+		if (flags & SYSCTL_OVERLAY_EXTRA1)
+			ctx->extra1[idx] = ovl->extra1;
+		if (flags & SYSCTL_OVERLAY_EXTRA2)
+			ctx->extra2[idx] = ovl->extra2;
+		if (flags & SYSCTL_OVERLAY_MODE)
+			ctx->mode[idx] = ovl->mode;
+	}
+
+	return 0;
+
+err:
+	return sysctl_err(path, tmpl, "error while filling the sysctl context");
+}
+
 static int sysctl_check_table_array(const char *path, const struct ctl_table *table)
 {
 	unsigned int extra;
@@ -1209,6 +1256,30 @@ static int sysctl_check_table_array(const char *path, const struct ctl_table *ta
 		if (table->maxlen != sizeof(bool))
 			err |= sysctl_err(path, table, "array not allowed");
 	}
+
+	return err;
+}
+
+/* A flagged member must be different between the underlying entry and the overlay */
+static int sysctl_check_overlay(const char *path,
+				struct ctl_table_header *head,
+				const struct ctl_table *entry)
+{
+	const struct sysctl_context *ctx = &head->ctx;
+	size_t idx = entry - head->ctl_table;
+	u8 flags = entry->flags;
+	int err = 0;
+
+	if (flags & ~SYSCTL_OVERLAY_MASK)
+		err |= sysctl_err(path, entry, "bogus .flags 0x%x", flags);
+	if ((flags & SYSCTL_OVERLAY_DATA) && (!ctx->data || !ctx->data[idx]))
+		err |= sysctl_err(path, entry, "no data to overlay");
+	if ((flags & SYSCTL_OVERLAY_EXTRA1) && (!ctx->extra1 || !ctx->extra1[idx]))
+		err |= sysctl_err(path, entry, "no extra1 to overlay");
+	if ((flags & SYSCTL_OVERLAY_EXTRA2) && (!ctx->extra2 || !ctx->extra2[idx]))
+		err |= sysctl_err(path, entry, "no extra2 to overlay");
+	if ((flags & SYSCTL_OVERLAY_MODE) && (!ctx->mode || !ctx->mode[idx]))
+		err |= sysctl_err(path, entry, "no mode to overlay");
 
 	return err;
 }
@@ -1247,6 +1318,9 @@ static int sysctl_check_table(const char *path, struct ctl_table_header *header)
 		    (entry->mode & (S_IRUGO|S_IWUGO)) != entry->mode)
 			err |= sysctl_err(path, entry, "bogus .mode 0%o",
 				entry->mode);
+
+		if (entry->flags)
+			err |= sysctl_check_overlay(path, header, entry);
 	}
 	return err;
 }
@@ -1398,6 +1472,110 @@ static struct ctl_dir *sysctl_mkdir_p(struct ctl_dir *dir, const char *path)
 	return dir;
 }
 
+/* OR of every entry's flags, so the context gets an array per kind in use. */
+static u8 sysctl_table_flags(const struct ctl_table *table, size_t table_size)
+{
+	u8 flags = 0;
+	size_t i;
+
+	for (i = 0; i < table_size; i++)
+		flags |= table[i].flags;
+
+	return flags & SYSCTL_OVERLAY_MASK;
+}
+
+static size_t sysctl_header_size(const struct ctl_table *table, size_t table_size)
+{
+	u8 flags = sysctl_table_flags(table, table_size);
+	size_t size = sizeof(struct ctl_table_header) +
+		      sizeof(struct ctl_node) * table_size;
+
+	if (flags & SYSCTL_OVERLAY_DATA)
+		size += table_size * sizeof(void *);
+	if (flags & SYSCTL_OVERLAY_EXTRA1)
+		size += table_size * sizeof(void *);
+	if (flags & SYSCTL_OVERLAY_EXTRA2)
+		size += table_size * sizeof(void *);
+	if (flags & SYSCTL_OVERLAY_MODE)
+		size += table_size * sizeof(umode_t);
+
+	return size;
+}
+
+/* Init only the pointers that will be used */
+static void sysctl_ctx_init(struct ctl_table_header *head)
+{
+	size_t table_size = head->ctl_table_size;
+	u8 flags = sysctl_table_flags(head->ctl_table, table_size);
+	void **slots = (void **)(head->node + table_size);
+
+	if (flags & SYSCTL_OVERLAY_DATA) {
+		head->ctx.data = slots;
+		slots += table_size;
+	}
+	if (flags & SYSCTL_OVERLAY_EXTRA1) {
+		head->ctx.extra1 = slots;
+		slots += table_size;
+	}
+	if (flags & SYSCTL_OVERLAY_EXTRA2) {
+		head->ctx.extra2 = slots;
+		slots += table_size;
+	}
+	if (flags & SYSCTL_OVERLAY_MODE)
+		head->ctx.mode = (umode_t *)slots;
+}
+
+static struct ctl_table_header *register_header(struct ctl_table_set *set,
+	const char *path, const struct ctl_table *table,
+	const struct ctl_table *overlay, size_t table_size)
+{
+	struct ctl_table_root *root = set->dir.header.root;
+	struct ctl_table_header *header;
+	struct ctl_dir *dir;
+	struct ctl_node *node;
+	size_t size;
+
+	size = sysctl_header_size(table, table_size);
+	header = kzalloc(size, GFP_KERNEL_ACCOUNT);
+	if (!header)
+		return NULL;
+
+	node = (struct ctl_node *)(header + 1);
+	init_header(header, root, set, node, table, table_size);
+	if (overlay) {
+		sysctl_ctx_init(header);
+		if (sysctl_ctx_fill(path, header, overlay))
+			goto fail;
+	}
+	if (sysctl_check_table(path, header))
+		goto fail;
+
+	spin_lock(&sysctl_lock);
+	dir = &set->dir;
+	/* Reference moved down the directory tree get_subdir */
+	dir->header.nreg++;
+	spin_unlock(&sysctl_lock);
+
+	dir = sysctl_mkdir_p(dir, path);
+	if (IS_ERR(dir))
+		goto fail;
+	spin_lock(&sysctl_lock);
+	if (insert_header(dir, header))
+		goto fail_put_dir_locked;
+
+	drop_sysctl_table(&dir->header);
+	spin_unlock(&sysctl_lock);
+
+	return header;
+
+fail_put_dir_locked:
+	drop_sysctl_table(&dir->header);
+	spin_unlock(&sysctl_lock);
+fail:
+	kfree(header);
+	return NULL;
+}
+
 /**
  * __register_sysctl_table - register a leaf sysctl table
  * @set: Sysctl tree to register on
@@ -1446,45 +1624,31 @@ struct ctl_table_header *__register_sysctl_table(
 	struct ctl_table_set *set,
 	const char *path, const struct ctl_table *table, size_t table_size)
 {
-	struct ctl_table_root *root = set->dir.header.root;
-	struct ctl_table_header *header;
-	struct ctl_dir *dir;
-	struct ctl_node *node;
+	return register_header(set, path, table, NULL, table_size);
+}
 
-	header = kzalloc(sizeof(struct ctl_table_header) +
-			 sizeof(struct ctl_node)*table_size, GFP_KERNEL_ACCOUNT);
-	if (!header)
-		return NULL;
-
-	node = (struct ctl_node *)(header + 1);
-	init_header(header, root, set, node, table, table_size);
-	if (sysctl_check_table(path, header))
-		goto fail;
-
-	spin_lock(&sysctl_lock);
-	dir = &set->dir;
-	/* Reference moved down the directory tree get_subdir */
-	dir->header.nreg++;
-	spin_unlock(&sysctl_lock);
-
-	dir = sysctl_mkdir_p(dir, path);
-	if (IS_ERR(dir))
-		goto fail;
-	spin_lock(&sysctl_lock);
-	if (insert_header(dir, header))
-		goto fail_put_dir_locked;
-
-	drop_sysctl_table(&dir->header);
-	spin_unlock(&sysctl_lock);
-
-	return header;
-
-fail_put_dir_locked:
-	drop_sysctl_table(&dir->header);
-	spin_unlock(&sysctl_lock);
-fail:
-	kfree(header);
-	return NULL;
+/**
+ * __register_sysctl_table_tmpl - register a table from a template/overlay
+ * @set: Sysctl tree to register on
+ * @path: The path to the directory the sysctl table is in.
+ * @tmpl: the template, passed through CTL_TABLE_TMPL. Must be available
+ *	until unregistered. Should be const global.
+ * @overlay: caller's copy of @tmpl in which every flagged member has its
+ *	own value. The callers should free it after the registration call
+ * @table_size: The number of elements in @tmpl and @overlay.
+ *
+ * The flagged members of @overlay are stored in the header's context and
+ * overlaid on the template entry each time it is accessed.
+ *
+ * This routine returns %NULL on a failure to register, and a pointer
+ * to the table header on success.
+ */
+struct ctl_table_header *__register_sysctl_table_tmpl(
+	struct ctl_table_set *set, const char *path,
+	const struct ctl_table_tmpl *tmpl, const struct ctl_table *overlay,
+	size_t table_size)
+{
+	return register_header(set, path, &tmpl->t, overlay, table_size);
 }
 
 /**
@@ -1512,6 +1676,30 @@ struct ctl_table_header *register_sysctl_sz(const char *path, const struct ctl_t
 					path, table, table_size);
 }
 EXPORT_SYMBOL(register_sysctl_sz);
+
+/**
+ * register_sysctl_tmpl_sz - register a sysctl table from a template
+ * @path: The path to the directory the sysctl table is in. If the path
+ *	doesn't exist we will create it for you.
+ * @tmpl: the template, see __register_sysctl_table_tmpl()
+ * @overlay: the filled-in copy of @tmpl, see __register_sysctl_table_tmpl()
+ * @table_size: The number of elements in @tmpl and @overlay.
+ *
+ * Register a sysctl table whose entries flagged SYSCTL_OVERLAY_* take their
+ * values from @overlay while @tmpl stays shared and unmodified. The
+ * register_sysctl_tmpl() macro supplies the cast and the size for an array.
+ *
+ * See __register_sysctl_table_tmpl() for more details.
+ */
+struct ctl_table_header *register_sysctl_tmpl_sz(const char *path,
+						 const struct ctl_table_tmpl *tmpl,
+						 const struct ctl_table *overlay,
+						 size_t table_size)
+{
+	return __register_sysctl_table_tmpl(&sysctl_table_root.default_set,
+					    path, tmpl, overlay, table_size);
+}
+EXPORT_SYMBOL(register_sysctl_tmpl_sz);
 
 /**
  * __register_sysctl_init() - register sysctl table to path

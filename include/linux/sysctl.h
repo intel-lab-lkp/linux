@@ -22,6 +22,7 @@
 #ifndef _LINUX_SYSCTL_H
 #define _LINUX_SYSCTL_H
 
+#include <linux/array_size.h>
 #include <linux/bits.h>
 #include <linux/build_bug.h>
 #include <linux/list.h>
@@ -250,6 +251,16 @@ static_assert(sizeof(struct ctl_table_tmpl) == sizeof(struct ctl_table));
 static_assert(__alignof__(struct ctl_table_tmpl) == __alignof__(struct ctl_table));
 static_assert(offsetof(struct ctl_table_tmpl, t) == 0);
 
+/**
+ * CTL_TABLE_TMPL - cast a struct ctl_table * as a ctl template
+ * @arr: array of struct ctl_table
+ *
+ * This macro is the only way to get a ctl_table_tmpl to register as a template
+ */
+#define CTL_TABLE_TMPL(arr)						\
+	((const struct ctl_table_tmpl *)(arr) + __must_be_array(arr) +	\
+	 BUILD_BUG_ON_ZERO(!__same_type((arr)[0], struct ctl_table)))
+
 struct ctl_node {
 	struct rb_node node;
 	struct ctl_table_header *header;
@@ -331,6 +342,9 @@ struct ctl_table_root {
 
 #define register_sysctl(path, table)	\
 	register_sysctl_sz(path, table, ARRAY_SIZE(table))
+#define register_sysctl_tmpl(path, tmpl, overlay)			\
+	register_sysctl_tmpl_sz(path, CTL_TABLE_TMPL(tmpl), overlay,		\
+				ARRAY_SIZE(tmpl))
 
 #ifdef CONFIG_SYSCTL
 
@@ -346,6 +360,14 @@ struct ctl_table_header *__register_sysctl_table(
 	const char *path, const struct ctl_table *table, size_t table_size);
 struct ctl_table_header *register_sysctl_sz(const char *path, const struct ctl_table *table,
 					    size_t table_size);
+struct ctl_table_header *__register_sysctl_table_tmpl(
+	struct ctl_table_set *set, const char *path,
+	const struct ctl_table_tmpl *tmpl, const struct ctl_table *overlay,
+	size_t table_size);
+struct ctl_table_header *register_sysctl_tmpl_sz(const char *path,
+						 const struct ctl_table_tmpl *tmpl,
+						 const struct ctl_table *overlay,
+						 size_t table_size);
 void unregister_sysctl_table(struct ctl_table_header * table);
 
 extern int sysctl_init_bases(void);
@@ -375,6 +397,14 @@ static inline struct ctl_table_header *register_sysctl_mount_point(const char *p
 static inline struct ctl_table_header *register_sysctl_sz(const char *path,
 							  const struct ctl_table *table,
 							  size_t table_size)
+{
+	return NULL;
+}
+
+static inline struct ctl_table_header *register_sysctl_tmpl_sz(const char *path,
+							       const struct ctl_table_tmpl *tmpl,
+							       const struct ctl_table *overlay,
+							       size_t table_size)
 {
 	return NULL;
 }
