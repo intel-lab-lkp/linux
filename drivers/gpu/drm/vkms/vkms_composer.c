@@ -582,6 +582,47 @@ static bool compose_direct(const struct vkms_crtc_state *crtc_state)
 }
 
 /**
+ * writeback_direct() - Can the frame skip the line buffer?
+ * @crtc_state: the state to compose
+ * @wb: the writeback job, or NULL
+ * @plane: the plane the frame comes from
+ * @crc_on: whether this frame has to produce a CRC entry
+ *
+ * True when nothing needs 16-bit pixels: no CRC, no LUT, no colour pipeline.
+ *
+ * Returns: true if the frame can be copied straight into the writeback buffer.
+ */
+static bool writeback_direct(const struct vkms_crtc_state *crtc_state,
+			     const struct vkms_writeback_job *wb,
+			     const struct vkms_plane_state *plane,
+			     bool crc_on)
+{
+	const struct drm_format_info *format;
+
+	/* The CRC is computed over the 16-bit line buffer. */
+	if (!wb || crc_on)
+		return false;
+
+	/* The gamma LUT is applied to the 16-bit line buffer. */
+	if (crtc_state->gamma_lut.y)
+		return false;
+
+	/* The copy walks source rows, so the plane cannot be rotated. */
+	if (plane->frame_info.rotation != DRM_MODE_ROTATE_0)
+		return false;
+
+	if (plane->frame_info.src.x1 || plane->frame_info.src.y1)
+		return false;
+
+	format = plane->frame_info.fb->format;
+	if (format != wb->wb_frame_info.fb->format)
+		return false;
+
+	/* The copy assumes the padding byte, which only XRGB8888 has here. */
+	return format->format == DRM_FORMAT_XRGB8888;
+}
+
+/**
  * blend - blend the pixels from all planes and compute crc
  * @wb: The writeback frame buffer metadata
  * @crtc_state: The crtc state
@@ -589,6 +630,7 @@ static bool compose_direct(const struct vkms_crtc_state *crtc_state)
  * @output_buffer: A buffer of a row that will receive the result of the blend(s)
  * @stage_buffer: The line with the pixels from plane being blend to the output
  * @row_size: The size, in bytes, of a single row
+ * @direct: true when the plane can be read straight into @output_buffer
  *
  * This function blends the pixels (Using the `pre_mul_alpha_blend`)
  * from all planes, calculates the crc32 of the output from the former step,
@@ -597,7 +639,8 @@ static bool compose_direct(const struct vkms_crtc_state *crtc_state)
 static void blend(struct vkms_writeback_job *wb,
 		  struct vkms_crtc_state *crtc_state,
 		  u32 *crc32, struct line_buffer *stage_buffer,
-		  struct line_buffer *output_buffer, size_t row_size)
+		  struct line_buffer *output_buffer, size_t row_size,
+		  bool direct)
 {
 	struct vkms_plane_state **plane = crtc_state->active_planes;
 	u32 n_active_planes = crtc_state->num_active_planes;
@@ -612,7 +655,6 @@ static void blend(struct vkms_writeback_job *wb,
 
 	int crtc_y_limit = crtc_state->base.mode.vdisplay;
 	int crtc_x_limit = crtc_state->base.mode.hdisplay;
-	bool direct = compose_direct(crtc_state);
 
 	/*
 	 * The planes are composed line-by-line to avoid heavy memory usage. It is a necessary
@@ -670,10 +712,12 @@ static int check_iosys_map(struct vkms_crtc_state *crtc_state)
 
 static int compose_active_planes(struct vkms_writeback_job *active_wb,
 				 struct vkms_crtc_state *crtc_state,
-				 u32 *crc32)
+				 u32 *crc32, bool crc_on)
 {
 	size_t line_width, pixel_size = sizeof(struct pixel_argb_u16);
 	struct line_buffer output_buffer, stage_buffer;
+	const struct vkms_plane_state *plane;
+	bool direct;
 	int ret = 0;
 
 	/*
@@ -689,6 +733,17 @@ static int compose_active_planes(struct vkms_writeback_job *active_wb,
 
 	if (WARN_ON(check_format_funcs(crtc_state, active_wb)))
 		return -EINVAL;
+
+	direct = compose_direct(crtc_state);
+
+	plane = crtc_state->active_planes[0];
+
+	if (direct && writeback_direct(crtc_state, active_wb, plane, crc_on)) {
+		for (int y = 0; y < crtc_state->base.mode.vdisplay; y++)
+			vkms_writeback_row_direct(active_wb, plane, y);
+
+		return 0;
+	}
 
 	line_width = crtc_state->base.mode.hdisplay;
 	stage_buffer.n_pixels = line_width;
@@ -708,7 +763,7 @@ static int compose_active_planes(struct vkms_writeback_job *active_wb,
 	}
 
 	blend(active_wb, crtc_state, crc32, &stage_buffer,
-	      &output_buffer, line_width * pixel_size);
+	      &output_buffer, line_width * pixel_size, direct);
 
 	kvfree(output_buffer.pixels);
 free_stage_buffer:
@@ -734,7 +789,7 @@ void vkms_composer_worker(struct work_struct *work)
 	struct drm_crtc *crtc = crtc_state->base.crtc;
 	struct vkms_writeback_job *active_wb = crtc_state->active_writeback;
 	struct vkms_output *out = drm_crtc_to_vkms_output(crtc);
-	bool crc_pending, wb_pending;
+	bool crc_pending, wb_pending, crc_on;
 	u64 frame_start, frame_end;
 	u32 crc32 = 0;
 	int ret;
@@ -772,10 +827,16 @@ void vkms_composer_worker(struct work_struct *work)
 	if (!crc_pending)
 		return;
 
+	/*
+	 * One read for both the direct-path decision and the CRC entry: a frame
+	 * must not be queued with a CRC that was never computed.
+	 */
+	crc_on = READ_ONCE(out->crc_enabled);
+
 	if (wb_pending)
-		ret = compose_active_planes(active_wb, crtc_state, &crc32);
+		ret = compose_active_planes(active_wb, crtc_state, &crc32, crc_on);
 	else
-		ret = compose_active_planes(NULL, crtc_state, &crc32);
+		ret = compose_active_planes(NULL, crtc_state, &crc32, crc_on);
 
 	if (ret)
 		return;
@@ -790,6 +851,9 @@ void vkms_composer_worker(struct work_struct *work)
 	/*
 	 * The worker can fall behind the vblank hrtimer, make sure we catch up.
 	 */
+	if (!crc_on)
+		return;
+
 	while (frame_start <= frame_end)
 		drm_crtc_add_crc_entry(crtc, true, frame_start++, &crc32);
 }
@@ -857,6 +921,10 @@ int vkms_set_crc_source(struct drm_crtc *crtc, const char *src_name)
 	int ret = 0;
 
 	ret = vkms_crc_parse_source(src_name, &enabled);
+
+	spin_lock_irq(&out->lock);
+	WRITE_ONCE(out->crc_enabled, enabled);
+	spin_unlock_irq(&out->lock);
 
 	vkms_set_composer(out, enabled);
 
