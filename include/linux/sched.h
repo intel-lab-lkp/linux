@@ -2423,6 +2423,9 @@ void sched_cache_exit_mm(struct task_struct *p);
 
 int sched_cache_hint(struct task_struct *t1, struct task_struct *t2);
 
+struct sched_cache_group *sched_grp_refresh(struct task_struct *p,
+					    struct sched_cache_group *grp);
+
 #else
 
 struct sched_cache_group { };

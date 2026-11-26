@@ -1731,6 +1731,14 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 	if (p->flags & PF_KTHREAD || !grp || !grp->pcpu_sched)
 		return;
 
+	/*
+	 * Converge to the group the task's affinity group accounts in
+	 * before accounting into it; a no-op outside any affinity group.
+	 */
+	grp = sched_grp_refresh(p, grp);
+	if (!grp || !grp->pcpu_sched)
+		return;
+
 	pcpu_sched = per_cpu_ptr(grp->pcpu_sched, cpu_of(rq));
 
 	scoped_guard (raw_spinlock, &rq->cpu_epoch_lock) {
@@ -1855,6 +1863,7 @@ static inline void update_avg_scale(u64 *avg, u64 sample)
 static void task_cache_work(struct callback_head *work)
 {
 	struct sched_cache_group *grp __free(sched_cache_group_put) = NULL;
+	struct sched_cache_group *new_grp;
 	cpumask_var_t cpus __free(free_cpumask_var) = CPUMASK_VAR_NULL;
 	int cpu, m_a_cpu = -1, nr_running = 0, curr_cpu;
 	unsigned long next_scan, now = jiffies;
@@ -1877,6 +1886,13 @@ static void task_cache_work(struct callback_head *work)
 	grp = task_cache_group_get(p);
 	if (!grp)
 		return;
+	new_grp = sched_grp_refresh(p, grp);
+	if (new_grp != grp) {
+		sched_cache_group_put(grp);
+		grp = sched_cache_group_get(new_grp);
+		if (!grp)
+			return;
+	}
 
 	next_scan = READ_ONCE(grp->next_scan);
 	if (time_before(now, next_scan))

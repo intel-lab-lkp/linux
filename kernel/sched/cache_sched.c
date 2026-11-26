@@ -468,3 +468,57 @@ int sched_cache_hint(struct task_struct *t1, struct task_struct *t2)
 	}
 	return ret;
 }
+
+/*
+ * Converge @p to the group its affinity group accounts in, and return the
+ * group the caller should account in.  A task outside any affinity group
+ * keeps its group, i.e. the default thread-group behaviour.
+ *
+ * @p is always the task running on the rq being accounted, but the caller
+ * need not run on that CPU: a remote wakeup's enqueue or a bandwidth
+ * unthrottle calls account_mm_sched() on rq->curr under that rq's lock, so
+ * this can converge @p while @p itself is in exec_mmap() or exit_mm() on
+ * its own CPU.  The move is therefore a cmpxchg, mirrored by
+ * sched_cache_replace_grp() and scg_get_or_alloc_affinity(): whoever
+ * loses drops the reference it just took and converges again at the next
+ * accounting.
+ */
+struct sched_cache_group *sched_grp_refresh(struct task_struct *p,
+					    struct sched_cache_group *grp)
+{
+	struct sched_cache_group *new_root;
+
+	/* Outside any affinity group: keeps the mm's group, nothing to do. */
+	if (!grp || READ_ONCE(grp->type) != CACHE_GROUP_AFFINITY)
+		return grp;
+
+	scoped_guard(rcu) {
+		/* Still the root: the common case. */
+		if (!rcu_dereference(grp->parent))
+			return grp;
+
+		/* The group we account in was merged away: follow the links. */
+		new_root = scg_find_root(grp);
+		/*
+		 * Pinned by the reference @p holds on @grp: it keeps the whole
+		 * chain above alive, and an RCU-pending @grp holds its edge on
+		 * the parent until its free callback, so attaching cannot fail
+		 * here.
+		 */
+		if (!sched_cache_group_attach(new_root))
+			return grp;
+		/*
+		 * Move @p's reference to the new root.  Losing means @p moved
+		 * on (exec installed a new mm's group, exit cleared it) after
+		 * the caller read @grp: give back the membership and the
+		 * reference just taken, the winner's is its own.
+		 */
+		if (!try_cmpxchg(&p->sched_cache_grp, &grp, new_root)) {
+			sched_cache_group_detach(new_root);
+			return grp;
+		}
+		sched_cache_group_detach(grp);	/* nr_threads + the field's reference */
+	}
+
+	return new_root;
+}
