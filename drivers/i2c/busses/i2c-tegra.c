@@ -877,7 +877,8 @@ static int tegra_i2c_master_reset(struct tegra_i2c_dev *i2c_dev)
 
 static int tegra_i2c_init(struct tegra_i2c_dev *i2c_dev)
 {
-	u32 val, clk_divisor, clk_multiplier, tsu_thd, tlow, thigh, non_hs_mode;
+	u32 val, clk_divisor, clk_multiplier, clk_rate;
+	u32 tsu_thd, tlow, thigh, non_hs_mode;
 	u32 max_bus_freq_hz;
 	struct i2c_timings *t = &i2c_dev->timings;
 	int err;
@@ -957,6 +958,21 @@ static int tegra_i2c_init(struct tegra_i2c_dev *i2c_dev)
 		non_hs_mode = i2c_dev->hw->clk_divisor_fast_mode;
 	}
 
+	if (t->bus_freq_hz > I2C_MAX_FAST_MODE_PLUS_FREQ) {
+		clk_multiplier = (i2c_dev->hw->tlow_hs_mode +
+				  i2c_dev->hw->thigh_hs_mode + 2) *
+				 (i2c_dev->hw->clk_divisor_hs_mode + 1);
+		clk_rate = t->bus_freq_hz * clk_multiplier;
+
+		/* The master code must not exceed the Fast-mode frequency. */
+		non_hs_mode = max(non_hs_mode,
+				  DIV_ROUND_UP(clk_rate, I2C_MAX_FAST_MODE_FREQ *
+					       (tlow + thigh + 2)) - 1);
+	} else {
+		clk_multiplier = (tlow + thigh + 2) * (non_hs_mode + 1);
+		clk_rate = t->bus_freq_hz * clk_multiplier;
+	}
+
 	/* make sure clock divisor programmed correctly */
 	clk_divisor = FIELD_PREP(I2C_CLK_DIVISOR_HSMODE,
 				 i2c_dev->hw->clk_divisor_hs_mode) |
@@ -978,20 +994,16 @@ static int tegra_i2c_init(struct tegra_i2c_dev *i2c_dev)
 
 	/* Write HS mode registers. These will get used only for HS mode*/
 	if (i2c_dev->hw->enable_hs_mode_support) {
-		tlow = i2c_dev->hw->tlow_hs_mode;
-		thigh = i2c_dev->hw->thigh_hs_mode;
-		tsu_thd = i2c_dev->hw->setup_hold_time_hs_mode;
-
-		val = FIELD_PREP(I2C_HS_INTERFACE_TIMING_THIGH, thigh) |
-			FIELD_PREP(I2C_HS_INTERFACE_TIMING_TLOW, tlow);
+		val = FIELD_PREP(I2C_HS_INTERFACE_TIMING_THIGH,
+				 i2c_dev->hw->thigh_hs_mode) |
+		      FIELD_PREP(I2C_HS_INTERFACE_TIMING_TLOW,
+				 i2c_dev->hw->tlow_hs_mode);
 		i2c_writel(i2c_dev, val, i2c_dev->hw->regs->hs_interface_timing_0);
-		i2c_writel(i2c_dev, tsu_thd, i2c_dev->hw->regs->hs_interface_timing_1);
+		i2c_writel(i2c_dev, i2c_dev->hw->setup_hold_time_hs_mode,
+			   i2c_dev->hw->regs->hs_interface_timing_1);
 	}
 
-	clk_multiplier = (tlow + thigh + 2) * (non_hs_mode + 1);
-
-	err = clk_set_rate(i2c_dev->div_clk,
-			   t->bus_freq_hz * clk_multiplier);
+	err = clk_set_rate(i2c_dev->div_clk, clk_rate);
 	if (err) {
 		dev_err(i2c_dev->dev, "failed to set div-clk rate: %d\n", err);
 		return err;
