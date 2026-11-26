@@ -3336,6 +3336,7 @@ static void raid_dtr(struct dm_target *ti)
 
 	if (rs->md.event_work.func)
 		flush_work(&rs->md.event_work);
+	flush_work(&rs->md.sync_work);
 	raid_set_free(rs);
 }
 
