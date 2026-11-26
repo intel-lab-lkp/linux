@@ -53,7 +53,8 @@ static struct buffer_head *omfs_scan_list(struct inode *dir, u64 block,
 			goto err;
 		}
 
-		if (strncmp(oi->i_name, name, namelen) == 0)
+		if (strnlen(oi->i_name, OMFS_NAMELEN) == namelen &&
+		    memcmp(oi->i_name, name, namelen) == 0)
 			return bh;
 
 		*prev_block = block;
