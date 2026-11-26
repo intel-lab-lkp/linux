@@ -2680,6 +2680,7 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 	u32			reg;
 	u32			timeout = 2000;
 	u32			saved_config = 0;
+	unsigned long		flags;
 
 	if (pm_runtime_suspended(dwc->dev))
 		return 0;
@@ -2723,11 +2724,15 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		reg |= DWC3_DCTL_RUN_STOP;
 
 		__dwc3_gadget_set_speed(dwc);
+		spin_lock_irqsave(&dwc->lock, flags);
 		dwc->pullups_connected = true;
+		spin_unlock_irqrestore(&dwc->lock, flags);
 	} else {
 		reg &= ~DWC3_DCTL_RUN_STOP;
 
+		spin_lock_irqsave(&dwc->lock, flags);
 		dwc->pullups_connected = false;
+		spin_unlock_irqrestore(&dwc->lock, flags);
 	}
 
 	dwc3_pre_run_stop(dwc, is_on);
@@ -2851,11 +2856,14 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
 static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 {
 	struct dwc3		*dwc = gadget_to_dwc(g);
+	unsigned long		flags;
 	int			ret;
 
 	is_on = !!is_on;
 
+	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->softconnect = is_on;
+	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	/*
 	 * Avoid issuing a runtime resume if the device is already in the
