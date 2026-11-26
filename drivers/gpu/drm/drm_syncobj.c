@@ -193,6 +193,7 @@
  */
 
 #include <linux/anon_inodes.h>
+#include <linux/cleanup.h>
 #include <linux/dma-fence-unwrap.h>
 #include <linux/eventfd.h>
 #include <linux/export.h>
@@ -1052,8 +1053,8 @@ static signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
 						  ktime_t *deadline)
 {
 	struct syncobj_wait_entry *entries;
+	u64 *points __free(kvfree) = NULL;
 	struct dma_fence *fence;
-	uint64_t *points;
 	uint32_t signaled_count, i;
 
 	if (flags & (DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT |
@@ -1063,23 +1064,18 @@ static signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
 	}
 
 	points = kvmalloc_objs(*points, count);
-	if (points == NULL)
+	if (!points)
 		return -ENOMEM;
 
-	if (!user_points) {
-		memset(points, 0, count * sizeof(uint64_t));
-
-	} else if (copy_from_user(points, user_points,
-				  sizeof(uint64_t) * count)) {
-		timeout = -EFAULT;
-		goto err_free_points;
-	}
+	if (!user_points)
+		memset(points, 0, count * sizeof(u64));
+	else if (copy_from_user(points, user_points, sizeof(u64) * count))
+		return -EFAULT;
 
 	entries = kvzalloc_objs(*entries, count);
-	if (!entries) {
-		timeout = -ENOMEM;
-		goto err_free_points;
-	}
+	if (!entries)
+		return -ENOMEM;
+
 	/* Walk the list of sync objects and initialize entries.  We do
 	 * this up-front so that we can properly return -EINVAL if there is
 	 * a syncobj with a missing fence and then never have the chance of
@@ -1197,9 +1193,6 @@ cleanup_entries:
 		dma_fence_put(entries[i].fence);
 	}
 	kvfree(entries);
-
-err_free_points:
-	kvfree(points);
 
 	return timeout;
 }
