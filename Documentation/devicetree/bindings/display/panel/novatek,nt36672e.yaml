@@ -47,7 +47,7 @@ examples:
             compatible = "novatek,nt36672e";
             reg = <0>;
 
-            reset-gpios = <&tlmm 44 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
 
             vddi-supply = <&vreg_l8c_1p8>;
             avdd-supply = <&disp_avdd>;
