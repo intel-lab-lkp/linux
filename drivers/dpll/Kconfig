@@ -31,7 +31,9 @@ config DPLL_KUNIT_TEST
 	help
 	  KUnit tests for the DPLL core. They use a mock driver to check
 	  that links between pins of two devices are reported and notified
-	  while the pins at both ends are registered.
+	  while the pins at both ends are registered, and that a pin is
+	  registered only with the registered devices and the parent pins
+	  of its owner.
 
 	  The mock devices and pins are registered with the DPLL subsystem,
 	  so user space sees them and their create and delete notifications
