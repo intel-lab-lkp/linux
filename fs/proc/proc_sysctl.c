@@ -1343,6 +1343,7 @@ static struct ctl_dir *sysctl_mkdir_p(struct ctl_dir *dir, const char *path)
  * data     - a pointer to data for use by proc_handler
  * maxlen   - the maximum size in bytes of the data
  * mode     - the file permissions for the /proc/sys file
+ * flags    - Used in registration and write/read ops
  * type     - Defines the target type (described in struct definition)
  * proc_handler - the text handler routine (described below)
  *
