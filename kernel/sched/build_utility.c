@@ -85,6 +85,11 @@
 
 #include "topology.c"
 
+#ifdef CONFIG_SCHED_CACHE
+# include "cache_sched.h"
+# include "cache_sched.c"
+#endif
+
 #ifdef CONFIG_SCHED_CORE
 # include "core_sched.c"
 #endif
