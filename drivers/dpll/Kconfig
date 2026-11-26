@@ -34,8 +34,8 @@ config DPLL_KUNIT_TEST
 	  while the pins at both ends are registered.
 
 	  The mock devices and pins are registered with the DPLL subsystem,
-	  so user space sees them and their notifications while the tests
-	  run.
+	  so user space sees them and their create and delete notifications
+	  while the tests run.
 
 	  If unsure, say N.
 

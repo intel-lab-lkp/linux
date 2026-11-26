@@ -12,9 +12,9 @@
  */
 
 #include <kunit/fwnode.h>
+#include <kunit/static_stub.h>
 #include <kunit/test.h>
 #include <linux/dpll.h>
-#include <linux/notifier.h>
 #include <net/netlink.h>
 
 #include "../dpll_core.h"
@@ -35,15 +35,13 @@ struct dt_dev {
 struct dt_pin {
 	struct dpll_pin *pin;
 	dpll_tracker tracker;
-	int changes;		/* DPLL_PIN_CHANGED notifications */
+	int changes;		/* change notifications */
 };
 
 struct dt_ctx {
 	struct dt_dev a0, a1, b0;
 	struct dt_pin p, u, c;
 	struct fwnode_handle *fwnode;
-	struct notifier_block nb;
-	bool nb_registered;
 	bool p_a0, p_a1, u_a0, c_b0;	/* registrations */
 };
 
@@ -95,22 +93,19 @@ static const struct dpll_pin_properties dt_pin_prop = {
 	.type = DPLL_PIN_TYPE_EXT,
 };
 
-static int dt_notify(struct notifier_block *nb, unsigned long action,
-		     void *data)
+/* Stub of __dpll_pin_change_ntf() that counts the notifications */
+static int dt_pin_change_ntf(struct dpll_pin *pin)
 {
-	struct dt_ctx *ctx = container_of(nb, struct dt_ctx, nb);
-	struct dpll_pin_notifier_info *info = data;
+	struct dt_ctx *ctx = kunit_get_current_test()->priv;
 
-	if (action != DPLL_PIN_CHANGED)
-		return NOTIFY_DONE;
-	if (info->pin == ctx->p.pin)
+	if (pin == ctx->p.pin)
 		ctx->p.changes++;
-	else if (info->pin == ctx->u.pin)
+	else if (pin == ctx->u.pin)
 		ctx->u.changes++;
-	else if (info->pin == ctx->c.pin)
+	else if (pin == ctx->c.pin)
 		ctx->c.changes++;
 
-	return NOTIFY_OK;
+	return 0;
 }
 
 static void dt_dev_init(struct kunit *test, struct dt_dev *dev, u64 clock_id,
@@ -235,10 +230,8 @@ static int dt_init(struct kunit *test)
 	ret = dpll_pin_link_add(ctx->c.pin, ctx->fwnode);
 	KUNIT_ASSERT_EQ(test, ret, 0);
 
-	ctx->nb.notifier_call = dt_notify;
-	ret = register_dpll_notifier(&ctx->nb);
-	KUNIT_ASSERT_EQ(test, ret, 0);
-	ctx->nb_registered = true;
+	kunit_activate_static_stub(test, __dpll_pin_change_ntf,
+				   dt_pin_change_ntf);
 
 	return 0;
 }
@@ -249,8 +242,6 @@ static void dt_exit(struct kunit *test)
 
 	if (!ctx)
 		return;
-	if (ctx->nb_registered)
-		unregister_dpll_notifier(&ctx->nb);
 	dt_unreg(&ctx->a0, &ctx->p, &ctx->p_a0);
 	dt_unreg(&ctx->a1, &ctx->p, &ctx->p_a1);
 	dt_unreg(&ctx->a0, &ctx->u, &ctx->u_a0);

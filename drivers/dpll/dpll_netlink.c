@@ -6,6 +6,7 @@
  *  Copyright (c) 2023 Intel and affiliates
  *
  */
+#include <kunit/static_stub.h>
 #include <kunit/visibility.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -968,13 +969,11 @@ err_free_msg:
 
 int dpll_pin_create_ntf(struct dpll_pin *pin)
 {
-	dpll_pin_notify(pin, DPLL_PIN_CREATED);
 	return dpll_pin_event_send(DPLL_CMD_PIN_CREATE_NTF, pin);
 }
 
 int dpll_pin_delete_ntf(struct dpll_pin *pin)
 {
-	dpll_pin_notify(pin, DPLL_PIN_DELETED);
 	return dpll_pin_event_send(DPLL_CMD_PIN_DELETE_NTF, pin);
 }
 
@@ -988,8 +987,8 @@ int dpll_pin_delete_ntf(struct dpll_pin *pin)
  */
 int __dpll_pin_change_ntf(struct dpll_pin *pin)
 {
+	KUNIT_STATIC_STUB_REDIRECT(__dpll_pin_change_ntf, pin);
 	lockdep_assert_held(&dpll_lock);
-	dpll_pin_notify(pin, DPLL_PIN_CHANGED);
 	return dpll_pin_event_send(DPLL_CMD_PIN_CHANGE_NTF, pin);
 }
 EXPORT_SYMBOL_GPL(__dpll_pin_change_ntf);

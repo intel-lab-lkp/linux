@@ -11,7 +11,6 @@
 #include <linux/device.h>
 #include <linux/netlink.h>
 #include <linux/netdevice.h>
-#include <linux/notifier.h>
 #include <linux/rtnetlink.h>
 #include <net/netlink.h>
 
@@ -211,19 +210,6 @@ typedef struct ref_tracker *dpll_tracker;
 typedef struct {} dpll_tracker;
 #endif
 
-#define DPLL_PIN_CREATED	4
-#define DPLL_PIN_DELETED	5
-#define DPLL_PIN_CHANGED	6
-
-struct dpll_pin_notifier_info {
-	struct dpll_pin *pin;
-	u32 id;
-	u32 idx;
-	u64 clock_id;
-	const struct fwnode_handle *fwnode;
-	const struct dpll_pin_properties *prop;
-};
-
 #if IS_ENABLED(CONFIG_DPLL)
 void dpll_netdev_pin_set(struct net_device *dev, struct dpll_pin *dpll_pin);
 void dpll_netdev_pin_clear(struct net_device *dev);
@@ -305,9 +291,5 @@ int dpll_device_change_ntf(struct dpll_device *dpll);
 
 int __dpll_pin_change_ntf(struct dpll_pin *pin);
 int dpll_pin_change_ntf(struct dpll_pin *pin);
-
-int register_dpll_notifier(struct notifier_block *nb);
-
-int unregister_dpll_notifier(struct notifier_block *nb);
 
 #endif
