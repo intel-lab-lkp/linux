@@ -359,6 +359,31 @@ struct ceph_mds_request {
 #define CEPH_MDS_R_PARENT_LOCKED	(7) /* is r_parent->i_rwsem wlocked? */
 #define CEPH_MDS_R_ASYNC		(8) /* async request */
 #define CEPH_MDS_R_FSCRYPT_FILE		(9) /* must marshal fscrypt_file field */
+/*
+ * A dispatch owner has claimed the right to rebuild and send
+ * req->r_request (__do_request() past the send gate, or
+ * replay_unsafe_requests()).  Set and cleared under mdsc->mutex;
+ * held across the unlocked send window, cleared by the owner when it
+ * re-acquires the mutex and releases ownership.  Release it with
+ * release_dispatch(): replay_unsafe_requests() waits for it with
+ * wait_on_bit() instead of skipping a request in flight, and flags
+ * the wait in r_replay_waiters.
+ */
+#define CEPH_MDS_R_DISPATCHING		(10)
+/*
+ * Another context observed a session/request state change while a
+ * dispatch owner was in flight and wants a re-evaluation.  It is a
+ * request to re-evaluate, not a guarantee that a resend is still
+ * needed.
+ *
+ * If RESEND is set while DISPATCHING is held, the current dispatcher
+ * consumes it on release and redispatches.
+ * If RESEND is set after DISPATCHING has been cleared, the producer
+ * must itself trigger a redispatch: cleanup_session_requests() is
+ * followed by kick_requests(), while handle_forward() calls
+ * __do_request() directly.
+ */
+#define CEPH_MDS_R_RESEND		(11)
 	unsigned long	r_req_flags;
 
 	struct mutex r_fill_mutex;
@@ -420,6 +445,25 @@ struct ceph_mds_request {
 	int               r_attempts;   /* resend attempts */
 	int               r_num_fwd;    /* number of forward attempts */
 	int               r_resend_mds; /* mds to resend to next, if any*/
+	/*
+	 * Copies of r_attempts and r_num_fwd taken under mdsc->mutex by
+	 * the dispatch owner when it claims a send.  The owner encodes
+	 * the message from these in the unlocked send window, while
+	 * cleanup_session_requests() and handle_forward() may rewrite
+	 * r_attempts and r_num_fwd under mdsc->mutex.  Written and read
+	 * only by the CEPH_MDS_R_DISPATCHING owner.
+	 */
+	int               r_send_attempts;
+	int               r_send_num_fwd;
+	/*
+	 * Number of replay_unsafe_requests() callers waiting for
+	 * CEPH_MDS_R_DISPATCHING to be released.  Lets release_dispatch()
+	 * skip wake_up_bit(), and its lookup in the shared bit_wait_table,
+	 * in the common case where nobody waits.  Changed only by the
+	 * waiters, so it stays raised across a release that is followed
+	 * by a new claim, and the next release still wakes them up.
+	 */
+	atomic_t          r_replay_waiters;
 	u32               r_sent_on_mseq; /* cap mseq request was sent at*/
 	u64		  r_deleg_ino;
 
@@ -428,7 +472,13 @@ struct ceph_mds_request {
 	struct completion r_safe_completion;
 	ceph_mds_request_callback_t r_callback;
 	struct list_head  r_unsafe_item;  /* per-session unsafe list item */
-	struct list_head  r_aux_item;     /* auxiliary local list item */
+	/*
+	 * Auxiliary walk list for the dispatch collectors; doubles as
+	 * the collector-ownership token.  INIT_LIST_HEAD() is done
+	 * before publication; afterwards, all accesses are serialized
+	 * by mdsc->mutex.
+	 */
+	struct list_head  r_aux_item;
 
 	long long	  r_dir_release_cnt;
 	long long	  r_dir_ordered_cnt;
