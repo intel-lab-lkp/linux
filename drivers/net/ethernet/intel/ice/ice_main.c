@@ -604,6 +604,9 @@ skip:
 		ice_fdir_clear_flow_handles(hw);
 	/* clear SW filtering DB */
 	ice_clear_hw_tbls(hw);
+	/* a CORER, GLOBR or EMPR also clears the profile IDs of the other PFs */
+	if (reset_type != ICE_RESET_PFR)
+		ice_flush_shared_profs(hw);
 	/* disable the VSIs and their queues that are not already DOWN */
 	set_bit(ICE_VSI_REBUILD_PENDING, ice_get_main_vsi(pf)->state);
 	ice_pf_dis_all_vsi(pf, false);
@@ -5323,6 +5326,7 @@ unroll_init:
 unroll_dev_init:
 	need_dev_deinit = true;
 unroll_adapter:
+	ice_put_shared_profs(hw);
 	ice_adapter_put(adapter);
 unroll_hw_init:
 	ice_deinit_hw(hw);
@@ -5439,6 +5443,7 @@ static void ice_remove(struct pci_dev *pdev)
 
 	ice_set_wake(pf);
 
+	ice_put_shared_profs(&pf->hw);
 	ice_adapter_put(pf->adapter);
 	ice_deinit_hw(&pf->hw);
 

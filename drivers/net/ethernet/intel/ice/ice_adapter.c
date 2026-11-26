@@ -53,7 +53,9 @@ static int ice_adapter_init(void *priv, void *init_param)
 {
 	const struct ice_hw *hw = init_param;
 	struct ice_adapter *adapter = priv;
+	struct ice_pf *pf = hw->back;
 	struct devlink *devlink;
+	u64 index;
 
 	devlink = shd_priv_to_devlink(adapter);
 	adapter->devlink = devlink;
@@ -84,6 +86,15 @@ static int ice_adapter_init(void *priv, void *init_param)
 
 	adapter->phc.use_timecounter = ice_adapter_use_timecounter(hw);
 
+	mutex_init(&adapter->rss_prof_lock);
+	INIT_LIST_HEAD(&adapter->rss_profs);
+	/* RSS hash profile IDs come from the firmware of a single device.
+	 * The NACs of E825C, and devices without a serial number,
+	 * may share one ice_adapter, but not the profile IDs.
+	 */
+	index = ice_adapter_index(pf->pdev);
+	adapter->rss_prof_share = index && !(index & ICE_ADAPTER_FIXED_INDEX);
+
 	return init_srcu_struct(&adapter->ports.srcu);
 }
 
@@ -92,10 +103,12 @@ static void ice_adapter_fini(void *priv)
 	struct ice_adapter *adapter = priv;
 
 	WARN_ON(!list_empty(&adapter->ports.list));
+	WARN_ON(!list_empty(&adapter->rss_profs));
 	for (int i = 0; i < ARRAY_SIZE(adapter->cpi_phy_lock); i++)
 		mutex_destroy(&adapter->cpi_phy_lock[i]);
 	mutex_destroy(&adapter->cgu_synce_lock);
 	mutex_destroy(&adapter->rebuild_lock);
+	mutex_destroy(&adapter->rss_prof_lock);
 
 	cleanup_srcu_struct(&adapter->ports.srcu);
 	mutex_destroy(&adapter->ps_lock);

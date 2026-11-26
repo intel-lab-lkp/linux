@@ -2966,7 +2966,7 @@ ice_set_rxfh_fields(struct net_device *netdev,
 	struct ice_netdev_priv *np = netdev_priv(netdev);
 	struct ice_vsi *vsi = np->vsi;
 	struct ice_pf *pf = vsi->back;
-	struct ice_rss_hash_cfg cfg;
+	struct ice_rss_hash_cfg cfg = {};
 	struct device *dev;
 	u64 hashed_flds;
 	int status;

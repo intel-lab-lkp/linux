@@ -1215,12 +1215,13 @@ ice_prof_has_mask(struct ice_hw *hw, enum ice_block blk, u8 prof, u16 *masks)
  * @fv: field vector to search for
  * @masks: masks for FV
  * @symm: symmetric setting for RSS flows
+ * @skip_shared: do not return a profile ID shared with other PFs
  * @prof_id: receives the profile ID
  */
 static int
 ice_find_prof_id_with_mask(struct ice_hw *hw, enum ice_block blk,
 			   struct ice_fv_word *fv, u16 *masks, bool symm,
-			   u8 *prof_id)
+			   bool skip_shared, u8 *prof_id)
 {
 	struct ice_es *es = &hw->blk[blk].es;
 	u8 i;
@@ -1235,6 +1236,9 @@ ice_find_prof_id_with_mask(struct ice_hw *hw, enum ice_block blk,
 		u16 off = i * es->fvw;
 
 		if (blk == ICE_BLK_RSS && es->symm[i] != symm)
+			continue;
+
+		if (skip_shared && es->shared[i])
 			continue;
 
 		if (memcmp(&es->t[off], fv, es->fvw * sizeof(*fv)))
@@ -1374,6 +1378,324 @@ static int ice_free_prof_id(struct ice_hw *hw, enum ice_block blk, u8 prof_id)
 		return -EINVAL;
 
 	return ice_free_hw_res(hw, res_type, 1, &tmp_prof_id);
+}
+
+/**
+ * struct ice_shared_prof - RSS hash profile ID shared by the PFs of an adapter
+ * @list: entry in the list of shared profiles of the adapter
+ * @es: extraction sequence the profile ID is programmed with
+ * @pfs: bitmap of the PFs (by hw->pf_id) holding a reference to the ID
+ * @prof_id: the profile ID
+ *
+ * The DDP package defines the RSS profile IDs as shared resources: firmware
+ * lets every PF allocate an ID that another PF already holds, keeps the ID
+ * until its last user frees it, and a PF reset drops the references of that
+ * PF. Firmware cannot look up the ID programmed with an extraction sequence,
+ * the adapter keeps a list of these entries for that.
+ *
+ * Only profiles without field masks and symmetric hashing are shared, their
+ * only hardware state is the extraction sequence, which all PFs write the
+ * same. The GLQF_HMASK registers are split between the PFs, and GLQF_HSYMM is
+ * programmed by every user of a profile.
+ */
+struct ice_shared_prof {
+	struct list_head list;
+	struct ice_fv_word es[ICE_MAX_FV_WORDS];
+	unsigned long pfs;
+	u8 prof_id;
+};
+
+/**
+ * ice_shared_profs_adapter - get the adapter whose PFs share profile IDs
+ * @hw: pointer to the HW struct
+ * @blk: hardware block
+ *
+ * Return: the adapter of the PF, if its PFs may share profile IDs of @blk,
+ * NULL otherwise.
+ */
+static struct ice_adapter *
+ice_shared_profs_adapter(struct ice_hw *hw, enum ice_block blk)
+{
+	struct ice_pf *pf = hw->back;
+
+	if (blk != ICE_BLK_RSS || !pf->adapter || !pf->adapter->rss_prof_share)
+		return NULL;
+
+	return pf->adapter;
+}
+
+/**
+ * ice_prof_can_share - check if a profile ID may be shared with other PFs
+ * @hw: pointer to the HW struct
+ * @blk: hardware block
+ * @masks: masks for the extraction sequence
+ * @symm: symmetric setting for RSS profiles
+ *
+ * Return: true if the profile uses neither field masks nor symmetric hashing.
+ */
+static bool
+ice_prof_can_share(struct ice_hw *hw, enum ice_block blk, u16 *masks,
+		   bool symm)
+{
+	u16 i;
+
+	if (symm)
+		return false;
+
+	if (!masks)
+		return true;
+
+	for (i = 0; i < hw->blk[blk].es.fvw; i++)
+		if (masks[i] && masks[i] != 0xFFFF)
+			return false;
+
+	return true;
+}
+
+/**
+ * ice_find_shared_prof - find the shared profile ID for an extraction sequence
+ * @adapter: adapter of the PFs sharing the profile IDs
+ * @es: extraction sequence
+ * @fvw: number of words in @es
+ *
+ * Return: the shared profile, NULL if there is none.
+ */
+static struct ice_shared_prof *
+ice_find_shared_prof(struct ice_adapter *adapter, struct ice_fv_word *es,
+		     u16 fvw)
+{
+	struct ice_shared_prof *sp;
+
+	list_for_each_entry(sp, &adapter->rss_profs, list)
+		if (!memcmp(sp->es, es, fvw * sizeof(*es)))
+			return sp;
+
+	return NULL;
+}
+
+/**
+ * ice_find_shared_prof_id - find a shared profile by its ID
+ * @adapter: adapter of the PFs sharing the profile IDs
+ * @prof_id: the profile ID
+ *
+ * Return: the shared profile, NULL if there is none.
+ */
+static struct ice_shared_prof *
+ice_find_shared_prof_id(struct ice_adapter *adapter, u8 prof_id)
+{
+	struct ice_shared_prof *sp;
+
+	list_for_each_entry(sp, &adapter->rss_profs, list)
+		if (sp->prof_id == prof_id)
+			return sp;
+
+	return NULL;
+}
+
+/**
+ * ice_drop_shared_prof - remove a PF from the users of a shared profile ID
+ * @sp: the shared profile
+ * @pf_id: the PF
+ *
+ * Free the entry when it has no users left.
+ */
+static void ice_drop_shared_prof(struct ice_shared_prof *sp, u8 pf_id)
+{
+	sp->pfs &= ~BIT(pf_id);
+	if (sp->pfs)
+		return;
+
+	list_del(&sp->list);
+	kfree(sp);
+}
+
+/**
+ * ice_join_prof_id - take a reference to a profile ID another PF allocated
+ * @hw: pointer to the HW struct
+ * @blk: the block of the profile ID
+ * @prof_id: the profile ID
+ *
+ * Allocate the given profile ID, without ICE_AQC_RES_TYPE_FLAG_IGNORE_INDEX:
+ * firmware adds the PF to the users of the ID.
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+static int ice_join_prof_id(struct ice_hw *hw, enum ice_block blk, u8 prof_id)
+{
+	DEFINE_RAW_FLEX(struct ice_aqc_alloc_free_res_elem, buf, elem, 1);
+	u16 res_type, idx;
+	int status;
+
+	if (!ice_prof_id_rsrc_type(blk, &res_type))
+		return -EINVAL;
+
+	buf->num_elems = cpu_to_le16(1);
+	buf->res_type = cpu_to_le16(res_type | ICE_AQC_RES_TYPE_FLAG_DEDICATED);
+	buf->elem[0].e.sw_resp = cpu_to_le16(prof_id);
+
+	status = ice_aq_alloc_free_res(hw, buf, __struct_size(buf),
+				       ice_aqc_opc_alloc_res);
+	if (status)
+		return status;
+
+	idx = le16_to_cpu(buf->elem[0].e.sw_resp);
+	if (idx != prof_id) {
+		ice_free_hw_res(hw, res_type, 1, &idx);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+/**
+ * ice_get_prof_id - get a profile ID for an extraction sequence
+ * @hw: pointer to the HW struct
+ * @blk: hardware block
+ * @es: extraction sequence of the profile
+ * @masks: masks for @es
+ * @symm: symmetric setting for RSS profiles
+ * @flags: ICE_PROF_* flags of the profile
+ * @prof_id: receives the profile ID
+ *
+ * Get a profile ID for @es, which the PF does not have yet. With
+ * ICE_PROF_SHARED, join the ID another PF of the adapter has for @es, or
+ * allocate a new one and make it available to the other PFs.
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+static int
+ice_get_prof_id(struct ice_hw *hw, enum ice_block blk, struct ice_fv_word *es,
+		u16 *masks, bool symm, u32 flags, u8 *prof_id)
+{
+	struct ice_adapter *adapter = ice_shared_profs_adapter(hw, blk);
+	u16 fvw = hw->blk[blk].es.fvw;
+	struct ice_shared_prof *sp;
+	bool share;
+	int status;
+
+	if (!adapter)
+		return ice_alloc_prof_id(hw, blk, prof_id);
+
+	share = (flags & ICE_PROF_SHARED) &&
+		ice_prof_can_share(hw, blk, masks, symm);
+
+	guard(mutex)(&adapter->rss_prof_lock);
+
+	sp = share ? ice_find_shared_prof(adapter, es, fvw) : NULL;
+	if (sp) {
+		status = ice_join_prof_id(hw, blk, sp->prof_id);
+		if (!status) {
+			sp->pfs |= BIT(hw->pf_id);
+			hw->blk[blk].es.shared[sp->prof_id] = 1;
+			*prof_id = sp->prof_id;
+			return 0;
+		}
+
+		ice_debug(hw, ICE_DBG_PKG, "Failed to join profile ID %u, allocating a new one: %d\n",
+			  sp->prof_id, status);
+		share = false;
+	}
+
+	status = ice_alloc_prof_id(hw, blk, prof_id);
+	if (status)
+		return status;
+
+	/* Firmware hands out unused IDs only, an entry for the ID is a stale
+	 * one, left from before a reset that cleared the IDs of all PFs.
+	 */
+	sp = ice_find_shared_prof_id(adapter, *prof_id);
+	if (sp) {
+		list_del(&sp->list);
+		kfree(sp);
+	}
+
+	if (!share)
+		return 0;
+
+	/* without an entry the ID just stays private to the PF */
+	sp = kzalloc_obj(*sp);
+	if (!sp)
+		return 0;
+
+	memcpy(sp->es, es, fvw * sizeof(*es));
+	sp->pfs = BIT(hw->pf_id);
+	sp->prof_id = *prof_id;
+	list_add(&sp->list, &adapter->rss_profs);
+	hw->blk[blk].es.shared[*prof_id] = 1;
+
+	return 0;
+}
+
+/**
+ * ice_put_prof_id - release the reference of the PF to a profile ID
+ * @hw: pointer to the HW struct
+ * @blk: the block of the profile ID
+ * @prof_id: the profile ID
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+static int ice_put_prof_id(struct ice_hw *hw, enum ice_block blk, u8 prof_id)
+{
+	struct ice_adapter *adapter = ice_shared_profs_adapter(hw, blk);
+	struct ice_shared_prof *sp;
+
+	if (!adapter || !hw->blk[blk].es.shared[prof_id])
+		return ice_free_prof_id(hw, blk, prof_id);
+
+	hw->blk[blk].es.shared[prof_id] = 0;
+
+	guard(mutex)(&adapter->rss_prof_lock);
+
+	sp = ice_find_shared_prof_id(adapter, prof_id);
+	if (sp)
+		ice_drop_shared_prof(sp, hw->pf_id);
+
+	return ice_free_prof_id(hw, blk, prof_id);
+}
+
+/**
+ * ice_put_shared_profs - remove the PF from the users of shared profile IDs
+ * @hw: pointer to the HW struct
+ *
+ * For a PF which forgets its profiles without freeing them one by one: before
+ * a reset or a devlink reload, which make firmware release the profile IDs of
+ * the PF, and before ice_adapter_put() on remove, after which the adapter
+ * holding the list may be gone.
+ */
+void ice_put_shared_profs(struct ice_hw *hw)
+{
+	struct ice_adapter *adapter = ice_shared_profs_adapter(hw, ICE_BLK_RSS);
+	struct ice_shared_prof *sp, *tmp;
+
+	if (!adapter)
+		return;
+
+	guard(mutex)(&adapter->rss_prof_lock);
+
+	list_for_each_entry_safe(sp, tmp, &adapter->rss_profs, list)
+		ice_drop_shared_prof(sp, hw->pf_id);
+}
+
+/**
+ * ice_flush_shared_profs - forget all profile IDs shared by the PFs
+ * @hw: pointer to the HW struct
+ *
+ * For a CORER, GLOBR or EMPR, which clear the profile IDs of all PFs.
+ */
+void ice_flush_shared_profs(struct ice_hw *hw)
+{
+	struct ice_adapter *adapter = ice_shared_profs_adapter(hw, ICE_BLK_RSS);
+	struct ice_shared_prof *sp, *tmp;
+
+	if (!adapter)
+		return;
+
+	guard(mutex)(&adapter->rss_prof_lock);
+
+	list_for_each_entry_safe(sp, tmp, &adapter->rss_profs, list) {
+		list_del(&sp->list);
+		kfree(sp);
+	}
 }
 
 /**
@@ -1760,7 +2082,7 @@ ice_prof_dec_ref(struct ice_hw *hw, enum ice_block blk, u8 prof_id)
 		if (!--hw->blk[blk].es.ref_count[prof_id]) {
 			ice_write_es(hw, blk, prof_id, NULL, false);
 			ice_free_prof_masks(hw, blk, prof_id);
-			return ice_free_prof_id(hw, blk, prof_id);
+			return ice_put_prof_id(hw, blk, prof_id);
 		}
 	}
 
@@ -2122,6 +2444,7 @@ void ice_free_hw_tbls(struct ice_hw *hw)
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.t);
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.ref_count);
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.symm);
+		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.shared);
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.written);
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].es.mask_ena);
 		devm_kfree(ice_hw_to_dev(hw), hw->blk[i].prof_id.id);
@@ -2155,6 +2478,8 @@ void ice_clear_hw_tbls(struct ice_hw *hw)
 {
 	u8 i;
 
+	ice_put_shared_profs(hw);
+
 	for (i = 0; i < ICE_BLK_COUNT; i++) {
 		struct ice_prof_redir *prof_redir = &hw->blk[i].prof_redir;
 		struct ice_prof_id *prof_id = &hw->blk[i].prof_id;
@@ -2187,6 +2512,7 @@ void ice_clear_hw_tbls(struct ice_hw *hw)
 		memset(es->t, 0, es->count * sizeof(*es->t) * es->fvw);
 		memset(es->ref_count, 0, es->count * sizeof(*es->ref_count));
 		memset(es->symm, 0, es->count * sizeof(*es->symm));
+		memset(es->shared, 0, es->count * sizeof(*es->shared));
 		memset(es->written, 0, es->count * sizeof(*es->written));
 		memset(es->mask_ena, 0, es->count * sizeof(*es->mask_ena));
 
@@ -2302,6 +2628,11 @@ int ice_init_hw_tbls(struct ice_hw *hw)
 		es->symm = devm_kzalloc_objs(ice_hw_to_dev(hw), *es->symm,
 					     es->count);
 		if (!es->symm)
+			goto err;
+
+		es->shared = devm_kzalloc_objs(ice_hw_to_dev(hw), *es->shared,
+					       es->count);
+		if (!es->shared)
 			goto err;
 
 		es->written = devm_kzalloc_objs(ice_hw_to_dev(hw), *es->written,
@@ -3026,7 +3357,7 @@ ice_disable_fd_swap(struct ice_hw *hw, u8 prof_id)
  * @es: extraction sequence (length of array is determined by the block)
  * @masks: mask for extraction sequence
  * @symm: symmetric setting for RSS profiles
- * @fd_swap: enable/disable FDIR paired src/dst fields swap option
+ * @flags: ICE_PROF_* flags
  *
  * This function registers a profile, which matches a set of PTYPES with a
  * particular extraction sequence. While the hardware profile is allocated
@@ -3037,7 +3368,7 @@ int
 ice_add_prof(struct ice_hw *hw, enum ice_block blk, u64 id,
 	     unsigned long *ptypes, const struct ice_ptype_attributes *attr,
 	     u16 attr_cnt, struct ice_fv_word *es, u16 *masks, bool symm,
-	     bool fd_swap)
+	     u32 flags)
 {
 	DECLARE_BITMAP(ptgs_used, ICE_XLT1_CNT);
 	struct ice_prof_map *prof;
@@ -3050,13 +3381,15 @@ ice_add_prof(struct ice_hw *hw, enum ice_block blk, u64 id,
 	mutex_lock(&hw->blk[blk].es.prof_map_lock);
 
 	/* search for existing profile */
-	status = ice_find_prof_id_with_mask(hw, blk, es, masks, symm, &prof_id);
+	status = ice_find_prof_id_with_mask(hw, blk, es, masks, symm,
+					    flags & ICE_PROF_RAW, &prof_id);
 	if (status) {
 		/* allocate profile ID */
-		status = ice_alloc_prof_id(hw, blk, &prof_id);
+		status = ice_get_prof_id(hw, blk, es, masks, symm, flags,
+					 &prof_id);
 		if (status)
 			goto err_ice_add_prof;
-		if (blk == ICE_BLK_FD && fd_swap) {
+		if (blk == ICE_BLK_FD && (flags & ICE_PROF_FD_SWAP)) {
 			/* For Flow Director block, the extraction sequence may
 			 * need to be altered in the case where there are paired
 			 * fields that have no match. This is necessary because
@@ -3066,7 +3399,7 @@ ice_add_prof(struct ice_hw *hw, enum ice_block blk, u64 id,
 			 */
 			status = ice_update_fd_swap(hw, prof_id, es);
 			if (status) {
-				ice_free_prof_id(hw, blk, prof_id);
+				ice_put_prof_id(hw, blk, prof_id);
 				goto err_ice_add_prof;
 			}
 		} else if (blk == ICE_BLK_FD) {
@@ -3074,7 +3407,7 @@ ice_add_prof(struct ice_hw *hw, enum ice_block blk, u64 id,
 		}
 		status = ice_update_prof_masking(hw, blk, prof_id, masks);
 		if (status) {
-			ice_free_prof_id(hw, blk, prof_id);
+			ice_put_prof_id(hw, blk, prof_id);
 			goto err_ice_add_prof;
 		}
 

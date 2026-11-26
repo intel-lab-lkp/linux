@@ -8,6 +8,11 @@
 
 #define ICE_FDIR_REG_SET_SIZE	4
 
+/* ice_add_prof() flags */
+#define ICE_PROF_FD_SWAP	BIT(0)	/* FD: swap paired src/dst fields */
+#define ICE_PROF_SHARED		BIT(1)	/* RSS: may share the ID with other PFs */
+#define ICE_PROF_RAW		BIT(2)	/* parser profile: never use a shared ID */
+
 int
 ice_acquire_change_lock(struct ice_hw *hw, enum ice_aq_res_access_type access);
 void ice_release_change_lock(struct ice_hw *hw);
@@ -42,7 +47,7 @@ int
 ice_add_prof(struct ice_hw *hw, enum ice_block blk, u64 id,
 	     unsigned long *ptypes, const struct ice_ptype_attributes *attr,
 	     u16 attr_cnt, struct ice_fv_word *es, u16 *masks, bool symm,
-	     bool fd_swap);
+	     u32 flags);
 struct ice_prof_map *
 ice_search_prof_id(struct ice_hw *hw, enum ice_block blk, u64 id);
 int
@@ -61,6 +66,8 @@ void ice_free_seg(struct ice_hw *hw);
 void ice_fill_blk_tbls(struct ice_hw *hw);
 void ice_clear_hw_tbls(struct ice_hw *hw);
 void ice_free_hw_tbls(struct ice_hw *hw);
+void ice_put_shared_profs(struct ice_hw *hw);
+void ice_flush_shared_profs(struct ice_hw *hw);
 int ice_rem_prof(struct ice_hw *hw, enum ice_block blk, u64 id);
 struct ice_buf_build *
 ice_pkg_buf_alloc_single_section(struct ice_hw *hw, u32 type, u16 size,

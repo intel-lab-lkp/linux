@@ -1646,7 +1646,7 @@ int ice_vc_handle_rss_cfg(struct ice_vf *vf, u8 *msg, bool add)
 				v_ret = VIRTCHNL_STATUS_ERR_PARAM;
 		}
 	} else {
-		struct ice_rss_hash_cfg cfg;
+		struct ice_rss_hash_cfg cfg = {};
 
 		/* Only check for none raw pattern case */
 		if (!ice_vc_validate_pattern(vf, &rss_cfg->proto_hdrs)) {
