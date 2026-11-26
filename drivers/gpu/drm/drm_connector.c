@@ -838,6 +838,23 @@ int drm_connector_attach_encoder(struct drm_connector *connector,
 EXPORT_SYMBOL(drm_connector_attach_encoder);
 
 /**
+ * drm_connector_detach_encoder - detach an encoder from a connector
+ * @connector: connector to detach
+ * @encoder: encoder to detach @connector from
+ *
+ * Returns:
+ * Zero on success, negative errno on failure.
+ */
+int drm_connector_detach_encoder(struct drm_connector *connector,
+				 struct drm_encoder *encoder)
+{
+	connector->possible_encoders &= ~drm_encoder_mask(encoder);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_detach_encoder);
+
+/**
  * drm_connector_has_possible_encoder - check if the connector and encoder are
  * associated with each other
  * @connector: the connector
