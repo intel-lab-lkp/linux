@@ -68,6 +68,47 @@ void drm_sched_fence_scheduled(struct drm_sched_fence *fence,
 void drm_sched_fence_finished(struct drm_sched_fence *fence, int result);
 
 /**
+ * drm_sched_fence_advance_start_time - Advance scheduler fence scheduled timestamp
+ * @fence: scheduler fence
+ * @t: time to advance to
+ *
+ * Advances the scheduler fence scheduled time to @t if the fence has already
+ * been scheduled with an older timestamp.
+ */
+static inline void
+drm_sched_fence_advance_start_time(struct drm_sched_fence *fence, ktime_t t)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&fence->ts_lock, flags);
+	if (fence->start_ts && ktime_after(t, fence->start_ts))
+		fence->start_ts = t;
+	spin_unlock_irqrestore(&fence->ts_lock, flags);
+}
+
+/**
+ * drm_sched_fence_finished_time - Queries the scheduler fence finished timestamp
+ * @fence: scheduler fence
+ *
+ * Advances the scheduler fence scheduled time to @t if the fence has already
+ * been scheduled with an older timestamp.
+ *
+ * Returns: Scheduler fence finished timestamp.
+ */
+static inline ktime_t
+drm_sched_fence_finished_time(struct drm_sched_fence *fence)
+{
+	unsigned long flags;
+	ktime_t end;
+
+	spin_lock_irqsave(&fence->ts_lock, flags);
+	end = fence->finished_ts;
+	spin_unlock_irqrestore(&fence->ts_lock, flags);
+
+	return end;
+}
+
+/**
  * drm_sched_entity_queue_pop - Low level helper for popping queued jobs
  *
  * @entity: scheduler entity
