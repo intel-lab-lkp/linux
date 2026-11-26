@@ -4,6 +4,8 @@
 #define _VKMS_CONFIG_H_
 
 #include <linux/list.h>
+#include <linux/rculist.h>
+#include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
 
@@ -19,6 +21,8 @@
  * @crtcs: List of CRTCs configured for the device
  * @encoders: List of encoders configured for the device
  * @connectors: List of connectors configured for the device
+ * @lock: Protects the whole configuration (lists and item fields) against
+ *        concurrent access from the configfs, debugfs and DRM paths
  * @dev: Used to store the current VKMS device. Only set when the device is instantiated.
  */
 struct vkms_config {
@@ -27,6 +31,7 @@ struct vkms_config {
 	struct list_head crtcs;
 	struct list_head encoders;
 	struct list_head connectors;
+	struct mutex lock;
 	struct vkms_device *dev;
 };
 
@@ -34,6 +39,7 @@ struct vkms_config {
  * struct vkms_config_plane
  *
  * @link: Link to the others planes in vkms_config
+ * @rcu: RCU head for deferred freeing of this object
  * @config: The vkms_config this plane belongs to
  * @type: Type of the plane. The creator of configuration needs to ensures that
  *        at least one primary plane is present.
@@ -45,6 +51,7 @@ struct vkms_config {
  */
 struct vkms_config_plane {
 	struct list_head link;
+	struct rcu_head rcu;
 	struct vkms_config *config;
 
 	enum drm_plane_type type;
@@ -59,6 +66,7 @@ struct vkms_config_plane {
  * struct vkms_config_crtc
  *
  * @link: Link to the others CRTCs in vkms_config
+ * @rcu: RCU head for deferred freeing of this object
  * @config: The vkms_config this CRTC belongs to
  * @writeback: If true, a writeback buffer can be attached to the CRTC
  * @crtc: Internal usage. This pointer should never be considered as valid.
@@ -68,6 +76,7 @@ struct vkms_config_plane {
  */
 struct vkms_config_crtc {
 	struct list_head link;
+	struct rcu_head rcu;
 	struct vkms_config *config;
 
 	bool writeback;
@@ -80,6 +89,7 @@ struct vkms_config_crtc {
  * struct vkms_config_encoder
  *
  * @link: Link to the others encoders in vkms_config
+ * @rcu: RCU head for deferred freeing of this object
  * @config: The vkms_config this CRTC belongs to
  * @possible_crtcs: Array of CRTCs that can be used with this encoder
  * @encoder: Internal usage. This pointer should never be considered as valid.
@@ -89,6 +99,7 @@ struct vkms_config_crtc {
  */
 struct vkms_config_encoder {
 	struct list_head link;
+	struct rcu_head rcu;
 	struct vkms_config *config;
 
 	struct xarray possible_crtcs;
@@ -101,6 +112,7 @@ struct vkms_config_encoder {
  * struct vkms_config_connector
  *
  * @link: Link to the others connector in vkms_config
+ * @rcu: RCU head for deferred freeing of this object
  * @config: The vkms_config this connector belongs to
  * @status: Status (connected, disconnected...) of the connector
  * @possible_encoders: Array of encoders that can be used with this connector
@@ -111,6 +123,7 @@ struct vkms_config_encoder {
  */
 struct vkms_config_connector {
 	struct list_head link;
+	struct rcu_head rcu;
 	struct vkms_config *config;
 
 	enum drm_connector_status status;
@@ -126,7 +139,9 @@ struct vkms_config_connector {
  * @plane_cfg: &struct vkms_config_plane pointer used as cursor
  */
 #define vkms_config_for_each_plane(config, plane_cfg) \
-	list_for_each_entry((plane_cfg), &(config)->planes, link)
+	list_for_each_entry_rcu((plane_cfg), &(config)->planes, link, \
+				      lockdep_is_held(&(config)->lock) || \
+				      !(config)->dev)
 
 /**
  * vkms_config_for_each_crtc - Iterate over the vkms_config CRTCs
@@ -134,7 +149,9 @@ struct vkms_config_connector {
  * @crtc_cfg: &struct vkms_config_crtc pointer used as cursor
  */
 #define vkms_config_for_each_crtc(config, crtc_cfg) \
-	list_for_each_entry((crtc_cfg), &(config)->crtcs, link)
+	list_for_each_entry_rcu((crtc_cfg), &(config)->crtcs, link, \
+				      lockdep_is_held(&(config)->lock) || \
+				      !(config)->dev)
 
 /**
  * vkms_config_for_each_encoder - Iterate over the vkms_config encoders
@@ -142,7 +159,9 @@ struct vkms_config_connector {
  * @encoder_cfg: &struct vkms_config_encoder pointer used as cursor
  */
 #define vkms_config_for_each_encoder(config, encoder_cfg) \
-	list_for_each_entry((encoder_cfg), &(config)->encoders, link)
+	list_for_each_entry_rcu((encoder_cfg), &(config)->encoders, link, \
+				      lockdep_is_held(&(config)->lock) || \
+				      !(config)->dev)
 
 /**
  * vkms_config_for_each_connector - Iterate over the vkms_config connectors
@@ -150,7 +169,9 @@ struct vkms_config_connector {
  * @connector_cfg: &struct vkms_config_connector pointer used as cursor
  */
 #define vkms_config_for_each_connector(config, connector_cfg) \
-	list_for_each_entry((connector_cfg), &(config)->connectors, link)
+	list_for_each_entry_rcu((connector_cfg), &(config)->connectors, link, \
+				      lockdep_is_held(&(config)->lock) || \
+				      !(config)->dev)
 
 /**
  * vkms_config_plane_for_each_possible_crtc - Iterate over the vkms_config_plane

@@ -27,8 +27,10 @@ static enum drm_connector_status vkms_connector_detect(struct drm_connector *con
 	status = connector->status;
 
 	vkms_config_for_each_connector(vkmsdev->config, connector_cfg) {
-		if (connector_cfg->connector == vkms_connector)
-			status = vkms_config_connector_get_status(connector_cfg);
+		if (connector_cfg->connector == vkms_connector) {
+			scoped_guard(mutex, &vkmsdev->config->lock)
+				status = vkms_config_connector_get_status(connector_cfg);
+		}
 	}
 
 	return status;

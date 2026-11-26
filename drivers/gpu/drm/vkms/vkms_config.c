@@ -27,6 +27,7 @@ struct vkms_config *vkms_config_create(const char *dev_name)
 	INIT_LIST_HEAD(&config->crtcs);
 	INIT_LIST_HEAD(&config->encoders);
 	INIT_LIST_HEAD(&config->connectors);
+	mutex_init(&config->lock);
 
 	return config;
 }
@@ -130,6 +131,7 @@ void vkms_config_destroy(struct vkms_config *config)
 	list_for_each_entry_safe(connector_cfg, connector_tmp, &config->connectors, link)
 		vkms_config_destroy_connector(connector_cfg);
 
+	mutex_destroy(&config->lock);
 	kfree_const(config->dev_name);
 	kfree(config);
 }
@@ -348,28 +350,38 @@ static int vkms_config_show(struct seq_file *m, void *data)
 	struct vkms_config_encoder *encoder_cfg;
 	struct vkms_config_connector *connector_cfg;
 
-	dev_name = vkms_config_get_device_name((struct vkms_config *)vkmsdev->config);
-	seq_printf(m, "dev_name=%s\n", dev_name);
+	/*
+	 * The configuration lists are mutated by the configfs under the
+	 * configuration lock. Walk them under RCU instead: mutations use
+	 * list_{add,del}_rcu and free the objects after a grace period,
+	 * so this reader holds no lock and cannot block the configfs
+	 * paths (the disable path removes this file while holding the
+	 * lock, and the debugfs removal waits for this reader to drain).
+	 */
+	scoped_guard(rcu) {
+		dev_name = vkms_config_get_device_name((struct vkms_config *)vkmsdev->config);
+		seq_printf(m, "dev_name=%s\n", dev_name);
 
-	vkms_config_for_each_plane(vkmsdev->config, plane_cfg) {
-		seq_puts(m, "plane:\n");
-		seq_printf(m, "\ttype=%d\n",
-			   vkms_config_plane_get_type(plane_cfg));
-	}
+		vkms_config_for_each_plane(vkmsdev->config, plane_cfg) {
+			seq_puts(m, "plane:\n");
+			seq_printf(m, "\ttype=%d\n",
+				   vkms_config_plane_get_type(plane_cfg));
+		}
 
-	vkms_config_for_each_crtc(vkmsdev->config, crtc_cfg) {
-		seq_puts(m, "crtc:\n");
-		seq_printf(m, "\twriteback=%d\n",
-			   vkms_config_crtc_get_writeback(crtc_cfg));
-	}
+		vkms_config_for_each_crtc(vkmsdev->config, crtc_cfg) {
+			seq_puts(m, "crtc:\n");
+			seq_printf(m, "\twriteback=%d\n",
+				   vkms_config_crtc_get_writeback(crtc_cfg));
+		}
 
-	vkms_config_for_each_encoder(vkmsdev->config, encoder_cfg)
-		seq_puts(m, "encoder\n");
+		vkms_config_for_each_encoder(vkmsdev->config, encoder_cfg)
+			seq_puts(m, "encoder\n");
 
-	vkms_config_for_each_connector(vkmsdev->config, connector_cfg) {
-		seq_puts(m, "connector:\n");
-		seq_printf(m, "\tstatus=%s\n",
-			   drm_get_connector_status_name(vkms_config_connector_get_status(connector_cfg)));
+		vkms_config_for_each_connector(vkmsdev->config, connector_cfg) {
+			seq_puts(m, "connector:\n");
+			seq_printf(m, "\tstatus=%s\n",
+				   drm_get_connector_status_name(vkms_config_connector_get_status(connector_cfg)));
+		}
 	}
 
 	return 0;
@@ -398,7 +410,7 @@ struct vkms_config_plane *vkms_config_create_plane(struct vkms_config *config)
 	vkms_config_plane_set_type(plane_cfg, DRM_PLANE_TYPE_OVERLAY);
 	xa_init_flags(&plane_cfg->possible_crtcs, XA_FLAGS_ALLOC);
 
-	list_add_tail(&plane_cfg->link, &config->planes);
+	list_add_tail_rcu(&plane_cfg->link, &config->planes);
 
 	return plane_cfg;
 }
@@ -407,8 +419,8 @@ EXPORT_SYMBOL_IF_KUNIT(vkms_config_create_plane);
 void vkms_config_destroy_plane(struct vkms_config_plane *plane_cfg)
 {
 	xa_destroy(&plane_cfg->possible_crtcs);
-	list_del(&plane_cfg->link);
-	kfree(plane_cfg);
+	list_del_rcu(&plane_cfg->link);
+	kfree_rcu(plane_cfg, rcu);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_plane);
 
@@ -456,7 +468,7 @@ struct vkms_config_crtc *vkms_config_create_crtc(struct vkms_config *config)
 	crtc_cfg->config = config;
 	vkms_config_crtc_set_writeback(crtc_cfg, false);
 
-	list_add_tail(&crtc_cfg->link, &config->crtcs);
+	list_add_tail_rcu(&crtc_cfg->link, &config->crtcs);
 
 	return crtc_cfg;
 }
@@ -474,8 +486,8 @@ void vkms_config_destroy_crtc(struct vkms_config *config,
 	vkms_config_for_each_encoder(config, encoder_cfg)
 		vkms_config_encoder_detach_crtc(encoder_cfg, crtc_cfg);
 
-	list_del(&crtc_cfg->link);
-	kfree(crtc_cfg);
+	list_del_rcu(&crtc_cfg->link);
+	kfree_rcu(crtc_cfg, rcu);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_crtc);
 
@@ -535,7 +547,7 @@ struct vkms_config_encoder *vkms_config_create_encoder(struct vkms_config *confi
 	encoder_cfg->config = config;
 	xa_init_flags(&encoder_cfg->possible_crtcs, XA_FLAGS_ALLOC);
 
-	list_add_tail(&encoder_cfg->link, &config->encoders);
+	list_add_tail_rcu(&encoder_cfg->link, &config->encoders);
 
 	return encoder_cfg;
 }
@@ -550,8 +562,8 @@ void vkms_config_destroy_encoder(struct vkms_config *config,
 		vkms_config_connector_detach_encoder(connector_cfg, encoder_cfg);
 
 	xa_destroy(&encoder_cfg->possible_crtcs);
-	list_del(&encoder_cfg->link);
-	kfree(encoder_cfg);
+	list_del_rcu(&encoder_cfg->link);
+	kfree_rcu(encoder_cfg, rcu);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_encoder);
 
@@ -600,7 +612,7 @@ struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *c
 	connector_cfg->status = connector_status_connected;
 	xa_init_flags(&connector_cfg->possible_encoders, XA_FLAGS_ALLOC);
 
-	list_add_tail(&connector_cfg->link, &config->connectors);
+	list_add_tail_rcu(&connector_cfg->link, &config->connectors);
 
 	return connector_cfg;
 }
@@ -609,8 +621,8 @@ EXPORT_SYMBOL_IF_KUNIT(vkms_config_create_connector);
 void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
 {
 	xa_destroy(&connector_cfg->possible_encoders);
-	list_del(&connector_cfg->link);
-	kfree(connector_cfg);
+	list_del_rcu(&connector_cfg->link);
+	kfree_rcu(connector_cfg, rcu);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_connector);
 

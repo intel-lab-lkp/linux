@@ -21,10 +21,9 @@ static bool is_configfs_registered;
  * @crtcs_group: Default subgroup of @group at "/config/vkms/crtcs"
  * @encoders_group: Default subgroup of @group at "/config/vkms/encoders"
  * @connectors_group: Default subgroup of @group at "/config/vkms/connectors"
- * @lock: Lock used to project concurrent access to the configuration attributes
- * @config: Protected by @lock. Configuration of the VKMS device
- * @enabled: Protected by @lock. The device is created or destroyed when this
- * option changes
+ * @config: Configuration of the VKMS device. Its @lock field protects it
+ * against concurrent access
+ * @enabled: The device is created or destroyed when this option changes
  */
 struct vkms_configfs_device {
 	struct config_group group;
@@ -33,7 +32,6 @@ struct vkms_configfs_device {
 	struct config_group encoders_group;
 	struct config_group connectors_group;
 
-	struct mutex lock;
 	struct vkms_config *config;
 	bool enabled;
 };
@@ -141,7 +139,7 @@ static ssize_t crtc_writeback_show(struct config_item *item, char *page)
 
 	crtc = crtc_item_to_vkms_configfs_crtc(item);
 
-	scoped_guard(mutex, &crtc->dev->lock)
+	scoped_guard(mutex, &crtc->dev->config->lock)
 		writeback = vkms_config_crtc_get_writeback(crtc->config);
 
 	return sprintf(page, "%d\n", writeback);
@@ -158,7 +156,7 @@ static ssize_t crtc_writeback_store(struct config_item *item, const char *page,
 	if (kstrtobool(page, &writeback))
 		return -EINVAL;
 
-	scoped_guard(mutex, &crtc->dev->lock) {
+	scoped_guard(mutex, &crtc->dev->config->lock) {
 		if (crtc->dev->enabled)
 			return -EBUSY;
 
@@ -181,7 +179,7 @@ static void crtc_release(struct config_item *item)
 	struct mutex *lock;
 
 	crtc = crtc_item_to_vkms_configfs_crtc(item);
-	lock = &crtc->dev->lock;
+	lock = &crtc->dev->config->lock;
 
 	scoped_guard(mutex, lock) {
 		vkms_config_destroy_crtc(crtc->dev->config, crtc->config);
@@ -208,7 +206,7 @@ static struct config_group *make_crtc_group(struct config_group *group,
 
 	dev = child_group_to_vkms_configfs_device(group);
 
-	scoped_guard(mutex, &dev->lock) {
+	scoped_guard(mutex, &dev->config->lock) {
 		if (dev->enabled)
 			return ERR_PTR(-EBUSY);
 
@@ -253,7 +251,7 @@ static int plane_possible_crtcs_allow_link(struct config_item *src,
 	plane = plane_possible_crtcs_item_to_vkms_configfs_plane(src);
 	crtc = crtc_item_to_vkms_configfs_crtc(target);
 
-	scoped_guard(mutex, &plane->dev->lock) {
+	scoped_guard(mutex, &plane->dev->config->lock) {
 		if (plane->dev->enabled)
 			return -EBUSY;
 
@@ -272,7 +270,7 @@ static void plane_possible_crtcs_drop_link(struct config_item *src,
 	plane = plane_possible_crtcs_item_to_vkms_configfs_plane(src);
 	crtc = crtc_item_to_vkms_configfs_crtc(target);
 
-	scoped_guard(mutex, &plane->dev->lock)
+	scoped_guard(mutex, &plane->dev->config->lock)
 		vkms_config_plane_detach_crtc(plane->config, crtc->config);
 }
 
@@ -293,7 +291,7 @@ static ssize_t plane_type_show(struct config_item *item, char *page)
 
 	plane = plane_item_to_vkms_configfs_plane(item);
 
-	scoped_guard(mutex, &plane->dev->lock)
+	scoped_guard(mutex, &plane->dev->config->lock)
 		type = vkms_config_plane_get_type(plane->config);
 
 	return sprintf(page, "%u\n", type);
@@ -314,7 +312,7 @@ static ssize_t plane_type_store(struct config_item *item, const char *page,
 	    type != DRM_PLANE_TYPE_CURSOR)
 		return -EINVAL;
 
-	scoped_guard(mutex, &plane->dev->lock) {
+	scoped_guard(mutex, &plane->dev->config->lock) {
 		if (plane->dev->enabled)
 			return -EBUSY;
 
@@ -337,7 +335,7 @@ static void plane_release(struct config_item *item)
 	struct mutex *lock;
 
 	plane = plane_item_to_vkms_configfs_plane(item);
-	lock = &plane->dev->lock;
+	lock = &plane->dev->config->lock;
 
 	scoped_guard(mutex, lock) {
 		vkms_config_destroy_plane(plane->config);
@@ -364,7 +362,7 @@ static struct config_group *make_plane_group(struct config_group *group,
 
 	dev = child_group_to_vkms_configfs_device(group);
 
-	scoped_guard(mutex, &dev->lock) {
+	scoped_guard(mutex, &dev->config->lock) {
 		if (dev->enabled)
 			return ERR_PTR(-EBUSY);
 
@@ -415,7 +413,7 @@ static int encoder_possible_crtcs_allow_link(struct config_item *src,
 	encoder = encoder_possible_crtcs_item_to_vkms_configfs_encoder(src);
 	crtc = crtc_item_to_vkms_configfs_crtc(target);
 
-	scoped_guard(mutex, &encoder->dev->lock) {
+	scoped_guard(mutex, &encoder->dev->config->lock) {
 		if (encoder->dev->enabled)
 			return -EBUSY;
 
@@ -434,7 +432,7 @@ static void encoder_possible_crtcs_drop_link(struct config_item *src,
 	encoder = encoder_possible_crtcs_item_to_vkms_configfs_encoder(src);
 	crtc = crtc_item_to_vkms_configfs_crtc(target);
 
-	scoped_guard(mutex, &encoder->dev->lock)
+	scoped_guard(mutex, &encoder->dev->config->lock)
 		vkms_config_encoder_detach_crtc(encoder->config, crtc->config);
 }
 
@@ -454,7 +452,7 @@ static void encoder_release(struct config_item *item)
 	struct mutex *lock;
 
 	encoder = encoder_item_to_vkms_configfs_encoder(item);
-	lock = &encoder->dev->lock;
+	lock = &encoder->dev->config->lock;
 
 	scoped_guard(mutex, lock) {
 		vkms_config_destroy_encoder(encoder->dev->config, encoder->config);
@@ -480,7 +478,7 @@ static struct config_group *make_encoder_group(struct config_group *group,
 
 	dev = child_group_to_vkms_configfs_device(group);
 
-	scoped_guard(mutex, &dev->lock) {
+	scoped_guard(mutex, &dev->config->lock) {
 		if (dev->enabled)
 			return ERR_PTR(-EBUSY);
 
@@ -526,7 +524,7 @@ static ssize_t connector_status_show(struct config_item *item, char *page)
 
 	connector = connector_item_to_vkms_configfs_connector(item);
 
-	scoped_guard(mutex, &connector->dev->lock)
+	scoped_guard(mutex, &connector->dev->config->lock)
 		status = vkms_config_connector_get_status(connector->config);
 
 	return sprintf(page, "%u\n", status);
@@ -548,7 +546,7 @@ static ssize_t connector_status_store(struct config_item *item,
 	    status != connector_status_unknown)
 		return -EINVAL;
 
-	scoped_guard(mutex, &connector->dev->lock) {
+	scoped_guard(mutex, &connector->dev->config->lock) {
 		vkms_config_connector_set_status(connector->config, status);
 
 		if (connector->dev->enabled)
@@ -571,7 +569,7 @@ static void connector_release(struct config_item *item)
 	struct mutex *lock;
 
 	connector = connector_item_to_vkms_configfs_connector(item);
-	lock = &connector->dev->lock;
+	lock = &connector->dev->config->lock;
 
 	scoped_guard(mutex, lock) {
 		vkms_config_destroy_connector(connector->config);
@@ -602,7 +600,7 @@ static int connector_possible_encoders_allow_link(struct config_item *src,
 	connector = connector_possible_encoders_item_to_vkms_configfs_connector(src);
 	encoder = encoder_item_to_vkms_configfs_encoder(target);
 
-	scoped_guard(mutex, &connector->dev->lock) {
+	scoped_guard(mutex, &connector->dev->config->lock) {
 		if (connector->dev->enabled)
 			return -EBUSY;
 
@@ -622,7 +620,7 @@ static void connector_possible_encoders_drop_link(struct config_item *src,
 	connector = connector_possible_encoders_item_to_vkms_configfs_connector(src);
 	encoder = encoder_item_to_vkms_configfs_encoder(target);
 
-	scoped_guard(mutex, &connector->dev->lock) {
+	scoped_guard(mutex, &connector->dev->config->lock) {
 		vkms_config_connector_detach_encoder(connector->config,
 						     encoder->config);
 	}
@@ -647,7 +645,7 @@ static struct config_group *make_connector_group(struct config_group *group,
 
 	dev = child_group_to_vkms_configfs_device(group);
 
-	scoped_guard(mutex, &dev->lock) {
+	scoped_guard(mutex, &dev->config->lock) {
 		if (dev->enabled)
 			return ERR_PTR(-EBUSY);
 
@@ -693,7 +691,7 @@ static ssize_t device_enabled_show(struct config_item *item, char *page)
 
 	dev = device_item_to_vkms_configfs_device(item);
 
-	scoped_guard(mutex, &dev->lock)
+	scoped_guard(mutex, &dev->config->lock)
 		enabled = dev->enabled;
 
 	return sprintf(page, "%d\n", enabled);
@@ -711,19 +709,32 @@ static ssize_t device_enabled_store(struct config_item *item, const char *page,
 	if (kstrtobool(page, &enabled))
 		return -EINVAL;
 
-	scoped_guard(mutex, &dev->lock) {
-		if (!dev->enabled && enabled) {
-			if (!vkms_config_is_valid(dev->config))
-				return -EINVAL;
+	scoped_guard(mutex, &dev->config->lock) {
+		if (dev->enabled == enabled)
+			return (ssize_t)count;
 
-			ret = vkms_create(dev->config);
-			if (ret)
-				return ret;
-		} else if (dev->enabled && !enabled) {
-			vkms_destroy(dev->config);
-		}
+		if (!dev->enabled && !vkms_config_is_valid(dev->config))
+			return -EINVAL;
 
 		dev->enabled = enabled;
+	}
+
+	/*
+	 * Do not hold config->lock while creating/destroying the device:
+	 * vkms_destroy() unregisters the DRM device, which removes the
+	 * vkms_config debugfs file and waits for its readers to drain, and
+	 * vkms_connector_detect() takes config->lock to read the connector
+	 * status.
+	 */
+	if (enabled) {
+		ret = vkms_create(dev->config);
+		if (ret) {
+			scoped_guard(mutex, &dev->config->lock)
+				dev->enabled = false;
+			return ret;
+		}
+	} else {
+		vkms_destroy(dev->config);
 	}
 
 	return (ssize_t)count;
@@ -745,7 +756,6 @@ static void device_release(struct config_item *item)
 	if (dev->enabled)
 		vkms_destroy(dev->config);
 
-	mutex_destroy(&dev->lock);
 	vkms_config_destroy(dev->config);
 	kfree(dev);
 }
@@ -781,7 +791,6 @@ static struct config_group *make_device_group(struct config_group *group,
 	}
 
 	config_group_init_type_name(&dev->group, name, &device_item_type);
-	mutex_init(&dev->lock);
 
 	config_group_init_type_name(&dev->planes_group, "planes",
 				    &plane_group_type);
