@@ -5567,13 +5567,21 @@ rtl8xxxu_fill_txdesc_v3(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 	struct device *dev = &priv->udev->dev;
-	struct rtl8xxxu_ra_info *ra = &priv->ra_info[macid];
+	struct rtl8xxxu_ra_info *ra;
 	u8 *qc = ieee80211_get_qos_ctl(hdr);
 	u8 tid = qc[0] & IEEE80211_QOS_CTL_TID_MASK;
 	u32 rate = 0;
 	u16 seq_number;
 
 	seq_number = IEEE80211_SEQ_TO_SN(le16_to_cpu(hdr->seq_ctrl));
+
+	/*
+	 * For group addressed frames with a key, macid is the security CAM
+	 * index, which can be beyond the end of ra_info.
+	 */
+	ra = &priv->ra_info[macid < RTL8188E_MAX_MAC_ID_NUM ? macid : 0];
+
+	tx_desc->txdw1 |= cpu_to_le32(macid << TXDESC40_MACID_SHIFT);
 
 	if (ieee80211_is_data(hdr->frame_control)) {
 		rate = ra->decision_rate;
