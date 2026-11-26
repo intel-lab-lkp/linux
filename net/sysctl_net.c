@@ -173,6 +173,31 @@ struct ctl_table_header *register_net_sysctl_sz(struct net *net,
 }
 EXPORT_SYMBOL_GPL(register_net_sysctl_sz);
 
+/**
+ * register_net_sysctl_tmpl_sz - register a shared template for one netns
+ * @net: the network namespace
+ * @path: path of the directory under /proc/sys
+ * @tmpl: the template every namespace shares, see register_sysctl_tmpl_sz()
+ * @overlay: copy of @tmpl holding values for @net; this ptr is not kept!
+ * @table_size: number of entries in @tmpl and @overlay
+ *
+ * The safety check runs on @overlay, since that is what @net will see
+ */
+struct ctl_table_header *register_net_sysctl_tmpl_sz(struct net *net,
+						     const char *path,
+						     const struct ctl_table_tmpl *tmpl,
+						     const struct ctl_table *overlay,
+						     size_t table_size)
+{
+	if (!net_eq(net, &init_net))
+		if (ensure_safe_net_sysctl(net, path, overlay, table_size))
+			return NULL;
+
+	return __register_sysctl_table_tmpl(&net->sysctls, path, tmpl, overlay,
+					    table_size);
+}
+EXPORT_SYMBOL_GPL(register_net_sysctl_tmpl_sz);
+
 void unregister_net_sysctl_table(struct ctl_table_header *header)
 {
 	unregister_sysctl_table(header);
