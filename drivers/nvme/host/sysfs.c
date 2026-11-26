@@ -1212,7 +1212,38 @@ static ssize_t tls_keyring_show(struct device *dev,
 		return sysfs_emit(buf, "%s\n", nvme_keyring_name());
 	return sysfs_emit(buf, "%s\n", keyring->description);
 }
-static DEVICE_ATTR_RO(tls_keyring);
+
+static ssize_t tls_keyring_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
+	struct key *keyring = ctrl->opts->keyring;
+	int ret;
+
+	keyring = request_key(&key_type_keyring, buf, NULL);
+	if (IS_ERR(keyring)) {
+		unsigned long keyring_id;
+
+		ret = kstrtoul(buf, 0, &keyring_id);
+		if (ret < 0)
+			return -EINVAL;
+		keyring = key_lookup(keyring_id);
+		if (IS_ERR(keyring))
+			return -EINVAL;
+	}
+	if (ctrl->opts->keyring) {
+		ret = nvme_keyring_unlink(ctrl->opts->keyring);
+		if (ret < 0) {
+			pr_warn("failed to unlink '%08X' from default keyring\n",
+				key_serial(ctrl->opts->keyring));
+			key_put(keyring);
+			return ret;
+		}
+	}
+	ctrl->opts->keyring = keyring;
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(tls_keyring);
 
 static ssize_t tls_mode_show(struct device *dev,
 			     struct device_attribute *attr, char *buf)
