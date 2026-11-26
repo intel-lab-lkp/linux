@@ -82,6 +82,7 @@ get_blocker(const enum landlock_request_type type,
 
 	case LANDLOCK_REQUEST_NAMESPACE_CREATE:
 	case LANDLOCK_REQUEST_NAMESPACE_ENTER:
+	case LANDLOCK_REQUEST_NAMESPACE_ACQUIRE:
 	case LANDLOCK_REQUEST_CAPABILITY:
 		if (WARN_ON_ONCE(access_bit >= ARRAY_SIZE(permission_strings)))
 			return "unknown";
@@ -118,6 +119,7 @@ blocker_prefix(const enum landlock_request_type type)
 
 	case LANDLOCK_REQUEST_NAMESPACE_CREATE:
 	case LANDLOCK_REQUEST_NAMESPACE_ENTER:
+	case LANDLOCK_REQUEST_NAMESPACE_ACQUIRE:
 		return _LANDLOCK_PERMISSION_NAMESPACE_NAME ".";
 
 	case LANDLOCK_REQUEST_CAPABILITY:
@@ -218,6 +220,8 @@ void landlock_audit_denial(const struct landlock_request *const request,
 		audit_log_format(ab, " namespace_op=create");
 	else if (request->type == LANDLOCK_REQUEST_NAMESPACE_ENTER)
 		audit_log_format(ab, " namespace_op=enter");
+	else if (request->type == LANDLOCK_REQUEST_NAMESPACE_ACQUIRE)
+		audit_log_format(ab, " namespace_op=acquire");
 	audit_log_lsm_data(ab, &request->audit);
 	audit_log_end(ab);
 

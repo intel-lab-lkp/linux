@@ -31,6 +31,8 @@
 #include <linux/net.h>
 #include <linux/path.h>
 #include <linux/pid.h>
+#include <linux/proc_fs.h>
+#include <linux/proc_ns.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
 #include <linux/spinlock.h>
@@ -49,6 +51,7 @@
 #include "fs.h"
 #include "limits.h"
 #include "log.h"
+#include "ns.h"
 #include "object.h"
 #include "ruleset.h"
 #include "setup.h"
@@ -1861,6 +1864,14 @@ static int hook_file_open(struct file *const file)
 	const struct landlock_cred_security *const subject =
 		landlock_get_applicable_subject(file->f_cred, any_fs, NULL);
 	struct landlock_request request = {};
+	int err;
+
+	if (proc_ns_file(file)) {
+		err = landlock_check_namespace_fd(file->f_cred,
+						  get_proc_ns(file_inode(file)));
+		if (err)
+			return err;
+	}
 
 	if (!subject)
 		return 0;

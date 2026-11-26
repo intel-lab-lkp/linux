@@ -83,6 +83,7 @@ void landlock_trace_denial(
 	switch (request->type) {
 	case LANDLOCK_REQUEST_NAMESPACE_CREATE:
 	case LANDLOCK_REQUEST_NAMESPACE_ENTER:
+	case LANDLOCK_REQUEST_NAMESPACE_ACQUIRE:
 		if (trace_landlock_deny_permission_namespace_enabled()) {
 			const struct landlock_blockers blockers = {
 				.access = missing,

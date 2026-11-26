@@ -89,25 +89,28 @@ static const struct access_masks ns_permission = {
 /**
  * check_ns_type - Check namespace use permission
  *
- * @ns: The namespace being allocated or installed.
+ * @ns: The namespace being created, installed, or opened.
+ * @cred: Credentials whose Landlock domain is checked.
  * @request_type: Namespace operation reported on denial.
  *
- * Shared check for namespace_init (creation via clone(2), unshare(2),
- * open_tree(2), or fsmount(2)) and namespace_install (use via setns(2)): denies
- * when the namespace type is not in the domain's allowed set.  At allocation
- * time @ns->ns_id is already set even though the namespace is not reachable
- * from user space yet.
+ * Shared check for namespace creation, installation, and nsfs file opening.
+ * Namespaces in which the current task is already a member remain accessible.
+ * At allocation time @ns->ns_id is already set even though the namespace is
+ * not reachable from user space yet.
  *
  * Return: 0 if allowed, -EPERM if denied.
  */
 static int check_ns_type(struct ns_common *const ns,
+			 const struct cred *const cred,
 			 const enum landlock_request_type request_type)
 {
 	const struct landlock_cred_security *subject;
 	size_t denied_layer;
 
-	subject = landlock_get_applicable_subject(current_cred(), ns_permission,
-						  NULL);
+	if (is_current_namespace(ns))
+		return 0;
+
+	subject = landlock_get_applicable_subject(cred, ns_permission, NULL);
 	if (!subject)
 		return 0;
 
@@ -132,13 +135,20 @@ static int check_ns_type(struct ns_common *const ns,
 
 static int hook_namespace_init(struct ns_common *const ns)
 {
-	return check_ns_type(ns, LANDLOCK_REQUEST_NAMESPACE_CREATE);
+	return check_ns_type(ns, current_cred(),
+			     LANDLOCK_REQUEST_NAMESPACE_CREATE);
 }
 
 static int hook_namespace_install(const struct nsset *const nsset,
 				  struct ns_common *const ns)
 {
-	return check_ns_type(ns, LANDLOCK_REQUEST_NAMESPACE_ENTER);
+	return check_ns_type(ns, current_cred(),
+			     LANDLOCK_REQUEST_NAMESPACE_ENTER);
+}
+
+int landlock_check_namespace_fd(const struct cred *cred, struct ns_common *ns)
+{
+	return check_ns_type(ns, cred, LANDLOCK_REQUEST_NAMESPACE_ACQUIRE);
 }
 
 static struct security_hook_list landlock_hooks[] __ro_after_init = {

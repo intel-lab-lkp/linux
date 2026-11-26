@@ -598,6 +598,9 @@ that references it.  The covered syscall paths are:
   descriptor referring to a newly-created mount namespace.
 * :manpage:`fsmount(2)` (default): the caller obtains a file descriptor
   referring to a newly-created anonymous mount namespace.
+* Opening an nsfs file descriptor, including through :manpage:`open(2)` on
+  ``/proc/<pid>/ns/`` or :manpage:`ioctl(2)` operations such as ``SIOCGSKNS``
+  and ``NS_GET_USERNS``.
 
 Anonymous mount namespaces (created by ``open_tree(OPEN_TREE_CLONE)`` and the
 default :manpage:`fsmount(2)`) are intentionally covered by the bit even though
