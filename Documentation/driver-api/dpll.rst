@@ -634,6 +634,8 @@ of pin callbacks, and private data pointer for calling them:
 - dpll_pin_register() - register pin with a dpll device,
 - dpll_pin_on_pin_register() - register pin with another MUX type pin.
 
+A dpll device is registered before its pins.
+
 Notifications of adding or removing dpll devices are created within
 subsystem itself.
 Notifications about registering/deregistering pins are also invoked by

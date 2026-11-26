@@ -925,7 +925,7 @@ ref_pin_del:
  * @priv: pointer to private information of owner
  *
  * The @dpll and the @pin must have the same owner, they must be created with
- * the same module and clock_id.
+ * the same module and clock_id. The @dpll must be registered.
  *
  * Context: Acquires a lock (dpll_lock)
  * Return:
@@ -951,9 +951,13 @@ dpll_pin_register(struct dpll_device *dpll, struct dpll_pin *pin,
 
 	mutex_lock(&dpll_lock);
 
+	if (ASSERT_DPLL_REGISTERED(dpll)) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 	dev_ops = dpll_device_ops(dpll);
 	if (WARN_ON(ops->measured_freq_get &&
-		    (!dev_ops || !dev_ops->freq_monitor_get ||
+		    (!dev_ops->freq_monitor_get ||
 		     !dev_ops->freq_monitor_set))) {
 		ret = -EINVAL;
 		goto out_unlock;
@@ -1039,7 +1043,8 @@ EXPORT_SYMBOL_GPL(dpll_pin_unregister);
  * Register a pin with a parent pin, create references between them and
  * between newly registered pin and dplls connected with a parent pin.
  * The @parent and the @pin must have the same owner, they must be created
- * with the same module and clock_id.
+ * with the same module and clock_id. The dpll devices of the @parent must
+ * be registered.
  *
  * Context: Acquires a lock (dpll_lock)
  * Return:
@@ -1073,7 +1078,11 @@ int dpll_pin_on_pin_register(struct dpll_pin *parent, struct dpll_pin *pin,
 	if (ret)
 		goto unlock;
 	xa_for_each(&parent->dpll_refs, i, ref) {
-		ret = __dpll_pin_register(ref->dpll, pin, ops, priv, parent);
+		if (ASSERT_DPLL_REGISTERED(ref->dpll))
+			ret = -EINVAL;
+		else
+			ret = __dpll_pin_register(ref->dpll, pin, ops, priv,
+						  parent);
 		if (ret) {
 			stop = i;
 			goto dpll_unregister;
