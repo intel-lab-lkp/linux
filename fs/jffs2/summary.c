@@ -381,6 +381,96 @@ static struct jffs2_raw_node_ref *sum_link_node_ref(struct jffs2_sb_info *c,
 	return jffs2_link_node_ref(c, jeb, jeb->offset + ofs, len, ic);
 }
 
+/* Check summary offsets before they are used to build the node-ref list. */
+static int jffs2_sum_check_offsets(struct jffs2_sb_info *c,
+				   struct jffs2_raw_summary *summary,
+				   uint32_t sumsize)
+{
+	void *sp = summary->sum;
+	size_t remaining;
+	u32 prev_end, sum_start;
+	unsigned int i;
+
+	if (sumsize < sizeof(*summary) + sizeof(struct jffs2_sum_marker))
+		return -ENOTRECOVERABLE;
+
+	remaining = sumsize - sizeof(*summary) -
+		    sizeof(struct jffs2_sum_marker);
+	prev_end = PAD(je32_to_cpu(summary->cln_mkr));
+	sum_start = c->sector_size - sumsize;
+
+	for (i = 0; i < je32_to_cpu(summary->sum_num); i++) {
+		u16 nodetype;
+		u32 offset, len;
+		size_t entry_size;
+
+		if (remaining < sizeof(struct jffs2_sum_unknown_flash))
+			return -ENOTRECOVERABLE;
+
+		nodetype = je16_to_cpu(((struct jffs2_sum_unknown_flash *)sp)->nodetype);
+		switch (nodetype) {
+		case JFFS2_NODETYPE_INODE: {
+			struct jffs2_sum_inode_flash *spi = sp;
+
+			entry_size = sizeof(*spi);
+			if (remaining < entry_size)
+				return -ENOTRECOVERABLE;
+			offset = je32_to_cpu(spi->offset);
+			len = je32_to_cpu(spi->totlen);
+			break;
+		}
+		case JFFS2_NODETYPE_DIRENT: {
+			struct jffs2_sum_dirent_flash *spd = sp;
+
+			if (remaining < offsetof(struct jffs2_sum_dirent_flash, name))
+				return -ENOTRECOVERABLE;
+			entry_size = JFFS2_SUMMARY_DIRENT_SIZE(spd->nsize);
+			if (remaining < entry_size)
+				return -ENOTRECOVERABLE;
+			offset = je32_to_cpu(spd->offset);
+			len = je32_to_cpu(spd->totlen);
+			break;
+		}
+#ifdef CONFIG_JFFS2_FS_XATTR
+		case JFFS2_NODETYPE_XATTR: {
+			struct jffs2_sum_xattr_flash *spx = sp;
+
+			entry_size = sizeof(*spx);
+			if (remaining < entry_size)
+				return -ENOTRECOVERABLE;
+			offset = je32_to_cpu(spx->offset);
+			len = je32_to_cpu(spx->totlen);
+			break;
+		}
+		case JFFS2_NODETYPE_XREF: {
+			struct jffs2_sum_xref_flash *spr = sp;
+
+			entry_size = sizeof(*spr);
+			if (remaining < entry_size)
+				return -ENOTRECOVERABLE;
+			offset = je32_to_cpu(spr->offset);
+			len = sizeof(struct jffs2_raw_xref);
+			break;
+		}
+#endif
+		default:
+			/* Unknown types already require a full scan. */
+			return -ENOTRECOVERABLE;
+		}
+
+		if ((offset & 3) || offset < prev_end || offset > sum_start ||
+		    !len || len > sum_start - offset ||
+		    PAD(len) > sum_start - offset)
+			return -ENOTRECOVERABLE;
+
+		prev_end = offset + PAD(len);
+		sp += entry_size;
+		remaining -= entry_size;
+	}
+
+	return 0;
+}
+
 /* Process the stored summary information - helper function for jffs2_sum_scan_sumnode() */
 
 static int jffs2_sum_process_sum_data(struct jffs2_sb_info *c, struct jffs2_eraseblock *jeb,
@@ -611,6 +701,13 @@ int jffs2_sum_scan_sumnode(struct jffs2_sb_info *c, struct jffs2_eraseblock *jeb
 	if (je32_to_cpu(summary->sum_crc) != crc) {
 		dbg_summary("Summary node data is corrupt (bad CRC)\n");
 		goto crc_err;
+	}
+
+	ret = jffs2_sum_check_offsets(c, summary, sumsize);
+	if (ret) {
+		JFFS2_WARNING("Invalid summary entries in eraseblock at 0x%08x\n",
+			      jeb->offset);
+		return 0;
 	}
 
 	if ( je32_to_cpu(summary->cln_mkr) ) {
