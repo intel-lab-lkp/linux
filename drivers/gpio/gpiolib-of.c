@@ -249,6 +249,15 @@ static void of_gpio_try_fixup_polarity(const struct device_node *np,
 		 */
 		{ "sdw10217201000",	"powerdown-gpios", false },
 #endif
+#if IS_ENABLED(CONFIG_DRM_PANEL_NOVATEK_NT36672E)
+		/*
+		 * The RESET_N pin of Novatek NT36672E panels is an active low
+		 * signal, however the panel driver and the device trees used
+		 * the inverted polarity and described the reset GPIO as
+		 * active high.
+		 */
+		{ "novatek,nt36672e",	"reset-gpios",	false },
+#endif
 	};
 	unsigned int i;
 
