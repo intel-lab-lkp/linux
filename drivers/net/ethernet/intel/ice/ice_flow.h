@@ -383,7 +383,6 @@ struct ice_rss_hash_cfg {
 	u64 hash_flds; /* hash bit field (ICE_FLOW_HASH_*) to configure */
 	enum ice_rss_cfg_hdr_type hdr_type; /* to specify inner or outer */
 	bool symm; /* symmetric or asymmetric hash */
-	bool shared; /* may share the HW profile with other PFs */
 };
 
 enum ice_flow_dir {
@@ -483,7 +482,6 @@ struct ice_flow_prof {
 	DECLARE_BITMAP(vsis, ICE_MAX_VSI);
 
 	bool symm; /* Symmetric Hash for RSS */
-	bool shared; /* HW profile may be shared with other PFs */
 };
 
 struct ice_rss_raw_cfg {

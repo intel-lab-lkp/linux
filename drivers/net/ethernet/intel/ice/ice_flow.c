@@ -1444,7 +1444,6 @@ ice_flow_rem_entry_sync(struct ice_hw *hw, enum ice_block __always_unused blk,
  * @segs: array of one or more packet segments that describe the flow
  * @segs_cnt: number of packet segments provided
  * @symm: symmetric setting for RSS profiles
- * @shared: the HW profile may be shared with other PFs
  * @prof: stores the returned flow profile added
  *
  * Assumption: the caller has acquired the lock to the profile list
@@ -1453,7 +1452,7 @@ static int
 ice_flow_add_prof_sync(struct ice_hw *hw, enum ice_block blk,
 		       enum ice_flow_dir dir,
 		       struct ice_flow_seg_info *segs, u8 segs_cnt,
-		       bool symm, bool shared, struct ice_flow_prof **prof)
+		       bool symm, struct ice_flow_prof **prof)
 {
 	struct ice_flow_prof_params *params;
 	struct ice_prof_id *ids;
@@ -1490,7 +1489,6 @@ ice_flow_add_prof_sync(struct ice_hw *hw, enum ice_block blk,
 	params->prof->dir = dir;
 	params->prof->segs_cnt = segs_cnt;
 	params->prof->symm = symm;
-	params->prof->shared = shared;
 
 	/* Make a copy of the segments that need to be persistent in the flow
 	 * profile instance
@@ -1504,11 +1502,14 @@ ice_flow_add_prof_sync(struct ice_hw *hw, enum ice_block blk,
 		goto out;
 	}
 
-	/* Add a HW profile for this flow profile */
+	/* Add a HW profile for this flow profile. An RSS profile without
+	 * field masks and symmetric hashing may share its ID with the other
+	 * PFs, see ice_prof_can_share().
+	 */
 	status = ice_add_prof(hw, blk, prof_id, params->ptypes,
 			      params->attr, params->attr_cnt, params->es,
 			      params->mask, symm,
-			      ICE_PROF_FD_SWAP | (shared ? ICE_PROF_SHARED : 0));
+			      ICE_PROF_FD_SWAP | ICE_PROF_SHARED);
 	if (status) {
 		ice_debug(hw, ICE_DBG_FLOW, "Error adding a HW flow profile\n");
 		goto out;
@@ -1716,23 +1717,21 @@ ice_flow_set_parser_prof(struct ice_hw *hw, u16 dest_vsi, u16 fdir_vsi,
 }
 
 /**
- * __ice_flow_add_prof - Add a flow profile for packet segments and fields
+ * ice_flow_add_prof - Add a flow profile for packet segments and matched fields
  * @hw: pointer to the HW struct
  * @blk: classification stage
  * @dir: flow direction
  * @segs: array of one or more packet segments that describe the flow
  * @segs_cnt: number of packet segments provided
  * @symm: symmetric setting for RSS profiles
- * @shared: the HW profile may be shared with other PFs
  * @prof: stores the returned flow profile added
  *
  * Return: 0 on success, negative error code otherwise.
  */
-static int
-__ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk,
-		    enum ice_flow_dir dir, struct ice_flow_seg_info *segs,
-		    u8 segs_cnt, bool symm, bool shared,
-		    struct ice_flow_prof **prof)
+int
+ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk, enum ice_flow_dir dir,
+		  struct ice_flow_seg_info *segs, u8 segs_cnt,
+		  bool symm, struct ice_flow_prof **prof)
 {
 	int status;
 
@@ -1752,32 +1751,13 @@ __ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk,
 	mutex_lock(&hw->fl_profs_locks[blk]);
 
 	status = ice_flow_add_prof_sync(hw, blk, dir, segs, segs_cnt,
-					symm, shared, prof);
+					symm, prof);
 	if (!status)
 		list_add(&(*prof)->l_entry, &hw->fl_profs[blk]);
 
 	mutex_unlock(&hw->fl_profs_locks[blk]);
 
 	return status;
-}
-
-/**
- * ice_flow_add_prof - Add a flow profile for packet segments and matched fields
- * @hw: pointer to the HW struct
- * @blk: classification stage
- * @dir: flow direction
- * @segs: array of one or more packet segments that describe the flow
- * @segs_cnt: number of packet segments provided
- * @symm: symmetric setting for RSS profiles
- * @prof: stores the returned flow profile added
- */
-int
-ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk, enum ice_flow_dir dir,
-		  struct ice_flow_seg_info *segs, u8 segs_cnt,
-		  bool symm, struct ice_flow_prof **prof)
-{
-	return __ice_flow_add_prof(hw, blk, dir, segs, segs_cnt, symm, false,
-				   prof);
 }
 
 /**
@@ -2300,7 +2280,6 @@ ice_add_rss_list(struct ice_hw *hw, u16 vsi_handle, struct ice_flow_prof *prof)
 	rss_cfg->hash.addl_hdrs = prof->segs[prof->segs_cnt - 1].hdrs;
 	rss_cfg->hash.hdr_type = hdr_type;
 	rss_cfg->hash.symm = prof->symm;
-	rss_cfg->hash.shared = prof->shared;
 	set_bit(vsi_handle, rss_cfg->vsis);
 
 	list_add_tail(&rss_cfg->l_entry, &hw->rss_list_head);
@@ -2645,8 +2624,8 @@ ice_add_rss_cfg_sync(struct ice_hw *hw, u16 vsi_handle,
 	}
 
 	/* Create a new flow profile with packet segment information. */
-	status = __ice_flow_add_prof(hw, blk, ICE_FLOW_RX, segs, segs_cnt,
-				     cfg->symm, cfg->shared, &prof);
+	status = ice_flow_add_prof(hw, blk, ICE_FLOW_RX,
+				   segs, segs_cnt, cfg->symm, &prof);
 	if (status)
 		goto exit;
 

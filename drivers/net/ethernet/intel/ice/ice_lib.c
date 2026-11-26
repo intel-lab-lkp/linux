@@ -1778,15 +1778,13 @@ static void ice_vsi_set_rss_flow_fld(struct ice_vsi *vsi)
 		return;
 	}
 	for (i = 0; i < ARRAY_SIZE(default_rss_cfgs); i++) {
-		struct ice_rss_hash_cfg cfg = default_rss_cfgs[i];
+		const struct ice_rss_hash_cfg *cfg = &default_rss_cfgs[i];
 
-		/* the defaults are the same on all PFs, share their profiles */
-		cfg.shared = true;
-		status = ice_add_rss_cfg(hw, vsi, &cfg);
+		status = ice_add_rss_cfg(hw, vsi, cfg);
 		if (status)
 			dev_dbg(dev, "ice_add_rss_cfg failed, addl_hdrs = %x, hash_flds = %llx, hdr_type = %d, symm = %d\n",
-				cfg.addl_hdrs, cfg.hash_flds,
-				cfg.hdr_type, cfg.symm);
+				cfg->addl_hdrs, cfg->hash_flds,
+				cfg->hdr_type, cfg->symm);
 	}
 }
 
