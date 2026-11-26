@@ -604,10 +604,19 @@ static void ntfs_create_procdir(struct super_block *sb)
 	if (e) {
 		struct ntfs_sb_info *sbi = sb->s_fs_info;
 
-		proc_create_data("volinfo", 0444, e, &ntfs3_volinfo_fops, sb);
-		proc_create_data("label", 0644, e, &ntfs3_label_fops, sb);
+		if (!proc_create_data("volinfo", 0444, e,
+				      &ntfs3_volinfo_fops, sb))
+			goto out;
+
+		if (!proc_create_data("label", 0644, e, &ntfs3_label_fops, sb))
+			goto out;
+
 		sbi->procdir = e;
 	}
+
+out:
+	remove_proc_entry(sb->s_id, proc_info_root);
+	return;
 }
 
 static void ntfs_remove_procdir(struct super_block *sb)
