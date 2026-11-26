@@ -571,8 +571,9 @@ kernel::impl_device_context_into_aref!(Device);
 
 // SAFETY: Instances of `Device` are always reference-counted.
 unsafe impl AlwaysRefCounted for Device {
-    fn inc_ref(&self) {
-        self.as_ref().inc_ref();
+    unsafe fn inc_ref(obj: NonNull<Self>) {
+        // SAFETY: The safety requirements of this function guarantee that `obj` is valid.
+        unsafe { Device::inc_ref(obj.cast()) };
     }
 
     unsafe fn dec_ref(obj: NonNull<Self>) {
