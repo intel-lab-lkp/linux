@@ -22,24 +22,20 @@ key_serial_t nvme_keyring_id(void)
 }
 EXPORT_SYMBOL_GPL(nvme_keyring_id);
 
-static bool nvme_tls_psk_revoked(struct key *psk)
-{
-	return test_bit(KEY_FLAG_REVOKED, &psk->flags) ||
-		test_bit(KEY_FLAG_INVALIDATED, &psk->flags);
-}
-
 struct key *nvme_tls_key_lookup(key_serial_t key_id)
 {
 	struct key *key = key_lookup(key_id);
+	int ret;
 
 	if (IS_ERR(key)) {
 		pr_err("key id %08x not found\n", key_id);
 		return key;
 	}
-	if (nvme_tls_psk_revoked(key)) {
-		pr_err("key id %08x revoked\n", key_id);
+	ret = key_validate(key);
+	if (ret < 0) {
+		pr_err("key id %08x invalid\n", key_id);
 		key_put(key);
-		return ERR_PTR(-EKEYREVOKED);
+		return ERR_PTR(ret);
 	}
 	return key;
 }
