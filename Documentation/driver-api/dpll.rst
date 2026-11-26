@@ -355,7 +355,8 @@ Pin ownership and links
 
 The owner of a dpll device or a pin is identified by the module and the
 clock_id passed to dpll_device_get() or dpll_pin_get(). dpll_pin_register()
-accepts only a dpll device of the same owner as the pin.
+accepts only a dpll device and dpll_pin_on_pin_register() only a parent pin
+of the same owner as the pin.
 
 A pin represents a pad of the device whose driver registers it. When the
 board connects a pad of one device to a pad of another one, for example an
@@ -364,7 +365,9 @@ the driver of one of them describes the connection with
 dpll_pin_link_add() on its own pin. The link names the pin at the other
 end by its firmware node, which the driver of that pin sets with
 dpll_pin_fwnode_set(). Each driver registers only its own pins and the
-drivers may probe in any order.
+drivers may probe in any order. A mux of one device that feeds an input of
+another device is a dpll device of its own driver, with the selectable
+signals as input pins and an output pin linked with that input.
 
 While both pins are registered, ``DPLL_CMD_PIN_GET`` reports the link for
 each of them with the id of the pin at the other end:

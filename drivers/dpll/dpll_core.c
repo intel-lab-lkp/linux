@@ -1081,6 +1081,8 @@ EXPORT_SYMBOL_GPL(dpll_pin_unregister);
  *
  * Register a pin with a parent pin, create references between them and
  * between newly registered pin and dplls connected with a parent pin.
+ * The @parent and the @pin must have the same owner, they must be created
+ * with the same module and clock_id.
  *
  * Context: Acquires a lock (dpll_lock)
  * Return:
@@ -1095,6 +1097,13 @@ int dpll_pin_on_pin_register(struct dpll_pin *parent, struct dpll_pin *pin,
 	int ret;
 
 	if (WARN_ON(parent->prop.type != DPLL_PIN_TYPE_MUX))
+		return -EINVAL;
+
+	/* A pin of another owner is connected by a link, see
+	 * dpll_pin_link_add().
+	 */
+	if (WARN_ON_ONCE(parent->module != pin->module ||
+			 parent->clock_id != pin->clock_id))
 		return -EINVAL;
 
 	if (WARN_ON(!ops) ||
