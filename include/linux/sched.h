@@ -2387,6 +2387,16 @@ struct sched_cache_time {
 	unsigned long epoch;
 };
 
+/*
+ * The kind of a cache group.  An mm's group and an affinity group are the
+ * only kinds there are, and only an affinity group ever carries a merge
+ * link: the type tells them apart.
+ */
+enum cache_group_type {
+	CACHE_GROUP_MM = 0,
+	CACHE_GROUP_AFFINITY,
+};
+
 struct sched_cache_group {
 	struct sched_cache_time __percpu *pcpu_sched;
 	raw_spinlock_t lock;
@@ -2397,6 +2407,9 @@ struct sched_cache_group {
 	int cpu;
 	refcount_t refcnt;
 	atomic_t nr_threads;
+	enum cache_group_type		type;
+	struct sched_cache_group __rcu	*parent;
+	unsigned int			rank;
 	struct rcu_head rcu;
 } ____cacheline_aligned_in_smp;
 
@@ -2408,6 +2421,8 @@ void sched_cache_fork_cleanup(struct task_struct *p);
 void sched_cache_exec_mmap(struct task_struct *p, struct mm_struct *mm);
 void sched_cache_exit_mm(struct task_struct *p);
 
+int sched_cache_hint(struct task_struct *t1, struct task_struct *t2);
+
 #else
 
 struct sched_cache_group { };
@@ -2417,6 +2432,10 @@ static inline void sched_cache_fork_cleanup(struct task_struct *p) { }
 static inline void sched_cache_exec_mmap(struct task_struct *p, struct mm_struct *mm) { }
 static inline void sched_cache_exit_mm(struct task_struct *p) { }
 
+static inline int sched_cache_hint(struct task_struct *t1, struct task_struct *t2)
+{
+	return -EOPNOTSUPP;
+}
 #endif
 
 #ifndef MODULE
