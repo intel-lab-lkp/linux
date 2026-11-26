@@ -189,6 +189,14 @@ resources, scheduled and executed.
 
   This flag is the complement of ``WQ_UNBOUND``.
 
+``WQ_PREFER_PERCPU``
+  Implies ``WQ_PERCPU``: work items run on the queueing CPU and are
+  concurrency managed. While a CPU is isolated, through ``isolcpus=domain``
+  or a cgroup v2 isolated partition, work items queued on it run on an
+  unbound worker pool on the housekeeping CPUs instead. Use it for work
+  that prefers the local CPU for cache locality but doesn't need it for
+  correctness.
+
 ``WQ_UNBOUND``
   Workqueues without ``WQ_PERCPU`` are unbound by default, except for
   ``WQ_BH`` workqueues, which are always per-CPU.
