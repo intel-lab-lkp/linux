@@ -17,6 +17,11 @@ struct lan9303_alr_cache_entry {
 	u8  stp_override;     /* non zero if set LAN9303_ALR_DAT1_AGE_OVERRID */
 };
 
+struct lan9303_led_info {
+	u32 fun_mask;
+	u32 avail_modes;
+};
+
 struct lan9303 {
 	struct device *dev;
 	struct regmap *regmap;
@@ -29,6 +34,9 @@ struct lan9303 {
 	struct mutex alr_mutex; /* protect ALR access */
 	const struct lan9303_phy_ops *ops;
 	bool is_bridged; /* true if port 1 and 2 are bridged */
+
+	const struct lan9303_led_info *led_info;
+	int led_sel_mode;
 
 	/* remember LAN9303_SWE_PORT_STATE while not bridged */
 	u32 swe_port_state;

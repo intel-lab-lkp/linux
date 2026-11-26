@@ -10,6 +10,7 @@
 #include <linux/mutex.h>
 #include <linux/mii.h>
 #include <linux/of.h>
+#include <linux/property.h>
 #include <linux/phy.h>
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
@@ -63,6 +64,13 @@
 #define LAN9303_SWITCH_CSR_CMD_BUSY BIT(31)
 #define LAN9303_SWITCH_CSR_CMD_RW BIT(30)
 #define LAN9303_SWITCH_CSR_CMD_LANES (BIT(19) | BIT(18) | BIT(17) | BIT(16))
+#define LAN9303_LED_CFG 0x6f
+# define LAN9303_LED_CFG_LED_FUN_MAX_VAL 0x7
+# define LAN9303_LED_CFG_LED_FUN_SHIFT 8
+# define LAN9303_LED_CFG_LED_FUN_MASK GENMASK(9, 8)
+# define LAN9303_LED_CFG_LED_MODES GENMASK(3, 0)
+# define LAN9354_LED_CFG_LED_FUN_MASK GENMASK(10, 8)
+# define LAN9354_LED_CFG_LED_MODES (GENMASK(5, 0) | BIT(7))
 #define LAN9303_VIRT_PHY_BASE 0x70
 #define LAN9303_VIRT_SPECIAL_CTRL 0x77
 #define  LAN9303_VIRT_SPECIAL_TURBO BIT(10) /*Turbo MII Enable*/
@@ -238,6 +246,16 @@ static unsigned int flow_ctl_reg[] = {
 	LAN9303_MANUAL_FC_0,
 	LAN9303_MANUAL_FC_1,
 	LAN9303_MANUAL_FC_2
+};
+
+static const struct lan9303_led_info lan9303_led_info = {
+	.fun_mask = LAN9303_LED_CFG_LED_FUN_MASK,
+	.avail_modes = LAN9303_LED_CFG_LED_MODES,
+};
+
+static const struct lan9303_led_info lan9354_led_info = {
+	.fun_mask = LAN9354_LED_CFG_LED_FUN_MASK,
+	.avail_modes = LAN9354_LED_CFG_LED_MODES,
 };
 
 static int lan9303_read(struct regmap *regmap, unsigned int offset, u32 *reg)
@@ -778,6 +796,20 @@ static int lan9303_enable_processing_port(struct lan9303 *chip,
 				LAN9303_MAC_TX_CFG_X_TX_ENABLE);
 }
 
+static int lan9303_setup_leds(struct lan9303 *chip)
+{
+	unsigned int val;
+
+	if (chip->led_sel_mode >= 0) {
+		val = chip->led_sel_mode << LAN9303_LED_CFG_LED_FUN_SHIFT;
+
+		return regmap_update_bits(chip->regmap, LAN9303_LED_CFG, chip->led_info->fun_mask,
+					  val);
+	}
+
+	return 0;
+}
+
 /* forward special tagged packets from port 0 to port 1 *or* port 2 */
 static int lan9303_setup_tagging(struct lan9303 *chip)
 {
@@ -902,8 +934,14 @@ static int lan9303_check_device(struct lan9303 *chip)
 		return ret;
 	}
 
-	if (((reg >> 16) != LAN9303_CHIP_ID) &&
-	    ((reg >> 16) != LAN9354_CHIP_ID)) {
+	switch (reg >> 16) {
+	case LAN9303_CHIP_ID:
+		chip->led_info = &lan9303_led_info;
+		break;
+	case LAN9354_CHIP_ID:
+		chip->led_info = &lan9354_led_info;
+		break;
+	default:
 		dev_err(chip->dev, "unexpected device found: LAN%4.4X\n",
 			reg >> 16);
 		return -ENODEV;
@@ -927,6 +965,30 @@ static int lan9303_check_device(struct lan9303 *chip)
 		dev_err(chip->dev,
 			"failed to discover phy bootstrap setup: %d\n", ret);
 		return ret;
+	}
+
+	return 0;
+}
+
+static int lan9303_parse_dt(struct lan9303 *chip)
+{
+	u32 led_mode;
+	int ret;
+
+	if (!device_property_present(chip->dev, "smsc,led-mode")) {
+		chip->led_sel_mode = -1;
+	} else {
+		ret = device_property_read_u32(chip->dev, "smsc,led-mode", &led_mode);
+		if (ret)
+			return ret;
+
+		if (led_mode > LAN9303_LED_CFG_LED_FUN_MAX_VAL ||
+		    !(chip->led_info->avail_modes & BIT(led_mode))) {
+			dev_err(chip->dev, "invalid led mode %u\n", led_mode);
+			return -EINVAL;
+		}
+
+		chip->led_sel_mode = led_mode;
 	}
 
 	return 0;
@@ -963,6 +1025,10 @@ static int lan9303_setup(struct dsa_switch *ds)
 		reg &= ~LAN9303_VIRT_SPECIAL_TURBO;
 		regmap_write(chip->regmap, LAN9303_VIRT_SPECIAL_CTRL, reg);
 	}
+
+	ret = lan9303_setup_leds(chip);
+	if (ret)
+		dev_err(chip->dev, "failed to setup leds %d\n", ret);
 
 	ret = lan9303_setup_tagging(chip);
 	if (ret)
@@ -1474,6 +1540,10 @@ int lan9303_probe(struct lan9303 *chip, struct device_node *np)
 	}
 
 	ret = lan9303_check_device(chip);
+	if (ret)
+		return ret;
+
+	ret = lan9303_parse_dt(chip);
 	if (ret)
 		return ret;
 
