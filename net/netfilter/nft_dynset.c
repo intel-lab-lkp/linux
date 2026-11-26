@@ -120,7 +120,7 @@ void nft_dynset_eval(const struct nft_expr *expr,
 		regs->verdict.code = NFT_BREAK;
 }
 
-static void nft_dynset_ext_add_expr(struct nft_dynset *priv)
+static int nft_dynset_ext_add_expr(struct nft_dynset *priv)
 {
 	u8 size = 0;
 	int i;
@@ -128,8 +128,8 @@ static void nft_dynset_ext_add_expr(struct nft_dynset *priv)
 	for (i = 0; i < priv->num_exprs; i++)
 		size += priv->expr_array[i]->ops->size;
 
-	nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_EXPRESSIONS,
-			       sizeof(struct nft_set_elem_expr) + size);
+	return nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_EXPRESSIONS,
+				      sizeof(struct nft_set_elem_expr) + size);
 }
 
 static struct nft_expr *
@@ -317,16 +317,29 @@ static int nft_dynset_init(const struct nft_ctx *ctx,
 	}
 
 	nft_set_ext_prepare(&priv->tmpl);
-	nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_KEY, set->klen);
-	if (set->flags & NFT_SET_MAP)
-		nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_DATA, set->dlen);
+	err = nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_KEY, set->klen);
+	if (err < 0)
+		goto err_expr_free;
 
-	if (priv->num_exprs)
-		nft_dynset_ext_add_expr(priv);
+	if (set->flags & NFT_SET_MAP) {
+		err = nft_set_ext_add_length(&priv->tmpl, NFT_SET_EXT_DATA,
+					     set->dlen);
+		if (err < 0)
+			goto err_expr_free;
+	}
 
 	if (set->flags & NFT_SET_TIMEOUT &&
-	    (timeout || READ_ONCE(set->timeout)))
-		nft_set_ext_add(&priv->tmpl, NFT_SET_EXT_TIMEOUT);
+	    (timeout || READ_ONCE(set->timeout))) {
+		err = nft_set_ext_add(&priv->tmpl, NFT_SET_EXT_TIMEOUT);
+		if (err < 0)
+			goto err_expr_free;
+	}
+
+	if (priv->num_exprs) {
+		err = nft_dynset_ext_add_expr(priv);
+		if (err < 0)
+			goto err_expr_free;
+	}
 
 	priv->timeout = timeout;
 
