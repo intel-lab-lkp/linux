@@ -48,6 +48,18 @@ Description:
 	USB. Writing fails with -EBUSY if the device is enabled and the
 	connector is enabled.
 
+
+What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/supported_colorspaces
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	Supported colorspaces for HDMI, DP, and eDP connectors.
+	Value is a decimal number, where bit 0 = NO_DATA,
+	bit 1 = SMPTE_170M_YCC, etc. Bits beyond
+	DRM_MODE_COLORIMETRY_COUNT are rejected. Writing fails
+	with -EBUSY if the device is enabled. See enum
+	drm_colorspace for the full list.
+
 What:		/sys/kernel/config/vkms/<device>/connectors/<connector>/possible_encoders
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
