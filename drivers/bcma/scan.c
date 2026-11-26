@@ -520,5 +520,16 @@ out:
 	if (bus->hosttype == BCMA_HOSTTYPE_SOC)
 		iounmap(eromptr);
 
+	if (err) {
+		struct bcma_device *core, *tmp;
+
+		/* Release the cores found before the failure */
+		list_for_each_entry_safe(core, tmp, &bus->cores, list) {
+			list_del(&core->list);
+			put_device(&core->dev);
+		}
+		bus->nr_cores = 0;
+	}
+
 	return err;
 }
