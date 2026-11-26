@@ -8,6 +8,7 @@
  *	    Sebastian Andrzej Siewior <bigeasy@linutronix.de>
  */
 
+#include <linux/cleanup.h>
 #include <linux/kernel.h>
 #include <linux/delay.h>
 #include <linux/property.h>
@@ -5081,6 +5082,8 @@ int dwc3_gadget_suspend(struct dwc3 *dwc)
 
 int dwc3_gadget_resume(struct dwc3 *dwc)
 {
+	guard(mutex)(&dwc->connect_mutex);
+
 	if (!dwc->gadget_driver || !dwc->softconnect)
 		return 0;
 
