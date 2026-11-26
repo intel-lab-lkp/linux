@@ -3004,8 +3004,10 @@ static void coda_fw_callback(const struct firmware *fw, void *context)
 	/* allocate auxiliary per-device code buffer for the BIT processor */
 	ret = coda_alloc_aux_buf(dev, &dev->codebuf, fw->size, "codebuf",
 				 dev->debugfs_root);
-	if (ret < 0)
+	if (ret < 0) {
+		release_firmware(fw);
 		goto put_pm;
+	}
 
 	coda_copy_firmware(dev, fw->data, fw->size);
 	release_firmware(fw);
