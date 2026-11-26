@@ -90,7 +90,12 @@ struct find_free_extent_ctl {
 
 	/* Allocate a fresh block-group */
 	bool want_fresh;
+
+	/* Retry counter for allocating fresh block-groups */
+	u8 fresh_retries;
 };
+
+#define BTRFS_ZONED_FRESH_RETRIES	3
 
 enum btrfs_inline_ref_type {
 	BTRFS_REF_TYPE_INVALID,
