@@ -448,7 +448,15 @@
 .Lskip_spefds_\@:
 	msr_s   SYS_HDFGRTR2_EL2, x0
 	msr_s   SYS_HDFGWTR2_EL2, x2
-	msr_s   SYS_HFGRTR2_EL2, xzr
+
+	mov	x0, xzr
+	mrs_s	x1, SYS_ID_AA64MMFR4_EL1
+	ubfx	x1, x1, #ID_AA64MMFR4_EL1_TLBID_SHIFT, #ID_AA64MMFR4_EL1_TLBID_WIDTH
+	cbz	x1, .Lskip_tlbid_\@
+	orr	x0, x0, #HFGRTR2_EL2_nTLBIDIDR_EL1
+
+.Lskip_tlbid_\@:
+	msr_s   SYS_HFGRTR2_EL2, x0
 	msr_s   SYS_HFGWTR2_EL2, xzr
 	msr_s   SYS_HFGITR2_EL2, xzr
 .Lskip_fgt2_\@:
