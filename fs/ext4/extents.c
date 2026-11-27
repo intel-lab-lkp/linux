@@ -3342,6 +3342,7 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 	uint64_t lblk, pblk, len;
 	int is_unwrit;
 	int err = 0;
+	loff_t map_end, ex_end;
 
 	depth = ext_depth(inode);
 	ex = path[depth].p_ext;
@@ -3349,16 +3350,35 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 	ee_len = ext4_ext_get_actual_len(ex);
 	is_unwrit = ext4_ext_is_unwritten(ex);
 
+	map_end = (loff_t) map->m_lblk + map->m_len;
+	ex_end = (loff_t) ee_block + ee_len;
+
+	/*
+	 * zeroout is only possible if we don't have range in the extent that is
+	 * pending conversion (ie IO is complete and endio conversion is
+	 * remaining) This is so that we don't accidentally zeroout a valid data
+	 * range we have not yet converted.
+	 */
+	/* Check left side */
+	lblk = ee_block;
+	len = map->m_lblk > ee_block ? map->m_lblk - ee_block : 0;
+	if (len > 0 && ext4_es_scan_range(inode, &ext4_es_is_convert_pending,
+					  lblk, lblk + len - 1))
+		return -EINVAL;
+
+	/* Check right side */
+	lblk = map_end;
+	len = ex_end > map_end ? ex_end - map_end : 0;
+	if (len > 0 && ext4_es_scan_range(inode, &ext4_es_is_convert_pending,
+					  lblk, lblk + len - 1))
+		return -EINVAL;
+
 	if (flags & EXT4_GET_BLOCKS_CONVERT) {
 		/*
 		 * EXT4_GET_BLOCKS_CONVERT: Caller wants the range specified by
 		 * map to be initialized. Zeroout everything except the map
 		 * range.
 		 */
-
-		loff_t map_end = (loff_t) map->m_lblk + map->m_len;
-		loff_t ex_end = (loff_t) ee_block + ee_len;
-
 		if (!is_unwrit)
 			/* Shouldn't happen. Just exit */
 			return -EINVAL;
