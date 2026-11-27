@@ -1980,13 +1980,28 @@ void rtw_pci_shutdown(struct pci_dev *pdev)
 {
 	struct ieee80211_hw *hw = pci_get_drvdata(pdev);
 	struct rtw_dev *rtwdev;
+	struct rtw_pci *rtwpci;
 	const struct rtw_chip_info *chip;
 
 	if (!hw)
 		return;
 
 	rtwdev = hw->priv;
+	rtwpci = (struct rtw_pci *)rtwdev->priv;
 	chip = rtwdev->chip;
+
+	mutex_lock(&rtwdev->mutex);
+	if (test_bit(RTW_FLAG_POWERON, rtwdev->flags)) {
+		clear_bit(RTW_FLAG_RUNNING, rtwdev->flags);
+		clear_bit(RTW_FLAG_FW_RUNNING, rtwdev->flags);
+		rtw_power_off(rtwdev);
+		clear_bit(RTW_FLAG_POWERON, rtwdev->flags);
+	} else {
+		rtw_hci_link_ps(rtwdev, false);
+	}
+	mutex_unlock(&rtwdev->mutex);
+
+	rtw_pci_disable_interrupt(rtwdev, rtwpci);
 
 	if (chip->ops->shutdown)
 		chip->ops->shutdown(rtwdev);
