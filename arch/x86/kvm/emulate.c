@@ -3252,6 +3252,10 @@ static int em_cr_write(struct x86_emulate_ctxt *ctxt)
 	int cr_num = ctxt->modrm_reg;
 	int r;
 
+	r = ctxt->ops->filter_cr_write(ctxt, cr_num, ctxt->src.val);
+	if (r != X86EMUL_CONTINUE)
+		return r;
+
 	if (ctxt->ops->set_cr(ctxt, cr_num, ctxt->src.val))
 		return emulate_gp(ctxt, 0);
 
@@ -3409,9 +3413,15 @@ static int em_invlpg(struct x86_emulate_ctxt *ctxt)
 static int em_clts(struct x86_emulate_ctxt *ctxt)
 {
 	ulong cr0;
+	int r;
 
 	cr0 = ctxt->ops->get_cr(ctxt, 0);
 	cr0 &= ~X86_CR0_TS;
+
+	r = ctxt->ops->filter_cr_write(ctxt, 0, cr0);
+	if (r != X86EMUL_CONTINUE)
+		return r;
+
 	ctxt->ops->set_cr(ctxt, 0, cr0);
 	return X86EMUL_CONTINUE;
 }
@@ -3512,8 +3522,15 @@ static int em_smsw(struct x86_emulate_ctxt *ctxt)
 
 static int em_lmsw(struct x86_emulate_ctxt *ctxt)
 {
-	ctxt->ops->set_cr(ctxt, 0, (ctxt->ops->get_cr(ctxt, 0) & ~0x0eul)
-			  | (ctxt->src.val & 0x0f));
+	ulong cr0 = (ctxt->ops->get_cr(ctxt, 0) & ~0x0eul) |
+		    (ctxt->src.val & 0x0f);
+	int r;
+
+	r = ctxt->ops->filter_cr_write(ctxt, 0, cr0);
+	if (r != X86EMUL_CONTINUE)
+		return r;
+
+	ctxt->ops->set_cr(ctxt, 0, cr0);
 	ctxt->dst.type = OP_NONE;
 	return X86EMUL_CONTINUE;
 }

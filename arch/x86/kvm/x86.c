@@ -5846,6 +5846,42 @@ static int emulator_filter_xcr_write(struct x86_emulate_ctxt *ctxt, u32 index,
 				       vcpu->arch.xcr0, xcr);
 }
 
+/*
+ * Divert an emulated CR0/CR4 write into a KVM_EXIT_X86_REG_WRITE exit when
+ * it hits a write filter.  Called by the instruction handlers (MOV to CR,
+ * CLTS, LMSW) before any architectural effect; state loads that reach
+ * ->set_cr() on other instructions' behalf (RSM, task switches) are not
+ * guest register writes and stay unfiltered.
+ */
+static int emulator_filter_cr_write(struct x86_emulate_ctxt *ctxt, int cr,
+				    ulong val)
+{
+	struct kvm_vcpu *vcpu = emul_to_vcpu(ctxt);
+	u64 old_value, new_value;
+	u32 reg;
+
+	switch (cr) {
+	case 0:
+		reg = KVM_X86_REG_FILTER_CR0;
+		old_value = kvm_read_cr0(vcpu);
+		break;
+	case 4:
+		reg = KVM_X86_REG_FILTER_CR4;
+		old_value = kvm_read_cr4(vcpu);
+		break;
+	default:
+		return X86EMUL_CONTINUE;
+	}
+
+	/* Match the merge emulator_set_cr() will do with the same value. */
+	new_value = mk_cr_64(old_value, val);
+
+	if (!kvm_reg_write_filtered(vcpu, reg, old_value, new_value))
+		return X86EMUL_CONTINUE;
+
+	return emulator_reg_write_exit(ctxt, reg, old_value, new_value);
+}
+
 static int emulator_get_cpl(struct x86_emulate_ctxt *ctxt)
 {
 	return kvm_x86_call(get_cpl)(emul_to_vcpu(ctxt));
@@ -6118,6 +6154,7 @@ static const struct x86_emulate_ops emulate_ops = {
 	.set_idt	     = emulator_set_idt,
 	.get_cr              = emulator_get_cr,
 	.set_cr              = emulator_set_cr,
+	.filter_cr_write     = emulator_filter_cr_write,
 	.cpl                 = emulator_get_cpl,
 	.get_effective_dr7   = emulator_get_effective_dr7,
 	.get_dr              = emulator_get_dr,

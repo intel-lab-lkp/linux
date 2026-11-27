@@ -214,6 +214,16 @@ struct x86_emulate_ops {
 	void (*set_idt)(struct x86_emulate_ctxt *ctxt, struct desc_ptr *dt);
 	ulong (*get_cr)(struct x86_emulate_ctxt *ctxt, int cr);
 	int (*set_cr)(struct x86_emulate_ctxt *ctxt, int cr, ulong val);
+	/*
+	 * Check a guest control register write against the vCPU's write
+	 * filters (KVM_X86_SET_REG_WRITE_FILTER) before performing it.
+	 * Returns X86EMUL_CONTINUE when the write is to be applied, or
+	 * X86EMUL_IO_NEEDED after setting up a KVM_EXIT_X86_REG_WRITE exit;
+	 * the emulation is then abandoned with no architectural effect, and
+	 * the exit's completion retires the instruction.
+	 */
+	int (*filter_cr_write)(struct x86_emulate_ctxt *ctxt, int cr,
+			       ulong val);
 	int (*cpl)(struct x86_emulate_ctxt *ctxt);
 	ulong (*get_effective_dr7)(struct x86_emulate_ctxt *ctxt);
 	ulong (*get_dr)(struct x86_emulate_ctxt *ctxt, int dr);
