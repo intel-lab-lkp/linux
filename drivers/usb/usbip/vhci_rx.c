@@ -63,6 +63,8 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 
 	spin_lock_irqsave(&vdev->priv_lock, flags);
 	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
+	if (urb)
+		vhci_complete_unlink_locked(vdev, pdu->base.seqnum);
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
 
 	if (!urb) {
@@ -123,6 +125,8 @@ static struct vhci_unlink *dequeue_pending_unlink(struct vhci_device *vdev,
 			usbip_dbg_vhci_rx("found pending unlink, %lu\n",
 					  unlink->seqnum);
 			list_del(&unlink->list);
+			if (!unlink->completed)
+				vhci_rearm_unlink_timer_locked(vdev);
 
 			spin_unlock_irqrestore(&vdev->priv_lock, flags);
 			return unlink;

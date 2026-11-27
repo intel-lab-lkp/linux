@@ -20,6 +20,15 @@
 #define DRIVER_DESC "USB/IP 'Virtual' Host Controller (VHCI) Driver"
 
 /*
+ * How long to wait for RET_UNLINK after sending CMD_UNLINK.  A peer that
+ * cannot answer an unlink request within a control-transfer timeout
+ * (USB_CTRL_GET_TIMEOUT) worth of time is considered stuck, and the
+ * connection is torn down so that URBs waiting for their unlink reply can
+ * be given back instead of hanging their owners forever.
+ */
+#define VHCI_UNLINK_TIMEOUT_MS	5000
+
+/*
  * TODO
  *	- update root hub emulation
  *	- move the emulation code to userland ?
@@ -847,6 +856,105 @@ no_need_unlink:
 }
 
 /*
+ * Find the earliest deadline among queued unlink requests whose target URB
+ * has not completed yet.  Requests whose target URB already came back via
+ * RET_SUBMIT have nobody waiting on them and are ignored.
+ *
+ * Caller must hold vdev->priv_lock.
+ */
+static bool vhci_unlink_next_deadline(struct vhci_device *vdev,
+				      unsigned long *expires)
+{
+	struct vhci_unlink *unlink;
+	bool found = false;
+
+	lockdep_assert_held(&vdev->priv_lock);
+
+	list_for_each_entry(unlink, &vdev->unlink_rx, list) {
+		if (unlink->completed)
+			continue;
+		if (!found || time_before(unlink->expires, *expires)) {
+			*expires = unlink->expires;
+			found = true;
+		}
+	}
+	list_for_each_entry(unlink, &vdev->unlink_tx, list) {
+		if (unlink->completed)
+			continue;
+		if (!found || time_before(unlink->expires, *expires)) {
+			*expires = unlink->expires;
+			found = true;
+		}
+	}
+
+	return found;
+}
+
+void vhci_rearm_unlink_timer_locked(struct vhci_device *vdev)
+{
+	unsigned long expires = 0;
+
+	if (vhci_unlink_next_deadline(vdev, &expires))
+		mod_timer(&vdev->unlink_timer, expires);
+	else
+		timer_delete(&vdev->unlink_timer);
+}
+
+void vhci_complete_unlink_locked(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct vhci_unlink *unlink;
+	bool changed = false;
+
+	lockdep_assert_held(&vdev->priv_lock);
+
+	list_for_each_entry(unlink, &vdev->unlink_rx, list) {
+		if (unlink->unlink_seqnum == seqnum && !unlink->completed) {
+			unlink->completed = true;
+			changed = true;
+		}
+	}
+	list_for_each_entry(unlink, &vdev->unlink_tx, list) {
+		if (unlink->unlink_seqnum == seqnum && !unlink->completed) {
+			unlink->completed = true;
+			changed = true;
+		}
+	}
+
+	if (changed)
+		vhci_rearm_unlink_timer_locked(vdev);
+}
+
+static void vhci_unlink_timeout(struct timer_list *t)
+{
+	struct vhci_device *vdev = timer_container_of(vdev, t, unlink_timer);
+	unsigned long expires = 0;
+	unsigned long flags;
+	bool expired = false;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	if (vhci_unlink_next_deadline(vdev, &expires)) {
+		if (time_after_eq(jiffies, expires))
+			expired = true;
+		else
+			mod_timer(&vdev->unlink_timer, expires);
+	}
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	if (!expired)
+		return;
+
+	dev_info(hcd_dev(vhci_hcd_to_hcd(vdev_to_vhci_hcd(vdev))),
+		 "peer did not reply to an unlink request within %d msecs\n",
+		 VHCI_UNLINK_TIMEOUT_MS);
+
+	/*
+	 * Reuses the teardown path taken on other peer failures, which
+	 * gives back all URBs waiting for their unlink reply.
+	 */
+	usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_TCP);
+}
+
+/*
  * vhci_rx gives back the urb after receiving the reply of the urb.  If an
  * unlink pdu is sent or not, vhci_rx receives a normal return pdu and gives
  * back its urb. For the driver unlinking the urb, the content of the urb is
@@ -949,6 +1057,15 @@ static int vhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 		struct vhci_unlink *unlink;
 
 		spin_lock(&vdev->priv_lock);
+		if (!urb->hcpriv) {
+			/*
+			 * URB was just picked up by vhci_rx and will be
+			 * given back shortly; no CMD_UNLINK needed.
+			 */
+			spin_unlock(&vdev->priv_lock);
+			spin_unlock_irqrestore(&vhci->lock, flags);
+			return 0;
+		}
 
 		/* setup CMD_UNLINK pdu */
 		unlink = kzalloc_obj(struct vhci_unlink, GFP_ATOMIC);
@@ -968,6 +1085,17 @@ static int vhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 		/* send cmd_unlink and try to cancel the pending URB in the
 		 * peer */
 		list_add_tail(&unlink->list, &vdev->unlink_tx);
+
+		/*
+		 * Tear the connection down if the peer leaves this request
+		 * unanswered past its deadline; timer_reduce() keeps any
+		 * earlier pending deadline armed so newer unlinks cannot
+		 * starve it.
+		 */
+		unlink->expires =
+			jiffies + msecs_to_jiffies(VHCI_UNLINK_TIMEOUT_MS);
+		timer_reduce(&vdev->unlink_timer, unlink->expires);
+
 		wake_up(&vdev->waitq_tx);
 
 		spin_unlock(&vdev->priv_lock);
@@ -1029,6 +1157,13 @@ static void vhci_device_unlink_cleanup(struct vhci_device *vdev)
 
 	/* give back URB of unanswered unlink request */
 	vhci_cleanup_unlink_list(vdev, &vdev->unlink_rx);
+
+	/*
+	 * Wait for any running watchdog callback before vhci_device_reset()
+	 * clears the port so a racing timeout cannot queue a stale teardown
+	 * event against a later attachment.
+	 */
+	timer_delete_sync(&vdev->unlink_timer);
 }
 
 /*
@@ -1142,6 +1277,8 @@ static void vhci_device_init(struct vhci_device *vdev)
 	spin_lock_init(&vdev->priv_lock);
 
 	init_waitqueue_head(&vdev->waitq_tx);
+
+	timer_setup(&vdev->unlink_timer, vhci_unlink_timeout, 0);
 
 	vdev->ud.eh_ops.shutdown = vhci_shutdown_connection;
 	vdev->ud.eh_ops.reset = vhci_device_reset;
@@ -1267,6 +1404,7 @@ static void vhci_stop(struct usb_hcd *hcd)
 	for (rhport = 0; rhport < VHCI_HC_PORTS; rhport++) {
 		struct vhci_device *vdev = &vhci_hcd->vdev[rhport];
 
+		timer_shutdown_sync(&vdev->unlink_timer);
 		usbip_event_add(&vdev->ud, VDEV_EVENT_REMOVED);
 		usbip_stop_eh(&vdev->ud);
 	}
