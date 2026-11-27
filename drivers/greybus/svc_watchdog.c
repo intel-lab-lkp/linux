@@ -20,8 +20,6 @@ struct gb_svc_watchdog {
 	struct notifier_block pm_notifier;
 };
 
-static struct delayed_work reset_work;
-
 static int svc_watchdog_pm_notifier(struct notifier_block *notifier,
 				    unsigned long pm_event, void *unused)
 {
@@ -61,6 +59,8 @@ static void greybus_reset(struct work_struct *work)
 	call_usermodehelper(start_path, argv, envp, UMH_WAIT_EXEC);
 }
 
+static DECLARE_DELAYED_WORK(reset_work, greybus_reset);
+
 static void do_work(struct work_struct *work)
 {
 	struct gb_svc_watchdog *watchdog;
@@ -89,7 +89,6 @@ static void do_work(struct work_struct *work)
 		} else if (svc->action == GB_SVC_WATCHDOG_BITE_RESET_UNIPRO) {
 			dev_err(&svc->dev, "Resetting the greybus network, watch out!!!\n");
 
-			INIT_DELAYED_WORK(&reset_work, greybus_reset);
 			schedule_delayed_work(&reset_work, HZ / 2);
 
 			/*
