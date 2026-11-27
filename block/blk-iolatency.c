@@ -547,6 +547,10 @@ static void iolatency_check_latencies(struct iolatency_grp *iolat, u64 now)
 	/* Somebody beat us to the punch, just bail. */
 	spin_lock_irqsave(&lat_info->lock, flags);
 
+	/* An in-flight bio may complete after the group went offline. */
+	if (!iolat->min_lat_nsec)
+		goto out;
+
 	latency_stat_sum(iolat, &iolat->cur_stat, &stat);
 	lat_info->nr_samples -= iolat->nr_samples;
 	lat_info->nr_samples += latency_stat_samples(iolat, &iolat->cur_stat);
@@ -1028,9 +1032,18 @@ static void iolatency_pd_offline(struct blkg_policy_data *pd)
 {
 	struct iolatency_grp *iolat = pd_to_lat(pd);
 	struct blkcg_gq *blkg = lat_to_blkg(iolat);
+	struct iolatency_grp *parent = blkg_to_lat(blkg->parent);
+	unsigned long flags;
 
 	iolatency_set_min_lat_nsec(blkg, 0);
 	iolatency_clear_scaling(blkg);
+
+	if (parent) {
+		spin_lock_irqsave(&parent->child_lat.lock, flags);
+		parent->child_lat.nr_samples -= iolat->nr_samples;
+		iolat->nr_samples = 0;
+		spin_unlock_irqrestore(&parent->child_lat.lock, flags);
+	}
 }
 
 static void iolat_release(struct rcu_head *rcu)
