@@ -553,6 +553,13 @@ out_dmc0:
 	return ret;
 }
 
+static void s5pv210_cpu_exit(struct cpufreq_policy *policy)
+{
+	clk_put(dmc1_clk);
+	clk_put(dmc0_clk);
+	clk_put(policy->clk);
+}
+
 static int s5pv210_cpufreq_reboot_notifier_event(struct notifier_block *this,
 						 unsigned long event, void *ptr)
 {
@@ -579,6 +586,7 @@ static struct cpufreq_driver s5pv210_driver = {
 	.target_index	= s5pv210_target,
 	.get		= cpufreq_generic_get,
 	.init		= s5pv210_cpu_init,
+	.exit		= s5pv210_cpu_exit,
 	.name		= "s5pv210",
 	.suspend	= cpufreq_generic_suspend,
 	.resume		= cpufreq_generic_suspend, /* We need to set SLEEP FREQ again */
@@ -587,6 +595,17 @@ static struct cpufreq_driver s5pv210_driver = {
 static struct notifier_block s5pv210_cpufreq_reboot_notifier = {
 	.notifier_call = s5pv210_cpufreq_reboot_notifier_event,
 };
+
+static void s5pv210_unmap_registers(void)
+{
+	unsigned int id;
+
+	for (id = 0; id < ARRAY_SIZE(dmc_base); ++id) {
+		iounmap(dmc_base[id]);
+		dmc_base[id] = NULL;
+	}
+	iounmap(clk_base);
+}
 
 static int s5pv210_cpufreq_probe(struct platform_device *pdev)
 {
@@ -633,8 +652,8 @@ static int s5pv210_cpufreq_probe(struct platform_device *pdev)
 		id = of_alias_get_id(dmc, "dmc");
 		if (id < 0 || id >= ARRAY_SIZE(dmc_base)) {
 			dev_err(dev, "failed to get alias of dmc node '%pOFn'\n", dmc);
-			result = id;
-			goto err_clk_base;
+			result = id < 0 ? id : -EINVAL;
+			goto err_dmc;
 		}
 
 		dmc_base[id] = of_iomap(dmc, 0);
@@ -653,19 +672,18 @@ static int s5pv210_cpufreq_probe(struct platform_device *pdev)
 		}
 	}
 
-	register_reboot_notifier(&s5pv210_cpufreq_reboot_notifier);
+	result = cpufreq_register_driver(&s5pv210_driver);
+	if (result)
+		goto err_dmc;
 
-	return cpufreq_register_driver(&s5pv210_driver);
+	result = register_reboot_notifier(&s5pv210_cpufreq_reboot_notifier);
+	if (!result)
+		return 0;
+
+	cpufreq_unregister_driver(&s5pv210_driver);
 
 err_dmc:
-	for (id = 0; id < ARRAY_SIZE(dmc_base); ++id)
-		if (dmc_base[id]) {
-			iounmap(dmc_base[id]);
-			dmc_base[id] = NULL;
-		}
-
-err_clk_base:
-	iounmap(clk_base);
+	s5pv210_unmap_registers();
 
 err_clock:
 	regulator_put(int_regulator);
@@ -676,10 +694,20 @@ err_int_regulator:
 	return result;
 }
 
+static void s5pv210_cpufreq_remove(struct platform_device *pdev)
+{
+	unregister_reboot_notifier(&s5pv210_cpufreq_reboot_notifier);
+	cpufreq_unregister_driver(&s5pv210_driver);
+	s5pv210_unmap_registers();
+	regulator_put(int_regulator);
+	regulator_put(arm_regulator);
+}
+
 static struct platform_driver s5pv210_cpufreq_platdrv = {
 	.driver = {
 		.name	= "s5pv210-cpufreq",
 	},
 	.probe = s5pv210_cpufreq_probe,
+	.remove = s5pv210_cpufreq_remove,
 };
 builtin_platform_driver(s5pv210_cpufreq_platdrv);
