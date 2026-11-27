@@ -513,6 +513,10 @@ int mt7603_register_device(struct mt7603_dev *dev)
 	dev->mt76.bus = bus_ops;
 
 	spin_lock_init(&dev->ps_lock);
+	spin_lock_init(&dev->rate_lock);
+	INIT_LIST_HEAD(&dev->rate_list);
+	INIT_WORK(&dev->rate_work, mt7603_rate_work);
+	INIT_WORK(&dev->ps_work, mt7603_ps_work);
 
 	INIT_DELAYED_WORK(&dev->mphy.mac_work, mt7603_mac_work);
 	tasklet_setup(&dev->mt76.pre_tbtt_tasklet, mt7603_pre_tbtt_tasklet);

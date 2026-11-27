@@ -236,16 +236,11 @@ void mt7603_wtbl_set_smps(struct mt7603_dev *dev, struct mt7603_sta *sta,
 }
 
 static void
-__mt7603_wtbl_set_ps(struct mt7603_dev *dev, struct mt7603_sta *sta,
+mt7603_wtbl_write_ps(struct mt7603_dev *dev, struct mt7603_sta *sta,
 		     bool enabled, bool filter)
 {
 	int idx = sta->wcid.idx;
 	u32 addr;
-
-	lockdep_assert_held(&dev->ps_lock);
-
-	if (sta->ps == enabled)
-		return;
 
 	mt76_wr(dev, MT_PSE_RTA,
 		FIELD_PREP(MT_PSE_RTA_TAG_ID, idx) |
@@ -264,6 +259,55 @@ __mt7603_wtbl_set_ps(struct mt7603_dev *dev, struct mt7603_sta *sta,
 	mt76_rmw(dev, addr + 3 * 4, MT_WTBL1_W3_POWER_SAVE,
 		 enabled * MT_WTBL1_W3_POWER_SAVE);
 	mt76_clear(dev, MT_WTBL1_OR, MT_WTBL1_OR_PSM_WRITE);
+}
+
+void mt7603_ps_work(struct work_struct *work)
+{
+	struct mt7603_dev *dev = container_of(work, struct mt7603_dev,
+					      ps_work);
+	int i;
+
+	mutex_lock(&dev->mt76.mutex);
+	for (i = 0; i < MT7603_WTBL_SIZE; i++) {
+		struct mt76_wcid *wcid;
+		struct mt7603_sta *msta;
+		bool filter;
+
+		wcid = rcu_dereference_protected(dev->mt76.wcid[i],
+						 lockdep_is_held(&dev->mt76.mutex));
+		if (!wcid || !wcid->sta)
+			continue;
+
+		msta = container_of(wcid, struct mt7603_sta, wcid);
+		if (!test_and_clear_bit(MT7603_PS_PENDING, &msta->ps_pending))
+			continue;
+
+		filter = test_and_clear_bit(MT7603_PS_FILTER,
+					    &msta->ps_pending);
+		mt7603_wtbl_write_ps(dev, msta, READ_ONCE(msta->ps), filter);
+	}
+	mutex_unlock(&dev->mt76.mutex);
+}
+
+static void
+__mt7603_wtbl_set_ps(struct mt7603_dev *dev, struct mt7603_sta *sta,
+		     bool enabled, bool filter)
+{
+	lockdep_assert_held(&dev->ps_lock);
+
+	if (sta->ps == enabled)
+		return;
+
+	if (!mt76_is_mmio(&dev->mt76)) {
+		sta->ps = enabled;
+		if (enabled && filter)
+			set_bit(MT7603_PS_FILTER, &sta->ps_pending);
+		set_bit(MT7603_PS_PENDING, &sta->ps_pending);
+		queue_work(dev->mt76.wq, &dev->ps_work);
+		return;
+	}
+
+	mt7603_wtbl_write_ps(dev, sta, enabled, filter);
 	sta->ps = enabled;
 }
 
@@ -751,9 +795,89 @@ mt7603_mac_tx_rate_val(struct mt7603_dev *dev,
 	return rateval;
 }
 
+struct mt7603_rate_desc {
+	struct list_head node;
+	struct mt7603_sta *sta;
+	u16 wcid_idx;
+	bool has_probe;
+	struct ieee80211_tx_rate probe_rate;
+	struct ieee80211_tx_rate rates[4];
+};
+
+static void
+__mt7603_wtbl_set_rates(struct mt7603_dev *dev, struct mt7603_sta *sta,
+			struct ieee80211_tx_rate *probe_rate,
+			struct ieee80211_tx_rate *rates);
+
+void mt7603_rate_work(struct work_struct *work)
+{
+	struct mt7603_dev *dev = container_of(work, struct mt7603_dev,
+					      rate_work);
+	struct mt7603_rate_desc *desc, *tmp;
+	LIST_HEAD(list);
+
+	spin_lock_bh(&dev->rate_lock);
+	list_splice_init(&dev->rate_list, &list);
+	spin_unlock_bh(&dev->rate_lock);
+
+	list_for_each_entry_safe(desc, tmp, &list, node) {
+		list_del(&desc->node);
+
+		mutex_lock(&dev->mt76.mutex);
+		if (rcu_access_pointer(dev->mt76.wcid[desc->wcid_idx]) ==
+		    &desc->sta->wcid) {
+			struct ieee80211_sta *sta;
+
+			sta = container_of((void *)desc->sta,
+					   struct ieee80211_sta, drv_priv);
+			__mt7603_wtbl_set_rates(dev, desc->sta,
+						desc->has_probe ?
+						&desc->probe_rate : NULL,
+						desc->rates);
+			mt7603_wtbl_set_smps(dev, desc->sta,
+					     sta->deflink.smps_mode ==
+					     IEEE80211_SMPS_DYNAMIC);
+		}
+		mutex_unlock(&dev->mt76.mutex);
+
+		kfree(desc);
+	}
+}
+
 void mt7603_wtbl_set_rates(struct mt7603_dev *dev, struct mt7603_sta *sta,
 			   struct ieee80211_tx_rate *probe_rate,
 			   struct ieee80211_tx_rate *rates)
+{
+	struct mt7603_rate_desc *desc;
+
+	if (mt76_is_mmio(&dev->mt76)) {
+		__mt7603_wtbl_set_rates(dev, sta, probe_rate, rates);
+		return;
+	}
+
+	desc = kzalloc(sizeof(*desc), GFP_ATOMIC);
+	if (!desc)
+		return;
+
+	desc->sta = sta;
+	desc->wcid_idx = sta->wcid.idx;
+	if (probe_rate) {
+		desc->has_probe = true;
+		desc->probe_rate = *probe_rate;
+	}
+	memcpy(desc->rates, rates, sizeof(desc->rates));
+
+	spin_lock_bh(&dev->rate_lock);
+	list_add_tail(&desc->node, &dev->rate_list);
+	spin_unlock_bh(&dev->rate_lock);
+
+	queue_work(dev->mt76.wq, &dev->rate_work);
+}
+
+static void
+__mt7603_wtbl_set_rates(struct mt7603_dev *dev, struct mt7603_sta *sta,
+			struct ieee80211_tx_rate *probe_rate,
+			struct ieee80211_tx_rate *rates)
 {
 	struct ieee80211_tx_rate *ref;
 	int wcid = sta->wcid.idx;

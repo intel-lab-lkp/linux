@@ -81,7 +81,12 @@ struct mt7603_sta {
 
 	u8 ps;
 	u8 ps_sleeping;
+
+	unsigned long ps_pending;
 };
+
+#define MT7603_PS_PENDING	0
+#define MT7603_PS_FILTER	1
 
 struct mt7603_vif {
 	struct mt7603_sta sta; /* must be first */
@@ -109,6 +114,12 @@ struct mt7603_dev {
 	const struct mt76_bus_ops *bus_ops;
 
 	u8 tx_ant;
+
+	struct work_struct rate_work;
+	struct list_head rate_list;
+	spinlock_t rate_lock;
+
+	struct work_struct ps_work;
 
 	u32 rxfilter;
 
@@ -189,6 +200,8 @@ int mt7603_dma_init(struct mt7603_dev *dev);
 void mt7603_dma_cleanup(struct mt7603_dev *dev);
 int mt7603_mcu_init(struct mt7603_dev *dev);
 int mt7603_load_firmware(struct mt7603_dev *dev);
+void mt7603_rate_work(struct work_struct *work);
+void mt7603_ps_work(struct work_struct *work);
 void mt7603_mcu_fill_msg(struct mt7603_dev *dev, struct sk_buff *skb,
 			 int cmd, int *wait_seq);
 int mt7603_mcu_parse_response(struct mt76_dev *mdev, int cmd,
