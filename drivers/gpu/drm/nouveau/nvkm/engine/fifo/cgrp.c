@@ -241,6 +241,7 @@ nvkm_cgrp_new(struct nvkm_runl *runl, const char *name, struct nvkm_vmm *vmm, bo
 	INIT_LIST_HEAD(&cgrp->vctxs);
 	mutex_init(&cgrp->mutex);
 	atomic_set(&cgrp->rc, NVKM_CGRP_RC_NONE);
+	atomic_set(&cgrp->rc_engm, 0);
 
 	if (runl->cgid) {
 		cgrp->id = nvkm_chid_get(runl->cgid, cgrp);

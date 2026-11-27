@@ -63,6 +63,7 @@ nvkm_runl_rc(struct nvkm_runl *runl)
 	struct nvkm_engn *engn;
 	unsigned long flags;
 	int rc, state, i;
+	u32 engm = 0;
 	bool reset;
 
 	/* Runlist is blocked before scheduling recovery - fetch count. */
@@ -75,6 +76,9 @@ nvkm_runl_rc(struct nvkm_runl *runl)
 	nvkm_runl_foreach_cgrp_safe(cgrp, gtmp, runl) {
 		state = atomic_cmpxchg(&cgrp->rc, NVKM_CGRP_RC_PENDING, NVKM_CGRP_RC_RUNNING);
 		if (state == NVKM_CGRP_RC_PENDING) {
+			/* Collect the engines that reported a fault for the group. */
+			engm |= atomic_xchg(&cgrp->rc_engm, 0);
+
 			/* Disable all channels in them, and remove from runlist. */
 			nvkm_cgrp_foreach_chan_safe(chan, ctmp, cgrp) {
 				nvkm_chan_error(chan, false);
@@ -99,14 +103,19 @@ nvkm_runl_rc(struct nvkm_runl *runl)
 
 	/* Look for engines that are still on flagged channel groups - reset them. */
 	nvkm_runl_foreach_engn_cond(engn, runl, engn->func->cxid) {
+		bool faulted = engn->id < 32 && (engm & BIT(engn->id));
+
 		cgrp = nvkm_engn_cgrp_get(engn, &flags);
-		if (!cgrp) {
+		if (!cgrp && !faulted) {
 			ENGN_DEBUG(engn, "cxid not valid");
 			continue;
 		}
 
-		reset = atomic_read(&cgrp->rc) == NVKM_CGRP_RC_RUNNING;
-		nvkm_cgrp_put(&cgrp, flags);
+		reset = faulted;
+		if (cgrp) {
+			reset |= atomic_read(&cgrp->rc) == NVKM_CGRP_RC_RUNNING;
+			nvkm_cgrp_put(&cgrp, flags);
+		}
 		if (!reset) {
 			ENGN_DEBUG(engn, "cxid not in recovery");
 			continue;

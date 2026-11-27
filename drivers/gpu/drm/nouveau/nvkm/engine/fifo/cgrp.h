@@ -50,6 +50,7 @@ struct nvkm_cgrp {
 #define NVKM_CGRP_RC_PENDING 1
 #define NVKM_CGRP_RC_RUNNING 2
 	atomic_t rc;
+	atomic_t rc_engm; /* engines that faulted on the group, reset during its RC */
 
 	struct list_head head;
 };
