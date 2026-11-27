@@ -802,7 +802,9 @@ int drm_bridge_attach(struct drm_encoder *encoder, struct drm_bridge *bridge,
 
 	if (bridge->funcs &&
 	    (bridge->funcs->atomic_sro_readout_state ||
-	     (drm_atomic_sro_status >= DRM_ATOMIC_SRO_SKIP_MISSING_READOUT)))
+	     (drm_atomic_sro_status >= DRM_ATOMIC_SRO_SKIP_MISSING_READOUT)) &&
+	    (bridge->funcs->atomic_sro_compare_state ||
+	     (drm_atomic_sro_status >= DRM_ATOMIC_SRO_SKIP_MISSING_COMPARE)))
 		ret = drm_atomic_private_obj_init(bridge->dev, &bridge->base,
 						  bridge->name,
 						  &drm_bridge_priv_state_funcs_with_sro);

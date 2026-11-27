@@ -380,7 +380,8 @@ drm_atomic_helper_sro_readout_connector_state(struct drm_device *dev,
 	 * and a connector, like a DP-MST one, might have been
 	 * registered since then. It has no entry to store its state
 	 * into, so skip it: drm_atomic_helper_sro_install_state() then
-	 * leaves its current state untouched.
+	 * leaves its current state untouched, and the comparison after
+	 * a commit reports a mismatch since it has no readout state.
 	 */
 	if (drm_connector_index(connector) > state->max_connector_index) {
 		drm_warn(dev,
