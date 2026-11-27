@@ -315,6 +315,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_WCD937X_SDW
 	imply SND_SOC_WCD938X_SDW
 	imply SND_SOC_WCD939X_SDW
+	imply SND_SOC_WCD9378
 	imply SND_SOC_LPASS_MACRO_COMMON
 	imply SND_SOC_LPASS_RX_MACRO
 	imply SND_SOC_LPASS_TX_MACRO
@@ -2593,16 +2594,26 @@ config SND_SOC_WCD939X_SDW
 	  The WCD9390/9395 is a audio codec IC Integrated in
 	  Qualcomm SoCs like SM8650.
 
-config SND_SOC_WCD9378_SDCA
-	tristate "Qualcomm Tambora (WCD9378) SDCA codec"
+config SND_SOC_WCD9378
+	tristate "Qualcomm Tambora (WCD9378) codec"
 	depends on SOUNDWIRE
 	depends on SND_SOC_SDCA_CLASS
+	select REGMAP_SOUNDWIRE
+	select REGMAP_IRQ
+	select SND_SOC_WCD_COMMON
 	help
 	  This enables support for the Qualcomm Tambora (WCD9378) headset
-	  codec when driven via the SDCA class driver on ARM platforms
-	  without ACPI/DisCo tables. It provides the static SDCA topology
-	  and SoundWire data port properties transcribed from the factory
-	  ACPI tables.
+	  codec, found on Qualcomm SM7635 boards such as the Fairphone 6.
+	  It has three ADCs for analog microphones, mic bias supplies,
+	  headphone/earpiece outputs and MBHC.
+
+	  The same part is fused either SDCA-compliant or not and both
+	  fusings enumerate identically, so one driver serves both. An
+	  SDCA-compliant part is driven via the SDCA class driver on ARM
+	  platforms without ACPI/DisCo tables, using a static SDCA
+	  topology and SoundWire data port properties transcribed from the
+	  factory ACPI tables. A part that is not SDCA-compliant is driven
+	  directly over its SDCA control register space.
 
 config SND_SOC_WM0010
 	tristate

@@ -979,14 +979,6 @@ int wcd9378_sdca_probe(struct sdw_slave *slave,
 	struct gpio_desc *reset;
 	int ret;
 
-	/*
-	 * 0x0217:0x0110 covers both mobile (non-SDCA) and SDCA-compliant
-	 * fuse variants. Only SDCA-compliant nodes bind to this driver;
-	 * mobile-mode nodes are handled by a different driver.
-	 */
-	if (!device_property_read_bool(dev, "qcom,sdca-compliant"))
-		return -ENODEV;
-
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
 		return -ENOMEM;
@@ -1077,4 +1069,8 @@ int wcd9378_sdca_system_resume(struct device *dev)
 	return sdca_class_system_resume(&priv->class);
 }
 
-/* SoundWire slave-driver plumbing lives in wcd9378-sdw.c. */
+/*
+ * The SoundWire slave driver lives in wcd9378-sdw.c, which is shared
+ * with the non-SDCA fusing of the same part and dispatches into the
+ * entry points above for an SDCA-compliant device.
+ */
