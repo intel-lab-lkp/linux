@@ -26,6 +26,7 @@
 #include "symbol.h"
 #include "thread.h"
 #include "thread-stack.h"
+#include "time-utils.h"
 #include "tsc.h"
 #include "tool.h"
 #include "util/synthetic-events.h"
@@ -92,6 +93,9 @@ struct arm_spe {
 	u64				instructions_id;
 
 	u64				kernel_start;
+
+	struct perf_time_interval	*ptime_range;
+	int				range_num;
 
 	unsigned long			num_events;
 	u8				use_ctx_pkt_for_pid;
@@ -1077,6 +1081,19 @@ arm_spe__synth_data_source(struct arm_spe_queue *speq,
 	return data_src;
 }
 
+/*
+ * Check a record against the --time ranges. Samples outside them would only
+ * be dropped by the tool, so do not synthesize them.
+ */
+static bool arm_spe__skip_record(struct arm_spe *spe, u64 timestamp)
+{
+	if (!spe->range_num)
+		return false;
+
+	return perf_time__ranges_skip_sample(spe->ptime_range, spe->range_num,
+					     tsc_to_perf_time(timestamp, &spe->tc));
+}
+
 static int arm_spe_sample(struct arm_spe_queue *speq)
 {
 	const struct arm_spe_record *record = &speq->decoder->record;
@@ -1091,6 +1108,9 @@ static int arm_spe_sample(struct arm_spe_queue *speq)
 	if (speq->sample_count < spe->synth_opts.period)
 		return 0;
 	speq->sample_count = 0;
+
+	if (arm_spe__skip_record(spe, record->timestamp))
+		return 0;
 
 	arm_spe__sample_flags(speq);
 	data_src = arm_spe__synth_data_source(speq, record);
@@ -1253,6 +1273,17 @@ static int arm_spe_run_decoder(struct arm_spe_queue *speq, u64 *timestamp)
 	}
 
 	return 0;
+}
+
+static void arm_spe__setup_time_ranges(struct arm_spe *spe,
+				       struct itrace_synth_opts *opts)
+{
+	/* Without timestamps, samples cannot be filtered by time */
+	if (!opts || !opts->range_num || spe->timeless_decoding)
+		return;
+
+	spe->ptime_range = opts->ptime_range;
+	spe->range_num = opts->range_num;
 }
 
 static int arm_spe__setup_queue(struct arm_spe *spe,
@@ -2054,6 +2085,8 @@ int arm_spe_process_auxtrace_info(union perf_event *event,
 	 * percentages. Set it to 1 to ensure proper accounting.
 	 */
 	spe->synth_opts.period = spe->synth_opts.period ?: 1;
+
+	arm_spe__setup_time_ranges(spe, session->itrace_synth_opts);
 
 	if (spe->synth_opts.period > 1)
 		ui__warning("Arm SPE has a hardware-based sampling period.\n\n"
