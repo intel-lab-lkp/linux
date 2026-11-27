@@ -5261,9 +5261,15 @@ void ceph_put_fmode(struct ceph_inode_info *ci, int fmode, int count)
 		 * the exclusive caps from us first when another client
 		 * looks at the file, e.g. stats a file we just created.
 		 * Check again after caps_wanted_delay_min instead.
+		 *
+		 * The same goes for a file the MDS still thinks we want to
+		 * read: it keeps the filelock in MIX, and a writer on
+		 * another client has no Fb, until we tell it we don't.
 		 */
 		if (S_ISREG(ci->netfs.inode.i_mode) &&
-		    (__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR))
+		    ((__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR) ||
+		     (__ceph_caps_mds_wanted(ci, false) &
+		      (CEPH_CAP_ANY_WR | CEPH_CAP_FILE_RD))))
 			__cap_delay_requeue_idle(mdsc, ci);
 	}
 	spin_unlock(&ci->i_ceph_lock);
