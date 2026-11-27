@@ -955,12 +955,19 @@ static void pcie_aspm_cap_init(struct pcie_link_state *link, int blacklist)
 	}
 
 	/*
-	 * If ASPM not supported, don't mess with the clocks and link,
-	 * bail out now.
+	 * If ASPM not supported, don't compute anything else here.  Mark all
+	 * states enabled and disabled so that the next
+	 * pcie_config_aspm_path() writes ASPMC=0 instead of returning early,
+	 * the same way the blacklist case has always worked: the cached
+	 * support may have been removed by a HEADER quirk while firmware left
+	 * ASPM enabled on hardware that does implement it.
 	 */
 	if (!(parent->aspm_l0s_support && child->aspm_l0s_support) &&
-	    !(parent->aspm_l1_support && child->aspm_l1_support))
+	    !(parent->aspm_l1_support && child->aspm_l1_support)) {
+		link->aspm_enabled = PCIE_LINK_STATE_ASPM_ALL;
+		link->aspm_disable = PCIE_LINK_STATE_ASPM_ALL;
 		return;
+	}
 
 	/* Configure common clock before checking latencies */
 	pcie_aspm_configure_common_clock(link);
