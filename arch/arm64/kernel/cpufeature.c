@@ -3998,8 +3998,25 @@ void __init setup_boot_cpu_features(void)
 	setup_boot_cpu_capabilities();
 }
 
+static void __init apply_fujitsu_030001_workaround(void)
+{
+	struct arm64_ftr_reg *regp;
+	u64 val;
+
+	if (!cpus_have_cap(ARM64_WORKAROUND_FUJITSU_030001))
+		return;
+
+	regp = get_arm64_ftr_reg(SYS_ID_AA64ISAR0_EL1);
+	/* disable TLBI range operation */
+	val = regp->sys_val & ~ID_AA64ISAR0_EL1_TLB_MASK;
+	val |= SYS_FIELD_PREP_ENUM(ID_AA64ISAR0_EL1, TLB, OS);
+	update_cpu_ftr_reg(regp, val);
+}
+
 static void __init setup_system_capabilities(void)
 {
+	/* Apply workaround before detecting system capabilies */
+	apply_fujitsu_030001_workaround();
 	/*
 	 * The system-wide safe feature register values have been finalized.
 	 * Detect, enable, and patch alternatives for the available system
