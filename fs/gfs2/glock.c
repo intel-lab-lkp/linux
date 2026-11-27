@@ -1298,8 +1298,8 @@ int gfs2_glock_async_wait(unsigned int num_gh, struct gfs2_holder *ghs,
 		max_shift = BITS_PER_LONG - 2 - __fls(GL_GLOCK_HOLD_INCR);
 		incr = min(GL_GLOCK_HOLD_INCR << min(retries - 1, max_shift),
 			   10 * HZ - GL_GLOCK_MIN_HOLD);
-		schedule_timeout_interruptible(get_random_long() % (incr / 3));
-		if (signal_pending(current))
+		schedule_timeout_killable(get_random_long() % (incr / 3));
+		if (fatal_signal_pending(current))
 			goto interrupted;
 		timeout += (incr / 3) + get_random_long() % (incr / 3);
 	}
@@ -1311,10 +1311,10 @@ int gfs2_glock_async_wait(unsigned int num_gh, struct gfs2_holder *ghs,
 	}
 	for (;;) {
 		for (i = 0; i < num_gh; i++)
-			prepare_to_wait(waitq[i], wait + i, TASK_INTERRUPTIBLE);
+			prepare_to_wait(waitq[i], wait + i, TASK_KILLABLE);
 		if (!glocks_pending(num_gh, ghs))
 			break;
-		if (signal_pending(current)) {
+		if (fatal_signal_pending(current)) {
 			ret = -EINTR;
 			break;
 		}
@@ -1323,10 +1323,6 @@ int gfs2_glock_async_wait(unsigned int num_gh, struct gfs2_holder *ghs,
 			break;
 		if (!ret) {
 			ret = -ESTALE; /* request timed out. */
-			break;
-		}
-		if (signal_pending(current)) {
-			ret = -EINTR;
 			break;
 		}
 	}
