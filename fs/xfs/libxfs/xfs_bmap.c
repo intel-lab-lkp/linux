@@ -4520,10 +4520,12 @@ xfs_bmapi_remap(
 	error = xfs_bmap_btree_to_extents(tp, ip, cur, &logflags, whichfork);
 
 error0:
-	if (ip->i_df.if_format != XFS_DINODE_FMT_EXTENTS)
-		logflags &= ~XFS_ILOG_DEXT;
-	else if (ip->i_df.if_format != XFS_DINODE_FMT_BTREE)
-		logflags &= ~XFS_ILOG_DBROOT;
+	if ((logflags & xfs_ilog_fext(whichfork)) &&
+	    ifp->if_format != XFS_DINODE_FMT_EXTENTS)
+		logflags &= ~xfs_ilog_fext(whichfork);
+	else if ((logflags & xfs_ilog_fbroot(whichfork)) &&
+		 ifp->if_format != XFS_DINODE_FMT_BTREE)
+		logflags &= ~xfs_ilog_fbroot(whichfork);
 
 	if (logflags)
 		xfs_trans_log_inode(tp, ip, logflags);
