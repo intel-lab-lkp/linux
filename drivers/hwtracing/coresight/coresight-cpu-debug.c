@@ -321,8 +321,8 @@ static unsigned long debug_adjust_pc(struct debug_drvdata *drvdata)
 	 * case and print info for notice.
 	 */
 	if (pc & BIT(1))
-		dev_emerg(drvdata->dev,
-			  "Instruction offset is implementation defined\n");
+		dev_warn(drvdata->dev,
+			 "Instruction offset is implementation defined\n");
 	else
 		pc = (pc & EDPCSR_ARM_INST_MASK) - arm_inst_offset;
 
@@ -335,38 +335,38 @@ static void debug_dump_regs(struct debug_drvdata *drvdata)
 	struct device *dev = drvdata->dev;
 	unsigned long pc;
 
-	dev_emerg(dev, " EDPRSR:  %08x (Power:%s Reset:%s DLK:%s)\n",
-		  drvdata->edprsr,
-		  drvdata->edprsr & EDPRSR_PU ? "On" : "Off",
-		  drvdata->edprsr & EDPRSR_R ? "Yes" : "No",
-		  drvdata->edprsr & EDPRSR_DLK ? "Lock" : "Unlock");
+	dev_warn(dev, " EDPRSR:  %08x (Power:%s Reset:%s DLK:%s)\n",
+		 drvdata->edprsr,
+		 drvdata->edprsr & EDPRSR_PU ? "On" : "Off",
+		 drvdata->edprsr & EDPRSR_R ? "Yes" : "No",
+		 drvdata->edprsr & EDPRSR_DLK ? "Lock" : "Unlock");
 
 	if (!debug_access_permitted(drvdata)) {
-		dev_emerg(dev, "No permission to access debug registers!\n");
+		dev_warn(dev, "No permission to access debug registers!\n");
 		return;
 	}
 
 	if (drvdata->edpcsr == EDPCSR_PROHIBITED) {
-		dev_emerg(dev, "CPU is in Debug state or profiling is prohibited!\n");
+		dev_warn(dev, "CPU is in Debug state or profiling is prohibited!\n");
 		return;
 	}
 
 	pc = debug_adjust_pc(drvdata);
-	dev_emerg(dev, " EDPCSR:  %pS\n", (void *)pc);
+	dev_warn(dev, " EDPCSR:  %pS\n", (void *)pc);
 
 	if (drvdata->edcidsr_present)
-		dev_emerg(dev, " EDCIDSR: %08x\n", drvdata->edcidsr);
+		dev_warn(dev, " EDCIDSR: %08x\n", drvdata->edcidsr);
 
 	if (drvdata->edvidsr_present)
-		dev_emerg(dev, " EDVIDSR: %08x (State:%s Mode:%s Width:%dbits VMID:%x)\n",
-			  drvdata->edvidsr,
-			  drvdata->edvidsr & EDVIDSR_NS ?
-			  "Non-secure" : "Secure",
-			  drvdata->edvidsr & EDVIDSR_E3 ? "EL3" :
+		dev_warn(dev, " EDVIDSR: %08x (State:%s Mode:%s Width:%dbits VMID:%x)\n",
+			 drvdata->edvidsr,
+			 drvdata->edvidsr & EDVIDSR_NS ?
+			 "Non-secure" : "Secure",
+			 drvdata->edvidsr & EDVIDSR_E3 ? "EL3" :
 				(drvdata->edvidsr & EDVIDSR_E2 ?
 				 "EL2" : "EL1/0"),
-			  drvdata->edvidsr & EDVIDSR_HV ? 64 : 32,
-			  drvdata->edvidsr & (u32)EDVIDSR_VMID);
+			 drvdata->edvidsr & EDVIDSR_HV ? 64 : 32,
+			 drvdata->edvidsr & (u32)EDVIDSR_VMID);
 }
 
 static void debug_init_arch_data(void *info)
@@ -441,18 +441,18 @@ static int debug_stall_notifier_call(struct notifier_block *self,
 			continue;
 
 		if (!banner) {
-			pr_emerg("ARM external debug module:\n");
+			pr_warn("ARM external debug module:\n");
 			banner = true;
 		}
 
 		idle = cpumask_test_cpu(cpu, stall->idle);
 		if (idle && READ_ONCE(debug_skip_idle)) {
-			dev_emerg(drvdata->dev, "CPU[%d]: idle, not sampled\n",
-				  drvdata->cpu);
+			dev_warn(drvdata->dev, "CPU[%d]: idle, not sampled\n",
+				 drvdata->cpu);
 			continue;
 		}
 
-		dev_emerg(drvdata->dev, "CPU[%d]:\n", drvdata->cpu);
+		dev_warn(drvdata->dev, "CPU[%d]:\n", drvdata->cpu);
 
 		if (idle)
 			debug_read_regs(drvdata);
