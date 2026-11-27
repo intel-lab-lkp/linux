@@ -828,6 +828,7 @@ static struct platform_driver mtk_dp_phy_driver = {
 	.driver = {
 		.name = "mediatek-dp-phy",
 		.of_match_table = mtk_dp_phy_of_match,
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(mtk_dp_phy_driver);
