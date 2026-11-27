@@ -747,6 +747,7 @@ void iscsit_time2retain_work(struct work_struct *work)
 						   time2retain_work);
 	struct iscsi_portal_group *tpg = sess->tpg;
 	struct se_portal_group *se_tpg = &tpg->tpg_se_tpg;
+	bool in_use;
 
 	spin_lock_bh(&se_tpg->session_lock);
 	/* A stop after the timer fired takes ->time2retain_fired back. */
@@ -758,6 +759,26 @@ void iscsit_time2retain_work(struct work_struct *work)
 	if (atomic_read(&sess->session_reinstatement)) {
 		pr_err("Exiting Time2Retain handler because"
 				" session_reinstatement=1\n");
+		spin_unlock_bh(&se_tpg->session_lock);
+		return;
+	}
+	/*
+	 * A login that adds a connection to this session holds a usage count
+	 * from iscsi_login_non_zero_tsih_s2() until it completes.  It started
+	 * before the session failed, so there was no timer for it to stop.
+	 * Handle it like a login into a failed session: leave the session
+	 * alone, and let the login stop the timer if it succeeds or start it
+	 * again in iscsi_target_login_sess_out() if it fails.  Expiring the
+	 * session now would make iscsit_close_session() find the usage count
+	 * and give up half way, after which nothing frees the session.
+	 */
+	spin_lock(&sess->session_usage_lock);
+	in_use = sess->session_usage_count != 0;
+	spin_unlock(&sess->session_usage_lock);
+	if (in_use) {
+		pr_debug("Time2Retain timer for SID: %u expired during a login, deferring\n",
+			 sess->sid);
+		sess->time2retain_timer_flags &= ~ISCSI_TF_RUNNING;
 		spin_unlock_bh(&se_tpg->session_lock);
 		return;
 	}
