@@ -638,6 +638,8 @@ int ext4_ext_precache(struct inode *inode)
 		return -ENOMEM;
 	}
 
+	path[0].p_depth = depth;
+
 	path[0].p_hdr = ext_inode_hdr(inode);
 	ret = ext4_ext_check(inode, path[0].p_hdr, depth, 0);
 	if (ret)
