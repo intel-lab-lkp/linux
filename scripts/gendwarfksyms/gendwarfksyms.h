@@ -95,7 +95,7 @@ extern int symtypes;
 
 static inline unsigned int addr_hash(uintptr_t addr)
 {
-	return hash_ptr((const void *)addr);
+	return hash_ptr((const void *)addr, 32);
 }
 
 enum symbol_state {

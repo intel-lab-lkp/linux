@@ -15,14 +15,14 @@ static inline unsigned int hash_str(const char *s)
 /* simplified version of functions from include/linux/hash.h */
 #define GOLDEN_RATIO_32 0x61C88647
 
-static inline unsigned int hash_32(unsigned int val)
+static inline unsigned int hash_32(unsigned int val, unsigned int bits)
 {
-	return 0x61C88647 * val;
+	return bits ? (val * GOLDEN_RATIO_32) >> (32 - bits) : 0;
 }
 
-static inline unsigned int hash_ptr(const void *ptr)
+static inline unsigned int hash_ptr(const void *ptr, unsigned int bits)
 {
-	return hash_32((unsigned int)(unsigned long)ptr);
+	return hash_32((unsigned int)(unsigned long)ptr, bits);
 }
 
 #endif /* HASH_H */

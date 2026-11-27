@@ -15,7 +15,7 @@ static HASHTABLE_DEFINE(symbol_names, 1 << SYMBOL_HASH_BITS);
 
 static inline unsigned int symbol_addr_hash(const struct symbol_addr *addr)
 {
-	return hash_32(addr->section ^ addr_hash(addr->address));
+	return hash_32(addr->section ^ addr_hash(addr->address), 32);
 }
 
 static unsigned int __for_each_addr(struct symbol *sym, symbol_callback_t func,

@@ -16,7 +16,7 @@ static unsigned int map_misses;
 
 static inline unsigned int die_hash(uintptr_t addr, enum die_state state)
 {
-	return hash_32(addr_hash(addr) ^ (unsigned int)state);
+	return hash_32(addr_hash(addr) ^ (unsigned int)state, 32);
 }
 
 static void init_die(struct die *cd)

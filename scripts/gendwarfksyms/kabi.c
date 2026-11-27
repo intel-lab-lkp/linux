@@ -92,7 +92,7 @@ static HASHTABLE_DEFINE(rules, 1 << RULE_HASH_BITS);
 static inline unsigned int rule_values_hash(enum kabi_rule_type type,
 					    const char *target)
 {
-	return hash_32(type) ^ hash_str(target);
+	return hash_32(type, 32) ^ hash_str(target);
 }
 
 static inline unsigned int rule_hash(const struct rule *rule)

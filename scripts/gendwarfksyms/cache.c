@@ -18,14 +18,14 @@ void cache_set(struct cache *cache, unsigned long key, int value)
 	ci = xmalloc(sizeof(*ci));
 	ci->key = key;
 	ci->value = value;
-	hash_add(cache->cache, &ci->hash, hash_32(key));
+	hash_add(cache->cache, &ci->hash, hash_32(key, 32));
 }
 
 int cache_get(struct cache *cache, unsigned long key)
 {
 	struct cache_item *ci;
 
-	hash_for_each_possible(cache->cache, ci, hash, hash_32(key)) {
+	hash_for_each_possible(cache->cache, ci, hash, hash_32(key, 32)) {
 		if (ci->key == key)
 			return ci->value;
 	}
