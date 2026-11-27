@@ -2138,14 +2138,21 @@ static void disk_destroy_zone_wplugs_hash_table(struct gendisk *disk)
 	if (!disk->zone_wplugs_hash)
 		return;
 
-	/* Free all the zone write plugs we have. */
+	/*
+	 * Free all the zone write plugs we have. The disk is being released, so
+	 * no one can look them up anymore and there is no need to wait for an
+	 * RCU grace period. The zones state array is freed right after this.
+	 */
 	for (i = 0; i < disk_zone_wplugs_hash_size(disk); i++) {
 		while (!hlist_empty(&disk->zone_wplugs_hash[i])) {
 			zwplug = hlist_entry(disk->zone_wplugs_hash[i].first,
 					     struct blk_zone_wplug, node);
-			spin_lock_irq(&zwplug->lock);
-			disk_mark_zone_wplug_dead(zwplug);
-			spin_unlock_irq(&zwplug->lock);
+			WARN_ON_ONCE(refcount_read(&zwplug->ref) != 1);
+			WARN_ON_ONCE(zwplug->flags & BLK_ZONE_WPLUG_PLUGGED);
+			WARN_ON_ONCE(!bio_list_empty(&zwplug->bio_list));
+			hlist_del(&zwplug->node);
+			atomic_dec(&disk->nr_zone_wplugs);
+			mempool_free(zwplug, disk->zone_wplugs_pool);
 		}
 	}
 
