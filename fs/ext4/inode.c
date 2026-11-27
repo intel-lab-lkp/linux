@@ -758,6 +758,29 @@ int ext4_map_create_blocks(handle_t *handle, struct inode *inode,
 }
 
 /*
+ * Mark the unwritten range in @map as convert pending in the extent status
+ * tree. This is used by the zeroout code to ensure we don't write zeroes on
+ * such unwritten ranges and hence must be serialized against endio conversion /
+ * extent zeroout, which hold i_data_sem excl.
+ *
+ * Returns false if the extent status tree changed since @map was looked up, in
+ * which case the caller must redo the lookup.
+ */
+static bool ext4_map_mark_convert_pending(struct inode *inode,
+					  struct ext4_map_blocks *map)
+{
+	bool ok;
+
+	down_read(&EXT4_I(inode)->i_data_sem);
+	ok = map->m_seq == READ_ONCE(EXT4_I(inode)->i_es_seq);
+	if (ok)
+		ext4_es_mark_convert_pending(inode, map->m_lblk, map->m_len,
+					     map->m_pblk);
+	up_read(&EXT4_I(inode)->i_data_sem);
+	return ok;
+}
+
+/*
  * The ext4_map_blocks() function tries to look up the requested blocks,
  * and returns if the blocks are already mapped.
  *

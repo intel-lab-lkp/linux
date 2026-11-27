@@ -907,14 +907,10 @@ out:
 	return 0;
 }
 
-/*
- * ext4_es_insert_extent() adds information to an inode's extent
- * status tree. This interface is used for modifying extents. To cache
- * on-disk extents, use ext4_es_cache_extent() instead.
- */
-void ext4_es_insert_extent(struct inode *inode, ext4_lblk_t lblk,
-			   ext4_lblk_t len, ext4_fsblk_t pblk,
-			   unsigned int status, bool delalloc_reserve_used)
+static void __ext4_es_insert_extent(struct inode *inode, ext4_lblk_t lblk,
+				    ext4_lblk_t len, ext4_fsblk_t pblk,
+				    unsigned int status,
+				    bool delalloc_reserve_used, bool inc_seq)
 {
 	struct extent_status newes;
 	ext4_lblk_t end = lblk + len - 1;
@@ -1004,7 +1000,8 @@ skip_insert:
 		}
 		pending = err3;
 	}
-	ext4_es_inc_seq(inode);
+	if (inc_seq)
+		ext4_es_inc_seq(inode);
 error:
 	write_unlock(&EXT4_I(inode)->i_es_lock);
 	/*
@@ -1034,6 +1031,35 @@ error:
 	trace_ext4_es_insert_extent(inode, &newes);
 	ext4_es_print_tree(inode);
 	return;
+}
+
+/*
+ * ext4_es_insert_extent() adds information to an inode's extent
+ * status tree. This interface is used for modifying extents. To cache
+ * on-disk extents, use ext4_es_cache_extent() instead.
+ */
+void ext4_es_insert_extent(struct inode *inode, ext4_lblk_t lblk,
+			   ext4_lblk_t len, ext4_fsblk_t pblk,
+			   unsigned int status, bool delalloc_reserve_used)
+{
+	__ext4_es_insert_extent(inode, lblk, len, pblk, status,
+				delalloc_reserve_used, true);
+}
+
+/*
+ * ext4_es_mark_convert_pending() marks an already unwritten range as
+ * CONVERT_PENDING. For most of the codepaths CONVERT_PENDING is treated as
+ * unwritten everywhere (except the endio zeroout path, which is already
+ * serialized with i_data_sem) hence we don't bump the i_es_seq here.
+ *
+ * The caller must hold i_data_sem in shared (at least) and must have made sure
+ * that the range is unwritten.
+ */
+void ext4_es_mark_convert_pending(struct inode *inode, ext4_lblk_t lblk,
+				  ext4_lblk_t len, ext4_fsblk_t pblk)
+{
+	__ext4_es_insert_extent(inode, lblk, len, pblk,
+				EXTENT_STATUS_CONVERT_PENDING, false, false);
 }
 
 /*
@@ -2488,6 +2514,7 @@ out:
 #if IS_ENABLED(CONFIG_EXT4_KUNIT_TESTS)
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_init_tree);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_insert_extent);
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_mark_convert_pending);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_cache_extent);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_remove_extent);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_find_extent_range);
