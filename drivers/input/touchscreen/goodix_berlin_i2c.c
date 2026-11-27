@@ -36,6 +36,9 @@ static int goodix_berlin_i2c_probe(struct i2c_client *client)
 	struct regmap *regmap;
 	int error;
 
+	if (!ic_data)
+		return -EINVAL;
+
 	regmap = devm_regmap_init_i2c(client, &goodix_berlin_i2c_regmap_conf);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
