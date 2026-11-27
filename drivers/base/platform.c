@@ -1091,6 +1091,34 @@ int __init_or_module __platform_driver_probe(struct platform_driver *drv,
 EXPORT_SYMBOL_GPL(__platform_driver_probe);
 
 /**
+ * platform_get_match_data - get match data from fwnode or device ID
+ * @pdev: platform device to get data of
+ *
+ * Get match data from fwnode if available, otherwise get match data
+ * from pdev's platform_device_id->driver_data. driver_data is
+ * cast into a void* pointer.
+ *
+ * Return: -ENODATA if no match data is available.
+ */
+const void *platform_get_match_data(const struct platform_device *pdev)
+{
+	const struct platform_device_id *id;
+	const void *ret;
+
+	ret = device_get_match_data(&pdev->dev);
+	if (ret)
+		return ret;
+
+	id = platform_get_device_id(pdev);
+	if (id && id->driver_data)
+		return (const void *)id->driver_data;
+
+	return ERR_PTR(dev_err_probe(&pdev->dev, -ENODATA,
+				     "no match data available"));
+}
+EXPORT_SYMBOL_GPL(platform_get_match_data);
+
+/**
  * __platform_create_bundle - register driver and create corresponding device
  * @driver: platform driver structure
  * @probe: the driver probe routine, probably from an __init section
