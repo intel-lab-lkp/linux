@@ -8,8 +8,8 @@
 #include "eyeq6h.dtsi"
 
 / {
-	compatible = "mobileye,eyeq6h-epm6", "mobileye,eyeq6h";
 	model = "Mobile EyeQ6H MP6 Evaluation board";
+	compatible = "mobileye,eyeq6h-epm6", "mobileye,eyeq6h";
 
 	chosen {
 		stdout-path = "serial0:921600n8";
