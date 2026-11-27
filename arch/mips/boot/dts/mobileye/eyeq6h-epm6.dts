@@ -20,3 +20,15 @@
 		reg = <0x1 0x00000000 0x1 0x00000000>;
 	};
 };
+
+&i2c3 {
+	clock-frequency = <400000>;
+	i2c-transfer-timeout-us = <100000>;
+
+	status = "okay";
+
+	temperature-sensor@48 {
+		compatible = "ti,tmp101";
+		reg = <0x48>;
+	};
+};

@@ -13,6 +13,10 @@
 
 	aliases {
 		serial0 = &uart0;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
 	};
 
 	xtal: clock-30000000 {
@@ -79,6 +83,38 @@
 			clock-names = "uartclk", "apb_pclk";
 		};
 
+		i2c0: i2c@d3333000 {
+			compatible = "mobileye,eyeq6h-i2c", "arm,primecell";
+			reg = <0x0 0xd3333000 0x0 0x1000>;
+			interrupts = <GIC_SHARED 37 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&olb_west EQ6HC_WEST_I2C_SER>,
+				 <&olb_west EQ6HC_WEST_PER_OCC>;
+			clock-names = "i2cclk", "apb_pclk";
+			resets = <&olb_west 5>;
+			pinctrl-0 = <&i2c0_pins>;
+			pinctrl-names = "default";
+
+			status = "disabled";
+		};
+
+		i2c1: i2c@d3334000 {
+			compatible = "mobileye,eyeq6h-i2c", "arm,primecell";
+			reg = <0x0 0xd3334000 0x0 0x1000>;
+			interrupts = <GIC_SHARED 38 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&olb_west EQ6HC_WEST_I2C_SER>,
+				 <&olb_west EQ6HC_WEST_PER_OCC>;
+			clock-names = "i2cclk", "apb_pclk";
+			resets = <&olb_west 6>;
+			pinctrl-0 = <&i2c1_pins>;
+			pinctrl-names = "default";
+
+			status = "disabled";
+		};
+
 		pinctrl_west: pinctrl@d3337000 {
 			compatible = "pinctrl-single";
 			reg = <0x0 0xd3337000 0x0 0xb0>;
@@ -94,6 +130,38 @@
 			#clock-cells = <1>;
 			clocks = <&xtal>;
 			clock-names = "ref";
+		};
+
+		i2c2: i2c@d3353000 {
+			compatible = "mobileye,eyeq6h-i2c", "arm,primecell";
+			reg = <0x0 0xd3353000 0x0 0x1000>;
+			interrupts = <GIC_SHARED 39 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&olb_east EQ6HC_EAST_I2C_SER>,
+				 <&olb_east EQ6HC_EAST_PER_OCC>;
+			clock-names = "i2cclk", "apb_pclk";
+			resets = <&olb_east 5>;
+			pinctrl-0 = <&i2c2_pins>;
+			pinctrl-names = "default";
+
+			status = "disabled";
+		};
+
+		i2c3: i2c@d3354000 {
+			compatible = "mobileye,eyeq6h-i2c", "arm,primecell";
+			reg = <0x0 0xd3354000 0x0 0x1000>;
+			interrupts = <GIC_SHARED 40 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&olb_east EQ6HC_EAST_I2C_SER>,
+				 <&olb_east EQ6HC_EAST_PER_OCC>;
+			clock-names = "i2cclk", "apb_pclk";
+			resets = <&olb_east 6>;
+			pinctrl-0 = <&i2c3_pins>;
+			pinctrl-names = "default";
+
+			status = "disabled";
 		};
 
 		pinctrl_east: pinctrl@d3357000 {
