@@ -116,7 +116,13 @@ static int
 iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_vq)
 {
 	struct iris_inst *inst = priv;
+	struct iris_core *core = inst->core;
+	const struct platform_inst_fw_cap *caps;
 	int ret;
+
+	/* inst->fw_caps is set up later, in iris_vdec/venc_inst_init(). */
+	caps = inst->domain == DECODER ? core->inst_fw_caps_dec :
+					 core->inst_fw_caps_enc;
 
 	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
@@ -140,6 +146,8 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
 	dst_vq->drv_priv = inst;
 	dst_vq->buf_struct_size = sizeof(struct iris_buffer);
 	dst_vq->min_reqbufs_allocation = MIN_BUFFERS;
+	if (caps[OUTPUT_BUF_HOST_MAX_COUNT].cap_id)
+		dst_vq->max_num_buffers = caps[OUTPUT_BUF_HOST_MAX_COUNT].value;
 	dst_vq->dev = inst->core->dev;
 	dst_vq->lock = &inst->ctx_q_lock;
 
