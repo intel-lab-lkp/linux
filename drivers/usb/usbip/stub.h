@@ -75,7 +75,6 @@ struct bus_id_priv {
 	char status;
 	int interf_count;
 	struct stub_device *sdev;
-	struct usb_device *udev;
 	char shutdown_busid;
 	spinlock_t busid_lock;
 };

@@ -371,7 +371,6 @@ static int stub_probe(struct usb_device *udev)
 	dev_set_drvdata(&udev->dev, sdev);
 
 	busid_priv->sdev = sdev;
-	busid_priv->udev = udev;
 
 	save_status = busid_priv->status;
 	busid_priv->status = STUB_BUSID_ALLOC;

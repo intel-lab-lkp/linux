@@ -196,18 +196,28 @@ static ssize_t match_busid_store(struct device_driver *dev, const char *buf,
 }
 static DRIVER_ATTR_RW(match_busid);
 
-static int do_rebind(char *busid, struct bus_id_priv *busid_priv)
+static int do_rebind(char *busid)
 {
+	struct device *dev;
 	int ret = 0;
 
+	/*
+	 * Look the device up by name: it may have been disconnected and
+	 * freed since it was bound to usbip-host.
+	 */
+	dev = bus_find_device_by_name(stub_driver.driver.bus, NULL, busid);
+	if (!dev)
+		return -ENODEV;
+
 	/* device_attach() callers should hold parent lock for USB */
-	if (busid_priv->udev->dev.parent)
-		device_lock(busid_priv->udev->dev.parent);
-	ret = device_attach(&busid_priv->udev->dev);
-	if (busid_priv->udev->dev.parent)
-		device_unlock(busid_priv->udev->dev.parent);
+	if (dev->parent)
+		device_lock(dev->parent);
+	ret = device_attach(dev);
+	if (dev->parent)
+		device_unlock(dev->parent);
 	if (ret < 0)
-		dev_err(&busid_priv->udev->dev, "rebind failed\n");
+		dev_err(dev, "rebind failed\n");
+	put_device(dev);
 	return ret;
 }
 
@@ -232,8 +242,7 @@ static void stub_device_rebind(void)
 	for (i = 0; i < MAX_BUSID; i++) {
 		if (busid_table[i].name[0] &&
 		    busid_table[i].shutdown_busid) {
-			busid_priv = &(busid_table[i]);
-			do_rebind(busid_table[i].name, busid_priv);
+			do_rebind(busid_table[i].name);
 		}
 	}
 #endif
@@ -261,8 +270,9 @@ static ssize_t rebind_store(struct device_driver *dev, const char *buf,
 	/* release the busid lock */
 	put_busid_priv(bid);
 
-	ret = do_rebind((char *) buf, bid);
-	if (ret < 0)
+	ret = do_rebind((char *) buf);
+	/* a device disconnected meanwhile has nothing to rebind */
+	if (ret < 0 && ret != -ENODEV)
 		return ret;
 
 	/* delete device from busid_table */
