@@ -402,7 +402,7 @@ static u32 crypto4xx_get_n_sd(struct crypto4xx_device *dev, int n)
 
 	retval = dev->sdr_head;
 	tmp = (dev->sdr_head + n) % PPC4XX_NUM_SD;
-	if (dev->sdr_head > dev->gdr_tail) {
+	if (dev->sdr_head > dev->sdr_tail) {
 		if (tmp < dev->sdr_head && tmp >= dev->sdr_tail)
 			return ERING_WAS_FULL;
 	} else if (dev->sdr_head < dev->sdr_tail) {
