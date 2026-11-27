@@ -1862,6 +1862,39 @@ static void nilfs_abort_logs(struct list_head *logs, int err)
 	nilfs_end_folio_io(fs_folio, err);
 }
 
+/**
+ * nilfs_cancel_block_relocation - cancel relocation of GC-targeted blocks
+ * @logs: list of segment buffers whose log write failed or was aborted
+ *
+ * nilfs_cancel_block_relocation() iterates through the payload buffers of
+ * each segment buffer in @logs (excluding the super root block) and calls
+ * nilfs_bmap_undo_assign() to revert the DAT mappings of blocks relocated
+ * by garbage collection.  This is necessary to prevent subsequent data reads
+ * or B-tree lookups from accessing unwritten block locations via the DAT
+ * after GC aborts on error and discards the cached GC inodes.
+ */
+static void nilfs_cancel_block_relocation(struct list_head *logs)
+{
+	struct nilfs_segment_buffer *segbuf;
+	struct buffer_head *bh;
+	struct inode *inode;
+
+	list_for_each_entry(segbuf, logs, sb_list) {
+		list_for_each_entry(bh, &segbuf->sb_payload_buffers,
+				    b_assoc_buffers) {
+			if (bh == segbuf->sb_super_root)
+				break;
+			inode = bh->b_folio->mapping->host;
+			/*
+			 * NILFS_I(inode)->i_bmap points to the primary inode's
+			 * bmap structure, whether the inode serves as a cache
+			 * for B-tree nodes or as the primary inode itself.
+			 */
+			nilfs_bmap_undo_assign(NILFS_I(inode)->i_bmap, bh);
+		}
+	}
+}
+
 static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 					     struct the_nilfs *nilfs, int err)
 {
@@ -1876,6 +1909,8 @@ static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 	if (list_empty(&logs))
 		return; /* if the first segment buffer preparation failed */
 
+	if (nilfs_doing_gc())
+		nilfs_cancel_block_relocation(&logs);
 	nilfs_cancel_segusage(&logs, nilfs->ns_sufile);
 	nilfs_free_incomplete_logs(&logs, nilfs);
 

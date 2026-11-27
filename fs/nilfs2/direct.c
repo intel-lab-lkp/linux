@@ -375,6 +375,7 @@ static const struct nilfs_bmap_operations nilfs_direct_ops = {
 	.bop_lookup_dirty_buffers	=	NULL,
 
 	.bop_assign		=	nilfs_direct_assign,
+	.bop_undo_assign	=	NULL,
 	.bop_mark		=	NULL,
 
 	.bop_seek_key		=	nilfs_direct_seek_key,
