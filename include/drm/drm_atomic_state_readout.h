@@ -3,6 +3,8 @@
 #ifndef DRM_ATOMIC_SRO_H_
 #define DRM_ATOMIC_SRO_H_
 
+#include <linux/types.h>
+
 struct drm_connector;
 struct drm_connector_state;
 struct drm_crtc;
@@ -13,6 +15,17 @@ struct drm_plane_state;
 struct drm_printer;
 struct drm_private_obj;
 struct drm_private_state;
+
+enum drm_atomic_sro_status_values {
+	DRM_ATOMIC_SRO_DISABLED = 0,
+	DRM_ATOMIC_SRO_ENABLED,
+	DRM_ATOMIC_SRO_SKIP_MISSING_COMPARE,
+	DRM_ATOMIC_SRO_SKIP_MISSING_READOUT,
+};
+
+extern unsigned int drm_atomic_sro_status;
+
+bool drm_atomic_sro_device_can_readout(struct drm_device *dev);
 
 /**
  * struct __drm_atomic_sro_plane - plane entry of a &struct drm_atomic_sro_state

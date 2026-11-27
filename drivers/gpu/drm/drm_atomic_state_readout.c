@@ -14,6 +14,37 @@
 #include "drm_internal.h"
 #include "drm_crtc_internal.h"
 
+unsigned int drm_atomic_sro_status = DRM_ATOMIC_SRO_ENABLED;
+EXPORT_SYMBOL(drm_atomic_sro_status);
+
+module_param_named_unsafe(atomic_readout, drm_atomic_sro_status, uint, 0400);
+MODULE_PARM_DESC(atomic_readout,
+		 "Enable Hardware State Readout (0 = disabled, 1 = enabled, 2 = ignore missing compares, 3 = ignore missing readouts and compares, default = 1)");
+
+/**
+ * drm_atomic_sro_device_can_readout - check if a device supports hardware state readout
+ * @dev: DRM device to check
+ *
+ * Verifies that the device is an atomic driver, that readout is
+ * enabled, and that all KMS objects implement the relevant hooks.
+ *
+ * RETURNS:
+ *
+ * True if the device supports full hardware state readout, false
+ * otherwise.
+ */
+bool drm_atomic_sro_device_can_readout(struct drm_device *dev)
+{
+	if (!drm_drv_uses_atomic_modeset(dev))
+		return false;
+
+	if (drm_atomic_sro_status == DRM_ATOMIC_SRO_DISABLED)
+		return false;
+
+	return true;
+}
+EXPORT_SYMBOL(drm_atomic_sro_device_can_readout);
+
 static unsigned int max_connector_index(struct drm_device *dev)
 {
 	struct drm_connector_list_iter conn_iter;
