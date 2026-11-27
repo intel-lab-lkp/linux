@@ -1347,6 +1347,15 @@ static int intel_psr_entry_setup_frames(struct intel_dp *intel_dp,
 		return -ETIME;
 	}
 
+	/*
+	 * Before display version 20 the setup time is only checked against
+	 * the vblank length, never programmed, so a quirk can skip the check
+	 * for panels that report a setup time they don't need.
+	 */
+	if (DISPLAY_VER(display) < 20 &&
+	    intel_has_dpcd_quirk(intel_dp, QUIRK_IGNORE_PSR_SETUP_TIME))
+		return 0;
+
 	if (intel_usecs_to_scanlines(adjusted_mode, psr_setup_time) >
 	    adjusted_mode->crtc_vtotal - adjusted_mode->crtc_vdisplay - 1) {
 		if (DISPLAY_VER(display) >= 20) {
