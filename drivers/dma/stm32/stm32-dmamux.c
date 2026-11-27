@@ -389,8 +389,14 @@ static const struct of_device_id stm32_dmamux_match[] = {
 	{},
 };
 
+static void stm32_dmamux_remove(struct platform_device *pdev)
+{
+	of_dma_router_free(pdev->dev.of_node);
+}
+
 static struct platform_driver stm32_dmamux_driver = {
 	.probe	= stm32_dmamux_probe,
+	.remove	= stm32_dmamux_remove,
 	.driver = {
 		.name = "stm32-dmamux",
 		.of_match_table = stm32_dmamux_match,
