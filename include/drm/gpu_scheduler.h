@@ -304,6 +304,25 @@ struct drm_sched_fence {
 	struct dma_fence		finished;
 
 	/**
+	 * @ts_lock: Lock used for @start_ts and @finished_ts.
+	 */
+	spinlock_t			ts_lock;
+
+	/**
+	 * @start_ts: ktime of fence GPU execution start or 0 is not started.
+	 *
+	 * Must be accessed via helpers.
+	 */
+	ktime_t				start_ts;
+
+	/**
+	 * @finished_ts: ktime of fence GPU execution end or 0 if not finished.
+	 *
+	 * Must be accessed via helpers.
+	 */
+	ktime_t				finished_ts;
+
+	/**
 	 * @deadline: deadline set on &drm_sched_fence.finished which
 	 * potentially needs to be propagated to &drm_sched_fence.parent
 	 */
@@ -338,6 +357,26 @@ struct drm_sched_fence {
 };
 
 struct drm_sched_fence *to_drm_sched_fence(struct dma_fence *f);
+
+/**
+ * drm_sched_fence_get_times() - Get scheduler fence start and finished times
+ * @fence: Scheduler fence
+ * @scheduled: Pointer to scheduled time storage
+ * @finished: Pointer to finished time storage
+ *
+ * Obtains scheduler fence scheduled and finished times.
+ */
+static inline void
+drm_sched_fence_get_times(struct drm_sched_fence *fence,
+			  ktime_t *scheduled, ktime_t *finished)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&fence->ts_lock, flags);
+	*scheduled = fence->start_ts;
+	*finished = fence->finished_ts;
+	spin_unlock_irqrestore(&fence->ts_lock, flags);
+}
 
 /**
  * struct drm_sched_job - A job to be run by an entity.
