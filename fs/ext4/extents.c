@@ -3325,9 +3325,6 @@ out:
 		path = err ? ERR_PTR(err) : ERR_PTR(insert_err);
 	}
 out_path:
-	if (IS_ERR(path))
-		/* Remove all remaining potentially stale extents. */
-		ext4_es_remove_extent(inode, ee_block, ee_len);
 	ext4_ext_show_leaf(inode, path);
 	return path;
 }
