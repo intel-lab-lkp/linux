@@ -590,30 +590,31 @@ static int __debug_probe(struct device *dev, struct resource *res)
 	drvdata->base = base;
 
 	cpus_read_lock();
-	per_cpu(debug_drvdata, drvdata->cpu) = drvdata;
 	ret = smp_call_function_single(drvdata->cpu, debug_init_arch_data,
 				       drvdata, 1);
 	cpus_read_unlock();
 
 	if (ret) {
 		dev_err(dev, "CPU%d debug arch init failed\n", drvdata->cpu);
-		goto err;
+		return ret;
 	}
 
 	if (!drvdata->edpcsr_present) {
 		dev_err(dev, "CPU%d sample-based profiling isn't implemented\n",
 			drvdata->cpu);
-		ret = -ENXIO;
-		goto err;
+		return -ENXIO;
 	}
 
 	if (!debug_count++) {
 		ret = debug_func_init();
-		if (ret)
-			goto err_func_init;
+		if (ret) {
+			debug_count--;
+			return ret;
+		}
 	}
 
 	mutex_lock(&debug_lock);
+	per_cpu(debug_drvdata, drvdata->cpu) = drvdata;
 	/* Turn off debug power domain if debugging is disabled */
 	if (!debug_enable)
 		pm_runtime_put(dev);
@@ -621,12 +622,6 @@ static int __debug_probe(struct device *dev, struct resource *res)
 
 	dev_info(dev, "Coresight debug-CPU%d initialized\n", drvdata->cpu);
 	return 0;
-
-err_func_init:
-	debug_count--;
-err:
-	per_cpu(debug_drvdata, drvdata->cpu) = NULL;
-	return ret;
 }
 
 static int debug_probe(struct amba_device *adev, const struct amba_id *id)
@@ -638,9 +633,8 @@ static void __debug_remove(struct device *dev)
 {
 	struct debug_drvdata *drvdata = dev_get_drvdata(dev);
 
-	per_cpu(debug_drvdata, drvdata->cpu) = NULL;
-
 	mutex_lock(&debug_lock);
+	per_cpu(debug_drvdata, drvdata->cpu) = NULL;
 	/* Turn off debug power domain before rmmod the module */
 	if (debug_enable)
 		pm_runtime_put(dev);
