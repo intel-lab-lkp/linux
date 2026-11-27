@@ -541,10 +541,12 @@ static void raid1_end_write_request(struct bio *bio)
 		 * has safely reached all non-writemostly
 		 * disks. Setting the Returned bit ensures that this
 		 * gets done only once -- we don't ever want to return
-		 * -EIO here, instead we'll wait
+		 * -EIO here, instead we'll wait. A write with a failed
+		 * copy is held.
 		 */
 		if (atomic_read(&r1_bio->behind_remaining) >= (atomic_read(&r1_bio->remaining)-1) &&
-		    test_bit(R1BIO_Uptodate, &r1_bio->state)) {
+		    test_bit(R1BIO_Uptodate, &r1_bio->state) &&
+		    !test_bit(R1BIO_WriteError, &r1_bio->state)) {
 			/* Maybe we can return now */
 			if (!test_and_set_bit(R1BIO_Returned, &r1_bio->state)) {
 				struct bio *mbio = r1_bio->master_bio;
