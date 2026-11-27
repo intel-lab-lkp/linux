@@ -30,7 +30,15 @@
 #define OV7251_CHIP_ID_HIGH_BYTE	0x77
 #define OV7251_CHIP_ID_LOW		0x300b
 #define OV7251_CHIP_ID_LOW_BYTE		0x50
+#define OV7251_SC_IO_CTRL1		0x3005
+#define OV7251_IO_CTRL1_STROBE_EN	BIT(3)
+#define OV7251_SC_GP_IO_SEL1		0x3027
 #define OV7251_SC_GP_IO_IN1		0x3029
+#define OV7251_STROBE_PATTERN		0x3b81
+#define OV7251_STROBE_PATTERN_ALL	0xff
+#define OV7251_STROBE_SPAN_H		0x3b8e
+#define OV7251_STROBE_SPAN_L		0x3b8f
+#define OV7251_STROBE_SPAN_DEFAULT	0x0200
 #define OV7251_AEC_EXPO_0		0x3500
 #define OV7251_AEC_EXPO_1		0x3501
 #define OV7251_AEC_EXPO_2		0x3502
@@ -979,6 +987,37 @@ static int ov7251_set_hflip(struct ov7251 *ov7251, s32 value)
 	return ret;
 }
 
+static int ov7251_set_strobe(struct ov7251 *ov7251, bool enable)
+{
+	int ret;
+
+	if (enable) {
+		ret = ov7251_write_reg(ov7251, OV7251_STROBE_PATTERN,
+				       OV7251_STROBE_PATTERN_ALL);
+		if (ret)
+			return ret;
+
+		ret = ov7251_write_reg(ov7251, OV7251_STROBE_SPAN_H,
+				       OV7251_STROBE_SPAN_DEFAULT >> 8);
+		if (ret)
+			return ret;
+
+		ret = ov7251_write_reg(ov7251, OV7251_STROBE_SPAN_L,
+				       OV7251_STROBE_SPAN_DEFAULT & 0xff);
+		if (ret)
+			return ret;
+
+		ret = ov7251_write_reg(ov7251, OV7251_SC_GP_IO_SEL1, 0x00);
+		if (ret)
+			return ret;
+
+		return ov7251_write_reg(ov7251, OV7251_SC_IO_CTRL1,
+					OV7251_IO_CTRL1_STROBE_EN);
+	}
+
+	return ov7251_write_reg(ov7251, OV7251_SC_IO_CTRL1, 0x00);
+}
+
 static int ov7251_set_vflip(struct ov7251 *ov7251, s32 value)
 {
 	u8 val = ov7251->timing_format1;
@@ -1071,6 +1110,9 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_VBLANK:
 		ret = ov7251_vts_configure(ov7251, ctrl->val);
+		break;
+	case V4L2_CID_FLASH_STROBE_OE:
+		ret = ov7251_set_strobe(ov7251, ctrl->val);
 		break;
 	default:
 		ret = -EINVAL;
@@ -1394,6 +1436,7 @@ static int ov7251_s_stream(struct v4l2_subdev *subdev, int enable)
 		if (ret)
 			goto err_power_down;
 	} else {
+		ov7251_set_strobe(ov7251, false);
 		ret = ov7251_write_reg(ov7251, OV7251_SC_MODE_SELECT,
 				       OV7251_SC_MODE_SELECT_SW_STANDBY);
 		pm_runtime_mark_last_busy(ov7251->dev);
@@ -1594,7 +1637,7 @@ static int ov7251_init_ctrls(struct ov7251 *ov7251)
 	s64 pixel_rate;
 	int hblank;
 
-	v4l2_ctrl_handler_init(&ov7251->ctrls, 7);
+	v4l2_ctrl_handler_init(&ov7251->ctrls, 8);
 	ov7251->ctrls.lock = &ov7251->lock;
 
 	v4l2_ctrl_new_std(&ov7251->ctrls, &ov7251_ctrl_ops,
@@ -1609,6 +1652,8 @@ static int ov7251_init_ctrls(struct ov7251 *ov7251)
 				     V4L2_CID_TEST_PATTERN,
 				     ARRAY_SIZE(ov7251_test_pattern_menu) - 1,
 				     0, 0, ov7251_test_pattern_menu);
+	v4l2_ctrl_new_std(&ov7251->ctrls, &ov7251_ctrl_ops,
+			  V4L2_CID_FLASH_STROBE_OE, 0, 1, 1, 0);
 
 	pixel_rate = pixel_rates[ov7251->link_freq_idx];
 	ov7251->pixel_clock = v4l2_ctrl_new_std(&ov7251->ctrls,
