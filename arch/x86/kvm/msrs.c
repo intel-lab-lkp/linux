@@ -952,12 +952,40 @@ fastpath_t handle_fastpath_wrmsr_imm(struct kvm_vcpu *vcpu, u32 msr, int reg)
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(handle_fastpath_wrmsr_imm);
 
+/*
+ * Act on what userspace answered in msr.error.  Returns 1 if nothing is left
+ * to do for the access, or -EINVAL; otherwise 0, with @fail set for the
+ * common completion, which retires the instruction or injects #GP by
+ * whatever means the guest needs.
+ *
+ * Without KVM_CAP_X86_MSR_EXIT_INSN any error is a #GP.  So it is for a
+ * guest with protected state, which kvm_insn_uncompleted() only completes.
+ */
+static int kvm_msr_exit_answer(struct kvm_vcpu *vcpu, bool *fail)
+{
+	u8 error = READ_ONCE(vcpu->run->msr.error);
+
+	*fail = error;
+
+	if (!vcpu->kvm->arch.user_space_msr_insn ||
+	    error == KVM_INSN_COMPLETE || error == KVM_INSN_GP)
+		return 0;
+
+	return kvm_insn_uncompleted(vcpu, error);
+}
+
 static void complete_userspace_rdmsr(struct kvm_vcpu *vcpu)
 {
-	if (!vcpu->run->msr.error) {
-		kvm_eax_write(vcpu, vcpu->run->msr.data);
-		kvm_edx_write(vcpu, vcpu->run->msr.data >> 32);
-	}
+	u64 data = READ_ONCE(vcpu->run->msr.data);
+
+	kvm_eax_write(vcpu, data);
+	kvm_edx_write(vcpu, data >> 32);
+}
+
+static void complete_userspace_rdmsr_imm(struct kvm_vcpu *vcpu)
+{
+	kvm_register_write(vcpu, vcpu->arch.cui_rdmsr_imm_reg,
+			   READ_ONCE(vcpu->run->msr.data));
 }
 
 static int complete_emulated_insn_gp(struct kvm_vcpu *vcpu, int err)
@@ -971,35 +999,52 @@ static int complete_emulated_insn_gp(struct kvm_vcpu *vcpu, int err)
 				       EMULTYPE_COMPLETE_USER_EXIT);
 }
 
+/*
+ * The one completion of an MSR exit: @emulated says whether the emulator or
+ * an intercept raised it, and @result writes what a successful read returned.
+ */
+static int complete_msr_access(struct kvm_vcpu *vcpu, bool emulated,
+			       void (*result)(struct kvm_vcpu *vcpu))
+{
+	bool fail;
+	int r;
+
+	r = kvm_msr_exit_answer(vcpu, &fail);
+	if (r)
+		return r;
+
+	if (!fail && result)
+		result(vcpu);
+
+	if (emulated)
+		return complete_emulated_insn_gp(vcpu, fail);
+
+	return kvm_x86_call(complete_emulated_msr)(vcpu, fail);
+}
+
 static int complete_emulated_msr_access(struct kvm_vcpu *vcpu)
 {
-	return complete_emulated_insn_gp(vcpu, vcpu->run->msr.error);
+	return complete_msr_access(vcpu, true, NULL);
 }
 
 static int complete_emulated_rdmsr(struct kvm_vcpu *vcpu)
 {
-	complete_userspace_rdmsr(vcpu);
-	return complete_emulated_msr_access(vcpu);
+	return complete_msr_access(vcpu, true, complete_userspace_rdmsr);
 }
 
 static int complete_fast_msr_access(struct kvm_vcpu *vcpu)
 {
-	return kvm_x86_call(complete_emulated_msr)(vcpu, vcpu->run->msr.error);
+	return complete_msr_access(vcpu, false, NULL);
 }
 
 static int complete_fast_rdmsr(struct kvm_vcpu *vcpu)
 {
-	complete_userspace_rdmsr(vcpu);
-	return complete_fast_msr_access(vcpu);
+	return complete_msr_access(vcpu, false, complete_userspace_rdmsr);
 }
 
 static int complete_fast_rdmsr_imm(struct kvm_vcpu *vcpu)
 {
-	if (!vcpu->run->msr.error)
-		kvm_register_write(vcpu, vcpu->arch.cui_rdmsr_imm_reg,
-				   vcpu->run->msr.data);
-
-	return complete_fast_msr_access(vcpu);
+	return complete_msr_access(vcpu, false, complete_userspace_rdmsr_imm);
 }
 
 static u64 kvm_msr_reason(int r)

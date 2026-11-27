@@ -431,7 +431,7 @@ struct kvm_run {
 		} arm_nisv;
 		/* KVM_EXIT_X86_RDMSR / KVM_EXIT_X86_WRMSR */
 		struct {
-			__u8 error; /* user -> kernel */
+			__u8 error; /* in: KVM_INSN_* */
 			__u8 pad[7];
 #define KVM_MSR_EXIT_REASON_INVAL	(1 << 0)
 #define KVM_MSR_EXIT_REASON_UNKNOWN	(1 << 1)
@@ -1009,6 +1009,7 @@ struct kvm_enable_cap {
 #define KVM_CAP_PPC_COMPAT_CAPS 250
 #define KVM_CAP_ARM_PMU_V3_STRICT 251
 #define KVM_CAP_GUEST_MEMFD_MEMORY_ATTRIBUTES 252
+#define KVM_CAP_X86_MSR_EXIT_INSN 253
 
 struct kvm_irq_routing_irqchip {
 	__u32 irqchip;

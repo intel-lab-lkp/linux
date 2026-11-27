@@ -7441,7 +7441,7 @@ non-zero value, indicating that FEAT_LS64* is enabled.
 
 		/* KVM_EXIT_X86_RDMSR / KVM_EXIT_X86_WRMSR */
 		struct {
-			__u8 error; /* user -> kernel */
+			__u8 error; /* in: KVM_INSN_* */
 			__u8 pad[7];
 			__u32 reason; /* kernel -> user */
 			__u32 index; /* kernel -> user */
@@ -7476,6 +7476,17 @@ For KVM_EXIT_X86_WRMSR, the "index" field tells userspace which MSR the guest
 wants to write. Once finished processing the event, userspace must continue
 vCPU execution. If the MSR write was unsuccessful, userspace also sets the
 "error" field to "1".
+
+Any non-zero "error" injects the #GP, unless KVM_CAP_X86_MSR_EXIT_INSN
+is enabled.  "error" then takes one of the KVM_INSN_* values (see
+:ref:`the description of completion <kvm_insn_action>`), of which zero
+and one are the success and the #GP described above.  KVM_INSN_UD
+injects #UD instead, and KVM_INSN_RESUME tells KVM to do nothing for the
+access: "data" is ignored, no register is written, nothing is injected
+and RIP is left alone.  For a guest whose register state is protected
+(SEV-ES, SEV-SNP and TDX, a debuggable TD included) KVM can neither
+leave the access unanswered nor inject #UD, and every non-zero value
+fails the access like KVM_INSN_GP, with or without the capability.
 
 See KVM_X86_SET_MSR_FILTER for details on the interaction with MSR filtering.
 
@@ -9230,6 +9241,27 @@ through hugetlbfs can be enabled for a VM. After the capability is
 enabled, cmma can't be enabled anymore and pfmfi and the storage key
 interpretation are disabled. If cmma has already been enabled or the
 hpage_2g module parameter is not set to 1, -EINVAL is returned.
+
+7.48 KVM_CAP_X86_MSR_EXIT_INSN
+------------------------------
+
+:Architectures: x86
+:Target: VM
+:Parameters: args[0] is 1 to enable, 0 to disable
+:Returns: 0 on success, -EINVAL if args[0] is any other value
+
+With this capability enabled, the "error" field of every
+KVM_EXIT_X86_RDMSR and KVM_EXIT_X86_WRMSR exit takes a KVM_INSN_* value,
+whichever of the KVM_MSR_EXIT_REASON_* reasons caused the exit.
+KVM_INSN_UD, and KVM_INSN_RESUME, which leaves the access for userspace
+to resolve, become available, and other values fail KVM_RUN with -EINVAL
+instead of injecting #GP.  It is disabled by default because existing
+VMMs may pass any non-zero value for a failed access.  The capability
+has no effect on which accesses exit; that is still selected with
+KVM_CAP_X86_USER_SPACE_MSR and KVM_X86_SET_MSR_FILTER.
+
+A guest whose register state is protected is the exception: see the
+description of those exits.
 
 8. Other capabilities.
 ======================

@@ -2276,6 +2276,7 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 	case KVM_CAP_SET_GUEST_DEBUG:
 	case KVM_CAP_LAST_CPU:
 	case KVM_CAP_X86_USER_SPACE_MSR:
+	case KVM_CAP_X86_MSR_EXIT_INSN:
 	case KVM_CAP_X86_MSR_FILTER:
 	case KVM_CAP_ENFORCE_PV_FEATURE_CPUID:
 #ifdef CONFIG_X86_SGX_KVM
@@ -4089,6 +4090,13 @@ disable_exits_unlock:
 		if (cap->args[0] & ~KVM_MSR_EXIT_REASON_VALID_MASK)
 			break;
 		kvm->arch.user_space_msr_mask = cap->args[0];
+		r = 0;
+		break;
+	case KVM_CAP_X86_MSR_EXIT_INSN:
+		r = -EINVAL;
+		if (cap->args[0] > 1)
+			break;
+		kvm->arch.user_space_msr_insn = cap->args[0];
 		r = 0;
 		break;
 	case KVM_CAP_X86_BUS_LOCK_EXIT:

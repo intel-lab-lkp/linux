@@ -1297,6 +1297,8 @@ struct kvm_arch {
 	 * the opportunity to look at it.
 	 */
 	bool exit_on_emulation_error;
+	/* msr.error takes KVM_INSN_*, see KVM_CAP_X86_MSR_EXIT_INSN */
+	bool user_space_msr_insn;
 
 	/* Deflect RDMSR and WRMSR to user space when they trigger a #GP */
 	u32 user_space_msr_mask;
