@@ -779,7 +779,7 @@ mac802154_send_association_resp_locked(struct ieee802154_sub_if_data *sdata,
 		return ret;
 	}
 
-	ret = ieee802154_mlme_tx_locked(local, sdata, skb);
+	ret = ieee802154_mlme_tx_hw(local, sdata, skb);
 	if (ret) {
 		dev_warn(&sdata->dev->dev,
 			 "No ASSOC RESP ACK received from %8phC\n", &teaddr);

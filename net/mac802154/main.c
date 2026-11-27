@@ -93,6 +93,7 @@ ieee802154_alloc_hw(size_t priv_data_len, const struct ieee802154_ops *ops)
 	INIT_LIST_HEAD(&local->rx_mac_cmd_list);
 	spin_lock_init(&local->rx_lock);
 	mutex_init(&local->iflist_mtx);
+	mutex_init(&local->hw_mutex);
 
 	tasklet_setup(&local->tasklet, ieee802154_tasklet_handler);
 
@@ -177,6 +178,7 @@ void ieee802154_free_hw(struct ieee802154_hw *hw)
 	BUG_ON(!list_empty(&local->interfaces));
 
 	mutex_destroy(&local->iflist_mtx);
+	mutex_destroy(&local->hw_mutex);
 
 	wpan_phy_free(local->phy);
 }

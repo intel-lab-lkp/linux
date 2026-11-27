@@ -137,31 +137,26 @@ int ieee802154_mlme_op_pre(struct ieee802154_local *local)
 	return ieee802154_sync_and_hold_queue(local);
 }
 
-int ieee802154_mlme_tx_locked(struct ieee802154_local *local,
-			      struct ieee802154_sub_if_data *sdata,
-			      struct sk_buff *skb)
+int ieee802154_mlme_tx_hw(struct ieee802154_local *local,
+			  struct ieee802154_sub_if_data *sdata,
+			  struct sk_buff *skb)
 {
-	/* Avoid possible calls to ->ndo_stop() when we asynchronously perform
-	 * MLME transmissions.
-	 */
-	ASSERT_RTNL();
+	int ret;
 
-	/* Ensure the device was not stopped, otherwise error out */
-	if (!local->open_count) {
-		kfree_skb(skb);
-		return -ENETDOWN;
-	}
+	mutex_lock(&local->hw_mutex);
 
-	/* Warn if the ieee802154 core thinks MLME frames can be sent while the
-	 * net interface expects this cannot happen.
-	 */
-	if (WARN_ON_ONCE(!netif_running(sdata->dev))) {
+	if (!local->open_count || !ieee802154_sdata_running(sdata)) {
 		kfree_skb(skb);
-		return -ENETDOWN;
+		ret = -ENETDOWN;
+		goto out;
 	}
 
 	ieee802154_tx(local, skb);
-	return ieee802154_sync_queue(local);
+	ret = ieee802154_sync_queue(local);
+
+out:
+	mutex_unlock(&local->hw_mutex);
+	return ret;
 }
 
 int ieee802154_mlme_tx(struct ieee802154_local *local,
@@ -171,7 +166,7 @@ int ieee802154_mlme_tx(struct ieee802154_local *local,
 	int ret;
 
 	rtnl_lock();
-	ret = ieee802154_mlme_tx_locked(local, sdata, skb);
+	ret = ieee802154_mlme_tx_hw(local, sdata, skb);
 	rtnl_unlock();
 
 	return ret;
@@ -188,8 +183,10 @@ int ieee802154_mlme_tx_one_locked(struct ieee802154_local *local,
 {
 	int ret;
 
+	ASSERT_RTNL();
+
 	ieee802154_mlme_op_pre(local);
-	ret = ieee802154_mlme_tx_locked(local, sdata, skb);
+	ret = ieee802154_mlme_tx_hw(local, sdata, skb);
 	ieee802154_mlme_op_post(local);
 
 	return ret;

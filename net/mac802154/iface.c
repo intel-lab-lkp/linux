@@ -186,6 +186,8 @@ static int mac802154_slave_open(struct net_device *dev)
 
 	ASSERT_RTNL();
 
+	mutex_lock(&local->hw_mutex);
+
 	set_bit(SDATA_STATE_RUNNING, &sdata->state);
 
 	if (!local->open_count) {
@@ -200,11 +202,13 @@ static int mac802154_slave_open(struct net_device *dev)
 	}
 
 	local->open_count++;
+	mutex_unlock(&local->hw_mutex);
 	netif_start_queue(dev);
 	return 0;
 err:
 	/* might already be clear but that doesn't matter */
 	clear_bit(SDATA_STATE_RUNNING, &sdata->state);
+	mutex_unlock(&local->hw_mutex);
 
 	return res;
 }
@@ -309,12 +313,16 @@ static int mac802154_slave_close(struct net_device *dev)
 		mac802154_stop_beacons_locked(local, sdata);
 
 	netif_stop_queue(dev);
-	local->open_count--;
 
+	mutex_lock(&local->hw_mutex);
+
+	local->open_count--;
 	clear_bit(SDATA_STATE_RUNNING, &sdata->state);
 
 	if (!local->open_count)
 		ieee802154_stop_device(local);
+
+	mutex_unlock(&local->hw_mutex);
 
 	return 0;
 }
