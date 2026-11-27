@@ -615,11 +615,11 @@ struct amd_iommu_pci_seg {
 	u16 *alias_table;
 
 	/*
-	 * A list of required unity mappings we find in ACPI. It is not locked
+	 * A list of required IVMD mappings we find in ACPI. It is not locked
 	 * because as runtime it is only read. It is created at ACPI table
 	 * parsing time.
 	 */
-	struct list_head unity_map;
+	struct list_head ivmd_entry_list;
 };
 
 /*
@@ -877,9 +877,9 @@ struct ivhd_dte_flags {
 };
 
 /*
- * One entry for unity mappings parsed out of the ACPI table.
+ * One entry for unity/exclusion ranges parsed out of the ACPI table.
  */
-struct unity_map_entry {
+struct ivmd_entry {
 	struct list_head list;
 
 	/* starting device id this entry is used for (including) */
@@ -887,9 +887,9 @@ struct unity_map_entry {
 	/* end device id this entry is used for (including) */
 	u16 devid_end;
 
-	/* start address to unity map (including) */
+	/* start address to unity/exclusion range (including) */
 	u64 address_start;
-	/* end address to unity map (including) */
+	/* end address to unity/exclusion range (including) */
 	u64 address_end;
 
 	/* IVMD flags for the entry */
