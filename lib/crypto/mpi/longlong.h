@@ -226,6 +226,20 @@ extern UDItype __udiv_qrnnd(UDItype *, UDItype, UDItype, UDItype);
 #endif /* __arm__ */
 
 /***************************************
+	**************  ARM64  ****************
+	***************************************/
+#if defined(__aarch64__) && W_TYPE_SIZE == 64 && \
+	defined(CONFIG_ARCH_SUPPORTS_INT128)
+/* The compiler turns a u128 multiply into mul + umulh. */
+#define umul_ppmm(w1, w0, u, v)		\
+do {					\
+	u128 __ll = (u128)(u) * (v);	\
+	w1 = __ll >> 64;		\
+	w0 = __ll;			\
+} while (0)
+#endif /* __aarch64__ */
+
+/***************************************
 	**************  CLIPPER  **************
 	***************************************/
 #if defined(__clipper__) && W_TYPE_SIZE == 32
