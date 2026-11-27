@@ -84,6 +84,7 @@
 
 #define DEBUG_WAIT_SLEEP		1000
 #define DEBUG_WAIT_TIMEOUT		32000
+#define DEBUG_POWER_UP_TRIES		3
 
 struct debug_drvdata {
 	struct clk	*pclk;
@@ -147,6 +148,7 @@ static bool debug_access_permitted(struct debug_drvdata *drvdata)
 
 static void debug_force_cpu_powered_up(struct debug_drvdata *drvdata)
 {
+	int tries = DEBUG_POWER_UP_TRIES;
 	u32 edprcr;
 
 try_again:
@@ -186,8 +188,8 @@ try_again:
 
 	drvdata->edprsr = readl_relaxed(drvdata->base + EDPRSR);
 
-	/* The core power domain got switched off on use, try again */
-	if (unlikely(!(drvdata->edprsr & EDPRSR_PU)))
+	/* The core power domain got switched off on use, try again if allowed */
+	if (unlikely(!(drvdata->edprsr & EDPRSR_PU)) && --tries)
 		goto try_again;
 }
 
