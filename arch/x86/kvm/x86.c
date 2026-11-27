@@ -760,6 +760,7 @@ bool __kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg, u64 changed_bits)
 
 	return changed_bits & vcpu->arch.reg_write_filter[reg];
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(__kvm_reg_write_filtered);
 
 /*
  * KVM_RUN after KVM_EXIT_X86_REG_WRITE: userspace has performed the write,
@@ -812,6 +813,7 @@ void kvm_reg_write_user_space(struct kvm_vcpu *vcpu, u32 reg, u64 old_value,
 	kvm_fill_reg_write_exit(vcpu, reg, old_value, new_value, insn_len);
 	vcpu->arch.complete_userspace_io = complete_fast_reg_write;
 }
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_reg_write_user_space);
 
 int kvm_emulate_xsetbv(struct kvm_vcpu *vcpu, u8 insn_len)
 {
@@ -906,6 +908,7 @@ int kvm_vcpu_ioctl_set_reg_write_filter(struct kvm_vcpu *vcpu,
 	else
 		vcpu->arch.reg_write_filter_armed &= ~BIT(filter->reg);
 
+	kvm_x86_call(update_reg_write_filter)(vcpu);
 	return 0;
 }
 

@@ -1745,6 +1745,13 @@ struct kvm_x86_ops {
 	int (*enable_l2_tlb_flush)(struct kvm_vcpu *vcpu);
 
 	void (*migrate_timers)(struct kvm_vcpu *vcpu);
+
+	/*
+	 * A register write filter changed: bring the interception which the
+	 * armed filters need in line with vcpu->arch.reg_write_filter.
+	 */
+	void (*update_reg_write_filter)(struct kvm_vcpu *vcpu);
+
 	void (*recalc_intercepts)(struct kvm_vcpu *vcpu);
 	int (*complete_emulated_msr)(struct kvm_vcpu *vcpu, int err);
 

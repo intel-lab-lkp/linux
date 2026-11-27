@@ -4563,10 +4563,67 @@ void set_cr4_guest_host_mask(struct vcpu_vmx *vmx)
 		vcpu->arch.cr4_guest_owned_bits &= ~X86_CR4_TLBFLUSH_BITS;
 		vcpu->arch.cr4_guest_owned_bits &= ~X86_CR4_PDPTR_BITS;
 	}
-	if (is_guest_mode(&vmx->vcpu))
+	if (is_guest_mode(&vmx->vcpu)) {
 		vcpu->arch.cr4_guest_owned_bits &=
 			~get_vmcs12(vcpu)->cr4_guest_host_mask;
+	} else {
+		/*
+		 * A write filter (KVM_X86_SET_REG_WRITE_FILTER) forces
+		 * interception of L1's writes to the filtered bits.  It
+		 * covers only L1, so the vmcs02 mask is left alone.
+		 */
+		vcpu->arch.cr4_guest_owned_bits &=
+			~vcpu->arch.reg_write_filter[KVM_X86_REG_FILTER_CR4];
+	}
 	vmcs_writel(CR4_GUEST_HOST_MASK, ~vcpu->arch.cr4_guest_owned_bits);
+}
+
+/*
+ * Refresh the interception that the register write filter needs: a
+ * filtered CR0/CR4 bit must be host-owned in the vmcs01 guest/host masks
+ * so that the guest's writes to it actually exit.  For vmcs01, which must
+ * be loaded.
+ *
+ * This is all a nested VM-exit needs, for a filter which changed while
+ * vmcs02 was loaded: it loads L1's CR0 and CR4 afresh.
+ */
+void vmx_refresh_reg_write_filter(struct kvm_vcpu *vcpu)
+{
+	vcpu->arch.cr0_guest_owned_bits = vmx_l1_guest_owned_cr0_bits(vcpu);
+	vmcs_writel(CR0_GUEST_HOST_MASK, ~vcpu->arch.cr0_guest_owned_bits);
+	set_cr4_guest_host_mask(to_vmx(vcpu));
+}
+
+/*
+ * A filter changed.  While vmcs02 is loaded there is nothing to do yet:
+ * __nested_vmx_vmexit() refreshes vmcs01 after switching back.
+ */
+void vmx_update_reg_write_filter(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+	unsigned long cr0, cr4;
+
+	if (vmx->loaded_vmcs != &vmx->vmcs01)
+		return;
+
+	/*
+	 * The guest changes the bits it owns without an exit, and KVM reads
+	 * them back from GUEST_CR0/GUEST_CR4 only on demand, and only those
+	 * it knows the guest to own.  Read them all before any changes
+	 * owner, or the cached value of such a bit stays stale for ever.
+	 */
+	cr0 = kvm_read_cr0(vcpu);
+	cr4 = kvm_read_cr4(vcpu);
+
+	vmx_refresh_reg_write_filter(vcpu);
+
+	/*
+	 * The guest reads a bit which the host owns from the read shadow,
+	 * and CLTS and LMSW exit or not by it: it has to hold the current
+	 * value of the bits which the host has just taken.
+	 */
+	vmcs_writel(CR0_READ_SHADOW, cr0);
+	vmcs_writel(CR4_READ_SHADOW, cr4);
 }
 
 static u32 vmx_pin_based_exec_ctrl(struct vcpu_vmx *vmx)
@@ -4976,7 +5033,7 @@ static void init_vmcs(struct kvm_vcpu *vcpu)
 	/* 22.2.1, 20.8.1 */
 	vm_entry_controls_set(vmx, vmx_get_initial_vmentry_ctrl());
 
-	vcpu->arch.cr0_guest_owned_bits = vmx_l1_guest_owned_cr0_bits();
+	vcpu->arch.cr0_guest_owned_bits = vmx_l1_guest_owned_cr0_bits(vcpu);
 	vmcs_writel(CR0_GUEST_HOST_MASK, ~vcpu->arch.cr0_guest_owned_bits);
 
 	set_cr4_guest_host_mask(vmx);
@@ -5680,6 +5737,21 @@ static int handle_desc(struct kvm_vcpu *vcpu)
 	return kvm_emulate_instruction(vcpu, 0);
 }
 
+/*
+ * Send an intercepted write which a register write filter catches to
+ * userspace instead of performing it.
+ */
+static bool vmx_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg,
+				   unsigned long old, unsigned long val)
+{
+	if (!kvm_reg_write_filtered(vcpu, reg, old, val))
+		return false;
+
+	kvm_reg_write_user_space(vcpu, reg, old, val,
+				 vmcs_read32(VM_EXIT_INSTRUCTION_LEN));
+	return true;
+}
+
 static int handle_cr(struct kvm_vcpu *vcpu)
 {
 	unsigned long exit_qualification, val;
@@ -5697,6 +5769,9 @@ static int handle_cr(struct kvm_vcpu *vcpu)
 		trace_kvm_cr_write(cr, val);
 		switch (cr) {
 		case 0:
+			if (vmx_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_CR0,
+						   kvm_read_cr0(vcpu), val))
+				return 0;
 			err = handle_set_cr0(vcpu, val);
 			return kvm_complete_insn_gp(vcpu, err);
 		case 3:
@@ -5705,6 +5780,9 @@ static int handle_cr(struct kvm_vcpu *vcpu)
 			err = kvm_set_cr3(vcpu, val);
 			return kvm_complete_insn_gp(vcpu, err);
 		case 4:
+			if (vmx_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_CR4,
+						   kvm_read_cr4(vcpu), val))
+				return 0;
 			err = handle_set_cr4(vcpu, val);
 			return kvm_complete_insn_gp(vcpu, err);
 		case 8: {
@@ -5727,8 +5805,23 @@ static int handle_cr(struct kvm_vcpu *vcpu)
 		}
 		break;
 	case 2: /* clts */
-		KVM_BUG(1, vcpu->kvm, "Guest always owns CR0.TS");
-		return -EIO;
+		val = kvm_read_cr0(vcpu);
+		/* Trace the write whether or not it is filtered, as for MOV. */
+		trace_kvm_cr_write(0, val & ~X86_CR0_TS);
+		if (vmx_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_CR0,
+					   val, val & ~X86_CR0_TS))
+			return 0;
+		/*
+		 * The guest owns CR0.TS unless a write filter on it forced
+		 * it host-owned, and the filter never reaches into vmcs02.
+		 */
+		if (KVM_BUG(is_guest_mode(vcpu) ||
+			    !(vcpu->arch.reg_write_filter[KVM_X86_REG_FILTER_CR0] &
+			      X86_CR0_TS), vcpu->kvm, "Unexpected CLTS exit"))
+			return -EIO;
+
+		err = kvm_set_cr0(vcpu, val & ~X86_CR0_TS);
+		return kvm_complete_insn_gp(vcpu, err);
 	case 1: /*mov from cr*/
 		switch (cr) {
 		case 3:
@@ -5748,6 +5841,10 @@ static int handle_cr(struct kvm_vcpu *vcpu)
 	case 3: /* lmsw */
 		val = (exit_qualification >> LMSW_SOURCE_DATA_SHIFT) & 0x0f;
 		trace_kvm_cr_write(0, (kvm_read_cr0_bits(vcpu, ~0xful) | val));
+		if (vmx_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_CR0,
+					   kvm_read_cr0(vcpu),
+					   kvm_read_cr0_bits(vcpu, ~0x0eul) | val))
+			return 0;
 		kvm_lmsw(vcpu, val);
 
 		return kvm_skip_emulated_instruction(vcpu);
@@ -8647,6 +8744,10 @@ __init int vmx_hardware_setup(void)
 	kvm_caps.tsc_scaling_ratio_frac_bits = 48;
 	kvm_caps.has_bus_lock_exit = cpu_has_vmx_bus_lock_detection();
 	kvm_caps.has_notify_vmexit = cpu_has_notify_vmexit();
+
+	/* The guest/host masks can force any CR0/CR4 bit host-owned. */
+	kvm_caps.supported_reg_write_filter |= BIT(KVM_X86_REG_FILTER_CR0) |
+					       BIT(KVM_X86_REG_FILTER_CR4);
 
 	set_bit(0, vmx_vpid_bitmap); /* 0 is reserved for host */
 

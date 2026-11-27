@@ -315,6 +315,7 @@ int vmx_set_efer(struct kvm_vcpu *vcpu, u64 efer);
 void vmx_set_cr0(struct kvm_vcpu *vcpu, unsigned long cr0);
 void vmx_set_cr4(struct kvm_vcpu *vcpu, unsigned long cr4);
 void set_cr4_guest_host_mask(struct vcpu_vmx *vmx);
+void vmx_refresh_reg_write_filter(struct kvm_vcpu *vcpu);
 void ept_save_pdptrs(struct kvm_vcpu *vcpu);
 void vmx_get_segment(struct kvm_vcpu *vcpu, struct kvm_segment *var, int seg);
 void __vmx_set_segment(struct kvm_vcpu *vcpu, struct kvm_segment *var, int seg);
@@ -592,7 +593,7 @@ BUILD_CONTROLS_SHADOW(tertiary_exec, TERTIARY_VM_EXEC_CONTROL, 64)
 				 BIT(VCPU_REG_EXIT_INFO_1) |	\
 				 BIT(VCPU_REG_EXIT_INFO_2))
 
-static inline unsigned long vmx_l1_guest_owned_cr0_bits(void)
+static inline unsigned long vmx_guest_owned_cr0_bits(void)
 {
 	unsigned long bits = KVM_POSSIBLE_CR0_GUEST_BITS;
 
@@ -608,6 +609,17 @@ static inline unsigned long vmx_l1_guest_owned_cr0_bits(void)
 	if (!enable_ept)
 		bits &= ~X86_CR0_WP;
 	return bits;
+}
+
+static inline unsigned long vmx_l1_guest_owned_cr0_bits(struct kvm_vcpu *vcpu)
+{
+	/*
+	 * A write filter (KVM_X86_SET_REG_WRITE_FILTER) forces interception
+	 * of L1's writes to the filtered bits.  It covers only L1:
+	 * prepare_vmcs02() computes the nested masks without it.
+	 */
+	return vmx_guest_owned_cr0_bits() &
+	       ~vcpu->arch.reg_write_filter[KVM_X86_REG_FILTER_CR0];
 }
 
 static __always_inline struct kvm_vmx *to_kvm_vmx(struct kvm *kvm)

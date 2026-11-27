@@ -219,6 +219,18 @@ static int vt_complete_emulated_msr(struct kvm_vcpu *vcpu, int err)
 	return vmx_complete_emulated_msr(vcpu, err);
 }
 
+static void vt_update_reg_write_filter(struct kvm_vcpu *vcpu)
+{
+	/*
+	 * KVM_X86_SET_REG_WRITE_FILTER refuses to arm a filter on a VM with
+	 * protected state, so there is never anything to apply for TDX.
+	 */
+	if (is_td_vcpu(vcpu))
+		return;
+
+	vmx_update_reg_write_filter(vcpu);
+}
+
 #ifdef CONFIG_KVM_SMM
 static int vt_smi_allowed(struct kvm_vcpu *vcpu, bool for_injection)
 {
@@ -1137,6 +1149,7 @@ struct kvm_x86_ops vt_x86_ops __initdata = {
 	.check_emulate_instruction = vt_op(check_emulate_instruction),
 	.apic_init_signal_blocked = vt_op(apic_init_signal_blocked),
 	.migrate_timers = vmx_migrate_timers,
+	.update_reg_write_filter = vt_op(update_reg_write_filter),
 
 	.recalc_intercepts = vt_op(recalc_intercepts),
 	.complete_emulated_msr = vt_op(complete_emulated_msr),

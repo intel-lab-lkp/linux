@@ -6819,16 +6819,19 @@ and zero on the fd of a VM on which no filter can be armed (see below).
 The classes are:
 
   ========================== ============================================
+  KVM_X86_REG_FILTER_CR0     CR0, written by MOV to CR0, CLTS and LMSW
+  KVM_X86_REG_FILTER_CR4     CR4, written by MOV to CR4
   KVM_X86_REG_FILTER_XCR0    XCR0, written by XSETBV
   ========================== ============================================
 
 Only writes executed by the guest are filtered.  Writes from userspace
-(KVM_SET_SREGS, KVM_SET_XCRS and similar) and state loaded by RSM, INIT
-or SIPI do not trigger the filter.  Writes executed by a nested guest do
-not trigger the filter, whether or not L1 intercepts them: they change
-the nested guest's register.  XCR0 is the exception, because L1 and its
-nested guest share it: an XSETBV which L1 lets the nested guest execute
-is filtered like L1's own, and the exit is then taken with
+(KVM_SET_SREGS, KVM_SET_XCRS and similar), CR0/CR4 loads performed as
+part of VM entry and VM exit of a nested guest, and state loaded by RSM,
+INIT or SIPI do not trigger the filter.  Writes executed by a nested
+guest do not trigger the filter, whether or not L1 intercepts them: they
+change the nested guest's register.  XCR0 is the exception, because L1
+and its nested guest share it: an XSETBV which L1 lets the nested guest
+execute is filtered like L1's own, and the exit is then taken with
 KVM_RUN_X86_GUEST_MODE set in kvm_run.flags.
 
 Writes executed in System Management Mode do not trigger the filter
@@ -6839,6 +6842,19 @@ local APIC, and RSM loads control registers from the SMM state-save
 area, so a VMM which arms a filter against the guest's kernel has to
 keep that kernel out of SMRAM, with the SMM address space
 (KVM_CAP_MULTI_ADDRESS_SPACE) and firmware which locks it.
+
+Nor does a control register load which the guest brings about without
+writing the register.  A hardware task switch sets CR0.TS; it can only
+set that bit, and there is no task switch in 64-bit mode, so a filter on
+CR0.PG keeps it away from a 64-bit guest.  With VMX exposed to the
+guest, a nested VM-exit loads CR0 and CR4 from the host-state fields of
+the VMCS, which the guest writes.  A VMM which arms a CR0 or CR4 filter
+against the guest's kernel has to accept those, or not expose VMX.
+
+Filtering a CR0 or CR4 bit that KVM otherwise lets the guest own (for
+example CR0.TS) forces interception of writes to that register, with the
+attendant cost on write-heavy bits; the per-bit mask exists so that only
+the bits userspace actually cares about pay it.
 
 The ioctl fails with -EINVAL if ``reg`` or any ``mask`` bit is not
 supported, or if ``flags`` or ``reserved`` are not zero.
