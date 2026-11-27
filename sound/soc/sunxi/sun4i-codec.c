@@ -333,6 +333,7 @@ struct sun4i_codec {
 	struct reset_control *rst;
 	struct gpio_desc *gpio_pa;
 	struct gpio_desc *gpio_hp;
+	bool double_mod_freq;
 
 	/* ADC_FIFOC register is at different offset on different SoCs */
 	struct regmap_field *reg_adc_fifoc;
@@ -660,6 +661,9 @@ static int sun4i_codec_hw_params(struct snd_pcm_substream *substream,
 	clk_freq = sun4i_codec_get_mod_freq(params);
 	if (!clk_freq)
 		return -EINVAL;
+
+	if (scodec->double_mod_freq)
+		clk_freq *= 2;
 
 	ret = clk_set_rate(scodec->clk_module, clk_freq);
 	if (ret)
@@ -2147,6 +2151,7 @@ struct sun4i_codec_quirks {
 	unsigned int reg_adc_rxdata;	/* RX FIFO offset for DMA config */
 	bool has_reset;
 	bool playback_only;
+	bool double_mod_freq;
 	u32 dma_max_burst;
 };
 
@@ -2237,6 +2242,7 @@ static const struct sun4i_codec_quirks sun50i_h616_codec_quirks = {
 	.reg_dac_txdata	= SUN8I_H3_CODEC_DAC_TXDATA,
 	.has_reset	= true,
 	.playback_only	= true,
+	.double_mod_freq = true,
 	.dma_max_burst	= SUN4I_DMA_MAX_BURST,
 };
 
@@ -2364,6 +2370,8 @@ static int sun4i_codec_probe(struct platform_device *pdev)
 	if (IS_ERR(scodec->reg_dac_fifoc))
 		return dev_err_probe(&pdev->dev, PTR_ERR(scodec->reg_dac_fifoc),
 				     "Failed to create regmap fields\n");
+
+	scodec->double_mod_freq = quirks->double_mod_freq;
 
 	/* DMA configuration for TX FIFO */
 	scodec->playback_dma_data.addr = res->start + quirks->reg_dac_txdata;
