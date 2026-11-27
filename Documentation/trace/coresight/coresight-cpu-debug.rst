@@ -40,6 +40,15 @@ Implementation
   bit width, etc; EDCIDSR is context ID value which contains the sampled value
   of CONTEXTIDR_EL1.
 
+- The driver also dumps the CPUs that do not respond to a backtrace request.
+  A CPU that is locked up with interrupts masked does not respond unless the
+  request is delivered as an NMI. A CPU that the scheduler does not report as
+  idle is sampled without the EDPRCR power request, and only if EDPRSR shows
+  it accessible (powered, out of reset, OS Double Lock clear). An idle CPU is
+  sampled the way the panic notifier does it, with the power request, unless
+  the "skip_idle" parameter is set. Idle is what idle_cpu() reports: the CPU
+  runs its idle task and has no task waiting to run.
+
 - The driver supports a CPU running in either AArch64 or AArch32 mode. The
   registers naming convention is a bit different between them, AArch64 uses
   'ED' for register prefix (ARM DDI 0487A.k, chapter H9.1) and AArch32 uses
@@ -149,6 +158,13 @@ platform which has idle states to power off debug logic and the power
 controller cannot work well for the request from EDPRCR, then you should
 firstly constraint CPU idle states before enable CPU debugging feature; so can
 ensure the accessing to debug logic.
+
+The dump of the CPUs that do not respond to a backtrace request can also happen
+on a system that keeps running, for example on SysRq-l or on an RCU stall
+warning. If the idle states are to stay enabled there, set
+"coresight_cpu_debug.skip_idle=1" in the kernel command line or write '1' into
+/sys/module/coresight_cpu_debug/parameters/skip_idle: the driver then does not
+sample the idle CPUs. The dump on panic still reads every CPU.
 
 If you want to limit idle states at boot time, you can use "nohlt" or
 "cpuidle.off=1" in the kernel command line.

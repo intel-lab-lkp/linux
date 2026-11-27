@@ -1011,6 +1011,16 @@ Kernel parameters
 			0: default value, disable debugging
 			1: enable debugging at boot time
 
+	coresight_cpu_debug.skip_idle
+			[ARM,ARM64]
+			Format: <bool>
+			Of the CPUs that do not respond to a backtrace
+			request, do not sample the idle ones. For platforms
+			where the debug registers of an idle CPU are not
+			safe to access.
+			0: default value, sample idle CPUs
+			1: skip idle CPUs
+
 	cpcihp_generic=	[HW,PCI] Generic port I/O CompactPCI driver
 			Format:
 			<first_slot>,<last_slot>,<port>,<enum_bit>[,<debug>]
