@@ -2430,7 +2430,22 @@ static int kvm_hv_hypercall_complete(struct kvm_vcpu *vcpu, u64 result)
 
 static int kvm_hv_hypercall_complete_userspace(struct kvm_vcpu *vcpu)
 {
-	return kvm_hv_hypercall_complete(vcpu, vcpu->run->hyperv.u.hcall.result);
+	/*
+	 * Userspace may say that the hypercall does not complete: the result
+	 * stays unwritten and RIP at the instruction, where the guest takes
+	 * the exception that userspace asked for, or queued itself.  Not so
+	 * for a guest with protected state, whose hypercall can only complete.
+	 */
+	if (kvm_hv_hcall_feature(vcpu->kvm, KVM_HYPERV_HCALL_RET)) {
+		u8 ret = READ_ONCE(vcpu->run->hyperv.u.hcall.ret);
+		int r = kvm_insn_uncompleted(vcpu, ret);
+
+		if (r)
+			return r;
+	}
+
+	return kvm_hv_hypercall_complete(vcpu,
+					 READ_ONCE(vcpu->run->hyperv.u.hcall.result));
 }
 
 static u16 kvm_hvcall_signal_event(struct kvm_vcpu *vcpu, struct kvm_hv_hcall *hc)
@@ -2716,6 +2731,9 @@ hypercall_userspace_exit:
 	vcpu->run->hyperv.u.hcall.input = hc.param;
 	vcpu->run->hyperv.u.hcall.params[0] = hc.ingpa;
 	vcpu->run->hyperv.u.hcall.params[1] = hc.outgpa;
+	vcpu->run->hyperv.u.hcall.ret = 0;
+	memset(vcpu->run->hyperv.u.hcall.pad3, 0,
+	       sizeof(vcpu->run->hyperv.u.hcall.pad3));
 	vcpu->arch.complete_userspace_io = kvm_hv_hypercall_complete_userspace;
 	return 0;
 }

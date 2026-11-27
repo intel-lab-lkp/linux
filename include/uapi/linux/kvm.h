@@ -113,6 +113,8 @@ struct kvm_hyperv_exit {
 			__u64 input;
 			__u64 result;
 			__u64 params[2];
+			__u8 ret;	/* in: KVM_INSN_* */
+			__u8 pad3[7];
 		} hcall;
 		struct {
 			__u32 msr;
@@ -128,6 +130,7 @@ struct kvm_hyperv_exit {
 
 /* KVM_CAP_HYPERV_FORWARD_HCALL feature bits */
 #define KVM_HYPERV_HCALL_FORWARD_UNKNOWN	(1ULL << 0)
+#define KVM_HYPERV_HCALL_RET			(1ULL << 1)
 
 struct kvm_xen_exit {
 #define KVM_EXIT_XEN_HCALL          1

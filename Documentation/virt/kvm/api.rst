@@ -7336,6 +7336,8 @@ EOI was received.
 					__u64 input;
 					__u64 result;
 					__u64 params[2];
+					__u8 ret;
+					__u8 pad3[7];
 				} hcall;
 				struct {
 					__u32 msr;
@@ -7371,6 +7373,23 @@ hypercall instruction.  KVM leaves some hypercalls to userspace this
 way, HvCallPostMessage in some cases among them;
 KVM_CAP_HYPERV_FORWARD_HCALL (see section 7.49) adds the hypercalls KVM
 does not implement.
+
+KVM sets 'ret' to zero, KVM_INSN_COMPLETE, which means that the
+hypercall completes as described above.  With KVM_HYPERV_HCALL_RET
+enabled, userspace may set 'ret' to another of the KVM_INSN_* values
+instead (see :ref:`the description of completion <kvm_insn_action>`),
+and the hypercall does not complete: KVM writes no result and leaves RIP
+at the hypercall instruction.  KVM_INSN_UD and KVM_INSN_GP inject #UD
+and #GP(0), the exceptions which Hyper-V raises when it refuses a
+hypercall itself.  KVM_INSN_RESUME injects nothing: a VMM which wants
+another exception (e.g. #PF with the address in exception_payload)
+queues it with KVM_SET_VCPU_EVENTS before it resumes the vCPU, and the
+guest takes it at the hypercall instruction.  'pad3' is reserved and is
+zero.
+
+For a guest whose register state is protected (SEV-ES, SEV-SNP, TDX)
+'ret' is ignored, with or without KVM_HYPERV_HCALL_RET: the hypercall
+completes.
 
 	- KVM_EXIT_HYPERV_SYNDBG -- synchronously notify user-space about
 
@@ -9293,6 +9312,7 @@ KVM_CHECK_EXTENSION returns, so features only ever use bits 0 to 30.
 The defined bits are::
 
   #define KVM_HYPERV_HCALL_FORWARD_UNKNOWN	(1ULL << 0)
+  #define KVM_HYPERV_HCALL_RET			(1ULL << 1)
 
 KVM_HYPERV_HCALL_FORWARD_UNKNOWN: a hypercall that KVM would otherwise
 fail with HV_STATUS_INVALID_HYPERCALL_CODE exits to userspace with
@@ -9312,6 +9332,11 @@ ordinary vCPU state ioctls (KVM_GET_XSAVE/KVM_SET_XSAVE or
 KVM_GET_FPU/KVM_SET_FPU) before the vCPU is resumed.  Hypercalls that
 KVM implements itself, and the CPUID-enforcement checks KVM applies
 before dispatching a hypercall, are unaffected.
+
+KVM_HYPERV_HCALL_RET: KVM honours the 'ret' field of every
+KVM_EXIT_HYPERV_HCALL exit, whichever hypercall caused it, and fails
+KVM_RUN with -EINVAL for a value it does not define.  Without it the
+field is ignored and every such exit completes.
 
 8. Other capabilities.
 ======================
