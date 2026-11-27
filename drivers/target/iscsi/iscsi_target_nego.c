@@ -640,7 +640,10 @@ static void iscsi_target_do_login_rx(struct work_struct *work)
 		iscsit_stop_login_timer(conn);
 		cancel_delayed_work(&conn->login_work);
 		iscsi_target_nego_release(conn);
-		iscsi_post_login_handler(np, conn, zero_tsih);
+		if (iscsi_post_login_handler(np, conn, zero_tsih) < 0) {
+			iscsit_stop_kthreads(conn);
+			iscsi_target_login_sess_out(conn, zero_tsih, true);
+		}
 		iscsit_deaccess_np(np, tpg, tpg_np);
 	}
 	return;
