@@ -2837,6 +2837,37 @@ static void handle_read_error(struct mddev *mddev, struct r10bio *r10_bio)
 	allow_barrier(conf);
 }
 
+static bool raid10_rdev_has_copy(struct md_rdev *rdev, sector_t addr,
+				 int sectors)
+{
+	return rdev && test_bit(In_sync, &rdev->flags) &&
+	       !test_bit(Faulty, &rdev->flags) &&
+	       !rdev_has_badblock(rdev, addr, sectors);
+}
+
+/*
+ * A device that is In_sync, not Faulty and has no bad block at the copy's
+ * address was not skipped and did not fail, so it has the copy. Check the
+ * replacement too: a finished replacement stays in its slot until moved.
+ */
+static bool raid10_held_write_has_copy(struct r10conf *conf,
+				       struct r10bio *r10_bio)
+{
+	int i;
+
+	for (i = 0; i < conf->copies; i++) {
+		int d = r10_bio->devs[i].devnum;
+		sector_t addr = r10_bio->devs[i].addr;
+		struct md_rdev *rdev = READ_ONCE(conf->mirrors[d].rdev);
+		struct md_rdev *rrdev = READ_ONCE(conf->mirrors[d].replacement);
+
+		if (raid10_rdev_has_copy(rdev, addr, r10_bio->sectors) ||
+		    raid10_rdev_has_copy(rrdev, addr, r10_bio->sectors))
+			return true;
+	}
+	return false;
+}
+
 static void handle_write_completed(struct r10conf *conf, struct r10bio *r10_bio)
 {
 	/* Some sort of write request has finished and it
@@ -2962,6 +2993,9 @@ static void raid10d(struct md_thread *thread)
 			 */
 			if (!mddev_is_dm(mddev) &&
 			    test_bit(MD_BROKEN, &mddev->flags))
+				clear_bit(R10BIO_Uptodate, &r10_bio->state);
+			/* Fail the write if no working device has it now */
+			if (!raid10_held_write_has_copy(conf, r10_bio))
 				clear_bit(R10BIO_Uptodate, &r10_bio->state);
 			if (test_bit(R10BIO_WriteError,
 				     &r10_bio->state))

@@ -2572,6 +2572,26 @@ static void handle_write_finished(struct r1conf *conf, struct r1bio *r1_bio)
 	}
 }
 
+/*
+ * A device that is In_sync, not Faulty and has no bad block in the range
+ * of the write was not skipped and did not fail, so it has the whole write.
+ */
+static bool raid1_held_write_has_copy(struct r1conf *conf,
+				      struct r1bio *r1_bio)
+{
+	int i;
+
+	for (i = 0; i < conf->raid_disks * 2; i++) {
+		struct md_rdev *rdev = READ_ONCE(conf->mirrors[i].rdev);
+
+		if (rdev && test_bit(In_sync, &rdev->flags) &&
+		    !test_bit(Faulty, &rdev->flags) &&
+		    !rdev_has_badblock(rdev, r1_bio->sector, r1_bio->sectors))
+			return true;
+	}
+	return false;
+}
+
 static void handle_read_error(struct r1conf *conf, struct r1bio *r1_bio)
 {
 	struct md_rdev *rdev = conf->mirrors[r1_bio->read_disk].rdev;
@@ -2648,6 +2668,14 @@ static void raid1d(struct md_thread *thread)
 			 */
 			if (!mddev_is_dm(mddev) &&
 			    test_bit(MD_BROKEN, &mddev->flags))
+				clear_bit(R1BIO_Uptodate, &r1_bio->state);
+			/*
+			 * Fail the write if no working device has it now.
+			 * Skip write-behind writes: they completed already,
+			 * and nothing pins their rdevs.
+			 */
+			if (!test_bit(R1BIO_Returned, &r1_bio->state) &&
+			    !raid1_held_write_has_copy(conf, r1_bio))
 				clear_bit(R1BIO_Uptodate, &r1_bio->state);
 			if (test_bit(R1BIO_WriteError, &r1_bio->state))
 				close_write(r1_bio);
