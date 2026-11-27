@@ -8313,6 +8313,23 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 			if (!time_after(now, ts + thresh))
 				continue;
 
+			if (!IS_ENABLED(CONFIG_PREEMPT_RT)) {
+				struct task_struct *p;
+				unsigned int policy;
+				int cpu;
+
+				cpu = pool->cpu;
+				if (cpu >= 0 && !(pool->flags & POOL_DISASSOCIATED)) {
+					guard(rcu)();
+					p = cpu_curr_snapshot_rcu(cpu);
+					if (p && !(p->flags & PF_KTHREAD)) {
+						policy = READ_ONCE(p->policy);
+						if (policy == SCHED_FIFO ||
+						    policy == SCHED_RR)
+							continue;
+					}
+				}
+			}
 			lockup_detected = true;
 			stall_time = jiffies_to_msecs(now - pool_ts) / 1000;
 			max_stall_time = max(max_stall_time, stall_time);
