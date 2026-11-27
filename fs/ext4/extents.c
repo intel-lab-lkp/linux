@@ -3341,8 +3341,15 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 	ext4_lblk_t ee_block;
 	uint64_t lblk, pblk, len;
 	int is_unwrit;
-	int err = 0;
+	int err = 0, i, nr_zeroed = 0;
 	loff_t map_end, ex_end;
+	/*
+	 * zeroed[] is used to record ranges successfully zeroed so only these
+	 * can be added to the cache
+	 */
+	struct {
+		uint64_t lblk, len, pblk;
+	} zeroed[2];
 
 	depth = ext_depth(inode);
 	ex = path[depth].p_ext;
@@ -3397,6 +3404,10 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
+
+			zeroed[nr_zeroed].lblk = lblk;
+			zeroed[nr_zeroed].len = len;
+			zeroed[nr_zeroed++].pblk = pblk;
 		}
 
 		/* zeroout right */
@@ -3413,6 +3424,10 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
+
+			zeroed[nr_zeroed].lblk = lblk;
+			zeroed[nr_zeroed].len = len;
+			zeroed[nr_zeroed++].pblk = pblk;
 		}
 	} else if (flags & EXT4_GET_BLOCKS_CONVERT_UNWRITTEN) {
 		/*
@@ -3435,6 +3450,10 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 		if (err)
 			/* ZEROOUT failed, just return original error */
 			return err;
+
+		zeroed[nr_zeroed].lblk = lblk;
+		zeroed[nr_zeroed].len = len;
+		zeroed[nr_zeroed++].pblk = pblk;
 	} else {
 		/*
 		 * We no longer perform unwritten to unwritten splits in IO paths.
@@ -3449,6 +3468,11 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 		return err;
 
 	ext4_ext_mark_initialized(ex);
+
+	for (i = 0; i < nr_zeroed; i++)
+		ext4_es_insert_extent(inode, zeroed[i].lblk, zeroed[i].len,
+				      zeroed[i].pblk, EXTENT_STATUS_WRITTEN,
+				      false);
 
 	err = ext4_ext_dirty(handle, inode, path + depth);
 	if (err)
