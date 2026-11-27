@@ -358,9 +358,15 @@ static int stm32_spdifrx_start_sync(struct stm32_spdifrx_data *spdifrx)
 		cr_mask |= SPDIFRX_CR_SPDIFEN_MASK;
 		ret = regmap_update_bits(spdifrx->regmap, STM32_SPDIFRX_CR,
 					 cr_mask, cr);
-		if (ret < 0)
+		if (ret < 0) {
 			dev_err(&spdifrx->pdev->dev,
 				"Failed to start synchronization\n");
+			spdifrx->refcount--;
+			if (!spdifrx->refcount)
+				regmap_update_bits(spdifrx->regmap,
+						   STM32_SPDIFRX_IMR,
+						   SPDIFRX_XIMR_MASK, 0);
+		}
 	}
 
 	return ret;
