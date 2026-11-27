@@ -6822,7 +6822,20 @@ The classes are:
   KVM_X86_REG_FILTER_CR0     CR0, written by MOV to CR0, CLTS and LMSW
   KVM_X86_REG_FILTER_CR4     CR4, written by MOV to CR4
   KVM_X86_REG_FILTER_XCR0    XCR0, written by XSETBV
+  KVM_X86_REG_FILTER_GDTR    GDTR, written by LGDT
+  KVM_X86_REG_FILTER_IDTR    IDTR, written by LIDT
+  KVM_X86_REG_FILTER_LDTR    LDTR, written by LLDT
+  KVM_X86_REG_FILTER_TR      TR, written by LTR
   ========================== ============================================
+
+For the descriptor-table registers, ``mask`` must be all ones, or zero
+to disarm: any load of the register triggers the filter, regardless of
+the old contents (reloading the same LDT selector re-reads the
+descriptor).  The exit reports the base and limit the guest tried to
+load for GDTR/IDTR, and the selector (in ``new_value``, before any
+descriptor validation) for LDTR/TR.  Userspace which performs an LLDT or
+LTR itself has to read the descriptor from the guest's GDT, load the
+hidden state from it and, for LTR, mark the TSS busy.
 
 Only writes executed by the guest are filtered.  Writes from userspace
 (KVM_SET_SREGS, KVM_SET_XCRS and similar), CR0/CR4 loads performed as
@@ -6850,6 +6863,12 @@ CR0.PG keeps it away from a 64-bit guest.  With VMX exposed to the
 guest, a nested VM-exit loads CR0 and CR4 from the host-state fields of
 the VMCS, which the guest writes.  A VMM which arms a CR0 or CR4 filter
 against the guest's kernel has to accept those, or not expose VMX.
+
+The same goes for the descriptor-table registers, of which only the
+LGDT, LIDT, LLDT and LTR instructions are filtered: a hardware task
+switch loads TR and LDTR; with VMX exposed to the guest, a nested
+VM-exit loads GDTR, IDTR and TR from the host-state fields of the VMCS
+and makes LDTR unusable; and with SVM exposed, VMLOAD loads TR and LDTR.
 
 Filtering a CR0 or CR4 bit that KVM otherwise lets the guest own (for
 example CR0.TS) forces interception of writes to that register, with the
@@ -7872,18 +7891,23 @@ The supported 'ret' values and their respective SW_EXITINFO2 encodings:
 			__u32 reg;	/* KVM_X86_REG_FILTER_* */
 			__u64 old_value;
 			__u64 new_value;
+			__u32 old_limit;	/* GDTR/IDTR only */
+			__u32 new_limit;	/* GDTR/IDTR only */
 		} reg_write;
 
 Used on x86 systems.  The guest executed a write, to a register with a
 write filter armed by KVM_X86_SET_REG_WRITE_FILTER, that changes at
-least one of the filtered bits.  The write has not taken effect and the
-instruction has not retired: RIP still points at it.  ``reg`` identifies
-the register, ``old_value`` its current contents, ``new_value`` the
-value the guest tried to write and ``insn_len`` the length in bytes of
-the instruction, which is always valid and never zero.  The exit is
-taken before KVM validates the write: ``new_value`` may be one for which
-the instruction would have faulted.  ``pad`` is reserved and is zero.
-Userspace writes nothing to the structure but ``ret``.
+least one of the filtered bits (any load, for the descriptor-table
+registers).  The write has not taken effect and the instruction has not
+retired: RIP still points at it.  ``reg`` identifies the register,
+``old_value`` its current contents, ``new_value`` the value the guest
+tried to write and ``insn_len`` the length in bytes of the instruction,
+which is always valid and never zero.  For GDTR and IDTR the values are
+the base addresses and the ``*_limit`` fields carry the limits; for LDTR
+and TR they are the selectors.  The exit is taken before KVM validates
+the write: ``new_value`` may be one for which the instruction would have
+faulted.  ``pad`` is reserved and is zero.  Userspace writes nothing to
+the structure but ``ret``.
 
 The exit needs completion.  KVM does not perform the write, ever, and
 sets ``ret`` to zero, KVM_INSN_COMPLETE.  Re-entering the vCPU with

@@ -1135,6 +1135,30 @@ static void svm_recalc_intercepts(struct kvm_vcpu *vcpu)
 	svm_recalc_msr_intercepts(vcpu);
 }
 
+/*
+ * The descriptor-table load intercepts are armed in vmcb01 as a block,
+ * matching VMX's all-or-nothing SECONDARY_EXEC_DESC; an exit the emulator
+ * does not divert applies the load normally.
+ * nested_vmcb02_recalc_intercepts() keeps them out of vmcb02 unless L1
+ * asked for them itself.
+ */
+static void svm_recalc_dt_load_intercepts(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_svm *svm = to_svm(vcpu);
+
+	if (kvm_reg_write_filter_dt_armed(vcpu)) {
+		svm_set_intercept(svm, INTERCEPT_LOAD_GDTR);
+		svm_set_intercept(svm, INTERCEPT_LOAD_IDTR);
+		svm_set_intercept(svm, INTERCEPT_LOAD_LDTR);
+		svm_set_intercept(svm, INTERCEPT_LOAD_TR);
+	} else {
+		svm_clr_intercept(svm, INTERCEPT_LOAD_GDTR);
+		svm_clr_intercept(svm, INTERCEPT_LOAD_IDTR);
+		svm_clr_intercept(svm, INTERCEPT_LOAD_LDTR);
+		svm_clr_intercept(svm, INTERCEPT_LOAD_TR);
+	}
+}
+
 static void svm_update_reg_write_filter(struct kvm_vcpu *vcpu)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
@@ -1149,6 +1173,8 @@ static void svm_update_reg_write_filter(struct kvm_vcpu *vcpu)
 	 */
 	if (vcpu->arch.reg_write_filter_armed & BIT(KVM_X86_REG_FILTER_CR0))
 		svm_set_intercept(svm, INTERCEPT_CR0_WRITE);
+
+	svm_recalc_dt_load_intercepts(vcpu);
 }
 
 static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
@@ -1316,6 +1342,13 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
 		sev_init_vmcb(svm, init_event);
 
 	svm_hv_init_vmcb(vmcb);
+
+	/*
+	 * A reset does not touch the register write filters, but a SHUTDOWN
+	 * clears the VMCB: re-arm the intercepts which the filters need.
+	 * The reset's svm_set_cr0() takes care of INTERCEPT_CR0_WRITE.
+	 */
+	svm_recalc_dt_load_intercepts(vcpu);
 
 	kvm_make_request(KVM_REQ_RECALC_INTERCEPTS, vcpu);
 
@@ -2097,6 +2130,17 @@ static int npf_interception(struct kvm_vcpu *vcpu)
 		sev_handle_rmp_fault(vcpu, gpa, error_code);
 
 	return rc;
+}
+
+static int desc_interception(struct kvm_vcpu *vcpu)
+{
+	/*
+	 * Descriptor-table load exits are armed only while a write filter
+	 * covers one of the descriptor-table registers; the emulator
+	 * diverts a filtered load into a KVM_EXIT_X86_REG_WRITE exit and
+	 * applies an unfiltered one normally.
+	 */
+	return kvm_emulate_instruction(vcpu, 0);
 }
 
 static int db_interception(struct kvm_vcpu *vcpu)
@@ -3523,6 +3567,10 @@ static int (*const svm_exit_handlers[])(struct kvm_vcpu *vcpu) = {
 	[SVM_EXIT_WRITE_CR3]			= cr_interception,
 	[SVM_EXIT_WRITE_CR4]			= cr_interception,
 	[SVM_EXIT_WRITE_CR8]			= cr8_write_interception,
+	[SVM_EXIT_GDTR_WRITE]			= desc_interception,
+	[SVM_EXIT_IDTR_WRITE]			= desc_interception,
+	[SVM_EXIT_LDTR_WRITE]			= desc_interception,
+	[SVM_EXIT_TR_WRITE]			= desc_interception,
 	[SVM_EXIT_READ_DR0]			= dr_interception,
 	[SVM_EXIT_READ_DR1]			= dr_interception,
 	[SVM_EXIT_READ_DR2]			= dr_interception,
@@ -5785,6 +5833,9 @@ static __init void svm_set_cpu_caps(void)
 	/* CR0/CR4 write interception can always be forced. */
 	kvm_caps.supported_reg_write_filter |= BIT(KVM_X86_REG_FILTER_CR0) |
 					       BIT(KVM_X86_REG_FILTER_CR4);
+
+	/* As can the four descriptor-table load intercepts. */
+	kvm_caps.supported_reg_write_filter |= KVM_REG_WRITE_FILTER_DT_MASK;
 
 	/* CPUID 0x80000008 */
 	if (boot_cpu_has(X86_FEATURE_LS_CFG_SSBD) ||

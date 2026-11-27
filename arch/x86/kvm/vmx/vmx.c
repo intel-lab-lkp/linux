@@ -3611,13 +3611,25 @@ void vmx_set_cr4(struct kvm_vcpu *vcpu, unsigned long cr4)
 		hw_cr4 |= KVM_PMODE_VM_CR4_ALWAYS_ON;
 
 	if (vmx_umip_emulated()) {
+		bool clear = false;
+
 		if (cr4 & X86_CR4_UMIP) {
 			secondary_exec_controls_setbit(vmx, SECONDARY_EXEC_DESC);
 			hw_cr4 &= ~X86_CR4_UMIP;
-		} else if (!is_guest_mode(vcpu) ||
-			!nested_cpu_has2(get_vmcs12(vcpu), SECONDARY_EXEC_DESC)) {
-			secondary_exec_controls_clearbit(vmx, SECONDARY_EXEC_DESC);
+		} else if (is_guest_mode(vcpu)) {
+			clear = !nested_cpu_has2(get_vmcs12(vcpu),
+						 SECONDARY_EXEC_DESC);
+		} else {
+			/*
+			 * Clearing CR4.UMIP must not disarm the control
+			 * while a descriptor-table write filter relies
+			 * on it.
+			 */
+			clear = !kvm_reg_write_filter_dt_armed(vcpu);
 		}
+
+		if (clear)
+			secondary_exec_controls_clearbit(vmx, SECONDARY_EXEC_DESC);
 	}
 
 	vcpu->arch.cr4 = cr4;
@@ -4579,19 +4591,38 @@ void set_cr4_guest_host_mask(struct vcpu_vmx *vmx)
 }
 
 /*
- * Refresh the interception that the register write filter needs: a
- * filtered CR0/CR4 bit must be host-owned in the vmcs01 guest/host masks
- * so that the guest's writes to it actually exit.  For vmcs01, which must
- * be loaded.
+ * SECONDARY_EXEC_DESC has two consumers: UMIP emulation (descriptor-table
+ * reads must #GP when CR4.UMIP is set and the CPU cannot do it) and the
+ * descriptor-table write filters.  Every arm or disarm of the control for
+ * one consumer must preserve the other's claim.
+ */
+static bool vmx_need_desc_exiting(struct kvm_vcpu *vcpu)
+{
+	return (vmx_umip_emulated() &&
+		kvm_is_cr4_bit_set(vcpu, X86_CR4_UMIP)) ||
+	       kvm_reg_write_filter_dt_armed(vcpu);
+}
+
+/*
+ * Refresh the interception that the register write filters need: a
+ * filtered CR0/CR4 bit must be host-owned in the vmcs01 guest/host masks,
+ * and a descriptor-table filter needs SECONDARY_EXEC_DESC, so that the
+ * guest's writes actually exit.  For vmcs01, which must be loaded.
  *
  * This is all a nested VM-exit needs, for a filter which changed while
  * vmcs02 was loaded: it loads L1's CR0 and CR4 afresh.
  */
 void vmx_refresh_reg_write_filter(struct kvm_vcpu *vcpu)
 {
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
 	vcpu->arch.cr0_guest_owned_bits = vmx_l1_guest_owned_cr0_bits(vcpu);
 	vmcs_writel(CR0_GUEST_HOST_MASK, ~vcpu->arch.cr0_guest_owned_bits);
-	set_cr4_guest_host_mask(to_vmx(vcpu));
+	set_cr4_guest_host_mask(vmx);
+
+	if (vmcs_config.cpu_based_2nd_exec_ctrl & SECONDARY_EXEC_DESC)
+		secondary_exec_controls_changebit(vmx, SECONDARY_EXEC_DESC,
+						  vmx_need_desc_exiting(vcpu));
 }
 
 /*
@@ -5733,7 +5764,13 @@ static int handle_desc(struct kvm_vcpu *vcpu)
 	 */
 	BUILD_BUG_ON(KVM_POSSIBLE_CR4_GUEST_BITS & X86_CR4_UMIP);
 
-	WARN_ON_ONCE(!kvm_is_cr4_bit_set(vcpu, X86_CR4_UMIP));
+	/*
+	 * Descriptor-table exits are also armed by the write filters; only
+	 * an exit with neither UMIP emulation nor a filter armed indicates
+	 * a stale SECONDARY_EXEC_DESC control.
+	 */
+	WARN_ON_ONCE(!kvm_is_cr4_bit_set(vcpu, X86_CR4_UMIP) &&
+		     !kvm_reg_write_filter_dt_armed(vcpu));
 	return kvm_emulate_instruction(vcpu, 0);
 }
 
@@ -8748,6 +8785,11 @@ __init int vmx_hardware_setup(void)
 	/* The guest/host masks can force any CR0/CR4 bit host-owned. */
 	kvm_caps.supported_reg_write_filter |= BIT(KVM_X86_REG_FILTER_CR0) |
 					       BIT(KVM_X86_REG_FILTER_CR4);
+
+	/* Descriptor-table filters need descriptor-table exiting. */
+	if (vmcs_config.cpu_based_2nd_exec_ctrl & SECONDARY_EXEC_DESC)
+		kvm_caps.supported_reg_write_filter |=
+			KVM_REG_WRITE_FILTER_DT_MASK;
 
 	set_bit(0, vmx_vpid_bitmap); /* 0 is reserved for host */
 

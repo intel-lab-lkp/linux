@@ -234,6 +234,10 @@ struct kvm_msr_filter {
 #define KVM_X86_REG_FILTER_CR0		0
 #define KVM_X86_REG_FILTER_CR4		1
 #define KVM_X86_REG_FILTER_XCR0		2
+#define KVM_X86_REG_FILTER_GDTR		3
+#define KVM_X86_REG_FILTER_IDTR		4
+#define KVM_X86_REG_FILTER_LDTR		5
+#define KVM_X86_REG_FILTER_TR		6
 
 /* for KVM_X86_SET_REG_WRITE_FILTER */
 struct kvm_x86_reg_write_filter {

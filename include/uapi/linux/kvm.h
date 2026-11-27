@@ -521,6 +521,8 @@ struct kvm_run {
 			__u32 reg;	/* KVM_X86_REG_FILTER_* */
 			__u64 old_value;
 			__u64 new_value;
+			__u32 old_limit;	/* GDTR/IDTR only */
+			__u32 new_limit;	/* GDTR/IDTR only */
 		} reg_write;
 		/* Fix the size of the union. */
 		char padding[256];

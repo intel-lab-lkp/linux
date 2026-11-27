@@ -224,6 +224,16 @@ struct x86_emulate_ops {
 	 */
 	int (*filter_cr_write)(struct x86_emulate_ctxt *ctxt, int cr,
 			       ulong val);
+	/*
+	 * Likewise for a descriptor-table load: @reg is the
+	 * KVM_X86_REG_FILTER_* class, @value the base (GDTR/IDTR) or
+	 * selector (LDTR/TR), @limit the limit (GDTR/IDTR only).  Only the
+	 * LGDT/LIDT/LLDT/LTR instructions are checked; loads on other
+	 * instructions' behalf (task switches, RSM) are not register
+	 * writes by the guest and stay unfiltered.
+	 */
+	int (*filter_dt_write)(struct x86_emulate_ctxt *ctxt, u32 reg,
+			       u64 value, u32 limit);
 	int (*cpl)(struct x86_emulate_ctxt *ctxt);
 	ulong (*get_effective_dr7)(struct x86_emulate_ctxt *ctxt);
 	ulong (*get_dr)(struct x86_emulate_ctxt *ctxt, int dr);

@@ -65,6 +65,11 @@ unsigned long kvm_get_cr8(struct kvm_vcpu *vcpu);
 void kvm_lmsw(struct kvm_vcpu *vcpu, unsigned long msw);
 int load_pdptrs(struct kvm_vcpu *vcpu, unsigned long cr3);
 
+#define KVM_REG_WRITE_FILTER_DT_MASK	(BIT(KVM_X86_REG_FILTER_GDTR) | \
+					 BIT(KVM_X86_REG_FILTER_IDTR) | \
+					 BIT(KVM_X86_REG_FILTER_LDTR) | \
+					 BIT(KVM_X86_REG_FILTER_TR))
+
 int kvm_vcpu_ioctl_set_reg_write_filter(struct kvm_vcpu *vcpu,
 					struct kvm_x86_reg_write_filter *filter);
 bool __kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg, u64 changed_bits);
@@ -84,6 +89,23 @@ static inline bool kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg,
 		return false;
 
 	return __kvm_reg_write_filtered(vcpu, reg, old_value ^ new_value);
+}
+
+/*
+ * The descriptor-table variant: any LGDT, LIDT, LLDT or LTR triggers an
+ * armed filter, regardless of the old contents.
+ */
+static inline bool kvm_dt_write_filtered(struct kvm_vcpu *vcpu, u32 reg)
+{
+	if (likely(!(vcpu->arch.reg_write_filter_armed & BIT(reg))))
+		return false;
+
+	return __kvm_reg_write_filtered(vcpu, reg, ~0ULL);
+}
+
+static inline bool kvm_reg_write_filter_dt_armed(struct kvm_vcpu *vcpu)
+{
+	return vcpu->arch.reg_write_filter_armed & KVM_REG_WRITE_FILTER_DT_MASK;
 }
 
 static inline bool is_long_mode(struct kvm_vcpu *vcpu)

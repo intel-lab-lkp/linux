@@ -3375,9 +3375,20 @@ static int em_sldt(struct x86_emulate_ctxt *ctxt)
 static int em_lldt(struct x86_emulate_ctxt *ctxt)
 {
 	u16 sel = ctxt->src.val;
+	int rc;
 
 	/* Disable writeback. */
 	ctxt->dst.type = OP_NONE;
+
+	/*
+	 * The filter check must precede any architectural effect, and sits
+	 * here rather than in ->set_segment() so that a task switch, which
+	 * loads LDTR through set_segment as well, is not diverted.
+	 */
+	rc = ctxt->ops->filter_dt_write(ctxt, KVM_X86_REG_FILTER_LDTR, sel, 0);
+	if (rc != X86EMUL_CONTINUE)
+		return rc;
+
 	return load_segment_descriptor(ctxt, sel, VCPU_SREG_LDTR);
 }
 
@@ -3389,9 +3400,21 @@ static int em_str(struct x86_emulate_ctxt *ctxt)
 static int em_ltr(struct x86_emulate_ctxt *ctxt)
 {
 	u16 sel = ctxt->src.val;
+	int rc;
 
 	/* Disable writeback. */
 	ctxt->dst.type = OP_NONE;
+
+	/*
+	 * The filter check must precede load_segment_descriptor(): that
+	 * path marks the TSS descriptor busy in the GDT, and the exit must
+	 * leave nothing behind.  Userspace performs the load itself, or
+	 * leaves it uncompleted and the LTR runs again.
+	 */
+	rc = ctxt->ops->filter_dt_write(ctxt, KVM_X86_REG_FILTER_TR, sel, 0);
+	if (rc != X86EMUL_CONTINUE)
+		return rc;
+
 	return load_segment_descriptor(ctxt, sel, VCPU_SREG_TR);
 }
 
@@ -3489,6 +3512,11 @@ static int em_lgdt_lidt(struct x86_emulate_ctxt *ctxt, bool lgdt)
 	    emul_is_noncanonical_address(desc_ptr.address, ctxt,
 					 X86EMUL_F_DT_LOAD))
 		return emulate_gp(ctxt, 0);
+	rc = ctxt->ops->filter_dt_write(ctxt, lgdt ? KVM_X86_REG_FILTER_GDTR :
+						     KVM_X86_REG_FILTER_IDTR,
+					desc_ptr.address, desc_ptr.size);
+	if (rc != X86EMUL_CONTINUE)
+		return rc;
 	if (lgdt)
 		ctxt->ops->set_gdt(ctxt, &desc_ptr);
 	else

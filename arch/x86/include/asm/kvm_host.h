@@ -221,7 +221,7 @@ enum x86_intercept_stage;
 #define KVM_NR_DB_REGS	4
 
 /* Register classes KVM_X86_SET_REG_WRITE_FILTER knows about */
-#define KVM_X86_NR_REG_WRITE_FILTERS	(KVM_X86_REG_FILTER_XCR0 + 1)
+#define KVM_X86_NR_REG_WRITE_FILTERS	(KVM_X86_REG_FILTER_TR + 1)
 
 #define PFERR_PRESENT_MASK	BIT(0)
 #define PFERR_WRITE_MASK	BIT(1)

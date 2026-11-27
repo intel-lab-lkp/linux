@@ -895,6 +895,20 @@ int kvm_vcpu_ioctl_set_reg_write_filter(struct kvm_vcpu *vcpu,
 	case KVM_X86_REG_FILTER_XCR0:
 		allowed = kvm_caps.supported_xcr0 | XFEATURE_MASK_FP;
 		break;
+	case KVM_X86_REG_FILTER_GDTR:
+	case KVM_X86_REG_FILTER_IDTR:
+	case KVM_X86_REG_FILTER_LDTR:
+	case KVM_X86_REG_FILTER_TR:
+		/*
+		 * A descriptor-table load triggers regardless of the old
+		 * contents (reloading the same LDT selector re-reads the
+		 * descriptor), so the only meaningful masks are all ones
+		 * and, to disarm, zero.
+		 */
+		if (filter->mask && filter->mask != ~0ULL)
+			return -EINVAL;
+		allowed = ~0ULL;
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -5885,6 +5899,42 @@ static int emulator_filter_cr_write(struct x86_emulate_ctxt *ctxt, int cr,
 	return emulator_reg_write_exit(ctxt, reg, old_value, new_value);
 }
 
+static int emulator_filter_dt_write(struct x86_emulate_ctxt *ctxt, u32 reg,
+				    u64 value, u32 limit)
+{
+	struct kvm_vcpu *vcpu = emul_to_vcpu(ctxt);
+	struct kvm_segment seg;
+	struct desc_ptr dt;
+	u32 old_limit = 0;
+	u64 old_value;
+
+	if (!kvm_dt_write_filtered(vcpu, reg))
+		return X86EMUL_CONTINUE;
+
+	switch (reg) {
+	case KVM_X86_REG_FILTER_GDTR:
+		kvm_x86_call(get_gdt)(vcpu, &dt);
+		old_value = dt.address;
+		old_limit = dt.size;
+		break;
+	case KVM_X86_REG_FILTER_IDTR:
+		kvm_x86_call(get_idt)(vcpu, &dt);
+		old_value = dt.address;
+		old_limit = dt.size;
+		break;
+	default:
+		kvm_get_segment(vcpu, &seg, reg == KVM_X86_REG_FILTER_LDTR ?
+					    VCPU_SREG_LDTR : VCPU_SREG_TR);
+		old_value = seg.selector;
+		break;
+	}
+
+	emulator_reg_write_exit(ctxt, reg, old_value, value);
+	vcpu->run->reg_write.old_limit = old_limit;
+	vcpu->run->reg_write.new_limit = limit;
+	return X86EMUL_IO_NEEDED;
+}
+
 static int emulator_get_cpl(struct x86_emulate_ctxt *ctxt)
 {
 	return kvm_x86_call(get_cpl)(emul_to_vcpu(ctxt));
@@ -6158,6 +6208,7 @@ static const struct x86_emulate_ops emulate_ops = {
 	.get_cr              = emulator_get_cr,
 	.set_cr              = emulator_set_cr,
 	.filter_cr_write     = emulator_filter_cr_write,
+	.filter_dt_write     = emulator_filter_dt_write,
 	.cpl                 = emulator_get_cpl,
 	.get_effective_dr7   = emulator_get_effective_dr7,
 	.get_dr              = emulator_get_dr,
