@@ -8,6 +8,8 @@
 #include <linux/sched.h>
 #include <asm/irq.h>
 
+struct notifier_block;
+
 /* Arch specific watchdogs might need to share extra watchdog-related APIs. */
 #if defined(CONFIG_HARDLOCKUP_DETECTOR_ARCH) || defined(CONFIG_HARDLOCKUP_DETECTOR_SPARC64)
 #include <asm/nmi.h>
@@ -151,6 +153,19 @@ static inline void touch_nmi_watchdog(void)
 	touch_softlockup_watchdog();
 }
 
+/**
+ * struct nmi_backtrace_stall - CPUs that ignored a backtrace request
+ * @cpus: CPUs that did not respond before the timeout; one that responds
+ *	  while the notifiers run is cleared from the mask
+ * @idle: the CPUs of @cpus that idle_cpu() reported as idle: they run their
+ *	  idle task and have nothing queued, so a CPU stuck in idle with a
+ *	  wakeup pending is not among them
+ */
+struct nmi_backtrace_stall {
+	const struct cpumask *cpus;
+	const struct cpumask *idle;
+};
+
 /*
  * Create trigger_all_cpu_backtrace() out of the arch-provided
  * base function. Return whether such support was available,
@@ -189,7 +204,20 @@ void nmi_trigger_cpumask_backtrace(const cpumask_t *mask,
 				   void (*raise)(cpumask_t *mask));
 bool nmi_cpu_backtrace(struct pt_regs *regs);
 
+int nmi_backtrace_stall_notifier_register(struct notifier_block *nb);
+int nmi_backtrace_stall_notifier_unregister(struct notifier_block *nb);
+
 #else
+static inline int nmi_backtrace_stall_notifier_register(struct notifier_block *nb)
+{
+	return 0;
+}
+
+static inline int nmi_backtrace_stall_notifier_unregister(struct notifier_block *nb)
+{
+	return 0;
+}
+
 static inline bool trigger_all_cpu_backtrace(void)
 {
 	return false;

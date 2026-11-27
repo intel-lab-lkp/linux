@@ -18,6 +18,7 @@
 #include <linux/kprobes.h>
 #include <linux/stringify.h>
 #include <linux/nmi.h>
+#include <linux/notifier.h>
 #include <linux/cpu.h>
 #include <linux/export.h>
 #include <linux/sched/debug.h>
@@ -30,6 +31,60 @@ static DECLARE_BITMAP(backtrace_mask, NR_CPUS) __read_mostly;
 static unsigned long backtrace_flag;
 
 #define NMI_BT_TIMEOUT_SEC	10
+
+static ATOMIC_NOTIFIER_HEAD(backtrace_stall_chain);
+static DECLARE_BITMAP(backtrace_stall_idle_mask, NR_CPUS);
+
+/**
+ * nmi_backtrace_stall_notifier_register - watch for CPUs ignoring a backtrace
+ * @nb: notifier to call with a &struct nmi_backtrace_stall
+ *
+ * The notifier runs in the context of the backtrace request, which can be
+ * an NMI, and the masks it is passed are valid only until it returns. Only
+ * requests that go through nmi_trigger_cpumask_backtrace() are reported.
+ *
+ * Return: 0 on success, -EEXIST if @nb is already registered.
+ */
+int nmi_backtrace_stall_notifier_register(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_register(&backtrace_stall_chain, nb);
+}
+EXPORT_SYMBOL_GPL(nmi_backtrace_stall_notifier_register);
+
+/**
+ * nmi_backtrace_stall_notifier_unregister - stop watching for such CPUs
+ * @nb: notifier to remove
+ *
+ * Waits for a running notifier to return, so it can sleep and must not be
+ * called from the notifier.
+ *
+ * Return: 0 on success, -ENOENT if @nb is not registered.
+ */
+int nmi_backtrace_stall_notifier_unregister(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_unregister(&backtrace_stall_chain, nb);
+}
+EXPORT_SYMBOL_GPL(nmi_backtrace_stall_notifier_unregister);
+
+static void nmi_backtrace_stall_notify(void)
+{
+	struct nmi_backtrace_stall stall = {
+		.cpus = to_cpumask(backtrace_mask),
+		.idle = to_cpumask(backtrace_stall_idle_mask),
+	};
+	int cpu;
+
+	if (atomic_notifier_call_chain_is_empty(&backtrace_stall_chain))
+		return;
+
+	cpumask_clear(to_cpumask(backtrace_stall_idle_mask));
+	for_each_cpu(cpu, stall.cpus) {
+		if (idle_cpu(cpu))
+			__cpumask_set_cpu(cpu, to_cpumask(backtrace_stall_idle_mask));
+	}
+
+	atomic_notifier_call_chain(&backtrace_stall_chain, 0, &stall);
+}
 
 /*
  * When raise() is called it will be passed a pointer to the
@@ -85,6 +140,7 @@ void nmi_trigger_cpumask_backtrace(const cpumask_t *mask,
 			cpumask_pr_args(to_cpumask(backtrace_mask)));
 
 		nmi_backtrace_stall_check(to_cpumask(backtrace_mask));
+		nmi_backtrace_stall_notify();
 	}
 
 	/*
