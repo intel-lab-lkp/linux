@@ -1378,6 +1378,17 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 
 	wait_blocked_dev(mddev, r10_bio);
 
+	/*
+	 * If the array failed while this write waited, the failed device
+	 * might not be recorded. Fail the write, as md_submit_bio() does,
+	 * except for dm-raid.
+	 */
+	if (unlikely(!mddev_is_dm(mddev) &&
+		     test_bit(MD_BROKEN, &mddev->flags))) {
+		raid_end_bio_io(r10_bio);
+		return false;
+	}
+
 	max_sectors = r10_bio->sectors;
 
 	for (i = 0;  i < conf->copies; i++) {
