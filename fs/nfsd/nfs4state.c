@@ -2372,13 +2372,6 @@ gen_sessionid(struct nfsd4_session *ses, u64 rand)
  */
 #define NFSD_MIN_HDR_SEQ_SZ  (24 + 12 + 44)
 
-static DEFINE_SPINLOCK(nfsd_session_list_lock);
-static LIST_HEAD(nfsd_session_list);
-/* The sum of "target_slots" on every session, slot 0 included. */
-static atomic_t nfsd_total_target_slots = ATOMIC_INIT(0);
-/* Session count, subtracted from the sum to exclude slot 0. */
-static atomic_t nfsd_total_sessions = ATOMIC_INIT(0);
-
 static void
 free_session_slots(struct nfsd4_session *ses, int from)
 {
@@ -2400,13 +2393,9 @@ free_session_slots(struct nfsd4_session *ses, int from)
 		kfree(slot);
 	}
 	ses->se_fchannel.maxreqs = from;
-	if (ses->se_target_maxslots > from) {
-		int delta = ses->se_target_maxslots - from;
-
-		atomic_sub(delta, &nfsd_total_target_slots);
-		/* Retain one slot so the session can make forward progress. */
+	/* Retain one slot so the session can make forward progress. */
+	if (ses->se_target_maxslots > from)
 		ses->se_target_maxslots = from ?: 1;
-	}
 }
 
 static struct nfsd4_slot *nfsd4_alloc_slot(struct nfsd4_channel_attrs *fattrs,
@@ -2459,7 +2448,6 @@ static struct nfsd4_session *alloc_session(struct nfsd4_channel_attrs *fattrs,
 	fattrs->maxreqs = i;
 	memcpy(&new->se_fchannel, fattrs, sizeof(struct nfsd4_channel_attrs));
 	new->se_target_maxslots = i;
-	atomic_add(i, &nfsd_total_target_slots);
 	new->se_cb_slot_avail = ~0U;
 	new->se_cb_highest_slot = min(battrs->maxreqs - 1,
 				      NFSD_BC_SLOT_TABLE_SIZE - 1);
@@ -2610,11 +2598,6 @@ static void init_session(struct svc_rqst *rqstp, struct nfsd4_session *new,
 	list_add(&new->se_perclnt, &clp->cl_sessions);
 	spin_unlock(&clp->cl_lock);
 
-	spin_lock(&nfsd_session_list_lock);
-	list_add_tail(&new->se_all_sessions, &nfsd_session_list);
-	atomic_inc(&nfsd_total_sessions);
-	spin_unlock(&nfsd_session_list_lock);
-
 	{
 		struct sockaddr *sa = svc_addr(rqstp);
 		/*
@@ -2709,10 +2692,6 @@ unhash_session(struct nfsd4_session *ses)
 	spin_lock(&ses->se_client->cl_lock);
 	list_del(&ses->se_perclnt);
 	spin_unlock(&ses->se_client->cl_lock);
-	spin_lock(&nfsd_session_list_lock);
-	list_del(&ses->se_all_sessions);
-	atomic_dec(&nfsd_total_sessions);
-	spin_unlock(&nfsd_session_list_lock);
 }
 
 /* SETCLIENTID and SETCLIENTID_CONFIRM Helper functions */
@@ -2904,22 +2883,8 @@ unhash_client_locked(struct nfs4_client *clp)
 	}
 	list_del_init(&clp->cl_lru);
 	spin_lock(&clp->cl_lock);
-	spin_lock(&nfsd_session_list_lock);
-	list_for_each_entry(ses, &clp->cl_sessions, se_perclnt) {
+	list_for_each_entry(ses, &clp->cl_sessions, se_perclnt)
 		list_del_init(&ses->se_hash);
-		/*
-		 * unhash_client_locked() can run more than once for a
-		 * client; the session stays on cl_sessions across calls.
-		 * The first pass empties se_all_sessions via
-		 * list_del_init(), so skip the decrement on later passes
-		 * to keep nfsd_total_sessions from being double-counted.
-		 */
-		if (!list_empty(&ses->se_all_sessions)) {
-			list_del_init(&ses->se_all_sessions);
-			atomic_dec(&nfsd_total_sessions);
-		}
-	}
-	spin_unlock(&nfsd_session_list_lock);
 	spin_unlock(&clp->cl_lock);
 }
 
@@ -5384,8 +5349,6 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 						GFP_NOWAIT))) {
 				s += 1;
 				session->se_fchannel.maxreqs = s;
-				atomic_add(s - session->se_target_maxslots,
-					   &nfsd_total_target_slots);
 				session->se_target_maxslots = s;
 			} else {
 				kfree(slot);
