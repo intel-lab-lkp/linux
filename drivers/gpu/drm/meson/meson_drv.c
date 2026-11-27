@@ -422,7 +422,7 @@ static const struct component_master_ops meson_drv_master_ops = {
 	.unbind	= meson_drv_unbind,
 };
 
-static int __maybe_unused meson_drv_pm_suspend(struct device *dev)
+static int meson_drv_pm_prepare(struct device *dev)
 {
 	struct meson_drm *priv = dev_get_drvdata(dev);
 
@@ -430,6 +430,14 @@ static int __maybe_unused meson_drv_pm_suspend(struct device *dev)
 		return 0;
 
 	return drm_mode_config_helper_suspend(priv->drm);
+}
+
+static void meson_drv_pm_complete(struct device *dev)
+{
+	struct meson_drm *priv = dev_get_drvdata(dev);
+
+	if (priv)
+		drm_mode_config_helper_resume(priv->drm);
 }
 
 static int __maybe_unused meson_drv_pm_resume(struct device *dev)
@@ -446,7 +454,7 @@ static int __maybe_unused meson_drv_pm_resume(struct device *dev)
 	if (priv->afbcd.ops)
 		priv->afbcd.ops->init(priv);
 
-	return drm_mode_config_helper_resume(priv->drm);
+	return 0;
 }
 
 static void meson_drv_shutdown(struct platform_device *pdev)
@@ -553,7 +561,9 @@ static const struct of_device_id dt_match[] = {
 MODULE_DEVICE_TABLE(of, dt_match);
 
 static const struct dev_pm_ops meson_drv_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(meson_drv_pm_suspend, meson_drv_pm_resume)
+	.prepare = meson_drv_pm_prepare,
+	.complete  = meson_drv_pm_complete,
+	SET_SYSTEM_SLEEP_PM_OPS(NULL, meson_drv_pm_resume)
 };
 
 static struct platform_driver meson_drm_platform_driver = {
