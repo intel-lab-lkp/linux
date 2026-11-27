@@ -1742,6 +1742,8 @@ static void tcmu_dev_kref_release(struct kref *kref)
 	bitmap_free(udev->data_bitmap);
 	mutex_unlock(&udev->cmdr_lock);
 
+	iput(udev->inode);
+
 	pr_debug("dev_kref_release\n");
 
 	call_rcu(&dev->rcu_head, tcmu_dev_call_rcu);
@@ -1955,12 +1957,21 @@ static int tcmu_mmap_prepare(struct uio_info *info, struct vm_area_desc *desc)
 static int tcmu_open(struct uio_info *info, struct inode *inode)
 {
 	struct tcmu_dev *udev = container_of(info, struct tcmu_dev, uio_info);
+	struct inode *old_inode;
 
 	/* O_EXCL not supported for char devs, so fake it? */
 	if (test_and_set_bit(TCMU_DEV_BIT_OPEN, &udev->flags))
 		return -EBUSY;
 
+	/* find_free_blocks() may use the inode after the last UIO close. */
+	ihold(inode);
+
+	mutex_lock(&udev->cmdr_lock);
+	old_inode = udev->inode;
 	udev->inode = inode;
+	mutex_unlock(&udev->cmdr_lock);
+
+	iput(old_inode);
 
 	pr_debug("open\n");
 
