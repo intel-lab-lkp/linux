@@ -321,6 +321,7 @@ static void mt7603u_disconnect(struct usb_interface *usb_intf)
 
 	if (test_bit(MT76_STATE_REGISTERED, &dev->mphy.state)) {
 		mt76_unregister_device(&dev->mt76);
+		mt7603_stop_pre_tbtt_timer(dev);
 		cancel_work_sync(&dev->rate_work);
 		cancel_work_sync(&dev->ps_work);
 	}

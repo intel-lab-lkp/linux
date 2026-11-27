@@ -528,6 +528,9 @@ int mt7603_register_device(struct mt7603_dev *dev)
 
 	INIT_DELAYED_WORK(&dev->mphy.mac_work, mt7603_mac_work);
 	tasklet_setup(&dev->mt76.pre_tbtt_tasklet, mt7603_pre_tbtt_tasklet);
+	INIT_WORK(&dev->pre_tbtt_work, mt7603_pre_tbtt_work);
+	hrtimer_setup(&dev->pre_tbtt_timer, mt7603_pre_tbtt_timer,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	dev->slottime = 9;
 	dev->sensitivity_limit = 28;

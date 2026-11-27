@@ -121,6 +121,10 @@ struct mt7603_dev {
 
 	struct work_struct ps_work;
 
+	struct hrtimer pre_tbtt_timer;
+	struct work_struct pre_tbtt_work;
+	bool pre_tbtt_enabled;
+
 	u32 rxfilter;
 
 	struct mt7603_sta global_sta;
@@ -278,6 +282,9 @@ void mt7603_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 		       struct ieee80211_sta *sta);
 
 void mt7603_pre_tbtt_tasklet(struct tasklet_struct *t);
+void mt7603_pre_tbtt_work(struct work_struct *work);
+enum hrtimer_restart mt7603_pre_tbtt_timer(struct hrtimer *timer);
+void mt7603_stop_pre_tbtt_timer(struct mt7603_dev *dev);
 
 void mt7603_update_channel(struct mt76_phy *mphy);
 
