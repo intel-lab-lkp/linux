@@ -927,11 +927,10 @@ void __init setup_arch(char **cmdline_p)
 #ifdef CONFIG_CMDLINE_FROM_BOOTCONFIG
 	/*
 	 * Prepend the build-time-rendered embedded "kernel" keys here so
-	 * parse_early_param() below sees them, using the same opt-in as the
-	 * runtime parser, plus the build-time CONFIG_BOOT_CONFIG_FORCE.
+	 * parse_early_param() below sees them, using the same opt-in and
+	 * index 0 selection rule as the runtime parser.
 	 */
-	if (bootconfig_cmdline_requested(boot_command_line, NULL) ||
-	    IS_ENABLED(CONFIG_BOOT_CONFIG_FORCE))
+	if (bootconfig_cmdline_requested(boot_command_line, NULL))
 		xbc_prepend_embedded_cmdline(boot_command_line,
 					     COMMAND_LINE_SIZE);
 #endif

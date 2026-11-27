@@ -266,80 +266,117 @@ static int __init loglevel(char *str)
 early_param("loglevel", loglevel);
 
 #ifdef CONFIG_BLK_DEV_INITRD
-static void * __init get_boot_config_from_initrd(size_t *_size)
+static int __init get_boot_config_from_initrd(struct xbc_config *cfgs,
+					      int max_cfgs, int *count)
 {
 	u32 size, raw_size, csum;
 	char *data;
 	u8 *hdr;
-	int i;
+	int i, total = 0;
 
-	if (!initrd_end || initrd_end < initrd_start ||
-	    initrd_end - initrd_start < BOOTCONFIG_FOOTER_SIZE)
-		return NULL;
+	if (count)
+		*count = 0;
 
-	data = (char *)initrd_end - BOOTCONFIG_MAGIC_LEN;
-	/*
-	 * Since Grub may align the size of initrd to 4, we must
-	 * check the preceding 3 bytes as well.
-	 */
-	for (i = 0; i < 4; i++) {
-		if (!memcmp(data, BOOTCONFIG_MAGIC, BOOTCONFIG_MAGIC_LEN))
-			goto found;
-		data--;
-	}
-	return NULL;
-
+	while (initrd_end && initrd_end >= initrd_start &&
+	       initrd_end - initrd_start >= BOOTCONFIG_FOOTER_SIZE) {
+		data = (char *)initrd_end - BOOTCONFIG_MAGIC_LEN;
+		/*
+		 * Since Grub may align the size of initrd to 4, we must
+		 * check the preceding 3 bytes for the outermost trailer.
+		 */
+		if (total == 0) {
+			for (i = 0; i < 4; i++) {
+				if (!memcmp(data, BOOTCONFIG_MAGIC,
+					    BOOTCONFIG_MAGIC_LEN))
+					goto found;
+				data--;
+			}
+			break;
+		} else if (memcmp(data, BOOTCONFIG_MAGIC,
+				  BOOTCONFIG_MAGIC_LEN)) {
+			break;
+		}
 found:
-	hdr = (u8 *)(data - 8);
-	if ((unsigned long)hdr < initrd_start)
-		return NULL;
+		hdr = (u8 *)(data - 8);
+		if ((unsigned long)hdr < initrd_start)
+			break;
 
-	raw_size = get_unaligned_le32(hdr);
-	csum = get_unaligned_le32(hdr + 4);
+		raw_size = get_unaligned_le32(hdr);
+		csum = get_unaligned_le32(hdr + 4);
 
-	if (raw_size > XBC_DATA_MAX_PADDED) {
-		pr_err("bootconfig size %u is greater than max size %d\n",
-			raw_size, XBC_DATA_MAX);
-		return NULL;
+		if (raw_size > XBC_DATA_MAX_PADDED) {
+			pr_err("bootconfig size %u is greater than max size %d\n",
+			       raw_size, XBC_DATA_MAX);
+			break;
+		}
+
+		if (raw_size > ((unsigned long)hdr - initrd_start)) {
+			pr_err("bootconfig size %u is greater than initrd size %lu\n",
+			       raw_size, initrd_end - initrd_start);
+			break;
+		}
+
+		data = ((void *)hdr) - raw_size;
+
+		size = xbc_exclude_padding(data, raw_size);
+		if (size > XBC_DATA_MAX) {
+			pr_err("bootconfig size %u is greater than max size %d\n",
+			       size, XBC_DATA_MAX);
+			break;
+		}
+
+		if (xbc_calc_checksum(data, raw_size) != csum) {
+			pr_err("bootconfig checksum failed\n");
+			break;
+		}
+
+		/*
+		 * Remove bootconfig from initramfs/initrd. Since the initrd
+		 * memory (including the bootconfig) is freed with initrd_end,
+		 * save the original end to free the whole region later.
+		 */
+		if (!initrd_mem_end)
+			initrd_mem_end = initrd_end;
+		initrd_end = (unsigned long)data;
+		total++;
+
+#ifdef CONFIG_BOOT_CONFIG
+		if (cfgs && max_cfgs > 0) {
+			struct xbc_config *slot;
+
+			if (total <= max_cfgs) {
+				slot = &cfgs[max_cfgs - total];
+			} else {
+				memmove(&cfgs[1], &cfgs[0],
+					(max_cfgs - 1) * sizeof(*cfgs));
+				slot = &cfgs[0];
+			}
+			if (xbc_parse_id_header(data, size, slot) < 0) {
+				slot->name = "";
+				slot->name_len = 0;
+				slot->data = NULL;
+				slot->size = 0;
+				slot->enabled = false;
+			}
+		}
+#endif
 	}
 
-	if (raw_size > ((unsigned long)hdr - initrd_start)) {
-		pr_err("bootconfig size %u is greater than initrd size %lu\n",
-			raw_size, initrd_end - initrd_start);
-		return NULL;
-	}
+	if (!cfgs || total == 0)
+		return 0;
 
-	data = ((void *)hdr) - raw_size;
+	if (count)
+		*count = total > max_cfgs ? max_cfgs : total;
 
-	size = xbc_exclude_padding(data, raw_size);
-	if (size > XBC_DATA_MAX) {
-		pr_err("bootconfig size %u is greater than max size %d\n",
-			size, XBC_DATA_MAX);
-		return NULL;
-	}
-
-	if (xbc_calc_checksum(data, raw_size) != csum) {
-		pr_err("bootconfig checksum failed\n");
-		return NULL;
-	}
-
-	/*
-	 * Remove bootconfig from initramfs/initrd. Since the initrd memory
-	 * (including the bootconfig) is freed with initrd_end, save the
-	 * original end to free the whole region later.
-	 */
-	if (!initrd_mem_end)
-		initrd_mem_end = initrd_end;
-	initrd_end = (unsigned long)data;
-	if (_size)
-		*_size = size;
-
-	return data;
+	return total;
 }
 #else
-static void * __init get_boot_config_from_initrd(size_t *_size)
+static int __init get_boot_config_from_initrd(struct xbc_config *cfgs,
+					      int max_cfgs, int *count)
 {
-	return NULL;
+	if (count)
+		*count = 0;
+	return 0;
 }
 #endif
 
@@ -444,29 +481,92 @@ static int __init warn_bootconfig(char *str)
 	return 0;
 }
 
+static struct xbc_config xbc_configs[XBC_CONFIG_MAX] __initdata;
+
+static void __init drop_bad_boot_configs(struct xbc_config *cfgs, int count)
+{
+	int i, j;
+
+	for (i = 0; i < count; i++) {
+		if (!cfgs[i].data || !cfgs[i].name_len)
+			continue;
+		for (j = i + 1; j < count; j++) {
+			if (cfgs[j].data &&
+			    cfgs[j].name_len == cfgs[i].name_len &&
+			    !memcmp(cfgs[j].name, cfgs[i].name,
+				    cfgs[i].name_len)) {
+				cfgs[j].data = NULL;
+				cfgs[j].size = 0;
+			}
+		}
+	}
+}
+
+static void __init report_bad_boot_configs(const struct xbc_config *cfgs,
+					   int count, int total)
+{
+	int i;
+
+	if (total > XBC_CONFIG_MAX)
+		pr_err("bootconfig: too many bootconfigs in initrd (%d > %d), ignoring extra blocks\n",
+		       total, XBC_CONFIG_MAX);
+
+	for (i = 0; i < count; i++) {
+		if (cfgs[i].data)
+			continue;
+		if (cfgs[i].name_len)
+			pr_err("bootconfig: duplicate ID '%.*s' in block %d, ignored\n",
+			       (int)cfgs[i].name_len, cfgs[i].name, i);
+		else
+			pr_err("bootconfig: invalid ID header in block %d, ignored\n",
+			       i);
+	}
+}
+
 static void __init setup_boot_config(void)
 {
-	const char *msg, *data;
-	int pos, ret, offs;
+	const char *msg, *embed_data;
+	struct xbc_config *cfgs = NULL;
+	int pos, ret, offs, total, count = 0, err_idx = -1, i;
 	size_t size;
 	bool from_embedded = false;
+	bool any_enabled = false;
 
-	/* Cut out the bootconfig data even if we have no bootconfig option */
-	data = get_boot_config_from_initrd(&size);
-	/* If there is no bootconfig in initrd, try embedded one. */
-	if (!data) {
-		data = xbc_get_embedded_bootconfig(&size);
-		from_embedded = true;
+	/* Cut out all bootconfig trailers even if we have no bootconfig option */
+	total = get_boot_config_from_initrd(xbc_configs, XBC_CONFIG_MAX, &count);
+	if (count > 0) {
+		cfgs = &xbc_configs[XBC_CONFIG_MAX - count];
+	} else {
+		/* If there is no bootconfig in initrd, try embedded one. */
+		embed_data = xbc_get_embedded_bootconfig(&size);
+		if (embed_data) {
+			if (xbc_parse_id_header(embed_data, size,
+						&xbc_configs[0]) < 0) {
+				xbc_configs[0].name = "";
+				xbc_configs[0].name_len = 0;
+				xbc_configs[0].data = embed_data;
+				xbc_configs[0].size = size;
+				xbc_configs[0].enabled = false;
+			}
+			cfgs = &xbc_configs[0];
+			count = 1;
+			total = 1;
+			from_embedded = true;
+		}
 	}
 
-	bootconfig_found = bootconfig_cmdline_requested(boot_command_line, &offs);
+	if (count > 0)
+		drop_bad_boot_configs(cfgs, count);
+
+	bootconfig_found = xbc_select_cmdline_configs(boot_command_line,
+						      cfgs, count, &offs);
 	if (!(bootconfig_found || IS_ENABLED(CONFIG_BOOT_CONFIG_FORCE)))
 		return;
 
 	/* Offset of the init arguments after a "--", located by the helper. */
 	initargs_offs = offs;
 
-	if (!data) {
+	if (!count) {
 		/* If user intended to use bootconfig, show an error level message */
 		if (bootconfig_found)
 			pr_err("'bootconfig' found on command line, but no bootconfig found\n");
@@ -475,16 +575,35 @@ static void __init setup_boot_config(void)
 		return;
 	}
 
-	ret = xbc_init(data, size, &msg, &pos);
+	report_bad_boot_configs(cfgs, count, total);
+
+	if (!bootconfig_found && IS_ENABLED(CONFIG_BOOT_CONFIG_FORCE))
+		cfgs[0].enabled = true;
+
+	for (i = 0; i < count; i++) {
+		if (cfgs[i].enabled && cfgs[i].data) {
+			any_enabled = true;
+			break;
+		}
+	}
+	if (!any_enabled)
+		return;
+
+	ret = xbc_init_configs(cfgs, count, &msg, &pos, &err_idx);
 	if (ret < 0) {
-		if (pos < 0)
+		if (err_idx >= 0)
+			pr_err("Failed to parse bootconfig [%d%s%.*s]: %s at %d.\n",
+			       err_idx, cfgs[err_idx].name_len ? ":" : "",
+			       (int)cfgs[err_idx].name_len,
+			       cfgs[err_idx].name, msg, pos);
+		else if (pos < 0)
 			pr_err("Failed to init bootconfig: %s.\n", msg);
 		else
 			pr_err("Failed to parse bootconfig: %s at %d.\n",
-				msg, pos);
+			       msg, pos);
 	} else {
-		xbc_get_info(&ret, NULL);
-		pr_info("Load bootconfig: %ld bytes %d nodes\n", (long)size, ret);
+		xbc_get_info(&ret, &size);
+		pr_info("Load bootconfig: %zu bytes %d nodes\n", size, ret);
 		/*
 		 * keys starting with "kernel." are passed via cmdline. When
 		 * this bootconfig came from the embedded source and
@@ -519,7 +638,7 @@ static void __init exit_boot_config(void)
 static void __init setup_boot_config(void)
 {
 	/* Remove bootconfig data from initrd */
-	get_boot_config_from_initrd(NULL);
+	get_boot_config_from_initrd(NULL, 0, NULL);
 }
 
 static int __init warn_bootconfig(char *str)

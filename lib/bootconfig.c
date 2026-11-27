@@ -115,33 +115,54 @@ bool __init xbc_embedded_cmdline_applied(void)
 }
 #endif	/* CONFIG_CMDLINE_FROM_BOOTCONFIG */
 
-/* parse_args() callback: flag when the "bootconfig" parameter is present. */
-static int __init bootconfig_optin(char *param, char *val,
-				   const char *unused, void *arg)
+struct xbc_cmdline_select_ctx {
+	struct xbc_config *cfgs;
+	int count;
+	bool seen;
+	bool active;
+	bool warn;
+};
+
+/* parse_args() callback: track opt-in and update enabled bootconfig entries. */
+static int __init xbc_cmdline_select_cb(char *param, char *val,
+					const char *unused, void *arg)
 {
-	if (!strcmp(param, "bootconfig"))
-		*(bool *)arg = true;
+	struct xbc_cmdline_select_ctx *ctx = arg;
+
+	if (strcmp(param, "bootconfig"))
+		return 0;
+
+	if (!val) {
+		ctx->active = true;
+	} else if (*val == '\0') {
+		ctx->active = false;
+	} else if (*val == '+') {
+		if (!ctx->seen || val[1] != '\0')
+			ctx->active = true;
+	} else {
+		ctx->active = true;
+	}
+
+	if (ctx->cfgs)
+		__xbc_enable_configs(ctx->cfgs, ctx->count, val,
+				     &ctx->seen, ctx->warn);
+	else
+		ctx->seen = true;
+
 	return 0;
 }
 
-/**
- * bootconfig_cmdline_requested() - Was "bootconfig" passed on the cmdline?
- * @boot_cmdline: kernel command line to inspect (not modified)
- * @end_offset: if non-NULL, set to the offset of the init arguments that
- *		follow a "--" separator, or 0 when there is none
- *
- * Parse a private copy of @boot_cmdline (parse_args() is destructive) and
- * report whether "bootconfig" is present before the "--" separator.
- * setup_arch() uses this to gate prepending the build-time embedded cmdline;
- * setup_boot_config() uses it for the runtime opt-in and to locate the init
- * arguments via @end_offset. Sharing one parser keeps the early and late
- * paths agreeing on what counts as opt-in. CONFIG_BOOT_CONFIG_FORCE is not
- * folded in here; callers apply it where they need it.
- */
-bool __init bootconfig_cmdline_requested(const char *boot_cmdline, int *end_offset)
+static bool __init xbc_parse_cmdline_bootconfig(const char *boot_cmdline,
+						struct xbc_config *cfgs,
+						int count, int *end_offset,
+						bool warn)
 {
 	static char tmp_cmdline[COMMAND_LINE_SIZE] __initdata;
-	bool found = false;
+	struct xbc_cmdline_select_ctx ctx = {
+		.cfgs = cfgs,
+		.count = count,
+		.warn = warn,
+	};
 	char *err;
 
 	if (end_offset)
@@ -149,7 +170,7 @@ bool __init bootconfig_cmdline_requested(const char *boot_cmdline, int *end_offs
 
 	strscpy(tmp_cmdline, boot_cmdline, COMMAND_LINE_SIZE);
 	err = parse_args("bootconfig", tmp_cmdline, NULL, 0, 0, 0,
-			 &found, bootconfig_optin);
+			 &ctx, xbc_cmdline_select_cb);
 	if (IS_ERR(err))
 		return false;
 
@@ -157,7 +178,61 @@ bool __init bootconfig_cmdline_requested(const char *boot_cmdline, int *end_offs
 	if (end_offset && err)
 		*end_offset = err - tmp_cmdline;
 
-	return found;
+	return ctx.active;
+}
+
+/**
+ * bootconfig_cmdline_requested() - Should embedded bootconfig cmdline apply?
+ * @boot_cmdline: kernel command line to inspect (not modified)
+ * @end_offset: if non-NULL, set to the offset of the init arguments that
+ *		follow a "--" separator, or 0 when there is none
+ *
+ * Parse a private copy of @boot_cmdline (parse_args() is destructive) and
+ * report whether the default (index 0 / embedded) bootconfig is selected
+ * before the "--" separator, or forced by CONFIG_BOOT_CONFIG_FORCE when no
+ * active selection overrides it. setup_arch() uses this to gate prepending
+ * the build-time embedded cmdline, matching setup_boot_config()'s runtime
+ * selection rule.
+ */
+bool __init bootconfig_cmdline_requested(const char *boot_cmdline, int *end_offset)
+{
+	struct xbc_config emb = { .name = "", .name_len = 0, .enabled = false };
+	const char *data;
+	size_t size;
+	bool active;
+
+	data = xbc_get_embedded_bootconfig(&size);
+	if (data && xbc_parse_id_header(data, size, &emb) < 0) {
+		emb.name = "";
+		emb.name_len = 0;
+	}
+
+	active = xbc_parse_cmdline_bootconfig(boot_cmdline, &emb, 1,
+					      end_offset, false);
+	if (IS_ENABLED(CONFIG_BOOT_CONFIG_FORCE) && !active)
+		return true;
+
+	return active && emb.enabled;
+}
+
+/**
+ * xbc_select_cmdline_configs() - Select bootconfig entries from cmdline
+ * @boot_cmdline: kernel command line to inspect (not modified)
+ * @cfgs: array of bootconfig descriptors from initrd or embedded fallback
+ * @count: number of entries in @cfgs
+ * @end_offset: if non-NULL, set to the offset of init arguments after "--"
+ *
+ * Evaluate all "bootconfig" parameters before "--" left-to-right and update
+ * @cfgs[i].enabled accordingly.
+ *
+ * Return: true if bootconfig remains active after parsing @boot_cmdline.
+ */
+bool __init xbc_select_cmdline_configs(const char *boot_cmdline,
+				       struct xbc_config *cfgs, int count,
+				       int *end_offset)
+{
+	return xbc_parse_cmdline_bootconfig(boot_cmdline, cfgs, count,
+					    end_offset, true);
 }
 
 #endif	/* __KERNEL__ */
