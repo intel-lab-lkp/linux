@@ -1124,6 +1124,7 @@ xfs_vn_setattr_size(
 		xfs_iflags_set(ip, XFS_ITRUNCATED);
 
 		/* A truncate down always removes post-EOF blocks. */
+		xfs_iflags_clear(ip, XFS_EOFBLOCKS_RELEASED);
 		xfs_inode_clear_eofblocks_tag(ip);
 	}
 
