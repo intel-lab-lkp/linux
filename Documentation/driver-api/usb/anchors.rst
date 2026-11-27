@@ -22,8 +22,15 @@ initialise the data structure.
 Deallocation
 ============
 
-Once it has no more URBs associated with it, the anchor can be
-freed with normal memory management operations.
+Once it has no more URBs associated with it, and one of
+usb_wait_anchor_empty_timeout(), usb_kill_anchored_urbs(),
+usb_poison_anchored_urbs() or usb_scuttle_anchored_urbs() has returned
+successfully, the anchor can be freed with normal memory management
+operations.  The successful return drains readers that may still hold
+the anchor pointer by waiting one RCU grace period.  This holds only
+for the caller's own teardown: the caller must have stopped anchoring
+new URBs, and must not free the anchor while another call on it is
+still in flight.
 
 Association and disassociation of URBs with anchors
 ===================================================
@@ -48,14 +55,20 @@ This way no data can be reordered.
 :c:func:`usb_scuttle_anchored_urbs`
 -----------------------------------
 
-All URBs of an anchor are unanchored en masse.
+All URBs of an anchor are unanchored en masse.  This function may
+sleep; an empty anchor is torn down through the same grace-period
+exit as a non-empty one.
 
 :c:func:`usb_wait_anchor_empty_timeout`
 ---------------------------------------
 
 This function waits for all URBs associated with an anchor to finish
-or a timeout, whichever comes first. Its return value will tell you
-whether the timeout was reached.
+or a timeout, whichever comes first.  It returns 0 if the timeout was
+reached and 1 if the anchor drained.  A successful wait -- even one
+whose condition was already true, with a zero timeout -- waits one RCU
+grace period before returning, so it may overrun the caller's timeout
+by up to one grace period; this is what makes it safe for the caller
+to free the anchor on a non-zero return.
 
 :c:func:`usb_anchor_empty`
 --------------------------

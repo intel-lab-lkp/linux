@@ -9,6 +9,7 @@
 #include <linux/slab.h>
 #include <linux/log2.h>
 #include <linux/kmsan.h>
+#include <linux/rcupdate.h>
 #include <linux/usb.h>
 #include <linux/wait.h>
 #include <linux/usb/hcd.h>
@@ -132,10 +133,33 @@ void usb_anchor_urb(struct urb *urb, struct usb_anchor *anchor)
 	spin_lock_irqsave(&anchor->lock, flags);
 	usb_get_urb(urb);
 	list_add_tail(&urb->anchor_list, &anchor->urb_list);
-	urb->anchor = anchor;
+	rcu_assign_pointer(urb->anchor, anchor);
 
 	if (unlikely(anchor->poisoned))
 		atomic_inc(&urb->reject);
+
+	/*
+	 * Wake a teardown drain sleeping on this anchor: the late URB
+	 * makes the drain's wait condition true again, so the wait
+	 * ends with the anchor not unused and the drain restarts to
+	 * take care of the late arrival.  The waitqueue_active()
+	 * gate keeps the common no-drain submission off the wakeup
+	 * path; it cannot lose this wakeup, because a drain that
+	 * enqueues only after this critical section re-checks the
+	 * list under anchor->lock and restarts on its own (see
+	 * usb_anchor_teardown_progress()).
+	 *
+	 * The gate deviates from the two usages wait.h sanctions for
+	 * waitqueue_active() (the waitqueue lock, or an explicit
+	 * smp_mb()): here it is evaluated inside the same
+	 * anchor->lock critical section as the list_add_tail() above,
+	 * and the drains evaluate their wait condition under that
+	 * lock too, so the store and the gate load cannot be
+	 * reordered apart.  Hoisting the gate out of the lock would
+	 * silently lose wakeups.
+	 */
+	if (waitqueue_active(&anchor->wait))
+		wake_up(&anchor->wait);
 
 	spin_unlock_irqrestore(&anchor->lock, flags);
 }
@@ -153,7 +177,11 @@ static int __usb_anchor_check_wakeup(struct usb_anchor *anchor)
  * meant for waiters which do not hold the lock: the critical section
  * serializes with the URB giveback path, so once the check succeeds no
  * giveback that has incremented suspend_wakeups will touch the anchor
- * anymore and the caller may free the memory holding the anchor.
+ * anymore.  This does not by itself make freeing safe: the caller must
+ * still wait one RCU grace period for readers that are between reading
+ * urb->anchor and acquiring anchor->lock, and must not anchor new URBs
+ * concurrently; see usb_wait_anchor_empty_timeout() for the full
+ * contract.
  */
 static int usb_anchor_check_wakeup(struct usb_anchor *anchor)
 {
@@ -167,10 +195,47 @@ static int usb_anchor_check_wakeup(struct usb_anchor *anchor)
 	return wakeup;
 }
 
+/*
+ * Wait-condition helper for the teardown drain loops: the wait ends
+ * either with the anchor observed unused under anchor->lock (*unused
+ * is set and the caller takes the grace-period exit), or -- without
+ * that observation -- when a URB was anchored after the drain, so the
+ * caller returns to the top of its loop and drains the late arrival.
+ * usb_anchor_urb() wakes the anchor's wait queue for the second case,
+ * and the lockless list read is only a fast path: a stale non-empty
+ * entry merely restarts the drain, and a stale empty one is caught by
+ * the locked re-check below, so neither direction can lose the
+ * restart.
+ */
+static bool usb_anchor_teardown_progress(struct usb_anchor *anchor,
+					 bool *unused)
+{
+	unsigned long flags;
+	bool ret;
+
+	if (!list_empty_careful(&anchor->urb_list)) {
+		*unused = false;
+		return true;
+	}
+
+	spin_lock_irqsave(&anchor->lock, flags);
+	if (!list_empty(&anchor->urb_list)) {
+		/* A late URB landed: restart the drain for it. */
+		*unused = false;
+		ret = true;
+	} else {
+		*unused = __usb_anchor_check_wakeup(anchor);
+		ret = *unused;
+	}
+	spin_unlock_irqrestore(&anchor->lock, flags);
+
+	return ret;
+}
+
 /* Callers must hold anchor->lock */
 static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor)
 {
-	urb->anchor = NULL;
+	rcu_assign_pointer(urb->anchor, NULL);
 	list_del(&urb->anchor_list);
 	usb_put_urb(urb);
 	if (__usb_anchor_check_wakeup(anchor))
@@ -191,19 +256,28 @@ void usb_unanchor_urb(struct urb *urb)
 	if (!urb)
 		return;
 
-	anchor = urb->anchor;
-	if (!anchor)
-		return;
-
-	spin_lock_irqsave(&anchor->lock, flags);
 	/*
-	 * At this point, we could be competing with another thread which
-	 * has the same intention. To protect the urb from being unanchored
-	 * twice, only the winner of the race gets the job.
+	 * The anchor pointer is read locklessly: a concurrent unanchor can
+	 * empty the anchor and let a waiter return and free it before this
+	 * thread manages to acquire anchor->lock.  The RCU read-side
+	 * critical section keeps the anchor memory alive across that gap;
+	 * every anchor teardown exit waits for a grace period before it
+	 * lets the caller free the anchor.
 	 */
-	if (likely(anchor == urb->anchor))
-		__usb_unanchor_urb(urb, anchor);
-	spin_unlock_irqrestore(&anchor->lock, flags);
+	rcu_read_lock();
+	anchor = rcu_dereference(urb->anchor);
+	if (anchor) {
+		spin_lock_irqsave(&anchor->lock, flags);
+		/*
+		 * At this point, we could be competing with another thread which
+		 * has the same intention. To protect the urb from being unanchored
+		 * twice, only the winner of the race gets the job.
+		 */
+		if (likely(anchor == rcu_dereference(urb->anchor)))
+			__usb_unanchor_urb(urb, anchor);
+		spin_unlock_irqrestore(&anchor->lock, flags);
+	}
+	rcu_read_unlock();
 }
 EXPORT_SYMBOL_GPL(usb_unanchor_urb);
 
@@ -227,6 +301,13 @@ EXPORT_SYMBOL_GPL(usb_unanchor_urb);
  * "@urb is on anchor->urb_list" are changed together only while
  * holding anchor->lock.
  *
+ * Like usb_unanchor_urb(), the initial urb->anchor read is protected by
+ * an RCU read-side critical section, so a concurrent unanchor cannot
+ * make the anchor vanish between the read and the lock acquisition:
+ * an anchor is only freed after a grace period that flushes readers
+ * of the anchoring being torn down.  Anchoring new URBs concurrently
+ * would re-publish urb->anchor and is outside that teardown contract.
+ *
  * Return: the anchor, which the caller must later pass to
  * usb_anchor_resume_wakeups(), or NULL if @urb is not anchored
  * anymore (a concurrent unanchor won the race).
@@ -236,19 +317,20 @@ struct usb_anchor *usb_unanchor_urb_and_suspend_wakeups(struct urb *urb)
 	struct usb_anchor *anchor;
 	unsigned long flags;
 
-	anchor = urb->anchor;
-	if (!anchor)
-		return NULL;
-
-	spin_lock_irqsave(&anchor->lock, flags);
-	if (likely(anchor == urb->anchor)) {
-		atomic_inc(&anchor->suspend_wakeups);
-		__usb_unanchor_urb(urb, anchor);
-		spin_unlock_irqrestore(&anchor->lock, flags);
-	} else {
-		spin_unlock_irqrestore(&anchor->lock, flags);
-		anchor = NULL;
+	rcu_read_lock();
+	anchor = rcu_dereference(urb->anchor);
+	if (anchor) {
+		spin_lock_irqsave(&anchor->lock, flags);
+		if (likely(anchor == rcu_dereference(urb->anchor))) {
+			atomic_inc(&anchor->suspend_wakeups);
+			__usb_unanchor_urb(urb, anchor);
+			spin_unlock_irqrestore(&anchor->lock, flags);
+		} else {
+			spin_unlock_irqrestore(&anchor->lock, flags);
+			anchor = NULL;
+		}
 	}
+	rcu_read_unlock();
 
 	return anchor;
 }
@@ -882,15 +964,30 @@ EXPORT_SYMBOL_GPL(usb_block_urb);
  * with guarantee that no completer callbacks will take place from the
  * anchor after this function returns.
  *
+ * It is safe to free the anchor (or the structure embedding it) once
+ * this function returns, provided that no new URBs are anchored to it
+ * concurrently and no other teardown call (a kill, poison, scuttle or
+ * wait on the same anchor) is still in flight: such a call may be
+ * sleeping on the anchor's wait queue, which lives in the memory to
+ * be freed.  This function may sleep (it waits one RCU grace period
+ * on the success path).
+ *
+ * This function must not be called from the completion callback of a
+ * URB on @anchor: the callback runs while the giveback still holds
+ * the anchor's suspend_wakeups pin, so the drain would wait for
+ * itself.
+ *
  * This routine should not be called by a driver after its disconnect
  * method has returned.
  */
 void usb_kill_anchored_urbs(struct usb_anchor *anchor)
 {
 	struct urb *victim;
-	int surely_empty;
+	bool unused;
 
-	do {
+	might_sleep();
+
+	for (;;) {
 		spin_lock_irq(&anchor->lock);
 		while (!list_empty(&anchor->urb_list)) {
 			victim = list_entry(anchor->urb_list.prev,
@@ -903,11 +1000,47 @@ void usb_kill_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
+
+		if (__usb_anchor_check_wakeup(anchor)) {
+			spin_unlock_irq(&anchor->lock);
+			/*
+			 * One grace period before declaring the anchor
+			 * unused and returning: a thread that has read
+			 * urb->anchor but has not yet acquired anchor->lock
+			 * must not touch the anchor after the caller frees
+			 * it.  Nothing in this path may touch the anchor
+			 * after this point.
+			 */
+			synchronize_rcu();
+			return;
+		}
 
 		spin_unlock_irq(&anchor->lock);
-		cpu_relax();
-	} while (!surely_empty);
+		/*
+		 * The anchor is empty but a giveback still holds a
+		 * suspend_wakeups pin.  Busy-waiting for it would
+		 * keep this CPU from reporting a quiescent state on
+		 * !PREEMPT_RCU kernels whose scheduler tick reports
+		 * none for a spinning process context, stalling every
+		 * grace period that still awaits this CPU's quiescent
+		 * state -- a concurrent teardown's grace-period exit
+		 * included -- and under real-time scheduling it can
+		 * starve the very completion path it is waiting for.
+		 * Wait for the wakeup protocol to signal the state
+		 * change and take the same grace-period exit as
+		 * usb_wait_anchor_empty_timeout().  The wait also
+		 * ends without an unused observation when a URB is
+		 * anchored after the drain, so the loop restarts and
+		 * kills it, like the busy loop this replaced did.
+		 */
+		wait_event(anchor->wait,
+			   usb_anchor_teardown_progress(anchor, &unused));
+		if (unused) {
+			/* Same lifetime exit as above. */
+			synchronize_rcu();
+			return;
+		}
+	}
 }
 EXPORT_SYMBOL_GPL(usb_kill_anchored_urbs);
 
@@ -920,15 +1053,27 @@ EXPORT_SYMBOL_GPL(usb_kill_anchored_urbs);
  * from the back of the queue. Newly added URBs will also be
  * poisoned
  *
+ * Like usb_kill_anchored_urbs(), it is safe to free the anchor once
+ * this function returns, provided that no new URBs are anchored to it
+ * concurrently and no other teardown call on the same anchor is still
+ * in flight.  This function may sleep (it waits one RCU grace period
+ * on the success path).
+ *
+ * Like usb_kill_anchored_urbs(), it must not be called from the
+ * completion callback of a URB on @anchor: the drain would wait for
+ * the pin its own giveback holds.
+ *
  * This routine should not be called by a driver after its disconnect
  * method has returned.
  */
 void usb_poison_anchored_urbs(struct usb_anchor *anchor)
 {
 	struct urb *victim;
-	int surely_empty;
+	bool unused;
 
-	do {
+	might_sleep();
+
+	for (;;) {
 		spin_lock_irq(&anchor->lock);
 		anchor->poisoned = 1;
 		while (!list_empty(&anchor->urb_list)) {
@@ -942,11 +1087,24 @@ void usb_poison_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
+
+		if (__usb_anchor_check_wakeup(anchor)) {
+			spin_unlock_irq(&anchor->lock);
+			/* Same lifetime exit as usb_kill_anchored_urbs(). */
+			synchronize_rcu();
+			return;
+		}
 
 		spin_unlock_irq(&anchor->lock);
-		cpu_relax();
-	} while (!surely_empty);
+		/* Same sleepable retry as usb_kill_anchored_urbs(). */
+		wait_event(anchor->wait,
+			   usb_anchor_teardown_progress(anchor, &unused));
+		if (unused) {
+			/* Same lifetime exit as usb_kill_anchored_urbs(). */
+			synchronize_rcu();
+			return;
+		}
+	}
 }
 EXPORT_SYMBOL_GPL(usb_poison_anchored_urbs);
 
@@ -976,8 +1134,15 @@ EXPORT_SYMBOL_GPL(usb_unpoison_anchored_urbs);
  * @anchor: the anchor you want to suspend wakeups on
  *
  * Call this to stop the last urb being unanchored from waking up any
- * usb_wait_anchor_empty_timeout waiters. This is used in the hcd urb give-
- * back path to delay waking up until after the completion handler has run.
+ * usb_wait_anchor_empty_timeout waiters. The hcd urb give-back path,
+ * which delays waking up until after the completion handler has run,
+ * uses usb_unanchor_urb_and_suspend_wakeups() for that nowadays; this
+ * export remains for external users pairing it with
+ * usb_anchor_resume_wakeups().
+ *
+ * Note that a manually held pin also holds up anchor teardown: a
+ * kill, poison, scuttle or wait call on the same anchor will not
+ * return while the pin is outstanding.
  */
 void usb_anchor_suspend_wakeups(struct usb_anchor *anchor)
 {
@@ -1016,29 +1181,59 @@ void usb_anchor_resume_wakeups(struct usb_anchor *anchor)
 EXPORT_SYMBOL_GPL(usb_anchor_resume_wakeups);
 
 /**
- * usb_wait_anchor_empty_timeout - wait for an anchor to be unused
+ * usb_wait_anchor_empty_timeout - wait for an anchor to become unused
  * @anchor: the anchor you want to become unused
  * @timeout: how long you are willing to wait in milliseconds
  *
  * Call this is you want to be sure all an anchor's
  * URBs have finished
  *
+ * A non-zero return also makes it safe to free the anchor (or the
+ * structure embedding it), provided that no new URBs are anchored to
+ * it concurrently and no other teardown call on the same anchor is
+ * still in flight (it may be sleeping on the anchor's wait queue).
+ * This function may sleep; in particular, a successful wait -- even
+ * with a zero timeout -- waits one RCU grace period before returning.
+ * It must not be called from the completion callback of a URB on
+ * @anchor: the wait cannot end before the giveback releases its
+ * suspend_wakeups pin, which happens only after the callback returns.
+ *
  * Return: Non-zero if the anchor became unused. Zero on timeout.
  */
 int usb_wait_anchor_empty_timeout(struct usb_anchor *anchor,
 				  unsigned int timeout)
 {
+	unsigned long deadline = jiffies + msecs_to_jiffies(timeout);
+	long ret;
+
 	/*
-	 * The condition must be evaluated under anchor->lock: when this
-	 * function returns non-zero, every URB giveback that has incremented
-	 * suspend_wakeups has finished with the anchor, so the caller may
-	 * free the anchor, which is typically embedded in the driver's
+	 * The condition is evaluated under anchor->lock.  When
+	 * this function returns non-zero, every URB giveback that has
+	 * incremented suspend_wakeups has finished with the anchor and one
+	 * RCU grace period has flushed any reader that was still between
+	 * reading urb->anchor and acquiring anchor->lock, so the caller
+	 * may free the anchor -- provided that no new URBs are anchored
+	 * concurrently -- which is typically embedded in the driver's
 	 * private structure.  A zero return (timeout) means a giveback may
 	 * still be in flight and gives no such guarantee.
 	 */
-	return wait_event_timeout(anchor->wait,
-				  usb_anchor_check_wakeup(anchor),
-				  msecs_to_jiffies(timeout));
+	/*
+	 * Clamped to zero so that a timeout of zero keeps its
+	 * historical meaning of a single condition evaluation
+	 * without entering the wait queue (a successful
+	 * evaluation still waits one grace period before
+	 * returning), and so the macro never sees a negative
+	 * timeout after the deadline passes.
+	 */
+	ret = wait_event_timeout(anchor->wait,
+				 usb_anchor_check_wakeup(anchor),
+				 max_t(long, (long)(deadline - jiffies), 0));
+	if (!ret)
+		return 0;
+
+	/* Same lifetime exit as the teardown drains. */
+	synchronize_rcu();
+	return 1;
 }
 EXPORT_SYMBOL_GPL(usb_wait_anchor_empty_timeout);
 
@@ -1048,6 +1243,11 @@ EXPORT_SYMBOL_GPL(usb_wait_anchor_empty_timeout);
  *
  * This will take the oldest urb from an anchor, unanchor and return it with
  * a reference held.
+ *
+ * A %NULL return does not mean the anchor is quiescent: a URB giveback
+ * may still be between its suspend_wakeups increment and its wakeup
+ * resume.  Call usb_wait_anchor_empty_timeout() and check for a
+ * non-zero return before freeing the anchor.
  *
  * Return: The oldest urb from @anchor, or %NULL if @anchor has no
  * urbs associated with it.
@@ -1078,25 +1278,50 @@ EXPORT_SYMBOL_GPL(usb_get_from_anchor);
  * @anchor: the anchor whose urbs you want to unanchor
  *
  * use this to get rid of all an anchor's urbs
+ *
+ * Like usb_kill_anchored_urbs(), it is safe to free the anchor once
+ * this function returns, provided that no new URBs are anchored to it
+ * concurrently and no other teardown call on the same anchor is still
+ * in flight.  This function may sleep (it waits one RCU grace period
+ * on the success path).
+ *
+ * Like usb_kill_anchored_urbs(), it must not be called from the
+ * completion callback of a URB on @anchor: the drain would wait for
+ * the pin its own giveback holds.
  */
 void usb_scuttle_anchored_urbs(struct usb_anchor *anchor)
 {
 	struct urb *victim;
 	unsigned long flags;
-	int surely_empty;
+	bool unused;
 
-	do {
+	might_sleep();
+
+	for (;;) {
 		spin_lock_irqsave(&anchor->lock, flags);
 		while (!list_empty(&anchor->urb_list)) {
 			victim = list_entry(anchor->urb_list.prev,
 					    struct urb, anchor_list);
 			__usb_unanchor_urb(victim, anchor);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
+
+		if (__usb_anchor_check_wakeup(anchor)) {
+			spin_unlock_irqrestore(&anchor->lock, flags);
+			/* Same lifetime exit as usb_kill_anchored_urbs(). */
+			synchronize_rcu();
+			return;
+		}
 
 		spin_unlock_irqrestore(&anchor->lock, flags);
-		cpu_relax();
-	} while (!surely_empty);
+		/* Same sleepable retry as usb_kill_anchored_urbs(). */
+		wait_event(anchor->wait,
+			   usb_anchor_teardown_progress(anchor, &unused));
+		if (unused) {
+			/* Same lifetime exit as usb_kill_anchored_urbs(). */
+			synchronize_rcu();
+			return;
+		}
+	}
 }
 
 EXPORT_SYMBOL_GPL(usb_scuttle_anchored_urbs);
@@ -1104,6 +1329,8 @@ EXPORT_SYMBOL_GPL(usb_scuttle_anchored_urbs);
 /**
  * usb_anchor_empty - is an anchor empty
  * @anchor: the anchor you want to query
+ *
+ * This is an unsynchronized peek; it gives no lifetime guarantee.
  *
  * Return: 1 if the anchor has no urbs associated with it.
  */
