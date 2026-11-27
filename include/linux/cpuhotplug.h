@@ -5,6 +5,11 @@
 #include <linux/types.h>
 
 /*
+ * CPU hotplug state machine:
+ *
+ * BP = "Boot Processor" or control CPU for the hotplug operation.
+ * AP = "Application Processor" or "hotplugged" (target) CPU.
+ *
  * CPU-up			CPU-down
  *
  * BP		AP		BP		AP

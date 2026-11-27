@@ -143,6 +143,26 @@ at state ``CPUHP_OFFLINE``. This includes:
 The CPU hotplug API
 ===================
 
+CPU roles in CPU hotplug operations
+-----------------------------------
+
+Any CPU hotplug operation involves at least 2 CPUs performing different roles: a
+control CPU that drives the online or offline operation, and a target CPU which
+is actually onlined or offlined as a result.
+
+The CPU which takes the role of a control CPU for a given hotplug operation is
+referred to as BP (Boot Processor), and the target CPU is referred to as AP
+(Application Processor) in the code.
+
+The terms BP and AP make the most literal sense when we consider the very first
+CPU online in the system, where the Boot Processor is already up and running the
+kernel in uniprocessor mode, and onlines the first secondary CPU (i.e.,
+Application Processor). After this step, for any subsequent CPU online or
+offline operation, any CPU can take the role of the control CPU and any CPU can
+be the target. Hence, the terms BP and AP lose their literal meaning but they
+are used as a shorthand in the code for what they represent (i.e., the control
+and the hotplugged CPUs respectively).
+
 CPU hotplug state machine
 -------------------------
 
