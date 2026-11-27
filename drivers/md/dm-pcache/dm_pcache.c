@@ -351,6 +351,12 @@ static void defer_req_stop(struct dm_pcache *pcache)
 	}
 }
 
+static void cache_exit(struct pcache_cache *cache)
+{
+	kvfree(cache->seg_map);
+	kvfree(cache->segments);
+}
+
 static void dm_pcache_dtr(struct dm_target *ti)
 {
 	struct dm_pcache *pcache;
@@ -364,6 +370,7 @@ static void dm_pcache_dtr(struct dm_target *ti)
 
 	pcache_cache_stop(pcache);
 	backing_dev_stop(pcache);
+	cache_exit(&pcache->cache);
 	cache_dev_stop(pcache);
 
 	pcache_destroy_args(pcache);

@@ -454,7 +454,7 @@ void pcache_cache_stop(struct dm_pcache *pcache)
 	if (cache->req_key_tree.n_subtrees)
 		cache_destroy_req_keys(cache);
 
-	cache_exit(cache);
+	/* cache_exit() is called from dm_pcache_dtr() after backing_dev_stop(). */
 }
 
 struct workqueue_struct *cache_get_wq(struct pcache_cache *cache)
