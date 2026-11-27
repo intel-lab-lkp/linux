@@ -14,7 +14,7 @@
 #include "lkc.h"
 
 /* hash table of all parsed Kconfig files */
-static DEFINE_HASHTABLE(file_hashtable, 1U << 11);
+static DEFINE_HASHTABLE(file_hashtable, 11);
 
 struct file {
 	struct hlist_node node;

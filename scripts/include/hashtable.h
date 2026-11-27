@@ -3,17 +3,29 @@
 #define HASHTABLE_H
 
 #include "array_size.h"
+#include "hash.h"
 #include "list.h"
 
+#define DEFINE_HASHTABLE(name, bits)						\
+	struct hlist_head name[1 << (bits)] =					\
+			{ [0 ... ((1 << (bits)) - 1)] = HLIST_HEAD_INIT }
+
+#define DECLARE_HASHTABLE(name, bits)						\
+	struct hlist_head name[1 << (bits)]
+
 #define HASH_SIZE(name) (ARRAY_SIZE(name))
+/*
+ * HACK: Since the hash table length is always power-2, just count the
+ * trailing zeroes to avoid pulling in the log header (and dependencies.)
+ */
+#define HASH_BITS(name) __builtin_ctzll(HASH_SIZE(name))
 
-#define DECLARE_HASHTABLE(name, size)		struct hlist_head name[size]
+/* Use hash_32 when possible to allow for fast 32bit hashing on 64bit hosts. */
+#define hash_min(val, bits)							\
+	(sizeof(val) <= 4 ? hash_32(val, bits) : hash_long(val, bits))
 
-#define DEFINE_HASHTABLE(name, size)						\
-	DECLARE_HASHTABLE(name, size) =						\
-			{ [0 ... ((size) - 1)] = HLIST_HEAD_INIT }
-
-#define hash_head(table, key)		(&(table)[(key) % HASH_SIZE(table)])
+#define hash_head(table, key)							\
+	(&(table)[hash_min(key, HASH_BITS(table))])
 
 static inline void __hash_init(struct hlist_head *ht, unsigned int sz)
 {

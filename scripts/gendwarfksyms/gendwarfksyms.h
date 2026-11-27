@@ -208,7 +208,7 @@ void die_map_free(void);
 
 /* A cache for addresses we've already seen. */
 struct cache {
-	DECLARE_HASHTABLE(cache, 1 << CACHE_HASH_BITS);
+	DECLARE_HASHTABLE(cache, CACHE_HASH_BITS);
 };
 
 void cache_set(struct cache *cache, unsigned long key, int value);

@@ -9,7 +9,7 @@
 #define DIE_HASH_BITS 16
 
 /* {die->addr, state} -> struct die * */
-static DEFINE_HASHTABLE(die_map, 1 << DIE_HASH_BITS);
+static DEFINE_HASHTABLE(die_map, DIE_HASH_BITS);
 
 static unsigned int map_hits;
 static unsigned int map_misses;

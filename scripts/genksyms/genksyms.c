@@ -24,7 +24,7 @@
 #include "genksyms.h"
 /*----------------------------------------------------------------------*/
 
-static DEFINE_HASHTABLE(symbol_hashtable, 1U << 12);
+static DEFINE_HASHTABLE(symbol_hashtable, 12);
 static FILE *debugfile;
 
 int cur_line = 1;
@@ -228,7 +228,7 @@ static struct symbol *__add_symbol(const char *name, enum symbol_type type,
 			    struct string_list *defn, int is_extern,
 			    int is_reference)
 {
-	unsigned long h;
+	uint32_t h;
 	struct symbol *sym;
 	enum symbol_status status = STATUS_UNCHANGED;
 
