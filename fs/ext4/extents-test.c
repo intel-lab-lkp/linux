@@ -82,6 +82,7 @@ static struct kunit_ctx {
 	struct dentry k_dentry;
 
 	bool fail_getblk;
+	ext4_fsblk_t fail_getblk_pblk;
 } k_ctx;
 
 /*
@@ -336,7 +337,9 @@ static struct buffer_head *ext4_ext_getblk_stub(struct inode *inode,
 	struct kunit_meta_block *slot = NULL;
 	int i;
 
-	if (k_ctx.fail_getblk || !k_ctx.meta_blocks)
+	if (k_ctx.fail_getblk || !k_ctx.meta_blocks ||
+	    (k_ctx.fail_getblk_pblk &&
+	     pblk == k_ctx.fail_getblk_pblk))
 		return NULL;
 
 	for (i = 0; i < EXT_MAX_META_BLOCKS; i++) {
@@ -1365,6 +1368,74 @@ static void setup_depth1_two_leaf_tree(struct kunit *test, struct inode *inode)
 }
 
 /*
+ * Helper to construct a depth-2 tree with two leaves under a shared
+ * intermediate index block:
+ *   Root (pblk none): index -> 500
+ *   Index 0 (pblk 500): leaf 0 -> 600, leaf 1 -> 601
+ *   Leaf 0 (pblk 600): [10, 15) -> 1000
+ *   Leaf 1 (pblk 601): [40, 45) -> 2000
+ */
+static void setup_depth2_shared_index_tree(struct kunit *test,
+					   struct inode *inode)
+{
+	struct ext4_extent_header *root_eh = ext_inode_hdr(inode);
+	struct ext4_extent_header *index_eh;
+	struct ext4_extent_header *leaf_eh;
+	struct ext4_extent_idx *idx;
+	struct ext4_extent *ex;
+	struct buffer_head *bh;
+
+	ext_reset_tree(inode);
+
+	root_eh->eh_depth = cpu_to_le16(2);
+	root_eh->eh_entries = cpu_to_le16(1);
+	root_eh->eh_max = cpu_to_le16(ext4_ext_space_root_idx_test(inode, 0));
+	idx = EXT_FIRST_INDEX(root_eh);
+	idx->ei_block = cpu_to_le32(10);
+	ext4_idx_store_pblock(idx, EXT_META_BASE_PBLK);
+
+	bh = ext4_ext_getblk_stub(inode, EXT_META_BASE_PBLK, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, bh);
+	index_eh = ext_block_hdr(bh);
+	index_eh->eh_magic = EXT4_EXT_MAGIC;
+	index_eh->eh_depth = cpu_to_le16(1);
+	index_eh->eh_entries = cpu_to_le16(2);
+	index_eh->eh_max = cpu_to_le16(2);
+	idx = EXT_FIRST_INDEX(index_eh);
+	idx[0].ei_block = cpu_to_le32(10);
+	ext4_idx_store_pblock(&idx[0], EXT_META_BASE_PBLK + 100);
+	idx[1].ei_block = cpu_to_le32(40);
+	ext4_idx_store_pblock(&idx[1], EXT_META_BASE_PBLK + 101);
+	brelse(bh);
+
+	bh = ext4_ext_getblk_stub(inode, EXT_META_BASE_PBLK + 100, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, bh);
+	leaf_eh = ext_block_hdr(bh);
+	leaf_eh->eh_magic = EXT4_EXT_MAGIC;
+	leaf_eh->eh_depth = 0;
+	leaf_eh->eh_entries = cpu_to_le16(1);
+	leaf_eh->eh_max = cpu_to_le16(1);
+	ex = EXT_FIRST_EXTENT(leaf_eh);
+	ex->ee_block = cpu_to_le32(10);
+	ex->ee_len = cpu_to_le16(5);
+	ext4_ext_store_pblock(ex, 1000);
+	brelse(bh);
+
+	bh = ext4_ext_getblk_stub(inode, EXT_META_BASE_PBLK + 101, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, bh);
+	leaf_eh = ext_block_hdr(bh);
+	leaf_eh->eh_magic = EXT4_EXT_MAGIC;
+	leaf_eh->eh_depth = 0;
+	leaf_eh->eh_entries = cpu_to_le16(1);
+	leaf_eh->eh_max = cpu_to_le16(1);
+	ex = EXT_FIRST_EXTENT(leaf_eh);
+	ex->ee_block = cpu_to_le32(40);
+	ex->ee_len = cpu_to_le16(5);
+	ext4_ext_store_pblock(ex, 2000);
+	brelse(bh);
+}
+
+/*
  * Verify multi-level (depth 1) extent lookup and tree navigation helpers:
  * ext4_ext_next_allocated_block(), ext4_ext_next_leaf_block(),
  * ext4_ext_search_left(), and ext4_ext_search_right() across leaf boundaries.
@@ -1469,6 +1540,33 @@ static void test_ext_precache(struct kunit *test)
 			1);
 	KUNIT_EXPECT_TRUE(test, ext4_es_is_written(&es));
 	KUNIT_EXPECT_EQ(test, ext4_es_pblock(&es), 2100ULL);
+}
+
+/*
+ * Verify that a failed precache traversal drops the buffer-head reference
+ * held for the ancestor extent block. The shared depth-1 index block is
+ * deliberately held by the test; failing the second leaf leaves it
+ * referenced by path[1]. A missing path depth causes ext4_free_ext_path()
+ * to leak that reference.
+ */
+static void test_ext_precache_read_failure_bh_leak(struct kunit *test)
+{
+	struct inode *inode = &k_ctx.k_ei->vfs_inode;
+	struct buffer_head *bh;
+	int err;
+
+	setup_depth2_shared_index_tree(test, inode);
+	bh = ext4_ext_getblk_stub(inode, EXT_META_BASE_PBLK, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, bh);
+	KUNIT_ASSERT_EQ(test, atomic_read(&bh->b_count), 2);
+
+	k_ctx.fail_getblk_pblk = EXT_META_BASE_PBLK + 101;
+	err = ext4_ext_precache(inode);
+	k_ctx.fail_getblk_pblk = 0;
+
+	KUNIT_EXPECT_EQ(test, err, -ENOMEM);
+	KUNIT_EXPECT_EQ(test, atomic_read(&bh->b_count), 2);
+	brelse(bh);
 }
 
 /*
@@ -3519,6 +3617,7 @@ static struct kunit_case extents_test_cases[] = {
 	KUNIT_CASE(test_find_extent_root_binsearch),
 	KUNIT_CASE(test_find_extent_multilevel_and_navigation),
 	KUNIT_CASE(test_ext_precache),
+	KUNIT_CASE(test_ext_precache_read_failure_bh_leak),
 	KUNIT_CASE(test_can_extents_be_merged),
 	KUNIT_CASE(test_insert_extent_merge_and_nomerge),
 	KUNIT_CASE(test_insert_extent_grow_and_merge_up),
