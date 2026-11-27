@@ -2273,6 +2273,49 @@ DEFINE_EVENT(ext4__es_extent, ext4_es_cache_extent,
 	TP_ARGS(inode, es)
 );
 
+TRACE_EVENT(ext4_es_cache_extent_conflict,
+	TP_PROTO(struct inode *inode, ext4_lblk_t lblk, ext4_lblk_t len,
+		 ext4_fsblk_t pblk, unsigned int status,
+		 struct extent_status *conflict_es),
+
+	TP_ARGS(inode, lblk, len, pblk, status, conflict_es),
+
+	TP_STRUCT__entry(
+		__field(	dev_t,		dev		)
+		__field(	u64,		ino		)
+		__field(	ext4_lblk_t,	lblk		)
+		__field(	ext4_lblk_t,	len		)
+		__field(	ext4_fsblk_t,	pblk		)
+		__field(	unsigned int,	status		)
+		__field(	ext4_lblk_t,	conflict_lblk	)
+		__field(	ext4_lblk_t,	conflict_len	)
+		__field(	ext4_fsblk_t,	conflict_pblk	)
+		__field(	unsigned int,	conflict_status	)
+	),
+
+	TP_fast_assign(
+		__entry->dev		= inode->i_sb->s_dev;
+		__entry->ino		= inode->i_ino;
+		__entry->lblk		= lblk;
+		__entry->len		= len;
+		__entry->pblk		= pblk;
+		__entry->status		= status;
+		__entry->conflict_lblk	= conflict_es->es_lblk;
+		__entry->conflict_len	= conflict_es->es_len;
+		__entry->conflict_pblk	= ext4_es_pblock(conflict_es);
+		__entry->conflict_status = ext4_es_status(conflict_es);
+	),
+
+	TP_printk("dev %d,%d ino %llu new extent [%u/%u) pblk %llu status 0x%x "
+		  "conflicts with cached extent [%u/%u) pblk %llu status 0x%x",
+		  MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->ino,
+		  __entry->lblk, __entry->len,
+		  __entry->pblk, __entry->status,
+		  __entry->conflict_lblk, __entry->conflict_len,
+		  __entry->conflict_pblk, __entry->conflict_status)
+);
+
 TRACE_EVENT(ext4_es_remove_extent,
 	TP_PROTO(struct inode *inode, ext4_lblk_t lblk, ext4_lblk_t len),
 
@@ -3367,6 +3410,152 @@ TRACE_EVENT(ext4_block_zero_eof,
 		  MAJOR(__entry->dev), MINOR(__entry->dev), __entry->ino,
 		  __entry->from, __entry->length, __entry->i_size,
 		  __entry->i_disksize, __entry->did_zero, __entry->zero_written)
+);
+
+DECLARE_EVENT_CLASS(ext4_split_convert,
+	TP_PROTO(struct inode *inode, struct ext4_map_blocks *map,
+		 ext4_lblk_t ee_block, unsigned int ee_len,
+		 int flags, bool ee_unwrit),
+
+	TP_ARGS(inode, map, ee_block, ee_len, flags, ee_unwrit),
+
+	TP_STRUCT__entry(
+		__field(	dev_t,		dev		)
+		__field(	u64,		ino		)
+		__field(	ext4_lblk_t,	m_lblk		)
+		__field(	unsigned int,	m_len		)
+		__field(	ext4_lblk_t,	ee_block	)
+		__field(	unsigned int,	ee_len		)
+		__field(	int,		flags		)
+		__field(	bool,		ee_unwrit	)
+	),
+
+	TP_fast_assign(
+		__entry->dev		= inode->i_sb->s_dev;
+		__entry->ino		= inode->i_ino;
+		__entry->m_lblk		= map->m_lblk;
+		__entry->m_len		= map->m_len;
+		__entry->ee_block	= ee_block;
+		__entry->ee_len		= ee_len;
+		__entry->flags		= flags;
+		__entry->ee_unwrit	= ee_unwrit;
+	),
+
+	TP_printk("dev %d,%d ino %llu m_lblk %u m_len %u ee_block %u ee_len %u ee_unwrit %d flags %s",
+		  MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->ino,
+		  __entry->m_lblk, __entry->m_len,
+		  __entry->ee_block, __entry->ee_len,
+		  __entry->ee_unwrit,
+		  show_map_flags(__entry->flags))
+);
+
+DEFINE_EVENT(ext4_split_convert, ext4_split_convert_enter,
+	TP_PROTO(struct inode *inode, struct ext4_map_blocks *map,
+		 ext4_lblk_t ee_block, unsigned int ee_len,
+		 int flags, bool ee_unwrit),
+	TP_ARGS(inode, map, ee_block, ee_len, flags, ee_unwrit)
+);
+
+DEFINE_EVENT(ext4_split_convert, ext4_extent_split,
+	TP_PROTO(struct inode *inode, struct ext4_map_blocks *map,
+		 ext4_lblk_t ee_block, unsigned int ee_len,
+		 int flags, bool ee_unwrit),
+	TP_ARGS(inode, map, ee_block, ee_len, flags, ee_unwrit)
+);
+
+TRACE_EVENT(ext4_extent_zeroout,
+	TP_PROTO(struct inode *inode, ext4_lblk_t ee_block,
+		 unsigned int ee_len, ext4_fsblk_t ee_pblk, bool ee_unwrit,
+		 ext4_lblk_t zero_lblk, ext4_fsblk_t zero_pblk,
+		 unsigned int zero_len, int err),
+
+	TP_ARGS(inode, ee_block, ee_len, ee_pblk, ee_unwrit, zero_lblk,
+		zero_pblk, zero_len, err),
+
+	TP_STRUCT__entry(
+		__field(	dev_t,		dev		)
+		__field(	u64,		ino		)
+		__field(	ext4_lblk_t,	ee_block	)
+		__field(	unsigned int,	ee_len		)
+		__field(	ext4_fsblk_t,	ee_pblk		)
+		__field(	bool,		ee_unwrit	)
+		__field(	ext4_lblk_t,	zero_lblk	)
+		__field(	ext4_fsblk_t,	zero_pblk	)
+		__field(	unsigned int,	zero_len	)
+		__field(	int,		err		)
+	),
+
+	TP_fast_assign(
+		__entry->dev		= inode->i_sb->s_dev;
+		__entry->ino		= inode->i_ino;
+		__entry->ee_block	= ee_block;
+		__entry->ee_len		= ee_len;
+		__entry->ee_pblk	= ee_pblk;
+		__entry->ee_unwrit	= ee_unwrit;
+		__entry->zero_lblk	= zero_lblk;
+		__entry->zero_pblk	= zero_pblk;
+		__entry->zero_len	= zero_len;
+		__entry->err		= err;
+	),
+
+	TP_printk("dev %d,%d ino %llu ee_block %u ee_len %u ee_pblk %llu ee_unwrit %d zero_lblk %u zero_len %u zero_pblk %llu err %d",
+		  MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->ino,
+		  __entry->ee_block, __entry->ee_len,
+		  (unsigned long long) __entry->ee_pblk,
+		  __entry->ee_unwrit,
+		  __entry->zero_lblk, __entry->zero_len,
+		  (unsigned long long) __entry->zero_pblk,
+		  __entry->err)
+);
+
+TRACE_EVENT(ext4_extent_convert,
+	TP_PROTO(struct inode *inode, struct ext4_map_blocks *map,
+		 ext4_lblk_t old_ee_block, unsigned int old_ee_len,
+		 bool old_unwrit, ext4_lblk_t new_ee_block,
+		 unsigned int new_ee_len, bool new_unwrit, int flags),
+
+	TP_ARGS(inode, map, old_ee_block, old_ee_len, old_unwrit,
+		new_ee_block, new_ee_len, new_unwrit, flags),
+
+	TP_STRUCT__entry(
+		__field(	dev_t,		dev		)
+		__field(	u64,		ino		)
+		__field(	ext4_lblk_t,	m_lblk		)
+		__field(	unsigned int,	m_len		)
+		__field(	ext4_lblk_t,	old_ee_block	)
+		__field(	unsigned int,	old_ee_len	)
+		__field(	bool,		old_unwrit	)
+		__field(	ext4_lblk_t,	new_ee_block	)
+		__field(	unsigned int,	new_ee_len	)
+		__field(	bool,		new_unwrit	)
+		__field(	int,		flags		)
+	),
+
+	TP_fast_assign(
+		__entry->dev		= inode->i_sb->s_dev;
+		__entry->ino		= inode->i_ino;
+		__entry->m_lblk		= map->m_lblk;
+		__entry->m_len		= map->m_len;
+		__entry->old_ee_block	= old_ee_block;
+		__entry->old_ee_len	= old_ee_len;
+		__entry->old_unwrit	= old_unwrit;
+		__entry->new_ee_block	= new_ee_block;
+		__entry->new_ee_len	= new_ee_len;
+		__entry->new_unwrit	= new_unwrit;
+		__entry->flags		= flags;
+	),
+
+	TP_printk("dev %d,%d ino %llu m_lblk %u m_len %u old [%u/%u) unwrit %d -> new [%u/%u) unwrit %d flags %s",
+		  MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->ino,
+		  __entry->m_lblk, __entry->m_len,
+		  __entry->old_ee_block, __entry->old_ee_len,
+		  __entry->old_unwrit,
+		  __entry->new_ee_block, __entry->new_ee_len,
+		  __entry->new_unwrit,
+		  show_map_flags(__entry->flags))
 );
 
 #endif /* _TRACE_EXT4_H */
