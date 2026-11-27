@@ -99,7 +99,8 @@ static int fcs_svc_send_sync(struct socfpga_fcs_priv *priv,
  * @msg: service-layer message to send
  * @timeout: time to wait for the response
  *
- * Return: 0 on success, negative errno on failure.
+ * Return: 0 once the transaction completed, negative errno on transport
+ *         failure or timeout.
  */
 static int fcs_svc_send_async(struct socfpga_fcs_priv *priv,
 			      struct stratix10_svc_client_msg *msg,
@@ -238,6 +239,22 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 		msg->command = COMMAND_FCS_SDOS_DATA_EXT;
 		break;
 
+	case FCS_DEV_RANDOM_NUMBER_GEN_EXT:
+		if (!params) {
+			ret = -EINVAL;
+			break;
+		}
+		dev_dbg(priv->client.dev, "Sending command: COMMAND_FCS_RANDOM_NUMBER_GEN_EXT with session_id: 0x%x, context_id: 0x%x, len: 0x%x\n",
+			priv->session_id, params->context_id,
+			params->dst_len);
+		msg->arg[0] = priv->session_id;
+		msg->arg[1] = params->context_id;
+		/* The svc layer passes msg->payload as the destination. */
+		msg->payload = params->dst;
+		msg->payload_length = params->dst_len;
+		msg->command = COMMAND_FCS_RANDOM_NUMBER_GEN_EXT;
+		break;
+
 	default:
 		dev_err(priv->client.dev, "Unknown command: 0x%x\n", command);
 		ret = -EINVAL;
@@ -258,16 +275,29 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 }
 
 /*
+ * fcs_non_owner_command() - commands that may run without the session owner
+ *
+ * The caller does not hold the file that opened the session. Every other
+ * command must be issued by that file.
+ */
+static bool fcs_non_owner_command(enum fcs_command_code command)
+{
+	return command == FCS_DEV_RANDOM_NUMBER_GEN_EXT;
+}
+
+/*
  * fcs_seq_begin() - start a serialized FCS request
  *
  * Takes @priv->lock and checks the device is present, a session is
- * open and @owner owns it.
+ * open, and @owner may run @command. A caller that is not the session
+ * owner is accepted only for commands from fcs_non_owner_command().
+ * Any other caller must be the file that opened the session.
  *
  * Return: 0 on success, with @priv->lock held; negative errno on
  * failure, with the lock dropped.
  */
-static int fcs_seq_begin(struct socfpga_fcs_priv *priv,
-			 const void *owner, bool wait)
+static int fcs_seq_begin(struct socfpga_fcs_priv *priv, const void *owner,
+			 enum fcs_command_code command, bool wait)
 {
 	int ret;
 
@@ -288,7 +318,12 @@ static int fcs_seq_begin(struct socfpga_fcs_priv *priv,
 		goto unlock;
 	}
 
-	if (priv->session_owner != owner) {
+	if (!owner) {
+		if (!fcs_non_owner_command(command)) {
+			ret = -EPERM;
+			goto unlock;
+		}
+	} else if (priv->session_owner != owner) {
 		ret = -EPERM;
 		goto unlock;
 	}
@@ -326,18 +361,6 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 
 	if (!params->context_id)
 		return -EINVAL;
-
-	/*
-	 * Copy-out below treats the firmware response value as a byte
-	 * count, which is only defined for SDOS. Reject
-	 * an output buffer for any other command instead of silently
-	 * misinterpreting that value.
-	 */
-	if (params->dst && command != FCS_DEV_SDOS_DATA_EXT) {
-		dev_err(priv->client.dev,
-			"copy-out not supported for command %d\n", command);
-		return -EINVAL;
-	}
 
 	params->status = 0;
 	params->status_valid = false;
@@ -393,14 +416,15 @@ out:
 /**
  * socfpga_fcs_core_engine() - run one FCS command
  * @priv: state returned by fcs_init()
- * @owner: token passed to fcs_ctx_begin() when the session was opened
+ * @owner: token passed to fcs_ctx_begin() when the session was opened.
+ *         NULL is accepted only for FCS_DEV_RANDOM_NUMBER_GEN_EXT.
  * @command: FCS command code to send
  * @params: command parameters, with a caller-generated context ID
  * @wait: true to wait for the lock, false to return -EAGAIN if busy
  *
- * Takes @priv->lock, checks the session, sends the command and copies
- * the output back. The SDM status is stored in @params->status, valid
- * only when @params->status_valid is set.
+ * Takes @priv->lock, checks the session and the owner, sends the command
+ * and copies the output back. The SDM status is stored in
+ * @params->status, valid only when @params->status_valid is set.
  *
  * Return: 0 if the transaction completed, negative errno otherwise.
  */
@@ -410,7 +434,7 @@ int socfpga_fcs_core_engine(struct socfpga_fcs_priv *priv, const void *owner,
 {
 	int ret;
 
-	ret = fcs_seq_begin(priv, owner, wait);
+	ret = fcs_seq_begin(priv, owner, command, wait);
 	if (ret)
 		return ret;
 
@@ -419,6 +443,7 @@ int socfpga_fcs_core_engine(struct socfpga_fcs_priv *priv, const void *owner,
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(socfpga_fcs_core_engine);
 
 /**
  * fcs_open_session_locked() - open a crypto session on the SDM
@@ -771,6 +796,7 @@ void socfpga_fcs_get(struct socfpga_fcs_priv *priv)
 {
 	kref_get(&priv->refcount);
 }
+EXPORT_SYMBOL_GPL(socfpga_fcs_get);
 
 /**
  * socfpga_fcs_put() - drop a reference on the FCS state
@@ -780,6 +806,7 @@ void socfpga_fcs_put(struct socfpga_fcs_priv *priv)
 {
 	kref_put(&priv->refcount, fcs_kref_release);
 }
+EXPORT_SYMBOL_GPL(socfpga_fcs_put);
 
 /**
  * fcs_mark_removed() - refuse further operations after the device is gone
