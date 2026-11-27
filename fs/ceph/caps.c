@@ -2418,6 +2418,21 @@ retry:
 				goto ack;
 		}
 
+		/*
+		 * Does the mds still think we want to read or write a
+		 * file that is no longer open here?  It counts every
+		 * client wanting Fr or a write cap as a user of the
+		 * file, so it keeps the filelock in MIX and no other
+		 * client gets Fb or Fc back.  The caps we hold may all
+		 * be ones we retain, so tell it now.  This only fires
+		 * for bits the mds was told about, so reopening an
+		 * inode whose caps are still issued sends no update.
+		 */
+		if (!S_ISDIR(inode->i_mode) &&
+		    (cap->mds_wanted & ~want &
+		     (CEPH_CAP_ANY_WR | CEPH_CAP_FILE_RD)))
+			goto ack;
+
 		/* things we might delay */
 		if ((cap->issued & ~retain) == 0)
 			continue;     /* nope, all good */
