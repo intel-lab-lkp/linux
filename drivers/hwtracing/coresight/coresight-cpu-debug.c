@@ -199,6 +199,35 @@ try_again:
 		goto try_again;
 }
 
+static void debug_read_pcsr(struct debug_drvdata *drvdata)
+{
+	drvdata->edpcsr = readl_relaxed(drvdata->base + EDPCSR);
+
+	/*
+	 * As described in ARM DDI 0487A.k, if the processing
+	 * element (PE) is in debug state, or sample-based
+	 * profiling is prohibited, EDPCSR reads as 0xFFFFFFFF;
+	 * EDCIDSR, EDVIDSR and EDPCSR_HI registers also become
+	 * UNKNOWN state. So directly bail out for this case.
+	 */
+	if (drvdata->edpcsr == EDPCSR_PROHIBITED)
+		return;
+
+	/*
+	 * A read of the EDPCSR normally has the side-effect of
+	 * indirectly writing to EDCIDSR, EDVIDSR and EDPCSR_HI;
+	 * at this point it's safe to read value from them.
+	 */
+	if (IS_ENABLED(CONFIG_64BIT))
+		drvdata->edpcsr_hi = readl_relaxed(drvdata->base + EDPCSR_HI);
+
+	if (drvdata->edcidsr_present)
+		drvdata->edcidsr = readl_relaxed(drvdata->base + EDCIDSR);
+
+	if (drvdata->edvidsr_present)
+		drvdata->edvidsr = readl_relaxed(drvdata->base + EDVIDSR);
+}
+
 static void debug_read_regs(struct debug_drvdata *drvdata)
 {
 	u32 save_edprcr;
@@ -217,36 +246,9 @@ static void debug_read_regs(struct debug_drvdata *drvdata)
 	 */
 	debug_force_cpu_powered_up(drvdata);
 
-	if (!debug_access_permitted(drvdata))
-		goto out;
+	if (debug_access_permitted(drvdata))
+		debug_read_pcsr(drvdata);
 
-	drvdata->edpcsr = readl_relaxed(drvdata->base + EDPCSR);
-
-	/*
-	 * As described in ARM DDI 0487A.k, if the processing
-	 * element (PE) is in debug state, or sample-based
-	 * profiling is prohibited, EDPCSR reads as 0xFFFFFFFF;
-	 * EDCIDSR, EDVIDSR and EDPCSR_HI registers also become
-	 * UNKNOWN state. So directly bail out for this case.
-	 */
-	if (drvdata->edpcsr == EDPCSR_PROHIBITED)
-		goto out;
-
-	/*
-	 * A read of the EDPCSR normally has the side-effect of
-	 * indirectly writing to EDCIDSR, EDVIDSR and EDPCSR_HI;
-	 * at this point it's safe to read value from them.
-	 */
-	if (IS_ENABLED(CONFIG_64BIT))
-		drvdata->edpcsr_hi = readl_relaxed(drvdata->base + EDPCSR_HI);
-
-	if (drvdata->edcidsr_present)
-		drvdata->edcidsr = readl_relaxed(drvdata->base + EDCIDSR);
-
-	if (drvdata->edvidsr_present)
-		drvdata->edvidsr = readl_relaxed(drvdata->base + EDVIDSR);
-
-out:
 	/* Restore EDPRCR register */
 	writel_relaxed(save_edprcr, drvdata->base + EDPRCR);
 
