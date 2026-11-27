@@ -190,20 +190,35 @@ void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc)
 		  SMBDIRECT_DEBUG_ERR_PTR(sc->first_error));
 	sc->status = SMBDIRECT_SOCKET_CONNECTED;
 
-	/*
-	 * We need to setup the refill and send immediate work
-	 * in order to get a working connection.
-	 */
 done:
-	INIT_WORK(&sc->recv_io.posted.refill_work, smbdirect_connection_recv_io_refill_work);
-	INIT_WORK(&sc->idle.immediate_work, smbdirect_connection_send_immediate_work);
-
 	smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 		"negotiated: local: %pISpsfc remote: %pISpsfc\n",
 		&sc->rdma.cm_id->route.addr.src_addr,
 		&sc->rdma.cm_id->route.addr.dst_addr);
 
 	wake_up(&sc->status_wait);
+}
+
+/*
+ * smbdirect_connection_recv_io_done() may queue the refill and the
+ * immediate send work for every data transfer message it receives,
+ * so they need to be activated before the receives are posted, as
+ * INIT_WORK() on a work item that may be queued concurrently
+ * corrupts it. And only if the teardown didn't start, see
+ * cleanup_lock.
+ */
+void smbdirect_connection_init_data_transfer_works(struct smbdirect_socket *sc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
+	if (!sc->first_error) {
+		INIT_WORK(&sc->recv_io.posted.refill_work,
+			  smbdirect_connection_recv_io_refill_work);
+		INIT_WORK(&sc->idle.immediate_work,
+			  smbdirect_connection_send_immediate_work);
+	}
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
 }
 
 static u32 smbdirect_rdma_rw_send_wrs(struct ib_device *dev,
@@ -1786,12 +1801,11 @@ void smbdirect_connection_recv_io_done(struct ib_cq *cq, struct ib_wc *wc)
 
 error:
 	/*
-	 * Make sure smbdirect_connection_put_recv_io() does not
-	 * start recv_io.posted.refill_work.
+	 * This disables recv_io.posted.refill_work under cleanup_lock,
+	 * so smbdirect_connection_put_recv_io() does not start it.
 	 */
-	disable_work(&sc->recv_io.posted.refill_work);
-	smbdirect_connection_put_recv_io(recv_io);
 	smbdirect_socket_schedule_cleanup(sc, -ECONNABORTED);
+	smbdirect_connection_put_recv_io(recv_io);
 }
 
 int smbdirect_connection_recv_io_refill(struct smbdirect_socket *sc)

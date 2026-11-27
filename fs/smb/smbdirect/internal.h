@@ -87,6 +87,8 @@ void smbdirect_connection_rdma_established(struct smbdirect_socket *sc);
 
 void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc);
 
+void smbdirect_connection_init_data_transfer_works(struct smbdirect_socket *sc);
+
 int smbdirect_connection_create_qp(struct smbdirect_socket *sc);
 
 void smbdirect_connection_destroy_qp(struct smbdirect_socket *sc);
