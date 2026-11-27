@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/firmware.h>
 #include <linux/pci.h>
+#include <linux/suspend.h>
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
@@ -3106,6 +3107,17 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	bus = dev_get_drvdata(dev);
 	devinfo = bus->bus_priv.pcie->devinfo;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
+
+	/*
+	 * Without WoWL the BCM4364 and BCM4377 of the T2 Macs are powered off
+	 * when the platform firmware handles the system sleep, as with ACPI
+	 * S3, and come back without their firmware. Their registers can still
+	 * read back nonzero, so probe them again.
+	 */
+	if (pm_resume_via_firmware() && !devinfo->wowl_enabled &&
+	    (devinfo->ci->chip == BRCM_CC_4364_CHIP_ID ||
+	     devinfo->ci->chip == BRCM_CC_4377_CHIP_ID))
+		goto cleanup;
 
 	/* Check if device is still up and running, if so we are ready */
 	if (brcmf_pcie_read_pcie32(devinfo, devinfo->reginfo->intmask) != 0) {
