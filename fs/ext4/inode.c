@@ -750,6 +750,9 @@ int ext4_map_create_blocks(handle_t *handle, struct inode *inode,
 
 	status = map->m_flags & EXT4_MAP_UNWRITTEN ?
 			EXTENT_STATUS_UNWRITTEN : EXTENT_STATUS_WRITTEN;
+	if (status == EXTENT_STATUS_UNWRITTEN &&
+	    flags & EXT4_GET_BLOCKS_CONVERT_PENDING)
+		status = EXTENT_STATUS_CONVERT_PENDING;
 	ext4_es_insert_extent(inode, map->m_lblk, map->m_len, map->m_pblk,
 			      status, flags & EXT4_GET_BLOCKS_DELALLOC_RESERVE);
 	map->m_seq = READ_ONCE(EXT4_I(inode)->i_es_seq);
@@ -911,8 +914,17 @@ found:
 	}
 
 	/* If it is only a block(s) look up */
-	if ((flags & EXT4_GET_BLOCKS_CREATE) == 0)
+	if ((flags & EXT4_GET_BLOCKS_CREATE) == 0) {
+		if (map->m_flags & EXT4_MAP_UNWRITTEN &&
+		    flags & EXT4_GET_BLOCKS_CONVERT_PENDING &&
+		    !ext4_map_mark_convert_pending(inode, map)) {
+			map->m_flags = 0;
+			map->m_len = orig_mlen;
+			goto create_retry;
+		}
+
 		return retval;
+	}
 
 	/*
 	 * Returns if the blocks have already allocated
@@ -934,8 +946,15 @@ found:
 		    !(flags & EXT4_GET_BLOCKS_CONVERT)) {
 			/* Contains EXT4_GET_BLOCKS_CREATE - mark mapped. */
 			ret = check_block_validity(inode, map);
-			if (!ret)
+			if (!ret) {
+				if (flags & EXT4_GET_BLOCKS_CONVERT_PENDING &&
+				    !ext4_map_mark_convert_pending(inode, map)) {
+					map->m_flags = 0;
+					map->m_len = orig_mlen;
+					goto create_retry;
+				}
 				map->m_flags |= EXT4_MAP_MAPPED;
+			}
 			goto out;
 		}
 	} else if (retval == 0) {
