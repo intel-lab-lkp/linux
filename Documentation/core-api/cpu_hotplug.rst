@@ -444,6 +444,16 @@ The @teardown argument is a function pointer to the callback which should
 be invoked during a CPU offline operation. If the usage site does not
 require a teardown callback, set the pointer to NULL.
 
+The naming convention for the @startup and @teardown callback
+functions is "subsys_cpu_mode()". For example: vmstat_cpu_online(),
+trace_rb_cpu_prepare() etc. As with the @name argument outlined above,
+other descriptive function names can also be used instead, if they
+describe the nature of the action performed by that callback better in
+the context of that subsystem (ex: free_vm_stack_cache()). However, if
+you choose to embed the mode in the function's name (i.e., prepare,
+online/offline, starting/dying etc.) as recommended, make sure that it
+aligns with the state that the callback is actually associated with.
+
 The functions differ in the way how the installed callbacks are treated:
 
   * cpuhp_setup_state_nocalls(), cpuhp_setup_state_nocalls_cpuslocked()
