@@ -18,7 +18,11 @@
 #include <drm/drm_rect.h>
 #include <drm/drm_vblank.h>
 
+#include <linux/clk.h>
 #include <linux/gfp.h>
+#include <linux/limits.h>
+#include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 
@@ -134,6 +138,183 @@ drm_atomic_helper_sro_create_gem_dma_object(struct drm_device *dev,
 	return dma_obj;
 }
 EXPORT_SYMBOL(drm_atomic_helper_sro_create_gem_dma_object);
+
+static unsigned long calc_pixel_clock_hz(unsigned int htotal,
+					 unsigned int vtotal,
+					 unsigned int refresh,
+					 unsigned int freq_div)
+{
+	u64 rate = (u64)htotal * vtotal * refresh;
+
+	return div_u64(rate * 1000, freq_div);
+}
+
+static bool pixel_clock_within_tolerance(unsigned long expected,
+					 unsigned long actual,
+					 unsigned int tolerance)
+{
+	unsigned long long lowest = (unsigned long long)expected * (1000 - tolerance);
+	unsigned long long highest = (unsigned long long)expected * (1000 + tolerance);
+
+	do_div(lowest, 1000);
+	do_div(highest, 1000);
+
+	return actual >= lowest && actual <= highest;
+}
+
+static const unsigned int refresh_tries[] = {30, 50, 60};
+static const unsigned int refresh_factors_tries[] = {1000, 1001};
+
+/**
+ * drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance - match a clock to a refresh rate
+ * @dev: DRM device
+ * @clk: pixel clock driving the display
+ * @htotal: total horizontal size of the mode, blanking included
+ * @vtotal: total vertical size of the mode, blanking included
+ * @tolerance: maximum difference between the rate of @clk and the pixel
+ *             clock of a standard mode, in per mille. Must be lower
+ *             than 1000.
+ * @pixel_clock_hz: optional location to store the pixel clock rate of
+ *                  the matching standard mode, in Hz
+ *
+ * The timings a driver reads out of the hardware don't hold the refresh
+ * rate, which a &struct drm_display_mode needs. The driver can derive it
+ * from the rate of the pixel clock instead, assuming that the mode uses
+ * one of the 30, 50 and 60 Hz standard refresh rates, with or without
+ * the 1000/1001 factor of the NTSC compatible ones (29.97 and 59.94 Hz,
+ * for example).
+ *
+ * This function computes the pixel clock rate each of those refresh
+ * rates would require for @htotal and @vtotal, and picks the one
+ * closest to the rate of @clk.
+ *
+ * The refresh rate it returns is the nominal one, 60 for 59.94 Hz. The
+ * 1000/1001 factor is only visible in @pixel_clock_hz, which is set to
+ * the pixel clock rate of the standard mode, not to the actual rate of
+ * @clk. It is left untouched if no standard mode matches.
+ *
+ * Returns:
+ * The refresh rate in Hz, which is either 30, 50 or 60, or 0 if the
+ * rate of @clk is further than @tolerance from the pixel clock of every
+ * standard mode, or if @tolerance is invalid.
+ */
+unsigned int
+drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance(struct drm_device *dev,
+							   struct clk *clk,
+							   unsigned int htotal,
+							   unsigned int vtotal,
+							   unsigned int tolerance,
+							   unsigned long *pixel_clock_hz)
+{
+	unsigned long actual_clk_rate = clk_get_rate(clk);
+	unsigned long best_clk_rate = 0;
+	unsigned long best_rate_diff = ULONG_MAX;
+	unsigned int best_refresh = 0;
+	unsigned int i, j;
+
+	if (tolerance >= 1000)
+		return 0;
+
+	drm_dbg(dev, "Actual clock rate is %lu\n", actual_clk_rate);
+
+	for (i = 0; i < ARRAY_SIZE(refresh_tries); i++) {
+		for (j = 0; j < ARRAY_SIZE(refresh_factors_tries); j++) {
+			unsigned int try_refresh = refresh_tries[i];
+			unsigned int try_factor = refresh_factors_tries[j];
+			unsigned long try_clk_rate = calc_pixel_clock_hz(htotal,
+									 vtotal,
+									 try_refresh,
+									 try_factor);
+			unsigned long diff;
+
+			drm_dbg(dev, "Evaluating refresh %u, factor %u, rate %lu\n",
+				try_refresh, try_factor, try_clk_rate);
+
+			if (try_clk_rate == actual_clk_rate) {
+				drm_dbg(dev, "Found exact match. Stopping.\n");
+				best_refresh = try_refresh;
+				best_clk_rate = try_clk_rate;
+				goto out;
+			}
+
+			diff = abs_diff(actual_clk_rate, try_clk_rate);
+			if (diff < best_rate_diff) {
+				drm_dbg(dev, "Found new candidate. Difference is %lu\n", diff);
+				best_refresh = try_refresh;
+				best_clk_rate = try_clk_rate;
+				best_rate_diff = diff;
+			}
+		}
+	}
+
+	/*
+	 * The clock rate doesn't exactly match any standard refresh
+	 * rate, but the clock driver might not be able to produce the
+	 * exact rate and round it instead. Accept the closest standard
+	 * rate if the clock is within the tolerance of its pixel clock.
+	 *
+	 * Otherwise, the mode we would report would be plain wrong.
+	 * Report the configuration as unsupported by returning 0, so
+	 * that the caller falls back on the regular initialization
+	 * path.
+	 */
+	if (!pixel_clock_within_tolerance(best_clk_rate, actual_clk_rate, tolerance)) {
+		drm_dbg_kms(dev,
+			    "Clock rate %lu doesn't match any standard refresh rate\n",
+			    actual_clk_rate);
+		return 0;
+	}
+
+out:
+	drm_dbg_kms(dev, "Best candidate is %u Hz, pixel clock rate %lu Hz",
+		    best_refresh, best_clk_rate);
+
+	if (pixel_clock_hz)
+		*pixel_clock_hz = best_clk_rate;
+
+	return best_refresh;
+}
+EXPORT_SYMBOL(drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance);
+
+/**
+ * drm_atomic_helper_sro_find_refresh_from_clk - match a clock to a refresh rate
+ * @dev: DRM device
+ * @clk: pixel clock driving the display
+ * @htotal: total horizontal size of the mode, blanking included
+ * @vtotal: total vertical size of the mode, blanking included
+ * @pixel_clock_hz: optional location to store the pixel clock rate of
+ *                  the matching standard mode, in Hz
+ *
+ * Same as drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance(),
+ * with a tolerance of 0.5%, which is the one VESA DMT defines for the
+ * pixel clock.
+ *
+ * Returns:
+ * The refresh rate in Hz, which is either 30, 50 or 60, or 0 if the
+ * rate of @clk is further than 0.5% from the pixel clock of every
+ * standard mode.
+ */
+unsigned int
+drm_atomic_helper_sro_find_refresh_from_clk(struct drm_device *dev,
+					    struct clk *clk,
+					    unsigned int htotal,
+					    unsigned int vtotal,
+					    unsigned long *pixel_clock_hz)
+{
+	/*
+	 * VESA DMT defines a tolerance of 0.5% on the pixel clock,
+	 * while the CVT spec reuses that tolerance in its examples, so
+	 * it looks to be a good default tolerance. Define it to 5 per
+	 * mille to avoid floating point operations.
+	 */
+	return drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance(dev,
+									  clk,
+									  htotal,
+									  vtotal,
+									  5,
+									  pixel_clock_hz);
+}
+EXPORT_SYMBOL(drm_atomic_helper_sro_find_refresh_from_clk);
 
 static int
 drm_atomic_helper_sro_readout_plane_state(struct drm_device *dev,

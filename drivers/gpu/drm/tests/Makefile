@@ -29,4 +29,7 @@ obj-$(CONFIG_DRM_KUNIT_TEST) += \
 	drm_fixp_test.o \
 	drm_kunit_edid.o
 
+obj-$(CONFIG_DRM_ATOMIC_SRO_REFRESH_KUNIT_TEST) += \
+	drm_atomic_state_readout_refresh_test.o
+
 CFLAGS_drm_mm_test.o := $(DISABLE_STRUCTLEAK_PLUGIN)

@@ -84,6 +84,25 @@ config DRM_KUNIT_TEST
 
 	  If in doubt, say "N".
 
+config DRM_ATOMIC_SRO_REFRESH_KUNIT_TEST
+	tristate "KUnit tests for the DRM state readout refresh rate helpers" if !KUNIT_ALL_TESTS
+	depends on DRM && KUNIT && COMMON_CLK
+	select DRM_KUNIT_TEST_HELPERS
+	default KUNIT_ALL_TESTS
+	help
+	  This builds unit tests for the DRM helpers deriving a refresh
+	  rate from a pixel clock when reading out the hardware state.
+	  They run on a mock clock, and thus need the common clock
+	  framework. This option is not useful for distributions or
+	  general kernels, but only for kernel developers working on DRM
+	  and associated drivers.
+
+	  For more information on KUnit and unit tests in general,
+	  please refer to the KUnit documentation in
+	  Documentation/dev-tools/kunit/.
+
+	  If in doubt, say "N".
+
 config DRM_TTM_KUNIT_TEST
 	tristate "KUnit tests for TTM" if !KUNIT_ALL_TESTS
 	depends on DRM && KUNIT && MMU && (UML || COMPILE_TEST)

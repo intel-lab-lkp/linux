@@ -5,6 +5,7 @@
 
 #include <linux/string_choices.h>
 
+struct clk;
 struct drm_atomic_commit;
 struct drm_atomic_sro_state;
 struct drm_bridge;
@@ -22,6 +23,20 @@ struct drm_printer;
 struct drm_gem_dma_object *
 drm_atomic_helper_sro_create_gem_dma_object(struct drm_device *dev,
 					    dma_addr_t dma_addr, size_t size);
+
+unsigned int
+drm_atomic_helper_sro_find_refresh_from_clk_with_tolerance(struct drm_device *dev,
+							   struct clk *clk,
+							   unsigned int htotal,
+							   unsigned int vtotal,
+							   unsigned int tolerance,
+							   unsigned long *pixel_clock_hz);
+unsigned int
+drm_atomic_helper_sro_find_refresh_from_clk(struct drm_device *dev,
+					    struct clk *clk,
+					    unsigned int htotal,
+					    unsigned int vtotal,
+					    unsigned long *pixel_clock_hz);
 
 int
 drm_atomic_helper_sro_readout_planes_state(struct drm_device *dev,
