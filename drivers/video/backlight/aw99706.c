@@ -265,18 +265,13 @@ static void aw99706_dt_parse(struct aw99706_device *aw,
 		aw->init_tbl[i].val = val << __ffs(prop->mask);
 	}
 
-	bl_props->brightness = AW99706_MAX_BRT_LVL >> 1;
-	bl_props->max_brightness = AW99706_MAX_BRT_LVL;
-	device_property_read_u32(aw->dev, "default-brightness",
-				 &bl_props->brightness);
-	device_property_read_u32(aw->dev, "max-brightness",
-				 &bl_props->max_brightness);
+	dt_val = AW99706_MAX_BRT_LVL;
+	device_property_read_u32(aw->dev, "max-brightness", &dt_val);
+	bl_props->max_brightness = min(dt_val, AW99706_MAX_BRT_LVL);
 
-	if (bl_props->max_brightness > AW99706_MAX_BRT_LVL)
-		bl_props->max_brightness = AW99706_MAX_BRT_LVL;
-
-	if (bl_props->brightness > bl_props->max_brightness)
-		bl_props->brightness = bl_props->max_brightness;
+	dt_val = AW99706_MAX_BRT_LVL >> 1;
+	device_property_read_u32(aw->dev, "default-brightness", &dt_val);
+	bl_props->brightness = min_t(u32, dt_val, bl_props->max_brightness);
 }
 
 static int aw99706_hw_init(struct aw99706_device *aw)
