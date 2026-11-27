@@ -135,10 +135,16 @@ struct dma_iova_state {
  */
 #define DMA_IOVA_USE_SWIOTLB		(1ULL << 63)
 
+/*
+ * All flags stored in the upper bits of dma_iova_state::__size. Sizes passed
+ * to dma_iova_try_alloc() must not overlap with them.
+ */
+#define DMA_IOVA_FLAGS			DMA_IOVA_USE_SWIOTLB
+
 static inline size_t dma_iova_size(struct dma_iova_state *state)
 {
 	/* Casting is needed for 32-bits systems */
-	return (size_t)(state->__size & ~DMA_IOVA_USE_SWIOTLB);
+	return (size_t)(state->__size & ~DMA_IOVA_FLAGS);
 }
 
 #ifdef CONFIG_DMA_API_DEBUG

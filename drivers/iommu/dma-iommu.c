@@ -1838,11 +1838,11 @@ bool dma_iova_try_alloc(struct device *dev, struct dma_iova_state *state,
 		return false;
 
 	/*
-	 * DMA_IOVA_USE_SWIOTLB is flag which is set by dma-iommu
-	 * internals, make sure that caller didn't set it and/or
-	 * didn't use this interface to map SIZE_MAX.
+	 * DMA_IOVA_FLAGS are set by dma-iommu internals, make sure that
+	 * caller didn't set them and/or didn't use this interface to map
+	 * SIZE_MAX.
 	 */
-	if (WARN_ON_ONCE((u64)size & DMA_IOVA_USE_SWIOTLB))
+	if (WARN_ON_ONCE((u64)size & DMA_IOVA_FLAGS))
 		return false;
 
 	addr = iommu_dma_alloc_iova(domain,

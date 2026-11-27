@@ -211,7 +211,7 @@ static int validate_dmabuf_input(struct vfio_device_feature_dma_buf *dma_buf,
 	 * dma_iova_try_alloc() will WARN on if userspace proposes a size that
 	 * is too big, eg with lots of ranges.
 	 */
-	if ((u64)(length) & DMA_IOVA_USE_SWIOTLB)
+	if ((u64)(length) & DMA_IOVA_FLAGS)
 		return -EINVAL;
 
 	*lengthp = length;
