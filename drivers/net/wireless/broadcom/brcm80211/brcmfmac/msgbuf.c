@@ -14,6 +14,7 @@
 
 #include <brcmu_utils.h>
 #include <brcmu_wifi.h>
+#include <brcm_hw_ids.h>
 
 #include "core.h"
 #include "debug.h"
@@ -1505,8 +1506,13 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 	flow->rings[flowid]->status = RING_CLOSING;
 	brcmf_commonring_unlock(commonring_del);
 
-	/* wait for commonring txflow finished */
-	while (retry && atomic_read(&commonring_del->outstanding_tx)) {
+	/*
+	 * Wait for commonring txflow finished. The BCM4377 firmware returns
+	 * the tx status of the posted packets only on the delete request,
+	 * before the delete response.
+	 */
+	while (drvr->bus_if->chip != BRCM_CC_4377_CHIP_ID && retry &&
+	       atomic_read(&commonring_del->outstanding_tx)) {
 		usleep_range(5000, 10000);
 		retry--;
 	}
