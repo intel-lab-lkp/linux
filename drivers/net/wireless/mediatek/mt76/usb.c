@@ -976,6 +976,23 @@ mt76u_ac_to_hwq(struct mt76_dev *dev, struct mt76_queue *q, u8 qid)
 	u8 ac = qid < IEEE80211_NUM_ACS ? qid : IEEE80211_AC_BE;
 
 	switch (mt76_chip(dev)) {
+	case 0x7603: {
+		static const u8 wmm_queue_map[] = {
+			[IEEE80211_AC_BK] = 0,
+			[IEEE80211_AC_BE] = 1,
+			[IEEE80211_AC_VI] = 2,
+			[IEEE80211_AC_VO] = 3,
+		};
+
+		if (qid == MT_TXQ_PSD) {
+			q->hw_idx = 4;
+			q->ep = MT_EP_OUT_INBAND_CMD;
+		} else {
+			q->hw_idx = wmm_queue_map[ac];
+			q->ep = q->hw_idx + 1;
+		}
+		break;
+	}
 	case 0x7663: {
 		static const u8 lmac_queue_map[] = {
 			/* ac to lmac mapping */
