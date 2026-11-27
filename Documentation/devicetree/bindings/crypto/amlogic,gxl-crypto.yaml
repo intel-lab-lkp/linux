@@ -25,12 +25,12 @@ properties:
   reg:
     maxItems: 1
 
+  clocks:
+    maxItems: 1
+
   interrupts:
     items:
       - description: Interrupt for flow 0
-
-  clocks:
-    maxItems: 1
 
   power-domains:
     maxItems: 1
@@ -38,8 +38,8 @@ properties:
 required:
   - compatible
   - reg
-  - interrupts
   - clocks
+  - interrupts
 
 allOf:
   - if:
@@ -61,6 +61,6 @@ examples:
     crypto: crypto-engine@c883e000 {
         compatible = "amlogic,gxl-crypto";
         reg = <0xc883e000 0x36>;
-        interrupts = <GIC_SPI 188 IRQ_TYPE_EDGE_RISING>;
         clocks = <&clkc CLKID_CLK81>;
+        interrupts = <GIC_SPI 188 IRQ_TYPE_EDGE_RISING>;
     };
