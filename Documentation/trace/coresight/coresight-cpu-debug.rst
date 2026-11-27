@@ -20,9 +20,8 @@ The debug module provides sample-based profiling extension, which can be used
 to sample CPU program counter, secure state and exception level, etc; usually
 every CPU has one dedicated debug module to be connected. Based on self-hosted
 debug mechanism, Linux kernel can access these related registers from mmio
-region when the kernel panic happens. The callback notifier for kernel panic
-will dump related registers for every CPU; finally this is good for assistant
-analysis for panic.
+region when a CPU does not respond to a backtrace request. The driver then
+dumps the related registers of that CPU, which shows where it is stuck.
 
 
 Implementation
@@ -34,20 +33,23 @@ Implementation
   this feature is not supported then registration will fail.
 
 - At the time this documentation was written, the debug driver mainly relies on
-  information gathered by the kernel panic callback notifier from three
-  sampling registers: EDPCSR, EDVIDSR and EDCIDSR: from EDPCSR we can get
-  program counter; EDVIDSR has information for secure state, exception level,
-  bit width, etc; EDCIDSR is context ID value which contains the sampled value
-  of CONTEXTIDR_EL1.
+  information gathered from three sampling registers: EDPCSR, EDVIDSR and
+  EDCIDSR: from EDPCSR we can get program counter; EDVIDSR has information for
+  secure state, exception level, bit width, etc; EDCIDSR is context ID value
+  which contains the sampled value of CONTEXTIDR_EL1.
 
-- The driver also dumps the CPUs that do not respond to a backtrace request.
+- The driver dumps the CPUs that do not respond to a backtrace request.
   A CPU that is locked up with interrupts masked does not respond unless the
   request is delivered as an NMI. A CPU that the scheduler does not report as
   idle is sampled without the EDPRCR power request, and only if EDPRSR shows
   it accessible (powered, out of reset, OS Double Lock clear). An idle CPU is
-  sampled the way the panic notifier does it, with the power request, unless
-  the "skip_idle" parameter is set. Idle is what idle_cpu() reports: the CPU
-  runs its idle task and has no task waiting to run.
+  sampled with the power request, unless the "skip_idle" parameter is set.
+  Idle is what idle_cpu() reports: the CPU runs its idle task and has no task
+  waiting to run.
+
+- A panic by itself does not produce the dump. With "panic_sys_info=all_bt"
+  the kernel requests a backtrace from all CPUs before it stops them, and the
+  CPUs that do not respond are dumped.
 
 - The driver supports a CPU running in either AArch64 or AArch32 mode. The
   registers naming convention is a bit different between them, AArch64 uses
@@ -164,7 +166,7 @@ on a system that keeps running, for example on SysRq-l or on an RCU stall
 warning. If the idle states are to stay enabled there, set
 "coresight_cpu_debug.skip_idle=1" in the kernel command line or write '1' into
 /sys/module/coresight_cpu_debug/parameters/skip_idle: the driver then does not
-sample the idle CPUs. The dump on panic still reads every CPU.
+sample the idle CPUs.
 
 If you want to limit idle states at boot time, you can use "nohlt" or
 "cpuidle.off=1" in the kernel command line.
@@ -194,16 +196,13 @@ Documentation/admin-guide/pm/cpuidle.rst)::
 Output format
 -------------
 
-Here is an example of the debugging output format::
+Here is an example of the debugging output format, for CPU1 locked up with
+interrupts masked::
 
+  After 10 seconds, these CPUS still haven't responded to the NMI: 1
   ARM external debug module:
-  coresight-cpu-debug 850000.debug: CPU[0]:
-  coresight-cpu-debug 850000.debug:  EDPRSR:  00000001 (Power:On Reset:No DLK:Unlock)
-  coresight-cpu-debug 850000.debug:  EDPCSR:  handle_IPI+0x174/0x1d8
-  coresight-cpu-debug 850000.debug:  EDCIDSR: 00000000
-  coresight-cpu-debug 850000.debug:  EDVIDSR: 90000000 (State:Non-secure Mode:EL1/0 Width:64bits VMID:0)
-  coresight-cpu-debug 852000.debug: CPU[1]:
-  coresight-cpu-debug 852000.debug:  EDPRSR:  00000001 (Power:On Reset:No DLK:Unlock)
-  coresight-cpu-debug 852000.debug:  EDPCSR:  debug_notifier_call+0x23c/0x358
-  coresight-cpu-debug 852000.debug:  EDCIDSR: 00000000
-  coresight-cpu-debug 852000.debug:  EDVIDSR: 90000000 (State:Non-secure Mode:EL1/0 Width:64bits VMID:0)
+  coresight-cpu-debug fe432000.debug: CPU[1]:
+  coresight-cpu-debug fe432000.debug:  EDPRSR:  0000000b (Power:On Reset:No DLK:Unlock)
+  coresight-cpu-debug fe432000.debug:  EDPCSR:  lkdtm_HARDLOCKUP+0x14/0x38 [lkdtm]
+  coresight-cpu-debug fe432000.debug:  EDCIDSR: 00000000
+  coresight-cpu-debug fe432000.debug:  EDVIDSR: 90000000 (State:Non-secure Mode:EL1/0 Width:64bits VMID:0)

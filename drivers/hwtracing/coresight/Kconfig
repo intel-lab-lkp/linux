@@ -148,11 +148,13 @@ config CORESIGHT_CTCU
 config CORESIGHT_CPU_DEBUG
 	tristate "CoreSight CPU Debug driver"
 	depends on ARM || ARM64
+	depends on SMP
 	depends on DEBUG_FS
 	help
 	  This driver provides support for coresight debugging module. This
-	  is primarily used to dump sample-based profiling registers when
-	  system triggers panic, the driver will parse context registers so
+	  is primarily used to dump sample-based profiling registers when a
+	  CPU does not respond to a backtrace request, as when it is locked
+	  up with interrupts masked; the driver will parse context registers so
 	  can quickly get to know program counter (PC), secure state,
 	  exception level, etc. Before use debugging functionality, platform
 	  needs to ensure the clock domain and power domain are enabled
@@ -166,7 +168,7 @@ config CORESIGHT_CPU_DEBUG_DEFAULT_ON
 	bool "Enable CoreSight CPU Debug by default"
 	depends on CORESIGHT_CPU_DEBUG
 	help
-	  Say Y here to enable the CoreSight Debug panic-debug by default. This
+	  Say Y here to enable the CoreSight CPU Debug dump by default. This
 	  can also be enabled via debugfs, but this ensures the debug feature
 	  is enabled as early as possible.
 

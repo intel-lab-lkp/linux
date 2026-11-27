@@ -20,7 +20,6 @@
 #include <linux/moduleparam.h>
 #include <linux/nmi.h>
 #include <linux/notifier.h>
-#include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/pm_qos.h>
 #include <linux/rcupdate.h>
@@ -421,44 +420,6 @@ static void debug_init_arch_data(void *info)
 }
 
 /*
- * Dump out information on panic.
- */
-static int debug_notifier_call(struct notifier_block *self,
-			       unsigned long v, void *p)
-{
-	int cpu;
-	struct debug_drvdata *drvdata;
-
-	/* Bail out if we can't acquire the mutex or the functionality is off */
-	if (!mutex_trylock(&debug_lock))
-		return NOTIFY_DONE;
-
-	if (!debug_enable)
-		goto skip_dump;
-
-	pr_emerg("ARM external debug module:\n");
-
-	for_each_possible_cpu(cpu) {
-		drvdata = debug_drvdata_locked(cpu);
-		if (!drvdata)
-			continue;
-
-		dev_emerg(drvdata->dev, "CPU[%d]:\n", drvdata->cpu);
-
-		debug_read_regs(drvdata);
-		debug_dump_regs(drvdata);
-	}
-
-skip_dump:
-	mutex_unlock(&debug_lock);
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block debug_notifier = {
-	.notifier_call = debug_notifier_call,
-};
-
-/*
  * Dump the CPUs that did not respond to a backtrace request. This can run
  * in NMI context.
  */
@@ -633,27 +594,15 @@ static int debug_func_init(void)
 	debugfs_create_file("enable", 0644, debug_debugfs_dir, NULL,
 			    &debug_func_knob_fops);
 
-	/* Register function to be called for panic */
-	ret = atomic_notifier_chain_register(&panic_notifier_list,
-					     &debug_notifier);
-	if (ret) {
-		pr_err("%s: unable to register notifier: %d\n",
-		       __func__, ret);
-		goto err;
-	}
-
 	ret = nmi_backtrace_stall_notifier_register(&debug_stall_notifier);
 	if (ret) {
 		pr_err("%s: unable to register stall notifier: %d\n",
 		       __func__, ret);
-		goto err_stall;
+		goto err;
 	}
 
 	return 0;
 
-err_stall:
-	atomic_notifier_chain_unregister(&panic_notifier_list,
-					 &debug_notifier);
 err:
 	debugfs_remove_recursive(debug_debugfs_dir);
 	return ret;
@@ -662,8 +611,6 @@ err:
 static void debug_func_exit(void)
 {
 	nmi_backtrace_stall_notifier_unregister(&debug_stall_notifier);
-	atomic_notifier_chain_unregister(&panic_notifier_list,
-					 &debug_notifier);
 	debugfs_remove_recursive(debug_debugfs_dir);
 }
 
