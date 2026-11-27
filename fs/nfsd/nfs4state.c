@@ -6414,14 +6414,18 @@ static void nfsd4_recall_grant_sessionid(const struct nfs4_delegation *dp,
 	nfsd4_sessionid_set_rand(sid, dp->dl_recall_grant.sessionid_rand);
 }
 
-static bool nfsd4_recall_grant_slot_retired(struct nfs4_delegation *dp)
+/*
+ * RFC 8881 Section 2.10.6.1: the granting request is retired once
+ * its slot accepts a new sequence ID.
+ */
+static bool nfsd4_recall_grant_retired(struct nfs4_delegation *dp)
 {
 	struct nfs4_client *clp = dp->dl_stid.sc_client;
 	struct nfsd_net *nn = net_generic(clp->net, nfsd_net_id);
 	struct nfsd4_session *ses;
 	struct nfsd4_sessionid sid;
+	struct nfsd4_slot *slot;
 	bool retired = false;
-	void *entry;
 
 	if (!dp->dl_recall_grant.valid)
 		return false;
@@ -6436,27 +6440,9 @@ static bool nfsd4_recall_grant_slot_retired(struct nfs4_delegation *dp)
 	spin_lock(&nn->client_lock);
 	ses = __find_in_sessionid_hashtbl((struct nfs4_sessionid *)&sid,
 					  clp->net);
-	entry = ses ? xa_load(&ses->se_slots, dp->dl_recall_grant.slotid) : NULL;
-	if (xa_is_value(entry)) {
-		/*
-		 * A slot is freed only once the client has acknowledged
-		 * the smaller slot table, which it cannot do while a
-		 * request on that slot is outstanding.
-		 */
-		retired = true;
-	} else if (entry) {
-		struct nfsd4_slot *slot = entry;
-
-		/*
-		 * A reactivated slot was freed and rebuilt, so the same
-		 * acknowledgment applies. The seqid test errs toward
-		 * revoking: a rebuilt slot restarting at seqid 1 matches
-		 * an old grant.
-		 */
-		retired = (slot->sl_flags & NFSD4_SLOT_REUSED) ||
-			  ((slot->sl_flags & NFSD4_SLOT_INITIALIZED) &&
-			   slot->sl_seqid != dp->dl_recall_grant.seqid);
-	}
+	slot = ses ? xa_load(&ses->se_slots, dp->dl_recall_grant.slotid) : NULL;
+	if (slot)
+		retired = slot->sl_seqid != dp->dl_recall_grant.seqid;
 	spin_unlock(&nn->client_lock);
 	return retired;
 }
@@ -6471,7 +6457,7 @@ static bool nfsd4_recall_grant_slot_retired(struct nfs4_delegation *dp)
 static void nfsd4_refresh_recall_grant(struct nfs4_delegation *dp)
 {
 	dp->dl_recall_grant.retired_at_send =
-			nfsd4_recall_grant_slot_retired(dp);
+			nfsd4_recall_grant_retired(dp);
 	if (dp->dl_recall_grant.retired_at_send)
 		nfsd41_cb_destroy_referring_call_list(&dp->dl_recall);
 }
@@ -6556,9 +6542,9 @@ static int nfsd4_cb_recall_done(struct nfsd4_callback *cb,
 	case -EBADHANDLE:
 	case -NFS4ERR_BAD_STATEID:
 		/*
-		 * Retirement of the granting slot proves the client saw
-		 * the grant. Trust the rejection only if the slot had
-		 * retired when this recall was sent.
+		 * Retirement of the granting request proves the client
+		 * saw the grant. Trust the rejection only if the request
+		 * had retired when this recall was sent.
 		 */
 		if (dp->dl_recall_grant.retired_at_send) {
 			nfsd4_deleg_recall_rejected(dp);
