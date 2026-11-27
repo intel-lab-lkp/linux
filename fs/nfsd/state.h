@@ -400,12 +400,10 @@ struct nfsd4_slot {
 	u32	sl_index;
 	u32	sl_datalen;
 	u16	sl_opcnt;
-	u16	sl_generation;
 #define NFSD4_SLOT_INUSE	(1 << 0)
 #define NFSD4_SLOT_CACHETHIS	(1 << 1)
 #define NFSD4_SLOT_INITIALIZED	(1 << 2)
 #define NFSD4_SLOT_CACHED	(1 << 3)
-#define NFSD4_SLOT_REUSED	(1 << 4)
 	u8	sl_flags;
 	char	sl_data[];
 };
@@ -487,9 +485,7 @@ struct nfsd4_session {
 	struct list_head	se_conns;
 	u32			se_cb_seq_nr[NFSD_BC_SLOT_TABLE_SIZE];
 	struct xarray		se_slots;	/* forward channel slots */
-	u16			se_slot_gen;
 	bool			se_dead;
-	u32			se_target_maxslots;
 	struct rcu_head		rcu_head;
 };
 
