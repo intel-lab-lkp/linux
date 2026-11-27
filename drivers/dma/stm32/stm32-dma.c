@@ -1761,6 +1761,14 @@ static const struct dev_pm_ops stm32_dma_pm_ops = {
 			   stm32_dma_runtime_resume, NULL)
 };
 
+static void stm32_dma_remove(struct platform_device *pdev)
+{
+	struct stm32_dma_device *dmadev = platform_get_drvdata(pdev);
+
+	of_dma_controller_free(pdev->dev.of_node);
+	dma_async_device_unregister(&dmadev->ddev);
+}
+
 static struct platform_driver stm32_dma_driver = {
 	.driver = {
 		.name = "stm32-dma",
@@ -1768,6 +1776,7 @@ static struct platform_driver stm32_dma_driver = {
 		.pm = &stm32_dma_pm_ops,
 	},
 	.probe = stm32_dma_probe,
+	.remove = stm32_dma_remove,
 };
 
 static int __init stm32_dma_init(void)
