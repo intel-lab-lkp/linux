@@ -157,6 +157,8 @@ void smbdirect_connection_rdma_established(struct smbdirect_socket *sc)
 
 void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc)
 {
+	unsigned long flags;
+
 	if (unlikely(sc->first_error))
 		return;
 
@@ -195,8 +197,17 @@ void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc)
 	 * in order to get a working connection.
 	 */
 done:
-	INIT_WORK(&sc->recv_io.posted.refill_work, smbdirect_connection_recv_io_refill_work);
-	INIT_WORK(&sc->idle.immediate_work, smbdirect_connection_send_immediate_work);
+	/*
+	 * Only if the teardown didn't start, see cleanup_lock.
+	 */
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
+	if (!sc->first_error) {
+		INIT_WORK(&sc->recv_io.posted.refill_work,
+			  smbdirect_connection_recv_io_refill_work);
+		INIT_WORK(&sc->idle.immediate_work,
+			  smbdirect_connection_send_immediate_work);
+	}
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
 
 	smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 		"negotiated: local: %pISpsfc remote: %pISpsfc\n",
