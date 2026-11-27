@@ -1620,6 +1620,9 @@ struct drm_mode_config_helper_funcs {
 	 * hooks must not access the state of any object outside of the
 	 * commit, since its locks aren't held.
 	 *
+	 * The default implementation is
+	 * drm_atomic_helper_sro_build_state().
+	 *
 	 * RETURNS:
 	 *
 	 * A &struct drm_atomic_sro_state on success, an error pointer
@@ -1652,7 +1655,9 @@ struct drm_mode_config_helper_funcs {
 	 * This hook cannot fail.
 	 *
 	 * This hook is mandatory for drivers implementing SRO, since
-	 * the read out states are dropped without it.
+	 * the read out states are dropped without it. Most drivers
+	 * should use drm_atomic_helper_sro_install_state(), which
+	 * implements all of the above.
 	 */
 	void (*atomic_sro_install_state)(struct drm_atomic_sro_state *state);
 };

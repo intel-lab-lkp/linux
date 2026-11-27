@@ -338,11 +338,14 @@ struct drm_mode_config_funcs {
 	 * programmed with a configuration the driver doesn't support,
 	 * the state initialization will fall back to the regular path.
 	 *
+	 * The default implementation is
+	 * drm_atomic_helper_sro_readout_state().
+	 *
 	 * RETURNS:
 	 *
 	 * 0 on success, a negative error code otherwise.
 	 */
-	 int (*atomic_sro_readout_state)(struct drm_device *dev);
+	int (*atomic_sro_readout_state)(struct drm_device *dev);
 };
 
 /**
