@@ -384,6 +384,10 @@ static int mt7603_mcu_set_tx_power(struct mt7603_dev *dev)
 	memcpy(req.temp_comp_power, eep + MT_EE_STEP_NUM_NEG_6_7,
 	       sizeof(req.temp_comp_power));
 
+	if (!eep[MT_EE_TX_POWER_0_GRP4_TSSI_SLOPE] ||
+	    eep[MT_EE_TX_POWER_0_GRP4_TSSI_SLOPE] == 0xff)
+		req.tssi &= ~MT_EE_NIC_CONF_1_TSSI_EN;
+
 	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD_SET_TX_POWER_CTRL,
 				 &req, sizeof(req), true);
 }

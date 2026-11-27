@@ -88,4 +88,6 @@ enum mt7603_eeprom_source {
 #define MT_EE_NIC_CONF_0_RX_PATH		GENMASK(3, 0)
 #define MT_EE_NIC_CONF_0_TX_PATH		GENMASK(7, 4)
 
+#define MT_EE_NIC_CONF_1_TSSI_EN		BIT(5)
+
 #endif
