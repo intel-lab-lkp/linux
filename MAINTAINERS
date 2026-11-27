@@ -15662,6 +15662,13 @@ S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/hid/hid.git
 F:	drivers/hid/hid-lg-g15.c
 
+LONTIUM LT6911GXD HDMI TO MIPI CSI-2 BRIDGE
+M:	Lin Yang <linx.yang@intel.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+T:	git git://linuxtv.org/media.git
+F:	drivers/media/i2c/lt6911gxd.c
+
 LONTIUM LT8912B MIPI TO HDMI BRIDGE
 M:	Francesco Dolcini <francesco@dolcini.it>
 S:	Maintained

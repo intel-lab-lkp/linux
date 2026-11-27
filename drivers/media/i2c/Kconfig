@@ -1408,6 +1408,20 @@ config VIDEO_IT6625
 	  To compile this driver as a module, choose M here: the
 	  module will be called it6625.
 
+config VIDEO_LT6911GXD
+	tristate "Lontium LT6911GXD decoder"
+	depends on ACPI && VIDEO_DEV && I2C
+	select V4L2_FWNODE
+	select V4L2_CCI_I2C
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	help
+	  This is a Video4Linux2 subdevice driver for the Lontium
+	  LT6911GXD HDMI to MIPI CSI-2 bridge.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called lt6911gxd.
+
 config VIDEO_LT6911UXE
 	tristate "Lontium LT6911UXE decoder"
 	depends on ACPI && VIDEO_DEV && I2C
