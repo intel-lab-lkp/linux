@@ -107,8 +107,10 @@ static inline int nilfs_sc_cstage_get(struct nilfs_sc_info *sci)
 /* State flags of collection */
 #define NILFS_CF_NODE		0x0001	/* Collecting node blocks */
 #define NILFS_CF_IFILE_STARTED	0x0002	/* IFILE stage has started */
-#define NILFS_CF_SUFREED	0x0004	/* segment usages has been freed */
-#define NILFS_CF_HISTORY_MASK	(NILFS_CF_IFILE_STARTED | NILFS_CF_SUFREED)
+#define NILFS_CF_SUFREED	0x0004	/* segment usages have been freed */
+#define NILFS_CF_VBKFREED	0x0008	/* DAT entries have been freed */
+#define NILFS_CF_HISTORY_MASK	(NILFS_CF_IFILE_STARTED | NILFS_CF_SUFREED | \
+				 NILFS_CF_VBKFREED)
 
 /* Operations depending on the construction mode and file type */
 struct nilfs_sc_operations {
@@ -1273,6 +1275,18 @@ static int nilfs_segctor_collect_blocks(struct nilfs_sc_info *sci, int mode)
 		nilfs_sc_cstage_inc(sci);
 		fallthrough;
 	case NILFS_ST_DAT:
+		if (sci->sc_nfreevblks > 0) {
+			size_t ndone;
+
+			err = nilfs_dat_freev(nilfs->ns_dat, sci->sc_freevblks,
+					sci->sc_nfreevblks, &ndone);
+			if (unlikely(err)) {
+				nilfs_dat_cancel_freev(nilfs->ns_dat,
+						sci->sc_freevblks, ndone);
+				break;
+			}
+			sci->sc_stage.flags |= NILFS_CF_VBKFREED;
+		}
  dat_stage:
 		err = nilfs_segctor_scan_file(sci, nilfs->ns_dat,
 					      &nilfs_sc_dat_ops);
@@ -1564,6 +1578,12 @@ static int nilfs_segctor_collect(struct nilfs_sc_info *sci,
 			break;
 
 		nilfs_clear_logs(&sci->sc_segbufs);
+
+		if (sci->sc_stage.flags & NILFS_CF_VBKFREED) {
+			nilfs_dat_cancel_freev(nilfs->ns_dat,
+					sci->sc_freevblks, sci->sc_nfreevblks);
+			sci->sc_stage.flags &= ~NILFS_CF_VBKFREED;
+		}
 
 		if (sci->sc_stage.flags & NILFS_CF_SUFREED) {
 			err = nilfs_sufile_cancel_freev(nilfs->ns_sufile,
@@ -1911,11 +1931,12 @@ static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 	if (list_empty(&logs))
 		return; /* if the first segment buffer preparation failed */
 
-	if (nilfs_doing_gc()) {
+	if (nilfs_doing_gc())
 		nilfs_cancel_block_relocation(&logs);
+
+	if (sci->sc_stage.flags & NILFS_CF_VBKFREED)
 		nilfs_dat_cancel_freev(nilfs->ns_dat, sci->sc_freevblks,
 				sci->sc_nfreevblks);
-	}
 
 	nilfs_cancel_segusage(&logs, nilfs->ns_sufile);
 	nilfs_free_incomplete_logs(&logs, nilfs);

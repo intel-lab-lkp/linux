@@ -300,6 +300,7 @@ int nilfs_dat_mark_dirty(struct inode *dat, __u64 vblocknr)
  * @dat: DAT file inode
  * @vblocknrs: array of virtual block numbers
  * @nitems: number of virtual block numbers
+ * @ndone: location to store the number of freed virtual block numbers
  *
  * Description: nilfs_dat_freev() frees the virtual block numbers specified by
  * @vblocknrs and @nitems.
@@ -310,7 +311,8 @@ int nilfs_dat_mark_dirty(struct inode *dat, __u64 vblocknr)
  * * %-ENOENT	- An unallocated management block was found.
  * * %-ENOMEM	- Insufficient memory available.
  */
-int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems)
+int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems,
+		size_t *ndone)
 {
 	unsigned long entries_per_block = NILFS_MDT(dat)->mi_entries_per_block;
 	struct buffer_head *entry_bh = NULL;
@@ -332,14 +334,14 @@ int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems)
 						&entry_bh);
 		if (unlikely(ret < 0)) {
 			if (ret != -ENOENT)
-				return ret;
+				goto failed;
 			continue;
 		}
 		if (!buffer_nilfs_redirected(entry_bh)) {
 			ret = nilfs_mdt_freeze_buffer(dat, entry_bh);
 			if (unlikely(ret < 0)) {
 				brelse(entry_bh);
-				return ret;
+				goto failed;
 			}
 		}
 
@@ -349,7 +351,12 @@ int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems)
 	}
 	brelse(entry_bh);
 
-	return nilfs_palloc_freev(dat, vblocknrs, nitems);
+	return nilfs_palloc_freev(dat, vblocknrs, nitems, ndone);
+
+failed:
+	if (ndone)
+		*ndone = 0;
+	return ret;
 }
 
 /**
