@@ -125,6 +125,18 @@ static inline void raid1_submit_write(struct bio *bio)
 		submit_bio_noacct(bio);
 }
 
+/*
+ * Give a write to a Faulty device while its failure might not be recorded:
+ * Blocked is set until it is, and after MD_BROKEN it might never be.
+ * raid1_submit_write() fails the copy, and the write is held.
+ */
+static inline bool raid1_write_to_faulty(struct mddev *mddev,
+					 struct md_rdev *rdev)
+{
+	return test_bit(Blocked, &rdev->flags) ||
+	       (!mddev_is_dm(mddev) && test_bit(MD_BROKEN, &mddev->flags));
+}
+
 static inline bool raid1_add_bio_to_plug(struct mddev *mddev, struct bio *bio,
 				      blk_plug_cb_fn unplug, int copies)
 {

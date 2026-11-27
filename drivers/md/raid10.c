@@ -1387,13 +1387,18 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 
 		rdev = conf->mirrors[d].rdev;
 		rrdev = conf->mirrors[d].replacement;
-		if (rdev && (test_bit(Faulty, &rdev->flags)))
-			rdev = NULL;
-		if (rrdev && (test_bit(Faulty, &rrdev->flags)))
-			rrdev = NULL;
-
 		r10_bio->devs[i].bio = NULL;
 		r10_bio->devs[i].repl_bio = NULL;
+
+		if (rdev && test_bit(Faulty, &rdev->flags)) {
+			if (raid1_write_to_faulty(mddev, rdev)) {
+				r10_bio->devs[i].bio = bio;
+				atomic_inc(&rdev->nr_pending);
+			}
+			rdev = NULL;
+		}
+		if (rrdev && (test_bit(Faulty, &rrdev->flags)))
+			rrdev = NULL;
 
 		if (!rdev && !rrdev)
 			continue;

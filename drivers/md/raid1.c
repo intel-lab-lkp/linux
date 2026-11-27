@@ -1524,8 +1524,15 @@ static bool raid1_write_request(struct mddev *mddev, struct bio *bio,
 			write_behind = false;
 
 		r1_bio->bios[i] = NULL;
-		if (!rdev || test_bit(Faulty, &rdev->flags))
+		if (!rdev)
 			continue;
+		if (test_bit(Faulty, &rdev->flags)) {
+			if (raid1_write_to_faulty(mddev, rdev)) {
+				atomic_inc(&rdev->nr_pending);
+				r1_bio->bios[i] = bio;
+			}
+			continue;
+		}
 
 		if (test_bit(WriteErrorSeen, &rdev->flags)) {
 			sector_t first_bad;
