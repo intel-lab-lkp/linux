@@ -6976,6 +6976,56 @@ to the byte array.
       to complete pending operations without allowing any further instructions
       to be executed.
 
+.. _kvm_insn_action:
+
+Some exits which need completion let userspace choose what the
+completion does with the guest instruction that caused the exit.  Their
+descriptions say which field takes the choice, and when.  The values are
+the same for all of them::
+
+  #define KVM_INSN_COMPLETE	0
+  #define KVM_INSN_GP		1
+  #define KVM_INSN_UD		2
+  #define KVM_INSN_RESUME	3
+
+KVM_INSN_COMPLETE
+  The instruction completes: KVM writes its result, if it has one, and
+  retires it, i.e. moves RIP past it, clears RFLAGS.RF and the interrupt
+  shadow, and honours single-stepping.  KVM sets the field to this.  RIP
+  must still point at the instruction, and RFLAGS be as the exit left
+  it: userspace which changes either retires the instruction itself,
+  with KVM_INSN_RESUME.
+
+KVM_INSN_GP, KVM_INSN_UD
+  The instruction faults: KVM injects #GP with a zero error code, or
+  #UD, and RIP stays at the instruction.  Every exit which takes these
+  values takes both; userspace chooses the one which the CPU would raise
+  for the instruction.
+
+KVM_INSN_RESUME
+  KVM does nothing for the instruction.  It writes no result and injects
+  nothing, and the guest resumes from its state as userspace left it.
+  The instruction has not retired, so the interrupt shadow and RFLAGS.RF
+  stay as they are and no single-step trap is raised, neither a #DB for
+  the guest nor KVM_EXIT_DEBUG.  What the guest sees is up to userspace:
+
+  - with an exception queued by KVM_SET_VCPU_EVENTS, the guest takes the
+    exception at the instruction;
+  - with RIP moved, the guest continues from there: userspace has
+    retired the instruction itself and owns everything that goes with
+    that;
+  - with nothing changed, the guest executes the instruction again and
+    KVM_RUN returns with the same exit.
+
+Any other value is reserved: KVM_RUN fails with -EINVAL, and the guest
+is left as for KVM_INSN_RESUME.
+
+A guest whose register state is protected (SEV-ES, SEV-SNP, TDX) does
+not execute the instruction again, and KVM cannot inject #UD into it.
+KVM can only complete the exit there, with whatever outcome the exit
+itself has, and the description of each exit says what it makes of
+another value.
+
 ::
 
 		/* KVM_EXIT_HYPERCALL */

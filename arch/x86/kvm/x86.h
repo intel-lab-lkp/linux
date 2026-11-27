@@ -526,6 +526,38 @@ static inline void kvm_inject_gp(struct kvm_vcpu *vcpu, u32 error_code)
 	kvm_queue_exception_e(vcpu, GP_VECTOR, error_code);
 }
 
+/*
+ * Act on the KVM_INSN_* answer which userspace gave to an exit that left an
+ * instruction to complete.  Returns 0 if the caller is to complete the
+ * instruction, 1 if there is nothing more to do for it, or -EINVAL.
+ *
+ * A guest whose state is protected does not execute the instruction again,
+ * and KVM cannot inject #UD into it: all that can be done there is to
+ * complete the exit, with an outcome which is the caller's to choose from
+ * the answer, or to ignore it.
+ */
+static inline int kvm_insn_uncompleted(struct kvm_vcpu *vcpu, u8 answer)
+{
+	if (vcpu->kvm->arch.has_protected_state ||
+	    vcpu->arch.guest_state_protected)
+		return 0;
+
+	switch (answer) {
+	case KVM_INSN_COMPLETE:
+		return 0;
+	case KVM_INSN_GP:
+		kvm_inject_gp(vcpu, 0);
+		return 1;
+	case KVM_INSN_UD:
+		kvm_queue_exception(vcpu, UD_VECTOR);
+		return 1;
+	case KVM_INSN_RESUME:
+		return 1;
+	default:
+		return -EINVAL;
+	}
+}
+
 void kvm_inject_nmi(struct kvm_vcpu *vcpu);
 int kvm_get_nr_pending_nmis(struct kvm_vcpu *vcpu);
 

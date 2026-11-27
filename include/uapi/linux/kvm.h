@@ -220,6 +220,15 @@ struct kvm_exit_snp_req_certs {
 #define HINT_UNSAFE_IN_KVM(_symbol) _symbol
 #endif
 
+/*
+ * What the next KVM_RUN does with the instruction which an exit left to be
+ * completed, for the exits whose description says that they take one.
+ */
+#define KVM_INSN_COMPLETE	0	/* retire it, with its result if any */
+#define KVM_INSN_GP		1	/* inject #GP(0) at it */
+#define KVM_INSN_UD		2	/* inject #UD at it */
+#define KVM_INSN_RESUME		3	/* nothing: resume the guest as it is */
+
 /* for KVM_RUN, returned by mmap(vcpu_fd, offset=0) */
 struct kvm_run {
 	/* in */
