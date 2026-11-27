@@ -4062,8 +4062,18 @@ int f2fs_allocate_data_block(struct f2fs_sb_info *sbi,
 			stat_inc_seg_type(sbi, curseg);
 		}
 
-		if (ret)
+		if (ret) {
+			/*
+			 * SIT has already been updated above, stop checkpoint
+			 * so that the inconsistent SIT won't be persisted.
+			 * Most failures have stopped checkpoint already,
+			 * except pinned allocation failure.
+			 */
+			if (!f2fs_cp_error(sbi))
+				f2fs_stop_checkpoint(sbi, false,
+						     STOP_CP_REASON_NO_SEGMENT);
 			goto out_err;
+		}
 	}
 
 skip_new_segment:
