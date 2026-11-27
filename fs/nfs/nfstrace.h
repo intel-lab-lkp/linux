@@ -1971,13 +1971,19 @@ DECLARE_EVENT_CLASS(nfs_xdr_event,
 			show_nfs_status(__entry->error)
 		)
 );
+/*
+ * Only trace a stream that belongs to an RPC request.  The readdir decoder
+ * builds a stream over the page cache with xdr_init_decode_pages(), which
+ * leaves xdr->rqst NULL, and this class dereferences it.
+ */
 #define DEFINE_NFS_XDR_EVENT(name) \
-	DEFINE_EVENT(nfs_xdr_event, name, \
+	DEFINE_EVENT_CONDITION(nfs_xdr_event, name, \
 			TP_PROTO( \
 				const struct xdr_stream *xdr, \
 				int error \
 			), \
-			TP_ARGS(xdr, error))
+			TP_ARGS(xdr, error), \
+			TP_CONDITION(xdr->rqst))
 DEFINE_NFS_XDR_EVENT(nfs_xdr_status);
 DEFINE_NFS_XDR_EVENT(nfs_xdr_bad_filehandle);
 
