@@ -196,8 +196,16 @@ NOKPROBE_SYMBOL(rethook_try_get);
  */
 void rethook_hook(struct rethook_node *node, struct pt_regs *regs, bool mcount)
 {
-	arch_rethook_prepare(node, regs, mcount);
+	/*
+	 * Link the node before the return address is replaced, so that a
+	 * stack unwinder never finds the trampoline address without its node.
+	 * Until arch_rethook_prepare() fills the node in, make it one that
+	 * rethook_find_ret_addr() skips.
+	 */
+	node->ret_addr = (unsigned long)arch_rethook_trampoline;
+	node->frame = 0;
 	__llist_add(&node->llist, &current->rethooks);
+	arch_rethook_prepare(node, regs, mcount);
 }
 NOKPROBE_SYMBOL(rethook_hook);
 
