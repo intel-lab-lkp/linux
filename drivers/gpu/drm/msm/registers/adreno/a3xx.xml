@@ -758,7 +758,10 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 	<reg32 offset="0x0445" name="CP_PERFCOUNTER_SELECT" type="a3xx_cp_perfcounter_select"/>
 	<reg32 offset="0x045c" name="CP_HW_FAULT"/>
 	<reg32 offset="0x045e" name="CP_PROTECT_CTRL"/>
-	<reg32 offset="0x045f" name="CP_PROTECT_STATUS"/>
+	<reg32 offset="0x045f" name="CP_PROTECT_STATUS">
+		<bitfield name="ADDR" low="2" high="19"/>
+		<bitfield name="WRITE" pos="24" type="boolean"/>
+	</reg32>
 	<array offset="0x0460" name="CP_PROTECT" stride="1" length="16">
 		<reg32 offset="0x0" name="REG"/>
 	</array>
