@@ -689,7 +689,8 @@ static int netlbl_mgmt_protocols(struct sk_buff *skb,
 		protos_sent++;
 	}
 	if (protos_sent == 1) {
-		if (netlbl_mgmt_protocols_cb(skb,
+		if (IS_ENABLED(CONFIG_CIPSO) &&
+		    netlbl_mgmt_protocols_cb(skb,
 					     cb,
 					     NETLBL_NLTYPE_CIPSOV4) < 0)
 			goto protocols_return;
