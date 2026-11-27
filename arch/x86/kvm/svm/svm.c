@@ -2604,6 +2604,25 @@ static int rsm_interception(struct kvm_vcpu *vcpu)
 	return kvm_emulate_instruction_from_buffer(vcpu, rsm_ins_bytes, 2);
 }
 
+/*
+ * The length of the instruction whose intercept is being handled, or zero
+ * where the CPU does not tell (no NextRIP).
+ */
+static u8 svm_exit_insn_len(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_svm *svm = to_svm(vcpu);
+
+	if (!nrips || !svm->vmcb->control.next_rip)
+		return 0;
+
+	return svm->vmcb->control.next_rip - kvm_rip_read(vcpu);
+}
+
+static int xsetbv_interception(struct kvm_vcpu *vcpu)
+{
+	return kvm_emulate_xsetbv(vcpu, svm_exit_insn_len(vcpu));
+}
+
 static bool check_selective_cr0_intercepted(struct kvm_vcpu *vcpu,
 					    unsigned long val)
 {
@@ -3496,7 +3515,7 @@ static int (*const svm_exit_handlers[])(struct kvm_vcpu *vcpu) = {
 	[SVM_EXIT_WBINVD]                       = kvm_emulate_wbinvd,
 	[SVM_EXIT_MONITOR]			= kvm_emulate_monitor,
 	[SVM_EXIT_MWAIT]			= kvm_emulate_mwait,
-	[SVM_EXIT_XSETBV]			= kvm_emulate_xsetbv,
+	[SVM_EXIT_XSETBV]			= xsetbv_interception,
 	[SVM_EXIT_ICEBP]			= icebp_interception,
 	[SVM_EXIT_RDPRU]			= kvm_handle_invalid_op,
 	[SVM_EXIT_EFER_WRITE_TRAP]		= efer_trap,

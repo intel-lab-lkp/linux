@@ -65,6 +65,27 @@ unsigned long kvm_get_cr8(struct kvm_vcpu *vcpu);
 void kvm_lmsw(struct kvm_vcpu *vcpu, unsigned long msw);
 int load_pdptrs(struct kvm_vcpu *vcpu, unsigned long cr3);
 
+int kvm_vcpu_ioctl_set_reg_write_filter(struct kvm_vcpu *vcpu,
+					struct kvm_x86_reg_write_filter *filter);
+bool __kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg, u64 changed_bits);
+void kvm_reg_write_user_space(struct kvm_vcpu *vcpu, u32 reg, u64 old_value,
+			      u64 new_value, u8 insn_len);
+
+/*
+ * Does a guest write of @new_value to @reg take a KVM_EXIT_X86_REG_WRITE
+ * exit?  Must be called before the write is performed, from a path that
+ * handles a write the guest itself executed; host-initiated writes are
+ * never filtered.
+ */
+static inline bool kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg,
+					  u64 old_value, u64 new_value)
+{
+	if (likely(!(vcpu->arch.reg_write_filter_armed & BIT(reg))))
+		return false;
+
+	return __kvm_reg_write_filtered(vcpu, reg, old_value ^ new_value);
+}
+
 static inline bool is_long_mode(struct kvm_vcpu *vcpu)
 {
 #ifdef CONFIG_X86_64

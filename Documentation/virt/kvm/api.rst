@@ -6788,6 +6788,67 @@ if the guest_memfd memory was pinned in IOMMU page tables.
 
 See also: :ref:`KVM_SET_MEMORY_ATTRIBUTES`.
 
+4.147 KVM_X86_SET_REG_WRITE_FILTER
+----------------------------------
+
+:Capability: KVM_CAP_X86_REG_WRITE_FILTER
+:Architectures: x86
+:Type: vcpu ioctl
+:Parameters: struct kvm_x86_reg_write_filter
+:Returns: 0 on success, < 0 on error
+
+::
+
+  struct kvm_x86_reg_write_filter {
+	__u32 reg;		/* KVM_X86_REG_FILTER_* */
+	__u32 flags;		/* must be zero */
+	__u64 mask;		/* trigger bits; zero disarms the filter */
+	__u64 reserved[5];
+  };
+
+Arms (or, with a zero mask, disarms) a write filter on one register of
+the vCPU.  While a filter is armed, a write executed by the guest that
+changes any register bit set in ``mask`` does not take effect; the vCPU
+takes a KVM_EXIT_X86_REG_WRITE exit carrying the old and new values, and
+userspace decides what happens instead.  See the KVM_EXIT_X86_REG_WRITE
+documentation for the exit protocol.
+
+KVM_CHECK_EXTENSION on KVM_CAP_X86_REG_WRITE_FILTER returns a bitmask of
+the register classes the host can filter, ``BIT(KVM_X86_REG_FILTER_*)``,
+and zero on the fd of a VM on which no filter can be armed (see below).
+The classes are:
+
+  ========================== ============================================
+  KVM_X86_REG_FILTER_XCR0    XCR0, written by XSETBV
+  ========================== ============================================
+
+Only writes executed by the guest are filtered.  Writes from userspace
+(KVM_SET_SREGS, KVM_SET_XCRS and similar) and state loaded by RSM, INIT
+or SIPI do not trigger the filter.  Writes executed by a nested guest do
+not trigger the filter, whether or not L1 intercepts them: they change
+the nested guest's register.  XCR0 is the exception, because L1 and its
+nested guest share it: an XSETBV which L1 lets the nested guest execute
+is filtered like L1's own, and the exit is then taken with
+KVM_RUN_X86_GUEST_MODE set in kvm_run.flags.
+
+Writes executed in System Management Mode do not trigger the filter
+either: SMM code is platform firmware, above the filter's protection
+scope.  That holds only as far as the guest cannot run code of its own
+in SMM.  KVM delivers an SMI which the guest sends itself through its
+local APIC, and RSM loads control registers from the SMM state-save
+area, so a VMM which arms a filter against the guest's kernel has to
+keep that kernel out of SMRAM, with the SMM address space
+(KVM_CAP_MULTI_ADDRESS_SPACE) and firmware which locks it.
+
+The ioctl fails with -EINVAL if ``reg`` or any ``mask`` bit is not
+supported, or if ``flags`` or ``reserved`` are not zero.
+
+No filter can be armed on a VM whose guest memory is encrypted or whose
+register state is protected (SEV, SEV-ES, SEV-SNP, TDX): KVM cannot
+decode the instructions of such a guest.  The ioctl fails with -EINVAL
+there, and KVM_CAP_VM_MOVE_ENC_CONTEXT_FROM fails with -EINVAL while a
+vCPU of the destination VM has a filter armed.
+
 .. _kvm_run:
 
 5. The kvm_run structure
@@ -6963,8 +7024,8 @@ to the byte array.
 .. note::
 
       For KVM_EXIT_IO, KVM_EXIT_MMIO, KVM_EXIT_OSI, KVM_EXIT_PAPR, KVM_EXIT_XEN,
-      KVM_EXIT_EPR, KVM_EXIT_HYPERCALL, KVM_EXIT_TDX,
-      KVM_EXIT_X86_RDMSR and KVM_EXIT_X86_WRMSR the corresponding
+      KVM_EXIT_EPR, KVM_EXIT_HYPERCALL, KVM_EXIT_TDX, KVM_EXIT_X86_RDMSR,
+      KVM_EXIT_X86_WRMSR and KVM_EXIT_X86_REG_WRITE the corresponding
       operations are complete (and guest state is consistent) only after userspace
       has re-entered the kernel with KVM_RUN.  The kernel side will first finish
       incomplete operations and then check for pending signals.
@@ -7785,6 +7846,44 @@ The supported 'ret' values and their respective SW_EXITINFO2 encodings:
              a KVM-defined hypervisor value, as allowed by the GHCB)
   ======     =============================================================
 
+::
+
+		/* KVM_EXIT_X86_REG_WRITE */
+		struct {
+			__u8 insn_len;	/* of the instruction which wrote */
+			__u8 ret;	/* in: KVM_INSN_* */
+			__u8 pad[2];
+			__u32 reg;	/* KVM_X86_REG_FILTER_* */
+			__u64 old_value;
+			__u64 new_value;
+		} reg_write;
+
+Used on x86 systems.  The guest executed a write, to a register with a
+write filter armed by KVM_X86_SET_REG_WRITE_FILTER, that changes at
+least one of the filtered bits.  The write has not taken effect and the
+instruction has not retired: RIP still points at it.  ``reg`` identifies
+the register, ``old_value`` its current contents, ``new_value`` the
+value the guest tried to write and ``insn_len`` the length in bytes of
+the instruction, which is always valid and never zero.  The exit is
+taken before KVM validates the write: ``new_value`` may be one for which
+the instruction would have faulted.  ``pad`` is reserved and is zero.
+Userspace writes nothing to the structure but ``ret``.
+
+The exit needs completion.  KVM does not perform the write, ever, and
+sets ``ret`` to zero, KVM_INSN_COMPLETE.  Re-entering the vCPU with
+``ret`` still zero tells KVM that userspace has performed the write, or
+as much of it as the guest is to see, with KVM_SET_SREGS2, KVM_SET_XCRS
+or whatever sets the register: KVM retires the instruction as if it had
+executed and does not touch the register.
+
+For anything else, userspace sets ``ret`` to another of the KVM_INSN_*
+values (see :ref:`the description of completion <kvm_insn_action>`)
+before it re-enters the vCPU, and the instruction does not complete.
+KVM_INSN_GP refuses the write: KVM injects #GP(0), as the CPU does for a
+value it does not accept.  KVM_INSN_UD injects #UD, as the CPU does for
+an instruction it does not have.  With KVM_INSN_RESUME KVM does nothing,
+for a VMM which queues another exception, moves RIP itself, or hands the
+write to something else to decide.
 
 .. _cap_enable:
 

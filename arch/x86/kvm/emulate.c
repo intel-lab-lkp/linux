@@ -3784,6 +3784,7 @@ out:
 static int em_xsetbv(struct x86_emulate_ctxt *ctxt)
 {
 	u32 eax, ecx, edx;
+	int rc;
 
 	if (!(ctxt->ops->get_cr(ctxt, 4) & X86_CR4_OSXSAVE))
 		return emulate_ud(ctxt);
@@ -3791,6 +3792,10 @@ static int em_xsetbv(struct x86_emulate_ctxt *ctxt)
 	eax = reg_read(ctxt, VCPU_REGS_RAX);
 	edx = reg_read(ctxt, VCPU_REGS_RDX);
 	ecx = reg_read(ctxt, VCPU_REGS_RCX);
+
+	rc = ctxt->ops->filter_xcr_write(ctxt, ecx, ((u64)edx << 32) | eax);
+	if (rc != X86EMUL_CONTINUE)
+		return rc;
 
 	if (ctxt->ops->set_xcr(ctxt, ecx, ((u64)edx << 32) | eax))
 		return emulate_gp(ctxt, 0);

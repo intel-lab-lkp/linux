@@ -246,6 +246,14 @@ struct x86_emulate_ops {
 	int (*get_xcr)(struct x86_emulate_ctxt *ctxt, u32 index, u64 *xcr);
 	int (*set_xcr)(struct x86_emulate_ctxt *ctxt, u32 index, u64 xcr);
 
+	/*
+	 * Called by XSETBV before ->set_xcr().  Anything but
+	 * X86EMUL_CONTINUE means that a register write filter took the
+	 * write: the handler returns it and makes no change.
+	 */
+	int (*filter_xcr_write)(struct x86_emulate_ctxt *ctxt, u32 index,
+				u64 xcr);
+
 	gva_t (*get_untagged_addr)(struct x86_emulate_ctxt *ctxt, gva_t addr,
 				   unsigned int flags);
 

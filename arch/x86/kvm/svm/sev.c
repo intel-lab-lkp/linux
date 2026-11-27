@@ -2149,6 +2149,24 @@ static int sev_check_source_vcpus(struct kvm *dst, struct kvm *src)
 	return 0;
 }
 
+/*
+ * The destination becomes an SEV guest, which cannot have register write
+ * filters (KVM_X86_SET_REG_WRITE_FILTER refuses to arm them).  Refuse the
+ * move while any destination vCPU has one armed; the VMM can disarm first.
+ */
+static int sev_check_dest_reg_write_filters(struct kvm *dst)
+{
+	struct kvm_vcpu *vcpu;
+	unsigned long i;
+
+	kvm_for_each_vcpu(i, vcpu, dst) {
+		if (vcpu->arch.reg_write_filter_armed)
+			return -EINVAL;
+	}
+
+	return 0;
+}
+
 int sev_vm_move_enc_context_from(struct kvm *kvm, unsigned int source_fd)
 {
 	struct kvm_sev_info *dst_sev = to_kvm_sev_info(kvm);
@@ -2195,6 +2213,10 @@ int sev_vm_move_enc_context_from(struct kvm *kvm, unsigned int source_fd)
 		goto out_dst_vcpu;
 
 	ret = sev_check_source_vcpus(kvm, source_kvm);
+	if (ret)
+		goto out_source_vcpu;
+
+	ret = sev_check_dest_reg_write_filters(kvm);
 	if (ret)
 		goto out_source_vcpu;
 

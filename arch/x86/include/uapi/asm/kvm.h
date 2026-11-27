@@ -230,6 +230,19 @@ struct kvm_msr_filter {
 	struct kvm_msr_filter_range ranges[KVM_MSR_FILTER_MAX_RANGES];
 };
 
+/* Register classes for KVM_X86_SET_REG_WRITE_FILTER */
+#define KVM_X86_REG_FILTER_CR0		0
+#define KVM_X86_REG_FILTER_CR4		1
+#define KVM_X86_REG_FILTER_XCR0		2
+
+/* for KVM_X86_SET_REG_WRITE_FILTER */
+struct kvm_x86_reg_write_filter {
+	__u32 reg;		/* KVM_X86_REG_FILTER_* */
+	__u32 flags;		/* must be zero */
+	__u64 mask;		/* trigger bits; zero disarms the filter */
+	__u64 reserved[5];
+};
+
 struct kvm_cpuid_entry {
 	__u32 function;
 	__u32 eax;

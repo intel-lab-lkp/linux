@@ -742,11 +742,106 @@ int __kvm_set_xcr(struct kvm_vcpu *vcpu, u32 index, u64 xcr)
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(__kvm_set_xcr);
 
-int kvm_emulate_xsetbv(struct kvm_vcpu *vcpu)
+bool __kvm_reg_write_filtered(struct kvm_vcpu *vcpu, u32 reg, u64 changed_bits)
 {
+	/*
+	 * The filter covers the vCPU itself.  A write performed by or on
+	 * behalf of a nested guest is applied normally; whether it exits
+	 * is L1's business.  Not so for XCR0, which L1 and L2 share: an
+	 * XSETBV which L1 lets L2 make changes L1's register too.  Writes
+	 * in SMM are platform firmware's, above the filter's protection
+	 * scope; they are applied normally too.
+	 */
+	if (is_smm(vcpu))
+		return false;
+
+	if (is_guest_mode(vcpu) && reg != KVM_X86_REG_FILTER_XCR0)
+		return false;
+
+	return changed_bits & vcpu->arch.reg_write_filter[reg];
+}
+
+/*
+ * KVM_RUN after KVM_EXIT_X86_REG_WRITE: userspace has performed the write,
+ * or as much of it as it wants the guest to see, so all that is left is to
+ * retire the instruction, as for an MSR access which userspace completed.
+ * Userspace which wants anything else says that the instruction does not
+ * complete: KVM refuses the write with #GP or #UD, or leaves it alone.
+ *
+ * Returns 1 if that was all, 0 if the instruction is to be retired, or
+ * -EINVAL.
+ */
+static int kvm_reg_write_uncompleted(struct kvm_vcpu *vcpu)
+{
+	return kvm_insn_uncompleted(vcpu, READ_ONCE(vcpu->run->reg_write.ret));
+}
+
+static int complete_fast_reg_write(struct kvm_vcpu *vcpu)
+{
+	int r = kvm_reg_write_uncompleted(vcpu);
+
+	if (r)
+		return r;
+
+	return kvm_skip_emulated_instruction(vcpu);
+}
+
+static void kvm_fill_reg_write_exit(struct kvm_vcpu *vcpu, u32 reg,
+				    u64 old_value, u64 new_value, u8 insn_len)
+{
+	struct kvm_run *run = vcpu->run;
+
+	run->exit_reason = KVM_EXIT_X86_REG_WRITE;
+	memset(&run->reg_write, 0, sizeof(run->reg_write));
+	run->reg_write.insn_len = insn_len;
+	run->reg_write.reg = reg;
+	run->reg_write.old_value = old_value;
+	run->reg_write.new_value = new_value;
+}
+
+/*
+ * Exit to userspace with a write that passed kvm_reg_write_filtered(), made
+ * by an instruction of @insn_len bytes whose intercept is being handled.
+ * The write is not performed and the instruction does not retire: RIP is
+ * left pointing at it, and the completion retires it once userspace has
+ * performed the write.
+ */
+void kvm_reg_write_user_space(struct kvm_vcpu *vcpu, u32 reg, u64 old_value,
+			      u64 new_value, u8 insn_len)
+{
+	kvm_fill_reg_write_exit(vcpu, reg, old_value, new_value, insn_len);
+	vcpu->arch.complete_userspace_io = complete_fast_reg_write;
+}
+
+int kvm_emulate_xsetbv(struct kvm_vcpu *vcpu, u8 insn_len)
+{
+	u32 index = kvm_ecx_read(vcpu);
+	u64 xcr = kvm_read_edx_eax(vcpu);
+
 	/* Note, #UD due to CR4.OSXSAVE=0 has priority over the intercept. */
-	if (kvm_x86_call(get_cpl)(vcpu) != 0 ||
-	    __kvm_set_xcr(vcpu, kvm_ecx_read(vcpu), kvm_read_edx_eax(vcpu))) {
+	if (kvm_x86_call(get_cpl)(vcpu) != 0) {
+		kvm_inject_gp(vcpu, 0);
+		return 1;
+	}
+
+	if (index == XCR_XFEATURE_ENABLED_MASK &&
+	    kvm_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_XCR0,
+				   vcpu->arch.xcr0, xcr)) {
+		/*
+		 * The exit reports the length of the instruction.  Where
+		 * the intercept does not provide it, let the emulator
+		 * raise the exit, as it does for an XSETBV which it meets
+		 * by itself.
+		 */
+		if (!insn_len)
+			return kvm_emulate_instruction(vcpu, 0);
+
+		kvm_reg_write_user_space(vcpu, KVM_X86_REG_FILTER_XCR0,
+					 vcpu->arch.xcr0, xcr, insn_len);
+		return 0;
+	}
+
+	if (__kvm_set_xcr(vcpu, index, xcr)) {
 		kvm_inject_gp(vcpu, 0);
 		return 1;
 	}
@@ -754,6 +849,65 @@ int kvm_emulate_xsetbv(struct kvm_vcpu *vcpu)
 	return kvm_skip_emulated_instruction(vcpu);
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_emulate_xsetbv);
+
+/*
+ * KVM cannot decode the instructions of a guest whose memory is encrypted
+ * (has_protected_page_tables: every SEV and TDX guest), for the length
+ * which the exit reports, and a guest whose register state is protected
+ * does not report its writes the way the filter needs.
+ */
+static bool kvm_reg_write_filter_possible(struct kvm *kvm)
+{
+	return !kvm->arch.has_protected_state &&
+	       !kvm->arch.has_protected_page_tables;
+}
+
+int kvm_vcpu_ioctl_set_reg_write_filter(struct kvm_vcpu *vcpu,
+					struct kvm_x86_reg_write_filter *filter)
+{
+	u64 allowed;
+
+	if (filter->flags)
+		return -EINVAL;
+
+	if (memchr_inv(filter->reserved, 0, sizeof(filter->reserved)))
+		return -EINVAL;
+
+	if (filter->reg >= KVM_X86_NR_REG_WRITE_FILTERS ||
+	    !(kvm_caps.supported_reg_write_filter & BIT(filter->reg)))
+		return -EINVAL;
+
+	filter->reg = array_index_nospec(filter->reg,
+					 KVM_X86_NR_REG_WRITE_FILTERS);
+
+	if (!kvm_reg_write_filter_possible(vcpu->kvm))
+		return -EINVAL;
+
+	switch (filter->reg) {
+	case KVM_X86_REG_FILTER_CR0:
+		allowed = ~CR0_RESERVED_BITS;
+		break;
+	case KVM_X86_REG_FILTER_CR4:
+		allowed = ~CR4_RESERVED_BITS;
+		break;
+	case KVM_X86_REG_FILTER_XCR0:
+		allowed = kvm_caps.supported_xcr0 | XFEATURE_MASK_FP;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (filter->mask & ~allowed)
+		return -EINVAL;
+
+	vcpu->arch.reg_write_filter[filter->reg] = filter->mask;
+	if (filter->mask)
+		vcpu->arch.reg_write_filter_armed |= BIT(filter->reg);
+	else
+		vcpu->arch.reg_write_filter_armed &= ~BIT(filter->reg);
+
+	return 0;
+}
 
 void kvm_invalidate_pcid(struct kvm_vcpu *vcpu, unsigned long pcid)
 {
@@ -2414,6 +2568,12 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 	case KVM_CAP_PMU_CAPABILITY:
 		r = enable_pmu ? KVM_CAP_PMU_VALID_MASK : 0;
 		break;
+	case KVM_CAP_X86_REG_WRITE_FILTER:
+		if (kvm && !kvm_reg_write_filter_possible(kvm))
+			r = 0;
+		else
+			r = kvm_caps.supported_reg_write_filter;
+		break;
 	case KVM_CAP_DISABLE_QUIRKS2:
 		r = kvm_caps.supported_quirks;
 		break;
@@ -3889,6 +4049,15 @@ long kvm_arch_vcpu_ioctl(struct file *filp,
 	case KVM_SET_DEVICE_ATTR:
 		r = kvm_vcpu_ioctl_device_attr(vcpu, ioctl, argp);
 		break;
+	case KVM_X86_SET_REG_WRITE_FILTER: {
+		struct kvm_x86_reg_write_filter filter;
+
+		r = -EFAULT;
+		if (copy_from_user(&filter, argp, sizeof(filter)))
+			goto out;
+		r = kvm_vcpu_ioctl_set_reg_write_filter(vcpu, &filter);
+		break;
+	}
 	case KVM_MEMORY_ENCRYPT_OP:
 		r = -ENOTTY;
 		if (!kvm_x86_ops.vcpu_mem_enc_ioctl)
@@ -5628,6 +5797,55 @@ static int emulator_set_cr(struct x86_emulate_ctxt *ctxt, int cr, ulong val)
 	return res;
 }
 
+/*
+ * The emulator raised the exit, so the emulator retires the instruction it
+ * decoded, as it does for an emulated MSR access which userspace completed,
+ * unless userspace says that the instruction does not complete.
+ */
+static int complete_emulated_reg_write(struct kvm_vcpu *vcpu)
+{
+	int r = kvm_reg_write_uncompleted(vcpu);
+
+	if (r)
+		return r;
+
+	return kvm_emulate_instruction(vcpu, EMULTYPE_NO_DECODE | EMULTYPE_SKIP |
+				       EMULTYPE_COMPLETE_USER_EXIT);
+}
+
+/*
+ * Exit to userspace with a filtered write which the emulator met, before
+ * it has any effect.
+ */
+static int emulator_reg_write_exit(struct x86_emulate_ctxt *ctxt, u32 reg,
+				   u64 old_value, u64 new_value)
+{
+	struct kvm_vcpu *vcpu = emul_to_vcpu(ctxt);
+
+	kvm_fill_reg_write_exit(vcpu, reg, old_value, new_value,
+				ctxt->_eip - ctxt->eip);
+	vcpu->arch.complete_userspace_io = complete_emulated_reg_write;
+	return X86EMUL_IO_NEEDED;
+}
+
+/*
+ * Divert an emulated XSETBV into a KVM_EXIT_X86_REG_WRITE exit when it hits
+ * a write filter, before it has any effect.
+ */
+static int emulator_filter_xcr_write(struct x86_emulate_ctxt *ctxt, u32 index,
+				     u64 xcr)
+{
+	struct kvm_vcpu *vcpu = emul_to_vcpu(ctxt);
+
+	if (index != XCR_XFEATURE_ENABLED_MASK ||
+	    !kvm_reg_write_filtered(vcpu, KVM_X86_REG_FILTER_XCR0,
+				    vcpu->arch.xcr0, xcr))
+		return X86EMUL_CONTINUE;
+
+	return emulator_reg_write_exit(ctxt, KVM_X86_REG_FILTER_XCR0,
+				       vcpu->arch.xcr0, xcr);
+}
+
 static int emulator_get_cpl(struct x86_emulate_ctxt *ctxt)
 {
 	return kvm_x86_call(get_cpl)(emul_to_vcpu(ctxt));
@@ -5925,6 +6143,7 @@ static const struct x86_emulate_ops emulate_ops = {
 	.triple_fault        = emulator_triple_fault,
 	.get_xcr             = emulator_get_xcr,
 	.set_xcr             = emulator_set_xcr,
+	.filter_xcr_write    = emulator_filter_xcr_write,
 	.get_untagged_addr   = emulator_get_untagged_addr,
 	.is_canonical_addr   = emulator_is_canonical_addr,
 	.page_address_valid  = emulator_page_address_valid,
@@ -7152,6 +7371,9 @@ int kvm_x86_vendor_init(struct kvm_x86_init_ops *ops)
 	if (boot_cpu_has(X86_FEATURE_XSAVE)) {
 		kvm_host.xcr0 = xgetbv(XCR_XFEATURE_ENABLED_MASK);
 		kvm_caps.supported_xcr0 = kvm_host.xcr0 & KVM_SUPPORTED_XCR0;
+		/* XSETBV exits unconditionally on both VMX and SVM. */
+		kvm_caps.supported_reg_write_filter |=
+			BIT(KVM_X86_REG_FILTER_XCR0);
 	}
 
 	if (boot_cpu_has(X86_FEATURE_XSAVES)) {

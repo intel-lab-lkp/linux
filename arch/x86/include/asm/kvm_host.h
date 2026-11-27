@@ -220,6 +220,9 @@ enum x86_intercept_stage;
 
 #define KVM_NR_DB_REGS	4
 
+/* Register classes KVM_X86_SET_REG_WRITE_FILTER knows about */
+#define KVM_X86_NR_REG_WRITE_FILTERS	(KVM_X86_REG_FILTER_XCR0 + 1)
+
 #define PFERR_PRESENT_MASK	BIT(0)
 #define PFERR_WRITE_MASK	BIT(1)
 #define PFERR_USER_MASK		BIT(2)
@@ -264,6 +267,8 @@ struct kvm_caps {
 	u32  max_guest_tsc_khz;
 	/* number of bits of the fractional part of the TSC scaling ratio */
 	u8   tsc_scaling_ratio_frac_bits;
+	/* bit mask of KVM_X86_REG_FILTER_* register classes */
+	u32  supported_reg_write_filter;
 	/* maximum allowed value of TSC scaling ratio */
 	u64  max_tsc_scaling_ratio;
 	/* 1ull << kvm_caps.tsc_scaling_ratio_frac_bits */
@@ -859,6 +864,13 @@ struct kvm_vcpu_arch {
 	int (*complete_userspace_io)(struct kvm_vcpu *vcpu);
 	unsigned long cui_linear_rip;
 	int cui_rdmsr_imm_reg;
+
+	/*
+	 * KVM_X86_SET_REG_WRITE_FILTER state: a bitmask of armed register
+	 * classes and the per-register trigger masks.
+	 */
+	u32 reg_write_filter_armed;
+	u64 reg_write_filter[KVM_X86_NR_REG_WRITE_FILTERS];
 
 	gpa_t time;
 	s8  pvclock_tsc_shift;

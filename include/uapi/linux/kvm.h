@@ -199,6 +199,7 @@ struct kvm_exit_snp_req_certs {
 #define KVM_EXIT_ARM_SEA          41
 #define KVM_EXIT_ARM_LDST64B      42
 #define KVM_EXIT_SNP_REQ_CERTS    43
+#define KVM_EXIT_X86_REG_WRITE    44
 
 /* For KVM_EXIT_INTERNAL_ERROR */
 /* Emulate instruction failed. */
@@ -512,6 +513,15 @@ struct kvm_run {
 		} arm_sea;
 		/* KVM_EXIT_SNP_REQ_CERTS */
 		struct kvm_exit_snp_req_certs snp_req_certs;
+		/* KVM_EXIT_X86_REG_WRITE */
+		struct {
+			__u8 insn_len;	/* of the instruction which wrote */
+			__u8 ret;	/* in: KVM_INSN_* */
+			__u8 pad[2];
+			__u32 reg;	/* KVM_X86_REG_FILTER_* */
+			__u64 old_value;
+			__u64 new_value;
+		} reg_write;
 		/* Fix the size of the union. */
 		char padding[256];
 	};
@@ -1017,6 +1027,7 @@ struct kvm_enable_cap {
 #define KVM_CAP_GUEST_MEMFD_MEMORY_ATTRIBUTES 252
 #define KVM_CAP_X86_MSR_EXIT_INSN 253
 #define KVM_CAP_HYPERV_FORWARD_HCALL 254
+#define KVM_CAP_X86_REG_WRITE_FILTER 255
 
 struct kvm_irq_routing_irqchip {
 	__u32 irqchip;
@@ -1706,5 +1717,8 @@ struct kvm_pre_fault_memory {
 	__u64 flags;
 	__u64 padding[5];
 };
+
+/* Available with KVM_CAP_X86_REG_WRITE_FILTER */
+#define KVM_X86_SET_REG_WRITE_FILTER	_IOW(KVMIO, 0xd6, struct kvm_x86_reg_write_filter)
 
 #endif /* __LINUX_KVM_H */
