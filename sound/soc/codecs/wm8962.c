@@ -4021,7 +4021,7 @@ static int wm8962_i2c_probe(struct i2c_client *i2c)
 
 		ret = devm_request_threaded_irq(&i2c->dev, wm8962->irq, NULL,
 						wm8962_irq,
-						trigger | IRQF_ONESHOT,
+						trigger | IRQF_ONESHOT | IRQF_NO_AUTOEN,
 						"wm8962", &i2c->dev);
 		if (ret != 0) {
 			dev_err(&i2c->dev, "Failed to request IRQ %d: %d\n",
@@ -4039,6 +4039,15 @@ static int wm8962_i2c_probe(struct i2c_client *i2c)
 			/* enable GPIO IRQs if need be */
 			wm8962_init_gpio_irq(wm8962);
 		}
+
+		/*
+		 * we are forced to keep interrupts disabled while doing runtime_resume().
+		 * Otherwise, we may end up with some unwanted transitions on the interrupt
+		 * line. Some interrupt controllers may not implement the .irq_disable()
+		 * callback. In such cases, the interrupts will only be masked if
+		 * IRQ_DISABLE_UNLAZY is set.
+		 */
+		irq_set_status_flags(wm8962->irq, IRQ_DISABLE_UNLAZY);
 	}
 
 	pm_runtime_enable(&i2c->dev);
@@ -4131,6 +4140,10 @@ static int wm8962_runtime_resume(struct device *dev)
 				   WM8962_MSTR, WM8962_MSTR);
 	msleep(5);
 
+	/* keep this last - keeps the interrupt line from mis-firing */
+	if (wm8962->irq)
+		enable_irq(wm8962->irq);
+
 	return 0;
 
 cache_sync_err:
@@ -4146,6 +4159,9 @@ disable_clock:
 static int wm8962_runtime_suspend(struct device *dev)
 {
 	struct wm8962_priv *wm8962 = dev_get_drvdata(dev);
+
+	if (wm8962->irq)
+		disable_irq(wm8962->irq);
 
 	if (wm8962->master_flag)
 		regmap_update_bits(wm8962->regmap, WM8962_AUDIO_INTERFACE_0,
