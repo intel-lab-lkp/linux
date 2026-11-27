@@ -159,6 +159,24 @@ static void ext4_release_io_end(ext4_io_end_t *io_end)
 }
 
 /*
+ * The unwritten ranges of a failed io_end were marked convert pending in
+ * mpage_map_one_extent() before the IO was submitted but will not be
+ * converted, so drop the cached state.
+ */
+static void ext4_io_end_clear_convert_pending(ext4_io_end_t *io_end)
+{
+	struct inode *inode = io_end->inode;
+	u8 blkbits = inode->i_blkbits;
+	struct ext4_io_end_vec *io_end_vec;
+
+	list_for_each_entry(io_end_vec, &io_end->list_vec, list)
+		ext4_clear_convert_pending(inode,
+				io_end_vec->offset >> blkbits,
+				EXT4_MAX_BLOCKS(io_end_vec->size,
+						io_end_vec->offset, blkbits));
+}
+
+/*
  * On successful IO, check a range of space and convert unwritten extents to
  * written. On IO failure, check if journal abort is needed. Note that
  * we are protected from truncate touching same part of extent tree by the
@@ -195,6 +213,8 @@ static int ext4_end_io_end(ext4_io_end_t *io_end)
 		if (ret < 0)
 			mapping_set_error(inode->i_mapping, ret);
 	}
+	if (ret < 0 && io_end->flag & EXT4_IO_END_UNWRITTEN)
+		ext4_io_end_clear_convert_pending(io_end);
 	if (ret < 0 && !ext4_emergency_state(sb) &&
 	    io_end->flag & EXT4_IO_END_UNWRITTEN) {
 		ext4_msg(sb, KERN_EMERG,
