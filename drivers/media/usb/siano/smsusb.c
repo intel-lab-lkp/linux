@@ -98,7 +98,8 @@ static void smsusb_onresponse(struct urb *urb)
 		struct sms_msg_hdr *phdr = (struct sms_msg_hdr *)surb->cb->p;
 
 		smsendian_handle_message_header(phdr);
-		if (urb->actual_length >= phdr->msg_length) {
+		if (phdr->msg_length >= sizeof(struct sms_msg_hdr) &&
+		    urb->actual_length >= phdr->msg_length) {
 			surb->cb->size = phdr->msg_length;
 
 			if (dev->response_alignment &&

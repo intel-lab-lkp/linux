@@ -226,6 +226,12 @@ static void smssdio_interrupt(struct sdio_func *func)
 		}
 	}
 
+	if (hdr->msg_length < sizeof(struct sms_msg_hdr)) {
+		pr_err("invalid response msglen %d\n", hdr->msg_length);
+		smscore_putbuffer(smsdev->coredev, cb);
+		return;
+	}
+
 	cb->size = hdr->msg_length;
 	cb->offset = 0;
 
