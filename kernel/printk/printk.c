@@ -1737,11 +1737,17 @@ static void syslog_clear(void)
 	mutex_unlock(&syslog_lock);
 }
 
+/*
+ * Protects @saved_console_loglevel and serializes syslog(2) and
+ * /proc/sys/kernel/printk updates to console_printk[].
+ */
+static DEFINE_MUTEX(console_loglevel_lock);
+static int saved_console_loglevel = LOGLEVEL_DEFAULT;
+
 int do_syslog(int type, char __user *buf, int len, int source)
 {
 	struct printk_info info;
 	bool clear = false;
-	static int saved_console_loglevel = LOGLEVEL_DEFAULT;
 	int error;
 
 	error = check_syslog_permissions(type, source);
@@ -1782,26 +1788,32 @@ int do_syslog(int type, char __user *buf, int len, int source)
 		break;
 	/* Disable logging to console */
 	case SYSLOG_ACTION_CONSOLE_OFF:
+		mutex_lock(&console_loglevel_lock);
 		if (saved_console_loglevel == LOGLEVEL_DEFAULT)
-			saved_console_loglevel = console_loglevel;
-		console_loglevel = minimum_console_loglevel;
+			saved_console_loglevel = READ_ONCE(console_loglevel);
+		WRITE_ONCE(console_loglevel, minimum_console_loglevel);
+		mutex_unlock(&console_loglevel_lock);
 		break;
 	/* Enable logging to console */
 	case SYSLOG_ACTION_CONSOLE_ON:
+		mutex_lock(&console_loglevel_lock);
 		if (saved_console_loglevel != LOGLEVEL_DEFAULT) {
-			console_loglevel = saved_console_loglevel;
+			WRITE_ONCE(console_loglevel, saved_console_loglevel);
 			saved_console_loglevel = LOGLEVEL_DEFAULT;
 		}
+		mutex_unlock(&console_loglevel_lock);
 		break;
 	/* Set level of messages printed to console */
 	case SYSLOG_ACTION_CONSOLE_LEVEL:
 		if (len < 1 || len > 8)
 			return -EINVAL;
+		mutex_lock(&console_loglevel_lock);
 		if (len < minimum_console_loglevel)
 			len = minimum_console_loglevel;
-		console_loglevel = len;
+		WRITE_ONCE(console_loglevel, len);
 		/* Implicitly re-enable logging to console */
 		saved_console_loglevel = LOGLEVEL_DEFAULT;
+		mutex_unlock(&console_loglevel_lock);
 		break;
 	/* Number of chars in the log buffer */
 	case SYSLOG_ACTION_SIZE_UNREAD:
@@ -1854,6 +1866,34 @@ SYSCALL_DEFINE3(syslog, int, type, char __user *, buf, int, len)
 {
 	return do_syslog(type, buf, len, SYSLOG_FROM_READER);
 }
+
+#ifdef CONFIG_SYSCTL
+int printk_sysctl_set_loglvl(const struct ctl_table *table, int write,
+			     void *buffer, size_t *lenp, loff_t *ppos)
+{
+	loff_t pos = *ppos;
+	int old_loglevel;
+	int err;
+
+	if (!write)
+		return proc_dointvec(table, write, buffer, lenp, ppos);
+
+	mutex_lock(&console_loglevel_lock);
+	old_loglevel = READ_ONCE(console_loglevel);
+	err = proc_dointvec(table, write, buffer, lenp, ppos);
+	/*
+	 * Implicitly re-enable logging to console. Under SYSCTL_WRITES_STRICT,
+	 * non-zero-offset writes return 0 without updating table->data, so
+	 * require either offset 0 or an observed console_loglevel change.
+	 */
+	if (!err && *lenp &&
+	    (!pos || READ_ONCE(console_loglevel) != old_loglevel))
+		saved_console_loglevel = LOGLEVEL_DEFAULT;
+	mutex_unlock(&console_loglevel_lock);
+
+	return err;
+}
+#endif /* CONFIG_SYSCTL */
 
 /*
  * Special console_lock variants that help to reduce the risk of soft-lockups.
