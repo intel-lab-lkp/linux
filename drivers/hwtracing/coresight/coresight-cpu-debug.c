@@ -51,6 +51,7 @@
 
 /* bits definition for EDPRSR */
 #define EDPRSR_DLK			BIT(6)
+#define EDPRSR_R			BIT(2)
 #define EDPRSR_PU			BIT(0)
 
 /* bits definition for EDVIDSR */
@@ -129,6 +130,7 @@ static void debug_os_unlock(struct debug_drvdata *drvdata)
  * registers to avoid lockup issue:
  *
  * - CPU power domain is powered off;
+ * - The CPU is in reset;
  * - The OS Double Lock is locked;
  *
  * By checking EDPRSR can get to know if meet these conditions.
@@ -137,6 +139,10 @@ static bool debug_access_permitted(struct debug_drvdata *drvdata)
 {
 	/* CPU is powered off */
 	if (!(drvdata->edprsr & EDPRSR_PU))
+		return false;
+
+	/* CPU is in reset */
+	if (drvdata->edprsr & EDPRSR_R)
 		return false;
 
 	/* The OS Double Lock is locked */
@@ -293,9 +299,10 @@ static void debug_dump_regs(struct debug_drvdata *drvdata)
 	struct device *dev = drvdata->dev;
 	unsigned long pc;
 
-	dev_emerg(dev, " EDPRSR:  %08x (Power:%s DLK:%s)\n",
+	dev_emerg(dev, " EDPRSR:  %08x (Power:%s Reset:%s DLK:%s)\n",
 		  drvdata->edprsr,
 		  drvdata->edprsr & EDPRSR_PU ? "On" : "Off",
+		  drvdata->edprsr & EDPRSR_R ? "Yes" : "No",
 		  drvdata->edprsr & EDPRSR_DLK ? "Lock" : "Unlock");
 
 	if (!debug_access_permitted(drvdata)) {
