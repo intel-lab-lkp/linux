@@ -2584,6 +2584,7 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 	size_t susz = NILFS_MDT(nilfs->ns_sufile)->mi_entry_size;
 	__u64 *segnumv = kbufs[4];
 	void *subuf = NULL;
+	unsigned int retries = 0;
 
 	if (unlikely(!sci))
 		return -EROFS;
@@ -2646,7 +2647,13 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 
 		nilfs_warn(sb, "error %d cleaning segments", err);
 
-		if (unlikely(err == -EROFS))
+		/*
+		 * Although the log writer should not have any paths returning
+		 * retryable errors (-EAGAIN or -EBUSY), keep a bounded retry
+		 * path conservatively.
+		 */
+		if ((err != -EAGAIN && err != -EBUSY) ||
+			retries++ >= NILFS_GC_RETRY_LIMIT)
 			goto out_unlock;
 
 		set_current_state(TASK_INTERRUPTIBLE);

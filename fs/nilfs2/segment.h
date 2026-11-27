@@ -204,6 +204,7 @@ enum {
 					* Retry count of construction when
 					* destroying segctord
 					*/
+#define NILFS_GC_RETRY_LIMIT	    2  /* Number of internal GC retries */
 
 /*
  * Default values of timeout, in seconds.
