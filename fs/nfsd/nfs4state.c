@@ -2373,29 +2373,16 @@ gen_sessionid(struct nfsd4_session *ses, u64 rand)
 #define NFSD_MIN_HDR_SEQ_SZ  (24 + 12 + 44)
 
 static void
-free_session_slots(struct nfsd4_session *ses, int from)
+free_session_slots(struct nfsd4_session *ses)
 {
 	int i;
 
-	if (from >= ses->se_fchannel.maxreqs)
-		return;
-
-	for (i = from; i < ses->se_fchannel.maxreqs; i++) {
+	for (i = 0; i < ses->se_fchannel.maxreqs; i++) {
 		struct nfsd4_slot *slot = xa_load(&ses->se_slots, i);
 
-		/*
-		 * Save the seqid in case we reactivate this slot.
-		 * This will never require a memory allocation so GFP
-		 * flag is irrelevant
-		 */
-		xa_store(&ses->se_slots, i, xa_mk_value(slot->sl_seqid), 0);
 		free_svc_cred(&slot->sl_cred);
 		kfree(slot);
 	}
-	ses->se_fchannel.maxreqs = from;
-	/* Retain one slot so the session can make forward progress. */
-	if (ses->se_target_maxslots > from)
-		ses->se_target_maxslots = from ?: 1;
 }
 
 static struct nfsd4_slot *nfsd4_alloc_slot(struct nfsd4_channel_attrs *fattrs,
@@ -2447,7 +2434,6 @@ static struct nfsd4_session *alloc_session(struct nfsd4_channel_attrs *fattrs,
 	}
 	fattrs->maxreqs = i;
 	memcpy(&new->se_fchannel, fattrs, sizeof(struct nfsd4_channel_attrs));
-	new->se_target_maxslots = i;
 	new->se_cb_slot_avail = ~0U;
 	new->se_cb_highest_slot = min(battrs->maxreqs - 1,
 				      NFSD_BC_SLOT_TABLE_SIZE - 1);
@@ -2561,7 +2547,7 @@ static void nfsd4_del_conns(struct nfsd4_session *s)
 
 static void __free_session(struct nfsd4_session *ses)
 {
-	free_session_slots(ses, 0);
+	free_session_slots(ses);
 	xa_destroy(&ses->se_slots);
 	kfree_rcu(ses, rcu_head);
 }
@@ -3346,7 +3332,7 @@ static int client_info_show(struct seq_file *m, void *v)
 		seq_printf(m, " %u", ses->se_fchannel.maxreqs);
 	seq_printf(m, "\nsession target slots:");
 	list_for_each_entry(ses, &clp->cl_sessions, se_perclnt)
-		seq_printf(m, " %u", ses->se_target_maxslots);
+		seq_printf(m, " %u", ses->se_fchannel.maxreqs);
 	spin_unlock(&clp->cl_lock);
 	seq_puts(m, "\n");
 
@@ -4613,8 +4599,6 @@ static __be32 check_slot_seqid(u32 seqid, u32 slot_seqid, u8 flags)
 	/* Note unsigned 32-bit arithmetic handles wraparound: */
 	if (likely(seqid == slot_seqid + 1))
 		return nfs_ok;
-	if ((flags & NFSD4_SLOT_REUSED) && seqid == 1)
-		return nfs_ok;
 	if (seqid == slot_seqid)
 		return nfserr_replay_cache;
 	return nfserr_seq_misordered;
@@ -5136,9 +5120,9 @@ static void nfsd4_construct_sequence_response(struct nfsd4_session *session,
 {
 	struct nfs4_client *clp = session->se_client;
 
-	seq->maxslots_response = max(session->se_target_maxslots,
+	seq->maxslots_response = max(session->se_fchannel.maxreqs,
 				     seq->maxslots);
-	seq->target_maxslots = session->se_target_maxslots;
+	seq->target_maxslots = session->se_fchannel.maxreqs;
 
 	switch (clp->cl_cb_state) {
 	case NFSD4_CB_DOWN:
@@ -5156,19 +5140,6 @@ static void nfsd4_construct_sequence_response(struct nfsd4_session *session,
 		seq->status_flags |= SEQ4_STATUS_ADMIN_STATE_REVOKED;
 }
 
-static bool nfsd4_slots_inuse(struct nfsd4_session *ses, int from)
-{
-	int i;
-
-	for (i = from; i < ses->se_fchannel.maxreqs; i++) {
-		struct nfsd4_slot *slot = xa_load(&ses->se_slots, i);
-
-		if (slot->sl_flags & NFSD4_SLOT_INUSE)
-			return true;
-	}
-	return false;
-}
-
 __be32
 nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		union nfsd4_op_u *u)
@@ -5181,7 +5152,6 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	struct nfs4_client *clp;
 	struct nfsd4_slot *slot;
 	struct nfsd4_conn *conn;
-	bool retired = false;
 	__be32 status;
 	int buflen;
 	u32 maxlen, respsize;
@@ -5249,16 +5219,6 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	if (status)
 		goto out_put_session;
 
-	if (session->se_target_maxslots < session->se_fchannel.maxreqs &&
-	    slot->sl_generation == session->se_slot_gen &&
-	    seq->maxslots <= session->se_target_maxslots &&
-	    seq->slotid < session->se_target_maxslots &&
-	    !nfsd4_slots_inuse(session, session->se_target_maxslots)) {
-		/* Client acknowledged our reduce maxreqs */
-		free_session_slots(session, session->se_target_maxslots);
-		retired = true;
-	}
-
 	buflen = (seq->cachethis) ?
 			session->se_fchannel.maxresp_cached :
 			session->se_fchannel.maxresp_sz;
@@ -5286,9 +5246,7 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	status = nfs_ok;
 	/* Success! accept new slot seqid */
 	slot->sl_seqid = seq->seqid;
-	slot->sl_flags &= ~NFSD4_SLOT_REUSED;
 	slot->sl_flags |= NFSD4_SLOT_INUSE;
-	slot->sl_generation = session->se_slot_gen;
 	if (seq->cachethis)
 		slot->sl_flags |= NFSD4_SLOT_CACHETHIS;
 	else
@@ -5312,23 +5270,14 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	 * another's slots; a shared budget would let idle sessions
 	 * pin an active client small.  Compare against the
 	 * configured maximum, not the running thread count, so a
-	 * client resuming from idle can grow back before the pool
+	 * client resuming from idle can grow before the pool
 	 * scales up.
-	 *
-	 * Do not grow the table in the call that retired slots.  A
-	 * rebuilt slot has no cached reply, so a retransmit on it
-	 * is executed again or fails with SEQ_MISORDERED.  Left
-	 * retired, the slot returns BADSLOT, which the client
-	 * recovers from.
 	 */
-	if (!retired &&
-	    seq->slotid == session->se_fchannel.maxreqs - 1 &&
-	    session->se_target_maxslots >= session->se_fchannel.maxreqs) {
+	if (seq->slotid == session->se_fchannel.maxreqs - 1) {
 		int s = session->se_fchannel.maxreqs;
 		int ceiling = min_t(int, NFSD_MAX_SLOTS_PER_SESSION,
 				    svc_serv_maxthreads(rqstp->rq_server));
 		int cnt = min(DIV_ROUND_UP(s, 5), ceiling - s);
-		void *prev_slot;
 
 		while (cnt-- > 0) {
 			/*
@@ -5340,16 +5289,10 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 						GFP_NOWAIT);
 			if (!slot)
 				break;
-			prev_slot = xa_load(&session->se_slots, s);
-			if (xa_is_value(prev_slot)) {
-				slot->sl_seqid = xa_to_value(prev_slot);
-				slot->sl_flags |= NFSD4_SLOT_REUSED;
-			}
 			if (!xa_is_err(xa_store(&session->se_slots, s, slot,
 						GFP_NOWAIT))) {
 				s += 1;
 				session->se_fchannel.maxreqs = s;
-				session->se_target_maxslots = s;
 			} else {
 				kfree(slot);
 				break;
