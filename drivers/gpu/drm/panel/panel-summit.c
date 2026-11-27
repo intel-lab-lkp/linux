@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/backlight.h>
+#include <linux/limits.h>
 #include <linux/property.h>
 #include <drm/drm_device.h>
 #include <drm/drm_mipi_dsi.h>
@@ -67,6 +68,7 @@ static int summit_probe(struct mipi_dsi_device *dsi)
 	struct backlight_properties props = { 0 };
 	struct device *dev = &dsi->dev;
 	struct summit_data *s_data;
+	u32 max_brightness;
 	int ret;
 
 	s_data = devm_drm_panel_alloc(dev, struct summit_data, panel,
@@ -78,9 +80,14 @@ static int summit_probe(struct mipi_dsi_device *dsi)
 	mipi_dsi_set_drvdata(dsi, s_data);
 	s_data->dsi = dsi;
 
-	ret = device_property_read_u32(dev, "max-brightness", &props.max_brightness);
+	ret = device_property_read_u32(dev, "max-brightness", &max_brightness);
 	if (ret)
 		return ret;
+
+	if (max_brightness > INT_MAX)
+		return dev_err_probe(dev, -EINVAL, "Invalid maximum brightness: %u\n",
+				     max_brightness);
+	props.max_brightness = max_brightness;
 	props.type = BACKLIGHT_RAW;
 
 	s_data->bl = devm_backlight_device_register(dev, dev_name(dev),
