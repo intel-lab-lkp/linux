@@ -142,7 +142,7 @@ static void _brcmf_set_multicast_list(struct work_struct *work)
 	struct brcmf_pub *drvr = ifp->drvr;
 	struct net_device *ndev;
 	struct netdev_hw_addr *ha;
-	u32 cmd_value, cnt;
+	u32 cmd_value, cnt, mc_count;
 	__le32 cnt_le;
 	char *buf, *bufp;
 	u32 buflen;
@@ -156,7 +156,8 @@ static void _brcmf_set_multicast_list(struct work_struct *work)
 	cmd_value = (ndev->flags & IFF_ALLMULTI) ? true : false;
 
 	/* Send down the multicast list first. */
-	cnt = netdev_mc_count(ndev);
+	mc_count = netdev_mc_count(ndev);
+	cnt = mc_count;
 	buflen = sizeof(cnt) + (cnt * ETH_ALEN);
 	buf = kmalloc(buflen, GFP_KERNEL);
 	if (!buf)
@@ -178,7 +179,7 @@ static void _brcmf_set_multicast_list(struct work_struct *work)
 	err = brcmf_fil_iovar_data_set(ifp, "mcast_list", buf, buflen);
 	if (err < 0) {
 		bphy_err(drvr, "Setting mcast_list failed, %d\n", err);
-		cmd_value = cnt ? true : cmd_value;
+		cmd_value = mc_count ? true : cmd_value;
 	}
 
 	kfree(buf);
