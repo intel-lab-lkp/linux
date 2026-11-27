@@ -644,10 +644,41 @@ out_bitmap:
 	return ret;
 }
 
-void iscsi_post_login_handler(
-	struct iscsi_np *np,
-	struct iscsit_conn *conn,
-	u8 zero_tsih)
+/*
+ * Undo iscsit_start_kthreads() for a connection that is still in
+ * TARG_CONN_STATE_IN_LOGIN.  Both kthreads leave the connection alone in
+ * that state and only wait for kthread_stop().
+ */
+void iscsit_stop_kthreads(struct iscsit_conn *conn)
+{
+	if (conn->rx_thread && conn->rx_thread_active) {
+		send_sig(SIGINT, conn->rx_thread, 1);
+		complete(&conn->rx_login_comp);
+		kthread_stop(conn->rx_thread);
+		conn->rx_thread_active = false;
+	}
+	if (conn->tx_thread && conn->tx_thread_active) {
+		send_sig(SIGINT, conn->tx_thread, 1);
+		kthread_stop(conn->tx_thread);
+		conn->tx_thread_active = false;
+	}
+	spin_lock(&iscsit_global->ts_bitmap_lock);
+	bitmap_release_region(iscsit_global->ts_bitmap, conn->bitmap_id,
+			      get_order(1));
+	spin_unlock(&iscsit_global->ts_bitmap_lock);
+}
+
+/*
+ * Returns 0 once the connection has been made part of its session.
+ *
+ * Returns -1 if a connection that is being added to an existing session
+ * (TSIH != 0) can not be attached because the session started to shut down
+ * while the login was in progress.  The connection is then still in
+ * TARG_CONN_STATE_IN_LOGIN and the caller has to stop its kthreads and
+ * release it with iscsi_target_login_sess_out().
+ */
+int iscsi_post_login_handler(struct iscsi_np *np, struct iscsit_conn *conn,
+			     u8 zero_tsih)
 {
 	int stop_timer = 0;
 	struct iscsit_session *sess = conn->sess;
@@ -657,23 +688,43 @@ void iscsi_post_login_handler(
 
 	iscsit_inc_conn_usage_count(conn);
 
-	iscsit_collect_login_stats(conn, ISCSI_STATUS_CLS_SUCCESS,
-			ISCSI_LOGIN_STATUS_ACCEPT);
-
-	pr_debug("Moving to TARG_CONN_STATE_LOGGED_IN.\n");
-	conn->conn_state = TARG_CONN_STATE_LOGGED_IN;
-
 	iscsi_set_connection_parameters(conn->conn_ops, conn->param_list);
 	/*
 	 * SCSI Initiator -> SCSI Target Port Mapping
 	 */
 	if (!zero_tsih) {
-		iscsi_set_session_parameters(sess->sess_ops,
-				conn->param_list, 0);
-		iscsi_release_param_list(conn->param_list);
-		conn->param_list = NULL;
+		/*
+		 * The session was located from ISID+TSIH when the first Login
+		 * Request arrived, and since then only the session usage count
+		 * kept it alive.  If its last connection went away in the
+		 * meantime, iscsit_close_connection() either committed to
+		 * iscsit_close_session(), or moved the session to
+		 * TARG_SESS_STATE_FAILED and started the Time2Retain timer,
+		 * which may have expired since.  Check again what
+		 * iscsi_login_non_zero_tsih_s2() checked, under the locks
+		 * iscsi_check_for_session_reinstatement() uses, and do not
+		 * attach a new connection to a session that is shutting down.
+		 */
+		spin_lock_bh(&se_tpg->session_lock);
+		spin_lock(&sess->conn_lock);
+		if (atomic_read(&sess->session_fall_back_to_erl0) ||
+		    atomic_read(&sess->session_logout) ||
+		    atomic_read(&sess->session_close) ||
+		    (sess->time2retain_timer_flags & ISCSI_TF_EXPIRED)) {
+			spin_unlock(&sess->conn_lock);
+			spin_unlock_bh(&se_tpg->session_lock);
+			pr_err("iSCSI session SID %u is shutting down, refusing to add CID %u\n",
+			       sess->sid, conn->cid);
+			iscsit_dec_conn_usage_count(conn);
+			return -1;
+		}
 
-		spin_lock_bh(&sess->conn_lock);
+		iscsit_collect_login_stats(conn, ISCSI_STATUS_CLS_SUCCESS,
+					   ISCSI_LOGIN_STATUS_ACCEPT);
+
+		pr_debug("Moving to TARG_CONN_STATE_LOGGED_IN.\n");
+		conn->conn_state = TARG_CONN_STATE_LOGGED_IN;
+
 		atomic_set(&sess->session_continuation, 0);
 		if (sess->session_state == TARG_SESS_STATE_FAILED) {
 			pr_debug("Moving to"
@@ -691,7 +742,21 @@ void iscsi_post_login_handler(
 		pr_debug("Incremented iSCSI Connection count to %d"
 			" from node: %s\n", atomic_read(&sess->nconn),
 			sess->sess_ops->InitiatorName);
-		spin_unlock_bh(&sess->conn_lock);
+		spin_unlock(&sess->conn_lock);
+		/*
+		 * Stop the Time2Retain timer before session_lock is dropped, as
+		 * lio_tpg_close_session() does, so that an expiry that is
+		 * already pending sees ISCSI_TF_STOP instead of closing a
+		 * session that has a connection again.
+		 */
+		if (stop_timer)
+			iscsit_stop_time2retain_timer(sess);
+		spin_unlock_bh(&se_tpg->session_lock);
+
+		iscsi_set_session_parameters(sess->sess_ops, conn->param_list,
+					     0);
+		iscsi_release_param_list(conn->param_list);
+		conn->param_list = NULL;
 
 		iscsi_post_login_start_timers(conn);
 		/*
@@ -707,15 +772,15 @@ void iscsi_post_login_handler(
 		 */
 		complete(&conn->rx_login_comp);
 		iscsit_dec_conn_usage_count(conn);
-
-		if (stop_timer) {
-			spin_lock_bh(&se_tpg->session_lock);
-			iscsit_stop_time2retain_timer(sess);
-			spin_unlock_bh(&se_tpg->session_lock);
-		}
 		iscsit_dec_session_usage_count(sess);
-		return;
+		return 0;
 	}
+
+	iscsit_collect_login_stats(conn, ISCSI_STATUS_CLS_SUCCESS,
+				   ISCSI_LOGIN_STATUS_ACCEPT);
+
+	pr_debug("Moving to TARG_CONN_STATE_LOGGED_IN.\n");
+	conn->conn_state = TARG_CONN_STATE_LOGGED_IN;
 
 	iscsi_set_session_parameters(sess->sess_ops, conn->param_list, 1);
 	iscsi_release_param_list(conn->param_list);
@@ -769,6 +834,7 @@ void iscsi_post_login_handler(
 	 */
 	complete(&conn->rx_login_comp);
 	iscsit_dec_conn_usage_count(conn);
+	return 0;
 }
 
 int iscsit_setup_np(
@@ -1321,7 +1387,10 @@ static int __iscsi_target_login_thread(struct iscsi_np *np)
 	if (ret == 1) {
 		tpg_np = conn->tpg_np;
 
-		iscsi_post_login_handler(np, conn, zero_tsih);
+		if (iscsi_post_login_handler(np, conn, zero_tsih) < 0) {
+			iscsit_stop_kthreads(conn);
+			goto new_sess_out;
+		}
 		iscsit_deaccess_np(np, tpg, tpg_np);
 	}
 
