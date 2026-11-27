@@ -84,6 +84,12 @@ int sdw_slave_add(struct sdw_bus *bus,
 	sdca_lookup_interface_revision(slave);
 	sdca_lookup_functions(slave);
 
+	/*
+	 * Peripherals wait for their re-initialization on resume, which can
+	 * be done for all of them in parallel.
+	 */
+	device_enable_async_suspend(&slave->dev);
+
 	ret = device_register(&slave->dev);
 	if (ret) {
 		dev_err(bus->dev, "Failed to add slave: ret %d\n", ret);
