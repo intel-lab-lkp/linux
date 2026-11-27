@@ -529,6 +529,9 @@ static inline bool ext4_es_must_keep(struct extent_status *es)
 	if (ext4_es_is_delayed(es))
 		return true;
 
+	if (ext4_es_is_convert_pending(es))
+		return true;
+
 	return false;
 }
 
@@ -592,6 +595,12 @@ static int ext4_es_can_be_merged(struct extent_status *es1,
 				 struct extent_status *es2)
 {
 	if (ext4_es_type(es1) != ext4_es_type(es2))
+		return 0;
+
+	/*
+	 * Don't merge block range that's about to get converted to written.
+	 */
+	if (ext4_es_is_convert_pending(es1))
 		return 0;
 
 	if (((__u64) es1->es_len) + es2->es_len > EXT_MAX_BLOCKS) {
@@ -1074,6 +1083,15 @@ unlock:
 	 */
 	if (status == EXTENT_STATUS_HOLE &&
 	    ext4_es_type(&chkes) == EXTENT_STATUS_DELAYED)
+		return;
+
+	/*
+	 * An ondisk unwritten extent is allowed to conflict with
+	 * convert_pending since the latter signifies an ondisk unwritten extent
+	 * about to be converted to written due to endio.
+	 */
+	if (status == EXTENT_STATUS_UNWRITTEN &&
+	    ext4_es_type(&chkes) == EXTENT_STATUS_CONVERT_PENDING)
 		return;
 
 	ext4_warning_inode(inode,
