@@ -136,10 +136,16 @@ struct dma_iova_state {
 #define DMA_IOVA_USE_SWIOTLB		(1ULL << 63)
 
 /*
+ * Set when the IOVA space is going to be released through the IOMMU flush
+ * queue. Internal to dma-iommu.
+ */
+#define DMA_IOVA_USE_FQ			(1ULL << 62)
+
+/*
  * All flags stored in the upper bits of dma_iova_state::__size. Sizes passed
  * to dma_iova_try_alloc() must not overlap with them.
  */
-#define DMA_IOVA_FLAGS			DMA_IOVA_USE_SWIOTLB
+#define DMA_IOVA_FLAGS			(DMA_IOVA_USE_SWIOTLB | DMA_IOVA_USE_FQ)
 
 static inline size_t dma_iova_size(struct dma_iova_state *state)
 {
