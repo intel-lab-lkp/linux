@@ -2372,7 +2372,6 @@ gen_sessionid(struct nfsd4_session *ses, u64 rand)
  */
 #define NFSD_MIN_HDR_SEQ_SZ  (24 + 12 + 44)
 
-static struct shrinker *nfsd_slot_shrinker;
 static DEFINE_SPINLOCK(nfsd_session_list_lock);
 static LIST_HEAD(nfsd_session_list);
 /* The sum of "target_slots" on every session, slot 0 included. */
@@ -2408,41 +2407,6 @@ free_session_slots(struct nfsd4_session *ses, int from)
 		/* Retain one slot so the session can make forward progress. */
 		ses->se_target_maxslots = from ?: 1;
 	}
-}
-
-/*
- * This interface can be used by a shrinker to reduce the target max-slots
- * for a session so that some slots can eventually be freed.
- * It uses spin_trylock() as it may be called in a context where another
- * spinlock is held that has a dependency on client_lock.  As shrinkers are
- * best-effort, skipping a session with the client_lock already held has no
- * great cost.
- */
-static int
-reduce_session_slots(struct nfsd4_session *ses, int dec)
-{
-	struct nfsd_net *nn = net_generic(ses->se_client->net,
-					  nfsd_net_id);
-	int ret = 0;
-
-	if (ses->se_target_maxslots <= 1)
-		return ret;
-	if (!spin_trylock(&nn->client_lock))
-		return ret;
-	ret = min(dec, ses->se_target_maxslots-1);
-	ses->se_target_maxslots -= ret;
-	atomic_sub(ret, &nfsd_total_target_slots);
-	ses->se_slot_gen += 1;
-	if (ses->se_slot_gen == 0) {
-		int i;
-		ses->se_slot_gen = 1;
-		for (i = 0; i < ses->se_fchannel.maxreqs; i++) {
-			struct nfsd4_slot *slot = xa_load(&ses->se_slots, i);
-			slot->sl_generation = 0;
-		}
-	}
-	spin_unlock(&nn->client_lock);
-	return ret;
 }
 
 static struct nfsd4_slot *nfsd4_alloc_slot(struct nfsd4_channel_attrs *fattrs,
@@ -2618,66 +2582,6 @@ static void free_session(struct nfsd4_session *ses)
 {
 	nfsd4_del_conns(ses);
 	__free_session(ses);
-}
-
-/**
- * nfsd_slot_shrinker_count - report reclaimable DRC slots
- * @s: shrinker descriptor (unused)
- * @sc: shrink control (unused)
- *
- * Return: a positive count of reclaimable slots, or SHRINK_EMPTY when
- * there is nothing to reclaim.
- */
-static unsigned long
-nfsd_slot_shrinker_count(struct shrinker *s, struct shrink_control *sc)
-{
-	int count;
-
-	/*
-	 * To prevent session deadlock, one slot of each session (slot 0)
-	 * is not reclaimable while the session is active. Thus the number
-	 * of sessions is subtracted from the total number of target slots.
-	 */
-	count = atomic_read(&nfsd_total_target_slots) -
-		atomic_read(&nfsd_total_sessions);
-
-	return count > 0 ? count : SHRINK_EMPTY;
-}
-
-/**
- * nfsd_slot_shrinker_scan - reclaim DRC slots under memory pressure
- * @s: shrinker descriptor (unused)
- * @sc: shrink control; @sc->nr_to_scan bounds the sessions visited,
- *      @sc->nr_scanned reports how many were visited
- *
- * Return: the number of session slots NFSD will release.
- */
-static unsigned long
-nfsd_slot_shrinker_scan(struct shrinker *s, struct shrink_control *sc)
-{
-	struct nfsd4_session *ses;
-	unsigned long scanned = 0;
-	unsigned long freed = 0;
-
-	/*
-	 * Each visited session releases at most one slot. After
-	 * nr_to_scan sessions have been visited, the list head is
-	 * rotated past the last visited session so the next scan
-	 * resumes from there.
-	 */
-	spin_lock(&nfsd_session_list_lock);
-	list_for_each_entry(ses, &nfsd_session_list, se_all_sessions) {
-		freed += reduce_session_slots(ses, 1);
-		scanned += 1;
-		if (scanned >= sc->nr_to_scan) {
-			/* Move starting point for next scan */
-			list_move(&nfsd_session_list, &ses->se_all_sessions);
-			break;
-		}
-	}
-	spin_unlock(&nfsd_session_list_lock);
-	sc->nr_scanned = scanned;
-	return freed;
 }
 
 static void init_session(struct svc_rqst *rqstp, struct nfsd4_session *new,
@@ -10690,15 +10594,6 @@ nfs4_state_start(void)
 	if (ret)
 		return ret;
 
-	nfsd_slot_shrinker = shrinker_alloc(0, "nfsd-DRC-slot");
-	if (!nfsd_slot_shrinker) {
-		rhltable_destroy(&nfs4_file_rhltable);
-		return -ENOMEM;
-	}
-	nfsd_slot_shrinker->count_objects = nfsd_slot_shrinker_count;
-	nfsd_slot_shrinker->scan_objects = nfsd_slot_shrinker_scan;
-	shrinker_register(nfsd_slot_shrinker);
-
 	set_max_delegations();
 	return 0;
 }
@@ -10742,7 +10637,6 @@ void
 nfs4_state_shutdown(void)
 {
 	rhltable_destroy(&nfs4_file_rhltable);
-	shrinker_free(nfsd_slot_shrinker);
 }
 
 static void
