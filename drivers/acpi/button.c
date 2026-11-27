@@ -48,6 +48,24 @@ enum {
 	ACPI_BUTTON_LID_INIT_DISABLED,
 };
 
+struct acpi_lid_quirk {
+	long init_state;
+	bool no_wakeup;
+};
+
+static const struct acpi_lid_quirk lid_quirk_disabled = {
+	.init_state = ACPI_BUTTON_LID_INIT_DISABLED,
+};
+
+static const struct acpi_lid_quirk lid_quirk_open = {
+	.init_state = ACPI_BUTTON_LID_INIT_OPEN,
+};
+
+static const struct acpi_lid_quirk lid_quirk_no_wakeup = {
+	.init_state = ACPI_BUTTON_LID_INIT_METHOD,
+	.no_wakeup = true,
+};
+
 static const char * const lid_init_state_str[] = {
 	[ACPI_BUTTON_LID_INIT_IGNORE]		= "ignore",
 	[ACPI_BUTTON_LID_INIT_OPEN]		= "open",
@@ -78,7 +96,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "T701"),
 			DMI_MATCH(DMI_BIOS_VERSION, "BYT70A.YNCHENG.WIN.007"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_DISABLED,
+		.driver_data = (void *)&lid_quirk_disabled,
 	},
 	{
 		/* Nextbook Ares 8A tablet, _LID device always reports lid closed */
@@ -87,7 +105,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "CherryTrail"),
 			DMI_MATCH(DMI_BIOS_VERSION, "M882"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_DISABLED,
+		.driver_data = (void *)&lid_quirk_disabled,
 	},
 	{
 		/*
@@ -98,7 +116,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "82BG"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{
 		/*
@@ -109,7 +127,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "MEDION"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "E2215T"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{
 		/*
@@ -120,7 +138,21 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "MEDION"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "E2228T"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
+	},
+	{
+		/*
+		 * MSI Creator A16 AI+ A3HVFG (MS-15FK): LID0 declares a
+		 * handlerless _PRW GPE (0x03) with S0 wake state whose status
+		 * bit stays asserted regardless of lid state, aborting s2idle
+		 * immediately when armed for wakeup.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR,
+				  "Micro-Star International Co., Ltd."),
+			DMI_MATCH(DMI_BOARD_NAME, "MS-15FK"),
+		},
+		.driver_data = (void *)&lid_quirk_no_wakeup,
 	},
 	{
 		/*
@@ -131,7 +163,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Razer"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "Razer Blade Stealth 13 Late 2019"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{
 		/*
@@ -142,7 +174,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Razer"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "Blade Pro 17 (Early 2020) - RZ09-0329"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{
 		/*
@@ -154,7 +186,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Razer"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "Blade Stealth 13 (Early 2020) - RZ09-0310"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{
 		/*
@@ -165,7 +197,7 @@ static const struct dmi_system_id dmi_lid_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
 			DMI_MATCH(DMI_PRODUCT_NAME, "750XED"),
 		},
-		.driver_data = (void *)(long)ACPI_BUTTON_LID_INIT_OPEN,
+		.driver_data = (void *)&lid_quirk_open,
 	},
 	{}
 };
@@ -208,6 +240,8 @@ struct acpi_button {
 };
 
 static long lid_init_state = -1;
+
+static bool lid_no_wakeup;
 
 static unsigned long lid_report_interval __read_mostly = 500;
 module_param(lid_report_interval, ulong, 0644);
@@ -570,9 +604,14 @@ static void acpi_button_wakeup_cleanup(void *data)
 	device_init_wakeup(data, false);
 }
 
-static int devm_acpi_button_init_wakeup(struct device *dev)
+static int devm_acpi_button_init_wakeup(struct device *dev, u8 button_type)
 {
-	device_init_wakeup(dev, true);
+	if (lid_no_wakeup && button_type == ACPI_BUTTON_TYPE_LID) {
+		dev_info(dev, "Disabling default wakeup due to DMI quirk\n");
+		device_set_wakeup_capable(dev, true);
+	} else {
+		device_init_wakeup(dev, true);
+	}
 	return devm_add_action_or_reset(dev, acpi_button_wakeup_cleanup, dev);
 }
 
@@ -747,7 +786,7 @@ static int acpi_button_probe(struct platform_device *pdev)
 	if (error)
 		return error;
 
-	error = devm_acpi_button_init_wakeup(dev);
+	error = devm_acpi_button_init_wakeup(dev, button_type);
 	if (error)
 		return error;
 
@@ -812,14 +851,18 @@ MODULE_PARM_DESC(lid_init_state, "Behavior for reporting LID initial state");
 
 static int __init acpi_button_init(void)
 {
-	const struct dmi_system_id *dmi_id;
+	const struct dmi_system_id *dmi_id = dmi_first_match(dmi_lid_quirks);
 
-	if (lid_init_state == -1) {
-		dmi_id = dmi_first_match(dmi_lid_quirks);
-		if (dmi_id)
-			lid_init_state = (long)dmi_id->driver_data;
-		else
-			lid_init_state = ACPI_BUTTON_LID_INIT_METHOD;
+	if (dmi_id) {
+		const struct acpi_lid_quirk *quirk = dmi_id->driver_data;
+
+		if (quirk->no_wakeup)
+			lid_no_wakeup = true;
+
+		if (lid_init_state == -1)
+			lid_init_state = quirk->init_state;
+	} else if (lid_init_state == -1) {
+		lid_init_state = ACPI_BUTTON_LID_INIT_METHOD;
 	}
 
 	/*
