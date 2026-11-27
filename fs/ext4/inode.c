@@ -4575,6 +4575,38 @@ static ssize_t ext4_iomap_writeback_range(struct iomap_writepage_ctx *wpc,
 	return ret;
 }
 
+/*
+ * Mark the unwritten blocks covered by @ioend as convert pending in the extent
+ * status tree.
+ */
+static int ext4_iomap_mark_convert_pending(struct inode *inode,
+					   struct iomap_ioend *ioend)
+{
+	u8 blkbits = inode->i_blkbits;
+	ext4_lblk_t lblk = ioend->io_offset >> blkbits;
+	unsigned int len = EXT4_MAX_BLOCKS(ioend->io_size, ioend->io_offset,
+					   blkbits);
+	struct ext4_map_blocks map;
+	int ret;
+
+	while (len) {
+		map.m_lblk = lblk;
+		map.m_len = len;
+		ret = ext4_map_blocks(NULL, inode, &map,
+				      EXT4_GET_BLOCKS_CONVERT_PENDING |
+				      EXT4_GET_BLOCKS_IO_SUBMIT |
+				      EXT4_EX_NOCACHE);
+		if (ret < 0)
+			return ret;
+		/* Blocks under writeback cannot be a hole. */
+		if (WARN_ON_ONCE(!ret))
+			return -EFSCORRUPTED;
+		lblk += ret;
+		len -= ret;
+	}
+	return 0;
+}
+
 static int ext4_iomap_writeback_submit(struct iomap_writepage_ctx *wpc,
 				       int error)
 {
@@ -4583,6 +4615,15 @@ static int ext4_iomap_writeback_submit(struct iomap_writepage_ctx *wpc,
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	unsigned int blocksize = i_blocksize(inode);
 	loff_t pstart, plen;
+
+	/*
+	 * The unwritten blocks are about to be written. Mark them convert
+	 * pending before the I/O is submitted so that endio doesn't zeroout the
+	 * range.
+	 */
+	if (!error && (ioend->io_flags & IOMAP_IOEND_UNWRITTEN) &&
+	    ioend->io_size)
+		error = ext4_iomap_mark_convert_pending(inode, ioend);
 
 	/*
 	 * After I/O completion, a worker needs to be scheduled when:

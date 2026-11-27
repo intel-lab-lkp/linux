@@ -666,6 +666,27 @@ static int ext4_iomap_wb_update_disksize(handle_t *handle, struct inode *inode,
 	return ret;
 }
 
+/*
+ * The unwritten range of a failed ioend was marked convert pending before the
+ * I/O was submitted but will not be converted. Drop the cached state so that
+ * it is re-read from the extent tree as plain unwritten. Since this is a pure
+ * extent status cache change, i_data_sem shared should be enough
+ */
+static void ext4_iomap_clear_convert_pending(struct iomap_ioend *ioend)
+{
+	struct inode *inode = ioend->io_inode;
+	u8 blkbits = inode->i_blkbits;
+
+	if (!ioend->io_size)
+		return;
+
+	down_read(&EXT4_I(inode)->i_data_sem);
+	ext4_clear_convert_pending(inode, ioend->io_offset >> blkbits,
+				   EXT4_MAX_BLOCKS(ioend->io_size,
+						   ioend->io_offset, blkbits));
+	up_read(&EXT4_I(inode)->i_data_sem);
+}
+
 static void ext4_iomap_finish_ioend(struct iomap_ioend *ioend)
 {
 	struct inode *inode = ioend->io_inode;
@@ -731,6 +752,8 @@ out_err:
 			 inode->i_ino, ret);
 	}
 out:
+	if (ret && (ioend->io_flags & IOMAP_IOEND_UNWRITTEN))
+		ext4_iomap_clear_convert_pending(ioend);
 	iomap_finish_ioends(ioend, ret);
 }
 
