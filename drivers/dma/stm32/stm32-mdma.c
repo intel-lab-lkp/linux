@@ -1714,7 +1714,8 @@ static int stm32_mdma_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_clk;
 
-	ret = of_dma_controller_register(of_node, stm32_mdma_of_xlate, dmadev);
+	ret = devm_of_dma_controller_register(&pdev->dev, of_node,
+					      stm32_mdma_of_xlate, dmadev);
 	if (ret < 0) {
 		dev_err(&pdev->dev,
 			"STM32 MDMA DMA OF registration failed %d\n", ret);
