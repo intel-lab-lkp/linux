@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+config MT7603_COMMON
+	tristate
+	select MT76_CORE
+
 config MT7603E
 	tristate "MediaTek MT7603E (PCIe) and MT76x8 WLAN support"
-	select MT76_CORE
+	select MT7603_COMMON
 	depends on MAC80211
 	depends on PCI
 	help

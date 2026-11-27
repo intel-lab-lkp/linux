@@ -55,6 +55,7 @@ irqreturn_t mt7603_irq_handler(int irq, void *dev_instance)
 
 	return IRQ_HANDLED;
 }
+EXPORT_SYMBOL_GPL(mt7603_irq_handler);
 
 u32 mt7603_reg_map(struct mt7603_dev *dev, u32 addr)
 {

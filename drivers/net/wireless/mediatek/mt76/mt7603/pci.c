@@ -3,6 +3,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 
 #include "mt7603.h"
 
@@ -81,3 +82,30 @@ struct pci_driver mt7603_pci_driver = {
 	.probe		= mt76pci_probe,
 	.remove		= mt76pci_remove,
 };
+
+static int __init mt7603_init(void)
+{
+	int ret;
+
+	ret = platform_driver_register(&mt76_wmac_driver);
+	if (ret)
+		return ret;
+
+	ret = pci_register_driver(&mt7603_pci_driver);
+	if (ret)
+		platform_driver_unregister(&mt76_wmac_driver);
+
+	return ret;
+}
+
+static void __exit mt7603_exit(void)
+{
+	pci_unregister_driver(&mt7603_pci_driver);
+	platform_driver_unregister(&mt76_wmac_driver);
+}
+
+module_init(mt7603_init);
+module_exit(mt7603_exit);
+
+MODULE_DESCRIPTION("MediaTek MT7603E and MT76x8 wireless driver");
+MODULE_LICENSE("Dual BSD/GPL");

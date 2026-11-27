@@ -786,33 +786,7 @@ const struct ieee80211_ops mt7603_ops = {
 	.get_antenna = mt76_get_antenna,
 	.set_sar_specs = mt7603_set_sar_specs,
 };
+EXPORT_SYMBOL_GPL(mt7603_ops);
 
-MODULE_DESCRIPTION("MediaTek MT7603E and MT76x8 wireless driver");
+MODULE_DESCRIPTION("MediaTek MT7603 wireless core driver");
 MODULE_LICENSE("Dual BSD/GPL");
-
-static int __init mt7603_init(void)
-{
-	int ret;
-
-	ret = platform_driver_register(&mt76_wmac_driver);
-	if (ret)
-		return ret;
-
-#ifdef CONFIG_PCI
-	ret = pci_register_driver(&mt7603_pci_driver);
-	if (ret)
-		platform_driver_unregister(&mt76_wmac_driver);
-#endif
-	return ret;
-}
-
-static void __exit mt7603_exit(void)
-{
-#ifdef CONFIG_PCI
-	pci_unregister_driver(&mt7603_pci_driver);
-#endif
-	platform_driver_unregister(&mt76_wmac_driver);
-}
-
-module_init(mt7603_init);
-module_exit(mt7603_exit);

@@ -20,6 +20,7 @@ const struct mt76_driver_ops mt7603_drv_ops = {
 	.update_survey = mt7603_update_channel,
 	.set_channel = mt7603_set_channel,
 };
+EXPORT_SYMBOL_GPL(mt7603_drv_ops);
 
 static void
 mt7603_set_tmac_template(struct mt7603_dev *dev)
@@ -561,6 +562,7 @@ int mt7603_register_device(struct mt7603_dev *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mt7603_register_device);
 
 void mt7603_unregister_device(struct mt7603_dev *dev)
 {
@@ -570,3 +572,4 @@ void mt7603_unregister_device(struct mt7603_dev *dev)
 	mt7603_dma_cleanup(dev);
 	mt76_free_device(&dev->mt76);
 }
+EXPORT_SYMBOL_GPL(mt7603_unregister_device);
