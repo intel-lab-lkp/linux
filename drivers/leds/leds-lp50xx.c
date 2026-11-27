@@ -496,6 +496,11 @@ static int lp50xx_probe_dt(struct lp50xx *priv)
 		init_data.fwnode = child;
 		num_colors = 0;
 
+		if (fwnode_get_child_node_count(child) > LP50XX_LEDS_PER_MODULE) {
+			dev_err(priv->dev, "Too many sub-LEDs\n");
+			return -EINVAL;
+		}
+
 		/*
 		 * There are only 3 LEDs per module otherwise they should be
 		 * banked which also is presented as 3 LEDs.
