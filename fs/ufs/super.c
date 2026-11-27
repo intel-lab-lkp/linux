@@ -599,6 +599,51 @@ out:
 	UFSD("EXIT\n");
 }
 
+/*
+ * FreeBSD keeps fs_clean at 0 and NetBSD at 2 or 0 while a filesystem is
+ * mounted read-write, and at 1 otherwise, so that their fsck checks it after
+ * a crash.  Use 0 here.
+ */
+static void ufs_44bsd_set_active(struct super_block *sb)
+{
+	struct ufs_sb_info *sbi = UFS_SB(sb);
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+
+	if ((sbi->s_flags & UFS_ST_MASK) != UFS_ST_44BSD)
+		return;
+	sbi->s_was_clean = usb1->fs_clean == UFS_FSCLEAN;
+	usb1->fs_clean = UFS_FSACTIVE;
+	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
+	ubh_sync_block(USPI_UBH(sbi->s_uspi));
+}
+
+/*
+ * Nothing here has repaired a filesystem that was not clean to begin with,
+ * so leave it to fsck.
+ */
+static void ufs_44bsd_set_clean(struct super_block *sb)
+{
+	struct ufs_sb_info *sbi = UFS_SB(sb);
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+	int err;
+
+	if ((sbi->s_flags & UFS_ST_MASK) != UFS_ST_44BSD || !sbi->s_was_clean)
+		return;
+	/* Everything else has to be on the disk before it is called clean. */
+	err = sync_blockdev(sb->s_bdev);
+	/* The error has been reported; fs_clean stays as that left it. */
+	if (sb_emergency_ro(sb))
+		return;
+	if (err) {
+		pr_err("(device %s): not marking the filesystem clean, error %d\n",
+		       sb->s_id, err);
+		return;
+	}
+	usb1->fs_clean = UFS_FSCLEAN;
+	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
+	ubh_sync_block(USPI_UBH(sbi->s_uspi));
+}
+
 /**
  * ufs_put_super_internal() - put on-disk intrenal structures
  * @sb: pointer to super_block structure
@@ -712,8 +757,10 @@ static void ufs_put_super(struct super_block *sb)
 	UFSD("ENTER\n");
 
 	/* NULL if a remount to read-only freed the cylinder groups */
-	if (sbi->s_ucg)
+	if (sbi->s_ucg) {
 		ufs_put_super_internal(sb);
+		ufs_44bsd_set_clean(sb);
+	}
 	cancel_delayed_work_sync(&sbi->sync_work);
 
 	ubh_brelse_uspi (sbi->s_uspi);
@@ -1246,6 +1293,8 @@ magic_found:
 		ret = -ENOMEM;
 		goto failed_cg;
 	}
+	if (!sb_rdonly(sb))
+		ufs_44bsd_set_active(sb);
 
 	UFSD("EXIT\n");
 	return 0;
@@ -1308,6 +1357,7 @@ static int ufs_reconfigure(struct fs_context *fc)
 				ufs_set_fs_state(sb, usb1, usb3,
 					UFS_FSOK - fs32_to_cpu(sb, usb1->fs_time));
 			ubh_mark_buffer_dirty (USPI_UBH(uspi));
+			ufs_44bsd_set_clean(sb);
 		}
 		sb->s_flags |= SB_RDONLY;
 	} else {
@@ -1333,6 +1383,7 @@ static int ufs_reconfigure(struct fs_context *fc)
 			mutex_unlock(&UFS_SB(sb)->s_lock);
 			return -EPERM;
 		}
+		ufs_44bsd_set_active(sb);
 		sb->s_flags &= ~SB_RDONLY;
 #endif
 	}
