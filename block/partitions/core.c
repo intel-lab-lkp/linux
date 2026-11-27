@@ -721,7 +721,9 @@ void *read_part_sector(struct parsed_partitions *state, sector_t n, Sector *p)
 		goto out;
 	}
 
+	filemap_invalidate_lock_shared(mapping);
 	folio = read_mapping_folio(mapping, n >> PAGE_SECTORS_SHIFT, NULL);
+	filemap_invalidate_unlock_shared(mapping);
 	if (IS_ERR(folio))
 		goto out;
 
