@@ -3153,10 +3153,30 @@ static void amd_iommu_get_resv_regions(struct device *dev,
 
 		type   = IOMMU_RESV_DIRECT;
 		length = entry->address_end - entry->address_start;
-		if (entry->prot & IOMMU_PROT_IR)
+		if (entry->flags & IVMD_FLAG_IR)
 			prot |= IOMMU_READ;
-		if (entry->prot & IOMMU_PROT_IW)
+		if (entry->flags & IVMD_FLAG_IW)
 			prot |= IOMMU_WRITE;
+		if (entry->flags & IVMD_FLAG_EXCL_RANGE) {
+			/*
+			 * Each IOMMU has only one exclusion base/limit
+			 * register pair (MMIO 0x0020/0x0028). Older kernels
+			 * programmed that pair with the exclusion range,
+			 * which assumed at most one range per IOMMU. Some
+			 * buggy BIOSes list several exclusion IVMD entries for
+			 * the same IOMMU. Writing them all to the single
+			 * register overwrites the earlier ranges, so they
+			 * were lost.
+			 *
+			 * Reporting each range as a reserved region removes
+			 * the one-range limit. The IOMMU core keeps these
+			 * IOVAs out of allocation and never maps them, so any
+			 * number of exclusion ranges is supported without
+			 * touching the register.
+			 */
+			type = IOMMU_RESV_RESERVED;
+			prot = 0;
+		}
 
 		region = iommu_alloc_resv_region(entry->address_start,
 						 length, prot, type,
