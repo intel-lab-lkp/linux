@@ -70,8 +70,26 @@ static short adi_cm2_key[] =	{ BTN_1, BTN_2, BTN_3, BTN_4, BTN_5, BTN_6, BTN_7, 
 static char* adi_abs[] = { adi_wmi_abs, adi_wmgpe_abs, adi_wmf_abs, adi_cm2_abs, adi_wmi_abs, adi_wmf_abs,
 			   adi_wmgpe_abs, adi_wmed3d_abs, adi_wmgpe_abs, adi_wmgpe_abs, adi_wmi_abs };
 
+static const int adi_abs_len[] = {
+	ARRAY_SIZE(adi_wmi_abs), ARRAY_SIZE(adi_wmgpe_abs),
+	ARRAY_SIZE(adi_wmf_abs), ARRAY_SIZE(adi_cm2_abs),
+	ARRAY_SIZE(adi_wmi_abs), ARRAY_SIZE(adi_wmf_abs),
+	ARRAY_SIZE(adi_wmgpe_abs), ARRAY_SIZE(adi_wmed3d_abs),
+	ARRAY_SIZE(adi_wmgpe_abs), ARRAY_SIZE(adi_wmgpe_abs),
+	ARRAY_SIZE(adi_wmi_abs)
+};
+
 static short* adi_key[] = { adi_wmi_key, adi_wmgpe_key, adi_cm2_key, adi_cm2_key, adi_wmi_key, adi_cm2_key,
 			    adi_wmgpe_key, adi_wmed3d_key, adi_wmgpe_key, adi_wmgpe_key, adi_wmi_key };
+
+static const int adi_key_len[] = {
+	ARRAY_SIZE(adi_wmi_key), ARRAY_SIZE(adi_wmgpe_key),
+	ARRAY_SIZE(adi_cm2_key), ARRAY_SIZE(adi_cm2_key),
+	ARRAY_SIZE(adi_wmi_key), ARRAY_SIZE(adi_cm2_key),
+	ARRAY_SIZE(adi_wmgpe_key), ARRAY_SIZE(adi_wmed3d_key),
+	ARRAY_SIZE(adi_wmgpe_key), ARRAY_SIZE(adi_wmgpe_key),
+	ARRAY_SIZE(adi_wmi_key)
+};
 
 /*
  * Hat to axis conversion arrays.
@@ -351,6 +369,10 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 	i = adi_get_bits(adi, 4);
 
 	if (t & ADI_FLAG_10BIT) {
+		if (i > adi->axes8) {
+			adi->length = 0;
+			return;
+		}
 		adi->axes10 = adi->axes8 - i;
 		adi->axes8 = i;
 	}
@@ -370,16 +392,31 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 
 	switch (adi->id) {
 		case ADI_ID_TPD:
+			if (adi->buttons < 4) {
+				adi->length = 0;
+				return;
+			}
 			adi->pad = 4;
 			adi->buttons -= 4;
 			break;
 		case ADI_ID_WGP:
+			if (adi->buttons < 4) {
+				adi->length = 0;
+				return;
+			}
 			adi->pad = 0;
 			adi->buttons -= 4;
 			break;
 		default:
 			adi->pad = -1;
 			break;
+	}
+
+	t = adi->id < ADI_ID_MAX ? adi->id : ADI_ID_MAX;
+	if (adi->axes10 + adi->axes8 + (adi->hats + (adi->pad != -1)) * 2 >
+	    adi_abs_len[t] || adi->buttons > adi_key_len[t]) {
+		adi->length = 0;
+		return;
 	}
 }
 
