@@ -1536,15 +1536,12 @@ static void pref_llc_running_dec(struct rq *rq, struct task_struct *p)
 
 static void account_llc_enqueue(struct rq *rq, struct task_struct *p)
 {
-	int pref_llc, pref_llc_queued;
+	int pref_llc;
 	struct sched_domain *sd;
 
 	pref_llc = p->preferred_llc;
 	if (pref_llc < 0)
 		return;
-
-	pref_llc_queued = (pref_llc == task_llc(p));
-	rq->nr_llc_running++;
 
 	/*
 	 * Record whether p is enqueued on its preferred
@@ -1560,7 +1557,8 @@ static void account_llc_enqueue(struct rq *rq, struct task_struct *p)
 	 * p->pref_llc_queued in account_llc_dequeue() would
 	 * be reliable.
 	 */
-	p->pref_llc_queued = pref_llc_queued;
+	p->pref_llc_queued = (pref_llc == task_llc(p));
+	rq->nr_llc_running++;
 
 	/* Skipped while delayed; clear_delayed() adds it back on wake. */
 	pref_llc_running_inc(rq, p);
