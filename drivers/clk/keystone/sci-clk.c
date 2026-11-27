@@ -495,9 +495,13 @@ static int ti_sci_scan_clocks_from_fw(struct sci_clk_provider *provider)
 		if (num_clks == max_clks) {
 			tmp_clks = devm_kmalloc_objs(dev, sci_clk,
 						     max_clks + 64);
-			memcpy(tmp_clks, clks, max_clks * sizeof(sci_clk));
-			if (max_clks)
+			if (!tmp_clks)
+				return -ENOMEM;
+			if (max_clks) {
+				memcpy(tmp_clks, clks,
+				       max_clks * sizeof(sci_clk));
 				devm_kfree(dev, clks);
+			}
 			max_clks += 64;
 			clks = tmp_clks;
 		}
