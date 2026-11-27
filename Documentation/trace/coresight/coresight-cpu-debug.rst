@@ -130,7 +130,7 @@ If you want to enable debugging functionality at boot time, you can add
 The driver also can work as module, so can enable the debugging when insmod
 module::
 
-  # insmod coresight_cpu_debug.ko debug=1
+  # insmod coresight_cpu_debug.ko enable=1
 
 When boot time or insmod module you have not enabled the debugging, the driver
 uses the debugfs file system to provide a knob to dynamically enable or disable
