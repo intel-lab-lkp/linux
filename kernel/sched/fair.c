@@ -1934,11 +1934,6 @@ static void get_scan_cpumasks(cpumask_var_t cpus, struct task_struct *p,
 	if (!static_branch_likely(&sched_numa_balancing))
 		goto out;
 
-	cpu = READ_ONCE(grp->cpu);
-	if (cpu != -1)
-		nid = cpu_to_node(cpu);
-	curr_cpu = task_cpu(p);
-
 	/*
 	 * Scanning in the preferred NUMA node is ideal. However, the NUMA
 	 * preferred node is per-task rather than per-process. It is possible
@@ -1954,6 +1949,10 @@ static void get_scan_cpumasks(cpumask_var_t cpus, struct task_struct *p,
 	if (pref_nid == NUMA_NO_NODE)
 		goto out;
 
+	cpu = READ_ONCE(grp->cpu);
+	if (cpu != -1)
+		nid = cpu_to_node(cpu);
+	curr_cpu = task_cpu(p);
 	cpumask_or(cpus, cpus, cpumask_of_node(pref_nid));
 
 	/* honor the task's preferred LLC CPU */
