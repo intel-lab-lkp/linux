@@ -9,7 +9,6 @@
 
 #include <crypto/engine.h>
 #include <crypto/internal/skcipher.h>
-#include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
@@ -266,13 +265,6 @@ static int meson_crypto_probe(struct platform_device *pdev)
 	mc->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(mc->base))
 		return PTR_ERR(mc->base);
-
-	mc->busclk = devm_clk_get_enabled(&pdev->dev, "blkmv");
-	if (IS_ERR(mc->busclk)) {
-		err = PTR_ERR(mc->busclk);
-		dev_err(&pdev->dev, "Cannot get/enable core clock err=%d\n", err);
-		return err;
-	}
 
 	err = meson_allocate_chanlist(mc);
 	if (err)
