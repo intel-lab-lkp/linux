@@ -98,6 +98,9 @@ static struct sdw_intel_link_dev *intel_link_dev_register(struct sdw_intel_res *
 		return ERR_PTR(ret);
 	}
 
+	/* accesses to the shared SHIM registers are serialized by shim_lock */
+	device_enable_async_suspend(&auxdev->dev);
+
 	ret = auxiliary_device_add(&ldev->auxdev);
 	if (ret < 0) {
 		dev_err(res->parent, "failed to add link dev %s link_id %d\n",
