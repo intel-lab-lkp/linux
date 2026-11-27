@@ -135,6 +135,11 @@ struct drm_mode_config_funcs {
 	 * Drivers that don't implement state readout at all can keep
 	 * using drm_mode_config_reset() instead.
 	 *
+	 * drm_mode_config_helper_hw_reset() resets all the objects
+	 * that require it, and can be used as the implementation of
+	 * this hook, or called from it once the device specific reset
+	 * is done.
+	 *
 	 * This hook is optional. If not provided, the fallback path
 	 * will create software state without resetting the hardware
 	 * first.
