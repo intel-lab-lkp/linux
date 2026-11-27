@@ -669,6 +669,20 @@ static void smbdirect_socket_destroy(struct smbdirect_socket *sc)
 			"freeing mr list\n");
 	smbdirect_connection_destroy_mr_list(sc);
 
+	/*
+	 * first_error is set by now, so no new
+	 * smbdirect_connection_post_send_wr() will proceed past its
+	 * re-check. Wait for any that already counted themselves in
+	 * send_io.pending.count to finish their ib_post_send() before we
+	 * destroy the QP, so none of them runs on a NULL sc->ib.qp.
+	 *
+	 * The send completions that drop the count run on the CQ
+	 * workqueue and don't take the handler lock we hold here, and the
+	 * QP was already drained above, so this does not block.
+	 */
+	wait_event(sc->send_io.pending.zero_wait_queue,
+		   atomic_read(&sc->send_io.pending.count) == 0);
+
 	if (sc->listen.backlog == -1) /* was not a listener */
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 			"destroying qp\n");
