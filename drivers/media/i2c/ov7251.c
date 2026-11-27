@@ -941,7 +941,9 @@ static int ov7251_set_power_on(struct device *dev)
 		return ret;
 	}
 
-	return ret;
+	usleep_range(5000, 10000);
+
+	return 0;
 }
 
 static int ov7251_set_power_off(struct device *dev)
