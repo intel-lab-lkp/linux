@@ -84,6 +84,7 @@ struct nilfs_segsum_pointer {
  * @sc_iput_work: work struct to defer iput call
  * @sc_freesegs: array of segment numbers to be freed
  * @sc_nfreesegs: number of segments on @sc_freesegs
+ * @sc_subuf: buffer used to save segment entries
  * @sc_dsync_inode: inode whose data pages are written for a sync operation
  * @sc_dsync_start: start byte offset of data pages
  * @sc_dsync_end: end byte offset of data pages (inclusive)
@@ -129,6 +130,7 @@ struct nilfs_sc_info {
 
 	__u64		       *sc_freesegs;
 	size_t			sc_nfreesegs;
+	void		       *sc_subuf;
 
 	struct nilfs_inode_info *sc_dsync_inode;
 	loff_t			sc_dsync_start;
