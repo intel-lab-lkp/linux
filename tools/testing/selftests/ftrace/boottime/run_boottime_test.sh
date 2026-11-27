@@ -204,6 +204,25 @@ double_timeout() {
 	fi
 }
 
+apply_bootconfig() {
+	local test_name="$1"
+	local initramfs="$2"
+	local b_path="$3"
+	local b_id="${4:-}"
+	local err_out
+
+	if [ -n "$b_id" ]; then
+		err_out="$("$BOOTCONFIG" -i "$b_id" -a "$b_path" "$initramfs" 2>&1)"
+	else
+		err_out="$("$BOOTCONFIG" -a "$b_path" "$initramfs" 2>&1)"
+	fi || {
+		ktap_test_fail "$test_name (failed to apply $(basename "$b_path"))"
+		[ -n "$err_out" ] && ktap_print_msg "$err_out"
+		return 1
+	}
+	return 0
+}
+
 run_single_test() {
 	local test_script="$1"
 	local name
@@ -217,6 +236,19 @@ run_single_test() {
 	elif [ -f "$dir/$name.bconf" ]; then
 		bconf_file="$dir/$name.bconf"
 	fi
+
+	local named_bconfs=()
+	local f
+	while IFS= read -r f; do
+		[ -n "$f" ] && named_bconfs+=("$f")
+	done < <(
+		for f in "$SCRIPT_DIR/bootconfigs/$name".*.bconf "$dir/$name".*.bconf; do
+			[ -f "$f" ] && printf '%s\n' "$f"
+		done | LC_ALL=C sort
+	)
+
+	local inline_bconfs
+	inline_bconfs="$(grep -E '^# *BOOTCONFIGS:' "$test_script" | sed 's/^# *BOOTCONFIGS://' | xargs || true)"
 
 	local test_cmdline=""
 	if [ -f "$SCRIPT_DIR/cmdlines/$name.cmdline" ]; then
@@ -299,11 +331,20 @@ mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sys /sys 2>/dev/null
 mount -t tracefs nodev /sys/kernel/tracing 2>/dev/null
 
+if [ -f /proc/bootconfig ] && grep -q "dump_bconf" /proc/cmdline 2>/dev/null && \
+   ! grep -q "dump_bconf" /bin/check_test.sh 2>/dev/null; then
+	echo "=== /proc/bootconfig ==="
+	cat /proc/bootconfig
+	echo "========================"
+fi
+
 /bin/check_test.sh
 RET=$?
 
 if [ $RET -eq 0 ]; then
 	echo "TEST RESULT: PASS"
+elif [ $RET -eq 4 ]; then
+	echo "TEST RESULT: SKIP"
 else
 	echo "TEST RESULT: FAIL"
 fi
@@ -320,13 +361,61 @@ EOF
 	local initramfs="$workdir/initramfs.cpio"
 	(cd "$rootfs" && find . | cpio -o -H newc --quiet) > "$initramfs"
 
-	if [ -n "$bconf_file" ] && [ -f "$bconf_file" ]; then
-		"$BOOTCONFIG" -a "$bconf_file" "$initramfs" > /dev/null
+	if [ -n "$inline_bconfs" ]; then
+		local item b_id b_file b_path
+		for item in $inline_bconfs; do
+			case "$item" in
+				*:*)
+					b_id="${item%%:*}"
+					b_file="${item#*:}"
+					;;
+				*)
+					b_id=""
+					b_file="$item"
+					;;
+			esac
+			if [ -f "$SCRIPT_DIR/bootconfigs/$b_file" ]; then
+				b_path="$SCRIPT_DIR/bootconfigs/$b_file"
+			elif [ -f "$dir/$b_file" ]; then
+				b_path="$dir/$b_file"
+			else
+				ktap_test_fail "$name (bootconfig file '$b_file' not found)"
+				rm -rf "$workdir"
+				trap - EXIT
+				return 0
+			fi
+			if ! apply_bootconfig "$name" "$initramfs" "$b_path" "$b_id"; then
+				rm -rf "$workdir"
+				trap - EXIT
+				return 0
+			fi
+		done
+	else
+		if [ -n "$bconf_file" ] && [ -f "$bconf_file" ]; then
+			if ! apply_bootconfig "$name" "$initramfs" "$bconf_file"; then
+				rm -rf "$workdir"
+				trap - EXIT
+				return 0
+			fi
+		fi
+
+		for f in "${named_bconfs[@]}"; do
+			local id
+			id="$(basename "$f" .bconf)"
+			id="${id#"$name".}"
+			if ! apply_bootconfig "$name" "$initramfs" "$f" "$id"; then
+				rm -rf "$workdir"
+				trap - EXIT
+				return 0
+			fi
+		done
 	fi
 
-
 	local logfile
-	local base_cmdline="bootconfig console=tty0 console=ttyS0 panic=-1"
+	local base_cmdline="console=tty0 console=ttyS0 panic=-1"
+	if ! [[ "$test_cmdline" =~ (^|[[:space:]])bootconfig(=|[[:space:]]|$) ]]; then
+		base_cmdline="bootconfig $base_cmdline"
+	fi
 	if [ -n "$test_cmdline" ]; then
 		base_cmdline="$base_cmdline $test_cmdline"
 	fi
@@ -358,6 +447,8 @@ EOF
 
 	if grep -q "TEST RESULT: PASS" "$logfile"; then
 		ktap_test_pass "$name"
+	elif grep -q "TEST RESULT: SKIP" "$logfile"; then
+		ktap_test_skip "$name"
 	else
 		ktap_test_fail "$name"
 		ktap_print_msg "QEMU Console Output for $name:"
