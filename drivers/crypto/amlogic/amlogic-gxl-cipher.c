@@ -147,23 +147,12 @@ static void meson_setup_keyiv_descs(struct cipher_ctx *ctx)
 {
 	struct meson_cipher_req_ctx *rctx = skcipher_request_ctx(ctx->areq);
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(ctx->areq);
-	struct skcipher_alg *alg = crypto_skcipher_alg(tfm);
-	struct meson_alg_template *algt = container_of(alg,
-		struct meson_alg_template, alg.skcipher.base);
 	struct meson_cipher_tfm_ctx *op = crypto_skcipher_ctx_dma(tfm);
 	struct meson_dev *mc = op->mc;
-	unsigned int ivsize = crypto_skcipher_ivsize(tfm);
-	unsigned int blockmode = algt->blockmode;
 	int i;
 
 	if (ctx->tloffset)
 		return;
-
-	if (blockmode == DESC_OPMODE_CBC) {
-		memcpy(op->keyiv + AES_MAX_KEY_SIZE, ctx->areq->iv, ivsize);
-		dma_sync_single_for_device(mc->dev, ctx->keyiv.addr,
-					   ctx->keyiv.len, DMA_TO_DEVICE);
-	}
 
 	for (i = 0; i < mc->pdata->setup_desc_cnt; i++) {
 		struct meson_desc *desc =
@@ -172,7 +161,9 @@ static void meson_setup_keyiv_descs(struct cipher_ctx *ctx)
 
 		desc->t_src = cpu_to_le32(ctx->keyiv.addr + offset);
 		desc->t_dst = cpu_to_le32(offset);
-		desc->t_status = cpu_to_le32(DESC_OWN | DESC_MODE_KEY | ctx->keyiv.len);
+		desc->t_status = cpu_to_le32(DESC_OWN | DESC_MODE_KEY |
+					     ctx->keyiv.len /
+					     mc->pdata->setup_desc_cnt);
 
 		ctx->tloffset++;
 	}
