@@ -146,6 +146,7 @@ void mt7603_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
 		break;
 	}
 }
+EXPORT_SYMBOL_GPL(mt7603_queue_rx_skb);
 
 static int
 mt7603_init_rx_queue(struct mt7603_dev *dev, struct mt76_queue *q,

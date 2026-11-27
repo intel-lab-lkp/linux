@@ -14,3 +14,17 @@ config MT7603E
 	  to 300Mbps PHY rate
 
 	  To compile this driver as a module, choose M here.
+
+config MT7603U
+	tristate "MediaTek MT7603U (USB) support"
+	select MT76_USB
+	select MT7603_COMMON
+	depends on MAC80211
+	depends on USB
+	help
+	  This adds support for MT7603U-based USB 2.0 wireless devices.
+	  It shares the MAC, MCU and PHY code with the MT7603E driver and
+	  supports station and AP mode. This family supports IEEE 802.11n
+	  2x2 up to 300Mbps PHY rate.
+
+	  To compile this driver as a module, choose M here.

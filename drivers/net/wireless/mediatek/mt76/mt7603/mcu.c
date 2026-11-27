@@ -32,6 +32,7 @@ int mt7603_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mt7603_mcu_parse_response);
 
 void mt7603_mcu_fill_msg(struct mt7603_dev *dev, struct sk_buff *skb,
 			 int cmd, int *wait_seq)
@@ -70,6 +71,7 @@ void mt7603_mcu_fill_msg(struct mt7603_dev *dev, struct sk_buff *skb,
 	if (wait_seq)
 		*wait_seq = seq;
 }
+EXPORT_SYMBOL_GPL(mt7603_mcu_fill_msg);
 
 static int
 mt7603_mcu_skb_send_msg(struct mt76_dev *mdev, struct sk_buff *skb,
@@ -223,6 +225,7 @@ out:
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(mt7603_load_firmware);
 
 int mt7603_mcu_init(struct mt7603_dev *dev)
 {

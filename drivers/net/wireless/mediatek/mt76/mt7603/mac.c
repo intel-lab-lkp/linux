@@ -1239,6 +1239,7 @@ int mt7603_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mt7603_tx_prepare_skb);
 
 static bool
 mt7603_fill_txs(struct mt7603_dev *dev, struct mt7603_sta *sta,
@@ -1772,6 +1773,7 @@ void mt7603_update_channel(struct mt76_phy *mphy)
 	state = mphy->chan_state;
 	state->cc_busy += mt76_rr(dev, MT_MIB_STAT_CCA);
 }
+EXPORT_SYMBOL_GPL(mt7603_update_channel);
 
 void
 mt7603_edcca_set_strict(struct mt7603_dev *dev, bool val)

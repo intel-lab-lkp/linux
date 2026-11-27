@@ -197,6 +197,7 @@ out:
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(mt7603_set_channel);
 
 static int mt7603_set_sar_specs(struct ieee80211_hw *hw,
 				const struct cfg80211_sar_specs *sar)
@@ -352,6 +353,7 @@ mt7603_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(mt7603_sta_add);
 
 int
 mt7603_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
@@ -367,6 +369,7 @@ mt7603_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mt7603_sta_event);
 
 void
 mt7603_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
@@ -393,6 +396,7 @@ mt7603_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	mt7603_wtbl_clear(dev, wcid->idx);
 }
+EXPORT_SYMBOL_GPL(mt7603_sta_remove);
 
 static void
 mt7603_ps_tx_list(struct mt7603_dev *dev, struct sk_buff_head *list)
@@ -426,6 +430,7 @@ mt7603_sta_ps(struct mt76_dev *mdev, struct ieee80211_sta *sta, bool ps)
 
 	mt7603_ps_tx_list(dev, &list);
 }
+EXPORT_SYMBOL_GPL(mt7603_sta_ps);
 
 static struct ieee80211_hdr *
 mt7603_ps_skb_hdr(struct sk_buff *skb)
