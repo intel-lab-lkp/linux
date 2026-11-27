@@ -183,6 +183,7 @@ int mt7603_eeprom_init(struct mt7603_dev *dev)
 		dev->mphy.antenna_mask = 1;
 
 	dev->mphy.chainmask = dev->mphy.antenna_mask;
+	dev->tx_ant = dev->mphy.antenna_mask;
 
 	return mt76_eeprom_override(&dev->mphy);
 }

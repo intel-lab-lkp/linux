@@ -397,6 +397,7 @@ int mt7603_mcu_set_channel(struct mt7603_dev *dev)
 	struct cfg80211_chan_def *chandef = &dev->mphy.chandef;
 	struct ieee80211_hw *hw = mt76_hw(dev);
 	int n_chains = hweight8(dev->mphy.antenna_mask);
+	int n_tx = hweight8(dev->tx_ant);
 	struct {
 		u8 control_chan;
 		u8 center_chan;
@@ -410,7 +411,7 @@ int mt7603_mcu_set_channel(struct mt7603_dev *dev)
 		.control_chan = chandef->chan->hw_value,
 		.center_chan = chandef->chan->hw_value,
 		.bw = MT_BW_20,
-		.tx_streams = n_chains,
+		.tx_streams = n_tx,
 		.rx_streams = n_chains,
 	};
 	s8 tx_power = hw->conf.power_level * 2;

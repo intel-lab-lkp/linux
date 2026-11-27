@@ -108,6 +108,8 @@ struct mt7603_dev {
 
 	const struct mt76_bus_ops *bus_ops;
 
+	u8 tx_ant;
+
 	u32 rxfilter;
 
 	struct mt7603_sta global_sta;

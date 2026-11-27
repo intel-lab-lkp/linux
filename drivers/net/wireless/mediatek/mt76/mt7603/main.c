@@ -719,6 +719,59 @@ mt7603_sta_rate_tbl_update(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	spin_unlock_bh(&dev->mt76.lock);
 }
 
+static int
+mt7603_set_antenna(struct ieee80211_hw *hw, int radio_idx, u32 tx_ant,
+		   u32 rx_ant)
+{
+	struct mt7603_dev *dev = hw->priv;
+	struct mt76_phy *mphy = &dev->mphy;
+	struct ieee80211_sta_ht_cap *ht_cap = &mphy->sband_2g.sband.ht_cap;
+	u32 avail = hw->wiphy->available_antennas_tx;
+	int n_tx = hweight8(tx_ant);
+
+	if (!tx_ant || !rx_ant || (tx_ant & ~rx_ant) || (rx_ant & ~avail))
+		return -EINVAL;
+
+	if (BIT(n_tx) - 1 != tx_ant || BIT(hweight8(rx_ant)) - 1 != rx_ant)
+		return -EINVAL;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	mphy->antenna_mask = rx_ant;
+	mphy->chainmask = rx_ant;
+	dev->tx_ant = tx_ant;
+	mt76_set_stream_caps(mphy, false);
+
+	ht_cap->mcs.tx_params = IEEE80211_HT_MCS_TX_DEFINED;
+	if (tx_ant != rx_ant) {
+		ht_cap->cap &= ~IEEE80211_HT_CAP_TX_STBC;
+		ht_cap->mcs.tx_params |= IEEE80211_HT_MCS_TX_RX_DIFF |
+			FIELD_PREP(IEEE80211_HT_MCS_TX_MAX_STREAMS_MASK,
+				   n_tx - 1);
+	}
+
+	if (test_bit(MT76_STATE_RUNNING, &mphy->state))
+		mt7603_mcu_set_channel(dev);
+
+	mutex_unlock(&dev->mt76.mutex);
+
+	return 0;
+}
+
+static int
+mt7603_get_antenna(struct ieee80211_hw *hw, int radio_idx, u32 *tx_ant,
+		   u32 *rx_ant)
+{
+	struct mt7603_dev *dev = hw->priv;
+
+	mutex_lock(&dev->mt76.mutex);
+	*tx_ant = dev->tx_ant;
+	*rx_ant = dev->mphy.antenna_mask;
+	mutex_unlock(&dev->mt76.mutex);
+
+	return 0;
+}
+
 static void
 mt7603_set_coverage_class(struct ieee80211_hw *hw, int radio_idx,
 			  s16 coverage_class)
@@ -783,7 +836,8 @@ const struct ieee80211_ops mt7603_ops = {
 	.set_coverage_class = mt7603_set_coverage_class,
 	.set_tim = mt76_set_tim,
 	.get_survey = mt76_get_survey,
-	.get_antenna = mt76_get_antenna,
+	.get_antenna = mt7603_get_antenna,
+	.set_antenna = mt7603_set_antenna,
 	.set_sar_specs = mt7603_set_sar_specs,
 };
 EXPORT_SYMBOL_GPL(mt7603_ops);
