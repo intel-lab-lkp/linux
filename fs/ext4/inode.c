@@ -784,6 +784,37 @@ static bool ext4_map_mark_convert_pending(struct inode *inode,
 }
 
 /*
+ * Drop the convert pending extents in the given range from the extent status
+ * tree. Convert pending is set when we map an unwritten extent which is
+ * expected to be converted to written for endio soon. If the IO fails, nobody
+ * will do that, so just drop the cache.
+ */
+void ext4_clear_convert_pending(struct inode *inode, ext4_lblk_t lblk,
+				ext4_lblk_t len)
+{
+	ext4_lblk_t end = lblk + len - 1;
+	struct extent_status es;
+
+	if (!len)
+		return;
+
+	while (lblk <= end) {
+		ext4_lblk_t start, stop;
+
+		ext4_es_find_extent_range(inode, ext4_es_is_convert_pending,
+					  lblk, end, &es);
+		if (!es.es_len || es.es_lblk > end)
+			break;
+		start = max(lblk, es.es_lblk);
+		stop = min(end, es.es_lblk + es.es_len - 1);
+		ext4_es_remove_extent(inode, start, stop - start + 1);
+		if (stop == end)
+			break;
+		lblk = stop + 1;
+	}
+}
+
+/*
  * The ext4_map_blocks() function tries to look up the requested blocks,
  * and returns if the blocks are already mapped.
  *
@@ -4012,7 +4043,8 @@ retry:
 	else if (EXT4_LBLK_TO_B(inode, map->m_lblk) >= i_size_read(inode))
 		m_flags = EXT4_GET_BLOCKS_CREATE;
 	else if (ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS))
-		m_flags = EXT4_GET_BLOCKS_CREATE_UNWRIT_EXT;
+		m_flags = EXT4_GET_BLOCKS_CREATE_UNWRIT_EXT |
+			  EXT4_GET_BLOCKS_CONVERT_PENDING;
 
 	if (flags & IOMAP_ATOMIC)
 		ret = ext4_map_blocks_atomic_write(handle, inode, map, m_flags,
@@ -4082,7 +4114,10 @@ int ext4_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 		 * especially in multi-threaded overwrite requests.
 		 */
 		if (offset + length <= i_size_read(inode)) {
-			ret = ext4_map_blocks(NULL, inode, &map, 0);
+			ret = ext4_map_blocks(NULL, inode, &map,
+					      (flags & IOMAP_DAX) ?
+					      0 :
+					      EXT4_GET_BLOCKS_CONVERT_PENDING);
 			/*
 			 * For DAX we convert extents to initialized ones before
 			 * copying the data, otherwise we do it after I/O so
