@@ -164,7 +164,9 @@ int mt7603_load_firmware(struct mt7603_dev *dev)
 
 	/* switch to bypass mode */
 	mt76_rmw(dev, MT_SCH_4, MT_SCH_4_FORCE_QID,
-		 MT_SCH_4_BYPASS | FIELD_PREP(MT_SCH_4_FORCE_QID, 5));
+		 MT_SCH_4_BYPASS |
+		 FIELD_PREP(MT_SCH_4_FORCE_QID,
+			    mt76_is_usb(&dev->mt76) ? 8 : 5));
 
 	val = mt76_rr(dev, MT_TOP_MISC2);
 	if (val & BIT(1)) {

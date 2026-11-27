@@ -62,6 +62,9 @@ u32 mt7603_reg_map(struct mt7603_dev *dev, u32 addr)
 	u32 base = addr & MT_MCU_PCIE_REMAP_2_BASE;
 	u32 offset = addr & MT_MCU_PCIE_REMAP_2_OFFSET;
 
+	if (mt76_is_usb(&dev->mt76))
+		return addr;
+
 	dev->bus_ops->wr(&dev->mt76, MT_MCU_PCIE_REMAP_2, base);
 
 	return MT_PCIE_REMAP_BASE_2 + offset;

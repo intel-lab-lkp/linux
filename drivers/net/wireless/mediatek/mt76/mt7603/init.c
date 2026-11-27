@@ -224,7 +224,8 @@ mt7603_mac_init(struct mt7603_dev *dev)
 		MT_DMA_TCFR_TXS_AGGR_COUNT | /* Maximum count */
 		MT_DMA_TCFR_TXS_BIT_MAP);
 
-	mt76_wr(dev, MT_MCU_PCIE_REMAP_1, MT_PSE_WTBL_2_PHYS_ADDR);
+	if (mt76_is_mmio(&dev->mt76))
+		mt76_wr(dev, MT_MCU_PCIE_REMAP_1, MT_PSE_WTBL_2_PHYS_ADDR);
 
 	for (i = 0; i < MT7603_WTBL_SIZE; i++)
 		mt7603_wtbl_clear(dev, i);
@@ -281,18 +282,23 @@ mt7603_init_hardware(struct mt7603_dev *dev)
 {
 	int i, ret;
 
-	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
+	if (mt76_is_mmio(&dev->mt76))
+		mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
 
 	ret = mt7603_eeprom_init(dev);
 	if (ret < 0)
 		return ret;
 
-	ret = mt7603_dma_init(dev);
-	if (ret)
-		return ret;
+	if (mt76_is_mmio(&dev->mt76)) {
+		ret = mt7603_dma_init(dev);
+		if (ret)
+			return ret;
 
-	mt76_wr(dev, MT_WPDMA_GLO_CFG, 0x52000850);
-	mt7603_mac_dma_start(dev);
+		mt76_wr(dev, MT_WPDMA_GLO_CFG, 0x52000850);
+		mt7603_mac_dma_start(dev);
+	} else {
+		mt7603_mac_start(dev);
+	}
 	dev->rxfilter = mt76_rr(dev, MT_WF_RFCR);
 	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 
@@ -302,9 +308,11 @@ mt7603_init_hardware(struct mt7603_dev *dev)
 		mt76_poll(dev, MT_PSE_RTA, MT_PSE_RTA_BUSY, 0, 5000);
 	}
 
-	ret = mt7603_mcu_init(dev);
-	if (ret)
-		return ret;
+	if (!dev->mcu_running) {
+		ret = mt7603_mcu_init(dev);
+		if (ret)
+			return ret;
+	}
 
 	mt7603_dma_sched_init(dev);
 	mt7603_mcu_set_eeprom(dev);
@@ -549,7 +557,7 @@ int mt7603_register_device(struct mt7603_dev *dev)
 	ieee80211_hw_set(hw, NEEDS_UNIQUE_STA_ADDR);
 
 	/* init led callbacks */
-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
+	if (IS_ENABLED(CONFIG_MT76_LEDS) && mt76_is_mmio(&dev->mt76)) {
 		dev->mphy.leds.cdev.brightness_set = mt7603_led_set_brightness;
 		dev->mphy.leds.cdev.blink_set = mt7603_led_set_blink;
 	}
