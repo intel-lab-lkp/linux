@@ -1665,7 +1665,10 @@ impl Thread {
                 req.read_size as usize,
             )
             .writer();
-            writer.write(&BR_SPAWN_LOOPER)?;
+            if let Err(err) = writer.write(&BR_SPAWN_LOOPER) {
+                self.process.undo_needs_thread();
+                return Err(err);
+            }
         }
         Ok(())
     }

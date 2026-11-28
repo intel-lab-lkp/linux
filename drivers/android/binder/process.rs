@@ -1269,6 +1269,13 @@ impl Process {
         ret
     }
 
+    pub(crate) fn undo_needs_thread(&self) {
+        let mut inner = self.inner.lock();
+        if inner.requested_thread_count > 0 {
+            inner.requested_thread_count -= 1;
+        }
+    }
+
     pub(crate) fn request_death(
         self: &Arc<Self>,
         reader: &mut UserSliceReader,
