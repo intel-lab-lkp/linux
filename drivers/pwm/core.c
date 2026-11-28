@@ -1594,8 +1594,6 @@ static void pwmchip_sysfs_unexport(struct pwm_chip *chip)
 	}
 }
 
-#define PWMCHIP_ALIGN ARCH_DMA_MINALIGN
-
 static void *pwmchip_priv(struct pwm_chip *chip)
 {
 	return (void *)chip + ALIGN(struct_size(chip, pwms, chip->npwm), PWMCHIP_ALIGN);
