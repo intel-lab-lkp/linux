@@ -242,6 +242,7 @@ struct dsa_bridge {
 	unsigned int num;
 	bool tx_fwd_offload;
 	refcount_t refcount;
+	struct rcu_head rcu;
 };
 
 struct dsa_port {
@@ -302,6 +303,11 @@ struct dsa_port {
 	struct device_node	*dn;
 	unsigned int		ageing_time;
 
+	/* Written under rtnl_lock. The datapath reads it once, with
+	 * READ_ONCE(), in an RCU read-side critical section: the port can
+	 * leave its bridge while a frame is on its way through the tagger,
+	 * and the structure is freed only after a grace period.
+	 */
 	struct dsa_bridge	*bridge;
 	struct devlink_port	devlink_port;
 	struct phylink		*pl;
@@ -772,12 +778,16 @@ struct net_device *dsa_port_to_bridge_port(const struct dsa_port *dp)
 static inline struct net_device *
 dsa_port_bridge_dev_get(const struct dsa_port *dp)
 {
-	return dp->bridge ? dp->bridge->dev : NULL;
+	const struct dsa_bridge *bridge = READ_ONCE(dp->bridge);
+
+	return bridge ? bridge->dev : NULL;
 }
 
 static inline unsigned int dsa_port_bridge_num_get(struct dsa_port *dp)
 {
-	return dp->bridge ? dp->bridge->num : 0;
+	const struct dsa_bridge *bridge = READ_ONCE(dp->bridge);
+
+	return bridge ? bridge->num : 0;
 }
 
 static inline bool dsa_port_bridge_same(const struct dsa_port *a,

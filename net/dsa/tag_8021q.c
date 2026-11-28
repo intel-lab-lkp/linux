@@ -482,7 +482,9 @@ dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid)
 		return NULL;
 
 	dsa_tree_for_each_user_port(dp, dst) {
-		if (!dp->bridge)
+		const struct dsa_bridge *bridge = READ_ONCE(dp->bridge);
+
+		if (!bridge)
 			continue;
 
 		if (dp->stp_state != BR_STATE_LEARNING &&
@@ -492,7 +494,7 @@ dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid)
 		if (dp->cpu_dp != cpu_dp)
 			continue;
 
-		if (dsa_port_bridge_num_get(dp) == vbid)
+		if (bridge->num == vbid)
 			return dp->user;
 	}
 
