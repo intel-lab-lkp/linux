@@ -455,9 +455,11 @@ void panfrost_jm_enable_interrupts(struct panfrost_device *pfdev)
 
 void panfrost_jm_suspend_irq(struct panfrost_device *pfdev)
 {
-	set_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended);
-
+	spin_lock(&pfdev->js->job_lock);
 	job_write(pfdev, JOB_INT_MASK, 0);
+	set_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended);
+	spin_unlock(&pfdev->js->job_lock);
+
 	synchronize_irq(pfdev->js->irq);
 }
 
@@ -696,8 +698,7 @@ panfrost_reset(struct panfrost_device *pfdev,
 	/* Mask job interrupts and synchronize to make sure we won't be
 	 * interrupted during our reset.
 	 */
-	job_write(pfdev, JOB_INT_MASK, 0);
-	synchronize_irq(pfdev->js->irq);
+	panfrost_jm_suspend_irq(pfdev);
 
 	spin_lock(&pfdev->js->job_lock);
 	for (i = 0; i < NUM_JOB_SLOTS; i++) {
@@ -860,8 +861,10 @@ static irqreturn_t panfrost_jm_irq_handler_thread(int irq, void *data)
 	panfrost_jm_handle_irqs(pfdev);
 
 	/* Enable interrupts only if we're not about to get suspended */
+	spin_lock(&pfdev->js->job_lock);
 	if (!test_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended))
 		job_write(pfdev, JOB_INT_MASK, ALL_JS_INT_MASK);
+	spin_unlock(&pfdev->js->job_lock);
 
 	return IRQ_HANDLED;
 }
