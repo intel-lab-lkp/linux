@@ -426,6 +426,16 @@ static int dsa_port_bridge_create(struct dsa_port *dp,
 
 	bridge = dsa_tree_bridge_find(ds->dst, br);
 	if (bridge) {
+		/* Another switch of the tree numbered the bridge beyond this
+		 * switch's limit, or left it without a number
+		 */
+		if (ds->max_num_bridges &&
+		    (!bridge->num || bridge->num > ds->max_num_bridges)) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Range of offloadable bridges exceeded");
+			return -EOPNOTSUPP;
+		}
+
 		refcount_inc(&bridge->refcount);
 		/* Pairs with the READ_ONCE() of the datapath */
 		smp_store_release(&dp->bridge, bridge);
