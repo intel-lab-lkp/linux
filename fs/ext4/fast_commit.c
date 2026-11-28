@@ -1414,6 +1414,16 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 	 * doing logical-to-physical mapping.
 	 */
 	alloc_ctx = ext4_fc_lock(sb);
+	/*
+	 * An active handle may have marked this transaction ineligible
+	 * since the first check in ext4_fc_commit(). Recheck after draining
+	 * those handles and before writing a fast commit.
+	 */
+	if (ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE)) {
+		ext4_fc_unlock(sb, alloc_ctx);
+		ret = -EAGAIN;
+		goto out_unlock_updates;
+	}
 	list_for_each_entry(iter, &sbi->s_fc_q[FC_Q_MAIN], i_fc_list) {
 		ext4_set_inode_state(&iter->vfs_inode,
 				     EXT4_STATE_FC_COMMITTING);
@@ -1422,6 +1432,7 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 
 	ret = ext4_fc_snapshot_inodes(journal, inodes, inodes_size,
 				      &snap_inodes, &snap_ranges, &snap_err);
+out_unlock_updates:
 	jbd2_journal_unlock_updates(journal);
 	locked_ns = ktime_to_ns(ktime_sub(ktime_get(), lock_start));
 	atomic64_add(locked_ns, &snap_stats->lock_updates_ns_total);
@@ -1588,10 +1599,11 @@ int ext4_fc_commit(journal_t *journal, tid_t commit_tid)
 	struct super_block *sb = journal->j_private;
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	int nblks = 0, ret, bsize = journal->j_blocksize;
-	int subtid = atomic_read(&sbi->s_fc_subtid);
+	int subtid, alloc_ctx;
 	int status = EXT4_FC_STATUS_OK, fc_bufs_before = 0;
 	ktime_t start_time, commit_time;
 	int old_ioprio, journal_ioprio;
+	bool ineligible_on_entry;
 
 	if (!test_opt2(sb, JOURNAL_FAST_COMMIT))
 		return jbd2_complete_transaction(journal, commit_tid);
@@ -1601,6 +1613,12 @@ int ext4_fc_commit(journal_t *journal, tid_t commit_tid)
 	start_time = ktime_get();
 	old_ioprio = get_current_ioprio();
 
+	/* Keep ineligibility observed before waiting for another fast commit. */
+	alloc_ctx = ext4_fc_lock(sb);
+	ineligible_on_entry = ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
+	subtid = atomic_read(&sbi->s_fc_subtid);
+	ext4_fc_unlock(sb, alloc_ctx);
+
 restart_fc:
 	ret = jbd2_fc_begin_commit(journal, commit_tid);
 	if (ret == -EALREADY) {
@@ -1608,6 +1626,13 @@ restart_fc:
 		if (atomic_read(&sbi->s_fc_subtid) <= subtid &&
 		    tid_gt(commit_tid, journal->j_commit_sequence))
 			goto restart_fc;
+		if (tid_gt(commit_tid, journal->j_commit_sequence) &&
+		    (ineligible_on_entry ||
+		     ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE))) {
+			ext4_fc_update_stats(sb, EXT4_FC_STATUS_INELIGIBLE,
+					0, 0, commit_tid);
+			return jbd2_complete_transaction(journal, commit_tid);
+		}
 		ext4_fc_update_stats(sb, EXT4_FC_STATUS_SKIPPED, 0, 0,
 				commit_tid);
 		return 0;
@@ -2726,6 +2751,7 @@ static const char * const fc_ineligible_reasons[] = {
 	[EXT4_FC_REASON_MIGRATE] = "Inode format migration",
 	[EXT4_FC_REASON_VERITY] = "fs-verity enable",
 	[EXT4_FC_REASON_MOVE_EXT] = "Move extents",
+	[EXT4_FC_REASON_QUOTA] = "Quota data modified",
 };
 
 int ext4_fc_info_show(struct seq_file *seq, void *v)
