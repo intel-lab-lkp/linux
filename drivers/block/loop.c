@@ -287,33 +287,49 @@ static void lo_complete_rq(struct request *rq)
 	struct loop_cmd *cmd = blk_mq_rq_to_pdu(rq);
 	blk_status_t ret = BLK_STS_OK;
 
-	if (cmd->ret < 0 || cmd->ret == blk_rq_bytes(rq) ||
-	    req_op(rq) != REQ_OP_READ) {
-		if (cmd->ret < 0)
-			ret = errno_to_blk_status(cmd->ret);
+	if (cmd->ret == blk_rq_bytes(rq))
+		goto end_io;
+
+	if (cmd->ret < 0) {
+		ret = errno_to_blk_status(cmd->ret);
 		goto end_io;
 	}
 
-	/*
-	 * Short READ - if we got some data, advance our request and
-	 * retry it. If we got no data, end the rest with EIO.
-	 */
-	if (cmd->ret) {
-		blk_update_request(rq, BLK_STS_OK, cmd->ret);
-		cmd->ret = 0;
-		blk_mq_requeue_request(rq, true);
-	} else {
-		struct bio *bio = rq->bio;
+	if (req_op(rq) == REQ_OP_READ || req_op(rq) == REQ_OP_WRITE) {
+		if (cmd->ret) {
+			/*
+			 * Short read/write: reject oversized completions,
+			 * otherwise advance the request and retry it.
+			 */
+			if (cmd->ret > blk_rq_bytes(rq) ||
+			    cmd->ret % SECTOR_SIZE) {
+				ret = BLK_STS_IOERR;
+				goto end_io;
+			}
+			blk_update_request(rq, BLK_STS_OK, cmd->ret);
+			cmd->ret = 0;
+			blk_mq_requeue_request(rq, true);
+			return;
+		}
 
-		while (bio) {
-			zero_fill_bio(bio);
-			bio = bio->bi_next;
+		/*
+		 * Zero return on read/write: on read fill the buffer with
+		 * zeros, then end the request with an error.
+		 */
+		if (req_op(rq) == REQ_OP_READ) {
+			struct bio *bio = rq->bio;
+
+			while (bio) {
+				zero_fill_bio(bio);
+				bio = bio->bi_next;
+			}
 		}
 
 		ret = BLK_STS_IOERR;
-end_io:
-		blk_mq_end_request(rq, ret);
 	}
+
+end_io:
+	blk_mq_end_request(rq, ret);
 }
 
 static void lo_rw_aio_do_completion(struct loop_cmd *cmd)
