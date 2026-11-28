@@ -293,9 +293,32 @@ static int tegra_bo_iommu_unmap(struct tegra_drm *tegra, struct tegra_bo *bo)
 	return 0;
 }
 
+static int tegra_bo_vmap(struct drm_gem_object *gem, struct iosys_map *map)
+{
+	struct tegra_bo *bo = to_tegra_bo(gem);
+	void *vaddr;
+
+	vaddr = tegra_bo_mmap(&bo->base);
+	if (IS_ERR(vaddr))
+		return PTR_ERR(vaddr);
+
+	iosys_map_set_vaddr(map, vaddr);
+
+	return 0;
+}
+
+static void tegra_bo_vunmap(struct drm_gem_object *gem, struct iosys_map *map)
+{
+	struct tegra_bo *bo = to_tegra_bo(gem);
+
+	tegra_bo_munmap(&bo->base, map->vaddr);
+}
+
 static const struct drm_gem_object_funcs tegra_gem_object_funcs = {
 	.free = tegra_bo_free_object,
 	.export = tegra_gem_prime_export,
+	.vmap = tegra_bo_vmap,
+	.vunmap = tegra_bo_vunmap,
 	.vm_ops = &tegra_bo_vm_ops,
 };
 
@@ -718,25 +741,12 @@ static int tegra_gem_prime_mmap(struct dma_buf *buf, struct vm_area_struct *vma)
 
 static int tegra_gem_prime_vmap(struct dma_buf *buf, struct iosys_map *map)
 {
-	struct drm_gem_object *gem = buf->priv;
-	struct tegra_bo *bo = to_tegra_bo(gem);
-	void *vaddr;
-
-	vaddr = tegra_bo_mmap(&bo->base);
-	if (IS_ERR(vaddr))
-		return PTR_ERR(vaddr);
-
-	iosys_map_set_vaddr(map, vaddr);
-
-	return 0;
+	return tegra_bo_vmap(buf->priv, map);
 }
 
 static void tegra_gem_prime_vunmap(struct dma_buf *buf, struct iosys_map *map)
 {
-	struct drm_gem_object *gem = buf->priv;
-	struct tegra_bo *bo = to_tegra_bo(gem);
-
-	tegra_bo_munmap(&bo->base, map->vaddr);
+	tegra_bo_vunmap(buf->priv, map);
 }
 
 static const struct dma_buf_ops tegra_gem_prime_dmabuf_ops = {
