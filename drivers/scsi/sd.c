@@ -206,6 +206,17 @@ static void sd_config_discard(struct scsi_disk *sdkp, struct queue_limits *lim,
 
 	lim->max_hw_discard_sectors = max_blocks *
 		(logical_block_size >> SECTOR_SHIFT);
+
+	/*
+	 * The block layer doesn't split a discard if the limit is below the
+	 * granularity, so we'd get discards of any size.
+	 */
+	if (lim->max_hw_discard_sectors &&
+	    lim->max_hw_discard_sectors <
+	    lim->discard_granularity >> SECTOR_SHIFT) {
+		sdkp->provisioning_mode = SD_LBP_DISABLE;
+		lim->max_hw_discard_sectors = 0;
+	}
 }
 
 static void sd_set_flush_flag(struct scsi_disk *sdkp,
