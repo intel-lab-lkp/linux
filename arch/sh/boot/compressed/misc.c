@@ -66,6 +66,9 @@ static unsigned long free_mem_end_ptr;
 #ifdef CONFIG_KERNEL_LZO
 #include "../../../../lib/decompress_unlzo.c"
 #endif
+#ifdef CONFIG_KERNEL_ZSTD
+#include "../../../../lib/decompress_unzstd.c"
+#endif
 
 int puts(const char *s)
 {

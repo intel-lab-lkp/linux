@@ -8,8 +8,18 @@
 OBJECTS := head_32.o misc.o piggy.o \
            ashiftrt.o ashldi3.o ashrsi3.o ashlsi3.o lshrsi3.o
 
+zstd-udivsi3-y := udivsi3_i4i-Os.o
+ifneq ($(CONFIG_CC_OPTIMIZE_FOR_SIZE),y)
+zstd-udivsi3-$(CONFIG_CPU_SH3) := udivsi3_i4i.o
+zstd-udivsi3-$(CONFIG_CPU_SH4) := udivsi3_i4i.o
+endif
+
+OBJECTS-$(CONFIG_KERNEL_ZSTD) += clz_ctz.o memmove.o movmem.o $(zstd-udivsi3-y)
+OBJECTS += $(OBJECTS-y)
+
 targets := vmlinux vmlinux.bin vmlinux.bin.gz vmlinux.bin.bz2 \
-           vmlinux.bin.lzma vmlinux.bin.xz vmlinux.bin.lzo $(OBJECTS)
+           vmlinux.bin.lzma vmlinux.bin.xz vmlinux.bin.lzo \
+           vmlinux.bin.zst $(OBJECTS)
 
 #
 # IMAGE_OFFSET is the load offset of the compression loader
@@ -32,6 +42,18 @@ LDFLAGS_vmlinux := --oformat $(ld_bfd) -Ttext $(IMAGE_OFFSET) -e startup \
 
 KBUILD_CFLAGS += -DDISABLE_BRANCH_PROFILING
 
+$(obj)/memmove.o: $(srctree)/arch/sh/lib/memmove.S FORCE
+	$(call if_changed_dep,as_o_S)
+
+$(obj)/movmem.o: $(srctree)/arch/sh/lib/movmem.S FORCE
+	$(call if_changed_dep,as_o_S)
+
+$(obj)/udivsi3_i4i.o: $(srctree)/arch/sh/lib/udivsi3_i4i.S FORCE
+	$(call if_changed_dep,as_o_S)
+
+$(obj)/udivsi3_i4i-Os.o: $(srctree)/arch/sh/lib/udivsi3_i4i-Os.S FORCE
+	$(call if_changed_dep,as_o_S)
+
 $(obj)/vmlinux: $(addprefix $(obj)/, $(OBJECTS)) FORCE
 	$(call if_changed,ld)
 
@@ -48,6 +70,8 @@ $(obj)/vmlinux.bin.xz: $(obj)/vmlinux.bin FORCE
 	$(call if_changed,xzkern_with_size)
 $(obj)/vmlinux.bin.lzo: $(obj)/vmlinux.bin FORCE
 	$(call if_changed,lzo_with_size)
+$(obj)/vmlinux.bin.zst: $(obj)/vmlinux.bin FORCE
+	$(call if_changed,zstd22_with_size)
 
 OBJCOPYFLAGS += -R .empty_zero_page
 
