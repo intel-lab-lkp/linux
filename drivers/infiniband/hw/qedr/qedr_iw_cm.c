@@ -719,6 +719,15 @@ err:
 	return rc;
 }
 
+static void qedr_iw_free_listener(struct rcu_head *rcu)
+{
+	struct qedr_iw_listener *listener;
+
+	listener = container_of(rcu, struct qedr_iw_listener, rcu);
+	listener->cm_id->rem_ref(listener->cm_id);
+	kfree(listener);
+}
+
 int qedr_iw_destroy_listen(struct iw_cm_id *cm_id)
 {
 	struct qedr_iw_listener *listener = cm_id->provider_data;
@@ -729,8 +738,7 @@ int qedr_iw_destroy_listen(struct iw_cm_id *cm_id)
 		rc = dev->ops->iwarp_destroy_listen(dev->rdma_ctx,
 						    listener->qed_handle);
 
-	cm_id->rem_ref(cm_id);
-	kfree(listener);
+	call_rcu(&listener->rcu, qedr_iw_free_listener);
 	return rc;
 }
 

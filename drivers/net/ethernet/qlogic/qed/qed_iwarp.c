@@ -62,6 +62,14 @@ struct mpa_v2_hdr {
 static int qed_iwarp_async_event(struct qed_hwfn *p_hwfn, u8 fw_event_code,
 				 __le16 echo, union event_ring_data *data,
 				 u8 fw_return_code);
+static int qed_iwarp_mpa_offload(struct qed_hwfn *p_hwfn,
+				 struct qed_iwarp_ep *ep);
+
+static int qed_iwarp_listener_closed_event(void *context,
+					   struct qed_iwarp_cm_event_params *params)
+{
+	return 0;
+}
 
 /* Override devinfo with iWARP specific values */
 void qed_iwarp_init_devinfo(struct qed_hwfn *p_hwfn)
@@ -734,6 +742,7 @@ static void
 qed_iwarp_mpa_received(struct qed_hwfn *p_hwfn, struct qed_iwarp_ep *ep)
 {
 	struct qed_iwarp_info *iwarp_info = &p_hwfn->p_rdma_info->iwarp;
+	struct qed_iwarp_listener *listener;
 	struct qed_iwarp_cm_event_params params;
 	struct mpa_v2_hdr *mpa_v2;
 	union async_output *async_data;
@@ -812,7 +821,28 @@ qed_iwarp_mpa_received(struct qed_hwfn *p_hwfn, struct qed_iwarp_ep *ep)
 	params.status = 0;
 
 	ep->state = QED_IWARP_EP_MPA_REQ_RCVD;
+
+	rcu_read_lock();
+	spin_lock_bh(&iwarp_info->iw_lock);
+	listener = ep->listener;
+	ep->listener = NULL;
+	if (listener) {
+		ep->event_cb = listener->event_cb;
+		ep->cb_context = listener->cb_context;
+	}
+	spin_unlock_bh(&iwarp_info->iw_lock);
+
+	if (!listener) {
+		rcu_read_unlock();
+		ep->cm_info.private_data_len = 0;
+		if (qed_iwarp_mpa_offload(p_hwfn, ep))
+			DP_NOTICE(p_hwfn,
+				  "Failed to reject connection for closed listener\n");
+		return;
+	}
+
 	ep->event_cb(ep->cb_context, &params);
+	rcu_read_unlock();
 }
 
 static int
@@ -931,6 +961,7 @@ qed_iwarp_return_ep(struct qed_hwfn *p_hwfn, struct qed_iwarp_ep *ep)
 	}
 	spin_lock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 
+	ep->listener = NULL;
 	list_move_tail(&ep->list_entry,
 		       &p_hwfn->p_rdma_info->iwarp.ep_free_list);
 
@@ -2393,7 +2424,9 @@ qed_iwarp_ll2_comp_syn_pkt(void *cxt, struct qed_ll2_comp_rx_data *data)
 		goto err;
 
 	/* Check if there is a listener for this 4-tuple+vlan */
+	spin_lock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 	listener = qed_iwarp_get_listener(p_hwfn, &cm_info);
+	spin_unlock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 	if (!listener) {
 		DP_VERBOSE(p_hwfn,
 			   QED_MSG_RDMA,
@@ -2421,17 +2454,21 @@ qed_iwarp_ll2_comp_syn_pkt(void *cxt, struct qed_ll2_comp_rx_data *data)
 	}
 
 	DP_VERBOSE(p_hwfn, QED_MSG_RDMA, "Received syn on listening port\n");
-	/* There may be an open ep on this connection if this is a syn
-	 * retrasnmit... need to make sure there isn't...
-	 */
-	if (qed_iwarp_ep_exists(p_hwfn, &cm_info))
-		goto err;
-
 	ep = qed_iwarp_get_free_ep(p_hwfn);
 	if (!ep)
 		goto err;
 
 	spin_lock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
+	listener = qed_iwarp_get_listener(p_hwfn, &cm_info);
+	if (!listener || qed_iwarp_ep_exists(p_hwfn, &cm_info)) {
+		spin_unlock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
+		qed_iwarp_return_ep(p_hwfn, ep);
+		goto err;
+	}
+
+	ep->listener = listener;
+	ep->event_cb = qed_iwarp_listener_closed_event;
+	ep->cb_context = NULL;
 	list_add_tail(&ep->list_entry, &p_hwfn->p_rdma_info->iwarp.ep_list);
 	spin_unlock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 
@@ -2444,8 +2481,6 @@ qed_iwarp_ll2_comp_syn_pkt(void *cxt, struct qed_ll2_comp_rx_data *data)
 	ep->mss = p_hwfn->p_rdma_info->iwarp.max_mtu - hdr_size;
 	ep->mss = min_t(u16, QED_IWARP_MAX_FW_MSS, ep->mss);
 
-	ep->event_cb = listener->event_cb;
-	ep->cb_context = listener->cb_context;
 	ep->connect_mode = TCP_CONNECT_PASSIVE;
 
 	ep->syn = buf;
@@ -3201,14 +3236,24 @@ int qed_iwarp_destroy_listen(void *rdma_cxt, void *handle)
 {
 	struct qed_iwarp_listener *listener = handle;
 	struct qed_hwfn *p_hwfn = rdma_cxt;
+	struct qed_iwarp_ep *ep;
 
 	DP_VERBOSE(p_hwfn, QED_MSG_RDMA, "handle=%p\n", handle);
 
 	spin_lock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 	list_del(&listener->list_entry);
+	list_for_each_entry(ep, &p_hwfn->p_rdma_info->iwarp.ep_list,
+			    list_entry) {
+		if (ep->listener != listener)
+			continue;
+
+		ep->listener = NULL;
+		ep->event_cb = qed_iwarp_listener_closed_event;
+		ep->cb_context = NULL;
+	}
 	spin_unlock_bh(&p_hwfn->p_rdma_info->iwarp.iw_lock);
 
-	kfree(listener);
+	kfree_rcu(listener, rcu);
 
 	return 0;
 }

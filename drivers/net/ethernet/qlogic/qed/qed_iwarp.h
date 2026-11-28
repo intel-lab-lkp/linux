@@ -7,6 +7,8 @@
 #ifndef _QED_IWARP_H
 #define _QED_IWARP_H
 
+#include <linux/rcupdate.h>
+
 enum qed_iwarp_qp_state {
 	QED_IWARP_QP_STATE_IDLE,
 	QED_IWARP_QP_STATE_RTS,
@@ -111,6 +113,7 @@ struct qed_iwarp_ep_memory {
  */
 struct qed_iwarp_ep {
 	struct list_head list_entry;
+	struct qed_iwarp_listener *listener;
 	struct qed_rdma_qp *qp;
 	struct qed_iwarp_ep_memory *ep_buffer_virt;
 	dma_addr_t ep_buffer_phys;
@@ -143,6 +146,7 @@ struct qed_iwarp_ep {
 
 struct qed_iwarp_listener {
 	struct list_head list_entry;
+	struct rcu_head rcu;
 
 	/* The event_cb function is called for connection requests.
 	 * The cb_context is passed to the event_cb function.

@@ -535,6 +535,7 @@ struct qedr_iw_listener {
 	struct iw_cm_id *cm_id;
 	int		backlog;
 	void		*qed_handle;
+	struct rcu_head rcu;
 };
 
 struct qedr_iw_ep {
