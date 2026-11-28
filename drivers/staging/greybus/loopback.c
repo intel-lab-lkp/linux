@@ -77,7 +77,7 @@ struct gb_loopback {
 	struct gb_loopback_stats gbphy_firmware_latency;
 
 	int type;
-	int async;
+	u32 async;
 	int id;
 	u32 size;
 	u32 iteration_max;
