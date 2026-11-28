@@ -3090,7 +3090,8 @@ static int tegra_pmc_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (dev_to_node(&pdev->dev) == NUMA_NO_NODE) {
+	/* On 32-bit ARM, tegra_pmc_early_init() registers the restart handler */
+	if (!IS_ENABLED(CONFIG_ARM) && dev_to_node(&pdev->dev) == NUMA_NO_NODE) {
 		err = devm_register_sys_off_handler(&pdev->dev,
 						    SYS_OFF_MODE_RESTART,
 						    SYS_OFF_PRIO_LOW,
@@ -3168,8 +3169,11 @@ static int tegra_pmc_probe(struct platform_device *pdev)
 #if defined(CONFIG_ARM)
 	mutex_lock(&early_pmc->powergates_lock);
 	early_pmc->rate = pmc->rate;
-	iounmap(early_pmc->base);
-	early_pmc->base = pmc->base;
+	/*
+	 * The restart handler may use early_pmc->base without taking the
+	 * lock, so switch to the new mapping before unmapping the old one.
+	 */
+	iounmap(xchg(&early_pmc->base, pmc->base));
 	mutex_unlock(&early_pmc->powergates_lock);
 #endif
 
@@ -5182,6 +5186,7 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
  */
 static int __init tegra_pmc_early_init(void)
 {
+	struct sys_off_handler *handler;
 	const struct of_device_id *match;
 	struct device_node *np;
 	struct resource regs;
@@ -5234,6 +5239,20 @@ static int __init tegra_pmc_early_init(void)
 		of_node_put(np);
 		return -ENXIO;
 	}
+
+	/*
+	 * Register the restart handler here rather than at probe time, so
+	 * that restarting works before the PMC driver has probed, e.g. on a
+	 * panic early during boot or while the probe is deferred waiting for
+	 * the core regulator. The handler keeps working after the probe, as
+	 * the driver hands its register mapping over to early_pmc.
+	 */
+	handler = register_sys_off_handler(SYS_OFF_MODE_RESTART,
+					   SYS_OFF_PRIO_LOW,
+					   tegra_pmc_restart_handler,
+					   early_pmc);
+	if (IS_ERR(handler))
+		pr_warn("failed to register restart handler: %pe\n", handler);
 
 	if (of_device_is_available(np)) {
 		early_pmc->soc = match->data;
