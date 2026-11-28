@@ -269,6 +269,12 @@ int gfs2_meta_read(struct gfs2_glock *gl, u64 blkno, int flags,
 		return -EIO;
 	}
 
+	if (!gfs2_block_valid(sdp, blkno)) {
+		gfs2_consist(sdp);
+		*bhp = NULL;
+		return -EIO;
+	}
+
 	*bhp = bh = gfs2_getbuf(gl, blkno, CREATE);
 
 	lock_buffer(bh);
@@ -280,7 +286,7 @@ int gfs2_meta_read(struct gfs2_glock *gl, u64 blkno, int flags,
 		bhs[num++] = bh;
 	}
 
-	if (rahead) {
+	if (rahead && gfs2_block_valid(sdp, blkno + 1)) {
 		bh = gfs2_getbuf(gl, blkno + 1, CREATE);
 
 		lock_buffer(bh);
@@ -490,6 +496,11 @@ struct buffer_head *gfs2_meta_ra(struct gfs2_glock *gl, u64 dblock, u32 extlen)
 	if (extlen > max_ra)
 		extlen = max_ra;
 
+	if (!gfs2_block_valid(sdp, dblock)) {
+		gfs2_consist(sdp);
+		return NULL;
+	}
+
 	first_bh = gfs2_getbuf(gl, dblock, CREATE);
 
 	if (buffer_uptodate(first_bh))
@@ -499,7 +510,7 @@ struct buffer_head *gfs2_meta_ra(struct gfs2_glock *gl, u64 dblock, u32 extlen)
 	dblock++;
 	extlen--;
 
-	while (extlen) {
+	while (extlen && gfs2_block_valid(sdp, dblock)) {
 		bh = gfs2_getbuf(gl, dblock, CREATE);
 
 		bh_readahead(bh, REQ_RAHEAD | REQ_META | REQ_PRIO);

@@ -803,6 +803,12 @@ static int buf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 		if (gfs2_revoke_check(jd, blkno, start))
 			continue;
 
+		if (!gfs2_block_valid(sdp, blkno)) {
+			fs_err(sdp, "jid=%u: block %llu is out of range\n",
+			       jd->jd_jid, blkno);
+			return -EIO;
+		}
+
 		error = gfs2_replay_read_block(jd, start, &bh_log);
 		if (error)
 			return error;
@@ -999,6 +1005,7 @@ static int databuf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 				    struct gfs2_log_descriptor *ld,
 				    __be64 *ptr, int pass)
 {
+	struct gfs2_sbd *sdp = GFS2_SB(jd->jd_inode);
 	struct gfs2_glock *gl = gfs2_inode_glock(jd->jd_inode);
 	unsigned int blks = be32_to_cpu(ld->ld_data1);
 	struct buffer_head *bh_log, *bh_ip;
@@ -1018,6 +1025,12 @@ static int databuf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 
 		if (gfs2_revoke_check(jd, blkno, start))
 			continue;
+
+		if (!gfs2_block_valid(sdp, blkno)) {
+			fs_err(sdp, "jid=%u: block %llu is out of range\n",
+			       jd->jd_jid, blkno);
+			return -EIO;
+		}
 
 		error = gfs2_replay_read_block(jd, start, &bh_log);
 		if (error)

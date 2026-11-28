@@ -296,12 +296,13 @@ static void clone_metapath(struct metapath *clone, struct metapath *mp)
 
 static void gfs2_metapath_ra(struct gfs2_glock *gl, __be64 *start, __be64 *end)
 {
+	struct gfs2_sbd *sdp = glock_sbd(gl);
 	const __be64 *t;
 
 	for (t = start; t < end; t++) {
 		struct buffer_head *rabh;
 
-		if (!*t)
+		if (!*t || !gfs2_block_valid(sdp, be64_to_cpu(*t)))
 			continue;
 
 		rabh = gfs2_getbuf(gl, be64_to_cpu(*t), CREATE);

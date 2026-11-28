@@ -7,6 +7,7 @@
 #ifndef __DIO_DOT_H__
 #define __DIO_DOT_H__
 
+#include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/string.h>
 #include "incore.h"
@@ -46,6 +47,15 @@ static inline struct gfs2_sbd *gfs2_mapping2sbd(struct address_space *mapping)
 		return glock_sbd(&gla->glock);
 	} else
 		return inode->i_sb->s_fs_info;
+}
+
+/*
+ * Block numbers from disk can be garbage.  A buffer for a block near ~0 ends up
+ * at a page index that truncate_inode_pages_final() never reaches.
+ */
+static inline bool gfs2_block_valid(struct gfs2_sbd *sdp, u64 blkno)
+{
+	return blkno < sb_bdev_nr_blocks(sdp->sd_vfs);
 }
 
 struct buffer_head *gfs2_meta_new(struct gfs2_glock *gl, u64 blkno);

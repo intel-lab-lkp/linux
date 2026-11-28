@@ -305,6 +305,10 @@ static int gfs2_dir_read_data(struct gfs2_inode *ip, __be64 *buf,
 				goto fail;
 			BUG_ON(extlen < 1);
 			bh = gfs2_meta_ra(gl, dblock, extlen);
+			if (!bh) {
+				error = -EIO;
+				goto fail;
+			}
 		} else {
 			error = gfs2_meta_read(gl, dblock, DIO_WAIT, 0, &bh);
 			if (error)
@@ -1494,6 +1498,7 @@ static void gfs2_dir_readahead(struct inode *inode, unsigned hsize, u32 index,
 {
 	struct gfs2_glock *gl = gfs2_inode_glock(inode);
 	struct gfs2_inode *ip = GFS2_I(inode);
+	struct gfs2_sbd *sdp = GFS2_SB(inode);
 	struct buffer_head *bh;
 	u64 blocknr = 0, last;
 	unsigned count;
@@ -1510,7 +1515,7 @@ static void gfs2_dir_readahead(struct inode *inode, unsigned hsize, u32 index,
 		last = blocknr;
 		blocknr = be64_to_cpu(ip->i_hash_cache[f_ra->start]);
 		f_ra->start++;
-		if (blocknr == last)
+		if (blocknr == last || !gfs2_block_valid(sdp, blocknr))
 			continue;
 
 		bh = gfs2_getbuf(gl, blocknr, 1);
