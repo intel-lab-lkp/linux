@@ -338,7 +338,7 @@ static int vpa_dtl_mem_alloc(int cpu)
 	if (!dtl_cache)
 		return -ENOMEM;
 
-	buf = kmem_cache_alloc_node(dtl_cache, GFP_ATOMIC, cpu_to_node(cpu));
+	buf = kmem_cache_alloc_node(dtl_cache, GFP_KERNEL, cpu_to_node(cpu));
 	if (!buf) {
 		pr_warn("buffer allocation failed for cpu %d\n", cpu);
 		return -ENOMEM;
@@ -350,6 +350,7 @@ static int vpa_dtl_mem_alloc(int cpu)
 static int vpa_dtl_event_init(struct perf_event *event)
 {
 	struct hw_perf_event *hwc = &event->hw;
+	struct vpa_dtl *dtl = &per_cpu(vpa_dtl_cpu, event->cpu);
 
 	/* test the event attr type for PMU enumeration */
 	if (event->attr.type != event->pmu->type)
@@ -377,6 +378,10 @@ static int vpa_dtl_event_init(struct perf_event *event)
 		return -EINVAL;
 	}
 
+	/* Allocate before taking the global spinlock */
+	if (vpa_dtl_mem_alloc(event->cpu))
+		return -ENOMEM;
+
 	spin_lock(&dtl_global_lock);
 
 	/*
@@ -391,13 +396,11 @@ static int vpa_dtl_event_init(struct perf_event *event)
 	 */
 	if (dtl_global_refc == 0 && !down_write_trylock(&dtl_access_lock)) {
 		spin_unlock(&dtl_global_lock);
-		return -EBUSY;
-	}
+		/* Release the buffer allocated above */
+		kmem_cache_free(dtl_cache, dtl->buf);
+		dtl->buf = NULL;
 
-	/* Allocate dtl buffer memory */
-	if (vpa_dtl_mem_alloc(event->cpu)) {
-		spin_unlock(&dtl_global_lock);
-		return -ENOMEM;
+		return -EBUSY;
 	}
 
 	/*
