@@ -2609,18 +2609,28 @@ void txAbort(tid_t tid, int dirty)
 		JFS_IP(tlck->ip)->xtlid = 0;
 
 		if (mp) {
-			mp->lid = 0;
-
 			/*
-			 * reset lsn of page to avoid logwarap:
-			 *
-			 * (page may have been previously committed by another
-			 * transaction(s) but has not been paged, i.e.,
-			 * it may be on logsync list even though it has not
-			 * been logged for the current tx.)
+			 * diWrite() rebinds an inline-root tlock to the on-disk
+			 * inode page. Its lid and nohomeok reference belong to the
+			 * inode-page tlock; the inline root pseudo-page lid still
+			 * needs to be cleared.
 			 */
-			if (mp->xflag & COMMIT_PAGE && mp->lsn)
-				LogSyncRelease(mp);
+			if (!(tlck->type & tlckBTROOT) ||
+			    !(tlck->flag & tlckINODELOCK) ||
+			    !(mp->xflag & COMMIT_PAGE)) {
+				mp->lid = 0;
+
+				/*
+				 * reset lsn of page to avoid logwarap:
+				 *
+				 * (page may have been previously committed by another
+				 * transaction(s) but has not been paged, i.e.,
+				 * it may be on logsync list even though it has not
+				 * been logged for the current tx.)
+				 */
+				if (mp->xflag & COMMIT_PAGE && mp->lsn)
+					LogSyncRelease(mp);
+			}
 		}
 		/* insert tlock at head of freelist */
 		TXN_LOCK();
