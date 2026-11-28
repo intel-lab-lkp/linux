@@ -84,7 +84,8 @@ in the existing length-prefixed format; only the metadata pages are
 compressed while writing.  The on-disk image, the resume path and the CRC
 layout are unchanged.
 
-Enable it with ``hibernate=compress_on_copy``.  With ``on``, the stock
+Enable it with ``hibernate=compress_on_copy`` or by writing ``on`` to
+``/sys/power/compress_on_copy``.  With ``on``, the stock
 copy-page allocation is tried first.  If it completes, the stock image is
 used.  If it fails, the pages it allocated are kept and the fallback fills
 the pool up to the usable free budget before activating it.  That budget

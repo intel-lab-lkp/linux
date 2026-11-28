@@ -107,7 +107,8 @@ config HIBERNATION_COMPRESS_ON_COPY
 	  uncompressed copy.  The on-disk image format and resume path are
 	  unchanged.
 
-	  Enable at runtime via hibernate=compress_on_copy.
+	  Enable at runtime via hibernate=compress_on_copy or
+	  /sys/power/compress_on_copy.
 
 	  If unsure, say N.
 

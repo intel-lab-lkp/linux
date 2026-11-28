@@ -1386,12 +1386,45 @@ static ssize_t reserved_size_store(struct kobject *kobj,
 
 power_attr(reserved_size);
 
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+static ssize_t compress_on_copy_show(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n",
+			  snapshot_cocopy_enabled() ? "on" : "off");
+}
+
+static ssize_t compress_on_copy_store(struct kobject *kobj,
+				      struct kobj_attribute *attr,
+				      const char *buf, size_t n)
+{
+	unsigned int sleep_flags;
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	sleep_flags = lock_system_sleep();
+	ret = snapshot_cocopy_set_enabled(enable);
+	unlock_system_sleep(sleep_flags);
+
+	return ret ? ret : n;
+}
+
+power_attr(compress_on_copy);
+#endif
+
 static struct attribute *g[] = {
 	&disk_attr.attr,
 	&resume_offset_attr.attr,
 	&resume_attr.attr,
 	&image_size_attr.attr,
 	&reserved_size_attr.attr,
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+	&compress_on_copy_attr.attr,
+#endif
 	NULL,
 };
 

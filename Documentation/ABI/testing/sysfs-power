@@ -470,3 +470,32 @@ Description:
 
                 Minimum value: 1
                 Default value: 3
+
+What:		/sys/power/compress_on_copy
+Date:		November 2026
+Contact:	Nhat-Trieu Huynh-Pham <trieu2.huynh@lge.com>
+Description:
+		Controls the compress-on-copy fallback for hibernation.
+
+		"off"
+			Use the stock 1:1 copy-page preallocation.  This is
+			the default.
+
+		"on"
+			Run the stock 1:1 copy-page allocation first.  If it
+			comes up short, keep the pages it did allocate and
+			fill a pool of compressed image pages up to the
+			usable free budget before activating it.  If no pool
+			page can be obtained, hibernation fails.  The whole
+			compressed image must fit in the pool, otherwise
+			hibernation fails with -ENOMEM before anything is
+			written.
+
+		The setting applies to the next hibernation and is
+		serialized with system sleep transitions.  Available when
+		CONFIG_HIBERNATION_COMPRESS_ON_COPY is enabled.  The same
+		policy can be selected at boot with
+		hibernate=compress_on_copy.
+
+		See Documentation/power/swsusp.rst for the pool layout,
+		the codec and the atomic-copy timing constraints.
