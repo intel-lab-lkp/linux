@@ -697,6 +697,7 @@ static int imx415_s_ctrl(struct v4l2_ctrl *ctrl)
 	struct v4l2_subdev_state *state;
 	u32 exposure_max;
 	unsigned int vmax;
+	unsigned int vblank;
 	unsigned int flip;
 	int ret;
 
@@ -715,10 +716,14 @@ static int imx415_s_ctrl(struct v4l2_ctrl *ctrl)
 	if (!pm_runtime_get_if_in_use(sensor->dev))
 		return 0;
 
+	vblank = sensor->vblank->cur.val;
+
 	switch (ctrl->id) {
 	case V4L2_CID_VBLANK:
+		/* cur.val is updated only after s_ctrl returns */
+		vblank = ctrl->val;
 		ret = cci_write(sensor->regmap, IMX415_VMAX,
-				format->height + ctrl->val, NULL);
+				format->height + vblank, NULL);
 		if (ret)
 			break;
 		/*
@@ -729,7 +734,7 @@ static int imx415_s_ctrl(struct v4l2_ctrl *ctrl)
 		fallthrough;
 	case V4L2_CID_EXPOSURE:
 		/* clamp the exposure value to VMAX. */
-		vmax = format->height + sensor->vblank->cur.val;
+		vmax = format->height + vblank;
 		ctrl->val = min_t(int, ctrl->val, vmax);
 		ret = cci_write(sensor->regmap, IMX415_SHR0,
 				vmax - ctrl->val, NULL);
