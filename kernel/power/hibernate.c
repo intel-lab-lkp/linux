@@ -769,9 +769,6 @@ static int load_image_and_restore(void)
 	return error;
 }
 
-#define COMPRESSION_ALGO_LZO "lzo"
-#define COMPRESSION_ALGO_LZ4 "lz4"
-
 /**
  * hibernate - Carry out system hibernation, including saving the image.
  */

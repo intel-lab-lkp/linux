@@ -61,6 +61,8 @@ asmlinkage int swsusp_save(void);
 /* kernel/power/hibernate.c */
 extern bool freezer_test_done;
 extern char hib_comp_algo[CRYPTO_MAX_ALG_NAME];
+#define COMPRESSION_ALGO_LZO "lzo"
+#define COMPRESSION_ALGO_LZ4 "lz4"
 
 /* kernel/power/swap.c */
 extern unsigned int swsusp_header_flags;
@@ -104,6 +106,24 @@ static struct kobj_attribute _name##_attr = {	\
 	},					\
 	.show	= _name##_show,			\
 }
+
+/*
+ * Bytes we need for compressed data in worst case. We assume(limitation)
+ * this is the worst of all the compression algorithms.
+ */
+#define bytes_worst_compress(x) ((x) + ((x) / 16) + 64 + 3 + 2)
+
+/* We need to remember how much compressed data we need to read. */
+#define CMP_HEADER	sizeof(size_t)
+
+/* Number of pages/bytes we'll compress at one time. */
+#define UNC_PAGES	32
+#define UNC_SIZE	(UNC_PAGES * PAGE_SIZE)
+
+/* Number of pages we need for compressed data (worst case). */
+#define CMP_PAGES	DIV_ROUND_UP(bytes_worst_compress(UNC_SIZE) + \
+				CMP_HEADER, PAGE_SIZE)
+#define CMP_SIZE	(CMP_PAGES * PAGE_SIZE)
 
 /* Preferred image size in bytes (default 500 MB) */
 extern unsigned long image_size;

@@ -530,24 +530,6 @@ static int swap_writer_finish(struct swap_map_handle *handle,
 	return error;
 }
 
-/*
- * Bytes we need for compressed data in worst case. We assume(limitation)
- * this is the worst of all the compression algorithms.
- */
-#define bytes_worst_compress(x) ((x) + ((x) / 16) + 64 + 3 + 2)
-
-/* We need to remember how much compressed data we need to read. */
-#define CMP_HEADER	sizeof(size_t)
-
-/* Number of pages/bytes we'll compress at one time. */
-#define UNC_PAGES	32
-#define UNC_SIZE	(UNC_PAGES * PAGE_SIZE)
-
-/* Number of pages we need for compressed data (worst case). */
-#define CMP_PAGES	DIV_ROUND_UP(bytes_worst_compress(UNC_SIZE) + \
-				CMP_HEADER, PAGE_SIZE)
-#define CMP_SIZE	(CMP_PAGES * PAGE_SIZE)
-
 /* Default number of threads for compression/decompression. */
 #define CMP_THREADS    3
 static unsigned int hibernate_compression_threads = CMP_THREADS;
@@ -719,6 +701,26 @@ static int compress_threadfn(void *data)
 		atomic64_add(d->cmp_len, &compressed_size);
 		atomic_set_release(&d->stop, 1);
 		wake_up(&d->done);
+	}
+	return 0;
+}
+
+/*
+ * @record must be backed by a PAGE_SIZE-padded buffer (CMP_SIZE); trailing
+ * bytes on the last page are ignored by the reader, which uses @len.
+ */
+static int write_compressed_record(struct swap_map_handle *handle,
+				   void *bounce, const void *record, u32 len,
+				   struct hib_bio_batch *hb)
+{
+	unsigned int off;
+	int ret;
+
+	for (off = 0; off < CMP_HEADER + len; off += PAGE_SIZE) {
+		memcpy(bounce, record + off, PAGE_SIZE);
+		ret = swap_write_page(handle, bounce, hb);
+		if (ret)
+			return ret;
 	}
 	return 0;
 }
@@ -903,15 +905,11 @@ static int save_compressed_image(struct swap_map_handle *handle,
 			 * any garbage at the end will be discarded when we
 			 * read it.
 			 */
-			for (off = 0;
-			     off < CMP_HEADER + data[thr].cmp_len;
-			     off += PAGE_SIZE) {
-				memcpy(page, data[thr].cmp + off, PAGE_SIZE);
-
-				ret = swap_write_page(handle, page, &hb);
-				if (ret)
-					goto out_finish;
-			}
+			ret = write_compressed_record(handle, page,
+						      data[thr].cmp,
+						      data[thr].cmp_len, &hb);
+			if (ret)
+				goto out_finish;
 		}
 
 		wait_event(crc->done, atomic_read_acquire(&crc->stop));
