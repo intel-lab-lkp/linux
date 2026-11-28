@@ -1539,28 +1539,19 @@ static int ep93xx_dma_probe(struct platform_device *pdev)
 		edma->hw_interrupt = m2p_hw_interrupt;
 	}
 
-	ret = dma_async_device_register(dma_dev);
+	ret = dmaenginem_async_device_register(dma_dev);
 	if (ret)
 		return ret;
 
-	if (edma->m2m) {
-		ret = of_dma_controller_register(pdev->dev.of_node, ep93xx_m2m_dma_of_xlate,
-						 edma);
-	} else {
-		ret = of_dma_controller_register(pdev->dev.of_node, ep93xx_m2p_dma_of_xlate,
-						 edma);
-	}
+	ret = devm_of_dma_controller_register(&pdev->dev, pdev->dev.of_node,
+					      edma->m2m ? ep93xx_m2m_dma_of_xlate :
+							  ep93xx_m2p_dma_of_xlate, edma);
 	if (ret)
-		goto err_dma_unregister;
+		return ret;
 
 	dev_info(dma_dev->dev, "EP93xx M2%s DMA ready\n", edma->m2m ? "M" : "P");
 
 	return 0;
-
-err_dma_unregister:
-	dma_async_device_unregister(dma_dev);
-
-	return ret;
 }
 
 static const struct ep93xx_edma_data edma_m2p = {
