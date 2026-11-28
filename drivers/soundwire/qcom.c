@@ -1801,7 +1801,6 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 	}
 
 	clk_prepare_enable(ctrl->hclk);
-	enable_irq(ctrl->irq);
 
 	if (ctrl->clock_stop_not_supported) {
 		reinit_completion(&ctrl->enumeration);
@@ -1892,6 +1891,8 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	clk_disable_unprepare(ctrl->hclk);
 
 	usleep_range(300, 305);
+
+	enable_irq(ctrl->irq);
 
 	if (ctrl->wake_irq > 0) {
 		if (irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
