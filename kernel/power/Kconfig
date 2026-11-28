@@ -93,6 +93,24 @@ config HIBERNATION_SNAPSHOT_DEV
 
 	  If in doubt, say Y.
 
+config HIBERNATION_COMPRESS_ON_COPY
+	bool "Compress-on-copy hibernation snapshot pool"
+	depends on HIBERNATION && !HIGHMEM
+	select LZO_COMPRESS
+	select LZO_DECOMPRESS
+	select LZ4_COMPRESS
+	select LZ4_DECOMPRESS
+	default n
+	help
+	  Replace the save-side 1:1 copy-page preallocation with a pool of
+	  compressed image chunks when free memory is too tight for a full
+	  uncompressed copy.  The on-disk image format and resume path are
+	  unchanged.
+
+	  Enable at runtime via hibernate=compress_on_copy.
+
+	  If unsure, say N.
+
 choice
 	prompt "Default compressor"
 	default HIBERNATION_COMP_LZO

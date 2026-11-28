@@ -65,6 +65,48 @@ If you want to limit the suspend image size to N bytes, do::
 
 before suspend (it is limited to around 2/5 of available RAM by default).
 
+Compress-on-copy
+----------------
+
+Hibernation normally preallocates one uncompressed copy page for every page
+in the image.  That 1:1 copy is what requires about half of RAM to be free at
+suspend time.  The resume kernel boots with little memory in use and
+``prepare_image()`` writes image pages directly to their original page
+frames, so the same copy is not needed on resume.
+
+Compress-on-copy replaces the save-side 1:1 copy with a pool of image pages
+that holds 32-page chunks compressed with the hibernation codec.  The pool is
+taken from the copy pages already marked in ``copy_bm``; no pointer array and
+no separate pool allocator are used.  ``copy_data_pages()`` compresses each
+chunk while creating the image and ``snapshot_read_next()`` decompresses it
+for the writer.  The on-disk image, the resume path and the CRC layout are
+unchanged.
+
+Enable it with ``hibernate=compress_on_copy``.  With ``on``, the stock
+copy-page allocation is tried first.  If it completes, the stock image is
+used.  If it fails, the pages it allocated are kept and the fallback fills
+the pool up to the usable free budget before activating it.  That budget
+includes the pages already allocated in the pool; any pool pages above it are
+returned to the allocator before tasks are frozen.  The I/O reserve,
+reserved_size and the zone watermarks therefore stay free for the freeze
+callbacks.  If no pool page can be obtained, hibernation fails.  The whole
+compressed image must fit in the pool; otherwise it fails with ``-ENOMEM``
+before anything is written.  The pool is not a streaming writer.
+
+The staging area (about 332 KiB) is reserved before the stock allocation so
+the fallback does not have to vmalloc it after the stock allocation has
+consumed the free pages.  It is released when the stock path is kept.
+
+The 2/5 default ``image_size`` and the ``max_size`` calculation are
+unchanged; they still determine the stock 1:1 copy target.
+Compress-on-copy only changes what happens when that target cannot be
+met.  The pool pages and the
+original pages still coexist during the atomic copy, and compression runs
+with interrupts disabled, so the codec cost must fit the platform watchdog
+budget.  Requires ``CONFIG_HIBERNATION_COMPRESS_ON_COPY`` (not available on
+HIGHMEM kernels).  With ``hibernate=nocompress`` the pool is decompressed by
+the stock raw writer.
+
 - The resume process checks for the presence of the resume device,
   if found, it then checks the contents for the hibernation image signature.
   If both are found, it resumes the hibernation image.

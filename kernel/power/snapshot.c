@@ -31,6 +31,11 @@
 #include <linux/compiler.h>
 #include <linux/ktime.h>
 #include <linux/set_memory.h>
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+#include <linux/lzo.h>
+#include <linux/lz4.h>
+#include <linux/vmalloc.h>
+#endif
 
 #include <linux/uaccess.h>
 #include <asm/mmu_context.h>
@@ -1171,6 +1176,8 @@ void free_basic_memory_bitmaps(void)
 	if (WARN_ON(!(forbidden_pages_map && free_pages_map)))
 		return;
 
+	snapshot_cocopy_release();
+
 	bm1 = forbidden_pages_map;
 	bm2 = free_pages_map;
 	forbidden_pages_map = NULL;
@@ -1510,6 +1517,17 @@ static inline int copy_data_page(unsigned long dst_pfn, unsigned long src_pfn)
 }
 #endif /* CONFIG_HIGHMEM */
 
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+static unsigned long cocopy_copy_data_pages(struct memory_bitmap *orig_bm,
+					    struct memory_bitmap *zero_bm);
+#else
+static inline unsigned long cocopy_copy_data_pages(struct memory_bitmap *orig_bm,
+						   struct memory_bitmap *zero_bm)
+{
+	return 0;
+}
+#endif
+
 /*
  * Copy data pages will copy all pages into pages pulled from the copy_bm.
  * If a page was entirely filled with zeros it will be marked in the zero_bm.
@@ -1533,6 +1551,9 @@ static unsigned long copy_data_pages(struct memory_bitmap *copy_bm,
 			if (page_is_saveable(zone, pfn))
 				memory_bm_set_bit(orig_bm, pfn);
 	}
+	if (snapshot_cocopy_active())
+		return cocopy_copy_data_pages(orig_bm, zero_bm);
+
 	memory_bm_position_reset(orig_bm);
 	memory_bm_position_reset(copy_bm);
 	copy_pfn = memory_bm_next_pfn(copy_bm);
@@ -1580,6 +1601,488 @@ static struct memory_bitmap copy_bm;
 
 /* Memory bitmap which tracks which saveable pages were zero filled. */
 static struct memory_bitmap zero_bm;
+
+/*
+ * Compress-on-copy pool.
+ *
+ * The pool pages are the image pages already marked in copy_bm.  They are
+ * filled in bitmap order with compact length-prefixed records, so neither a
+ * pointer array nor a second allocator is needed.  copy_data_pages()
+ * compresses the saveable pages into the pool while the image is being
+ * created.
+ */
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+enum cocopy_codec {
+	COCOPY_LZO,
+	COCOPY_LZ4,
+};
+
+union cocopy_wrkmem {
+	unsigned char lzo[LZO1X_1_MEM_COMPRESS];
+	unsigned char lz4[LZ4_MEM_COMPRESS];
+};
+
+#define COCOPY_BUF_SIZE	(UNC_SIZE + CMP_SIZE + sizeof(union cocopy_wrkmem))
+
+struct cocopy_pool {
+	bool active;
+	int err;
+	unsigned int pool_pages;
+	unsigned long pool_bytes;
+	unsigned int records;
+	unsigned long write_pfn;
+	unsigned int write_off;
+	unsigned long read_pfn;
+	unsigned int read_off;
+	unsigned long read_bytes;
+	unsigned int read_chunk_pages;
+	unsigned int read_chunk_pos;
+	bool read_started;
+	enum cocopy_codec codec;
+	void *buf;
+	void *unc;
+	void *cmp;
+	void *wrkmem;
+};
+
+static bool cocopy_enabled;
+static struct cocopy_pool cocopy;
+
+bool snapshot_cocopy_enabled(void)
+{
+	return READ_ONCE(cocopy_enabled);
+}
+
+int snapshot_cocopy_set_enabled(bool enable)
+{
+	WRITE_ONCE(cocopy_enabled, enable);
+	return 0;
+}
+
+bool snapshot_cocopy_active(void)
+{
+	return READ_ONCE(cocopy.active);
+}
+
+static int cocopy_init_codec(void)
+{
+	const char *name = hib_comp_algo[0] ? hib_comp_algo :
+			   CONFIG_HIBERNATION_DEF_COMP;
+
+	if (!strcmp(name, COMPRESSION_ALGO_LZO))
+		cocopy.codec = COCOPY_LZO;
+	else if (!strcmp(name, COMPRESSION_ALGO_LZ4))
+		cocopy.codec = COCOPY_LZ4;
+	else
+		return -EOPNOTSUPP;
+
+	return 0;
+}
+
+static int cocopy_compress(const void *src, unsigned int len, u32 *dst_len)
+{
+	void *dst = cocopy.cmp + CMP_HEADER;
+	unsigned int dst_size = CMP_SIZE - CMP_HEADER;
+
+	if (cocopy.codec == COCOPY_LZO) {
+		size_t out = dst_size;
+		int ret;
+
+		ret = lzo1x_1_compress_safe(src, len, dst, &out,
+					    cocopy.wrkmem);
+		if (ret != LZO_E_OK)
+			return -EINVAL;
+		*dst_len = out;
+	} else {
+		int out;
+
+		out = LZ4_compress_default(src, dst, len, dst_size,
+					   cocopy.wrkmem);
+		if (!out)
+			return -EINVAL;
+		*dst_len = out;
+	}
+
+	return 0;
+}
+
+static int cocopy_decompress(const void *src, unsigned int len, void *dst,
+			     unsigned int *dst_len)
+{
+	if (cocopy.codec == COCOPY_LZO) {
+		size_t out = UNC_SIZE;
+		int ret;
+
+		ret = lzo1x_decompress_safe(src, len, dst, &out);
+		if (ret != LZO_E_OK)
+			return -EINVAL;
+		*dst_len = out;
+	} else {
+		int out;
+
+		out = LZ4_decompress_safe(src, dst, len, UNC_SIZE);
+		if (out < 0)
+			return -EINVAL;
+		*dst_len = out;
+	}
+
+	return 0;
+}
+
+static void cocopy_mark_pages(void *addr, unsigned long size, bool mark)
+{
+	while (size) {
+		struct page *page = vmalloc_to_page(addr);
+
+		if (page) {
+			if (mark) {
+				swsusp_set_page_forbidden(page);
+				swsusp_unset_page_free(page);
+			} else {
+				swsusp_unset_page_forbidden(page);
+			}
+		}
+		addr += PAGE_SIZE;
+		size = size > PAGE_SIZE ? size - PAGE_SIZE : 0;
+	}
+}
+
+void snapshot_cocopy_release(void)
+{
+	if (!cocopy.buf)
+		return;
+
+	cocopy_mark_pages(cocopy.buf, COCOPY_BUF_SIZE, false);
+	vfree(cocopy.buf);
+	memset(&cocopy, 0, sizeof(cocopy));
+}
+
+static int cocopy_alloc_buffers(void)
+{
+	if (cocopy.buf)
+		return 0;
+
+	if (cocopy_init_codec())
+		return -EOPNOTSUPP;
+
+	cocopy.buf = __vmalloc(COCOPY_BUF_SIZE, GFP_KERNEL | __GFP_NOWARN);
+	if (!cocopy.buf)
+		return -ENOMEM;
+
+	cocopy.unc = cocopy.buf;
+	cocopy.cmp = cocopy.buf + UNC_SIZE;
+	cocopy.wrkmem = cocopy.buf + UNC_SIZE + CMP_SIZE;
+	cocopy_mark_pages(cocopy.buf, COCOPY_BUF_SIZE, true);
+	return 0;
+}
+
+static int cocopy_activate(void)
+{
+	unsigned int pages = alloc_normal;
+	int ret;
+
+	if (cocopy.active)
+		return 0;
+	if (!pages)
+		return -ENOMEM;
+
+	ret = cocopy_alloc_buffers();
+	if (ret)
+		return ret;
+
+	cocopy.pool_pages = pages;
+	cocopy.pool_bytes = 0;
+	cocopy.records = 0;
+	cocopy.err = 0;
+	cocopy.read_started = false;
+	memory_bm_position_reset(&copy_bm);
+	cocopy.write_pfn = memory_bm_next_pfn(&copy_bm);
+	cocopy.write_off = 0;
+	cocopy.active = true;
+
+	pr_info("Compress-on-copy: pool %u pages, codec %s\n", pages,
+		cocopy.codec == COCOPY_LZO ? COMPRESSION_ALGO_LZO :
+					     COMPRESSION_ALGO_LZ4);
+	return 0;
+}
+
+static int cocopy_pool_emit(const void *buf, unsigned int len)
+{
+	while (len) {
+		struct page *page;
+		unsigned int n;
+
+		if (cocopy.write_pfn == BM_END_OF_MAP)
+			return -ENOSPC;
+
+		page = pfn_to_page(cocopy.write_pfn);
+		n = min(len, PAGE_SIZE - cocopy.write_off);
+		memcpy(page_address(page) + cocopy.write_off, buf, n);
+		cocopy.write_off += n;
+		cocopy.pool_bytes += n;
+		buf += n;
+		len -= n;
+
+		if (cocopy.write_off == PAGE_SIZE) {
+			cocopy.write_off = 0;
+			cocopy.write_pfn = memory_bm_next_pfn(&copy_bm);
+		}
+	}
+	return 0;
+}
+
+static bool cocopy_stage_chunk(unsigned int nr_pages)
+{
+	unsigned long remaining;
+	size_t len;
+	u32 cmp_len;
+	int ret;
+
+	if (cocopy.err)
+		return false;
+
+	len = (size_t)nr_pages * PAGE_SIZE;
+	ret = cocopy_compress(cocopy.unc, len, &cmp_len);
+	if (ret || !cmp_len || cmp_len > bytes_worst_compress(len)) {
+		pm_deferred_pr_dbg("Compress-on-copy: compression failed\n");
+		cocopy.err = -EINVAL;
+		return false;
+	}
+
+	remaining = (unsigned long)cocopy.pool_pages * PAGE_SIZE -
+		    cocopy.pool_bytes;
+	if (CMP_HEADER + cmp_len > remaining) {
+		pm_deferred_pr_dbg("Compress-on-copy: pool exhausted (%lu of %lu KiB)\n",
+				   cocopy.pool_bytes >> 10,
+				   (unsigned long)cocopy.pool_pages * PAGE_SIZE >> 10);
+		cocopy.err = -ENOSPC;
+		return false;
+	}
+
+	*(size_t *)cocopy.cmp = cmp_len;
+	ret = cocopy_pool_emit(cocopy.cmp, CMP_HEADER + cmp_len);
+	if (ret) {
+		cocopy.err = ret;
+		return false;
+	}
+	cocopy.records++;
+
+	/* Compression runs with interrupts disabled. */
+	touch_nmi_watchdog();
+	return true;
+}
+
+static unsigned long cocopy_copy_data_pages(struct memory_bitmap *orig_bm,
+					    struct memory_bitmap *zero_bm)
+{
+	unsigned long copied_pages = 0;
+	unsigned int staged = 0;
+	unsigned long pfn;
+
+	memory_bm_position_reset(orig_bm);
+	cocopy.write_off = 0;
+	cocopy.pool_bytes = 0;
+	cocopy.records = 0;
+	cocopy.err = 0;
+	memory_bm_position_reset(&copy_bm);
+	cocopy.write_pfn = memory_bm_next_pfn(&copy_bm);
+
+	for (;;) {
+		pfn = memory_bm_next_pfn(orig_bm);
+		if (pfn == BM_END_OF_MAP)
+			break;
+
+		if (safe_copy_page((char *)cocopy.unc + staged * PAGE_SIZE,
+				   pfn_to_page(pfn))) {
+			memory_bm_set_bit(zero_bm, pfn);
+			continue;
+		}
+
+		copied_pages++;
+		staged++;
+		if (staged == UNC_PAGES) {
+			if (!cocopy_stage_chunk(staged))
+				return copied_pages;
+			staged = 0;
+		}
+	}
+
+	if (staged && !cocopy_stage_chunk(staged))
+		return copied_pages;
+
+	return copied_pages;
+}
+
+static void cocopy_free_current_page(unsigned long pfn)
+{
+	struct page *page = pfn_to_page(pfn);
+
+	memory_bm_clear_current(&copy_bm);
+	swsusp_unset_page_forbidden(page);
+	swsusp_unset_page_free(page);
+	__free_page(page);
+	alloc_normal--;
+}
+
+/*
+ * Finalize the pool in process context after create_image() returns.  Any
+ * exhaustion diagnostic and the return of unused tail pages run here rather
+ * than in the IRQ-disabled swsusp_save() section.
+ */
+void snapshot_cocopy_finish(int error)
+{
+	unsigned int used, capacity, kept = 0;
+	unsigned long pfn;
+
+	if (!cocopy.active)
+		return;
+
+	if (error) {
+		if (cocopy.err == -ENOSPC)
+			pr_err("Compress-on-copy: pool exhausted (%lu of %lu KiB)\n",
+			       cocopy.pool_bytes >> 10,
+			       (unsigned long)cocopy.pool_pages * PAGE_SIZE >> 10);
+		else if (cocopy.err)
+			pr_err("Compress-on-copy: snapshot compression failed (%d)\n",
+			       cocopy.err);
+		return;
+	}
+
+	if (!in_suspend)
+		return;
+
+	capacity = cocopy.pool_pages;
+	used = DIV_ROUND_UP(cocopy.pool_bytes, PAGE_SIZE);
+	/* Records were written sequentially from the start of copy_bm. */
+	memory_bm_position_reset(&copy_bm);
+	pfn = memory_bm_next_pfn(&copy_bm);
+	while (pfn != BM_END_OF_MAP) {
+		if (kept < used)
+			kept++;
+		else
+			cocopy_free_current_page(pfn);
+		pfn = memory_bm_next_pfn(&copy_bm);
+	}
+	cocopy.pool_pages = kept;
+	drain_local_pages(NULL);
+
+	pr_info("Compress-on-copy: %u records, %u of %u pages used (%lu KiB)\n",
+		cocopy.records, cocopy.pool_pages, capacity,
+		cocopy.pool_bytes >> 10);
+}
+
+static int cocopy_pool_read(void *buf, unsigned int len)
+{
+	if (cocopy.read_bytes + len > cocopy.pool_bytes)
+		return -ENODATA;
+
+	while (len) {
+		struct page *page;
+		unsigned int n;
+
+		if (cocopy.read_pfn == BM_END_OF_MAP)
+			return -ENODATA;
+
+		page = pfn_to_page(cocopy.read_pfn);
+		n = min(len, PAGE_SIZE - cocopy.read_off);
+		memcpy(buf, page_address(page) + cocopy.read_off, n);
+		cocopy.read_off += n;
+		cocopy.read_bytes += n;
+		buf += n;
+		len -= n;
+
+		if (cocopy.read_off == PAGE_SIZE) {
+			cocopy.read_off = 0;
+			cocopy.read_pfn = memory_bm_next_pfn(&copy_bm);
+		}
+	}
+	return 0;
+}
+
+static void cocopy_read_reset(void)
+{
+	cocopy.read_started = false;
+}
+
+static void cocopy_read_start(void)
+{
+	memory_bm_position_reset(&copy_bm);
+	cocopy.read_pfn = memory_bm_next_pfn(&copy_bm);
+	cocopy.read_off = 0;
+	cocopy.read_bytes = 0;
+	cocopy.read_chunk_pages = 0;
+	cocopy.read_chunk_pos = 0;
+	cocopy.read_started = true;
+}
+
+static int cocopy_next_record(const void **record, u32 *len)
+{
+	size_t record_len;
+	u32 cmp_len;
+	int ret;
+
+	if (cocopy.read_bytes >= cocopy.pool_bytes)
+		return -ENODATA;
+
+	ret = cocopy_pool_read(&record_len, CMP_HEADER);
+	if (ret)
+		return ret;
+	if (!record_len || record_len > bytes_worst_compress(UNC_SIZE) ||
+	    record_len > U32_MAX)
+		return -EINVAL;
+	cmp_len = record_len;
+
+	ret = cocopy_pool_read((char *)cocopy.cmp + CMP_HEADER, cmp_len);
+	if (ret)
+		return ret;
+
+	*(size_t *)cocopy.cmp = record_len;
+	*record = cocopy.cmp;
+	*len = cmp_len;
+	return 0;
+}
+
+static int cocopy_read_next_page(void *dst)
+{
+	const void *record;
+	unsigned int unc_len;
+	u32 len;
+	int error;
+
+	if (!cocopy.read_started)
+		cocopy_read_start();
+
+	if (cocopy.read_chunk_pos >= cocopy.read_chunk_pages) {
+		error = cocopy_next_record(&record, &len);
+		if (error)
+			return error;
+		error = cocopy_decompress(record + CMP_HEADER, len,
+					  cocopy.unc, &unc_len);
+		if (error)
+			return error;
+		if (!unc_len || unc_len > UNC_SIZE ||
+		    (unc_len & (PAGE_SIZE - 1)))
+			return -EINVAL;
+		cocopy.read_chunk_pages = unc_len / PAGE_SIZE;
+		cocopy.read_chunk_pos = 0;
+	}
+	copy_page(dst, (char *)cocopy.unc + cocopy.read_chunk_pos * PAGE_SIZE);
+	cocopy.read_chunk_pos++;
+	return 0;
+}
+
+static bool cocopy_has_error(void)
+{
+	return cocopy.err != 0;
+}
+#else /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
+static inline int cocopy_alloc_buffers(void) { return 0; }
+static inline int cocopy_init_codec(void) { return -EOPNOTSUPP; }
+static inline int cocopy_activate(void) { return -EOPNOTSUPP; }
+static inline bool cocopy_has_error(void) { return false; }
+static inline void cocopy_read_reset(void) {}
+static inline int cocopy_read_next_page(void *dst) { return -EOPNOTSUPP; }
+#endif /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
 
 /**
  * swsusp_free - Free pages allocated for hibernation image.
@@ -1631,6 +2134,14 @@ out:
 	alloc_normal = 0;
 	alloc_highmem = 0;
 	hibernate_restore_protection_end();
+
+	/*
+	 * vfree() cannot run in the GFP_ATOMIC failure paths with interrupts
+	 * disabled; free_basic_memory_bitmaps() or the next swsusp_free()
+	 * releases the pool in process context.
+	 */
+	if (!irqs_disabled() && !in_interrupt())
+		snapshot_cocopy_release();
 }
 
 /* Helper functions used for the shrinking of memory. */
@@ -1825,6 +2336,85 @@ static unsigned long zone_usable_free_pages(struct zone *zone)
 	return free - unusable;
 }
 
+/*
+ * Free pages that a non-movable GFP_IMAGE allocation can use.  Highmem and
+ * ZONE_MOVABLE are excluded, as are the pages reserved for high-order atomic
+ * allocations and free CMA pages, matching the accounting used above.
+ */
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+static unsigned long cocopy_usable_free(void)
+{
+	struct zone *zone;
+	unsigned long free = 0;
+
+	for_each_populated_zone(zone) {
+		if (is_highmem(zone) || zone_idx(zone) == ZONE_MOVABLE)
+			continue;
+		free += zone_usable_free_pages(zone);
+	}
+
+	return free;
+}
+
+/*
+ * The pool can reuse the image pages already allocated in copy_bm, so the
+ * target is computed from the current free pages plus alloc_normal.  The
+ * reserve is left free for the I/O path, driver freeze callbacks and zone
+ * watermarks; in particular reserved_size is honored after the stock
+ * allocation has already consumed the free pages.
+ */
+static unsigned long cocopy_pool_target(unsigned long saveable)
+{
+	unsigned long free = cocopy_usable_free() + alloc_normal;
+	unsigned long reserve;
+
+	reserve = PAGES_FOR_IO + DIV_ROUND_UP(reserved_size, PAGE_SIZE) +
+		  totalreserve_pages;
+	if (free <= reserve)
+		return 0;
+
+	return min(saveable, free - reserve);
+}
+
+/*
+ * Return pool pages above @target to the allocator before freezing tasks.
+ * The compressed image size is not known yet, but keeping pages beyond the
+ * free-memory budget can starve the freeze path.
+ */
+static void cocopy_trim_pool(unsigned long target)
+{
+	unsigned long pfn;
+
+	if (alloc_normal <= target)
+		return;
+
+	memory_bm_position_reset(&copy_bm);
+	while (alloc_normal > target) {
+		pfn = memory_bm_next_pfn(&copy_bm);
+		if (pfn == BM_END_OF_MAP)
+			break;
+
+		cocopy_free_current_page(pfn);
+	}
+	drain_local_pages(NULL);
+}
+
+static unsigned int cocopy_pool_size_pages(void)
+{
+	return cocopy.pool_pages;
+}
+#else /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
+static inline unsigned long cocopy_usable_free(void) { return 0; }
+
+static inline unsigned long cocopy_pool_target(unsigned long saveable)
+{
+	return 0;
+}
+
+static inline void cocopy_trim_pool(unsigned long target) {}
+static inline unsigned int cocopy_pool_size_pages(void) { return 0; }
+#endif /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
+
 /**
  * hibernate_preallocate_memory - Preallocate memory for hibernation image.
  *
@@ -1879,6 +2469,14 @@ int hibernate_preallocate_memory(void)
 	alloc_normal = 0;
 	alloc_highmem = 0;
 	nr_zero_pages = 0;
+
+	/*
+	 * Reserve the small staging area before the stock allocation can
+	 * consume the free pages.  This is what makes the fallback reliable;
+	 * it is released with the pool when the stock path is kept.
+	 */
+	if (snapshot_cocopy_enabled())
+		cocopy_alloc_buffers();
 
 	/* Count the number of saveable data pages. */
 	save_highmem = count_highmem_pages();
@@ -1946,6 +2544,11 @@ int hibernate_preallocate_memory(void)
 	 */
 	shrink_all_memory(saveable - size);
 
+	if (snapshot_cocopy_enabled())
+		pr_info("Compress-on-copy: prealloc start free %lu, stock target %lu, saveable %lu, max %lu\n",
+			cocopy_usable_free(), count - max_size, saveable,
+			max_size);
+
 	/*
 	 * The number of saveable pages in memory was too high, so apply some
 	 * pressure to decrease it.  First, make room for the largest possible
@@ -1966,8 +2569,33 @@ int hibernate_preallocate_memory(void)
 		pages += pages_highmem;
 		pages_highmem = preallocate_image_highmem(alloc);
 		if (pages_highmem < alloc) {
+			unsigned long short_pages = alloc - pages_highmem;
+
+			if (snapshot_cocopy_enabled() && !cocopy_init_codec()) {
+				unsigned long target = cocopy_pool_target(saveable);
+
+				/*
+				 * Stock may have allocated nothing at all.
+				 * Fill the pool up to the target; if it kept
+				 * more than the free-memory budget allows, trim
+				 * the tail before freezing tasks.
+				 */
+				if (target > alloc_normal)
+					preallocate_image_pages(target - alloc_normal,
+								GFP_IMAGE);
+				if (target < alloc_normal)
+					cocopy_trim_pool(target);
+				pages = alloc_normal;
+
+				if (alloc_normal && !cocopy_activate()) {
+					pr_info("Compress-on-copy: stock short by %lu pages, fallback %u pages, target %lu, free %lu\n",
+						short_pages, alloc_normal, target,
+						cocopy_usable_free());
+					goto out;
+				}
+			}
 			pr_err("Image allocation is %lu pages short\n",
-				alloc - pages_highmem);
+				short_pages);
 			goto err_out;
 		}
 		pages += pages_highmem;
@@ -1999,6 +2627,13 @@ int hibernate_preallocate_memory(void)
 	pages -= free_unnecessary_pages();
 
  out:
+	if (snapshot_cocopy_enabled()) {
+		pr_info("Compress-on-copy: prealloc done free %lu, alloc_normal %u, pool %u, active %d\n",
+			cocopy_usable_free(), alloc_normal,
+			cocopy_pool_size_pages(), snapshot_cocopy_active());
+		if (!snapshot_cocopy_active())
+			snapshot_cocopy_release();
+	}
 	stop = ktime_get();
 	pr_info("Allocated %lu pages for snapshot\n", pages);
 	swsusp_show_speed(start, stop, pages, "Allocated");
@@ -2006,6 +2641,9 @@ int hibernate_preallocate_memory(void)
 	return 0;
 
  err_out:
+	if (snapshot_cocopy_enabled())
+		pr_err("Compress-on-copy: prealloc failed free %lu, alloc_normal %u, pages %lu\n",
+		       cocopy_usable_free(), alloc_normal, pages);
 	swsusp_free();
 	return -ENOMEM;
 }
@@ -2146,13 +2784,15 @@ asmlinkage __visible int swsusp_save(void)
 	nr_highmem = count_highmem_pages();
 	pm_deferred_pr_dbg("Need to copy %u pages\n", nr_pages + nr_highmem);
 
-	if (!enough_free_mem(nr_pages, nr_highmem)) {
-		pm_deferred_pr_dbg("Not enough free memory for image creation\n");
-		return -ENOMEM;
-	}
+	if (!snapshot_cocopy_active()) {
+		if (!enough_free_mem(nr_pages, nr_highmem)) {
+			pm_deferred_pr_dbg("Not enough free memory for image creation\n");
+			return -ENOMEM;
+		}
 
-	if (swsusp_alloc(&copy_bm, nr_pages, nr_highmem))
-		return -ENOMEM;
+		if (swsusp_alloc(&copy_bm, nr_pages, nr_highmem))
+			return -ENOMEM;
+	}
 
 	/*
 	 * During allocating of suspend pagedir, new cold pages may appear.
@@ -2160,6 +2800,8 @@ asmlinkage __visible int swsusp_save(void)
 	 */
 	drain_local_pages(NULL);
 	nr_copy_pages = copy_data_pages(&copy_bm, &orig_bm, &zero_bm);
+	if (snapshot_cocopy_active() && cocopy_has_error())
+		return -ENOMEM;
 
 	/*
 	 * End of critical section. From now on, we can write to memory,
@@ -2281,9 +2923,16 @@ int snapshot_read_next(struct snapshot_handle *handle)
 		handle->buffer = buffer;
 		memory_bm_position_reset(&orig_bm);
 		memory_bm_position_reset(&copy_bm);
+		cocopy_read_reset();
 	} else if (handle->cur <= nr_meta_pages) {
 		clear_page(buffer);
 		pack_pfns(buffer, &orig_bm, &zero_bm);
+	} else if (snapshot_cocopy_active()) {
+		int error = cocopy_read_next_page(buffer);
+
+		if (error)
+			return error;
+		handle->buffer = buffer;
 	} else {
 		struct page *page;
 

@@ -181,6 +181,26 @@ struct snapshot_handle {
 extern unsigned int snapshot_additional_pages(struct zone *zone);
 extern unsigned long snapshot_get_image_size(void);
 extern int snapshot_read_next(struct snapshot_handle *handle);
+
+/* kernel/power/snapshot.c: compress-on-copy pool */
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+bool snapshot_cocopy_enabled(void);
+int snapshot_cocopy_set_enabled(bool enable);
+bool snapshot_cocopy_active(void);
+void snapshot_cocopy_finish(int error);
+void snapshot_cocopy_release(void);
+#else
+static inline bool snapshot_cocopy_enabled(void) { return false; }
+
+static inline int snapshot_cocopy_set_enabled(bool enable)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline bool snapshot_cocopy_active(void) { return false; }
+static inline void snapshot_cocopy_finish(int error) {}
+static inline void snapshot_cocopy_release(void) {}
+#endif
 extern int snapshot_write_next(struct snapshot_handle *handle);
 int snapshot_write_finalize(struct snapshot_handle *handle);
 extern int snapshot_image_loaded(struct snapshot_handle *handle);

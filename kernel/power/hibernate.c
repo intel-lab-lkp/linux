@@ -464,8 +464,13 @@ int hibernation_snapshot(int platform_mode)
 	 */
 
 	/* We may need to release the preallocated image pages here. */
-	if (error || !in_suspend)
+	if (error || !in_suspend) {
+		if (error)
+			snapshot_cocopy_finish(error);
 		swsusp_free();
+	} else {
+		snapshot_cocopy_finish(0);
+	}
 
 	msg = in_suspend ? (error ? PMSG_RECOVER : PMSG_THAW) : PMSG_RESTORE;
 	dpm_resume(msg);
@@ -1432,6 +1437,9 @@ static int __init hibernate_setup(char *str)
 		noresume = 1;
 	} else if (!strncmp(str, "nocompress", 10)) {
 		nocompress = 1;
+	} else if (!strncmp(str, "compress_on_copy", 16)) {
+		if (snapshot_cocopy_set_enabled(true))
+			pr_warn("hibernate=compress_on_copy is not supported\n");
 	} else if (!strncmp(str, "no", 2)) {
 		noresume = 1;
 		nohibernate = 1;

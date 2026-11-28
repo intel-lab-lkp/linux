@@ -1992,6 +1992,13 @@ Kernel parameters
 		noresume	Don't check if there's a hibernation image
 				present during boot.
 		nocompress	Don't compress/decompress hibernation images.
+		compress_on_copy
+				[CONFIG_HIBERNATION_COMPRESS_ON_COPY]
+				Use a pool of compressed image pages when the
+				stock 1:1 copy-page allocation fails.  The pool
+				keeps the pages already allocated for the stock
+				copy and fills up to the usable free budget; the
+				whole compressed image must fit in it.
 		no		Disable hibernation and resume.
 		protect_image	Turn on image protection during restoration
 				(that will set all pages holding image data
