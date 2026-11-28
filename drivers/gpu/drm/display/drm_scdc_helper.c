@@ -428,13 +428,14 @@ int drm_scdc_read_state(struct drm_connector *connector, struct drm_scdc_state *
 {
 	struct i2c_adapter *ddc;
 	struct drm_scdc *scdc;
-	u8 *buf = state->scdc;
+	u8 *buf;
 	int num_lanes;
 	int ret;
 
 	if (!state || !connector)
 		return -ENODEV;
 
+	buf = state->scdc;
 	scdc = &connector->display_info.hdmi.scdc;
 	ddc = connector->ddc;
 
