@@ -37,6 +37,10 @@ int iris_vdec_inst_init(struct iris_inst *inst)
 	f->fmt.pix_mp.plane_fmt[0].bytesperline = 0;
 	f->fmt.pix_mp.plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_INPUT);
 	f->fmt.pix_mp.field = V4L2_FIELD_NONE;
+	f->fmt.pix_mp.colorspace = V4L2_COLORSPACE_REC709;
+	f->fmt.pix_mp.xfer_func = V4L2_XFER_FUNC_709;
+	f->fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_709;
+	f->fmt.pix_mp.quantization = V4L2_QUANTIZATION_LIM_RANGE;
 	inst->buffers[BUF_INPUT].min_count = iris_vpu_buf_count(inst, BUF_INPUT);
 	inst->buffers[BUF_INPUT].size = f->fmt.pix_mp.plane_fmt[0].sizeimage;
 
@@ -49,10 +53,10 @@ int iris_vdec_inst_init(struct iris_inst *inst)
 	f->fmt.pix_mp.plane_fmt[0].bytesperline = ALIGN(DEFAULT_WIDTH, 128);
 	f->fmt.pix_mp.plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_OUTPUT);
 	f->fmt.pix_mp.field = V4L2_FIELD_NONE;
-	f->fmt.pix_mp.colorspace = V4L2_COLORSPACE_DEFAULT;
-	f->fmt.pix_mp.xfer_func = V4L2_XFER_FUNC_DEFAULT;
-	f->fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
-	f->fmt.pix_mp.quantization = V4L2_QUANTIZATION_DEFAULT;
+	f->fmt.pix_mp.colorspace = V4L2_COLORSPACE_REC709;
+	f->fmt.pix_mp.xfer_func = V4L2_XFER_FUNC_709;
+	f->fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_709;
+	f->fmt.pix_mp.quantization = V4L2_QUANTIZATION_LIM_RANGE;
 	inst->buffers[BUF_OUTPUT].min_count = iris_vpu_buf_count(inst, BUF_OUTPUT);
 	inst->buffers[BUF_OUTPUT].size = f->fmt.pix_mp.plane_fmt[0].sizeimage;
 	inst->frame_rate = MAXIMUM_FPS;
@@ -206,6 +210,19 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
 
 	if (pixmp->field == V4L2_FIELD_ANY)
 		pixmp->field = V4L2_FIELD_NONE;
+
+	/*
+	 * A decoder cannot know the colour description of the stream before it
+	 * has parsed a frame, but the format has to be self-consistent and
+	 * must round-trip: keep the defaults when the client passes
+	 * V4L2_COLORSPACE_DEFAULT back instead of clearing them.
+	 */
+	if (pixmp->colorspace == V4L2_COLORSPACE_DEFAULT) {
+		pixmp->colorspace = V4L2_COLORSPACE_REC709;
+		pixmp->xfer_func = V4L2_XFER_FUNC_709;
+		pixmp->ycbcr_enc = V4L2_YCBCR_ENC_709;
+		pixmp->quantization = V4L2_QUANTIZATION_LIM_RANGE;
+	}
 
 	pixmp->num_planes = 1;
 
