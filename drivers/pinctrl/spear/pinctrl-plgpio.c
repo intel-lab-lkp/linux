@@ -612,7 +612,7 @@ static int plgpio_probe(struct platform_device *pdev)
 		dev_info(&pdev->dev, "PLGPIO registering without IRQs\n");
 	}
 
-	ret = gpiochip_add_data(&plgpio->chip, plgpio);
+	ret = devm_gpiochip_add_data(&pdev->dev, &plgpio->chip, plgpio);
 	if (ret) {
 		dev_err(&pdev->dev, "unable to add gpio chip\n");
 		goto unprepare_clk;
