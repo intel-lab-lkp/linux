@@ -232,8 +232,16 @@ static int scomp_acomp_comp_decomp(struct acomp_req *req, int dir)
 	struct crypto_acomp_stream *stream = crypto_acomp_lock_stream_bh(&crypto_scomp_alg(scomp)->streams);
 
 	if (!src_isvirt && !src) {
-		struct scomp_scratch *scratch = scomp_lock_scratch();
-		const u8 *src = scratch->src;
+		struct scomp_scratch *scratch;
+		const u8 *src;
+
+		if (slen > PAGE_SIZE) {
+			ret = -EINVAL;
+			goto out;
+		}
+
+		scratch = scomp_lock_scratch();
+		src = scratch->src;
 
 		memcpy_from_sglist(scratch->src, req->src, 0, slen);
 
@@ -252,6 +260,7 @@ static int scomp_acomp_comp_decomp(struct acomp_req *req, int dir)
 		ret = crypto_scomp_decompress(scomp, src, slen,
 					      dst, &dlen, stream->ctx);
 
+out:
 	crypto_acomp_unlock_stream_bh(stream);
 
 	req->dlen = dlen;
