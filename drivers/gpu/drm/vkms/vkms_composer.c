@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0+
 
+#include <linux/bits.h>
 #include <linux/crc32.h>
+#include <linux/limits.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_colorop.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_fixed.h>
@@ -198,6 +201,61 @@ VISIBLE_IF_KUNIT u16 apply_lut_to_channel_value(const struct vkms_color_lut *lut
 }
 EXPORT_SYMBOL_IF_KUNIT(apply_lut_to_channel_value);
 
+static u16 lut32_channel_value(const struct drm_color_lut32 *entry,
+			       enum lut_channel channel)
+{
+	switch (channel) {
+	case LUT_RED:
+		return drm_color_lut32_extract(entry->red, BITS_PER_TYPE(u16));
+	case LUT_GREEN:
+		return drm_color_lut32_extract(entry->green, BITS_PER_TYPE(u16));
+	case LUT_BLUE:
+		return drm_color_lut32_extract(entry->blue, BITS_PER_TYPE(u16));
+	case LUT_RESERVED:
+		break;
+	}
+
+	return 0;
+}
+
+/*
+ * Apply a uniformly spaced 1D LUT to one channel, interpolating linearly
+ * between the two entries around the input value.
+ */
+VISIBLE_IF_KUNIT u16 apply_lut32_to_channel_value(const struct drm_color_lut32 *lut,
+						  u32 lut_size, u16 channel_value,
+						  enum lut_channel channel)
+{
+	u64 position;
+	u32 index, fraction;
+	s64 delta, result;
+	u16 floor_value, ceil_value;
+
+	if (!lut_size)
+		return channel_value;
+
+	if (lut_size == 1)
+		return lut32_channel_value(&lut[0], channel);
+
+	position = (u64)channel_value * (lut_size - 1);
+	index = position / U16_MAX;
+
+	if (index >= lut_size - 1)
+		return lut32_channel_value(&lut[lut_size - 1], channel);
+
+	fraction = position - (u64)index * U16_MAX;
+
+	floor_value = lut32_channel_value(&lut[index], channel);
+	ceil_value = lut32_channel_value(&lut[index + 1], channel);
+
+	delta = (s64)ceil_value - (s64)floor_value;
+	result = (s64)floor_value +
+		 DIV_ROUND_CLOSEST(delta * fraction, (s64)U16_MAX);
+
+	return (u16)clamp(result, 0LL, (s64)U16_MAX);
+}
+EXPORT_SYMBOL_IF_KUNIT(apply_lut32_to_channel_value);
+
 
 static void apply_lut(const struct vkms_crtc_state *crtc_state, struct line_buffer *output_buffer)
 {
@@ -270,6 +328,25 @@ static void apply_1d_curve(struct pixel_argb_s32 *pixel,
 	}
 }
 
+static void apply_1d_lut(struct pixel_argb_s32 *pixel,
+			 const struct vkms_colorop_state *state)
+{
+	const struct drm_colorop *colorop = state->colorop;
+	const struct drm_color_lut32 *lut;
+
+	if (!state->data)
+		return;
+
+	lut = state->data->data;
+
+	pixel->r = apply_lut32_to_channel_value(lut, colorop->size,
+						clamp_val(pixel->r, 0, 0xffff), LUT_RED);
+	pixel->g = apply_lut32_to_channel_value(lut, colorop->size,
+						clamp_val(pixel->g, 0, 0xffff), LUT_GREEN);
+	pixel->b = apply_lut32_to_channel_value(lut, colorop->size,
+						clamp_val(pixel->b, 0, 0xffff), LUT_BLUE);
+}
+
 static void apply_colorop(struct pixel_argb_s32 *pixel,
 			  const struct vkms_colorop_state *state)
 {
@@ -282,6 +359,9 @@ static void apply_colorop(struct pixel_argb_s32 *pixel,
 	case DRM_COLOROP_CTM_3X4:
 		if (state->data)
 			apply_3x4_matrix(pixel, (struct drm_color_ctm_3x4 *)state->data->data);
+		break;
+	case DRM_COLOROP_1D_LUT:
+		apply_1d_lut(pixel, state);
 		break;
 	case DRM_COLOROP_FIXED_MATRIX:
 		break;
