@@ -82,7 +82,9 @@ static int mux_pinctrl_probe_dt(struct pinctrl_dev *pctldev,
 
 		group_names[0] = grp->name;
 
-		function->mux_state = devm_mux_state_get_from_np(dev, NULL, grp);
+		function->mux_state = devm_mux_state_get_from_fwnode(pctldev->dev,
+								     NULL,
+								     of_fwnode_handle(grp));
 		if (IS_ERR(function->mux_state))
 			return dev_err_probe(dev, PTR_ERR(function->mux_state),
 					     "failed to get mux-state for %pOFn\n",
