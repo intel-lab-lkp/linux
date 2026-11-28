@@ -1536,14 +1536,20 @@ impl Process {
     #[export_name = "rust_binder_freeze"]
     pub(crate) fn ioctl_freeze(&self, info: &BinderFreezeInfo) -> Result {
         if info.enable == 0 {
-            let msgs = self.prepare_freeze_messages()?;
-            let mut inner = self.inner.lock();
-            inner.sync_recv = false;
-            inner.async_recv = false;
-            inner.is_frozen = IsFrozen::No;
-            drop(inner);
-            msgs.send_messages();
-            return Ok(());
+            {
+                let mut inner = self.inner.lock();
+                inner.sync_recv = false;
+                inner.async_recv = false;
+                inner.is_frozen = IsFrozen::No;
+            }
+            let msgs = self.prepare_freeze_messages();
+            return match msgs {
+                Ok(msgs) => {
+                    msgs.send_messages();
+                    Ok(())
+                }
+                Err(kernel::alloc::AllocError) => Err(ENOMEM),
+            };
         }
 
         let mut inner = self.inner.lock();
@@ -1648,10 +1654,17 @@ fn ioctl_freeze(reader: &mut UserSliceReader) -> Result {
         }
     }
 
+    let mut unfreeze_res = Ok(());
     for proc in procs {
-        proc.ioctl_freeze(&info)?;
+        if let Err(err) = proc.ioctl_freeze(&info) {
+            if info.enable == 0 {
+                unfreeze_res = Err(err);
+            } else {
+                return Err(err);
+            }
+        }
     }
-    Ok(())
+    unfreeze_res
 }
 
 /// The ioctl handler.
