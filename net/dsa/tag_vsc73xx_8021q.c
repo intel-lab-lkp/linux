@@ -17,13 +17,17 @@ vsc73xx_xmit(struct sk_buff *skb, struct net_device *netdev)
 	u8 pcp;
 
 	if (skb->offload_fwd_mark) {
-		unsigned int bridge_num = dsa_port_bridge_num_get(dp);
-		struct net_device *br = dsa_port_bridge_dev_get(dp);
+		const struct dsa_bridge *bridge = READ_ONCE(dp->bridge);
 
-		if (br_vlan_enabled(br))
-			return skb;
+		/* The port may have left the bridge since the bridge marked
+		 * the frame: then it goes to the port alone.
+		 */
+		if (bridge) {
+			if (br_vlan_enabled(bridge->dev))
+				return skb;
 
-		tx_vid = dsa_tag_8021q_bridge_vid(bridge_num);
+			tx_vid = dsa_tag_8021q_bridge_vid(bridge->num);
+		}
 	}
 
 	pcp = netdev_txq_to_tc(netdev, queue_mapping);
