@@ -145,8 +145,12 @@ static int squashfs_bio_read_cached(struct bio *fullbio,
 		bio_put(bio);
 	}
 
-	if (err)
+	if (err) {
+#ifdef CONFIG_SQUASHFS_COMP_CACHE_FULL
+		kfree(cache_folios);
+#endif
 		return err;
+	}
 
 	if (head_to_cache) {
 		int ret = filemap_add_folio(cache_mapping, head_to_cache,
