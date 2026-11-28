@@ -1537,17 +1537,6 @@ static int msm_ps_hold_restart(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
-static struct msm_pinctrl *poweroff_pctrl;
-
-static void msm_ps_hold_poweroff(void)
-{
-	struct sys_off_data data = {
-		.cb_data = poweroff_pctrl,
-	};
-
-	msm_ps_hold_restart(&data);
-}
-
 static void msm_pinctrl_setup_pm_reset(struct msm_pinctrl *pctrl)
 {
 	int i;
@@ -1562,8 +1551,8 @@ static void msm_pinctrl_setup_pm_reset(struct msm_pinctrl *pctrl)
 							  pctrl))
 				dev_err(pctrl->dev,
 					"failed to setup restart handler.\n");
-			poweroff_pctrl = pctrl;
-			pm_power_off = msm_ps_hold_poweroff;
+			if (devm_register_power_off_handler(pctrl->dev, msm_ps_hold_restart, pctrl))
+				dev_err(pctrl->dev, "failed to set up power-off handler\n");
 			break;
 		}
 }
