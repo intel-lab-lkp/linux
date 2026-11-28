@@ -1249,6 +1249,8 @@ out:
 	    sdkp->zeroing_mode == SD_ZERO_WS10_UNMAP)
 		lim->max_hw_wzeroes_unmap_sectors =
 				lim->max_write_zeroes_sectors;
+	else
+		lim->max_hw_wzeroes_unmap_sectors = 0;
 }
 
 static blk_status_t sd_setup_flush_cmnd(struct scsi_cmnd *cmd)
