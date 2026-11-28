@@ -2338,8 +2338,8 @@ static int bcm2835_clk_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return of_clk_add_hw_provider(dev->of_node, of_clk_hw_onecell_get,
-				      &cprman->onecell);
+	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
+					 &cprman->onecell);
 }
 
 static const struct cprman_plat_data cprman_bcm2835_plat_data = {
