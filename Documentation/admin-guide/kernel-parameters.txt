@@ -1994,11 +1994,13 @@ Kernel parameters
 		nocompress	Don't compress/decompress hibernation images.
 		compress_on_copy
 				[CONFIG_HIBERNATION_COMPRESS_ON_COPY]
-				Use a pool of compressed image pages when the
-				stock 1:1 copy-page allocation fails.  The pool
-				keeps the pages already allocated for the stock
-				copy and fills up to the usable free budget; the
-				whole compressed image must fit in it.
+				Predict whether the stock 1:1 copy-page
+				allocation can fit.  If it cannot, skip it and
+				use a pool of compressed image pages; otherwise
+				keep the stock path.  If the stock copy comes up
+				short, keep the pages it did allocate and fill
+				the pool up to the usable free budget.  The whole
+				compressed image must fit in the pool.
 		no		Disable hibernation and resume.
 		protect_image	Turn on image protection during restoration
 				(that will set all pages holding image data

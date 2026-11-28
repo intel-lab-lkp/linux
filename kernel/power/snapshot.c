@@ -34,6 +34,7 @@
 #ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
 #include <linux/lzo.h>
 #include <linux/lz4.h>
+#include <linux/swap.h>
 #include <linux/vmalloc.h>
 #endif
 
@@ -2377,6 +2378,32 @@ static unsigned long cocopy_usable_free(void)
 	return free;
 }
 
+static unsigned long cocopy_reclaimable_pages(void)
+{
+	unsigned long anon;
+
+	anon = global_node_page_state(NR_ACTIVE_ANON) +
+	       global_node_page_state(NR_INACTIVE_ANON);
+	anon = min_t(unsigned long, anon,
+		     (unsigned long)max(0L, get_nr_swap_pages()));
+
+	return global_node_page_state_pages(NR_SLAB_RECLAIMABLE_B) +
+	       global_node_page_state(NR_ACTIVE_FILE) +
+	       global_node_page_state(NR_INACTIVE_FILE) +
+	       anon;
+}
+
+/*
+ * The stock allocation is certain to fail if even the reclaimable pages that
+ * are left cannot cover alloc.  This is only a prediction: fragmentation and
+ * the reclaim path are not modelled, so a false negative just runs the stock
+ * allocation and can still fall back later.
+ */
+static bool cocopy_prealloc_fails(unsigned long alloc)
+{
+	return alloc > cocopy_usable_free() + cocopy_reclaimable_pages();
+}
+
 /*
  * The pool can reuse the image pages already allocated in copy_bm, so the
  * target is computed from the current free pages plus alloc_normal.  The
@@ -2426,6 +2453,11 @@ static unsigned int cocopy_pool_size_pages(void)
 }
 #else /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
 static inline unsigned long cocopy_usable_free(void) { return 0; }
+
+static inline bool cocopy_prealloc_fails(unsigned long alloc)
+{
+	return false;
+}
 
 static inline unsigned long cocopy_pool_target(unsigned long saveable)
 {
@@ -2569,6 +2601,30 @@ int hibernate_preallocate_memory(void)
 		pr_info("Compress-on-copy: prealloc start free %lu, stock target %lu, saveable %lu, max %lu\n",
 			cocopy_usable_free(), count - max_size, saveable,
 			max_size);
+
+	/*
+	 * If the stock 1:1 allocation cannot possibly fit, do not spend time in
+	 * its reclaim path.  Allocate a pool of the pages that are actually
+	 * available and let copy_data_pages() fill it.  The prediction is
+	 * conservative: any doubt keeps the stock path unchanged.
+	 */
+	if (snapshot_cocopy_enabled() && !cocopy_init_codec() &&
+	    cocopy_prealloc_fails(count - max_size)) {
+		unsigned long target = cocopy_pool_target(saveable);
+
+		pages = (target && !cocopy_alloc_buffers()) ?
+			preallocate_image_pages(target,
+						GFP_IMAGE | __GFP_NORETRY) : 0;
+		if (pages && !cocopy_activate()) {
+			pr_info("Compress-on-copy: predicted short allocation, %lu-page pool\n",
+				pages);
+			goto out;
+		}
+		if (alloc_normal) {
+			cocopy_trim_pool(0);
+			pages = 0;
+		}
+	}
 
 	/*
 	 * The number of saveable pages in memory was too high, so apply some

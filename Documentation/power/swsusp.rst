@@ -85,16 +85,19 @@ compressed while writing.  The on-disk image, the resume path and the CRC
 layout are unchanged.
 
 Enable it with ``hibernate=compress_on_copy`` or by writing ``on`` to
-``/sys/power/compress_on_copy``.  With ``on``, the stock
-copy-page allocation is tried first.  If it completes, the stock image is
-used.  If it fails, the pages it allocated are kept and the fallback fills
-the pool up to the usable free budget before activating it.  That budget
-includes the pages already allocated in the pool; any pool pages above it are
-returned to the allocator before tasks are frozen.  The I/O reserve,
-reserved_size and the zone watermarks therefore stay free for the freeze
-callbacks.  If no pool page can be obtained, hibernation fails.  The whole
-compressed image must fit in the pool; otherwise it fails with ``-ENOMEM``
-before anything is written.  The pool is not a streaming writer.
+``/sys/power/compress_on_copy``.  After the hibernation shrink, the kernel
+compares the stock allocation size with the usable free pages plus what is
+still reclaimable.  If the stock allocation cannot fit, it is skipped and a
+pool is allocated from the pages that are actually available.  If the
+prediction is inconclusive, the stock allocation runs unchanged; when it
+comes up short, the pages it allocated are kept and the fallback fills the
+pool up to the usable free budget before activating it.  That budget includes
+the pages already allocated in the pool; any pool pages above it are returned
+to the allocator before tasks are frozen.  The I/O reserve, reserved_size and
+the zone watermarks therefore stay free for the freeze callbacks.  If no pool
+page can be obtained, hibernation fails.  The whole compressed image must fit
+in the pool; otherwise it fails with ``-ENOMEM`` before anything is written.
+The pool is not a streaming writer.
 
 The staging area (about 332 KiB) is reserved before the stock allocation so
 the fallback does not have to vmalloc it after the stock allocation has

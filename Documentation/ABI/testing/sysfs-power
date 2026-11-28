@@ -482,14 +482,17 @@ Description:
 			the default.
 
 		"on"
-			Run the stock 1:1 copy-page allocation first.  If it
+			Predict whether the stock 1:1 copy-page allocation
+			can fit after the hibernation shrink.  If it cannot,
+			skip that allocation and use a pool of compressed
+			image pages instead.  If the prediction is
+			inconclusive, run the stock allocation.  If it
 			comes up short, keep the pages it did allocate and
-			fill a pool of compressed image pages up to the
-			usable free budget before activating it.  If no pool
-			page can be obtained, hibernation fails.  The whole
-			compressed image must fit in the pool, otherwise
-			hibernation fails with -ENOMEM before anything is
-			written.
+			fill the pool up to the usable free budget before
+			activating it.  If no pool page can be obtained,
+			hibernation fails.  The whole compressed image must
+			fit in the pool, otherwise hibernation fails with
+			-ENOMEM before anything is written.
 
 		The setting applies to the next hibernation and is
 		serialized with system sleep transitions.  Available when
