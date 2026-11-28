@@ -176,6 +176,7 @@ static bool minix_check_superblock(struct super_block *sb)
 {
 	struct minix_sb_info *sbi = minix_sb(sb);
 	unsigned long block;
+	unsigned long inodes_per_block;
 
 	if (sbi->s_log_zone_size != 0) {
 		printk("minix-fs error: zone size must equal block size. "
@@ -206,6 +207,17 @@ static bool minix_check_superblock(struct super_block *sb)
 		       "zmap blocks allocated. Refusing to mount.\n");
 		return false;
 	}
+
+	if (sbi->s_version == MINIX_V1)
+		inodes_per_block = MINIX_INODES_PER_BLOCK;
+	else
+		inodes_per_block = sb->s_blocksize / sizeof(struct minix2_inode);
+
+	/* The inode table must not overlap the first data zone. */
+	block = 2 + sbi->s_imap_blocks + sbi->s_zmap_blocks +
+		DIV_ROUND_UP(sbi->s_ninodes, inodes_per_block);
+	if (sbi->s_firstdatazone < block)
+		return false;
 
 	/*
 	 * s_max_size must not exceed the block mapping limitation.  This check
