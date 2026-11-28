@@ -180,7 +180,7 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 
 	block = squashfs_dir_start(squashfs_i(inode)->start, msblk);
 	if (block < 0)
-		goto failed_read;
+		goto data_error;
 
 	dire = kmalloc(sizeof(*dire) + SQUASHFS_NAME_LEN + 1, GFP_KERNEL);
 	if (dire == NULL) {
@@ -200,7 +200,7 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 		 * Read directory header
 		 */
 		if (!squashfs_dir_space(inode, length, sizeof(dirh)))
-			goto failed_read;
+			goto data_error;
 
 		err = squashfs_read_metadata(inode->i_sb, &dirh, &block,
 					&offset, sizeof(dirh));
@@ -212,14 +212,14 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 		dir_count = le32_to_cpu(dirh.count) + 1;
 
 		if (dir_count > SQUASHFS_DIR_COUNT)
-			goto failed_read;
+			goto data_error;
 
 		while (dir_count--) {
 			/*
 			 * Read directory entry.
 			 */
 			if (!squashfs_dir_space(inode, length, sizeof(*dire)))
-				goto failed_read;
+				goto data_error;
 
 			err = squashfs_read_metadata(inode->i_sb, dire, &block,
 					&offset, sizeof(*dire));
@@ -231,10 +231,10 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 
 			/* size should never be larger than SQUASHFS_DISK_NAME_LEN */
 			if (size > SQUASHFS_DISK_NAME_LEN)
-				goto failed_read;
+				goto data_error;
 
 			if (!squashfs_dir_space(inode, length, ++ size))
-				goto failed_read;
+				goto data_error;
 
 			err = squashfs_read_metadata(inode->i_sb, dire->name,
 					&block, &offset, size);
@@ -252,7 +252,7 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 			type = le16_to_cpu(dire->type);
 
 			if (type > SQUASHFS_MAX_DIR_TYPE)
-				goto failed_read;
+				goto data_error;
 
 			if (!dir_emit(ctx, dire->name, size,
 					inode_number,
@@ -267,11 +267,14 @@ finish:
 	kfree(dire);
 	return 0;
 
+data_error:
+	err = -EIO;
+
 failed_read:
 	ERROR("Unable to read directory [%llx:%x]\n", squashfs_i(inode)->start,
 			squashfs_i(inode)->offset);
 	kfree(dire);
-	return 0;
+	return err;
 }
 
 
