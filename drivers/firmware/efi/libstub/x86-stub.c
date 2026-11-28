@@ -16,7 +16,11 @@
 #include <asm/setup.h>
 #include <asm/desc.h>
 #include <asm/boot.h>
+#include <asm/cpufeatures.h>
 #include <asm/kaslr.h>
+#include <asm/msr-index.h>
+#include <asm/mtrr.h>
+#include <asm/shared/msr.h>
 #include <asm/sev.h>
 #include <asm/shared/tdx.h>
 
@@ -835,13 +839,117 @@ static efi_status_t parse_options(const char *cmdline)
 	return efi_parse_options(cmdline);
 }
 
+static bool early_is_tdx_guest(void)
+{
+	static bool once;
+	static bool is_tdx;
+
+	if (!IS_ENABLED(CONFIG_INTEL_TDX_GUEST))
+		return false;
+
+	if (!once) {
+		u32 eax = TDX_CPUID_LEAF_ID, sig[3] = {};
+
+		native_cpuid(&eax, &sig[0], &sig[2], &sig[1]);
+		is_tdx = !memcmp(TDX_IDENT, sig, sizeof(sig));
+		once = true;
+	}
+
+	return is_tdx;
+}
+
+/*
+ * If the variable MTRRs leave the top of RAM uncached (default type UC and
+ * no WB range covering it), mtrr_trim_uncached_memory() will later turn that
+ * memory into E820_TYPE_RESERVED. A kernel image placed there loses its
+ * direct mapping and dies in early boot, so keep the randomized placement
+ * below the highest address covered by a WB variable MTRR, applying the
+ * same preconditions as the trim code.
+ */
+static u64 efi_mtrr_wb_limit(void)
+{
+	u32 eax = 0, vendor[3] = {};
+	u64 highest = 0;
+	struct msr m;
+	int i, nvar;
+
+	if (!IS_ENABLED(CONFIG_MTRR))
+		return U64_MAX;
+
+	/*
+	 * Only handle Intel: on AMD/Hygon, TOP_MEM2 may make RAM above 4 GiB
+	 * WB regardless of the variable MTRRs, and that cannot be checked
+	 * safely from here.
+	 */
+	native_cpuid(&eax, &vendor[0], &vendor[2], &vendor[1]);
+	if (memcmp(vendor, "GenuineIntel", 12))
+		return U64_MAX;
+
+	if (!(native_cpuid_edx(1) & BIT(X86_FEATURE_MTRR & 31)))
+		return U64_MAX;
+
+	/*
+	 * TDX guests read the MTRRs from the untrusted VMM (via #VE), and
+	 * the kernel replaces them with WB and never trims, so skip them.
+	 */
+	if (early_is_tdx_guest())
+		return U64_MAX;
+
+	raw_rdmsr(MSR_MTRRdefType, &m);
+	if (!(m.q & MTRR_DEF_TYPE_E) ||
+	    (m.q & MTRR_DEF_TYPE_TYPE) != MTRR_TYPE_UNCACHABLE)
+		return U64_MAX;
+
+	raw_rdmsr(MSR_MTRRcap, &m);
+	nvar = m.q & MTRR_CAP_VCNT;
+
+	for (i = 0; i < nvar; i++) {
+		struct msr base, mask;
+		u64 addr_mask, size, top;
+
+		raw_rdmsr(MTRRphysMask_MSR(i), &mask);
+		if (!(mask.q & MTRR_PHYSMASK_V))
+			continue;
+		raw_rdmsr(MTRRphysBase_MSR(i), &base);
+
+		switch (base.q & MTRR_PHYSBASE_TYPE) {
+		case MTRR_TYPE_WRBACK:
+			/* size is the lowest set bit of the (contiguous) mask */
+			addr_mask = mask.q & PAGE_MASK;
+			size = addr_mask & -addr_mask;
+			/*
+			 * Empty or non-contiguous mask: don't guess. A contiguous
+			 * mask plus its lowest bit is a single bit (open-coded,
+			 * as is_power_of_2() takes an unsigned long).
+			 */
+			top = addr_mask + size;
+			if (!top || (top & (top - 1)))
+				return U64_MAX;
+			highest = max(highest, (base.q & addr_mask) + size);
+			break;
+		case MTRR_TYPE_UNCACHABLE:
+			break;
+		default:
+			/* the trim code only acts on WB/UC-only layouts */
+			return U64_MAX;
+		}
+	}
+
+	if (!highest)
+		return U64_MAX;
+
+	return highest - 1;
+}
+
 static efi_status_t efi_decompress_kernel(unsigned long *kernel_entry,
 					  struct boot_params *boot_params)
 {
 	unsigned long virt_addr = LOAD_PHYSICAL_ADDR;
 	unsigned long addr, alloc_size, entry;
 	efi_status_t status;
+	unsigned long alloc_max = EFI_X86_KERNEL_ALLOC_LIMIT;
 	u32 seed[2] = {};
+	u64 wb_limit;
 
 	boot_params_ptr	= boot_params;
 
@@ -878,10 +986,23 @@ static efi_status_t efi_decompress_kernel(unsigned long *kernel_entry,
 		boot_params->hdr.loadflags |= KASLR_FLAG;
 	}
 
+	wb_limit = efi_mtrr_wb_limit();
+	if (wb_limit < alloc_max) {
+		efi_debug("Limiting kernel placement to the MTRR WB range below 0x%llx\n",
+			  wb_limit + 1);
+		alloc_max = wb_limit;
+	}
+
 	status = efi_random_alloc(alloc_size, CONFIG_PHYSICAL_ALIGN, &addr,
 				  seed[0], EFI_LOADER_CODE,
-				  LOAD_PHYSICAL_ADDR,
-				  EFI_X86_KERNEL_ALLOC_LIMIT);
+				  LOAD_PHYSICAL_ADDR, alloc_max);
+	if (status != EFI_SUCCESS && alloc_max != EFI_X86_KERNEL_ALLOC_LIMIT) {
+		efi_warn("No room below the MTRR WB limit - ignoring it\n");
+		status = efi_random_alloc(alloc_size, CONFIG_PHYSICAL_ALIGN, &addr,
+					  seed[0], EFI_LOADER_CODE,
+					  LOAD_PHYSICAL_ADDR,
+					  EFI_X86_KERNEL_ALLOC_LIMIT);
+	}
 	if (status != EFI_SUCCESS)
 		return status;
 
@@ -1082,25 +1203,6 @@ void efi64_stub_entry(efi_handle_t handle, efi_system_table_t *sys_table_arg,
  * presence of TDX or SEV-SNP, or emit any kind of output if any error
  * conditions are detected.
  */
-static bool early_is_tdx_guest(void)
-{
-	static bool once;
-	static bool is_tdx;
-
-	if (!IS_ENABLED(CONFIG_INTEL_TDX_GUEST))
-		return false;
-
-	if (!once) {
-		u32 eax = TDX_CPUID_LEAF_ID, sig[3] = {};
-
-		native_cpuid(&eax, &sig[0], &sig[2], &sig[1]);
-		is_tdx = !memcmp(TDX_IDENT, sig, sizeof(sig));
-		once = true;
-	}
-
-	return is_tdx;
-}
-
 void arch_accept_memory(phys_addr_t start, phys_addr_t end)
 {
 	if (early_is_tdx_guest()) {
