@@ -5636,7 +5636,7 @@ static int udma_probe(struct platform_device *pdev)
 	/* Configure the copy_align to the maximum burst size the device supports */
 	ud->ddev.copy_align = udma_get_copy_align(ud);
 
-	ret = dma_async_device_register(&ud->ddev);
+	ret = dmaenginem_async_device_register(&ud->ddev);
 	if (ret) {
 		dev_err(dev, "failed to register slave DMA engine: %d\n", ret);
 		return ret;
@@ -5644,11 +5644,9 @@ static int udma_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, ud);
 
-	ret = of_dma_controller_register(dev->of_node, udma_of_xlate, ud);
-	if (ret) {
+	ret = devm_of_dma_controller_register(dev, dev->of_node, udma_of_xlate, ud);
+	if (ret)
 		dev_err(dev, "failed to register of_dma controller\n");
-		dma_async_device_unregister(&ud->ddev);
-	}
 
 	return ret;
 }
