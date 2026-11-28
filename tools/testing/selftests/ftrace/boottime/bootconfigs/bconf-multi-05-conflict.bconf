@@ -1,0 +1,6 @@
+kernel.bconf_test_arg = conflict_redef
+ftrace.instance.conflict_inst {
+	event.sched.sched_wakeup {
+		enable
+	}
+}
