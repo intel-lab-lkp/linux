@@ -383,8 +383,6 @@ static int bcm6328_led(struct device *dev, struct device_node *nc, u32 reg,
 	if (rc < 0)
 		return rc;
 
-	dev_dbg(dev, "registered LED %s\n", led->cdev.name);
-
 	return 0;
 }
 
