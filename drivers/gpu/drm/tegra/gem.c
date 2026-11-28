@@ -581,6 +581,19 @@ int __tegra_gem_mmap(struct drm_gem_object *gem, struct vm_area_struct *vma)
 {
 	struct tegra_bo *bo = to_tegra_bo(gem);
 
+	/*
+	 * Reject mmap of imported buffers. Don't use drm_gem_is_imported, it
+	 * always returns false on platforms without IOMMU (e.g. Tegra20).
+	 * Without this check such a request reaches dma_mmap_wc() below
+	 * with a NULL CPU address and bo->iova, which is 0 on platforms without
+	 * a Tegra IOMMU domain, mapping unrelated physical memory into user
+	 * space.
+	 */
+	if (bo->dma_buf) {
+		drm_gem_vm_close(vma);
+		return -EINVAL;
+	}
+
 	if (!bo->pages) {
 		unsigned long vm_pgoff = vma->vm_pgoff;
 		int err;
