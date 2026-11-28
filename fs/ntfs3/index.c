@@ -2303,7 +2303,11 @@ static int indx_get_entry_to_replace(struct ntfs_index *indx,
 			goto out;
 
 		e = hdr_first_de(&n->index->ihdr);
-		fnd_push(fnd, n, e);
+		err = fnd_push(fnd, n, e);
+		if (err) {
+			put_indx_node(n);
+			goto out;
+		}
 		if (!e) {
 			err = -EINVAL;
 			goto out;
