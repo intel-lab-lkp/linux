@@ -689,7 +689,7 @@ static irqreturn_t wd719x_interrupt(int irq, void *dev_id)
 			list_for_each_entry(scb, &wd->active_scbs, list)
 				if (SCB_out == scb->phys)
 					break;
-			if (SCB_out == scb->phys)
+			if (!list_entry_is_head(scb, &wd->active_scbs, list))
 				wd719x_interrupt_SCB(wd, regs, scb);
 			else
 				dev_err(&wd->pdev->dev, "card returned invalid SCB pointer\n");
