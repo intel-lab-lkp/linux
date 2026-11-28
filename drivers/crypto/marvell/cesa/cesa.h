@@ -585,9 +585,12 @@ struct mv_cesa_skcipher_req {
 /**
  * struct mv_cesa_ahash_std_req - standard hash request
  * @offset:	current operation offset
+ * @final_issued: the last operation of the last request (finalised by the
+ *		engine, or followed by the hand-made padding) has been started
  */
 struct mv_cesa_ahash_std_req {
 	unsigned int offset;
+	bool final_issued;
 };
 
 /**
