@@ -313,14 +313,17 @@ u32 fuse_get_cache_mask(struct inode *inode)
 
 static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr,
 				     struct fuse_statx *sx, u64 attr_valid,
-				     u64 attr_version, u64 evict_ctr)
+				     u64 attr_version, u64 evict_ctr,
+				     bool inode_locked)
 {
 	struct fuse_conn *fc = get_fuse_conn(inode);
 	struct fuse_inode *fi = get_fuse_inode(inode);
 	u32 cache_mask;
 	loff_t oldsize;
 	struct timespec64 old_mtime;
+	bool inode_lock_acquired = false;
 
+retry:
 	spin_lock(&fi->lock);
 	/*
 	 * In case of writeback_cache enabled, writes update mtime, ctime and
@@ -343,14 +346,34 @@ static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr
 	if ((attr_version != 0 && fi->attr_version > attr_version) ||
 	    test_bit(FUSE_I_SIZE_UNSTABLE, &fi->state)) {
 		spin_unlock(&fi->lock);
-		return;
+		goto out;
+	}
+
+	oldsize = inode->i_size;
+	if (!cache_mask && S_ISREG(inode->i_mode) && attr->size > oldsize) {
+		if (!inode_locked) {
+			spin_unlock(&fi->lock);
+			inode_lock(inode);
+			inode_locked = true;
+			inode_lock_acquired = true;
+			goto retry;
+		}
+
+		spin_unlock(&fi->lock);
+		truncate_pagecache_range(inode, oldsize, attr->size - 1);
+		spin_lock(&fi->lock);
+		if ((attr_version != 0 && fi->attr_version > attr_version) ||
+		    test_bit(FUSE_I_SIZE_UNSTABLE, &fi->state) ||
+		    inode->i_size != oldsize) {
+			spin_unlock(&fi->lock);
+			goto out;
+		}
 	}
 
 	old_mtime = inode_get_mtime(inode);
 	fuse_change_attributes_common(inode, attr, sx, attr_valid, cache_mask,
 				      evict_ctr);
 
-	oldsize = inode->i_size;
 	/*
 	 * In case of writeback_cache enabled, the cached writes beyond EOF
 	 * extend local i_size without keeping userspace server in sync. So,
@@ -387,13 +410,25 @@ static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr
 
 	if (fuse_conn_vdax(fc))
 		fuse_vdax_dontcache(inode, attr->flags);
+out:
+	if (inode_lock_acquired)
+		inode_unlock(inode);
 }
 
 void fuse_change_attributes(struct inode *inode, struct fuse_attr *attr,
 			    struct fuse_statx *sx, u64 attr_valid,
 			    u64 attr_version)
 {
-	fuse_change_attributes_i(inode, attr, sx, attr_valid, attr_version, 0);
+	fuse_change_attributes_i(inode, attr, sx, attr_valid, attr_version, 0,
+				 false);
+}
+
+void fuse_change_attributes_locked(struct inode *inode, struct fuse_attr *attr,
+				   struct fuse_statx *sx, u64 attr_valid,
+				   u64 attr_version)
+{
+	fuse_change_attributes_i(inode, attr, sx, attr_valid, attr_version, 0,
+				 true);
 }
 
 static void fuse_init_submount_lookup(struct fuse_submount_lookup *sl,
@@ -547,7 +582,7 @@ retry:
 	spin_unlock(&fi->lock);
 done:
 	fuse_change_attributes_i(inode, attr, NULL, attr_valid, attr_version,
-				 evict_ctr);
+				 evict_ctr, is_new_inode);
 	if (is_new_inode)
 		unlock_new_inode(inode);
 	return inode;

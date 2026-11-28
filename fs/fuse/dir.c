@@ -1504,7 +1504,8 @@ static int fuse_do_statx(const struct mnt_idmap *idmap, struct inode *inode,
 }
 
 static int fuse_do_getattr(const struct mnt_idmap *idmap, struct inode *inode,
-			   struct kstat *stat, struct file *file)
+			   struct kstat *stat, struct file *file,
+			   bool inode_locked)
 {
 	int err;
 	struct fuse_getattr_in inarg;
@@ -1539,9 +1540,15 @@ static int fuse_do_getattr(const struct mnt_idmap *idmap, struct inode *inode,
 			fuse_make_bad(inode);
 			err = -EIO;
 		} else {
-			fuse_change_attributes(inode, &outarg.attr, NULL,
-					       ATTR_TIMEOUT(&outarg),
-					       attr_version);
+			if (inode_locked)
+				fuse_change_attributes_locked(inode,
+							      &outarg.attr, NULL,
+							      ATTR_TIMEOUT(&outarg),
+							      attr_version);
+			else
+				fuse_change_attributes(inode, &outarg.attr, NULL,
+						       ATTR_TIMEOUT(&outarg),
+						       attr_version);
 			if (stat)
 				fuse_fillattr(idmap, inode, &outarg.attr, stat);
 		}
@@ -1589,7 +1596,7 @@ retry:
 				goto retry;
 			}
 		} else {
-			err = fuse_do_getattr(idmap, inode, stat, file);
+			err = fuse_do_getattr(idmap, inode, stat, file, false);
 		}
 	} else if (stat) {
 		generic_fillattr(idmap, request_mask, inode, stat);
@@ -1759,7 +1766,7 @@ static int fuse_perm_getattr(struct inode *inode, int mask)
 		return -ECHILD;
 
 	forget_all_cached_acls(inode);
-	return fuse_do_getattr(&nop_mnt_idmap, inode, NULL, NULL);
+	return fuse_do_getattr(&nop_mnt_idmap, inode, NULL, NULL, false);
 }
 
 /*
@@ -2368,7 +2375,7 @@ static int fuse_setattr(const struct mnt_idmap *idmap, struct dentry *entry,
 			 * ia_mode calculation may have used stale i_mode.
 			 * Refresh and recalculate.
 			 */
-			ret = fuse_do_getattr(idmap, inode, NULL, file);
+			ret = fuse_do_getattr(idmap, inode, NULL, file, true);
 			if (ret)
 				return ret;
 
