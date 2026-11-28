@@ -41,6 +41,9 @@ pub(crate) struct FreezeListener {
     num_pending_duplicates: u64,
     /// Number of cleared duplicates that can be deleted.
     num_cleared_duplicates: u64,
+    /// Generation counter incremented on clear or duplicate registration to detect concurrent
+    /// modifications while node_refs is dropped during userspace write.
+    generation: u64,
 }
 
 impl FreezeListener {
@@ -128,12 +131,45 @@ impl DeliverToRead for FreezeMessage {
             let mut state_info = BinderFrozenStateInfo::default();
             state_info.is_frozen = u32::from(is_frozen);
             state_info.cookie = freeze.cookie.0;
+            let prev_is_frozen = freeze.last_is_frozen;
+            let generation = freeze.generation;
             freeze.is_pending = true;
             freeze.last_is_frozen = Some(is_frozen);
             drop(node_refs);
 
-            writer.write_code(BR_FROZEN_BINDER)?;
-            writer.write_payload(&state_info)?;
+            let res = writer
+                .write_code(BR_FROZEN_BINDER)
+                .and_then(|()| writer.write_payload(&state_info));
+            if let Err(err) = res {
+                let should_requeue = {
+                    let mut node_refs = thread.process.node_refs.lock();
+                    if let Some(mut freeze_entry) =
+                        node_refs.freeze_listeners.find_mut(&self.cookie)
+                    {
+                        let freeze = freeze_entry.get_mut();
+                        if freeze.generation == generation {
+                            freeze.is_pending = false;
+                            freeze.last_is_frozen = prev_is_frozen;
+                        } else {
+                            if freeze.num_pending_duplicates > 0 {
+                                freeze.num_pending_duplicates -= 1;
+                                freeze.num_cleared_duplicates += 1;
+                            } else {
+                                freeze.is_pending = false;
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_requeue {
+                    if let Some(msg) = Arc::into_unique_or_drop(self).map(ListArc::from) {
+                        let _ = thread.process.push_work(msg);
+                    }
+                }
+                return Err(err);
+            }
             // BR_FROZEN_BINDER notifications can cause transactions
             Ok(false)
         }
@@ -243,6 +279,7 @@ impl Process {
                         is_clearing: false,
                         num_pending_duplicates: 0,
                         num_cleared_duplicates: 0,
+                        generation: 0,
                     },
                     alloc,
                 );
@@ -257,6 +294,7 @@ impl Process {
                 dupe.last_is_frozen = None;
                 dupe.is_pending = false;
                 dupe.is_clearing = false;
+                dupe.generation = dupe.generation.wrapping_add(1);
             }
         }
 
@@ -346,6 +384,7 @@ impl Process {
             return Err(EINVAL);
         };
         listener.is_clearing = true;
+        listener.generation = listener.generation.wrapping_add(1);
         _to_free_fl = listener.node.remove_freeze_listener(self);
         *info.freeze() = None;
         let mut msg = None;
