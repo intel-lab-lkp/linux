@@ -1023,7 +1023,9 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	struct btrfs_device *dev = NULL;
 	const unsigned long extent_bitmap = scrub_bitmap_read_has_extent(stripe);
-	const unsigned long error_bitmap = scrub_bitmap_read_error(stripe);
+	unsigned long error_bitmap;
+	unsigned long read_error_bitmap;
+	unsigned long flags;
 	u64 physical = 0;
 	int nr_data_sectors = 0;
 	int nr_meta_sectors = 0;
@@ -1063,6 +1065,12 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 	}
 
 skip:
+	read_error_bitmap = scrub_bitmap_read_error(stripe);
+	spin_lock_irqsave(&stripe->write_error_lock, flags);
+	bitmap_or(&error_bitmap, &read_error_bitmap, &stripe->write_error_bitmap,
+		  stripe->nr_sectors);
+	spin_unlock_irqrestore(&stripe->write_error_lock, flags);
+
 	for_each_set_bit(sector_nr, &extent_bitmap, stripe->nr_sectors) {
 		const u64 sector_logical = stripe->logical +
 					   ((u64)sector_nr << fs_info->sectorsize_bits);
@@ -1796,6 +1804,12 @@ static int scrub_find_fill_first_stripe(struct btrfs_block_group *bg,
 
 static void scrub_reset_stripe(struct scrub_stripe *stripe)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&stripe->write_error_lock, flags);
+	stripe->write_error_bitmap = 0;
+	spin_unlock_irqrestore(&stripe->write_error_lock, flags);
+
 	scrub_stripe_reset_bitmaps(stripe);
 
 	stripe->nr_meta_extents = 0;
