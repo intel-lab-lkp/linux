@@ -1014,6 +1014,23 @@ static void scrub_stripe_submit_repair_read(struct scrub_stripe *stripe,
 		scrub_stripe_put_io(stripe);
 }
 
+static bool is_sector_corrected(const struct scrub_ctx *sctx,
+				const struct scrub_stripe *stripe,
+				unsigned int sector_nr,
+				const char **desc_ret)
+{
+	if (sctx->readonly) {
+		*desc_ret = "repairable but read-only scrub";
+		return false;
+	}
+	if (test_bit(sector_nr, &stripe->write_error_bitmap)) {
+		*desc_ret = "repairable but write failed";
+		return false;
+	}
+	*desc_ret = "fixed up";
+	return true;
+}
+
 static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 				       struct scrub_stripe *stripe,
 				       const struct scrub_error_records *errors)
@@ -1023,7 +1040,7 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	struct btrfs_device *dev = NULL;
 	const unsigned long extent_bitmap = scrub_bitmap_read_has_extent(stripe);
-	const unsigned long error_bitmap = scrub_bitmap_read_error(stripe);
+	unsigned long error_bitmap = scrub_bitmap_read_error(stripe);
 	u64 physical = 0;
 	int nr_data_sectors = 0;
 	int nr_meta_sectors = 0;
@@ -1068,7 +1085,7 @@ skip:
 					   ((u64)sector_nr << fs_info->sectorsize_bits);
 		const u64 sector_physical = physical +
 					   ((u64)sector_nr << fs_info->sectorsize_bits);
-		bool repaired = false;
+		bool has_good_copy = false;
 
 		if (scrub_bitmap_test_bit_is_metadata(stripe, sector_nr)) {
 			nr_meta_sectors++;
@@ -1079,30 +1096,41 @@ skip:
 		}
 
 		if (test_bit(sector_nr, &errors->init_error_bitmap) &&
-		    !test_bit(sector_nr, &error_bitmap)) {
-			nr_repaired_sectors++;
-			repaired = true;
-		}
+		    !test_bit(sector_nr, &error_bitmap))
+			has_good_copy = true;
 
 		/* Good sector from the beginning, nothing need to be done. */
 		if (!test_bit(sector_nr, &errors->init_error_bitmap))
 			continue;
 
 		/*
-		 * Report error for the corrupted sectors.  If repaired, just
-		 * output the message of repaired message.
+		 * Report error for the corrupted sectors.  If repairable, just
+		 * output the message.
 		 */
-		if (repaired) {
-			if (dev) {
+		if (has_good_copy) {
+			const char *desc;
+			const bool corrected = is_sector_corrected(sctx, stripe,
+								   sector_nr, &desc);
+
+			if (dev)
 				btrfs_err_rl(fs_info,
-		"scrub: fixed up error at logical %llu on dev %s physical %llu",
+		"scrub: error at logical %llu on dev %s physical %llu, %s",
 					    sector_logical, btrfs_dev_name(dev),
-					    sector_physical);
-			} else {
+					    sector_physical, desc);
+			else
 				btrfs_err_rl(fs_info,
-			   "scrub: fixed up error at logical %llu on mirror %u",
-					    sector_logical, stripe->mirror_num);
-			}
+		"scrub: error at logical %llu on mirror %u, %s",
+					    sector_logical, stripe->mirror_num,
+					    desc);
+
+			/*
+			 * If not repaired, the block should be reported as
+			 * uncorrectable.
+			 */
+			if (!corrected)
+				set_bit(sector_nr, &error_bitmap);
+			else
+				nr_repaired_sectors++;
 			continue;
 		}
 
