@@ -79,8 +79,10 @@ that holds 32-page chunks compressed with the hibernation codec.  The pool is
 taken from the copy pages already marked in ``copy_bm``; no pointer array and
 no separate pool allocator are used.  ``copy_data_pages()`` compresses each
 chunk while creating the image and ``snapshot_read_next()`` decompresses it
-for the writer.  The on-disk image, the resume path and the CRC layout are
-unchanged.
+for the writer.  For compressed images the pool records are written directly
+in the existing length-prefixed format; only the metadata pages are
+compressed while writing.  The on-disk image, the resume path and the CRC
+layout are unchanged.
 
 Enable it with ``hibernate=compress_on_copy``.  With ``on``, the stock
 copy-page allocation is tried first.  If it completes, the stock image is

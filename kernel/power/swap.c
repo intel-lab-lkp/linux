@@ -951,6 +951,148 @@ out_clean:
 	return ret;
 }
 
+/*
+ * Write a compress-on-copy image.  The metadata pages are compressed here;
+ * the data records were compressed in copy_data_pages() and are written from
+ * the pool without another compression pass.  The CRC still covers the
+ * uncompressed metadata and data stream, so it is computed while the records
+ * are decompressed for validation.
+ */
+#ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
+static int save_cocopy_image(struct swap_map_handle *handle,
+			     struct snapshot_handle *snapshot,
+			     unsigned int nr_to_write)
+{
+	unsigned int meta_pages = snapshot_nr_meta_pages();
+	unsigned int done = 0, data_pages = 0, nr_pages = 0;
+	unsigned int i, expected, m = max(1U, nr_to_write / 10);
+	char *unc = snapshot_cocopy_unc();
+	struct hib_bio_batch hb;
+	u64 compressed_bytes = 0;
+	unsigned char *page;
+	const void *record;
+	ktime_t start, stop;
+	u32 len, crc = 0;
+	int ret = 0, err2;
+
+	if (WARN_ON_ONCE(nr_to_write < meta_pages))
+		return -EINVAL;
+	expected = nr_to_write - meta_pages;
+
+	page = (void *)__get_free_page(GFP_NOIO | __GFP_HIGH);
+	if (!page) {
+		pr_err("Failed to allocate bounce page\n");
+		return -ENOMEM;
+	}
+
+	hib_init_batch(&hb);
+	handle->crc32 = 0;
+	handle->reqd_free_pages = reqd_free_pages();
+	pr_info("Saving compress-on-copy image data (%u pages)...\n",
+		nr_to_write);
+	start = ktime_get();
+
+	while (done < meta_pages) {
+		unsigned int n = min_t(unsigned int, UNC_PAGES,
+				       meta_pages - done);
+
+		for (i = 0; i < n; i++) {
+			ret = snapshot_read_next(snapshot);
+			if (ret <= 0) {
+				if (!ret)
+					ret = -ENODATA;
+				goto out_finish;
+			}
+			memcpy(unc + i * PAGE_SIZE, data_of(*snapshot),
+			       PAGE_SIZE);
+			crc = crc32_le(crc, data_of(*snapshot), PAGE_SIZE);
+			if (!(nr_pages % m))
+				pr_info("Image saving progress: %3d%%\n",
+					nr_pages / m * 10);
+			nr_pages++;
+		}
+
+		ret = snapshot_cocopy_compress(unc, n * PAGE_SIZE,
+					       &record, &len);
+		if (ret) {
+			pr_err("Compress-on-copy: metadata compression failed\n");
+			goto out_finish;
+		}
+		compressed_bytes += len;
+		ret = write_compressed_record(handle, page, record, len, &hb);
+		if (ret)
+			goto out_finish;
+		done += n;
+	}
+
+	/* Read compressed data records directly from the pool. */
+	snapshot_cocopy_read_start();
+	while ((ret = snapshot_cocopy_next_record(&record, &len)) == 0) {
+		unsigned int unc_len, chunk_pages;
+
+		ret = snapshot_cocopy_decompress(record + CMP_HEADER, len,
+						 unc, &unc_len);
+		if (ret || !unc_len || (unc_len & (PAGE_SIZE - 1))) {
+			ret = -EINVAL;
+			goto out_finish;
+		}
+		chunk_pages = unc_len / PAGE_SIZE;
+		if (data_pages + chunk_pages > expected) {
+			ret = -EINVAL;
+			goto out_finish;
+		}
+
+		compressed_bytes += len;
+		ret = write_compressed_record(handle, page, record, len, &hb);
+		if (ret)
+			goto out_finish;
+
+		for (i = 0; i < chunk_pages; i++) {
+			if (!(nr_pages % m))
+				pr_info("Image saving progress: %3d%%\n",
+					nr_pages / m * 10);
+			nr_pages++;
+		}
+
+		crc = crc32_le(crc, unc, unc_len);
+		data_pages += chunk_pages;
+	}
+	if (ret != -ENODATA)
+		goto out_finish;
+	if (data_pages != expected) {
+		ret = -ENODATA;
+		goto out_finish;
+	}
+
+	handle->crc32 = crc;
+	ret = 0;
+
+out_finish:
+	err2 = hib_wait_io(&hb);
+	hib_finish_batch(&hb);
+	free_page((unsigned long)page);
+	stop = ktime_get();
+	if (!ret)
+		ret = err2;
+	if (!ret) {
+		swsusp_show_speed(start, stop, nr_to_write, "Wrote");
+		pr_info("Image size after compression: %llu kbytes\n",
+			compressed_bytes >> 10);
+		pr_info("Image saving done\n");
+	} else {
+		pr_err("Image saving failed: %d\n", ret);
+	}
+	return ret;
+}
+#else /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
+static inline int save_cocopy_image(struct swap_map_handle *handle,
+				    struct snapshot_handle *snapshot,
+				    unsigned int nr_to_write)
+{
+	return -EOPNOTSUPP;
+}
+#endif /* !CONFIG_HIBERNATION_COMPRESS_ON_COPY */
+
 static int enough_swap(unsigned int nr_pages)
 {
 	unsigned int free_swap = count_swap_pages(root_swap, 1);
@@ -1005,9 +1147,13 @@ int swsusp_write(unsigned int flags)
 	header = (struct swsusp_info *)data_of(snapshot);
 	error = swap_write_page(&handle, header, NULL);
 	if (!error) {
-		error = (flags & SF_NOCOMPRESS_MODE) ?
-			save_image(&handle, &snapshot, pages - 1) :
-			save_compressed_image(&handle, &snapshot, pages - 1);
+		if (flags & SF_NOCOMPRESS_MODE)
+			error = save_image(&handle, &snapshot, pages - 1);
+		else if (snapshot_cocopy_active())
+			error = save_cocopy_image(&handle, &snapshot, pages - 1);
+		else
+			error = save_compressed_image(&handle, &snapshot,
+						      pages - 1);
 	}
 out_finish:
 	error = swap_writer_finish(&handle, flags, error);

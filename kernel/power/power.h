@@ -181,6 +181,7 @@ struct snapshot_handle {
 extern unsigned int snapshot_additional_pages(struct zone *zone);
 extern unsigned long snapshot_get_image_size(void);
 extern int snapshot_read_next(struct snapshot_handle *handle);
+unsigned int snapshot_nr_meta_pages(void);
 
 /* kernel/power/snapshot.c: compress-on-copy pool */
 #ifdef CONFIG_HIBERNATION_COMPRESS_ON_COPY
@@ -188,6 +189,13 @@ bool snapshot_cocopy_enabled(void);
 int snapshot_cocopy_set_enabled(bool enable);
 bool snapshot_cocopy_active(void);
 void snapshot_cocopy_finish(int error);
+void snapshot_cocopy_read_start(void);
+int snapshot_cocopy_next_record(const void **record, u32 *len);
+void *snapshot_cocopy_unc(void);
+int snapshot_cocopy_compress(const void *src, unsigned int len,
+			     const void **record, u32 *dst_len);
+int snapshot_cocopy_decompress(const void *src, unsigned int len, void *dst,
+			       unsigned int *dst_len);
 void snapshot_cocopy_release(void);
 #else
 static inline bool snapshot_cocopy_enabled(void) { return false; }
@@ -199,6 +207,27 @@ static inline int snapshot_cocopy_set_enabled(bool enable)
 
 static inline bool snapshot_cocopy_active(void) { return false; }
 static inline void snapshot_cocopy_finish(int error) {}
+static inline void snapshot_cocopy_read_start(void) {}
+
+static inline int snapshot_cocopy_next_record(const void **record, u32 *len)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline void *snapshot_cocopy_unc(void) { return NULL; }
+
+static inline int snapshot_cocopy_compress(const void *src, unsigned int len,
+					   const void **record, u32 *dst_len)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int snapshot_cocopy_decompress(const void *src, unsigned int len,
+					     void *dst, unsigned int *dst_len)
+{
+	return -EOPNOTSUPP;
+}
+
 static inline void snapshot_cocopy_release(void) {}
 #endif
 extern int snapshot_write_next(struct snapshot_handle *handle);

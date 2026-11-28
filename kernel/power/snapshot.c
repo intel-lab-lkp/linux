@@ -1664,6 +1664,11 @@ bool snapshot_cocopy_active(void)
 	return READ_ONCE(cocopy.active);
 }
 
+void *snapshot_cocopy_unc(void)
+{
+	return cocopy.unc;
+}
+
 static int cocopy_init_codec(void)
 {
 	const char *name = hib_comp_algo[0] ? hib_comp_algo :
@@ -1706,8 +1711,23 @@ static int cocopy_compress(const void *src, unsigned int len, u32 *dst_len)
 	return 0;
 }
 
-static int cocopy_decompress(const void *src, unsigned int len, void *dst,
-			     unsigned int *dst_len)
+/* *record points into cocopy.cmp until the next compress or record read. */
+int snapshot_cocopy_compress(const void *src, unsigned int len,
+			     const void **record, u32 *dst_len)
+{
+	int ret;
+
+	ret = cocopy_compress(src, len, dst_len);
+	if (ret)
+		return ret;
+
+	*(size_t *)cocopy.cmp = *dst_len;
+	*record = cocopy.cmp;
+	return 0;
+}
+
+int snapshot_cocopy_decompress(const void *src, unsigned int len, void *dst,
+			       unsigned int *dst_len)
 {
 	if (cocopy.codec == COCOPY_LZO) {
 		size_t out = UNC_SIZE;
@@ -2004,7 +2024,7 @@ static void cocopy_read_reset(void)
 	cocopy.read_started = false;
 }
 
-static void cocopy_read_start(void)
+void snapshot_cocopy_read_start(void)
 {
 	memory_bm_position_reset(&copy_bm);
 	cocopy.read_pfn = memory_bm_next_pfn(&copy_bm);
@@ -2015,7 +2035,8 @@ static void cocopy_read_start(void)
 	cocopy.read_started = true;
 }
 
-static int cocopy_next_record(const void **record, u32 *len)
+/* *record points into cocopy.cmp until the next compress or record read. */
+int snapshot_cocopy_next_record(const void **record, u32 *len)
 {
 	size_t record_len;
 	u32 cmp_len;
@@ -2050,14 +2071,14 @@ static int cocopy_read_next_page(void *dst)
 	int error;
 
 	if (!cocopy.read_started)
-		cocopy_read_start();
+		snapshot_cocopy_read_start();
 
 	if (cocopy.read_chunk_pos >= cocopy.read_chunk_pages) {
-		error = cocopy_next_record(&record, &len);
+		error = snapshot_cocopy_next_record(&record, &len);
 		if (error)
 			return error;
-		error = cocopy_decompress(record + CMP_HEADER, len,
-					  cocopy.unc, &unc_len);
+		error = snapshot_cocopy_decompress(record + CMP_HEADER, len,
+						   cocopy.unc, &unc_len);
 		if (error)
 			return error;
 		if (!unc_len || unc_len > UNC_SIZE ||
@@ -2846,6 +2867,11 @@ static const char *check_image_kernel(struct swsusp_info *info)
 unsigned long snapshot_get_image_size(void)
 {
 	return nr_copy_pages + nr_meta_pages + 1;
+}
+
+unsigned int snapshot_nr_meta_pages(void)
+{
+	return nr_meta_pages;
 }
 
 static int init_header(struct swsusp_info *info)
