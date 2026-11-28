@@ -1799,6 +1799,32 @@ static unsigned long minimum_image_size(unsigned long saveable)
 	return saveable <= size ? 0 : saveable - size;
 }
 
+static unsigned long zone_usable_free_pages(struct zone *zone)
+{
+	unsigned long free, unusable;
+
+	/*
+	 * Pages reserved for high-order atomic allocations
+	 * (MIGRATE_HIGHATOMIC) and free CMA pages cannot be used by
+	 * the order-0 non-movable GFP_KERNEL allocations that
+	 * preallocate the image, so do not count them as available.
+	 * This mirrors __zone_watermark_unusable_free().
+	 */
+	free = zone_page_state(zone, NR_FREE_PAGES);
+	unusable = READ_ONCE(zone->nr_free_highatomic);
+#ifdef CONFIG_CMA
+	unusable += zone_page_state(zone, NR_FREE_CMA_PAGES);
+#endif
+	/*
+	 * free is a per-CPU vmstat approximation and is not
+	 * sampled atomically with unusable, so free - unusable
+	 * can transiently underflow.  Clamp unusable to free.
+	 */
+	unusable = min(unusable, free);
+
+	return free - unusable;
+}
+
 /**
  * hibernate_preallocate_memory - Preallocate memory for hibernation image.
  *
@@ -1867,33 +1893,14 @@ int hibernate_preallocate_memory(void)
 	highmem = save_highmem;
 	size = 0;
 	for_each_populated_zone(zone) {
-		unsigned long free, unusable;
+		unsigned long free;
 
 		size += snapshot_additional_pages(zone);
-
-		/*
-		 * Pages reserved for high-order atomic allocations
-		 * (MIGRATE_HIGHATOMIC) and free CMA pages cannot be used by
-		 * the order-0 non-movable GFP_KERNEL allocations that
-		 * preallocate the image, so do not count them as available.
-		 * This mirrors __zone_watermark_unusable_free().
-		 */
-		free = zone_page_state(zone, NR_FREE_PAGES);
-		unusable = READ_ONCE(zone->nr_free_highatomic);
-#ifdef CONFIG_CMA
-		unusable += zone_page_state(zone, NR_FREE_CMA_PAGES);
-#endif
-		/*
-		 * free is a per-CPU vmstat approximation and is not
-		 * sampled atomically with unusable, so free - unusable
-		 * can transiently underflow.  Clamp unusable to free.
-		 */
-		unusable = min(unusable, free);
-
+		free = zone_usable_free_pages(zone);
 		if (is_highmem(zone))
-			highmem += free - unusable;
+			highmem += free;
 		else
-			count += free - unusable;
+			count += free;
 	}
 	avail_normal = count;
 	count += highmem;
