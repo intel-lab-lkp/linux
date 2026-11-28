@@ -6,6 +6,7 @@
 #include <linux/hrtimer.h>
 
 #include <drm/drm.h>
+#include <drm/drm_colorop.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_atomic_helper.h>
@@ -24,6 +25,13 @@
 #define YRES_MAX  8192
 
 #define NUM_OVERLAY_PLANES 8
+
+/*
+ * Number of color operations in a plane's color pipeline. Must match the
+ * number of colorops that vkms_initialize_color_pipeline() creates, with
+ * room for the ones that follow.
+ */
+#define VKMS_MAX_COLOROPS 10
 
 #define VKMS_GAMMA_LUT_SIZE 256
 
@@ -140,19 +148,67 @@ struct conversion_matrix {
 };
 
 /**
+ * struct vkms_colorop_state - colorop state recorded at commit time
+ * @colorop: the color operation these states belong to
+ * @data: LUT blob, with a reference held by this state
+ * @multiplier: gain of a DRM_COLOROP_MULTIPLIER
+ * @curve_1d_type: curve of a DRM_COLOROP_1D_CURVE
+ * @bypass: whether the operation is bypassed
+ *
+ * The composer must not read drm_colorop::state: that is the current value
+ * of the colorop, not the one the frame is built from, and the worker runs
+ * asynchronously. Writing the value a colorop property already has does not
+ * count as a change, so core leaves the plane out of that commit and the
+ * replaced state can be freed while a published frame still refers to it.
+ * Copy the states the composer needs instead.
+ */
+struct vkms_colorop_state {
+	const struct drm_colorop *colorop;
+	struct drm_property_blob *data;
+	u64 multiplier;
+	enum drm_colorop_curve_1d_type curve_1d_type;
+	bool bypass;
+};
+
+/**
+ * vkms_colorop_state_release - drop what a state holds
+ * @state: the state to clear
+ *
+ * The blob reference is the only thing a state owns. Clearing a state
+ * without dropping it leaks that reference, so every place that discards
+ * one goes through here.
+ */
+static inline void
+vkms_colorop_state_release(struct vkms_colorop_state *state)
+{
+	drm_property_blob_put(state->data);
+	memset(state, 0, sizeof(*state));
+}
+
+/**
  * struct vkms_plane_state - Driver specific plane state
  * @base: base plane state
  * @frame_info: data required for composing computation
  * @pixel_read_line: function to read a pixel line in this plane. The creator of a
  *		     struct vkms_plane_state must ensure that this pointer is valid
  * @conversion_matrix: matrix used for yuv formats to convert to rgb
+ * @colorop_states: the color operations of this plane's pipeline, with the state
+ *	      the composer needs, recorded when this state was committed
  */
 struct vkms_plane_state {
 	struct drm_shadow_plane_state base;
 	struct vkms_frame_info frame_info;
 	pixel_read_line_t pixel_read_line;
 	struct conversion_matrix conversion_matrix;
+	struct vkms_colorop_state colorop_states[VKMS_MAX_COLOROPS];
 };
+
+static inline void
+vkms_plane_colorops_release(struct vkms_plane_state *plane_state)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(plane_state->colorop_states); i++)
+		vkms_colorop_state_release(&plane_state->colorop_states[i]);
+}
 
 struct vkms_plane {
 	struct drm_plane base;

@@ -247,39 +247,48 @@ VISIBLE_IF_KUNIT void apply_3x4_matrix(struct pixel_argb_s32 *pixel,
 }
 EXPORT_SYMBOL_IF_KUNIT(apply_3x4_matrix);
 
-static void apply_colorop(struct pixel_argb_s32 *pixel, struct drm_colorop *colorop)
+static void apply_1d_curve(struct pixel_argb_s32 *pixel,
+			   const struct vkms_colorop_state *state)
 {
-	struct drm_colorop_state *colorop_state = colorop->state;
-	struct drm_device *dev = colorop->dev;
+	struct drm_device *dev = state->colorop->dev;
 
-	if (colorop->type == DRM_COLOROP_1D_CURVE) {
-		switch (colorop_state->curve_1d_type) {
-		case DRM_COLOROP_1D_CURVE_SRGB_INV_EOTF:
-			pixel->r = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->r, LUT_RED);
-			pixel->g = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->g, LUT_GREEN);
-			pixel->b = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->b, LUT_BLUE);
-			break;
-		case DRM_COLOROP_1D_CURVE_SRGB_EOTF:
-			pixel->r = apply_lut_to_channel_value(&srgb_eotf, pixel->r, LUT_RED);
-			pixel->g = apply_lut_to_channel_value(&srgb_eotf, pixel->g, LUT_GREEN);
-			pixel->b = apply_lut_to_channel_value(&srgb_eotf, pixel->b, LUT_BLUE);
-			break;
-		default:
-			drm_WARN_ONCE(dev, true,
-				      "unknown colorop 1D curve type %d\n",
-				      colorop_state->curve_1d_type);
-			break;
-		}
-	} else if (colorop->type == DRM_COLOROP_CTM_3X4) {
-		if (colorop_state->data)
-			apply_3x4_matrix(pixel,
-					 (struct drm_color_ctm_3x4 *)colorop_state->data->data);
-	} else if (colorop->type == DRM_COLOROP_FIXED_MATRIX) {
-		/*
-		 * Fixed Matrix is a no-op here. YUV-to-RGB conversion
-		 * is handled at format read time via the
-		 * conversion_matrix set in vkms_plane_atomic_update().
-		 */
+	switch (state->curve_1d_type) {
+	case DRM_COLOROP_1D_CURVE_SRGB_INV_EOTF:
+		pixel->r = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->r, LUT_RED);
+		pixel->g = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->g, LUT_GREEN);
+		pixel->b = apply_lut_to_channel_value(&srgb_inv_eotf, pixel->b, LUT_BLUE);
+		break;
+	case DRM_COLOROP_1D_CURVE_SRGB_EOTF:
+		pixel->r = apply_lut_to_channel_value(&srgb_eotf, pixel->r, LUT_RED);
+		pixel->g = apply_lut_to_channel_value(&srgb_eotf, pixel->g, LUT_GREEN);
+		pixel->b = apply_lut_to_channel_value(&srgb_eotf, pixel->b, LUT_BLUE);
+		break;
+	default:
+		drm_WARN_ONCE(dev, true, "unknown colorop 1D curve type %d\n",
+			      state->curve_1d_type);
+		break;
+	}
+}
+
+static void apply_colorop(struct pixel_argb_s32 *pixel,
+			  const struct vkms_colorop_state *state)
+{
+	const struct drm_colorop *colorop = state->colorop;
+
+	switch (colorop->type) {
+	case DRM_COLOROP_1D_CURVE:
+		apply_1d_curve(pixel, state);
+		break;
+	case DRM_COLOROP_CTM_3X4:
+		if (state->data)
+			apply_3x4_matrix(pixel, (struct drm_color_ctm_3x4 *)state->data->data);
+		break;
+	case DRM_COLOROP_FIXED_MATRIX:
+		break;
+	default:
+		drm_WARN_ONCE(colorop->dev, true, "unknown colorop type %d\n",
+			      colorop->type);
+		break;
 	}
 }
 
@@ -289,8 +298,6 @@ static void pre_blend_color_transform(const struct vkms_plane_state *plane_state
 	struct pixel_argb_s32 pixel;
 
 	for (size_t x = 0; x < output_buffer->n_pixels; x++) {
-		struct drm_colorop *colorop = plane_state->base.base.color_pipeline;
-
 		/*
 		 * Some operations, such as applying a BT709 encoding matrix,
 		 * followed by a decoding matrix, require that we preserve
@@ -306,18 +313,15 @@ static void pre_blend_color_transform(const struct vkms_plane_state *plane_state
 		pixel.g = output_buffer->pixels[x].g;
 		pixel.b = output_buffer->pixels[x].b;
 
-		while (colorop) {
-			struct drm_colorop_state *colorop_state;
+		for (size_t i = 0; i < ARRAY_SIZE(plane_state->colorop_states); i++) {
+			const struct vkms_colorop_state *state;
 
-			colorop_state = colorop->state;
+			state = &plane_state->colorop_states[i];
+			if (!state->colorop)
+				break;
 
-			if (!colorop_state)
-				return;
-
-			if (!colorop_state->bypass)
-				apply_colorop(&pixel, colorop);
-
-			colorop = colorop->next;
+			if (!state->bypass)
+				apply_colorop(&pixel, state);
 		}
 
 		/* clamp values */
