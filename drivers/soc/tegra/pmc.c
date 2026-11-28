@@ -377,6 +377,7 @@ struct tegra_pmc_soc {
 	bool has_tsense_reset;
 	bool has_gpu_clamps;
 	bool needs_mbist_war;
+	bool needs_vde_restart_war;
 	bool has_io_pad_wren;
 	bool maybe_tz_only;
 
@@ -711,11 +712,24 @@ static int tegra_powergate_set(struct tegra_pmc *pmc, unsigned int id,
 	return err;
 }
 
+static u32 tegra_powergate_clamp_mask(unsigned int id)
+{
+	/*
+	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
+	 * swapped relatively to the partition ids
+	 */
+	if (id == TEGRA_POWERGATE_VDEC)
+		return BIT(TEGRA_POWERGATE_PCIE);
+
+	if (id == TEGRA_POWERGATE_PCIE)
+		return BIT(TEGRA_POWERGATE_VDEC);
+
+	return BIT(id);
+}
+
 static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 					     unsigned int id)
 {
-	u32 mask;
-
 	mutex_lock(&pmc->powergates_lock);
 
 	/*
@@ -729,18 +743,7 @@ static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 		}
 	}
 
-	/*
-	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
-	 * swapped relatively to the partition ids
-	 */
-	if (id == TEGRA_POWERGATE_VDEC)
-		mask = (1 << TEGRA_POWERGATE_PCIE);
-	else if (id == TEGRA_POWERGATE_PCIE)
-		mask = (1 << TEGRA_POWERGATE_VDEC);
-	else
-		mask = (1 << id);
-
-	tegra_pmc_writel(pmc, mask, REMOVE_CLAMPING);
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
 
 out:
 	mutex_unlock(&pmc->powergates_lock);
@@ -1189,9 +1192,51 @@ static int tegra_pmc_reboot_notify(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
+/*
+ * The Tegra20 boot ROM hangs on a warm reset if the VDE partition is
+ * power-gated or clamped, as it is powered on after a cold boot, so power
+ * it on before resetting. The PMC isn't reset, so the partition keeps its
+ * state.
+ *
+ * This runs with interrupts disabled, so tegra_powergate_set() can't be
+ * used, as it takes a mutex and sleeps. The partition is powered on without
+ * enabling its clocks and deasserting its resets, which the reset takes care
+ * of.
+ */
+static void tegra_pmc_restart_power_up_vde(struct tegra_pmc *pmc)
+{
+	const unsigned int id = TEGRA_POWERGATE_VDEC;
+	unsigned int retries = 3;
+	bool on;
+	int err;
+
+	if (!pmc->soc || !pmc->soc->needs_vde_restart_war)
+		return;
+
+	if (tegra_powergate_state(pmc, id))
+		return;
+
+	do {
+		tegra_pmc_writel(pmc, PWRGATE_TOGGLE_START | id, PWRGATE_TOGGLE);
+		err = read_poll_timeout_atomic(tegra_powergate_state, on, on,
+					       10, 100000, false, pmc, id);
+	} while (err && --retries);
+
+	if (err) {
+		pr_warn("failed to power up VDE partition: %d\n", err);
+		return;
+	}
+
+	udelay(10);
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
+	udelay(10);
+}
+
 static void tegra_pmc_restart(struct tegra_pmc *pmc)
 {
 	u32 value;
+
+	tegra_pmc_restart_power_up_vde(pmc);
 
 	/* reset everything but PMC_SCRATCH0 and PMC_RST_STATUS */
 	value = tegra_pmc_readl(pmc, PMC_CNTRL);
@@ -3448,6 +3493,7 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.has_tsense_reset = false,
 	.has_gpu_clamps = false,
 	.needs_mbist_war = false,
+	.needs_vde_restart_war = true,
 	.has_io_pad_wren = true,
 	.maybe_tz_only = false,
 	.num_io_pads = 0,
