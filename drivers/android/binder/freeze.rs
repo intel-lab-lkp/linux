@@ -128,12 +128,37 @@ impl DeliverToRead for FreezeMessage {
             let mut state_info = BinderFrozenStateInfo::default();
             state_info.is_frozen = u32::from(is_frozen);
             state_info.cookie = freeze.cookie.0;
+            let prev_is_frozen = freeze.last_is_frozen;
             freeze.is_pending = true;
             freeze.last_is_frozen = Some(is_frozen);
             drop(node_refs);
 
-            writer.write_code(BR_FROZEN_BINDER)?;
-            writer.write_payload(&state_info)?;
+            let res = writer
+                .write_code(BR_FROZEN_BINDER)
+                .and_then(|()| writer.write_payload(&state_info));
+            if let Err(err) = res {
+                let should_requeue = {
+                    let mut node_refs = thread.process.node_refs.lock();
+                    if let Some(mut freeze_entry) =
+                        node_refs.freeze_listeners.find_mut(&self.cookie)
+                    {
+                        let freeze = freeze_entry.get_mut();
+                        freeze.is_pending = false;
+                        if !freeze.is_clearing {
+                            freeze.last_is_frozen = prev_is_frozen;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_requeue {
+                    if let Some(msg) = Arc::into_unique_or_drop(self).map(ListArc::from) {
+                        let _ = thread.process.push_work(msg);
+                    }
+                }
+                return Err(err);
+            }
             // BR_FROZEN_BINDER notifications can cause transactions
             Ok(false)
         }
