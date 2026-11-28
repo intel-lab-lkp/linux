@@ -126,7 +126,7 @@ static int vkms_initialize_color_pipeline(struct drm_plane *plane, struct drm_pr
 	return 0;
 
 cleanup:
-	for (j = 0; j < i; j++) {
+	for (j = 0; j <= i && j < ARRAY_SIZE(ops); j++) {
 		if (ops[j]) {
 			drm_colorop_cleanup(ops[j]);
 			kfree(ops[j]);
