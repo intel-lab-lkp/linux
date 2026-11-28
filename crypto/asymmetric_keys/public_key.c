@@ -15,6 +15,7 @@
 #include <linux/asn1.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -56,6 +57,13 @@ static void public_key_destroy(void *payload0, void *payload3)
 {
 	public_key_free(payload0);
 	public_key_signature_free(payload3);
+}
+
+static bool public_key_is_mldsa(const struct public_key *pkey)
+{
+	return strcmp(pkey->pkey_algo, "mldsa44") == 0 ||
+	       strcmp(pkey->pkey_algo, "mldsa65") == 0 ||
+	       strcmp(pkey->pkey_algo, "mldsa87") == 0;
 }
 
 /*
@@ -142,9 +150,7 @@ software_key_determine_akcipher(const struct public_key *pkey,
 		if (strcmp(hash_algo, "streebog256") != 0 &&
 		    strcmp(hash_algo, "streebog512") != 0)
 			return -EINVAL;
-	} else if (strcmp(pkey->pkey_algo, "mldsa44") == 0 ||
-		   strcmp(pkey->pkey_algo, "mldsa65") == 0 ||
-		   strcmp(pkey->pkey_algo, "mldsa87") == 0) {
+	} else if (public_key_is_mldsa(pkey)) {
 		if (strcmp(encoding, "raw") != 0)
 			return -EINVAL;
 		if (!hash_algo)
@@ -217,7 +223,11 @@ static int software_key_query(const struct kernel_pkey_params *params,
 		len = crypto_sig_keysize(sig);
 		info->key_size = len;
 		info->max_sig_size = crypto_sig_maxsize(sig);
-		info->max_data_size = crypto_sig_digestsize(sig);
+		/* Pure ML-DSA verifies raw messages, not fixed-size digests. */
+		if (public_key_is_mldsa(pkey))
+			info->max_data_size = U16_MAX;
+		else
+			info->max_data_size = crypto_sig_digestsize(sig);
 
 		info->supported_ops = KEYCTL_SUPPORTS_VERIFY;
 		if (pkey->key_is_private)

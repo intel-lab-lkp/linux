@@ -36,7 +36,7 @@ static int crypto_mldsa_verify(struct crypto_sig *tfm,
 			    ctx->pk, ctx->pk_len);
 }
 
-static unsigned int crypto_mldsa_key_size(struct crypto_sig *tfm)
+static unsigned int crypto_mldsa_public_key_len(struct crypto_sig *tfm)
 {
 	struct crypto_mldsa_ctx *ctx = crypto_sig_ctx(tfm);
 
@@ -53,11 +53,16 @@ static unsigned int crypto_mldsa_key_size(struct crypto_sig *tfm)
 	}
 }
 
+static unsigned int crypto_mldsa_key_size(struct crypto_sig *tfm)
+{
+	return crypto_mldsa_public_key_len(tfm) * BITS_PER_BYTE;
+}
+
 static int crypto_mldsa_set_pub_key(struct crypto_sig *tfm,
 				    const void *key, unsigned int keylen)
 {
 	struct crypto_mldsa_ctx *ctx = crypto_sig_ctx(tfm);
-	unsigned int expected_len = crypto_mldsa_key_size(tfm);
+	unsigned int expected_len = crypto_mldsa_public_key_len(tfm);
 
 	if (keylen != expected_len)
 		return -EINVAL;
