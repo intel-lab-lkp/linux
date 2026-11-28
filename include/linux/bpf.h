@@ -788,6 +788,7 @@ static inline void *bpf_arena_alloc_pages_sleepable(void *p__map, void *addr__ig
 #endif
 
 extern const struct bpf_map_ops bpf_map_offload_ops;
+bool bpf_lru_hash_wait_for_rcu(struct bpf_map *map);
 
 /* bpf_type_flag contains a set of flags that are applicable to the values of
  * arg_type, ret_type and reg_type. For example, a pointer value may be null,

@@ -267,7 +267,7 @@ static int bpf_map_update_value(struct bpf_map *map, struct file *map_file,
 		return bpf_fd_array_map_update_elem(map, map_file, key, value,
 						    flags);
 	}
-
+retry_update:
 	bpf_disable_instrumentation();
 	if (map->map_type == BPF_MAP_TYPE_PERCPU_HASH ||
 	    map->map_type == BPF_MAP_TYPE_LRU_PERCPU_HASH) {
@@ -302,6 +302,14 @@ static int bpf_map_update_value(struct bpf_map *map, struct file *map_file,
 		}
 	}
 	bpf_enable_instrumentation();
+
+	if (err == -ENOMEM &&
+	    (map->map_type == BPF_MAP_TYPE_LRU_HASH ||
+	     map->map_type == BPF_MAP_TYPE_LRU_PERCPU_HASH) &&
+	    bpf_lru_hash_wait_for_rcu(map)) {
+		cond_resched();
+		goto retry_update;
+	}
 
 	return err;
 }

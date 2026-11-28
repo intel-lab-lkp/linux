@@ -5,8 +5,11 @@
 #define __BPF_LRU_LIST_H_
 
 #include <linux/cache.h>
+#include <linux/irq_work.h>
 #include <linux/list.h>
 #include <linux/llist.h>
+#include <linux/rcupdate.h>
+#include <linux/wait.h>
 #include <asm/rqspinlock.h>
 
 #define NR_BPF_LRU_LIST_T	(3)
@@ -33,11 +36,15 @@ struct bpf_lru_node {
 	u16 cpu;
 	u8 type;
 	u8 ref;
-	/*
-	 * Marks nodes whose *_push_free() lock acquire failed; reclaimed
-	 * by flush/shrink which honor the flag instead of del_from_htab().
-	 */
+	/* Tracks whether this node is waiting for, or ready after, an RCU grace period. */
 	u8 pending_free;
+	struct llist_node rcu_node;
+};
+
+enum bpf_lru_free_state {
+	BPF_LRU_FREE_NONE,
+	BPF_LRU_FREE_PENDING,
+	BPF_LRU_FREE_READY,
 };
 
 struct bpf_lru_list {
@@ -74,6 +81,12 @@ struct bpf_lru {
 	unsigned int target_free;
 	unsigned int nr_scans;
 	bool percpu;
+	struct llist_head rcu_pending;
+	struct llist_head rcu_waiting;
+	struct irq_work rcu_work;
+	struct rcu_head rcu;
+	atomic_t rcu_in_progress;
+	wait_queue_head_t rcu_wait;
 };
 
 static inline void bpf_lru_node_set_ref(struct bpf_lru_node *node)
@@ -87,7 +100,9 @@ int bpf_lru_init(struct bpf_lru *lru, bool percpu, u32 hash_offset,
 void bpf_lru_populate(struct bpf_lru *lru, void *buf, u32 node_offset,
 		      u32 elem_size, u32 nr_elems);
 void bpf_lru_destroy(struct bpf_lru *lru);
+bool bpf_lru_wait_for_rcu(struct bpf_lru *lru);
 struct bpf_lru_node *bpf_lru_pop_free(struct bpf_lru *lru, u32 hash);
 void bpf_lru_push_free(struct bpf_lru *lru, struct bpf_lru_node *node);
+void bpf_lru_defer_free(struct bpf_lru *lru, struct bpf_lru_node *node);
 
 #endif

@@ -2,6 +2,7 @@
 /* Copyright (c) 2016 Facebook
  */
 #include <linux/cpumask.h>
+#include <linux/rcupdate.h>
 #include <linux/spinlock.h>
 #include <linux/percpu.h>
 
@@ -24,6 +25,77 @@ static bool bpf_lru_node_is_ref(const struct bpf_lru_node *node)
 static void bpf_lru_node_clear_ref(struct bpf_lru_node *node)
 {
 	WRITE_ONCE(node->ref, 0);
+}
+
+static u8 bpf_lru_node_pending_free(const struct bpf_lru_node *node)
+{
+	/* Pair with the release store after the RCU grace period. */
+	return smp_load_acquire(&node->pending_free);
+}
+
+static void bpf_lru_node_set_free_ready(struct bpf_lru_node *node)
+{
+	/* Publish readiness only after the RCU grace period has elapsed. */
+	smp_store_release(&node->pending_free, BPF_LRU_FREE_READY);
+}
+
+static void bpf_lru_rcu_done(struct rcu_head *rcu)
+{
+	struct bpf_lru *lru = container_of(rcu, struct bpf_lru, rcu);
+	struct llist_node *node, *next;
+
+	node = llist_del_all(&lru->rcu_waiting);
+	while (node) {
+		struct bpf_lru_node *lru_node;
+
+		next = node->next;
+		lru_node = container_of(node, struct bpf_lru_node, rcu_node);
+		bpf_lru_node_set_free_ready(lru_node);
+		node = next;
+	}
+
+	atomic_set(&lru->rcu_in_progress, 0);
+	wake_up_all(&lru->rcu_wait);
+	if (!llist_empty(&lru->rcu_pending))
+		irq_work_queue(&lru->rcu_work);
+}
+
+static void bpf_lru_rcu_work(struct irq_work *work)
+{
+	struct bpf_lru *lru = container_of(work, struct bpf_lru, rcu_work);
+	struct llist_node *node, *next;
+
+	if (atomic_xchg(&lru->rcu_in_progress, 1))
+		return;
+
+	node = llist_del_all(&lru->rcu_pending);
+	if (!node) {
+		atomic_set(&lru->rcu_in_progress, 0);
+		wake_up_all(&lru->rcu_wait);
+		return;
+	}
+
+	next = node->next;
+	while (node) {
+		struct llist_node *current_node = node;
+
+		node = next;
+		next = node ? node->next : NULL;
+		llist_add(current_node, &lru->rcu_waiting);
+	}
+
+	call_rcu_hurry(&lru->rcu, bpf_lru_rcu_done);
+}
+
+static void bpf_lru_node_defer_free(struct bpf_lru *lru,
+				    struct bpf_lru_node *node)
+{
+	if (cmpxchg(&node->pending_free, BPF_LRU_FREE_NONE,
+		    BPF_LRU_FREE_PENDING) != BPF_LRU_FREE_NONE)
+		return;
+
+	llist_add(&node->rcu_node, &lru->rcu_pending);
+	irq_work_queue(&lru->rcu_work);
 }
 
 static void bpf_lru_list_count_inc(struct bpf_lru_list *l,
@@ -57,7 +129,7 @@ static void __bpf_lru_node_move_to_free(struct bpf_lru_list *l,
 	bpf_lru_list_count_dec(l, node->type);
 
 	node->type = tgt_free_type;
-	WRITE_ONCE(node->pending_free, 0);
+	WRITE_ONCE(node->pending_free, BPF_LRU_FREE_NONE);
 	list_move(&node->list, free_list);
 }
 
@@ -75,7 +147,7 @@ static void __bpf_lru_node_move_in(struct bpf_lru_list *l,
 	bpf_lru_node_clear_ref(node);
 	/* Reset pending_free only when moving to the free list */
 	if (tgt_type == BPF_LRU_LIST_T_FREE)
-		WRITE_ONCE(node->pending_free, 0);
+		WRITE_ONCE(node->pending_free, BPF_LRU_FREE_NONE);
 	list_move(&node->list, &l->lists[tgt_type]);
 }
 
@@ -105,6 +177,50 @@ static void __bpf_lru_node_move(struct bpf_lru_list *l,
 		l->next_inactive_rotation = l->next_inactive_rotation->prev;
 
 	list_move(&node->list, &l->lists[tgt_type]);
+}
+
+static unsigned int
+__bpf_lru_list_reclaim_ready(struct bpf_lru_list *l,
+			     unsigned int tgt_nshrink,
+			     struct list_head *free_list,
+			     enum bpf_lru_list_type tgt_free_type,
+			     bool *has_pending)
+{
+	struct bpf_lru_node *node, *tmp_node;
+	unsigned int nshrinked = 0;
+	int type;
+
+	*has_pending = false;
+	for (type = BPF_LRU_LIST_T_ACTIVE; type <= BPF_LRU_LIST_T_INACTIVE;
+	     type++) {
+		list_for_each_entry_safe_reverse(node, tmp_node,
+						 &l->lists[type], list) {
+			u8 pending_free = bpf_lru_node_pending_free(node);
+
+			if (pending_free != BPF_LRU_FREE_READY)
+				continue;
+
+			__bpf_lru_node_move_to_free(l, node, free_list,
+						    tgt_free_type);
+			if (++nshrinked == tgt_nshrink)
+				return nshrinked;
+		}
+	}
+
+	if (!nshrinked) {
+		for (type = BPF_LRU_LIST_T_ACTIVE;
+		     type <= BPF_LRU_LIST_T_INACTIVE; type++) {
+			list_for_each_entry(node, &l->lists[type], list) {
+				if (bpf_lru_node_pending_free(node) ==
+				    BPF_LRU_FREE_PENDING) {
+					*has_pending = true;
+					return 0;
+				}
+			}
+		}
+	}
+
+	return nshrinked;
 }
 
 static bool bpf_lru_list_inactive_low(const struct bpf_lru_list *l)
@@ -201,13 +317,19 @@ __bpf_lru_list_shrink_inactive(struct bpf_lru *lru,
 	unsigned int i = 0;
 
 	list_for_each_entry_safe_reverse(node, tmp_node, inactive, list) {
-		if (bpf_lru_node_is_ref(node) &&
-		    !READ_ONCE(node->pending_free)) {
-			__bpf_lru_node_move(l, node, BPF_LRU_LIST_T_ACTIVE);
-		} else if (READ_ONCE(node->pending_free) ||
-			   lru->del_from_htab(lru->del_arg, node)) {
+		u8 pending_free = bpf_lru_node_pending_free(node);
+
+		if (pending_free == BPF_LRU_FREE_PENDING) {
+			return nshrinked + 1;
+		} else if (pending_free == BPF_LRU_FREE_READY) {
 			__bpf_lru_node_move_to_free(l, node, free_list,
 						    tgt_free_type);
+			if (++nshrinked == tgt_nshrink)
+				break;
+		} else if (bpf_lru_node_is_ref(node)) {
+			__bpf_lru_node_move(l, node, BPF_LRU_LIST_T_ACTIVE);
+		} else if (lru->del_from_htab(lru->del_arg, node)) {
+			bpf_lru_node_defer_free(lru, node);
 			if (++nshrinked == tgt_nshrink)
 				break;
 		}
@@ -250,6 +372,12 @@ static unsigned int __bpf_lru_list_shrink(struct bpf_lru *lru,
 	struct bpf_lru_node *node, *tmp_node;
 	struct list_head *force_shrink_list;
 	unsigned int nshrinked;
+	bool has_pending;
+
+	nshrinked = __bpf_lru_list_reclaim_ready(l, tgt_nshrink, free_list,
+						 tgt_free_type, &has_pending);
+	if (nshrinked || has_pending)
+		return nshrinked ? nshrinked : 1;
 
 	nshrinked = __bpf_lru_list_shrink_inactive(lru, l, tgt_nshrink,
 						   free_list, tgt_free_type);
@@ -264,10 +392,16 @@ static unsigned int __bpf_lru_list_shrink(struct bpf_lru *lru,
 
 	list_for_each_entry_safe_reverse(node, tmp_node, force_shrink_list,
 					 list) {
-		if (READ_ONCE(node->pending_free) ||
-		    lru->del_from_htab(lru->del_arg, node)) {
+		u8 pending_free = bpf_lru_node_pending_free(node);
+
+		if (pending_free == BPF_LRU_FREE_PENDING) {
+			return 1;
+		} else if (pending_free == BPF_LRU_FREE_READY) {
 			__bpf_lru_node_move_to_free(l, node, free_list,
 						    tgt_free_type);
+			return 1;
+		} else if (lru->del_from_htab(lru->del_arg, node)) {
+			bpf_lru_node_defer_free(lru, node);
 			return 1;
 		}
 	}
@@ -283,7 +417,9 @@ static void __local_list_flush(struct bpf_lru_list *l,
 
 	list_for_each_entry_safe_reverse(node, tmp_node,
 					 &loc_l->pending_list, list) {
-		if (READ_ONCE(node->pending_free))
+		if (bpf_lru_node_pending_free(node) == BPF_LRU_FREE_PENDING)
+			continue;
+		else if (bpf_lru_node_pending_free(node) == BPF_LRU_FREE_READY)
 			__bpf_lru_node_move_in(l, node, BPF_LRU_LIST_T_FREE);
 		else if (bpf_lru_node_is_ref(node))
 			__bpf_lru_node_move_in(l, node, BPF_LRU_LIST_T_ACTIVE);
@@ -291,19 +427,6 @@ static void __local_list_flush(struct bpf_lru_list *l,
 			__bpf_lru_node_move_in(l, node,
 					       BPF_LRU_LIST_T_INACTIVE);
 	}
-}
-
-static void bpf_lru_list_push_free(struct bpf_lru_list *l,
-				   struct bpf_lru_node *node)
-{
-	unsigned long flags;
-
-	if (raw_res_spin_lock_irqsave(&l->lock, flags)) {
-		WRITE_ONCE(node->pending_free, 1);
-		return;
-	}
-	__bpf_lru_node_move(l, node, BPF_LRU_LIST_T_FREE);
-	raw_res_spin_unlock_irqrestore(&l->lock, flags);
 }
 
 static void bpf_lru_list_pop_free_to_local(struct bpf_lru *lru,
@@ -355,7 +478,7 @@ static void __local_list_add_pending(struct bpf_lru *lru,
 	*(u32 *)((void *)node + lru->hash_offset) = hash;
 	node->cpu = cpu;
 	node->type = BPF_LRU_LOCAL_LIST_T_PENDING;
-	WRITE_ONCE(node->pending_free, 0);
+	WRITE_ONCE(node->pending_free, BPF_LRU_FREE_NONE);
 	bpf_lru_node_clear_ref(node);
 	list_add(&node->list, &loc_l->pending_list);
 }
@@ -381,11 +504,19 @@ __local_list_pop_pending(struct bpf_lru *lru, struct bpf_lru_locallist *loc_l)
 ignore_ref:
 	/* Get from the tail (i.e. older element) of the pending list. */
 	list_for_each_entry_reverse(node, &loc_l->pending_list, list) {
+		if (bpf_lru_node_pending_free(node) == BPF_LRU_FREE_PENDING)
+			continue;
+
 		if ((!bpf_lru_node_is_ref(node) || force) &&
-		    (READ_ONCE(node->pending_free) ||
-		     lru->del_from_htab(lru->del_arg, node))) {
+		    bpf_lru_node_pending_free(node) == BPF_LRU_FREE_READY) {
 			list_del(&node->list);
 			return node;
+		}
+
+		if ((!bpf_lru_node_is_ref(node) || force) &&
+		    lru->del_from_htab(lru->del_arg, node)) {
+			bpf_lru_node_defer_free(lru, node);
+			return NULL;
 		}
 	}
 
@@ -501,7 +632,7 @@ static struct bpf_lru_node *bpf_common_lru_pop_free(struct bpf_lru *lru,
 		 */
 		node->type = BPF_LRU_LOCAL_LIST_T_FREE;
 		bpf_lru_node_clear_ref(node);
-		WRITE_ONCE(node->pending_free, 0);
+		WRITE_ONCE(node->pending_free, BPF_LRU_FREE_NONE);
 		llist_add(&node->llist, &loc_l->free_llist);
 		return NULL;
 	}
@@ -533,30 +664,30 @@ static void bpf_common_lru_push_free(struct bpf_lru *lru,
 		struct bpf_lru_locallist *loc_l;
 
 		loc_l = per_cpu_ptr(lru->common_lru.local_list, node->cpu);
-
 		if (raw_res_spin_lock_irqsave(&loc_l->lock, flags)) {
-			WRITE_ONCE(node->pending_free, 1);
+			WRITE_ONCE(node->pending_free, BPF_LRU_FREE_READY);
 			return;
 		}
-
 		if (unlikely(READ_ONCE(node->type) != BPF_LRU_LOCAL_LIST_T_PENDING)) {
-			raw_res_spin_unlock_irqrestore(&loc_l->lock,
-						       flags);
+			raw_res_spin_unlock_irqrestore(&loc_l->lock, flags);
 			goto check_lru_list;
 		}
-
 		node->type = BPF_LRU_LOCAL_LIST_T_FREE;
 		bpf_lru_node_clear_ref(node);
 		list_del(&node->list);
-
 		raw_res_spin_unlock_irqrestore(&loc_l->lock, flags);
-
 		llist_add(&node->llist, &loc_l->free_llist);
 		return;
 	}
 
 check_lru_list:
-	bpf_lru_list_push_free(&lru->common_lru.lru_list, node);
+	if (raw_res_spin_lock_irqsave(&lru->common_lru.lru_list.lock, flags)) {
+		WRITE_ONCE(node->pending_free, BPF_LRU_FREE_READY);
+		return;
+	}
+	__bpf_lru_node_move(&lru->common_lru.lru_list, node,
+			    BPF_LRU_LIST_T_FREE);
+	raw_res_spin_unlock_irqrestore(&lru->common_lru.lru_list.lock, flags);
 }
 
 static void bpf_percpu_lru_push_free(struct bpf_lru *lru,
@@ -566,14 +697,11 @@ static void bpf_percpu_lru_push_free(struct bpf_lru *lru,
 	unsigned long flags;
 
 	l = per_cpu_ptr(lru->percpu_lru, node->cpu);
-
 	if (raw_res_spin_lock_irqsave(&l->lock, flags)) {
-		WRITE_ONCE(node->pending_free, 1);
+		WRITE_ONCE(node->pending_free, BPF_LRU_FREE_READY);
 		return;
 	}
-
 	__bpf_lru_node_move(l, node, BPF_LRU_LIST_T_FREE);
-
 	raw_res_spin_unlock_irqrestore(&l->lock, flags);
 }
 
@@ -583,6 +711,25 @@ void bpf_lru_push_free(struct bpf_lru *lru, struct bpf_lru_node *node)
 		bpf_percpu_lru_push_free(lru, node);
 	else
 		bpf_common_lru_push_free(lru, node);
+}
+
+void bpf_lru_defer_free(struct bpf_lru *lru, struct bpf_lru_node *node)
+{
+	bpf_lru_node_defer_free(lru, node);
+}
+
+bool bpf_lru_wait_for_rcu(struct bpf_lru *lru)
+{
+	if (!atomic_read(&lru->rcu_in_progress) &&
+	    llist_empty(&lru->rcu_pending) &&
+	    llist_empty(&lru->rcu_waiting))
+		return false;
+
+	wait_event(lru->rcu_wait,
+		   !atomic_read(&lru->rcu_in_progress) &&
+		   llist_empty(&lru->rcu_pending) &&
+		   llist_empty(&lru->rcu_waiting));
+	return true;
 }
 
 static void bpf_common_lru_populate(struct bpf_lru *lru, void *buf,
@@ -597,7 +744,7 @@ static void bpf_common_lru_populate(struct bpf_lru *lru, void *buf,
 
 		node = (struct bpf_lru_node *)(buf + node_offset);
 		node->type = BPF_LRU_LIST_T_FREE;
-		node->pending_free = 0;
+		node->pending_free = BPF_LRU_FREE_NONE;
 		bpf_lru_node_clear_ref(node);
 		list_add(&node->list, &l->lists[BPF_LRU_LIST_T_FREE]);
 		buf += elem_size;
@@ -627,7 +774,7 @@ again:
 		node = (struct bpf_lru_node *)(buf + node_offset);
 		node->cpu = cpu;
 		node->type = BPF_LRU_LIST_T_FREE;
-		node->pending_free = 0;
+		node->pending_free = BPF_LRU_FREE_NONE;
 		bpf_lru_node_clear_ref(node);
 		list_add(&node->list, &l->lists[BPF_LRU_LIST_T_FREE]);
 		i++;
@@ -680,6 +827,12 @@ int bpf_lru_init(struct bpf_lru *lru, bool percpu, u32 hash_offset,
 {
 	int cpu;
 
+	init_llist_head(&lru->rcu_pending);
+	init_llist_head(&lru->rcu_waiting);
+	init_irq_work(&lru->rcu_work, bpf_lru_rcu_work);
+	atomic_set(&lru->rcu_in_progress, 0);
+	init_waitqueue_head(&lru->rcu_wait);
+
 	if (percpu) {
 		lru->percpu_lru = alloc_percpu(struct bpf_lru_list);
 		if (!lru->percpu_lru)
@@ -720,6 +873,14 @@ int bpf_lru_init(struct bpf_lru *lru, bool percpu, u32 hash_offset,
 
 void bpf_lru_destroy(struct bpf_lru *lru)
 {
+	do {
+		irq_work_sync(&lru->rcu_work);
+		rcu_barrier();
+		irq_work_sync(&lru->rcu_work);
+	} while (atomic_read(&lru->rcu_in_progress) ||
+		 !llist_empty(&lru->rcu_pending) ||
+		 !llist_empty(&lru->rcu_waiting));
+
 	if (lru->percpu)
 		free_percpu(lru->percpu_lru);
 	else

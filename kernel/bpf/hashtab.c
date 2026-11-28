@@ -207,6 +207,18 @@ static bool htab_is_lru(const struct bpf_htab *htab)
 	return htab_map_is_lru(&htab->map);
 }
 
+bool bpf_lru_hash_wait_for_rcu(struct bpf_map *map)
+{
+	struct bpf_htab *htab;
+
+	if (map->map_type != BPF_MAP_TYPE_LRU_HASH &&
+	    map->map_type != BPF_MAP_TYPE_LRU_PERCPU_HASH)
+		return false;
+
+	htab = container_of(map, struct bpf_htab, map);
+	return bpf_lru_wait_for_rcu(&htab->lru);
+}
+
 static bool htab_is_percpu(const struct bpf_htab *htab)
 {
 	return htab->map.map_type == BPF_MAP_TYPE_PERCPU_HASH ||
@@ -484,12 +496,13 @@ free_elems:
 
 static void prealloc_destroy(struct bpf_htab *htab)
 {
-	htab_free_elems(htab);
-
-	if (htab_is_lru(htab))
+	if (htab_is_lru(htab)) {
 		bpf_lru_destroy(&htab->lru);
-	else
+		htab_free_elems(htab);
+	} else {
+		htab_free_elems(htab);
 		pcpu_freelist_destroy(&htab->freelist);
+	}
 }
 
 static int alloc_extra_elems(struct bpf_htab *htab)
@@ -1505,11 +1518,15 @@ err:
 	return ret;
 }
 
-static void htab_lru_push_free(struct bpf_htab *htab, struct htab_elem *elem)
+static void htab_lru_free_elem(struct bpf_htab *htab, struct htab_elem *elem,
+			       bool defer)
 {
 	check_and_cancel_fields(htab, elem);
 	bpf_map_dec_elem_count(&htab->map);
-	bpf_lru_push_free(&htab->lru, htab_elem_lru_node(elem));
+	if (defer)
+		bpf_lru_defer_free(&htab->lru, htab_elem_lru_node(elem));
+	else
+		bpf_lru_push_free(&htab->lru, htab_elem_lru_node(elem));
 }
 
 static long htab_lru_map_update_elem(struct bpf_map *map, void *key, void *value,
@@ -1572,9 +1589,9 @@ err:
 
 err_lock_bucket:
 	if (ret)
-		htab_lru_push_free(htab, &l_new->elem);
+		htab_lru_free_elem(htab, &l_new->elem, false);
 	else if (l_old)
-		htab_lru_push_free(htab, l_old);
+		htab_lru_free_elem(htab, l_old, true);
 
 	return ret;
 }
@@ -1803,7 +1820,7 @@ static long htab_lru_map_delete_elem(struct bpf_map *map, void *key)
 
 	htab_unlock_bucket(b, flags);
 	if (l)
-		htab_lru_push_free(htab, l);
+		htab_lru_free_elem(htab, l, true);
 	return ret;
 }
 
@@ -1967,7 +1984,7 @@ out_unlock:
 
 	if (l) {
 		if (is_lru_map)
-			htab_lru_push_free(htab, l);
+			htab_lru_free_elem(htab, l, true);
 		else
 			free_htab_elem(htab, l);
 	}
@@ -2181,10 +2198,10 @@ again_nocopy:
 		if (do_delete) {
 			hlist_nulls_del_rcu(&l->hash_node);
 
-			/* bpf_lru_push_free() will acquire lru_lock, which
-			 * may cause deadlock. See comments in function
-			 * prealloc_lru_pop(). Let us do bpf_lru_push_free()
-			 * after releasing the bucket lock.
+			/* Keep LRU element cleanup outside the bucket lock.
+			 * The immediate-free path takes lru_lock, and special-field
+			 * cleanup may synchronize with other contexts. See the lock
+			 * ordering documented above prealloc_lru_pop().
 			 *
 			 * For htab of maps, htab_put_fd_value() in
 			 * free_htab_elem() may acquire a spinlock with bucket
@@ -2205,7 +2222,7 @@ again_nocopy:
 		l = node_to_free;
 		node_to_free = node_to_free->batch_flink;
 		if (is_lru_map)
-			htab_lru_push_free(htab, l);
+			htab_lru_free_elem(htab, l, true);
 		else
 			free_htab_elem(htab, l);
 	}
