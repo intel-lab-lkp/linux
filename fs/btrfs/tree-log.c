@@ -5376,17 +5376,6 @@ static int btrfs_log_changed_extents(struct btrfs_trans_handle *trans,
 
 	list_for_each_entry_safe(em, n, &tree->modified_extents, list) {
 		list_del_init(&em->list);
-		/*
-		 * Just an arbitrary number, this can be really CPU intensive
-		 * once we start getting a lot of extents, and really once we
-		 * have a bunch of extents we just want to commit since it will
-		 * be faster.
-		 */
-		if (++num > SZ_16K) {
-			list_del_init(&tree->modified_extents);
-			ret = -EFBIG;
-			goto process;
-		}
 
 		if (em->generation < trans->transid)
 			continue;
@@ -5395,6 +5384,19 @@ static int btrfs_log_changed_extents(struct btrfs_trans_handle *trans,
 		if ((em->flags & EXTENT_FLAG_PREALLOC) &&
 		    em->start >= i_size_read(&inode->vfs_inode))
 			continue;
+
+		/*
+		 * Just an arbitrary number, this can be really CPU intensive
+		 * once we start getting a lot of extents, and really once we
+		 * have a bunch of extents we just want to commit since it will
+		 * be faster.  Only count extents we are going to log, extent
+		 * maps from past transactions are skipped above at no cost.
+		 */
+		if (++num > SZ_16K) {
+			list_del_init(&tree->modified_extents);
+			ret = -EFBIG;
+			goto process;
+		}
 
 		/* Need a ref to keep it from getting evicted from cache */
 		refcount_inc(&em->refs);
