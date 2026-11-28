@@ -1536,14 +1536,19 @@ impl Process {
     #[export_name = "rust_binder_freeze"]
     pub(crate) fn ioctl_freeze(&self, info: &BinderFreezeInfo) -> Result {
         if info.enable == 0 {
-            let msgs = self.prepare_freeze_messages()?;
+            let msgs = self.prepare_freeze_messages();
             let mut inner = self.inner.lock();
             inner.sync_recv = false;
             inner.async_recv = false;
             inner.is_frozen = IsFrozen::No;
             drop(inner);
-            msgs.send_messages();
-            return Ok(());
+            return match msgs {
+                Ok(msgs) => {
+                    msgs.send_messages();
+                    Ok(())
+                }
+                Err(kernel::alloc::AllocError) => Err(ENOMEM),
+            };
         }
 
         let mut inner = self.inner.lock();
