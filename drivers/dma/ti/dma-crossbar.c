@@ -468,12 +468,18 @@ static int ti_dma_xbar_probe(struct platform_device *pdev)
 	return ret;
 }
 
+static void ti_dma_xbar_remove(struct platform_device *pdev)
+{
+	of_dma_router_free(pdev->dev.of_node);
+}
+
 static struct platform_driver ti_dma_xbar_driver = {
 	.driver = {
 		.name = "ti-dma-crossbar",
 		.of_match_table = ti_dma_xbar_match,
 	},
 	.probe	= ti_dma_xbar_probe,
+	.remove	= ti_dma_xbar_remove,
 };
 
 static int omap_dmaxbar_init(void)
