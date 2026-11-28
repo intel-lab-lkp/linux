@@ -28,7 +28,7 @@ static struct gbaudio_module_info *find_gb_module(struct gbaudio_codec_info *cod
 	if (!name)
 		return NULL;
 
-	if (sscanf(name, "%s %d", begin, &dev_id) != 2)
+	if (sscanf(name, "%31s %d", begin, &dev_id) != 2)
 		return NULL;
 
 	dev_dbg(codec->dev, "%s:Find module#%d\n", __func__, dev_id);
