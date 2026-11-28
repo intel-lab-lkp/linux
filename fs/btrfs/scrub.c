@@ -1662,6 +1662,7 @@ static void scrub_stripe_reset_bitmaps(struct scrub_stripe *stripe)
 {
 	ASSERT(stripe->nr_sectors);
 	bitmap_zero(stripe->bitmaps, scrub_bitmap_nr_last * stripe->nr_sectors);
+	stripe->write_error_bitmap = 0;
 }
 
 /*
