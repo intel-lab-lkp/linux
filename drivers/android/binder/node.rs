@@ -615,12 +615,15 @@ impl Node {
         let weak = strong || inner.weak.count > 0;
         let has_weak = inner.weak.has_count;
 
-        if weak && !has_weak {
+        let inc_weak = weak && !has_weak;
+        let inc_strong = strong && !has_strong;
+
+        if inc_weak {
             inner.weak.has_count = true;
             inner.active_inc_refs += 1;
         }
 
-        if strong && !has_strong {
+        if inc_strong {
             inner.strong.has_count = true;
             inner.active_inc_refs += 1;
         }
@@ -640,17 +643,47 @@ impl Node {
         }
         drop(guard);
 
-        if weak && !has_weak {
-            self.write(writer, BR_INCREFS)?;
+        let mut write_res = Ok(());
+        let mut wrote_inc_weak = false;
+        let mut wrote_inc_strong = false;
+
+        if inc_weak {
+            write_res = self.write(writer, BR_INCREFS);
+            if write_res.is_ok() {
+                wrote_inc_weak = true;
+            }
         }
-        if strong && !has_strong {
-            self.write(writer, BR_ACQUIRE)?;
+        if write_res.is_ok() && inc_strong {
+            write_res = self.write(writer, BR_ACQUIRE);
+            if write_res.is_ok() {
+                wrote_inc_strong = true;
+            }
         }
-        if should_drop_strong {
-            self.write(writer, BR_RELEASE)?;
+        if write_res.is_ok() && should_drop_strong {
+            write_res = self.write(writer, BR_RELEASE);
         }
-        if should_drop_weak {
-            self.write(writer, BR_DECREFS)?;
+        if write_res.is_ok() && should_drop_weak {
+            write_res = self.write(writer, BR_DECREFS);
+        }
+
+        if let Err(err) = write_res {
+            let mut guard = self.owner.inner.lock();
+            let inner = self.inner.access_mut(&mut guard);
+            if inc_weak && !wrote_inc_weak {
+                inner.weak.has_count = false;
+                inner.active_inc_refs -= 1;
+            }
+            if inc_strong && !wrote_inc_strong {
+                inner.strong.has_count = false;
+                inner.active_inc_refs -= 1;
+            }
+            if should_drop_strong {
+                inner.strong.has_count = true;
+            }
+            if should_drop_weak {
+                inner.weak.has_count = true;
+            }
+            return Err(err);
         }
 
         Ok(true)
