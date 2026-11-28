@@ -1097,7 +1097,7 @@ kernel::list::impl_list_item! {
 impl DeliverToRead for NodeDeath {
     fn do_work(
         self: DArc<Self>,
-        _thread: &Thread,
+        thread: &Thread,
         writer: &mut BinderReturnWriter<'_>,
     ) -> Result<bool> {
         let done = {
@@ -1129,8 +1129,33 @@ impl DeliverToRead for NodeDeath {
             BR_DEAD_BINDER
         };
 
-        writer.write_code(cmd)?;
-        writer.write_payload(&cookie)?;
+        let res = (|| -> Result {
+            writer.write_code(cmd)?;
+            writer.write_payload(&cookie)?;
+            Ok(())
+        })();
+
+        if res.is_err() {
+            let should_requeue = if cmd == BR_DEAD_BINDER {
+                self.process.remove_from_delivered_deaths(&self) && !self.inner.lock().aborted
+            } else {
+                !self.inner.lock().aborted
+            };
+
+            if should_requeue {
+                let process = self.process.clone();
+                if let Some(death) = ListArc::try_from_arc_or_drop(self) {
+                    if cmd == BR_DEAD_BINDER {
+                        let _ = process.push_work(death);
+                    } else {
+                        let _ = thread.push_work_if_looper(death);
+                    }
+                }
+            }
+        }
+
+        res?;
+
         // DEAD_BINDER notifications can cause transactions, so stop processing work items when we
         // get to a death notification.
         Ok(cmd != BR_DEAD_BINDER)

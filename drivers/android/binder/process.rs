@@ -957,12 +957,11 @@ impl Process {
             .clone(strong)
     }
 
-    pub(crate) fn remove_from_delivered_deaths(&self, death: &DArc<NodeDeath>) {
+    pub(crate) fn remove_from_delivered_deaths(&self, death: &DArc<NodeDeath>) -> bool {
         let mut inner = self.inner.lock();
         // SAFETY: By the invariant on the `delivered_links` field, this is the right linked list.
         let removed = unsafe { inner.delivered_deaths.remove(death) };
-        drop(inner);
-        drop(removed);
+        removed.is_some()
     }
 
     pub(crate) fn update_ref(
