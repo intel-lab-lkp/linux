@@ -1879,6 +1879,7 @@ static int irdma_dec_refcnt_listen(struct irdma_cm_core *cm_core,
 	struct list_head reset_list;
 	struct irdma_cm_info nfo;
 	enum irdma_cm_node_state old_state;
+	bool free_listener;
 	unsigned long flags;
 
 	trace_irdma_dec_refcnt_listen(listener, __builtin_return_address(0));
@@ -1912,11 +1913,13 @@ static int irdma_dec_refcnt_listen(struct irdma_cm_core *cm_core,
 		}
 	}
 
-	if (refcount_dec_and_test(&listener->refcnt)) {
-		spin_lock_irqsave(&cm_core->listen_list_lock, flags);
+	spin_lock_irqsave(&cm_core->listen_list_lock, flags);
+	free_listener = refcount_dec_and_test(&listener->refcnt);
+	if (free_listener)
 		list_del(&listener->list);
-		spin_unlock_irqrestore(&cm_core->listen_list_lock, flags);
+	spin_unlock_irqrestore(&cm_core->listen_list_lock, flags);
 
+	if (free_listener) {
 		if (apbvt_del)
 			irdma_del_apbvt(listener->iwdev,
 					listener->apbvt_entry);
