@@ -94,8 +94,13 @@ static u64 __compute_hcr(struct kvm_vcpu *vcpu)
 		if (guest_hcr & HCR_EL2_NV) {
 			u64 va = __fix_to_virt(vncr_fixmap(smp_processor_id()));
 
-			/* Inherit the low bits from the actual register */
-			va |= __vcpu_sys_reg(vcpu, VNCR_EL2) & GENMASK(PAGE_SHIFT - 1, 0);
+			/*
+			 * The fixmap maps the host page that contains the VNCR
+			 * page. Locate the VNCR page in it from its PA: with a
+			 * smaller guest granule, the VA may have another offset.
+			 */
+			if (host_data_test_flag(L1_VNCR_MAPPED))
+				va |= kvm_vncr_page_offset(vcpu);
 			write_sysreg_s(va, SYS_VNCR_EL2);
 
 			/* Force NV2 in case the guest is forgetful... */
