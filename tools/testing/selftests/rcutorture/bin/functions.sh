@@ -227,27 +227,31 @@ identify_qemu_append () {
 	fi
 }
 
-# identify_qemu_args qemu-cmd serial-file
+# identify_qemu_args qemu-cmd serial-file [qemu-args]
 #
-# Output arguments for qemu arguments based on the TORTURE_QEMU_MAC
-# and TORTURE_QEMU_INTERACTIVE environment variables.
+# QEMU uses the last -cpu option, so emit the default before qemu-args.
 identify_qemu_args () {
-	local KVM_CPU=""
 	case "$1" in
 	qemu-system-x86_64)
-		KVM_CPU=kvm64
+		echo -cpu kvm64
 		;;
 	qemu-system-i386)
-		KVM_CPU=kvm32
+		echo -cpu kvm32
+		;;
+	qemu-system-aarch64)
+		echo -cpu host
 		;;
 	esac
+	if test -n "${3-}"
+	then
+		printf '%s\n' "$3"
+	fi
 	case "$1" in
 	qemu-system-x86_64|qemu-system-i386)
 		echo -machine q35,accel=kvm
-		echo -cpu ${KVM_CPU}
 		;;
 	qemu-system-aarch64)
-		echo -machine virt,gic-version=host -cpu host
+		echo -machine virt,gic-version=host
 		;;
 	qemu-system-ppc64)
 		echo -M pseries -nodefaults
