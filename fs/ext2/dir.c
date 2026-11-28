@@ -412,10 +412,36 @@ found:
  */
 struct ext2_dir_entry_2 *ext2_dotdot(struct inode *dir, struct folio **foliop)
 {
+	unsigned int chunk_size = ext2_chunk_size(dir);
 	ext2_dirent *de = ext2_get_folio(dir, 0, 0, foliop);
+	unsigned int dot_len, dotdot_len;
 
-	if (!IS_ERR(de))
-		return ext2_next_entry(de);
+	if (IS_ERR(de))
+		return NULL;
+
+	if (de->name_len != 1 || de->name[0] != '.' ||
+	    le32_to_cpu(de->inode) != dir->i_ino)
+		goto bad;
+
+	dot_len = ext2_rec_len_from_disk(de->rec_len);
+	if (dot_len < EXT2_DIR_REC_LEN(1) ||
+	    dot_len > chunk_size - EXT2_DIR_REC_LEN(2))
+		goto bad;
+
+	de = ext2_next_entry(de);
+	dotdot_len = ext2_rec_len_from_disk(de->rec_len);
+	if (de->name_len != 2 || de->name[0] != '.' || de->name[1] != '.' ||
+	    !le32_to_cpu(de->inode) || dotdot_len < EXT2_DIR_REC_LEN(2) ||
+	    dotdot_len > chunk_size - dot_len)
+		goto bad;
+
+	return de;
+
+bad:
+	ext2_error(dir->i_sb, __func__,
+		   "directory #%llu has invalid '.' or '..' entry",
+		   (unsigned long long)dir->i_ino);
+	folio_release_kmap(*foliop, de);
 	return NULL;
 }
 
