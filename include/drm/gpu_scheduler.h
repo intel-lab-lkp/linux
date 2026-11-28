@@ -627,6 +627,7 @@ struct drm_gpu_scheduler {
 	bool				free_guilty;
 	bool				pause_submit;
 	bool				own_submit_wq;
+	struct mutex			pause_lock;
 	struct device			*dev;
 };
 

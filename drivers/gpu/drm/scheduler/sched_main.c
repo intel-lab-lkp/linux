@@ -138,8 +138,7 @@ bool drm_sched_can_queue(struct drm_gpu_scheduler *sched,
  */
 static void drm_sched_run_job_queue(struct drm_gpu_scheduler *sched)
 {
-	if (!drm_sched_is_stopped(sched))
-		queue_work(sched->submit_wq, &sched->work_run_job);
+	queue_work(sched->submit_wq, &sched->work_run_job);
 }
 
 /**
@@ -148,8 +147,7 @@ static void drm_sched_run_job_queue(struct drm_gpu_scheduler *sched)
  */
 static void drm_sched_run_free_queue(struct drm_gpu_scheduler *sched)
 {
-	if (!drm_sched_is_stopped(sched))
-		queue_work(sched->submit_wq, &sched->work_free_job);
+	queue_work(sched->submit_wq, &sched->work_free_job);
 }
 
 /**
@@ -1153,6 +1151,7 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
 	init_waitqueue_head(&sched->job_scheduled);
 	INIT_LIST_HEAD(&sched->pending_list);
 	spin_lock_init(&sched->job_list_lock);
+	mutex_init(&sched->pause_lock);
 	atomic_set(&sched->credit_count, 0);
 	INIT_DELAYED_WORK(&sched->work_tdr, drm_sched_job_timedout);
 	INIT_WORK(&sched->work_run_job, drm_sched_run_job_work);
@@ -1190,6 +1189,20 @@ static void drm_sched_cancel_remaining_jobs(struct drm_gpu_scheduler *sched)
 	}
 }
 
+static void drm_sched_wqueue_stop_locked(struct drm_gpu_scheduler *sched)
+{
+	lockdep_assert_held(&sched->pause_lock);
+
+	disable_work_sync(&sched->work_run_job);
+	disable_work_sync(&sched->work_free_job);
+
+	/*
+	 * Anything that observes pause_submit will also want to see the effects
+	 * of any of the previous memory operations.
+	 */
+	smp_store_release(&sched->pause_submit, true);
+}
+
 /**
  * drm_sched_fini - Destroy a gpu scheduler
  *
@@ -1212,13 +1225,15 @@ void drm_sched_fini(struct drm_gpu_scheduler *sched)
 {
 	int i;
 
-	drm_sched_wqueue_stop(sched);
+	/* Guarantee queue is paused for the entirety of the teardown */
+	guard(mutex)(&sched->pause_lock);
+	drm_sched_wqueue_stop_locked(sched);
 
 	/* Wakeup everyone stuck in drm_sched_entity_flush for this scheduler */
 	wake_up_all(&sched->job_scheduled);
 
 	/* Confirm no work left behind accessing device structures */
-	cancel_delayed_work_sync(&sched->work_tdr);
+	disable_delayed_work_sync(&sched->work_tdr);
 
 	/* Avoid memory leaks if supported by the driver. */
 	if (sched->ops->cancel_job)
@@ -1303,9 +1318,9 @@ EXPORT_SYMBOL(drm_sched_wqueue_ready);
  */
 void drm_sched_wqueue_stop(struct drm_gpu_scheduler *sched)
 {
-	WRITE_ONCE(sched->pause_submit, true);
-	cancel_work_sync(&sched->work_run_job);
-	cancel_work_sync(&sched->work_free_job);
+	guard(mutex)(&sched->pause_lock);
+
+	drm_sched_wqueue_stop_locked(sched);
 }
 EXPORT_SYMBOL(drm_sched_wqueue_stop);
 
@@ -1320,9 +1335,19 @@ EXPORT_SYMBOL(drm_sched_wqueue_stop);
  */
 void drm_sched_wqueue_start(struct drm_gpu_scheduler *sched)
 {
-	WRITE_ONCE(sched->pause_submit, false);
+	guard(mutex)(&sched->pause_lock);
+
+	enable_work(&sched->work_run_job);
+	enable_work(&sched->work_free_job);
+
 	queue_work(sched->submit_wq, &sched->work_run_job);
 	queue_work(sched->submit_wq, &sched->work_free_job);
+
+	/*
+	 * Anything that observes pause_submit will also want to see the effects
+	 * of any of the previous memory operations.
+	 */
+	smp_store_release(&sched->pause_submit, false);
 }
 EXPORT_SYMBOL(drm_sched_wqueue_start);
 
@@ -1334,7 +1359,12 @@ EXPORT_SYMBOL(drm_sched_wqueue_start);
  */
 bool drm_sched_is_stopped(struct drm_gpu_scheduler *sched)
 {
-	return READ_ONCE(sched->pause_submit);
+	/*
+	 * Ensure drm_sched_wqueue_{stop,start}() && drm_sched_is_stopped()
+	 * gives a consistent view to any observer that ensures no concurrent
+	 * starting or stopping operation is ongoing.
+	 */
+	return smp_load_acquire(&sched->pause_submit);
 }
 EXPORT_SYMBOL(drm_sched_is_stopped);
 
