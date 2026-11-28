@@ -1648,6 +1648,10 @@ fn ioctl_freeze(reader: &mut UserSliceReader) -> Result {
         }
     }
 
+    if procs.is_empty() {
+        return Err(EINVAL);
+    }
+
     for proc in procs {
         proc.ioctl_freeze(&info)?;
     }
