@@ -153,6 +153,13 @@ bool __bch_btree_ptr_invalid(struct cache_set *c, const struct bkey *k)
 	if (!KEY_PTRS(k) || !KEY_SIZE(k) || KEY_DIRTY(k))
 		goto bad;
 
+	/*
+	 * __ptr_invalid() skips pointers to a device index >= MAX_CACHES_PER_SET,
+	 * but btree nodes and uuids are always read from c->cache.
+	 */
+	if (KEY_SIZE(k) > c->cache->sb.bucket_size)
+		goto bad;
+
 	if (__ptr_invalid(c, k))
 		goto bad;
 
