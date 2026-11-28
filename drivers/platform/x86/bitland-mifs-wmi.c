@@ -139,6 +139,22 @@ static const struct bitland_mifs_quirks tm2135_quirks = {
 	.skip_ac_type_check = true,
 };
 
+/* GET reports 0 for an out-of-range QFAN value; treat it as balanced. */
+static const struct bitland_profile_entry tm2307_profile_entries[] = {
+	{ PLATFORM_PROFILE_LOW_POWER,	0x02 },
+	{ PLATFORM_PROFILE_BALANCED,	0x01 },
+	{ PLATFORM_PROFILE_BALANCED,	0x00, .no_set = true },
+	{ PLATFORM_PROFILE_PERFORMANCE,	0x03 },
+	{ PLATFORM_PROFILE_PERFORMANCE,	0x03, .battery = true },
+	{ PLATFORM_PROFILE_MAX_POWER,	0x04 },
+};
+
+static const struct bitland_mifs_quirks tm2307_quirks = {
+	.profile_entries = tm2307_profile_entries,
+	.num_profile_entries = ARRAY_SIZE(tm2307_profile_entries),
+	.skip_ac_type_check = true,
+};
+
 static const struct bitland_profile_entry tm2424_profile_entries[] = {
 	{ PLATFORM_PROFILE_LOW_POWER,   0x02 },
 	{ PLATFORM_PROFILE_LOW_POWER,   0x0a, true },
@@ -168,6 +184,13 @@ static const struct dmi_system_id bitland_mifs_dmi_table[] = {
 			DMI_EXACT_MATCH(DMI_BOARD_NAME, "TM2135"),
 		},
 		.driver_data = (void *)&tm2135_quirks,
+	},
+	{
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "XIAOMI"),
+			DMI_EXACT_MATCH(DMI_BOARD_NAME, "TM2307"),
+		},
+		.driver_data = (void *)&tm2307_quirks,
 	},
 	{
 		.matches = {
