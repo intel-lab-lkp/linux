@@ -548,6 +548,7 @@ struct hfs_bnode *hfs_bmap_alloc(struct hfs_btree *tree)
 	struct hfs_bmap_ctx ctx;
 	struct page *page;
 	u32 nidx, idx;
+	u32 max_nodes, nodes_seen = 1;
 	u8 *data, byte, m;
 	int i, res;
 
@@ -556,6 +557,9 @@ struct hfs_bnode *hfs_bmap_alloc(struct hfs_btree *tree)
 	res = hfs_bmap_reserve(tree, 1);
 	if (res)
 		return ERR_PTR(res);
+
+	max_nodes = min_t(u64, tree->node_count,
+			  tree->inode->i_size >> tree->node_size_shift);
 
 	nidx = 0;
 	node = hfs_bnode_find(tree, nidx);
@@ -606,8 +610,15 @@ struct hfs_bnode *hfs_bmap_alloc(struct hfs_btree *tree)
 			hfs_dbg("create new bmap node\n");
 			next_node = hfs_bmap_new_bmap(node, idx);
 			hfs_btree_write(tree);
-		} else
+		} else {
+			if (nodes_seen >= max_nodes) {
+				pr_err("invalid btree map node chain\n");
+				hfs_bnode_put(node);
+				return ERR_PTR(-EIO);
+			}
+			nodes_seen++;
 			next_node = hfs_bnode_find(tree, nidx);
+		}
 		hfs_bnode_put(node);
 		if (IS_ERR(next_node))
 			return next_node;
