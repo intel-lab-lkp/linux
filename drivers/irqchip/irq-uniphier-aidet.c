@@ -198,6 +198,13 @@ static int uniphier_aidet_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void uniphier_aidet_remove(struct platform_device *pdev)
+{
+	struct uniphier_aidet_priv *priv = platform_get_drvdata(pdev);
+
+	irq_domain_remove(priv->domain);
+}
+
 static int __maybe_unused uniphier_aidet_suspend(struct device *dev)
 {
 	struct uniphier_aidet_priv *priv = dev_get_drvdata(dev);
@@ -242,6 +249,7 @@ static const struct of_device_id uniphier_aidet_match[] = {
 
 static struct platform_driver uniphier_aidet_driver = {
 	.probe = uniphier_aidet_probe,
+	.remove = uniphier_aidet_remove,
 	.driver = {
 		.name = "uniphier-aidet",
 		.of_match_table = uniphier_aidet_match,
