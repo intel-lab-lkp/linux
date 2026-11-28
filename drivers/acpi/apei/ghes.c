@@ -33,8 +33,10 @@
 #include <linux/mutex.h>
 #include <linux/ratelimit.h>
 #include <linux/vmalloc.h>
+#include <linux/cpumask.h>
 #include <linux/irq_work.h>
 #include <linux/llist.h>
+#include <linux/percpu.h>
 #include <linux/genalloc.h>
 #include <linux/kfifo.h>
 #include <linux/pci.h>
@@ -1339,18 +1341,25 @@ static struct notifier_block ghes_notifier_hed = {
  * Memory from the ghes_estatus_pool is also used with the ghes_estatus_cache
  * to suppress frequent messages.
  */
-static struct llist_head ghes_estatus_llist;
-static struct irq_work ghes_proc_irq_work;
+struct ghes_estatus_work {
+	struct llist_head llist;
+	struct irq_work irq_work;
+};
+
+static DEFINE_PER_CPU(struct ghes_estatus_work, ghes_estatus_work);
 
 static void ghes_proc_in_irq(struct irq_work *irq_work)
 {
+	struct ghes_estatus_work *ew = container_of(irq_work,
+						    struct ghes_estatus_work,
+						    irq_work);
 	struct llist_node *llnode, *next;
 	struct ghes_estatus_node *estatus_node;
 	struct acpi_hest_generic *generic;
 	struct acpi_hest_generic_status *estatus;
 	u32 len, node_len;
 
-	llnode = llist_del_all(&ghes_estatus_llist);
+	llnode = llist_del_all(&ew->llist);
 	/*
 	 * Because the time order of estatus in list is reversed,
 	 * revert it back to proper order.
@@ -1384,21 +1393,34 @@ static void ghes_print_queued_estatus(void)
 	struct ghes_estatus_node *estatus_node;
 	struct acpi_hest_generic *generic;
 	struct acpi_hest_generic_status *estatus;
+	int cpu;
 
-	llnode = llist_del_all(&ghes_estatus_llist);
-	/*
-	 * Because the time order of estatus in list is reversed,
-	 * revert it back to proper order.
-	 */
-	llnode = llist_reverse_order(llnode);
-	while (llnode) {
-		estatus_node = llist_entry(llnode, struct ghes_estatus_node,
-					   llnode);
-		estatus = GHES_ESTATUS_FROM_NODE(estatus_node);
-		generic = estatus_node->generic;
-		ghes_print_estatus(NULL, generic, estatus);
-		llnode = llnode->next;
+	for_each_possible_cpu(cpu) {
+		llnode = llist_del_all(per_cpu_ptr(&ghes_estatus_work.llist,
+						   cpu));
+		/*
+		 * Because the time order of estatus in list is reversed,
+		 * revert it back to proper order.
+		 */
+		llnode = llist_reverse_order(llnode);
+		while (llnode) {
+			estatus_node = llist_entry(llnode,
+						   struct ghes_estatus_node,
+						   llnode);
+			estatus = GHES_ESTATUS_FROM_NODE(estatus_node);
+			generic = estatus_node->generic;
+			ghes_print_estatus(NULL, generic, estatus);
+			llnode = llnode->next;
+		}
 	}
+}
+
+static void ghes_sync_irq_work(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		irq_work_sync(per_cpu_ptr(&ghes_estatus_work.irq_work, cpu));
 }
 
 static int ghes_in_nmi_queue_one_entry(struct ghes *ghes,
@@ -1461,7 +1483,7 @@ static int ghes_in_nmi_queue_one_entry(struct ghes *ghes,
 		goto no_work;
 	}
 
-	llist_add(&estatus_node->llnode, &ghes_estatus_llist);
+	llist_add(&estatus_node->llnode, this_cpu_ptr(&ghes_estatus_work.llist));
 
 	return rc;
 
@@ -1483,10 +1505,9 @@ static int __maybe_unused ghes_in_nmi_spool_from_list(struct list_head *rcu_list
 		if (!ghes_in_nmi_queue_one_entry(ghes, fixmap_idx))
 			ret = 0;
 	}
-	rcu_read_unlock();
-
 	if (IS_ENABLED(CONFIG_ARCH_HAVE_NMI_SAFE_CMPXCHG) && !ret)
-		irq_work_queue(&ghes_proc_irq_work);
+		irq_work_queue(this_cpu_ptr(&ghes_estatus_work.irq_work));
+	rcu_read_unlock();
 
 	return ret;
 }
@@ -1600,6 +1621,7 @@ static void ghes_sea_remove(struct ghes *ghes)
 	mutex_unlock(&ghes_list_mutex);
 	ghes_unmap_error_status(ghes);
 	synchronize_rcu();
+	ghes_sync_irq_work();
 }
 #else /* CONFIG_ACPI_APEI_SEA */
 static inline int ghes_sea_add(struct ghes *ghes) { return -EINVAL; }
@@ -1663,10 +1685,11 @@ static void ghes_nmi_remove(struct ghes *ghes)
 	ghes_unmap_error_status(ghes);
 
 	/*
-	 * To synchronize with NMI handler, ghes can only be
-	 * freed after NMI handler finishes.
+	 * To synchronize with NMI handler and any queued estatus work,
+	 * ghes can only be freed after both complete.
 	 */
 	synchronize_rcu();
+	ghes_sync_irq_work();
 }
 #else /* CONFIG_HAVE_ACPI_APEI_NMI */
 static inline int ghes_nmi_add(struct ghes *ghes) { return -EINVAL; }
@@ -1675,14 +1698,22 @@ static inline void ghes_nmi_remove(struct ghes *ghes) { }
 
 static void ghes_nmi_init_cxt(void)
 {
-	init_irq_work(&ghes_proc_irq_work, ghes_proc_in_irq);
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct ghes_estatus_work *ew =
+			per_cpu_ptr(&ghes_estatus_work, cpu);
+
+		init_llist_head(&ew->llist);
+		init_irq_work(&ew->irq_work, ghes_proc_in_irq);
+	}
 }
 
 static int __ghes_sdei_callback(struct ghes *ghes,
 				enum fixed_addresses fixmap_idx)
 {
 	if (!ghes_in_nmi_queue_one_entry(ghes, fixmap_idx)) {
-		irq_work_queue(&ghes_proc_irq_work);
+		irq_work_queue(this_cpu_ptr(&ghes_estatus_work.irq_work));
 
 		return 0;
 	}
@@ -1921,6 +1952,7 @@ static void ghes_remove(struct platform_device *ghes_dev)
 				ERR_PTR(rc));
 			return;
 		}
+		ghes_sync_irq_work();
 		break;
 	default:
 		BUG();
