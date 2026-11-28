@@ -168,6 +168,11 @@ ls_extirq_parse_map(struct ls_extirq_data *priv, struct device_node *node)
 	return 0;
 }
 
+static void ls_extirq_remove_domain(void *data)
+{
+	irq_domain_remove(data);
+}
+
 static int ls_extirq_probe(struct platform_device *pdev)
 {
 	struct irq_domain *domain, *parent_domain;
@@ -209,7 +214,7 @@ static int ls_extirq_probe(struct platform_device *pdev)
 	if (!domain)
 		return dev_err_probe(dev, -ENOMEM, "Failed to add IRQ domain\n");
 
-	return 0;
+	return devm_add_action_or_reset(dev, ls_extirq_remove_domain, domain);
 }
 
 static const struct of_device_id ls_extirq_dt_ids[] = {
