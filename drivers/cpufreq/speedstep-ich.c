@@ -357,8 +357,10 @@ static int __init speedstep_init(void)
 		return -EINVAL;
 	}
 
-	if (speedstep_find_register())
+	if (speedstep_find_register()) {
+		pci_dev_put(speedstep_chipset_dev);
 		return -ENODEV;
+	}
 
 	return cpufreq_register_driver(&speedstep_driver);
 }
