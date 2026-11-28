@@ -19,7 +19,8 @@
  */
 static inline unsigned int kfifo_unused(struct __kfifo *fifo)
 {
-	return (fifo->mask + 1) - (fifo->in - fifo->out);
+	/* pairs with the consumer's smp_store_release() of fifo->out */
+	return (fifo->mask + 1) - (fifo->in - smp_load_acquire(&fifo->out));
 }
 
 int __kfifo_alloc_node(struct __kfifo *fifo, unsigned int size,
@@ -104,11 +105,6 @@ static void kfifo_copy_in(struct __kfifo *fifo, const void *src,
 
 	memcpy(fifo->data + off, src, l);
 	memcpy(fifo->data, src + l, len - l);
-	/*
-	 * make sure that the data in the fifo is up to date before
-	 * incrementing the fifo->in index counter
-	 */
-	smp_wmb();
 }
 
 unsigned int __kfifo_in(struct __kfifo *fifo,
@@ -121,7 +117,8 @@ unsigned int __kfifo_in(struct __kfifo *fifo,
 		len = l;
 
 	kfifo_copy_in(fifo, buf, len, fifo->in);
-	fifo->in += len;
+	/* publish the data before the new fifo->in */
+	smp_store_release(&fifo->in, fifo->in + len);
 	return len;
 }
 EXPORT_SYMBOL(__kfifo_in);
@@ -143,11 +140,6 @@ static void kfifo_copy_out(struct __kfifo *fifo, void *dst,
 
 	memcpy(dst, fifo->data + off, l);
 	memcpy(dst + l, fifo->data, len - l);
-	/*
-	 * make sure that the data is copied before
-	 * incrementing the fifo->out index counter
-	 */
-	smp_wmb();
 }
 
 unsigned int __kfifo_out_peek(struct __kfifo *fifo,
@@ -155,7 +147,8 @@ unsigned int __kfifo_out_peek(struct __kfifo *fifo,
 {
 	unsigned int l;
 
-	l = fifo->in - fifo->out;
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	l = smp_load_acquire(&fifo->in) - fifo->out;
 	if (len > l)
 		len = l;
 
@@ -173,7 +166,8 @@ unsigned int __kfifo_out_linear(struct __kfifo *fifo,
 	if (tail)
 		*tail = off;
 
-	return min3(n, fifo->in - fifo->out, size - off);
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	return min3(n, smp_load_acquire(&fifo->in) - fifo->out, size - off);
 }
 EXPORT_SYMBOL(__kfifo_out_linear);
 
@@ -181,7 +175,8 @@ unsigned int __kfifo_out(struct __kfifo *fifo,
 		void *buf, unsigned int len)
 {
 	len = __kfifo_out_peek(fifo, buf, len);
-	fifo->out += len;
+	/* finish reading the data before the new fifo->out */
+	smp_store_release(&fifo->out, fifo->out + len);
 	return len;
 }
 EXPORT_SYMBOL(__kfifo_out);
@@ -211,11 +206,6 @@ static unsigned long kfifo_copy_from_user(struct __kfifo *fifo,
 		if (unlikely(ret))
 			ret = DIV_ROUND_UP(ret, esize);
 	}
-	/*
-	 * make sure that the data in the fifo is up to date before
-	 * incrementing the fifo->in index counter
-	 */
-	smp_wmb();
 	*copied = len - ret * esize;
 	/* return the number of elements which are not copied */
 	return ret;
@@ -242,7 +232,8 @@ int __kfifo_from_user(struct __kfifo *fifo, const void __user *from,
 		err = -EFAULT;
 	} else
 		err = 0;
-	fifo->in += len;
+	/* publish the data before the new fifo->in */
+	smp_store_release(&fifo->in, fifo->in + len);
 	return err;
 }
 EXPORT_SYMBOL(__kfifo_from_user);
@@ -271,11 +262,6 @@ static unsigned long kfifo_copy_to_user(struct __kfifo *fifo, void __user *to,
 		if (unlikely(ret))
 			ret = DIV_ROUND_UP(ret, esize);
 	}
-	/*
-	 * make sure that the data is copied before
-	 * incrementing the fifo->out index counter
-	 */
-	smp_wmb();
 	*copied = len - ret * esize;
 	/* return the number of elements which are not copied */
 	return ret;
@@ -292,7 +278,8 @@ int __kfifo_to_user(struct __kfifo *fifo, void __user *to,
 	if (esize != 1)
 		len /= esize;
 
-	l = fifo->in - fifo->out;
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	l = smp_load_acquire(&fifo->in) - fifo->out;
 	if (len > l)
 		len = l;
 	ret = kfifo_copy_to_user(fifo, to, len, fifo->out, copied);
@@ -301,7 +288,8 @@ int __kfifo_to_user(struct __kfifo *fifo, void __user *to,
 		err = -EFAULT;
 	} else
 		err = 0;
-	fifo->out += len;
+	/* finish reading the data before the new fifo->out */
+	smp_store_release(&fifo->out, fifo->out + len);
 	return err;
 }
 EXPORT_SYMBOL(__kfifo_to_user);
@@ -440,7 +428,8 @@ unsigned int __kfifo_in_r(struct __kfifo *fifo, const void *buf,
 	__kfifo_poke_n(fifo, len, recsize);
 
 	kfifo_copy_in(fifo, buf, len, fifo->in + recsize);
-	fifo->in += len + recsize;
+	/* publish the data before the new fifo->in */
+	smp_store_release(&fifo->in, fifo->in + len + recsize);
 	return len;
 }
 EXPORT_SYMBOL(__kfifo_in_r);
@@ -462,7 +451,8 @@ unsigned int __kfifo_out_peek_r(struct __kfifo *fifo, void *buf,
 {
 	unsigned int n;
 
-	if (fifo->in == fifo->out)
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	if (smp_load_acquire(&fifo->in) == fifo->out)
 		return 0;
 
 	return kfifo_out_copy_r(fifo, buf, len, recsize, &n);
@@ -472,7 +462,8 @@ EXPORT_SYMBOL(__kfifo_out_peek_r);
 unsigned int __kfifo_out_linear_r(struct __kfifo *fifo,
 		unsigned int *tail, unsigned int n, size_t recsize)
 {
-	if (fifo->in == fifo->out)
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	if (smp_load_acquire(&fifo->in) == fifo->out)
 		return 0;
 
 	if (tail)
@@ -487,11 +478,13 @@ unsigned int __kfifo_out_r(struct __kfifo *fifo, void *buf,
 {
 	unsigned int n;
 
-	if (fifo->in == fifo->out)
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	if (smp_load_acquire(&fifo->in) == fifo->out)
 		return 0;
 
 	len = kfifo_out_copy_r(fifo, buf, len, recsize, &n);
-	fifo->out += n + recsize;
+	/* finish reading the data before the new fifo->out */
+	smp_store_release(&fifo->out, fifo->out + n + recsize);
 	return len;
 }
 EXPORT_SYMBOL(__kfifo_out_r);
@@ -501,7 +494,8 @@ void __kfifo_skip_r(struct __kfifo *fifo, size_t recsize)
 	unsigned int n;
 
 	n = __kfifo_peek_n(fifo, recsize);
-	fifo->out += n + recsize;
+	/* finish reading the data before the new fifo->out */
+	smp_store_release(&fifo->out, fifo->out + n + recsize);
 }
 EXPORT_SYMBOL(__kfifo_skip_r);
 
@@ -524,7 +518,8 @@ int __kfifo_from_user_r(struct __kfifo *fifo, const void __user *from,
 		*copied = 0;
 		return -EFAULT;
 	}
-	fifo->in += len + recsize;
+	/* publish the data before the new fifo->in */
+	smp_store_release(&fifo->in, fifo->in + len + recsize);
 	return 0;
 }
 EXPORT_SYMBOL(__kfifo_from_user_r);
@@ -535,7 +530,8 @@ int __kfifo_to_user_r(struct __kfifo *fifo, void __user *to,
 	unsigned long ret;
 	unsigned int n;
 
-	if (fifo->in == fifo->out) {
+	/* pairs with the producer's smp_store_release() of fifo->in */
+	if (smp_load_acquire(&fifo->in) == fifo->out) {
 		*copied = 0;
 		return 0;
 	}
@@ -549,7 +545,8 @@ int __kfifo_to_user_r(struct __kfifo *fifo, void __user *to,
 		*copied = 0;
 		return -EFAULT;
 	}
-	fifo->out += n + recsize;
+	/* finish reading the data before the new fifo->out */
+	smp_store_release(&fifo->out, fifo->out + n + recsize);
 	return 0;
 }
 EXPORT_SYMBOL(__kfifo_to_user_r);

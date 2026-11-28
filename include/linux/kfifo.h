@@ -320,7 +320,8 @@ __kfifo_uint_must_check_helper( \
 	if (__recsize) \
 		__kfifo_skip_r(__kfifo, __recsize); \
 	else \
-		__kfifo->out += (count); \
+		/* pairs with the producer's smp_load_acquire() of out */ \
+		smp_store_release(&__kfifo->out, __kfifo->out + (count)); \
 } while(0)
 
 /**
@@ -448,15 +449,17 @@ __kfifo_int_must_check_helper( \
 		__ret = __kfifo_in_r(__kfifo, &__val, sizeof(__val), \
 			__recsize); \
 	else { \
-		__ret = !kfifo_is_full(__tmp); \
+		/* pairs with the consumer's smp_store_release() of out */ \
+		__ret = __kfifo->in - smp_load_acquire(&__kfifo->out) <= \
+			__kfifo->mask; \
 		if (__ret) { \
 			(__is_kfifo_ptr(__tmp) ? \
 			((typeof(__tmp->type))__kfifo->data) : \
 			(__tmp->buf) \
 			)[__kfifo->in & __tmp->kfifo.mask] = \
 				*(typeof(__tmp->type))&__val; \
-			smp_wmb(); \
-			__kfifo->in++; \
+			/* publish the element before the new in */ \
+			smp_store_release(&__kfifo->in, __kfifo->in + 1); \
 		} \
 	} \
 	__ret; \
@@ -486,15 +489,16 @@ __kfifo_uint_must_check_helper( \
 		__ret = __kfifo_out_r(__kfifo, __val, sizeof(*__val), \
 			__recsize); \
 	else { \
-		__ret = !kfifo_is_empty(__tmp); \
+		/* pairs with the producer's smp_store_release() of in */ \
+		__ret = smp_load_acquire(&__kfifo->in) != __kfifo->out; \
 		if (__ret) { \
 			*(typeof(__tmp->type))__val = \
 				(__is_kfifo_ptr(__tmp) ? \
 				((typeof(__tmp->type))__kfifo->data) : \
 				(__tmp->buf) \
 				)[__kfifo->out & __tmp->kfifo.mask]; \
-			smp_wmb(); \
-			__kfifo->out++; \
+			/* finish reading the element before the new out */ \
+			smp_store_release(&__kfifo->out, __kfifo->out + 1); \
 		} \
 	} \
 	__ret; \
@@ -525,14 +529,14 @@ __kfifo_uint_must_check_helper( \
 		__ret = __kfifo_out_peek_r(__kfifo, __val, sizeof(*__val), \
 			__recsize); \
 	else { \
-		__ret = !kfifo_is_empty(__tmp); \
+		/* pairs with the producer's smp_store_release() of in */ \
+		__ret = smp_load_acquire(&__kfifo->in) != __kfifo->out; \
 		if (__ret) { \
 			*(typeof(__tmp->type))__val = \
 				(__is_kfifo_ptr(__tmp) ? \
 				((typeof(__tmp->type))__kfifo->data) : \
 				(__tmp->buf) \
 				)[__kfifo->out & __tmp->kfifo.mask]; \
-			smp_wmb(); \
 		} \
 	} \
 	__ret; \
