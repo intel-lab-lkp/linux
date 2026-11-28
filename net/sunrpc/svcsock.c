@@ -1660,8 +1660,16 @@ int svc_addsock(struct svc_serv *serv, struct net *net, const int fd,
 	if (salen >= 0)
 		svc_xprt_set_local(&svsk->sk_xprt, sin, salen);
 	svsk->sk_xprt.xpt_cred = get_cred(cred);
+
+	/*
+	 * Format the name while this thread still owns the transport
+	 * exclusively.  svc_add_new_perm_xprt() clears XPT_BUSY, and an
+	 * nfsd thread can then delete and free the transport before
+	 * svc_add_new_perm_xprt() has returned.
+	 */
+	err = svc_one_sock_name(svsk, name_return, len);
 	svc_add_new_perm_xprt(serv, &svsk->sk_xprt);
-	return svc_one_sock_name(svsk, name_return, len);
+	return err;
 out:
 	sockfd_put(so);
 	return err;
