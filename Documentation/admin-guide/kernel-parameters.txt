@@ -652,8 +652,18 @@ Kernel parameters
 			Format: integer
 
 	bootconfig	[KNL,EARLY]
+	bootconfig=[+][<sel>][,<sel>...]
 			Extended command line options can be added to an initrd
 			and this will cause the kernel to look for it.
+			When multiple bootconfig files are attached to the
+			initrd, each <sel> may be a bootconfig <id>, a 0-based
+			<index>, or empty (selecting index 0, e.g.
+			"bootconfig=,debug"). Selected configs are merged in
+			initrd stack order. Bare "bootconfig" selects index 0;
+			leading "+" appends to a prior selection (or to index 0
+			if none preceded it); empty "bootconfig=" clears any
+			prior selection (unless CONFIG_BOOT_CONFIG_FORCE=y is
+			set, which forces index 0 when no config is selected).
 
 			See Documentation/admin-guide/bootconfig.rst
 
