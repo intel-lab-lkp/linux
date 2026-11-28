@@ -170,6 +170,9 @@ static void iowarrior_callback(struct urb *urb)
 		goto exit;
 	}
 
+	if (urb->actual_length < dev->report_size)
+		goto exit;
+
 	intr_idx = atomic_read(&dev->intr_idx);
 	/* aux_idx become previous intr_idx */
 	aux_idx = (intr_idx == 0) ? (MAX_INTERRUPT_BUFFER - 1) : (intr_idx - 1);
