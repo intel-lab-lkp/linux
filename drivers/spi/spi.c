@@ -5390,8 +5390,25 @@ static int of_spi_notify(struct notifier_block *nb, unsigned long action,
 		if (spi == NULL)
 			return NOTIFY_OK;	/* No? not meant for us */
 
-		/* Unregister takes one ref away */
-		spi_unregister_device(spi);
+		/*
+		 * Serialize against spi_unregister_controller. The device
+		 * can be unregistered concurrently by its controller being
+		 * torn down (e.g. on surprise hot removal of the underlying
+		 * bus hosting the controller).
+		 */
+		ctlr = spi->controller;
+		if (IS_ENABLED(CONFIG_SPI_DYNAMIC))
+			mutex_lock(&ctlr->add_lock);
+
+		/*
+		 * Recheck under the lock as whichever context executes first
+		 * will depopulate the flag.
+		 */
+		if (of_node_check_flag(rd->dn, OF_POPULATED))
+			spi_unregister_device(spi); /* takes one ref away */
+
+		if (IS_ENABLED(CONFIG_SPI_DYNAMIC))
+			mutex_unlock(&ctlr->add_lock);
 
 		/* And put the reference of the find */
 		put_device(&spi->dev);
