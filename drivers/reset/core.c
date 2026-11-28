@@ -1072,6 +1072,36 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 	offset = args->args[0];
 	flags = args->args[1];
 
+	struct gpio_device *gdev __free(gpio_device_put) =
+			gpio_device_find_by_fwnode(args->fwnode);
+	if (!gdev)
+		return -EPROBE_DEFER;
+
+#if IS_ENABLED(CONFIG_OF_GPIO)
+	if (is_of_node(args->fwnode)) {
+		struct gpio_chip *chip = gpio_device_get_chip(gdev);
+
+		if (chip && chip->of_xlate) {
+			struct of_phandle_args of_args;
+			u32 of_flags = flags;
+			unsigned int i;
+			int xlate_ret;
+
+			of_args.np = to_of_node(args->fwnode);
+			of_args.args_count = args->nargs;
+			for (i = 0; i < args->nargs; i++)
+				of_args.args[i] = args->args[i];
+
+			xlate_ret = chip->of_xlate(chip, &of_args, &of_flags);
+			if (xlate_ret < 0)
+				return xlate_ret;
+
+			offset = xlate_ret;
+			flags = of_flags;
+		}
+	}
+#endif
+
 	/*
 	 * Later we map GPIO flags between OF and Linux, however not all
 	 * constants from include/dt-bindings/gpio/gpio.h and
@@ -1085,11 +1115,6 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 		       flags, offset);
 		return -EINVAL;
 	}
-
-	struct gpio_device *gdev __free(gpio_device_put) =
-			gpio_device_find_by_fwnode(args->fwnode);
-	if (!gdev)
-		return -EPROBE_DEFER;
 
 	guard(mutex)(&reset_gpio_lookup_mutex);
 
