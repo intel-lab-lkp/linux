@@ -586,7 +586,7 @@ int led_classdev_register_ext(struct device *parent,
 	mutex_unlock(&led_cdev->led_access);
 
 	dev_dbg(parent, "Registered led device: %s\n",
-			led_cdev->name);
+		dev_name(led_cdev->dev));
 
 	return 0;
 }
