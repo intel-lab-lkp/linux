@@ -241,7 +241,16 @@ static int pic32mzda_clk_probe(struct platform_device *pdev)
 
 	/* register NMI for failsafe clock monitor */
 	cd->failsafe_notifier.notifier_call = pic32_fscm_nmi;
-	return register_nmi_notifier(&cd->failsafe_notifier);
+	ret = register_nmi_notifier(&cd->failsafe_notifier);
+	if (ret)
+		of_clk_del_provider(np);
+
+	return ret;
+}
+
+static void pic32mzda_clk_remove(struct platform_device *pdev)
+{
+	of_clk_del_provider(pdev->dev.of_node);
 }
 
 static const struct of_device_id pic32mzda_clk_match_table[] = {
@@ -252,6 +261,7 @@ MODULE_DEVICE_TABLE(of, pic32mzda_clk_match_table);
 
 static struct platform_driver pic32mzda_clk_driver = {
 	.probe		= pic32mzda_clk_probe,
+	.remove		= pic32mzda_clk_remove,
 	.driver		= {
 		.name	= "clk-pic32mzda",
 		.of_match_table = pic32mzda_clk_match_table,
