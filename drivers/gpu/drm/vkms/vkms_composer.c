@@ -256,6 +256,115 @@ VISIBLE_IF_KUNIT u16 apply_lut32_to_channel_value(const struct drm_color_lut32 *
 }
 EXPORT_SYMBOL_IF_KUNIT(apply_lut32_to_channel_value);
 
+/*
+ * Tetrahedral interpolation of one channel in a 3D LUT. The input value of
+ * each axis selects a cell of the LUT; the fractions pick one of the six
+ * tetrahedra the cell is split into, and the four corners of that
+ * tetrahedron are weighted.
+ */
+static u16 apply_3dlut_to_channel_value(const struct drm_color_lut32 *lut, u32 size,
+			       enum lut_channel channel, u16 r, u16 g, u16 b)
+{
+	u32 max_index = size - 1;
+	u32 r_index, g_index, b_index;
+	u32 r_fraction, g_fraction, b_fraction;
+	const struct drm_color_lut32 *v000;
+	u64 position, sum;
+	u16 v000_c, v100_c, v010_c, v001_c;
+	u16 v110_c, v101_c, v011_c, v111_c;
+
+	position = (u64)r * max_index;
+	r_index = position / U16_MAX;
+	r_fraction = position - (u64)r_index * U16_MAX;
+
+	position = (u64)g * max_index;
+	g_index = position / U16_MAX;
+	g_fraction = position - (u64)g_index * U16_MAX;
+
+	position = (u64)b * max_index;
+	b_index = position / U16_MAX;
+	b_fraction = position - (u64)b_index * U16_MAX;
+
+	if (r_index >= max_index) {
+		r_index = max_index - 1;
+		r_fraction = U16_MAX;
+	}
+
+	if (g_index >= max_index) {
+		g_index = max_index - 1;
+		g_fraction = U16_MAX;
+	}
+
+	if (b_index >= max_index) {
+		b_index = max_index - 1;
+		b_fraction = U16_MAX;
+	}
+
+	v000 = &lut[r_index + size * (g_index + size * b_index)];
+
+	v000_c = lut32_channel_value(v000, channel);
+	v100_c = lut32_channel_value(v000 + 1, channel);
+	v010_c = lut32_channel_value(v000 + size, channel);
+	v001_c = lut32_channel_value(v000 + size * size, channel);
+	v110_c = lut32_channel_value(v000 + size + 1, channel);
+	v101_c = lut32_channel_value(v000 + size * size + 1, channel);
+	v011_c = lut32_channel_value(v000 + size * size + size, channel);
+	v111_c = lut32_channel_value(v000 + size * size + size + 1, channel);
+
+	if (r_fraction >= g_fraction) {
+		if (g_fraction >= b_fraction)
+			sum = (u64)v000_c * (U16_MAX - r_fraction) +
+			      (u64)v100_c * (r_fraction - g_fraction) +
+			      (u64)v110_c * (g_fraction - b_fraction) +
+			      (u64)v111_c * b_fraction;
+		else if (r_fraction >= b_fraction)
+			sum = (u64)v000_c * (U16_MAX - r_fraction) +
+			      (u64)v100_c * (r_fraction - b_fraction) +
+			      (u64)v101_c * (b_fraction - g_fraction) +
+			      (u64)v111_c * g_fraction;
+		else
+			sum = (u64)v000_c * (U16_MAX - b_fraction) +
+			      (u64)v001_c * (b_fraction - r_fraction) +
+			      (u64)v101_c * (r_fraction - g_fraction) +
+			      (u64)v111_c * g_fraction;
+	} else {
+		if (r_fraction >= b_fraction)
+			sum = (u64)v000_c * (U16_MAX - g_fraction) +
+			      (u64)v010_c * (g_fraction - r_fraction) +
+			      (u64)v110_c * (r_fraction - b_fraction) +
+			      (u64)v111_c * b_fraction;
+		else if (g_fraction >= b_fraction)
+			sum = (u64)v000_c * (U16_MAX - g_fraction) +
+			      (u64)v010_c * (g_fraction - b_fraction) +
+			      (u64)v011_c * (b_fraction - r_fraction) +
+			      (u64)v111_c * r_fraction;
+		else
+			sum = (u64)v000_c * (U16_MAX - b_fraction) +
+			      (u64)v001_c * (b_fraction - g_fraction) +
+			      (u64)v011_c * (g_fraction - r_fraction) +
+			      (u64)v111_c * r_fraction;
+	}
+
+	return (u16)min_t(u64, DIV_ROUND_CLOSEST_ULL(sum, U16_MAX), U16_MAX);
+}
+
+VISIBLE_IF_KUNIT void apply_3dlut_to_pixel(struct pixel_argb_s32 *pixel,
+					   const struct drm_color_lut32 *lut,
+					   u32 size)
+{
+	u16 r = clamp_val(pixel->r, 0, 0xffff);
+	u16 g = clamp_val(pixel->g, 0, 0xffff);
+	u16 b = clamp_val(pixel->b, 0, 0xffff);
+
+	if (size < 2)
+		return;
+
+	pixel->r = apply_3dlut_to_channel_value(lut, size, LUT_RED, r, g, b);
+	pixel->g = apply_3dlut_to_channel_value(lut, size, LUT_GREEN, r, g, b);
+	pixel->b = apply_3dlut_to_channel_value(lut, size, LUT_BLUE, r, g, b);
+}
+EXPORT_SYMBOL_IF_KUNIT(apply_3dlut_to_pixel);
+
 
 static void apply_lut(const struct vkms_crtc_state *crtc_state, struct line_buffer *output_buffer)
 {
@@ -347,6 +456,20 @@ static void apply_1d_lut(struct pixel_argb_s32 *pixel,
 						clamp_val(pixel->b, 0, 0xffff), LUT_BLUE);
 }
 
+static void apply_3d_lut(struct pixel_argb_s32 *pixel,
+			 const struct vkms_colorop_state *state)
+{
+	const struct drm_colorop *colorop = state->colorop;
+	const struct drm_color_lut32 *lut;
+
+	if (!state->data)
+		return;
+
+	lut = state->data->data;
+
+	apply_3dlut_to_pixel(pixel, lut, colorop->size);
+}
+
 static void apply_colorop(struct pixel_argb_s32 *pixel,
 			  const struct vkms_colorop_state *state)
 {
@@ -362,6 +485,9 @@ static void apply_colorop(struct pixel_argb_s32 *pixel,
 		break;
 	case DRM_COLOROP_1D_LUT:
 		apply_1d_lut(pixel, state);
+		break;
+	case DRM_COLOROP_3D_LUT:
+		apply_3d_lut(pixel, state);
 		break;
 	case DRM_COLOROP_FIXED_MATRIX:
 		break;
