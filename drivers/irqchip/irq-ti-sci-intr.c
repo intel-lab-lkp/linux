@@ -242,6 +242,11 @@ static const struct irq_domain_ops ti_sci_intr_irq_domain_ops = {
 	.translate	= ti_sci_intr_irq_domain_translate,
 };
 
+static void ti_sci_intr_remove_domain(void *data)
+{
+	irq_domain_remove(data);
+}
+
 static int ti_sci_intr_irq_domain_probe(struct platform_device *pdev)
 {
 	struct irq_domain *parent_domain, *domain;
@@ -301,7 +306,7 @@ static int ti_sci_intr_irq_domain_probe(struct platform_device *pdev)
 
 	dev_info(dev, "Interrupt Router %d domain created\n", intr->ti_sci_id);
 
-	return 0;
+	return devm_add_action_or_reset(dev, ti_sci_intr_remove_domain, domain);
 }
 
 static const struct of_device_id ti_sci_intr_irq_domain_of_match[] = {
