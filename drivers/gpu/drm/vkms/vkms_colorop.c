@@ -126,11 +126,17 @@ static int vkms_initialize_color_pipeline(struct drm_plane *plane, struct drm_pr
 	return 0;
 
 cleanup:
-	for (j = 0; j < i; j++) {
-		if (ops[j]) {
+	for (j = 0; j <= i && j < ARRAY_SIZE(ops); j++) {
+		if (!ops[j])
+			continue;
+
+		/*
+		 * drm_plane_colorop_init() can fail before the colorop is
+		 * linked and has a device; there is nothing to undo then.
+		 */
+		if (ops[j]->dev)
 			drm_colorop_cleanup(ops[j]);
-			kfree(ops[j]);
-		}
+		kfree(ops[j]);
 	}
 
 	return ret;
