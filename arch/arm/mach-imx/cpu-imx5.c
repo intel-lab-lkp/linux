@@ -5,6 +5,8 @@
  * This file contains the CPU initialization code.
  */
 
+#include <linux/clk.h>
+#include <linux/err.h>
 #include <linux/types.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -16,7 +18,8 @@
 #include "hardware.h"
 #include "common.h"
 
-static int mx5_cpu_rev = -1;
+static int mx51_cpu_rev = IMX_CHIP_REVISION_UNKNOWN;
+static int mx53_cpu_rev = -1;
 
 #define IIM_SREV 0x24
 
@@ -58,12 +61,26 @@ static int get_mx51_srev(void)
  */
 int mx51_revision(void)
 {
-	if (mx5_cpu_rev == -1)
-		mx5_cpu_rev = get_mx51_srev();
-
-	return mx5_cpu_rev;
+	return mx51_cpu_rev;
 }
 EXPORT_SYMBOL(mx51_revision);
+
+void __init mx51_revision_init(struct clk *iim_clk)
+{
+	int ret;
+
+	if (IS_ERR(iim_clk))
+		return;
+
+	ret = clk_prepare_enable(iim_clk);
+	if (ret) {
+		pr_err("i.MX51: failed to enable IIM clock: %d\n", ret);
+		return;
+	}
+
+	mx51_cpu_rev = get_mx51_srev();
+	clk_disable_unprepare(iim_clk);
+}
 
 #ifdef CONFIG_NEON
 
@@ -74,10 +91,12 @@ EXPORT_SYMBOL(mx51_revision);
  */
 int __init mx51_neon_fixup(void)
 {
-	if (mx51_revision() < IMX_CHIP_REVISION_3_0 &&
-			(elf_hwcap & HWCAP_NEON)) {
+	int rev = mx51_revision();
+
+	if ((rev == IMX_CHIP_REVISION_UNKNOWN || rev < IMX_CHIP_REVISION_3_0) &&
+	    (elf_hwcap & HWCAP_NEON)) {
 		elf_hwcap &= ~HWCAP_NEON;
-		pr_info("Turning off NEON support, detected broken NEON implementation\n");
+		pr_info("Turning off NEON support on i.MX51\n");
 	}
 	return 0;
 }
@@ -106,10 +125,10 @@ static int get_mx53_srev(void)
  */
 int mx53_revision(void)
 {
-	if (mx5_cpu_rev == -1)
-		mx5_cpu_rev = get_mx53_srev();
+	if (mx53_cpu_rev == -1)
+		mx53_cpu_rev = get_mx53_srev();
 
-	return mx5_cpu_rev;
+	return mx53_cpu_rev;
 }
 EXPORT_SYMBOL(mx53_revision);
 
