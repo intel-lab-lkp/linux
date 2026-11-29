@@ -1502,6 +1502,9 @@ static struct sk_buff *tun_napi_alloc_frags(struct tun_file *tfile,
 	int err;
 	int i;
 
+	if (!user_backed_iter(it))
+		return ERR_PTR(-EOPNOTSUPP);
+
 	if (it->nr_segs > MAX_SKB_FRAGS + 1 ||
 	    len > (ETH_MAX_MTU - NET_SKB_PAD - NET_IP_ALIGN))
 		return ERR_PTR(-EMSGSIZE);
