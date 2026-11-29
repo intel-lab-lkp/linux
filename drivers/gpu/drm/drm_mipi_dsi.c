@@ -459,6 +459,37 @@ static ssize_t mipi_dsi_device_transfer(struct mipi_dsi_device *dsi,
 	return ops->transfer(dsi->host, msg);
 }
 
+static int mipi_dsi_device_transfer_batch(struct mipi_dsi_device *dsi,
+					  struct mipi_dsi_msg *msgs,
+					  size_t count)
+{
+	const struct mipi_dsi_host_ops *ops = dsi->host->ops;
+	size_t i;
+
+	if (!count)
+		return 0;
+
+	if (!ops || (!ops->transfer_batch && !ops->transfer))
+		return -ENOSYS;
+
+	if (dsi->mode_flags & MIPI_DSI_MODE_LPM) {
+		for (i = 0; i < count; i++)
+			msgs[i].flags |= MIPI_DSI_MSG_USE_LPM;
+	}
+
+	if (ops->transfer_batch)
+		return ops->transfer_batch(dsi->host, msgs, count);
+
+	for (i = 0; i < count; i++) {
+		ssize_t ret = ops->transfer(dsi->host, &msgs[i]);
+
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
 /**
  * mipi_dsi_packet_format_is_short - check if a packet is of the short format
  * @type: MIPI DSI data type of the packet
@@ -949,6 +980,73 @@ ssize_t mipi_dsi_dcs_write_buffer(struct mipi_dsi_device *dsi,
 	return mipi_dsi_device_transfer(dsi, &msg);
 }
 EXPORT_SYMBOL(mipi_dsi_dcs_write_buffer);
+
+/**
+ * mipi_dsi_dcs_write_batch() - transmit a batch of DCS commands
+ * @dsi: DSI peripheral device
+ * @cmds: array of DCS command buffers to transmit in order
+ * @count: number of entries in @cmds
+ *
+ * Builds a DSI message for each DCS command in @cmds and submits them via
+ * the host's .transfer_batch() callback when supported, falling back to
+ * sequential .transfer() calls otherwise.
+ *
+ * Return: 0 on success or a negative error code on failure.
+ */
+int mipi_dsi_dcs_write_batch(struct mipi_dsi_device *dsi,
+			     const struct mipi_dsi_dcs_cmd *cmds, size_t count)
+{
+	struct mipi_dsi_msg stack_msgs[8];
+	struct mipi_dsi_msg *msgs = stack_msgs;
+	size_t i;
+	int ret;
+
+	if (!count)
+		return 0;
+
+	if (!cmds)
+		return -EINVAL;
+
+	if (count > ARRAY_SIZE(stack_msgs)) {
+		msgs = kcalloc(count, sizeof(*msgs), GFP_KERNEL);
+		if (!msgs)
+			return -ENOMEM;
+	}
+
+	for (i = 0; i < count; i++) {
+		if (!cmds[i].data || !cmds[i].len) {
+			ret = -EINVAL;
+			goto out;
+		}
+
+		msgs[i] = (struct mipi_dsi_msg) {
+			.channel = dsi->channel,
+			.tx_buf = cmds[i].data,
+			.tx_len = cmds[i].len,
+		};
+
+		switch (cmds[i].len) {
+		case 1:
+			msgs[i].type = MIPI_DSI_DCS_SHORT_WRITE;
+			break;
+		case 2:
+			msgs[i].type = MIPI_DSI_DCS_SHORT_WRITE_PARAM;
+			break;
+		default:
+			msgs[i].type = MIPI_DSI_DCS_LONG_WRITE;
+			break;
+		}
+	}
+
+	ret = mipi_dsi_device_transfer_batch(dsi, msgs, count);
+
+out:
+	if (msgs != stack_msgs)
+		kfree(msgs);
+
+	return ret;
+}
+EXPORT_SYMBOL(mipi_dsi_dcs_write_batch);
 
 /**
  * mipi_dsi_dcs_write_buffer_chatty - mipi_dsi_dcs_write_buffer() w/ an error log
