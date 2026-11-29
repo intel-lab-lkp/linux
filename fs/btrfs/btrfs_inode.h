@@ -589,6 +589,20 @@ int btrfs_cont_expand(struct btrfs_inode *inode, loff_t oldsize, loff_t size);
 void btrfs_add_delayed_iput(struct btrfs_inode *inode);
 void btrfs_run_delayed_iputs(struct btrfs_fs_info *fs_info);
 int btrfs_wait_on_delayed_iputs(struct btrfs_fs_info *fs_info);
+/*
+ * One piece of a shared preallocation: the file range starting at
+ * @file_start, @len bytes long, is backed by the allocation at @data_offset.
+ */
+struct btrfs_prealloc_piece {
+	u64 file_start;
+	u64 data_offset;
+	u64 len;
+};
+
+int btrfs_prealloc_file_range_shared(struct inode *inode,
+				     const struct btrfs_prealloc_piece *pieces,
+				     unsigned int nr_pieces, u64 total_len,
+				     u64 *alloc_hint);
 int btrfs_prealloc_file_range(struct inode *inode, int mode,
 			      u64 start, u64 num_bytes, u64 min_size,
 			      loff_t actual_len, u64 *alloc_hint,
