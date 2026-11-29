@@ -426,6 +426,8 @@ static int add_registry(struct nvkm_gsp *gsp, const char *key,
 	if (!reg)
 		return -ENOMEM;
 
+	reg->vlen = length;
+
 	switch (type) {
 	case REGISTRY_TABLE_ENTRY_TYPE_DWORD:
 		reg->dword = *(const u32 *)(data);
@@ -443,7 +445,6 @@ static int add_registry(struct nvkm_gsp *gsp, const char *key,
 
 	memcpy(reg->key, key, nlen);
 	reg->klen = nlen;
-	reg->vlen = length;
 	reg->type = type;
 
 	list_add_tail(&reg->head, &gsp->registry_list);
