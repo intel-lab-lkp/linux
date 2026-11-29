@@ -372,7 +372,7 @@ impl<'a> FmcBootArgs<'a> {
 
         Ok(Self {
             chipset,
-            fmc_boot_params: Coherent::init(dma.device(), GFP_KERNEL, init)?,
+            fmc_boot_params: Coherent::init(dma, GFP_KERNEL, init)?,
             resume,
             _wpr_meta: wpr_meta,
             _libos: libos,

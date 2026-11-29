@@ -96,7 +96,7 @@ impl pci::Driver for DmaSampleDriver {
             })?;
 
             let ca: Coherent<'_, [MyStruct]> =
-                Coherent::zeroed_slice(dma.device(), TEST_VALUES.len(), GFP_KERNEL)?;
+                Coherent::zeroed_slice(dma, TEST_VALUES.len(), GFP_KERNEL)?;
 
             for (i, value) in TEST_VALUES.into_iter().enumerate() {
                 io_project!(ca, [panic: i]).copy_write(MyStruct::new(value.0, value.1));

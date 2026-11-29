@@ -80,7 +80,7 @@ impl<'a> FwsecFirmwareWithBl<'a> {
 
             (
                 align_padding,
-                Coherent::from_slice(dma.device(), firmware_obj.as_slice(), GFP_KERNEL)?,
+                Coherent::from_slice(dma, firmware_obj.as_slice(), GFP_KERNEL)?,
             )
         };
 

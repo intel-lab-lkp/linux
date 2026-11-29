@@ -52,7 +52,7 @@ pub(super) struct LogBuffer<'a>(pub(super) Coherent<'a, [u8; LOG_BUFFER_SIZE]>);
 impl<'a> LogBuffer<'a> {
     /// Creates a new `LogBuffer` mapped on the device.
     fn new(dma: dma::Handle<'a>) -> Result<Self> {
-        let obj = Self(Coherent::zeroed(dma.device(), GFP_KERNEL)?);
+        let obj = Self(Coherent::zeroed(dma, GFP_KERNEL)?);
 
         let start_addr = obj.0.dma_address();
 

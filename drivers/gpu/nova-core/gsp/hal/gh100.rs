@@ -155,7 +155,7 @@ impl GspHal for Gh100 {
         dev_dbg!(dev, "{:#x?}\n", fb_sizes);
 
         let wpr_meta = Coherent::init(
-            ctx.dma.device(),
+            ctx.dma,
             GFP_KERNEL,
             GspFwWprMeta::from_sizes(gsp_fw, &fb_sizes),
         )?;

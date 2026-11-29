@@ -69,7 +69,7 @@ pub type DmaAddress = bindings::dma_addr_t;
 ///     max_seg_size: Some(NonZeroU32::MAX),
 /// })?;
 ///
-/// let _buf = Coherent::<u64>::zeroed(dma.device(), GFP_KERNEL)?;
+/// let _buf = Coherent::<u64>::zeroed(dma, GFP_KERNEL)?;
 /// # Ok::<(), Error>(()) }
 /// ```
 pub struct Params {
@@ -157,6 +157,12 @@ impl<'bound> Handle<'bound> {
     #[inline]
     pub fn device(self) -> &'bound device::Device<Bound> {
         self.dev
+    }
+
+    /// Returns the raw `struct device` pointer of the handle's device.
+    #[inline]
+    pub(crate) fn as_raw(self) -> *mut bindings::device {
+        self.dev.as_raw()
     }
 }
 
@@ -329,13 +335,12 @@ impl DmaMask {
 /// # Examples
 ///
 /// ```
-/// # use kernel::device::{Bound, Device};
 /// use kernel::dma::{attrs::*, Coherent};
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
+/// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
 /// let attribs = DMA_ATTR_FORCE_CONTIGUOUS | DMA_ATTR_NO_WARN;
 /// let c: Coherent<'_, [u64]> =
-///     Coherent::zeroed_slice_with_attrs(dev, 4, GFP_KERNEL, attribs)?;
+///     Coherent::zeroed_slice_with_attrs(dma, 4, GFP_KERNEL, attribs)?;
 /// # Ok::<(), Error>(()) }
 /// ```
 #[derive(Clone, Copy, PartialEq)]
@@ -492,17 +497,13 @@ impl From<DataDirection> for bindings::dma_data_direction {
 /// `CoherentBox<T>`:
 ///
 /// ```
-/// # use kernel::device::{
-/// #     Bound,
-/// #     Device,
-/// # };
 /// use kernel::dma::{attrs::*,
 ///     Coherent,
 ///     CoherentBox,
 /// };
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
-/// let mut dmem: CoherentBox<'_, u64> = CoherentBox::zeroed(dev, GFP_KERNEL)?;
+/// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
+/// let mut dmem: CoherentBox<'_, u64> = CoherentBox::zeroed(dma, GFP_KERNEL)?;
 /// *dmem = 42;
 /// let dmem: Coherent<'_, u64> = dmem.into();
 /// # Ok::<(), Error>(()) }
@@ -512,17 +513,13 @@ impl From<DataDirection> for bindings::dma_data_direction {
 ///
 ///
 /// ```
-/// # use kernel::device::{
-/// #     Bound,
-/// #     Device,
-/// # };
 /// use kernel::dma::{attrs::*,
 ///     Coherent,
 ///     CoherentBox,
 /// };
 ///
-/// # fn test(dev: &Device<Bound>) -> Result {
-/// let mut dmem: CoherentBox<'_, [u64]> = CoherentBox::zeroed_slice(dev, 4, GFP_KERNEL)?;
+/// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
+/// let mut dmem: CoherentBox<'_, [u64]> = CoherentBox::zeroed_slice(dma, 4, GFP_KERNEL)?;
 /// dmem.fill(42);
 /// let dmem: Coherent<'_, [u64]> = dmem.into();
 /// # Ok::<(), Error>(()) }
@@ -533,22 +530,22 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// [`CoherentBox`] variant of [`Coherent::zeroed_slice_with_attrs`].
     #[inline]
     pub fn zeroed_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         count: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
-        Coherent::zeroed_slice_with_attrs(dev, count, gfp_flags, dma_attrs).map(Self)
+        Coherent::zeroed_slice_with_attrs(dma, count, gfp_flags, dma_attrs).map(Self)
     }
 
     /// Same as [CoherentBox::zeroed_slice_with_attrs], but with `dma::Attrs(0)`.
     #[inline]
     pub fn zeroed_slice(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         count: usize,
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Self> {
-        Self::zeroed_slice_with_attrs(dev, count, gfp_flags, Attrs(0))
+        Self::zeroed_slice_with_attrs(dma, count, gfp_flags, Attrs(0))
     }
 
     /// Initializes the element at `i` using the given initializer.
@@ -584,22 +581,21 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// ```
     /// use core::ops::Deref;
     ///
-    /// # use kernel::device::{Bound, Device};
     /// use kernel::dma::{
     ///     attrs::*,
     ///     CoherentBox
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
     /// let data = [0u8, 1u8, 2u8, 3u8];
     /// let c: CoherentBox<'_, [u8]> =
-    ///     CoherentBox::from_slice_with_attrs(dev, &data, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
+    ///     CoherentBox::from_slice_with_attrs(dma, &data, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     ///
     /// assert_eq!(c.deref(), &data);
     /// # Ok::<(), Error>(()) }
     /// ```
     pub fn from_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -608,7 +604,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
         T: Copy,
     {
         let mut slice = Self(Coherent::<T>::alloc_slice_with_attrs(
-            dev,
+            dma,
             data.len(),
             gfp_flags,
             dma_attrs,
@@ -623,15 +619,11 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     /// Performs the same functionality as [`CoherentBox::from_slice_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
-    pub fn from_slice(
-        dev: &'a device::Device<Bound>,
-        data: &[T],
-        gfp_flags: kernel::alloc::Flags,
-    ) -> Result<Self>
+    pub fn from_slice(dma: Handle<'a>, data: &[T], gfp_flags: kernel::alloc::Flags) -> Result<Self>
     where
         T: Copy,
     {
-        Self::from_slice_with_attrs(dev, data, gfp_flags, Attrs(0))
+        Self::from_slice_with_attrs(dma, data, gfp_flags, Attrs(0))
     }
 }
 
@@ -639,17 +631,17 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, T> {
     /// Same as [`CoherentBox::zeroed_slice_with_attrs`], but for a single element.
     #[inline]
     pub fn zeroed_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
-        Coherent::zeroed_with_attrs(dev, gfp_flags, dma_attrs).map(Self)
+        Coherent::zeroed_with_attrs(dma, gfp_flags, dma_attrs).map(Self)
     }
 
     /// Same as [`CoherentBox::zeroed_slice`], but for a single element.
     #[inline]
-    pub fn zeroed(dev: &'a device::Device<Bound>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
-        Self::zeroed_with_attrs(dev, gfp_flags, Attrs(0))
+    pub fn zeroed(dma: Handle<'a>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
+        Self::zeroed_with_attrs(dma, gfp_flags, Attrs(0))
     }
 }
 
@@ -707,7 +699,7 @@ impl<'a, T: AsBytes + FromBytes + KnownSize + ?Sized> From<CoherentBox<'a, T>> f
 // constructors `unsafe` to prevent this is considered too restrictive for the common case; this
 // soundness hole is accepted for now.
 pub struct Coherent<'a, T: KnownSize + ?Sized> {
-    dev: &'a device::Device<Bound>,
+    dma: Handle<'a>,
     dma_addr: DmaAddress,
     cpu_addr: NonNull<T>,
     dma_attrs: Attrs,
@@ -772,7 +764,7 @@ impl<T: KnownSize + ?Sized> Coherent<'_, T> {
 impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// Allocates a region of `T` of coherent memory.
     fn alloc_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
@@ -784,10 +776,10 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         }
 
         let mut dma_addr = 0;
-        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `Device`.
+        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `device::Device`.
         let addr = unsafe {
             bindings::dma_alloc_attrs(
-                dev.as_raw(),
+                dma.as_raw(),
                 core::mem::size_of::<T>(),
                 &mut dma_addr,
                 gfp_flags.as_raw(),
@@ -798,9 +790,9 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         // INVARIANT:
         // - We just successfully allocated a coherent region which is adequately sized for `T`,
         //   hence the cpu address is valid.
-        // - `dev` is a valid reference to a bound device that outlives this allocation.
+        // - `dma` is a configured DMA handle for a device that outlives this allocation.
         Ok(Self {
-            dev,
+            dma,
             dma_addr,
             cpu_addr,
             dma_attrs,
@@ -812,40 +804,36 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{
-    /// #     Bound,
-    /// #     Device,
-    /// # };
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent,
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
     /// let c: Coherent<'_, [u64; 4]> =
-    ///     Coherent::zeroed_with_attrs(dev, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
+    ///     Coherent::zeroed_with_attrs(dma, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     /// # Ok::<(), Error>(()) }
     /// ```
     #[inline]
     pub fn zeroed_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Self> {
-        Self::alloc_with_attrs(dev, gfp_flags | __GFP_ZERO, dma_attrs)
+        Self::alloc_with_attrs(dma, gfp_flags | __GFP_ZERO, dma_attrs)
     }
 
     /// Performs the same functionality as [`Coherent::zeroed_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
-    pub fn zeroed(dev: &'a device::Device<Bound>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
-        Self::zeroed_with_attrs(dev, gfp_flags, Attrs(0))
+    pub fn zeroed(dma: Handle<'a>, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
+        Self::zeroed_with_attrs(dma, gfp_flags, Attrs(0))
     }
 
     /// Same as [`Coherent::zeroed_with_attrs`], but instead of a zero-initialization the memory is
     /// initialized with `init`.
     pub fn init_with_attrs<E>(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
         init: impl Init<T, E>,
@@ -853,7 +841,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     where
         Error: From<E>,
     {
-        let dmem = Self::alloc_with_attrs(dev, gfp_flags, dma_attrs)?;
+        let dmem = Self::alloc_with_attrs(dma, gfp_flags, dma_attrs)?;
         let ptr = dmem.as_mut_ptr();
 
         // SAFETY:
@@ -870,19 +858,19 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// with `init`.
     #[inline]
     pub fn init<E>(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         gfp_flags: kernel::alloc::Flags,
         init: impl Init<T, E>,
     ) -> Result<Self>
     where
         Error: From<E>,
     {
-        Self::init_with_attrs(dev, gfp_flags, Attrs(0), init)
+        Self::init_with_attrs(dma, gfp_flags, Attrs(0), init)
     }
 
     /// Allocates a region of `[T; len]` of coherent memory.
     fn alloc_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -901,10 +889,10 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
 
         let size = core::mem::size_of::<T>().checked_mul(len).ok_or(ENOMEM)?;
         let mut dma_addr = 0;
-        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `Device`.
+        // SAFETY: Device pointer is guaranteed as valid by the type invariant on `device::Device`.
         let addr = unsafe {
             bindings::dma_alloc_attrs(
-                dev.as_raw(),
+                dma.as_raw(),
                 size,
                 &mut dma_addr,
                 gfp_flags.as_raw(),
@@ -915,9 +903,9 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         // INVARIANT:
         // - We just successfully allocated a coherent region which is adequately sized for
         //   `[T; len]`, hence the cpu address is valid.
-        // - `dev` is a valid reference to a bound device that outlives this allocation.
+        // - `dma` is a configured DMA handle for a device that outlives this allocation.
         Ok(Coherent {
-            dev,
+            dma,
             dma_addr,
             cpu_addr,
             dma_attrs,
@@ -932,39 +920,35 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{
-    /// #     Bound,
-    /// #     Device,
-    /// # };
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent,
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
     /// let c: Coherent<'_, [u64]> =
-    ///     Coherent::zeroed_slice_with_attrs(dev, 4, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
+    ///     Coherent::zeroed_slice_with_attrs(dma, 4, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     /// # Ok::<(), Error>(()) }
     /// ```
     #[inline]
     pub fn zeroed_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
     ) -> Result<Coherent<'a, [T]>> {
-        Coherent::alloc_slice_with_attrs(dev, len, gfp_flags | __GFP_ZERO, dma_attrs)
+        Coherent::alloc_slice_with_attrs(dma, len, gfp_flags | __GFP_ZERO, dma_attrs)
     }
 
     /// Performs the same functionality as [`Coherent::zeroed_slice_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
     pub fn zeroed_slice(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         len: usize,
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Coherent<'a, [T]>> {
-        Self::zeroed_slice_with_attrs(dev, len, gfp_flags, Attrs(0))
+        Self::zeroed_slice_with_attrs(dma, len, gfp_flags, Attrs(0))
     }
 
     /// Allocates a region of coherent memory of the same size as `data` and initializes it with a
@@ -973,23 +957,22 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::device::{Bound, Device};
     /// use kernel::dma::{
     ///     attrs::*,
     ///     Coherent
     /// };
     ///
-    /// # fn test(dev: &Device<Bound>) -> Result {
+    /// # fn test(dma: kernel::dma::Handle<'_>) -> Result {
     /// let data = [0u8, 1u8, 2u8, 3u8];
     /// // `c` has the same content as `data`.
     /// let c: Coherent<'_, [u8]> =
-    ///     Coherent::from_slice_with_attrs(dev, &data, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
+    ///     Coherent::from_slice_with_attrs(dma, &data, GFP_KERNEL, DMA_ATTR_NO_WARN)?;
     ///
     /// # Ok::<(), Error>(()) }
     /// ```
     #[inline]
     pub fn from_slice_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -997,21 +980,21 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
     where
         T: Copy,
     {
-        CoherentBox::from_slice_with_attrs(dev, data, gfp_flags, dma_attrs).map(Into::into)
+        CoherentBox::from_slice_with_attrs(dma, data, gfp_flags, dma_attrs).map(Into::into)
     }
 
     /// Performs the same functionality as [`Coherent::from_slice_with_attrs`], except the
     /// `dma_attrs` is 0 by default.
     #[inline]
     pub fn from_slice(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         data: &[T],
         gfp_flags: kernel::alloc::Flags,
     ) -> Result<Coherent<'a, [T]>>
     where
         T: Copy,
     {
-        Self::from_slice_with_attrs(dev, data, gfp_flags, Attrs(0))
+        Self::from_slice_with_attrs(dma, data, gfp_flags, Attrs(0))
     }
 }
 
@@ -1036,7 +1019,7 @@ impl<T: KnownSize + ?Sized> Drop for Coherent<'_, T> {
         // `Coherent`.
         unsafe {
             bindings::dma_free_attrs(
-                self.dev.as_raw(),
+                self.dma.as_raw(),
                 size,
                 self.cpu_addr.as_ptr().cast(),
                 self.dma_addr,
@@ -1103,7 +1086,7 @@ impl<T: KnownSize + AsBytes + ?Sized> debugfs::BinaryWriter for Coherent<'_, T> 
 /// - `dma_attrs` contains the attributes used for the allocation, always including
 ///   `DMA_ATTR_NO_KERNEL_MAPPING`.
 pub struct CoherentHandle<'a> {
-    dev: &'a device::Device<Bound>,
+    dma: Handle<'a>,
     dma_addr: DmaAddress,
     cpu_handle: NonNull<c_void>,
     size: usize,
@@ -1118,7 +1101,7 @@ impl<'a> CoherentHandle<'a> {
     ///
     /// Returns `EINVAL` if `size` is zero, `ENOMEM` if the allocation fails.
     pub fn alloc_with_attrs(
-        dev: &'a device::Device<Bound>,
+        dma: Handle<'a>,
         size: usize,
         gfp_flags: kernel::alloc::Flags,
         dma_attrs: Attrs,
@@ -1129,10 +1112,10 @@ impl<'a> CoherentHandle<'a> {
 
         let dma_attrs = dma_attrs | Attrs(bindings::DMA_ATTR_NO_KERNEL_MAPPING);
         let mut dma_addr = 0;
-        // SAFETY: `dev.as_raw()` is valid by the type invariant on `device::Device`.
+        // SAFETY: `dma.as_raw()` is valid by the type invariant on `device::Device`.
         let cpu_handle = unsafe {
             bindings::dma_alloc_attrs(
-                dev.as_raw(),
+                dma.as_raw(),
                 size,
                 &mut dma_addr,
                 gfp_flags.as_raw(),
@@ -1144,9 +1127,9 @@ impl<'a> CoherentHandle<'a> {
 
         // INVARIANT: `cpu_handle` is the opaque handle from a successful `dma_alloc_attrs` call
         // with `DMA_ATTR_NO_KERNEL_MAPPING`, `dma_addr` is the corresponding DMA address,
-        // and `dev` is a valid reference to a bound device that outlives this allocation.
+        // and `dma` is a configured DMA handle for a device that outlives this allocation.
         Ok(Self {
-            dev,
+            dma,
             dma_addr,
             cpu_handle,
             size,
@@ -1156,12 +1139,8 @@ impl<'a> CoherentHandle<'a> {
 
     /// Allocates `size` bytes of coherent DMA memory without creating a kernel virtual mapping.
     #[inline]
-    pub fn alloc(
-        dev: &'a device::Device<Bound>,
-        size: usize,
-        gfp_flags: kernel::alloc::Flags,
-    ) -> Result<Self> {
-        Self::alloc_with_attrs(dev, size, gfp_flags, Attrs(0))
+    pub fn alloc(dma: Handle<'a>, size: usize, gfp_flags: kernel::alloc::Flags) -> Result<Self> {
+        Self::alloc_with_attrs(dma, size, gfp_flags, Attrs(0))
     }
 
     /// Returns the DMA address for this allocation.
@@ -1185,7 +1164,7 @@ impl Drop for CoherentHandle<'_> {
         // `cpu_handle` is the opaque handle from `dma_alloc_attrs` and is passed back unchanged.
         unsafe {
             bindings::dma_free_attrs(
-                self.dev.as_raw(),
+                self.dma.as_raw(),
                 self.size,
                 self.cpu_handle.as_ptr(),
                 self.dma_addr,
