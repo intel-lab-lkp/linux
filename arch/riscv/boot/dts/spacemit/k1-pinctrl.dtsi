@@ -11,6 +11,17 @@
 #define K1_GPIO(x)	(x / 32) (x % 32)
 
 &pinctrl {
+	/omit-if-no-ref/
+	can0_cfg: can0-cfg {
+		can0-pins {
+			pinmux = <K1_PADCONF(75, 3)>,	/* can_tx0 */
+				 <K1_PADCONF(76, 3)>;	/* can_rx0 */
+			power-source = <3300>;
+			bias-pull-up = <0>;
+			drive-strength = <19>;
+		};
+	};
+
 	gmac0_cfg: gmac0-cfg {
 		gmac0-pins {
 			pinmux = <K1_PADCONF(0, 1)>,	/* gmac0_rxdv */
