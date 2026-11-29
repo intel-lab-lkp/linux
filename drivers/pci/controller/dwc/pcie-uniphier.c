@@ -282,6 +282,7 @@ static int uniphier_pcie_config_intx_irq(struct dw_pcie_rp *pp)
 	pcie->intx_irq_domain = irq_domain_create_linear(of_fwnode_handle(np_intc), PCI_NUM_INTX,
 						&uniphier_intx_domain_ops, pp);
 	if (!pcie->intx_irq_domain) {
+		irq_dispose_mapping(pp->irq);
 		dev_err(pci->dev, "Failed to get INTx domain\n");
 		ret = -ENODEV;
 		goto out_put_node;
@@ -310,8 +311,23 @@ static int uniphier_pcie_host_init(struct dw_pcie_rp *pp)
 	return 0;
 }
 
+static void uniphier_pcie_host_deinit(struct dw_pcie_rp *pp)
+{
+	struct uniphier_pcie *pcie = to_uniphier_pcie(to_dw_pcie_from_pp(pp));
+	unsigned int i;
+
+	writel(0, pcie->base + PCL_RCV_INT);
+	writel(0, pcie->base + PCL_RCV_INTX);
+	irq_set_chained_handler_and_data(pp->irq, NULL, NULL);
+	for (i = 0; i < PCI_NUM_INTX; i++)
+		irq_dispose_mapping(irq_find_mapping(pcie->intx_irq_domain, i));
+	irq_domain_remove(pcie->intx_irq_domain);
+	irq_dispose_mapping(pp->irq);
+}
+
 static const struct dw_pcie_host_ops uniphier_pcie_host_ops = {
 	.init = uniphier_pcie_host_init,
+	.deinit = uniphier_pcie_host_deinit,
 };
 
 static int uniphier_pcie_host_enable(struct uniphier_pcie *pcie)
@@ -346,6 +362,13 @@ out_clk_disable:
 	clk_disable_unprepare(pcie->clk);
 
 	return ret;
+}
+
+static void uniphier_pcie_host_disable(struct uniphier_pcie *pcie)
+{
+	phy_exit(pcie->phy);
+	reset_control_assert(pcie->rst);
+	clk_disable_unprepare(pcie->clk);
 }
 
 static const struct dw_pcie_ops dw_pcie_ops = {
@@ -391,7 +414,19 @@ static int uniphier_pcie_probe(struct platform_device *pdev)
 
 	pcie->pci.pp.ops = &uniphier_pcie_host_ops;
 
-	return dw_pcie_host_init(&pcie->pci.pp);
+	ret = dw_pcie_host_init(&pcie->pci.pp);
+	if (ret)
+		uniphier_pcie_host_disable(pcie);
+
+	return ret;
+}
+
+static void uniphier_pcie_remove(struct platform_device *pdev)
+{
+	struct uniphier_pcie *pcie = platform_get_drvdata(pdev);
+
+	dw_pcie_host_deinit(&pcie->pci.pp);
+	uniphier_pcie_host_disable(pcie);
 }
 
 static const struct of_device_id uniphier_pcie_match[] = {
@@ -401,6 +436,7 @@ static const struct of_device_id uniphier_pcie_match[] = {
 
 static struct platform_driver uniphier_pcie_driver = {
 	.probe  = uniphier_pcie_probe,
+	.remove = uniphier_pcie_remove,
 	.driver = {
 		.name = "uniphier-pcie",
 		.of_match_table = uniphier_pcie_match,
