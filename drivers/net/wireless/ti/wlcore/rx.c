@@ -69,6 +69,10 @@ static void wl1271_rx_status(struct wl1271 *wl,
 	status->signal = ((desc->rssi & RSSI_LEVEL_BITMASK) | BIT(7));
 	status->antenna = ((desc->rssi & ANT_DIVERSITY_BITMASK) >> 7);
 
+	/* some frames carry no RSSI; don't report them as -128 dBm */
+	if (!(desc->rssi & RSSI_LEVEL_BITMASK))
+		status->flag |= RX_FLAG_NO_SIGNAL_VAL;
+
 	/*
 	 * FIXME: In wl1251, the SNR should be divided by two.  In wl1271 we
 	 * need to divide by two for now, but TI has been discussing about
