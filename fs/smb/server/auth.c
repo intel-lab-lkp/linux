@@ -80,8 +80,10 @@ static int calc_ntlmv2_hash(struct ksmbd_conn *conn, struct ksmbd_session *sess,
 	__le16 *uniname = NULL;
 	struct hmac_md5_ctx ctx;
 
+	/* the key comes from the daemon and may be shorter than the NTLM hash */
 	hmac_md5_init_usingrawkey(&ctx, user_passkey(sess->user),
-				  CIFS_ENCPWD_SIZE);
+				  min_t(size_t, CIFS_ENCPWD_SIZE,
+					user_passkey_sz(sess->user)));
 
 	/* convert user_name to unicode */
 	len = strlen(user_name(sess->user));
