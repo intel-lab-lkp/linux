@@ -417,6 +417,12 @@ struct ProcessNodeRefs {
     /// There might be multiple freeze listeners for the same node, but at most one of them is
     /// active.
     freeze_listeners: RBTree<FreezeCookie, FreezeListener>,
+    /// Monotonically increasing counter bumped each time a new FreezeListener is inserted via
+    /// Entry::Vacant. Used as the initial `generation` value to avoid ABA races where a new
+    /// listener is inserted with the same cookie and a generation of 0 after the original
+    /// listener was removed, which would cause stale rollback code in FreezeMessage::do_work()
+    /// to incorrectly match and corrupt the new listener's state.
+    freeze_listener_epoch: u64,
 }
 
 impl ProcessNodeRefs {
@@ -426,6 +432,7 @@ impl ProcessNodeRefs {
             handle_is_present: IdPool::new(),
             by_node: RBTree::new(),
             freeze_listeners: RBTree::new(),
+            freeze_listener_epoch: 0,
         }
     }
 }

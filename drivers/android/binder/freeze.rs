@@ -41,6 +41,9 @@ pub(crate) struct FreezeListener {
     num_pending_duplicates: u64,
     /// Number of cleared duplicates that can be deleted.
     num_cleared_duplicates: u64,
+    /// Generation counter incremented on clear or duplicate registration to detect concurrent
+    /// modifications while node_refs is dropped during userspace write.
+    generation: u64,
 }
 
 impl FreezeListener {
@@ -128,12 +131,45 @@ impl DeliverToRead for FreezeMessage {
             let mut state_info = BinderFrozenStateInfo::default();
             state_info.is_frozen = u32::from(is_frozen);
             state_info.cookie = freeze.cookie.0;
+            let prev_is_frozen = freeze.last_is_frozen;
+            let generation = freeze.generation;
             freeze.is_pending = true;
             freeze.last_is_frozen = Some(is_frozen);
             drop(node_refs);
 
-            writer.write_code(BR_FROZEN_BINDER)?;
-            writer.write_payload(&state_info)?;
+            let res = writer
+                .write_code(BR_FROZEN_BINDER)
+                .and_then(|()| writer.write_payload(&state_info));
+            if let Err(err) = res {
+                let should_requeue = {
+                    let mut node_refs = thread.process.node_refs.lock();
+                    if let Some(mut freeze_entry) =
+                        node_refs.freeze_listeners.find_mut(&self.cookie)
+                    {
+                        let freeze = freeze_entry.get_mut();
+                        if freeze.generation == generation {
+                            freeze.is_pending = false;
+                            freeze.last_is_frozen = prev_is_frozen;
+                        } else {
+                            if freeze.num_pending_duplicates > 0 {
+                                freeze.num_pending_duplicates -= 1;
+                                freeze.num_cleared_duplicates += 1;
+                            } else {
+                                freeze.is_pending = false;
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_requeue {
+                    if let Some(msg) = Arc::into_unique_or_drop(self).map(ListArc::from) {
+                        let _ = thread.process.push_work(msg);
+                    }
+                }
+                return Err(err);
+            }
             // BR_FROZEN_BINDER notifications can cause transactions
             Ok(false)
         }
@@ -187,7 +223,7 @@ impl Process {
         let mut info;
         let mut freeze_entry;
         let mut node_refs_guard = self.node_refs.lock();
-        loop {
+        let initial_generation = loop {
             let node_refs = &mut *node_refs_guard;
             info = match node_refs.by_handle.get_mut(&handle) {
                 Some(info) => info,
@@ -204,6 +240,10 @@ impl Process {
                 return Err(EINVAL);
             }
             let node_ref = info.node_ref();
+            if matches!(node_refs.freeze_listeners.entry(cookie), rbtree::Entry::Vacant(_)) {
+                node_refs.freeze_listener_epoch = node_refs.freeze_listener_epoch.wrapping_add(1);
+            }
+            let initial_generation = node_refs.freeze_listener_epoch;
             freeze_entry = node_refs.freeze_listeners.entry(cookie);
 
             if let rbtree::Entry::Occupied(ref dupe) = freeze_entry {
@@ -223,14 +263,14 @@ impl Process {
                 .node
                 .add_freeze_listener(self, &mut afl_vec_alloc)?
             {
-                Ok(()) => break,
+                Ok(()) => break initial_generation,
                 Err(resize_target) => {
                     drop(node_refs_guard);
                     afl_vec_alloc = KVVec::with_capacity(resize_target, GFP_KERNEL)?;
                     node_refs_guard = self.node_refs.lock();
                 }
             }
-        }
+        };
 
         match freeze_entry {
             rbtree::Entry::Vacant(entry) => {
@@ -243,6 +283,7 @@ impl Process {
                         is_clearing: false,
                         num_pending_duplicates: 0,
                         num_cleared_duplicates: 0,
+                        generation: initial_generation,
                     },
                     alloc,
                 );
@@ -257,6 +298,7 @@ impl Process {
                 dupe.last_is_frozen = None;
                 dupe.is_pending = false;
                 dupe.is_clearing = false;
+                dupe.generation = dupe.generation.wrapping_add(1);
             }
         }
 
@@ -300,6 +342,7 @@ impl Process {
                 clear_msg = Some(FreezeMessage::init(alloc, cookie, self.task.pid()));
             }
             freeze.is_pending = false;
+            freeze.generation = freeze.generation.wrapping_add(1);
         }
         drop(node_refs_guard);
         if let Some(clear_msg) = clear_msg {
@@ -346,6 +389,7 @@ impl Process {
             return Err(EINVAL);
         };
         listener.is_clearing = true;
+        listener.generation = listener.generation.wrapping_add(1);
         _to_free_fl = listener.node.remove_freeze_listener(self);
         *info.freeze() = None;
         let mut msg = None;
