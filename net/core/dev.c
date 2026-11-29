@@ -6238,6 +6238,22 @@ static inline int nf_ingress(struct sk_buff *skb, struct packet_type **pt_prev,
 	return 0;
 }
 
+static inline int nf_ingress_flowtable(struct sk_buff *skb)
+{
+#ifdef CONFIG_NET_INGRESS
+	if (static_branch_unlikely(&ingress_needed_key) &&
+	    nf_hook_ingress_active(skb)) {
+		int ret;
+
+		rcu_read_lock();
+		ret = nf_hook_ingress_flowtable(skb);
+		rcu_read_unlock();
+		return ret;
+	}
+#endif
+	return 0;
+}
+
 static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
 				    struct packet_type **ppt_prev)
 {
@@ -6294,8 +6310,15 @@ another_round:
 			goto out;
 	}
 
-	if (skb_skip_tc_classify(skb))
+	if (skb_skip_tc_classify(skb)) {
+		/* ifb hands back what tc redirected there: the netfilter
+		 * base chains are above tc and do not see it, a flowtable
+		 * on the device takes it.
+		 */
+		if (nf_ingress_flowtable(skb) < 0)
+			goto out;
 		goto skip_classify;
+	}
 
 	if (pfmemalloc)
 		goto skip_taps;

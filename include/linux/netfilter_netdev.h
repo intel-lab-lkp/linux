@@ -38,6 +38,40 @@ static inline int nf_hook_ingress(struct sk_buff *skb)
 	return ret;
 }
 
+/* caller must hold rcu_read_lock */
+static inline int nf_hook_ingress_flowtable(struct sk_buff *skb)
+{
+	struct nf_hook_entries *e = rcu_dereference(skb->dev->nf_hooks_ingress);
+	struct nf_hook_state state;
+	struct nf_hook_ops **ops;
+	unsigned int i;
+
+	if (unlikely(!e))
+		return 0;
+
+	nf_hook_state_init(&state, NF_NETDEV_INGRESS,
+			   NFPROTO_NETDEV, skb->dev, NULL, NULL,
+			   dev_net(skb->dev), NULL);
+	ops = nf_hook_entries_get_hook_ops(e);
+	for (i = 0; i < e->num_hook_entries; i++) {
+		if (ops[i]->hook_ops_type != NF_HOOK_OP_NFT_FT)
+			continue;
+
+		switch (nf_hook_entry_hookfn(&e->hooks[i], skb, &state) &
+			NF_VERDICT_MASK) {
+		case NF_ACCEPT:
+			break;
+		case NF_DROP:
+			kfree_skb_reason(skb, SKB_DROP_REASON_NETFILTER_DROP);
+			return -1;
+		default:
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
 #else /* CONFIG_NETFILTER_INGRESS */
 static inline int nf_hook_ingress_active(struct sk_buff *skb)
 {
@@ -45,6 +79,11 @@ static inline int nf_hook_ingress_active(struct sk_buff *skb)
 }
 
 static inline int nf_hook_ingress(struct sk_buff *skb)
+{
+	return 0;
+}
+
+static inline int nf_hook_ingress_flowtable(struct sk_buff *skb)
 {
 	return 0;
 }
