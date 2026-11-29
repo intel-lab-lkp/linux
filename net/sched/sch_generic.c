@@ -824,6 +824,15 @@ static int pfifo_fast_enqueue(struct sk_buff *skb, struct Qdisc *qdisc,
 	unsigned int pkt_len = qdisc_pkt_len(skb);
 	int err;
 
+	/* qdisc_clear_nolock() can strip TCQ_F_CPUSTATS on graft, after which
+	 * this books the shared (u32) backlog; guard it like the others.
+	 */
+	if (unlikely(qdisc_backlog_overflow(qdisc, skb))) {
+		qdisc_qstats_overlimit(qdisc);
+		return qdisc_drop_reason(skb, qdisc, to_free,
+					 QDISC_DROP_OVERLIMIT);
+	}
+
 	err = skb_array_produce(q, skb);
 
 	if (unlikely(err)) {
@@ -1122,6 +1131,8 @@ void qdisc_reset(struct Qdisc *qdisc)
 
 	WRITE_ONCE(qdisc->q.qlen, 0);
 	WRITE_ONCE(qdisc->qstats.backlog, 0);
+	if (!(qdisc->flags & TCQ_F_OFFLOADED))
+		qdisc->flags &= ~TCQ_F_HW_BACKLOG;
 }
 EXPORT_SYMBOL(qdisc_reset);
 
