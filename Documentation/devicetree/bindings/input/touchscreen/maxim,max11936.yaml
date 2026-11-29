@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/maxim,max11936.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Maxim MAX11936 touchscreen controller
+
+maintainers:
+  - Patrick Fischer <admin@tsv-stahl-riesa.de>
+
+description:
+  Capacitive touchscreen controller on SPI from Maxim's SmartTouch family,
+  as used in the NVIDIA Tegra Note 7. The controller scans the panel and
+  delivers raw frames; it holds its interrupt line low while a frame is
+  ready.
+
+properties:
+  compatible:
+    const: maxim,max11936
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description:
+      Level triggered; the controller holds the line active until the frame
+      has been read.
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog supply
+
+  dvdd-supply:
+    description: Digital supply
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - avdd-supply
+  - dvdd-supply
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@0 {
+            compatible = "maxim,max11936";
+            reg = <0>;
+            spi-max-frequency = <12000000>;
+            interrupt-parent = <&gpio>;
+            interrupts = <82 IRQ_TYPE_LEVEL_LOW>;
+            reset-gpios = <&gpio 84 GPIO_ACTIVE_LOW>;
+            avdd-supply = <&avdd_ts>;
+            dvdd-supply = <&dvdd_lcd>;
+        };
+    };
