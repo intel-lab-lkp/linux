@@ -368,7 +368,7 @@ static struct i2c_client *devm_asus_dockram_get(struct device *dev)
 	if (ret)
 		return ERR_PTR(ret);
 
-	ddata = devm_kzalloc(&dockram->dev, sizeof(*ddata), GFP_KERNEL);
+	ddata = devm_kzalloc_obj(&dockram->dev, struct dockram_ec_data);
 	if (!ddata)
 		return ERR_PTR(-ENOMEM);
 
@@ -421,7 +421,7 @@ static int asus_ec_probe(struct i2c_client *client)
 		return dev_err_probe(dev, -ENXIO,
 			"I2C bus is missing required SMBus block mode support\n");
 
-	ddata = devm_kzalloc(dev, sizeof(*ddata), GFP_KERNEL);
+	ddata = devm_kzalloc_obj(dev, struct asus_ec_data);
 	if (!ddata)
 		return -ENOMEM;
 
