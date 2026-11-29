@@ -455,8 +455,14 @@ dcmipp_pixelproc_adjust_fmt(struct dcmipp_pixelproc_device *pixelproc,
 	if (!vpix)
 		fmt->code = PIXELPROC_MEDIA_BUS_FMT_DEFAULT;
 
+	/*
+	 * The downsize target size register DCMIPP_PxDSSZR stores the
+	 * output width in a 12-bit field which can not hold
+	 * DCMIPP_FRAME_MAX_WIDTH, clamp the width to the largest value
+	 * the field can represent.
+	 */
 	fmt->width = clamp_t(u32, fmt->width, DCMIPP_FRAME_MIN_WIDTH,
-			     DCMIPP_FRAME_MAX_WIDTH);
+			     DCMIPP_PxDSSZR_HSIZE_MASK);
 	fmt->height = clamp_t(u32, fmt->height, DCMIPP_FRAME_MIN_HEIGHT,
 			      DCMIPP_FRAME_MAX_HEIGHT);
 
