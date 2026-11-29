@@ -110,8 +110,11 @@ enum v4l2_colorfx {
 #define V4L2_CID_COLORFX_CBCR			(V4L2_CID_BASE+42)
 #define V4L2_CID_COLORFX_RGB			(V4L2_CID_BASE+43)
 
+#define V4L2_CID_BUF_PROGRESS_SIZE		(V4L2_CID_BASE+44)
+#define V4L2_CID_BUF_PROGRESS_INTERVAL		(V4L2_CID_BASE+45)
+
 /* last CID + 1 */
-#define V4L2_CID_LASTP1                         (V4L2_CID_BASE+44)
+#define V4L2_CID_LASTP1                         (V4L2_CID_BASE+46)
 
 /* USER-class private control IDs */
 

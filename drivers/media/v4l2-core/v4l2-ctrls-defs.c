@@ -831,6 +831,8 @@ const char *v4l2_ctrl_get_name(u32 id)
 	case V4L2_CID_ALPHA_COMPONENT:		return "Alpha Component";
 	case V4L2_CID_COLORFX_CBCR:		return "Color Effects, CbCr";
 	case V4L2_CID_COLORFX_RGB:              return "Color Effects, RGB";
+	case V4L2_CID_BUF_PROGRESS_SIZE:	return "Buffer Progress Size";
+	case V4L2_CID_BUF_PROGRESS_INTERVAL:	return "Buffer Progress Interval";
 
 	/*
 	 * Codec controls

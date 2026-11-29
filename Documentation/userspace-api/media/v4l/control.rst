@@ -316,6 +316,27 @@ Control IDs
     set the alpha component value of all pixels for further processing
     in the device.
 
+``V4L2_CID_BUF_PROGRESS_SIZE`` ``(integer)``
+    Granularity of the :ref:`V4L2_EVENT_BUF_PROGRESS <event-type>` event, in
+    lines. While a capture buffer is being filled, the driver queues the
+    event each time at least this many additional complete lines have been
+    written to it. The event that reports the completion of the buffer is
+    always queued, even if fewer lines were written since the previous
+    event. If the value is not smaller than the height of the frame, the
+    only event that is queued for a buffer is the one that reports its
+    completion. The value 0, which is the default, disables the event. The
+    control is only supported by drivers that generate the event, and its
+    value cannot be changed while the device is streaming.
+
+``V4L2_CID_BUF_PROGRESS_INTERVAL`` ``(integer)``
+    Interval, in microseconds, at which a driver that has to sample the
+    progress of the buffer being filled does so for the
+    :ref:`V4L2_EVENT_BUF_PROGRESS <event-type>` event. A shorter interval
+    reduces the delay between lines being written and the event being
+    queued, at the cost of a higher CPU load. The control is only supported
+    by drivers that have to sample the progress, and its value cannot be
+    changed while the device is streaming.
+
 ``V4L2_CID_LASTP1``
     End of the predefined control IDs (currently
     ``V4L2_CID_ALPHA_COMPONENT`` + 1).
