@@ -12,6 +12,7 @@ use crate::{
         self,
         Bound, //
     },
+    dma,
     driver,
     error::{
         from_result,
@@ -104,7 +105,11 @@ impl<T: Driver> Adapter<T> {
         let info = unsafe { <Self as driver::Adapter>::id_info(pdev.as_ref()) };
 
         from_result(|| {
-            let data = T::probe(pdev, InitTokens { _p: PhantomData }, info);
+            // SAFETY: The bus initializes the DMA parameters before probing. This is the only
+            // setup token issued for this binding, and no driver code has run for the binding
+            // yet.
+            let dma = unsafe { dma::Setup::new(pdev.as_ref()) };
+            let data = T::probe(pdev, InitTokens { dma }, info);
 
             pdev.as_ref().set_drvdata(data)?;
             Ok(0)
@@ -162,7 +167,8 @@ macro_rules! module_platform_driver {
 /// Initialization tokens passed to a platform driver's [`Driver::probe`] callback.
 #[non_exhaustive]
 pub struct InitTokens<'bound> {
-    _p: PhantomData<&'bound ()>,
+    /// Token for configuring DMA, see [`dma::Setup`].
+    pub dma: dma::Setup<'bound>,
 }
 
 /// The platform driver trait.
@@ -234,6 +240,8 @@ pub trait Driver {
     ///
     /// Called when a new platform device is added or discovered.
     /// Implementers should attempt to initialize the device here.
+    ///
+    /// Drivers that use DMA must configure it through `tokens.dma` first.
     fn probe<'bound>(
         dev: &'bound Device<device::Core<'_>>,
         tokens: InitTokens<'bound>,
