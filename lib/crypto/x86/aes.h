@@ -412,6 +412,8 @@ static bool aes_xts_decrypt_arch(u8 *dst, const u8 *src, size_t len,
 /* The assembly code assumes the following offsets. */
 static_assert(offsetof(struct gf128hash_key_x86, h_powers_xored) == 0);
 static_assert(offsetof(struct gf128hash_key_x86, h_powers) == 128);
+static_assert(offsetof(struct gf128hash_key_x86, h_powers16) == 0);
+static_assert(offsetof(struct gf128hash_key_x86, padding) == 256);
 static_assert(offsetof(struct gf128hash_key_x86, h_times_xm64) == 304);
 static_assert(offsetof(struct gf128hash_key_x86, h_powers[7]) == 240);
 static_assert(offsetof(struct aes_gcm_key, aes) == 0);
@@ -448,6 +450,14 @@ void aes_gcm_dec_update_vaes_avx2(u8 *dst, const u8 *src, size_t len,
 				  struct polyval_elem *ghash_acc,
 				  const __be32 ctr32[4],
 				  const struct aes_gcm_key *key);
+void aes_gcm_enc_update_vaes_avx512(u8 *dst, const u8 *src, size_t len,
+				    struct polyval_elem *ghash_acc,
+				    const __be32 ctr32[4],
+				    const struct aes_gcm_key *key);
+void aes_gcm_dec_update_vaes_avx512(u8 *dst, const u8 *src, size_t len,
+				    struct polyval_elem *ghash_acc,
+				    const __be32 ctr32[4],
+				    const struct aes_gcm_key *key);
 
 void aes_gcm_enc_final_aesni(const struct aes_gcm_key *key, const u8 nonce[12],
 			     const struct polyval_elem *ghash_acc,
@@ -476,6 +486,16 @@ bool aes_gcm_dec_final_vaes_avx2(const struct aes_gcm_key *key,
 				 const struct polyval_elem *ghash_acc,
 				 u64 total_aadlen, u64 total_datalen,
 				 const u8 *authtag);
+void aes_gcm_enc_final_vaes_avx512(const struct aes_gcm_key *key,
+				   const u8 nonce[12],
+				   const struct polyval_elem *ghash_acc,
+				   u64 total_aadlen, u64 total_datalen,
+				   u8 *authtag);
+bool aes_gcm_dec_final_vaes_avx512(const struct aes_gcm_key *key,
+				   const u8 nonce[12],
+				   const struct polyval_elem *ghash_acc,
+				   u64 total_aadlen, u64 total_datalen,
+				   const u8 *authtag);
 
 /*
  * En/decrypt and GHASH @len bytes inside an active FPU section.  @len must be
@@ -492,7 +512,14 @@ aes_gcm_update_x86_fpu(u8 *dst, const u8 *src, size_t len,
 
 		static_assert(GCM_CHUNK_SIZE % AES_BLOCK_SIZE == 0);
 
-		if (static_branch_likely(&have_vaes_avx2)) {
+		if (static_branch_likely(&have_vaes_avx512)) {
+			if (enc)
+				aes_gcm_enc_update_vaes_avx512(
+					dst, src, n, ghash_acc, ctr32, key);
+			else
+				aes_gcm_dec_update_vaes_avx512(
+					dst, src, n, ghash_acc, ctr32, key);
+		} else if (static_branch_likely(&have_vaes_avx2)) {
 			if (enc)
 				aes_gcm_enc_update_vaes_avx2(
 					dst, src, n, ghash_acc, ctr32, key);
@@ -534,7 +561,6 @@ aes_gcm_crypt_update_x86(u8 *dst, const u8 *src, size_t len,
 	__be32 ctr[4];
 
 	if (!static_branch_likely(&have_aesni_pclmul) ||
-	    static_branch_likely(&have_vaes_avx512) ||
 	    unlikely(!irq_fpu_usable()))
 		return false;
 
@@ -599,7 +625,6 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 	__be32 ctr32[4];
 
 	if (!static_branch_likely(&have_aesni_pclmul) ||
-	    static_branch_likely(&have_vaes_avx512) ||
 	    unlikely(!irq_fpu_usable()))
 		return false;
 
@@ -616,7 +641,11 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 				       key, enc);
 
 	if (enc) {
-		if (static_branch_likely(&have_vaes_avx2))
+		if (static_branch_likely(&have_vaes_avx512))
+			aes_gcm_enc_final_vaes_avx512(key, nonce, &ghash_acc,
+						      ad_len, data_len,
+						      authtag);
+		else if (static_branch_likely(&have_vaes_avx2))
 			aes_gcm_enc_final_vaes_avx2(key, nonce, &ghash_acc,
 						    ad_len, data_len, authtag);
 		else if (static_branch_likely(&have_aesni_avx))
@@ -628,7 +657,12 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 	} else {
 		bool valid;
 
-		if (static_branch_likely(&have_vaes_avx2))
+		if (static_branch_likely(&have_vaes_avx512))
+			valid = aes_gcm_dec_final_vaes_avx512(key, nonce,
+							      &ghash_acc,
+							      ad_len, data_len,
+							      authtag);
+		else if (static_branch_likely(&have_vaes_avx2))
 			valid = aes_gcm_dec_final_vaes_avx2(key, nonce,
 							    &ghash_acc, ad_len,
 							    data_len, authtag);
