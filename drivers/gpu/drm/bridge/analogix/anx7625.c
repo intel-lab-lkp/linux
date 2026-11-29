@@ -2977,8 +2977,10 @@ static void anx7625_i2c_remove(struct i2c_client *client)
 
 	drm_bridge_remove(&platform->bridge);
 
-	if (platform->pdata.intp_irq)
+	if (platform->pdata.intp_irq) {
+		disable_irq(platform->pdata.intp_irq);
 		destroy_workqueue(platform->workqueue);
+	}
 
 	if (platform->hdcp_workqueue) {
 		cancel_delayed_work(&platform->hdcp_work);
