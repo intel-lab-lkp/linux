@@ -725,6 +725,7 @@ int gb_operation_request_send(struct gb_operation *operation,
 {
 	struct gb_connection *connection = operation->connection;
 	struct gb_operation_msg_hdr *header;
+	unsigned long flags;
 	unsigned int cycle;
 	int ret;
 
@@ -771,8 +772,12 @@ int gb_operation_request_send(struct gb_operation *operation,
 		goto err_put_active;
 
 	if (timeout) {
-		operation->timer.expires = jiffies + msecs_to_jiffies(timeout);
-		add_timer(&operation->timer);
+		spin_lock_irqsave(&gb_operations_lock, flags);
+		if (operation->errno == -EINPROGRESS) {
+			operation->timer.expires = jiffies + msecs_to_jiffies(timeout);
+			add_timer(&operation->timer);
+		}
+		spin_unlock_irqrestore(&gb_operations_lock, flags);
 	}
 
 	return 0;
