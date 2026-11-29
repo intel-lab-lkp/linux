@@ -716,8 +716,10 @@ static int ili251x_firmware_write_to_ic(struct device *dev, const u8 *fwbuf,
 	/* Unlock write to either AC (application) or DF (dataflash) area */
 	u8 cmd_wr[10] = {
 		REG_WRITE_ENABLE, 0x5a, 0xa5, dataflash,
-		(end >> 16) & 0xff, (end >> 8) & 0xff, end & 0xff,
-		(crc >> 16) & 0xff, (crc >> 8) & 0xff, crc & 0xff
+		((unsigned int)end >> 16) & 0xff,
+		(end >> 8) & 0xff, end & 0xff,
+		((unsigned int)crc >> 16) & 0xff,
+		(crc >> 8) & 0xff, crc & 0xff
 	};
 
 	error = i2c_master_send(client, cmd_wr, sizeof(cmd_wr));
