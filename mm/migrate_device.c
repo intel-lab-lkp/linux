@@ -13,6 +13,7 @@
 #include <linux/oom.h>
 #include <linux/pagewalk.h>
 #include <linux/rmap.h>
+#include <linux/secretmem.h>
 #include <linux/leafops.h>
 #include <linux/pgalloc.h>
 #include <asm/tlbflush.h>
@@ -243,6 +244,13 @@ static int migrate_vma_collect_pmd(pmd_t *pmdp,
 	spinlock_t *ptl;
 	struct folio *fault_folio;
 	pte_t *ptep;
+
+	/*
+	 * secretmem folios have no directmap and drivers are not aware of
+	 * that; don't collect them, just like GUP refuses them.
+	 */
+	if (vma_is_secretmem(vma))
+		return migrate_vma_collect_skip(start, end, walk);
 
 again:
 	/* The fault page is in another folio once its folio has been split */
