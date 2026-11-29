@@ -1199,12 +1199,14 @@ static int owl_dma_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	clk_prepare_enable(od->clk);
+	ret = clk_prepare_enable(od->clk);
+	if (ret)
+		goto err_pool_free;
 
 	ret = dma_async_device_register(&od->dma);
 	if (ret) {
 		dev_err(&pdev->dev, "failed to register DMA engine device\n");
-		goto err_pool_free;
+		goto err_clk_disable;
 	}
 
 	/* Device-tree DMA controller registration */
@@ -1219,8 +1221,9 @@ static int owl_dma_probe(struct platform_device *pdev)
 
 err_dma_unregister:
 	dma_async_device_unregister(&od->dma);
-err_pool_free:
+err_clk_disable:
 	clk_disable_unprepare(od->clk);
+err_pool_free:
 	dma_pool_destroy(od->lli_pool);
 
 	return ret;
