@@ -7,9 +7,68 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 
+#include <media/media-entity.h>
+#include <media/v4l2-dev.h>
 #include <media/v4l2-event.h>
+#include <media/v4l2-subdev.h>
 
 #include "video.h"
+
+/* Walk from the caller to the video device via active links */
+static struct video_device *find_pipeline_video_device(struct v4l2_subdev *sd)
+{
+	struct media_entity *entity = &sd->entity;
+	struct video_device *vdev = NULL;
+
+	while (entity) {
+		struct media_pad *src_pad = NULL;
+		struct media_pad *remote_pad;
+		unsigned int i;
+
+		if (is_media_entity_v4l2_video_device(entity)) {
+			vdev = media_entity_to_video_device(entity);
+			break;
+		}
+
+		for (i = 0; i < entity->num_pads; i++) {
+			if (entity->pads[i].flags & MEDIA_PAD_FL_SOURCE) {
+				src_pad = &entity->pads[i];
+				break;
+			}
+		}
+
+		if (!src_pad)
+			break;
+
+		remote_pad = media_pad_remote_pad_first(src_pad);
+		if (!remote_pad)
+			break;
+
+		entity = remote_pad->entity;
+	}
+
+	return vdev;
+}
+
+static void tegra_v4l2_dev_notify(struct v4l2_subdev *sd,
+				  unsigned int notification, void *arg)
+{
+	const struct v4l2_event *ev = arg;
+	struct video_device *video;
+
+	if (notification != V4L2_DEVICE_NOTIFY_EVENT ||
+	    ev->type != V4L2_EVENT_SOURCE_CHANGE)
+		return;
+
+	video = find_pipeline_video_device(sd);
+	if (video) {
+		struct tegra_vi_channel *chan = video_get_drvdata(video);
+
+		v4l2_event_queue(video, ev);
+		if (vb2_is_streaming(&chan->queue))
+			vb2_queue_error(&chan->queue);
+	}
+}
 
 static void tegra_v4l2_dev_release(struct v4l2_device *v4l2_dev)
 {
@@ -24,21 +83,6 @@ static void tegra_v4l2_dev_release(struct v4l2_device *v4l2_dev)
 	media_device_unregister(&vid->media_dev);
 	media_device_cleanup(&vid->media_dev);
 	kfree(vid);
-}
-
-static void tegra_v4l2_dev_notify(struct v4l2_subdev *sd,
-				  unsigned int notification, void *arg)
-{
-	struct tegra_vi_channel *chan;
-	const struct v4l2_event *ev = arg;
-
-	if (notification != V4L2_DEVICE_NOTIFY_EVENT)
-		return;
-
-	chan = v4l2_get_subdev_hostdata(sd);
-	v4l2_event_queue(&chan->video, arg);
-	if (ev->type == V4L2_EVENT_SOURCE_CHANGE && vb2_is_streaming(&chan->queue))
-		vb2_queue_error(&chan->queue);
 }
 
 static int host1x_video_probe(struct host1x_device *dev)
