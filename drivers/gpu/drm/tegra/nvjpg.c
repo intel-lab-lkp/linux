@@ -292,7 +292,7 @@ static int nvjpg_probe(struct platform_device *pdev)
 
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_autosuspend_delay(dev, 500);
-	devm_pm_runtime_enable(dev);
+	pm_runtime_enable(dev);
 
 	return 0;
 
@@ -308,6 +308,8 @@ static void nvjpg_remove(struct platform_device *pdev)
 
 	host1x_client_unregister(&nvjpg->client.base);
 	falcon_exit(&nvjpg->falcon);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	pm_runtime_disable(&pdev->dev);
 }
 
 static const struct dev_pm_ops nvjpg_pm_ops = {
