@@ -128,6 +128,13 @@ struct bnxt_re_resize_cq_req {
 
 enum bnxt_re_qp_mask {
 	BNXT_RE_QP_REQ_MASK_FIXED_QUE_ATTR = 0x1,
+	BNXT_RE_QP_REQ_MASK_WQE_MODE	    = 0x2,
+};
+
+enum bnxt_re_qp_req_wqe_mode {
+	BNXT_RE_QP_REQ_WQE_MODE_DEFAULT = 0x0,
+	BNXT_RE_QP_REQ_WQE_MODE_VARIABLE = 0x1,
+	BNXT_RE_QP_REQ_WQE_MODE_STATIC	 = 0x2,
 };
 
 struct bnxt_re_qp_req {
@@ -137,6 +144,8 @@ struct bnxt_re_qp_req {
 	__aligned_u64 comp_mask;
 	__u32 sq_slots;
 	__u32 sq_npsn;
+	__u32 wqe_mode;
+	__u32 rsvd0;
 };
 
 enum bnxt_re_create_qp_attrs {
