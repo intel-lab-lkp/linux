@@ -513,21 +513,51 @@ static int emac_clks_phase2_init(struct platform_device *pdev,
 
 	ret = clk_set_rate(adpt->clk[EMAC_CLK_HIGH_SPEED], 125000000);
 	if (ret)
-		return ret;
+		goto disable_clk_tx;
 
 	ret = clk_set_rate(adpt->clk[EMAC_CLK_MDIO], 25000000);
 	if (ret)
-		return ret;
+		goto disable_clk_tx;
 
 	ret = clk_prepare_enable(adpt->clk[EMAC_CLK_MDIO]);
 	if (ret)
-		return ret;
+		goto disable_clk_tx;
 
 	ret = clk_prepare_enable(adpt->clk[EMAC_CLK_RX]);
 	if (ret)
-		return ret;
+		goto disable_clk_mdio;
 
-	return clk_prepare_enable(adpt->clk[EMAC_CLK_SYS]);
+	ret = clk_prepare_enable(adpt->clk[EMAC_CLK_SYS]);
+	if (ret)
+		goto disable_clk_rx;
+
+	return 0;
+
+disable_clk_rx:
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_RX]);
+disable_clk_mdio:
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_MDIO]);
+disable_clk_tx:
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_TX]);
+
+	return ret;
+}
+
+/* Disable the clocks emac_clks_phase1_init enabled */
+static void emac_clks_phase1_teardown(struct emac_adapter *adpt)
+{
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_HIGH_SPEED]);
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_CFG_AHB]);
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_AXI]);
+}
+
+/* Disable the clocks emac_clks_phase2_init enabled */
+static void emac_clks_phase2_teardown(struct emac_adapter *adpt)
+{
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_SYS]);
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_RX]);
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_MDIO]);
+	clk_disable_unprepare(adpt->clk[EMAC_CLK_TX]);
 }
 
 static void emac_clks_teardown(struct emac_adapter *adpt)
@@ -707,11 +737,12 @@ static int emac_probe(struct platform_device *pdev)
 
 err_undo_napi:
 	netif_napi_del(&adpt->rx_q.napi);
+	emac_clks_phase2_teardown(adpt);
 err_undo_mdiobus:
 	put_device(&adpt->phydev->mdio.dev);
 	mdiobus_unregister(adpt->mii_bus);
 err_undo_clocks:
-	emac_clks_teardown(adpt);
+	emac_clks_phase1_teardown(adpt);
 err_undo_netdev:
 	free_netdev(netdev);
 
