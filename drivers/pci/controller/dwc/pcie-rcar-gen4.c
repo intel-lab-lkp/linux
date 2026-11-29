@@ -345,6 +345,10 @@ static int rcar_gen5_pcie_init(struct rcar_gen4_pcie *rcar)
 	FIELD_MODIFY(MSICAP0_MMESCAP_MASK, &val, 4);
 	dw_pcie_writel_dbi(dw, MSICAP0, val);
 
+	val = dw_pcie_readl_dbi(dw, EXPCAP(PCI_EXP_LNKCTL));
+	val &= ~PCI_EXP_LNKCTL_CCC;
+	dw_pcie_writel_dbi(dw, EXPCAP(PCI_EXP_LNKCTL), val);
+
 	dw_pcie_dbi_ro_wr_dis(dw);
 
 	val = readl(rcar->base + PCIEPWRMNGCTRL);
