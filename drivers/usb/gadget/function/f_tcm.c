@@ -466,6 +466,10 @@ static int usbg_bot_setup(struct usb_function *f,
 		return usb_ep_queue(cdev->gadget->ep0, cdev->req, GFP_ATOMIC);
 
 	case US_BULK_RESET_REQUEST:
+		if (ctrl->bRequestType != (USB_DIR_OUT | USB_TYPE_CLASS |
+					    USB_RECIP_INTERFACE) || w_value || w_length)
+			return -EINVAL;
+
 		bot_dequeue_req(fu->ep_in, fu->bot_req_in);
 		bot_dequeue_req(fu->ep_out, fu->bot_req_out);
 		bot_dequeue_req(fu->ep_in, fu->bot_status.req);
@@ -475,7 +479,9 @@ static int usbg_bot_setup(struct usb_function *f,
 		}
 
 		bot_enqueue_cmd_cbw(fu);
-		return 0;
+
+		cdev->req->length = 0;
+		return usb_ep_queue(cdev->gadget->ep0, cdev->req, GFP_ATOMIC);
 	}
 	return -ENOTSUPP;
 }
