@@ -126,6 +126,8 @@ struct dma_bridge_chan {
 	 * woken up
 	 */
 	wait_queue_head_t	dbc_release;
+	/* Synchronizes access to bo_lists */
+	spinlock_t		bo_lists_lock;
 	/* Head of list where each node is a bo associated with this DBC */
 	struct list_head	bo_lists;
 	/* The irq line for this DBC. Used for polling */

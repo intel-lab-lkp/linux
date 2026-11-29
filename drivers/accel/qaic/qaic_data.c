@@ -1089,7 +1089,9 @@ int qaic_attach_slice_bo_ioctl(struct drm_device *dev, void *data, struct drm_fi
 		dma_sync_sgtable_for_cpu(&qdev->pdev->dev, bo->sgt, args->hdr.dir);
 
 	bo->sliced = true;
+	spin_lock(&dbc->bo_lists_lock);
 	list_add_tail(&bo->bo_list, &bo->dbc->bo_lists);
+	spin_unlock(&dbc->bo_lists_lock);
 	srcu_read_unlock(&dbc->ch_lock, rcu_id);
 	mutex_unlock(&bo->lock);
 	kfree(slice_ent);
@@ -1887,10 +1889,16 @@ unlock_usr_srcu:
 
 static void detach_slice_bo(struct qaic_device *qdev, struct qaic_bo *bo)
 {
+	struct dma_bridge_chan *dbc = bo->dbc;
+
 	qaic_free_slices_bo(bo);
 	qaic_unprepare_bo(qdev, bo);
 	qaic_init_bo(bo, true);
-	list_del(&bo->bo_list);
+	if (dbc) {
+		spin_lock(&dbc->bo_lists_lock);
+		list_del(&bo->bo_list);
+		spin_unlock(&dbc->bo_lists_lock);
+	}
 	drm_gem_object_put(&bo->base);
 }
 
