@@ -858,8 +858,14 @@ static int fimc_get_sensor_frame_desc(struct v4l2_subdev *sensor,
 	int i, ret;
 	int pad;
 
-	for (i = 0; i < num_planes; i++)
-		fd.entry[i].length = plane_fmt[i].sizeimage;
+	/*
+	 * Pre-fill the frame descriptor with the caller provided plane
+	 * sizes. Callers which only query the sensor pass an uninitialized
+	 * array here, so only do this when setting the frame description.
+	 */
+	if (try)
+		for (i = 0; i < num_planes; i++)
+			fd.entry[i].length = plane_fmt[i].sizeimage;
 
 	pad = sensor->entity.num_pads - 1;
 	if (try)
