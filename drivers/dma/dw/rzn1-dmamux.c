@@ -149,6 +149,11 @@ static int rzn1_dmamux_probe(struct platform_device *pdev)
 				      &dmamux->dmarouter);
 }
 
+static void rzn1_dmamux_remove(struct platform_device *pdev)
+{
+	of_dma_router_free(pdev->dev.of_node);
+}
+
 static const struct of_device_id rzn1_dmamux_match[] = {
 	{ .compatible = "renesas,rzn1-dmamux" },
 	{}
@@ -161,6 +166,7 @@ static struct platform_driver rzn1_dmamux_driver = {
 		.of_match_table = rzn1_dmamux_match,
 	},
 	.probe	= rzn1_dmamux_probe,
+	.remove	= rzn1_dmamux_remove,
 };
 module_platform_driver(rzn1_dmamux_driver);
 
