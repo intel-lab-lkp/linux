@@ -2214,25 +2214,20 @@ static int ntlm_negotiate(struct ksmbd_work *work,
 	unsigned char *spnego_blob = NULL;
 	u16 spnego_blob_len;
 	char *neg_blob;
-	int sz, rc;
+	int avail, sz, rc;
 
 	ksmbd_debug(SMB, "negotiate phase\n");
 	rc = ksmbd_decode_ntlmssp_neg_blob(negblob, negblob_len, work->conn);
 	if (rc)
 		return rc;
 
-	sz = le16_to_cpu(rsp->SecurityBufferOffset);
-	chgblob = (struct challenge_message *)rsp->Buffer;
-	memset(chgblob, 0, sizeof(struct challenge_message));
+	if (work->next_smb2_rsp_hdr_off +
+	    le16_to_cpu(rsp->SecurityBufferOffset) + 4 >=
+	    work->response_sz)
+		return -EINVAL;
 
-	if (!work->conn->use_spnego) {
-		sz = ksmbd_build_ntlmssp_challenge_blob(chgblob, work->conn);
-		if (sz < 0)
-			return -ENOMEM;
-
-		rsp->SecurityBufferLength = cpu_to_le16(sz);
-		return 0;
-	}
+	avail = work->response_sz - work->next_smb2_rsp_hdr_off -
+		(le16_to_cpu(rsp->SecurityBufferOffset) + 4);
 
 	sz = sizeof(struct challenge_message);
 	sz += (strlen(ksmbd_netbios_name()) * 2 + 1 + 4) * 6;
@@ -2248,10 +2243,27 @@ static int ntlm_negotiate(struct ksmbd_work *work,
 		goto out;
 	}
 
+	if (!work->conn->use_spnego) {
+		if (sz > avail) {
+			rc = -EINVAL;
+			goto out;
+		}
+
+		memcpy(rsp->Buffer, neg_blob, sz);
+		rsp->SecurityBufferLength = cpu_to_le16(sz);
+		rc = 0;
+		goto out;
+	}
+
 	rc = build_spnego_ntlmssp_neg_blob(&spnego_blob, &spnego_blob_len,
 					   neg_blob, sz);
 	if (rc) {
 		rc = -ENOMEM;
+		goto out;
+	}
+
+	if (spnego_blob_len > avail) {
+		rc = -EINVAL;
 		goto out;
 	}
 
