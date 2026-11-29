@@ -41,6 +41,11 @@ static int ep93xx_restart_handle(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
+static void ep93xx_reboot_unregister(void *data)
+{
+	unregister_restart_handler(data);
+}
+
 static int ep93xx_reboot_probe(struct auxiliary_device *adev,
 			       const struct auxiliary_device_id *id)
 {
@@ -65,7 +70,8 @@ static int ep93xx_reboot_probe(struct auxiliary_device *adev,
 	if (err)
 		return dev_err_probe(dev, err, "can't register restart notifier\n");
 
-	return 0;
+	return devm_add_action_or_reset(dev, ep93xx_reboot_unregister,
+					&priv->restart_handler);
 }
 
 static const struct auxiliary_device_id ep93xx_reboot_ids[] = {
