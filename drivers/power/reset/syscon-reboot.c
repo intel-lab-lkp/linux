@@ -63,6 +63,11 @@ static int syscon_restart_handle(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
+static void syscon_reboot_unregister(void *data)
+{
+	unregister_restart_handler(data);
+}
+
 static int syscon_reboot_probe(struct platform_device *pdev)
 {
 	struct syscon_reboot_context *ctx;
@@ -117,9 +122,10 @@ static int syscon_reboot_probe(struct platform_device *pdev)
 	ctx->restart_handler.priority = priority;
 	err = register_restart_handler(&ctx->restart_handler);
 	if (err)
-		dev_err(dev, "can't register restart notifier (err=%d)\n", err);
+		return dev_err_probe(dev, err, "cannot register restart notifier\n");
 
-	return err;
+	return devm_add_action_or_reset(dev, syscon_reboot_unregister,
+					&ctx->restart_handler);
 }
 
 static const struct reboot_data gs101_reboot_data = {
