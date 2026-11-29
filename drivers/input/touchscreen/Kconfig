@@ -644,6 +644,20 @@ config TOUCHSCREEN_MAX11801
 	  To compile this driver as a module, choose M here: the
 	  module will be called max11801_ts.
 
+config TOUCHSCREEN_MAX11936
+	tristate "Maxim MAX11936 touchscreen controller"
+	depends on SPI
+	help
+	  Say Y here if you have a touchscreen with the Maxim MAX11936
+	  controller (Maxim SmartTouch family), as in the NVIDIA Tegra
+	  Note 7. The driver finds the touches in the raw frames of the
+	  controller itself; no daemon and no firmware file are needed.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called max11936.
+
 config TOUCHSCREEN_MMS114
 	tristate "MELFAS MMS114 touchscreen"
 	depends on I2C
