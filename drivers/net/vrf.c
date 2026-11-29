@@ -496,7 +496,8 @@ static netdev_tx_t vrf_process_v4_outbound(struct sk_buff *skb,
 	struct net *net = dev_net(vrf_dev);
 	struct rtable *rt;
 
-	if (!pskb_may_pull(skb, ETH_HLEN + sizeof(struct iphdr)))
+	if (!pskb_may_pull(skb, ETH_HLEN + sizeof(struct iphdr)) ||
+	    !pskb_may_pull(skb, ETH_HLEN + ip_hdr(skb)->ihl * 4))
 		goto err;
 
 	ip4h = ip_hdr(skb);
