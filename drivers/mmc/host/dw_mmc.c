@@ -3246,7 +3246,11 @@ int dw_mci_probe(struct dw_mci *host)
 	if (host->rstc) {
 		reset_control_assert(host->rstc);
 		usleep_range(10, 50);
-		reset_control_deassert(host->rstc);
+		ret = reset_control_deassert(host->rstc);
+		if (ret) {
+			dev_err_probe(host->dev, ret, "failed to deassert reset\n");
+			goto err_clk_ciu;
+		}
 	}
 
 	if (drv_data && drv_data->init) {
