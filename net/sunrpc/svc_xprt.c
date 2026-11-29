@@ -290,8 +290,9 @@ static int _svc_xprt_create(struct svc_serv *serv, const char *xprt_name,
 			return PTR_ERR(newxprt);
 		}
 		newxprt->xpt_cred = get_cred(cred);
-		svc_add_new_perm_xprt(serv, newxprt);
+		/* svc_add_new_perm_xprt() drops this thread's only reference */
 		newport = svc_xprt_local_port(newxprt);
+		svc_add_new_perm_xprt(serv, newxprt);
 		return newport;
 	}
  err:
