@@ -1832,10 +1832,19 @@ static int can_nocow_file_extent(struct btrfs_path *path,
 	 */
 	btrfs_release_path(path);
 
-	ret = btrfs_cross_ref_exist(inode, key->offset - args->file_extent.offset,
-				    args->file_extent.disk_bytenr, path);
-	if (ret != 0)
-		goto out;
+	/*
+	 * The data relocation inode's destination extents are private to it
+	 * until the update stage, and a compacted extent is referenced by
+	 * several of its file extents on purpose, so they can't be cross
+	 * referenced by anything else. Checking them would only refuse NOCOW.
+	 */
+	if (!btrfs_is_data_reloc_root(inode->root)) {
+		ret = btrfs_cross_ref_exist(inode,
+					    key->offset - args->file_extent.offset,
+					    args->file_extent.disk_bytenr, path);
+		if (ret != 0)
+			goto out;
+	}
 
 	if (args->free_path) {
 		/*
