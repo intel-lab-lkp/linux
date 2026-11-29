@@ -9,8 +9,7 @@ use crate::{
     debugfs,
     device::{
         self,
-        Bound,
-        Core, //
+        Bound, //
     },
     error::to_result,
     fs::file,
@@ -175,86 +174,6 @@ impl<'bound> Handle<'bound> {
         // INVARIANT: No DMA parameters were requested for `dev`, and tests do not change them while
         // the handle exists.
         Self { dev }
-    }
-}
-
-/// Trait to be implemented by DMA capable bus devices.
-///
-/// The [`dma::Device`](Device) trait should be implemented by bus specific device representations,
-/// where the underlying bus is DMA capable, such as:
-#[cfg_attr(CONFIG_PCI, doc = "* [`pci::Device`](kernel::pci::Device)")]
-/// * [`platform::Device`](::kernel::platform::Device)
-pub trait Device<'a>: AsRef<device::Device<Core<'a>>> {
-    /// Set up the device's DMA streaming addressing capabilities.
-    ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_mask(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe { bindings::dma_set_mask(self.as_ref().as_raw(), mask.value()) })
-    }
-
-    /// Set up the device's DMA coherent addressing capabilities.
-    ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_coherent_mask(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe { bindings::dma_set_coherent_mask(self.as_ref().as_raw(), mask.value()) })
-    }
-
-    /// Set up the device's DMA addressing capabilities.
-    ///
-    /// This is a combination of [`Device::dma_set_mask`] and [`Device::dma_set_coherent_mask`].
-    ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_mask_and_coherent(&self, mask: DmaMask) -> Result {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this mask.
-        to_result(unsafe {
-            bindings::dma_set_mask_and_coherent(self.as_ref().as_raw(), mask.value())
-        })
-    }
-
-    /// Set the maximum size of a single DMA segment the device may request.
-    ///
-    /// This method is usually called once from `probe()` as soon as the device capabilities are
-    /// known.
-    ///
-    /// # Safety
-    ///
-    /// This method must not be called concurrently with any DMA allocation or mapping primitives,
-    /// such as [`Coherent::zeroed`].
-    unsafe fn dma_set_max_seg_size(&self, size: u32) {
-        // SAFETY:
-        // - By the type invariant of `device::Device`, `self.as_ref().as_raw()` is valid.
-        // - The safety requirement of this function guarantees that there are no concurrent calls
-        //   to DMA allocation and mapping primitives using this parameter.
-        unsafe { bindings::dma_set_max_seg_size(self.as_ref().as_raw(), size) }
     }
 }
 

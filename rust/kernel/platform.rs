@@ -107,7 +107,8 @@ impl<T: Driver> Adapter<T> {
         from_result(|| {
             // SAFETY: The bus initializes the DMA parameters before probing. This is the only
             // setup token issued for this binding, and no driver code has run for the binding
-            // yet.
+            // yet. The driver cannot use the Rust DMA allocation or mapping APIs until it
+            // consumes the token, and has no other way to change the DMA parameters.
             let dma = unsafe { dma::Setup::new(pdev.as_ref()) };
             let data = T::probe(pdev, InitTokens { dma }, info);
 
@@ -546,8 +547,6 @@ impl Device<Bound> {
 // argument.
 kernel::impl_device_context_deref!(unsafe { Device });
 kernel::impl_device_context_into_aref!(Device);
-
-impl<'a> crate::dma::Device<'a> for Device<device::Core<'a>> {}
 
 // SAFETY: Instances of `Device` are always reference-counted.
 unsafe impl crate::sync::aref::AlwaysRefCounted for Device {
