@@ -1660,18 +1660,11 @@ static const char *ath6kl_init_get_fw_capa_name(unsigned int id)
 
 static void ath6kl_init_get_fwcaps(struct ath6kl *ar, char *buf, size_t buf_len)
 {
-	u8 *data = (u8 *) ar->fw_capabilities;
 	size_t trunc_len, len = 0;
-	int i, index, bit;
+	int i;
 	char *trunc = "...";
 
 	for (i = 0; i < ATH6KL_FW_CAPABILITY_MAX; i++) {
-		index = i / 8;
-		bit = i % 8;
-
-		if (index >= sizeof(ar->fw_capabilities) * 4)
-			break;
-
 		if (buf_len - len < 4) {
 			ath6kl_warn("firmware capability buffer too small!\n");
 
@@ -1682,7 +1675,7 @@ static void ath6kl_init_get_fwcaps(struct ath6kl *ar, char *buf, size_t buf_len)
 			return;
 		}
 
-		if (data[index] & (1 << bit)) {
+		if (test_bit(i, ar->fw_capabilities)) {
 			len += scnprintf(buf + len, buf_len - len, "%s,",
 					    ath6kl_init_get_fw_capa_name(i));
 		}
