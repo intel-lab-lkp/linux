@@ -26,6 +26,7 @@ properties:
           - asus,tf201-ec-pad
           - asus,tf600t-ec-dock
           - asus,tf600t-ec-pad
+          - asus,tf701t-ec-pad
 
       - items:
           - enum:
@@ -53,7 +54,6 @@ properties:
       - items:
           - enum:
               - asus,p1801-t-ec-pad
-              - asus,tf701t-ec-pad
           - const: asus,tf600t-ec-pad
 
   reg:
