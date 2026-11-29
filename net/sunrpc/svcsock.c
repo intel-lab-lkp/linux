@@ -1617,6 +1617,8 @@ int svc_addsock(struct svc_serv *serv, struct net *net, const int fd,
 	err = -EINVAL;
 	if (so->type != SOCK_STREAM && so->type != SOCK_DGRAM)
 		goto out;
+	if (so->type == SOCK_STREAM && so->sk->sk_state != TCP_LISTEN)
+		goto out;
 	err = -ENOENT;
 	if (!try_module_get(THIS_MODULE))
 		goto out;
