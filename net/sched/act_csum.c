@@ -16,6 +16,7 @@
 #include <linux/rtnetlink.h>
 
 #include <linux/skbuff.h>
+#include <linux/overflow.h>
 
 #include <net/ip.h>
 #include <net/ipv6.h>
@@ -136,9 +137,16 @@ static void *tcf_csum_skb_nextlayer(struct sk_buff *skb,
 				    unsigned int jhl)
 {
 	int ntkoff = skb_network_offset(skb);
-	int hl = ihl + jhl;
+	unsigned int hl, total;
 
-	if (!pskb_may_pull(skb, ipl + ntkoff) || (ipl < hl) ||
+	/*
+	 * ipl comes from the packet header and can be close to U32_MAX,
+	 * so ipl + ntkoff can wrap to a small value and cause pskb_may_pull()
+	 * to succeed without pulling. Guard the additions against overflow.
+	 */
+	if (ntkoff < 0 || check_add_overflow(ihl, jhl, &hl) || ipl < hl ||
+	    check_add_overflow(ipl, (unsigned int)ntkoff, &total) ||
+	    !pskb_may_pull(skb, total) ||
 	    skb_try_make_writable(skb, hl + ntkoff))
 		return NULL;
 	else
@@ -449,7 +457,8 @@ fail:
 	return 0;
 }
 
-static int tcf_csum_ipv6_hopopts(struct ipv6_opt_hdr *ip6xh, unsigned int ixhl,
+static int tcf_csum_ipv6_hopopts(struct sk_buff *skb,
+				 struct ipv6_opt_hdr *ip6xh, unsigned int ixhl,
 				 unsigned int *pl)
 {
 	int off, len, optlen;
@@ -463,13 +472,30 @@ static int tcf_csum_ipv6_hopopts(struct ipv6_opt_hdr *ip6xh, unsigned int ixhl,
 		case IPV6_TLV_PAD1:
 			optlen = 1;
 			break;
-		case IPV6_TLV_JUMBO:
+		case IPV6_TLV_JUMBO: {
+			unsigned int avail = skb->len - skb_network_offset(skb);
+			u32 pkt_len;
+
 			optlen = xh[off + 1] + 2;
 			if (optlen != 6 || len < 6 || (off & 3) != 2)
 				/* wrong jumbo option length/alignment */
 				return 0;
-			*pl = ntohl(*(__be32 *)(xh + off + 2));
+			pkt_len = ntohl(*(__be32 *)(xh + off + 2));
+			/*
+			 * Per RFC 2675 (and matching nf_ip6_check_hbh_len()),
+			 * a jumbogram must have payload_len == 0, an option
+			 * length > IPV6_MAXPLEN, and enough bytes in the skb
+			 * to cover the claimed payload.
+			 */
+			if (pkt_len <= IPV6_MAXPLEN ||
+			    ipv6_hdr(skb)->payload_len)
+				return 0;
+			if (avail < sizeof(struct ipv6hdr) ||
+			    pkt_len > avail - sizeof(struct ipv6hdr))
+				return 0;
+			*pl = pkt_len;
 			goto done;
+		}
 		default:
 			optlen = xh[off + 1] + 2;
 			if (optlen > len)
@@ -521,7 +547,7 @@ static int tcf_csum_ipv6(struct sk_buff *skb, u32 update_flags)
 				goto fail;
 			ip6xh = (void *)(skb_network_header(skb) + hl);
 			if ((nexthdr == NEXTHDR_HOP) &&
-			    !(tcf_csum_ipv6_hopopts(ip6xh, ixhl, &pl)))
+			    !(tcf_csum_ipv6_hopopts(skb, ip6xh, ixhl, &pl)))
 				goto fail;
 			nexthdr = ip6xh->nexthdr;
 			hl += ixhl;
