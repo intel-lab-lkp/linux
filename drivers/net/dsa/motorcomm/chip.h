@@ -464,6 +464,8 @@ struct yt921x_port {
 
 	unsigned short acl_cnt;
 
+	u16 isolation_mask;
+
 #if IS_ENABLED(CONFIG_NET_DSA_YT921X_LEDS)
 	unsigned char led_duty;
 	unsigned short led_cycle;

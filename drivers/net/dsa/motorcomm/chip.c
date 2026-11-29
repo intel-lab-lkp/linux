@@ -1256,6 +1256,7 @@ yt921x_dsa_port_vlan_add(struct dsa_switch *ds, int port,
 
 static int yt921x_userport_standalone(struct yt921x_priv *priv, int port)
 {
+	struct yt921x_port *pp = &priv->ports[port];
 	struct dsa_switch *ds = &priv->ds;
 	u32 mask;
 	u32 ctrl;
@@ -1265,6 +1266,7 @@ static int yt921x_userport_standalone(struct yt921x_priv *priv, int port)
 	res = yt921x_reg_write(priv, YT921X_PORTn_ISOLATION(port), ctrl);
 	if (res)
 		return res;
+	pp->isolation_mask = ctrl;
 
 	/* Turn off FDB learning to prevent FDB pollution */
 	mask = YT921X_PORT_LEARN_DIS;
@@ -1314,6 +1316,7 @@ static int yt921x_isolate(struct yt921x_priv *priv, int port)
 					  mask);
 		if (res)
 			return res;
+		priv->ports[i].isolation_mask |= mask;
 	}
 
 	return 0;
@@ -1357,6 +1360,7 @@ static int yt921x_bridge(struct yt921x_priv *priv, u16 ports_mask)
 				       ctrl);
 		if (res)
 			return res;
+		pp->isolation_mask = ctrl;
 	}
 
 	return 0;
@@ -2046,6 +2050,7 @@ yt921x_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
 
 static int yt921x_port_setup(struct yt921x_priv *priv, int port)
 {
+	struct yt921x_port *pp = &priv->ports[port];
 	struct dsa_switch *ds = &priv->ds;
 	u32 ctrl;
 	int res;
@@ -2071,6 +2076,7 @@ static int yt921x_port_setup(struct yt921x_priv *priv, int port)
 				       ctrl);
 		if (res)
 			return res;
+		pp->isolation_mask = ctrl;
 
 		/* To simplify FDB "isolation" simulation, we also disable
 		 * learning on the CPU port, and let software identify packets
