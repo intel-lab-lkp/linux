@@ -15,10 +15,8 @@
 
 use kernel::{
     bitfield,
-    device::{
-        Bound,
-        Device, //
-    },
+    device::Device,
+    dma,
     drm::{
         gem::BaseObject, //
     },
@@ -213,13 +211,14 @@ impl<'drm> Firmware<'drm> {
 
     /// Load firmware and map sections into MCU VM.
     pub(crate) fn new(
-        dev: &'drm Device<Bound>,
+        dma: dma::Handle<'drm>,
         iomem: Arc<IoMem<'drm>>,
         ddev: &TyrDrmDevice,
         mmu: ArcBorrow<'_, Mmu<'drm>>,
         gpu_info: &GpuInfo,
     ) -> Result<Firmware<'drm>> {
-        let vm = Vm::new(dev, ddev, mmu, gpu_info)?;
+        let dev = dma.device();
+        let vm = Vm::new(dma, ddev, mmu, gpu_info)?;
         vm.activate()?;
 
         let result = (|| {
