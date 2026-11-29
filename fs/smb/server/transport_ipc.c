@@ -307,9 +307,28 @@ static int handle_response(int type, void *payload, size_t sz)
 	return ret;
 }
 
+static int ksmbd_startup_strings_valid(struct ksmbd_startup_request *req)
+{
+	/* fixed-size fields: each one needs its own NUL */
+	if (!memchr(req->min_prot, 0, sizeof(req->min_prot)) ||
+	    !memchr(req->max_prot, 0, sizeof(req->max_prot)) ||
+	    !memchr(req->netbios_name, 0, sizeof(req->netbios_name)) ||
+	    !memchr(req->work_group, 0, sizeof(req->work_group)) ||
+	    !memchr(req->server_string, 0, sizeof(req->server_string))) {
+		pr_err("Server configuration error: unterminated string\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int ipc_server_config_on_startup(struct ksmbd_startup_request *req)
 {
 	int ret;
+
+	ret = ksmbd_startup_strings_valid(req);
+	if (ret)
+		return ret;
 
 	ksmbd_set_fd_limit(req->file_max);
 	server_conf.flags = req->flags;
