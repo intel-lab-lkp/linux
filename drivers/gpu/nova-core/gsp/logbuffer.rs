@@ -175,7 +175,7 @@ impl<'a> LogBuffers<'a> {
             logrm: self.logrm.snapshot()?,
         };
 
-        if logs.loginit.is_empty() && logs.logintr.is_empty() && logs.logrm.is_empty() {
+        if logs.is_empty() {
             return Ok(());
         }
 
@@ -219,6 +219,13 @@ struct RetainedLogBuffers {
     logintr: VVec<u8>,
     /// RM log buffer, empty if never written to.
     logrm: VVec<u8>,
+}
+
+impl RetainedLogBuffers {
+    /// Returns `true` if the GSP never wrote to any of the buffers.
+    fn is_empty(&self) -> bool {
+        self.loginit.is_empty() && self.logintr.is_empty() && self.logrm.is_empty()
+    }
 }
 
 /// Copies of the log buffers of all GPUs that are no longer bound.
