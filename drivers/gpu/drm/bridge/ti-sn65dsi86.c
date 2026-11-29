@@ -1721,6 +1721,7 @@ static int ti_sn_pwm_probe(struct auxiliary_device *adev,
 {
 	struct pwm_chip *chip;
 	struct ti_sn65dsi86 *pdata = dev_get_drvdata(adev->dev.parent);
+	int ret;
 
 	pdata->pchip = chip = devm_pwmchip_alloc(&adev->dev, 1, 0);
 	if (IS_ERR(chip))
@@ -1731,7 +1732,9 @@ static int ti_sn_pwm_probe(struct auxiliary_device *adev,
 	chip->ops = &ti_sn_pwm_ops;
 	chip->of_xlate = of_pwm_single_xlate;
 
-	devm_pm_runtime_enable(&adev->dev);
+	ret = devm_pm_runtime_enable(&adev->dev);
+	if (ret)
+		return ret;
 
 	return pwmchip_add(chip);
 }
