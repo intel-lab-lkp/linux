@@ -139,10 +139,9 @@ struct file_extent_cluster {
 	u64 data_offset[MAX_EXTENTS];
 	/*
 	 * Consecutive members with the same group_start are segments of one old
-	 * extent. They share one allocation of group_len bytes.
+	 * extent. They share one allocation, as big as the sum of their lengths.
 	 */
 	u64 group_start[MAX_EXTENTS];
-	u64 group_len[MAX_EXTENTS];
 	unsigned int nr;
 	u64 owning_root;
 };
@@ -2837,8 +2836,7 @@ static u64 cluster_allocation_bytes(const struct file_extent_cluster *cluster)
 	unsigned int i;
 
 	for (i = 0; i < cluster->nr; i++)
-		if (i == 0 || cluster->group_start[i] != cluster->group_start[i - 1])
-			total += cluster->group_len[i];
+		total += cluster->member_end[i] + 1 - cluster->boundary[i];
 	return total;
 }
 
@@ -2887,7 +2885,7 @@ static noinline_for_stack int prealloc_file_extent_cluster(struct reloc_control 
 		unsigned int last = nr;
 		unsigned int n = 0;
 		u64 group = cluster->group_start[nr];
-		u64 group_len = cluster->group_len[nr];
+		u64 group_len = 0;
 		u64 lock_end;
 		unsigned int i;
 
@@ -2898,6 +2896,7 @@ static noinline_for_stack int prealloc_file_extent_cluster(struct reloc_control 
 			pieces[n].data_offset = cluster->data_offset[i];
 			pieces[n].len = cluster->member_end[i] + 1 -
 					cluster->boundary[i];
+			group_len += pieces[n].len;
 			n++;
 		}
 		lock_end = pieces[n - 1].file_start + pieces[n - 1].len - 1;
@@ -3387,7 +3386,7 @@ static int cluster_begin_group(struct reloc_control *rc, u64 start,
 
 /* Append one referenced range to the cluster as a member. */
 static void cluster_add_member(struct reloc_control *rc, u64 start, u64 len,
-			       u64 group_start, u64 group_len, u64 data_offset)
+			       u64 group_start, u64 data_offset)
 {
 	struct file_extent_cluster *cluster = &rc->cluster;
 	unsigned int nr = cluster->nr;
@@ -3402,7 +3401,6 @@ static void cluster_add_member(struct reloc_control *rc, u64 start, u64 len,
 	cluster->member_end[nr] = start + len - 1;
 	cluster->data_offset[nr] = data_offset;
 	cluster->group_start[nr] = group_start;
-	cluster->group_len[nr] = group_len;
 	cluster->nr++;
 }
 
@@ -3440,12 +3438,8 @@ static noinline_for_stack int relocate_data_extent(struct reloc_control *rc,
 	for (i = 0; i < es.nr; ) {
 		unsigned int count = min_t(unsigned int, es.nr - i, MAX_EXTENTS);
 		u64 group_start = start + es.segs[i].offset;
-		u64 group_len = 0;
 		u64 data_offset = 0;
 		unsigned int j;
-
-		for (j = i; j < i + count; j++)
-			group_len += es.segs[j].len;
 
 		ret = cluster_begin_group(rc, group_start, count);
 		if (ret)
@@ -3453,7 +3447,7 @@ static noinline_for_stack int relocate_data_extent(struct reloc_control *rc,
 
 		for (j = i; j < i + count; j++) {
 			cluster_add_member(rc, start + es.segs[j].offset,
-					   es.segs[j].len, group_start, group_len,
+					   es.segs[j].len, group_start,
 					   data_offset);
 			data_offset += es.segs[j].len;
 		}
