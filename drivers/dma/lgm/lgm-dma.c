@@ -1694,16 +1694,15 @@ static int intel_ldma_probe(struct platform_device *pdev)
 
 	ldma_dev_init(d);
 
-	ret = dma_async_device_register(dma_dev);
+	ret = dmaenginem_async_device_register(dma_dev);
 	if (ret) {
 		dev_err(dev, "Failed to register slave DMA engine device\n");
 		return ret;
 	}
 
-	ret = of_dma_controller_register(pdev->dev.of_node, ldma_xlate, d);
+	ret = devm_of_dma_controller_register(dev, dev->of_node, ldma_xlate, d);
 	if (ret) {
 		dev_err(dev, "Failed to register of DMA controller\n");
-		dma_async_device_unregister(dma_dev);
 		return ret;
 	}
 
