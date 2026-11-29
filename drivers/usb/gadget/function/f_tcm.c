@@ -63,7 +63,7 @@ static void bot_status_complete(struct usb_ep *ep, struct usb_request *req)
 	struct f_uas *fu = cmd->fu;
 
 	transport_generic_free_cmd(&cmd->se_cmd, 0);
-	if (req->status == -ESHUTDOWN)
+	if (req->status == -ESHUTDOWN || req->status == -ECONNRESET)
 		return;
 
 	if (req->status < 0)
@@ -93,6 +93,11 @@ static void bot_err_compl(struct usb_ep *ep, struct usb_request *req)
 	struct usbg_cmd *cmd = req->context;
 	struct f_uas *fu = cmd->fu;
 
+	if (req->status == -ESHUTDOWN || req->status == -ECONNRESET) {
+		transport_generic_free_cmd(&cmd->se_cmd, 0);
+		return;
+	}
+
 	if (req->status < 0)
 		pr_err("ERR %s(%d)\n", __func__, __LINE__);
 
@@ -109,6 +114,12 @@ static void bot_err_compl(struct usb_ep *ep, struct usb_request *req)
 		return;
 	}
 	bot_enqueue_sense_code(fu, cmd);
+}
+
+static void bot_dequeue_req(struct usb_ep *ep, struct usb_request *req)
+{
+	if (req && req->status == -EINPROGRESS)
+		usb_ep_dequeue(ep, req);
 }
 
 static void bot_send_bad_status(struct usbg_cmd *cmd)
@@ -198,7 +209,7 @@ static void bot_read_compl(struct usb_ep *ep, struct usb_request *req)
 	if (req->status < 0)
 		pr_err("ERR %s(%d)\n", __func__, __LINE__);
 
-	if (req->status == -ESHUTDOWN) {
+	if (req->status == -ESHUTDOWN || req->status == -ECONNRESET) {
 		transport_generic_free_cmd(&cmd->se_cmd, 0);
 		return;
 	}
@@ -455,7 +466,9 @@ static int usbg_bot_setup(struct usb_function *f,
 		return usb_ep_queue(cdev->gadget->ep0, cdev->req, GFP_ATOMIC);
 
 	case US_BULK_RESET_REQUEST:
-		/* XXX maybe we should remove previous requests for IN + OUT */
+		bot_dequeue_req(fu->ep_in, fu->bot_req_in);
+		bot_dequeue_req(fu->ep_out, fu->bot_req_out);
+		bot_dequeue_req(fu->ep_in, fu->bot_status.req);
 		if (fu->flags & USBG_BOT_WEDGED) {
 			fu->flags &= ~USBG_BOT_WEDGED;
 			usb_ep_clear_halt(fu->ep_in);
@@ -1081,7 +1094,8 @@ static void usbg_data_write_cmpl(struct usb_ep *ep, struct usb_request *req)
 
 	cmd->state = UASP_QUEUE_COMMAND;
 
-	if (req->status == -ESHUTDOWN) {
+	if (req->status == -ESHUTDOWN ||
+	    (req->status == -ECONNRESET && (cmd->fu->flags & USBG_IS_BOT))) {
 		struct uas_stream *stream = &cmd->fu->stream[se_cmd->map_tag];
 
 		hash_del(&stream->node);
