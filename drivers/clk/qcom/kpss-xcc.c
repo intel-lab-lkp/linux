@@ -60,8 +60,14 @@ static int kpss_xcc_driver_probe(struct platform_device *pdev)
 	return of_clk_add_hw_provider(dev->of_node, of_clk_hw_simple_get, hw);
 }
 
+static void kpss_xcc_driver_remove(struct platform_device *pdev)
+{
+	of_clk_del_provider(pdev->dev.of_node);
+}
+
 static struct platform_driver kpss_xcc_driver = {
 	.probe = kpss_xcc_driver_probe,
+	.remove = kpss_xcc_driver_remove,
 	.driver = {
 		.name = "kpss-xcc",
 		.of_match_table = kpss_xcc_match_table,
