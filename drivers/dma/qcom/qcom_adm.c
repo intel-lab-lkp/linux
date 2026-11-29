@@ -812,17 +812,33 @@ static int adm_dma_probe(struct platform_device *pdev)
 		goto err_disable_core_clk;
 	}
 
-	reset_control_assert(adev->clk_reset);
-	reset_control_assert(adev->c0_reset);
-	reset_control_assert(adev->c1_reset);
-	reset_control_assert(adev->c2_reset);
+	ret = reset_control_assert(adev->clk_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_assert(adev->c0_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_assert(adev->c1_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_assert(adev->c2_reset);
+	if (ret)
+		goto err_disable_clks;
 
 	udelay(2);
 
-	reset_control_deassert(adev->clk_reset);
-	reset_control_deassert(adev->c0_reset);
-	reset_control_deassert(adev->c1_reset);
-	reset_control_deassert(adev->c2_reset);
+	ret = reset_control_deassert(adev->clk_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_deassert(adev->c0_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_deassert(adev->c1_reset);
+	if (ret)
+		goto err_disable_clks;
+	ret = reset_control_deassert(adev->c2_reset);
+	if (ret)
+		goto err_disable_clks;
 
 	adev->channels = devm_kzalloc_objs(adev->dev, *adev->channels,
 					   ADM_MAX_CHANNELS);
