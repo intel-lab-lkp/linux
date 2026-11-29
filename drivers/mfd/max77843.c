@@ -143,20 +143,22 @@ static int max77843_probe(struct i2c_client *i2c)
 				 (unsigned int)~MAX77843_INTSRC_MASK_MASK);
 	if (ret < 0) {
 		dev_err(&i2c->dev, "Failed to unmask interrupt source\n");
-		goto err_pmic_id;
+		goto err_chg_i2c;
 	}
 
 	ret = mfd_add_devices(max77843->dev, -1, max77843_devs,
 			      ARRAY_SIZE(max77843_devs), NULL, 0, NULL);
 	if (ret < 0) {
 		dev_err(&i2c->dev, "Failed to add mfd device\n");
-		goto err_pmic_id;
+		goto err_chg_i2c;
 	}
 
 	device_init_wakeup(max77843->dev, true);
 
 	return 0;
 
+err_chg_i2c:
+	i2c_unregister_device(max77843->i2c_chg);
 err_pmic_id:
 	regmap_del_irq_chip(max77843->irq, max77843->irq_data_topsys);
 
