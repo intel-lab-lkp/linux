@@ -43,6 +43,7 @@
 #include <linux/iversion.h>
 #include <linux/unicode.h>
 #include <linux/part_stat.h>
+#include <linux/sched/signal.h>
 #include <linux/kthread.h>
 #include <linux/freezer.h>
 #include <linux/fsnotify.h>
@@ -1020,6 +1021,9 @@ void __ext4_std_error(struct super_block *sb, const char *function,
 	 * inside a transaction, then there's really no point in logging
 	 * an error. */
 	if (errno == -EROFS && journal_current_handle() == NULL && sb_rdonly(sb))
+		return;
+
+	if (errno == -EINTR && fatal_signal_pending(current))
 		return;
 
 	if (ext4_error_ratelimit(sb)) {
