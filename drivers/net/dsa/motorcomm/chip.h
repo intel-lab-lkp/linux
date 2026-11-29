@@ -463,6 +463,7 @@ struct yt921x_port {
 	bool isolated:1;
 
 	unsigned short acl_cnt;
+	unsigned short acl_dst_cnts[YT921X_PORT_NUM];
 
 	u16 isolation_mask;
 
