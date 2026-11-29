@@ -134,6 +134,7 @@ struct mmp_pdma_phy {
 	int idx;
 	void __iomem *base;
 	struct mmp_pdma_chan *vchan;
+	struct mmp_pdma_device *pdev;
 };
 
 /**
@@ -369,12 +370,17 @@ static int clear_chan_irq(struct mmp_pdma_phy *phy)
 static irqreturn_t mmp_pdma_chan_handler(int irq, void *dev_id)
 {
 	struct mmp_pdma_phy *phy = dev_id;
+	irqreturn_t ret = IRQ_NONE;
 
-	if (clear_chan_irq(phy) != 0)
-		return IRQ_NONE;
+	spin_lock(&phy->pdev->phy_lock);
+	if (clear_chan_irq(phy) == 0) {
+		if (phy->vchan)
+			tasklet_schedule(&phy->vchan->tasklet);
+		ret = IRQ_HANDLED;
+	}
+	spin_unlock(&phy->pdev->phy_lock);
 
-	tasklet_schedule(&phy->vchan->tasklet);
-	return IRQ_HANDLED;
+	return ret;
 }
 
 static irqreturn_t mmp_pdma_int_handler(int irq, void *dev_id)
@@ -452,6 +458,7 @@ static void mmp_pdma_free_phy(struct mmp_pdma_chan *pchan)
 	writel(0, pchan->phy->base + reg);
 
 	spin_lock_irqsave(&pdev->phy_lock, flags);
+	clear_chan_irq(pchan->phy);
 	pchan->phy->vchan = NULL;
 	pchan->phy = NULL;
 	spin_unlock_irqrestore(&pdev->phy_lock, flags);
@@ -1155,6 +1162,7 @@ static int mmp_pdma_chan_init(struct mmp_pdma_device *pdev, int idx, int irq)
 
 	phy->idx = idx;
 	phy->base = pdev->base;
+	phy->pdev = pdev;
 
 	if (irq) {
 		ret = devm_request_irq(pdev->dev, irq, mmp_pdma_chan_handler,
