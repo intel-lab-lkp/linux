@@ -395,8 +395,11 @@ static void __init huge_zero_shrinker_exit(void)
 
 struct folio *mm_get_huge_zero_folio(struct mm_struct *mm)
 {
-	if (mm_flags_test(MMF_HUGE_ZERO_FOLIO, mm))
+	if (mm_flags_test(MMF_HUGE_ZERO_FOLIO, mm)) {
+		/* Paired with the full barrier of mm_flags_test_and_set(). */
+		smp_rmb();
 		return READ_ONCE(huge_zero_folio);
+	}
 
 	if (!get_huge_zero_folio())
 		return NULL;
