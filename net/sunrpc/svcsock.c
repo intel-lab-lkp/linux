@@ -1641,6 +1641,10 @@ int svc_addsock(struct svc_serv *serv, struct net *net, const int fd,
 	if (so->sk->sk_protocol != IPPROTO_TCP &&
 	    so->sk->sk_protocol != IPPROTO_UDP)
 		goto out;
+	err = -EINVAL;
+	if (so->sk->sk_protocol == IPPROTO_TCP &&
+	    so->sk->sk_state != TCP_LISTEN)
+		goto out;
 	err = -EISCONN;
 	if (so->state > SS_UNCONNECTED)
 		goto out;
