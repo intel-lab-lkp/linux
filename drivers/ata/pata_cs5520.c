@@ -225,11 +225,15 @@ static int cs5520_reinit_one(struct pci_dev *pdev)
 {
 	struct ata_host *host = pci_get_drvdata(pdev);
 	u8 pcicfg;
-	int rc;
 
-	rc = ata_pci_device_do_resume(pdev);
-	if (rc)
-		return rc;
+	/*
+	 * The device was not disabled on suspend, so do not enable it again
+	 * as ata_pci_device_do_resume() would: that would leave the enable
+	 * count unbalanced.
+	 */
+	pci_set_power_state(pdev, PCI_D0);
+	pci_restore_state(pdev);
+	pci_set_master(pdev);
 
 	pci_read_config_byte(pdev, 0x60, &pcicfg);
 	if ((pcicfg & 0x40) == 0)

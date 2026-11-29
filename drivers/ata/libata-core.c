@@ -6622,7 +6622,13 @@ int ata_pci_device_do_resume(struct pci_dev *pdev)
 	pci_set_power_state(pdev, PCI_D0);
 	pci_restore_state(pdev);
 
-	rc = pcim_enable_device(pdev);
+	/*
+	 * Balance the pci_disable_device() done on suspend. The devres action
+	 * registered by pcim_enable_device() at probe time is still in place,
+	 * so do not use pcim_enable_device() here or one more disable action
+	 * would be added on every resume.
+	 */
+	rc = pci_enable_device(pdev);
 	if (rc) {
 		dev_err(&pdev->dev,
 			"failed to enable device after resume (%d)\n", rc);
