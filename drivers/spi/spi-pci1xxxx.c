@@ -1041,11 +1041,14 @@ static int pci1xxxx_spi_resume(struct device *dev)
 	struct pci1xxxx_spi *spi_ptr = dev_get_drvdata(dev);
 	struct pci1xxxx_spi_internal *spi_sub_ptr;
 	u32 regval = SPI_RESUME_CONFIG;
+	int ret = 0, err;
 	u8 iter;
 
 	for (iter = 0; iter < spi_ptr->total_hw_instances; iter++) {
 		spi_sub_ptr = spi_ptr->spi_int[iter];
-		spi_controller_resume(spi_sub_ptr->spi_host);
+		err = spi_controller_resume(spi_sub_ptr->spi_host);
+		if (err && !ret)
+			ret = err;
 		writel(regval, spi_ptr->reg_base +
 		       SPI_MST_EVENT_MASK_REG_OFFSET(iter));
 
@@ -1053,7 +1056,7 @@ static int pci1xxxx_spi_resume(struct device *dev)
 		store_restore_config(spi_ptr, spi_sub_ptr, iter, 0);
 	}
 
-	return 0;
+	return ret;
 }
 
 static int pci1xxxx_spi_suspend(struct device *dev)
