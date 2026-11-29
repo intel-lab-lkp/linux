@@ -102,7 +102,7 @@ impl<'drm> VmAsData<'drm> {
             coherent_walk: false,
         };
 
-        let page_table_init = IoPageTable::new(dma.device(), pt_config);
+        let page_table_init = IoPageTable::new(dma, pt_config);
 
         try_pin_init!(Self {
             as_seat: LockedBy::new(&mmu.as_manager, Seat::NoSeat),
