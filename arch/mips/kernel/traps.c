@@ -916,6 +916,7 @@ asmlinkage void do_fpe(struct pt_regs *regs, unsigned long fcr31)
 		/* Restore the hardware register state */
 		own_fpu(1);	/* Using the FPU again.	 */
 	} else {
+		fcr31 = mask_fcr31_x(fcr31);
 		sig = SIGFPE;
 		fault_addr = (void __user *) regs->cp0_epc;
 	}
