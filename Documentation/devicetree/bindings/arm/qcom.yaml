@@ -311,6 +311,11 @@ properties:
           - const: qcom,msm8916
 
       - items:
+          - const: samsung,a3lte
+          - const: samsung,a3u-eur
+          - const: qcom,msm8916
+
+      - items:
           - enum:
               - xiaomi,riva
               - xiaomi,rolex
