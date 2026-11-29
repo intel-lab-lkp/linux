@@ -5908,11 +5908,16 @@ update_cfs_rq_load_avg(u64 now, struct cfs_rq *cfs_rq)
  */
 static void attach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
+	u32 divider;
+
+	if (!IS_ENABLED(CONFIG_SMP))
+		return;
+
 	/*
 	 * cfs_rq->avg.period_contrib can be used for both cfs_rq and se.
 	 * See ___update_load_avg() for details.
 	 */
-	u32 divider = get_pelt_divider(&cfs_rq->avg);
+	divider = get_pelt_divider(&cfs_rq->avg);
 
 	/*
 	 * When we attach the @se to the @cfs_rq, we must align the decay
@@ -5963,6 +5968,9 @@ static void attach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *s
  */
 static void detach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
+	if (!IS_ENABLED(CONFIG_SMP))
+		return;
+
 	dequeue_load_avg(cfs_rq, se);
 	__update_sa(&cfs_rq->avg, util, -se->avg.util_avg, -se->avg.util_sum);
 	__update_sa(&cfs_rq->avg, runnable, -se->avg.runnable_avg, -se->avg.runnable_sum);
@@ -6058,8 +6066,16 @@ done:
 /* Update task and its cfs_rq load average */
 static inline void update_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
-	u64 now = cfs_rq_clock_pelt(cfs_rq);
+	u64 now;
 	int decayed;
+
+	/* Load balancing and schedutil, the users of PELT, need SMP */
+	if (!IS_ENABLED(CONFIG_SMP)) {
+		cfs_rq_util_change(cfs_rq, 0);
+		return;
+	}
+
+	now = cfs_rq_clock_pelt(cfs_rq);
 
 	/*
 	 * Track task load average for carrying it to new CPU after migrated, and
@@ -6123,6 +6139,9 @@ static void remove_entity_load_avg(struct sched_entity *se)
 	struct cfs_rq *cfs_rq = cfs_rq_of(se);
 	unsigned long flags;
 
+	if (!IS_ENABLED(CONFIG_SMP))
+		return;
+
 	/*
 	 * tasks cannot exit without having gone through wake_up_new_task() ->
 	 * enqueue_task_fair() which will have added things to the cfs_rq,
@@ -6172,7 +6191,7 @@ static inline void util_est_enqueue(struct cfs_rq *cfs_rq,
 {
 	unsigned int enqueued;
 
-	if (!sched_feat(UTIL_EST))
+	if (!IS_ENABLED(CONFIG_SMP) || !sched_feat(UTIL_EST))
 		return;
 
 	/* Update root cfs_rq's estimated utilization */
@@ -6188,7 +6207,7 @@ static inline void util_est_dequeue(struct cfs_rq *cfs_rq,
 {
 	unsigned int enqueued;
 
-	if (!sched_feat(UTIL_EST))
+	if (!IS_ENABLED(CONFIG_SMP) || !sched_feat(UTIL_EST))
 		return;
 
 	/* Update root cfs_rq's estimated utilization */
@@ -15495,7 +15514,7 @@ static void detach_entity_cfs_rq(struct sched_entity *se)
 	 * - A task which has been woken up by try_to_wake_up() but is
 	 *   waiting for actually being woken up by sched_ttwu_pending().
 	 */
-	if (!se->avg.last_update_time)
+	if (IS_ENABLED(CONFIG_SMP) && !se->avg.last_update_time)
 		return;
 
 	/* Catch up with the cfs_rq and remove our load when we leave */
