@@ -1432,10 +1432,10 @@ static int config_ts(struct mxl *state, enum MXL_HYDRA_DEMOD_ID_E demod_id,
 		{0x907001D4, 4, 1}, {0x907001D4, 5, 1},
 		{0x907001D4, 6, 1}, {0x907001D4, 7, 1} };
 	static const struct MXL_REG_FIELD_T xpt_nco_clock_rate[MXL_HYDRA_DEMOD_MAX] = {
-		{0x90700044, 16, 80}, {0x90700044, 16, 81},
-		{0x90700044, 16, 82}, {0x90700044, 16, 83},
-		{0x90700044, 16, 84}, {0x90700044, 16, 85},
-		{0x90700044, 16, 86}, {0x90700044, 16, 87} };
+		{0x90700044, 16, 8}, {0x90700238, 0, 8},
+		{0x90700238, 8, 8}, {0x90700238, 16, 8},
+		{0x90700238, 24, 8}, {0x9070023C, 0, 8},
+		{0x9070023C, 8, 8}, {0x9070023C, 16, 8} };
 
 	demod_id = state->base->ts_map[demod_id];
 
