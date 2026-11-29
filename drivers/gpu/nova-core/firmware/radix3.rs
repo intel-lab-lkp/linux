@@ -12,8 +12,8 @@
 //! ```
 
 use kernel::{
-    device,
     dma::{
+        self,
         Coherent,
         CoherentBox,
         DataDirection,
@@ -50,11 +50,9 @@ pub(crate) struct Radix3<'a> {
 }
 
 impl<'a> Radix3<'a> {
-    /// Builds a radix3 page table over `data`, mapped for `dev` to read. May sleep.
-    pub(crate) fn new(
-        dev: &'a device::Device<device::Bound>,
-        data: VVec<u8>,
-    ) -> impl PinInit<Self, Error> + 'a {
+    /// Builds a radix3 page table over `data`, mapped for the device to read. May sleep.
+    pub(crate) fn new(dma: dma::Handle<'a>, data: VVec<u8>) -> impl PinInit<Self, Error> + 'a {
+        let dev = dma.device();
         let size = data.len();
 
         pin_init::pin_init_scope(move || {
@@ -79,7 +77,7 @@ impl<'a> Radix3<'a> {
                     // Create level 0 page table data and fill its first entry with the level 1
                     // table.
                     let mut level0 = CoherentBox::<'_, [u64]>::zeroed_slice(
-                        dev,
+                        dma.device(),
                         GSP_PAGE_SIZE / size_of::<u64>(),
                         GFP_KERNEL
                     )?;

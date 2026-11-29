@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::ops::Range;
+use core::{
+    num::NonZeroU32,
+    ops::Range, //
+};
 
 use kernel::{
     device,
-    dma::Device,
+    dma,
     fmt,
     gpu::buddy::GpuBuddyParams,
     io::Io,
@@ -322,6 +325,8 @@ impl fmt::Display for Spec {
 struct GspResources<'gpu> {
     /// Device owning the GPU.
     device: &'gpu pci::Device<device::Bound>,
+    /// DMA handle used for the GPU's allocations.
+    dma: dma::Handle<'gpu>,
     /// Details about the chipset.
     spec: Spec,
     /// MMIO mapping of PCI BAR 0.
@@ -385,6 +390,8 @@ impl<'a> GspSubtree<'a> {
 #[pin_data]
 pub(crate) struct Gpu<'gpu> {
     pub(crate) spec: Spec,
+    /// DMA handle of the configured device, kept as a field for the other field initializers.
+    dma: dma::Handle<'gpu>,
     /// GSP event interrupt registration, and the enable of its subtree.
     ///
     /// Must be kept declared *before* `gsp_resources`, so that the handler is unregistered, and
@@ -434,6 +441,7 @@ impl PinnedDrop for GspResources<'_> {
             .unload(
                 GspBootContext {
                     pdev: device,
+                    dma: *this.dma,
                     bar,
                     chipset: this.spec.chipset,
                     gsp_falcon: &*this.gsp_falcon,
@@ -450,6 +458,7 @@ impl PinnedDrop for GspResources<'_> {
 impl<'gpu> Gpu<'gpu> {
     pub(crate) fn new<'a>(
         pdev: &'gpu pci::Device<device::Core<'a>>,
+        setup: dma::Setup<'gpu>,
         bar: Bar0<'gpu>,
         bar1: Bar1<'gpu>,
     ) -> impl PinInit<Self, Error> + use<'gpu, 'a> {
@@ -462,51 +471,53 @@ impl<'gpu> Gpu<'gpu> {
 
             tree: Tree::new(pdev, bar, spec.chipset, irq::gsp::GSP_SUBTREE.into())?,
 
-            _: {
+            dma: {
                 let dma_mask = hal::gpu_hal(spec.chipset).dma_mask();
 
-                // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
-                // still constructing it, so no concurrent DMA allocations can exist.
-                unsafe { pdev.dma_set_mask_and_coherent(dma_mask)? };
+                setup.configure(dma::Params {
+                    streaming_mask: Some(dma_mask),
+                    coherent_mask: Some(dma_mask),
+                    // Nova walks SG segments to build page tables, so their length is
+                    // irrelevant to the device.
+                    max_seg_size: Some(NonZeroU32::MAX),
+                })?
+            },
 
-                // Nova walks SG segments to build page tables, so their length is
-                // irrelevant to the device.
-                //
-                // SAFETY: `Gpu` owns all DMA allocations for this device, and we are
-                // still constructing it, so no concurrent DMA allocations can exist.
-                unsafe { pdev.dma_set_max_seg_size(u32::MAX) };
-
+            _: {
                 // We must wait for GFW_BOOT completion before doing any significant setup on the GPU.
                 Self::wait_gfw_boot_completion(dev, bar, spec.chipset)?;
             },
 
             // Initialize this early because `gsp_resources` depends on it.
-            sysmem_flush: SysmemFlush::register(dev, bar, spec.chipset)?,
+            sysmem_flush: SysmemFlush::register(*dma, bar, spec.chipset)?,
 
             gsp_resources <- try_pin_init!(GspResources {
                 device: pdev,
+
+                dma: *dma,
 
                 spec: *spec,
 
                 bar,
 
-                gsp_falcon: Falcon::new(dev, spec.chipset, bar)?,
+                gsp_falcon: Falcon::new(*dma, spec.chipset, bar)?,
 
-                sec2_falcon: Falcon::new(dev, spec.chipset, bar)?,
+                sec2_falcon: Falcon::new(*dma, spec.chipset, bar)?,
 
-                fsp: Fsp::try_new(dev, bar, spec.chipset)?,
+                fsp: Fsp::try_new(*dma, bar, spec.chipset)?,
 
                 timer: Timer::setup(dev, bar, spec.chipset, fsp.as_ref())?,
 
                 vgpu: VgpuManager::new(pdev, spec.chipset, fsp.as_mut()),
 
-                gsp <- Gsp::new(pdev, bar),
+                gsp <- Gsp::new(*dma, bar),
 
                 // This member must be initialized last, so the `UnloadBundle` can never be dropped
                 // from outside of the constructed `GspResources`, ensuring that the unload sequence
                 // is properly run in case of failure.
                 unload_bundle: gsp.boot(GspBootContext {
                     pdev,
+                    dma: *dma,
                     bar,
                     chipset: spec.chipset,
                     gsp_falcon,
