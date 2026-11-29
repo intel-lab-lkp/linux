@@ -586,8 +586,6 @@ static int max_ser_log_status(struct v4l2_subdev *sd)
 
 		v4l2_info(sd, "\tphy_id: %u\n", pipe->phy_id);
 		v4l2_info(sd, "\tstream_id: %u\n", pipe->stream_id);
-		if (ser->ops->set_pipe_phy)
-			v4l2_info(sd, "\tphy_id: %u\n", pipe->phy_id);
 		if (ser->ops->set_pipe_dt) {
 			v4l2_info(sd, "\tdts: %u\n", pipe->num_dts);
 			for (j = 0; j < pipe->num_dts; j++)
