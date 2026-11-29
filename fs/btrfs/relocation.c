@@ -3255,19 +3255,31 @@ static int collect_extent_segments(struct reloc_control *rc,
 {
 	struct btrfs_fs_info *fs_info = rc->extent_root->fs_info;
 	struct btrfs_backref_walk_ctx ctx = { 0 };
+	struct btrfs_trans_handle *trans;
 	struct ulist_iterator leaf_uiter;
 	struct ulist_node *ref_node;
 	const u64 bytenr = extent_key->objectid;
 	const u64 num_bytes = extent_key->offset;
 	int ret;
 
+	/*
+	 * Walk the running transaction, delayed refs included, so the scan sees
+	 * the references made by it. They are not flushed.
+	 */
+	trans = btrfs_join_transaction(rc->extent_root);
+	if (IS_ERR(trans))
+		return PTR_ERR(trans);
+
 	ctx.bytenr = bytenr;
 	ctx.skip_inode_ref_list = true;
 	ctx.fs_info = fs_info;
+	ctx.trans = trans;
 
 	ret = btrfs_find_all_leafs(&ctx);
-	if (ret < 0)
+	if (ret < 0) {
+		btrfs_end_transaction(trans);
 		return ret;
+	}
 
 	ULIST_ITER_INIT(&leaf_uiter);
 	while ((ref_node = ulist_next(ctx.refs, &leaf_uiter))) {
@@ -3315,6 +3327,7 @@ static int collect_extent_segments(struct reloc_control *rc,
 			break;
 	}
 	ulist_free(ctx.refs);
+	btrfs_end_transaction(trans);
 	if (ret)
 		return ret;
 
