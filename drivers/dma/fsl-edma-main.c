@@ -816,11 +816,15 @@ static int fsl_edma_probe(struct platform_device *pdev)
 
 		if (drvdata->flags & FSL_EDMA_DRV_HAS_CHCLK) {
 			snprintf(clk_name, sizeof(clk_name), "ch%02d", i);
-			fsl_chan->clk = devm_clk_get_enabled(&pdev->dev,
-							     (const char *)clk_name);
+			fsl_chan->clk = devm_clk_get(&pdev->dev, clk_name);
 
 			if (IS_ERR(fsl_chan->clk))
 				return PTR_ERR(fsl_chan->clk);
+
+			ret = clk_prepare_enable(fsl_chan->clk);
+			if (ret)
+				return dev_err_probe(&pdev->dev, ret,
+						     "Failed to enable channel clock\n");
 		}
 		fsl_chan->pdev = pdev;
 		vchan_init(&fsl_chan->vchan, &fsl_edma->dma_dev);
