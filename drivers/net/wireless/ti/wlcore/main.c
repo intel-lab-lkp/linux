@@ -31,6 +31,8 @@
 
 #define WL1271_BOOT_RETRIES 3
 #define WL1271_WAKEUP_TIMEOUT 500
+/* FW beacon RSSI average: ~26 beacons to settle from its post-join garbage */
+#define WLCORE_RSSI_SETTLE_BEACONS 30
 
 static const u32 cipher_suites[] = {
 	WLAN_CIPHER_SUITE_WEP40,
@@ -69,6 +71,9 @@ static int wl12xx_set_authorized(struct wl1271 *wl, struct wl12xx_vif *wlvif)
 	if (ret < 0)
 		return ret;
 
+	wlvif->sta.fw_rssi_valid_at = jiffies +
+		usecs_to_jiffies(WLCORE_RSSI_SETTLE_BEACONS *
+				 ieee80211_tu_to_usec(wlvif->beacon_int));
 	wl1271_info("Association completed.");
 	return 0;
 }
@@ -5807,6 +5812,15 @@ static void wlcore_op_sta_statistics(struct ieee80211_hw *hw,
 	mutex_lock(&wl->mutex);
 
 	if (unlikely(wl->state != WLCORE_STATE_ON))
+		goto out;
+
+	/*
+	 * The FW beacon RSSI average is garbage until enough beacons have
+	 * been averaged after association. Leave the signal unset so
+	 * mac80211 reports the last RX signal instead.
+	 */
+	if (wlvif->bss_type == BSS_TYPE_STA_BSS &&
+	    time_before(jiffies, wlvif->sta.fw_rssi_valid_at))
 		goto out;
 
 	ret = pm_runtime_resume_and_get(wl->dev);
