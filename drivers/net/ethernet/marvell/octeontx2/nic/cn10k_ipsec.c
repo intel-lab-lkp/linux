@@ -248,7 +248,7 @@ static int cn10k_outb_cptlf_iq_alloc(struct otx2_nic *pf)
 
 	/* Align pointers */
 	iq->vaddr = PTR_ALIGN(iq->vaddr, OTX2_ALIGN);
-	iq->dma_addr = PTR_ALIGN(iq->dma_addr, OTX2_ALIGN);
+	iq->dma_addr = ALIGN(iq->dma_addr, OTX2_ALIGN);
 	return 0;
 }
 
