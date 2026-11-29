@@ -14,6 +14,7 @@
  * @parent_desc: Permanent parent-facing descriptor whose master points at the
  *		 physical parent controller, used to forward controller-specific
  *		 operations there.
+ * @parent_addr: Parent bus address reserved for this device, or 0 if none.
  *
  * The logical descriptor on the virtual hub bus keeps its master aimed at the
  * virtual hub controller and is never modified. This separate descriptor lets
@@ -22,7 +23,63 @@
  */
 struct i3c_hub_dev_data {
 	struct i3c_dev_desc parent_desc;
+	u8 parent_addr;
 };
+
+/**
+ * i3c_hub_claim_parent_addr() - Reserve a parent bus address
+ * @parent: Physical parent controller whose address space the hub shares.
+ * @addr: Dynamic address a downstream device uses on the parent bus.
+ *
+ * Mark @addr as I3C_ADDR_SLOT_RSVD so that the parent does not assign it to
+ * another device. A reserved slot is skipped by both passes of the parent
+ * address allocator and ignored by address reconciliation, which would treat
+ * an I3C_ADDR_SLOT_I3C_DEV slot with no parent descriptor as an orphaned
+ * device and register it on the parent bus. Any I3C_ADDR_SLOT_EXT_DESIRED
+ * marking is preserved.
+ *
+ * Context: The caller must hold the parent bus maintenance lock.
+ *
+ * Return: 0 on success, -EINVAL if @addr is not a valid dynamic address, or
+ *	   -EBUSY if it is already in use.
+ */
+static int i3c_hub_claim_parent_addr(struct i3c_master_controller *parent,
+				     u8 addr)
+{
+	lockdep_assert_held_write(&parent->bus.lock);
+
+	if (!addr || addr > I3C_MAX_ADDR)
+		return -EINVAL;
+
+	if (i3c_bus_get_addr_slot_status(&parent->bus, addr) !=
+	    I3C_ADDR_SLOT_FREE)
+		return -EBUSY;
+
+	i3c_bus_set_addr_slot_status(&parent->bus, addr, I3C_ADDR_SLOT_RSVD);
+
+	return 0;
+}
+
+/**
+ * i3c_hub_release_parent_addr() - Release a reserved parent bus address
+ * @parent: Physical parent controller whose address space the hub shares.
+ * @addr: Address reserved by i3c_hub_claim_parent_addr(), or 0 for none.
+ *
+ * Return the slot to I3C_ADDR_SLOT_FREE so that the parent can assign @addr
+ * again. Any I3C_ADDR_SLOT_EXT_DESIRED marking is preserved.
+ *
+ * Context: The caller must hold the parent bus maintenance lock.
+ */
+static void i3c_hub_release_parent_addr(struct i3c_master_controller *parent,
+					u8 addr)
+{
+	lockdep_assert_held_write(&parent->bus.lock);
+
+	if (!addr || addr > I3C_MAX_ADDR)
+		return;
+
+	i3c_bus_set_addr_slot_status(&parent->bus, addr, I3C_ADDR_SLOT_FREE);
+}
 
 /*
  * All i3c_bus rw_semaphores are initialized from a single call site in the
@@ -132,6 +189,18 @@ static void i3c_hub_master_bus_cleanup(struct i3c_master_controller *controller)
 	controller->this = NULL;
 }
 
+/**
+ * i3c_hub_attach_i3c_dev() - Attach a downstream device to the parent
+ * @dev: Downstream device descriptor on a virtual hub bus.
+ *
+ * Allocate the parent-facing state for @dev, reserve the address @dev uses on
+ * the parent bus and forward the attach to the parent controller. The address
+ * is reserved before the core assigns it with SETDASA or SETAASA, so that a
+ * conflict is reported while it is still unused. A device without an address
+ * reserves one later in i3c_hub_reattach_i3c_dev().
+ *
+ * Return: 0 on success, or a negative error code.
+ */
 static int i3c_hub_attach_i3c_dev(struct i3c_dev_desc *dev)
 {
 	struct i3c_master_controller *controller = i3c_dev_get_master(dev);
@@ -139,6 +208,7 @@ static int i3c_hub_attach_i3c_dev(struct i3c_dev_desc *dev)
 	struct i3c_hub_dev_data *data;
 	struct i3c_master_controller *parent;
 	struct i3c_hub *hub;
+	u8 addr;
 	int ret;
 
 	hub_controller = dev_get_drvdata(&controller->dev);
@@ -164,26 +234,70 @@ static int i3c_hub_attach_i3c_dev(struct i3c_dev_desc *dev)
 	data->parent_desc.common.master = parent;
 	data->parent_desc.info = dev->info;
 
+	/*
+	 * An existing dynamic address stays in use; otherwise the core is about
+	 * to apply init_dyn_addr, which for SETAASA is the static address.
+	 */
+	addr = dev->info.dyn_addr;
+	if (!addr && dev->boardinfo)
+		addr = dev->boardinfo->init_dyn_addr;
+
 	i3c_bus_maintenance_lock(&parent->bus);
-	ret = i3c_master_attach_i3c_dev_controller_locked(&data->parent_desc);
-	i3c_bus_maintenance_unlock(&parent->bus);
-	if (ret) {
-		mutex_destroy(&data->parent_desc.ibi_lock);
-		kfree(data);
-		return ret;
+	if (addr) {
+		ret = i3c_hub_claim_parent_addr(parent, addr);
+		if (ret) {
+			i3c_bus_maintenance_unlock(&parent->bus);
+			dev_err(&controller->dev,
+				"address 0x%02x is already in use on the parent bus\n",
+				addr);
+			goto err_free_data;
+		}
 	}
+
+	ret = i3c_master_attach_i3c_dev_controller_locked(&data->parent_desc);
+	if (ret) {
+		/* Nothing was sent yet, so the address is still unused. */
+		if (addr)
+			i3c_hub_release_parent_addr(parent, addr);
+		i3c_bus_maintenance_unlock(&parent->bus);
+		goto err_free_data;
+	}
+
+	data->parent_addr = addr;
+	i3c_bus_maintenance_unlock(&parent->bus);
 
 	/* Link the hub-private data (see struct i3c_hub_dev_data). */
 	i3c_dev_set_master_data(dev, data);
 
 	return 0;
+
+err_free_data:
+	mutex_destroy(&data->parent_desc.ibi_lock);
+	kfree(data);
+
+	return ret;
 }
 
+/**
+ * i3c_hub_reattach_i3c_dev() - Follow a downstream address change
+ * @dev: Downstream device descriptor on a virtual hub bus.
+ * @old_dyn_addr: Address the device used before the change, or 0.
+ *
+ * Called after @dev has been assigned a new dynamic address. Move the parent
+ * bus reservation to the new address, reserving it before the old one is
+ * released. If the new address is already in use on the parent bus, the old
+ * reservation is kept and the error is returned; it is released when @dev is
+ * detached.
+ *
+ * Return: 0 on success, or a negative error code.
+ */
 static int i3c_hub_reattach_i3c_dev(struct i3c_dev_desc *dev,
 				    u8 old_dyn_addr)
 {
 	struct i3c_hub_dev_data *data = i3c_dev_get_master_data(dev);
 	struct i3c_master_controller *parent;
+	int claim_ret = 0;
+	u8 new_addr;
 	int ret;
 
 	if (!data)
@@ -209,6 +323,32 @@ static int i3c_hub_reattach_i3c_dev(struct i3c_dev_desc *dev,
 	 */
 	i3c_bus_maintenance_lock(&parent->bus);
 	data->parent_desc.info = dev->info;
+
+	new_addr = dev->info.dyn_addr;
+	if (new_addr != data->parent_addr) {
+		if (new_addr)
+			claim_ret = i3c_hub_claim_parent_addr(parent, new_addr);
+
+		if (claim_ret) {
+			/*
+			 * The device already answers at new_addr, which is in
+			 * use on the parent bus. Keep the reservation of the
+			 * old address and report the conflict.
+			 */
+			dev_err(&parent->dev,
+				"downstream device %llx moved to in-use parent address 0x%02x (%d)\n",
+				dev->info.pid, new_addr, claim_ret);
+			i3c_bus_maintenance_unlock(&parent->bus);
+
+			return claim_ret;
+		}
+
+		/* Release the old address after reserving the new one. */
+		if (data->parent_addr)
+			i3c_hub_release_parent_addr(parent, data->parent_addr);
+		data->parent_addr = new_addr;
+	}
+
 	ret = i3c_master_reattach_i3c_dev_controller_locked(&data->parent_desc,
 							    old_dyn_addr);
 	i3c_bus_maintenance_unlock(&parent->bus);
@@ -216,6 +356,14 @@ static int i3c_hub_reattach_i3c_dev(struct i3c_dev_desc *dev,
 	return ret;
 }
 
+/**
+ * i3c_hub_detach_i3c_dev() - Detach a downstream device from the parent
+ * @dev: Downstream device descriptor on a virtual hub bus.
+ *
+ * Forward the detach to the parent controller and release the parent bus
+ * address reserved for @dev. No RSTDAA is sent, so a powered target may still
+ * answer at the released address until it is reset.
+ */
 static void i3c_hub_detach_i3c_dev(struct i3c_dev_desc *dev)
 {
 	struct i3c_hub_dev_data *data = i3c_dev_get_master_data(dev);
@@ -237,6 +385,8 @@ static void i3c_hub_detach_i3c_dev(struct i3c_dev_desc *dev)
 	if (parent) {
 		i3c_bus_maintenance_lock(&parent->bus);
 		i3c_master_detach_i3c_dev_controller_locked(&data->parent_desc);
+		i3c_hub_release_parent_addr(parent, data->parent_addr);
+		data->parent_addr = 0;
 		i3c_bus_maintenance_unlock(&parent->bus);
 	}
 
@@ -763,10 +913,17 @@ EXPORT_SYMBOL_GPL(i3c_hub_init);
  * @hubc: I3C hub controller for a target-port virtual bus.
  * @node: Target-port bus Device Tree node.
  *
- * Reserve parent bus address slots for the assigned dynamic address of each
- * downstream I3C device described in the Device Tree, so that parent DAA does
- * not hand the same address to another device. Downstream devices behind hub
- * target ports share the parent controller's dynamic address space.
+ * Mark the assigned dynamic address of each downstream I3C device described in
+ * the Device Tree as desired on the parent bus, so that parent DAA avoids
+ * handing the same address to another device while it is still free.
+ * Downstream devices behind hub target ports share the parent controller's
+ * dynamic address space.
+ *
+ * A desired address is only a preference: the slot stays free, so the parent
+ * does not report it as occupied and address reconciliation does not mistake
+ * it for an orphaned device that has to be probed. A slot that is not free is
+ * left unchanged: it is already unavailable to the allocator, and the status
+ * bits do not record who reserved it.
  *
  * The reservations describe a fixed Device Tree topology and are kept for the
  * lifetime of the parent bus; they are not released when a target port is
@@ -779,6 +936,13 @@ EXPORT_SYMBOL_GPL(i3c_hub_init);
  * addresses of every device that may appear. Supporting runtime hub hotplug
  * would also require tracking ownership of these reservations and releasing
  * them when a hub is removed.
+ *
+ * Downstream devices with static addresses are configured by their
+ * virtual controllers using the corresponding Device Tree entries.
+ * ENTDAA discovery and boardinfo matching are handled by the parent
+ * controller to simplify address management. For ENTDAA-only devices,
+ * marking an address as desired keeps it unavailable during the first
+ * pass of the parent address allocator.
  *
  * Return: 0 on success, or a negative error code.
  */
@@ -816,9 +980,8 @@ int i3c_hub_reserve_parent_addrslots_from_dt(struct i3c_hub_controller *hubc,
 		status = i3c_bus_get_addr_slot_status(&parent->bus,
 						      assigned_addr);
 		if (status == I3C_ADDR_SLOT_FREE)
-			i3c_bus_set_addr_slot_status(&parent->bus,
-						     assigned_addr,
-						     I3C_ADDR_SLOT_I3C_DEV);
+			i3c_bus_set_addr_slot_desired(&parent->bus,
+						      assigned_addr);
 		i3c_bus_maintenance_unlock(&parent->bus);
 	}
 	return 0;
