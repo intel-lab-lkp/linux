@@ -973,14 +973,16 @@ __dw_mipi_dsi2_probe(struct platform_device *pdev,
 		clk_disable_unprepare(dsi2->pclk);
 	}
 
-	devm_pm_runtime_enable(dev);
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return dev_err_ptr_probe(dev, ret,
+					 "Failed to enable runtime PM\n");
 
 	dsi2->dsi_host.ops = &dw_mipi_dsi2_host_ops;
 	dsi2->dsi_host.dev = dev;
 	ret = mipi_dsi_host_register(&dsi2->dsi_host);
 	if (ret) {
 		dev_err(dev, "Failed to register MIPI host: %d\n", ret);
-		pm_runtime_disable(dev);
 		return ERR_PTR(ret);
 	}
 
