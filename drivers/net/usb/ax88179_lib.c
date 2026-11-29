@@ -70,11 +70,17 @@ static int __ax88179_write_cmd(struct usbnet *dev, u8 cmd, u16 value,
 void ax88179_write_cmd_async(struct usbnet *dev, u8 cmd, u16 value,
 			     u16 index, u16 size, void *data)
 {
-	u16 buf;
-
 	if (size == 2) {
-		buf = *((u16 *)data);
+		u16 buf = *((u16 *)data);
+
 		cpu_to_le16s(&buf);
+		usbnet_write_cmd_async(dev, cmd, USB_DIR_OUT | USB_TYPE_VENDOR |
+				       USB_RECIP_DEVICE, value, index, &buf,
+				       size);
+	} else if (size == 4) {
+		u32 buf = *((u32 *)data);
+
+		cpu_to_le32s(&buf);
 		usbnet_write_cmd_async(dev, cmd, USB_DIR_OUT | USB_TYPE_VENDOR |
 				       USB_RECIP_DEVICE, value, index, &buf,
 				       size);
@@ -127,6 +133,14 @@ int ax88179_write_cmd(struct usbnet *dev, u8 cmd, u16 value, u16 index,
 	}
 
 	return ret;
+}
+
+int ax88179_write_u32(struct usbnet *dev, u8 cmd, u16 value, u16 index, u32 data)
+{
+	u32 buf = data;
+
+	cpu_to_le32s(&buf);
+	return __ax88179_write_cmd(dev, cmd, value, index, 4, &buf);
 }
 
 int ax88179_write_u16(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 data)
