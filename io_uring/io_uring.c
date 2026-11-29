@@ -2870,6 +2870,7 @@ SYSCALL_DEFINE6(io_uring_enter, unsigned int, fd, u32, to_submit,
 		size_t, argsz)
 {
 	struct io_ring_ctx *ctx;
+	bool tw_ran = false;
 	struct file *file;
 	long ret;
 
@@ -2924,12 +2925,10 @@ SYSCALL_DEFINE6(io_uring_enter, unsigned int, fd, u32, to_submit,
 		if (flags & IORING_ENTER_GETEVENTS) {
 			if (ctx->int_flags & IO_RING_F_SYSCALL_IOPOLL)
 				goto iopoll_locked;
-			/*
-			 * Ignore errors, we'll soon call io_cqring_wait() and
-			 * it should handle ownership problems if any.
-			 */
-			if (ctx->flags & IORING_SETUP_DEFER_TASKRUN)
+			if (ctx->flags & IORING_SETUP_DEFER_TASKRUN) {
 				(void)io_run_local_work_locked(ctx, min_complete);
+				tw_ran = true;
+			}
 		}
 		mutex_unlock(&ctx->uring_lock);
 	}
@@ -2956,7 +2955,7 @@ iopoll_locked:
 			ret2 = io_get_ext_arg(ctx, flags, argp, &ext_arg);
 			if (likely(!ret2))
 				ret2 = io_cqring_wait(ctx, min_complete, flags,
-						      &ext_arg);
+						      &ext_arg, tw_ran);
 		}
 
 		if (!ret) {

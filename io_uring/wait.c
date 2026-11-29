@@ -213,7 +213,7 @@ static inline int io_cqring_wait_schedule(struct io_ring_ctx *ctx,
  * application must reap them itself, as they reside on the shared cq ring.
  */
 int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
-		   struct ext_arg *ext_arg)
+		   struct ext_arg *ext_arg, bool tw_ran)
 {
 	struct io_wait_queue iowq;
 	struct io_rings *rings;
@@ -224,7 +224,7 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 
 	if (!io_allowed_run_tw(ctx))
 		return -EEXIST;
-	if (io_local_work_pending(ctx))
+	if (!tw_ran && io_local_work_pending(ctx))
 		io_run_local_work(ctx, min_events,
 				  max(IO_LOCAL_TW_DEFAULT_MAX, min_events));
 	io_run_task_work();
