@@ -76,6 +76,15 @@ properties:
 
   ranges: true
 
+  io-1v8-domains:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Bitmask of I/O domains supplied with 1.8V instead of 3.3V.  Each set
+      bit selects the corresponding I/O domain (bit 0 is domain 0).  If
+      omitted, all domains are assumed to run at 3.3V.  Currently only
+      implemented for the RK3308, where the mask is programmed into
+      GRF_SOC_CON0 before the SDIO controller probes.
+
 allOf:
   - $ref: pinctrl.yaml#
 
