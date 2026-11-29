@@ -2527,6 +2527,16 @@ static int comedi_mmap(struct file *file, struct vm_area_struct *vma)
 		goto done;
 	}
 
+	/*
+	 * remap_pfn_range() can only set up a CoW mapping in a single call
+	 * covering the whole VMA, but we map the buffer page by page.
+	 */
+	if (vma_is_cow_mapping(vma)) {
+		dev_dbg(dev->class_dev, "mmap() must use MAP_SHARED.\n");
+		retval = -EINVAL;
+		goto done;
+	}
+
 	size = vma->vm_end - vma->vm_start;
 	if (size > async->prealloc_bufsz) {
 		retval = -EFAULT;
