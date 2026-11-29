@@ -3811,6 +3811,7 @@ static inline unsigned long cpu_util_rt(struct rq *rq)
 #ifdef CONFIG_UCLAMP_TASK
 
 unsigned long uclamp_eff_value(struct task_struct *p, enum uclamp_id clamp_id);
+void init_uclamp_rq(struct rq *rq);
 void uclamp_rq_inc(struct rq *rq, struct task_struct *p);
 void uclamp_rq_dec(struct rq *rq, struct task_struct *p);
 
@@ -3921,6 +3922,7 @@ uclamp_eff_value(struct task_struct *p, enum uclamp_id clamp_id)
 	return SCHED_CAPACITY_SCALE;
 }
 
+static inline void init_uclamp_rq(struct rq *rq) {}
 static inline void uclamp_rq_inc(struct rq *rq, struct task_struct *p) {}
 static inline void uclamp_rq_dec(struct rq *rq, struct task_struct *p) {}
 
