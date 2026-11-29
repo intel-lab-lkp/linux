@@ -577,9 +577,23 @@ static void start_tx_work(struct work_struct *work)
 	struct hsi_port *port = to_hsi_port(omap_port->dev);
 	struct hsi_controller *ssi = to_hsi_controller(port->device.parent);
 	struct omap_ssi_controller *omap_ssi = hsi_controller_drvdata(ssi);
+	int err;
 
-	pm_runtime_get_sync(omap_port->pdev); /* Grab clocks */
+	err = pm_runtime_resume_and_get(omap_port->pdev);
+	if (err < 0) {
+		dev_err(omap_port->pdev, "Failed to resume for TX wake: %d\n", err);
+		return;
+	}
+
+	spin_lock_bh(&omap_port->wk_lock);
+	if (!omap_port->wk_refcount || omap_port->tx_wake) {
+		spin_unlock_bh(&omap_port->wk_lock);
+		pm_runtime_put_autosuspend(omap_port->pdev);
+		return;
+	}
 	writel(SSI_WAKE(0), omap_ssi->sys + SSI_SET_WAKE_REG(port->num));
+	omap_port->tx_wake = true;
+	spin_unlock_bh(&omap_port->wk_lock);
 }
 
 static int ssi_start_tx(struct hsi_client *cl)
@@ -590,37 +604,40 @@ static int ssi_start_tx(struct hsi_client *cl)
 	dev_dbg(&port->device, "Wake out high %d\n", omap_port->wk_refcount);
 
 	spin_lock_bh(&omap_port->wk_lock);
-	if (omap_port->wk_refcount++) {
-		spin_unlock_bh(&omap_port->wk_lock);
-		return 0;
-	}
+	if (!omap_port->wk_refcount++)
+		schedule_work(&omap_port->work);
 	spin_unlock_bh(&omap_port->wk_lock);
 
-	schedule_work(&omap_port->work);
-
 	return 0;
+}
+
+/* Called with wk_lock held. */
+static void ssi_clear_tx_wake(struct hsi_port *port)
+{
+	struct omap_ssi_port *omap_port = hsi_port_drvdata(port);
+	struct hsi_controller *ssi = to_hsi_controller(port->device.parent);
+	struct omap_ssi_controller *omap_ssi = hsi_controller_drvdata(ssi);
+
+	if (!omap_port->tx_wake)
+		return;
+
+	writel(SSI_WAKE(0), omap_ssi->sys + SSI_CLEAR_WAKE_REG(port->num));
+	omap_port->tx_wake = false;
+	pm_runtime_put_autosuspend(omap_port->pdev);
 }
 
 static int ssi_stop_tx(struct hsi_client *cl)
 {
 	struct hsi_port *port = hsi_get_port(cl);
 	struct omap_ssi_port *omap_port = hsi_port_drvdata(port);
-	struct hsi_controller *ssi = to_hsi_controller(port->device.parent);
-	struct omap_ssi_controller *omap_ssi = hsi_controller_drvdata(ssi);
 
 	dev_dbg(&port->device, "Wake out low %d\n", omap_port->wk_refcount);
 
 	spin_lock_bh(&omap_port->wk_lock);
 	BUG_ON(!omap_port->wk_refcount);
-	if (--omap_port->wk_refcount) {
-		spin_unlock_bh(&omap_port->wk_lock);
-		return 0;
-	}
-	writel(SSI_WAKE(0), omap_ssi->sys + SSI_CLEAR_WAKE_REG(port->num));
+	if (!--omap_port->wk_refcount)
+		ssi_clear_tx_wake(port);
 	spin_unlock_bh(&omap_port->wk_lock);
-
-	pm_runtime_put_autosuspend(omap_port->pdev); /* Release clocks */
-
 
 	return 0;
 }
@@ -1217,6 +1234,7 @@ static void ssi_port_remove(struct platform_device *pd)
 #endif
 
 	cancel_delayed_work_sync(&omap_port->errqueue_work);
+	disable_work_sync(&omap_port->work);
 
 	hsi_port_unregister_clients(port);
 
@@ -1227,11 +1245,15 @@ static void ssi_port_remove(struct platform_device *pd)
 	port->stop_tx	= hsi_dummy_cl;
 	port->release	= hsi_dummy_cl;
 
-	omap_ssi->port[omap_port->port_id] = NULL;
-	platform_set_drvdata(pd, NULL);
+	spin_lock_bh(&omap_port->wk_lock);
+	ssi_clear_tx_wake(port);
+	spin_unlock_bh(&omap_port->wk_lock);
 
 	pm_runtime_dont_use_autosuspend(&pd->dev);
 	pm_runtime_disable(&pd->dev);
+
+	omap_ssi->port[omap_port->port_id] = NULL;
+	platform_set_drvdata(pd, NULL);
 }
 
 static int ssi_restore_divisor(struct omap_ssi_port *omap_port)
