@@ -4027,7 +4027,8 @@ static void *get_from_any_partial(struct kmem_cache *s, gfp_t gfp_flags,
 		if (allow_spin)
 			cpuset_mems_cookie = read_mems_allowed_begin();
 
-		zonelist = node_zonelist(mempolicy_slab_node(), gfp_flags);
+		zonelist = node_zonelist(mempolicy_slab_node(allow_spin),
+					 gfp_flags);
 		for_each_zone_zonelist(zone, z, zonelist, highest_zoneidx) {
 			struct kmem_cache_node *n;
 
@@ -4640,12 +4641,14 @@ success:
 	return object;
 }
 
-static __always_inline int apply_strict_numa_policy(int node)
+static __always_inline int apply_strict_numa_policy(int node,
+		unsigned int alloc_flags)
 {
 #ifdef CONFIG_NUMA
 	if (static_branch_unlikely(&strict_numa) &&
 			node == NUMA_NO_NODE) {
 
+		const bool allow_spin = alloc_flags_allow_spinning(alloc_flags);
 		struct mempolicy *mpol = current->mempolicy;
 
 		if (mpol) {
@@ -4658,7 +4661,7 @@ static __always_inline int apply_strict_numa_policy(int node)
 			 */
 			if (mpol->mode != MPOL_BIND ||
 					!node_isset(numa_mem_id(), mpol->nodes))
-				node = mempolicy_slab_node();
+				node = mempolicy_slab_node(allow_spin);
 		}
 	}
 #endif
@@ -5016,7 +5019,7 @@ static __fastpath_inline void *slab_alloc_node(struct kmem_cache *s,
 	if (unlikely(object))
 		goto out;
 
-	node = apply_strict_numa_policy(node);
+	node = apply_strict_numa_policy(node, ac->alloc_flags);
 
 	object = alloc_from_pcs(s, gfpflags, ac->alloc_flags, node);
 
@@ -5577,7 +5580,7 @@ static void *__kmalloc_nolock_noprof(DECL_TOKEN_PARAMS(size, token), gfp_t gfp_f
 	if (!can_spin_trylock())
 		return NULL;
 
-	node = apply_strict_numa_policy(node);
+	node = apply_strict_numa_policy(node, ac->alloc_flags);
 
 retry:
 	if (unlikely(size > KMALLOC_MAX_CACHE_SIZE))
@@ -7481,7 +7484,7 @@ __refill_objects_any(struct kmem_cache *s, void **p, gfp_t gfp, unsigned int min
 
 	do {
 		cpuset_mems_cookie = read_mems_allowed_begin();
-		zonelist = node_zonelist(mempolicy_slab_node(), gfp);
+		zonelist = node_zonelist(mempolicy_slab_node(/* allow_spin */ true), gfp);
 		for_each_zone_zonelist(zone, z, zonelist, highest_zoneidx) {
 			struct kmem_cache_node *n;
 			unsigned int r;

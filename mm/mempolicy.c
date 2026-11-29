@@ -2236,7 +2236,7 @@ static unsigned int interleave_nodes(struct mempolicy *policy)
  * Depending on the memory policy provide a node from which to allocate the
  * next slab entry.
  */
-unsigned int mempolicy_slab_node(void)
+unsigned int mempolicy_slab_node(bool allow_spin)
 {
 	struct mempolicy *policy;
 	int node = numa_mem_id();
@@ -2253,9 +2253,15 @@ unsigned int mempolicy_slab_node(void)
 		return first_node(policy->nodes);
 
 	case MPOL_INTERLEAVE:
+		/* We'd have to spin on tsk->mems_allowed_seq. */
+		if (!allow_spin)
+			return node;
 		return interleave_nodes(policy);
 
 	case MPOL_WEIGHTED_INTERLEAVE:
+		/* We'd have to spin on tsk->mems_allowed_seq. */
+		if (!allow_spin)
+			return node;
 		return weighted_interleave_nodes(policy);
 
 	case MPOL_BIND:
