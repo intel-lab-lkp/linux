@@ -145,7 +145,12 @@ static int leds_gmc_probe(struct platform_device *pdev)
 		mutex_unlock(&led_cdev->led_access);
 
 		/* Restore the write access to the LED sysfs when the group is destroyed */
-		devm_add_action_or_reset(dev, restore_sysfs_write_access, led_cdev);
+		ret = devm_add_action_or_reset(dev, restore_sysfs_write_access,
+					       led_cdev);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to install cleanup for %s.\n",
+					     led_cdev->name);
 	}
 
 	return 0;
