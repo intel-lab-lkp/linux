@@ -29,6 +29,7 @@ struct lcdif_drm_private {
 		/* i.MXRT does support overlay planes, add them here. */
 	} planes;
 	struct drm_crtc			crtc;
+	bool				enabled;	/* controller on, RPM reference held */
 };
 
 static inline struct lcdif_drm_private *

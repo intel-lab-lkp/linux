@@ -519,9 +519,11 @@ static void lcdif_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct drm_pending_vblank_event *event;
 	u32 reg;
 
-	reg = readl(lcdif->base + LCDC_V8_CTRLDESCL0_5);
-	reg |= CTRLDESCL0_5_SHADOW_LOAD_EN;
-	writel(reg, lcdif->base + LCDC_V8_CTRLDESCL0_5);
+	if (lcdif->enabled) {
+		reg = readl(lcdif->base + LCDC_V8_CTRLDESCL0_5);
+		reg |= CTRLDESCL0_5_SHADOW_LOAD_EN;
+		writel(reg, lcdif->base + LCDC_V8_CTRLDESCL0_5);
+	}
 
 	event = crtc->state->event;
 	crtc->state->event = NULL;
@@ -530,7 +532,7 @@ static void lcdif_crtc_atomic_flush(struct drm_crtc *crtc,
 		return;
 
 	spin_lock_irq(&crtc->dev->event_lock);
-	if (drm_crtc_vblank_get(crtc) == 0)
+	if (lcdif->enabled && drm_crtc_vblank_get(crtc) == 0)
 		drm_crtc_arm_vblank_event(crtc, event);
 	else
 		drm_crtc_send_vblank_event(crtc, event);
@@ -547,10 +549,15 @@ static void lcdif_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct drm_display_mode *m = &lcdif->crtc.state->adjusted_mode;
 	struct drm_device *drm = lcdif->drm;
 	dma_addr_t paddr;
+	int ret;
 
 	clk_set_rate(lcdif->clk, m->clock * 1000);
 
-	pm_runtime_get_sync(drm->dev);
+	ret = pm_runtime_resume_and_get(drm->dev);
+	if (ret < 0) {
+		drm_err(drm, "Failed to resume LCDIF: %d\n", ret);
+		return;
+	}
 
 	lcdif_crtc_mode_set_nofb(new_cstate, new_pstate);
 
@@ -565,6 +572,7 @@ static void lcdif_crtc_atomic_enable(struct drm_crtc *crtc,
 	lcdif_enable_controller(lcdif);
 
 	drm_crtc_vblank_on(crtc);
+	lcdif->enabled = true;
 }
 
 static void lcdif_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -574,9 +582,10 @@ static void lcdif_crtc_atomic_disable(struct drm_crtc *crtc,
 	struct drm_device *drm = lcdif->drm;
 	struct drm_pending_vblank_event *event;
 
-	drm_crtc_vblank_off(crtc);
-
-	lcdif_disable_controller(lcdif);
+	if (lcdif->enabled) {
+		drm_crtc_vblank_off(crtc);
+		lcdif_disable_controller(lcdif);
+	}
 
 	spin_lock_irq(&drm->event_lock);
 	event = crtc->state->event;
@@ -586,7 +595,10 @@ static void lcdif_crtc_atomic_disable(struct drm_crtc *crtc,
 	}
 	spin_unlock_irq(&drm->event_lock);
 
-	pm_runtime_put_sync(drm->dev);
+	if (lcdif->enabled) {
+		lcdif->enabled = false;
+		pm_runtime_put_sync(drm->dev);
+	}
 }
 
 static void lcdif_crtc_atomic_destroy_state(struct drm_crtc *crtc,
@@ -696,6 +708,9 @@ static void lcdif_plane_primary_atomic_update(struct drm_plane *plane,
 	struct drm_plane_state *new_pstate = drm_atomic_get_new_plane_state(state,
 									    plane);
 	dma_addr_t paddr;
+
+	if (!lcdif->enabled)
+		return;
 
 	paddr = drm_fb_dma_get_gem_addr(new_pstate->fb, new_pstate, 0);
 	if (paddr) {
