@@ -135,6 +135,7 @@ TEST_PROGS := \
 	vrf-xfrm-tests.sh \
 	vrf_route_leaking.sh \
 	vrf_strict_mode_test.sh \
+	xfrm_iptfs_truesize.sh \
 	xfrm_policy.sh \
 	xfrm_state.sh \
 # end of TEST_PROGS
@@ -178,6 +179,7 @@ TEST_GEN_FILES := \
 	udpgso \
 	udpgso_bench_rx \
 	udpgso_bench_tx \
+	xfrm_iptfs_truesize \
 # end of TEST_GEN_FILES
 
 TEST_GEN_PROGS := \
