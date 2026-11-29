@@ -116,7 +116,9 @@ static int sdw_bus_probe(struct device *dev)
 		return ret;
 
 	/* Create IRQ mapping now so the driver can get it in probe() */
-	sdw_irq_create_mapping(slave);
+	ret = sdw_irq_create_mapping(slave);
+	if (ret)
+		return ret;
 
 	ret = drv->probe(slave, id);
 	if (ret)

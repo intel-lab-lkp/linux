@@ -51,13 +51,27 @@ static void sdw_irq_dispose_mapping(void *data)
 	struct sdw_slave *slave = data;
 
 	irq_dispose_mapping(slave->irq);
+	slave->irq = 0;
 }
 
-void sdw_irq_create_mapping(struct sdw_slave *slave)
+int sdw_irq_create_mapping(struct sdw_slave *slave)
 {
-	slave->irq = irq_create_mapping(slave->bus->domain, slave->index);
-	if (!slave->irq)
-		dev_warn(&slave->dev, "Failed to map IRQ\n");
+	unsigned int irq;
+	int ret;
 
-	devm_add_action_or_reset(&slave->dev, sdw_irq_dispose_mapping, slave);
+	irq = irq_create_mapping(slave->bus->domain, slave->index);
+	if (!irq) {
+		dev_warn(&slave->dev, "Failed to map IRQ\n");
+		return 0;
+	}
+
+	ret = devm_add_action(&slave->dev, sdw_irq_dispose_mapping, slave);
+	if (ret) {
+		irq_dispose_mapping(irq);
+		return ret;
+	}
+
+	slave->irq = irq;
+
+	return 0;
 }
