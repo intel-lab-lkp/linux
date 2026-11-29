@@ -682,13 +682,17 @@ static struct clk_regmap_div gmac0_tx_div_clk_src = {
 	},
 };
 
-static const struct freq_tbl ftbl_gmac1_rx_clk_src[] = {
-	F(2500000, P_UNIPHY_RX, 12.5, 0, 0),
-	F(24000000, P_XO, 1, 0, 0),
-	F(25000000, P_UNIPHY_RX, 2.5, 0, 0),
-	F(125000000, P_UNIPHY_RX, 2.5, 0, 0),
-	F(125000000, P_UNIPHY_RX, 1, 0, 0),
-	F(312500000, P_UNIPHY_RX, 1, 0, 0),
+static const struct freq_conf ftbl_gmac1_rx_clk_src_125[] = {
+	C(P_UNIPHY_RX, 2.5, 0, 0),
+	C(P_UNIPHY_RX, 1, 0, 0),
+};
+
+static const struct freq_multi_tbl ftbl_gmac1_rx_clk_src[] = {
+	FMS(2500000, P_UNIPHY_RX, 12.5, 0, 0),
+	FMS(24000000, P_XO, 1, 0, 0),
+	FMS(25000000, P_UNIPHY_RX, 2.5, 0, 0),
+	FM(125000000, ftbl_gmac1_rx_clk_src_125),
+	FMS(312500000, P_UNIPHY_RX, 1, 0, 0),
 	{ }
 };
 
@@ -696,12 +700,12 @@ static struct clk_rcg2 gmac1_rx_clk_src = {
 	.cmd_rcgr = 0x68030,
 	.parent_map = gcc_xo_uniphy_gcc_rx_uniphy_gcc_tx_ubi32_pll_gpll0_map,
 	.hid_width = 5,
-	.freq_tbl = ftbl_gmac1_rx_clk_src,
+	.freq_multi_tbl = ftbl_gmac1_rx_clk_src,
 	.clkr.hw.init = &(struct clk_init_data) {
 		.name = "gmac1_rx_clk_src",
 		.parent_data = gcc_xo_uniphy_gcc_rx_uniphy_gcc_tx_ubi32_pll_gpll0,
 		.num_parents = ARRAY_SIZE(gcc_xo_uniphy_gcc_rx_uniphy_gcc_tx_ubi32_pll_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_fm_ops,
 	},
 };
 
@@ -722,13 +726,17 @@ static struct clk_regmap_div gmac1_rx_div_clk_src = {
 	},
 };
 
-static const struct freq_tbl ftbl_gmac1_tx_clk_src[] = {
-	F(2500000, P_UNIPHY_TX, 12.5, 0, 0),
-	F(24000000, P_XO, 1, 0, 0),
-	F(25000000, P_UNIPHY_TX, 2.5, 0, 0),
-	F(125000000, P_UNIPHY_TX, 2.5, 0, 0),
-	F(125000000, P_UNIPHY_TX, 1, 0, 0),
-	F(312500000, P_UNIPHY_TX, 1, 0, 0),
+static const struct freq_conf ftbl_gmac1_tx_clk_src_125[] = {
+	C(P_UNIPHY_TX, 2.5, 0, 0),
+	C(P_UNIPHY_TX, 1, 0, 0),
+};
+
+static const struct freq_multi_tbl ftbl_gmac1_tx_clk_src[] = {
+	FMS(2500000, P_UNIPHY_TX, 12.5, 0, 0),
+	FMS(24000000, P_XO, 1, 0, 0),
+	FMS(25000000, P_UNIPHY_TX, 2.5, 0, 0),
+	FM(125000000, ftbl_gmac1_tx_clk_src_125),
+	FMS(312500000, P_UNIPHY_TX, 1, 0, 0),
 	{ }
 };
 
@@ -736,12 +744,12 @@ static struct clk_rcg2 gmac1_tx_clk_src = {
 	.cmd_rcgr = 0x68038,
 	.parent_map = gcc_xo_uniphy_gcc_tx_uniphy_gcc_rx_ubi32_pll_gpll0_map,
 	.hid_width = 5,
-	.freq_tbl = ftbl_gmac1_tx_clk_src,
+	.freq_multi_tbl = ftbl_gmac1_tx_clk_src,
 	.clkr.hw.init = &(struct clk_init_data) {
 		.name = "gmac1_tx_clk_src",
 		.parent_data = gcc_xo_uniphy_gcc_tx_uniphy_gcc_rx_ubi32_pll_gpll0,
 		.num_parents = ARRAY_SIZE(gcc_xo_uniphy_gcc_tx_uniphy_gcc_rx_ubi32_pll_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_fm_ops,
 	},
 };
 
