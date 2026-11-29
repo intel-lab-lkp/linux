@@ -12,6 +12,9 @@ int __must_check add_mtd_device(struct mtd_info *mtd);
 int del_mtd_device(struct mtd_info *mtd);
 int add_mtd_partitions(struct mtd_info *, const struct mtd_partition *, int);
 int del_mtd_partitions(struct mtd_info *);
+int mtd_add_partition_locked(struct mtd_info *parent, const char *name,
+			     long long offset, long long length);
+int mtd_del_partition_locked(struct mtd_info *mtd, int partno);
 void release_mtd_partition(struct mtd_info *mtd);
 
 struct mtd_partitions;

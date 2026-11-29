@@ -692,7 +692,7 @@ exit_parent:
 }
 
 /**
- *	add_mtd_device - register an MTD device
+ *	__add_mtd_device - register an MTD device
  *	@mtd: pointer to new MTD device info structure
  *
  *	Add a device to the list of MTD devices present in the system, and
@@ -700,7 +700,7 @@ exit_parent:
  *	zero on success or non-zero on failure.
  */
 
-int add_mtd_device(struct mtd_info *mtd)
+static int __add_mtd_device(struct mtd_info *mtd)
 {
 	struct device_node *np = mtd_get_of_node(mtd);
 	struct mtd_info *master = mtd_get_master(mtd);
@@ -866,7 +866,7 @@ fail_locked:
 }
 
 /**
- *	del_mtd_device - unregister an MTD device
+ *	__del_mtd_device - unregister an MTD device
  *	@mtd: pointer to MTD device info structure
  *
  *	Remove a device from the list of MTD devices present in the system,
@@ -875,7 +875,7 @@ fail_locked:
  *	if the requested device does not appear to be present in the list.
  */
 
-int del_mtd_device(struct mtd_info *mtd)
+static int __del_mtd_device(struct mtd_info *mtd)
 {
 	int ret;
 	struct mtd_notifier *not;
@@ -914,10 +914,64 @@ static void mtd_set_dev_defaults(struct mtd_info *mtd)
 	} else {
 		pr_debug("mtd device won't show a device symlink in sysfs\n");
 	}
+}
 
-	INIT_LIST_HEAD(&mtd->partitions);
-	mutex_init(&mtd->master.partitions_lock);
-	mutex_init(&mtd->master.chrdev_lock);
+static void mtd_set_partition_updates(struct mtd_info *master, bool allowed)
+{
+	guard(mutex)(&master->master.chrdev_lock);
+	master->master.partition_updates_allowed = allowed;
+}
+
+static void mtd_init_partition_updates(struct mtd_info *master)
+{
+	if (!master->master.partitions_initialized) {
+		INIT_LIST_HEAD(&master->partitions);
+		mutex_init(&master->master.partitions_lock);
+		mutex_init(&master->master.chrdev_lock);
+		master->master.partitions_initialized = true;
+	}
+	mtd_set_partition_updates(master, false);
+}
+
+/* A directly registered master has no partition parser to wait for. */
+int add_mtd_device(struct mtd_info *mtd)
+{
+	int ret;
+
+	if (mtd_is_partition(mtd))
+		return __add_mtd_device(mtd);
+	if (device_is_registered(&mtd->dev))
+		return -EEXIST;
+
+	mtd_init_partition_updates(mtd);
+	ret = __add_mtd_device(mtd);
+	if (!ret)
+		mtd_set_partition_updates(mtd, true);
+
+	return ret;
+}
+
+static int mtd_del_master(struct mtd_info *master)
+{
+	int ret;
+
+	ret = del_mtd_partitions(master);
+	if (ret || !device_is_registered(&master->dev))
+		return ret;
+
+	return __del_mtd_device(master);
+}
+
+int del_mtd_device(struct mtd_info *mtd)
+{
+	if (mtd_is_partition(mtd))
+		return __del_mtd_device(mtd);
+
+	if (!device_is_registered(&mtd->dev))
+		return -ENODEV;
+
+	mtd_set_partition_updates(mtd, false);
+	return mtd_del_master(mtd);
 }
 
 static ssize_t mtd_otp_size(struct mtd_info *mtd, bool is_user)
@@ -1125,14 +1179,18 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 {
 	int ret, err;
 
+	if (IS_ENABLED(CONFIG_MTD_PARTITIONED_MASTER) && device_is_registered(&mtd->dev))
+		return -EEXIST;
+
 	mtd_set_dev_defaults(mtd);
+	mtd_init_partition_updates(mtd);
 
 	ret = mtd_otp_nvmem_add(mtd);
 	if (ret)
 		goto out;
 
 	if (IS_ENABLED(CONFIG_MTD_PARTITIONED_MASTER)) {
-		ret = add_mtd_device(mtd);
+		ret = __add_mtd_device(mtd);
 		if (ret)
 			goto out;
 	}
@@ -1153,7 +1211,7 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 	else if (nr_parts)
 		ret = add_mtd_partitions(mtd, parts, nr_parts);
 	else if (!device_is_registered(&mtd->dev))
-		ret = add_mtd_device(mtd);
+		ret = __add_mtd_device(mtd);
 	else
 		ret = 0;
 
@@ -1180,6 +1238,7 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 		register_reboot_notifier(&mtd->reboot_notifier);
 	}
 
+	mtd_set_partition_updates(mtd, true);
 out:
 	if (ret) {
 		nvmem_unregister(mtd->otp_user_nvmem);
@@ -1187,7 +1246,7 @@ out:
 	}
 
 	if (ret && device_is_registered(&mtd->dev)) {
-		err = del_mtd_device(mtd);
+		err = __del_mtd_device(mtd);
 		if (err)
 			pr_err("Error when deleting MTD device (%d)\n", err);
 	}
@@ -1206,6 +1265,11 @@ int mtd_device_unregister(struct mtd_info *master)
 {
 	int err;
 
+	if (!master->master.partitions_initialized)
+		return 0;
+
+	mtd_set_partition_updates(master, false);
+
 	if (master->_reboot) {
 		unregister_reboot_notifier(&master->reboot_notifier);
 		memset(&master->reboot_notifier, 0, sizeof(master->reboot_notifier));
@@ -1219,14 +1283,7 @@ int mtd_device_unregister(struct mtd_info *master)
 		if (err)
 			return err;
 	}
-	err = del_mtd_partitions(master);
-	if (err)
-		return err;
-
-	if (!device_is_registered(&master->dev))
-		return 0;
-
-	return del_mtd_device(master);
+	return mtd_del_master(master);
 }
 EXPORT_SYMBOL_GPL(mtd_device_unregister);
 

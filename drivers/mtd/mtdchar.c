@@ -559,14 +559,14 @@ static int mtdchar_blkpg_ioctl(struct mtd_info *mtd,
 		/* Sanitize user input */
 		p.devname[BLKPG_DEVNAMELTH - 1] = '\0';
 
-		return mtd_add_partition(mtd, p.devname, p.start, p.length);
+		return mtd_add_partition_locked(mtd, p.devname, p.start, p.length);
 
 	case BLKPG_DEL_PARTITION:
 
 		if (p.pno < 0)
 			return -EINVAL;
 
-		return mtd_del_partition(mtd, p.pno);
+		return mtd_del_partition_locked(mtd, p.pno);
 
 	default:
 		return -EINVAL;

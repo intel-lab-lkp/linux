@@ -246,8 +246,8 @@ static int mtd_add_partition_attrs(struct mtd_info *new)
 	return ret;
 }
 
-int mtd_add_partition(struct mtd_info *parent, const char *name,
-		      long long offset, long long length)
+int mtd_add_partition_locked(struct mtd_info *parent, const char *name,
+			     long long offset, long long length)
 {
 	struct mtd_info *master = mtd_get_master(parent);
 	u64 parent_size = mtd_is_partition(parent) ?
@@ -255,6 +255,10 @@ int mtd_add_partition(struct mtd_info *parent, const char *name,
 	struct mtd_partition part;
 	struct mtd_info *child;
 	int ret = 0;
+
+	lockdep_assert_held(&master->master.chrdev_lock);
+	if (!master->master.partition_updates_allowed)
+		return -ENODEV;
 
 	/* the direct offset is expected */
 	if (offset == MTDPART_OFS_APPEND ||
@@ -302,6 +306,15 @@ err_remove_part:
 	free_partition(child);
 
 	return ret;
+}
+
+int mtd_add_partition(struct mtd_info *parent, const char *name,
+		      long long offset, long long length)
+{
+	struct mtd_info *master = mtd_get_master(parent);
+
+	guard(mutex)(&master->master.chrdev_lock);
+	return mtd_add_partition_locked(parent, name, offset, length);
 }
 EXPORT_SYMBOL_GPL(mtd_add_partition);
 
@@ -374,10 +387,14 @@ int del_mtd_partitions(struct mtd_info *mtd)
 	return ret;
 }
 
-int mtd_del_partition(struct mtd_info *mtd, int partno)
+int mtd_del_partition_locked(struct mtd_info *mtd, int partno)
 {
 	struct mtd_info *child, *master = mtd_get_master(mtd);
 	int ret = -EINVAL;
+
+	lockdep_assert_held(&master->master.chrdev_lock);
+	if (!master->master.partition_updates_allowed)
+		return -ENODEV;
 
 	mutex_lock(&master->master.partitions_lock);
 	list_for_each_entry(child, &mtd->partitions, part.node) {
@@ -389,6 +406,14 @@ int mtd_del_partition(struct mtd_info *mtd, int partno)
 	mutex_unlock(&master->master.partitions_lock);
 
 	return ret;
+}
+
+int mtd_del_partition(struct mtd_info *mtd, int partno)
+{
+	struct mtd_info *master = mtd_get_master(mtd);
+
+	guard(mutex)(&master->master.chrdev_lock);
+	return mtd_del_partition_locked(mtd, partno);
 }
 EXPORT_SYMBOL_GPL(mtd_del_partition);
 

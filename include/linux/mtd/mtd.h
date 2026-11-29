@@ -223,7 +223,11 @@ struct mtd_part {
  * @partitions_lock: lock protecting accesses to the partition list. Protects
  *		     not only the master partition list, but also all
  *		     sub-partitions.
+ * @chrdev_lock: serializes character-device ioctls and dynamic partition updates
  * @suspended: set to 1 when the device is suspended, 0 otherwise
+ * @partitions_initialized: the partition list and its locks have been initialized
+ * @partition_updates_allowed: dynamic updates are allowed after registration;
+ *			       protected by chrdev_lock
  *
  * This struct is embedded in mtd_info and contains master-specific
  * properties/fields. The master is the root MTD device from the MTD partition
@@ -233,6 +237,8 @@ struct mtd_master {
 	struct mutex partitions_lock;
 	struct mutex chrdev_lock;
 	unsigned int suspended : 1;
+	bool partitions_initialized;
+	bool partition_updates_allowed;
 };
 
 struct mtd_info {
