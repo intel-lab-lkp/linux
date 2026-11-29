@@ -64,10 +64,8 @@ static void mmc_pwrseq_simple_pre_power_on(struct mmc_host *host)
 {
 	struct mmc_pwrseq_simple *pwrseq = to_pwrseq_simple(host->pwrseq);
 
-	if (!IS_ERR(pwrseq->ext_clk) && !pwrseq->clk_enabled) {
-		clk_prepare_enable(pwrseq->ext_clk);
-		pwrseq->clk_enabled = true;
-	}
+	if (!IS_ERR(pwrseq->ext_clk) && !pwrseq->clk_enabled)
+		pwrseq->clk_enabled = !clk_prepare_enable(pwrseq->ext_clk);
 
 	if (pwrseq->reset_ctrl) {
 		reset_control_deassert(pwrseq->reset_ctrl);
