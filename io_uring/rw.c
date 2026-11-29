@@ -545,7 +545,9 @@ static void __io_complete_rw_common(struct io_kiocb *req, long res)
 {
 	if (res == req->cqe.res)
 		return;
-	if ((res == -EOPNOTSUPP || res == -EAGAIN) && io_rw_should_reissue(req)) {
+	if ((res == -EAGAIN ||
+	     (res == -EOPNOTSUPP && !(req->flags & REQ_F_DMABUF))) &&
+	    io_rw_should_reissue(req)) {
 		req->flags |= REQ_F_REISSUE | REQ_F_BL_NO_RECYCLE;
 	} else {
 		req_set_fail(req);
@@ -944,7 +946,8 @@ static int __io_read(struct io_kiocb *req, struct io_br_sel *sel,
 	 * issue, even though they should be returning -EAGAIN. To be safe,
 	 * retry from blocking context for either.
 	 */
-	if (ret == -EOPNOTSUPP && force_nonblock)
+	if (ret == -EOPNOTSUPP && force_nonblock &&
+	    !(req->flags & REQ_F_DMABUF))
 		ret = -EAGAIN;
 
 	if (ret == -EAGAIN) {
@@ -1172,7 +1175,8 @@ int io_write(struct io_kiocb *req, unsigned int issue_flags)
 	 * Raw bdev writes will return -EOPNOTSUPP for IOCB_NOWAIT. Just
 	 * retry them without IOCB_NOWAIT.
 	 */
-	if (ret2 == -EOPNOTSUPP && (kiocb->ki_flags & IOCB_NOWAIT))
+	if (ret2 == -EOPNOTSUPP && (kiocb->ki_flags & IOCB_NOWAIT) &&
+	    !(req->flags & REQ_F_DMABUF))
 		ret2 = -EAGAIN;
 	/* no retry on NONBLOCK nor RWF_NOWAIT */
 	if (ret2 == -EAGAIN && (req->flags & REQ_F_NOWAIT))
