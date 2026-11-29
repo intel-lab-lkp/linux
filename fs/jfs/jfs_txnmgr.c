@@ -2618,8 +2618,15 @@ void txAbort(tid_t tid, int dirty)
 			 * transaction(s) but has not been paged, i.e.,
 			 * it may be on logsync list even though it has not
 			 * been logged for the current tx.)
+			 *
+			 * A tlckBTROOT tlock only rebinds an inode's inline
+			 * B+tree root to the dinode metapage in diWrite() and
+			 * never took a metapage_nohomeok() pin, so releasing it
+			 * here would drop a reference we never acquired. Match
+			 * txUnlock() and skip these locks.
 			 */
-			if (mp->xflag & COMMIT_PAGE && mp->lsn)
+			if (!(tlck->type & tlckBTROOT) &&
+			    (mp->xflag & COMMIT_PAGE) && mp->lsn)
 				LogSyncRelease(mp);
 		}
 		/* insert tlock at head of freelist */
