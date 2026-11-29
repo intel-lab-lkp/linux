@@ -131,7 +131,8 @@ Interfaces
 - The "irqaffinity=" kernel boot parameter for a default setting.
 
 - The "managed_irq" flag in the "isolcpus=" kernel boot parameter
-  tries a best effort affinity override for managed IRQs.
+  restricts multiqueue hardware queue allocation and managed IRQ
+  affinity to housekeeping CPUs.
 
 Full Dynticks (aka nohz_full)
 -----------------------------

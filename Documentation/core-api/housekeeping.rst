@@ -36,8 +36,9 @@ by the ``enum hk_type type``:
 	parameters. This includes remote scheduler tick, vmstat and lockup
 	watchdog.
 
-3.	HK_TYPE_MANAGED_IRQ matches the IRQ handlers moved away by managed
-	IRQ isolation performed through ``isolcpus=managed_irq``.
+3.	HK_TYPE_MANAGED_IRQ matches the multiqueue block devices and
+	managed IRQs strictly restricted to housekeeping CPUs through
+	``isolcpus=managed_irq``.
 
 4.	HK_TYPE_DOMAIN_BOOT matches the work moved away by scheduler domain
 	isolation performed through ``isolcpus=domain`` only. It is similar
