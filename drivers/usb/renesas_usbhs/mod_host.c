@@ -1496,6 +1496,9 @@ static int usbhsh_stop(struct usbhs_priv *priv)
 	struct usbhs_mod *mod = usbhs_mod_get_current(priv);
 	struct device *dev = usbhs_priv_to_dev(priv);
 
+	if (!hcd->self.root_hub)
+		return 0;
+
 	/*
 	 * disable irq callback
 	 */

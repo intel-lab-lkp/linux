@@ -811,7 +811,7 @@ static void usbhs_remove(struct platform_device *pdev)
 
 	dev_dbg(&pdev->dev, "usb remove\n");
 
-	flush_delayed_work(&priv->notify_hotplug_work);
+	disable_delayed_work_sync(&priv->notify_hotplug_work);
 
 	/*
 	 * Explicitly free the IRQ to ensure the interrupt handler is
@@ -820,6 +820,13 @@ static void usbhs_remove(struct platform_device *pdev)
 	 * ISR to complete, preventing UAF.
 	 */
 	devm_free_irq(&pdev->dev, priv->irq, priv);
+
+	if (usbhs_mod_is_host(priv) > 0) {
+		usbhs_mod_call(priv, stop, priv);
+		usbhs_mod_change(priv, -1);
+		if (usbhs_get_dparam(priv, runtime_pwctrl))
+			usbhsc_power_ctrl(priv, 0);
+	}
 
 	usbhs_mod_remove(priv);
 	usbhs_fifo_remove(priv);
