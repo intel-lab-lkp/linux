@@ -180,7 +180,7 @@ models/BIOSes.
 For performance reasons the ``/proc/i8k`` doesn't report by default
 the AC status since this SMM call takes a long time to execute and is
 not really needed.  If you want to see the ac status in ``/proc/i8k``
-you must explictitly enable this option by passing the
+you must explicitly enable this option by passing the
 ``power_status=1`` parameter to insmod. If AC status is not
 available -1 is printed instead.
 
