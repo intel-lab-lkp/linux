@@ -31,6 +31,7 @@ enum asusec_variant {
 	ASUSEC_TF101_DOCK,
 	ASUSEC_TF201_PAD,
 	ASUSEC_TF600T_PAD,
+	ASUSEC_TF701T_PAD,
 	ASUSEC_MAX
 };
 
@@ -400,6 +401,13 @@ static const struct mfd_cell asus_ec_tf600t_pad_mfd_devices[] = {
 	MFD_CELL_NAME("asus-transformer-ec-led"),
 };
 
+static const struct mfd_cell asus_ec_tf701t_pad_mfd_devices[] = {
+	MFD_CELL_NAME("asus-transformer-ec-battery"),
+	MFD_CELL_NAME("asus-transformer-ec-charger"),
+	MFD_CELL_NAME("asus-transformer-ec-led"),
+	MFD_CELL_NAME("asus-transformer-ec-keys"),
+};
+
 static int asus_ec_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -437,6 +445,10 @@ static int asus_ec_probe(struct i2c_client *client)
 	case ASUSEC_TF600T_PAD:
 		cells = asus_ec_tf600t_pad_mfd_devices;
 		num_cells = ARRAY_SIZE(asus_ec_tf600t_pad_mfd_devices);
+		break;
+	case ASUSEC_TF701T_PAD:
+		cells = asus_ec_tf701t_pad_mfd_devices;
+		num_cells = ARRAY_SIZE(asus_ec_tf701t_pad_mfd_devices);
 		break;
 	default:
 		return dev_err_probe(dev, -EINVAL, "Unknown device variant %d\n",
@@ -518,6 +530,14 @@ static const struct asus_ec_chip_info asus_ec_tf600t_pad_data = {
 	.keyboard_mask = ASUSEC_KBC_MASK | ASUSEC_KEY_MASK,
 };
 
+static const struct asus_ec_chip_info asus_ec_tf701t_pad_data = {
+	.name = "pad",
+	.variant = ASUSEC_TF701T_PAD,
+	.fmode = ASUSEC_MODE_NORMAL,
+	.read_size = ASUSEC_ENTRY_SIZE,
+	.keyboard_mask = ASUSEC_KBC_MASK | ASUSEC_KEY_MASK,
+};
+
 static const struct of_device_id asus_ec_match[] = {
 	{
 		.compatible = "asus,sl101-ec-dock",
@@ -531,6 +551,9 @@ static const struct of_device_id asus_ec_match[] = {
 	}, {
 		.compatible = "asus,tf600t-ec-pad",
 		.data = &asus_ec_tf600t_pad_data,
+	}, {
+		.compatible = "asus,tf701t-ec-pad",
+		.data = &asus_ec_tf701t_pad_data,
 	},
 	{ /* sentinel */ }
 };
