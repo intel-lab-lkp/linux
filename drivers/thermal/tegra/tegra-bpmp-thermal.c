@@ -16,6 +16,8 @@
 #include <soc/tegra/bpmp.h>
 #include <soc/tegra/bpmp-abi.h>
 
+#include "../thermal_hwmon.h"
+
 struct tegra_bpmp_thermal_zone {
 	struct tegra_bpmp_thermal *tegra;
 	struct thermal_zone_device *tzd;
@@ -281,6 +283,7 @@ static int tegra_bpmp_thermal_probe(struct platform_device *pdev)
 		}
 
 		zone->tzd = tzd;
+		devm_thermal_add_hwmon_sysfs(&pdev->dev, tzd);
 		INIT_WORK(&zone->tz_device_update_work,
 			  tz_device_update_work_fn);
 
