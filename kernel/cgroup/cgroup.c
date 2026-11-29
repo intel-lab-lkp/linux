@@ -7565,6 +7565,10 @@ int cgroup_parse_float(const char *input, unsigned dec_shift, s64 *v)
 			frac++;
 	}
 
+	/* The whole part does not retain the sign of "-0". */
+	if (*skip_spaces(input) == '-')
+		frac = -frac;
+
 	*v = whole * power_of_ten(dec_shift) + frac;
 	return 0;
 }
