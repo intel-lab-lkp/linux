@@ -1187,6 +1187,18 @@ bool bio_add_vmalloc(struct bio *bio, void *vaddr, unsigned int len)
 }
 EXPORT_SYMBOL_GPL(bio_add_vmalloc);
 
+static inline void bio_mark_folio_dirty(struct folio *folio)
+{
+	/* Anonymous folios outside swap cache have no writeback mapping. */
+	if (folio_test_anon(folio) && !folio_test_swapcache(folio)) {
+		if (!folio_test_dirty(folio))
+			folio_set_dirty(folio);
+		return;
+	}
+
+	folio_mark_dirty_lock(folio);
+}
+
 void __bio_release_pages(struct bio *bio, bool mark_dirty)
 {
 	struct folio_iter fi;
@@ -1194,11 +1206,8 @@ void __bio_release_pages(struct bio *bio, bool mark_dirty)
 	bio_for_each_folio_all(fi, bio) {
 		size_t nr_pages;
 
-		if (mark_dirty) {
-			folio_lock(fi.folio);
-			folio_mark_dirty(fi.folio);
-			folio_unlock(fi.folio);
-		}
+		if (mark_dirty)
+			bio_mark_folio_dirty(fi.folio);
 		nr_pages = (fi.offset + fi.length - 1) / PAGE_SIZE -
 			   fi.offset / PAGE_SIZE + 1;
 		unpin_user_folio(fi.folio, nr_pages);
@@ -1708,11 +1717,8 @@ void bio_set_pages_dirty(struct bio *bio)
 {
 	struct folio_iter fi;
 
-	bio_for_each_folio_all(fi, bio) {
-		folio_lock(fi.folio);
-		folio_mark_dirty(fi.folio);
-		folio_unlock(fi.folio);
-	}
+	bio_for_each_folio_all(fi, bio)
+		bio_mark_folio_dirty(fi.folio);
 }
 
 /*
