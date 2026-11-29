@@ -17,6 +17,30 @@ static void default_calc_sets(struct irq_affinity *affd, unsigned int affvecs)
 }
 
 /**
+ * irq_set_reserved_mask - Populate affinity mask for reserved pre/post vectors
+ * @dst:	Destination cpumask to populate
+ * @hk_mask:	Housekeeping cpumask for HK_TYPE_MANAGED_IRQ
+ * @hk_enabled:	True when HK_TYPE_MANAGED_IRQ isolation is active
+ *
+ * Confine unmanaged pre/post vectors (e.g. the NVMe admin queue) to
+ * housekeeping CPUs while still honouring irq_default_affinity when the
+ * intersection contains at least one online CPU.
+ */
+static void irq_set_reserved_mask(struct cpumask *dst,
+				  const struct cpumask *hk_mask,
+				  bool hk_enabled)
+{
+	if (!hk_enabled) {
+		cpumask_copy(dst, irq_default_affinity);
+		return;
+	}
+
+	if (!cpumask_and(dst, irq_default_affinity, hk_mask) ||
+	    !cpumask_intersects(dst, cpu_online_mask))
+		cpumask_copy(dst, hk_mask);
+}
+
+/**
  * irq_create_affinity_masks - Create affinity masks for multiqueue spreading
  * @nvecs:	The total number of vectors
  * @affd:	Description of the affinity requirements
@@ -65,7 +89,7 @@ irq_create_affinity_masks(unsigned int nvecs, struct irq_affinity *affd)
 
 	/* Fill out vectors at the beginning that don't need affinity */
 	for (curvec = 0; curvec < affd->pre_vectors; curvec++)
-		cpumask_copy(&masks[curvec].mask, irq_default_affinity);
+		irq_set_reserved_mask(&masks[curvec].mask, hk_mask, hk_enabled);
 
 	/*
 	 * Spread on present CPUs starting from affd->pre_vectors. If we
@@ -104,7 +128,7 @@ irq_create_affinity_masks(unsigned int nvecs, struct irq_affinity *affd)
 	else
 		curvec = affd->pre_vectors + usedvecs;
 	for (; curvec < nvecs; curvec++)
-		cpumask_copy(&masks[curvec].mask, irq_default_affinity);
+		irq_set_reserved_mask(&masks[curvec].mask, hk_mask, hk_enabled);
 
 	/* Mark the managed interrupts */
 	for (i = affd->pre_vectors; i < nvecs - affd->post_vectors; i++)
