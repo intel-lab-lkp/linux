@@ -87,6 +87,7 @@ static int ocelot_reset_probe(struct platform_device *pdev)
 		return PTR_ERR(ctx->cpu_ctrl);
 	}
 
+	platform_set_drvdata(pdev, ctx);
 	ctx->restart_handler.notifier_call = ocelot_restart_handle;
 	ctx->restart_handler.priority = 192;
 	err = register_restart_handler(&ctx->restart_handler);
@@ -94,6 +95,13 @@ static int ocelot_reset_probe(struct platform_device *pdev)
 		dev_err(dev, "can't register restart notifier (err=%d)\n", err);
 
 	return err;
+}
+
+static void ocelot_reset_remove(struct platform_device *pdev)
+{
+	struct ocelot_reset_context *ctx = platform_get_drvdata(pdev);
+
+	unregister_restart_handler(&ctx->restart_handler);
 }
 
 static const struct reset_props reset_props_jaguar2 = {
@@ -143,6 +151,7 @@ static const struct of_device_id ocelot_reset_of_match[] = {
 
 static struct platform_driver ocelot_reset_driver = {
 	.probe = ocelot_reset_probe,
+	.remove = ocelot_reset_remove,
 	.driver = {
 		.name = "ocelot-chip-reset",
 		.of_match_table = ocelot_reset_of_match,
