@@ -270,7 +270,10 @@ static int da8xx_rproc_probe(struct platform_device *pdev)
 		ret = of_reserved_mem_device_init(dev);
 		if (ret)
 			return dev_err_probe(dev, ret, "device does not have specific CMA pool\n");
-		devm_add_action_or_reset(&pdev->dev, da8xx_rproc_mem_release, &pdev->dev);
+		ret = devm_add_action_or_reset(&pdev->dev,
+					       da8xx_rproc_mem_release, &pdev->dev);
+		if (ret)
+			return ret;
 	}
 
 	ret = da8xx_rproc_get_internal_memories(pdev, drproc);
