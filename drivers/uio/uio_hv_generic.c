@@ -55,6 +55,7 @@ struct hv_uio_private_data {
 	struct uio_info info;
 	struct hv_device *device;
 	atomic_t refcnt;
+	bool keep_ring;		/* the channel may not have been closed */
 
 	void	*recv_buf;
 	struct vmbus_gpadl recv_gpadl;
@@ -240,8 +241,11 @@ hv_uio_release(struct uio_info *info, struct inode *inode)
 	struct hv_device *dev = pdata->device;
 	int ret = 0;
 
-	if (atomic_dec_and_test(&pdata->refcnt))
+	if (atomic_dec_and_test(&pdata->refcnt)) {
 		ret = vmbus_disconnect_ring(dev->channel);
+		if (ret)
+			pdata->keep_ring = true;
+	}
 
 	return ret;
 }
@@ -385,15 +389,35 @@ static void
 hv_uio_remove(struct hv_device *dev)
 {
 	struct hv_uio_private_data *pdata = hv_get_drvdata(dev);
+	struct device *uio_dev;
 
 	if (!pdata)
 		return;
 
 	hv_remove_ring_sysfs(dev->channel);
+
+	/* hv_uio_channel_cb() may use it until the channel is closed */
+	uio_dev = get_device(&pdata->info.uio_dev->dev);
 	uio_unregister_device(&pdata->info);
+
+	/*
+	 * The uio core does not call hv_uio_release() for files that are
+	 * still open after the device is unregistered, so close the channel
+	 * here. A process may still have the ring mapped, so keep it.
+	 */
+	if (atomic_read(&pdata->refcnt)) {
+		vmbus_disconnect_ring(dev->channel);
+		pdata->keep_ring = true;
+	}
+	put_device(uio_dev);
+
 	hv_uio_cleanup(dev, pdata);
 
-	vmbus_free_ring(dev->channel);
+	if (pdata->keep_ring)
+		dev_warn(&dev->device,
+			 "ring buffer may still be in use, leaking it\n");
+	else
+		vmbus_free_ring(dev->channel);
 }
 
 static const struct hv_vmbus_device_id hv_uio_id_table[] = {
