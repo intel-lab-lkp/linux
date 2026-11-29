@@ -135,6 +135,8 @@
 &pinctrl {
 	pinctrl-names = "default";
 	pinctrl-0 = <&rtc_32k>;
+	/* I/O domain 4 (SDIO) is supplied with 1.8V on this board */
+	io-1v8-domains = <0x10>;
 
 	bluetooth {
 		bt_reg_on: bt-reg-on {
@@ -193,6 +195,7 @@
 	non-removable;
 	no-mmc;
 	no-sd;
+	max-frequency = <50000000>;
 	status = "okay";
 
 	brcmf: wifi@1 {
