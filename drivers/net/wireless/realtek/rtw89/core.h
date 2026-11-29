@@ -4872,6 +4872,7 @@ struct rtw89_vif_link {
 	enum rtw89_chanctx_idx chanctx_idx;
 	enum rtw89_reg_6ghz_power reg_6ghz_power;
 	struct rtw89_reg_6ghz_tpe reg_6ghz_tpe;
+	enum ieee80211_ap_reg_power ap_reg_power;
 
 	u8 mac_id;
 	u8 port;

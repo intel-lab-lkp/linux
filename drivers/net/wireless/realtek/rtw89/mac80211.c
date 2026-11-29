@@ -150,6 +150,7 @@ static int __rtw89_ops_add_iface_link(struct rtw89_dev *rtwdev,
 	rtwvif_link->chanctx_assigned = false;
 	rtwvif_link->chanctx_idx = RTW89_CHANCTX_0;
 	rtwvif_link->reg_6ghz_power = RTW89_REG_6GHZ_POWER_DFLT;
+	rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
 	rtwvif_link->rand_tsf_done = false;
 	rtwvif_link->detect_bcn_count = 0;
 	rtwvif_link->last_sync_bcn_tsf = 0;
@@ -771,6 +772,83 @@ static void rtw89_ops_vif_cfg_changed(struct ieee80211_hw *hw,
 	}
 }
 
+/* mac80211 sets no 6 GHz power type for an AP, read it from the beacon */
+static enum ieee80211_ap_reg_power
+rtw89_ap_6ghz_power_type(struct rtw89_dev *rtwdev,
+			 struct rtw89_vif_link *rtwvif_link)
+{
+	const size_t ies_offset = offsetof(struct ieee80211_mgmt, u.beacon.variable);
+	enum ieee80211_ap_reg_power power_type = IEEE80211_REG_UNSET_AP;
+	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
+	const struct ieee80211_he_6ghz_oper *he_6ghz_oper;
+	const struct ieee80211_he_operation *he_oper;
+	const struct element *elem;
+	struct sk_buff *skb;
+
+	skb = ieee80211_beacon_get_template(rtwdev->hw, vif, NULL,
+					    rtwvif_link->link_id);
+	if (!skb)
+		return IEEE80211_REG_UNSET_AP;
+
+	if (skb->len < ies_offset)
+		goto out;
+
+	elem = cfg80211_find_ext_elem(WLAN_EID_EXT_HE_OPERATION,
+				      skb->data + ies_offset,
+				      skb->len - ies_offset);
+	if (!elem || elem->datalen < sizeof(*he_oper) + 1 ||
+	    elem->datalen < ieee80211_he_oper_size(elem->data + 1))
+		goto out;
+
+	he_oper = (const void *)&elem->data[1];
+	he_6ghz_oper = ieee80211_he_6ghz_oper(he_oper);
+	if (!he_6ghz_oper)
+		goto out;
+
+	power_type = cfg80211_6ghz_power_type(he_6ghz_oper->control, 0);
+
+	/* only LPI and VLP are supported for an AP */
+	if (power_type != IEEE80211_REG_LPI_AP &&
+	    power_type != IEEE80211_REG_VLP_AP)
+		power_type = IEEE80211_REG_UNSET_AP;
+
+out:
+	dev_kfree_skb_any(skb);
+	return power_type;
+}
+
+static void rtw89_ap_6ghz_power_update(struct rtw89_dev *rtwdev,
+				       struct rtw89_vif_link *rtwvif_link)
+{
+	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
+	enum ieee80211_ap_reg_power power_type;
+	const struct rtw89_chan *chan;
+
+	if (vif->type != NL80211_IFTYPE_AP || vif->p2p)
+		return;
+
+	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
+	if (chan->band_type != RTW89_BAND_6G) {
+		/* the AP may have left 6 GHz with a channel switch */
+		if (rtwvif_link->ap_reg_power != IEEE80211_REG_UNSET_AP) {
+			rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
+			rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+		}
+		return;
+	}
+
+	power_type = rtw89_ap_6ghz_power_type(rtwdev, rtwvif_link);
+	if (power_type == rtwvif_link->ap_reg_power)
+		return;
+
+	rtwvif_link->ap_reg_power = power_type;
+	if (rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true)) {
+		/* fall back to the default power type, retry on the next beacon */
+		rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
+		rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+	}
+}
+
 static void rtw89_ops_link_info_changed(struct ieee80211_hw *hw,
 					struct ieee80211_vif *vif,
 					struct ieee80211_bss_conf *conf,
@@ -799,8 +877,10 @@ static void rtw89_ops_link_info_changed(struct ieee80211_hw *hw,
 		WRITE_ONCE(rtwvif_link->sync_bcn_tsf, 0);
 	}
 
-	if (changed & BSS_CHANGED_BEACON)
+	if (changed & BSS_CHANGED_BEACON) {
+		rtw89_ap_6ghz_power_update(rtwdev, rtwvif_link);
 		rtw89_chip_h2c_update_beacon(rtwdev, rtwvif_link);
+	}
 
 	if (changed & BSS_CHANGED_ERP_SLOT)
 		rtw89_conf_tx(rtwdev, rtwvif_link);
@@ -841,43 +921,56 @@ static int rtw89_ops_start_ap(struct ieee80211_hw *hw,
 		return -ENOLINK;
 	}
 
+	rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
+
 	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
-	if (chan->band_type == RTW89_BAND_6G)
-		return -EOPNOTSUPP;
+	if (chan->band_type == RTW89_BAND_6G) {
+		if (vif->p2p)
+			return -EOPNOTSUPP;
+
+		rtwvif_link->ap_reg_power = rtw89_ap_6ghz_power_type(rtwdev, rtwvif_link);
+		if (rtwvif_link->ap_reg_power == IEEE80211_REG_UNSET_AP)
+			return -EOPNOTSUPP;
+	}
 
 	if (rtwdev->scanning)
 		rtw89_hw_scan_abort(rtwdev, rtwdev->scan_info.scanning_vif);
+
+	/* must do rtw89_reg_6ghz_recalc() before rfk channel */
+	ret = rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true);
+	if (ret)
+		goto err;
 
 	ether_addr_copy(rtwvif_link->bssid, link_conf->bssid);
 	rtw89_cam_bssid_changed(rtwdev, rtwvif_link);
 	ret = rtw89_mac_port_update(rtwdev, rtwvif_link);
 	if (ret) {
 		rtw89_warn(rtwdev, "failed to update mac port\n");
-		return ret;
+		goto err;
 	}
 
 	ret = rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
 	if (ret) {
 		rtw89_warn(rtwdev, "failed to send h2c cmac table\n");
-		return ret;
+		goto err;
 	}
 
 	ret = rtw89_fw_h2c_role_maintain(rtwdev, rtwvif_link, NULL, RTW89_ROLE_TYPE_CHANGE);
 	if (ret) {
 		rtw89_warn(rtwdev, "failed to send h2c role info\n");
-		return ret;
+		goto err;
 	}
 
 	ret = rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
 	if (ret) {
 		rtw89_warn(rtwdev, "failed to send h2c join info\n");
-		return ret;
+		goto err;
 	}
 
 	ret = rtw89_fw_h2c_cam(rtwdev, rtwvif_link, NULL, NULL, RTW89_ROLE_TYPE_CHANGE);
 	if (ret) {
 		rtw89_warn(rtwdev, "failed to send h2c cam\n");
-		return ret;
+		goto err;
 	}
 
 	rtw89_chip_rfk_channel(rtwdev, rtwvif_link);
@@ -885,12 +978,17 @@ static int rtw89_ops_start_ap(struct ieee80211_hw *hw,
 	if (RTW89_CHK_FW_FEATURE(NOTIFY_AP_INFO, &rtwdev->fw)) {
 		ret = rtw89_fw_h2c_ap_info_refcount(rtwdev, true);
 		if (ret)
-			return ret;
+			goto err;
 	}
 
 	rtw89_queue_chanctx_work(rtwdev);
 
 	return 0;
+
+err:
+	rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
+	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+	return ret;
 }
 
 static
@@ -917,6 +1015,9 @@ void rtw89_ops_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	rtw89_mac_stop_ap(rtwdev, rtwvif_link);
 	rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
 	rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
+
+	rtwvif_link->ap_reg_power = IEEE80211_REG_UNSET_AP;
+	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
 }
 
 static int rtw89_ops_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
