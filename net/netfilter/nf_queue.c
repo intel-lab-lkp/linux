@@ -198,6 +198,10 @@ static int __nf_queue(struct sk_buff *skb, const struct nf_hook_state *state,
 	if (skb_sk_is_prefetched(skb)) {
 		struct sock *sk = skb->sk;
 
+		if (READ_ONCE(sk->sk_state) == TCP_NEW_SYN_RECV &&
+		    !refcount_read(&sk->sk_refcnt))
+			return -ENOTCONN;
+
 		if (!sk_is_refcounted(sk)) {
 			if (!refcount_inc_not_zero(&sk->sk_refcnt))
 				return -ENOTCONN;
