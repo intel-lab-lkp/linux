@@ -534,7 +534,7 @@ static inline void seccomp_filter_free(struct seccomp_filter *filter)
 static void __seccomp_filter_orphan(struct seccomp_filter *orig)
 {
 	while (orig && refcount_dec_and_test(&orig->users)) {
-		if (waitqueue_active(&orig->wqh))
+		if (wq_has_sleeper(&orig->wqh))
 			wake_up_poll(&orig->wqh, EPOLLHUP);
 		orig = orig->prev;
 	}
