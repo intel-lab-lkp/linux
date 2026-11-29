@@ -299,6 +299,8 @@ f_midi_complete(struct usb_ep *ep, struct usb_request *req)
 			/* We don't need to free IN requests because it's handled
 			 * by the midi->in_req_fifo. */
 			free_ep_req(ep, req);
+		} else if (ep == midi->in_ep) {
+			req->length = 0;
 		}
 		return;
 
@@ -411,6 +413,8 @@ static int f_midi_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 			return err;
 		}
 	}
+
+	queue_work(system_highpri_wq, &midi->work);
 
 	return 0;
 }
