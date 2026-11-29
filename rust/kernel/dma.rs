@@ -164,6 +164,18 @@ impl<'bound> Handle<'bound> {
     pub(crate) fn as_raw(self) -> *mut bindings::device {
         self.dev.as_raw()
     }
+
+    /// Creates a handle for `dev` without calling [`Setup::configure`].
+    ///
+    /// For tests only.
+    #[cfg(CONFIG_KUNIT = "y")]
+    #[allow(dead_code)] // Only used by tests of other, optional abstractions.
+    #[inline]
+    pub(crate) fn new_for_test(dev: &'bound device::Device<Bound>) -> Self {
+        // INVARIANT: No DMA parameters were requested for `dev`, and tests do not change them while
+        // the handle exists.
+        Self { dev }
+    }
 }
 
 /// Trait to be implemented by DMA capable bus devices.

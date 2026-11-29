@@ -638,7 +638,7 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
             return Err(EINVAL);
         }
 
-        let sgt = op.obj().sg_table(context.dma.device()).inspect_err(|e| {
+        let sgt = op.obj().sg_table(context.dma).inspect_err(|e| {
             dev_err!(context.dev, "Failed to get sg_table: {:?}", e);
         })?;
         let prot = match &context.op_type {
