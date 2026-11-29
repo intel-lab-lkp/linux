@@ -5751,6 +5751,9 @@ static int do_nonremap_reloc(struct btrfs_fs_info *fs_info, bool verbose,
 /*
  * function to relocate all extents in a block group.
  */
+/* Extra passes over a block group that a reference left behind. */
+#define RELOC_MAX_LEFTOVER_PASSES 3
+
 int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 			       bool verbose)
 {
@@ -5876,7 +5879,30 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 
 		btrfs_delete_unused_bgs(fs_info);
 	} else {
+		unsigned int pass = 0;
+
 		ret = do_nonremap_reloc(fs_info, verbose, rc);
+		/*
+		 * A reference added during the update stage can survive it. Its
+		 * bytes were not moved, so move what is left again with a fresh
+		 * data inode. Only this rare case pays for another pass.
+		 */
+		while (ret == -EUCLEAN && pass++ < RELOC_MAX_LEFTOVER_PASSES) {
+			iput(rc->data_inode);
+			rc->data_inode = create_reloc_inode(rc->block_group);
+			if (IS_ERR(rc->data_inode)) {
+				ret = PTR_ERR(rc->data_inode);
+				rc->data_inode = NULL;
+				break;
+			}
+			rc->stage = MOVE_DATA_EXTENTS;
+			rc->found_file_extent = false;
+			ret = do_nonremap_reloc(fs_info, verbose, rc);
+		}
+		if (ret == -EUCLEAN)
+			btrfs_err(fs_info,
+				  "block group %llu kept: references still point into it after %d passes",
+				  rc->block_group->start, RELOC_MAX_LEFTOVER_PASSES + 1);
 	}
 
 out:
