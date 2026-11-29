@@ -5381,20 +5381,37 @@ static int of_spi_notify(struct notifier_block *nb, unsigned long action,
 		break;
 
 	case OF_RECONFIG_CHANGE_REMOVE:
+		ctlr = of_find_spi_controller_by_node(rd->dn->parent);
+		if (ctlr == NULL)
+			return NOTIFY_OK;	/* Not for us */
+
+		/*
+		 * Serialize against spi_unregister_controller. The device
+		 * can be unregistered concurrently by its controller being
+		 * torn down (e.g. on surprise hot removal of the underlying
+		 * bus hosting the controller).
+		 */
+		if (IS_ENABLED(CONFIG_SPI_DYNAMIC))
+			mutex_lock(&ctlr->add_lock);
+
 		/* Already depopulated? */
 		if (!of_node_check_flag(rd->dn, OF_POPULATED))
-			return NOTIFY_OK;
+			goto notify_ok;
 
 		/* Find our device by node */
 		spi = of_find_spi_device_by_node(rd->dn);
 		if (spi == NULL)
-			return NOTIFY_OK;	/* No? not meant for us */
+			goto notify_ok;		/* No? not meant for us */
 
 		/* Unregister takes one ref away */
 		spi_unregister_device(spi);
 
 		/* And put the reference of the find */
 		put_device(&spi->dev);
+notify_ok:
+		if (IS_ENABLED(CONFIG_SPI_DYNAMIC))
+			mutex_unlock(&ctlr->add_lock);
+		put_device(&ctlr->dev);
 		break;
 	}
 
