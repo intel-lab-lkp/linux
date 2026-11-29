@@ -1552,17 +1552,17 @@ int q6asm_read(struct audio_client *ac, uint32_t stream_id)
 	read->seq_id = port->dsp_buf;
 	pkt->hdr.token = port->dsp_buf;
 
-	port->dsp_buf++;
-
-	if (port->dsp_buf >= port->num_periods)
-		port->dsp_buf = 0;
+	rc = apr_send_pkt(ac->adev, pkt);
+	if (rc == pkt_size) {
+		rc = 0;
+		port->dsp_buf++;
+		if (port->dsp_buf >= port->num_periods)
+			port->dsp_buf = 0;
+	} else {
+		pr_err("read op[0x%x]rc[%d]\n", pkt->hdr.opcode, rc);
+	}
 
 	spin_unlock_irqrestore(&ac->lock, flags);
-	rc = apr_send_pkt(ac->adev, pkt);
-	if (rc == pkt_size)
-		rc = 0;
-	else
-		pr_err("read op[0x%x]rc[%d]\n", pkt->hdr.opcode, rc);
 
 	return rc;
 }
@@ -1673,15 +1673,15 @@ int q6asm_write_async(struct audio_client *ac, uint32_t stream_id, uint32_t len,
 
 	write->flags = wflags;
 
-	port->dsp_buf++;
-
-	if (port->dsp_buf >= port->num_periods)
-		port->dsp_buf = 0;
+	rc = apr_send_pkt(ac->adev, pkt);
+	if (rc == pkt_size) {
+		rc = 0;
+		port->dsp_buf++;
+		if (port->dsp_buf >= port->num_periods)
+			port->dsp_buf = 0;
+	}
 
 	spin_unlock_irqrestore(&ac->lock, flags);
-	rc = apr_send_pkt(ac->adev, pkt);
-	if (rc == pkt_size)
-		rc = 0;
 
 	return rc;
 }
