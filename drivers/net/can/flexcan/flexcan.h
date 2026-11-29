@@ -75,6 +75,9 @@
  */
 #define FLEXCAN_QUIRK_SECONDARY_MB_IRQ	BIT(18)
 
+/* Initialize ECC-protected RAM through 32-bit writes. */
+#define FLEXCAN_QUIRK_ECC_WRITE32 BIT(19)
+
 struct flexcan_devtype_data {
 	u32 quirks;		/* quirks needed for different IP cores */
 };
