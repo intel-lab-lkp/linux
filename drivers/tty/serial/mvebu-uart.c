@@ -864,6 +864,11 @@ static const struct of_device_id mvebu_uart_of_match[];
 /* Counter to keep track of each UART port id when not using CONFIG_OF */
 static int uart_num_counter;
 
+static void mvebu_uart_clk_disable(void *data)
+{
+	clk_disable_unprepare(data);
+}
+
 static int mvebu_uart_probe(struct platform_device *pdev)
 {
 	const struct of_device_id *match = of_match_device(mvebu_uart_of_match,
@@ -871,7 +876,7 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 	struct uart_port *port;
 	struct mvebu_uart *mvuart;
 	struct resource *reg;
-	int id, irq;
+	int id, irq, ret;
 
 	/* Assume that all UART ports have a DT alias or none has */
 	id = of_alias_get_id(pdev->dev.of_node, "serial");
@@ -935,8 +940,14 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 			return PTR_ERR(mvuart->clk);
 		}
 	} else {
-		if (!clk_prepare_enable(mvuart->clk))
+		if (!clk_prepare_enable(mvuart->clk)) {
+			ret = devm_add_action_or_reset(&pdev->dev,
+						       mvebu_uart_clk_disable,
+						       mvuart->clk);
+			if (ret)
+				return ret;
 			port->uartclk = clk_get_rate(mvuart->clk);
+		}
 	}
 
 	/* Manage interrupts */
