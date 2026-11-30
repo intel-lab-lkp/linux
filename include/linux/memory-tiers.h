@@ -56,6 +56,7 @@ void mt_put_memory_types(struct list_head *memory_types);
 int next_demotion_node(int node, const nodemask_t *allowed_mask);
 void node_get_allowed_targets(pg_data_t *pgdat, nodemask_t *targets);
 bool node_is_toptier(int node);
+bool pgdat_free_space_enough(pg_data_t *pgdat);
 #else
 static inline int next_demotion_node(int node, const nodemask_t *allowed_mask)
 {
@@ -70,6 +71,11 @@ static inline void node_get_allowed_targets(pg_data_t *pgdat, nodemask_t *target
 static inline bool node_is_toptier(int node)
 {
 	return true;
+}
+
+static inline bool pgdat_free_space_enough(pg_data_t *pgdat)
+{
+	return false;
 }
 #endif
 
@@ -114,6 +120,11 @@ static inline void node_get_allowed_targets(pg_data_t *pgdat, nodemask_t *target
 static inline bool node_is_toptier(int node)
 {
 	return true;
+}
+
+static inline bool pgdat_free_space_enough(pg_data_t *pgdat)
+{
+	return false;
 }
 
 static inline int register_mt_adistance_algorithm(struct notifier_block *nb)
