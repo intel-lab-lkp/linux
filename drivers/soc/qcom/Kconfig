@@ -330,6 +330,16 @@ config QCOM_QMI_TMD
 	  TMD messaging and handles QMI communication with remote processors
 	  to exchange mitigation state and apply thermal mitigation requests.
 
+config QCOM_QDCP
+	tristate
+	depends on NET
+	select QCOM_QMI_HELPERS
+	help
+	  Client library for the Qualcomm Debug Control Protocol (QDCP), the
+	  QMI service used to control debug and trace blocks owned by the
+	  Qualcomm Embedded Co-Processor (QECP) firmware. Drivers for such
+	  blocks select it.
+
 config QCOM_UBWC_CONFIG
 	tristate
 	depends on QCOM_SMEM
