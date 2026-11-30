@@ -1182,6 +1182,7 @@ static int zonefs_read_super(struct super_block *sb)
 	}
 
 	import_uuid(&sbi->s_uuid, super->s_uuid);
+	super_set_uuid(sb, super->s_uuid, ZONEFS_UUID_SIZE);
 	ret = 0;
 
 free_super:
