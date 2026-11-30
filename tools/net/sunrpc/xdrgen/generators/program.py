@@ -14,6 +14,9 @@ def emit_version_definitions(
     environment: Environment, program: str, version: _RpcVersion
 ) -> None:
     """Emit procedure numbers for each RPC version's procedures"""
+    if all(procedure.name in excluded_apis for procedure in version.procedures):
+        return
+
     template = environment.get_template("definition/open.j2")
     print(template.render(program=program.upper()))
 
