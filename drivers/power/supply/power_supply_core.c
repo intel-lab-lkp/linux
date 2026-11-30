@@ -154,10 +154,12 @@ void power_supply_changed(struct power_supply *psy)
 	dev_dbg(&psy->dev, "%s\n", __func__);
 
 	spin_lock_irqsave(&psy->changed_lock, flags);
-	psy->changed = true;
-	pm_stay_awake(&psy->dev);
+	if (!psy->removing) {
+		psy->changed = true;
+		pm_stay_awake(&psy->dev);
+		schedule_work(&psy->changed_work);
+	}
 	spin_unlock_irqrestore(&psy->changed_lock, flags);
-	schedule_work(&psy->changed_work);
 }
 EXPORT_SYMBOL_GPL(power_supply_changed);
 
@@ -1955,8 +1957,10 @@ void power_supply_unregister(struct power_supply *psy)
 	 * cover, and it may still dereference driver data that the caller is
 	 * about to free.
 	 */
-	scoped_guard(rwsem_write, &psy->epc_sem)
+	scoped_guard(rwsem_write, &psy->epc_sem) {
+		guard(spinlock_irqsave)(&psy->changed_lock);
 		psy->removing = true;
+	}
 
 	cancel_work_sync(&psy->changed_work);
 	cancel_delayed_work_sync(&psy->deferred_register_work);
