@@ -940,6 +940,8 @@ static void pcie_aspm_override_default_link_state(struct pcie_link_state *link)
 	}
 }
 
+static void pcie_config_aspm_link(struct pcie_link_state *link, u32 state);
+
 static void pcie_aspm_cap_init(struct pcie_link_state *link, int blacklist)
 {
 	struct pci_dev *child = link->downstream, *parent = link->pdev;
@@ -947,20 +949,29 @@ static void pcie_aspm_cap_init(struct pcie_link_state *link, int blacklist)
 	u16 parent_lnkctl, child_lnkctl;
 	struct pci_bus *linkbus = parent->subordinate;
 
-	if (blacklist) {
-		/* Set enabled/disable so that we will disable ASPM later */
-		link->aspm_enabled = PCIE_LINK_STATE_ASPM_ALL;
+	/*
+	 * Nothing to enable if ASPM is blacklisted, or if the two ends do
+	 * not share L0s or L1 support.  Mark the states disabled and
+	 * configure the link right away, so LNKCTL.ASPMC ends up cleared
+	 * instead of waiting for a pcie_config_aspm_path() that may never
+	 * come: the cached support may have been removed by a HEADER quirk
+	 * while firmware left ASPM enabled on hardware that does implement
+	 * it.
+	 *
+	 * L0s and L1 are only marked as enabled so that
+	 * pcie_config_aspm_link() does not find the link in the requested
+	 * state.  Leave the L1 PM Substates out: when either end is not in
+	 * D0, it copies their bits from link->aspm_enabled into the state it
+	 * applies and records.
+	 */
+	if (blacklist ||
+	    (!(parent->aspm_l0s_support && child->aspm_l0s_support) &&
+	     !(parent->aspm_l1_support && child->aspm_l1_support))) {
+		link->aspm_enabled = PCIE_LINK_STATE_L0S | PCIE_LINK_STATE_L1;
 		link->aspm_disable = PCIE_LINK_STATE_ASPM_ALL;
+		pcie_config_aspm_link(link, 0);
 		return;
 	}
-
-	/*
-	 * If ASPM not supported, don't mess with the clocks and link,
-	 * bail out now.
-	 */
-	if (!(parent->aspm_l0s_support && child->aspm_l0s_support) &&
-	    !(parent->aspm_l1_support && child->aspm_l1_support))
-		return;
 
 	/* Configure common clock before checking latencies */
 	pcie_aspm_configure_common_clock(link);
