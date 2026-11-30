@@ -5811,7 +5811,7 @@ static void wlcore_op_sta_statistics(struct ieee80211_hw *hw,
 
 	ret = pm_runtime_resume_and_get(wl->dev);
 	if (ret < 0)
-		goto out_sleep;
+		goto out;
 
 	ret = wlcore_acx_average_rssi(wl, wlvif, &rssi_dbm);
 	if (ret < 0)
