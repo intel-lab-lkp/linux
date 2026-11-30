@@ -160,6 +160,19 @@ bounded_enum! {
     }
 }
 
+bounded_enum! {
+    /// MMU engine ID under which the falcon's FBIF issues a DMA transfer.
+    ///
+    /// A kernel driver should select `Bar2Fn0`. (Only GPU firmware selects `Own`.)
+    #[derive(Debug, Copy, Clone)]
+    pub(crate) enum FalconFbifEngineIdFlag with From<Bounded<u32, 1>> {
+        /// The engine ID of PCI function 0's BAR2.
+        Bar2Fn0 = 0,
+        /// The falcon's own engine ID.
+        Own = 1,
+    }
+}
+
 const PFALCON_REGION_SIZE: usize = SZ_4K;
 const PFALCON2_REGION_SIZE: usize = SZ_4K;
 
@@ -434,19 +447,13 @@ impl<'a, E: FalconEngine + 'static> Falcon<'a, E> {
         // Declare `dma_obj` here so it lives long enough for transfers to
         // complete.
         let dma_obj;
-        let (dma_base, fbif_target, len) = match src {
+        let (dma_base, len) = match src {
             FalconSegmentSource::Sysmem(data) => {
                 dma_obj = self.dma_stage(data, src_offset)?;
 
-                (
-                    dma_obj.dma_address(),
-                    FalconFbifTarget::CoherentSysmem,
-                    u32::try_from(data.len())?,
-                )
+                (dma_obj.dma_address(), u32::try_from(data.len())?)
             }
-            FalconSegmentSource::Framebuffer { base, len } => {
-                (base, FalconFbifTarget::LocalFb, len)
-            }
+            FalconSegmentSource::Framebuffer { base, len } => (base, len),
         };
 
         // DMA transfers can only be done in units of 256 bytes. Compute how many such transfers we
@@ -480,8 +487,16 @@ impl<'a, E: FalconEngine + 'static> Falcon<'a, E> {
 
         self.pfalcon
             .update(regs::NV_PFALCON_FBIF_TRANSCFG::at(0), |v| {
-                v.with_target(fbif_target)
-                    .with_mem_type(FalconFbifMemType::Physical)
+                let v = v.with_mem_type(FalconFbifMemType::Physical);
+
+                match src {
+                    FalconSegmentSource::Sysmem(_) => {
+                        v.with_target(FalconFbifTarget::CoherentSysmem)
+                    }
+                    FalconSegmentSource::Framebuffer { .. } => v
+                        .with_target(FalconFbifTarget::LocalFb)
+                        .with_engine_id_flag(FalconFbifEngineIdFlag::Bar2Fn0),
+                }
             });
 
         for pos in (0..num_transfers).map(|i| i * DMA_LEN) {
