@@ -368,8 +368,16 @@ static int io_init_rw_fixed(struct io_kiocb *req, unsigned int issue_flags,
 	}
 
 	ret = io_attach_dmabuf_map(req, &io->iter, issue_flags);
-	if (ret)
+	if (unlikely(ret)) {
+		/*
+		 * This runs before io_rw_init_file() sets REQ_F_NOWAIT. Set it
+		 * here for RWF_NOWAIT, or -EAGAIN for a map that doesn't exist
+		 * yet punts the request to io-wq, where it will block.
+		 */
+		if (ret == -EAGAIN && (rw->flags & RWF_NOWAIT))
+			io_req_set_flags(req, REQ_F_NOWAIT);
 		return ret;
+	}
 	return 0;
 }
 
