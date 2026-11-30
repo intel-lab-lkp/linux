@@ -381,9 +381,9 @@ static int mailbox_get_msg(struct mailbox_channel *mb_chann)
 		MB_WARN_ONCE(mb_chann, "Invalid total size 0x%x", header.total_size);
 		return -EINVAL;
 	}
-	msg_size = sizeof(header) + header.total_size;
 
-	if (msg_size > ringbuf_size - head || msg_size > tail - head) {
+	if (check_add_overflow(sizeof(header), header.total_size, &msg_size) ||
+	    msg_size > ringbuf_size - head || msg_size > tail - head) {
 		MB_WARN_ONCE(mb_chann, "Invalid message size %d, tail %d, head %d",
 			     msg_size, tail, head);
 		return -EINVAL;
