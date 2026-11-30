@@ -59,6 +59,23 @@ config CORESIGHT_CATU
 	   To compile this driver as a module, choose M here: the
 	   module will be called coresight-catu.
 
+config CORESIGHT_TMC_QDCP
+	tristate "Qualcomm QECP owned TMC driver"
+	depends on CORESIGHT_LINK_AND_SINK_TMC
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on NET
+	select QCOM_QDCP
+	help
+	  This driver supports the CoreSight TMC owned by the Qualcomm
+	  Embedded Co-Processor (QECP) on some Qualcomm SoCs. The TMC is
+	  configured, enabled and disabled by the QECP firmware over the
+	  Qualcomm Debug Control Protocol (QDCP). Only a TMC configured as an
+	  ETR is supported, in sysfs mode, with its trace buffer allocated by
+	  the kernel.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called coresight-tmc-qdcp.
+
 config CORESIGHT_SINK_TPIU
 	tristate "Coresight generic TPIU driver"
 	depends on CORESIGHT_LINKS_AND_SINKS

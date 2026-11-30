@@ -564,9 +564,10 @@ static struct attribute *coresight_tmc_attrs[] = {
 	NULL,
 };
 
-static const struct attribute_group coresight_tmc_group = {
+const struct attribute_group coresight_tmc_group = {
 	.attrs = coresight_tmc_attrs,
 };
+EXPORT_SYMBOL_GPL(coresight_tmc_group);
 
 /* trigger_cntr is programmed directly into the TMC_TRG register */
 static struct attribute *coresight_tmc_trg_attrs[] = {
@@ -737,8 +738,8 @@ static u32 tmc_etr_get_max_burst_size(struct device *dev)
  * support and DMA mask. The unadvertised capabilities must already be
  * set with tmc_etr_init_caps().
  */
-static int tmc_etr_probe_common(struct device *dev,
-				struct tmc_drvdata *drvdata, u32 devid)
+int tmc_etr_probe_common(struct device *dev, struct tmc_drvdata *drvdata,
+			 u32 devid)
 {
 	int rc;
 	u32 dma_mask = 0;
@@ -780,6 +781,7 @@ static int tmc_etr_probe_common(struct device *dev,
 	mutex_init(&drvdata->idr_mutex);
 	return 0;
 }
+EXPORT_SYMBOL_GPL(tmc_etr_probe_common);
 
 static void register_crash_dev_interface(struct tmc_drvdata *drvdata,
 					 const char *name)

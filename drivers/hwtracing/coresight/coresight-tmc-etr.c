@@ -1070,6 +1070,18 @@ static void tmc_sync_etr_buf(struct tmc_drvdata *drvdata)
 	tmc_etr_sync_buf_from_state(drvdata, &state);
 }
 
+/* FFCR value to program when enabling the ETR */
+u32 tmc_etr_get_ffcr(struct tmc_drvdata *drvdata)
+{
+	u32 ffcr = TMC_FFCR_EN_FMT | TMC_FFCR_EN_TI | TMC_FFCR_FON_FLIN |
+		   TMC_FFCR_FON_TRIG_EVT | TMC_FFCR_TRIGON_TRIGIN;
+
+	if (drvdata->stop_on_flush)
+		ffcr |= TMC_FFCR_STOP_ON_FLUSH;
+	return ffcr;
+}
+EXPORT_SYMBOL_GPL(tmc_etr_get_ffcr);
+
 static int __tmc_etr_enable_hw(struct tmc_drvdata *drvdata)
 {
 	u32 axictl, sts, ffcr;
@@ -1118,10 +1130,7 @@ static int __tmc_etr_enable_hw(struct tmc_drvdata *drvdata)
 		writel_relaxed(sts, drvdata->base + TMC_STS);
 	}
 
-	ffcr = TMC_FFCR_EN_FMT | TMC_FFCR_EN_TI | TMC_FFCR_FON_FLIN |
-		TMC_FFCR_FON_TRIG_EVT | TMC_FFCR_TRIGON_TRIGIN;
-	if (drvdata->stop_on_flush)
-		ffcr |= TMC_FFCR_STOP_ON_FLUSH;
+	ffcr = tmc_etr_get_ffcr(drvdata);
 	writel_relaxed(ffcr, drvdata->base + TMC_FFCR);
 
 	writel_relaxed(drvdata->trigger_cntr, drvdata->base + TMC_TRG);
@@ -1188,6 +1197,7 @@ ssize_t tmc_etr_get_sysfs_trace(struct tmc_drvdata *drvdata,
 		offset -= etr_buf->size;
 	return tmc_etr_buf_get_data(etr_buf, offset, actual, bufpp);
 }
+EXPORT_SYMBOL_GPL(tmc_etr_get_sysfs_trace);
 
 static struct etr_buf *
 tmc_etr_setup_sysfs_buf(struct tmc_drvdata *drvdata)
@@ -1196,16 +1206,15 @@ tmc_etr_setup_sysfs_buf(struct tmc_drvdata *drvdata)
 				 0, cpu_to_node(0), NULL);
 }
 
-static void
-tmc_etr_free_sysfs_buf(struct etr_buf *buf)
+void tmc_etr_free_sysfs_buf(struct etr_buf *buf)
 {
 	if (buf)
 		tmc_free_etr_buf(buf);
 }
+EXPORT_SYMBOL_GPL(tmc_etr_free_sysfs_buf);
 
-static void
-tmc_etr_sync_sysfs_buf_from_state(struct tmc_drvdata *drvdata,
-				  const struct tmc_etr_hw_state *state)
+void tmc_etr_sync_sysfs_buf_from_state(struct tmc_drvdata *drvdata,
+				       const struct tmc_etr_hw_state *state)
 {
 	struct etr_buf *etr_buf = drvdata->etr_buf;
 
@@ -1223,6 +1232,7 @@ tmc_etr_sync_sysfs_buf_from_state(struct tmc_drvdata *drvdata,
 							  etr_buf->offset);
 	}
 }
+EXPORT_SYMBOL_GPL(tmc_etr_sync_sysfs_buf_from_state);
 
 static void tmc_etr_sync_sysfs_buf(struct tmc_drvdata *drvdata)
 {
@@ -1258,7 +1268,7 @@ void tmc_etr_disable_hw(struct tmc_drvdata *drvdata)
 	drvdata->etr_buf = NULL;
 }
 
-static struct etr_buf *tmc_etr_get_sysfs_buffer(struct coresight_device *csdev)
+struct etr_buf *tmc_etr_get_sysfs_buffer(struct coresight_device *csdev)
 {
 	int ret = 0;
 	unsigned long flags;
@@ -1317,6 +1327,7 @@ out:
 		tmc_etr_free_sysfs_buf(free_buf);
 	return ret ? ERR_PTR(ret) : drvdata->sysfs_buf;
 }
+EXPORT_SYMBOL_GPL(tmc_etr_get_sysfs_buffer);
 
 static int tmc_enable_etr_sink_sysfs(struct coresight_device *csdev)
 {
@@ -2110,3 +2121,4 @@ static struct attribute *coresight_etr_attrs[] = {
 const struct attribute_group coresight_etr_group = {
 	.attrs = coresight_etr_attrs,
 };
+EXPORT_SYMBOL_GPL(coresight_etr_group);

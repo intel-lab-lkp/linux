@@ -353,6 +353,14 @@ void tmc_etr_disable_hw(struct tmc_drvdata *drvdata);
 extern const struct coresight_ops tmc_etr_cs_ops;
 ssize_t tmc_etr_get_sysfs_trace(struct tmc_drvdata *drvdata,
 				loff_t pos, size_t len, char **bufpp);
+struct etr_buf *tmc_etr_get_sysfs_buffer(struct coresight_device *csdev);
+void tmc_etr_free_sysfs_buf(struct etr_buf *buf);
+void tmc_etr_sync_sysfs_buf_from_state(struct tmc_drvdata *drvdata,
+				       const struct tmc_etr_hw_state *state);
+u32 tmc_etr_get_ffcr(struct tmc_drvdata *drvdata);
+int tmc_etr_probe_common(struct device *dev, struct tmc_drvdata *drvdata,
+			 u32 devid);
+extern const struct attribute_group coresight_tmc_group;
 
 
 #define TMC_REG_PAIR(name, lo_off, hi_off)				\
