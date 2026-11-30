@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/dts-v1/;
+
+#include "kalambo.dtsi"
+#include "x2-hp-elitebook-x-g2q.dtsi"
+
+/ {
+	model = "HP EliteBook X G2q 14 AI (Kalambo LCD)";
+	compatible = "hp,kalambo-elitebook-x-g2q-lcd", "hp,elitebook-x-g2q", "qcom,kalambo";
+};
+
+&panel {
+	compatible = "edp-panel";
+};
