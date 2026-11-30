@@ -5294,6 +5294,17 @@ static int selinux_socket_connect_helper(struct sock *sk,
 	if (address->sa_family == AF_UNSPEC)
 		return 0;
 
+	switch (address->sa_family) {
+	case AF_INET:
+		if (addrlen < sizeof(struct sockaddr_in))
+			return -EINVAL;
+		break;
+	case AF_INET6:
+		if (addrlen < SIN6_LEN_RFC2133)
+			return -EINVAL;
+		break;
+	}
+
 	/*
 	 * If a TCP or SCTP socket, check name_connect permission
 	 * for the port.
