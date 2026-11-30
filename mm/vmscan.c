@@ -59,6 +59,7 @@
 #include <linux/mmu_notifier.h>
 #include <linux/parser.h>
 #include <linux/swap_ops.h>
+#include <linux/mvolatile.h>
 
 #include <asm/tlbflush.h>
 #include <asm/div64.h>
@@ -1250,6 +1251,19 @@ retry:
 			list_add(&folio->lru, &demote_folios);
 			folio_unlock(folio);
 			continue;
+		}
+
+		/*
+		 * Discard folios only mapped by volatile VMAs instead of
+		 * allocating swap for them.
+		 */
+		switch (purge_volatile_folio(folio)) {
+		case PURGE_DONE:
+			goto free_it;
+		case PURGE_RETRY:
+			goto keep_locked;
+		case PURGE_NONE:
+			break;
 		}
 
 		/*
