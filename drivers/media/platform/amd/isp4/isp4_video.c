@@ -540,6 +540,16 @@ static int isp4vid_qops_start_streaming(struct vb2_queue *vq,
 
 	isp_vdev->sequence = 0;
 
+	/*
+	 * The subdev format is only set by VIDIOC_S_FMT and is cleared when a
+	 * stream stops, so propagate the current format on every start.
+	 */
+	ret = isp4vid_set_fmt_2_isp(isp_vdev->isp_sdev, &isp_vdev->format);
+	if (ret) {
+		dev_err(isp_vdev->dev, "fail to set isp format %d\n", ret);
+		goto release_buffers;
+	}
+
 	ret = isp4sd_pwron_and_init(isp_vdev->isp_sdev);
 	if (ret) {
 		dev_err(isp_vdev->dev, "power up isp fail %d\n", ret);
