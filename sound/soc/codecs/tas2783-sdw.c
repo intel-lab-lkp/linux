@@ -1105,7 +1105,7 @@ static s32 tas_init(struct tas2783_prv *tas_dev)
 	pm_runtime_set_autosuspend_delay(tas_dev->dev, 3000);
 	pm_runtime_use_autosuspend(tas_dev->dev);
 	/* make sure the device does not suspend immediately */
-	pm_runtime_mark_last_busy(tas_dev->dev);
+	pm_runtime_set_active(tas_dev->dev);
 	pm_runtime_enable(tas_dev->dev);
 
 	return ret;
