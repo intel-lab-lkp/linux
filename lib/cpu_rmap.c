@@ -6,6 +6,7 @@
 
 #include <linux/cpu_rmap.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/export.h>
 
 /*
@@ -264,11 +265,40 @@ irq_cpu_rmap_notify(struct irq_affinity_notify *notify, const cpumask_t *mask)
 {
 	struct irq_glue *glue =
 		container_of(notify, struct irq_glue, notify);
+	const struct cpumask *prog;
+	cpumask_var_t prog_mask;
+	bool allocated;
 	int rc;
 
-	rc = cpu_rmap_update(glue->rmap, glue->index, mask);
+	prog = mask;
+	allocated = false;
+	/*
+	 * Runtime IRQ isolation may program a mask which differs from the
+	 * requested one.  A reverse map describes the CPUs the chip is
+	 * asked to use, so take the filtered mask while isolation is
+	 * active; without it the upstream behaviour of using the notified
+	 * mask is kept.  Check the static key before allocating the
+	 * snapshot buffer, so a system which never isolates keeps the
+	 * allocation out of the notifier path.
+	 */
+	if (irq_isolation_active()) {
+		allocated = alloc_cpumask_var(&prog_mask, GFP_KERNEL);
+		if (allocated &&
+		    irq_copy_programmed_affinity(notify->irq, prog_mask))
+			prog = prog_mask;
+	}
+
+	/*
+	 * The notifier reports the requested mask.  The reverse map has to
+	 * use the mask which was programmed instead: runtime IRQ isolation
+	 * may have filtered the request, or relocated it when the request
+	 * lost its last online target.
+	 */
+	rc = cpu_rmap_update(glue->rmap, glue->index, prog);
 	if (rc)
 		pr_warn("irq_cpu_rmap_notify: update failed: %d\n", rc);
+	if (allocated)
+		free_cpumask_var(prog_mask);
 }
 
 /**

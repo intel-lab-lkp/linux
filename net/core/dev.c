@@ -88,6 +88,7 @@
 #include <linux/sockios.h>
 #include <linux/errno.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/if_ether.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
@@ -7593,6 +7594,9 @@ netif_napi_irq_notify(struct irq_affinity_notify *notify,
 		container_of(notify, struct napi_struct, notify);
 #ifdef CONFIG_RFS_ACCEL
 	struct cpu_rmap *rmap = napi->dev->rx_cpu_rmap;
+	const struct cpumask *prog;
+	cpumask_var_t prog_mask;
+	bool allocated;
 	int err;
 #endif
 
@@ -7601,7 +7605,23 @@ netif_napi_irq_notify(struct irq_affinity_notify *notify,
 
 #ifdef CONFIG_RFS_ACCEL
 	if (napi->dev->rx_cpu_rmap_auto) {
-		err = cpu_rmap_update(rmap, napi->napi_rmap_idx, mask);
+		/*
+		 * The notifier reports the requested mask; the reverse map
+		 * has to describe the CPUs the chip is asked to use, which
+		 * runtime IRQ isolation may have filtered or relocated.
+		 */
+		prog = mask;
+		allocated = false;
+		/* See irq_cpu_rmap_notify(). */
+		if (irq_isolation_active()) {
+			allocated = alloc_cpumask_var(&prog_mask, GFP_KERNEL);
+			if (allocated &&
+			    irq_copy_programmed_affinity(napi->irq, prog_mask))
+				prog = prog_mask;
+		}
+		err = cpu_rmap_update(rmap, napi->napi_rmap_idx, prog);
+		if (allocated)
+			free_cpumask_var(prog_mask);
 		if (err)
 			netdev_warn(napi->dev, "RMAP update failed (%d)\n",
 				    err);
@@ -7752,7 +7772,7 @@ static void napi_restore_config(struct napi_struct *n)
 
 	if (n->dev->irq_affinity_auto &&
 	    test_bit(NAPI_STATE_HAS_NOTIFIER, &n->state))
-		irq_set_affinity(n->irq, &n->config->affinity_mask);
+		irq_set_affinity_auto(n->irq, &n->config->affinity_mask);
 
 	/* a NAPI ID might be stored in the config, if so use it. if not, use
 	 * napi_hash_add to generate one for us.
