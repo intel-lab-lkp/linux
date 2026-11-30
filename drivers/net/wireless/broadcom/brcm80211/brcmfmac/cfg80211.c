@@ -3606,6 +3606,10 @@ brcmf_compare_update_same_bss(struct brcmf_cfg80211_info *cfg,
 	ch_bss_info_le.chspec = le16_to_cpu(bss_info_le->chanspec);
 	cfg->d11inf.decchspec(&ch_bss_info_le);
 
+	if (bss_info_le->SSID_len > IEEE80211_MAX_SSID_LEN ||
+	    bss->SSID_len > IEEE80211_MAX_SSID_LEN)
+		return false;
+
 	if (!memcmp(&bss_info_le->BSSID, &bss->BSSID, ETH_ALEN) &&
 		ch_bss.band == ch_bss_info_le.band &&
 		bss_info_le->SSID_len == bss->SSID_len &&
