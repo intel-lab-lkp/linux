@@ -390,12 +390,25 @@ void irq_reapply_affinity(struct irq_desc *desc, const struct cpumask *changed)
 		return;
 
 	if (irq_can_move_pcntxt(data)) {
+		int ret;
+
 #ifdef CONFIG_GENERIC_PENDING_IRQ
 		if (irqd_is_setaffinity_pending(data))
 			goto pending;
 #endif
-		irq_try_set_affinity(data, desc->irq_common_data.affinity,
-				     false);
+		ret = irq_try_set_affinity(data,
+					   desc->irq_common_data.affinity,
+					   false);
+		/*
+		 * irq_try_set_affinity() turns -EBUSY into a pending move
+		 * and returns success; mark the IRQ threads like the
+		 * pending branch below, so they can escape while the
+		 * hardware still points at the isolated CPU.
+		 */
+		if (!ret && irqd_is_setaffinity_pending(data))
+			irq_set_thread_affinity(desc);
+		if (!ret && desc->affinity_notify)
+			irq_affinity_schedule_notify_work(desc);
 		return;
 	}
 
@@ -410,6 +423,20 @@ pending:
 		irqd_set_move_pending(data);
 		irq_copy_pending(desc, desc->irq_common_data.affinity);
 	}
+	/*
+	 * The hardware move is deferred, but the IRQ threads must not run
+	 * a handler on a CPU which is being isolated while the move is
+	 * pending.  Mark them so that they re-evaluate their affinity.
+	 */
+	irq_set_thread_affinity(desc);
+	/*
+	 * Report the queued move right away, like a pending user request.
+	 * The completion path reports again once the pending mask was
+	 * programmed, so a consumer which follows the programmed mask
+	 * converges on the new target.
+	 */
+	if (desc->affinity_notify)
+		irq_affinity_schedule_notify_work(desc);
 #endif
 }
 #endif /* CONFIG_CPU_ISOLATION */
@@ -472,6 +499,16 @@ int irq_set_affinity_locked(struct irq_data *data, const struct cpumask *mask,
 		irqd_set_move_pending(data);
 		irq_copy_pending(desc, mask);
 	}
+
+	/*
+	 * A pending move keeps the newest request in the pending mask.
+	 * Mark the threads so that a handler which is woken on an isolated
+	 * CPU can escape to it before the move completes; without runtime
+	 * isolation the upstream behaviour (mark on completion) is kept.
+	 */
+	if (!ret && irq_isolation_active() &&
+	    irqd_is_setaffinity_pending(data))
+		irq_set_thread_affinity(desc);
 
 	if (desc->affinity_notify)
 		irq_affinity_schedule_notify_work(desc);
@@ -659,6 +696,11 @@ static void irq_affinity_notify(struct work_struct *work)
 	if (!desc || !alloc_cpumask_var(&cpumask, GFP_KERNEL))
 		goto out;
 
+	/*
+	 * Report the requested mask, not the programmed one.  A consumer
+	 * which steers hardware to a CPU uses irq_copy_programmed_affinity()
+	 * instead; runtime IRQ isolation may have filtered the request.
+	 */
 	scoped_guard(raw_spinlock_irqsave, &desc->lock) {
 		if (irq_move_pending(&desc->irq_data))
 			irq_get_pending(cpumask, desc);
@@ -1187,10 +1229,54 @@ static void irq_thread_check_affinity(struct irq_desc *desc, struct irqaction *a
 	}
 
 	scoped_guard(raw_spinlock_irq, &desc->lock) {
+		const struct cpumask *target = desc->irq_common_data.affinity;
 		const struct cpumask *m;
+		bool pending, trapped;
 
 		m = irq_data_get_effective_affinity_mask(&desc->irq_data);
-		cpumask_copy(mask, m);
+		/*
+		 * A pending move carries the newest request in the pending
+		 * mask; the descriptor affinity is only updated when the
+		 * move completes.  Use it as the escape target.
+		 */
+		pending = irq_move_pending(&desc->irq_data);
+		if (pending)
+			target = irq_desc_get_pending_mask(desc);
+		/*
+		 * Keep the upstream single-target convergence while the
+		 * hardware is not on a runtime-isolated CPU.  Only a delayed
+		 * move which still points there needs the requested mask as
+		 * the escape target.  The static key keeps the common
+		 * non-isolated case out of RCU and the CPU loop.
+		 */
+		trapped = false;
+		if (irq_isolation_active()) {
+			rcu_read_lock();
+			trapped = cpumask_empty(m) ||
+				  housekeeping_runtime_isolated_intersects(m);
+			rcu_read_unlock();
+		}
+		if (!trapped) {
+			cpumask_copy(mask, m);
+		} else if (!irq_isolation_select_mask(&desc->irq_data, target, mask)) {
+			/*
+			 * Nothing had to be filtered.  A pending move is the
+			 * newest request: when its target is already free of
+			 * runtime-isolated CPUs, the thread must follow it
+			 * instead of the old effective CPU, or it keeps
+			 * running on the isolated CPU until the move
+			 * completes.
+			 */
+			bool clean = false;
+
+			if (pending && irq_isolation_can_filter(&desc->irq_data)) {
+				rcu_read_lock();
+				clean = !housekeeping_runtime_isolated_intersects(target);
+				rcu_read_unlock();
+			}
+			if (!clean || !cpumask_and(mask, target, cpu_online_mask))
+				cpumask_copy(mask, m);
+		}
 	}
 
 	set_cpus_allowed_ptr(current, mask);

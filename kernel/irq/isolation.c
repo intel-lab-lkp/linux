@@ -174,6 +174,46 @@ bool irq_isolation_select_mask(struct irq_data *data,
 }
 
 /**
+ * irq_copy_programmed_affinity - Snapshot the mask the chip is asked to use
+ * @irq:	Interrupt number
+ * @mask:	Storage for the snapshot
+ *
+ * The affinity notifier reports the requested mask.  Runtime IRQ isolation
+ * may program a different mask for a filterable chip: the request with the
+ * runtime-isolated CPUs removed, or an automatic relocation when the request
+ * lost its last online target.  A consumer which spreads work over several
+ * CPUs, such as a reverse map, has to follow that mask.  The effective
+ * affinity is a single target on chips which only deliver to one CPU and is
+ * the wrong input for a multi-CPU map.
+ *
+ * Returns: true when the policy changed the requested mask.
+ * Must not be called with desc->lock held.
+ */
+bool irq_copy_programmed_affinity(unsigned int irq, struct cpumask *mask)
+{
+	struct irq_desc *desc = irq_to_desc(irq);
+	const struct cpumask *req;
+
+	if (!desc)
+		return false;
+
+	guard(raw_spinlock_irqsave)(&desc->lock);
+	/*
+	 * A deferred move keeps the newest request in the pending mask and
+	 * the notifier reports that mask; the descriptor affinity is only
+	 * updated when the move completes.
+	 */
+	if (irq_move_pending(&desc->irq_data))
+		req = irq_desc_get_pending_mask(desc);
+	else
+		req = desc->irq_common_data.affinity;
+	if (cpumask_empty(req))
+		return false;
+
+	return irq_isolation_select_mask(&desc->irq_data, req, mask);
+}
+
+/**
  * irq_isolation_widen_mask - Preferred emergency mask after the filtered
  *			      placement failed
  * @desc:	Interrupt descriptor

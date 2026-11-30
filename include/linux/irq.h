@@ -641,6 +641,7 @@ bool irq_isolation_can_filter(struct irq_data *data);
 bool irq_isolation_select_mask(struct irq_data *data,
 			       const struct cpumask *src,
 			       struct cpumask *out);
+bool irq_copy_programmed_affinity(unsigned int irq, struct cpumask *mask);
 
 #else
 static inline bool irq_isolation_active(void) { return false; }
@@ -652,6 +653,12 @@ static inline bool irq_isolation_can_filter(struct irq_data *data)
 static inline bool irq_isolation_select_mask(struct irq_data *data,
 					     const struct cpumask *src,
 					     struct cpumask *out)
+{
+	return false;
+}
+
+static inline bool irq_copy_programmed_affinity(unsigned int irq,
+						struct cpumask *mask)
 {
 	return false;
 }

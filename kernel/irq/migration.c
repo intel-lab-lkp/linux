@@ -97,6 +97,16 @@ void irq_move_masked_irq(struct irq_data *idata)
 			irqd_set_move_pending(data);
 			return;
 		}
+		/*
+		 * The notifier queued when the move was requested reports
+		 * the requested mask, but the mask a consumer follows only
+		 * changes here.  Report the completed move so that the
+		 * consumer converges on the new target.  Without runtime
+		 * isolation the programmed mask always tracked the request,
+		 * so keep the upstream single notification.
+		 */
+		if (!ret && irq_isolation_active() && desc->affinity_notify)
+			irq_affinity_schedule_notify_work(desc);
 	}
 	cpumask_clear(desc->pending_mask);
 }
