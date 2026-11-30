@@ -1353,11 +1353,17 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 	u64 locked_ns;
 
 	/*
-	 * Step 1: Mark all inodes on s_fc_q[MAIN] with
-	 * EXT4_STATE_FC_FLUSHING_DATA. This prevents these inodes from being
-	 * freed until the data flush is over.
+	 * Step 1: Splice any entries that landed on STAGING while the
+	 * previous commit was clearing its ONGOING flag, then mark all
+	 * inodes on s_fc_q[MAIN] with EXT4_STATE_FC_FLUSHING_DATA. This
+	 * prevents these inodes from being freed until the data flush is
+	 * over.
 	 */
 	alloc_ctx = ext4_fc_lock(sb);
+	list_splice_tail_init(&sbi->s_fc_dentry_q[FC_Q_STAGING],
+			      &sbi->s_fc_dentry_q[FC_Q_MAIN]);
+	list_splice_tail_init(&sbi->s_fc_q[FC_Q_STAGING],
+			      &sbi->s_fc_q[FC_Q_MAIN]);
 	list_for_each_entry(iter, &sbi->s_fc_q[FC_Q_MAIN], i_fc_list) {
 		ext4_set_inode_state(&iter->vfs_inode,
 				     EXT4_STATE_FC_FLUSHING_DATA);
