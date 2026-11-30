@@ -1835,8 +1835,23 @@ int intel_dp_msa_wa_compute_m_n(const struct intel_crtc_state *crtc_state,
 static bool intel_dp_msa_wa_needed(struct intel_dp *intel_dp, bool is_mst,
 				   int link_rate)
 {
-	/* Wa_14027342164: Enabled by a follow-up change. */
-	return false;
+	struct intel_display *display = to_intel_display(intel_dp);
+
+	if (!intel_display_wa(display, INTEL_DISPLAY_WA_14027342164))
+		return false;
+
+	/*
+	 * The WA doesn't account for eDP specifics today: the link
+	 * configuration may be fixed, with DSC the compressed bpp isn't
+	 * lowered and with MSO the link is split into segments. eDP panels
+	 * generally don't support audio, so excluding eDP shouldn't leave any
+	 * affected configurations unhandled.
+	 */
+	if (intel_dp_is_edp(intel_dp))
+		return false;
+
+	/* The WA applies only to 8b/10b SST */
+	return !is_mst && !drm_dp_is_uhbr_rate(link_rate);
 }
 
 static bool intel_dp_msa_wa_link_config_valid(struct intel_dp *intel_dp,

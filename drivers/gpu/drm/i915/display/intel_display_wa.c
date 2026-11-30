@@ -114,8 +114,8 @@ bool __intel_display_wa(struct intel_display *display, enum intel_display_wa wa,
 	case INTEL_DISPLAY_WA_14022081154:
 		return DISPLAY_VER(display) == 30;
 	case INTEL_DISPLAY_WA_14025769978:
-		return DISPLAY_VER(display) == 35;
 	case INTEL_DISPLAY_WA_14026643300:
+	case INTEL_DISPLAY_WA_14027342164:
 		return DISPLAY_VER(display) == 35;
 	case INTEL_DISPLAY_WA_15013987218:
 		return DISPLAY_VER(display) == 20;
