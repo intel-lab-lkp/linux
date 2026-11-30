@@ -548,6 +548,17 @@ static void enable_audio_hblank_early(struct intel_encoder *encoder,
 			val |= NUMBER_SAMPLES_PER_LINE(cpu_transcoder, 0x0);
 	}
 
+	/*
+	 * Wa_14027342164: With the MSA placement WA shifting the data end of
+	 * line left, the Hblank Early must be 128 pixels, scaled by 4 via
+	 * TRANS_CONF for a total of 512 pixels. With DSC this overrides only
+	 * the Hblank Early start count computed above.
+	 */
+	if (crtc_state->dp_m_n.msa_wa_shift_left) {
+		val &= ~HBLANK_START_COUNT_MASK(cpu_transcoder);
+		val |= HBLANK_START_COUNT(cpu_transcoder, HBLANK_START_COUNT_128);
+	}
+
 	intel_de_write(display, AUD_CONFIG_BE, val);
 }
 
