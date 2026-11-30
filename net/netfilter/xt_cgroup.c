@@ -70,8 +70,7 @@ static int cgroup_mt_check_v1(const struct xt_mtchk_param *par)
 
 		cgrp = cgroup_get_from_path(info->path);
 		if (IS_ERR(cgrp)) {
-			pr_info_ratelimited("invalid path, errno=%ld\n",
-					    PTR_ERR(cgrp));
+			pr_info_ratelimited("invalid path, errno=%pe\n", cgrp);
 			return -EINVAL;
 		}
 		info->priv = cgrp;
@@ -110,8 +109,7 @@ static int cgroup_mt_check_v2(const struct xt_mtchk_param *par)
 
 		cgrp = cgroup_get_from_path(info->path);
 		if (IS_ERR(cgrp)) {
-			pr_info_ratelimited("invalid path, errno=%ld\n",
-					    PTR_ERR(cgrp));
+			pr_info_ratelimited("invalid path, errno=%pe\n", cgrp);
 			return -EINVAL;
 		}
 		info->priv = cgrp;
