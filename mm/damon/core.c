@@ -3745,6 +3745,11 @@ static void damon_merge_regions_of(struct damon_target *t, unsigned int thres,
 			goto set_prev_continue;
 		if (damon_sz_region(prev) + damon_sz_region(r) > sz_limit)
 			goto set_prev_continue;
+		/* Preserve age differences for DAMOS on the first pass. */
+		if (count_age && (!r->nr_accesses || !prev->nr_accesses) &&
+		    abs_diff(prev->age, r->age) >
+		    max(10U, min(prev->age, r->age)))
+			goto set_prev_continue;
 		damon_merge_two_regions(ctx, t, prev, r);
 		continue;
 set_prev_continue:
