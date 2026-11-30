@@ -387,6 +387,15 @@ static void idxd_wq_disable_cleanup(struct idxd_wq *wq)
 	wq->priority = 0;
 	wq->enqcmds_retries = IDXD_ENQCMDS_RETRIES;
 	wq->flags = 0;
+	/*
+	 * The wq keeps its size and group (see idxd_wq_device_reset_cleanup()),
+	 * so it stays part of the device configuration. Without shared wq
+	 * support, keep it dedicated: a shared wq would make the configuration
+	 * invalid, and the device would fail to be configured again, e.g. after
+	 * an FLR.
+	 */
+	if (!device_shared_wq_supported(idxd))
+		set_bit(WQ_FLAG_DEDICATED, &wq->flags);
 	memset(wq->name, 0, WQ_NAME_SIZE);
 	wq->max_xfer_bytes = WQ_DEFAULT_MAX_XFER;
 	idxd_wq_set_max_batch_size(idxd->data->type, wq, WQ_DEFAULT_MAX_BATCH);

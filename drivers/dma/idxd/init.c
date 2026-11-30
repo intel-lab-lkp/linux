@@ -217,6 +217,9 @@ static int idxd_setup_wqs(struct idxd_device *idxd)
 		idxd_wq_set_max_batch_size(idxd->data->type, wq, WQ_DEFAULT_MAX_BATCH);
 		idxd_wq_set_init_max_sgl_size(idxd, wq);
 		wq->enqcmds_retries = IDXD_ENQCMDS_RETRIES;
+		/* Without shared wq support, dedicated is the only valid mode */
+		if (!device_shared_wq_supported(idxd))
+			set_bit(WQ_FLAG_DEDICATED, &wq->flags);
 		wq->wqcfg = kzalloc_node(idxd->wqcfg_size, GFP_KERNEL, dev_to_node(dev));
 		if (!wq->wqcfg) {
 			put_device(conf_dev);
