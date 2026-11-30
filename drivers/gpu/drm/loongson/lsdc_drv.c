@@ -428,7 +428,7 @@ static int lsdc_pm_resume(struct device *dev)
 
 	pci_restore_state(pdev);
 
-	if (pcim_enable_device(pdev))
+	if (!pci_is_enabled(pdev) && pci_enable_device(pdev))
 		return -EIO;
 
 	return lsdc_pm_thaw(dev);
