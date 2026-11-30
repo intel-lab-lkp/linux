@@ -889,6 +889,32 @@ static __always_inline bool vc_from_invalid_context(struct pt_regs *regs)
 	return is_vc2_stack(sp) && !is_vc2_stack(prev_sp);
 }
 
+/* Without a GHCB, only DR7 accesses are currently handled */
+static void vc_handle_exception_no_ghcb(struct pt_regs *regs, unsigned long exit_code)
+{
+	struct es_em_ctxt ctxt;
+	long *reg;
+
+	if (exit_code != SVM_EXIT_READ_DR7 && exit_code != SVM_EXIT_WRITE_DR7)
+		goto fail;
+
+	if (vc_init_em_ctxt(&ctxt, regs, exit_code) != ES_OK)
+		goto fail;
+
+	reg = vc_insn_get_rm(&ctxt);
+	if (!reg)
+		goto fail;
+
+	if (exit_code == SVM_EXIT_READ_DR7)
+		*reg = DR7_RESET_VALUE;
+
+	vc_finish_insn(&ctxt);
+	return;
+
+fail:
+	sev_es_terminate(SEV_TERM_SET_LINUX, GHCB_TERM_NO_GHCB);
+}
+
 static bool vc_raw_handle_exception(struct pt_regs *regs, unsigned long error_code)
 {
 	struct ghcb_state state;
@@ -896,6 +922,15 @@ static bool vc_raw_handle_exception(struct pt_regs *regs, unsigned long error_co
 	enum es_result result;
 	struct ghcb *ghcb;
 	bool ret = true;
+
+	/*
+	 * The GHCBs have been torn down (kexec). Check here rather than in
+	 * __sev_get_ghcb(), whose callers may fall back to the MSR protocol.
+	 */
+	if (unlikely(!sev_cfg.ghcbs_initialized && !boot_ghcb)) {
+		vc_handle_exception_no_ghcb(regs, error_code);
+		return true;
+	}
 
 	ghcb = __sev_get_ghcb(&state);
 
