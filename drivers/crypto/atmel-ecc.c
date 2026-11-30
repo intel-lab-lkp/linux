@@ -18,7 +18,9 @@
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
+#include <crypto/internal/ecc.h>
 #include <crypto/internal/kpp.h>
+#include <crypto/ecc_curve.h>
 #include <crypto/ecdh.h>
 #include <crypto/kpp.h>
 #include "atmel-i2c.h"
@@ -146,6 +148,20 @@ static int atmel_ecdh_generate_public_key(struct kpp_request *req)
 	return 0;
 }
 
+static int atmel_ecdh_validate_peer_pubkey(const u8 *pubkey_buf)
+{
+	const struct ecc_curve *curve = ecc_get_curve(ECC_CURVE_NIST_P256);
+	u64 x[ECC_CURVE_NIST_P256_DIGITS], y[ECC_CURVE_NIST_P256_DIGITS];
+	struct ecc_point pk;
+
+	ecc_swap_digits(pubkey_buf, x, ECC_CURVE_NIST_P256_DIGITS);
+	ecc_swap_digits(pubkey_buf + ATMEL_ECC_NIST_P256_N_SIZE, y,
+			ECC_CURVE_NIST_P256_DIGITS);
+	pk = ECC_POINT_INIT(x, y, ECC_CURVE_NIST_P256_DIGITS);
+
+	return ecc_is_pubkey_valid_partial(curve, &pk);
+}
+
 static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -177,6 +193,12 @@ static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 	work_data->client = ctx->client;
 
 	ret = atmel_i2c_init_ecdh_cmd(&work_data->cmd, req->src);
+	if (ret) {
+		kfree(work_data);
+		return ret;
+	}
+
+	ret = atmel_ecdh_validate_peer_pubkey(work_data->cmd.data);
 	if (ret) {
 		kfree(work_data);
 		return ret;
