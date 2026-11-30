@@ -5,6 +5,11 @@
 //! The name "Tyr" is inspired by Norse mythology, reflecting Arm's tradition of
 //! naming their GPUs after Nordic mythological figures and places.
 
+#![allow(
+    clippy::multiple_bound_locations,
+    reason = "pin_data generates additional outlives bounds for borrowed fields"
+)]
+
 use crate::driver::TyrPlatformDriver;
 
 mod driver;
