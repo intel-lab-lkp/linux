@@ -567,8 +567,16 @@ static int vpu_core_parse_dt(struct vpu_core *core, struct device_node *np)
 		return -EINVAL;
 	}
 
-	core->fw.virt = memremap(core->fw.phys, core->fw.length, MEMREMAP_WC);
-	core->rpc.virt = memremap(core->rpc.phys, core->rpc.length, MEMREMAP_WC);
+	core->fw.virt = devm_memremap(core->dev, core->fw.phys,
+				      core->fw.length, MEMREMAP_WC);
+	if (IS_ERR(core->fw.virt))
+		return PTR_ERR(core->fw.virt);
+
+	core->rpc.virt = devm_memremap(core->dev, core->rpc.phys,
+				       core->rpc.length, MEMREMAP_WC);
+	if (IS_ERR(core->rpc.virt))
+		return PTR_ERR(core->rpc.virt);
+
 	memset(core->rpc.virt, 0, core->rpc.length);
 
 	ret = vpu_iface_check_memory_region(core, core->rpc.phys, core->rpc.length);
@@ -706,8 +714,6 @@ static void vpu_core_remove(struct platform_device *pdev)
 	pm_runtime_disable(dev);
 
 	vpu_core_unregister(core->parent, core);
-	memunmap(core->fw.virt);
-	memunmap(core->rpc.virt);
 	mutex_destroy(&core->lock);
 	mutex_destroy(&core->cmd_lock);
 }
