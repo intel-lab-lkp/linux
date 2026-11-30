@@ -81,6 +81,7 @@ parameters, info versions, and other features it supports.
 
    am65-nuss-cpsw-switch
    bnxt
+   cxgb4
    etas_es58x
    hns3
    i40e

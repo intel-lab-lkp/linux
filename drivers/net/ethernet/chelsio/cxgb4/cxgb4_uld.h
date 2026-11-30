@@ -472,6 +472,8 @@ struct cxgb4_lld_info {
 
 struct cxgb4_uld_info {
 	char name[IFNAMSIZ];
+	/* for the enable_rdma devlink param, see cxgb4_uld_set_rdma() */
+	struct module *owner;
 	void *handle;
 	unsigned int nrxq;
 	unsigned int rxq_size;

@@ -7033,6 +7033,9 @@ fw_attach_fail:
 	if (is_uld(adapter))
 		cxgb4_uld_enable(adapter);
 
+	if (is_offload(adapter) && cxgb4_devlink_register(adapter))
+		dev_warn(&pdev->dev, "could not register devlink\n");
+
 	if (!is_t4(adapter->params.chip))
 		cxgb4_ptp_init(adapter);
 
@@ -7087,6 +7090,9 @@ static void remove_one(struct pci_dev *pdev)
 
 	if (adapter->pf == 4) {
 		int i;
+
+		/* no more changes of enable_rdma */
+		cxgb4_devlink_unregister(adapter);
 
 		/* Tear down per-adapter Work Queue first since it can contain
 		 * references to our adapter data structure.

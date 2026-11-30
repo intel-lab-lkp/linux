@@ -732,6 +732,8 @@ static void cxgb4_uld_alloc_resources(struct adapter *adap,
 		return;
 	if (type == CXGB4_ULD_ISCSIT && is_t4(adap->params.chip))
 		return;
+	if (type == CXGB4_ULD_RDMA && adap->rdma_disabled)
+		return;
 	ret = cfg_queues_uld(adap, type, p);
 	if (ret)
 		goto out;
@@ -769,6 +771,78 @@ free_queues:
 out:
 	dev_warn(adap->pdev_dev,
 		 "ULD registration failed for uld type %d\n", type);
+}
+
+/**
+ * cxgb4_uld_set_rdma - detach or attach the RDMA ULD of an adapter
+ * @adap: the adapter
+ * @enable: attach (true) or detach (false) the RDMA ULD
+ *
+ * Detaching has the same effect as unloading iw_cxgb4, but only for
+ * this adapter, the netdevs stay. While detached, loading iw_cxgb4
+ * doesn't attach it to this adapter. If iw_cxgb4 isn't loaded,
+ * attaching only allows it to attach once it's loaded. Used for the
+ * enable_rdma devlink param.
+ *
+ * iw_cxgb4 doesn't support disassociating user contexts, so detaching
+ * waits in ib_unregister_device() until all user space applications
+ * closed the RDMA device, while holding uld_mutex. So detaching is
+ * refused with -EBUSY while iw_cxgb4 is in use, like unloading it. The
+ * module refcount covers the RDMA devices of all adapters, so an
+ * application using the RDMA device of another adapter also makes
+ * detaching fail. An application opening the device right after that
+ * check still makes detaching wait until it's closed.
+ */
+int cxgb4_uld_set_rdma(struct adapter *adap, bool enable)
+{
+	struct cxgb4_uld_list *uld_entry;
+	int ret = 0;
+
+	if (!is_offload(adap))
+		return -EOPNOTSUPP;
+
+	mutex_lock(&uld_mutex);
+	if (adap->flags & CXGB4_SHUTTING_DOWN) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
+	if (adap->rdma_disabled == !enable)
+		goto out;
+
+	if (!enable && adap->uld[CXGB4_ULD_RDMA].handle) {
+		list_for_each_entry(uld_entry, &uld_list, list_node) {
+			struct module *owner = uld_entry->uld_info.owner;
+
+			if (uld_entry->uld_type == CXGB4_ULD_RDMA &&
+			    owner && module_refcount(owner) > 0) {
+				ret = -EBUSY;
+				goto out;
+			}
+		}
+	}
+	adap->rdma_disabled = !enable;
+
+	if (!enable) {
+		if (adap->uld[CXGB4_ULD_RDMA].handle)
+			adap->uld[CXGB4_ULD_RDMA].state_change(adap->uld[CXGB4_ULD_RDMA].handle,
+							       CXGB4_STATE_DETACH);
+		cxgb4_shutdown_uld_adapter(adap, CXGB4_ULD_RDMA);
+		goto out;
+	}
+
+	list_for_each_entry(uld_entry, &uld_list, list_node) {
+		if (uld_entry->uld_type != CXGB4_ULD_RDMA)
+			continue;
+		cxgb4_uld_alloc_resources(adap, CXGB4_ULD_RDMA,
+					  &uld_entry->uld_info);
+		if (!adap->uld[CXGB4_ULD_RDMA].handle) {
+			adap->rdma_disabled = true;
+			ret = -EIO;
+		}
+	}
+out:
+	mutex_unlock(&uld_mutex);
+	return ret;
 }
 
 void cxgb4_uld_enable(struct adapter *adap)

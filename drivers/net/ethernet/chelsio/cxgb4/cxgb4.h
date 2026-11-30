@@ -1018,6 +1018,7 @@ struct sge {
 #define for_each_ofldtxq(sge, i) for (i = 0; i < (sge)->ofldqsets; i++)
 
 struct l2t_data;
+struct devlink;
 
 #ifdef CONFIG_PCI_IOV
 
@@ -1151,6 +1152,9 @@ struct adapter {
 	unsigned int num_uld;
 	unsigned int num_ofld_uld;
 	struct list_head list_node;
+	struct devlink *devlink;
+	/* the RDMA ULD is detached, see cxgb4_uld_set_rdma() */
+	bool rdma_disabled;
 	struct list_head rcu_node;
 	struct list_head mac_hlist; /* list of MAC addresses in MPS Hash */
 	struct list_head mps_ref;
@@ -2088,6 +2092,9 @@ void t4_tp_mib_read(struct adapter *adap, u32 *buff, u32 nregs,
 void t4_uld_mem_free(struct adapter *adap);
 int t4_uld_mem_alloc(struct adapter *adap);
 void t4_uld_clean_up(struct adapter *adap);
+int cxgb4_uld_set_rdma(struct adapter *adap, bool enable);
+int cxgb4_devlink_register(struct adapter *adap);
+void cxgb4_devlink_unregister(struct adapter *adap);
 void t4_register_netevent_notifier(void);
 int t4_i2c_rd(struct adapter *adap, unsigned int mbox, int port,
 	      unsigned int devid, unsigned int offset,
