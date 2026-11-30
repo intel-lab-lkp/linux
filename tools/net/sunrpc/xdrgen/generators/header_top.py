@@ -5,6 +5,7 @@
 
 import os.path
 import time
+from pathlib import Path
 
 from generators import Boilerplate, header_guard_infix
 from generators import create_jinja2_environment, get_jinja2_template
@@ -25,6 +26,7 @@ class XdrHeaderTopGenerator(Boilerplate):
         print(
             template.render(
                 infix=header_guard_infix(filename),
+                header=Path(filename).stem.lower(),
                 filename=filename,
                 mtime=time.ctime(os.path.getmtime(filename)),
             )
