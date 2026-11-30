@@ -1597,11 +1597,18 @@ static inline void __ublk_complete_rq(struct request *req, struct ublk_io *io,
 	 * FLUSH, DISCARD, WRITE_ZEROES and zone management requests usually
 	 * don't return a byte count, so end them directly. So is report zones
 	 * (DRV_IN): its reply can be shorter than the buffer, and a requeued
-	 * rest would rerun the report. So is zone append: a requeued rest would
-	 * be appended again at a moved write pointer.
+	 * rest would rerun the report.
+	 *
+	 * A zone append can't be completed in part: a requeued rest would be
+	 * appended again at a moved write pointer. Fail a short one, as
+	 * blk_update_request() does for a partial zone append.
 	 */
-	if (req_op(req) != REQ_OP_READ && req_op(req) != REQ_OP_WRITE)
+	if (req_op(req) != REQ_OP_READ && req_op(req) != REQ_OP_WRITE) {
+		if (req_op(req) == REQ_OP_ZONE_APPEND &&
+		    (unsigned int)io->res < blk_rq_bytes(req))
+			res = BLK_STS_IOERR;
 		goto exit;
+	}
 
 	/*
 	 * Nothing to copy for WRITE, user copy, zero copy, auto buffer
