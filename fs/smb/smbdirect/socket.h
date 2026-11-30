@@ -878,6 +878,7 @@ struct smbdirect_mr_io {
 	};
 
 	bool need_invalidate;
+	struct completion reg_done;
 	struct completion invalidate_done;
 };
 
