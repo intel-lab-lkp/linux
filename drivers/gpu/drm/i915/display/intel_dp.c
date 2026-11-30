@@ -39,6 +39,8 @@
 #include <linux/types.h>
 #include <asm/byteorder.h>
 
+#include <kunit/visibility.h>
+
 #include <drm/display/drm_dp_helper.h>
 #include <drm/display/drm_dp_tunnel.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -8199,3 +8201,32 @@ void intel_dp_link_cleanup(struct intel_dp *intel_dp)
 	intel_dp_link_caps_cleanup(intel_dp->link.caps);
 	intel_dp_link_training_cleanup(intel_dp->link.training);
 }
+
+#if IS_ENABLED(CONFIG_KUNIT)
+
+#define __INIT_MEMBER(__name, __fn) \
+	.__name = __fn,
+
+#define INTEL_DP_MSA_WA_TEST_OPS_INIT \
+	INTEL_DP_MSA_WA_TEST_OPS_MEMBERS(__INIT_MEMBER)
+
+#ifdef I915
+
+const struct intel_dp_msa_wa_test_ops i915_display_dp_msa_wa_test_ops = {
+	INTEL_DP_MSA_WA_TEST_OPS_INIT
+};
+EXPORT_SYMBOL_IF_KUNIT(i915_display_dp_msa_wa_test_ops);
+
+#else
+
+const struct intel_dp_msa_wa_test_ops intel_display_dp_msa_wa_test_ops = {
+	INTEL_DP_MSA_WA_TEST_OPS_INIT
+};
+EXPORT_SYMBOL_IF_KUNIT(intel_display_dp_msa_wa_test_ops);
+
+#endif	/* I915 */
+
+#undef INTEL_DP_MSA_WA_TEST_OPS_INIT
+#undef __INIT_MEMBER
+
+#endif	/* CONFIG_KUNIT */

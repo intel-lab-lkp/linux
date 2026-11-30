@@ -254,4 +254,30 @@ int intel_dp_msa_wa_compute_m_n(const struct intel_crtc_state *crtc_state,
 				int link_rate, int lane_count, int link_bpp_x16,
 				bool dsc, struct intel_link_m_n *m_n);
 
+#if IS_ENABLED(CONFIG_KUNIT)
+
+#define INTEL_DP_MSA_WA_TEST_OPS_MEMBERS(__X) \
+	__X(msa_wa_compute_m_n,	intel_dp_msa_wa_compute_m_n)
+
+#define __DECLARE_MEMBER(__name, __fn) \
+	typeof(__fn) *__name;
+
+#define INTEL_DP_MSA_WA_TEST_OPS_DECLARE \
+	INTEL_DP_MSA_WA_TEST_OPS_MEMBERS(__DECLARE_MEMBER)
+
+struct intel_dp_msa_wa_test_ops {
+	INTEL_DP_MSA_WA_TEST_OPS_DECLARE
+};
+
+#undef INTEL_DP_MSA_WA_TEST_OPS_DECLARE
+#undef __DECLARE_MEMBER
+
+#ifdef I915
+extern const struct intel_dp_msa_wa_test_ops i915_display_dp_msa_wa_test_ops;
+#else
+extern const struct intel_dp_msa_wa_test_ops intel_display_dp_msa_wa_test_ops;
+#endif	/* I915 */
+
+#endif	/* CONFIG_KUNIT */
+
 #endif /* __INTEL_DP_H__ */
