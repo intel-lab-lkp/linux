@@ -2359,6 +2359,20 @@ static bool try_to_unmap_one(struct folio *folio, struct vm_area_struct *vma,
 			pteval = swp_entry_to_pte(make_hwpoison_entry(page));
 			dec_mm_counter(mm, mm_counter(folio));
 			set_pte_at(mm, address, pvmw.pte, pteval);
+		} else if (flags & TTU_PURGE) {
+			/*
+			 * Like swap-out, back off if the page may be pinned.
+			 * See folio_try_share_anon_rmap(): clear PTE first.
+			 */
+			if (PageAnonExclusive(page) &&
+			    folio_try_share_anon_rmap_pte(folio, page)) {
+				set_ptes(mm, address, pvmw.pte, pteval, nr_pages);
+				goto walk_abort;
+			}
+			pteval = make_purged_entry();
+			dec_mm_counter(mm, mm_counter(folio));
+			set_pte_at(mm, address, pvmw.pte, pteval);
+
 		} else if (likely(pte_present(pteval)) && pte_unused(pteval) &&
 			   !userfaultfd_armed(vma)) {
 			/*

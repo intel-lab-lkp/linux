@@ -556,8 +556,9 @@ static inline pte_marker copy_pte_marker(
 		softleaf_t entry, struct vm_area_struct *dst_vma)
 {
 	const pte_marker srcm = softleaf_to_marker(entry);
-	/* Always copy error entries. */
-	pte_marker dstm = srcm & (PTE_MARKER_POISONED | PTE_MARKER_GUARD);
+	/* Always copy error and purged entries. */
+	pte_marker dstm = srcm & (PTE_MARKER_POISONED | PTE_MARKER_GUARD |
+				  PTE_MARKER_PURGED);
 
 	/* Only copy PTE markers if UFFD register matches. */
 	if ((srcm & PTE_MARKER_UFFD_WP) && userfaultfd_wp(dst_vma))

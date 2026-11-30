@@ -102,6 +102,7 @@ enum ttu_flags {
 					 * do a final flush if necessary */
 	TTU_RMAP_LOCKED		= 0x80,	/* do not grab rmap lock:
 					 * caller holds it */
+	TTU_PURGE		= 0x100, /* convert pte to purged marker entry */
 };
 
 #ifdef CONFIG_MMU

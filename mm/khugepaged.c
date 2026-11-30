@@ -1200,6 +1200,14 @@ static enum scan_result __collapse_huge_page_swapin(struct mm_struct *mm,
 		    pte_present(vmf.orig_pte))
 			continue;
 
+		/* Installed since the scan, see collapse_scan_pmd(). */
+		if (pte_is_marker(vmf.orig_pte)) {
+			pte_unmap(pte);
+			mmap_read_unlock(mm);
+			result = SCAN_PTE_NON_PRESENT;
+			goto out;
+		}
+
 		/*
 		 * TODO: Support swapin without leading to further mTHP
 		 * collapses. Currently bringing in new pages via swapin may
@@ -1667,6 +1675,15 @@ static enum scan_result collapse_scan_pmd(struct mm_struct *mm,
 			continue;
 		}
 		if (!pte_present(pteval)) {
+			/*
+			 * Markers such as purged or guard markers do not map a
+			 * page that could be swapped in; faulting on them only
+			 * raises a signal. uffd-wp markers are handled below.
+			 */
+			if (pte_is_marker(pteval) && !pte_is_uffd_wp_marker(pteval)) {
+				result = SCAN_PTE_NON_PRESENT;
+				goto out_unmap;
+			}
 			if (++unmapped > max_ptes_swap) {
 				result = SCAN_EXCEED_SWAP_PTE;
 				count_collapse_event(HPAGE_PMD_ORDER, THP_SCAN_EXCEED_SWAP_PTE,

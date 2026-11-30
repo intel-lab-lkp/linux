@@ -465,6 +465,20 @@ static inline bool softleaf_is_guard_marker(softleaf_t entry)
 }
 
 /**
+ * softleaf_is_purged_marker() - Is this leaf entry a purged marker?
+ * @entry: Leaf entry.
+ *
+ * Returns: true if the leaf entry is a purged marker, otherwise false.
+ */
+static inline bool softleaf_is_purged_marker(softleaf_t entry)
+{
+	if (!softleaf_is_marker(entry))
+		return false;
+
+	return softleaf_to_marker(entry) & PTE_MARKER_PURGED;
+}
+
+/**
  * softleaf_is_uffd_wp_marker() - Is this leaf entry a userfautlfd write protect
  * marker?
  * @entry: Leaf entry.

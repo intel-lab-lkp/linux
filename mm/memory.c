@@ -1919,6 +1919,8 @@ static inline int zap_nonpresent_ptes(struct mmu_gather *tlb,
 		 */
 		if (!zap_drop_markers(details))
 			return 1;
+	} else if (softleaf_is_purged_marker(entry)) {
+		/* Unlike guard markers, purged markers are always dropped. */
 	} else if (softleaf_is_hwpoison(entry) ||
 		   softleaf_is_poison_marker(entry)) {
 		if (!should_zap_cows(details))
@@ -4735,6 +4737,9 @@ static vm_fault_t handle_pte_marker(struct vm_fault *vmf)
 	/* Hitting a guard page is always a fatal condition. */
 	if (marker & PTE_MARKER_GUARD)
 		return VM_FAULT_SIGSEGV;
+
+	if (marker & PTE_MARKER_PURGED)
+		return VM_FAULT_SIGBUS;
 
 	if (softleaf_is_uffd_wp_marker(entry))
 		return pte_marker_handle_uffd_wp(vmf);

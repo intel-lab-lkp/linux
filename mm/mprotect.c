@@ -247,10 +247,12 @@ static long change_softleaf_pte(struct vm_area_struct *vma,
 		/*
 		 * Ignore error swap entries unconditionally,
 		 * because any access should sigbus/sigsegv
-		 * anyway.
+		 * anyway.  Purged markers carry no protection
+		 * information.
 		 */
 		if (softleaf_is_poison_marker(entry) ||
-		    softleaf_is_guard_marker(entry))
+		    softleaf_is_guard_marker(entry) ||
+		    softleaf_is_purged_marker(entry))
 			return 0;
 		/*
 		 * If this is uffd-wp pte marker and we'd like
