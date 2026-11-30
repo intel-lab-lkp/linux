@@ -163,6 +163,59 @@ static int zfcp_scsi_sdev_init(struct scsi_device *sdev)
 	return 0;
 }
 
+/**
+ * zfcp_scsi_unmap_cmnd() - Unmap the DMA mappings of a SCSI command.
+ * @adapter: Adapter whose device the command was mapped for.
+ * @scpnt: SCSI command whose data and protection SG tables are unmapped.
+ *
+ * Caller must guarantee that the hardware no longer uses the buffers and
+ * that nobody else unmaps the same command, otherwise the SG tables would
+ * be unmapped twice.
+ */
+void zfcp_scsi_unmap_cmnd(struct zfcp_adapter *adapter,
+			  struct scsi_cmnd *scpnt)
+{
+	if ((scsi_get_prot_op(scpnt) != SCSI_PROT_NORMAL) &&
+	    scsi_prot_sg_count(scpnt))
+		zfcp_fsf_req_unmap_sg(&adapter->ccw_device->dev,
+				      &scpnt->prot_sdb->table,
+				      scpnt->sc_data_direction);
+
+	zfcp_fsf_req_unmap_sg(&adapter->ccw_device->dev,
+			      &scpnt->sdb.table,
+			      scpnt->sc_data_direction);
+}
+
+/**
+ * zfcp_scsi_abort_unmap() - Unmap a command from the abort handler.
+ * @adapter: Adapter the aborted command was sent on.
+ * @scpnt: The command whose hardware use is known to be over.
+ * @old_reqid: Request ID of the original FCP command, taken at handler entry.
+ *
+ * Under abort_lock, unmap @scpnt and mark old_req
+ * ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED, so that its completion, its dismissal
+ * by ERP and zfcp_scsi_forget_cmnds() skip @scpnt.  If old_req is no longer
+ * on the request list, it was completed by the hardware or dismissed by ERP.
+ * Because ZFCP_STATUS_FSFREQ_SCSI_EH_OWNED was set at handler entry, that
+ * path has unmapped @scpnt (or is about to) without touching anything else,
+ * so there is nothing left to do here.
+ */
+static void zfcp_scsi_abort_unmap(struct zfcp_adapter *adapter,
+				  struct scsi_cmnd *scpnt, u64 old_reqid)
+{
+	struct zfcp_fsf_req *old_req;
+	unsigned long flags;
+
+	write_lock_irqsave(&adapter->abort_lock, flags);
+	old_req = zfcp_reqlist_find(adapter->req_list, old_reqid);
+	if (old_req &&
+	    !(old_req->status & ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED)) {
+		zfcp_scsi_unmap_cmnd(adapter, scpnt);
+		old_req->status |= ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED;
+	}
+	write_unlock_irqrestore(&adapter->abort_lock, flags);
+}
+
 static int zfcp_scsi_eh_abort_handler(struct scsi_cmnd *scpnt)
 {
 	struct Scsi_Host *scsi_host = scpnt->device->host;
@@ -179,12 +232,28 @@ static int zfcp_scsi_eh_abort_handler(struct scsi_cmnd *scpnt)
 	write_lock_irqsave(&adapter->abort_lock, flags);
 
 	old_req = zfcp_reqlist_find(adapter->req_list, old_reqid);
-	if (!old_req) {
+	if (!old_req ||
+	    (old_req->status & (ZFCP_STATUS_FSFREQ_SCSI_EH_OWNED |
+				ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED))) {
 		write_unlock_irqrestore(&adapter->abort_lock, flags);
 		zfcp_dbf_scsi_abort("abrt_or", scpnt, NULL);
 		return FAILED; /* completion could be in progress */
 	}
-	old_req->data = NULL;
+
+	/*
+	 * Hand scpnt over to scsi_eh: the SCSI_EH_OWNED flag makes the
+	 * completion handler stop at the DMA unmap and never touch scpnt
+	 * otherwise.  The unmap is deferred until the hardware has stopped
+	 * using the buffers, so that dma_unmap_sgtable() is never called
+	 * while the FCP channel may still be writing into the pages.
+	 *
+	 * The flag stays set on all return paths, as scsi_eh may finish or
+	 * requeue scpnt at any time later, including after device, target or
+	 * host reset.  Whoever sees the hardware done with the buffers first
+	 * unmaps exactly once: this handler (zfcp_scsi_abort_unmap()),
+	 * zfcp_scsi_forget_cmnds() or the completion/dismissal of old_req.
+	 */
+	old_req->status |= ZFCP_STATUS_FSFREQ_SCSI_EH_OWNED;
 
 	/* don't access old fsf_req after releasing the abort_lock */
 	write_unlock_irqrestore(&adapter->abort_lock, flags);
@@ -198,16 +267,34 @@ static int zfcp_scsi_eh_abort_handler(struct scsi_cmnd *scpnt)
 		zfcp_erp_wait(adapter);
 		ret = fc_block_scsi_eh(scpnt);
 		if (ret) {
+			/*
+			 * fast_io_fail_tmo fired.  This may come from a
+			 * per-port reopen that closes the port without
+			 * shutting QDIO down or dismissing requests, so the
+			 * hardware may still use the buffers.  Only unmap if
+			 * QDIO is down; otherwise escalate and leave the
+			 * unmap to a later completion, dismissal or reset.
+			 */
 			zfcp_dbf_scsi_abort("abrt_bl", scpnt, NULL);
-			return ret;
+			if (atomic_read(&adapter->status) &
+			    ZFCP_STATUS_ADAPTER_QDIOUP)
+				return FAILED;
+			retval = ret; /* FAST_IO_FAIL, QDIO is down */
+			goto out_unmap;
 		}
 		if (!(atomic_read(&adapter->status) &
 		      ZFCP_STATUS_COMMON_RUNNING)) {
+			/*
+			 * Adapter is gone; ERP shut down QDIO and dismissed
+			 * all requests before clearing RUNNING.  Safe to
+			 * unmap now.
+			 */
 			zfcp_dbf_scsi_abort("abrt_ru", scpnt, NULL);
-			return SUCCESS;
+			goto out_unmap;
 		}
 	}
 	if (!abrt_req) {
+		/* the hardware may still run the I/O: do not unmap yet */
 		zfcp_dbf_scsi_abort("abrt_ar", scpnt, NULL);
 		return FAILED;
 	}
@@ -219,11 +306,25 @@ static int zfcp_scsi_eh_abort_handler(struct scsi_cmnd *scpnt)
 	else if (abrt_req->status & ZFCP_STATUS_FSFREQ_ABORTNOTNEEDED)
 		dbf_tag = "abrt_nn";
 	else {
-		dbf_tag = "abrt_fa";
-		retval = FAILED;
+		/*
+		 * The abort request failed or was dismissed by ERP; it is
+		 * unknown whether the hardware stopped the original I/O.
+		 */
+		zfcp_dbf_scsi_abort("abrt_fa", scpnt, abrt_req);
+		zfcp_fsf_req_free(abrt_req);
+		return FAILED;
 	}
 	zfcp_dbf_scsi_abort(dbf_tag, scpnt, abrt_req);
 	zfcp_fsf_req_free(abrt_req);
+
+out_unmap:
+	/*
+	 * The hardware is known to no longer use scpnt's buffers: abrt_ok and
+	 * abrt_nn (the adapter confirmed the abort), abrt_ru (QDIO shut down,
+	 * requests dismissed) and abrt_bl with QDIO down.
+	 */
+	zfcp_scsi_abort_unmap(adapter, scpnt, old_reqid);
+
 	return retval;
 }
 
@@ -237,11 +338,17 @@ static void zfcp_scsi_forget_cmnd(struct zfcp_fsf_req *old_req, void *data)
 {
 	struct zfcp_scsi_req_filter *filter =
 		(struct zfcp_scsi_req_filter *)data;
+	struct scsi_cmnd *scpnt;
 
-	/* already aborted - prevent side-effects - or not a SCSI command */
-	if (old_req->data == NULL ||
+	/*
+	 * Already unmapped - prevent side-effects - or not a SCSI I/O command.
+	 * Commands owned by scsi_eh (SCSI_EH_OWNED) are still unmapped here,
+	 * as the hardware is done with them after a successful reset.
+	 */
+	if (old_req->status & ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED ||
 	    zfcp_fsf_req_is_status_read_buffer(old_req) ||
-	    old_req->qtcb->header.fsf_command != FSF_QTCB_FCP_CMND)
+	    old_req->qtcb->header.fsf_command != FSF_QTCB_FCP_CMND ||
+	    old_req->handler == zfcp_fsf_fcp_task_mgmt_handler)
 		return;
 
 	/* (tmf_scope == FCP_TMF_TGT_RESET || tmf_scope == FCP_TMF_LUN_RESET) */
@@ -252,8 +359,10 @@ static void zfcp_scsi_forget_cmnd(struct zfcp_fsf_req *old_req, void *data)
 	    old_req->qtcb->header.lun_handle != filter->lun_handle)
 		return;
 
-	zfcp_dbf_scsi_nullcmnd((struct scsi_cmnd *)old_req->data, old_req);
-	old_req->data = NULL;
+	scpnt = old_req->data;
+	zfcp_dbf_scsi_nullcmnd(scpnt, old_req);
+	zfcp_scsi_unmap_cmnd(old_req->adapter, scpnt);
+	old_req->status |= ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED;
 }
 
 static void zfcp_scsi_forget_cmnds(struct zfcp_scsi_dev *zsdev, u8 tm_flags)
@@ -305,6 +414,21 @@ static int zfcp_scsi_task_mgmt_function(struct scsi_device *sdev, u8 tm_flags)
 		ret = fc_block_rport(rport);
 		if (ret) {
 			zfcp_dbf_scsi_devreset("fiof", sdev, tm_flags, NULL);
+			/*
+			 * QDIO still up: the FCP channel may still be using
+			 * the buffers of outstanding commands.  Do not let
+			 * scsi_eh finish them; escalate to host reset instead.
+			 */
+			if (atomic_read(&adapter->status) &
+			    ZFCP_STATUS_ADAPTER_QDIOUP)
+				return FAILED;
+			/*
+			 * QDIO down: the hardware is done with the buffers.
+			 * Detach and unmap the commands so that a later
+			 * completion or dismissal of their requests cannot
+			 * touch a finished scpnt.
+			 */
+			zfcp_scsi_forget_cmnds(zfcp_sdev, tm_flags);
 			return ret;
 		}
 

@@ -84,6 +84,19 @@
 #define ZFCP_STATUS_FSFREQ_ABORTSUCCEEDED	0x00000040
 #define ZFCP_STATUS_FSFREQ_ABORTNOTNEEDED       0x00000080
 #define ZFCP_STATUS_FSFREQ_TMFUNCFAILED         0x00000200
+/*
+ * The SCSI command in req->data is owned by scsi_eh (set by the abort
+ * handler, never cleared): completion and dismissal may only unmap it, if
+ * not yet ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED, and must not touch it otherwise.
+ */
+#define ZFCP_STATUS_FSFREQ_SCSI_EH_OWNED	0x00000400
+/*
+ * The DMA mappings of the SCSI command in req->data are already unmapped
+ * (by the abort handler or zfcp_scsi_forget_cmnd()) and scsi_eh may have
+ * finished the command: never unmap again and never touch the command.
+ * Both SCSI flags are only changed under adapter->abort_lock (write).
+ */
+#define ZFCP_STATUS_FSFREQ_SCSI_UNMAPPED	0x00000800
 #define ZFCP_STATUS_FSFREQ_DISMISSED            0x00001000
 #define ZFCP_STATUS_FSFREQ_XDATAINCOMPLETE	0x00020000
 
@@ -322,6 +335,8 @@ static inline u64 zfcp_scsi_dev_lun(struct scsi_device *sdev)
  * @pool: reference to memory pool if used for this request
  * @issued: time when request was send (STCK)
  * @handler: handler which should be called to process response
+ * @metadata_sgt: sg_table for metadata of a QTCB or SRB request
+ * @metadata_sg: scatterlist for metadata of a QTCB or SRB request
  */
 struct zfcp_fsf_req {
 	struct list_head	list;
@@ -337,6 +352,8 @@ struct zfcp_fsf_req {
 	mempool_t		*pool;
 	unsigned long long	issued;
 	void			(*handler)(struct zfcp_fsf_req *);
+	struct sg_table		metadata_sgt;
+	struct scatterlist	metadata_sg;
 };
 
 static inline
