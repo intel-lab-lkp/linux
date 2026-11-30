@@ -3903,7 +3903,8 @@ reset_hw_out:
 static int ixgbe_get_pfa_module_tlv(struct ixgbe_hw *hw, u16 *module_tlv,
 				    u16 *module_tlv_len, u16 module_type)
 {
-	u16 pfa_len, pfa_ptr, pfa_end_ptr;
+	struct ixgbe_adapter *adapter = hw->back;
+	u16 pfa_len, pfa_ptr, max_tlv;
 	u16 next_tlv;
 	int err;
 
@@ -3915,12 +3916,18 @@ static int ixgbe_get_pfa_module_tlv(struct ixgbe_hw *hw, u16 *module_tlv,
 	if (err)
 		return err;
 
+	/* PFA length covers the length word, all TLVs and one trailing word */
+	if (check_add_overflow(pfa_ptr, pfa_len - 1, &max_tlv)) {
+		e_dev_warn("PFA at 0x%04x with length 0x%04x overflows 16-bit word space\n",
+			   pfa_ptr, pfa_len);
+		return -EINVAL;
+	}
+
 	/* Starting with first TLV after PFA length, iterate through the list
 	 * of TLVs to find the requested one.
 	 */
 	next_tlv = pfa_ptr + 1;
-	pfa_end_ptr = pfa_ptr + pfa_len;
-	while (next_tlv < pfa_end_ptr) {
+	while (next_tlv < max_tlv) {
 		u16 tlv_sub_module_type, tlv_len;
 
 		/* Read TLV type */
@@ -3945,10 +3952,47 @@ static int ixgbe_get_pfa_module_tlv(struct ixgbe_hw *hw, u16 *module_tlv,
 		/* Check next TLV, i.e. current TLV pointer + length + 2 words
 		 * (for current TLV's type and length).
 		 */
-		next_tlv = next_tlv + tlv_len + 2;
+		if (check_add_overflow(next_tlv, 2, &next_tlv) ||
+		    check_add_overflow(next_tlv, tlv_len, &next_tlv)) {
+			e_dev_warn("TLV type 0x%04x length 0x%04x overflows 16-bit word space\n",
+				   tlv_sub_module_type, tlv_len);
+			return -EINVAL;
+		}
 	}
 	/* Module does not exist */
 	return -ENODATA;
+}
+
+/**
+ * ixgbe_get_link_default_override - Get link default override from NVM
+ * @hw: pointer to hardware structure
+ * @link_options: pointer to the port's link options word to populate
+ *
+ * Read the link options word of this port's block in the Link Default
+ * Override TLV from the NVM PFA.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int ixgbe_get_link_default_override(struct ixgbe_hw *hw, u16 *link_options)
+{
+	u32 blk_start, blk_end;
+	u16 tlv, tlv_len;
+	int err;
+
+	err = ixgbe_get_pfa_module_tlv(hw, &tlv, &tlv_len,
+				       IXGBE_E610_SR_LINK_DEFAULT_OVERRIDE_PTR);
+	if (err)
+		return err;
+
+	blk_start = tlv + IXGBE_E610_SR_PFA_TLV_HDR_SIZE +
+		    hw->bus.func * IXGBE_E610_SR_PFA_LINK_OVERRIDE_WORDS;
+	blk_end = blk_start + IXGBE_E610_SR_PFA_LINK_OVERRIDE_WORDS;
+
+	if (blk_end > tlv + IXGBE_E610_SR_PFA_TLV_HDR_SIZE + tlv_len ||
+	    blk_end - 1 > U16_MAX)
+		return -ERANGE;
+
+	return ixgbe_read_ee_aci_e610(hw, blk_start, link_options);
 }
 
 /**
