@@ -296,7 +296,179 @@ static void test_percent_to_max_rounding(struct kunit *test)
 	KUNIT_EXPECT_LE(test, 4 * num_rounded_up, 3 * total);
 }
 
+struct test_ctrl_update {
+	struct rdt_resource resource;
+	struct mpam_resctrl_dom domains[2];
+	struct mpam_component components[2];
+	unsigned int calls[2];
+};
+
+static bool test_narrowing_enabled_stub(void)
+{
+	return true;
+}
+
+static int test_update_one_stub(struct rdt_resource *r,
+				struct rdt_ctrl_domain *d, u32 closid,
+				enum resctrl_conf_type type, u32 value)
+{
+	struct test_ctrl_update *state = kunit_get_current_test()->priv;
+	struct mpam_resctrl_dom *dom;
+
+	dom = container_of(d, struct mpam_resctrl_dom, resctrl_ctrl_dom);
+	state->calls[dom->ctrl_comp == &state->components[0] ? 0 : 1]++;
+	return 0;
+}
+
+static int test_update_domains_stub(struct rdt_resource *r, u32 id,
+				    bool group_init)
+{
+	struct rdt_ctrl_domain *d;
+	int ret;
+
+	list_for_each_entry(d, &r->ctrl_domains, hdr.list) {
+		struct mpam_resctrl_dom *dom;
+		enum resctrl_conf_type type;
+
+		dom = container_of(d, struct mpam_resctrl_dom,
+				   resctrl_ctrl_dom);
+		if (group_init && id &&
+		    mpam_component_uses_partid_narrowing(dom->ctrl_comp))
+			continue;
+		for (type = 0; type < CDP_NUM_TYPES; type++) {
+			struct resctrl_staged_config *cfg = &d->staged_config[type];
+
+			if (!cfg->have_new_ctrl)
+				continue;
+			ret = resctrl_arch_update_one(r, d, id, type,
+						      cfg->new_ctrl);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+
+static void test_mpam_mixed_domain_initialization(struct kunit *test)
+{
+	struct test_ctrl_update *state;
+	unsigned int i;
+	int ret;
+
+	state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, state);
+	test->priv = state;
+	INIT_LIST_HEAD(&state->resource.ctrl_domains);
+	state->components[1].uses_partid_narrowing = true;
+	for (i = 0; i < 2; i++) {
+		struct rdt_ctrl_domain *d = &state->domains[i].resctrl_ctrl_dom;
+
+		state->domains[i].ctrl_comp = &state->components[i];
+		INIT_LIST_HEAD(&d->hdr.list);
+		list_add_tail(&d->hdr.list, &state->resource.ctrl_domains);
+		d->staged_config[CDP_NONE].have_new_ctrl = true;
+	}
+	kunit_activate_static_stub(test, mpam_has_partid_narrowing,
+				   test_narrowing_enabled_stub);
+	kunit_activate_static_stub(test, resctrl_arch_update_domains_id,
+				   test_update_domains_stub);
+	kunit_activate_static_stub(test, resctrl_arch_update_one, test_update_one_stub);
+	cpus_read_lock();
+	ret = resctrl_arch_init_ctrl_domains(&state->resource, 4);
+	cpus_read_unlock();
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, state->calls[0], 1);
+	KUNIT_EXPECT_EQ(test, state->calls[1], 0);
+
+	memset(state->calls, 0, sizeof(state->calls));
+	cpus_read_lock();
+	ret = resctrl_arch_update_domains(&state->resource, 4);
+	cpus_read_unlock();
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, state->calls[0], 1);
+	KUNIT_EXPECT_EQ(test, state->calls[1], 1);
+
+	memset(state->calls, 0, sizeof(state->calls));
+	cpus_read_lock();
+	ret = resctrl_arch_init_ctrl_domains(&state->resource, 0);
+	cpus_read_unlock();
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, state->calls[0], 1);
+	KUNIT_EXPECT_EQ(test, state->calls[1], 1);
+}
+
+struct test_partid_operations {
+	struct mpam_class class;
+	struct mpam_component components[2];
+	struct mpam_class *saved_classes[RDT_NUM_RESOURCES];
+	bool saved_alloc_capable[RDT_NUM_RESOURCES];
+	unsigned int calls[2];
+};
+
+static void test_restore_resctrl_classes(void *arg)
+{
+	struct test_partid_operations *state = arg;
+	unsigned int i;
+
+	for (i = 0; i < RDT_NUM_RESOURCES; i++) {
+		mpam_resctrl_controls[i].class = state->saved_classes[i];
+		mpam_resctrl_controls[i].resctrl_res.alloc_capable =
+			state->saved_alloc_capable[i];
+	}
+}
+
+static int test_component_partid_op_stub(struct mpam_component *comp, u32 ctrl_id,
+					 enum mpam_partid_op op)
+{
+	struct test_partid_operations *state = kunit_get_current_test()->priv;
+	unsigned int index = comp == &state->components[0] ? 0 : 1;
+
+	state->calls[index]++;
+	return index ? 0 : -EIO;
+}
+
+static void test_mpam_abort_all_components(struct kunit *test)
+{
+	struct test_partid_operations *state;
+	unsigned int i;
+	int ret;
+
+	state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, state);
+	test->priv = state;
+	INIT_LIST_HEAD(&state->class.components);
+	for (i = 0; i < 2; i++) {
+		INIT_LIST_HEAD(&state->components[i].class_list);
+		list_add_tail(&state->components[i].class_list, &state->class.components);
+	}
+	for (i = 0; i < RDT_NUM_RESOURCES; i++) {
+		state->saved_classes[i] = mpam_resctrl_controls[i].class;
+		state->saved_alloc_capable[i] =
+			mpam_resctrl_controls[i].resctrl_res.alloc_capable;
+		mpam_resctrl_controls[i].class = NULL;
+	}
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
+							test_restore_resctrl_classes, state), 0);
+	mpam_resctrl_controls[RDT_RESOURCE_L3].class = &state->class;
+	mpam_resctrl_controls[RDT_RESOURCE_L3].resctrl_res.alloc_capable = true;
+	kunit_activate_static_stub(test, mpam_component_partid_op,
+				   test_component_partid_op_stub);
+	ret = mpam_all_components_partid_op(4, MPAM_PARTID_ABORT);
+	KUNIT_EXPECT_EQ(test, ret, -EIO);
+	KUNIT_EXPECT_EQ(test, state->calls[0], 1);
+	KUNIT_EXPECT_EQ(test, state->calls[1], 1);
+
+	memset(state->calls, 0, sizeof(state->calls));
+	ret = mpam_all_components_partid_op(4, MPAM_PARTID_COMMIT);
+	KUNIT_EXPECT_EQ(test, ret, -EIO);
+	KUNIT_EXPECT_EQ(test, state->calls[0], 1);
+	KUNIT_EXPECT_EQ(test, state->calls[1], 0);
+}
+
 static struct kunit_case mpam_resctrl_test_cases[] = {
+	KUNIT_CASE(test_mpam_mixed_domain_initialization),
+	KUNIT_CASE(test_mpam_abort_all_components),
 	KUNIT_CASE(test_get_mba_granularity),
 	KUNIT_CASE_PARAM(test_mbw_max_to_percent, test_percent_value_gen_params),
 	KUNIT_CASE_PARAM(test_percent_to_mbw_max, test_percent_value_gen_params),

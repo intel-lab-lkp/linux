@@ -5,6 +5,7 @@
 
 #include <linux/acpi.h>
 #include <linux/atomic.h>
+#include <kunit/static_stub.h>
 #include <linux/arm_mpam.h>
 #include <linux/bitfield.h>
 #include <linux/bitmap.h>
@@ -2201,6 +2202,7 @@ static int mpam_get_msc_preferred_cpu(struct mpam_msc *msc)
 
 static int mpam_touch_msc(struct mpam_msc *msc, int (*fn)(void *a), void *arg)
 {
+	KUNIT_STATIC_STUB_REDIRECT(mpam_touch_msc, msc, fn, arg);
 	if (msc->iface != MPAM_IFACE_MMIO)
 		return fn(arg);
 
@@ -2983,6 +2985,7 @@ bool mpam_component_uses_partid_narrowing(struct mpam_component *comp)
 
 bool mpam_has_partid_narrowing(void)
 {
+	KUNIT_STATIC_STUB_REDIRECT(mpam_has_partid_narrowing);
 	return partid_narrowing_enabled;
 }
 
@@ -3358,6 +3361,7 @@ static int mpam_remove_code_root(bool pending_only)
 
 static void mpam_fail_partid_mapping(void)
 {
+	KUNIT_STATIC_STUB_REDIRECT(mpam_fail_partid_mapping);
 	WRITE_ONCE(partid_mapping_failed, true);
 	mpam_disable_reason = "Failed to restore MPAM controller state.";
 	schedule_work(&mpam_broken_work);
