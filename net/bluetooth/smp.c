@@ -785,6 +785,7 @@ static void smp_failure(struct l2cap_conn *conn, u8 reason)
 			     &reason);
 
 	mgmt_auth_failed(hcon, HCI_ERROR_AUTH_FAILURE);
+	l2cap_security_failure(conn);
 
 	if (chan->data)
 		smp_chan_destroy(conn);
@@ -1365,8 +1366,8 @@ static void smp_distribute_keys(struct smp_chan *smp)
 
 	set_bit(SMP_FLAG_COMPLETE, &smp->flags);
 	smp_notify_keys(conn);
-
 	smp_chan_destroy(conn);
+	l2cap_security_recheck(conn);
 }
 
 static void smp_timeout(struct work_struct *work)
