@@ -154,6 +154,9 @@ u8 mpam_pmg_max;
 static bool partid_max_init, partid_max_published;
 static DEFINE_SPINLOCK(partid_max_lock);
 static DEFINE_MUTEX(partid_map_lock);
+static bool partid_narrowing_enabled;
+static bool partid_mapping_failed;
+static void mpam_fail_partid_mapping(void);
 
 /*
  * mpam is enabled once all devices have been probed from CPU online callbacks,
@@ -2116,6 +2119,31 @@ static int mpam_save_mbwu_state(void *arg)
 	return 0;
 }
 
+struct mpam_partid_map_arg {
+	struct mpam_msc		*msc;
+	u16			partid;
+	u16			intpartid;
+};
+
+static int __mpam_set_partid_map(void *_arg)
+{
+	struct mpam_partid_map_arg *arg = _arg;
+	struct mpam_msc *msc = arg->msc;
+	u32 partsel;
+	int ret;
+
+	guard(mutex)(&msc->part_sel_lock);
+
+	/* MPAMCFG_INTPARTID is selected by PARTID, but not by RIS. */
+	partsel = FIELD_PREP(MPAMCFG_PART_SEL_PARTID_SEL, arg->partid);
+	ret = __mpam_part_sel_raw(partsel, msc);
+	if (ret)
+		return ret;
+
+	return mpam_write_partsel_reg(msc, INTPARTID,
+				MPAMCFG_INTPARTID_INTERNAL | arg->intpartid);
+}
+
 /*
  * Called via smp_call_on_cpu() to prevent migration, while still being
  * pre-emptible. Caller must hold mpam_srcu.
@@ -2125,6 +2153,7 @@ static int mpam_reset_ris(void *arg)
 	u16 partid_max;
 	struct mpam_config reset_cfg = {};
 	struct mpam_msc_ris *ris = arg;
+	struct mpam_msc *msc = ris->vmsc->msc;
 	int ret;
 
 	if (ris->in_reset_state)
@@ -2134,7 +2163,16 @@ static int mpam_reset_ris(void *arg)
 	partid_max = mpam_partid_max;
 	spin_unlock(&partid_max_lock);
 	for (u32 partid = 0; partid <= partid_max; partid++) {
-		ret = mpam_reprogram_ris_partid(ris, partid, &reset_cfg);
+		if (!msc->partid_to_intpartid) {
+			ret = mpam_reprogram_ris_partid(ris, partid, &reset_cfg);
+			if (ret)
+				return ret;
+			continue;
+		}
+
+		if (!test_bit(partid, msc->partid_has_entry))
+			continue;
+		ret = mpam_reprogram_ris_mapped_partid(ris, partid, &reset_cfg);
 		if (ret)
 			return ret;
 	}
@@ -2194,6 +2232,7 @@ static int __write_internal_config(void *arg)
 static void mpam_reprogram_msc(struct mpam_msc *msc)
 {
 	bool reset;
+	int ret = 0;
 	struct mpam_config *cfg;
 	struct mpam_msc_ris *ris;
 	struct mpam_write_config_arg arg;
@@ -2208,7 +2247,9 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 	list_for_each_entry_srcu(ris, &msc->ris, msc_list,
 				 srcu_read_lock_held(&mpam_srcu)) {
 		if (!mpam_is_enabled() && !ris->in_reset_state) {
-			mpam_touch_msc(msc, &mpam_reset_ris, ris);
+			ret = mpam_touch_msc(msc, &mpam_reset_ris, ris);
+			if (ret)
+				goto out_unlock;
 			ris->in_reset_state = true;
 			continue;
 		}
@@ -2217,19 +2258,48 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 		arg.ris = ris;
 		reset = true;
 		for (u32 partid = 0; partid <= mpam_partid_max; partid++) {
+			if (msc->partid_to_intpartid &&
+			    !test_bit(partid, msc->partid_has_entry))
+				continue;
+
 			cfg = &ris->vmsc->comp->cfg[partid];
 			if (!bitmap_empty(cfg->features, MPAM_FEATURE_LAST))
 				reset = false;
 
 			arg.partid = partid;
-			mpam_touch_msc(msc, __write_config, &arg);
+			if (msc->partid_to_intpartid)
+				ret = mpam_touch_msc(msc, __write_internal_config, &arg);
+			else
+				ret = mpam_touch_msc(msc, __write_config, &arg);
+			if (ret)
+				goto out_unlock;
 		}
 		ris->in_reset_state = reset;
 
 		if (mpam_has_feature(mpam_feat_msmon_mbwu, &ris->props))
 			mpam_touch_msc(msc, &mpam_restore_mbwu_state, ris);
 	}
+
+	if (msc->partid_to_intpartid) {
+		for (u32 partid = 0; partid <= mpam_partid_max; partid++) {
+			struct mpam_partid_map_arg map_arg = {
+				.msc = msc,
+				.partid = partid,
+				.intpartid = msc->partid_to_intpartid[0],
+			};
+
+			if (test_bit(partid, msc->partid_has_entry))
+				map_arg.intpartid =
+					msc->partid_to_intpartid[partid];
+			ret = mpam_touch_msc(msc, __mpam_set_partid_map, &map_arg);
+			if (ret)
+				goto out_unlock;
+		}
+	}
+out_unlock:
 	mutex_unlock(&msc->cfg_lock);
+	if (ret)
+		mpam_fail_partid_mapping();
 }
 
 static int mpam_enable_msc_ecr(void *_msc)
@@ -2887,6 +2957,23 @@ bool mpam_component_uses_partid_narrowing(struct mpam_component *comp)
 	return comp->uses_partid_narrowing;
 }
 
+bool mpam_has_partid_narrowing(void)
+{
+	return partid_narrowing_enabled;
+}
+
+bool mpam_partid_mapping_failed(void)
+{
+	return READ_ONCE(partid_mapping_failed);
+}
+
+static void mpam_fail_partid_mapping(void)
+{
+	WRITE_ONCE(partid_mapping_failed, true);
+	mpam_disable_reason = "Failed to restore MPAM controller state.";
+	schedule_work(&mpam_broken_work);
+}
+
 static bool __mpam_component_has_partid_entries(struct mpam_component *comp,
 						u16 logical_partid)
 {
@@ -3014,31 +3101,6 @@ int mpam_prepare_partid_entries(struct mpam_component *comp,
 	return 0;
 }
 
-struct mpam_partid_map_arg {
-	struct mpam_msc		*msc;
-	u16			partid;
-	u16			intpartid;
-};
-
-static int __mpam_set_partid_map(void *_arg)
-{
-	struct mpam_partid_map_arg *arg = _arg;
-	struct mpam_msc *msc = arg->msc;
-	u32 partsel;
-	int ret;
-
-	guard(mutex)(&msc->part_sel_lock);
-
-	/* MPAMCFG_INTPARTID is selected by PARTID, but not by RIS. */
-	partsel = FIELD_PREP(MPAMCFG_PART_SEL_PARTID_SEL, arg->partid);
-	ret = __mpam_part_sel_raw(partsel, msc);
-	if (ret)
-		return ret;
-
-	return mpam_write_partsel_reg(msc, INTPARTID,
-				MPAMCFG_INTPARTID_INTERNAL | arg->intpartid);
-}
-
 static int mpam_set_msc_partid_map(struct mpam_msc *msc, u16 logical_partid,
 				   u16 intpartid)
 {
@@ -3078,7 +3140,9 @@ static int mpam_configure_msc_partid(struct mpam_msc *msc, u16 logical_partid,
 			.partid = logical_partid,
 		};
 
-		mpam_copy_partid_config(&comp->cfg[logical_partid], &comp->cfg[root_partid]);
+		if (logical_partid != root_partid)
+			mpam_copy_partid_config(&comp->cfg[logical_partid],
+						&comp->cfg[root_partid]);
 
 		ret = mpam_touch_msc(msc, __write_internal_config, &arg);
 		if (ret)
@@ -3239,11 +3303,15 @@ static void mpam_enable_set_partid_narrowing(struct list_head *classes)
 	bool changed;
 
 	lockdep_assert_held(&mpam_list_lock);
+	partid_narrowing_enabled = false;
 
 	list_for_each_entry(class, classes, classes_list) {
-		list_for_each_entry(comp, &class->components, class_list)
+		if (class->type == MPAM_CLASS_UNKNOWN)
+			continue;
+		list_for_each_entry(comp, &class->components, class_list) {
 			comp->uses_partid_narrowing =
 				mpam_component_all_mscs_narrow(comp);
+		}
 	}
 
 	/* An MSC has one mapping table, including when components share it. */
@@ -3261,6 +3329,50 @@ static void mpam_enable_set_partid_narrowing(struct list_head *classes)
 			}
 		}
 	} while (changed);
+
+	list_for_each_entry(class, classes, classes_list) {
+		list_for_each_entry(comp, &class->components, class_list)
+			partid_narrowing_enabled |= comp->uses_partid_narrowing;
+	}
+}
+
+static int mpam_init_msc_partid_mappings(struct mpam_msc *msc)
+{
+	u32 partid;
+	int ret;
+
+	if (!msc->partid_to_intpartid)
+		return 0;
+
+	ret = mpam_configure_msc_partid(msc, 0, 0);
+	if (ret)
+		return ret;
+
+	for (partid = 0; partid <= mpam_partid_max; partid++) {
+		u16 intpartid = msc->partid_to_intpartid[0];
+
+		ret = mpam_set_msc_partid_map(msc, partid, intpartid);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int mpam_init_partid_mappings(void)
+{
+	struct mpam_msc *msc;
+
+	guard(srcu)(&mpam_srcu);
+	list_for_each_entry_srcu(msc, &mpam_all_msc, all_msc_list,
+				 srcu_read_lock_held(&mpam_srcu)) {
+		int ret = mpam_init_msc_partid_mappings(msc);
+
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 /*
@@ -3703,6 +3815,8 @@ static void mpam_enable_once(void)
 		}
 	} while (0);
 	mutex_unlock(&mpam_list_lock);
+	if (!err)
+		err = mpam_init_partid_mappings();
 	cpus_read_unlock();
 
 	if (!err) {
@@ -3918,7 +4032,11 @@ int mpam_apply_config(struct mpam_component *comp, u16 partid,
 		list_for_each_entry_srcu(ris, &vmsc->ris, vmsc_list,
 					 srcu_read_lock_held(&mpam_srcu)) {
 			arg.ris = ris;
-			ret = mpam_touch_msc(msc, __write_config, &arg);
+			if (comp->uses_partid_narrowing)
+				ret = mpam_touch_msc(msc,
+						     __write_internal_config, &arg);
+			else
+				ret = mpam_touch_msc(msc, __write_config, &arg);
 			if (ret)
 				return ret;
 			ris->in_reset_state = false;
