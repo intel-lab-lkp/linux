@@ -228,15 +228,12 @@ for ORIG_MERGE_FILE in $MERGE_LIST ; do
 			next
 		}
 
-		# Values equal - redundant
-		if (prev_val == new_val) {
+		# Values equal - redundant (including both forms of n)
+		notset_val = "# " cfg " is not set"
+		if (prev_val == new_val ||
+		    (prev_val == cfg "=n" && new_val == notset_val) ||
+		    (prev_val == notset_val && new_val == cfg "=n")) {
 			warn_redundant(cfg)
-			next
-		}
-
-		# "=n" is the same as "is not set"
-		if (prev_val ~ /=n$/ && new_val ~ / is not set$/) {
-			print $0 >> outfile
 			next
 		}
 
