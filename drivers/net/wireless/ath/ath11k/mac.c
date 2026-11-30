@@ -7854,6 +7854,22 @@ ath11k_mac_update_vif_chan(struct ath11k *ar,
 				    arvif->vdev_id, ret);
 			continue;
 		}
+
+		/* After a channel switch the firmware goes on sending group
+		 * addressed frames under the key index it used before, and
+		 * the first group key command after the switch does not
+		 * change that: stations that join after the next rekey could
+		 * not decrypt them until the rekey after it. Set the group
+		 * keys again as they are, so that the next new key is taken.
+		 * This neither restarts their packet numbers nor changes the
+		 * key in use.
+		 */
+		if (arvif->vdev_type == WMI_VDEV_TYPE_AP) {
+			ret = ath11k_set_group_keys(arvif);
+			if (ret)
+				ath11k_warn(ab, "failed to set group keys of vdev %d after channel switch: %d\n",
+					    arvif->vdev_id, ret);
+		}
 	}
 
 	/* Restart the internal monitor vdev on new channel */
