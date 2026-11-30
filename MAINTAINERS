@@ -1765,6 +1765,7 @@ L:	linux@analog.com
 L:	linux-iio@vger.kernel.org
 S:	Supported
 W:	https://ez.analog.com/linux-software-drivers
+F:	Documentation/devicetree/bindings/iio/frequency/adi,ad9523-1.yaml
 F:	drivers/iio/frequency/ad9523.c
 
 ANALOG DEVICES INC AD9739a DRIVER
