@@ -977,6 +977,11 @@ struct intel_link_m_n {
 	u32 link_n;
 	/* Wa_14021768792 for linkm/n ratio > 10 */
 	bool bypass_m_n_ratio_limit;
+	/*
+	 * Wa_14027342164: Data end of line shifted left, requiring the
+	 * Audio Hblank Early adjustment. Computed only, not read out.
+	 */
+	bool msa_wa_shift_left;
 };
 
 struct intel_csc_matrix {

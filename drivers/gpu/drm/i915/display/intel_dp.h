@@ -250,4 +250,8 @@ void intel_dp_link_cleanup(struct intel_dp *intel_dp);
 void intel_dp_check_m_n_ratio(const struct intel_crtc_state *crtc_state,
 			      struct intel_link_m_n *m_n);
 
+int intel_dp_msa_wa_compute_m_n(const struct intel_crtc_state *crtc_state,
+				int link_rate, int lane_count, int link_bpp_x16,
+				bool dsc, struct intel_link_m_n *m_n);
+
 #endif /* __INTEL_DP_H__ */
