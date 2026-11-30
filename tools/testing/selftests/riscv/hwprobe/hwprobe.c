@@ -9,7 +9,7 @@ int main(int argc, char **argv)
 	long out;
 
 	ksft_print_header();
-	ksft_set_plan(6);
+	ksft_set_plan(7);
 
 	/* Fake the CPU_SET ops. */
 	cpus = -1;
@@ -55,12 +55,14 @@ int main(int argc, char **argv)
 			 "Existing key is maintained\n");
 
 	pairs[0].key = 0x5555;
+	pairs[0].value = 1;
 	pairs[1].key = 1;
 	pairs[1].value = 0xAAAA;
 	out = riscv_hwprobe(pairs, 2, 0, 0, 0);
-	ksft_test_result(out == 0 && pairs[0].key == -1 &&
-			 pairs[1].key == 1 && pairs[1].value != 0xAAAA,
-			 "Unknown key overwritten with -1 and doesn't block other elements\n");
+	ksft_test_result(out == 0 && pairs[0].key == -1 && pairs[0].value == 0,
+			 "Unknown key returns (-1, 0)\n");
+	ksft_test_result(out == 0 && pairs[1].key == 1 && pairs[1].value != 0xAAAA,
+			 "Unknown key does not block the next key\n");
 
 	pairs[0].key = RISCV_HWPROBE_KEY_IMA_EXT_0;
 	out = riscv_hwprobe(pairs, 1, 0, 0, 0);
