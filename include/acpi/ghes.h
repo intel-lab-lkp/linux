@@ -54,6 +54,23 @@ enum {
 	GHES_SEV_PANIC = 0x3,
 };
 
+static inline int ghes_severity(int severity)
+{
+	switch (severity) {
+	case CPER_SEV_INFORMATIONAL:
+		return GHES_SEV_NO;
+	case CPER_SEV_CORRECTED:
+		return GHES_SEV_CORRECTED;
+	case CPER_SEV_RECOVERABLE:
+		return GHES_SEV_RECOVERABLE;
+	case CPER_SEV_FATAL:
+		return GHES_SEV_PANIC;
+	default:
+		/* Unknown, go panic */
+		return GHES_SEV_PANIC;
+	}
+}
+
 #ifdef CONFIG_ACPI_APEI_GHES
 /**
  * ghes_register_vendor_record_notifier - register a notifier for vendor
