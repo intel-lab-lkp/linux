@@ -114,9 +114,9 @@ RFC 4506 Section 6 contains a BNF grammar of the XDR specification
 language. The grammar has been adapted for use by the Python Lark
 module.
 
-The xdr.ebnf file in this directory contains the grammar used to
-parse XDR specifications. xdrgen configures Lark using the grammar
-in xdr.ebnf. Lark parses the target XDR specification using this
+The xdr.lark file in the grammars/ directory contains the grammar used
+to parse XDR specifications. xdrgen configures Lark using the grammar
+in xdr.lark. Lark parses the target XDR specification using this
 grammar, creating a parse tree.
 
 xdrgen then transforms the parse tree into an abstract syntax tree.
