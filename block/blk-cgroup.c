@@ -1944,7 +1944,8 @@ static void blkcg_maybe_throttle_blkg(struct blkcg_gq *blkg, bool use_memdelay)
 	int tok;
 
 	while (blkg->parent) {
-		int use_delay = atomic_read(&blkg->use_delay);
+		/* Pairs with atomic_try_cmpxchg() in blkcg_set_delay(). */
+		int use_delay = atomic_read_acquire(&blkg->use_delay);
 
 		if (use_delay) {
 			u64 this_delay;

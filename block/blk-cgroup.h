@@ -437,11 +437,11 @@ static inline void blkcg_set_delay(struct blkcg_gq *blkg, u64 delay)
 {
 	int old = atomic_read(&blkg->use_delay);
 
+	atomic64_set(&blkg->delay_nsec, delay);
+
 	/* We only want 1 person setting the congestion count for this blkg. */
 	if (!old && atomic_try_cmpxchg(&blkg->use_delay, &old, -1))
 		blkcg_inc_congestion_count(blkg->blkcg);
-
-	atomic64_set(&blkg->delay_nsec, delay);
 }
 
 /**
