@@ -30,9 +30,9 @@ struct onie_tlv {
 	u8 len;
 } __packed;
 
-static const char *onie_tlv_cell_name(u8 type)
+static const char *onie_tlv_cell_name(const struct onie_tlv *tlv)
 {
-	switch (type) {
+	switch (tlv->type) {
 	case 0x21:
 		return "product-name";
 	case 0x22:
@@ -40,7 +40,7 @@ static const char *onie_tlv_cell_name(u8 type)
 	case 0x23:
 		return "serial-number";
 	case 0x24:
-		return "mac-address";
+		return tlv->len == ETH_ALEN ? "mac-address" : NULL;
 	case 0x25:
 		return "manufacture-date";
 	case 0x26:
@@ -117,7 +117,7 @@ static int onie_tlv_add_cells(struct device *dev, struct nvmem_device *nvmem,
 			break;
 		}
 
-		cell.name = onie_tlv_cell_name(tlv.type);
+		cell.name = onie_tlv_cell_name(&tlv);
 		if (!cell.name)
 			goto next;
 
