@@ -369,11 +369,11 @@ static int ar0521_set_stream(struct ar0521_dev *sensor, bool on)
 		ret = ar0521_write_reg(sensor, AR0521_REG_RESET,
 				       AR0521_REG_RESET_DEFAULTS);
 		if (ret)
-			return ret;
+			goto err;
 
 		ret = ar0521_set_geometry(sensor);
 		if (ret)
-			return ret;
+			goto err;
 
 		ret = ar0521_pll_config(sensor);
 		if (ret)
