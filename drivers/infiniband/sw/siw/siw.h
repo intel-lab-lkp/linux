@@ -478,6 +478,11 @@ struct siw_qp {
 #define rx_type(wqe) ((wqe)->rqe.opcode)
 #define tx_flags(wqe) ((wqe)->sqe.flags)
 
+static inline u64 siw_read_wire_offset(const struct siw_qp *qp, u64 laddr)
+{
+	return rdma_is_kernel_res(&qp->base_qp.res) ? 0 : laddr;
+}
+
 struct iwarp_msg_info {
 	int hdr_len;
 	struct iwarp_ctrl ctrl;

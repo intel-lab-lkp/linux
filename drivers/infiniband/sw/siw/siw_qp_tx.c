@@ -118,6 +118,7 @@ static int siw_qp_prepare_tx(struct siw_iwarp_tx *c_tx)
 {
 	struct siw_wqe *wqe = &c_tx->wqe_active;
 	char *crc = NULL;
+	u64 sink_to;
 	int data = 0;
 
 	switch (tx_type(wqe)) {
@@ -133,8 +134,9 @@ static int siw_qp_prepare_tx(struct siw_iwarp_tx *c_tx)
 			htonl(++c_tx->ddp_msn[RDMAP_UNTAGGED_QN_RDMA_READ]);
 		c_tx->pkt.rreq.ddp_mo = 0;
 		c_tx->pkt.rreq.sink_stag = htonl(wqe->sqe.sge[0].lkey);
-		c_tx->pkt.rreq.sink_to =
-			cpu_to_be64(wqe->sqe.sge[0].laddr);
+		sink_to = siw_read_wire_offset(tx_qp(c_tx),
+					       wqe->sqe.sge[0].laddr);
+		c_tx->pkt.rreq.sink_to = cpu_to_be64(sink_to);
 		c_tx->pkt.rreq.source_stag = htonl(wqe->sqe.rkey);
 		c_tx->pkt.rreq.source_to = cpu_to_be64(wqe->sqe.raddr);
 		c_tx->pkt.rreq.read_size = htonl(wqe->sqe.sge[0].length);

@@ -174,7 +174,8 @@ static int siw_rresp_check_ntoh(struct siw_rx_stream *srx,
 
 	if (frx->first_ddp_seg) {
 		srx->ddp_stag = wqe->sqe.sge[0].lkey;
-		srx->ddp_to = wqe->sqe.sge[0].laddr;
+		srx->ddp_to = siw_read_wire_offset(rx_qp(srx),
+						   wqe->sqe.sge[0].laddr);
 		frx->pbl_idx = 0;
 	}
 	/* Below checks extend beyond the semantics of DDP, and
