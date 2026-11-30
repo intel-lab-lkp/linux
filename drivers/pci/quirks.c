@@ -6634,3 +6634,26 @@ static void pci_mask_replay_timer_timeout(struct pci_dev *pdev)
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_GLI, 0x9750, pci_mask_replay_timer_timeout);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_GLI, 0x9755, pci_mask_replay_timer_timeout);
 #endif
+
+/*
+ * Some commercial NVMe devices do not honor their Max_Read_Request_Size: they
+ * issue Memory Read Requests with length larger than the MRRS the kernel set
+ * (while under PERFORMANCE mode, the kernel sets MRRS <= MPS), which breaks
+ * PCIe spec (v6.3), Sec 7.5.3.4.
+ *
+ * Under PERFORMANCE mode, the upstream Root Port may be set with a larger MPS
+ * than the device, so it could reply CplD packets with length larger than
+ * device's MPS.  The device then reports them as Malformed TLPs, raising PCIe
+ * RAS error or Machine Check Error(for x86 platform).
+ *
+ * Flag such devices so that later on its corresponding Root Port's MPS can be
+ * limited down to match the device, keeping CplD packet's length within the
+ * device's MPS.
+ *
+ * This only affects PCIE_BUS_PERFORMANCE mode.
+ */
+static void quirk_broken_mrrs(struct pci_dev *dev)
+{
+	dev->broken_mrrs = 1;
+}
+DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_SAMSUNG, 0xa80a, quirk_broken_mrrs);

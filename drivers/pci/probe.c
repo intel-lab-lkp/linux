@@ -3033,6 +3033,23 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 }
 
 /*
+ * Find the smallest mps of devices with broken MRRS function
+ * under a Root Port, if they exist
+ */
+static int pcie_find_sbmps(struct pci_dev *dev, void *data)
+{
+	u8 *sbmps = data;
+
+	if (!pci_is_pcie(dev))
+		return 0;
+
+	if (dev->broken_mrrs && *sbmps > dev->pcie_mpss)
+		*sbmps = dev->pcie_mpss;
+
+	return 0;
+}
+
+/*
  * pcie_bus_configure_settings() requires that pci_walk_bus work in a top-down,
  * parents then children fashion.  If this changes, then this code will not
  * work as designed.
@@ -3040,11 +3057,12 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 void pcie_bus_configure_settings(struct pci_bus *bus)
 {
 	u8 smpss = 0;
+	struct pci_dev *bridge = bus->self;
 
-	if (!bus->self)
+	if (!bridge)
 		return;
 
-	if (!pci_is_pcie(bus->self))
+	if (!pci_is_pcie(bridge))
 		return;
 
 	/*
@@ -3056,13 +3074,39 @@ void pcie_bus_configure_settings(struct pci_bus *bus)
 		smpss = 0;
 
 	if (pcie_bus_config == PCIE_BUS_SAFE) {
-		smpss = bus->self->pcie_mpss;
+		smpss = bridge->pcie_mpss;
 
-		pcie_find_smpss(bus->self, &smpss);
+		pcie_find_smpss(bridge, &smpss);
 		pci_walk_bus(bus, pcie_find_smpss, &smpss);
 	}
 
-	pcie_bus_configure_set(bus->self, &smpss);
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE &&
+	    pci_pcie_type(bridge) == PCI_EXP_TYPE_ROOT_PORT) {
+		u8 sbmps = bridge->pcie_mpss;
+
+		/*
+		 * There are devices with broken MRRS function, that they issue
+		 * Memory Read Requests with length larger than their MRRS, and
+		 * the corresponding Root Port may return CplD packet with
+		 * length larger than device's MPS, triggering "Malformed TLP"
+		 * AER error.
+		 *
+		 * Limit Root Port's MPS/MRRS down to the smallest mps of all
+		 * broken devices under it to avoid such issue.
+		 */
+		pci_walk_bus(bus, pcie_find_sbmps, &sbmps);
+		if (pcie_set_mps(bridge, 128 << sbmps))
+			pci_warn(bridge, "Can't set Max Payload Size to %d\n",
+				 128 << sbmps);
+
+		pcie_write_mrrs(bridge);
+		pci_info(bridge, "Max Payload Size set to %4d/%4d, Max Read Rq %4d\n",
+			 pcie_get_mps(bridge), 128 << bridge->pcie_mpss,
+			 pcie_get_readrq(bridge));
+	} else {
+		pcie_bus_configure_set(bridge, &smpss);
+	}
+
 	pci_walk_bus(bus, pcie_bus_configure_set, &smpss);
 }
 EXPORT_SYMBOL_GPL(pcie_bus_configure_settings);
