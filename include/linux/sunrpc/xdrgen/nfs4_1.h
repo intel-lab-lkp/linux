@@ -248,10 +248,6 @@ typedef enum open_args_createmode4 open_args_createmode4;
 
 typedef struct open_arguments4 fattr4_open_arguments;
 
-/*
- * Determine what OPEN supports.
- */
-
 enum { FATTR4_OPEN_ARGUMENTS = 86 };
 
 enum { OPEN4_RESULT_NO_OPEN_STATEID = 0x00000010 };
@@ -259,11 +255,6 @@ enum { OPEN4_RESULT_NO_OPEN_STATEID = 0x00000010 };
 typedef struct nfstime4 fattr4_time_deleg_access;
 
 typedef struct nfstime4 fattr4_time_deleg_modify;
-
-/*
- * New RECOMMENDED Attribute for
- * delegation caching of times
- */
 
 enum { FATTR4_TIME_DELEG_ACCESS = 84 };
 
@@ -356,10 +347,6 @@ typedef struct {
 	u32 count;
 	struct posixace4 *element;
 } fattr4_posix_access_acl;
-
-/*
- * New for POSIX ACL extension
- */
 
 enum { FATTR4_ACL_TRUEFORM = 89 };
 

@@ -78,9 +78,6 @@ definition              : constant_def
                         | type_def
                         | program_def
                         | pragma_def
-                        | passthru_def
-
-passthru_def            : PASSTHRU
 
 //
 // RPC program definitions not specified in RFC 4506
@@ -121,6 +118,7 @@ hexadecimal_constant    : /0x([a-f]|[A-F]|[0-9])+/
 octal_constant          : /0[0-7]+/
 
 PASSTHRU                : /%.*/
+%ignore PASSTHRU
 
 %import common.C_COMMENT
 %ignore C_COMMENT
