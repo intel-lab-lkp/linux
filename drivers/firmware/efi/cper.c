@@ -353,22 +353,21 @@ int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg)
 }
 EXPORT_SYMBOL_GPL(cper_mem_err_location);
 
-int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg)
+int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg, size_t len)
 {
-	u32 len, n;
+	u32 n;
 	const char *bank = NULL, *device = NULL;
 
-	if (!msg || !(mem->validation_bits & CPER_MEM_VALID_MODULE_HANDLE))
+	if (!msg || !len || !(mem->validation_bits & CPER_MEM_VALID_MODULE_HANDLE))
 		return 0;
 
-	len = CPER_REC_LEN;
 	dmi_memdev_name(mem->mem_dev_handle, &bank, &device);
 	if (bank && device)
-		n = snprintf(msg, len, "DIMM location: %s %s ", bank, device);
+		n = scnprintf(msg, len, "DIMM location: %s %s ", bank, device);
 	else
-		n = snprintf(msg, len,
-			     "DIMM location: not present. DMI handle: 0x%.4x ",
-			     mem->mem_dev_handle);
+		n = scnprintf(msg, len,
+			      "DIMM location: not present. DMI handle: 0x%.4x ",
+			      mem->mem_dev_handle);
 
 	return n;
 }
@@ -422,7 +421,7 @@ const char *cper_mem_err_unpack(struct trace_seq *p,
 
 	if (cper_mem_err_location(cmem, rcd_decode_str))
 		trace_seq_printf(p, "%s", rcd_decode_str);
-	if (cper_dimm_err_location(cmem, rcd_decode_str))
+	if (cper_dimm_err_location(cmem, rcd_decode_str, sizeof(rcd_decode_str)))
 		trace_seq_printf(p, "%s", rcd_decode_str);
 	trace_seq_putc(p, '\0');
 
@@ -459,7 +458,7 @@ static void cper_print_mem(const char *pfx, const struct cper_sec_mem_err *mem,
 		printk("%s""error_type: %d, %s\n", pfx, etype,
 		       cper_mem_err_type_str(etype));
 	}
-	if (cper_dimm_err_location(&cmem, rcd_decode_str))
+	if (cper_dimm_err_location(&cmem, rcd_decode_str, sizeof(rcd_decode_str)))
 		printk("%s%s\n", pfx, rcd_decode_str);
 }
 

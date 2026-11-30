@@ -276,6 +276,7 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 	struct mem_ctl_info *mci;
 	unsigned long sev = val;
 	struct ghes_pvt *pvt;
+	size_t len;
 	unsigned long flags;
 	char *p;
 
@@ -347,21 +348,23 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 		e->grain = ~mem_err->physical_addr_mask + 1;
 
 	/* Memory error location, mapped on e->location */
-	p = e->location;
 	cper_mem_err_pack(mem_err, &cmem);
+
+	len = sizeof(e->location);
+	p = e->location;
 	p += cper_mem_err_location(&cmem, p);
 
 	if (mem_err->validation_bits & CPER_MEM_VALID_MODULE_HANDLE) {
 		struct dimm_info *dimm;
 
-		p += cper_dimm_err_location(&cmem, p);
+		p += cper_dimm_err_location(&cmem, p, len - (p - e->location));
 		dimm = find_dimm_by_handle(mci, mem_err->mem_dev_handle);
 		if (dimm) {
 			e->top_layer = dimm->idx;
 			strscpy(e->label, dimm->label);
 		}
 	}
-	if (p > e->location)
+	if (p > e->location && p[-1] == ' ')
 		*(p - 1) = '\0';
 
 	if (!*e->label)
