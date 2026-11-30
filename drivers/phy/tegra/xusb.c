@@ -235,6 +235,7 @@ int tegra_xusb_pad_register(struct tegra_xusb_pad *pad,
 		lane = pad->ops->probe(pad, np, i);
 		if (IS_ERR(lane)) {
 			phy_destroy(pad->lanes[i]);
+			of_node_put(np);
 			err = PTR_ERR(lane);
 			goto remove;
 		}
