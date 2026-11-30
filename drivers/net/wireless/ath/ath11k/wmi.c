@@ -2584,10 +2584,8 @@ int ath11k_wmi_send_scan_chan_list_cmd(struct ath11k *ar,
 		max_chan_limit = (wmi->wmi_ab->max_msg_len[ar->pdev_idx] - len) /
 			sizeof(*chan_info);
 
-		if (chan_list->nallchans > max_chan_limit)
-			num_send_chans = max_chan_limit;
-		else
-			num_send_chans = chan_list->nallchans;
+		num_send_chans = min3(chan_list->nallchans, max_chan_limit,
+				      ATH11K_WMI_MAX_NUM_CHAN_PER_CMD);
 
 		chan_list->nallchans -= num_send_chans;
 		len += sizeof(*chan_info) * num_send_chans;

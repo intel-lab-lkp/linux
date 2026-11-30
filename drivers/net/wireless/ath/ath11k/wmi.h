@@ -66,6 +66,9 @@ struct wmi_tlv {
 
 #define WMI_APPEND_TO_EXISTING_CHAN_LIST_FLAG 1
 
+/* each WMI cmd can hold 58 channel entries at most */
+#define ATH11K_WMI_MAX_NUM_CHAN_PER_CMD	58
+
 #define MAX_WMI_UTF_LEN 252
 #define WMI_BA_MODE_BUFFER_SIZE_256  3
 /*
