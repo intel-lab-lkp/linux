@@ -42,11 +42,14 @@
 
 struct adiantum_instance_ctx {
 	struct crypto_skcipher_spawn streamcipher_spawn;
+	int nrounds;
 };
 
 struct adiantum_tfm_ctx {
 	struct aes_key aes;
 	struct crypto_skcipher *streamcipher;
+	u32 stream_key[CHACHA_KEY_WORDS];
+	int nrounds;
 	union {
 		struct {
 			struct poly1305_core_key header_hash_key;
@@ -86,6 +89,25 @@ struct adiantum_request_ctx {
 	} u;
 };
 
+/* The IV is the 24-byte nonce followed by the 8-byte stream position. */
+static void adiantum_xchacha_init(struct chacha_state *state,
+				  const u32 key[CHACHA_KEY_WORDS], int nrounds,
+				  const u8 iv[XCHACHA_IV_SIZE])
+{
+	u32 subkey[HCHACHA_OUT_WORDS];
+	u8 real_iv[CHACHA_IV_SIZE];
+
+	chacha_init(state, key, iv);
+	hchacha_block(state, subkey, nrounds);
+
+	memcpy(&real_iv[0], iv + 24, 8);
+	memcpy(&real_iv[8], iv + 16, 8);
+
+	chacha_init(state, subkey, real_iv);
+
+	memzero_explicit(subkey, sizeof(subkey));
+}
+
 /*
  * Given the XChaCha stream key K_S, derive the block cipher key K_E and the
  * hash key K_H as follows:
@@ -99,11 +121,9 @@ static int adiantum_setkey(struct crypto_skcipher *tfm, const u8 *key,
 			   unsigned int keylen)
 {
 	struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	SYNC_SKCIPHER_REQUEST_ON_STACK(
-		req, (struct crypto_sync_skcipher *)tctx->streamcipher);
 	u8 poly_keys[2 * POLY1305_BLOCK_SIZE];
 	u8 iv[XCHACHA_IV_SIZE] = { 1 };
-	struct scatterlist sg;
+	struct chacha_state state;
 	int err;
 
 	/* Set the stream cipher key (K_S) */
@@ -116,14 +136,13 @@ static int adiantum_setkey(struct crypto_skcipher *tfm, const u8 *key,
 		return err;
 
 	/* Derive the subkeys */
+	for (int i = 0; i < CHACHA_KEY_WORDS; i++)
+		tctx->stream_key[i] = get_unaligned_le32(key + 4 * i);
 	memset(tctx->derived_keys, 0, sizeof(tctx->derived_keys));
-	sg_init_one(&sg, tctx->derived_keys, sizeof(tctx->derived_keys));
-	skcipher_request_set_callback(req, 0, NULL, NULL);
-	skcipher_request_set_crypt(req, &sg, &sg, sizeof(tctx->derived_keys),
-				   iv);
-	err = crypto_skcipher_encrypt(req);
-	if (err)
-		goto out;
+	adiantum_xchacha_init(&state, tctx->stream_key, tctx->nrounds, iv);
+	chacha_crypt(&state, tctx->derived_keys, tctx->derived_keys,
+		     sizeof(tctx->derived_keys), tctx->nrounds);
+	chacha_zeroize_state(&state);
 
 	/* Set the block cipher key (K_E) */
 	err = aes_preparekey(&tctx->aes, tctx->derived_keys, AES_KEYSIZE_256);
@@ -145,7 +164,6 @@ out:
 	if (err)
 		memzero_explicit(tctx->derived_keys,
 				 sizeof(tctx->derived_keys));
-	skcipher_request_zero(req);
 	return err;
 }
 
@@ -482,13 +500,9 @@ static int adiantum_init_tfm(struct crypto_skcipher *tfm)
 	streamcipher = crypto_spawn_skcipher(&ictx->streamcipher_spawn);
 	if (IS_ERR(streamcipher))
 		return PTR_ERR(streamcipher);
-	if (WARN_ON(crypto_skcipher_reqsize(streamcipher) >
-		    MAX_SYNC_SKCIPHER_REQSIZE)) {
-		crypto_free_skcipher(streamcipher);
-		return -EINVAL;
-	}
 
 	tctx->streamcipher = streamcipher;
+	tctx->nrounds = ictx->nrounds;
 
 	BUILD_BUG_ON(offsetofend(struct adiantum_request_ctx, u) !=
 		     sizeof(struct adiantum_request_ctx));
@@ -516,23 +530,24 @@ static void adiantum_free_instance(struct skcipher_instance *inst)
 }
 
 /*
- * Check for a supported set of inner algorithms.
+ * Check for a supported set of inner algorithms and return
+ * the number of XChaCha rounds, or 0 if they are not supported.
  * See the comment at the beginning of this file.
  */
-static bool
-adiantum_supported_algorithms(struct skcipher_alg_common *streamcipher_alg,
-			      const char *blockcipher_name)
+static int
+adiantum_parse_algorithms(struct skcipher_alg_common *streamcipher_alg,
+			  const char *blockcipher_name)
 {
-	if (strcmp(streamcipher_alg->base.cra_name, "xchacha12") != 0 &&
-	    strcmp(streamcipher_alg->base.cra_name, "xchacha20") != 0)
-		return false;
-
 	if (strcmp(blockcipher_name, "aes") != 0 &&
 	    /* This is to support the usage by testmgr. */
 	    strcmp(blockcipher_name, "aes-lib") != 0)
-		return false;
+		return 0;
 
-	return true;
+	if (strcmp(streamcipher_alg->base.cra_name, "xchacha12") == 0)
+		return 12;
+	if (strcmp(streamcipher_alg->base.cra_name, "xchacha20") == 0)
+		return 20;
+	return 0;
 }
 
 static int adiantum_create(struct crypto_template *tmpl, struct rtattr **tb)
@@ -557,8 +572,7 @@ static int adiantum_create(struct crypto_template *tmpl, struct rtattr **tb)
 	err = crypto_grab_skcipher(&ictx->streamcipher_spawn,
 				   skcipher_crypto_instance(inst),
 				   crypto_attr_alg_name(tb[1]), 0,
-				   mask | CRYPTO_ALG_ASYNC /* sync only */ |
-					   CRYPTO_ALG_SKCIPHER_REQSIZE_LARGE);
+				   mask | CRYPTO_ALG_ASYNC /* sync only */);
 	if (err)
 		goto err_free_inst;
 	streamcipher_alg = crypto_spawn_skcipher_alg_common(&ictx->streamcipher_spawn);
@@ -581,8 +595,9 @@ static int adiantum_create(struct crypto_template *tmpl, struct rtattr **tb)
 	}
 
 	/* Check the set of algorithms */
-	if (!adiantum_supported_algorithms(streamcipher_alg,
-					   blockcipher_name)) {
+	ictx->nrounds = adiantum_parse_algorithms(streamcipher_alg,
+						  blockcipher_name);
+	if (!ictx->nrounds) {
 		err = -ENOENT;
 		goto err_free_inst;
 	}
