@@ -170,6 +170,16 @@ static void resume_irq(struct irq_desc *desc)
 	irq_state_set_masked(desc);
 resume:
 	desc->istate &= ~IRQS_SUSPENDED;
+	if (desc->istate & IRQS_ISOLATION_PENDING) {
+		desc->istate &= ~IRQS_ISOLATION_PENDING;
+		/*
+		 * Best effort: a replay which cannot program the mask now
+		 * is retried by the next isolation change or by the CPU
+		 * online restore, so do not keep the bit set on an
+		 * interrupt which is no longer suspended.
+		 */
+		irq_reapply_affinity(desc, NULL);
+	}
 	__enable_irq(desc);
 }
 
@@ -204,6 +214,11 @@ void rearm_wake_irq(unsigned int irq)
 			return;
 
 		desc->istate &= ~IRQS_SUSPENDED;
+		if (desc->istate & IRQS_ISOLATION_PENDING) {
+			desc->istate &= ~IRQS_ISOLATION_PENDING;
+			/* Best effort, see resume_irq(). */
+			irq_reapply_affinity(desc, NULL);
+		}
 		irqd_set(&desc->irq_data, IRQD_WAKEUP_ARMED);
 		__enable_irq(desc);
 	}

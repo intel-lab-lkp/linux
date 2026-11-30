@@ -65,6 +65,7 @@ enum {
  * IRQS_NMI			- irq line is used to deliver NMIs
  * IRQS_SYSFS			- descriptor has been added to sysfs
  * IRQS_AFFINITY_AUTO		- affinity placement was chosen automatically
+ * IRQS_ISOLATION_PENDING	- reapply skipped due to suspend
  */
 enum {
 	IRQS_AUTODETECT		= 0x00000001,
@@ -79,6 +80,7 @@ enum {
 	IRQS_NMI		= 0x00002000,
 	IRQS_SYSFS		= 0x00004000,
 	IRQS_AFFINITY_AUTO	= 0x00008000,
+	IRQS_ISOLATION_PENDING	= 0x00010000,
 };
 
 static inline bool irq_affinity_is_auto(struct irq_desc *desc)
@@ -190,6 +192,7 @@ static inline int irq_setup_affinity(struct irq_desc *desc) { return 0; }
 void irq_reapply_affinity(struct irq_desc *desc, const struct cpumask *changed);
 bool irq_isolation_needs_reapply(struct irq_desc *desc,
 				 const struct cpumask *changed);
+bool irq_isolation_restore_affinity(struct irq_desc *desc, unsigned int cpu);
 bool irq_isolation_widen_mask(struct irq_desc *desc,
 			      const struct cpumask *mask, struct cpumask *out);
 bool irq_isolation_widen_mask_full(struct irq_desc *desc,
@@ -203,6 +206,12 @@ static inline void irq_reapply_affinity(struct irq_desc *desc,
 
 static inline bool irq_isolation_needs_reapply(struct irq_desc *desc,
 					       const struct cpumask *changed)
+{
+	return false;
+}
+
+static inline bool irq_isolation_restore_affinity(struct irq_desc *desc,
+						  unsigned int cpu)
 {
 	return false;
 }

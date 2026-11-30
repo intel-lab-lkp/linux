@@ -231,7 +231,8 @@ static inline void irq_validate_effective_affinity(struct irq_data *data) { }
 
 static DEFINE_PER_CPU(struct cpumask, __tmp_mask);
 
-int irq_do_set_affinity(struct irq_data *data, const struct cpumask *mask, bool force)
+int irq_do_set_affinity(struct irq_data *data, const struct cpumask *mask,
+			bool force)
 {
 	struct cpumask *tmp_mask = this_cpu_ptr(&__tmp_mask);
 	struct irq_desc *desc = irq_data_to_desc(data);
@@ -386,8 +387,11 @@ void irq_reapply_affinity(struct irq_desc *desc, const struct cpumask *changed)
 	if (changed && !irq_isolation_needs_reapply(desc, changed))
 		return;
 
-	if (desc->istate & IRQS_SUSPENDED)
+	if (desc->istate & IRQS_SUSPENDED) {
+		desc->istate |= IRQS_ISOLATION_PENDING;
 		return;
+	}
+	desc->istate &= ~IRQS_ISOLATION_PENDING;
 
 	if (irq_can_move_pcntxt(data)) {
 		int ret;
@@ -493,6 +497,11 @@ int irq_set_affinity_locked(struct irq_data *data, const struct cpumask *mask,
 	if (irq_set_affinity_deactivated(data, mask))
 		return 0;
 
+	/*
+	 * A replay which was skipped because the IRQ was suspended is
+	 * superseded by this request.  The notifier is scheduled below.
+	 */
+	desc->istate &= ~IRQS_ISOLATION_PENDING;
 	if (irq_can_move_pcntxt(data) && !irqd_is_setaffinity_pending(data)) {
 		ret = irq_try_set_affinity(data, mask, force);
 	} else {
@@ -2171,6 +2180,12 @@ static struct irqaction *__free_irq(struct irq_desc *desc, void *dev_id)
 	/* If this was the last handler, shut down the IRQ line: */
 	if (!desc->action) {
 		irq_settings_clr_disable_unlazy(desc);
+		/*
+		 * AUTO and IRQD_AFFINITY_SET describe the current placement
+		 * and must survive close/reopen.  Only the per-request
+		 * isolation replay state is cleared here.
+		 */
+		desc->istate &= ~IRQS_ISOLATION_PENDING;
 		/* Only shutdown. Deactivate after synchronize_hardirq() */
 		irq_shutdown(desc);
 	}

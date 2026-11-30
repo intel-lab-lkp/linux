@@ -208,8 +208,16 @@ static void irq_restore_affinity_of_irq(struct irq_desc *desc, unsigned int cpu)
 	struct irq_data *data = irq_desc_get_irq_data(desc);
 	const struct cpumask *affinity = irq_data_get_affinity_mask(data);
 
-	if (!irqd_affinity_is_managed(data) || !desc->action ||
-	    !irq_data_get_irq_chip(data) || !cpumask_test_cpu(cpu, affinity))
+	if (!desc->action || !irq_data_get_irq_chip(data))
+		return;
+
+	if (!irqd_affinity_is_managed(data)) {
+		if (irq_isolation_restore_affinity(desc, cpu))
+			irq_reapply_affinity(desc, NULL);
+		return;
+	}
+
+	if (!cpumask_test_cpu(cpu, affinity))
 		return;
 
 	if (irqd_is_managed_and_shutdown(data))

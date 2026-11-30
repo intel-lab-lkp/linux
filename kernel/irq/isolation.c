@@ -38,6 +38,8 @@ static cpumask_var_t irq_isolation_old;
 static cpumask_var_t irq_isolation_curr;
 static cpumask_var_t irq_isolation_changed;
 static bool irq_isolation_ready;
+/* Set once a runtime isolated CPU existed, never cleared. */
+static bool irq_isolation_used;
 
 bool irq_isolation_active(void)
 {
@@ -411,6 +413,99 @@ bool irq_isolation_needs_reapply(struct irq_desc *desc,
 	       !unaffected || needs_restore;
 }
 
+/**
+ * irq_isolation_restore_affinity - Re-evaluate an unmanaged IRQ on CPU online
+ * @desc:	interrupt descriptor, desc->lock held
+ * @cpu:	CPU which just came online
+ *
+ * An AUTO IRQ may be parked on a runtime-isolated CPU or displaced to a
+ * remote NUMA node when no local housekeeping CPU was online.  A returning
+ * CPU may also bring back a request which was filtered away, or complete an
+ * emergency fallback of the CPU offline path.  Return true when @cpu can
+ * improve the placement and the caller should reapply the requested
+ * affinity.
+ */
+bool irq_isolation_restore_affinity(struct irq_desc *desc, unsigned int cpu)
+{
+	const struct cpumask *affinity = irq_data_get_affinity_mask(&desc->irq_data);
+	struct irq_data *data = &desc->irq_data;
+	int node = irq_data_get_node(data);
+	bool isolated_cpu, trapped;
+	const struct cpumask *eff;
+
+	lockdep_assert_held(&desc->lock);
+
+	if (!irq_isolation_can_filter(data) || !irqd_can_balance(data) ||
+	    irqd_affinity_is_managed(data))
+		return false;
+
+	eff = irq_data_get_effective_affinity_mask(data);
+	/*
+	 * A chip which does not report its programming cannot be reasoned
+	 * about; do not rebind on every CPU online event.
+	 */
+	if (cpumask_empty(eff))
+		return false;
+
+	if (!irq_isolation_active()) {
+		/*
+		 * Isolation is gone, but a CPU offline may have parked the
+		 * interrupt outside its requested mask through the -ENOSPC
+		 * emergency fallback.  Nothing else reprograms an unmanaged
+		 * IRQ when a CPU comes online, so converge here.
+		 *
+		 * Only do that on a system which used runtime isolation at
+		 * least once.  A pristine system keeps the upstream "leave
+		 * unmanaged interrupts alone" behaviour, even when the
+		 * vector fallback placed one outside its request.
+		 */
+		if (!READ_ONCE(irq_isolation_used))
+			return false;
+		return cpumask_test_cpu(cpu, affinity) &&
+		       !cpumask_intersects(eff, affinity);
+	}
+
+	rcu_read_lock();
+	isolated_cpu = housekeeping_runtime_isolated_cpu(cpu);
+	if (isolated_cpu) {
+		/*
+		 * A CPU which just entered an isolated partition cannot
+		 * improve any placement; the filter would only remove it
+		 * again.  Return before the NUMA and request checks so that
+		 * the caller does not program the chip and notify for
+		 * nothing.
+		 */
+		rcu_read_unlock();
+		return false;
+	}
+	trapped = housekeeping_runtime_isolated_intersects(eff);
+	rcu_read_unlock();
+
+	if (!cpumask_test_cpu(cpu, affinity)) {
+		/*
+		 * Do not redirect an explicit mask which does not contain
+		 * the new CPU.  An AUTO fallback, however, may still be
+		 * parked on a runtime-isolated CPU or on a remote NUMA
+		 * node.  Only a request which wants the device node counts
+		 * as displaced; a queue which was hinted onto another node
+		 * is already where it belongs.
+		 */
+		return irq_affinity_is_auto(desc) &&
+		       (trapped ||
+			(node != NUMA_NO_NODE && cpu_to_node(cpu) == node &&
+			 cpumask_intersects(affinity, cpumask_of_node(node)) &&
+			 !cpumask_intersects(eff, cpumask_of_node(node))));
+	}
+
+	/*
+	 * The CPU is back in the requested mask.  Reapply only if the IRQ
+	 * is still parked on an isolated CPU or its effective mask no
+	 * longer intersects the request; avoid rebinding every unmanaged
+	 * IRQ on each CPU online event.
+	 */
+	return trapped || !cpumask_intersects(eff, affinity);
+}
+
 static void irq_isolation_reapply_all(const struct cpumask *changed)
 {
 	unsigned int irq;
@@ -499,6 +594,8 @@ void irq_isolation_update(void)
 	housekeeping_runtime_isolated(irq_isolation_curr);
 	rcu_read_unlock();
 	active = !cpumask_empty(irq_isolation_curr);
+	if (active)
+		WRITE_ONCE(irq_isolation_used, true);
 
 	if (cpumask_equal(irq_isolation_old, irq_isolation_curr))
 		return;
