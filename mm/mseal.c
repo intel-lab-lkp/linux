@@ -32,6 +32,24 @@ static bool range_contains_unmapped(unsigned long start, unsigned long end)
 	return prev_end < end;
 }
 
+/*
+ * Sealed memory must not be discarded, so refuse to seal volatile memory that
+ * reclaim may purge: madvise(MADV_NONVOLATILE) first, then retry. Check every
+ * VMA before sealing any, so that a refused mseal() changes nothing.
+ */
+static bool range_contains_volatile(unsigned long start, unsigned long end)
+{
+	VMA_ITERATOR(vmi, current->mm, start);
+	struct vm_area_struct *vma;
+
+	for_each_vma_range(vmi, vma, end) {
+		if (vma_is_volatile(vma))
+			return true;
+	}
+
+	return false;
+}
+
 static int __mseal_range(unsigned long start, unsigned long end)
 {
 	VMA_ITERATOR(vmi, current->mm, start);
@@ -75,6 +93,8 @@ static int mseal_range(unsigned long start, unsigned long end)
 		return err;
 	if (range_contains_unmapped(start, end))
 		err = -ENOMEM;
+	else if (range_contains_volatile(start, end))
+		err = -EBUSY;
 	else
 		err = __mseal_range(start, end);
 	mmap_write_unlock(current->mm);

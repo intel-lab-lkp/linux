@@ -17528,8 +17528,10 @@ L:	linux-mm@kvack.org
 S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
+F:	include/linux/mvolatile.h
 F:	include/uapi/asm-generic/mman-common.h
 F:	mm/madvise.c
+F:	mm/mvolatile.c
 
 MEMORY TECHNOLOGY DEVICES (MTD)
 M:	Miquel Raynal <miquel.raynal@bootlin.com>

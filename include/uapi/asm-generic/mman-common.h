@@ -79,6 +79,9 @@
 
 #define MADV_COLLAPSE	25		/* Synchronous hugepage collapse */
 
+#define MADV_VOLATILE	26		/* Mark pages as volatile */
+#define MADV_NONVOLATILE 27		/* Mark pages non-volatile, report if purged */
+
 #define MADV_GUARD_INSTALL 102		/* fatal signal on access to range */
 #define MADV_GUARD_REMOVE 103		/* unguard range */
 

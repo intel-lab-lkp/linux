@@ -33,6 +33,7 @@
 #include <linux/shmem_fs.h>
 #include <linux/mmu_notifier.h>
 #include <linux/swap_ops.h>
+#include <linux/mvolatile.h>
 
 #include <asm/tlb.h>
 
@@ -1548,6 +1549,8 @@ madvise_behavior_valid(int behavior)
 	case MADV_KEEPONFORK:
 	case MADV_GUARD_INSTALL:
 	case MADV_GUARD_REMOVE:
+	case MADV_VOLATILE:
+	case MADV_NONVOLATILE:
 #ifdef CONFIG_MEMORY_FAILURE
 	case MADV_SOFT_OFFLINE:
 	case MADV_HWPOISON:
@@ -1967,9 +1970,15 @@ static int madvise_do_behavior(unsigned long start, size_t len_in,
  *		triggering read faults if required
  *  MADV_POPULATE_WRITE - populate (prefault) page tables writable by
  *		triggering write faults if required
+ *  MADV_VOLATILE - mark pages in the given range as volatile, allowing
+ *		the kernel to purge them under memory pressure.
+ *  MADV_NONVOLATILE - mark pages in the given range as non-volatile and
+ *		report if any pages in the range were purged.
  *
  * return values:
  *  zero    - success
+ *  1       - success, and at least one page in the range was purged
+ *		(MADV_NONVOLATILE only).
  *  -EINVAL - start + len < 0, start is not page-aligned,
  *		"behavior" is not a valid value, or application
  *		is attempting to release locked or shared pages,
@@ -1999,6 +2008,18 @@ int do_madvise(struct mm_struct *mm, unsigned long start, size_t len_in, int beh
 	if (error || !len_in)
 		return error;
 
+	/*
+	 * The volatile behaviors validate the whole range before changing any
+	 * VMA, and MADV_NONVOLATILE can return 1, so they do not use the
+	 * per-VMA walk below.
+	 */
+	if (behavior == MADV_VOLATILE || behavior == MADV_NONVOLATILE) {
+		if (!PAGE_ALIGNED(len_in))
+			return -EINVAL;
+		start = get_untagged_addr(mm, start);
+		return madvise_volatile(mm, start, start + len_in, behavior);
+	}
+
 	error = madvise_lock(&madv_behavior);
 	if (error)
 		return error;
@@ -2027,6 +2048,14 @@ static ssize_t vector_madvise(struct mm_struct *mm, struct iov_iter *iter,
 		.behavior = behavior,
 		.tlb = &tlb,
 	};
+
+	/*
+	 * process_madvise() returns a byte count, which cannot carry the purge
+	 * report of MADV_NONVOLATILE. Reject MADV_VOLATILE as well, it is of no
+	 * use without its counterpart.
+	 */
+	if (behavior == MADV_VOLATILE || behavior == MADV_NONVOLATILE)
+		return -EINVAL;
 
 	total_len = iov_iter_count(iter);
 

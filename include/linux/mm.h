@@ -355,6 +355,9 @@ enum {
 	DECLARE_VMA_BIT(UFFD_MINOR, 41),
 	DECLARE_VMA_BIT(SEALED, 42),
 	DECLARE_VMA_BIT(UFFD_RWP, 43),
+#ifdef CONFIG_64BIT
+	DECLARE_VMA_BIT(VOLATILE, 44),
+#endif
 	/* Flags that reuse flags above. */
 	DECLARE_VMA_BIT_ALIAS(PKEY_BIT0, HIGH_ARCH_0),
 	DECLARE_VMA_BIT_ALIAS(PKEY_BIT1, HIGH_ARCH_1),
@@ -532,9 +535,13 @@ enum {
 #ifdef CONFIG_64BIT
 #define VM_ALLOW_ANY_UNCACHED	INIT_VM_FLAG(ALLOW_ANY_UNCACHED)
 #define VM_SEALED		INIT_VM_FLAG(SEALED)
+#define VM_VOLATILE		INIT_VM_FLAG(VOLATILE)
+#define VMA_VOLATILE		mk_vma_flags(VMA_VOLATILE_BIT)
 #else
 #define VM_ALLOW_ANY_UNCACHED	VM_NONE
 #define VM_SEALED		VM_NONE
+#define VM_VOLATILE		VM_NONE
+#define VMA_VOLATILE		EMPTY_VMA_FLAGS
 #endif
 #if defined(CONFIG_64BIT) || defined(CONFIG_PPC32)
 #define VM_DROPPABLE		INIT_VM_FLAG(DROPPABLE)
@@ -1559,6 +1566,11 @@ static inline void vma_desc_set_anonymous(struct vm_area_desc *desc)
 static inline bool vma_is_anonymous(const struct vm_area_struct *vma)
 {
 	return !vma->vm_ops;
+}
+
+static inline bool vma_is_volatile(const struct vm_area_struct *vma)
+{
+	return vma_test_single_mask(vma, VMA_VOLATILE);
 }
 
 /*
