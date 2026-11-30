@@ -544,6 +544,8 @@ static int cyapa_do_i2c_pip_cmd_irq_sync(
 	/* Wait for interrupt to set ready completion */
 	init_completion(&pip->cmd_ready);
 
+	/* Publish command state to cyapa_pip_irq_cmd_handler(). */
+	smp_wmb();
 	atomic_inc(&pip->cmd_issued);
 	error = cyapa_i2c_pip_write(cyapa, cmd, cmd_len);
 	if (error) {
@@ -574,6 +576,8 @@ static int cyapa_do_i2c_pip_cmd_polling(
 	int length;
 	int error;
 
+	/* Publish command state to cyapa_pip_irq_cmd_handler(). */
+	smp_wmb();
 	atomic_inc(&pip->cmd_issued);
 	error = cyapa_i2c_pip_write(cyapa, cmd, cmd_len);
 	if (error) {
@@ -2608,7 +2612,7 @@ bool cyapa_pip_irq_cmd_handler(struct cyapa *cyapa)
 	struct cyapa_pip_cmd_states *pip = &cyapa->cmd_states.pip;
 	int length;
 
-	if (atomic_read(&pip->cmd_issued)) {
+	if (atomic_read_acquire(&pip->cmd_issued)) {
 		/* Polling command response data. */
 		if (pip->is_irq_mode == false)
 			return false;
