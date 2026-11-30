@@ -415,6 +415,13 @@ static int ad9523_vco_out_map(struct iio_dev *indio_dev,
 	return ret;
 }
 
+static unsigned long ad9523_chan_freq(struct ad9523_state *st, unsigned int src,
+				      unsigned long freq)
+{
+	return st->vco_out_freq[src] /
+	       clamp(st->vco_out_freq[src] / freq, 1, 1024);
+}
+
 static int ad9523_set_clock_provider(struct iio_dev *indio_dev,
 			      unsigned int ch, unsigned long freq)
 {
@@ -433,11 +440,10 @@ static int ad9523_set_clock_provider(struct iio_dev *indio_dev,
 			break;
 		}
 
-		tmp1 = st->vco_out_freq[AD9523_VCO1] / freq;
-		tmp2 = st->vco_out_freq[AD9523_VCO2] / freq;
-		tmp1 *= freq;
-		tmp2 *= freq;
-		use_alt_clk_src = (abs(tmp1 - freq) > abs(tmp2 - freq));
+		/* Use M2 only if the output gets closer to the requested rate */
+		tmp1 = abs_diff(ad9523_chan_freq(st, AD9523_VCO1, freq), freq);
+		tmp2 = abs_diff(ad9523_chan_freq(st, AD9523_VCO2, freq), freq);
+		use_alt_clk_src = tmp2 < tmp1;
 		break;
 	default:
 		/* Ch 10..14: No action required, return success */
