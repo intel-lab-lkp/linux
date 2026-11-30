@@ -587,61 +587,58 @@ static bool dax_compatible(struct inode *inode, unsigned int oldflags,
 	return true;
 }
 
-static int ext4_ioctl_setflags(struct inode *inode,
-			       unsigned int flags)
+static int ext4_ioctl_check_setflags(struct inode *inode, unsigned int flags)
 {
-	struct ext4_inode_info *ei = EXT4_I(inode);
-	handle_t *handle = NULL;
-	int err = -EPERM, rc, alloc_ctx = 0;
-	struct ext4_iloc iloc;
-	unsigned int oldflags, mask, i;
+	unsigned int oldflags = EXT4_I(inode)->i_flags;
 	struct super_block *sb = inode->i_sb;
-	bool others, to_ind = false;
 
 	/* Is it quota file? Do not allow user to mess with it */
 	if (ext4_is_quota_file(inode))
-		goto flags_out;
+		return -EPERM;
 
-	oldflags = ei->i_flags;
 	/*
 	 * The JOURNAL_DATA flag can only be changed by
 	 * the relevant capability.
 	 */
 	if ((flags ^ oldflags) & (EXT4_JOURNAL_DATA_FL)) {
 		if (!capable(CAP_SYS_RESOURCE))
-			goto flags_out;
+			return -EPERM;
 	}
 
-	if (!dax_compatible(inode, oldflags, flags)) {
-		err = -EOPNOTSUPP;
-		goto flags_out;
-	}
+	if (!dax_compatible(inode, oldflags, flags))
+		return -EOPNOTSUPP;
 
 	if ((flags ^ oldflags) & EXT4_CASEFOLD_FL) {
-		if (!ext4_has_feature_casefold(sb)) {
-			err = -EOPNOTSUPP;
-			goto flags_out;
-		}
+		if (!ext4_has_feature_casefold(sb))
+			return -EOPNOTSUPP;
 
-		if (!S_ISDIR(inode->i_mode)) {
-			err = -ENOTDIR;
-			goto flags_out;
-		}
+		if (!S_ISDIR(inode->i_mode))
+			return -ENOTDIR;
 
-		if (!ext4_empty_dir(inode)) {
-			err = -ENOTEMPTY;
-			goto flags_out;
-		}
+		if (!ext4_empty_dir(inode))
+			return -ENOTEMPTY;
 	}
 
 	/*
 	 * Changes to the journaling mode can cause unsafe changes to
 	 * S_DAX if the inode is DAX
 	 */
-	if (((flags ^ oldflags) & EXT4_JOURNAL_DATA_FL) && IS_DAX(inode)) {
-		err = -EBUSY;
-		goto flags_out;
-	}
+	if (((flags ^ oldflags) & EXT4_JOURNAL_DATA_FL) && IS_DAX(inode))
+		return -EBUSY;
+
+	return 0;
+}
+
+static int ext4_ioctl_setflags(struct inode *inode,
+			       unsigned int flags)
+{
+	struct ext4_inode_info *ei = EXT4_I(inode);
+	handle_t *handle = NULL;
+	int err, rc, alloc_ctx = 0;
+	struct ext4_iloc iloc;
+	unsigned int oldflags = ei->i_flags, mask, i;
+	struct super_block *sb = inode->i_sb;
+	bool others, to_ind = false;
 
 	/*
 	 * Callers that don't start from GETFLAGS leave the extent flag out, so
@@ -1058,6 +1055,9 @@ int ext4_fileattr_set(const struct mnt_idmap *idmap,
 	if (ext4_mask_flags(inode->i_mode, flags) != flags)
 		goto out;
 	err = ext4_ioctl_check_immutable(inode, fa->fsx_projid, flags);
+	if (err)
+		goto out;
+	err = ext4_ioctl_check_setflags(inode, flags);
 	if (err)
 		goto out;
 	err = ext4_ioctl_setflags(inode, flags);
