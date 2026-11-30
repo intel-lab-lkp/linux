@@ -1837,7 +1837,8 @@ static bool intel_dp_msa_wa_needed(struct intel_dp *intel_dp, bool is_mst,
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 
-	if (!intel_display_wa(display, INTEL_DISPLAY_WA_14027342164))
+	if (!intel_dp->msa_wa_enable ||
+	    !intel_display_wa(display, INTEL_DISPLAY_WA_14027342164))
 		return false;
 
 	/*
@@ -8084,6 +8085,7 @@ intel_dp_init_connector(struct intel_digital_port *dig_port,
 		return false;
 
 	intel_dp->reset_link_params = true;
+	intel_dp->msa_wa_enable = true;
 
 	/* Preserve the current hw state. */
 	intel_dp->DP = intel_de_read(display, intel_dp->output_reg);

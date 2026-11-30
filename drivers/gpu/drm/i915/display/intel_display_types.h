@@ -1970,6 +1970,9 @@ struct intel_dp {
 	bool force_dsc_fractional_bpp_en;
 	int force_dsc_bpc;
 
+	/* Wa_14027342164 (MSA placement) enabled, can be cleared for testing */
+	bool msa_wa_enable;
+
 	bool hobl_failed;
 	bool hobl_active;
 
