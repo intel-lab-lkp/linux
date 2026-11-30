@@ -982,22 +982,22 @@ static int ad9523_probe(struct spi_device *spi)
 		return ret;
 
 	st->pwrdown_gpio = devm_gpiod_get_optional(dev, "powerdown",
-		GPIOD_OUT_HIGH);
+						   GPIOD_OUT_LOW);
 	if (IS_ERR(st->pwrdown_gpio))
 		return PTR_ERR(st->pwrdown_gpio);
 
 	st->reset_gpio = devm_gpiod_get_optional(dev, "reset",
-		GPIOD_OUT_LOW);
+						 GPIOD_OUT_HIGH);
 	if (IS_ERR(st->reset_gpio))
 		return PTR_ERR(st->reset_gpio);
 
 	if (st->reset_gpio) {
 		udelay(1);
-		gpiod_direction_output(st->reset_gpio, 1);
+		gpiod_set_value_cansleep(st->reset_gpio, 0);
 	}
 
 	st->sync_gpio = devm_gpiod_get_optional(dev, "sync",
-		GPIOD_OUT_HIGH);
+						GPIOD_OUT_LOW);
 	if (IS_ERR(st->sync_gpio))
 		return PTR_ERR(st->sync_gpio);
 
