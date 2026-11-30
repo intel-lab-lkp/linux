@@ -12963,9 +12963,16 @@ static void update_idle_cpu_scan(struct lb_env *env,
 	tmp = min_t(long, tmp, SCHED_CAPACITY_SCALE);
 	y = SCHED_CAPACITY_SCALE - tmp;
 
-	/* equation [2] */
-	y *= llc_weight;
+	/*
+	 * equation [2]
+	 * Scanning a small LLC is cheap, work conservation is
+	 * preferred over limiting the scan depth. Treat a small
+	 * LLC as if it had 32 CPUs, then the number of CPUs suggested
+	 * by SIS_UTIL is scaled up for small LLCs.
+	 */
+	y *= max(llc_weight, 32);
 	do_div(y, SCHED_CAPACITY_SCALE);
+	y = min_t(u64, y, llc_weight);
 	if ((int)y != sd_share->nr_idle_scan)
 		WRITE_ONCE(sd_share->nr_idle_scan, (int)y);
 }
