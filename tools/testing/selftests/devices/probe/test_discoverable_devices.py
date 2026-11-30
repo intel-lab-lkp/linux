@@ -55,33 +55,41 @@ def find_usb_controller_dirs():
 
 def get_dt_mmio(sysfs_dev_dir):
     re_dt_mmio = re.compile("OF_FULLNAME=.*@([0-9a-f]+)")
-    dt_mmio = None
 
     # PCI controllers' sysfs don't have an of_node, so have to read it from the
     # parent
-    while not dt_mmio:
+    while True:
         try:
             with open(os.path.join(sysfs_dev_dir, "uevent")) as f:
-                dt_mmio = re_dt_mmio.search(f.read()).group(1)
-                return dt_mmio
-        except:
+                match = re_dt_mmio.search(f.read())
+                if match:
+                    return match.group(1)
+        except OSError:
             pass
+
+        if sysfs_dev_dir == os.path.dirname(sysfs_dev_dir):
+            return None
+
         sysfs_dev_dir = os.path.dirname(sysfs_dev_dir)
 
 
 def get_of_fullname(sysfs_dev_dir):
     re_of_fullname = re.compile("OF_FULLNAME=(.*)")
-    of_full_name = None
 
     # PCI controllers' sysfs don't have an of_node, so have to read it from the
     # parent
-    while not of_full_name:
+    while True:
         try:
             with open(os.path.join(sysfs_dev_dir, "uevent")) as f:
-                of_fullname = re_of_fullname.search(f.read()).group(1)
-                return of_fullname
-        except:
+                match = re_of_fullname.search(f.read())
+                if match:
+                    return match.group(1)
+        except OSError:
             pass
+
+        if sysfs_dev_dir == os.path.dirname(sysfs_dev_dir):
+            return None
+
         sysfs_dev_dir = os.path.dirname(sysfs_dev_dir)
 
 
@@ -115,12 +123,17 @@ def find_controller_in_sysfs(controller, parent_sysfs=None):
             continue
 
         if controller.get("dt-mmio"):
-            if str(controller["dt-mmio"]) != get_dt_mmio(c):
+            dt_mmio = get_dt_mmio(c)
+            if dt_mmio is None or str(controller["dt-mmio"]) != dt_mmio:
                 continue
 
         if controller.get("of-fullname-regex"):
+            of_fullname = get_of_fullname(c)
+            if of_fullname is None:
+                continue
+
             re_of_fullname = re.compile(str(controller["of-fullname-regex"]))
-            if not re_of_fullname.match(get_of_fullname(c)):
+            if not re_of_fullname.match(of_fullname):
                 continue
 
         if controller.get("usb-version"):
