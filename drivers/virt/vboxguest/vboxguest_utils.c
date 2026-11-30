@@ -717,7 +717,7 @@ int vbg_hgcm_call32(
 		goto out_free;
 
 	/* Copy back. */
-	for (i = 0; i < parm_count; i++, parm32++, parm64++) {
+	for (i = 0; i < parm_count; i++) {
 		switch (parm64[i].type) {
 		case VMMDEV_HGCM_PARM_TYPE_32BIT:
 			parm32[i].u.value32 = parm64[i].u.value32;
