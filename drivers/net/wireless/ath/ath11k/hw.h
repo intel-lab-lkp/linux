@@ -231,6 +231,8 @@ struct ath11k_hw_params {
 	bool cfr_support;
 	u32 cfr_num_stream_bufs;
 	u32 cfr_stream_buf_size;
+	/* the firmware mishandles WMI_SCAN_PROB_REQ_OUI: don't send it */
+	bool scan_prob_req_oui_broken;
 };
 
 struct ath11k_hw_ops {
