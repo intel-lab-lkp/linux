@@ -31,6 +31,7 @@ config TI_SYSCON_CLK
 	tristate "Syscon based clock driver for K2/K3 SoCs"
 	depends on ARCH_KEYSTONE || ARCH_K3 || COMPILE_TEST
 	default ARCH_KEYSTONE || ARCH_K3
+	select REGMAP_MMIO
 	help
 	  This adds clock driver support for syscon based gate
 	  clocks on TI's K2 and K3 SoCs.
