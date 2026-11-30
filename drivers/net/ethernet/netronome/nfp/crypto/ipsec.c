@@ -405,6 +405,11 @@ static int nfp_net_xfrm_add_state(struct net_device *dev,
 			cfg->ctrl_word.cipher = NFP_IPSEC_CIPHER_CHACHA20;
 			break;
 		}
+		if (x->aead || x->ealg) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Unsupported encryption algorithm for offload");
+			return -EOPNOTSUPP;
+		}
 		fallthrough;
 	case SADB_EALG_NULL:
 		cfg->ctrl_word.cimode = NFP_IPSEC_CIMODE_CBC;
