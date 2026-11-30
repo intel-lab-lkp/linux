@@ -2895,10 +2895,19 @@ static unsigned long nfs_access_max_cachesize = 4*1024*1024;
 module_param(nfs_access_max_cachesize, ulong, 0644);
 MODULE_PARM_DESC(nfs_access_max_cachesize, "NFS access maximum total cache length");
 
+static void nfs_access_free_entry_rcu(struct rcu_head *head)
+{
+	struct nfs_access_entry *entry =
+		container_of(head, struct nfs_access_entry, rcu_head);
+
+	put_group_info(entry->group_info);
+	kfree(entry);
+}
+
 static void nfs_access_free_entry(struct nfs_access_entry *entry)
 {
-	put_group_info(entry->group_info);
-	kfree_rcu(entry, rcu_head);
+	/* RCU readers may still be comparing entry->group_info in access_cmp() */
+	call_rcu(&entry->rcu_head, nfs_access_free_entry_rcu);
 	smp_mb__before_atomic();
 	atomic_long_dec(&nfs_access_nr_entries);
 	smp_mb__after_atomic();
