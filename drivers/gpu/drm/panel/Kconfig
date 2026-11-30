@@ -122,6 +122,7 @@ config DRM_PANEL_CHIPONE_ICNA35XX
 	depends on DRM_MIPI_DSI
 	depends on BACKLIGHT_CLASS_DEVICE
 	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
 	help
 	  Say Y here if you want to enable support for the panels built
 	  around the Chipone ICNA3512 and ICNA3520 display controllers,
