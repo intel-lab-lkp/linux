@@ -624,6 +624,12 @@ class ParseToAst(Transformer):
             return _XdrDefinedType(type_name=name)
 
         name = children[0].data.value
+        if name in ("enum_type_spec", "struct_type_spec", "union_type_spec"):
+            raise XdrSemanticError(
+                "inline struct, enum and union types are not supported; "
+                "define a named type",
+                children[0].meta,
+            )
         return _XdrBuiltInType(type_name=name)
 
     def constant_def(self, children):
