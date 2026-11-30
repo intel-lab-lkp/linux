@@ -3906,6 +3906,11 @@ static bool data_segment_valid(struct kvm_vcpu *vcpu, int seg)
 		return false;
 	if (!var.present)
 		return false;
+	if (!(var.type & VMX_AR_TYPE_ACCESSES_MASK))
+		return false;
+	if ((var.type & VMX_AR_TYPE_CODE_MASK) &&
+	    !(var.type & VMX_AR_TYPE_READABLE_MASK))
+		return false;
 	if (~var.type & (VMX_AR_TYPE_CODE_MASK|VMX_AR_TYPE_WRITEABLE_MASK)) {
 		if (var.dpl < rpl) /* DPL < RPL */
 			return false;
@@ -3929,6 +3934,8 @@ static bool tr_valid(struct kvm_vcpu *vcpu)
 		return false;
 	if (tr.type != 3 && tr.type != 11) /* TODO: Check if guest is in IA32e mode */
 		return false;
+	if (tr.s)
+		return false;
 	if (!tr.present)
 		return false;
 
@@ -3946,6 +3953,8 @@ static bool ldtr_valid(struct kvm_vcpu *vcpu)
 	if (ldtr.selector & SEGMENT_TI_MASK)	/* TI = 1 */
 		return false;
 	if (ldtr.type != 2)
+		return false;
+	if (ldtr.s)
 		return false;
 	if (!ldtr.present)
 		return false;
