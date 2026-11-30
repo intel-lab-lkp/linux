@@ -21,11 +21,28 @@
 #include "../pci.h"
 #include "pciehp.h"
 
+static inline void pciehp_lock_rescan_remove(struct controller *ctrl)
+{
+	/*
+	 * pciehp_ist() calls us holding reset_lock, whereas the error-reset
+	 * path takes pci_rescan_remove_lock before reset_lock.  Drop the
+	 * reader to acquire the rescan lock as the outermost lock, then
+	 * reacquire reset_lock below it so the order rescan lock ->
+	 * reset_lock is preserved.
+	 */
+	lockdep_assert_held_read(&ctrl->reset_lock);
+	up_read(&ctrl->reset_lock);
+
+	pci_lock_rescan_remove();
+	down_read_nested(&ctrl->reset_lock, ctrl->depth);
+}
+
 /**
  * pciehp_configure_device() - enumerate PCI devices below a hotplug bridge
  * @ctrl: PCIe hotplug controller
  *
  * Enumerate PCI devices below a hotplug bridge and add them to the system.
+ * The caller must hold @ctrl->reset_lock for reading.
  * Return 0 on success, %-EEXIST if the devices are already enumerated or
  * %-ENODEV if enumeration failed.
  */
@@ -36,7 +53,7 @@ int pciehp_configure_device(struct controller *ctrl)
 	struct pci_bus *parent = bridge->subordinate;
 	int num, ret = 0;
 
-	pci_lock_rescan_remove();
+	pciehp_lock_rescan_remove(ctrl);
 
 	dev = pci_get_slot(parent, PCI_DEVFN(0, 0));
 	if (dev) {
@@ -91,6 +108,7 @@ int pciehp_configure_device(struct controller *ctrl)
  * Unbind PCI devices below a hotplug bridge from their drivers and remove
  * them from the system.  Safely removed devices are quiesced.  Surprise
  * removed devices are marked as such to prevent further accesses.
+ * The caller must hold @ctrl->reset_lock for reading.
  */
 void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 {
@@ -104,7 +122,7 @@ void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 	if (!presence)
 		pci_walk_bus(parent, pci_dev_set_disconnected, NULL);
 
-	pci_lock_rescan_remove();
+	pciehp_lock_rescan_remove(ctrl);
 
 	/*
 	 * Stopping an SR-IOV PF device removes all the associated VFs,
