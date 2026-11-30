@@ -56,6 +56,24 @@ static int virtio_pmem_validate(struct virtio_device *vdev)
 				VIRTIO_PMEM_SHMEM_REGION_ID);
 		__virtio_clear_bit(vdev, VIRTIO_PMEM_F_SHMEM_REGION);
 	}
+	if (virtio_has_feature(vdev, VIRTIO_PMEM_F_DISCARD)) {
+		u64 granularity = 0;
+		u32 max_extents = 0;
+
+		if (vdev->config->get) {
+			virtio_cread_le(vdev, struct virtio_pmem_config,
+					discard_granularity, &granularity);
+			virtio_cread_le(vdev, struct virtio_pmem_config,
+					max_discard_extents, &max_extents);
+		}
+		if (!nvdimm_discard_granularity_valid(granularity) ||
+		    !max_extents) {
+			dev_notice(&vdev->dev,
+				   "invalid discard config (granularity=%llu, max_extents=%u), disabling discard\n",
+				   granularity, max_extents);
+			__virtio_clear_bit(vdev, VIRTIO_PMEM_F_DISCARD);
+		}
+	}
 	return 0;
 }
 
@@ -133,6 +151,31 @@ static int virtio_pmem_probe(struct virtio_device *vdev)
 	}
 
 	ndr_desc.flush = async_pmem_flush;
+	if (virtio_has_feature(vdev, VIRTIO_PMEM_F_DISCARD)) {
+		u32 max_extents;
+
+		virtio_cread_le(vdev, struct virtio_pmem_config,
+				discard_granularity,
+				&vpmem->discard_granularity);
+		virtio_cread_le(vdev, struct virtio_pmem_config,
+				max_discard_extents, &max_extents);
+		vpmem->max_discard_extents =
+			min_t(u32, max_extents, VIRTIO_PMEM_DISCARD_MAX_EXTENTS);
+		/* The config was validated earlier but is re-read here */
+		if (nvdimm_discard_granularity_valid(vpmem->discard_granularity) &&
+		    vpmem->max_discard_extents) {
+			ndr_desc.discard = virtio_pmem_discard;
+			ndr_desc.discard_granularity =
+				vpmem->discard_granularity;
+			dev_info(&vdev->dev,
+				 "discard supported (granularity=%llu, max_extents=%u)\n",
+				 vpmem->discard_granularity,
+				 vpmem->max_discard_extents);
+		} else {
+			dev_notice(&vdev->dev,
+				   "discard config changed after validation, disabling discard\n");
+		}
+	}
 	ndr_desc.provider_data = vdev;
 	set_bit(ND_REGION_PAGEMAP, &ndr_desc.flags);
 	set_bit(ND_REGION_ASYNC, &ndr_desc.flags);
@@ -219,6 +262,7 @@ static int virtio_pmem_restore(struct virtio_device *vdev)
 
 static unsigned int features[] = {
 	VIRTIO_PMEM_F_SHMEM_REGION,
+	VIRTIO_PMEM_F_DISCARD,
 };
 
 static struct virtio_driver virtio_pmem_driver = {

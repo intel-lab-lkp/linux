@@ -1045,6 +1045,11 @@ static struct nd_region *nd_region_create(struct nvdimm_bus *nvdimm_bus,
 		nd_region->flush = ndr_desc->flush;
 	else
 		nd_region->flush = NULL;
+	if (ndr_desc->discard &&
+	    nvdimm_discard_granularity_valid(ndr_desc->discard_granularity)) {
+		nd_region->discard = ndr_desc->discard;
+		nd_region->discard_granularity = ndr_desc->discard_granularity;
+	}
 
 	device_initialize(dev);
 	lockdep_set_class(&dev->mutex, &nvdimm_region_key);
@@ -1172,6 +1177,62 @@ int nvdimm_has_flush(struct nd_region *nd_region)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(nvdimm_has_flush);
+
+/**
+ * nvdimm_discard_granularity - return the discard alignment granularity in bytes
+ * @nd_region: pmem region
+ *
+ * Returns a power-of-2 byte granularity (>= PAGE_SIZE) if the region provider
+ * supports discarding physical ranges, or 0 if unsupported.
+ */
+u64 nvdimm_discard_granularity(struct nd_region *nd_region)
+{
+	if (!nd_region->discard)
+		return 0;
+	return nd_region->discard_granularity;
+}
+EXPORT_SYMBOL_GPL(nvdimm_discard_granularity);
+
+/**
+ * nvdimm_discard - return the backing store of physical ranges to the provider
+ * @nd_region: pmem region
+ * @ranges: physical address ranges (inclusive end), each inside the region
+ * @nr: number of ranges, 1..ND_DISCARD_MAX_RANGES
+ *
+ * Returns 0 on success, -EOPNOTSUPP when the provider has no discard
+ * capability, -EINVAL for ranges outside the region or unaligned to
+ * nd_region->discard_granularity.
+ */
+int nvdimm_discard(struct nd_region *nd_region, const struct range *ranges,
+		   unsigned int nr)
+{
+	u64 gran = nd_region->discard_granularity;
+	unsigned int i;
+	u64 region_end;
+
+	if (!nd_region->discard || !gran)
+		return -EOPNOTSUPP;
+	if (!nr || nr > ND_DISCARD_MAX_RANGES || !nd_region->ndr_size)
+		return -EINVAL;
+	region_end = nd_region->ndr_start + nd_region->ndr_size - 1;
+	if (region_end < nd_region->ndr_start)
+		return -EINVAL;
+	for (i = 0; i < nr; i++) {
+		u64 len;
+
+		if (ranges[i].start > ranges[i].end)
+			return -EINVAL;
+		len = range_len(&ranges[i]);
+		if (ranges[i].start < nd_region->ndr_start || !len ||
+		    ranges[i].end > region_end ||
+		    !IS_ALIGNED(ranges[i].start - nd_region->ndr_start, gran) ||
+		    !IS_ALIGNED(len, gran))
+			return -EINVAL;
+	}
+
+	return nd_region->discard(nd_region, ranges, nr);
+}
+EXPORT_SYMBOL_GPL(nvdimm_discard);
 
 int nvdimm_has_cache(struct nd_region *nd_region)
 {
