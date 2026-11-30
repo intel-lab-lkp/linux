@@ -7,6 +7,7 @@ config VIDEO_NPCM_VCD_ECE
 	depends on V4L_PLATFORM_DRIVERS && VIDEO_DEV
 	depends on ARCH_NPCM || COMPILE_TEST
 	select VIDEOBUF2_DMA_CONTIG
+	select REGMAP_MMIO
 	help
 	  Support for the Video Capture/Differentiation Engine (VCD) and
 	  Encoding Compression Engine (ECE) present on Nuvoton NPCM SoCs.
