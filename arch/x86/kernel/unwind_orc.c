@@ -494,8 +494,8 @@ bool unwind_next_frame(struct unwind_state *state)
 	/* Don't let modules unload while we're reading their ORC data. */
 	guard(rcu)();
 
-	/* End-of-stack check for user tasks: */
-	if (state->regs && user_mode(state->regs))
+	/* End-of-stack check, following the other ORC stack access rules. */
+	if (state->regs && (READ_ONCE_NOCHECK(state->regs->csx) & 3))
 		goto the_end;
 
 	/*
