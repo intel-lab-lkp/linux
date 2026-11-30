@@ -856,6 +856,7 @@ static int gfs2_statfs_slow(struct gfs2_sbd *sdp, struct gfs2_statfs_change_host
 {
 	struct gfs2_rgrpd *rgd_next;
 	struct gfs2_holder *gha, *gh;
+	struct gfs2_rgrpd *rgd_first;
 	unsigned int slots = 64;
 	unsigned int x;
 	int done;
@@ -869,6 +870,7 @@ static int gfs2_statfs_slow(struct gfs2_sbd *sdp, struct gfs2_statfs_change_host
 		gfs2_holder_mark_uninitialized(gha + x);
 
 	rgd_next = gfs2_rgrpd_get_first(sdp);
+	rgd_first = rgd_next;
 
 	for (;;) {
 		done = 1;
@@ -900,6 +902,9 @@ static int gfs2_statfs_slow(struct gfs2_sbd *sdp, struct gfs2_statfs_change_host
 							   GL_ASYNC,
 							   gh);
 				rgd_next = gfs2_rgrpd_get_next(rgd_next);
+				/* gfs2_rgrpd_get_next() wraps around */
+				if (rgd_next == rgd_first)
+					rgd_next = NULL;
 				done = 0;
 			}
 
