@@ -602,22 +602,11 @@ out_unlock:
 }
 
 /*
- * Migrate a simple extent-based inode to use the i_blocks[] array
+ * Refuse bigalloc and buffered iomap inodes and force out delayed allocations
+ * so that ext4_ind_migrate() can check the whole extent tree.
  */
-int ext4_ind_migrate(struct inode *inode)
+int ext4_ind_migrate_prepare(struct inode *inode)
 {
-	struct ext4_extent_header	*eh;
-	struct ext4_sb_info		*sbi = EXT4_SB(inode->i_sb);
-	struct ext4_super_block		*es = sbi->s_es;
-	struct ext4_inode_info		*ei = EXT4_I(inode);
-	struct ext4_extent		*ex;
-	unsigned int			i, len;
-	ext4_lblk_t			start, end;
-	ext4_fsblk_t			blk;
-	handle_t			*handle;
-	int				ret, ret2 = 0;
-	int				alloc_ctx;
-
 	if (!ext4_has_feature_extents(inode->i_sb) ||
 	    (!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS)))
 		return -EINVAL;
@@ -634,20 +623,24 @@ int ext4_ind_migrate(struct inode *inode)
 	 */
 	if (test_opt(inode->i_sb, DELALLOC))
 		ext4_alloc_da_blocks(inode);
+	return 0;
+}
 
-	alloc_ctx = ext4_writepages_down_write(inode->i_sb);
-
-	handle = ext4_journal_start(inode, EXT4_HT_MIGRATE, 1);
-	if (IS_ERR(handle)) {
-		ret = PTR_ERR(handle);
-		goto out_unlock;
-	}
-	/*
-	 * This operation rewrites the inode's block mapping layout
-	 * (extents to indirect blocks) and is not tracked in the fast
-	 * commit log, so disable fast commits for this transaction.
-	 */
-	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_MIGRATE, handle);
+/*
+ * Migrate a simple extent-based inode to use the i_blocks[] array. The caller
+ * holds the writepages lock, reserved the inode in @handle and marks it dirty.
+ */
+int ext4_ind_migrate(handle_t *handle, struct inode *inode)
+{
+	struct ext4_extent_header	*eh;
+	struct ext4_sb_info		*sbi = EXT4_SB(inode->i_sb);
+	struct ext4_super_block		*es = sbi->s_es;
+	struct ext4_inode_info		*ei = EXT4_I(inode);
+	struct ext4_extent		*ex;
+	unsigned int			i, len;
+	ext4_lblk_t			start, end;
+	ext4_fsblk_t			blk;
+	int				ret;
 
 	down_write(&EXT4_I(inode)->i_data_sem);
 	ret = ext4_ext_check_inode(inode);
@@ -674,17 +667,18 @@ int ext4_ind_migrate(struct inode *inode)
 		}
 	}
 
+	/*
+	 * This operation rewrites the inode's block mapping layout
+	 * (extents to indirect blocks) and is not tracked in the fast
+	 * commit log, so disable fast commits for this transaction.
+	 */
+	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_MIGRATE, handle);
+
 	ext4_clear_inode_flag(inode, EXT4_INODE_EXTENTS);
 	memset(ei->i_data, 0, sizeof(ei->i_data));
 	for (i = start; i <= end; i++)
 		ei->i_data[i] = cpu_to_le32(blk++);
-	ret2 = ext4_mark_inode_dirty(handle, inode);
-	if (unlikely(ret2 && !ret))
-		ret = ret2;
 errout:
 	up_write(&EXT4_I(inode)->i_data_sem);
-	ext4_journal_stop(handle);
-out_unlock:
-	ext4_writepages_up_write(inode->i_sb, alloc_ctx);
 	return ret;
 }

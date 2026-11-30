@@ -592,10 +592,11 @@ static int ext4_ioctl_setflags(struct inode *inode,
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	handle_t *handle = NULL;
-	int err = -EPERM, migrate = 0;
+	int err = -EPERM, rc, alloc_ctx = 0;
 	struct ext4_iloc iloc;
 	unsigned int oldflags, mask, i;
 	struct super_block *sb = inode->i_sb;
+	bool others, to_ind = false;
 
 	/* Is it quota file? Do not allow user to mess with it */
 	if (ext4_is_quota_file(inode))
@@ -616,9 +617,6 @@ static int ext4_ioctl_setflags(struct inode *inode,
 		goto flags_out;
 	}
 
-	if ((flags ^ oldflags) & EXT4_EXTENTS_FL)
-		migrate = 1;
-
 	if ((flags ^ oldflags) & EXT4_CASEFOLD_FL) {
 		if (!ext4_has_feature_casefold(sb)) {
 			err = -EOPNOTSUPP;
@@ -637,6 +635,47 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	}
 
 	/*
+	 * Changes to the journaling mode can cause unsafe changes to
+	 * S_DAX if the inode is DAX
+	 */
+	if (((flags ^ oldflags) & EXT4_JOURNAL_DATA_FL) && IS_DAX(inode)) {
+		err = -EBUSY;
+		goto flags_out;
+	}
+
+	/*
+	 * Callers that don't start from GETFLAGS leave the extent flag out, so
+	 * a refused conversion to block mapping only fails the call if nothing
+	 * else was asked for.
+	 */
+	others = (flags ^ oldflags) & EXT4_FL_USER_MODIFIABLE &
+		 ~EXT4_EXTENTS_FL;
+
+	/* Convert to extents first so that a refusal changes nothing. */
+	if (!(oldflags & EXT4_EXTENTS_FL) && (flags & EXT4_EXTENTS_FL)) {
+		err = ext4_ext_migrate(inode);
+		if (err)
+			goto flags_out;
+	}
+
+	if ((flags ^ oldflags) & (EXT4_JOURNAL_DATA_FL)) {
+		err = ext4_change_inode_journal_flag(inode,
+						     flags & EXT4_JOURNAL_DATA_FL);
+		if (err)
+			goto flags_out;
+	}
+
+	/* The conversion to block mapping shares the handle with the flags. */
+	if ((oldflags & EXT4_EXTENTS_FL) && !(flags & EXT4_EXTENTS_FL)) {
+		err = ext4_ind_migrate_prepare(inode);
+		to_ind = !err;
+		if (err == -EOPNOTSUPP && others)
+			err = 0;
+		if (err)
+			goto flags_out;
+	}
+
+	/*
 	 * Wait for all pending directio and then flush all the dirty pages
 	 * for this file.  The flush marks all the pages readonly, so any
 	 * subsequent attempt to write to the file (particularly mmap pages)
@@ -650,10 +689,13 @@ static int ext4_ioctl_setflags(struct inode *inode,
 			goto flags_out;
 	}
 
+	if (to_ind)
+		alloc_ctx = ext4_writepages_down_write(sb);
+
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 1);
 	if (IS_ERR(handle)) {
 		err = PTR_ERR(handle);
-		goto flags_out;
+		goto out_unlock;
 	}
 	if (IS_SYNC(inode))
 		ext4_handle_sync(handle);
@@ -661,12 +703,20 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	if (err)
 		goto flags_err;
 
+	if (to_ind) {
+		err = ext4_ind_migrate(handle, inode);
+		if (err == -EOPNOTSUPP && others)
+			err = 0;
+		if (err)
+			goto out_dirty;
+	}
+
 	ext4_dax_dontcache(inode, flags);
 
 	for (i = 0, mask = 1; i < 32; i++, mask <<= 1) {
 		if (!(mask & EXT4_FL_USER_MODIFIABLE))
 			continue;
-		/* These flags get special treatment later */
+		/* These flags got special treatment above */
 		if (mask == EXT4_JOURNAL_DATA_FL || mask == EXT4_EXTENTS_FL)
 			continue;
 		if (mask & flags)
@@ -679,35 +729,15 @@ static int ext4_ioctl_setflags(struct inode *inode,
 
 	inode_set_ctime_current(inode);
 	inode_inc_iversion(inode);
-
-	err = ext4_mark_iloc_dirty(handle, inode, &iloc);
+out_dirty:
+	rc = ext4_mark_iloc_dirty(handle, inode, &iloc);
+	if (!err)
+		err = rc;
 flags_err:
 	ext4_journal_stop(handle);
-	if (err)
-		goto flags_out;
-
-	if ((flags ^ oldflags) & (EXT4_JOURNAL_DATA_FL)) {
-		/*
-		 * Changes to the journaling mode can cause unsafe changes to
-		 * S_DAX if the inode is DAX
-		 */
-		if (IS_DAX(inode)) {
-			err = -EBUSY;
-			goto flags_out;
-		}
-
-		err = ext4_change_inode_journal_flag(inode,
-						     flags & EXT4_JOURNAL_DATA_FL);
-		if (err)
-			goto flags_out;
-	}
-	if (migrate) {
-		if (flags & EXT4_EXTENTS_FL)
-			err = ext4_ext_migrate(inode);
-		else
-			err = ext4_ind_migrate(inode);
-	}
-
+out_unlock:
+	if (to_ind)
+		ext4_writepages_up_write(sb, alloc_ctx);
 flags_out:
 	return err;
 }
