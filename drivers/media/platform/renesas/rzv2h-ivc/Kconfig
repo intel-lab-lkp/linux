@@ -10,6 +10,7 @@ config VIDEO_RZV2H_IVC
 	select VIDEOBUF2_DMA_CONTIG
 	select MEDIA_CONTROLLER
 	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_ASYNC
 	help
           Support for the Renesas RZ/V2H(P) Input Video Control Block
           (IVC).
