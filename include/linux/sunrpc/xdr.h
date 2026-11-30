@@ -12,6 +12,7 @@
 #define _SUNRPC_XDR_H_
 
 #include <linux/uio.h>
+#include <linux/math.h>
 #include <asm/byteorder.h>
 #include <linux/unaligned.h>
 #include <linux/scatterlist.h>
@@ -29,7 +30,7 @@ struct rpc_rqst;
 /*
  * Buffer adjustment
  */
-#define XDR_QUADLEN(l)		(((l) + 3) >> 2)
+#define XDR_QUADLEN(l)		DIV_ROUND_UP_POW2(l, XDR_UNIT)
 
 /*
  * Generic opaque `network object.'
