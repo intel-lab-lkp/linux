@@ -3800,16 +3800,32 @@ mpt3sas_port_enable_complete(struct MPT3SAS_ADAPTER *ioc)
 	fw_event_work_put(fw_event);
 }
 
-static struct fw_event_work *dequeue_next_fw_event(struct MPT3SAS_ADAPTER *ioc)
+/*
+ * Take the next event off fw_event_list.  *@disarmed is set if this
+ * cancelled the pending delayed_work of a requeued event, and the caller
+ * then puts the reference that the work held.
+ */
+static struct fw_event_work *dequeue_next_fw_event(struct MPT3SAS_ADAPTER *ioc,
+						   bool *disarmed)
 {
 	unsigned long flags;
 	struct fw_event_work *fw_event = NULL;
 
+	*disarmed = false;
 	spin_lock_irqsave(&ioc->fw_event_lock, flags);
 	if (!list_empty(&ioc->fw_event_list)) {
 		fw_event = list_first_entry(&ioc->fw_event_list,
 				struct fw_event_work, list);
 		list_del_init(&fw_event->list);
+		/*
+		 * Disarm the timer of a requeued event in the same step that
+		 * takes the event off the list.  An overlapping cleanup that
+		 * finds the list empty, such as the one in scsih_remove(),
+		 * can then destroy the workqueue.  The timer must not fire
+		 * after that.
+		 */
+		if (fw_event->delayed_work_active)
+			*disarmed = cancel_delayed_work(&fw_event->delayed_work);
 		fw_event_work_put(fw_event);
 	}
 	spin_unlock_irqrestore(&ioc->fw_event_lock, flags);
@@ -3830,6 +3846,7 @@ static void
 _scsih_fw_event_cleanup_queue(struct MPT3SAS_ADAPTER *ioc)
 {
 	struct fw_event_work *fw_event;
+	bool disarmed;
 
 	if ((list_empty(&ioc->fw_event_list) && !ioc->current_event) ||
 	    !ioc->firmware_event_thread)
@@ -3844,7 +3861,7 @@ _scsih_fw_event_cleanup_queue(struct MPT3SAS_ADAPTER *ioc)
 		ioc->current_event->ignore = 1;
 
 	ioc->fw_events_cleanup = 1;
-	while ((fw_event = dequeue_next_fw_event(ioc)) ||
+	while ((fw_event = dequeue_next_fw_event(ioc, &disarmed)) ||
 	     (fw_event = ioc->current_event)) {
 
 		/*
@@ -3891,10 +3908,13 @@ _scsih_fw_event_cleanup_queue(struct MPT3SAS_ADAPTER *ioc)
 		 *
 		 * An event requeued by _scsih_fw_event_requeue() is pending
 		 * on its delayed_work instead, and its timer must not fire
-		 * after the workqueue is destroyed.
+		 * after the workqueue is destroyed.  dequeue_next_fw_event()
+		 * already disarmed a pending timer.  If either cancel took
+		 * the pending work, put the reference that the work held.
 		 */
 		if (fw_event->delayed_work_active) {
-			if (cancel_delayed_work_sync(&fw_event->delayed_work))
+			if (cancel_delayed_work_sync(&fw_event->delayed_work) ||
+			    disarmed)
 				fw_event_work_put(fw_event);
 		} else if (cancel_work_sync(&fw_event->work)) {
 			fw_event_work_put(fw_event);
