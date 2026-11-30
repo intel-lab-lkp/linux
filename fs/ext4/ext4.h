@@ -1860,6 +1860,7 @@ struct ext4_sb_info {
 
 	/* Ext4 fast commit sub transaction ID */
 	atomic_t s_fc_subtid;
+	bool s_fc_commit_succeeded;
 
 	/*
 	 * After commit starts, the main queue gets locked, and the further
