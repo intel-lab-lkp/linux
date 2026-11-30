@@ -577,6 +577,14 @@ static void ath9k_hif_usb_rx_stream(struct hif_device_usb *hif_dev,
 
 			index = rx_remain_len;
 			rx_remain_len -= hif_dev->rx_pad_len;
+
+			if (skb->len < rx_remain_len) {
+				dev_kfree_skb_any(hif_dev->remain_skb);
+				hif_dev->remain_skb = NULL;
+				hif_dev->rx_remain_len = 0;
+				spin_unlock(&hif_dev->rx_lock);
+				return;
+			}
 			ptr += rx_pkt_len;
 
 			memcpy(ptr, skb->data, rx_remain_len);
