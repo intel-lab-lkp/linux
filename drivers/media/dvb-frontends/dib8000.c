@@ -1932,6 +1932,8 @@ static s32 dib8000_get_adc_power(struct dvb_frontend *fe, u8 mode)
 			exp++;
 		mant = (val * 1000 / (1<<exp));
 		ix = (u8)((mant-1000)/100); /* index of the LUT */
+		if (ix >= ARRAY_SIZE(lut_1000ln_mant))
+			ix = ARRAY_SIZE(lut_1000ln_mant) - 1;
 		val = (lut_1000ln_mant[ix] + 693*(exp-20) - 6908);
 		val = (val*256)/1000;
 	}
