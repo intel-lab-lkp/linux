@@ -6,6 +6,7 @@
 #include <linux/pci.h>
 #include <linux/device.h>
 #include <linux/sched/task.h>
+#include <linux/sched/mm.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/cdev.h>
 #include <linux/fs.h>
@@ -140,8 +141,13 @@ static void idxd_file_dev_release(struct device *dev)
 
 	if (ctx->sva) {
 		idxd_cdev_evl_drain_pasid(wq, ctx->pasid);
-		iommu_sva_unbind_device(ctx->sva);
+		/*
+		 * Once the context is no longer in the xarray no fault work
+		 * can find it. The SVA binding keeps its mm_struct alive
+		 * until then.
+		 */
 		idxd_xa_pasid_remove(ctx);
+		iommu_sva_unbind_device(ctx->sva);
 	}
 	kfree(ctx);
 	mutex_lock(&wq->wq_lock);
@@ -774,7 +780,16 @@ int idxd_copy_cr(struct idxd_wq *wq, ioasid_t pasid, unsigned long addr,
 		goto out;
 	}
 
+	/*
+	 * The context records the opener's mm without a users reference of
+	 * its own. The file's release, which removes the context from the
+	 * xarray, runs after exit_mm() when the opener exits. Take one for
+	 * the copy, and skip it if the address space is already gone.
+	 */
 	mm = ctx->mm;
+	if (!mmget_not_zero(mm))
+		goto out;
+
 	/*
 	 * The completion record fault handling work is running in kernel
 	 * thread context. It temporarily switches to the mm to copy cr
@@ -805,6 +820,7 @@ int idxd_copy_cr(struct idxd_wq *wq, ioasid_t pasid, unsigned long addr,
 		left += status_size;
 	}
 	kthread_unuse_mm(mm);
+	mmput(mm);
 
 out:
 	mutex_unlock(&wq->uc_lock);
