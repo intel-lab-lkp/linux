@@ -438,10 +438,23 @@ void tty_port_tty_vhangup(struct tty_port *port)
 	tty = tty_port_tty_get(port);
 	mutex_unlock(&port->mutex);
 
-	if (tty) {
-		tty_vhangup(tty);
-		tty_kref_put(tty);
-	}
+	if (!tty)
+		return;
+
+	tty_vhangup(tty);
+
+	/*
+	 * tty_vhangup() does nothing if the tty has already been hung up.
+	 * A concurrent reopen may however have reactivated the port while
+	 * TTY_HUPPED was still set (it is only cleared once the open has
+	 * completed), so make sure the port is shut down here as well.
+	 */
+	tty_lock(tty);
+	if (tty_port_initialized(port))
+		tty_port_hangup(port);
+	tty_unlock(tty);
+
+	tty_kref_put(tty);
 }
 EXPORT_SYMBOL_GPL(tty_port_tty_vhangup);
 
