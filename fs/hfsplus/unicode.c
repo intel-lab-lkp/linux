@@ -577,21 +577,15 @@ int hfsplus_asc2uni(struct super_block *sb,
 EXPORT_SYMBOL_IF_KUNIT(hfsplus_asc2uni);
 
 /*
- * Maximum length of a single maximal run of nonzero-combining-class code
- * units that hfsplus_decompose_iter_next() below will canonically
- * reorder. Every code unit with combining class 0 starts a new run, so
- * this only bounds how many *consecutive* combining marks between two
- * base characters get sorted - real text, and even deliberately
- * adversarial "Zalgo" text, essentially never approaches this. Keeping
- * it small means hfsplus_hash_dentry() and hfsplus_compare_dentry() only
- * ever need a tiny amount of lookahead state, rather than buffering an
- * entire (up to 255-unit) name.
+ * A maximal combining run can contain every code unit in an HFS+ catalog
+ * name. Keep the iterator limit aligned with the name limit so it can
+ * reorder the complete run like hfsplus_decompose_str().
  */
-#define HFSPLUS_CCC_RUN_MAX 32
+#define HFSPLUS_CCC_RUN_MAX HFSPLUS_MAX_STRLEN
 
 /*
  * Iterator that produces the canonically-ordered, decomposed code units
- * of a Linux name one at a time, without materializing the whole name.
+ * of a Linux name one combining run at a time.
  * hfsplus_hash_dentry() and hfsplus_compare_dentry() use this so that
  * hashing and comparison always agree with what hfsplus_asc2uni() would
  * actually store, while still comparing lazily (stopping at the first
@@ -630,7 +624,8 @@ static void hfsplus_decompose_iter_init(struct hfsplus_decompose_iter *it,
  * we know the class of the first unit it produces, so decoding it is
  * speculative until that's decided.
  */
-static bool hfsplus_decompose_iter_refill(struct hfsplus_decompose_iter *it)
+static noinline_for_stack bool
+hfsplus_decompose_iter_refill(struct hfsplus_decompose_iter *it)
 {
 	it->run_pos = 0;
 	it->run_len = 0;
