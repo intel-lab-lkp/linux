@@ -773,6 +773,12 @@ static int idxd_device_evl_setup(struct idxd_device *idxd)
 	if (!evl)
 		return 0;
 
+	/*
+	 * event_log_size_store() writes the size under this lock, and only
+	 * while there is no log. So the size read here is the one the log
+	 * is allocated by and the one the device is given.
+	 */
+	mutex_lock(&evl->lock);
 	size = evl_size(idxd);
 
 	bmap = bitmap_zalloc(size, GFP_KERNEL);
@@ -791,7 +797,6 @@ static int idxd_device_evl_setup(struct idxd_device *idxd)
 		goto err_alloc;
 	}
 
-	mutex_lock(&evl->lock);
 	evl->log = addr;
 	evl->dma = dma_addr;
 	evl->log_size = size;
@@ -818,6 +823,7 @@ static int idxd_device_evl_setup(struct idxd_device *idxd)
 err_alloc:
 	bitmap_free(bmap);
 err_bmap:
+	mutex_unlock(&evl->lock);
 	return rc;
 }
 

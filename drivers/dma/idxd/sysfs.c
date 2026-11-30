@@ -1708,7 +1708,17 @@ static ssize_t event_log_size_store(struct device *dev,
 	    (val * evl_ent_size(idxd) > ULONG_MAX - idxd->evl->dma))
 		return -EINVAL;
 
+	/*
+	 * idxd_device_evl_setup() reads the size under this lock. Once a
+	 * log is set up it keeps the size it was allocated with.
+	 */
+	mutex_lock(&idxd->evl->lock);
+	if (idxd->evl->log) {
+		mutex_unlock(&idxd->evl->lock);
+		return -EBUSY;
+	}
 	idxd->evl->size = val;
+	mutex_unlock(&idxd->evl->lock);
 	return count;
 }
 static DEVICE_ATTR_RW(event_log_size);
