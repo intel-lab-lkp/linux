@@ -1418,6 +1418,19 @@ j1939_xtp_rx_eoma_one(struct j1939_session *session, struct sk_buff *skb)
 
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
+	if (session->state >= J1939_SESSION_WAITING_ABORT) {
+		/* This session has been cancelled and is waiting for its abort
+		 * to go out.  Completing it here would hand its data to the
+		 * receiving sockets and queue a second RX_ABORT, so leave it to
+		 * the abort path.
+		 */
+		if (net_ratelimit())
+			netdev_info(session->priv->ndev,
+				    "%s: 0x%p: EOMA on a cancelled session\n",
+				    __func__, session);
+		return;
+	}
+
 	session->pkt.tx_acked = session->pkt.total;
 	j1939_session_timers_cancel(session);
 	/* transmitted without problems */
@@ -1823,14 +1836,50 @@ static void j1939_xtp_rx_dpo_one(struct j1939_session *session,
 				 struct sk_buff *skb)
 {
 	const u8 *dat = skb->data;
+	unsigned int dpo;
 
 	if (j1939_xtp_rx_cmd_bad_pgn(session, skb))
 		return;
 
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
+	if (session->state >= J1939_SESSION_WAITING_ABORT) {
+		/* This session has been cancelled and is waiting for its abort
+		 * to go out.  Taking a new offset here would reset its timeout
+		 * and queue an RX_DPO behind the RX_ABORT already queued, and
+		 * the data packets that follow would be copied into a session
+		 * nobody is going to read.  Leave it to the abort path.
+		 */
+		if (net_ratelimit())
+			netdev_info(session->priv->ndev,
+				    "%s: 0x%p: DPO on a cancelled session\n",
+				    __func__, session);
+		return;
+	}
+
+	dpo = j1939_etp_ctl_to_packet(dat);
+	if (dpo >= session->pkt.total) {
+		netdev_info(session->priv->ndev,
+			    "%s: 0x%p: data packet offset %u is not below the %u packet(s) of this session\n",
+			    __func__, session, dpo, session->pkt.total);
+		j1939_session_timers_cancel(session);
+		j1939_session_cancel(session, J1939_XTP_ABORT_BAD_EDPO_OFFSET);
+		/* Force deactivation, as j1939_xtp_rx_rts_session_active() does
+		 * for the receiver.  The abort frame has already gone out, and
+		 * an ETP sender does not wait for it: the data packets that
+		 * follow this DPO reach j1939_xtp_rx_dat_one(), whose last_cmd
+		 * check takes them to out_session_cancel, which cancels the
+		 * timers and then calls j1939_session_cancel() - a no-op on a
+		 * session already in WAITING_ABORT.  That would strand this
+		 * session on the active list with no timers, holding its skb
+		 * and netdev references for good.
+		 */
+		j1939_session_deactivate_activate_next(session);
+		return;
+	}
+
 	/* transmitted without problems */
-	session->pkt.dpo = j1939_etp_ctl_to_packet(skb->data);
+	session->pkt.dpo = dpo;
 	session->last_cmd = dat[0];
 	j1939_tp_set_rxtimeout(session, 750);
 
