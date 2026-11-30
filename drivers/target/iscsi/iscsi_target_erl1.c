@@ -497,9 +497,9 @@ int iscsit_handle_status_snack(
 				break;
 			}
 		}
-		spin_unlock_bh(&conn->cmd_lock);
 
 		if (!found_cmd) {
+			spin_unlock_bh(&conn->cmd_lock);
 			pr_err("Unable to find StatSN: 0x%08x for"
 				" a Status SNACK, assuming this was a"
 				" protactic SNACK for an untransmitted"
@@ -508,9 +508,11 @@ int iscsit_handle_status_snack(
 			continue;
 		}
 
-		spin_lock_bh(&cmd->istate_lock);
-		if (cmd->i_state == ISTATE_SEND_DATAIN) {
-			spin_unlock_bh(&cmd->istate_lock);
+		spin_lock(&cmd->istate_lock);
+		if (cmd->i_state == ISTATE_SEND_DATAIN ||
+		    cmd->i_state == ISTATE_REMOVE) {
+			spin_unlock(&cmd->istate_lock);
+			spin_unlock_bh(&conn->cmd_lock);
 			pr_err("Ignoring Status SNACK for BegRun:"
 				" 0x%08x, RunLength: 0x%08x, assuming this was"
 				" a protactic SNACK for an untransmitted"
@@ -518,10 +520,12 @@ int iscsit_handle_status_snack(
 			begrun++;
 			continue;
 		}
-		spin_unlock_bh(&cmd->istate_lock);
-
 		cmd->i_state = ISTATE_SEND_STATUS_RECOVERY;
-		iscsit_add_cmd_to_response_queue(cmd, conn, cmd->i_state);
+		spin_unlock(&cmd->istate_lock);
+
+		iscsit_add_cmd_to_response_queue(cmd, conn,
+						 ISTATE_SEND_STATUS_RECOVERY);
+		spin_unlock_bh(&conn->cmd_lock);
 		begrun++;
 	}
 
