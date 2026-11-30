@@ -41,6 +41,7 @@ config SOUNDWIRE_INTEL
 	depends on ACPI && SND_SOC
 	depends on SND_SOC_SOF_HDA_MLINK || !SND_SOC_SOF_HDA_MLINK
 	depends on SND_HDA_CORE || !SND_HDA_ALIGNED_MMIO
+	depends on SND_SOF_SOF_HDA_SDW_BPT || !SND_SOF_SOF_HDA_SDW_BPT
 	help
 	  SoundWire Intel Master driver.
 	  If you have an Intel platform which has a SoundWire Master then
