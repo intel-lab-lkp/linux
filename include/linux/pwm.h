@@ -490,8 +490,11 @@ void pwmchip_remove(struct pwm_chip *chip);
 
 /*
  * For FFI wrapper use only:
- * The Rust PWM abstraction needs this to properly free the pwm_chip.
+ * The Rust PWM abstraction uses PWMCHIP_ALIGN to check the alignment
+ * requirement of the pwm_chip's driver data.
+ * pwmchip_release is needed to properly free the pwm_chip.
  */
+#define PWMCHIP_ALIGN ARCH_DMA_MINALIGN
 void pwmchip_release(struct device *dev);
 
 int __devm_pwmchip_add(struct device *dev, struct pwm_chip *chip, struct module *owner);
