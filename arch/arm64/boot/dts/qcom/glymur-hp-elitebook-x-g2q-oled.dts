@@ -8,6 +8,6 @@
 #include "x2-hp-elitebook-x-g2q.dtsi"
 
 / {
-	model = "HP EliteBook X G2q 14 AI";
-	compatible = "hp,elitebook-x-g2q", "qcom,glymur";
+	model = "HP EliteBook X G2q 14 AI (Glymur OLED)";
+	compatible = "hp,glymur-elitebook-x-g2q-oled", "hp,elitebook-x-g2q", "qcom,glymur";
 };
