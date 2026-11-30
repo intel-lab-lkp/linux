@@ -9,6 +9,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/dmi.h>
 #include <linux/input.h>
 #include <linux/leds.h>
 #include <linux/platform_device.h>
@@ -176,10 +177,31 @@ static void wl_remove(struct platform_device *pdev)
 	wireless_input_destroy(&pdev->dev);
 }
 
-/* The firmware does not keep the LED state across suspend. */
+/*
+ * On these models _STA also sets the GPIOs that enable the Wi-Fi and Bluetooth
+ * radios. They are off after S3 and the firmware's _WAK only restores them for
+ * OSes older than Windows 8, so _STA has to be evaluated again on resume.
+ */
+static const struct dmi_system_id wl_sta_on_resume[] = {
+	{
+		/* HP Laptop 14s-dq1xxx */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
+			DMI_EXACT_MATCH(DMI_BOARD_NAME, "86C8"),
+		},
+	},
+	{ }
+};
+
+/* The firmware does not keep the LED and radio state across suspend. */
 static int wl_resume(struct device *dev)
 {
 	struct wl_button *button = dev_get_drvdata(dev);
+	unsigned long long sta;
+
+	if (dmi_check_system(wl_sta_on_resume) &&
+	    ACPI_FAILURE(acpi_evaluate_integer(button->handle, "_STA", NULL, &sta)))
+		dev_warn(dev, "Failed to re-enable the radios\n");
 
 	if (button->has_led)
 		wireless_led_set(&button->led, button->led.brightness);
