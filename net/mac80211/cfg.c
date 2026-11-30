@@ -369,6 +369,7 @@ static int ieee80211_nan_conf_copy(struct cfg80211_nan_conf *dst,
 			src->discovery_beacon_interval;
 		dst->enable_dw_notification = src->enable_dw_notification;
 		dst->instant_comm = src->instant_comm;
+		dst->instant_comm_5ghz = src->instant_comm_5ghz;
 		memcpy(&dst->band_cfgs, &src->band_cfgs,
 		       sizeof(dst->band_cfgs));
 
