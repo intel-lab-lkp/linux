@@ -213,6 +213,12 @@ properties:
 
       - items:
           - enum:
+              - hp,kalambo-elitebook-x-g2q-lcd
+          - const: hp,elitebook-x-g2q
+          - const: qcom,kalambo
+
+      - items:
+          - enum:
               - qcom,kuno-idp
           - const: qcom,kuno
 
