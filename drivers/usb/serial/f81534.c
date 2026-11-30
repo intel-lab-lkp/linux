@@ -506,16 +506,25 @@ static int f81534_submit_writer(struct usb_serial_port *port, gfp_t mem_flags)
 	/* Check is any data in write_fifo */
 	spin_lock_irqsave(&port->lock, flags);
 
-	if (kfifo_is_empty(&port->write_fifo)) {
-		spin_unlock_irqrestore(&port->lock, flags);
-		return 0;
+	if (kfifo_is_empty(&port->write_fifo))
+		goto unlock;
+
+	/*
+	 * The TX_EMPTY notification only tells that the device drained its
+	 * transmitter; the write urb may still be owned by the HCD.  Keep the
+	 * notification pending in that case and let the completion handler
+	 * submit the transfer.
+	 */
+	if (!test_and_clear_bit(0, &port->write_urbs_free))
+		goto unlock;
+
+	/* Check H/W is TXEMPTY */
+	if (!test_and_clear_bit(F81534_TX_EMPTY_BIT, &port_priv->tx_empty)) {
+		set_bit(0, &port->write_urbs_free);
+		goto unlock;
 	}
 
 	spin_unlock_irqrestore(&port->lock, flags);
-
-	/* Check H/W is TXEMPTY */
-	if (!test_and_clear_bit(F81534_TX_EMPTY_BIT, &port_priv->tx_empty))
-		return 0;
 
 	urb = port->write_urbs[0];
 	f81534_prepare_write_buffer(port, port->bulk_out_buffers[0]);
@@ -523,13 +532,21 @@ static int f81534_submit_writer(struct usb_serial_port *port, gfp_t mem_flags)
 
 	result = usb_submit_urb(urb, mem_flags);
 	if (result) {
+		spin_lock_irqsave(&port->lock, flags);
+		set_bit(0, &port->write_urbs_free);
 		set_bit(F81534_TX_EMPTY_BIT, &port_priv->tx_empty);
+		spin_unlock_irqrestore(&port->lock, flags);
+
 		dev_err(&port->dev, "%s: submit failed: %d\n", __func__,
 				result);
 		return result;
 	}
 
 	usb_serial_port_softint(port);
+	return 0;
+
+unlock:
+	spin_unlock_irqrestore(&port->lock, flags);
 	return 0;
 }
 
@@ -1270,6 +1287,11 @@ static void f81534_process_read_urb(struct urb *urb)
 static void f81534_write_usb_callback(struct urb *urb)
 {
 	struct usb_serial_port *port = urb->context;
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->lock, flags);
+	set_bit(0, &port->write_urbs_free);
+	spin_unlock_irqrestore(&port->lock, flags);
 
 	switch (urb->status) {
 	case 0:
@@ -1287,8 +1309,10 @@ static void f81534_write_usb_callback(struct urb *urb)
 	default:
 		dev_dbg(&port->dev, "%s - nonzero urb status: %d\n",
 				__func__, urb->status);
-		break;
+		return;
 	}
+
+	f81534_submit_writer(port, GFP_ATOMIC);
 }
 
 static void f81534_lsr_worker(struct work_struct *work)
