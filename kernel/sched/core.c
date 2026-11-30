@@ -1971,10 +1971,24 @@ uclamp_update_active(struct task_struct *p)
 	 * If the task is not yet RUNNABLE and its task_struct is not
 	 * affecting a valid clamp bucket, the next time it's enqueued,
 	 * it will already see the updated clamp bucket value.
+	 *
+	 * Skip tasks that are not queued on rq, or have already been
+	 * decremented by delayed dequeue or CFS bandwidth throttling; if a
+	 * task missed uclamp_rq_dec() during the static-key enabling race,
+	 * clear its stale active flag instead of decrementing a potentially
+	 * reset rq.
 	 */
+	if (!task_on_rq_queued(p) || p->se.sched_delayed ||
+	    task_is_throttled(p)) {
+		for_each_clamp_id(clamp_id)
+			p->uclamp[clamp_id].active = false;
+		goto unlock;
+	}
+
 	for_each_clamp_id(clamp_id)
 		uclamp_rq_reinc_id(rq, p, clamp_id);
 
+unlock:
 	task_rq_unlock(rq, p, &rf);
 }
 
@@ -2126,15 +2140,14 @@ static void uclamp_post_fork(struct task_struct *p)
 	uclamp_update_util_min_rt_default(p);
 }
 
-static void __init init_uclamp_rq(struct rq *rq)
+void init_uclamp_rq(struct rq *rq)
 {
 	enum uclamp_id clamp_id;
 	struct uclamp_rq *uc_rq = rq->uclamp;
 
 	for_each_clamp_id(clamp_id) {
-		uc_rq[clamp_id] = (struct uclamp_rq) {
-			.value = uclamp_none(clamp_id)
-		};
+		memset(uc_rq[clamp_id].bucket, 0, sizeof(uc_rq[clamp_id].bucket));
+		uclamp_rq_set(rq, clamp_id, uclamp_none(clamp_id));
 	}
 
 	uclamp_rq_set_idle(rq);
