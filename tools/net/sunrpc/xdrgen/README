@@ -143,6 +143,23 @@ a compiler that can optimize in a number of ways, including:
 And so on.
 
 
+Pass-through lines
+------------------
+
+rpcgen copies the text of a line that starts with "%" to its output
+without the "%". This is not part of the XDR language. Neither RFC
+4506 nor any other XDR RFC defines it. .x files written for rpcgen
+contain "%" lines, including the XDR extracted from NFS RFCs, so
+xdrgen accepts them. Such a file can still need other changes before
+xdrgen parses the file.
+
+xdrgen discards a "%" and the rest of its line, as xdrgen discards a
+C comment. The text is C source meant for a user space build, and
+xdrgen does not parse it. A type that only a "%typedef" line names is
+undefined to xdrgen. Define the type in XDR instead.
+
+Unlike rpcgen, xdrgen does not require the "%" to be in column 0.
+
 Pragmas
 -------
 
