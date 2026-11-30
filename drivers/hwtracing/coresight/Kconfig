@@ -119,6 +119,23 @@ config ETM4X_IMPDEF_FEATURE
 	  ETM 4.x tracer module that can't reduce commit rate automatically.
 	  This avoids overflow between the ETM tracer module and the cpu core.
 
+config CORESIGHT_QCOM_QDCP_STM
+	tristate "Qualcomm QECP owned CoreSight STM driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on NET
+	select CORESIGHT_LINKS_AND_SINKS
+	select QCOM_QDCP
+	select STM
+	help
+	  This driver supports the CoreSight System Trace Macrocell (STM) owned
+	  by the Qualcomm Embedded Co-Processor (QECP) on some Qualcomm SoCs.
+	  Trace data is written to the STM stimulus ports directly, while the
+	  STM is enabled and disabled by the QECP firmware over the Qualcomm
+	  Debug Control Protocol (QDCP).
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called coresight-qcom-qdcp-stm.
+
 config CORESIGHT_STM
 	tristate "CoreSight System Trace Macrocell driver"
 	depends on (ARM && !(CPU_32v3 || CPU_32v4 || CPU_32v4T)) || ARM64
