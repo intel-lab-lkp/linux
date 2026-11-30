@@ -1114,11 +1114,19 @@ static void pcie_config_aspm_link(struct pcie_link_state *link, u32 state)
 
 	link->aspm_enabled = state;
 
-	/* Update latest ASPM configuration in saved context */
-	pci_save_aspm_l1ss_state(link->downstream);
-	pci_update_aspm_saved_state(link->downstream);
-	pci_save_aspm_l1ss_state(parent);
+	/*
+	 * Update the saved LNKCTL of every function that was programmed
+	 * above; otherwise pci_restore_state() from a driver's slot_reset()
+	 * would put the other functions back to the stale ASPMC value and
+	 * leave the functions of the link disagreeing.
+	 */
 	pci_update_aspm_saved_state(parent);
+	list_for_each_entry(child, &linkbus->devices, bus_list)
+		pci_update_aspm_saved_state(child);
+
+	/* L1 PM Substates are only implemented in function 0 */
+	pci_save_aspm_l1ss_state(link->downstream);
+	pci_save_aspm_l1ss_state(parent);
 }
 
 static void pcie_config_aspm_path(struct pcie_link_state *link)
