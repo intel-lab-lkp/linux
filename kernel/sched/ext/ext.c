@@ -12199,6 +12199,10 @@ static const struct btf_kfunc_id_set scx_kfunc_set_any = {
  * arbitrary tracing context. One that calls scx_bpf_cidperf_set() hits the
  * deadlock above.
  *
+ * scx_bpf_dump_bstr() is only meaningful from ops.dump*(). A tracing program
+ * can run on the dumping CPU in the middle of another scx_bpf_dump_bstr()
+ * call and clobber its shared format and line buffers.
+ *
  * Members must also stay in scx_kfunc_ids_any so that struct_ops and syscall
  * programs keep their access.
  */
@@ -12210,6 +12214,7 @@ BTF_ID_FLAGS(func, scx_bpf_sub_revoke, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_destroy_dsq, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, bpf_iter_scx_dsq_next, KF_ITER_NEXT | KF_RET_NULL)
 BTF_ID_FLAGS(func, bpf_iter_scx_dsq_destroy, KF_ITER_DESTROY)
+BTF_ID_FLAGS(func, scx_bpf_dump_bstr, KF_IMPLICIT_ARGS)
 BTF_KFUNCS_END(scx_kfunc_ids_no_tracing)
 
 /*
