@@ -506,8 +506,8 @@ static unsigned int calc_samples_room(const struct intel_crtc_state *crtc_state)
 		(pixel_clk * (48 / lanes + 2));
 }
 
-static void enable_audio_dsc_wa(struct intel_encoder *encoder,
-				const struct intel_crtc_state *crtc_state)
+static void enable_audio_hblank_early(struct intel_encoder *encoder,
+				      const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(encoder);
 	enum transcoder cpu_transcoder = crtc_state->cpu_transcoder;
@@ -561,9 +561,9 @@ static void hsw_audio_codec_enable(struct intel_encoder *encoder,
 
 	mutex_lock(&display->audio.mutex);
 
-	/* Enable Audio WA for 4k DSC usecases */
+	/* Hblank Early programming, including the Audio WA for 4k DSC */
 	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP))
-		enable_audio_dsc_wa(encoder, crtc_state);
+		enable_audio_hblank_early(encoder, crtc_state);
 
 	intel_audio_sdp_split_update(crtc_state, true);
 
