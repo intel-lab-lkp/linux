@@ -56,7 +56,9 @@ queue allocation and managed interrupt affinity strictly to housekeeping CPUs
 (the CPUs outside the specified isolated mask).
 
 Isolated CPUs are excluded when computing the managed interrupt affinity masks
-and vector limits. In the block layer (blk-mq), isolated CPUs share hardware
+and vector limits, and any unmanaged pre/post reserved vectors allocated
+alongside them are confined to housekeeping CPUs (intersected with irqaffinity=
+when configured). In the block layer (blk-mq), isolated CPUs share hardware
 queues owned by housekeeping CPUs so that completion interrupts never target
 isolated cores, and offlining the last housekeeping CPU serving an active
 isolated CPU is rejected.
@@ -94,8 +96,9 @@ The following examples assume a system with 8 CPUs.
   and the kernel command line includes:
   "irqaffinity=0,1 isolcpus=domain,2-7 isolcpus=managed_irq,1-3,5-7".
   The MSI-X device exposes 5 interrupts: 3 management interrupts and 2 queue
-  interrupts. The management interrupts follow the irqaffinity= setting. The
-  queue interrupts are spread strictly across the housekeeping CPUs (0 and 4)::
+  interrupts. The management interrupts are confined to the intersection of
+  irqaffinity= and the housekeeping mask (CPU0). The queue interrupts are
+  spread strictly across the housekeeping CPUs (0 and 4)::
 
     /proc/irq/47/effective_affinity_list:0
     /proc/irq/47/smp_affinity_list:0

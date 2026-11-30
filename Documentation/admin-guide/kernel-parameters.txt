@@ -2824,7 +2824,8 @@ Kernel parameters
 			  In the block layer (blk-mq), device queue allocation
 			  and CPU-to-queue mappings are restricted to
 			  housekeeping CPUs. For devices using managed
-			  interrupts, hardware completion interrupts are routed
+			  interrupts, hardware completion interrupts and any
+			  associated reserved pre/post vectors are routed
 			  exclusively to housekeeping cores, shielding isolated
 			  CPUs from I/O interruptions even if they initiated the
 			  request.

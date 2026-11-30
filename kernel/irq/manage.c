@@ -452,6 +452,7 @@ int irq_update_affinity_desc(unsigned int irq, struct irq_affinity_desc *affinit
 		}
 
 		cpumask_copy(desc->irq_common_data.affinity, &affinity->mask);
+		irqd_set(&desc->irq_data, IRQD_AFFINITY_SET);
 
 		/* Restore the activation state */
 		if (activated)
