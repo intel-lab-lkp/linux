@@ -2453,7 +2453,7 @@ static inline unsigned long group_faults_shared(struct numa_group *ng);
 
 static unsigned int task_nr_scan_windows(struct task_struct *p)
 {
-	unsigned long rss = 0;
+	unsigned long rss = get_mm_rss(p->mm);
 	unsigned long nr_scan_pages;
 
 	/*
@@ -2462,7 +2462,6 @@ static unsigned int task_nr_scan_windows(struct task_struct *p)
 	 * on resident pages
 	 */
 	nr_scan_pages = MB_TO_PAGES(sysctl_numa_balancing_scan_size);
-	rss = get_mm_rss(p->mm);
 	if (!rss)
 		rss = nr_scan_pages;
 
