@@ -2046,7 +2046,24 @@ static int extent_writepage(struct folio *folio, struct btrfs_bio_ctrl *bio_ctrl
 	pg_offset = offset_in_folio(folio, i_size);
 	if (folio->index > end_index ||
 	   (folio->index == end_index && !pg_offset)) {
-		folio_invalidate(folio, 0, folio_size(folio));
+		/*
+		 * A folio beyond EOF can be dirtied without folio::private,
+		 * e.g. a pinned folio that lost its private and was then
+		 * re-dirtied by btrfs_data_dirty_folio(), which leaves blocks
+		 * beyond EOF alone.
+		 *
+		 * Such a folio has no btrfs state to tear down, and
+		 * btrfs_invalidate_folio() requires folio::private for the
+		 * bs < folio size case.  So just like truncate_cleanup_folio()
+		 * only invalidate the folio if it has private, otherwise just
+		 * clear the dirty flag and tag.
+		 */
+		if (folio_test_private(folio)) {
+			folio_invalidate(folio, 0, folio_size(folio));
+		} else {
+			folio_clear_dirty_for_io(folio);
+			btrfs_clear_folio_dirty_tag(folio);
+		}
 		folio_unlock(folio);
 		return 0;
 	}
