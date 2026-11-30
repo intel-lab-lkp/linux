@@ -655,6 +655,14 @@ pnfs_recover_commit_reqs(struct list_head *head, struct nfs_commit_info *cinfo)
 		fl_cinfo->ops->recover_commit_reqs(head, cinfo);
 }
 
+static inline bool
+pnfs_ds_has_commit_reqs(struct nfs_commit_info *cinfo)
+{
+	struct pnfs_ds_commit_info *fl_cinfo = cinfo->ds;
+
+	return fl_cinfo && fl_cinfo->nwritten != 0;
+}
+
 /* Should the pNFS client commit and return the layout upon a setattr */
 static inline bool
 pnfs_ld_layoutret_on_setattr(struct inode *inode)
@@ -953,6 +961,12 @@ pnfs_scan_commit_lists(struct inode *inode, struct nfs_commit_info *cinfo,
 static inline void
 pnfs_recover_commit_reqs(struct list_head *head, struct nfs_commit_info *cinfo)
 {
+}
+
+static inline bool
+pnfs_ds_has_commit_reqs(struct nfs_commit_info *cinfo)
+{
+	return false;
 }
 
 static inline int pnfs_layoutcommit_inode(struct inode *inode, bool sync)
