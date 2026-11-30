@@ -1858,6 +1858,64 @@ static bool intel_dp_msa_wa_link_config_valid(struct intel_dp *intel_dp,
 					   link_bpp_x16, dsc, &m_n) == 0;
 }
 
+/* Without an atomic state use the sink's audio capability */
+static bool intel_dp_msa_wa_mode_needed(struct intel_dp *intel_dp,
+					const struct intel_connector *connector,
+					int link_rate)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
+
+	return intel_dp_msa_wa_needed(intel_dp, false, link_rate) &&
+	       intel_dp_port_has_audio(display, encoder->port) &&
+	       connector->base.display_info.has_audio;
+}
+
+static bool intel_dp_msa_wa_mode_config_valid(const struct drm_display_mode *mode,
+					      int clock, int link_rate, int lane_count,
+					      int link_bpp_x16, int dsc_slice_count)
+{
+	struct intel_link_m_n m_n = {};
+	int active_bits = intel_dp_msa_wa_active_bits(mode->hdisplay, link_bpp_x16,
+						      lane_count, dsc_slice_count);
+
+	/* With DSC FEC is always enabled on 8b/10b */
+	return __intel_dp_msa_wa_compute_m_n(mode->hdisplay, mode->htotal, clock,
+					     link_rate, lane_count, active_bits,
+					     !!dsc_slice_count, &m_n) == 0;
+}
+
+/*
+ * Similarly to the link configuration selection, the uncompressed mode is
+ * valid if the WA passes with any pipe bpp fitting the link configuration.
+ */
+static bool intel_dp_msa_wa_mode_valid_uncompressed(struct intel_dp *intel_dp,
+						    const struct intel_connector *connector,
+						    const struct drm_display_mode *mode,
+						    enum intel_output_format output_format,
+						    int clock, int link_rate, int lane_count,
+						    int max_rate)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	int sink_bpc = connector->base.display_info.bpc ? : 8;
+	int max_bpp = min(intel_display_max_pipe_bpp(display), sink_bpc * 3);
+	int bpp;
+
+	for (bpp = intel_dp_min_bpp(output_format); bpp <= max_bpp; bpp += 2 * 3) {
+		int link_bpp_x16 = intel_dp_output_format_link_bpp_x16(output_format, bpp);
+
+		if (intel_dp_link_required(link_rate, lane_count, clock, mode->hdisplay,
+					   link_bpp_x16, 0) > max_rate)
+			break;
+
+		if (intel_dp_msa_wa_mode_config_valid(mode, clock, link_rate, lane_count,
+						      link_bpp_x16, 0))
+			return true;
+	}
+
+	return false;
+}
+
 static int intel_dp_mso_pixel_clock(struct intel_dp *intel_dp, int pixel_clock)
 {
 	if (!intel_dp->mso_link_count)
@@ -1941,6 +1999,8 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 	struct intel_dp_link_config max_bw_config;
 	u16 dsc_max_compressed_bpp = 0;
 	enum drm_mode_status status;
+	bool msa_wa_uncompressed_valid;
+	bool msa_wa_needed;
 	bool dsc = false;
 	int num_joined_pipes;
 	int link_bpp_x16;
@@ -1962,6 +2022,13 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 	mode_rate = intel_dp_link_required(max_link_clock, max_lanes,
 					   target_clock, mode->hdisplay,
 					   link_bpp_x16, 0);
+
+	msa_wa_needed = intel_dp_msa_wa_mode_needed(intel_dp, connector, max_link_clock);
+	msa_wa_uncompressed_valid = !msa_wa_needed ||
+		intel_dp_msa_wa_mode_valid_uncompressed(intel_dp, connector, mode,
+							output_format, target_clock,
+							max_link_clock, max_lanes,
+							max_rate);
 
 	/*
 	 * We cannot determine the required pipe‑join count before knowing whether
@@ -2022,6 +2089,11 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 		}
 
 		if (mode_rate > max_rate && !dsc) {
+			status = MODE_CLOCK_HIGH;
+			continue;
+		}
+
+		if (!dsc && !msa_wa_uncompressed_valid) {
 			status = MODE_CLOCK_HIGH;
 			continue;
 		}
