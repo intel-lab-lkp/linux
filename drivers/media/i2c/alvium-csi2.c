@@ -1819,8 +1819,10 @@ static int alvium_s_stream(struct v4l2_subdev *sd, int enable)
 
 	if (enable) {
 		ret = pm_runtime_resume_and_get(&client->dev);
-		if (ret < 0)
-			goto out;
+		if (ret < 0) {
+			v4l2_subdev_unlock_state(state);
+			return ret;
+		}
 
 		ret = __v4l2_ctrl_handler_setup(&alvium->ctrls.handler);
 		if (ret)
