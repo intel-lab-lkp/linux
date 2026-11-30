@@ -186,6 +186,28 @@ extern int irq_setup_affinity(struct irq_desc *desc);
 static inline int irq_setup_affinity(struct irq_desc *desc) { return 0; }
 #endif
 
+#ifdef CONFIG_CPU_ISOLATION
+bool irq_isolation_widen_mask(struct irq_desc *desc,
+			      const struct cpumask *mask, struct cpumask *out);
+bool irq_isolation_widen_mask_full(struct irq_desc *desc,
+				   const struct cpumask *mask,
+				   struct cpumask *out);
+#else
+static inline bool irq_isolation_widen_mask(struct irq_desc *desc,
+					    const struct cpumask *mask,
+					    struct cpumask *out)
+{
+	return false;
+}
+
+static inline bool irq_isolation_widen_mask_full(struct irq_desc *desc,
+						 const struct cpumask *mask,
+						 struct cpumask *out)
+{
+	return false;
+}
+#endif
+
 #define for_each_action_of_desc(desc, act)			\
 	for (act = desc->action; act; act = act->next)
 

@@ -236,63 +236,81 @@ int irq_do_set_affinity(struct irq_data *data, const struct cpumask *mask, bool 
 	struct cpumask *tmp_mask = this_cpu_ptr(&__tmp_mask);
 	struct irq_desc *desc = irq_data_to_desc(data);
 	struct irq_chip *chip = irq_data_get_irq_chip(data);
-	const struct cpumask  *prog_mask;
+	const struct cpumask *prog_mask = mask;
 	int ret;
 
 	if (!chip || !chip->irq_set_affinity)
 		return -EINVAL;
 
-	/*
-	 * If this is a managed interrupt and housekeeping is enabled on
-	 * it check whether the requested affinity mask intersects with
-	 * a housekeeping CPU. If so, then remove the isolated CPUs from
-	 * the mask and just keep the housekeeping CPU(s). This prevents
-	 * the affinity setter from routing the interrupt to an isolated
-	 * CPU to avoid that I/O submitted from a housekeeping CPU causes
-	 * interrupts on an isolated one.
-	 *
-	 * If the masks do not intersect or include online CPU(s) then
-	 * keep the requested mask. The isolated target CPUs are only
-	 * receiving interrupts when the I/O operation was submitted
-	 * directly from them.
-	 *
-	 * If all housekeeping CPUs in the affinity mask are offline, the
-	 * interrupt will be migrated by the CPU hotplug code once a
-	 * housekeeping CPU which belongs to the affinity mask comes
-	 * online.
-	 */
-	if (irqd_affinity_is_managed(data) &&
-	    housekeeping_enabled(HK_TYPE_MANAGED_IRQ)) {
-		const struct cpumask *hk_mask;
-
-		hk_mask = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
-
-		cpumask_and(tmp_mask, mask, hk_mask);
-		if (!cpumask_intersects(tmp_mask, cpu_online_mask))
-			prog_mask = mask;
-		else
-			prog_mask = tmp_mask;
+	if (force) {
+		/*
+		 * Preserve the original force-affinity contract: the
+		 * caller-supplied mask is passed through without online or
+		 * policy filtering.  force is not the same as the hotplug
+		 * emergency fallback.
+		 */
+		ret = chip->irq_set_affinity(data, mask, true);
 	} else {
-		prog_mask = mask;
-	}
+		if (irqd_affinity_is_managed(data) &&
+		    housekeeping_enabled(HK_TYPE_MANAGED_IRQ)) {
+			const struct cpumask *hk_mask;
 
-	/*
-	 * Make sure we only provide online CPUs to the irqchip,
-	 * unless we are being asked to force the affinity (in which
-	 * case we do as we are told).
-	 */
-	cpumask_and(tmp_mask, prog_mask, cpu_online_mask);
-	if (!force && !cpumask_empty(tmp_mask))
-		ret = chip->irq_set_affinity(data, tmp_mask, force);
-	else if (force)
-		ret = chip->irq_set_affinity(data, mask, force);
-	else
-		ret = -EINVAL;
+			hk_mask = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
+			cpumask_and(tmp_mask, mask, hk_mask);
+			if (!cpumask_intersects(tmp_mask, cpu_online_mask))
+				prog_mask = mask;
+			else
+				prog_mask = tmp_mask;
+		} else if (!irqd_affinity_is_managed(data) &&
+			   irq_isolation_active() &&
+			   irq_isolation_select_mask(data, mask, tmp_mask)) {
+			prog_mask = tmp_mask;
+		}
+
+		if (cpumask_and(tmp_mask, prog_mask, cpu_online_mask))
+			ret = chip->irq_set_affinity(data, tmp_mask, false);
+		else
+			ret = -EINVAL;
+
+		/*
+		 * The filtered target may have exhausted its vectors.  This
+		 * is a soft-avoid policy: an automatic placement may widen
+		 * the search to the online housekeeping CPUs, which prefers
+		 * a CPU outside the (possibly NUMA-node narrowed) request
+		 * over an isolated CPU in it.  Boot-time isolcpus=domain
+		 * CPUs are not housekeeping, so they are never used as an
+		 * emergency target; the request itself is the last resort
+		 * below.  An explicit request is never widened; it only
+		 * loses the filter, as before.
+		 */
+		if (ret == -ENOSPC && !irqd_affinity_is_managed(data) &&
+		    prog_mask != mask) {
+			/*
+			 * @prog_mask aliases @tmp_mask at this point; the
+			 * widening helpers compare their result with the
+			 * request, so only a CPU outside the request is
+			 * worth a retry.
+			 */
+			if (irq_isolation_widen_mask(desc, mask, tmp_mask))
+				ret = chip->irq_set_affinity(data, tmp_mask, false);
+			if (ret == -ENOSPC &&
+			    irq_isolation_widen_mask_full(desc, mask, tmp_mask))
+				ret = chip->irq_set_affinity(data, tmp_mask, false);
+			if (ret == -ENOSPC &&
+			    cpumask_and(tmp_mask, mask, cpu_online_mask))
+				ret = chip->irq_set_affinity(data, tmp_mask, false);
+		}
+	}
 
 	switch (ret) {
 	case IRQ_SET_MASK_OK:
 	case IRQ_SET_MASK_OK_DONE:
-		cpumask_copy(desc->irq_common_data.affinity, mask);
+		/*
+		 * A replay passes the requested mask itself; copying it
+		 * onto itself is undefined.
+		 */
+		if (desc->irq_common_data.affinity != mask)
+			cpumask_copy(desc->irq_common_data.affinity, mask);
 		fallthrough;
 	case IRQ_SET_MASK_OK_NOCOPY:
 		irq_validate_effective_affinity(data);
@@ -1835,6 +1853,33 @@ __setup_irq(unsigned int irq, struct irq_desc *desc, struct irqaction *new)
 		if (new->flags & IRQF_NOBALANCING) {
 			irq_settings_set_no_balancing(desc);
 			irqd_set(&desc->irq_data, IRQD_NO_BALANCING);
+#ifdef CONFIG_CPU_ISOLATION
+			/*
+			 * The flag is applied after irq_activate(), so a
+			 * default placement still avoided isolated CPUs
+			 * when the vector was assigned.  An explicit
+			 * request which was set before request_irq() was
+			 * filtered at that point; now the filter is inert
+			 * for this interrupt and the request can be
+			 * programmed again.
+			 *
+			 * Only touch a filterable chip whose request was
+			 * really set, with an online target.  A deferred
+			 * move is left to the regular migration path, which
+			 * programs it unfiltered when it completes.
+			 */
+			if (irq_isolation_active() &&
+			    irq_isolation_can_filter(&desc->irq_data) &&
+			    !irqd_is_per_cpu(&desc->irq_data) &&
+			    irqd_affinity_was_set(&desc->irq_data) &&
+			    irqd_is_activated(&desc->irq_data) &&
+			    !irqd_is_setaffinity_pending(&desc->irq_data) &&
+			    cpumask_intersects(desc->irq_common_data.affinity,
+					       cpu_online_mask))
+				irq_set_affinity_locked(&desc->irq_data,
+							desc->irq_common_data.affinity,
+							false);
+#endif
 		}
 
 		if (!(new->flags & IRQF_NO_AUTOEN) &&

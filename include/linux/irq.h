@@ -634,6 +634,30 @@ extern int irq_set_affinity_locked(struct irq_data *data,
 				   const struct cpumask *cpumask, bool force);
 extern int irq_set_vcpu_affinity(unsigned int irq, void *vcpu_info);
 
+/* Runtime IRQ isolation for cpuset isolated partitions. */
+#ifdef CONFIG_CPU_ISOLATION
+bool irq_isolation_active(void);
+bool irq_isolation_can_filter(struct irq_data *data);
+bool irq_isolation_select_mask(struct irq_data *data,
+			       const struct cpumask *src,
+			       struct cpumask *out);
+
+#else
+static inline bool irq_isolation_active(void) { return false; }
+static inline bool irq_isolation_can_filter(struct irq_data *data)
+{
+	return false;
+}
+
+static inline bool irq_isolation_select_mask(struct irq_data *data,
+					     const struct cpumask *src,
+					     struct cpumask *out)
+{
+	return false;
+}
+
+#endif
+
 #if defined(CONFIG_SMP) && defined(CONFIG_GENERIC_IRQ_MIGRATION)
 extern void irq_migrate_all_off_this_cpu(void);
 extern int irq_affinity_online_cpu(unsigned int cpu);
