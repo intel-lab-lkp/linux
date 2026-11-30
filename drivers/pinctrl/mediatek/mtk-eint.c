@@ -51,6 +51,9 @@ static const struct mtk_eint_regs mtk_generic_eint_regs = {
 	.dbnc_ctrl = 0x500,
 	.dbnc_set  = 0x600,
 	.dbnc_clr  = 0x700,
+	.event     = 0x800,
+	.event_set = 0x840,
+	.event_clr = 0x880,
 };
 
 const unsigned int debounce_time_mt2701[] = {
@@ -74,12 +77,16 @@ const unsigned int debounce_time_mt6878[] = {
 EXPORT_SYMBOL_GPL(debounce_time_mt6878);
 
 static void __iomem *mtk_eint_get_offset(struct mtk_eint *eint,
-					 unsigned int eint_num,
+					 unsigned long eint_num,
 					 unsigned int offset)
 {
 	unsigned int idx = eint->pins[eint_num].index;
 	unsigned int inst = eint->pins[eint_num].instance;
 	void __iomem *reg;
+
+	/* Pins without EINT hardware have instance >= nbase. */
+	if (inst >= eint->nbase)
+		return NULL;
 
 	reg = eint->base[inst] + offset + (idx / 32 * 4);
 
@@ -93,6 +100,10 @@ static unsigned int mtk_eint_can_en_debounce(struct mtk_eint *eint,
 	unsigned int bit = BIT(eint->pins[eint_num].index % 32);
 	void __iomem *reg = mtk_eint_get_offset(eint, eint_num,
 						eint->regs->sens);
+
+	/* Pins without EINT hardware cannot debounce. */
+	if (!reg)
+		return 0;
 
 	if (readl(reg) & bit)
 		sens = MTK_EINT_LEVEL_SENSITIVE;
@@ -111,7 +122,14 @@ static int mtk_eint_flip_edge(struct mtk_eint *eint, int hwirq)
 	unsigned int reg_offset;
 	unsigned int mask = BIT(eint->pins[hwirq].index & 0x1f);
 	unsigned int port = (eint->pins[hwirq].index >> 5) & eint->hw->port_mask;
-	void __iomem *reg = eint->base[eint->pins[hwirq].instance] + (port << 2);
+	unsigned int inst = eint->pins[hwirq].instance;
+	void __iomem *reg;
+
+	/* Pins without EINT hardware have nothing to flip. */
+	if (inst >= eint->nbase)
+		return 0;
+
+	reg = eint->base[inst] + (port << 2);
 
 	curr_level = eint->gpio_xlate->get_gpio_state(eint->pctl, hwirq);
 
@@ -136,9 +154,13 @@ static void mtk_eint_mask(struct irq_data *d)
 	unsigned int idx = eint->pins[d->hwirq].index;
 	unsigned int inst = eint->pins[d->hwirq].instance;
 	unsigned int mask = BIT(idx & 0x1f);
-	void __iomem *reg = mtk_eint_get_offset(eint, d->hwirq,
-						eint->regs->mask_set);
+	void __iomem *reg;
 
+	/* Pins without EINT hardware cannot be masked. */
+	if (inst >= eint->nbase)
+		return;
+
+	reg = mtk_eint_get_offset(eint, d->hwirq, eint->regs->mask_set);
 	eint->cur_mask[inst][idx >> 5] &= ~mask;
 
 	writel(mask, reg);
@@ -150,15 +172,107 @@ static void mtk_eint_unmask(struct irq_data *d)
 	unsigned int idx = eint->pins[d->hwirq].index;
 	unsigned int inst = eint->pins[d->hwirq].instance;
 	unsigned int mask = BIT(idx & 0x1f);
-	void __iomem *reg = mtk_eint_get_offset(eint, d->hwirq,
-						eint->regs->mask_clr);
+	void __iomem *reg;
 
+	/* Pins without EINT hardware cannot be unmasked. */
+	if (inst >= eint->nbase)
+		return;
+
+	reg = mtk_eint_get_offset(eint, d->hwirq, eint->regs->mask_clr);
 	eint->cur_mask[inst][idx >> 5] |= mask;
 
 	writel(mask, reg);
 
 	if (eint->pins[d->hwirq].dual_edge)
 		mtk_eint_flip_edge(eint, d->hwirq);
+}
+
+static void mtk_eint_write_event_mask(struct mtk_eint *eint,
+				      unsigned long eint_num,
+				      unsigned int reg_offset)
+{
+	unsigned int idx, inst;
+	unsigned int mask;
+	void __iomem *reg;
+
+	if (!eint->hw->has_event_mask)
+		return;
+
+	if (eint_num >= eint->hw->ap_num)
+		return;
+
+	idx  = eint->pins[eint_num].index;
+	inst = eint->pins[eint_num].instance;
+
+	if (inst >= eint->nbase)
+		return;
+
+	mask = BIT(idx & 0x1f);
+	reg = mtk_eint_get_offset(eint, eint_num, reg_offset);
+	writel(mask, reg);
+}
+
+/* Unmask the wake event of one EINT. */
+static void mtk_eint_event_unmask_one(struct mtk_eint *eint,
+				      unsigned long eint_num)
+{
+	mtk_eint_write_event_mask(eint, eint_num, eint->regs->event_clr);
+}
+
+static bool mtk_eint_is_static_event_unmask_pin(struct mtk_eint *eint,
+						unsigned long eint_num)
+{
+	unsigned int i;
+
+	for (i = 0; i < eint->num_event_pins; i++) {
+		if (eint->event_pins[i] == eint_num)
+			return true;
+	}
+
+	return false;
+}
+
+/* Mask the wake event of one EINT. Not for pins in the static event list. */
+static void mtk_eint_event_mask_one(struct mtk_eint *eint,
+				    unsigned long eint_num)
+{
+	mtk_eint_write_event_mask(eint, eint_num, eint->regs->event_set);
+}
+
+/* Unmask the wake events of the SoC's static event list. */
+static void mtk_eint_apply_event_unmask(struct mtk_eint *eint)
+{
+	unsigned int i;
+
+	for (i = 0; i < eint->num_event_pins; i++)
+		mtk_eint_event_unmask_one(eint, eint->event_pins[i]);
+}
+
+static void mtk_eint_apply_wake_event_unmask(struct mtk_eint *eint)
+{
+	unsigned int eint_num, pin, shift;
+	unsigned int inst, port, port_num;
+	u32 bits;
+
+	if (!eint->hw->has_event_mask)
+		return;
+
+	for (inst = 0; inst < eint->nbase; inst++) {
+		port_num = DIV_ROUND_UP(eint->base_pin_num[inst], 32);
+		for (port = 0; port < port_num; port++) {
+			bits = eint->wake_mask[inst][port];
+			while (bits) {
+				shift = __ffs(bits);
+				bits &= ~BIT(shift);
+				pin = port * 32 + shift;
+				if (pin >= eint->base_pin_num[inst])
+					continue;
+
+				eint_num = eint->pin_list[inst][pin];
+				mtk_eint_event_unmask_one(eint, eint_num);
+			}
+		}
+	}
 }
 
 static unsigned int mtk_eint_get_mask(struct mtk_eint *eint,
@@ -193,6 +307,21 @@ static int mtk_eint_set_type(struct irq_data *d, unsigned int type)
 		dev_err(eint->dev,
 			"Can't configure IRQ%d (EINT%lu) for type 0x%X\n",
 			d->irq, d->hwirq, type);
+		return -EINVAL;
+	}
+
+	/*
+	 * The hardware cannot trigger on both edges. It is emulated by reading
+	 * the pin level after every edge and flipping the polarity. EINTs
+	 * without a GPIO pad (virtual GPIOs) have no input level to read, so
+	 * refuse both-edge for them instead of silently catching only falling
+	 * edges.
+	 */
+	if ((type & IRQ_TYPE_EDGE_BOTH) == IRQ_TYPE_EDGE_BOTH &&
+	    eint->gpio_xlate->get_gpio_state(eint->pctl, d->hwirq) < 0) {
+		dev_err(eint->dev,
+			"IRQ%d (EINT%lu) has no pin level, both edges not supported\n",
+			d->irq, d->hwirq);
 		return -EINVAL;
 	}
 
@@ -239,26 +368,95 @@ static int mtk_eint_irq_set_wake(struct irq_data *d, unsigned int on)
 	unsigned int shift = idx & 0x1f;
 	unsigned int port = idx >> 5;
 
-	if (on)
+	/* Pins without EINT hardware cannot wake. */
+	if (inst >= eint->nbase)
+		return 0;
+
+	if (on) {
 		eint->wake_mask[inst][port] |= BIT(shift);
-	else
+		mtk_eint_event_unmask_one(eint, d->hwirq);
+	} else {
 		eint->wake_mask[inst][port] &= ~BIT(shift);
+		if (!mtk_eint_is_static_event_unmask_pin(eint, d->hwirq))
+			mtk_eint_event_mask_one(eint, d->hwirq);
+	}
 
 	return 0;
+}
+
+/* Is @eint_num on the skip list, i.e. owned by firmware and not by Linux? */
+static bool mtk_eint_is_skipped(const struct mtk_eint *eint,
+				unsigned long eint_num)
+{
+	unsigned int k;
+
+	for (k = 0; k < eint->num_skip_eint; k++)
+		if (eint->skip_eint_list[k] == eint_num)
+			return true;
+
+	return false;
+}
+
+/*
+ * Return which bits of one 32-bit register word belong to Linux.
+ * @inst is the EINT bank and @word_base the index of the word's first EINT
+ * (0, 32, 64, ...).
+ *
+ * A bit belongs to Linux when its EINT is in the SoC's pin table (indices
+ * 0 .. base_pin_num - 1 of the bank) and is not on the skip list.
+ *
+ * Every write that covers a whole word (D0EN, MASK, ACK) and the status
+ * scan in the interrupt handler use this, so Linux never changes the
+ * other bits:
+ * - Skip-listed EINTs are set up and used by firmware. On MT8971, EINT215
+ *   is the PROCHOT (CPU over-temperature) signal: if Linux masks it,
+ *   thermal throttling stops working. Its interrupt goes to firmware on
+ *   a separate line, not to the EINT interrupt that Linux handles.
+ * - Bits with no EINT in the table are left at their reset or firmware
+ *   value.
+ */
+static u32 mtk_eint_owned_bits(const struct mtk_eint *eint, unsigned int inst,
+			       unsigned int word_base)
+{
+	unsigned int n = eint->base_pin_num[inst] - word_base;
+	unsigned int k, eint_num, idx;
+	u32 bits = n >= 32 ? ~0U : GENMASK(n - 1, 0);
+
+	for (k = 0; k < eint->num_skip_eint; k++) {
+		eint_num = eint->skip_eint_list[k];
+		if (eint_num >= eint->hw->ap_num ||
+		    eint->pins[eint_num].instance != inst)
+			continue;
+		idx = eint->pins[eint_num].index;
+		if ((idx & ~0x1fU) == word_base)
+			bits &= ~BIT(idx & 0x1f);
+	}
+
+	return bits;
 }
 
 static void mtk_eint_chip_write_mask(const struct mtk_eint *eint,
 				     unsigned int **buf)
 {
-	int inst, port, port_num;
+	unsigned int inst, port, port_num;
 	void __iomem *reg;
+	u32 owned;
 
 	for (inst = 0; inst < eint->nbase; inst++) {
 		port_num = DIV_ROUND_UP(eint->base_pin_num[inst], 32);
 		for (port = 0; port < port_num; port++) {
 			reg = eint->base[inst] + (port << 2);
-			writel_relaxed(~buf[inst][port], reg + eint->regs->mask_set);
-			writel_relaxed(buf[inst][port], reg + eint->regs->mask_clr);
+			/*
+			 * Only write Linux's bits. Skip-listed EINTs are never
+			 * set in buf (no Linux driver unmasks them), so writing
+			 * ~buf to MASK_SET would mask them on every suspend and
+			 * resume.
+			 */
+			owned = mtk_eint_owned_bits(eint, inst, port << 5);
+			writel_relaxed(~buf[inst][port] & owned,
+				       reg + eint->regs->mask_set);
+			writel_relaxed(buf[inst][port] & owned,
+				       reg + eint->regs->mask_clr);
 		}
 	}
 }
@@ -269,6 +467,13 @@ static int mtk_eint_irq_request_resources(struct irq_data *d)
 	struct gpio_chip *gpio_c;
 	unsigned int gpio_n;
 	int err;
+
+	/* Pins without EINT hardware cannot be used as interrupts. */
+	if (eint->pins[d->hwirq].instance >= eint->nbase) {
+		dev_dbg(eint->dev, "EINT %lu has no EINT hardware\n",
+			d->hwirq);
+		return -ENXIO;
+	}
 
 	err = eint->gpio_xlate->get_gpio_n(eint->pctl, d->hwirq,
 					   &gpio_n, &gpio_c);
@@ -317,23 +522,35 @@ static struct irq_chip mtk_eint_irq_chip = {
 	.irq_release_resources = mtk_eint_irq_release_resources,
 };
 
-static unsigned int mtk_eint_hw_init(struct mtk_eint *eint)
+/*
+ * Initial setup of the EINTs that belong to Linux (see
+ * mtk_eint_owned_bits()):
+ * - D0EN = 1: deliver the EINT to the CPU running Linux. D0EN is a normal
+ *   read/write register (writing it replaces all 32 bits), so read it
+ *   first and only add Linux's bits. Writing the whole word would also
+ *   change firmware-owned EINTs.
+ * - MASK_SET: keep them masked until a driver requests them.
+ * - ACK: clear interrupts left pending by the boot firmware, so they do
+ *   not fire as soon as a driver unmasks them.
+ * MASK_SET and ACK only change the bits written as 1, so the other EINTs
+ * are not affected.
+ */
+static void mtk_eint_hw_init(struct mtk_eint *eint)
 {
-	void __iomem *dom_reg, *mask_reg;
+	void __iomem *base;
 	unsigned int i, j;
+	u32 owned;
 
 	for (i = 0; i < eint->nbase; i++) {
-		dom_reg = eint->base[i] + eint->regs->dom_en;
-		mask_reg = eint->base[i] + eint->regs->mask_set;
 		for (j = 0; j < eint->base_pin_num[i]; j += 32) {
-			writel(0xffffffff, dom_reg);
-			writel(0xffffffff, mask_reg);
-			dom_reg += 4;
-			mask_reg += 4;
+			base = eint->base[i] + (j >> 5) * 4;
+			owned = mtk_eint_owned_bits(eint, i, j);
+			writel(readl(base + eint->regs->dom_en) | owned,
+			       base + eint->regs->dom_en);
+			writel(owned, base + eint->regs->mask_set);
+			writel(owned, base + eint->regs->ack);
 		}
 	}
-
-	return 0;
 }
 
 static inline void
@@ -366,11 +583,21 @@ static void mtk_eint_irq_handler(struct irq_desc *desc)
 	for (i = 0; i < eint->nbase; i++) {
 		for (j = 0; j < eint->base_pin_num[i]; j += 32) {
 			port = j >> 5;
-			status = readl(eint->base[i] + port * 4 + eint->regs->stat);
+			/*
+			 * Only handle EINTs that belong to Linux. A skip-listed
+			 * EINT (e.g. MT8971 PROCHOT) may be pending here, but
+			 * firmware handles it: it has its own interrupt line,
+			 * not this one, and handing it to the generic IRQ code
+			 * would mask it.
+			 */
+			status = readl(eint->base[i] + port * 4 + eint->regs->stat) &
+				 mtk_eint_owned_bits(eint, i, j);
 			while (status) {
 				shift = __ffs(status);
 				status &= ~BIT(shift);
 				mask = BIT(shift);
+				if (shift + j >= eint->base_pin_num[i])
+					continue;
 				eint_num = eint->pin_list[i][shift + j];
 
 				/*
@@ -417,7 +644,7 @@ static void mtk_eint_irq_handler(struct irq_desc *desc)
 					}
 				}
 
-				if (eint->pins[eint_num].debounce)
+				if (eint->hw->db_time && eint->pins[eint_num].debounce)
 					mtk_eint_debounce_process(eint, eint_num);
 			}
 		}
@@ -436,6 +663,8 @@ EXPORT_SYMBOL_GPL(mtk_eint_do_suspend);
 int mtk_eint_do_resume(struct mtk_eint *eint)
 {
 	mtk_eint_chip_write_mask(eint, eint->cur_mask);
+	mtk_eint_apply_event_unmask(eint);
+	mtk_eint_apply_wake_event_unmask(eint);
 
 	return 0;
 }
@@ -615,6 +844,12 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 		if (inst >= eint->nbase)
 			continue;
 		eint->pin_list[inst][eint->pins[i].index] = i;
+		/*
+		 * Skip-listed EINTs belong to firmware: do not create a
+		 * Linux IRQ for them, so no driver can request or mask them.
+		 */
+		if (mtk_eint_is_skipped(eint, i))
+			continue;
 		virq = irq_create_mapping(eint->domain, i);
 		irq_set_chip_and_handler(virq, &mtk_eint_irq_chip,
 					 handle_level_irq);
@@ -624,9 +859,14 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 	irq_set_chained_handler_and_data(eint->irq, mtk_eint_irq_handler,
 					 eint);
 
+	mtk_eint_apply_event_unmask(eint);
 	return devm_add_action_or_reset(eint->dev, mtk_eint_teardown, eint);
 
 err_eint:
+	if (eint->domain) {
+		irq_domain_remove(eint->domain);
+		eint->domain = NULL;
+	}
 	for (i = 0; i < eint->nbase; i++) {
 		devm_kfree(eint->dev, eint->cur_mask[i]);
 		devm_kfree(eint->dev, eint->wake_mask[i]);

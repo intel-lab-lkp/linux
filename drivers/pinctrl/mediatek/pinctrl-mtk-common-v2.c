@@ -81,7 +81,37 @@ static int mtk_hw_pin_field_lookup(struct mtk_pinctrl *hw,
 	bool found = false;
 	u32 bits;
 
-	if (hw->soc->reg_cal && hw->soc->reg_cal[field].range) {
+	/*
+	 * With reg_order, each pin has a fixed-size register block:
+	 * offset = reg_order[field].offset + pin * reg_order_stride.
+	 * Fields not present on this SoC have a zero mask, and virtual GPIOs
+	 * have no pad registers; both are handled by the "not supported" path
+	 * below.
+	 */
+	if (hw->soc->reg_order && hw->soc->reg_order[field].mask &&
+	    !mtk_is_virt_gpio(hw, desc->number)) {
+		const struct mtk_pin_field_order *o = &hw->soc->reg_order[field];
+
+		if (o->index >= hw->nbase) {
+			dev_err(hw->dev,
+				"Invalid base for field %d for pin = %d (%s)\n",
+				field, desc->number, desc->name);
+			return -EINVAL;
+		}
+
+		pfd->index  = o->index;
+		pfd->offset = o->offset +
+			      desc->number * hw->soc->reg_order_stride;
+		pfd->bitpos = o->bitpos;
+		pfd->mask   = o->mask;
+		/* Fields never cross a register boundary in this layout. */
+		pfd->next   = 0;
+
+		return 0;
+	}
+
+	if (!hw->soc->reg_order && hw->soc->reg_cal &&
+	    hw->soc->reg_cal[field].range) {
 		rc = &hw->soc->reg_cal[field];
 	} else {
 		dev_dbg(hw->dev,
@@ -369,25 +399,41 @@ static const struct mtk_eint_xt mtk_eint_xt = {
 int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
-	int ret, i, j, count_reg_names;
+	int ret, i, count_reg_names;
+	unsigned int j, nbase;
+	struct fwnode_handle *fwnode = dev_fwnode(&pdev->dev);
+	struct resource *res;
 
 	if (!IS_ENABLED(CONFIG_EINT_MTK))
 		return 0;
 
-	if (!of_property_read_bool(np, "interrupt-controller"))
+	if (is_of_node(fwnode) && !of_property_read_bool(np, "interrupt-controller"))
 		return -ENODEV;
+
+	if (is_of_node(fwnode)) {
+		count_reg_names = of_property_count_strings(np, "reg-names");
+	} else {
+		count_reg_names = 0;
+		for (i = 0; i < pdev->num_resources; i++) {
+			struct resource *r = &pdev->resource[i];
+
+			if (resource_type(r) == IORESOURCE_MEM)
+				count_reg_names++;
+		}
+	}
+	if (count_reg_names < 0)
+		return -EINVAL;
+
+	/* need at least one EINT bank after the pin register bases */
+	if ((unsigned int)count_reg_names <= hw->soc->nbase_names)
+		return -EINVAL;
 
 	hw->eint = devm_kzalloc_obj(hw->dev, *hw->eint);
 	if (!hw->eint)
 		return -ENOMEM;
 
-	count_reg_names = of_property_count_strings(np, "reg-names");
-	if (count_reg_names < 0)
-		return -EINVAL;
-
-	hw->eint->nbase = count_reg_names - (int)hw->soc->nbase_names;
-	if (hw->eint->nbase <= 0)
-		return -EINVAL;
+	nbase = (unsigned int)count_reg_names - hw->soc->nbase_names;
+	hw->eint->nbase = nbase;
 
 	hw->eint->base = devm_kmalloc_objs(&pdev->dev, *hw->eint->base,
 					   hw->eint->nbase,
@@ -397,17 +443,32 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 		goto err_free_base;
 	}
 
+	/*
+	 * Map the EINT banks with devm_ioremap() so they are unmapped
+	 * automatically when the driver is removed or a later probe step
+	 * fails. Before, of_iomap()/ioremap() mappings were never unmapped.
+	 *
+	 * Resource i is entry i of "reg" on DT and of _CRS on ACPI, so one
+	 * code path covers both. devm_ioremap() does not reserve the region,
+	 * just like the old of_iomap(), so nothing changes for other users of
+	 * these addresses.
+	 */
 	for (i = hw->soc->nbase_names, j = 0; i < count_reg_names; i++, j++) {
-		hw->eint->base[j] = of_iomap(np, i);
+		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
+		hw->eint->base[j] = res ? devm_ioremap(&pdev->dev, res->start,
+						       resource_size(res)) : NULL;
 		if (!hw->eint->base[j]) {
 			ret = -ENOMEM;
 			goto err_free_eint;
 		}
 	}
 
-	hw->eint->irq = irq_of_parse_and_map(np, 0);
-	if (!hw->eint->irq) {
-		ret = -EINVAL;
+	if (is_of_node(fwnode))
+		hw->eint->irq = irq_of_parse_and_map(np, 0);
+	else
+		hw->eint->irq = platform_get_irq(pdev, 0);
+	if (hw->eint->irq <= 0) {
+		ret = hw->eint->irq < 0 ? hw->eint->irq : -EINVAL;
 		goto err_free_eint;
 	}
 
@@ -420,6 +481,10 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	hw->eint->hw = hw->soc->eint_hw;
 	hw->eint->pctl = hw;
 	hw->eint->gpio_xlate = &mtk_eint_xt;
+	hw->eint->event_pins = hw->soc->eint_event;
+	hw->eint->num_event_pins = hw->soc->total_wake_eints;
+	hw->eint->skip_eint_list = hw->soc->skip_eint_list;
+	hw->eint->num_skip_eint = hw->soc->n_skip_eint;
 
 	ret = mtk_eint_do_init(hw->eint, hw->soc->eint_pin);
 	if (ret)
@@ -428,9 +493,9 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	return 0;
 
 err_free_eint:
-	for (j = 0; j < hw->eint->nbase; j++) {
+	for (j = 0; j < nbase; j++) {
 		if (hw->eint->base[j])
-			iounmap(hw->eint->base[j]);
+			devm_iounmap(&pdev->dev, hw->eint->base[j]);
 	}
 	devm_kfree(hw->dev, hw->eint->base);
 err_free_base:
@@ -610,10 +675,15 @@ static int mtk_pinconf_bias_set_pu_pd(struct mtk_pinctrl *hw,
 	if (arg == MTK_DISABLE) {
 		pu = 0;
 		pd = 0;
-	} else if ((arg == MTK_ENABLE) && pullup) {
+	} else if (arg == MTK_ENABLE && pullup == MTK_BUS_HOLD) {
+		if (pd_only)
+			return -EINVAL; /* bus-hold needs both PU and PD */
+		pu = 1;
+		pd = 1;
+	} else if ((arg == MTK_ENABLE) && pullup == MTK_PULLUP) {
 		pu = 1;
 		pd = 0;
-	} else if ((arg == MTK_ENABLE) && !pullup) {
+	} else if ((arg == MTK_ENABLE) && pullup == MTK_PULLDOWN) {
 		pu = 0;
 		pd = 1;
 	} else {
@@ -634,6 +704,12 @@ static int mtk_pinconf_bias_set_pullsel_pullen(struct mtk_pinctrl *hw,
 				u32 pullup, u32 arg)
 {
 	int err, enable;
+
+	/* Bus-hold is not supported by PULLSEL/PULLEN */
+	if (pullup == MTK_BUS_HOLD) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	if (arg == MTK_DISABLE)
 		enable = 0;
@@ -659,6 +735,12 @@ static int mtk_pinconf_bias_set_pupd_r1_r0(struct mtk_pinctrl *hw,
 				u32 pullup, u32 arg)
 {
 	int err, r0, r1;
+
+	/* Bus-hold is not supported by R1R0 */
+	if (pullup == MTK_BUS_HOLD) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	if ((arg == MTK_DISABLE) || (arg == MTK_PUPD_SET_R1R0_00)) {
 		pullup = 0;
@@ -768,19 +850,50 @@ static int mtk_pinconf_bias_set_pu_pd_rsel(struct mtk_pinctrl *hw,
 	return mtk_pinconf_bias_set_pu_pd(hw, desc, pullup, enable, false);
 }
 
+/**
+ * mtk_pinconf_get_pull_type() - pull designs (MTK_PULL_*_TYPE) of a pin
+ * @hw: pin controller
+ * @desc: pin
+ *
+ * The pull design comes from the SoC's static pull_type[] table, or is read
+ * from the pin's own pull type register field (pull_type_reg).
+ *
+ * Return: the MTK_PULL_*_TYPE bits to try for @desc. SoCs without any pull
+ * type information get MTK_PULL_TYPE_MASK (try all designs, as before).
+ * Pins without a pad or with an unknown pull type get 0 (no bias support).
+ */
+u32 mtk_pinconf_get_pull_type(struct mtk_pinctrl *hw,
+			      const struct mtk_pin_desc *desc)
+{
+	const struct mtk_pin_field_order *f = hw->soc->pull_type_reg;
+	u32 val;
+
+	if (hw->soc->pull_type)
+		return hw->soc->pull_type[desc->number];
+
+	if (!f)
+		return MTK_PULL_TYPE_MASK;
+
+	if (mtk_is_virt_gpio(hw, desc->number) || f->index >= hw->nbase)
+		return 0;
+
+	val = mtk_r32(hw, f->index,
+		      f->offset + desc->number * hw->soc->reg_order_stride);
+	val = (val >> f->bitpos) & f->mask;
+
+	return val < hw->soc->n_pull_type_map ? hw->soc->pull_type_map[val] : 0;
+}
+EXPORT_SYMBOL_GPL(mtk_pinconf_get_pull_type);
+
 int mtk_pinconf_bias_set_combo(struct mtk_pinctrl *hw,
 			       const struct mtk_pin_desc *desc,
 			       u32 pullup, u32 arg)
 {
 	int err = -ENOTSUPP;
-	u32 try_all_type;
+	u32 try_all_type = mtk_pinconf_get_pull_type(hw, desc);
 
-	if (hw->soc->pull_type)
-		try_all_type = hw->soc->pull_type[desc->number];
-	else
-		try_all_type = MTK_PULL_TYPE_MASK;
-
-	if (try_all_type & MTK_PULL_RSEL_TYPE) {
+	/* Bus-hold is not supported by the RSEL path, skip it */
+	if ((try_all_type & MTK_PULL_RSEL_TYPE) && pullup != MTK_BUS_HOLD) {
 		err = mtk_pinconf_bias_set_pu_pd_rsel(hw, desc, pullup, arg);
 		if (!err)
 			return 0;
@@ -873,6 +986,13 @@ static int mtk_pinconf_bias_get_pu_pd_rsel(struct mtk_pinctrl *hw,
 			mtk_rsel_get_si_unit(hw, desc, *pullup, rsel, enable);
 		else
 			*enable = rsel + MTK_PULL_SET_RSEL_000;
+	} else if (pu == 1 && pd == 1) {
+		/* Keeper (bus-hold) reports pull-up resistance via up-RSEL lookup */
+		*pullup = MTK_BUS_HOLD;
+		if (hw->rsel_si_unit)
+			mtk_rsel_get_si_unit(hw, desc, *pullup, rsel, enable);
+		else
+			*enable = rsel + MTK_PULL_SET_RSEL_000;
 	} else {
 		err = -EINVAL;
 		goto out;
@@ -905,8 +1025,12 @@ static int mtk_pinconf_bias_get_pu_pd(struct mtk_pinctrl *hw,
 	} else if (pu == 0 && pd == 1) {
 		*pullup = 0;
 		*enable = MTK_ENABLE;
-	} else
+	} else if (pu == 1 && pd == 1) {
+		*pullup = MTK_BUS_HOLD;
+		*enable = MTK_ENABLE;
+	} else {
 		err = -EINVAL;
+	}
 
 out:
 	return err;
@@ -991,12 +1115,7 @@ int mtk_pinconf_bias_get_combo(struct mtk_pinctrl *hw,
 			      u32 *pullup, u32 *enable)
 {
 	int err = -ENOTSUPP;
-	u32 try_all_type;
-
-	if (hw->soc->pull_type)
-		try_all_type = hw->soc->pull_type[desc->number];
-	else
-		try_all_type = MTK_PULL_TYPE_MASK;
+	u32 try_all_type = mtk_pinconf_get_pull_type(hw, desc);
 
 	if (try_all_type & MTK_PULL_RSEL_TYPE) {
 		err = mtk_pinconf_bias_get_pu_pd_rsel(hw, desc, pullup, enable);

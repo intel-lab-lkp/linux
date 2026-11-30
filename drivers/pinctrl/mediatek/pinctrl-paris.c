@@ -107,6 +107,10 @@ static int mtk_pinmux_gpio_request_enable(struct pinctrl_dev *pctldev,
 	struct mtk_pinctrl *hw = pinctrl_dev_get_drvdata(pctldev);
 	const struct mtk_pin_desc *desc;
 
+	/* Virtual GPIOs have no pad to mux. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return 0;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	return mtk_hw_set_value(hw, desc, PINCTRL_PIN_REG_MODE,
@@ -119,6 +123,10 @@ static int mtk_pinmux_gpio_set_direction(struct pinctrl_dev *pctldev,
 {
 	struct mtk_pinctrl *hw = pinctrl_dev_get_drvdata(pctldev);
 	const struct mtk_pin_desc *desc;
+
+	/* Virtual GPIOs are only used for interrupts, so they are always inputs. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return input ? 0 : -EINVAL;
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
@@ -137,12 +145,17 @@ static int mtk_pinconf_get(struct pinctrl_dev *pctldev,
 	if (pin >= hw->soc->npins)
 		return -EINVAL;
 
+	/* Virtual GPIOs have no pad to configure. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return err;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	switch (param) {
 	case PIN_CONFIG_BIAS_DISABLE:
 	case PIN_CONFIG_BIAS_PULL_UP:
 	case PIN_CONFIG_BIAS_PULL_DOWN:
+	case PIN_CONFIG_BIAS_BUS_HOLD:
 		if (!hw->soc->bias_get_combo)
 			break;
 		err = hw->soc->bias_get_combo(hw, desc, &pullup, &ret);
@@ -154,10 +167,13 @@ static int mtk_pinconf_get(struct pinctrl_dev *pctldev,
 			if (ret != MTK_DISABLE)
 				err = -EINVAL;
 		} else if (param == PIN_CONFIG_BIAS_PULL_UP) {
-			if (!pullup || ret == MTK_DISABLE)
+			if (pullup != MTK_PULLUP || ret == MTK_DISABLE)
 				err = -EINVAL;
 		} else if (param == PIN_CONFIG_BIAS_PULL_DOWN) {
-			if (pullup || ret == MTK_DISABLE)
+			if (pullup != MTK_PULLDOWN || ret == MTK_DISABLE)
+				err = -EINVAL;
+		} else if (param == PIN_CONFIG_BIAS_BUS_HOLD) {
+			if (pullup != MTK_BUS_HOLD || ret == MTK_DISABLE)
 				err = -EINVAL;
 		}
 		break;
@@ -266,6 +282,10 @@ static int mtk_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pin,
 	if (pin >= hw->soc->npins)
 		return -EINVAL;
 
+	/* Virtual GPIOs have no pad to configure. */
+	if (mtk_is_virt_gpio(hw, pin))
+		return err;
+
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[pin];
 
 	switch ((u32)param) {
@@ -283,6 +303,13 @@ static int mtk_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pin,
 		if (!hw->soc->bias_set_combo)
 			break;
 		err = hw->soc->bias_set_combo(hw, desc, 0, arg);
+		break;
+	case PIN_CONFIG_BIAS_BUS_HOLD:
+		if (!hw->soc->bias_set_combo)
+			break;
+		/* bias-bus-hold takes no argument; its presence means enable. */
+		err = hw->soc->bias_set_combo(hw, desc, MTK_BUS_HOLD,
+					      MTK_ENABLE);
 		break;
 	case PIN_CONFIG_INPUT_ENABLE:
 		/* regard all non-zero value as enable */
@@ -641,8 +668,8 @@ ssize_t mtk_pctrl_show_one_pin(struct mtk_pinctrl *hw,
 
 	mtk_pinconf_bias_get_combo(hw, desc, &pullup, &pullen);
 
-	if (hw->soc->pull_type)
-		try_all_type = hw->soc->pull_type[desc->number];
+	if (hw->soc->pull_type || hw->soc->pull_type_reg)
+		try_all_type = mtk_pinconf_get_pull_type(hw, desc);
 
 	if (hw->rsel_si_unit && (try_all_type & MTK_PULL_RSEL_TYPE)) {
 		rsel = pullen;
@@ -928,9 +955,22 @@ static int mtk_gpio_set_config(struct gpio_chip *chip, unsigned int offset,
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[offset];
 
+	/*
+	 * Not every EINT has debounce hardware, the virtual GPIOs among them,
+	 * and some SoCs have no debounce table at all (db_time is NULL).
+	 * Report that as unsupported so gpiolib treats the request as optional
+	 * rather than warning about an -EINVAL from the EINT driver.
+	 *
+	 * MT8901 and MT8971 (ACPI) have no db_time on purpose, see
+	 * mt8901_eint_hw: ACPI requests debounce for every GpioInt, even with
+	 * a timeout of 0 and before the trigger type is set, which hardware
+	 * debounce cannot handle.
+	 */
 	if (!hw->eint ||
 	    pinconf_to_config_param(config) != PIN_CONFIG_INPUT_DEBOUNCE ||
-	    desc->eint.eint_n == EINT_NA)
+	    desc->eint.eint_n == EINT_NA ||
+	    !hw->eint->hw->db_time ||
+	    !hw->eint->pins[desc->eint.eint_n].debounce)
 		return -ENOTSUPP;
 
 	debounce = pinconf_to_config_argument(config);
@@ -938,10 +978,29 @@ static int mtk_gpio_set_config(struct gpio_chip *chip, unsigned int offset,
 	return mtk_eint_set_debounce(hw->eint, desc->eint.eint_n, debounce);
 }
 
+/*
+ * Tell gpiolib that GPIO n is pin n of this pin controller (ACPI only; on
+ * DT the "gpio-ranges" property does this).
+ *
+ * gpiolib calls this while registering the GPIO chip, before ACPI can use
+ * any GPIO (OpRegion _REG, _DEP). If the range were added after
+ * registration, a GPIO requested in between would skip the pinmux setup
+ * (switching the pin to GPIO mode).
+ */
+static int mtk_gpio_add_pin_ranges(struct gpio_chip *chip)
+{
+	struct mtk_pinctrl *hw = gpiochip_get_data(chip);
+
+	if (is_of_node(dev_fwnode(hw->dev)))
+		return 0;
+
+	return gpiochip_add_pin_range(chip, dev_name(hw->dev), 0, 0,
+				      chip->ngpio);
+}
+
 static int mtk_build_gpiochip(struct mtk_pinctrl *hw)
 {
 	struct gpio_chip *chip = &hw->chip;
-	int ret;
 
 	chip->label		= PINCTRL_PINCTRL_DEV;
 	chip->parent		= hw->dev;
@@ -954,15 +1013,19 @@ static int mtk_build_gpiochip(struct mtk_pinctrl *hw)
 	chip->set		= mtk_gpio_set;
 	chip->to_irq		= mtk_gpio_to_irq;
 	chip->set_config	= mtk_gpio_set_config;
+	chip->add_pin_ranges	= mtk_gpio_add_pin_ranges;
 	chip->base		= -1;
 	chip->ngpio		= hw->soc->npins;
 
-	ret = devm_gpiochip_add_data(hw->dev, chip, hw);
-	if (ret < 0)
-		return ret;
-
-	return 0;
+	return devm_gpiochip_add_data(hw->dev, chip, hw);
 }
+
+#ifdef CONFIG_GPIO_ACPI
+static void mtk_pinctrl_acpi_free_interrupts(void *data)
+{
+	acpi_gpiochip_free_interrupts(data);
+}
+#endif
 
 static int mtk_pctrl_build_state(struct platform_device *pdev)
 {
@@ -993,7 +1056,12 @@ static int mtk_pctrl_build_state(struct platform_device *pdev)
 	return 0;
 }
 
-int mtk_paris_pinctrl_probe(struct platform_device *pdev)
+/*
+ * Like mtk_paris_pinctrl_probe(), but the caller passes in the SoC data.
+ * Used by drivers that select the SoC at runtime.
+ */
+int mtk_paris_pinctrl_probe_soc(struct platform_device *pdev,
+				const struct mtk_pin_soc *soc)
 {
 	struct device *dev = &pdev->dev;
 	struct pinctrl_pin_desc *pins;
@@ -1006,7 +1074,7 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, hw);
 
-	hw->soc = device_get_match_data(dev);
+	hw->soc = soc;
 	if (!hw->soc)
 		return -ENOENT;
 
@@ -1022,8 +1090,12 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	for (i = 0; i < hw->soc->nbase_names; i++) {
-		hw->base[i] = devm_platform_ioremap_resource_byname(pdev,
-					hw->soc->base_names[i]);
+		/* ACPI resources have no names, map them by index. */
+		if (is_of_node(dev_fwnode(dev)))
+			hw->base[i] = devm_platform_ioremap_resource_byname(
+					pdev, hw->soc->base_names[i]);
+		else
+			hw->base[i] = devm_platform_ioremap_resource(pdev, i);
 		if (IS_ERR(hw->base[i]))
 			return PTR_ERR(hw->base[i]);
 	}
@@ -1077,9 +1149,28 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 	if (err)
 		return dev_err_probe(dev, err, "Failed to add gpio_chip\n");
 
+#ifdef CONFIG_GPIO_ACPI
+	if (hw->eint) {
+		acpi_gpiochip_request_interrupts(&hw->chip);
+
+		err = devm_add_action_or_reset(dev,
+					       mtk_pinctrl_acpi_free_interrupts,
+					       &hw->chip);
+		if (err)
+			return err;
+	}
+#endif
+
 	platform_set_drvdata(pdev, hw);
 
 	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_paris_pinctrl_probe_soc);
+
+int mtk_paris_pinctrl_probe(struct platform_device *pdev)
+{
+	return mtk_paris_pinctrl_probe_soc(pdev,
+					   device_get_match_data(&pdev->dev));
 }
 EXPORT_SYMBOL_GPL(mtk_paris_pinctrl_probe);
 
@@ -1087,12 +1178,18 @@ static int mtk_paris_pinctrl_suspend(struct device *device)
 {
 	struct mtk_pinctrl *pctl = dev_get_drvdata(device);
 
+	if (!pctl->eint)
+		return 0;
+
 	return mtk_eint_do_suspend(pctl->eint);
 }
 
 static int mtk_paris_pinctrl_resume(struct device *device)
 {
 	struct mtk_pinctrl *pctl = dev_get_drvdata(device);
+
+	if (!pctl->eint)
+		return 0;
 
 	return mtk_eint_do_resume(pctl->eint);
 }

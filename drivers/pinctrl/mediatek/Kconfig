@@ -39,12 +39,17 @@ config PINCTRL_MTK_MOORE
 
 config PINCTRL_MTK_PARIS
 	tristate
-	depends on OF
+	depends on OF || ACPI
 	select PINMUX
 	select GENERIC_PINCONF
 	select GPIOLIB
 	select EINT_MTK
 	select PINCTRL_MTK_V2
+
+config PINCTRL_MTK_ACPI
+	tristate
+	depends on ACPI
+	select PINCTRL_MTK_PARIS
 
 # For MIPS SoCs
 config PINCTRL_MT7620
@@ -322,6 +327,32 @@ config PINCTRL_MT8516
 	depends on ARM64 || COMPILE_TEST
 	default ARM64 && ARCH_MEDIATEK
 	select PINCTRL_MTK
+
+config PINCTRL_MT8901
+	tristate "MediaTek MT8901 pin control"
+	depends on ACPI
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_ACPI
+	help
+	  Say yes here to support the pin controller and GPIO driver on
+	  MediaTek MT8901 SoC with ACPI firmware. The driver provides pin
+	  multiplexing, pin configuration, GPIOs and EINT interrupts. It
+	  also exposes virtual GPIOs for EINTs that have no GPIO pad, such
+	  as the xHCI wake events.
+
+config PINCTRL_MT8971
+	tristate "MediaTek MT8971 pin control"
+	depends on ACPI
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_ACPI
+	help
+	  Say yes here to support the pin controller and GPIO driver on
+	  MediaTek MT8971 SoC with ACPI firmware. The driver provides pin
+	  multiplexing, pin configuration, GPIOs and EINT interrupts.
+	  Both this and the MT8901 driver match the same ACPI _HID; the
+	  _DSD ChipId selects which one binds.
 
 # For PMIC
 config PINCTRL_MT6397

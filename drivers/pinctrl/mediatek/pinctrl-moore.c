@@ -143,7 +143,12 @@ static int mtk_pinconf_get(struct pinctrl_dev *pctldev,
 				return err;
 			if (ret == MTK_PUPD_SET_R1R0_00 || ret == MTK_DISABLE)
 				return -EINVAL;
-			if (!pullup)
+			/*
+			 * Only report pull-up for a real pull-up. Bus-hold
+			 * (PU = PD = 1) returns MTK_BUS_HOLD, which is also
+			 * non-zero.
+			 */
+			if (pullup != MTK_PULLUP)
 				return -EINVAL;
 		} else if (hw->soc->bias_get) {
 			err = hw->soc->bias_get(hw, desc, 1, &ret);
