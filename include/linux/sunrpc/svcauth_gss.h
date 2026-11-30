@@ -24,4 +24,10 @@ struct auth_domain *svcauth_gss_register_pseudoflavor(u32 pseudoflavor,
 						      char *name);
 u32 svcauth_gss_flavor(struct auth_domain *dom);
 
+#if IS_ENABLED(CONFIG_KUNIT)
+bool svcauth_gss_decode_credbody(struct xdr_stream *xdr,
+				 struct rpc_gss_wire_cred *gc,
+				 __be32 **rpcstart);
+#endif
+
 #endif /* _LINUX_SUNRPC_SVCAUTH_GSS_H */

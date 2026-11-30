@@ -43,6 +43,7 @@
 #include <linux/module.h>
 #include <linux/pagemap.h>
 #include <linux/user_namespace.h>
+#include <kunit/visibility.h>
 
 #include <linux/sunrpc/auth_gss.h>
 #include <linux/sunrpc/gss_err.h>
@@ -1570,7 +1571,7 @@ static void destroy_krb5_enctypes_proc_entry(struct net *net) {}
  *		}
  *	};
  */
-static bool
+VISIBLE_IF_KUNIT bool
 svcauth_gss_decode_credbody(struct xdr_stream *xdr,
 			    struct rpc_gss_wire_cred *gc,
 			    __be32 **rpcstart)
@@ -1617,6 +1618,7 @@ svcauth_gss_decode_credbody(struct xdr_stream *xdr,
 	gc->gc_ctx.len = handle_len;
 	return true;
 }
+EXPORT_SYMBOL_IF_KUNIT(svcauth_gss_decode_credbody);
 
 /**
  * svcauth_gss_accept - Decode and validate incoming RPC_AUTH_GSS credential
