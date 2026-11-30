@@ -250,6 +250,8 @@ static int mlx5_devlink_reload_up(struct devlink *devlink, enum devlink_reload_a
 	*actions_performed = BIT(action);
 	switch (action) {
 	case DEVLINK_RELOAD_ACTION_DRIVER_REINIT:
+		/* a reload resets enable_rdma to its driverinit value */
+		dev->priv.rdma_runtime_disabled = false;
 		if (mlx5_dev_is_lightweight(dev)) {
 			mlx5_fw_reporters_create(dev);
 			return mlx5_init_one_devl_locked(dev);
@@ -261,6 +263,7 @@ static int mlx5_devlink_reload_up(struct devlink *devlink, enum devlink_reload_a
 			break;
 		/* On fw_activate action, also driver is reloaded and reinit performed */
 		*actions_performed |= BIT(DEVLINK_RELOAD_ACTION_DRIVER_REINIT);
+		dev->priv.rdma_runtime_disabled = false;
 		ret = mlx5_load_one_devl_locked(dev, true);
 		if (ret)
 			return ret;
@@ -793,9 +796,72 @@ static int mlx5_devlink_enable_rdma_validate(struct devlink *devlink, u32 id,
 	return 0;
 }
 
+static int mlx5_devlink_enable_rdma_get(struct devlink *devlink, u32 id,
+					struct devlink_param_gset_ctx *ctx,
+					struct netlink_ext_ack *extack)
+{
+	struct mlx5_core_dev *dev = devlink_priv(devlink);
+
+	ctx->val.vbool = mlx5_rdma_driverinit_enabled(dev) &&
+			 !dev->priv.rdma_runtime_disabled;
+
+	return 0;
+}
+
+/*
+ * In runtime cmode the RDMA auxiliary device of this function is
+ * unplugged or plugged again, without reloading the function, so the
+ * netdev and its configuration stay. Unplugging it has the same effect
+ * as unloading mlx5_ib for this function only, e.g. the RoCE state of
+ * the NIC vport is disabled, so RoCEv2 packets reach the netdev.
+ *
+ * A reload resets it to the value of the driverinit cmode, see
+ * mlx5_devlink_reload_up().
+ */
+static int mlx5_devlink_enable_rdma_set(struct devlink *devlink, u32 id,
+					struct devlink_param_gset_ctx *ctx,
+					struct netlink_ext_ack *extack)
+{
+	struct mlx5_core_dev *dev = devlink_priv(devlink);
+	bool disable = !ctx->val.vbool;
+	int err;
+
+	if (!disable && !mlx5_rdma_driverinit_enabled(dev)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "RDMA is disabled in driverinit cmode, enable it there and reload");
+		return -EOPNOTSUPP;
+	}
+
+	if (dev->priv.rdma_runtime_disabled == disable)
+		return 0;
+	if (!mlx5_rdma_supported(dev)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "RDMA can't be changed at runtime in switchdev or multiport mode");
+		return -EOPNOTSUPP;
+	}
+	if (mlx5_lag_is_active(dev)) {
+		NL_SET_ERR_MSG_MOD(extack, "RDMA can't be changed at runtime while LAG is active");
+		return -EBUSY;
+	}
+
+	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
+	dev->priv.rdma_runtime_disabled = disable;
+	err = mlx5_rescan_drivers_locked(dev);
+	if (err && !disable) {
+		dev->priv.rdma_runtime_disabled = true;
+		mlx5_rescan_drivers_locked(dev);
+	}
+	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
+
+	return err;
+}
+
 static const struct devlink_param mlx5_devlink_rdma_params[] = {
-	DEVLINK_PARAM_GENERIC(ENABLE_RDMA, BIT(DEVLINK_PARAM_CMODE_DRIVERINIT),
-			      NULL, NULL, mlx5_devlink_enable_rdma_validate),
+	DEVLINK_PARAM_GENERIC(ENABLE_RDMA, BIT(DEVLINK_PARAM_CMODE_DRIVERINIT) |
+			      BIT(DEVLINK_PARAM_CMODE_RUNTIME),
+			      mlx5_devlink_enable_rdma_get,
+			      mlx5_devlink_enable_rdma_set,
+			      mlx5_devlink_enable_rdma_validate),
 };
 
 static int mlx5_devlink_rdma_params_register(struct devlink *devlink)

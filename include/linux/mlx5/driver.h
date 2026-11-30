@@ -615,6 +615,8 @@ struct mlx5_priv {
 	struct mlx5_core_sriov	sriov;
 	struct mlx5_lag		*lag;
 	u32			flags;
+	/* RDMA disabled via devlink enable_rdma in runtime cmode */
+	bool			rdma_runtime_disabled;
 	struct mlx5_devcom_dev	*devc;
 	struct mlx5_devcom_comp_dev *hca_devcom_comp;
 	struct mlx5_fw_reset	*fw_reset;

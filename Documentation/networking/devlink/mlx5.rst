@@ -23,6 +23,17 @@ Parameters
        device support for RoCE capability. Otherwise, the control occurs in the
        driver stack. When RoCE is disabled at the driver level, only raw
        ethernet QPs are supported.
+   * - ``enable_rdma``
+     - driverinit, runtime
+     - Boolean
+     - Controls whether the RDMA auxiliary device (mlx5_ib) is instantiated
+       for the function. In runtime mode it is unplugged or plugged again
+       without reloading the function, so the netdev and its configuration
+       stay. Enabling it in runtime mode requires it to be enabled in
+       driverinit mode, and a reload resets the runtime mode to the
+       driverinit value. Not supported in switchdev or multiport mode or
+       while LAG is active. A RoCE LAG activated later is not affected by
+       the runtime value of its functions.
    * - ``io_eq_size``
      - driverinit
      - The range is between 64 and 4096.

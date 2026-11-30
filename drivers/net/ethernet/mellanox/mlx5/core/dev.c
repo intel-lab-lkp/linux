@@ -193,7 +193,7 @@ bool mlx5_rdma_supported(struct mlx5_core_dev *dev)
 	return true;
 }
 
-static bool is_ib_enabled(struct mlx5_core_dev *dev)
+bool mlx5_rdma_driverinit_enabled(struct mlx5_core_dev *dev)
 {
 	union devlink_param_value val;
 	int err;
@@ -202,6 +202,14 @@ static bool is_ib_enabled(struct mlx5_core_dev *dev)
 					      DEVLINK_PARAM_GENERIC_ID_ENABLE_RDMA,
 					      &val);
 	return err ? false : val.vbool;
+}
+
+static bool is_ib_enabled(struct mlx5_core_dev *dev)
+{
+	if (dev->priv.rdma_runtime_disabled)
+		return false;
+
+	return mlx5_rdma_driverinit_enabled(dev);
 }
 
 static bool is_dpll_supported(struct mlx5_core_dev *dev)
