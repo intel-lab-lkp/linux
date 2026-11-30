@@ -2754,21 +2754,23 @@ struct wireless_dev *nxpwifi_add_virtual_intf(struct wiphy *wiphy,
 
 	priv->netdev = dev;
 
-	nxpwifi_set_mac_address(priv, dev, false, NULL);
+	if (!adapter->mfg_mode) {
+		nxpwifi_set_mac_address(priv, dev, false, NULL);
 
-	if (type != NL80211_IFTYPE_MONITOR) {
-		ret = nxpwifi_set_bss_mode(priv);
+		if (type != NL80211_IFTYPE_MONITOR) {
+			ret = nxpwifi_set_bss_mode(priv);
 
-		if (ret) {
-			nxpwifi_dbg(adapter, ERROR,
-				    "%s: err_set_bss_mode\n", __func__);
-			goto err_set_bss_mode;
+			if (ret) {
+				nxpwifi_dbg(adapter, ERROR,
+					    "%s: err_set_bss_mode\n", __func__);
+				goto err_set_bss_mode;
+			}
 		}
-	}
 
-	ret = nxpwifi_sta_init_cmd(priv, false, false);
-	if (ret)
-		goto err_sta_init;
+		ret = nxpwifi_sta_init_cmd(priv, false, false);
+		if (ret)
+			goto err_sta_init;
+	}
 
 	dev_net_set(dev, wiphy_net(wiphy));
 	dev->ieee80211_ptr = &priv->wdev;
@@ -4226,14 +4228,16 @@ int nxpwifi_register_cfg80211(struct nxpwifi_adapter *adapter)
 		}
 	}
 
-	nxpwifi_get_802_11_snmp_mib(priv, FRAG_THRESH_I, &thr);
-	wiphy->frag_threshold = thr;
-	nxpwifi_get_802_11_snmp_mib(priv, RTS_THRESH_I, &thr);
-	wiphy->rts_threshold = thr;
-	nxpwifi_get_802_11_snmp_mib(priv, SHORT_RETRY_LIM_I, &retry);
-	wiphy->retry_short = (u8)retry;
-	nxpwifi_get_802_11_snmp_mib(priv, LONG_RETRY_LIM_I, &retry);
-	wiphy->retry_long = (u8)retry;
+	if (!adapter->mfg_mode) {
+		nxpwifi_get_802_11_snmp_mib(priv, FRAG_THRESH_I, &thr);
+		wiphy->frag_threshold = thr;
+		nxpwifi_get_802_11_snmp_mib(priv, RTS_THRESH_I, &thr);
+		wiphy->rts_threshold = thr;
+		nxpwifi_get_802_11_snmp_mib(priv, SHORT_RETRY_LIM_I, &retry);
+		wiphy->retry_short = (u8)retry;
+		nxpwifi_get_802_11_snmp_mib(priv, LONG_RETRY_LIM_I, &retry);
+		wiphy->retry_long = (u8)retry;
+	}
 
 	adapter->wiphy = wiphy;
 	return ret;

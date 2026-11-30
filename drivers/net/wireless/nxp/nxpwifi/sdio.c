@@ -85,6 +85,7 @@ static const struct nxpwifi_sdio_card_reg nxpwifi_reg_iw61x = {
 
 static const struct nxpwifi_sdio_device nxpwifi_sdio_iw61x = {
 	.firmware = IW61X_SDIO_FW_NAME,
+	.mfg_firmware = IW61X_SDIO_MFG_FW_NAME,
 	.reg = &nxpwifi_reg_iw61x,
 	.max_ports = 32,
 	.mp_agg_pkt_limit = 16,
@@ -151,6 +152,7 @@ nxpwifi_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 
 		card->firmware = data->firmware;
 		card->firmware_sdiouart = data->firmware_sdiouart;
+		card->mfg_firmware = data->mfg_firmware;
 		card->reg = data->reg;
 		card->max_ports = data->max_ports;
 		card->mp_agg_pkt_limit = data->mp_agg_pkt_limit;
@@ -390,7 +392,8 @@ nxpwifi_sdio_remove(struct sdio_func *func)
 		return;
 
 	ret = nxpwifi_sdio_read_fw_status(adapter, &firmware_stat);
-	if (!ret && firmware_stat == FIRMWARE_READY_SDIO) {
+	if (!ret && firmware_stat == FIRMWARE_READY_SDIO &&
+	    !adapter->mfg_mode) {
 		nxpwifi_deauthenticate_all(adapter);
 
 		priv = nxpwifi_get_priv(adapter, NXPWIFI_BSS_ROLE_ANY);
@@ -1672,10 +1675,18 @@ static int nxpwifi_register_dev(struct nxpwifi_adapter *adapter)
 	}
 
 	/*
-	 * Select correct firmware (sdsd or sdiouart) firmware based on the strapping
+	 * Select manufacturing firmware if mfg_mode is enabled, otherwise
+	 * select correct firmware (sdsd or sdiouart) based on the strapping
 	 * option
 	 */
-	if (card->firmware_sdiouart) {
+	if (adapter->mfg_mode) {
+		if (!card->mfg_firmware) {
+			nxpwifi_dbg(adapter, ERROR,
+				    "manufacturing firmware not supported\n");
+			return -EOPNOTSUPP;
+		}
+		firmware = card->mfg_firmware;
+	} else if (card->firmware_sdiouart) {
 		u8 val;
 
 		nxpwifi_read_reg(adapter, card->reg->host_strap_reg, &val);

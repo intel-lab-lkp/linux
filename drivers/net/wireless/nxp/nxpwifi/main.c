@@ -18,6 +18,10 @@
 
 static unsigned int debug_mask = NXPWIFI_DEFAULT_DEBUG_MASK;
 
+static bool mfg_mode;
+module_param(mfg_mode, bool, 0444);
+MODULE_PARM_DESC(mfg_mode, "manufacturing mode enable:1, disable:0");
+
 char nxpwifi_driver_version[] = "nxpwifi " VERSION " (%s) ";
 
 const u16 nxpwifi_1d_to_wmm_queue[8] = { 1, 0, 0, 1, 2, 2, 3, 3 };
@@ -43,6 +47,7 @@ static struct nxpwifi_adapter *nxpwifi_register(void *card, struct device *dev,
 	/* Save interface specific operations in adapter */
 	memmove(&adapter->if_ops, if_ops, sizeof(struct nxpwifi_if_ops));
 	adapter->debug_mask = debug_mask;
+	adapter->mfg_mode = mfg_mode;
 
 	/* card specific initialization has been deferred until now .. */
 	if (adapter->if_ops.init_if) {
@@ -601,7 +606,8 @@ static int _nxpwifi_fw_dpc(const struct firmware *firmware, void *context)
 	if (ret)
 		goto err_init_fw;
 
-	maybe_quirk_fw_disable_ds(adapter);
+	if (!adapter->mfg_mode)
+		maybe_quirk_fw_disable_ds(adapter);
 
 	if (!adapter->wiphy) {
 		ret = nxpwifi_register_cfg80211(adapter);
@@ -1414,9 +1420,11 @@ void nxpwifi_shutdown_sw(struct nxpwifi_adapter *adapter)
 	reinit_completion(adapter->fw_done);
 
 	priv = nxpwifi_get_priv(adapter, NXPWIFI_BSS_ROLE_ANY);
-	nxpwifi_deauthenticate(priv, NULL);
+	if (!adapter->mfg_mode) {
+		nxpwifi_deauthenticate(priv, NULL);
 
-	nxpwifi_init_shutdown_fw(priv, NXPWIFI_FUNC_SHUTDOWN);
+		nxpwifi_init_shutdown_fw(priv, NXPWIFI_FUNC_SHUTDOWN);
+	}
 
 	nxpwifi_uninit_sw(adapter);
 	adapter->is_up = false;

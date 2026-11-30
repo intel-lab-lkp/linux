@@ -11,6 +11,7 @@
 #include "main.h"
 
 #define IW61X_SDIO_FW_NAME     "nxp/sd_w61x_v1.bin.se"
+#define IW61X_SDIO_MFG_FW_NAME "nxp/sd_w61x_mfg_v1.bin.se"
 #define IW610_SDIO_FW_NAME     "nxp/sd_iw610.bin.se"
 
 #define BLOCK_MODE	1
@@ -225,6 +226,7 @@ struct sdio_mmc_card {
 	struct completion fw_done;
 	const char *firmware;
 	const char *firmware_sdiouart;
+	const char *mfg_firmware;
 	const struct nxpwifi_sdio_card_reg *reg;
 	u8 max_ports;
 	u8 mp_agg_pkt_limit;
@@ -256,6 +258,7 @@ struct sdio_mmc_card {
 struct nxpwifi_sdio_device {
 	const char *firmware;
 	const char *firmware_sdiouart;
+	const char *mfg_firmware;
 	const struct nxpwifi_sdio_card_reg *reg;
 	u8 max_ports;
 	u8 mp_agg_pkt_limit;
