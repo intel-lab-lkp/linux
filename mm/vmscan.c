@@ -250,6 +250,11 @@ static bool can_demote(int nid, struct scan_control *sc,
 	if (nodes_empty(allowed_mask))
 		return false;
 
+	if (sc && cgroup_reclaim(sc) && !sc->proactive && memcg &&
+	    mem_cgroup_get_nr_swap_pages(memcg) > 0 &&
+	    pgdat_free_space_enough(pgdat))
+		return false;
+
 	/* Filter out nodes that are not in cgroup's mems_allowed. */
 	mem_cgroup_node_filter_allowed(memcg, &allowed_mask);
 	return !nodes_empty(allowed_mask);

@@ -305,6 +305,9 @@ out:
  * advantage of fast memory capacity, all recently accessed slow
  * memory pages will be migrated to fast memory node without
  * considering hot threshold.
+ *
+ * Memcg limit reclaim does not demote from such a node either; see
+ * can_demote().
  */
 bool pgdat_free_space_enough(pg_data_t *pgdat)
 {
