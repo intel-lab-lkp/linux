@@ -1607,6 +1607,9 @@ svcauth_gss_decode_credbody(struct xdr_stream *xdr,
 		return false;
 	if (body_len != XDR_UNIT * 5 + xdr_align_size(handle_len))
 		return false;
+	/* The pointer arithmetic on @rpcstart is valid only within head[0]. */
+	if (xdr_stream_pos(xdr) > xdr->buf->head[0].iov_len)
+		return false;
 
 	gc->gc_ctx.len = handle_len;
 	return true;
