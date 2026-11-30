@@ -1327,8 +1327,16 @@ static int tty_reopen(struct tty_struct *tty)
 		tty_ldisc_unlock(tty);
 	}
 
-	if (retval == 0)
+	if (retval == 0) {
 		tty->count++;
+		/*
+		 * The tty is being reopened and TTY_HUPPED is only cleared
+		 * after the driver's open() has returned.  Clear it here so
+		 * that a hangup racing with a (blocking) open is not dropped
+		 * by __tty_hangup().
+		 */
+		clear_bit(TTY_HUPPED, &tty->flags);
+	}
 
 	return retval;
 }
