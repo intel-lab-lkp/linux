@@ -550,6 +550,7 @@ config EDAC_ZYNQMP
 config EDAC_NPCM
 	tristate "Nuvoton NPCM DDR Memory Controller"
 	depends on (ARCH_NPCM || COMPILE_TEST)
+	select REGMAP_MMIO
 	help
 	  Support for error detection and correction on the Nuvoton NPCM DDR
 	  memory controller.
