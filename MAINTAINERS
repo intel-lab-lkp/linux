@@ -3965,6 +3965,13 @@ F:	Documentation/devicetree/bindings/net/dsa/arrow,xrs700x.yaml
 F:	drivers/net/dsa/xrs700x/*
 F:	net/dsa/tag_xrs700x.c
 
+ARTERIS FLEXNOC PMU
+M:	Vladimir Kondratiev <vladimir.kondratiev@mobileye.com>
+S:	Maintained
+F:	Documentation/admin-guide/perf/arteris_flexnoc_pmu.rst
+F:	Documentation/devicetree/bindings/perf/arteris,flexnoc.yaml
+F:	drivers/perf/arteris_flexnoc_pmu.c
+
 AS3645A LED FLASH CONTROLLER DRIVER
 M:	Sakari Ailus <sakari.ailus@iki.fi>
 L:	linux-leds@vger.kernel.org
