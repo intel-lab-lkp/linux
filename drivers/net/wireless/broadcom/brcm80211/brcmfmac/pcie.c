@@ -373,6 +373,8 @@ struct brcmf_pciedev_info {
 			  u16 value);
 	struct brcmf_mp_device *settings;
 	struct brcmf_otp_params otp;
+	char *board_types[5];
+	unsigned int n_board_types;
 	bool fwseed;
 	char sig_name[BRCMF_FW_NAME_LEN];
 	u32 fw_size;
@@ -2627,6 +2629,53 @@ fail:
 	device_release_driver(dev);
 }
 
+static void brcmf_pcie_free_board_types(struct brcmf_pciedev_info *devinfo)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(devinfo->board_types); i++) {
+		kfree(devinfo->board_types[i]);
+		devinfo->board_types[i] = NULL;
+	}
+	devinfo->n_board_types = 0;
+}
+
+static int brcmf_pcie_alloc_board_types(struct brcmf_pciedev_info *devinfo)
+{
+	const struct brcmf_otp_params *otp = &devinfo->otp;
+	const char *board_type = devinfo->settings->board_type;
+	const char *antenna_sku = devinfo->settings->antenna_sku;
+	char **bt = devinfo->board_types;
+	int i, n = 0;
+
+	/* Example: apple,shikoku-RASP-m-6.11-X3 */
+	if (antenna_sku)
+		bt[n++] = kasprintf(GFP_KERNEL, "%s-%s-%s-%s-%s", board_type,
+				    otp->module, otp->vendor, otp->version,
+				    antenna_sku);
+	else
+		brcmf_dbg(PCIE, "Antenna SKU not found\n");
+	bt[n++] = kasprintf(GFP_KERNEL, "%s-%s-%s-%s", board_type,
+			    otp->module, otp->vendor, otp->version);
+	bt[n++] = kasprintf(GFP_KERNEL, "%s-%s-%s", board_type,
+			    otp->module, otp->vendor);
+	bt[n++] = kasprintf(GFP_KERNEL, "%s-%s", board_type, otp->module);
+	if (antenna_sku)
+		bt[n++] = kasprintf(GFP_KERNEL, "%s-%s", board_type,
+				    antenna_sku);
+
+	for (i = 0; i < n; i++) {
+		if (!bt[i]) {
+			brcmf_pcie_free_board_types(devinfo);
+			return -ENOMEM;
+		}
+	}
+
+	devinfo->n_board_types = n;
+
+	return 0;
+}
+
 static struct brcmf_fw_request *
 brcmf_pcie_prepare_fw_request(struct brcmf_pciedev_info *devinfo)
 {
@@ -2677,44 +2726,21 @@ brcmf_pcie_prepare_fw_request(struct brcmf_pciedev_info *devinfo)
 	     (devinfo->ci->chip == BRCM_CC_4364_CHIP_ID &&
 	      devinfo->ci->chiprev == 3)) &&
 	    devinfo->otp.valid) {
-		const struct brcmf_otp_params *otp = &devinfo->otp;
-		struct device *dev = &devinfo->pdev->dev;
 		const char **bt = fwreq->board_types;
-		int i = 0;
-		int j;
+		int i;
 
 		brcmf_dbg(PCIE, "Apple board: %s\n",
 			  devinfo->settings->board_type);
 
-		/* Example: apple,shikoku-RASP-m-6.11-X3 */
-		if (devinfo->settings->antenna_sku)
-			bt[i++] = devm_kasprintf(dev, GFP_KERNEL, "%s-%s-%s-%s-%s",
-						 devinfo->settings->board_type,
-						 otp->module, otp->vendor, otp->version,
-						 devinfo->settings->antenna_sku);
-		else
-			brcmf_dbg(PCIE, "Antenna SKU not found\n");
-		bt[i++] = devm_kasprintf(dev, GFP_KERNEL, "%s-%s-%s-%s",
-					 devinfo->settings->board_type,
-					 otp->module, otp->vendor, otp->version);
-		bt[i++] = devm_kasprintf(dev, GFP_KERNEL, "%s-%s-%s",
-					 devinfo->settings->board_type,
-					 otp->module, otp->vendor);
-		bt[i++] = devm_kasprintf(dev, GFP_KERNEL, "%s-%s",
-					 devinfo->settings->board_type,
-					 otp->module);
-		if (devinfo->settings->antenna_sku)
-			bt[i++] = devm_kasprintf(dev, GFP_KERNEL, "%s-%s",
-						 devinfo->settings->board_type,
-						 devinfo->settings->antenna_sku);
-		bt[i++] = devinfo->settings->board_type;
-
-		for (j = 0; j < i - 1; j++) {
-			if (!bt[j]) {
-				kfree(fwreq);
-				return NULL;
-			}
+		if (!devinfo->n_board_types &&
+		    brcmf_pcie_alloc_board_types(devinfo)) {
+			kfree(fwreq);
+			return NULL;
 		}
+
+		for (i = 0; i < devinfo->n_board_types; i++)
+			bt[i] = devinfo->board_types[i];
+		bt[i] = devinfo->settings->board_type;
 	} else {
 		brcmf_dbg(PCIE, "Board: %s\n", devinfo->settings->board_type);
 		fwreq->board_types[0] = devinfo->settings->board_type;
@@ -2991,6 +3017,7 @@ fail:
 		brcmf_chip_detach(devinfo->ci);
 	if (devinfo->settings)
 		brcmf_release_module_param(devinfo->settings);
+	brcmf_pcie_free_board_types(devinfo);
 	kfree(pcie_bus_dev);
 	kfree(devinfo);
 	return ret;
@@ -3043,6 +3070,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	if (devinfo->settings)
 		brcmf_release_module_param(devinfo->settings);
 
+	brcmf_pcie_free_board_types(devinfo);
 	kfree(devinfo);
 	dev_set_drvdata(&pdev->dev, NULL);
 }
