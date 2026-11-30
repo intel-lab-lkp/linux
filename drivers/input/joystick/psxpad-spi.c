@@ -374,7 +374,9 @@ static int psxpad_spi_probe(struct spi_device *spi)
 	}
 
 	spi_set_drvdata(spi, pad);
-	pm_runtime_enable(&spi->dev);
+	err = devm_pm_runtime_enable(&spi->dev);
+	if (err)
+		return err;
 
 	return 0;
 }
