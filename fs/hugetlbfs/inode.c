@@ -101,6 +101,7 @@ static int hugetlbfs_file_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct inode *inode = file_inode(file);
 	loff_t len, vma_len;
+	long from, to;
 	int ret;
 	struct hstate *h = hstate_file(file);
 	vma_flags_t vma_flags;
@@ -150,10 +151,14 @@ static int hugetlbfs_file_mmap(struct file *file, struct vm_area_struct *vma)
 	if (inode->i_flags & S_PRIVATE)
 		vma_flags_set(&vma_flags, VMA_NORESERVE_BIT);
 
-	if (hugetlb_reserve_pages(inode,
-				vma->vm_pgoff >> huge_page_order(h),
-				len >> huge_page_shift(h), vma,
-				vma_flags) < 0)
+	from = vma->vm_pgoff >> huge_page_order(h);
+	to = len >> huge_page_shift(h);
+	if (vma_test(vma, VMA_MAYSHARE_BIT) &&
+	    (HUGETLBFS_I(inode)->seals & F_SEAL_GROW))
+		to = max_t(long, from,
+			   min(len, inode->i_size) >> huge_page_shift(h));
+
+	if (hugetlb_reserve_pages(inode, from, to, vma, vma_flags) < 0)
 		goto out;
 
 	ret = 0;
