@@ -902,13 +902,19 @@ struct sched_ext_ops {
 	 * all changes since the last delivery. Direction (set vs cleared) isn't
 	 * encoded. Query current state with scx_bpf_sub_caps().
 	 *
-	 * Delivered asynchronously after the change is recorded, and may run
-	 * before it takes effect on any given cpu. Use it to track which caps
-	 * the sub-sched holds and propagate to its own children, not to decide
-	 * if a task can run on a cpu now. sub_ecaps_updated() reports that per
-	 * cpu, once it is in effect.
+	 * Delivered synchronously from the parent's scx_bpf_sub_grant() /
+	 * scx_bpf_sub_revoke() after the shard lock is released, or unlocked
+	 * from scx_sub_seed_caps() when seeding caps granted during
+	 * ops.sub_attach(). It therefore inherits whatever locking context
+	 * the parent holds (e.g. an rq lock, or unlocked from an unlocked
+	 * caller) and may run before the change takes effect on any given cpu.
 	 *
-	 * May call scx_bpf_sub_grant() / scx_bpf_sub_revoke() on children.
+	 * Use this only to track held caps and propagate grants and revokes to
+	 * children via scx_bpf_sub_grant() / scx_bpf_sub_revoke(). Do not act
+	 * on caps here (e.g. deciding if a task can run on a cpu or calling
+	 * rq-lock-sensitive kfuncs such as scx_bpf_cidperf_set()); anything
+	 * that acts on caps belongs in ops.sub_ecaps_updated(), which runs
+	 * with the cid's rq lock held once the change is in effect on the cpu.
 	 */
 	void (*sub_caps_updated)(const struct scx_cmask *cmask, u64 caps);
 
@@ -1664,8 +1670,9 @@ enum scx_cap_flags {
  * delivery is in flight per shard. Further changes fold into the same buffer
  * and ship as the next callback, so a shard's callbacks fire in order.
  *
- * (3) leads to deferred delivery. Events accumulate during grant/revoke and are
- * delivered after the shard lock is released.
+ * (3) leads to delivering outside the shard lock. Events accumulate under the
+ * shard lock and are delivered synchronously after the shard lock is released,
+ * before grant/revoke returns.
  */
 struct scx_caps_updated {
 	raw_spinlock_t		lock;

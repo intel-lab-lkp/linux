@@ -2862,6 +2862,11 @@ static s32 sub_cap_preamble(u64 cgroup_id, u64 caps, const struct bpf_prog_aux *
  * All-or-nothing keeps the caller-visible result binary per cid, so the denied
  * mask is one mask to interpret rather than a per-cap matrix.
  *
+ * Any resulting ops.sub_caps_updated() callbacks are delivered synchronously
+ * after the shard locks are released (inheriting the caller's locking context),
+ * except when called from ops.sub_attach(), where scx_sub_seed_caps() delivers
+ * them unlocked once the child's ops are ready.
+ *
  * Return 0 on full success, -EPERM if any cid was refused, -ENODEV if the child
  * is gone or being disabled, or a negative errno on other failures.
  */
@@ -2995,6 +3000,8 @@ out:
  * Clear @caps bits on @cmask__arena from the child named by @cgroup_id and all
  * its descendants. The origin parent's pshard lock is held across the subtree
  * walk so a concurrent grant from the origin parent observes the revoked state.
+ * Any resulting ops.sub_caps_updated() callbacks are delivered synchronously
+ * after the shard locks are released, inheriting the caller's locking context.
  */
 __bpf_kfunc void scx_bpf_sub_revoke(u64 cgroup_id, u64 caps,
 				    const struct scx_cmask *cmask__arena,
