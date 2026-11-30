@@ -1928,6 +1928,8 @@ static int tps6598x_probe(struct i2c_client *client)
 	return 0;
 
 err_disconnect:
+	if (!client->irq)
+		cancel_delayed_work_sync(&tps->wq_poll);
 	tps6598x_disconnect(tps, 0);
 err_unregister_port:
 	tps->data->unregister_port(tps);
