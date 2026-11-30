@@ -227,6 +227,10 @@ static struct wireless_dev *ieee80211_add_iface(struct wiphy *wiphy,
 	struct ieee80211_sub_if_data *sdata;
 	int err;
 
+	/* the hardware is being unregistered and the TX flows are freed */
+	if (!local->cvars)
+		return ERR_PTR(-ENODEV);
+
 	err = ieee80211_if_add(local, name, name_assign_type, &wdev, type, params);
 	if (err)
 		return ERR_PTR(err);
