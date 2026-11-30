@@ -250,6 +250,7 @@ config RESET_QCOM_AOSS
 config RESET_QCOM_PDC
 	tristate "Qualcomm PDC Reset Driver"
 	depends on ARCH_QCOM || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  This enables the PDC (Power Domain Controller) reset driver
 	  for Qualcomm Technologies Inc SDM845 SoCs. Say Y if you want
