@@ -1065,8 +1065,8 @@ static int cpuhp_should_run(unsigned int cpu)
 static void cpuhp_thread_fun(unsigned int cpu)
 {
 	struct cpuhp_cpu_state *st = this_cpu_ptr(&cpuhp_state);
-	bool bringup = st->bringup;
 	enum cpuhp_state state;
+	bool bringup;
 
 	if (WARN_ON_ONCE(!st->should_run))
 		return;
@@ -1076,6 +1076,7 @@ static void cpuhp_thread_fun(unsigned int cpu)
 	 * that if we see ->should_run we also see the rest of the state.
 	 */
 	smp_mb();
+	bringup = st->bringup;
 
 	/*
 	 * The BP holds the hotplug lock, but we're now running on the AP,
