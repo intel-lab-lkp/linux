@@ -1200,6 +1200,15 @@ static struct pcie_link_state *alloc_pcie_link_state(struct pci_dev *pdev)
 	INIT_LIST_HEAD(&link->sibling);
 	link->pdev = pdev;
 	link->downstream = pci_function_0(pdev->subordinate);
+	if (!link->downstream) {
+		/*
+		 * Function 0 is missing, so there is no downstream device to
+		 * configure ASPM on and no device that implements the L1 PM
+		 * Substates capability.  Leave the link alone.
+		 */
+		kfree(link);
+		return NULL;
+	}
 
 	/*
 	 * Root Ports and PCI/PCI-X to PCIe Bridges are roots of PCIe
