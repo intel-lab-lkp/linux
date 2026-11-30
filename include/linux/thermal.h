@@ -124,6 +124,7 @@ struct thermal_cooling_device {
 	int id;
 	const char *type;
 	unsigned long max_state;
+	unsigned long last_state;
 	struct device device;
 	void *devdata;
 	void *stats;

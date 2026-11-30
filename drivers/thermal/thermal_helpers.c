@@ -144,7 +144,8 @@ int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)
 }
 EXPORT_SYMBOL_GPL(thermal_zone_get_temp);
 
-static int thermal_cdev_set_cur_state(struct thermal_cooling_device *cdev, int state)
+static int thermal_cdev_set_cur_state(struct thermal_cooling_device *cdev,
+				      unsigned long state)
 {
 	int ret;
 
@@ -156,7 +157,10 @@ static int thermal_cdev_set_cur_state(struct thermal_cooling_device *cdev, int s
 	if (ret)
 		return ret;
 
-	thermal_notify_cdev_state_update(cdev, state);
+	if (cdev->last_state != state) {
+		cdev->last_state = state;
+		thermal_notify_cdev_state_update(cdev, state);
+	}
 	thermal_cooling_device_stats_update(cdev, state);
 	thermal_debug_cdev_state_update(cdev, state);
 

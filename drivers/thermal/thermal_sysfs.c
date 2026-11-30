@@ -558,6 +558,7 @@ cur_state_store(struct device *dev, struct device_attribute *attr,
 	if (result)
 		return result;
 
+	cdev->last_state = THERMAL_CSTATE_INVALID;
 	thermal_cooling_device_stats_update(cdev, state);
 
 	return count;

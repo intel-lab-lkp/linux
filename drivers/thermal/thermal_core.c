@@ -1040,6 +1040,9 @@ int thermal_cooling_device_add(struct thermal_cooling_device *cdev,
 	if (ret)
 		current_state = ULONG_MAX;
 
+	cdev->last_state = current_state <= cdev->max_state ?
+			   current_state : THERMAL_CSTATE_INVALID;
+
 	thermal_cooling_device_setup_sysfs(cdev);
 
 	ret = device_add(&cdev->device);
@@ -1188,6 +1191,7 @@ void thermal_cooling_device_update(struct thermal_cooling_device *cdev)
 		return;
 
 	thermal_cooling_device_stats_reinit(cdev);
+	cdev->last_state = THERMAL_CSTATE_INVALID;
 
 	list_for_each_entry(ti, &cdev->thermal_instances, cdev_node) {
 		if (ti->upper == cdev->max_state)
