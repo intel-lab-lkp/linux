@@ -6627,6 +6627,14 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 			tcpm_set_state(port, SRC_ATTACH_WAIT, 0);
 		else if (tcpm_port_is_debug_sink(port) || tcpm_port_is_sink(port))
 			tcpm_set_state(port, SNK_ATTACH_WAIT, 0);
+		else if (port->port_type == TYPEC_PORT_DRP &&
+			 ((port->cc1 == TYPEC_CC_RA &&
+			   port->cc2 == TYPEC_CC_OPEN) ||
+			  (port->cc1 == TYPEC_CC_OPEN &&
+			   port->cc2 == TYPEC_CC_RA))) {
+			if (!tcpm_start_toggling(port, TYPEC_CC_RD))
+				tcpm_set_state(port, SNK_UNATTACHED, 0);
+		}
 		break;
 	case CHECK_CONTAMINANT:
 		/* Wait for Toggling to be resumed */
