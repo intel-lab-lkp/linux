@@ -545,7 +545,6 @@ static int chipone_dsi_host_attach(struct chipone *icn)
 	struct device_node *endpoint;
 	struct mipi_dsi_device *dsi;
 	struct mipi_dsi_host *host;
-	int ret = 0;
 
 	const struct mipi_dsi_device_info info = {
 		.type = "chipone",
@@ -565,7 +564,7 @@ static int chipone_dsi_host_attach(struct chipone *icn)
 	if (!host)
 		return dev_err_probe(dev, -EPROBE_DEFER, "failed to find dsi host\n");
 
-	dsi = mipi_dsi_device_register_full(host, &info);
+	dsi = devm_mipi_dsi_device_register_full(dev, host, &info);
 	if (IS_ERR(dsi)) {
 		return dev_err_probe(dev, PTR_ERR(dsi),
 				     "failed to create dsi device\n");
@@ -573,11 +572,7 @@ static int chipone_dsi_host_attach(struct chipone *icn)
 
 	icn->dsi = dsi;
 
-	ret = chipone_dsi_attach(icn);
-	if (ret < 0)
-		mipi_dsi_device_unregister(dsi);
-
-	return ret;
+	return chipone_dsi_attach(icn);
 }
 
 static int chipone_attach(struct drm_bridge *bridge,
