@@ -9,6 +9,7 @@
 #include <linux/pci.h>
 #include <linux/interrupt.h>
 #include <linux/group_cpus.h>
+#include <linux/sched/isolation.h>
 #include <linux/memremap.h>
 #include <linux/module.h>
 #include <linux/virtio.h>
@@ -909,40 +910,89 @@ static void virtio_fs_requests_done_work(struct work_struct *work)
 
 static void virtio_fs_map_queues(struct virtio_device *vdev, struct virtio_fs *fs)
 {
-	const struct cpumask *mask, *masks;
-	unsigned int q, cpu, nr_masks;
+	const struct cpumask *mask, *constraint;
+	unsigned int q, idx, cpu, nr_masks;
+	unsigned long *active_vqs;
+	struct cpumask *masks;
+	cpumask_var_t mapped;
+
+	active_vqs = bitmap_zalloc(fs->num_request_queues, GFP_KERNEL);
+	if (!active_vqs)
+		goto fallback;
+
+	if (!zalloc_cpumask_var(&mapped, GFP_KERNEL))
+		goto free_active_vqs;
+
+	if (housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
+		constraint = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
+	else
+		constraint = cpu_possible_mask;
 
 	/* First attempt to map using existing transport layer affinities
 	 * e.g. PCIe MSI-X
 	 */
 	if (!vdev->config->get_vq_affinity)
-		goto fallback;
+		goto map_software;
 
 	for (q = 0; q < fs->num_request_queues; q++) {
 		mask = vdev->config->get_vq_affinity(vdev, VQ_REQUEST + q);
 		if (!mask)
-			goto fallback;
+			goto map_software;
 
-		for_each_cpu(cpu, mask)
-			fs->mq_map[cpu] = q + VQ_REQUEST;
+		for_each_cpu_and(cpu, mask, constraint) {
+			fs->mq_map[cpu] = VQ_REQUEST + q;
+			cpumask_set_cpu(cpu, mapped);
+		}
 	}
 
-	return;
-fallback:
-	/* Attempt to map evenly in groups over the CPUs */
-	masks = group_cpus_evenly(fs->num_request_queues, &nr_masks);
-	/* If even this fails we default to all CPUs use first request queue */
-	if (!masks) {
-		for_each_possible_cpu(cpu)
-			fs->mq_map[cpu] = VQ_REQUEST;
-		return;
-	}
+	for_each_cpu_and(cpu, mapped, cpu_online_mask)
+		__set_bit(fs->mq_map[cpu] - VQ_REQUEST, active_vqs);
 
-	for (q = 0; q < fs->num_request_queues; q++) {
-		for_each_cpu(cpu, &masks[q % nr_masks])
-			fs->mq_map[cpu] = q + VQ_REQUEST;
+	goto map_unassigned;
+
+map_software:
+	cpumask_clear(mapped);
+	masks = group_mask_cpus_evenly(fs->num_request_queues, constraint,
+				       &nr_masks);
+	if (!masks)
+		goto free_mapped;
+
+	for (idx = 0; idx < nr_masks; idx++) {
+		q = fs->num_request_queues - 1 -
+		    ((fs->num_request_queues - 1 - idx) % nr_masks);
+
+		for_each_cpu(cpu, &masks[idx]) {
+			fs->mq_map[cpu] = VQ_REQUEST + q;
+			cpumask_set_cpu(cpu, mapped);
+			if (cpu_online(cpu))
+				__set_bit(q, active_vqs);
+		}
 	}
 	kfree(masks);
+
+map_unassigned:
+	if (bitmap_empty(active_vqs, fs->num_request_queues))
+		goto free_mapped;
+
+	q = find_first_bit(active_vqs, fs->num_request_queues);
+	for_each_cpu_andnot(cpu, cpu_possible_mask, mapped) {
+		fs->mq_map[cpu] = VQ_REQUEST + q;
+		q = find_next_bit_wrap(active_vqs, fs->num_request_queues,
+				       q + 1);
+	}
+
+	free_cpumask_var(mapped);
+	bitmap_free(active_vqs);
+	return;
+
+free_mapped:
+	free_cpumask_var(mapped);
+free_active_vqs:
+	bitmap_free(active_vqs);
+fallback:
+	/* If even this fails we default to all CPUs use first request queue */
+	for_each_possible_cpu(cpu)
+		fs->mq_map[cpu] = VQ_REQUEST;
 }
 
 /* Virtqueue interrupt handler */
@@ -986,7 +1036,7 @@ static int virtio_fs_setup_vqs(struct virtio_device *vdev,
 	 * the multi-queue mapping and interrupt affinities
 	 */
 	struct irq_affinity desc = { .pre_vectors = VQ_REQUEST };
-	unsigned int i;
+	unsigned int i, max_queues;
 	int ret = 0;
 
 	virtio_cread_le(vdev, struct virtio_fs_config, num_request_queues,
@@ -994,9 +1044,12 @@ static int virtio_fs_setup_vqs(struct virtio_device *vdev,
 	if (fs->num_request_queues == 0)
 		return -EINVAL;
 
-	/* Truncate nr of request queues to nr_cpu_id */
-	fs->num_request_queues = min_t(unsigned int, fs->num_request_queues,
-					nr_cpu_ids);
+	if (housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
+		max_queues = cpumask_weight(housekeeping_cpumask(HK_TYPE_MANAGED_IRQ));
+	else
+		max_queues = num_possible_cpus();
+
+	fs->num_request_queues = min(fs->num_request_queues, max_queues);
 	fs->nvqs = VQ_REQUEST + fs->num_request_queues;
 	fs->vqs = kzalloc_objs(fs->vqs[VQ_HIPRIO], fs->nvqs);
 	if (!fs->vqs)
