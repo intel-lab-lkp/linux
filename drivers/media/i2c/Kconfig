@@ -1759,6 +1759,7 @@ config VIDEO_I2C
 	depends on VIDEO_DEV && I2C
 	select VIDEOBUF2_VMALLOC
 	imply HWMON
+	select REGMAP_I2C
 	help
 	  Enable the I2C transport video support which supports the
 	  following:
