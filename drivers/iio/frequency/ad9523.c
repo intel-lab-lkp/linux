@@ -415,11 +415,16 @@ static int ad9523_vco_out_map(struct iio_dev *indio_dev,
 	return ret;
 }
 
+static unsigned int ad9523_chan_div(struct ad9523_state *st, unsigned int src,
+				    unsigned long freq)
+{
+	return clamp(st->vco_out_freq[src] / freq, 1, 1024);
+}
+
 static unsigned long ad9523_chan_freq(struct ad9523_state *st, unsigned int src,
 				      unsigned long freq)
 {
-	return st->vco_out_freq[src] /
-	       clamp(st->vco_out_freq[src] / freq, 1, 1024);
+	return st->vco_out_freq[src] / ad9523_chan_div(st, src, freq);
 }
 
 static int ad9523_set_clock_provider(struct iio_dev *indio_dev,
@@ -685,8 +690,7 @@ static int ad9523_write_raw(struct iio_dev *indio_dev,
 		ret = ad9523_set_clock_provider(indio_dev, chan->channel, val);
 		if (ret < 0)
 			goto out;
-		tmp = st->vco_out_freq[st->vco_out_map[chan->channel]] / val;
-		tmp = clamp(tmp, 1, 1024);
+		tmp = ad9523_chan_div(st, st->vco_out_map[chan->channel], val);
 		reg &= ~(0x3FF << 8);
 		reg |= AD9523_CLK_DIST_DIV(tmp);
 		break;
