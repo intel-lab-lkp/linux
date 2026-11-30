@@ -1357,6 +1357,34 @@ void intel_dp_check_m_n_ratio(const struct intel_crtc_state *crtc_state,
 		    m_n_ratio, max_m_n_ratio);
 }
 
+static bool intel_dp_port_has_audio(struct intel_display *display, enum port port)
+{
+	if (display->platform.g4x)
+		return false;
+	if (DISPLAY_VER(display) < 12 && port == PORT_A)
+		return false;
+
+	return true;
+}
+
+static bool intel_dp_has_audio(struct intel_encoder *encoder,
+			       const struct drm_connector_state *conn_state)
+{
+	struct intel_display *display = to_intel_display(encoder);
+	const struct intel_digital_connector_state *intel_conn_state =
+		to_intel_digital_connector_state(conn_state);
+	struct intel_connector *connector =
+		to_intel_connector(conn_state->connector);
+
+	if (!intel_dp_port_has_audio(display, encoder->port))
+		return false;
+
+	if (intel_conn_state->force_audio == HDMI_AUDIO_AUTO)
+		return connector->base.display_info.has_audio;
+	else
+		return intel_conn_state->force_audio == HDMI_AUDIO_ON;
+}
+
 /*
  * Wa_14027342164: MSA placement Data M/N workaround
  *
@@ -3610,16 +3638,6 @@ bool intel_dp_limited_color_range(const struct intel_crtc_state *crtc_state,
 	}
 }
 
-static bool intel_dp_port_has_audio(struct intel_display *display, enum port port)
-{
-	if (display->platform.g4x)
-		return false;
-	if (DISPLAY_VER(display) < 12 && port == PORT_A)
-		return false;
-
-	return true;
-}
-
 static void intel_dp_compute_vsc_colorimetry(const struct intel_crtc_state *crtc_state,
 					     const struct drm_connector_state *conn_state,
 					     struct drm_dp_vsc_sdp *vsc)
@@ -3945,24 +3963,6 @@ intel_dp_drrs_compute_config(struct intel_connector *connector,
 	/* FIXME: abstract this better */
 	if (pipe_config->splitter.enable)
 		pipe_config->dp_m2_n2.data_m *= pipe_config->splitter.link_count;
-}
-
-static bool intel_dp_has_audio(struct intel_encoder *encoder,
-			       const struct drm_connector_state *conn_state)
-{
-	struct intel_display *display = to_intel_display(encoder);
-	const struct intel_digital_connector_state *intel_conn_state =
-		to_intel_digital_connector_state(conn_state);
-	struct intel_connector *connector =
-		to_intel_connector(conn_state->connector);
-
-	if (!intel_dp_port_has_audio(display, encoder->port))
-		return false;
-
-	if (intel_conn_state->force_audio == HDMI_AUDIO_AUTO)
-		return connector->base.display_info.has_audio;
-	else
-		return intel_conn_state->force_audio == HDMI_AUDIO_ON;
 }
 
 static int
