@@ -76,6 +76,22 @@ config SUNRPC_KUNIT_TEST
 
 	  If unsure, say N.
 
+config SUNRPC_GSS_KUNIT_TEST
+	tristate "KUnit tests for the RPCSEC_GSS server credential decoder" if !KUNIT_ALL_TESTS
+	depends on SUNRPC_GSS && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  This builds KUnit tests that decode an RPCSEC_GSS credential from
+	  a Call laid out as svcrdma lays out an RDMA_MSG call carrying one
+	  Read chunk, with the chunk placed inside and after the RPC
+	  header, and as it lays out an RDMA_NOMSG call. The tests report
+	  their results in TAP format.
+
+	  For more information on KUnit and unit tests in general, refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config SUNRPC_XPRT_RDMA
 	tristate "RPC-over-RDMA transport"
 	depends on SUNRPC && INFINIBAND && INFINIBAND_ADDR_TRANS
