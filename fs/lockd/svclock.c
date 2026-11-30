@@ -835,7 +835,9 @@ nlmsvc_grant_blocked(struct nlm_block *block)
 	 * Just retry the grant callback, possibly refreshing the RPC
 	 * binding */
 	if (block->b_granted) {
+		mutex_lock(&block->b_host->h_mutex);
 		nlm_rebind_host(block->b_host);
+		mutex_unlock(&block->b_host->h_mutex);
 		goto callback;
 	}
 

@@ -146,6 +146,7 @@ static struct nlm_host *nlm_alloc_host(struct nlm_lookup_host_info *ni,
 	host->h_server     = ni->server;
 	host->h_noresvport = ni->noresvport;
 	host->h_inuse      = 0;
+	host->h_shutdown   = false;
 	init_waitqueue_head(&host->h_gracewait);
 	init_rwsem(&host->h_rwsem);
 	host->h_state      = 0;
@@ -453,15 +454,17 @@ void nlmsvc_release_host(struct nlm_host *host)
  * Create the NLM RPC client for an NLM peer
  */
 struct rpc_clnt *
-nlm_bind_host(struct nlm_host *host)
+nlm_bind_host_locked(struct nlm_host *host)
 {
 	struct rpc_clnt	*clnt;
+
+	lockdep_assert_held(&host->h_mutex);
 
 	dprintk("lockd: nlm_bind_host %s (%s)\n",
 			host->h_name, host->h_addrbuf);
 
-	/* Lock host handle */
-	mutex_lock(&host->h_mutex);
+	if (host->h_shutdown)
+		return NULL;
 
 	/* If we've already created an RPC client, check whether
 	 * RPC rebind is required
@@ -513,6 +516,16 @@ nlm_bind_host(struct nlm_host *host)
 		}
 	}
 
+	return clnt;
+}
+
+struct rpc_clnt *
+nlm_bind_host(struct nlm_host *host)
+{
+	struct rpc_clnt	*clnt;
+
+	mutex_lock(&host->h_mutex);
+	clnt = nlm_bind_host_locked(host);
 	mutex_unlock(&host->h_mutex);
 	return clnt;
 }
@@ -639,6 +652,23 @@ static void nlm_complain_hosts(struct net *net)
 }
 
 void
+nlm_reopen_hosts_net(struct net *net)
+{
+	struct hlist_head *chain;
+	struct nlm_host *host;
+
+	mutex_lock(&nlm_host_mutex);
+	for_each_host(host, chain, nlm_server_hosts) {
+		if (net && host->net != net)
+			continue;
+		mutex_lock(&host->h_mutex);
+		host->h_shutdown = false;
+		mutex_unlock(&host->h_mutex);
+	}
+	mutex_unlock(&nlm_host_mutex);
+}
+
+void
 nlm_shutdown_hosts_net(struct net *net)
 {
 	struct hlist_head *chain;
@@ -650,13 +680,18 @@ nlm_shutdown_hosts_net(struct net *net)
 	dprintk("lockd: nuking all hosts in net %x...\n",
 		net ? net->ns.inum : 0);
 	for_each_host(host, chain, nlm_server_hosts) {
+		struct rpc_clnt *clnt;
+
 		if (net && host->net != net)
 			continue;
 		host->h_expires = jiffies - 1;
-		if (host->h_rpcclnt) {
-			rpc_shutdown_client(host->h_rpcclnt);
-			host->h_rpcclnt = NULL;
-		}
+		mutex_lock(&host->h_mutex);
+		host->h_shutdown = true;
+		clnt = host->h_rpcclnt;
+		host->h_rpcclnt = NULL;
+		mutex_unlock(&host->h_mutex);
+		if (clnt)
+			rpc_shutdown_client(clnt);
 		nlmsvc_free_host_resources(host);
 	}
 

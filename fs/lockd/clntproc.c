@@ -354,6 +354,27 @@ static struct rpc_task *__nlm_async_call(struct nlm_rqst *req, u32 proc, struct 
 	dprintk("lockd: call procedure %d on %s (async)\n",
 			(int)proc, host->h_name);
 
+	if (host->h_server) {
+		struct rpc_task *task;
+
+		nlm_get_host(host);
+		mutex_lock(&host->h_mutex);
+		clnt = nlm_bind_host_locked(host);
+		if (!clnt) {
+			mutex_unlock(&host->h_mutex);
+			nlmsvc_release_host(host);
+			goto out_err;
+		}
+		msg->rpc_proc = &clnt->cl_procinfo[proc];
+		task_setup_data.rpc_client = clnt;
+
+		/* bootstrap and kick off the async RPC call */
+		task = rpc_run_task(&task_setup_data);
+		mutex_unlock(&host->h_mutex);
+		nlmsvc_release_host(host);
+		return task;
+	}
+
 	/* If we have no RPC client yet, create one. */
 	clnt = nlm_bind_host(host);
 	if (clnt == NULL)
