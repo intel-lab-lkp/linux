@@ -48,6 +48,12 @@
 		#size-cells = <2>;
 		ranges;
 
+		noc_ncore_ccti: interconnect@d1d00000 {
+			compatible = "mobileye,eyeq6h-flexnoc", "arteris,flexnoc";
+			reg = <0 0xd1d00000 0 0x1000>;
+			label = "flexnoc_ccti";
+		};
+
 		olb_acc: system-controller@d2003000 {
 			compatible = "mobileye,eyeq6h-acc-olb", "syscon";
 			reg = <0x0 0xd2003000 0x0 0x1000>;
@@ -55,6 +61,12 @@
 			#clock-cells = <1>;
 			clocks = <&xtal>;
 			clock-names = "ref";
+		};
+
+		noc_interleaver: interconnect@d2010000 {
+			compatible = "mobileye,eyeq6h-flexnoc", "arteris,flexnoc";
+			reg = <0 0xd2010000 0 0x1000>;
+			label = "flexnoc_interleaver";
 		};
 
 		olb_central: system-controller@d3100000 {
