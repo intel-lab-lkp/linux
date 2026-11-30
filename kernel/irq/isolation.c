@@ -4,22 +4,40 @@
  *
  * The requested affinity of an interrupt is never changed here.  A mask
  * derived from housekeeping tells irq_do_set_affinity() which CPUs must not
- * be programmed into the chip.
+ * be programmed into the chip.  When the mask changes, active interrupts are
+ * asked to reapply their requested affinity so that hardware converges
+ * without losing the original request.
  */
 
+#include <linux/bug.h>
+#include <linux/cleanup.h>
+#include <linux/cpu.h>
+#include <linux/cpuhplock.h>
 #include <linux/cpumask.h>
+#include <linux/errno.h>
+#include <linux/gfp.h>
+#include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdesc.h>
+#include <linux/lockdep.h>
+#include <linux/mutex.h>
+#include <linux/printk.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/isolation.h>
+#include <linux/spinlock.h>
 #include <linux/static_key.h>
 #include <linux/topology.h>
 
 #include "internals.h"
 
 static DEFINE_STATIC_KEY_FALSE(irq_isolation_key);
+static DEFINE_MUTEX(irq_isolation_mutex);
+static cpumask_var_t irq_isolation_old;
+static cpumask_var_t irq_isolation_curr;
+static cpumask_var_t irq_isolation_changed;
+static bool irq_isolation_ready;
 
 bool irq_isolation_active(void)
 {
@@ -221,3 +239,248 @@ bool irq_isolation_widen_mask_full(struct irq_desc *desc,
 	return !cpumask_empty(out) && !cpumask_subset(out, mask);
 }
 
+/*
+ * Return true when @changed contains a CPU which left a runtime-isolated
+ * partition and is part of @affinity.  Such a CPU was filtered out before
+ * and is a valid target again.
+ *
+ * Must be called under RCU read lock.
+ */
+static bool irq_reapply_restores_target(const struct cpumask *changed,
+					const struct cpumask *affinity)
+{
+	unsigned int cpu;
+
+	for_each_cpu_and(cpu, changed, affinity) {
+		if (!housekeeping_runtime_isolated_cpu(cpu))
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * irq_isolation_needs_reapply - Does @changed affect this interrupt?
+ * @desc:	Interrupt descriptor, desc->lock held
+ * @changed:	Old/current difference of the runtime-isolated set
+ *
+ * A change may isolate a CPU the interrupt is running on, take a CPU out
+ * of the requested mask, return a CPU to it, move the programmed mask, or
+ * leave an emergency fallback outside the request while isolation is
+ * going away.  Only the interrupts where one of those applies have to be
+ * re-applied; everything else keeps its programming untouched.  A CPU
+ * which enters isolation while it sits in the request changes the policy
+ * mask even when the chip already targets another member, so a registered
+ * notifier has to run and the reverse map has to drop it.  An automatic
+ * placement which sits outside its request is in the emergency fallback;
+ * its mask follows the housekeeping set, so every change reaches it.
+ *
+ * Returns: true when the interrupt has to be re-applied.
+ */
+bool irq_isolation_needs_reapply(struct irq_desc *desc,
+				 const struct cpumask *changed)
+{
+	struct irq_data *data = &desc->irq_data;
+	const struct cpumask *eff, *affinity;
+	bool restored, trapped = false;
+	bool unaffected, needs_restore, notify_changed;
+
+	lockdep_assert_held(&desc->lock);
+	WARN_ON_ONCE(!changed);
+
+	eff = irq_data_get_effective_affinity_mask(data);
+	affinity = desc->irq_common_data.affinity;
+
+	rcu_read_lock();
+
+	/*
+	 * An automatic placement may be stuck on an isolated CPU, or
+	 * parked outside its request after the isolation went away.
+	 *
+	 * While isolation is active, an automatic placement which sits
+	 * outside its request is in the emergency fallback: its programmed
+	 * mask is derived from the housekeeping set, not from the request,
+	 * so every isolation change can change it.  Converge it even when
+	 * the change does not touch the current CPU.
+	 */
+	if (irq_affinity_is_auto(desc)) {
+		if (irq_isolation_active())
+			trapped = cpumask_empty(eff) ||
+				  housekeeping_runtime_isolated_intersects(eff) ||
+				  (!cpumask_empty(eff) &&
+				   !cpumask_intersects(eff, affinity));
+		else
+			trapped = !cpumask_empty(eff) &&
+				  !cpumask_intersects(eff, affinity);
+	}
+
+	/*
+	 * A CPU which left a runtime-isolated partition is a valid target
+	 * again.  Hand the full requested mask to the irqchip again even
+	 * when the current effective mask still intersects it, so a chip
+	 * which can place the interrupt on another target includes the
+	 * returning CPU, and so that the notifier and the IRQ threads see
+	 * the restored request.  The request itself is never changed.
+	 */
+	restored = irq_reapply_restores_target(changed, affinity);
+
+	/*
+	 * A CPU which enters isolation changes the policy mask even if the
+	 * chip is not delivering on it: the request loses a target, so a
+	 * consumer which follows the programmed mask has to be told.
+	 * Only the notifier consumer needs the update, and only it gets
+	 * the chip reprogrammed; an interrupt without a notifier keeps its
+	 * current target and does not pay for a hardware write.  While a
+	 * move is queued, the pending mask carries the newest request and
+	 * is the mask the notifier reports.
+	 */
+	notify_changed = desc->affinity_notify &&
+			 (cpumask_intersects(changed, affinity) ||
+			  (irq_move_pending(data) &&
+			   cpumask_intersects(changed,
+					      irq_desc_get_pending_mask(desc))));
+
+	rcu_read_unlock();
+
+	/*
+	 * A CPU which just left a runtime-isolated partition must pull back
+	 * an interrupt that was displaced away from it, even while other
+	 * partitions remain active.
+	 */
+	if (cpumask_intersects(changed, affinity) &&
+	    !cpumask_intersects(eff, affinity))
+		trapped = true;
+
+	/*
+	 * An empty effective mask means the chip does not report its
+	 * programming; treat the programmed placement as unaffected here
+	 * and let @trapped, @restored and @notify_changed decide.  A
+	 * change which does not touch the effective CPU and does not
+	 * change the request leaves the chip alone.
+	 */
+	unaffected = cpumask_empty(eff) || !cpumask_intersects(changed, eff);
+	/*
+	 * With runtime isolation gone the -ENOSPC emergency fallback may
+	 * have parked the interrupt outside its requested mask; converge it
+	 * even when @changed did not touch the programmed mask.
+	 */
+	needs_restore = !irq_isolation_active() && !cpumask_empty(eff) &&
+			!cpumask_intersects(eff, affinity);
+
+	return trapped || restored || notify_changed ||
+	       !unaffected || needs_restore;
+}
+
+static void irq_isolation_reapply_all(const struct cpumask *changed)
+{
+	unsigned int irq;
+
+	lockdep_assert_cpus_held();
+	irq_lock_sparse();
+	for_each_active_irq(irq) {
+		struct irq_desc *desc = irq_to_desc(irq);
+
+		if (!desc)
+			continue;
+
+		/*
+		 * Lockless pre-check to keep the walk short.  The two bits
+		 * are written under desc->lock by request_irq() and
+		 * irq_update_affinity_desc(), so this read is advisory;
+		 * irq_reapply_affinity() re-checks them under the lock.
+		 */
+		if (irqd_is_per_cpu(&desc->irq_data) ||
+		    irqd_affinity_is_managed(&desc->irq_data))
+			continue;
+
+		raw_spin_lock_irq(&desc->lock);
+		irq_reapply_affinity(desc, changed);
+		raw_spin_unlock_irq(&desc->lock);
+		cond_resched();
+	}
+	irq_unlock_sparse();
+}
+
+static int __init irq_isolation_init(void)
+{
+	if (!zalloc_cpumask_var(&irq_isolation_old, GFP_KERNEL) ||
+	    !zalloc_cpumask_var(&irq_isolation_curr, GFP_KERNEL) ||
+	    !zalloc_cpumask_var(&irq_isolation_changed, GFP_KERNEL)) {
+		pr_err("genirq: Failed to allocate runtime IRQ isolation masks\n");
+		free_cpumask_var(irq_isolation_old);
+		free_cpumask_var(irq_isolation_curr);
+		free_cpumask_var(irq_isolation_changed);
+		return -ENOMEM;
+	}
+
+	irq_isolation_ready = true;
+	return 0;
+}
+early_initcall(irq_isolation_init);
+
+/**
+ * irq_isolation_update - reapply a new runtime IRQ isolation mask
+ *
+ * Called from process context after housekeeping has committed the new
+ * runtime isolation set.  The set is not stored in genirq; filtering reads
+ * the current housekeeping difference directly.  Only the previous/current
+ * difference is kept to compute the reapply delta.
+ *
+ * Context: must be called without cpus_read_lock() or cpus_write_lock()
+ * held.  The read lock is taken around the static key update and the
+ * reapply walk to keep cpu_online_mask stable while programming the chips.
+ */
+void irq_isolation_update(void)
+{
+	bool active;
+
+	if (!irq_isolation_ready)
+		return;
+
+	/*
+	 * The CPU hotplug lock is acquired below.  A caller which already
+	 * holds it, for example a CPU hotplug callback under
+	 * cpus_write_lock(), would deadlock when this function takes the
+	 * read lock; taking it there would also invert the
+	 * cpuset_top_mutex -> cpus_read_lock order this design relies on.
+	 */
+#ifdef CONFIG_HOTPLUG_CPU
+	/*
+	 * Without hotplug the cpus lock helpers are stubs which report the
+	 * lock as held, so the assertion would fire spuriously; it only
+	 * makes sense when the lock exists.
+	 */
+	lockdep_assert(!lockdep_is_cpus_held());
+#endif
+
+	guard(mutex)(&irq_isolation_mutex);
+
+	rcu_read_lock();
+	housekeeping_runtime_isolated(irq_isolation_curr);
+	rcu_read_unlock();
+	active = !cpumask_empty(irq_isolation_curr);
+
+	if (cpumask_equal(irq_isolation_old, irq_isolation_curr))
+		return;
+
+	cpumask_xor(irq_isolation_changed, irq_isolation_old,
+		    irq_isolation_curr);
+	cpumask_copy(irq_isolation_old, irq_isolation_curr);
+
+	/*
+	 * Keep irq_isolation_mutex held while the changed mask is consumed,
+	 * and take the CPU hotplug read lock once for the static key update
+	 * and the reapply walk.  static_branch_enable() would take it again
+	 * internally; entering both under one lock also keeps a CPU coming
+	 * online in between from observing a half-updated state.  The
+	 * established order is irq_isolation_mutex -> cpus_read_lock ->
+	 * sparse_irq_lock -> desc->lock.
+	 */
+	cpus_read_lock();
+	if (active && !static_key_enabled(&irq_isolation_key))
+		static_branch_enable_cpuslocked(&irq_isolation_key);
+	else if (!active && static_key_enabled(&irq_isolation_key))
+		static_branch_disable_cpuslocked(&irq_isolation_key);
+	irq_isolation_reapply_all(irq_isolation_changed);
+	cpus_read_unlock();
+}

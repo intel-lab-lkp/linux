@@ -354,6 +354,66 @@ static int irq_try_set_affinity(struct irq_data *data,
 	return ret;
 }
 
+#ifdef CONFIG_CPU_ISOLATION
+/*
+ * Reapply the requested affinity after a global isolation change.
+ * Does not set IRQD_AFFINITY_SET.
+ */
+void irq_reapply_affinity(struct irq_desc *desc, const struct cpumask *changed)
+{
+	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct irq_data *data = &desc->irq_data;
+
+	lockdep_assert_held(&desc->lock);
+
+	if (!chip || !chip->irq_set_affinity)
+		return;
+	if (!irq_isolation_can_filter(data))
+		return;
+	if (irqd_affinity_is_managed(data))
+		return;
+	if (!irqd_can_balance(data))
+		return;
+	if (!irqd_is_activated(data))
+		return;
+
+	/*
+	 * The caller holds desc->lock, so the query sees a stable request
+	 * and effective mask.  Skip interrupts which cannot be affected by
+	 * the changed set; the pre-check in the caller is only advisory
+	 * and avoids taking desc->lock for clearly inactive descriptors.
+	 */
+	if (changed && !irq_isolation_needs_reapply(desc, changed))
+		return;
+
+	if (desc->istate & IRQS_SUSPENDED)
+		return;
+
+	if (irq_can_move_pcntxt(data)) {
+#ifdef CONFIG_GENERIC_PENDING_IRQ
+		if (irqd_is_setaffinity_pending(data))
+			goto pending;
+#endif
+		irq_try_set_affinity(data, desc->irq_common_data.affinity,
+				     false);
+		return;
+	}
+
+#ifdef CONFIG_GENERIC_PENDING_IRQ
+pending:
+	/*
+	 * Do not overwrite an existing pending request.  It may be a newer
+	 * user request which has not completed yet; the migration path
+	 * applies the current isolation mask when it consumes it.
+	 */
+	if (!irqd_is_setaffinity_pending(data)) {
+		irqd_set_move_pending(data);
+		irq_copy_pending(desc, desc->irq_common_data.affinity);
+	}
+#endif
+}
+#endif /* CONFIG_CPU_ISOLATION */
+
 static bool irq_set_affinity_deactivated(struct irq_data *data,
 					 const struct cpumask *mask)
 {

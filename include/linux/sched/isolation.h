@@ -91,6 +91,14 @@ void housekeeping_runtime_isolated(struct cpumask *out);
 bool housekeeping_runtime_isolated_cpu(unsigned int cpu);
 bool housekeeping_runtime_isolated_intersects(const struct cpumask *mask);
 
+/*
+ * Provided by the generic IRQ layer: called when the runtime-isolated set
+ * changes, so that genirq can adapt the programmed affinities.  Declared
+ * here so that the housekeeping code does not have to include
+ * <linux/irq.h>.
+ */
+void irq_isolation_update(void);
+
 #else
 static inline void housekeeping_runtime_isolated(struct cpumask *out)
 {
@@ -107,6 +115,8 @@ housekeeping_runtime_isolated_intersects(const struct cpumask *mask)
 {
 	return false;
 }
+
+static inline void irq_isolation_update(void) { }
 #endif /* CONFIG_CPU_ISOLATION */
 
 static inline bool housekeeping_cpu(int cpu, enum hk_type type)
