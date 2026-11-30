@@ -331,7 +331,16 @@ static void pci_update_aspm_saved_state(struct pci_dev *dev)
 	if (!save_state)
 		return;
 
-	pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &lnkctl);
+	/*
+	 * Both a failed read and a read that returns PCI_ERROR_RESPONSE
+	 * leave the snapshot unusable: the first sets *val to zero, the
+	 * second reports all ones from an unreachable device.  Writing
+	 * either back would clear ASPMC and CCC, or set ASPMC to L0s+L1
+	 * and CLKREQ_EN, when pci_restore_pcie_state() runs.
+	 */
+	if (pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &lnkctl) ||
+	    PCI_POSSIBLE_ERROR(lnkctl))
+		return;
 
 	/*
 	 * Update ASPM and CLKREQ bits of LNKCTL in save_state. We only
@@ -339,11 +348,11 @@ static void pci_update_aspm_saved_state(struct pci_dev *dev)
 	 * change after being captured in save_state.
 	 */
 	aspm_ctl = lnkctl & (PCI_EXP_LNKCTL_ASPMC | PCI_EXP_LNKCTL_CLKREQ_EN);
-	lnkctl &= ~(PCI_EXP_LNKCTL_ASPMC | PCI_EXP_LNKCTL_CLKREQ_EN);
 
 	/* Depends on pci_save_pcie_state(): cap[1] is LNKCTL */
 	cap = (u16 *)&save_state->cap.data[0];
-	cap[1] = lnkctl | aspm_ctl;
+	cap[1] = (cap[1] & ~(PCI_EXP_LNKCTL_ASPMC |
+			     PCI_EXP_LNKCTL_CLKREQ_EN)) | aspm_ctl;
 }
 
 static void pcie_set_clkpm_nocheck(struct pcie_link_state *link, int enable)
