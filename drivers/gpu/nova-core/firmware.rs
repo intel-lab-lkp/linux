@@ -9,6 +9,7 @@ use core::ops::Deref;
 
 use kernel::{
     firmware,
+    num::casts::IntoSafeCast,
     prelude::*, //
 };
 
@@ -19,7 +20,6 @@ use crate::{
     },
     gpu,
     gsp::boot_firmware_files,
-    num::IntoSafeCast, //
 };
 
 pub(crate) mod booter;

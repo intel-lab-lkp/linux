@@ -7,6 +7,7 @@ use kernel::{
     alloc::ArrayVec,
     bitfield,
     device,
+    num::casts::IntoSafeCast,
     pci,
     prelude::*,
     transmute::{
@@ -30,7 +31,6 @@ use crate::{
         },
         GSP_PAGE_SIZE, //
     },
-    num::IntoSafeCast,
     vgpu::VgpuState, //
 };
 

@@ -7,6 +7,7 @@ use kernel::{
         DmaAddress, //
     },
     firmware,
+    num::casts::FromSafeCast,
     prelude::*,
     str::CString,
 };
@@ -21,7 +22,6 @@ use crate::{
         },
     },
     gpu::Chipset,
-    num::FromSafeCast,
 };
 
 /// The GSP firmware image, its signatures, and the GSP bootloader.

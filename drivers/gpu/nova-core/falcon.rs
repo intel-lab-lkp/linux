@@ -19,6 +19,7 @@ use kernel::{
         Mmio, //
     },
     num::{
+        casts::FromSafeCast,
         Bounded,
         TryIntoBounded, //
     },
@@ -32,7 +33,6 @@ use crate::{
     driver::Bar0,
     falcon::hal::LoadMethod,
     gpu::Chipset,
-    num::FromSafeCast,
     regs, //
 };
 
