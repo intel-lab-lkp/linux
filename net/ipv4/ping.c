@@ -298,9 +298,10 @@ static int ping_pre_connect(struct sock *sk, struct sockaddr_unsized *uaddr,
 	return BPF_CGROUP_RUN_PROG_INET4_CONNECT_LOCK(sk, uaddr, &addr_len);
 }
 
-/* Checks the bind address and possibly modifies sk->sk_bound_dev_if. */
+/* Checks the bind address and records any scoped IPv6 ifindex. */
 static int ping_check_bind_addr(struct sock *sk, struct inet_sock *isk,
-				struct sockaddr_unsized *uaddr, int addr_len)
+				struct sockaddr_unsized *uaddr, int addr_len,
+				int *scoped_ifindex)
 {
 	struct net *net = sock_net(sk);
 	if (sk->sk_family == AF_INET) {
@@ -378,7 +379,7 @@ static int ping_check_bind_addr(struct sock *sk, struct inet_sock *isk,
 			return -EADDRNOTAVAIL;
 
 		if (scoped)
-			sk->sk_bound_dev_if = addr->sin6_scope_id;
+			*scoped_ifindex = addr->sin6_scope_id;
 #endif
 	} else {
 		return -EAFNOSUPPORT;
@@ -411,13 +412,10 @@ static void ping_set_saddr(struct sock *sk, struct sockaddr_unsized *saddr)
 int ping_bind(struct sock *sk, struct sockaddr_unsized *uaddr, int addr_len)
 {
 	struct inet_sock *isk = inet_sk(sk);
+	int scoped_ifindex = 0;
 	unsigned short snum;
+	int dif;
 	int err;
-	int dif = sk->sk_bound_dev_if;
-
-	err = ping_check_bind_addr(sk, isk, uaddr, addr_len);
-	if (err)
-		return err;
 
 	lock_sock(sk);
 
@@ -425,11 +423,19 @@ int ping_bind(struct sock *sk, struct sockaddr_unsized *uaddr, int addr_len)
 	if (isk->inet_num != 0)
 		goto out;
 
+	dif = sk->sk_bound_dev_if;
+	err = ping_check_bind_addr(sk, isk, uaddr, addr_len, &scoped_ifindex);
+	if (err)
+		goto out;
+
+	if (scoped_ifindex)
+		WRITE_ONCE(sk->sk_bound_dev_if, scoped_ifindex);
+
 	err = -EADDRINUSE;
 	snum = ntohs(((struct sockaddr_in *)uaddr)->sin_port);
 	if (ping_get_port(sk, snum) != 0) {
-		/* Restore possibly modified sk->sk_bound_dev_if by ping_check_bind_addr(). */
-		sk->sk_bound_dev_if = dif;
+		if (scoped_ifindex)
+			WRITE_ONCE(sk->sk_bound_dev_if, dif);
 		goto out;
 	}
 	ping_set_saddr(sk, uaddr);
@@ -442,8 +448,12 @@ int ping_bind(struct sock *sk, struct sockaddr_unsized *uaddr, int addr_len)
 	if (sk->sk_family == AF_INET && isk->inet_rcv_saddr)
 		sk->sk_userlocks |= SOCK_BINDADDR_LOCK;
 #if IS_ENABLED(CONFIG_IPV6)
-	if (sk->sk_family == AF_INET6 && !ipv6_addr_any(&sk->sk_v6_rcv_saddr))
-		sk->sk_userlocks |= SOCK_BINDADDR_LOCK;
+	if (sk->sk_family == AF_INET6) {
+		if (!ipv6_addr_any(&sk->sk_v6_rcv_saddr))
+			sk->sk_userlocks |= SOCK_BINDADDR_LOCK;
+		if (scoped_ifindex && scoped_ifindex != dif)
+			inet6_clear_connect_ifindex(sk);
+	}
 #endif
 
 	if (snum)
