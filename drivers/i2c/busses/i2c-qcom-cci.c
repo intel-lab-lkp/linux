@@ -805,6 +805,10 @@ error_i2c:
 		if (cci->master[i].cci)
 			i2c_del_adapter(&cci->master[i].adap);
 	}
+
+	/* Runtime PM owns the clocks */
+	return ret;
+
 disable_clocks:
 	cci_disable_clocks(cci);
 
