@@ -368,6 +368,12 @@ static void opticon_port_remove(struct usb_serial_port *port)
 {
 	struct opticon_private *priv = usb_get_serial_port_data(port);
 
+	usb_kill_anchored_urbs(&priv->anchor);
+	/*
+	 * Killing the anchored URBs may have run the completion handler,
+	 * which queues the port work after usb_serial_disconnect() cancelled it.
+	 */
+	cancel_work_sync(&port->work);
 	kfree(priv);
 }
 
