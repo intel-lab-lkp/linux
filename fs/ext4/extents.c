@@ -4608,6 +4608,11 @@ retry_remove_space:
 		memalloc_retry_wait(GFP_ATOMIC);
 		goto retry_remove_space;
 	}
+	if (!err && inode->i_nlink && test_opt2(sb, JOURNAL_FAST_COMMIT) &&
+	    last_block < EXT_MAX_BLOCKS)
+		ext4_es_insert_extent(inode, last_block,
+				      EXT_MAX_BLOCKS - last_block, ~0,
+				      EXTENT_STATUS_HOLE, 0);
 	return err;
 }
 

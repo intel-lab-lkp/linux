@@ -5608,6 +5608,16 @@ int ext4_truncate(struct inode *inode)
 	if (err)
 		goto out_stop;
 
+	if (!ext4_handle_is_aborted(handle)) {
+		ext4_lblk_t last_block;
+
+		last_block = (inode->i_size + inode->i_sb->s_blocksize - 1)
+				>> inode->i_blkbits;
+		if (last_block < EXT_MAX_BLOCKS)
+			ext4_fc_track_range(handle, inode, last_block,
+					    EXT_MAX_BLOCKS - 1);
+	}
+
 	if (IS_SYNC(inode))
 		ext4_handle_sync(handle);
 
