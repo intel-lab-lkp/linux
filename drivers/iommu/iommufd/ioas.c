@@ -479,8 +479,8 @@ static bool need_charge_update(struct iopt_pages *pages)
 {
 	switch (pages->account_mode) {
 	case IOPT_PAGES_ACCOUNT_NONE:
-		return false;
 	case IOPT_PAGES_ACCOUNT_MM:
+		/* Both modes account in mm->pinned_vm. */
 		return pages->source_mm != current->mm;
 	case IOPT_PAGES_ACCOUNT_USER:
 		/*
