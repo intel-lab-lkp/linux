@@ -624,6 +624,9 @@ cleanup:
 		phy_mdm6600_device_power_off(ddata);
 		pm_runtime_disable(ddata->dev);
 		pm_runtime_dont_use_autosuspend(ddata->dev);
+		cancel_delayed_work_sync(&ddata->modem_wake_work);
+		cancel_delayed_work_sync(&ddata->bootup_work);
+		cancel_delayed_work_sync(&ddata->status_work);
 	}
 
 	return error;
