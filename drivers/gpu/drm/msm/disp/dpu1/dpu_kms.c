@@ -17,6 +17,7 @@
 #include <drm/drm_crtc.h>
 #include <drm/drm_file.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_self_refresh_helper.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_writeback.h>
 
@@ -905,6 +906,7 @@ static void _dpu_kms_hw_destroy(struct dpu_kms *dpu_kms)
 static void dpu_kms_destroy(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
+	struct drm_crtc *crtc;
 
 	if (!kms) {
 		DPU_ERROR("invalid kms\n");
@@ -912,6 +914,10 @@ static void dpu_kms_destroy(struct msm_kms *kms)
 	}
 
 	dpu_kms = to_dpu_kms(kms);
+
+	if (dpu_kms->dev)
+		drm_for_each_crtc(crtc, dpu_kms->dev)
+			drm_self_refresh_helper_cleanup(crtc);
 
 	_dpu_kms_hw_destroy(dpu_kms);
 
