@@ -73,8 +73,18 @@ nfs_file_open(struct inode *inode, struct file *filp)
 	res = nfs_open(inode, filp);
 	if (res == 0) {
 		filp->f_mode |= FMODE_CAN_ODIRECT;
-		/* flag NOWAIT on read-only files only */
-		if (!(filp->f_mode & FMODE_WRITE))
+		/*
+		 * Both nfs_file_read() and nfs_file_write() honour IOCB_NOWAIT:
+		 * the O_DIRECT paths make a genuine non-blocking attempt, and
+		 * the buffered paths report -EAGAIN.  Without FMODE_NOWAIT
+		 * io_uring punts every request on a writable file to an io-wq
+		 * worker before it ever reaches us.
+		 *
+		 * pNFS is excluded: issuing an I/O for which no layout segment
+		 * is cached requires a synchronous LAYOUTGET, and there is no
+		 * way to ask for that without blocking yet.
+		 */
+		if (!pnfs_enabled_sb(NFS_SERVER(inode)))
 			filp->f_mode |= FMODE_NOWAIT;
 	}
 	return res;
@@ -745,18 +755,16 @@ ssize_t nfs_file_write(struct kiocb *iocb, struct iov_iter *from)
 
 	trace_nfs_file_write(iocb, from);
 
-	/*
-	 * FMODE_NOWAIT is not set for writable files
-	 */
-	if (WARN_ON_ONCE(iocb->ki_flags & IOCB_NOWAIT))
-		return -EAGAIN;
-
 	result = nfs_key_timeout_notify(file, inode);
 	if (result)
 		return result;
 
 	if (iocb->ki_flags & IOCB_DIRECT)
 		return nfs_file_direct_write(iocb, from, false);
+
+	/* NOWAIT is only supported on direct writes */
+	if (iocb->ki_flags & IOCB_NOWAIT)
+		return -EAGAIN;
 
 	dprintk("NFS: write(%pD2, %zu@%Ld)\n",
 		file, iov_iter_count(from), (long long) iocb->ki_pos);
