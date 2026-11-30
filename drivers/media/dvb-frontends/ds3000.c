@@ -592,17 +592,13 @@ static int ds3000_read_snr(struct dvb_frontend *fe, u16 *snr)
 			return 0;
 		}
 		if (tmp > dvbs2_noise_reading) {
-			snr_reading = tmp / dvbs2_noise_reading;
-			if (snr_reading > 80)
-				snr_reading = 80;
+			snr_reading = min(tmp / dvbs2_noise_reading, 80U);
 			snr_value = dvbs2_snr_tab[snr_reading - 1] / 1000;
 			/* cook the value to be suitable for szap-s2
 			human readable output */
 			*snr = snr_value * 5 * 655;
 		} else {
-			snr_reading = dvbs2_noise_reading / tmp;
-			if (snr_reading > 80)
-				snr_reading = 80;
+			snr_reading = min(dvbs2_noise_reading / tmp, 80U);
 			*snr = -(dvbs2_snr_tab[snr_reading - 1] / 1000);
 		}
 		dprintk("%s: raw / cooked = 0x%02x / 0x%04x\n", __func__,
