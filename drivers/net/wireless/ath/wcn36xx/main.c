@@ -1633,6 +1633,8 @@ static int wcn36xx_probe(struct platform_device *pdev)
 	return 0;
 
 out_unmap:
+	qcom_smem_state_put(wcn->tx_enable_state);
+	qcom_smem_state_put(wcn->tx_rings_empty_state);
 	iounmap(wcn->ccu_base);
 	iounmap(wcn->dxe_base);
 out_destroy_ept:
