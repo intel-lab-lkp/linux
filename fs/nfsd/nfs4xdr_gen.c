@@ -411,10 +411,6 @@ xdrgen_decode_fattr4_open_arguments(struct xdr_stream *xdr, fattr4_open_argument
 	return xdrgen_decode_open_arguments4(xdr, ptr);
 }
 
-/*
- * Determine what OPEN supports.
- */
-
 bool
 xdrgen_decode_fattr4_time_deleg_access(struct xdr_stream *xdr, fattr4_time_deleg_access *ptr)
 {
@@ -426,11 +422,6 @@ xdrgen_decode_fattr4_time_deleg_modify(struct xdr_stream *xdr, fattr4_time_deleg
 {
 	return xdrgen_decode_nfstime4(xdr, ptr);
 }
-
-/*
- * New RECOMMENDED Attribute for
- * delegation caching of times
- */
 
 static bool __maybe_unused
 xdrgen_decode_open_delegation_type4(struct xdr_stream *xdr, open_delegation_type4 *ptr)
@@ -569,10 +560,6 @@ xdrgen_decode_fattr4_posix_access_acl(struct xdr_stream *xdr, fattr4_posix_acces
 			return false;
 	return true;
 }
-
-/*
- * New for POSIX ACL extension
- */
 
 static bool __maybe_unused
 xdrgen_decode_notify_type4(struct xdr_stream *xdr, notify_type4 *ptr)

@@ -13,7 +13,6 @@ from lark.exceptions import VisitError
 
 from generators.source_top import XdrSourceTopGenerator
 from generators.enum import XdrEnumGenerator
-from generators.passthru import XdrPassthruGenerator
 from generators.pointer import XdrPointerGenerator
 from generators.program import XdrProgramGenerator
 from generators.typedef import XdrTypedefGenerator
@@ -21,7 +20,7 @@ from generators.struct import XdrStructGenerator
 from generators.union import XdrUnionGenerator
 
 from xdr_ast import transform_parse_tree, _RpcProgram, Specification
-from xdr_ast import _XdrAst, _XdrEnum, _XdrPassthru, _XdrPointer
+from xdr_ast import _XdrAst, _XdrEnum, _XdrPointer
 from xdr_ast import _XdrStruct, _XdrTypedef, _XdrUnion, XdrSemanticError
 
 from xdr_parse import xdr_parser, set_xdr_annotate, set_xdr_enum_validation
@@ -76,14 +75,9 @@ def generate_server_source(filename: str, root: Specification, language: str) ->
     gen.emit_source(filename, root)
 
     for definition in root.definitions:
-        if isinstance(definition.value, _XdrPassthru):
-            passthru_gen = XdrPassthruGenerator(language, "server")
-            passthru_gen.emit_decoder(definition.value)
-        else:
-            emit_source_decoder(definition.value, language, "server")
+        emit_source_decoder(definition.value, language, "server")
     for definition in root.definitions:
-        if not isinstance(definition.value, _XdrPassthru):
-            emit_source_encoder(definition.value, language, "server")
+        emit_source_encoder(definition.value, language, "server")
 
 
 def generate_client_source(filename: str, root: Specification, language: str) -> None:
@@ -93,14 +87,9 @@ def generate_client_source(filename: str, root: Specification, language: str) ->
     gen.emit_source(filename, root)
 
     for definition in root.definitions:
-        if isinstance(definition.value, _XdrPassthru):
-            passthru_gen = XdrPassthruGenerator(language, "client")
-            passthru_gen.emit_decoder(definition.value)
-        else:
-            emit_source_encoder(definition.value, language, "client")
+        emit_source_encoder(definition.value, language, "client")
     for definition in root.definitions:
-        if not isinstance(definition.value, _XdrPassthru):
-            emit_source_decoder(definition.value, language, "client")
+        emit_source_decoder(definition.value, language, "client")
 
     # cel: todo: client needs PROC macros
 
