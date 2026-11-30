@@ -211,6 +211,11 @@ int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
 		fd->record -= cnt;
 	} else {
 		while (cnt >= bnode->num_recs - fd->record) {
+			if (unlikely(fd->record >= bnode->num_recs)) {
+				res = -EIO;
+				goto out;
+			}
+
 			cnt -= bnode->num_recs - fd->record;
 			fd->record = 0;
 			idx = bnode->next;
