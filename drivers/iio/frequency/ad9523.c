@@ -427,6 +427,12 @@ static int ad9523_set_clock_provider(struct iio_dev *indio_dev,
 		use_alt_clk_src = (freq == st->vco_out_freq[AD9523_VCXO]);
 		break;
 	case 4 ... 9:
+		/* M2 is powered down, so it can't be used */
+		if (!st->vco_out_freq[AD9523_VCO2]) {
+			use_alt_clk_src = false;
+			break;
+		}
+
 		tmp1 = st->vco_out_freq[AD9523_VCO1] / freq;
 		tmp2 = st->vco_out_freq[AD9523_VCO2] / freq;
 		tmp1 *= freq;
