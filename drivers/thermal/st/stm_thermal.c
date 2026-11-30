@@ -413,6 +413,11 @@ static int stm_thermal_sensor_off(struct stm_thermal_sensor *sensor)
 	return 0;
 }
 
+static void stm_thermal_sensor_off_action(void *data)
+{
+	stm_thermal_sensor_off(data);
+}
+
 static int stm_thermal_prepare(struct stm_thermal_sensor *sensor)
 {
 	int ret;
@@ -529,6 +534,11 @@ static int stm_thermal_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	ret = devm_add_action_or_reset(&pdev->dev,
+				       stm_thermal_sensor_off_action, sensor);
+	if (ret)
+		return ret;
+
 	sensor->th_dev = devm_thermal_of_zone_register(&pdev->dev, 0,
 						       sensor,
 						       &stm_tz_ops);
@@ -568,7 +578,6 @@ static void stm_thermal_remove(struct platform_device *pdev)
 {
 	struct stm_thermal_sensor *sensor = platform_get_drvdata(pdev);
 
-	stm_thermal_sensor_off(sensor);
 	thermal_remove_hwmon_sysfs(sensor->th_dev);
 }
 
