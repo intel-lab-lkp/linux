@@ -177,9 +177,7 @@ static int huawei_wmi_call(struct huawei_wmi *huawei,
 static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
 {
 	struct huawei_wmi *huawei = huawei_wmi;
-	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
 	struct acpi_buffer in;
-	union acpi_object *obj;
 	size_t len;
 	int err, i;
 
@@ -190,15 +188,17 @@ static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
 	 * HWMI and if we get a non-zero return status we evaluate it again.
 	 */
 	for (i = 0; i < 2; i++) {
+		struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
+
 		err = huawei_wmi_call(huawei, &in, &out);
 		if (err)
-			goto fail_cmd;
+			return err;
 
-		obj = out.pointer;
-		if (!obj) {
-			err = -EIO;
-			goto fail_cmd;
-		}
+		union acpi_object *allocation __free(kfree) = out.pointer;
+		union acpi_object *obj = allocation;
+
+		if (!obj)
+			return -EIO;
 
 		switch (obj->type) {
 		/* Models that implement both "legacy" and HWMI tend to return a 0x104
@@ -211,8 +211,7 @@ static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
 				len = 0x100;
 			} else {
 				dev_err(huawei->dev, "Bad buffer length, got %d\n", obj->buffer.length);
-				err = -EIO;
-				goto fail_cmd;
+				return -EIO;
 			}
 
 			break;
@@ -222,15 +221,13 @@ static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
 		case ACPI_TYPE_PACKAGE:
 			if (obj->package.count != 2) {
 				dev_err(huawei->dev, "Bad package count, got %d\n", obj->package.count);
-				err = -EIO;
-				goto fail_cmd;
+				return -EIO;
 			}
 
 			obj = &obj->package.elements[1];
 			if (obj->type != ACPI_TYPE_BUFFER) {
 				dev_err(huawei->dev, "Bad package element type, got %d\n", obj->type);
-				err = -EIO;
-				goto fail_cmd;
+				return -EIO;
 			}
 			len = obj->buffer.length;
 
@@ -238,24 +235,19 @@ static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
 		/* Shouldn't get here! */
 		default:
 			dev_err(huawei->dev, "Unexpected obj type, got: %d\n", obj->type);
-			err = -EIO;
-			goto fail_cmd;
+			return -EIO;
 		}
 
-		if (!*obj->buffer.pointer)
-			break;
+		if (*obj->buffer.pointer && !i)
+			continue;
+
+		if (buf)
+			memcpy(buf, obj->buffer.pointer, min(buflen, len));
+
+		return *obj->buffer.pointer ? -ENODEV : 0;
 	}
 
-	err = (*obj->buffer.pointer) ? -ENODEV : 0;
-
-	if (buf) {
-		len = min(buflen, len);
-		memcpy(buf, obj->buffer.pointer, len);
-	}
-
-fail_cmd:
-	kfree(out.pointer);
-	return err;
+	return -ENODEV;
 }
 
 /* LEDs */
@@ -753,7 +745,6 @@ static int huawei_wmi_debugfs_call_show(struct seq_file *m, void *data)
 	struct huawei_wmi *huawei = m->private;
 	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
 	struct acpi_buffer in;
-	union acpi_object *obj;
 	int err;
 
 	in.length = sizeof(u64);
@@ -763,17 +754,13 @@ static int huawei_wmi_debugfs_call_show(struct seq_file *m, void *data)
 	if (err)
 		return err;
 
-	obj = out.pointer;
-	if (!obj) {
-		err = -EIO;
-		goto fail_debugfs_call;
-	}
+	union acpi_object *obj __free(kfree) = out.pointer;
+
+	if (!obj)
+		return -EIO;
 
 	huawei_wmi_debugfs_call_dump(m, huawei, obj);
-
-fail_debugfs_call:
-	kfree(out.pointer);
-	return err;
+	return 0;
 }
 
 DEFINE_SHOW_ATTRIBUTE(huawei_wmi_debugfs_call);
