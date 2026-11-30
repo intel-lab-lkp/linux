@@ -651,7 +651,7 @@ lookup_file_dentry(struct dentry *dentry,
 }
 
 /**
- * eventfs_root_lookup - lookup routine to create file/dir
+ * __eventfs_root_lookup - lookup routine to create file/dir
  * @dir: in which a lookup is being done
  * @dentry: file/dir dentry
  * @flags: Just passed to simple_lookup()
