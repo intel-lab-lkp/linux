@@ -168,6 +168,7 @@ void damon_hugetlb_mkold(pte_t *pte, struct mm_struct *mm,
 int damon_hot_score(struct damon_ctx *c, struct damon_region *r,
 			struct damos *s)
 {
+	unsigned int nr_events;
 	int freq_subscore;
 	u64 age_in_sec;
 	int age_in_log, age_subscore;
@@ -175,8 +176,12 @@ int damon_hot_score(struct damon_ctx *c, struct damon_region *r,
 	unsigned int age_weight = s->quota.weight_age;
 	int hotness;
 
-	freq_subscore = mult_frac(damon_nr_accesses_mvsum(r, c),
-			DAMON_MAX_SUBSCORE,
+	if (damon_has_probe_weights(c))
+		nr_events = damon_probe_hits_wsum(r, false, true, c);
+	else
+		nr_events = damon_nr_accesses_mvsum(r, c);
+
+	freq_subscore = mult_frac(nr_events, DAMON_MAX_SUBSCORE,
 			damon_nr_samples_per_aggr(&c->attrs));
 
 	age_in_sec = div_u64((u64)r->age * c->attrs.aggr_interval,
