@@ -2353,7 +2353,23 @@ enum mmc_issued mmc_blk_mq_issue_rq(struct mmc_queue *mq, struct request *req)
 	struct mmc_blk_data *md = mq->blkdata;
 	struct mmc_card *card = md->queue.card;
 	struct mmc_host *host = card->host;
+	struct mmc_blk_data *main_md = dev_get_drvdata(&card->dev);
 	int ret;
+
+	/*
+	 * mmc_blk_reset() sets part_curr to MMC_BLK_PART_INVALID if resetting
+	 * the card failed and to the main partition if resetting the card
+	 * succeeded. In both cases part_curr may differ from the partition of
+	 * this queue and the partition switch below sends CMD6 to the card.
+	 * Wait until the previous request has completed and its error recovery
+	 * has finished before doing so, since the host can only process one
+	 * request at a time.
+	 */
+	if (unlikely(main_md->part_curr != md->part_type)) {
+		ret = mmc_blk_wait_for_idle(mq, host);
+		if (ret)
+			return MMC_REQ_BUSY;
+	}
 
 	ret = mmc_blk_part_switch(card, md->part_type);
 	if (ret)
