@@ -811,7 +811,12 @@ int vb2ops_vdec_buf_prepare(struct vb2_buffer *vb)
 					  i, vb2_plane_size(vb, i), q_data->sizeimage[i]);
 			return -EINVAL;
 		}
-		if (!V4L2_TYPE_IS_OUTPUT(vb->type))
+		if (V4L2_TYPE_IS_OUTPUT(vb->type) && !vb2_plane_vaddr(vb, i)) {
+			mtk_v4l2_vdec_err(ctx, "failed to get vaddr for plane %d", i);
+			return -EINVAL;
+		}
+
+		if (V4L2_TYPE_IS_CAPTURE(vb->type))
 			vb2_set_plane_payload(vb, i, q_data->sizeimage[i]);
 	}
 
