@@ -1612,7 +1612,13 @@
  *	nested with %NL80211_NAN_NDP_ATTR_ID, %NL80211_NAN_NDP_ATTR_INIT_NDI and
  *	optionally %NL80211_NAN_NDP_ATTR_REASON. The command reply acknowledges
  *	the request; teardown completion is reported asynchronously by the
- *	termination notification.
+ *	termination notification. This command is also used as a notification
+ *	when an NDP is terminated. The notification carries %NL80211_ATTR_MAC
+ *	and %NL80211_ATTR_NAN_NDP with %NL80211_NAN_NDP_ATTR_ID,
+ *	%NL80211_NAN_NDP_ATTR_INIT_NDI, %NL80211_NAN_NDP_ATTR_REASON, and, when
+ *	applicable, %NL80211_NAN_NDP_ATTR_LOCALLY_GENERATED. Exactly one
+ *	notification is sent for each established NDP that terminates, including
+ *	teardown due to NDI down/removal, NAN stop, or peer loss.
  * @NL80211_CMD_NAN_NDP_STATUS: Notification-only event sent to userspace on the
  *	initiator and responder sides when NDP setup finishes, successfully or
  *	not. It carries %NL80211_ATTR_MAC and %NL80211_ATTR_NAN_NDP, including
@@ -8246,7 +8252,12 @@ enum nl80211_nan_conf_attributes {
  *	reason code (%NL80211_ATTR_REASON_CODE). Used for rejection with
  *	%NL80211_CMD_NAN_NDP_RESPOND, setup failure with
  *	%NL80211_CMD_NAN_NDP_STATUS, or termination with
- *	%NL80211_CMD_NAN_NDP_TERMINATE.
+ *	%NL80211_CMD_NAN_NDP_TERMINATE, including its termination notification.
+ * @NL80211_NAN_NDP_ATTR_LOCALLY_GENERATED: output-only flag, present in the
+ *	termination notification when teardown was initiated or detected locally
+ *	(by userspace or the device), rather than by a peer termination request.
+ *	This includes teardown on NDI down/removal, NAN stop, and peer loss; the
+ *	flag is absent when the peer initiated termination.
  * @__NL80211_NAN_NDP_ATTR_LAST: Internal.
  * @NL80211_NAN_NDP_ATTR_MAX: Highest NDP attribute.
  */
@@ -8271,6 +8282,7 @@ enum nl80211_nan_ndp_attributes {
 	NL80211_NAN_NDP_ATTR_QOS_MAX_LATENCY,
 	NL80211_NAN_NDP_ATTR_ACCEPT,
 	NL80211_NAN_NDP_ATTR_REASON,
+	NL80211_NAN_NDP_ATTR_LOCALLY_GENERATED,
 
 	/* keep last */
 	__NL80211_NAN_NDP_ATTR_LAST,
