@@ -51,20 +51,20 @@ Isolated CPUs
 
 The affinity of managed interrupts is handled entirely in the kernel and cannot
 be modified from user space through the /proc interfaces. The managed_irq
-sub‑parameter of the isolcpus boot option specifies a CPU mask that managed
-interrupts should attempt to avoid. This isolation is best‑effort and only
-applies if the automatically assigned interrupt mask also contains online CPUs
-outside the avoided mask. If the requested mask contains only isolated CPUs,
-the setting has no effect.
+sub-parameter of the isolcpus boot option restricts multiqueue block device
+queue allocation and managed interrupt affinity strictly to housekeeping CPUs
+(the CPUs outside the specified isolated mask).
 
-CPUs listed in the avoided mask remain part of the interrupt’s affinity mask.
-This means that if all non‑isolated CPUs go offline while isolated CPUs remain
-online, the interrupt will be assigned to one of the isolated CPUs.
+Isolated CPUs are excluded when computing the managed interrupt affinity masks
+and vector limits. In the block layer (blk-mq), isolated CPUs share hardware
+queues owned by housekeeping CPUs so that completion interrupts never target
+isolated cores, and offlining the last housekeeping CPU serving an active
+isolated CPU is rejected.
 
 The following examples assume a system with 8 CPUs.
 
 - A QEMU instance is booted with "-device virtio-scsi-pci".
-  The MSI‑X device exposes 11 interrupts: 3 "management" interrupts and 8
+  The MSI-X device exposes 11 interrupts: 3 "management" interrupts and 8
   "queue" interrupts. The driver requests the 8 queue interrupts, each of which
   is affine to exactly one CPU. If that CPU goes offline, the interrupt is shut
   down.
@@ -84,33 +84,33 @@ The following examples assume a system with 8 CPUs.
   (/sys/kernel/debug/irq/irqs/48). The dstate field will include
   IRQD_IRQ_DISABLED, IRQD_IRQ_MASKED and IRQD_MANAGED_SHUTDOWN.
 
+- If the same "-device virtio-scsi-pci" instance is booted with
+  "isolcpus=managed_irq,2-7", queue and vector allocation is restricted to the
+  two housekeeping CPUs (0 and 1). Only 2 queue interrupts are allocated,
+  affine strictly to CPU0 and CPU1, while isolated CPUs 2-7 share those two
+  submission queues.
+
 - A QEMU instance is booted with "-device virtio-scsi-pci,num_queues=2"
   and the kernel command line includes:
   "irqaffinity=0,1 isolcpus=domain,2-7 isolcpus=managed_irq,1-3,5-7".
-  The MSI‑X device exposes 5 interrupts: 3 management interrupts and 2 queue
+  The MSI-X device exposes 5 interrupts: 3 management interrupts and 2 queue
   interrupts. The management interrupts follow the irqaffinity= setting. The
-  queue interrupts are spread across available CPUs::
+  queue interrupts are spread strictly across the housekeeping CPUs (0 and 4)::
 
     /proc/irq/47/effective_affinity_list:0
-    /proc/irq/47/smp_affinity_list:0-3
+    /proc/irq/47/smp_affinity_list:0
     /proc/irq/48/effective_affinity_list:4
-    /proc/irq/48/smp_affinity_list:4-7
-
-  The two queue interrupts are evenly distributed. Interrupt 48 is placed on CPU4
-  because the managed_irq mask avoids CPUs 5–7 when possible.
+    /proc/irq/48/smp_affinity_list:4
 
   Replacing the managed_irq argument with "isolcpus=managed_irq,1-3,4-5,7"
-  results in::
+  leaves CPUs 0 and 6 as housekeeping CPUs, resulting in::
 
     /proc/irq/48/effective_affinity_list:6
-    /proc/irq/48/smp_affinity_list:4-7
+    /proc/irq/48/smp_affinity_list:6
 
-  Interrupt 48 is now served on CPU6 because the system avoids CPUs 4, 5 and
-  7. If CPU6 is taken offline, the interrupt migrates to one of the "isolated"
-  CPUs::
-
-    /proc/irq/48/effective_affinity_list:7
-    /proc/irq/48/smp_affinity_list:4-7
-
-  The interrupt is shut down once all CPUs listed in its smp_affinity mask are
-  offline.
+  While any isolated CPU mapped to CPU6's block hardware queue remains online,
+  attempting to take CPU6 offline fails with -EINVAL. Once those dependent
+  isolated CPUs are taken offline first, taking CPU6 offline shuts the
+  interrupt down rather than migrating it onto an isolated CPU, and bringing
+  any of those isolated CPUs back online requires CPU6 to be brought online
+  first.
