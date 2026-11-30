@@ -1644,9 +1644,17 @@ int aac_reset_adapter(struct aac_dev *aac, int forced, u8 reset_type)
 	 */
 	scsi_host_block(host);
 
-	/* Quiesce build, flush cache, write through mode */
-	if (forced < 2)
+	/*
+	 * Quiesce build, flush cache, write through mode.  An ioctl may be
+	 * holding ioctl_mutex while it waits for a FIB that only
+	 * _aac_reset_adapter() completes, so publish the shutdown flag here
+	 * instead of letting aac_send_shutdown() take the mutex, the same
+	 * way FSACTL_RESET_IOP does.
+	 */
+	if (forced < 2) {
+		aac->adapter_shutdown = 1;
 		aac_send_shutdown(aac);
+	}
 	spin_lock_irqsave(&host->host_lock, flagv);
 	bled = forced ? forced :
 			(aac_check_reset != 0 && aac_check_reset != 1);
