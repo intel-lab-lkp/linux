@@ -2887,7 +2887,8 @@ static int cpufreq_boost_trigger_state(int state)
 	struct cpufreq_policy *policy;
 	unsigned long flags;
 	bool boost_enabled;
-	int ret = -EOPNOTSUPP;
+	bool any_boost_supported = false;
+	int ret = 0;
 
 	guard(mutex)(&cpufreq_boost_mutex);
 
@@ -2902,8 +2903,11 @@ static int cpufreq_boost_trigger_state(int state)
 	write_unlock_irqrestore(&cpufreq_driver_lock, flags);
 
 	cpus_read_lock();
-	for_each_active_policy(policy) {
-		if (!policy->boost_supported)
+	/* Track capability across inactive policies, but only update active ones. */
+	for_each_policy(policy) {
+		if (policy->boost_supported)
+			any_boost_supported = true;
+		if (policy_is_inactive(policy) || !policy->boost_supported)
 			continue;
 
 		guard(cpufreq_policy_write)(policy);
@@ -2912,6 +2916,9 @@ static int cpufreq_boost_trigger_state(int state)
 		if (unlikely(ret))
 			break;
 	}
+
+	if (!any_boost_supported)
+		ret = -EOPNOTSUPP;
 
 	cpus_read_unlock();
 
