@@ -27,3 +27,7 @@
 		};
 	};
 };
+
+&sdmmc {
+	power-off-delay-us = <10000>;
+};
