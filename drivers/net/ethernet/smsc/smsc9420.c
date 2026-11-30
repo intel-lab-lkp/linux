@@ -1153,7 +1153,8 @@ static int smsc9420_mii_init(struct net_device *dev)
 	/* Mask all PHYs except ID 1 (internal) */
 	pd->mii_bus->phy_mask = ~(1 << 1);
 
-	if (mdiobus_register(pd->mii_bus)) {
+	err = mdiobus_register(pd->mii_bus);
+	if (err) {
 		netif_warn(pd, probe, pd->dev, "Error registering mii bus\n");
 		goto err_out_free_bus_2;
 	}
