@@ -3491,10 +3491,12 @@ lpfc_cmpl_els_disc_cmd(struct lpfc_hba *phba, struct lpfc_iocbq *cmdiocb,
 				 ulp_status, ulp_word4);
 
 		/* In the case where the ELS cmd completes with an error and
-		 * the node does not have RPI registered, the node is
-		 * outstanding and should put its initial reference.
+		 * the node is in UNUSED state and not registered with the
+		 * SCSI transport, the node is not in use, so put its initial
+		 * reference.
 		 */
 		if ((cmd == ELS_CMD_SCR || cmd == ELS_CMD_RDF) &&
+		    ndlp->nlp_state == NLP_STE_UNUSED_NODE &&
 		    !(ndlp->fc4_xpt_flags & SCSI_XPT_REGD) &&
 		    !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag))
 			lpfc_nlp_put(ndlp);
