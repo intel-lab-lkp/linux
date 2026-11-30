@@ -816,6 +816,31 @@ static void xdr_test_arg_iter_init_overflow(struct kunit *test)
 						     2), -EINVAL);
 }
 
+static void xdr_test_quadlen(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(0), 0);
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(1), 1);
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(4), 1);
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(5), 2);
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(U32_MAX), 0x40000000);
+	KUNIT_EXPECT_EQ(test, XDR_QUADLEN(SIZE_MAX), SIZE_MAX / XDR_UNIT + 1);
+}
+
+static void xdr_test_inline_decode_oversize(struct kunit *test)
+{
+	__be32 words[2] = {};
+	struct xdr_stream xdr;
+	struct xdr_buf buf = {};
+
+	xdr_buf_init(&buf, words, sizeof(words));
+	buf.len = sizeof(words);
+	xdr_init_decode(&xdr, &buf, NULL, NULL);
+
+	KUNIT_EXPECT_NULL(test, xdr_inline_decode(&xdr, U32_MAX));
+	KUNIT_EXPECT_PTR_EQ(test, xdr.p, &words[0]);
+	KUNIT_EXPECT_EQ(test, xdr.nwords, 2);
+}
+
 static struct kunit_case xdr_test_cases[] = {
 	KUNIT_CASE_PARAM(xdr_test_payload, xdr_test_base_gen_params),
 	KUNIT_CASE_PARAM(xdr_test_exact_fit, xdr_test_base_gen_params),
@@ -852,6 +877,8 @@ static struct kunit_case xdr_test_cases[] = {
 	KUNIT_CASE(xdr_test_arg_iter_init_empty),
 	KUNIT_CASE(xdr_test_arg_iter_init_range),
 	KUNIT_CASE(xdr_test_arg_iter_init_overflow),
+	KUNIT_CASE(xdr_test_quadlen),
+	KUNIT_CASE(xdr_test_inline_decode_oversize),
 	{}
 };
 
