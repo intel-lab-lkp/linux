@@ -3390,6 +3390,12 @@ static s32 brcmf_inform_single_bss(struct brcmf_cfg80211_info *cfg,
 
 	notify_capability = le16_to_cpu(bi->capability);
 	notify_interval = le16_to_cpu(bi->beacon_period);
+	if (le16_to_cpu(bi->ie_offset) > le32_to_cpu(bi->length) ||
+	    le32_to_cpu(bi->ie_length) >
+	    le32_to_cpu(bi->length) - le16_to_cpu(bi->ie_offset)) {
+		bphy_err(drvr, "invalid ie_offset/ie_length in bss_info\n");
+		return -EINVAL;
+	}
 	notify_ie = (u8 *)bi + le16_to_cpu(bi->ie_offset);
 	notify_ielen = le32_to_cpu(bi->ie_length);
 	bss_data.signal = (s16)le16_to_cpu(bi->RSSI) * 100;
@@ -3502,6 +3508,12 @@ static s32 brcmf_inform_ibss(struct brcmf_cfg80211_info *cfg,
 
 	notify_capability = le16_to_cpu(bi->capability);
 	notify_interval = le16_to_cpu(bi->beacon_period);
+	if (le16_to_cpu(bi->ie_offset) > le32_to_cpu(bi->length) ||
+	    le32_to_cpu(bi->ie_length) >
+	    le32_to_cpu(bi->length) - le16_to_cpu(bi->ie_offset)) {
+		bphy_err(drvr, "invalid ie_offset/ie_length in bss_info\n");
+		return -EINVAL;
+	}
 	notify_ie = (u8 *)bi + le16_to_cpu(bi->ie_offset);
 	notify_ielen = le32_to_cpu(bi->ie_length);
 	notify_signal = (s16)le16_to_cpu(bi->RSSI) * 100;
