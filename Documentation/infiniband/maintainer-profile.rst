@@ -21,6 +21,19 @@ Its branches represent different stages of patch acceptance:
 
 Base new development on ``for-next`` and fixes for the current release on
 ``for-rc``.  Indicate the intended target with the ``rdma-next`` or
+``rdma-rc`` subject prefix, respectively.
+
+Bug fixes
+---------
+
+Before -rc4 is released, almost all bug fixes should target ``for-rc``.
+From -rc4 onward, only fixes for build failures or user-triggerable kernel
+panics are eligible for ``for-rc``.  RXE and SIW fixes togther with other
+fixes send to ``for-next``.
+
+Every bug fix, must include a ``Fixes:`` tag identifying the commit that
+introduced the bug.  This requirement applies regardless of the target
+branch.
 
 Stable fixes
 ------------
