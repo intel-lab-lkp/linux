@@ -180,6 +180,8 @@ patternProperties:
     description: ArmSoM Technology Co., Ltd.
   "^arrow,.*":
     description: Arrow Electronics
+  "^arteris,.*":
+    description: Arteris, Inc.
   "^artesyn,.*":
     description: Artesyn Embedded Technologies Inc.
   "^asahi-kasei,.*":
