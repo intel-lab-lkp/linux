@@ -352,7 +352,7 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
 
 	len = sizeof(e->location);
 	p = e->location;
-	p += cper_mem_err_location(&cmem, p);
+	p += cper_mem_err_location(&cmem, p, len);
 
 	if (mem_err->validation_bits & CPER_MEM_VALID_MODULE_HANDLE) {
 		struct dimm_info *dimm;

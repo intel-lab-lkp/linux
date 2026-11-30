@@ -599,7 +599,7 @@ void cper_print_proc_arm(const char *pfx,
 			 u32 length);
 void cper_print_proc_ia(const char *pfx,
 			const struct cper_sec_proc_ia *proc);
-int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg);
+int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg, size_t len);
 int cper_dimm_err_location(struct cper_mem_err_compact *mem, char *msg, size_t len);
 
 struct acpi_hest_generic_status;
