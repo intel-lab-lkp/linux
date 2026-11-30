@@ -23,6 +23,9 @@ static int tpm_loongson_recv(struct tpm_chip *chip, u8 *buf, size_t count)
 	if (cmd_ret->data_len > count)
 		return -EIO;
 
+	if (cmd_ret->data_len > tpm_engine->buffer_size)
+		return -EIO;
+
 	memcpy(buf, tpm_engine->data_buffer, cmd_ret->data_len);
 
 	return cmd_ret->data_len;
