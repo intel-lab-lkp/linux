@@ -237,7 +237,6 @@
 #define AD9523_EEPROM_CTRL2_REG2EEPROM			(1 << 0)
 
 #define AD9523_NUM_CHAN					14
-#define AD9523_NUM_CHAN_ALT_CLK_SRC			10
 
 /* Helpers to avoid excess line breaks */
 #define AD_IFE(_pde, _a, _b) ((pdata->_pde) ? _a : _b)
@@ -274,7 +273,7 @@ struct ad9523_state {
 	unsigned long		vcxo_freq;
 	unsigned long		vco_freq;
 	unsigned long		vco_out_freq[AD9523_NUM_CLK_SRC];
-	unsigned char		vco_out_map[AD9523_NUM_CHAN_ALT_CLK_SRC];
+	unsigned char		vco_out_map[AD9523_NUM_CHAN];
 
 	/*
 	 * Lock for accessing device registers. Some operations require
