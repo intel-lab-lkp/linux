@@ -42,6 +42,7 @@
 #include <linux/suspend.h>
 #include <linux/zswap.h>
 #include <linux/plist.h>
+#include <linux/kfifo.h>
 
 #include <asm/tlbflush.h>
 #include <linux/leafops.h>
@@ -167,11 +168,89 @@ static long swap_usage_in_pages(struct swap_info_struct *si)
 #define TTRS_ANYWAY		0x1
 /*
  * Reclaim the swap entry if there are no more mappings of the
- * corresponding page
+ * corresponding page. An orphan that can't be removed right away is tried
+ * again later from swap_orphan_work.
  */
 #define TTRS_UNMAPPED		0x2
 /* Reclaim the swap entry if swap is getting full */
 #define TTRS_FULL		0x4
+
+/*
+ * An orphan is a swap cache folio that nothing maps and whose swap slots
+ * have no references left. No page table or shmem entry can bring it back
+ * from swap, but it keeps its memory, its slots and their memcg IDs until
+ * something removes it from the swap cache. That normally happens when the
+ * last reference to its slots or its last mapping goes away, but it is
+ * skipped if the folio is locked or under writeback at that moment, and
+ * reclaim may not come back to it for a long time, for example below a
+ * cgroup protected by memory.low. Queue its slots and try again from a
+ * delayed work.
+ *
+ * Slots that still have references are not queued. If the queue is full,
+ * a second delayed work sweeps all swap clusters for orphans
+ * SWAP_ORPHAN_SWEEP_DELAY later. Overflows while that sweep is pending
+ * don't queue another one, so at most one sweep runs per
+ * SWAP_ORPHAN_SWEEP_DELAY, and the retries keep their own timer.
+ *
+ * Retrying an entry is always safe, even after swapoff and swapon reused
+ * its slot: __try_to_reclaim_swap() only removes a folio that nothing maps
+ * and whose slots have no references.
+ */
+/* Retry soon, so that the memory and the slots come back quickly */
+#define SWAP_ORPHAN_RETRY_DELAY		(HZ / 10)
+/* A sweep reads every slot in use, so it runs at most this often */
+#define SWAP_ORPHAN_SWEEP_DELAY		(10 * HZ)
+
+/* The slots of a folio; the worker visits each one if it was split */
+struct swap_orphan {
+	swp_entry_t entry;
+	unsigned int nr;
+};
+
+static DEFINE_SPINLOCK(swap_orphan_lock);
+static DEFINE_KFIFO(swap_orphan_fifo, struct swap_orphan, 1024);
+/*
+ * Freezable: storage may be suspended for hibernation, see below. It is set
+ * up in swapfile_init(), before any swap device, and so any swap cache
+ * folio, can exist.
+ */
+static struct workqueue_struct *swap_orphan_wq;
+static void swap_orphan_workfn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(swap_orphan_work, swap_orphan_workfn);
+static void swap_orphan_sweep(struct work_struct *work);
+static DECLARE_DELAYED_WORK(swap_orphan_sweep_work, swap_orphan_sweep);
+
+/*
+ * Queue the @nr slots of a folio from @offset to be tried again, unless one
+ * of them still has references: then the folio is not an orphan, and when
+ * that reference goes away, __try_to_reclaim_swap() runs for it again.
+ * The caller holds a reference on @si.
+ */
+static void swap_orphan_defer(struct swap_info_struct *si,
+			      unsigned long offset, unsigned int nr)
+{
+	struct swap_cluster_info *ci = __swap_offset_to_cluster(si, offset);
+	struct swap_orphan orphan = {
+		.entry = swp_entry(si->type, offset),
+		.nr = nr,
+	};
+	unsigned int ci_off = offset % SWAPFILE_CLUSTER;
+	unsigned int ci_end = ci_off + nr;
+
+	/* A folio's slots are in one cluster. This is a hint, no lock needed. */
+	do {
+		if (swp_tb_get_count(swap_table_get(ci, ci_off)) > 0)
+			return;
+	} while (++ci_off < ci_end);
+
+	if (kfifo_in_spinlocked(&swap_orphan_fifo, &orphan, 1,
+				&swap_orphan_lock))
+		queue_delayed_work(swap_orphan_wq, &swap_orphan_work,
+				   SWAP_ORPHAN_RETRY_DELAY);
+	else
+		queue_delayed_work(swap_orphan_wq, &swap_orphan_sweep_work,
+				   SWAP_ORPHAN_SWEEP_DELAY);
+}
 
 static bool swap_only_has_cache(struct swap_cluster_info *ci,
 				unsigned long offset, int nr_pages)
@@ -218,8 +297,19 @@ again:
 	 * use folio_free_swap() with explicit folio_lock() in usual
 	 * operations.
 	 */
-	if (!folio_trylock(folio))
+	if (!folio_trylock(folio)) {
+		/*
+		 * Only TTRS_UNMAPPED callers, the last put of a slot and the
+		 * orphan workers, queue an orphan; the TTRS_ANYWAY ones
+		 * reclaim slots for reuse. folio->swap can change without
+		 * the lock, so use @offset: a large folio's slots are aligned
+		 * to its size, and our reference keeps it from being split.
+		 */
+		if ((flags & TTRS_UNMAPPED) && !folio_mapped(folio))
+			swap_orphan_defer(si, round_down(offset, nr_pages),
+					  nr_pages);
 		goto out;
+	}
 
 	/*
 	 * Offset could point to the middle of a large folio, or folio
@@ -235,8 +325,18 @@ again:
 	need_reclaim = ((flags & TTRS_ANYWAY) ||
 			((flags & TTRS_UNMAPPED) && !folio_mapped(folio)) ||
 			((flags & TTRS_FULL) && mem_cgroup_swap_full(folio)));
-	if (!need_reclaim || !folio_swapcache_freeable(folio))
+	if (!need_reclaim)
 		goto out_unlock;
+	if (!folio_swapcache_freeable(folio)) {
+		/*
+		 * Under writeback, or storage is suspended for hibernation.
+		 * The orphan workers are freezable, so they don't retry in a
+		 * loop while storage is suspended.
+		 */
+		if ((flags & TTRS_UNMAPPED) && !folio_mapped(folio))
+			swap_orphan_defer(si, offset, nr_pages);
+		goto out_unlock;
+	}
 
 	/*
 	 * It's safe to delete the folio from swap cache only if the folio
@@ -1427,6 +1527,117 @@ static bool get_swap_device_info(struct swap_info_struct *si)
 	return true;
 }
 
+static void swap_orphan_sweep_cluster(struct swap_info_struct *si,
+				      struct swap_cluster_info *ci,
+				      unsigned long offset, unsigned long end)
+{
+	unsigned long swp_tb;
+	int nr;
+
+	while (offset < end) {
+		swp_tb = swap_table_get(ci, offset % SWAPFILE_CLUSTER);
+		nr = 0;
+		if (swp_tb_is_folio(swp_tb) && !__swp_tb_get_count(swp_tb))
+			nr = __try_to_reclaim_swap(si, offset, TTRS_UNMAPPED);
+		offset++;
+		if (nr)
+			offset = round_up(offset, abs(nr));
+	}
+}
+
+/*
+ * Look for orphans in every swap cluster, for the slots that did not fit in
+ * the queue. Slots are read without the cluster lock; __try_to_reclaim_swap()
+ * checks the folio again under its lock. Only clusters in use have a swap
+ * table, so the cost follows the swap in use. The device reference is held
+ * for one cluster at a time, so that swapoff does not wait for the sweep.
+ */
+static void swap_orphan_sweep(struct work_struct *work)
+{
+	struct swap_info_struct *si;
+	struct swap_cluster_info *ci;
+	unsigned long offset, end;
+	int type;
+
+	for (type = 0; type < READ_ONCE(nr_swapfiles); type++) {
+		si = swap_type_to_info(type);
+		if (!si)
+			continue;
+		for (offset = 0; get_swap_device_info(si); offset = end) {
+			end = min_t(unsigned long, offset + SWAPFILE_CLUSTER,
+				    si->max);
+			if (offset >= end) {
+				put_swap_device(si);
+				break;
+			}
+			ci = __swap_offset_to_cluster(si, offset);
+			/* A cluster without a table holds no folio */
+			if (rcu_access_pointer(ci->table))
+				swap_orphan_sweep_cluster(si, ci, offset, end);
+			put_swap_device(si);
+			cond_resched();
+		}
+	}
+}
+
+static void swap_orphan_workfn(struct work_struct *work)
+{
+	unsigned long offset, end;
+	struct swap_orphan orphan;
+	struct swap_info_struct *si;
+	unsigned int n;
+	int nr;
+
+	/* Blocked entries get queued again, so only take the ones there now */
+	spin_lock_irq(&swap_orphan_lock);
+	n = kfifo_len(&swap_orphan_fifo);
+	spin_unlock_irq(&swap_orphan_lock);
+
+	while (n-- && kfifo_out_spinlocked(&swap_orphan_fifo, &orphan, 1,
+					   &swap_orphan_lock)) {
+		/* Skip quietly if the device went away since */
+		si = swap_entry_to_info(orphan.entry);
+		if (!si || !get_swap_device_info(si))
+			continue;
+		offset = swp_offset(orphan.entry);
+		end = min_t(unsigned long, offset + orphan.nr, si->max);
+		while (offset < end) {
+			nr = __try_to_reclaim_swap(si, offset, TTRS_UNMAPPED);
+			offset++;
+			if (nr)
+				offset = round_up(offset, abs(nr));
+		}
+		put_swap_device(si);
+		cond_resched();
+	}
+}
+
+/**
+ * swap_cache_defer_free - Retry freeing an unmapped swap cache folio later.
+ * @folio: The folio. It does not need to be locked, but the caller must hold
+ *         a reference, which also keeps the folio from being split.
+ *
+ * Called when an unmapped folio could not be removed from the swap cache
+ * right away, for example because it was locked or under writeback. The
+ * slots are queued only if none of them has references left.
+ */
+void swap_cache_defer_free(struct folio *folio)
+{
+	swp_entry_t entry = { .val = READ_ONCE(folio->swap.val) };
+	unsigned int nr = folio_nr_pages(folio);
+	struct swap_info_struct *si;
+
+	/* An unlocked folio can leave the swap cache under us */
+	if (!entry.val)
+		return;
+	si = swap_entry_to_info(entry);
+	if (!si || !get_swap_device_info(si))
+		return;
+	if (swp_offset(entry) + nr <= si->max)
+		swap_orphan_defer(si, swp_offset(entry), nr);
+	put_swap_device(si);
+}
+
 /*
  * Fast path try to get swap entries with specified order from current
  * CPU's swap entry pool (a cluster).
@@ -2164,6 +2375,46 @@ static bool folio_swapcache_freeable(struct folio *folio)
 	if (pm_suspended_storage())
 		return false;
 
+	return true;
+}
+
+/**
+ * folio_swap_orphaned - Test if a swap cache folio is an orphan.
+ * @folio: The locked folio.
+ *
+ * Return: true if @folio is in the swap cache, nothing maps it, and none of
+ * its swap slots has references left, so no page table or shmem entry can
+ * bring it back from swap. KSM can still map a KSM folio through its stable
+ * node, even without the folio lock, so this does not mean nothing can
+ * reach the folio. Removing it from the swap cache is still safe, and
+ * folio_free_swap() already does it for KSM folios elsewhere: the stable
+ * node stays, and the folio is marked dirty, so its data is written again
+ * if it is swapped out later.
+ */
+bool folio_swap_orphaned(struct folio *folio)
+{
+	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
+
+	return folio_test_swapcache(folio) && !folio_mapped(folio) &&
+	       !folio_maybe_swapped(folio);
+}
+
+/**
+ * folio_free_orphan_swap - Free the swap of an orphan, or retry it later.
+ * @folio: The locked folio.
+ *
+ * If @folio is an orphan (see folio_swap_orphaned()), remove it from the
+ * swap cache and free its slots. That fails only under writeback or while
+ * storage is suspended for hibernation; then queue it to be tried again.
+ *
+ * Return: true if @folio was an orphan.
+ */
+bool folio_free_orphan_swap(struct folio *folio)
+{
+	if (!folio_swap_orphaned(folio))
+		return false;
+	if (!folio_free_swap(folio))
+		swap_cache_defer_free(folio);
 	return true;
 }
 
@@ -4118,6 +4369,12 @@ static int __init swapfile_init(void)
 	if (swapfile_maximum_size >= (1UL << SWP_MIG_TOTAL_BITS))
 		swap_migration_ad_supported = true;
 #endif	/* CONFIG_MIGRATION */
+
+	/* The retries and the sweep share no unlocked state, let both run */
+	swap_orphan_wq = alloc_workqueue("swap_orphan",
+					 WQ_UNBOUND | WQ_FREEZABLE, 2);
+	if (!swap_orphan_wq)
+		swap_orphan_wq = system_freezable_wq;
 
 	return 0;
 }

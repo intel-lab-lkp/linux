@@ -618,11 +618,15 @@ void swap_writeback_dropbehind_folio(struct folio *folio)
  */
 void free_swap_cache(struct folio *folio)
 {
-	if (folio_test_swapcache(folio) && !folio_mapped(folio) &&
-	    folio_trylock(folio)) {
-		folio_free_swap(folio);
-		folio_unlock(folio);
+	if (!folio_test_swapcache(folio) || folio_mapped(folio))
+		return;
+
+	if (!folio_trylock(folio)) {
+		swap_cache_defer_free(folio);
+		return;
 	}
+	folio_free_orphan_swap(folio);
+	folio_unlock(folio);
 }
 
 /*
