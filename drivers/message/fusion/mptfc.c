@@ -1105,7 +1105,7 @@ static void
 mptfc_link_status_change(struct work_struct *work)
 {
 	MPT_ADAPTER             *ioc =
-		container_of(work, MPT_ADAPTER, fc_rescan_work);
+		container_of(work, MPT_ADAPTER, fc_lsc_work);
 	int ii;
 
 	for (ii=0; ii < ioc->facts.NumberOfPorts; ii++)
