@@ -325,4 +325,17 @@ config NVIDIA_TEGRA410_C2C_PMU
 	  Enable perf support for counters in NVIDIA C2C interface of NVIDIA
 	  Tegra410 SoC.
 
+config ARTERIS_FLEXNOC_PMU
+	tristate "Arteris FlexNoC interconnect probe PMU support"
+	help
+	  Provide support for the packet probes of Arteris FlexNoC
+	  interconnects. The statistics counters of each probe are found by
+	  scanning the register space of every FlexNoC instance, and each
+	  probe is registered as a perf PMU counting cycles, packets, bytes,
+	  idle, busy and wait cycles of its probe ports, QoS pressure and
+	  external events, and packets that match a packet filter.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called arteris_flexnoc_pmu.
+
 endmenu
