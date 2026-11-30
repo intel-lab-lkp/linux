@@ -8214,6 +8214,11 @@ enum nl80211_nan_band_conf_attributes {
  *	provides a discovery channel. When set, IC uses that 5 GHz channel;
  *	otherwise IC uses the 2.4 GHz NAN discovery channel. Wi-Fi Aware v4.0
  *	uses 5 GHz when the intended peer is known to support it.
+ * @NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD: u16 Max Idle Period that the device
+ *	advertises in the NDL attribute of the NDLs it negotiates, in units of
+ *	1024 TUs. It is the time a peer may refrain from transmitting over the
+ *	NDL without the device terminating the NDPs over it. 0 means that it is
+ *	not advertised. Requires %NL80211_NAN_CAPA_OFFLOAD_NDP.
  * @NUM_NL80211_NAN_CONF_ATTR: Internal.
  * @NL80211_NAN_CONF_ATTR_MAX: Highest NAN configuration attribute.
  *
@@ -8233,6 +8238,7 @@ enum nl80211_nan_conf_attributes {
 	NL80211_NAN_CONF_PAIRING_SETUP,
 	NL80211_NAN_CONF_PAIRING_NPK_CACHING,
 	NL80211_NAN_CONF_INSTANT_COMM_5GHZ,
+	NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD,
 
 	/* keep last */
 	NUM_NL80211_NAN_CONF_ATTR,

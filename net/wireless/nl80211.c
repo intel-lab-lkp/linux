@@ -927,6 +927,7 @@ nl80211_nan_conf_policy[NL80211_NAN_CONF_ATTR_MAX + 1] = {
 	[NL80211_NAN_CONF_PAIRING_SETUP] = { .type = NLA_FLAG },
 	[NL80211_NAN_CONF_PAIRING_NPK_CACHING] = { .type = NLA_FLAG },
 	[NL80211_NAN_CONF_INSTANT_COMM_5GHZ] = { .type = NLA_FLAG },
+	[NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD] = { .type = NLA_U16 },
 };
 
 static const struct netlink_range_validation nl80211_punct_bitmap_range = {
@@ -17453,6 +17454,18 @@ static int nl80211_parse_nan_conf(struct wiphy *wiphy,
 		nla_get_flag(attrs[NL80211_NAN_CONF_PAIRING_SETUP]);
 	conf->pairing_npk_caching =
 		nla_get_flag(attrs[NL80211_NAN_CONF_PAIRING_NPK_CACHING]);
+
+	if (attrs[NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD]) {
+		if (!(wiphy->nan_capa.flags & WIPHY_NAN_FLAGS_OFFLOAD_NDP)) {
+			NL_SET_ERR_MSG_ATTR(info->extack,
+					    attrs[NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD],
+					    "Max NDL Idle Period requires NDP offload");
+			return -EOPNOTSUPP;
+		}
+
+		conf->max_ndl_idle_period =
+			nla_get_u16(attrs[NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD]);
+	}
 
 out:
 	if (!conf->band_cfgs[NL80211_BAND_5GHZ].chan &&

@@ -4252,6 +4252,10 @@ struct cfg80211_nan_band_config {
  *	Chapter 13 of the Wi-Fi Aware Specification v4.0.
  * @instant_comm_5ghz: if true, use the configured 5 GHz NAN discovery channel
  *	for Instant Communication; otherwise use the 2.4 GHz discovery channel.
+ * @max_ndl_idle_period: Max Idle Period to advertise in the NDL attribute of
+ *	the NDLs that the device negotiates, in units of 1024 TUs; 0 means that
+ *	it is not advertised. See %NL80211_NAN_CONF_MAX_NDL_IDLE_PERIOD. Only
+ *	set for devices with %WIPHY_NAN_FLAGS_OFFLOAD_NDP.
  * @pairing_setup: if true, enable NAN pairing setup.
  * @pairing_npk_caching: if true, enable NPK/NIK caching.
  * @band_cfgs: array of band specific configurations, indexed by
@@ -4271,6 +4275,7 @@ struct cfg80211_nan_conf {
 	bool enable_dw_notification;
 	bool instant_comm;
 	bool instant_comm_5ghz;
+	u16 max_ndl_idle_period;
 	bool pairing_setup;
 	bool pairing_npk_caching;
 	struct cfg80211_nan_band_config band_cfgs[NUM_NL80211_BANDS];

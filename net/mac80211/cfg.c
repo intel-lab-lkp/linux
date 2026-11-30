@@ -370,6 +370,7 @@ static int ieee80211_nan_conf_copy(struct cfg80211_nan_conf *dst,
 		dst->enable_dw_notification = src->enable_dw_notification;
 		dst->instant_comm = src->instant_comm;
 		dst->instant_comm_5ghz = src->instant_comm_5ghz;
+		dst->max_ndl_idle_period = src->max_ndl_idle_period;
 		memcpy(&dst->band_cfgs, &src->band_cfgs,
 		       sizeof(dst->band_cfgs));
 
