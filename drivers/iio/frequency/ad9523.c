@@ -238,7 +238,7 @@
 #define AD9523_NUM_CHAN					14
 
 /* Helpers to avoid excess line breaks */
-#define AD_IFE(_pde, _a, _b) ((pdata->_pde) ? _a : _b)
+#define AD_IFE(_pde, _a, _b) ((cfg->_pde) ? _a : _b)
 #define AD_IF(_pde, _a) AD_IFE(_pde, _a, 0)
 
 enum outp_drv_mode {
@@ -336,7 +336,7 @@ enum cpole1_capacitor {
 };
 
 /**
- * struct ad9523_platform_data - platform specific information
+ * struct ad9523_config - device configuration
  *
  * @vcxo_freq: External VCXO frequency in Hz
  * @refa_diff_rcv_en: REFA differential/single-ended input selection.
@@ -372,7 +372,7 @@ enum cpole1_capacitor {
  * @name: Optional alternative iio device name.
  */
 
-struct ad9523_platform_data {
+struct ad9523_config {
 	unsigned long vcxo_freq;
 
 	/* Differential/ Single-Ended Input Configuration */
@@ -446,7 +446,7 @@ enum {
 
 struct ad9523_state {
 	struct spi_device		*spi;
-	struct ad9523_platform_data	*pdata;
+	struct ad9523_config		*cfg;
 	struct iio_chan_spec		ad9523_channels[AD9523_NUM_CHAN];
 	struct gpio_desc		*pwrdown_gpio;
 	struct gpio_desc		*reset_gpio;
@@ -934,7 +934,7 @@ static const struct iio_info ad9523_info = {
 static int ad9523_setup(struct iio_dev *indio_dev)
 {
 	struct ad9523_state *st = iio_priv(indio_dev);
-	struct ad9523_platform_data *pdata = st->pdata;
+	struct ad9523_config *cfg = st->cfg;
 	struct ad9523_channel_spec *chan;
 	unsigned long active_mask = 0;
 	int ret, i;
@@ -959,22 +959,22 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 	 * PLL1 Setup
 	 */
 	ret = ad9523_write(indio_dev, AD9523_PLL1_REF_A_DIVIDER,
-		pdata->refa_r_div);
+		cfg->refa_r_div);
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_REF_B_DIVIDER,
-		pdata->refb_r_div);
+		cfg->refb_r_div);
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_FEEDBACK_DIVIDER,
-		pdata->pll1_feedback_div);
+		cfg->pll1_feedback_div);
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_CHARGE_PUMP_CTRL,
-		AD9523_PLL1_CHARGE_PUMP_CURRENT_nA(pdata->pll1_charge_pump_current_nA) |
+		AD9523_PLL1_CHARGE_PUMP_CURRENT_nA(cfg->pll1_charge_pump_current_nA) |
 		AD9523_PLL1_CHARGE_PUMP_MODE_NORMAL |
 		AD9523_PLL1_BACKLASH_PW_MIN);
 	if (ret < 0)
@@ -1005,12 +1005,12 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_MISC_CTRL,
 		AD9523_PLL1_REFB_INDEP_DIV_CTRL_EN |
-		AD9523_PLL1_REF_MODE(pdata->ref_mode));
+		AD9523_PLL1_REF_MODE(cfg->ref_mode));
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_LOOP_FILTER_CTRL,
-		AD9523_PLL1_LOOP_FILTER_RZERO(pdata->pll1_loop_filter_rzero));
+		AD9523_PLL1_LOOP_FILTER_RZERO(cfg->pll1_loop_filter_rzero));
 	if (ret < 0)
 		return ret;
 	/*
@@ -1018,13 +1018,13 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 	 */
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_CHARGE_PUMP,
-		AD9523_PLL2_CHARGE_PUMP_CURRENT_nA(pdata->pll2_charge_pump_current_nA));
+		AD9523_PLL2_CHARGE_PUMP_CURRENT_nA(cfg->pll2_charge_pump_current_nA));
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_FEEDBACK_DIVIDER_AB,
-		AD9523_PLL2_FB_NDIV_A_CNT(pdata->pll2_ndiv_a_cnt) |
-		AD9523_PLL2_FB_NDIV_B_CNT(pdata->pll2_ndiv_b_cnt));
+		AD9523_PLL2_FB_NDIV_A_CNT(cfg->pll2_ndiv_a_cnt) |
+		AD9523_PLL2_FB_NDIV_B_CNT(cfg->pll2_ndiv_b_cnt));
 	if (ret < 0)
 		return ret;
 
@@ -1035,11 +1035,11 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 	if (ret < 0)
 		return ret;
 
-	st->vco_freq = div_u64((unsigned long long)pdata->vcxo_freq *
-			       (pdata->pll2_freq_doubler_en ? 2 : 1) *
-			       AD9523_PLL2_FB_NDIV(pdata->pll2_ndiv_a_cnt,
-						   pdata->pll2_ndiv_b_cnt),
-			       pdata->pll2_r2_div);
+	st->vco_freq = div_u64((unsigned long long)cfg->vcxo_freq *
+			       (cfg->pll2_freq_doubler_en ? 2 : 1) *
+			       AD9523_PLL2_FB_NDIV(cfg->pll2_ndiv_a_cnt,
+						   cfg->pll2_ndiv_b_cnt),
+			       cfg->pll2_r2_div);
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_VCO_CTRL,
 		AD9523_PLL2_VCO_CALIBRATE);
@@ -1047,8 +1047,8 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_VCO_DIVIDER,
-		AD9523_PLL2_VCO_DIV_M1(pdata->pll2_vco_div_m1) |
-		AD9523_PLL2_VCO_DIV_M2(pdata->pll2_vco_div_m2) |
+		AD9523_PLL2_VCO_DIV_M1(cfg->pll2_vco_div_m1) |
+		AD9523_PLL2_VCO_DIV_M2(cfg->pll2_vco_div_m2) |
 		AD_IFE(pll2_vco_div_m1, 0,
 		       AD9523_PLL2_VCO_DIV_M1_PWR_DOWN_EN) |
 		AD_IFE(pll2_vco_div_m2, 0,
@@ -1056,32 +1056,32 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 	if (ret < 0)
 		return ret;
 
-	if (pdata->pll2_vco_div_m1)
+	if (cfg->pll2_vco_div_m1)
 		st->vco_out_freq[AD9523_VCO1] =
-			st->vco_freq / pdata->pll2_vco_div_m1;
+			st->vco_freq / cfg->pll2_vco_div_m1;
 
-	if (pdata->pll2_vco_div_m2)
+	if (cfg->pll2_vco_div_m2)
 		st->vco_out_freq[AD9523_VCO2] =
-			st->vco_freq / pdata->pll2_vco_div_m2;
+			st->vco_freq / cfg->pll2_vco_div_m2;
 
-	st->vco_out_freq[AD9523_VCXO] = pdata->vcxo_freq;
+	st->vco_out_freq[AD9523_VCXO] = cfg->vcxo_freq;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_R2_DIVIDER,
-		AD9523_PLL2_R2_DIVIDER_VAL(pdata->pll2_r2_div));
+		AD9523_PLL2_R2_DIVIDER_VAL(cfg->pll2_r2_div));
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL2_LOOP_FILTER_CTRL,
-		AD9523_PLL2_LOOP_FILTER_CPOLE1(pdata->cpole1) |
-		AD9523_PLL2_LOOP_FILTER_RZERO(pdata->rzero) |
-		AD9523_PLL2_LOOP_FILTER_RPOLE2(pdata->rpole2) |
+		AD9523_PLL2_LOOP_FILTER_CPOLE1(cfg->cpole1) |
+		AD9523_PLL2_LOOP_FILTER_RZERO(cfg->rzero) |
+		AD9523_PLL2_LOOP_FILTER_RPOLE2(cfg->rpole2) |
 		AD_IF(rzero_bypass_en,
 		      AD9523_PLL2_LOOP_FILTER_RZERO_BYPASS_EN));
 	if (ret < 0)
 		return ret;
 
-	for (i = 0; i < pdata->num_channels; i++) {
-		chan = &pdata->channels[i];
+	for (i = 0; i < cfg->num_channels; i++) {
+		chan = &cfg->channels[i];
 		if (chan->channel_num < AD9523_NUM_CHAN) {
 			__set_bit(chan->channel_num, &active_mask);
 			ret = ad9523_write(indio_dev,
@@ -1146,13 +1146,13 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 static int ad9523_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
-	struct ad9523_platform_data *pdata;
+	struct ad9523_config *cfg;
 	struct iio_dev *indio_dev;
 	struct ad9523_state *st;
 	int ret;
 
-	pdata = dev_get_platdata(dev);
-	if (!pdata)
+	cfg = dev_get_platdata(dev);
+	if (!cfg)
 		return dev_err_probe(dev, -EINVAL, "no platform data?\n");
 
 	indio_dev = devm_iio_device_alloc(dev, sizeof(*st));
@@ -1188,14 +1188,14 @@ static int ad9523_probe(struct spi_device *spi)
 		return PTR_ERR(st->sync_gpio);
 
 	st->spi = spi;
-	st->pdata = pdata;
+	st->cfg = cfg;
 
-	indio_dev->name = (pdata->name[0] != 0) ? pdata->name :
+	indio_dev->name = (cfg->name[0] != 0) ? cfg->name :
 			  spi_get_device_id(spi)->name;
 	indio_dev->info = &ad9523_info;
 	indio_dev->modes = INDIO_DIRECT_MODE;
 	indio_dev->channels = st->ad9523_channels;
-	indio_dev->num_channels = pdata->num_channels;
+	indio_dev->num_channels = cfg->num_channels;
 
 	ret = ad9523_setup(indio_dev);
 	if (ret < 0)
