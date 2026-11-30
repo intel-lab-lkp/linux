@@ -957,6 +957,9 @@ svcauth_gss_unwrap_priv(struct svc_rqst *rqstp, u32 seq, struct gss_ctx *ctx)
 	if (len <= GSS_KRB5_TOK_HDR_LEN)
 		goto unwrap_failed;
 	offset = xdr_stream_pos(xdr);
+	/* gss_unwrap() reads the token header at head[0].iov_base + offset. */
+	if (offset + GSS_KRB5_TOK_HDR_LEN > buf->head[0].iov_len)
+		goto unwrap_failed;
 
 	maj_stat = gss_unwrap(ctx, offset, offset + len, buf);
 	if (maj_stat != GSS_S_COMPLETE)
