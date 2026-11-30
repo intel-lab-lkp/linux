@@ -4,4 +4,5 @@ subdir-ccflags-y += -I$(srctree)/drivers/gpu/drm/i915/display/
 
 obj-$(CONFIG_DRM_I915_KUNIT_TEST) += i915_display_test.o
 i915_display_test-y = \
-	intel_dp_link_test.o
+	intel_dp_link_test.o \
+	intel_dp_msa_wa_test.o
