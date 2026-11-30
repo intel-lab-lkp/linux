@@ -9,6 +9,7 @@ config VIDEO_MAXIM_SERDES
 	select MEDIA_CONTROLLER
 	select V4L2_FWNODE
 	select VIDEO_V4L2_SUBDEV_API
+	select REGMAP_I2C
 	help
 	  This driver supports the Maxim GMSL2/3 common Serializer and
 	  Deserializer framework.
