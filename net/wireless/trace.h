@@ -2448,16 +2448,19 @@ TRACE_EVENT(rdev_add_nan_func,
 		WDEV_ENTRY
 		__field(u8, func_type)
 		__field(u64, cookie)
+		__field(u16, extra_attrs_len)
 	),
 	TP_fast_assign(
 		WIPHY_ASSIGN;
 		WDEV_ASSIGN;
 		__entry->func_type = func->type;
-		__entry->cookie = func->cookie
+		__entry->cookie = func->cookie;
+		__entry->extra_attrs_len = func->extra_attrs_len;
 	),
-	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT ", type=%u, cookie=%llu",
+	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT
+		  ", type=%u, cookie=%llu, extra_attrs_len=%u",
 		  WIPHY_PR_ARG, WDEV_PR_ARG, __entry->func_type,
-		  __entry->cookie)
+		  __entry->cookie, __entry->extra_attrs_len)
 );
 
 TRACE_EVENT(rdev_nan_update_publish,

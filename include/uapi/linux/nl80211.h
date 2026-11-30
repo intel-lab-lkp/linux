@@ -7972,6 +7972,14 @@ enum nl80211_nan_func_term_reason {
  *	using top-level attributes like %NL80211_ATTR_WIPHY_FREQ etc.
  * @NL80211_NAN_FUNC_RANGE_REPORT: flag indicating that a NAN Ranging
  *	Report is required after the FTM session.
+ * @NL80211_NAN_FUNC_EXTRA_ATTRS: binary attribute containing additional NAN
+ *	attributes to append to Service Discovery Frames transmitted for this
+ *	function. Each attribute is encoded as a one-octet ID, a two-octet
+ *	little-endian length, and that many body octets. Only the NAN Identity
+ *	Resolution attribute, used for pairing verification in Publish and
+ *	Subscribe messages, and Vendor Specific attributes are accepted; any
+ *	other attribute is rejected. The device appends the attributes
+ *	unmodified. Requires %NL80211_NAN_CAPA_FUNC_EXTRA_ATTRS.
  *
  * @NUM_NL80211_NAN_FUNC_ATTR: internal
  * @NL80211_NAN_FUNC_ATTR_MAX: highest NAN function attribute
@@ -8008,6 +8016,7 @@ enum nl80211_nan_func_attributes {
 	NL80211_NAN_FUNC_PREAMBLE,
 	NL80211_NAN_FUNC_CHAN,
 	NL80211_NAN_FUNC_RANGE_REPORT,
+	NL80211_NAN_FUNC_EXTRA_ATTRS,
 
 	/* keep last */
 	NUM_NL80211_NAN_FUNC_ATTR,
@@ -9559,6 +9568,9 @@ enum nl80211_s1g_short_beacon_attrs {
  *	%NL80211_CMD_NAN_NDP_INITIATE, %NL80211_CMD_NAN_NDP_STATUS, and
  *	%NL80211_CMD_NAN_NDP_TERMINATE. Secure NDPs additionally require
  *	%NL80211_EXT_FEATURE_SECURE_NAN.
+ * @NL80211_NAN_CAPA_FUNC_EXTRA_ATTRS: flag attribute. The device accepts
+ *	%NL80211_NAN_FUNC_EXTRA_ATTRS for NAN functions when the NAN Discovery
+ *	Engine is offloaded.
  * @__NL80211_NAN_CAPABILITIES_LAST: Internal
  * @NL80211_NAN_CAPABILITIES_MAX: Highest NAN capability attribute.
  */
@@ -9575,6 +9587,7 @@ enum nl80211_nan_capabilities {
 	NL80211_NAN_CAPA_INSTANT_COMM,
 	NL80211_NAN_CAPA_OFFLOAD_RANGING,
 	NL80211_NAN_CAPA_OFFLOAD_NDP,
+	NL80211_NAN_CAPA_FUNC_EXTRA_ATTRS,
 	/* keep last */
 	__NL80211_NAN_CAPABILITIES_LAST,
 	NL80211_NAN_CAPABILITIES_MAX = __NL80211_NAN_CAPABILITIES_LAST - 1,

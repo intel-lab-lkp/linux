@@ -4691,6 +4691,13 @@ struct cfg80211_nan_func_filter {
  * @chandef: channel definition for FTM ranging.
  * @range_report: if true, a NAN Ranging Report is required after the FTM
  *	session.
+ * @extra_attrs: additional NAN attributes to append to the Service Discovery
+ *	Frames transmitted for this function. cfg80211 accepts only the NAN
+ *	Identity Resolution attribute, used for pairing verification in Publish
+ *	and Subscribe messages, and Vendor Specific attributes. The driver
+ *	appends them unmodified and is responsible for ensuring the resulting
+ *	frame fits its supported limits.
+ * @extra_attrs_len: length of @extra_attrs.
  */
 struct cfg80211_nan_func {
 	enum nl80211_nan_function_type type;
@@ -4734,6 +4741,8 @@ struct cfg80211_nan_func {
 	bool chandef_valid;
 	struct cfg80211_chan_def chandef;
 	bool range_report;
+	const u8 *extra_attrs;
+	u16 extra_attrs_len;
 };
 
 /**
@@ -6783,6 +6792,8 @@ struct wiphy_radio {
  *	and termination with cfg80211_nan_ndp_request(),
  *	cfg80211_nan_ndp_status(), and cfg80211_nan_ndp_terminated(). Secure
  *	NDPs require %NL80211_EXT_FEATURE_SECURE_NAN.
+ * @WIPHY_NAN_FLAGS_FUNC_EXTRA_ATTRS: Driver accepts additional per-function
+ *	NAN attributes when the Discovery Engine is offloaded.
  */
 enum wiphy_nan_flags {
 	WIPHY_NAN_FLAGS_CONFIGURABLE_SYNC = BIT(0),
@@ -6790,6 +6801,7 @@ enum wiphy_nan_flags {
 	WIPHY_NAN_FLAGS_INSTANT_COMM = BIT(2),
 	WIPHY_NAN_FLAGS_OFFLOAD_RANGING = BIT(3),
 	WIPHY_NAN_FLAGS_OFFLOAD_NDP = BIT(4),
+	WIPHY_NAN_FLAGS_FUNC_EXTRA_ATTRS = BIT(5),
 };
 
 /**
