@@ -45,6 +45,17 @@ static const char *dfl_pdata_key_strings[DFL_ID_MAX] = {
 	"dfl-port-pdata",
 };
 
+/*
+ * An FME ioctl can release a port, which unregisters the port's cdev ops
+ * while the FME's ops_rwsem is held for read.
+ */
+static struct lock_class_key dfl_ops_rwsem_keys[DFL_ID_MAX];
+
+static const char *dfl_ops_rwsem_key_strings[DFL_ID_MAX] = {
+	"dfl-fme-ops",
+	"dfl-port-ops",
+};
+
 /**
  * struct dfl_dev_info - dfl feature device information.
  * @name: name string of the feature platform device.
@@ -645,6 +656,10 @@ int dfl_fpga_dev_ops_register(struct platform_device *pdev,
 {
 	struct dfl_feature_platform_data *pdata = dev_get_platdata(&pdev->dev);
 
+	down_write(&pdata->ops_rwsem);
+	pdata->ops_unregistered = false;
+	up_write(&pdata->ops_rwsem);
+
 	cdev_init(&pdata->cdev, fops);
 	pdata->cdev.owner = owner;
 
@@ -663,14 +678,79 @@ EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_register);
 /**
  * dfl_fpga_dev_ops_unregister - unregister cdev ops for feature dev
  * @pdev: feature dev.
+ *
+ * The device file may still be open. Wait for the file operations in
+ * progress and make the later ones fail, so that none of them reaches
+ * the feature device once it is gone.
  */
 void dfl_fpga_dev_ops_unregister(struct platform_device *pdev)
 {
 	struct dfl_feature_platform_data *pdata = dev_get_platdata(&pdev->dev);
 
 	cdev_del(&pdata->cdev);
+
+	down_write(&pdata->ops_rwsem);
+	pdata->ops_unregistered = true;
+	up_write(&pdata->ops_rwsem);
 }
 EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_unregister);
+
+/**
+ * dfl_fpga_dev_ops_enter - begin a file operation on a feature device
+ * @pdata: platform data of the feature device.
+ *
+ * Keep the cdev ops from being unregistered until dfl_fpga_dev_ops_exit().
+ *
+ * Return: the feature device data, or NULL if the cdev ops have been
+ * unregistered. In that case the feature device data must not be used.
+ */
+struct dfl_feature_dev_data *
+dfl_fpga_dev_ops_enter(struct dfl_feature_platform_data *pdata)
+{
+	down_read(&pdata->ops_rwsem);
+	if (pdata->ops_unregistered) {
+		up_read(&pdata->ops_rwsem);
+		return NULL;
+	}
+
+	return pdata->fdata;
+}
+EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_enter);
+
+/**
+ * dfl_fpga_dev_ops_tryenter - dfl_fpga_dev_ops_enter() for mmap
+ * @pdata: platform data of the feature device.
+ *
+ * An ioctl can take mmap_lock with the ops held, e.g. to account pinned
+ * pages. With mmap_lock already held, do not wait behind an unregister
+ * that waits for that ioctl: fail if the cdev ops are being unregistered.
+ *
+ * Return: the feature device data, or NULL.
+ */
+struct dfl_feature_dev_data *
+dfl_fpga_dev_ops_tryenter(struct dfl_feature_platform_data *pdata)
+{
+	if (!down_read_trylock(&pdata->ops_rwsem))
+		return NULL;
+
+	if (pdata->ops_unregistered) {
+		up_read(&pdata->ops_rwsem);
+		return NULL;
+	}
+
+	return pdata->fdata;
+}
+EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_tryenter);
+
+/**
+ * dfl_fpga_dev_ops_exit - end a file operation on a feature device
+ * @pdata: platform data of the feature device.
+ */
+void dfl_fpga_dev_ops_exit(struct dfl_feature_platform_data *pdata)
+{
+	up_read(&pdata->ops_rwsem);
+}
+EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_exit);
 
 /**
  * struct build_feature_devs_info - info collected during feature dev build.
@@ -863,7 +943,7 @@ binfo_create_feature_dev_data(struct build_feature_devs_info *binfo)
  */
 static int feature_dev_register(struct dfl_feature_dev_data *fdata)
 {
-	struct dfl_feature_platform_data pdata = {};
+	struct dfl_feature_platform_data pdata = {}, *ppdata;
 	struct platform_device *fdev;
 	struct dfl_feature *feature;
 	int ret;
@@ -889,6 +969,12 @@ static int feature_dev_register(struct dfl_feature_dev_data *fdata)
 	ret = platform_device_add_data(fdev, &pdata, sizeof(pdata));
 	if (ret)
 		goto err_put_dev;
+
+	ppdata = dev_get_platdata(&fdev->dev);
+	init_rwsem(&ppdata->ops_rwsem);
+	lockdep_set_class_and_name(&ppdata->ops_rwsem,
+				   &dfl_ops_rwsem_keys[fdata->type],
+				   dfl_ops_rwsem_key_strings[fdata->type]);
 
 	ret = platform_device_add(fdev);
 	if (ret)

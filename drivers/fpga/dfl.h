@@ -24,6 +24,7 @@
 #include <linux/iopoll.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/platform_device.h>
+#include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/uuid.h>
 #include <linux/fpga/fpga-region.h>
@@ -345,10 +346,19 @@ struct dfl_feature_dev_data {
  *
  * @cdev: cdev of feature dev.
  * @fdata: dfl enumeration data for the dfl feature device.
+ * @ops_rwsem: held for read by the file operations, for write when the cdev
+ *	       ops are unregistered.
+ * @ops_unregistered: set when the cdev ops are unregistered.
+ *
+ * The platform data lives as long as the feature device, which an open
+ * device file keeps alive. @fdata does not: it belongs to the parent device
+ * and may be freed once the feature device is removed.
  */
 struct dfl_feature_platform_data {
 	struct cdev cdev;
 	struct dfl_feature_dev_data *fdata;
+	struct rw_semaphore ops_rwsem;
+	bool ops_unregistered;
 };
 
 static inline
@@ -418,15 +428,17 @@ int dfl_fpga_dev_ops_register(struct platform_device *pdev,
 			      const struct file_operations *fops,
 			      struct module *owner);
 void dfl_fpga_dev_ops_unregister(struct platform_device *pdev);
+struct dfl_feature_dev_data *
+dfl_fpga_dev_ops_enter(struct dfl_feature_platform_data *pdata);
+struct dfl_feature_dev_data *
+dfl_fpga_dev_ops_tryenter(struct dfl_feature_platform_data *pdata);
+void dfl_fpga_dev_ops_exit(struct dfl_feature_platform_data *pdata);
 
-static inline struct dfl_feature_dev_data *
-dfl_fpga_inode_to_feature_dev_data(struct inode *inode)
+static inline struct dfl_feature_platform_data *
+dfl_fpga_inode_to_pdata(struct inode *inode)
 {
-	struct dfl_feature_platform_data *pdata;
-
-	pdata = container_of(inode->i_cdev, struct dfl_feature_platform_data,
-			     cdev);
-	return pdata->fdata;
+	return container_of(inode->i_cdev, struct dfl_feature_platform_data,
+			    cdev);
 }
 
 #define dfl_fpga_dev_for_each_feature(fdata, feature)			    \

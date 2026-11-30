@@ -604,29 +604,40 @@ static long fme_ioctl_check_extension(struct dfl_feature_dev_data *fdata,
 
 static int fme_open(struct inode *inode, struct file *filp)
 {
-	struct dfl_feature_dev_data *fdata = dfl_fpga_inode_to_feature_dev_data(inode);
-	struct platform_device *fdev = fdata->dev;
+	struct dfl_feature_platform_data *pdata = dfl_fpga_inode_to_pdata(inode);
+	struct dfl_feature_dev_data *fdata;
 	int ret;
+
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return -ENODEV;
 
 	mutex_lock(&fdata->lock);
 	ret = dfl_feature_dev_use_begin(fdata, filp->f_flags & O_EXCL);
 	if (!ret) {
-		dev_dbg(&fdev->dev, "Device File Opened %d Times\n",
+		dev_dbg(&fdata->dev->dev, "Device File Opened %d Times\n",
 			dfl_feature_dev_use_count(fdata));
-		filp->private_data = fdata;
+		filp->private_data = pdata;
 	}
 	mutex_unlock(&fdata->lock);
+
+	dfl_fpga_dev_ops_exit(pdata);
 
 	return ret;
 }
 
 static int fme_release(struct inode *inode, struct file *filp)
 {
-	struct dfl_feature_dev_data *fdata = filp->private_data;
-	struct platform_device *pdev = fdata->dev;
+	struct dfl_feature_platform_data *pdata = filp->private_data;
+	struct dfl_feature_dev_data *fdata;
 	struct dfl_feature *feature;
 
-	dev_dbg(&pdev->dev, "Device File Release\n");
+	/* The device is gone, and so may be fdata. */
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return 0;
+
+	dev_dbg(&fdata->dev->dev, "Device File Release\n");
 
 	mutex_lock(&fdata->lock);
 	dfl_feature_dev_use_end(fdata);
@@ -637,12 +648,14 @@ static int fme_release(struct inode *inode, struct file *filp)
 						  feature->nr_irqs, NULL);
 	mutex_unlock(&fdata->lock);
 
+	dfl_fpga_dev_ops_exit(pdata);
+
 	return 0;
 }
 
-static long fme_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+static long __fme_ioctl(struct dfl_feature_dev_data *fdata, unsigned int cmd,
+			unsigned long arg)
 {
-	struct dfl_feature_dev_data *fdata = filp->private_data;
 	struct platform_device *pdev = fdata->dev;
 	struct dfl_feature *f;
 	long ret;
@@ -671,6 +684,23 @@ static long fme_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	}
 
 	return -EINVAL;
+}
+
+static long fme_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct dfl_feature_platform_data *pdata = filp->private_data;
+	struct dfl_feature_dev_data *fdata;
+	long ret;
+
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return -ENODEV;
+
+	ret = __fme_ioctl(fdata, cmd, arg);
+
+	dfl_fpga_dev_ops_exit(pdata);
+
+	return ret;
 }
 
 static int fme_dev_init(struct platform_device *pdev)

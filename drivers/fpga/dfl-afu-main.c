@@ -602,31 +602,40 @@ static struct dfl_feature_driver port_feature_drvs[] = {
 
 static int afu_open(struct inode *inode, struct file *filp)
 {
-	struct dfl_feature_dev_data *fdata = dfl_fpga_inode_to_feature_dev_data(inode);
-	struct platform_device *fdev = fdata->dev;
+	struct dfl_feature_platform_data *pdata = dfl_fpga_inode_to_pdata(inode);
+	struct dfl_feature_dev_data *fdata;
 	int ret;
+
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return -ENODEV;
 
 	mutex_lock(&fdata->lock);
 	ret = dfl_feature_dev_use_begin(fdata, filp->f_flags & O_EXCL);
 	if (!ret) {
-		dev_dbg(&fdev->dev, "Device File Opened %d Times\n",
+		dev_dbg(&fdata->dev->dev, "Device File Opened %d Times\n",
 			dfl_feature_dev_use_count(fdata));
-		filp->private_data = fdev;
+		filp->private_data = pdata;
 	}
 	mutex_unlock(&fdata->lock);
+
+	dfl_fpga_dev_ops_exit(pdata);
 
 	return ret;
 }
 
 static int afu_release(struct inode *inode, struct file *filp)
 {
-	struct platform_device *pdev = filp->private_data;
+	struct dfl_feature_platform_data *pdata = filp->private_data;
 	struct dfl_feature_dev_data *fdata;
 	struct dfl_feature *feature;
 
-	dev_dbg(&pdev->dev, "Device File Release\n");
+	/* The device is gone, and so may be fdata. */
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return 0;
 
-	fdata = to_dfl_feature_dev_data(&pdev->dev);
+	dev_dbg(&fdata->dev->dev, "Device File Release\n");
 
 	mutex_lock(&fdata->lock);
 	dfl_feature_dev_use_end(fdata);
@@ -639,6 +648,8 @@ static int afu_release(struct inode *inode, struct file *filp)
 		afu_dma_region_destroy(fdata);
 	}
 	mutex_unlock(&fdata->lock);
+
+	dfl_fpga_dev_ops_exit(pdata);
 
 	return 0;
 }
@@ -760,16 +771,14 @@ afu_ioctl_dma_unmap(struct dfl_feature_dev_data *fdata, void __user *arg)
 	return afu_dma_unmap_region(fdata, unmap.iova);
 }
 
-static long afu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+static long __afu_ioctl(struct dfl_feature_dev_data *fdata, unsigned int cmd,
+			unsigned long arg)
 {
-	struct platform_device *pdev = filp->private_data;
-	struct dfl_feature_dev_data *fdata;
+	struct platform_device *pdev = fdata->dev;
 	struct dfl_feature *f;
 	long ret;
 
 	dev_dbg(&pdev->dev, "%s cmd 0x%x\n", __func__, cmd);
-
-	fdata = to_dfl_feature_dev_data(&pdev->dev);
 
 	switch (cmd) {
 	case DFL_FPGA_GET_API_VERSION:
@@ -802,25 +811,39 @@ static long afu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	return -EINVAL;
 }
 
+static long afu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct dfl_feature_platform_data *pdata = filp->private_data;
+	struct dfl_feature_dev_data *fdata;
+	long ret;
+
+	fdata = dfl_fpga_dev_ops_enter(pdata);
+	if (!fdata)
+		return -ENODEV;
+
+	ret = __afu_ioctl(fdata, cmd, arg);
+
+	dfl_fpga_dev_ops_exit(pdata);
+
+	return ret;
+}
+
 static const struct vm_operations_struct afu_vma_ops = {
 #ifdef CONFIG_HAVE_IOREMAP_PROT
 	.access = generic_access_phys,
 #endif
 };
 
-static int afu_mmap(struct file *filp, struct vm_area_struct *vma)
+static int __afu_mmap(struct dfl_feature_dev_data *fdata,
+		      struct vm_area_struct *vma)
 {
-	struct platform_device *pdev = filp->private_data;
 	u64 size = vma->vm_end - vma->vm_start;
-	struct dfl_feature_dev_data *fdata;
 	struct dfl_afu_mmio_region region;
 	u64 offset;
 	int ret;
 
 	if (!(vma->vm_flags & VM_SHARED))
 		return -EINVAL;
-
-	fdata = to_dfl_feature_dev_data(&pdev->dev);
 
 	offset = vma->vm_pgoff << PAGE_SHIFT;
 	ret = afu_mmio_region_get_by_offset(fdata, offset, size, &region);
@@ -845,6 +868,24 @@ static int afu_mmap(struct file *filp, struct vm_area_struct *vma)
 	return remap_pfn_range(vma, vma->vm_start,
 			(region.phys + (offset - region.offset)) >> PAGE_SHIFT,
 			size, vma->vm_page_prot);
+}
+
+static int afu_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+	struct dfl_feature_platform_data *pdata = filp->private_data;
+	struct dfl_feature_dev_data *fdata;
+	int ret;
+
+	/* mmap_lock is held, see dfl_fpga_dev_ops_tryenter() */
+	fdata = dfl_fpga_dev_ops_tryenter(pdata);
+	if (!fdata)
+		return -ENODEV;
+
+	ret = __afu_mmap(fdata, vma);
+
+	dfl_fpga_dev_ops_exit(pdata);
+
+	return ret;
 }
 
 static const struct file_operations afu_fops = {
