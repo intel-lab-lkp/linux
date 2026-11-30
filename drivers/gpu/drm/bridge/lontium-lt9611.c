@@ -1045,8 +1045,11 @@ static int lt9611_parse_dt(struct device *dev,
 	lt9611->ac_mode = of_property_read_bool(dev->of_node, "lt,ac-mode");
 
 	lt9611->bridge.next_bridge = of_drm_get_bridge_by_endpoint(dev->of_node, 2, -1);
-	if (IS_ERR(lt9611->bridge.next_bridge))
+	if (IS_ERR(lt9611->bridge.next_bridge)) {
+		of_node_put(lt9611->dsi1_node);
+		of_node_put(lt9611->dsi0_node);
 		return PTR_ERR(lt9611->bridge.next_bridge);
+	}
 
 	return 0;
 }
