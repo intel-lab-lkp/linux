@@ -2,6 +2,7 @@
 
 """Define a base code generator class"""
 
+import re
 from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, Template
 
@@ -52,7 +53,7 @@ def find_xdr_program_name(root: Specification) -> str:
 
 def header_guard_infix(filename: str) -> str:
     """Extract the header guard infix from the specification filename"""
-    return Path(filename).stem.upper()
+    return re.sub(r"\W", "_", Path(filename).stem).upper()
 
 
 def kernel_c_type(spec: _XdrTypeSpecifier) -> str:
