@@ -1828,6 +1828,36 @@ int intel_dp_msa_wa_compute_m_n(const struct intel_crtc_state *crtc_state,
 					     crtc_state->fec_enable, m_n);
 }
 
+/*
+ * The MSA placement WA applies only to 8b/10b SST streams. Callers must check
+ * separately that the stream has audio.
+ */
+static bool intel_dp_msa_wa_needed(struct intel_dp *intel_dp, bool is_mst,
+				   int link_rate)
+{
+	/* Wa_14027342164: Enabled by a follow-up change. */
+	return false;
+}
+
+static bool intel_dp_msa_wa_link_config_valid(struct intel_dp *intel_dp,
+					      const struct intel_crtc_state *crtc_state,
+					      const struct drm_connector_state *conn_state,
+					      int link_rate, int lane_count,
+					      int link_bpp_x16, bool dsc)
+{
+	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
+	struct intel_link_m_n m_n = {};
+
+	if (!intel_dp_msa_wa_needed(intel_dp,
+				    intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST),
+				    link_rate) ||
+	    !intel_dp_has_audio(encoder, conn_state))
+		return true;
+
+	return intel_dp_msa_wa_compute_m_n(crtc_state, link_rate, lane_count,
+					   link_bpp_x16, dsc, &m_n) == 0;
+}
+
 static int intel_dp_mso_pixel_clock(struct intel_dp *intel_dp, int pixel_clock)
 {
 	if (!intel_dp->mso_link_count)
@@ -2332,7 +2362,12 @@ intel_dp_compute_link_config_wide(struct intel_dp *intel_dp,
 								 link_config.rate,
 								 link_config.lane_count);
 
-			if (mode_rate <= link_avail) {
+			if (mode_rate <= link_avail &&
+			    intel_dp_msa_wa_link_config_valid(intel_dp, pipe_config,
+							      conn_state,
+							      link_config.rate,
+							      link_config.lane_count,
+							      link_bpp_x16, false)) {
 				pipe_config->lane_count = link_config.lane_count;
 				pipe_config->pipe_bpp = bpp;
 				pipe_config->port_clock = link_config.rate;
@@ -2589,6 +2624,13 @@ static int dsc_compute_link_config(struct intel_dp *intel_dp,
 							     line_slice_count,
 							     dsc_bpp_x16,
 							     bw_overhead_flags))
+				continue;
+
+			if (!intel_dp_msa_wa_link_config_valid(intel_dp, pipe_config,
+							       conn_state,
+							       link_config.rate,
+							       link_config.lane_count,
+							       dsc_bpp_x16, true))
 				continue;
 		}
 
