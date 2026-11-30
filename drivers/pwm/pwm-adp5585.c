@@ -143,7 +143,9 @@ static int pwm_adp5585_get_state(struct pwm_chip *chip,
 
 	state->polarity = PWM_POLARITY_NORMAL;
 
-	regmap_read(regmap, info->pwm_cfg, &val);
+	ret = regmap_read(regmap, info->pwm_cfg, &val);
+	if (ret)
+		return ret;
 	state->enabled = !!(val & ADP5585_PWM_EN);
 
 	return 0;
