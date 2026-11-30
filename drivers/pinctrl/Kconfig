@@ -709,6 +709,9 @@ config PINCTRL_RP1
 	select PINMUX
 	select PINCONF
 	select GENERIC_PINCONF
+	select GPIOLIB
+	select GPIOLIB_IRQCHIP
+	select REGMAP_MMIO
 	help
 	  Enable the gpio and pinctrl/mux driver for RaspberryPi RP1
 	  multi function device.
