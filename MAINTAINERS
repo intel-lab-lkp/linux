@@ -30998,6 +30998,7 @@ M:	qianghua.wang <qianghua.wang@senarytech.com>
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tiwai/sound.git
 F:	sound/hda/codecs/senarytech.c
+F:	sound/soc/codecs/sn622x*
 F:	sound/soc/codecs/sn624x*
 F:	sound/soc/sdw_utils/soc_sdw_senary*
 
