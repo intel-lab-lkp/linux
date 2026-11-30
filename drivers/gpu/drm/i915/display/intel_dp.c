@@ -3058,6 +3058,49 @@ bool intel_dp_mode_valid_with_dsc(struct intel_connector *connector,
 					       bw_overhead_flags);
 }
 
+/*
+ * Check the MSA placement WA for a DSC mode. Start with the minimum compressed
+ * bpp, the most likely to pass as a lower bpp lowers the Data M/N, checking the
+ * higher bpps fitting the link configuration only if it fails.
+ */
+static bool intel_dp_msa_wa_mode_valid_with_dsc(struct intel_connector *connector,
+						const struct drm_display_mode *mode,
+						int link_clock, int lane_count,
+						int mode_clock, int num_joined_pipes,
+						enum intel_output_format output_format,
+						int pipe_bpp, int dsc_slice_count)
+{
+	struct intel_dp *intel_dp = intel_attached_dp(connector);
+	int min_bpp_x16 = intel_dp_compute_min_compressed_bpp_x16(connector,
+								  output_format);
+	int max_bpp_x16 = compute_max_compressed_bpp_x16(connector,
+							 mode_clock, mode->hdisplay,
+							 num_joined_pipes,
+							 output_format,
+							 pipe_bpp, INT_MAX);
+	int step_x16 = intel_dp_dsc_bpp_step_x16(connector);
+	int bpp_x16;
+
+	for (bpp_x16 = min_bpp_x16; bpp_x16 <= max_bpp_x16; bpp_x16 += step_x16) {
+		if (!intel_dp_dsc_valid_compressed_bpp(intel_dp, bpp_x16))
+			continue;
+
+		/* The WA applies only to 8b/10b, always using FEC with DSC */
+		if (!is_bw_sufficient_for_dsc_config(intel_dp, link_clock, lane_count,
+						     mode_clock, mode->hdisplay,
+						     dsc_slice_count, bpp_x16,
+						     DRM_DP_BW_OVERHEAD_FEC))
+			break;
+
+		if (intel_dp_msa_wa_mode_config_valid(mode, mode_clock, link_clock,
+						      lane_count, bpp_x16,
+						      dsc_slice_count))
+			return true;
+	}
+
+	return false;
+}
+
 static enum drm_mode_status
 intel_dp_mode_valid_format(struct intel_connector *connector,
 			   const struct drm_display_mode *mode,
@@ -3153,6 +3196,14 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 								   output_format, pipe_bpp,
 								   bw_overhead_flags);
 			}
+
+			if (dsc && msa_wa_needed)
+				dsc = intel_dp_msa_wa_mode_valid_with_dsc(connector, mode,
+									  max_link_clock, max_lanes,
+									  target_clock,
+									  num_joined_pipes,
+									  output_format, pipe_bpp,
+									  dsc_slice_count);
 		}
 
 		if (intel_dp_joiner_needs_dsc(display, num_joined_pipes) && !dsc) {
