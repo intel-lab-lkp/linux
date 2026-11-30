@@ -143,6 +143,33 @@ a compiler that can optimize in a number of ways, including:
 And so on.
 
 
+Differences from RFC 4506
+-------------------------
+
+xdrgen's input language follows RFC 4506 Section 6.3, with these
+differences:
+
+ - "long", "short", "unsigned long" and "unsigned short" are accepted
+   as type specifiers, as rpcgen accepts them. RFC 4506 does not
+   define them, but legacy RFCs use them. RFC 1813, for example,
+   defines uint32 as "unsigned long".
+ - "program" and "version" definitions are accepted, as rpcgen accepts
+   them. They belong to the RPC language in RFC 5531 Section 12, not
+   to RFC 4506.
+ - "pragma" directives are accepted. rpcgen does not accept them. A
+   pragma states a requirement of the local implementation without
+   changing the XDR around it, so the .x file stays close to the RFC
+   it was extracted from. See "Pragmas" below.
+ - "%" lines are accepted and discarded. rpcgen copies their text to
+   its output. See "Pass-through lines" below.
+ - The value of a "const" definition can be an identifier, as in
+   rpcgen. RFC 4506 requires a constant there.
+ - A decimal constant can carry a leading "+". rpcgen does not accept
+   one.
+ - A struct, enum or union body in place of a type name is rejected,
+   as rpcgen rejects it. RFC 4506 permits one. Define a named type
+   instead.
+
 Pass-through lines
 ------------------
 
