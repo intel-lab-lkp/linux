@@ -1531,7 +1531,13 @@ int idxd_drv_enable_wq(struct idxd_wq *wq)
 	return 0;
 
 err_ref:
+	/*
+	 * idxd_wq_free_irq() goes first: it returns at once for a queue
+	 * whose type idxd_wq_free_resources() has cleared.
+	 */
+	idxd_wq_free_irq(wq);
 	idxd_wq_free_resources(wq);
+	goto err_irq;
 err_res_alloc:
 	idxd_wq_free_irq(wq);
 err_irq:
