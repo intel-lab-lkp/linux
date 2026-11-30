@@ -1197,6 +1197,8 @@ properties:
               - microsoft,surface-duo2
               - qcom,sm8350-hdk
               - qcom,sm8350-mtp
+              - razer,nicole-5g
+              - razer,nicole-wifi
               - sony,pdx214-generic
               - sony,pdx215-generic
           - const: qcom,sm8350
