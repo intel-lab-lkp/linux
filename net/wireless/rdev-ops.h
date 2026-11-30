@@ -1096,6 +1096,22 @@ rdev_add_nan_func(struct cfg80211_registered_device *rdev,
 	return ret;
 }
 
+static inline int
+rdev_nan_update_publish(struct cfg80211_registered_device *rdev,
+			struct wireless_dev *wdev,
+			const struct cfg80211_nan_update_publish *params)
+{
+	int ret;
+
+	trace_rdev_nan_update_publish(&rdev->wiphy, wdev, params);
+	if (rdev->ops->nan_update_publish)
+		ret = rdev->ops->nan_update_publish(&rdev->wiphy, wdev, params);
+	else
+		ret = -EOPNOTSUPP;
+	trace_rdev_return_int(&rdev->wiphy, ret);
+	return ret;
+}
+
 static inline void rdev_del_nan_func(struct cfg80211_registered_device *rdev,
 				    struct wireless_dev *wdev, u64 cookie)
 {
