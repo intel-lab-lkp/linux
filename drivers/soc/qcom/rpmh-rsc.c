@@ -13,6 +13,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
@@ -90,6 +91,7 @@ enum {
 #define CMD_MSGID_LEN			GENMASK(3, 0)
 #define CMD_MSGID_RESP_REQ		BIT(8)
 #define CMD_MSGID_WRITE			BIT(16)
+#define CMD_STATUS_TRIGGERED		BIT(0)
 #define CMD_STATUS_ISSUED		BIT(8)
 #define CMD_STATUS_COMPL		BIT(16)
 
@@ -701,6 +703,108 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	return 0;
 }
 
+static void print_tcs_info(struct rsc_drv *drv, int tcs_id, u32 irq_sts)
+{
+	unsigned long cmds_enabled;
+	char rname[CMD_DB_ID_SIZE + 1];
+	u32 addr, data, msgid, sts;
+	int i;
+
+	sts = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], tcs_id);
+	cmds_enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
+	data = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], tcs_id);
+	dev_warn(drv->dev, "TCS=%d [ctrlr-sts:%s amc-mode:0x%x irq-sts:%s]\n",
+		 tcs_id, sts ? "IDLE" : "BUSY", data,
+		 (irq_sts & BIT(tcs_id)) ? "DONE" : "WAITING");
+
+	/* All TCSes on a given RSC have the same number of commands per TCS. */
+	for_each_set_bit(i, &cmds_enabled, drv->tcs[0].ncpt) {
+		addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], tcs_id, i);
+		data = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], tcs_id, i);
+		msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], tcs_id, i);
+		sts = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], tcs_id, i);
+		if (cmd_db_read_name(addr, rname, sizeof(rname)))
+			strscpy(rname, "unknown", sizeof(rname));
+		dev_warn(drv->dev,
+			 "\tCMD=%d [addr=0x%x(%s/%s) data=0x%x %s sts=%s%s%s]\n",
+			 i, addr, cmd_db_hw_type_str(addr), rname, data,
+			 (msgid & CMD_MSGID_RESP_REQ) ? "resp-required" :
+							 "fire-n-forget",
+			 (sts & CMD_STATUS_TRIGGERED) ? "triggered" : "-",
+			 (sts & CMD_STATUS_ISSUED) ? "+sent-to-aoss" : "",
+			 (sts & CMD_STATUS_COMPL) ? "+resp-received" : "");
+	}
+}
+
+/**
+ * rpmh_rsc_debug() - Dump debug information on a transfer timeout.
+ * @drv:   The RSC controller.
+ * @compl: The completion object that timed out.
+ *
+ * Dumps registers for TCSes observed in use, without dereferencing requests
+ * that may have already completed. Register and IRQ state can change during
+ * the dump, so the output describes observations rather than a definite cause.
+ */
+void rpmh_rsc_debug(struct rsc_drv *drv, struct completion *compl)
+{
+	struct irq_data *rsc_irq_data = irq_get_irq_data(drv->irq);
+	DECLARE_BITMAP(tcs_in_use, MAX_TCS_NR) = { 0 };
+	bool gic_irq_sts = false, snapshot, done;
+	unsigned long flags;
+	u32 irq_sts = 0;
+	int i, ret = -EINVAL;
+
+	dev_err(drv->dev, "Timeout on RSC %s\n", drv->name);
+
+	/* Do not wait for the controller lock when diagnosing a timeout. */
+	snapshot = spin_trylock_irqsave(&drv->lock, flags);
+	if (snapshot) {
+		bitmap_copy(tcs_in_use, drv->tcs_in_use, MAX_TCS_NR);
+		irq_sts = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+		spin_unlock_irqrestore(&drv->lock, flags);
+	} else {
+		dev_warn(drv->dev, "Controller lock busy; skipping TCS dump\n");
+	}
+
+	if (!rsc_irq_data) {
+		dev_err(drv->dev, "No IRQ data for RSC:%s\n", drv->name);
+	} else {
+		ret = irq_get_irqchip_state(drv->irq, IRQCHIP_STATE_PENDING,
+					    &gic_irq_sts);
+	}
+
+	if (snapshot)
+		for_each_set_bit(i, tcs_in_use, drv->num_tcs)
+			print_tcs_info(drv, i, irq_sts);
+
+	if (rsc_irq_data)
+		dev_warn(drv->dev, "HW IRQ %lu is %s at GIC\n", rsc_irq_data->hwirq,
+			 ret ? "UNKNOWN" : (gic_irq_sts ? "PENDING" : "NOT PENDING"));
+	done = completion_done(compl);
+	dev_warn(drv->dev, "Completion is %s\n",
+		 done ? "done" : "not done");
+
+	if (done)
+		dev_warn(drv->dev, "Completion raced with timeout diagnostics\n");
+	else if (ret)
+		dev_err(drv->dev,
+			"Failed to read IRQ pending state (%d); cannot determine timeout cause\n",
+			ret);
+	else if (gic_irq_sts)
+		dev_err(drv->dev,
+			"IRQ pending at GIC; completion handling may be delayed\n");
+	else if (!snapshot)
+		dev_warn(drv->dev, "TCS state unavailable; cannot determine timeout cause\n");
+	else if (bitmap_empty(tcs_in_use, MAX_TCS_NR))
+		dev_warn(drv->dev, "No TCS in use; completion handling may be in progress\n");
+	else if (!(irq_sts & tcs_in_use[0]))
+		dev_err(drv->dev,
+			"No completion IRQ from in-use TCSes; AOSS response may be outstanding\n");
+	else
+		dev_err(drv->dev,
+			"RSC completion IRQ observed but not pending at GIC\n");
+}
+
 /**
  * find_slots() - Find a place to write the given message.
  * @tcs:    The tcs group to search.
@@ -1115,6 +1219,8 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, drv->id);
 	if (irq < 0)
 		return irq;
+
+	drv->irq = irq;
 
 	ret = devm_request_irq(&pdev->dev, irq, tcs_tx_done,
 			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
