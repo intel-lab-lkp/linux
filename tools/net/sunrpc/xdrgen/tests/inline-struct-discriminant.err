@@ -1,0 +1,2 @@
+inline-struct-discriminant.x:1:21: semantic error
+inline struct, enum and union types are not supported; define a named type
