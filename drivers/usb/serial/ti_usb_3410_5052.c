@@ -653,6 +653,12 @@ static int ti_open(struct tty_struct *tty, struct usb_serial_port *port)
 	if (mutex_lock_interruptible(&tdev->td_open_close_lock))
 		return -ERESTARTSYS;
 
+	/*
+	 * The read urb is only submitted after the port has been started;
+	 * make sure termios processing below does not restart it.
+	 */
+	tport->tp_read_urb_state = TI_READ_URB_RUNNING;
+
 	tport->tp_msr = 0;
 	tport->tp_shadow_mcr |= (TI_MCR_RTS | TI_MCR_DTR);
 
