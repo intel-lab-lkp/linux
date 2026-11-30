@@ -201,6 +201,8 @@ int housekeeping_update(struct cpumask *isol_mask)
 	err = kthreads_update_housekeeping();
 	WARN_ON_ONCE(err < 0);
 
+	irq_isolation_update();
+
 	kfree(old);
 
 	return 0;
