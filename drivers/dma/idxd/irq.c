@@ -322,6 +322,7 @@ static void process_evl_entry(struct idxd_device *idxd,
 
 		if (status == DSA_COMP_CRA_XLAT || status == DSA_COMP_DRAIN_EVL ||
 		    status == DSA_COMP_BATCH_EVL_ERR) {
+			struct idxd_wq *wq = idxd->wqs[entry_head->wq_idx];
 			struct idxd_evl_fault *fault;
 			int ent_size = evl_ent_size(idxd);
 
@@ -331,10 +332,24 @@ static void process_evl_entry(struct idxd_device *idxd,
 			if (!entry_head->rcr && status == DSA_COMP_DRAIN_EVL)
 				return;
 
+			/*
+			 * The fault worker only does user-context work,
+			 * copying the completion record through the wq's
+			 * PASID xarray, which is populated by cdev opens
+			 * alone. A kernel WQ, or a user WQ whose cdev driver
+			 * is not bound, has no cdev workqueue and no user
+			 * contexts, so queueing could only warn and drop the
+			 * record. Note it and move on.
+			 */
+			if (!is_idxd_wq_user(wq) || !wq->wq) {
+				dev_warn_ratelimited(dev,
+						     "EVL fault on wq %d with no user fault workqueue (type %u), status %#x\n",
+						     wq->id, wq->type, status);
+				return;
+			}
+
 			fault = kmem_cache_alloc(idxd->evl_cache, GFP_ATOMIC);
 			if (fault) {
-				struct idxd_wq *wq = idxd->wqs[entry_head->wq_idx];
-
 				fault->wq = wq;
 				fault->status = status;
 				memcpy(&fault->entry, entry_head, ent_size);
