@@ -99,12 +99,17 @@ properties:
               - asus,ascent-qn10
               - asus,zenbook-a14-ux3407na
               - asus,zenbook-a16-ux3607oa
-              - hp,elitebook-x-g2q
               - hp,omnibook-ultra-kg0xxx
               - lenovo,yoga-slim7x-gen11
               - qcom,glymur-crd
               - qcom,glymur-qcb
               - qcom,glymur-sip-crd
+          - const: qcom,glymur
+
+      - items:
+          - enum:
+              - hp,glymur-elitebook-x-g2q-oled
+          - const: hp,elitebook-x-g2q
           - const: qcom,glymur
 
       - items:
