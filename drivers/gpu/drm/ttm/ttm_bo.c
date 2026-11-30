@@ -909,15 +909,16 @@ void ttm_bo_unpin(struct ttm_buffer_object *bo)
 EXPORT_SYMBOL(ttm_bo_unpin);
 
 /*
- * Add the pipelined eviction fencesto the BO as kernel dependency and reserve new
- * fence slots.
+ * Add the pipelined eviction fences to the BO as kernel dependencies and
+ * reserve new fence slots.
  */
 static int ttm_bo_add_pipelined_eviction_fences(struct ttm_buffer_object *bo,
 						struct ttm_resource_manager *man,
 						bool no_wait_gpu)
 {
+	struct dma_fence *fences[TTM_NUM_MOVE_FENCES];
 	struct dma_fence *fence;
-	int i;
+	int i, count = 0;
 
 	spin_lock(&man->eviction_lock);
 	for (i = 0; i < TTM_NUM_MOVE_FENCES; i++) {
@@ -931,10 +932,16 @@ static int ttm_bo_add_pipelined_eviction_fences(struct ttm_buffer_object *bo,
 				return -EBUSY;
 			}
 		} else {
-			dma_resv_add_fence(bo->base.resv, fence, DMA_RESV_USAGE_KERNEL);
+			/* The manager may replace this fence once we drop the lock. */
+			fences[count++] = dma_fence_get(fence);
 		}
 	}
 	spin_unlock(&man->eviction_lock);
+
+	for (i = 0; i < count; i++) {
+		dma_resv_add_fence(bo->base.resv, fences[i], DMA_RESV_USAGE_KERNEL);
+		dma_fence_put(fences[i]);
+	}
 
 	/* TODO: this call should be removed. */
 	return dma_resv_reserve_fences(bo->base.resv, 1);
