@@ -718,11 +718,12 @@ static inline u64 perf_event_clock(struct perf_event *event)
  *
  * Event groups make things a little more complicated, but not terribly so. The
  * rules for a group are that if the group leader is OFF the entire group is
- * OFF, irrespective of what the group member states are. This results in
- * __perf_effective_state().
+ * OFF, irrespective of what the group member states are. Similarly, if the
+ * group leader is INACTIVE, enabled (ON) siblings are effectively INACTIVE.
+ * This results in __perf_effective_state().
  *
  * A further ramification is that when a group leader flips between OFF and
- * !OFF, we need to update all group member times.
+ * !OFF, or enters/leaves INACTIVE, we need to update all group member times.
  *
  *
  * NOTE: perf_event_time() is based on the (cgroup) context time, and thus we
@@ -733,12 +734,17 @@ static inline u64 perf_event_clock(struct perf_event *event)
 static __always_inline enum perf_event_state
 __perf_effective_state(struct perf_event *event)
 {
-	struct perf_event *leader = event->group_leader;
+	enum perf_event_state leader_state = READ_ONCE(event->group_leader->state);
+	enum perf_event_state state = READ_ONCE(event->state);
 
-	if (leader->state <= PERF_EVENT_STATE_OFF)
-		return leader->state;
+	if (leader_state <= PERF_EVENT_STATE_OFF)
+		return leader_state;
 
-	return event->state;
+	if (leader_state == PERF_EVENT_STATE_INACTIVE &&
+	    state == PERF_EVENT_STATE_ON)
+		return PERF_EVENT_STATE_INACTIVE;
+
+	return state;
 }
 
 static __always_inline void
@@ -781,10 +787,12 @@ perf_event_set_state(struct perf_event *event, enum perf_event_state state)
 
 	perf_event_update_time(event);
 	/*
-	 * If a group leader gets enabled/disabled all its siblings
-	 * are affected too.
+	 * If a group leader gets enabled/disabled or enters/leaves INACTIVE,
+	 * all its siblings are affected too.
 	 */
-	if ((event->state < 0) ^ (state < 0))
+	if (((event->state < 0) ^ (state < 0)) ||
+	    ((event->state == PERF_EVENT_STATE_INACTIVE) ^
+	     (state == PERF_EVENT_STATE_INACTIVE)))
 		perf_event_update_sibling_time(event);
 
 	WRITE_ONCE(event->state, state);
@@ -2015,7 +2023,7 @@ list_add_event(struct perf_event *event, struct perf_event_context *ctx)
 static inline void perf_event__state_init(struct perf_event *event)
 {
 	event->state = event->attr.disabled ? PERF_EVENT_STATE_OFF :
-					      PERF_EVENT_STATE_INACTIVE;
+					      PERF_EVENT_STATE_ON;
 }
 
 static int __perf_event_read_size(u64 read_format, int nr_siblings)
@@ -2346,7 +2354,7 @@ static inline struct list_head *get_event_list(struct perf_event *event)
 /* @sibling must already be unlinked from its old leader's sibling_list. */
 static void perf_promote_sibling_to_leader(struct perf_event *sibling,
 					   struct perf_event_context *ctx,
-					   int group_caps)
+					   int group_caps, bool inactive)
 {
 	/*
 	 * Events that have PERF_EV_CAP_SIBLING require being part of
@@ -2364,14 +2372,19 @@ static void perf_promote_sibling_to_leader(struct perf_event *sibling,
 	if (sibling->attach_state & PERF_ATTACH_CONTEXT) {
 		add_event_to_groups(sibling, ctx);
 
-		if (sibling->state == PERF_EVENT_STATE_ACTIVE)
+		if (sibling->state == PERF_EVENT_STATE_ACTIVE) {
 			list_add_tail(&sibling->active_list, get_event_list(sibling));
+		} else if (inactive && sibling->state == PERF_EVENT_STATE_ON) {
+			perf_event_set_state(sibling, PERF_EVENT_STATE_INACTIVE);
+			list_add_tail(&sibling->active_list,
+				      &sibling->pmu_ctx->flexible_inactive);
+		}
 	}
 
 	perf_event__header_size(sibling);
 }
 
-static void perf_group_detach(struct perf_event *event)
+static void perf_group_detach(struct perf_event *event, bool inactive)
 {
 	struct perf_event *leader = event->group_leader;
 	struct perf_event *sibling, *tmp;
@@ -2396,7 +2409,7 @@ static void perf_group_detach(struct perf_event *event)
 		list_del_init(&event->sibling_list);
 		leader->nr_siblings--;
 		leader->group_generation++;
-		perf_promote_sibling_to_leader(event, ctx, event->event_caps);
+		perf_promote_sibling_to_leader(event, ctx, event->event_caps, false);
 		goto out;
 	}
 
@@ -2409,7 +2422,7 @@ static void perf_group_detach(struct perf_event *event)
 		list_del_init(&sibling->sibling_list);
 
 		/* Inherit group flags from the previous leader */
-		perf_promote_sibling_to_leader(sibling, ctx, event->group_caps);
+		perf_promote_sibling_to_leader(sibling, ctx, event->group_caps, inactive);
 
 		WARN_ON_ONCE(sibling->ctx != event->ctx);
 	}
@@ -2460,19 +2473,49 @@ static inline bool is_event_in_freq_mode(struct perf_event *event)
 	return event->attr.freq && event->attr.sample_freq;
 }
 
+/*
+ * Because the userpage is strictly per-event (there is no concept of context,
+ * so there cannot be a context indirection), every userpage must be updated
+ * when context time starts :-(
+ *
+ * IOW, we must not miss EVENT_TIME edges.
+ */
+static inline bool event_update_userpage(struct perf_event *event)
+{
+	if (likely(!refcount_read(&event->mmap_count)))
+		return false;
+
+	perf_event_update_time(event);
+	perf_event_update_userpage(event);
+
+	return true;
+}
+
+static inline void group_update_userpage(struct perf_event *group_event)
+{
+	struct perf_event *event;
+
+	if (!event_update_userpage(group_event))
+		return;
+
+	for_each_sibling_event(event, group_event)
+		event_update_userpage(event);
+}
+
 static void
 event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 {
 	struct perf_event_pmu_context *epc = event->pmu_ctx;
 	struct perf_cpu_pmu_context *cpc = this_cpc(epc->pmu);
-	enum perf_event_state state = PERF_EVENT_STATE_INACTIVE;
+	enum perf_event_state state = PERF_EVENT_STATE_ON;
+	bool active = (event->state == PERF_EVENT_STATE_ACTIVE);
 
 	// XXX cpc serialization, probably per-cpu IRQ disabled
 
 	WARN_ON_ONCE(event->ctx != ctx);
 	lockdep_assert_held(&ctx->lock);
 
-	if (event->state != PERF_EVENT_STATE_ACTIVE)
+	if (event->state < PERF_EVENT_STATE_INACTIVE)
 		return;
 
 	/*
@@ -2482,10 +2525,11 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 	 */
 	list_del_init(&event->active_list);
 
-	perf_pmu_disable(event->pmu);
-
-	event->pmu->del(event, 0);
-	event->oncpu = -1;
+	if (active) {
+		perf_pmu_disable(event->pmu);
+		event->pmu->del(event, 0);
+		event->oncpu = -1;
+	}
 
 	if (event->pending_disable) {
 		event->pending_disable = 0;
@@ -2495,29 +2539,37 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 
 	perf_event_set_state(event, state);
 
-	if (!is_software_event(event))
-		cpc->active_oncpu--;
-	if (is_event_in_freq_mode(event)) {
-		ctx->nr_freq--;
-		epc->nr_freq--;
-	}
-	if (event->attr.exclusive || !cpc->active_oncpu)
-		cpc->exclusive = 0;
+	if (active) {
+		if (!is_software_event(event))
+			cpc->active_oncpu--;
+		if (is_event_in_freq_mode(event)) {
+			ctx->nr_freq--;
+			epc->nr_freq--;
+		}
+		if (event->attr.exclusive || !cpc->active_oncpu)
+			cpc->exclusive = 0;
 
-	perf_pmu_enable(event->pmu);
+		perf_pmu_enable(event->pmu);
+	} else {
+		group_update_userpage(event);
+	}
 }
 
 static void
 group_sched_out(struct perf_event *group_event, struct perf_event_context *ctx)
 {
 	struct perf_event *event;
+	bool active = (group_event->state == PERF_EVENT_STATE_ACTIVE);
 
-	if (group_event->state != PERF_EVENT_STATE_ACTIVE)
+	if (group_event->state < PERF_EVENT_STATE_INACTIVE)
 		return;
 
 	perf_assert_pmu_disabled(group_event->pmu_ctx->pmu);
 
 	event_sched_out(group_event, ctx);
+
+	if (!active)
+		return;
 
 	/*
 	 * Schedule out siblings (if any):
@@ -2589,6 +2641,7 @@ __perf_remove_from_context(struct perf_event *event,
 	struct perf_event_pmu_context *pmu_ctx = event->pmu_ctx;
 	enum perf_event_state state = PERF_EVENT_STATE_OFF;
 	unsigned long flags = (unsigned long)info;
+	bool inactive;
 
 	perf_pmu_disable(pmu_ctx->pmu);
 	ctx_time_update(cpuctx, ctx);
@@ -2611,10 +2664,13 @@ __perf_remove_from_context(struct perf_event *event,
 	if (!(flags & DETACH_GROUP) && event == event->group_leader)
 		group_sched_out(event, ctx);
 
+	inactive = (event == event->group_leader &&
+		    event->state == PERF_EVENT_STATE_INACTIVE);
+
 	__event_disable(event, ctx, state);
 
 	if (flags & DETACH_GROUP)
-		perf_group_detach(event);
+		perf_group_detach(event, inactive);
 	if (flags & DETACH_CHILD)
 		perf_child_detach(event);
 	list_del_event(event, ctx);
@@ -2694,7 +2750,7 @@ static void __perf_event_disable(struct perf_event *event,
 				 struct perf_event_context *ctx,
 				 void *info)
 {
-	if (event->state < PERF_EVENT_STATE_INACTIVE)
+	if (event->state < PERF_EVENT_STATE_ON)
 		return;
 
 	perf_pmu_disable(event->pmu_ctx->pmu);
@@ -2709,7 +2765,7 @@ static void __perf_event_disable(struct perf_event *event,
 
 	/*
 	 * But only mark the leader OFF; the siblings will remain
-	 * INACTIVE.
+	 * ON.
 	 */
 	__event_disable(event, ctx, PERF_EVENT_STATE_OFF);
 
@@ -2851,7 +2907,11 @@ event_sched_in(struct perf_event *event, struct perf_event_context *ctx)
 	perf_log_itrace_start(event);
 
 	if (event->pmu->add(event, PERF_EF_START)) {
-		perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+		/*
+		 * Undo the speculative ACTIVE transition; siblings remain ON
+		 * and merge_sched_in() moves the leader to ERROR or INACTIVE.
+		 */
+		perf_event_set_state(event, PERF_EVENT_STATE_ON);
 		event->oncpu = -1;
 		ret = -EAGAIN;
 		goto out;
@@ -2878,7 +2938,7 @@ group_sched_in(struct perf_event *group_event, struct perf_event_context *ctx)
 	struct perf_event *event, *partial_group = NULL;
 	struct pmu *pmu = group_event->pmu_ctx->pmu;
 
-	if (group_event->state == PERF_EVENT_STATE_OFF)
+	if (group_event->state <= PERF_EVENT_STATE_OFF)
 		return 0;
 
 	pmu->start_txn(pmu, PERF_PMU_TXN_ADD);
@@ -3253,13 +3313,13 @@ static void __perf_event_enable(struct perf_event *event,
 	struct perf_event *leader = event->group_leader;
 	struct perf_event_context *task_ctx;
 
-	if (event->state >= PERF_EVENT_STATE_INACTIVE ||
+	if (event->state >= PERF_EVENT_STATE_ON ||
 	    event->state <= PERF_EVENT_STATE_ERROR)
 		return;
 
 	ctx_time_freeze(cpuctx, ctx);
 
-	perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+	perf_event_set_state(event, PERF_EVENT_STATE_ON);
 	perf_cgroup_event_enable(event, ctx);
 
 	if (!ctx->is_active)
@@ -3296,7 +3356,7 @@ static void _perf_event_enable(struct perf_event *event)
 	struct perf_event_context *ctx = event->ctx;
 
 	raw_spin_lock_irq(&ctx->lock);
-	if (event->state >= PERF_EVENT_STATE_INACTIVE ||
+	if (event->state >= PERF_EVENT_STATE_ON ||
 	    event->state <  PERF_EVENT_STATE_ERROR) {
 out:
 		raw_spin_unlock_irq(&ctx->lock);
@@ -3568,6 +3628,10 @@ static void __pmu_ctx_sched_out(struct perf_event_pmu_context *pmu_ctx,
 	if (event_type & EVENT_FLEXIBLE) {
 		list_for_each_entry_safe(event, tmp,
 					 &pmu_ctx->flexible_active,
+					 active_list)
+			group_sched_out(event, ctx);
+		list_for_each_entry_safe(event, tmp,
+					 &pmu_ctx->flexible_inactive,
 					 active_list)
 			group_sched_out(event, ctx);
 		/*
@@ -4092,35 +4156,6 @@ static noinline int visit_groups_merge(struct perf_event_context *ctx,
 	return 0;
 }
 
-/*
- * Because the userpage is strictly per-event (there is no concept of context,
- * so there cannot be a context indirection), every userpage must be updated
- * when context time starts :-(
- *
- * IOW, we must not miss EVENT_TIME edges.
- */
-static inline bool event_update_userpage(struct perf_event *event)
-{
-	if (likely(!refcount_read(&event->mmap_count)))
-		return false;
-
-	perf_event_update_time(event);
-	perf_event_update_userpage(event);
-
-	return true;
-}
-
-static inline void group_update_userpage(struct perf_event *group_event)
-{
-	struct perf_event *event;
-
-	if (!event_update_userpage(group_event))
-		return;
-
-	for_each_sibling_event(event, group_event)
-		event_update_userpage(event);
-}
-
 struct merge_sched_data {
 	int can_add_hw;
 	enum event_type_t event_type;
@@ -4146,29 +4181,38 @@ static int merge_sched_in(struct perf_event *event, void *data)
 	    !(msd->event_type & EVENT_GUEST))
 		return 0;
 
-	if (group_can_go_on(event, msd->can_add_hw)) {
-		if (!group_sched_in(event, ctx))
-			list_add_tail(&event->active_list, get_event_list(event));
+	if (group_can_go_on(event, msd->can_add_hw) &&
+	    !group_sched_in(event, ctx)) {
+		list_add_tail(&event->active_list, get_event_list(event));
+		return 0;
 	}
 
-	if (event->state == PERF_EVENT_STATE_INACTIVE) {
-		msd->can_add_hw = 0;
-		if (event->attr.pinned) {
-			perf_cgroup_event_disable(event, ctx);
-			perf_event_set_state(event, PERF_EVENT_STATE_ERROR);
+	/*
+	 * Partial group rollback in group_sched_in() may have consumed
+	 * pending_disable and moved the event to OFF.
+	 */
+	if (event->state <= PERF_EVENT_STATE_OFF)
+		return 0;
 
-			if (*perf_event_fasync(event))
-				event->pending_kill = POLL_ERR;
+	msd->can_add_hw = 0;
+	if (event->attr.pinned) {
+		perf_cgroup_event_disable(event, ctx);
+		perf_event_set_state(event, PERF_EVENT_STATE_ERROR);
 
-			event->pending_wakeup = 1;
-			irq_work_queue(&event->pending_irq);
-		} else {
-			struct perf_cpu_pmu_context *cpc = this_cpc(event->pmu_ctx->pmu);
+		if (*perf_event_fasync(event))
+			event->pending_kill = POLL_ERR;
 
-			event->pmu_ctx->rotate_necessary = 1;
-			perf_mux_hrtimer_restart(cpc);
-			group_update_userpage(event);
-		}
+		event->pending_wakeup = 1;
+		irq_work_queue(&event->pending_irq);
+	} else {
+		struct perf_cpu_pmu_context *cpc = this_cpc(event->pmu_ctx->pmu);
+
+		perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+		list_add_tail(&event->active_list,
+			      &event->pmu_ctx->flexible_inactive);
+		event->pmu_ctx->rotate_necessary = 1;
+		perf_mux_hrtimer_restart(cpc);
+		group_update_userpage(event);
 	}
 
 	return 0;
@@ -4694,10 +4738,10 @@ static int event_enable_on_exec(struct perf_event *event,
 		return 0;
 
 	event->attr.enable_on_exec = 0;
-	if (event->state >= PERF_EVENT_STATE_INACTIVE)
+	if (event->state >= PERF_EVENT_STATE_ON)
 		return 0;
 
-	perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+	perf_event_set_state(event, PERF_EVENT_STATE_ON);
 
 	return 1;
 }
@@ -5024,13 +5068,13 @@ again:
 		preempt_enable();
 		ret = data.ret;
 
-	} else if (state == PERF_EVENT_STATE_INACTIVE) {
+	} else if (state >= PERF_EVENT_STATE_ON) {
 		struct perf_event_context *ctx = event->ctx;
 		unsigned long flags;
 
 		raw_spin_lock_irqsave(&ctx->lock, flags);
-		state = event->state;
-		if (state != PERF_EVENT_STATE_INACTIVE) {
+		if (event->state != state) {
+			state = event->state;
 			raw_spin_unlock_irqrestore(&ctx->lock, flags);
 			goto again;
 		}
@@ -5071,6 +5115,7 @@ __perf_init_event_pmu_context(struct perf_event_pmu_context *epc, struct pmu *pm
 	INIT_LIST_HEAD(&epc->pmu_ctx_entry);
 	INIT_LIST_HEAD(&epc->pinned_active);
 	INIT_LIST_HEAD(&epc->flexible_active);
+	INIT_LIST_HEAD(&epc->flexible_inactive);
 	atomic_set(&epc->refcount, 1);
 }
 
@@ -5306,6 +5351,7 @@ static void put_pmu_ctx(struct perf_event_pmu_context *epc)
 
 	WARN_ON_ONCE(!list_empty(&epc->pinned_active));
 	WARN_ON_ONCE(!list_empty(&epc->flexible_active));
+	WARN_ON_ONCE(!list_empty(&epc->flexible_inactive));
 
 	raw_spin_unlock_irqrestore(&ctx->lock, flags);
 
@@ -9138,7 +9184,7 @@ perf_iterate_ctx(struct perf_event_context *ctx,
 
 	list_for_each_entry_rcu(event, &ctx->event_list, event_entry) {
 		if (!all) {
-			if (event->state < PERF_EVENT_STATE_INACTIVE)
+			if (event->state < PERF_EVENT_STATE_ON)
 				continue;
 			if (!event_filter_match(event))
 				continue;
@@ -9162,7 +9208,7 @@ static void perf_iterate_sb_cpu(perf_iterate_f output, void *data)
 		if (!smp_load_acquire(&event->ctx))
 			continue;
 
-		if (event->state < PERF_EVENT_STATE_INACTIVE)
+		if (event->state < PERF_EVENT_STATE_ON)
 			continue;
 		if (!event_filter_match(event))
 			continue;
@@ -13537,7 +13583,7 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	event->ns		= get_pid_ns(task_active_pid_ns(current));
 	event->id		= atomic64_inc_return(&perf_event_id);
 
-	event->state		= PERF_EVENT_STATE_INACTIVE;
+	event->state		= PERF_EVENT_STATE_ON;
 
 	if (parent_event)
 		event->event_caps = parent_event->event_caps;
@@ -14576,7 +14622,7 @@ static void __perf_pmu_install_event(struct pmu *pmu,
 	event->pmu_ctx = epc;
 
 	if (event->state >= PERF_EVENT_STATE_OFF)
-		event->state = PERF_EVENT_STATE_INACTIVE;
+		event->state = PERF_EVENT_STATE_ON;
 	perf_install_in_context(ctx, event, cpu);
 
 	/*
@@ -15014,8 +15060,8 @@ inherit_event(struct perf_event *parent_event,
 	 * not its attr.disabled bit.  We hold the parent's mutex,
 	 * so we won't race with perf_event_{en, dis}able_family.
 	 */
-	if (parent_state >= PERF_EVENT_STATE_INACTIVE)
-		child_event->state = PERF_EVENT_STATE_INACTIVE;
+	if (parent_state >= PERF_EVENT_STATE_ON)
+		child_event->state = PERF_EVENT_STATE_ON;
 	else
 		child_event->state = PERF_EVENT_STATE_OFF;
 
