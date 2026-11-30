@@ -203,6 +203,10 @@ struct drm_plane_state {
 	 *
 	 * Set by drivers to indicate the drm_atomic_helper_damage_iter_init()
 	 * helper that the @fb_damage_clips blob property should be ignored.
+	 * Like @fb_damage_clips, this only applies to the commit it is set
+	 * in: __drm_atomic_helper_plane_duplicate_state() clears it, so
+	 * drivers must set it again in each &drm_plane_helper_funcs.atomic_check
+	 * where damage clips should be ignored.
 	 *
 	 * See :ref:`damage_tracking_properties` for more information.
 	 */
