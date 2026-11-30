@@ -58,8 +58,13 @@ struct nlm_host *nlmclnt_init(const struct nlmclnt_initdata *nlm_init)
 				   nlm_init->net, nlm_init->cred);
 	if (host == NULL)
 		goto out_nohost;
-	if (host->h_rpcclnt == NULL && nlm_bind_host(host) == NULL)
-		goto out_nobind;
+	if (!host->h_rpcclnt) {
+		struct rpc_clnt *clnt = nlm_bind_host(host);
+
+		if (!clnt)
+			goto out_nobind;
+		rpc_release_client(clnt);
+	}
 
 	host->h_nlmclnt_ops = nlm_init->nlmclnt_ops;
 	return host;

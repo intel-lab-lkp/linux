@@ -93,6 +93,7 @@ struct nlm_host {
 				h_server     : 1, /* server side, not client side */
 				h_noresvport : 1,
 				h_inuse      : 1;
+	bool			h_shutdown;
 	wait_queue_head_t	h_gracewait;	/* wait while reclaiming */
 	struct rw_semaphore	h_rwsem;	/* Reboot recovery lock */
 	u32			h_state;	/* pseudo-state counter */

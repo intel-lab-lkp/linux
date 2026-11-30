@@ -288,7 +288,9 @@ nlmclnt_call(const struct cred *cred, struct nlm_rqst *req, u32 proc)
 		msg.rpc_proc = &clnt->cl_procinfo[proc];
 
 		/* Perform the RPC call. If an error occurs, try again */
-		if ((status = rpc_call_sync(clnt, &msg, 0)) < 0) {
+		status = rpc_call_sync(clnt, &msg, 0);
+		rpc_release_client(clnt);
+		if (status < 0) {
 			dprintk("lockd: rpc_call returned error %d\n", -status);
 			switch (status) {
 			case -EPROTONOSUPPORT:
@@ -344,6 +346,7 @@ static struct rpc_task *__nlm_async_call(struct nlm_rqst *req, u32 proc, struct 
 {
 	struct nlm_host	*host = req->a_host;
 	struct rpc_clnt	*clnt;
+	struct rpc_task	*task;
 	struct rpc_task_setup task_setup_data = {
 		.rpc_message = msg,
 		.callback_ops = tk_ops,
@@ -361,8 +364,10 @@ static struct rpc_task *__nlm_async_call(struct nlm_rqst *req, u32 proc, struct 
 	msg->rpc_proc = &clnt->cl_procinfo[proc];
 	task_setup_data.rpc_client = clnt;
 
-        /* bootstrap and kick off the async RPC call */
-	return rpc_run_task(&task_setup_data);
+	/* bootstrap and kick off the async RPC call */
+	task = rpc_run_task(&task_setup_data);
+	rpc_release_client(clnt);
+	return task;
 out_err:
 	tk_ops->rpc_release(req);
 	return ERR_PTR(-ENOLCK);

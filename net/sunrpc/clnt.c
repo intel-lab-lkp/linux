@@ -1048,6 +1048,7 @@ void rpc_hold_client(struct rpc_clnt *clnt)
 {
 	refcount_inc(&clnt->cl_count);
 }
+EXPORT_SYMBOL_GPL(rpc_hold_client);
 
 /**
  * rpc_release_client - release a reference on an rpc_clnt

@@ -146,6 +146,7 @@ static struct nlm_host *nlm_alloc_host(struct nlm_lookup_host_info *ni,
 	host->h_server     = ni->server;
 	host->h_noresvport = ni->noresvport;
 	host->h_inuse      = 0;
+	host->h_shutdown   = false;
 	init_waitqueue_head(&host->h_gracewait);
 	init_rwsem(&host->h_rwsem);
 	host->h_state      = 0;
@@ -386,7 +387,7 @@ struct nlm_host *nlmsvc_lookup_host(const struct svc_rqst *rqstp,
 
 	chain = &nlm_server_hosts[nlm_hash_address(ni.sap)];
 	hlist_for_each_entry(host, chain, h_hash) {
-		if (host->net != net)
+		if (host->net != net || host->h_shutdown)
 			continue;
 		if (!rpc_cmp_addr(nlm_addr(host), ni.sap))
 			continue;
@@ -463,6 +464,11 @@ nlm_bind_host(struct nlm_host *host)
 	/* Lock host handle */
 	mutex_lock(&host->h_mutex);
 
+	if (host->h_shutdown) {
+		clnt = NULL;
+		goto out_unlock;
+	}
+
 	/* If we've already created an RPC client, check whether
 	 * RPC rebind is required
 	 */
@@ -513,6 +519,9 @@ nlm_bind_host(struct nlm_host *host)
 		}
 	}
 
+	if (clnt)
+		rpc_hold_client(clnt);
+out_unlock:
 	mutex_unlock(&host->h_mutex);
 	return clnt;
 }
@@ -650,13 +659,18 @@ nlm_shutdown_hosts_net(struct net *net)
 	dprintk("lockd: nuking all hosts in net %x...\n",
 		net ? net->ns.inum : 0);
 	for_each_host(host, chain, nlm_server_hosts) {
+		struct rpc_clnt *clnt;
+
 		if (net && host->net != net)
 			continue;
 		host->h_expires = jiffies - 1;
-		if (host->h_rpcclnt) {
-			rpc_shutdown_client(host->h_rpcclnt);
-			host->h_rpcclnt = NULL;
-		}
+		mutex_lock(&host->h_mutex);
+		host->h_shutdown = true;
+		clnt = host->h_rpcclnt;
+		host->h_rpcclnt = NULL;
+		mutex_unlock(&host->h_mutex);
+		if (clnt)
+			rpc_shutdown_client(clnt);
 		nlmsvc_free_host_resources(host);
 	}
 
