@@ -1464,7 +1464,10 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 		    (params->clear_feature_incompat_mask &
 		     ~EXT4_TUNE_CLEAR_INCOMPAT_SUPP) ||
 		    (params->clear_feature_ro_compat_mask &
-		     ~EXT4_TUNE_CLEAR_RO_COMPAT_SUPP))
+		     ~EXT4_TUNE_CLEAR_RO_COMPAT_SUPP) ||
+		    (params->set_feature_incompat_mask &
+		     EXT4_FEATURE_INCOMPAT_CASEFOLD &&
+		     !sb->s_encoding))
 			return -EOPNOTSUPP;
 
 		/*
