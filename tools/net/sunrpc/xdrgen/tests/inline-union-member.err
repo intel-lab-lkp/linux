@@ -1,0 +1,2 @@
+inline-union-member.x:2:2: semantic error
+inline struct, enum and union types are not supported; define a named type
