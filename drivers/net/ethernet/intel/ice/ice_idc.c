@@ -299,9 +299,10 @@ int ice_plug_aux_dev(struct ice_pf *pf)
 	int ret;
 
 	/* if this PF doesn't support a technology that requires auxiliary
-	 * devices, then gracefully exit
+	 * devices, or it was disabled via enable_rdma in runtime cmode,
+	 * then gracefully exit
 	 */
-	if (!ice_is_rdma_ena(pf))
+	if (!ice_is_rdma_ena(pf) || test_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags))
 		return 0;
 
 	cdev = pf->cdev_info;

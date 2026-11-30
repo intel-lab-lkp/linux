@@ -22,6 +22,13 @@ Parameters
    * - ``enable_iwarp``
      - runtime
      - mutually exclusive with ``enable_roce``
+   * - ``enable_rdma``
+     - driverinit, runtime
+     - Controls whether the RDMA auxiliary device (irdma) is instantiated.
+       In runtime mode it is unplugged or plugged again without reloading
+       the PF, so the netdev and its configuration stay. Enabling it in
+       runtime mode requires it to be enabled in driverinit mode, and a
+       reload resets the runtime mode to the driverinit value.
    * - ``tx_scheduling_layers``
      - permanent
      - The ice hardware uses hierarchical scheduling for Tx with a fixed

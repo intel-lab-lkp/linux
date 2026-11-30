@@ -1268,6 +1268,9 @@ static int ice_devlink_reinit_up(struct ice_pf *pf)
 	if (err)
 		goto unroll_pf_init;
 
+	/* a reload resets enable_rdma to its driverinit value */
+	clear_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags);
+
 	/* No need to take devl_lock, it's already taken by devlink API */
 	err = ice_load(pf);
 	if (err)
@@ -1626,6 +1629,62 @@ ice_devlink_msix_min_pf_validate(struct devlink *devlink, u32 id,
 	return 0;
 }
 
+static int ice_devlink_enable_rdma_get(struct devlink *devlink, u32 id,
+				       struct devlink_param_gset_ctx *ctx,
+				       struct netlink_ext_ack *extack)
+{
+	struct ice_pf *pf = devlink_priv(devlink);
+
+	ctx->val.vbool = ice_is_rdma_ena(pf) &&
+			 !test_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags);
+
+	return 0;
+}
+
+/*
+ * In runtime cmode the RDMA auxiliary device is unplugged or plugged
+ * again, without reloading the PF, so the netdev and its configuration
+ * stay. While it is disabled, ice_plug_aux_dev() does nothing, e.g. after
+ * a reset or when switching between RoCEv2 and iWARP. A reload resets it
+ * to the value of the driverinit cmode.
+ */
+static int ice_devlink_enable_rdma_set(struct devlink *devlink, u32 id,
+				       struct devlink_param_gset_ctx *ctx,
+				       struct netlink_ext_ack *extack)
+{
+	struct ice_pf *pf = devlink_priv(devlink);
+	bool disable = !ctx->val.vbool;
+	int ret;
+
+	if (!disable && !ice_is_rdma_ena(pf)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "RDMA is disabled in driverinit cmode, enable it there and reload");
+		return -EOPNOTSUPP;
+	}
+
+	if (test_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags) == disable)
+		return 0;
+
+	if (disable) {
+		set_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags);
+		ice_unplug_aux_dev(pf);
+		return 0;
+	}
+
+	if (!pf->cdev_info || !pf->cdev_info->rdma_protocol) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Neither enable_roce nor enable_iwarp is set");
+		return -EOPNOTSUPP;
+	}
+
+	clear_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags);
+	ret = ice_plug_aux_dev(pf);
+	if (ret)
+		set_bit(ICE_FLAG_RDMA_RUNTIME_DIS, pf->flags);
+
+	return ret;
+}
+
 static int ice_devlink_enable_rdma_validate(struct devlink *devlink, u32 id,
 					    union devlink_param_value *val,
 					    struct netlink_ext_ack *extack)
@@ -1654,8 +1713,11 @@ static const struct devlink_param ice_dvl_rdma_params[] = {
 			      ice_devlink_enable_iw_get,
 			      ice_devlink_enable_iw_set,
 			      ice_devlink_enable_iw_validate),
-	DEVLINK_PARAM_GENERIC(ENABLE_RDMA, BIT(DEVLINK_PARAM_CMODE_DRIVERINIT),
-			      NULL, NULL, ice_devlink_enable_rdma_validate),
+	DEVLINK_PARAM_GENERIC(ENABLE_RDMA, BIT(DEVLINK_PARAM_CMODE_DRIVERINIT) |
+			      BIT(DEVLINK_PARAM_CMODE_RUNTIME),
+			      ice_devlink_enable_rdma_get,
+			      ice_devlink_enable_rdma_set,
+			      ice_devlink_enable_rdma_validate),
 };
 
 static const struct devlink_param ice_dvl_msix_params[] = {
