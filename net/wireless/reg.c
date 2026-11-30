@@ -2385,10 +2385,15 @@ static bool reg_wdev_chan_valid(struct wiphy *wiphy, struct wireless_dev *wdev)
 
 	/* NAN doesn't have links, handle it separately */
 	if (iftype == NL80211_IFTYPE_NAN) {
+		struct cfg80211_beaconing_check_config config = {
+			.iftype = NL80211_IFTYPE_NAN,
+			.reg_power = IEEE80211_REG_VLP_AP,
+		};
+
 		for (int i = 0; i < wdev->u.nan.n_channels; i++) {
-			ret = cfg80211_reg_can_beacon(wiphy,
-						      &wdev->u.nan.chandefs[i],
-						      NL80211_IFTYPE_NAN);
+			chandef = wdev->u.nan.chandefs[i];
+			ret = cfg80211_reg_check_beaconing(wiphy, &chandef,
+							   &config);
 			if (!ret)
 				return false;
 		}

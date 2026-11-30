@@ -3331,6 +3331,10 @@ enum nl80211_commands {
  *	specification Table 93 (NAN Availability attribute format). Required with
  *	%NL80211_CMD_NAN_SET_LOCAL_SCHED to provide the raw NAN Availability
  *	attribute. Used by the device to publish Schedule Update NAFs.
+ *	The blob may hold more than one attribute, each either a NAN
+ *	Availability attribute (ID 0x12) or a NAN Availability Extension
+ *	attribute (ID 0x32), which the Wi-Fi Aware R5 specification addendum
+ *	defines for 320 MHz channels.
  * @NL80211_ATTR_NAN_SCHED_DEFERRED: Flag attribute used with
  *	%NL80211_CMD_NAN_SET_LOCAL_SCHED. When present, the command is a
  *	request from the device to perform an announced schedule update. This
@@ -8117,6 +8121,7 @@ enum nl80211_nan_match_attributes {
  *	The allowed values are 5220 (channel 44) or 5745 (channel 149).
  *	If not present, channel 149 is used if allowed, otherwise channel 44
  *	will be selected. The value is in MHz (u16).
+ *	This attribute isn't valid on 6 GHz, which has no NAN discovery channel.
  * @NL80211_NAN_BAND_CONF_RSSI_CLOSE: RSSI close threshold used for NAN state
  *	transition algorithm as described in chapters 3.3.6 and 3.3.7 "NAN
  *	Device Role and State Transition" of Wi-Fi Aware (TM) Specification

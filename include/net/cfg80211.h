@@ -4206,6 +4206,7 @@ struct cfg80211_qos_map {
  *	channel 6. For 5 GHz band, the channel is either 44 or 149, according
  *	to the regulatory constraints. If chan pointer is NULL the entire band
  *	configuration entry is considered invalid and should not be used.
+ *	It is never set for 6 GHz, which has no NAN discovery channel.
  * @rssi_close: RSSI close threshold used for NAN state transition algorithm
  *	as described in chapters 3.3.6 and 3.3.7 "NAN Device Role and State
  *	Transition" of Wi-Fi Aware Specification v4.0. If not
@@ -7035,6 +7036,9 @@ struct wiphy_nan_capa {
  *	bitmap of &enum nl80211_band values.  For instance, for
  *	NL80211_BAND_2GHZ, bit 0 would be set
  *	(i.e. BIT(NL80211_BAND_2GHZ)).
+ *	Setting 6 GHz allows 6 GHz channels in NAN schedules. A NO_IR 6 GHz
+ *	channel is accepted only if VLP AP operation is allowed on it, and the
+ *	device then has to use VLP transmit power on it.
  * @nan_capa: NAN capabilities
  *
  * @txq_limit: configuration of internal TX queue frame limit

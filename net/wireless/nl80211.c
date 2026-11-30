@@ -529,30 +529,42 @@ static int validate_nan_avail_blob(const struct nlattr *attr,
 {
 	const u8 *data = nla_data(attr);
 	unsigned int len = nla_len(attr);
-	u16 attr_len;
+	unsigned int pos = 0;
 
-	/* Need at least: Attr ID (1) + Length (2) */
-	if (len < 3) {
-		NL_SET_ERR_MSG_FMT(extack,
-				   "NAN Availability: Too short (need at least 3 bytes, have %u)",
-				   len);
+	if (!len) {
+		NL_SET_ERR_MSG(extack, "NAN Availability: Empty blob");
 		return -EINVAL;
 	}
 
-	if (data[0] != 0x12) {
-		NL_SET_ERR_MSG_FMT(extack,
-				   "NAN Availability: Invalid Attribute ID 0x%02x (expected 0x12)",
-				   data[0]);
-		return -EINVAL;
-	}
+	while (pos < len) {
+		unsigned int remaining = len - pos;
+		u16 attr_len;
 
-	attr_len = get_unaligned_le16(&data[1]);
+		/* Need at least: Attr ID (1) + Length (2) */
+		if (remaining < 3) {
+			NL_SET_ERR_MSG_FMT(extack,
+					   "NAN Availability: Incomplete attribute header (need 3 bytes, have %u)",
+					   remaining);
+			return -EINVAL;
+		}
 
-	if (attr_len != len - 3) {
-		NL_SET_ERR_MSG_FMT(extack,
-				   "NAN Availability: Length field (%u) doesn't match data length (%u)",
-				   attr_len, len - 3);
-		return -EINVAL;
+		/* NAN Availability or NAN Availability Extension attribute */
+		if (data[pos] != 0x12 && data[pos] != 0x32) {
+			NL_SET_ERR_MSG_FMT(extack,
+					   "NAN Availability: Invalid Attribute ID 0x%02x (expected 0x12 or 0x32)",
+					   data[pos]);
+			return -EINVAL;
+		}
+
+		attr_len = get_unaligned_le16(&data[pos + 1]);
+		if (attr_len > remaining - 3) {
+			NL_SET_ERR_MSG_FMT(extack,
+					   "NAN Availability: Length field (%u) exceeds remaining data (%u)",
+					   attr_len, remaining - 3);
+			return -EINVAL;
+		}
+
+		pos += 3 + attr_len;
 	}
 
 	return 0;
@@ -18393,6 +18405,10 @@ static int nl80211_parse_nan_channel(struct cfg80211_registered_device *rdev,
 {
 	struct nlattr **channel_parsed __free(kfree) = NULL;
 	struct cfg80211_chan_def chandef;
+	struct cfg80211_beaconing_check_config config = {
+		.iftype = NL80211_IFTYPE_NAN,
+		.reg_power = IEEE80211_REG_VLP_AP,
+	};
 	u8 n_rx_nss;
 	int ret;
 
@@ -18410,14 +18426,15 @@ static int nl80211_parse_nan_channel(struct cfg80211_registered_device *rdev,
 	if (ret)
 		return ret;
 
-	if (chandef.chan->band == NL80211_BAND_6GHZ) {
+	if (chandef.chan->band == NL80211_BAND_6GHZ &&
+	    !(rdev->wiphy.nan_supported_bands & BIT(NL80211_BAND_6GHZ))) {
 		NL_SET_ERR_MSG(info->extack,
-			       "6 GHz band is not supported");
+			       "6 GHz band is not supported for NAN");
 		return -EOPNOTSUPP;
 	}
 
-	if (!cfg80211_reg_can_beacon(&rdev->wiphy, &chandef,
-				     NL80211_IFTYPE_NAN)) {
+	/* A NO_IR 6 GHz channel can be used if VLP AP operation is allowed */
+	if (!cfg80211_reg_check_beaconing(&rdev->wiphy, &chandef, &config)) {
 		NL_SET_ERR_MSG_ATTR(info->extack, channel,
 				    "Channel in NAN schedule is not allowed for NAN operation");
 		return -EINVAL;
