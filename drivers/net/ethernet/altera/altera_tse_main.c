@@ -157,8 +157,8 @@ static int altera_tse_mdio_create(struct net_device *dev, unsigned int id)
 
 	ret = of_mdiobus_register(mdio, mdio_node);
 	if (ret != 0) {
-		netdev_err(dev, "Cannot register MDIO bus %s\n",
-			   mdio->id);
+		dev_err_probe(&dev->dev, ret, "Cannot register MDIO bus %s\n",
+			      mdio->id);
 		goto out_free_mdio;
 	}
 	of_node_put(mdio_node);

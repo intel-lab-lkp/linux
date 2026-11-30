@@ -564,7 +564,7 @@ static int oa_tc6_mdiobus_register(struct oa_tc6 *tc6)
 
 	ret = mdiobus_register(tc6->mdiobus);
 	if (ret) {
-		netdev_err(tc6->netdev, "Could not register MDIO bus\n");
+		dev_err_probe(&tc6->netdev->dev, ret, "Could not register MDIO bus\n");
 		mdiobus_free(tc6->mdiobus);
 		return ret;
 	}

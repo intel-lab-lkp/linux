@@ -99,7 +99,7 @@ static int thunder_mdiobus_pci_probe(struct pci_dev *pdev,
 
 		err = of_mdiobus_register(bus->mii_bus, node);
 		if (err)
-			dev_err(&pdev->dev, "of_mdiobus_register failed\n");
+			dev_err_probe(&pdev->dev, err, "of_mdiobus_register failed\n");
 
 		dev_info(&pdev->dev, "Added bus at %llx\n", r.start);
 		if (i >= ARRAY_SIZE(nexus->buses))

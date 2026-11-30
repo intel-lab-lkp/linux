@@ -2134,7 +2134,7 @@ static int lan78xx_mdio_init(struct lan78xx_net *dev)
 	ret = of_mdiobus_register(dev->mdiobus, node);
 	of_node_put(node);
 	if (ret) {
-		netdev_err(dev->net, "can't register MDIO bus\n");
+		dev_err_probe(&dev->net->dev, ret, "can't register MDIO bus\n");
 		goto exit1;
 	}
 

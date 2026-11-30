@@ -1241,7 +1241,7 @@ static int smsc95xx_bind(struct usbnet *dev, struct usb_interface *intf)
 
 	ret = mdiobus_register(pdata->mdiobus);
 	if (ret) {
-		netdev_err(dev->net, "Could not register MDIO bus\n");
+		dev_err_probe(&dev->net->dev, ret, "Could not register MDIO bus\n");
 		goto free_mdio;
 	}
 

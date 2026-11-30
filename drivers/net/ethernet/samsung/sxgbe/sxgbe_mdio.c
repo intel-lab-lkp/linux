@@ -229,7 +229,7 @@ int sxgbe_mdio_register(struct net_device *ndev)
 	/* register with kernel subsystem */
 	err = mdiobus_register(mdio_bus);
 	if (err != 0) {
-		netdev_err(ndev, "mdiobus register failed\n");
+		dev_err_probe(&ndev->dev, err, "mdiobus register failed\n");
 		goto mdiobus_err;
 	}
 

@@ -1207,7 +1207,7 @@ static int ethoc_probe(struct platform_device *pdev)
 
 	ret = mdiobus_register(priv->mdio);
 	if (ret) {
-		dev_err(&netdev->dev, "failed to register MDIO bus\n");
+		dev_err_probe(&netdev->dev, ret, "failed to register MDIO bus\n");
 		goto free3;
 	}
 

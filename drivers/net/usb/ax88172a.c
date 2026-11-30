@@ -79,7 +79,7 @@ static int ax88172a_init_mdio(struct usbnet *dev)
 
 	ret = mdiobus_register(priv->mdio);
 	if (ret) {
-		netdev_err(dev->net, "Could not register MDIO bus\n");
+		dev_err_probe(&dev->net->dev, ret, "Could not register MDIO bus\n");
 		goto mfree;
 	}
 
