@@ -1128,6 +1128,7 @@ retry:
 		struct folio *folio;
 		enum folio_references references = FOLIOREF_RECLAIM;
 		bool dirty, writeback;
+		bool new_swap = false;
 		unsigned int nr_pages;
 
 		cond_resched();
@@ -1331,6 +1332,19 @@ retry:
 				    split_folio_to_list(folio, folio_list))
 					goto activate_locked;
 			}
+			/*
+			 * If nothing maps the folio, its last mapping went
+			 * away, usually because its process exited, and no page
+			 * table or shmem entry refers to it. It is freed when
+			 * the last reference goes away. Giving it swap would
+			 * only leave it in the swap cache if something else
+			 * still holds a reference. KSM can map a KSM folio
+			 * again; a later pass swaps it out then. This comes
+			 * after the split above, so it also skips an unmapped
+			 * first page of a partially mapped folio.
+			 */
+			if (!folio_mapped(folio))
+				goto keep_locked;
 			ret = folio_alloc_swap(folio);
 			if (ret) {
 				int __maybe_unused order = folio_order(folio);
@@ -1366,6 +1380,7 @@ retry:
 			 * flag for the folio solves the problem.
 			 */
 			folio_mark_dirty(folio);
+			new_swap = true;
 		}
 
 		/*
@@ -1418,6 +1433,17 @@ retry:
 				goto activate_locked;
 			}
 		}
+
+		/*
+		 * If the folio got swap above but is an orphan now, its last
+		 * mapping went away in the meantime, before try_to_unmap() or
+		 * while it ran. No swap count will drop for it, and the
+		 * unmapping task's free_swap_cache() found it either not yet
+		 * in the swap cache or locked by us; it may have queued it.
+		 * Free the slots and keep the folio, as above.
+		 */
+		if (new_swap && folio_free_orphan_swap(folio))
+			goto keep_locked;
 
 		/*
 		 * Folio is unmapped now so it cannot be newly pinned anymore.
