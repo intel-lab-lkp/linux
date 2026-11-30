@@ -1287,7 +1287,10 @@ struct journal_s
 	 * @j_fc_cleanup_callback:
 	 *
 	 * Clean-up after fast commit or full commit. JBD2 calls this function
-	 * after every commit operation.
+	 * after every commit operation. When set, the callback is responsible
+	 * for clearing JBD2_FULL_COMMIT_ONGOING (if @full is non-zero) or
+	 * JBD2_FAST_COMMIT_ONGOING (if @full is zero) under @j_state_lock once
+	 * queue cleanup and staging-queue splicing have completed.
 	 */
 	void (*j_fc_cleanup_callback)(struct journal_s *journal, int full, tid_t tid);
 

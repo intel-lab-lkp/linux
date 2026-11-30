@@ -754,13 +754,18 @@ EXPORT_SYMBOL(jbd2_fc_begin_commit);
  */
 static int __jbd2_fc_end_commit(journal_t *journal, tid_t tid, bool fallback)
 {
-	if (journal->j_fc_cleanup_callback)
-		journal->j_fc_cleanup_callback(journal, 0, tid);
-	write_lock(&journal->j_state_lock);
-	journal->j_flags &= ~JBD2_FAST_COMMIT_ONGOING;
-	if (fallback)
+	if (fallback) {
+		write_lock(&journal->j_state_lock);
 		journal->j_flags |= JBD2_FULL_COMMIT_ONGOING;
-	write_unlock(&journal->j_state_lock);
+		write_unlock(&journal->j_state_lock);
+	}
+	if (journal->j_fc_cleanup_callback) {
+		journal->j_fc_cleanup_callback(journal, 0, tid);
+	} else {
+		write_lock(&journal->j_state_lock);
+		journal->j_flags &= ~JBD2_FAST_COMMIT_ONGOING;
+		write_unlock(&journal->j_state_lock);
+	}
 	wake_up(&journal->j_fc_wait);
 	if (fallback)
 		return jbd2_complete_transaction(journal, tid);
