@@ -5221,6 +5221,12 @@ static const struct alg_test_desc alg_test_descs[] = {
 			.cipher = __VECS(aes_ctr_rfc3686_tv_template)
 		}
 	}, {
+		.alg = "rfc3686(ctr(aria))",
+		.test = alg_test_skcipher,
+		.suite = {
+			.cipher = __VECS(aria_ctr_rfc3686_tv_template)
+		}
+	}, {
 		.alg = "rfc3686(ctr(sm4))",
 		.test = alg_test_skcipher,
 		.suite = {
@@ -5234,6 +5240,17 @@ static const struct alg_test_desc alg_test_descs[] = {
 		.suite = {
 			.aead = {
 				____VECS(aes_gcm_rfc4106_tv_template),
+				.einval_allowed = 1,
+				.aad_iv = 1,
+			}
+		}
+	}, {
+		.alg = "rfc4106(gcm(aria))",
+		.generic_driver = "rfc4106(gcm_base(ctr(aria-generic),ghash-lib))",
+		.test = alg_test_aead,
+		.suite = {
+			.aead = {
+				____VECS(aria_gcm_rfc4106_tv_template),
 				.einval_allowed = 1,
 				.aad_iv = 1,
 			}
