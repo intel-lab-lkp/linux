@@ -259,14 +259,6 @@ enum outp_drv_mode {
 	CMOS_CONF9
 };
 
-enum ref_sel_mode {
-	NONEREVERTIVE_STAY_ON_REFB,
-	REVERT_TO_REFA,
-	SELECT_REFA,
-	SELECT_REFB,
-	EXT_REF_SEL
-};
-
 /**
  * struct ad9523_channel_spec - Output channel configuration
  *
@@ -295,15 +287,6 @@ struct ad9523_channel_spec {
 	unsigned char divider_phase;
 	unsigned short channel_divider;
 	char extended_name[16];
-};
-
-enum pll1_rzero_resistor {
-	RZERO_883_OHM,
-	RZERO_677_OHM,
-	RZERO_341_OHM,
-	RZERO_135_OHM,
-	RZERO_10_OHM,
-	RZERO_USE_EXT_RES = 8,
 };
 
 enum rpole2_resistor {
@@ -339,23 +322,8 @@ enum cpole1_capacitor {
  * struct ad9523_config - device configuration
  *
  * @vcxo_freq: External VCXO frequency in Hz
- * @refa_diff_rcv_en: REFA differential/single-ended input selection.
- * @refb_diff_rcv_en: REFB differential/single-ended input selection.
- * @zd_in_diff_en: Zero Delay differential/single-ended input selection.
  * @osc_in_diff_en: OSC differential/ single-ended input selection.
- * @refa_cmos_neg_inp_en: REFA single-ended neg./pos. input enable.
- * @refb_cmos_neg_inp_en: REFB single-ended neg./pos. input enable.
- * @zd_in_cmos_neg_inp_en: Zero Delay single-ended neg./pos. input enable.
  * @osc_in_cmos_neg_inp_en: OSC single-ended neg./pos. input enable.
- * @refa_r_div: PLL1 10-bit REFA R divider.
- * @refb_r_div: PLL1 10-bit REFB R divider.
- * @pll1_feedback_div: PLL1 10-bit Feedback N divider.
- * @pll1_charge_pump_current_nA: Magnitude of PLL1 charge pump current (nA).
- * @zero_delay_mode_internal_en: Internal, external Zero Delay mode selection.
- * @osc_in_feedback_en: PLL1 feedback path, local feedback from
- *			the OSC_IN receiver or zero delay mode
- * @pll1_loop_filter_rzero: PLL1 Loop Filter Zero Resistor selection.
- * @ref_mode: Reference selection mode.
  * @pll2_charge_pump_current_nA: Magnitude of PLL2 charge pump current (nA).
  * @pll2_ndiv_a_cnt: PLL2 Feedback N-divider, A Counter, range 0..4.
  * @pll2_ndiv_b_cnt: PLL2 Feedback N-divider, B Counter, range 0..63.
@@ -376,31 +344,13 @@ struct ad9523_config {
 	unsigned long vcxo_freq;
 
 	/* Differential/ Single-Ended Input Configuration */
-	bool refa_diff_rcv_en;
-	bool refb_diff_rcv_en;
-	bool zd_in_diff_en;
 	bool osc_in_diff_en;
 
 	/*
 	 * Valid if differential input disabled
 	 * if false defaults to pos input
 	 */
-	bool refa_cmos_neg_inp_en;
-	bool refb_cmos_neg_inp_en;
-	bool zd_in_cmos_neg_inp_en;
 	bool osc_in_cmos_neg_inp_en;
-
-	/* PLL1 Setting */
-	unsigned short refa_r_div;
-	unsigned short refb_r_div;
-	unsigned short pll1_feedback_div;
-	unsigned short pll1_charge_pump_current_nA;
-	bool zero_delay_mode_internal_en;
-	bool osc_in_feedback_en;
-	enum pll1_rzero_resistor pll1_loop_filter_rzero;
-
-	/* Reference */
-	enum ref_sel_mode ref_mode;
 
 	/* PLL2 Setting */
 	unsigned int pll2_charge_pump_current_nA;
@@ -956,63 +906,29 @@ static int ad9523_setup(struct iio_dev *indio_dev)
 		return ret;
 
 	/*
-	 * PLL1 Setup
+	 * PLL1 Setup: only single loop mode is supported, so PLL1 is bypassed
+	 * and OSC_IN directly feeds PLL2. The rest of PLL1 is left at its
+	 * reset values as it is not used.
 	 */
-	ret = ad9523_write(indio_dev, AD9523_PLL1_REF_A_DIVIDER,
-		cfg->refa_r_div);
-	if (ret < 0)
-		return ret;
-
-	ret = ad9523_write(indio_dev, AD9523_PLL1_REF_B_DIVIDER,
-		cfg->refb_r_div);
-	if (ret < 0)
-		return ret;
-
-	ret = ad9523_write(indio_dev, AD9523_PLL1_FEEDBACK_DIVIDER,
-		cfg->pll1_feedback_div);
-	if (ret < 0)
-		return ret;
-
 	ret = ad9523_write(indio_dev, AD9523_PLL1_CHARGE_PUMP_CTRL,
-		AD9523_PLL1_CHARGE_PUMP_CURRENT_nA(cfg->pll1_charge_pump_current_nA) |
-		AD9523_PLL1_CHARGE_PUMP_MODE_NORMAL |
-		AD9523_PLL1_BACKLASH_PW_MIN);
+			   AD9523_PLL1_CHARGE_PUMP_TRISTATE);
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_INPUT_RECEIVERS_CTRL,
-		AD_IF(refa_diff_rcv_en, AD9523_PLL1_REFA_RCV_EN) |
-		AD_IF(refb_diff_rcv_en, AD9523_PLL1_REFB_RCV_EN) |
+		AD9523_PLL1_REFA_REFB_PWR_CTRL_EN |
 		AD_IF(osc_in_diff_en, AD9523_PLL1_OSC_IN_DIFF_EN) |
 		AD_IF(osc_in_cmos_neg_inp_en,
-		      AD9523_PLL1_OSC_IN_CMOS_NEG_INP_EN) |
-		AD_IF(refa_diff_rcv_en, AD9523_PLL1_REFA_DIFF_RCV_EN) |
-		AD_IF(refb_diff_rcv_en, AD9523_PLL1_REFB_DIFF_RCV_EN));
+		      AD9523_PLL1_OSC_IN_CMOS_NEG_INP_EN));
 	if (ret < 0)
 		return ret;
 
 	ret = ad9523_write(indio_dev, AD9523_PLL1_REF_CTRL,
-		AD_IF(zd_in_diff_en, AD9523_PLL1_ZD_IN_DIFF_EN) |
-		AD_IF(zd_in_cmos_neg_inp_en,
-		      AD9523_PLL1_ZD_IN_CMOS_NEG_INP_EN) |
-		AD_IF(zero_delay_mode_internal_en,
-		      AD9523_PLL1_ZERO_DELAY_MODE_INT) |
-		AD_IF(osc_in_feedback_en, AD9523_PLL1_OSC_IN_PLL_FEEDBACK_EN) |
-		AD_IF(refa_cmos_neg_inp_en, AD9523_PLL1_REFA_CMOS_NEG_INP_EN) |
-		AD_IF(refb_cmos_neg_inp_en, AD9523_PLL1_REFB_CMOS_NEG_INP_EN));
+			   AD9523_PLL1_BYPASS_FEEDBACK_DIV_EN |
+			   AD9523_PLL1_ZERO_DELAY_MODE_INT);
 	if (ret < 0)
 		return ret;
 
-	ret = ad9523_write(indio_dev, AD9523_PLL1_MISC_CTRL,
-		AD9523_PLL1_REFB_INDEP_DIV_CTRL_EN |
-		AD9523_PLL1_REF_MODE(cfg->ref_mode));
-	if (ret < 0)
-		return ret;
-
-	ret = ad9523_write(indio_dev, AD9523_PLL1_LOOP_FILTER_CTRL,
-		AD9523_PLL1_LOOP_FILTER_RZERO(cfg->pll1_loop_filter_rzero));
-	if (ret < 0)
-		return ret;
 	/*
 	 * PLL2 Setup
 	 */
