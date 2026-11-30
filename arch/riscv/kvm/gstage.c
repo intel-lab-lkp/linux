@@ -530,6 +530,8 @@ static inline void clear_huge_mask(unsigned long *mask, unsigned long page_size,
 bool kvm_riscv_gstage_wp_pt_masked(struct kvm_gstage *gstage, gfn_t base_gfn,
 				   unsigned long mask)
 {
+	gfn_t leaf_anchor_gfn = 0;
+	pte_t *leaf_anchor = NULL;
 	unsigned long page_size;
 	bool flush = false;
 	bool found_leaf;
@@ -538,10 +540,44 @@ bool kvm_riscv_gstage_wp_pt_masked(struct kvm_gstage *gstage, gfn_t base_gfn,
 	gpa_t addr = 0;
 	int ret;
 
+	/* A one-bit mask has no subsequent lookup to reuse. */
+	if (mask && !(mask & (mask - 1))) {
+		gpa_t gpa = (base_gfn + __ffs(mask)) << PAGE_SHIFT;
+		unsigned long leaf_size;
+		pte_t *entry;
+		u32 level;
+
+		if (!kvm_riscv_gstage_get_leaf(gstage, gpa, &entry, &level))
+			return false;
+		if (level) {
+			if (gstage_level_to_page_size(gstage, level, &leaf_size))
+				return false;
+			gpa = ALIGN_DOWN(gpa, leaf_size);
+		}
+		return kvm_riscv_gstage_op_pte(gstage, gpa, entry, level,
+					     GSTAGE_OP_WP);
+	}
+
 	while (mask) {
 		addr = (base_gfn + __ffs(mask)) << PAGE_SHIFT;
 
-		found_leaf = kvm_riscv_gstage_get_leaf(gstage, addr, &ptep, &ptep_level);
+		{
+			gfn_t gfn = addr >> PAGE_SHIFT;
+
+			if (leaf_anchor && gfn / PTRS_PER_PTE ==
+					   leaf_anchor_gfn / PTRS_PER_PTE) {
+				ptep = leaf_anchor + (gfn - leaf_anchor_gfn);
+				ptep_level = 0;
+				found_leaf = gstage_pte_leaf(ptep);
+			} else {
+				found_leaf = kvm_riscv_gstage_get_leaf(gstage, addr,
+								      &ptep, &ptep_level);
+				if (found_leaf && !ptep_level) {
+					leaf_anchor = ptep;
+					leaf_anchor_gfn = gfn;
+				}
+			}
+		}
 		ret = gstage_level_to_page_size(gstage, ptep_level, &page_size);
 		if (ret)
 			break;
