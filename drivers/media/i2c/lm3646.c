@@ -368,8 +368,11 @@ static int lm3646_probe(struct i2c_client *client)
 		return rval;
 
 	rval = lm3646_init_device(flash);
-	if (rval < 0)
+	if (rval < 0) {
+		v4l2_ctrl_handler_free(&flash->ctrls_led);
+		media_entity_cleanup(&flash->subdev_led.entity);
 		return rval;
+	}
 
 	i2c_set_clientdata(client, flash);
 
