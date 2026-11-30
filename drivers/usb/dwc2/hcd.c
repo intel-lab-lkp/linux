@@ -5322,6 +5322,16 @@ int dwc2_hcd_init(struct dwc2_hsotg *hsotg)
 		otg_set_host(hsotg->uphy->otg, &hcd->self);
 
 	/*
+	 * With a role switch, the PHY mode is set by the dwc2 DRD code
+	 * according to the role. Without this flag, usb_add_hcd() would
+	 * set the PHY to host mode and override the role chosen at boot.
+	 * Skipping is safe because dwc2_lowlevel_hw_enable() already
+	 * initializes and powers on the PHY.
+	 */
+	if (hsotg->role_sw)
+		hcd->skip_phy_initialization = 1;
+
+	/*
 	 * Finish generic HCD initialization and start the HCD. This function
 	 * allocates the DMA buffer pool, registers the USB bus, requests the
 	 * IRQ line, and calls hcd_start method.
