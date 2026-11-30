@@ -1435,6 +1435,8 @@ patternProperties:
     description: Raydium Semiconductor Corp.
   "^raystar,.*":
     description: Raystar Optronics, Inc.
+  "^razer,.*":
+    description: Razer Inc.
   "^rda,.*":
     description: Unisoc Communications, Inc.
   "^realtek,.*":
