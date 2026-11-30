@@ -34,6 +34,7 @@
 #include <linux/dmi.h>
 #include <linux/acpi.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/platform_data/x86/amd-fch.h>
 
 #include "i2c-piix4.h"
@@ -153,6 +154,7 @@ struct i2c_piix4_adapdata {
 	/* SB800 */
 	bool sb800_main;
 	bool notify_imc;
+	bool fch_reset;
 	u8 port;		/* Port number, shifted */
 	struct sb800_mmio_cfg mmio_cfg;
 };
@@ -770,6 +772,43 @@ int piix4_sb800_port_sel(u8 port, struct sb800_mmio_cfg *mmio_cfg)
 EXPORT_SYMBOL_NS_GPL(piix4_sb800_port_sel, "PIIX4_SMBUS");
 
 /*
+ * HOST_BUSY can get stuck on AMD FCH SMBus controllers, e.g. after a
+ * collision with another bus master. Clearing the status register does
+ * not recover from this, only a controller reset does.
+ */
+static void piix4_fch_reset(struct i2c_adapter *adap,
+			    unsigned short piix4_smba)
+{
+	int ret;
+	u8 sts;
+
+	dev_warn_ratelimited(&adap->dev,
+			     "SMBus host stuck busy, resetting controller\n");
+
+	/*
+	 * Bit 7 resets the controller. This is only valid on the AMD FCH main
+	 * SMBus controller: the bit is reserved on PIIX4 and means DataEn on
+	 * the AMD ASF controller.
+	 */
+	outb_p(0x80, SMBHSTCNT);
+
+	/*
+	 * The reset does not generate bus traffic and is expected to complete
+	 * within microseconds, no value is documented. 10 ms is a generous
+	 * upper bound that keeps the time the SMBus semaphore is held short.
+	 */
+	ret = read_poll_timeout(inb_p, sts, !(sts & 0x01),
+				100, 10 * USEC_PER_MSEC, false, SMBHSTSTS);
+	outb_p(0, SMBHSTCNT);
+	outb_p(inb_p(SMBHSTSTS), SMBHSTSTS);
+
+	if (ret)
+		dev_err_ratelimited(&adap->dev,
+				    "SMBus controller reset failed (%02x)\n",
+				    inb_p(SMBHSTSTS));
+}
+
+/*
  * Handles access to multiple SMBus ports on the SB800.
  * The port is selected by bits 2:1 of the smb_en register (0x2c).
  * Returns negative errno on error.
@@ -849,6 +888,11 @@ static s32 piix4_access_sb800(struct i2c_adapter *adap, u16 addr,
 
 	retval = piix4_access(adap, addr, flags, read_write,
 			      command, size, data);
+
+	/* Recover while we still own the semaphore and the port is selected */
+	if (retval && adapdata->fch_reset &&
+	    (inb_p(SMBHSTSTS) & 0x01))
+		piix4_fch_reset(adap, piix4_smba);
 
 	piix4_sb800_port_sel(prev_port, &adapdata->mmio_cfg);
 
@@ -942,6 +986,9 @@ static int piix4_add_adapter(struct pci_dev *dev, unsigned short smba,
 	adapdata->sb800_main = sb800_main;
 	adapdata->port = port << piix4_port_shift_sb800;
 	adapdata->notify_imc = notify_imc;
+	adapdata->fch_reset = sb800_main &&
+			      dev->vendor == PCI_VENDOR_ID_AMD &&
+			      dev->device == PCI_DEVICE_ID_AMD_KERNCZ_SMBUS;
 
 	/* set up the sysfs linkage to our parent device */
 	adap->dev.parent = &dev->dev;
