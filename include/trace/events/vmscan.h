@@ -429,6 +429,30 @@ TRACE_EVENT(mm_vmscan_write_folio,
 		show_reclaim_flags(__entry->reclaim_flags))
 );
 
+TRACE_EVENT(mm_purge_volatile_folio,
+
+	TP_PROTO(struct folio *folio, bool purged),
+
+	TP_ARGS(folio, purged),
+
+	TP_STRUCT__entry(
+		__field(unsigned long, pfn)
+		__field(unsigned long, nr_pages)
+		__field(bool, purged)
+	),
+
+	TP_fast_assign(
+		__entry->pfn = folio_pfn(folio);
+		__entry->nr_pages = folio_nr_pages(folio);
+		__entry->purged = purged;
+	),
+
+	TP_printk("pfn=0x%lx nr_pages=%lu purged=%d",
+		__entry->pfn,
+		__entry->nr_pages,
+		__entry->purged)
+);
+
 TRACE_EVENT(mm_vmscan_reclaim_pages,
 
 	TP_PROTO(int nid,

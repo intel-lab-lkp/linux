@@ -15,6 +15,9 @@
 #include <linux/swap.h>
 #include <linux/swapops.h>
 #include <linux/pagewalk.h>
+#include <linux/memcontrol.h>
+#include <linux/vmstat.h>
+#include <trace/events/vmscan.h>
 #include "internal.h"
 #include "vma.h"
 
@@ -261,9 +264,13 @@ enum purge_result __purge_volatile_folio(struct folio *folio)
 	if (!mapped)
 		return PURGE_NONE;
 
-	/* Only order-0 folios are supported for now. */
+	/*
+	 * Only order-0 folios are supported for now. Checked after the
+	 * volatile test so that the tracepoint shows large volatile folios
+	 * falling back to swap.
+	 */
 	if (folio_test_large(folio))
-		return PURGE_NONE;
+		goto fail;
 
 	try_to_unmap(folio, TTU_PURGE | TTU_SYNC);
 
@@ -280,6 +287,11 @@ enum purge_result __purge_volatile_folio(struct folio *folio)
 	if (folio_test_swapcache(folio) && !folio_free_swap(folio))
 		return PURGE_NONE;
 
+	/* Count before the freeze, so that a retry is not counted again. */
+	count_vm_events(PGPURGE, folio_nr_pages(folio));
+	count_memcg_folio_events(folio, PGPURGE, folio_nr_pages(folio));
+	trace_mm_purge_volatile_folio(folio, true);
+
 freeze:
 	/*
 	 * Like __remove_mapping(), back off on a transient reference. No new
@@ -292,4 +304,8 @@ freeze:
 
 	folio_unlock(folio);
 	return PURGE_DONE;
+
+fail:
+	trace_mm_purge_volatile_folio(folio, false);
+	return PURGE_NONE;
 }
