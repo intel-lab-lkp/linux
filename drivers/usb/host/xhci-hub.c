@@ -722,14 +722,17 @@ static int xhci_enter_test_mode(struct xhci_hcd *xhci, u16 test_mode, int portnu
 	if (retval)
 		return retval;
 	/* Disable runtime PM for test mode */
+	spin_unlock_irqrestore(&xhci->lock, *flags);
 	pm_runtime_forbid(xhci_to_hcd(xhci)->self.controller);
+	spin_lock_irqsave(&xhci->lock, *flags);
 	/* Set PORTPMSC.PTC field to enter selected test mode */
 	xhci_dbg(xhci, "Enter Test Mode: %u, Port_id=%d\n", test_mode, portnum + 1);
 	xhci_port_set_test_mode(xhci, test_mode, portnum);
 	return retval;
 }
 
-static int xhci_exit_test_mode(struct xhci_hcd *xhci)
+static int xhci_exit_test_mode(struct xhci_hcd *xhci, unsigned long *flags)
+	__must_hold(&xhci->lock)
 {
 	int retval;
 
@@ -743,7 +746,9 @@ static int xhci_exit_test_mode(struct xhci_hcd *xhci)
 		if (retval)
 			return retval;
 	}
+	spin_unlock_irqrestore(&xhci->lock, *flags);
 	pm_runtime_allow(xhci_to_hcd(xhci)->self.controller);
+	spin_lock_irqsave(&xhci->lock, *flags);
 	xhci->test_mode = 0;
 	return xhci_reset(xhci, XHCI_RESET_SHORT_USEC);
 }
@@ -1584,7 +1589,7 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 			xhci_set_port_power(xhci, port, false, &flags);
 			break;
 		case USB_PORT_FEAT_TEST:
-			retval = xhci_exit_test_mode(xhci);
+			retval = xhci_exit_test_mode(xhci, &flags);
 			break;
 		default:
 			goto error;
