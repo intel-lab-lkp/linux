@@ -681,16 +681,26 @@ EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_register);
  *
  * The device file may still be open. Wait for the file operations in
  * progress and make the later ones fail, so that none of them reaches
- * the feature device once it is gone.
+ * the feature device once it is gone. Release the irq triggers bound
+ * through the file, as release() will not: the parent frees the irq
+ * vectors once the feature device is removed.
  */
 void dfl_fpga_dev_ops_unregister(struct platform_device *pdev)
 {
 	struct dfl_feature_platform_data *pdata = dev_get_platdata(&pdev->dev);
+	struct dfl_feature_dev_data *fdata = pdata->fdata;
+	struct dfl_feature *feature;
 
 	cdev_del(&pdata->cdev);
 
 	down_write(&pdata->ops_rwsem);
 	pdata->ops_unregistered = true;
+
+	mutex_lock(&fdata->lock);
+	dfl_fpga_dev_for_each_feature(fdata, feature)
+		dfl_fpga_set_irq_triggers(feature, 0, feature->nr_irqs, NULL);
+	mutex_unlock(&fdata->lock);
+
 	up_write(&pdata->ops_rwsem);
 }
 EXPORT_SYMBOL_GPL(dfl_fpga_dev_ops_unregister);
