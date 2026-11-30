@@ -64,7 +64,7 @@ config MLXREG_LC
 	tristate "Mellanox line card platform driver support"
 	depends on HWMON
 	depends on I2C
-	select REGMAP
+	select REGMAP_I2C
 	help
 	  This driver provides support for the Mellanox MSN4800-XX line cards,
 	  which are the part of MSN4800 Ethernet modular switch systems
