@@ -257,6 +257,7 @@ config PHY_QCOM_SGMII_ETH
 	depends on OF && (ARCH_QCOM || COMPILE_TEST)
 	depends on HAS_IOMEM
 	select GENERIC_PHY
+	select REGMAP_MMIO
 	help
 	  Enable this to support the internal SerDes/SGMII PHY on various
 	  Qualcomm chipsets.
