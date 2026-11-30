@@ -11,6 +11,7 @@
 #include "pm660l.dtsi"
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/input/qcom,haptics.h>
 
 / {
 	model = "Xiaomi Redmi Note 7";
@@ -90,6 +91,16 @@
 };
 
 &blsp1_uart2 {
+	status = "okay";
+};
+
+&pm660_haptics {
+	qcom,actuator-type = <QCOM_HAPTICS_ACTUATOR_ERM>;
+	qcom,vmax-microvolt = <3132000>;
+	qcom,play-mode = <QCOM_HAPTICS_PLAY_MODE_DIRECT>;
+	qcom,play-rate-us = <6665>;
+	qcom,brake-pattern = <0x3 0x3 0x0 0x0>;
+
 	status = "okay";
 };
 
