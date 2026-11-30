@@ -1049,8 +1049,9 @@ void udp_flush_pending_frames(struct sock *sk)
 
 	if (up->pending) {
 		up->len = 0;
-		WRITE_ONCE(up->pending, 0);
 		ip_flush_pending_frames(sk);
+		udp_cork_restore_connected(sk);
+		WRITE_ONCE(up->pending, 0);
 	}
 }
 
@@ -1228,6 +1229,7 @@ int udp_push_pending_frames(struct sock *sk)
 
 out:
 	up->len = 0;
+	udp_cork_restore_connected(sk);
 	WRITE_ONCE(up->pending, 0);
 	return err;
 }
@@ -1298,7 +1300,6 @@ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	if (msg->msg_flags & MSG_OOB) /* Mirror BSD error message compatibility */
 		return -EOPNOTSUPP;
 
-	fl4 = &inet->cork.fl.u.ip4;
 	if (READ_ONCE(up->pending)) {
 		/*
 		 * There are pending frames.
@@ -1310,6 +1311,7 @@ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 				release_sock(sk);
 				return -EINVAL;
 			}
+			fl4 = &inet->cork.fl.u.ip4;
 			goto do_append_data;
 		}
 		release_sock(sk);
@@ -1459,6 +1461,14 @@ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 			goto out;
 		if (connected)
 			sk_dst_set(sk, dst_clone(&rt->dst));
+	} else {
+		fl4 = &fl4_stack;
+		flowi4_init_output(fl4, ipc.oif, ipc.sockc.mark,
+				   ipc.tos & INET_DSCP_MASK, scope,
+				   IPPROTO_UDP, inet_sk_flowi_flags(sk),
+				   faddr, saddr ? : READ_ONCE(inet->inet_saddr),
+				   dport, READ_ONCE(inet->inet_sport),
+				   sk_uid(sk));
 	}
 
 	if (msg->msg_flags&MSG_CONFIRM)
@@ -1511,8 +1521,10 @@ do_append_data:
 		udp_flush_pending_frames(sk);
 	else if (!corkreq)
 		err = udp_push_pending_frames(sk);
-	else if (unlikely(skb_queue_empty(&sk->sk_write_queue)))
+	else if (unlikely(skb_queue_empty(&sk->sk_write_queue))) {
+		udp_cork_restore_connected(sk);
 		WRITE_ONCE(up->pending, 0);
+	}
 	release_sock(sk);
 
 out:

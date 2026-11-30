@@ -1273,7 +1273,8 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 	 */
 	spin_lock_nested(&sk->sk_lock.slock, L2TP_DEPTH_NESTING);
 
-	if (sock_owned_by_user(sk)) {
+	if (sock_owned_by_user(sk) ||
+	    unlikely(!skb_queue_empty(&sk->sk_write_queue))) {
 		kfree_skb(skb);
 		ret = NET_XMIT_DROP;
 		goto out_unlock;
