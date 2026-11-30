@@ -567,11 +567,22 @@ static inline int ip_tunnel_encap(struct sk_buff *skb,
 	return ret;
 }
 
+static inline __be16 ip_tunnel_payload_protocol(const struct sk_buff *skb,
+						const struct net_device *dev)
+{
+	int mac_off = (dev && dev->type == ARPHRD_ETHER &&
+		       skb_mac_header_was_set(skb)) ?
+		      max(skb_mac_offset(skb), 0) : 0;
+
+	return vlan_get_protocol_offset_inline(skb, skb->protocol,
+					       mac_off, NULL);
+}
+
 /* Extract dsfield from inner protocol */
 static inline u8 ip_tunnel_get_dsfield(const struct iphdr *iph,
 				       const struct sk_buff *skb)
 {
-	__be16 payload_protocol = skb_protocol(skb, true);
+	__be16 payload_protocol = ip_tunnel_payload_protocol(skb, skb->dev);
 
 	if (payload_protocol == htons(ETH_P_IP))
 		return iph->tos;
