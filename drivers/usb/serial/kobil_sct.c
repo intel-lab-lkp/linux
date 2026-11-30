@@ -105,6 +105,7 @@ struct kobil_private {
 	int filled;  /* index of the last char in buf */
 	int cur_pos; /* index of the next char to send in buf */
 	__u16 device_type;
+	struct completion write_done;
 };
 
 static int kobil_ctrl_send(struct usb_serial_port *port, u8 req, u16 val)
@@ -135,6 +136,7 @@ static int kobil_port_probe(struct usb_serial_port *port)
 	priv->filled = 0;
 	priv->cur_pos = 0;
 	priv->device_type = le16_to_cpu(serial->dev->descriptor.idProduct);
+	init_completion(&priv->write_done);
 
 	switch (priv->device_type) {
 	case KOBIL_ADAPTER_B_PRODUCT_ID:
@@ -264,6 +266,10 @@ static void kobil_read_int_callback(struct urb *urb)
 
 static void kobil_write_int_callback(struct urb *urb)
 {
+	struct usb_serial_port *port = urb->context;
+	struct kobil_private *priv = usb_get_serial_port_data(port);
+
+	complete(&priv->write_done);
 }
 
 
@@ -311,9 +317,23 @@ static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 			port->interrupt_out_urb->transfer_buffer_length = length;
 
 			priv->cur_pos = priv->cur_pos + length;
+			reinit_completion(&priv->write_done);
 			result = usb_submit_urb(port->interrupt_out_urb,
 					GFP_ATOMIC);
-			dev_dbg(&port->dev, "%s - Send write URB returns: %i\n", __func__, result);
+			if (result) {
+				dev_err(&port->dev,
+					"%s - failed to send write URB: %d\n",
+					__func__, result);
+				break;
+			}
+
+			/* Do not reuse the URB before the transfer has completed. */
+			if (!wait_for_completion_timeout(&priv->write_done,
+					msecs_to_jiffies(KOBIL_TIMEOUT))) {
+				usb_kill_urb(port->interrupt_out_urb);
+				break;
+			}
+
 			todo = priv->filled - priv->cur_pos;
 
 			if (todo > 0)
