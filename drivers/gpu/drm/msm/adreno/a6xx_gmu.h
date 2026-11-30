@@ -117,6 +117,7 @@ struct a6xx_gmu {
 	bool initialized;
 	bool hung;
 	bool legacy; /* a618 or a630 */
+	bool fw_loaded;
 
 	/* For power domain callback */
 	struct notifier_block pd_nb;
