@@ -41,6 +41,7 @@ config PHY_FSL_IMX8QM_HSIO
 	tristate "Freescale i.MX8QM HSIO PHY"
 	depends on OF && HAS_IOMEM
 	select GENERIC_PHY
+	select REGMAP_MMIO
 	help
 	  Enable this to add support for the HSIO PHY as found on
 	  i.MX8QM family of SOCs.
