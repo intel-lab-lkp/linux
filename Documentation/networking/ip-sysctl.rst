@@ -2586,6 +2586,35 @@ skip_notify_on_dev_down - BOOLEAN
 
 	Default: 0 (disabled)
 
+route/strict_router_selection - BOOLEAN
+	Apply strict default router selection as described in RFC 4861
+	section 6.3.6.
+
+	By default, neighbour reachability is only taken into account
+	when IPv6 forwarding is disabled, and a router with no neighbour
+	entry is considered reachable when CONFIG_IPV6_ROUTER_PREF is
+	enabled. When enabled, reachability is also considered when
+	forwarding is enabled, for example on a CPE that learns its
+	default routers from Router Advertisements on the WAN.
+
+	Candidate routers are ranked by neighbour state first: routers
+	with a valid neighbour entry come first, then routers whose
+	address resolution is in progress, which stay selected until
+	resolution completes or fails. The device match and the RFC 4191
+	router preference (CONFIG_IPV6_ROUTER_PREF) only break ties
+	between routers of equal reachability. If no router is known to
+	be reachable, routers are selected in round-robin.
+
+	RFC 4191 section 6.2.3 router reachability probing is not
+	performed when enabled.
+
+	Possible values:
+
+	- 0 (disabled) - upstream default router selection
+	- 1 (enabled)  - strict RFC 4861 section 6.3.6 selection
+
+	Default: 0 (disabled)
+
 nexthop_compat_mode - BOOLEAN
 	New nexthop API provides a means for managing nexthops independent of
 	prefixes. Backwards compatibility with old route format is enabled by
