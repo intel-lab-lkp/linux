@@ -6989,8 +6989,22 @@ static int ixgbe_sw_init(struct ixgbe_adapter *adapter,
 	if (hw->mac.ops.init_swfw_sync)
 		hw->mac.ops.init_swfw_sync(hw);
 
-	if (hw->mac.type == ixgbe_mac_e610)
+	if (hw->mac.type == ixgbe_mac_e610) {
+		u16 link_options;
+		int err;
+
 		mutex_init(&hw->aci.lock);
+
+		/* bus.func selects the TLV block; it is set only later */
+		hw->mac.ops.set_lan_id(hw);
+		err = ixgbe_get_link_default_override(hw, &link_options);
+		if (!err && (link_options & IXGBE_LINK_OVERRIDE_PORT_DIS)) {
+			adapter->flags2 |=
+				IXGBE_FLAG2_TOTAL_PORT_SHUTDOWN_ENA |
+				IXGBE_FLAG2_LINK_DOWN_ON_CLOSE;
+			e_dev_info("Total Port Shutdown enabled\n");
+		}
+	}
 
 #ifdef IXGBE_FCOE
 	/* FCoE support exists, always init the FCoE lock */
@@ -12068,6 +12082,14 @@ skip_sriov:
 		bool eee_enable = adapter->flags2 & IXGBE_FLAG2_EEE_ENABLED;
 
 		hw->mac.ops.setup_eee(hw, eee_enable);
+	}
+
+	if (adapter->flags2 & IXGBE_FLAG2_TOTAL_PORT_SHUTDOWN_ENA) {
+		/* netdev is already registered, so ndo_open may have run */
+		rtnl_lock();
+		if (!netif_running(netdev) && ixgbe_disable_phy_link(hw))
+			e_dev_err("Cannot set PHY link down\n");
+		rtnl_unlock();
 	}
 
 	ixgbe_devlink_init_regions(adapter);
