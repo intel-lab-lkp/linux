@@ -9,6 +9,8 @@
  */
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/irqdesc.h>
+#include <linux/sched/isolation.h>
 #include <linux/seq_file.h>
 #include <linux/init.h>
 #include <linux/compiler.h>
@@ -41,6 +43,24 @@ struct irq_domain *x86_vector_domain;
 EXPORT_SYMBOL_GPL(x86_vector_domain);
 static DEFINE_RAW_SPINLOCK(vector_lock);
 static cpumask_var_t vector_searchmask;
+#ifdef CONFIG_CPU_ISOLATION
+static cpumask_var_t vector_isolation_mask;
+
+/*
+ * Return the scratch mask for the runtime IRQ isolation filter, or NULL
+ * when CPU isolation is disabled or the mask could not be allocated.
+ */
+static struct cpumask *irq_isolation_scratch(void)
+{
+	return cpumask_available(vector_isolation_mask) ?
+	       vector_isolation_mask : NULL;
+}
+#else
+static inline struct cpumask *irq_isolation_scratch(void)
+{
+	return NULL;
+}
+#endif
 static struct irq_chip lapic_controller;
 static struct irq_matrix *vector_matrix;
 #ifdef CONFIG_SMP
@@ -284,11 +304,44 @@ static int assign_irq_vector(struct irq_data *irqd, const struct cpumask *dest)
 	return ret;
 }
 
+/*
+ * The isolation policy has to be evaluated against the descriptor's leaf
+ * irq_data.  x86_vector_activate() runs with the vector level's irq_data,
+ * whose parent_data is NULL, so a filterability walk from there would
+ * only see the vector chip and bypass the FILTERABLE/PASSTHROUGH contract
+ * of the intermediate domains.
+ */
+static struct irq_data *irq_isolation_policy_data(struct irq_data *irqd)
+{
+	struct irq_desc *desc = irq_data_to_desc(irqd);
+
+	return desc ? &desc->irq_data : irqd;
+}
+
+static const struct cpumask *
+irq_isolation_affinity_mask(struct irq_data *data)
+{
+	const struct cpumask *affmsk = irq_data_get_affinity_mask(data);
+	struct cpumask *scratch = irq_isolation_scratch();
+
+	if (!scratch || !irq_isolation_active() || !irqd_can_balance(data) ||
+	    irqd_affinity_is_managed(data))
+		return affmsk;
+
+	lockdep_assert_held(&vector_lock);
+	if (irq_isolation_select_mask(data, affmsk, scratch))
+		affmsk = scratch;
+	return affmsk;
+}
+
 static int assign_irq_vector_any_locked(struct irq_data *irqd)
 {
+	struct irq_data *policy = irq_isolation_policy_data(irqd);
 	/* Get the affinity mask - either irq_default_affinity or (user) set */
-	const struct cpumask *affmsk = irq_data_get_affinity_mask(irqd);
+	const struct cpumask *affmsk = irq_isolation_affinity_mask(policy);
+	struct cpumask *scratch = irq_isolation_scratch();
 	int node = irq_data_get_node(irqd);
+	bool isolate;
 
 	if (node != NUMA_NO_NODE) {
 		/* Try the intersection of @affmsk and node mask */
@@ -302,13 +355,52 @@ static int assign_irq_vector_any_locked(struct irq_data *irqd)
 	if (!assign_vector_locked(irqd, vector_searchmask))
 		return 0;
 
-	if (node != NUMA_NO_NODE) {
-		/* Try the node mask */
-		if (!assign_vector_locked(irqd, cpumask_of_node(node)))
+	isolate = scratch && irq_isolation_active() &&
+		  irq_isolation_can_filter(policy) &&
+		  !irqd_affinity_is_managed(policy) && irqd_can_balance(policy);
+
+	/*
+	 * Take a single snapshot of the runtime isolated set for both
+	 * fallbacks below.  Reading it twice could observe two different
+	 * isolation states, and the scratch buffer is no longer needed by
+	 * @affmsk at this point.
+	 */
+	if (isolate) {
+		rcu_read_lock();
+		housekeeping_runtime_isolated(scratch);
+		rcu_read_unlock();
+	}
+
+	if (node != NUMA_NO_NODE && isolate) {
+		/*
+		 * Only runtime-isolated CPUs are excluded here.  Boot-time
+		 * isolcpus=domain CPUs must stay valid fallback targets,
+		 * exactly as without runtime isolation.
+		 */
+		cpumask_andnot(vector_searchmask, cpumask_of_node(node),
+			       scratch);
+		if (!cpumask_empty(vector_searchmask) &&
+		    !assign_vector_locked(irqd, vector_searchmask))
 			return 0;
 	}
 
-	/* Try the full online mask */
+	if (isolate) {
+		cpumask_andnot(vector_searchmask, cpu_online_mask, scratch);
+		if (!cpumask_empty(vector_searchmask) &&
+		    !assign_vector_locked(irqd, vector_searchmask))
+			return 0;
+	}
+
+	/*
+	 * The filtered targets are exhausted, or isolation does not apply.
+	 * Retry the upstream unfiltered targets, but only after the
+	 * filtered global set: an isolated CPU in the local node must not
+	 * be preferred over a housekeeping CPU elsewhere.
+	 */
+	if (node != NUMA_NO_NODE) {
+		if (!assign_vector_locked(irqd, cpumask_of_node(node)))
+			return 0;
+	}
 	return assign_vector_locked(irqd, cpu_online_mask);
 }
 
@@ -808,6 +900,10 @@ int __init arch_early_irq_init(void)
 	irq_set_default_domain(x86_vector_domain);
 
 	BUG_ON(!alloc_cpumask_var(&vector_searchmask, GFP_KERNEL));
+#ifdef CONFIG_CPU_ISOLATION
+	if (!zalloc_cpumask_var(&vector_isolation_mask, GFP_KERNEL))
+		pr_err("x86/apic: Failed to allocate the IRQ isolation mask\n");
+#endif
 
 	/*
 	 * Allocate the vector matrix allocator data structure and limit the
@@ -1036,6 +1132,7 @@ static struct irq_chip lapic_controller = {
 	.irq_compose_msi_msg		= x86_vector_msi_compose_msg,
 	.irq_force_complete_move	= apic_force_complete_move,
 	.irq_retrigger			= apic_retrigger_irq,
+	.flags				= IRQCHIP_AFFINITY_FILTERABLE,
 };
 
 #ifdef CONFIG_SMP

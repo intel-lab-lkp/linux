@@ -1282,6 +1282,7 @@ static struct irq_chip intel_ir_chip = {
 	.irq_set_affinity	= intel_ir_set_affinity,
 	.irq_compose_msi_msg	= intel_ir_compose_msi_msg,
 	.irq_set_vcpu_affinity	= intel_ir_set_vcpu_affinity,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 /*
@@ -1326,6 +1327,7 @@ static struct irq_chip intel_ir_chip_post_msi = {
 	.irq_set_affinity	= intel_ir_set_affinity,
 	.irq_compose_msi_msg	= intel_ir_compose_msi_msg,
 	.irq_set_vcpu_affinity	= intel_ir_set_vcpu_affinity,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static void fill_msi_msg(struct msi_msg *msg, u32 index, u32 subhandle)

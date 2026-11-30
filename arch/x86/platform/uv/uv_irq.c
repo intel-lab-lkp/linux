@@ -70,6 +70,7 @@ static struct irq_chip uv_irq_chip = {
 	.irq_unmask		= uv_noop,
 	.irq_eoi		= apic_ack_irq,
 	.irq_set_affinity	= uv_set_irq_affinity,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static int uv_domain_alloc(struct irq_domain *domain, unsigned int virq,

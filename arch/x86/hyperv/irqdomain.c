@@ -304,6 +304,7 @@ static struct irq_chip hv_pci_msi_controller = {
 	.irq_ack		= irq_chip_ack_parent,
 	.irq_compose_msi_msg	= hv_irq_compose_msi_msg,
 	.irq_set_affinity	= irq_chip_set_affinity_parent,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static bool hv_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
@@ -315,7 +316,8 @@ static bool hv_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
 	if (!msi_lib_init_dev_msi_info(dev, domain, real_parent, info))
 		return false;
 
-	chip->flags |= IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MOVE_DEFERRED;
+	chip->flags |= IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MOVE_DEFERRED |
+		       IRQCHIP_AFFINITY_PASSTHROUGH;
 
 	info->ops->msi_prepare = pci_msi_prepare;
 
