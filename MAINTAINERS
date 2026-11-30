@@ -3820,6 +3820,7 @@ F:	Documentation/devicetree/bindings/net/syna,sl2610-dwmac.yaml
 F:	arch/arm/boot/dts/synaptics/
 F:	arch/arm/mach-berlin/
 F:	arch/arm64/boot/dts/synaptics/
+F:	drivers/net/ethernet/stmicro/stmmac/dwmac-syna.c
 
 ARM/TEGRA HDMI CEC SUBSYSTEM SUPPORT
 M:	Hans Verkuil <hverkuil@kernel.org>
