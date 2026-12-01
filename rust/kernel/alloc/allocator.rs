@@ -101,6 +101,23 @@ impl ReallocFunc {
         nid: NumaNode,
     ) -> Result<NonNull<[u8]>, AllocError> {
         let size = layout.size();
+
+        // `NumaNode::new` only validates `[0, MAX_NUMNODES)`. `NODE_DATA` is
+        // initialized for possible nodes, so a never-possible id in that range
+        // has `NODE_DATA(nid) == NULL` and can GPF in `k[v]realloc_node_align()`.
+        // Offlining a node does not free `NODE_DATA`; `node_online` still rejects
+        // never-possible ids (they are never online) and matches the C-side
+        // `warn_if_node_offline()` policy for nonzero allocations. Keep
+        // `NUMA_NO_NODE` and zero-sized free/realloc paths unchanged.
+        if size != 0 && nid != NumaNode::NO_NODE {
+            // SAFETY: The helper only reads the kernel's online-node mask. `nid`
+            // is either `NUMA_NO_NODE` (excluded above) or a value in
+            // `[0, MAX_NUMNODES)` from `NumaNode::new`.
+            if !unsafe { bindings::node_online(nid.0) } {
+                return Err(AllocError);
+            }
+        }
+
         let ptr = match ptr {
             Some(ptr) => {
                 if old_layout.size() == 0 {
@@ -116,6 +133,7 @@ impl ReallocFunc {
         // - `self.0` is one of `krealloc`, `vrealloc`, `kvrealloc` and thus only requires that
         //   `ptr` is NULL or valid.
         // - `ptr` is either NULL or valid by the safety requirements of this function.
+        // - For nonzero allocations with a specific node, `nid` was checked online above.
         //
         // GUARANTEE:
         // - `self.0` is one of `krealloc`, `vrealloc`, `kvrealloc`.
