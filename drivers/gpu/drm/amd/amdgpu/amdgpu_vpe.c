@@ -362,6 +362,10 @@ static void vpe_idle_work_handler(struct work_struct *work)
 	if (fences)
 		goto reschedule;
 
+	/* Suspend needs VPE to stay ungated until vpe_hw_fini() */
+	if (adev->in_suspend)
+		goto reschedule;
+
 	if (vpe_need_dpm0_at_power_down(adev) && vpe_get_dpm_level(adev) != 0)
 		goto reschedule;
 
@@ -710,6 +714,7 @@ static int vpe_set_powergating_state(struct amdgpu_ip_block *ip_block,
 		amdgpu_dpm_enable_vpe(adev, false);
 		vpe->context_started = false;
 	} else {
+		cancel_delayed_work_sync(&adev->vpe.idle_work);
 		amdgpu_dpm_enable_vpe(adev, true);
 	}
 
