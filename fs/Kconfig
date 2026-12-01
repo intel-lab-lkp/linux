@@ -30,6 +30,16 @@ config LEGACY_DIRECT_IO
 	depends on BUFFER_HEAD
 	bool
 
+config FS_DP_BPF
+	bool "BPF data placement policies"
+	depends on BPF_SYSCALL && BPF_JIT && DEBUG_INFO_BTF
+	help
+	  Allow a BPF struct_ops program to pick the data placement hint of a
+	  file, so that a filesystem can place file data according to a policy.
+	  Filesystems that support this attach a registered policy.
+
+	  If you don't know what to answer at this point, say N.
+
 if BLOCK
 
 source "fs/ext2/Kconfig"
