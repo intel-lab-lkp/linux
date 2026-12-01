@@ -416,6 +416,8 @@ static void bdi_up_write_wb_switch_rwsem(struct backing_dev_info *bdi)
 	up_write(&bdi->wb_switch_rwsem);
 }
 
+static void redirty_tail_locked(struct inode *inode, struct bdi_writeback *wb);
+
 static bool inode_do_switch_wbs(struct inode *inode,
 				struct bdi_writeback *old_wb,
 				struct bdi_writeback *new_wb)
@@ -481,15 +483,12 @@ static bool inode_do_switch_wbs(struct inode *inode,
 
 		if (inode_state_read(inode) & I_DIRTY_ALL) {
 			/*
-			 * We need to keep b_dirty list sorted by
+			 * We need to keep b_dirty[_time] list sorted by
 			 * dirtied_when. However properly sorting the
 			 * inode in the list gets too expensive when switching
-			 * many inodes. So just attach inode at the end of the
-			 * dirty list and clobber the dirtied_when.
+			 * many inodes. So just use redirty_tail_locked().
 			 */
-			inode->dirtied_when = jiffies;
-			inode_io_list_move_locked(inode, new_wb,
-						  &new_wb->b_dirty);
+			redirty_tail_locked(inode, new_wb);
 		} else {
 			inode_cgwb_move_to_attached(inode, new_wb);
 		}
@@ -1542,9 +1541,28 @@ void sb_clear_inode_writeback(struct inode *inode)
 	}
 }
 
+static void move_to_dirtytime_locked(struct inode *inode,
+				     struct bdi_writeback *wb)
+{
+	/* If the inode is used, move it to the tail of b_dirty_time list */
+	if (icount_read(inode)) {
+		inode->dirtied_when = jiffies;
+		inode_io_list_move_locked(inode, wb, &wb->b_dirty_time);
+		return;
+	}
+
+	/*
+	 * Inode is not used. Expedite writeback by moving it to the head
+	 * of b_dirty_time list so that it can enter LRU and be evicted.
+	 */
+	inode_add_dirtytime_head(inode, wb);
+	wb_io_lists_depopulated(wb);
+}
+
 /*
  * Redirty an inode: set its when-it-was dirtied timestamp and move it to the
- * furthest end of its superblock's dirty-inode list.
+ * furthest end of its wb's dirty list or dirty_time list if only timestamps
+ * are dirty.
  *
  * Before stamping the inode's ->dirtied_when, we check to see whether it is
  * already the most-recently-dirtied inode on the b_dirty list.  If that is
@@ -1566,14 +1584,20 @@ static void redirty_tail_locked(struct inode *inode, struct bdi_writeback *wb)
 		wb_io_lists_depopulated(wb);
 		return;
 	}
-	if (!list_empty(&wb->b_dirty)) {
-		struct inode *tail;
 
-		tail = wb_inode(wb->b_dirty.next);
-		if (time_before(inode->dirtied_when, tail->dirtied_when))
-			inode->dirtied_when = jiffies;
+	if (inode_state_read(inode) & I_DIRTY) {
+		if (!list_empty(&wb->b_dirty)) {
+			struct inode *tail;
+
+			tail = wb_inode(wb->b_dirty.next);
+			if (time_before(inode->dirtied_when,
+					tail->dirtied_when))
+				inode->dirtied_when = jiffies;
+		}
+		inode_io_list_move_locked(inode, wb, &wb->b_dirty);
+	} else {
+		move_to_dirtytime_locked(inode, wb);
 	}
-	inode_io_list_move_locked(inode, wb, &wb->b_dirty);
 }
 
 static void redirty_tail(struct inode *inode, struct bdi_writeback *wb)
