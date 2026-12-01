@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/interrupt-controller/microchip,pic64hpsc-nvm-intc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Microchip PIC64-HPSC/HX NVM interrupt controller
+
+maintainers:
+  - Charles Perry <charles.perry@microchip.com>
+
+description:
+  The PIC64-HPSC/HX NVM interrupt controller is an on-chip controller that
+  aggregates interrupts from the xSPI, NAND and eMMC/SD controllers.
+
+properties:
+  compatible:
+    oneOf:
+      - const: microchip,pic64hpsc-nvm-intc
+      - items:
+          - const: microchip,pic64hx-nvm-intc
+          - const: microchip,pic64hpsc-nvm-intc
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    bus {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        nvm_intc: interrupt-controller@4001c020000 {
+            compatible = "microchip,pic64hpsc-nvm-intc";
+            reg = <0x400 0x1c020000 0x0 0x518>;
+            interrupts = <80 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-controller;
+            #interrupt-cells = <1>;
+        };
+    };
