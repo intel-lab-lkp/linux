@@ -258,14 +258,17 @@ impl<C: ClockId> ops::Sub for Instant<C> {
 impl<T: ClockId> ops::Add<Delta> for Instant<T> {
     type Output = Self;
 
+    /// # Panics
+    ///
+    /// Panics if the result of the addition is negative.
     #[inline]
     fn add(self, rhs: Delta) -> Self::Output {
         // INVARIANT: With arithmetic over/underflow checks enabled, this will panic if we overflow
-        // (e.g. go above `KTIME_MAX`)
+        // (e.g. go above `KTIME_MAX`). The assert below also rejects a wrapped negative result when
+        // overflow checks are disabled.
         let res = self.inner + rhs.value;
 
-        // INVARIANT: With overflow checks enabled, we verify here that the value is >= 0
-        #[cfg(CONFIG_RUST_OVERFLOW_CHECKS)]
+        // INVARIANT: The result must be non-negative (`0..=KTIME_MAX`).
         assert!(res >= 0);
 
         Self {
@@ -278,14 +281,17 @@ impl<T: ClockId> ops::Add<Delta> for Instant<T> {
 impl<T: ClockId> ops::Sub<Delta> for Instant<T> {
     type Output = Self;
 
+    /// # Panics
+    ///
+    /// Panics if the result of the subtraction is negative.
     #[inline]
     fn sub(self, rhs: Delta) -> Self::Output {
         // INVARIANT: With arithmetic over/underflow checks enabled, this will panic if we overflow
-        // (e.g. go above `KTIME_MAX`)
+        // (e.g. go above `KTIME_MAX`). The assert below also rejects a wrapped negative result when
+        // overflow checks are disabled.
         let res = self.inner - rhs.value;
 
-        // INVARIANT: With overflow checks enabled, we verify here that the value is >= 0
-        #[cfg(CONFIG_RUST_OVERFLOW_CHECKS)]
+        // INVARIANT: The result must be non-negative (`0..=KTIME_MAX`).
         assert!(res >= 0);
 
         Self {
