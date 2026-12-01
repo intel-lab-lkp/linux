@@ -248,9 +248,15 @@
 	bus_disp1_opp_table: opp-table-14 {
 		compatible = "operating-points-v2";
 
-		/* derived from 600MHz DPLL */
+		/*
+		 * derived from 600MHz DPLL
+		 * TODO: below 150MHz the Mixer cannot handle two XRGB FullHD
+		 * planes at 60Hz, because devfreq does not see the Mixer
+		 * traffic. Remove this once the Mixer requests its bandwidth
+		 * via the interconnect framework.
+		 */
 		opp00 {
-			opp-hz = /bits/ 64 <120000000>;
+			opp-hz = /bits/ 64 <150000000>;
 		};
 		opp01 {
 			opp-hz = /bits/ 64 <200000000>;
