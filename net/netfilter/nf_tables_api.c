@@ -9338,6 +9338,8 @@ static int nf_tables_newflowtable(struct sk_buff *skb,
 			err = -EOPNOTSUPP;
 			goto err3;
 		}
+		if (flowtable->data.flags & NFT_FLOWTABLE_HW_OFFLOAD)
+			nf_tables_trans_destroy_flush_work(net);
 	}
 
 	write_pnet(&flowtable->data.net, net);
