@@ -3,9 +3,12 @@
  * Copyright (C) 2025 Western Digital Corporation or its affiliates.
  */
 
+#include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/fileattr.h>
 #include <linux/fs_dp.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
 
 #include "xfs_platform.h"
 #include "xfs_shared.h"
@@ -70,6 +73,66 @@ xfs_bpf_file_open(
 	if (res.i_write_hint >= WRITE_LIFE_HINT_NR)
 		return;
 	WRITE_ONCE(inode->i_write_hint, res.i_write_hint);
+}
+
+int
+xfs_ioc_set_dp_ops(
+	struct file		*filp,
+	void __user		*arg)
+{
+	struct xfs_mount	*mp = XFS_M(file_inode(filp)->i_sb);
+	struct xfs_dp_ops_name	dn;
+	struct fs_dp_ops	*ops = NULL;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (copy_from_user(&dn, arg, sizeof(dn)))
+		return -EFAULT;
+	/* No flags defined yet; reject non-zero for forward compatibility. */
+	if (dn.flags ||
+	    memchr_inv(dn.pad, 0, sizeof(dn.pad)) ||
+	    !memchr(dn.name, 0, sizeof(dn.name)))
+		return -EINVAL;
+	/* Only for the whole file system, via its root directory. */
+	if (filp->f_path.dentry != mp->m_super->s_root)
+		return -EINVAL;
+
+	if (dn.name[0]) {
+		ops = fs_dp_ops_get(dn.name);
+		if (!ops)
+			return -ENOENT;
+	}
+	xfs_dp_ops_set(mp, ops);
+	return 0;
+}
+
+int
+xfs_ioc_get_dp_ops(
+	struct file		*filp,
+	void __user		*arg)
+{
+	struct xfs_mount	*mp = XFS_M(file_inode(filp)->i_sb);
+	struct xfs_dp_ops_name	dn;
+	struct fs_dp_ops	*ops;
+
+	if (copy_from_user(&dn, arg, sizeof(dn)))
+		return -EFAULT;
+	/* No flags defined yet; reject non-zero for forward compatibility. */
+	if (dn.flags || memchr_inv(dn.pad, 0, sizeof(dn.pad)))
+		return -EINVAL;
+	if (filp->f_path.dentry != mp->m_super->s_root)
+		return -EINVAL;
+
+	memset(dn.name, 0, sizeof(dn.name));
+	rcu_read_lock();
+	ops = rcu_dereference(mp->m_dp_ops);
+	if (ops)
+		strscpy(dn.name, ops->name);
+	rcu_read_unlock();
+
+	if (copy_to_user(arg, &dn, sizeof(dn)))
+		return -EFAULT;
+	return 0;
 }
 
 /* Stop using the data placement ops when unmounting. */

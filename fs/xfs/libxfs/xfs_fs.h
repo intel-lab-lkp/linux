@@ -1191,6 +1191,18 @@ struct xfs_verify_media {
 
 #define XFS_VERIFY_MEDIA_FLAGS	(XFS_VERIFY_MEDIA_REPORT)
 
+#define XFS_DP_OPS_NAME_MAX	16
+
+/*
+ * Name of a BPF data placement policy, i.e. a registered struct fs_dp_ops
+ * struct_ops, for XFS_IOC_{SET,GET}_DP_OPS.
+ */
+struct xfs_dp_ops_name {
+	char	name[XFS_DP_OPS_NAME_MAX];	/* NUL-terminated */
+	__u32	flags;				/* XFS_DP_OPS_F_* */
+	__u32	pad[3];				/* zero */
+};
+
 /*
  * ioctl commands that are used by Linux filesystems
  */
@@ -1234,6 +1246,8 @@ struct xfs_verify_media {
 #define XFS_IOC_HEALTH_FD_ON_MONITORED_FS \
 				_IOW ('X', 69, struct xfs_health_file_on_monitored_fs)
 #define XFS_IOC_VERIFY_MEDIA	_IOWR('X', 70, struct xfs_verify_media)
+#define XFS_IOC_SET_DP_OPS	_IOW ('X', 71, struct xfs_dp_ops_name)
+#define XFS_IOC_GET_DP_OPS	_IOWR('X', 72, struct xfs_dp_ops_name)
 
 /*
  * ioctl commands that replace IRIX syssgi()'s

@@ -46,6 +46,7 @@
 #include "xfs_verify_media.h"
 #include "xfs_zone_priv.h"
 #include "xfs_zone_alloc.h"
+#include "xfs_bpf.h"
 
 #include <linux/mount.h>
 #include <linux/fileattr.h>
@@ -1589,6 +1590,11 @@ xfs_file_ioctl(
 		return xfs_ioc_health_monitor(filp, arg);
 	case XFS_IOC_VERIFY_MEDIA:
 		return xfs_ioc_verify_media(filp, arg);
+
+	case XFS_IOC_SET_DP_OPS:
+		return xfs_ioc_set_dp_ops(filp, arg);
+	case XFS_IOC_GET_DP_OPS:
+		return xfs_ioc_get_dp_ops(filp, arg);
 
 	default:
 		return -ENOTTY;

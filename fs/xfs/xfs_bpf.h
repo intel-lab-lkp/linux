@@ -13,9 +13,19 @@ struct xfs_mount;
 void xfs_bpf_file_open(
 	struct inode *inode,
 	struct file *file);
+int xfs_ioc_set_dp_ops(struct file *filp, void __user *arg);
+int xfs_ioc_get_dp_ops(struct file *filp, void __user *arg);
 void xfs_bpf_unmount(struct xfs_mount *mp);
 #else
 static inline void xfs_bpf_file_open(struct inode *inode, struct file *file) { }
+static inline int xfs_ioc_set_dp_ops(struct file *filp, void __user *arg)
+{
+	return -EOPNOTSUPP;
+}
+static inline int xfs_ioc_get_dp_ops(struct file *filp, void __user *arg)
+{
+	return -EOPNOTSUPP;
+}
 static inline void xfs_bpf_unmount(struct xfs_mount *mp) { }
 #endif
 
