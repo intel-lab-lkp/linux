@@ -60,6 +60,7 @@ void __kprobes __patch_text_real(void *addr, unsigned int insn, bool remap)
 	bool thumb2 = IS_ENABLED(CONFIG_THUMB2_KERNEL);
 	unsigned int uintaddr = (uintptr_t) addr;
 	bool twopage = false;
+	bool unmap_poke1 = false;
 	unsigned long flags;
 	void *waddr = addr;
 	int size;
@@ -85,7 +86,7 @@ void __kprobes __patch_text_real(void *addr, unsigned int insn, bool remap)
 
 		if (twopage && addrh1 != addr + 2) {
 			flush_kernel_vmap_range(addrh1, 2);
-			patch_unmap(FIX_TEXT_POKE1, NULL);
+			unmap_poke1 = true;
 		}
 
 		size = sizeof(u32);
@@ -99,13 +100,23 @@ void __kprobes __patch_text_real(void *addr, unsigned int insn, bool remap)
 		size = sizeof(u32);
 	}
 
-	if (waddr != addr) {
+	if (waddr != addr)
 		flush_kernel_vmap_range(waddr, twopage ? size / 2 : size);
-		patch_unmap(FIX_TEXT_POKE0, &flags);
-	}
 
+	/*
+	 * Make the new instruction visible before calling any function:
+	 * patch_unmap() releases patch_lock, and the instruction may be in
+	 * _raw_spin_unlock_irqrestore() itself, e.g. when ftrace turns its
+	 * profiling call into a NOP. A Thumb-2 instruction crossing an
+	 * I-cache line could then be executed half old and half new.
+	 */
 	flush_icache_range((uintptr_t)(addr),
 			   (uintptr_t)(addr) + size);
+
+	if (unmap_poke1)
+		patch_unmap(FIX_TEXT_POKE1, NULL);
+	if (waddr != addr)
+		patch_unmap(FIX_TEXT_POKE0, &flags);
 }
 
 static int __kprobes patch_text_stop_machine(void *data)
