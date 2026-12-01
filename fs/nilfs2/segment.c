@@ -584,16 +584,18 @@ static int nilfs_segctor_add_file_block(struct nilfs_sc_info *sci,
 static int nilfs_collect_file_data(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh, struct inode *inode)
 {
+	struct buffer_head *out_bh;
 	int err;
 
-	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, &out_bh);
 	if (err < 0)
 		return err;
 
-	err = nilfs_segctor_add_file_block(sci, bh, inode,
+	err = nilfs_segctor_add_file_block(sci, out_bh, inode,
 					   sizeof(struct nilfs_binfo_v));
 	if (!err)
 		sci->sc_datablk_cnt++;
+	brelse(out_bh);
 	return err;
 }
 
@@ -601,15 +603,19 @@ static int nilfs_collect_file_node(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh,
 				   struct inode *inode)
 {
-	return nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	return nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, NULL);
 }
 
 static int nilfs_collect_file_bmap(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh,
 				   struct inode *inode)
 {
+	int err;
+
 	WARN_ON(!buffer_dirty(bh));
-	return nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	err = nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	brelse(bh);
+	return err;
 }
 
 static void nilfs_write_file_data_binfo(struct nilfs_sc_info *sci,
@@ -641,24 +647,30 @@ static const struct nilfs_sc_operations nilfs_sc_file_ops = {
 static int nilfs_collect_dat_data(struct nilfs_sc_info *sci,
 				  struct buffer_head *bh, struct inode *inode)
 {
+	struct buffer_head *out_bh;
 	int err;
 
-	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, &out_bh);
 	if (err < 0)
 		return err;
 
-	err = nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	err = nilfs_segctor_add_file_block(sci, out_bh, inode, sizeof(__le64));
 	if (!err)
 		sci->sc_datablk_cnt++;
+	brelse(out_bh);
 	return err;
 }
 
 static int nilfs_collect_dat_bmap(struct nilfs_sc_info *sci,
 				  struct buffer_head *bh, struct inode *inode)
 {
+	int err;
+
 	WARN_ON(!buffer_dirty(bh));
-	return nilfs_segctor_add_file_block(sci, bh, inode,
-					    sizeof(struct nilfs_binfo_dat));
+	err = nilfs_segctor_add_file_block(sci, bh, inode,
+					   sizeof(struct nilfs_binfo_dat));
+	brelse(bh);
+	return err;
 }
 
 static void nilfs_write_dat_data_binfo(struct nilfs_sc_info *sci,
@@ -1008,7 +1020,6 @@ static int nilfs_segctor_apply_buffers(struct nilfs_sc_info *sci,
 		list_for_each_entry_safe(bh, n, listp, b_assoc_buffers) {
 			list_del_init(&bh->b_assoc_buffers);
 			err = collect(sci, bh, inode);
-			brelse(bh);
 			if (unlikely(err))
 				goto dispose_buffers;
 		}
