@@ -1061,6 +1061,7 @@ static int pci1xxxx_spi_suspend(struct device *dev)
 	struct pci1xxxx_spi *spi_ptr = dev_get_drvdata(dev);
 	struct pci1xxxx_spi_internal *spi_sub_ptr;
 	u32 reg1 = SPI_SUSPEND_CONFIG;
+	int rc;
 	u8 iter;
 
 	for (iter = 0; iter < spi_ptr->total_hw_instances; iter++) {
@@ -1071,7 +1072,10 @@ static int pci1xxxx_spi_suspend(struct device *dev)
 
 		/* Store existing config before suspend */
 		store_restore_config(spi_ptr, spi_sub_ptr, iter, 1);
-		spi_controller_suspend(spi_sub_ptr->spi_host);
+		rc = spi_controller_suspend(spi_sub_ptr->spi_host);
+		if (rc)
+			return rc;
+
 		writel(reg1, spi_ptr->reg_base +
 		       SPI_MST_EVENT_MASK_REG_OFFSET(iter));
 	}
