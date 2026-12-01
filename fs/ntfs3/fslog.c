@@ -3262,12 +3262,22 @@ skip_load_parent:
 				bytes = t32;
 		}
 
-		if (!bytes)
+		if (!bytes) {
+			if (lco < cbo || lco - cbo > U32_MAX)
+				goto dirty_vol;
 			bytes = lco - cbo;
+		}
 
+		if (bytes > U32_MAX - roff)
+			goto dirty_vol;
 		bytes += roff;
-		if (attr->type == ATTR_ALLOC)
-			bytes = (bytes + 511) & ~511; // align
+		if (attr->type == ATTR_ALLOC) {
+			if (bytes > U32_MAX - 511)
+				goto dirty_vol;
+			bytes = (bytes + 511) & ~511;
+			if (bytes < sizeof(u32))
+				goto dirty_vol;
+		}
 
 		buffer_le = kmalloc(bytes, GFP_NOFS);
 		if (!buffer_le)
