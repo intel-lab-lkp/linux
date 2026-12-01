@@ -127,7 +127,7 @@ static int handle_scan_done(struct wilc_vif *vif, enum scan_event evt)
 		abort_running_scan = 1;
 		wid.id = WID_ABORT_RUNNING_SCAN;
 		wid.type = WID_CHAR;
-		wid.val = (s8 *)&abort_running_scan;
+		wid.val = &abort_running_scan;
 		wid.size = sizeof(char);
 
 		result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
@@ -201,28 +201,28 @@ int wilc_scan(struct wilc_vif *vif, u8 scan_source,
 				       request->ssids[i].ssid_len);
 				buffer += request->ssids[i].ssid_len;
 			}
-			wid_list[index].size = (s32)(valuesize + 1);
+			wid_list[index].size = valuesize + 1;
 			index++;
 		}
 	}
 
 	wid_list[index].id = WID_INFO_ELEMENT_PROBE;
 	wid_list[index].type = WID_BIN_DATA;
-	wid_list[index].val = (s8 *)request->ie;
+	wid_list[index].val = (u8 *)request->ie;
 	wid_list[index].size = request->ie_len;
 	index++;
 
 	wid_list[index].id = WID_SCAN_TYPE;
 	wid_list[index].type = WID_CHAR;
 	wid_list[index].size = sizeof(char);
-	wid_list[index].val = (s8 *)&scan_type;
+	wid_list[index].val = &scan_type;
 	index++;
 
 	if (scan_type == WILC_FW_PASSIVE_SCAN && request->duration) {
 		wid_list[index].id = WID_PASSIVE_SCAN_TIME;
 		wid_list[index].type = WID_SHORT;
 		wid_list[index].size = sizeof(u16);
-		wid_list[index].val = (s8 *)&request->duration;
+		wid_list[index].val = (u8 *)&request->duration;
 		index++;
 
 		scan_timeout = (request->duration * ch_list_len) + 500;
@@ -247,7 +247,7 @@ int wilc_scan(struct wilc_vif *vif, u8 scan_source,
 	wid_list[index].id = WID_START_SCAN_REQ;
 	wid_list[index].type = WID_CHAR;
 	wid_list[index].size = sizeof(char);
-	wid_list[index].val = (s8 *)&scan_source;
+	wid_list[index].val = &scan_source;
 	index++;
 
 	hif_drv->usr_scan_req.scan_result = scan_result_fn;
@@ -280,11 +280,11 @@ static int wilc_send_connect_wid(struct wilc_vif *vif)
 	struct wilc_join_bss_param *bss_param = conn_attr->param;
 
 
-        wid_list[wid_cnt].id = WID_SET_MFP;
-        wid_list[wid_cnt].type = WID_CHAR;
-        wid_list[wid_cnt].size = sizeof(char);
-        wid_list[wid_cnt].val = (s8 *)&conn_attr->mfp_type;
-        wid_cnt++;
+	wid_list[wid_cnt].id = WID_SET_MFP;
+	wid_list[wid_cnt].type = WID_CHAR;
+	wid_list[wid_cnt].size = sizeof(char);
+	wid_list[wid_cnt].val = (u8 *)&conn_attr->mfp_type;
+	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_INFO_ELEMENT_ASSOCIATE;
 	wid_list[wid_cnt].type = WID_BIN_DATA;
@@ -295,13 +295,13 @@ static int wilc_send_connect_wid(struct wilc_vif *vif)
 	wid_list[wid_cnt].id = WID_11I_MODE;
 	wid_list[wid_cnt].type = WID_CHAR;
 	wid_list[wid_cnt].size = sizeof(char);
-	wid_list[wid_cnt].val = (s8 *)&conn_attr->security;
+	wid_list[wid_cnt].val = &conn_attr->security;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_AUTH_TYPE;
 	wid_list[wid_cnt].type = WID_CHAR;
 	wid_list[wid_cnt].size = sizeof(char);
-	wid_list[wid_cnt].val = (s8 *)&conn_attr->auth_type;
+	wid_list[wid_cnt].val = (u8 *)&conn_attr->auth_type;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_JOIN_REQ_EXTENDED;
@@ -358,7 +358,7 @@ static void handle_connect_timeout(struct work_struct *work)
 
 	wid.id = WID_DISCONNECT;
 	wid.type = WID_CHAR;
-	wid.val = (s8 *)&dummy_reason_code;
+	wid.val = (u8 *)&dummy_reason_code;
 	wid.size = sizeof(char);
 
 	result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
@@ -738,7 +738,7 @@ int wilc_disconnect(struct wilc_vif *vif)
 
 	wid.id = WID_DISCONNECT;
 	wid.type = WID_CHAR;
-	wid.val = (s8 *)&dummy_reason_code;
+	wid.val = (u8 *)&dummy_reason_code;
 	wid.size = sizeof(char);
 
 	result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
@@ -786,31 +786,31 @@ int wilc_get_statistics(struct wilc_vif *vif, struct rf_info *stats)
 	wid_list[wid_cnt].id = WID_LINKSPEED;
 	wid_list[wid_cnt].type = WID_CHAR;
 	wid_list[wid_cnt].size = sizeof(char);
-	wid_list[wid_cnt].val = (s8 *)&stats->link_speed;
+	wid_list[wid_cnt].val = &stats->link_speed;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_RSSI;
 	wid_list[wid_cnt].type = WID_CHAR;
 	wid_list[wid_cnt].size = sizeof(char);
-	wid_list[wid_cnt].val = (s8 *)&stats->rssi;
+	wid_list[wid_cnt].val = (u8 *)&stats->rssi;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_SUCCESS_FRAME_COUNT;
 	wid_list[wid_cnt].type = WID_INT;
 	wid_list[wid_cnt].size = sizeof(u32);
-	wid_list[wid_cnt].val = (s8 *)&stats->tx_cnt;
+	wid_list[wid_cnt].val = (u8 *)&stats->tx_cnt;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_RECEIVED_FRAGMENT_COUNT;
 	wid_list[wid_cnt].type = WID_INT;
 	wid_list[wid_cnt].size = sizeof(u32);
-	wid_list[wid_cnt].val = (s8 *)&stats->rx_cnt;
+	wid_list[wid_cnt].val = (u8 *)&stats->rx_cnt;
 	wid_cnt++;
 
 	wid_list[wid_cnt].id = WID_FAILED_COUNT;
 	wid_list[wid_cnt].type = WID_INT;
 	wid_list[wid_cnt].size = sizeof(u32);
-	wid_list[wid_cnt].val = (s8 *)&stats->tx_fail_cnt;
+	wid_list[wid_cnt].val = (u8 *)&stats->tx_fail_cnt;
 	wid_cnt++;
 
 	result = wilc_send_config_pkt(vif, WILC_GET_CFG, wid_list, wid_cnt);
@@ -894,7 +894,7 @@ static int handle_remain_on_chan(struct wilc_vif *vif,
 		return -ENOMEM;
 
 	wid.val[0] = remain_on_chan_flag;
-	wid.val[1] = (s8)hif_remain_ch->ch;
+	wid.val[1] = (u8)hif_remain_ch->ch;
 
 	result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
 	kfree(wid.val);
@@ -1126,7 +1126,7 @@ int wilc_add_ptk(struct wilc_vif *vif, const u8 *ptk, u8 ptk_key_len,
 		wid_list[0].id = WID_11I_MODE;
 		wid_list[0].type = WID_CHAR;
 		wid_list[0].size = sizeof(char);
-		wid_list[0].val = (s8 *)&cipher_mode;
+		wid_list[0].val = &cipher_mode;
 
 		key_buf = kzalloc_flex(*key_buf, key, t_key_len);
 		if (!key_buf)
@@ -1175,7 +1175,7 @@ int wilc_add_ptk(struct wilc_vif *vif, const u8 *ptk, u8 ptk_key_len,
 		wid.id = WID_ADD_PTK;
 		wid.type = WID_STR;
 		wid.size = sizeof(*key_buf) + t_key_len;
-		wid.val = (s8 *)key_buf;
+		wid.val = (u8 *)key_buf;
 		result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
 		kfree(key_buf);
 	}
@@ -1206,7 +1206,7 @@ int wilc_add_igtk(struct wilc_vif *vif, const u8 *igtk, u8 igtk_key_len,
 	wid.id = WID_ADD_IGTK;
 	wid.type = WID_STR;
 	wid.size = sizeof(*key_buf) + t_key_len;
-	wid.val = (s8 *)key_buf;
+	wid.val = (u8 *)key_buf;
 	result = wilc_send_config_pkt(vif, WILC_SET_CFG, &wid, 1);
 	kfree(key_buf);
 
@@ -1250,7 +1250,7 @@ int wilc_add_rx_gtk(struct wilc_vif *vif, const u8 *rx_gtk, u8 gtk_key_len,
 		wid_list[0].id = WID_11I_MODE;
 		wid_list[0].type = WID_CHAR;
 		wid_list[0].size = sizeof(char);
-		wid_list[0].val = (s8 *)&cipher_mode;
+		wid_list[0].val = &cipher_mode;
 
 		wid_list[1].id = WID_ADD_RX_GTK;
 		wid_list[1].type = WID_STR;
@@ -1413,7 +1413,7 @@ s32 wilc_get_inactive_time(struct wilc_vif *vif, const u8 *mac, u32 *out_val)
 
 	wid.id = WID_GET_INACTIVE_TIME;
 	wid.type = WID_INT;
-	wid.val = (s8 *)out_val;
+	wid.val = (u8 *)out_val;
 	wid.size = sizeof(u32);
 	result = wilc_send_config_pkt(vif, WILC_GET_CFG, &wid, 1);
 	if (result)
@@ -1435,7 +1435,7 @@ int wilc_get_rssi(struct wilc_vif *vif, s8 *rssi_level)
 	wid.id = WID_RSSI;
 	wid.type = WID_CHAR;
 	wid.size = sizeof(char);
-	wid.val = rssi_level;
+	wid.val = (u8 *)rssi_level;
 	result = wilc_send_config_pkt(vif, WILC_GET_CFG, &wid, 1);
 	if (result)
 		netdev_err(vif->ndev, "Failed to get RSSI value\n");
@@ -1471,28 +1471,28 @@ int wilc_hif_set_cfg(struct wilc_vif *vif, struct cfg_param_attr *param)
 
 	if (param->flag & WILC_CFG_PARAM_RETRY_SHORT) {
 		wid_list[i].id = WID_SHORT_RETRY_LIMIT;
-		wid_list[i].val = (s8 *)&param->short_retry_limit;
+		wid_list[i].val = (u8 *)&param->short_retry_limit;
 		wid_list[i].type = WID_SHORT;
 		wid_list[i].size = sizeof(u16);
 		i++;
 	}
 	if (param->flag & WILC_CFG_PARAM_RETRY_LONG) {
 		wid_list[i].id = WID_LONG_RETRY_LIMIT;
-		wid_list[i].val = (s8 *)&param->long_retry_limit;
+		wid_list[i].val = (u8 *)&param->long_retry_limit;
 		wid_list[i].type = WID_SHORT;
 		wid_list[i].size = sizeof(u16);
 		i++;
 	}
 	if (param->flag & WILC_CFG_PARAM_FRAG_THRESHOLD) {
 		wid_list[i].id = WID_FRAG_THRESHOLD;
-		wid_list[i].val = (s8 *)&param->frag_threshold;
+		wid_list[i].val = (u8 *)&param->frag_threshold;
 		wid_list[i].type = WID_SHORT;
 		wid_list[i].size = sizeof(u16);
 		i++;
 	}
 	if (param->flag & WILC_CFG_PARAM_RTS_THRESHOLD) {
 		wid_list[i].id = WID_RTS_THRESHOLD;
-		wid_list[i].val = (s8 *)&param->rts_threshold;
+		wid_list[i].val = (u8 *)&param->rts_threshold;
 		wid_list[i].type = WID_SHORT;
 		wid_list[i].size = sizeof(u16);
 		i++;
@@ -1943,7 +1943,7 @@ int wilc_set_power_mgmt(struct wilc_vif *vif, bool enabled, u32 timeout)
 	struct wilc *wilc = vif->wilc;
 	struct wid wid;
 	int result;
-	s8 power_mode;
+	u8 power_mode;
 
 	if (enabled)
 		power_mode = WILC_FW_MIN_FAST_PS;

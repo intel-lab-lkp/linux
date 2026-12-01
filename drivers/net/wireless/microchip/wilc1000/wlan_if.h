@@ -203,8 +203,8 @@ enum wid_type {
 struct wid {
 	u16 id;
 	enum wid_type type;
-	s32 size;
-	s8 *val;
+	u32 size;
+	u8 *val;
 };
 
 enum {
