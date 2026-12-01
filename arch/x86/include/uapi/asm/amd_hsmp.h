@@ -88,6 +88,13 @@ struct hsmp_message {
 	__u16	response_sz;		/* Number of expected output/response words */
 	__u32	args[HSMP_MAX_MSG_LEN];	/* argument/response buffer */
 	__u16	sock_ind;		/* socket number */
+	/*
+	 * Output: raw SMU mailbox status. 1 = accepted; any other nonzero
+	 * value is an SMU-specific error code. 0 means either the message
+	 * never reached the SMU, or it did and the SMU never responded
+	 * (-ETIMEDOUT); the two are not distinguishable from this field.
+	 */
+	__u16	smu_response;
 };
 
 enum hsmp_msg_type {
@@ -644,9 +651,13 @@ struct hsmp_metric_table {
  *             short-written.  A smaller value returns the leading @size bytes
  *             of the snapshot.  The kernel does not write this field back.
  * @sock_ind:  Input. Socket index from which the metric table is read.
- * @reserved:  Reserved for future use.  Callers should set this to zero;
- *             future kernels may begin interpreting the field, so passing
- *             a non-zero value today is not forwards compatible.
+ * @smu_response: Output. Raw SMU mailbox status from the HSMP_GET_METRIC_TABLE
+ *             message that refilled the table. 1 = success; any other
+ *             nonzero value is an SMU-specific error code. 0 means
+ *             either the message never reached the SMU, or it did and
+ *             the SMU never responded; the two are not distinguishable
+ *             from this field. Callers should set this to zero on
+ *             input; the kernel overwrites it before returning.
  *
  * Placing @buf first lets all fields fall on their natural alignment under
  * the surrounding #pragma pack(4), so the struct is a tight 16 bytes with
@@ -662,7 +673,7 @@ struct hsmp_telemetry_data {
 	__u64	buf;
 	__u32	size;
 	__u16	sock_ind;
-	__u16	reserved;
+	__u16	smu_response;
 };
 
 /* Reset to default packing */

@@ -193,7 +193,19 @@ The following IOCTLs are defined:
     	__u16	response_sz;			/* Number of expected output/response words */
     	__u32	args[HSMP_MAX_MSG_LEN];		/* argument/response buffer */
     	__u16	sock_ind;			/* socket number */
+    	__u16	smu_response;			/* Output: raw SMU mailbox status */
     };
+
+  ``msg`` is copied back to userspace after every call, regardless of
+  whether the ioctl succeeds or fails, so ``smu_response`` is always
+  visible: 1 means the SMU accepted the message, and any other
+  nonzero value is an SMU-specific error code. 0 (HSMP_STATUS_NOT_READY)
+  is overloaded: it means either the message was rejected before
+  dispatch (e.g. an invalid msg_id or argument count, or an unprobed
+  socket) and never reached the SMU at all, or it was written to the
+  mailbox but the SMU never responded before the driver's internal
+  timeout (reported as ``-ETIMEDOUT``). Callers cannot tell these two
+  0 cases apart from ``smu_response`` alone.
 
 ``ioctl(file, HSMP_IOCTL_GET_TELEMETRY_DATA, struct hsmp_telemetry_data *req)``
   Atomically fetch the firmware metric (telemetry) table for a socket.
@@ -206,14 +218,19 @@ The following IOCTLs are defined:
         __u64 buf; /* User pointer to destination buffer */
         __u32 size; /* Size of @buf in bytes */
         __u16 sock_ind; /* Socket index */
-        __u16 reserved; /* Reserved, must be zero */
+        __u16 smu_response; /* Output: raw SMU mailbox status */
     };
 
   ``size`` must be non-zero and no larger than the table size firmware
   reports for that socket; a larger value is rejected with ``-EINVAL``
   rather than short-written, and a smaller one returns the leading
-  ``size`` bytes of the snapshot.  A non-zero ``reserved`` is also
-  rejected with ``-EINVAL``.
+  ``size`` bytes of the snapshot.  ``req`` is copied back to userspace
+  with ``smu_response`` filled in, using the same values as ``msg``'s
+  ``smu_response`` above, on every call that reaches the point of
+  reading ``req`` from userspace, including failures from there on.
+  The one exception is a request on an fd not opened for reading,
+  which is rejected with ``-EPERM`` before ``req`` is read at all, so
+  there is nothing to copy back.
 
   The table layout depends on the protocol version, which userspace
   reads from the ``protocol_version`` sysfs attribute.  On version 6
