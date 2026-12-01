@@ -224,7 +224,8 @@ cmp_acl_entry(const void *x, const void *y)
  * Sorts the entries into POSIX 1003.1e draft 17 order and removes the
  * bogus ACL_MASK entry Solaris adds to a minimal ACL.
  *
- * Return: 0.  Always succeeds; a NULL @acl is a no-op.
+ * Return: 0 if @acl is valid, otherwise a negative error code. A NULL @acl
+ * is a no-op.
  */
 int
 posix_acl_from_nfsacl(struct posix_acl *acl)
@@ -260,7 +261,7 @@ posix_acl_from_nfsacl(struct posix_acl *acl)
 				      sizeof(struct posix_acl_entry));
 		acl->a_count = 3;
 	}
-	return 0;
+	return posix_acl_valid(&init_user_ns, acl);
 }
 EXPORT_SYMBOL_GPL(posix_acl_from_nfsacl);
 

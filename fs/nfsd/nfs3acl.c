@@ -570,7 +570,9 @@ bool nfs_acl3_secattr_decode_end(struct xdrgen_aggregate_cursor *c, bool ok)
 	 */
 	if (!ok || argp->invalid)
 		return true;
-	return posix_acl_from_nfsacl(acl) == 0;
+	if (posix_acl_from_nfsacl(acl))
+		argp->invalid = true;
+	return true;
 }
 
 /*
