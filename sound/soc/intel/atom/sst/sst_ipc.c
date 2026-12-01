@@ -268,8 +268,9 @@ static void process_fw_async_msg(struct intel_sst_drv *sst_drv_ctx,
 				"Period elapsed rcvd for pipe id 0x%x\n",
 				pipe_id);
 			stream = &sst_drv_ctx->streams[str_id];
-			/* If stream is dropped, skip processing this message*/
-			if (stream->status == STREAM_INIT)
+			/* Only a running stream owns valid slot callbacks; STREAM_INIT
+			 * (dropped) and STREAM_UN_INIT (closed) must not fire them */
+			if (stream->status != STREAM_RUNNING)
 				break;
 			if (stream->period_elapsed)
 				stream->period_elapsed(stream->pcm_substream);

@@ -361,6 +361,7 @@ static void sst_media_close(struct snd_pcm_substream *substream,
 	if (str_id)
 		stream->ops->close(sst->dev, str_id);
 	module_put(sst->dev->driver->owner);
+	substream->runtime->private_data = NULL;
 	kfree(stream);
 }
 

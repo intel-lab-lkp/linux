@@ -443,6 +443,7 @@ static int sst_close_pcm_stream(struct device *dev, unsigned int str_id)
 	stream->status = STREAM_UN_INIT;
 	stream->period_elapsed = NULL;
 	ctx->stream_cnt--;
+	synchronize_irq(ctx->irq_num);
 
 	if (retval)
 		dev_err(ctx->dev, "free stream returned err %d\n", retval);
