@@ -38,13 +38,10 @@ SYM_FUNC_START(__mte_tag_page)
 SYM_FUNC_END(__mte_tag_page)
 
 /*
- * Zero the page and tags at the same time
- *
- * Parameters:
- *	x0 - address to the beginning of the page
+ * Tag a page and clear its data.
+ *	x0 - page address (pre-tagged)
  */
-SYM_FUNC_START(mte_zero_clear_page_tags)
-	and	x0, x0, #(1 << MTE_TAG_SHIFT) - 1	// clear the tag
+SYM_FUNC_START(__mte_tag_clear_page)
 	mrs	x1, dczid_el0
 	tbnz	x1, #4, 2f	// Branch if DC GZVA is prohibited
 	and	w1, w1, #0xf
@@ -61,7 +58,7 @@ SYM_FUNC_START(mte_zero_clear_page_tags)
 	tst	x0, #(PAGE_SIZE - 1)
 	b.ne	2b
 	ret
-SYM_FUNC_END(mte_zero_clear_page_tags)
+SYM_FUNC_END(__mte_tag_clear_page)
 
 /*
  * Copy the tags from the source page to the destination one

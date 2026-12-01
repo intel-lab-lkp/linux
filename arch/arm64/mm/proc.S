@@ -50,10 +50,10 @@
 
 #ifdef CONFIG_ARM64_MTE
 /*
- * The mte_zero_clear_page_tags() implementation uses DC GZVA, which relies on
- * TBI being enabled at EL1.  TCMA1 is needed to treat accesses with the
- * match-all tag (0xF) as Tag Unchecked, irrespective of the SCTLR_EL1.TCF
- * setting.
+ * MTE tagging routines pass tagged kernel addresses to DC G(Z)VA, which would
+ * trigger TTBR1 level 0 translation faults unless we set TBI1. TCMA1 is needed
+ * to treat accesses with the match-all tag (0xF) as Tag Unchecked, irrespective
+ * of the SCTLR_EL1.TCF setting.
  */
 #define TCR_MTE_FLAGS TCR_EL1_TCMA1 | TCR_EL1_TBI1 | TCR_EL1_TBID1
 #else
