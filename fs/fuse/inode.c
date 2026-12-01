@@ -498,7 +498,7 @@ struct inode *fuse_iget(struct super_block *sb, u64 nodeid,
 
 		inode = new_inode(sb);
 		if (!inode)
-			return NULL;
+			return ERR_PTR(-ENOMEM);
 
 		fuse_init_inode(inode, attr, fc);
 		fi = get_fuse_inode(inode);
@@ -506,7 +506,7 @@ struct inode *fuse_iget(struct super_block *sb, u64 nodeid,
 		fi->submount_lookup = fuse_alloc_submount_lookup();
 		if (!fi->submount_lookup) {
 			iput(inode);
-			return NULL;
+			return ERR_PTR(-ENOMEM);
 		}
 		/* Sets nlookup = 1 on fi->submount_lookup->nlookup */
 		fuse_init_submount_lookup(fi->submount_lookup, nodeid);
@@ -517,7 +517,7 @@ struct inode *fuse_iget(struct super_block *sb, u64 nodeid,
 retry:
 	inode = iget5_locked(sb, nodeid, fuse_inode_eq, fuse_inode_set, &nodeid);
 	if (!inode)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	is_new_inode = inode_state_read_once(inode) & I_NEW;
 	if (is_new_inode) {
@@ -1716,8 +1716,8 @@ static int fuse_fill_super_submount(struct super_block *sb,
 	fuse_fill_attr_from_inode(&root_attr, parent_fi);
 	root = fuse_iget(sb, parent_fi->nodeid, 0, &root_attr, 0, 0,
 			 fuse_get_evict_ctr(fm->fc));
-	if (!root)
-		return -ENOMEM;
+	if (IS_ERR(root))
+		return PTR_ERR(root);
 	/*
 	 * This inode is just a duplicate, so it is not looked up and
 	 * its nlookup should not be incremented.  fuse_iget() does
@@ -1858,6 +1858,10 @@ int fuse_fill_super_common(struct super_block *sb, struct fuse_fs_context *ctx)
 
 	err = -ENOMEM;
 	root = fuse_get_root_inode(sb, ctx->rootmode);
+	if (IS_ERR(root)) {
+		err = PTR_ERR(root);
+		goto err_free_vdax;
+	}
 	set_default_d_op(sb, &fuse_dentry_operations);
 	root_dentry = d_make_root(root);
 	if (!root_dentry)

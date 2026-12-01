@@ -239,10 +239,10 @@ retry:
 		inode = fuse_iget(dir->i_sb, o->nodeid, o->generation,
 				  &o->attr, ATTR_TIMEOUT(o),
 				  attr_version, evict_ctr);
-		if (!inode) {
+		if (IS_ERR(inode)) {
 			d_lookup_done(dentry);
 			dput(dentry);
-			return -ENOMEM;
+			return PTR_ERR(inode);
 		}
 
 		fuse_dentry_set_epoch(dentry, epoch);
