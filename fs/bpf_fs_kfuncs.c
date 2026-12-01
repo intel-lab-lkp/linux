@@ -8,6 +8,7 @@
 #include <linux/btf_ids.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
+#include <linux/fs_dp.h>
 #include <linux/fsnotify.h>
 #include <linux/file.h>
 #include <linux/kernfs.h>
@@ -546,7 +547,7 @@ static int bpf_fs_kfuncs_filter(const struct bpf_prog *prog, u32 kfunc_id)
 	/* ->st_ops is unset during the cfg pass; enforced once it is set. */
 	if (!prog->aux->st_ops)
 		return 0;
-	if (bpf_prog_is_binfmt_misc_ops(prog) &&
+	if ((bpf_prog_is_binfmt_misc_ops(prog) || bpf_prog_is_fs_dp_ops(prog)) &&
 	    !btf_id_set_contains(&bpf_fs_kfunc_lsm_only_ids, kfunc_id))
 		return 0;
 	return -EACCES;
@@ -589,7 +590,8 @@ static int __init bpf_fs_kfuncs_init(void)
 	int ret;
 
 	ret = register_btf_kfunc_id_set(BPF_PROG_TYPE_LSM, &bpf_fs_kfunc_set);
-	if (ret || !IS_ENABLED(CONFIG_BINFMT_MISC_BPF))
+	if (ret ||
+	    (!IS_ENABLED(CONFIG_BINFMT_MISC_BPF) && !IS_ENABLED(CONFIG_FS_DP_BPF)))
 		return ret;
 	return register_btf_kfunc_id_set(BPF_PROG_TYPE_STRUCT_OPS,
 					 &bpf_fs_kfunc_set);

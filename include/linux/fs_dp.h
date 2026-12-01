@@ -11,6 +11,7 @@
 
 #define FS_DP_OPS_NAME_MAX	16
 
+struct bpf_prog;
 struct file;
 struct file_kattr;
 
@@ -41,12 +42,17 @@ struct fs_dp_ops {
 #ifdef CONFIG_FS_DP_BPF
 struct fs_dp_ops *fs_dp_ops_get(const char *name);
 void fs_dp_ops_put(struct fs_dp_ops *ops);
+bool bpf_prog_is_fs_dp_ops(const struct bpf_prog *prog);
 #else
 static inline struct fs_dp_ops *fs_dp_ops_get(const char *name)
 {
 	return NULL;
 }
 static inline void fs_dp_ops_put(struct fs_dp_ops *ops) { }
+static inline bool bpf_prog_is_fs_dp_ops(const struct bpf_prog *prog)
+{
+	return false;
+}
 #endif
 
 #endif /* _LINUX_FS_DP_H */

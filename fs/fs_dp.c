@@ -191,6 +191,12 @@ static struct bpf_struct_ops bpf_fs_dp_ops = {
 	.owner = THIS_MODULE,
 };
 
+bool bpf_prog_is_fs_dp_ops(const struct bpf_prog *prog)
+{
+	return prog->type == BPF_PROG_TYPE_STRUCT_OPS &&
+	       prog->aux->st_ops == &bpf_fs_dp_ops;
+}
+
 static int __init fs_dp_init(void)
 {
 	int ret;
