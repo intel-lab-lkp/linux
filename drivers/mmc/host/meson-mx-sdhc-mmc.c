@@ -100,9 +100,9 @@ static void meson_mx_sdhc_clear_fifo(struct mmc_host *mmc)
 			 FIELD_GET(MESON_SDHC_STAT_TXFIFO_CNT, stat));
 }
 
-static void meson_mx_sdhc_wait_cmd_ready(struct mmc_host *mmc)
+static int meson_mx_sdhc_wait_cmd_ready(struct meson_mx_sdhc_host *host,
+					struct mmc_command *cmd)
 {
-	struct meson_mx_sdhc_host *host = mmc_priv(mmc);
 	u32 stat, esta;
 	int ret;
 
@@ -111,10 +111,11 @@ static void meson_mx_sdhc_wait_cmd_ready(struct mmc_host *mmc)
 				       MESON_SDHC_WAIT_CMD_READY_SLEEP_US,
 				       MESON_SDHC_WAIT_CMD_READY_TIMEOUT_US);
 	if (ret) {
-		dev_warn(mmc_dev(mmc),
+		dev_warn(mmc_dev(host->mmc),
 			 "Failed to poll for CMD_BUSY while processing CMD%d\n",
-			 host->cmd->opcode);
+			 cmd->opcode);
 		meson_mx_sdhc_reset(host);
+		return ret;
 	}
 
 	ret = regmap_read_poll_timeout(host->regmap, MESON_SDHC_ESTA, esta,
@@ -122,11 +123,13 @@ static void meson_mx_sdhc_wait_cmd_ready(struct mmc_host *mmc)
 				       MESON_SDHC_WAIT_CMD_READY_SLEEP_US,
 				       MESON_SDHC_WAIT_CMD_READY_TIMEOUT_US);
 	if (ret) {
-		dev_warn(mmc_dev(mmc),
+		dev_warn(mmc_dev(host->mmc),
 			 "Failed to poll for ESTA[13:11] while processing CMD%d\n",
-			 host->cmd->opcode);
+			 cmd->opcode);
 		meson_mx_sdhc_reset(host);
 	}
+
+	return ret;
 }
 
 static void meson_mx_sdhc_start_cmd(struct mmc_host *mmc,
@@ -222,8 +225,6 @@ static void meson_mx_sdhc_start_cmd(struct mmc_host *mmc,
 	if (cmd->data)
 		regmap_write(host->regmap, MESON_SDHC_ADDR,
 			     sg_dma_address(cmd->data->sg));
-
-	meson_mx_sdhc_wait_cmd_ready(mmc);
 
 	if (cmd->data)
 		host->platform->set_pdma(mmc);
@@ -382,12 +383,19 @@ static void meson_mx_sdhc_request(struct mmc_host *mmc, struct mmc_request *mrq)
 {
 	struct meson_mx_sdhc_host *host = mmc_priv(mmc);
 	struct mmc_command *cmd = mrq->cmd;
+	int ret = host->error;
 
-	if (!host->error)
-		host->error = meson_mx_sdhc_map_dma(mmc, mrq);
+	if (mrq->data) {
+		mrq->data->error = 0;
+		mrq->data->bytes_xfered = 0;
+	}
 
-	if (host->error) {
-		cmd->error = host->error;
+	if (!ret)
+		ret = meson_mx_sdhc_wait_cmd_ready(host, cmd);
+	if (!ret)
+		ret = meson_mx_sdhc_map_dma(mmc, mrq);
+	if (ret) {
+		cmd->error = ret;
 		mmc_request_done(mmc, mrq);
 		return;
 	}
@@ -572,38 +580,35 @@ static irqreturn_t meson_mx_sdhc_irq_thread(int irq, void *irq_data)
 {
 	struct meson_mx_sdhc_host *host = irq_data;
 	struct mmc_command *cmd;
+	struct mmc_data *data;
 	u32 val;
+	int ret;
 
 	cmd = host->cmd;
 	if (WARN_ON(!cmd))
 		return IRQ_HANDLED;
 
-	if (cmd->data && !cmd->data->error) {
-		if (!host->platform->hardware_flush_all_cmds &&
-		    cmd->data->flags & MMC_DATA_READ) {
-			meson_mx_sdhc_wait_cmd_ready(host->mmc);
+	data = cmd->data;
+	if (data && !cmd->error && !data->error &&
+	    !host->platform->hardware_flush_all_cmds &&
+	    data->flags & MMC_DATA_READ) {
+		ret = meson_mx_sdhc_wait_cmd_ready(host, cmd);
+		if (ret)
+			goto done;
 
-			/*
-			 * If MESON_SDHC_PDMA_RXFIFO_MANUAL_FLUSH was
-			 * previously 0x1 then it has to be set to 0x3. If it
-			 * was 0x0 before then it has to be set to 0x2. Without
-			 * this reading SD cards sometimes transfers garbage,
-			 * which results in cards not being detected due to:
-			 *   unrecognised SCR structure version <random number>
-			 */
-			val = FIELD_PREP(MESON_SDHC_PDMA_RXFIFO_MANUAL_FLUSH,
-					 2);
-			regmap_update_bits(host->regmap, MESON_SDHC_PDMA, val,
-					   val);
-		}
-
-		dma_unmap_sg(mmc_dev(host->mmc), cmd->data->sg,
-			     cmd->data->sg_len, mmc_get_dma_dir(cmd->data));
-
-		cmd->data->bytes_xfered = cmd->data->blksz * cmd->data->blocks;
+		/*
+		 * If MESON_SDHC_PDMA_RXFIFO_MANUAL_FLUSH was previously 0x1
+		 * then it has to be set to 0x3. If it was 0x0 before then it
+		 * has to be set to 0x2. Without this reading SD cards sometimes
+		 * transfers garbage, which results in cards not being detected.
+		 */
+		val = FIELD_PREP(MESON_SDHC_PDMA_RXFIFO_MANUAL_FLUSH, 2);
+		regmap_update_bits(host->regmap, MESON_SDHC_PDMA, val, val);
 	}
 
-	meson_mx_sdhc_wait_cmd_ready(host->mmc);
+	ret = meson_mx_sdhc_wait_cmd_ready(host, cmd);
+	if (ret)
+		goto done;
 
 	if (cmd->flags & MMC_RSP_136) {
 		cmd->resp[0] = meson_mx_sdhc_read_response(host, 4);
@@ -624,6 +629,16 @@ static irqreturn_t meson_mx_sdhc_irq_thread(int irq, void *irq_data)
 		 * kernel did.
 		 */
 		meson_mx_sdhc_clear_fifo(host->mmc);
+
+done:
+	if (ret && !cmd->error)
+		cmd->error = ret;
+	if (data) {
+		dma_unmap_sg(mmc_dev(host->mmc), data->sg, data->sg_len,
+			     mmc_get_dma_dir(data));
+		if (!cmd->error && !data->error)
+			data->bytes_xfered = data->blksz * data->blocks;
+	}
 
 	meson_mx_sdhc_request_done(host);
 
