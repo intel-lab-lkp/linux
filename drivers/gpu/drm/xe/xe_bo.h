@@ -239,6 +239,7 @@ void xe_bo_unpin_account(struct xe_bo *bo);
 int xe_bo_defrag_init_early(struct xe_device *xe);
 int xe_bo_defrag_init(struct xe_device *xe);
 void xe_bo_defrag_resume(struct xe_device *xe);
+int xe_bo_defrag_print(struct xe_device *xe, struct drm_printer *p);
 int xe_bo_validate(struct xe_bo *bo, struct xe_vm *vm, bool allow_res_evict,
 		   struct drm_exec *exec);
 

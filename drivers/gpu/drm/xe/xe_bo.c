@@ -2415,6 +2415,103 @@ static void xe_bo_defrag_update(struct xe_bo *bo)
 		xe_bo_defrag_remove(bo);
 }
 
+/**
+ * xe_bo_defrag_print() - Print the BO defragmentation state
+ * @xe: xe device instance
+ * @p: The drm_printer to print to
+ *
+ * Print the defrag worker configuration and state, followed by each BO on the
+ * defrag list with its size and the bytes still backed below the beneficial
+ * order (i.e. the bytes a defrag move would reallocate). A reference to each
+ * listed BO is taken under the list lock and the BO is then locked to sample
+ * its backing, so the per-BO output is a best-effort snapshot.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int xe_bo_defrag_print(struct xe_device *xe, struct drm_printer *p)
+{
+	struct delayed_work *dwork = &xe->mem.defrag.worker;
+	u64 total_size = 0, total_subopt = 0;
+	unsigned int count = 0, nr = 0, i;
+	unsigned int interval_ms;
+	struct xe_bo **bos, *bo;
+	int err = 0;
+
+	drm_printf(p, "supported: %s\n",
+		   str_yes_no(xe_bo_defrag_supported(xe)));
+	if (!xe_bo_defrag_supported(xe))
+		return 0;
+
+	scoped_guard(spinlock, &xe->mem.defrag.lock) {
+		interval_ms = xe->mem.defrag.interval_ms;
+		list_for_each_entry(bo, &xe->mem.defrag.list, defrag_link)
+			count++;
+	}
+
+	drm_printf(p, "beneficial_order: %u\n",
+		   ttm_pool_prealloc_order(&xe->ttm.pool));
+	drm_printf(p, "size_limit: %llu\n", (u64)XE_BO_DEFRAG_SIZE_LIMIT);
+	drm_printf(p, "interval_ms: %u (default %u, max %u)\n", interval_ms,
+		   XE_BO_DEFRAG_INTERVAL_MS, XE_BO_DEFRAG_INTERVAL_MAX_MS);
+	if (delayed_work_pending(dwork)) {
+		long delay = (long)(READ_ONCE(dwork->timer.expires) - jiffies);
+
+		drm_printf(p, "worker: pending, next run in %u ms\n",
+			   jiffies_to_msecs(max(delay, 0L)));
+	} else {
+		drm_printf(p, "worker: %s\n",
+			   work_busy(&dwork->work) ? "running" : "idle");
+	}
+	drm_printf(p, "list_count: %u\n", count);
+	if (!count)
+		return 0;
+
+	bos = kvmalloc_array(count, sizeof(*bos), GFP_KERNEL);
+	if (!bos)
+		return -ENOMEM;
+
+	/* The list may have changed while unlocked; snapshot at most @count. */
+	scoped_guard(spinlock, &xe->mem.defrag.lock) {
+		list_for_each_entry(bo, &xe->mem.defrag.list, defrag_link) {
+			if (nr == count)
+				break;
+			bos[nr] = xe_bo_get_unless_zero(bo);
+			if (bos[nr])
+				nr++;
+		}
+	}
+
+	for (i = 0; i < nr; i++) {
+		u64 size, subopt = 0;
+		bool needs;
+
+		bo = bos[i];
+		if (!err)
+			err = xe_bo_lock(bo, true);
+		if (!err) {
+			size = xe_bo_size(bo);
+			if (bo->ttm.ttm)
+				subopt = (u64)ttm_tt_suboptimal_pages(bo->ttm.ttm) <<
+					PAGE_SHIFT;
+			needs = xe_bo_needs_defrag(bo);
+			xe_bo_unlock(bo);
+
+			drm_printf(p, "  bo[%u] %p: size=%llu suboptimal=%llu needs_defrag=%s\n",
+				   i, bo, size, subopt, str_yes_no(needs));
+			total_size += size;
+			total_subopt += subopt;
+		}
+		xe_bo_put(bo);
+	}
+	kvfree(bos);
+
+	if (!err)
+		drm_printf(p, "total: bos=%u size=%llu suboptimal=%llu\n",
+			   nr, total_size, total_subopt);
+
+	return err;
+}
+
 /*
  * Attempt to defragment a single BO by forcing a move that reallocates its
  * backing at the device's beneficial order. @budget bounds how many bytes of
