@@ -1015,7 +1015,7 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 	struct property_entry properties[3] = { };
 	unsigned int offset, flags, lflags;
 	struct reset_gpio_lookup *rgpio_dev;
-	struct device *parent;
+	struct device *gdev_dev, *parent;
 	int ret, prop = 0;
 
 	/*
@@ -1070,9 +1070,20 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 	}
 
 	lflags = GPIO_PERSISTENT | (flags & GPIO_ACTIVE_LOW);
-	parent = gpio_device_to_device(gdev);
+	gdev_dev = gpio_device_to_device(gdev);
 	properties[prop++] = PROPERTY_ENTRY_STRING("compatible", "reset-gpio");
-	properties[prop++] = PROPERTY_ENTRY_GPIO("reset-gpios", parent->fwnode, offset, lflags);
+	properties[prop++] = PROPERTY_ENTRY_GPIO("reset-gpios", gdev_dev->fwnode, offset, lflags);
+
+	/*
+	 * The reset-gpio device is never removed, but the GPIO device goes
+	 * away whenever the GPIO controller's driver unbinds, for example the
+	 * LPASS pin controller when the audio DSP restarts. A reset-gpio
+	 * device left under the old GPIO device can never bind again
+	 * ("driver_sysfs_add failed"). Put it under the device that provides
+	 * the GPIO controller instead, which stays, and link it to that
+	 * device below so it follows the controller's driver.
+	 */
+	parent = gdev_dev->parent ?: gdev_dev;
 
 	/* Not freed on success, because it is persisent subsystem data. */
 	rgpio_dev = kzalloc_obj(*rgpio_dev);
@@ -1096,6 +1107,17 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 	ret = reset_create_gpio_aux_device(rgpio_dev, parent);
 	if (ret)
 		goto err_del_swnode;
+
+	/*
+	 * Unbind when the GPIO controller's driver unbinds and probe again
+	 * when it is back, so the reset controller never holds GPIO
+	 * descriptors of a removed chip.
+	 */
+	if (parent != gdev_dev &&
+	    !device_link_add(&rgpio_dev->adev.dev, parent,
+			     DL_FLAG_AUTOPROBE_CONSUMER))
+		pr_warn("Failed to link reset-gpio device %s to its GPIO controller\n",
+			dev_name(&rgpio_dev->adev.dev));
 
 	reset_gpio_add_devlink(fwnode, rgpio_dev);
 	list_add(&rgpio_dev->list, &reset_gpio_lookup_list);
