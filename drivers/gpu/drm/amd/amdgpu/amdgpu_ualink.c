@@ -1164,6 +1164,17 @@ static int __check_local_vpod_integrity(struct amdgpu_device *adev)
 	__set_bit(info->ppod.accel_id, local_accel_ids);
 	local_accels[n_local_accels++] = info->ppod.accel_id;
 
+	/*
+	 * local_accels[] holds the local GPU itself plus one entry per peer,
+	 * so more GPUs than AMDGPU_UALINK_LOCAL_ACCELS_MAX cannot fit.
+	 */
+	if (unlikely(mgpu_info.num_gpu > AMDGPU_UALINK_LOCAL_ACCELS_MAX)) {
+		dev_warn(adev->dev,
+			 "UALINK: integrity fail: too many local GPUs: %u (max %u)\n",
+			 mgpu_info.num_gpu, AMDGPU_UALINK_LOCAL_ACCELS_MAX);
+		return -EINVAL;
+	}
+
 	for (i = 0; i < mgpu_info.num_gpu; i++) {
 		peer_adev = mgpu_info.gpu_ins[i].adev;
 		if (peer_adev == adev || !peer_adev->ualink.info)
@@ -1257,7 +1268,7 @@ static int __check_local_vpod_integrity(struct amdgpu_device *adev)
 
 		peer_info->n_local_accels = n_local_accels;
 		memcpy(peer_info->local_accels, local_accels,
-		       sizeof(local_accels));
+		       n_local_accels * sizeof(*local_accels));
 	}
 
 	return 0;
