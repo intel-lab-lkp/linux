@@ -14,6 +14,9 @@ properties:
     items:
       - enum:
           - amlogic,meson-hhi-sysctrl
+          - amlogic,meson-g12a-hhi-sysctrl
+          - amlogic,meson-gxl-hhi-sysctrl
+          - amlogic,meson-gxbb-hhi-sysctrl
           - amlogic,meson-gx-hhi-sysctrl
           - amlogic,meson-gx-ao-sysctrl
           - amlogic,meson-axg-hhi-sysctrl
@@ -36,6 +39,12 @@ properties:
   phy:
     type: object
 
+  "#phy-cells":
+    const: 0
+    description:
+      Present on SoCs where the HDMI TX PHY is controlled through the
+      HHI registers. The system controller acts as the PHY provider.
+
 allOf:
   - if:
       properties:
@@ -50,12 +59,16 @@ allOf:
 
         pinctrl: false
         phy: false
+        "#phy-cells": false
 
   - if:
       properties:
         compatible:
           contains:
             enum:
+              - amlogic,meson-g12a-hhi-sysctrl
+              - amlogic,meson-gxl-hhi-sysctrl
+              - amlogic,meson-gxbb-hhi-sysctrl
               - amlogic,meson-gx-hhi-sysctrl
               - amlogic,meson-axg-hhi-sysctrl
     then:
@@ -80,12 +93,14 @@ allOf:
 
         power-controller: false
         phy: false
+        "#phy-cells": false
 
   - if:
       properties:
         compatible:
           contains:
             enum:
+              - amlogic,meson-g12a-hhi-sysctrl
               - amlogic,meson-gx-hhi-sysctrl
     then:
       properties:
@@ -104,6 +119,7 @@ allOf:
           oneOf:
             - $ref: /schemas/phy/amlogic,g12a-mipi-dphy-analog.yaml
             - $ref: /schemas/phy/amlogic,meson-axg-mipi-pcie-analog.yaml
+        "#phy-cells": false
 
 required:
   - compatible
@@ -124,6 +140,7 @@ examples:
         sysctrl: system-controller@0 {
             compatible = "amlogic,meson-gx-hhi-sysctrl", "simple-mfd", "syscon";
             reg = <0 0x400>;
+            #phy-cells = <0>;
 
             clock-controller {
                 compatible = "amlogic,gxbb-clkc";
