@@ -112,6 +112,63 @@ static void srcu_defer_flush(void)
 		__srcu_defer_drain(&per_cpu(srcu_defer, cpu));
 }
 
+static void srcu_defer_ipi(void *unused)
+{
+}
+
+/*
+ * Does @sdp have deferred callbacks?  A drainer takes them off ->defer_cbs and
+ * re-issues them under ->lock, so an empty list seen under ->lock means none
+ * is left mid-drain.
+ */
+static bool srcu_defer_pending(struct srcu_defer *sndp, struct srcu_data *sdp)
+{
+	unsigned long flags;
+	bool ret;
+
+	raw_spin_lock_irqsave(&sndp->lock, flags);
+	ret = !llist_empty(&sdp->defer_cbs);
+	raw_spin_unlock_irqrestore(&sndp->lock, flags);
+	return ret;
+}
+
+/*
+ * Wait for @ssp's deferred callbacks whose staging was still in progress when
+ * srcu_defer_flush() ran.  __call_srcu() stages with interrupts disabled, in
+ * two steps: it adds the callback to ->defer_cbs, then chains the srcu_data
+ * onto the per-CPU list.  A call_srcu() nested between the steps, from an NMI
+ * or a kprobe, returns before the srcu_data is chained, so the flush misses its
+ * callback and leaves ->defer_cbs non-empty.  An IPI to that CPU returns only
+ * after the interrupted staging has finished, and a second drain then picks
+ * the callback up.
+ *
+ * A CPU going offline leaves cpu_online_mask in take_cpu_down() but runs until
+ * it reports itself dead from the idle loop, and the IPI fails without waiting
+ * for it.  Drain and sleep until its ->defer_cbs is empty instead.  That ends:
+ * a dead CPU cannot be part-way through staging, so all it staged is chained.
+ */
+static void srcu_defer_wait_staging(struct srcu_struct *ssp)
+{
+	int cpu;
+
+	if (!IS_ENABLED(CONFIG_RCU_DEFER))
+		return;
+
+	for_each_possible_cpu(cpu) {
+		struct srcu_data *sdp = per_cpu_ptr(ssp->sda, cpu);
+		struct srcu_defer *sndp = &per_cpu(srcu_defer, cpu);
+
+		while (srcu_defer_pending(sndp, sdp)) {
+			int ret = smp_call_function_single(cpu, srcu_defer_ipi, NULL, 1);
+
+			__srcu_defer_drain(sndp);
+			if (!ret)
+				break;
+			schedule_timeout_uninterruptible(1);
+		}
+	}
+}
+
 /*
  * Initialize SRCU per-CPU data.  Note that statically allocated
  * srcu_struct structures might already have srcu_read_lock() and
@@ -1907,6 +1964,7 @@ void srcu_barrier(struct srcu_struct *ssp)
 	 * other srcu_structs'.
 	 */
 	srcu_defer_flush();
+	srcu_defer_wait_staging(ssp);
 
 	s = rcu_seq_snap(&ssp->srcu_sup->srcu_barrier_seq);
 	mutex_lock(&ssp->srcu_sup->srcu_barrier_mutex);
