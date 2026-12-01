@@ -167,6 +167,7 @@
 
 #define NVHE_STACK_SHIFT       PAGE_SHIFT
 #define NVHE_STACK_SIZE        (UL(1) << NVHE_STACK_SHIFT)
+#define NVHE_STACK_SIZE_MAX    (UL(1) << PAGE_SHIFT_MAX)
 
 /*
  * With the minimum frame size of [x29, x30], exactly half the combined
@@ -174,7 +175,8 @@
  * save the unwinded stacktrace; plus an additional entry to delimit the
  * end.
  */
-#define NVHE_STACKTRACE_SIZE	((OVERFLOW_STACK_SIZE + NVHE_STACK_SIZE) / 2 + sizeof(long))
+#define NVHE_STACKTRACE_SIZE_MAX \
+	((OVERFLOW_STACK_SIZE + NVHE_STACK_SIZE_MAX) / 2 + sizeof(long))
 
 /*
  * Alignment of kernel segments (e.g. .text, .data).
