@@ -838,13 +838,7 @@ static struct clk_regmap axg_pcie_prediv = {
 	},
 };
 
-static const struct pll_params_table axg_pcie_pll_params_table[] = {
-	{
-		.m = 200,
-		.n = 3,
-	},
-	{ /* sentinel */ },
-};
+static const unsigned int axg_pcie_pll_mult_table[] = { 200, 0 };
 
 static const struct reg_sequence axg_pcie_pll_init_regs[] = {
 	{ .reg = HHI_PCIE_PLL_CNTL1,	.def = 0x0084a2aa },
@@ -883,7 +877,7 @@ static struct clk_regmap axg_pcie_pll_dco = {
 			.shift   = 29,
 			.width   = 1,
 		},
-		.table = axg_pcie_pll_params_table,
+		.table = axg_pcie_pll_mult_table,
 		.init_regs = axg_pcie_pll_init_regs,
 		.init_count = ARRAY_SIZE(axg_pcie_pll_init_regs),
 	},

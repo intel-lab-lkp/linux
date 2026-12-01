@@ -14,7 +14,7 @@
  *        +--------------------------------+
  *        |                                |
  *        |             +--+               |
- *  in >>-----[ /N ]--->|  |      +-----+  |
+ *  in >>-------------->|  |      +-----+  |
  *        |             |  |------| DCO |---->> out
  *        |  +--------->|  |      +--v--+  |
  *        |  |          +--+         |     |
@@ -23,7 +23,7 @@
  *        |                                |
  *        +--------------------------------+
  *
- * out = in * (m + frac / frac_max) / n
+ * out = in * (m + frac / frac_max)
  */
 
 #include <linux/clk-provider.h>
@@ -31,6 +31,7 @@
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/math64.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 
 #include "clk-regmap.h"
@@ -52,8 +53,7 @@ static int __pll_round_closest_mult(struct meson_clk_pll_data *pll)
 }
 
 static unsigned long __pll_params_to_rate(unsigned long parent_rate,
-					  unsigned int m, unsigned int n,
-					  unsigned int frac,
+					  unsigned int m, unsigned int frac,
 					  struct meson_clk_pll_data *pll)
 {
 	u64 rate = (u64)parent_rate * m;
@@ -66,7 +66,7 @@ static unsigned long __pll_params_to_rate(unsigned long parent_rate,
 		rate += DIV_ROUND_UP_ULL(frac_rate, frac_max);
 	}
 
-	return DIV_ROUND_UP_ULL(rate, n);
+	return rate;
 }
 
 static unsigned long meson_clk_pll_recalc_rate(struct clk_hw *hw,
@@ -74,19 +74,7 @@ static unsigned long meson_clk_pll_recalc_rate(struct clk_hw *hw,
 {
 	struct clk_regmap *clk = to_clk_regmap(hw);
 	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
-	unsigned int m, n, frac;
-
-	n = MESON_PARM_APPLICABLE(&pll->n) ?
-		meson_parm_read(clk->map, &pll->n) :
-		1;
-
-	/*
-	 * On some HW, N is set to zero on init. This value is invalid as
-	 * it would result in a division by zero. The rate can't be
-	 * calculated in this case
-	 */
-	if (n == 0)
-		return 0;
+	unsigned int m, frac;
 
 	m = meson_parm_read(clk->map, &pll->m);
 
@@ -94,21 +82,20 @@ static unsigned long meson_clk_pll_recalc_rate(struct clk_hw *hw,
 		meson_parm_read(clk->map, &pll->frac) :
 		0;
 
-	return __pll_params_to_rate(parent_rate, m, n, frac, pll);
+	return __pll_params_to_rate(parent_rate, m, frac, pll);
 }
 
 static unsigned int __pll_params_with_frac(unsigned long rate,
 					   unsigned long parent_rate,
 					   unsigned int m,
-					   unsigned int n,
 					   struct meson_clk_pll_data *pll)
 {
 	unsigned int frac_max = pll->frac_max ? pll->frac_max :
 						(1 << pll->frac.width);
-	u64 val = (u64)rate * n;
+	u64 val = (u64)rate;
 
 	/* Bail out if we are already over the requested rate */
-	if (rate < parent_rate * m / n)
+	if (rate < parent_rate * m)
 		return 0;
 
 	if (pll->flags & CLK_MESON_PLL_ROUND_CLOSEST)
@@ -139,58 +126,77 @@ static bool meson_clk_pll_is_better(unsigned long rate,
 	return false;
 }
 
-static int meson_clk_get_pll_table_index(unsigned int index,
+static unsigned int meson_clk_pll_min_mult(struct meson_clk_pll_data *pll)
+{
+	unsigned int i, min_mult = UINT_MAX;
+
+	if (pll->range)
+		return pll->range->min;
+
+	for (i = 0; pll->table && pll->table[i]; i++)
+		min_mult = min(min_mult, pll->table[i]);
+
+	return min_mult == UINT_MAX ? 0 : min_mult;
+}
+
+static unsigned int meson_clk_pll_max_mult(struct meson_clk_pll_data *pll)
+{
+	unsigned int i, max_mult = 0;
+
+	if (pll->range)
+		return pll->range->max;
+
+	for (i = 0; pll->table && pll->table[i]; i++)
+		max_mult = max(max_mult, pll->table[i]);
+
+	return max_mult;
+}
+
+static unsigned int meson_clk_pll_rate_to_mult(unsigned long rate,
+					       unsigned long parent_rate,
+					       struct meson_clk_pll_data *pll)
+{
+	if (__pll_round_closest_mult(pll))
+		return DIV_ROUND_CLOSEST_ULL(rate, parent_rate);
+
+	return div_u64(rate, parent_rate);
+}
+
+/* m_hint must be non-zero */
+static int meson_clk_get_pll_parent_rate(struct clk_rate_request *req,
+					 unsigned int m_hint,
+					 unsigned long *parent_rate,
 					 unsigned int *m,
-					 unsigned int *n,
 					 struct meson_clk_pll_data *pll)
 {
-	if (!pll->table[index].n)
+	unsigned long pr;
+
+	pr = clk_hw_round_rate(req->best_parent_hw,
+			       DIV_ROUND_UP_ULL(req->rate, m_hint));
+	if (!pr)
 		return -EINVAL;
 
-	*m = pll->table[index].m;
-	*n = pll->table[index].n;
+	*parent_rate = pr;
+	*m = meson_clk_pll_rate_to_mult(req->rate, pr, pll);
 
 	return 0;
 }
 
-static unsigned int meson_clk_get_pll_range_m(unsigned long rate,
-					      unsigned long parent_rate,
-					      unsigned int n,
-					      struct meson_clk_pll_data *pll)
+static int meson_clk_get_pll_range(unsigned long rate,
+				   unsigned long parent_rate,
+				   unsigned int *m,
+				   struct meson_clk_pll_data *pll)
 {
-	u64 val = (u64)rate * n;
-
-	if (__pll_round_closest_mult(pll))
-		return DIV_ROUND_CLOSEST_ULL(val, parent_rate);
-
-	return div_u64(val,  parent_rate);
-}
-
-static int meson_clk_get_pll_range_index(unsigned long rate,
-					 unsigned long parent_rate,
-					 unsigned int index,
-					 unsigned int *m,
-					 unsigned int *n,
-					 struct meson_clk_pll_data *pll)
-{
-	*n = index + 1;
-
-	/* Check the predivider range */
-	if (*n >= (MESON_PARM_APPLICABLE(&pll->n) ? 1 << pll->n.width : 2))
-		return -EINVAL;
-
-	if (*n == 1) {
-		/* Get the boundaries out the way */
-		if (rate <= pll->range->min * parent_rate) {
-			*m = pll->range->min;
-			return -ENODATA;
-		} else if (rate >= pll->range->max * parent_rate) {
-			*m = pll->range->max;
-			return -ENODATA;
-		}
+	/* Get the boundaries out the way */
+	if (rate <= pll->range->min * parent_rate) {
+		*m = pll->range->min;
+		return -ENODATA;
+	} else if (rate >= pll->range->max * parent_rate) {
+		*m = pll->range->max;
+		return -ENODATA;
 	}
 
-	*m = meson_clk_get_pll_range_m(rate, parent_rate, *n, pll);
+	*m = meson_clk_pll_rate_to_mult(rate, parent_rate, pll);
 
 	/* the pre-divider gives a multiplier too big - stop */
 	if (*m >= (1 << pll->m.width))
@@ -199,50 +205,42 @@ static int meson_clk_get_pll_range_index(unsigned long rate,
 	return 0;
 }
 
-static int meson_clk_get_pll_get_index(unsigned long rate,
-				       unsigned long parent_rate,
-				       unsigned int index,
-				       unsigned int *m,
-				       unsigned int *n,
-				       struct meson_clk_pll_data *pll)
+static int meson_clk_get_pll_table(unsigned long rate,
+				   unsigned long parent_rate,
+				   unsigned int *m,
+				   struct meson_clk_pll_data *pll)
 {
-	if (pll->range)
-		return meson_clk_get_pll_range_index(rate, parent_rate,
-						     index, m, n, pll);
-	else if (pll->table)
-		return meson_clk_get_pll_table_index(index, m, n, pll);
+	unsigned long now, best = 0;
+	unsigned int i;
+	int ret = -EINVAL;
 
-	return -EINVAL;
-}
+	for (i = 0; pll->table[i]; i++) {
+		now = (unsigned long)pll->table[i] * parent_rate;
 
-static int meson_clk_get_pll_settings(unsigned long rate,
-				      unsigned long parent_rate,
-				      unsigned int *best_m,
-				      unsigned int *best_n,
-				      struct meson_clk_pll_data *pll)
-{
-	unsigned long best = 0, now = 0;
-	unsigned int i, m, n;
-	int ret;
-
-	for (i = 0, ret = 0; !ret; i++) {
-		ret = meson_clk_get_pll_get_index(rate, parent_rate,
-						  i, &m, &n, pll);
-		if (ret == -EINVAL)
-			break;
-
-		now = __pll_params_to_rate(parent_rate, m, n, 0, pll);
 		if (meson_clk_pll_is_better(rate, best, now, pll)) {
 			best = now;
-			*best_m = m;
-			*best_n = n;
-
-			if (now == rate)
-				break;
+			*m = pll->table[i];
+			ret = 0;
 		}
+
+		if (now == rate)
+			break;
 	}
 
-	return best ? 0 : -EINVAL;
+	return ret;
+}
+
+static int meson_clk_get_pll_mult(unsigned long rate,
+				  unsigned long parent_rate,
+				  unsigned int *m,
+				  struct meson_clk_pll_data *pll)
+{
+	if (pll->range)
+		return meson_clk_get_pll_range(rate, parent_rate, m, pll);
+	else if (pll->table)
+		return meson_clk_get_pll_table(rate, parent_rate, m, pll);
+
+	return -EINVAL;
 }
 
 static int meson_clk_pll_determine_rate(struct clk_hw *hw,
@@ -250,16 +248,53 @@ static int meson_clk_pll_determine_rate(struct clk_hw *hw,
 {
 	struct clk_regmap *clk = to_clk_regmap(hw);
 	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
-	unsigned int m, n, frac;
-	unsigned long round;
+	unsigned int m, m_min, m_max, frac;
+	unsigned long parent_rate, round;
 	int ret;
 
-	ret = meson_clk_get_pll_settings(req->rate, req->best_parent_rate,
-					 &m, &n, pll);
+	if (!req->best_parent_hw)
+		return -EINVAL;
+
+	m_min = meson_clk_pll_min_mult(pll);
+	m_max = meson_clk_pll_max_mult(pll);
+	if (!m_min || !m_max)
+		return -EINVAL;
+
+	/*
+	 * The pre-divider is a regular clock now, so the parent rate must be
+	 * negotiated. Aim for the middle of the multiplier range first, so a
+	 * divider parent, which can only round down, still leaves the
+	 * multiplier within [m_min, m_max].
+	 */
+	ret = meson_clk_get_pll_parent_rate(req,
+					    DIV_ROUND_UP(m_min + m_max, 2),
+					    &parent_rate, &m, pll);
 	if (ret)
 		return ret;
 
-	round = __pll_params_to_rate(req->best_parent_rate, m, n, 0, pll);
+	/* Parent rounded too far: retry from the other end of the range */
+	if (m > m_max)
+		ret = meson_clk_get_pll_parent_rate(req, m_min, &parent_rate,
+						    &m, pll);
+	else if (!m || m < m_min)
+		ret = meson_clk_get_pll_parent_rate(req, m_max, &parent_rate,
+						    &m, pll);
+	if (ret)
+		return ret;
+
+	if (!m || m < m_min || m > m_max)
+		return -EINVAL;
+
+	/*
+	 * -ENODATA only means the multiplier was clamped to one of the range
+	 * boundaries, which is a usable setting.
+	 */
+	ret = meson_clk_get_pll_mult(req->rate, parent_rate, &m, pll);
+	if (ret && ret != -ENODATA)
+		return ret;
+
+	req->best_parent_rate = parent_rate;
+	round = __pll_params_to_rate(parent_rate, m, 0, pll);
 
 	if (!MESON_PARM_APPLICABLE(&pll->frac) || req->rate == round) {
 		req->rate = round;
@@ -270,8 +305,8 @@ static int meson_clk_pll_determine_rate(struct clk_hw *hw,
 	 * The rate provided by the setting is not an exact match, let's
 	 * try to improve the result using the fractional parameter
 	 */
-	frac = __pll_params_with_frac(req->rate, req->best_parent_rate, m, n, pll);
-	req->rate = __pll_params_to_rate(req->best_parent_rate, m, n, frac, pll);
+	frac = __pll_params_with_frac(req->rate, parent_rate, m, pll);
+	req->rate = __pll_params_to_rate(parent_rate, m, frac, pll);
 
 	return 0;
 }
@@ -440,7 +475,7 @@ static int meson_clk_pll_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct clk_regmap *clk = to_clk_regmap(hw);
 	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
-	unsigned int enabled, m, n, frac = 0;
+	unsigned int enabled, m, frac = 0;
 	unsigned long old_rate;
 	int ret;
 
@@ -449,20 +484,18 @@ static int meson_clk_pll_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	old_rate = clk_hw_get_rate(hw);
 
-	ret = meson_clk_get_pll_settings(rate, parent_rate, &m, &n, pll);
-	if (ret)
+	ret = meson_clk_get_pll_mult(rate, parent_rate, &m, pll);
+	if (ret && ret != -ENODATA)
 		return ret;
 
 	enabled = meson_parm_read(clk->map, &pll->en);
 	if (enabled)
 		meson_clk_pll_disable(hw);
 
-	if (MESON_PARM_APPLICABLE(&pll->n))
-		meson_parm_write(clk->map, &pll->n, n);
 	meson_parm_write(clk->map, &pll->m, m);
 
 	if (MESON_PARM_APPLICABLE(&pll->frac)) {
-		frac = __pll_params_with_frac(rate, parent_rate, m, n, pll);
+		frac = __pll_params_with_frac(rate, parent_rate, m, pll);
 		meson_parm_write(clk->map, &pll->frac, frac);
 	}
 

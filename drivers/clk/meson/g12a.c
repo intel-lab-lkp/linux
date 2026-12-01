@@ -751,10 +751,7 @@ static const struct reg_sequence g12a_pcie_pll_init_regs[] = {
 };
 
 /* Keep a single entry table for recalc/round_rate() ops */
-static const struct pll_params_table g12a_pcie_pll_table[] = {
-	PLL_PARAMS(150, 1),
-	{0, 0},
-};
+static const unsigned int g12a_pcie_pll_mult_table[] = { 150, 0 };
 
 static struct clk_regmap g12a_pcie_pll_dco = {
 	.data = &(struct meson_clk_pll_data){
@@ -783,7 +780,7 @@ static struct clk_regmap g12a_pcie_pll_dco = {
 			.shift   = 29,
 			.width   = 1,
 		},
-		.table = g12a_pcie_pll_table,
+		.table = g12a_pcie_pll_mult_table,
 		.init_regs = g12a_pcie_pll_init_regs,
 		.init_count = ARRAY_SIZE(g12a_pcie_pll_init_regs),
 	},
