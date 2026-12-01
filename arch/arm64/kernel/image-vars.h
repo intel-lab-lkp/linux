@@ -59,6 +59,7 @@ PI_EXPORT_SYM(id_aa64zfr0_override);
 PI_EXPORT_SYM(arm64_sw_feature_override);
 PI_EXPORT_SYM(arm64_use_ng_mappings);
 PI_EXPORT_SYM(_ctype);
+PI_EXPORT_SYM(__early_cpu_boot_status);
 
 PI_EXPORT_SYM(swapper_pg_dir);
 
@@ -71,6 +72,8 @@ PI_EXPORT_SYM(__inittext_end);
 PI_EXPORT_SYM(__initdata_begin);
 PI_EXPORT_SYM(__initdata_end);
 PI_EXPORT_SYM(_data);
+PI_EXPORT_SYM(__mmuoff_data_start);
+PI_EXPORT_SYM(__mmuoff_data_end);
 
 #ifdef CONFIG_KVM
 
