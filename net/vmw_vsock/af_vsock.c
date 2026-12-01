@@ -128,7 +128,7 @@
  *       error that propagates to the user (as there is for connection attempts)
  *       because it is possible for some packet to reach this socket from
  *       a different transport that *does* support local mode. For
- *       example, virtio-vsock may not support local mode, but the socket
+ *       example, hyperv-vsock does not support local mode, but the socket
  *       may still accept a connection from vhost-vsock which does.
  *
  * - A guest has a single vsock device, owned by the guest->host transport.
@@ -878,6 +878,12 @@ bool vsock_g2h_net_eq(const struct net *net)
 }
 EXPORT_SYMBOL_GPL(vsock_g2h_net_eq);
 
+struct net *vsock_g2h_net_rcu(void)
+{
+	return rcu_dereference(vsock_g2h_net);
+}
+EXPORT_SYMBOL_GPL(vsock_g2h_net_rcu);
+
 bool vsock_g2h_net_reachable(struct net *net)
 {
 	bool reachable;
@@ -890,13 +896,17 @@ bool vsock_g2h_net_reachable(struct net *net)
 }
 EXPORT_SYMBOL_GPL(vsock_g2h_net_reachable);
 
-static bool vsock_g2h_reachable_sk(struct vsock_sock *vsk)
+/* True if @vsk can reach the g2h device, or its transport ignores namespace
+ * assignment.
+ */
+bool vsock_g2h_reachable_sk(struct vsock_sock *vsk)
 {
 	if (!vsock_net_assignable(vsk->transport))
 		return true;
 
 	return vsock_g2h_net_reachable(sock_net(sk_vsock(vsk)));
 }
+EXPORT_SYMBOL_GPL(vsock_g2h_reachable_sk);
 
 /* Move @vsk to TCP_ESTABLISHED and into the connected table, unless the device
  * has moved to a namespace @vsk cannot reach. Returns false without doing
