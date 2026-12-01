@@ -1854,6 +1854,10 @@ static ssize_t fuse_direct_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	res = generic_write_checks(iocb, from);
 	if (res > 0) {
 		loff_t pos = iocb->ki_pos;
+		loff_t oldsize = i_size_read(inode);
+
+		if (pos > oldsize)
+			truncate_pagecache_range(inode, oldsize, pos - 1);
 
 		task_io_account_write(res);
 		if (!is_sync_kiocb(iocb)) {
