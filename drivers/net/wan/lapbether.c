@@ -39,6 +39,7 @@
 #include <linux/lapb.h>
 #include <linux/init.h>
 
+#include <net/hotdata.h>
 #include <net/netdev_lock.h>
 #include <net/x25device.h>
 
@@ -131,6 +132,16 @@ static int lapbeth_rcv(struct sk_buff *skb, struct net_device *dev,
 	spin_lock_bh(&lapbeth->up_lock);
 	if (!lapbeth->up)
 		goto drop_unlock;
+
+	/* A frame dropped before LAPB sees it is like one lost on the wire,
+	 * and the peer retransmits it. This keeps a peer from growing
+	 * rx_queue without limit.
+	 */
+	if (skb_queue_len_lockless(&lapbeth->rx_queue) >=
+	    READ_ONCE(net_hotdata.max_backlog)) {
+		DEV_STATS_INC(lapbeth->axdev, rx_dropped);
+		goto drop_unlock;
+	}
 
 	len = skb->data[0] + skb->data[1] * 256;
 	dev->stats.rx_packets++;
@@ -352,6 +363,7 @@ static int lapbeth_close(struct net_device *dev)
 		pr_err("lapb_unregister error: %d\n", err);
 
 	napi_disable(&lapbeth->napi);
+	skb_queue_purge(&lapbeth->rx_queue);
 
 	return 0;
 }
