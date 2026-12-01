@@ -5979,11 +5979,12 @@ static struct cgroup_subsys_state *css_create(struct cgroup *cgrp,
 
 	/* @css is ready to be brought online now, make it visible */
 	list_add_tail_rcu(&css->sibling, &parent_css->children);
-	cgroup_idr_replace(&ss->css_idr, css, css->id);
 
 	err = online_css(css);
 	if (err)
 		goto err_list_del;
+
+	cgroup_idr_replace(&ss->css_idr, css, css->id);
 
 	return css;
 
