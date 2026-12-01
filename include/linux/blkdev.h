@@ -1677,6 +1677,21 @@ struct block_device_operations {
 int bdev_init_dma_buf_io_ctx(struct block_device *bdev,
 			     struct dma_buf_io_ctx *ctx);
 
+/**
+ * bdev_dma_buf_io_tag - get the dma-buf I/O tag of a block device
+ * @bdev: block device to query
+ *
+ * The tag is the disk sequence number, which is never reused.
+ *
+ * Return: the tag, or 0 if the disk doesn't support dma-buf I/O.
+ */
+static inline u64 bdev_dma_buf_io_tag(struct block_device *bdev)
+{
+	if (!bdev->bd_disk->fops->init_dma_buf_io_ctx)
+		return 0;
+	return bdev->bd_disk->diskseq;
+}
+
 #ifdef CONFIG_COMPAT
 extern int blkdev_compat_ptr_ioctl(struct block_device *, blk_mode_t,
 				      unsigned int, unsigned long);
