@@ -384,6 +384,9 @@ static int cedrus_set_params(struct cedrus_ctx *ctx,
 	u32 reg;
 	int ret;
 
+	if (slice->header_bit_size > slice_bytes * 8)
+		return -EINVAL;
+
 	cedrus_write(dev, VE_H264_VLD_LEN, slice_bytes * 8);
 	cedrus_write(dev, VE_H264_VLD_OFFSET, 0);
 
