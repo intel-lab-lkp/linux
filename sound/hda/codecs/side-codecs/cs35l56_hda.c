@@ -242,8 +242,6 @@ static int cs35l56_hda_posture_get(struct snd_kcontrol *kcontrol,
 	unsigned int pos;
 	int ret;
 
-	cs35l56_hda_wait_dsp_ready(cs35l56);
-
 	ret = regmap_read(cs35l56->base.regmap,
 			  cs35l56->base.fw_reg->posture_number, &pos);
 	if (ret)
@@ -265,8 +263,6 @@ static int cs35l56_hda_posture_put(struct snd_kcontrol *kcontrol,
 	if ((pos < CS35L56_MAIN_POSTURE_MIN) ||
 	    (pos > CS35L56_MAIN_POSTURE_MAX))
 		return -EINVAL;
-
-	cs35l56_hda_wait_dsp_ready(cs35l56);
 
 	ret = regmap_update_bits_check(cs35l56->base.regmap, cs35l56->base.fw_reg->posture_number,
 				       CS35L56_MAIN_POSTURE_MASK, pos, &changed);
@@ -309,8 +305,6 @@ static int cs35l56_hda_vol_get(struct snd_kcontrol *kcontrol,
 	int vol;
 	int ret;
 
-	cs35l56_hda_wait_dsp_ready(cs35l56);
-
 	ret = regmap_read(cs35l56->base.regmap, cs35l56->base.fw_reg->user_volume, &raw_vol);
 
 	if (ret)
@@ -342,8 +336,6 @@ static int cs35l56_hda_vol_put(struct snd_kcontrol *kcontrol,
 
 	raw_vol = (vol + CS35L56_MAIN_RENDER_USER_VOLUME_MIN) <<
 		  CS35L56_MAIN_RENDER_USER_VOLUME_SHIFT;
-
-	cs35l56_hda_wait_dsp_ready(cs35l56);
 
 	ret = regmap_update_bits_check(cs35l56->base.regmap, cs35l56->base.fw_reg->user_volume,
 				       CS35L56_MAIN_RENDER_USER_VOLUME_MASK, raw_vol, &changed);
