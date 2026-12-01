@@ -1585,6 +1585,7 @@ static struct platform_driver ep93xx_dma_driver = {
 	.driver		= {
 		.name	= "ep93xx-dma",
 		.of_match_table = ep93xx_dma_of_ids,
+		.suppress_bind_attrs = true,
 	},
 	.probe		= ep93xx_dma_probe,
 };
