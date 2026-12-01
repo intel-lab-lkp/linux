@@ -21,6 +21,7 @@ static int of_console_open(void)
 	void *devp;
 
 	if (((devp = of_finddevice("/chosen")) != NULL)
+	    && (devp != (void *)-1)
 	    && (of_getprop(devp, "stdout", &of_stdout_handle,
 			   sizeof(of_stdout_handle))
 		== sizeof(of_stdout_handle))) {
