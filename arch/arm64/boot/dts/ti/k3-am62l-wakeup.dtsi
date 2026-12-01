@@ -137,6 +137,11 @@
 			reg = <0x2000 0x8>;
 		};
 
+		devstat: syscon@10030 {
+			compatible = "ti,am62l-devstat", "syscon", "simple-mfd";
+			reg = <0x10030 0x4>;
+		};
+
 		usb_phy_ctrl: syscon@45000 {
 			compatible = "ti,am62-usb-phy-ctrl", "syscon";
 			reg = <0x45000 0x1000>;
