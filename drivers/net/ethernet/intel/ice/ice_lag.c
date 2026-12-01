@@ -2706,6 +2706,8 @@ void ice_lag_rebuild(struct ice_pf *pf)
 	if (!pf->lag || !pf->lag->bonded)
 		return;
 
+	INIT_LIST_HEAD(&ndlist.node);
+
 	mutex_lock(&pf->lag_mutex);
 
 	lag = pf->lag;
