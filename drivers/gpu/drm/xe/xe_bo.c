@@ -856,37 +856,35 @@ static int xe_bo_move_dmabuf(struct ttm_buffer_object *ttm_bo,
 			     struct ttm_resource *new_res)
 {
 	struct dma_buf_attachment *attach = ttm_bo->base.import_attach;
-	struct xe_ttm_tt *xe_tt = container_of(ttm_bo->ttm, struct xe_ttm_tt,
-					       ttm);
+	struct xe_bo *bo = ttm_to_xe_bo(ttm_bo);
 	struct xe_device *xe = ttm_to_xe_device(ttm_bo->bdev);
 	bool device_unplugged = drm_dev_is_unplugged(&xe->drm);
-	struct sg_table *sg;
+	const struct dma_addr_list *list;
 
 	xe_assert(xe, attach);
 	xe_assert(xe, ttm_bo->ttm);
 
 	if (device_unplugged && new_res->mem_type == XE_PL_SYSTEM &&
-	    ttm_bo->sg) {
+	    bo->dma_list) {
 		dma_resv_wait_timeout(ttm_bo->base.resv, DMA_RESV_USAGE_BOOKKEEP,
 				      false, MAX_SCHEDULE_TIMEOUT);
-		dma_buf_unmap_sgt(attach, ttm_bo->sg, DMA_BIDIRECTIONAL);
-		ttm_bo->sg = NULL;
+		dma_buf_unmap_dma_list(attach, bo->dma_list, DMA_BIDIRECTIONAL);
+		bo->dma_list = NULL;
 	}
 
 	if (new_res->mem_type == XE_PL_SYSTEM)
 		goto out;
 
-	if (ttm_bo->sg) {
-		dma_buf_unmap_sgt(attach, ttm_bo->sg, DMA_BIDIRECTIONAL);
-		ttm_bo->sg = NULL;
+	if (bo->dma_list) {
+		dma_buf_unmap_dma_list(attach, bo->dma_list, DMA_BIDIRECTIONAL);
+		bo->dma_list = NULL;
 	}
 
-	sg = dma_buf_map_sgt(attach, DMA_BIDIRECTIONAL);
-	if (IS_ERR(sg))
-		return PTR_ERR(sg);
+	list = dma_buf_map_dma_list(attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(list))
+		return PTR_ERR(list);
 
-	ttm_bo->sg = sg;
-	xe_tt->sg = sg;
+	bo->dma_list = list;
 
 out:
 	ttm_bo_move_null(ttm_bo, new_res);
@@ -1749,12 +1747,11 @@ int xe_bo_dma_unmap_pinned(struct xe_bo *bo)
 	if (tt) {
 		struct xe_ttm_tt *xe_tt = container_of(tt, typeof(*xe_tt), ttm);
 
-		if (ttm_bo->type == ttm_bo_type_sg && ttm_bo->sg) {
-			dma_buf_unmap_sgt(ttm_bo->base.import_attach,
-					  ttm_bo->sg,
-					  DMA_BIDIRECTIONAL);
-			ttm_bo->sg = NULL;
-			xe_tt->sg = NULL;
+		if (bo->dma_list) {
+			dma_buf_unmap_dma_list(ttm_bo->base.import_attach,
+					       bo->dma_list,
+					       DMA_BIDIRECTIONAL);
+			bo->dma_list = NULL;
 		} else if (xe_tt->sg) {
 			dma_unmap_sgtable(ttm_to_xe_device(ttm_bo->bdev)->drm.dev,
 					  xe_tt->sg,
@@ -1863,14 +1860,10 @@ static void xe_ttm_bo_delete_mem_notify(struct ttm_buffer_object *ttm_bo)
 	 * Object is idle and about to be destroyed. Release the
 	 * dma-buf attachment.
 	 */
-	if (ttm_bo->type == ttm_bo_type_sg && ttm_bo->sg) {
-		struct xe_ttm_tt *xe_tt = container_of(ttm_bo->ttm,
-						       struct xe_ttm_tt, ttm);
-
-		dma_buf_unmap_sgt(ttm_bo->base.import_attach, ttm_bo->sg,
-				  DMA_BIDIRECTIONAL);
-		ttm_bo->sg = NULL;
-		xe_tt->sg = NULL;
+	if (bo->dma_list) {
+		dma_buf_unmap_dma_list(ttm_bo->base.import_attach, bo->dma_list,
+				       DMA_BIDIRECTIONAL);
+		bo->dma_list = NULL;
 	}
 }
 
@@ -3453,8 +3446,7 @@ dma_addr_t __xe_bo_addr(struct xe_bo *bo, u64 offset, size_t page_size)
 	if (!xe_bo_is_vram(bo) && !xe_bo_is_stolen(bo)) {
 		xe_assert(xe, bo->ttm.ttm);
 
-		xe_res_first_sg(xe_bo_sg(bo), page << PAGE_SHIFT,
-				page_size, &cur);
+		xe_res_first_bo_dma(bo, page << PAGE_SHIFT, page_size, &cur);
 		return xe_res_dma(&cur) + offset;
 	} else {
 		struct xe_res_cursor cur;

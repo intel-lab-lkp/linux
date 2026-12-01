@@ -24,6 +24,7 @@
 #ifndef _XE_RES_CURSOR_H_
 #define _XE_RES_CURSOR_H_
 
+#include <linux/dma-buf.h>
 #include <linux/scatterlist.h>
 
 #include <drm/drm_pagemap.h>
@@ -57,6 +58,8 @@ struct xe_res_cursor {
 	struct scatterlist *sgl;
 	/** @dma_addr: Current element in a struct drm_pagemap_addr array */
 	const struct drm_pagemap_addr *dma_addr;
+	/** @dma_range: Current range of a struct dma_addr_list */
+	const struct dma_addr_range *dma_range;
 	/** @mm: Buddy allocator for VRAM cursor */
 	struct gpu_buddy *mm;
 	/**
@@ -93,6 +96,7 @@ static inline void xe_res_first(struct ttm_resource *res,
 {
 	cur->sgl = NULL;
 	cur->dma_addr = NULL;
+	cur->dma_range = NULL;
 	if (!res)
 		goto fallback;
 
@@ -172,6 +176,21 @@ static inline void __xe_res_sg_next(struct xe_res_cursor *cur)
 	cur->sgl = sgl;
 }
 
+static inline void __xe_res_dma_list_next(struct xe_res_cursor *cur)
+{
+	const struct dma_addr_range *range = cur->dma_range;
+	u64 start = cur->start;
+
+	while (start >= range->len) {
+		start -= range->len;
+		range++;
+	}
+
+	cur->start = start;
+	cur->size = range->len - start;
+	cur->dma_range = range;
+}
+
 /**
  * __xe_res_dma_next() - Advance the cursor when end-of-segment is reached
  * @cur: The cursor
@@ -222,9 +241,59 @@ static inline void xe_res_first_sg(const struct sg_table *sg,
 	cur->remaining = size;
 	cur->size = 0;
 	cur->dma_addr = NULL;
+	cur->dma_range = NULL;
 	cur->sgl = sg->sgl;
 	cur->mem_type = XE_PL_TT;
 	__xe_res_sg_next(cur);
+}
+
+/**
+ * xe_res_first_dma_list - initialize a xe_res_cursor with a DMA address list
+ *
+ * @list: DMA address list of an imported dma-buf to walk
+ * @start: Start of the range
+ * @size: Size of the range
+ * @cur: cursor object to initialize
+ *
+ * Start walking over the range of allocations between @start and @size.
+ */
+static inline void xe_res_first_dma_list(const struct dma_addr_list *list,
+					 u64 start, u64 size,
+					 struct xe_res_cursor *cur)
+{
+	XE_WARN_ON(!list);
+	XE_WARN_ON(start + size > list->size);
+	cur->node = NULL;
+	cur->start = start;
+	cur->remaining = size;
+	cur->size = 0;
+	cur->dma_addr = NULL;
+	cur->sgl = NULL;
+	cur->dma_range = list->ranges;
+	cur->mem_type = XE_PL_TT;
+	__xe_res_dma_list_next(cur);
+}
+
+/**
+ * xe_res_first_bo_dma - initialize a xe_res_cursor with the DMA addresses of
+ * a buffer object
+ *
+ * @bo: buffer object to walk, which must not be in VRAM or stolen memory
+ * @start: Start of the range
+ * @size: Size of the range
+ * @cur: cursor object to initialize
+ *
+ * Start walking over the range of allocations between @start and @size. The
+ * addresses are those of the exporter's DMA address list for an imported
+ * dma-buf and those of the buffer object's own pages otherwise.
+ */
+static inline void xe_res_first_bo_dma(struct xe_bo *bo, u64 start, u64 size,
+				       struct xe_res_cursor *cur)
+{
+	if (bo->dma_list)
+		xe_res_first_dma_list(bo->dma_list, start, size, cur);
+	else
+		xe_res_first_sg(xe_bo_sg(bo), start, size, cur);
 }
 
 /**
@@ -255,6 +324,7 @@ static inline void xe_res_first_dma(const struct drm_pagemap_addr *dma_addr,
 	cur->dma_addr = dma_addr;
 	__xe_res_dma_next(cur);
 	cur->sgl = NULL;
+	cur->dma_range = NULL;
 	cur->mem_type = XE_PL_TT;
 }
 
@@ -293,6 +363,12 @@ static inline void xe_res_next(struct xe_res_cursor *cur, u64 size)
 	if (cur->sgl) {
 		cur->start += size;
 		__xe_res_sg_next(cur);
+		return;
+	}
+
+	if (cur->dma_range) {
+		cur->start += size;
+		__xe_res_dma_list_next(cur);
 		return;
 	}
 
@@ -339,6 +415,8 @@ static inline u64 xe_res_dma(const struct xe_res_cursor *cur)
 		return cur->dma_start + cur->start;
 	else if (cur->sgl)
 		return sg_dma_address(cur->sgl) + cur->start;
+	else if (cur->dma_range)
+		return cur->dma_range->addr + cur->start;
 	else
 		return cur->start;
 }

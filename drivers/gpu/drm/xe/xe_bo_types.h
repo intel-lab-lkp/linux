@@ -17,6 +17,7 @@
 #include "xe_device_types.h"
 #include "xe_ggtt_types.h"
 
+struct dma_addr_list;
 struct xe_device;
 struct xe_mem_pool_node;
 struct xe_vm;
@@ -39,6 +40,11 @@ struct xe_bo {
 	struct xe_bo *parent_obj;
 	/** @dma_buf: Imported dma-buf ref to keep its resv alive. */
 	struct dma_buf *dma_buf;
+	/**
+	 * @dma_list: DMA addresses of an imported dma-buf whilst it is mapped,
+	 * NULL otherwise. Protected by the BO dma_resv.
+	 */
+	const struct dma_addr_list *dma_list;
 	/** @flags: flags for this buffer object */
 	u32 flags;
 	/** @vm: VM this BO is attached to, for extobj this will be NULL */
