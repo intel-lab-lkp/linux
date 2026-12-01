@@ -1350,6 +1350,8 @@ properties:
 
       - items:
           - enum:
+              - acer,aspire-a14-11m
+              - acer,aspire-a16-11m
               - asus,vivobook-s15-x1p4
               - hp,omnibook-x14-fe1
               - lenovo,thinkbook-16
