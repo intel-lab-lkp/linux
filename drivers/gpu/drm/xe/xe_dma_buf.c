@@ -111,14 +111,14 @@ static void xe_dma_buf_unpin(struct dma_buf_attachment *attach)
 	xe_bo_unpin_external(bo);
 }
 
-static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
-				       enum dma_data_direction dir)
+static struct dma_shared_buf *
+xe_dma_buf_map_dma_shared_buf(struct dma_buf_attachment *attach)
 {
 	struct dma_buf *dma_buf = attach->dmabuf;
 	struct drm_gem_object *obj = dma_buf->priv;
 	struct xe_bo *bo = gem_to_xe_bo(obj);
 	struct drm_exec *exec = XE_VALIDATION_UNSUPPORTED;
-	struct sg_table *sgt;
+	struct dma_shared_buf *shared_buf;
 	int r = 0;
 
 	if (xe_bo_is_purged(bo))
@@ -138,49 +138,24 @@ static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
 
 	switch (bo->ttm.resource->mem_type) {
 	case XE_PL_TT:
-		sgt = drm_prime_pages_to_sg(obj->dev,
-					    bo->ttm.ttm->pages,
-					    obj->size >> PAGE_SHIFT);
-		if (IS_ERR(sgt))
-			return sgt;
-
-		if (dma_map_sgtable(attach->dev, sgt, dir,
-				    DMA_ATTR_SKIP_CPU_SYNC))
-			goto error_free;
-		break;
-
+		shared_buf = dma_shared_buf_from_pages(bo->ttm.ttm->pages,
+						       obj->size >> PAGE_SHIFT);
+		if (!IS_ERR(shared_buf))
+			shared_buf->attrs = DMA_ATTR_SKIP_CPU_SYNC;
+		return shared_buf;
 	case XE_PL_VRAM0:
 	case XE_PL_VRAM1:
-		r = xe_ttm_vram_mgr_alloc_sgt(xe_bo_device(bo),
-					      bo->ttm.resource, 0,
-					      bo->ttm.base.size, attach->dev,
-					      dir, &sgt);
-		if (r)
-			return ERR_PTR(r);
-		break;
+		return xe_ttm_vram_mgr_alloc_shared_buf(xe_bo_device(bo),
+							bo->ttm.resource);
 	default:
 		return ERR_PTR(-EINVAL);
 	}
-
-	return sgt;
-
-error_free:
-	sg_free_table(sgt);
-	kfree(sgt);
-	return ERR_PTR(-EBUSY);
 }
 
-static void xe_dma_buf_unmap(struct dma_buf_attachment *attach,
-			     struct sg_table *sgt,
-			     enum dma_data_direction dir)
+static void xe_dma_buf_unmap_dma_shared_buf(struct dma_buf_attachment *attach,
+					    struct dma_shared_buf *shared_buf)
 {
-	if (sg_page(sgt->sgl)) {
-		dma_unmap_sgtable(attach->dev, sgt, dir, 0);
-		sg_free_table(sgt);
-		kfree(sgt);
-	} else {
-		xe_ttm_vram_mgr_free_sgt(attach->dev, dir, sgt);
-	}
+	kvfree(shared_buf);
 }
 
 static int xe_dma_buf_begin_cpu_access(struct dma_buf *dma_buf,
@@ -230,8 +205,8 @@ static const struct dma_buf_ops xe_dmabuf_ops = {
 	.detach = xe_dma_buf_detach,
 	.pin = xe_dma_buf_pin,
 	.unpin = xe_dma_buf_unpin,
-	.map_dma_buf = xe_dma_buf_map,
-	.unmap_dma_buf = xe_dma_buf_unmap,
+	.map_dma_shared_buf = xe_dma_buf_map_dma_shared_buf,
+	.unmap_dma_shared_buf = xe_dma_buf_unmap_dma_shared_buf,
 	.release = xe_dma_buf_release,
 	.begin_cpu_access = xe_dma_buf_begin_cpu_access,
 	.mmap = drm_gem_dmabuf_mmap,

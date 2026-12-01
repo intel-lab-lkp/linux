@@ -5,6 +5,7 @@
 
 #include <kunit/visibility.h>
 #include <linux/pci.h>
+#include <linux/pci-p2pdma.h>
 
 #include <drm/drm_managed.h>
 #include <drm/drm_print.h>
@@ -320,6 +321,11 @@ int xe_vram_probe(struct xe_device *xe)
 		return err;
 	drm_info(&xe->drm, "VISIBLE VRAM: %pa, %pa\n", &lmem_bar.io_start, &lmem_bar.io_size);
 
+	/* VRAM is exported to other devices as ranges of the BAR */
+	err = pcim_p2pdma_init(to_pci_dev(xe->drm.dev));
+	if (err && err != -EOPNOTSUPP)
+		return err;
+
 	remain_io_size = lmem_bar.io_size;
 
 	for_each_tile(tile, xe, id) {
@@ -353,6 +359,21 @@ int xe_vram_probe(struct xe_device *xe)
 		return err;
 
 	return devm_add_action_or_reset(xe->drm.dev, vram_fini, xe);
+}
+
+/**
+ * xe_vram_p2pdma_provider - Get the p2pdma provider of the VRAM BAR
+ * @xe: xe device
+ *
+ * Return: the provider, or NULL if the device has no VRAM BAR or the BAR
+ * cannot be used for PCI peer-to-peer DMA
+ */
+struct p2pdma_provider *xe_vram_p2pdma_provider(struct xe_device *xe)
+{
+	if (!IS_DGFX(xe))
+		return NULL;
+
+	return pcim_p2pdma_provider(to_pci_dev(xe->drm.dev), LMEM_BAR);
 }
 
 /**
