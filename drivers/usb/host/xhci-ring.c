@@ -62,9 +62,6 @@
 #include "xhci.h"
 #include "xhci-trace.h"
 
-static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
-			 u32 field1, u32 field2,
-			 u32 field3, u32 field4, bool command_must_succeed);
 static void xhci_kill_endpoint_urbs(struct xhci_hcd *xhci, int slot_id, int ep_index);
 
 /*
@@ -755,11 +752,9 @@ static int xhci_move_deq_to_next_td(struct xhci_hcd *xhci,
 
 	if (stream_id)
 		trb_sct = SCT_FOR_TRB(SCT_PRI_TR);
-	ret = queue_command(xhci, cmd,
-		lower_32_bits(addr) | trb_sct | new_cycle,
-		upper_32_bits(addr),
-		STREAM_ID_FOR_TRB(stream_id), SLOT_ID_FOR_TRB(ep->vdev->slot_id) |
-		EP_INDEX_FOR_TRB(ep->ep_index) | TRB_TYPE(TRB_SET_DEQ), false);
+
+	ret = xhci_queue_set_deq(xhci, cmd, addr, ep->vdev->slot_id, ep->ep_index, stream_id,
+				 new_cycle, trb_sct);
 	if (ret < 0)
 		goto err_out;
 
@@ -4540,4 +4535,14 @@ int xhci_queue_reset_ep(struct xhci_hcd *xhci, struct xhci_command *cmd,
 
 	return queue_command(xhci, cmd, 0, 0, 0,
 			trb_slot_id | trb_ep_index | type, false);
+}
+
+int xhci_queue_set_deq(struct xhci_hcd *xhci, struct xhci_command *cmd, dma_addr_t addr,
+		       u32 slot_id, unsigned int ep_index, unsigned int stream_id, int new_cycle,
+		       u32 trb_sct)
+{
+	return queue_command(xhci, cmd, lower_32_bits(addr) | trb_sct | new_cycle,
+			     upper_32_bits(addr), STREAM_ID_FOR_TRB(stream_id),
+			     SLOT_ID_FOR_TRB(slot_id) | EP_INDEX_FOR_TRB(ep_index) |
+			     TRB_TYPE(TRB_SET_DEQ), false);
 }
