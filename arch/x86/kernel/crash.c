@@ -433,7 +433,10 @@ unsigned int arch_crash_get_elfcorehdr_size(void)
 	sz = 2 + CONFIG_NR_CPUS;
 	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
 		sz += CONFIG_CRASH_MAX_MEMORY_RANGES;
+	else
+		sz += arch_get_system_nr_ranges();
 	sz *= sizeof(Elf64_Phdr);
+	sz += sizeof(Elf64_Ehdr);
 	return sz;
 }
 
