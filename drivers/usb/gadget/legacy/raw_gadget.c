@@ -328,8 +328,30 @@ static int gadget_bind(struct usb_gadget *gadget,
 static void gadget_unbind(struct usb_gadget *gadget)
 {
 	struct raw_dev *dev = get_gadget_data(gadget);
+	struct usb_request *req;
+	unsigned long flags;
+	bool queued;
 
 	set_gadget_data(gadget, NULL);
+
+	spin_lock_irqsave(&dev->lock, flags);
+	req = dev->req;
+	dev->req = NULL;
+	queued = dev->ep0_urb_queued;
+	spin_unlock_irqrestore(&dev->lock, flags);
+
+	/*
+	 * Free the ep0 request allocated in gadget_bind(). If the UDC is
+	 * re-bound to this driver, a new gadget_bind() call would otherwise
+	 * overwrite dev->req and leak the previous request. Do it here,
+	 * while the gadget and its ep0 are still valid.
+	 */
+	if (req) {
+		if (queued)
+			usb_ep_dequeue(gadget->ep0, req);
+		usb_ep_free_request(gadget->ep0, req);
+	}
+
 	/* Matches kref_get() in gadget_bind(). */
 	kref_put(&dev->count, dev_free);
 }
