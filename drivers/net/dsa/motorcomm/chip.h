@@ -457,10 +457,14 @@ struct yt921x_port {
 	bool serdes:1;
 	/* Link from in-band status (PHYLINK_PCS_NEG_INBAND) */
 	bool inband:1;
+	bool:0;
+
 	/* BR_HAIRPIN_MODE */
 	bool hairpin:1;
 	/* BR_ISOLATED */
 	bool isolated:1;
+
+	u16 isolation_mask;
 
 	unsigned short acl_cnt;
 
