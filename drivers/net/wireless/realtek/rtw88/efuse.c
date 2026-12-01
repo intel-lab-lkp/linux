@@ -166,6 +166,13 @@ int rtw_parse_efuse_map(struct rtw_dev *rtwdev)
 		goto out_free;
 	}
 
+	if (chip->efuse_inverted) {
+		u32 i;
+
+		for (i = 0; i < phy_size; i++)
+			phy_map[i] = ~phy_map[i];
+	}
+
 	memset(log_map, 0xff, log_size);
 	ret = rtw_dump_logical_efuse_map(rtwdev, phy_map, log_map);
 	if (ret) {

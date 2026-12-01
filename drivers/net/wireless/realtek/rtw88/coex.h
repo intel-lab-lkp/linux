@@ -325,6 +325,11 @@ struct coex_rf_para {
 	u8 bt_lna_lvl;
 };
 
+static inline bool rtw_coex_supported(struct rtw_dev *rtwdev)
+{
+	return !!rtwdev->chip->ops->coex_set_init;
+}
+
 static inline void rtw_coex_set_init(struct rtw_dev *rtwdev)
 {
 	const struct rtw_chip_info *chip = rtwdev->chip;

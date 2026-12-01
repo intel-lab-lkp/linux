@@ -852,7 +852,8 @@ EXPORT_SYMBOL(rtw_phy_cck_pd_set);
 
 static void rtw_phy_pwr_track(struct rtw_dev *rtwdev)
 {
-	rtwdev->chip->ops->pwr_track(rtwdev);
+	if (rtwdev->chip->ops->pwr_track)
+		rtwdev->chip->ops->pwr_track(rtwdev);
 }
 
 static void rtw_phy_ra_track(struct rtw_dev *rtwdev)

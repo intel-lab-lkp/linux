@@ -198,6 +198,7 @@ enum rtw_chip_type {
 	RTW_CHIP_TYPE_8821A,
 	RTW_CHIP_TYPE_8812A,
 	RTW_CHIP_TYPE_8814A,
+	RTW_CHIP_TYPE_8189E,
 };
 
 enum rtw_tx_queue_type {
@@ -910,10 +911,19 @@ struct rtw_chip_ops {
 	void (*config_txrx_mode)(struct rtw_dev *rtwdev, u8 tx_path,
 				 u8 rx_path, bool is_tx2_path);
 	void (*led_set)(struct led_classdev *led, enum led_brightness brightness);
+	void (*fill_txdesc)(struct rtw_dev *rtwdev,
+			    struct rtw_tx_pkt_info *pkt_info,
+			    struct sk_buff *skb);
+	int (*query_rx_desc)(struct rtw_dev *rtwdev, void *rx_desc8,
+			     struct rtw_rx_pkt_stat *pkt_stat,
+			     struct ieee80211_rx_status *rx_status);
 	/* for USB/SDIO only */
 	void (*fill_txdesc_checksum)(struct rtw_dev *rtwdev,
 				     struct rtw_tx_pkt_info *pkt_info,
 				     u8 *txdesc);
+	u32 (*sdio_to_bus_offset)(struct rtw_dev *rtwdev, u32 addr);
+	u32 (*sdio_fixup_val)(u32 val);
+	void (*sdio_enable_rx_agg)(struct rtw_dev *rtwdev);
 
 	/* for coex */
 	void (*coex_set_init)(struct rtw_dev *rtwdev);
@@ -1108,6 +1118,9 @@ struct rtw_table {
 static inline void rtw_load_table(struct rtw_dev *rtwdev,
 				  const struct rtw_table *tbl)
 {
+	if (!tbl)
+		return;
+
 	(*tbl->parse)(rtwdev, tbl);
 }
 
@@ -1249,6 +1262,8 @@ struct rtw_chip_info {
 	bool path_div_supported;
 	bool ht_supported;
 	bool vht_supported;
+	bool efuse_inverted;
+	bool fw_no_hdr;
 	u8 lps_deep_mode_supported;
 
 	/* init values */

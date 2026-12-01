@@ -896,8 +896,10 @@ download_firmware_legacy(struct rtw_dev *rtwdev, const u8 *data, u32 size)
 	u32 total_page;
 	u32 last_page_size;
 
-	data += sizeof(struct rtw_fw_hdr_legacy);
-	size -= sizeof(struct rtw_fw_hdr_legacy);
+	if (!rtwdev->chip->fw_no_hdr) {
+		data += sizeof(struct rtw_fw_hdr_legacy);
+		size -= sizeof(struct rtw_fw_hdr_legacy);
+	}
 
 	total_page = size >> DLFW_PAGE_SIZE_SHIFT_LEGACY;
 	last_page_size = size & (DLFW_PAGE_SIZE_LEGACY - 1);

@@ -38,8 +38,19 @@ static bool rtw_sdio_bus_claim_needed(struct rtw_sdio *rtwsdio)
 	       rtwsdio->irq_thread != current;
 }
 
+static u32 rtw_sdio_fixup_val(struct rtw_dev *rtwdev, u32 val)
+{
+	if (rtwdev->chip->ops->sdio_fixup_val)
+		return rtwdev->chip->ops->sdio_fixup_val(val);
+
+	return val;
+}
+
 static u32 rtw_sdio_to_bus_offset(struct rtw_dev *rtwdev, u32 addr)
 {
+	if (rtwdev->chip->ops->sdio_to_bus_offset)
+		return rtwdev->chip->ops->sdio_to_bus_offset(rtwdev, addr);
+
 	switch (addr & RTW_SDIO_BUS_MSK) {
 	case WLAN_IOREG_OFFSET:
 		addr &= WLAN_IOREG_REG_MSK;
@@ -700,6 +711,7 @@ static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 		u32 free_txpg;
 
 		free_txpg = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG);
+		free_txpg = rtw_sdio_fixup_val(rtwdev, free_txpg);
 
 		switch (queue) {
 		case RTW_TX_QUEUE_BCN:
@@ -954,7 +966,13 @@ static void rtw_sdio_enable_rx_aggregation(struct rtw_dev *rtwdev)
 {
 	u8 size, timeout;
 
+	if (rtwdev->chip->ops->sdio_enable_rx_agg) {
+		rtwdev->chip->ops->sdio_enable_rx_agg(rtwdev);
+		return;
+	}
+
 	switch (rtwdev->chip->id) {
+	case RTW_CHIP_TYPE_8189E:
 	case RTW_CHIP_TYPE_8723B:
 	case RTW_CHIP_TYPE_8703B:
 	case RTW_CHIP_TYPE_8821A:
@@ -991,7 +1009,8 @@ static void rtw_sdio_enable_interrupt(struct rtw_dev *rtwdev)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	rtw_write32(rtwdev, REG_SDIO_HIMR, rtwsdio->irq_mask);
+	rtw_write32(rtwdev, REG_SDIO_HIMR,
+		    rtw_sdio_fixup_val(rtwdev, rtwsdio->irq_mask));
 }
 
 static void rtw_sdio_disable_interrupt(struct rtw_dev *rtwdev)
@@ -1489,6 +1508,7 @@ static void rtw_sdio_rx_isr_8051(struct rtw_dev *rtwdev)
 
 	do {
 		rx_len = rtw_read16(rtwdev, REG_SDIO_RX0_REQ_LEN);
+		rx_len = rtw_sdio_fixup_val(rtwdev, rx_len);
 		if (!rx_len)
 			break;
 
@@ -1508,7 +1528,8 @@ static void rtw_sdio_rx_isr_8051(struct rtw_dev *rtwdev)
 		 * rtw_rx_pkt_stat.pkt_len is zero or points beyond the
 		 * end of the buffer.
 		 */
-		hisr = rtw_read32(rtwdev, REG_SDIO_HISR);
+		hisr = rtw_sdio_fixup_val(rtwdev,
+					  rtw_read32(rtwdev, REG_SDIO_HISR));
 	} while (total_rx_bytes < SZ_64K && hisr & REG_SDIO_HISR_RX_REQUEST);
 }
 
@@ -1547,7 +1568,7 @@ static void rtw_sdio_handle_interrupt_8051(struct rtw_dev *rtwdev, u32 hisr)
 	if (rtw_is_8723bs(rtwdev))
 		hisr &= RTW_SDIO_HISR_CLEAR_MASK;
 
-	rtw_write32(rtwdev, REG_SDIO_HISR, hisr);
+	rtw_write32(rtwdev, REG_SDIO_HISR, rtw_sdio_fixup_val(rtwdev, hisr));
 }
 
 static void rtw_sdio_handle_interrupt_3081(struct rtw_dev *rtwdev, u32 hisr)
@@ -1599,7 +1620,7 @@ static void rtw_sdio_handle_interrupt(struct sdio_func *sdio_func)
 
 	rtwsdio->irq_thread = current;
 
-	hisr = rtw_read32(rtwdev, REG_SDIO_HISR);
+	hisr = rtw_sdio_fixup_val(rtwdev, rtw_read32(rtwdev, REG_SDIO_HISR));
 	if (hisr) {
 		if (rtw_chip_wcpu_8051(rtwdev))
 			rtw_sdio_handle_interrupt_8051(rtwdev, hisr);

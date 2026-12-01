@@ -194,10 +194,10 @@ fill_rx_status:
 }
 EXPORT_SYMBOL(rtw_update_rx_freq_from_ie);
 
-static void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
-				  struct rtw_rx_pkt_stat *pkt_stat,
-				  struct ieee80211_hdr *hdr,
-				  struct ieee80211_rx_status *rx_status)
+void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
+			   struct rtw_rx_pkt_stat *pkt_stat,
+			   struct ieee80211_hdr *hdr,
+			   struct ieee80211_rx_status *rx_status)
 {
 	struct ieee80211_hw *hw = rtwdev->hw;
 	u8 path;
@@ -263,6 +263,7 @@ static void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
 		rtw_dbg(rtwdev, RTW_DBG_RX, "zero length packet");
 	}
 }
+EXPORT_SYMBOL(rtw_rx_fill_rx_status);
 
 int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
 			 struct rtw_rx_pkt_stat *pkt_stat,
@@ -273,6 +274,10 @@ int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
 	struct ieee80211_hdr *hdr;
 	u32 enc_type, swdec;
 	void *phy_status;
+
+	if (rtwdev->chip->ops->query_rx_desc)
+		return rtwdev->chip->ops->query_rx_desc(rtwdev, rx_desc8,
+							pkt_stat, rx_status);
 
 	memset(pkt_stat, 0, sizeof(*pkt_stat));
 
