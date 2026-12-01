@@ -821,6 +821,14 @@ config MCHP_EIC
 	help
 	  Support for Microchip External Interrupt Controller.
 
+config PIC64HPSC_NVM_INTC
+	bool "Microchip PIC64-HPSC/HX NVM interrupt controller"
+	depends on OF
+	depends on ARCH_MICROCHIP || COMPILE_TEST
+	select IRQ_DOMAIN
+	help
+	  Support for Microchip PIC64-HPSC/HX NVM interrupt controller.
+
 config SOPHGO_SG2042_MSI
 	bool "Sophgo SG2042 MSI Controller"
 	depends on ARCH_SOPHGO || COMPILE_TEST
