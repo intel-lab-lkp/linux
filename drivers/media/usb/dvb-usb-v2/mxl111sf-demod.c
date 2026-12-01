@@ -537,8 +537,8 @@ static void mxl111sf_demod_release(struct dvb_frontend *fe)
 {
 	struct mxl111sf_demod_state *state = fe->demodulator_priv;
 	mxl_dbg("()");
-	kfree(state);
 	fe->demodulator_priv = NULL;
+	kfree(state);
 }
 
 static const struct dvb_frontend_ops mxl111sf_demod_ops = {
