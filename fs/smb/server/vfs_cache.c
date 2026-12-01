@@ -29,7 +29,6 @@
 
 #define S_DEL_PENDING			1
 #define S_DEL_ON_CLS			2
-#define S_DEL_ON_CLS_STREAM		8
 
 static unsigned int inode_hash_mask __read_mostly;
 static unsigned int inode_hash_shift __read_mostly;
@@ -463,11 +462,18 @@ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
 {
 	struct ksmbd_inode *ci = fp->f_ci;
 
+	if (ksmbd_stream_fd(fp)) {
+		/*
+		 * Set only by the initial CREATE and read only at final close.
+		 * The opener holds a reference, so the read cannot race with
+		 * this write.
+		 */
+		fp->stream_del_on_close = true;
+		return;
+	}
+
 	down_write(&ci->m_lock);
-	if (ksmbd_stream_fd(fp))
-		ci->m_flags |= S_DEL_ON_CLS_STREAM;
-	else
-		ci->m_flags |= S_DEL_ON_CLS;
+	ci->m_flags |= S_DEL_ON_CLS;
 	up_write(&ci->m_lock);
 }
 
@@ -478,10 +484,9 @@ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
  * the entire file's data along with it.
  *
  * This is tracked on fp itself (stream_del_pending), not the shared
- * ksmbd_inode: the inode-wide S_DEL_ON_CLS_STREAM flag used by
- * ksmbd_fd_set_delete_on_close() can't record *which* stream should be
- * deleted, so if a different stream handle on the same file closed
- * first, it would delete the wrong stream.
+ * ksmbd_inode, so that closing fp deletes only the stream that fp has
+ * open. Delete-on-close of a stream is tracked the same way
+ * (stream_del_on_close).
  */
 void ksmbd_fd_set_delete_pending(struct ksmbd_file *fp)
 {
@@ -616,20 +621,12 @@ static void __ksmbd_inode_close(struct ksmbd_file *fp)
 	filp = fp->filp;
 
 	if (ksmbd_stream_fd(fp)) {
-		bool remove_stream_xattr = false;
-
-		down_write(&ci->m_lock);
-		if (ci->m_flags & S_DEL_ON_CLS_STREAM) {
-			ci->m_flags &= ~S_DEL_ON_CLS_STREAM;
-			remove_stream_xattr = true;
-		}
-		up_write(&ci->m_lock);
+		bool remove_stream_xattr = fp->stream_del_on_close;
 
 		/*
-		 * Per-handle delete-pending from ksmbd_fd_set_delete_pending()
-		 * (FileDispositionInformation on this stream) -- separate from
-		 * the inode-wide flag above, which only ever meant "some
-		 * stream on this file" with no way to say which one.
+		 * Delete the stream of this handle if the handle was opened
+		 * with delete-on-close or marked delete-pending through
+		 * FileDispositionInformation.
 		 */
 		spin_lock(&fp->f_lock);
 		if (fp->stream_del_pending) {
@@ -997,7 +994,7 @@ bool ksmbd_close_disconnected_durable_delete_on_close(struct dentry *dentry)
 		return false;
 
 	down_write(&ci->m_lock);
-	if (ci->m_flags & (S_DEL_ON_CLS | S_DEL_ON_CLS_STREAM | S_DEL_PENDING)) {
+	if (ci->m_flags & (S_DEL_ON_CLS | S_DEL_PENDING)) {
 		list_for_each_entry_safe(fp, tmp, &ci->m_fp_list, node) {
 			if (fp->conn || !fp->is_durable ||
 			    fp->f_state != FP_INITED)

@@ -150,6 +150,7 @@ struct ksmbd_file {
 	 * was actually marked for deletion. See ksmbd_fd_set_delete_pending().
 	 */
 	bool				stream_del_pending;
+	bool				stream_del_on_close;
 
 	unsigned int			durable_timeout;
 	unsigned int			durable_scavenger_timeout;
