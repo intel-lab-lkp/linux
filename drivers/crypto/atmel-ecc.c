@@ -17,6 +17,7 @@
 #include <linux/of.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 #include <crypto/internal/kpp.h>
 #include <crypto/ecdh.h>
@@ -194,12 +195,10 @@ static struct i2c_client *atmel_ecc_i2c_client_alloc(void)
 	int min_tfm_cnt = INT_MAX;
 	int tfm_cnt;
 
-	spin_lock(&driver_data.i2c_list_lock);
+	guard(spinlock)(&driver_data.i2c_list_lock);
 
-	if (list_empty(&driver_data.i2c_client_list)) {
-		spin_unlock(&driver_data.i2c_list_lock);
+	if (list_empty(&driver_data.i2c_client_list))
 		return ERR_PTR(-ENODEV);
-	}
 
 	list_for_each_entry(i2c_priv, &driver_data.i2c_client_list,
 			    i2c_client_list_node) {
@@ -216,8 +215,6 @@ static struct i2c_client *atmel_ecc_i2c_client_alloc(void)
 		atomic_inc(&min_i2c_priv->tfm_count);
 		client = min_i2c_priv->client;
 	}
-
-	spin_unlock(&driver_data.i2c_list_lock);
 
 	return client;
 }
@@ -299,16 +296,13 @@ static int atmel_ecc_probe(struct i2c_client *client)
 
 	i2c_priv = i2c_get_clientdata(client);
 
-	spin_lock(&driver_data.i2c_list_lock);
-	list_add_tail(&i2c_priv->i2c_client_list_node,
-		      &driver_data.i2c_client_list);
-	spin_unlock(&driver_data.i2c_list_lock);
+	scoped_guard(spinlock, &driver_data.i2c_list_lock)
+		list_add_tail(&i2c_priv->i2c_client_list_node, &driver_data.i2c_client_list);
 
 	ret = crypto_register_kpp(&atmel_ecdh_nist_p256);
 	if (ret) {
-		spin_lock(&driver_data.i2c_list_lock);
-		list_del(&i2c_priv->i2c_client_list_node);
-		spin_unlock(&driver_data.i2c_list_lock);
+		scoped_guard(spinlock, &driver_data.i2c_list_lock)
+			list_del(&i2c_priv->i2c_client_list_node);
 
 		dev_err(&client->dev, "%s alg registration failed\n",
 			atmel_ecdh_nist_p256.base.cra_driver_name);
@@ -339,9 +333,8 @@ static void atmel_ecc_remove(struct i2c_client *client)
 
 	crypto_unregister_kpp(&atmel_ecdh_nist_p256);
 
-	spin_lock(&driver_data.i2c_list_lock);
-	list_del(&i2c_priv->i2c_client_list_node);
-	spin_unlock(&driver_data.i2c_list_lock);
+	scoped_guard(spinlock, &driver_data.i2c_list_lock)
+		list_del(&i2c_priv->i2c_client_list_node);
 }
 
 static const struct of_device_id atmel_ecc_dt_ids[] = {
