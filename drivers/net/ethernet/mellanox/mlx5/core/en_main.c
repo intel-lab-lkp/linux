@@ -5735,8 +5735,11 @@ static int mlx5e_queue_mem_alloc(struct net_device *dev,
 	int err;
 
 	mutex_lock(&priv->state_lock);
+	/* Core takes -ENETDOWN as nothing to restart, as when a memory
+	 * provider goes while the device is down
+	 */
 	if (!test_bit(MLX5E_STATE_OPENED, &priv->state)) {
-		err = -ENODEV;
+		err = -ENETDOWN;
 		goto unlock;
 	}
 
