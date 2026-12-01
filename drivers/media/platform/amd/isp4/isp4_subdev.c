@@ -348,21 +348,11 @@ static int isp4sd_init_stream(struct isp4_subdev *isp_subdev)
 	return 0;
 }
 
-static void isp4sd_uninit_stream(struct isp4_subdev *isp_subdev,
-				 struct v4l2_subdev_state *state, u32 pad)
+static void isp4sd_uninit_stream(struct isp4_subdev *isp_subdev)
 {
 	struct isp4sd_sensor_info *sensor_info = &isp_subdev->sensor_info;
 	struct isp4sd_output_info *output_info = &sensor_info->output_info;
 	struct isp4_interface *ispif = &isp_subdev->ispif;
-	struct v4l2_mbus_framefmt *format;
-
-	format = v4l2_subdev_state_get_format(state, pad, 0);
-	if (!format) {
-		dev_err(isp_subdev->dev, "fail to get v4l2 format\n");
-	} else {
-		memset(format, 0, sizeof(*format));
-		format->code = MEDIA_BUS_FMT_YUYV8_1_5X8;
-	}
 
 	isp4if_clear_bufq(ispif);
 	isp4if_clear_cmdq(ispif);
@@ -785,7 +775,7 @@ static void __isp4sd_stop_stream(struct isp4_subdev *isp_subdev,
 			dev_dbg(dev, "wait stop stream suc\n");
 	}
 
-	isp4sd_uninit_stream(isp_subdev, state, pad);
+	isp4sd_uninit_stream(isp_subdev);
 }
 
 static int isp4sd_stop_stream(struct isp4_subdev *isp_subdev,
