@@ -322,6 +322,7 @@ enum devfreq_parent_dev_type {
  * @nb:			the notifier block for DEVFREQ_TRANSITION_NOTIFIER or
  *			CPUFREQ_TRANSITION_NOTIFIER list.
  * @cpu_data_list:	the list of cpu frequency data for all cpufreq_policy.
+ * @parent_freq:	the last frequency of the parent devfreq device.
  *
  * The devfreq_passive_data have to set the devfreq instance of parent
  * device with governors except for the passive governor. But, don't need to
@@ -342,6 +343,7 @@ struct devfreq_passive_data {
 	struct devfreq *this;
 	struct notifier_block nb;
 	struct list_head cpu_data_list;
+	unsigned long parent_freq;
 };
 
 #if !defined(CONFIG_PM_DEVFREQ)

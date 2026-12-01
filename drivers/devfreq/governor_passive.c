@@ -161,6 +161,10 @@ static int get_target_freq_with_devfreq(struct devfreq *devfreq,
 	unsigned long child_freq = ULONG_MAX;
 	int i, count;
 
+	/* update_devfreq() passes 0 */
+	if (!*freq)
+		*freq = p_data->parent_freq;
+
 	/* Get target freq via required opps */
 	child_freq = get_target_freq_by_required_opp(parent_devfreq->dev.parent,
 						parent_devfreq->opp_table,
@@ -372,11 +376,14 @@ static int devfreq_passive_notifier_call(struct notifier_block *nb,
 	mutex_lock_nested(&devfreq->lock, SINGLE_DEPTH_NESTING);
 	switch (event) {
 	case DEVFREQ_PRECHANGE:
-		if (parent->previous_freq > freq)
+		if (parent->previous_freq > freq) {
+			data->parent_freq = freq;
 			ret = devfreq_update_target(devfreq, freq);
+		}
 
 		break;
 	case DEVFREQ_POSTCHANGE:
+		data->parent_freq = freq;
 		if (parent->previous_freq < freq)
 			ret = devfreq_update_target(devfreq, freq);
 		break;
@@ -406,12 +413,23 @@ static int devfreq_passive_register_notifier(struct devfreq *devfreq)
 			= (struct devfreq_passive_data *)devfreq->data;
 	struct devfreq *parent = (struct devfreq *)p_data->parent;
 	struct notifier_block *nb = &p_data->nb;
+	int ret;
 
 	if (!parent)
 		return -EPROBE_DEFER;
 
 	nb->notifier_call = devfreq_passive_notifier_call;
-	return devfreq_register_notifier(parent, nb, DEVFREQ_TRANSITION_NOTIFIER);
+	ret = devfreq_register_notifier(parent, nb, DEVFREQ_TRANSITION_NOTIFIER);
+	if (ret)
+		return ret;
+
+	mutex_lock(&parent->lock);
+	mutex_lock_nested(&devfreq->lock, SINGLE_DEPTH_NESTING);
+	p_data->parent_freq = parent->previous_freq;
+	mutex_unlock(&devfreq->lock);
+	mutex_unlock(&parent->lock);
+
+	return 0;
 }
 
 static int devfreq_passive_event_handler(struct devfreq *devfreq,
