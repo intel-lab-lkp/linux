@@ -129,7 +129,7 @@ TEST_F(pci, remove_while_mapped)
 		SKIP(return, "mmap: %s", strerror(errno));
 
 	/* The BAR can be read while the device is there. */
-	ASSERT_NE(signal(SIGBUS, on_sigbus), SIG_ERR);
+	ASSERT_TRUE(signal(SIGBUS, on_sigbus) != SIG_ERR);
 	if (sigsetjmp(fault, 1) == 0) {
 		v = *p;
 	} else {
