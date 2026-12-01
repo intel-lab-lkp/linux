@@ -490,6 +490,32 @@ static inline int copy_mc_highpage(struct page *to, struct page *from)
 }
 #endif
 
+/*
+ * Return true if a page range can be copied with one copy_mc_to_kernel() call.
+ * That call does not reschedule, so the kernel must be preemptible, and the
+ * pages must be in the linear map.
+ */
+static inline bool copy_mc_can_batch(void)
+{
+	return IS_ENABLED(CONFIG_ARCH_HAS_COPY_MC) &&
+	       IS_ENABLED(CONFIG_PREEMPTION) && !IS_ENABLED(CONFIG_HIGHMEM);
+}
+
+/* Only valid if copy_mc_can_batch() returns true. */
+static inline int __copy_mc_pages(struct page *to, struct page *from,
+				  unsigned long nr_pages)
+{
+	unsigned long len = nr_pages << PAGE_SHIFT;
+	unsigned long ret;
+
+	ret = copy_mc_to_kernel(page_address(to), page_address(from), len);
+	if (!ret)
+		return 0;
+
+	memory_failure_queue(page_to_pfn(from) + ((len - ret) >> PAGE_SHIFT), 0);
+	return -EHWPOISON;
+}
+
 static inline void memcpy_page(struct page *dst_page, size_t dst_off,
 			       struct page *src_page, size_t src_off,
 			       size_t len)
