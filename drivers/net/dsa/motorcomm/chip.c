@@ -1448,6 +1448,37 @@ yt921x_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 			   BR_MCAST_FLOOD | BR_ISOLATED))
 		return -EINVAL;
 
+	if ((flags.mask & BR_HAIRPIN_MODE) && !(flags.val & BR_HAIRPIN_MODE) &&
+	    pp->acl_dst_cnts[port]) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Cannot disable hairpin mode while there are hairpin redirect rules installed");
+		return -EINVAL;
+	}
+
+	if ((flags.mask & BR_ISOLATED) && (flags.val & BR_ISOLATED)) {
+		struct dsa_port *dp = dsa_to_port(ds, port);
+		unsigned long ports_mask;
+		struct net_device *bdev;
+		unsigned int i;
+
+		bdev = dsa_port_bridge_dev_get(dp);
+		if (!bdev)
+			return 0;
+
+		ports_mask = dsa_bridge_ports(ds, bdev);
+		for_each_set_bit(i, &ports_mask, YT921X_PORT_NUM) {
+			if (i == port || !priv->ports[i].isolated)
+				continue;
+
+			if (pp->acl_dst_cnts[i] ||
+			    priv->ports[i].acl_dst_cnts[port]) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "Cannot isolate port while there are redirect rules installed");
+				return -EINVAL;
+			}
+		}
+	}
+
 	if ((flags.mask & BR_HAIRPIN_MODE) || (flags.mask & BR_ISOLATED)) {
 		struct dsa_port *dp = dsa_to_port(ds, port);
 		struct net_device *bdev;
