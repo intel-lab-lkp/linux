@@ -1834,6 +1834,7 @@ static bool iptfs_enqueue(struct xfrm_iptfs_data *xtfs, struct sk_buff *skb)
 			IP6_ECN_set_ce(skb, ipv6_hdr(skb));
 	}
 
+	skb->dev = NULL;
 	__skb_queue_tail(&xtfs->queue, skb);
 	xtfs->queue_size += skb->len;
 	return true;
