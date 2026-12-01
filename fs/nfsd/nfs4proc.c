@@ -3161,6 +3161,16 @@ nfsd4_layoutcommit(struct svc_rqst *rqstp,
 			   NFSD_MAY_WRITE | NFSD_MAY_OWNER_OVERRIDE);
 	if (nfserr)
 		goto out;
+	if (!d_is_reg(current_fh->fh_dentry)) {
+		/* LAYOUTCOMMIT is not permitted to return NFS4ERR_WRONG_TYPE */
+		if (d_is_dir(current_fh->fh_dentry))
+			nfserr = nfserr_isdir;
+		else if (d_is_symlink(current_fh->fh_dentry))
+			nfserr = nfserr_symlink;
+		else
+			nfserr = nfserr_inval;
+		goto out;
+	}
 
 	nfserr = nfserr_layoutunavailable;
 	ops = nfsd4_layout_verify(current_fh->fh_export, lcp->lc_layout_type);
