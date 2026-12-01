@@ -2530,7 +2530,7 @@ xa_unlocked:
 	index = start;
 	dst = folio_page(new_folio, 0);
 	list_for_each_entry(folio, &pagelist, lru) {
-		int i, nr_pages = folio_nr_pages(folio);
+		int nr_pages = folio_nr_pages(folio);
 
 		while (index < folio->index) {
 			clear_highpage(dst);
@@ -2538,14 +2538,12 @@ xa_unlocked:
 			dst++;
 		}
 
-		for (i = 0; i < nr_pages; i++) {
-			if (copy_mc_highpage(dst, folio_page(folio, i)) > 0) {
-				result = SCAN_COPY_MC;
-				goto rollback;
-			}
-			index++;
-			dst++;
+		if (copy_mc_highpages(dst, folio_page(folio, 0), nr_pages)) {
+			result = SCAN_COPY_MC;
+			goto rollback;
 		}
+		index += nr_pages;
+		dst += nr_pages;
 	}
 	while (index < end) {
 		clear_highpage(dst);
