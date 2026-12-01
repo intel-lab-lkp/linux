@@ -44,12 +44,9 @@ core907d_caps_init(struct nouveau_drm *drm, struct nv50_disp *disp)
 	if (ret < 0)
 		return ret;
 
-	time = nvif_msec(core->chan.base.device, 2000ULL,
-			 if (NVBO_TD32(bo, NV50_DISP_CORE_NTFY,
-				       NV907D_CORE_NOTIFIER_3, CAPABILITIES_4, DONE, ==, TRUE))
-				 break;
-			 usleep_range(1, 2);
-			 );
+	time = nv50_disp_ntfy_wait(core->chan.base.device,
+		NVBO_TD32(bo, NV50_DISP_CORE_NTFY,
+			  NV907D_CORE_NOTIFIER_3, CAPABILITIES_4, DONE, ==, TRUE));
 	if (time < 0)
 		NV_ERROR(drm, "core caps notifier timeout\n");
 

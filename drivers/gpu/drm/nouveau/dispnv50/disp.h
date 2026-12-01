@@ -1,8 +1,11 @@
 #ifndef __NV50_KMS_H__
 #define __NV50_KMS_H__
+#include <linux/delay.h>
+#include <linux/minmax.h>
 #include <linux/workqueue.h>
 #include <nvif/mem.h>
 #include <nvif/push.h>
+#include <nvif/timer.h>
 
 #include "nouveau_display.h"
 
@@ -105,4 +108,20 @@ extern const u64 disp50xx_modifiers[];
 extern const u64 disp90xx_modifiers[];
 extern const u64 wndwc57e_modifiers[];
 extern const u64 wndwca7e_modifiers[];
+
+/*
+ * Display notifiers (flip/update completion) can take up to a full frame
+ * (~16 ms) to signal. Back off the sleep interval exponentially instead of
+ * polling every 1-2 us, avoiding excessive hrtimer churn and PTIMER MMIO
+ * reads on pre-Volta GPUs.
+ */
+#define nv50_disp_ntfy_wait(device, cond) ({					\
+	unsigned long _delay_us = 10;						\
+	nvif_msec((device), 2000ULL,						\
+		if (cond)							\
+			break;							\
+		usleep_range(_delay_us, _delay_us * 2);				\
+		_delay_us = min(_delay_us * 2, 500UL);				\
+	);									\
+})
 #endif

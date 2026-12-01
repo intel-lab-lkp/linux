@@ -62,11 +62,8 @@ int
 core507d_ntfy_wait_done(struct nouveau_bo *bo, u32 offset,
 			struct nvif_device *device)
 {
-	s64 time = nvif_msec(device, 2000ULL,
-		if (NVBO_TD32(bo, offset, NV_DISP_CORE_NOTIFIER_1, COMPLETION_0, DONE, ==, TRUE))
-			break;
-		usleep_range(1, 2);
-	);
+	s64 time = nv50_disp_ntfy_wait(device,
+		NVBO_TD32(bo, offset, NV_DISP_CORE_NOTIFIER_1, COMPLETION_0, DONE, ==, TRUE));
 	return time < 0 ? time : 0;
 }
 
@@ -115,12 +112,9 @@ core507d_caps_init(struct nouveau_drm *drm, struct nv50_disp *disp)
 	if (ret < 0)
 		return ret;
 
-	time = nvif_msec(core->chan.base.device, 2000ULL,
-			 if (NVBO_TD32(bo, NV50_DISP_CORE_NTFY,
-				       NV_DISP_CORE_NOTIFIER_1, CAPABILITIES_1, DONE, ==, TRUE))
-				 break;
-			 usleep_range(1, 2);
-			 );
+	time = nv50_disp_ntfy_wait(core->chan.base.device,
+		NVBO_TD32(bo, NV50_DISP_CORE_NTFY,
+			  NV_DISP_CORE_NOTIFIER_1, CAPABILITIES_1, DONE, ==, TRUE));
 	if (time < 0)
 		NV_ERROR(drm, "core caps notifier timeout\n");
 

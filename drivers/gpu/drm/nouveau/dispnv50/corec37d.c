@@ -82,11 +82,8 @@ int
 corec37d_ntfy_wait_done(struct nouveau_bo *bo, u32 offset,
 			struct nvif_device *device)
 {
-	s64 time = nvif_msec(device, 2000ULL,
-		if (NVBO_TD32(bo, offset, NV_DISP_NOTIFIER, _0, STATUS, ==, FINISHED))
-			break;
-		usleep_range(1, 2);
-	);
+	s64 time = nv50_disp_ntfy_wait(device,
+		NVBO_TD32(bo, offset, NV_DISP_NOTIFIER, _0, STATUS, ==, FINISHED));
 	return time < 0 ? time : 0;
 }
 
