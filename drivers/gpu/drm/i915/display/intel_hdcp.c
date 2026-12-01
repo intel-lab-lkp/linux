@@ -145,8 +145,10 @@ intel_hdcp_required_content_stream(struct intel_atomic_state *state,
 		if (!new_conn_state || !new_conn_state->crtc)
 			continue;
 
-		if (drm_WARN_ON(display->drm, data->k >= INTEL_NUM_PIPES(display)))
+		if (drm_WARN_ON(display->drm, data->k >= INTEL_NUM_PIPES(display))) {
+			drm_connector_list_iter_end(&conn_iter);
 			return -EINVAL;
+		}
 
 		data->streams[data->k].stream_id =
 			intel_conn_to_vcpi(state, connector);
