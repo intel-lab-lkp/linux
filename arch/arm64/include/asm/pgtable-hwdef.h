@@ -61,7 +61,8 @@
 #define PMD_SHIFT		ptg_pmd_shift
 #define PMD_SIZE		(_AC(1, UL) << PMD_SHIFT)
 #define PMD_MASK		(~(PMD_SIZE-1))
-#define PTRS_PER_PMD		(1 << PTDESC_TABLE_SHIFT)
+#define PTRS_PER_PMD		(ptg_pgtable_levels > 2 ? \
+				 (1 << PTDESC_TABLE_SHIFT) : 1)
 #define MAX_PTRS_PER_PMD	(1 << (PAGE_SHIFT_MAX - PTDESC_ORDER))
 #endif
 
@@ -72,7 +73,8 @@
 #define PUD_SHIFT		ptg_pud_shift
 #define PUD_SIZE		(_AC(1, UL) << PUD_SHIFT)
 #define PUD_MASK		(~(PUD_SIZE-1))
-#define PTRS_PER_PUD		(1 << PTDESC_TABLE_SHIFT)
+#define PTRS_PER_PUD		(ptg_pgtable_levels > 3 ? \
+				 (1 << PTDESC_TABLE_SHIFT) : 1)
 #define MAX_PTRS_PER_PUD	(1 << (PAGE_SHIFT_MAX - PTDESC_ORDER))
 #endif
 
@@ -80,7 +82,8 @@
 #define P4D_SHIFT		ptg_p4d_shift
 #define P4D_SIZE		(_AC(1, UL) << P4D_SHIFT)
 #define P4D_MASK		(~(P4D_SIZE-1))
-#define PTRS_PER_P4D		(1 << PTDESC_TABLE_SHIFT)
+#define PTRS_PER_P4D		(ptg_pgtable_levels > 4 ? \
+				 (1 << PTDESC_TABLE_SHIFT) : 1)
 #define MAX_PTRS_PER_P4D	(1 << (PAGE_SHIFT_MAX - PTDESC_ORDER))
 #endif
 

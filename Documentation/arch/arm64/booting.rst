@@ -113,7 +113,9 @@ Header notes:
   Bit 0		Kernel endianness.  1 if BE, 0 if LE.
   Bit 1-2	Kernel Page size.
 
-			* 0 - Unspecified.
+			* 0 - Unspecified (always the case for images built
+			  with CONFIG_ARM64_BOOT_TIME_PAGE_SIZE, see
+			  Documentation/arch/arm64/memory.rst).
 			* 1 - 4K
 			* 2 - 16K
 			* 3 - 64K

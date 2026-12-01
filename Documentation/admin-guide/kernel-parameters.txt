@@ -589,6 +589,17 @@ Kernel parameters
 	arm64.nowfxt    [ARM64] Unconditionally disable Wait For Event with
 			Timeout and Wait For Interrupt with Timeout support
 
+	arm64.pagesize=	[ARM64] Select the page size (translation granule)
+			of a kernel built with CONFIG_ARM64_BOOT_TIME_PAGE_SIZE.
+			Format: { 4k | 16k | 64k }
+			If the option is absent, invalid, or names a size that
+			the CPU does not support, the size configured by
+			CONFIG_ARM64_BOOT_TIME_PAGE_SIZE_DEFAULT is used,
+			or the largest size the CPU supports if it does not
+			support that either. Ignored by kernels built for a
+			fixed page size. See
+			Documentation/arch/arm64/memory.rst
+
 	ataflop=	[HW,M68k]
 
 	atkbd.extra=	[HW] Enable extra LEDs and keys on IBM RapidAccess,
