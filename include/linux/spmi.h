@@ -6,7 +6,6 @@
 
 #include <linux/types.h>
 #include <linux/device.h>
-#include <linux/mod_devicetable.h>
 
 /* Maximum slave identifier */
 #define SPMI_MAX_SLAVE_ID		16
