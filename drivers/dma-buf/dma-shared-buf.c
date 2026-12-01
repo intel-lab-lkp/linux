@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * struct dma_shared_buf. Memory described by its owner as a list of ranges, to
+ * be mapped for whichever device needs to access it.
+ */
+#include <linux/dma-shared-buf.h>
+#include <linux/overflow.h>
+#include <linux/pci-p2pdma.h>
+#include <linux/slab.h>
+
+/**
+ * dma_shared_buf_map - Map a dma_shared_buf for a device
+ * @dev: The device to map for
+ * @shared_buf: The memory to map
+ * @dir: Direction of the DMA transfer
+ *
+ * A dma_shared_buf with a p2pdma provider goes where the P2P core directs it.
+ * Bus addresses need no mapping at all, otherwise it is mapped through the host
+ * bridge like system memory with DMA_ATTR_MMIO. Either way the ranges are
+ * linked into a single IOVA when @dev has one and mapped one by one otherwise,
+ * so the result holds one DMA range or one per range of @shared_buf.
+ *
+ * Nothing of @shared_buf is referenced once this returns.
+ *
+ * Returns: the DMA addresses, to be released with dma_shared_buf_unmap(),
+ * or a negative error value wrapped into a pointer.
+ */
+struct dma_addr_list *
+dma_shared_buf_map(struct device *dev, const struct dma_shared_buf *shared_buf,
+		   enum dma_data_direction dir)
+{
+	struct dma_addr_list *addrs;
+	size_t mapped = 0;
+	size_t i;
+	int ret;
+
+	if (WARN_ON(!shared_buf->nr_ranges || shared_buf->nr_ranges > UINT_MAX))
+		return ERR_PTR(-EINVAL);
+
+	addrs = kvzalloc(struct_size(addrs, ranges, shared_buf->nr_ranges),
+			 GFP_KERNEL);
+	if (!addrs)
+		return ERR_PTR(-ENOMEM);
+	addrs->size = shared_buf->size;
+	addrs->nr_ranges = shared_buf->nr_ranges;
+	addrs->attrs = shared_buf->attrs;
+
+	if (shared_buf->provider) {
+		addrs->attrs |= DMA_ATTR_MMIO;
+		switch (pci_p2pdma_map_type(shared_buf->provider, dev)) {
+		case PCI_P2PDMA_MAP_BUS_ADDR:
+			for (i = 0; i < shared_buf->nr_ranges; i++) {
+				const struct phys_vec *vec =
+					&shared_buf->ranges[i];
+
+				addrs->ranges[i].addr =
+					pci_p2pdma_bus_addr_map(shared_buf->provider,
+								vec->paddr);
+				addrs->ranges[i].len = vec->len;
+			}
+			addrs->bus_addr = true;
+			return addrs;
+		case PCI_P2PDMA_MAP_THRU_HOST_BRIDGE:
+			break;
+		default:
+			ret = -EINVAL;
+			goto err_free;
+		}
+	}
+
+	if (dma_iova_try_alloc(dev, &addrs->state, 0, shared_buf->size)) {
+		for (i = 0; i < shared_buf->nr_ranges; i++) {
+			ret = dma_iova_link(dev, &addrs->state,
+					    shared_buf->ranges[i].paddr, mapped,
+					    shared_buf->ranges[i].len, dir,
+					    addrs->attrs);
+			if (ret)
+				goto err_iova;
+			mapped += shared_buf->ranges[i].len;
+		}
+		WARN_ON_ONCE(mapped != shared_buf->size);
+		ret = dma_iova_sync(dev, &addrs->state, 0, mapped);
+		if (ret)
+			goto err_iova;
+		addrs->ranges[0].addr = addrs->state.addr;
+		addrs->ranges[0].len = mapped;
+		addrs->nr_ranges = 1;
+		return addrs;
+	}
+
+	for (i = 0; i < shared_buf->nr_ranges; i++) {
+		dma_addr_t addr = dma_map_phys(dev, shared_buf->ranges[i].paddr,
+					       shared_buf->ranges[i].len, dir,
+					       addrs->attrs);
+
+		ret = dma_mapping_error(dev, addr);
+		if (ret)
+			goto err_unmap;
+		addrs->ranges[i].addr = addr;
+		addrs->ranges[i].len = shared_buf->ranges[i].len;
+	}
+	return addrs;
+
+err_unmap:
+	while (i--)
+		dma_unmap_phys(dev, addrs->ranges[i].addr, addrs->ranges[i].len,
+			       dir, addrs->attrs);
+	goto err_free;
+err_iova:
+	dma_iova_destroy(dev, &addrs->state, mapped, dir, addrs->attrs);
+err_free:
+	kvfree(addrs);
+	return ERR_PTR(ret);
+}
+
+/**
+ * dma_shared_buf_unmap - Unmap and free the result of dma_shared_buf_map()
+ * @dev: The device the dma_shared_buf was mapped for
+ * @addrs: The DMA addresses it was mapped to
+ * @dir: The direction it was mapped with
+ */
+void dma_shared_buf_unmap(struct device *dev, struct dma_addr_list *addrs,
+			  enum dma_data_direction dir)
+{
+	unsigned int i;
+
+	if (addrs->bus_addr) {
+		; /* Bus addresses: nothing was mapped */
+	} else if (dma_use_iova(&addrs->state)) {
+		dma_iova_destroy(dev, &addrs->state, addrs->size, dir,
+				 addrs->attrs);
+	} else {
+		for (i = 0; i < addrs->nr_ranges; i++)
+			dma_unmap_phys(dev, addrs->ranges[i].addr,
+				       addrs->ranges[i].len, dir, addrs->attrs);
+	}
+	kvfree(addrs);
+}

@@ -7879,6 +7879,7 @@ F:	include/linux/*fence.h
 F:	include/linux/dma-buf.h
 F:	include/linux/dma-buf/
 F:	include/linux/dma-resv.h
+F:	include/linux/dma-shared-buf.h
 F:	rust/helpers/dma-resv.c
 F:	rust/helpers/dma_fence.c
 F:	rust/kernel/dma_buf/
