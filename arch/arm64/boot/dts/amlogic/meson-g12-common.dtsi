@@ -210,6 +210,7 @@
 					 <&clkc CLKID_HTX_PCLK>,
 					 <&clkc CLKID_VPU_INTR>;
 				clock-names = "isfr", "iahb", "venci";
+				phys = <&hhi>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				#sound-dai-cells = <0>;
@@ -1620,9 +1621,10 @@
 				ranges = <0x0 0x0 0x0 0x3c000 0x0 0x1400>;
 
 				hhi: system-controller@0 {
-					compatible = "amlogic,meson-gx-hhi-sysctrl",
+					compatible = "amlogic,meson-g12a-hhi-sysctrl",
 						     "simple-mfd", "syscon";
 					reg = <0 0 0 0x400>;
+					#phy-cells = <0>;
 
 					clkc: clock-controller {
 						compatible = "amlogic,g12a-clkc";
