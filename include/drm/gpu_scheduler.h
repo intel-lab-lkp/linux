@@ -447,6 +447,11 @@ struct drm_sched_backend_ops {
 	 *
 	 * Can be NULL if no additional preparation to the dependencies are
 	 * necessary. Skipped when jobs are killed instead of run.
+	 *
+	 * This gets called after the job's dma_fence may have been published,
+	 * thus, it must be considered a dma_fence signaling critical section.
+	 * You must not perform sleeping allocations in your implementation,
+	 * otherwise deadlocks can occur.
 	 */
 	struct dma_fence *(*prepare_job)(struct drm_sched_job *sched_job,
 					 struct drm_sched_entity *s_entity);
