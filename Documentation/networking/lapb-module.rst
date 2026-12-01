@@ -47,6 +47,7 @@ of the LAPB module::
 		void (*disconnect_indication)(int token, int reason);
 		int  (*data_indication)(int token, struct sk_buff *skb);
 		void (*data_transmit)(int token, struct sk_buff *skb);
+		void (*schedule_tx)(int token);
 	};
 
 Each member of this structure corresponds to a function in the device driver
@@ -224,6 +225,16 @@ LAPB_OK			LAPB has accepted the data.
 LAPB_BADTOKEN		Invalid/unknown LAPB token.
 =============		===========================
 
+::
+
+    bool lapb_transmit_pending(void *token);
+
+Pass queued frames to the device driver through data_transmit (see below).
+Only drivers that provide schedule_tx need to call this. Each call sends at
+most 64 frames and returns true if frames are left, in which case the driver
+should call it again later. It must not be called with a lock held that the
+driver's transmit path also takes.
+
 Callbacks
 ---------
 
@@ -303,3 +314,23 @@ This is called by the LAPB module when data is to be transmitted to the
 remote system by the device driver. The skbuff becomes the property of the
 device driver and the LAPB module will not perform any more actions on it.
 The skb->data pointer will be pointing to the first byte of the LAPB header.
+
+LAPB queues outgoing frames while it holds its internal lock and calls
+data_transmit only after dropping it, so the frame may be passed to the
+driver some time after the event that produced it. At most 256 frames
+wait; further ones are dropped and left to the LAPB retransmission. When a
+device in the initial network namespace is going down, the queued frames
+are passed to the driver and frames produced after that are dropped.
+
+::
+
+    void (*schedule_tx)(void *token);
+
+Optional. A driver whose data_transmit can re-enter the network stack or the
+LAPB module, for example by calling dev_queue_xmit(), provides this
+callback. LAPB then calls schedule_tx instead of data_transmit from the
+context of the LAPB call, and the driver calls lapb_transmit_pending (see
+above) later from a context that holds none of its transmit locks.
+schedule_tx is called with the LAPB lock held and must not call back into
+the LAPB module. Without it, the caller sends the frames right after LAPB
+drops its lock, and if many are waiting, the rest are sent from a work item.

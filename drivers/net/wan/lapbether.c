@@ -93,6 +93,10 @@ static int lapbeth_napi_poll(struct napi_struct *napi, int budget)
 						  napi);
 	struct sk_buff *skb;
 	int processed = 0;
+	bool tx_more;
+
+	/* LAPB limits each call, so TX is not charged to the RX budget. */
+	tx_more = lapb_transmit_pending(lapbeth->axdev);
 
 	for (; processed < budget; ++processed) {
 		skb = skb_dequeue(&lapbeth->rx_queue);
@@ -101,6 +105,8 @@ static int lapbeth_napi_poll(struct napi_struct *napi, int budget)
 		netif_receive_skb_core(skb);
 	}
 
+	if (tx_more)
+		return budget;
 	if (processed < budget)
 		napi_complete(napi);
 
@@ -317,6 +323,13 @@ static int lapbeth_set_mac_address(struct net_device *dev, void *addr)
 	return 0;
 }
 
+static void lapbeth_schedule_tx(struct net_device *dev)
+{
+	struct lapbethdev *lapbeth = netdev_priv(dev);
+
+	napi_schedule(&lapbeth->napi);
+}
+
 static const struct lapb_register_struct lapbeth_callbacks = {
 	.connect_confirmation    = lapbeth_connected,
 	.connect_indication      = lapbeth_connected,
@@ -324,6 +337,7 @@ static const struct lapb_register_struct lapbeth_callbacks = {
 	.disconnect_indication   = lapbeth_disconnected,
 	.data_indication         = lapbeth_data_indication,
 	.data_transmit           = lapbeth_data_transmit,
+	.schedule_tx             = lapbeth_schedule_tx,
 };
 
 /* open/close a device
