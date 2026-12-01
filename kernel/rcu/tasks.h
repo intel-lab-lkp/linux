@@ -353,6 +353,7 @@ static void call_rcu_tasks_generic(struct rcu_head *rhp, rcu_callback_t func,
 	rhp->func = func;
 	local_irq_save(flags);
 	rcu_read_lock();
+	// READ_ONCE() suffices, see the switch to per-CPU queuing below.
 	ideal_cpu = smp_processor_id() >> READ_ONCE(rtp->percpu_enqueue_shift);
 	chosen_cpu = cpumask_next(ideal_cpu - 1, cpu_possible_mask);
 	WARN_ON_ONCE(chosen_cpu >= rcu_task_cpu_ids);
@@ -387,8 +388,16 @@ static void call_rcu_tasks_generic(struct rcu_head *rhp, rcu_callback_t func,
 	if (unlikely(needadjust)) {
 		raw_spin_lock_irqsave(&rtp->cbs_gbl_lock, flags);
 		if (rtp->percpu_enqueue_lim != rcu_task_cpu_ids) {
-			WRITE_ONCE(rtp->percpu_enqueue_shift, 0);
 			WRITE_ONCE(rtp->percpu_dequeue_lim, rcu_task_cpu_ids);
+			// Clear the shift only after raising the dequeue
+			// limit, so that rcu_barrier_tasks_generic() and
+			// rcu_tasks_need_gpcb() scan every queue that a CPU
+			// can pick once it sees a zero shift.  For
+			// rcu_barrier_tasks_generic(), the release pairs with
+			// the full ordering of rcu_segcblist_inc_len() when
+			// the callback is queued; for rcu_tasks_need_gpcb(),
+			// with barriers (A) and (B) of rcuwait.
+			smp_store_release(&rtp->percpu_enqueue_shift, 0);
 			smp_store_release(&rtp->percpu_enqueue_lim, rcu_task_cpu_ids);
 			pr_debug("Switching %s to per-CPU callback queuing.\n", rtp->name);
 		}
