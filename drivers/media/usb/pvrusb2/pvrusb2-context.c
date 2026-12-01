@@ -132,6 +132,9 @@ static void pvr2_context_check(struct pvr2_context *mp)
 		if (ch1->check_func) ch1->check_func(ch1);
 	}
 
+	if (mp->disconnect_flag)
+		pvr2_hdw_i2c_done(mp->hdw);
+
 	if (mp->disconnect_flag && !mp->mc_first) {
 		/* Go away... */
 		pvr2_context_destroy(mp);

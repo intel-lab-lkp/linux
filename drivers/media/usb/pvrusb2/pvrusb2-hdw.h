@@ -103,6 +103,7 @@ int pvr2_hdw_initialize(struct pvr2_hdw *,
 
 /* Destroy hardware interaction structure */
 void pvr2_hdw_destroy(struct pvr2_hdw *);
+void pvr2_hdw_i2c_done(struct pvr2_hdw *hdw);
 
 /* Return true if in the ready (normal) state */
 int pvr2_hdw_dev_ok(struct pvr2_hdw *);
