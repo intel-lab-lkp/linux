@@ -542,12 +542,7 @@ static void xhci_init(struct usb_hcd *hcd)
 
 	/* Initialize the Command ring */
 	xhci_ring_init(xhci, xhci->cmd_ring);
-	/*
-	 * Reserve one command ring TRB for disabling LPM.
-	 * Since the USB core grabs the shared usb_bus bandwidth mutex before
-	 * disabling LPM, we only need to reserve one TRB for all devices.
-	 */
-	xhci->cmd_ring_reserved_trbs = 1;
+
 	/* Set the address in the Command Ring Control register */
 	xhci_set_cmd_ring_deq(xhci);
 
@@ -1188,7 +1183,6 @@ int xhci_resume(struct xhci_hcd *xhci, bool power_lost, bool is_auto_resume)
 		xhci->num_active_eps = 0;
 		xhci_rh_bw_cleanup(xhci);
 
-		xhci->cmd_ring_reserved_trbs = 0;
 		xhci_for_each_ring_seg(xhci->cmd_ring->first_seg, seg)
 			memset(seg->trbs, 0, sizeof(union xhci_trb) * TRBS_PER_SEGMENT);
 
@@ -1536,7 +1530,7 @@ static int xhci_check_args(struct usb_hcd *hcd, struct usb_device *udev,
 }
 
 static int xhci_evaluate_context(struct xhci_hcd *xhci, struct usb_device *udev,
-				 struct xhci_command *command, bool must_succeed);
+				 struct xhci_command *command);
 
 /*
  * Full speed devices may have a max packet size greater than 8 bytes, but the
@@ -1591,7 +1585,7 @@ static int xhci_check_ep0_maxpacket(struct xhci_hcd *xhci, struct xhci_virt_devi
 		ctrl_ctx->add_flags = cpu_to_le32(EP0_FLAG);
 		ctrl_ctx->drop_flags = 0;
 
-		ret = xhci_evaluate_context(xhci, vdev->udev, command, false);
+		ret = xhci_evaluate_context(xhci, vdev->udev, command);
 		/* Clean up the input context for later use by bandwidth functions */
 		ctrl_ctx->add_flags = cpu_to_le32(SLOT_FLAG);
 		break;
@@ -2827,7 +2821,7 @@ int xhci_usb_endpoint_maxp(struct usb_device *udev,
 }
 
 static int xhci_configure_endpoint(struct xhci_hcd *xhci, struct usb_device *udev,
-				   struct xhci_command *command, bool must_succeed)
+				   struct xhci_command *command)
 {
 	int ret;
 	unsigned long flags;
@@ -2872,8 +2866,7 @@ static int xhci_configure_endpoint(struct xhci_hcd *xhci, struct usb_device *ude
 	trace_xhci_configure_endpoint_ctrl_ctx(ctrl_ctx);
 	trace_xhci_configure_endpoint(slot_ctx);
 
-	ret = xhci_queue_configure_endpoint(xhci, command, command->in_ctx->dma,
-					    udev->slot_id, must_succeed);
+	ret = xhci_queue_configure_endpoint(xhci, command, command->in_ctx->dma, udev->slot_id);
 	if (ret < 0) {
 		if ((xhci->quirks & XHCI_EP_LIMIT_QUIRK))
 			xhci_free_host_resources(xhci, ctrl_ctx);
@@ -2939,7 +2932,7 @@ static int xhci_configure_endpoint(struct xhci_hcd *xhci, struct usb_device *ude
 }
 
 static int xhci_evaluate_context(struct xhci_hcd *xhci, struct usb_device *udev,
-				 struct xhci_command *command, bool must_succeed)
+				 struct xhci_command *command)
 {
 	int ret;
 	unsigned long flags;
@@ -2957,8 +2950,7 @@ static int xhci_evaluate_context(struct xhci_hcd *xhci, struct usb_device *udev,
 	trace_xhci_evaluate_context_ctrl_ctx(xhci_get_input_control_ctx(command->in_ctx));
 	trace_xhci_evaluate_context(xhci_get_slot_ctx(xhci, command->in_ctx));
 
-	ret = xhci_queue_evaluate_context(xhci, command, command->in_ctx->dma, udev->slot_id,
-					  must_succeed);
+	ret = xhci_queue_evaluate_context(xhci, command, command->in_ctx->dma, udev->slot_id);
 	if (ret < 0) {
 		spin_unlock_irqrestore(&xhci->lock, flags);
 		return -ENOMEM;
@@ -3086,7 +3078,7 @@ int xhci_check_bandwidth(struct usb_hcd *hcd, struct usb_device *udev)
 		}
 	}
 
-	ret = xhci_configure_endpoint(xhci, udev, command, false);
+	ret = xhci_configure_endpoint(xhci, udev, command);
 	if (ret)
 		/* Callee should call reset_bandwidth() */
 		goto command_cleanup;
@@ -3176,7 +3168,7 @@ int xhci_get_port_bandwidth(struct xhci_hcd *xhci, struct xhci_container_ctx *ct
 	/* get xhci port bandwidth, refer to xhci rev1_2 protocol 4.6.15 */
 	spin_lock_irqsave(&xhci->lock, flags);
 
-	ret = xhci_queue_get_port_bw(xhci, cmd, ctx->dma, dev_speed, 0);
+	ret = xhci_queue_get_port_bw(xhci, cmd, ctx->dma, dev_speed);
 	if (ret) {
 		spin_unlock_irqrestore(&xhci->lock, flags);
 		goto err_out;
@@ -3376,8 +3368,7 @@ static void xhci_endpoint_reset(struct usb_hcd *hcd,
 					   ctrl_ctx, ep_flag, ep_flag);
 	xhci_endpoint_copy(xhci, cfg_cmd->in_ctx, vdev->out_ctx, ep_index);
 
-	err = xhci_queue_configure_endpoint(xhci, cfg_cmd, cfg_cmd->in_ctx->dma,
-				      udev->slot_id, false);
+	err = xhci_queue_configure_endpoint(xhci, cfg_cmd, cfg_cmd->in_ctx->dma, udev->slot_id);
 	if (err < 0) {
 		spin_unlock_irqrestore(&xhci->lock, flags);
 		xhci_free_command(xhci, cfg_cmd);
@@ -3665,7 +3656,7 @@ static int xhci_alloc_streams(struct usb_hcd *hcd, struct usb_device *udev,
 			changed_ep_bitmask, changed_ep_bitmask);
 
 	/* Issue and wait for the configure endpoint command */
-	ret = xhci_configure_endpoint(xhci, udev, config_cmd, false);
+	ret = xhci_configure_endpoint(xhci, udev, config_cmd);
 
 	/* xHC rejected the configure endpoint command for some reason, so we
 	 * leave the old ring intact and free our internal streams data
@@ -3764,10 +3755,7 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 			changed_ep_bitmask, changed_ep_bitmask);
 	spin_unlock_irqrestore(&xhci->lock, flags);
 
-	/* Issue and wait for the configure endpoint command,
-	 * which must succeed.
-	 */
-	ret = xhci_configure_endpoint(xhci, udev, command, true);
+	ret = xhci_configure_endpoint(xhci, udev, command);
 	xhci_free_command(xhci, command);
 	if (ret < 0) {
 		/* Configure Endpoint failed for some reason, so leave the streams rings intact. */
@@ -4510,7 +4498,7 @@ static int __maybe_unused xhci_change_max_exit_latency(struct xhci_hcd *xhci,
 			"Set up evaluate context for LPM MEL change.");
 
 	/* Issue and wait for the evaluate context command. */
-	ret = xhci_evaluate_context(xhci, udev, command, true);
+	ret = xhci_evaluate_context(xhci, udev, command);
 	if (!ret) {
 		spin_lock_irqsave(&xhci->lock, flags);
 		virt_dev->current_mel = max_exit_latency;
@@ -5277,9 +5265,9 @@ int xhci_update_hub_device(struct usb_hcd *hcd, struct usb_device *hdev,
 	 * evaluate context command.
 	 */
 	if (xhci->hci_version > 0x95)
-		ret = xhci_configure_endpoint(xhci, hdev, config_cmd, false);
+		ret = xhci_configure_endpoint(xhci, hdev, config_cmd);
 	else
-		ret = xhci_evaluate_context(xhci, hdev, config_cmd, false);
+		ret = xhci_evaluate_context(xhci, hdev, config_cmd);
 
 	xhci_free_command(xhci, config_cmd);
 	return ret;

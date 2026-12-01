@@ -617,16 +617,11 @@ struct xhci_stream_info *xhci_alloc_stream_info(struct xhci_hcd *xhci,
 
 	xhci_dbg(xhci, "Allocating %u streams and %u stream context array entries.\n",
 			num_streams, num_stream_ctxs);
-	if (xhci->cmd_ring_reserved_trbs == MAX_RSVD_CMD_TRBS) {
-		xhci_dbg(xhci, "Command ring has no reserved TRBs available\n");
-		return NULL;
-	}
-	xhci->cmd_ring_reserved_trbs++;
 
 	stream_info = kzalloc_node(sizeof(*stream_info), mem_flags,
 			dev_to_node(dev));
 	if (!stream_info)
-		goto cleanup_trbs;
+		return NULL;
 
 	stream_info->num_streams = num_streams;
 	stream_info->num_stream_ctxs = num_stream_ctxs;
@@ -704,8 +699,6 @@ cleanup_ring_array:
 	kfree(stream_info->stream_rings);
 cleanup_info:
 	kfree(stream_info);
-cleanup_trbs:
-	xhci->cmd_ring_reserved_trbs--;
 	return NULL;
 }
 /*
@@ -766,7 +759,7 @@ void xhci_free_stream_info(struct xhci_hcd *xhci,
 			stream_info->stream_rings[cur_stream] = NULL;
 		}
 	}
-	xhci->cmd_ring_reserved_trbs--;
+
 	if (stream_info->stream_ctx_array)
 		xhci_free_stream_ctx(xhci,
 				stream_info->num_stream_ctxs,
@@ -1991,7 +1984,6 @@ void xhci_mem_cleanup(struct xhci_hcd *xhci)
 	if (xhci->rh_bw)
 		xhci_rh_bw_cleanup(xhci);
 
-	xhci->cmd_ring_reserved_trbs = 0;
 	xhci->usb2_rhub.num_ports = 0;
 	xhci->usb3_rhub.num_ports = 0;
 	xhci->num_active_eps = 0;

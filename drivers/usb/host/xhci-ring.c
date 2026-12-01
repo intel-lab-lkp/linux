@@ -4379,19 +4379,11 @@ int xhci_queue_isoc_tx_prepare(struct xhci_hcd *xhci, gfp_t mem_flags,
 
 /****		Command Ring Operations		****/
 
-/* Generic function for queueing a command TRB on the command ring.
- * Check to make sure there's room on the command ring for one command TRB.
- * Also check that there's room reserved for commands that must not fail.
- * If this is a command that must not fail, meaning command_must_succeed = TRUE,
- * then only check for the number of reserved spots.
- * Don't decrement xhci->cmd_ring_reserved_trbs after we've queued the TRB
- * because the command event handler may want to resubmit a failed command.
- */
+/* Generic function for queueing a command TRB on the command ring. */
 static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 			 u32 field1, u32 field2,
-			 u32 field3, u32 field4, bool command_must_succeed)
+			 u32 field3, u32 field4)
 {
-	int reserved_trbs = xhci->cmd_ring_reserved_trbs;
 	struct usb_hcd *hcd = xhci_to_hcd(xhci);
 
 	if ((xhci->xhc_state & XHCI_STATE_DYING) ||
@@ -4406,13 +4398,9 @@ static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 		return -ESHUTDOWN;
 	}
 
-	if (!command_must_succeed)
-		reserved_trbs++;
-
-	if (xhci_num_trbs_free(xhci->cmd_ring) <= reserved_trbs) {
+	/* Keep 1 TRB free so a full ring is not mistaken for an empty one */
+	if (xhci_num_trbs_free(xhci->cmd_ring) <= 1) {
 		xhci_err(xhci, "No room for command on command ring\n");
-		if (command_must_succeed)
-			xhci_err(xhci, "Reserved TRB counting for unfailable commands failed.\n");
 		return -ENOMEM;
 	}
 
@@ -4443,7 +4431,7 @@ int xhci_queue_slot_control(struct xhci_hcd *xhci, struct xhci_command *cmd,
 		u32 trb_type, u32 slot_id)
 {
 	return queue_command(xhci, cmd, 0, 0, 0,
-			TRB_TYPE(trb_type) | SLOT_ID_FOR_TRB(slot_id), false);
+			TRB_TYPE(trb_type) | SLOT_ID_FOR_TRB(slot_id));
 }
 
 /* Queue an address device command TRB */
@@ -4453,13 +4441,13 @@ int xhci_queue_address_device(struct xhci_hcd *xhci, struct xhci_command *cmd,
 	return queue_command(xhci, cmd, lower_32_bits(in_ctx_ptr),
 			upper_32_bits(in_ctx_ptr), 0,
 			TRB_TYPE(TRB_ADDR_DEV) | SLOT_ID_FOR_TRB(slot_id)
-			| (setup == SETUP_CONTEXT_ONLY ? TRB_BSR : 0), false);
+			| (setup == SETUP_CONTEXT_ONLY ? TRB_BSR : 0));
 }
 
 int xhci_queue_vendor_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 		u32 field1, u32 field2, u32 field3, u32 field4)
 {
-	return queue_command(xhci, cmd, field1, field2, field3, field4, false);
+	return queue_command(xhci, cmd, field1, field2, field3, field4);
 }
 
 /* Queue a reset device command TRB */
@@ -4467,40 +4455,36 @@ int xhci_queue_reset_device(struct xhci_hcd *xhci, struct xhci_command *cmd,
 		u32 slot_id)
 {
 	return queue_command(xhci, cmd, 0, 0, 0,
-			TRB_TYPE(TRB_RESET_DEV) | SLOT_ID_FOR_TRB(slot_id),
-			false);
+			TRB_TYPE(TRB_RESET_DEV) | SLOT_ID_FOR_TRB(slot_id));
 }
 
 /* Queue a configure endpoint command TRB */
 int xhci_queue_configure_endpoint(struct xhci_hcd *xhci,
 		struct xhci_command *cmd, dma_addr_t in_ctx_ptr,
-		u32 slot_id, bool command_must_succeed)
+		u32 slot_id)
 {
 	return queue_command(xhci, cmd, lower_32_bits(in_ctx_ptr),
 			upper_32_bits(in_ctx_ptr), 0,
-			TRB_TYPE(TRB_CONFIG_EP) | SLOT_ID_FOR_TRB(slot_id),
-			command_must_succeed);
+			TRB_TYPE(TRB_CONFIG_EP) | SLOT_ID_FOR_TRB(slot_id));
 }
 
 /* Queue a get root hub port bandwidth command TRB */
 int xhci_queue_get_port_bw(struct xhci_hcd *xhci,
 		struct xhci_command *cmd, dma_addr_t in_ctx_ptr,
-		u8 dev_speed, bool command_must_succeed)
+		u8 dev_speed)
 {
 	return queue_command(xhci, cmd, lower_32_bits(in_ctx_ptr),
 		upper_32_bits(in_ctx_ptr), 0,
-		TRB_TYPE(TRB_GET_BW) | DEV_SPEED_FOR_TRB(dev_speed),
-		command_must_succeed);
+		TRB_TYPE(TRB_GET_BW) | DEV_SPEED_FOR_TRB(dev_speed));
 }
 
 /* Queue an evaluate context command TRB */
 int xhci_queue_evaluate_context(struct xhci_hcd *xhci, struct xhci_command *cmd,
-		dma_addr_t in_ctx_ptr, u32 slot_id, bool command_must_succeed)
+		dma_addr_t in_ctx_ptr, u32 slot_id)
 {
 	return queue_command(xhci, cmd, lower_32_bits(in_ctx_ptr),
 			upper_32_bits(in_ctx_ptr), 0,
-			TRB_TYPE(TRB_EVAL_CONTEXT) | SLOT_ID_FOR_TRB(slot_id),
-			command_must_succeed);
+			TRB_TYPE(TRB_EVAL_CONTEXT) | SLOT_ID_FOR_TRB(slot_id));
 }
 
 /*
@@ -4516,7 +4500,7 @@ int xhci_queue_stop_endpoint(struct xhci_hcd *xhci, struct xhci_command *cmd,
 	u32 trb_suspend = SUSPEND_PORT_FOR_TRB(suspend);
 
 	return queue_command(xhci, cmd, 0, 0, 0,
-			trb_slot_id | trb_ep_index | type | trb_suspend, false);
+			trb_slot_id | trb_ep_index | type | trb_suspend);
 }
 
 int xhci_queue_reset_ep(struct xhci_hcd *xhci, struct xhci_command *cmd,
@@ -4531,7 +4515,7 @@ int xhci_queue_reset_ep(struct xhci_hcd *xhci, struct xhci_command *cmd,
 		type |= TRB_TSP;
 
 	return queue_command(xhci, cmd, 0, 0, 0,
-			trb_slot_id | trb_ep_index | type, false);
+			trb_slot_id | trb_ep_index | type);
 }
 
 int xhci_queue_set_deq(struct xhci_hcd *xhci, struct xhci_command *cmd, dma_addr_t addr,
@@ -4541,5 +4525,5 @@ int xhci_queue_set_deq(struct xhci_hcd *xhci, struct xhci_command *cmd, dma_addr
 	return queue_command(xhci, cmd, lower_32_bits(addr) | trb_sct | new_cycle,
 			     upper_32_bits(addr), STREAM_ID_FOR_TRB(stream_id),
 			     SLOT_ID_FOR_TRB(slot_id) | EP_INDEX_FOR_TRB(ep_index) |
-			     TRB_TYPE(TRB_SET_DEQ), false);
+			     TRB_TYPE(TRB_SET_DEQ));
 }
