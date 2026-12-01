@@ -185,16 +185,34 @@ int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
 	struct hfs_btree *tree;
 	struct hfs_bnode *bnode;
 	int idx, res = 0;
+	u32 move;
 	u16 off, len, keylen;
 
 	bnode = fd->bnode;
 	tree = bnode->tree;
 
 	if (cnt < 0) {
-		cnt = -cnt;
-		while (cnt > fd->record) {
-			cnt -= fd->record + 1;
-			fd->record = bnode->num_recs - 1;
+		move = -(s64)cnt;
+		for (;;) {
+			if (unlikely(!bnode->num_recs)) {
+				if (fd->record != -1 && fd->record != 0) {
+					res = -EIO;
+					goto out;
+				}
+				res = bnode->prev ? -EIO : -ENOENT;
+				goto out;
+			}
+			if (unlikely(fd->record < -1 ||
+				     fd->record >= bnode->num_recs)) {
+				res = -EIO;
+				goto out;
+			}
+			if (fd->record >= 0 && move <= (u32)fd->record) {
+				fd->record -= move;
+				break;
+			}
+			if (fd->record >= 0)
+				move -= fd->record + 1;
 			idx = bnode->prev;
 			if (!idx) {
 				res = -ENOENT;
@@ -207,11 +225,30 @@ int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
 				bnode = NULL;
 				goto out;
 			}
+			fd->record = bnode->num_recs - 1;
 		}
-		fd->record -= cnt;
 	} else {
-		while (cnt >= bnode->num_recs - fd->record) {
-			cnt -= bnode->num_recs - fd->record;
+		move = cnt;
+		for (;;) {
+			if (unlikely(!bnode->num_recs)) {
+				if (fd->record != -1 && fd->record != 0) {
+					res = -EIO;
+					goto out;
+				}
+				res = bnode->next ? -EIO : -ENOENT;
+				goto out;
+			}
+			if (unlikely(fd->record < -1 ||
+				     fd->record >= bnode->num_recs ||
+				     (fd->record == -1 && !move))) {
+				res = -EIO;
+				goto out;
+			}
+			if (move < bnode->num_recs - fd->record) {
+				fd->record += move;
+				break;
+			}
+			move -= bnode->num_recs - fd->record;
 			fd->record = 0;
 			idx = bnode->next;
 			if (!idx) {
@@ -226,7 +263,6 @@ int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
 				goto out;
 			}
 		}
-		fd->record += cnt;
 	}
 
 	len = hfs_brec_lenoff(bnode, fd->record, &off);
