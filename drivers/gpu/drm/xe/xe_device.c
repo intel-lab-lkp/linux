@@ -549,7 +549,9 @@ int xe_device_init_early(struct xe_device *xe)
 	if (err)
 		return err;
 
-	xe_bo_defrag_init_early(xe);
+	err = xe_bo_defrag_init_early(xe);
+	if (err)
+		return err;
 
 	xe->preempt_fence_wq = alloc_ordered_workqueue("xe-preempt-fence-wq",
 						       WQ_MEM_RECLAIM);
@@ -1059,6 +1061,15 @@ int xe_device_probe(struct xe_device *xe)
 		return err;
 
 	err = xe_cpu_bind_init(xe);
+	if (err)
+		return err;
+
+	/*
+	 * Register the defrag worker teardown now that the migrate contexts it
+	 * depends on are initialized, so devm's reverse-order cleanup stops the
+	 * worker before those contexts are torn down.
+	 */
+	err = xe_bo_defrag_init(xe);
 	if (err)
 		return err;
 

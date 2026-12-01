@@ -218,10 +218,12 @@ int xe_pm_resume(struct xe_device *xe)
 	trace_xe_pm_resume(xe, __builtin_return_address(0));
 
 	err = xe_device_resume(xe, false);
-	if (err)
+	if (err) {
 		drm_dbg(&xe->drm, "Device resume failed %d\n", err);
-	else
+	} else {
+		xe_bo_defrag_resume(xe);
 		drm_dbg(&xe->drm, "Device resumed\n");
+	}
 
 	xe_pm_block_end_signalling();
 	return err;
@@ -688,6 +690,8 @@ int xe_pm_runtime_resume(struct xe_device *xe)
 
 	if (xe->d3cold.allowed)
 		xe_late_bind_pm_resume(&xe->late_bind);
+
+	xe_bo_defrag_resume(xe);
 
 out:
 	xe_rpm_lockmap_release(xe);
