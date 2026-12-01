@@ -23,7 +23,7 @@
 //!
 //! [`Opaque<T>`]: crate::types::Opaque
 //! [`Opaque::ffi_init`]: crate::types::Opaque::ffi_init
-//! [`pin_init!`]: pin_init::pin_init
+//! [`pin_init!`]: ../../pin_init/macro.pin_init.html
 //!
 //! # Examples
 //!
@@ -218,7 +218,7 @@ pub trait InPlaceInit<T>: Sized {
 /// ```
 ///
 /// [`Infallible`]: core::convert::Infallible
-/// [`init!`]: pin_init::init
+/// [`init!`]: ../pin_init/macro.init.html
 /// [`try_pin_init!`]: crate::try_pin_init!
 /// [`Error`]: crate::error::Error
 #[macro_export]
@@ -271,7 +271,7 @@ macro_rules! try_init {
 /// ```
 ///
 /// [`Infallible`]: core::convert::Infallible
-/// [`pin_init!`]: pin_init::pin_init
+/// [`pin_init!`]: ../pin_init/macro.pin_init.html
 /// [`Error`]: crate::error::Error
 #[macro_export]
 macro_rules! try_pin_init {
