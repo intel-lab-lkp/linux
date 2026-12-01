@@ -931,9 +931,11 @@ bool kvm_tdp_mmu_zap_possible_nx_huge_page(struct kvm *kvm,
  * operation can cause a soft lockup.
  */
 static bool tdp_mmu_zap_leafs(struct kvm *kvm, struct kvm_mmu_page *root,
-			      gfn_t start, gfn_t end, bool can_yield, bool flush)
+			      gfn_t start, gfn_t end, bool can_yield, bool flush,
+			      bool free_pts)
 {
 	struct tdp_iter iter;
+	bool freed_pt = false;
 
 	end = min(end, tdp_mmu_max_gfn_exclusive());
 
@@ -945,12 +947,20 @@ static bool tdp_mmu_zap_leafs(struct kvm *kvm, struct kvm_mmu_page *root,
 		if (can_yield &&
 		    tdp_mmu_iter_cond_resched(kvm, &iter, flush, false)) {
 			flush = false;
+			freed_pt = false;
 			continue;
 		}
 
-		if (!is_shadow_present_pte(iter.old_spte) ||
-		    !is_last_spte(iter.old_spte, iter.level))
+		if (!is_shadow_present_pte(iter.old_spte))
 			continue;
+
+		if (!is_last_spte(iter.old_spte, iter.level)) {
+			if (!free_pts || root->role.invalid ||
+			    iter.level != PG_LEVEL_2M || iter.gfn < start ||
+			    iter.gfn + KVM_PAGES_PER_HPAGE(PG_LEVEL_2M) > end)
+				continue;
+			freed_pt = true;
+		}
 
 		tdp_mmu_iter_set_spte(kvm, &iter, SHADOW_NONPRESENT_VALUE);
 
@@ -962,12 +972,17 @@ static bool tdp_mmu_zap_leafs(struct kvm *kvm, struct kvm_mmu_page *root,
 			flush = true;
 	}
 
+	/*
+	 * Zapped page tables are freed via RCU, and hardware may walk them until
+	 * the TLB is flushed, so flush before dropping RCU.
+	 */
+	if (freed_pt) {
+		kvm_flush_remote_tlbs(kvm);
+		flush = false;
+	}
+
 	rcu_read_unlock();
 
-	/*
-	 * Because this flow zaps _only_ leaf SPTEs, the caller doesn't need
-	 * to provide RCU protection as no 'struct kvm_mmu_page' will be freed.
-	 */
 	return flush;
 }
 
@@ -982,7 +997,8 @@ bool kvm_tdp_mmu_zap_leafs(struct kvm *kvm, gfn_t start, gfn_t end, bool flush)
 
 	lockdep_assert_held_write(&kvm->mmu_lock);
 	for_each_valid_tdp_mmu_root_yield_safe(kvm, root, -1)
-		flush = tdp_mmu_zap_leafs(kvm, root, start, end, true, flush);
+		flush = tdp_mmu_zap_leafs(kvm, root, start, end, true, flush,
+					  false);
 
 	return flush;
 }
@@ -1303,7 +1319,11 @@ retry:
 	return ret;
 }
 
-/* Used by mmu notifier via kvm_unmap_gfn_range() */
+/*
+ * Used by kvm_unmap_gfn_range().  Unlike kvm_zap_gfn_range(), also free the
+ * last-level page tables that the range fully covers, except in mirror roots,
+ * whose S-EPT page tables are only freed when the TD is torn down.
+ */
 bool kvm_tdp_mmu_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range,
 				 bool flush)
 {
@@ -1314,7 +1334,8 @@ bool kvm_tdp_mmu_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range,
 
 	__for_each_tdp_mmu_root_yield_safe(kvm, root, range->slot->as_id, types)
 		flush = tdp_mmu_zap_leafs(kvm, root, range->start, range->end,
-					  range->may_block, flush);
+					  range->may_block, flush,
+					  !is_mirror_sp(root));
 
 	return flush;
 }
