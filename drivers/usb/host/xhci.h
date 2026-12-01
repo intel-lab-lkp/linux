@@ -592,7 +592,6 @@ struct xhci_stream_info {
 	dma_addr_t			ctx_array_dma;
 	/* For mapping physical TRB addresses to segments in stream rings */
 	struct radix_tree_root		trb_address_map;
-	struct xhci_command		*free_streams_command;
 };
 
 #define	SMALL_STREAM_ARRAY_SIZE		256

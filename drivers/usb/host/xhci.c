@@ -3732,22 +3732,19 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 	xhci = hcd_to_xhci(hcd);
 	vdev = xhci->devs[udev->slot_id];
 
+	command = xhci_alloc_command_with_ctx(xhci, true, mem_flags);
+	if (!command)
+		return -ENOMEM;
+
 	/* Set up a configure endpoint command to remove the streams rings */
 	spin_lock_irqsave(&xhci->lock, flags);
 	changed_ep_bitmask = xhci_calculate_no_streams_bitmask(xhci,
 			udev, eps, num_eps);
 	if (changed_ep_bitmask == 0) {
 		spin_unlock_irqrestore(&xhci->lock, flags);
+		xhci_free_command(xhci, command);
 		return -EINVAL;
 	}
-
-	/* Use the xhci_command structure from the first endpoint.  We may have
-	 * allocated too many, but the driver may call xhci_free_streams() for
-	 * each endpoint it grouped into one call to xhci_alloc_streams().
-	 */
-	ep_index = xhci_get_endpoint_index(&eps[0]->desc);
-	command = vdev->eps[ep_index].stream_info->free_streams_command;
-	ctrl_ctx = xhci_get_input_control_ctx(command->in_ctx);
 
 	for (i = 0; i < num_eps; i++) {
 		struct xhci_ep_ctx *ep_ctx;
@@ -3761,6 +3758,7 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 		xhci_setup_no_streams_ep_input_ctx(ep_ctx,
 				&vdev->eps[ep_index]);
 	}
+	ctrl_ctx = xhci_get_input_control_ctx(command->in_ctx);
 	xhci_setup_input_ctx_for_config_ep(xhci, command->in_ctx,
 			vdev->out_ctx, ctrl_ctx,
 			changed_ep_bitmask, changed_ep_bitmask);
@@ -3770,6 +3768,7 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 	 * which must succeed.
 	 */
 	ret = xhci_configure_endpoint(xhci, udev, command, true);
+	xhci_free_command(xhci, command);
 	if (ret < 0) {
 		/* Configure Endpoint failed for some reason, so leave the streams rings intact. */
 		spin_lock_irqsave(&xhci->lock, flags);

@@ -645,12 +645,6 @@ struct xhci_stream_info *xhci_alloc_stream_info(struct xhci_hcd *xhci,
 	if (!stream_info->stream_ctx_array)
 		goto cleanup_ring_array;
 
-	/* Allocate everything needed to free the stream rings later */
-	stream_info->free_streams_command =
-		xhci_alloc_command_with_ctx(xhci, true, mem_flags);
-	if (!stream_info->free_streams_command)
-		goto cleanup_ctx;
-
 	INIT_RADIX_TREE(&stream_info->trb_address_map, GFP_ATOMIC);
 
 	/* Allocate rings for all the streams that the driver will use,
@@ -702,8 +696,6 @@ cleanup_rings:
 			stream_info->stream_rings[cur_stream] = NULL;
 		}
 	}
-	xhci_free_command(xhci, stream_info->free_streams_command);
-cleanup_ctx:
 	xhci_free_stream_ctx(xhci,
 		stream_info->num_stream_ctxs,
 		stream_info->stream_ctx_array,
@@ -774,7 +766,6 @@ void xhci_free_stream_info(struct xhci_hcd *xhci,
 			stream_info->stream_rings[cur_stream] = NULL;
 		}
 	}
-	xhci_free_command(xhci, stream_info->free_streams_command);
 	xhci->cmd_ring_reserved_trbs--;
 	if (stream_info->stream_ctx_array)
 		xhci_free_stream_ctx(xhci,
