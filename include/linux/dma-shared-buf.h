@@ -9,6 +9,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/types.h>
 
+struct iommu_domain;
 struct p2pdma_provider;
 
 /**
@@ -73,5 +74,8 @@ dma_shared_buf_map(struct device *dev, const struct dma_shared_buf *shared_buf,
 		   enum dma_data_direction dir);
 void dma_shared_buf_unmap(struct device *dev, struct dma_addr_list *addrs,
 			  enum dma_data_direction dir);
+int dma_shared_buf_iommu_map(const struct dma_shared_buf *shared_buf,
+			     struct iommu_domain *domain, unsigned long iova,
+			     size_t offset, size_t size, int prot, gfp_t gfp);
 
 #endif /* _LINUX_DMA_SHARED_BUF_H */
