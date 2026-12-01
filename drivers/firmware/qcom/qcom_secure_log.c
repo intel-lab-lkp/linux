@@ -6,14 +6,21 @@
  */
 
 #include <linux/fs.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
+
+#include <linux/firmware/qcom/qcom_scm.h>
 
 #define QCOM_SECURE_LOG_SIZE		0x3000
+#define QCOM_QSEE_LOG_SIZE		SZ_128K
 
 /**
  * struct qcom_secure_log_config - target-specific secure log configuration
@@ -34,6 +41,14 @@ struct qcom_secure_log_config {
  * @imem_base: mapping of the IMEM pointer area
  * @tz_diag_base: kernel mapping of the TZ diagnostic buffer
  * @tz_diag_phys: physical start of the TZ diagnostic buffer
+ * @qsee_miscdev: userspace miscdevice for the legacy QSEE log buffer
+ * @qsee_pdev: device owning the QSEE DMA allocation
+ * @qsee_dev: device used for QSEE DMA allocation
+ * @qsee_buf: CPU mapping of the coherent QSEE log buffer
+ * @qsee_dma: DMA/physical address registered with secure firmware
+ * @qsee_size: QSEE log buffer size
+ * @tz_registered: true after the TZ diagnostic miscdevice is registered
+ * @qsee_registered: true after the QSEE miscdevice is registered
  */
 struct qcom_secure_log {
 	struct miscdevice miscdev;
@@ -41,6 +56,14 @@ struct qcom_secure_log {
 	void __iomem *imem_base;
 	void __iomem *tz_diag_base;
 	phys_addr_t tz_diag_phys;
+	struct miscdevice qsee_miscdev;
+	struct platform_device *qsee_pdev;
+	struct device *qsee_dev;
+	void *qsee_buf;
+	dma_addr_t qsee_dma;
+	size_t qsee_size;
+	bool tz_registered;
+	bool qsee_registered;
 };
 
 static const char * const qcom_secure_log_c125720[] = {
@@ -102,36 +125,6 @@ static const struct qcom_secure_log_config qcom_secure_log_configs[] = {
 
 static struct qcom_secure_log qcom_secure_log;
 
-static int qcom_secure_log_mmap(struct file *file, struct vm_area_struct *vma)
-{
-	struct qcom_secure_log *log = container_of(file->private_data,
-						  struct qcom_secure_log,
-						  miscdev);
-	unsigned long size = vma->vm_end - vma->vm_start;
-
-	if (vma->vm_flags & VM_WRITE)
-		return -EPERM;
-
-	if (vma->vm_pgoff)
-		return -EINVAL;
-
-	if (size != log->config->size)
-		return -EINVAL;
-
-	vm_flags_clear(vma, VM_MAYWRITE);
-	vm_flags_set(vma, VM_IO | VM_DONTDUMP | VM_DONTEXPAND);
-	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
-
-	return remap_pfn_range(vma, vma->vm_start, PHYS_PFN(log->tz_diag_phys),
-			       size, vma->vm_page_prot);
-}
-
-static const struct file_operations qcom_secure_log_fops = {
-	.owner = THIS_MODULE,
-	.mmap = qcom_secure_log_mmap,
-	.llseek = noop_llseek,
-};
-
 static const struct qcom_secure_log_config *qcom_secure_log_find_config(void)
 {
 	const struct qcom_secure_log_config *config;
@@ -148,6 +141,26 @@ static const struct qcom_secure_log_config *qcom_secure_log_find_config(void)
 	}
 
 	return NULL;
+}
+
+static int qcom_secure_log_map_readonly(struct vm_area_struct *vma,
+					size_t expected_size)
+{
+	unsigned long size = vma->vm_end - vma->vm_start;
+
+	if (vma->vm_flags & VM_WRITE)
+		return -EPERM;
+
+	if (vma->vm_pgoff)
+		return -EINVAL;
+
+	if (size != expected_size)
+		return -EINVAL;
+
+	vm_flags_clear(vma, VM_MAYWRITE);
+	vm_flags_set(vma, VM_DONTDUMP | VM_DONTEXPAND);
+
+	return 0;
 }
 
 static int qcom_secure_log_init_tz_diag(struct qcom_secure_log *log)
@@ -180,6 +193,53 @@ err_unmap_imem:
 	return -ENODEV;
 }
 
+static int qcom_secure_log_tz_mmap(struct file *file,
+				   struct vm_area_struct *vma)
+{
+	struct qcom_secure_log *log = container_of(file->private_data,
+						  struct qcom_secure_log,
+						  miscdev);
+	int ret;
+
+	ret = qcom_secure_log_map_readonly(vma, log->config->size);
+	if (ret)
+		return ret;
+
+	vm_flags_set(vma, VM_IO);
+	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+
+	return remap_pfn_range(vma, vma->vm_start, PHYS_PFN(log->tz_diag_phys),
+			       log->config->size, vma->vm_page_prot);
+}
+
+static int qcom_secure_log_qsee_mmap(struct file *file,
+				     struct vm_area_struct *vma)
+{
+	struct qcom_secure_log *log = container_of(file->private_data,
+						  struct qcom_secure_log,
+						  qsee_miscdev);
+	int ret;
+
+	ret = qcom_secure_log_map_readonly(vma, log->qsee_size);
+	if (ret)
+		return ret;
+
+	return dma_mmap_coherent(log->qsee_dev, vma, log->qsee_buf, log->qsee_dma,
+				 log->qsee_size);
+}
+
+static const struct file_operations qcom_secure_log_tz_fops = {
+	.owner = THIS_MODULE,
+	.mmap = qcom_secure_log_tz_mmap,
+	.llseek = noop_llseek,
+};
+
+static const struct file_operations qcom_secure_log_qsee_fops = {
+	.owner = THIS_MODULE,
+	.mmap = qcom_secure_log_qsee_mmap,
+	.llseek = noop_llseek,
+};
+
 static void qcom_secure_log_release_tz_diag(struct qcom_secure_log *log)
 {
 	if (log->tz_diag_base)
@@ -189,22 +249,23 @@ static void qcom_secure_log_release_tz_diag(struct qcom_secure_log *log)
 		iounmap(log->imem_base);
 }
 
-static int __init qcom_secure_log_init(void)
+static int qcom_secure_log_register_tz(struct qcom_secure_log *log)
 {
-	struct qcom_secure_log *log = &qcom_secure_log;
 	int ret;
 
 	ret = qcom_secure_log_init_tz_diag(log);
 	if (ret)
-		goto err_release_tz_diag;
+		return ret;
 
 	log->miscdev.minor = MISC_DYNAMIC_MINOR;
 	log->miscdev.name = "secure_log";
-	log->miscdev.fops = &qcom_secure_log_fops;
+	log->miscdev.fops = &qcom_secure_log_tz_fops;
 
 	ret = misc_register(&log->miscdev);
 	if (ret)
 		goto err_release_tz_diag;
+
+	log->tz_registered = true;
 
 	return 0;
 
@@ -213,16 +274,120 @@ err_release_tz_diag:
 	return ret;
 }
 
+static void qcom_secure_log_release_qsee(struct qcom_secure_log *log)
+{
+	if (log->qsee_registered) {
+		misc_deregister(&log->qsee_miscdev);
+		log->qsee_registered = false;
+	}
+
+	if (log->qsee_buf) {
+		dma_free_coherent(log->qsee_dev, log->qsee_size, log->qsee_buf,
+				  log->qsee_dma);
+		log->qsee_buf = NULL;
+		log->qsee_dma = 0;
+		log->qsee_dev = NULL;
+	}
+
+	if (log->qsee_pdev) {
+		platform_device_unregister(log->qsee_pdev);
+		log->qsee_pdev = NULL;
+	}
+}
+
+static int qcom_secure_log_register_qsee(struct qcom_secure_log *log)
+{
+	struct platform_device *pdev;
+	int ret;
+
+	if (!qcom_scm_is_available())
+		return -ENODEV;
+
+	pdev = platform_device_register_simple("qcom-secure-log-qsee", -1,
+					       NULL, 0);
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
+
+	log->qsee_pdev = pdev;
+	log->qsee_dev = &pdev->dev;
+
+	ret = dma_set_mask_and_coherent(log->qsee_dev, DMA_BIT_MASK(64));
+	if (ret)
+		ret = dma_set_mask_and_coherent(log->qsee_dev, DMA_BIT_MASK(32));
+	if (ret)
+		goto err_release_qsee;
+
+	log->qsee_size = QCOM_QSEE_LOG_SIZE;
+	log->qsee_buf = dma_alloc_coherent(log->qsee_dev, log->qsee_size,
+					   &log->qsee_dma, GFP_KERNEL);
+	if (!log->qsee_buf) {
+		ret = -ENOMEM;
+		goto err_release_qsee;
+	}
+
+	memset(log->qsee_buf, 0, log->qsee_size);
+
+	ret = qcom_scm_register_qsee_log_buf(log->qsee_dma, log->qsee_size);
+	if (ret)
+		goto err_release_qsee;
+
+	log->qsee_miscdev.minor = MISC_DYNAMIC_MINOR;
+	log->qsee_miscdev.name = "qsee_log";
+	log->qsee_miscdev.fops = &qcom_secure_log_qsee_fops;
+
+	ret = misc_register(&log->qsee_miscdev);
+	if (ret)
+		goto err_release_qsee;
+
+	log->qsee_registered = true;
+
+	return 0;
+
+err_release_qsee:
+	qcom_secure_log_release_qsee(log);
+	return ret;
+}
+
+static int __init qcom_secure_log_init(void)
+{
+	struct qcom_secure_log *log = &qcom_secure_log;
+	int ret;
+
+	ret = qcom_secure_log_register_tz(log);
+	if (ret && ret != -ENODEV)
+		return ret;
+
+	ret = qcom_secure_log_register_qsee(log);
+	if (ret && ret != -ENODEV)
+		goto err_release_tz;
+
+	return 0;
+
+err_release_tz:
+	if (log->tz_registered) {
+		misc_deregister(&log->miscdev);
+		log->tz_registered = false;
+	}
+	qcom_secure_log_release_tz_diag(log);
+	return ret;
+}
+
 static void __exit qcom_secure_log_exit(void)
 {
 	struct qcom_secure_log *log = &qcom_secure_log;
 
-	misc_deregister(&log->miscdev);
+	qcom_secure_log_release_qsee(log);
+
+	if (log->tz_registered) {
+		misc_deregister(&log->miscdev);
+		log->tz_registered = false;
+	}
+
 	qcom_secure_log_release_tz_diag(log);
 }
 
 module_init(qcom_secure_log_init);
 module_exit(qcom_secure_log_exit);
 
-MODULE_DESCRIPTION("Qualcomm TZ diagnostic log");
+MODULE_DESCRIPTION("Qualcomm secure-world log interface");
 MODULE_LICENSE("GPL");

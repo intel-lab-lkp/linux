@@ -1099,6 +1099,40 @@ bool qcom_scm_restore_sec_cfg_available(void)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_restore_sec_cfg_available);
 
+/**
+ * qcom_scm_register_qsee_log_buf() - register a legacy QSEE log buffer
+ * @buf: physical address of the HLOS-owned log buffer
+ * @len: size of the log buffer
+ *
+ * Register a DMA/coherent buffer that secure firmware may use for legacy
+ * QSEE log output. The caller owns the buffer and must keep it alive while
+ * secure firmware may write to it.
+ *
+ * Return: 0 on success, negative errno on failure, or a positive firmware
+ * status value if firmware rejects the buffer.
+ */
+int qcom_scm_register_qsee_log_buf(phys_addr_t buf, size_t len)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_QSEELOG,
+		.cmd = QCOM_SCM_QSEELOG_REGISTER,
+		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
+		.args[0] = buf,
+		.args[1] = len,
+		.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW, QCOM_SCM_VAL),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!len)
+		return -EINVAL;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+
+	return ret ? : res.result[0];
+}
+EXPORT_SYMBOL_GPL(qcom_scm_register_qsee_log_buf);
+
 int qcom_scm_restore_sec_cfg(u32 device_id, u32 spare)
 {
 	struct qcom_scm_desc desc = {

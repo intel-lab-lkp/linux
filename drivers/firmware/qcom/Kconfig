@@ -49,6 +49,7 @@ config QCOM_TZMEM_MODE_SHMBRIDGE
 config QCOM_SECURE_LOG
 	tristate "Qualcomm secure-world log userspace interface"
 	depends on ARCH_QCOM || COMPILE_TEST
+	depends on QCOM_SCM || !QCOM_SCM
 	help
 	  Provide a provisional userspace ABI for Qualcomm secure-world log
 	  buffers. Userspace is expected to mmap supported log regions and
