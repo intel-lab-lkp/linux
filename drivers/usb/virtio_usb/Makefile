@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+obj-$(CONFIG_USB_VIRTIO)	+= virtio-usb.o
+
+virtio-usb-y := controller.o

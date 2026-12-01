@@ -29809,6 +29809,16 @@ S:	Maintained
 F:	drivers/spi/spi-virtio.c
 F:	include/uapi/linux/virtio_spi.h
 
+VIRTIO USB DRIVER
+M:	Igor Skalkin <igor.skalkin@oss.qualcomm.com>
+M:	Aiswarya Cyriac <aiswarya.cyriac@oss.qualcomm.com>
+M:	Vasilii Ianikeev <vasilii.ianikeev@oss.qualcomm.com>
+L:	virtualization@lists.linux.dev
+L:	linux-usb@vger.kernel.org
+S:	Maintained
+F:	drivers/usb/virtio_usb/
+F:	include/uapi/linux/virtio_usb.h
+
 VIRTUAL BOX GUEST DEVICE DRIVER
 M:	Hans de Goede <hansg@kernel.org>
 M:	Arnd Bergmann <arnd@arndb.de>

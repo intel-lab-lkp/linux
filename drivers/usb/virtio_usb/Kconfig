@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+config USB_VIRTIO
+	tristate "Virtio USB controller support"
+	depends on VIRTIO && USB && USB_GADGET
+	help
+	  This driver supports the virtio USB device, a paravirtualized
+	  dual-role USB controller. Each port of the device acts either
+	  as a USB host controller port or as a USB device controller
+	  (UDC).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called virtio-usb.
