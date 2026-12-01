@@ -90,8 +90,11 @@ void rational_best_approximation(
 			/* This tests if the semi-convergent is closer than the previous
 			 * convergent.  If d1 is zero there is no previous convergent as this
 			 * is the 1st iteration, so always choose the semi-convergent.
+			 * Compare t with a / 2 rather than 2 * t with a: t can be as large
+			 * as the bounds, and 2 * t would overflow.
 			 */
-			if (!d1 || 2u * t > a || (2u * t == a && d0 * dp > d1 * d)) {
+			if (!d1 || t > a / 2 ||
+			    (t == a / 2 && !(a & 1) && d0 * dp > d1 * d)) {
 				n1 = n0 + t * n1;
 				d1 = d0 + t * d1;
 			}
