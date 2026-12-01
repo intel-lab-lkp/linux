@@ -847,7 +847,7 @@ static inline void kstack_histogram(unsigned long used_stack)
 static void check_stack_usage(void)
 {
 	static DEFINE_SPINLOCK(low_water_lock);
-	static int lowest_to_date = THREAD_SIZE;
+	static int lowest_to_date = THREAD_SIZE_MAX;
 	unsigned long free;
 
 	free = stack_not_used(current);
