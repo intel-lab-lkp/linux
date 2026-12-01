@@ -2030,10 +2030,6 @@ static int zloop_ctl_add(struct zloop_options *opts)
 		goto out_cleanup_disk;
 	}
 
-	mutex_lock(&zloop_ctl_mutex);
-	WRITE_ONCE(zlo->state, Zlo_live);
-	mutex_unlock(&zloop_ctl_mutex);
-
 	pr_info("zloop: device %d, %u zones of %llu MiB, %u B block size\n",
 		zlo->id, zlo->nr_zones,
 		((sector_t)zlo->zone_size << SECTOR_SHIFT) >> 20,
@@ -2047,10 +2043,18 @@ static int zloop_ctl_add(struct zloop_options *opts)
 		zlo->ordered_zone_append ? "ordered " : "",
 		zlo->zone_append ? "native" : "emulated");
 
+	mutex_lock(&zloop_ctl_mutex);
+	WRITE_ONCE(zlo->state, Zlo_live);
+	mutex_unlock(&zloop_ctl_mutex);
+
 	return 0;
 
 out_cleanup_disk:
+	mutex_lock(&zloop_ctl_mutex);
+	idr_remove(&zloop_index_idr, zlo->id);
+	mutex_unlock(&zloop_ctl_mutex);
 	put_disk(zlo->disk);
+	goto out;
 out_cleanup_tags:
 	blk_mq_free_tag_set(&zlo->tag_set);
 out_close_files:
