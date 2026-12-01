@@ -846,6 +846,9 @@ int __xfrm_state_delete(struct xfrm_state *x)
 
 		xfrm_state_delete_tunnel(x);
 
+		if (x->mode_cbs && x->mode_cbs->delete_state)
+			x->mode_cbs->delete_state(x);
+
 		/* All xfrm_state objects are created by xfrm_state_alloc.
 		 * The xfrm_state_alloc call gives a reference, and that
 		 * is what we are dropping here.

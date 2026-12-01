@@ -490,6 +490,8 @@ static inline void xfrm_unset_type_offload(struct xfrm_state *x)
  * @owner: module owner or NULL
  * @init_state: Add/init mode specific state in `xfrm_state *x`
  * @clone_state: Copy mode specific values from `orig` to new state `x`
+ * @delete_state: Release mode specific resources when `x` is deleted. Called
+ *	with `x->lock` held.
  * @destroy_state: Cleanup mode specific state from `xfrm_state *x`
  * @user_init: Process mode specific netlink attributes from user
  * @copy_to_user: Add netlink attributes to `attrs` based on state in `x`
@@ -509,6 +511,7 @@ struct xfrm_mode_cbs {
 	struct module	*owner;
 	int	(*init_state)(struct xfrm_state *x);
 	int	(*clone_state)(struct xfrm_state *x, struct xfrm_state *orig);
+	void	(*delete_state)(struct xfrm_state *x);
 	void	(*destroy_state)(struct xfrm_state *x);
 	int	(*user_init)(struct net *net, struct xfrm_state *x,
 			     struct nlattr **attrs,

@@ -141,6 +141,7 @@ struct skb_wseq {
  * @drop_lock: lock to protect reorder queue.
  * @drop_timer: timer for considering next packet lost.
  * @drop_time_ns: timer intervan in nanoseconds.
+ * @dead: SA deleted, do not hold any more packets.
  * @ra_newskb: new pkt being reassembled.
  * @ra_wantseq: expected next sequence for reassembly.
  * @ra_runt: last pkt bytes from very end of last skb.
@@ -168,6 +169,7 @@ struct xfrm_iptfs_data {
 	spinlock_t drop_lock;
 	struct hrtimer drop_timer;
 	u64 drop_time_ns;
+	bool dead;
 
 	/* Tunnel input reassembly */
 	struct sk_buff *ra_newskb; /* new pkt being reassembled */
@@ -1308,6 +1310,13 @@ done:
 		skb_abort_seq_read(&skbseq);
 		kfree_skb(skb);
 	}
+
+	if (unlikely(READ_ONCE(xtfs->dead))) {
+		spin_lock(&xtfs->drop_lock);
+		if (xtfs->ra_newskb)
+			iptfs_reassem_abort(xtfs);
+		spin_unlock(&xtfs->drop_lock);
+	}
 }
 
 /* ------------------------------- */
@@ -1749,7 +1758,10 @@ static int iptfs_input(struct xfrm_state *x, struct sk_buff *skb)
 	INIT_LIST_HEAD(&freelist);
 
 	spin_lock(&xtfs->drop_lock);
-	iptfs_input_reorder(xtfs, skb, &list, &freelist);
+	if (likely(!xtfs->dead))
+		iptfs_input_reorder(xtfs, skb, &list, &freelist);
+	else
+		list_add_tail(&skb->list, &freelist);
 	spin_unlock(&xtfs->drop_lock);
 
 	list_for_each_entry_safe(skb, next, &list, list) {
@@ -2715,6 +2727,7 @@ static int iptfs_clone_state(struct xfrm_state *x, struct xfrm_state *orig)
 	xtfs->w_seq_set = false;
 	xtfs->w_wantseq = 0;
 	xtfs->w_savedlen = 0;
+	xtfs->dead = false;
 	xtfs->ra_newskb = NULL;
 	xtfs->ra_wantseq = 0;
 	xtfs->ra_runtlen = 0;
@@ -2742,6 +2755,38 @@ static int iptfs_init_state(struct xfrm_state *x)
 	__iptfs_init_state(x, xtfs);
 
 	return 0;
+}
+
+static void iptfs_delete_state(struct xfrm_state *x)
+{
+	struct xfrm_iptfs_data *xtfs = x->mode_data;
+	struct sk_buff_head list;
+	struct skb_wseq *s, *se;
+	struct sk_buff *skb;
+
+	if (!xtfs)
+		return;
+
+	__skb_queue_head_init(&list);
+
+	spin_lock(&xtfs->drop_lock);
+	WRITE_ONCE(xtfs->dead, true);
+	if (xtfs->ra_newskb) {
+		__skb_queue_tail(&list, xtfs->ra_newskb);
+		xtfs->ra_newskb = NULL;
+	}
+	for (s = xtfs->w_saved, se = s + xtfs->w_savedlen; s < se; s++) {
+		if (s->skb) {
+			__skb_queue_tail(&list, s->skb);
+			s->skb = NULL;
+		}
+	}
+	xtfs->w_savedlen = 0;
+	hrtimer_try_to_cancel(&xtfs->drop_timer);
+	spin_unlock(&xtfs->drop_lock);
+
+	while ((skb = __skb_dequeue(&list)))
+		kfree_skb(skb);
 }
 
 static void iptfs_destroy_state(struct xfrm_state *x)
@@ -2784,6 +2829,7 @@ static const struct xfrm_mode_cbs iptfs_mode_cbs = {
 	.owner = THIS_MODULE,
 	.init_state = iptfs_init_state,
 	.clone_state = iptfs_clone_state,
+	.delete_state = iptfs_delete_state,
 	.destroy_state = iptfs_destroy_state,
 	.user_init = iptfs_user_init,
 	.copy_to_user = iptfs_copy_to_user,
