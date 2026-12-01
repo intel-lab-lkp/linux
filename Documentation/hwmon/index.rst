@@ -173,6 +173,7 @@ Hardware Monitoring Kernel Drivers
    max17616
    max20730
    max20751
+   max20754
    max20826
    max20830
    max20860a
