@@ -391,15 +391,12 @@ static int create_fixmap_slot(u64 addr, u64 cpu)
 	return kvm_pgtable_walk(&pkvm_pgtable, addr, PAGE_SIZE, &walker);
 }
 
-#if PAGE_SHIFT < 16
-#define HAS_FIXBLOCK
+#define HAS_FIXBLOCK	(PAGE_SHIFT < 16)
 static struct hyp_fixmap_slot hyp_fixblock_slot;
 static DEFINE_HYP_SPINLOCK(hyp_fixblock_lock);
-#endif
 
 static int create_fixblock(void)
 {
-#ifdef HAS_FIXBLOCK
 	struct kvm_pgtable_walker walker = {
 		.cb	= __create_fixmap_slot_cb,
 		.flags	= KVM_PGTABLE_WALK_LEAF,
@@ -408,6 +405,9 @@ static int create_fixblock(void)
 	unsigned long addr;
 	phys_addr_t phys;
 	int ret, i;
+
+	if (!HAS_FIXBLOCK)
+		return 0;
 
 	/* Find a RAM phys address, PMD aligned */
 	for (i = 0; i < hyp_memblock_nr; i++) {
@@ -435,31 +435,29 @@ unlock:
 	hyp_spin_unlock(&pkvm_pgd_lock);
 
 	return ret;
-#else
-	return 0;
-#endif
 }
 
 void *hyp_fixblock_map(phys_addr_t phys, size_t *size)
 {
-#ifdef HAS_FIXBLOCK
+	if (!HAS_FIXBLOCK) {
+		*size = PAGE_SIZE;
+		return hyp_fixmap_map(phys);
+	}
+
 	*size = PMD_SIZE;
 	hyp_spin_lock(&hyp_fixblock_lock);
 	return fixmap_map_slot(&hyp_fixblock_slot, phys) + offset_in_page(phys);
-#else
-	*size = PAGE_SIZE;
-	return hyp_fixmap_map(phys);
-#endif
 }
 
 void hyp_fixblock_unmap(void)
 {
-#ifdef HAS_FIXBLOCK
+	if (!HAS_FIXBLOCK) {
+		hyp_fixmap_unmap();
+		return;
+	}
+
 	fixmap_clear_slot(&hyp_fixblock_slot);
 	hyp_spin_unlock(&hyp_fixblock_lock);
-#else
-	hyp_fixmap_unmap();
-#endif
 }
 
 int hyp_create_fixmap(void)

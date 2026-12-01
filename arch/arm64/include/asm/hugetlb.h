@@ -73,20 +73,17 @@ static inline void __flush_hugetlb_tlb_range(struct vm_area_struct *vma,
 					     unsigned long stride,
 					     tlbf_t flags)
 {
-	switch (stride) {
 #ifndef __PAGETABLE_PMD_FOLDED
-	case PUD_SIZE:
+	if (stride == PUD_SIZE) {
 		__flush_tlb_range(vma, start, end, PUD_SIZE, 1, flags);
-		break;
+		return;
+	}
 #endif
-	case CONT_PMD_SIZE:
-	case PMD_SIZE:
+	if (stride == CONT_PMD_SIZE || stride == PMD_SIZE) {
 		__flush_tlb_range(vma, start, end, PMD_SIZE, 2, flags);
-		break;
-	case CONT_PTE_SIZE:
+	} else if (stride == CONT_PTE_SIZE) {
 		__flush_tlb_range(vma, start, end, PAGE_SIZE, 3, flags);
-		break;
-	default:
+	} else {
 		__flush_tlb_range(vma, start, end, PAGE_SIZE, TLBI_TTL_UNKNOWN, flags);
 	}
 }
