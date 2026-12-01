@@ -583,7 +583,7 @@ static int drm_client_pick_crtcs(struct drm_client_dev *client,
 	 */
 	drm_client_for_each_modeset(modeset, client) {
 		struct drm_crtc *crtc = modeset->crtc;
-		int o;
+		int o, clones;
 
 		if (!connector_has_possible_crtc(connector, crtc))
 			continue;
@@ -598,6 +598,13 @@ static int drm_client_pick_crtcs(struct drm_client_dev *client,
 				continue;
 
 			if (!drm_mode_equal(modes[o], modes[n]))
+				continue;
+
+			/* a modeset can hold only so many cloned connectors */
+			for (clones = 0; o < n; o++)
+				if (best_crtcs[o] == crtc)
+					clones++;
+			if (clones >= DRM_CLIENT_MAX_CLONED_CONNECTORS)
 				continue;
 		}
 
