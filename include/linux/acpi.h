@@ -571,6 +571,9 @@ int acpi_check_region(resource_size_t start, resource_size_t n,
 
 int acpi_resources_are_enforced(void);
 
+int acpi_dev_init_clocks(struct acpi_device *adev);
+void acpi_dev_remove_clocks(struct acpi_device *adev);
+
 #ifdef CONFIG_HIBERNATION
 extern int acpi_check_s4_hw_signature;
 #endif
