@@ -31,6 +31,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/device.h>
+#include <linux/etherdevice.h>
 #include <linux/hid.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -1906,12 +1907,20 @@ static int sony_battery_get_property(struct power_supply *psy,
 
 static int sony_battery_probe(struct sony_sc *sc, int append_dev_id)
 {
-	const char *battery_str_fmt = append_dev_id ?
-		"sony_controller_battery_%pMR_%i" :
-		"sony_controller_battery_%pMR";
 	struct power_supply_config psy_cfg = { .drv_data = sc, };
 	struct hid_device *hdev = sc->hdev;
+	const char *battery_str_fmt;
 	int ret;
+
+	/*
+	 * Devices without a MAC address, such as Rock Band 4 PS5 guitars,
+	 * would all get the same name, so use the device ID to tell them
+	 * apart.
+	 */
+	if (append_dev_id || is_zero_ether_addr(sc->mac_address))
+		battery_str_fmt = "sony_controller_battery_%pMR_%i";
+	else
+		battery_str_fmt = "sony_controller_battery_%pMR";
 
 	/*
 	 * Set the default battery level to 100% to avoid low battery warnings
@@ -2085,10 +2094,10 @@ static int sony_set_device_id(struct sony_sc *sc)
 	int ret;
 
 	/*
-	 * Only Sixaxis controllers get an id.
-	 * All others are set to -1.
+	 * Only Sixaxis controllers, and Rock Band 4 PS5 guitars which need it
+	 * to name their battery, get an id. All others are set to -1.
 	 */
-	if (sc->quirks & SIXAXIS_CONTROLLER) {
+	if (sc->quirks & (SIXAXIS_CONTROLLER | RB4_GUITAR_PS5)) {
 		ret = ida_alloc(&sony_device_id_allocator, GFP_KERNEL);
 		if (ret < 0) {
 			sc->device_id = -1;
