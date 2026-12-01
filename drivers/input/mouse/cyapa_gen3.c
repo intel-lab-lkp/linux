@@ -25,7 +25,7 @@
 
 
 #define GEN3_MAX_FINGERS 5
-#define GEN3_FINGER_NUM(x) (((x) >> 4) & 0x07)
+#define GEN3_FINGER_NUM(x) (((x) >> 4) & 0x0f)
 
 #define BLK_HEAD_BYTES 32
 
@@ -113,7 +113,7 @@ struct cyapa_reg_data {
 	 */
 	u8 finger_btn;
 	/* CYAPA reports up to 5 touches per packet. */
-	struct cyapa_touch touches[5];
+	struct cyapa_touch touches[GEN3_MAX_FINGERS];
 } __packed;
 
 struct gen3_write_block_cmd {
@@ -1153,7 +1153,7 @@ static int cyapa_gen3_event_process(struct cyapa *cyapa,
 	int num_fingers;
 	int i;
 
-	num_fingers = (data->finger_btn >> 4) & 0x0f;
+	num_fingers = GEN3_FINGER_NUM(data->finger_btn);
 	for (i = 0; i < num_fingers; i++) {
 		const struct cyapa_touch *touch = &data->touches[i];
 		/* Note: touch->id range is 1 to 15; slots are 0 to 14. */
@@ -1204,6 +1204,11 @@ static int cyapa_gen3_irq_handler(struct cyapa *cyapa)
 		return -EINVAL;
 	}
 
+	if (GEN3_FINGER_NUM(data.finger_btn) > GEN3_MAX_FINGERS) {
+		dev_err(dev, "invalid finger count: %02x\n", data.finger_btn);
+		return -EINVAL;
+	}
+
 	return cyapa_gen3_event_process(cyapa, &data);
 }
 
@@ -1225,6 +1230,9 @@ static int cyapa_gen3_try_poll_handler(struct cyapa *cyapa)
 	if ((data.device_status & OP_STATUS_SRC) != OP_STATUS_SRC ||
 	    (data.device_status & OP_STATUS_DEV) != CYAPA_DEV_NORMAL ||
 	    (data.finger_btn & OP_DATA_VALID) != OP_DATA_VALID)
+		return -EINVAL;
+
+	if (GEN3_FINGER_NUM(data.finger_btn) > GEN3_MAX_FINGERS)
 		return -EINVAL;
 
 	return cyapa_gen3_event_process(cyapa, &data);
