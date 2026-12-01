@@ -737,9 +737,13 @@ static void nfs_direct_write_clear_reqs(struct nfs_direct_req *dreq)
 	}
 }
 
-static void nfs_direct_write_schedule_work(struct work_struct *work)
+/*
+ * Tail of a direct write.  Must run in a context that may sleep, since it can
+ * take the commit mutex and issue further RPC calls.  It does not wait for
+ * those calls to complete.
+ */
+static void nfs_direct_write_finish(struct nfs_direct_req *dreq)
 {
-	struct nfs_direct_req *dreq = container_of(work, struct nfs_direct_req, work);
 	int flags = dreq->flags;
 
 	dreq->flags = 0;
@@ -757,9 +761,48 @@ static void nfs_direct_write_schedule_work(struct work_struct *work)
 	}
 }
 
+static void nfs_direct_write_schedule_work(struct work_struct *work)
+{
+	struct nfs_direct_req *dreq = container_of(work, struct nfs_direct_req, work);
+
+	nfs_direct_write_finish(dreq);
+}
+
+/*
+ * Is anything still sitting on this request's commit lists?  Only called once
+ * the final reference has been dropped, so the counters cannot change under us
+ * and no locking is needed.
+ */
+static bool nfs_direct_has_commit_reqs(struct nfs_direct_req *dreq)
+{
+	struct nfs_commit_info cinfo;
+
+	if (atomic_long_read(&dreq->mds_cinfo.ncommit) != 0)
+		return true;
+	nfs_init_cinfo_from_dreq(&cinfo, dreq);
+	return pnfs_ds_has_commit_reqs(&cinfo);
+}
+
 static void nfs_direct_write_complete(struct nfs_direct_req *dreq)
 {
 	trace_nfs_direct_write_complete(dreq);
+
+	/*
+	 * dreq->flags is stable here: this is the final reference, so no other
+	 * I/O against this request is outstanding.
+	 *
+	 * A zero value means there is no COMMIT to send and no write to
+	 * resend.  If the commit lists are empty as well then nothing is left
+	 * that can block, so finish in the RPC completion context rather than
+	 * paying for a round trip through nfsiod.  This is the common case for
+	 * a direct write.
+	 */
+	if (dreq->flags == 0 && !nfs_direct_has_commit_reqs(dreq)) {
+		nfs_zap_mapping(dreq->inode, dreq->inode->i_mapping);
+		nfs_direct_complete(dreq);
+		return;
+	}
+
 	queue_work(nfsiod_workqueue, &dreq->work); /* Calls nfs_direct_write_schedule_work */
 }
 
