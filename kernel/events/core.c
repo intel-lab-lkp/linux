@@ -30,6 +30,7 @@
 #include <linux/hardirq.h>
 #include <linux/hugetlb.h>
 #include <linux/rculist.h>
+#include <linux/rcupdate_trace.h>
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
 #include <linux/anon_inodes.h>
@@ -5790,6 +5791,7 @@ static void __free_event(struct perf_event *event)
 {
 	struct pmu *pmu = event->pmu;
 
+	perf_event_free_bpf_prog(event);
 	security_perf_event_free(event);
 
 	if (event->attach_state & PERF_ATTACH_CALLCHAIN)
@@ -5868,7 +5870,6 @@ static void _free_event(struct perf_event *event)
 		mutex_unlock(&event->mmap_mutex);
 	}
 
-	perf_event_free_bpf_prog(event);
 	perf_free_addr_filters(event);
 
 	__free_event(event);
@@ -10858,7 +10859,7 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 		/* hw breakpoint or kernel counter */
 		return -EINVAL;
 
-	if (event->prog)
+	if (READ_ONCE(event->prog))
 		return -EEXIST;
 
 	if (prog->type != BPF_PROG_TYPE_PERF_EVENT)
@@ -10881,19 +10882,21 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 		return -EPROTO;
 	}
 
-	event->prog = prog;
-	event->bpf_cookie = bpf_cookie;
+	WRITE_ONCE(event->bpf_cookie, bpf_cookie);
+	/* Pairs with smp_load_acquire() in perf_event_inherit_bpf_prog() */
+	smp_store_release(&event->prog, prog);
 	return 0;
 }
 
 static inline void perf_event_free_bpf_handler(struct perf_event *event)
 {
-	struct bpf_prog *prog = event->prog;
+	struct bpf_prog *prog = xchg(&event->prog, NULL);
 
 	if (!prog)
 		return;
 
-	event->prog = NULL;
+	if (bpf_prog_runs_sleepable(prog))
+		synchronize_rcu();
 	bpf_prog_put(prog);
 }
 #else
@@ -11938,7 +11941,7 @@ int perf_event_set_bpf_prog(struct perf_event *event,
 
 void perf_event_free_bpf_prog(struct perf_event *event)
 {
-	if (!event->prog)
+	if (!READ_ONCE(event->prog))
 		return;
 
 	if (!perf_event_is_tracing(event)) {
@@ -13517,6 +13520,44 @@ enabled:
 	account_pmu_sb_event(event);
 }
 
+#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
+static void perf_event_inherit_bpf_prog(struct perf_event *event,
+					struct perf_event *parent_event)
+{
+	struct bpf_prog *prog;
+	u64 bpf_cookie;
+
+	/*
+	 * Only non-tracing events invoke event->prog directly. Tracing events
+	 * attach to the shared tp_event->prog_array, so copying
+	 * parent_event->prog without attaching would cause child teardown to
+	 * detach the parent's program.
+	 */
+	if (perf_event_is_tracing(parent_event))
+		return;
+
+	guard(rcu_tasks_trace)();
+	guard(rcu)();
+	/* Pairs with smp_store_release() in perf_event_set_bpf_handler() */
+	prog = smp_load_acquire(&parent_event->prog);
+	if (!prog)
+		return;
+
+	bpf_cookie = READ_ONCE(parent_event->bpf_cookie);
+	prog = bpf_prog_inc_not_zero(prog);
+	if (IS_ERR(prog))
+		return;
+
+	event->bpf_cookie = bpf_cookie;
+	event->prog = prog;
+}
+#else
+static inline void perf_event_inherit_bpf_prog(struct perf_event *event,
+					       struct perf_event *parent_event)
+{
+}
+#endif
+
 /*
  * Allocate and initialize an event structure
  */
@@ -13611,14 +13652,7 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	if (!overflow_handler && parent_event) {
 		overflow_handler = parent_event->overflow_handler;
 		context = parent_event->overflow_handler_context;
-#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
-		if (parent_event->prog) {
-			struct bpf_prog *prog = parent_event->prog;
-
-			bpf_prog_inc(prog);
-			event->prog = prog;
-		}
-#endif
+		perf_event_inherit_bpf_prog(event, parent_event);
 	}
 
 	if (overflow_handler) {
