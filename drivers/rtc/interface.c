@@ -1076,7 +1076,8 @@ void rtc_timer_init(struct rtc_timer *timer, void (*f)(struct rtc_device *r),
  * @ period: period that the timer will recur
  *
  * Kernel interface to set an rtc_timer. Returns -ETIME and leaves the
- * timer stopped if @expires has already passed.
+ * timer stopped if @expires, rounded down to the minute on an RTC with
+ * minute alarm resolution, has already passed.
  */
 int rtc_timer_start(struct rtc_device *rtc, struct rtc_timer *timer,
 		    ktime_t expires, ktime_t period)
@@ -1086,6 +1087,17 @@ int rtc_timer_start(struct rtc_device *rtc, struct rtc_timer *timer,
 	mutex_lock(&rtc->ops_lock);
 	if (timer->enabled)
 		rtc_timer_remove(rtc, timer);
+
+	/* Round down, as rtc_set_alarm() does, so the alarm never fires late */
+	if (test_bit(RTC_FEATURE_ALARM_RES_MINUTE, rtc->features)) {
+		struct timespec64 ts = ktime_to_timespec64(expires);
+		s32 rem;
+
+		div_s64_rem(ts.tv_sec, 60, &rem);
+		if (rem < 0)
+			rem += 60;
+		expires = ktime_set(ts.tv_sec - rem, 0);
+	}
 
 	timer->node.expires = expires;
 	timer->period = period;
