@@ -1123,6 +1123,20 @@ our $declaration_macros = qr{(?x:
 	__dma_from_device_group_(?:begin|end)\s*\(
 )};
 
+our @fallthroughs = (
+	'fallthrough',
+	'@fallthrough@',
+	'lint -fallthrough[ \t]*',
+	'intentional(?:ly)?[ \t]*fall(?:(?:s | |-)[Tt]|t)hr(?:ough|u|ew)',
+	'(?:else,?\s*)?FALL(?:S | |-)?THR(?:OUGH|U|EW)[ \t.!]*(?:-[^\n\r]*)?',
+	'Fall(?:(?:s | |-)[Tt]|t)hr(?:ough|u|ew)[ \t.!]*(?:-[^\n\r]*)?',
+	'fall(?:s | |-)?thr(?:ough|u|ew)[ \t.!]*(?:-[^\n\r]*)?',
+);
+our $fallthrough_re = do {
+	my $joined = join('|', @fallthroughs);
+	qr{$joined};
+};
+
 our %allow_repeated_words = (
 	add => '',
 	added => '',
@@ -4744,9 +4758,14 @@ sub process {
 # check for self assignments used to avoid compiler warnings
 # e.g.:	int foo = foo, *bar = NULL;
 #	struct foo bar = *(&(bar));
-		if ($line =~ /^\+\s*(?:$Declare)?([A-Za-z_][A-Za-z\d_]*)\s*=/) {
-			my $var = $1;
-			if ($line =~ /^\+\s*(?:$Declare)?$var\s*=\s*(?:$var|\*\s*\(?\s*&\s*\(?\s*$var\s*\)?\s*\)?)\s*[;,]/) {
+		if (index($line, '=') >= 0 &&
+		    $line =~ /^\+\s*(?:$Declare)?([A-Za-z_][A-Za-z\d_]*)\s*=(.*)/) {
+			my ($var, $rhs) = ($1, $2);
+			if ((!defined($typedefsfile) &&
+			     $rhs =~ /^\s*(?:([A-Za-z_][A-Za-z\d_]*)|\*\s*\(?\s*&\s*\(?\s*([A-Za-z_][A-Za-z\d_]*)\s*\)?\s*\)?)\s*[;,]/ &&
+			     (defined($1) ? $1 : $2) eq $var) ||
+			    ((defined($typedefsfile) || index($line, '__aligned') >= 0) &&
+			     $line =~ /^\+\s*(?:$Declare)?$var\s*=\s*(?:$var|\*\s*\(?\s*&\s*\(?\s*$var\s*\)?\s*\)?)\s*[;,]/)) {
 				WARN("SELF_ASSIGNMENT",
 				     "Do not use self-assignments to avoid compiler warnings\n" . $herecurr);
 			}
@@ -4879,14 +4898,13 @@ sub process {
 #print "FOO C name<$name>\n";
 				$suppress_export{$realline_next} = 1;
 
-			} elsif ($stat !~ /(?:
-				\n.}\s*$|
-				^.DEFINE_$Ident\(\Q$name\E\)|
-				^.DECLARE_$Ident\(\Q$name\E\)|
-				^.LIST_HEAD\(\Q$name\E\)|
-				^.(?:$Storage\s+)?$Type\s*\(\s*\*\s*\Q$name\E\s*\)\s*\(|
-				\b\Q$name\E(?:\s+$Attribute)*\s*(?:;|=|\[|\()
-			    )/x) {
+			} elsif ($stat !~ /\n.}\s*$/ &&
+				 (index($stat, $name) < 0 ||
+				  ($stat !~ /^.(?:(?:DEFINE|DECLARE)_$Ident|LIST_HEAD)\(\Q$name\E\)/ &&
+				   $stat !~ /\b\Q$name\E\s*(?:;|=|\[|\()/ &&
+				   !($stat =~ /\(\s*\*\s*\Q$name\E\s*\)\s*\(/ &&
+				     $stat =~ /^.(?:$Storage\s+)?$Type\s*\(\s*\*\s*\Q$name\E\s*\)\s*\(/) &&
+				   $stat !~ /\b\Q$name\E(?:\s+$Attribute)*\s*(?:;|=|\[|\()/))) {
 #print "FOO A<$lines[$realline_next - 1]> stat<$stat> name<$name>\n";
 				$suppress_export{$realline_next} = 2;
 			} else {
@@ -7640,25 +7658,13 @@ sub process {
 		}
 
 # check for /* fallthrough */ like comment, prefer fallthrough;
-		my @fallthroughs = (
-			'fallthrough',
-			'@fallthrough@',
-			'lint -fallthrough[ \t]*',
-			'intentional(?:ly)?[ \t]*fall(?:(?:s | |-)[Tt]|t)hr(?:ough|u|ew)',
-			'(?:else,?\s*)?FALL(?:S | |-)?THR(?:OUGH|U|EW)[ \t.!]*(?:-[^\n\r]*)?',
-			'Fall(?:(?:s | |-)[Tt]|t)hr(?:ough|u|ew)[ \t.!]*(?:-[^\n\r]*)?',
-			'fall(?:s | |-)?thr(?:ough|u|ew)[ \t.!]*(?:-[^\n\r]*)?',
-		    );
-		if ($raw_comment ne '') {
-			foreach my $ft (@fallthroughs) {
-				if ($raw_comment =~ /$ft/) {
-					my $msg_level = \&WARN;
-					$msg_level = \&CHK if ($file);
-					&{$msg_level}("PREFER_FALLTHROUGH",
-						      "Prefer 'fallthrough;' over fallthrough comment\n" . $herecurr);
-					last;
-				}
-			}
+		if ($raw_comment ne '' &&
+		    $raw_comment =~ /fall/i &&
+		    $raw_comment =~ $fallthrough_re) {
+			my $msg_level = \&WARN;
+			$msg_level = \&CHK if ($file);
+			&{$msg_level}("PREFER_FALLTHROUGH",
+				      "Prefer 'fallthrough;' over fallthrough comment\n" . $herecurr);
 		}
 
 # check for switch/default statements without a break;
