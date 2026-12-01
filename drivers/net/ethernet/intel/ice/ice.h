@@ -1174,4 +1174,9 @@ static inline struct ice_pf *ice_get_ctrl_pf(struct ice_pf *pf)
 {
 	return !pf->adapter ? NULL : pf->adapter->ctrl_pf;
 }
+
+/* Shorthand to access the adapter->ptp_lock from the HW pointer */
+#define ice_hw_to_ptp_lock(_hw)						\
+	(&(container_of((_hw), struct ice_pf, hw)->adapter->ptp_lock))
+
 #endif /* _ICE_H_ */

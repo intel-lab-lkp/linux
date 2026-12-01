@@ -43,6 +43,7 @@ struct ice_port_list {
  *               Index 0 = PHY0, index 1 = PHY1. Used on E825C devices.
  * @cgu_synce_lock: Mutex serializing changes of the CGU registers R10 and R11,
  *                  which all PFs reach. Used on E825C devices.
+ * @ptp_lock: Protect access to the PTP hardware Clock.
  * @ctrl_pf: Control PF of the adapter
  * @ports: Ports list
  * @index: 64-bit index cached for collision detection on 32bit systems
@@ -58,6 +59,8 @@ struct ice_adapter {
 	/* Serialize changes of the SyncE CGU registers (E825C only) */
 	struct mutex cgu_synce_lock;
 
+	/* Protects access to the PTP Hardware Clock */
+	struct mutex ptp_lock;
 	struct ice_pf *ctrl_pf;
 	struct ice_port_list ports;
 	u64 index;
