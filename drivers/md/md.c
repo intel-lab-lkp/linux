@@ -788,7 +788,8 @@ int mddev_init(struct mddev *mddev)
 		goto exit_bio_set;
 
 	err = bioset_init(&mddev->io_clone_set, BIO_POOL_SIZE,
-			  offsetof(struct md_io_clone, bio_clone), 0);
+			  offsetof(struct md_io_clone, bio_clone),
+			  BIOSET_PERCPU_CACHE);
 	if (err)
 		goto exit_sync_set;
 
