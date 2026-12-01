@@ -104,7 +104,9 @@ static inline void rwsem_boost_track_trylock(struct rw_semaphore *sem)
  * another task can acquire or free @sem, scheduler inspection no
  * longer finds it.  Unlike tracking, ignore rwsem_boost_key and
  * irqs_disabled() so no slot outlives its lock; an acquire that was
- * not tracked can only end tracking early (losing boost).
+ * not tracked can only end tracking early (losing boost).  Unlock
+ * paths drop the boost themselves after the wakeup;
+ * rwsem_boost_untrack() does both for callers that hand @sem over.
  */
 static inline void __rwsem_boost_untrack(struct rw_semaphore *sem)
 {
@@ -127,16 +129,32 @@ static inline void __rwsem_boost_untrack(struct rw_semaphore *sem)
 	}
 }
 
+static inline void rwsem_boost_maybe_drop(void)
+{
+	/*
+	 * Check prio first so unboosted unlocks skip preempt_count.
+	 * rwsem_boost_drop() takes rq->lock only if the boost drops,
+	 * normally right after releasing the contended rwsem that set
+	 * it, where up_*() can already take pi_lock and rq->lock via
+	 * rwsem_wake().
+	 */
+	if (unlikely(READ_ONCE(current->rwsem_boost.prio) < MAX_PRIO &&
+		     in_task()))
+		rwsem_boost_drop();
+}
+
 /**
  * rwsem_boost_untrack - Stop tracking @sem as held by current
  * @sem: rwsem that current holds
  *
  * Call before another context can release @sem, e.g. an io_uring
- * completion that runs in a different task.  Task context only.
+ * completion that runs in a different task.  This also drops any
+ * boost that @sem gave current.  Task context only.
  */
 void rwsem_boost_untrack(struct rw_semaphore *sem)
 {
 	__rwsem_boost_untrack(sem);
+	rwsem_boost_maybe_drop();
 }
 EXPORT_SYMBOL_GPL(rwsem_boost_untrack);
 #else
@@ -149,6 +167,10 @@ static inline void rwsem_boost_track_trylock(struct rw_semaphore *sem)
 }
 
 static inline void __rwsem_boost_untrack(struct rw_semaphore *sem)
+{
+}
+
+static inline void rwsem_boost_maybe_drop(void)
 {
 }
 #endif
@@ -499,7 +521,8 @@ enum rwsem_wake_type {
 /*
  * Sample current's priority for boost decisions before taking
  * wait_lock, so recalc never chases w->task.  SCHED_IDLE ranks below
- * nice 19 unless PI-boosted into RT, and nice -20 caps it to protect
+ * nice 19 unless PI-boosted into RT, a transitive rwsem boost counts
+ * without changing current->prio, and nice -20 caps it to protect
  * RT/DL.
  */
 static inline void rwsem_waiter_init_prio(struct rwsem_waiter *waiter)
@@ -513,6 +536,7 @@ static inline void rwsem_waiter_init_prio(struct rwsem_waiter *waiter)
 	prio = READ_ONCE(current->prio);
 	if (READ_ONCE(current->policy) == SCHED_IDLE && prio >= MAX_RT_PRIO)
 		prio = MAX_PRIO;
+	prio = min_t(int, prio, READ_ONCE(current->rwsem_boost.prio));
 	waiter->boost_prio = max_t(int, prio, MAX_RT_PRIO);
 }
 
@@ -1427,6 +1451,8 @@ out_nolock:
 	__rwsem_boost_untrack(sem);
 	rwsem_del_wake_waiter(sem, &waiter, &wake_q);
 	__set_current_state(TASK_RUNNING);
+	/* Undo any boost that the signal wakeup took from the slot. */
+	rwsem_boost_maybe_drop();
 	lockevent_inc(rwsem_rlock_fail);
 	trace_contention_end(sem, -EINTR);
 	return ERR_PTR(-EINTR);
@@ -1707,6 +1733,9 @@ static inline void __up_read(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+
+	/* Drop any boost after the wakeup, with preemption enabled. */
+	rwsem_boost_maybe_drop();
 }
 
 /*
@@ -1733,6 +1762,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+	rwsem_boost_maybe_drop();
 }
 
 /*
@@ -1759,6 +1789,7 @@ static inline void __downgrade_write(struct rw_semaphore *sem)
 		rwsem_downgrade_wake(sem);
 	}
 	preempt_enable();
+	rwsem_boost_maybe_drop();
 }
 
 #else /* !CONFIG_PREEMPT_RT */
