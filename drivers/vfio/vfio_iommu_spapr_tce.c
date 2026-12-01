@@ -948,7 +948,8 @@ static long tce_iommu_ioctl(void *iommu_data,
 				return -EINVAL;
 		}
 
-		ret = iommu_tce_put_param_check(tbl, param.iova, param.vaddr);
+		ret = iommu_tce_put_param_check(tbl, param.iova, param.vaddr,
+				param.size >> tbl->it_page_shift);
 		if (ret)
 			return ret;
 

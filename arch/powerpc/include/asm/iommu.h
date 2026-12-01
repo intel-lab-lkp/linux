@@ -306,10 +306,10 @@ extern int iommu_tce_check_gpa(unsigned long page_shift,
 		(iommu_tce_check_ioba((tbl)->it_page_shift,       \
 				(tbl)->it_offset, (tbl)->it_size, \
 				(ioba), (npages)) || (tce_value))
-#define iommu_tce_put_param_check(tbl, ioba, gpa)                 \
+#define iommu_tce_put_param_check(tbl, ioba, gpa, npages)         \
 		(iommu_tce_check_ioba((tbl)->it_page_shift,       \
 				(tbl)->it_offset, (tbl)->it_size, \
-				(ioba), 1) ||                     \
+				(ioba), (npages)) ||              \
 		iommu_tce_check_gpa((tbl)->it_page_shift, (gpa)))
 
 extern void iommu_flush_tce(struct iommu_table *tbl);
