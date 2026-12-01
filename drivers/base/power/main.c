@@ -2401,9 +2401,15 @@ EXPORT_SYMBOL_GPL(__suspend_report_result);
  * device_pm_wait_for_dev - Wait for suspend/resume of a device to complete.
  * @subordinate: Device that needs to wait for @dev.
  * @dev: Device to wait for.
+ *
+ * A device that resolves to itself is not waited for: its completion is
+ * only signaled after the PM callback that is running right now returns.
  */
 int device_pm_wait_for_dev(struct device *subordinate, struct device *dev)
 {
+	if (subordinate == dev)
+		return async_error;
+
 	dpm_wait(dev, subordinate->power.async_suspend);
 	return async_error;
 }
