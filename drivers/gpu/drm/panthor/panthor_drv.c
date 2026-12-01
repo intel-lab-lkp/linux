@@ -7,6 +7,8 @@
 #include <asm/arch_timer.h>
 #endif
 
+#include <linux/dma-fence-array.h>
+#include <linux/dma-fence-chain.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
@@ -591,6 +593,40 @@ panthor_submit_ctx_push_fences(struct panthor_submit_ctx *ctx)
 	}
 }
 
+static bool can_skip_dep(const struct drm_sched_job *job, struct dma_fence *fence)
+{
+	if (!fence)
+		return true;
+
+	/* This fence comes from our queue, and the serialization happening at
+	 * the queue level makes it so we can skip the CPU wait.
+	 */
+	if (fence->context == job->entity->fence_context ||
+	    fence->context == job->entity->fence_context + 1)
+		return true;
+
+	if (dma_fence_is_chain(fence)) {
+		dma_fence_chain_for_each(fence, fence) {
+			if (!can_skip_dep(job, dma_fence_chain_contained(fence)))
+				return false;
+		}
+
+		return true;
+	} else if (dma_fence_is_array(fence)) {
+		struct dma_fence *sub_fence;
+		u32 index;
+
+		dma_fence_array_for_each(sub_fence, index, fence) {
+			if (!can_skip_dep(job, sub_fence))
+				return false;
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
 /**
  * panthor_submit_ctx_add_sync_deps_to_job() - Add sync wait operations as
  * job dependencies.
@@ -635,6 +671,11 @@ panthor_submit_ctx_add_sync_deps_to_job(struct panthor_submit_ctx *ctx,
 						     0, &fence);
 			if (ret)
 				return ret;
+		}
+
+		if (can_skip_dep(job, fence)) {
+			dma_fence_put(fence);
+			continue;
 		}
 
 		ret = drm_sched_job_add_dependency(job, fence);
