@@ -13,9 +13,31 @@
 #define RESULT_FILE_NAME	"result_mba"
 #define NUM_OF_RUNS		5
 #define MAX_DIFF_PERCENT	15
-#define ALLOCATION_MAX		100
+
+/* MBA is specified as a percentage: 10%, 20% ... 100%. */
 #define ALLOCATION_MIN		10
 #define ALLOCATION_STEP		10
+
+/*
+ * AMD MBA is not a percentage but an absolute memory bandwidth value, which
+ * the hardware represents in units of 1/8 GB/s. Sweep the bandwidth from
+ * 4 GB/s in steps of 4 GB/s, i.e. 32, 64 ... up to 320 (40 GB/s).
+ */
+#define AMD_ALLOCATION_MIN	32
+#define AMD_ALLOCATION_STEP	32
+
+/* Number of MBA schemata allocations to sweep (same for both vendors). */
+#define NUM_OF_ALLOCS		10
+
+static unsigned int mba_alloc_min(void)
+{
+	return get_vendor() == ARCH_AMD ? AMD_ALLOCATION_MIN : ALLOCATION_MIN;
+}
+
+static unsigned int mba_alloc_step(void)
+{
+	return get_vendor() == ARCH_AMD ? AMD_ALLOCATION_STEP : ALLOCATION_STEP;
+}
 
 static int mba_init(const struct resctrl_test *test,
 		    const struct user_params *uparams,
@@ -33,17 +55,20 @@ static int mba_init(const struct resctrl_test *test,
 }
 
 /*
- * Change schemata percentage from 100 to 10%. Write schemata to specified
- * con_mon grp, mon_grp in resctrl FS.
+ * Sweep the MBA schemata over NUM_OF_ALLOCS allocations, from the minimum
+ * allocation upwards in steps. The allocation is a percentage (10% .. 100%)
+ * or, on AMD, an absolute memory bandwidth value (4 GB/s .. 40 GB/s). Write
+ * schemata to the specified con_mon grp, mon_grp in resctrl FS.
  * For each allocation, run 5 times in order to get average values.
  */
 static int mba_setup(const struct resctrl_test *test,
 		     const struct user_params *uparams,
 		     struct resctrl_val_param *p)
 {
-	static unsigned int allocation = ALLOCATION_MIN;
 	static int runs_per_allocation;
+	static unsigned int alloc_idx;
 	char allocation_str[64];
+	unsigned int allocation;
 	int ret;
 
 	if (runs_per_allocation >= NUM_OF_RUNS)
@@ -53,16 +78,17 @@ static int mba_setup(const struct resctrl_test *test,
 	if (runs_per_allocation++ != 0)
 		return 0;
 
-	if (allocation > ALLOCATION_MAX)
+	if (alloc_idx >= NUM_OF_ALLOCS)
 		return END_OF_TESTS;
 
-	sprintf(allocation_str, "%d", allocation);
+	allocation = mba_alloc_min() + mba_alloc_step() * alloc_idx;
+	alloc_idx++;
+
+	sprintf(allocation_str, "%u", allocation);
 
 	ret = write_schemata(p->ctrlgrp, allocation_str, uparams->cpu, test->resource);
 	if (ret < 0)
 		return ret;
-
-	allocation += ALLOCATION_STEP;
 
 	return 0;
 }
@@ -75,21 +101,23 @@ static int mba_measure(const struct user_params *uparams,
 
 static bool show_mba_info(unsigned long *bw_mc, unsigned long *bw_resc)
 {
-	unsigned int allocation;
+	unsigned int alloc_step = mba_alloc_step();
+	unsigned int alloc_min = mba_alloc_min();
+	unsigned int alloc_idx;
 	bool ret = false;
 	int runs;
 
 	ksft_print_msg("Results are displayed in (MB)\n");
-	/* Memory bandwidth from 100% down to 10% */
-	for (allocation = 0; allocation < ALLOCATION_MAX / ALLOCATION_STEP;
-	     allocation++) {
+	/* Memory bandwidth for each of the swept MBA allocations */
+	for (alloc_idx = 0; alloc_idx < NUM_OF_ALLOCS; alloc_idx++) {
+		unsigned int allocation = alloc_min + alloc_step * alloc_idx;
 		unsigned long sum_bw_mc = 0, sum_bw_resc = 0;
 		long avg_bw_mc, avg_bw_resc;
 		int avg_diff_per;
 		float avg_diff;
 
-		for (runs = NUM_OF_RUNS * allocation;
-		     runs < NUM_OF_RUNS * allocation + NUM_OF_RUNS ; runs++) {
+		for (runs = NUM_OF_RUNS * alloc_idx;
+		     runs < NUM_OF_RUNS * alloc_idx + NUM_OF_RUNS ; runs++) {
 			sum_bw_mc += bw_mc[runs];
 			sum_bw_resc += bw_resc[runs];
 		}
@@ -98,8 +126,7 @@ static bool show_mba_info(unsigned long *bw_mc, unsigned long *bw_resc)
 		avg_bw_resc = sum_bw_resc / NUM_OF_RUNS;
 		if (avg_bw_mc < THROTTLE_THRESHOLD || avg_bw_resc < THROTTLE_THRESHOLD) {
 			ksft_print_msg("Bandwidth below threshold (%d MiB). Dropping results from MBA schemata %u.\n",
-				       THROTTLE_THRESHOLD,
-				       ALLOCATION_MIN + ALLOCATION_STEP * allocation);
+				       THROTTLE_THRESHOLD, allocation);
 			continue;
 		}
 
@@ -109,8 +136,7 @@ static bool show_mba_info(unsigned long *bw_mc, unsigned long *bw_resc)
 		ksft_print_msg("%s Check MBA diff within %d%% for schemata %u\n",
 			       avg_diff_per > MAX_DIFF_PERCENT ?
 			       "Fail:" : "Pass:",
-			       MAX_DIFF_PERCENT,
-			       ALLOCATION_MIN + ALLOCATION_STEP * allocation);
+			       MAX_DIFF_PERCENT, allocation);
 
 		ksft_print_msg("avg_diff_per: %d%%\n", avg_diff_per);
 		ksft_print_msg("avg_bw_mc: %lu\n", avg_bw_mc);
@@ -129,9 +155,9 @@ static bool show_mba_info(unsigned long *bw_mc, unsigned long *bw_resc)
 
 static int check_results(void)
 {
-	unsigned long bw_resc[NUM_OF_RUNS * ALLOCATION_MAX / ALLOCATION_STEP];
-	unsigned long bw_mc[NUM_OF_RUNS * ALLOCATION_MAX / ALLOCATION_STEP];
 	char *token_array[8], output[] = RESULT_FILE_NAME, temp[512];
+	unsigned long bw_resc[NUM_OF_RUNS * NUM_OF_ALLOCS];
+	unsigned long bw_mc[NUM_OF_RUNS * NUM_OF_ALLOCS];
 	int runs;
 	FILE *fp;
 
