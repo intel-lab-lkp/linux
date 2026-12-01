@@ -1091,8 +1091,8 @@ static int ip22zilog_probe(struct platform_device *pdev)
 	up->port.dev = &pdev->dev;
 	up->port.irq = irq;
 
-	if (request_irq(irq, ip22zilog_interrupt, 0,
-			"IP22-Zilog", NULL)) {
+	if (devm_request_irq(&pdev->dev, irq, ip22zilog_interrupt, 0,
+			     "IP22-Zilog", NULL)) {
 		panic("IP22-Zilog: Unable to register zs interrupt handler.\n");
 	}
 
