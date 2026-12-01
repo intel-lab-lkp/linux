@@ -651,7 +651,17 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	if (ret)
 		return ret;
 
-	return cci_init(cci);
+	/*
+	 * A master can stop starting transfers after a target was powered
+	 * down and up again while the controller ran, and keeps that state
+	 * over a runtime suspend unless the power domain collapsed. Reset
+	 * the controller unconditionally on resume.
+	 */
+	ret = cci_reset(cci);
+	if (ret)
+		cci_disable_clocks(cci);
+
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
