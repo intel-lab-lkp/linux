@@ -172,6 +172,15 @@ static bool wb_recent_wait(struct rq_wb *rwb)
 	return time_before(jiffies, bdi->last_bdp_sleep + HZ);
 }
 
+/*
+ * Only boost writeback limits for a recent balance_dirty_pages() sleep when
+ * WBT is not actively throttling for read latency violations.
+ */
+static bool wb_recent_wait_boost(struct rq_wb *rwb)
+{
+	return !rq_depth_throttled(&rwb->rq_depth) && wb_recent_wait(rwb);
+}
+
 static inline struct rq_wait *get_rq_wait(struct rq_wb *rwb,
 					  enum wbt_flags wb_acct)
 {
@@ -210,7 +219,7 @@ static void wbt_rqw_done(struct rq_wb *rwb, struct rq_wait *rqw,
 	if (wb_acct & WBT_DISCARD)
 		limit = rwb->wb_background;
 	else if (blk_queue_write_cache(rwb->rqos.disk->queue) &&
-		 !wb_recent_wait(rwb))
+		 !wb_recent_wait_boost(rwb))
 		limit = 0;
 	else
 		limit = rwb->wb_normal;
@@ -484,7 +493,7 @@ static void wbt_update_limits(struct rq_wb *rwb)
 {
 	struct rq_depth *rqd = &rwb->rq_depth;
 
-	rqd->scale_step = 0;
+	WRITE_ONCE(rqd->scale_step, 0);
 	rqd->scaled_max = false;
 
 	rq_depth_calc_max_depth(rqd);
@@ -545,12 +554,18 @@ static inline unsigned int get_limit(struct rq_wb *rwb, blk_opf_t opf)
 	 * At this point we know it's a buffered write. If this is
 	 * swap trying to free memory, or REQ_SYNC is set, then
 	 * it's WB_SYNC_ALL writeback, and we'll use the max limit for
-	 * that. If the write is marked as a background write, then use
+	 * that. If a task recently waited in balance_dirty_pages() and
+	 * we are not actively throttling for read latency violations,
+	 * boost the cleaning limit to wb_normal under competing reads
+	 * (preserving headroom for REQ_HIPRIO) or max_depth otherwise.
+	 * If the write is marked as a background write, then use
 	 * the idle limit, or go to normal if we haven't had competing
 	 * IO for a bit.
 	 */
-	if ((opf & REQ_HIPRIO) || wb_recent_wait(rwb))
+	if (opf & REQ_HIPRIO)
 		limit = rwb->rq_depth.max_depth;
+	else if (wb_recent_wait_boost(rwb))
+		limit = close_io(rwb) ? rwb->wb_normal : rwb->rq_depth.max_depth;
 	else if ((opf & REQ_BACKGROUND) || close_io(rwb)) {
 		/*
 		 * If less than 100ms since we completed unrelated IO,

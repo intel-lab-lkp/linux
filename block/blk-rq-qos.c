@@ -163,7 +163,7 @@ bool rq_depth_scale_up(struct rq_depth *rqd)
 	if (rqd->scaled_max)
 		return false;
 
-	rqd->scale_step--;
+	WRITE_ONCE(rqd->scale_step, rqd->scale_step - 1);
 
 	rqd->scaled_max = rq_depth_calc_max_depth(rqd);
 	return true;
@@ -185,9 +185,9 @@ bool rq_depth_scale_down(struct rq_depth *rqd, bool hard_throttle)
 		return false;
 
 	if (rqd->scale_step < 0 && hard_throttle)
-		rqd->scale_step = 0;
+		WRITE_ONCE(rqd->scale_step, 0);
 	else
-		rqd->scale_step++;
+		WRITE_ONCE(rqd->scale_step, rqd->scale_step + 1);
 
 	rqd->scaled_max = false;
 	rq_depth_calc_max_depth(rqd);
