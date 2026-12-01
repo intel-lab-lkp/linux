@@ -45,6 +45,9 @@
 #define SPI_NOR_SRST_SLEEP_MIN 200
 #define SPI_NOR_SRST_SLEEP_MAX 400
 
+/* Perform a device reset */
+static void spi_nor_hw_reset(struct spi_nor *nor);
+
 /**
  * spi_nor_get_cmd_ext() - Get the command opcode extension based on the
  *			   extension type.
@@ -3187,6 +3190,24 @@ static void spi_nor_resume(struct mtd_info *mtd)
 	struct spi_nor *nor = mtd_to_spi_nor(mtd);
 	struct device *dev = nor->dev;
 	int ret;
+
+	/*
+	 * Reset the flash to a known state before reinitializing it. The reset
+	 * returns the flash to its power-on address mode, which is 3-byte
+	 * addressing unless configured otherwise in non-volatile memory.
+	 * Re-enter 4-byte address mode if it was in use, so that the flash
+	 * matches the cached address mode used by spi_nor_init().
+	 */
+	if (nor->reset) {
+		spi_nor_hw_reset(nor);
+
+		if (nor->params->addr_mode_nbytes == 4) {
+			ret = spi_nor_set_4byte_addr_mode(nor, true);
+			if (ret)
+				dev_err(dev, "failed to enter 4-byte address mode: %d\n",
+					ret);
+		}
+	}
 
 	/* re-initialize the nor chip */
 	ret = spi_nor_init(nor);
