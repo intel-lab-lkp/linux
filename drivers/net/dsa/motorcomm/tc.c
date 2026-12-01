@@ -1394,6 +1394,85 @@ yt921x_acl_commit(struct yt921x_priv *priv, unsigned int entid, u8 entsmask)
 }
 
 static int
+yt921x_acl_recompute_rule(struct yt921x_priv *priv, int port,
+			  unsigned int entid)
+{
+	const struct yt921x_acl_blk *aclblk;
+	struct yt921x_acl_rule *aclrule;
+	unsigned int blkid;
+	unsigned int binid;
+	unsigned long dsts;
+	unsigned long srcs;
+	unsigned int o;
+	bool assisting;
+	int res;
+
+	blkid = entid / YT921X_ACL_ENT_PER_BLK;
+	binid = entid % YT921X_ACL_ENT_PER_BLK;
+	aclblk = priv->acl_blks[blkid];
+	aclrule = aclblk->rules[binid];
+
+	if (!(aclrule->action[2] & YT921X_ACL_ACTc_FWD_EN) ||
+	    (aclrule->action[2] & YT921X_ACL_ACTc_FWD_M) !=
+	    YT921X_ACL_ACTc_FWD_REDIR)
+		return 0;
+
+	srcs = FIELD_GET(YT921X_ACL_KEYb_SPORTS_M, aclrule->entries[0].key[1]);
+	dsts = FIELD_GET(YT921X_ACL_ACTc_FWD_REDIR_DPORTS_M,
+			 aclrule->action[2]);
+	if (!((srcs | dsts) & BIT(port)))
+		return 0;
+
+	assisting = false;
+	for_each_set_bit(o, &srcs, YT921X_PORT_NUM)
+		if (dsts & priv->ports[o].isolation_mask) {
+			assisting = true;
+			break;
+		}
+
+	if (aclrule->sw_assisting != assisting) {
+		aclrule->sw_assisting = assisting;
+		res = yt921x_acl_commit(priv, entid, aclrule->mask);
+		if (res)
+			return res;
+	}
+
+	return 0;
+}
+
+/* Only non-skip_sw rules are refreshes; skip_sw rules cannot be degraded,
+ * port_bridge_leave() cannot be rejected (return value is void), nor can tc be
+ * told which rule got invalidated.
+ */
+int yt921x_acl_recompute(struct yt921x_priv *priv, int port)
+{
+	int res;
+
+	for (unsigned int blkid = 0; blkid < YT921X_ACL_BLK_NUM; blkid++) {
+		const struct yt921x_acl_blk *aclblk = priv->acl_blks[blkid];
+
+		if (!aclblk)
+			continue;
+
+		for (unsigned int i = 0; i < YT921X_ACL_ENT_PER_BLK; i++) {
+			struct yt921x_acl_rule *aclrule;
+			unsigned int entid;
+
+			aclrule = aclblk->rules[i];
+			if (!aclrule || !aclrule->sw_assisted)
+				continue;
+
+			entid = YT921X_ACL_ENT_PER_BLK * blkid + i;
+			res = yt921x_acl_recompute_rule(priv, port, entid);
+			if (res)
+				return res;
+		}
+	}
+
+	return 0;
+}
+
+static int
 yt921x_acl_del(struct yt921x_priv *priv, enum tc_setup_type type,
 	       unsigned long tag, u16 ports_mask)
 {
