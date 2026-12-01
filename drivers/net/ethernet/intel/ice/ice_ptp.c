@@ -2002,16 +2002,13 @@ ice_ptp_settime64(struct ptp_clock_info *info, const struct timespec64 *ts)
 			dev_warn(ice_pf_to_dev(pf), "Failed to mark timestamps as invalid before settime\n");
 	}
 
-	if (!ice_ptp_lock(hw)) {
-		err = -EBUSY;
-		goto exit;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	/* Disable periodic outputs */
 	ice_ptp_disable_all_perout(pf);
 
 	err = ice_ptp_write_init(pf, &ts64);
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	if (!err)
 		ice_ptp_reset_cached_phctime(pf);
@@ -2022,7 +2019,7 @@ ice_ptp_settime64(struct ptp_clock_info *info, const struct timespec64 *ts)
 	/* Recalibrate and re-enable timestamp blocks for E822/E823 */
 	if (hw->mac_type == ICE_MAC_GENERIC)
 		ice_ptp_restart_all_phy(pf);
-exit:
+
 	if (err) {
 		dev_err(ice_pf_to_dev(pf), "PTP failed to set time %d\n", err);
 		return err;
@@ -2073,10 +2070,7 @@ static int ice_ptp_adjtime(struct ptp_clock_info *info, s64 delta)
 		return ice_ptp_adjtime_nonatomic(info, delta);
 	}
 
-	if (!ice_ptp_lock(hw)) {
-		dev_err(dev, "PTP failed to acquire semaphore in adjtime\n");
-		return -EBUSY;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	/* Disable periodic outputs */
 	ice_ptp_disable_all_perout(pf);
@@ -2086,7 +2080,7 @@ static int ice_ptp_adjtime(struct ptp_clock_info *info, s64 delta)
 	/* Reenable periodic outputs */
 	ice_ptp_enable_all_perout(pf);
 
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	if (err) {
 		dev_err(dev, "PTP failed to adjust time, err %d\n", err);
@@ -3160,11 +3154,7 @@ static int ice_ptp_rebuild_owner(struct ice_pf *pf)
 	WRITE_ONCE(ptp->tspll_locked, true);
 	ptp->tspll_lock_retries = 0;
 
-	/* Acquire the global hardware lock */
-	if (!ice_ptp_lock(hw)) {
-		err = -EBUSY;
-		return err;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	/* Write the increment time value to PHY and LAN */
 	err = ice_ptp_write_incval(hw, ice_base_incval(pf));
@@ -3186,7 +3176,7 @@ static int ice_ptp_rebuild_owner(struct ice_pf *pf)
 		goto err_unlock;
 
 	/* Release the global hardware lock */
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	/* Flush software tracking of any outstanding timestamps since we're
 	 * about to flush the PHY timestamp block.
@@ -3207,7 +3197,7 @@ static int ice_ptp_rebuild_owner(struct ice_pf *pf)
 	return 0;
 
 err_unlock:
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 	return err;
 }
 
@@ -3362,11 +3352,7 @@ static int ice_ptp_init_owner(struct ice_pf *pf)
 		return err;
 	}
 
-	/* Acquire the global hardware lock */
-	if (!ice_ptp_lock(hw)) {
-		err = -EBUSY;
-		goto err_exit;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	/* Write the increment time value to PHY and LAN */
 	err = ice_ptp_write_incval(hw, ice_base_incval(pf));
@@ -3380,7 +3366,7 @@ static int ice_ptp_init_owner(struct ice_pf *pf)
 		goto err_unlock;
 
 	/* Release the global hardware lock */
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	/* Configure PHY interrupt settings */
 	err = ice_ptp_cfg_phy_interrupt(pf, true, 1);
@@ -3399,7 +3385,7 @@ err_exit:
 	return err;
 
 err_unlock:
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 	return err;
 }
 
