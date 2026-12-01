@@ -47,6 +47,31 @@
 #define DWC3_DEFAULT_AUTOSUSPEND_DELAY	5000 /* ms */
 
 /**
+ * dwc3_get_forced_role - Role forced by the hardware and Kconfig
+ * @dwc: pointer to our context structure
+ *
+ * Return: the forced role, or USB_DR_MODE_OTG if the role is not forced.
+ */
+static enum usb_dr_mode dwc3_get_forced_role(struct dwc3 *dwc)
+{
+	unsigned int hw_mode = DWC3_GHWPARAMS0_MODE(dwc->hwparams.hwparams0);
+
+	switch (hw_mode) {
+	case DWC3_GHWPARAMS0_MODE_GADGET:
+		return USB_DR_MODE_PERIPHERAL;
+	case DWC3_GHWPARAMS0_MODE_HOST:
+		return USB_DR_MODE_HOST;
+	default:
+		if (IS_ENABLED(CONFIG_USB_DWC3_HOST))
+			return USB_DR_MODE_HOST;
+		else if (IS_ENABLED(CONFIG_USB_DWC3_GADGET))
+			return USB_DR_MODE_PERIPHERAL;
+
+		return USB_DR_MODE_OTG;
+	}
+}
+
+/**
  * dwc3_get_dr_mode - Validates and sets dr_mode
  * @dwc: pointer to our context structure
  */
@@ -59,31 +84,23 @@ static int dwc3_get_dr_mode(struct dwc3 *dwc)
 	if (dwc->dr_mode == USB_DR_MODE_UNKNOWN)
 		dwc->dr_mode = USB_DR_MODE_OTG;
 
-	mode = dwc->dr_mode;
 	hw_mode = DWC3_GHWPARAMS0_MODE(dwc->hwparams.hwparams0);
 
-	switch (hw_mode) {
-	case DWC3_GHWPARAMS0_MODE_GADGET:
-		if (IS_ENABLED(CONFIG_USB_DWC3_HOST)) {
-			dev_err(dev,
-				"Controller does not support host mode.\n");
-			return -EINVAL;
-		}
-		mode = USB_DR_MODE_PERIPHERAL;
-		break;
-	case DWC3_GHWPARAMS0_MODE_HOST:
-		if (IS_ENABLED(CONFIG_USB_DWC3_GADGET)) {
-			dev_err(dev,
-				"Controller does not support device mode.\n");
-			return -EINVAL;
-		}
-		mode = USB_DR_MODE_HOST;
-		break;
-	default:
-		if (IS_ENABLED(CONFIG_USB_DWC3_HOST))
-			mode = USB_DR_MODE_HOST;
-		else if (IS_ENABLED(CONFIG_USB_DWC3_GADGET))
-			mode = USB_DR_MODE_PERIPHERAL;
+	if (hw_mode == DWC3_GHWPARAMS0_MODE_GADGET &&
+	    IS_ENABLED(CONFIG_USB_DWC3_HOST)) {
+		dev_err(dev, "Controller does not support host mode.\n");
+		return -EINVAL;
+	}
+
+	if (hw_mode == DWC3_GHWPARAMS0_MODE_HOST &&
+	    IS_ENABLED(CONFIG_USB_DWC3_GADGET)) {
+		dev_err(dev, "Controller does not support device mode.\n");
+		return -EINVAL;
+	}
+
+	mode = dwc3_get_forced_role(dwc);
+	if (mode == USB_DR_MODE_OTG) {
+		mode = dwc->dr_mode;
 
 		/*
 		 * DWC_usb31 and DWC_usb3 v3.30a and higher do not support OTG
@@ -2003,6 +2020,15 @@ static void dwc3_check_params(struct dwc3 *dwc)
 	}
 }
 
+static bool dwc3_role_is_fixed(struct dwc3 *dwc)
+{
+	if (dwc->dr_mode == USB_DR_MODE_HOST ||
+	    dwc->dr_mode == USB_DR_MODE_PERIPHERAL)
+		return true;
+
+	return dwc3_get_forced_role(dwc) != USB_DR_MODE_OTG;
+}
+
 static struct extcon_dev *dwc3_get_extcon(struct dwc3 *dwc)
 {
 	struct device *dev = dwc->dev;
@@ -2030,6 +2056,10 @@ static struct extcon_dev *dwc3_get_extcon(struct dwc3 *dwc)
 	 */
 	if (IS_ENABLED(CONFIG_USB_ROLE_SWITCH) &&
 	    device_property_read_bool(dev, "usb-role-switch"))
+		return NULL;
+
+	/* An extcon is only used for role switching in OTG mode */
+	if (dwc3_role_is_fixed(dwc))
 		return NULL;
 
 	/*
