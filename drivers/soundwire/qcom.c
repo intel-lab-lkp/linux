@@ -1789,9 +1789,22 @@ err_init:
 static void qcom_swrm_remove(struct platform_device *pdev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
+	struct device *dev = &pdev->dev;
 
 	sdw_bus_master_delete(&ctrl->bus);
-	clk_disable_unprepare(ctrl->hclk);
+
+	/*
+	 * Balance pm_runtime_enable() in probe. Left enabled, the next probe
+	 * after an unbind (the audio DSP restarting unbinds the LPASS chain)
+	 * runtime-resumes the controller from sdw_bus_master_add() before its
+	 * bus is set up and oopses in sdw_bus_exit_clk_stop(). Runtime suspend
+	 * already released hclk, so release it here only if still active.
+	 */
+	pm_runtime_disable(dev);
+	pm_runtime_dont_use_autosuspend(dev);
+	if (!pm_runtime_status_suspended(dev))
+		clk_disable_unprepare(ctrl->hclk);
+	pm_runtime_set_suspended(dev);
 }
 
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
