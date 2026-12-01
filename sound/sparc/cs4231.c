@@ -1094,6 +1094,10 @@ static int snd_cs4231_playback_open(struct snd_pcm_substream *substream)
 
 	runtime->hw = snd_cs4231_playback;
 
+	err = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+	if (err < 0)
+		return err;
+
 	err = snd_cs4231_open(chip, CS4231_MODE_PLAY);
 	if (err < 0)
 		return err;
@@ -1112,6 +1116,10 @@ static int snd_cs4231_capture_open(struct snd_pcm_substream *substream)
 	int err;
 
 	runtime->hw = snd_cs4231_capture;
+
+	err = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+	if (err < 0)
+		return err;
 
 	err = snd_cs4231_open(chip, CS4231_MODE_RECORD);
 	if (err < 0)
