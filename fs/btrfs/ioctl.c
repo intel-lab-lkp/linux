@@ -4725,6 +4725,13 @@ static int btrfs_uring_read_extent(struct kiocb *iocb, struct iov_iter *iter,
 	priv->lockend = lockend;
 	priv->err = 0;
 
+	/*
+	 * Once the reads are queued, btrfs_uring_read_finished() may
+	 * unlock i_rwsem from another task, so stop tracking it as held
+	 * by this one.  On error the caller's unlock finds no record.
+	 */
+	rwsem_boost_untrack(&inode->vfs_inode.i_rwsem);
+
 	ret = btrfs_encoded_read_regular_fill_pages(inode, disk_bytenr,
 						    disk_io_size, pages, priv);
 	if (ret && ret != -EIOCBQUEUED)
