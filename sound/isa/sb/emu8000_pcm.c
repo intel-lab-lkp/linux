@@ -232,6 +232,11 @@ static int emu8k_pcm_open(struct snd_pcm_substream *subs)
 	spin_lock_init(&rec->timer_lock);
 	timer_setup(&rec->timer, emu8k_pcm_timer_func, 0);
 
+	if (!try_module_get(THIS_MODULE)) {
+		kfree(rec);
+		return -ENODEV;
+	}
+
 	runtime->hw = emu8k_pcm_hw;
 	runtime->hw.buffer_bytes_max = emu->mem_size - LOOP_BLANK_SIZE * 3;
 	runtime->hw.period_bytes_max = runtime->hw.buffer_bytes_max / 2;
@@ -248,6 +253,7 @@ static int emu8k_pcm_close(struct snd_pcm_substream *subs)
 	struct snd_emu8k_pcm *rec = subs->runtime->private_data;
 	kfree(rec);
 	subs->runtime->private_data = NULL;
+	module_put(THIS_MODULE);
 	return 0;
 }
 
