@@ -1545,9 +1545,11 @@ for my $filename (@ARGV) {
 	@fixed_inserted = ();
 	@fixed_deleted = ();
 	$fixlinenr = -1;
-	@modifierListFile = ();
-	@typeListFile = ();
-	build_types();
+	if (@modifierListFile || @typeListFile) {
+		@modifierListFile = ();
+		@typeListFile = ();
+		build_types();
+	}
 	$file = $oldfile if ($is_git_file);
 }
 
@@ -2508,6 +2510,7 @@ sub possible {
 		# Check for modifiers.
 		$possible =~ s/\s*$Storage\s*//g;
 		$possible =~ s/\s*$Sparse\s*//g;
+		my $types_changed = 0;
 		if ($possible =~ /^\s*$/) {
 
 		} elsif ($possible =~ /\s/) {
@@ -2516,14 +2519,16 @@ sub possible {
 				if ($modifier !~ $notPermitted) {
 					warn "MODIFIER: $modifier ($possible) ($line)\n" if ($dbg_possible);
 					push(@modifierListFile, $modifier);
+					$types_changed = 1;
 				}
 			}
 
 		} else {
 			warn "POSSIBLE: $possible ($line)\n" if ($dbg_possible);
 			push(@typeListFile, $possible);
+			$types_changed = 1;
 		}
-		build_types();
+		build_types() if ($types_changed);
 	} else {
 		warn "NOTPOSS: $possible ($line)\n" if ($dbg_possible > 1);
 	}
