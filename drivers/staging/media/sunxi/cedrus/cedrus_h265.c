@@ -457,6 +457,9 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
 	    num_entry_point_offsets != run->h265.entry_points_count)
 		return -ERANGE;
 
+	if (slice_params->data_byte_offset > slice_bytes)
+		return -EINVAL;
+
 	log2_max_luma_coding_block_size =
 		sps->log2_min_luma_coding_block_size_minus3 + 3 +
 		sps->log2_diff_max_min_luma_coding_block_size;
