@@ -1113,6 +1113,11 @@ ssize_t nfs_file_direct_write(struct kiocb *iocb, struct iov_iter *iter,
 	if (!is_sync_kiocb(iocb)) {
 		dreq->iocb = iocb;
 		nfs_direct_req_set_task(dreq, iocb);
+	} else if (iocb->ki_flags & IOCB_NOWAIT) {
+		/* A synchronous kiocb has no way to report completion later */
+		result = -EAGAIN;
+		nfs_direct_req_release(dreq);
+		goto out_release;
 	}
 	pnfs_init_ds_commit_info_ops(&dreq->ds_cinfo, inode);
 
@@ -1120,7 +1125,20 @@ ssize_t nfs_file_direct_write(struct kiocb *iocb, struct iov_iter *iter,
 		requested = nfs_direct_write_schedule_iovec(dreq, iter, pos,
 							    FLUSH_STABLE);
 	} else {
-		result = nfs_start_io_direct(inode);
+		if (iocb->ki_flags & IOCB_NOWAIT) {
+			result = nfs_start_io_direct_nowait(inode);
+			/*
+			 * The post-write invalidation below cannot be done
+			 * without blocking, so refuse the request rather than
+			 * skip it and leave a stale page cache behind.
+			 */
+			if (!result && mapping->nrpages) {
+				nfs_end_io_direct(inode);
+				result = -EAGAIN;
+			}
+		} else {
+			result = nfs_start_io_direct(inode);
+		}
 		if (result) {
 			/* release the reference that would usually be
 			 * consumed by nfs_direct_write_schedule_iovec()
