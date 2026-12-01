@@ -43,6 +43,10 @@ int __io_register_dmabuf(struct io_ring_ctx *ctx,
 		dmabuf = NULL;
 		goto err;
 	}
+	if (dmabuf->size > UINT_MAX) {
+		ret = -EOVERFLOW;
+		goto err;
+	}
 	ret = io_validate_user_buf_range(0, dmabuf->size);
 	if (ret)
 		goto err;
