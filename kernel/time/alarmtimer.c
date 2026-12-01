@@ -324,8 +324,10 @@ static int alarmtimer_resume(struct device *dev)
 	struct rtc_device *rtc;
 
 	rtc = alarmtimer_get_rtcdev();
-	if (rtc)
+	if (rtc) {
 		rtc_timer_cancel(rtc, &rtctimer);
+		alarmtimer_wakeup_if_soon(dev, alarmtimer_get_next_delta(NULL, NULL));
+	}
 	return 0;
 }
 
