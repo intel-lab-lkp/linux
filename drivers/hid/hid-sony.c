@@ -1159,6 +1159,16 @@ static int rb4_ps5_guitar_raw_event(struct sony_sc *sc, u8 *rd, int size)
 	charging_status = (rd[30] >> 4) & 0x0F;
 	battery_data = rd[30] & 0x0F;
 
+	/*
+	 * A level of 0x0c means that the guitar does not report its battery
+	 * level. Keep the capacity at 100% to avoid low battery warnings.
+	 */
+	if (battery_data == 0x0c) {
+		battery_capacity = 100;
+		battery_status = POWER_SUPPLY_STATUS_UNKNOWN;
+		goto out;
+	}
+
 	switch (charging_status) {
 	case 0x0:
 		battery_capacity = min(battery_data * 10 + 5, 100);
@@ -1178,6 +1188,7 @@ static int rb4_ps5_guitar_raw_event(struct sony_sc *sc, u8 *rd, int size)
 		break;
 	}
 
+out:
 	scoped_guard(spinlock_irqsave, &sc->lock) {
 		sc->battery_capacity = battery_capacity;
 		sc->battery_status = battery_status;
