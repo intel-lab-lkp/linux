@@ -1965,6 +1965,7 @@ struct file_operations {
 				unsigned int poll_flags);
 	int (*mmap_prepare)(struct vm_area_desc *);
 	int (*init_dma_buf_io_ctx)(struct file *, struct dma_buf_io_ctx *);
+	u64 (*dma_buf_io_tag)(struct file *file);
 } __randomize_layout;
 
 /* Supports async buffered reads */

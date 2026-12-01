@@ -48,9 +48,28 @@ struct dma_buf_io_ctx {
 	enum dma_data_direction			dir;
 	bool					is_dead;
 
+	/* set by the importer, matched against ->dma_buf_io_tag() */
+	u64					importer_tag;
+
 	void					*dev_priv;
 	const struct dma_buf_io_ops		*dev_ops;
 };
+
+/* The tag can change after open, so check it for every I/O. */
+static inline u64 dma_buf_io_file_tag(struct file *file)
+{
+	if (!file->f_op->dma_buf_io_tag || !(file->f_flags & O_DIRECT))
+		return 0;
+	return file->f_op->dma_buf_io_tag(file);
+}
+
+static inline bool dma_buf_io_file_compatible(const struct dma_buf_io_ctx *ctx,
+					      struct file *file)
+{
+	u64 tag = dma_buf_io_file_tag(file);
+
+	return tag && tag == ctx->importer_tag;
+}
 
 int dma_buf_io_ctx_create(struct file *file,
 			   struct dma_buf *dmabuf,
