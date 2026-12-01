@@ -145,6 +145,24 @@ int kvm_riscv_vcpu_csr_return(struct kvm_vcpu *vcpu, struct kvm_run *run)
 	return 0;
 }
 
+/*
+ * A virtual-instruction trap from VU-mode must not be emulated with the
+ * privilege of VS-mode. VU-mode can only access user-level CSRs, and the
+ * counters only when the guest has enabled them in scounteren.
+ */
+static bool csr_allowed_from_vu(struct kvm_vcpu *vcpu, unsigned int csr_num)
+{
+	/* Bits [9:8] of the CSR number hold the lowest privilege level */
+	if (csr_num & 0x300)
+		return false;
+
+	if ((csr_num >= CSR_CYCLE && csr_num <= CSR_HPMCOUNTER31) ||
+	    (csr_num >= CSR_CYCLEH && csr_num <= CSR_HPMCOUNTER31H))
+		return vcpu->arch.guest_csr.scounteren & BIT(csr_num & 0x1f);
+
+	return true;
+}
+
 static int csr_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 {
 	int i, rc = KVM_INSN_ILLEGAL_TRAP;
@@ -183,6 +201,11 @@ static int csr_insn(struct kvm_vcpu *vcpu, struct kvm_run *run, ulong insn)
 	default:
 		return rc;
 	}
+
+	/* Accesses from VU-mode get the privilege of VU-mode */
+	if (!(vcpu->arch.guest_context.hstatus & HSTATUS_SPVP) &&
+	    !csr_allowed_from_vu(vcpu, csr_num))
+		return KVM_INSN_ILLEGAL_TRAP;
 
 	/* Save instruction decode info */
 	vcpu->arch.csr_decode.insn = insn;
