@@ -8,6 +8,7 @@
 #include <linux/clk/tegra.h>
 #include <linux/cpumask.h>
 #include <linux/cpu_pm.h>
+#include <linux/cpuidle.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
@@ -194,7 +195,7 @@ static void tegra_pm_set(enum tegra_suspend_mode mode)
 	tegra_pmc_enter_suspend_mode(mode);
 }
 
-int tegra_pm_enter_lp2(void)
+int __cpuidle tegra_pm_enter_lp2(void)
 {
 	int err;
 
@@ -203,7 +204,13 @@ int tegra_pm_enter_lp2(void)
 	cpu_cluster_pm_enter();
 	suspend_cpu_complex();
 
+	/*
+	 * The cluster PM notifiers called before and after this need RCU
+	 * to be watching, so stop it only around the actual power-down.
+	 */
+	ct_cpuidle_enter();
 	err = cpu_suspend(PHYS_OFFSET - PAGE_OFFSET, &tegra_sleep_cpu);
+	ct_cpuidle_exit();
 
 	/*
 	 * Resume L2 cache if it wasn't re-enabled early during resume,

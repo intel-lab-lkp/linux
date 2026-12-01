@@ -109,12 +109,14 @@ static void tegra_cpuidle_unpark_secondary_cpus(void)
 	}
 }
 
-static int tegra_cpuidle_cc6_enter(unsigned int cpu)
+static __cpuidle int tegra_cpuidle_cc6_enter(unsigned int cpu)
 {
 	int ret;
 
 	if (cpu > 0) {
+		ct_cpuidle_enter();
 		ret = cpu_suspend(cpu, tegra_pm_park_secondary_cpu);
+		ct_cpuidle_exit();
 	} else {
 		ret = tegra_cpuidle_wait_for_secondary_cpus_parking();
 		if (!ret)
@@ -126,7 +128,7 @@ static int tegra_cpuidle_cc6_enter(unsigned int cpu)
 	return ret;
 }
 
-static int tegra_cpuidle_c7_enter(void)
+static __cpuidle int tegra_cpuidle_c7_enter(void)
 {
 	int err;
 
@@ -134,7 +136,11 @@ static int tegra_cpuidle_c7_enter(void)
 	if (err && err != -ENOSYS)
 		return err;
 
-	return cpu_suspend(0, tegra30_pm_secondary_cpu_suspend);
+	ct_cpuidle_enter();
+	err = cpu_suspend(0, tegra30_pm_secondary_cpu_suspend);
+	ct_cpuidle_exit();
+
+	return err;
 }
 
 static int tegra_cpuidle_coupled_barrier(struct cpuidle_device *dev)
@@ -183,8 +189,6 @@ static __cpuidle int tegra_cpuidle_state_enter(struct cpuidle_device *dev,
 	tegra_pm_set_cpu_in_lp2();
 	cpu_pm_enter();
 
-	ct_cpuidle_enter();
-
 	switch (index) {
 	case TEGRA_C7:
 		err = tegra_cpuidle_c7_enter();
@@ -198,8 +202,6 @@ static __cpuidle int tegra_cpuidle_state_enter(struct cpuidle_device *dev,
 		err = -EINVAL;
 		break;
 	}
-
-	ct_cpuidle_exit();
 
 	cpu_pm_exit();
 	tegra_pm_clear_cpu_in_lp2();
