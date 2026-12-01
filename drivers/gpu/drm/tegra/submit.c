@@ -353,14 +353,13 @@ static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_jo
 static int submit_handle_in_fence(struct tegra_drm_context *context, struct host1x *host1x,
 				  struct dma_fence *fence, u32 *num_waits)
 {
-	struct dma_fence_unwrap iter;
 	struct host1x *fence_host1x;
 	struct dma_fence *f;
 	int err = 0;
 
 	*num_waits = 0;
 
-	dma_fence_unwrap_for_each(f, &iter, fence) {
+	dma_fence_unwrap_for_each(f, fence) {
 		long wait_err;
 
 		if (err)
@@ -394,10 +393,9 @@ static int submit_handle_in_fence(struct tegra_drm_context *context, struct host
 
 static void submit_job_add_prefence(struct host1x_job *job, struct dma_fence *fence, u32 class)
 {
-	struct dma_fence_unwrap iter;
 	struct dma_fence *f;
 
-	dma_fence_unwrap_for_each(f, &iter, fence) {
+	dma_fence_unwrap_for_each(f, fence) {
 		u32 id, threshold;
 
 		if (dma_fence_is_signaled(f))
