@@ -929,6 +929,11 @@ found:
 		internal_handle = true;
 	}
 
+	/* Internal quota inode mappings cannot be replayed by fast commit. */
+	if (ext4_is_quota_file(inode) &&
+	    is_special_ino(inode->i_sb, inode->i_ino))
+		ext4_fc_mark_ineligible(inode->i_sb,
+					EXT4_FC_REASON_QUOTA_INODE, handle);
 	ext4_fc_track_inode(handle, inode);
 	/*
 	 * New blocks allocate and/or writing to unwritten extent

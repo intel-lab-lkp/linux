@@ -7539,6 +7539,10 @@ static ssize_t ext4_quota_write(struct super_block *sb, int type,
 			(unsigned long long)off, (unsigned long long)len);
 		return -EIO;
 	}
+	/* Size can grow even when the quota inode's last block is mapped. */
+	if (inode->i_size < off + len && ext4_is_quota_file(inode) &&
+	    is_special_ino(sb, inode->i_ino))
+		ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_QUOTA_INODE, handle);
 
 	do {
 		bh = ext4_bread(handle, inode, blk,
