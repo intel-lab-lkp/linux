@@ -7,6 +7,8 @@
 #ifndef _UAPI_LINUX_NSEXEC_H
 #define _UAPI_LINUX_NSEXEC_H
 
+#include <linux/ioctl.h>
+
 /**
  * enum nsexec_flags - Flags for nsexec_open()
  * @NSEXEC_AUTOKILL:	Send %SIGKILL to nsexec init on final fd release.
@@ -18,5 +20,22 @@
 enum nsexec_flags {
 	NSEXEC_AUTOKILL	= 0x00000001,
 };
+
+#define NSEXEC_IOCTL_MAGIC	0xB9
+
+/**
+ * DOC: NSEXEC_GET_NSFD
+ *
+ * ``ioctl(nsexec_fd, NSEXEC_GET_NSFD, nstype)`` opens an ``nsfs`` file
+ * descriptor (with ``O_CLOEXEC``) for the member namespace identified by
+ * ``nstype`` (one of ``CLONE_NEWNS``, ``CLONE_NEWCGROUP``,
+ * ``CLONE_NEWUTS``, ``CLONE_NEWIPC``, ``CLONE_NEWUSER``, ``CLONE_NEWPID``,
+ * ``CLONE_NEWNET``, or ``CLONE_NEWTIME``).
+ *
+ * Requires ``CAP_SYS_ADMIN`` in the nsexec's user namespace.
+ * Opening ``CLONE_NEWPID`` additionally requires running in an ancestor
+ * active PID namespace and that nsexec init is running.
+ */
+#define NSEXEC_GET_NSFD	_IO(NSEXEC_IOCTL_MAGIC, 0x01)
 
 #endif /* _UAPI_LINUX_NSEXEC_H */

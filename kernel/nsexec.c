@@ -24,6 +24,8 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
+#include <linux/cgroup_namespace.h>
+#include <linux/ipc_namespace.h>
 #include <linux/mnt_namespace.h>
 #include <linux/nsproxy.h>
 #include <linux/ns_common.h>
@@ -32,6 +34,8 @@
 #include <linux/pid_namespace.h>
 #include <linux/time_namespace.h>
 #include <linux/user_namespace.h>
+#include <linux/uts_namespace.h>
+#include <net/net_namespace.h>
 #include <linux/idr.h>
 #include <uapi/linux/nsexec.h>
 
@@ -64,6 +68,76 @@ static __poll_t nsexec_poll(struct file *file, poll_table *wait)
 	return mask;
 }
 
+static long nsexec_get_nsfd(struct nsexec *nsexec, unsigned long nstype)
+{
+	struct ns_common *ns = NULL;
+
+	if (nstype > UINT_MAX)
+		return -EINVAL;
+	if (!ns_capable(nsexec->user_ns, CAP_SYS_ADMIN))
+		return -EPERM;
+
+	if (nstype == CLONE_NEWPID) {
+		if (!pidns_is_ancestor(nsexec->ns->pid_ns_for_children,
+				       task_active_pid_ns(current)))
+			return -EXDEV;
+		if (READ_ONCE(nsexec->state) != NSEXEC_RUNNING)
+			return -ESRCH;
+	}
+
+	scoped_guard(spinlock, &nsexec->lock) {
+		switch (nstype) {
+		case CLONE_NEWNS:
+			ns = from_mnt_ns(nsexec->ns->mnt_ns);
+			break;
+		case CLONE_NEWCGROUP:
+			ns = to_ns_common(nsexec->ns->cgroup_ns);
+			break;
+		case CLONE_NEWUTS:
+			ns = to_ns_common(nsexec->ns->uts_ns);
+			break;
+		case CLONE_NEWIPC:
+			ns = to_ns_common(nsexec->ns->ipc_ns);
+			break;
+		case CLONE_NEWUSER:
+			ns = to_ns_common(nsexec->user_ns);
+			break;
+		case CLONE_NEWPID:
+			ns = to_ns_common(nsexec->ns->pid_ns_for_children);
+			break;
+		case CLONE_NEWNET:
+			ns = to_ns_common(nsexec->ns->net_ns);
+			break;
+		case CLONE_NEWTIME:
+#ifdef CONFIG_TIME_NS
+			ns = to_ns_common(nsexec->ns->time_ns);
+			break;
+#else
+			return -EOPNOTSUPP;
+#endif
+		default:
+			return -EINVAL;
+		}
+
+		if (!__ns_ref_get(ns))
+			return -ESRCH;
+	}
+
+	return open_namespace(ns);
+}
+
+static long nsexec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct nsexec *nsexec = file->private_data;
+
+	switch (cmd) {
+	case NSEXEC_GET_NSFD:
+		return nsexec_get_nsfd(nsexec, arg);
+	default:
+		return -ENOIOCTLCMD;
+	}
+}
+
 static int nsexec_release(struct inode *inode, struct file *file)
 {
 	struct nsexec *nsexec = file->private_data;
@@ -86,6 +160,8 @@ static int nsexec_release(struct inode *inode, struct file *file)
 
 static const struct file_operations nsexec_fops = {
 	.poll		= nsexec_poll,
+	.unlocked_ioctl	= nsexec_ioctl,
+	.compat_ioctl	= nsexec_ioctl,
 	.release	= nsexec_release,
 };
 
