@@ -405,6 +405,17 @@ config I2C_ALTERA
 	  This driver can also be built as a module.  If so, the module
 	  will be called i2c-altera.
 
+config I2C_AMBARELLA
+	tristate "Ambarella I2C controller"
+	depends on ARCH_AMBARELLA || COMPILE_TEST
+	depends on OF
+	help
+	  Say yes here to support the Ambarella I2C master
+	  controller found on Ambarella media SoCs such as the CV75.
+
+	  This driver can also be built as a module.  If so, the module
+	  will be called i2c-ambarella.
+
 config I2C_ASPEED
 	tristate "Aspeed I2C Controller"
 	depends on ARCH_ASPEED || COMPILE_TEST
