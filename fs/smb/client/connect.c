@@ -394,6 +394,41 @@ static bool cifs_tcp_ses_needs_reconnect(struct TCP_Server_Info *server, int num
 }
 
 /*
+ * Errors that indicate a local problem, which is not expected to go
+ * away within a few seconds, e.g. the local address or the network
+ * device used for the connection is gone. Other errors, e.g.
+ * -ECONNREFUSED while the server restarts, may be transient.
+ */
+static bool cifs_reconnect_error_is_local(int rc)
+{
+	switch (rc) {
+	case -EADDRNOTAVAIL:
+	case -ENETUNREACH:
+	case -ENETDOWN:
+	case -ENODEV:
+		return true;
+	}
+
+	return false;
+}
+
+/*
+ * Let the requests waiting in cifs_wait_for_server_reconnect()
+ * on soft mounts know that a reconnect attempt failed because
+ * of a local problem.
+ */
+static void cifs_reconnect_failed(struct TCP_Server_Info *server, int rc)
+{
+	if (!cifs_reconnect_error_is_local(rc))
+		return;
+
+	spin_lock(&server->srv_lock);
+	server->reconnect_local_failures++;
+	spin_unlock(&server->srv_lock);
+	wake_up_all(&server->response_q);
+}
+
+/*
  * cifs tcp session reconnection
  *
  * mark tcp session as reconnecting so temporarily locked
@@ -443,6 +478,7 @@ static int __cifs_reconnect(struct TCP_Server_Info *server,
 		if (rc) {
 			cifs_server_unlock(server);
 			cifs_dbg(FYI, "%s: reconnect error %d\n", __func__, rc);
+			cifs_reconnect_failed(server, rc);
 			/* If was asked to reconnect only once, do not try it more times */
 			if (once)
 				break;
@@ -583,6 +619,7 @@ static int reconnect_dfs_server(struct TCP_Server_Info *server)
 			/* Failed to reconnect socket */
 			cifs_server_unlock(server);
 			cifs_dbg(FYI, "%s: reconnect error %d\n", __func__, rc);
+			cifs_reconnect_failed(server, rc);
 			/*
 			 * Wait before the next try, but stop
 			 * waiting once the server is exiting.
