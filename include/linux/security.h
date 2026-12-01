@@ -84,6 +84,7 @@ struct audit_krule;
 struct ns_common;
 struct user_namespace;
 struct timezone;
+struct nsexec;
 
 enum lsm_event {
 	LSM_POLICY_CHANGE,
@@ -2470,5 +2471,41 @@ static inline void security_initramfs_populated(void)
 {
 }
 #endif /* CONFIG_SECURITY */
+
+#ifdef CONFIG_NSEXEC
+#ifdef CONFIG_SECURITY
+int security_nsexec_alloc(struct nsexec *nsexec, unsigned int flags);
+void security_nsexec_free(struct nsexec *nsexec);
+int security_nsexec_share(struct nsexec *nsexec, struct ns_common *ns);
+int security_nsexec_clone(struct nsexec *nsexec);
+int security_nsexec_kill(struct nsexec *nsexec, int sig);
+#else
+static inline int security_nsexec_alloc(struct nsexec *nsexec,
+					 unsigned int flags)
+{
+	return 0;
+}
+
+static inline void security_nsexec_free(struct nsexec *nsexec)
+{
+}
+
+static inline int security_nsexec_share(struct nsexec *nsexec,
+					 struct ns_common *ns)
+{
+	return 0;
+}
+
+static inline int security_nsexec_clone(struct nsexec *nsexec)
+{
+	return 0;
+}
+
+static inline int security_nsexec_kill(struct nsexec *nsexec, int sig)
+{
+	return 0;
+}
+#endif /* CONFIG_SECURITY */
+#endif /* CONFIG_NSEXEC */
 
 #endif /* ! __LINUX_SECURITY_H */

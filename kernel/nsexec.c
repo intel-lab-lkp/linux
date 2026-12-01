@@ -41,15 +41,13 @@
 #include <linux/uts_namespace.h>
 #include <net/net_namespace.h>
 #include <linux/idr.h>
+#include <linux/security.h>
 #include <uapi/linux/nsexec.h>
 
 #include "exit.h"
 
-void nsexec_put(struct nsexec *c)
+static void nsexec_free(struct nsexec *c)
 {
-	if (!c || !refcount_dec_and_test(&c->usage))
-		return;
-
 	if (c->ns)
 		put_nsproxy(c->ns);
 	if (c->init_pid)
@@ -59,6 +57,15 @@ void nsexec_put(struct nsexec *c)
 		put_user_ns(c->user_ns);
 	}
 	kfree(c);
+}
+
+void nsexec_put(struct nsexec *c)
+{
+	if (!c || !refcount_dec_and_test(&c->usage))
+		return;
+
+	security_nsexec_free(c);
+	nsexec_free(c);
 }
 
 static __poll_t nsexec_poll(struct file *file, poll_table *wait)
@@ -143,6 +150,7 @@ static long nsexec_share_nsfd(struct nsexec *c, unsigned long arg)
 	struct ns_common *old_time_children = NULL;
 	struct ns_common *old_ns = NULL;
 	struct ns_common *ns;
+	int ret;
 
 	if (arg > INT_MAX)
 		return -EBADF;
@@ -172,6 +180,10 @@ static long nsexec_share_nsfd(struct nsexec *c, unsigned long arg)
 		return -EPERM;
 	if (!nsexec_may_use_ns(ns))
 		return -EPERM;
+
+	ret = security_nsexec_share(c, ns);
+	if (ret)
+		return ret;
 
 	scoped_guard(spinlock, &c->lock) {
 		if (c->state != NSEXEC_INIT)
@@ -321,6 +333,7 @@ int nsexec_send_signal(struct file *file, int sig,
 	bool any_perm = false;
 	int other_err = 0;
 	struct pid *pid;
+	int ret;
 	int nr;
 
 	if (info || flags || sig < 0 || !valid_signal(sig))
@@ -329,6 +342,10 @@ int nsexec_send_signal(struct file *file, int sig,
 		return -EXDEV;
 	if (READ_ONCE(nsexec->state) != NSEXEC_RUNNING)
 		return -ESRCH;
+
+	ret = security_nsexec_kill(nsexec, sig);
+	if (ret)
+		return ret;
 
 	scoped_guard(rcu) {
 		read_lock(&tasklist_lock);
@@ -493,20 +510,20 @@ static struct nsexec *nsexec_create(unsigned int flags)
 	user_ns = nsexec_create_user_ns();
 	if (IS_ERR(user_ns)) {
 		ret = PTR_ERR(user_ns);
-		goto err_put;
+		goto err_free;
 	}
 	c->user_ns = user_ns;
 	ns_ref_active_get(user_ns);
 
 	if (!ns_capable(user_ns, CAP_SYS_ADMIN)) {
 		ret = -EPERM;
-		goto err_put;
+		goto err_free;
 	}
 
 	ns = create_new_namespaces(clone_flags, current, user_ns, NULL);
 	if (IS_ERR(ns)) {
 		ret = PTR_ERR(ns);
-		goto err_put;
+		goto err_free;
 	}
 
 	if (ns->time_ns != ns->time_ns_for_children) {
@@ -517,10 +534,14 @@ static struct nsexec *nsexec_create(unsigned int flags)
 	c->ns = ns;
 	nsproxy_ns_active_get(ns);
 
+	ret = security_nsexec_alloc(c, flags);
+	if (ret < 0)
+		goto err_free;
+
 	return c;
 
-err_put:
-	nsexec_put(c);
+err_free:
+	nsexec_free(c);
 	return ERR_PTR(ret);
 }
 
@@ -678,6 +699,10 @@ int nsexec_prepare_fork(struct kernel_clone_args *args)
 	}
 
 	ret = nsexec_check_namespaces(nsexec);
+	if (ret)
+		goto err_forking;
+
+	ret = security_nsexec_clone(nsexec);
 	if (ret)
 		goto err_forking;
 

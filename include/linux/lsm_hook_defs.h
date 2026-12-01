@@ -480,3 +480,11 @@ LSM_HOOK(int, 0, bdev_alloc_security, struct block_device *bdev)
 LSM_HOOK(void, LSM_RET_VOID, bdev_free_security, struct block_device *bdev)
 LSM_HOOK(int, 0, bdev_setintegrity, struct block_device *bdev,
 	 enum lsm_integrity_type type, const void *value, size_t size)
+
+#ifdef CONFIG_NSEXEC
+LSM_HOOK(int, 0, nsexec_alloc, struct nsexec *nsexec, unsigned int flags)
+LSM_HOOK(void, LSM_RET_VOID, nsexec_free, struct nsexec *nsexec)
+LSM_HOOK(int, 0, nsexec_share, struct nsexec *nsexec, struct ns_common *ns)
+LSM_HOOK(int, 0, nsexec_clone, struct nsexec *nsexec)
+LSM_HOOK(int, 0, nsexec_kill, struct nsexec *nsexec, int sig)
+#endif /* CONFIG_NSEXEC */
