@@ -3754,8 +3754,7 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 
 		ep_index = xhci_get_endpoint_index(&eps[i]->desc);
 		ep_ctx = xhci_get_ep_ctx(xhci, command->in_ctx, ep_index);
-		xhci->devs[udev->slot_id]->eps[ep_index].ep_state |=
-			EP_GETTING_NO_STREAMS;
+		vdev->eps[ep_index].ep_state |= EP_GETTING_NO_STREAMS;
 
 		xhci_endpoint_copy(xhci, command->in_ctx,
 				vdev->out_ctx, ep_index);
@@ -3771,12 +3770,16 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 	 * which must succeed.
 	 */
 	ret = xhci_configure_endpoint(xhci, udev, command, true);
-
-	/* xHC rejected the configure endpoint command for some reason, so we
-	 * leave the streams rings intact.
-	 */
-	if (ret < 0)
+	if (ret < 0) {
+		/* Configure Endpoint failed for some reason, so leave the streams rings intact. */
+		spin_lock_irqsave(&xhci->lock, flags);
+		for (i = 0; i < num_eps; i++) {
+			ep_index = xhci_get_endpoint_index(&eps[i]->desc);
+			vdev->eps[ep_index].ep_state &= ~EP_GETTING_NO_STREAMS;
+		}
+		spin_unlock_irqrestore(&xhci->lock, flags);
 		return ret;
+	}
 
 	/*
 	 * dma_free_coherent() called by xhci_free_stream_info() may sleep,
