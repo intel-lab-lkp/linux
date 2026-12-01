@@ -356,8 +356,9 @@ typedef struct xfs_mount {
 	/* Private data referring to a health monitor object. */
 	struct xfs_healthmon __rcu	*m_healthmon;
 
-	/* BPF data placement policy in use. */
+	/* BPF data placement policy in use, and per-project-ID overrides. */
 	struct fs_dp_ops __rcu	*m_dp_ops;
+	struct xarray		m_dp_ops_by_projid;
 
 	/* Index of uuid record in the uuid xarray. */
 	unsigned int		m_uuid_table_index;

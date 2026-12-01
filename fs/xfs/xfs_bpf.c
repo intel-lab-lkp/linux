@@ -55,7 +55,7 @@ xfs_bpf_file_open(
 
 	if (!(file->f_mode & FMODE_WRITE))
 		return;
-	if (!rcu_access_pointer(mp->m_dp_ops))
+	if (!rcu_access_pointer(mp->m_dp_ops) && xa_empty(&mp->m_dp_ops_by_projid))
 		return;
 
 	xfs_fileattr_get(file->f_path.dentry, &fa);
@@ -65,7 +65,10 @@ xfs_bpf_file_open(
 	dput(parent);
 
 	rcu_read_lock();
-	ops = rcu_dereference(mp->m_dp_ops);
+	/* A per-project-ID policy overrides the mount-wide one. */
+	ops = xa_load(&mp->m_dp_ops_by_projid, fa.fsx_projid);
+	if (!ops)
+		ops = rcu_dereference(mp->m_dp_ops);
 	if (ops)
 		ops->file_open(file, parent_ino, &fa, &res);
 	rcu_read_unlock();
@@ -140,5 +143,12 @@ void
 xfs_bpf_unmount(
 	struct xfs_mount	*mp)
 {
+	struct fs_dp_ops	*ops;
+	unsigned long		projid;
+
 	xfs_dp_ops_set(mp, NULL);
+
+	xa_for_each(&mp->m_dp_ops_by_projid, projid, ops)
+		fs_dp_ops_put(ops);
+	xa_destroy(&mp->m_dp_ops_by_projid);
 }
