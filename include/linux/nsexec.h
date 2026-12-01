@@ -16,6 +16,7 @@
 #define NSEXEC_ALL_FLAGS	NSEXEC_AUTOKILL
 
 struct file;
+struct kernel_clone_args;
 struct nsproxy;
 struct pid;
 struct pid_namespace;
@@ -82,6 +83,9 @@ long nsexec_waitid(int upid, struct waitid_info *infop, int options,
 		    struct rusage *ru);
 int nsexec_send_signal(struct file *file, int sig,
 			struct siginfo __user *info, unsigned int flags);
+int nsexec_prepare_fork(struct kernel_clone_args *args);
+int nsexec_finish_fork(struct kernel_clone_args *args,
+			struct task_struct *p);
 #else
 static inline void nsexec_put(struct nsexec *c)
 {
@@ -112,6 +116,17 @@ static inline int nsexec_send_signal(struct file *file, int sig,
 				      unsigned int flags)
 {
 	return -EBADF;
+}
+
+static inline int nsexec_prepare_fork(struct kernel_clone_args *args)
+{
+	return -EINVAL;
+}
+
+static inline int nsexec_finish_fork(struct kernel_clone_args *args,
+				      struct task_struct *p)
+{
+	return 0;
 }
 #endif /* CONFIG_NSEXEC */
 

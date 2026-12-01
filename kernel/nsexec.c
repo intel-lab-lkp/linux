@@ -18,6 +18,7 @@
 #include <linux/file.h>
 #include <linux/freezer.h>
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
 #include <linux/anon_inodes.h>
 #include <linux/nsexec.h>
 #include <linux/sched/signal.h>
@@ -131,6 +132,12 @@ static long nsexec_get_nsfd(struct nsexec *nsexec, unsigned long nstype)
 	return open_namespace(ns);
 }
 
+static bool nsexec_may_use_ns(struct ns_common *ns)
+{
+	return is_current_namespace(ns) ||
+	       ns_capable(ns->ops->owner(ns), CAP_SYS_ADMIN);
+}
+
 static long nsexec_share_nsfd(struct nsexec *c, unsigned long arg)
 {
 	struct ns_common *old_time_children = NULL;
@@ -163,8 +170,7 @@ static long nsexec_share_nsfd(struct nsexec *c, unsigned long arg)
 
 	if (!ns_capable(c->user_ns, CAP_SYS_ADMIN))
 		return -EPERM;
-	if (!is_current_namespace(ns) &&
-	    !ns_capable(ns->ops->owner(ns), CAP_SYS_ADMIN))
+	if (!nsexec_may_use_ns(ns))
 		return -EPERM;
 
 	scoped_guard(spinlock, &c->lock) {
@@ -548,4 +554,182 @@ SYSCALL_DEFINE1(nsexec_open, unsigned int, flags)
 		nsexec_put(c);
 
 	return fd;
+}
+
+/**
+ * DOC: CLONE_INTO_NSEXEC
+ *
+ * Passing ``CLONE_INTO_NSEXEC`` in ``struct clone_args.flags`` (with
+ * ``size >= CLONE_ARGS_SIZE_VER3``) spawns the child into the nsexec identified
+ * by ``struct clone_args.nsexec`` once ``"/"`` is mounted in its mount
+ * namespace. The first caller bootstraps PID 1 while concurrent bootstrap
+ * callers wait killably; subsequent callers join the running PID namespace
+ * until teardown begins.
+ *
+ * Requires ``CAP_SYS_ADMIN`` and ``CAP_SYS_CHROOT`` in the target user
+ * namespace (plus ``CAP_SYS_CHROOT`` in the caller's user namespace when
+ * chrooted), membership or ``CAP_SYS_ADMIN`` in the owning user namespace of
+ * any shared namespaces, and an ancestor active PID namespace. May be combined
+ * with ``CLONE_VFORK``, ``CLONE_PIDFD``, ``CLONE_PIDFD_AUTOKILL``,
+ * ``CLONE_AUTOREAP``, ``CLONE_CLEAR_SIGHAND``, ``CLONE_INTO_CGROUP``, and
+ * ``CLONE_NNP``.
+ *
+ * When ``current`` is outside the nsexec's user namespace, the child's
+ * credentials are copied from ``current`` and installed into the nsexec's
+ * user namespace with capabilities recomputed as in ``setns(CLONE_NEWUSER)``,
+ * retaining ``current``'s kernel UID, GID, and supplementary groups as mapped
+ * there.
+ *
+ * ``CLONE_VM``, ``CLONE_FILES``, ``CLONE_FS``, and ``CLONE_SIGHAND`` are
+ * rejected so the child never shares mutable task state with the caller.
+ * Whenever the caller's ``exec_state`` originates outside the nsexec's user
+ * namespace, the child keeps ``exec_state->user_ns`` in that outer user
+ * namespace and resets dumpability to ``suid_dumpable``; until ``execve()``,
+ * ``ptrace_may_access()`` checks ``CAP_SYS_PTRACE`` against the outer user
+ * namespace, preventing processes already running inside the nsexec from
+ * tracing the child or accessing ``/proc/<pid>/{exe,mem,fd}``.
+ */
+static bool nsexec_pidns_alive(struct pid_namespace *pid_ns)
+{
+	for (; pid_ns != &init_pid_ns; pid_ns = pid_ns->parent) {
+		if (!(READ_ONCE(pid_ns->pid_allocated) & PIDNS_ADDING))
+			return false;
+	}
+	return true;
+}
+
+static int nsexec_check_namespaces(struct nsexec *nsexec)
+{
+	struct nsproxy *ns = nsexec->ns;
+
+	if (!nsexec_may_use_ns(to_ns_common(ns->cgroup_ns)) ||
+	    !nsexec_may_use_ns(to_ns_common(ns->ipc_ns)) ||
+	    !nsexec_may_use_ns(to_ns_common(ns->uts_ns)) ||
+	    !nsexec_may_use_ns(to_ns_common(ns->net_ns)))
+		return -EPERM;
+#ifdef CONFIG_TIME_NS
+	if (!nsexec_may_use_ns(to_ns_common(ns->time_ns)))
+		return -EPERM;
+#endif
+	return 0;
+}
+
+int nsexec_prepare_fork(struct kernel_clone_args *args)
+{
+	struct file *file __free(fput) = fget(args->nsexec_fd);
+	struct path root __free(path_put) = {};
+	struct pid_namespace *pid_ns;
+	bool bootstrapping = false;
+	struct nsexec *nsexec;
+	int ret;
+
+	if (!file)
+		return -EBADF;
+	if (!nsexec_is_file(file))
+		return -EINVAL;
+
+	nsexec = file->private_data;
+	if (!ns_capable(nsexec->user_ns, CAP_SYS_ADMIN) ||
+	    !ns_capable(nsexec->user_ns, CAP_SYS_CHROOT))
+		return -EPERM;
+	if (current_chrooted() && !ns_capable(current_user_ns(), CAP_SYS_CHROOT))
+		return -EPERM;
+
+	pid_ns = nsexec->ns->pid_ns_for_children;
+	if (!pidns_is_ancestor(pid_ns, task_active_pid_ns(current)))
+		return -EXDEV;
+
+	ret = mnt_ns_get_root(nsexec->ns->mnt_ns, &root);
+	if (ret)
+		return ret;
+
+	for (;;) {
+		bool wait = false;
+
+		scoped_guard(spinlock, &nsexec->lock) {
+			switch (nsexec->state) {
+			case NSEXEC_INIT:
+				if (!nsexec_pidns_alive(pid_ns))
+					return -ESRCH;
+				if (READ_ONCE(pid_ns->child_reaper))
+					return -EBUSY;
+				WRITE_ONCE(nsexec->state, NSEXEC_FORKING);
+				bootstrapping = true;
+				break;
+			case NSEXEC_FORKING:
+				wait = true;
+				break;
+			case NSEXEC_RUNNING:
+				if (!nsexec_pidns_alive(pid_ns))
+					return -ESRCH;
+				break;
+			case NSEXEC_DEAD:
+				return -ESRCH;
+			}
+		}
+		if (!wait)
+			break;
+
+		ret = wait_event_killable(nsexec->waitq,
+					  READ_ONCE(nsexec->state) !=
+					  NSEXEC_FORKING);
+		if (ret)
+			return ret;
+	}
+
+	ret = nsexec_check_namespaces(nsexec);
+	if (ret)
+		goto err_forking;
+
+	args->nsexec_file = no_free_ptr(file);
+	args->nsexec = nsexec;
+	args->nsexec_bootstrapping = bootstrapping;
+	return 0;
+
+err_forking:
+	if (bootstrapping) {
+		scoped_guard(spinlock, &nsexec->lock) {
+			if (nsexec->state == NSEXEC_FORKING)
+				WRITE_ONCE(nsexec->state, NSEXEC_INIT);
+		}
+		wake_up_all(&nsexec->waitq);
+	}
+	return ret;
+}
+
+int nsexec_finish_fork(struct kernel_clone_args *args,
+			struct task_struct *p)
+{
+	struct file *file __free(fput) = args->nsexec_file;
+	struct nsexec *nsexec = args->nsexec;
+	struct pid_namespace *pid_ns = nsexec->ns->pid_ns_for_children;
+	int ret;
+
+	args->nsexec_file = NULL;
+	args->nsexec = NULL;
+	if (!IS_ERR(p)) {
+		if (args->nsexec_bootstrapping)
+			wake_up_all(&nsexec->waitq);
+		if (current->nsproxy->time_ns != nsexec->ns->time_ns)
+			timens_commit(p, nsexec->ns->time_ns);
+		return 0;
+	}
+
+	ret = PTR_ERR(p);
+	if (args->nsexec_bootstrapping) {
+		scoped_guard(spinlock, &nsexec->lock) {
+			if (nsexec->state == NSEXEC_FORKING)
+				WRITE_ONCE(nsexec->state, NSEXEC_INIT);
+		}
+		wake_up_all(&nsexec->waitq);
+		if (ret == -EINVAL && !args->set_tid_size &&
+		    (READ_ONCE(pid_ns->child_reaper) ||
+		     (READ_ONCE(pid_ns->pid_allocated) & ~PIDNS_ADDING)))
+			ret = -EBUSY;
+	}
+	if ((ret == -ENOMEM || ret == -EBUSY) &&
+	    !nsexec_pidns_alive(pid_ns))
+		return -ESRCH;
+
+	return ret;
 }
