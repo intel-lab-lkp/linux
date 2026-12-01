@@ -11,6 +11,7 @@
 
 struct iommu_domain;
 struct p2pdma_provider;
+struct sg_table;
 
 /**
  * struct dma_shared_buf - Memory to be DMA mapped, as described by its owner
@@ -77,5 +78,8 @@ void dma_shared_buf_unmap(struct device *dev, struct dma_addr_list *addrs,
 int dma_shared_buf_iommu_map(const struct dma_shared_buf *shared_buf,
 			     struct iommu_domain *domain, unsigned long iova,
 			     size_t offset, size_t size, int prot, gfp_t gfp);
+int dma_addr_list_to_sgt(struct sg_table *sgt,
+			 const struct dma_addr_list *addrs);
+void dma_addr_list_free_sgt(struct sg_table *sgt);
 
 #endif /* _LINUX_DMA_SHARED_BUF_H */

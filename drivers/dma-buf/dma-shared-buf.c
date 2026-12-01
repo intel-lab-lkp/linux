@@ -4,9 +4,11 @@
  * be mapped for whichever device needs to access it.
  */
 #include <linux/dma-shared-buf.h>
+#include <linux/align.h>
 #include <linux/iommu.h>
 #include <linux/overflow.h>
 #include <linux/pci-p2pdma.h>
+#include <linux/scatterlist.h>
 #include <linux/slab.h>
 
 /**
@@ -206,4 +208,88 @@ err_unmap:
 	if (iova != start_iova)
 		iommu_unmap(domain, start_iova, iova - start_iova);
 	return ret;
+}
+
+#define MAX_SG_ENT_SZ ALIGN_DOWN(UINT_MAX, PAGE_SIZE)
+
+static struct scatterlist *fill_sg_entry(struct scatterlist *sgl, size_t length,
+					 dma_addr_t addr)
+{
+	size_t len;
+
+	while (length) {
+		len = min(length, MAX_SG_ENT_SZ);
+		length -= len;
+		/*
+		 * The scatterlist has no CPU list, only the DMA list. Always
+		 * set the page related values to NULL to ensure nothing
+		 * handed the table can use them. The phys_addr based DMA API
+		 * does not require the CPU list for mapping or unmapping.
+		 */
+		sg_set_page(sgl, NULL, 0, 0);
+		sg_dma_address(sgl) = addr;
+		sg_dma_len(sgl) = len;
+		addr += len;
+		/* Unconditionally advance. On last segment, this becomes NULL */
+		sgl = sg_next(sgl);
+	}
+
+	return sgl;
+}
+
+/**
+ * dma_addr_list_to_sgt - Build an sg_table over the DMA addresses of a mapped
+ *                        dma_shared_buf
+ * @sgt: The table to build
+ * @addrs: The DMA addresses dma_shared_buf_map() returned
+ *
+ * For a caller which has to present the mapping as an sg_table. The table
+ * carries the DMA side only. The CPU side is left empty so that nothing handed
+ * the table can reach a struct page. The table does not own the mapping:
+ * @addrs must stay mapped while the table is in use and is still released with
+ * dma_shared_buf_unmap().
+ *
+ * Returns: 0 on success, in which case the table is freed with
+ * dma_addr_list_free_sgt(), or a negative error value.
+ */
+int dma_addr_list_to_sgt(struct sg_table *sgt,
+			 const struct dma_addr_list *addrs)
+{
+	struct scatterlist *sgl;
+	unsigned int nents = 0;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < addrs->nr_ranges; i++) {
+		unsigned int added = DIV_ROUND_UP(addrs->ranges[i].len,
+						  MAX_SG_ENT_SZ);
+
+		if (check_add_overflow(nents, added, &nents))
+			return -E2BIG;
+	}
+
+	ret = sg_alloc_table(sgt, nents, GFP_KERNEL | __GFP_ZERO);
+	if (ret)
+		return ret;
+
+	sgl = sgt->sgl;
+	for (i = 0; i < addrs->nr_ranges; i++)
+		sgl = fill_sg_entry(sgl, addrs->ranges[i].len,
+				    addrs->ranges[i].addr);
+	/* fill_sg_entry() hands back NULL once the last entry is filled */
+	WARN_ON_ONCE(sgl);
+
+	sgt->orig_nents = 0;
+	return 0;
+}
+
+/**
+ * dma_addr_list_free_sgt - Free a table built by dma_addr_list_to_sgt()
+ * @sgt: The table
+ */
+void dma_addr_list_free_sgt(struct sg_table *sgt)
+{
+	/* sg_free_table() frees nothing for orig_nents == 0, so restore it */
+	sgt->orig_nents = sgt->nents;
+	sg_free_table(sgt);
 }
