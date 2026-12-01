@@ -86,6 +86,7 @@ struct bench_params {
 	unsigned int	nr_loops;
 	unsigned int	page_shift;
 	unsigned int	seed;
+	bool		populate;
 };
 
 struct bench_mem_info {
@@ -103,7 +104,7 @@ typedef void (*mem_fini_t)(struct bench_mem_info *, struct bench_params *,
 			   void **, void **);
 typedef void *(*memcpy_t)(void *, const void *, size_t);
 typedef void *(*memset_t)(void *, int, size_t);
-typedef void (*mmap_op_t)(void *, size_t, unsigned int, bool);
+typedef void (*mmap_op_t)(void *, const struct bench_params *);
 
 struct function {
 	const char *name;
@@ -365,18 +366,19 @@ static int do_memcpy(const struct function *r, struct bench_params *p,
 	return 0;
 }
 
-static void *bench_mmap(size_t size, bool populate, unsigned int page_shift)
+static void *bench_mmap(const struct bench_params *p)
 {
-	void *p;
-	int extra = populate ? MAP_POPULATE : 0;
+	int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	void *addr;
 
-	if (page_shift != PAGE_SHIFT_4KB)
-		extra |= MAP_HUGETLB | (page_shift << MAP_HUGE_SHIFT);
+	if (p->populate)
+		flags |= MAP_POPULATE;
+	if (p->page_shift != PAGE_SHIFT_4KB)
+		flags |= MAP_HUGETLB | (p->page_shift << MAP_HUGE_SHIFT);
 
-	p = mmap(NULL, size, PROT_READ|PROT_WRITE,
-		 extra | MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
+	addr = mmap(NULL, p->size, PROT_READ | PROT_WRITE, flags, 0, 0);
 
-	return p == MAP_FAILED ? NULL : p;
+	return addr == MAP_FAILED ? NULL : addr;
 }
 
 static void bench_munmap(void *p, size_t size)
@@ -389,12 +391,14 @@ static void bench_munmap(void *p, size_t size)
 static bool mem_alloc(struct bench_mem_info *info, struct bench_params *p,
 		      void **src, void **dst)
 {
-	*dst = bench_mmap(p->size, true, p->page_shift);
+	p->populate = true;
+
+	*dst = bench_mmap(p);
 	if (!*dst)
 		return true;
 
 	if (info->alloc_src) {
-		*src = bench_mmap(p->size, true, p->page_shift);
+		*src = bench_mmap(p);
 		if (!*src)
 			return true;
 	}
@@ -504,17 +508,20 @@ int bench_mem_memset(int argc, const char **argv)
 	return bench_mem_common(argc, argv, &info);
 }
 
-static void mmap_page_touch(void *dst, size_t size, unsigned int page_shift, bool random)
+static void mmap_page_touch(void *dst, const struct bench_params *p)
 {
-	unsigned long npages = size / (1 << page_shift);
-	unsigned long offset = 0, r = 0;
+	unsigned long page_size = 1UL << p->page_shift;
+	unsigned long npages = p->size / page_size;
 
 	for (unsigned long i = 0; i < npages; i++) {
-		if (random)
-			r = rand() % (1 << page_shift);
+		char *addr = (char *)dst + page_size * i;
+		char val = (char)i;
 
-		*((char *)dst + offset + r) = *(char *)(dst + offset + r) + i;
-		offset += 1 << page_shift;
+		if (p->seed)
+			addr += rand() % page_size;
+
+		val += READ_ONCE(*addr);
+		WRITE_ONCE(*addr, val);
 	}
 }
 
@@ -534,7 +541,6 @@ static void *do_mmap_thread(void *arg)
 	struct bench_params *p = data->params;
 	union bench_clock start, end, diff;
 	mmap_op_t fn = r->fn.mmap_op;
-	bool populate = strcmp(r->name, "populate") == 0;
 	void *dst;
 
 	if (data->seed)
@@ -542,11 +548,11 @@ static void *do_mmap_thread(void *arg)
 
 	for (unsigned int i = 0; i < p->nr_loops; i++) {
 		clock_get(&start);
-		dst = bench_mmap(p->size, populate, p->page_shift);
+		dst = bench_mmap(p);
 		if (!dst)
 			goto out;
 
-		fn(dst, p->size, p->page_shift, p->seed);
+		fn(dst, p);
 		clock_get(&end);
 		diff = clock_diff(&start, &end);
 		clock_accum(&data->result, &diff);
@@ -572,6 +578,8 @@ static int do_mmap(const struct function *r, struct bench_params *p,
 		printf("# Failed to allocate thread resources\n");
 		return -1;
 	}
+
+	p->populate = !strcmp(r->name, "populate");
 
 	for (unsigned int i = 0; i < nr_threads; i++) {
 		data[i].func = r;
