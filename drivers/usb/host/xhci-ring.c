@@ -3446,7 +3446,7 @@ static inline unsigned int count_trbs_needed(struct urb *urb)
 	return count_trbs(urb->transfer_dma, urb->transfer_buffer_length);
 }
 
-static unsigned int count_sg_trbs_needed(struct urb *urb)
+static int count_sg_trbs_needed(struct urb *urb)
 {
 	struct scatterlist *sg;
 	unsigned int i, len, full_len, num_trbs = 0;
@@ -3461,6 +3461,9 @@ static unsigned int count_sg_trbs_needed(struct urb *urb)
 		if (full_len == 0)
 			break;
 	}
+
+	if (full_len || !num_trbs)
+		return -EINVAL;
 
 	return num_trbs;
 }
@@ -3691,9 +3694,12 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 	if (urb->num_sgs && !(urb->transfer_flags & URB_DMA_MAP_SINGLE)) {
 		num_sgs = urb->num_mapped_sgs;
 		sg = urb->sg;
+		ret = count_sg_trbs_needed(urb);
+		if (ret < 0)
+			return ret;
+		num_trbs = ret;
 		addr = (u64) sg_dma_address(sg);
 		block_len = sg_dma_len(sg);
-		num_trbs = count_sg_trbs_needed(urb);
 	} else {
 		num_trbs = count_trbs_needed(urb);
 		addr = (u64) urb->transfer_dma;
