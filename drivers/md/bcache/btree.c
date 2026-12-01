@@ -923,6 +923,7 @@ static struct btree *mca_alloc(struct cache_set *c, struct btree_op *op,
 			       struct bkey *k, int level)
 {
 	struct btree *b;
+	bool reused = true;
 
 	BUG_ON(current->bio_list);
 
@@ -957,12 +958,17 @@ static struct btree *mca_alloc(struct cache_set *c, struct btree_op *op,
 	BUG_ON(!down_write_trylock(&b->lock));
 	if (!b->keys.set->data)
 		goto err;
+	reused = false;
 out:
 	BUG_ON(b->io_mutex.count != 1);
 
+	if (reused) {
+		hlist_del_init_rcu(&b->hash);
+		synchronize_rcu();
+	}
+
 	bkey_copy(&b->key, k);
 	list_move(&b->list, &c->btree_cache);
-	hlist_del_init_rcu(&b->hash);
 	hlist_add_head_rcu(&b->hash, mca_hash(c, k));
 
 	lock_set_subclass(&b->lock.dep_map, level + 1, _THIS_IP_);
