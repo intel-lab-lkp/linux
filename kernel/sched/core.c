@@ -5461,6 +5461,7 @@ static struct rq *finish_task_switch(struct task_struct *prev)
 	perf_event_task_sched_in(prev, current);
 	finish_task(prev);
 	tick_nohz_task_switch();
+	account_softirq_sched_in();
 	finish_lock_switch(rq);
 	finish_arch_post_lock_switch();
 	kcov_finish_switch(current);
@@ -7281,6 +7282,7 @@ static void __sched notrace __schedule(int sched_mode)
 	klp_sched_try_switch(prev);
 
 	local_irq_disable();
+	account_softirq_sched_out();
 	rcu_note_context_switch(preempt);
 	migrate_disable_switch(rq, prev);
 
@@ -7437,6 +7439,7 @@ keep_resched:
 		rq = context_switch(rq, prev, next, &rf);
 	} else {
 		rq_unpin_lock(rq, &rf);
+		account_softirq_sched_in();
 		__balance_callbacks(rq, NULL);
 		hrtick_schedule_exit(rq);
 		raw_spin_rq_unlock_irq(rq);

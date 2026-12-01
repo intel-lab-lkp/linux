@@ -176,4 +176,21 @@ static inline void account_hardirq_exit(struct task_struct *tsk)
 	irqtime_account_irq(tsk, 0);
 }
 
+#ifdef CONFIG_PREEMPT_RT
+static inline void account_softirq_sched_out(void)
+{
+	if (unlikely(in_serving_softirq()))
+		account_softirq_exit(current);
+}
+
+static inline void account_softirq_sched_in(void)
+{
+	if (unlikely(in_serving_softirq()))
+		account_softirq_enter(current);
+}
+#else
+static inline void account_softirq_sched_out(void) { }
+static inline void account_softirq_sched_in(void) { }
+#endif
+
 #endif /* _LINUX_KERNEL_VTIME_H */
