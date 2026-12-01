@@ -1323,15 +1323,19 @@ sub is_maintained_obsolete {
 	return $maintained_status{$filename} =~ /obsolete/i;
 }
 
+my %spdx_license_cache = ();
+
 sub is_SPDX_License_valid {
 	my ($license) = @_;
 
 	return 1 if (!$tree || which("python3") eq "" || !(-x "$root/scripts/spdxcheck.py") || !(-e "$gitroot"));
 
-	my $root_path = abs_path($root);
-	my $status = `cd "$root_path"; echo "$license" | scripts/spdxcheck.py -`;
-	return 0 if ($status ne "");
-	return 1;
+	if (!exists($spdx_license_cache{$license})) {
+		my $root_path = abs_path($root);
+		my $status = `cd "$root_path"; echo "$license" | scripts/spdxcheck.py -`;
+		$spdx_license_cache{$license} = ($status ne "") ? 0 : 1;
+	}
+	return $spdx_license_cache{$license};
 }
 
 my $camelcase_seeded = 0;
@@ -4001,7 +4005,8 @@ sub process {
 					     "Missing or malformed SPDX-License-Identifier tag in line $checklicenseline\n" . $herecurr);
 				} elsif ($rawline =~ /(SPDX-License-Identifier: .*)/) {
 					my $spdx_license = $1;
-					if (!is_SPDX_License_valid($spdx_license)) {
+					if (show_type("SPDX_LICENSE_TAG") &&
+					    !is_SPDX_License_valid($spdx_license)) {
 						WARN("SPDX_LICENSE_TAG",
 						     "'$spdx_license' is not supported in LICENSES/...\n" . $herecurr);
 					}
