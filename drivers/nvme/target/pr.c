@@ -474,19 +474,45 @@ static void nvmet_pr_confirm_ns_pc_ref(struct percpu_ref *ref)
 	complete(&pc_ref->confirm_done);
 }
 
+static void nvmet_pr_free_pc_ref_rcu(struct rcu_head *rcu)
+{
+	struct nvmet_pr_per_ctrl_ref *pc_ref =
+		container_of(rcu, struct nvmet_pr_per_ctrl_ref, rcu);
+
+	percpu_ref_exit(&pc_ref->ref);
+	kfree(pc_ref);
+}
+
+static void nvmet_pr_free_pc_ref(struct kref *kref)
+{
+	struct nvmet_pr_per_ctrl_ref *pc_ref =
+		container_of(kref, struct nvmet_pr_per_ctrl_ref, kref);
+
+	call_rcu(&pc_ref->rcu, nvmet_pr_free_pc_ref_rcu);
+}
+
 static void nvmet_pr_set_ctrl_to_abort(struct nvmet_req *req, uuid_t *hostid)
 {
 	struct nvmet_pr_per_ctrl_ref *pc_ref;
 	struct nvmet_ns *ns = req->ns;
 	unsigned long idx;
 
+	rcu_read_lock();
 	xa_for_each(&ns->pr_per_ctrl_refs, idx, pc_ref) {
-		if (uuid_equal(&pc_ref->hostid, hostid)) {
-			percpu_ref_kill_and_confirm(&pc_ref->ref,
-						nvmet_pr_confirm_ns_pc_ref);
-			wait_for_completion(&pc_ref->confirm_done);
-		}
+		if (!uuid_equal(&pc_ref->hostid, hostid))
+			continue;
+		if (!kref_get_unless_zero(&pc_ref->kref))
+			continue;
+		rcu_read_unlock();
+
+		percpu_ref_kill_and_confirm(&pc_ref->ref,
+					    nvmet_pr_confirm_ns_pc_ref);
+		wait_for_completion(&pc_ref->confirm_done);
+		kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
+
+		rcu_read_lock();
 	}
+	rcu_read_unlock();
 }
 
 static u16 nvmet_pr_unreg_all_host_by_prkey(struct nvmet_req *req, u64 prkey,
@@ -631,14 +657,23 @@ static void nvmet_pr_do_abort(struct work_struct *w)
 	/*
 	 * The target does not support abort, just wait per-controller ref to 0.
 	 */
+	rcu_read_lock();
 	xa_for_each(&ns->pr_per_ctrl_refs, idx, pc_ref) {
+		if (!kref_get_unless_zero(&pc_ref->kref))
+			continue;
+		rcu_read_unlock();
+
 		if (percpu_ref_is_dying(&pc_ref->ref)) {
 			wait_for_completion(&pc_ref->free_done);
 			reinit_completion(&pc_ref->confirm_done);
 			reinit_completion(&pc_ref->free_done);
 			percpu_ref_resurrect(&pc_ref->ref);
 		}
+		kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
+
+		rcu_read_lock();
 	}
+	rcu_read_unlock();
 
 	up(&ns->pr.pr_sem);
 	nvmet_req_complete(req, NVME_SC_SUCCESS);
@@ -1058,6 +1093,7 @@ static int nvmet_pr_alloc_and_insert_pc_ref(struct nvmet_ns *ns,
 	init_completion(&pc_ref->free_done);
 	init_completion(&pc_ref->confirm_done);
 	uuid_copy(&pc_ref->hostid, hostid);
+	kref_init(&pc_ref->kref);
 
 	ret = xa_insert(&ns->pr_per_ctrl_refs, idx, pc_ref, GFP_KERNEL);
 	if (ret)
@@ -1104,8 +1140,7 @@ free_per_ctrl_refs:
 		if (ns->pr.enable) {
 			pc_ref = xa_erase(&ns->pr_per_ctrl_refs, ctrl->cntlid);
 			if (pc_ref)
-				percpu_ref_exit(&pc_ref->ref);
-			kfree(pc_ref);
+				kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
 		}
 	}
 	return ret;
@@ -1124,8 +1159,7 @@ void nvmet_ctrl_destroy_pr(struct nvmet_ctrl *ctrl)
 		if (ns->pr.enable) {
 			pc_ref = xa_erase(&ns->pr_per_ctrl_refs, ctrl->cntlid);
 			if (pc_ref)
-				percpu_ref_exit(&pc_ref->ref);
-			kfree(pc_ref);
+				kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
 		}
 	}
 }
@@ -1156,9 +1190,9 @@ int nvmet_pr_init_ns(struct nvmet_ns *ns)
 
 free_per_ctrl_refs:
 	xa_for_each(&ns->pr_per_ctrl_refs, idx, pc_ref) {
-		xa_erase(&ns->pr_per_ctrl_refs, idx);
-		percpu_ref_exit(&pc_ref->ref);
-		kfree(pc_ref);
+		pc_ref = xa_erase(&ns->pr_per_ctrl_refs, idx);
+		if (pc_ref)
+			kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
 	}
 	return ret;
 }
@@ -1180,8 +1214,8 @@ void nvmet_pr_exit_ns(struct nvmet_ns *ns)
 		 * No command on ns here, we can safely free pc_ref.
 		 */
 		pc_ref = xa_erase(&ns->pr_per_ctrl_refs, idx);
-		percpu_ref_exit(&pc_ref->ref);
-		kfree(pc_ref);
+		if (pc_ref)
+			kref_put(&pc_ref->kref, nvmet_pr_free_pc_ref);
 	}
 
 	xa_destroy(&ns->pr_per_ctrl_refs);

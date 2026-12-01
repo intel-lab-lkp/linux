@@ -96,6 +96,8 @@ struct nvmet_pr_per_ctrl_ref {
 	struct completion	free_done;
 	struct completion	confirm_done;
 	uuid_t			hostid;
+	struct kref		kref;
+	struct rcu_head		rcu;
 };
 
 struct nvmet_ns {
