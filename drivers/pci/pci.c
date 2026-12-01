@@ -2323,6 +2323,7 @@ void pcie_clear_root_pme_status(struct pci_dev *dev)
 bool pci_check_pme_status(struct pci_dev *dev)
 {
 	int pmcsr_pos;
+	int rc;
 	u16 pmcsr;
 	bool ret = false;
 
@@ -2330,7 +2331,10 @@ bool pci_check_pme_status(struct pci_dev *dev)
 		return false;
 
 	pmcsr_pos = dev->pm_cap + PCI_PM_CTRL;
-	pci_read_config_word(dev, pmcsr_pos, &pmcsr);
+	rc = pci_read_config_word(dev, pmcsr_pos, &pmcsr);
+	if (rc != PCIBIOS_SUCCESSFUL || pmcsr == 0xffff)
+		return false;
+
 	if (!(pmcsr & PCI_PM_CTRL_PME_STATUS))
 		return false;
 
