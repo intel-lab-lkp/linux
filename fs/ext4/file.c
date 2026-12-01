@@ -30,6 +30,7 @@
 #include <linux/uio.h>
 #include <linux/mman.h>
 #include <linux/backing-dev.h>
+#include <linux/blkdev.h>
 #include "ext4.h"
 #include "ext4_jbd2.h"
 #include "xattr.h"
@@ -66,6 +67,14 @@ static bool ext4_should_use_dio(struct kiocb *iocb, struct iov_iter *iter)
 	return IS_ALIGNED(iocb->ki_pos | iov_iter_alignment(iter), dio_align);
 }
 
+static ssize_t ext4_buffered_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	if (iov_iter_is_dmabuf_map(to))
+		return -EOPNOTSUPP;
+
+	return generic_file_read_iter(iocb, to);
+}
+
 static ssize_t ext4_dio_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	ssize_t ret;
@@ -88,7 +97,7 @@ static ssize_t ext4_dio_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		 * taken.
 		 */
 		iocb->ki_flags &= ~IOCB_DIRECT;
-		return generic_file_read_iter(iocb, to);
+		return ext4_buffered_read_iter(iocb, to);
 	}
 
 	ret = iomap_dio_read_simple(iocb, to, ext4_iomap_begin);
@@ -119,7 +128,7 @@ static ssize_t ext4_dax_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (!IS_DAX(inode)) {
 		inode_unlock_shared(inode);
 		/* Fallback to buffered IO in case we cannot support DAX */
-		return generic_file_read_iter(iocb, to);
+		return ext4_buffered_read_iter(iocb, to);
 	}
 	ret = dax_iomap_rw(iocb, to, ext4_iomap_next);
 	inode_unlock_shared(inode);
@@ -146,7 +155,7 @@ static ssize_t ext4_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (iocb->ki_flags & IOCB_DIRECT)
 		return ext4_dio_read_iter(iocb, to);
 
-	return generic_file_read_iter(iocb, to);
+	return ext4_buffered_read_iter(iocb, to);
 }
 
 static ssize_t ext4_file_splice_read(struct file *in, loff_t *ppos,
@@ -360,6 +369,9 @@ static ssize_t ext4_buffered_write_iter(struct kiocb *iocb,
 	 * atomic write must be rejected rather than silently done non-atomically.
 	 */
 	if (iocb->ki_flags & IOCB_ATOMIC)
+		return -EOPNOTSUPP;
+
+	if (iov_iter_is_dmabuf_map(from))
 		return -EOPNOTSUPP;
 
 	inode_lock(inode);
@@ -697,6 +709,13 @@ out:
 		loff_t endbyte;
 
 		/*
+		 * A dma-buf iterator can't go through the page cache, so return
+		 * the short write instead of falling back to buffered I/O.
+		 */
+		if (iov_iter_is_dmabuf_map(from))
+			return ret;
+
+		/*
 		 * Buffered I/O provides no torn-write protection, so never
 		 * finish an atomic write through the page cache. iomap must
 		 * not return a short atomic write, so treat one as a bug.
@@ -739,6 +758,9 @@ ext4_dax_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	handle_t *handle;
 	bool extend = false;
 	struct inode *inode = file_inode(iocb->ki_filp);
+
+	if (iov_iter_is_dmabuf_map(from))
+		return -EOPNOTSUPP;
 
 	if (iocb->ki_flags & IOCB_NOWAIT) {
 		if (!inode_trylock(inode))
@@ -1059,10 +1081,27 @@ loff_t ext4_llseek(struct file *file, loff_t offset, int whence)
 	return vfs_setpos(file, offset, maxbytes);
 }
 
+static u64 ext4_file_dma_buf_io_tag(struct file *file)
+{
+	struct inode *inode = file_inode(file);
+
+	if (!ext4_inode_can_dmabuf_io(inode))
+		return 0;
+	return bdev_dma_buf_io_tag(inode->i_sb->s_bdev);
+}
+
+static int ext4_file_init_dma_buf_io_ctx(struct file *file,
+					 struct dma_buf_io_ctx *ctx)
+{
+	return bdev_init_dma_buf_io_ctx(file_inode(file)->i_sb->s_bdev, ctx);
+}
+
 const struct file_operations ext4_file_operations = {
 	.llseek		= ext4_llseek,
 	.read_iter	= ext4_file_read_iter,
 	.write_iter	= ext4_file_write_iter,
+	.init_dma_buf_io_ctx = ext4_file_init_dma_buf_io_ctx,
+	.dma_buf_io_tag	= ext4_file_dma_buf_io_tag,
 	.iopoll		= iocb_bio_iopoll,
 	.unlocked_ioctl = ext4_ioctl,
 #ifdef CONFIG_COMPAT
