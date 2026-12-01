@@ -102,19 +102,20 @@ static int mbm_setup(const struct resctrl_test *test,
 		     const struct user_params *uparams,
 		     struct resctrl_val_param *p)
 {
-	int ret = 0;
-
 	/* Run NUM_OF_RUNS times */
 	if (p->num_of_runs >= NUM_OF_RUNS)
 		return END_OF_TESTS;
 
-	/* Set up shemata with 100% allocation on the first run. */
-	if (p->num_of_runs == 0 && resctrl_resource_exists("MB"))
-		ret = write_schemata(p->ctrlgrp, "100", uparams->cpu, test->resource);
-
+	/*
+	 * The memory bandwidth must not be throttled while it is measured.
+	 * The con_mon grp is created for this test run and so still carries
+	 * the default allocation, which is the maximum, and no schemata needs
+	 * to be written to obtain it. Writing one would need to know whether
+	 * the allocation is a percentage or an absolute bandwidth value.
+	 */
 	p->num_of_runs++;
 
-	return ret;
+	return 0;
 }
 
 static int mbm_measure(const struct user_params *uparams,
@@ -178,7 +179,7 @@ static bool mbm_feature_check(const struct resctrl_test *test)
 struct resctrl_test mbm_test = {
 	.name = "MBM",
 	.resource = "MB",
-	.vendor_specific = ARCH_INTEL,
+	.vendor_specific = ARCH_INTEL | ARCH_AMD,
 	.feature_check = mbm_feature_check,
 	.run_test = mbm_run_test,
 	.cleanup = mbm_test_cleanup,
