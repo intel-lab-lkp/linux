@@ -24,17 +24,18 @@
 	.endm
 
 /*
- * Clear the tags in a page
- *   x0 - address of the page to be cleared
+ * Tag a page.
+ *	x0 - page address
+ *	x1 - tags (pre-populated for every granule in a GMID_EL1.BS block)
  */
-SYM_FUNC_START(mte_clear_page_tags)
-	multitag_transfer_size x1, x2
-1:	stgm	xzr, [x0]
-	add	x0, x0, x1
+SYM_FUNC_START(__mte_tag_page)
+	multitag_transfer_size x2, x3
+1:	stgm	x1, [x0]
+	add	x0, x0, x2
 	tst	x0, #(PAGE_SIZE - 1)
 	b.ne	1b
 	ret
-SYM_FUNC_END(mte_clear_page_tags)
+SYM_FUNC_END(__mte_tag_page)
 
 /*
  * Zero the page and tags at the same time
