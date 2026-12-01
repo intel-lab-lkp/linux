@@ -15,6 +15,7 @@
 #include "xfs_format.h"
 #include "xfs_trans_resv.h"
 #include "xfs_mount.h"
+#include "xfs_inode.h"
 #include "xfs_ioctl.h"
 #include "xfs_bpf.h"
 
@@ -37,6 +38,35 @@ xfs_dp_ops_set(
 		synchronize_rcu();
 		fs_dp_ops_put(old);
 	}
+}
+
+/* Make @mp use @ops for files of @projid, taking over its reference. */
+static int
+xfs_dp_ops_set_projid(
+	struct xfs_mount	*mp,
+	prid_t			projid,
+	struct fs_dp_ops	*ops)
+{
+	struct fs_dp_ops	*old;
+
+	mutex_lock(&xfs_dp_set_lock);
+	if (ops)
+		old = xa_store(&mp->m_dp_ops_by_projid, projid, ops, GFP_KERNEL);
+	else
+		old = xa_erase(&mp->m_dp_ops_by_projid, projid);
+	mutex_unlock(&xfs_dp_set_lock);
+
+	if (xa_is_err(old)) {
+		if (ops)
+			fs_dp_ops_put(ops);
+		return xa_err(old);
+	}
+	if (old) {
+		/* Synchronize with xfs_bpf_file_open(). */
+		synchronize_rcu();
+		fs_dp_ops_put(old);
+	}
+	return 0;
 }
 
 void
@@ -91,13 +121,17 @@ xfs_ioc_set_dp_ops(
 		return -EPERM;
 	if (copy_from_user(&dn, arg, sizeof(dn)))
 		return -EFAULT;
-	/* No flags defined yet; reject non-zero for forward compatibility. */
-	if (dn.flags ||
+	if ((dn.flags & ~XFS_DP_OPS_F_PROJID) ||
 	    memchr_inv(dn.pad, 0, sizeof(dn.pad)) ||
 	    !memchr(dn.name, 0, sizeof(dn.name)))
 		return -EINVAL;
-	/* Only for the whole file system, via its root directory. */
-	if (filp->f_path.dentry != mp->m_super->s_root)
+	/*
+	 * Binding to the whole file system is only allowed via its root
+	 * directory. A per-project-ID binding uses the file's own project ID,
+	 * so any file of the file system will do.
+	 */
+	if (!(dn.flags & XFS_DP_OPS_F_PROJID) &&
+	    filp->f_path.dentry != mp->m_super->s_root)
 		return -EINVAL;
 
 	if (dn.name[0]) {
@@ -105,6 +139,9 @@ xfs_ioc_set_dp_ops(
 		if (!ops)
 			return -ENOENT;
 	}
+	if (dn.flags & XFS_DP_OPS_F_PROJID)
+		return xfs_dp_ops_set_projid(mp,
+				XFS_I(file_inode(filp))->i_projid, ops);
 	xfs_dp_ops_set(mp, ops);
 	return 0;
 }
@@ -120,15 +157,21 @@ xfs_ioc_get_dp_ops(
 
 	if (copy_from_user(&dn, arg, sizeof(dn)))
 		return -EFAULT;
-	/* No flags defined yet; reject non-zero for forward compatibility. */
-	if (dn.flags || memchr_inv(dn.pad, 0, sizeof(dn.pad)))
+	if ((dn.flags & ~XFS_DP_OPS_F_PROJID) ||
+	    memchr_inv(dn.pad, 0, sizeof(dn.pad)))
 		return -EINVAL;
-	if (filp->f_path.dentry != mp->m_super->s_root)
+	/* The whole file system, via its root directory, unless F_PROJID. */
+	if (!(dn.flags & XFS_DP_OPS_F_PROJID) &&
+	    filp->f_path.dentry != mp->m_super->s_root)
 		return -EINVAL;
 
 	memset(dn.name, 0, sizeof(dn.name));
 	rcu_read_lock();
-	ops = rcu_dereference(mp->m_dp_ops);
+	if (dn.flags & XFS_DP_OPS_F_PROJID)
+		ops = xa_load(&mp->m_dp_ops_by_projid,
+			      XFS_I(file_inode(filp))->i_projid);
+	else
+		ops = rcu_dereference(mp->m_dp_ops);
 	if (ops)
 		strscpy(dn.name, ops->name);
 	rcu_read_unlock();

@@ -1193,6 +1193,9 @@ struct xfs_verify_media {
 
 #define XFS_DP_OPS_NAME_MAX	16
 
+/* Bind to the project ID of the ioctl'd file, not the whole file system. */
+#define XFS_DP_OPS_F_PROJID	(1u << 0)
+
 /*
  * Name of a BPF data placement policy, i.e. a registered struct fs_dp_ops
  * struct_ops, for XFS_IOC_{SET,GET}_DP_OPS.
