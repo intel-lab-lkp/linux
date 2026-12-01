@@ -19,8 +19,9 @@
 struct virtio_usb_hc_vp;
 /* Forward declaration - full definition in device.h */
 struct virtio_usb_dc;
-/* Forward declaration - full definition in role_switch.h */
+/* Forward declaration - full definitions in role_switch.h */
 struct virtio_usb_rsw;
+struct virtio_usb_port_rsw;
 
 #define VIRTIO_USB_VQ_COMMAND_IDX 0
 #define VIRTIO_USB_VQ_EVENT_IDX 1
@@ -32,14 +33,35 @@ struct virtio_usb_rsw;
 
 /**
  * struct virtio_usb_port - Per-virtual-port state.
+ * @vusb: VirtIO usb device this port belongs to.
+ * @is_dual_role: True if this port supports dynamic role switching.
  * @role: Role of this port (VIRTIO_USB_ROLE_HOST or _DEVICE).
+ * @vhc_lock: Protects @vhc against concurrent role-switch init/deinit
+ *            while the host event-processing worker is reading it, and
+ *            protects @pending_evt and @pending_evt_mask. Only guards the
+ *            pointer itself: the sleeping work of virtio_usb_hc_vp_init()
+ *            and virtio_usb_hc_vp_deinit() (devm_kzalloc(), usb_add_hcd(),
+ *            usb_remove_hcd()) happens outside this lock.
  * @vhc: Host controller - non-NULL when role is HOST.
+ * @pending_evt: Latest host port event per leaf port that arrived while
+ *               @vhc was NULL. On a switch to host role the device may
+ *               report the port as connected before the role switch path
+ *               has installed @vhc; virtio_usb_hc_vp_init() replays these
+ *               when it does.
+ * @pending_evt_mask: Bitmask of the valid @pending_evt slots.
  * @vudc: Device controller - non-NULL when role is DEVICE.
+ * @rsw: Per-port role-switch state - non-NULL when is_dual_role.
  */
 struct virtio_usb_port {
+	struct virtio_usb *vusb;
+	bool is_dual_role;
 	unsigned int role;
+	spinlock_t vhc_lock;
 	struct virtio_usb_hc_vp *vhc;
+	struct virtio_usb_host_port_event pending_evt[VIRTIO_USB_VP_MAX_PORTS];
+	unsigned long pending_evt_mask;
 	struct virtio_usb_dc *vudc;
+	struct virtio_usb_port_rsw *rsw;
 };
 
 /**
@@ -64,6 +86,9 @@ struct virtio_usb_port {
  *               virtio_usb_rsw_get_role(), since with both host_role and
  *               device_role negotiated a port's own role is otherwise
  *               ambiguous.
+ * @switch_role: flag indicating support for dynamically switching roles
+ * @started: True once probe() has finished bringing up every VP - guards
+ *           notify callbacks against running before setup is complete.
  * @vq_host_data_rx_work: Kernel work draining the host data queue, shared
  *                        across every host-role VP.
  * @vq_host_evt_work: Kernel work draining the host event queue, shared
@@ -79,13 +104,15 @@ struct virtio_usb {
 	struct virtio_device *vdev;
 	struct virtio_usb_queue *vqueues;
 	struct virtio_usb_port *vports;
-	unsigned int nports;
+	u32 nports;
 	u32 nvqs;
 	bool host_role;
 	bool device_role;
 	int host_vq_base;
 	int dev_vq_base;
 	int role_vq_base;
+	bool switch_role;
+	bool started;
 	struct work_struct vq_host_data_rx_work;
 	struct work_struct vq_host_evt_work;
 	struct work_struct vq_dev_data_rx_work;

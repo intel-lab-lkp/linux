@@ -3,11 +3,13 @@
 config USB_VIRTIO
 	tristate "Virtio USB controller support"
 	depends on VIRTIO && USB && USB_GADGET
+	select USB_ROLE_SWITCH
 	help
 	  This driver supports the virtio USB device, a paravirtualized
 	  dual-role USB controller. Each port of the device acts either
 	  as a USB host controller port or as a USB device controller
-	  (UDC).
+	  (UDC), and a dual-role port can be switched between the two
+	  roles at runtime through the USB role switch class.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called virtio-usb.
