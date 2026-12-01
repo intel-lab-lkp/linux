@@ -2224,15 +2224,26 @@ void perf_load_guest_lvtpc(u32 guest_lvtpc)
 {
 	u32 masked = guest_lvtpc & APIC_LVT_MASKED;
 
+	/*
+	 * Set guest_lvtpc_loaded before writing APIC_LVTPC, otherwise an NMI
+	 * arriving in between will unconditionally write APIC_DM_NMI to
+	 * APIC_LVTPC on Intel, clobbering the guest's mediated PMI vector.
+	 */
+	this_cpu_write(guest_lvtpc_loaded, true);
+	barrier();
 	apic_write(APIC_LVTPC,
 		   APIC_DM_FIXED | PERF_GUEST_MEDIATED_PMI_VECTOR | masked);
-	this_cpu_write(guest_lvtpc_loaded, true);
 }
 EXPORT_SYMBOL_FOR_KVM(perf_load_guest_lvtpc);
 
 void perf_put_guest_lvtpc(void)
 {
+	/*
+	 * Clear guest_lvtpc_loaded before writing APIC_LVTPC, otherwise an NMI
+	 * arriving in between will skip unmasking APIC_LVTPC on Intel.
+	 */
 	this_cpu_write(guest_lvtpc_loaded, false);
+	barrier();
 	apic_write(APIC_LVTPC, APIC_DM_NMI);
 }
 EXPORT_SYMBOL_FOR_KVM(perf_put_guest_lvtpc);
