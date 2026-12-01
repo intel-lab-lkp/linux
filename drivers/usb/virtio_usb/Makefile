@@ -5,4 +5,5 @@ obj-$(CONFIG_USB_VIRTIO)	+= virtio-usb.o
 virtio-usb-y := controller.o \
 		vq_common.o \
 		host.o \
-		device.o
+		device.o \
+		role_switch.o
