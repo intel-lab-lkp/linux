@@ -724,6 +724,19 @@ static void cqhci_error_irq(struct mmc_host *mmc, u32 status, int cmd_error,
 		goto out_unlock;
 	}
 
+	if (status & CQHCI_IS_RED) {
+		u32 cri = cqhci_readl(cq_host, CQHCI_CRI);
+		u32 cra = cqhci_readl(cq_host, CQHCI_CRA);
+
+		pr_err_ratelimited("%s: cqhci: error IRQ status: 0x%08x cmd error %d data error %d TERRI: 0x%08x CRI: 0x%08x CRA: 0x%08x\n",
+				   mmc_hostname(mmc), status, cmd_error,
+				   data_error, terri, cri, cra);
+	} else {
+		pr_err_ratelimited("%s: cqhci: error IRQ status: 0x%08x cmd error %d data error %d TERRI: 0x%08x\n",
+				   mmc_hostname(mmc), status, cmd_error,
+				   data_error, terri);
+	}
+
 	if (CQHCI_TERRI_C_VALID(terri)) {
 		tag = CQHCI_TERRI_C_TASK(terri);
 		slot = &cq_host->slot[tag];
