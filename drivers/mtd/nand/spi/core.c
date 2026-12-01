@@ -375,6 +375,12 @@ static int spinand_ondie_ecc_init_ctx(struct nand_device *nand)
 	struct mtd_info *mtd = nanddev_to_mtd(nand);
 	struct spinand_ondie_ecc_conf *engine_conf;
 
+	if (spinand->flags & SPINAND_NO_ON_DIE_ECC) {
+		dev_err(&spinand->spimem->spi->dev,
+			"On-die ECC is unsupported; select an external ECC engine\n");
+		return -EOPNOTSUPP;
+	}
+
 	nand->ecc.ctx.conf.engine_type = NAND_ECC_ENGINE_TYPE_ON_DIE;
 	nand->ecc.ctx.conf.step_size = nand->ecc.requirements.step_size;
 	nand->ecc.ctx.conf.strength = nand->ecc.requirements.strength;
