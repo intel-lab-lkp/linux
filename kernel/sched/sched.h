@@ -1336,6 +1336,14 @@ struct rq {
 	int			online;
 
 	struct list_head cfs_tasks;
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+	/*
+	 * Fair tasks holding rwsems, protected by rq->lock.  They leave
+	 * on dequeue and class switch; tasks that stopped holding are
+	 * dropped lazily by the tick.
+	 */
+	struct list_head	rwsem_holders;
+#endif
 
 	struct sched_avg	avg_rt;
 	struct sched_avg	avg_dl;
@@ -4450,6 +4458,11 @@ static inline int rwsem_boost_effective_prio(const struct task_struct *p)
 
 int rwsem_boost_calc_prio(struct task_struct *p);
 void rwsem_boost_drop_fair(struct rq *rq, struct task_struct *p);
+
+static inline void rwsem_boost_rq_init(struct rq *rq)
+{
+	INIT_LIST_HEAD(&rq->rwsem_holders);
+}
 #else
 static inline bool rwsem_boost_active(const struct task_struct *p)
 {
@@ -4459,6 +4472,10 @@ static inline bool rwsem_boost_active(const struct task_struct *p)
 static inline int rwsem_boost_effective_prio(const struct task_struct *p)
 {
 	return p->static_prio;
+}
+
+static inline void rwsem_boost_rq_init(struct rq *rq)
+{
 }
 #endif
 
