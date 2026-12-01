@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Copyright (C) 2025 Western Digital Corporation or its affiliates.
+ */
+
+#include <linux/fs.h>
+#include <linux/fileattr.h>
+#include <linux/fs_dp.h>
+
+#include "xfs_platform.h"
+#include "xfs_shared.h"
+#include "xfs_format.h"
+#include "xfs_trans_resv.h"
+#include "xfs_mount.h"
+#include "xfs_ioctl.h"
+#include "xfs_bpf.h"
+
+/* Protect xfs_mount->m_dp_ops. */
+static DEFINE_MUTEX(xfs_dp_set_lock);
+
+/* Make @mp use @ops, whose reference it takes over, or no ops if NULL. */
+static void
+xfs_dp_ops_set(
+	struct xfs_mount	*mp,
+	struct fs_dp_ops	*ops)
+{
+	struct fs_dp_ops *old;
+
+	mutex_lock(&xfs_dp_set_lock);
+	old = rcu_replace_pointer(mp->m_dp_ops, ops, lockdep_is_held(&xfs_dp_set_lock));
+	mutex_unlock(&xfs_dp_set_lock);
+	if (old) {
+		/* Synchronize with xfs_bpf_file_open(). */
+		synchronize_rcu();
+		fs_dp_ops_put(old);
+	}
+}
+
+void
+xfs_bpf_file_open(
+	struct inode	*inode,
+	struct file	*file)
+{
+	struct xfs_mount	*mp = XFS_M(inode->i_sb);
+	struct fs_dp_file_open_res res = {
+		.i_write_hint	= READ_ONCE(inode->i_write_hint),
+	};
+	struct file_kattr	fa = {};
+	struct fs_dp_ops	*ops;
+	struct dentry		*parent;
+	unsigned long		parent_ino;
+
+	if (!(file->f_mode & FMODE_WRITE))
+		return;
+	if (!rcu_access_pointer(mp->m_dp_ops))
+		return;
+
+	xfs_fileattr_get(file->f_path.dentry, &fa);
+
+	parent = dget_parent(file->f_path.dentry);
+	parent_ino = d_inode(parent)->i_ino;
+	dput(parent);
+
+	rcu_read_lock();
+	ops = rcu_dereference(mp->m_dp_ops);
+	if (ops)
+		ops->file_open(file, parent_ino, &fa, &res);
+	rcu_read_unlock();
+
+	if (res.i_write_hint >= WRITE_LIFE_HINT_NR)
+		return;
+	WRITE_ONCE(inode->i_write_hint, res.i_write_hint);
+}
+
+/* Stop using the data placement ops when unmounting. */
+void
+xfs_bpf_unmount(
+	struct xfs_mount	*mp)
+{
+	xfs_dp_ops_set(mp, NULL);
+}

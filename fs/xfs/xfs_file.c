@@ -29,6 +29,7 @@
 #include "xfs_zone_alloc.h"
 #include "xfs_error.h"
 #include "xfs_errortag.h"
+#include "xfs_bpf.h"
 
 #include <linux/dax.h>
 #include <linux/falloc.h>
@@ -1796,6 +1797,7 @@ xfs_file_open(
 	file->f_mode |= FMODE_NOWAIT | FMODE_CAN_ODIRECT;
 	if (xfs_get_atomic_write_min(XFS_I(inode)) > 0)
 		file->f_mode |= FMODE_CAN_ATOMIC_WRITE;
+	xfs_bpf_file_open(inode, file);
 	return generic_file_open(inode, file);
 }
 

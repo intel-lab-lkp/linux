@@ -14,6 +14,7 @@ struct xfs_quotainfo;
 struct xfs_da_geometry;
 struct xfs_perag;
 struct xfs_healthmon;
+struct fs_dp_ops;
 
 /* dynamic preallocation free space thresholds, 5% down to 1% */
 enum {
@@ -354,6 +355,9 @@ typedef struct xfs_mount {
 
 	/* Private data referring to a health monitor object. */
 	struct xfs_healthmon __rcu	*m_healthmon;
+
+	/* BPF data placement policy in use. */
+	struct fs_dp_ops __rcu	*m_dp_ops;
 
 	/* Index of uuid record in the uuid xarray. */
 	unsigned int		m_uuid_table_index;
