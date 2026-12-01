@@ -67,11 +67,37 @@ static short adi_wmi_key[] =	{ BTN_TRIGGER,  BTN_TOP, BTN_THUMB, BTN_TOP2, BTN_B
 static short adi_wmed3d_key[] =	{ BTN_TRIGGER, BTN_THUMB, BTN_THUMB2, BTN_TOP, BTN_TOP2, BTN_BASE, BTN_BASE2 };
 static short adi_cm2_key[] =	{ BTN_1, BTN_2, BTN_3, BTN_4, BTN_5, BTN_6, BTN_7, BTN_8 };
 
-static char* adi_abs[] = { adi_wmi_abs, adi_wmgpe_abs, adi_wmf_abs, adi_cm2_abs, adi_wmi_abs, adi_wmf_abs,
-			   adi_wmgpe_abs, adi_wmed3d_abs, adi_wmgpe_abs, adi_wmgpe_abs, adi_wmi_abs };
+struct adi_tables {
+	char *abs;
+	unsigned int abs_count;
+	short *key;
+	unsigned int key_count;
+};
 
-static short* adi_key[] = { adi_wmi_key, adi_wmgpe_key, adi_cm2_key, adi_cm2_key, adi_wmi_key, adi_cm2_key,
-			    adi_wmgpe_key, adi_wmed3d_key, adi_wmgpe_key, adi_wmgpe_key, adi_wmi_key };
+static const struct adi_tables adi_tables[] = {
+	{ adi_wmi_abs, ARRAY_SIZE(adi_wmi_abs), adi_wmi_key,
+	  ARRAY_SIZE(adi_wmi_key) },
+	{ adi_wmgpe_abs, ARRAY_SIZE(adi_wmgpe_abs), adi_wmgpe_key,
+	  ARRAY_SIZE(adi_wmgpe_key) },
+	{ adi_wmf_abs, ARRAY_SIZE(adi_wmf_abs), adi_cm2_key,
+	  ARRAY_SIZE(adi_cm2_key) },
+	{ adi_cm2_abs, ARRAY_SIZE(adi_cm2_abs), adi_cm2_key,
+	  ARRAY_SIZE(adi_cm2_key) },
+	{ adi_wmi_abs, ARRAY_SIZE(adi_wmi_abs), adi_wmi_key,
+	  ARRAY_SIZE(adi_wmi_key) },
+	{ adi_wmf_abs, ARRAY_SIZE(adi_wmf_abs), adi_cm2_key,
+	  ARRAY_SIZE(adi_cm2_key) },
+	{ adi_wmgpe_abs, ARRAY_SIZE(adi_wmgpe_abs), adi_wmgpe_key,
+	  ARRAY_SIZE(adi_wmgpe_key) },
+	{ adi_wmed3d_abs, ARRAY_SIZE(adi_wmed3d_abs), adi_wmed3d_key,
+	  ARRAY_SIZE(adi_wmed3d_key) },
+	{ adi_wmgpe_abs, ARRAY_SIZE(adi_wmgpe_abs), adi_wmgpe_key,
+	  ARRAY_SIZE(adi_wmgpe_key) },
+	{ adi_wmgpe_abs, ARRAY_SIZE(adi_wmgpe_abs), adi_wmgpe_key,
+	  ARRAY_SIZE(adi_wmgpe_key) },
+	{ adi_wmi_abs, ARRAY_SIZE(adi_wmi_abs), adi_wmi_key,
+	  ARRAY_SIZE(adi_wmi_key) },
+};
 
 /*
  * Hat to axis conversion arrays.
@@ -403,6 +429,16 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 			adi->pad = -1;
 			break;
 	}
+
+	t = adi->id < ADI_ID_MAX ? adi->id : ADI_ID_MAX;
+	if (adi->axes10 + adi->axes8 +
+	    (adi->hats + (adi->pad != -1)) * 2 > adi_tables[t].abs_count ||
+	    adi->buttons > adi_tables[t].key_count) {
+		printk(KERN_WARNING "adi: Device %#x has no room for %d axes and %d buttons\n",
+		       adi->id, adi->axes10 + adi->axes8 +
+		       (adi->hats + (adi->pad != -1)) * 2, adi->buttons);
+		adi->length = 0;
+	}
 }
 
 static int adi_init_input(struct adi *adi, struct adi_port *port, int half)
@@ -421,8 +457,8 @@ static int adi_init_input(struct adi *adi, struct adi_port *port, int half)
 	snprintf(adi->name, ADI_MAX_NAME_LENGTH, "Logitech %s [%s]", buf, adi->cname);
 	snprintf(adi->phys, ADI_MAX_PHYS_LENGTH, "%s/input%d", port->gameport->phys, half);
 
-	adi->abs = adi_abs[t];
-	adi->key = adi_key[t];
+	adi->abs = adi_tables[t].abs;
+	adi->key = adi_tables[t].key;
 
 	input_dev->name = adi->name;
 	input_dev->phys = adi->phys;
