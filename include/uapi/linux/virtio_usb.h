@@ -57,11 +57,10 @@ struct virtio_usb_config {
 #define VIRTIO_USB_S_ERR_STALL 10
 #define VIRTIO_USB_S_ERR_SHORT_PKT 11
 #define VIRTIO_USB_S_ERR_CANCELLED 12
-#define VIRTIO_USB_S_ERR_HOST 13
 
 struct virtio_usb_cmd_status {
 	__le32 code; /* VIRTIO_USB_S_XXX */
-};
+} __packed;
 
 /*****************************************************************************
  * HOST COMMAND MESSAGES
@@ -129,6 +128,8 @@ struct virtio_usb_host_port_event {
 #define VIRTIO_USB_CMD_DEV_EP_SET_HALT 6
 #define VIRTIO_USB_CMD_DEV_EP_SET_WEDGE 7
 #define VIRTIO_USB_CMD_DEV_CANCEL 8
+#define VIRTIO_USB_CMD_DEV_GET_FRAME_NUMBER 9
+#define VIRTIO_USB_CMD_DEV_SET_SELF_POWERED 10
 
 struct virtio_usb_dev_cmd_hdr {
 	__le32 code; /* VIRTIO_USB_CMD_DEV_XXX */
@@ -136,10 +137,28 @@ struct virtio_usb_dev_cmd_hdr {
 	__le16 endpoint; /* Endpoint ID */
 };
 
+/* VIRTIO_USB_CMD_DEV_CANCEL */
+struct virtio_usb_dev_cmd_cancel {
+	struct virtio_usb_dev_cmd_hdr hdr;
+	__le64 tag;
+};
+
 /* VIRTIO_USB_CMD_DEV_GET_ENDPOINT_COUNT */
-struct virtio_usb_dev_cmd_ep_count {
+struct virtio_usb_dev_ep_count {
 	struct virtio_usb_cmd_status status;
 	__le32 count; /* # of supported endpoints */
+};
+
+struct virtio_usb_dev_cmd_set_value {
+	struct virtio_usb_dev_cmd_hdr hdr;
+	__le32 value;
+	__le32 padding;
+};
+
+/* VIRTIO_USB_CMD_DEV_GET_FRAME_NUMBER */
+struct virtio_usb_dev_frame_number {
+	struct virtio_usb_cmd_status status;
+	__le32 frame_number;
 };
 
 #define VIRTIO_USB_DIR_OUT 0
@@ -155,33 +174,45 @@ struct virtio_usb_dev_cmd_ep_count {
  *     struct virtio_usb_cmd_status
  *     struct virtio_usb_dev_ep_info [count]
  */
-struct virtio_usb_dev_cmd_ep_info {
+struct virtio_usb_dev_ep_info {
 	__le16 types; /* supported type bit map (1 << VIRTIO_USB_EP_XXX) */
 	__le16 directions; /* supported direction bit map (1 << VIRTIO_USB_DIR_XXX) */
 	__le16 maxpacket_limit;
 	__le16 max_streams;
+	__u8 name[16];
 };
 
 /*******************************************************************************
  * DEVICE EVENT MESSAGES
  */
-#define VIRTIO_USB_EVT_DEV_CONNECTED 0
+#define VIRTIO_USB_EVT_DEV_BIND 0
 #define VIRTIO_USB_EVT_DEV_DISCONNECTED 1
 #define VIRTIO_USB_EVT_DEV_SETUP 2
 #define VIRTIO_USB_EVT_DEV_RESET 3
 #define VIRTIO_USB_EVT_DEV_SUSPEND 4
 #define VIRTIO_USB_EVT_DEV_RESUME 5
+#define VIRTIO_USB_EVT_DEV_UNBIND 6
 
 struct virtio_usb_dev_event {
 	__le32 code; /* VIRTIO_USB_EVT_DEV_XXX */
-	__u8 padding[12];
+	__le16 port; /* Device ID */
+	__u8 padding[10];
+};
+
+/* VIRTIO_USB_EVT_DEV_BIND */
+struct virtio_usb_dev_bind_event {
+	__le32 code; /* VIRTIO_USB_EVT_DEV_BIND */
+	__le16 port; /* Device ID */
+	__u8 max_speed; /* enum usb_device_speed */
+	__u8 padding[9];
 };
 
 /* VIRTIO_USB_EVT_DEV_SETUP */
 struct virtio_usb_dev_setup_event {
 	__le32 code; /* VIRTIO_USB_EVT_DEV_SETUP */
+	__le16 port; /* Device ID */
 	__u8 setup[8]; /* setup packet contents */
-	__u8 padding[4];
+	__u8 padding[2];
 };
 
 /*******************************************************************************
