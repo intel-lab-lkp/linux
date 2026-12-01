@@ -152,9 +152,9 @@ static void dma_buf_io_ctx_shutdown(struct dma_buf_io_ctx *ctx)
  * @out_ctx:	[out]	resulting ctx
  *
  * Create a new I/O context from the given DMA buffer for the given file.
- * It only works with files implementing ->init_dma_buf_io_ctx and fails
- * with -EOPNOTSUPP otherwise. Once created, the user can create a map
- * and use it to issue I/O, such as read/write requests, to @file.
+ * The file must be opened with O_DIRECT and have a non-zero dma-buf I/O
+ * tag. Once created, the user can create a map and use it to issue I/O to
+ * any file with the same tag.
  */
 int dma_buf_io_ctx_create(struct file *file,
 			   struct dma_buf *dmabuf,
@@ -165,6 +165,10 @@ int dma_buf_io_ctx_create(struct file *file,
 	int ret;
 
 	if (!file->f_op->init_dma_buf_io_ctx)
+		return -EOPNOTSUPP;
+	if (!(file->f_flags & O_DIRECT))
+		return -EINVAL;
+	if (!dma_buf_io_file_tag(file))
 		return -EOPNOTSUPP;
 
 	ctx = kzalloc_obj(*ctx);
@@ -186,6 +190,12 @@ int dma_buf_io_ctx_create(struct file *file,
 			 !ctx->dev_ops->unmap ||
 			 !ctx->dev_ops->release))
 		return -EINVAL;
+	if (WARN_ON_ONCE(!ctx->importer_tag)) {
+		ctx->dev_ops->release(ctx);
+		dma_buf_put(dmabuf);
+		kfree(ctx);
+		return -EINVAL;
+	}
 
 	*out_ctx = ctx;
 	return 0;
