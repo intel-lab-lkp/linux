@@ -937,6 +937,20 @@ static struct usb_power_delivery_capabilities *ucsi_get_pd_caps(struct ucsi_conn
 	if (ret <= 0)
 		return ERR_PTR(ret);
 
+	/*
+	 * USB PD requires Source and Sink Capabilities to start with a vSafe5V
+	 * Fixed Supply PDO. Do not expose a list that does not.
+	 */
+	if (pd_caps.pdo[0] &&
+	    (pdo_type(pd_caps.pdo[0]) != PDO_TYPE_FIXED ||
+	     pdo_fixed_voltage(pd_caps.pdo[0]) != VSAFE5V)) {
+		dev_warn(con->ucsi->dev,
+			 FW_BUG "con%d: %s %s PDO 1 is not vSafe5V (0x%08x), ignoring\n",
+			 con->num, is_partner ? "partner" : "port",
+			 is_source(role) ? "source" : "sink", pd_caps.pdo[0]);
+		return NULL;
+	}
+
 	if (ret < PDO_MAX_OBJECTS)
 		pd_caps.pdo[ret] = 0;
 
