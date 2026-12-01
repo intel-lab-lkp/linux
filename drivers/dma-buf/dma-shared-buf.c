@@ -6,6 +6,8 @@
 #include <linux/dma-shared-buf.h>
 #include <linux/align.h>
 #include <linux/iommu.h>
+#include <linux/export.h>
+#include <linux/mm.h>
 #include <linux/overflow.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/scatterlist.h>
@@ -293,3 +295,54 @@ void dma_addr_list_free_sgt(struct sg_table *sgt)
 	sgt->orig_nents = sgt->nents;
 	sg_free_table(sgt);
 }
+
+/**
+ * dma_shared_buf_from_pages - A dma_shared_buf for an array of pages
+ * @pages: The pages, in order
+ * @nr_pages: Number of entries in @pages
+ *
+ * Builds the dma_shared_buf for memory its owner holds as an array of pages.
+ * Adjacent pages are merged into one range and it has no p2pdma provider and no
+ * DMA attributes, which the caller may set afterwards. The pages must stay
+ * where they are for as long as the dma_shared_buf is in use.
+ *
+ * Returns: the dma_shared_buf, which the caller frees with kvfree(), or a
+ * negative error value wrapped into a pointer.
+ */
+struct dma_shared_buf *dma_shared_buf_from_pages(struct page **pages,
+						 unsigned long nr_pages)
+{
+	struct dma_shared_buf *shared_buf;
+	struct phys_vec *vec = NULL;
+	size_t nr_ranges = 0;
+	unsigned long i;
+
+	if (!nr_pages)
+		return ERR_PTR(-EINVAL);
+
+	for (i = 0; i < nr_pages; i++)
+		if (!i || page_to_pfn(pages[i]) != page_to_pfn(pages[i - 1]) + 1)
+			nr_ranges++;
+
+	shared_buf = kvmalloc(struct_size(shared_buf, ranges, nr_ranges),
+			      GFP_KERNEL);
+	if (!shared_buf)
+		return ERR_PTR(-ENOMEM);
+
+	shared_buf->provider = NULL;
+	shared_buf->attrs = 0;
+	shared_buf->size = (size_t)nr_pages << PAGE_SHIFT;
+	shared_buf->nr_ranges = nr_ranges;
+
+	for (i = 0; i < nr_pages; i++) {
+		if (!i || page_to_pfn(pages[i]) != page_to_pfn(pages[i - 1]) + 1) {
+			vec = vec ? vec + 1 : shared_buf->ranges;
+			vec->paddr = page_to_phys(pages[i]);
+			vec->len = 0;
+		}
+		vec->len += PAGE_SIZE;
+	}
+
+	return shared_buf;
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_from_pages, "DMA_BUF");

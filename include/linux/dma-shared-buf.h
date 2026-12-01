@@ -11,6 +11,7 @@
 
 struct iommu_domain;
 struct p2pdma_provider;
+struct page;
 struct sg_table;
 
 /**
@@ -81,5 +82,7 @@ int dma_shared_buf_iommu_map(const struct dma_shared_buf *shared_buf,
 int dma_addr_list_to_sgt(struct sg_table *sgt,
 			 const struct dma_addr_list *addrs);
 void dma_addr_list_free_sgt(struct sg_table *sgt);
+struct dma_shared_buf *dma_shared_buf_from_pages(struct page **pages,
+						 unsigned long nr_pages);
 
 #endif /* _LINUX_DMA_SHARED_BUF_H */
