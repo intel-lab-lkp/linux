@@ -1561,6 +1561,14 @@ put_enable_handle:
 	return ret;
 }
 
+static void wcn36xx_platform_release_resources(struct wcn36xx *wcn)
+{
+	iounmap(wcn->dxe_base);
+	iounmap(wcn->ccu_base);
+	qcom_smem_state_put(wcn->tx_rings_empty_state);
+	qcom_smem_state_put(wcn->tx_enable_state);
+}
+
 static int wcn36xx_probe(struct platform_device *pdev)
 {
 	struct ieee80211_hw *hw;
@@ -1634,13 +1642,12 @@ static int wcn36xx_probe(struct platform_device *pdev)
 	wcn36xx_init_ieee80211(wcn);
 	ret = ieee80211_register_hw(wcn->hw);
 	if (ret)
-		goto out_unmap;
+		goto out_free_res;
 
 	return 0;
 
-out_unmap:
-	iounmap(wcn->ccu_base);
-	iounmap(wcn->dxe_base);
+out_free_res:
+	wcn36xx_platform_release_resources(wcn);
 out_destroy_ept:
 	rpmsg_destroy_ept(wcn->smd_channel);
 out_wq:
@@ -1659,13 +1666,9 @@ static void wcn36xx_remove(struct platform_device *pdev)
 
 	ieee80211_unregister_hw(hw);
 
-	qcom_smem_state_put(wcn->tx_enable_state);
-	qcom_smem_state_put(wcn->tx_rings_empty_state);
+	wcn36xx_platform_release_resources(wcn);
 
 	rpmsg_destroy_ept(wcn->smd_channel);
-
-	iounmap(wcn->dxe_base);
-	iounmap(wcn->ccu_base);
 
 	__skb_queue_purge(&wcn->amsdu);
 
