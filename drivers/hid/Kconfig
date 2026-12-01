@@ -296,6 +296,17 @@ config HID_CMEDIA
 	Support for CMedia CM6533 HID audio jack controls
         and HS100B mute buttons.
 
+config HID_COMPX
+	tristate "Compx 2.4 GHz mouse receivers"
+	depends on USB_HID
+	select POWER_SUPPLY
+	help
+	Support for the battery level of mice that use a Compx 2.4 GHz
+	receiver, sold with Ajazz, Delux, Genesis, Inphic and other mice.
+
+	To compile this driver as a module, choose M here: the module will
+	be called hid-compx.
+
 config HID_CP2112
 	tristate "Silicon Labs CP2112 HID USB-to-SMBus Bridge support"
 	depends on USB_HID && HIDRAW && I2C && GPIOLIB
