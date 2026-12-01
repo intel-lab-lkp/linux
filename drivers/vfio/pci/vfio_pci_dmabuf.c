@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES.
  */
-#include <linux/dma-buf-mapping.h>
+#include <linux/dma-buf.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/dma-resv.h>
 
@@ -47,37 +47,42 @@ static void vfio_pci_dma_buf_done(struct kref *kref)
 	complete(&priv->comp);
 }
 
-static struct sg_table *
-vfio_pci_dma_buf_map(struct dma_buf_attachment *attachment,
-		     enum dma_data_direction dir)
+static struct dma_shared_buf *
+vfio_pci_dma_buf_map_dma_shared_buf(struct dma_buf_attachment *attachment)
 {
 	struct vfio_pci_dma_buf *priv = attachment->dmabuf->priv;
-	struct sg_table *ret;
+	struct dma_shared_buf *shared_buf;
 
 	dma_resv_assert_held(priv->dmabuf->resv);
 
 	if (priv->revoked)
 		return ERR_PTR(-ENODEV);
 
-	ret = dma_buf_phys_vec_to_sgt(attachment, priv->provider,
-				      priv->phys_vec, priv->nr_ranges,
-				      priv->size, dir);
-	if (IS_ERR(ret))
-		return ret;
+	shared_buf = kvmalloc(struct_size(shared_buf, ranges, priv->nr_ranges),
+			      GFP_KERNEL);
+	if (!shared_buf)
+		return ERR_PTR(-ENOMEM);
+
+	shared_buf->provider = priv->provider;
+	shared_buf->attrs = 0;
+	shared_buf->size = priv->size;
+	shared_buf->nr_ranges = priv->nr_ranges;
+	memcpy(shared_buf->ranges, priv->phys_vec,
+	       sizeof(shared_buf->ranges[0]) * priv->nr_ranges);
 
 	kref_get(&priv->kref);
-	return ret;
+	return shared_buf;
 }
 
-static void vfio_pci_dma_buf_unmap(struct dma_buf_attachment *attachment,
-				   struct sg_table *sgt,
-				   enum dma_data_direction dir)
+static void
+vfio_pci_dma_buf_unmap_dma_shared_buf(struct dma_buf_attachment *attachment,
+				      struct dma_shared_buf *shared_buf)
 {
 	struct vfio_pci_dma_buf *priv = attachment->dmabuf->priv;
 
 	dma_resv_assert_held(priv->dmabuf->resv);
 
-	dma_buf_free_sgt(attachment, sgt, dir);
+	kvfree(shared_buf);
 	kref_put(&priv->kref, vfio_pci_dma_buf_done);
 }
 
@@ -101,8 +106,8 @@ static void vfio_pci_dma_buf_release(struct dma_buf *dmabuf)
 
 static const struct dma_buf_ops vfio_pci_dmabuf_ops = {
 	.attach = vfio_pci_dma_buf_attach,
-	.map_dma_buf = vfio_pci_dma_buf_map,
-	.unmap_dma_buf = vfio_pci_dma_buf_unmap,
+	.map_dma_shared_buf = vfio_pci_dma_buf_map_dma_shared_buf,
+	.unmap_dma_shared_buf = vfio_pci_dma_buf_unmap_dma_shared_buf,
 	.release = vfio_pci_dma_buf_release,
 };
 
