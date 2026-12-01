@@ -856,9 +856,11 @@ int rtc_irq_set_freq(struct rtc_device *rtc, int freq)
 }
 
 /**
- * rtc_timer_enqueue - Adds a rtc_timer to the rtc_device timerqueue
+ * __rtc_timer_enqueue - Adds a rtc_timer to the rtc_device timerqueue
  * @rtc: rtc device
  * @timer: timer being added.
+ * @fail_if_past: return -ETIME for a timer that has already expired
+ *	instead of expiring it from the work queue
  *
  * Enqueues a timer onto the rtc devices timerqueue and sets
  * the next alarm event appropriately.
@@ -867,7 +869,8 @@ int rtc_irq_set_freq(struct rtc_device *rtc, int freq)
  *
  * Must hold ops_lock for proper serialization of timerqueue
  */
-static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
+static int __rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer,
+			       bool fail_if_past)
 {
 	struct timerqueue_node *next = timerqueue_getnext(&rtc->timerqueue);
 	struct rtc_time tm;
@@ -878,8 +881,11 @@ static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
 	if (err)
 		return err;
 
-	timer->enabled = 1;
 	now = rtc_tm_to_ktime(tm);
+	if (fail_if_past && timer->node.expires <= now)
+		return -ETIME;
+
+	timer->enabled = 1;
 
 	/* Skip over expired timers */
 	while (next) {
@@ -897,6 +903,10 @@ static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
 		alarm.enabled = 1;
 		err = __rtc_set_alarm(rtc, &alarm);
 		if (err == -ETIME) {
+			if (fail_if_past) {
+				rtc_timer_remove(rtc, timer);
+				return err;
+			}
 			pm_stay_awake(rtc->dev.parent);
 			schedule_work(&rtc->irqwork);
 		} else if (err) {
@@ -907,6 +917,11 @@ static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
 		}
 	}
 	return 0;
+}
+
+static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer)
+{
+	return __rtc_timer_enqueue(rtc, timer, false);
 }
 
 static void rtc_alarm_disable(struct rtc_device *rtc)
@@ -1060,7 +1075,8 @@ void rtc_timer_init(struct rtc_timer *timer, void (*f)(struct rtc_device *r),
  * @ expires: time at which to expire the timer
  * @ period: period that the timer will recur
  *
- * Kernel interface to set an rtc_timer
+ * Kernel interface to set an rtc_timer. Returns -ETIME and leaves the
+ * timer stopped if @expires has already passed.
  */
 int rtc_timer_start(struct rtc_device *rtc, struct rtc_timer *timer,
 		    ktime_t expires, ktime_t period)
@@ -1074,7 +1090,7 @@ int rtc_timer_start(struct rtc_device *rtc, struct rtc_timer *timer,
 	timer->node.expires = expires;
 	timer->period = period;
 
-	ret = rtc_timer_enqueue(rtc, timer);
+	ret = __rtc_timer_enqueue(rtc, timer, true);
 
 	mutex_unlock(&rtc->ops_lock);
 	return ret;
