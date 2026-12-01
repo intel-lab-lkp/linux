@@ -392,56 +392,63 @@ static void qcom_labibb_stop_works(void *data)
  */
 static int qcom_labibb_setup_ocp_irq(struct labibb_regulator *vreg)
 {
-	u32 irq_flags = IRQF_ONESHOT;
-	int ret;
+	u32 irq_flags = IRQF_ONESHOT | IRQF_NO_AUTOEN;
+	int ret, cleanup_ret;
 
 	lockdep_assert_held(&vreg->ocp_lock);
 
 	if (vreg->shutting_down)
 		return -ESHUTDOWN;
 
-	if (!vreg->ocp_requested)
+	if (!vreg->ocp_requested || vreg->ocp_irq_done)
 		return 0;
 
-	if (!vreg->ocp_irq_done) {
-		/* IRQ polarities - LAB: trigger-low, IBB: trigger-high */
-		switch (vreg->type) {
-		case QCOM_LAB_TYPE:
-			irq_flags |= IRQF_TRIGGER_LOW;
-			break;
-		case QCOM_IBB_TYPE:
-			irq_flags |= IRQF_TRIGGER_HIGH;
-			break;
-		default:
-			return -EINVAL;
-		}
-
-		/*
-		 * The interrupt is owned and released by the cleanup
-		 * action, so its name has to outlive the interrupt:
-		 * devres would release a name allocated here before the
-		 * action runs, while vreg->desc.name is owned by the
-		 * driver data.
-		 */
-		ret = request_threaded_irq(vreg->ocp_irq, NULL,
-					   qcom_labibb_ocp_isr, irq_flags,
-					   vreg->desc.name, vreg);
-		if (ret)
-			return ret;
-
-		vreg->ocp_irq_done = true;
+	/* IRQ polarities - LAB: trigger-low, IBB: trigger-high */
+	switch (vreg->type) {
+	case QCOM_LAB_TYPE:
+		irq_flags |= IRQF_TRIGGER_LOW;
+		break;
+	case QCOM_IBB_TYPE:
+		irq_flags |= IRQF_TRIGGER_HIGH;
+		break;
+	default:
+		return -EINVAL;
 	}
 
 	/*
-	 * Enable the hardware source only once a handler exists, and turn
-	 * it back off if that failed, so that a later attempt can retry
-	 * without leaving the source enabled on its own.
+	 * The interrupt is owned and released by the cleanup action, so
+	 * its name has to outlive the interrupt: devres would release a
+	 * name allocated here before the action runs, while
+	 * vreg->desc.name is owned by the driver data.
+	 *
+	 * Request with IRQF_NO_AUTOEN so the handler cannot run before
+	 * the hardware source is enabled, allowing local free_irq() on
+	 * hardware enable failure without racing with the ISR or worker.
+	 */
+	ret = request_threaded_irq(vreg->ocp_irq, NULL,
+				   qcom_labibb_ocp_isr, irq_flags,
+				   vreg->desc.name, vreg);
+	if (ret)
+		return ret;
+
+	/*
+	 * Best-effort hardware disable on failure: a failed regmap write
+	 * does not guarantee the hardware state remained unchanged.
 	 */
 	ret = qcom_labibb_ocp_hw_enable(vreg->rdev);
-	if (ret)
-		qcom_labibb_ocp_hw_disable(vreg->rdev);
+	if (ret) {
+		cleanup_ret = qcom_labibb_ocp_hw_disable(vreg->rdev);
+		if (cleanup_ret)
+			dev_warn(vreg->dev,
+				 "Failed to disable OCP IRQ source: %d\n",
+				 cleanup_ret);
+		free_irq(vreg->ocp_irq, vreg);
+		return ret;
+	}
 
-	return ret;
+	vreg->ocp_irq_done = true;
+	enable_irq(vreg->ocp_irq);
+	return 0;
 }
 
 static int qcom_labibb_set_ocp(struct regulator_dev *rdev, int lim,
