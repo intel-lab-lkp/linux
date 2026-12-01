@@ -651,6 +651,11 @@ static void uvcg_video_pump(struct work_struct *work)
 			break;
 		}
 
+		/* Buffer payload size may predate the current request size. */
+		if (!is_bulk)
+			buf->req_payload_size = min(buf->req_payload_size,
+						video->req_size);
+
 		video->encode(req, video, buf);
 
 		spin_unlock_irqrestore(&queue->irqlock, flags);
