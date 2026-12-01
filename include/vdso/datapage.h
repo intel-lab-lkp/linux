@@ -4,10 +4,9 @@
 
 #ifndef __ASSEMBLER__
 
-#include <linux/types.h>
+#include <vdso/types.h>
 
 #include <uapi/linux/bits.h>
-#include <uapi/linux/time.h>
 
 #include <vdso/align.h>
 #include <vdso/bits.h>

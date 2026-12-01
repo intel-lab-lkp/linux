@@ -2,8 +2,7 @@
 #ifndef _VDSO_AUXCLOCK_H
 #define _VDSO_AUXCLOCK_H
 
-#include <uapi/linux/time.h>
-#include <uapi/linux/types.h>
+#include <vdso/types.h>
 
 static __always_inline u64 aux_clock_resolution_ns(void)
 {
