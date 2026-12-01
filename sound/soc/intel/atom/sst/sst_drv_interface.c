@@ -214,6 +214,10 @@ static int sst_cdev_close(struct device *dev, unsigned int str_id)
 	retval = sst_free_stream(ctx, str_id);
 	stream->compr_cb_param = NULL;
 	stream->compr_cb = NULL;
+	stream->drain_cb_param = NULL;
+	stream->drain_notify = NULL;
+	stream->pipe_id = PIPE_RSVD;
+	synchronize_irq(ctx->irq_num);
 
 	if (retval)
 		dev_err(dev, "free stream returned err %d\n", retval);

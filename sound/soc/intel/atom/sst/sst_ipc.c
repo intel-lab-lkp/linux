@@ -283,6 +283,10 @@ static void process_fw_async_msg(struct intel_sst_drv *sst_drv_ctx,
 		str_id = get_stream_id_mrfld(sst_drv_ctx, pipe_id);
 		if (str_id > 0) {
 			stream = &sst_drv_ctx->streams[str_id];
+			/* Only a running stream can complete a drain; after close the
+			 * cstream the callback would touch is gone */
+			if (stream->status != STREAM_RUNNING)
+				break;
 			if (stream->drain_notify)
 				stream->drain_notify(stream->drain_cb_param);
 		}
