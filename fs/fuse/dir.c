@@ -2220,7 +2220,19 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	    attr->ia_valid &
 			(ATTR_MODE | ATTR_UID | ATTR_GID | ATTR_MTIME_SET |
 			 ATTR_TIMES_SET)) {
+		errseq_t since = filemap_sample_wb_err(inode->i_mapping);
+
 		err = write_inode_now(inode, true);
+		if (err && filemap_check_wb_err(inode->i_mapping, since)) {
+			/*
+			 * The data failed to reach the server. That failure
+			 * belongs to the file's data, not to this change of its
+			 * attributes: leave it on the mapping for fsync() and
+			 * close() to report, and go on with the change.
+			 */
+			mapping_set_error(inode->i_mapping, err);
+			err = 0;
+		}
 		if (err)
 			goto unlock;
 
