@@ -87,6 +87,7 @@ struct mmc_queue {
 	bool			busy;
 	bool			recovery_needed;
 	bool			in_recovery;
+	bool			cqe_recovery_reset;
 	bool			rw_wait;
 	bool			waiting;
 	struct work_struct	recovery_work;
