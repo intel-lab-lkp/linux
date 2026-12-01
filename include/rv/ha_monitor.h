@@ -186,7 +186,8 @@ static inline void ha_monitor_init_env(struct da_monitor *da_mon)
 	struct ha_monitor *ha_mon = to_ha_monitor(da_mon);
 
 	ha_monitor_reset_all_stored(ha_mon);
-	ha_setup_timer(ha_mon);
+	if (!da_monitor_started(da_mon))
+		ha_setup_timer(ha_mon);
 }
 
 /*
@@ -201,7 +202,7 @@ static inline void ha_monitor_reset_env(struct da_monitor *da_mon)
 {
 	struct ha_monitor *ha_mon = to_ha_monitor(da_mon);
 
-	if (likely(da_monitoring(da_mon)))
+	if (likely(da_monitor_started(da_mon)))
 		ha_cancel_timer(ha_mon);
 }
 
@@ -249,7 +250,8 @@ static void ha_handle_sched_process_exit(void *data, struct task_struct *p,
 {
 	struct da_monitor *da_mon = da_get_monitor(p);
 
-	if (likely(da_monitoring(da_mon))) {
+	WRITE_ONCE(da_mon->dead, true);
+	if (likely(da_monitor_started(da_mon))) {
 		da_monitor_reset(da_mon);
 		ha_cancel_timer_sync(to_ha_monitor(da_mon));
 	}

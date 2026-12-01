@@ -97,6 +97,32 @@ static inline void da_monitor_reset_state(struct da_monitor *da_mon)
 }
 
 /*
+ * da_monitor_reset_init - reset a monitor and clear the startup flags
+ */
+static inline void da_monitor_reset_init(struct da_monitor *da_mon)
+{
+	WRITE_ONCE(da_mon->started, false);
+	WRITE_ONCE(da_mon->dead, false);
+	da_monitor_reset_state(da_mon);
+}
+
+/*
+ * da_monitor_started - returns true once da_monitor_start() ran
+ */
+static inline bool da_monitor_started(struct da_monitor *da_mon)
+{
+	return READ_ONCE(da_mon->started);
+}
+
+/*
+ * da_monitor_dead - returns true once the monitor storage is being destroyed
+ */
+static inline bool da_monitor_dead(struct da_monitor *da_mon)
+{
+	return READ_ONCE(da_mon->dead);
+}
+
+/*
  * da_monitor_reset - reset a monitor and setting it to init state
  */
 static inline void da_monitor_reset(struct da_monitor *da_mon)
@@ -115,6 +141,7 @@ static inline void da_monitor_start(struct da_monitor *da_mon)
 {
 	da_mon->curr_state = model_get_initial_state();
 	da_monitor_init_hook(da_mon);
+	WRITE_ONCE(da_mon->started, true);
 	/* Pairs with smp_load_acquire in da_monitoring(). */
 	smp_store_release(&da_mon->monitoring, 1);
 }
@@ -156,6 +183,10 @@ static inline bool da_monitor_handling_event(struct da_monitor *da_mon)
 	if (unlikely(!da_monitoring(da_mon)))
 		return 0;
 
+	/* storage is going away: a stale reader may still resolve it */
+	if (unlikely(da_monitor_dead(da_mon)))
+		return 0;
+
 	return 1;
 }
 
@@ -194,11 +225,11 @@ static void da_monitor_reset_all(void)
 }
 
 /*
- * da_monitor_reset_state_all - reset the single monitor
+ * da_monitor_reset_init_all - reset the single monitor
  */
-static inline void da_monitor_reset_state_all(void)
+static inline void da_monitor_reset_init_all(void)
 {
-	__da_monitor_reset_all(da_monitor_reset_state);
+	__da_monitor_reset_all(da_monitor_reset_init);
 }
 
 /*
@@ -206,7 +237,7 @@ static inline void da_monitor_reset_state_all(void)
  */
 static inline int da_monitor_init(void)
 {
-	da_monitor_reset_state_all();
+	da_monitor_reset_init_all();
 	return 0;
 }
 
@@ -264,11 +295,11 @@ static void da_monitor_reset_all(void)
 }
 
 /*
- * da_monitor_reset_state_all - reset all CPUs' monitor
+ * da_monitor_reset_init_all - reset all CPUs' monitor
  */
-static inline void da_monitor_reset_state_all(void)
+static inline void da_monitor_reset_init_all(void)
 {
-	__da_monitor_reset_all(da_monitor_reset_state);
+	__da_monitor_reset_all(da_monitor_reset_init);
 }
 
 /*
@@ -276,7 +307,7 @@ static inline void da_monitor_reset_state_all(void)
  */
 static inline int da_monitor_init(void)
 {
-	da_monitor_reset_state_all();
+	da_monitor_reset_init_all();
 	return 0;
 }
 
@@ -353,9 +384,9 @@ static void da_monitor_reset_all(void)
 	__da_monitor_reset_all(da_monitor_reset);
 }
 
-static inline void da_monitor_reset_state_all(void)
+static inline void da_monitor_reset_init_all(void)
 {
-	__da_monitor_reset_all(da_monitor_reset_state);
+	__da_monitor_reset_all(da_monitor_reset_init);
 }
 
 /*
@@ -374,7 +405,7 @@ static int da_monitor_init(void)
 
 	task_mon_slot = slot;
 
-	da_monitor_reset_state_all();
+	da_monitor_reset_init_all();
 	return 0;
 }
 
@@ -562,6 +593,7 @@ static inline void da_destroy_storage(da_id_type id)
 
 	if (!mon_storage)
 		return;
+	WRITE_ONCE(mon_storage->rv.da_mon.dead, true);
 	da_monitor_reset_hook(&mon_storage->rv.da_mon);
 	hash_del_rcu(&mon_storage->node);
 	kfree_rcu(mon_storage, rcu);
@@ -582,9 +614,9 @@ static void da_monitor_reset_all(void)
 	__da_monitor_reset_all(da_monitor_reset);
 }
 
-static inline void da_monitor_reset_state_all(void)
+static inline void da_monitor_reset_init_all(void)
 {
-	__da_monitor_reset_all(da_monitor_reset_state);
+	__da_monitor_reset_all(da_monitor_reset_init);
 }
 
 static inline int da_monitor_init(void)
@@ -736,6 +768,8 @@ static inline bool __da_handle_start_event(struct da_monitor *da_mon,
 {
 	if (!da_monitor_enabled())
 		return 0;
+	if (unlikely(da_monitor_dead(da_mon)))
+		return 0;
 	if (unlikely(!da_monitoring(da_mon))) {
 		da_monitor_start(da_mon);
 		return 0;
@@ -750,6 +784,8 @@ static inline bool __da_handle_start_run_event(struct da_monitor *da_mon,
 					       enum events event, da_id_type id)
 {
 	if (!da_monitor_enabled())
+		return 0;
+	if (unlikely(da_monitor_dead(da_mon)))
 		return 0;
 	if (unlikely(!da_monitoring(da_mon)))
 		da_monitor_start(da_mon);

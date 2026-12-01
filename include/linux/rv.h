@@ -26,6 +26,8 @@
  */
 struct da_monitor {
 	bool		monitoring;
+	bool		started;
+	bool		dead;
 	unsigned int	curr_state;
 };
 
