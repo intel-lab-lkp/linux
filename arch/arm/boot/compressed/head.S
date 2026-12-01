@@ -309,7 +309,8 @@ not_angel:
 1:
 #endif /* CONFIG_USE_OF */
 		/* Determine final kernel image address. */
-		add	r4, r0, #TEXT_OFFSET
+		ldr	r3, =TEXT_OFFSET
+		add	r4, r0, r3
 #else
 		ldr	r4, =zreladdr
 #endif
