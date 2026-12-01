@@ -9152,17 +9152,14 @@ static void nft_flowtable_unregister_trans_hook(struct net *net,
 						struct nft_flowtable *flowtable,
 						struct list_head *hook_list)
 {
-	struct nft_trans_hook *trans_hook, *next;
+	struct nft_trans_hook *trans_hook;
 	struct nf_hook_ops *ops;
 	struct nft_hook *hook;
 
-	list_for_each_entry_safe(trans_hook, next, hook_list, list) {
+	list_for_each_entry(trans_hook, hook_list, list) {
 		hook = trans_hook->hook;
 		list_for_each_entry(ops, &hook->ops_list, list)
 			nft_unregister_flowtable_ops(net, ops);
-
-		nft_flowtable_hook_unlink_free_rcu(flowtable, trans_hook->hook);
-		nft_trans_hook_destroy(trans_hook);
 	}
 }
 
@@ -9772,6 +9769,24 @@ err:
 	nfnetlink_set_err(ctx->net, ctx->portid, NFNLGRP_NFTABLES, -ENOBUFS);
 }
 
+static void nft_flowtable_offload_cleanup(struct nft_flowtable *flowtable,
+					  struct nft_hook *hook)
+{
+	struct nf_hook_ops *ops;
+
+	list_for_each_entry(ops, &hook->ops_list, list)
+		flowtable->data.type->cleanup(&flowtable->data, ops->dev);
+}
+
+static void nft_flowtable_hooks_cleanup(struct nft_flowtable *flowtable,
+					struct list_head *hook_list)
+{
+	struct nft_hook *hook;
+
+	list_for_each_entry(hook, hook_list, list)
+		nft_flowtable_offload_cleanup(flowtable, hook);
+}
+
 static void nft_flowtable_hooks_destroy(struct nft_flowtable *flowtable,
 					struct list_head *hook_list)
 {
@@ -10293,6 +10308,18 @@ static void nft_obj_commit_update(const struct nft_ctx *ctx,
 	nft_obj_destroy(ctx, newobj);
 }
 
+static void nft_trans_flowtable_destroy(struct nft_flowtable *flowtable,
+					struct list_head *trans_hook_list)
+{
+	struct nft_trans_hook *trans_hook, *next;
+
+	list_for_each_entry_safe(trans_hook, next, trans_hook_list, list) {
+		nft_flowtable_offload_cleanup(flowtable, trans_hook->hook);
+		nft_flowtable_hook_unlink_free_rcu(flowtable, trans_hook->hook);
+		nft_trans_hook_destroy(trans_hook);
+	}
+}
+
 static void nft_commit_release(struct nft_trans *trans)
 {
 	struct nft_ctx ctx = {
@@ -10333,7 +10360,10 @@ static void nft_commit_release(struct nft_trans *trans)
 		break;
 	case NFT_MSG_DELFLOWTABLE:
 	case NFT_MSG_DESTROYFLOWTABLE:
-		if (!nft_trans_flowtable_update(trans))
+		if (nft_trans_flowtable_update(trans))
+			nft_trans_flowtable_destroy(nft_trans_flowtable(trans),
+						    &nft_trans_flowtable_hooks(trans));
+		else
 			nf_tables_flowtable_destroy(nft_trans_flowtable(trans));
 		break;
 	}
@@ -11348,6 +11378,8 @@ static void nf_tables_abort_release(struct nft_trans *trans)
 		break;
 	case NFT_MSG_NEWFLOWTABLE:
 		if (nft_trans_flowtable_update(trans)) {
+			nft_flowtable_hooks_cleanup(nft_trans_flowtable(trans),
+						    &nft_trans_flowtable_hooks(trans));
 			nft_flowtable_hooks_destroy(nft_trans_flowtable(trans),
 						    &nft_trans_flowtable_hooks(trans));
 		} else {

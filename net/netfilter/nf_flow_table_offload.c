@@ -1268,6 +1268,17 @@ static int nf_flow_table_offload_cmd(struct flow_block_offload *bo,
 	return 0;
 }
 
+void nf_flow_table_offload_cleanup(struct nf_flowtable *flowtable,
+				   struct net_device *dev)
+{
+	if (!nf_flowtable_hw_offload(flowtable))
+		return;
+
+	nf_flow_table_offload_flush(flowtable);
+	nf_flow_table_gc_cleanup(flowtable, dev);
+}
+EXPORT_SYMBOL_GPL(nf_flow_table_offload_cleanup);
+
 int nf_flow_table_offload_setup(struct nf_flowtable *flowtable,
 				struct net_device *dev,
 				enum flow_block_command cmd)
