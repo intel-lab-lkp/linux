@@ -8,7 +8,6 @@
 #include <linux/platform_device.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-event.h>
-#include <media/imx.h>
 #include "imx-media.h"
 
 static inline struct imx_media_dev *notifier2dev(struct v4l2_async_notifier *n)

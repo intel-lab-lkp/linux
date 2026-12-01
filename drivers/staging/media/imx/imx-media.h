@@ -234,16 +234,6 @@ struct imx_media_dev *imx_media_dev_init(struct device *dev,
 int imx_media_dev_notifier_register(struct imx_media_dev *imxmd,
 				    const struct v4l2_async_notifier_operations *ops);
 
-/* imx-media-fim.c */
-struct imx_media_fim;
-void imx_media_fim_eof_monitor(struct imx_media_fim *fim, ktime_t timestamp);
-void imx_media_fim_set_stream(struct imx_media_fim *fim,
-			      const struct v4l2_fract *frame_interval,
-			      bool on);
-int imx_media_fim_add_controls(struct imx_media_fim *fim);
-struct imx_media_fim *imx_media_fim_init(struct v4l2_subdev *sd);
-void imx_media_fim_free(struct imx_media_fim *fim);
-
 /* imx-media-internal-sd.c */
 int imx_media_register_ipu_internal_subdevs(struct imx_media_dev *imxmd,
 					    struct v4l2_subdev *csi);

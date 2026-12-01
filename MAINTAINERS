@@ -16780,8 +16780,6 @@ T:	git git://linuxtv.org/media.git
 F:	Documentation/admin-guide/media/imx.rst
 F:	Documentation/devicetree/bindings/media/fsl,imx6-mipi-csi2.yaml
 F:	drivers/staging/media/imx/
-F:	include/linux/imx-media.h
-F:	include/media/imx.h
 
 MEDIA DRIVERS FOR FREESCALE IMX7/8
 M:	Laurent Pinchart <laurent.pinchart@ideasonboard.com>

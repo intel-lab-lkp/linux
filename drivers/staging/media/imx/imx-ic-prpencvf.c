@@ -19,7 +19,6 @@
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mc.h>
 #include <media/v4l2-subdev.h>
-#include <media/imx.h>
 #include "imx-media.h"
 #include "imx-ic.h"
 

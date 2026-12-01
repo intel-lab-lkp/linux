@@ -98,9 +98,6 @@ Some of the features of this driver include:
   CSI. There is also support in the future for sending frames to the
   VDIC from memory buffers via output/mem2mem devices.
 
-- Includes a Frame Interval Monitor (FIM) that can correct vertical sync
-  problems with the ADV718x video decoders.
-
 
 Topology
 --------
@@ -220,8 +217,6 @@ or unqualified interlaced). The capture interface will enforce the same
 field order as the source pad field order (interlaced-bt if source pad
 is seq-bt, interlaced-tb if source pad is seq-tb).
 
-For events produced by ipuX_csiY, see ref:`imx_api_ipuX_csiY`.
-
 Cropping in ipuX_csiY
 ---------------------
 
@@ -265,11 +260,6 @@ rate by half at the IDMAC output source pad:
 
    media-ctl -V "'ipu1_csi0':0[fmt:UYVY2X8/640x480@1/60]"
    media-ctl -V "'ipu1_csi0':2[fmt:UYVY2X8/640x480@1/30]"
-
-Frame Interval Monitor in ipuX_csiY
------------------------------------
-
-See ref:`imx_api_FIM`.
 
 ipuX_vdic
 ---------
@@ -395,8 +385,7 @@ Usage Notes
 -----------
 
 Controls for pipeline entities are accessed through their subdev device
-nodes. For example, the FIM controls are available from the ipuX_csiY
-subdevs.
+nodes.
 
 The following are specific usage notes for the Sabre* reference
 boards:
@@ -690,8 +679,6 @@ File list
 ---------
 
 drivers/staging/media/imx/
-include/media/imx.h
-include/linux/imx-media.h
 
 References
 ----------

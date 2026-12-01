@@ -20,7 +20,6 @@
 #include <media/v4l2-subdev.h>
 #include <media/videobuf2-dma-contig.h>
 #include <video/imx-ipu-v3.h>
-#include <media/imx.h>
 #include "imx-media.h"
 
 /*
@@ -62,7 +61,6 @@ struct csi_priv {
 
 	/* the video device at IDMAC output pad */
 	struct imx_media_video_dev *vdev;
-	struct imx_media_fim *fim;
 	int csi_id;
 	int smfc_id;
 
@@ -307,10 +305,6 @@ static irqreturn_t csi_idmac_eof_interrupt(int irq, void *dev_id)
 		priv->last_eof = false;
 		goto unlock;
 	}
-
-	if (priv->fim)
-		/* call frame interval monitor */
-		imx_media_fim_eof_monitor(priv->fim, ktime_get());
 
 	csi_vb2_buf_done(priv);
 
@@ -770,7 +764,7 @@ static void csi_set_src(struct csi_priv *priv,
 static int csi_start(struct csi_priv *priv)
 {
 	struct v4l2_mbus_config mbus_cfg = { .type = 0 };
-	struct v4l2_fract *input_fi, *output_fi;
+	struct v4l2_fract *input_fi;
 	int ret;
 
 	ret = csi_get_upstream_mbus_config(priv, &mbus_cfg);
@@ -781,7 +775,6 @@ static int csi_start(struct csi_priv *priv)
 	}
 
 	input_fi = &priv->frame_interval[CSI_SINK_PAD];
-	output_fi = &priv->frame_interval[priv->active_output_pad];
 
 	csi_set_src(priv, &mbus_cfg);
 
@@ -812,21 +805,14 @@ static int csi_start(struct csi_priv *priv)
 	if (ret)
 		goto idmac_stop;
 
-	/* start the frame interval monitor */
-	if (priv->fim && priv->dest == IPU_CSI_DEST_IDMAC)
-		imx_media_fim_set_stream(priv->fim, output_fi, true);
-
 	ret = ipu_csi_enable(priv->csi);
 	if (ret) {
 		v4l2_err(&priv->sd, "CSI enable error: %d\n", ret);
-		goto fim_off;
+		goto idmac_stop;
 	}
 
 	return 0;
 
-fim_off:
-	if (priv->fim && priv->dest == IPU_CSI_DEST_IDMAC)
-		imx_media_fim_set_stream(priv->fim, NULL, false);
 idmac_stop:
 	if (priv->dest == IPU_CSI_DEST_IDMAC)
 		csi_idmac_stop(priv);
@@ -850,13 +836,8 @@ static void csi_stop(struct csi_priv *priv)
 	/* stop upstream */
 	v4l2_subdev_call(priv->src_sd, video, s_stream, 0);
 
-	if (priv->dest == IPU_CSI_DEST_IDMAC) {
+	if (priv->dest == IPU_CSI_DEST_IDMAC)
 		csi_idmac_stop(priv);
-
-		/* stop the frame interval monitor */
-		if (priv->fim)
-			imx_media_fim_set_stream(priv->fim, NULL, false);
-	}
 }
 
 static const struct csi_skip_desc csi_skip[12] = {
@@ -1113,12 +1094,6 @@ static int csi_link_setup(struct media_entity *entity,
 		if (!is_media_entity_v4l2_video_device(remote->entity)) {
 			ret = -EINVAL;
 			goto out;
-		}
-
-		if (priv->fim) {
-			ret = imx_media_fim_add_controls(priv->fim);
-			if (ret)
-				goto out;
 		}
 
 		priv->dest = IPU_CSI_DEST_IDMAC;
@@ -1756,17 +1731,6 @@ out:
 	return ret;
 }
 
-static int csi_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
-			       struct v4l2_event_subscription *sub)
-{
-	if (sub->type != V4L2_EVENT_IMX_FRAME_INTERVAL_ERROR)
-		return -EINVAL;
-	if (sub->id != 0)
-		return -EINVAL;
-
-	return v4l2_event_subscribe(fh, sub, 0, NULL);
-}
-
 static int csi_registered(struct v4l2_subdev *sd)
 {
 	struct csi_priv *priv = v4l2_get_subdevdata(sd);
@@ -1809,28 +1773,19 @@ static int csi_registered(struct v4l2_subdev *sd)
 	priv->compose.width = IMX_MEDIA_DEF_PIX_WIDTH;
 	priv->compose.height = IMX_MEDIA_DEF_PIX_HEIGHT;
 
-	priv->fim = imx_media_fim_init(&priv->sd);
-	if (IS_ERR(priv->fim)) {
-		ret = PTR_ERR(priv->fim);
-		goto put_csi;
-	}
-
 	priv->vdev = imx_media_capture_device_init(priv->sd.dev, &priv->sd,
 						   CSI_SRC_PAD_IDMAC, true, false);
 	if (IS_ERR(priv->vdev)) {
 		ret = PTR_ERR(priv->vdev);
-		goto free_fim;
+		goto put_csi;
 	}
 
 	ret = imx_media_capture_device_register(priv->vdev, 0);
 	if (ret)
-		goto free_fim;
+		goto put_csi;
 
 	return 0;
 
-free_fim:
-	if (priv->fim)
-		imx_media_fim_free(priv->fim);
 put_csi:
 	ipu_csi_put(priv->csi);
 	return ret;
@@ -1841,9 +1796,6 @@ static void csi_unregistered(struct v4l2_subdev *sd)
 	struct csi_priv *priv = v4l2_get_subdevdata(sd);
 
 	imx_media_capture_device_unregister(priv->vdev);
-
-	if (priv->fim)
-		imx_media_fim_free(priv->fim);
 
 	if (priv->csi)
 		ipu_csi_put(priv->csi);
@@ -1877,11 +1829,6 @@ static const struct media_entity_operations csi_entity_ops = {
 	.get_fwnode_pad = csi_get_fwnode_pad,
 };
 
-static const struct v4l2_subdev_core_ops csi_core_ops = {
-	.subscribe_event = csi_subscribe_event,
-	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
-};
-
 static const struct v4l2_subdev_video_ops csi_video_ops = {
 	.s_stream = csi_s_stream,
 };
@@ -1900,7 +1847,6 @@ static const struct v4l2_subdev_pad_ops csi_pad_ops = {
 };
 
 static const struct v4l2_subdev_ops csi_subdev_ops = {
-	.core = &csi_core_ops,
 	.video = &csi_video_ops,
 	.pad = &csi_pad_ops,
 };
