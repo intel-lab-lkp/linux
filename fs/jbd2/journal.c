@@ -2588,9 +2588,11 @@ void jbd2_journal_abort(journal_t *journal, int errno)
 
 	/*
 	 * Record errno to the journal super block, so that fsck and jbd2
-	 * layer could realise that a filesystem check is needed.
+	 * layer could realise that a filesystem check is needed.  Skip
+	 * -ESHUTDOWN since no error needs to be recorded on disk.
 	 */
-	jbd2_journal_update_sb_errno(journal);
+	if (errno != -ESHUTDOWN)
+		jbd2_journal_update_sb_errno(journal);
 	mutex_unlock(&journal->j_abort_mutex);
 }
 
