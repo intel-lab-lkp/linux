@@ -1355,6 +1355,8 @@ void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu)
 
 	perf_load_guest_context();
 
+	perf_load_guest_lvtpc(kvm_lapic_get_reg(vcpu->arch.apic, APIC_LVTPC));
+
 	/*
 	 * Explicitly clear PERF_GLOBAL_CTRL, as "loading" the guest's context
 	 * disables all individual counters (if any were enabled), but doesn't
@@ -1367,10 +1369,12 @@ void kvm_mediated_pmu_load(struct kvm_vcpu *vcpu)
 	 * configuring all events to be GUEST_ONLY.  Clear PERF_GLOBAL_CONTROL
 	 * even for SVM to minimize the damage if a perf event is left enabled,
 	 * and to ensure a consistent starting state.
+	 *
+	 * Clear PERF_GLOBAL_CTRL after switching to the guest LVTPC, as the
+	 * host perf NMI handler may set bits in PERF_GLOBAL_CTRL even if events
+	 * are disabled.
 	 */
 	wrmsrq(kvm_pmu_ops.PERF_GLOBAL_CTRL, 0);
-
-	perf_load_guest_lvtpc(kvm_lapic_get_reg(vcpu->arch.apic, APIC_LVTPC));
 
 	kvm_pmu_load_guest_pmcs(vcpu);
 
