@@ -2686,6 +2686,7 @@ static int cma_iw_listen(struct rdma_id_private *id_priv, int backlog)
 	id->tos_set = id_priv->tos_set;
 	mutex_unlock(&id_priv->qp_mutex);
 	id->afonly = id_priv->afonly;
+	id->skip_iwpm = id_priv->skip_iwpm;
 	id_priv->cm_id.iw = id;
 
 	memcpy(&id_priv->cm_id.iw->local_addr, cma_src_addr(id_priv),
@@ -2740,6 +2741,7 @@ static int cma_listen_on_dev(struct rdma_id_private *id_priv,
 		return PTR_ERR(dev_id_priv);
 
 	dev_id_priv->restricted_node_type = id_priv->restricted_node_type;
+	dev_id_priv->skip_iwpm = id_priv->skip_iwpm;
 	dev_id_priv->state = RDMA_CM_ADDR_BOUND;
 	memcpy(cma_src_addr(dev_id_priv), cma_src_addr(id_priv),
 	       rdma_addr_size(cma_src_addr(id_priv)));
@@ -3648,6 +3650,25 @@ int rdma_set_afonly(struct rdma_cm_id *id, int afonly)
 }
 EXPORT_SYMBOL(rdma_set_afonly);
 
+int rdma_set_iwpm(struct rdma_cm_id *id, bool use_iwpm)
+{
+	struct rdma_id_private *id_priv;
+	unsigned long flags;
+	int ret;
+
+	id_priv = container_of(id, struct rdma_id_private, id);
+	spin_lock_irqsave(&id_priv->lock, flags);
+	if (id_priv->state == RDMA_CM_IDLE || id_priv->state == RDMA_CM_ADDR_BOUND) {
+		id_priv->skip_iwpm = !use_iwpm;
+		ret = 0;
+	} else {
+		ret = -EINVAL;
+	}
+	spin_unlock_irqrestore(&id_priv->lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL(rdma_set_iwpm);
+
 static void cma_bind_port(struct rdma_bind_list *bind_list,
 			  struct rdma_id_private *id_priv)
 {
@@ -4465,6 +4486,7 @@ static int cma_connect_iw(struct rdma_id_private *id_priv,
 	cm_id->tos = id_priv->tos;
 	cm_id->tos_set = id_priv->tos_set;
 	mutex_unlock(&id_priv->qp_mutex);
+	cm_id->skip_iwpm = id_priv->skip_iwpm;
 
 	id_priv->cm_id.iw = cm_id;
 

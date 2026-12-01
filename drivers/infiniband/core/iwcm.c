@@ -542,6 +542,13 @@ static int iw_cm_map(struct iw_cm_id *cm_id, bool active)
 	cm_id->m_local_addr = cm_id->local_addr;
 	cm_id->m_remote_addr = cm_id->remote_addr;
 
+	/*
+	 * The upper layer doesn't want to use the port mapper,
+	 * act as if iwpmd is not running.
+	 */
+	if (cm_id->skip_iwpm)
+		return 0;
+
 	strscpy(pm_reg_msg.dev_name, devname);
 	strscpy(pm_reg_msg.if_name, ifname);
 
