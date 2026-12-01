@@ -612,6 +612,18 @@ dma_buf_map_sgt_unlocked(struct dma_buf_attachment *attach,
 void dma_buf_unmap_sgt_unlocked(struct dma_buf_attachment *attach,
 				struct sg_table *sg_table,
 				enum dma_data_direction direction);
+const struct dma_addr_list *
+dma_buf_map_dma_list(struct dma_buf_attachment *attach,
+		     enum dma_data_direction direction);
+void dma_buf_unmap_dma_list(struct dma_buf_attachment *attach,
+			    const struct dma_addr_list *list,
+			    enum dma_data_direction direction);
+const struct dma_addr_list *
+dma_buf_map_dma_list_unlocked(struct dma_buf_attachment *attach,
+			      enum dma_data_direction direction);
+void dma_buf_unmap_dma_list_unlocked(struct dma_buf_attachment *attach,
+				     const struct dma_addr_list *list,
+				     enum dma_data_direction direction);
 
 int dma_buf_mmap(struct dma_buf *, struct vm_area_struct *,
 		 unsigned long);
