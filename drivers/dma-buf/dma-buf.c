@@ -714,9 +714,15 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 	int ret;
 
 	if (WARN_ON(!exp_info->priv || !exp_info->ops
-		    || !exp_info->ops->map_dma_buf
-		    || !exp_info->ops->unmap_dma_buf
 		    || !exp_info->ops->release))
+		return ERR_PTR(-EINVAL);
+
+	/* Exactly one of the two map and unmap pairs */
+	if (WARN_ON(!exp_info->ops->map_dma_buf != !exp_info->ops->unmap_dma_buf ||
+		    !exp_info->ops->map_dma_shared_buf !=
+		    !exp_info->ops->unmap_dma_shared_buf ||
+		    !exp_info->ops->map_dma_buf ==
+		    !exp_info->ops->map_dma_shared_buf))
 		return ERR_PTR(-EINVAL);
 
 	if (WARN_ON(!exp_info->ops->pin != !exp_info->ops->unpin))
@@ -933,6 +939,122 @@ static void dma_buf_unwrap_sg_table(struct sg_table **sg_table)
 	kfree(copy);
 }
 
+/*
+ * Get a list of DMA addresses to program into importing device hardware from an
+ * exporter that provides a dma_shared_buf.
+ */
+static struct dma_addr_list *
+dma_buf_map_list(struct dma_buf_attachment *attach,
+		 enum dma_data_direction dir)
+{
+	struct dma_shared_buf *shared_buf;
+	struct dma_addr_list *addrs;
+
+	dma_resv_assert_held(attach->dmabuf->resv);
+
+	shared_buf = attach->dmabuf->ops->map_dma_shared_buf(attach);
+	if (!shared_buf)
+		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(shared_buf))
+		return ERR_CAST(shared_buf);
+
+	/*
+	 * MMIO goes only to importers prepared for memory without struct
+	 * pages.
+	 */
+	if (shared_buf->provider && !attach->peer2peer) {
+		addrs = ERR_PTR(-EOPNOTSUPP);
+		goto err_unmap_list;
+	}
+
+	addrs = dma_shared_buf_map(attach->dev, shared_buf, dir);
+	if (IS_ERR(addrs))
+		goto err_unmap_list;
+
+	addrs->priv = shared_buf;
+	return addrs;
+
+err_unmap_list:
+	attach->dmabuf->ops->unmap_dma_shared_buf(attach, shared_buf);
+	return addrs;
+}
+
+static void dma_buf_unmap_list(struct dma_buf_attachment *attach,
+			       struct dma_addr_list *addrs,
+			       enum dma_data_direction dir)
+{
+	struct dma_shared_buf *shared_buf = addrs->priv;
+
+	dma_shared_buf_unmap(attach->dev, addrs, dir);
+	attach->dmabuf->ops->unmap_dma_shared_buf(attach, shared_buf);
+}
+
+/**
+ * struct dma_buf_dma - the sg_table the core builds for an exporter that hands
+ *                      out a dma_shared_buf
+ * @sgt: A DMA-only scatterlist over the ranges of @addrs, built by
+ *       dma_addr_list_to_sgt()
+ * @addrs: The DMA addresses the exporter's dma_shared_buf was mapped to
+ */
+struct dma_buf_dma {
+	struct sg_table sgt;
+	struct dma_addr_list *addrs;
+};
+
+/*
+ * The sg_table of an attachment: made by the exporter's map_dma_buf(), or by
+ * the core from the dma_shared_buf its map_dma_shared_buf() hands out.
+ * Importers see no difference.
+ */
+static struct sg_table *
+dma_buf_map_sg_table(struct dma_buf_attachment *attach,
+		     enum dma_data_direction dir)
+{
+	struct dma_buf_dma *dma;
+	int ret;
+
+	if (attach->dmabuf->ops->map_dma_buf)
+		return attach->dmabuf->ops->map_dma_buf(attach, dir);
+
+	dma = kzalloc_obj(*dma);
+	if (!dma)
+		return ERR_PTR(-ENOMEM);
+
+	dma->addrs = dma_buf_map_list(attach, dir);
+	if (IS_ERR(dma->addrs)) {
+		ret = PTR_ERR(dma->addrs);
+		goto err_free;
+	}
+
+	ret = dma_addr_list_to_sgt(&dma->sgt, dma->addrs);
+	if (ret)
+		goto err_unmap;
+	return &dma->sgt;
+
+err_unmap:
+	dma_buf_unmap_list(attach, dma->addrs, dir);
+err_free:
+	kfree(dma);
+	return ERR_PTR(ret);
+}
+
+static void dma_buf_unmap_sg_table(struct dma_buf_attachment *attach,
+				   struct sg_table *sg_table,
+				   enum dma_data_direction dir)
+{
+	struct dma_buf_dma *dma;
+
+	if (attach->dmabuf->ops->unmap_dma_buf) {
+		attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, dir);
+		return;
+	}
+
+	dma = container_of(sg_table, struct dma_buf_dma, sgt);
+	dma_addr_list_free_sgt(&dma->sgt);
+	dma_buf_unmap_list(attach, dma->addrs, dir);
+	kfree(dma);
+}
+
 static inline bool
 dma_buf_attachment_is_dynamic(struct dma_buf_attachment *attach)
 {
@@ -1001,6 +1123,8 @@ dma_buf_pin_on_map(struct dma_buf_attachment *attach)
  *     - &dma_buf_ops.unpin()
  *     - &dma_buf_ops.map_dma_buf()
  *     - &dma_buf_ops.unmap_dma_buf()
+ *     - &dma_buf_ops.map_dma_shared_buf()
+ *     - &dma_buf_ops.unmap_dma_shared_buf()
  *     - &dma_buf_ops.vmap()
  *     - &dma_buf_ops.vunmap()
  *
@@ -1213,7 +1337,7 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 			return ERR_PTR(ret);
 	}
 
-	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
+	sg_table = dma_buf_map_sg_table(attach, direction);
 	if (!sg_table)
 		sg_table = ERR_PTR(-ENOMEM);
 	if (IS_ERR(sg_table))
@@ -1252,7 +1376,7 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 	return sg_table;
 
 error_unmap:
-	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
+	dma_buf_unmap_sg_table(attach, sg_table, direction);
 	sg_table = ERR_PTR(ret);
 
 error_unpin:
@@ -1313,7 +1437,7 @@ void dma_buf_unmap_sgt(struct dma_buf_attachment *attach,
 	dma_resv_assert_held(attach->dmabuf->resv);
 
 	dma_buf_unwrap_sg_table(&sg_table);
-	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
+	dma_buf_unmap_sg_table(attach, sg_table, direction);
 
 	if (dma_buf_pin_on_map(attach))
 		attach->dmabuf->ops->unpin(attach);

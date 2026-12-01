@@ -19,6 +19,7 @@
 #include <linux/scatterlist.h>
 #include <linux/list.h>
 #include <linux/dma-mapping.h>
+#include <linux/dma-shared-buf.h>
 #include <linux/fs.h>
 #include <linux/dma-fence.h>
 #include <linux/wait.h>
@@ -117,8 +118,10 @@ struct dma_buf_ops {
 	 * @map_dma_buf:
 	 *
 	 * This is called by dma_buf_map_sgt() and is used to map a
-	 * shared &dma_buf into device address space, and it is mandatory. It
-	 * can only be called if @attach has been called successfully.
+	 * shared &dma_buf into device address space. It can only be called if
+	 * @attach has been called successfully. An exporter provides either
+	 * this and @unmap_dma_buf or @map_dma_shared_buf and
+	 * @unmap_dma_shared_buf, see there.
 	 *
 	 * This call may sleep, e.g. when the backing storage first needs to be
 	 * allocated, or moved to a location suitable for all currently attached
@@ -174,13 +177,34 @@ struct dma_buf_ops {
 	 * @unmap_dma_buf:
 	 *
 	 * This is called by dma_buf_unmap_sgt() and should unmap and
-	 * release the &sg_table allocated in @map_dma_buf, and it is mandatory.
+	 * release the &sg_table allocated in @map_dma_buf, and goes with it.
 	 * For static dma_buf handling this might also unpin the backing
 	 * storage if this is the last mapping of the DMA buffer.
 	 */
 	void (*unmap_dma_buf)(struct dma_buf_attachment *,
 			      struct sg_table *,
 			      enum dma_data_direction);
+
+	/**
+	 * @map_dma_shared_buf:
+	 *
+	 * The alternative to @map_dma_buf for an exporter that provides a
+	 * dma_shared_buf instead of a sg_table.
+	 *
+	 * Returns the dma_shared_buf, or a negative error value wrapped into a
+	 * pointer.
+	 */
+	struct dma_shared_buf *
+	(*map_dma_shared_buf)(struct dma_buf_attachment *attach);
+
+	/**
+	 * @unmap_dma_shared_buf:
+	 *
+	 * Release a dma_shared_buf returned by @map_dma_shared_buf. The core
+	 * holds none of its addresses once this is called.
+	 */
+	void (*unmap_dma_shared_buf)(struct dma_buf_attachment *attach,
+				     struct dma_shared_buf *shared_buf);
 
 	/* TODO: Add try_map_dma_buf version, to return immed with -EBUSY
 	 * if the call would block.
