@@ -91,18 +91,18 @@ struct adi {
 	int length;
 	int ret;
 	int idx;
-	unsigned char id;
-	char buttons;
-	char axes10;
-	char axes8;
-	signed char pad;
-	char hats;
+	u8 id;
+	u8 buttons;
+	u8 axes10;
+	u8 axes8;
+	s8 pad;
+	u8 hats;
 	char *abs;
 	short *key;
 	char name[ADI_MAX_NAME_LENGTH];
 	char cname[ADI_MAX_CNAME_LENGTH];
 	char phys[ADI_MAX_PHYS_LENGTH];
-	unsigned char data[ADI_MAX_LENGTH];
+	u8 data[ADI_MAX_LENGTH];
 };
 
 struct adi_port {
@@ -364,6 +364,12 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 	i = adi_get_bits(adi, 4);
 
 	if (t & ADI_FLAG_10BIT) {
+		if (i > adi->axes8) {
+			printk(KERN_WARNING "adi: Bad axis split (%d of %d 10-bit)\n",
+			       i, adi->axes8);
+			adi->length = 0;
+			return;
+		}
 		adi->axes10 = adi->axes8 - i;
 		adi->axes8 = i;
 	}
@@ -383,11 +389,14 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 
 	switch (adi->id) {
 		case ADI_ID_TPD:
-			adi->pad = 4;
-			adi->buttons -= 4;
-			break;
 		case ADI_ID_WGP:
-			adi->pad = 0;
+			if (adi->buttons < 4) {
+				printk(KERN_WARNING "adi: Bad button count (%d) for device %#x\n",
+				       adi->buttons, adi->id);
+				adi->length = 0;
+				return;
+			}
+			adi->pad = adi->id == ADI_ID_TPD ? 4 : 0;
 			adi->buttons -= 4;
 			break;
 		default:
