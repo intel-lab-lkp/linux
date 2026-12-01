@@ -16,6 +16,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/debug.h>
 #include <linux/highmem.h>
+#include <linux/hugetlb.h>
 #include <linux/perf_event.h>
 #include <linux/kfence.h>
 
@@ -168,8 +169,8 @@ __do_kernel_fault(struct mm_struct *mm, unsigned long addr, unsigned int fsr,
  * for preempt RT.
  */
 static void
-__do_user_fault(unsigned long addr, unsigned int fsr, unsigned int sig,
-		int code, struct pt_regs *regs)
+__do_user_fault_prepare(unsigned long addr, unsigned int fsr, unsigned int sig,
+			struct pt_regs *regs)
 {
 	struct task_struct *tsk = current;
 
@@ -199,7 +200,22 @@ __do_user_fault(unsigned long addr, unsigned int fsr, unsigned int sig,
 	tsk->thread.address = addr;
 	tsk->thread.error_code = fsr;
 	tsk->thread.trap_no = 14;
+}
+
+static void
+__do_user_fault(unsigned long addr, unsigned int fsr, unsigned int sig,
+		int code, struct pt_regs *regs)
+{
+	__do_user_fault_prepare(addr, fsr, sig, regs);
 	force_sig_fault(sig, code, (void __user *)addr);
+}
+
+static void
+__do_user_fault_mceerr(unsigned long addr, unsigned int fsr, int code,
+		       short lsb, struct pt_regs *regs)
+{
+	__do_user_fault_prepare(addr, fsr, SIGBUS, regs);
+	force_sig_mceerr(code, (void __user *)addr, lsb);
 }
 
 void do_bad_area(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
@@ -501,6 +517,14 @@ bad_area:
 		 */
 		sig = SIGBUS;
 		code = BUS_ADRERR;
+	} else if (fault & (VM_FAULT_HWPOISON_LARGE | VM_FAULT_HWPOISON)) {
+		unsigned int lsb = PAGE_SHIFT;
+
+		if (fault & VM_FAULT_HWPOISON_LARGE)
+			lsb = hstate_index_to_shift(VM_FAULT_GET_HINDEX(fault));
+
+		__do_user_fault_mceerr(addr, fsr, BUS_MCEERR_AR, lsb, regs);
+		return 0;
 	} else {
 		/*
 		 * Something tried to access memory that
