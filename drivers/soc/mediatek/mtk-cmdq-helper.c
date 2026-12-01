@@ -232,11 +232,12 @@ int cmdq_pkt_write_pa(struct cmdq_pkt *pkt, u8 subsys /*unused*/, u32 pa_base,
 {
 	int err;
 
-	err = cmdq_pkt_assign(pkt, CMDQ_THR_SPR_IDX0, CMDQ_ADDR_HIGH(pa_base));
+	err = cmdq_pkt_assign(pkt, CMDQ_THR_SPR_IDX0, CMDQ_ADDR_HIGH(pa_base + offset));
 	if (err < 0)
 		return err;
 
-	return cmdq_pkt_write_s_value(pkt, CMDQ_THR_SPR_IDX0, CMDQ_ADDR_LOW(offset), value);
+	return cmdq_pkt_write_s_value(pkt, CMDQ_THR_SPR_IDX0,
+				      CMDQ_ADDR_LOW(pa_base + offset), value);
 }
 EXPORT_SYMBOL(cmdq_pkt_write_pa);
 
@@ -269,12 +270,12 @@ int cmdq_pkt_write_mask_pa(struct cmdq_pkt *pkt, u8 subsys /*unused*/, u32 pa_ba
 {
 	int err;
 
-	err = cmdq_pkt_assign(pkt, CMDQ_THR_SPR_IDX0, CMDQ_ADDR_HIGH(pa_base));
+	err = cmdq_pkt_assign(pkt, CMDQ_THR_SPR_IDX0, CMDQ_ADDR_HIGH(pa_base + offset));
 	if (err < 0)
 		return err;
 
 	return cmdq_pkt_write_s_mask_value(pkt, CMDQ_THR_SPR_IDX0,
-					   CMDQ_ADDR_LOW(offset), value, mask);
+					   CMDQ_ADDR_LOW(pa_base + offset), value, mask);
 }
 EXPORT_SYMBOL(cmdq_pkt_write_mask_pa);
 
