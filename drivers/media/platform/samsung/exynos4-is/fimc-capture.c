@@ -841,18 +841,48 @@ static int fimc_pipeline_try_format(struct fimc_ctx *ctx,
 	return 0;
 }
 
+/*
+ * Validate the frame descriptor returned by the sensor and copy the plane
+ * sizes back to the caller.
+ */
+static int fimc_update_plane_sizes(struct v4l2_subdev *sensor,
+				   struct v4l2_plane_pix_format *plane_fmt,
+				   unsigned int num_planes,
+				   struct v4l2_mbus_frame_desc *fd)
+{
+	int i;
+
+	if (num_planes != fd->num_entries)
+		return -EINVAL;
+
+	for (i = 0; i < num_planes; i++)
+		plane_fmt[i].sizeimage = fd->entry[i].length;
+
+	if (fd->entry[0].length > FIMC_MAX_JPEG_BUF_SIZE) {
+		v4l2_err(sensor->v4l2_dev, "Unsupported buffer size: %u\n",
+			 fd->entry[0].length);
+
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 /**
- * fimc_get_sensor_frame_desc - query the sensor for media bus frame parameters
+ * fimc_set_sensor_frame_desc - negotiate the media bus frame parameters
  * @sensor: pointer to the sensor subdev
- * @plane_fmt: provides plane sizes corresponding to the frame layout entries
+ * @plane_fmt: plane sizes the frame layout is derived from, updated in place
  * @num_planes: number of planes
- * @try: true to set the frame parameters, false to query only
+ *
+ * The sensor driver may adjust the descriptor to its capabilities, and it may
+ * use the plane sizes passed in to derive the layout, so @plane_fmt has to be
+ * initialised by the caller.
  *
  * This function is used by this driver only for compressed/blob data formats.
  */
-static int fimc_get_sensor_frame_desc(struct v4l2_subdev *sensor,
+static int fimc_set_sensor_frame_desc(struct v4l2_subdev *sensor,
 				      struct v4l2_plane_pix_format *plane_fmt,
-				      unsigned int num_planes, bool try)
+				      unsigned int num_planes)
 {
 	struct v4l2_mbus_frame_desc fd = { };
 	int i, ret;
@@ -862,28 +892,38 @@ static int fimc_get_sensor_frame_desc(struct v4l2_subdev *sensor,
 		fd.entry[i].length = plane_fmt[i].sizeimage;
 
 	pad = sensor->entity.num_pads - 1;
-	if (try)
-		ret = v4l2_subdev_call(sensor, pad, set_frame_desc, pad, &fd);
-	else
-		ret = v4l2_subdev_call(sensor, pad, get_frame_desc, pad, &fd);
-
+	ret = v4l2_subdev_call(sensor, pad, set_frame_desc, pad, &fd);
 	if (ret < 0)
 		return ret;
 
-	if (num_planes != fd.num_entries)
-		return -EINVAL;
+	return fimc_update_plane_sizes(sensor, plane_fmt, num_planes, &fd);
+}
 
-	for (i = 0; i < num_planes; i++)
-		plane_fmt[i].sizeimage = fd.entry[i].length;
+/**
+ * fimc_get_sensor_frame_desc - read back the media bus frame parameters
+ * @sensor: pointer to the sensor subdev
+ * @plane_fmt: plane sizes filled in by the sensor, output only
+ * @num_planes: number of planes
+ *
+ * Unlike fimc_set_sensor_frame_desc(), the descriptor is filled in completely
+ * by the sensor, so @plane_fmt does not have to be initialised by the caller.
+ *
+ * This function is used by this driver only for compressed/blob data formats.
+ */
+static int fimc_get_sensor_frame_desc(struct v4l2_subdev *sensor,
+				      struct v4l2_plane_pix_format *plane_fmt,
+				      unsigned int num_planes)
+{
+	struct v4l2_mbus_frame_desc fd = { };
+	int ret;
+	int pad;
 
-	if (fd.entry[0].length > FIMC_MAX_JPEG_BUF_SIZE) {
-		v4l2_err(sensor->v4l2_dev,  "Unsupported buffer size: %u\n",
-			 fd.entry[0].length);
+	pad = sensor->entity.num_pads - 1;
+	ret = v4l2_subdev_call(sensor, pad, get_frame_desc, pad, &fd);
+	if (ret < 0)
+		return ret;
 
-		return -EINVAL;
-	}
-
-	return 0;
+	return fimc_update_plane_sizes(sensor, plane_fmt, num_planes, &fd);
 }
 
 static int fimc_cap_g_fmt_mplane(struct file *file, void *fh,
@@ -970,8 +1010,8 @@ static int __video_try_or_set_format(struct fimc_dev *fimc,
 
 		sensor = __fimc_md_get_subdev(ve->pipe, IDX_SENSOR);
 		if (sensor)
-			fimc_get_sensor_frame_desc(sensor, pix->plane_fmt,
-						   (*out_fmt)->memplanes, try);
+			fimc_set_sensor_frame_desc(sensor, pix->plane_fmt,
+						   (*out_fmt)->memplanes);
 		else
 			ret = -EPIPE;
 
@@ -1158,8 +1198,7 @@ static int fimc_pipeline_validate(struct fimc_dev *fimc)
 			unsigned int i;
 
 			ret = fimc_get_sensor_frame_desc(sd, plane_fmt,
-							 frame->fmt->memplanes,
-							 false);
+							 frame->fmt->memplanes);
 			if (ret < 0)
 				return -EPIPE;
 
