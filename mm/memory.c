@@ -7678,66 +7678,6 @@ EXPORT_SYMBOL(__might_fault);
 #endif
 
 #if defined(CONFIG_TRANSPARENT_HUGEPAGE) || defined(CONFIG_HUGETLBFS)
-/*
- * Process all subpages of the specified huge page with the specified
- * operation.  The target subpage will be processed last to keep its
- * cache lines hot.
- */
-static inline int process_huge_page(
-	unsigned long addr_hint, unsigned int nr_pages,
-	int (*process_subpage)(unsigned long addr, int idx, void *arg),
-	void *arg)
-{
-	int i, n, base, l, ret;
-	unsigned long addr = addr_hint &
-		~(((unsigned long)nr_pages << PAGE_SHIFT) - 1);
-
-	/* Process target subpage last to keep its cache lines hot */
-	might_sleep();
-	n = (addr_hint - addr) / PAGE_SIZE;
-	if (2 * n <= nr_pages) {
-		/* If target subpage in first half of huge page */
-		base = 0;
-		l = n;
-		/* Process subpages at the end of huge page */
-		for (i = nr_pages - 1; i >= 2 * n; i--) {
-			cond_resched();
-			ret = process_subpage(addr + i * PAGE_SIZE, i, arg);
-			if (ret)
-				return ret;
-		}
-	} else {
-		/* If target subpage in second half of huge page */
-		base = nr_pages - 2 * (nr_pages - n);
-		l = nr_pages - n;
-		/* Process subpages at the begin of huge page */
-		for (i = 0; i < base; i++) {
-			cond_resched();
-			ret = process_subpage(addr + i * PAGE_SIZE, i, arg);
-			if (ret)
-				return ret;
-		}
-	}
-	/*
-	 * Process remaining subpages in left-right-left-right pattern
-	 * towards the target subpage
-	 */
-	for (i = 0; i < l; i++) {
-		int left_idx = base + i;
-		int right_idx = base + 2 * l - 1 - i;
-
-		cond_resched();
-		ret = process_subpage(addr + left_idx * PAGE_SIZE, left_idx, arg);
-		if (ret)
-			return ret;
-		cond_resched();
-		ret = process_subpage(addr + right_idx * PAGE_SIZE, right_idx, arg);
-		if (ret)
-			return ret;
-	}
-	return 0;
-}
-
 static void clear_contig_highpages(struct page *page, unsigned long addr,
 		unsigned int nr_pages)
 {
@@ -7831,59 +7771,44 @@ void folio_zero_user(struct folio *folio, unsigned long addr_hint)
 	}
 }
 
-static int copy_user_gigantic_page(struct folio *dst, struct folio *src,
-				   unsigned long addr_hint,
-				   struct vm_area_struct *vma,
-				   unsigned int nr_pages)
-{
-	unsigned long addr = ALIGN_DOWN(addr_hint, folio_size(dst));
-	struct page *dst_page;
-	struct page *src_page;
-	int i;
-
-	for (i = 0; i < nr_pages; i++) {
-		dst_page = folio_page(dst, i);
-		src_page = folio_page(src, i);
-
-		cond_resched();
-		if (copy_mc_user_highpage(dst_page, src_page,
-					  addr + i*PAGE_SIZE, vma))
-			return -EHWPOISON;
-	}
-	return 0;
-}
-
-struct copy_subpage_arg {
-	struct folio *dst;
-	struct folio *src;
-	struct vm_area_struct *vma;
-};
-
-static int copy_subpage(unsigned long addr, int idx, void *arg)
-{
-	struct copy_subpage_arg *copy_arg = arg;
-	struct page *dst = folio_page(copy_arg->dst, idx);
-	struct page *src = folio_page(copy_arg->src, idx);
-
-	if (copy_mc_user_highpage(dst, src, addr, copy_arg->vma))
-		return -EHWPOISON;
-	return 0;
-}
-
+/**
+ * copy_user_large_folio - Copy a large folio which will be mapped to userspace.
+ * @dst: The destination folio.
+ * @src: The source folio.
+ * @addr_hint: The address accessed by the user or the base address.
+ * @vma: The VMA @dst will be mapped in.
+ *
+ * Copy page ranges, with the one around @addr_hint last to keep its
+ * cachelines hot, see folio_user_ranges(). On a machine check, the poisoned
+ * source page is queued for memory_failure() and the remaining pages are
+ * not copied.
+ *
+ * Context: Process context. May sleep.
+ * Return: 0 on success, -EHWPOISON if a machine check was handled.
+ */
 int copy_user_large_folio(struct folio *dst, struct folio *src,
 			  unsigned long addr_hint, struct vm_area_struct *vma)
 {
-	unsigned int nr_pages = folio_nr_pages(dst);
-	struct copy_subpage_arg arg = {
-		.dst = dst,
-		.src = src,
-		.vma = vma,
-	};
+	const unsigned long base_addr = ALIGN_DOWN(addr_hint, folio_size(dst));
+	struct range r[3];
+	int i, ret;
 
-	if (unlikely(nr_pages > MAX_ORDER_NR_PAGES))
-		return copy_user_gigantic_page(dst, src, addr_hint, vma, nr_pages);
+	folio_user_ranges(dst, addr_hint, r);
 
-	return process_huge_page(addr_hint, nr_pages, copy_subpage, &arg);
+	for (i = 0; i < ARRAY_SIZE(r); i++) {
+		const unsigned long addr = base_addr + r[i].start * PAGE_SIZE;
+		const long nr_pages = (long)range_len(&r[i]);
+
+		if (nr_pages <= 0)
+			continue;
+
+		ret = copy_mc_user_highpages(folio_page(dst, r[i].start),
+					     folio_page(src, r[i].start),
+					     addr, vma, nr_pages);
+		if (ret)
+			return ret;
+	}
+	return 0;
 }
 
 long copy_folio_from_user(struct folio *dst_folio,
