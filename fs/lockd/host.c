@@ -381,6 +381,9 @@ struct nlm_host *nlmsvc_lookup_host(const struct svc_rqst *rqstp,
 
 	mutex_lock(&nlm_host_mutex);
 
+	if (READ_ONCE(ln->nlmsvc_shutdown))
+		goto out;
+
 	if (time_after_eq(jiffies, ln->next_gc))
 		nlm_gc_hosts(net);
 
@@ -453,15 +456,21 @@ void nlmsvc_release_host(struct nlm_host *host)
  * Create the NLM RPC client for an NLM peer
  */
 struct rpc_clnt *
-nlm_bind_host(struct nlm_host *host)
+nlm_bind_host_locked(struct nlm_host *host)
 {
 	struct rpc_clnt	*clnt;
+
+	lockdep_assert_held(&host->h_mutex);
 
 	dprintk("lockd: nlm_bind_host %s (%s)\n",
 			host->h_name, host->h_addrbuf);
 
-	/* Lock host handle */
-	mutex_lock(&host->h_mutex);
+	if (host->h_server) {
+		struct lockd_net *ln = net_generic(host->net, lockd_net_id);
+
+		if (READ_ONCE(ln->nlmsvc_shutdown))
+			return NULL;
+	}
 
 	/* If we've already created an RPC client, check whether
 	 * RPC rebind is required
@@ -513,6 +522,16 @@ nlm_bind_host(struct nlm_host *host)
 		}
 	}
 
+	return clnt;
+}
+
+struct rpc_clnt *
+nlm_bind_host(struct nlm_host *host)
+{
+	struct rpc_clnt	*clnt;
+
+	mutex_lock(&host->h_mutex);
+	clnt = nlm_bind_host_locked(host);
 	mutex_unlock(&host->h_mutex);
 	return clnt;
 }
@@ -646,17 +665,27 @@ nlm_shutdown_hosts_net(struct net *net)
 
 	mutex_lock(&nlm_host_mutex);
 
+	if (net) {
+		struct lockd_net *ln = net_generic(net, lockd_net_id);
+
+		WRITE_ONCE(ln->nlmsvc_shutdown, true);
+	}
+
 	/* First, make all hosts eligible for gc */
 	dprintk("lockd: nuking all hosts in net %x...\n",
 		net ? net->ns.inum : 0);
 	for_each_host(host, chain, nlm_server_hosts) {
+		struct rpc_clnt *clnt;
+
 		if (net && host->net != net)
 			continue;
 		host->h_expires = jiffies - 1;
-		if (host->h_rpcclnt) {
-			rpc_shutdown_client(host->h_rpcclnt);
-			host->h_rpcclnt = NULL;
-		}
+		mutex_lock(&host->h_mutex);
+		clnt = host->h_rpcclnt;
+		host->h_rpcclnt = NULL;
+		mutex_unlock(&host->h_mutex);
+		if (clnt)
+			rpc_shutdown_client(clnt);
 		nlmsvc_free_host_resources(host);
 	}
 

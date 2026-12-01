@@ -231,13 +231,17 @@ static int lockd_up_net(struct svc_serv *serv, struct net *net,
 	if (error)
 		goto err_bind;
 
+	WRITE_ONCE(ln->nlmsvc_shutdown, false);
+
 	error = make_socks(serv, net, cred);
 	if (error < 0)
-		goto err_bind;
+		goto err_socks;
 	set_grace_period(net);
 	dprintk("%s: per-net data created; net=%x\n", __func__, net->ns.inum);
 	return 0;
 
+err_socks:
+	WRITE_ONCE(ln->nlmsvc_shutdown, true);
 err_bind:
 	ln->nlmsvc_users--;
 	return error;
