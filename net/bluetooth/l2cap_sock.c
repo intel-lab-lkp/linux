@@ -1288,10 +1288,12 @@ static int l2cap_sock_defer(struct sock *sk)
 			sk->sk_state = BT_CONNECTED;
 			chan->state = BT_CONNECTED;
 			release_sock(sk);
+			/* The channel is accepted, only the ones still pending
+			 * shall time out while waiting for the response.
+			 */
+			__clear_chan_timer(chan);
 			__l2cap_ecred_conn_rsp_defer(chan);
 		} else if (bdaddr_type_is_le(chan->src_type)) {
-			sk->sk_state = BT_CONNECTED;
-			chan->state = BT_CONNECTED;
 			release_sock(sk);
 			__l2cap_le_connect_rsp_defer(chan);
 		} else {
