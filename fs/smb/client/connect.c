@@ -446,7 +446,13 @@ static int __cifs_reconnect(struct TCP_Server_Info *server,
 			/* If was asked to reconnect only once, do not try it more times */
 			if (once)
 				break;
-			msleep(3000);
+			/*
+			 * Wait before the next try, but stop
+			 * waiting once the server is exiting.
+			 */
+			wait_event_timeout(server->response_q,
+					   server->tcpStatus != CifsNeedReconnect,
+					   3 * HZ);
 		} else {
 			atomic_inc(&tcpSesReconnectCount);
 			set_credits(server, 1);
@@ -579,7 +585,13 @@ static int reconnect_dfs_server(struct TCP_Server_Info *server)
 			/* Failed to reconnect socket */
 			cifs_server_unlock(server);
 			cifs_dbg(FYI, "%s: reconnect error %d\n", __func__, rc);
-			msleep(3000);
+			/*
+			 * Wait before the next try, but stop
+			 * waiting once the server is exiting.
+			 */
+			wait_event_timeout(server->response_q,
+					   server->tcpStatus != CifsNeedReconnect,
+					   3 * HZ);
 			continue;
 		}
 		/*
@@ -1769,6 +1781,8 @@ cifs_put_tcp_session(struct TCP_Server_Info *server, int from_reconnect)
 	spin_lock(&server->srv_lock);
 	server->tcpStatus = CifsExiting;
 	spin_unlock(&server->srv_lock);
+	/* stop a reconnect waiting before its next try */
+	wake_up_all(&server->response_q);
 
 	task = xchg(&server->tsk, NULL);
 	if (task)
