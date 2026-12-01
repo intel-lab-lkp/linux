@@ -5246,9 +5246,16 @@ void ceph_put_fmode(struct ceph_inode_info *ci, int fmode, int count)
 		 * the exclusive caps from us first when another client
 		 * looks at the file, e.g. stats a file we just created.
 		 * Check again after caps_wanted_delay_min instead.
+		 *
+		 * Only a clean file, though.  One with dirty data gets its
+		 * caps checked anyway when its writeback completes, and
+		 * that check flushes and gives them back in one message.
+		 * Checking it earlier would cost a second cap message and
+		 * a second inode update in the MDS journal.
 		 */
 		if (S_ISREG(ci->netfs.inode.i_mode) &&
-		    (__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR))
+		    (__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR) &&
+		    !ci->i_wrbuffer_ref && !__ceph_caps_dirty(ci))
 			__cap_delay_requeue_idle(mdsc, ci);
 	}
 	spin_unlock(&ci->i_ceph_lock);
