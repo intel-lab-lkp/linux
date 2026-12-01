@@ -708,8 +708,8 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 	}
 
 	inode = iget5_locked(sb, ino, ntfs_test_inode, ntfs_set_inode, &ig5);
-	if (unlikely(!inode)) {
-		err = -ENOMEM;
+	if (IS_ERR(inode)) {
+		err = PTR_ERR(inode);
 		goto out;
 	}
 

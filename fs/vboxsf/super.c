@@ -200,8 +200,8 @@ static int vboxsf_fill_super(struct super_block *sb, struct fs_context *fc)
 	set_default_d_op(sb, &vboxsf_dentry_ops);
 
 	iroot = iget_locked(sb, 0);
-	if (!iroot) {
-		err = -ENOMEM;
+	if (IS_ERR(iroot)) {
+		err = PTR_ERR(iroot);
 		goto fail_unmap;
 	}
 	vboxsf_init_inode(sbi, iroot, &sbi->root_info, false);

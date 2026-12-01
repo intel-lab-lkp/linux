@@ -94,8 +94,8 @@ static struct inode *get_cramfs_inode(struct super_block *sb,
 	static struct timespec64 zerotime;
 
 	inode = iget_locked(sb, cramino(cramfs_inode, offset));
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 

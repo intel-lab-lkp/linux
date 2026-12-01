@@ -54,9 +54,9 @@ static struct inode *afs_iget_pseudo_dir(struct super_block *sb, ino_t ino)
 
 	inode = iget5_locked(sb, fid.vnode,
 			     afs_iget5_pseudo_test, afs_iget5_pseudo_set, &fid);
-	if (!inode) {
-		_leave(" = -ENOMEM");
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode)) {
+		_leave(" = %ld", PTR_ERR(inode));
+		return inode;
 	}
 
 	_debug("GOT INODE %p { ino=%llu, vl=%llx, vn=%llx, u=%x }",
@@ -254,8 +254,8 @@ static struct dentry *afs_lookup_atcell(struct inode *dir, struct dentry *dentry
 
 	inode = iget5_locked(dir->i_sb, fid.vnode,
 			     afs_iget5_pseudo_test, afs_iget5_pseudo_set, &fid);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return ERR_CAST(inode);
 
 	vnode = AFS_FS_I(inode);
 
@@ -378,8 +378,8 @@ struct inode *afs_dynroot_iget_root(struct super_block *sb)
 
 	inode = iget5_locked(sb, fid.vnode,
 			     afs_iget5_pseudo_test, afs_iget5_pseudo_set, &fid);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	vnode = AFS_FS_I(inode);
 

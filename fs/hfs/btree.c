@@ -156,7 +156,7 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id, btree_keycmp ke
 	tree->keycmp = keycmp;
 
 	tree->inode = iget_locked(sb, id);
-	if (!tree->inode)
+	if (IS_ERR(tree->inode))
 		goto free_tree;
 	BUG_ON(!(inode_state_read_once(tree->inode) & I_NEW));
 	{

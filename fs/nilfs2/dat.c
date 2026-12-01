@@ -504,8 +504,8 @@ int nilfs_dat_read(struct super_block *sb, size_t entry_size,
 	}
 
 	dat = nilfs_iget_locked(sb, NULL, NILFS_DAT_INO);
-	if (unlikely(!dat))
-		return -ENOMEM;
+	if (IS_ERR(dat))
+		return PTR_ERR(dat);
 	if (!(inode_state_read_once(dat) & I_NEW))
 		goto out;
 

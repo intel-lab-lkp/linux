@@ -5892,8 +5892,8 @@ static struct btrfs_inode *btrfs_iget_locked(u64 ino, struct btrfs_root *root)
 	inode = iget5_locked_rcu(root->fs_info->sb, hashval, btrfs_find_actor,
 			     btrfs_init_locked_inode,
 			     (void *)&args);
-	if (!inode)
-		return NULL;
+	if (IS_ERR(inode))
+		return ERR_CAST(inode);
 	return BTRFS_I(inode);
 }
 
@@ -5908,8 +5908,8 @@ struct btrfs_inode *btrfs_iget_path(u64 ino, struct btrfs_root *root,
 	int ret;
 
 	inode = btrfs_iget_locked(ino, root);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (!(inode_state_read_once(&inode->vfs_inode) & I_NEW))
 		return inode;
@@ -5932,8 +5932,8 @@ struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
 	int ret;
 
 	inode = btrfs_iget_locked(ino, root);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (!(inode_state_read_once(&inode->vfs_inode) & I_NEW))
 		return inode;

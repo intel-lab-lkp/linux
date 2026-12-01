@@ -194,7 +194,7 @@ void hpfs_write_inode(struct inode *i)
 		return;
 	}
 	parent = iget_locked(i->i_sb, hpfs_inode->i_parent_dir);
-	if (parent) {
+	if (!IS_ERR(parent)) {
 		hpfs_inode->i_dirty = 0;
 		if (inode_state_read_once(parent) & I_NEW) {
 			hpfs_init_inode(parent);

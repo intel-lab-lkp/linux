@@ -979,8 +979,9 @@ int cifs_posix_open(const char *full_path, struct inode **pinode,
 	if (*pinode == NULL) {
 		cifs_fill_uniqueid(sb, &fattr);
 		*pinode = cifs_iget(sb, &fattr);
-		if (!*pinode) {
-			rc = -ENOMEM;
+		if (IS_ERR(*pinode)) {
+			rc = PTR_ERR(*pinode);
+			*pinode = NULL;
 			goto posix_open_ret;
 		}
 	} else {

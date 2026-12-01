@@ -573,8 +573,8 @@ static struct dax_device *dax_dev_get(dev_t devt)
 	inode = iget5_locked(dax_superblock, hash_32(devt + DAXFS_MAGIC, 31),
 			dax_test, dax_set, &devt);
 
-	if (!inode)
-		return NULL;
+	if (IS_ERR(inode))
+		return ERR_CAST(inode);
 
 	dax_dev = to_dax_dev(inode);
 	if (inode_state_read_once(inode) & I_NEW) {
@@ -612,7 +612,7 @@ struct dax_device *alloc_dax(void *private, const struct dax_operations *ops)
 
 	devt = MKDEV(MAJOR(dax_devt), minor);
 	dax_dev = dax_dev_get(devt);
-	if (!dax_dev)
+	if (IS_ERR(dax_dev))
 		goto err_dev;
 
 	dax_dev->ops = ops;
@@ -621,7 +621,7 @@ struct dax_device *alloc_dax(void *private, const struct dax_operations *ops)
 
  err_dev:
 	ida_free(&dax_minor_ida, minor);
-	return ERR_PTR(-ENOMEM);
+	return dax_dev;
 }
 EXPORT_SYMBOL_GPL(alloc_dax);
 

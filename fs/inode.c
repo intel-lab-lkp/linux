@@ -1313,7 +1313,10 @@ EXPORT_SYMBOL(unlock_two_nondirectories);
  * to fill it in before unlocking it via unlock_new_inode().
  *
  * Note that both @test and @set are called with the inode_hash_lock held, so
- * they can't sleep.
+ * they can't sleep. @set returns 0 or a negative errno.
+ *
+ * Return: the inode, or ERR_PTR(-ESTALE) if a matching inode is being
+ * created, or the ERR_PTR() of the error returned by @set.
  */
 struct inode *inode_insert5(struct inode *inode, u64 hashval,
 			    int (*test)(struct inode *, void *),
@@ -1322,6 +1325,7 @@ struct inode *inode_insert5(struct inode *inode, u64 hashval,
 	struct hlist_head *head = inode_hashtable + hash(inode->i_sb, hashval);
 	struct inode *old;
 	bool isnew;
+	int err;
 
 	might_sleep();
 
@@ -1335,7 +1339,7 @@ again:
 		 */
 		spin_unlock(&inode_hash_lock);
 		if (IS_ERR(old))
-			return NULL;
+			return old;
 		if (unlikely(isnew))
 			wait_on_new_inode(old);
 		if (unlikely(inode_unhashed(old))) {
@@ -1345,9 +1349,12 @@ again:
 		return old;
 	}
 
-	if (set && unlikely(set(inode, data))) {
-		spin_unlock(&inode_hash_lock);
-		return NULL;
+	if (set) {
+		err = set(inode, data);
+		if (unlikely(err)) {
+			spin_unlock(&inode_hash_lock);
+			return ERR_PTR(err);
+		}
 	}
 
 	/*
@@ -1390,7 +1397,10 @@ EXPORT_SYMBOL(inode_insert5);
  * gets to fill it in before unlocking it via unlock_new_inode().
  *
  * Note that both @test and @set are called with the inode_hash_lock held, so
- * they can't sleep.
+ * they can't sleep. @set returns 0 or a negative errno.
+ *
+ * Return: the inode, or ERR_PTR(-ENOMEM) if no inode could be allocated,
+ * or an error from inode_insert5().
  */
 struct inode *iget5_locked(struct super_block *sb, u64 hashval,
 		int (*test)(struct inode *, void *),
@@ -1401,11 +1411,11 @@ struct inode *iget5_locked(struct super_block *sb, u64 hashval,
 	if (!inode) {
 		struct inode *new = alloc_inode(sb);
 
-		if (new) {
-			inode = inode_insert5(new, hashval, test, set, data);
-			if (unlikely(inode != new))
-				destroy_inode(new);
-		}
+		if (!new)
+			return ERR_PTR(-ENOMEM);
+		inode = inode_insert5(new, hashval, test, set, data);
+		if (unlikely(inode != new))
+			destroy_inode(new);
 	}
 	return inode;
 }
@@ -1421,6 +1431,10 @@ EXPORT_SYMBOL(iget5_locked);
  *
  * This is equivalent to iget5_locked, except the @test callback must
  * tolerate the inode not being stable, including being mid-teardown.
+ *
+ * Return: the inode, or ERR_PTR(-ENOMEM) if no inode could be allocated,
+ * or ERR_PTR(-ESTALE) if a matching inode is being created, or an error
+ * from inode_insert5().
  */
 struct inode *iget5_locked_rcu(struct super_block *sb, u64 hashval,
 		int (*test)(struct inode *, void *),
@@ -1436,7 +1450,7 @@ again:
 	inode = find_inode(sb, head, test, data, false, &isnew);
 	if (inode) {
 		if (IS_ERR(inode))
-			return NULL;
+			return inode;
 		if (unlikely(isnew))
 			wait_on_new_inode(inode);
 		if (unlikely(inode_unhashed(inode))) {
@@ -1447,11 +1461,11 @@ again:
 	}
 
 	new = alloc_inode(sb);
-	if (new) {
-		inode = inode_insert5(new, hashval, test, set, data);
-		if (unlikely(inode != new))
-			destroy_inode(new);
-	}
+	if (!new)
+		return ERR_PTR(-ENOMEM);
+	inode = inode_insert5(new, hashval, test, set, data);
+	if (unlikely(inode != new))
+		destroy_inode(new);
 	return inode;
 }
 EXPORT_SYMBOL_GPL(iget5_locked_rcu);
@@ -1468,11 +1482,14 @@ EXPORT_SYMBOL_GPL(iget5_locked_rcu);
  * If the inode is not in cache, allocate a new inode and return it locked,
  * hashed, and with the I_NEW flag set.  The file system gets to fill it in
  * before unlocking it via unlock_new_inode().
+ *
+ * Return: the inode, or ERR_PTR(-ENOMEM) if no inode could be allocated,
+ * or ERR_PTR(-ESTALE) if the inode is being created.
  */
 struct inode *iget_locked(struct super_block *sb, u64 ino)
 {
 	struct hlist_head *head = inode_hashtable + hash(sb, ino);
-	struct inode *inode;
+	struct inode *inode, *old;
 	bool isnew;
 
 	might_sleep();
@@ -1481,7 +1498,7 @@ again:
 	inode = find_inode_fast(sb, head, ino, false, &isnew);
 	if (inode) {
 		if (IS_ERR(inode))
-			return NULL;
+			return inode;
 		if (unlikely(isnew))
 			wait_on_new_inode(inode);
 		if (unlikely(inode_unhashed(inode))) {
@@ -1492,45 +1509,43 @@ again:
 	}
 
 	inode = alloc_inode(sb);
-	if (inode) {
-		struct inode *old;
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
 
-		spin_lock(&inode_hash_lock);
-		/* We released the lock, so.. */
-		old = find_inode_fast(sb, head, ino, true, &isnew);
-		if (!old) {
-			inode->i_ino = ino;
-			spin_lock(&inode->i_lock);
-			inode_state_assign(inode, I_NEW);
-			hlist_add_head_rcu(&inode->i_hash, head);
-			spin_unlock(&inode->i_lock);
-			spin_unlock(&inode_hash_lock);
-			inode_sb_list_add(inode);
-
-			/* Return the locked inode with I_NEW set, the
-			 * caller is responsible for filling in the contents
-			 */
-			return inode;
-		}
-
-		/*
-		 * Uhhuh, somebody else created the same inode under
-		 * us. Use the old inode instead of the one we just
-		 * allocated.
-		 */
+	spin_lock(&inode_hash_lock);
+	/* We released the lock, so.. */
+	old = find_inode_fast(sb, head, ino, true, &isnew);
+	if (!old) {
+		inode->i_ino = ino;
+		spin_lock(&inode->i_lock);
+		inode_state_assign(inode, I_NEW);
+		hlist_add_head_rcu(&inode->i_hash, head);
+		spin_unlock(&inode->i_lock);
 		spin_unlock(&inode_hash_lock);
-		destroy_inode(inode);
-		if (IS_ERR(old))
-			return NULL;
-		inode = old;
-		if (unlikely(isnew))
-			wait_on_new_inode(inode);
-		if (unlikely(inode_unhashed(inode))) {
-			iput(inode);
-			goto again;
-		}
+		inode_sb_list_add(inode);
+
+		/* Return the locked inode with I_NEW set, the
+		 * caller is responsible for filling in the contents
+		 */
+		return inode;
 	}
-	return inode;
+
+	/*
+	 * Uhhuh, somebody else created the same inode under
+	 * us. Use the old inode instead of the one we just
+	 * allocated.
+	 */
+	spin_unlock(&inode_hash_lock);
+	destroy_inode(inode);
+	if (IS_ERR(old))
+		return old;
+	if (unlikely(isnew))
+		wait_on_new_inode(old);
+	if (unlikely(inode_unhashed(old))) {
+		iput(old);
+		goto again;
+	}
+	return old;
 }
 EXPORT_SYMBOL(iget_locked);
 
@@ -1965,7 +1980,8 @@ int insert_inode_locked4(struct inode *inode, u64 hashval,
 	old = inode_insert5(inode, hashval, test, NULL, data);
 
 	if (old != inode) {
-		iput(old);
+		if (!IS_ERR(old))
+			iput(old);
 		return -EBUSY;
 	}
 	return 0;

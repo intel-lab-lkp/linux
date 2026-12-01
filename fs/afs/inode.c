@@ -490,9 +490,9 @@ struct inode *afs_iget(struct afs_operation *op, struct afs_vnode_param *vp)
 	_enter(",{%llx:%llu.%u},,", vp->fid.vid, vp->fid.vnode, vp->fid.unique);
 
 	inode = iget5_locked(sb, vp->fid.vnode, afs_iget5_test, afs_iget5_set, vp);
-	if (!inode) {
-		_leave(" = -ENOMEM");
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode)) {
+		_leave(" = %ld", PTR_ERR(inode));
+		return inode;
 	}
 
 	vnode = AFS_FS_I(inode);
@@ -554,9 +554,9 @@ struct inode *afs_root_iget(struct super_block *sb, struct key *key)
 	_enter(",{%llx},,", as->volume->vid);
 
 	inode = iget5_locked(sb, 1, NULL, afs_iget5_set_root, NULL);
-	if (!inode) {
-		_leave(" = -ENOMEM");
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode)) {
+		_leave(" = %ld", PTR_ERR(inode));
+		return inode;
 	}
 
 	_debug("GOT ROOT INODE %p { vl=%llx }", inode, as->volume->vid);

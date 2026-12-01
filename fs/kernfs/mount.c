@@ -327,9 +327,9 @@ static int kernfs_fill_super(struct super_block *sb, struct kernfs_fs_context *k
 	down_read(&kf_root->kernfs_rwsem);
 	inode = kernfs_get_inode_locked(new, info->root->kn);
 	up_read(&kf_root->kernfs_rwsem);
-	if (!inode) {
+	if (IS_ERR_OR_NULL(inode)) {
 		pr_debug("kernfs: could not get root inode\n");
-		return -ENOMEM;
+		return inode ? PTR_ERR(inode) : -ENOMEM;
 	}
 
 	/* instantiate and link root dentry */

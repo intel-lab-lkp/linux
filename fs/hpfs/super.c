@@ -653,7 +653,7 @@ static int hpfs_fill_super(struct super_block *s, struct fs_context *fc)
 	brelse(bh0);
 
 	root = iget_locked(s, sbi->sb_root);
-	if (!root)
+	if (IS_ERR(root))
 		goto bail0;
 	hpfs_init_inode(root);
 	hpfs_read_inode(root);

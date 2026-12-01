@@ -159,8 +159,6 @@ retry:
 		goto retry;
 	} else {
 		inode = cifs_iget(sb, fattr);
-		if (!inode)
-			inode = ERR_PTR(-ENOMEM);
 		alias = d_splice_alias(inode, dentry);
 		d_lookup_done(dentry);
 		if (alias && !IS_ERR(alias))

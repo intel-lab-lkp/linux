@@ -1082,8 +1082,8 @@ struct inode *orangefs_iget(struct super_block *sb,
 			orangefs_set_inode,
 			ref);
 
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;

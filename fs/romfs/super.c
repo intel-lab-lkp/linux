@@ -307,8 +307,8 @@ static struct inode *romfs_iget(struct super_block *sb, unsigned long pos)
 
 	/* get an inode for this image position */
 	i = iget_locked(sb, pos);
-	if (!i)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(i))
+		return i;
 
 	if (!(inode_state_read_once(i) & I_NEW))
 		return i;

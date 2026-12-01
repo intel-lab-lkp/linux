@@ -529,7 +529,7 @@ static inline struct kernfs_root *kernfs_root_from_sb(struct super_block *sb)
 
 static inline struct inode *
 kernfs_get_inode(struct super_block *sb, struct kernfs_node *kn)
-{ return NULL; }
+{ return ERR_PTR(-ENODEV); }
 
 static inline struct kernfs_root *
 kernfs_create_root(struct kernfs_syscall_ops *scops, unsigned int flags,

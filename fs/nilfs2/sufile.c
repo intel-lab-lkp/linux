@@ -1232,8 +1232,8 @@ int nilfs_sufile_read(struct super_block *sb, size_t susize,
 	}
 
 	sufile = nilfs_iget_locked(sb, NULL, NILFS_SUFILE_INO);
-	if (unlikely(!sufile))
-		return -ENOMEM;
+	if (IS_ERR(sufile))
+		return PTR_ERR(sufile);
 	if (!(inode_state_read_once(sufile) & I_NEW))
 		goto out;
 

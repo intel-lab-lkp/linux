@@ -203,9 +203,9 @@ struct inode *ceph_get_inode(struct super_block *sb, struct ceph_vino vino,
 				     ceph_ino_compare, ceph_set_ino_cb, &vino);
 	}
 
-	if (!inode) {
+	if (IS_ERR(inode)) {
 		doutc(cl, "no inode found for %llx.%llx\n", vino.ino, vino.snap);
-		return ERR_PTR(-ENOMEM);
+		return inode;
 	}
 
 	doutc(cl, "on %llx=%llx.%llx got %p new %d\n",

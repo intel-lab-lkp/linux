@@ -422,8 +422,8 @@ static struct inode *v9fs_qid_iget(struct super_block *sb,
 		test = v9fs_test_inode;
 
 	inode = iget5_locked(sb, QID2INO(qid), test, v9fs_set_inode, st);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 	/*

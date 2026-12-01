@@ -110,8 +110,8 @@ static struct inode *v9fs_qid_iget_dotl(struct super_block *sb,
 		test = v9fs_test_inode_dotl;
 
 	inode = iget5_locked(sb, QID2INO(qid), test, v9fs_set_inode_dotl, st);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 	/*

@@ -393,8 +393,10 @@ static int update_inode_info(struct super_block *sb,
 
 	if (!*inode) {
 		*inode = cifs_iget(sb, fattr);
-		if (!*inode)
-			rc = -ENOMEM;
+		if (IS_ERR(*inode)) {
+			rc = PTR_ERR(*inode);
+			*inode = NULL;
+		}
 		return rc;
 	}
 	/* We already have inode, update it.
@@ -1652,7 +1654,7 @@ retry_iget5_locked:
 	hash = cifs_uniqueid_to_ino_t(fattr->cf_uniqueid);
 
 	inode = iget5_locked(sb, hash, cifs_find_inode, cifs_init_inode, fattr);
-	if (inode) {
+	if (!IS_ERR(inode)) {
 		/* was there a potentially problematic inode collision? */
 		if (fattr->cf_flags & CIFS_FATTR_INO_COLLISION) {
 			fattr->cf_flags &= ~CIFS_FATTR_INO_COLLISION;
@@ -1729,6 +1731,8 @@ iget_root:
 			cifs_autodisable_serverino(cifs_sb, "Cannot retrieve attributes for junction point", rc);
 		}
 		inode = cifs_iget(sb, &fattr);
+		if (IS_ERR(inode))
+			goto out;
 	}
 
 	if (!inode) {
@@ -2273,7 +2277,7 @@ cifs_posix_mkdir(struct inode *inode, struct dentry *dentry, umode_t mode,
 	cifs_unix_basic_to_fattr(&fattr, info, cifs_sb);
 	cifs_fill_uniqueid(inode->i_sb, &fattr);
 	newinode = cifs_iget(inode->i_sb, &fattr);
-	if (!newinode)
+	if (IS_ERR(newinode))
 		goto posix_mkdir_get_info;
 
 	d_instantiate(dentry, newinode);

@@ -350,10 +350,7 @@ static void openprom_free_inode(struct inode *inode)
 
 static struct inode *openprom_iget(struct super_block *sb, ino_t ino)
 {
-	struct inode *inode = iget_locked(sb, ino);
-	if (!inode)
-		inode = ERR_PTR(-ENOMEM);
-	return inode;
+	return iget_locked(sb, ino);
 }
 
 static int openpromfs_reconfigure(struct fs_context *fc)

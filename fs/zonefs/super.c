@@ -657,8 +657,8 @@ static struct inode *zonefs_get_file_inode(struct inode *dir,
 	z = &zgroup->g_zones[fno];
 	ino = z->z_sector >> sbi->s_zone_sectors_shift;
 	inode = iget_locked(sb, ino);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW)) {
 		WARN_ON_ONCE(inode->i_private != z);
 		return inode;
@@ -696,8 +696,8 @@ static struct inode *zonefs_get_zgroup_inode(struct super_block *sb,
 	ino_t ino = bdev_nr_zones(sb->s_bdev) + ztype + 1;
 
 	inode = iget_locked(sb, ino);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 

@@ -242,9 +242,8 @@ struct dentry *hpfs_lookup(struct inode *dir, struct dentry *dentry, unsigned in
 	 */
 
 	result = iget_locked(dir->i_sb, ino);
-	if (!result) {
+	if (IS_ERR(result)) {
 		hpfs_error(dir->i_sb, "hpfs_lookup: can't get inode");
-		result = ERR_PTR(-ENOMEM);
 		goto bail1;
 	}
 	if (inode_state_read_once(result) & I_NEW) {

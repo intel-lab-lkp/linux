@@ -538,8 +538,8 @@ struct inode *nilfs_iget(struct super_block *sb, struct nilfs_root *root,
 	int err;
 
 	inode = nilfs_iget_locked(sb, root, ino);
-	if (unlikely(!inode))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (!(inode_state_read_once(inode) & I_NEW)) {
 		if (!inode->i_nlink) {
@@ -567,8 +567,8 @@ struct inode *nilfs_iget_for_gc(struct super_block *sb, u64 ino, __u64 cno)
 	int err;
 
 	inode = iget5_locked(sb, ino, nilfs_iget_test, nilfs_iget_set, &args);
-	if (unlikely(!inode))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 
@@ -607,8 +607,8 @@ int nilfs_attach_btree_node_cache(struct inode *inode)
 
 	btnc_inode = iget5_locked(inode->i_sb, inode->i_ino, nilfs_iget_test,
 				  nilfs_iget_set, &args);
-	if (unlikely(!btnc_inode))
-		return -ENOMEM;
+	if (IS_ERR(btnc_inode))
+		return PTR_ERR(btnc_inode);
 	if (inode_state_read_once(btnc_inode) & I_NEW) {
 		nilfs_init_btnc_inode(btnc_inode);
 		unlock_new_inode(btnc_inode);
@@ -662,8 +662,8 @@ struct inode *nilfs_iget_for_shadow(struct inode *inode)
 
 	s_inode = iget5_locked(inode->i_sb, inode->i_ino, nilfs_iget_test,
 			       nilfs_iget_set, &args);
-	if (unlikely(!s_inode))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(s_inode))
+		return s_inode;
 	if (!(inode_state_read_once(s_inode) & I_NEW))
 		return inode;
 

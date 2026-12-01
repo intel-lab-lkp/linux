@@ -67,8 +67,8 @@ struct inode * coda_iget(struct super_block * sb, struct CodaFid * fid,
 
 retry:
 	inode = iget5_locked(sb, hash, coda_test_inode, coda_set_inode, fid);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (inode_state_read_once(inode) & I_NEW) {
 		cii = ITOC(inode);

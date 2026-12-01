@@ -58,7 +58,7 @@ bool erofs_ishare_fill_inode(struct inode *inode)
 	si = iget5_locked(erofs_ishare_mnt->mnt_sb,
 			  xxh32(fp.opaque, fp.size, 0),
 			  erofs_ishare_iget5_eq, erofs_ishare_iget5_set, &fp);
-	if (si && (inode_state_read_once(si) & I_NEW)) {
+	if (!IS_ERR(si) && (inode_state_read_once(si) & I_NEW)) {
 		si->i_fop = &backing_fops;
 		si->i_mapping->a_ops = aops;
 		si->i_mode = 0444 | S_IFREG;
@@ -68,7 +68,9 @@ bool erofs_ishare_fill_inode(struct inode *inode)
 		unlock_new_inode(si);
 	} else {
 		kfree(fp.opaque);
-		if (!si || aops != si->i_mapping->a_ops ||
+		if (IS_ERR(si))
+			return false;
+		if (aops != si->i_mapping->a_ops ||
 		    si->i_blkbits != inode->i_blkbits) {
 			iput(si);
 			return false;

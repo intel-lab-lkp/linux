@@ -5434,8 +5434,8 @@ static int cgroup_may_write(const struct cgroup *cgrp, struct super_block *sb)
 	lockdep_assert_held(&cgroup_mutex);
 
 	inode = kernfs_get_inode(sb, cgrp->procs_file.kn);
-	if (!inode)
-		return -ENOMEM;
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
 
 	ret = inode_permission(&nop_mnt_idmap, inode, MAY_WRITE);
 	iput(inode);

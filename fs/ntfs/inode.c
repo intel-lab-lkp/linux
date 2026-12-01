@@ -200,8 +200,8 @@ struct inode *ntfs_iget(struct super_block *sb, u64 mft_no)
 
 	vi = iget5_locked(sb, mft_no, ntfs_test_inode,
 			ntfs_init_locked_inode, &na);
-	if (unlikely(!vi))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(vi))
+		return vi;
 
 	err = 0;
 
@@ -264,8 +264,8 @@ struct inode *ntfs_attr_iget(struct inode *base_vi, __le32 type,
 
 	vi = iget5_locked(base_vi->i_sb, na.mft_no, ntfs_test_inode,
 			ntfs_init_locked_inode, &na);
-	if (unlikely(!vi))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(vi))
+		return vi;
 	err = 0;
 
 	/* If this is a freshly allocated inode, need to read it now. */
@@ -320,8 +320,8 @@ struct inode *ntfs_index_iget(struct inode *base_vi, __le16 *name,
 
 	vi = iget5_locked(base_vi->i_sb, na.mft_no, ntfs_test_inode,
 			ntfs_init_locked_inode, &na);
-	if (unlikely(!vi))
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(vi))
+		return vi;
 
 	err = 0;
 

@@ -181,8 +181,7 @@ struct inode *ocfs2_iget(struct ocfs2_super *osb, u64 blkno, unsigned flags,
 	/* inode was *not* in the inode cache. 2.6.x requires
 	 * us to do our own read_inode call and unlock it
 	 * afterwards. */
-	if (inode == NULL) {
-		inode = ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode)) {
 		mlog_errno(PTR_ERR(inode));
 		goto bail;
 	}

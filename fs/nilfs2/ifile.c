@@ -185,8 +185,8 @@ int nilfs_ifile_read(struct super_block *sb, struct nilfs_root *root,
 	int err;
 
 	ifile = nilfs_iget_locked(sb, root, NILFS_IFILE_INO);
-	if (unlikely(!ifile))
-		return -ENOMEM;
+	if (IS_ERR(ifile))
+		return PTR_ERR(ifile);
 	if (!(inode_state_read_once(ifile) & I_NEW))
 		goto out;
 

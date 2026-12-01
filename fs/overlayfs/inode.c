@@ -1163,8 +1163,8 @@ struct inode *ovl_get_trap_inode(struct super_block *sb, struct dentry *dir)
 
 	trap = iget5_locked(sb, (unsigned long) key, ovl_inode_test,
 			    ovl_inode_set, key);
-	if (!trap)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(trap))
+		return trap;
 
 	if (!(inode_state_read_once(trap) & I_NEW)) {
 		/* Conflicting layer roots? */
@@ -1239,7 +1239,7 @@ struct inode *ovl_get_inode(struct super_block *sb,
 	int fsid = bylower ? lowerpath->layer->fsid : 0;
 	bool is_dir;
 	unsigned long ino = 0;
-	int err = oip->newinode ? -EEXIST : -ENOMEM;
+	int err;
 
 	if (!realinode)
 		realinode = d_inode(lowerdentry);
@@ -1255,8 +1255,10 @@ struct inode *ovl_get_inode(struct super_block *sb,
 		unsigned int nlink = is_dir ? 1 : realinode->i_nlink;
 
 		inode = ovl_iget5(sb, oip->newinode, key);
-		if (!inode)
+		if (IS_ERR(inode)) {
+			err = oip->newinode ? -EEXIST : PTR_ERR(inode);
 			goto out_err;
+		}
 		if (!(inode_state_read_once(inode) & I_NEW)) {
 			/*
 			 * Verify that the underlying files stored in the inode

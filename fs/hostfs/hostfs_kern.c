@@ -578,8 +578,8 @@ static struct inode *hostfs_iget(struct super_block *sb, char *name)
 
 	inode = iget5_locked(sb, st.ino, hostfs_inode_test, hostfs_inode_set,
 			     &st);
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 
 	if (inode_state_read_once(inode) & I_NEW) {
 		unlock_new_inode(inode);

@@ -84,8 +84,8 @@ struct inode *squashfs_iget(struct super_block *sb, long long ino,
 
 	TRACE("Entered squashfs_iget\n");
 
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
+	if (IS_ERR(inode))
+		return inode;
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 

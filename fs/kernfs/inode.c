@@ -331,14 +331,14 @@ static void kernfs_init_inode(struct kernfs_node *kn, struct inode *inode)
  *	sets up their inodes itself, with kernfs_rwsem held.
  *
  *	Return:
- *	Pointer to allocated inode on success, %NULL on failure.
+ *	Pointer to allocated inode on success, ERR_PTR() on failure.
  */
 struct inode *kernfs_get_inode(struct super_block *sb, struct kernfs_node *kn)
 {
 	struct inode *inode;
 
 	inode = iget_locked(sb, kernfs_ino(kn));
-	if (inode && (inode_state_read_once(inode) & I_NEW))
+	if (!IS_ERR(inode) && (inode_state_read_once(inode) & I_NEW))
 		kernfs_init_inode(kn, inode);
 
 	return inode;
@@ -362,8 +362,8 @@ static int kernfs_inode_test(struct inode *inode, void *data)
  * allocation can block in reclaim and hold up other users of the lock.
  *
  * Returns the inode now attached to @kn, which is @inode unless one was
- * already hashed for it (e.g. by a file handle decode), or NULL if @kn
- * is no longer active.
+ * already hashed for it (e.g. by a file handle decode), NULL if @kn
+ * is no longer active, or the ERR_PTR() returned by inode_insert5().
  */
 struct inode *kernfs_get_inode_locked(struct inode *inode,
 				      struct kernfs_node *kn)

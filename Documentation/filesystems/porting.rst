@@ -1535,3 +1535,12 @@ the block device is still flushed, so the filesystem decides what its
 writeback still writes. Without a journal refusing only the inodes while
 the data and the bitmaps go out loses data. A remount to read-only must not
 mark the filesystem clean in that state.
+
+---
+
+**mandatory**
+
+iget_locked(), iget5_locked(), iget5_locked_rcu() and inode_insert5() return
+ERR_PTR() instead of NULL on failure: -ENOMEM if no inode could be allocated,
+-ESTALE if the inode is being created (I_CREATING), or the error returned by
+the set() callback. set() must return 0 or a negative errno.
