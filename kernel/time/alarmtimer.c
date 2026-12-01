@@ -214,35 +214,15 @@ static bool alarmtimer_wakeup_if_soon(struct device *dev, ktime_t delta)
 	return true;
 }
 
-/**
- * alarmtimer_suspend - Suspend time callback
- * @dev: unused
- *
- * When we are going into suspend, we look through the bases
- * to see which is the soonest timer to expire. We then
- * set an rtc timer to fire that far into the future, which
- * will wake us from suspend.
+/*
+ * Return the delta to the soonest queued alarm, or KTIME_MAX if none is queued.
+ * expires and type are written only when returning a value < KTIME_MAX.
  */
-static int alarmtimer_suspend(struct device *dev)
+static ktime_t alarmtimer_get_next_delta(ktime_t *expires, int *type)
 {
-	ktime_t min, now, expires;
-	struct rtc_device *rtc;
-	struct rtc_time tm;
-	int i, ret, type;
+	ktime_t min = KTIME_MAX;
+	int i;
 
-	scoped_guard(spinlock_irqsave, &freezer_delta_lock) {
-		min = freezer_delta;
-		expires = freezer_expires;
-		type = freezer_alarmtype;
-		freezer_delta = 0;
-	}
-
-	rtc = alarmtimer_get_rtcdev();
-	/* If we have no rtcdev, just return */
-	if (!rtc)
-		return 0;
-
-	/* Find the soonest timer to expire */
 	for (i = 0; i < ALARM_NUMTYPE; i++) {
 		struct alarm_base *base = &alarm_bases[i];
 		struct timerqueue_node *next;
@@ -257,13 +237,54 @@ static int alarmtimer_suspend(struct device *dev)
 		if (!next)
 			continue;
 		delta = ktime_sub(next_expires, base->get_ktime());
-		if (!min || (delta < min)) {
-			expires = next_expires;
+		if (delta < min) {
 			min = delta;
-			type = i;
+			if (expires)
+				*expires = next_expires;
+			if (type)
+				*type = i;
 		}
 	}
-	if (min == 0)
+
+	return min;
+}
+
+/**
+ * alarmtimer_suspend - Suspend time callback
+ * @dev: unused
+ *
+ * When we are going into suspend, we look through the bases
+ * to see which is the soonest timer to expire. We then
+ * set an rtc timer to fire that far into the future, which
+ * will wake us from suspend.
+ */
+static int alarmtimer_suspend(struct device *dev)
+{
+	ktime_t min, now, expires, delta, next_expires;
+	int ret, type, next_type;
+	struct rtc_device *rtc;
+	struct rtc_time tm;
+
+	scoped_guard(spinlock_irqsave, &freezer_delta_lock) {
+		min = freezer_delta ?: KTIME_MAX;
+		expires = freezer_expires;
+		type = freezer_alarmtype;
+		freezer_delta = 0;
+	}
+
+	rtc = alarmtimer_get_rtcdev();
+	/* If we have no rtcdev, just return */
+	if (!rtc)
+		return 0;
+
+	/* Find the soonest timer to expire */
+	delta = alarmtimer_get_next_delta(&next_expires, &next_type);
+	if (delta < min) {
+		min = delta;
+		expires = next_expires;
+		type = next_type;
+	}
+	if (min == KTIME_MAX)
 		return 0;
 
 	if (alarmtimer_wakeup_if_soon(dev, min))
