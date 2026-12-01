@@ -10,6 +10,7 @@
 #include <brcmu_wifi.h>
 
 #include "core.h"
+#include "debug.h"
 #include "commonring.h"
 
 void brcmf_commonring_register_cb(struct brcmf_commonring *commonring,
@@ -209,6 +210,13 @@ void *brcmf_commonring_get_read_ptr(struct brcmf_commonring *commonring,
 {
 	if (commonring->cr_update_wptr)
 		commonring->cr_update_wptr(commonring->cr_ctx);
+
+	if (commonring->w_ptr >= commonring->depth) {
+		brcmf_err("invalid w_ptr %u (depth %u)\n", commonring->w_ptr,
+			  commonring->depth);
+		*n_items = 0;
+		return NULL;
+	}
 
 	*n_items = (commonring->w_ptr >= commonring->r_ptr) ?
 				(commonring->w_ptr - commonring->r_ptr) :
