@@ -589,6 +589,7 @@
 			sysctrl: system-controller@0 {
 				compatible = "amlogic,meson-gx-hhi-sysctrl", "simple-mfd", "syscon";
 				reg = <0 0 0 0x400>;
+				#phy-cells = <0>;
 
 				pwrc: power-controller {
 					compatible = "amlogic,meson-gxbb-pwrc";
