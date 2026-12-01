@@ -4737,7 +4737,7 @@ static int ext4_inode_info_init(struct super_block *sb,
 }
 
 #if IS_ENABLED(CONFIG_UNICODE)
-static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
+int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
 {
 	const struct ext4_sb_encodings *encoding_info;
 	struct unicode_map *encoding;
@@ -4775,11 +4775,6 @@ static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *e
 	sb->s_encoding = encoding;
 	sb->s_encoding_flags = encoding_flags;
 
-	return 0;
-}
-#else
-static inline int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
-{
 	return 0;
 }
 #endif

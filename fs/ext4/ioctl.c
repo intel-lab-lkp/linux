@@ -1557,6 +1557,15 @@ static int ext4_ioctl_set_tune_sb(struct file *filp,
 	ret = ext4_update_superblocks_fn(sb, ext4_sb_setparams, &params);
 	mnt_drop_write_file(filp);
 
+	if (ret == 0) {
+		int enc_ret = ext4_encoding_init(sb, sbi->s_es);
+
+		if (enc_ret < 0)
+			ext4_msg(sb, KERN_WARNING,
+				 "runtime tune_sb: encoding_init failed (%d)",
+				 enc_ret);
+	}
+
 	if (params.set_flags & EXT4_TUNE_FL_DEF_HASH_ALG)
 		sbi->s_def_hash_version = params.def_hash_alg;
 
