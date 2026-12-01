@@ -292,6 +292,8 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	bool need_flush = switch_mmu_context || gpu->flush_seq != new_flush_seq;
 	bool has_blt = !!(gpu->identity.minor_features5 &
 			  chipMinorFeatures5_BLT_ENGINE);
+	bool stall_fe_prefetch = !!(gpu->identity.minor_features5 &
+				    chipMinorFeatures5_FE_ALLOW_STALL_PREFETCH_ENG);
 
 	lockdep_assert_held(&gpu->lock);
 
@@ -370,10 +372,10 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 
 				CMD_LOAD_STATE(buffer, VIVS_MMUv2_CONFIGURATION,
 					       flush);
-				CMD_SEM(buffer, SYNC_RECIPIENT_FE,
-					SYNC_RECIPIENT_PE);
-				CMD_STALL(buffer, SYNC_RECIPIENT_FE,
-					SYNC_RECIPIENT_PE);
+				__CMD_SEM(buffer, SYNC_RECIPIENT_FE,
+					  SYNC_RECIPIENT_PE, stall_fe_prefetch);
+				__CMD_STALL(buffer, SYNC_RECIPIENT_FE,
+					    SYNC_RECIPIENT_PE, stall_fe_prefetch);
 			}
 
 			gpu->flush_seq = new_flush_seq;
