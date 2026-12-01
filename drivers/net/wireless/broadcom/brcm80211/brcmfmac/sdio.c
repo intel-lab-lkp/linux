@@ -1514,7 +1514,8 @@ static void brcmf_sdio_hdpack(struct brcmf_sdio *bus, u8 *header,
 
 static u8 brcmf_sdio_rxglom(struct brcmf_sdio *bus, u8 rxseq)
 {
-	u16 dlen, totlen;
+	u16 dlen;
+	uint totlen;
 	u8 *dptr, num = 0;
 	u16 sublen;
 	struct sk_buff *pfirst, *pnext;
@@ -1565,6 +1566,12 @@ static u8 brcmf_sdio_rxglom(struct brcmf_sdio *bus, u8 rxseq)
 				sublen +=
 				    (roundup(totlen, bus->blocksize) - totlen);
 				totlen = roundup(totlen, bus->blocksize);
+			}
+			if (totlen > U16_MAX) {
+				brcmf_err("descriptor total len %u too long\n",
+					  totlen);
+				pnext = NULL;
+				break;
 			}
 
 			/* Allocate/chain packet for next subframe */
