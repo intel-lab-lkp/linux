@@ -510,7 +510,6 @@ static int netxbig_leds_get_of_pdata(struct device *dev,
 	}
 
 	leds = devm_kzalloc_objs(dev, *leds, num_leds);
-	leds = devm_kcalloc(dev, num_leds, sizeof(*leds), GFP_KERNEL);
 	if (!leds)
 		return -ENOMEM;
 
