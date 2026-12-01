@@ -34,6 +34,7 @@
 #include <asm/barrier.h>
 #include <asm/cputype.h>
 #include <asm/fixmap.h>
+#include <asm/insn.h>
 #include <asm/kasan.h>
 #include <asm/kernel-pgtable.h>
 #include <asm/sections.h>
@@ -1405,6 +1406,55 @@ void __init kpti_install_ng_mappings(void)
 	init_idmap_kpti_bbml3_flag();
 	stop_machine(__kpti_install_ng_mappings, NULL, cpu_online_mask);
 }
+
+#ifdef CONFIG_ARM64_BOOT_TIME_PAGE_SIZE
+/* Only called from assembly, silence sparse */
+void __init kpti_patch_tramp_alias(struct alt_instr *alt, __le32 *origptr,
+				   __le32 *updptr, int nr_inst);
+
+void __init kpti_patch_tramp_alias(struct alt_instr *alt, __le32 *origptr,
+				   __le32 *updptr, int nr_inst)
+{
+	u64 imm, val = 0;
+	u32 insn, rd;
+	int i;
+
+	BUG_ON(nr_inst != 2);
+
+	/* The fixmap is in the top 2GiB, so VA bits [63:32] are all ones */
+	BUILD_BUG_ON(__FIXADDR_TOT_START(PAGE_SHIFT_MAX) < -UL(SZ_2G));
+
+	/* Compute target register */
+	insn = le32_to_cpu(*origptr);
+	rd = aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RD, insn);
+
+	/* Recover symbol offset; 16 bits per instruction, stored low to high */
+	for (i = 0; i < 2; i++, origptr++) {
+		insn = le32_to_cpu(*origptr);
+		imm = aarch64_insn_decode_immediate(AARCH64_INSN_IMM_16, insn);
+		val |= imm << (i * 16);
+	}
+
+	/* Calculate final address in fixmap */
+	val += TRAMP_VALIAS;
+
+	/* movn rd, #(~(val >> 16) & 0xffff), lsl #16 */
+	insn = aarch64_insn_gen_movewide(rd,
+					 (u16)~(val >> 16),
+					 16,
+					 AARCH64_INSN_VARIANT_64BIT,
+					 AARCH64_INSN_MOVEWIDE_INVERSE);
+	*updptr++ = cpu_to_le32(insn);
+
+	/* movk rd, #(val & 0xffff) */
+	insn = aarch64_insn_gen_movewide(rd,
+					 (u16)val,
+					 0,
+					 AARCH64_INSN_VARIANT_64BIT,
+					 AARCH64_INSN_MOVEWIDE_KEEP);
+	*updptr++ = cpu_to_le32(insn);
+}
+#endif /* CONFIG_ARM64_BOOT_TIME_PAGE_SIZE */
 
 static pgprot_t __init kernel_exec_prot(void)
 {

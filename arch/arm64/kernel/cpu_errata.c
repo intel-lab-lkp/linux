@@ -507,6 +507,59 @@ static const struct arm64_cpu_capabilities qcom_erratum_1003_list[] = {
 	},
 	{},
 };
+
+#ifdef CONFIG_ARM64_BOOT_TIME_PAGE_SIZE
+/* Only called from assembly, silence sparse */
+void __init qcom_erratum_1003_patch_tramp_tlbi(struct alt_instr *alt,
+					       __le32 *origptr, __le32 *updptr,
+					       int nr_inst);
+
+void __init qcom_erratum_1003_patch_tramp_tlbi(struct alt_instr *alt,
+					       __le32 *origptr, __le32 *updptr,
+					       int nr_inst)
+{
+	u32 insn, rd;
+	u64 val;
+
+	/*
+	 * ASID already in rd[63:48]. Bottom 48 bits, vaddr for TRAMP_VALIAS,
+	 * are different per page size, so are patched in at boot. Need 3 movk
+	 * instructions to do that.
+	 */
+	BUG_ON(nr_inst != 3);
+
+	/* 2MB boundary containing the vectors, so we nobble the walk cache */
+	val = (TRAMP_VALIAS & ~(SZ_2M - 1)) >> 12;
+
+	/* Compute target register */
+	insn = le32_to_cpu(*origptr);
+	rd = aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RD, insn);
+
+	/* movk rd, #(val & 0xffff) */
+	insn = aarch64_insn_gen_movewide(rd,
+					 (u16)val,
+					 0,
+					 AARCH64_INSN_VARIANT_64BIT,
+					 AARCH64_INSN_MOVEWIDE_KEEP);
+	*updptr++ = cpu_to_le32(insn);
+
+	/* movk rd, #((val >> 16) & 0xffff), lsl #16 */
+	insn = aarch64_insn_gen_movewide(rd,
+					 (u16)(val >> 16),
+					 16,
+					 AARCH64_INSN_VARIANT_64BIT,
+					 AARCH64_INSN_MOVEWIDE_KEEP);
+	*updptr++ = cpu_to_le32(insn);
+
+	/* movk rd, #((val >> 32) & 0xffff), lsl #32 */
+	insn = aarch64_insn_gen_movewide(rd,
+					 (u16)(val >> 32),
+					 32,
+					 AARCH64_INSN_VARIANT_64BIT,
+					 AARCH64_INSN_MOVEWIDE_KEEP);
+	*updptr++ = cpu_to_le32(insn);
+}
+#endif /* CONFIG_ARM64_BOOT_TIME_PAGE_SIZE */
 #endif
 
 #ifdef CONFIG_ARM64_WORKAROUND_CLEAN_CACHE
