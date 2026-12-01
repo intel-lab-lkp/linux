@@ -670,6 +670,11 @@ void cpg_mssr_detach_dev(struct generic_pm_domain *unused, struct device *dev)
 		pm_clk_destroy(dev);
 }
 
+static void cpg_mssr_genpd_del_provider(void *data)
+{
+	of_genpd_del_provider(data);
+}
+
 static void cpg_mssr_genpd_remove(void *data)
 {
 	pm_genpd_remove(data);
@@ -708,7 +713,11 @@ static int __init cpg_mssr_add_clk_domain(struct device *dev,
 
 	cpg_mssr_clk_domain = pd;
 
-	return of_genpd_add_provider_simple(np, genpd);
+	ret = of_genpd_add_provider_simple(np, genpd);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, cpg_mssr_genpd_del_provider, np);
 }
 
 #ifdef CONFIG_RESET_CONTROLLER
