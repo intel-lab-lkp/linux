@@ -450,9 +450,7 @@ static int __cifs_reconnect(struct TCP_Server_Info *server,
 			 * Wait before the next try, but stop
 			 * waiting once the server is exiting.
 			 */
-			wait_event_timeout(server->response_q,
-					   server->tcpStatus != CifsNeedReconnect,
-					   3 * HZ);
+			cifs_server_wait_exiting(server, 3000);
 		} else {
 			atomic_inc(&tcpSesReconnectCount);
 			set_credits(server, 1);
@@ -589,9 +587,7 @@ static int reconnect_dfs_server(struct TCP_Server_Info *server)
 			 * Wait before the next try, but stop
 			 * waiting once the server is exiting.
 			 */
-			wait_event_timeout(server->response_q,
-					   server->tcpStatus != CifsNeedReconnect,
-					   3 * HZ);
+			cifs_server_wait_exiting(server, 3000);
 			continue;
 		}
 		/*
@@ -686,7 +682,7 @@ allocate_buffers(struct TCP_Server_Info *server)
 		server->bigbuf = (char *)cifs_buf_get();
 		if (!server->bigbuf) {
 			cifs_server_dbg(VFS, "No memory for large SMB response\n");
-			msleep(3000);
+			cifs_server_wait_exiting(server, 3000);
 			/* retry will check if exiting */
 			return false;
 		}
@@ -699,7 +695,7 @@ allocate_buffers(struct TCP_Server_Info *server)
 		server->smallbuf = (char *)cifs_small_buf_get();
 		if (!server->smallbuf) {
 			cifs_server_dbg(VFS, "No memory for SMB response\n");
-			msleep(1000);
+			cifs_server_wait_exiting(server, 1000);
 			/* retry will check if exiting */
 			return false;
 		}
@@ -972,7 +968,7 @@ is_smb_response(struct TCP_Server_Info *server, unsigned char type)
 			 * mount context will fail at all.
 			 */
 			if (rc != 0)
-				msleep(2000);
+				cifs_server_wait_exiting(server, 2000);
 		} else {
 			cifs_server_dbg(VFS, "RFC 1002 negative session response (unexpected)\n");
 			cifs_reconnect(server, true);
