@@ -194,6 +194,40 @@ static void fuse_uring_abort_end_queue_requests(struct fuse_ring_queue *queue)
 	fuse_dev_end_requests(&req_list);
 }
 
+/*
+ * End the requests of entries whose send is still pending as task work in
+ * the server's task (fuse_uring_dispatch_ent). That task work does not run
+ * while the server is stopped (SIGSTOP, a frozen cgroup) - exactly the case
+ * the request timeout aborts the connection for - and nothing else would end
+ * these requests: they are on no list, only reachable through their entry.
+ * The entries stay for their task work, which finds the queue stopped and
+ * releases them (fuse_uring_send_in_task).
+ */
+static void fuse_uring_abort_end_pending_send_requests(struct fuse_ring_queue *queue)
+{
+	struct fuse_ring_ent *ent;
+	struct fuse_req *req;
+	LIST_HEAD(req_list);
+
+	spin_lock(&queue->lock);
+	list_for_each_entry(ent, &queue->ent_w_req_queue, list) {
+		if (ent->state != FRRS_FUSE_REQ_PENDING_SEND)
+			continue;
+
+		req = ent->fuse_req;
+		if (WARN_ON_ONCE(!req))
+			continue;
+
+		ent->fuse_req = NULL;
+		/* detached since fuse_uring_add_req_to_ring_ent() */
+		list_add_tail(&req->list, &req_list);
+	}
+	spin_unlock(&queue->lock);
+
+	/* must not hold queue lock to avoid order issues with fi->lock */
+	fuse_dev_end_requests(&req_list);
+}
+
 void fuse_uring_abort_end_requests(struct fuse_ring *ring)
 {
 	int qid;
@@ -213,6 +247,7 @@ void fuse_uring_abort_end_requests(struct fuse_ring *ring)
 		spin_unlock(&fch->bg_lock);
 		spin_unlock(&queue->lock);
 		fuse_uring_abort_end_queue_requests(queue);
+		fuse_uring_abort_end_pending_send_requests(queue);
 	}
 }
 
@@ -225,7 +260,10 @@ static bool ent_list_request_expired(struct fuse_chan *fch, struct list_head *li
 	if (!ent)
 		return false;
 
+	/* NULL once an abort ended the request of a pending send */
 	req = ent->fuse_req;
+	if (!req)
+		return false;
 
 	return time_is_before_jiffies(req->create_time +
 				      fch->timeout.req_timeout);
@@ -1745,9 +1783,19 @@ static void fuse_uring_send_in_task(struct io_tw_req tw_req, io_tw_token_t tw)
 	struct io_uring_cmd *cmd = io_uring_cmd_from_tw(tw_req);
 	struct fuse_ring_ent *ent = uring_cmd_to_ring_ent(cmd);
 	struct fuse_ring_queue *queue = ent->queue;
+	struct fuse_req *req;
 	int err;
 
-	if (!tw.cancel) {
+	spin_lock(&queue->lock);
+	WARN_ON_ONCE(ent->state != FRRS_FUSE_REQ_PENDING_SEND);
+	if (!tw.cancel && !queue->stopped) {
+		/*
+		 * Claim the entry: from here on an abort leaves it and its
+		 * request to this path (fuse_uring_abort_end_pending_send_requests).
+		 */
+		ent->state = FRRS_FUSE_REQ;
+		spin_unlock(&queue->lock);
+
 		err = fuse_uring_prepare_send(ent, ent->fuse_req, issue_flags);
 		if (err) {
 			if (!fuse_uring_get_next_fuse_req(ent, queue,
@@ -1756,21 +1804,28 @@ static void fuse_uring_send_in_task(struct io_tw_req tw_req, io_tw_token_t tw)
 			err = 0;
 		}
 		fuse_uring_send(ent, cmd, err, issue_flags);
-	} else {
-		err = -ECANCELED;
-
-		spin_lock(&queue->lock);
-		list_del_init(&ent->list);
-		fuse_uring_recycle_buffer(ent);
-		spin_unlock(&queue->lock);
-
-		io_uring_cmd_done(cmd, err, issue_flags);
-
-		fuse_uring_req_end(ent, ent->fuse_req, err, issue_flags);
-		kfree(ent);
-		if (atomic_dec_and_test(&queue->ring->queue_refs))
-			wake_up_all(&queue->ring->stop_waitq);
+		return;
 	}
+
+	/*
+	 * The task is dying (cancel) or the connection got aborted before the
+	 * send ran: release the entry. The abort may have ended the request
+	 * already (fuse_req is NULL then); end it here otherwise.
+	 */
+	err = tw.cancel ? -ECANCELED : -ENOTCONN;
+	req = ent->fuse_req;
+	list_del_init(&ent->list);
+	fuse_uring_recycle_buffer(ent);
+	spin_unlock(&queue->lock);
+
+	io_uring_cmd_done(cmd, err, issue_flags);
+
+	if (req)
+		fuse_uring_req_end(ent, req, tw.cancel ? err : -ECONNABORTED,
+				   issue_flags);
+	kfree(ent);
+	if (atomic_dec_and_test(&queue->ring->queue_refs))
+		wake_up_all(&queue->ring->stop_waitq);
 }
 
 static struct fuse_ring_queue *fuse_uring_task_to_queue(struct fuse_ring *ring)
@@ -1831,6 +1886,8 @@ void fuse_uring_queue_fuse_req(struct fuse_iqueue *fiq, struct fuse_req *req)
 	}
 
 	fuse_uring_add_req_to_ring_ent(ent, req);
+	/* sent by the server's task work; an abort before that ends the req */
+	ent->state = FRRS_FUSE_REQ_PENDING_SEND;
 	spin_unlock(&queue->lock);
 	fuse_uring_dispatch_ent(ent);
 	return;
@@ -1882,6 +1939,8 @@ bool fuse_uring_queue_bq_req(struct fuse_req *req)
 				       list);
 	if (ent && req && !fuse_uring_prep_buffer(ent, req)) {
 		fuse_uring_add_req_to_ring_ent(ent, req);
+		/* sent by the server's task work; an abort before that ends the req */
+		ent->state = FRRS_FUSE_REQ_PENDING_SEND;
 		spin_unlock(&queue->lock);
 		fuse_uring_dispatch_ent(ent);
 	} else {
