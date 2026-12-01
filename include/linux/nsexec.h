@@ -20,6 +20,7 @@ struct nsproxy;
 struct pid;
 struct pid_namespace;
 struct rusage;
+struct siginfo;
 struct task_struct;
 struct user_namespace;
 struct waitid_info;
@@ -79,6 +80,8 @@ void nsexec_copy(struct pid *pid, struct nsexec *nsexec);
 void nsexec_exit(struct pid_namespace *pid_ns, struct task_struct *tsk);
 long nsexec_waitid(int upid, struct waitid_info *infop, int options,
 		    struct rusage *ru);
+int nsexec_send_signal(struct file *file, int sig,
+			struct siginfo __user *info, unsigned int flags);
 #else
 static inline void nsexec_put(struct nsexec *c)
 {
@@ -102,6 +105,13 @@ static inline long nsexec_waitid(int upid, struct waitid_info *infop,
 				  int options, struct rusage *ru)
 {
 	return -EINVAL;
+}
+
+static inline int nsexec_send_signal(struct file *file, int sig,
+				      struct siginfo __user *info,
+				      unsigned int flags)
+{
+	return -EBADF;
 }
 #endif /* CONFIG_NSEXEC */
 
