@@ -660,10 +660,8 @@ static int gt_init_with_all_forcewake(struct xe_gt *gt)
 		 * USM has its only SA pool to non-block behind user operations
 		 */
 		if (gt_to_xe(gt)->info.has_usm) {
-			struct xe_device *xe = gt_to_xe(gt);
-
 			gt->usm.bb_pool = xe_sa_bo_manager_init(gt_to_tile(gt),
-								IS_DGFX(xe) ? SZ_1M : SZ_512K, 16);
+								SZ_2M, 16);
 			if (IS_ERR(gt->usm.bb_pool))
 				return PTR_ERR(gt->usm.bb_pool);
 		}
