@@ -9,6 +9,7 @@
 
 #include <linux/refcount.h>
 #include <linux/spinlock.h>
+#include <linux/uidgid.h>
 #include <linux/wait.h>
 #include <uapi/linux/nsexec.h>
 
@@ -17,6 +18,8 @@
 struct file;
 struct nsproxy;
 struct pid;
+struct pid_namespace;
+struct task_struct;
 struct user_namespace;
 
 /**
@@ -60,6 +63,7 @@ struct nsexec {
 	struct user_namespace	*user_ns;
 	struct nsproxy		*ns;
 	struct pid		*init_pid;
+	kuid_t			init_uid;
 	spinlock_t		lock;		/* Guards nsexec lifecycle state */
 	wait_queue_head_t	waitq;
 	unsigned int		flags;
@@ -69,6 +73,8 @@ struct nsexec {
 #ifdef CONFIG_NSEXEC
 void nsexec_put(struct nsexec *c);
 bool nsexec_is_file(struct file *file);
+void nsexec_copy(struct pid *pid, struct nsexec *nsexec);
+void nsexec_exit(struct pid_namespace *pid_ns, struct task_struct *tsk);
 #else
 static inline void nsexec_put(struct nsexec *c)
 {
@@ -77,6 +83,15 @@ static inline void nsexec_put(struct nsexec *c)
 static inline bool nsexec_is_file(struct file *file)
 {
 	return false;
+}
+
+static inline void nsexec_copy(struct pid *pid, struct nsexec *nsexec)
+{
+}
+
+static inline void nsexec_exit(struct pid_namespace *pid_ns,
+				struct task_struct *tsk)
+{
 }
 #endif /* CONFIG_NSEXEC */
 

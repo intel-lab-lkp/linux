@@ -93,3 +93,44 @@ bool nsexec_is_file(struct file *file)
 {
 	return file->f_op == &nsexec_fops;
 }
+
+void nsexec_copy(struct pid *pid, struct nsexec *c)
+{
+	if (likely(!c || !is_child_reaper(pid)))
+		return;
+
+	scoped_guard(spinlock, &c->lock) {
+		if (c->state != NSEXEC_FORKING)
+			return;
+		refcount_inc(&c->usage);
+		ns_of_pid(pid)->nsexec = c;
+		WRITE_ONCE(c->init_pid, get_pid(pid));
+		WRITE_ONCE(c->state, NSEXEC_RUNNING);
+	}
+}
+
+void nsexec_exit(struct pid_namespace *pid_ns, struct task_struct *tsk)
+{
+	struct nsexec *c = pid_ns->nsexec;
+	struct task_struct *leader;
+	kuid_t uid;
+	int status;
+
+	if (!c)
+		return;
+
+	leader = tsk->group_leader;
+	uid = task_uid(leader);
+	status = (tsk->signal->flags & SIGNAL_GROUP_EXIT) ?
+		 tsk->signal->group_exit_code : leader->exit_code;
+
+	scoped_guard(spinlock, &c->lock) {
+		c->exit_code = status;
+		c->init_uid = uid;
+		WRITE_ONCE(c->state, NSEXEC_DEAD);
+	}
+
+	pid_ns->nsexec = NULL;
+	__wake_up(&c->waitq, TASK_NORMAL, 0, poll_to_key(EPOLLHUP));
+	nsexec_put(c);
+}
