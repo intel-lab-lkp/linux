@@ -188,7 +188,7 @@ static int cifs_reopen_file_retry(struct cifsFileInfo *cfile, bool can_flush,
 		}
 		if (!cifs_io_should_replay(subreq))
 			return rc;
-		msleep(subreq->cur_sleep);
+		cifs_server_wait_exiting(subreq->server, subreq->cur_sleep);
 	}
 }
 
@@ -473,7 +473,8 @@ static void cifs_issue_write(struct netfs_io_subrequest *subreq)
 	struct cifs_io_request *req = wdata->req;
 
 	if (wdata->cur_sleep > req->slept) {
-		msleep(wdata->cur_sleep - req->slept);
+		cifs_server_wait_exiting(wdata->server,
+					 wdata->cur_sleep - req->slept);
 		req->slept = wdata->cur_sleep;
 	}
 
@@ -647,7 +648,7 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
 		goto not_sent;
 
 	if (rdata->replay && rdata->cur_sleep) {
-		msleep(rdata->cur_sleep);
+		cifs_server_wait_exiting(server, rdata->cur_sleep);
 		rc = -EIO;
 		if (cifs_io_aborted(rdata))
 			goto failed;
