@@ -48,7 +48,13 @@ alternative_else_nop_endif
 	// synchronization event so that callers don't need ISBs for anything
 	// that would usually be synchronized by the ERET.
 	isb
+
+	// Both a FIQ and IRQ could be pending. Arbitrarily give precedence
+	// to reporting a pending FIQ.
 	mov	x0, #ARM_EXCEPTION_IRQ
+	mov	x2, #ARM_EXCEPTION_FIQ
+	tst	x1, #ISR_EL1_F
+	csel	x0, x2, x0, ne
 	ret
 
 1:
