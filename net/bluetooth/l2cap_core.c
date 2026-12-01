@@ -4042,6 +4042,11 @@ void __l2cap_le_connect_rsp_defer(struct l2cap_chan *chan)
 	l2cap_send_cmd(conn, chan->ident, L2CAP_LE_CONN_RSP, sizeof(rsp),
 		       &rsp);
 	chan->ident = 0;
+
+	/* The response establishes the channel, which also stops its timer
+	 * and completes its configuration like for one that is not deferred.
+	 */
+	l2cap_chan_ready(chan);
 }
 
 static void l2cap_ecred_list_defer(struct l2cap_chan *chan, void *data)
@@ -4145,10 +4150,19 @@ static void l2cap_ecred_rsp_defer(struct l2cap_chan *chan, void *data)
 		rsp->pdu.rsp.result = cpu_to_le16(L2CAP_CR_LE_NO_MEM);
 
 	/* Include all channels pending with the same ident */
-	if (!rsp->pdu.rsp.result)
+	if (!rsp->pdu.rsp.result) {
 		rsp_flex->dcid[rsp->count++] = cpu_to_le16(chan->scid);
-	else
+
+		/* The response establishes the channel, which was already
+		 * moved to BT_CONNECTED when userspace authorized it, so
+		 * complete what l2cap_chan_ready() does.
+		 */
+		chan->conf_state = 0;
+		if (!chan->tx_credits)
+			chan->ops->suspend(chan);
+	} else {
 		l2cap_chan_del(chan, ECONNRESET);
+	}
 
 done:
 	if (locked)
