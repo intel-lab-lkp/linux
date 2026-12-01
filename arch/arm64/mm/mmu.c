@@ -1198,8 +1198,10 @@ static void __init map_mem(void)
 	 * entire reduced VA space is covered by a single pgd_t which will have
 	 * been populated without the PXNTable attribute by the time we get here.)
 	 */
-	BUILD_BUG_ON(pgd_index(direct_map_end - 1) == pgd_index(direct_map_end) &&
-		     pgd_index(_PAGE_OFFSET(VA_BITS_MIN)) != PTRS_PER_PGD - 1);
+	BUILD_BUG_ON_FIXED_PAGE_SIZE(pgd_index(direct_map_end - 1) ==
+				     pgd_index(direct_map_end) &&
+				     pgd_index(_PAGE_OFFSET(VA_BITS_MIN)) !=
+				     PTRS_PER_PGD - 1);
 
 	arm64_kfence_map_pool();
 
