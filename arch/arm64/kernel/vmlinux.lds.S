@@ -280,7 +280,7 @@ SECTIONS
 	__initdata_begin = .;
 
 	__pi_init_idmap_pg_dir = .;
-	. += INIT_IDMAP_DIR_SIZE;
+	. += INIT_IDMAP_DIR_SIZE_MAX;
 	__pi_init_idmap_pg_end = .;
 
 	.init.data : {
@@ -368,7 +368,7 @@ SECTIONS
 
 	. = ALIGN(PAGE_SIZE);
 	__pi_init_pg_dir = .;
-	. += INIT_DIR_SIZE;
+	. += INIT_DIR_SIZE_MAX;
 	__pi_init_pg_end = .;
 	/* end of zero-init region */
 
