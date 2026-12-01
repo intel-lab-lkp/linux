@@ -29,6 +29,11 @@
 #include <linux/log2.h>
 #include <pthread.h>
 
+/* arm64 only (asm/mman.h), but missing from older C libraries. */
+#if defined(__aarch64__) && !defined(PROT_MTE)
+#define PROT_MTE	0x20
+#endif
+
 #define K 1024
 
 #define PAGE_SHIFT_4KB		12
@@ -65,7 +70,7 @@ static const struct option bench_common_options[] = {
 		    "Use a cycles event instead of gettimeofday() to measure performance"),
 
 	OPT_STRING(0, "prot", &prot_str, "read,write",
-		   "Memory protection: none, read, write, exec (comma-separated)"),
+		   "Memory protection: none, read, write, exec, mte (arm64) (comma-separated)"),
 
 	OPT_END()
 };
@@ -285,6 +290,10 @@ static int parse_arg_prot(const char *str)
 			prot |= PROT_WRITE;
 		else if (len == strlen("exec") && !strncmp(str, "exec", len))
 			prot |= PROT_EXEC;
+#ifdef PROT_MTE
+		else if (len == strlen("mte") && !strncmp(str, "mte", len))
+			prot |= PROT_MTE;
+#endif
 		else
 			return -1;
 
