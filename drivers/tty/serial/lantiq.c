@@ -498,11 +498,17 @@ static void
 lqasc_release_port(struct uart_port *port)
 {
 	struct platform_device *pdev = to_platform_device(port->dev);
+	struct resource *res;
 
 	if (port->flags & UPF_IOREMAP) {
 		devm_iounmap(&pdev->dev, port->membase);
 		port->membase = NULL;
 	}
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (res)
+		devm_release_mem_region(&pdev->dev, res->start,
+					resource_size(res));
 }
 
 static int
