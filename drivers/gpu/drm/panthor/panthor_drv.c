@@ -7,6 +7,7 @@
 #include <asm/arch_timer.h>
 #endif
 
+#include <linux/dma-fence-unwrap.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
@@ -612,8 +613,9 @@ panthor_submit_ctx_add_sync_deps_to_job(struct panthor_submit_ctx *ctx,
 	int ret = 0;
 
 	for (u32 i = 0; i < sync_op_count; i++) {
+		struct dma_fence *fence, *inner_fence;
 		struct panthor_sync_signal *sig_sync;
-		struct dma_fence *fence;
+		struct dma_fence_unwrap iter;
 
 		if (!sync_op_is_wait(&sync_ops[i]))
 			continue;
@@ -637,9 +639,16 @@ panthor_submit_ctx_add_sync_deps_to_job(struct panthor_submit_ctx *ctx,
 				return ret;
 		}
 
-		ret = drm_sched_job_add_dependency(job, fence);
-		if (ret)
-			return ret;
+		/* Explode containers so that drm_sched_entity_add_dependency_cb() can
+		 * eliminate fences that are coming from the same queue.
+		 */
+		dma_fence_unwrap_for_each(inner_fence, &iter, fence) {
+			ret = drm_sched_job_add_dependency(job, inner_fence);
+			if (ret) {
+				dma_fence_put(iter.chain);
+				return ret;
+			}
+		}
 	}
 
 	return 0;
