@@ -6,6 +6,7 @@
 #define __IO_PAGETABLE_H
 
 #include <linux/dma-buf.h>
+#include <linux/dma-resv.h>
 #include <linux/interval_tree.h>
 #include <linux/kref.h>
 #include <linux/mutex.h>
@@ -202,7 +203,8 @@ struct iopt_pages_dmabuf_track {
 
 struct iopt_pages_dmabuf {
 	struct dma_buf_attachment *attach;
-	struct phys_vec phys;
+	/* Set by the exporter's invalidate_mappings(), never cleared */
+	bool revoked;
 	/* Always PAGE_SIZE aligned */
 	unsigned long start;
 	struct list_head tracker;
@@ -259,9 +261,30 @@ static inline bool iopt_dmabuf_revoked(struct iopt_pages *pages)
 {
 	lockdep_assert_held(&pages->mutex);
 	if (iopt_is_dmabuf(pages))
-		return pages->dmabuf.phys.len == 0;
+		return pages->dmabuf.revoked;
 	return false;
 }
+
+/*
+ * Filling a domain from a dmabuf calls into the exporter, which needs the
+ * dma_resv lock. It nests outside pages->mutex, the order iopt_map_dmabuf()
+ * establishes, and the exporter's revoke takes the same two locks in the same
+ * order, so a fill never races a revoke.
+ */
+static inline void iopt_dmabuf_resv_lock(struct iopt_pages *pages)
+{
+	if (iopt_is_dmabuf(pages))
+		dma_resv_lock(pages->dmabuf.attach->dmabuf->resv, NULL);
+}
+
+static inline void iopt_dmabuf_resv_unlock(struct iopt_pages *pages)
+{
+	if (iopt_is_dmabuf(pages))
+		dma_resv_unlock(pages->dmabuf.attach->dmabuf->resv);
+}
+
+DEFINE_GUARD(iopt_dmabuf_resv, struct iopt_pages *, iopt_dmabuf_resv_lock(_T),
+	     iopt_dmabuf_resv_unlock(_T))
 
 struct iopt_pages *iopt_alloc_user_pages(void __user *uptr,
 					 unsigned long length, bool writable);

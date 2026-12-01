@@ -1145,6 +1145,7 @@ static int iopt_fill_domain(struct io_pagetable *iopt,
 		if (!pages)
 			continue;
 
+		guard(iopt_dmabuf_resv)(pages);
 		guard(mutex)(&pages->mutex);
 		if (iopt_is_dmabuf(pages)) {
 			rc = iopt_dmabuf_track_domain(pages, area, domain);
