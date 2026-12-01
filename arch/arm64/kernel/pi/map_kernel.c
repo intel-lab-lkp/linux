@@ -219,10 +219,9 @@ static void *__init map_fdt(phys_addr_t fdt, int page_shift)
 	phys_addr_t efdt = fdt + MAX_FDT_SIZE;
 	phys_addr_t ptep = (phys_addr_t)ptes; /* We're idmapped when called */
 
-	if (!first_time) {
+	if (!first_time)
 		memset(ptes, 0, sizeof(ptes));
-		first_time = false;
-	}
+	first_time = false;
 
 	/*
 	 * Map up to MAX_FDT_SIZE bytes, but avoid overlap with
