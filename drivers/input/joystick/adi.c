@@ -161,7 +161,7 @@ static void adi_read_packet(struct adi_port *port)
 
 static void adi_move_bits(struct adi_port *port, int length)
 {
-	int i;
+	int i, offset;
 	struct adi *adi = port->adi;
 
 	adi[0].idx = adi[1].idx = 0;
@@ -169,10 +169,23 @@ static void adi_move_bits(struct adi_port *port, int length)
 	if (adi[0].ret <= 0 || adi[1].ret <= 0) return;
 	if (adi[0].data[0] & 0x20 || ~adi[1].data[0] & 0x20) return;
 
+	if (length <= 0)
+		goto invalid;
+
+	offset = ((length - 1) >> 1) + 1;
+	if (offset + adi[1].ret >= ADI_MAX_LENGTH ||
+	    adi[0].ret + adi[1].ret >= ADI_MAX_LENGTH)
+		goto invalid;
+
 	for (i = 1; i <= adi[1].ret; i++)
-		adi[0].data[((length - 1) >> 1) + i + 1] = adi[1].data[i];
+		adi[0].data[offset + i] = adi[1].data[i];
 
 	adi[0].ret += adi[1].ret;
+	adi[1].ret = -1;
+	return;
+
+invalid:
+	adi[0].ret = -1;
 	adi[1].ret = -1;
 }
 
