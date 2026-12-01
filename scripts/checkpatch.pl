@@ -1789,20 +1789,17 @@ sub which_conf {
 sub expand_tabs {
 	my ($str) = @_;
 
+	return $str if (index($str, "\t") < 0);
+
 	my $res = '';
-	my $n = 0;
-	for my $c (split(//, $str)) {
-		if ($c eq "\t") {
-			$res .= ' ';
-			$n++;
-			for (; ($n % $tabsize) != 0; $n++) {
-				$res .= ' ';
-			}
-			next;
-		}
-		$res .= $c;
-		$n++;
+	my $pos = 0;
+	my $idx;
+	while (($idx = index($str, "\t", $pos)) >= 0) {
+		$res .= substr($str, $pos, $idx - $pos);
+		$res .= ' ' x ($tabsize - (length($res) % $tabsize));
+		$pos = $idx + 1;
 	}
+	$res .= substr($str, $pos);
 
 	return $res;
 }
@@ -1837,6 +1834,9 @@ sub sanitise_line_reset {
 }
 sub sanitise_line {
 	my ($line) = @_;
+
+	return $line if (length($line) <= 1 ||
+			 ($sanitise_quote eq '' && substr($line, 1) !~ m{[/'"#]}));
 
 	my $res = '';
 	my $l = '';
@@ -2928,12 +2928,12 @@ sub pos_last_openparen {
 
 sub get_raw_comment {
 	my ($line, $rawline) = @_;
-	my $comment = '';
 
-	for my $i (0 .. (length($line) - 1)) {
-		if (substr($line, $i, 1) eq "$;") {
-			$comment .= substr($rawline, $i, 1);
-		}
+	return '' if (index($line, "$;") < 0);
+
+	my $comment = '';
+	while ($line =~ /$;+/g) {
+		$comment .= substr($rawline, $-[0], $+[0] - $-[0]);
 	}
 
 	return $comment;
