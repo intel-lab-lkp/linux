@@ -4772,7 +4772,8 @@ sub process {
 		}
 
 # check for dereferences that span multiple lines
-		if ($prevline =~ /^\+.*$Lval\s*(?:\.|->)\s*$/ &&
+		if ($prevline =~ /(?:\.|->)\s*$/ &&
+		    $prevline =~ /^\+.*$Lval\s*(?:\.|->)\s*$/ &&
 		    $line =~ /^\+\s*(?!\#\s*(?!define\s+|if))\s*$Lval/) {
 			$prevline =~ /($Lval\s*(?:\.|->))\s*$/;
 			my $ref = $1;
@@ -4784,7 +4785,8 @@ sub process {
 		}
 
 # check for declarations of signed or unsigned without int
-		while ($line =~ m{\b($Declare)\s*(?!char\b|short\b|int\b|long\b)\s*($Ident)?\s*[=,;\[\)\(]}g) {
+		while (index($line, 'signed') >= 0 &&
+		       $line =~ m{\b($Declare)\s*(?!char\b|short\b|int\b|long\b)\s*($Ident)?\s*[=,;\[\)\(]}g) {
 			my $type = $1;
 			my $var = $2;
 			$var = "" if (!defined $var);
@@ -5037,7 +5039,8 @@ sub process {
 		}
 
 # check for function declarations without arguments like "int foo()"
-		if ($line =~ /(\b$Type\s*$Ident)\s*\(\s*\)/) {
+		if ($line =~ /\(\s*\)/ &&
+		    $line =~ /(\b$Type\s*$Ident)\s*\(\s*\)/) {
 			if (ERROR("FUNCTION_WITHOUT_ARGS",
 				  "Bad function definition - $1() should probably be $1(void)\n" . $herecurr) &&
 			    $fix) {
@@ -5058,7 +5061,9 @@ sub process {
 
 # * goes on variable not on type
 		# (char*[ const])
-		while ($line =~ m{(\($NonptrType(\s*(?:$Modifier\b\s*|\*\s*)+)\))}g) {
+		my $has_ptr_or_mod = (index($line, '*') >= 0 || $line =~ /$Modifier\b/);
+		while ($has_ptr_or_mod && index($line, '(') >= 0 &&
+		       $line =~ m{(\($NonptrType(\s*(?:$Modifier\b\s*|\*\s*)+)\))}g) {
 			#print "AA<$1>\n";
 			my ($ident, $from, $to) = ($1, $2, $2);
 
@@ -5083,7 +5088,8 @@ sub process {
 				}
 			}
 		}
-		while ($line =~ m{(\b$NonptrType(\s*(?:$Modifier\b\s*|\*\s*)+)($Ident))}g) {
+		while ($has_ptr_or_mod &&
+		       $line =~ m{(\b$NonptrType(\s*(?:$Modifier\b\s*|\*\s*)+)($Ident))}g) {
 			#print "BB<$1>\n";
 			my ($match, $from, $to, $ident) = ($1, $2, $2, $3);
 
@@ -5193,6 +5199,8 @@ sub process {
 # function brace can't be on same line, except for #defines of do while,
 # or if closed on same line
 		if ($perl_version_ok &&
+		    index($sline, '{') >= 0 &&
+		    index($sline, '(') >= 0 &&
 		    $sline =~ /$Type\s*$Ident\s*$balanced_parens\s*\{/ &&
 		    $sline !~ /\#\s*define\b.*do\s*\{/ &&
 		    $sline !~ /}/) {
@@ -7025,7 +7033,8 @@ sub process {
 		}
 
 # check that the storage class is not after a type
-		if ($line =~ /\b($Type)\s+($Storage)\b/) {
+		if ($line =~ /\b$Storage\b/ &&
+		    $line =~ /\b($Type)\s+($Storage)\b/) {
 			WARN("STORAGE_CLASS",
 			     "storage class '$2' should be located before type '$1'\n" . $herecurr);
 		}
@@ -7040,8 +7049,9 @@ sub process {
 
 # check the location of the inline attribute, that it is between
 # storage class and type.
-		if ($line =~ /\b$Type\s+$Inline\b/ ||
-		    $line =~ /\b$Inline\s+$Storage\b/) {
+		if ($line =~ /\b$Inline\b/ &&
+		    ($line =~ /\b$Type\s+$Inline\b/ ||
+		     $line =~ /\b$Inline\s+$Storage\b/)) {
 			ERROR("INLINE_LOCATION",
 			      "inline keyword should sit between storage class and type\n" . $herecurr);
 		}
@@ -7127,15 +7137,18 @@ sub process {
 
 # Check for __attribute__ weak, or __weak declarations (may have link issues)
 		if ($perl_version_ok &&
-		    $line =~ /(?:$Declare|$DeclareMisordered)\s*$Ident\s*$balanced_parens\s*(?:$Attribute)?\s*;/ &&
+		    index($line, 'weak') >= 0 &&
 		    ($line =~ /\b__attribute__\s*\(\s*\(.*\bweak\b/ ||
-		     $line =~ /\b__weak\b/)) {
+		     $line =~ /\b__weak\b/) &&
+		    $line =~ /(?:$Declare|$DeclareMisordered)\s*$Ident\s*$balanced_parens\s*(?:$Attribute)?\s*;/) {
 			ERROR("WEAK_DECLARATION",
 			      "Using weak declarations can have unintended link defects\n" . $herecurr);
 		}
 
 # check for c99 types like uint8_t used outside of uapi/ and tools/
-		if ($realfile !~ m@\binclude/uapi/@ &&
+		if ($check &&
+		    $line =~ /\b$typeC99Typedefs/ &&
+		    $realfile !~ m@\binclude/uapi/@ &&
 		    !is_userspace($realfile) &&
 		    $line =~ /\b($Declare)\s*$Ident\s*[=;,\[]/) {
 			my $type = $1;
@@ -7700,7 +7713,10 @@ sub process {
 		}
 
 # check for comparisons against true and false
-		if ($line =~ /\+\s*(.*?)\b(true|false|$Lval)\s*(==|\!=)\s*(true|false|$Lval)\b(.*)$/i) {
+		if ($check &&
+		    index($line, '=') >= 0 &&
+		    $line =~ /\b(?:true|false)\b/i &&
+		    $line =~ /\+\s*(.*?)\b(true|false|$Lval)\s*(==|\!=)\s*(true|false|$Lval)\b(.*)$/i) {
 			my $lead = $1;
 			my $arg = $2;
 			my $test = $3;
@@ -8042,7 +8058,8 @@ sub process {
 		}
 
 # check for uninitialized pointers with __free attribute
-		while ($line =~ /\*\s*($Ident)\s+__free\s*\(\s*$Ident\s*\)\s*[,;]/g) {
+		while (index($line, '__free') >= 0 &&
+		       $line =~ /\*\s*($Ident)\s+__free\s*\(\s*$Ident\s*\)\s*[,;]/g) {
 			ERROR("UNINITIALIZED_PTR_WITH_FREE",
 			      "pointer '$1' with __free attribute should be initialized\n" . $herecurr);
 		}
