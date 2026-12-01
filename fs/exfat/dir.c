@@ -76,7 +76,7 @@ static int exfat_readdir(struct inode *inode, loff_t *cpos, struct exfat_dir_ent
 	struct super_block *sb = inode->i_sb;
 	struct exfat_sb_info *sbi = EXFAT_SB(sb);
 	struct exfat_inode_info *ei = EXFAT_I(inode);
-	unsigned int dentry = exfat_bytes_to_dentries(*cpos) & 0xFFFFFFFF;
+	unsigned int dentry;
 	struct buffer_head *bh;
 
 	/* check if the given file ID is opened */
@@ -88,7 +88,13 @@ static int exfat_readdir(struct inode *inode, loff_t *cpos, struct exfat_dir_ent
 
 	dentries_per_clu = sbi->dentries_per_clu;
 	max_dentries = (unsigned int)min_t(u64, MAX_EXFAT_DENTRIES,
-			exfat_cluster_to_dentries(sbi, sbi->num_clusters));
+			exfat_cluster_to_dentries(sbi,
+						  EXFAT_DATA_CLUSTER_COUNT(sbi)));
+	if (*cpos >= exfat_dentries_to_bytes(max_dentries)) {
+		dentry = max_dentries;
+		goto out;
+	}
+	dentry = exfat_bytes_to_dentries(*cpos);
 
 	clu_offset = exfat_dentries_to_cluster(sbi, dentry);
 	exfat_chain_dup(&clu, &dir);
