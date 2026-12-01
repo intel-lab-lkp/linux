@@ -5168,6 +5168,17 @@ void f2fs_write_failed(struct inode *inode, loff_t to)
 		filemap_invalidate_lock(inode->i_mapping);
 
 		truncate_pagecache(inode, i_size);
+		/*
+		 * The original inode of an atomic file holds committed data
+		 * below original_i_size, don't truncate it, as i_size can be
+		 * smaller in atomic replace mode. Round it up as well, so the
+		 * partial block, which may hold uncommitted data, won't be
+		 * dirtied via the original inode.
+		 */
+		if (f2fs_is_atomic_file(inode))
+			i_size = round_up(max_t(loff_t, i_size,
+					F2FS_I(inode)->original_i_size),
+					F2FS_BLKSIZE(F2FS_I_SB(inode)));
 		f2fs_truncate_blocks(inode, i_size, true);
 
 		filemap_invalidate_unlock(inode->i_mapping);
