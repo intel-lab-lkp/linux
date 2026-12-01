@@ -2174,6 +2174,10 @@ static int ath11k_qmi_request_device_info(struct ath11k_base *ab)
 		goto out;
 	}
 
+	/* the mapping is kept across firmware restarts */
+	if (ab->mem)
+		return 0;
+
 	bar_addr_va = devm_ioremap(ab->dev, resp.bar_addr, resp.bar_size);
 
 	if (!bar_addr_va) {
