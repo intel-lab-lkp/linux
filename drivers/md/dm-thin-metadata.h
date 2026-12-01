@@ -136,6 +136,12 @@ dm_thin_id dm_thin_dev_id(struct dm_thin_device *td);
 struct dm_thin_lookup_result {
 	dm_block_t block;
 	bool shared:1;
+
+	/*
+	 * The device had uncommitted changes at the time of the lookup, so
+	 * the mapping may not be on disk yet.
+	 */
+	bool changed:1;
 };
 
 /*

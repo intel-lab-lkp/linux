@@ -138,6 +138,12 @@ means the thin-provisioning target behaves like a physical disk that has
 a volatile write cache.  If power is lost you may lose some recent
 writes.  The metadata should always be consistent in spite of any crash.
 
+When the wait_for_commit feature is enabled, if the thin device of a
+write or a discard operation has uncommitted metadata changes, the
+operation will be completed only after the next commit, so the mapping
+of every completed write is on disk.  It makes every write and discard
+operation wait for the metadata commit like the FLUSH and FUA writes.
+
 If data space is exhausted the pool will either error or queue IO
 according to the configuration (see: error_if_no_space).  If metadata
 space is exhausted or a metadata operation fails: the pool will error IO
@@ -291,6 +297,13 @@ i) Constructor
       error_if_no_space:
 	Error IOs, instead of queueing, if no space.
 
+      wait_for_commit:
+	Complete a write or a discard only after the uncommitted
+	metadata changes of its thin device are committed.  A thin
+	device without uncommitted changes is not affected.  Data
+	durability still needs FLUSH or FUA, as for any device with a
+	write cache.  See "Updating on-disk metadata" above.
+
     Data block size must be between 64KiB (128 sectors) and 1GiB
     (2097152 sectors) inclusive.
 
@@ -302,7 +315,7 @@ ii) Status
       <transaction id> <used metadata blocks>/<total metadata blocks>
       <used data blocks>/<total data blocks> <held metadata root>
       ro|rw|out_of_data_space [no_]discard_passdown [error|queue]_if_no_space
-      needs_check|- metadata_low_watermark
+      needs_check|- metadata_low_watermark [wait_for_commit]
 
     transaction id:
 	A 64-bit number used by userspace to help synchronise with metadata
@@ -353,6 +366,9 @@ ii) Status
 	Value of metadata low watermark in blocks.  The kernel sets this
 	value internally but userspace needs to know this value to
 	determine if an event was caused by crossing this threshold.
+
+    wait_for_commit:
+	Present when the wait_for_commit feature is on.  Absent otherwise.
 
 iii) Messages
 

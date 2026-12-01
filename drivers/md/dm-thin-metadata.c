@@ -1538,6 +1538,7 @@ static void unpack_lookup_result(struct dm_thin_device *td, __le64 value,
 	unpack_block_time(block_time, &exception_block, &exception_time);
 	result->block = exception_block;
 	result->shared = __snapshotted_since(td, exception_time);
+	result->changed = td->changed;
 }
 
 static int __find_block(struct dm_thin_device *td, dm_block_t block,
