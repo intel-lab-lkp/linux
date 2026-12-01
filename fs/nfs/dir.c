@@ -44,6 +44,7 @@
 #include "iostat.h"
 #include "internal.h"
 #include "fscache.h"
+#include "pnfs.h"
 
 #include "nfstrace.h"
 
@@ -2211,6 +2212,9 @@ int nfs_atomic_open(struct inode *dir, struct dentry *dentry,
 		goto out;
 	}
 	file->f_mode |= FMODE_CAN_ODIRECT;
+	/* See the FMODE_NOWAIT comment in nfs_file_open() */
+	if (!pnfs_enabled_sb(NFS_SERVER(dir)))
+		file->f_mode |= FMODE_NOWAIT;
 	if (test_bit(NFS_CONTEXT_O_DIRECT, &ctx->flags)) {
 		file->f_flags |= O_DIRECT;
 		open_flags |= O_DIRECT;

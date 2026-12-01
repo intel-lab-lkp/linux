@@ -91,6 +91,9 @@ nfs4_file_open(struct inode *inode, struct file *filp)
 	nfs_fscache_open_file(inode, filp);
 	err = 0;
 	filp->f_mode |= FMODE_CAN_ODIRECT;
+	/* See the FMODE_NOWAIT comment in nfs_file_open() */
+	if (!pnfs_enabled_sb(NFS_SERVER(inode)))
+		filp->f_mode |= FMODE_NOWAIT;
 	if (test_bit(NFS_CONTEXT_O_DIRECT, &ctx->flags))
 		filp->f_flags |= O_DIRECT;
 
