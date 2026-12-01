@@ -98,6 +98,7 @@ static int ntfs_trim_prealloc(struct inode *vi)
 	s64 vcn_ds, vcn_tr;
 	ssize_t rc;
 	int err = 0;
+	unsigned long flags;
 
 	inode_lock(vi);
 	mutex_lock(&mrec_ni->mrec_lock);
@@ -124,7 +125,9 @@ static int ntfs_trim_prealloc(struct inode *vi)
 			ni->runlist.rl = NULL;
 			ntfs_error(vol->sb, "Preallocated block rollback failed");
 		} else {
+			write_lock_irqsave(&ni->size_lock, flags);
 			ni->allocated_size = ntfs_cluster_to_bytes(vol, vcn_tr);
+			write_unlock_irqrestore(&ni->size_lock, flags);
 			err = ntfs_attr_update_mapping_pairs_locked(
 					ni, 0, ni);
 			if (err)
