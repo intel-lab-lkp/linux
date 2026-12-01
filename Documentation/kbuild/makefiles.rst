@@ -1686,9 +1686,10 @@ INSTALL_MOD_PATH, MODLIB
 INSTALL_MOD_STRIP
   If this variable is specified, it will cause modules to be stripped
   after they are installed.  If INSTALL_MOD_STRIP is "1", then the
-  default option --strip-debug will be used.  Otherwise, the
-  INSTALL_MOD_STRIP value will be used as the option(s) to the strip
-  command.
+  default option --strip-debug will be used (along with
+  --remove-section=.llvm_bb_addr_map when CONFIG_PROPELLER_CLANG is
+  enabled).  Otherwise, the INSTALL_MOD_STRIP value will be used as
+  the option(s) to the strip command.
 
 INSTALL_DTBS_PATH
   This variable specifies a prefix for relocations required by build
