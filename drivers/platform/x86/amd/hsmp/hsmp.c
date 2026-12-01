@@ -173,6 +173,9 @@ static int __hsmp_send_message(struct hsmp_socket *sock, struct hsmp_message *ms
 
 	mbinfo = &sock->mbinfo;
 
+	/* Default to "not sent" until the mailbox status is actually polled */
+	msg->smu_response = HSMP_STATUS_NOT_READY;
+
 	/* Clear the status register */
 	mbox_status = HSMP_STATUS_NOT_READY;
 	ret = sock->amd_hsmp_rdwr(sock, mbinfo->msg_resp_off, &mbox_status, HSMP_WR);
@@ -228,6 +231,9 @@ static int __hsmp_send_message(struct hsmp_socket *sock, struct hsmp_message *ms
 		else
 			usleep_range(1000, 2000);
 	}
+
+	/* Report the raw mailbox status regardless of outcome */
+	msg->smu_response = mbox_status;
 
 	if (unlikely(mbox_status == HSMP_STATUS_NOT_READY)) {
 		dev_err(sock->dev, "Message ID 0x%X failure : SMU timeout (status = 0x%X)\n",
@@ -340,6 +346,10 @@ static int hsmp_send_message_locked(struct hsmp_message *msg)
 
 	if (!msg)
 		return -EINVAL;
+
+	/* Default to "not sent" until __hsmp_send_message() runs */
+	msg->smu_response = HSMP_STATUS_NOT_READY;
+
 	ret = validate_message(msg);
 	if (ret)
 		return ret;
@@ -471,6 +481,9 @@ static long hsmp_ioctl_msg(struct file *fp, unsigned long arg)
 	if (copy_struct_from_user(&msg, sizeof(msg), arguser, sizeof(struct hsmp_message)))
 		return -EFAULT;
 
+	/* Default to "not sent" until hsmp_send_message() runs */
+	msg.smu_response = HSMP_STATUS_NOT_READY;
+
 	/*
 	 * The client message set has no per-message descriptor table to
 	 * bounds-check msg_id against or index into, and no per-message
@@ -482,8 +495,10 @@ static long hsmp_ioctl_msg(struct file *fp, unsigned long arg)
 	if (plat_desc->msg_desc) {
 		/* Rejects out-of-range and reserved msg_ids */
 		desc = get_msg_desc(msg.msg_id);
-		if (!desc)
-			return -ENOMSG;
+		if (!desc) {
+			ret = -ENOMSG;
+			goto out;
+		}
 
 		/*
 		 * is_get_msg() below reads msg.args[0] for HSMP_SET_GET
@@ -492,8 +507,10 @@ static long hsmp_ioctl_msg(struct file *fp, unsigned long arg)
 		 * the fd-mode gate read an argument slot the request does
 		 * not actually carry.
 		 */
-		if (msg.num_args != desc->num_args)
-			return -EINVAL;
+		if (msg.num_args != desc->num_args) {
+			ret = -EINVAL;
+			goto out;
+		}
 
 		switch (fp->f_mode & (FMODE_WRITE | FMODE_READ)) {
 		case FMODE_WRITE:
@@ -501,16 +518,20 @@ static long hsmp_ioctl_msg(struct file *fp, unsigned long arg)
 			 * Device is opened in O_WRONLY mode
 			 * Execute only set/configure commands.
 			 */
-			if (is_get_msg(desc, &msg))
-				return -EPERM;
+			if (is_get_msg(desc, &msg)) {
+				ret = -EPERM;
+				goto out;
+			}
 			break;
 		case FMODE_READ:
 			/*
 			 * Device is opened in O_RDONLY mode
 			 * Execute only get/monitor commands.
 			 */
-			if (!is_get_msg(desc, &msg))
-				return -EPERM;
+			if (!is_get_msg(desc, &msg)) {
+				ret = -EPERM;
+				goto out;
+			}
 			break;
 		case FMODE_READ | FMODE_WRITE:
 			/*
@@ -519,30 +540,23 @@ static long hsmp_ioctl_msg(struct file *fp, unsigned long arg)
 			 */
 			break;
 		default:
-			return -EPERM;
+			ret = -EPERM;
+			goto out;
 		}
 	}
 
 	ret = hsmp_send_message(&msg);
-	if (ret)
-		return ret;
 
-	/*
-	 * The client message set has no per-message response_sz to check
-	 * here (desc is NULL); validate_message() already bounded
-	 * msg.response_sz.
-	 */
-	if ((desc ? desc->response_sz : msg.response_sz) > 0) {
-		/* Copy results back to user for get/monitor commands */
-		if (copy_to_user(arguser, &msg, sizeof(struct hsmp_message)))
-			return -EFAULT;
-	}
+out:
+	/* Copy back even on failure, so smu_response is always visible */
+	if (copy_to_user(arguser, &msg, sizeof(struct hsmp_message)))
+		return -EFAULT;
 
-	return 0;
+	return ret;
 }
 
 static ssize_t hsmp_metric_tbl_read_locked(struct hsmp_socket *sock, char *buf,
-					   size_t size);
+					   size_t size, u16 *smu_response);
 
 /*
  * Fetch the firmware metric (telemetry) table for the requested socket and
@@ -558,6 +572,7 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 	void *kbuf __free(kvfree) = NULL;
 	void __user *arguser = (void __user *)arg;
 	struct hsmp_telemetry_data req;
+	u16 smu_response = HSMP_STATUS_NOT_READY;
 	struct hsmp_socket *sock;
 	void __user *user_buf;
 	size_t tbl_size;
@@ -570,13 +585,6 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 
 	if (copy_from_user(&req, arguser, sizeof(req)))
 		return -EFAULT;
-
-	/*
-	 * Reserved fields must be zero so future kernels can safely
-	 * repurpose them without breaking already-deployed userspace.
-	 */
-	if (req.reserved)
-		return -EINVAL;
 
 	user_buf = u64_to_user_ptr(req.buf);
 
@@ -594,8 +602,10 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 	 * which would leave a socket unbind waiting for the write lock.
 	 */
 	scoped_guard(rwsem_read, &hsmp_sock_rwsem) {
-		if (!hsmp_pdev.sock || req.sock_ind >= hsmp_pdev.num_sockets)
-			return -ENODEV;
+		if (!hsmp_pdev.sock || req.sock_ind >= hsmp_pdev.num_sockets) {
+			ret = -ENODEV;
+			break;
+		}
 
 		/*
 		 * Sanitize the user-controlled socket index against speculative
@@ -609,12 +619,16 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 		 */
 		sock_ind = array_index_nospec(req.sock_ind, hsmp_pdev.num_sockets);
 		sock = &hsmp_pdev.sock[sock_ind];
-		if (!sock->metric_tbl_addr)
-			return -ENODEV;
+		if (!sock->metric_tbl_addr) {
+			ret = -ENODEV;
+			break;
+		}
 
 		tbl_size = sock->metric_tbl_size;
-		if (!tbl_size)
-			return -ENODEV;
+		if (!tbl_size) {
+			ret = -ENODEV;
+			break;
+		}
 
 		/*
 		 * A request shorter than the firmware table is served with the
@@ -624,8 +638,10 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 		 * rejected rather than short-written, so a caller can never
 		 * mistake a partial copy for a full one.
 		 */
-		if (!req.size || req.size > tbl_size)
-			return -EINVAL;
+		if (!req.size || req.size > tbl_size) {
+			ret = -EINVAL;
+			break;
+		}
 
 		/*
 		 * The bounce buffer is overwritten in full by memcpy_fromio()
@@ -634,11 +650,18 @@ static long hsmp_ioctl_get_telemetry(struct file *fp, unsigned long arg)
 		 * on every ioctl call.
 		 */
 		kbuf = kvmalloc(tbl_size, GFP_KERNEL);
-		if (!kbuf)
-			return -ENOMEM;
+		if (!kbuf) {
+			ret = -ENOMEM;
+			break;
+		}
 
-		ret = hsmp_metric_tbl_read_locked(sock, kbuf, tbl_size);
+		ret = hsmp_metric_tbl_read_locked(sock, kbuf, tbl_size, &smu_response);
 	}
+
+	/* Report the raw SMU mailbox status back to userspace */
+	req.smu_response = smu_response;
+	if (copy_to_user(arguser, &req, sizeof(req)) && ret >= 0)
+		ret = -EFAULT;
 
 	if (ret < 0)
 		return ret;
@@ -667,7 +690,7 @@ long hsmp_ioctl(struct file *fp, unsigned int cmd, unsigned long arg)
  * write while they bring sockets up and tear them down.
  */
 static ssize_t hsmp_metric_tbl_read_locked(struct hsmp_socket *sock, char *buf,
-					   size_t size)
+					   size_t size, u16 *smu_response)
 {
 	struct hsmp_message msg = { 0 };
 	int ret;
@@ -699,6 +722,8 @@ static ssize_t hsmp_metric_tbl_read_locked(struct hsmp_socket *sock, char *buf,
 	guard(mutex)(&sock->metric_read_lock);
 
 	ret = hsmp_send_message_locked(&msg);
+	if (smu_response)
+		*smu_response = msg.smu_response;
 	if (ret)
 		return ret;
 	memcpy_fromio(buf, sock->metric_tbl_addr, size);
@@ -710,7 +735,7 @@ ssize_t hsmp_metric_tbl_read(struct hsmp_socket *sock, char *buf, size_t size)
 {
 	guard(rwsem_read)(&hsmp_sock_rwsem);
 
-	return hsmp_metric_tbl_read_locked(sock, buf, size);
+	return hsmp_metric_tbl_read_locked(sock, buf, size, NULL);
 }
 EXPORT_SYMBOL_NS_GPL(hsmp_metric_tbl_read, "AMD_HSMP");
 
