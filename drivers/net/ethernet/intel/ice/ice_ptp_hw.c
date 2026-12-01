@@ -2150,10 +2150,7 @@ int ice_start_phy_timer_eth56g(struct ice_hw *hw, u8 port)
 	if (err)
 		return err;
 
-	if (!ice_ptp_lock(hw)) {
-		dev_err(ice_hw_to_dev(hw), "Failed to acquire PTP semaphore\n");
-		return -EBUSY;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	ice_ptp_src_cmd(hw, ICE_PTP_NOP);
 
@@ -2192,7 +2189,7 @@ int ice_start_phy_timer_eth56g(struct ice_hw *hw, u8 port)
 	if (err)
 		goto err_ptp_unlock;
 
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	err = ice_write_ptp_reg_eth56g(hw, port, PHY_REG_TX_OFFSET_READY, 1);
 	if (err)
@@ -2207,7 +2204,7 @@ int ice_start_phy_timer_eth56g(struct ice_hw *hw, u8 port)
 	return 0;
 
 err_ptp_unlock:
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 	return err;
 }
 
@@ -4177,10 +4174,7 @@ static int ice_sync_phy_timer_e82x(struct ice_hw *hw, u8 port)
 	u64 phc_time, phy_time, difference;
 	int err;
 
-	if (!ice_ptp_lock(hw)) {
-		ice_debug(hw, ICE_DBG_PTP, "Failed to acquire PTP semaphore\n");
-		return -EBUSY;
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	err = ice_read_phy_and_phc_time_e82x(hw, port, &phy_time, &phc_time);
 	if (err)
@@ -4222,12 +4216,12 @@ static int ice_sync_phy_timer_e82x(struct ice_hw *hw, u8 port)
 		 port, (unsigned long long)phy_time,
 		 (unsigned long long)phc_time);
 
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	return 0;
 
 err_unlock:
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 	return err;
 }
 
@@ -5299,64 +5293,6 @@ static void ice_ptp_init_phy_e830(struct ice_ptp_hw *ptp)
  */
 
 /**
- * ice_ptp_lock - Acquire PTP global semaphore register lock
- * @hw: pointer to the HW struct
- *
- * Acquire the global PTP hardware semaphore lock. Returns true if the lock
- * was acquired, false otherwise.
- *
- * The PFTSYN_SEM register sets the busy bit on read, returning the previous
- * value. If software sees the busy bit cleared, this means that this function
- * acquired the lock (and the busy bit is now set). If software sees the busy
- * bit set, it means that another function acquired the lock.
- *
- * Software must clear the busy bit with a write to release the lock for other
- * functions when done.
- */
-bool ice_ptp_lock(struct ice_hw *hw)
-{
-	struct ice_pf *pf = container_of(hw, struct ice_pf, hw);
-	u32 hw_lock;
-	int i;
-
-	if (!ice_is_primary(hw))
-		hw = ice_get_primary_hw(pf);
-
-#define MAX_TRIES 15
-
-	for (i = 0; i < MAX_TRIES; i++) {
-		hw_lock = rd32(hw, PFTSYN_SEM + (PFTSYN_SEM_BYTES * hw->pf_id));
-		hw_lock = hw_lock & PFTSYN_SEM_BUSY_M;
-		if (hw_lock) {
-			/* Somebody is holding the lock */
-			usleep_range(5000, 6000);
-			continue;
-		}
-
-		break;
-	}
-
-	return !hw_lock;
-}
-
-/**
- * ice_ptp_unlock - Release PTP global semaphore register lock
- * @hw: pointer to the HW struct
- *
- * Release the global PTP hardware semaphore lock. This is done by writing to
- * the PFTSYN_SEM register.
- */
-void ice_ptp_unlock(struct ice_hw *hw)
-{
-	struct ice_pf *pf = container_of(hw, struct ice_pf, hw);
-
-	if (!ice_is_primary(hw))
-		hw = ice_get_primary_hw(pf);
-
-	wr32(hw, PFTSYN_SEM + (PFTSYN_SEM_BYTES * hw->pf_id), 0);
-}
-
-/**
  * ice_ptp_init_hw - Initialize hw based on device type
  * @hw: pointer to the HW structure
  *
@@ -5638,12 +5574,11 @@ int ice_ptp_write_incval_locked(struct ice_hw *hw, u64 incval)
 {
 	int err;
 
-	if (!ice_ptp_lock(hw))
-		return -EBUSY;
+	mutex_lock(ice_hw_to_ptp_lock(hw));
 
 	err = ice_ptp_write_incval(hw, incval);
 
-	ice_ptp_unlock(hw);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	return err;
 }
