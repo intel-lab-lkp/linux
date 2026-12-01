@@ -2,6 +2,7 @@
 
 #include <kunit/test.h>
 
+#include <linux/limits.h>
 #include <linux/rational.h>
 
 struct rational_test_param {
@@ -21,6 +22,8 @@ static const struct rational_test_param test_parameters[] = {
 	{ 1155, 7735,	255, 255,	33, 221,   "Exact answer" },
 	{ 87, 32,	70, 32,		68, 25,    "Semiconvergent, numerator limit" },
 	{ 14533, 4626,	15000, 2400,	7433, 2366, "Semiconvergent, denominator limit" },
+	{ 1, ULONG_MAX,	ULONG_MAX, ULONG_MAX - 1,	1, ULONG_MAX - 1,
+	  "Semiconvergent, term above LONG_MAX" },
 };
 
 static void get_desc(const struct rational_test_param *param, char *desc)
