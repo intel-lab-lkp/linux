@@ -536,4 +536,13 @@ static inline bool vgic_supports_direct_irqs(struct kvm *kvm)
 int vgic_its_debug_init(struct kvm_device *dev);
 void vgic_its_debug_destroy(struct kvm_device *dev);
 
+static inline void vgic_fixup_async_exception(int ret)
+{
+	if (!static_branch_unlikely(&kvm_vgic_global_state.needs_fiq_exception_fixup))
+		return;
+
+	if (ARM_EXCEPTION_CODE(ret) == ARM_EXCEPTION_FIQ)
+		kvm_vgic_global_state.fixup_fiq_exception();
+}
+
 #endif

@@ -912,6 +912,12 @@ int kvm_vgic_hyp_init(void)
 		ret = -ENODEV;
 	}
 
+	if (gic_kvm_info->fixup_fiq_exception) {
+		kvm_vgic_global_state.fixup_fiq_exception = gic_kvm_info->fixup_fiq_exception;
+		static_branch_enable(&kvm_vgic_global_state.needs_fiq_exception_fixup);
+		kvm_info("irqchip requires FIQ exception fixup\n");
+	}
+
 	kvm_vgic_global_state.maint_irq = gic_kvm_info->maint_irq;
 
 out_free:

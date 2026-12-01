@@ -202,6 +202,10 @@ struct vgic_global {
 	/* GICv3 system register CPU interface */
 	struct static_key_false gicv3_cpuif;
 
+	/* Hot garbage irqchip that loses FIQs */
+	struct static_key_false needs_fiq_exception_fixup;
+	void			(*fixup_fiq_exception)(void);
+
 	/* GICv3 compat mode on a GICv5 host */
 	bool			has_gcie_v3_compat;
 

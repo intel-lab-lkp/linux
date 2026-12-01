@@ -43,6 +43,9 @@ struct gic_kvm_info {
 		void __iomem	*base;
 		bool		non_coherent;
 	}		gicv5_irs;
+
+	/* Disappearing FIQs, need to rematerialize */
+	void		(*fixup_fiq_exception)(void);
 };
 
 #ifdef CONFIG_KVM

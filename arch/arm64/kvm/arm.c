@@ -1537,6 +1537,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		 */
 		smp_store_release(&vcpu->mode, OUTSIDE_GUEST_MODE);
 
+		/* Fixup a borked asynchronous exception before unmasking IRQs */
+		vgic_fixup_async_exception(ret);
+
 		/*
 		 * We must ensure that any pending interrupts are taken before
 		 * we exit guest timing so that timer ticks are accounted as
