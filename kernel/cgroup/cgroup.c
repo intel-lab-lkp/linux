@@ -36,6 +36,7 @@
 #include <linux/magic.h>
 #include <linux/mutex.h>
 #include <linux/mount.h>
+#include <linux/overflow.h>
 #include <linux/pagemap.h>
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
@@ -7541,15 +7542,30 @@ static u64 power_of_ten(int power)
  */
 int cgroup_parse_float(const char *input, unsigned dec_shift, s64 *v)
 {
-	s64 whole, frac = 0;
-	int wlen = 0;
+	u64 whole, frac = 0, scale, abs_v, max_abs;
 	unsigned int i;
 	const char *p;
+	bool negative = false;
 
-	if (sscanf(input, "%lld%n", &whole, &wlen) != 1)
+	input = skip_spaces(input);
+	if (*input == '-') {
+		negative = true;
+		input++;
+	}
+
+	whole = 0;
+	p = input;
+	if (!isdigit(*p))
 		return -EINVAL;
 
-	p = input + wlen;
+	while (isdigit(*p)) {
+		int digit = *p++ - '0';
+
+		if (check_mul_overflow(whole, 10, &whole) ||
+		    check_add_overflow(whole, digit, &whole))
+			return -ERANGE;
+	}
+
 	if (*p == '.')
 		p++;
 
@@ -7565,7 +7581,19 @@ int cgroup_parse_float(const char *input, unsigned dec_shift, s64 *v)
 			frac++;
 	}
 
-	*v = whole * power_of_ten(dec_shift) + frac;
+	scale = power_of_ten(dec_shift);
+	if (check_mul_overflow(whole, scale, &abs_v) ||
+	    check_add_overflow(abs_v, frac, &abs_v))
+		return -ERANGE;
+
+	max_abs = negative ? (u64)S64_MAX + 1 : S64_MAX;
+	if (abs_v > max_abs)
+		return -ERANGE;
+
+	if (negative)
+		*v = abs_v == max_abs ? S64_MIN : -(s64)abs_v;
+	else
+		*v = abs_v;
 	return 0;
 }
 
