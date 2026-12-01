@@ -183,7 +183,7 @@ void snp_vm_init(struct kvm_vm *vm);
 
 static inline void vmgexit(void)
 {
-	__asm__ __volatile__("rep; vmmcall");
+	__asm__ __volatile__("rep; vmmcall" ::: "memory");
 }
 
 static inline void sev_register_encrypted_memory(struct kvm_vm *vm,
