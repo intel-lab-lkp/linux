@@ -522,6 +522,17 @@ config HID_MSI
 	of Handheld Console Controllers. Say M here to compile this driver as a
 	module. The module will be called hid-msi.
 
+config HID_KEYCHRON
+	tristate "Keychron Link mouse receiver"
+	depends on USB_HID
+	select POWER_SUPPLY
+	help
+	Support for the battery level of Keychron mice (M1, M2, M3, M6, M7
+	and others) connected through the Keychron Link 2.4 GHz receiver.
+
+	To compile this driver as a module, choose M here: the module will
+	be called hid-keychron.
+
 config HID_KEYTOUCH
 	tristate "Keytouch HID devices"
 	help
