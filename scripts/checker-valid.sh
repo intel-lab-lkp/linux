@@ -14,6 +14,10 @@ static inline int u(const int *q)
 }
 EOF
 
-# sparse happily exits with 0 on error so validate
-# there is none on stderr. Use awk as grep is a pain with sh -e
-$@ $tmp_file 2>&1 | awk -v c=1 '/error/{c=0}END{print c}'
+# Reject a failed checker invocation even if it prints no error.
+# sparse may also exit with 0 on error, so inspect its output.
+if output=$("$@" "$tmp_file" 2>&1); then
+	printf '%s\n' "$output" | awk -v c=1 '/error/{c=0}END{print c}'
+else
+	echo 0
+fi
