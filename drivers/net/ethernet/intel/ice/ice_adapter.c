@@ -52,6 +52,7 @@ static int ice_adapter_init(void *priv, void *init_param)
 
 	spin_lock_init(&adapter->ports.lock);
 	INIT_LIST_HEAD(&adapter->ports.list);
+	mutex_init(&adapter->ptp_lock);
 
 	return init_srcu_struct(&adapter->ports.srcu);
 }
@@ -64,6 +65,7 @@ static void ice_adapter_fini(void *priv)
 	for (int i = 0; i < ARRAY_SIZE(adapter->cpi_phy_lock); i++)
 		mutex_destroy(&adapter->cpi_phy_lock[i]);
 	mutex_destroy(&adapter->cgu_synce_lock);
+	mutex_destroy(&adapter->ptp_lock);
 
 	cleanup_srcu_struct(&adapter->ports.srcu);
 }
