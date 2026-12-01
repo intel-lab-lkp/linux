@@ -788,16 +788,8 @@ static void pata_macio_reset_hw(struct pata_macio_priv *priv, int resume)
 
 	/* If resuming a PCI device, restore the config space here */
 	if (priv->pdev && resume) {
-		int rc;
-
 		pci_restore_state(priv->pdev);
-		rc = pcim_enable_device(priv->pdev);
-		if (rc)
-			dev_err(&priv->pdev->dev,
-				"Failed to enable device after resume (%d)\n",
-				rc);
-		else
-			pci_set_master(priv->pdev);
+		pci_set_master(priv->pdev);
 	}
 
 	/* On Kauai, initialize the FCR. We don't perform a reset, doesn't really
@@ -898,7 +890,7 @@ static int pata_macio_do_suspend(struct pata_macio_priv *priv, pm_message_t mesg
 	 */
 	if (priv->pdev) {
 		pci_save_state(priv->pdev);
-		pci_disable_device(priv->pdev);
+		pci_clear_master(priv->pdev);
 	}
 
 	/* Disable the bus on older machines and the cell on kauai */
