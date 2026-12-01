@@ -835,6 +835,44 @@ static bool skip_isolation_on_order(int order, int target_order)
 }
 
 /**
+ * folio_likely_dma_pinned() - Check if a folio is likely DMA-pinned
+ * @folio:	The folio
+ *
+ * Compared to folio_maybe_dma_pinned():
+ *
+ * - For folios without _pincount, this accounts for expected references to
+ *   avoid permanent false positives when a folio is mapped
+ *   >= GUP_PIN_COUNTING_BIAS times.
+ * - Because it reads refcount and mapcount without locks, concurrent page
+ *   table mappings between the two reads can cause transient false negatives.
+ *   Do not use it where zero false negatives are required for correctness.
+ *
+ * Context: Caller must hold a folio reference and ensure the folio is not
+ * a typed non-hugetlb page, or folio_expected_ref_count() will warn.
+ * Return: True if the folio is likely DMA-pinned, false otherwise.
+ */
+static bool folio_likely_dma_pinned(const struct folio *folio)
+{
+	unsigned int ref_count;
+
+	if (folio_has_pincount(folio))
+		return atomic_read(&folio->_pincount) > 0;
+
+	/* Fast check: definitely not DMA-pinned if refcount is below bias. */
+	ref_count = folio_ref_count(folio);
+	if (ref_count < GUP_PIN_COUNTING_BIAS)
+		return false;
+
+	/*
+	 * Use half the bias as the threshold. This leaves room for the
+	 * caller's own reference, short extra references, and concurrent
+	 * map/unmap between the two reads.
+	 */
+	return ref_count >=
+		folio_expected_ref_count(folio) + GUP_PIN_COUNTING_BIAS / 2;
+}
+
+/**
  * isolate_migratepages_block() - isolate all migrate-able pages within
  *				  a single pageblock
  * @cc:		Compaction control structure.
@@ -1093,25 +1131,38 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 		if (unlikely(!folio))
 			goto isolate_fail;
 
-		/*
-		 * Migration will fail if an anonymous page is pinned in memory,
-		 * so avoid taking lru_lock and isolating it unnecessarily in an
-		 * admittedly racy check.
-		 */
-		mapping = folio_mapping(folio);
-		if (!mapping && (folio_ref_count(folio) - 1) > folio_mapcount(folio))
-			goto isolate_fail_put;
-
-		/*
-		 * Only allow to migrate anonymous pages in GFP_NOFS context
-		 * because those do not depend on fs locks.
-		 */
-		if (!(cc->gfp_mask & __GFP_FS) && mapping)
-			goto isolate_fail_put;
-
 		/* Only take pages on LRU: a check now makes later tests safe */
 		if (!folio_test_lru(folio))
 			goto isolate_fail_put;
+
+		mapping = folio_mapping(folio);
+		if (mapping) {
+			/*
+			 * Only allow to migrate anonymous pages in GFP_NOFS
+			 * context because those do not depend on fs locks.
+			 */
+			if (!(cc->gfp_mask & __GFP_FS))
+				goto isolate_fail_put;
+
+			/*
+			 * Skip DMA-pinned folios (such as VFIO or GPU-pinned
+			 * shmem) because migration will fail. Leave
+			 * alloc_contig unchanged, and do not skip folios in
+			 * areas where long-term pinning is not allowed (any
+			 * pin there must be short-term).
+			 */
+			if (!cc->alloc_contig &&
+			    folio_likely_dma_pinned(folio) &&
+			    folio_is_longterm_pinnable(folio))
+				goto isolate_fail_put;
+		} else if ((folio_ref_count(folio) - 1) > folio_mapcount(folio)) {
+			/*
+			 * Migration will fail if an anonymous page is pinned in
+			 * memory, so avoid taking lru_lock and isolating it
+			 * unnecessarily in an admittedly racy check.
+			 */
+			goto isolate_fail_put;
+		}
 
 		is_unevictable = folio_test_unevictable(folio);
 
