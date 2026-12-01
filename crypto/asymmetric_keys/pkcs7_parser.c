@@ -400,6 +400,13 @@ int pkcs7_note_signerinfo_version(void *context, size_t hdrlen,
 	struct pkcs7_parse_context *ctx = context;
 	unsigned version;
 
+	ctx->raw_serial = NULL;
+	ctx->raw_serial_size = 0;
+	ctx->raw_issuer = NULL;
+	ctx->raw_issuer_size = 0;
+	ctx->raw_skid = NULL;
+	ctx->raw_skid_size = 0;
+
 	if (vlen != 1)
 		goto unsupported;
 
@@ -711,6 +718,13 @@ int pkcs7_note_signed_info(void *context, size_t hdrlen,
 
 	if (ctx->msg->data_type == OID_msIndirectData && !sinfo->authattrs) {
 		pr_warn("Authenticode requires AuthAttrs\n");
+		return -EBADMSG;
+	}
+
+	/* The sid must be of the form that the version calls for */
+	if (ctx->expect_skid ? !ctx->raw_skid_size :
+			       !ctx->raw_serial || !ctx->raw_issuer) {
+		pr_warn("SignerInfo sid does not match its version\n");
 		return -EBADMSG;
 	}
 
