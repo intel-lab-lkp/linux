@@ -38,4 +38,18 @@ enum nsexec_flags {
  */
 #define NSEXEC_GET_NSFD	_IO(NSEXEC_IOCTL_MAGIC, 0x01)
 
+/**
+ * DOC: NSEXEC_SHARE_NSFD
+ *
+ * ``ioctl(nsexec_fd, NSEXEC_SHARE_NSFD, ns_fd)`` replaces the corresponding
+ * member namespace of ``nsexec_fd`` with ``ns_fd`` (``CLONE_NEWCGROUP``,
+ * ``CLONE_NEWIPC``, ``CLONE_NEWUTS``, ``CLONE_NEWNET``, or ``CLONE_NEWTIME``)
+ * while ``nsexec_fd`` is in ``NSEXEC_INIT``.
+ *
+ * Requires ``CAP_SYS_ADMIN`` in the nsexec's user namespace, plus
+ * ``CAP_SYS_ADMIN`` in ``ns_fd``'s owning user namespace when the caller is
+ * not already a member of ``ns_fd``.
+ */
+#define NSEXEC_SHARE_NSFD	_IO(NSEXEC_IOCTL_MAGIC, 0x02)
+
 #endif /* _UAPI_LINUX_NSEXEC_H */
