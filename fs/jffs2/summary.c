@@ -557,7 +557,9 @@ static int jffs2_sum_process_sum_data(struct jffs2_sb_info *c, struct jffs2_eras
 				c->free_size += c->sector_size - jeb->free_size;
 				c->used_size -= jeb->used_size;
 				c->dirty_size -= jeb->dirty_size;
+				c->unchecked_size -= jeb->unchecked_size;
 				jeb->wasted_size = jeb->used_size = jeb->dirty_size = 0;
+				jeb->unchecked_size = 0;
 				jeb->free_size = c->sector_size;
 
 				jffs2_free_jeb_node_refs(c, jeb);
