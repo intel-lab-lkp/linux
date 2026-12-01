@@ -22,6 +22,7 @@
 #include <asm/kvm_pkvm.h>
 #include <asm/kvm_asm.h>
 #include <asm/kvm_emulate.h>
+#include <asm/mte-tagging.h>
 #include <asm/virt.h>
 
 #include "trace.h"

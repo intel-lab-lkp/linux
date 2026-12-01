@@ -25,6 +25,7 @@
 #include <asm/kvm.h>
 #include <asm/kvm_emulate.h>
 #include <asm/kvm_nested.h>
+#include <asm/mte-tagging.h>
 #include <asm/sigcontext.h>
 
 #include "trace.h"
