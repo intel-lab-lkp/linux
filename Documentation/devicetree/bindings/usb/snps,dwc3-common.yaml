@@ -418,6 +418,12 @@ properties:
         $ref: /schemas/graph.yaml#/properties/port
         description: Super Speed (SS) data bus.
 
+  usb-psy-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description:
+      Name of the power supply to track for the gadget VBUS draw current
+      limit, as consumed by the DWC3 core driver.
+
   wakeup-source:
     $ref: /schemas/types.yaml#/definitions/flag
     description:
