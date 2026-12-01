@@ -1930,6 +1930,13 @@ static int iptfs_output_collect(struct net *net, struct sock *sk, struct sk_buff
 	 */
 	spin_lock_bh(&x->lock);
 
+	if (unlikely(x->km.state != XFRM_STATE_VALID)) {
+		spin_unlock_bh(&x->lock);
+		XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTSTATEINVALID);
+		kfree_skb_list(segs);
+		return -EINVAL;
+	}
+
 	skb_list_walk_safe(segs, skb, nskb) {
 		skb_mark_not_on_list(skb);
 
@@ -2787,6 +2794,10 @@ static void iptfs_delete_state(struct xfrm_state *x)
 		return;
 
 	__skb_queue_head_init(&list);
+
+	skb_queue_splice_init(&xtfs->queue, &list);
+	xtfs->queue_size = 0;
+	hrtimer_try_to_cancel(&xtfs->iptfs_timer);
 
 	spin_lock(&xtfs->drop_lock);
 	WRITE_ONCE(xtfs->dead, true);
