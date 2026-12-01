@@ -91,6 +91,7 @@ struct ceph_mount_options {
 	int caps_max;
 	unsigned int max_readdir;       /* max readdir result (entries) */
 	unsigned int max_readdir_bytes; /* max readdir result (bytes) */
+	u32 alloc_hint_flags;           /* CEPH_OSD_ALLOC_HINT_FLAG_* */
 
 	bool new_dev_syntax;
 
@@ -106,6 +107,16 @@ struct ceph_mount_options {
 	char *mon_addr;
 	struct fscrypt_dummy_policy dummy_enc_policy;
 };
+
+/*
+ * Return true if the truncate sequence/size pair represents an active
+ * truncate that OSD WRITE will evaluate against the object's state
+ * (matching PrimaryLogPG's munging of (1, -1ULL) to (0, 0)).
+ */
+static inline bool ceph_has_truncate_seq(u32 truncate_seq, u64 truncate_size)
+{
+	return truncate_seq && !(truncate_seq == 1 && truncate_size == -1ULL);
+}
 
 #define CEPH_NAMESPACE_WILDCARD		"*"
 
