@@ -239,6 +239,8 @@
 		      "gpu_cc_cx_gmu_clk",
 		      "gpu_cc_hub_cx_int_clk",
 		      "gpu_cc_hub_aon_clk";
+	interconnects = <&gem_noc MASTER_GPU_TCU QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
 };
 
 &camss {
