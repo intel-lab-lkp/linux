@@ -181,3 +181,16 @@ config SCSI_UFS_STARFIVE
 
 	  Select this if you have UFS controller on StarFive chipset.
 	  If unsure, say N.
+
+config SCSI_UFS_TEGRA
+	tristate "NVIDIA Tegra UFS controller platform driver"
+	depends on SCSI_UFSHCD_PLATFORM
+	depends on ARCH_TEGRA || COMPILE_TEST
+	depends on 64BIT
+	select GENERIC_PHY
+	help
+	  Enable support for the UFS host controller on NVIDIA Tegra SoCs.
+	  The driver implements the vendor register programming required
+	  for HS-mode transitions and system suspend/resume.
+
+	  If unsure, say N.
