@@ -47,6 +47,7 @@
 #include <linux/kref.h>
 #include <linux/slab.h>
 #include <linux/task_io_accounting_ops.h>
+#include <linux/task_work.h>
 #include <linux/module.h>
 
 #include <linux/nfs_fs.h>
@@ -230,6 +231,8 @@ static void nfs_direct_req_free(struct kref *kref)
 	struct nfs_direct_req *dreq = container_of(kref, struct nfs_direct_req, kref);
 
 	pnfs_release_ds_info(&dreq->ds_cinfo, dreq->inode);
+	if (dreq->task != NULL)
+		put_task_struct(dreq->task);
 	if (dreq->l_ctx != NULL)
 		nfs_put_lock_context(dreq->l_ctx);
 	if (dreq->ctx != NULL)
@@ -240,6 +243,34 @@ static void nfs_direct_req_free(struct kref *kref)
 static void nfs_direct_req_release(struct nfs_direct_req *dreq)
 {
 	kref_put(&dreq->kref, nfs_direct_req_free);
+}
+
+/*
+ * Remember the submitting task so that the tail of the write completion can be
+ * run from task_work instead of being handed to nfsiod.  That keeps the
+ * COMMIT/resend machinery on the CPU that issued the I/O and saves a workqueue
+ * wakeup per request.
+ *
+ * task_work is only usable when the submitter will actually run it soon:
+ *
+ *  - aio is excluded because task_work_add() has to raise TIF_NOTIFY_SIGNAL to
+ *    break the io_getevents() sleep, which userspace would see as a spurious
+ *    -EINTR.  aio does not need it anyway: aio_complete_rw() can post the
+ *    event from any context.
+ *  - kernel threads and io-wq workers are excluded since they may never reach
+ *    the exit-to-user work loop.
+ *
+ * Anything else - io_uring task context in particular - drains task_work
+ * before it waits, so the completion is picked up immediately.
+ */
+static void nfs_direct_req_set_task(struct nfs_direct_req *dreq,
+				    struct kiocb *iocb)
+{
+	if (is_sync_kiocb(iocb) || (iocb->ki_flags & IOCB_AIO_RW))
+		return;
+	if (current->flags & (PF_KTHREAD | PF_IO_WORKER | PF_EXITING))
+		return;
+	dreq->task = get_task_struct(current);
 }
 
 ssize_t nfs_dreq_bytes_left(struct nfs_direct_req *dreq, loff_t offset)
@@ -768,6 +799,14 @@ static void nfs_direct_write_schedule_work(struct work_struct *work)
 	nfs_direct_write_finish(dreq);
 }
 
+static void nfs_direct_write_task_work(struct callback_head *cb)
+{
+	struct nfs_direct_req *dreq = container_of(cb, struct nfs_direct_req,
+						   task_work);
+
+	nfs_direct_write_finish(dreq);
+}
+
 /*
  * Is anything still sitting on this request's commit lists?  Only called once
  * the final reference has been dropped, so the counters cannot change under us
@@ -801,6 +840,14 @@ static void nfs_direct_write_complete(struct nfs_direct_req *dreq)
 		nfs_zap_mapping(dreq->inode, dreq->inode->i_mapping);
 		nfs_direct_complete(dreq);
 		return;
+	}
+
+	/* Otherwise prefer the submitting task over nfsiod. */
+	if (dreq->task) {
+		init_task_work(&dreq->task_work, nfs_direct_write_task_work);
+		if (!task_work_add(dreq->task, &dreq->task_work, TWA_SIGNAL))
+			return;
+		/* The task is exiting; fall back to the workqueue. */
 	}
 
 	queue_work(nfsiod_workqueue, &dreq->work); /* Calls nfs_direct_write_schedule_work */
@@ -1063,8 +1110,10 @@ ssize_t nfs_file_direct_write(struct kiocb *iocb, struct iov_iter *iter,
 		goto out_release;
 	}
 	dreq->l_ctx = l_ctx;
-	if (!is_sync_kiocb(iocb))
+	if (!is_sync_kiocb(iocb)) {
 		dreq->iocb = iocb;
+		nfs_direct_req_set_task(dreq, iocb);
+	}
 	pnfs_init_ds_commit_info_ops(&dreq->ds_cinfo, inode);
 
 	if (swap) {
