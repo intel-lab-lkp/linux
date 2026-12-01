@@ -627,7 +627,6 @@ static void class_dev_create(struct pvr2_sysfs *sfp)
 
 	class_dev->parent = get_device(&usb_dev->dev);
 
-	sfp->class_dev = class_dev;
 	dev_set_drvdata(class_dev, sfp);
 	ret = device_register(class_dev);
 	if (ret) {
@@ -638,6 +637,7 @@ static void class_dev_create(struct pvr2_sysfs *sfp)
 		return;
 	}
 
+	sfp->class_dev = class_dev;
 	sysfs_attr_init(&sfp->attr_v4l_minor_number.attr);
 	sfp->attr_v4l_minor_number.attr.name = "v4l_minor_number";
 	sfp->attr_v4l_minor_number.attr.mode = S_IRUGO;
