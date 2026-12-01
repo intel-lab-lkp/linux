@@ -3343,18 +3343,12 @@ static int prepare_ring(struct xhci_hcd *xhci, struct xhci_ring *ep_ring,
 		return -EINVAL;
 	}
 
-	if (ep_ring != xhci->cmd_ring) {
-		new_segs = xhci_ring_expansion_needed(xhci, ep_ring, num_trbs);
-	} else if (xhci_num_trbs_free(ep_ring) <= num_trbs) {
-		xhci_err(xhci, "Do not support expand command ring\n");
-		return -ENOMEM;
-	}
-
+	new_segs = xhci_ring_expansion_needed(xhci, ep_ring, num_trbs);
 	if (new_segs) {
 		xhci_dbg_trace(xhci, trace_xhci_dbg_ring_expansion,
 				"ERROR no room on ep ring, try ring expansion");
 		if (xhci_ring_expansion(xhci, ep_ring, new_segs, mem_flags)) {
-			xhci_err(xhci, "Ring expansion failed\n");
+			xhci_err(xhci, "Endpoint ring expansion failed\n");
 			return -ENOMEM;
 		}
 	}
@@ -4399,7 +4393,6 @@ static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 {
 	int reserved_trbs = xhci->cmd_ring_reserved_trbs;
 	struct usb_hcd *hcd = xhci_to_hcd(xhci);
-	int ret;
 
 	if ((xhci->xhc_state & XHCI_STATE_DYING) ||
 		(xhci->xhc_state & XHCI_STATE_HALTED)) {
@@ -4416,14 +4409,18 @@ static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
 	if (!command_must_succeed)
 		reserved_trbs++;
 
-	ret = prepare_ring(xhci, xhci->cmd_ring, EP_STATE_RUNNING,
-			reserved_trbs, GFP_ATOMIC);
-	if (ret < 0) {
-		xhci_err(xhci, "ERR: No room for command on command ring\n");
+	if (xhci_num_trbs_free(xhci->cmd_ring) <= reserved_trbs) {
+		xhci_err(xhci, "No room for command on command ring\n");
 		if (command_must_succeed)
-			xhci_err(xhci, "ERR: Reserved TRB counting for "
-					"unfailable commands failed.\n");
-		return ret;
+			xhci_err(xhci, "Reserved TRB counting for unfailable commands failed.\n");
+		return -ENOMEM;
+	}
+
+	if (trb_is_link(xhci->cmd_ring->enqueue))
+		inc_enq_past_link(xhci, xhci->cmd_ring, 0);
+	if (last_trb_on_seg(xhci->cmd_ring->enq_seg, xhci->cmd_ring->enqueue)) {
+		xhci_warn(xhci, "Missing link TRB at end of ring segment\n");
+		return -EINVAL;
 	}
 
 	cmd->command_trb = xhci->cmd_ring->enqueue;
