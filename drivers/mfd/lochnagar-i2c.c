@@ -378,15 +378,4 @@ static struct i2c_driver lochnagar_i2c_driver = {
 	},
 	.probe = lochnagar_i2c_probe,
 };
-
-static int __init lochnagar_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&lochnagar_i2c_driver);
-	if (ret)
-		pr_err("Failed to register Lochnagar driver: %d\n", ret);
-
-	return ret;
-}
-subsys_initcall(lochnagar_i2c_init);
+subsys_i2c_driver_probe(lochnagar_i2c_driver);

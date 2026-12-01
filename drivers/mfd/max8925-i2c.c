@@ -242,15 +242,4 @@ static struct i2c_driver max8925_driver = {
 	.remove		= max8925_remove,
 	.id_table	= max8925_id_table,
 };
-
-static int __init max8925_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&max8925_driver);
-	if (ret != 0)
-		pr_err("Failed to register MAX8925 I2C driver: %d\n", ret);
-
-	return ret;
-}
-subsys_initcall(max8925_i2c_init);
+subsys_i2c_driver_probe(max8925_driver);

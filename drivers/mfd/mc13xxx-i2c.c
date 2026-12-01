@@ -91,18 +91,7 @@ static struct i2c_driver mc13xxx_i2c_driver = {
 	.probe = mc13xxx_i2c_probe,
 	.remove = mc13xxx_i2c_remove,
 };
-
-static int __init mc13xxx_i2c_init(void)
-{
-	return i2c_add_driver(&mc13xxx_i2c_driver);
-}
-subsys_initcall(mc13xxx_i2c_init);
-
-static void __exit mc13xxx_i2c_exit(void)
-{
-	i2c_del_driver(&mc13xxx_i2c_driver);
-}
-module_exit(mc13xxx_i2c_exit);
+subsys_i2c_driver(mc13xxx_i2c_driver);
 
 MODULE_DESCRIPTION("i2c driver for Freescale MC13XXX PMIC");
 MODULE_AUTHOR("Marc Reilly <marc@cpdesign.com.au");

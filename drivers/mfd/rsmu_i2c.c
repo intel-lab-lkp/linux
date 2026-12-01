@@ -360,18 +360,7 @@ static struct i2c_driver rsmu_i2c_driver = {
 	.remove	= rsmu_i2c_remove,
 	.id_table = rsmu_i2c_id,
 };
-
-static int __init rsmu_i2c_init(void)
-{
-	return i2c_add_driver(&rsmu_i2c_driver);
-}
-subsys_initcall(rsmu_i2c_init);
-
-static void __exit rsmu_i2c_exit(void)
-{
-	i2c_del_driver(&rsmu_i2c_driver);
-}
-module_exit(rsmu_i2c_exit);
+subsys_i2c_driver(rsmu_i2c_driver);
 
 MODULE_DESCRIPTION("Renesas SMU I2C driver");
 MODULE_LICENSE("GPL");

@@ -213,18 +213,7 @@ static struct i2c_driver tps6105x_driver = {
 	.remove		= tps6105x_remove,
 	.id_table	= tps6105x_id,
 };
-
-static int __init tps6105x_init(void)
-{
-	return i2c_add_driver(&tps6105x_driver);
-}
-subsys_initcall(tps6105x_init);
-
-static void __exit tps6105x_exit(void)
-{
-	i2c_del_driver(&tps6105x_driver);
-}
-module_exit(tps6105x_exit);
+subsys_i2c_driver(tps6105x_driver);
 
 MODULE_AUTHOR("Linus Walleij");
 MODULE_DESCRIPTION("TPS6105x White LED Boost Converter Driver");

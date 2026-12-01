@@ -73,26 +73,7 @@ static struct i2c_driver da9055_i2c_driver = {
 		.of_match_table = da9055_of_match,
 	},
 };
-
-static int __init da9055_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&da9055_i2c_driver);
-	if (ret != 0) {
-		pr_err("DA9055 I2C registration failed %d\n", ret);
-		return ret;
-	}
-
-	return 0;
-}
-subsys_initcall(da9055_i2c_init);
-
-static void __exit da9055_i2c_exit(void)
-{
-	i2c_del_driver(&da9055_i2c_driver);
-}
-module_exit(da9055_i2c_exit);
+subsys_i2c_driver(da9055_i2c_driver);
 
 MODULE_AUTHOR("David Dajun Chen <dchen@diasemi.com>");
 MODULE_DESCRIPTION("I2C driver for Dialog DA9055 PMIC");

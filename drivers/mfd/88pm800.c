@@ -600,18 +600,7 @@ static struct i2c_driver pm800_driver = {
 	.remove = pm800_remove,
 	.id_table = pm80x_id_table,
 };
-
-static int __init pm800_i2c_init(void)
-{
-	return i2c_add_driver(&pm800_driver);
-}
-subsys_initcall(pm800_i2c_init);
-
-static void __exit pm800_i2c_exit(void)
-{
-	i2c_del_driver(&pm800_driver);
-}
-module_exit(pm800_i2c_exit);
+subsys_i2c_driver(pm800_driver);
 
 MODULE_DESCRIPTION("PMIC Driver for Marvell 88PM800");
 MODULE_AUTHOR("Qiao Zhou <zhouqiao@marvell.com>");

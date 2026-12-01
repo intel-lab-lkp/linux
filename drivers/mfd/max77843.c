@@ -209,9 +209,4 @@ static struct i2c_driver max77843_i2c_driver = {
 	.probe = max77843_probe,
 	.id_table = max77843_id,
 };
-
-static int __init max77843_i2c_init(void)
-{
-	return i2c_add_driver(&max77843_i2c_driver);
-}
-subsys_initcall(max77843_i2c_init);
+subsys_i2c_driver_probe(max77843_i2c_driver);

@@ -564,10 +564,5 @@ static struct i2c_driver tps65910_i2c_driver = {
 	.probe = tps65910_i2c_probe,
 	.id_table = tps65910_i2c_id,
 };
-
-static int __init tps65910_i2c_init(void)
-{
-	return i2c_add_driver(&tps65910_i2c_driver);
-}
 /* init early so consumer devices can complete system boot */
-subsys_initcall(tps65910_i2c_init);
+subsys_i2c_driver_probe(tps65910_i2c_driver);

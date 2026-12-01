@@ -55,10 +55,5 @@ static struct i2c_driver wm8350_i2c_driver = {
 	.probe = wm8350_i2c_probe,
 	.id_table = wm8350_i2c_id,
 };
-
-static int __init wm8350_i2c_init(void)
-{
-	return i2c_add_driver(&wm8350_i2c_driver);
-}
 /* init early so consumer devices can complete system boot */
-subsys_initcall(wm8350_i2c_init);
+subsys_i2c_driver_probe(wm8350_i2c_driver);

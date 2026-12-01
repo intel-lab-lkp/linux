@@ -1251,23 +1251,7 @@ static struct i2c_driver pm860x_driver = {
 	.remove		= pm860x_remove,
 	.id_table	= pm860x_id_table,
 };
-
-static int __init pm860x_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&pm860x_driver);
-	if (ret != 0)
-		pr_err("Failed to register 88PM860x I2C driver: %d\n", ret);
-	return ret;
-}
-subsys_initcall(pm860x_i2c_init);
-
-static void __exit pm860x_i2c_exit(void)
-{
-	i2c_del_driver(&pm860x_driver);
-}
-module_exit(pm860x_i2c_exit);
+subsys_i2c_driver(pm860x_driver);
 
 MODULE_DESCRIPTION("PMIC Driver for Marvell 88PM860x");
 MODULE_AUTHOR("Haojian Zhuang <haojian.zhuang@marvell.com>");

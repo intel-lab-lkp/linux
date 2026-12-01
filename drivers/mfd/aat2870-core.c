@@ -449,9 +449,4 @@ static struct i2c_driver aat2870_i2c_driver = {
 	.probe		= aat2870_i2c_probe,
 	.id_table	= aat2870_i2c_id_table,
 };
-
-static int __init aat2870_init(void)
-{
-	return i2c_add_driver(&aat2870_i2c_driver);
-}
-subsys_initcall(aat2870_init);
+subsys_i2c_driver_probe(aat2870_i2c_driver);

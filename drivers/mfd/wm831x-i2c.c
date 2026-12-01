@@ -97,15 +97,4 @@ static struct i2c_driver wm831x_i2c_driver = {
 	.probe = wm831x_i2c_probe,
 	.id_table = wm831x_i2c_id,
 };
-
-static int __init wm831x_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&wm831x_i2c_driver);
-	if (ret != 0)
-		pr_err("Failed to register wm831x I2C driver: %d\n", ret);
-
-	return ret;
-}
-subsys_initcall(wm831x_i2c_init);
+subsys_i2c_driver(wm831x_i2c_driver);

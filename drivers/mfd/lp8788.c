@@ -229,18 +229,7 @@ static struct i2c_driver lp8788_driver = {
 	.remove = lp8788_remove,
 	.id_table = lp8788_ids,
 };
-
-static int __init lp8788_init(void)
-{
-	return i2c_add_driver(&lp8788_driver);
-}
-subsys_initcall(lp8788_init);
-
-static void __exit lp8788_exit(void)
-{
-	i2c_del_driver(&lp8788_driver);
-}
-module_exit(lp8788_exit);
+subsys_i2c_driver(lp8788_driver);
 
 MODULE_DESCRIPTION("TI LP8788 MFD Driver");
 MODULE_AUTHOR("Milo Kim");

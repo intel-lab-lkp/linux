@@ -73,18 +73,7 @@ static struct i2c_driver act8945a_i2c_driver = {
 	.probe = act8945a_i2c_probe,
 	.id_table = act8945a_i2c_id,
 };
-
-static int __init act8945a_i2c_init(void)
-{
-	return i2c_add_driver(&act8945a_i2c_driver);
-}
-subsys_initcall(act8945a_i2c_init);
-
-static void __exit act8945a_i2c_exit(void)
-{
-	i2c_del_driver(&act8945a_i2c_driver);
-}
-module_exit(act8945a_i2c_exit);
+subsys_i2c_driver(act8945a_i2c_driver);
 
 MODULE_DESCRIPTION("ACT8945A PMIC multi-function driver");
 MODULE_AUTHOR("Wenyou Yang <wenyou.yang@atmel.com>");

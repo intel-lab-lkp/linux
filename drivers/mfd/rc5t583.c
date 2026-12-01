@@ -291,9 +291,4 @@ static struct i2c_driver rc5t583_i2c_driver = {
 	.probe = rc5t583_i2c_probe,
 	.id_table = rc5t583_i2c_id,
 };
-
-static int __init rc5t583_i2c_init(void)
-{
-	return i2c_add_driver(&rc5t583_i2c_driver);
-}
-subsys_initcall(rc5t583_i2c_init);
+subsys_i2c_driver_probe(rc5t583_i2c_driver);

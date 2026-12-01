@@ -329,24 +329,7 @@ static struct i2c_driver max8907_i2c_driver = {
 	.remove = max8907_i2c_remove,
 	.id_table = max8907_i2c_id,
 };
-
-static int __init max8907_i2c_init(void)
-{
-	int ret = -ENODEV;
-
-	ret = i2c_add_driver(&max8907_i2c_driver);
-	if (ret != 0)
-		pr_err("Failed to register I2C driver: %d\n", ret);
-
-	return ret;
-}
-subsys_initcall(max8907_i2c_init);
-
-static void __exit max8907_i2c_exit(void)
-{
-	i2c_del_driver(&max8907_i2c_driver);
-}
-module_exit(max8907_i2c_exit);
+subsys_i2c_driver(max8907_i2c_driver);
 
 MODULE_DESCRIPTION("MAX8907 multi-function core driver");
 MODULE_AUTHOR("Gyungoh Yoo <jack.yoo@maxim-ic.com>");

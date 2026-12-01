@@ -657,18 +657,7 @@ static struct i2c_driver tps6586x_driver = {
 	.remove		= tps6586x_i2c_remove,
 	.id_table	= tps6586x_id_table,
 };
-
-static int __init tps6586x_init(void)
-{
-	return i2c_add_driver(&tps6586x_driver);
-}
-subsys_initcall(tps6586x_init);
-
-static void __exit tps6586x_exit(void)
-{
-	i2c_del_driver(&tps6586x_driver);
-}
-module_exit(tps6586x_exit);
+subsys_i2c_driver(tps6586x_driver);
 
 MODULE_DESCRIPTION("TPS6586X core driver");
 MODULE_AUTHOR("Mike Rapoport <mike@compulab.co.il>");

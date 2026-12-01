@@ -716,19 +716,8 @@ static struct i2c_driver palmas_i2c_driver = {
 	.remove = palmas_i2c_remove,
 	.id_table = palmas_i2c_id,
 };
-
-static int __init palmas_i2c_init(void)
-{
-	return i2c_add_driver(&palmas_i2c_driver);
-}
 /* init early so consumer devices can complete system boot */
-subsys_initcall(palmas_i2c_init);
-
-static void __exit palmas_i2c_exit(void)
-{
-	i2c_del_driver(&palmas_i2c_driver);
-}
-module_exit(palmas_i2c_exit);
+subsys_i2c_driver(palmas_i2c_driver);
 
 MODULE_AUTHOR("Graeme Gregory <gg@slimlogic.co.uk>");
 MODULE_DESCRIPTION("Palmas chip family multi-function driver");

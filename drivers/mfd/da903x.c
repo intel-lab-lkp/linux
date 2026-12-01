@@ -562,18 +562,7 @@ static struct i2c_driver da903x_driver = {
 	.probe		= da903x_probe,
 	.id_table	= da903x_id_table,
 };
-
-static int __init da903x_init(void)
-{
-	return i2c_add_driver(&da903x_driver);
-}
-subsys_initcall(da903x_init);
-
-static void __exit da903x_exit(void)
-{
-	i2c_del_driver(&da903x_driver);
-}
-module_exit(da903x_exit);
+subsys_i2c_driver(da903x_driver);
 
 MODULE_DESCRIPTION("PMIC Driver for Dialog Semiconductor DA9034");
 MODULE_AUTHOR("Eric Miao <eric.miao@marvell.com>");

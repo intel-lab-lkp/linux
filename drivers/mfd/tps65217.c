@@ -431,18 +431,7 @@ static struct i2c_driver tps65217_driver = {
 	.id_table	= tps65217_id_table,
 	.probe		= tps65217_probe,
 };
-
-static int __init tps65217_init(void)
-{
-	return i2c_add_driver(&tps65217_driver);
-}
-subsys_initcall(tps65217_init);
-
-static void __exit tps65217_exit(void)
-{
-	i2c_del_driver(&tps65217_driver);
-}
-module_exit(tps65217_exit);
+subsys_i2c_driver(tps65217_driver);
 
 MODULE_AUTHOR("AnilKumar Ch <anilkumar@ti.com>");
 MODULE_DESCRIPTION("TPS65217 chip family multi-function driver");

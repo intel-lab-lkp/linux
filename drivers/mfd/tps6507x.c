@@ -123,19 +123,8 @@ static struct i2c_driver tps6507x_i2c_driver = {
 	.probe = tps6507x_i2c_probe,
 	.id_table = tps6507x_i2c_id,
 };
-
-static int __init tps6507x_i2c_init(void)
-{
-	return i2c_add_driver(&tps6507x_i2c_driver);
-}
 /* init early so consumer devices can complete system boot */
-subsys_initcall(tps6507x_i2c_init);
-
-static void __exit tps6507x_i2c_exit(void)
-{
-	i2c_del_driver(&tps6507x_i2c_driver);
-}
-module_exit(tps6507x_i2c_exit);
+subsys_i2c_driver(tps6507x_i2c_driver);
 
 MODULE_DESCRIPTION("TPS6507x chip family multi-function driver");
 MODULE_LICENSE("GPL");

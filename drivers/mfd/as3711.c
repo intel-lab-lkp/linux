@@ -203,10 +203,5 @@ static struct i2c_driver as3711_i2c_driver = {
 	.probe = as3711_i2c_probe,
 	.id_table = as3711_i2c_id,
 };
-
-static int __init as3711_i2c_init(void)
-{
-	return i2c_add_driver(&as3711_i2c_driver);
-}
 /* Initialise early */
-subsys_initcall(as3711_i2c_init);
+subsys_i2c_driver(as3711_i2c_driver);

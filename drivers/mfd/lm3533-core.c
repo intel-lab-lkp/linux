@@ -516,18 +516,7 @@ static struct i2c_driver lm3533_i2c_driver = {
 	.probe		= lm3533_i2c_probe,
 	.remove		= lm3533_i2c_remove,
 };
-
-static int __init lm3533_i2c_init(void)
-{
-	return i2c_add_driver(&lm3533_i2c_driver);
-}
-subsys_initcall(lm3533_i2c_init);
-
-static void __exit lm3533_i2c_exit(void)
-{
-	i2c_del_driver(&lm3533_i2c_driver);
-}
-module_exit(lm3533_i2c_exit);
+subsys_i2c_driver(lm3533_i2c_driver);
 
 MODULE_AUTHOR("Johan Hovold <jhovold@gmail.com>");
 MODULE_DESCRIPTION("LM3533 Core");

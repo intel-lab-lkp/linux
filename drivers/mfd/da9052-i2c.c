@@ -183,26 +183,7 @@ static struct i2c_driver da9052_i2c_driver = {
 #endif
 	},
 };
-
-static int __init da9052_i2c_init(void)
-{
-	int ret;
-
-	ret = i2c_add_driver(&da9052_i2c_driver);
-	if (ret != 0) {
-		pr_err("DA9052 I2C registration failed %d\n", ret);
-		return ret;
-	}
-
-	return 0;
-}
-subsys_initcall(da9052_i2c_init);
-
-static void __exit da9052_i2c_exit(void)
-{
-	i2c_del_driver(&da9052_i2c_driver);
-}
-module_exit(da9052_i2c_exit);
+subsys_i2c_driver(da9052_i2c_driver);
 
 MODULE_AUTHOR("David Dajun Chen <dchen@diasemi.com>");
 MODULE_DESCRIPTION("I2C driver for Dialog DA9052 PMIC");

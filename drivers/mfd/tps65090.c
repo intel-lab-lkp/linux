@@ -238,9 +238,4 @@ static struct i2c_driver tps65090_driver = {
 	.probe		= tps65090_i2c_probe,
 	.id_table	= tps65090_id_table,
 };
-
-static int __init tps65090_init(void)
-{
-	return i2c_add_driver(&tps65090_driver);
-}
-subsys_initcall(tps65090_init);
+subsys_i2c_driver_probe(tps65090_driver);

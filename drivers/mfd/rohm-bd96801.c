@@ -776,20 +776,8 @@ static struct i2c_driver bd96801_i2c_driver = {
 	},
 	.probe = bd96801_i2c_probe,
 };
-
-static int __init bd96801_i2c_init(void)
-{
-	return i2c_add_driver(&bd96801_i2c_driver);
-}
-
 /* Initialise early so consumer devices can complete system boot */
-subsys_initcall(bd96801_i2c_init);
-
-static void __exit bd96801_i2c_exit(void)
-{
-	i2c_del_driver(&bd96801_i2c_driver);
-}
-module_exit(bd96801_i2c_exit);
+subsys_i2c_driver(bd96801_i2c_driver);
 
 MODULE_AUTHOR("Matti Vaittinen <matti.vaittinen@fi.rohmeurope.com>");
 MODULE_DESCRIPTION("ROHM BD9680X Power Management IC driver");

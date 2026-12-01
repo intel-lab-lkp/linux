@@ -486,18 +486,7 @@ static struct i2c_driver tc3589x_driver = {
 	.remove		= tc3589x_remove,
 	.id_table	= tc3589x_id,
 };
-
-static int __init tc3589x_init(void)
-{
-	return i2c_add_driver(&tc3589x_driver);
-}
-subsys_initcall(tc3589x_init);
-
-static void __exit tc3589x_exit(void)
-{
-	i2c_del_driver(&tc3589x_driver);
-}
-module_exit(tc3589x_exit);
+subsys_i2c_driver(tc3589x_driver);
 
 MODULE_DESCRIPTION("TC3589x MFD core driver");
 MODULE_AUTHOR("Hanumath Prasad, Rabin Vincent");
