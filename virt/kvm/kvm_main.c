@@ -2531,7 +2531,13 @@ bool kvm_range_has_vm_memory_attributes(struct kvm *kvm, gfn_t start, gfn_t end,
 
 		WARN_ON_ONCE(!xa_to_value(entry));
 
-		if (xas.xa_index != index ||
+		/*
+		 * With @attrs == 0, xas_next_entry() can land past @index.
+		 * Skipped holes and reserved entries match; only real entries
+		 * with bits in @mask set are rejected. Checking index wrongly
+		 * rejects holes when @mask is 0.
+		 */
+		if ((attrs && xas.xa_index != index) ||
 		    (xa_to_value(entry) & mask) != attrs)
 			return false;
 	}
