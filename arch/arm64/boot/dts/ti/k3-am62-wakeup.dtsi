@@ -27,6 +27,11 @@
 			reg = <0x18 0x4>;
 		};
 
+		devstat: syscon@30 {
+			compatible = "ti,am62-devstat", "syscon", "simple-mfd";
+			reg = <0x30 0x4>;
+		};
+
 		cpsw_mac_syscon: ethernet-mac-syscon@200 {
 			compatible = "ti,am62p-cpsw-mac-efuse", "syscon";
 			reg = <0x200 0x8>;
