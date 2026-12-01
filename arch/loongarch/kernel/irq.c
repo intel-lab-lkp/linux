@@ -47,9 +47,17 @@ asmlinkage void spurious_interrupt(void)
 
 int arch_show_interrupts(struct seq_file *p, int prec)
 {
+	unsigned int cpu;
+
 #ifdef CONFIG_SMP
 	show_ipi_list(p, prec);
 #endif
+	if (cpu_has_avecint) {
+		seq_printf(p, "%*s:", prec, "AVEC");
+		for_each_online_cpu(cpu)
+			seq_put_decimal_ull_width(p, " ", per_cpu(irq_stat, cpu).avec_irqs, 10);
+		seq_puts(p, " LoongArch  Advanced Vector Interrupts\n");
+	}
 	seq_printf(p, "%*s: %10u\n", prec, "ERR", atomic_read(&irq_err_count));
 	return 0;
 }
