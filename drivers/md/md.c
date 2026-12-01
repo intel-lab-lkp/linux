@@ -99,6 +99,8 @@ static int remove_and_add_spares(struct mddev *mddev,
 static void mddev_detach(struct mddev *mddev);
 static void export_rdev(struct md_rdev *rdev);
 static void md_wakeup_thread_directly(struct md_thread __rcu **thread);
+static int md_poll_bio(struct bio *bio, struct io_comp_batch *iob,
+		       unsigned int flags);
 
 /*
  * Default number of read corrections we'll attempt on an rdev
@@ -428,6 +430,13 @@ check_suspended:
 		percpu_ref_put(&mddev->active_io);
 		return true;
 	}
+	/* The personality is stable while we hold active_io. */
+	if ((bio->bi_opf & REQ_POLLED) &&
+	    (!mddev->pers->supports_poll || mddev_is_dm(mddev) ||
+	     (bio->bi_opf & REQ_PREFLUSH) ||
+	     (bio_op(bio) != REQ_OP_READ && bio_op(bio) != REQ_OP_WRITE)))
+		bio_clear_polled(bio);
+
 	if (!mddev->pers->make_request(mddev, bio)) {
 		percpu_ref_put(&mddev->active_io);
 		if (mddev_is_dm(mddev) && mddev->pers->prepare_suspend)
@@ -8680,6 +8689,7 @@ const struct block_device_operations md_fops =
 {
 	.owner		= THIS_MODULE,
 	.submit_bio	= md_submit_bio,
+	.poll_bio	= md_poll_bio,
 	.open		= md_open,
 	.release	= md_release,
 	.ioctl		= md_ioctl,
@@ -9512,12 +9522,79 @@ static void md_end_clone_io(struct bio *bio)
 	percpu_ref_put(&mddev->active_io);
 }
 
+/* The upper bio's cookie serializes polling and lower completion. */
+#define MD_POLL_READY	(BLK_QC_T_NONE - 1)
+#define MD_POLL_ACTIVE	(BLK_QC_T_NONE - 2)
+
+static void md_finish_polled_clone(struct md_io_clone *io)
+{
+	io->orig_bio->bi_private = io->orig_private;
+	md_end_clone_io(&io->bio_clone);
+}
+
+static void md_end_polled_clone(struct bio *clone)
+{
+	struct md_io_clone *io = container_of(clone, struct md_io_clone, bio_clone);
+
+	/* An active poller finishes the clone after returning from bio_poll(). */
+	if (xchg(&io->orig_bio->bi_cookie, BLK_QC_T_NONE) == MD_POLL_READY)
+		md_finish_polled_clone(io);
+}
+
+void md_start_poll(struct bio *clone)
+{
+	struct md_io_clone *io = container_of(clone, struct md_io_clone, bio_clone);
+	struct bio *bio = io->orig_bio;
+
+	io->orig_private = bio->bi_private;
+	clone->bi_end_io = md_end_polled_clone;
+	/* blk-mq stores its cookie only in the first bio of a request. */
+	clone->bi_opf |= REQ_NOMERGE;
+	bio->bi_private = io;
+	/* Publish the clone to the poller that acquires the cookie. */
+	smp_store_release(&bio->bi_cookie, MD_POLL_READY);
+}
+EXPORT_SYMBOL_GPL(md_start_poll);
+
+static int md_poll_bio(struct bio *bio, struct io_comp_batch *iob,
+		       unsigned int flags)
+{
+	struct md_io_clone *io;
+	blk_qc_t cookie = MD_POLL_READY;
+	int ret;
+
+	if (!try_cmpxchg_acquire(&bio->bi_cookie, &cookie, MD_POLL_ACTIVE))
+		return 0;
+
+	io = bio->bi_private;
+	ret = bio_poll(&io->bio_clone, iob, flags | BLK_POLL_ONESHOT);
+
+	cookie = MD_POLL_ACTIVE;
+	if (try_cmpxchg_release(&bio->bi_cookie, &cookie, MD_POLL_READY))
+		return ret;
+
+	/* Endio changed the cookie to NONE and published the clone status. */
+	smp_acquire__after_ctrl_dep();
+	md_finish_polled_clone(io);
+	return ret ? ret : 1;
+}
+
 static void md_clone_bio(struct mddev *mddev, struct bio **bio)
 {
 	struct block_device *bdev = (*bio)->bi_bdev;
 	struct md_io_clone *md_io_clone;
-	struct bio *clone =
-		bio_alloc_clone(bdev, *bio, GFP_NOIO, &mddev->io_clone_set);
+	struct bio *clone = NULL;
+
+	if ((*bio)->bi_opf & REQ_POLLED) {
+		/* Forward progress of the bioset reserve must not need a poller. */
+		clone = bio_alloc_clone(bdev, *bio, GFP_NOWAIT,
+					&mddev->io_clone_set);
+		if (!clone)
+			bio_clear_polled(*bio);
+	}
+	if (!clone)
+		clone = bio_alloc_clone(bdev, *bio, GFP_NOIO,
+					&mddev->io_clone_set);
 
 	md_io_clone = container_of(clone, struct md_io_clone, bio_clone);
 	md_io_clone->orig_bio = *bio;

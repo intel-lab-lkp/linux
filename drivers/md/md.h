@@ -752,6 +752,7 @@ struct md_personality
 	struct md_submodule_head head;
 
 	bool __must_check (*make_request)(struct mddev *mddev, struct bio *bio);
+	bool supports_poll;
 	/*
 	 * start up works that do NOT require md_thread. tasks that
 	 * requires md_thread should go into start()
@@ -881,6 +882,7 @@ struct md_thread {
 struct md_io_clone {
 	struct mddev	*mddev;
 	struct bio	*orig_bio;
+	void		*orig_private;
 	unsigned long	start_time;
 	sector_t	offset;
 	unsigned long	sectors;
@@ -929,6 +931,7 @@ struct bio *mddev_bio_split_at_reshape_offset(struct mddev *mddev,
 					      unsigned int *max_sectors,
 					      struct bio_set *bs);
 void md_account_bio(struct mddev *mddev, struct bio **bio);
+void md_start_poll(struct bio *clone);
 
 extern bool __must_check md_flush_request(struct mddev *mddev, struct bio *bio);
 void md_write_metadata(struct mddev *mddev, struct md_rdev *rdev,

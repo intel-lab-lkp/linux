@@ -391,7 +391,7 @@ static int raid0_set_limits(struct mddev *mddev)
 	int err;
 
 	md_init_stacking_limits(&lim);
-	lim.features |= BLK_FEAT_NOWAIT;
+	lim.features |= BLK_FEAT_NOWAIT | BLK_FEAT_POLL;
 	lim.max_hw_sectors = mddev->chunk_sectors;
 	lim.max_write_zeroes_sectors = mddev->chunk_sectors;
 	lim.max_hw_wzeroes_unmap_sectors = mddev->chunk_sectors;
@@ -596,6 +596,8 @@ static void raid0_map_submit_bio(struct mddev *mddev, struct bio *bio)
 		tmp_dev->data_offset;
 	mddev_trace_remap(mddev, bio, bio_sector);
 	mddev_check_write_zeroes(mddev, bio);
+	if (bio->bi_opf & REQ_POLLED)
+		md_start_poll(bio);
 	submit_bio_noacct(bio);
 }
 
@@ -623,6 +625,7 @@ static bool raid0_make_request(struct mddev *mddev, struct bio *bio)
 		 : sector_div(sector, chunk_sects));
 
 	if (sectors < bio_sectors(bio)) {
+		bio_clear_polled(bio);
 		bio = bio_submit_split_bioset(bio, sectors,
 					      &mddev->bio_set);
 		if (!bio)
@@ -822,6 +825,7 @@ static struct md_personality raid0_personality=
 	},
 
 	.make_request	= raid0_make_request,
+	.supports_poll	= true,
 	.run		= raid0_run,
 	.free		= raid0_free,
 	.status		= raid0_status,
