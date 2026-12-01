@@ -1408,16 +1408,31 @@ sub git_is_single_file {
 	return $count eq 1 && $output =~ m{^${filename}$};
 }
 
+my %git_commit_info_cache = ();
+
 sub git_commit_info {
 	my ($commit, $id, $desc) = @_;
 
 	return ($id, $desc) if ((which("git") eq "") || !(-e "$gitroot"));
 
+	if (defined($commit) && exists($git_commit_info_cache{$commit})) {
+		my $cached = $git_commit_info_cache{$commit};
+		if ($cached->[0] eq 'ok') {
+			return ($cached->[1], $cached->[2]);
+		} elsif ($cached->[0] eq 'bad') {
+			return (undef, $desc);
+		}
+		return ($id, $desc);
+	}
+
 	my $output = `${git_command} log --no-color --format='%H %s' -1 $commit 2>&1`;
 	$output =~ s/^\s*//gm;
 	my @lines = split("\n", $output);
 
-	return ($id, $desc) if ($#lines < 0);
+	if ($#lines < 0) {
+		$git_commit_info_cache{$commit} = ['passthrough'] if defined($commit);
+		return ($id, $desc);
+	}
 
 	if ($lines[0] =~ /^error: short SHA1 $commit is ambiguous/) {
 # Maybe one day convert this block of bash into something that returns
@@ -1429,12 +1444,15 @@ sub git_commit_info {
 #		    git log --format='%H %s' -1 $line |
 #		    echo "commit $(cut -c 1-12,41-)"
 #		done
+		$git_commit_info_cache{$commit} = ['passthrough'] if defined($commit);
 	} elsif ($lines[0] =~ /^fatal: ambiguous argument '$commit': unknown revision or path not in the working tree\./ ||
 		 $lines[0] =~ /^fatal: bad object $commit/) {
 		$id = undef;
+		$git_commit_info_cache{$commit} = ['bad'] if defined($commit);
 	} else {
 		$id = substr($lines[0], 0, 12);
 		$desc = substr($lines[0], 41);
+		$git_commit_info_cache{$commit} = ['ok', $id, $desc] if defined($commit);
 	}
 
 	return ($id, $desc);
@@ -1483,7 +1501,7 @@ my $vname;
 $allow_c99_comments = !defined $ignore_type{"C99_COMMENT_TOLERANCE"};
 for my $filename (@ARGV) {
 	my $FILE;
-	my $is_git_file = git_is_single_file($filename);
+	my $is_git_file = (!$git && !$file && $filename ne '-') ? git_is_single_file($filename) : 0;
 	my $oldfile = $file;
 	$file = 1 if ($is_git_file);
 	if ($git) {
@@ -1678,16 +1696,20 @@ sub same_email_addresses {
 	       $comment1 eq $comment2;
 }
 
+my %which_cache;
+
 sub which {
 	my ($bin) = @_;
 
+	return $which_cache{$bin} if exists($which_cache{$bin});
+
 	foreach my $path (split(/:/, $ENV{PATH})) {
 		if (-e "$path/$bin") {
-			return "$path/$bin";
+			return $which_cache{$bin} = "$path/$bin";
 		}
 	}
 
-	return "";
+	return $which_cache{$bin} = "";
 }
 
 sub which_conf {
