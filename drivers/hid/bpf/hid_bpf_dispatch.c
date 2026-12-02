@@ -50,8 +50,15 @@ dispatch_hid_bpf_device_event(struct hid_device *hdev, enum hid_report_type type
 	if (!hdev->bpf.device_data)
 		return data;
 
+	/*
+	 * A device may send a report longer than its report descriptor
+	 * declares, and so longer than the buffer: the programs get what
+	 * fits, which holds the longest report the descriptor declares.
+	 */
+	ctx_kern.ctx.size = min(*size, hdev->bpf.allocated_data);
+
 	memset(ctx_kern.data, 0, hdev->bpf.allocated_data);
-	memcpy(ctx_kern.data, data, *size);
+	memcpy(ctx_kern.data, data, ctx_kern.ctx.size);
 
 	rcu_read_lock();
 	list_for_each_entry_rcu(e, &hdev->bpf.prog_list, list) {
