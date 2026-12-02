@@ -202,10 +202,19 @@ static inline char *nvmf_ctrl_subsysnqn(struct nvme_ctrl *ctrl)
 	return ctrl->subsys->subnqn;
 }
 
+/*
+ * This does not go through nvme_try_complete_req(), so advance the generation
+ * here: otherwise nvme_find_rq() keeps resolving the abandoned command id onto
+ * a request that is no longer in flight.
+ */
 static inline void nvmf_complete_timed_out_request(struct request *rq)
 {
 	if (blk_mq_request_started(rq) && !blk_mq_request_completed(rq)) {
-		nvme_req(rq)->status = NVME_SC_HOST_ABORTED_CMD;
+		struct nvme_request *nr = nvme_req(rq);
+
+		if (!(nr->ctrl->quirks & NVME_QUIRK_SKIP_CID_GEN))
+			nr->genctr++;
+		nr->status = NVME_SC_HOST_ABORTED_CMD;
 		blk_mq_complete_request(rq);
 	}
 }
