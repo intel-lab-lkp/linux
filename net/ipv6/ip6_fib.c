@@ -2464,7 +2464,6 @@ void fib6_run_gc(unsigned long expires, struct net *net, bool force)
 
 	fib6_gc_all(net, &gc_args);
 	now = jiffies;
-	net->ipv6.ip6_rt_last_gc = now;
 
 	if (gc_args.more)
 		mod_timer(&net->ipv6.ip6_fib_timer,
