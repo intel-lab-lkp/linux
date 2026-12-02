@@ -29,7 +29,7 @@ trace_test_string() {
   output="$(perf trace --sort-events -e renameat* -- mv ${file1} ${file2} 2>&1)"
   if ! echo "$output" | grep -q -E "^mv/[0-9]+ renameat(2)?\(.*, \"${file1}\", .*, \"${file2}\", .*\) += +[0-9]+$"
   then
-    printf "String augmentation test failed, output:\n$output\n"
+    printf "String augmentation test failed, output:\n%s\n" "$output"
     err=1
   fi
 }
@@ -40,7 +40,7 @@ trace_test_buffer() {
   output="$(perf trace --sort-events -e write -- echo "${buffer}" 2>&1)"
   if ! echo "$output" | grep -q -E "^echo/[0-9]+ write\([0-9]+, ${buffer}.*, [0-9]+\) += +[0-9]+$"
   then
-    printf "Buffer augmentation test failed, output:\n$output\n"
+    printf "Buffer augmentation test failed, output:\n%s\n" "$output"
     err=1
   fi
 }
@@ -50,7 +50,7 @@ trace_test_struct_btf() {
   output="$(perf trace --sort-events -e clock_nanosleep --force-btf -- sleep 1 2>&1)"
   if ! echo "$output" | grep -q -E "^sleep/[0-9]+ clock_nanosleep\(0, 0, \{1,.*\}, 0x[0-9a-f]+\) += +[0-9]+$"
   then
-	printf "BTF struct augmentation test failed, output:\n$output\n"
+	printf "BTF struct augmentation test failed, output:\n%s\n" "$output"
     err=1
   fi
 }
