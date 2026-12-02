@@ -261,6 +261,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_SIMPLE_MUX
 	imply SND_SOC_SMA1303
 	imply SND_SOC_SMA1307
+	imply SND_SOC_SN622X_SDCA_SDW
 	imply SND_SOC_SN624X_SDCA_SDW
 	imply SND_SOC_SPDIF
 	imply SND_SOC_SRC4XXX_I2C
@@ -2151,6 +2152,18 @@ config SND_SOC_SMA1307
 	  amplifier with feedback-loop.
 	  If you are using a system with an SMA1307 amplifier connected
 	  via I2C, enable this option.
+
+config SND_SOC_SN622X_SDCA_SDW
+	tristate "Senary SN622X SDCA Codec - SDW"
+	depends on SND_SOC_SDCA
+	depends on SOUNDWIRE
+	select REGMAP_SOUNDWIRE
+	select REGMAP_SOUNDWIRE_MBQ
+	help
+	  SoundWire SDCA driver for Senary SN622X (e.g. SN6220, SN6224).
+	  Speaker playback and DMIC capture only. Headphone plug and the
+	  analog switch between speaker and headphone are done in hardware.
+	  SDCA bus helpers are in senary-sdca-sdw-common.c (SN624x unchanged).
 
 config SND_SOC_SN624X_SDCA_SDW
 	tristate "Senary SN624x SDCA Codec - SDW"
