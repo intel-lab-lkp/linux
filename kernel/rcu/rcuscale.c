@@ -813,6 +813,7 @@ static int
 kfree_scale_thread(void *arg)
 {
 	int i, loop = 0;
+	int firsterr = 0;
 	long me = (long)arg;
 	struct kfree_obj *alloc_ptr;
 	u64 start_time, end_time;
@@ -843,8 +844,11 @@ kfree_scale_thread(void *arg)
 
 		for (i = 0; i < kfree_alloc_num; i++) {
 			alloc_ptr = kzalloc_objs(struct kfree_obj, kfree_mult);
-			if (!alloc_ptr)
-				return -ENOMEM;
+			if (!alloc_ptr) {
+				SCALEOUT_ERRSTRING("out of memory");
+				firsterr = -ENOMEM;
+				goto out;
+			}
 
 			if (kfree_by_call_rcu) {
 				call_rcu(&(alloc_ptr->rh), kfree_call_rcu);
@@ -886,8 +890,9 @@ kfree_scale_thread(void *arg)
 		}
 	}
 
+out:
 	torture_kthread_stopping("kfree_scale_thread");
-	return 0;
+	return firsterr;
 }
 
 static void
