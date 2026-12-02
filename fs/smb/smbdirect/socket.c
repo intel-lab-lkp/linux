@@ -76,6 +76,18 @@ int smbdirect_socket_init_new(struct net *net, struct smbdirect_socket *sc)
 		return ret;
 	}
 
+	/*
+	 * Never use the iWarp port mapper (iwpmd), so an iWarp device
+	 * listens on and connects to the ports we ask for, e.g. 5445.
+	 */
+	ret = rdma_set_iwpm(id, false);
+	if (ret) {
+		rdma_destroy_id(id);
+		pr_err("%s: rdma_set_iwpm() failed %1pe\n",
+		       __func__, SMBDIRECT_DEBUG_ERR_PTR(ret));
+		return ret;
+	}
+
 	sc->rdma.cm_id = id;
 
 	INIT_WORK(&sc->disconnect_work, smbdirect_socket_cleanup_work);
