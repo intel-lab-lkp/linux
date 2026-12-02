@@ -19,7 +19,6 @@ use kernel::{
     platform, //
     prelude::*,
     str::CString,
-    sync::Arc,
 };
 
 /// Finds exact supply name from the OF node.
@@ -45,7 +44,6 @@ fn find_supply_names(dev: &Device, cpu: cpu::CpuId) -> Option<KVec<CString>> {
 struct CPUFreqDTDevice {
     opp_table: opp::Table,
     freq_table: opp::FreqTable,
-    _mask: CpumaskVar,
     _token: Option<opp::ConfigToken>,
     _clk: Clk,
 }
@@ -62,7 +60,7 @@ impl cpufreq::Driver for CPUFreqDTDriver {
     const FLAGS: u16 = cpufreq::flags::NEED_INITIAL_FREQ_CHECK | cpufreq::flags::IS_COOLING_DEV;
     const BOOST_ENABLED: bool = true;
 
-    type PData = Arc<CPUFreqDTDevice>;
+    type PData = KBox<CPUFreqDTDevice>;
 
     fn init(policy: &mut cpufreq::Policy) -> Result<Self::PData> {
         let cpu = policy.cpu();
@@ -142,11 +140,10 @@ impl cpufreq::Driver for CPUFreqDTDriver {
 
         mask.copy(policy.cpus());
 
-        Ok(Arc::new(
+        Ok(KBox::new(
             CPUFreqDTDevice {
                 opp_table,
                 freq_table,
-                _mask: mask,
                 _token: token,
                 _clk: clk,
             },
