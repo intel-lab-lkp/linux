@@ -2611,6 +2611,36 @@ static void quirk_no_aer_anfe(struct pci_dev *dev)
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_APPLE, 0x1802, quirk_no_aer_anfe);
 
 /*
+ * On the systems below, platform firmware reports an Advisory Non-Fatal
+ * Error caused by a UR, such as one raised when enumeration reads an absent
+ * device behind a bridge, as a fatal error.  The Root Port is then reset and
+ * the devices below it become inaccessible.  This was seen with the PLDA
+ * PCIe-to-PCI bridge in front of the BMC VGA device and with the PCIe switch
+ * in front of an AMD GPU.
+ */
+static const struct dmi_system_id no_aer_anfe_dmi_table[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Dell Pro Precision 9 R2 PW9R2275"),
+		},
+	},
+	{ }
+};
+
+static void quirk_dmi_no_aer_anfe(struct pci_dev *dev)
+{
+	static int dmi_matched = -1;
+
+	if (dmi_matched < 0)
+		dmi_matched = dmi_check_system(no_aer_anfe_dmi_table) ? 1 : 0;
+
+	if (dmi_matched)
+		dev->no_aer_anfe = 1;
+}
+DECLARE_PCI_FIXUP_EARLY(PCI_ANY_ID, PCI_ANY_ID, quirk_dmi_no_aer_anfe);
+
+/*
  * Under some circumstances, AER is not linked with extended capabilities.
  * Force it to be linked by setting the corresponding control bit in the
  * config space.
