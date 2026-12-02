@@ -80,7 +80,8 @@ static int
 vmw_gb_surface_define_internal(struct drm_device *dev,
 			       const  struct drm_vmw_gb_surface_create_ext_req *req,
 			       struct drm_vmw_gb_surface_create_rep *rep,
-			       struct drm_file *file_priv);
+			       struct drm_file *file_priv,
+			       struct vmw_resource **res_out);
 static int
 vmw_gb_surface_reference_internal(struct drm_device *dev,
 				  struct drm_vmw_surface_arg *req,
@@ -666,13 +667,6 @@ static void vmw_user_surface_base_release(struct ttm_base_object **p_base)
 	struct vmw_resource *res = &user_srf->srf.res;
 
 	*p_base = NULL;
-
-	/*
-	 * Dumb buffers own the resource and they'll unref the
-	 * resource themselves
-	 */
-	WARN_ON(res && res->guest_memory_bo && res->guest_memory_bo->is_dumb);
-
 	vmw_resource_unreference(&res);
 }
 
@@ -1422,7 +1416,7 @@ int vmw_gb_surface_define_ioctl(struct drm_device *dev, void *data,
 	req_ext.buffer_byte_stride = 0;
 	req_ext.must_be_zero = 0;
 
-	return vmw_gb_surface_define_internal(dev, &req_ext, rep, file_priv);
+	return vmw_gb_surface_define_internal(dev, &req_ext, rep, file_priv, NULL);
 }
 
 /**
@@ -1470,7 +1464,7 @@ int vmw_gb_surface_define_ext_ioctl(struct drm_device *dev, void *data,
 	struct drm_vmw_gb_surface_create_ext_req *req = &arg->req;
 	struct drm_vmw_gb_surface_create_rep *rep = &arg->rep;
 
-	return vmw_gb_surface_define_internal(dev, req, rep, file_priv);
+	return vmw_gb_surface_define_internal(dev, req, rep, file_priv, NULL);
 }
 
 /**
@@ -1500,12 +1494,16 @@ int vmw_gb_surface_reference_ext_ioctl(struct drm_device *dev, void *data,
  * @req: Request argument from user-space.
  * @rep: Response argument to user-space.
  * @file_priv: Pointer to a drm file private structure.
+ * @res_out: Pointer to a struct vmw_resource pointer, it's to
+ *           save the resource created for dumb buffer, otherwise
+ *           stick to rep if res_out is NULL.
  */
 static int
 vmw_gb_surface_define_internal(struct drm_device *dev,
 			       const  struct drm_vmw_gb_surface_create_ext_req *req,
 			       struct drm_vmw_gb_surface_create_rep *rep,
-			       struct drm_file *file_priv)
+			       struct drm_file *file_priv,
+			       struct vmw_resource **res_out)
 {
 	struct ttm_object_file *tfile = vmw_fpriv(file_priv)->tfile;
 	struct vmw_private *dev_priv = vmw_priv(dev);
@@ -1620,10 +1618,23 @@ vmw_gb_surface_define_internal(struct drm_device *dev,
 	} else if (req->base.drm_surface_flags &
 		   (drm_vmw_surface_flag_create_buffer |
 		    drm_vmw_surface_flag_coherent)) {
-		ret = vmw_gem_object_create_with_handle(dev_priv, file_priv,
-							res->guest_memory_size,
-							&backup_handle,
-							&res->guest_memory_bo);
+		if (!res_out) {
+			ret = vmw_gem_object_create_with_handle(dev_priv, file_priv,
+								res->guest_memory_size,
+								&backup_handle,
+								&res->guest_memory_bo);
+		} else {
+			/* Caller will set up the GEM handle */
+			struct vmw_bo_params params = {
+				.domain = dev_priv->has_mob ? VMW_BO_DOMAIN_SYS :
+							      VMW_BO_DOMAIN_VRAM,
+				.busy_domain = VMW_BO_DOMAIN_SYS,
+				.bo_type = ttm_bo_type_device,
+				.size = res->guest_memory_size,
+				.pin = false
+			};
+			ret = vmw_bo_create(dev_priv, &params, &res->guest_memory_bo);
+		}
 	}
 
 	if (unlikely(ret != 0)) {
@@ -1657,6 +1668,11 @@ vmw_gb_surface_define_internal(struct drm_device *dev,
 			vmw_resource_unreference(&res);
 			goto out_unlock;
 		}
+	}
+
+	if (res_out) {
+		*res_out = res;
+		goto out_unlock;
 	}
 
 	tmp = vmw_resource_reference(res);
@@ -2249,7 +2265,6 @@ int vmw_dumb_create(struct drm_file *file_priv,
 		    struct drm_mode_create_dumb *args)
 {
 	struct vmw_private *dev_priv = vmw_priv(dev);
-	struct ttm_object_file *tfile = vmw_fpriv(file_priv)->tfile;
 	struct vmw_bo *vbo = NULL;
 	struct vmw_resource *res = NULL;
 	union drm_vmw_gb_surface_create_ext_arg arg = { 0 };
@@ -2311,40 +2326,22 @@ int vmw_dumb_create(struct drm_file *file_priv,
 	req->base.multisample_count = 0;
 	req->base.buffer_handle = SVGA3D_INVALID_ID;
 	req->base.autogen_filter = SVGA3D_TEX_FILTER_NONE;
-	ret = vmw_gb_surface_define_ext_ioctl(dev, &arg, file_priv);
+	ret = vmw_gb_surface_define_internal(dev, req, &arg.rep, file_priv, &res);
 	if (ret) {
 		drm_warn(dev, "Unable to create a dumb buffer\n");
 		return ret;
 	}
 
-	args->handle = arg.rep.buffer_handle;
-	args->size = arg.rep.buffer_size;
-	args->pitch = vmw_surface_calculate_pitch(desc, &drm_size);
-
-	ret = vmw_user_resource_lookup_handle(dev_priv, tfile, arg.rep.handle,
-					      user_surface_converter,
-					      &res);
-	if (ret) {
-		drm_err(dev, "Created resource handle doesn't exist!\n");
-		goto err;
-	}
-
 	vbo = res->guest_memory_bo;
 	vbo->is_dumb = true;
-	vbo->dumb_surface = vmw_res_to_srf(res);
+	vbo->dumb_surface = vmw_surface_reference(vmw_res_to_srf(res));
+	ret = drm_gem_handle_create(file_priv, &vbo->tbo.base, &args->handle);
+	if (!ret) {
+		args->size = vbo->tbo.base.size;
+		args->pitch = vmw_surface_calculate_pitch(desc, &drm_size);
+	}
 	drm_gem_object_put(&vbo->tbo.base);
-	/*
-	 * Unset the user surface dtor since this in not actually exposed
-	 * to userspace. The suface is owned via the dumb_buffer's GEM handle
-	 */
-	struct vmw_user_surface *usurf = container_of(vbo->dumb_surface,
-						struct vmw_user_surface, srf);
-	usurf->prime.base.refcount_release = NULL;
-err:
-	if (res)
-		vmw_resource_unreference(&res);
-
-	ttm_ref_object_base_unref(tfile, arg.rep.handle);
+	vmw_resource_unreference(&res);
 
 	return ret;
 }
