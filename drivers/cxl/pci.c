@@ -166,9 +166,9 @@ static void cxl_mbox_sanitize_work(struct work_struct *work)
 
 		dev_dbg(cxlds->dev, "Sanitization operation ended\n");
 	} else {
-		int timeout = mds->security.poll_tmo_secs + 10;
+		int timeout = min(15 * 60, mds->security.poll_tmo_secs + 10);
 
-		mds->security.poll_tmo_secs = min(15 * 60, timeout);
+		mds->security.poll_tmo_secs = timeout;
 		schedule_delayed_work(&mds->security.poll_dwork, timeout * HZ);
 	}
 	mutex_unlock(&cxl_mbox->mbox_mutex);
