@@ -15695,6 +15695,7 @@ L:	dri-devel@lists.freedesktop.org
 S:	Maintained
 T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
 F:	Documentation/devicetree/bindings/display/bridge/lontium,lt9721.yaml
+F:	drivers/gpu/drm/bridge/lontium-lt9721.c
 
 LOONGARCH
 M:	Huacai Chen <chenhuacai@kernel.org>

@@ -191,6 +191,22 @@ config DRM_LONTIUM_LT9611UXC
 	  HDMI signals
 	  Please say Y if you have such hardware.
 
+config DRM_LONTIUM_LT9721
+	tristate "Lontium LT9721 HDMI/eDP bridge"
+	depends on OF
+	select DRM_DISPLAY_DP_AUX_BUS
+	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HELPER
+	select DRM_KMS_HELPER
+	select DRM_PANEL_BRIDGE
+	select REGMAP_I2C
+	help
+	  Driver for Lontium LT9721 HDMI 1.4 to eDP 1.4 bridge chip.
+	  Please say Y if you have such hardware.
+
+	  Say M here if you want to support this hardware as a module.
+	  The module will be named "lontium-lt9721".
+
 config DRM_LONTIUM_LT8713SX
 	tristate "Lontium LT8713SX DP MST bridge"
 	depends on OF
