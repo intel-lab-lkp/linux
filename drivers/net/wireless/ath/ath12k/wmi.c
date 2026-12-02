@@ -8038,6 +8038,8 @@ ath12k_wmi_fw_vdev_stats_dump(struct ath12k *ar,
 	u8 *vif_macaddr;
 	int i;
 
+	guard(rcu)();
+
 	len += scnprintf(buf + len, buf_len - len, "\n");
 	len += scnprintf(buf + len, buf_len - len, "%30s\n",
 			 "ath12k VDEV stats");
@@ -8115,6 +8117,8 @@ ath12k_wmi_fw_bcn_stats_dump(struct ath12k *ar,
 	struct ath12k_link_vif *arvif;
 	u32 len = *length;
 	size_t num_bcn;
+
+	guard(rcu)();
 
 	num_bcn = list_count_nodes(&fw_stats->bcn);
 
