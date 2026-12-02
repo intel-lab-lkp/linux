@@ -6145,8 +6145,9 @@ move_to_close_lru(struct nfs4_ol_stateid *s, struct net *net)
 {
 	struct nfs4_ol_stateid *last;
 	struct nfs4_openowner *oo = openowner(s->st_stateowner);
-	struct nfsd_net *nn = net_generic(s->st_stid.sc_client->net,
-						nfsd_net_id);
+	struct nfs4_client *clp = s->st_stid.sc_client;
+	struct nfsd_net *nn = net_generic(clp->net, nfsd_net_id);
+	bool unhashed;
 
 	dprintk("NFSD: move_to_close_lru nfs4_openowner %p\n", oo);
 
@@ -6178,6 +6179,17 @@ move_to_close_lru(struct nfs4_ol_stateid *s, struct net *net)
 	spin_unlock(&nn->client_lock);
 	if (last)
 		nfs4_put_stid(&last->st_stid);
+
+	/*
+	 * A release_openowner() that reads oo_last_closed_stid before the
+	 * store above leaves @oo on close_lru unhashed. __destroy_client()
+	 * reaches close_lru entries only through cl_openowners.
+	 */
+	spin_lock(&clp->cl_lock);
+	unhashed = nfs4_openowner_unhashed(oo);
+	spin_unlock(&clp->cl_lock);
+	if (unhashed)
+		release_last_closed_stateid(oo);
 }
 
 static noinline_for_stack struct nfs4_file *
