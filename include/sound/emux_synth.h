@@ -99,6 +99,8 @@ struct snd_emux {
 	int use_time;	/* allocation counter */
 	spinlock_t voice_lock;	/* Lock for voice access */
 	struct mutex register_mutex;
+	atomic_t hwdep_users;
+	wait_queue_head_t free_wait;
 	int client;		/* For the sequencer client */
 	int ports[SNDRV_EMUX_MAX_PORTS];	/* The ports for this device */
 	struct snd_emux_port *portptrs[SNDRV_EMUX_MAX_PORTS];

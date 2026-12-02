@@ -32,6 +32,8 @@ int snd_emux_new(struct snd_emux **remu)
 
 	spin_lock_init(&emu->voice_lock);
 	mutex_init(&emu->register_mutex);
+	atomic_set(&emu->hwdep_users, 0);
+	init_waitqueue_head(&emu->free_wait);
 
 	emu->client = -1;
 #if IS_ENABLED(CONFIG_SND_SEQUENCER_OSS)
@@ -131,6 +133,7 @@ int snd_emux_free(struct snd_emux *emu)
 		return -EINVAL;
 
 	timer_shutdown_sync(&emu->tlist);
+	wait_event(emu->free_wait, !atomic_read(&emu->hwdep_users));
 
 	snd_emux_proc_free(emu);
 	snd_emux_delete_virmidi(emu);

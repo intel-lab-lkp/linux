@@ -73,6 +73,26 @@ snd_emux_hwdep_misc_mode(struct snd_emux *emu, void __user *arg)
 }
 
 
+static int snd_emux_hwdep_open(struct snd_hwdep *hw, struct file *file)
+{
+	struct snd_emux *emu = hw->private_data;
+
+	if (!snd_emux_inc_count(emu))
+		return -EFAULT;
+	atomic_inc(&emu->hwdep_users);
+	return 0;
+}
+
+static int snd_emux_hwdep_release(struct snd_hwdep *hw, struct file *file)
+{
+	struct snd_emux *emu = hw->private_data;
+
+	atomic_dec(&emu->hwdep_users);
+	wake_up(&emu->free_wait);
+	snd_emux_dec_count(emu);
+	return 0;
+}
+
 /*
  * ioctl
  */
@@ -127,6 +147,8 @@ snd_emux_init_hwdep(struct snd_emux *emu)
 	/* The ioctl parameter types are compatible between 32- and
 	 * 64-bit architectures, so use the same function. */
 	hw->ops.ioctl_compat = snd_emux_hwdep_ioctl;
+	hw->ops.open = snd_emux_hwdep_open;
+	hw->ops.release = snd_emux_hwdep_release;
 	hw->exclusive = 1;
 	hw->private_data = emu;
 	err = snd_card_register(emu->card);
