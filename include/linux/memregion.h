@@ -9,6 +9,7 @@
 struct memregion_info {
 	int target_node;
 	struct range range;
+	unsigned int align;
 };
 
 #ifdef CONFIG_MEMREGION

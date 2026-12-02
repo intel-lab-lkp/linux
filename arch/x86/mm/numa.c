@@ -14,6 +14,7 @@
 #include <linux/topology.h>
 #include <linux/sort.h>
 #include <linux/numa_memblks.h>
+#include <linux/extmem.h>
 
 #include <asm/e820/api.h>
 #include <asm/proto.h>
@@ -129,6 +130,8 @@ static int __init numa_register_nodes(void)
 
 	if (!memblock_validate_numa_coverage(SZ_1M))
 		return -EINVAL;
+
+	extmem_init();
 
 	/* Finally register nodes. */
 	for_each_node_mask(nid, node_possible_map) {

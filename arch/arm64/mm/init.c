@@ -25,6 +25,7 @@
 #include <linux/dma-direct.h>
 #include <linux/dma-map-ops.h>
 #include <linux/efi.h>
+#include <linux/extmem.h>
 #include <linux/swiotlb.h>
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
@@ -314,6 +315,8 @@ void __init bootmem_init(void)
 	min_low_pfn = min;
 
 	arch_numa_init();
+	if (!IS_ENABLED(CONFIG_NUMA))
+		extmem_init();
 
 	kvm_hyp_reserve();
 	dma_limits_init();

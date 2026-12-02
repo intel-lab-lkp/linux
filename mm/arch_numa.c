@@ -9,6 +9,7 @@
 #define pr_fmt(fmt) "NUMA: " fmt
 
 #include <linux/acpi.h>
+#include <linux/extmem.h>
 #include <linux/memblock.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -223,6 +224,8 @@ static int __init numa_register_nodes(void)
 	/* Check the validity of the memblock/node mapping */
 	if (!memblock_validate_numa_coverage(0))
 		return -EINVAL;
+
+	extmem_init();
 
 	/* Finally register nodes. */
 	for_each_node_mask(nid, numa_nodes_parsed) {

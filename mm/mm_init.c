@@ -29,6 +29,7 @@
 #include <linux/cma.h>
 #include <linux/crash_dump.h>
 #include <linux/execmem.h>
+#include <linux/extmem.h>
 #include <linux/sizes.h>
 #include <linux/vmstat.h>
 #include <linux/kexec_handover.h>
@@ -2675,4 +2676,5 @@ void __init mm_core_init(void)
 	kmsan_init_runtime();
 	mm_cache_init();
 	execmem_init();
+	extmem_unmap_regions();
 }

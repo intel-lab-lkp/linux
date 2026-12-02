@@ -17562,6 +17562,13 @@ S:	Maintained
 F:	include/linux/execmem.h
 F:	mm/execmem.c
 
+MEMORY MANAGEMENT - EXTMEM
+M:	Suseendran Bhaskaran <suseendranb@google.com>
+L:	linux-mm@kvack.org
+S:	Maintained
+F:	include/linux/extmem.h
+F:	mm/extmem.c
+
 MEMORY MANAGEMENT - GUP (GET USER PAGES)
 M:	David Hildenbrand <david@kernel.org>
 R:	Jason Gunthorpe <jgg@nvidia.com>

@@ -1537,4 +1537,15 @@ config PTDUMP
 
 source "mm/damon/Kconfig"
 
+config EXTMEM
+	bool "Architecture-neutral external memory carving (extmem)"
+	depends on MEMORY_HOTREMOVE && (X86_64 || ARM64)
+	select MEMREGION
+	select NUMA_KEEP_MEMINFO if NUMA_MEMBLKS
+	help
+	  Allow carving out NUMA-aware, section- or huge-page-aligned
+	  physical memory regions at boot via the "extmem=" kernel command
+	  line parameter and exposing them as "extmem" platform devices
+	  carrying memory-region metadata and IORESOURCE_MEM resources.
+
 endmenu

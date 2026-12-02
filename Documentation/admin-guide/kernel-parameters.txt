@@ -1693,6 +1693,21 @@ Kernel parameters
 			might take longer, especially on systems with a lot of
 			memory. Available with CONFIG_PAGE_EXTENSION=y.
 
+	extmem=		[KNL,MM,X86-64,ARM64,EARLY]
+			Format: [<nid>|all:]<size|max>[:<align>][:keep=<keep_size>][,...]
+			Carve NUMA-aware, aligned physical memory regions above
+			4 GiB out of memblock after NUMA discovery and before
+			struct page allocation, unmap them from the kernel
+			direct/linear map, and expose them as "extmem" platform
+			devices (up to 8 contiguous ranges per node and 64
+			regions total).
+			<align> defaults to and must be at least the sparsemem
+			section size (128 MiB on 4K/16K pages, 512 MiB on 64K
+			pages), and <size> must be a multiple of <align>.
+			"max" carves all aligned memory above <keep_size> and
+			4 GiB (or all memory above 4 GiB on an explicit
+			secondary node <nid> > 0).
+
 	failslab=
 	fail_usercopy=
 	fail_page_alloc=
