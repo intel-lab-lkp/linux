@@ -10813,6 +10813,13 @@ static int ufshcd_suspend(struct ufs_hba *hba)
 
 	if (!hba->is_powered)
 		return 0;
+
+	if (ufshcd_can_hibern8_during_gating(hba) &&
+	    ufshcd_is_link_active(hba)) {
+		if (ufshcd_uic_hibern8_enter(hba))
+			return -EBUSY;
+		ufshcd_set_link_hibern8(hba);
+	}
 	/*
 	 * Disable the host irq as host controller as there won't be any
 	 * host controller transaction expected till resume.
