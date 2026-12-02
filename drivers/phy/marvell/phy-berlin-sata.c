@@ -154,13 +154,18 @@ static int phy_berlin_sata_power_off(struct phy *phy)
 	return 0;
 }
 
+static u32 phy_berlin_power_down_bits[] = {
+	POWER_DOWN_PHY0,
+	POWER_DOWN_PHY1,
+};
+
 static struct phy *phy_berlin_sata_phy_xlate(struct device *dev,
 					     const struct of_phandle_args *args)
 {
 	struct phy_berlin_priv *priv = dev_get_drvdata(dev);
 	int i;
 
-	if (WARN_ON(args->args[0] >= priv->nphys))
+	if (WARN_ON(args->args[0] >= ARRAY_SIZE(phy_berlin_power_down_bits)))
 		return ERR_PTR(-ENODEV);
 
 	for (i = 0; i < priv->nphys; i++) {
@@ -178,11 +183,6 @@ static const struct phy_ops phy_berlin_sata_ops = {
 	.power_on	= phy_berlin_sata_power_on,
 	.power_off	= phy_berlin_sata_power_off,
 	.owner		= THIS_MODULE,
-};
-
-static u32 phy_berlin_power_down_bits[] = {
-	POWER_DOWN_PHY0,
-	POWER_DOWN_PHY1,
 };
 
 static int phy_berlin_sata_probe(struct platform_device *pdev)
@@ -212,7 +212,7 @@ static int phy_berlin_sata_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->clk))
 		return PTR_ERR(priv->clk);
 
-	priv->nphys = of_get_child_count(dev->of_node);
+	priv->nphys = of_get_available_child_count(dev->of_node);
 	if (priv->nphys == 0)
 		return -ENODEV;
 
