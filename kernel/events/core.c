@@ -3318,7 +3318,7 @@ out:
 		    event->group_leader == event)
 			goto out;
 
-		event->state = PERF_EVENT_STATE_OFF;
+		WRITE_ONCE(event->state, PERF_EVENT_STATE_OFF);
 	}
 	raw_spin_unlock_irq(&ctx->lock);
 
@@ -5977,10 +5977,10 @@ int perf_event_release_kernel(struct perf_event *event)
 	 * Thus this guarantees that we will in fact observe and kill _ALL_
 	 * child events.
 	 */
-	if (event->state > PERF_EVENT_STATE_REVOKED) {
+	if (READ_ONCE(event->state) > PERF_EVENT_STATE_REVOKED) {
 		perf_remove_from_context(event, DETACH_GROUP|DETACH_DEAD);
 	} else {
-		event->state = PERF_EVENT_STATE_DEAD;
+		WRITE_ONCE(event->state, PERF_EVENT_STATE_DEAD);
 	}
 
 	perf_event_ctx_unlock(event, ctx);
@@ -6247,7 +6247,7 @@ static bool is_event_hup(struct perf_event *event)
 {
 	bool no_children;
 
-	if (event->state > PERF_EVENT_STATE_EXIT)
+	if (READ_ONCE(event->state) > PERF_EVENT_STATE_EXIT)
 		return false;
 
 	mutex_lock(&event->child_mutex);
@@ -6309,12 +6309,12 @@ static __poll_t perf_poll(struct file *file, poll_table *wait)
 	struct perf_buffer *rb;
 	__poll_t events = EPOLLHUP;
 
-	if (event->state <= PERF_EVENT_STATE_REVOKED)
+	if (READ_ONCE(event->state) <= PERF_EVENT_STATE_REVOKED)
 		return EPOLLERR;
 
 	poll_wait(file, &event->waitq, wait);
 
-	if (event->state <= PERF_EVENT_STATE_REVOKED)
+	if (READ_ONCE(event->state) <= PERF_EVENT_STATE_REVOKED)
 		return EPOLLERR;
 
 	if (is_event_hup(event))
