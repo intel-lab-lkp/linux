@@ -93,6 +93,12 @@
 #define XE_BO_DEFRAG_INTERVAL_MAX_MS		15000	/* 15 seconds */
 #endif
 
+/* Bounds for the values tunable at runtime via sysfs. */
+#define XE_BO_DEFRAG_SIZE_LIMIT_MAX		SZ_1G
+#define XE_BO_DEFRAG_INTERVAL_MS_MAX		1000
+#define XE_BO_DEFRAG_INTERVAL_MAX_MS_MIN	100
+#define XE_BO_DEFRAG_INTERVAL_MAX_MS_MAX	1000000
+
 static void xe_bo_defrag_worker(struct work_struct *w);
 static void xe_place_from_ttm_type(u32 mem_type, struct ttm_place *place);
 
@@ -1698,8 +1704,6 @@ static struct ttm_tt *xe_ttm_tt_create(struct ttm_buffer_object *ttm_bo,
 	return tt;
 }
 
-static bool xe_bo_defrag_supported(struct xe_device *xe);
-
 static int xe_ttm_tt_populate(struct ttm_device *ttm_dev, struct ttm_tt *tt,
 			      struct ttm_operation_ctx *ctx)
 {
@@ -2240,6 +2244,9 @@ int xe_bo_defrag_init_early(struct xe_device *xe)
 
 	spin_lock_init(&xe->mem.defrag.lock);
 	INIT_LIST_HEAD(&xe->mem.defrag.list);
+	xe->mem.defrag.size_limit = XE_BO_DEFRAG_SIZE_LIMIT;
+	xe->mem.defrag.interval_default_ms = XE_BO_DEFRAG_INTERVAL_MS;
+	xe->mem.defrag.interval_max_ms = XE_BO_DEFRAG_INTERVAL_MAX_MS;
 	xe->mem.defrag.interval_ms = XE_BO_DEFRAG_INTERVAL_MS;
 	INIT_DELAYED_WORK(&xe->mem.defrag.worker, xe_bo_defrag_worker);
 
@@ -2310,7 +2317,7 @@ static void xe_bo_defrag_kick_locked(struct xe_device *xe)
 	if (list_empty(&xe->mem.defrag.list))
 		return;
 
-	xe->mem.defrag.interval_ms = XE_BO_DEFRAG_INTERVAL_MS;
+	xe->mem.defrag.interval_ms = xe->mem.defrag.interval_default_ms;
 	xe_bo_defrag_schedule_locked(xe, true);
 }
 
@@ -2364,11 +2371,14 @@ void xe_bo_defrag_kick(struct xe_device *xe)
 	xe_bo_defrag_kick_locked(xe);
 }
 
-/*
+/**
  * xe_bo_defrag_supported() - Whether background defragmentation is usable
  * @xe: xe device instance
  *
- * Defragmentation is not supported if XE_BO_DEFRAG_SIZE_LIMIT is less than 2M.
+ * Defragmentation is not supported if the default size limit
+ * (CONFIG_DRM_XE_BO_DEFRAG_SIZE_LIMIT) is less than 2M. The runtime size limit
+ * can't be lowered below 2M, so it can't change whether defragmentation is
+ * supported.
  *
  * Defragmentation forces TTM moves that reallocate a BO's backing. On a VF
  * platform that requires CCS save/restore this interacts badly with CCS
@@ -2377,10 +2387,89 @@ void xe_bo_defrag_kick(struct xe_device *xe)
  * backoff that assumes a later in-place upgrade. This is a static platform
  * check so the answer can't change during probe, after BOs have been
  * allocated or tracked.
+ *
+ * Return: true if background defragmentation is supported, false otherwise.
  */
-static bool xe_bo_defrag_supported(struct xe_device *xe)
+bool xe_bo_defrag_supported(struct xe_device *xe)
 {
 	return XE_BO_DEFRAG_SIZE_LIMIT >= SZ_2M && !IS_VF_CCS_NEEDED(xe);
+}
+
+/**
+ * xe_bo_defrag_set_size_limit() - Set the defrag worker per-run byte budget
+ * @xe: xe device instance
+ * @size_limit: New maximum number of bytes to defrag per worker run
+ *
+ * Takes effect from the next worker run.
+ *
+ * Return: 0 on success, -EINVAL if @size_limit is out of range or not 2M
+ * aligned.
+ */
+int xe_bo_defrag_set_size_limit(struct xe_device *xe, u64 size_limit)
+{
+	if (size_limit < SZ_2M || size_limit > XE_BO_DEFRAG_SIZE_LIMIT_MAX ||
+	    !IS_ALIGNED(size_limit, SZ_2M))
+		return -EINVAL;
+
+	WRITE_ONCE(xe->mem.defrag.size_limit, size_limit);
+
+	return 0;
+}
+
+/**
+ * xe_bo_defrag_set_interval_ms() - Set the default defrag worker interval
+ * @xe: xe device instance
+ * @interval_ms: New default delay before (re)running the defrag worker
+ *
+ * The new value is used the next time the worker interval is reset, i.e. on
+ * forward progress or when the defrag list transitions to non-empty.
+ *
+ * Return: 0 on success, -EINVAL if @interval_ms is out of range or exceeds
+ * the maximum interval.
+ */
+int xe_bo_defrag_set_interval_ms(struct xe_device *xe, unsigned int interval_ms)
+{
+	if (!interval_ms || interval_ms > XE_BO_DEFRAG_INTERVAL_MS_MAX)
+		return -EINVAL;
+
+	guard(spinlock)(&xe->mem.defrag.lock);
+
+	if (interval_ms > xe->mem.defrag.interval_max_ms)
+		return -EINVAL;
+
+	WRITE_ONCE(xe->mem.defrag.interval_default_ms, interval_ms);
+
+	return 0;
+}
+
+/**
+ * xe_bo_defrag_set_interval_max_ms() - Set the maximum defrag worker interval
+ * @xe: xe device instance
+ * @interval_max_ms: New upper bound for the backed off worker interval
+ *
+ * The current interval is clamped to the new maximum, taking effect the next
+ * time the worker is scheduled.
+ *
+ * Return: 0 on success, -EINVAL if @interval_max_ms is out of range or is
+ * less than the default interval.
+ */
+int xe_bo_defrag_set_interval_max_ms(struct xe_device *xe,
+				     unsigned int interval_max_ms)
+{
+	if (interval_max_ms < XE_BO_DEFRAG_INTERVAL_MAX_MS_MIN ||
+	    interval_max_ms > XE_BO_DEFRAG_INTERVAL_MAX_MS_MAX)
+		return -EINVAL;
+
+	guard(spinlock)(&xe->mem.defrag.lock);
+
+	if (interval_max_ms < xe->mem.defrag.interval_default_ms)
+		return -EINVAL;
+
+	WRITE_ONCE(xe->mem.defrag.interval_max_ms, interval_max_ms);
+	xe->mem.defrag.interval_ms = min(xe->mem.defrag.interval_ms,
+					 interval_max_ms);
+
+	return 0;
 }
 
 static bool xe_bo_needs_defrag(struct xe_bo *bo)
@@ -2494,7 +2583,7 @@ int xe_bo_defrag_print(struct xe_device *xe, struct drm_printer *p)
 	struct delayed_work *dwork = &xe->mem.defrag.worker;
 	u64 total_size = 0, total_subopt = 0;
 	unsigned int count = 0, nr = 0, i;
-	unsigned int interval_ms;
+	unsigned int interval_ms, interval_default_ms, interval_max_ms;
 	struct xe_bo **bos, *bo;
 	int err = 0;
 
@@ -2505,15 +2594,18 @@ int xe_bo_defrag_print(struct xe_device *xe, struct drm_printer *p)
 
 	scoped_guard(spinlock, &xe->mem.defrag.lock) {
 		interval_ms = xe->mem.defrag.interval_ms;
+		interval_default_ms = xe->mem.defrag.interval_default_ms;
+		interval_max_ms = xe->mem.defrag.interval_max_ms;
 		list_for_each_entry(bo, &xe->mem.defrag.list, defrag_link)
 			count++;
 	}
 
 	drm_printf(p, "beneficial_order: %u\n",
 		   ttm_pool_prealloc_order(&xe->ttm.pool));
-	drm_printf(p, "size_limit: %llu\n", (u64)XE_BO_DEFRAG_SIZE_LIMIT);
+	drm_printf(p, "size_limit: %llu\n",
+		   READ_ONCE(xe->mem.defrag.size_limit));
 	drm_printf(p, "interval_ms: %u (default %u, max %u)\n", interval_ms,
-		   XE_BO_DEFRAG_INTERVAL_MS, XE_BO_DEFRAG_INTERVAL_MAX_MS);
+		   interval_default_ms, interval_max_ms);
 	if (delayed_work_pending(dwork)) {
 		long delay = (long)(READ_ONCE(dwork->timer.expires) - jiffies);
 
@@ -2739,6 +2831,7 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 	struct delayed_work *dwork = to_delayed_work(w);
 	struct xe_device *xe =
 		container_of(dwork, struct xe_device, mem.defrag.worker);
+	u64 size_limit = READ_ONCE(xe->mem.defrag.size_limit);
 	u64 defrag_bytes = 0;
 	bool requeue = false;
 	int idx;
@@ -2761,7 +2854,7 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 	trace_xe_bo_defrag_worker(xe, 0, true);
 
 	/*
-	 * Process at most XE_BO_DEFRAG_SIZE_LIMIT bytes of newly (re)allocated
+	 * Process at most @mem.defrag.size_limit bytes of newly (re)allocated
 	 * backing per run rather than draining the whole list in one go. Only
 	 * the pages a move actually reallocates are charged - pages harvested
 	 * (borrowed) from the old backing are free and do not count - so the
@@ -2772,7 +2865,7 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 	 * active work make progress; any remaining work is handled by a
 	 * follow-up run scheduled below.
 	 */
-	while (defrag_bytes < XE_BO_DEFRAG_SIZE_LIMIT) {
+	while (defrag_bytes < size_limit) {
 		struct xe_bo *first, *bo;
 		u64 consumed = 0;
 		bool needs_more = false;
@@ -2783,7 +2876,8 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 
 			/* Progress, reset interval */
 			if (defrag_bytes)
-				xe->mem.defrag.interval_ms = XE_BO_DEFRAG_INTERVAL_MS;
+				xe->mem.defrag.interval_ms =
+					xe->mem.defrag.interval_default_ms;
 
 			do {
 				first = list_first_entry_or_null(&xe->mem.defrag.list,
@@ -2806,7 +2900,7 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 		 * beneficial harvests, so each run only spends budget on new
 		 * forward progress.
 		 */
-		ret = xe_bo_defrag_one(xe, bo, XE_BO_DEFRAG_SIZE_LIMIT - defrag_bytes,
+		ret = xe_bo_defrag_one(xe, bo, size_limit - defrag_bytes,
 				       &consumed, &needs_more);
 		defrag_bytes += consumed;
 
@@ -2820,10 +2914,11 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 					 */
 					xe->mem.defrag.interval_ms =
 						min(xe->mem.defrag.interval_ms * 2,
-						    (unsigned int)XE_BO_DEFRAG_INTERVAL_MAX_MS);
+						    xe->mem.defrag.interval_max_ms);
 				else
 					/* Progress, reset interval */
-					xe->mem.defrag.interval_ms = XE_BO_DEFRAG_INTERVAL_MS;
+					xe->mem.defrag.interval_ms =
+						xe->mem.defrag.interval_default_ms;
 			}
 
 			xe_bo_put(bo);
@@ -2838,7 +2933,7 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 	 * Decide whether to reschedule:
 	 *
 	 *  - The loop hit its per-run limit (defrag_bytes >=
-	 *    XE_BO_DEFRAG_SIZE_LIMIT): we stopped early to spread the work out,
+	 *    size_limit): we stopped early to spread the work out,
 	 *    so requeue at the default interval (reset here since this run made
 	 *    progress) whenever the list still has entries.
 	 *
@@ -2848,10 +2943,10 @@ static void xe_bo_defrag_worker(struct work_struct *w)
 	 *  - The loop drained the list (broke on the empty list): nothing left to
 	 *    do, so stop scheduling. A fresh enqueue will kick the worker again.
 	 */
-	if (defrag_bytes >= XE_BO_DEFRAG_SIZE_LIMIT) {
+	if (defrag_bytes >= size_limit) {
 		guard(spinlock)(&xe->mem.defrag.lock);
 
-		xe->mem.defrag.interval_ms = XE_BO_DEFRAG_INTERVAL_MS;
+		xe->mem.defrag.interval_ms = xe->mem.defrag.interval_default_ms;
 		if (!list_empty(&xe->mem.defrag.list))
 			xe_bo_defrag_schedule_locked(xe, false);
 	} else if (requeue) {
