@@ -71,6 +71,7 @@ struct iw_cm_id {
 	bool tos_set:1;
 	bool mapped:1;
 	bool afonly:1;
+	bool skip_iwpm:1;	/* don't use the iWarp port mapper */
 };
 
 struct iw_cm_conn_param {

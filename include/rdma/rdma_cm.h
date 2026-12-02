@@ -377,6 +377,23 @@ int rdma_set_reuseaddr(struct rdma_cm_id *id, int reuse);
  */
 int rdma_set_afonly(struct rdma_cm_id *id, int afonly);
 
+/**
+ * rdma_set_iwpm - Specify if the iWarp port mapper (iwpmd) is used
+ * @id: Communication identifier to configure.
+ * @use_iwpm: true (default) to use iwpmd if it is running,
+ *   false to never use it, as if iwpmd is not running.
+ *
+ * Without iwpmd the iWarp device listens on and connects to the
+ * requested ports directly, which is what users of well known
+ * ports might want.
+ *
+ * Like rdma_set_afonly() it needs to be called before rdma_listen()
+ * or rdma_resolve_addr().
+ *
+ * Return: 0 on success, -EINVAL if called too late.
+ */
+int rdma_set_iwpm(struct rdma_cm_id *id, bool use_iwpm);
+
 int rdma_set_ack_timeout(struct rdma_cm_id *id, u8 timeout);
 
 int rdma_set_min_rnr_timer(struct rdma_cm_id *id, u8 min_rnr_timer);
