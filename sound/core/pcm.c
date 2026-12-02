@@ -861,6 +861,9 @@ static int snd_pcm_free(struct snd_pcm *pcm)
 {
 	if (!pcm)
 		return 0;
+	if (pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream_opened ||
+	    pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream_opened)
+		return -EBUSY;
 	if (!pcm->internal) {
 		scoped_guard(mutex, &register_mutex)
 			pcm_call_notify(pcm, n_unregister);
