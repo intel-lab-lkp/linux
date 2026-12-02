@@ -321,6 +321,7 @@ static int snd_card_init(struct snd_card *card, struct device *parent,
 	spin_lock_init(&card->files_lock);
 	INIT_LIST_HEAD(&card->files_list);
 	mutex_init(&card->memory_mutex);
+	mutex_init(&card->devices_mutex);
 #ifdef CONFIG_PM
 	init_waitqueue_head(&card->power_sleep);
 	snd_refcount_init(&card->power_ref);

@@ -10,6 +10,25 @@
 #include <linux/errno.h>
 #include <sound/core.h>
 
+static void snd_devices_lock(struct snd_card *card)
+{
+	if (card->devices_owner == current) {
+		card->devices_recursion++;
+		return;
+	}
+	mutex_lock(&card->devices_mutex);
+	card->devices_owner = current;
+	card->devices_recursion = 1;
+}
+
+static void snd_devices_unlock(struct snd_card *card)
+{
+	if (--card->devices_recursion)
+		return;
+	card->devices_owner = NULL;
+	mutex_unlock(&card->devices_mutex);
+}
+
 /**
  * snd_device_new - create an ALSA device component
  * @card: the card instance
@@ -34,9 +53,12 @@ int snd_device_new(struct snd_card *card, enum snd_device_type type,
 
 	if (snd_BUG_ON(!card || !device_data || !ops))
 		return -ENXIO;
+	snd_devices_lock(card);
 	dev = kzalloc_obj(*dev);
-	if (!dev)
+	if (!dev) {
+		snd_devices_unlock(card);
 		return -ENOMEM;
+	}
 	INIT_LIST_HEAD(&dev->list);
 	dev->card = card;
 	dev->type = type;
@@ -52,6 +74,7 @@ int snd_device_new(struct snd_card *card, enum snd_device_type type,
 	}
 
 	list_add(&dev->list, p);
+	snd_devices_unlock(card);
 	return 0;
 }
 EXPORT_SYMBOL(snd_device_new);
@@ -109,12 +132,14 @@ void snd_device_disconnect(struct snd_card *card, void *device_data)
 
 	if (snd_BUG_ON(!card || !device_data))
 		return;
+	snd_devices_lock(card);
 	dev = look_for_dev(card, device_data);
 	if (dev)
 		__snd_device_disconnect(dev);
 	else
 		dev_dbg(card->dev, "device disconnect %p (from %pS), not found\n",
 			device_data, __builtin_return_address(0));
+	snd_devices_unlock(card);
 }
 EXPORT_SYMBOL_GPL(snd_device_disconnect);
 
@@ -133,12 +158,14 @@ void snd_device_free(struct snd_card *card, void *device_data)
 	
 	if (snd_BUG_ON(!card || !device_data))
 		return;
+	snd_devices_lock(card);
 	dev = look_for_dev(card, device_data);
 	if (dev)
 		__snd_device_free(dev);
 	else
 		dev_dbg(card->dev, "device free %p (from %pS), not found\n",
 			device_data, __builtin_return_address(0));
+	snd_devices_unlock(card);
 }
 EXPORT_SYMBOL(snd_device_free);
 
@@ -174,9 +201,13 @@ int snd_device_register(struct snd_card *card, void *device_data)
 
 	if (snd_BUG_ON(!card || !device_data))
 		return -ENXIO;
+	snd_devices_lock(card);
 	dev = look_for_dev(card, device_data);
-	if (dev)
+	if (dev) {
+		snd_devices_unlock(card);
 		return __snd_device_register(dev);
+	}
+	snd_devices_unlock(card);
 	snd_BUG();
 	return -ENXIO;
 }
@@ -193,11 +224,15 @@ int snd_device_register_all(struct snd_card *card)
 	
 	if (snd_BUG_ON(!card))
 		return -ENXIO;
+	snd_devices_lock(card);
 	list_for_each_entry(dev, &card->devices, list) {
 		err = __snd_device_register(dev);
-		if (err < 0)
+		if (err < 0) {
+			snd_devices_unlock(card);
 			return err;
+		}
 	}
+	snd_devices_unlock(card);
 	return 0;
 }
 
@@ -211,8 +246,10 @@ void snd_device_disconnect_all(struct snd_card *card)
 
 	if (snd_BUG_ON(!card))
 		return;
+	snd_devices_lock(card);
 	list_for_each_entry_reverse(dev, &card->devices, list)
 		__snd_device_disconnect(dev);
+	snd_devices_unlock(card);
 }
 
 /*
@@ -225,6 +262,7 @@ void snd_device_free_all(struct snd_card *card)
 
 	if (snd_BUG_ON(!card))
 		return;
+	snd_devices_lock(card);
 	list_for_each_entry_safe_reverse(dev, next, &card->devices, list) {
 		/* exception: free ctl and lowlevel stuff later */
 		if (dev->type == SNDRV_DEV_CONTROL ||
@@ -236,4 +274,5 @@ void snd_device_free_all(struct snd_card *card)
 	/* free all */
 	list_for_each_entry_safe_reverse(dev, next, &card->devices, list)
 		__snd_device_free(dev);
+	snd_devices_unlock(card);
 }
