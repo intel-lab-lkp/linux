@@ -22,6 +22,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/hashtable.h>
+#include <linux/spinlock.h>
 
 /*
  * Per-cpu variables require a unique name although static in some
@@ -416,47 +417,7 @@ struct da_monitor_storage {
 #define DA_MONITOR_HT_BITS 10
 #endif
 static DEFINE_HASHTABLE(da_monitor_ht, DA_MONITOR_HT_BITS);
-
-/*
- * da_create_empty_storage - pre-allocate an empty storage
- */
-static inline struct da_monitor_storage *da_create_empty_storage(da_id_type id)
-{
-	struct da_monitor_storage *mon_storage;
-
-	mon_storage = kmalloc_nolock(sizeof(struct da_monitor_storage),
-				     __GFP_ZERO, NUMA_NO_NODE);
-	if (!mon_storage)
-		return NULL;
-
-	hash_add_rcu(da_monitor_ht, &mon_storage->node, id);
-	mon_storage->id = id;
-	return mon_storage;
-}
-
-/*
- * da_create_storage - create the per-object storage
- *
- * The caller is responsible to synchronise writers, either with locks or
- * implicitly. For instance, if da_create_storage is only called from a single
- * event for target (e.g. sched_switch), it's safe to call this without locks.
- */
-static inline struct da_monitor *da_create_storage(da_id_type id,
-						   monitor_target target,
-						   struct da_monitor *da_mon)
-{
-	struct da_monitor_storage *mon_storage;
-
-	if (da_mon)
-		return da_mon;
-
-	mon_storage = da_create_empty_storage(id);
-	if (!mon_storage)
-		return NULL;
-
-	mon_storage->target = target;
-	return &mon_storage->rv.da_mon;
-}
+static DEFINE_RAW_SPINLOCK(da_monitor_ht_lock);
 
 /*
  * __da_get_mon_storage - get the monitor storage from the hash table
@@ -472,6 +433,73 @@ static inline struct da_monitor_storage *__da_get_mon_storage(da_id_type id)
 	}
 
 	return NULL;
+}
+
+static inline struct da_monitor_storage *
+__da_get_mon_storage_locked(da_id_type id)
+{
+	struct da_monitor_storage *mon_storage;
+
+	lockdep_assert_held(&da_monitor_ht_lock);
+	hash_for_each_possible(da_monitor_ht, mon_storage, node, id) {
+		if (mon_storage->id == id)
+			return mon_storage;
+	}
+
+	return NULL;
+}
+
+static inline struct da_monitor_storage *
+__da_insert_storage(da_id_type id, monitor_target target)
+{
+	struct da_monitor_storage *mon_storage, *existing;
+
+	mon_storage = kmalloc_nolock(sizeof(struct da_monitor_storage),
+				     __GFP_ZERO, NUMA_NO_NODE);
+	if (!mon_storage)
+		return NULL;
+
+	mon_storage->id = id;
+	mon_storage->target = target;
+
+	scoped_guard(raw_spinlock_irqsave, &da_monitor_ht_lock) {
+		existing = __da_get_mon_storage_locked(id);
+		if (!existing)
+			hash_add_rcu(da_monitor_ht, &mon_storage->node, id);
+		else if (target)
+			WRITE_ONCE(existing->target, target);
+	}
+
+	if (existing) {
+		kfree_nolock(mon_storage);
+		return existing;
+	}
+
+	return mon_storage;
+}
+
+/*
+ * da_create_empty_storage - pre-allocate an empty storage
+ */
+static inline struct da_monitor_storage *da_create_empty_storage(da_id_type id)
+{
+	return __da_insert_storage(id, NULL);
+}
+
+/*
+ * da_create_storage - create the per-object storage
+ */
+static inline struct da_monitor *da_create_storage(da_id_type id,
+						   monitor_target target,
+						   struct da_monitor *da_mon)
+{
+	struct da_monitor_storage *mon_storage;
+
+	if (da_mon)
+		return da_mon;
+
+	mon_storage = __da_insert_storage(id, target);
+	return mon_storage ? &mon_storage->rv.da_mon : NULL;
 }
 
 /*
@@ -490,7 +518,8 @@ static struct da_monitor *da_get_monitor(da_id_type id, monitor_target target)
  */
 static inline monitor_target da_get_target(struct da_monitor *da_mon)
 {
-	return container_of(da_mon, struct da_monitor_storage, rv.da_mon)->target;
+	return READ_ONCE(container_of(da_mon, struct da_monitor_storage,
+				      rv.da_mon)->target);
 }
 
 /*
@@ -523,8 +552,13 @@ static inline struct da_monitor *da_fill_empty_storage(da_id_type id,
 						       monitor_target target,
 						       struct da_monitor *da_mon)
 {
-	if (unlikely(da_mon && !da_get_target(da_mon)))
-		container_of(da_mon, struct da_monitor_storage, rv.da_mon)->target = target;
+	struct da_monitor_storage *mon_storage;
+
+	if (unlikely(da_mon && !da_get_target(da_mon))) {
+		mon_storage = container_of(da_mon, struct da_monitor_storage,
+					   rv.da_mon);
+		WRITE_ONCE(mon_storage->target, target);
+	}
 	return da_mon;
 }
 
@@ -540,31 +574,43 @@ static inline monitor_target da_get_target_by_id(da_id_type id)
 
 	if (unlikely(!mon_storage))
 		return NULL;
-	return mon_storage->target;
+	return READ_ONCE(mon_storage->target);
+}
+
+static void __maybe_unused da_destroy_storage_rcu(struct rcu_head *rcu)
+{
+	struct da_monitor_storage *mon_storage =
+		container_of(rcu, struct da_monitor_storage, rcu);
+
+	da_monitor_reset(&mon_storage->rv.da_mon);
+	kfree_rcu(mon_storage, rcu);
 }
 
 /*
  * da_destroy_storage - destroy the per-object storage
  *
- * The caller is responsible to synchronise writers, either with locks or
- * implicitly. For instance, if da_destroy_storage is called at sched_exit and
- * da_create_storage can never occur after that, it's safe to call this without
- * locks.
  * This function includes an RCU read-side critical section to synchronise
- * against da_monitor_destroy().
+ * against da_monitor_destroy(), and defers resetting/freeing until after RCU
+ * grace periods so in-flight readers cannot re-arm HA timers after teardown.
  */
 static inline void da_destroy_storage(da_id_type id)
 {
-	struct da_monitor_storage *mon_storage;
+	struct da_monitor_storage *mon_storage = NULL;
 
 	guard(rcu)();
-	mon_storage = __da_get_mon_storage(id);
+	if (!__da_get_mon_storage(id))
+		return;
+
+	scoped_guard(raw_spinlock_irqsave, &da_monitor_ht_lock) {
+		mon_storage = __da_get_mon_storage_locked(id);
+		if (mon_storage)
+			hash_del_rcu(&mon_storage->node);
+	}
 
 	if (!mon_storage)
 		return;
-	da_monitor_reset_hook(&mon_storage->rv.da_mon);
-	hash_del_rcu(&mon_storage->node);
-	kfree_rcu(mon_storage, rcu);
+
+	call_rcu(&mon_storage->rcu, da_destroy_storage_rcu);
 }
 
 static void __da_monitor_reset_all(void (*reset)(struct da_monitor *))
@@ -589,6 +635,7 @@ static inline void da_monitor_reset_state_all(void)
 
 static inline int da_monitor_init(void)
 {
+	raw_spin_lock_init(&da_monitor_ht_lock);
 	hash_init(da_monitor_ht);
 	return 0;
 }
@@ -600,6 +647,7 @@ static inline void da_monitor_destroy(void)
 	int bkt;
 
 	tracepoint_synchronize_unregister();
+	rcu_barrier();
 	da_monitor_reset_all();
 	da_monitor_sync_hook();
 	/*

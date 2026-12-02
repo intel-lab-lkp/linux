@@ -196,7 +196,7 @@ static void __maybe_unused handle_newtask(void *data, struct task_struct *task, 
 
 static void __maybe_unused handle_exit(void *data, struct task_struct *p, bool group_dead)
 {
-	if (p->policy == SCHED_DEADLINE)
+	if (p->pid > 0)
 		da_destroy_storage(get_entity_id(&p->dl, DL_TASK, DL_TASK));
 }
 

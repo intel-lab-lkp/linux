@@ -194,7 +194,8 @@ static void handle_sys_enter(void *data, struct pt_regs *regs, long id)
 		return;
 	guard(rcu)();
 	p = pid ? find_task_by_vpid(pid) : current;
-	if (unlikely(!p) || new_policy == p->policy)
+	if (unlikely(!p) || (READ_ONCE(p->flags) & PF_EXITING) ||
+	    new_policy == p->policy)
 		return;
 
 	if (p->policy == SCHED_DEADLINE)
