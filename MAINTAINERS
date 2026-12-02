@@ -19253,10 +19253,31 @@ F:	drivers/net/ethernet/myricom/myri10ge/
 NAMESPACES:
 M:	Christian Brauner <christian@brauner.io>
 R:	Pavel Tikhomirov <ptikhomirov@virtuozzo.com>
+R:	Alexander Mikhalitsyn <alexander@mihalicyn.com>
 L:	linux-kernel@vger.kernel.org
+L:	linux-fsdevel@vger.kernel.org
 S:	Maintained
-F:	kernel/pid_namespace.c
+F:	fs/*namespace.c
+F:	fs/nsfs.c
+F:	fs/proc/namespaces.c
+F:	include/linux/*_namespace.h
+F:	include/linux/ns/
+F:	include/linux/ns_common.h
+F:	include/linux/nsfs.h
+F:	include/linux/nsproxy.h
+F:	include/linux/nstree.h
+F:	include/linux/proc_ns.h
+F:	include/uapi/linux/nsfs.h
+F:	ipc/namespace.c
+F:	kernel/*_namespace.c
+F:	kernel/nscommon.c
+F:	kernel/nsproxy.c
+F:	kernel/nstree.c
+F:	kernel/ucount.c
+F:	kernel/utsname.c
 F:	rust/kernel/pid_namespace.rs
+F:	tools/testing/selftests/filesystems/nsfs/
+F:	tools/testing/selftests/namespaces/
 F:	tools/testing/selftests/pid_namespace/
 
 NAND FLASH SUBSYSTEM
