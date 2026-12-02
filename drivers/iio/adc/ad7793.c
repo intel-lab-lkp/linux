@@ -217,7 +217,6 @@ enum ad7793_excitation_current {
 /**
  * struct ad7793_config - AD7793 configuration
  * @clock_src: Clock source selection
- * @burnout_current: If set to true the 100nA burnout current is enabled.
  * @boost_enable: Enable boost for the bias voltage generator.
  * @buffered: If set to true configure the device for buffered input mode.
  * @unipolar: If set to true sample in unipolar mode, if set to false sample in
@@ -229,7 +228,6 @@ enum ad7793_excitation_current {
  */
 struct ad7793_config {
 	enum ad7793_clock_source clock_src;
-	bool burnout_current;
 	bool boost_enable;
 	bool buffered;
 	bool unipolar;
@@ -403,8 +401,6 @@ static int ad7793_setup(struct iio_dev *indio_dev,
 	if (cfg->boost_enable &&
 	    (st->chip_info->flags & AD7793_FLAG_HAS_VBIAS))
 		st->conf |= AD7793_CONF_BOOST;
-	if (cfg->burnout_current)
-		st->conf |= AD7793_CONF_BO_EN;
 	if (cfg->unipolar)
 		st->conf |= AD7793_CONF_UNIPOLAR;
 
