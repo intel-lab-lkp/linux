@@ -108,9 +108,17 @@ unsigned long unwind_recover_rethook(struct unwind_state *state,
 				     unsigned long addr, unsigned long *addr_p)
 {
 #ifdef CONFIG_RETHOOK
-	if (is_rethook_trampoline(addr))
-		return rethook_find_ret_addr(state->task, (unsigned long)addr_p,
+	/*
+	 * The rethook and the hook of ftrace_graph can sit on top of each
+	 * other in any order, and more than once after a tail call. Stop
+	 * after 10 rounds in case a lookup keeps giving the trampoline.
+	 */
+	for (int i = 0; i < 10 && is_rethook_trampoline(addr); i++) {
+		addr = rethook_find_ret_addr(state->task, (unsigned long)addr_p,
 					     &state->kr_cur);
+		addr = ftrace_graph_ret_addr(state->task, &state->graph_idx,
+					     addr, addr_p);
+	}
 #endif
 	return addr;
 }
