@@ -140,4 +140,7 @@ void nl80211_st_execution_response(struct cfg80211_registered_device *rdev,
 void nl80211_st_done(struct cfg80211_registered_device *rdev,
 		     struct net_device *dev);
 
+int nl80211_put_st_ctx(struct sk_buff *msg,
+		       struct cfg80211_smd_transition_info *st_info);
+
 #endif /* __NET_WIRELESS_NL80211_H */

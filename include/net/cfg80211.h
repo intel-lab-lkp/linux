@@ -5411,6 +5411,7 @@ struct cfg80211_smd_transition_info {
  * @set_st_ctx: Set ST context data for the non-AP MLD. @st_info->ctx is freed
  *	immediately after this call returns; drivers must copy @st_info->ctx
  *	if asynchronous processing is required.
+ * @get_st_ctx: Get ST context data for the non-AP MLD.
  */
 struct cfg80211_ops {
 	int	(*suspend)(struct wiphy *wiphy, struct cfg80211_wowlan *wow);
@@ -5818,6 +5819,8 @@ struct cfg80211_ops {
 	int	(*set_st_ctx)(struct wiphy *wiphy, struct wireless_dev *wdev,
 			      const u8 *addr,
 			      struct cfg80211_smd_transition_info *st_info);
+	int	(*get_st_ctx)(struct wiphy *wiphy, struct wireless_dev *wdev,
+			      const u8 *addr, enum nl80211_st_ctx_type type);
 };
 
 /*
@@ -11521,5 +11524,22 @@ struct ieee80211_st_ctx {
 		u8 mgmt_pn[IEEE80211_CCMP_PN_LEN];
 	} ul;
 };
+
+/**
+ * cfg80211_notify_get_st_ctx_done - deliver async GET_ST_CTX result to
+ *	userspace
+ * @wdev: wireless device that handled the request
+ * @sta_addr: non-AP MLD address the context was collected for
+ * @st_info: SMD Transition Info (set @st_info->ctx to NULL to indicate
+ *	failure)
+ *
+ * Sends a multicast %NL80211_CMD_ST_CTX_EVENT reply to userspace (MLME group).
+ *
+ * Return: None
+ */
+void
+cfg80211_notify_get_st_ctx_done(struct wireless_dev *wdev,
+				const u8 *sta_addr,
+				struct cfg80211_smd_transition_info *st_info);
 
 #endif /* __NET_CFG80211_H */
