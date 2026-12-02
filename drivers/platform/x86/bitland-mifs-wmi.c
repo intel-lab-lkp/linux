@@ -105,6 +105,7 @@ static const struct bitland_hwmon_config default_hwmon_config;
 struct bitland_mifs_quirks {
 	const struct bitland_profile_entry *profile_entries;
 	size_t num_profile_entries;
+	int (*check_performance_capability)(void);
 	const struct bitland_hwmon_config *hwmon;
 
 	bool return_code_at_end;
@@ -361,6 +362,9 @@ static int bitland_pp_check_capability(struct bitland_mifs_wmi_data *data)
 	};
 	struct bitland_mifs_output_head_rc output;
 	int ret;
+
+	if (data->quirks->check_performance_capability)
+		return data->quirks->check_performance_capability();
 
 	if (data->quirks->skip_ac_type_check)
 		return power_supply_is_system_supplied() > 0 ? 0 : -EOPNOTSUPP;
