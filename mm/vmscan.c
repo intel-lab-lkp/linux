@@ -4793,7 +4793,6 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 	int sorted = 0;
 	int scanned = 0;
 	int isolated = 0;
-	int skipped = 0;
 	int gen, max_gen;
 	unsigned long seq;
 	unsigned long remaining = nr_to_scan;
@@ -4827,7 +4826,7 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 	/* Scan eligible zones in descending order. */
 	for (zone_idx = sc->reclaim_idx; zone_idx >= 0; zone_idx--) {
 		LIST_HEAD(moved);
-		int skipped_zone = 0;
+		int isolate_failed = 0;
 		struct zone *zone = &pgdat->node_zones[zone_idx];
 		struct list_head *head = &lrugen->folios[gen][type][zone_idx];
 
@@ -4851,18 +4850,15 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 				isolated += delta;
 			} else {
 				list_move(&folio->lru, &moved);
-				skipped_zone += delta;
+				isolate_failed += delta;
 			}
 
-			if (!--remaining || max(isolated, skipped_zone) >= MIN_LRU_BATCH)
+			if (!--remaining || max(isolated, isolate_failed) >= MIN_LRU_BATCH)
 				break;
 		}
 
-		if (skipped_zone) {
+		if (isolate_failed)
 			list_splice(&moved, head);
-			__count_zid_vm_events(PGSCAN_SKIP, zone_idx, skipped_zone);
-			skipped += skipped_zone;
-		}
 
 		if (!remaining || isolated >= MIN_LRU_BATCH)
 			break;
@@ -4873,10 +4869,10 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 	mod_lruvec_state(lruvec, PGREFILL, sorted);
 	mod_lruvec_state(lruvec, PGSCAN_ANON + type, isolated);
 	trace_mm_vmscan_lru_isolate(sc, nr_to_scan,
-				    scanned, skipped, isolated,
+				    scanned, 0, isolated,
 				    type ? LRU_INACTIVE_FILE : LRU_INACTIVE_ANON);
 	trace_mm_mglru_scan_folios(lruvec, sc, nr_to_scan, scanned, sorted,
-				   skipped, isolated, type, tier);
+				   0, isolated, type, tier);
 
 	*isolatedp = isolated;
 	return scanned;
