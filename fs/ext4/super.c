@@ -4737,13 +4737,14 @@ static int ext4_inode_info_init(struct super_block *sb,
 }
 
 #if IS_ENABLED(CONFIG_UNICODE)
-static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
+int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
 {
 	const struct ext4_sb_encodings *encoding_info;
 	struct unicode_map *encoding;
 	__u16 encoding_flags = le16_to_cpu(es->s_encoding_flags);
 
-	if (!ext4_has_feature_casefold(sb) || sb->s_encoding)
+	if (!ext4_has_feature_casefold(sb) ||
+	    READ_ONCE(sb->s_encoding))
 		return 0;
 
 	encoding_info = ext4_sb_read_encoding(es);
@@ -4772,14 +4773,13 @@ static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *e
 		unicode_rev(encoding_info->version),
 		encoding_flags);
 
-	sb->s_encoding = encoding;
-	sb->s_encoding_flags = encoding_flags;
+	/*
+	 * Publish s_encoding_flags before s_encoding so that concurrent
+	 * readers either see both old values or both new values.
+	 */
+	WRITE_ONCE(sb->s_encoding_flags, encoding_flags);
+	WRITE_ONCE(sb->s_encoding, encoding);
 
-	return 0;
-}
-#else
-static inline int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
-{
 	return 0;
 }
 #endif

@@ -1555,6 +1555,33 @@ static int ext4_ioctl_set_tune_sb(struct file *filp,
 		return ret;
 
 	ret = ext4_update_superblocks_fn(sb, ext4_sb_setparams, &params);
+
+	if (ret == 0) {
+		int enc_ret;
+
+		/*
+		 * Call ext4_encoding_init() before mnt_drop_write_file()
+		 * so that the in-memory s_encoding is established while
+		 * we still hold the write barrier.  This prevents the
+		 * window where ext4_has_feature_casefold() returns true
+		 * but sb->s_encoding is still NULL.
+		 */
+		enc_ret = ext4_encoding_init(sb, sbi->s_es);
+		if (enc_ret < 0)
+			ext4_msg(sb, KERN_WARNING,
+				 "runtime tune_sb: encoding_init failed (%d)",
+				 enc_ret);
+
+		/*
+		 * After runtime casefold enablement, switch the default
+		 * dentry operations so that newly created dentries
+		 * perform case-insensitive VFS dcache lookups.
+		 */
+		if (IS_ENABLED(CONFIG_UNICODE) &&
+		    ext4_has_feature_casefold(sb))
+			generic_set_sb_d_ops(sb);
+	}
+
 	mnt_drop_write_file(filp);
 
 	if (params.set_flags & EXT4_TUNE_FL_DEF_HASH_ALG)
