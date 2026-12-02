@@ -1381,10 +1381,9 @@ EXPORT_SYMBOL_GPL(xdr_reserve_space_vec);
  * and xdr->p points at offset len from the start of the buffer, and
  * head, tail, and page lengths are adjusted to correspond.
  *
- * If this means moving xdr->p to a different buffer, we assume that
- * the end pointer should be set to the end of the current page,
- * except in the case of the head buffer when we assume the head
- * buffer's current length represents the end of the available buffer.
+ * If this means moving xdr->p to a page, the end pointer is bounded by
+ * both the end of that page and buf->buflen. In the head buffer, the
+ * head buffer's current length is the end of the available buffer.
  *
  * This is *not* safe to use on a buffer that already has inlined page
  * cache pages (as in a zero-copy server read reply), except for the
@@ -1427,6 +1426,8 @@ void xdr_truncate_encode(struct xdr_stream *xdr, size_t len)
 		xdr->p = page_address(*xdr->page_ptr);
 		xdr->end = (void *)xdr->p + PAGE_SIZE;
 		xdr->p = (void *)xdr->p + (new % PAGE_SIZE);
+		/* The page end can lie past buf->buflen. */
+		xdr_restrict_buflen(xdr, buf->buflen);
 		WARN_ON_ONCE(xdr->iov);
 		return;
 	}
