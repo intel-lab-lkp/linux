@@ -11,6 +11,7 @@
 #include "icssg_prueth.h"
 #include "icssg_switch_map.h"
 #include "icssg_mii_rt.h"
+#include "icssg_qos.h"
 
 /* TX IPG Values to be set for 100M link speed. These values are
  * in ocp_clk cycles. So need change if ocp_clk is changed for a specific
@@ -513,6 +514,7 @@ int icssg_config(struct prueth *prueth, struct prueth_emac *emac, int slice)
 	int ret;
 
 	memset_io(config, 0, TAS_GATE_MASK_LIST0);
+	writeb(ICSSG_EXPRESS_Q_MASK_ALL, config + EXPRESS_PRE_EMPTIVE_Q_MASK);
 	icssg_miig_queues_init(prueth, slice);
 
 	emac->speed = SPEED_1000;

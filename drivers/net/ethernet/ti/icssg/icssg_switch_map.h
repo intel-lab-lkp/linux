@@ -169,8 +169,8 @@
 /* Stores the table used for priority regeneration. 1B per PCP/Queue */
 #define PORT_Q_PRIORITY_REGEN_OFFSET                       0x002C
 
-/* For marking Packet as priority/express (this feature is disabled) or
- * cut-through/S&F.
+/* Per-queue preemption map. One byte per queue; set ICSSG_PREEMPTIBLE_Q_MARK
+ * to mark a queue as preemptible, 0 for express.
  */
 #define EXPRESS_PRE_EMPTIVE_Q_MAP                          0x0034
 

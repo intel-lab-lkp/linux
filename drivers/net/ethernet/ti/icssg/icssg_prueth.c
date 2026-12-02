@@ -285,7 +285,7 @@ static int prueth_emac_common_start(struct prueth *prueth)
 		 * change and will skip critical configuration like writing
 		 * speed to firmware.
 		 */
-		emac->link = 0;
+		WRITE_ONCE(emac->link, 0);
 
 		mutex_lock(&emac->ndev->phydev->lock);
 		emac_adjust_link(emac->ndev);
@@ -357,11 +357,11 @@ static void emac_adjust_link(struct net_device *ndev)
 		}
 		if (!emac->link) {
 			new_state = true;
-			emac->link = 1;
+			WRITE_ONCE(emac->link, 1);
 		}
 	} else if (emac->link) {
 		new_state = true;
-		emac->link = 0;
+		WRITE_ONCE(emac->link, 0);
 
 		/* f/w should support 100 & 1000 */
 		emac->speed = SPEED_1000;
@@ -392,6 +392,8 @@ static void emac_adjust_link(struct net_device *ndev)
 		} else {
 			icssg_set_port_state(emac, ICSSG_EMAC_PORT_DISABLE);
 		}
+
+		icssg_qos_link_state_update(ndev);
 	}
 
 	if (emac->link) {
@@ -1652,6 +1654,7 @@ static const struct net_device_ops emac_netdev_ops = {
 	.ndo_hwtstamp_get = icssg_ndo_get_ts_config,
 	.ndo_hwtstamp_set = icssg_ndo_set_ts_config,
 	.ndo_xsk_wakeup = prueth_xsk_wakeup,
+	.ndo_setup_tc = icssg_qos_ndo_setup_tc,
 };
 
 static int prueth_netdev_init(struct prueth *prueth,
@@ -1685,6 +1688,8 @@ static int prueth_netdev_init(struct prueth *prueth,
 	INIT_WORK(&emac->rx_mode_work, emac_ndo_set_rx_mode_work);
 
 	INIT_DELAYED_WORK(&emac->stats_work, icssg_stats_work_handler);
+
+	icssg_qos_init(ndev);
 
 	ret = pruss_request_mem_region(prueth->pruss,
 				       port == PRUETH_PORT_MII0 ?
@@ -1793,6 +1798,7 @@ static int prueth_netdev_init(struct prueth *prueth,
 free:
 	pruss_release_mem_region(prueth->pruss, &emac->dram);
 free_ndev:
+	icssg_qos_exit(ndev);
 	emac->ndev = NULL;
 	prueth->emac[mac] = NULL;
 	free_netdev(ndev);
@@ -1866,6 +1872,16 @@ static int prueth_emac_restart(struct prueth *prueth)
 	/* Enable forwarding for both PRUeth ports */
 	ret = icssg_set_port_state(emac0, ICSSG_EMAC_PORT_FORWARD);
 	ret |= icssg_set_port_state(emac1, ICSSG_EMAC_PORT_FORWARD);
+
+	/* Re-apply FPE state after firmware restart. prueth_emac_common_start()
+	 * fires emac_adjust_link() before the firmware is booted, so the R30
+	 * command times out and fpe_active is cleared. The link state does not
+	 * change again after boot, so re-apply here for any port that is up.
+	 */
+	if (READ_ONCE(emac0->link))
+		icssg_qos_link_state_update(emac0->ndev);
+	if (READ_ONCE(emac1->link))
+		icssg_qos_link_state_update(emac1->ndev);
 
 	/* Attache net_device for both PRUeth ports */
 	netif_device_attach(emac0->ndev);
@@ -2475,6 +2491,8 @@ netdev_exit:
 		if (!eth_node)
 			continue;
 
+		if (prueth->emac[i])
+			icssg_qos_exit(prueth->emac[i]->ndev);
 		prueth_netdev_exit(prueth, eth_node);
 	}
 
@@ -2534,6 +2552,8 @@ static void prueth_remove(struct platform_device *pdev)
 		if (!eth_node)
 			continue;
 
+		if (prueth->emac[i])
+			icssg_qos_exit(prueth->emac[i]->ndev);
 		prueth_netdev_exit(prueth, eth_node);
 	}
 
