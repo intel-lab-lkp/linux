@@ -55,8 +55,32 @@ out:
 	return error;
 }
 
+static int nvt_ts_spi_write(struct nvt_ts_data *data, const u8 *buf,
+			    size_t count)
+{
+	struct spi_device *spi = to_spi_device(data->dev);
+	u8 *xfer;
+	int error;
+
+	/*
+	 * Unlike spi_write_then_read(), spi_write() does not bounce the buffer
+	 * and maps it for DMA as is, while the firmware upload helpers build
+	 * their commands on the stack.
+	 */
+	xfer = kmalloc(count, GFP_KERNEL);
+	if (!xfer)
+		return -ENOMEM;
+
+	memcpy(xfer, buf, count);
+	error = spi_write(spi, xfer, count);
+	kfree(xfer);
+
+	return error;
+}
+
 static const struct nvt_ts_bus_ops nvt_ts_spi_bus_ops = {
 	.read = nvt_ts_spi_read,
+	.write = nvt_ts_spi_write,
 };
 
 static int nvt_ts_spi_probe(struct spi_device *spi)
