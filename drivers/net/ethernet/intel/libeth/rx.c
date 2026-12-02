@@ -153,7 +153,8 @@ int libeth_rx_fq_create(struct libeth_fq *fq, void *napi_dev)
 {
 	struct napi_struct *napi = fq->no_napi ? NULL : napi_dev;
 	struct page_pool_params pp = {
-		.flags		= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
+		.flags		= fq->no_dma_map ? 0 :
+				  (PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV),
 		.order		= LIBETH_RX_PAGE_ORDER,
 		.pool_size	= fq->count,
 		.nid		= fq->nid,

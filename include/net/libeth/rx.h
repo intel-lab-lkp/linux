@@ -70,6 +70,7 @@ enum libeth_fqe_type {
  * @hsplit: flag whether header split is enabled
  * @xdp: flag indicating whether XDP is enabled
  * @no_napi: the queue is not a data queue and does not have NAPI
+ * @no_dma_map: opt out of page_pool DMA mapping
  * @buf_len: HW-writeable length per each buffer
  * @nid: ID of the closest NUMA node with memory
  */
@@ -87,6 +88,7 @@ struct libeth_fq {
 	bool			hsplit:1;
 	bool			xdp:1;
 	bool			no_napi:1;
+	bool			no_dma_map:1;
 
 	u32			buf_len;
 	int			nid;
