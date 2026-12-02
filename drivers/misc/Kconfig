@@ -346,7 +346,9 @@ config DS1682
 
 config VMWARE_BALLOON
 	tristate "VMware Balloon Driver"
-	depends on VMWARE_VMCI && X86 && HYPERVISOR_GUEST
+	depends on VMWARE_VMCI
+	depends on (X86 && HYPERVISOR_GUEST) || (ARM64 && ARM64_4K_PAGES)
+	depends on !CPU_BIG_ENDIAN
 	select BALLOON
 	help
 	  This is VMware physical memory management driver which acts
