@@ -10,14 +10,17 @@
  *   -p <path>        Endpoint to preserve.
  *   -c <path>        Optional. Endpoint to bind to the test driver but not
  *                    preserve.
+ *   -m <bdf>         Optional device whose config space is written to mark the
+ *                    phases of the test in a QEMU trace of config writes.
  *
  * A <path> identifies a device independently of bus numbers: a device on the
  * root bus followed by the device.function of each device below it, e.g.
  * 0000:00:02.0/00.0 is function 0 of device 0 below the bridge at 0000:00:02.0.
  *
  * Stage 1 snapshots the config space of the endpoints and of all bridges
- * above them, and preserves the endpoint. Stage 2 checks the devices
- * against the snapshot before and after the driver retrieves and
+ * above them, prints the snapshot so that a host-side checker can validate
+ * the QEMU trace, and preserves the endpoint. Stage 2 checks the
+ * devices against the snapshot before and after the driver retrieves and
  * finishes them.
  *
  * Copyright (c) 2026, Google LLC.
@@ -48,6 +51,14 @@
 #define DATA_MEMFD_TOKEN	1
 #define DEVICE_SESSION_NAME	"lupci_devices"
 #define DEVICE_TOKEN		1
+
+/* Values written to the marker device. Keep in sync with check_cfg_trace.py. */
+#define MARKER_OFFSET		0x40
+#define MARKER_STAGE1_DONE	0x4c550001
+#define MARKER_STAGE2_START	0x4c550002
+#define MARKER_STAGE2_DONE	0x4c550003
+
+#define MANIFEST_PREFIX		"LUPCI-MANIFEST: "
 
 #define CONFIG_SIZE		4096
 #define MAX_DEVICES		32
@@ -83,6 +94,7 @@ static int nr_before;
 
 static const char *opt_preserve = "";
 static const char *opt_control = "";
+static const char *opt_marker = "";
 
 /* strcspn(), which nolibc lacks. */
 static size_t span_until(const char *s, const char *reject)
@@ -100,7 +112,7 @@ static int parse_args(int argc, char *argv[])
 	int stage = 1;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "s:p:c:")) != -1) {
+	while ((opt = getopt(argc, argv, "s:p:c:m:")) != -1) {
 		switch (opt) {
 		case 's':
 			stage = atoi(optarg);
@@ -110,6 +122,9 @@ static int parse_args(int argc, char *argv[])
 			break;
 		case 'c':
 			opt_control = optarg;
+			break;
+		case 'm':
+			opt_marker = optarg;
 			break;
 		default:
 			ksft_exit_fail_msg("Unknown option\n");
@@ -142,6 +157,26 @@ static void load_module(void)
 	ret = syscall(__NR_finit_module, fd, "", 0);
 	if (ret < 0 && errno != EEXIST)
 		fail_exit("finit_module %s", LUO_PCI_TEST_MODULE);
+
+	close(fd);
+}
+
+static void write_marker(uint32_t value)
+{
+	char path[64];
+	int fd;
+
+	if (!opt_marker[0])
+		return;
+
+	snprintf(path, sizeof(path), "/sys/bus/pci/devices/%.*s/config", BDF_LEN, opt_marker);
+	fd = open(path, O_WRONLY);
+	if (fd < 0)
+		fail_exit("open %s", path);
+
+	if (lseek(fd, MARKER_OFFSET, SEEK_SET) != MARKER_OFFSET ||
+	    write(fd, &value, sizeof(value)) != sizeof(value))
+		fail_exit("write marker 0x%x to %s", value, path);
 
 	close(fd);
 }
@@ -535,6 +570,14 @@ static void run_stage_1(int luo_fd)
 			fail_exit("Snapshot is too large");
 	}
 
+	/* Print the snapshot for the host-side checker. */
+	for (i = 0; i < nr_devices; i++) {
+		char line[512];
+
+		format_snapshot(&devices[i], line, sizeof(line));
+		ksft_print_msg(MANIFEST_PREFIX "%s", line);
+	}
+
 	create_state_file(luo_fd, STATE_SESSION_NAME, STATE_MEMFD_TOKEN, 2);
 
 	session_fd = luo_create_session(luo_fd, DATA_SESSION_NAME);
@@ -565,6 +608,7 @@ static void run_stage_1(int luo_fd)
 	}
 
 	close(ctl_fd);
+	write_marker(MARKER_STAGE1_DONE);
 
 	close(luo_fd);
 	daemonize_and_wait();
@@ -660,6 +704,7 @@ static void run_stage_2(int luo_fd, int state_session_fd)
 	if (luo_session_finish(state_session_fd) < 0)
 		fail_exit("luo_session_finish %s", STATE_SESSION_NAME);
 
+	write_marker(MARKER_STAGE2_DONE);
 	ksft_print_msg("\n--- PCI LIVE UPDATE TEST PASSED ---\n");
 }
 
@@ -671,6 +716,9 @@ int main(int argc, char *argv[])
 	int i;
 
 	mount_sysfs();
+
+	if (stage == 2)
+		write_marker(MARKER_STAGE2_START);
 
 	add_path(opt_preserve, ROLE_PRESERVED);
 	if (opt_control[0])
