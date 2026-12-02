@@ -706,9 +706,10 @@ static void cma_debug_show_areas(struct cma *cma)
 	spin_unlock_irq(&cma->lock);
 }
 
-static int cma_range_alloc(struct cma *cma, struct cma_memrange *cmr,
-				unsigned long count, unsigned int align,
-				struct page **pagep, gfp_t gfp)
+static int __cma_range_alloc(struct cma *cma, struct cma_memrange *cmr,
+			     unsigned long count, unsigned int align,
+			     struct page **pagep, gfp_t gfp,
+			     acr_flags_t alloc_flags)
 {
 	unsigned long bitmap_maxno, bitmap_no, bitmap_count;
 	unsigned long start, pfn, mask, offset;
@@ -766,7 +767,7 @@ static int cma_range_alloc(struct cma *cma, struct cma_memrange *cmr,
 		spin_unlock_irq(&cma->lock);
 
 		mutex_lock(&cma->alloc_mutex);
-		ret = alloc_contig_frozen_range(pfn, pfn + count, ACR_FLAGS_CMA, gfp);
+		ret = alloc_contig_frozen_range(pfn, pfn + count, alloc_flags, gfp);
 		mutex_unlock(&cma->alloc_mutex);
 		if (!ret)
 			break;
@@ -783,6 +784,21 @@ static int cma_range_alloc(struct cma *cma, struct cma_memrange *cmr,
 out:
 	if (!ret)
 		*pagep = page;
+	return ret;
+}
+
+static int cma_range_alloc(struct cma *cma, struct cma_memrange *cmr,
+			   unsigned long count, unsigned int align,
+			   struct page **pagep, gfp_t gfp)
+{
+	int ret;
+
+	ret = __cma_range_alloc(cma, cmr, count, align, pagep, gfp,
+				ACR_FLAGS_CMA | ACR_FLAGS_LAZY);
+	if (ret == -EBUSY)
+		ret = __cma_range_alloc(cma, cmr, count, align, pagep, gfp,
+					ACR_FLAGS_CMA);
+
 	return ret;
 }
 
