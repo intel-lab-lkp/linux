@@ -1111,9 +1111,17 @@ static int ncsi_rsp_handler_gmcma(struct ncsi_request *nr)
 	struct sockaddr_storage *saddr = &ndp->pending_mac;
 	struct net_device *ndev = ndp->ndev.dev;
 	struct ncsi_rsp_gmcma_pkt *rsp;
+	size_t min_payload, payload;
 	int i;
 
+	min_payload = offsetof(struct ncsi_rsp_gmcma_pkt, addresses) -
+		      sizeof(struct ncsi_pkt_hdr);
 	rsp = (struct ncsi_rsp_gmcma_pkt *)skb_network_header(nr->rsp);
+	payload = ntohs(rsp->rsp.common.length);
+	if (payload < min_payload ||
+	    payload - min_payload < (size_t)rsp->address_count * ETH_ALEN)
+		return -EINVAL;
+
 	ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
 
 	netdev_info(ndev, "NCSI: Received %d provisioned MAC addresses\n",
