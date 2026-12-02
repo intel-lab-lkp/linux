@@ -245,3 +245,233 @@ unsafe impl AsBytes for UnloadingGuestDriver {}
 // SAFETY: This struct only contains integer types for which all bit patterns
 // are valid.
 unsafe impl FromBytes for UnloadingGuestDriver {}
+
+/// RM class identifier for allocating a root client (`NV01_ROOT`).
+pub(crate) const RM_CLASS_ROOT: u32 = bindings::NV01_ROOT;
+
+/// RM class identifier for allocating a device (`NV01_DEVICE_0`).
+pub(crate) const RM_CLASS_DEVICE: u32 = bindings::NV01_DEVICE_0;
+
+/// RM class identifier for allocating a subdevice (`NV20_SUBDEVICE_0`).
+pub(crate) const RM_CLASS_SUBDEVICE: u32 = bindings::NV20_SUBDEVICE_0;
+
+/// Status code returned by GSP-RM object RPCs (`NV_STATUS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct RmStatus(u32);
+
+impl RmStatus {
+    /// Creates an [`RmStatus`] from a raw firmware status code.
+    pub(crate) const fn from_raw(status: u32) -> Self {
+        Self(status)
+    }
+
+    /// Returns the raw `NV_STATUS` code.
+    #[cfg_attr(not(CONFIG_KUNIT = "y"), expect(dead_code))]
+    pub(crate) const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Converts this `NV_STATUS` into a kernel [`Result`].
+    pub(crate) fn into_result(self) -> Result {
+        match self.0 {
+            bindings::NV_OK => Ok(()),
+            bindings::NV_ERR_NOT_READY | bindings::NV_ERR_TIMEOUT_RETRY => Err(EBUSY),
+            bindings::NV_ERR_NO_MEMORY => Err(ENOMEM),
+            _ => Err(EINVAL),
+        }
+    }
+}
+
+/// Header of the `GSP_RM_ALLOC` RPC command and reply.
+#[repr(transparent)]
+pub(crate) struct GspRmAllocHeader {
+    inner: bindings::rpc_gsp_rm_alloc_v03_00,
+}
+
+static_assert!(size_of::<GspRmAllocHeader>() == 32);
+
+impl GspRmAllocHeader {
+    /// Returns an in-place initializer for a `GSP_RM_ALLOC` header.
+    pub(crate) fn init(
+        client: u32,
+        parent: u32,
+        object: u32,
+        class: u32,
+        params_size: usize,
+    ) -> impl Init<Self, Error> {
+        let init_inner = try_init!(bindings::rpc_gsp_rm_alloc_v03_00 {
+            hClient: client,
+            hParent: parent,
+            hObject: object,
+            hClass: class,
+            status: 0,
+            paramsSize: u32::try_from(params_size).map_err(|_| EOVERFLOW)?,
+            flags: 0,
+            reserved: [0; 4],
+            ..Zeroable::init_zeroed()
+        });
+
+        try_init!(Self {
+            inner <- init_inner,
+        })
+    }
+
+    /// Returns the `NV_STATUS` reported by the GSP in the reply header.
+    pub(crate) fn status(&self) -> RmStatus {
+        RmStatus::from_raw(self.inner.status)
+    }
+}
+
+// SAFETY: All fields are plain integers with no implicit padding.
+unsafe impl AsBytes for GspRmAllocHeader {}
+
+// SAFETY: All bit patterns are valid for the integer fields in this header.
+unsafe impl FromBytes for GspRmAllocHeader {}
+
+/// Header of the `GSP_RM_CONTROL` RPC command and reply.
+#[repr(transparent)]
+pub(crate) struct GspRmControlHeader {
+    inner: bindings::rpc_gsp_rm_control_v03_00,
+}
+
+static_assert!(size_of::<GspRmControlHeader>() == 24);
+
+impl GspRmControlHeader {
+    /// Returns an in-place initializer for a `GSP_RM_CONTROL` header.
+    pub(crate) fn init(
+        client: u32,
+        object: u32,
+        cmd: u32,
+        params_size: usize,
+    ) -> impl Init<Self, Error> {
+        let init_inner = try_init!(bindings::rpc_gsp_rm_control_v03_00 {
+            hClient: client,
+            hObject: object,
+            cmd,
+            status: 0,
+            paramsSize: u32::try_from(params_size).map_err(|_| EOVERFLOW)?,
+            flags: 0,
+            ..Zeroable::init_zeroed()
+        });
+
+        try_init!(Self {
+            inner <- init_inner,
+        })
+    }
+
+    /// Returns the `NV_STATUS` reported by the GSP in the reply header.
+    pub(crate) fn status(&self) -> RmStatus {
+        RmStatus::from_raw(self.inner.status)
+    }
+}
+
+// SAFETY: All fields are plain integers with no implicit padding.
+unsafe impl AsBytes for GspRmControlHeader {}
+
+// SAFETY: All bit patterns are valid for the integer fields in this header.
+unsafe impl FromBytes for GspRmControlHeader {}
+
+/// Payload of the `FREE` RM RPC command and reply.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Zeroable)]
+pub(crate) struct GspRmFree(bindings::rpc_free_v03_00);
+
+static_assert!(size_of::<GspRmFree>() == 16);
+
+impl GspRmFree {
+    /// Creates a new `FREE` payload for freeing `object` under `root`.
+    pub(crate) fn new(root: u32, object: u32) -> Self {
+        Self(bindings::rpc_free_v03_00 {
+            params: bindings::NVOS00_PARAMETERS_v03_00 {
+                hRoot: root,
+                hObjectParent: 0,
+                hObjectOld: object,
+                status: 0,
+            },
+        })
+    }
+
+    /// Returns the `NV_STATUS` reported by the GSP in the reply.
+    pub(crate) fn status(&self) -> RmStatus {
+        RmStatus::from_raw(self.0.params.status)
+    }
+}
+
+// SAFETY: All fields are plain integers with no padding.
+unsafe impl AsBytes for GspRmFree {}
+
+// SAFETY: All bit patterns are valid for the integer fields in this struct.
+unsafe impl FromBytes for GspRmFree {}
+
+/// Allocation parameters for an `NV01_ROOT` RM client (`NV0000_ALLOC_PARAMETERS`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Zeroable)]
+pub(crate) struct RmClientAllocParams(bindings::NV0000_ALLOC_PARAMETERS);
+
+static_assert!(size_of::<RmClientAllocParams>() == 120);
+
+impl RmClientAllocParams {
+    /// Creates allocation parameters for a kernel RM client with `client_handle`.
+    pub(crate) fn new(client_handle: u32) -> Self {
+        Self(bindings::NV0000_ALLOC_PARAMETERS {
+            hClient: client_handle,
+            processID: u32::MAX,
+            processName: [0; 100],
+            __bindgen_padding_0: [0; 4],
+            pOsPidInfo: 0,
+        })
+    }
+}
+
+// SAFETY: Padding is explicit and initialized to zero.
+unsafe impl AsBytes for RmClientAllocParams {}
+
+// SAFETY: All bit patterns are valid for the integer and byte array fields.
+unsafe impl FromBytes for RmClientAllocParams {}
+
+/// Allocation parameters for an `NV01_DEVICE_0` RM device (`NV0080_ALLOC_PARAMETERS`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Zeroable)]
+pub(crate) struct RmDeviceAllocParams(bindings::NV0080_ALLOC_PARAMETERS);
+
+static_assert!(size_of::<RmDeviceAllocParams>() == 56);
+
+impl RmDeviceAllocParams {
+    /// Creates allocation parameters for device `device_id` under `client_share`.
+    pub(crate) fn new(client_share: u32, device_id: u32) -> Self {
+        Self(bindings::NV0080_ALLOC_PARAMETERS {
+            deviceId: device_id,
+            hClientShare: client_share,
+            ..Zeroable::zeroed()
+        })
+    }
+}
+
+// SAFETY: Padding is explicit and initialized to zero.
+unsafe impl AsBytes for RmDeviceAllocParams {}
+
+// SAFETY: All bit patterns are valid for the integer fields.
+unsafe impl FromBytes for RmDeviceAllocParams {}
+
+/// Allocation parameters for an `NV20_SUBDEVICE_0` RM subdevice (`NV2080_ALLOC_PARAMETERS`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Zeroable)]
+pub(crate) struct RmSubdeviceAllocParams(bindings::NV2080_ALLOC_PARAMETERS);
+
+static_assert!(size_of::<RmSubdeviceAllocParams>() == 4);
+
+impl RmSubdeviceAllocParams {
+    /// Creates allocation parameters for subdevice `subdevice_id`.
+    pub(crate) fn new(subdevice_id: u32) -> Self {
+        Self(bindings::NV2080_ALLOC_PARAMETERS {
+            subDeviceId: subdevice_id,
+        })
+    }
+}
+
+// SAFETY: This struct contains a single `u32` with no padding.
+unsafe impl AsBytes for RmSubdeviceAllocParams {}
+
+// SAFETY: All bit patterns are valid for `u32`.
+unsafe impl FromBytes for RmSubdeviceAllocParams {}

@@ -5,6 +5,7 @@ use core::{
     array,
     convert::Infallible,
     ffi::FromBytesUntilNulError,
+    marker::PhantomData,
     ops::Range,
     str::Utf8Error, //
 };
@@ -327,5 +328,187 @@ impl MessageFromGsp for UnloadingGuestDriverReply {
         _sbuffer: &mut SBufferIter<array::IntoIter<&[u8], 2>>,
     ) -> Result<Self, Self::InitError> {
         Ok(UnloadingGuestDriverReply)
+    }
+}
+
+/// The `GSP_RM_ALLOC` command for allocating an RM object with typed parameters `P`.
+pub(super) struct RmAlloc<'a, P: AsBytes + FromBytes> {
+    client: u32,
+    parent: u32,
+    object: u32,
+    class: u32,
+    params: &'a P,
+}
+
+impl<'a, P: AsBytes + FromBytes> RmAlloc<'a, P> {
+    /// Creates a new `GSP_RM_ALLOC` command.
+    pub(super) fn new(client: u32, parent: u32, object: u32, class: u32, params: &'a P) -> Self {
+        Self {
+            client,
+            parent,
+            object,
+            class,
+            params,
+        }
+    }
+}
+
+impl<P: AsBytes + FromBytes> CommandToGsp for RmAlloc<'_, P> {
+    const FUNCTION: MsgFunction = MsgFunction::GspRmAlloc;
+    type Command = fw::commands::GspRmAllocHeader;
+    type Reply = RmAllocReply;
+    type InitError = Error;
+
+    fn init(&self) -> impl Init<Self::Command, Self::InitError> {
+        fw::commands::GspRmAllocHeader::init(
+            self.client,
+            self.parent,
+            self.object,
+            self.class,
+            size_of::<P>(),
+        )
+    }
+
+    fn variable_payload_len(&self) -> usize {
+        size_of::<P>()
+    }
+
+    fn init_variable_payload(
+        &self,
+        dst: &mut SBufferIter<core::array::IntoIter<&mut [u8], 2>>,
+    ) -> Result {
+        dst.write_all(self.params.as_bytes())
+    }
+}
+
+/// The reply from the GSP to [`RmAlloc`].
+pub(super) struct RmAllocReply;
+
+impl MessageFromGsp for RmAllocReply {
+    const FUNCTION: MsgFunction = MsgFunction::GspRmAlloc;
+    type InitError = Error;
+    type Message = fw::commands::GspRmAllocHeader;
+
+    fn read(
+        msg: &Self::Message,
+        sbuffer: &mut SBufferIter<array::IntoIter<&[u8], 2>>,
+    ) -> Result<Self, Self::InitError> {
+        msg.status().into_result()?;
+
+        // GSP echoes the allocation parameters in the reply; drain them so the
+        // command queue does not warn about unprocessed bytes.
+        while sbuffer.next().is_some() {}
+
+        Ok(RmAllocReply)
+    }
+}
+
+/// The `GSP_RM_CONTROL` command for invoking an RM control call with typed parameters `P`.
+pub(super) struct RmControl<'a, P: AsBytes + FromBytes + Zeroable> {
+    client: u32,
+    object: u32,
+    cmd: u32,
+    params: &'a P,
+    _reply: PhantomData<P>,
+}
+
+impl<'a, P: AsBytes + FromBytes + Zeroable> RmControl<'a, P> {
+    /// Creates a new `GSP_RM_CONTROL` command.
+    pub(super) fn new(client: u32, object: u32, cmd: u32, params: &'a P) -> Self {
+        Self {
+            client,
+            object,
+            cmd,
+            params,
+            _reply: PhantomData,
+        }
+    }
+}
+
+impl<P: AsBytes + FromBytes + Zeroable> CommandToGsp for RmControl<'_, P> {
+    const FUNCTION: MsgFunction = MsgFunction::GspRmControl;
+    type Command = fw::commands::GspRmControlHeader;
+    type Reply = RmControlReply<P>;
+    type InitError = Error;
+
+    fn init(&self) -> impl Init<Self::Command, Self::InitError> {
+        fw::commands::GspRmControlHeader::init(self.client, self.object, self.cmd, size_of::<P>())
+    }
+
+    fn variable_payload_len(&self) -> usize {
+        size_of::<P>()
+    }
+
+    fn init_variable_payload(
+        &self,
+        dst: &mut SBufferIter<core::array::IntoIter<&mut [u8], 2>>,
+    ) -> Result {
+        dst.write_all(self.params.as_bytes())
+    }
+}
+
+/// The reply from the GSP to [`RmControl`], carrying the updated parameter structure `P`.
+pub(super) struct RmControlReply<P: AsBytes + FromBytes + Zeroable> {
+    /// Output parameters returned by GSP-RM.
+    pub(super) params: P,
+}
+
+impl<P: AsBytes + FromBytes + Zeroable> MessageFromGsp for RmControlReply<P> {
+    const FUNCTION: MsgFunction = MsgFunction::GspRmControl;
+    type InitError = Error;
+    type Message = fw::commands::GspRmControlHeader;
+
+    fn read(
+        msg: &Self::Message,
+        sbuffer: &mut SBufferIter<array::IntoIter<&[u8], 2>>,
+    ) -> Result<Self, Self::InitError> {
+        msg.status().into_result()?;
+
+        let mut params = P::zeroed();
+        sbuffer.read_exact(params.as_bytes_mut())?;
+        while sbuffer.next().is_some() {}
+
+        Ok(Self { params })
+    }
+}
+
+/// The `FREE` command for releasing an RM object handle on the GSP.
+pub(super) struct RmFree {
+    root: u32,
+    object: u32,
+}
+
+impl RmFree {
+    /// Creates a new `FREE` command for `object` belonging to client `root`.
+    pub(super) fn new(root: u32, object: u32) -> Self {
+        Self { root, object }
+    }
+}
+
+impl CommandToGsp for RmFree {
+    const FUNCTION: MsgFunction = MsgFunction::Free;
+    type Command = fw::commands::GspRmFree;
+    type Reply = RmFreeReply;
+    type InitError = Infallible;
+
+    fn init(&self) -> impl Init<Self::Command, Self::InitError> {
+        fw::commands::GspRmFree::new(self.root, self.object)
+    }
+}
+
+/// The reply from the GSP to [`RmFree`].
+pub(super) struct RmFreeReply;
+
+impl MessageFromGsp for RmFreeReply {
+    const FUNCTION: MsgFunction = MsgFunction::Free;
+    type InitError = Error;
+    type Message = fw::commands::GspRmFree;
+
+    fn read(
+        msg: &Self::Message,
+        _sbuffer: &mut SBufferIter<array::IntoIter<&[u8], 2>>,
+    ) -> Result<Self, Self::InitError> {
+        msg.status().into_result()?;
+        Ok(RmFreeReply)
     }
 }

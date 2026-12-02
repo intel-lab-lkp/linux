@@ -25,6 +25,7 @@ pub(crate) mod cmdq;
 pub(crate) mod commands;
 mod fw;
 mod regs;
+pub(crate) mod rm;
 mod sequencer;
 
 pub(crate) use fw::{
@@ -46,7 +47,11 @@ use crate::{
     gpu::Chipset,
     gsp::{
         cmdq::Cmdq,
-        fw::GspArgumentsPadded, //
+        fw::GspArgumentsPadded,
+        rm::{
+            RmClient,
+            RmClientIdAllocator, //
+        }, //
     },
     num,
     vgpu::VgpuManager, //
@@ -155,6 +160,9 @@ pub(crate) struct Gsp<'gsp> {
     /// Command queue.
     #[pin]
     pub(crate) cmdq: Cmdq<'gsp>,
+    /// RM client handle allocator.
+    #[pin]
+    rm_clients: RmClientIdAllocator,
     /// RM arguments.
     rmargs: Coherent<'gsp, GspArgumentsPadded>,
 }
@@ -177,6 +185,7 @@ impl<'gsp> Gsp<'gsp> {
             // kgspSetupLibosInitArgs_IMPL (creates pLibosInitArgs[] array)
             Ok(try_pin_init!(Self {
                 cmdq <- Cmdq::new(dev, bar),
+                rm_clients <- RmClientIdAllocator::new(),
                 rmargs: Coherent::init(dev, GFP_KERNEL, GspArgumentsPadded::new(&cmdq))?,
                 libos: {
                     let mut libos = CoherentBox::zeroed_slice(
@@ -222,6 +231,12 @@ impl<'gsp> Gsp<'gsp> {
     /// Query the GSP for the static GPU information.
     pub(crate) fn get_static_info(&self) -> Result<commands::GetGspStaticInfoReply> {
         self.cmdq.send_command(commands::GetGspStaticInfo)
+    }
+
+    /// Allocates a new GSP-RM root client (`NV01_ROOT`).
+    #[cfg_attr(not(CONFIG_NOVA_CORE_SELFTESTS), expect(dead_code))]
+    pub(crate) fn alloc_client(&self) -> Result<RmClient<'_, 'gsp>> {
+        RmClient::new(&self.cmdq, &self.rm_clients)
     }
 }
 

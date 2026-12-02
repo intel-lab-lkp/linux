@@ -629,6 +629,10 @@ impl<'gpu> Gpu<'gpu> {
         ) {
             dev_err!(dev, "self-tests failed: {:?}\n", err);
         }
+
+        if let Err(err) = crate::gsp::rm::run_selftest(dev, &this.gsp_resources.gsp) {
+            dev_err!(dev, "GSP RM self-test failed: {:?}\n", err);
+        }
     }
 }
 
