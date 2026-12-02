@@ -319,6 +319,7 @@ static int teo_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 	int intercept_max_idx = -1;
 	int constraint_idx = 0;
 	int idx0 = 0, idx = -1;
+	s64 intercept_ns = KTIME_MAX;
 	s64 duration_ns;
 	int i;
 
@@ -419,6 +420,8 @@ static int teo_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 			if (dev->states_usage[i].disable)
 				continue;
 
+			/* State idx is rejected, so expect a shorter idle duration. */
+			intercept_ns = drv->states[idx].target_residency_ns;
 			idx = i;
 			if (2 * intercept_sum > idx_intercept_sum &&
 			    i <= intercept_max_idx)
@@ -499,6 +502,15 @@ static int teo_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 		}
 		return idx;
 	}
+
+	/*
+	 * If the candidate state has been selected because of intercepts, the
+	 * idle duration is expected to be below the target residency of the
+	 * shallowest state rejected for this reason, so use that value instead
+	 * of the sleep length when deciding whether or not to stop the tick.
+	 */
+	if (duration_ns > intercept_ns)
+		duration_ns = intercept_ns;
 
 	if (!idx)
 		goto out_tick;
