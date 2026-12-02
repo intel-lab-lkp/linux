@@ -549,7 +549,9 @@ int xe_device_init_early(struct xe_device *xe)
 	if (err)
 		return err;
 
-	xe_bo_defrag_init_early(xe);
+	err = xe_bo_defrag_init_early(xe);
+	if (err)
+		return err;
 
 	xe->preempt_fence_wq = alloc_ordered_workqueue("xe-preempt-fence-wq",
 						       WQ_MEM_RECLAIM);
@@ -1062,6 +1064,15 @@ int xe_device_probe(struct xe_device *xe)
 	if (err)
 		return err;
 
+	/*
+	 * Register the defrag worker teardown now that the migrate contexts it
+	 * depends on are initialized, so devm's reverse-order cleanup stops the
+	 * worker before those contexts are torn down.
+	 */
+	err = xe_bo_defrag_init(xe);
+	if (err)
+		return err;
+
 	err = xe_pagefault_init(xe);
 	if (err)
 		return err;
@@ -1445,9 +1456,12 @@ int xe_device_suspend(struct xe_device *xe, bool hibernate, bool flr)
 	u8 id;
 	int err;
 
+	/* No defrag moves (GPU copies) while suspending or across FLR. */
+	xe_bo_defrag_suspend(xe);
+
 	err = xe_pxp_pm_suspend(xe->pxp);
 	if (err)
-		return err;
+		goto err_defrag;
 
 	xe_late_bind_pm_suspend(&xe->late_bind);
 
@@ -1489,6 +1503,8 @@ int xe_device_suspend(struct xe_device *xe, bool hibernate, bool flr)
 err_display:
 	xe_display_pm_resume(xe);
 	xe_pxp_pm_resume(xe->pxp);
+err_defrag:
+	xe_bo_defrag_resume(xe);
 	return err;
 }
 
@@ -1581,6 +1597,8 @@ int xe_device_resume(struct xe_device *xe, bool flr)
 	xe_pxp_pm_resume(xe->pxp);
 
 	xe_late_bind_pm_resume(&xe->late_bind);
+
+	xe_bo_defrag_resume(xe);
 
 	return 0;
 }

@@ -387,6 +387,8 @@ static int xe_pm_notifier_callback(struct notifier_block *nb,
 		struct xe_validation_ctx ctx;
 
 		reinit_completion(&xe->pm_block);
+		/* Don't defrag BOs we are about to evict or tear down under. */
+		xe_bo_defrag_suspend(xe);
 		if (!xe_pm_needs_bo_evict(xe, action == PM_HIBERNATION_PREPARE))
 			break;
 
@@ -414,6 +416,8 @@ static int xe_pm_notifier_callback(struct notifier_block *nb,
 	case PM_POST_SUSPEND:
 		complete_all(&xe->pm_block);
 		xe_pm_wake_rebind_workers(xe);
+		/* Also covers a suspend aborted after PM_*_PREPARE. */
+		xe_bo_defrag_resume(xe);
 		if (!xe_pm_needs_bo_evict(xe, action == PM_POST_HIBERNATION))
 			break;
 
@@ -606,6 +610,12 @@ out_resume:
 	xe_display_pm_runtime_resume(xe);
 	xe_pxp_pm_resume(xe->pxp);
 out:
+	/*
+	 * The runtime PM core puts the device back to active without calling
+	 * xe_pm_runtime_resume(), so re-arm a defrag worker that bailed while
+	 * we were suspending.
+	 */
+	xe_bo_defrag_kick(xe);
 	xe_rpm_lockmap_release(xe);
 	xe_pm_write_callback_task(xe, NULL);
 	return err;
@@ -688,6 +698,8 @@ int xe_pm_runtime_resume(struct xe_device *xe)
 
 	if (xe->d3cold.allowed)
 		xe_late_bind_pm_resume(&xe->late_bind);
+
+	xe_bo_defrag_kick(xe);
 
 out:
 	xe_rpm_lockmap_release(xe);
