@@ -202,15 +202,17 @@
  *	ptr->RIP = tmp;		// Overwrite interrupt return IP
  *	ptr->RSP += 8;		// Emulate RET
  *
+ * The range check is a single unsigned compare of L2 - RIP against L2 - L1,
+ * which sets ZF when RIP == L1. The fixup handler relies on this.
+ *
  * This ensures that this interrupt returns to the original return IP without
  * resuming the interrupted safe-RET sequence.
  */
-#define __FIXUP_INTR_SAFERET(name, ip, fixup)			\
-	cmpq	$(name)+5, ip;					\
-	ja	2f;						\
-	cmpq	$(name), ip;					\
-	jae	fixup;						\
-	2:
+#define __FIXUP_INTR_SAFERET(name, ip, fixup, scratch)		\
+	leaq	(name)+5(%rip), scratch;			\
+	subq	ip, scratch;					\
+	cmpq	$5, scratch;					\
+	jbe	fixup
 
 
 #ifdef __ASSEMBLER__
@@ -333,8 +335,8 @@
 .macro __FIXUP_INTR_SAFERET_ALT rip:req, rsp:req, scratch:req
 #ifdef CONFIG_MITIGATION_SRSO
 	ALTERNATIVE_2 "", \
-	__stringify(__FIXUP_INTR_SAFERET(srso_safe_ret, \rip, .Lfixup\@)), X86_FEATURE_SRSO, \
-	__stringify(__FIXUP_INTR_SAFERET(srso_alias_safe_ret, \rip, .Lfixup\@)), X86_FEATURE_SRSO_ALIAS
+	__stringify(__FIXUP_INTR_SAFERET(srso_safe_ret, \rip, .Lfixup\@, \scratch)), X86_FEATURE_SRSO, \
+	__stringify(__FIXUP_INTR_SAFERET(srso_alias_safe_ret, \rip, .Lfixup\@, \scratch)), X86_FEATURE_SRSO_ALIAS
 	.subsection 1
 .Lfixup\@:
 	jne	1f
