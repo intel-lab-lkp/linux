@@ -201,6 +201,8 @@ static inline bool cxl_is_background_cmd(struct cxl_memdev_state *mds,
 		return test_bit(CXL_BG_ENABLED_TRANSFER_FW, mds->bg.enabled_cmds);
 	case CXL_MBOX_OP_ACTIVATE_FW:
 		return test_bit(CXL_BG_ENABLED_ACTIVATE_FW, mds->bg.enabled_cmds);
+	case CXL_MBOX_OP_POPULATE_LOG:
+		return test_bit(CXL_BG_ENABLED_POPULATE_LOG, mds->bg.enabled_cmds);
 	case CXL_MBOX_OP_DO_MAINTENANCE:
 		return test_bit(CXL_BG_ENABLED_DO_MAINTENANCE, mds->bg.enabled_cmds);
 	case CXL_MBOX_OP_SCAN_MEDIA:

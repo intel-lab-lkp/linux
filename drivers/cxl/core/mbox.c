@@ -59,6 +59,7 @@ static struct cxl_mem_command cxl_mem_commands[CXL_MEM_COMMAND_ID_MAX] = {
 	CXL_CMD(GET_LOG_CAPS, 0x10, 0x4, 0),
 	CXL_CMD(CLEAR_LOG, 0x10, 0, 0),
 	CXL_CMD(GET_SUP_LOG_SUBLIST, 0x2, CXL_VARIABLE_PAYLOAD, 0),
+	CXL_CMD(POPULATE_LOG, 0x10, 0, 0),
 	CXL_CMD(SET_PARTITION_INFO, 0x0a, 0, 0),
 	CXL_CMD(SET_LSA, CXL_VARIABLE_PAYLOAD, 0, 0),
 	CXL_CMD(GET_ALERT_CONFIG, 0, 0x10, 0),
@@ -243,6 +244,9 @@ static bool cxl_set_bgcmd_enabled(struct cxl_background_state *bg, u16 opcode)
 		break;
 	case CXL_MBOX_OP_ACTIVATE_FW:
 		set_bit(CXL_BG_ENABLED_ACTIVATE_FW, bg->enabled_cmds);
+		break;
+	case CXL_MBOX_OP_POPULATE_LOG:
+		set_bit(CXL_BG_ENABLED_POPULATE_LOG, bg->enabled_cmds);
 		break;
 	case CXL_MBOX_OP_DO_MAINTENANCE:
 		set_bit(CXL_BG_ENABLED_DO_MAINTENANCE, bg->enabled_cmds);
