@@ -691,7 +691,7 @@ static int ntfs_write_iomap_begin_resident(struct inode *inode, loff_t offset,
 	iomap->inline_data = kattr;
 	iomap->offset = 0;
 	iomap->length = attr_len;
-	iomap->private = mrec_ni;
+	iomap->private = ctx->ntfs_ino;
 
 out:
 	if (ctx)
@@ -757,8 +757,13 @@ static int ntfs_write_iomap_end_resident(struct inode *inode, loff_t pos,
 					 loff_t length, ssize_t written,
 					 unsigned int flags, struct iomap *iomap)
 {
-	struct ntfs_inode *base_ni = iomap->private;
+	struct ntfs_inode *rec_ni = iomap->private;
+	struct ntfs_inode *base_ni = rec_ni->nr_extents >= 0 ? rec_ni :
+			rec_ni->ext.base_ntfs_ino;
 
+	/* The extent record is only dirtied once data is copied into it. */
+	if (written && rec_ni != base_ni)
+		mark_mft_record_dirty(rec_ni);
 	mark_mft_record_dirty(base_ni);
 	mutex_unlock(&base_ni->mrec_lock);
 	return written;
