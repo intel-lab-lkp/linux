@@ -1971,11 +1971,21 @@ static size_t syscall_arg__scnprintf_buf(char *bf, size_t size, struct syscall_a
 
 	orig = (unsigned char *)augmented_arg->value;
 
+	printed += scnprintf(bf + printed, size - printed, "\"");
+
 	for (int j = 0; j < augmented_arg->size; ++j) {
 		bool control_char = orig[j] <= MAX_CONTROL_CHAR || orig[j] >= MAX_ASCII;
-		/* print control characters (0~31 and 127), and non-ascii characters in \(digits) */
-		printed += scnprintf(bf + printed, size - printed, control_char ? "\\%d" : "%c", (int)orig[j]);
+		bool escaped = orig[j] == '"' || orig[j] == '\\';
+		/*
+		 * Print control characters (0~31 and 127), and non-ascii
+		 * characters in \(digits). Escape '"' and '\'.
+		 */
+		printed += scnprintf(bf + printed, size - printed,
+				control_char ? "\\%d" : escaped ? "\\%c" : "%c",
+				(int)orig[j]);
 	}
+
+	printed += scnprintf(bf + printed, size - printed, "\"");
 
 	consumed = sizeof(*augmented_arg) + augmented_arg->size;
 	arg->augmented.args = ((void *)arg->augmented.args) + consumed;
