@@ -5579,7 +5579,7 @@ static int trace__parse_events_option(const struct option *opt, const char *str,
 	struct trace *trace = (struct trace *)opt->value;
 	const char *s;
 	char *strd, *sep = NULL, *lists[2] = { NULL, NULL, };
-	int len = strlen(str) + 1, err = -1, list, idx;
+	int err = -1, list, idx;
 	char *strace_groups_dir = system_path(STRACE_GROUPS_DIR);
 	char group_name[PATH_MAX];
 	const struct syscall_fmt *fmt;
@@ -5619,12 +5619,16 @@ static int trace__parse_events_option(const struct option *opt, const char *str,
 		}
 do_concat:
 		if (lists[list]) {
-			sprintf(lists[list] + strlen(lists[list]), ",%s", s);
+			char *tmp;
+
+			if (asprintf(&tmp, "%s,%s", lists[list], s) < 0)
+				goto out;
+			free(lists[list]);
+			lists[list] = tmp;
 		} else {
-			lists[list] = malloc(len);
+			lists[list] = strdup(s);
 			if (lists[list] == NULL)
 				goto out;
-			strcpy(lists[list], s);
 		}
 
 		if (!sep)
