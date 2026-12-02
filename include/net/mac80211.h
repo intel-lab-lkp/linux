@@ -4807,6 +4807,8 @@ enum ieee80211_sta_st_state {
  *	notification frame.
  * @sta_notify_st: Notifies low level driver about IEEE 802.11bn ST substate
  *	transition of a station. The callback can sleep.
+ * @set_st_ctx: Set the ST context for the non-AP MLD. This is used on the
+ *	target AP MLD side to program dynamic context.
  */
 struct ieee80211_ops {
 	void (*tx)(struct ieee80211_hw *hw,
@@ -5224,6 +5226,9 @@ struct ieee80211_ops {
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta,
 			      enum ieee80211_sta_st_state state);
+	int (*set_st_ctx)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta,
+			  struct cfg80211_smd_transition_info *st_info);
 };
 
 /**

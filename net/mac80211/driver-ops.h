@@ -1793,4 +1793,28 @@ void drv_sta_notify_st(struct ieee80211_local *local,
 		       struct ieee80211_sta *sta,
 		       enum ieee80211_sta_st_state state);
 
+static inline int drv_set_st_ctx(struct ieee80211_local *local,
+				 struct ieee80211_sub_if_data *sdata,
+				 struct ieee80211_sta *sta,
+				 struct cfg80211_smd_transition_info *st_info)
+{
+	int ret;
+
+	if (!local->ops->set_st_ctx)
+		return -EOPNOTSUPP;
+
+	sdata = get_bss_sdata(sdata);
+
+	lockdep_assert_wiphy(local->hw.wiphy);
+
+	if (!check_sdata_in_driver(sdata))
+		return -EIO;
+
+	trace_drv_set_st_ctx(local, sdata, sta, st_info);
+	ret = local->ops->set_st_ctx(&local->hw, &sdata->vif, sta, st_info);
+	trace_drv_return_int(local, ret);
+
+	return ret;
+}
+
 #endif /* __MAC80211_DRIVER_OPS */
