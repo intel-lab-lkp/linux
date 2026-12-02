@@ -817,6 +817,8 @@ kfree_scale_cleanup(void)
 		kfree_reader_tasks = NULL;
 	}
 
+	if (kfree_by_call_rcu)
+		rcu_barrier();
 	torture_cleanup_end();
 }
 
@@ -866,12 +868,14 @@ kfree_scale_init(void)
 
 		if (WARN_ON_ONCE(jiffies_at_lazy_cb - jif_start < 2 * HZ)) {
 			pr_alert("ERROR: call_rcu() CBs are not being lazy as expected!\n");
+			kfree_by_call_rcu = 0;
 			firsterr = -1;
 			goto unwind;
 		}
 
 		if (WARN_ON_ONCE(jiffies_at_lazy_cb - jif_start > 3 * HZ)) {
 			pr_alert("ERROR: call_rcu() CBs are being too lazy!\n");
+			kfree_by_call_rcu = 0;
 			firsterr = -1;
 			goto unwind;
 		}
