@@ -5,10 +5,13 @@
  * Copyright 2011-2012 Analog Devices Inc.
  */
 
+#include <linux/clk.h>
 #include <linux/interrupt.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
+#include <linux/property.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/spi/spi.h>
 #include <linux/regulator/consumer.h>
@@ -16,6 +19,7 @@
 #include <linux/sched.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/units.h>
 
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
@@ -882,17 +886,133 @@ static const struct ad7793_chip_info ad7793_chip_info_tbl[] = {
 	},
 };
 
+static int ad7793_parse_excitation(struct device *dev,
+				   struct ad7793_config *cfg)
+{
+	static const char * const iout_pins[] = { "iout1", "iout2" };
+	u32 pins[] = { 1, 2 };
+	const char *names[2];
+	u32 val;
+	int ret;
+
+	ret = device_property_read_u32(dev, "adi,excitation-current-microamp", &val);
+	/* Excitation pins only matter if the excitation current is enabled */
+	if (ret)
+		return 0;
+
+	switch (val) {
+	case 10:
+		cfg->exitation_current = AD7793_IX_10uA;
+		break;
+	case 210:
+		cfg->exitation_current = AD7793_IX_210uA;
+		break;
+	case 1000:
+		cfg->exitation_current = AD7793_IX_1mA;
+		break;
+	default:
+		return dev_err_probe(dev, -EINVAL,
+				     "Invalid excitation current: %u\n", val);
+	}
+
+	if (device_property_present(dev, "adi,excitation-pins")) {
+		ret = device_property_read_string_array(dev, "adi,excitation-pins",
+							names, ARRAY_SIZE(names));
+		if (ret != ARRAY_SIZE(names))
+			return dev_err_probe(dev, ret < 0 ? ret : -EINVAL,
+					     "Invalid adi,excitation-pins\n");
+
+		/* IOUT pin number for IEXC1 and IEXC2 */
+		for (unsigned int i = 0; i < ARRAY_SIZE(names); i++) {
+			ret = match_string(iout_pins, ARRAY_SIZE(iout_pins),
+					   names[i]);
+			if (ret < 0)
+				return dev_err_probe(dev, ret,
+						     "Invalid adi,excitation-pins\n");
+
+			pins[i] = ret + 1;
+		}
+	}
+
+	if (pins[0] == 1 && pins[1] == 2)
+		cfg->current_source_direction = AD7793_IEXEC1_IOUT1_IEXEC2_IOUT2;
+	else if (pins[0] == 2 && pins[1] == 1)
+		cfg->current_source_direction = AD7793_IEXEC1_IOUT2_IEXEC2_IOUT1;
+	else if (pins[0] == 1)
+		cfg->current_source_direction = AD7793_IEXEC1_IEXEC2_IOUT1;
+	else
+		cfg->current_source_direction = AD7793_IEXEC1_IEXEC2_IOUT2;
+
+	return 0;
+}
+
+static int ad7793_parse_fw(struct device *dev, struct ad7793_config *cfg,
+			   unsigned int *vref_mv)
+{
+	static const char * const vbias_pins[] = { "ain1", "ain2", "ain3" };
+	static const char * const refin_names[] = { "refin", "refin2" };
+	unsigned long rate;
+	struct clk *clk;
+	int ret;
+
+	cfg->refsel = AD7793_REFSEL_INTERNAL;
+	for (unsigned int i = 0; i < ARRAY_SIZE(refin_names); i++) {
+		ret = devm_regulator_get_enable_read_voltage(dev, refin_names[i]);
+		if (ret < 0 && ret != -ENODEV)
+			return dev_err_probe(dev, ret, "Failed to get %s voltage\n",
+					     refin_names[i]);
+		if (ret == -ENODEV)
+			continue;
+
+		cfg->refsel = i;
+		*vref_mv = ret / 1000;
+		break;
+	}
+
+	if (cfg->refsel == AD7793_REFSEL_INTERNAL)
+		*vref_mv = 1170;
+
+	clk = devm_clk_get_optional_enabled(dev, NULL);
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk), "Failed to get clock\n");
+
+	if (clk) {
+		rate = clk_get_rate(clk);
+		if (rate == 64 * HZ_PER_KHZ)
+			cfg->clock_src = AD7793_CLK_SRC_EXT;
+		else if (rate == 128 * HZ_PER_KHZ)
+			cfg->clock_src = AD7793_CLK_SRC_EXT_DIV2;
+		else
+			return dev_err_probe(dev, -EINVAL,
+					     "Invalid clock rate: %lu Hz\n", rate);
+	}
+
+	if (device_property_present(dev, "adi,vbias-pin")) {
+		ret = device_property_match_property_string(dev, "adi,vbias-pin",
+							    vbias_pins,
+							    ARRAY_SIZE(vbias_pins));
+		if (ret < 0)
+			return dev_err_probe(dev, ret, "Invalid adi,vbias-pin\n");
+
+		cfg->bias_voltage = AD7793_BIAS_VOLTAGE_AIN1 + ret;
+		cfg->boost_enable = device_property_read_bool(dev, "adi,vbias-boost-enable");
+	}
+
+	cfg->buffered = !device_property_read_bool(dev, "adi,low-source-impedance");
+	cfg->unipolar = !device_property_read_bool(dev, "bipolar");
+
+	return ad7793_parse_excitation(dev, cfg);
+}
+
 static int ad7793_probe(struct spi_device *spi)
 {
 	static const char * const supplies[] = { "avdd", "dvdd" };
 	struct device *dev = &spi->dev;
-	const struct ad7793_config *cfg = dev_get_platdata(dev);
+	struct ad7793_config cfg = { };
 	struct ad7793_state *st;
 	struct iio_dev *indio_dev;
-	int ret, vref_mv = 0;
-
-	if (!cfg)
-		return dev_err_probe(dev, -ENODEV, "no platform data?\n");
+	unsigned int vref_mv;
+	int ret;
 
 	if (!spi->irq)
 		return dev_err_probe(dev, -ENODEV, "no IRQ?\n");
@@ -911,15 +1031,9 @@ static int ad7793_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to enable supplies\n");
 
-	if (cfg->refsel != AD7793_REFSEL_INTERNAL) {
-		ret = devm_regulator_get_enable_read_voltage(dev, "refin");
-		if (ret < 0)
-			return ret;
-
-		vref_mv = ret / 1000;
-	} else {
-		vref_mv = 1170; /* Built-in ref */
-	}
+	ret = ad7793_parse_fw(dev, &cfg, &vref_mv);
+	if (ret)
+		return ret;
 
 	st->chip_info = spi_get_device_match_data(spi);
 	if (!st->chip_info)
@@ -935,7 +1049,7 @@ static int ad7793_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 
-	ret = ad7793_setup(indio_dev, cfg, vref_mv);
+	ret = ad7793_setup(indio_dev, &cfg, vref_mv);
 	if (ret)
 		return ret;
 
@@ -956,9 +1070,24 @@ static const struct spi_device_id ad7793_id[] = {
 };
 MODULE_DEVICE_TABLE(spi, ad7793_id);
 
+static const struct of_device_id ad7793_of_match[] = {
+	{ .compatible = "adi,ad7785", .data = &ad7793_chip_info_tbl[ID_AD7785] },
+	{ .compatible = "adi,ad7792", .data = &ad7793_chip_info_tbl[ID_AD7792] },
+	{ .compatible = "adi,ad7793", .data = &ad7793_chip_info_tbl[ID_AD7793] },
+	{ .compatible = "adi,ad7794", .data = &ad7793_chip_info_tbl[ID_AD7794] },
+	{ .compatible = "adi,ad7795", .data = &ad7793_chip_info_tbl[ID_AD7795] },
+	{ .compatible = "adi,ad7796", .data = &ad7793_chip_info_tbl[ID_AD7796] },
+	{ .compatible = "adi,ad7797", .data = &ad7793_chip_info_tbl[ID_AD7797] },
+	{ .compatible = "adi,ad7798", .data = &ad7793_chip_info_tbl[ID_AD7798] },
+	{ .compatible = "adi,ad7799", .data = &ad7793_chip_info_tbl[ID_AD7799] },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, ad7793_of_match);
+
 static struct spi_driver ad7793_driver = {
 	.driver = {
 		.name	= "ad7793",
+		.of_match_table = ad7793_of_match,
 	},
 	.probe		= ad7793_probe,
 	.id_table	= ad7793_id,
