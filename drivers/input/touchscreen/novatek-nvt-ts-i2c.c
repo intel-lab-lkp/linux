@@ -45,7 +45,7 @@ static const struct nvt_ts_bus_ops nvt_ts_i2c_bus_ops = {
 
 static int nvt_ts_i2c_probe(struct i2c_client *client)
 {
-	const struct nvt_ts_i2c_chip_data *chip = i2c_get_match_data(client);
+	const struct nvt_ts_chip_data *chip = i2c_get_match_data(client);
 
 	if (!chip)
 		return -EINVAL;
