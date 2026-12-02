@@ -2056,6 +2056,7 @@ static void ufshcd_gate_work(struct work_struct *work)
 {
 	struct ufs_hba *hba = container_of(work, struct ufs_hba,
 			clk_gating.gate_work.work);
+	bool keep_on;
 	int ret;
 
 	scoped_guard(spinlock_irqsave, &hba->clk_gating.lock) {
@@ -2073,14 +2074,20 @@ static void ufshcd_gate_work(struct work_struct *work)
 			return;
 		}
 
-		if (hba->clk_gating.active_reqs)
+		/*
+		 * The clocks stay on. Do not leave the state at REQ_CLKS_OFF:
+		 * ufshcd_hold() would take that for "gating done or running"
+		 * and switch the clocks on a second time.
+		 */
+		scoped_guard(spinlock_irqsave, &hba->host->host_lock)
+			keep_on = ufshcd_is_ufs_dev_busy(hba) ||
+				  hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL;
+		if (hba->clk_gating.active_reqs || keep_on) {
+			hba->clk_gating.state = CLKS_ON;
+			trace_ufshcd_clk_gating(hba,
+						hba->clk_gating.state);
 			return;
-	}
-
-	scoped_guard(spinlock_irqsave, &hba->host->host_lock) {
-		if (ufshcd_is_ufs_dev_busy(hba) ||
-		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
-			return;
+		}
 	}
 
 	/* put the link into hibern8 mode before turning off clocks */
