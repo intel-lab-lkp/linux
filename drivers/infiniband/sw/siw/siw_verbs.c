@@ -667,11 +667,11 @@ static int siw_copy_inline_sgl(const struct ib_send_wr *core_wr,
 			core_sge++;
 			continue;
 		}
-		bytes += core_sge->length;
-		if (bytes > SIW_MAX_INLINE) {
+		if (core_sge->length > SIW_MAX_INLINE - bytes) {
 			bytes = -EINVAL;
 			break;
 		}
+		bytes += core_sge->length;
 		memcpy(kbuf, ib_virt_dma_to_ptr(core_sge->addr),
 		       core_sge->length);
 
