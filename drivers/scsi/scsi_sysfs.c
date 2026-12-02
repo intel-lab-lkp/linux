@@ -383,7 +383,16 @@ static ssize_t
 show_host_busy(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct Scsi_Host *shost = class_to_shost(dev);
-	return snprintf(buf, 20, "%d\n", scsi_host_busy(shost));
+	int busy;
+
+	/* scsi_remove_host() frees the tag set before removing this node. */
+	if (!kref_get_unless_zero(&shost->tagset_refcnt))
+		return -ENODEV;
+
+	busy = scsi_host_busy(shost);
+	kref_put(&shost->tagset_refcnt, scsi_mq_free_tags);
+
+	return snprintf(buf, 20, "%d\n", busy);
 }
 static DEVICE_ATTR(host_busy, S_IRUGO, show_host_busy, NULL);
 
