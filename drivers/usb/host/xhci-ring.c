@@ -3699,6 +3699,20 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		addr = (u64) urb->transfer_dma;
 		block_len = full_len;
 	}
+
+	if (xhci->quirks & XHCI_NO_LINK_AFTER_TD) {
+		/*
+		 * Prepend a No-Op if our TD would end before a Link TRB, or if
+		 * previous TD failed to prevent this and the HW bug may occur.
+		 * FIXME: multi-segment TD and/or TD shortened by alignment.
+		 */
+		if (last_trb_on_seg(ring->enq_seg, ring->enqueue + num_trbs) ||
+		    last_trb_on_seg(ring->enq_seg, ring->enqueue)) {
+			num_trbs++;
+			first_trb = false;
+		}
+	}
+
 	ret = prepare_transfer(xhci, xhci->devs[slot_id],
 			ep_index, urb->stream_id,
 			num_trbs, urb, 0, mem_flags);
@@ -3721,6 +3735,10 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 	start_trb = &ring->enqueue->generic;
 	start_cycle = ring->cycle_state;
 	send_addr = addr;
+
+	if (!first_trb)		/* see XHCI_NO_LINK_AFTER_TD */
+		queue_trb(xhci, ring, true, 0, 0, TRB_INTR_TARGET(0),
+				TRB_TYPE(TRB_TR_NOOP) | (ring->cycle_state ^ TRB_CYCLE));
 
 	/* Queue the TRBs, even if they are zero-length */
 	for (enqd_len = 0; first_trb || enqd_len < full_len;
