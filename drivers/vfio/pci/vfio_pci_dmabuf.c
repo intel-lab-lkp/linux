@@ -189,7 +189,8 @@ int vfio_pci_core_get_dmabuf_phys(struct vfio_pci_core_device *vdev,
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_get_dmabuf_phys);
 
-static int validate_dmabuf_input(struct vfio_device_feature_dma_buf *dma_buf,
+static int validate_dmabuf_input(struct vfio_pci_core_device *vdev,
+				 struct vfio_device_feature_dma_buf *dma_buf,
 				 struct vfio_region_dma_range *dma_ranges,
 				 size_t *lengthp)
 {
@@ -201,6 +202,11 @@ static int validate_dmabuf_input(struct vfio_device_feature_dma_buf *dma_buf,
 		u64 len = dma_ranges[i].length;
 
 		if (!len || !PAGE_ALIGNED(offset) || !PAGE_ALIGNED(len))
+			return -EINVAL;
+
+		if (vfio_pci_bar_range_excluded(vdev, dma_buf->region_index,
+						offset, len,
+						VFIO_PCI_EXCLUDE_MMAP))
 			return -EINVAL;
 
 		if (check_add_overflow(length, len, &length))
@@ -256,7 +262,7 @@ int vfio_pci_core_feature_dma_buf(struct vfio_pci_core_device *vdev, u32 flags,
 	if (IS_ERR(dma_ranges))
 		return PTR_ERR(dma_ranges);
 
-	ret = validate_dmabuf_input(&get_dma_buf, dma_ranges, &length);
+	ret = validate_dmabuf_input(vdev, &get_dma_buf, dma_ranges, &length);
 	if (ret)
 		goto err_free_ranges;
 
