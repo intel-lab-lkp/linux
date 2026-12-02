@@ -43,6 +43,10 @@ ifndef CONFIG_PPC64_ELF_ABI_V1
 endif
 endif
 
+# Fix branches in __ftr_fixup segment, with help of objtool
+vmlinux.unstripped: FORCE
+	$(objtree)/tools/objtool/objtool --alt-fixup --link "$@"
+
 clean:
 	rm -f .tmp_symbols.txt
 
