@@ -310,6 +310,7 @@ static int snd_card_init(struct snd_card *card, struct device *parent,
 	WARN_ON(IS_MODULE(CONFIG_SND) && !module);
 	card->module = module;
 	INIT_LIST_HEAD(&card->devices);
+	mutex_init(&card->devices_mutex);
 	init_rwsem(&card->controls_rwsem);
 	rwlock_init(&card->controls_rwlock);
 	INIT_LIST_HEAD(&card->controls);

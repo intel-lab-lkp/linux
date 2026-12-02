@@ -45,6 +45,7 @@ int snd_device_new(struct snd_card *card, enum snd_device_type type,
 	dev->ops = ops;
 
 	/* insert the entry in an incrementally sorted list */
+	guard(mutex)(&card->devices_mutex);
 	list_for_each_prev(p, &card->devices) {
 		struct snd_device *pdev = list_entry(p, struct snd_device, list);
 		if ((unsigned int)pdev->type <= (unsigned int)type)
@@ -66,11 +67,9 @@ static void __snd_device_disconnect(struct snd_device *dev)
 	}
 }
 
+/* the node must already be unlinked from card->devices */
 static void __snd_device_free(struct snd_device *dev)
 {
-	/* unlink */
-	list_del(&dev->list);
-
 	__snd_device_disconnect(dev);
 	if (dev->ops->dev_free) {
 		if (dev->ops->dev_free(dev))
@@ -109,6 +108,7 @@ void snd_device_disconnect(struct snd_card *card, void *device_data)
 
 	if (snd_BUG_ON(!card || !device_data))
 		return;
+	guard(mutex)(&card->devices_mutex);
 	dev = look_for_dev(card, device_data);
 	if (dev)
 		__snd_device_disconnect(dev);
@@ -133,12 +133,23 @@ void snd_device_free(struct snd_card *card, void *device_data)
 	
 	if (snd_BUG_ON(!card || !device_data))
 		return;
+	mutex_lock(&card->devices_mutex);
 	dev = look_for_dev(card, device_data);
-	if (dev)
-		__snd_device_free(dev);
-	else
+	if (!dev) {
+		mutex_unlock(&card->devices_mutex);
 		dev_dbg(card->dev, "device free %p (from %pS), not found\n",
 			device_data, __builtin_return_address(0));
+		return;
+	}
+	list_del(&dev->list);
+	mutex_unlock(&card->devices_mutex);
+
+	__snd_device_disconnect(dev);
+	if (dev->ops->dev_free) {
+		if (dev->ops->dev_free(dev))
+			dev_err(dev->card->dev, "device free failure\n");
+	}
+	kfree(dev);
 }
 EXPORT_SYMBOL(snd_device_free);
 
@@ -174,6 +185,7 @@ int snd_device_register(struct snd_card *card, void *device_data)
 
 	if (snd_BUG_ON(!card || !device_data))
 		return -ENXIO;
+	guard(mutex)(&card->devices_mutex);
 	dev = look_for_dev(card, device_data);
 	if (dev)
 		return __snd_device_register(dev);
@@ -193,6 +205,7 @@ int snd_device_register_all(struct snd_card *card)
 	
 	if (snd_BUG_ON(!card))
 		return -ENXIO;
+	guard(mutex)(&card->devices_mutex);
 	list_for_each_entry(dev, &card->devices, list) {
 		err = __snd_device_register(dev);
 		if (err < 0)
@@ -211,8 +224,23 @@ void snd_device_disconnect_all(struct snd_card *card)
 
 	if (snd_BUG_ON(!card))
 		return;
-	list_for_each_entry_reverse(dev, &card->devices, list)
+
+	for (;;) {
+		struct snd_device *iter;
+
+		dev = NULL;
+		mutex_lock(&card->devices_mutex);
+		list_for_each_entry_reverse(iter, &card->devices, list) {
+			if (iter->state == SNDRV_DEV_REGISTERED) {
+				dev = iter;
+				break;
+			}
+		}
+		mutex_unlock(&card->devices_mutex);
+		if (!dev)
+			return;
 		__snd_device_disconnect(dev);
+	}
 }
 
 /*
@@ -221,19 +249,29 @@ void snd_device_disconnect_all(struct snd_card *card)
  */
 void snd_device_free_all(struct snd_card *card)
 {
-	struct snd_device *dev, *next;
+	struct snd_device *dev, *iter;
+	int pass;
 
 	if (snd_BUG_ON(!card))
 		return;
-	list_for_each_entry_safe_reverse(dev, next, &card->devices, list) {
-		/* exception: free ctl and lowlevel stuff later */
-		if (dev->type == SNDRV_DEV_CONTROL ||
-		    dev->type == SNDRV_DEV_LOWLEVEL)
-			continue;
-		__snd_device_free(dev);
-	}
 
-	/* free all */
-	list_for_each_entry_safe_reverse(dev, next, &card->devices, list)
-		__snd_device_free(dev);
+	for (pass = 0; pass < 2; pass++) {
+		for (;;) {
+			dev = NULL;
+			mutex_lock(&card->devices_mutex);
+			list_for_each_entry_reverse(iter, &card->devices, list) {
+				if (pass == 0 && (iter->type == SNDRV_DEV_CONTROL ||
+						  iter->type == SNDRV_DEV_LOWLEVEL))
+					continue;
+				dev = iter;
+				break;
+			}
+			if (dev)
+				list_del(&dev->list);
+			mutex_unlock(&card->devices_mutex);
+			if (!dev)
+				break;
+			__snd_device_free(dev);
+		}
+	}
 }
