@@ -1376,9 +1376,22 @@ static noinline int btrfs_ioctl_subvol_setflags(struct file *file,
 		goto out_drop_write;
 	}
 
+	/*
+	 * Subvolume and snapshot creation hold subvol_sem for read for the
+	 * whole operation, including a transaction commit.  Check for a no-op
+	 * under the read lock first so that such requests neither wait for
+	 * creation to finish nor block new creations behind a queued writer.
+	 */
+	down_read(&fs_info->subvol_sem);
+	if (!!(flags & BTRFS_SUBVOL_RDONLY) == btrfs_root_readonly(root)) {
+		up_read(&fs_info->subvol_sem);
+		goto out_drop_write;
+	}
+	up_read(&fs_info->subvol_sem);
+
 	down_write(&fs_info->subvol_sem);
 
-	/* nothing to do */
+	/* The flag may have changed while subvol_sem was not held, recheck. */
 	if (!!(flags & BTRFS_SUBVOL_RDONLY) == btrfs_root_readonly(root))
 		goto out_drop_sem;
 
