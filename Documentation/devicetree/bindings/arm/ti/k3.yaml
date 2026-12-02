@@ -187,6 +187,7 @@ properties:
           - enum:
               - toradex,aquila-am69-clover   # Aquila AM69 Module on Clover Board
               - toradex,aquila-am69-dev      # Aquila AM69 Module on Aquila Development Board
+              - toradex,aquila-am69-lotus    # Aquila AM69 Module on Lotus Board
           - const: toradex,aquila-am69       # Aquila AM69 Module
           - const: ti,j784s4
 
