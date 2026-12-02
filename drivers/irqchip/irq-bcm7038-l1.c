@@ -48,6 +48,7 @@ struct bcm7038_l1_chip {
 };
 
 struct bcm7038_l1_cpu {
+	unsigned int		parent_irq;
 	void __iomem		*map_base;
 	u32			mask_cache[];
 };
@@ -267,6 +268,7 @@ static int bcm7038_l1_init_one(struct device_node *dn, unsigned int idx,
 	if (of_property_read_bool(dn, "brcm,irq-can-wake"))
 		enable_irq_wake(parent_irq);
 
+	cpu->parent_irq = parent_irq;
 	irq_set_chained_handler_and_data(parent_irq, bcm7038_l1_irq_handle,
 					 intc);
 
@@ -408,7 +410,7 @@ static int bcm7038_l1_probe(struct platform_device *pdev, struct device_node *pa
 			if (idx)
 				break;
 			pr_err("failed to remap intc L1 registers\n");
-			goto out_free;
+			goto out_unmap;
 		}
 	}
 
@@ -440,12 +442,18 @@ out_unmap:
 		struct bcm7038_l1_cpu *cpu = intc->cpus[idx];
 
 		if (cpu) {
+			if (cpu->parent_irq) {
+				irq_set_chained_handler_and_data(cpu->parent_irq, NULL, NULL);
+				synchronize_irq(cpu->parent_irq);
+				if (of_property_read_bool(dn, "brcm,irq-can-wake"))
+					disable_irq_wake(cpu->parent_irq);
+				irq_dispose_mapping(cpu->parent_irq);
+			}
 			if (cpu->map_base)
 				iounmap(cpu->map_base);
 			kfree(cpu);
 		}
 	}
-out_free:
 	kfree(intc);
 	return ret;
 }
