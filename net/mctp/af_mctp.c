@@ -729,9 +729,8 @@ static int mctp_sk_hash(struct sock *sk)
 		struct mctp_sock *mex =
 			container_of(existing, struct mctp_sock, sk);
 
-		bool same_peer = (mex->bind_peer_set && msk->bind_peer_set &&
-				  mex->bind_peer_addr == msk->bind_peer_addr) ||
-				 (!mex->bind_peer_set && !msk->bind_peer_set);
+		bool same_peer = (mex->bind_peer_set ? mex->bind_peer_addr :
+				  MCTP_ADDR_ANY) == remote;
 
 		if (mex->bind_type == msk->bind_type &&
 		    mex->bind_local_addr == msk->bind_local_addr && same_peer &&
