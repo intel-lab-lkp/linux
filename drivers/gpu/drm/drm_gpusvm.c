@@ -1888,6 +1888,17 @@ retry:
 			if (drm_gpusvm_pages_valid(gpusvm, &svm_pages[p]))
 				continue;
 
+			/*
+			 * HMM may refresh notifier_seq after invalidation, leaving stale
+			 * inline storage. Clear it and retry to allocate a DMA array.
+			 */
+			if (svm_pages[p].flags.inline_dma_mapping) {
+				__drm_gpusvm_free_pages(gpusvm, &svm_pages[p]);
+				drm_gpusvm_notifier_unlock(gpusvm);
+				kvfree(pfns);
+				goto retry;
+			}
+
 			err = drm_gpusvm_dma_map_pages(gpusvm, &svm_pages[p], pfns,
 						       npages, ctx, dma_dir);
 			if (err) {
