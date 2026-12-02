@@ -2126,6 +2126,13 @@ static int ucsi_init(struct ucsi *ucsi)
 	for (i = 0; i < ucsi->cap.num_connectors; i++)
 		lockdep_register_key(&connector[i].lock_key);
 
+	/* Enable all supported notifications */
+	ntfy = ucsi_get_supported_notifications(ucsi);
+	command = UCSI_SET_NOTIFICATION_ENABLE | ntfy;
+	ret = ucsi_send_command(ucsi, command, NULL, 0);
+	if (ret < 0)
+		goto err_unregister;
+
 	/* Register all connectors */
 	for (i = 0; i < ucsi->cap.num_connectors; i++) {
 		connector[i].num = i + 1;
@@ -2135,20 +2142,12 @@ static int ucsi_init(struct ucsi *ucsi)
 	}
 
 	/*
-	 * Set ucsi->connector before enabling notifications. A connector
-	 * change event can be handled as soon as the notifications are
-	 * enabled below, and ucsi_connector_change() indexes into
+	 * Set ucsi->connector before setting ucsi->ntfy. A connector
+	 * change event can be handled as soon as ucsi->ntfy is updated
+	 * below, and ucsi_connector_change() indexes into
 	 * ucsi->connector, so it must not be NULL at that point.
 	 */
 	ucsi->connector = connector;
-
-	/* Enable all supported notifications */
-	ntfy = ucsi_get_supported_notifications(ucsi);
-	command = UCSI_SET_NOTIFICATION_ENABLE | ntfy;
-	ret = ucsi_send_command(ucsi, command, NULL, 0);
-	if (ret < 0)
-		goto err_unregister;
-
 	ucsi->ntfy = ntfy;
 
 	mutex_lock(&ucsi->ppm_lock);
