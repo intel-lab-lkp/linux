@@ -346,6 +346,20 @@ static void devm_usb_phy_release2(struct device *dev, void *_res)
 	usb_put_phy(res->phy);
 }
 
+/*
+ * The struct usb_phy belongs to the PHY driver, which usually allocates it
+ * with devm and frees it on unbind. Link the consumer to the PHY device so
+ * that the driver core unbinds the consumer, and thus drops its reference,
+ * before the PHY driver goes away. The link is dropped when the consumer is
+ * unbound, together with the devres entry holding the reference.
+ */
+static void usb_phy_link_consumer(struct device *dev, struct usb_phy *phy)
+{
+	if (!device_link_add(dev, phy->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+		dev_dbg(dev, "failed to create device link to %s\n",
+			dev_name(phy->dev));
+}
+
 static void usb_charger_init(struct usb_phy *usb_phy)
 {
 	usb_phy->chg_type = UNKNOWN_TYPE;
@@ -450,7 +464,8 @@ static int usb_add_extcon(struct usb_phy *x)
  *
  * Gets the phy using usb_get_phy(), and associates a device with it using
  * devres. On driver detach, release function is invoked on the devres data,
- * then, devres data is freed.
+ * then, devres data is freed. The device is also linked to the phy device,
+ * so that it is unbound before the phy driver.
  *
  * For use by USB host and peripheral drivers.
  */
@@ -466,6 +481,7 @@ struct usb_phy *devm_usb_get_phy(struct device *dev, enum usb_phy_type type)
 	if (!IS_ERR(phy)) {
 		*ptr = phy;
 		devres_add(dev, ptr);
+		usb_phy_link_consumer(dev, phy);
 	} else
 		devres_free(ptr);
 
@@ -520,7 +536,8 @@ EXPORT_SYMBOL_GPL(usb_get_phy);
  * -EPROBE_DEFER if the device is not yet loaded. While at that, it
  * also associates the device with
  * the phy using devres. On driver detach, release function is invoked
- * on the devres data, then, devres data is freed.
+ * on the devres data, then, devres data is freed. The device is also
+ * linked to the phy device, so that it is unbound before the phy driver.
  *
  * For use by peripheral drivers for devices related to a phy,
  * such as a charger.
@@ -562,6 +579,9 @@ struct  usb_phy *devm_usb_get_phy_by_node(struct device *dev,
 
 err1:
 	spin_unlock_irqrestore(&phy_lock, flags);
+
+	if (!IS_ERR(phy))
+		usb_phy_link_consumer(dev, phy);
 
 err0:
 
