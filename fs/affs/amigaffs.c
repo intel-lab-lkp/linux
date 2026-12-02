@@ -178,6 +178,7 @@ affs_remove_link(struct dentry *dentry)
 		retval = affs_remove_hash(dir, link_bh);
 		if (retval) {
 			affs_unlock_dir(dir);
+			iput(dir);
 			goto done;
 		}
 		mark_buffer_dirty(link_bh);
@@ -186,6 +187,7 @@ affs_remove_link(struct dentry *dentry)
 		retval = affs_insert_hash(dir, bh);
 		if (retval) {
 			affs_unlock_dir(dir);
+			iput(dir);
 			goto done;
 		}
 		mark_buffer_dirty(bh);
