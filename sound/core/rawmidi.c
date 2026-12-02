@@ -1969,6 +1969,8 @@ static void snd_rawmidi_free_substreams(struct snd_rawmidi_str *stream)
 	while (!list_empty(&stream->substreams)) {
 		substream = list_entry(stream->substreams.next, struct snd_rawmidi_substream, list);
 		list_del(&substream->list);
+		if (substream->opened)
+			continue;
 		kfree(substream);
 	}
 }
@@ -1978,6 +1980,9 @@ int snd_rawmidi_free(struct snd_rawmidi *rmidi)
 {
 	if (!rmidi)
 		return 0;
+	if (rmidi->streams[SNDRV_RAWMIDI_STREAM_INPUT].substream_opened ||
+	    rmidi->streams[SNDRV_RAWMIDI_STREAM_OUTPUT].substream_opened)
+		return -EBUSY;
 
 	snd_info_free_entry(rmidi->proc_entry);
 	rmidi->proc_entry = NULL;
