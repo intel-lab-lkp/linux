@@ -3010,12 +3010,13 @@ static void kvm_vcpu_ioctl_x86_get_vcpu_events(struct kvm_vcpu *vcpu,
 	memset(events, 0, sizeof(*events));
 
 	/*
-	 * The API doesn't provide the instruction length for software
-	 * exceptions, so don't report them. As long as the guest RIP
-	 * isn't advanced, we should expect to encounter the exception
-	 * again.
+	 * The API doesn't provide the instruction length that software
+	 * exceptions and INT1 need, so don't report them. As long as the
+	 * guest RIP isn't advanced, we should expect to encounter the
+	 * exception again.
 	 */
-	if (!kvm_exception_is_soft(ex->vector)) {
+	if (!kvm_exception_is_soft(ex->vector) &&
+	    ex->event_type != EVENT_TYPE_PRIV_SWEXC) {
 		events->exception.injected = ex->injected;
 		events->exception.pending = ex->pending;
 		/*

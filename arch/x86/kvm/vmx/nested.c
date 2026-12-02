@@ -3970,12 +3970,17 @@ static void vmcs12_save_pending_event(struct kvm_vcpu *vcpu,
 		nr = vcpu->arch.exception.vector;
 		idt_vectoring = nr | VECTORING_INFO_VALID_MASK;
 
-		if (kvm_exception_is_soft(nr)) {
+		if (vcpu->arch.exception.event_type == EVENT_TYPE_PRIV_SWEXC) {
+			vmcs12->vm_exit_instruction_len =
+				vcpu->arch.event_exit_inst_len;
+			idt_vectoring |= INTR_TYPE_PRIV_SW_EXCEPTION;
+		} else if (kvm_exception_is_soft(nr)) {
 			vmcs12->vm_exit_instruction_len =
 				vcpu->arch.event_exit_inst_len;
 			idt_vectoring |= INTR_TYPE_SOFT_EXCEPTION;
-		} else
+		} else {
 			idt_vectoring |= INTR_TYPE_HARD_EXCEPTION;
+		}
 
 		if (vcpu->arch.exception.has_error_code) {
 			idt_vectoring |= VECTORING_INFO_DELIVER_CODE_MASK;
@@ -4085,7 +4090,9 @@ static void nested_vmx_inject_exception_vmexit(struct kvm_vcpu *vcpu)
 		intr_info |= INTR_INFO_DELIVER_CODE_MASK;
 	}
 
-	if (kvm_exception_is_soft(ex->vector))
+	if (ex->event_type == EVENT_TYPE_PRIV_SWEXC)
+		intr_info |= INTR_TYPE_PRIV_SW_EXCEPTION;
+	else if (kvm_exception_is_soft(ex->vector))
 		intr_info |= INTR_TYPE_SOFT_EXCEPTION;
 	else
 		intr_info |= INTR_TYPE_HARD_EXCEPTION;
