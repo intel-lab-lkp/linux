@@ -260,6 +260,17 @@ struct link_free {
 	};
 };
 
+/*
+ * Payload location handed from obj_malloc() to obj_write().  @off is past
+ * the inline handle for !ZsHugePage() zspages and may equal PAGE_SIZE, in
+ * which case the payload starts at offset 0 of get_next_zpdesc(@zpdesc).
+ * Valid only while the zspage is pinned or unpublished.
+ */
+struct obj_loc {
+	struct zpdesc *zpdesc;
+	unsigned long off;
+};
+
 static struct kmem_cache *zspage_cachep;
 
 struct zs_pool {
@@ -1184,19 +1195,10 @@ void zs_obj_read_sg_end(struct zs_pool *pool, const struct zs_handle *handle)
 }
 EXPORT_SYMBOL_GPL(zs_obj_read_sg_end);
 
-static void obj_write(struct size_class *class, struct zspage *zspage,
-		      unsigned long obj, const void *src, size_t size)
+/* Always inlined so (zpdesc, off) stay in registers across zs_store(). */
+static __always_inline void obj_write(struct zpdesc *zpdesc, unsigned long off,
+				      const void *src, size_t size)
 {
-	struct zpdesc *zpdesc;
-	unsigned long off;
-	unsigned int obj_idx;
-
-	obj_to_location(obj, &zpdesc, &obj_idx);
-	off = offset_in_page(class->size * obj_idx);
-
-	if (!ZsHugePage(zspage))
-		off += ZS_HANDLE_SIZE;
-
 	if (off + size <= PAGE_SIZE) {
 		/* this object is contained entirely within a page */
 		void *dst = kmap_local_zpdesc(zpdesc);
@@ -1235,19 +1237,20 @@ size_t zs_huge_class_size(struct zs_pool *pool)
 }
 EXPORT_SYMBOL_GPL(zs_huge_class_size);
 
-static unsigned long obj_malloc(struct zs_pool *pool,
-				struct zspage *zspage, struct zs_handle *handle)
+/* Always inlined so @loc folds at compile time (NULL in migrate_zspage()). */
+static __always_inline unsigned long obj_malloc(struct size_class *class,
+						struct zspage *zspage,
+						struct zs_handle *handle,
+						struct obj_loc *loc)
 {
 	int i, nr_zpdesc, offset;
 	unsigned long obj;
 	struct link_free *link;
-	struct size_class *class;
-
 	struct zpdesc *m_zpdesc;
-	unsigned long m_offset;
+	unsigned long m_offset, payload_off;
 	void *vaddr;
 
-	class = pool->size_class[zspage->class];
+	VM_WARN_ON_ONCE(class->index != zspage->class);
 	obj = get_freeobj(zspage);
 
 	offset = obj * class->size;
@@ -1261,18 +1264,26 @@ static unsigned long obj_malloc(struct zs_pool *pool,
 	vaddr = kmap_local_zpdesc(m_zpdesc);
 	link = (struct link_free *)vaddr + m_offset / sizeof(*link);
 	set_freeobj(zspage, link->next >> OBJ_TAG_BITS);
-	if (likely(!ZsHugePage(zspage)))
+	if (likely(!ZsHugePage(zspage))) {
 		/* record handle in the header of allocated chunk */
 		link->handle = (unsigned long)handle | OBJ_ALLOCATED_TAG;
-	else
+		payload_off = m_offset + ZS_HANDLE_SIZE;
+	} else {
 		zspage->first_zpdesc->handle =
 			(unsigned long)handle | OBJ_ALLOCATED_TAG;
+		payload_off = m_offset;
+	}
 
 	kunmap_local(vaddr);
 	mod_zspage_inuse(zspage, 1);
 
 	obj = location_to_obj(m_zpdesc, obj, zspage->class);
 	record_obj(handle, obj);
+
+	if (loc) {
+		loc->zpdesc = m_zpdesc;
+		loc->off = payload_off;
+	}
 
 	return obj;
 }
@@ -1289,7 +1300,7 @@ static noinline int zs_store_slow(struct zs_pool *pool,
 {
 	struct size_class *class = lookup_size_class(pool, size);
 	struct zspage *zspage;
-	unsigned long obj;
+	struct obj_loc loc;
 	int newfg;
 
 	zspage = alloc_zspage(pool, class, gfp, nid);
@@ -1301,8 +1312,8 @@ static noinline int zs_store_slow(struct zs_pool *pool,
 	 * can allocate the object and copy data before taking class->lock
 	 * and without zspage_read_lock().
 	 */
-	obj = obj_malloc(pool, zspage, handle);
-	obj_write(class, zspage, obj, src, size);
+	obj_malloc(class, zspage, handle, &loc);
+	obj_write(loc.zpdesc, loc.off, src, size);
 
 	spin_lock(&class->lock);
 	newfg = get_fullness_group(class, zspage);
@@ -1339,7 +1350,6 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 	     size_t size, gfp_t gfp, const int nid)
 {
 	struct size_class *class;
-	unsigned long obj;
 	struct zspage *zspage;
 
 	if (WARN_ON_ONCE(!valid_unallocated_handle(handle)))
@@ -1357,14 +1367,16 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 	spin_lock(&class->lock);
 	zspage = find_get_zspage(class);
 	if (likely(zspage)) {
-		obj = obj_malloc(pool, zspage, handle);
+		struct obj_loc loc;
+
+		obj_malloc(class, zspage, handle, &loc);
 		/* Now move the zspage to another fullness group, if required */
 		fix_fullness_group(class, zspage);
 		class_stat_add(class, ZS_OBJS_INUSE, 1);
 		zspage_read_lock(zspage);
 		spin_unlock(&class->lock);
 
-		obj_write(class, zspage, obj, src, size);
+		obj_write(loc.zpdesc, loc.off, src, size);
 		zspage_read_unlock(zspage);
 		return 0;
 	}
@@ -1670,7 +1682,7 @@ static void migrate_zspage(struct zs_pool *pool, struct zspage *src_zspage,
 		}
 
 		used_obj = handle_to_obj(handle);
-		free_obj = obj_malloc(pool, dst_zspage, handle);
+		free_obj = obj_malloc(class, dst_zspage, handle, NULL);
 		zs_object_copy(class, free_obj, used_obj);
 		obj_idx++;
 		obj_free(class->size, used_obj);
