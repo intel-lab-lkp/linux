@@ -189,7 +189,8 @@
  * L1:	LEA	8(%RSP), %RSP
  * L2:	RET
  *
- * The C equivalent of the ASM sequence below is:
+ * The C equivalent of the ASM sequence in __FIXUP_INTR_SAFERET below (and
+ * __FIXUP_INTR_SAFERET_ALT further down) is:
  *
  *	if (ptr->RIP > L2)	// After RET?
  *		goto done;
@@ -204,18 +205,11 @@
  * This ensures that this interrupt returns to the original return IP without
  * resuming the interrupted safe-RET sequence.
  */
-#define __FIXUP_INTR_SAFERET(name, ptr, rip_offs, rsp_offs)	\
-	cmpq	$(name)+5, rip_offs(ptr);			\
+#define __FIXUP_INTR_SAFERET(name, ip, fixup)			\
+	cmpq	$(name)+5, ip;					\
 	ja	2f;						\
-	cmpq	$(name), rip_offs(ptr);				\
-	jb	2f;						\
-	jne	1f;						\
-	addq	$8, rsp_offs(ptr);				\
-	1:;							\
-	movq	rsp_offs(ptr), %rdx;				\
-	movq	(%rdx), %rdx;					\
-	movq	%rdx, rip_offs(ptr);				\
-	addq	$8, rsp_offs(ptr);				\
+	cmpq	$(name), ip;					\
+	jae	fixup;						\
 	2:
 
 
@@ -336,12 +330,27 @@
 #define UNTRAIN_RET_FROM_CALL \
 	__UNTRAIN_RET X86_FEATURE_ENTRY_IBPB, __stringify(RESET_CALL_DEPTH_FROM_CALL)
 
-.macro FIXUP_INTR_SAFERET pt_regs
+.macro __FIXUP_INTR_SAFERET_ALT rip:req, rsp:req, scratch:req
 #ifdef CONFIG_MITIGATION_SRSO
 	ALTERNATIVE_2 "", \
-	__stringify(__FIXUP_INTR_SAFERET(srso_safe_ret, \pt_regs, RIP+8, RSP+8)), X86_FEATURE_SRSO, \
-	__stringify(__FIXUP_INTR_SAFERET(srso_alias_safe_ret, \pt_regs, RIP+8, RSP+8)), X86_FEATURE_SRSO_ALIAS
+	__stringify(__FIXUP_INTR_SAFERET(srso_safe_ret, \rip, .Lfixup\@)), X86_FEATURE_SRSO, \
+	__stringify(__FIXUP_INTR_SAFERET(srso_alias_safe_ret, \rip, .Lfixup\@)), X86_FEATURE_SRSO_ALIAS
+	.subsection 1
+.Lfixup\@:
+	jne	1f
+	addq	$8, \rsp		/* Emulate LEA */
+1:	movq	\rsp, \scratch		/* Read original return IP */
+	movq	(\scratch), \scratch
+	movq	\scratch, \rip		/* Overwrite interrupt return IP */
+	addq	$8, \rsp		/* Emulate RET */
+	jmp	.Ldone\@
+	.previous
+.Ldone\@:
 #endif
+.endm
+
+.macro FIXUP_INTR_SAFERET pt_regs:req, scratch:req
+	__FIXUP_INTR_SAFERET_ALT (RIP+8)(\pt_regs), (RSP+8)(\pt_regs), \scratch
 .endm
 
 /*
@@ -350,12 +359,8 @@
  * The IRET frame at call site in asm_exc_nmi() starts at 8(%rsp) (NMI handler
  * users %rdx as a temp var so it pushes it on the stack on entry).
  */
-.macro FIXUP_NMI_INTR_SAFERET fptr
-#ifdef CONFIG_MITIGATION_SRSO
-	ALTERNATIVE_2 "", \
-	__stringify(__FIXUP_INTR_SAFERET(srso_safe_ret, \fptr, RIP-RIP+8, RSP-RIP+8)), X86_FEATURE_SRSO, \
-	__stringify(__FIXUP_INTR_SAFERET(srso_alias_safe_ret, \fptr, RIP-RIP+8, RSP-RIP+8)), X86_FEATURE_SRSO_ALIAS
-#endif
+.macro FIXUP_NMI_INTR_SAFERET fptr:req, scratch:req
+	__FIXUP_INTR_SAFERET_ALT (RIP-RIP+8)(\fptr), (RSP-RIP+8)(\fptr), \scratch
 .endm
 
 .macro CALL_DEPTH_ACCOUNT
