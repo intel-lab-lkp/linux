@@ -633,6 +633,12 @@ int pkcs7_sig_note_set_of_authattrs(void *context, size_t hdrlen,
 		return -EBADMSG;
 	}
 
+	/* Signed attributes must be DER [RFC5652 5.3]: no indefinite length */
+	if (*((const u8 *)value - hdrlen + 1) == 0x80) {
+		pr_warn("Indefinite-length AuthAttrs not permitted\n");
+		return -EBADMSG;
+	}
+
 	/* We need to switch the 'CONT 0' to a 'SET OF' when we digest */
 	sinfo->authattrs = value - hdrlen;
 	sinfo->authattrs_len = vlen + hdrlen;
