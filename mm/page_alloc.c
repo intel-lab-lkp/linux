@@ -4713,6 +4713,9 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
 		schedule_timeout_uninterruptible(1);
 	else
 		cond_resched();
+
+	/* Wait for any potential call_rcu memory freers */
+	rcu_barrier();
 out:
 	/* Before OOM, exhaust highatomic_reserve */
 	if (!ret)
