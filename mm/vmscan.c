@@ -3236,11 +3236,12 @@ static void reset_ctrl_pos(struct lruvec *lruvec, int type, bool carryover)
 	}
 }
 
-static bool positive_ctrl_err(struct ctrl_pos *sp, struct ctrl_pos *pv)
+static bool should_reclaim(struct ctrl_pos *sp, struct ctrl_pos *pv)
 {
 	/*
-	 * Return true if the PV has a limited number of refaults or a lower
-	 * refaulted/total than the SP.
+	 * Return true if the candidate (PV) is worth reclaiming: it has a
+	 * limited number of refaults, or a lower refaulted/total than the
+	 * current position (SP).
 	 */
 	return pv->refaulted < MIN_LRU_BATCH ||
 	       pv->refaulted * (sp->total + MIN_LRU_BATCH) * sp->gain <=
@@ -4870,7 +4871,7 @@ static int get_tier_idx(struct lruvec *lruvec, int type)
 	read_ctrl_pos(lruvec, type, LRU_TIER_MIN, LRU_TIER_MIN, 2, &sp);
 	for (tier = LRU_TIER_MIN + 1; tier <= LRU_TIER_MAX; tier++) {
 		read_ctrl_pos(lruvec, type, tier, tier, 3, &pv);
-		if (!positive_ctrl_err(&sp, &pv))
+		if (!should_reclaim(&sp, &pv))
 			break;
 	}
 
