@@ -3,6 +3,7 @@
 // Special handling for implicit feedback mode
 //
 
+#include <linux/cleanup.h>
 #include <linux/init.h>
 #include <linux/usb.h>
 #include <linux/usb/audio.h>
@@ -16,6 +17,7 @@
 #include "card.h"
 #include "helper.h"
 #include "pcm.h"
+#include "endpoint.h"
 #include "implicit.h"
 
 enum {
@@ -462,7 +464,8 @@ snd_usb_find_implicit_fb_sync_format(struct snd_usb_audio *chip,
 				     bool *fixed_rate)
 {
 	struct snd_usb_substream *subs;
-	const struct audioformat *fp, *sync_fmt = NULL;
+	struct snd_usb_endpoint *ep;
+	const struct audioformat *fp, *sync_fmt = NULL, *active_fmt = NULL;
 	int score, high_score;
 
 	/* Use the original audioformat as fallback for the shared altset */
@@ -474,6 +477,25 @@ snd_usb_find_implicit_fb_sync_format(struct snd_usb_audio *chip,
 				       target->fmt_type);
 	if (!subs)
 		goto end;
+
+	/*
+	 * If the shared sync endpoint is already open in a compatible format,
+	 * reuse that active audioformat instead of picking another altsetting
+	 * and failing endpoint_compatible() later.
+	 */
+	scoped_guard(mutex, &chip->mutex) {
+		ep = snd_usb_get_endpoint(chip, target->sync_ep);
+		if (ep && ep->opened && ep->cur_audiofmt &&
+		    match_endpoint_audioformats(subs, ep->cur_audiofmt,
+						params_rate(params),
+						params_channels(params),
+						params_format(params)))
+			active_fmt = ep->cur_audiofmt;
+	}
+	if (active_fmt) {
+		sync_fmt = active_fmt;
+		goto end;
+	}
 
 	high_score = 0;
 	list_for_each_entry(fp, &subs->fmt_list, list) {
