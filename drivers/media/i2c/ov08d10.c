@@ -45,8 +45,8 @@
 /* Analog gain controls from sensor */
 #define OV08D10_REG_ANALOG_GAIN		0x24
 #define	OV08D10_ANAL_GAIN_MIN		128
-#define	OV08D10_ANAL_GAIN_MAX		2047
-#define	OV08D10_ANAL_GAIN_STEP		1
+#define	OV08D10_ANAL_GAIN_MAX		2040
+#define	OV08D10_ANAL_GAIN_STEP		8
 
 /* Digital gain controls from sensor */
 #define OV08D10_REG_MWB_DGAIN_C		0x21
