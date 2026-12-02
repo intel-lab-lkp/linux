@@ -2792,6 +2792,20 @@ static int mpage_journal_page_buffers(handle_t *handle,
 	return ext4_journal_folio_buffers(handle, folio, len);
 }
 
+static int mpage_io_restart_fn(struct mpage_da_data *mpd)
+{
+	ext4_io_end_t *new_io_end;
+
+	ext4_io_submit(&mpd->io_submit);
+	new_io_end = ext4_init_io_end(mpd->inode, GFP_KERNEL);
+	if (!new_io_end)
+		return -ENOMEM;
+
+	ext4_put_io_end_defer(mpd->io_submit.io_end);
+	mpd->io_submit.io_end = new_io_end;
+	return 0;
+}
+
 /*
  * mpage_prepare_extent_to_map - find & lock contiguous range of dirty pages
  * 				 needing mapping, submit mapped pages
@@ -2865,8 +2879,17 @@ static int mpage_prepare_extent_to_map(struct mpage_da_data *mpd)
 				goto out;
 
 			if (handle) {
-				err = ext4_journal_ensure_credits(handle, bpp,
-								  0);
+				/*
+				 * Restarting the handle may wait for a commit,
+				 * which can wait for writeback of folios in our
+				 * pending bio or deferred io_end completion.
+				 * Submit pending bios and rotate io_end before
+				 * restarting so writeback can complete.
+				 */
+				err = ext4_journal_ensure_credits_fn(handle,
+								     bpp, bpp,
+								     0,
+								     mpage_io_restart_fn(mpd));
 				if (err < 0)
 					goto out;
 			}
