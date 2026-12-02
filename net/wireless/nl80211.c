@@ -1220,6 +1220,7 @@ static const struct nla_policy nl80211_policy[NUM_NL80211_ATTR] = {
 	[NL80211_ATTR_ASSOC_CIP] = { .type = NLA_FLAG },
 	[NL80211_ATTR_CIP_CAPABILITIES] = { .type = NLA_U8 },
 	[NL80211_ATTR_ASSOC_PROTECTED_TWT] = { .type = NLA_FLAG },
+	[NL80211_ATTR_SMD] = { .type = NLA_FLAG },
 };
 
 /* policy for the key attributes */
@@ -10215,6 +10216,12 @@ static int nl80211_new_station(struct sk_buff *skb, struct genl_info *info)
 
 	params.epp_peer =
 		nla_get_flag(info->attrs[NL80211_ATTR_EPP_PEER]);
+
+	params.smd_sta = nla_get_flag(info->attrs[NL80211_ATTR_SMD]);
+	if (!wiphy_ext_feature_isset(&rdev->wiphy,
+				     NL80211_EXT_FEATURE_SMD_SUPPORT) &&
+	    params.smd_sta)
+		return -EINVAL;
 
 	err = rdev_add_station(rdev, wdev, mac_addr, &params);
 	dev_put(params.vlan);

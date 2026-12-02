@@ -415,6 +415,9 @@
  *
  * Drivers can indicate userspace about the support for SMD (and ST) by setting
  * %NL80211_EXT_FEATURE_SMD_SUPPORT.
+ *
+ * Userspace indicate that the non-AP MLD has negotiated SMD with the AP MLD
+ * by setting %NL80211_ATTR_SMD in %NL80211_CMD_NEW_STATION.
  */
 
 /**
@@ -3355,6 +3358,9 @@ enum nl80211_commands {
  * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
  *	requires protected TWT support (flag attribute)
  *
+ * @NL80211_ATTR_SMD: Flag attribute to indicate that the station has negotiated
+ *	SMD.
+ *
  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
  * @NL80211_ATTR_MAX: highest attribute number currently defined
  * @__NL80211_ATTR_AFTER_LAST: internal use
@@ -3961,6 +3967,8 @@ enum nl80211_attrs {
 	NL80211_ATTR_CIP_CAPABILITIES,
 
 	NL80211_ATTR_ASSOC_PROTECTED_TWT,
+
+	NL80211_ATTR_SMD,
 
 	/* add attributes here, update the policy in nl80211.c */
 

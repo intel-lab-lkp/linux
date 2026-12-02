@@ -1920,6 +1920,7 @@ struct cfg80211_ttlm_params {
  * @link_sta_params: link related params.
  * @epp_peer: EPP peer indication
  * @nmi_mac: MAC address of the NMI station of the NAN peer
+ * @smd_sta: station has negotiated SMD
  */
 struct station_parameters {
 	struct net_device *vlan;
@@ -1948,6 +1949,7 @@ struct station_parameters {
 	struct link_station_parameters link_sta_params;
 	bool epp_peer;
 	const u8 *nmi_mac;
+	bool smd_sta;
 };
 
 /**
