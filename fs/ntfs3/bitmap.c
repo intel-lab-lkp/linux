@@ -1471,8 +1471,10 @@ int ntfs_trim_fs(struct ntfs_sb_info *sbi, struct fstrim_range *range)
 			}
 			if (len >= minlen) {
 				err = ntfs_discard(sbi, lcn, len);
-				if (err)
+				if (err) {
+					put_bh(bh);
 					goto out;
+				}
 				done += len;
 			}
 			len = 0;
