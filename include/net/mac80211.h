@@ -8332,4 +8332,22 @@ void ieee80211_get_st_ctx_done(struct ieee80211_vif *vif,
 	if (wdev)
 		cfg80211_notify_get_st_ctx_done(wdev, sta_addr, st_info);
 }
+
+/**
+ * ieee80211_notify_st_drain_completion - notify downlink drain completion for
+ *	an SMD station.
+ * @vif: virtual interface
+ * @sta_addr: non-AP MLD address the ST Draining is being completed
+ *
+ * Return: 0 if success, -EINVAL otherwise
+ */
+static inline
+void ieee80211_notify_st_drain_completion(struct ieee80211_vif *vif,
+					  const u8 *sta_addr)
+{
+	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
+
+	if (wdev)
+		cfg80211_notify_st_drain_completion(wdev, sta_addr);
+}
 #endif /* MAC80211_H */
