@@ -978,7 +978,8 @@ static enum fw_upload_err cc1352_prepare(struct fw_upload *fw_upload,
 	msleep(200);
 	flush_work(&bg->tx_work);
 
-	serdev_device_wait_until_sent(bg->sd, CC1352_BOOTLOADER_TIMEOUT);
+	serdev_device_wait_until_sent(bg->sd,
+				      msecs_to_jiffies(CC1352_BOOTLOADER_TIMEOUT));
 
 	WRITE_ONCE(bg->flashing_mode, true);
 
