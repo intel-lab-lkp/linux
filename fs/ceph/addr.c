@@ -754,6 +754,7 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 	struct ceph_file_info *fi = file ? file->private_data : NULL;
 	int got = 0, want = CEPH_CAP_FILE_CACHE;
 	struct ceph_netfs_request_data *priv;
+	struct ceph_rw_context *rw_ctx;
 	int ret = 0;
 
 	/* [DEPRECATED] Use PG_private_2 to mark folio being written to the cache. */
@@ -775,7 +776,22 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 		 * ceph_read_iter() and ceph_filemap_fault() hold caps and
 		 * register an rw context before entering the page cache.
 		 */
-		if (ceph_find_rw_context(fi)) {
+		rw_ctx = ceph_find_rw_context(fi);
+		if (rw_ctx) {
+			/*
+			 * ceph_filemap_fault() may hold Fr only.  Then read
+			 * just the folio that faulted, not ahead of it: no
+			 * revoke of Fc would drop the folios read ahead when
+			 * another client writes the file, and once we get
+			 * Fc and Fb a buffered write would write them back
+			 * stale over that client's data.
+			 */
+			if (rreq->origin == NETFS_READAHEAD &&
+			    !(rw_ctx->caps & (CEPH_CAP_FILE_CACHE |
+					      CEPH_CAP_FILE_LAZYIO))) {
+				ret = -EACCES;
+				goto out;
+			}
 			rreq->netfs_priv = priv;
 			return 0;
 		}
