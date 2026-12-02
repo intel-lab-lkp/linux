@@ -1053,6 +1053,9 @@ void ibmphp_free_ebda_hpc_queue(void)
 		}
 		free_ebda_hpc(controller);
 	}
+
+	kfree(hpc_list_ptr);
+	hpc_list_ptr = NULL;
 }
 
 void ibmphp_free_ebda_pci_rsrc_queue(void)
