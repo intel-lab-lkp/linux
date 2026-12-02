@@ -11189,6 +11189,13 @@ F:	Documentation/devicetree/bindings/iio/adc/gehc,pmc-adc.yaml
 F:	drivers/iio/adc/gehc-pmc-adc.c
 F:	include/dt-bindings/iio/adc/gehc,pmc-adc.h
 
+GEEK SZITMAN SUPERCAMERA DRIVER
+M:	Amaury Barral <useeplus.l4qli@passmail.net>
+M:	Hadrien Barral <hadrien.barral@univ-eiffel.fr>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	drivers/media/usb/supercamera/
+
 GEMINI CRYPTO DRIVER
 M:	Corentin Labbe <clabbe@baylibre.com>
 L:	linux-crypto@vger.kernel.org

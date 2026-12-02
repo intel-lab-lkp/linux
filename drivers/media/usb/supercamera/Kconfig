@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_SUPERCAMERA
+	tristate "Geek szitman supercamera support"
+	depends on VIDEO_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  This is a video4linux2 driver for USB cameras using the proprietary
+	  'com.useeplus.protocol' protocol, such as the Geek szitman
+	  supercamera endoscope.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called supercamera.
