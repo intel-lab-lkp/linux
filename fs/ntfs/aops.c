@@ -24,10 +24,13 @@ static void ntfs_iomap_read_end_io(struct bio *bio)
 	bio_for_each_folio_all(iter, bio) {
 		struct folio *folio = iter.folio;
 		struct ntfs_inode *ni = NTFS_I(folio->mapping->host);
+		unsigned long flags;
 		s64 init_size;
 		loff_t pos = folio_pos(folio);
 
+		read_lock_irqsave(&ni->size_lock, flags);
 		init_size = ni->initialized_size;
+		read_unlock_irqrestore(&ni->size_lock, flags);
 		if (pos + iter.offset < init_size &&
 		    pos + iter.offset + iter.length > init_size)
 			folio_zero_segment(folio, offset_in_folio(folio, init_size),
