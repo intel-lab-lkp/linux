@@ -888,7 +888,7 @@ static void zap_range(struct madvise_behavior *madv_behavior,
 static long madvise_dontneed_single_vma(struct madvise_behavior *madv_behavior)
 
 {
-	zap_range(madv_behavior, 0);
+	zap_range(madv_behavior, ZAP_FLAG_ZERO_PARTIAL_THP);
 	return 0;
 }
 

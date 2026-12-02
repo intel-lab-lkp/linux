@@ -281,6 +281,9 @@ static inline int mmap_file(struct file *file, struct vm_area_struct *vma)
 
 /* unmap_vmas is in mm/memory.c */
 void unmap_vmas(struct mmu_gather *tlb, struct unmap_desc *unmap);
+/* clear_contig_highpages is in mm/memory.c */
+void clear_contig_highpages(struct page *page, unsigned long addr,
+			    unsigned int nr_pages);
 
 #ifdef CONFIG_MMU
 

@@ -2623,6 +2623,75 @@ bool zap_huge_pmd(struct mmu_gather *tlb, struct vm_area_struct *vma,
 	return true;
 }
 
+/*
+ * MADV_DONTNEED on [addr, end), part of a PMD-mapped THP: zero it in place
+ * instead of splitting the PMD, and queue the THP for the deferred split
+ * shrinker, which frees the zeroed pages once the THP is underused. Return
+ * false if the caller must split the PMD and zap the range instead.
+ */
+bool zero_huge_pmd_range(struct vm_area_struct *vma, pmd_t *pmd,
+			 unsigned long addr, unsigned long end)
+{
+	unsigned long haddr = addr & HPAGE_PMD_MASK;
+	struct folio *folio;
+	spinlock_t *ptl;
+	pmd_t orig_pmd;
+	bool ret;
+
+	/* With max_ptes_none at 511, no THP is ever underused. */
+	if (!READ_ONCE(split_underused_thp) ||
+	    khugepaged_max_ptes_none == HPAGE_PMD_NR - 1)
+		return false;
+
+	if ((vma->vm_flags & VM_MTE) || userfaultfd_armed(vma) ||
+	    mm_forbids_zeropage(vma->vm_mm))
+		return false;
+
+	ptl = pmd_trans_huge_lock(pmd, vma);
+	if (!ptl)
+		return false;
+	orig_pmd = pmdp_get(pmd);
+	if (is_huge_zero_pmd(orig_pmd)) {
+		spin_unlock(ptl);
+		return true;
+	}
+
+	folio = pmd_present(orig_pmd) ?
+		vm_normal_folio_pmd(vma, haddr, orig_pmd) : NULL;
+	if (!folio || !folio_test_anon(folio) ||
+	    !PageAnonExclusive(&folio->page) || folio_test_mlocked(folio) ||
+	    folio_contain_hwpoisoned_page(folio) ||
+	    folio_ref_count(folio) != folio_expected_ref_count(folio) ||
+	    !folio_trylock(folio)) {
+		spin_unlock(ptl);
+		return false;
+	}
+	folio_get(folio);
+	spin_unlock(ptl);
+
+	flush_cache_range(vma, addr, end);
+	clear_contig_highpages(folio_page(folio, (addr - haddr) >> PAGE_SHIFT),
+			       addr, (end - addr) >> PAGE_SHIFT);
+
+	/*
+	 * Mark the PMD dirty, and soft-dirty, as a write through it would. If
+	 * the PMD was split meanwhile, let the caller zap the range instead.
+	 */
+	ptl = pmd_lock(vma->vm_mm, pmd);
+	orig_pmd = pmdp_get(pmd);
+	ret = pmd_present(orig_pmd) && pmd_trans_huge(orig_pmd) &&
+	      pmd_folio(orig_pmd) == folio;
+	if (ret) {
+		touch_pmd(vma, haddr, pmd, true);
+		deferred_split_folio(folio, false);
+	}
+	spin_unlock(ptl);
+
+	folio_unlock(folio);
+	folio_put(folio);
+	return ret;
+}
+
 #ifndef pmd_move_must_withdraw
 static inline int pmd_move_must_withdraw(spinlock_t *new_pmd_ptl,
 					 spinlock_t *old_pmd_ptl,

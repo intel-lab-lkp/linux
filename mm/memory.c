@@ -2112,9 +2112,15 @@ static inline unsigned long zap_pmd_range(struct mmu_gather *tlb,
 	do {
 		next = pmd_addr_end(addr, end);
 		if (pmd_is_huge(*pmd)) {
-			if (next - addr != HPAGE_PMD_SIZE)
+			if (next - addr != HPAGE_PMD_SIZE) {
+				if (details &&
+				    (details->zap_flags & ZAP_FLAG_ZERO_PARTIAL_THP) &&
+				    zero_huge_pmd_range(vma, pmd, addr, next)) {
+					addr = next;
+					continue;
+				}
 				__split_huge_pmd(vma, pmd, addr, false);
-			else if (zap_huge_pmd(tlb, vma, pmd, addr)) {
+			} else if (zap_huge_pmd(tlb, vma, pmd, addr)) {
 				addr = next;
 				continue;
 			}
@@ -7674,8 +7680,8 @@ static inline int process_huge_page(
 	return 0;
 }
 
-static void clear_contig_highpages(struct page *page, unsigned long addr,
-				   unsigned int nr_pages)
+void clear_contig_highpages(struct page *page, unsigned long addr,
+			    unsigned int nr_pages)
 {
 	unsigned int i, count;
 	/*
