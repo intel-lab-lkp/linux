@@ -12,6 +12,7 @@
 
 #include <linux/fs.h>
 #include <linux/pci.h>
+#include <linux/range.h>
 #include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/vfio.h>
@@ -126,66 +127,41 @@ VFIO_IORDWR(16)
 VFIO_IORDWR(32)
 VFIO_IORDWR(64)
 
-/*
- * Read or write from an __iomem region (MMIO or I/O port) with an excluded
- * range which is inaccessible.  The excluded range drops writes and fills
- * reads with -1.  This is intended for handling MSI-X vector tables and
- * leftover space for ROM BARs.
- */
+/* Read or write from an __iomem region (MMIO or I/O port) */
 ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 			       void __iomem *io, char __user *buf,
-			       loff_t off, size_t count, size_t x_start,
-			       size_t x_end, bool iswrite,
+			       loff_t off, size_t count, bool iswrite,
 			       enum vfio_pci_io_width max_width)
 {
 	ssize_t done = 0;
 	int ret;
 
 	while (count) {
-		size_t fillable, filled;
+		size_t filled;
 
-		if (off < x_start)
-			fillable = min(count, (size_t)(x_start - off));
-		else if (off >= x_end)
-			fillable = count;
-		else
-			fillable = 0;
-
-		if (fillable >= 8 && !(off % 8) && max_width >= 8) {
+		if (count >= 8 && !(off % 8) && max_width >= 8) {
 			ret = vfio_pci_iordwr64(vdev, iswrite, test_mem,
 						io, buf, off, &filled);
 			if (ret)
 				return ret;
 
-		} else if (fillable >= 4 && !(off % 4) && max_width >= 4) {
+		} else if (count >= 4 && !(off % 4) && max_width >= 4) {
 			ret = vfio_pci_iordwr32(vdev, iswrite, test_mem,
 						io, buf, off, &filled);
 			if (ret)
 				return ret;
 
-		} else if (fillable >= 2 && !(off % 2) && max_width >= 2) {
+		} else if (count >= 2 && !(off % 2) && max_width >= 2) {
 			ret = vfio_pci_iordwr16(vdev, iswrite, test_mem,
 						io, buf, off, &filled);
 			if (ret)
 				return ret;
 
-		} else if (fillable) {
+		} else {
 			ret = vfio_pci_iordwr8(vdev, iswrite, test_mem,
 					       io, buf, off, &filled);
 			if (ret)
 				return ret;
-
-		} else {
-			/* Fill reads with -1, drop writes */
-			filled = min(count, (size_t)(x_end - off));
-			if (!iswrite) {
-				u8 val = 0xFF;
-				size_t i;
-
-				for (i = 0; i < filled; i++)
-					if (copy_to_user(buf + i, &val, 1))
-						return -EFAULT;
-			}
 		}
 
 		count -= filled;
@@ -198,17 +174,55 @@ ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_do_io_rw);
 
+static ssize_t vfio_pci_excluded_range_rw(struct vfio_pci_core_device *vdev,
+					  bool test_mem, void __iomem *io,
+					  char __user *buf, loff_t pos,
+					  size_t count, const struct range *x,
+					  bool iswrite,
+					  enum vfio_pci_io_width max_width)
+{
+	size_t before = 0, len, i;
+	ssize_t ret;
+
+	if (pos < x->start) {
+		before = min_t(u64, count, x->start - pos);
+		ret = vfio_pci_core_do_io_rw(vdev, test_mem, io, buf, pos,
+					     before, iswrite, max_width);
+		if (ret < 0)
+			return ret;
+		if (before == count)
+			return before;
+		pos += before;
+		buf += before;
+		count -= before;
+	}
+
+	if (pos > x->end)
+		return before;
+
+	len = min_t(u64, count, x->end - pos + 1);
+	if (!iswrite) {
+		u8 val = 0xFF;
+
+		for (i = 0; i < len; i++)
+			if (copy_to_user(buf + i, &val, 1))
+				return -EFAULT;
+	}
+
+	return before + len;
+}
+
 ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			size_t count, loff_t *ppos, bool iswrite)
 {
 	struct pci_dev *pdev = vdev->pdev;
 	loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
 	int bar = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
-	size_t x_start = 0, x_end = 0;
 	resource_size_t end;
 	void __iomem *io;
 	struct resource *res = &vdev->pdev->resource[bar];
-	ssize_t done;
+	bool test_mem = res->flags & IORESOURCE_MEM;
+	ssize_t done = 0, ret;
 	enum vfio_pci_io_width max_width = VFIO_PCI_IO_WIDTH_8;
 
 	if (pci_resource_start(pdev, bar))
@@ -224,20 +238,21 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	count = min(count, (size_t)(end - pos));
 
 	if (bar == PCI_ROM_RESOURCE) {
+		size_t rom_len;
+
 		/*
 		 * The ROM can fill less space than the BAR, so we start the
 		 * excluded range at the end of the actual ROM.  This makes
 		 * filling large ROM BARs much faster.
 		 */
 		if (pci_resource_start(pdev, bar)) {
-			io = pci_map_rom(pdev, &x_start);
+			io = pci_map_rom(pdev, &rom_len);
 		} else {
 			io = ioremap(pdev->rom, pdev->romlen);
-			x_start = pdev->romlen;
+			rom_len = pdev->romlen;
 		}
 		if (!io)
 			return -ENOMEM;
-		x_end = end;
 
 		/*
 		 * Certain devices (e.g. Intel X710) don't support qword
@@ -248,6 +263,14 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 		 * worked reliably for years before qword access is enabled.
 		 */
 		max_width = VFIO_PCI_IO_WIDTH_4;
+
+		if (rom_len < end) {
+			struct range x = DEFINE_RANGE(rom_len, end - 1);
+
+			done = vfio_pci_excluded_range_rw(vdev, test_mem, io, buf,
+							  pos, count, &x, iswrite,
+							  max_width);
+		}
 	} else {
 		io = vfio_pci_core_get_iomap(vdev, bar);
 		if (IS_ERR(io)) {
@@ -257,12 +280,20 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	}
 
 	if (bar == vdev->msix_bar) {
-		x_start = vdev->msix_offset;
-		x_end = vdev->msix_offset + vdev->msix_size;
+		u64 start = vdev->msix_offset;
+		struct range x = DEFINE_RANGE(start,
+					      start + vdev->msix_size - 1);
+
+		done = vfio_pci_excluded_range_rw(vdev, test_mem, io, buf, pos,
+						  count, &x, iswrite, max_width);
 	}
 
-	done = vfio_pci_core_do_io_rw(vdev, res->flags & IORESOURCE_MEM, io, buf, pos,
-				      count, x_start, x_end, iswrite, max_width);
+	if (done >= 0) {
+		ret = vfio_pci_core_do_io_rw(vdev, test_mem, io, buf + done,
+					     pos + done, count - done, iswrite,
+					     max_width);
+		done = ret < 0 ? ret : done + ret;
+	}
 
 	if (done >= 0)
 		*ppos += done;
@@ -336,7 +367,7 @@ ssize_t vfio_pci_vga_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	 * to the memory enable bit in the command register.
 	 */
 	done = vfio_pci_core_do_io_rw(vdev, false, iomem, buf, off, count,
-				      0, 0, iswrite, VFIO_PCI_IO_WIDTH_4);
+				      iswrite, VFIO_PCI_IO_WIDTH_4);
 
 	vga_put(vdev->pdev, rsrc);
 
