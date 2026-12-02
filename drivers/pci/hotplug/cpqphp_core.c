@@ -747,6 +747,7 @@ error_smbios_start:
 	iounmap(smbios_start);
 error_rom_start:
 	iounmap(cpqhp_rom_start);
+	cpqhp_rom_start = NULL;
 error:
 	return retval;
 }
