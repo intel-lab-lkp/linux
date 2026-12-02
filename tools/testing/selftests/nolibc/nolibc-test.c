@@ -907,6 +907,86 @@ out:
 	return ret;
 }
 
+int test_fcntl(void)
+{
+	int fd, ret, status;
+	struct flock flock;
+	ssize_t written;
+	pid_t pid;
+
+	fd = memfd_create(__func__, 0);
+	if (fd == -1)
+		return __LINE__;
+
+	written = write(fd, "0123456789", 10);
+	if (written != 10) {
+		ret = __LINE__;
+		goto out;
+	}
+
+	memset(&flock, 0, sizeof(flock));
+	flock.l_type = F_WRLCK;
+	/* Lock bytes 3456 */
+	flock.l_whence = SEEK_END;
+	flock.l_start = -3;
+	flock.l_len = -4;
+
+	ret = fcntl(fd, F_SETLK, &flock);
+	if (ret) {
+		ret = __LINE__;
+		goto out;
+	}
+
+	pid = fork();
+
+	switch (pid) {
+	case -1:
+		ret = __LINE__;
+		goto out;
+
+	case 0:
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+
+		memset(&flock, 0, sizeof(flock));
+		flock.l_type = F_WRLCK;
+		flock.l_whence = SEEK_SET;
+		flock.l_start = 5;
+		flock.l_len = 1;
+
+		ret = fcntl(fd, F_GETLK, &flock);
+		if (ret)
+			exit(1);
+
+		if (flock.l_type != F_WRLCK)
+			exit(2);
+
+		if (flock.l_start != 3)
+			exit(3);
+
+		if (flock.l_len != 4)
+			exit(4);
+
+		if (flock.l_pid != getppid())
+			exit(5);
+
+		exit(0);
+	}
+
+	pid = waitpid(pid, &status, 0);
+	if (pid == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		ret = __LINE__;
+		goto out;
+	}
+
+	ret = 0;
+
+out:
+	close(fd);
+
+	return ret;
+}
+
 int test_getcwd(void)
 {
 	char cwd_syscall[PATH_MAX];
@@ -1813,6 +1893,7 @@ int run_syscall(int min, int max)
 		CASE_TEST(getdents64_null);   EXPECT_SYSER(1, test_getdents64("/dev/null"), -1, ENOTDIR); break;
 		CASE_TEST(directories);       EXPECT_SYSZR(proc, test_dirent()); break;
 		CASE_TEST(dirfd);             EXPECT_SYSZR(has_working_64bit_syscall_arg, test_dirfd()); break;
+		CASE_TEST(fcntl);             EXPECT_SYSZR(1, test_fcntl()); break;
 		CASE_TEST(getrandom);         EXPECT_SYSZR(1, test_getrandom()); break;
 		CASE_TEST(gettimeofday_tv);   EXPECT_SYSZR(1, gettimeofday(&tv, NULL)); break;
 		CASE_TEST(gettimeofday_tv_tz);EXPECT_SYSZR(1, gettimeofday(&tv, &tz)); break;
@@ -1904,6 +1985,44 @@ int test_difftime(void)
 
 	if (difftime(100., 200.) != -100.)
 		return 1;
+
+	return 0;
+}
+
+int test_flock_type(void)
+{
+	/* Kernel type */
+	struct flock64 fl64;
+
+	/* Nolibc type */
+	struct flock fl;
+
+	if (sizeof(fl) != sizeof(fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_type, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_whence, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_start, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_len, fl, fl64))
+		return __LINE__;
+
+	if (!struct_members_identical(l_pid, fl, fl64))
+		return __LINE__;
+
+	if (sizeof(fl.l_start) != sizeof(off_t))
+		return __LINE__;
+
+	if (sizeof(fl.l_len) != sizeof(off_t))
+		return __LINE__;
+
+	if (sizeof(fl.l_pid) != sizeof(pid_t))
+		return __LINE__;
 
 	return 0;
 }
@@ -2137,6 +2256,7 @@ int run_stdlib(int min, int max)
 		CASE_TEST(abs_noop);                EXPECT_EQ(1, abs(10), 10); break;
 		CASE_TEST(alloca);                  EXPECT_ZR(1, test_alloca()); break;
 		CASE_TEST(difftime);                EXPECT_ZR(1, test_difftime()); break;
+		CASE_TEST(flock_type);              EXPECT_ZR(is_nolibc, test_flock_type()); break;
 		CASE_TEST(memchr_foobar6_o);        EXPECT_STREQ(1, memchr("foobar", 'o', 6), "oobar"); break;
 		CASE_TEST(memchr_foobar3_b);        EXPECT_STRZR(1, memchr("foobar", 'b', 3)); break;
 		CASE_TEST(time_types);              EXPECT_ZR(is_nolibc, test_time_types()); break;
