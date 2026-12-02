@@ -5373,6 +5373,10 @@ static int tracing_wait_pipe(struct file *filp)
 			return -EAGAIN;
 		}
 
+		/* Readonly instances can never receive new events. */
+		if (trace_array_is_readonly(iter->tr))
+			return 0;
+
 		/*
 		 * We block until we read something and tracing is disabled.
 		 * We still block if tracing is disabled, but we have never
@@ -7162,6 +7166,9 @@ again:
 			if ((filp->f_flags & O_NONBLOCK))
 				return -EAGAIN;
 
+			if (trace_array_is_readonly(iter->tr))
+				return 0;
+
 			ret = wait_on_pipe(iter, 0);
 			if (ret)
 				return ret;
@@ -7375,8 +7382,12 @@ ssize_t tracing_buffers_splice_read(struct file *file, loff_t *ppos,
 		if (woken)
 			goto out;
 
-		ret = -EAGAIN;
-		if ((file->f_flags & O_NONBLOCK) || (flags & SPLICE_F_NONBLOCK))
+		if ((file->f_flags & O_NONBLOCK) || (flags & SPLICE_F_NONBLOCK)) {
+			ret = -EAGAIN;
+			goto out;
+		}
+
+		if (trace_array_is_readonly(iter->tr))
 			goto out;
 
 		ret = wait_on_pipe(iter, iter->snapshot ? 0 : iter->tr->buffer_percent);
@@ -7407,7 +7418,8 @@ static long tracing_buffers_ioctl(struct file *file, unsigned int cmd, unsigned 
 	int err;
 
 	if (cmd == TRACE_MMAP_IOCTL_GET_READER) {
-		if (!(file->f_flags & O_NONBLOCK)) {
+		if (!(file->f_flags & O_NONBLOCK) &&
+		    !trace_array_is_readonly(iter->tr)) {
 			err = ring_buffer_wait(iter->array_buffer->buffer,
 					       iter->cpu_file,
 					       iter->tr->buffer_percent,
