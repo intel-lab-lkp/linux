@@ -21,7 +21,9 @@ struct imsic_vector {
 	/* Details saved by driver in the vector */
 	unsigned int				irq;
 	/* Details accessed using local lock held */
+	u16					move_tmp_id;
 	bool					enable;
+	bool					retiring;
 	struct imsic_vector			*move_next;
 	struct imsic_vector			*move_prev;
 };
@@ -36,6 +38,7 @@ struct imsic_local_priv {
 #ifdef CONFIG_SMP
 	/* Local timer for synchronization */
 	struct timer_list			timer;
+	bool					started;
 #endif
 
 	/* Local vector table */
@@ -88,8 +91,9 @@ static inline struct imsic_vector *imsic_vector_get_move(struct imsic_vector *ve
 	return READ_ONCE(vec->move_prev);
 }
 
-void imsic_vector_force_move_cleanup(struct imsic_vector *vec);
-void imsic_vector_move(struct imsic_vector *old_vec, struct imsic_vector *new_vec);
+void imsic_vector_force_move_cleanup(struct imsic_vector *vec, struct imsic_vector *prev);
+void imsic_vector_move(struct imsic_vector *old_vec, struct imsic_vector *new_vec,
+		       bool move_via_tmp);
 
 struct imsic_vector *imsic_vector_alloc(unsigned int irq, const struct cpumask *mask);
 void imsic_vector_free(struct imsic_vector *vector);

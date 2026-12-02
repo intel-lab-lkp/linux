@@ -103,6 +103,7 @@ static int imsic_irq_set_affinity(struct irq_data *d, const struct cpumask *mask
 {
 	struct imsic_vector *old_vec, *new_vec;
 	struct imsic_vector tmp_vec;
+	bool move_via_tmp;
 
 	/*
 	 * Requirements for the downstream irqdomains (or devices):
@@ -151,8 +152,9 @@ static int imsic_irq_set_affinity(struct irq_data *d, const struct cpumask *mask
 	 * Based on the above, __imsic_local_sync() must check pending
 	 * status of both old MSI data and new MSI data on the old CPU.
 	 */
-	if (!irq_can_move_in_process_context(d) &&
-	    new_vec->local_id != old_vec->local_id) {
+	move_via_tmp = !irq_can_move_in_process_context(d) &&
+		       new_vec->local_id != old_vec->local_id;
+	if (move_via_tmp) {
 		/* Setup temporary vector */
 		tmp_vec.cpu = old_vec->cpu;
 		tmp_vec.local_id = new_vec->local_id;
@@ -171,7 +173,7 @@ static int imsic_irq_set_affinity(struct irq_data *d, const struct cpumask *mask
 	irq_data_update_effective_affinity(d, cpumask_of(new_vec->cpu));
 
 	/* Move state of the old vector to the new vector */
-	imsic_vector_move(old_vec, new_vec);
+	imsic_vector_move(old_vec, new_vec, move_via_tmp);
 
 	return IRQ_SET_MASK_OK_DONE;
 }
@@ -193,18 +195,10 @@ static void imsic_irq_force_complete_move(struct irq_data *d)
 	if (mvec->cpu != cpu)
 		return;
 
-	/*
-	 * The best we can do is force cleanup the old IMSIC vector.
-	 *
-	 * The challenges over here are same as x86 vector domain so
-	 * refer to the comments in irq_force_complete_move() function
-	 * implemented at arch/x86/kernel/apic/vector.c.
-	 */
-
 	/* Force cleanup in-flight move */
 	pr_info("IRQ fixup: irq %d move in progress, old vector cpu %d local_id %d\n",
 		d->irq, mvec->cpu, mvec->local_id);
-	imsic_vector_force_move_cleanup(vec);
+	imsic_vector_force_move_cleanup(vec, mvec);
 }
 #endif
 

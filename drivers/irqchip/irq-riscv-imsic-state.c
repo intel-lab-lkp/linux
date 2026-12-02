@@ -125,6 +125,39 @@ void __imsic_eix_update(unsigned long base_id, unsigned long num_id, bool pend, 
 	}
 }
 
+/* The owning CPU's local lock is held with interrupts disabled. */
+static void imsic_vector_release(struct imsic_vector *vec)
+{
+	WRITE_ONCE(vec->irq, 0);
+	vec->move_tmp_id = 0;
+	raw_spin_lock(&imsic->matrix_lock);
+	irq_matrix_free(imsic->matrix, vec->cpu, vec->local_id, false);
+	raw_spin_unlock(&imsic->matrix_lock);
+}
+
+static void imsic_cancel_tmp_msi(struct imsic_local_priv *lpriv, u16 tmp_id)
+{
+	unsigned int i;
+
+	lockdep_assert_held(&lpriv->lock);
+
+	/*
+	 * The pending bit has no source information. Leave it alone if
+	 * another IRQ owns the ID or another move still uses it.
+	 */
+	if (!tmp_id || lpriv->vectors[tmp_id].irq)
+		return;
+
+	for_each_set_bit(i, lpriv->dirty_bitmap, imsic->global.nr_ids + 1) {
+		struct imsic_vector *vec = &lpriv->vectors[i];
+
+		if (vec->move_next && vec->move_tmp_id == tmp_id)
+			return;
+	}
+
+	__imsic_id_read_clear_pending(tmp_id);
+}
+
 static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 {
 	struct imsic_local_config *tlocal, *mlocal;
@@ -139,6 +172,17 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 			goto skip;
 		vec = &lpriv->vectors[i];
 
+		if (vec->retiring) {
+			__imsic_id_clear_enable(i);
+			__imsic_id_read_clear_pending(i);
+			imsic_cancel_tmp_msi(lpriv, vec->move_tmp_id);
+			vec->retiring = false;
+			/* Order the CSR writes before making this ID reusable. */
+			wmb();
+			imsic_vector_release(vec);
+			goto skip;
+		}
+
 		if (READ_ONCE(vec->enable))
 			__imsic_id_set_enable(i);
 		else
@@ -151,10 +195,11 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 		mvec = READ_ONCE(vec->move_prev);
 		if (mvec) {
 			/*
-			 * If the old vector has not been updated then
-			 * try again in the next sync-up call.
+			 * Wait only for this move. The old slot may have
+			 * been reused for a different IRQ.
 			 */
-			if (READ_ONCE(mvec->move_next)) {
+			/* Pair with the release of move_next on the old CPU. */
+			if (smp_load_acquire(&mvec->move_next) == vec) {
 				ret = false;
 				continue;
 			}
@@ -177,11 +222,9 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 			 *
 			 * For details, see imsic_irq_set_affinity().
 			 */
-			tvec = vec->local_id == mvec->local_id ?
-				NULL : &lpriv->vectors[mvec->local_id];
-
-			if (tvec && !irq_can_move_in_process_context(irq_get_irq_data(vec->irq)) &&
-			    __imsic_id_read_clear_pending(tvec->local_id)) {
+			if (vec->move_tmp_id &&
+			    __imsic_id_read_clear_pending(vec->move_tmp_id)) {
+				tvec = &lpriv->vectors[vec->move_tmp_id];
 				/* Retrigger temporary vector if it was already in-use */
 				if (READ_ONCE(tvec->enable)) {
 					tlocal = per_cpu_ptr(imsic->global.local, tvec->cpu);
@@ -197,8 +240,11 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 				writel_relaxed(mvec->local_id, mlocal->msi_va);
 			}
 
-			WRITE_ONCE(vec->move_next, NULL);
-			imsic_vector_free(vec);
+			/* Order the retriggers before publishing move completion. */
+			wmb();
+			/* Pair with the acquire of move_next on the new CPU. */
+			smp_store_release(&vec->move_next, NULL);
+			imsic_vector_release(vec);
 		}
 
 skip:
@@ -334,26 +380,27 @@ void imsic_vector_unmask(struct imsic_vector *vec)
 	raw_spin_unlock(&lpriv->lock);
 }
 
-void imsic_vector_force_move_cleanup(struct imsic_vector *vec)
+void imsic_vector_force_move_cleanup(struct imsic_vector *vec, struct imsic_vector *prev)
 {
-	struct imsic_local_priv *lpriv;
-	struct imsic_vector *mvec;
+	struct imsic_local_priv *lpriv = this_cpu_ptr(imsic->lpriv);
 	unsigned long flags;
+
+	/* This runs on the outgoing CPU. Forward pending MSI before freeing. */
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	if (prev->move_next == vec)
+		__imsic_local_sync(lpriv);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 
 	lpriv = per_cpu_ptr(imsic->lpriv, vec->cpu);
 	raw_spin_lock_irqsave(&lpriv->lock, flags);
-
-	mvec = READ_ONCE(vec->move_prev);
 	WRITE_ONCE(vec->move_prev, NULL);
-	if (mvec)
-		imsic_vector_free(mvec);
-
 	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 }
 
 static bool imsic_vector_move_update(struct imsic_local_priv *lpriv,
 				     struct imsic_vector *vec, bool is_old_vec,
-				     bool new_enable, struct imsic_vector *move_vec)
+				     bool new_enable, struct imsic_vector *move_vec,
+				     bool move_via_tmp)
 {
 	unsigned long flags;
 	bool enabled;
@@ -363,10 +410,12 @@ static bool imsic_vector_move_update(struct imsic_local_priv *lpriv,
 	/* Update enable and move details */
 	enabled = READ_ONCE(vec->enable);
 	WRITE_ONCE(vec->enable, new_enable);
-	if (is_old_vec)
+	if (is_old_vec) {
+		vec->move_tmp_id = move_via_tmp ? move_vec->local_id : 0;
 		WRITE_ONCE(vec->move_next, move_vec);
-	else
+	} else {
 		WRITE_ONCE(vec->move_prev, move_vec);
+	}
 
 	/* Mark the vector as dirty and synchronize */
 	bitmap_set(lpriv->dirty_bitmap, vec->local_id, 1);
@@ -377,7 +426,8 @@ static bool imsic_vector_move_update(struct imsic_local_priv *lpriv,
 	return enabled;
 }
 
-void imsic_vector_move(struct imsic_vector *old_vec, struct imsic_vector *new_vec)
+void imsic_vector_move(struct imsic_vector *old_vec, struct imsic_vector *new_vec,
+		       bool move_via_tmp)
 {
 	struct imsic_local_priv *old_lpriv, *new_lpriv;
 	bool enabled;
@@ -399,8 +449,9 @@ void imsic_vector_move(struct imsic_vector *old_vec, struct imsic_vector *new_ve
 	 * interrupt on the old vector while device was being moved
 	 * to the new vector.
 	 */
-	enabled = imsic_vector_move_update(old_lpriv, old_vec, true, false, new_vec);
-	imsic_vector_move_update(new_lpriv, new_vec, false, enabled, old_vec);
+	enabled = imsic_vector_move_update(old_lpriv, old_vec, true, false, new_vec,
+					   move_via_tmp);
+	imsic_vector_move_update(new_lpriv, new_vec, false, enabled, old_vec, false);
 }
 
 #ifdef CONFIG_GENERIC_IRQ_DEBUGFS
@@ -451,22 +502,89 @@ struct imsic_vector *imsic_vector_alloc(unsigned int irq, const struct cpumask *
 
 	lpriv = per_cpu_ptr(imsic->lpriv, cpu);
 	vec = &lpriv->vectors[local_id];
-	vec->irq = irq;
-	vec->enable = false;
-	vec->move_next = NULL;
-	vec->move_prev = NULL;
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	WRITE_ONCE(vec->irq, irq);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 
 	return vec;
 }
 
-void imsic_vector_free(struct imsic_vector *vec)
+static void imsic_vector_retire(struct imsic_local_priv *lpriv, struct imsic_vector *vec)
 {
+	lockdep_assert_held(&lpriv->lock);
+
+	WRITE_ONCE(vec->irq, 0);
+	WRITE_ONCE(vec->enable, false);
+	WRITE_ONCE(vec->move_prev, NULL);
+	WRITE_ONCE(vec->move_next, NULL);
+	vec->retiring = true;
+	bitmap_set(lpriv->dirty_bitmap, vec->local_id, 1);
+}
+
+static void imsic_vector_sync_local(void *unused)
+{
+	imsic_local_sync_all(false);
+}
+
+static void imsic_vector_sync_cpu(unsigned int cpu)
+{
+#ifdef CONFIG_SMP
+	struct imsic_local_priv *lpriv = per_cpu_ptr(imsic->lpriv, cpu);
 	unsigned long flags;
 
-	raw_spin_lock_irqsave(&imsic->matrix_lock, flags);
-	vec->irq = 0;
-	irq_matrix_free(imsic->matrix, vec->cpu, vec->local_id, false);
-	raw_spin_unlock_irqrestore(&imsic->matrix_lock, flags);
+	/*
+	 * Complete retirement and wait for any IMSIC interrupt already
+	 * dispatching the old IRQ number before the IRQ core can reuse it.
+	 * The chained handler and this callback run with interrupts disabled.
+	 */
+	if (smp_call_function_single(cpu, imsic_vector_sync_local, NULL, true) != -ENXIO)
+		return;
+
+	/*
+	 * An offline CPU flushes its vectors on startup. If IMSIC startup
+	 * has already run but the CPU is not yet online for IPIs, use the
+	 * local timer to pick up changes made after the startup flush.
+	 */
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	if (lpriv->started)
+		__imsic_local_timer_start(lpriv, cpu);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+#else
+	imsic_vector_sync_local(NULL);
+#endif
+}
+
+void imsic_vector_free(struct imsic_vector *vec)
+{
+	struct imsic_vector *prev = READ_ONCE(vec->move_prev);
+	struct imsic_local_priv *lpriv;
+	unsigned int cpu = vec->cpu;
+	unsigned long flags;
+	int prev_cpu = -1;
+
+	/*
+	 * Stop the old vector from forwarding to this one before retiring
+	 * it. Check the link under the old CPU's lock: the old slot may
+	 * already have completed its move and been reused.
+	 */
+	if (prev) {
+		lpriv = per_cpu_ptr(imsic->lpriv, prev->cpu);
+		raw_spin_lock_irqsave(&lpriv->lock, flags);
+		if (prev->move_next == vec) {
+			imsic_vector_retire(lpriv, prev);
+			prev_cpu = prev->cpu;
+		}
+		raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+	}
+
+	lpriv = per_cpu_ptr(imsic->lpriv, cpu);
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	imsic_vector_retire(lpriv, vec);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+
+	if (prev_cpu >= 0)
+		imsic_vector_sync_cpu(prev_cpu);
+	imsic_vector_sync_cpu(cpu);
 }
 
 static void __init imsic_local_cleanup(void)
@@ -536,7 +654,16 @@ fail_local_cleanup:
 
 void imsic_state_online(void)
 {
+#ifdef CONFIG_SMP
+	struct imsic_local_priv *lpriv = this_cpu_ptr(imsic->lpriv);
+#endif
 	unsigned long flags;
+
+#ifdef CONFIG_SMP
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	lpriv->started = true;
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+#endif
 
 	raw_spin_lock_irqsave(&imsic->matrix_lock, flags);
 	irq_matrix_online(imsic->matrix);
@@ -555,6 +682,7 @@ void imsic_state_offline(void)
 	struct imsic_local_priv *lpriv = this_cpu_ptr(imsic->lpriv);
 
 	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	lpriv->started = false;
 	WARN_ON_ONCE(timer_delete_sync_try(&lpriv->timer) < 0);
 	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 #endif
