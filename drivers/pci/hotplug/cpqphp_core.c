@@ -695,12 +695,6 @@ static int one_time_init(void)
 	if (cpqhp_debug)
 		pci_print_IRQ_route();
 
-	dbg("Initialize + Start the notification mechanism\n");
-
-	retval = cpqhp_event_start_thread();
-	if (retval)
-		goto error;
-
 	dbg("Initialize slot lists\n");
 	for (loop = 0; loop < 256; loop++)
 		cpqhp_slot_list[loop] = NULL;
@@ -736,8 +730,14 @@ static int one_time_init(void)
 	if (!smbios_start) {
 		err("Could not ioremap memory region taken from SMBIOS values\n");
 		retval = -EIO;
-		goto error_smbios_start;
+		goto error_rom_start;
 	}
+
+	dbg("Initialize + Start the notification mechanism\n");
+
+	retval = cpqhp_event_start_thread();
+	if (retval)
+		goto error_smbios_start;
 
 	initialized = 1;
 
@@ -745,6 +745,7 @@ static int one_time_init(void)
 
 error_smbios_start:
 	iounmap(smbios_start);
+	smbios_start = NULL;
 error_rom_start:
 	iounmap(cpqhp_rom_start);
 	cpqhp_rom_start = NULL;
