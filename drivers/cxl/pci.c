@@ -134,7 +134,7 @@ static irqreturn_t cxl_pci_mbox_irq(int irq, void *id)
 
 	reg = readq(cxlds->regs.mbox + CXLDEV_MBOX_BG_CMD_STATUS_OFFSET);
 	opcode = FIELD_GET(CXLDEV_MBOX_BG_CMD_COMMAND_OPCODE_MASK, reg);
-	if (opcode == CXL_MBOX_OP_SANITIZE) {
+	if (opcode == CXL_MBOX_OP_SANITIZE || mds->bg.user) {
 		mutex_lock(&cxl_mbox->mbox_mutex);
 		if (mds->bg.opcode)
 			mod_delayed_work(system_percpu_wq,
@@ -149,7 +149,28 @@ static irqreturn_t cxl_pci_mbox_irq(int irq, void *id)
 }
 
 /*
- * Sanitization operation polling mode.
+ * Hardware is done with the async background operation, one way or
+ * another: let go of it.
+ */
+static void cxl_mbox_bg_end(struct cxl_memdev_state *mds)
+{
+	struct cxl_dev_state *cxlds = &mds->cxlds;
+
+	lockdep_assert_held(&cxlds->cxl_mbox.mbox_mutex);
+
+	mds->bg.poll_tmo_secs = 0;
+	if (mds->bg.opcode == CXL_MBOX_OP_SANITIZE &&
+	    mds->security.sanitize_node)
+		sysfs_notify_dirent(mds->security.sanitize_node);
+
+	dev_dbg(cxlds->dev, "Mailbox background operation (0x%04x) ended\n",
+		mds->bg.opcode);
+	mds->bg.opcode = 0;
+	mds->bg.user = false;
+}
+
+/*
+ * Async background operation polling mode.
  */
 static void cxl_mbox_bgpoll_work(struct work_struct *work)
 {
@@ -159,16 +180,10 @@ static void cxl_mbox_bgpoll_work(struct work_struct *work)
 	struct cxl_mailbox *cxl_mbox = &cxlds->cxl_mbox;
 
 	mutex_lock(&cxl_mbox->mbox_mutex);
-	if (cxl_mbox_background_done(cxlds)) {
-		mds->bg.poll_tmo_secs = 0;
-		if (mds->bg.opcode == CXL_MBOX_OP_SANITIZE &&
-		    mds->security.sanitize_node)
-			sysfs_notify_dirent(mds->security.sanitize_node);
-
-		dev_dbg(cxlds->dev,
-			"Mailbox background operation (0x%04x) ended\n",
-			mds->bg.opcode);
-		mds->bg.opcode = 0;
+	if (!mds->bg.opcode) {
+		/* cxl_try_to_cancel_background() got here first */
+	} else if (cxl_mbox_background_done(cxlds)) {
+		cxl_mbox_bg_end(mds);
 	} else {
 		int timeout = min(15 * 60, mds->bg.poll_tmo_secs + 10);
 
@@ -261,13 +276,26 @@ static int __cxl_pci_mbox_send_cmd(struct cxl_mailbox *cxl_mbox,
 	}
 
 	/*
-	 * With sanitize polling, hardware might be done and the poller still
-	 * not be in sync. Ensure no new command comes in until so. Keep the
-	 * hardware semantics and only allow device health status.
+	 * With async bg polling, hardware might be done and the poller still
+	 * not be in sync. At the very least, prevent any incoming bg-capable
+	 * commands during this window.
 	 */
-	if (mds->bg.opcode == CXL_MBOX_OP_SANITIZE) {
+	switch (mds->bg.opcode) {
+	case 0:
+		/* no async background operation to stay in sync with */
+		break;
+	case CXL_MBOX_OP_SANITIZE:
+		/*
+		 * Ensure no new command comes in until so. Keep the
+		 * hardware semantics and only allow device health status.
+		 */
 		if (mbox_cmd->opcode != CXL_MBOX_OP_GET_HEALTH_INFO)
 			return -EBUSY;
+		break;
+	default:
+		if (cxl_is_background_cmd(mds, mbox_cmd->opcode))
+			return -EBUSY;
+		break;
 	}
 
 	cmd_reg = FIELD_PREP(CXLDEV_MBOX_CMD_COMMAND_OPCODE_MASK,
@@ -309,11 +337,11 @@ static int __cxl_pci_mbox_send_cmd(struct cxl_mailbox *cxl_mbox,
 			mbox_cmd->opcode);
 
 		/*
-		 * Sanitization is a special case which monopolizes the device
-		 * and cannot be timesliced. Handle asynchronously instead,
-		 * and allow userspace to poll(2) for completion.
+		 * Special cases which monopolize the device and cannot be
+		 * timesliced. Handle asynchronously instead.
 		 */
-		if (mbox_cmd->opcode == CXL_MBOX_OP_SANITIZE) {
+		if (mbox_cmd->opcode == CXL_MBOX_OP_SANITIZE ||
+		    mbox_cmd->user) {
 			int timeout;
 
 			if (mds->bg.opcode)
@@ -323,6 +351,7 @@ static int __cxl_pci_mbox_send_cmd(struct cxl_mailbox *cxl_mbox,
 			timeout = 1;
 			mds->bg.poll_tmo_secs = timeout;
 			mds->bg.opcode = mbox_cmd->opcode;
+			mds->bg.user = mbox_cmd->user;
 			schedule_delayed_work(&mds->bg.poll_dwork,
 					      timeout * HZ);
 		} else {
@@ -361,6 +390,58 @@ static int __cxl_pci_mbox_send_cmd(struct cxl_mailbox *cxl_mbox,
 	return 0;
 }
 
+/*
+ * Attempt to cancel an on-going background command. Return true guarantees
+ * that no such operations are running and any leftover context is gone.
+ */
+static bool cxl_try_to_cancel_background(struct cxl_mailbox *cxl_mbox)
+{
+	int rc;
+	struct cxl_dev_state *cxlds = mbox_to_cxlds(cxl_mbox);
+	struct cxl_memdev_state *mds = to_cxl_memdev_state(cxlds);
+	struct device *dev = cxlds->dev;
+	struct cxl_mbox_cmd cmd = {
+		.opcode = CXL_MBOX_OP_REQUEST_ABORT_BG_OP,
+	};
+
+	lockdep_assert_held(&cxl_mbox->mbox_mutex);
+
+	/* everything is finished, new bgcmd may proceed */
+	if (cxl_mbox_background_done(cxlds))
+		goto done;
+	if (!mds->bg.user) {
+		/*
+		 * Policy is around userpace being abortable:
+		 *   incoming user bgcmd -> abort on-going user bgcmd
+		 *   incoming kernel bgcmd -> abort on-going user bgcmd
+		 */
+		return false;
+	}
+
+	rc = __cxl_pci_mbox_send_cmd(cxl_mbox, &cmd);
+	if (rc) {
+		dev_dbg(dev, "Failed to send abort request : %d\n", rc);
+		return false;
+	}
+
+	if (!cxl_mbox_background_done(cxlds))
+		return false;
+
+	dev_dbg(cxlds->dev, "Mailbox background operation aborted\n");
+done:
+	if (mds->bg.opcode) {
+		/*
+		 * Cleanup on behalf of the poller. It may well be blocked
+		 * on the mbox_mutex right now and so cannot be waited for,
+		 * it copes with finding nothing left to do.
+		 */
+		cancel_delayed_work(&mds->bg.poll_dwork);
+		cxl_mbox_bg_end(mds);
+	}
+
+	return true;
+}
+
 static int cxl_pci_mbox_send(struct cxl_mailbox *cxl_mbox,
 			     struct cxl_mbox_cmd *cmd)
 {
@@ -376,7 +457,8 @@ static int cxl_pci_mbox_send(struct cxl_mailbox *cxl_mbox,
 		 * between while polling.
 		 */
 		if (cxl_is_background_cmd(mds, cmd->opcode) &&
-		    atomic_read_acquire(&cxl_mbox->poll_bgop))
+		    (atomic_read_acquire(&cxl_mbox->poll_bgop) ||
+		     !cxl_try_to_cancel_background(cxl_mbox)))
 			return -EBUSY;
 
 		rc = __cxl_pci_mbox_send_cmd(cxl_mbox, cmd);
@@ -390,7 +472,7 @@ static int cxl_pci_mbox_send(struct cxl_mailbox *cxl_mbox,
 	 * operations are timesliced in accordance with the nature of the
 	 * command.
 	 */
-	if (cmd->opcode != CXL_MBOX_OP_SANITIZE) {
+	if (cmd->opcode != CXL_MBOX_OP_SANITIZE && !cmd->user) {
 		int i, timeout;
 		u64 bg_status_reg;
 
