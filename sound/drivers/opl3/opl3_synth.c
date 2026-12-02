@@ -244,10 +244,14 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 {
 	struct fm_patch *patch;
 	int i;
+	unsigned long flags;
 
+	spin_lock_irqsave(&opl3->voice_lock, flags);
 	patch = snd_opl3_find_patch(opl3, prog, bank, 1);
-	if (!patch)
+	if (!patch) {
+		spin_unlock_irqrestore(&opl3->voice_lock, flags);
 		return -ENOMEM;
+	}
 
 	patch->type = type;
 
@@ -290,6 +294,7 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 	if (name)
 		strscpy(patch->name, name, sizeof(patch->name));
 
+	spin_unlock_irqrestore(&opl3->voice_lock, flags);
 	return 0;
 }
 EXPORT_SYMBOL(snd_opl3_load_patch);
@@ -330,14 +335,24 @@ EXPORT_SYMBOL(snd_opl3_find_patch);
 void snd_opl3_clear_patches(struct snd_opl3 *opl3)
 {
 	int i;
+	struct fm_patch *patch, *next, *free_list = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&opl3->voice_lock, flags);
 	for (i = 0; i <  OPL3_PATCH_HASH_SIZE; i++) {
-		struct fm_patch *patch, *next;
 		for (patch = opl3->patch_table[i]; patch; patch = next) {
 			next = patch->next;
-			kfree(patch);
+			patch->next = free_list;
+			free_list = patch;
 		}
 	}
 	memset(opl3->patch_table, 0, sizeof(opl3->patch_table));
+	spin_unlock_irqrestore(&opl3->voice_lock, flags);
+
+	for (patch = free_list; patch; patch = next) {
+		next = patch->next;
+		kfree(patch);
+	}
 }
 #endif /* OPL3_SUPPORT_SYNTH */
 
