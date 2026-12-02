@@ -279,6 +279,8 @@ struct ieee80211_rx_data {
 	};
 
 	u8 link_addrs[3 * ETH_ALEN];
+
+	struct ieee80211_st_ctx *st_ctx;
 };
 
 struct ieee80211_csa_settings {
