@@ -31,7 +31,8 @@
 /* vertical-timings from sensor */
 #define OV08D10_REG_VTS_H		0x05
 #define OV08D10_REG_VTS_L		0x06
-#define OV08D10_VTS_MAX			0x7fff
+#define OV08D10_VTS_MAX			0x7ffc
+#define OV08D10_VBLANK_STEP		4
 
 /* Exposure controls from sensor */
 #define OV08D10_REG_EXPOSURE_H		0x02
@@ -654,8 +655,8 @@ static const struct ov08d10_lane_cfg lane_cfg_2 = {
 		.width = 1632,
 		.height = 1224,
 		.hts = 1912,
-		.vts_def = 3736,
-		.vts_min = 3736,
+		.vts_def = 2508,
+		.vts_min = 1252,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(lane_2_mode_1632x1224),
 			.regs = lane_2_mode_1632x1224,
@@ -827,8 +828,11 @@ static int ov08d10_set_exposure(struct ov08d10 *ov08d10, u32 exposure)
 static int ov08d10_set_vblank(struct ov08d10 *ov08d10, u32 vblank)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&ov08d10->sd);
+	const struct ov08d10_mode *mode = ov08d10_get_mode(ov08d10);
 	u8 val;
 	int ret;
+
+	vblank = (mode->height + vblank - mode->vts_min) * 2;
 
 	/* CIS control registers */
 	ret = i2c_smbus_write_byte_data(client, OV08D10_REG_PAGE, 0x01);
@@ -1016,8 +1020,8 @@ static int ov08d10_init_controls(struct ov08d10 *ov08d10)
 	ov08d10->vblank =
 		v4l2_ctrl_new_std(ctrl_hdlr, &ov08d10_ctrl_ops,
 				  V4L2_CID_VBLANK, vblank_min,
-				  OV08D10_VTS_MAX - mode->height, 1,
-				  vblank_def);
+				  OV08D10_VTS_MAX - mode->height,
+				  OV08D10_VBLANK_STEP, vblank_def);
 
 	h_blank = to_pixels_per_line(ov08d10->priv_lane->link_freq_menu,
 				     mode->hts, mode->link_freq_index,
@@ -1225,8 +1229,8 @@ static int ov08d10_set_format(struct v4l2_subdev *sd,
 		vblank_def = mode->vts_def - mode->height;
 		__v4l2_ctrl_modify_range(ov08d10->vblank,
 					 mode->vts_min - mode->height,
-					 OV08D10_VTS_MAX - mode->height, 1,
-					 vblank_def);
+					 OV08D10_VTS_MAX - mode->height,
+					 OV08D10_VBLANK_STEP, vblank_def);
 		__v4l2_ctrl_s_ctrl(ov08d10->vblank, vblank_def);
 		h_blank = to_pixels_per_line(ov08d10->priv_lane->link_freq_menu,
 					     mode->hts,
