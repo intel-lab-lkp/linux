@@ -687,6 +687,8 @@ struct kvm_queued_exception {
 	u32 error_code;
 	unsigned long payload;
 	bool has_payload;
+	/* Architectural EVENT_TYPE_* */
+	u8 event_type;
 };
 
 /*
