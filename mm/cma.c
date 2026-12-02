@@ -24,7 +24,6 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/log2.h>
-#include <linux/sort.h>
 #include <linux/cma.h>
 #include <linux/highmem.h>
 #include <linux/io.h>
@@ -501,46 +500,6 @@ static int __init __cma_declare_contiguous_nid(phys_addr_t *basep,
 }
 
 /*
- * Find the largest free range above 4G that can hold a part of a multi-range
- * CMA area.
- */
-static phys_addr_t __init cma_find_free_range(phys_addr_t align,
-		phys_addr_t size_align, int nid, phys_addr_t *basep)
-{
-#ifdef CONFIG_PHYS_ADDR_T_64BIT
-	enum memblock_flags flags = choose_memblock_flags() & ~MEMBLOCK_MIRROR;
-	phys_addr_t start, end, size, orig_start;
-	phys_addr_t max = 0;
-	u64 i;
-
-	for_each_free_mem_range(i, nid, flags, &start, &end, NULL) {
-		orig_start = max_t(phys_addr_t, start, SZ_4G);
-		start = ALIGN(orig_start, align);
-		if (start < orig_start || start >= end)
-			continue;
-
-		size = ALIGN_DOWN(end - start, size_align);
-		if (size > max) {
-			max = size;
-			*basep = start;
-		}
-	}
-
-	return max;
-#else
-	return 0;
-#endif
-}
-
-static int __init cma_range_cmp(const void *a, const void *b)
-{
-	const struct cma_memrange *cmr_a = a;
-	const struct cma_memrange *cmr_b = b;
-
-	return cmp_int(cmr_a->base_pfn, cmr_b->base_pfn);
-}
-
-/*
  * Create CMA areas with a total size of @total_size. A normal allocation
  * for one area is tried first. If that fails, the area is assembled from
  * up to CMA_MAX_RANGES of the biggest free memblock ranges above 4G.
@@ -550,12 +509,11 @@ int __init cma_declare_contiguous_multi(phys_addr_t total_size,
 			const char *name, struct cma **res_cma, int nid)
 {
 	const unsigned long size_mb = (unsigned long)total_size / SZ_1M;
-	phys_addr_t size, remaining, size_align;
+	struct memblock_contig_range ranges[CMA_MAX_RANGES];
 	struct cma_memrange *cmrp;
 	phys_addr_t start = 0;
 	struct cma *cma;
-	int nr = 0;
-	int ret;
+	int nr, i, ret;
 
 	/*
 	 * First, try it the normal way, producing just one range.
@@ -567,6 +525,10 @@ int __init cma_declare_contiguous_multi(phys_addr_t total_size,
 		return 0;
 	}
 	if (ret != -ENOMEM)
+		goto err;
+
+	/* no point searching if the system can't address above 4G */
+	if (!IS_ENABLED(CONFIG_PHYS_ADDR_T_64BIT))
 		goto err;
 
 	/*
@@ -589,37 +551,31 @@ int __init cma_declare_contiguous_multi(phys_addr_t total_size,
 	if (ret)
 		goto err;
 
+#ifdef CONFIG_PHYS_ADDR_T_64BIT
 	align = max_t(phys_addr_t, align, CMA_MIN_ALIGNMENT_BYTES);
-	size_align = max_t(phys_addr_t, align, PAGE_SIZE << order_per_bit);
+	nr = memblock_reserve_contig_multi(total_size, align,
+					   max_t(phys_addr_t, align,
+						 PAGE_SIZE << order_per_bit),
+					   SZ_4G, nid, 0,
+					   ranges, CMA_MAX_RANGES);
+#else
+	nr = -ENOMEM;
+#endif
+	if (nr < 0) {
+		ret = nr;
+		cma_drop_area(cma);
+		goto err;
+	}
 
-	remaining = total_size;
-	while (remaining && nr < CMA_MAX_RANGES) {
-		size = cma_find_free_range(align, size_align, nid, &start);
-		if (!size)
-			break;
-
-		size = min(size, remaining);
-		if (memblock_reserve(start, size))
-			break;
-		accept_memory(start, size);
-
+	for (i = 0; i < nr; i++) {
 		pr_debug("created region %d: %016llx - %016llx\n",
-		    nr, (u64)start, (u64)start + size);
-		cmrp = &cma->ranges[nr++];
-		cmrp->base_pfn = PHYS_PFN(start);
+			 i, (u64)ranges[i].base,
+			 (u64)ranges[i].base + ranges[i].size);
+		cmrp = &cma->ranges[i];
+		cmrp->base_pfn = PHYS_PFN(ranges[i].base);
 		cmrp->early_pfn = cmrp->base_pfn;
-		cmrp->count = size >> PAGE_SHIFT;
-
-		remaining -= size;
+		cmrp->count = ranges[i].size >> PAGE_SHIFT;
 	}
-
-	if (remaining) {
-		ret = -ENOMEM;
-		goto err_free_ranges;
-	}
-
-	/* allocate from lower addresses first */
-	sort(cma->ranges, nr, sizeof(cma->ranges[0]), cma_range_cmp, NULL);
 
 	cma->nranges = nr;
 	cma->nid = nid;
@@ -628,11 +584,6 @@ int __init cma_declare_contiguous_multi(phys_addr_t total_size,
 	pr_info("Reserved %lu MiB in %d ranges\n", size_mb, nr);
 	return 0;
 
-err_free_ranges:
-	for (int i = 0; i < nr; i++)
-		memblock_phys_free(PFN_PHYS(cma->ranges[i].base_pfn),
-				   PFN_PHYS(cma->ranges[i].count));
-	cma_drop_area(cma);
 err:
 	pr_err("Failed to reserve %lu MiB\n", size_mb);
 	return ret;

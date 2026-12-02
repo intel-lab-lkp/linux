@@ -5,6 +5,7 @@
 #include "tests/alloc_nid_api.h"
 #include "tests/alloc_exact_nid_api.h"
 #include "tests/alloc_low_api.h"
+#include "tests/alloc_multi_api.h"
 #include "tests/common.h"
 
 int main(int argc, char **argv)
@@ -16,6 +17,7 @@ int main(int argc, char **argv)
 	memblock_alloc_low_checks();
 	memblock_alloc_nid_checks();
 	memblock_alloc_exact_nid_checks();
+	memblock_alloc_multi_checks();
 
 	return 0;
 }

@@ -9,8 +9,8 @@
 #define __MM_MM_INIT_H
 
 #include <linux/types.h>
+#include <linux/bits.h>
 #include <linux/init.h>
-#include <linux/memblock.h>
 #include <linux/mmzone.h>
 #include <linux/jump_label.h>
 #include <linux/printk.h>
@@ -100,8 +100,23 @@ static inline void mminit_verify_zonelist(void)
 
 extern bool mirrored_kernelcore;
 bool memblock_has_mirror(void);
-enum memblock_flags choose_memblock_flags(void);
 void memblock_free_all(void);
+
+struct memblock_contig_range {
+	phys_addr_t base;
+	phys_addr_t size;
+	int nid;
+};
+
+#define MEMBLOCK_CONTIG_TOP_DOWN		BIT(0)
+#define MEMBLOCK_CONTIG_ALLOW_PARTIAL		BIT(1)
+#define MEMBLOCK_CONTIG_INCLUDE_HOTPLUG		BIT(2)
+
+int memblock_reserve_contig_multi(phys_addr_t total_size, phys_addr_t align,
+				  phys_addr_t size_align, phys_addr_t min_addr,
+				  int nid, unsigned int flags,
+				  struct memblock_contig_range *ranges,
+				  int max_ranges);
 
 void memmap_init_page(struct page *page, enum zone_type zone, int nid);
 void __meminit memmap_init_compound_page(struct page *head, unsigned long pfn,

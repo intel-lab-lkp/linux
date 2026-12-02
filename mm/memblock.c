@@ -6,6 +6,7 @@
  * Copyright (C) 2001 Peter Bergner.
  */
 
+#include <linux/align.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/init.h>
@@ -172,7 +173,7 @@ bool __init_memblock memblock_has_mirror(void)
 	return system_has_some_mirror;
 }
 
-enum memblock_flags __init_memblock choose_memblock_flags(void)
+static enum memblock_flags __init_memblock choose_memblock_flags(void)
 {
 	/* only use KHO_NOPRSRV memory for kho early boot allocations */
 	if (kho_noprsrv_only)
@@ -1624,6 +1625,125 @@ again:
 done:
 	memblock_prep_allocation(found, size, end != MEMBLOCK_ALLOC_NOLEAKTRACE);
 	return found;
+}
+
+static phys_addr_t __init
+memblock_find_largest_free_range(phys_addr_t align, phys_addr_t size_align,
+				 phys_addr_t min_addr, int nid,
+				 enum memblock_flags mb_flags, bool top_down,
+				 phys_addr_t *basep, int *out_nid)
+{
+	phys_addr_t start, end, orig_start, size, max_size = 0;
+	int rnid;
+	u64 i;
+
+	for_each_free_mem_range(i, nid, mb_flags, &start, &end, &rnid) {
+		orig_start = max(start, min_addr);
+		start = ALIGN(orig_start, align);
+		if (top_down)
+			end = ALIGN_DOWN(end, align);
+		if (start < orig_start || start >= end)
+			continue;
+
+		size = ALIGN_DOWN(end - start, size_align);
+		if (size > max_size || (top_down && size && size == max_size)) {
+			max_size = size;
+			*basep = top_down ? end - size : start;
+			*out_nid = rnid;
+		}
+	}
+
+	return max_size;
+}
+
+/**
+ * memblock_reserve_contig_multi - reserve a pool across multiple free ranges
+ * @total_size: total bytes to reserve (or cap for partial mode)
+ * @align: base address alignment (power of 2)
+ * @size_align: per-range size alignment (power of 2, >= @align)
+ * @min_addr: lower physical address bound
+ * @nid: target NUMA node ID, or %NUMA_NO_NODE for any node
+ * @flags: %MEMBLOCK_CONTIG_* modifiers
+ * @ranges: caller-allocated output array of length @max_ranges
+ * @max_ranges: maximum number of contiguous ranges to reserve
+ *
+ * Greedily selects up to @max_ranges of the largest free memblock ranges at or
+ * above @min_addr, reserves them, keeps @ranges sorted ascending by physical
+ * base, and accepts unaccepted memory once the reservation succeeds.
+ *
+ * Return: number of reserved ranges (>= 0) on success, or negative errno.
+ */
+int __init memblock_reserve_contig_multi(phys_addr_t total_size,
+					 phys_addr_t align,
+					 phys_addr_t size_align,
+					 phys_addr_t min_addr, int nid,
+					 unsigned int flags,
+					 struct memblock_contig_range *ranges,
+					 int max_ranges)
+{
+	bool allow_partial = flags & MEMBLOCK_CONTIG_ALLOW_PARTIAL;
+	bool top_down = flags & MEMBLOCK_CONTIG_TOP_DOWN;
+	phys_addr_t remaining, start, size, take;
+	enum memblock_flags mb_flags;
+	int nr = 0, i, rnid;
+
+	if (WARN_ON_ONCE(slab_is_available()))
+		return -EBUSY;
+	if (!ranges || max_ranges <= 0 ||
+	    !align || (align & (align - 1)) ||
+	    !size_align || (size_align & (size_align - 1)))
+		return -EINVAL;
+
+	size_align = max(size_align, align);
+	if (allow_partial)
+		total_size = ALIGN_DOWN(total_size, size_align);
+	if (!total_size || !IS_ALIGNED(total_size, size_align))
+		return -EINVAL;
+
+	min_addr = max_t(phys_addr_t, min_addr, PAGE_SIZE);
+	mb_flags = choose_memblock_flags() & ~MEMBLOCK_MIRROR;
+	if (flags & MEMBLOCK_CONTIG_INCLUDE_HOTPLUG)
+		mb_flags |= MEMBLOCK_HOTPLUG;
+
+	remaining = total_size;
+	while (remaining && nr < max_ranges) {
+		size = memblock_find_largest_free_range(align, size_align,
+							min_addr, nid, mb_flags,
+							top_down, &start,
+							&rnid);
+		if (!size)
+			break;
+
+		take = min(size, remaining);
+		if (top_down)
+			start += size - take;
+
+		if (memblock_reserve(start, take))
+			goto err_free;
+
+		for (i = nr; i > 0 && ranges[i - 1].base > start; i--)
+			ranges[i] = ranges[i - 1];
+		ranges[i] = (struct memblock_contig_range) {
+			.base = start,
+			.size = take,
+			.nid = rnid,
+		};
+		nr++;
+		remaining -= take;
+	}
+
+	if (remaining && !allow_partial)
+		goto err_free;
+
+	for (i = 0; i < nr; i++)
+		accept_memory(ranges[i].base, ranges[i].size);
+
+	return nr;
+
+err_free:
+	for (i = 0; i < nr; i++)
+		memblock_phys_free(ranges[i].base, ranges[i].size);
+	return -ENOMEM;
 }
 
 /**
