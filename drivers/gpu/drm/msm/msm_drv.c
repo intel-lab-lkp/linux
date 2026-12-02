@@ -98,14 +98,17 @@ static inline bool msm_gpu_node_present(struct device_node *np)
 	return np && of_device_is_available(np) && adreno_has_gpu(np);
 }
 
-static int msm_count_gpus(void)
+static int msm_count_gpus(struct device_node *target_np)
 {
 	struct device_node *np;
 	int count = 0;
 
 	for_each_matching_node(np, msm_gpu_match) {
-		if (msm_gpu_node_present(np))
+		if (msm_gpu_node_present(np)) {
 			count++;
+			if (target_np == np)
+				return count;
+		}
 	}
 
 	return count;
@@ -113,11 +116,10 @@ static int msm_count_gpus(void)
 
 static bool msm_separate_gpu_kms_auto(void)
 {
-	int gpus = msm_count_gpus();
-	int display_subsystems = msm_count_mdss() + msm_count_mdp4();
+	int gpus = msm_count_gpus(NULL);
+	int display_subsystems = msm_count_mdss(NULL) + msm_count_mdp4(NULL);
 
-	/* Single card if there is exactly one GPU and one display subsystem */
-	if (gpus == 1 && display_subsystems == 1)
+	if (gpus != display_subsystems)
 		return false;
 
 	return true;
@@ -125,7 +127,7 @@ static bool msm_separate_gpu_kms_auto(void)
 
 bool msm_separate_gpu_kms_components(void)
 {
-	if (msm_count_gpus() == 0)
+	if (msm_count_gpus(NULL) == 0)
 		return true;
 
 	switch (separate_gpu_kms) {
@@ -1103,6 +1105,18 @@ static int add_gpu_components(struct device *dev,
 		of_node_get(gpu_np) : of_find_matching_node(NULL, msm_gpu_match);
 
 	if (!np || !msm_gpu_node_present(np))
+		return 0;
+
+	unsigned disp_idx = msm_count_mdss(dev->of_node) + msm_count_mdp4(dev->of_node);
+	unsigned gpu_idx = msm_count_gpus(gpu_np);
+
+	pr_err("disp_idx=%u, gpu_idx=%u\n", disp_idx, gpu_idx);
+
+	/*
+	 * If we have multiple GPUs, we should match the N'th GPU with the
+	 * N'th DPU.
+	 */
+	if (disp_idx && (disp_idx != gpu_idx))
 		return 0;
 
 	drm_of_component_match_add(dev, matchptr, component_compare_of, np);
