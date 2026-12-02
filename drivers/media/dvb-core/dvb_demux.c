@@ -135,9 +135,16 @@ static int dvb_dmx_swfilter_sectionfilter(struct dvb_demux_feed *feed,
 					  struct dvb_demux_filter *f)
 {
 	u8 neq = 0;
-	int i;
+	int i, n;
 
-	for (i = 0; i < DVB_DEMUX_MASK_MAX; i++) {
+	/*
+	 * A short section can start near the end of secbuf_base[]; clamp the
+	 * fixed-width compare so it never reads past the buffer.
+	 */
+	n = min_t(int, DVB_DEMUX_MASK_MAX,
+		  DMX_MAX_SECFEED_SIZE - feed->feed.sec.secbufp);
+
+	for (i = 0; i < n; i++) {
 		u8 xor = f->filter.filter_value[i] ^ feed->feed.sec.secbuf[i];
 
 		if (f->maskandmode[i] & xor)
