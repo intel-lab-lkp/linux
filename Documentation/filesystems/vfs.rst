@@ -648,14 +648,11 @@ otherwise noted.
 	needs lookup.  Cached positive dentries are still handled by
 	f_op->open().
 
-	If the dentry provided is negative (not in-lookup) and O_CREAT
-	isn't set, then there is no guarantee of exclusive access to the
-	dentry - another thread might call ->atomic_open() on the same
-	dentry at the same time.  If needed, a filesystem can ensure this
-	doesn't happen by returning 0 from ->d_revalidate when that is
-	called with LOOKUP_OPEN on a negative dentry.  This will ensure
-	that ->atomic_open() only receives an in-lookup dentry, which
-	always ensures exclusive access.
+	It is guaranteed that this method has exclusive access to the
+	dentry.  If it is not in-lookup, then O_CREAT was requested
+	and the parent is locked exclusively.  This will be the case
+	even if O_CREAT isn't still set in open_flag (it may be cleared
+	if permissions checks show that creation is not permitted).
 
 ``tmpfile``
 	called in the end of O_TMPFILE open().  Optional, equivalent to
