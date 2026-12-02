@@ -293,6 +293,16 @@ enum security_cmd_enabled_bits {
 	CXL_SEC_ENABLED_MAX
 };
 
+/* Background-capable commands the device advertises in the CEL */
+enum background_cmd_enabled_bits {
+	CXL_BG_ENABLED_TRANSFER_FW,
+	CXL_BG_ENABLED_ACTIVATE_FW,
+	CXL_BG_ENABLED_DO_MAINTENANCE,
+	CXL_BG_ENABLED_SCAN_MEDIA,
+	CXL_BG_ENABLED_SANITIZE,
+	CXL_BG_ENABLED_MAX
+};
+
 /**
  * struct cxl_poison_state - Driver poison state info
  *
@@ -410,6 +420,15 @@ struct cxl_security_state {
 	struct kernfs_node *sanitize_node;
 };
 
+/**
+ * struct cxl_background_state - Driver background operation state info
+ *
+ * @enabled_cmds: All background commands enabled in the CEL
+ */
+struct cxl_background_state {
+	DECLARE_BITMAP(enabled_cmds, CXL_BG_ENABLED_MAX);
+};
+
 #define CXL_MAX_DC_PARTITIONS 8
 
 static inline resource_size_t cxl_part_size(struct cxl_dev_state *cxlds,
@@ -448,6 +467,7 @@ static inline struct cxl_dev_state *mbox_to_cxlds(struct cxl_mailbox *cxl_mbox)
  * @poison: poison driver state info
  * @security: security driver state info
  * @fw: firmware upload / activation state
+ * @bg: background operation state
  *
  * See CXL 3.0 8.2.9.8.2 Capacity Configuration and Label Storage for
  * details on capacity parameters.
@@ -468,6 +488,7 @@ struct cxl_memdev_state {
 	struct cxl_poison_state poison;
 	struct cxl_security_state security;
 	struct cxl_fw_state fw;
+	struct cxl_background_state bg;
 };
 
 static inline struct cxl_memdev_state *
@@ -546,6 +567,12 @@ struct cxl_mbox_get_supported_logs {
 		__le32 size;
 	} __packed entry[];
 }  __packed;
+
+/*
+ * Command Effects Log (CEL)
+ * CXL 4.0 Section 8.2.10.5.2.1; Table 8-254
+ */
+#define CXL_CEL_BACKGROUND_OPERATION BIT(6)
 
 struct cxl_cel_entry {
 	__le16 opcode;
