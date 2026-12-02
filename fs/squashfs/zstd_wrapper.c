@@ -47,7 +47,6 @@ failed:
 	return ERR_PTR(-ENOMEM);
 }
 
-
 static void zstd_free(void *strm)
 {
 	struct workspace *wksp = strm;
@@ -56,7 +55,6 @@ static void zstd_free(void *strm)
 		vfree(wksp->mem);
 	kfree(wksp);
 }
-
 
 static int zstd_uncompress(struct squashfs_sb_info *msblk, void *strm,
 	struct bio *bio, int offset, int length,
