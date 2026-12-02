@@ -262,6 +262,7 @@ static int altera_cvp_v2_wait_for_credit(struct fpga_manager *mgr,
 static int altera_cvp_send_block(struct altera_cvp_conf *conf,
 				 const u32 *data, size_t len)
 {
+	u32 block_words = conf->priv->block_size / sizeof(u32);
 	u32 words = len / sizeof(u32);
 	int i, remainder;
 
@@ -275,7 +276,15 @@ static int altera_cvp_send_block(struct altera_cvp_conf *conf,
 
 		memcpy(&word, data, remainder);
 		conf->write_data(conf, word);
+		words++;
 	}
+
+	/*
+	 * The CvP firmware only consumes whole blocks and stalls waiting
+	 * for the rest of a short one, so pad the last block with zeros.
+	 */
+	for (; words < block_words; words++)
+		conf->write_data(conf, 0);
 
 	return 0;
 }
@@ -515,19 +524,18 @@ static int altera_cvp_write_complete(struct fpga_manager *mgr,
 				     struct fpga_image_info *info)
 {
 	struct altera_cvp_conf *conf = mgr->priv;
-	u32 mask, val;
+	u32 mask;
 	int ret;
 
 	ret = altera_cvp_recovery(mgr, info);
 	if (ret)
 		return ret;
 
-	/* STEP 16 - check CVP_CONFIG_ERROR_LATCHED bit */
-	altera_read_config_dword(conf, VSE_UNCOR_ERR_STATUS, &val);
-	if (val & VSE_UNCOR_ERR_CVP_CFG_ERR) {
-		dev_err(&mgr->dev, "detected CVP_CONFIG_ERROR_LATCHED!\n");
-		return -EPROTO;
-	}
+	/* STEP 16 - check CVP_CONFIG_ERROR bit */
+	ret = altera_cvp_chk_error(mgr, conf->sent_packets *
+				   conf->priv->block_size);
+	if (ret)
+		return ret;
 
 	/* STEP 17 - reset CVP_MODE and HIP_CLK_SEL bit */
 	altera_cvp_disable_cvp_mode(conf);
