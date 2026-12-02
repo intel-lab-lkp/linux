@@ -808,6 +808,43 @@ nl80211_nan_conf_policy[NL80211_NAN_CONF_ATTR_MAX + 1] = {
 	[NL80211_NAN_CONF_INSTANT_COMM] = { .type = NLA_FLAG },
 };
 
+static const struct nla_policy
+nl80211_st_ctx_ba_policy[NL80211_ST_CTX_BA_ATTR_MAX + 1] = {
+	[NL80211_ST_CTX_BA_ATTR_BUFF_SIZE] = { .type = NLA_U16 },
+	[NL80211_ST_CTX_BA_ATTR_POLICY] = { .type = NLA_U8 },
+	[NL80211_ST_CTX_BA_ATTR_AMSDU_SUPPORT] = { .type = NLA_FLAG },
+	[NL80211_ST_CTX_BA_ATTR_TIMEOUT] = { .type = NLA_U16 },
+	[NL80211_ST_CTX_BA_ATTR_EXT_NO_FRAG] = { .type = NLA_FLAG },
+	[NL80211_ST_CTX_BA_ATTR_EXT_FRAG_LEVEL] = { .type = NLA_U8 },
+	[NL80211_ST_CTX_BA_ATTR_WINSTARTO] = { .type = NLA_U16 },
+};
+
+static const struct nla_policy
+nl80211_st_ctx_info_policy[NL80211_ST_CTX_INFO_ATTR_MAX + 1] = {
+	[NL80211_ST_CTX_INFO_ATTR_SN] =
+		NLA_POLICY_NESTED_ARRAY(nl80211_st_ctx_info_policy),
+	[NL80211_ST_CTX_INFO_ATTR_SN_PER_TID] = { .type = NLA_U16 },
+	[NL80211_ST_CTX_INFO_ATTR_BA_PARAMS] =
+		NLA_POLICY_NESTED_ARRAY(nl80211_st_ctx_ba_policy),
+	[NL80211_ST_CTX_INFO_ATTR_MGMT_SN] = { .type = NLA_U16 },
+	[NL80211_ST_CTX_INFO_ATTR_DL_PN] =
+		NLA_POLICY_EXACT_LEN(IEEE80211_CCMP_PN_LEN),
+	[NL80211_ST_CTX_INFO_ATTR_UL_PN] =
+		NLA_POLICY_NESTED_ARRAY(nl80211_st_ctx_info_policy),
+	[NL80211_ST_CTX_INFO_ATTR_UL_PN_PER_TID] =
+		NLA_POLICY_EXACT_LEN(IEEE80211_CCMP_PN_LEN),
+	[NL80211_ST_CTX_INFO_ATTR_UL_MGMT_PN] =
+		NLA_POLICY_EXACT_LEN(IEEE80211_CCMP_PN_LEN),
+};
+
+static const struct nla_policy
+nl80211_st_ctx_policy[NL80211_ST_CTX_ATTR_MAX + 1] = {
+	[NL80211_ST_CTX_ATTR_DL] =
+		NLA_POLICY_NESTED(nl80211_st_ctx_info_policy),
+	[NL80211_ST_CTX_ATTR_UL] =
+		NLA_POLICY_NESTED(nl80211_st_ctx_info_policy),
+};
+
 static const struct netlink_range_validation nl80211_punct_bitmap_range = {
 	.min = 0,
 	.max = 0xffff,
@@ -1221,6 +1258,9 @@ static const struct nla_policy nl80211_policy[NUM_NL80211_ATTR] = {
 	[NL80211_ATTR_CIP_CAPABILITIES] = { .type = NLA_U8 },
 	[NL80211_ATTR_ASSOC_PROTECTED_TWT] = { .type = NLA_FLAG },
 	[NL80211_ATTR_SMD] = { .type = NLA_FLAG },
+	[NL80211_ATTR_ST_CTX] = NLA_POLICY_NESTED(nl80211_st_ctx_policy),
+	[NL80211_ATTR_ST_CTX_TYPE] =
+		NLA_POLICY_MAX(NLA_U8, NL80211_ST_CTX_TYPE_MAX),
 };
 
 /* policy for the key attributes */
