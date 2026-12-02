@@ -647,6 +647,22 @@ enum bloom_filter_level {
 	BLOOM_FILTER_LEVELS,
 };
 
+/*
+ * A Bloom filter, its size and its insertion count are published as one
+ * RCU-protected object so that a concurrent reader never pairs a new bitmap
+ * with a stale shift, which would let it index past the end of the bitmap.
+ */
+struct lru_gen_bloom {
+	/* deferred free, see reset_bloom_filter() */
+	struct rcu_head rcu;
+	/* log2 size of the bitmap */
+	unsigned int shift;
+	/* number of insertions, used to size the next filter */
+	atomic_t nr;
+	/* the bitmap, indexed by get_item_key() */
+	unsigned long *bits;
+};
+
 struct lru_gen_mm_state {
 	/* synced with max_seq after each iteration */
 	unsigned long seq;
@@ -654,8 +670,12 @@ struct lru_gen_mm_state {
 	struct list_head *head;
 	/* where the last iteration ended before */
 	struct list_head *tail;
-	/* Bloom filters flip after each iteration, indexed by level */
-	unsigned long *filters[BLOOM_FILTER_LEVELS][NR_BLOOM_FILTERS];
+	/*
+	 * Bloom filters flip after each iteration, indexed by level. NULL means
+	 * the filter is not allocated, e.g. the spare one was freed after the
+	 * last aging.
+	 */
+	struct lru_gen_bloom __rcu *filters[BLOOM_FILTER_LEVELS][NR_BLOOM_FILTERS];
 	/* the mm stats for debugging */
 	unsigned long stats[NR_HIST_GENS][NR_MM_STATS];
 };
