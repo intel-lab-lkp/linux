@@ -665,13 +665,13 @@ static int mock_partition_info(struct cxl_mbox_cmd *cmd)
 void cxl_mockmem_sanitize_work(struct work_struct *work)
 {
 	struct cxl_memdev_state *mds =
-		container_of(work, typeof(*mds), security.poll_dwork.work);
+		container_of(work, typeof(*mds), bg.poll_dwork.work);
 	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
 
 	mutex_lock(&cxl_mbox->mbox_mutex);
 	if (mds->security.sanitize_node)
 		sysfs_notify_dirent(mds->security.sanitize_node);
-	mds->security.sanitize_active = false;
+	mds->bg.opcode = 0;
 	mutex_unlock(&cxl_mbox->mbox_mutex);
 
 	dev_dbg(mds->cxlds.dev, "sanitize complete\n");
@@ -700,9 +700,9 @@ static int mock_sanitize(struct cxl_mockmem_data *mdata,
 	}
 
 	mutex_lock(&cxl_mbox->mbox_mutex);
-	if (schedule_delayed_work(&mds->security.poll_dwork,
+	if (schedule_delayed_work(&mds->bg.poll_dwork,
 				  msecs_to_jiffies(mdata->sanitize_timeout))) {
-		mds->security.sanitize_active = true;
+		mds->bg.opcode = CXL_MBOX_OP_SANITIZE;
 		dev_dbg(mds->cxlds.dev, "sanitize issued\n");
 	} else
 		rc = -EBUSY;
@@ -1766,7 +1766,7 @@ static int cxl_mock_mem_probe(struct platform_device *pdev)
 	cxl_mbox->mbox_send = cxl_mock_mbox_send;
 	cxl_mbox->payload_size = SZ_4K;
 	mds->event.buf = (struct cxl_get_event_payload *) mdata->event_buf;
-	INIT_DELAYED_WORK(&mds->security.poll_dwork, cxl_mockmem_sanitize_work);
+	INIT_DELAYED_WORK(&mds->bg.poll_dwork, cxl_mockmem_sanitize_work);
 
 	if (is_rcd(pdev))
 		cxlds->rcd = true;
