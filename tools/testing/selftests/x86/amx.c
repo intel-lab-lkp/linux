@@ -505,14 +505,12 @@ int main(void)
 
 	test_fork();
 
+	clearhandler(SIGILL);
+	free_stashed_xsave();
+
 	/*
 	 * Perform generic xstate tests for context switching, ptrace,
 	 * and signal.
 	 */
-	test_xstate(XFEATURE_XTILEDATA);
-
-	clearhandler(SIGILL);
-	free_stashed_xsave();
-
-	return 0;
+	return test_xstate(XFEATURE_XTILEDATA);
 }

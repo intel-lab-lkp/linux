@@ -212,6 +212,11 @@ static inline void set_rand_data(struct xstate_info *xstate, struct xsave_buffer
 }
 
 /* Testing kernel's context switching and ABI support for the xstate. */
-void test_xstate(uint32_t feature_num);
+int test_xstates(uint32_t *features, int length);
+
+static inline int test_xstate(uint32_t feature_num)
+{
+	return test_xstates(&feature_num, 1);
+}
 
 #endif /* __SELFTESTS_X86_XSTATE_H */
