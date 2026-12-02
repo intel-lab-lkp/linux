@@ -1082,9 +1082,15 @@ static int rpmpd_set_performance(struct generic_pm_domain *domain,
 	return rpmpd_aggregate_corner(pd);
 }
 
+static void rpmpd_del_provider(void *data)
+{
+	of_genpd_del_provider(data);
+}
+
 static int rpmpd_probe(struct platform_device *pdev)
 {
-	int i;
+	struct device_node *np = pdev->dev.of_node;
+	int i, ret;
 	size_t num;
 	struct genpd_onecell_data *data;
 	struct rpmpd **rpmpds;
@@ -1113,6 +1119,11 @@ static int rpmpd_probe(struct platform_device *pdev)
 
 	data->num_domains = num;
 
+	/* Allocate the cleanup action before registering any domains. */
+	ret = devm_add_action(&pdev->dev, rpmpd_del_provider, np);
+	if (ret)
+		return ret;
+
 	for (i = 0; i < num; i++) {
 		if (!rpmpds[i]) {
 			dev_warn(&pdev->dev, "rpmpds[] with empty entry at index=%d\n",
@@ -1139,7 +1150,11 @@ static int rpmpd_probe(struct platform_device *pdev)
 			pm_genpd_add_subdomain(rpmpds[i]->parent, &rpmpds[i]->pd);
 	}
 
-	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
+	ret = of_genpd_add_provider_onecell(np, data);
+	if (ret)
+		devm_remove_action(&pdev->dev, rpmpd_del_provider, np);
+
+	return ret;
 }
 
 static void rpmpd_sync_state(struct device *dev)
