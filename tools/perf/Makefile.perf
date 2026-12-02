@@ -57,7 +57,7 @@ include ../scripts/utilities.mak
 #
 # Define NO_LIBELF if you do not want libelf dependency (e.g. cross-builds)
 #
-# Define LIBUNWIND if you do not want libunwind dependency for dwarf
+# Define LIBUNWIND=1 if you want libunwind dependency for dwarf
 # backtrace post unwind.
 #
 # Define NO_BACKTRACE if you do not want stack backtrace debug feature
@@ -132,6 +132,12 @@ include ../scripts/utilities.mak
 # Define NO_MYPY if you do not want to run mypy during build
 #
 # Define NO_PYLINT if you do not want to run pylint during build
+#
+# Define NO_JEVENTS=1 if you do not want to generate pmu-events from json files.
+#
+# Define NO_LIBLLVM if you do not want libLLVM support.
+#
+# Define NO_RUST if you do not want Rust test workloads.
 
 # As per kernel Makefile, avoid funny character set dependencies
 unexport LC_ALL
@@ -315,7 +321,7 @@ ifneq ($(force_fixdep),1)
   ifneq ($(PYLINT),)
     ifneq ($(shell $(PYLINT) --version 2>/dev/null | \
           awk '/^pylint / { split($$2, v, "."); print (v[1]+0 > 2 || (v[1]+0 == 2 && v[2]+0 >= 16)) }'), 1)
-      $(warning Warning: pylint version is older than 2.16.0, skipping pylint checks.)
+      $(warning Warning: pylint version is older than 2.16.0, skipping pylint checks. Build with NO_PYLINT=1 to silence.)
       override PYLINT :=
     else
       override PYLINT := PYTHONPATH=$(srctree)/tools/perf/python:$(srctree)/tools/perf/pmu-events \
