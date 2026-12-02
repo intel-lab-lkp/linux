@@ -1038,6 +1038,14 @@ static __init int construct_tdmrs(struct list_head *tmb_list,
 
 static __init u64 get_tdx_usable_addon_features0(void)
 {
+	/*
+	 * The kernel doesn't yet support TDX module extensions with DPAMT.
+	 * Since most add-on features depend on the extensions, for
+	 * simplicity, don't enable any of them when DPAMT is on.
+	 */
+	if (tdx_supports_dynamic_pamt(&tdx_sysinfo))
+		return 0;
+
 	return tdx_sysinfo.features.tdx_features0 &
 		TDX_KERNEL_SUPPORTED_ADDON_FEATURES0;
 }
