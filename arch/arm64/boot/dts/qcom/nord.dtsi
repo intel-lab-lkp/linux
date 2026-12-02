@@ -1471,6 +1471,28 @@
 			reg = <0x0 0x010c3000 0x0 0x1000>;
 		};
 
+		efuse: efuse@360d4320 {
+			compatible = "qcom,nord-qfprom", "qcom,qfprom";
+			reg = <0x0 0x360d4320 0x0 0x8>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				mac_addr0: mac-addr0@0 {
+					reg = <0x0 0x6>;
+				};
+
+				mac_addr1: mac-addr1@0,1 {
+					reg = <0x0 0x6>;
+					byte-mask = <0x5f>;
+				};
+			};
+		};
+
 		ufs_mem_hc: ufshc@1d44000 {
 			compatible = "qcom,nord-ufshc",
 				     "qcom,ufshc",
