@@ -4,6 +4,7 @@
 #include <linux/device.h>
 #include <linux/mfd/loongson-se.h>
 #include <linux/platform_device.h>
+#include <linux/tpm_command.h>
 #include <linux/wait.h>
 
 #include "tpm.h"
@@ -19,13 +20,14 @@ static int tpm_loongson_recv(struct tpm_chip *chip, u8 *buf, size_t count)
 {
 	struct loongson_se_engine *tpm_engine = dev_get_drvdata(&chip->dev);
 	struct tpm_loongson_cmd *cmd_ret = tpm_engine->command_ret;
+	u32 data_len = READ_ONCE(cmd_ret->data_len);
 
-	if (cmd_ret->data_len > count)
+	if (data_len > count)
 		return -EIO;
 
-	memcpy(buf, tpm_engine->data_buffer, cmd_ret->data_len);
+	memcpy(buf, tpm_engine->data_buffer, data_len);
 
-	return cmd_ret->data_len;
+	return data_len;
 }
 
 static int tpm_loongson_send(struct tpm_chip *chip, u8 *buf, size_t bufsiz, size_t count)
@@ -58,6 +60,13 @@ static int tpm_loongson_probe(struct platform_device *pdev)
 	tpm_engine = loongson_se_init_engine(dev->parent, SE_ENGINE_TPM);
 	if (!tpm_engine)
 		return -ENODEV;
+
+	if (tpm_engine->buffer_size < TPM_BUFSIZE) {
+		dev_err(dev, "TPM DMA window too small: %u < %u\n",
+			tpm_engine->buffer_size, TPM_BUFSIZE);
+		return -EINVAL;
+	}
+
 	cmd = tpm_engine->command;
 	cmd->cmd_id = SE_CMD_TPM;
 	cmd->data_off = tpm_engine->buffer_off;
