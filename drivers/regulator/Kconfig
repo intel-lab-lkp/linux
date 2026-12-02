@@ -622,6 +622,20 @@ config REGULATOR_MAX1586
 	  regulator via I2C bus. The provided regulator is suitable
 	  for PXA27x chips to control VCC_CORE and VCC_USIM voltages.
 
+config REGULATOR_MAX17135
+	tristate "Maxim MAX17135 E-paper display PMIC"
+	depends on I2C
+	select REGMAP_I2C
+	select AUXILIARY_BUS
+	help
+	  This driver supports the Maxim MAX17135 power management IC for
+	  E-paper displays. It provides the display rails and the VCOM
+	  output as regulators. The temperature sensor of the chip is
+	  supported by a separate hardware monitoring driver.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called max17135.
+
 config REGULATOR_MAX5970
 	tristate "Maxim 5970/5978 power switch and monitor"
 	depends on I2C
