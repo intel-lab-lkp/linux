@@ -18,6 +18,7 @@
 #include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/types.h>
+#include <linux/mutex.h>
 #include <linux/proc_fs.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
@@ -46,6 +47,7 @@ static void __iomem *cpqhp_rom_start;
 static bool power_mode;
 static bool debug;
 static int initialized;
+static DEFINE_MUTEX(cpqhp_init_lock);
 
 #define DRIVER_VERSION	"0.9.8"
 #define DRIVER_AUTHOR	"Dan Zink <dan.zink@compaq.com>, Greg Kroah-Hartman <greg@kroah.com>"
@@ -690,7 +692,7 @@ static int one_time_init(void)
 
 	retval = init_cpqhp_routing_table();
 	if (retval)
-		goto error;
+		return retval;
 
 	if (cpqhp_debug)
 		pci_print_IRQ_route();
@@ -708,7 +710,7 @@ static int one_time_init(void)
 	if (!cpqhp_rom_start) {
 		err("Could not ioremap memory region for ROM\n");
 		retval = -EIO;
-		goto error;
+		goto error_free_routing_table;
 	}
 
 	/* Now, map the int15 entry point if we are on compaq specific
@@ -749,7 +751,9 @@ error_smbios_start:
 error_rom_start:
 	iounmap(cpqhp_rom_start);
 	cpqhp_rom_start = NULL;
-error:
+error_free_routing_table:
+	kfree(cpqhp_routing_table);
+	cpqhp_routing_table = NULL;
 	return retval;
 }
 
@@ -1036,8 +1040,9 @@ static int cpqhpc_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	mutex_init(&ctrl->crit_sect);
 	init_waitqueue_head(&ctrl->queue);
 
-	/* initialize our threads if they haven't already been started up */
+	mutex_lock(&cpqhp_init_lock);
 	rc = one_time_init();
+	mutex_unlock(&cpqhp_init_lock);
 	if (rc)
 		goto err_free_bus;
 
@@ -1403,6 +1408,8 @@ static void __exit cpqhpc_cleanup(void)
 	dbg("pci_unregister_driver\n");
 	pci_unregister_driver(&cpqhpc_driver);
 	cpqhp_shutdown_debugfs();
+
+	kfree(cpqhp_routing_table);
 }
 
 module_init(cpqhpc_init);
