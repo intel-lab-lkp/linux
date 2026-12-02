@@ -241,6 +241,39 @@ impl<C: ClockId> Instant<C> {
             _c: PhantomData,
         }
     }
+
+    /// Create an [`Instant`] from the result of an arithmetic operation.
+    ///
+    /// `res` must already have been computed without wrapping, i.e. an overflow above
+    /// `KTIME_MAX` must have panicked or saturated to `KTIME_MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `CONFIG_RUST_OVERFLOW_CHECKS` is enabled and `res` is negative.
+    ///
+    /// Otherwise, a negative `res` is clamped to 0 and a warning is printed once.
+    #[inline]
+    fn from_arithmetic(res: bindings::ktime_t) -> Self {
+        // INVARIANT: With overflow checks enabled, we verify here that the value is >= 0.
+        #[cfg(CONFIG_RUST_OVERFLOW_CHECKS)]
+        assert!(res >= 0);
+
+        // INVARIANT: Without overflow checks, a negative value is clamped to 0.
+        #[cfg(not(CONFIG_RUST_OVERFLOW_CHECKS))]
+        let res = if res < 0 {
+            crate::pr_warn_once!("Instant arithmetic produced a negative value, clamping to 0\n");
+            0
+        } else {
+            res
+        };
+
+        // INVARIANT: By the above, `res` is in the range from 0 to `KTIME_MAX`: the upper bound
+        // holds since `res` is an `i64` that did not wrap.
+        Self {
+            inner: res,
+            _c: PhantomData,
+        }
+    }
 }
 
 impl<C: ClockId> ops::Sub for Instant<C> {
@@ -258,40 +291,44 @@ impl<C: ClockId> ops::Sub for Instant<C> {
 impl<T: ClockId> ops::Add<Delta> for Instant<T> {
     type Output = Self;
 
+    /// # Panics
+    ///
+    /// Panics if `CONFIG_RUST_OVERFLOW_CHECKS` is enabled and the result is negative or greater
+    /// than `KTIME_MAX`.
+    ///
+    /// Otherwise, the result is clamped to the range from 0 to `KTIME_MAX` and a warning is
+    /// printed once.
     #[inline]
     fn add(self, rhs: Delta) -> Self::Output {
-        // INVARIANT: With arithmetic over/underflow checks enabled, this will panic if we overflow
-        // (e.g. go above `KTIME_MAX`)
-        let res = self.inner + rhs.value;
-
-        // INVARIANT: With overflow checks enabled, we verify here that the value is >= 0
+        // With overflow checks enabled, this panics if we overflow (e.g. go above `KTIME_MAX`).
         #[cfg(CONFIG_RUST_OVERFLOW_CHECKS)]
-        assert!(res >= 0);
+        let res = self.inner + rhs.value;
+        #[cfg(not(CONFIG_RUST_OVERFLOW_CHECKS))]
+        let res = self.inner.saturating_add(rhs.value);
 
-        Self {
-            inner: res,
-            _c: PhantomData,
-        }
+        Self::from_arithmetic(res)
     }
 }
 
 impl<T: ClockId> ops::Sub<Delta> for Instant<T> {
     type Output = Self;
 
+    /// # Panics
+    ///
+    /// Panics if `CONFIG_RUST_OVERFLOW_CHECKS` is enabled and the result is negative or greater
+    /// than `KTIME_MAX`.
+    ///
+    /// Otherwise, the result is clamped to the range from 0 to `KTIME_MAX` and a warning is
+    /// printed once.
     #[inline]
     fn sub(self, rhs: Delta) -> Self::Output {
-        // INVARIANT: With arithmetic over/underflow checks enabled, this will panic if we overflow
-        // (e.g. go above `KTIME_MAX`)
-        let res = self.inner - rhs.value;
-
-        // INVARIANT: With overflow checks enabled, we verify here that the value is >= 0
+        // With overflow checks enabled, this panics if we overflow (e.g. go above `KTIME_MAX`).
         #[cfg(CONFIG_RUST_OVERFLOW_CHECKS)]
-        assert!(res >= 0);
+        let res = self.inner - rhs.value;
+        #[cfg(not(CONFIG_RUST_OVERFLOW_CHECKS))]
+        let res = self.inner.saturating_sub(rhs.value);
 
-        Self {
-            inner: res,
-            _c: PhantomData,
-        }
+        Self::from_arithmetic(res)
     }
 }
 
