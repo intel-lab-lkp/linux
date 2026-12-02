@@ -27,6 +27,7 @@
 #include "i9xx_plane_regs.h"
 #include "intel_color.h"
 #include "intel_color_regs.h"
+#include "intel_crtc.h"
 #include "intel_de.h"
 #include "intel_display_types.h"
 #include "intel_display_utils.h"
@@ -4291,6 +4292,17 @@ void intel_color_plane_commit_arm(struct intel_dsb *dsb,
 
 	if (intel_color_plane_has_3dlut(display, plane->pipe, plane->id))
 		glk_lut_3d_commit(dsb, crtc, !!plane_state->hw.lut_3d);
+}
+
+void intel_color_plane_disable_arm(struct intel_dsb *dsb,
+				   struct intel_plane *plane,
+				   const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(plane);
+	struct intel_crtc *crtc = intel_crtc_for_pipe(display, plane->pipe);
+
+	if (intel_color_plane_has_3dlut(display, plane->pipe, plane->id))
+		glk_lut_3d_commit(dsb, crtc, false);
 }
 
 static void
