@@ -4846,6 +4846,114 @@ static int cma_force_disconnect(struct rdma_id_private *id_priv)
 	return 0;
 }
 
+/*
+ * Called from rdma_disconnect() after the pending active connect was
+ * rejected locally: report it to the caller like any other failed
+ * connect.
+ */
+static struct cma_work *cma_alloc_abort_work(void)
+{
+	struct cma_work *work;
+
+	work = kzalloc_obj(*work);
+	if (!work)
+		return NULL;
+
+	INIT_WORK(&work->work, cma_work_handler);
+	/*
+	 * Like cma_force_disconnect() move to RDMA_CM_DISCONNECT, so
+	 * another rdma_disconnect() doesn't generate a second event.
+	 */
+	work->old_state = RDMA_CM_CONNECT;
+	work->new_state = RDMA_CM_DISCONNECT;
+	work->event.event = RDMA_CM_EVENT_CONNECT_ERROR;
+	work->event.status = -ECONNABORTED;
+
+	return work;
+}
+
+static void cma_queue_abort_work(struct rdma_id_private *id_priv,
+				 struct cma_work *work)
+{
+	cma_id_get(id_priv);
+	work->id = id_priv;
+
+	trace_cm_abort_connect(id_priv);
+
+	queue_work(cma_wq, &work->work);
+}
+
+/*
+ * Returns true if rdma_disconnect() is done with *ret, false if the
+ * connection is established (or closing) and needs a DREQ or DREP.
+ */
+static bool cma_ib_abort_pending_connect(struct rdma_id_private *id_priv,
+					 int *ret)
+{
+	struct ib_cm_id *cm_id = id_priv->cm_id.ib;
+	enum ib_cm_state old_state;
+	struct cma_work *work;
+
+	/*
+	 * Allocated before the REJ, so that a rejected connect is
+	 * always reported.
+	 */
+	work = cma_alloc_abort_work();
+	if (!work) {
+		*ret = -ENOMEM;
+		return true;
+	}
+
+	trace_cm_send_rej(id_priv);
+	if (ib_cm_reject_pending_connect(cm_id, &old_state)) {
+		kfree(work);
+		if (old_state == IB_CM_IDLE) {
+			/*
+			 * The connect already failed, e.g. the peer sent
+			 * a REJ or our REQ timed out, and the pending
+			 * REJECTED or UNREACHABLE event reports it, or
+			 * it was already aborted.
+			 */
+			*ret = 0;
+			return true;
+		}
+		return false;
+	}
+
+	switch (old_state) {
+	case IB_CM_REQ_SENT:
+	case IB_CM_MRA_REQ_RCVD:
+		/*
+		 * Still waiting for the REP, so no other event is pending
+		 * for the connect: report it as failed connect. A REP
+		 * arriving later is dropped by ib_cm.
+		 */
+		cma_queue_abort_work(id_priv, work);
+		*ret = 0;
+		return true;
+	default:
+		break;
+	}
+
+	/*
+	 * The REP arrived (IB_CM_REP_RCVD or IB_CM_MRA_REP_SENT). With a
+	 * QP it is being processed by cma_ib_handler() under the
+	 * handler_mutex: cma_rep_recv() fails, as the QP is in error or
+	 * ib_send_cm_rtu() fails after the REJ, and the REP upcall
+	 * reports RDMA_CM_EVENT_CONNECT_ERROR itself, so we must not
+	 * queue a second event.
+	 *
+	 * Without a QP the caller got (or is about to get)
+	 * RDMA_CM_EVENT_CONNECT_RESPONSE and its rdma_accept() fails
+	 * after the REJ, so keep reporting RDMA_CM_EVENT_DISCONNECTED via
+	 * cma_force_disconnect() as before, librdmacm ignores it if it
+	 * created the QP.
+	 */
+	kfree(work);
+	*ret = id_priv->id.qp ? 0 : cma_force_disconnect(id_priv);
+	return true;
+}
+
 int rdma_disconnect(struct rdma_cm_id *id)
 {
 	struct rdma_id_private *id_priv;
@@ -4858,6 +4966,8 @@ int rdma_disconnect(struct rdma_cm_id *id)
 	if (rdma_cap_ib_cm(id->device, id->port_num)) {
 		ret = cma_modify_qp_err(id_priv);
 		if (ret)
+			goto out;
+		if (cma_ib_abort_pending_connect(id_priv, &ret))
 			goto out;
 		/* Initiate or respond to a disconnect. */
 		trace_cm_disconnect(id_priv);
