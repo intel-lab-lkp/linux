@@ -3675,6 +3675,7 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 	bool more_trbs_coming = true;
 	bool need_zero_pkt = false;
 	bool first_trb = true;
+	bool add_noop = false;
 	unsigned int num_trbs;
 	unsigned int start_cycle, num_sgs = 0;
 	unsigned int enqd_len, block_len, trb_buff_len, full_len;
@@ -3699,6 +3700,20 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		addr = (u64) urb->transfer_dma;
 		block_len = full_len;
 	}
+
+	if (xhci->quirks & XHCI_NO_LINK_AFTER_TD) {
+		/*
+		 * Prepend a No-Op if our TD would end before a Link TRB, or if
+		 * previous TD failed to prevent this and the HW bug may occur.
+		 * FIXME: multi-segment TD and/or TD shortened by alignment.
+		 */
+		if (last_trb_on_seg(ring->enq_seg, ring->enqueue + num_trbs) ||
+		    last_trb_on_seg(ring->enq_seg, ring->enqueue)) {
+			num_trbs++;
+			add_noop = true;
+		}
+	}
+
 	ret = prepare_transfer(xhci, xhci->devs[slot_id],
 			ep_index, urb->stream_id,
 			num_trbs, urb, 0, mem_flags);
@@ -3722,6 +3737,10 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 	start_cycle = ring->cycle_state;
 	send_addr = addr;
 
+	if (add_noop)
+		queue_trb(xhci, ring, true, 0, 0, TRB_INTR_TARGET(0),
+				TRB_TYPE(TRB_TR_NOOP) | (ring->cycle_state ^ TRB_CYCLE));
+
 	/* Queue the TRBs, even if they are zero-length */
 	for (enqd_len = 0; first_trb || enqd_len < full_len;
 			enqd_len += trb_buff_len) {
@@ -3735,12 +3754,12 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 			trb_buff_len = full_len - enqd_len;
 
 		/* Don't change the cycle bit of the first TRB until later */
+		field |= ring->cycle_state;
 		if (first_trb) {
 			first_trb = false;
-			if (start_cycle == 0)
-				field |= TRB_CYCLE;
-		} else
-			field |= ring->cycle_state;
+			if (&ring->enqueue->generic == start_trb)
+				field ^= TRB_CYCLE;
+		}
 
 		/* Chain all the TRBs together; clear the chain bit in the last
 		 * TRB to indicate it's the last TRB in the chain.
