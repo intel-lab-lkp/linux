@@ -745,3 +745,21 @@ void drv_flush_sta(struct ieee80211_local *local,
 		ieee80211_flush_queues(local, sdata, false);
 	trace_drv_return_void(local);
 }
+
+void drv_sta_notify_st(struct ieee80211_local *local,
+		       struct ieee80211_sub_if_data *sdata,
+		       struct ieee80211_sta *sta,
+		       enum ieee80211_sta_st_state state)
+{
+	might_sleep();
+	lockdep_assert_wiphy(local->hw.wiphy);
+
+	sdata = get_bss_sdata(sdata);
+	if (!check_sdata_in_driver(sdata))
+		return;
+
+	trace_drv_sta_notify_st(local, sdata, sta, state);
+	if (local->ops->sta_notify_st)
+		local->ops->sta_notify_st(&local->hw, &sdata->vif, sta, state);
+	trace_drv_return_void(local);
+}

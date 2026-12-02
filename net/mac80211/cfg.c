@@ -2709,7 +2709,9 @@ static int sta_apply_st_state_flags(struct sta_info *sta,
 	u32 st_state_mask = BIT(NL80211_STA_FLAG_ST_PREPARED) |
 			    BIT(NL80211_STA_FLAG_ST_EXECUTING) |
 			    BIT(NL80211_STA_FLAG_ST_DL_DRAIN);
+	enum ieee80211_sta_st_state new_ss;
 	u32 st_flags;
+	int err;
 
 	if (!(mask & st_state_mask))
 		return 0;
@@ -2725,6 +2727,22 @@ static int sta_apply_st_state_flags(struct sta_info *sta,
 	if (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) &&
 	    (st_executing || st_dl_drain))
 		return -EINVAL;
+
+	if (st_prepared)
+		new_ss = IEEE80211_STA_ST_PREPARED;
+	else if (st_executing)
+		new_ss = IEEE80211_STA_ST_EXECUTING;
+	else if (st_dl_drain)
+		new_ss = IEEE80211_STA_ST_DL_DRAIN;
+	else
+		new_ss = IEEE80211_STA_ST_NONE;
+
+	if (new_ss == sta->st_state)
+		return 0;
+
+	err = sta_info_move_st_state(sta, new_ss);
+	if (err)
+		return err;
 
 	if (st_prepared) {
 		set_sta_flag(sta, WLAN_STA_ST_PREPARED);
@@ -3034,6 +3052,12 @@ static int ieee80211_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	 */
 	if (!err && sdata->vif.type == NL80211_IFTYPE_NAN_DATA)
 		ieee80211_nan_update_ndi_carrier(sta->sdata);
+
+	if (!err && sta->sta.smd_sta &&
+	    sta->st_state != IEEE80211_STA_ST_NONE)
+		drv_sta_notify_st(sta->local, sta->sdata, &sta->sta,
+				  sta->st_state);
+
 	return err;
 }
 

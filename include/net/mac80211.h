@@ -4098,6 +4098,24 @@ struct ieee80211_prep_tx_info {
 };
 
 /**
+ * enum ieee80211_sta_st_state - SMD Transition sub-state
+ *
+ * Tracks the 802.11bn SMD Transition sub-state (IEEE P802.11bn/D2.0, Aug 2026,
+ * subclause 11.3.1) for a specific (non-AP MLD, AP MLD) association.
+ *
+ * @IEEE80211_STA_ST_NONE:  Plain State 4. No sub-state active.
+ * @IEEE80211_STA_ST_PREPARED:  State 4a. STA prepared at the target AP MLD
+ * @IEEE80211_STA_ST_EXECUTING:  State 4b. ST execution active at the current AP MLD
+ * @IEEE80211_STA_ST_DL_DRAIN: State 4c. DL draining period at the current AP MLD
+ */
+enum ieee80211_sta_st_state {
+	IEEE80211_STA_ST_NONE,
+	IEEE80211_STA_ST_PREPARED,
+	IEEE80211_STA_ST_EXECUTING,
+	IEEE80211_STA_ST_DL_DRAIN,
+};
+
+/**
  * struct ieee80211_ops - callbacks from mac80211 to the driver
  *
  * This structure contains various callbacks that the driver may
@@ -4779,6 +4797,8 @@ struct ieee80211_prep_tx_info {
  * @set_eml_op_mode: Configure eMLSR/eMLMR operation mode in the underlay
  *	driver according to the parameter received in the EML Operating mode
  *	notification frame.
+ * @sta_notify_st: Notifies low level driver about IEEE 802.11bn ST substate
+ *	transition of a station. The callback can sleep.
  */
 struct ieee80211_ops {
 	void (*tx)(struct ieee80211_hw *hw,
@@ -5192,6 +5212,10 @@ struct ieee80211_ops {
 			       struct ieee80211_vif *vif,
 			       struct ieee80211_sta *sta,
 			       struct ieee80211_eml_params *eml_params);
+	void (*sta_notify_st)(struct ieee80211_hw *hw,
+			      struct ieee80211_vif *vif,
+			      struct ieee80211_sta *sta,
+			      enum ieee80211_sta_st_state state);
 };
 
 /**

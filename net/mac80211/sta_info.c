@@ -730,6 +730,7 @@ __sta_info_alloc(struct ieee80211_sub_if_data *sdata,
 	ieee80211_init_frag_cache(&sta->frags);
 
 	sta->sta_state = IEEE80211_STA_NONE;
+	sta->st_state = IEEE80211_STA_ST_NONE;
 
 	if (sdata->vif.type == NL80211_IFTYPE_MESH_POINT)
 		sta->amsdu_mesh_control = -1;
@@ -1640,6 +1641,14 @@ static int _sta_info_move_state(struct sta_info *sta,
 		WARN_ONCE(err,
 			  "Driver is not allowed to fail if the sta_state is transitioning down the list: %d\n",
 			  err);
+
+		/* revert ST sub-states if STA has transitioned down */
+		if (sta->sta.smd_sta &&
+		    ((new_state == IEEE80211_STA_AUTH &&
+		      sta->sta_state == IEEE80211_STA_ASSOC) ||
+		     (new_state == IEEE80211_STA_ASSOC &&
+		      sta->sta_state == IEEE80211_STA_AUTHORIZED)))
+			sta_info_reset_st_state(sta);
 	}
 
 	sta->sta_state = new_state;
@@ -4107,4 +4116,62 @@ bool ieee80211_link_sta_update_rc_bw(struct ieee80211_link_data *link,
 				 IEEE80211_RC_BW_CHANGED);
 
 	return true;
+}
+
+int sta_info_move_st_state(struct sta_info *sta,
+			   enum ieee80211_sta_st_state new_ss)
+{
+	enum ieee80211_sta_st_state old_ss = sta->st_state;
+	struct ieee80211_local *local = sta->local;
+
+	might_sleep();
+
+	if (old_ss == new_ss)
+		return 0;
+
+	switch (new_ss) {
+	case IEEE80211_STA_ST_NONE:
+		if (old_ss != IEEE80211_STA_ST_PREPARED &&
+		    old_ss != IEEE80211_STA_ST_EXECUTING &&
+		    old_ss != IEEE80211_STA_ST_DL_DRAIN)
+			return -EINVAL;
+		break;
+	case IEEE80211_STA_ST_EXECUTING:
+		if (old_ss != IEEE80211_STA_ST_NONE)
+			return -EINVAL;
+		break;
+	case IEEE80211_STA_ST_DL_DRAIN:
+		if (old_ss != IEEE80211_STA_ST_EXECUTING)
+			return -EINVAL;
+		break;
+	case IEEE80211_STA_ST_PREPARED:
+		if (old_ss != IEEE80211_STA_ST_NONE)
+			return -EINVAL;
+		break;
+	default:
+		sdata_err(sta->sdata, "invalid st state %d", new_ss);
+		return -EINVAL;
+	}
+
+	sta_dbg(sta->sdata, "moving STA %pM ST state %u -> %u\n",
+		sta->sta.addr, old_ss, new_ss);
+
+	if (test_sta_flag(sta, WLAN_STA_INSERTED))
+		drv_sta_notify_st(local, sta->sdata, &sta->sta, new_ss);
+
+	sta->st_state = new_ss;
+
+	return 0;
+}
+
+void sta_info_reset_st_state(struct sta_info *sta)
+{
+	if (sta->st_state == IEEE80211_STA_ST_NONE)
+		return;
+
+	clear_sta_flag(sta, WLAN_STA_ST_PREPARED);
+	clear_sta_flag(sta, WLAN_STA_ST_EXECUTING);
+	clear_sta_flag(sta, WLAN_STA_ST_DL_DRAIN);
+
+	sta->st_state = IEEE80211_STA_ST_NONE;
 }

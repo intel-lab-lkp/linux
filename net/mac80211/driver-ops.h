@@ -1788,4 +1788,9 @@ drv_nan_peer_sched_changed(struct ieee80211_local *local,
 	return ret;
 }
 
+void drv_sta_notify_st(struct ieee80211_local *local,
+		       struct ieee80211_sub_if_data *sdata,
+		       struct ieee80211_sta *sta,
+		       enum ieee80211_sta_st_state state);
+
 #endif /* __MAC80211_DRIVER_OPS */
