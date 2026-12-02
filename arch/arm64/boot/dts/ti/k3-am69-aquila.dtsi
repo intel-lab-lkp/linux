@@ -1566,7 +1566,7 @@
 	pinctrl-0 = <&pinctrl_mcu_adc0>;
 	status = "disabled";
 
-	adc {
+	aquila_adc: adc {
 		ti,adc-channels = <0 1 2 3>;
 	};
 };
