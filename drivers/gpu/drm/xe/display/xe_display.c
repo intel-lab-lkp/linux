@@ -155,6 +155,14 @@ void xe_display_unregister(struct xe_device *xe)
 
 	intel_display_driver_runtime_pm_disable(display);
 	intel_display_driver_unregister(display);
+
+	/*
+	 * The shutdown commit unpins the framebuffers from the asynchronous
+	 * cleanup work. Flush it so they are unpinned, and thus visible to
+	 * the eviction in xe_bo_pci_dev_remove_all(), before the device
+	 * is removed.
+	 */
+	intel_display_flush_cleanup_work(display);
 }
 
 void xe_display_shutdown(struct xe_device *xe)
