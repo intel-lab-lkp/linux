@@ -626,6 +626,7 @@ static struct t10_pr_registration *__core_scsi3_do_alloc_registration(
 	int aptpl)
 {
 	struct t10_pr_registration *pr_reg;
+	struct se_dev_entry *deve;
 
 	pr_reg = kmem_cache_zalloc(t10_pr_reg_cache, GFP_ATOMIC);
 	if (!pr_reg) {
@@ -652,15 +653,15 @@ static struct t10_pr_registration *__core_scsi3_do_alloc_registration(
 		pr_reg->pr_reg_deve = dest_deve;
 	} else {
 		rcu_read_lock();
-		pr_reg->pr_reg_deve = target_nacl_find_deve(nacl, mapped_lun);
-		if (!pr_reg->pr_reg_deve) {
+		deve = target_nacl_find_deve(nacl, mapped_lun);
+		if (!deve || !kref_get_unless_zero(&deve->pr_kref)) {
 			rcu_read_unlock();
 			pr_err("Unable to locate PR deve %s mapped_lun: %llu\n",
-				nacl->initiatorname, mapped_lun);
+			       nacl->initiatorname, mapped_lun);
 			kmem_cache_free(t10_pr_reg_cache, pr_reg);
 			return NULL;
 		}
-		kref_get(&pr_reg->pr_reg_deve->pr_kref);
+		pr_reg->pr_reg_deve = deve;
 		rcu_read_unlock();
 	}
 	pr_reg->pr_res_mapped_lun = mapped_lun;
@@ -927,6 +928,7 @@ static int __core_scsi3_check_aptpl_registration(
 {
 	struct t10_pr_registration *pr_reg, *pr_reg_tmp;
 	struct t10_reservation *pr_tmpl = &dev->t10_pr;
+	struct se_dev_entry *deve;
 	unsigned char i_port[PR_APTPL_MAX_IPORT_LEN] = { };
 	unsigned char t_port[PR_APTPL_MAX_TPORT_LEN] = { };
 	u16 tpgt;
@@ -958,14 +960,14 @@ static int __core_scsi3_check_aptpl_registration(
 			 * is released by __core_scsi3_add_registration() below.
 			 */
 			rcu_read_lock();
-			pr_reg->pr_reg_deve = target_nacl_find_deve(nacl, mapped_lun);
-			if (!pr_reg->pr_reg_deve) {
-				pr_err("Unable to locate PR APTPL %s mapped_lun:"
-					" %llu\n", nacl->initiatorname, mapped_lun);
+			deve = target_nacl_find_deve(nacl, mapped_lun);
+			if (!deve || !kref_get_unless_zero(&deve->pr_kref)) {
+				pr_err("Unable to locate PR APTPL %s mapped_lun: %llu\n",
+				       nacl->initiatorname, mapped_lun);
 				rcu_read_unlock();
 				continue;
 			}
-			kref_get(&pr_reg->pr_reg_deve->pr_kref);
+			pr_reg->pr_reg_deve = deve;
 			rcu_read_unlock();
 
 			pr_reg->pr_reg_nacl = nacl;
