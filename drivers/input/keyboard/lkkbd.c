@@ -624,7 +624,7 @@ static int lkkbd_connect(struct serio *serio, struct serio_driver *drv)
 	memcpy(lk->keycode, lkkbd_keycode, sizeof(lk->keycode));
 
 	strscpy(lk->name, "DEC LK keyboard", sizeof(lk->name));
-	snprintf(lk->phys, sizeof(lk->phys), "%s/input0", serio->phys);
+	scnprintf(lk->phys, sizeof(lk->phys), "%s/input0", serio->phys);
 
 	input_dev->name = lk->name;
 	input_dev->phys = lk->phys;

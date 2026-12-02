@@ -79,7 +79,7 @@ static int skbd_connect(struct serio *serio, struct serio_driver *drv)
 
 	skbd->serio = serio;
 	skbd->dev = input_dev;
-	snprintf(skbd->phys, sizeof(skbd->phys), "%s/input0", serio->phys);
+	scnprintf(skbd->phys, sizeof(skbd->phys), "%s/input0", serio->phys);
 	memcpy(skbd->keycode, skbd_keycode, sizeof(skbd->keycode));
 
 	input_dev->name = "Stowaway Keyboard";
