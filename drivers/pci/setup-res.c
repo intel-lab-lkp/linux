@@ -261,9 +261,59 @@ resource_size_t pci_resource_alignment(const struct pci_dev *dev,
 }
 
 /*
+ * Whether @win of @bus->self holds, directly or behind child bridges, a
+ * resource whose size isn't a power of 2. An IOV resource is the VF BAR size
+ * times TotalVFs, so it's a power of 2 only when TotalVFs is.
+ */
+static bool pbus_window_holds_npot(struct pci_bus *bus,
+				   const struct resource *win)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		struct resource *r;
+		int i;
+
+		pci_dev_for_each_resource(dev, r, i) {
+			resource_size_t size;
+
+			if (!r->flags || (r->flags & IORESOURCE_DISABLED))
+				continue;
+			if (pbus_select_window(bus, r) != win)
+				continue;
+			/*
+			 * A child window that holds only optional resources,
+			 * such as SR-IOV BARs, has size 0 until its own bus is
+			 * assigned, so look behind it whatever its size.
+			 */
+			if (pci_resource_is_bridge_win(i)) {
+				if (dev->subordinate &&
+				    pbus_window_holds_npot(dev->subordinate, r))
+					return true;
+				continue;
+			}
+			/*
+			 * is_power_of_2() takes an unsigned long, which would
+			 * truncate a 64-bit resource_size_t on 32-bit kernels.
+			 */
+			size = resource_size(r);
+			if (size & (size - 1))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/*
  * For mem bridge windows, try to relocate tail remainder space to space
  * before res->start if there's enough free space there. This enables
  * tighter packing for resources.
+ *
+ * The head can only be filled when every resource below the window has a
+ * power-of-2 size. A resource that isn't one may be larger than the head and
+ * still need its own alignment, so a window holding one keeps its aligned
+ * start.
  */
 resource_size_t pci_align_resource(struct pci_dev *dev,
 				   const struct resource *res,
@@ -288,6 +338,17 @@ resource_size_t pci_align_resource(struct pci_dev *dev,
 		return res->start;
 	start_addr = res->start - remainder;
 	if (empty_res->start > start_addr)
+		return res->start;
+
+	/*
+	 * @res is the allocator's copy of the window, so find the window itself
+	 * among the bridge's resources by type.
+	 */
+	if (dev->hdr_type == PCI_HEADER_TYPE_BRIDGE && dev->subordinate &&
+	    pbus_window_holds_npot(dev->subordinate,
+				   pci_resource_n(dev, res->flags & IORESOURCE_PREFETCH ?
+						  PCI_BRIDGE_PREF_MEM_WINDOW :
+						  PCI_BRIDGE_MEM_WINDOW)))
 		return res->start;
 
 	pci_dbg(dev, "%pR: moving candidate start address below align to %llx\n",
