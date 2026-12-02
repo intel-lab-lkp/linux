@@ -4809,6 +4809,11 @@ enum ieee80211_sta_st_state {
  *	transition of a station. The callback can sleep.
  * @set_st_ctx: Set the ST context for the non-AP MLD. This is used on the
  *	target AP MLD side to program dynamic context.
+ * @get_st_ctx: Get the ST context for the non-AP MLD. This is used in the
+ *	current AP MLD side on behalf of the target AP MLD to collect dynamic
+ *	context, when the non-AP MLD sends ST Execute frame directly to the
+ *	target. Since the response is asynchronous, the drivers that implement
+ *	this should not store reference to @sta.
  */
 struct ieee80211_ops {
 	void (*tx)(struct ieee80211_hw *hw,
@@ -5229,6 +5234,9 @@ struct ieee80211_ops {
 	int (*set_st_ctx)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_sta *sta,
 			  struct cfg80211_smd_transition_info *st_info);
+	int (*get_st_ctx)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta,
+			  enum nl80211_st_ctx_type type);
 };
 
 /**
@@ -8306,4 +8314,22 @@ bool ieee80211_vif_nan_started(struct ieee80211_vif *vif);
  * Return: 0 if success and non-zero on error
  */
 int ieee80211_encrypt_tx_skb(struct sk_buff *skb);
+
+/**
+ * ieee80211_get_st_ctx_done - Deliver async get_st_ctx result to nl80211
+ * @vif: virtual interface
+ * @sta_addr: non-AP MLD address the context was collected for
+ * @st_info: SMD Transition Info (set @st_info->ctx to NULL to indicate
+ *	failure)
+ */
+static inline
+void ieee80211_get_st_ctx_done(struct ieee80211_vif *vif,
+			       const u8 *sta_addr,
+			       struct cfg80211_smd_transition_info *st_info)
+{
+	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
+
+	if (wdev)
+		cfg80211_notify_get_st_ctx_done(wdev, sta_addr, st_info);
+}
 #endif /* MAC80211_H */

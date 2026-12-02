@@ -6380,6 +6380,31 @@ static int ieee80211_set_st_ctx(struct wiphy *wiphy, struct wireless_dev *wdev,
 	return drv_set_st_ctx(local, sdata, &sta->sta, st_info);
 }
 
+static int ieee80211_get_st_ctx(struct wiphy *wiphy, struct wireless_dev *wdev,
+				const u8 *addr,
+				enum nl80211_st_ctx_type type)
+{
+	struct ieee80211_local *local = wiphy_priv(wiphy);
+	struct ieee80211_sub_if_data *sdata;
+	struct sta_info *sta;
+
+	lockdep_assert_wiphy(wiphy);
+
+	sdata = IEEE80211_WDEV_TO_SUB_IF(wdev);
+
+	if (sdata->vif.type != NL80211_IFTYPE_AP &&
+	    sdata->vif.type != NL80211_IFTYPE_AP_VLAN)
+		return -EOPNOTSUPP;
+
+	sta = sta_info_get_bss(sdata, addr);
+	if (!sta)
+		return -ENOENT;
+	if (!sta->sta.smd_sta)
+		return -EINVAL;
+
+	return drv_get_st_ctx(local, sdata, &sta->sta, type);
+}
+
 const struct cfg80211_ops mac80211_config_ops = {
 	.add_virtual_intf = ieee80211_add_iface,
 	.del_virtual_intf = ieee80211_del_iface,
@@ -6504,4 +6529,5 @@ const struct cfg80211_ops mac80211_config_ops = {
 	.nan_set_peer_sched = ieee80211_set_peer_nan_sched,
 	.nan_set_non_evac_channels = ieee80211_set_nan_non_evac_channels,
 	.set_st_ctx = ieee80211_set_st_ctx,
+	.get_st_ctx = ieee80211_get_st_ctx,
 };
