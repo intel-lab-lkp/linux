@@ -285,7 +285,7 @@ static unsigned int de_get_transparency(struct lynx_accel *accel)
 }
 
 /**
- * sm750_hw_imageblit
+ * sm750_hw_imageblit_mono
  * @accel: Acceleration device data
  * @src_buf: pointer to start of source buffer in system memory
  * @start_bit: Mono data can start at any bit in a byte, this value should be
@@ -301,10 +301,10 @@ static unsigned int de_get_transparency(struct lynx_accel *accel)
  * @bg_color: Background color (corresponding to a 0 in the monochrome data
  * @rop2: ROP value
  */
-int sm750_hw_imageblit(struct lynx_accel *accel, const char *src_buf,
-		       u32 start_bit, u32 dest_base, u32 dest_pitch,
-		       u32 byte_per_pixel, u32 dx, u32 dy, u32 width,
-		       u32 height, u32 fg_color, u32 bg_color, u32 rop2)
+static int sm750_hw_imageblit_mono(struct lynx_accel *accel, const char *src_buf,
+				   u32 start_bit, u32 dest_base, u32 dest_pitch,
+				   u32 byte_per_pixel, u32 dx, u32 dy, u32 width,
+				   u32 height, u32 fg_color, u32 bg_color, u32 rop2)
 {
 	unsigned int bytes_per_scan;
 	unsigned int words_per_scan;
@@ -399,3 +399,146 @@ int sm750_hw_imageblit(struct lynx_accel *accel, const char *src_buf,
 	return 0;
 }
 
+/*
+ * sm750_hw_imageblit_color
+ * @accel: Acceleration device data
+ * @src_buf: pointer to start of source buffer in system memory
+ * @dest_base: Address of destination: offset in frame buffer
+ * @dest_pitch: Pitch value of destination surface in BYTE
+ * @src_byte_per_pixel: Color depth of source surface
+ * @byte_per_pixel: Color depth of destination surface
+ * @dx: Starting x coordinate of destination surface
+ * @dy: Starting y coordinate of destination surface
+ * @width: width of rectangle in pixel value
+ * @height: height of rectangle in pixel value
+ * @rop2: ROP value
+ */
+static int sm750_hw_imageblit_color(struct lynx_accel *accel, const char *src_buf,
+				    u32 dest_base, u32 dest_pitch, u32 src_byte_per_pixel,
+				    u32 byte_per_pixel, u32 dx, u32 dy, u32 width,
+				    u32 height, u32 rop2)
+{
+	unsigned int bytes_per_scan;
+	unsigned int words_per_scan;
+	unsigned int bytes_remain;
+	unsigned int de_ctrl;
+	unsigned char remain[4] = {};
+	int i, j;
+	int ret;
+
+	bytes_per_scan = width * src_byte_per_pixel;
+	words_per_scan = bytes_per_scan & ~3;
+	bytes_remain = bytes_per_scan & 3;
+
+	ret = accel->de_wait();
+	if (ret)
+		return ret;
+
+	/*
+	 * 2D Source Base.
+	 * Use 0 for HOST Blt.
+	 */
+	write_dpr(accel, DE_WINDOW_SOURCE_BASE, 0);
+
+	/* 2D Destination Base.
+	 * It is an address offset (128 bit aligned)
+	 * from the beginning of frame buffer.
+	 */
+	write_dpr(accel, DE_WINDOW_DESTINATION_BASE, dest_base);
+
+	/*
+	 * Program pitch (distance between the 1st points of two adjacent
+	 * lines). Note that input pitch is BYTE value, but the 2D Pitch
+	 * register uses pixel values. Need Byte to pixel conversion.
+	 */
+	write_dpr(accel, DE_PITCH,
+		  ((dest_pitch / byte_per_pixel << DE_PITCH_DESTINATION_SHIFT) &
+		   DE_PITCH_DESTINATION_MASK) |
+		  (dest_pitch / byte_per_pixel & DE_PITCH_SOURCE_MASK)); /* dpr10 */
+
+	/*
+	 * Screen Window width in Pixels.
+	 * 2D engine uses this value to calculate the linear address
+	 * in frame buffer for a given point.
+	 */
+	write_dpr(accel, DE_WINDOW_WIDTH,
+		  ((dest_pitch / byte_per_pixel << DE_WINDOW_WIDTH_DST_SHIFT) &
+		   DE_WINDOW_WIDTH_DST_MASK) |
+		  (dest_pitch / byte_per_pixel & DE_WINDOW_WIDTH_SRC_MASK));
+
+	 /*
+	  * X_K1 is only relevant when
+	  * the source is a packed monochrome bitmap.
+	  */
+	write_dpr(accel, DE_SOURCE, 0); /* dpr00 */
+
+	write_dpr(accel, DE_DESTINATION,
+		  ((dx << DE_DESTINATION_X_SHIFT) & DE_DESTINATION_X_MASK) |
+		  (dy & DE_DESTINATION_Y_MASK)); /* dpr04 */
+
+	write_dpr(accel, DE_DIMENSION,
+		  ((width << DE_DIMENSION_X_SHIFT) & DE_DIMENSION_X_MASK) |
+		  (height & DE_DIMENSION_Y_ET_MASK)); /* dpr08 */
+
+	de_ctrl = (rop2 & DE_CONTROL_ROP_MASK) |
+		DE_CONTROL_ROP_SELECT | DE_CONTROL_COMMAND_HOST_WRITE |
+		DE_CONTROL_STATUS;
+
+	write_dpr(accel, DE_CONTROL, de_ctrl | de_get_transparency(accel));
+
+	/* Write COLOR data (line by line) to 2D Engine data port */
+	for (i = 0; i < height; i++) {
+		/* For each line, send the data in chunks of 4 bytes */
+		for (j = 0; j < (words_per_scan / 4); j++)
+			write_dp_port(accel, *(unsigned int *)(src_buf + (j * 4)));
+
+		if (bytes_remain) {
+			memcpy(remain, src_buf + words_per_scan,
+			       bytes_remain);
+			write_dp_port(accel, *(unsigned int *)remain);
+		}
+
+		src_buf += bytes_per_scan;
+	}
+
+	return 0;
+}
+
+/*
+ * sm750_hw_imageblit
+ * @accel: Acceleration device data
+ * @src_buf: pointer to start of source buffer in system memory
+ * @start_bit: Mono data can start at any bit in a byte, this value should be
+ *	      0 to 7
+ * @dest_base: Address of destination: offset in frame buffer
+ * @dest_pitch: Pitch value of destination surface in BYTE
+ * @src_byte_per_pixel: Pitch value of source surface in BYTE. (0 for mono.
+ * @byte_per_pixel: Color depth of destination surface
+ * @dx: Starting x coordinate of destination surface
+ * @dy: Starting y coordinate of destination surface
+ * @width: width of rectangle in pixel value
+ * @height: height of rectangle in pixel value
+ * @fg_color: Foreground color (corresponding to a 1 in the monochrome data
+ * @bg_color: Background color (corresponding to a 0 in the monochrome data
+ * @rop2: ROP value
+ */
+int sm750_hw_imageblit(struct lynx_accel *accel, const char *src_buf,
+		       u32 start_bit, u32 dest_base, u32 dest_pitch,
+		       u32 src_byte_per_pixel, u32 byte_per_pixel,
+		       u32 dx, u32 dy, u32 width, u32 height,
+		       u32 fg_color, u32 bg_color, u32 rop2)
+{
+	if (src_byte_per_pixel)
+		return sm750_hw_imageblit_color(accel, src_buf,
+						dest_base, dest_pitch,
+						src_byte_per_pixel,
+						byte_per_pixel,
+						dx, dy, width, height,
+						rop2);
+
+	return sm750_hw_imageblit_mono(accel, src_buf, start_bit,
+				       dest_base, dest_pitch,
+				       byte_per_pixel,
+				       dx, dy, width, height,
+				       fg_color, bg_color, rop2);
+}

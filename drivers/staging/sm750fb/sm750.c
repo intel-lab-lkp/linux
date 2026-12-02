@@ -228,12 +228,6 @@ static void lynxfb_ops_imageblit(struct fb_info *info,
 	pitch = info->fix.line_length;
 	bpp = info->var.bits_per_pixel >> 3;
 
-	/* TODO: Implement hardware acceleration for image->depth > 1 */
-	if (image->depth != 1) {
-		cfb_imageblit(info, image);
-		return;
-	}
-
 	if (info->fix.visual == FB_VISUAL_TRUECOLOR ||
 	    info->fix.visual == FB_VISUAL_DIRECTCOLOR) {
 		fgcol = ((u32 *)info->pseudo_palette)[image->fg_color];
@@ -243,6 +237,17 @@ static void lynxfb_ops_imageblit(struct fb_info *info,
 		bgcol = image->bg_color;
 	}
 
+	switch (image->depth) {
+	case 1:
+	case 8:
+	case 16:
+	case 24:
+	case 32:
+		break;
+	default:
+		cfb_imageblit(info, image);
+		return;
+	}
 	/*
 	 * If not use spin_lock, system will die if user load driver
 	 * and immediately unload driver frequently (dual)
@@ -252,11 +257,17 @@ static void lynxfb_ops_imageblit(struct fb_info *info,
 	spin_lock(&sm750_dev->slock);
 
 	sm750_dev->accel.de_imageblit(&sm750_dev->accel,
-				      image->data, 0,
-				      base, pitch, bpp,
-				      image->dx, image->dy,
-				      image->width, image->height,
-				      fgcol, bgcol, HW_ROP2_COPY);
+				image->data,
+				0,
+				base, pitch,
+				image->depth == 1 ? 0 :
+				image->depth >> 3,
+				bpp,
+				image->dx, image->dy,
+				image->width, image->height,
+				fgcol, bgcol,
+				HW_ROP2_COPY);
+
 	spin_unlock(&sm750_dev->slock);
 }
 
