@@ -51,12 +51,16 @@ struct nvt_ts_data;
 /**
  * struct nvt_ts_bus_ops - transport specific operations
  * @read: read @count bytes of the controller into @buf
+ * @write: write @count bytes from @buf, the first byte of @buf being the
+ *	   register address with bit 7 set; optional, only bus attachments
+ *	   that can upload firmware implement it
  *
  * The controller exposes a flat register space; transports differ only in
  * how a register read is framed on the wire.
  */
 struct nvt_ts_bus_ops {
 	int (*read)(struct nvt_ts_data *data, u8 reg, u8 *buf, size_t count);
+	int (*write)(struct nvt_ts_data *data, const u8 *buf, size_t count);
 };
 
 /**
@@ -81,6 +85,7 @@ struct nvt_ts_data {
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data regulators[2];
 	struct touchscreen_properties prop;
+	const char *firmware_name;
 	int max_touches;
 	u8 buf[NVT_TS_MAX_PACKET];
 };

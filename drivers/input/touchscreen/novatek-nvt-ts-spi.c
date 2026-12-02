@@ -28,8 +28,17 @@ static int nvt_ts_spi_read(struct nvt_ts_data *data, u8 reg, u8 *buf,
 	return spi_write_then_read(spi, cmd, sizeof(cmd), buf, count);
 }
 
+static int nvt_ts_spi_write(struct nvt_ts_data *data, const u8 *buf,
+			    size_t count)
+{
+	struct spi_device *spi = to_spi_device(data->dev);
+
+	return spi_write(spi, buf, count);
+}
+
 static const struct nvt_ts_bus_ops nvt_ts_spi_bus_ops = {
 	.read = nvt_ts_spi_read,
+	.write = nvt_ts_spi_write,
 };
 
 static int nvt_ts_spi_probe(struct spi_device *spi)
