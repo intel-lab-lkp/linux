@@ -21652,6 +21652,8 @@ F:	drivers/pci/liveupdate.c
 F:	drivers/pci/liveupdate.h
 F:	include/linux/kho/abi/pci.h
 F:	include/linux/pci_liveupdate.h
+F:	tools/testing/selftests/liveupdate/modules/luo_pci_test_driver.c
+F:	tools/testing/selftests/liveupdate/pci/
 
 PCI MSI DRIVER FOR ALTERA MSI IP
 L:	linux-pci@vger.kernel.org
