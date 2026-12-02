@@ -676,11 +676,17 @@ hdmi_compute_config(const struct drm_connector *connector,
 		    struct drm_connector_state *conn_state,
 		    const struct drm_display_mode *mode)
 {
-	unsigned int max_bpc = clamp_t(unsigned int,
-				       conn_state->max_bpc,
-				       8, connector->max_bpc);
 	enum drm_output_color_format fmt;
+	unsigned int max_bpc;
 	int ret;
+
+	if (!connector->hdmi.funcs) {
+		drm_dbg_kms(connector->dev, "Missing HDMI connector funcs.\n");
+		return -EINVAL;
+	}
+
+	max_bpc = clamp_t(unsigned int, conn_state->max_bpc,
+			  8, connector->max_bpc);
 
 	if (conn_state->color_format != DRM_CONNECTOR_COLOR_FORMAT_AUTO) {
 		switch (conn_state->color_format) {
@@ -701,7 +707,7 @@ hdmi_compute_config(const struct drm_connector *connector,
 			break;
 		default:
 			drm_dbg_kms(connector->dev, "HDMI does not support color format '%d'.\n",
-				conn_state->color_format);
+				    conn_state->color_format);
 			return -EINVAL;
 		}
 
