@@ -670,8 +670,8 @@ static int ras_umc_update_eeprom_ram_data(struct ras_core_context *ras_core,
 	if (!nr_page_pfns)
 		return 0;
 
-	if (!data->space_left &&
-		ras_umc_realloc_err_data_space(ras_core, data, 256))
+	if (data->space_left < (int)nr_page_pfns &&
+	    ras_umc_realloc_err_data_space(ras_core, data, 256))
 		return -ENOMEM;
 
 	for (j = 0; j < nr_page_pfns; j++) {
