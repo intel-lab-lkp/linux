@@ -8698,6 +8698,14 @@ again:
 	if (pmd_leaf(pmd))
 		return pmd_leaf_size(pmd);
 
+	/*
+	 * pte_offset_map() rejects a bad pmd (for example an espfix entry)
+	 * every time, so the retry below would loop forever with interrupts
+	 * disabled.  Report size 0 instead.
+	 */
+	if (pmd_bad(pmd))
+		return 0;
+
 	ptep = pte_offset_map(&pmd, addr);
 	if (!ptep)
 		goto again;
@@ -8711,13 +8719,22 @@ again:
 	return size;
 }
 
-static u64 perf_get_page_size(unsigned long addr)
+static u64 perf_get_page_size(struct perf_event *event, unsigned long addr)
 {
 	struct mm_struct *mm;
 	unsigned long flags;
 	u64 size;
 
 	if (!addr)
+		return 0;
+
+	/*
+	 * Do not reveal kernel mappings to an event that may not profile the
+	 * kernel.  The overflow path checks user_mode(regs), not the sampled
+	 * value, and a user-mode frame can still carry a kernel address, for
+	 * example after a data breakpoint trap on an indirect jump.
+	 */
+	if (event->attr.exclude_kernel && addr >= TASK_SIZE_MAX)
 		return 0;
 
 	/*
@@ -8968,12 +8985,12 @@ void perf_prepare_sample(struct perf_sample_data *data,
 	 * but the value will not dump to the userspace.
 	 */
 	if (filtered_sample_type & PERF_SAMPLE_DATA_PAGE_SIZE) {
-		data->data_page_size = perf_get_page_size(data->addr);
+		data->data_page_size = perf_get_page_size(event, data->addr);
 		data->sample_flags |= PERF_SAMPLE_DATA_PAGE_SIZE;
 	}
 
 	if (filtered_sample_type & PERF_SAMPLE_CODE_PAGE_SIZE) {
-		data->code_page_size = perf_get_page_size(data->ip);
+		data->code_page_size = perf_get_page_size(event, data->ip);
 		data->sample_flags |= PERF_SAMPLE_CODE_PAGE_SIZE;
 	}
 
