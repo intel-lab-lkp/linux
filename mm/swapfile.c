@@ -33,6 +33,8 @@
 #include <linux/capability.h>
 #include <linux/syscalls.h>
 #include <linux/memcontrol.h>
+#include <linux/cgroup.h>
+#include <linux/debugfs.h>
 #include <linux/poll.h>
 #include <linux/oom.h>
 #include <linux/swapfile.h>
@@ -1439,14 +1441,219 @@ static inline short swap_tier(struct swap_info_struct *si)
 	return si->prio;
 }
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_DEBUG_FS)
 /*
- * Highest swap tier the memcg of @folio may allocate from. No limit
- * can be set yet.
+ * Per-memcg maximum swap tier (priority), set through debugfs.
+ *
+ * This is a step before tiers are made explicit in memcg
+ * (memory.swap.prio.max or memory.swap.tiers.max).
+ *
+ * The cgroup may only use swap tiers at or below its max. The effective
+ * max is the lowest one among the cgroup and all its ancestors.
  */
+struct memcg_swap_prio {
+	struct list_head node;
+	u64 id;
+	short max;
+	struct rcu_head rcu;
+};
+
+static LIST_HEAD(memcg_prio_list);
+static DEFINE_MUTEX(memcg_prio_lock);
+
+static struct memcg_swap_prio *memcg_prio_find(u64 id)
+{
+	struct memcg_swap_prio *r;
+
+	list_for_each_entry_rcu(r, &memcg_prio_list, node,
+				lockdep_is_held(&memcg_prio_lock)) {
+		if (r->id == id)
+			return r;
+	}
+
+	return NULL;
+}
+
+/* Highest swap tier the memcg of @folio may allocate from. */
+static short swap_memcg_max_tier(struct folio *folio)
+{
+	struct mem_cgroup *memcg;
+	struct memcg_swap_prio *r;
+	short max = SWAP_TIER_MAX;
+
+	if (mem_cgroup_disabled())
+		return max;
+
+	rcu_read_lock();
+	if (list_empty(&memcg_prio_list))
+		goto out;
+
+	for (memcg = folio_memcg(folio); memcg;
+	     memcg = parent_mem_cgroup(memcg)) {
+		r = memcg_prio_find(mem_cgroup_id(memcg));
+		if (!r)
+			continue;
+		max = min_t(short, max, r->max);
+	}
+out:
+	rcu_read_unlock();
+
+	return max;
+}
+
+static void memcg_prio_free(struct memcg_swap_prio *r)
+{
+	list_del_rcu(&r->node);
+	kfree_rcu(r, rcu);
+}
+
+static int memcg_prio_parse(const char *tok, short *val)
+{
+	if (!strcmp(tok, "max")) {
+		*val = SWAP_TIER_MAX;
+		return 0;
+	}
+
+	return kstrtos16(tok, 0, val);
+}
+
+static int memcg_prio_show(struct seq_file *m, void *v)
+{
+	struct memcg_swap_prio *r;
+	struct mem_cgroup *memcg;
+	char *buf;
+
+	buf = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	mutex_lock(&memcg_prio_lock);
+	list_for_each_entry(r, &memcg_prio_list, node) {
+		memcg = mem_cgroup_get_from_id(r->id);
+		if (memcg) {
+			if (cgroup_path(memcg->css.cgroup, buf, PATH_MAX) < 0)
+				strscpy(buf, "?", PATH_MAX);
+			mem_cgroup_put(memcg);
+		} else {
+			snprintf(buf, PATH_MAX, "[removed:%llu]", r->id);
+		}
+		seq_printf(m, "%s %d\n", buf, r->max);
+	}
+	mutex_unlock(&memcg_prio_lock);
+	kfree(buf);
+
+	return 0;
+}
+
+static int memcg_prio_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, memcg_prio_show, NULL);
+}
+
+/* Set (or remove, for SWAP_TIER_MAX) the max tier of memcg @id. */
+static int memcg_prio_set(u64 id, short max)
+{
+	struct memcg_swap_prio *r;
+	int ret = 0;
+
+	mutex_lock(&memcg_prio_lock);
+	r = memcg_prio_find(id);
+	if (max == SWAP_TIER_MAX) {
+		if (r)
+			memcg_prio_free(r);
+		else
+			ret = -ENOENT;
+	} else if (r) {
+		WRITE_ONCE(r->max, max);
+	} else {
+		r = kzalloc_obj(*r);
+		if (r) {
+			r->id = id;
+			r->max = max;
+			list_add_tail_rcu(&r->node, &memcg_prio_list);
+		} else {
+			ret = -ENOMEM;
+		}
+	}
+	mutex_unlock(&memcg_prio_lock);
+
+	return ret;
+}
+
+/*
+ * "<cgroup path> <max_prio>" sets the limit, "<cgroup path> max" removes it.
+ * An entry of a removed cgroup is shown as [removed:<id>] and can only be
+ * dropped by "<id> max".
+ */
+static ssize_t memcg_prio_write(struct file *file, const char __user *ubuf,
+				size_t count, loff_t *ppos)
+{
+	char *buf, *target, *maxs, *rest;
+	struct cgroup_subsys_state *css;
+	struct cgroup *cgrp;
+	short max;
+	u64 id;
+	int ret = -EINVAL;
+
+	if (count >= PATH_MAX + 32)
+		return -EINVAL;
+	buf = memdup_user_nul(ubuf, count);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	rest = strim(buf);
+	target = strsep(&rest, " \t");
+	maxs = rest ? strsep(&rest, " \t") : NULL;
+	if (!*target || !maxs || !*maxs || (rest && *rest) ||
+	    memcg_prio_parse(maxs, &max))
+		goto out;
+
+	if (*target == '/') {
+		cgrp = cgroup_get_from_path(target);
+		if (IS_ERR(cgrp)) {
+			ret = PTR_ERR(cgrp);
+			goto out;
+		}
+		css = cgroup_get_e_css(cgrp, &memory_cgrp_subsys);
+		cgroup_put(cgrp);
+		if (!css)
+			goto out;
+		id = mem_cgroup_id(mem_cgroup_from_css(css));
+		css_put(css);
+	} else if (kstrtou64(target, 0, &id) || max != SWAP_TIER_MAX) {
+		goto out;
+	}
+
+	ret = memcg_prio_set(id, max);
+out:
+	kfree(buf);
+
+	return ret ? ret : count;
+}
+
+static const struct file_operations memcg_prio_fops = {
+	.open		= memcg_prio_open,
+	.read		= seq_read,
+	.write		= memcg_prio_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static int __init swap_memcg_debugfs_init(void)
+{
+	struct dentry *root = debugfs_create_dir("swap", NULL);
+
+	debugfs_create_file("memcg_tiers", 0644, root, NULL,
+			    &memcg_prio_fops);
+	return 0;
+}
+late_initcall(swap_memcg_debugfs_init);
+#else
 static inline short swap_memcg_max_tier(struct folio *folio)
 {
 	return SWAP_TIER_MAX;
 }
+#endif /* CONFIG_MEMCG && CONFIG_DEBUG_FS */
 
 /*
  * Fast path try to get swap entries with specified order from current
@@ -1495,7 +1702,7 @@ static void swap_alloc_slow(struct folio *folio)
 	spin_lock(&swap_avail_lock);
 start_over:
 	plist_for_each_entry_safe(si, next, &swap_avail_head, avail_list) {
-		/* Skip tiers above the memcg limit. */
+		/* Skip tiers (priorities) above the memcg limit. */
 		if (swap_tier(si) > max)
 			continue;
 		/* Rotate the device and switch to a new cluster */
