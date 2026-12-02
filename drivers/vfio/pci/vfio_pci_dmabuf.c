@@ -20,6 +20,7 @@ struct vfio_pci_dma_buf {
 	struct kref kref;
 	struct completion comp;
 	u8 revoked : 1;
+	u8 no_peer2peer : 1;
 };
 
 static int vfio_pci_dma_buf_attach(struct dma_buf *dmabuf,
@@ -58,6 +59,9 @@ vfio_pci_dma_buf_map(struct dma_buf_attachment *attachment,
 
 	if (priv->revoked)
 		return ERR_PTR(-ENODEV);
+
+	if (priv->no_peer2peer)
+		return ERR_PTR(-EOPNOTSUPP);
 
 	ret = dma_buf_phys_vec_to_sgt(attachment, priv->provider,
 				      priv->phys_vec, priv->nr_ranges,
@@ -280,6 +284,9 @@ int vfio_pci_core_feature_dma_buf(struct vfio_pci_core_device *vdev, u32 flags,
 					     priv->nr_ranges);
 	if (ret)
 		goto err_free_phys;
+
+	priv->no_peer2peer = priv->provider !=
+		pcim_p2pdma_provider(vdev->pdev, get_dma_buf.region_index);
 
 	kfree(dma_ranges);
 	dma_ranges = NULL;
