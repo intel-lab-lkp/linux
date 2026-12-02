@@ -290,7 +290,7 @@ static inline void __srcu_read_lock_must_hold(const struct srcu_struct *ssp) __m
  *	really are in an SRCU read-side critical section.
  * @c: condition to check for update-side use
  *
- * If PROVE_RCU is enabled, invoking this outside of an RCU read-side
+ * If PROVE_RCU is enabled, invoking this outside of an SRCU read-side
  * critical section will result in an RCU-lockdep splat, unless @c evaluates
  * to 1.  The @c argument will normally be a logical expression containing
  * lockdep_is_held() calls.
@@ -312,7 +312,7 @@ static inline void __srcu_read_lock_must_hold(const struct srcu_struct *ssp) __m
  *	really are in an SRCU read-side critical section.
  *
  * Makes rcu_dereference_check() do the dirty work.  If PROVE_RCU
- * is enabled, invoking this outside of an RCU read-side critical
+ * is enabled, invoking this outside of an SRCU read-side critical
  * section will result in an RCU-lockdep splat.
  */
 #define srcu_dereference(p, ssp) srcu_dereference_check((p), (ssp), 0)
