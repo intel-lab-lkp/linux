@@ -316,10 +316,11 @@ static int qnx6_fill_super(struct super_block *s, struct fs_context *fc)
 
 	if (qs->s_mount_opt == QNX6_MOUNT_MMI_FS) {
 		sb1 = qnx6_mmi_fill_super(s, silent);
-		if (sb1)
-			goto mmi_success;
-		else
+		if (!sb1)
 			goto outnobh;
+
+		bh1 = qs->sb_buf;
+		goto mmi_success;
 	}
 	sbi = QNX6_SB(s);
 	sbi->s_bytesex = BYTESEX_LE;
