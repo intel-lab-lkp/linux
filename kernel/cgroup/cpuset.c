@@ -805,14 +805,11 @@ int validate_change(struct cpuset *cur, struct cpuset *trial)
 	    !cpuset_cpumask_can_shrink(cur->effective_cpus, user_xcpus(trial)))
 		goto out;
 
-	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
-
 	/*
-	 * On v2 an unchanged, empty exclusive CPU mask cannot conflict with
+	 * On v2 an empty exclusive CPU mask cannot conflict with
 	 * a sibling's CPU masks. Only the top cpuset is memory-exclusive.
 	 */
-	if (cpuset_v2() && cs_is_member(cur) && !xcpus_changed &&
-	    cpumask_empty(trial->exclusive_cpus))
+	if (cpuset_v2() && cpumask_empty(trial->exclusive_cpus))
 		goto valid;
 
 	/*
@@ -820,6 +817,7 @@ int validate_change(struct cpuset *cur, struct cpuset *trial)
 	 * overlap. exclusive_cpus cannot overlap with each other if set.
 	 */
 	ret = -EINVAL;
+	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
 	cpuset_for_each_child(c, css, par) {
 		if (c == cur)
 			continue;
