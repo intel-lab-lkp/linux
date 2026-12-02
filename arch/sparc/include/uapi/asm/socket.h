@@ -156,6 +156,8 @@
 
 #define SO_PASSCRED_THREAD       0x0061
 
+#define SO_MAX_DGRAM_QLEN       0x0062
+
 #if !defined(__KERNEL__)
 
 

@@ -287,7 +287,8 @@ static inline int unix_may_send(struct sock *sk, struct sock *osk)
 
 static inline int unix_recvq_full_lockless(const struct sock *sk)
 {
-	return skb_queue_len_lockless(&sk->sk_receive_queue) > sk->sk_max_ack_backlog;
+	return skb_queue_len_lockless(&sk->sk_receive_queue) >
+	       READ_ONCE(sk->sk_max_ack_backlog);
 }
 
 struct sock *unix_peer_get(struct sock *s)
@@ -945,6 +946,7 @@ static bool unix_custom_sockopt(int optname)
 	switch (optname) {
 	case SO_INQ:
 	case SO_RIGHTS_NOTRUNC:
+	case SO_MAX_DGRAM_QLEN:
 		return true;
 	default:
 		return false;
@@ -987,6 +989,29 @@ static int unix_setsockopt(struct socket *sock, int level, int optname,
 
 		WRITE_ONCE(u->scm_rights_notrunc, val);
 		break;
+
+	case SO_MAX_DGRAM_QLEN: {
+		struct net *net = sock_net(sk);
+		u32 old;
+
+		if (sk->sk_type != SOCK_DGRAM)
+			return -ENOPROTOOPT;
+
+		if (val < 0)
+			return -EINVAL;
+
+		if (val > READ_ONCE(net->unx.sysctl_max_dgram_qlen) &&
+		    !sockopt_ns_capable(net->user_ns, CAP_NET_ADMIN))
+			return -EPERM;
+
+		old = READ_ONCE(sk->sk_max_ack_backlog);
+		WRITE_ONCE(sk->sk_max_ack_backlog, val);
+
+		/* Raising frees slots without a read: wake all senders. */
+		if (val > old)
+			wake_up_interruptible_all(&u->peer_wait);
+		break;
+	}
 
 	default:
 		return -ENOPROTOOPT;

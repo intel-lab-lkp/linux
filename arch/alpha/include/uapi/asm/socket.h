@@ -163,6 +163,8 @@
 
 #define SO_PASSCRED_THREAD     88
 
+#define SO_MAX_DGRAM_QLEN     89
+
 #if !defined(__KERNEL__)
 
 #if __BITS_PER_LONG == 64
