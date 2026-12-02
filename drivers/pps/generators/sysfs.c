@@ -18,8 +18,15 @@ static ssize_t system_show(struct device *dev, struct device_attribute *attr,
 				char *buf)
 {
 	struct pps_gen_device *pps_gen = dev_get_drvdata(dev);
+	ssize_t ret;
 
-	return sysfs_emit(buf, "%d\n", pps_gen->info->use_system_clock);
+	mutex_lock(&pps_gen->info_lock);
+	if (pps_gen->info)
+		ret = sysfs_emit(buf, "%d\n", pps_gen->info->use_system_clock);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&pps_gen->info_lock);
+	return ret;
 }
 static DEVICE_ATTR_RO(system);
 
@@ -30,7 +37,12 @@ static ssize_t time_show(struct device *dev, struct device_attribute *attr,
 	struct timespec64 time;
 	int ret;
 
-	ret = pps_gen->info->get_time(pps_gen, &time);
+	mutex_lock(&pps_gen->info_lock);
+	if (pps_gen->info)
+		ret = pps_gen->info->get_time(pps_gen, &time);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&pps_gen->info_lock);
 	if (ret)
 		return ret;
 
@@ -49,10 +61,17 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
 	if (ret)
 		return ret;
 
-	ret = pps_gen->info->enable(pps_gen, status);
+	mutex_lock(&pps_gen->info_lock);
+	if (pps_gen->info) {
+		ret = pps_gen->info->enable(pps_gen, status);
+		if (!ret)
+			pps_gen->enabled = status;
+	} else {
+		ret = -ENODEV;
+	}
+	mutex_unlock(&pps_gen->info_lock);
 	if (ret)
 		return ret;
-	pps_gen->enabled = status;
 
 	return count;
 }

@@ -42,6 +42,8 @@ static __poll_t pps_gen_cdev_poll(struct file *file, poll_table *wait)
 	struct pps_gen_device *pps_gen = file->private_data;
 
 	poll_wait(file, &pps_gen->queue, wait);
+	if (!READ_ONCE(pps_gen->info))
+		return EPOLLHUP | EPOLLERR;
 	return EPOLLIN | EPOLLRDNORM;
 }
 
@@ -134,10 +136,18 @@ static int pps_gen_cdev_open(struct inode *inode, struct file *file)
 {
 	struct pps_gen_device *pps_gen = container_of(inode->i_cdev,
 				struct pps_gen_device, cdev);
+	int ret = 0;
 
 	get_device(&pps_gen->dev);
-	file->private_data = pps_gen;
-	return 0;
+	mutex_lock(&pps_gen->info_lock);
+	if (pps_gen->info)
+		file->private_data = pps_gen;
+	else
+		ret = -ENODEV;
+	mutex_unlock(&pps_gen->info_lock);
+	if (ret)
+		put_device(&pps_gen->dev);
+	return ret;
 }
 
 static int pps_gen_cdev_release(struct inode *inode, struct file *file)
@@ -209,6 +219,12 @@ static int pps_gen_register_cdev(struct pps_gen_device *pps_gen)
 	if (err) {
 		pr_err("failed to add char device %d:%d\n",
 				MAJOR(pps_gen_devt), pps_gen->id);
+		mutex_lock(&pps_gen->info_lock);
+		if (pps_gen->enabled)
+			pps_gen->info->enable(pps_gen, false);
+		WRITE_ONCE(pps_gen->info, NULL);
+		mutex_unlock(&pps_gen->info_lock);
+		wake_up_interruptible_all(&pps_gen->queue);
 		goto put_dev;
 	}
 
