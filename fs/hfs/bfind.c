@@ -180,55 +180,97 @@ int hfs_brec_read(struct hfs_find_data *fd, void *rec, u32 rec_len)
 	return 0;
 }
 
-int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
+/* Move a record cursor while checking every node transition. */
+static int hfs_brec_move(struct hfs_find_data *fd, int cnt)
 {
-	struct hfs_btree *tree;
-	struct hfs_bnode *bnode;
-	int idx, res = 0;
-	u16 off, len, keylen;
+	struct hfs_bnode *bnode = fd->bnode;
+	struct hfs_btree *tree = bnode->tree;
+	s64 remaining = cnt;
+	u64 node_limit;
+	u64 nodes;
+	bool forward = cnt >= 0;
 
-	bnode = fd->bnode;
-	tree = bnode->tree;
+	node_limit = (u64)tree->inode->i_size >> tree->node_size_shift;
+	node_limit = min_t(u64, tree->node_count, node_limit);
+	if (!node_limit || bnode->this >= node_limit)
+		return -EIO;
 
-	if (cnt < 0) {
-		cnt = -cnt;
-		while (cnt > fd->record) {
-			cnt -= fd->record + 1;
-			fd->record = bnode->num_recs - 1;
-			idx = bnode->prev;
-			if (!idx) {
-				res = -ENOENT;
-				goto out;
-			}
-			hfs_bnode_put(bnode);
-			bnode = hfs_bnode_find(tree, idx);
-			if (IS_ERR(bnode)) {
-				res = PTR_ERR(bnode);
-				bnode = NULL;
-				goto out;
-			}
+	for (nodes = 0; nodes < node_limit; nodes++) {
+		u32 idx;
+
+		if (!bnode->num_recs) {
+			if (fd->record != -1 && fd->record != 0)
+				return -EIO;
+			return forward ? (bnode->next ? -EIO : -ENOENT) :
+				 (bnode->prev ? -EIO : -ENOENT);
 		}
-		fd->record -= cnt;
-	} else {
-		while (cnt >= bnode->num_recs - fd->record) {
-			cnt -= bnode->num_recs - fd->record;
+
+		if (fd->record < -1 || fd->record >= bnode->num_recs ||
+		    (fd->record == -1 && !forward))
+			return -EIO;
+
+		if (!remaining)
+			goto valid;
+
+		if (forward) {
+			s64 available = bnode->num_recs - fd->record;
+
+			if (remaining < available) {
+				fd->record += (int)remaining;
+				goto valid;
+			}
+
+			remaining -= available;
 			fd->record = 0;
 			idx = bnode->next;
-			if (!idx) {
-				res = -ENOENT;
-				goto out;
+		} else {
+			if (remaining >= -fd->record) {
+				fd->record += (int)remaining;
+				goto valid;
 			}
-			hfs_bnode_put(bnode);
-			bnode = hfs_bnode_find(tree, idx);
-			if (IS_ERR(bnode)) {
-				res = PTR_ERR(bnode);
-				bnode = NULL;
-				goto out;
-			}
+
+			remaining += fd->record + 1;
+			idx = bnode->prev;
 		}
-		fd->record += cnt;
+
+		if (!idx)
+			return -ENOENT;
+		if (idx >= node_limit || nodes + 1 >= node_limit)
+			return -EIO;
+
+		hfs_bnode_put(bnode);
+		bnode = hfs_bnode_find(tree, idx);
+		if (IS_ERR(bnode)) {
+			int err = PTR_ERR(bnode);
+
+			fd->bnode = NULL;
+			return err;
+		}
+
+		fd->bnode = bnode;
+		fd->record = forward ? 0 : bnode->num_recs - 1;
 	}
 
+	return -EIO;
+
+valid:
+	if (fd->record < 0 || fd->record >= bnode->num_recs)
+		return -EIO;
+
+	return 0;
+}
+
+int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
+{
+	struct hfs_bnode *bnode = fd->bnode;
+	int res;
+	u16 off, len, keylen;
+
+	res = hfs_brec_move(fd, cnt);
+	if (res)
+		return res;
+
+	bnode = fd->bnode;
 	len = hfs_brec_lenoff(bnode, fd->record, &off);
 	keylen = hfs_brec_keylen(bnode, fd->record);
 	if (keylen == 0) {
