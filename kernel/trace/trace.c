@@ -574,11 +574,14 @@ void trace_set_ring_buffer_expanded(struct trace_array *tr)
 	tr->ring_buffer_expanded = true;
 }
 
+static int __trace_array_destroy(struct trace_array *this_tr,
+				 bool from_autoremove);
+
 static void trace_array_autoremove(struct work_struct *work)
 {
 	struct trace_array *tr = container_of(work, struct trace_array, autoremove_work);
 
-	trace_array_destroy(tr);
+	__trace_array_destroy(tr, true);
 }
 
 static struct workqueue_struct *autoremove_wq;
@@ -591,16 +594,6 @@ static void trace_array_kick_autoremove(struct trace_array *tr)
 		tr->autoremove_queued = true;
 		queue_work(autoremove_wq, &tr->autoremove_work);
 	}
-}
-
-static void trace_array_cancel_autoremove(struct trace_array *tr)
-{
-	/*
-	 * Since this can be called inside trace_array_autoremove(),
-	 * it has to avoid deadlock of the workqueue.
-	 */
-	if (work_pending(&tr->autoremove_work))
-		cancel_work_sync(&tr->autoremove_work);
 }
 
 static void trace_array_init_autoremove(struct trace_array *tr)
@@ -8942,7 +8935,6 @@ static int __remove_instance(struct trace_array *tr)
 			set_tracer_flag(tr, 1ULL << i, 0);
 	}
 
-	trace_array_cancel_autoremove(tr);
 	tracing_set_nop(tr);
 	clear_ftrace_function_probes(tr);
 	event_trace_del_tracer(tr);
@@ -8972,39 +8964,71 @@ static int __remove_instance(struct trace_array *tr)
 	return 0;
 }
 
-int trace_array_destroy(struct trace_array *this_tr)
+static int __trace_array_destroy(struct trace_array *this_tr,
+				 bool from_autoremove)
 {
 	struct trace_array *tr;
+	bool wait_autoremove = false;
+	int ret = -ENODEV;
 
 	if (!this_tr)
 		return -EINVAL;
 
-	guard(mutex)(&event_mutex);
-	guard(mutex)(&trace_types_lock);
-
-
-	/* Making sure trace array exists before destroying it. */
-	list_for_each_entry(tr, &ftrace_trace_arrays, list) {
-		if (tr == this_tr)
-			return __remove_instance(tr);
+	scoped_guard(mutex, &event_mutex) {
+		scoped_guard(mutex, &trace_types_lock) {
+			/* Making sure trace array exists before destroying it. */
+			list_for_each_entry(tr, &ftrace_trace_arrays, list) {
+				if (tr != this_tr)
+					continue;
+				if (!from_autoremove && tr->autoremove_queued)
+					wait_autoremove = true;
+				else
+					ret = __remove_instance(tr);
+				break;
+			}
+		}
 	}
 
-	return -ENODEV;
+	if (wait_autoremove) {
+		/*
+		 * Wait outside event_mutex and trace_types_lock for
+		 * trace_array_autoremove() to finish destroying this instance.
+		 */
+		flush_workqueue(autoremove_wq);
+	}
+
+	return ret;
+}
+
+int trace_array_destroy(struct trace_array *this_tr)
+{
+	return __trace_array_destroy(this_tr, false);
 }
 EXPORT_SYMBOL_GPL(trace_array_destroy);
 
 static int instance_rmdir(const char *name)
 {
 	struct trace_array *tr;
+	bool wait_autoremove = false;
+	int ret = -ENODEV;
 
-	guard(mutex)(&event_mutex);
-	guard(mutex)(&trace_types_lock);
+	scoped_guard(mutex, &event_mutex) {
+		scoped_guard(mutex, &trace_types_lock) {
+			tr = trace_array_find(name);
+			if (!tr)
+				return -ENODEV;
 
-	tr = trace_array_find(name);
-	if (!tr)
-		return -ENODEV;
+			if (tr->autoremove_queued)
+				wait_autoremove = true;
+			else
+				ret = __remove_instance(tr);
+		}
+	}
 
-	return __remove_instance(tr);
+	if (wait_autoremove)
+		flush_workqueue(autoremove_wq);
+
+	return ret;
 }
 
 static __init void create_trace_instances(struct dentry *d_tracer)
