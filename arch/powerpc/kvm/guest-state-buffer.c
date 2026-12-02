@@ -304,10 +304,17 @@ int kvmppc_gse_parse(struct kvmppc_gs_parser *gsp, struct kvmppc_gs_buff *gsb)
 {
 	struct kvmppc_gs_elem *curr;
 	int rem, i;
+	u16 size;
 
 	kvmppc_gsb_for_each_elem(i, curr, gsb, rem) {
-		if (kvmppc_gse_len(curr) !=
-		    kvmppc_gsid_size(kvmppc_gse_iden(curr)))
+		size = kvmppc_gsid_size(kvmppc_gse_iden(curr));
+
+		/*
+		 * A size of 0 means the ID is unknown (or has no defined
+		 * type). Don't let a zero length element with such an ID
+		 * slip through the length check below.
+		 */
+		if (!size || kvmppc_gse_len(curr) != size)
 			return -EINVAL;
 		kvmppc_gsp_insert(gsp, kvmppc_gse_iden(curr), curr);
 	}
