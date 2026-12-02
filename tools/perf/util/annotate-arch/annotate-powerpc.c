@@ -300,6 +300,7 @@ const struct ins_ops *check_ppc_insn(struct disasm_line *dl)
 		 */
 		if (!strlen(dl->ins.name)) {
 			sprintf(name_insn, "%d", opcode);
+			free((void *)dl->ins.name);
 			dl->ins.name = strdup(name_insn);
 		}
 		return &load_store_ops;
@@ -307,8 +308,10 @@ const struct ins_ops *check_ppc_insn(struct disasm_line *dl)
 		/* Check for memory instructions with opcode 31 */
 		ret = bsearch(&mem_insns_31_opcode, ins_array, ARRAY_SIZE(ins_array), sizeof(ins_array[0]), cmp_offset);
 		if (ret) {
-			if (!strlen(dl->ins.name))
+			if (!strlen(dl->ins.name)) {
+				free((void *)dl->ins.name);
 				dl->ins.name = strdup(ret->name);
+			}
 			return &load_store_ops;
 		} else {
 			mem_insns_31_opcode.value = PPC_22_30(raw_insn);
