@@ -2537,31 +2537,17 @@ static void ath10k_core_recovery_check_work(struct work_struct *work)
 {
 	struct ath10k *ar = container_of(work, struct ath10k,
 					 recovery_check_work.work);
-	int fail_count;
 
 	if (ar->state == ATH10K_STATE_WEDGED)
 		return;
 
-	/*
-	 * Pure monitor: only ath10k_core_start_recovery() starts a fresh
-	 * cycle. Bail if there is nothing in flight.
-	 */
+	/* Deadline monitor: bail if no recovery is in flight. */
 	if (!atomic_read(&ar->pending_recovery))
 		return;
 
-	/* Record the continuous recovery fail count when recovery is late. */
-	fail_count = atomic_inc_return(&ar->fail_cont_count);
-
-	if (fail_count >= ATH10K_RECOVERY_MAX_FAIL_COUNT) {
-		ath10k_err(ar, "consecutive fail %d times, will shutdown driver!",
-			   fail_count);
-		ar->state = ATH10K_STATE_WEDGED;
-		return;
-	}
-
-	/* Recovery still in flight; check again later. */
-	queue_delayed_work(ar->workqueue_aux, &ar->recovery_check_work,
-			   ATH10K_RECOVERY_TIMEOUT_HZ);
+	ath10k_err(ar, "recovery did not complete in %u ms, will shutdown driver!\n",
+		   jiffies_to_msecs(ATH10K_RECOVERY_TIMEOUT_HZ));
+	ar->state = ATH10K_STATE_WEDGED;
 }
 
 void ath10k_core_start_recovery(struct ath10k *ar)
@@ -2574,8 +2560,6 @@ void ath10k_core_start_recovery(struct ath10k *ar)
 		return;
 	ath10k_dbg(ar, ATH10K_DBG_BOOT, "total recovery count: %d",
 		   ++ar->recovery_count);
-	/* Start a fresh failure budget; the last cycle may not have completed. */
-	atomic_set(&ar->fail_cont_count, 0);
 	/* Arm the monitor first; restart_work may cancel it. */
 	queue_delayed_work(ar->workqueue_aux, &ar->recovery_check_work,
 			   ATH10K_RECOVERY_TIMEOUT_HZ);
