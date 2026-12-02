@@ -325,6 +325,7 @@ int uffd_test_ctx_init(uffd_global_test_opts_t *gopts, uint64_t features, const 
 	gopts->area_src_alias = NULL;
 	gopts->area_dst_alias = NULL;
 	gopts->area_remap = NULL;
+	gopts->uffd = -1;
 
 	if (uffd_test_case_ops && uffd_test_case_ops->pre_alloc) {
 		ret = uffd_test_case_ops->pre_alloc(gopts, errmsg);
@@ -337,20 +338,20 @@ int uffd_test_ctx_init(uffd_global_test_opts_t *gopts, uint64_t features, const 
 	if (ret) {
 		if (errmsg)
 			*errmsg = "memory allocation failed";
-		return ret;
+		goto err_clear;
 	}
 
 	if (uffd_test_case_ops && uffd_test_case_ops->post_alloc) {
 		ret = uffd_test_case_ops->post_alloc(gopts, errmsg);
 		if (ret)
-			return ret;
+			goto err_clear;
 	}
 
 	ret = userfaultfd_open(gopts, &features);
 	if (ret) {
 		if (errmsg)
 			*errmsg = "possible lack of privilege";
-		return ret;
+		goto err_clear;
 	}
 
 	gopts->count_verify = malloc(gopts->nr_pages * sizeof(unsigned long long));
@@ -399,6 +400,10 @@ int uffd_test_ctx_init(uffd_global_test_opts_t *gopts, uint64_t features, const 
 			err("pipe");
 
 	return 0;
+
+err_clear:
+	uffd_test_ctx_clear(gopts);
+	return ret;
 }
 
 void wp_range(int ufd, __u64 start, __u64 len, bool wp)
