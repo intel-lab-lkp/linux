@@ -1113,6 +1113,9 @@ asmlinkage void noinstr do_vint(struct pt_regs *regs, unsigned long sp)
 	register unsigned long stack;
 	irqentry_state_t state = irqentry_enter(regs);
 
+	if (regs->csr_estat & CSR_ESTAT_MSGINT)
+		__this_cpu_inc(irq_stat.avec_irqs);
+
 	cpu = smp_processor_id();
 
 	if (on_irq_stack(cpu, sp))
