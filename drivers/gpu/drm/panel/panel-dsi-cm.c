@@ -571,9 +571,6 @@ err_dsi_attach:
 	drm_panel_remove(&ddata->panel);
 	sysfs_remove_group(&dsi->dev.kobj, &dsicm_attr_group);
 err_bl:
-	if (ddata->extbldev)
-		put_device(&ddata->extbldev->dev);
-
 	return r;
 }
 
@@ -588,9 +585,6 @@ static void dsicm_remove(struct mipi_dsi_device *dsi)
 	drm_panel_remove(&ddata->panel);
 
 	sysfs_remove_group(&dsi->dev.kobj, &dsicm_attr_group);
-
-	if (ddata->extbldev)
-		put_device(&ddata->extbldev->dev);
 }
 
 static const struct dsic_panel_data taal_data = {
