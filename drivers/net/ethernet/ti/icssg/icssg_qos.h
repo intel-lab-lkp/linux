@@ -61,6 +61,7 @@ struct prueth_qos {
 	struct prueth_qos_mqprio mqprio;
 };
 
+
 void icssg_qos_init(struct net_device *ndev);
 void icssg_qos_exit(struct net_device *ndev);
 void icssg_qos_link_state_update(struct net_device *ndev);
