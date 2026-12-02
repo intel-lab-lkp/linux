@@ -5772,27 +5772,30 @@ static void css_release_work_fn(struct work_struct *work)
 	list_del_rcu(&css->sibling);
 
 	if (!css_is_self(css)) {
-		struct cgroup *parent_cgrp;
-
-		css_rstat_flush(css);
-
 		cgroup_idr_replace(&ss->css_idr, NULL, css->id);
-		if (ss->css_released)
-			ss->css_released(css);
 
-		cgrp->nr_dying_subsys[ss->id]--;
-		/*
-		 * When a css is released and ready to be freed, its
-		 * nr_descendants must be zero. However, the corresponding
-		 * cgrp->nr_dying_subsys[ss->id] may not be 0 if a subsystem
-		 * is activated and deactivated multiple times with one or
-		 * more of its previous activation leaving behind dying csses.
-		 */
-		WARN_ON_ONCE(css->nr_descendants);
-		parent_cgrp = cgroup_parent(cgrp);
-		while (parent_cgrp) {
-			parent_cgrp->nr_dying_subsys[ss->id]--;
-			parent_cgrp = cgroup_parent(parent_cgrp);
+		if (css->flags & CSS_DYING) {
+			struct cgroup *parent_cgrp;
+
+			css_rstat_flush(css);
+			if (ss->css_released)
+				ss->css_released(css);
+
+			cgrp->nr_dying_subsys[ss->id]--;
+			/*
+			 * When a css is released and ready to be freed, its
+			 * nr_descendants must be zero. However, the
+			 * corresponding cgrp->nr_dying_subsys[ss->id] may not
+			 * be 0 if a subsystem is activated and deactivated
+			 * multiple times with one or more of its previous
+			 * activation leaving behind dying csses.
+			 */
+			WARN_ON_ONCE(css->nr_descendants);
+			parent_cgrp = cgroup_parent(cgrp);
+			while (parent_cgrp) {
+				parent_cgrp->nr_dying_subsys[ss->id]--;
+				parent_cgrp = cgroup_parent(parent_cgrp);
+			}
 		}
 	} else {
 		struct cgroup *tcgrp;
@@ -5982,13 +5985,13 @@ static struct cgroup_subsys_state *css_create(struct cgroup *cgrp,
 	cgroup_idr_replace(&ss->css_idr, css, css->id);
 
 	err = online_css(css);
-	if (err)
-		goto err_list_del;
+	if (err) {
+		percpu_ref_kill(&css->refcnt);
+		return ERR_PTR(err);
+	}
 
 	return css;
 
-err_list_del:
-	list_del_rcu(&css->sibling);
 err_free_css:
 	INIT_RCU_WORK(&css->destroy_rwork, css_free_rwork_fn);
 	queue_rcu_work(cgroup_free_wq, &css->destroy_rwork);
