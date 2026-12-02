@@ -86,3 +86,38 @@ pub fn synchronize_rcu() {
     // SAFETY: `synchronize_rcu()` is always safe to be called from process context.
     unsafe { bindings::synchronize_rcu() };
 }
+
+/// An RCU grace period snapshot.
+///
+/// Useful for waiting for said grace period if necessary. If you just drop this
+/// object, nothing happens.
+#[derive(Copy, Clone)]
+pub struct RcuState(usize);
+
+impl RcuState {
+    /// Create a new RcuState. It stores an identifier of the current grace
+    /// period so that you can later water on it.
+    pub fn new() -> Self {
+        // SAFETY: `get_state_synchronize_rcu()` is always safe to be called.
+        let cookie: usize = unsafe { bindings::get_state_synchronize_rcu() };
+
+        Self(cookie)
+    }
+
+    /// Make sure that a full RCU grace period has passed since this RcuState
+    /// was created.
+    ///
+    /// Executes a [`synchronize_rcu()`] if that's not the case. Thus, you must
+    /// not call this in atomic context.
+    pub fn cond_synchronize(self) {
+        // SAFETY: This is the right cookie. The function runs in process context.
+        unsafe { bindings::cond_synchronize_rcu(self.0) };
+    }
+}
+
+impl Default for RcuState {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
