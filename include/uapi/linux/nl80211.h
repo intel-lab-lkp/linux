@@ -442,6 +442,12 @@
  * AP MLD can request the context from the driver on the target's behalf using
  * %NL80211_CMD_GET_ST_CTX and the response can be reported back using
  * %NL80211_CMD_ST_CTX_EVENT.
+ *
+ * The current AP MLD, after successful execution of the non-AP MLD with the
+ * target AP MLD, can continue to drain the buffered packets if a non-zero
+ * Nominal Maximum DL Draining Period Duration has been sent in the ST Execution
+ * Response. Drivers, however, can terminate draining early using the
+ * %NL80211_CMD_ST_DRAIN_COMPLETION_EVENT event.
  */
 
 /**
@@ -1614,6 +1620,10 @@
  *	(requested via %NL80211_CMD_GET_ST_CTX) to userspace. It carries
  *	%NL80211_ATTR_MLD_ADDR, %NL80211_ATTR_ST_CTX_TYPE, and
  *	%NL80211_ATTR_ST_CTX.
+ * @NL80211_CMD_ST_DRAIN_COMPLETION_EVENT: Event indicating to userspace that
+ *	the Downlink Drain for the station, identified by
+ *	%NL80211_ATTR_MLD_ADDR, has been terminated early by the driver.
+ *	Userspace can remove the station upon this event.
  *
  * @NL80211_CMD_MAX: highest used command number
  * @__NL80211_CMD_AFTER_LAST: internal use
@@ -1905,6 +1915,7 @@ enum nl80211_commands {
 	NL80211_CMD_SET_ST_CTX,
 	NL80211_CMD_GET_ST_CTX,
 	NL80211_CMD_ST_CTX_EVENT,
+	NL80211_CMD_ST_DRAIN_COMPLETION_EVENT,
 
 	/* add new commands above here */
 
