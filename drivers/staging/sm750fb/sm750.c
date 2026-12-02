@@ -1022,13 +1022,15 @@ static int lynxfb_pci_probe(struct pci_dev *pdev,
 	for (fbidx = 0; fbidx < max_fb; fbidx++) {
 		err = sm750fb_framebuffer_alloc(sm750_dev, fbidx);
 		if (err)
-			goto release_fb;
+			goto release;
 	}
 
 	return 0;
 
-release_fb:
+release:
 	sm750fb_framebuffer_release(sm750_dev);
+	arch_phys_wc_del(sm750_dev->mtrr.vram);
+	hw_sm750_unmap(sm750_dev);
 	return err;
 }
 
@@ -1041,9 +1043,7 @@ static void lynxfb_pci_remove(struct pci_dev *pdev)
 	sm750fb_framebuffer_release(sm750_dev);
 	arch_phys_wc_del(sm750_dev->mtrr.vram);
 
-	iounmap(sm750_dev->mmio);
-	iounmap(sm750_dev->vmem);
-	pci_release_region(pdev, 1);
+	hw_sm750_unmap(sm750_dev);
 	kfree(g_settings);
 }
 

@@ -64,6 +64,13 @@ err_release_region:
 	return ret;
 }
 
+void hw_sm750_unmap(struct sm750_dev *sm750_dev)
+{
+	iounmap(sm750_dev->vmem);
+	iounmap(sm750_dev->mmio);
+	pci_release_region(sm750_dev->pdev, 1);
+}
+
 int hw_sm750_inithw(struct sm750_dev *sm750_dev, struct pci_dev *pdev)
 {
 	struct initchip_param *parm;
