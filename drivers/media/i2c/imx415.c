@@ -64,6 +64,9 @@
 #define IMX415_AGAIN_MIN	  0
 #define IMX415_AGAIN_MAX	  100
 #define IMX415_AGAIN_STEP	  1
+#define IMX415_DGAIN_MIN	  0
+#define IMX415_DGAIN_MAX	  140
+#define IMX415_DGAIN_STEP	  1
 #define IMX415_BLKLEVEL		  CCI_REG16_LE(0x30e2)
 #define IMX415_BLKLEVEL_DEFAULT	  50
 #define IMX415_TPG_EN_DUOUT	  CCI_REG8(0x30e4)
@@ -565,6 +568,11 @@ struct imx415 {
 	struct v4l2_ctrl *hflip;
 	struct v4l2_ctrl *vflip;
 	struct v4l2_ctrl *exposure;
+	/* gain cluster, both in GAIN_PCG_0 */
+	struct {
+		struct v4l2_ctrl *again;
+		struct v4l2_ctrl *dgain;
+	};
 
 	unsigned int cur_mode;
 	unsigned int num_data_lanes;
@@ -712,6 +720,11 @@ static int imx415_s_ctrl(struct v4l2_ctrl *ctrl)
 					 sensor->exposure->default_value);
 	}
 
+	/* digital gain applies only on top of the full analogue gain */
+	if (ctrl->id == V4L2_CID_ANALOGUE_GAIN)
+		v4l2_ctrl_activate(sensor->dgain,
+				   sensor->again->val == IMX415_AGAIN_MAX);
+
 	if (!pm_runtime_get_if_in_use(sensor->dev))
 		return 0;
 
@@ -736,9 +749,14 @@ static int imx415_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 
 	case V4L2_CID_ANALOGUE_GAIN:
-		/* analogue gain in 0.3 dB step size */
+		/*
+		 * Cluster master, also called for DIGITAL_GAIN. GAIN_PCG_0 is
+		 * analogue gain up to 30 dB with digital gain on top of it.
+		 */
 		ret = cci_write(sensor->regmap, IMX415_GAIN_PCG_0,
-				ctrl->val, NULL);
+				sensor->again->val == IMX415_AGAIN_MAX ?
+				IMX415_AGAIN_MAX + sensor->dgain->val :
+				sensor->again->val, NULL);
 		break;
 
 	case V4L2_CID_HFLIP:
@@ -790,7 +808,7 @@ static int imx415_ctrls_init(struct imx415 *sensor)
 	if (ret < 0)
 		return ret;
 
-	v4l2_ctrl_handler_init(&sensor->ctrls, 10);
+	v4l2_ctrl_handler_init(&sensor->ctrls, 11);
 
 	for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); ++i) {
 		if (lane_rate == link_freq_menu_items[i] * 2)
@@ -814,10 +832,16 @@ static int imx415_ctrls_init(struct imx415 *sensor)
 					     V4L2_CID_EXPOSURE, 4,
 					     exposure_max, 1, exposure_max);
 
-	v4l2_ctrl_new_std(&sensor->ctrls, &imx415_ctrl_ops,
-			  V4L2_CID_ANALOGUE_GAIN, IMX415_AGAIN_MIN,
-			  IMX415_AGAIN_MAX, IMX415_AGAIN_STEP,
-			  IMX415_AGAIN_MIN);
+	sensor->again = v4l2_ctrl_new_std(&sensor->ctrls, &imx415_ctrl_ops,
+					  V4L2_CID_ANALOGUE_GAIN,
+					  IMX415_AGAIN_MIN, IMX415_AGAIN_MAX,
+					  IMX415_AGAIN_STEP, IMX415_AGAIN_MIN);
+
+	/* digital gain on top of the full analogue gain, 0.3 dB steps */
+	sensor->dgain = v4l2_ctrl_new_std(&sensor->ctrls, &imx415_ctrl_ops,
+					  V4L2_CID_DIGITAL_GAIN,
+					  IMX415_DGAIN_MIN, IMX415_DGAIN_MAX,
+					  IMX415_DGAIN_STEP, IMX415_DGAIN_MIN);
 
 	hblank_min = (cur_mode->hmax_min[sensor->num_data_lanes == 2 ? 0 : 1] *
 		      IMX415_HMAX_MULTIPLIER) - IMX415_PIXEL_ARRAY_WIDTH;
@@ -857,6 +881,8 @@ static int imx415_ctrls_init(struct imx415 *sensor)
 		v4l2_ctrl_handler_free(&sensor->ctrls);
 		return sensor->ctrls.error;
 	}
+	v4l2_ctrl_cluster(2, &sensor->again);	/* again + dgain */
+	sensor->dgain->flags |= V4L2_CTRL_FLAG_INACTIVE;
 	sensor->subdev.ctrl_handler = &sensor->ctrls;
 
 	return 0;
