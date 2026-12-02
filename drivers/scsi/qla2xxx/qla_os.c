@@ -3785,6 +3785,7 @@ iospace_config_failed:
 			iounmap(ha->cregbase);
 	}
 	pci_release_selected_regions(ha->pdev, ha->bars);
+	qla_edif_sadb_release_free_pool(ha);
 	kfree(ha);
 
 disable_device:
