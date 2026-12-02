@@ -199,6 +199,58 @@ static void kfifo_test_peek_should_not_remove_elements(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), 3);
 }
 
+static void kfifo_test_avail_tracks_free_space(struct kunit *test)
+{
+	DEFINE_KFIFO(my_fifo, u8, KFIFO_SIZE);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), 0);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), KFIFO_SIZE);
+	KUNIT_EXPECT_FALSE(test, kfifo_is_full(&my_fifo));
+
+	KUNIT_ASSERT_EQ(test, kfifo_put(&my_fifo, 0), 1);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), 1);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), KFIFO_SIZE - 1);
+	KUNIT_EXPECT_FALSE(test, kfifo_is_full(&my_fifo));
+
+	kfifo_reset(&my_fifo);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), 0);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), KFIFO_SIZE);
+	KUNIT_EXPECT_FALSE(test, kfifo_is_full(&my_fifo));
+}
+
+static void kfifo_test_full_fifo_rejects_put(struct kunit *test)
+{
+	u8 value;
+
+	DEFINE_KFIFO(my_fifo, u8, KFIFO_SIZE);
+
+	for (int i = 0; i < KFIFO_SIZE; i++)
+		kfifo_put(&my_fifo, i);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), KFIFO_SIZE);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), 0);
+	KUNIT_EXPECT_TRUE(test, kfifo_is_full(&my_fifo));
+
+	KUNIT_EXPECT_EQ(test, kfifo_put(&my_fifo, U8_MAX), 0);
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), KFIFO_SIZE);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), 0);
+
+	KUNIT_ASSERT_EQ(test, kfifo_get(&my_fifo, &value), 1);
+	KUNIT_EXPECT_EQ(test, value, 0);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), KFIFO_SIZE - 1);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), 1);
+	KUNIT_EXPECT_FALSE(test, kfifo_is_full(&my_fifo));
+
+	KUNIT_EXPECT_EQ(test, kfifo_put(&my_fifo, U8_MAX), 1);
+
+	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), KFIFO_SIZE);
+	KUNIT_EXPECT_EQ(test, kfifo_avail(&my_fifo), 0);
+	KUNIT_EXPECT_TRUE(test, kfifo_is_full(&my_fifo));
+}
+
 static struct kunit_case kfifo_test_cases[] = {
 	KUNIT_CASE(kfifo_test_reset_should_clear_the_fifo),
 	KUNIT_CASE(kfifo_test_define_should_define_an_empty_fifo),
@@ -210,6 +262,8 @@ static struct kunit_case kfifo_test_cases[] = {
 	KUNIT_CASE(kfifo_test_define_should_equal_declare_init),
 	KUNIT_CASE(kfifo_test_alloc_should_initialize_a_ptr_fifo),
 	KUNIT_CASE(kfifo_test_peek_should_not_remove_elements),
+	KUNIT_CASE(kfifo_test_avail_tracks_free_space),
+	KUNIT_CASE(kfifo_test_full_fifo_rejects_put),
 	{},
 };
 
