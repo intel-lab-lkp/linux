@@ -34,7 +34,7 @@ static const struct nvt_ts_bus_ops nvt_ts_spi_bus_ops = {
 
 static int nvt_ts_spi_probe(struct spi_device *spi)
 {
-	const struct nvt_ts_i2c_chip_data *chip = spi_get_device_match_data(spi);
+	const struct nvt_ts_chip_data *chip = spi_get_device_match_data(spi);
 
 	if (!chip)
 		return -EINVAL;
@@ -45,6 +45,7 @@ static int nvt_ts_spi_probe(struct spi_device *spi)
 
 static const struct of_device_id nvt_ts_spi_of_match[] = {
 	{ .compatible = "novatek,nt11205-ts", .data = &nvt_nt11205_ts_data },
+	{ .compatible = "novatek,nt36536-ts", .data = &nvt_nt36536_ts_data },
 	{ .compatible = "novatek,nt36672a-ts", .data = &nvt_nt36672a_ts_data },
 	{ }
 };
@@ -52,6 +53,7 @@ MODULE_DEVICE_TABLE(of, nvt_ts_spi_of_match);
 
 static const struct spi_device_id nvt_ts_spi_id[] = {
 	{ .name = "nt11205-ts", .driver_data = (unsigned long)&nvt_nt11205_ts_data },
+	{ .name = "nt36536-ts", .driver_data = (unsigned long)&nvt_nt36536_ts_data },
 	{ .name = "nt36672a-ts", .driver_data = (unsigned long)&nvt_nt36672a_ts_data },
 	{ }
 };
