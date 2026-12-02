@@ -1713,6 +1713,8 @@ Kernel parameters
 			"max" carves all aligned memory above <keep_size> and
 			4 GiB (or all memory above 4 GiB on an explicit
 			secondary node <nid> > 0).
+			When CONFIG_KEXEC_HANDOVER=y is active, carved regions
+			and alignments are preserved across KHO kexec.
 
 	failslab=
 	fail_usercopy=

@@ -152,3 +152,6 @@ obj-$(CONFIG_LAZY_MMU_MODE_KUNIT_TEST) += tests/lazy_mmu_mode_kunit.o
 obj-$(CONFIG_VMSTAT_KUNIT_TEST) += tests/vmstat_kunit.o
 obj-$(CONFIG_MEM_ALLOC_PROFILING) += alloc_tag.o
 obj-$(CONFIG_EXTMEM) += extmem.o
+ifdef CONFIG_EXTMEM
+obj-$(CONFIG_KEXEC_HANDOVER) += extmem_kho.o
+endif

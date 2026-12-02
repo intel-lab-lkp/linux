@@ -10,6 +10,7 @@
 #include <linux/export.h>
 #include <linux/kernel.h>
 #include <linux/errno.h>
+#include <linux/extmem.h>
 #include <linux/init.h>
 #include <linux/ioport.h>
 #include <linux/kexec.h>
@@ -1209,7 +1210,8 @@ static void __init map_mem(void)
 	linear_map_requires_bbml3 = !force_pte_mapping() && can_set_direct_map();
 
 	if (force_pte_mapping() ||
-	    (linear_map_boot_unmap && !cpu_supports_bbml3()))
+	    ((linear_map_boot_unmap || extmem_kho_early_active()) &&
+	     !cpu_supports_bbml3()))
 		flags |= NO_BLOCK_MAPPINGS | NO_CONT_MAPPINGS;
 
 	/*

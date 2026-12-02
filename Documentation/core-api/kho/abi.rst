@@ -33,6 +33,11 @@ KHO serialization block ABI
 
 .. kernel-doc:: include/linux/kho/abi/block.h
 
+extmem preservation ABI
+=======================
+
+.. kernel-doc:: include/linux/kho/abi/extmem.h
+
 See Also
 ========
 

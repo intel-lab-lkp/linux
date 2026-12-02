@@ -98,6 +98,7 @@ static struct kho_out kho_out = {
 
 struct kho_in {
 	phys_addr_t fdt_phys;
+	u64 fdt_len;
 	phys_addr_t bootmem_phys;
 	char previous_release[__NEW_UTS_LEN + 1];
 	u32 kexec_count;
@@ -1694,6 +1695,35 @@ int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size)
 }
 EXPORT_SYMBOL_GPL(kho_retrieve_subtree);
 
+/**
+ * kho_early_has_subtree - check if a preserved sub-blob exists early
+ * @name: the name of the sub-blob passed to kho_add_subtree().
+ *
+ * Inspects the incoming KHO FDT via early_memremap() before the linear map is
+ * established. May only be called after kho_populate() while early_memremap()
+ * is active.
+ *
+ * Return: true if a subnode named @name exists in the KHO FDT, false otherwise
+ */
+bool __init kho_early_has_subtree(const char *name)
+{
+	void *fdt;
+	int offset = -ENOENT;
+
+	if (!is_kho_boot() || kho_in.fdt_len < sizeof(struct fdt_header))
+		return false;
+
+	fdt = early_memremap(kho_in.fdt_phys, kho_in.fdt_len);
+	if (!fdt)
+		return false;
+
+	if (fdt_totalsize(fdt) <= kho_in.fdt_len)
+		offset = fdt_subnode_offset(fdt, 0, name);
+	early_memunmap(fdt, kho_in.fdt_len);
+
+	return offset >= 0;
+}
+
 static void __init kho_mem_retrieve(void)
 {
 	const struct kho_radix_walk_cb cb = {
@@ -2034,6 +2064,7 @@ void __init kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
 	memblock_set_kho_noprsrv_only();
 
 	kho_in.fdt_phys = fdt_phys;
+	kho_in.fdt_len = fdt_len;
 	kho_in.bootmem_phys = bootmem_phys;
 	kho_bootmem_cnt = bootmem_cnt;
 

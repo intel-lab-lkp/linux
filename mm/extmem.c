@@ -13,6 +13,7 @@
 #include <linux/extmem.h>
 #include <linux/init.h>
 #include <linux/ioport.h>
+#include <linux/kexec_handover.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/log2.h>
@@ -29,10 +30,10 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 
+#include "extmem.h"
 #include "mm_init.h"
 
 #define EXTMEM_MAX_RANGES	8
-#define EXTMEM_MAX_REGIONS	64
 #define EXTMEM_MIN_ALIGN	BIT_ULL(SECTION_SIZE_BITS)
 #define EXTMEM_ALL_NODES	MAX_NUMNODES
 
@@ -43,18 +44,11 @@ struct extmem_rule {
 	phys_addr_t keep;
 };
 
-struct extmem_region {
-	phys_addr_t base;
-	phys_addr_t size;
-	phys_addr_t align;
-	int nid;
-};
-
 static struct extmem_rule extmem_rules[EXTMEM_MAX_REGIONS] __initdata;
 static unsigned int extmem_nr_rules __initdata;
 
-static struct extmem_region extmem_regions[EXTMEM_MAX_REGIONS] __initdata;
-static unsigned int extmem_nr_regions __initdata;
+struct extmem_region extmem_regions[EXTMEM_MAX_REGIONS] __initdata;
+unsigned int extmem_nr_regions __initdata;
 
 /*
  * Parse [<nid>|all:]<size|max>[:<align>][:keep=<keep_size>]
@@ -158,7 +152,7 @@ static int __init early_extmem(char *p)
 	 * so early page tables stay in low RAM rather than fragmenting the
 	 * top of a NUMA node before extmem_init() runs.
 	 */
-	if (extmem_nr_rules) {
+	if (extmem_nr_rules && !is_kho_boot()) {
 		memblock_set_bottom_up(true);
 		arch_boot_carveout_enable();
 	}
@@ -185,7 +179,7 @@ static int __init extmem_find_keep_end(int nid, phys_addr_t keep,
 	return -ENOSPC;
 }
 
-static int __init extmem_commit_regions(unsigned int nr, const char *verb)
+int __init extmem_commit_regions(unsigned int nr, const char *verb)
 {
 	struct extmem_region *regs = &extmem_regions[extmem_nr_regions];
 	struct memblock_region *r;
@@ -294,14 +288,24 @@ static void __init extmem_carve_node(int nid, const struct extmem_rule *rule)
 
 void __init extmem_init(void)
 {
-	unsigned long orig_end_pfn, new_end_pfn;
+	unsigned long orig_end_pfn = PFN_DOWN(memblock_end_of_DRAM());
+	unsigned long new_end_pfn;
 	unsigned int i, j;
 	int nid;
+
+	/*
+	 * Must run before kho_memory_init_early() so revived extmem regions
+	 * are removed from memblock before kho_discover_noprsrv() scans it.
+	 */
+	if (is_kho_boot()) {
+		if (extmem_kho_revive() == -ENOENT && extmem_nr_rules)
+			pr_warn("ignoring extmem= on KHO boot without preserved state\n");
+		goto refresh_end;
+	}
 
 	if (!extmem_nr_rules)
 		return;
 
-	orig_end_pfn = PFN_DOWN(memblock_end_of_DRAM());
 	memblock_set_bottom_up(false);
 
 	for (i = 0; i < extmem_nr_rules; i++) {
@@ -329,6 +333,7 @@ void __init extmem_init(void)
 		}
 	}
 
+refresh_end:
 	if (!extmem_nr_regions)
 		return;
 	new_end_pfn = PFN_DOWN(memblock_end_of_DRAM());

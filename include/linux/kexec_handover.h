@@ -32,6 +32,7 @@ void *kho_restore_vmalloc(const struct kho_vmalloc *preservation);
 int kho_add_subtree(const char *name, void *blob, size_t size);
 void kho_remove_subtree(void *blob);
 int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size);
+bool kho_early_has_subtree(const char *name);
 
 void kho_memory_init(void);
 void kho_memory_init_early(void);
@@ -116,6 +117,11 @@ static inline int kho_retrieve_subtree(const char *name, phys_addr_t *phys,
 				       size_t *size)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline bool kho_early_has_subtree(const char *name)
+{
+	return false;
 }
 
 static inline void kho_memory_init(void) { }

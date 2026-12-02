@@ -17567,7 +17567,8 @@ M:	Suseendran Bhaskaran <suseendranb@google.com>
 L:	linux-mm@kvack.org
 S:	Maintained
 F:	include/linux/extmem.h
-F:	mm/extmem.c
+F:	include/linux/kho/abi/extmem.h
+F:	mm/extmem*
 
 MEMORY MANAGEMENT - GUP (GET USER PAGES)
 M:	David Hildenbrand <david@kernel.org>
