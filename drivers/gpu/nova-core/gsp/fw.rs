@@ -636,6 +636,42 @@ unsafe impl FromBytes for RunCpuSequencer {}
 // SAFETY: Padding is explicit and will not contain uninitialized data.
 unsafe impl AsBytes for RunCpuSequencer {}
 
+/// Class ID identifying the PMU engine in [`UcodeLibOsPrintHeader`].
+const NV_GSP_MSG_EVENT_UCODE_LIBOS_CLASS_PMU: u32 = 0xf3d722;
+
+/// Header of a `UCODE_LIBOS_PRINT` GSP event payload.
+///
+/// The header is followed immediately by [`Self::buf_size`] bytes of raw LIBOS
+/// print buffer data.
+#[repr(transparent)]
+pub(crate) struct UcodeLibOsPrintHeader(bindings::rpc_ucode_libos_print_v1e_08);
+
+static_assert!(size_of::<UcodeLibOsPrintHeader>() == 8);
+
+impl UcodeLibOsPrintHeader {
+    /// Returns the engine class ID encoded in bits `[31:8]` of `ucode_eng_desc`.
+    pub(crate) const fn engine_class(&self) -> u32 {
+        self.0.ucode_eng_desc >> 8
+    }
+
+    /// Returns `true` if this print event originated from the PMU engine.
+    pub(crate) const fn is_pmu(&self) -> bool {
+        self.engine_class() == NV_GSP_MSG_EVENT_UCODE_LIBOS_CLASS_PMU
+    }
+
+    /// Returns the length in bytes of the print buffer following this header.
+    pub(crate) const fn buf_size(&self) -> usize {
+        num::u32_as_usize(self.0.libos_print_buf_size)
+    }
+}
+
+// SAFETY: This struct only contains integer fields and a zero-sized incomplete array marker,
+// so all bit patterns are valid.
+unsafe impl FromBytes for UcodeLibOsPrintHeader {}
+
+// SAFETY: All fields are packed without padding and do not contain uninitialized bytes.
+unsafe impl AsBytes for UcodeLibOsPrintHeader {}
+
 /// Struct containing the arguments required to pass a memory buffer to the GSP
 /// for use during initialisation.
 ///

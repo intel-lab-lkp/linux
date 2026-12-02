@@ -26,6 +26,7 @@ use kernel::{
             Read,
             Write, //
         },
+        Arc,
         Mutex, //
     },
     time::{
@@ -56,6 +57,7 @@ use crate::{
             MsgqTxHeader,
             GSP_MSG_QUEUE_ELEMENT_SIZE_MAX, //
         },
+        logs::PmuLogBuffer,
         PteArray,
         GSP_PAGE_SHIFT,
         GSP_PAGE_SIZE, //
@@ -529,6 +531,7 @@ impl<'cmdq> Cmdq<'cmdq> {
     pub(crate) fn new(
         dev: &'cmdq device::Device<device::Bound>,
         bar: Bar0<'cmdq>,
+        pmu_log: Arc<PmuLogBuffer>,
     ) -> impl PinInit<Self, Error> + 'cmdq {
         pin_init_scope(move || {
             let gsp_mem = DmaGspMem::new(dev)?;
@@ -540,6 +543,7 @@ impl<'cmdq> Cmdq<'cmdq> {
                     bar,
                     gsp_mem,
                     seq: 0,
+                    pmu_log,
                 }),
             }))
         })
@@ -655,6 +659,8 @@ struct CmdqInner<'a> {
     seq: u32,
     /// Memory area shared with the GSP for communicating commands and messages.
     gsp_mem: DmaGspMem<'a>,
+    /// Buffer capturing PMU `UCODE_LIBOS_PRINT` events.
+    pmu_log: Arc<PmuLogBuffer>,
 }
 
 impl CmdqInner<'_> {
@@ -882,7 +888,7 @@ impl CmdqInner<'_> {
                     }
                 })
         } else {
-            self.log_event(function, seq);
+            self.handle_event(function, seq, message.contents);
 
             Err(ENOMSG)
         };
@@ -926,12 +932,13 @@ impl CmdqInner<'_> {
         }
     }
 
-    /// Logs an event, meaning a message that no caller was waiting for.
+    /// Handles an event, meaning a message that no caller was waiting for.
     ///
-    /// An OS error or robust-channel record is logged at error level and an unknown function code
-    /// at warning level. Every other event is recorded only by the receive trace in
-    /// [`Self::wait_for_msg`].
-    fn log_event(&self, function: Result<MsgFunction, u32>, seq: u32) {
+    /// An OS error or robust-channel record is logged at error level, a PMU
+    /// `UCODE_LIBOS_PRINT` dump is captured into `logpmu`, and an unknown
+    /// function code is logged at warning level. Every other event is recorded
+    /// only by the receive trace in [`Self::wait_for_msg`].
+    fn handle_event(&self, function: Result<MsgFunction, u32>, seq: u32, contents: (&[u8], &[u8])) {
         match function {
             Ok(MsgFunction::OsErrorLog) => {
                 dev_err!(&self.dev, "GSP reported an OS error (seq {})\n", seq);
@@ -943,6 +950,31 @@ impl CmdqInner<'_> {
                     seq
                 );
             }
+            Ok(MsgFunction::UcodeLibOsPrint) => match self.pmu_log.capture_event(contents) {
+                Ok(size) => {
+                    dev_dbg!(
+                        &self.dev,
+                        "captured PMU libos print buffer ({} bytes, seq {})\n",
+                        size,
+                        seq
+                    );
+                }
+                Err(ENOMSG) => {
+                    dev_dbg!(
+                        &self.dev,
+                        "ignoring non-PMU libos print event (seq {})\n",
+                        seq
+                    );
+                }
+                Err(e) => {
+                    dev_warn!(
+                        &self.dev,
+                        "failed to capture PMU libos print event (seq {}): {:?}\n",
+                        seq,
+                        e
+                    );
+                }
+            },
             // Nothing to do for the remaining known function codes.
             Ok(_) => {}
             Err(raw) => {
@@ -975,8 +1007,8 @@ impl CmdqInner<'_> {
             let function = msg.header.function();
             let seq = msg.header.sequence();
 
+            self.handle_event(function, seq, msg.contents);
             self.gsp_mem.advance_cpu_read_ptr(pages);
-            self.log_event(function, seq);
         }
 
         Ok(())
