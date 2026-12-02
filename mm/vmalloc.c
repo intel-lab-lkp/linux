@@ -4112,14 +4112,12 @@ memalloc_restore_scope(unsigned int flags)
 }
 
 static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
-				 pgprot_t prot, unsigned int page_shift,
-				 int node)
+				 pgprot_t prot, unsigned int shift, int node)
 {
 	const gfp_t nested_gfp = (gfp_mask & GFP_RECLAIM_MASK) | __GFP_ZERO;
 	unsigned long size = get_vm_area_size(area);
 	unsigned long array_size;
 	unsigned long nr_small_pages = size >> PAGE_SHIFT;
-	unsigned int page_order = page_shift - PAGE_SHIFT;
 
 	array_size = nr_small_pages * sizeof(struct page *);
 
@@ -4146,12 +4144,34 @@ static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
 	 * potentially dangerous (pre-mature OOM, disruptive reclaim
 	 * and compaction etc.
 	 *
-	 * Please note, the __vmalloc_node_range_noprof() falls-back
-	 * to order-0 pages if high-order attempt is unsuccessful.
+	 * Please note, the allocation falls back to smaller orders and
+	 * finally to order-0 pages if high-order attempt is unsuccessful.
 	 */
-	area->nr_pages = vm_area_alloc_pages(
-			vmalloc_gfp_adjust(gfp_mask, page_order), node,
-			page_order, nr_small_pages, area->pages);
+	while (area->nr_pages < nr_small_pages) {
+		unsigned int order = shift - PAGE_SHIFT;
+		unsigned long left = nr_small_pages - area->nr_pages;
+		unsigned long nr;
+
+		nr = vm_area_alloc_pages(vmalloc_gfp_adjust(gfp_mask, order),
+				node, order, round_down(left, 1UL << order),
+				area->pages + area->nr_pages);
+		if (nr) {
+			area->nr_pages += nr;
+			if (vmalloc_area_map_range(area, area->nr_pages - nr,
+					area->nr_pages, shift, prot, gfp_mask))
+				goto fail;
+			set_vm_area_page_order(area, order);
+		}
+
+		/* No smaller size left, or huge pages are required. */
+		if (shift == PAGE_SHIFT || (area->flags & VM_REQUIRE_HUGE_VMAP))
+			break;
+
+		if (left - nr < 1UL << order)
+			shift = vm_shift(prot, (left - nr) << PAGE_SHIFT);
+		else	/* this level failed, step down */
+			shift = vm_shift(prot, 1UL << (shift - 1));
+	}
 
 	/*
 	 * If not enough pages were obtained to accomplish an
@@ -4165,21 +4185,17 @@ static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
 		 * - a pending fatal signal
 		 * - insufficient huge page-order pages
 		 *
-		 * Since we always retry allocations at order-0 in the huge page
-		 * case a warning for either is spurious.
+		 * Huge page-order allocations only fail here when huge pages
+		 * are required, so a warning for either is spurious.
 		 */
-		if (!fatal_signal_pending(current) && page_order == 0)
+		if (!fatal_signal_pending(current) &&
+		    !(area->flags & VM_REQUIRE_HUGE_VMAP))
 			warn_alloc(gfp_mask, NULL,
 				"vmalloc error: size %lu, failed to allocate pages",
 				nr_small_pages * PAGE_SIZE);
 		goto fail;
 	}
 
-	if (vmalloc_area_map_range(area, 0, nr_small_pages, page_shift, prot,
-				   gfp_mask))
-		goto fail;
-
-	set_vm_area_page_order(area, page_order);
 	return area->addr;
 
 fail:
@@ -4335,7 +4351,7 @@ again:
 	/* Allocate physical pages and map them into vmalloc space. */
 	ret = __vmalloc_area_node(area, gfp_mask, prot, shift, node);
 	if (!ret)
-		goto fail;
+		return NULL;
 
 	/*
 	 * Mark the pages as accessible, now that they are mapped.
