@@ -730,7 +730,7 @@ pipe_poll(struct file *filp, poll_table *wait)
 	if (filp->f_mode & FMODE_READ) {
 		if (!pipe_empty(idx.head, idx.tail))
 			mask |= EPOLLIN | EPOLLRDNORM;
-		if (!pipe->writers && filp->f_pipe != pipe->w_counter)
+		if (!READ_ONCE(pipe->writers) && filp->f_pipe != pipe->w_counter)
 			mask |= EPOLLHUP;
 	}
 
@@ -741,7 +741,7 @@ pipe_poll(struct file *filp, poll_table *wait)
 		 * Most Unices do not set EPOLLERR for FIFOs but on Linux they
 		 * behave exactly like pipes for poll().
 		 */
-		if (!pipe->readers)
+		if (!READ_ONCE(pipe->readers))
 			mask |= EPOLLERR;
 	}
 
@@ -770,9 +770,9 @@ pipe_release(struct inode *inode, struct file *file)
 
 	mutex_lock(&pipe->mutex);
 	if (file->f_mode & FMODE_READ)
-		pipe->readers--;
+		WRITE_ONCE(pipe->readers, pipe->readers - 1);
 	if (file->f_mode & FMODE_WRITE)
-		pipe->writers--;
+		WRITE_ONCE(pipe->writers, pipe->writers - 1);
 
 	/* Was that the last reader or writer, but not the other side? */
 	if (!pipe->readers != !pipe->writers) {
@@ -1206,7 +1206,8 @@ static int fifo_open(struct inode *inode, struct file *filp)
 	 *  opened, even when there is no process writing the FIFO.
 	 */
 		pipe->r_counter++;
-		if (pipe->readers++ == 0)
+		WRITE_ONCE(pipe->readers, pipe->readers + 1);
+		if (pipe->readers == 1)
 			wake_up_partner(pipe);
 
 		if (!is_pipe && !pipe->writers) {
@@ -1232,7 +1233,8 @@ static int fifo_open(struct inode *inode, struct file *filp)
 			goto err;
 
 		pipe->w_counter++;
-		if (!pipe->writers++)
+		WRITE_ONCE(pipe->writers, pipe->writers + 1);
+		if (pipe->writers == 1)
 			wake_up_partner(pipe);
 
 		if (!is_pipe && !pipe->readers) {
@@ -1249,8 +1251,8 @@ static int fifo_open(struct inode *inode, struct file *filp)
 	 *  the process can at least talk to itself.
 	 */
 
-		pipe->readers++;
-		pipe->writers++;
+		WRITE_ONCE(pipe->readers, pipe->readers + 1);
+		WRITE_ONCE(pipe->writers, pipe->writers + 1);
 		pipe->r_counter++;
 		pipe->w_counter++;
 		if (pipe->readers == 1 || pipe->writers == 1)
@@ -1267,13 +1269,15 @@ static int fifo_open(struct inode *inode, struct file *filp)
 	return 0;
 
 err_rd:
-	if (!--pipe->readers)
+	WRITE_ONCE(pipe->readers, pipe->readers - 1);
+	if (!pipe->readers)
 		wake_up_interruptible(&pipe->wr_wait);
 	ret = -ERESTARTSYS;
 	goto err;
 
 err_wr:
-	if (!--pipe->writers)
+	WRITE_ONCE(pipe->writers, pipe->writers - 1);
+	if (!pipe->writers)
 		wake_up_interruptible_all(&pipe->rd_wait);
 	ret = -ERESTARTSYS;
 	goto err;
