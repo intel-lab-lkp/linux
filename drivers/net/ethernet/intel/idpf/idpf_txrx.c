@@ -11,6 +11,35 @@
 #include "xsk.h"
 
 #define IDPF_RX_HDR_BUF_SIZE		ALIGN(LIBETH_MAX_HEAD, LIBETH_RX_BUF_STRIDE)
+#define IDPF_RX_DMA_INVALID_ID		U16_MAX
+
+/**
+ * struct idpf_rx_dma_entry - DMA mapping slot for an Rx payload page
+ * @dma: base DMA address of the mapped page
+ * @refs: number of active HW descriptors referencing this mapping
+ * @next_free: index of the next free entry, or %IDPF_RX_DMA_INVALID_ID
+ */
+struct idpf_rx_dma_entry {
+	dma_addr_t		dma;
+	u16			refs;
+	u16			next_free;
+};
+
+/**
+ * struct idpf_rx_dma_ring - Per-bufq DMA mapping tracker for Rx payload pages
+ * @cur_page: most recently mapped netmem page for sub-page frag sharing
+ * @page_ids: per-buf_id mapping slot index, or %IDPF_RX_DMA_INVALID_ID
+ * @cur_id: entry index corresponding to @cur_page, or %IDPF_RX_DMA_INVALID_ID
+ * @free_head: head of the free entry list, or %IDPF_RX_DMA_INVALID_ID
+ * @entries: flexible array of DMA mapping slots indexed by page ID
+ */
+struct idpf_rx_dma_ring {
+	netmem_ref		cur_page;
+	u16			*page_ids;
+	u16			cur_id;
+	u16			free_head;
+	struct idpf_rx_dma_entry entries[];
+};
 
 #define idpf_tx_buf_next(buf)		(*(u32 *)&(buf)->priv)
 LIBETH_SQE_CHECK_PRIV(u32);
@@ -395,6 +424,60 @@ static void idpf_rx_hdr_buf_rel_all(struct idpf_buf_queue *bufq)
 }
 
 /**
+ * idpf_rx_buf_sync_unmap - Sync Rx payload buffer and unmap page when unused
+ * @bufq: buffer queue owning the descriptor
+ * @buf_id: buffer index in @bufq
+ * @len: received payload length to sync for CPU, or 0 to skip sync
+ *
+ * Syncs CPU access if @len > 0, drops the HW descriptor refcount, and
+ * unmaps the page while resetting @cur_id/@cur_page when refs reaches 0.
+ * Must be called from the owning NAPI poll or control path.
+ */
+static void idpf_rx_buf_sync_unmap(struct idpf_buf_queue *bufq, u32 buf_id,
+				   u32 len)
+{
+	struct idpf_rx_dma_entry *entry;
+	struct idpf_rx_dma_ring *ring;
+	struct page_pool *pp;
+	u16 id;
+
+	if (likely(!idpf_queue_has(DMA_UNMAP, bufq)))
+		return;
+
+	ring = bufq->buf_dma;
+	id = ring->page_ids[buf_id];
+	if (unlikely(id == IDPF_RX_DMA_INVALID_ID))
+		return;
+
+	ring->page_ids[buf_id] = IDPF_RX_DMA_INVALID_ID;
+	entry = &ring->entries[id];
+	pp = bufq->pp;
+
+	if (likely(len)) {
+		const struct libeth_fqe *rx_buf = &bufq->buf[buf_id];
+
+		dma_sync_single_range_for_cpu(pp->p.dev, entry->dma,
+					      rx_buf->offset + pp->p.offset,
+					      len, pp->p.dma_dir);
+	}
+
+	if (--entry->refs)
+		return;
+
+	dma_unmap_page_attrs(pp->p.dev, entry->dma, PAGE_SIZE << pp->p.order,
+			     pp->p.dma_dir,
+			     DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING);
+
+	if (ring->cur_id == id) {
+		ring->cur_id = IDPF_RX_DMA_INVALID_ID;
+		ring->cur_page = 0;
+	}
+
+	entry->next_free = ring->free_head;
+	ring->free_head = id;
+}
+
+/**
  * idpf_rx_buf_rel_bufq - Free all Rx buffer resources for a buffer queue
  * @bufq: queue to be cleaned
  */
@@ -418,13 +501,20 @@ static void idpf_rx_buf_rel_bufq(struct idpf_buf_queue *bufq)
 	}
 
 	/* Free all the bufs allocated and given to hw on Rx queue */
-	for (u32 i = 0; i < bufq->desc_count; i++)
-		idpf_rx_page_rel(&bufq->buf[i]);
+	for (u32 i = 0; i < bufq->desc_count; i++) {
+		if (bufq->buf[i].netmem) {
+			idpf_rx_buf_sync_unmap(bufq, i, 0);
+			idpf_rx_page_rel(&bufq->buf[i]);
+		}
+	}
 
 	if (idpf_queue_has(HSPLIT_EN, bufq))
 		idpf_rx_hdr_buf_rel_all(bufq);
 
 	libeth_rx_fq_destroy(&fq);
+	kvfree(bufq->buf_dma);
+	bufq->buf_dma = NULL;
+	idpf_queue_clear(DMA_UNMAP, bufq);
 	bufq->buf = NULL;
 	bufq->pp = NULL;
 }
@@ -625,6 +715,110 @@ static void idpf_post_buf_refill(struct idpf_sw_queue *refillq, u16 buf_id)
 }
 
 /**
+ * idpf_rx_buf_dma_map - DMA-map or reuse mapping for an Rx payload buffer
+ * @bufq: buffer queue to map for
+ * @rx_buf: Rx buffer descriptor containing the allocated netmem
+ * @buf_id: buffer index in @bufq
+ *
+ * Reuses the @cur_id DMA mapping for consecutive frags on the same page,
+ * or maps a new page from the free list.  Caller must run in the owning
+ * NAPI poll or control context.
+ *
+ * Return: base DMA address of the mapped page, or %DMA_MAPPING_ERROR.
+ */
+static dma_addr_t idpf_rx_buf_dma_map(struct idpf_buf_queue *bufq,
+				      const struct libeth_fqe *rx_buf,
+				      u32 buf_id)
+{
+	struct idpf_rx_dma_ring *ring = bufq->buf_dma;
+	struct page_pool *pp = bufq->pp;
+	struct idpf_rx_dma_entry *entry;
+	dma_addr_t dma;
+	u16 id;
+
+	if (ring->cur_id != IDPF_RX_DMA_INVALID_ID &&
+	    ring->cur_page == rx_buf->netmem) {
+		id = ring->cur_id;
+		ring->entries[id].refs++;
+		ring->page_ids[buf_id] = id;
+
+		return ring->entries[id].dma;
+	}
+
+	id = ring->free_head;
+	if (WARN_ON_ONCE(id == IDPF_RX_DMA_INVALID_ID))
+		return DMA_MAPPING_ERROR;
+
+	dma = dma_map_page_attrs(pp->p.dev, netmem_to_page(rx_buf->netmem), 0,
+				 PAGE_SIZE << pp->p.order, pp->p.dma_dir,
+				 DMA_ATTR_SKIP_CPU_SYNC |
+				 DMA_ATTR_WEAK_ORDERING);
+	if (unlikely(dma_mapping_error(pp->p.dev, dma)))
+		return DMA_MAPPING_ERROR;
+
+	entry = &ring->entries[id];
+	ring->free_head = entry->next_free;
+	entry->dma = dma;
+	entry->refs = 1;
+
+	ring->cur_id = id;
+	ring->cur_page = rx_buf->netmem;
+	ring->page_ids[buf_id] = id;
+
+	return dma;
+}
+
+/**
+ * idpf_rx_buf_alloc - Allocate and DMA-map an Rx payload buffer
+ * @bufq: buffer queue to allocate from
+ * @buf_id: buffer index
+ * @gfp: allocation flags (GFP_KERNEL for initial fill, GFP_ATOMIC from NAPI)
+ *
+ * Return: DMA address for HW, or %DMA_MAPPING_ERROR on allocation failure.
+ */
+static dma_addr_t idpf_rx_buf_alloc(struct idpf_buf_queue *bufq, u32 buf_id,
+				    gfp_t gfp)
+{
+	struct page_pool *pp = bufq->pp;
+	struct libeth_fqe *rx_buf;
+	dma_addr_t dma;
+	u32 truesize;
+
+	if (likely(!idpf_queue_has(DMA_UNMAP, bufq))) {
+		struct libeth_fq_fp fq = {
+			.pp		= pp,
+			.fqes		= bufq->buf,
+			.truesize	= bufq->truesize,
+			.count		= bufq->desc_count,
+		};
+
+		return __libeth_rx_alloc(&fq, buf_id, gfp);
+	}
+
+	truesize = bufq->truesize;
+	rx_buf = &bufq->buf[buf_id];
+	rx_buf->netmem = page_pool_alloc_netmem(pp, &rx_buf->offset,
+						&truesize, gfp | __GFP_NOWARN);
+	if (unlikely(!rx_buf->netmem))
+		return DMA_MAPPING_ERROR;
+
+	rx_buf->truesize = truesize;
+	dma = idpf_rx_buf_dma_map(bufq, rx_buf, buf_id);
+	if (unlikely(dma == DMA_MAPPING_ERROR)) {
+		libeth_rx_recycle_slow(rx_buf->netmem);
+		rx_buf->netmem = 0;
+		return DMA_MAPPING_ERROR;
+	}
+
+	dma_sync_single_range_for_device(pp->p.dev, dma,
+					 rx_buf->offset + pp->p.offset,
+					 truesize - pp->p.offset,
+					 pp->p.dma_dir);
+
+	return dma + rx_buf->offset + pp->p.offset;
+}
+
+/**
  * idpf_rx_update_bufq_desc - Update buffer queue descriptor
  * @bufq: Pointer to the buffer queue
  * @buf_id: buffer ID
@@ -637,15 +831,10 @@ static int idpf_rx_update_bufq_desc(struct idpf_buf_queue *bufq, u32 buf_id,
 				    struct virtchnl2_splitq_rx_buf_desc *buf_desc,
 				    gfp_t gfp)
 {
-	struct libeth_fq_fp fq = {
-		.pp		= bufq->pp,
-		.fqes		= bufq->buf,
-		.truesize	= bufq->truesize,
-		.count		= bufq->desc_count,
-	};
+	struct libeth_fq_fp fq;
 	dma_addr_t addr;
 
-	addr = __libeth_rx_alloc(&fq, buf_id, gfp);
+	addr = idpf_rx_buf_alloc(bufq, buf_id, gfp);
 	if (addr == DMA_MAPPING_ERROR)
 		return -ENOMEM;
 
@@ -665,9 +854,11 @@ static int idpf_rx_update_bufq_desc(struct idpf_buf_queue *bufq, u32 buf_id,
 	fq.pp = bufq->hdr_pp;
 	fq.fqes = bufq->hdr_buf;
 	fq.truesize = bufq->hdr_truesize;
+	fq.count = bufq->desc_count;
 
 	addr = __libeth_rx_alloc(&fq, buf_id, gfp);
 	if (addr == DMA_MAPPING_ERROR) {
+		idpf_rx_buf_sync_unmap(bufq, buf_id, 0);
 		idpf_rx_page_rel(&bufq->buf[buf_id]);
 		return -ENOMEM;
 	}
@@ -811,23 +1002,55 @@ rx_buf_alloc_all_out:
 static int idpf_rx_bufs_init(struct idpf_buf_queue *bufq,
 			     enum libeth_fqe_type type)
 {
+	struct idpf_vport *vport = bufq->q_vector->vport;
 	struct libeth_fq fq = {
 		.truesize	= bufq->truesize,
 		.count		= bufq->desc_count,
 		.type		= type,
 		.buf_len	= IDPF_RX_MAX_BUF_SZ,
 		.hsplit		= idpf_queue_has(HSPLIT_EN, bufq),
-		.xdp		= idpf_xdp_enabled(bufq->q_vector->vport),
+		.xdp		= idpf_xdp_enabled(vport),
 		.nid		= idpf_q_vector_to_mem(bufq->q_vector),
 	};
+	struct iommu_domain *domain;
 	int ret;
 
 	if (idpf_queue_has(XSK, bufq))
 		return idpf_xskfq_init(bufq);
 
+	domain = iommu_get_domain_for_dev(&vport->adapter->pdev->dev);
+	fq.no_dma_map = !fq.xdp && domain && domain->type == IOMMU_DOMAIN_DMA_FQ;
+
 	ret = libeth_rx_fq_create(&fq, &bufq->q_vector->napi);
 	if (ret)
 		return ret;
+
+	if (fq.no_dma_map) {
+		struct idpf_rx_dma_ring *ring;
+		size_t size;
+
+		size = size_add(struct_size(ring, entries, bufq->desc_count),
+				array_size(sizeof(*ring->page_ids),
+					   bufq->desc_count));
+		ring = kvzalloc_node(size, GFP_KERNEL, fq.nid);
+		if (!ring) {
+			libeth_rx_fq_destroy(&fq);
+			return -ENOMEM;
+		}
+
+		ring->page_ids = (u16 *)&ring->entries[bufq->desc_count];
+		ring->cur_id = IDPF_RX_DMA_INVALID_ID;
+		ring->free_head = 0;
+		for (u32 i = 0; i < bufq->desc_count; i++) {
+			ring->entries[i].next_free = i + 1;
+			ring->page_ids[i] = IDPF_RX_DMA_INVALID_ID;
+		}
+		ring->entries[bufq->desc_count - 1].next_free =
+			IDPF_RX_DMA_INVALID_ID;
+
+		bufq->buf_dma = ring;
+		idpf_queue_set(DMA_UNMAP, bufq);
+	}
 
 	bufq->pp = fq.pp;
 	bufq->buf = fq.fqes;
@@ -3858,7 +4081,8 @@ drop:
  * This function provides a "bounce buffer" approach to Rx interrupt
  * processing. The advantage to this is that on systems that have
  * expensive overhead for IOMMU access this provides a means of avoiding
- * it by maintaining the mapping of the page to the system.
+ * it by maintaining the mapping of the page to the system, unless
+ * DMA_UNMAP is set under DMA-FQ IOMMU.
  *
  * Return: amount of work completed
  */
@@ -3926,6 +4150,7 @@ static int idpf_rx_splitq_clean(struct idpf_rx_queue *rxq, int budget)
 		buf_id = le16_to_cpu(rx_desc->buf_id);
 
 		rx_buf = &rx_bufq->buf[buf_id];
+		idpf_rx_buf_sync_unmap(rx_bufq, buf_id, pkt_len);
 
 		if (!coherent_hdr && !rx_bufq->hdr_pp)
 			goto payload;
