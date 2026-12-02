@@ -1370,6 +1370,8 @@ static int fcoe_rcv(struct sk_buff *skb, struct net_device *netdev,
 	skb_set_transport_header(skb, sizeof(struct fcoe_hdr));
 	fh = (struct fc_frame_header *) skb_transport_header(skb);
 
+	/* Re-fetch eh as pskb_may_pull() may have reallocated skb->head. */
+	eh = eth_hdr(skb);
 	if (ntoh24(&eh->h_dest[3]) != ntoh24(fh->fh_d_id)) {
 		FCOE_NETDEV_DBG(netdev, "FC frame d_id mismatch with MAC:%pM\n",
 				eh->h_dest);
