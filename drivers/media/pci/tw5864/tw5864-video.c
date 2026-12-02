@@ -918,11 +918,19 @@ static const struct v4l2_ioctl_ops video_ioctl_ops = {
 #endif
 };
 
+static void tw5864_video_release(struct video_device *vdev)
+{
+	struct tw5864_input *input = video_get_drvdata(vdev);
+
+	v4l2_ctrl_handler_free(&input->hdl);
+	mutex_destroy(&input->lock);
+}
+
 static const struct video_device tw5864_video_template = {
 	.name = "tw5864_video",
 	.fops = &video_fops,
 	.ioctl_ops = &video_ioctl_ops,
-	.release = video_device_release_empty,
+	.release = tw5864_video_release,
 	.tvnorms = TW5864_NORMS,
 	.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_READWRITE |
 		V4L2_CAP_STREAMING,
@@ -1190,7 +1198,6 @@ free_mutex:
 static void tw5864_video_input_fini(struct tw5864_input *dev)
 {
 	vb2_video_unregister_device(&dev->vdev);
-	v4l2_ctrl_handler_free(&dev->hdl);
 }
 
 void tw5864_video_fini(struct tw5864_dev *dev)

@@ -238,25 +238,35 @@ next:
 	}
 }
 
+static void tw5864_release(struct v4l2_device *v4l2_dev)
+{
+	struct tw5864_dev *dev =
+		container_of(v4l2_dev, struct tw5864_dev, v4l2_dev);
+
+	pci_dev_put(dev->pci);
+	kfree(dev);
+}
+
 static int tw5864_initdev(struct pci_dev *pci_dev,
 			  const struct pci_device_id *pci_id)
 {
 	struct tw5864_dev *dev;
 	int err;
 
-	dev = devm_kzalloc_obj(&pci_dev->dev, *dev);
+	dev = kzalloc_obj(*dev);
 	if (!dev)
 		return -ENOMEM;
 
 	snprintf(dev->name, sizeof(dev->name), "%s:%s", DRIVER_NAME,
 		 pci_name(pci_dev));
 
+	dev->pci = pci_dev_get(pci_dev);
+	dev->v4l2_dev.release = tw5864_release;
 	err = v4l2_device_register(&pci_dev->dev, &dev->v4l2_dev);
 	if (err)
-		return err;
+		goto free_dev;
 
 	/* pci init */
-	dev->pci = pci_dev;
 	err = pcim_enable_device(pci_dev);
 	if (err) {
 		dev_err(&dev->pci->dev, "pcim_enable_device() failed\n");
@@ -308,6 +318,11 @@ fini_video:
 	tw5864_video_fini(dev);
 unreg_v4l2:
 	v4l2_device_unregister(&dev->v4l2_dev);
+	v4l2_device_put(&dev->v4l2_dev);
+	return err;
+free_dev:
+	pci_dev_put(dev->pci);
+	kfree(dev);
 	return err;
 }
 
@@ -317,13 +332,15 @@ static void tw5864_finidev(struct pci_dev *pci_dev)
 	struct tw5864_dev *dev =
 		container_of(v4l2_dev, struct tw5864_dev, v4l2_dev);
 
-	/* shutdown subsystems */
+	/* Drain the IRQ handler before cancelling the work it can schedule. */
 	tw5864_interrupts_disable(dev);
+	devm_free_irq(&pci_dev->dev, pci_dev->irq, dev);
 
 	/* unregister */
 	tw5864_video_fini(dev);
 
 	v4l2_device_unregister(&dev->v4l2_dev);
+	v4l2_device_put(&dev->v4l2_dev);
 }
 
 static struct pci_driver tw5864_pci_driver = {
