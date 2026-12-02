@@ -9,6 +9,7 @@
 #include <linux/mailbox_controller.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/wordpart.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
 
 #define CMDQ_WRITE_ENABLE_MASK	BIT(0)
@@ -94,6 +95,12 @@ int cmdq_dev_get_client_reg(struct device *dev,
 		 */
 		client_reg->pkt_write = cmdq_pkt_write_pa;
 		client_reg->pkt_write_mask = cmdq_pkt_write_mask_pa;
+
+		/*
+		 * Keep the low 16 bits of the base, as the DT does for a
+		 * subsys, because the base isn't always 64K aligned.
+		 */
+		client_reg->offset = lower_16_bits(res.start);
 
 		return 0;
 	}
