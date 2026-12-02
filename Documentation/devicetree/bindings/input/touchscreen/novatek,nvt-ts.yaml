@@ -32,6 +32,12 @@ properties:
   vcc-supply: true
   iovcc-supply: true
 
+  firmware-name:
+    description:
+      Firmware file uploaded by the host at open time. Needed by the
+      controllers that have no on-board flash, optional otherwise, and the
+      file itself is not distributed with the kernel.
+
 required:
   - compatible
   - reg
@@ -69,13 +75,14 @@ examples:
         #size-cells = <0>;
 
         touchscreen@0 {
-            compatible = "novatek,nt36672a-ts";
+            compatible = "novatek,nt36536-ts";
             reg = <0>;
             spi-max-frequency = <4000000>;
             interrupts-extended = <&tlmm 31 IRQ_TYPE_EDGE_RISING>;
             reset-gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
             vcc-supply = <&vreg_l22a_2p85>;
             iovcc-supply = <&vreg_l14a_1p8>;
+            firmware-name = "novatek/nt36536-fw.bin";
             touchscreen-size-x = <1080>;
             touchscreen-size-y = <2246>;
         };
