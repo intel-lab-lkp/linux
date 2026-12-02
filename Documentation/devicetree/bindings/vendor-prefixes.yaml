@@ -702,6 +702,8 @@ patternProperties:
     description: Google, Inc.
   "^goramo,.*":
     description: Goramo Gorecki
+  "^gpd,.*":
+    description: Shenzhen GPD Technology Co., Ltd.
   "^gplus,.*":
     description: GPLUS
   "^graperain,.*":
