@@ -294,7 +294,8 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 		if (connector->force != DRM_FORCE_OFF)
 			DRM_ERROR("panel edid read failed\n");
 		/* check edid read fail is due to unplug */
-		if (!msm_dp_aux_is_link_connected(dp->aux)) {
+		if (msm_dp_aux_is_hpd_enabled(dp->aux) &&
+		    !msm_dp_aux_is_link_connected(dp->aux)) {
 			rc = -ETIMEDOUT;
 			goto end;
 		}
@@ -1691,6 +1692,10 @@ static bool msm_dp_display_is_dongle_plugged(struct msm_dp_display_private *dp,
 	guard(mutex)(&dp->plugged_lock);
 
 	if (!dp->plugged || !dp->link->has_sink_count)
+		return false;
+
+	if (msm_dp_aux_is_hpd_enabled(dp->aux) &&
+	    hpd_link_status == ISR_DISCONNECTED)
 		return false;
 
 	if (!dp->link->sink_count && hpd_link_status != ISR_DISCONNECTED)
