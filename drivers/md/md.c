@@ -5199,10 +5199,16 @@ static void stop_sync_thread(struct mddev *mddev, bool locked)
 {
 	int sync_seq = atomic_read(&mddev->sync_seq);
 
+retry:
 	if (!test_bit(MD_RECOVERY_RUNNING, &mddev->recovery)) {
-		if (!locked)
-			mddev_unlock(mddev);
-		return;
+		if (!work_busy(&mddev->sync_work)) {
+			if (!locked)
+				mddev_unlock(mddev);
+			return;
+		}
+		mddev_unlock(mddev);
+		flush_work(&mddev->sync_work);
+		goto relock;
 	}
 
 	mddev_unlock(mddev);
@@ -5213,7 +5219,7 @@ static void stop_sync_thread(struct mddev *mddev, bool locked)
 	 * never happen
 	 */
 	md_wakeup_thread_directly(&mddev->sync_thread);
-	if (work_pending(&mddev->sync_work))
+	if (work_busy(&mddev->sync_work))
 		flush_work(&mddev->sync_work);
 
 	wait_event(resync_wait,
@@ -5221,8 +5227,14 @@ static void stop_sync_thread(struct mddev *mddev, bool locked)
 		   (!test_bit(MD_RECOVERY_FROZEN, &mddev->recovery) &&
 		    sync_seq != atomic_read(&mddev->sync_seq)));
 
-	if (locked)
+relock:
+	if (locked) {
 		mddev_lock_nointr(mddev);
+		if (work_busy(&mddev->sync_work) ||
+		    (test_bit(MD_RECOVERY_FROZEN, &mddev->recovery) &&
+		     test_bit(MD_RECOVERY_RUNNING, &mddev->recovery)))
+			goto retry;
+	}
 }
 
 void md_idle_sync_thread(struct mddev *mddev)
