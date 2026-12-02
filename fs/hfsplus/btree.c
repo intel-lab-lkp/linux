@@ -212,6 +212,70 @@ static bool hfs_bmap_test_bit(struct hfs_bnode *node, u32 node_bit_idx)
 }
 
 
+/* Validate the header and the complete forward chain of map nodes. */
+static int hfs_btree_check_map_chain(struct hfs_btree *tree)
+{
+	struct hfs_bmap_ctx ctx;
+	struct hfs_bnode *node, *next;
+	struct page *page;
+	u64 file_nodes;
+	u64 map_bits = 0;
+	u64 nodes;
+	int err;
+
+	file_nodes = tree->inode->i_size >> tree->node_size_shift;
+	if (!tree->node_count || tree->node_count > file_nodes)
+		return -EIO;
+
+	node = hfs_bnode_find(tree, HFSPLUS_TREE_HEAD);
+	if (IS_ERR(node))
+		return PTR_ERR(node);
+
+	if (node->type != HFS_NODE_HEADER || node->prev ||
+	    !hfs_bmap_test_bit(node, 0)) {
+		err = -EIO;
+		goto out;
+	}
+	page = hfs_bmap_get_map_page(node, &ctx, 0);
+	if (IS_ERR(page)) {
+		err = PTR_ERR(page);
+		goto out;
+	}
+	map_bits = (u64)ctx.len * BITS_PER_BYTE;
+
+	for (nodes = 1; node->next; nodes++) {
+		if (nodes >= tree->node_count) {
+			err = -EIO;
+			goto out;
+		}
+
+		next = hfs_bnode_find_next(node);
+		if (IS_ERR(next)) {
+			err = PTR_ERR(next);
+			goto out;
+		}
+		if (!next) {
+			err = -EIO;
+			goto out;
+		}
+
+		hfs_bnode_put(node);
+		node = next;
+
+		page = hfs_bmap_get_map_page(node, &ctx, 0);
+		if (IS_ERR(page)) {
+			err = PTR_ERR(page);
+			goto out;
+		}
+		map_bits += (u64)ctx.len * BITS_PER_BYTE;
+	}
+
+	err = map_bits < tree->node_count ? -EIO : 0;
+out:
+	hfs_bnode_put(node);
+	return err;
+}
+
 /**
  * hfs_bmap_clear_bit - clear a bit in the b-tree map
  * @node: the b-tree node containing the map record
@@ -270,10 +334,10 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id)
 	struct hfs_btree *tree;
 	struct hfs_btree_header_rec *head;
 	struct address_space *mapping;
-	struct hfs_bnode *node;
 	struct inode *inode;
 	struct page *page;
 	unsigned int size;
+	int err;
 
 	tree = kzalloc_obj(*tree);
 	if (!tree)
@@ -381,18 +445,15 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id)
 	kunmap_local(head);
 	put_page(page);
 
-	node = hfs_bnode_find(tree, HFSPLUS_TREE_HEAD);
-	if (IS_ERR(node))
+	err = hfs_btree_check_map_chain(tree);
+	if (err == -ENOMEM)
 		goto free_inode;
-
-	if (!hfs_bmap_test_bit(node, 0)) {
-		pr_warn("(%s): %s (cnid 0x%x) map record invalid or bitmap corruption detected, forcing read-only.\n",
-				sb->s_id, hfs_btree_name(id), id);
+	if (err) {
+		pr_warn("(%s): %s (cnid 0x%x) map chain is invalid, forcing read-only.\n",
+			sb->s_id, hfs_btree_name(id), id);
 		pr_warn("Run fsck.hfsplus to repair.\n");
 		sb->s_flags |= SB_RDONLY;
 	}
-
-	hfs_bnode_put(node);
 
 	return tree;
 
@@ -587,13 +648,12 @@ struct hfs_bnode *hfs_bmap_alloc(struct hfs_btree *tree)
 			ctx.len--;
 		}
 		kunmap_local(data);
-		nidx = node->next;
-		if (!nidx) {
+		next_node = hfs_bnode_find_next(node);
+		if (!next_node) {
 			hfs_dbg("create new bmap node\n");
 			next_node = hfs_bmap_new_bmap(node, idx);
 			hfs_btree_write(tree);
-		} else
-			next_node = hfs_bnode_find(tree, nidx);
+		}
 		hfs_bnode_put(node);
 		if (IS_ERR(next_node))
 			return next_node;
@@ -632,30 +692,20 @@ void hfs_bmap_free(struct hfs_bnode *node)
 		return;
 	}
 	while (nidx >= len * 8) {
-		u32 i;
+		struct hfs_bnode *next_node;
 
 		nidx -= len * 8;
-		i = node->next;
-		if (!i) {
-			/* panic */;
-			pr_crit("unable to free bnode %u. "
-					"bmap not found!\n",
+		next_node = hfs_bnode_find_next(node);
+		if (!next_node) {
+			pr_crit("unable to free bnode %u. bmap not found!\n",
 				node->this);
 			hfs_bnode_put(node);
 			return;
 		}
 		hfs_bnode_put(node);
-		node = hfs_bnode_find(tree, i);
-		if (IS_ERR(node))
+		if (IS_ERR(next_node))
 			return;
-		if (node->type != HFS_NODE_MAP) {
-			/* panic */;
-			pr_crit("invalid bmap found! "
-					"(%u,%d)\n",
-				node->this, node->type);
-			hfs_bnode_put(node);
-			return;
-		}
+		node = next_node;
 		len = hfs_brec_lenoff(node, 0, &off);
 		if (hfs_brec_len_invalid(node, len)) {
 			pr_err("invalid bmap record length: node %u, len %u\n",

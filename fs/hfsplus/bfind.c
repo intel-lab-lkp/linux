@@ -227,49 +227,45 @@ int hfs_brec_read(struct hfs_find_data *fd, void *rec, u32 rec_len)
 
 int hfs_brec_goto(struct hfs_find_data *fd, int cnt)
 {
-	struct hfs_btree *tree;
-	struct hfs_bnode *bnode;
-	int idx, res = 0;
+	struct hfs_bnode *bnode, *sibling;
+	int res = 0;
 	u16 off, len, keylen;
 
 	bnode = fd->bnode;
-	tree = bnode->tree;
 
 	if (cnt < 0) {
 		cnt = -cnt;
 		while (cnt > fd->record) {
 			cnt -= fd->record + 1;
 			fd->record = bnode->num_recs - 1;
-			idx = bnode->prev;
-			if (!idx) {
+			sibling = hfs_bnode_find_prev(bnode);
+			if (!sibling) {
 				res = -ENOENT;
 				goto out;
 			}
-			hfs_bnode_put(bnode);
-			bnode = hfs_bnode_find(tree, idx);
-			if (IS_ERR(bnode)) {
-				res = PTR_ERR(bnode);
-				bnode = NULL;
+			if (IS_ERR(sibling)) {
+				res = PTR_ERR(sibling);
 				goto out;
 			}
+			hfs_bnode_put(bnode);
+			bnode = sibling;
 		}
 		fd->record -= cnt;
 	} else {
 		while (cnt >= bnode->num_recs - fd->record) {
 			cnt -= bnode->num_recs - fd->record;
 			fd->record = 0;
-			idx = bnode->next;
-			if (!idx) {
+			sibling = hfs_bnode_find_next(bnode);
+			if (!sibling) {
 				res = -ENOENT;
 				goto out;
 			}
-			hfs_bnode_put(bnode);
-			bnode = hfs_bnode_find(tree, idx);
-			if (IS_ERR(bnode)) {
-				res = PTR_ERR(bnode);
-				bnode = NULL;
+			if (IS_ERR(sibling)) {
+				res = PTR_ERR(sibling);
 				goto out;
 			}
+			hfs_bnode_put(bnode);
+			bnode = sibling;
 		}
 		fd->record += cnt;
 	}

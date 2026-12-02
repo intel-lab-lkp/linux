@@ -303,6 +303,8 @@ static inline unsigned short hfsplus_min_io_size(struct super_block *sb)
 #define hfs_bnode_unlink hfsplus_bnode_unlink
 #define hfs_bnode_findhash hfsplus_bnode_findhash
 #define hfs_bnode_find hfsplus_bnode_find
+#define hfs_bnode_find_next hfsplus_bnode_find_next
+#define hfs_bnode_find_prev hfsplus_bnode_find_prev
 #define hfs_bnode_unhash hfsplus_bnode_unhash
 #define hfs_bnode_free hfsplus_bnode_free
 #define hfs_bnode_create hfsplus_bnode_create
@@ -384,6 +386,8 @@ void hfs_bnode_unlink(struct hfs_bnode *node);
 struct hfs_bnode *hfs_bnode_findhash(struct hfs_btree *tree, u32 cnid);
 void hfs_bnode_unhash(struct hfs_bnode *node);
 struct hfs_bnode *hfs_bnode_find(struct hfs_btree *tree, u32 num);
+struct hfs_bnode *hfs_bnode_find_next(struct hfs_bnode *node);
+struct hfs_bnode *hfs_bnode_find_prev(struct hfs_bnode *node);
 void hfs_bnode_free(struct hfs_bnode *node);
 struct hfs_bnode *hfs_bnode_create(struct hfs_btree *tree, u32 num);
 void hfs_bnode_get(struct hfs_bnode *node);

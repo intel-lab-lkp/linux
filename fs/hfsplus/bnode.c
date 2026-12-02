@@ -393,34 +393,39 @@ void hfs_bnode_dump(struct hfs_bnode *node)
 
 void hfs_bnode_unlink(struct hfs_bnode *node)
 {
-	struct hfs_btree *tree;
-	struct hfs_bnode *tmp;
+	struct hfs_btree *tree = node->tree;
+	struct hfs_bnode *prev, *next;
 	__be32 cnid;
 
-	tree = node->tree;
-	if (node->prev) {
-		tmp = hfs_bnode_find(tree, node->prev);
-		if (IS_ERR(tmp))
-			return;
-		tmp->next = node->next;
-		cnid = cpu_to_be32(tmp->next);
-		hfs_bnode_write(tmp, &cnid,
-			offsetof(struct hfs_bnode_desc, next), 4);
-		hfs_bnode_put(tmp);
-	} else if (node->type == HFS_NODE_LEAF)
-		tree->leaf_head = node->next;
+	prev = hfs_bnode_find_prev(node);
+	if (IS_ERR(prev))
+		return;
+	next = hfs_bnode_find_next(node);
+	if (IS_ERR(next)) {
+		hfs_bnode_put(prev);
+		return;
+	}
 
-	if (node->next) {
-		tmp = hfs_bnode_find(tree, node->next);
-		if (IS_ERR(tmp))
-			return;
-		tmp->prev = node->prev;
-		cnid = cpu_to_be32(tmp->prev);
-		hfs_bnode_write(tmp, &cnid,
-			offsetof(struct hfs_bnode_desc, prev), 4);
-		hfs_bnode_put(tmp);
-	} else if (node->type == HFS_NODE_LEAF)
+	if (prev) {
+		prev->next = node->next;
+		cnid = cpu_to_be32(prev->next);
+		hfs_bnode_write(prev, &cnid,
+				offsetof(struct hfs_bnode_desc, next), 4);
+	} else if (node->type == HFS_NODE_LEAF) {
+		tree->leaf_head = node->next;
+	}
+
+	if (next) {
+		next->prev = node->prev;
+		cnid = cpu_to_be32(next->prev);
+		hfs_bnode_write(next, &cnid,
+				offsetof(struct hfs_bnode_desc, prev), 4);
+	} else if (node->type == HFS_NODE_LEAF) {
 		tree->leaf_tail = node->prev;
+	}
+
+	hfs_bnode_put(prev);
+	hfs_bnode_put(next);
 
 	/* move down? */
 	if (!node->prev && !node->next)
@@ -616,6 +621,100 @@ node_error:
 	wake_up(&node->lock_wq);
 	hfs_bnode_put(node);
 	return ERR_PTR(-EIO);
+}
+
+/*
+ * Header and map nodes use a forward-only chain. Leaf and index nodes
+ * have reciprocal links to nodes of the same type and height.
+ */
+static struct hfs_bnode *hfs_bnode_find_sibling(struct hfs_bnode *node,
+						bool next)
+{
+	struct hfs_btree *tree = node->tree;
+	struct hfs_bnode *sibling;
+	u32 link = next ? node->next : node->prev;
+	u32 back_link;
+	u64 file_nodes;
+	u64 node_limit;
+
+	file_nodes = (u64)tree->inode->i_size >> tree->node_size_shift;
+	node_limit = min_t(u64, tree->node_count, file_nodes);
+	if (!node_limit || node->this >= node_limit)
+		goto invalid_link;
+
+	switch (node->type) {
+	case HFS_NODE_HEADER:
+	case HFS_NODE_MAP:
+		if (!next || node->prev)
+			goto invalid_link;
+		break;
+	case HFS_NODE_LEAF:
+	case HFS_NODE_INDEX:
+		break;
+	default:
+		goto invalid_link;
+	}
+
+	if (!link)
+		return NULL;
+	if (link == node->this || link >= node_limit)
+		goto invalid_link;
+
+	sibling = hfs_bnode_find(tree, link);
+	if (IS_ERR(sibling))
+		return sibling;
+
+	switch (node->type) {
+	case HFS_NODE_HEADER:
+	case HFS_NODE_MAP:
+		if (sibling->type != HFS_NODE_MAP || sibling->prev)
+			goto invalid_sibling;
+		break;
+	case HFS_NODE_LEAF:
+	case HFS_NODE_INDEX:
+		back_link = next ? sibling->prev : sibling->next;
+		if (sibling->type != node->type ||
+		    sibling->height != node->height ||
+		    back_link != node->this)
+			goto invalid_sibling;
+		break;
+	default:
+		goto invalid_sibling;
+	}
+
+	return sibling;
+
+invalid_sibling:
+	hfs_bnode_put(sibling);
+invalid_link:
+	pr_err("invalid %s link %u of node %u (type %u) in b-tree %u\n",
+	       next ? "next" : "prev", link, node->this, node->type,
+	       tree->cnid);
+	return ERR_PTR(-EIO);
+}
+
+/**
+ * hfs_bnode_find_next - get a node linked after a B-tree node
+ * @node: node whose next link is followed
+ *
+ * Return: the linked node with a reference held, NULL if there is no
+ * next node, or an ERR_PTR() if the link is invalid.
+ */
+struct hfs_bnode *hfs_bnode_find_next(struct hfs_bnode *node)
+{
+	return hfs_bnode_find_sibling(node, true);
+}
+
+/**
+ * hfs_bnode_find_prev - get a node linked before a B-tree node
+ * @node: leaf or index node whose previous link is followed
+ *
+ * Return: the linked node with a reference held, NULL if there is no
+ * previous node, or an ERR_PTR() if the link is invalid.
+ */
+struct hfs_bnode *hfs_bnode_find_prev(struct hfs_bnode *node)
+{
+	return hfs_bnode_find_sibling(node, false);
 }
 
 void hfs_bnode_free(struct hfs_bnode *node)

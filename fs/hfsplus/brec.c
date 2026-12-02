@@ -275,10 +275,7 @@ static struct hfs_bnode *hfs_bnode_split(struct hfs_find_data *fd)
 	new_node->type = node->type;
 	new_node->height = node->height;
 
-	if (node->next)
-		next_node = hfs_bnode_find(tree, node->next);
-	else
-		next_node = NULL;
+	next_node = hfs_bnode_find_next(node);
 
 	if (IS_ERR(next_node)) {
 		hfs_bnode_put(node);
