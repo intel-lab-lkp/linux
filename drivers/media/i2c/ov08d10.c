@@ -14,7 +14,6 @@
 #include <media/v4l2-fwnode.h>
 
 #define OV08D10_SCLK			144000000ULL
-#define OV08D10_ROWCLK			36000
 #define OV08D10_DATA_LANES		2
 #define OV08D10_RGB_DEPTH		10
 
@@ -39,7 +38,7 @@
 #define OV08D10_REG_EXPOSURE_M		0x03
 #define OV08D10_REG_EXPOSURE_L		0x04
 #define	OV08D10_EXPOSURE_MIN		6
-#define OV08D10_EXPOSURE_MAX_MARGIN	6
+#define OV08D10_EXPOSURE_MAX_MARGIN	(20 + 1)
 #define	OV08D10_EXPOSURE_STEP		1
 
 /* Analog gain controls from sensor */
@@ -796,20 +795,10 @@ static int ov08d10_set_exposure(struct ov08d10 *ov08d10, u32 exposure)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&ov08d10->sd);
 	u8 val;
-	u8 hts_h, hts_l;
-	u32 hts, cur_vts, exp_cal;
 	int ret;
 
-	cur_vts = ov08d10_get_mode(ov08d10)->vts_def;
-	ret = i2c_smbus_write_byte_data(client, OV08D10_REG_PAGE, 0x01);
-	if (ret < 0)
-		return ret;
+	exposure *= 2;
 
-	hts_h = i2c_smbus_read_byte_data(client, 0x37);
-	hts_l = i2c_smbus_read_byte_data(client, 0x38);
-	hts = ((hts_h << 8) | (hts_l));
-	exp_cal = 66 * OV08D10_ROWCLK / hts;
-	exposure = exposure * exp_cal / (cur_vts - OV08D10_EXPOSURE_MAX_MARGIN);
 	/* CIS control registers */
 	ret = i2c_smbus_write_byte_data(client, OV08D10_REG_PAGE, 0x01);
 	if (ret < 0)
