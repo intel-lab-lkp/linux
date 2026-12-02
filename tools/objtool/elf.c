@@ -522,6 +522,12 @@ static int elf_add_symbol(struct elf *elf, struct symbol *sym)
 		elf->num_files++;
 
 	sym->offset = sym->sym.st_value;
+
+	// If section address is given (ex. linked objects), Remove it from
+	// symbol address.
+	if (sym->sec->sh.sh_addr)
+		sym->offset -= sym->sec->sh.sh_addr;
+
 	sym->len = sym->sym.st_size;
 
 	__sym_for_each(iter, &sym->sec->symbol_tree, sym->offset, sym->offset) {
