@@ -335,6 +335,9 @@ struct nfs4_delegation {
 	struct timespec64	dl_atime;
 	struct timespec64	dl_mtime;
 	struct timespec64	dl_ctime;
+	/* CB_GETATTR times last applied, before clamping (inode_lock) */
+	struct timespec64	dl_cb_atime;
+	struct timespec64	dl_cb_mtime;
 
 	/* For dir delegations */
 	u32			dl_notify_mask;

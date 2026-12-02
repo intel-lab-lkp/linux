@@ -10690,21 +10690,78 @@ bool nfsd4_vet_deleg_time(struct timespec64 *req, const struct timespec64 *orig,
 	return true;
 }
 
+/*
+ * Should a vetted CB_GETATTR time be dropped rather than applied?
+ * dl_atime and dl_mtime stay at their grant values, so a reply that
+ * repeats the holder's times passes vetting on every GETATTR. Drop a
+ * time the inode already holds. Also drop an exact repeat of the last
+ * raw time applied while it is still in the future: it was clamped to
+ * the current time, and clamping it again would move the inode's time
+ * on every GETATTR. Once the current time passes it, it's applied as is.
+ */
+static bool cb_getattr_time_unchanged(struct inode *inode,
+				      const struct timespec64 *vetted,
+				      const struct timespec64 *raw,
+				      const struct timespec64 *last_raw,
+				      const struct timespec64 *cur,
+				      const struct timespec64 *now)
+{
+	struct timespec64 ts = timestamp_truncate(*vetted, inode);
+
+	if (timespec64_equal(&ts, cur))
+		return true;
+	return timespec64_equal(raw, last_raw) &&
+	       timespec64_compare(raw, now) > 0;
+}
+
+/*
+ * Return @attrs->ia_valid without the vetted CB_GETATTR times that
+ * cb_getattr_time_unchanged() drops. ctime moves only with a delegated
+ * mtime. Caller holds inode_lock.
+ */
+static unsigned int cb_getattr_drop_unchanged(struct inode *inode,
+					      const struct nfs4_delegation *dp,
+					      const struct iattr *attrs,
+					      const struct timespec64 *cb_atime,
+					      const struct timespec64 *cb_mtime,
+					      const struct timespec64 *now)
+{
+	unsigned int valid = attrs->ia_valid;
+	struct timespec64 cur;
+
+	cur = inode_get_atime(inode);
+	if ((valid & ATTR_ATIME_SET) &&
+	    cb_getattr_time_unchanged(inode, &attrs->ia_atime, cb_atime,
+				      &dp->dl_cb_atime, &cur, now))
+		valid &= ~(ATTR_ATIME | ATTR_ATIME_SET);
+	cur = inode_get_mtime(inode);
+	if ((valid & ATTR_MTIME_SET) &&
+	    cb_getattr_time_unchanged(inode, &attrs->ia_mtime, cb_mtime,
+				      &dp->dl_cb_mtime, &cur, now))
+		valid &= ~(ATTR_MTIME | ATTR_MTIME_SET |
+			   ATTR_CTIME | ATTR_CTIME_SET);
+	return valid;
+}
+
 static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation *dp)
 {
 	struct inode *inode = d_inode(dentry);
 	struct nfs4_cb_fattr *ncf = &dp->dl_cb_fattr;
 	struct nfs4_file *fp = dp->dl_stid.sc_file;
+	struct timespec64 now, cb_atime, cb_mtime;
 	struct iattr attrs = { };
 	struct nfsd_file *nf;
+	unsigned int valid;
 	bool hashed;
 	int ret = 0;
 
 	if (deleg_attrs_deleg(dp->dl_type)) {
-		struct timespec64 now = current_time(inode);
+		now = current_time(inode);
+		cb_atime = ncf->ncf_cb_atime;
+		cb_mtime = ncf->ncf_cb_mtime;
 
-		attrs.ia_atime = ncf->ncf_cb_atime;
-		attrs.ia_mtime = ncf->ncf_cb_mtime;
+		attrs.ia_atime = cb_atime;
+		attrs.ia_mtime = cb_mtime;
 
 		if (nfsd4_vet_deleg_time(&attrs.ia_atime, &dp->dl_atime, &now))
 			attrs.ia_valid |= ATTR_ATIME | ATTR_ATIME_SET;
@@ -10758,8 +10815,25 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 	spin_lock(&fp->fi_lock);
 	hashed = delegation_hashed(dp);
 	spin_unlock(&fp->fi_lock);
-	if (hashed)
-		ret = notify_change(&nop_mnt_idmap, dentry, &attrs, NULL);
+	if (!hashed)
+		goto out_unlock;
+
+	if (deleg_attrs_deleg(dp->dl_type)) {
+		attrs.ia_valid = cb_getattr_drop_unchanged(inode, dp, &attrs,
+							   &cb_atime, &cb_mtime,
+							   &now);
+		if (!(attrs.ia_valid & (ATTR_ATIME | ATTR_MTIME)))
+			goto out_unlock;
+	}
+
+	/* notify_change() can alter its iattr argument */
+	valid = attrs.ia_valid;
+	ret = notify_change(&nop_mnt_idmap, dentry, &attrs, NULL);
+	if (!ret && (valid & ATTR_ATIME_SET))
+		dp->dl_cb_atime = cb_atime;
+	if (!ret && (valid & ATTR_MTIME_SET))
+		dp->dl_cb_mtime = cb_mtime;
+out_unlock:
 	inode_unlock(inode);
 	file_end_write(nf->nf_file);
 	nfsd_file_put(nf);
