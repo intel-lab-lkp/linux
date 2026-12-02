@@ -418,6 +418,17 @@
  *
  * Userspace indicate that the non-AP MLD has negotiated SMD with the AP MLD
  * by setting %NL80211_ATTR_SMD in %NL80211_CMD_NEW_STATION.
+ *
+ * When a non-AP MLD undergoes ST, userspace can indicate the current state of
+ * ST at the current AP MLD and target AP MLD using the STA flags
+ * %NL80211_STA_FLAG_ST_PREPARED, %NL80211_STA_FLAG_ST_EXECUTING, and
+ * %NL80211_STA_FLAG_ST_DL_DRAIN.
+ *	%NL80211_STA_FLAG_ST_PREPARED can be set in %NL80211_CMD_NEW_STATION
+ *	on the target AP MLD while creating the station entry. Drivers must
+ *	keep these links in powersave at this point until successful
+ *	ST Execution.
+ *	%NL80211_STA_FLAG_ST_{EXECUTING,DL_DRAIN}, on the other hand, can be
+ *	set using %NL80211_CMD_SET_STATION on the current AP MLD.
  */
 
 /**
@@ -4121,6 +4132,11 @@ enum nl80211_iftype {
  *	previously added station into associated state
  * @NL80211_STA_FLAG_SPP_AMSDU: station supports SPP A-MSDUs
  * @NL80211_STA_FLAG_CIP: station has Control Integrity Protocol (CIP) enabled
+ * @NL80211_STA_FLAG_ST_PREPARED: station is prepared at target AP MLD
+ *	(State 4a).
+ * @NL80211_STA_FLAG_ST_EXECUTING: current AP MLD is executing ST (State 4b).
+ * @NL80211_STA_FLAG_ST_DL_DRAIN: current AP MLD is in DL draining period
+ *	(State 4c).
  * @NL80211_STA_FLAG_MAX: highest station flag number currently defined
  * @__NL80211_STA_FLAG_AFTER_LAST: internal use
  */
@@ -4135,6 +4151,9 @@ enum nl80211_sta_flags {
 	NL80211_STA_FLAG_ASSOCIATED,
 	NL80211_STA_FLAG_SPP_AMSDU,
 	NL80211_STA_FLAG_CIP,
+	NL80211_STA_FLAG_ST_PREPARED,
+	NL80211_STA_FLAG_ST_EXECUTING,
+	NL80211_STA_FLAG_ST_DL_DRAIN,
 
 	/* keep last */
 	__NL80211_STA_FLAG_AFTER_LAST,
