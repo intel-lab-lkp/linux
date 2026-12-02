@@ -1100,11 +1100,17 @@ static inline void sysrq_unregister_handler(void)
 
 #endif /* CONFIG_INPUT */
 
+/* Serializes enable-mask updates with the handler (un)registration they imply. */
+static DEFINE_MUTEX(sysrq_toggle_mutex);
+
 int sysrq_toggle_support(int enable_mask)
 {
-	bool was_enabled = sysrq_on();
+	bool was_enabled;
 
-	sysrq_enabled = enable_mask;
+	guard(mutex)(&sysrq_toggle_mutex);
+
+	was_enabled = sysrq_on();
+	WRITE_ONCE(sysrq_enabled, enable_mask);
 
 	if (was_enabled != sysrq_on()) {
 		if (sysrq_on())
