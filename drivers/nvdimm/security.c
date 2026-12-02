@@ -534,6 +534,8 @@ ssize_t nvdimm_security_store(struct device *dev, const char *buf, size_t len)
 			break;
 	if (i >= ARRAY_SIZE(ops))
 		return -EINVAL;
+	if (rc < ops[i].args)
+		return -EINVAL;
 	if (ops[i].args > 1)
 		rc = kstrtouint(keystr, 0, &key);
 	if (rc >= 0 && ops[i].args > 2)
