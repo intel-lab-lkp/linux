@@ -3619,6 +3619,26 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
 /* Approximate time for IBI handler to run */
 #define I3C_WAKEUP_PROCESSING_TIME_MS 100
 
+struct i3c_generic_ibi_slot {
+	struct list_head node;
+	struct i3c_ibi_slot base;
+	struct i3c_generic_ibi_pool *pool;
+	struct i3c_device_ibi_info *ibi;
+	struct i3c_device *i3cdev;
+};
+
+struct i3c_generic_ibi_pool {
+	spinlock_t lock;
+	unsigned int num_slots;
+	bool stopping;
+	struct workqueue_struct *wq;
+	struct work_struct free_work;
+	void *payload_buf;
+	struct list_head free_slots;
+	struct list_head pending;
+	struct i3c_generic_ibi_slot slots[] __counted_by(num_slots);
+};
+
 /**
  * i3c_master_queue_ibi() - Queue an IBI
  * @dev: the device this IBI is coming from
@@ -3629,14 +3649,32 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
  */
 void i3c_master_queue_ibi(struct i3c_dev_desc *dev, struct i3c_ibi_slot *slot)
 {
-	if (!dev->ibi || !slot)
+	struct i3c_generic_ibi_slot *gslot;
+	struct i3c_generic_ibi_pool *pool;
+	unsigned long flags;
+
+	if (!slot)
 		return;
+
+	gslot = container_of(slot, struct i3c_generic_ibi_slot, base);
+	pool = gslot->pool;
+
+	spin_lock_irqsave(&pool->lock, flags);
+	if (pool->stopping || !dev->ibi || !dev->ibi->wq) {
+		spin_unlock_irqrestore(&pool->lock, flags);
+		i3c_generic_ibi_recycle_slot(pool, slot);
+		return;
+	}
 
 	if (device_may_wakeup(&dev->dev->dev))
 		pm_wakeup_event(&dev->dev->dev, I3C_WAKEUP_PROCESSING_TIME_MS);
 
+	gslot->ibi = dev->ibi;
+	gslot->i3cdev = READ_ONCE(dev->dev);
+	pool->wq = dev->ibi->wq;
 	atomic_inc(&dev->ibi->pending_ibis);
 	queue_work(dev->ibi->wq, &slot->work);
+	spin_unlock_irqrestore(&pool->lock, flags);
 }
 EXPORT_SYMBOL_GPL(i3c_master_queue_ibi);
 
@@ -3644,18 +3682,27 @@ static void i3c_master_handle_ibi(struct work_struct *work)
 {
 	struct i3c_ibi_slot *slot = container_of(work, struct i3c_ibi_slot,
 						 work);
-	struct i3c_dev_desc *dev = slot->dev;
+	struct i3c_generic_ibi_slot *gslot =
+		container_of(slot, struct i3c_generic_ibi_slot, base);
+	struct i3c_device_ibi_info *ibi = gslot->ibi;
+	struct i3c_device *i3cdev = gslot->i3cdev;
 	struct i3c_ibi_payload payload;
 
 	payload.data = slot->data;
 	payload.len = slot->len;
 
-	if (dev->dev)
-		dev->ibi->handler(dev->dev, &payload);
+	if (i3cdev)
+		ibi->handler(i3cdev, &payload);
 
-	i3c_dev_recycle_ibi_slot_controller(dev, slot);
-	if (atomic_dec_and_test(&dev->ibi->pending_ibis))
-		complete(&dev->ibi->all_ibis_handled);
+	/*
+	 * Recycle the slot directly into its pool rather than through
+	 * i3c_dev_recycle_ibi_slot_controller(slot->dev, slot), as slot->dev
+	 * may have been detached and freed during DAA while the handler slept.
+	 */
+	i3c_generic_ibi_recycle_slot(gslot->pool, slot);
+
+	if (atomic_dec_and_test(&ibi->pending_ibis))
+		complete(&ibi->all_ibis_handled);
 }
 
 static void i3c_master_init_ibi_slot(struct i3c_dev_desc *dev,
@@ -3665,27 +3712,7 @@ static void i3c_master_init_ibi_slot(struct i3c_dev_desc *dev,
 	INIT_WORK(&slot->work, i3c_master_handle_ibi);
 }
 
-struct i3c_generic_ibi_slot {
-	struct list_head node;
-	struct i3c_ibi_slot base;
-};
-
-struct i3c_generic_ibi_pool {
-	spinlock_t lock;
-	unsigned int num_slots;
-	void *payload_buf;
-	struct list_head free_slots;
-	struct list_head pending;
-	struct i3c_generic_ibi_slot slots[] __counted_by(num_slots);
-};
-
-/**
- * i3c_generic_ibi_free_pool() - Free a generic IBI pool
- * @pool: the IBI pool to free
- *
- * Free all IBI slots allated by a generic IBI pool.
- */
-void i3c_generic_ibi_free_pool(struct i3c_generic_ibi_pool *pool)
+static void i3c_generic_ibi_destroy_pool(struct i3c_generic_ibi_pool *pool)
 {
 	struct i3c_generic_ibi_slot *slot;
 	unsigned int nslots = 0;
@@ -3705,6 +3732,56 @@ void i3c_generic_ibi_free_pool(struct i3c_generic_ibi_pool *pool)
 
 	kfree(pool->payload_buf);
 	kfree(pool);
+}
+
+static void i3c_generic_ibi_free_pool_work(struct work_struct *work)
+{
+	struct i3c_generic_ibi_pool *pool =
+		container_of(work, struct i3c_generic_ibi_pool, free_work);
+
+	i3c_generic_ibi_destroy_pool(pool);
+}
+
+/**
+ * i3c_generic_ibi_free_pool() - Free a generic IBI pool
+ * @pool: the IBI pool to free
+ *
+ * Free all IBI slots allocated by a generic IBI pool. If IBIs were ever
+ * queued, IBI work that has not started yet is cancelled and the pool is
+ * freed from the device IBI workqueue, after any handler that is still
+ * running has returned its slot.
+ */
+void i3c_generic_ibi_free_pool(struct i3c_generic_ibi_pool *pool)
+{
+	struct i3c_generic_ibi_slot *slot;
+	struct i3c_device_ibi_info *ibi;
+	struct workqueue_struct *wq;
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&pool->lock, flags);
+	pool->stopping = true;
+	wq = pool->wq;
+	if (!wq) {
+		/* No IBI was ever queued, so none can be in flight. */
+		spin_unlock_irqrestore(&pool->lock, flags);
+		i3c_generic_ibi_destroy_pool(pool);
+		return;
+	}
+
+	for (i = 0; i < pool->num_slots; i++) {
+		slot = &pool->slots[i];
+		if (cancel_work(&slot->base.work)) {
+			ibi = slot->ibi;
+			slot->ibi = NULL;
+			list_add_tail(&slot->node, &pool->free_slots);
+			if (ibi && atomic_dec_and_test(&ibi->pending_ibis))
+				complete(&ibi->all_ibis_handled);
+		}
+	}
+	spin_unlock_irqrestore(&pool->lock, flags);
+
+	queue_work(wq, &pool->free_work);
 }
 EXPORT_SYMBOL_GPL(i3c_generic_ibi_free_pool);
 
@@ -3735,6 +3812,7 @@ i3c_generic_ibi_alloc_pool(struct i3c_dev_desc *dev,
 	spin_lock_init(&pool->lock);
 	INIT_LIST_HEAD(&pool->free_slots);
 	INIT_LIST_HEAD(&pool->pending);
+	INIT_WORK(&pool->free_work, i3c_generic_ibi_free_pool_work);
 
 	if (req->max_payload_len) {
 		pool->payload_buf = kcalloc(req->num_slots,
@@ -3747,6 +3825,7 @@ i3c_generic_ibi_alloc_pool(struct i3c_dev_desc *dev,
 
 	for (i = 0; i < req->num_slots; i++) {
 		slot = &pool->slots[i];
+		slot->pool = pool;
 		i3c_master_init_ibi_slot(dev, &slot->base);
 
 		if (req->max_payload_len)
@@ -3800,14 +3879,17 @@ EXPORT_SYMBOL_GPL(i3c_dev_recycle_ibi_slot_controller);
 struct i3c_ibi_slot *
 i3c_generic_ibi_get_free_slot(struct i3c_generic_ibi_pool *pool)
 {
-	struct i3c_generic_ibi_slot *slot;
+	struct i3c_generic_ibi_slot *slot = NULL;
 	unsigned long flags;
 
 	spin_lock_irqsave(&pool->lock, flags);
-	slot = list_first_entry_or_null(&pool->free_slots,
-					struct i3c_generic_ibi_slot, node);
-	if (slot)
-		list_del(&slot->node);
+	if (!pool->stopping) {
+		slot = list_first_entry_or_null(&pool->free_slots,
+						struct i3c_generic_ibi_slot,
+						node);
+		if (slot)
+			list_del(&slot->node);
+	}
 	spin_unlock_irqrestore(&pool->lock, flags);
 
 	return slot ? &slot->base : NULL;
@@ -3833,6 +3915,7 @@ void i3c_generic_ibi_recycle_slot(struct i3c_generic_ibi_pool *pool,
 
 	slot = container_of(s, struct i3c_generic_ibi_slot, base);
 	spin_lock_irqsave(&pool->lock, flags);
+	slot->ibi = NULL;
 	list_add_tail(&slot->node, &pool->free_slots);
 	spin_unlock_irqrestore(&pool->lock, flags);
 }
