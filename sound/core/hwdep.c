@@ -337,14 +337,17 @@ static const struct file_operations snd_hwdep_f_ops = {
 	.mmap		=	snd_hwdep_mmap,
 };
 
-static void snd_hwdep_free(struct snd_hwdep *hwdep)
+static int snd_hwdep_free(struct snd_hwdep *hwdep)
 {
 	if (!hwdep)
-		return;
+		return 0;
+	if (hwdep->used)
+		return -EBUSY;
 	if (hwdep->private_free)
 		hwdep->private_free(hwdep);
 	put_device(hwdep->dev);
 	kfree(hwdep);
+	return 0;
 }
 
 /**
@@ -412,8 +415,7 @@ EXPORT_SYMBOL(snd_hwdep_new);
 
 static int snd_hwdep_dev_free(struct snd_device *device)
 {
-	snd_hwdep_free(device->device_data);
-	return 0;
+	return snd_hwdep_free(device->device_data);
 }
 
 static int snd_hwdep_dev_register(struct snd_device *device)
