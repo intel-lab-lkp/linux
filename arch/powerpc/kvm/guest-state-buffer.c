@@ -325,12 +325,19 @@ int kvmppc_gse_parse(struct kvmppc_gs_parser *gsp, struct kvmppc_gs_buff *gsb)
 }
 EXPORT_SYMBOL_GPL(kvmppc_gse_parse);
 
+/*
+ * Returns the bitmap position of @iden, or -1 if @iden does not belong to any
+ * guest state class. Bit 0 is a valid position (KVMPPC_GSID_BLANK) so an
+ * unclassified ID must not be mapped onto it.
+ */
 static inline int kvmppc_gse_flatten_iden(u16 iden)
 {
 	int bit = 0;
 	int class;
 
 	class = kvmppc_gsid_class(iden);
+	if (class < 0)
+		return -1;
 
 	if (class == KVMPPC_GS_CLASS_GUESTWIDE) {
 		bit += iden - KVMPPC_GSE_GUESTWIDE_START;
@@ -379,7 +386,7 @@ static inline int kvmppc_gse_flatten_iden(u16 iden)
 		return bit;
 	}
 
-	return 0;
+	return -1;
 }
 
 static inline u16 kvmppc_gse_unflatten_iden(int bit)
@@ -442,6 +449,8 @@ void kvmppc_gsp_insert(struct kvmppc_gs_parser *gsp, u16 iden,
 	int i;
 
 	i = kvmppc_gse_flatten_iden(iden);
+	if (WARN_ON_ONCE(i < 0))
+		return;
 	kvmppc_gsbm_set(&gsp->iterator, iden);
 	gsp->gses[i] = gse;
 }
@@ -459,6 +468,8 @@ struct kvmppc_gs_elem *kvmppc_gsp_lookup(struct kvmppc_gs_parser *gsp, u16 iden)
 	int i;
 
 	i = kvmppc_gse_flatten_iden(iden);
+	if (i < 0)
+		return NULL;
 	return gsp->gses[i];
 }
 EXPORT_SYMBOL_GPL(kvmppc_gsp_lookup);
@@ -470,7 +481,11 @@ EXPORT_SYMBOL_GPL(kvmppc_gsp_lookup);
  */
 void kvmppc_gsbm_set(struct kvmppc_gs_bitmap *gsbm, u16 iden)
 {
-	set_bit(kvmppc_gse_flatten_iden(iden), gsbm->bitmap);
+	int bit = kvmppc_gse_flatten_iden(iden);
+
+	if (WARN_ON_ONCE(bit < 0))
+		return;
+	set_bit(bit, gsbm->bitmap);
 }
 EXPORT_SYMBOL_GPL(kvmppc_gsbm_set);
 
@@ -481,7 +496,11 @@ EXPORT_SYMBOL_GPL(kvmppc_gsbm_set);
  */
 void kvmppc_gsbm_clear(struct kvmppc_gs_bitmap *gsbm, u16 iden)
 {
-	clear_bit(kvmppc_gse_flatten_iden(iden), gsbm->bitmap);
+	int bit = kvmppc_gse_flatten_iden(iden);
+
+	if (WARN_ON_ONCE(bit < 0))
+		return;
+	clear_bit(bit, gsbm->bitmap);
 }
 EXPORT_SYMBOL_GPL(kvmppc_gsbm_clear);
 
@@ -492,7 +511,11 @@ EXPORT_SYMBOL_GPL(kvmppc_gsbm_clear);
  */
 bool kvmppc_gsbm_test(struct kvmppc_gs_bitmap *gsbm, u16 iden)
 {
-	return test_bit(kvmppc_gse_flatten_iden(iden), gsbm->bitmap);
+	int bit = kvmppc_gse_flatten_iden(iden);
+
+	if (WARN_ON_ONCE(bit < 0))
+		return false;
+	return test_bit(bit, gsbm->bitmap);
 }
 EXPORT_SYMBOL_GPL(kvmppc_gsbm_test);
 
@@ -503,9 +526,14 @@ EXPORT_SYMBOL_GPL(kvmppc_gsbm_test);
  */
 u16 kvmppc_gsbm_next(struct kvmppc_gs_bitmap *gsbm, u16 prev)
 {
-	int bit, pbit;
+	int bit, pbit = 0;
 
-	pbit = prev ? kvmppc_gse_flatten_iden(prev) + 1 : 0;
+	if (prev) {
+		pbit = kvmppc_gse_flatten_iden(prev);
+		if (WARN_ON_ONCE(pbit < 0))
+			return 0;
+		pbit++;
+	}
 	bit = find_next_bit(gsbm->bitmap, KVMPPC_GSE_IDEN_COUNT, pbit);
 
 	if (bit < KVMPPC_GSE_IDEN_COUNT)
