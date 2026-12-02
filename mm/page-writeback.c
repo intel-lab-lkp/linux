@@ -2655,6 +2655,29 @@ void folio_account_cleaned(struct folio *folio, struct bdi_writeback *wb)
 }
 
 /*
+ * Mark a locked page cache folio dropbehind, and account it in
+ * WB_DONTCACHE_DIRTY if it is dirty.
+ */
+void folio_mark_dropbehind(struct folio *folio)
+{
+	struct address_space *mapping = folio->mapping;
+	struct inode *inode = mapping->host;
+	struct wb_lock_cookie cookie = {};
+	struct bdi_writeback *wb;
+
+	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
+
+	if (folio_test_dropbehind(folio))
+		return;
+
+	wb = unlocked_inode_to_wb_begin(inode, &cookie);
+	folio_set_dropbehind(folio);
+	if (folio_test_dirty(folio) && mapping_can_writeback(mapping))
+		wb_stat_mod(wb, WB_DONTCACHE_DIRTY, folio_nr_pages(folio));
+	unlocked_inode_to_wb_end(inode, &cookie);
+}
+
+/*
  * Mark the folio dirty, and set it dirty in the page cache.
  *
  * If warn is true, then emit a warning if the folio is not uptodate and has

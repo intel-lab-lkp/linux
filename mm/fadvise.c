@@ -13,6 +13,7 @@
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
+#include <linux/folio_batch.h>
 #include <linux/backing-dev.h>
 #include <linux/fadvise.h>
 #include <linux/writeback.h>
@@ -28,6 +29,43 @@
  * deactivate the pages and clear PG_Referenced.
  */
 
+/*
+ * Folios under writeback cannot be invalidated. Mark the unmapped dirty and
+ * writeback ones dropbehind so that writeback completion drops them, as for
+ * RWF_DONTCACHE writes. Only filesystems that support those can do that.
+ */
+static void fadvise_mark_dropbehind(struct address_space *mapping,
+		pgoff_t start, pgoff_t end, xa_mark_t tag)
+{
+	loff_t isize = i_size_read(mapping->host);
+	struct folio_batch fbatch;
+	pgoff_t index = start;
+	unsigned int i;
+
+	folio_batch_init(&fbatch);
+	while (filemap_get_folios_tag(mapping, &index, end, tag, &fbatch)) {
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+
+			/* Don't mark the EOF folio, appenders write it again */
+			if (folio->index < start ||
+			    folio_next_index(folio) - 1 > end ||
+			    folio_next_pos(folio) > isize)
+				continue;
+			if (folio_test_dropbehind(folio) ||
+			    !folio_trylock(folio))
+				continue;
+			if (folio->mapping == mapping && !folio_mapped(folio) &&
+			    (folio_test_dirty(folio) ||
+			     folio_test_writeback(folio)))
+				folio_mark_dropbehind(folio);
+			folio_unlock(folio);
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+}
+
 int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 {
 	struct inode *inode;
@@ -37,6 +75,7 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 	pgoff_t start_index;
 	pgoff_t end_index;
 	unsigned long nrpages;
+	bool dropbehind;
 
 	inode = file_inode(file);
 	if (S_ISFIFO(inode->i_mode))
@@ -111,8 +150,6 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 		spin_unlock(&file->f_lock);
 		break;
 	case POSIX_FADV_DONTNEED:
-		filemap_flush_range(mapping, offset, endbyte);
-
 		/*
 		 * First and last FULL page! Partial pages are deliberately
 		 * preserved on the expectation that it is better to preserve
@@ -135,13 +172,26 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 			 * file cache which is not what was asked.
 			 */
 			if (end_index == 0)
-				break;
-
-			end_index--;
+				start_index = 1;
+			else
+				end_index--;
 		}
+
+		dropbehind = end_index >= start_index &&
+			     S_ISREG(inode->i_mode) &&
+			     (file->f_op->fop_flags & FOP_DONTCACHE);
+		if (dropbehind)
+			fadvise_mark_dropbehind(mapping, start_index, end_index,
+						PAGECACHE_TAG_DIRTY);
+
+		filemap_flush_range(mapping, offset, endbyte);
 
 		if (end_index >= start_index) {
 			unsigned long nr_failed = 0;
+
+			if (dropbehind)
+				fadvise_mark_dropbehind(mapping, start_index,
+						end_index, PAGECACHE_TAG_WRITEBACK);
 
 			/*
 			 * It's common to FADV_DONTNEED right after
