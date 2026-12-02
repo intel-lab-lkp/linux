@@ -1125,11 +1125,14 @@ static int dmz_read_sb(struct dmz_metadata *zmd, struct dmz_sb *sb, int set)
  */
 static int dmz_lookup_secondary_sb(struct dmz_metadata *zmd)
 {
-	unsigned int nr_zones = zmd->nr_devs > 1 ? zmd->nr_cache_zones :
-						   zmd->nr_rnd_zones;
+	unsigned int nr_zones, i;
 	struct dmz_mblock *mblk;
 	unsigned int zone_id = zmd->sb[0].zone->id;
-	unsigned int i;
+
+	if (zmd->nr_devs > 1)
+		nr_zones = zmd->nr_cache_zones;
+	else
+		nr_zones = zmd->nr_rnd_zones;
 
 	/* Allocate a block */
 	mblk = dmz_alloc_mblock(zmd, 0);
