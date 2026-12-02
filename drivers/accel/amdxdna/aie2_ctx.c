@@ -548,7 +548,7 @@ static int aie2_hwctx_col_list(struct amdxdna_hwctx *hwctx)
 
 	hwctx->num_col = hwctx->num_tiles / ndev->aie.metadata.core.row_count;
 	if (!hwctx->num_col || hwctx->num_col > ndev->total_col) {
-		XDNA_ERR(xdna, "Invalid num_col %d", hwctx->num_col);
+		XDNA_DBG(xdna, "Invalid num_col %d", hwctx->num_col);
 		return -EINVAL;
 	}
 
@@ -953,7 +953,7 @@ static int aie2_hwctx_cu_config(struct amdxdna_hwctx *hwctx, void *buf, u32 size
 		return -EINVAL;
 
 	if (hwctx->cus) {
-		XDNA_ERR(xdna, "Not support re-config CU");
+		XDNA_DBG(xdna, "Not support re-config CU");
 		return -EINVAL;
 	}
 
