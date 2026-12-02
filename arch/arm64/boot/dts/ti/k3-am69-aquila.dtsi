@@ -278,6 +278,13 @@
 		>;
 	};
 
+	/* Aquila PWM_4_DP as GPIO */
+	pinctrl_pwm4_dp_gpio: main-gpio0-16-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x040, PIN_INPUT, 7) /* (AF37) MCASP0_AXR0.GPIO0_16 */ /* AQUILA B58 */
+		>;
+	};
+
 	/* Aquila GPIO_02 */
 	pinctrl_gpio_02: main-gpio0-17-default-pins {
 		pinctrl-single,pins = <
@@ -299,6 +306,20 @@
 		>;
 	};
 
+	/* Aquila I2S_1_D_OUT as GPIO */
+	pinctrl_i2s1_d_out_gpio: main-gpio0-26-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x068, PIN_INPUT, 7) /* (AE38) MCAN0_RX.GPIO0_26 */ /* AQUILA B22 */
+		>;
+	};
+
+	/* Aquila I2S_1_SYNC as GPIO */
+	pinctrl_i2s1_sync_gpio: main-gpio0-27-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x06c, PIN_INPUT, 7) /* (AJ37) MCAN1_TX.GPIO0_27 */ /* AQUILA B21 */
+		>;
+	};
+
 	/* Aquila USB_1_INT# */
 	pinctrl_usb1_int: main-gpio0-28-default-pins {
 		pinctrl-single,pins = <
@@ -310,6 +331,13 @@
 	pinctrl_gpio_03: main-gpio0-29-default-pins {
 		pinctrl-single,pins = <
 			J784S4_IOPAD(0x074, PIN_INPUT, 7) /* (AC33) MCAN2_TX.GPIO0_29 */ /* AQUILA D25 */
+		>;
+	};
+
+	/* Aquila I2S_1_MCLK as GPIO */
+	pinctrl_i2s1_mclk_gpio: main-gpio0-30-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x078, PIN_INPUT, 7) /* (AH37) MCAN2_RX.GPIO0_30 */ /* AQUILA B24 */
 		>;
 	};
 
@@ -366,6 +394,20 @@
 	pinctrl_gpio_12_csi_1: main-gpio0-48-default-pins {
 		pinctrl-single,pins = <
 			J784S4_IOPAD(0x0c0, PIN_INPUT, 7) /* (AD38) MCASP1_AXR0.GPIO0_48 */ /* AQUILA B19 */
+		>;
+	};
+
+	/* Aquila I2S_1_D_IN as GPIO */
+	pinctrl_i2s1_d_in_gpio: main-gpio0-49-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x0c4, PIN_INPUT, 7) /* (AD36) ECAP0_IN_APWM_OUT.GPIO0_49 */ /* AQUILA B23 */
+		>;
+	};
+
+	/* Aquila I2S_1_BCLK as GPIO */
+	pinctrl_i2s1_bclk_gpio: main-gpio0-50-default-pins {
+		pinctrl-single,pins = <
+			J784S4_IOPAD(0x0c8, PIN_INPUT, 7) /* (AJ32) EXT_REFCLK1.GPIO0_50 */ /* AQUILA B20 */
 		>;
 	};
 
