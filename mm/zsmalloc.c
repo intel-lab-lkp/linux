@@ -1277,6 +1277,46 @@ static unsigned long obj_malloc(struct zs_pool *pool,
 	return obj;
 }
 
+/*
+ * Allocate a new zspage and store into it.  Not inlined (see
+ * free_page_chain()), so alloc_zspage()'s zpdescs[] array and slow-path
+ * register pressure stay off the zs_store() fast path.  Matches
+ * zs_store()'s 6-argument signature to allow sibling tail calls on x86_64.
+ */
+static noinline int zs_store_slow(struct zs_pool *pool,
+				  struct zs_handle *handle, const void *src,
+				  size_t size, gfp_t gfp, const int nid)
+{
+	struct size_class *class = lookup_size_class(pool, size);
+	struct zspage *zspage;
+	unsigned long obj;
+	int newfg;
+
+	zspage = alloc_zspage(pool, class, gfp, nid);
+	if (!zspage)
+		return -ENOMEM;
+
+	/*
+	 * New zspage is not in class->fullness_list or movable yet, so we
+	 * can allocate the object and copy data before taking class->lock
+	 * and without zspage_read_lock().
+	 */
+	obj = obj_malloc(pool, zspage, handle);
+	obj_write(class, zspage, obj, src, size);
+
+	spin_lock(&class->lock);
+	newfg = get_fullness_group(class, zspage);
+	insert_zspage(class, zspage, newfg);
+	atomic_long_add(class->pages_per_zspage, &pool->pages_allocated);
+	class_stat_add(class, ZS_OBJS_ALLOCATED, class->objs_per_zspage);
+	class_stat_add(class, ZS_OBJS_INUSE, 1);
+
+	/* We completely set up zspage so mark them as movable */
+	SetZsPageMovable(pool, zspage);
+	spin_unlock(&class->lock);
+
+	return 0;
+}
 
 /**
  * zs_store() - Allocate block of given size from pool and copy data into it.
@@ -1300,7 +1340,6 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 {
 	struct size_class *class;
 	unsigned long obj;
-	int newfg;
 	struct zspage *zspage;
 
 	if (WARN_ON_ONCE(!valid_unallocated_handle(handle)))
@@ -1332,30 +1371,7 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 
 	spin_unlock(&class->lock);
 
-	zspage = alloc_zspage(pool, class, gfp, nid);
-	if (!zspage)
-		return -ENOMEM;
-
-	/*
-	 * New zspage is not in class->fullness_list or movable yet, so we
-	 * can allocate the object and copy data before taking class->lock
-	 * and without zspage_read_lock().
-	 */
-	obj = obj_malloc(pool, zspage, handle);
-	obj_write(class, zspage, obj, src, size);
-
-	spin_lock(&class->lock);
-	newfg = get_fullness_group(class, zspage);
-	insert_zspage(class, zspage, newfg);
-	atomic_long_add(class->pages_per_zspage, &pool->pages_allocated);
-	class_stat_add(class, ZS_OBJS_ALLOCATED, class->objs_per_zspage);
-	class_stat_add(class, ZS_OBJS_INUSE, 1);
-
-	/* We completely set up zspage so mark them as movable */
-	SetZsPageMovable(pool, zspage);
-	spin_unlock(&class->lock);
-
-	return 0;
+	return zs_store_slow(pool, handle, src, size, gfp, nid);
 }
 EXPORT_SYMBOL_GPL(zs_store);
 
