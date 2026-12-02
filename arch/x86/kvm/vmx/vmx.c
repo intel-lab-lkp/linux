@@ -1883,13 +1883,12 @@ void vmx_update_emulated_instruction(struct kvm_vcpu *vcpu)
 	/*
 	 * Per the SDM, MTF takes priority over debug-trap exceptions besides
 	 * TSS T-bit traps and ICEBP (INT1).  KVM doesn't emulate T-bit traps
-	 * or ICEBP (in the emulator proper), and skipping of ICEBP after an
-	 * intercepted #DB deliberately avoids single-step #DB and MTF updates
-	 * as ICEBP is higher priority than both.  As instruction emulation is
-	 * completed at this point (i.e. KVM is at the instruction boundary),
-	 * any #DB exception pending delivery must be a debug-trap of lower
-	 * priority than MTF.  Record the pending MTF state to be delivered in
-	 * vmx_check_nested_events().
+	 * or ICEBP (in the emulator proper), and doesn't skip an intercepted
+	 * ICEBP either, so T-bit traps and ICEBP never get here.  As
+	 * instruction emulation is completed at this point (i.e. KVM is at the
+	 * instruction boundary), any #DB exception pending delivery must be a
+	 * debug-trap of lower priority than MTF.  Record the pending MTF state
+	 * to be delivered in vmx_check_nested_events().
 	 */
 	if (nested_cpu_has_mtf(vmcs12) &&
 	    (!vcpu->arch.exception.pending ||
@@ -5533,17 +5532,24 @@ static int handle_exception_nmi(struct kvm_vcpu *vcpu)
 		if (!(vcpu->guest_debug &
 		      (KVM_GUESTDBG_SINGLESTEP | KVM_GUESTDBG_USE_HW_BP))) {
 			/*
-			 * If the #DB was due to ICEBP, a.k.a. INT1, skip the
-			 * instruction.  ICEBP generates a trap-like #DB, but
+			 * ICEBP, a.k.a. INT1, generates a trap-like #DB, but
 			 * despite its interception control being tied to #DB,
 			 * is an instruction intercept, i.e. the VM-Exit occurs
-			 * on the ICEBP itself.  Use the inner "skip" helper to
-			 * avoid single-step #DB and MTF updates, as ICEBP is
-			 * higher priority.  Note, skipping ICEBP still clears
-			 * STI and MOVSS blocking.
+			 * on the ICEBP itself. Re-inject the #DB as what it
+			 * is, a privileged software exception, so that VM-Entry
+			 * advances RIP past the ICEBP using its length. Clear
+			 * STI and MOVSS blocking, as retiring the ICEBP would.
+			 * Note, an ICEBP in enclave mode exits as a hardware
+			 * exception, so it never gets here.
 			 */
-			if (is_icebp(intr_info))
-				WARN_ON_ONCE(!skip_emulated_instruction(vcpu));
+			if (is_icebp(intr_info)) {
+				vcpu->arch.event_exit_inst_len =
+					vmcs_read32(VM_EXIT_INSTRUCTION_LEN);
+				vmx_set_interrupt_shadow(vcpu, 0);
+				kvm_queue_exception_p_type(vcpu, DB_VECTOR, dr6,
+							   EVENT_TYPE_PRIV_SWEXC);
+				return 1;
+			}
 
 			kvm_queue_exception_p(vcpu, DB_VECTOR, dr6);
 			return 1;
