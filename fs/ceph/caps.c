@@ -4983,7 +4983,7 @@ out:
 
 	/* Defer closing the sessions after s_mutex lock being released */
 	if (close_sessions)
-		ceph_mdsc_close_sessions(mdsc);
+		ceph_mdsc_schedule_snap_fence(mdsc);
 
 	kfree(extra_info.fscrypt_auth);
 	return;
