@@ -140,15 +140,27 @@ static __always_inline bool syscall_trace_enter(struct pt_regs *regs, unsigned l
 static __always_inline bool syscall_enter_from_user_mode_work(struct pt_regs *regs, long *syscall)
 {
 	unsigned long work = READ_ONCE(current_thread_info()->syscall_work);
+	long syscall_nr;
 
 	if (!(work & SYSCALL_WORK_ENTER))
 		return true;
 
-	if (unlikely(!syscall_trace_enter(regs, work, *syscall)))
+	syscall_nr = *syscall;
+
+	/*
+	 * rseq entry work can prepare a yield result before ptrace or seccomp
+	 * decides whether to invoke the syscall.
+	 */
+	if (unlikely(!syscall_trace_enter(regs, work, *syscall))) {
+		rseq_syscall_enter_clear_yielded();
 		return false;
+	}
 
 	/* Reread the syscall number as it might have been modified */
 	*syscall = syscall_get_nr(current, regs);
+	/* A changed syscall number cannot consume the original yield result. */
+	if (unlikely(*syscall != syscall_nr))
+		rseq_syscall_enter_clear_yielded();
 
 	return true;
 }

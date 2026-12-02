@@ -743,6 +743,11 @@ void rseq_syscall_enter_work(long syscall)
 		force_sig(SIGSEGV);
 }
 
+void rseq_syscall_enter_clear_yielded(void)
+{
+	current->rseq.slice.yielded = 0;
+}
+
 int rseq_slice_extension_prctl(unsigned long arg2, unsigned long arg3)
 {
 	switch (arg2) {
