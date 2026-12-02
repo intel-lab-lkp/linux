@@ -728,7 +728,6 @@ struct swevent_hlist {
 #define PERF_ATTACH_CHILD		0x0040
 #define PERF_ATTACH_EXCLUSIVE		0x0080
 #define PERF_ATTACH_CALLCHAIN		0x0100
-#define PERF_ATTACH_ITRACE		0x0200
 
 struct bpf_prog;
 struct perf_cgroup;
@@ -827,6 +826,7 @@ struct perf_event {
 	u16				header_size;
 	u16				id_header_size;
 	u16				read_size;
+	bool				itrace_started;
 	struct hw_perf_event		hw;
 
 	struct perf_event_context	*ctx;

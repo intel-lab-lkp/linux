@@ -10691,7 +10691,10 @@ void perf_event_text_poke(const void *addr, const void *old_bytes,
 
 void perf_event_itrace_started(struct perf_event *event)
 {
-	WRITE_ONCE(event->attach_state, event->attach_state | PERF_ATTACH_ITRACE);
+	if (event->parent)
+		event = event->parent;
+
+	WRITE_ONCE(event->itrace_started, true);
 }
 EXPORT_SYMBOL_GPL(perf_event_itrace_started);
 
@@ -10710,7 +10713,7 @@ static void perf_log_itrace_start(struct perf_event *event)
 		event = event->parent;
 
 	if (!(event->pmu->capabilities & PERF_PMU_CAP_ITRACE) ||
-	    event->attach_state & PERF_ATTACH_ITRACE)
+	    READ_ONCE(event->itrace_started))
 		return;
 
 	rec.pid	= perf_event_pid(event, current);
@@ -14758,7 +14761,6 @@ perf_event_exit_event(struct perf_event *event,
 		 */
 		detach_flags |= DETACH_GROUP | DETACH_CHILD;
 		mutex_lock(&parent_event->child_mutex);
-		/* PERF_ATTACH_ITRACE might be set concurrently */
 		attach_state = READ_ONCE(event->attach_state);
 
 		if (attach_state & PERF_ATTACH_CHILD)
