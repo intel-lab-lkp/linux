@@ -441,6 +441,11 @@ static int acl_permission_check(const struct mnt_idmap *idmap,
 	unsigned int mode = inode->i_mode;
 	vfsuid_t vfsuid;
 
+	if (mask & MAY_SERVE_FILE) {
+		/* 'x' permission grants 'r' permission */
+		mode |= (mode & 0111) << 2;
+	}
+
 	/*
 	 * Common cheap case: everybody has the requested
 	 * rights, and there are no ACLs to check. No need
@@ -466,6 +471,9 @@ static int acl_permission_check(const struct mnt_idmap *idmap,
 	/* Are we the owner? If so, ACL's don't matter */
 	vfsuid = i_uid_into_vfsuid(idmap, inode);
 	if (likely(vfsuid_eq_kuid(vfsuid, current_fsuid()))) {
+		if (mask & MAY_SERVE_FILE)
+			/* Owner always gets access */
+			return 0;
 		mask &= 7;
 		mode >>= 6;
 		return (mask & ~mode) ? -EACCES : 0;
@@ -474,8 +482,20 @@ static int acl_permission_check(const struct mnt_idmap *idmap,
 	/* Do we have ACL's? */
 	if (IS_POSIXACL(inode) && (mode & S_IRWXG)) {
 		int error = check_acl(idmap, inode, mask);
-		if (error != -EAGAIN)
-			return error;
+		if (error != -EAGAIN) {
+			if (likely(error != -EACCES ||
+				   !(mask & MAY_SERVE_FILE)))
+				return error;
+			if (mask & MAY_READ)
+				/*
+				 * eXec permission allows us to Read for
+				 * file serving.
+				 */
+				error = check_acl(idmap, inode,
+						  (mask & ~MAY_READ) | MAY_EXEC);
+			if (error != -EAGAIN)
+				return error;
+		}
 	}
 
 	/* Only RWX matters for group/other mode bits */
@@ -4777,6 +4797,7 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 	file = alloc_empty_file(open_flag, current_cred());
 	if (IS_ERR(file))
 		return file;
+	file->f_mode |= FMODE_SERVE_FILE;
 
 	nd.path = *parent;
 	nd.last = *last;
@@ -4791,7 +4812,7 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 		op.mode = mode;
 	}
 	op.open_flag = open_flag;
-	op.acc_mode = ACC_MODE(open_flag);;
+	op.acc_mode = ACC_MODE(open_flag) | MAY_SERVE_FILE;
 	if (open_flag & O_TRUNC)
 		op.acc_mode |= MAY_WRITE;
 	dentry = lookup_open(&nd, file, &op);

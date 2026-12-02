@@ -644,6 +644,12 @@ otherwise noted.
 	FMODE_CREATED should be set if it is possible that this operation
 	created the object.
 
+	If atomic_open() performs permission checks, it should
+	check if FMODE_SERVE_FILE is set in file->f_mode. If it
+	is then it should assume MAY_SERVE_FILE and not deny access
+	to an owner, or deny read access to a file for which eXecute
+	access is available.
+
 	This method is only called if the last component is negative or
 	needs lookup.  Cached positive dentries are still handled by
 	f_op->open().
