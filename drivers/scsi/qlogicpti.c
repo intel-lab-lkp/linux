@@ -729,6 +729,8 @@ static int qpti_map_regs(struct qlogicpti *qpti)
 					"PTI Qlogic/ISP statreg");
 		if (!qpti->sreg) {
 			printk("PTI: Qlogic/ISP status register is unmappable\n");
+			of_iounmap(&op->resource[0], qpti->qregs,
+				   resource_size(&op->resource[0]));
 			return -ENODEV;
 		}
 	}
