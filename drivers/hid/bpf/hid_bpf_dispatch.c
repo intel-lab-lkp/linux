@@ -244,6 +244,15 @@ static int __hid_bpf_allocate_data(struct hid_device *hdev, u8 **data, u32 *size
 	}
 
 	/*
+	 * A device whose own report descriptor was refused has no reports
+	 * until a report descriptor fixup makes them and the device is probed
+	 * again: nothing to allocate before, hid_bpf_connect_device() does it
+	 * then. kzalloc(0) would give ZERO_SIZE_PTR, which looks allocated.
+	 */
+	if (!max_report_len)
+		return 0;
+
+	/*
 	 * Give us a little bit of extra space and some predictability in the
 	 * buffer length we create. This way, we can tell users that they can
 	 * work on chunks of 64 bytes of memory without having the bpf verifier
