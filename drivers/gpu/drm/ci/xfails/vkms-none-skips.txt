@@ -3,7 +3,6 @@ kms_invalid_mode@int-max-clock
 kms_invalid_mode@overflow-vrefresh
 
 # kernel panic seen with kms_cursor_crc tests
-kms_cursor_crc.*
 # kms_cursor_crc@cursor-rapid-movement-32x10
 # Oops: 0000 [#1] PREEMPT SMP NOPTI
 # CPU: 0 PID: 2635 Comm: kworker/u8:13 Not tainted 6.9.0-rc7-g40935263a1fd #1
