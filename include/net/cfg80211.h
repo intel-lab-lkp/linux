@@ -11430,4 +11430,76 @@ void cfg80211_incumbent_signal_notify(struct wiphy *wiphy,
 				      u32 signal_interference_bitmap,
 				      gfp_t gfp);
 
+/*
+ * Context information carried in SMD Transition (refer IEEE P802.11bn/D2.0,
+ * Aug 2026, subclause 37.16.9.
+ */
+
+/*
+ * Data TIDs transported in the context, IEEE P802.11bn/D2.0, Aug 2026,
+ * subclause 9.4.2.364.
+ */
+#define IEEE80211_ST_CTX_NUM_TIDS 8
+
+/**
+ * struct ieee80211_st_ctx_ba - BlockAck parameters for DL and UL
+ *
+ * @amsdu_supported: Peer's capability to support A-MSDU within A-MPDU.
+ * @ba_policy: BlockAck policy (0 = delayed BlockAck, 1 = immediate BlockAck)
+ * @buffer_size: Reorder (combined) buffer size from ADDBA Request
+ * @timeout: BlockAck session timeout
+ * @ext_no_frag: ADDBA Extension fragmentation support
+ * @extfrag_level: ADDBA Extension HE fragmentation level
+ * @winstarto: WinStartO of the BA window
+ */
+struct ieee80211_st_ctx_ba {
+	bool amsdu_supported;
+	u8 ba_policy;
+	u16 buffer_size;
+	u16 timeout;
+	bool ext_no_frag;
+	u8 extfrag_level;
+	u16 winstarto;
+};
+
+/**
+ * struct ieee80211_st_ctx - IEEE 802.11bn SMD Transition Context (refer
+ *	IEEE P802.11bn/D2.0, Aug 2026, subclause 37.16.9)
+ *
+ * @no_dl_sn_transfer: if downlink (DL) SN Transfer is requested or not
+ * @no_ul_sn_transfer: if uplink (UL) SN Transfer is requested or not
+ * @pn_valid: if PN is present in the context
+ * @ba_params_valid: if BlockAck parameters are present in the context
+ * @mgmt_tid_valid: if management information is present in the context
+ *	@{dl,ul}.mgmt_sn and @ul.mgmt_pn are still bounded by
+ *	@no_{dl,ul}_sn_transfer and @pn_valid fields.
+ * @dl: DL context data such as SN, PN, and BlockAck params.
+ *	SN and PN are offset to reserve space for DL frames sent by the
+ *	current AP MLD so that the target AP MLD does not repeat them.
+ * @ul: UL context data such as SN, PN, and BlockAck params.
+ */
+struct ieee80211_st_ctx {
+	u8 no_dl_sn_transfer:1;
+	u8 no_ul_sn_transfer:1;
+	u8 pn_valid:1;
+	u8 ba_params_valid:1;
+	u8 mgmt_tid_valid:1;
+
+	struct {
+		u8 valid_tid_bmap;
+		u16 sn[IEEE80211_ST_CTX_NUM_TIDS];
+		u8 pn[IEEE80211_CCMP_PN_LEN];
+		struct ieee80211_st_ctx_ba ba[IEEE80211_ST_CTX_NUM_TIDS];
+		u16 mgmt_sn;
+	} dl;
+	struct {
+		u8 valid_tid_bmap;
+		u16 sn[IEEE80211_ST_CTX_NUM_TIDS];
+		u8 pn[IEEE80211_ST_CTX_NUM_TIDS][IEEE80211_CCMP_PN_LEN];
+		struct ieee80211_st_ctx_ba ba[IEEE80211_ST_CTX_NUM_TIDS];
+		u16 mgmt_sn;
+		u8 mgmt_pn[IEEE80211_CCMP_PN_LEN];
+	} ul;
+};
+
 #endif /* __NET_CFG80211_H */
