@@ -48,6 +48,9 @@ static int amd_sfh_wait_response_v2(struct amd_mp2_dev *mp2, u8 sid, u32 sensor_
 {
 	union cmd_response cmd_resp;
 
+	if (sid == op_idx && mp2->op_ack_sid)
+		sid = mp2->op_ack_sid;
+
 	/* Get response with status within a max of 10 seconds timeout */
 	if (!readl_poll_timeout(mp2->mmio + AMD_P2C_MSG(0), cmd_resp.resp,
 				(cmd_resp.response_v2.response == sensor_sts &&
@@ -278,8 +281,22 @@ static struct amd_mp2_ops amd_sfh_ops = {
 	.remove = amd_mp2_pci_remove,
 };
 
+/* firmware that acks op_idx commands with a different sensor_id */
+static const struct dmi_system_id dmi_op_ack_sid_quirks[] = {
+	{
+		/* ROG Flow X16 2022: GV601RM, GV601RE, GV601RW */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_BOARD_NAME, "GV601R"),
+		},
+		.driver_data = (void *)13,
+	},
+	{ }
+};
+
 static void mp2_select_ops(struct amd_mp2_dev *privdata)
 {
+	const struct dmi_system_id *dmi_id;
 	u8 acs;
 
 	privdata->mp2_acs = readl(privdata->mmio + AMD_P2C_MSG3);
@@ -289,6 +306,9 @@ static void mp2_select_ops(struct amd_mp2_dev *privdata)
 	case V2_STATUS:
 		privdata->mp2_ops = &amd_sfh_ops_v2;
 		privdata->mp2_ver = MP2_VER_V2;
+		dmi_id = dmi_first_match(dmi_op_ack_sid_quirks);
+		if (dmi_id)
+			privdata->op_ack_sid = (uintptr_t)dmi_id->driver_data;
 		break;
 	default:
 		privdata->mp2_ops = &amd_sfh_ops;

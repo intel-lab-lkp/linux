@@ -77,6 +77,8 @@ struct amd_mp2_dev {
 	u8 init_done;
 	u8 rver;
 	u8 mp2_ver;
+	/* sensor_id the firmware puts in op_idx acks, 0 = op_idx */
+	u8 op_ack_sid;
 	struct auxiliary_device *tm_auxdev;
 };
 
