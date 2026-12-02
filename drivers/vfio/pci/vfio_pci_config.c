@@ -1129,6 +1129,23 @@ int __init vfio_pci_init_perm_bits(void)
 	return ret;
 }
 
+static int vfio_find_ecap_start(struct vfio_pci_core_device *vdev, int pos)
+{
+	struct pci_dev *pdev = vdev->pdev;
+	int loops = (pdev->cfg_size - PCI_CFG_SPACE_SIZE) / PCI_CAP_SIZEOF;
+	int epos = PCI_CFG_SPACE_SIZE, start = PCI_CFG_SPACE_SIZE;
+
+	while (loops-- && epos >= PCI_CFG_SPACE_SIZE) {
+		u32 header = le32_to_cpu(*(__le32 *)&vdev->vconfig[epos]);
+
+		if (epos <= pos && epos > start)
+			start = epos;
+		epos = PCI_EXT_CAP_NEXT(header);
+	}
+
+	return start;
+}
+
 static int vfio_find_cap_start(struct vfio_pci_core_device *vdev, int pos)
 {
 	u8 cap;
@@ -1138,6 +1155,10 @@ static int vfio_find_cap_start(struct vfio_pci_core_device *vdev, int pos)
 
 	if (cap == PCI_CAP_ID_BASIC)
 		return 0;
+
+	/* Abutting DVSECs share one map ID */
+	if (pos >= PCI_CFG_SPACE_SIZE)
+		return vfio_find_ecap_start(vdev, pos);
 
 	/* XXX Can we have to abutting capabilities of the same type? */
 	while (pos - 1 >= base && vdev->pci_config_map[pos - 1] == cap)
