@@ -40,6 +40,8 @@ static inline bool ha_verify_guards(struct ha_monitor *ha_mon,
 	else if (curr_state == any_opid && event == sched_waking_opid)
 		res = ha_get_env(ha_mon, irq_off_opid, time_ns) == 1ull &&
 		      ha_get_env(ha_mon, preempt_off_opid, time_ns) == 1ull;
+	else if (curr_state == any_opid && event == sched_waking_current_opid)
+		res = ha_get_env(ha_mon, preempt_off_opid, time_ns) == 1ull;
 	return res;
 }
 
@@ -60,7 +62,14 @@ static void handle_sched_need_resched(void *data, struct task_struct *tsk, int c
 
 static void handle_sched_waking(void *data, struct task_struct *p)
 {
-	da_handle_start_run_event(sched_waking_opid);
+	/*
+	 * try_to_wake_up() wakes current without taking pi_lock, so interrupts
+	 * can be enabled, e.g. when a timer expires in a softirq on irq exit.
+	 */
+	if (p == current)
+		da_handle_start_run_event(sched_waking_current_opid);
+	else
+		da_handle_start_run_event(sched_waking_opid);
 }
 
 static int enable_opid(void)

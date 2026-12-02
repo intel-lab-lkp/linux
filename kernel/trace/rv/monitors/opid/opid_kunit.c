@@ -21,6 +21,43 @@ static void rv_test_opid(struct kunit *test)
 	RV_KUNIT_EXPECT_REACTION_HERE(test, ctx)
 		rv_opid_ops.handle_sched_waking(NULL, NULL);
 
+	/* Wakeup of another task with only preemption disabled */
+	RV_KUNIT_EXPECT_REACTION_HERE(test, ctx) {
+		scoped_guard(preempt)
+			rv_opid_ops.handle_sched_waking(NULL, NULL);
+	}
+
+	/* Preemption is only checked with CONFIG_PREEMPTION */
+	if (IS_ENABLED(CONFIG_PREEMPTION)) {
+		/* Wakeup of another task with only interrupts disabled */
+		RV_KUNIT_EXPECT_REACTION_HERE(test, ctx) {
+			scoped_guard(irq)
+				rv_opid_ops.handle_sched_waking(NULL, NULL);
+		}
+
+		/* Wakeup of current with only interrupts disabled */
+		RV_KUNIT_EXPECT_REACTION_HERE(test, ctx) {
+			scoped_guard(irq)
+				rv_opid_ops.handle_sched_waking(NULL, current);
+		}
+
+		/* Wakeup of current with preemption and interrupts enabled */
+		RV_KUNIT_EXPECT_REACTION_HERE(test, ctx)
+			rv_opid_ops.handle_sched_waking(NULL, current);
+	}
+
+	/* Wakeup of current with only preemption disabled */
+	scoped_guard(preempt)
+		rv_opid_ops.handle_sched_waking(NULL, current);
+	RV_KUNIT_EXPECT_NO_REACTION(test, ctx);
+
+	/* Wakeup of current with preemption and interrupts disabled */
+	scoped_guard(preempt) {
+		scoped_guard(irq)
+			rv_opid_ops.handle_sched_waking(NULL, current);
+	}
+	RV_KUNIT_EXPECT_NO_REACTION(test, ctx);
+
 	/* Need resched with interrupts enabled */
 	RV_KUNIT_EXPECT_REACTION_HERE(test, ctx) {
 		scoped_guard(preempt)

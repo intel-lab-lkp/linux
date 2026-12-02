@@ -344,9 +344,13 @@ can be triggered also by preemption, but cannot occur after the task got to
 Monitor opid
 ------------
 
-The operations with preemption and irq disabled (opid) monitor ensures
-operations like ``wakeup`` and ``need_resched`` occur with interrupts and
-preemption disabled.
+The operations with preemption and irq disabled (opid) monitor checks
+the interrupt and preemption state during ``wakeup`` and ``need_resched``
+operations.
+Wakeups of tasks other than ``current`` require both interrupts and
+preemption to be disabled. Self-wakeups do not take ``pi_lock`` and only
+require preemption to be disabled, for instance when a timer expires in a
+softirq running on interrupt exit. This is the ``sched_waking_current`` event.
 ``need_resched`` can be set by some RCU internals functions, in which case it
 doesn't match a task wakeup and might occur with only interrupts disabled.
 The interrupt and preemption status are validated by the hybrid automaton
@@ -357,6 +361,7 @@ constraints when processing the events::
    v
  #=========#   sched_need_resched;irq_off == 1
  H         H   sched_waking;irq_off == 1 && preempt_off == 1
+ H         H   sched_waking_current;preempt_off == 1
  H   any   H ------------------------------------------------+
  H         H                                                 |
  H         H <-----------------------------------------------+

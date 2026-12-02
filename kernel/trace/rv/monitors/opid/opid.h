@@ -17,6 +17,7 @@ enum states_opid {
 enum events_opid {
 	sched_need_resched_opid,
 	sched_waking_opid,
+	sched_waking_current_opid,
 	event_max_opid,
 };
 
@@ -45,13 +46,14 @@ static const struct automaton_opid automaton_opid = {
 	.event_names = {
 		"sched_need_resched",
 		"sched_waking",
+		"sched_waking_current",
 	},
 	.env_names = {
 		"irq_off",
 		"preempt_off",
 	},
 	.function = {
-		{           any_opid,           any_opid },
+		{           any_opid,           any_opid,           any_opid },
 	},
 	.initial_state = any_opid,
 	.final_states = { 1 },
