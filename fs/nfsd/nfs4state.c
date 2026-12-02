@@ -10717,7 +10717,7 @@ static bool cb_getattr_time_unchanged(struct inode *inode,
 /*
  * Return @attrs->ia_valid without the vetted CB_GETATTR times that
  * cb_getattr_time_unchanged() drops. ctime moves only with a delegated
- * mtime. Caller holds inode_lock.
+ * mtime. Caller holds inode_lock, shared or exclusive.
  */
 static unsigned int cb_getattr_drop_unchanged(struct inode *inode,
 					      const struct nfs4_delegation *dp,
@@ -10787,6 +10787,20 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 		return 0;
 
 	/*
+	 * A reply that repeats times the inode already holds still passes
+	 * vetting. Check for that under the shared lock first, so that it
+	 * waits for neither freeze protection nor the exclusive lock.
+	 */
+	if (deleg_attrs_deleg(dp->dl_type)) {
+		inode_lock_shared(inode);
+		valid = cb_getattr_drop_unchanged(inode, dp, &attrs, &cb_atime,
+						  &cb_mtime, &now);
+		inode_unlock_shared(inode);
+		if (!(valid & (ATTR_ATIME | ATTR_MTIME)))
+			return 0;
+	}
+
+	/*
 	 * The reference on @dp doesn't keep the delegation's file open.
 	 * A racing DELEGRETURN or revocation can put fi_deleg_file, so
 	 * pin fi_deleg_file to keep the mount's write access.
@@ -10818,6 +10832,7 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 	if (!hashed)
 		goto out_unlock;
 
+	/* The inode's times can have moved since the shared check */
 	if (deleg_attrs_deleg(dp->dl_type)) {
 		attrs.ia_valid = cb_getattr_drop_unchanged(inode, dp, &attrs,
 							   &cb_atime, &cb_mtime,
