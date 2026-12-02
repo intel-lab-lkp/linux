@@ -78,7 +78,8 @@ static long pps_gen_cdev_ioctl(struct file *file,
 			ret = pps_gen->info->enable(pps_gen, status);
 			if (ret)
 				return ret;
-			pps_gen->enabled = status;
+			if (!pps_gen->info->driver_manages_enabled)
+				WRITE_ONCE(pps_gen->enabled, !!status);
 		}
 
 		break;
@@ -220,7 +221,7 @@ static int pps_gen_register_cdev(struct pps_gen_device *pps_gen)
 		pr_err("failed to add char device %d:%d\n",
 				MAJOR(pps_gen_devt), pps_gen->id);
 		mutex_lock(&pps_gen->info_lock);
-		if (pps_gen->enabled)
+		if (READ_ONCE(pps_gen->enabled))
 			pps_gen->info->enable(pps_gen, false);
 		WRITE_ONCE(pps_gen->info, NULL);
 		mutex_unlock(&pps_gen->info_lock);
@@ -253,9 +254,9 @@ static void pps_gen_unregister_cdev(struct pps_gen_device *pps_gen)
 	 * after this point, so stop it here for good.
 	 */
 	scoped_guard(mutex, &pps_gen->info_lock) {
-		if (pps_gen->enabled) {
+		if (READ_ONCE(pps_gen->enabled)) {
 			pps_gen->info->enable(pps_gen, false);
-			pps_gen->enabled = false;
+			WRITE_ONCE(pps_gen->enabled, false);
 		}
 		WRITE_ONCE(pps_gen->info, NULL);
 	}

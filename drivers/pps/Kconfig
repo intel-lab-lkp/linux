@@ -38,6 +38,11 @@ config NTP_PPS
 
 	  It doesn't work on tickless systems at the moment.
 
+config PPS_TIO
+	tristate
+	depends on X86 && CPU_SUP_INTEL
+	select AUXILIARY_BUS
+
 source "drivers/pps/clients/Kconfig"
 
 source "drivers/pps/generators/Kconfig"

@@ -64,8 +64,8 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
 	mutex_lock(&pps_gen->info_lock);
 	if (pps_gen->info) {
 		ret = pps_gen->info->enable(pps_gen, status);
-		if (!ret)
-			pps_gen->enabled = status;
+		if (!ret && !pps_gen->info->driver_manages_enabled)
+			WRITE_ONCE(pps_gen->enabled, status);
 	} else {
 		ret = -ENODEV;
 	}

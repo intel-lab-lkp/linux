@@ -24,6 +24,7 @@ struct pps_gen_device;
 /**
  * struct pps_gen_source_info - the specific PPS generator info
  * @use_system_clock: true, if the system clock is used to generate pulses
+ * @driver_manages_enabled: driver updates enabled on enable and state changes
  * @get_time: query the time stored into the generator clock
  * @enable: enable/disable the PPS pulses generation
  *
@@ -32,6 +33,7 @@ struct pps_gen_device;
  */
 struct pps_gen_source_info {
 	bool use_system_clock;
+	bool driver_manages_enabled;
 
 	int (*get_time)(struct pps_gen_device *pps_gen,
 					struct timespec64 *time);
