@@ -91,9 +91,11 @@ panfrost_gem_shrinker_scan(struct shrinker *shrinker, struct shrink_control *sc)
 
 /**
  * panfrost_gem_shrinker_init - Initialize panfrost shrinker
- * @dev: DRM device
+ * @pfdev: Panfrost device
  *
  * This function registers and sets up the panfrost shrinker.
+ *
+ * Return: 0 on success, -ENOMEM if the shrinker could not be allocated.
  */
 int panfrost_gem_shrinker_init(struct panfrost_device *pfdev)
 {
@@ -114,8 +116,8 @@ int panfrost_gem_shrinker_init(struct panfrost_device *pfdev)
 }
 
 /**
- * panfrost_gem_shrinker_cleanup - Clean up panfrost shrinker
- * @dev: DRM device
+ * panfrost_gem_shrinker_fini - Clean up panfrost shrinker
+ * @pfdev: Panfrost device
  *
  * This function unregisters the panfrost shrinker.
  */
