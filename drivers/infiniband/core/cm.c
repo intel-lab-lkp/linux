@@ -3025,6 +3025,40 @@ int ib_send_cm_rej(struct ib_cm_id *cm_id, enum ib_cm_rej_reason reason,
 }
 EXPORT_SYMBOL(ib_send_cm_rej);
 
+int ib_cm_reject_pending_connect(struct ib_cm_id *cm_id,
+				 enum ib_cm_state *old_state)
+{
+	struct cm_id_private *cm_id_priv =
+		container_of(cm_id, struct cm_id_private, id);
+	unsigned long flags;
+	int ret = -EINVAL;
+
+	spin_lock_irqsave(&cm_id_priv->lock, flags);
+	*old_state = cm_id->state;
+	switch (cm_id->state) {
+	case IB_CM_REQ_SENT:
+	case IB_CM_MRA_REQ_RCVD:
+	case IB_CM_REP_RCVD:
+	case IB_CM_MRA_REP_SENT:
+		/*
+		 * cm_send_rej_locked() moves the cm_id to IB_CM_IDLE
+		 * before it sends the REJ, so the connect is aborted
+		 * even if sending the REJ fails, the peer then
+		 * notices via its own timeout.
+		 */
+		cm_send_rej_locked(cm_id_priv, IB_CM_REJ_CONSUMER_DEFINED,
+				   NULL, 0, NULL, 0);
+		ret = 0;
+		break;
+	default:
+		break;
+	}
+	spin_unlock_irqrestore(&cm_id_priv->lock, flags);
+
+	return ret;
+}
+EXPORT_SYMBOL(ib_cm_reject_pending_connect);
+
 static void cm_format_rej_event(struct cm_work *work)
 {
 	struct cm_rej_msg *rej_msg;

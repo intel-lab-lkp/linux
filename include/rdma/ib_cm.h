@@ -481,6 +481,23 @@ int ib_send_cm_rej(struct ib_cm_id *cm_id,
 		   u8 private_data_len);
 
 /**
+ * ib_cm_reject_pending_connect - Rejects an active connect that is not
+ *   established yet.
+ * @cm_id: Connection identifier of the active side.
+ * @old_state: Returns the state of @cm_id before.
+ *
+ * Unlike ib_send_cm_rej() this only rejects in IB_CM_REQ_SENT,
+ * IB_CM_MRA_REQ_RCVD, IB_CM_REP_RCVD and IB_CM_MRA_REP_SENT, and the
+ * state check and the REJ are done atomically, so the caller knows
+ * whether a REP arrived before. @cm_id is in IB_CM_IDLE afterwards,
+ * even if the REJ could not be sent.
+ *
+ * Returns 0 if the connect was rejected, -EINVAL otherwise.
+ */
+int ib_cm_reject_pending_connect(struct ib_cm_id *cm_id,
+				 enum ib_cm_state *old_state);
+
+/**
  * ib_prepare_cm_mra - Prepares to send a message receipt acknowledgment to a
  *   connection message in case duplicates are received.
  * @cm_id: Connection identifier associated with the connection message.
