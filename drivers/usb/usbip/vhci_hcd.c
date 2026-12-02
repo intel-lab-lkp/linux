@@ -19,6 +19,9 @@
 #define DRIVER_AUTHOR "Takahiro Hirofuchi"
 #define DRIVER_DESC "USB/IP 'Virtual' Host Controller (VHCI) Driver"
 
+/* Timeout waiting for RET_UNLINK before tearing down the connection. */
+#define VHCI_UNLINK_TIMEOUT_MS	5000
+
 /*
  * TODO
  *	- update root hub emulation
@@ -846,6 +849,95 @@ no_need_unlink:
 	return ret;
 }
 
+static bool vhci_unlink_next_deadline(struct vhci_device *vdev,
+				      unsigned long *expires)
+{
+	struct vhci_unlink *unlink;
+	bool found = false;
+
+	lockdep_assert_held(&vdev->priv_lock);
+
+	list_for_each_entry(unlink, &vdev->unlink_rx, list) {
+		if (!found || time_before(unlink->expires, *expires)) {
+			*expires = unlink->expires;
+			found = true;
+		}
+	}
+	list_for_each_entry(unlink, &vdev->unlink_tx, list) {
+		if (!found || time_before(unlink->expires, *expires)) {
+			*expires = unlink->expires;
+			found = true;
+		}
+	}
+
+	return found;
+}
+
+void vhci_rearm_unlink_timer_locked(struct vhci_device *vdev)
+{
+	unsigned long expires = 0;
+
+	if (vhci_unlink_next_deadline(vdev, &expires))
+		mod_timer(&vdev->unlink_timer, expires);
+	else
+		timer_delete(&vdev->unlink_timer);
+}
+
+void vhci_complete_unlink_locked(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct vhci_unlink *unlink, *tmp;
+	bool changed = false;
+
+	lockdep_assert_held(&vdev->priv_lock);
+
+	if (list_empty(&vdev->unlink_rx) && list_empty(&vdev->unlink_tx))
+		return;
+
+	list_for_each_entry_safe(unlink, tmp, &vdev->unlink_rx, list) {
+		if (unlink->unlink_seqnum == seqnum) {
+			list_del(&unlink->list);
+			kfree(unlink);
+			changed = true;
+		}
+	}
+	list_for_each_entry_safe(unlink, tmp, &vdev->unlink_tx, list) {
+		if (unlink->unlink_seqnum == seqnum) {
+			list_del(&unlink->list);
+			kfree(unlink);
+			changed = true;
+		}
+	}
+
+	if (changed)
+		vhci_rearm_unlink_timer_locked(vdev);
+}
+
+static void vhci_unlink_timeout(struct timer_list *t)
+{
+	struct vhci_device *vdev = timer_container_of(vdev, t, unlink_timer);
+	unsigned long expires = 0;
+	unsigned long flags;
+	bool expired = false;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	if (vhci_unlink_next_deadline(vdev, &expires)) {
+		if (time_after_eq(jiffies, expires))
+			expired = true;
+		else
+			mod_timer(&vdev->unlink_timer, expires);
+	}
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	if (!expired)
+		return;
+
+	dev_info(hcd_dev(vhci_hcd_to_hcd(vdev_to_vhci_hcd(vdev))),
+		 "peer did not reply to an unlink request within %d msecs\n",
+		 VHCI_UNLINK_TIMEOUT_MS);
+
+	usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_TCP);
+}
+
 /*
  * vhci_rx gives back the urb after receiving the reply of the urb.  If an
  * unlink pdu is sent or not, vhci_rx receives a normal return pdu and gives
@@ -968,6 +1060,11 @@ static int vhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 		/* send cmd_unlink and try to cancel the pending URB in the
 		 * peer */
 		list_add_tail(&unlink->list, &vdev->unlink_tx);
+
+		unlink->expires =
+			jiffies + msecs_to_jiffies(VHCI_UNLINK_TIMEOUT_MS);
+		timer_reduce(&vdev->unlink_timer, unlink->expires);
+
 		wake_up(&vdev->waitq_tx);
 
 		spin_unlock(&vdev->priv_lock);
@@ -1029,6 +1126,8 @@ static void vhci_device_unlink_cleanup(struct vhci_device *vdev)
 
 	/* give back URB of unanswered unlink request */
 	vhci_cleanup_unlink_list(vdev, &vdev->unlink_rx);
+
+	timer_delete_sync(&vdev->unlink_timer);
 }
 
 /*
@@ -1142,6 +1241,8 @@ static void vhci_device_init(struct vhci_device *vdev)
 	spin_lock_init(&vdev->priv_lock);
 
 	init_waitqueue_head(&vdev->waitq_tx);
+
+	timer_setup(&vdev->unlink_timer, vhci_unlink_timeout, 0);
 
 	vdev->ud.eh_ops.shutdown = vhci_shutdown_connection;
 	vdev->ud.eh_ops.reset = vhci_device_reset;
@@ -1267,6 +1368,7 @@ static void vhci_stop(struct usb_hcd *hcd)
 	for (rhport = 0; rhport < VHCI_HC_PORTS; rhport++) {
 		struct vhci_device *vdev = &vhci_hcd->vdev[rhport];
 
+		timer_shutdown_sync(&vdev->unlink_timer);
 		usbip_event_add(&vdev->ud, VDEV_EVENT_REMOVED);
 		usbip_stop_eh(&vdev->ud);
 	}

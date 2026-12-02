@@ -9,38 +9,48 @@
 #include "usbip_common.h"
 #include "vhci.h"
 
-/* get URB from transmitted urb queue. caller must hold vdev->priv_lock */
-struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
+static void vhci_log_urb_status(struct urb *urb, __u32 seqnum)
+{
+	int status = urb->status;
+
+	usbip_dbg_vhci_rx("find urb seqnum %u\n", seqnum);
+
+	switch (status) {
+	case -ENOENT:
+		fallthrough;
+	case -ECONNRESET:
+		dev_dbg(&urb->dev->dev,
+			"urb seq# %u was unlinked %ssynchronously\n",
+			seqnum, status == -ENOENT ? "" : "a");
+		break;
+	case -EINPROGRESS:
+		/* no info output */
+		break;
+	default:
+		dev_dbg(&urb->dev->dev,
+			"urb seq# %u may be in a error, status %d\n",
+			seqnum, status);
+	}
+}
+
+/* Caller must hold vhci->lock and vdev->priv_lock. */
+static struct urb *pickup_urb_and_free_priv_from_list(struct vhci_device *vdev,
+						      struct list_head *head,
+						      __u32 seqnum,
+						      bool log_status)
 {
 	struct vhci_priv *priv, *tmp;
 	struct urb *urb = NULL;
-	int status;
 
-	list_for_each_entry_safe(priv, tmp, &vdev->priv_rx, list) {
+	lockdep_assert_held(&vdev->priv_lock);
+
+	list_for_each_entry_safe(priv, tmp, head, list) {
 		if (priv->seqnum != seqnum)
 			continue;
 
 		urb = priv->urb;
-		status = urb->status;
-
-		usbip_dbg_vhci_rx("find urb seqnum %u\n", seqnum);
-
-		switch (status) {
-		case -ENOENT:
-			fallthrough;
-		case -ECONNRESET:
-			dev_dbg(&urb->dev->dev,
-				 "urb seq# %u was unlinked %ssynchronously\n",
-				 seqnum, status == -ENOENT ? "" : "a");
-			break;
-		case -EINPROGRESS:
-			/* no info output */
-			break;
-		default:
-			dev_dbg(&urb->dev->dev,
-				 "urb seq# %u may be in a error, status %d\n",
-				 seqnum, status);
-		}
+		if (log_status)
+			vhci_log_urb_status(urb, seqnum);
 
 		list_del(&priv->list);
 		kfree(priv);
@@ -52,6 +62,36 @@ struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
 	return urb;
 }
 
+/* Search priv_rx and priv_tx; caller must hold vhci->lock & priv_lock. */
+struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct urb *urb;
+
+	urb = pickup_urb_and_free_priv_from_list(vdev, &vdev->priv_rx, seqnum,
+						 true);
+	if (urb)
+		return urb;
+
+	return pickup_urb_and_free_priv_from_list(vdev, &vdev->priv_tx, seqnum,
+						  true);
+}
+
+static struct urb *find_urb_by_seqnum(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct vhci_priv *priv;
+
+	lockdep_assert_held(&vdev->priv_lock);
+
+	list_for_each_entry(priv, &vdev->priv_rx, list) {
+		if (priv->seqnum == seqnum) {
+			vhci_log_urb_status(priv->urb, seqnum);
+			return priv->urb;
+		}
+	}
+
+	return NULL;
+}
+
 static void vhci_recv_ret_submit(struct vhci_device *vdev,
 				 struct usbip_header *pdu)
 {
@@ -61,8 +101,9 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	struct urb *urb;
 	unsigned long flags;
 
+	/* Keep priv and unlink_timer live across blocking payload reads. */
 	spin_lock_irqsave(&vdev->priv_lock, flags);
-	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
+	urb = find_urb_by_seqnum(vdev, pdu->base.seqnum);
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
 
 	if (!urb) {
@@ -102,6 +143,11 @@ error:
 	usbip_dbg_vhci_rx("now giveback urb %u\n", pdu->base.seqnum);
 
 	spin_lock_irqsave(&vhci->lock, flags);
+	spin_lock(&vdev->priv_lock);
+	pickup_urb_and_free_priv_from_list(vdev, &vdev->priv_rx,
+					   pdu->base.seqnum, false);
+	vhci_complete_unlink_locked(vdev, pdu->base.seqnum);
+	spin_unlock(&vdev->priv_lock);
 	usb_hcd_unlink_urb_from_ep(vhci_hcd_to_hcd(vhci_hcd), urb);
 	spin_unlock_irqrestore(&vhci->lock, flags);
 
@@ -124,6 +170,7 @@ static struct vhci_unlink *dequeue_pending_unlink(struct vhci_device *vdev,
 			usbip_dbg_vhci_rx("found pending unlink, %lu\n",
 					  unlink->seqnum);
 			list_del(&unlink->list);
+			vhci_rearm_unlink_timer_locked(vdev);
 
 			spin_unlock_irqrestore(&vdev->priv_lock, flags);
 			return unlink;
@@ -153,11 +200,13 @@ static void vhci_recv_ret_unlink(struct vhci_device *vdev,
 		return;
 	}
 
-	spin_lock_irqsave(&vdev->priv_lock, flags);
+	spin_lock_irqsave(&vhci->lock, flags);
+	spin_lock(&vdev->priv_lock);
 	urb = pickup_urb_and_free_priv(vdev, unlink->unlink_seqnum);
-	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+	spin_unlock(&vdev->priv_lock);
 
 	if (!urb) {
+		spin_unlock_irqrestore(&vhci->lock, flags);
 		/*
 		 * I get the result of a unlink request. But, it seems that I
 		 * already received the result of its submit result and gave
@@ -166,15 +215,13 @@ static void vhci_recv_ret_unlink(struct vhci_device *vdev,
 		pr_info("the urb (seqnum %u) was already given back\n",
 			pdu->base.seqnum);
 	} else {
-		usbip_dbg_vhci_rx("now giveback urb %u\n", pdu->base.seqnum);
-
 		/* If unlink is successful, status is -ECONNRESET */
 		urb->status = pdu->u.ret_unlink.status;
-		pr_info("urb->status %d\n", urb->status);
-
-		spin_lock_irqsave(&vhci->lock, flags);
 		usb_hcd_unlink_urb_from_ep(vhci_hcd_to_hcd(vhci_hcd), urb);
 		spin_unlock_irqrestore(&vhci->lock, flags);
+
+		usbip_dbg_vhci_rx("now giveback urb %u\n", pdu->base.seqnum);
+		pr_info("urb->status %d\n", urb->status);
 
 		usb_hcd_giveback_urb(vhci_hcd_to_hcd(vhci_hcd), urb, urb->status);
 	}

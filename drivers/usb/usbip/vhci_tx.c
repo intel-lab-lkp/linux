@@ -166,34 +166,38 @@ err_iso_buffer:
 	return err;
 }
 
-static struct vhci_unlink *dequeue_from_unlink_tx(struct vhci_device *vdev)
+static bool dequeue_from_unlink_tx(struct vhci_device *vdev,
+				   unsigned long *seqnum,
+				   unsigned long *unlink_seqnum)
 {
-	struct vhci_unlink *unlink, *tmp;
+	struct vhci_unlink *unlink;
 	unsigned long flags;
 
 	spin_lock_irqsave(&vdev->priv_lock, flags);
 
-	list_for_each_entry_safe(unlink, tmp, &vdev->unlink_tx, list) {
+	unlink = list_first_entry_or_null(&vdev->unlink_tx,
+					  struct vhci_unlink, list);
+	if (unlink) {
+		*seqnum = unlink->seqnum;
+		*unlink_seqnum = unlink->unlink_seqnum;
 		list_move_tail(&unlink->list, &vdev->unlink_rx);
-		spin_unlock_irqrestore(&vdev->priv_lock, flags);
-		return unlink;
 	}
 
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
 
-	return NULL;
+	return unlink;
 }
 
 static int vhci_send_cmd_unlink(struct vhci_device *vdev)
 {
-	struct vhci_unlink *unlink = NULL;
+	unsigned long seqnum, unlink_seqnum;
 
 	struct msghdr msg;
 	struct kvec iov;
 	size_t txsize;
 	size_t total_size = 0;
 
-	while ((unlink = dequeue_from_unlink_tx(vdev)) != NULL) {
+	while (dequeue_from_unlink_tx(vdev, &seqnum, &unlink_seqnum)) {
 		int ret;
 		struct usbip_header pdu_header;
 
@@ -201,14 +205,14 @@ static int vhci_send_cmd_unlink(struct vhci_device *vdev)
 		memset(&msg, 0, sizeof(msg));
 		memset(&iov, 0, sizeof(iov));
 
-		usbip_dbg_vhci_tx("setup cmd unlink, %lu\n", unlink->seqnum);
+		usbip_dbg_vhci_tx("setup cmd unlink, %lu\n", seqnum);
 
 		/* 1. setup usbip_header */
 		pdu_header.base.command = USBIP_CMD_UNLINK;
-		pdu_header.base.seqnum  = unlink->seqnum;
+		pdu_header.base.seqnum  = seqnum;
 		pdu_header.base.devid	= vdev->devid;
 		pdu_header.base.ep	= 0;
-		pdu_header.u.cmd_unlink.seqnum = unlink->unlink_seqnum;
+		pdu_header.u.cmd_unlink.seqnum = unlink_seqnum;
 
 		usbip_header_correct_endian(&pdu_header, 1);
 
