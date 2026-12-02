@@ -1428,6 +1428,18 @@ static bool get_swap_device_info(struct swap_info_struct *si)
 }
 
 /*
+ * A swap tier is a swap priority: devices of the same priority are used
+ * round-robin and different priorities are strictly ordered.
+ * SWAP_TIER_MAX means no tier limit.
+ */
+#define SWAP_TIER_MAX	SHRT_MAX
+
+static inline short swap_tier(struct swap_info_struct *si)
+{
+	return si->prio;
+}
+
+/*
  * Fast path try to get swap entries with specified order from current
  * CPU's swap entry pool (a cluster).
  */
