@@ -3200,39 +3200,63 @@ static void __noipa read_ctrl_pos(struct lruvec *lruvec, int type, int tier_min,
 	}
 }
 
-static void reset_ctrl_pos(struct lruvec *lruvec, int type, bool carryover)
+/*
+ * Fold the retiring generation's controller statistics into the running
+ * exponential moving average. Called when evicting an old generation
+ * (from inc_min_seq and try_to_inc_min_seq).
+ *
+ * With NR_HIST_GENS==1, the single slot must also be cleared for reuse.
+ */
+static void lru_gen_update_ctrl(struct lruvec *lruvec, int type)
 {
-	int hist, tier;
+	int tier;
 	struct lru_gen_folio *lrugen = &lruvec->lrugen;
-	bool clear = carryover ? NR_HIST_GENS == 1 : NR_HIST_GENS > 1;
-	unsigned long seq = carryover ? lrugen->min_seq[type] : lrugen->max_seq + 1;
+	int hist_idx = lru_hist_from_seq(lrugen->min_seq[type]);
 
 	lockdep_assert_held(&lruvec->lru_lock);
 
-	if (!carryover && !clear)
+	for (tier = 0; tier < MAX_NR_TIERS; tier++) {
+		unsigned long sum;
+
+		sum = lrugen->avg_refaulted[type][tier] +
+		      atomic_long_read(&lrugen->refaulted[hist_idx][type][tier]);
+		WRITE_ONCE(lrugen->avg_refaulted[type][tier], sum / 2);
+
+		sum = lrugen->avg_total[type][tier] +
+		      lrugen->protected[hist_idx][type][tier] +
+		      atomic_long_read(&lrugen->evicted[hist_idx][type][tier]);
+		WRITE_ONCE(lrugen->avg_total[type][tier], sum / 2);
+
+		if (NR_HIST_GENS == 1) {
+			atomic_long_set(&lrugen->refaulted[hist_idx][type][tier], 0);
+			atomic_long_set(&lrugen->evicted[hist_idx][type][tier], 0);
+			WRITE_ONCE(lrugen->protected[hist_idx][type][tier], 0);
+		}
+	}
+}
+
+/*
+ * Clear the controller statistics slot for the upcoming new generation.
+ * Called when opening a new generation (from inc_max_seq).
+ *
+ * With NR_HIST_GENS==1, there is nothing to do — the single slot was
+ * already cleared by lru_gen_update_ctrl().
+ */
+static void lru_gen_reset_ctrl(struct lruvec *lruvec, int type)
+{
+	int tier;
+	struct lru_gen_folio *lrugen = &lruvec->lrugen;
+	int hist_idx = lru_hist_from_seq(lrugen->max_seq + 1);
+
+	lockdep_assert_held(&lruvec->lru_lock);
+
+	if (NR_HIST_GENS == 1)
 		return;
 
-	hist = lru_hist_from_seq(seq);
-
 	for (tier = 0; tier < MAX_NR_TIERS; tier++) {
-		if (carryover) {
-			unsigned long sum;
-
-			sum = lrugen->avg_refaulted[type][tier] +
-			      atomic_long_read(&lrugen->refaulted[hist][type][tier]);
-			WRITE_ONCE(lrugen->avg_refaulted[type][tier], sum / 2);
-
-			sum = lrugen->avg_total[type][tier] +
-			      lrugen->protected[hist][type][tier] +
-			      atomic_long_read(&lrugen->evicted[hist][type][tier]);
-			WRITE_ONCE(lrugen->avg_total[type][tier], sum / 2);
-		}
-
-		if (clear) {
-			atomic_long_set(&lrugen->refaulted[hist][type][tier], 0);
-			atomic_long_set(&lrugen->evicted[hist][type][tier], 0);
-			WRITE_ONCE(lrugen->protected[hist][type][tier], 0);
-		}
+		atomic_long_set(&lrugen->refaulted[hist_idx][type][tier], 0);
+		atomic_long_set(&lrugen->evicted[hist_idx][type][tier], 0);
+		WRITE_ONCE(lrugen->protected[hist_idx][type][tier], 0);
 	}
 }
 
@@ -3983,7 +4007,7 @@ static bool inc_min_seq(struct lruvec *lruvec, int type, int swappiness)
 			return false;
 	}
 advance:
-	reset_ctrl_pos(lruvec, type, true);
+	lru_gen_update_ctrl(lruvec, type);
 	WRITE_ONCE(lrugen->min_seq[type], lrugen->min_seq[type] + 1);
 
 	return true;
@@ -4049,7 +4073,7 @@ static void try_to_inc_min_seq(struct lruvec *lruvec, int swappiness)
 		if (min_seq[type] <= lrugen->min_seq[type])
 			continue;
 
-		reset_ctrl_pos(lruvec, type, true);
+		lru_gen_update_ctrl(lruvec, type);
 		WRITE_ONCE(lrugen->min_seq[type], min_seq[type]);
 	}
 }
@@ -4108,7 +4132,7 @@ restart:
 	}
 
 	for (type = 0; type < ANON_AND_FILE; type++)
-		reset_ctrl_pos(lruvec, type, false);
+		lru_gen_reset_ctrl(lruvec, type);
 
 	WRITE_ONCE(lrugen->timestamps[next], jiffies);
 	/* make sure preceding modifications appear */
