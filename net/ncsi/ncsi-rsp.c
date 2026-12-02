@@ -35,9 +35,25 @@ static u8 decode_bcd_u8(u8 x)
 static int ncsi_validate_rsp_pkt(struct ncsi_request *nr,
 				 unsigned short payload)
 {
+	size_t payload_len, pkt_len;
 	struct ncsi_rsp_pkt_hdr *h;
-	u32 checksum;
 	__be32 *pchecksum;
+	u32 checksum;
+
+	if (payload < sizeof(*h) - sizeof(h->common)) {
+		netdev_dbg(nr->ndp->ndev.dev,
+			   "NCSI: response payload too short (%u)\n", payload);
+		return -EINVAL;
+	}
+
+	payload_len = ALIGN((size_t)payload, 4);
+	pkt_len = sizeof(h->common) + payload_len + sizeof(*pchecksum);
+	if (!pskb_may_pull(nr->rsp, pkt_len)) {
+		netdev_dbg(nr->ndp->ndev.dev,
+			   "NCSI: response packet truncated (len %u, need %zu)\n",
+			   nr->rsp->len, pkt_len);
+		return -EINVAL;
+	}
 
 	/* Check NCSI packet header. We don't need validate
 	 * the packet type, which should have been checked
@@ -69,7 +85,7 @@ static int ncsi_validate_rsp_pkt(struct ncsi_request *nr,
 	 * sender doesn't support checksum according to NCSI
 	 * specification.
 	 */
-	pchecksum = (__be32 *)((void *)(h + 1) + ALIGN(payload, 4) - 4);
+	pchecksum = (__be32 *)((void *)h + sizeof(h->common) + payload_len);
 	if (ntohl(*pchecksum) == 0)
 		return 0;
 
@@ -1184,6 +1200,15 @@ int ncsi_rcv_rsp(struct sk_buff *skb, struct net_device *dev,
 		goto err_free_skb;
 	}
 
+	skb = skb_share_check(skb, GFP_ATOMIC);
+	if (!skb)
+		return -ENOMEM;
+
+	if (!pskb_may_pull(skb, sizeof(*hdr))) {
+		ret = -EINVAL;
+		goto err_free_skb;
+	}
+
 	/* Check if it is AEN packet */
 	hdr = (struct ncsi_pkt_hdr *)skb_network_header(skb);
 	if (hdr->type == NCSI_PKT_AEN)
@@ -1233,7 +1258,7 @@ int ncsi_rcv_rsp(struct sk_buff *skb, struct net_device *dev,
 	if (ret) {
 		netdev_warn(ndp->ndev.dev,
 			    "NCSI: 'bad' packet ignored for type 0x%x\n",
-			    hdr->type);
+			    nrh->type);
 
 		if (nr->flags == NCSI_REQ_FLAG_NETLINK_DRIVEN) {
 			if (ret == -EPERM)
@@ -1253,7 +1278,7 @@ int ncsi_rcv_rsp(struct sk_buff *skb, struct net_device *dev,
 	if (ret)
 		netdev_err(ndp->ndev.dev,
 			   "NCSI: Handler for packet type 0x%x returned %d\n",
-			   hdr->type, ret);
+			   nrh->type, ret);
 
 out_netlink:
 	if (nr->flags == NCSI_REQ_FLAG_NETLINK_DRIVEN) {
@@ -1261,7 +1286,7 @@ out_netlink:
 		if (ret) {
 			netdev_err(ndp->ndev.dev,
 				   "NCSI: Netlink handler for packet type 0x%x returned %d\n",
-				   hdr->type, ret);
+				   nrh->type, ret);
 		}
 	}
 
