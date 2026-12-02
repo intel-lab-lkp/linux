@@ -2702,6 +2702,52 @@ static int sta_link_apply_parameters(struct ieee80211_local *local,
 	return 0;
 }
 
+static int sta_apply_st_state_flags(struct sta_info *sta,
+				    u32 mask, u32 set)
+{
+	bool st_prepared, st_executing, st_dl_drain;
+	u32 st_state_mask = BIT(NL80211_STA_FLAG_ST_PREPARED) |
+			    BIT(NL80211_STA_FLAG_ST_EXECUTING) |
+			    BIT(NL80211_STA_FLAG_ST_DL_DRAIN);
+	u32 st_flags;
+
+	if (!(mask & st_state_mask))
+		return 0;
+
+	st_flags = mask & st_state_mask & set;
+	if (hweight32(st_flags) > 1)
+		return -EINVAL;
+
+	st_prepared = st_flags & BIT(NL80211_STA_FLAG_ST_PREPARED);
+	st_executing = st_flags & BIT(NL80211_STA_FLAG_ST_EXECUTING);
+	st_dl_drain = st_flags & BIT(NL80211_STA_FLAG_ST_DL_DRAIN);
+
+	if (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) &&
+	    (st_executing || st_dl_drain))
+		return -EINVAL;
+
+	if (st_prepared) {
+		set_sta_flag(sta, WLAN_STA_ST_PREPARED);
+		clear_sta_flag(sta, WLAN_STA_ST_EXECUTING);
+		clear_sta_flag(sta, WLAN_STA_ST_DL_DRAIN);
+	} else if (st_executing) {
+		set_sta_flag(sta, WLAN_STA_ST_EXECUTING);
+		clear_sta_flag(sta, WLAN_STA_ST_PREPARED);
+		clear_sta_flag(sta, WLAN_STA_ST_DL_DRAIN);
+	} else if (st_dl_drain) {
+		set_sta_flag(sta, WLAN_STA_ST_DL_DRAIN);
+		clear_sta_flag(sta, WLAN_STA_ST_PREPARED);
+		clear_sta_flag(sta, WLAN_STA_ST_EXECUTING);
+	} else {
+		/* all flags revert back to none being set */
+		clear_sta_flag(sta, WLAN_STA_ST_PREPARED);
+		clear_sta_flag(sta, WLAN_STA_ST_EXECUTING);
+		clear_sta_flag(sta, WLAN_STA_ST_DL_DRAIN);
+	}
+
+	return 0;
+}
+
 static int sta_apply_parameters(struct ieee80211_local *local,
 				struct sta_info *sta,
 				struct station_parameters *params)
@@ -2886,6 +2932,12 @@ static int sta_apply_parameters(struct ieee80211_local *local,
 	if (params->link_sta_params.mld_mac)
 		sta->sta.mlo = true;
 
+	if (sta->sta.smd_sta) {
+		ret = sta_apply_st_state_flags(sta, mask, set);
+		if (ret)
+			return ret;
+	}
+
 	return 0;
 }
 
@@ -2952,6 +3004,8 @@ static int ieee80211_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 	if (params->sta_flags_set & BIT(NL80211_STA_FLAG_TDLS_PEER))
 		sta->sta.tdls = true;
+
+	sta->sta.smd_sta = params->smd_sta;
 
 	/* Though the mutex is not needed here (since the station is not
 	 * visible yet), sta_apply_parameters (and inner functions) require

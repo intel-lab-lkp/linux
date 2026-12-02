@@ -78,6 +78,9 @@ static const char * const sta_flag_names[] = {
 	FLAG(PS_DELIVER),
 	FLAG(USES_ENCRYPTION),
 	FLAG(DECAP_OFFLOAD),
+	FLAG(ST_PREPARED),
+	FLAG(ST_EXECUTING),
+	FLAG(ST_DL_DRAIN),
 #undef FLAG
 };
 
