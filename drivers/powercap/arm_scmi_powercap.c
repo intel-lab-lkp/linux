@@ -17,8 +17,6 @@
 #define to_scmi_powercap_zone(z)		\
 	container_of(z, struct scmi_powercap_zone, zone)
 
-static const struct scmi_powercap_proto_ops *powercap_ops;
-
 struct scmi_powercap_zone {
 	bool registered;
 	bool invalid;
@@ -26,6 +24,7 @@ struct scmi_powercap_zone {
 	struct device *dev;
 	struct scmi_protocol_handle *ph;
 	const struct scmi_powercap_info *info;
+	const struct scmi_powercap_proto_ops *ops;
 	struct scmi_powercap_zone *spzones;
 	struct powercap_zone zone;
 	struct list_head node;
@@ -62,7 +61,7 @@ static int scmi_powercap_get_power_uw(struct powercap_zone *pz,
 	if (!spz->info->powercap_monitoring)
 		return -EINVAL;
 
-	ret = powercap_ops->measurements_get(spz->ph, spz->info->id, &avg_power,
+	ret = spz->ops->measurements_get(spz->ph, spz->info->id, &avg_power,
 					     &pai);
 	if (ret)
 		return ret;
@@ -78,14 +77,14 @@ static int scmi_powercap_zone_enable_set(struct powercap_zone *pz, bool mode)
 {
 	struct scmi_powercap_zone *spz = to_scmi_powercap_zone(pz);
 
-	return powercap_ops->cap_enable_set(spz->ph, spz->info->id, mode);
+	return spz->ops->cap_enable_set(spz->ph, spz->info->id, mode);
 }
 
 static int scmi_powercap_zone_enable_get(struct powercap_zone *pz, bool *mode)
 {
 	struct scmi_powercap_zone *spz = to_scmi_powercap_zone(pz);
 
-	return powercap_ops->cap_enable_get(spz->ph, spz->info->id, mode);
+	return spz->ops->cap_enable_get(spz->ph, spz->info->id, mode);
 }
 
 static const struct powercap_zone_ops zone_ops = {
@@ -130,7 +129,7 @@ static int scmi_powercap_set_power_limit_uw(struct powercap_zone *pz, int cid,
 
 	scmi_powercap_normalize_cap(spz, power_uw, &norm_power);
 
-	return powercap_ops->cap_set(spz->ph, spz->info->id, norm_power, false);
+	return spz->ops->cap_set(spz->ph, spz->info->id, norm_power, false);
 }
 
 static int scmi_powercap_get_power_limit_uw(struct powercap_zone *pz, int cid,
@@ -140,7 +139,7 @@ static int scmi_powercap_get_power_limit_uw(struct powercap_zone *pz, int cid,
 	u32 power;
 	int ret;
 
-	ret = powercap_ops->cap_get(spz->ph, spz->info->id, &power);
+	ret = spz->ops->cap_get(spz->ph, spz->info->id, &power);
 	if (ret)
 		return ret;
 
@@ -179,7 +178,7 @@ static int scmi_powercap_set_time_window_us(struct powercap_zone *pz, int cid,
 
 	scmi_powercap_normalize_time(spz, time_window_us, &norm_pai);
 
-	return powercap_ops->pai_set(spz->ph, spz->info->id, norm_pai);
+	return spz->ops->pai_set(spz->ph, spz->info->id, norm_pai);
 }
 
 static int scmi_powercap_get_time_window_us(struct powercap_zone *pz, int cid,
@@ -189,7 +188,7 @@ static int scmi_powercap_get_time_window_us(struct powercap_zone *pz, int cid,
 	int ret;
 	u32 pai;
 
-	ret = powercap_ops->pai_get(spz->ph, spz->info->id, &pai);
+	ret = spz->ops->pai_get(spz->ph, spz->info->id, &pai);
 	if (ret)
 		return ret;
 
@@ -422,6 +421,7 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 	struct scmi_powercap_zone *spz;
 	struct scmi_protocol_handle *ph;
 	struct device *dev = &sdev->dev;
+	const struct scmi_powercap_proto_ops *powercap_ops;
 
 	if (!sdev->handle)
 		return -ENODEV;
@@ -466,6 +466,7 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 		spz->dev = dev;
 		spz->ph = ph;
 		spz->spzones = pr->spzones;
+		spz->ops = powercap_ops;
 		INIT_LIST_HEAD(&spz->node);
 		INIT_LIST_HEAD(&pr->registered_zones[i]);
 
