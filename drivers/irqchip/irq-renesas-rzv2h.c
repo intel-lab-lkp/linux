@@ -793,6 +793,16 @@ static irqreturn_t rzv2h_icu_swint_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void rzv2h_icu_remove_domain(void *data)
+{
+	irq_domain_remove(data);
+}
+
+static void rzv2h_icu_dispose_mapping(void *data)
+{
+	irq_dispose_mapping((unsigned long)data);
+}
+
 static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain *irq_domain)
 {
 	const struct rzv2h_hw_info *hw_info = rzv2h_icu_data->info;
@@ -814,6 +824,11 @@ static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain 
 			return dev_err_probe(dev, -EINVAL,
 					     "failed to create int-ca55-%u IRQ mapping\n", i);
 		}
+
+		ret = devm_add_action_or_reset(dev, rzv2h_icu_dispose_mapping,
+					       (void *)(unsigned long)virq);
+		if (ret)
+			return ret;
 
 		ret = devm_request_irq(dev, virq, rzv2h_icu_swint_irq, 0, dev_name(dev),
 				       (void *)(uintptr_t)i);
@@ -843,6 +858,11 @@ static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain 
 	virq = irq_create_fwspec_mapping(&fwspec);
 	if (!virq)
 		return dev_err_probe(dev, -EINVAL, "failed to create icu-error-ca55 IRQ mapping\n");
+
+	ret = devm_add_action_or_reset(dev, rzv2h_icu_dispose_mapping,
+				       (void *)(unsigned long)virq);
+	if (ret)
+		return ret;
 
 	ret = devm_request_irq(dev, virq, rzv2h_icu_error_irq, 0, dev_name(dev), rzv2h_icu_data);
 	if (ret)
@@ -901,13 +921,17 @@ static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_no
 		goto pm_put;
 	}
 
-	rzv2h_icu_data->info = hw_info;
+	ret = devm_add_action_or_reset(dev, rzv2h_icu_remove_domain, irq_domain);
+	if (ret)
+		goto pm_put;
 
-	register_syscore(&rzv2h_irqc_syscore);
+	rzv2h_icu_data->info = hw_info;
 
 	ret = rzv2h_icu_setup_irqs(pdev, irq_domain);
 	if (ret)
 		goto pm_put;
+
+	register_syscore(&rzv2h_irqc_syscore);
 
 	/*
 	 * coccicheck complains about a missing put_device call before returning, but it's a false
