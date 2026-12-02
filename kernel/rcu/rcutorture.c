@@ -1522,10 +1522,6 @@ checkwait:	if (stutter_wait("rcu_torture_boost"))
 
 cleanup:
 	/* Clean up and exit. */
-	while (!kthread_should_stop()) {
-		torture_shutdown_absorb("rcu_torture_boost");
-		schedule_timeout_uninterruptible(HZ / 20);
-	}
 	torture_kthread_stopping("rcu_torture_boost");
 	return 0;
 }
