@@ -867,20 +867,34 @@ impl CmdqInner<'_> {
 
         // An early return here would leave the read pointer on this message.
         let result = if matches!(function, Ok(f) if f == M::FUNCTION) {
-            let (cmd, contents_1) = M::Message::from_bytes_prefix(message.contents.0).ok_or(EIO)?;
-            let mut sbuffer = SBufferIter::new_reader([contents_1, message.contents.1]);
+            let rpc_result = message.header.rpc_result();
+            if let Err(err) = rpc_result.into_result() {
+                dev_err!(
+                    &self.dev,
+                    "GSP RPC {:?} failed with rpc_result={:#x}\n",
+                    M::FUNCTION,
+                    rpc_result.raw(),
+                );
+                Err(err)
+            } else if let Some((cmd, contents_1)) =
+                M::Message::from_bytes_prefix(message.contents.0)
+            {
+                let mut sbuffer = SBufferIter::new_reader([contents_1, message.contents.1]);
 
-            M::read(cmd, &mut sbuffer)
-                .map_err(|e| e.into())
-                .inspect(|_| {
-                    if !sbuffer.is_empty() {
-                        dev_warn!(
-                            &self.dev,
-                            "GSP message {:?} has unprocessed data\n",
-                            M::FUNCTION
-                        );
-                    }
-                })
+                M::read(cmd, &mut sbuffer)
+                    .map_err(|e| e.into())
+                    .inspect(|_| {
+                        if !sbuffer.is_empty() {
+                            dev_warn!(
+                                &self.dev,
+                                "GSP message {:?} has unprocessed data\n",
+                                M::FUNCTION
+                            );
+                        }
+                    })
+            } else {
+                Err(EIO)
+            }
         } else {
             self.log_event(function, seq);
 
