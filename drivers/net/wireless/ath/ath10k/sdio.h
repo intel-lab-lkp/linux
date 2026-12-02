@@ -226,6 +226,7 @@ struct ath10k_sdio {
 	struct work_struct async_work_rx;
 	struct timer_list sleep_timer;
 	enum sdio_mbox_state mbox_state;
+	struct completion irqs_disabled_comp;
 };
 
 static inline struct ath10k_sdio *ath10k_sdio_priv(struct ath10k *ar)

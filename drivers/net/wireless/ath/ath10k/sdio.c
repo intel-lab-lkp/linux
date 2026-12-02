@@ -1925,7 +1925,6 @@ static void ath10k_sdio_irq_disable(struct ath10k *ar)
 	struct ath10k_sdio_irq_data *irq_data = &ar_sdio->irq_data;
 	struct ath10k_sdio_irq_enable_regs *regs = irq_data->irq_en_reg;
 	struct sk_buff *skb;
-	struct completion irqs_disabled_comp;
 	int ret;
 
 	skb = dev_alloc_skb(sizeof(*regs));
@@ -1940,18 +1939,20 @@ static void ath10k_sdio_irq_disable(struct ath10k *ar)
 
 	mutex_unlock(&irq_data->mtx);
 
-	init_completion(&irqs_disabled_comp);
+	reinit_completion(&ar_sdio->irqs_disabled_comp);
 	ret = ath10k_sdio_prep_async_req(ar, MBOX_INT_STATUS_ENABLE_ADDRESS,
-					 skb, &irqs_disabled_comp, false, 0);
+					 skb, &ar_sdio->irqs_disabled_comp,
+					 false, 0);
 	if (ret)
 		goto out;
 
 	queue_work(ar_sdio->workqueue, &ar_sdio->wr_async_work);
 
-	/* Wait for the completion of the IRQ disable request.
+	/*
+	 * Wait for the completion of the IRQ disable request.
 	 * If there is a timeout we will try to disable irq's anyway.
 	 */
-	ret = wait_for_completion_timeout(&irqs_disabled_comp,
+	ret = wait_for_completion_timeout(&ar_sdio->irqs_disabled_comp,
 					  SDIO_IRQ_DISABLE_TIMEOUT_HZ);
 	if (!ret)
 		ath10k_warn(ar, "sdio irq disable request timed out\n");
@@ -2580,6 +2581,7 @@ static int ath10k_sdio_probe(struct sdio_func *func,
 	spin_lock_init(&ar_sdio->lock);
 	spin_lock_init(&ar_sdio->wr_async_lock);
 	mutex_init(&ar_sdio->irq_data.mtx);
+	init_completion(&ar_sdio->irqs_disabled_comp);
 
 	INIT_LIST_HEAD(&ar_sdio->bus_req_freeq);
 	INIT_LIST_HEAD(&ar_sdio->wr_asyncq);
