@@ -161,6 +161,9 @@ struct drm_rocket_job {
  * struct drm_rocket_submit - ioctl argument for submitting commands to the NPU.
  *
  * The kernel will schedule the execution of these jobs in dependency order.
+ * Dependencies, including those on jobs of earlier submissions, are only
+ * given by the BOs listed in each struct drm_rocket_job. Jobs that don't
+ * depend on each other may run concurrently on different cores.
  */
 struct drm_rocket_submit {
 	/**

@@ -17,6 +17,9 @@ struct rocket_device {
 
 	struct mutex sched_lock;
 
+	/* Number of jobs queued so far, protected by sched_lock. */
+	u64 queued_jobs;
+
 	struct rocket_core *cores;
 	unsigned int num_cores;
 	unsigned int max_cores;

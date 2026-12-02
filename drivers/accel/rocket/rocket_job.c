@@ -210,11 +210,91 @@ static void rocket_attach_object_fences(struct drm_gem_object **bos,
 		dma_resv_add_fence(bos[i]->resv, fence, usage);
 }
 
-static int rocket_job_push(struct rocket_job *job)
+/* Returns true if @job has to wait for @fence because of its BOs. */
+static bool rocket_job_depends_on(struct rocket_job *job, struct dma_fence *fence)
 {
+	struct dma_resv_iter cursor;
+	struct dma_fence *dep;
+	u32 i;
+
+	for (i = 0; i < job->in_bo_count; i++) {
+		dma_resv_for_each_fence(&cursor, job->in_bos[i]->resv,
+					dma_resv_usage_rw(false), dep) {
+			if (dep == fence)
+				return true;
+		}
+	}
+
+	for (i = 0; i < job->out_bo_count; i++) {
+		dma_resv_for_each_fence(&cursor, job->out_bos[i]->resv,
+					dma_resv_usage_rw(true), dep) {
+			if (dep == fence)
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/*
+ * Returns the core to queue @job on, the first of:
+ * 1. a core whose last queued job @job depends on,
+ * 2. the least recently used idle core,
+ * 3. the least recently used core.
+ *
+ * Called with the reservations of the BOs of @job and rdev->sched_lock held.
+ */
+static unsigned int rocket_pick_core(struct rocket_file_priv *file_priv,
+				     struct rocket_job *job)
+{
+	struct rocket_device *rdev = file_priv->rdev;
+	unsigned int i, best = 0;
+	bool found = false;
+
+	/* 1. */
+	for (i = 0; i < file_priv->num_sched_entities; i++) {
+		struct rocket_core *core = &rdev->cores[i];
+
+		if (!core->last_fence || dma_fence_is_signaled(core->last_fence))
+			continue;
+
+		if (rocket_job_depends_on(job, core->last_fence))
+			return i;
+	}
+
+	/* 2. */
+	for (i = 0; i < file_priv->num_sched_entities; i++) {
+		struct rocket_core *core = &rdev->cores[i];
+
+		if (core->last_fence && !dma_fence_is_signaled(core->last_fence))
+			continue;
+
+		if (!found || core->last_queued < rdev->cores[best].last_queued) {
+			best = i;
+			found = true;
+		}
+	}
+
+	if (found)
+		return best;
+
+	/* 3. */
+	for (i = 1; i < file_priv->num_sched_entities; i++) {
+		if (rdev->cores[i].last_queued < rdev->cores[best].last_queued)
+			best = i;
+	}
+
+	return best;
+}
+
+static int rocket_job_push(struct rocket_job *job, struct drm_file *file)
+{
+	struct rocket_file_priv *file_priv = file->driver_priv;
 	struct rocket_device *rdev = job->rdev;
+	struct drm_sched_entity *entity;
 	struct drm_gem_object **bos;
 	struct ww_acquire_ctx acquire_ctx;
+	struct rocket_core *core;
 	int bo_count;
 	int ret = 0;
 
@@ -231,24 +311,35 @@ static int rocket_job_push(struct rocket_job *job)
 	if (ret)
 		goto err;
 
-	ret = rocket_acquire_object_fences(job->in_bos, job->in_bo_count,
-					   &job->base, false);
-	if (ret)
-		goto err_unlock;
-
-	ret = rocket_acquire_object_fences(job->out_bos, job->out_bo_count,
-					   &job->base, true);
-	if (ret)
-		goto err_unlock;
-
 	scoped_guard(mutex, &rdev->sched_lock) {
+		entity = &file_priv->sched_entities[rocket_pick_core(file_priv, job)];
+		ret = drm_sched_job_init(&job->base, entity, 1, NULL, file->client_id);
+		if (ret)
+			goto err_unlock;
+
+		ret = rocket_acquire_object_fences(job->in_bos, job->in_bo_count,
+						   &job->base, false);
+		if (!ret)
+			ret = rocket_acquire_object_fences(job->out_bos, job->out_bo_count,
+							   &job->base, true);
+		if (ret) {
+			drm_sched_job_cleanup(&job->base);
+			goto err_unlock;
+		}
+
 		drm_sched_job_arm(&job->base);
 
 		job->inference_done_fence = dma_fence_get(&job->base.s_fence->finished);
+		core = container_of(job->base.sched, struct rocket_core, sched);
 
 		kref_get(&job->refcount); /* put by scheduler job completion */
 
 		drm_sched_entity_push_job(&job->base);
+
+		/* Record the job as the last one of its core, for rocket_pick_core(). */
+		dma_fence_put(core->last_fence);
+		core->last_fence = dma_fence_get(job->inference_done_fence);
+		core->last_queued = ++rdev->queued_jobs;
 	}
 
 	rocket_attach_object_fences(job->in_bos, job->in_bo_count,
@@ -530,6 +621,9 @@ void rocket_job_fini(struct rocket_core *core)
 {
 	drm_sched_fini(&core->sched);
 
+	dma_fence_put(core->last_fence);
+	core->last_fence = NULL;
+
 	cancel_work_sync(&core->reset.work);
 	destroy_workqueue(core->reset.wq);
 }
@@ -537,35 +631,42 @@ void rocket_job_fini(struct rocket_core *core)
 int rocket_job_open(struct rocket_file_priv *rocket_priv)
 {
 	struct rocket_device *rdev = rocket_priv->rdev;
-	struct drm_gpu_scheduler **scheds = kmalloc_objs(*scheds,
-							 rdev->num_cores);
 	unsigned int core;
 	int ret;
 
-	if (!scheds)
+	rocket_priv->sched_entities = kzalloc_objs(*rocket_priv->sched_entities,
+						   rdev->num_cores);
+	if (!rocket_priv->sched_entities)
 		return -ENOMEM;
 
-	for (core = 0; core < rdev->num_cores; core++)
-		scheds[core] = &rdev->cores[core].sched;
+	for (core = 0; core < rdev->num_cores; core++) {
+		struct drm_gpu_scheduler *sched = &rdev->cores[core].sched;
 
-	ret = drm_sched_entity_init(&rocket_priv->sched_entity,
-				    DRM_SCHED_PRIORITY_NORMAL,
-				    scheds,
-				    rdev->num_cores, NULL);
-	if (ret)
-		kfree(scheds);
-	else
-		rocket_priv->scheds = scheds;
+		ret = drm_sched_entity_init(&rocket_priv->sched_entities[core],
+					    DRM_SCHED_PRIORITY_NORMAL,
+					    &sched, 1, NULL);
+		if (ret)
+			goto err_destroy_entities;
+	}
 
+	rocket_priv->num_sched_entities = rdev->num_cores;
+
+	return 0;
+
+err_destroy_entities:
+	while (core--)
+		drm_sched_entity_destroy(&rocket_priv->sched_entities[core]);
+	kfree(rocket_priv->sched_entities);
 	return ret;
 }
 
 void rocket_job_close(struct rocket_file_priv *rocket_priv)
 {
-	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
+	unsigned int core;
 
-	drm_sched_entity_destroy(entity);
-	kfree(rocket_priv->scheds);
+	for (core = 0; core < rocket_priv->num_sched_entities; core++)
+		drm_sched_entity_destroy(&rocket_priv->sched_entities[core]);
+	kfree(rocket_priv->sched_entities);
 }
 
 int rocket_job_is_idle(struct rocket_core *core)
@@ -602,37 +703,26 @@ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file
 	rjob->rdev = rdev;
 	rjob->domain = rocket_iommu_domain_get(file_priv);
 
-	ret = drm_sched_job_init(&rjob->base,
-				 &file_priv->sched_entity,
-				 1, NULL, file->client_id);
-	if (ret)
-		goto out_put_job;
-
 	ret = rocket_copy_tasks(dev, file, job, rjob);
 	if (ret)
-		goto out_cleanup_job;
+		goto out_put_job;
 
 	ret = drm_gem_objects_lookup(file, u64_to_user_ptr(job->in_bo_handles),
 				     job->in_bo_handle_count, &rjob->in_bos);
 	if (ret)
-		goto out_cleanup_job;
+		goto out_put_job;
 
 	rjob->in_bo_count = job->in_bo_handle_count;
 
 	ret = drm_gem_objects_lookup(file, u64_to_user_ptr(job->out_bo_handles),
 				     job->out_bo_handle_count, &rjob->out_bos);
 	if (ret)
-		goto out_cleanup_job;
+		goto out_put_job;
 
 	rjob->out_bo_count = job->out_bo_handle_count;
 
-	ret = rocket_job_push(rjob);
-	if (ret)
-		goto out_cleanup_job;
+	ret = rocket_job_push(rjob, file);
 
-out_cleanup_job:
-	if (ret)
-		drm_sched_job_cleanup(&rjob->base);
 out_put_job:
 	rocket_job_put(rjob);
 

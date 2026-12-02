@@ -55,6 +55,11 @@ struct rocket_core {
 	struct drm_gpu_scheduler sched;
 	u64 fence_context;
 	u64 emit_seqno;
+
+	/* Finished fence of the last job queued on this core, protected by sched_lock. */
+	struct dma_fence *last_fence;
+	/* Value of rocket_device.queued_jobs when @last_fence was queued. */
+	u64 last_queued;
 };
 
 int rocket_core_init(struct rocket_core *core);

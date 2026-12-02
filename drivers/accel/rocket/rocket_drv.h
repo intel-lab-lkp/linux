@@ -23,8 +23,9 @@ struct rocket_file_priv {
 	struct drm_mm mm;
 	struct mutex mm_lock;
 
-	struct drm_gpu_scheduler **scheds;
-	struct drm_sched_entity sched_entity;
+	/* One entity per core, see rocket_pick_core(). */
+	struct drm_sched_entity *sched_entities;
+	unsigned int num_sched_entities;
 };
 
 struct rocket_iommu_domain *rocket_iommu_domain_get(struct rocket_file_priv *rocket_priv);
