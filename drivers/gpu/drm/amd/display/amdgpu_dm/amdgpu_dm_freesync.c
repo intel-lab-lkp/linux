@@ -453,6 +453,14 @@ void amdgpu_dm_handle_vrr_transition(struct amdgpu_display_manager *dm,
 		drm_dbg_driver(new_state->base.crtc->dev, "%s: crtc=%u VRR on->off: Drop vblank ref\n",
 				 __func__, new_state->base.crtc->base.id);
 
+		/*
+		 * A disabled CRTC has no stream, so there are no PSR or Replay
+		 * events to clear. Leave IPS as amdgpu_dm_commit_streams() set
+		 * it, which allows it once the last display is gone
+		 */
+		if (!new_state->stream)
+			return;
+
 		scoped_guard(mutex, &dm->dc_lock) {
 			dc_exit_ips_for_hw_access(dm->dc);
 			amdgpu_dm_psr_set_event(dm, new_state->stream, false,
