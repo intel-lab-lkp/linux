@@ -2165,6 +2165,107 @@ static void vfio_pci_vga_uninit(struct vfio_pci_core_device *vdev)
 					      VGA_RSRC_LEGACY_MEM);
 }
 
+/**
+ * vfio_pci_core_add_excluded_range() - Exclude a BAR sub-range from user access
+ * @vdev: vfio PCI device
+ * @bar: BAR index, below PCI_STD_NUM_BARS
+ * @start: offset of the range in @bar
+ * @size: length of the range in bytes
+ * @flags: VFIO_PCI_EXCLUDE_* accesses the range is excluded from
+ *
+ * Ranges on one BAR do not overlap and lie inside the BAR.
+ *
+ * Return: 0, -EINVAL for an invalid or overlapping range, or -ENOMEM.
+ */
+static int vfio_pci_core_add_excluded_range(struct vfio_pci_core_device *vdev,
+					    int bar, u64 start, u64 size,
+					    u32 flags)
+{
+	const u32 valid = VFIO_PCI_EXCLUDE_MMAP | VFIO_PCI_EXCLUDE_READ |
+			  VFIO_PCI_EXCLUDE_WRITE;
+	struct vfio_pci_excluded_range *x, *pos;
+	struct range r, bar_range;
+	u64 bar_len, end;
+
+	if (bar < 0 || bar >= PCI_STD_NUM_BARS || !flags || (flags & ~valid))
+		return -EINVAL;
+
+	bar_len = pci_resource_len(vdev->pdev, bar);
+	if (!bar_len)
+		return -EINVAL;
+
+	bar_range = DEFINE_RANGE(0, bar_len - 1);
+
+	if (!size || check_add_overflow(start, size - 1, &end))
+		return -EINVAL;
+	r = DEFINE_RANGE(start, end);
+
+	if (!range_contains(&bar_range, &r))
+		return -EINVAL;
+
+	list_for_each_entry(pos, &vdev->excluded_ranges[bar], entry) {
+		if (range_overlaps(&pos->range, &r))
+			return -EINVAL;
+		if (pos->range.start > start)
+			break;
+	}
+
+	x = kmalloc_obj(*x);
+	if (!x)
+		return -ENOMEM;
+
+	x->range = r;
+	x->flags = flags;
+	list_add_tail(&x->entry, &pos->entry);
+
+	return 0;
+}
+
+static void vfio_pci_free_excluded_ranges(struct vfio_pci_core_device *vdev)
+{
+	struct vfio_pci_excluded_range *x, *tmp;
+
+	for (int bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
+		list_for_each_entry_safe(x, tmp, &vdev->excluded_ranges[bar],
+					 entry) {
+			list_del(&x->entry);
+			kfree(x);
+		}
+	}
+}
+
+static int vfio_pci_exclude_msix_table(struct vfio_pci_core_device *vdev)
+{
+	struct pci_dev *pdev = vdev->pdev;
+	u64 offset, size, bar_len;
+	u32 table;
+	u16 flags;
+	u8 bir;
+
+	if (!pdev->msix_cap)
+		return 0;
+
+	pci_read_config_word(pdev, pdev->msix_cap + PCI_MSIX_FLAGS, &flags);
+	pci_read_config_dword(pdev, pdev->msix_cap + PCI_MSIX_TABLE, &table);
+	bir = table & PCI_MSIX_TABLE_BIR;
+	offset = table & PCI_MSIX_TABLE_OFFSET;
+	size = ((flags & PCI_MSIX_FLAGS_QSIZE) + 1) * 16;
+
+	if (bir >= PCI_STD_NUM_BARS ||
+	    offset >= pci_resource_len(pdev, bir)) {
+		pci_warn_once(pdev, "Invalid MSI-X table location (BIR %u, offset %#llx)\n",
+			      bir, offset);
+		return 0;
+	}
+
+	bar_len = pci_resource_len(pdev, bir);
+	size = min(size, bar_len - offset);
+
+	return vfio_pci_core_add_excluded_range(vdev, bir, offset, size,
+						VFIO_PCI_EXCLUDE_READ |
+						VFIO_PCI_EXCLUDE_WRITE);
+}
+
 int vfio_pci_core_init_dev(struct vfio_device *core_vdev)
 {
 	struct vfio_pci_core_device *vdev =
@@ -2185,8 +2286,10 @@ int vfio_pci_core_init_dev(struct vfio_device *core_vdev)
 	INIT_LIST_HEAD(&vdev->dmabufs);
 	init_rwsem(&vdev->memory_lock);
 	xa_init(&vdev->ctx);
+	for (int bar = 0; bar < PCI_STD_NUM_BARS; bar++)
+		INIT_LIST_HEAD(&vdev->excluded_ranges[bar]);
 
-	return 0;
+	return vfio_pci_exclude_msix_table(vdev);
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_init_dev);
 
@@ -2195,6 +2298,7 @@ void vfio_pci_core_release_dev(struct vfio_device *core_vdev)
 	struct vfio_pci_core_device *vdev =
 		container_of(core_vdev, struct vfio_pci_core_device, vdev);
 
+	vfio_pci_free_excluded_ranges(vdev);
 	mutex_destroy(&vdev->igate);
 	mutex_destroy(&vdev->ioeventfds_lock);
 	kfree(vdev->region);

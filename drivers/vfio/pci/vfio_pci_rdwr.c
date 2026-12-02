@@ -212,6 +212,38 @@ static ssize_t vfio_pci_excluded_range_rw(struct vfio_pci_core_device *vdev,
 	return before + len;
 }
 
+static ssize_t vfio_pci_excluded_ranges_rw(struct vfio_pci_core_device *vdev,
+					   int bar, bool test_mem,
+					   void __iomem *io, char __user *buf,
+					   loff_t pos, size_t count,
+					   bool iswrite,
+					   enum vfio_pci_io_width max_width)
+{
+	u32 want = iswrite ? VFIO_PCI_EXCLUDE_WRITE : VFIO_PCI_EXCLUDE_READ;
+	struct range access = DEFINE_RANGE(pos, pos + count - 1);
+	struct vfio_pci_excluded_range *x;
+	ssize_t done = 0, ret;
+
+	list_for_each_entry(x, &vdev->excluded_ranges[bar], entry) {
+		if (!(x->flags & want) || !range_overlaps(&x->range, &access))
+			continue;
+
+		ret = vfio_pci_excluded_range_rw(vdev, test_mem, io, buf + done,
+						 access.start,
+						 range_len(&access), &x->range,
+						 iswrite, max_width);
+		if (ret < 0)
+			return ret;
+
+		done += ret;
+		access.start += ret;
+		if (access.start > access.end)
+			break;
+	}
+
+	return done;
+}
+
 ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			size_t count, loff_t *ppos, bool iswrite)
 {
@@ -277,15 +309,10 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			done = PTR_ERR(io);
 			goto out;
 		}
-	}
 
-	if (bar == vdev->msix_bar) {
-		u64 start = vdev->msix_offset;
-		struct range x = DEFINE_RANGE(start,
-					      start + vdev->msix_size - 1);
-
-		done = vfio_pci_excluded_range_rw(vdev, test_mem, io, buf, pos,
-						  count, &x, iswrite, max_width);
+		done = vfio_pci_excluded_ranges_rw(vdev, bar, test_mem, io,
+						   buf, pos, count, iswrite,
+						   max_width);
 	}
 
 	if (done >= 0) {
