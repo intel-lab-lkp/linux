@@ -97,7 +97,8 @@ struct cpsw_ale {
 	unsigned long		*p0_untag_vid_mask;
 	const struct ale_entry_fld *vlan_entry_tbl;
 	/* serializes access to the ALE table (index and data registers),
-	 * the VLAN mask mux registers and p0_untag_vid_mask
+	 * the VLAN mask mux registers, p0_untag_vid_mask and the control
+	 * registers written by cpsw_ale_control_set()
 	 */
 	spinlock_t		lock;
 };
