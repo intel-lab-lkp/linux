@@ -115,6 +115,27 @@ intel_panel_fixed_mode_vrr(struct intel_connector *connector,
 		    !is_vrr_compatible(fixed_mode, vrr_ref_mode))
 			continue;
 
+		/*
+		 * Without a vrr_ref_mode (pipe newly enabled, or a seamless
+		 * update without a compatible reference) always anchor at the
+		 * highest vrefresh mode of the requested resolution. VRR can
+		 * only stretch the vblank down, so picking the closest mode
+		 * would anchor the pipe to a lower clock family, and a
+		 * subsequent seamless switch to a higher vrefresh would need a
+		 * full modeset and blink the panel.
+		 */
+		if (!vrr_ref_mode) {
+			if (fixed_mode->hdisplay != mode->hdisplay ||
+			    fixed_mode->vdisplay != mode->vdisplay)
+				continue;
+
+			if (!best_mode || fixed_mode_vrefresh >
+			    drm_mode_vrefresh(best_mode))
+				best_mode = fixed_mode;
+
+			continue;
+		}
+
 		if (is_best_fixed_mode(connector, vrefresh,
 				       fixed_mode_vrefresh, best_mode))
 			best_mode = fixed_mode;
