@@ -96,12 +96,10 @@ char *ksmbd_work_group(void)
  */
 static inline int check_conn_state(struct ksmbd_work *work)
 {
-	struct smb_hdr *rsp_hdr;
+	struct ksmbd_conn *conn = work->conn;
 
-	if (ksmbd_conn_exiting(work->conn) ||
-	    ksmbd_conn_need_reconnect(work->conn)) {
-		rsp_hdr = smb_get_msg(work->response_buf);
-		rsp_hdr->Status.CifsError = STATUS_CONNECTION_DISCONNECTED;
+	if (ksmbd_conn_exiting(conn) || ksmbd_conn_need_reconnect(conn)) {
+		conn->ops->set_rsp_status(work, STATUS_CONNECTION_DISCONNECTED);
 		return 1;
 	}
 	return 0;
@@ -179,7 +177,7 @@ static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
 	int ret;
 
 	if (check_conn_state(work))
-		return SERVER_HANDLER_CONTINUE;
+		return SERVER_HANDLER_ABORT;
 
 	if (ksmbd_verify_smb_message(work)) {
 		conn->ops->set_rsp_status(work, STATUS_INVALID_PARAMETER);
