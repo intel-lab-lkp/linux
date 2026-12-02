@@ -1195,6 +1195,7 @@ lpfc_nvmet_xmt_fcp_release(struct nvmet_fc_target_port *tgtport,
 		container_of(rsp, struct lpfc_async_xchg_ctx, hdlrctx.fcp_req);
 	struct lpfc_hba *phba = ctxp->phba;
 	unsigned long flags;
+	u16 oxid, state;
 	bool aborting = false;
 
 	spin_lock_irqsave(&ctxp->ctxlock, flags);
@@ -1215,13 +1216,15 @@ lpfc_nvmet_xmt_fcp_release(struct nvmet_fc_target_port *tgtport,
 		/* let the abort path do the real release */
 		lpfc_nvmet_defer_release(phba, ctxp);
 	}
+	ctxp->flag &= ~LPFC_NVME_TNOTIFY;
+	oxid = ctxp->oxid;
+	state = ctxp->state;
 	spin_unlock_irqrestore(&ctxp->ctxlock, flags);
 
-	lpfc_nvmeio_data(phba, "NVMET FCP FREE: xri x%x ste %d abt %d\n", ctxp->oxid,
-			 ctxp->state, aborting);
+	lpfc_nvmeio_data(phba, "NVMET FCP FREE: xri x%x ste %d abt %d\n", oxid,
+			 state, aborting);
 
 	atomic_inc(&lpfc_nvmep->xmt_fcp_release);
-	ctxp->flag &= ~LPFC_NVME_TNOTIFY;
 
 	if (aborting)
 		return;
