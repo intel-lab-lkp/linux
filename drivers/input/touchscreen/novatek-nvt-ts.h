@@ -32,6 +32,13 @@
 #define NVT_TS_MAX_TOUCHES		10
 #define NVT_TS_MAX_SIZE			4096
 
+/* NT36xxx touch report: 108 bytes, checksum at 64 covers the first 64 */
+#define NVT_TS_NT36XXX_PACKET_SIZE	108
+#define NVT_TS_NT36XXX_CHECKSUM		64
+
+/* Large enough for every packet this driver reads */
+#define NVT_TS_MAX_PACKET		NVT_TS_NT36XXX_PACKET_SIZE
+
 #define NVT_TS_TOUCH_INVALID		0xff
 #define NVT_TS_TOUCH_SLOT_SHIFT		3
 #define NVT_TS_TOUCH_TYPE_MASK		GENMASK(2, 0)
@@ -52,30 +59,43 @@ struct nvt_ts_bus_ops {
 	int (*read)(struct nvt_ts_data *data, u8 reg, u8 *buf, size_t count);
 };
 
-struct nvt_ts_i2c_chip_data {
+/**
+ * struct nvt_ts_chip_data - per controller variant data
+ * @chip_id: chip id expected in the parameter block, 0 when the controller
+ *	     has no parameter block at all
+ * @max_touches: touch slots, used when there is no parameter block
+ * @reports_width: the packets of this controller carry the contact width
+ * @report_touches: decode one touch packet into input events
+ */
+struct nvt_ts_chip_data {
 	u8 chip_id;
+	unsigned int max_touches;
+	bool reports_width;
+	int (*report_touches)(struct nvt_ts_data *data);
 };
 
 struct nvt_ts_data {
 	struct device *dev;
 	const struct nvt_ts_bus_ops *bus_ops;
+	const struct nvt_ts_chip_data *chip;
 	struct input_dev *input;
 	int irq;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data regulators[2];
 	struct touchscreen_properties prop;
 	int max_touches;
-	u8 buf[NVT_TS_TOUCH_SIZE * NVT_TS_MAX_TOUCHES];
+	u8 buf[NVT_TS_MAX_PACKET];
 };
 
 int nvt_ts_probe(struct device *dev, const struct nvt_ts_bus_ops *bus_ops,
-		 const struct nvt_ts_i2c_chip_data *chip, int irq,
+		 const struct nvt_ts_chip_data *chip, int irq,
 		 unsigned int bustype, const char *name);
 
 int nvt_ts_suspend(struct device *dev);
 int nvt_ts_resume(struct device *dev);
 
-extern const struct nvt_ts_i2c_chip_data nvt_nt11205_ts_data;
-extern const struct nvt_ts_i2c_chip_data nvt_nt36672a_ts_data;
+extern const struct nvt_ts_chip_data nvt_nt11205_ts_data;
+extern const struct nvt_ts_chip_data nvt_nt36672a_ts_data;
+extern const struct nvt_ts_chip_data nvt_nt36536_ts_data;
 
 #endif /* _NOVATEK_NVT_TS_H */
