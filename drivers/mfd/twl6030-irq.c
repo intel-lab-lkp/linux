@@ -364,18 +364,15 @@ fail_irq:
 
 void twl6030_exit_irq(void)
 {
+	unsigned int i;
+
 	if (twl6030_irq && twl6030_irq->twl_irq) {
 		unregister_pm_notifier(&twl6030_irq->pm_nb);
-		free_irq(twl6030_irq->twl_irq, NULL);
-		/*
-		 * TODO: IRQ domain and allocated nested IRQ descriptors
-		 * should be freed somehow here. Now It can't be done, because
-		 * child devices will not be deleted during removing of
-		 * TWL Core driver and they will still contain allocated
-		 * virt IRQs in their Resources tables.
-		 * The same prevents us from using devm_request_threaded_irq()
-		 * in this module.
-		 */
+		free_irq(twl6030_irq->twl_irq, twl6030_irq);
+		for (i = 0; i < TWL6030_NR_IRQS; i++)
+			irq_dispose_mapping(irq_find_mapping(twl6030_irq->irq_domain, i));
+		irq_domain_remove(twl6030_irq->irq_domain);
+		twl6030_irq = NULL;
 	}
 }
 
