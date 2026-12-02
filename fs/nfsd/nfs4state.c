@@ -10846,8 +10846,14 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 	ret = notify_change(&nop_mnt_idmap, dentry, &attrs, NULL);
 	if (!ret && (valid & ATTR_ATIME_SET))
 		dp->dl_cb_atime = cb_atime;
-	if (!ret && (valid & ATTR_MTIME_SET))
+	if (!ret && (valid & ATTR_MTIME_SET)) {
 		dp->dl_cb_mtime = cb_mtime;
+		/*
+		 * FMODE_NOCMTIME keeps the holder's WRITEs from moving the
+		 * change attribute. A newer delegated mtime shows them.
+		 */
+		ncf->ncf_file_modified = true;
+	}
 out_unlock:
 	inode_unlock(inode);
 	file_end_write(nf->nf_file);
@@ -10940,7 +10946,13 @@ nfsd4_deleg_getattr_conflict(struct svc_rqst *rqstp, struct dentry *dentry,
 		else if (i_size_read(inode) != ncf->ncf_cb_fsize)
 			ncf->ncf_file_modified = true;
 	}
-	if (ncf->ncf_file_modified) {
+	/*
+	 * The holder of a timestamp delegation is the authority for atime
+	 * and mtime (RFC 9754, section 5), even if change and size match.
+	 * Applying them can bump i_version, so the reply must take its
+	 * change attribute from ncf_initial_cinfo.
+	 */
+	if (ncf->ncf_file_modified || deleg_attrs_deleg(dp->dl_type)) {
 		int err;
 
 		/*
