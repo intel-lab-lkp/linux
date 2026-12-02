@@ -4,3 +4,4 @@ KernelVersion:	6.15
 Contact:	Subramanian Mohan<subramanian.mohan@intel.com>
 Description:
 		Enable or disable PPS TIO generator output.
+		Enabling fails with EBUSY while PPS capture is active on the pin.

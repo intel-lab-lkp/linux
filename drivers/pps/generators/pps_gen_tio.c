@@ -120,7 +120,9 @@ static int pps_tio_gen_enable(struct pps_gen_device *pps_gen, bool enable)
 		hrtimer_cancel(&gen->timer);
 
 	spin_lock_irqsave(&tio->lock, flags);
-	if (enable && tio->state == TIO_IDLE) {
+	if (enable && tio->state == TIO_CAPTURING) {
+		ret = -EBUSY;
+	} else if (enable && tio->state == TIO_IDLE) {
 		gen->pps_gen = pps_gen;
 		gen->prev_count = 0;
 		pps_tio_configure(tio, TIO_GENERATING);

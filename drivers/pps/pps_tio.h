@@ -18,17 +18,24 @@
 
 #define TIOCTL			0x00
 #define TIOCOMPV		0x10
+#define TIOTCV			0x20
+#define TIOECCV			0x28
 #define TIOEC			0x30
 
 #define TIOCTL_EN		BIT(0)
 #define TIOCTL_DIR		BIT(1)
 #define TIOCTL_EP		GENMASK(3, 2)
+#define TIOCTL_EP_RISING_EDGE	FIELD_PREP(TIOCTL_EP, 0)
+#define TIOCTL_EP_FALLING_EDGE	FIELD_PREP(TIOCTL_EP, 1)
 #define TIOCTL_EP_TOGGLE_EDGE	FIELD_PREP(TIOCTL_EP, 2)
 
 enum tio_state {
 	TIO_IDLE,
 	TIO_GENERATING,
+	TIO_CAPTURING,
 };
+
+struct pps_tio_client;
 
 struct pps_tio {
 	struct device *dev;
@@ -37,7 +44,10 @@ struct pps_tio {
 	spinlock_t lock;
 	enum tio_state state;
 	bool removing;
+	bool capture_falling;
+	struct pps_tio_client *client;
 	struct auxiliary_device *generator;
+	struct auxiliary_device *capture;
 	int id;
 };
 

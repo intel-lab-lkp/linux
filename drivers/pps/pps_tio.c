@@ -35,7 +35,11 @@ void pps_tio_configure(struct pps_tio *tio, enum tio_state state)
 	pps_tio_disable(tio);
 	ctrl = readl(tio->base + TIOCTL);
 	ctrl &= ~(TIOCTL_DIR | TIOCTL_EP);
-	ctrl |= TIOCTL_EP_TOGGLE_EDGE;
+	if (state == TIO_GENERATING)
+		ctrl |= TIOCTL_EP_TOGGLE_EDGE;
+	else
+		ctrl |= TIOCTL_DIR | (tio->capture_falling ? TIOCTL_EP_FALLING_EDGE :
+							       TIOCTL_EP_RISING_EDGE);
 	writel(ctrl, tio->base + TIOCTL);
 	writel(ctrl | TIOCTL_EN, tio->base + TIOCTL);
 	tio->state = state;
@@ -113,8 +117,15 @@ static int pps_tio_probe(struct platform_device *pdev)
 		ret = PTR_ERR(tio->generator);
 		goto free_id;
 	}
+	tio->capture = pps_tio_add_aux(tio, "client");
+	if (IS_ERR(tio->capture)) {
+		ret = PTR_ERR(tio->capture);
+		goto del_generator;
+	}
 	return 0;
 
+del_generator:
+	pps_tio_del_aux(tio->generator);
 free_id:
 	ida_free(&pps_tio_ida, tio->id);
 	return ret;
@@ -127,6 +138,7 @@ static void pps_tio_remove(struct platform_device *pdev)
 	mutex_lock(&tio->mutex);
 	tio->removing = true;
 	mutex_unlock(&tio->mutex);
+	pps_tio_del_aux(tio->capture);
 	pps_tio_del_aux(tio->generator);
 	ida_free(&pps_tio_ida, tio->id);
 }

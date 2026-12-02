@@ -35,3 +35,13 @@ config PPS_CLIENT_GPIO
 	  GPIO. To be useful you must also register a platform device
 	  specifying the GPIO pin and other options, usually in your board
 	  setup.
+
+config PPS_CLIENT_TIO
+	tristate "Intel TIO PPS client"
+	depends on X86 && CPU_SUP_INTEL
+	select PPS_TIO
+	help
+	  Capture PPS edges using Intel Timed I/O. Capture is disabled
+	  initially and can be enabled using the platform device's
+	  capture_enable attribute. A pin cannot capture and generate
+	  PPS signals at the same time.

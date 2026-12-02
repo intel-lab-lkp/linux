@@ -1,0 +1,24 @@
+What:		/sys/bus/platform/devices/INTC102[1-4]:*/capture_enable
+Date:		November 2026
+Contact:		"Tan Khai Wen" <khai.wen.tan@intel.com>
+Description:
+		Read or enable Intel Timed I/O PPS capture. This attribute is
+		present when the Intel TIO PPS client is bound.
+		It accepts a boolean value and reads back 0 or 1. Capture is
+		disabled initially.
+
+		Writing 1 fails with EBUSY while PPS generation is active, and
+		with ENODEV if the system clocksource is not based on ART.
+		It fails with EAGAIN if a system-time snapshot is unavailable
+		or the capture registers cannot be read consistently.
+		Disable capture before enabling PPS generation on the same pin.
+
+What:		/sys/bus/platform/devices/INTC102[1-4]:*/capture_edge
+Date:		November 2026
+Contact:		"Tan Khai Wen" <khai.wen.tan@intel.com>
+Description:
+		Select the edge captured by the Intel Timed I/O PPS source.
+		The accepted values are "rising" and "falling". The default is
+		"rising". Writes fail with EBUSY while capture or generation
+		is active. The rising edge is reported as PPS assert, and the
+		falling edge as PPS clear.

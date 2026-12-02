@@ -309,3 +309,32 @@ Start generating PPS signal::
 Stop generating PPS signal::
 
         $echo 0 > /sys/class/pps-gen/pps-genx/enable
+
+Intel Timed I/O PPS capture
+---------------------------
+
+When CONFIG_PPS_CLIENT_TIO is enabled, the TIO client registers a PPS
+source. The hardware latches edges in the ART clock
+domain. The driver polls the capture register and converts each observed
+timestamp to system time. Capture is disabled initially.
+
+Generation and capture are mutually exclusive on each TIO pin. Stop the
+generator before enabling capture, and stop capture before enabling the
+generator. The platform device for a PPS source is available through the
+source's ``device`` symlink. To enable capture for ``pps0``::
+
+    $ echo 1 > /sys/class/pps/pps0/device/capture_enable
+
+To stop capture::
+
+    $ echo 0 > /sys/class/pps/pps0/device/capture_enable
+
+The captured edge defaults to rising and may be changed while the pin is
+idle::
+
+    $ echo falling > /sys/class/pps/pps0/device/capture_edge
+
+The hardware retains only the latest captured timestamp. Edges occurring
+between polls may therefore be lost. The driver reports a warning when the
+event counter indicates that this has happened, or when conversion to system
+time fails. Failed conversions are not reported as PPS events.
