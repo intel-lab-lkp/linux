@@ -4593,6 +4593,7 @@ out_idr_remove:
 out_free_tape:
 	kfree(tpnt);
 out_buffer_free:
+	kfree(buffer->reserved_pages);
 	kfree(buffer);
 out:
 	scsi_autopm_put_device(SDp);
