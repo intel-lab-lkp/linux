@@ -1746,6 +1746,23 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 	return 0;
 }
 
+static u16 vfio_pci_cxl_dvsec(struct pci_dev *pdev)
+{
+	u16 dvsec, cap;
+
+	dvsec = pci_find_dvsec_capability(pdev, PCI_VENDOR_ID_CXL,
+					  PCI_DVSEC_CXL_DEVICE);
+	if (!dvsec ||
+	    pci_read_config_word(pdev, dvsec + PCI_DVSEC_CXL_CAP, &cap))
+		return 0;
+
+	if (!(cap & PCI_DVSEC_CXL_CACHE_CAPABLE) ||
+	    !(cap & PCI_DVSEC_CXL_MEM_CAPABLE))
+		return 0;
+
+	return dvsec;
+}
+
 /*
  * Nag about hardware bugs, hopefully to have vendors fix them, but at least
  * to collect a list of dependencies for the VF INTx pin quirk below.
@@ -1863,6 +1880,8 @@ int vfio_config_init(struct vfio_pci_core_device *vdev)
 	if (ret)
 		goto out;
 
+	vdev->cxl_dvsec = vfio_pci_cxl_dvsec(vdev->pdev);
+
 	return 0;
 
 out:
@@ -1953,6 +1972,10 @@ ssize_t vfio_pci_config_rw_single(struct vfio_pci_core_device *vdev,
 				perm = &ecap_perms[cap_id];
 
 			cap_start = vfio_find_cap_start(vdev, *ppos);
+
+			if (cap_id == PCI_EXT_CAP_ID_DVSEC &&
+			    cap_start == vdev->cxl_dvsec)
+				perm = &direct_ro_perms;
 		} else {
 			WARN_ON(cap_id > PCI_CAP_ID_MAX);
 
