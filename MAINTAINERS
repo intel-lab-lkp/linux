@@ -19996,7 +19996,7 @@ M:	Hans de Goede <hansg@kernel.org>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/input/touchscreen/novatek,nvt-ts.yaml
-F:	drivers/input/touchscreen/novatek-nvt-ts.c
+F:	drivers/input/touchscreen/novatek-nvt-ts*
 
 NSDEPS
 M:	Matthias Maennich <maennich@google.com>
