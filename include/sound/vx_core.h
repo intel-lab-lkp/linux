@@ -151,6 +151,7 @@ struct vx_core {
 	const struct snd_vx_ops *ops;
 
 	struct mutex lock;
+	struct mutex pcm_lock;
 
 	unsigned int chip_status;
 	unsigned int pcm_running;

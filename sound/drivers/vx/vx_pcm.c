@@ -525,7 +525,8 @@ static int vx_pcm_playback_open(struct snd_pcm_substream *subs)
 	audio = subs->pcm->device * 2;
 	if (snd_BUG_ON(audio >= chip->audio_outs))
 		return -EINVAL;
-	
+
+	guard(mutex)(&chip->pcm_lock);
 	/* playback pipe may have been already allocated for monitoring */
 	pipe = chip->playback_pipes[audio];
 	if (! pipe) {
@@ -564,6 +565,7 @@ static int vx_pcm_playback_close(struct snd_pcm_substream *subs)
 
 	pipe = subs->runtime->private_data;
 
+	guard(mutex)(&chip->pcm_lock);
 	if (--pipe->references == 0) {
 		chip->playback_pipes[pipe->number] = NULL;
 		vx_free_pipe(chip, pipe);
@@ -749,6 +751,7 @@ static int vx_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		vx_stop_pipe(chip, pipe);
 		vx_stop_stream(chip, pipe);
 		chip->pcm_running--;
+		pipe->prepared = 0;
 		pipe->running = 0;
 		break;
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
@@ -901,6 +904,8 @@ static int vx_pcm_capture_open(struct snd_pcm_substream *subs)
 	audio = subs->pcm->device * 2;
 	if (snd_BUG_ON(audio >= chip->audio_ins))
 		return -EINVAL;
+
+	guard(mutex)(&chip->pcm_lock);
 	err = vx_alloc_pipe(chip, 1, audio, 2, &pipe);
 	if (err < 0)
 		return err;
@@ -954,6 +959,8 @@ static int vx_pcm_capture_close(struct snd_pcm_substream *subs)
 	if (! subs->runtime->private_data)
 		return -EINVAL;
 	pipe = subs->runtime->private_data;
+
+	guard(mutex)(&chip->pcm_lock);
 	chip->capture_pipes[pipe->number] = NULL;
 
 	pipe_out_monitoring = pipe->monitoring_pipe;
@@ -1083,6 +1090,8 @@ void vx_pcm_update_intr(struct vx_core *chip, unsigned int events)
 {
 	unsigned int i;
 	struct vx_pipe *pipe;
+
+	guard(mutex)(&chip->pcm_lock);
 
 #define EVENT_MASK	(END_OF_BUFFER_EVENTS_PENDING|ASYNC_EVENTS_PENDING)
 

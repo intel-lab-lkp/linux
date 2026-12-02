@@ -789,6 +789,7 @@ struct vx_core *snd_vx_create(struct snd_card *card,
 	if (!chip)
 		return NULL;
 	mutex_init(&chip->lock);
+	mutex_init(&chip->pcm_lock);
 	chip->irq = -1;
 	chip->hw = hw;
 	chip->type = hw->type;
