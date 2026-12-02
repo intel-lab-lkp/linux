@@ -1765,17 +1765,15 @@ static bool rcu_sr_normal_gp_init(void)
 {
 	struct llist_node *first;
 	struct llist_node *wait_head;
-	bool start_new_poll = false;
 
 	first = READ_ONCE(rcu_state.srs_next.first);
 	if (!first || rcu_sr_is_wait_head(first))
-		return start_new_poll;
+		return false;
 
 	wait_head = rcu_sr_get_wait_head();
 	if (!wait_head) {
 		// Kick another GP to retry.
-		start_new_poll = true;
-		return start_new_poll;
+		return true;
 	}
 
 	/* Inject a wait-dummy-node. */
@@ -1790,7 +1788,7 @@ static bool rcu_sr_normal_gp_init(void)
 	rcu_state.srs_wait_tail = wait_head;
 	ASSERT_EXCLUSIVE_WRITER(rcu_state.srs_wait_tail);
 
-	return start_new_poll;
+	return false;
 }
 
 static void rcu_sr_normal_add_req(struct rcu_synchronize *rs)
