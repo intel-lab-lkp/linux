@@ -4767,9 +4767,9 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 		nd.flags |= LOOKUP_CREATE;
 		if (open_flag & O_EXCL)
 			nd.flags |= LOOKUP_EXCL;
+		op.mode = mode;
 	}
 	op.open_flag = open_flag;
-	op.mode = mode;
 	dentry = lookup_open(&nd, file, &op);
 
 	if (IS_ERR(dentry))
