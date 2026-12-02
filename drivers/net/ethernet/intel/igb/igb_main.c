@@ -5641,6 +5641,15 @@ static void igb_watchdog(struct timer_list *t)
 	schedule_work(&adapter->watchdog_task);
 }
 
+/* A device that can't wake up wouldn't notice the link coming back while
+ * runtime suspended
+ */
+static void igb_schedule_runtime_suspend(struct igb_adapter *adapter)
+{
+	if (pci_dev_run_wake(adapter->pdev))
+		pm_schedule_suspend(&adapter->pdev->dev, MSEC_PER_SEC * 5);
+}
+
 static void igb_watchdog_task(struct work_struct *work)
 {
 	struct igb_adapter *adapter = container_of(work,
@@ -5793,8 +5802,7 @@ no_wait:
 					return;
 				}
 			}
-			pm_schedule_suspend(netdev->dev.parent,
-					    MSEC_PER_SEC * 5);
+			igb_schedule_runtime_suspend(adapter);
 
 		/* also check for alternate media here */
 		} else if (!netif_carrier_ok(netdev) &&
@@ -9593,7 +9601,7 @@ static int __igb_shutdown(struct pci_dev *pdev, bool *enable_wake,
 	 * suspend, and an RTNL holder resuming it meanwhile (e.g. ethtool)
 	 * waits for the suspend to end: waiting for RTNL here would deadlock.
 	 * Only try to take it: -EBUSY keeps the device active, and
-	 * igb_rpm_retry_task() schedules a new suspend.
+	 * igb_rpm_retry_task() schedules a new suspend if it can still wake up.
 	 */
 	if (!runtime) {
 		rtnl_lock();
@@ -9763,13 +9771,13 @@ static int igb_runtime_idle(struct device *dev)
 	struct igb_adapter *adapter = netdev_priv(netdev);
 
 	if (!igb_has_link(adapter))
-		pm_schedule_suspend(dev, MSEC_PER_SEC * 5);
+		igb_schedule_runtime_suspend(adapter);
 
 	return -EBUSY;
 }
 
 /* Resuming and releasing the device runs igb_runtime_idle(), which schedules
- * a new suspend if the link is still down
+ * a new suspend if the link is still down and the device can wake up
  */
 static void igb_rpm_retry_task(struct work_struct *work)
 {
