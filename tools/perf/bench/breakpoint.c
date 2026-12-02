@@ -198,7 +198,7 @@ static const char * const enable_usage[] = {
 int bench_breakpoint_enable(int argc, const char **argv)
 {
 	unsigned int i, nthreads, result_usec, done = 0;
-	char watched;
+	char *watched;
 	int fd;
 	pthread_t *threads;
 	struct timeval start, stop, diff;
@@ -207,9 +207,14 @@ int bench_breakpoint_enable(int argc, const char **argv)
 		usage_with_options(enable_usage, enable_options);
 		exit(EXIT_FAILURE);
 	}
-	fd = breakpoint_setup(&watched);
+	watched = malloc(sizeof(*watched));
+	if (!watched)
+		exit((perror("malloc"), EXIT_FAILURE));
+
+	fd = breakpoint_setup(watched);
 
 	if (fd < 0) {
+		free(watched);
 		if (fd == -ENODEV) {
 			printf("Skipping perf bench breakpoint enable: No hardware support\n");
 			return 0;
@@ -242,6 +247,7 @@ int bench_breakpoint_enable(int argc, const char **argv)
 		pthread_join(threads[i], NULL);
 	free(threads);
 	close(fd);
+	free(watched);
 	switch (bench_format) {
 	case BENCH_FORMAT_DEFAULT:
 		printf("# Enabled/disabled breakpoint %d time with %d passive and %d active threads\n",
