@@ -121,6 +121,7 @@ int nvt_ts_suspend(struct device *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(nvt_ts_suspend);
 
 int nvt_ts_resume(struct device *dev)
 {
@@ -133,6 +134,7 @@ int nvt_ts_resume(struct device *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(nvt_ts_resume);
 
 int nvt_ts_probe(struct device *dev, const struct nvt_ts_bus_ops *bus_ops,
 		 const struct nvt_ts_i2c_chip_data *chip, int irq,
@@ -250,11 +252,18 @@ int nvt_ts_probe(struct device *dev, const struct nvt_ts_bus_ops *bus_ops,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(nvt_ts_probe);
 
 const struct nvt_ts_i2c_chip_data nvt_nt11205_ts_data = {
 	.chip_id = 0x05,
 };
+EXPORT_SYMBOL_GPL(nvt_nt11205_ts_data);
 
 const struct nvt_ts_i2c_chip_data nvt_nt36672a_ts_data = {
 	.chip_id = 0x08,
 };
+EXPORT_SYMBOL_GPL(nvt_nt36672a_ts_data);
+
+MODULE_DESCRIPTION("Novatek NVT touchscreen core driver");
+MODULE_AUTHOR("Hans de Goede <hdegoede@redhat.com>");
+MODULE_LICENSE("GPL");

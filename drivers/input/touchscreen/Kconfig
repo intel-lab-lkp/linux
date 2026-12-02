@@ -691,15 +691,31 @@ config TOUCHSCREEN_MTOUCH
 	  To compile this driver as a module, choose M here: the
 	  module will be called mtouch.
 
+config TOUCHSCREEN_NOVATEK_NVT_TS_CORE
+	tristate
+
 config TOUCHSCREEN_NOVATEK_NVT_TS
 	tristate "Novatek NT11205 touchscreen support"
 	depends on I2C
+	select TOUCHSCREEN_NOVATEK_NVT_TS_CORE
 	help
 	  Say Y here if you have a Novatek NT11205 touchscreen.
 	  If unsure, say N.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called novatek-nvt-ts.
+
+config TOUCHSCREEN_NOVATEK_NVT_TS_SPI
+	tristate "Novatek NVT touchscreen SPI interface"
+	depends on SPI_MASTER
+	select TOUCHSCREEN_NOVATEK_NVT_TS_CORE
+	help
+	  Say Y here if you have a Novatek NVT touchscreen controller
+	  connected to your system over SPI.
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called novatek-nvt-ts-spi.
 
 config TOUCHSCREEN_IMAGIS
 	tristate "Imagis touchscreen support"
