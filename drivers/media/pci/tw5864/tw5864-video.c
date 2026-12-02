@@ -633,9 +633,20 @@ static int tw5864_s_std(struct file *file, void *priv, v4l2_std_id std)
 	struct tw5864_input *input = video_drvdata(file);
 	struct tw5864_dev *dev = input->root;
 
-	input->v4l2_std = std;
-	input->std = tw5864_from_v4l2_std(std);
-	tw_indir_writeb(TW5864_INDIR_VIN_E(input->nr), input->std);
+	enum tw5864_vid_std tw_std = tw5864_from_v4l2_std(std);
+
+	switch (tw_std) {
+	case STD_NTSC:
+	case STD_PAL:
+	case STD_SECAM:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	input->std = tw_std;
+	input->v4l2_std = tw5864_get_v4l2_std(tw_std);
+	tw_indir_writeb(TW5864_INDIR_VIN_E(input->nr), tw_std);
 	return 0;
 }
 
@@ -1159,13 +1170,6 @@ static int tw5864_video_input_init(struct tw5864_input *input, int video_nr)
 	input->gop = GOP_SIZE;
 	input->frame_interval = 1;
 
-	ret = video_register_device(&input->vdev, VFL_TYPE_VIDEO, video_nr);
-	if (ret)
-		goto free_v4l2_hdl;
-
-	dev_info(&input->root->pci->dev, "Registered video device %s\n",
-		 video_device_node_name(&input->vdev));
-
 	/*
 	 * Set default video standard. Doesn't matter which, the detected value
 	 * will be found out by VIDIOC_QUERYSTD handler.
@@ -1176,6 +1180,13 @@ static int tw5864_video_input_init(struct tw5864_input *input, int video_nr)
 	tw_indir_writeb(TW5864_INDIR_VIN_E(video_nr), 0x07);
 	/* to initiate auto format recognition */
 	tw_indir_writeb(TW5864_INDIR_VIN_F(video_nr), 0xff);
+
+	ret = video_register_device(&input->vdev, VFL_TYPE_VIDEO, video_nr);
+	if (ret)
+		goto free_v4l2_hdl;
+
+	dev_info(&input->root->pci->dev, "Registered video device %s\n",
+		 video_device_node_name(&input->vdev));
 
 	return 0;
 

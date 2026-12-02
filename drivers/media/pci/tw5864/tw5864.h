@@ -24,7 +24,7 @@
 
 #define PCI_DEVICE_ID_TECHWELL_5864 0x5864
 
-#define TW5864_NORMS V4L2_STD_ALL
+#define TW5864_NORMS (V4L2_STD_NTSC_M | V4L2_STD_PAL_B | V4L2_STD_SECAM_B)
 
 /* ----------------------------------------------------------- */
 /* card configuration   */
