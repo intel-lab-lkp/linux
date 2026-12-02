@@ -3258,7 +3258,7 @@ qla2x00_get_tgt_stats(struct bsg_job *bsg_job)
 	/* Copy the request buffer in req_data */
 	sg_copy_to_buffer(bsg_job->request_payload.sg_list,
 			  bsg_job->request_payload.sg_cnt,
-			  req_data, req_data_len);
+			  req_data, sizeof(*req_data));
 
 	response_len = sizeof(struct ql_vnd_tgt_stats_resp) +
 		sizeof(struct ql_vnd_stat_entry);
