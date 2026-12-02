@@ -5407,6 +5407,10 @@ struct cfg80211_smd_transition_info {
  * @execute_st: Execute a previously prepared SMD transition
  * @abandon_st: Abandon a prepared SMD transition to the given AP MLD.
  *	If @local_only is true don't send the ST abandon action frame.
+ *
+ * @set_st_ctx: Set ST context data for the non-AP MLD. @st_info->ctx is freed
+ *	immediately after this call returns; drivers must copy @st_info->ctx
+ *	if asynchronous processing is required.
  */
 struct cfg80211_ops {
 	int	(*suspend)(struct wiphy *wiphy, struct cfg80211_wowlan *wow);
@@ -5811,6 +5815,9 @@ struct cfg80211_ops {
 			      struct cfg80211_st_exec_request *req);
 	int	(*abandon_st)(struct wiphy *wiphy, struct net_device *dev,
 			      const u8 *ap_mld_addr, bool local_only);
+	int	(*set_st_ctx)(struct wiphy *wiphy, struct wireless_dev *wdev,
+			      const u8 *addr,
+			      struct cfg80211_smd_transition_info *st_info);
 };
 
 /*

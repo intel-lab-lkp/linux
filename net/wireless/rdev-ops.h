@@ -1755,4 +1755,18 @@ static inline int rdev_abandon_st(struct cfg80211_registered_device *rdev,
 	return ret;
 }
 
+static inline int rdev_set_st_ctx(struct cfg80211_registered_device *rdev,
+				  struct wireless_dev *wdev, const u8 *addr,
+				  struct cfg80211_smd_transition_info *st_info)
+{
+	int ret = -EOPNOTSUPP;
+
+	trace_rdev_set_st_ctx(&rdev->wiphy, wdev, addr, st_info);
+	if (rdev->ops->set_st_ctx)
+		ret = rdev->ops->set_st_ctx(&rdev->wiphy, wdev, addr, st_info);
+	trace_rdev_return_int(&rdev->wiphy, ret);
+
+	return ret;
+}
+
 #endif /* __CFG80211_RDEV_OPS */
