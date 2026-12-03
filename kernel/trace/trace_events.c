@@ -4402,17 +4402,19 @@ EXPORT_SYMBOL_GPL(trace_put_event_file);
 #ifdef CONFIG_DYNAMIC_FTRACE
 struct event_probe_data {
 	struct trace_event_file	*file;
-	unsigned long			count;
+	atomic_long_t		count;
 	int				ref;
 	bool				enable;
 };
 
-static void update_event_probe(struct event_probe_data *data)
+static bool update_event_probe(struct event_probe_data *data)
 {
 	if (data->enable)
-		clear_bit(EVENT_FILE_FL_SOFT_DISABLED_BIT, &data->file->flags);
+		return test_and_clear_bit(EVENT_FILE_FL_SOFT_DISABLED_BIT,
+					 &data->file->flags);
 	else
-		set_bit(EVENT_FILE_FL_SOFT_DISABLED_BIT, &data->file->flags);
+		return !test_and_set_bit(EVENT_FILE_FL_SOFT_DISABLED_BIT,
+					&data->file->flags);
 }
 
 static void notrace
@@ -4440,6 +4442,7 @@ event_enable_count_probe(unsigned long ip, unsigned long parent_ip,
 	struct ftrace_func_mapper *mapper = data;
 	struct event_probe_data *edata;
 	void **pdata;
+	long count;
 
 	pdata = ftrace_func_mapper_find_ip(mapper, ip);
 	if (!pdata || !*pdata)
@@ -4447,18 +4450,28 @@ event_enable_count_probe(unsigned long ip, unsigned long parent_ip,
 
 	edata = *pdata;
 
-	if (!edata->count)
+	count = atomic_long_read(&edata->count);
+	if (!count)
 		return;
 
-	/* Skip if the event is in a state we want to switch to */
-	if (edata->enable == !test_bit(EVENT_FILE_FL_SOFT_DISABLED_BIT,
-				       &edata->file->flags))
+	/* Make sure we see count before claiming the state transition */
+	smp_rmb();
+
+	/* Atomically claim the state transition; skip if already there */
+	if (!update_event_probe(edata))
 		return;
 
-	if (edata->count != -1)
-		(edata->count)--;
+	if (count != -1) {
+		/* Retry on contention so a failed cmpxchg does not lose a decrement */
+		for (;;) {
+			long old = atomic_long_cmpxchg(&edata->count, count,
+						      count - 1);
 
-	update_event_probe(edata);
+			if (old == count || old <= 0)
+				break;
+			count = old;
+		}
+	}
 }
 
 static int
@@ -4483,10 +4496,12 @@ event_enable_print(struct seq_file *m, unsigned long ip,
 		   edata->file->event_call->class->system,
 		   trace_event_name(edata->file->event_call));
 
-	if (edata->count == -1)
+	long count = atomic_long_read(&edata->count);
+
+	if (count == -1)
 		seq_puts(m, ":unlimited\n");
 	else
-		seq_printf(m, ":count=%ld\n", edata->count);
+		seq_printf(m, ":count=%ld\n", count);
 
 	return 0;
 }
@@ -4655,7 +4670,7 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 		goto out_put;
 
 	data->enable = enable;
-	data->count = count;
+	atomic_long_set(&data->count, count);
 	data->file = file;
 
 	ret = register_ftrace_function_probe(glob, tr, ops, data);
