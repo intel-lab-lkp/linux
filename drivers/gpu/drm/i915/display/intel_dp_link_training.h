@@ -94,11 +94,7 @@ struct intel_dp_link_training_test_ops {
 #undef INTEL_DP_LINK_TRAINING_TEST_OPS_DECLARE
 #undef __DECLARE_MEMBER
 
-#ifdef I915
 extern const struct intel_dp_link_training_test_ops i915_display_dp_link_training_test_ops;
-#else
-extern const struct intel_dp_link_training_test_ops intel_display_dp_link_training_test_ops;
-#endif	/* I915 */
 
 #endif	/* CONFIG_KUNIT */
 

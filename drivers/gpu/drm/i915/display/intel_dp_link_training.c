@@ -2834,14 +2834,11 @@ void intel_dp_link_training_cleanup(struct intel_dp_link_training *link_training
 #define INTEL_DP_LINK_TRAINING_TEST_OPS_INIT \
 	INTEL_DP_LINK_TRAINING_TEST_OPS_MEMBERS(__INIT_MEMBER)
 
-#ifdef I915
 
 const struct intel_dp_link_training_test_ops i915_display_dp_link_training_test_ops = {
 	INTEL_DP_LINK_TRAINING_TEST_OPS_INIT
 };
 EXPORT_SYMBOL_IF_KUNIT(i915_display_dp_link_training_test_ops);
-
-#endif	/* I915 */
 
 #undef INTEL_DP_LINK_TRAINING_TEST_OPS_INIT
 #undef __INIT_MEMBER

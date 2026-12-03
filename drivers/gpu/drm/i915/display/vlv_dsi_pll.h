@@ -31,22 +31,8 @@ u32 bxt_dsi_get_pclk(struct intel_encoder *encoder,
 		     struct intel_crtc_state *config);
 void bxt_dsi_reset_clocks(struct intel_encoder *encoder, enum port port);
 
-#ifdef I915
 bool bxt_dsi_pll_is_enabled(struct intel_display *display);
 void assert_dsi_pll_enabled(struct intel_display *display);
 void assert_dsi_pll_disabled(struct intel_display *display);
-#else
-static inline bool bxt_dsi_pll_is_enabled(struct intel_display *display)
-{
-	return false;
-}
-static inline void assert_dsi_pll_enabled(struct intel_display *display)
-{
-}
-
-static inline void assert_dsi_pll_disabled(struct intel_display *display)
-{
-}
-#endif
 
 #endif /* __VLV_DSI_PLL_H__ */

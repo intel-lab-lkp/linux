@@ -286,7 +286,6 @@ static int __intel_get_crtc_scanline(struct intel_crtc *crtc)
  * all register accesses to the same cacheline to be serialized,
  * otherwise they may hang.
  */
-#ifdef I915
 static void intel_vblank_section_enter(struct intel_display *display)
 	__acquires(display->mmio.lock)
 {
@@ -298,15 +297,6 @@ static void intel_vblank_section_exit(struct intel_display *display)
 {
 	spin_unlock(&display->mmio.lock);
 }
-#else
-static void intel_vblank_section_enter(struct intel_display *display)
-{
-}
-
-static void intel_vblank_section_exit(struct intel_display *display)
-{
-}
-#endif
 
 static bool i915_get_crtc_scanoutpos(struct drm_crtc *_crtc,
 				     bool in_vblank_irq,
