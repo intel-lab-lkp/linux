@@ -588,10 +588,13 @@ void drm_panel_prepare(struct drm_panel *panel)
 
 	mutex_lock(&panel->follower_lock);
 
+	panel->prepare_failed = false;
 	if (panel->funcs && panel->funcs->prepare) {
 		ret = panel->funcs->prepare(panel);
-		if (ret < 0)
+		if (ret < 0) {
+			panel->prepare_failed = true;
 			goto exit;
+		}
 	}
 	panel->prepared = true;
 
@@ -626,6 +629,16 @@ void drm_panel_unprepare(struct drm_panel *panel)
 
 	if (!panel)
 		return;
+
+	/*
+	 * A failed prepare() left the panel unprepared. Drop the failure state
+	 * so that a later prepare() starts from a clean slate; the panel
+	 * callbacks and followers were never run.
+	 */
+	if (panel->prepare_failed) {
+		panel->prepare_failed = false;
+		return;
+	}
 
 	/*
 	 * If you are seeing the warning below it likely means one of two things:
@@ -683,6 +696,11 @@ void drm_panel_enable(struct drm_panel *panel)
 	if (!panel)
 		return;
 
+	if (panel->prepare_failed) {
+		dev_warn(panel->dev, "Skipping enable of panel that failed to prepare\n");
+		return;
+	}
+
 	if (panel->enabled) {
 		dev_warn(panel->dev, "Skipping enable of already enabled panel\n");
 		return;
@@ -731,6 +749,10 @@ void drm_panel_disable(struct drm_panel *panel)
 	int ret;
 
 	if (!panel)
+		return;
+
+	/* The panel was never enabled after the failed prepare(). */
+	if (panel->prepare_failed)
 		return;
 
 	/*
