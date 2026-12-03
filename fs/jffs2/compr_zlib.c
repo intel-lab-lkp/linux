@@ -179,12 +179,16 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 
 	while((ret = zlib_inflate(&inf_strm, Z_FINISH)) == Z_OK)
 		;
-	if (ret != Z_STREAM_END) {
-		pr_notice("inflate returned %d\n", ret);
+	if (ret != Z_STREAM_END || inf_strm.total_out != destlen) {
+		pr_notice("inflate returned %d, %lu of %u bytes\n",
+			  ret, inf_strm.total_out, destlen);
+		ret = -EIO;
+	} else {
+		ret = 0;
 	}
 	zlib_inflateEnd(&inf_strm);
 	mutex_unlock(&inflate_mutex);
-	return 0;
+	return ret;
 }
 
 static struct jffs2_compressor jffs2_zlib_comp = {
