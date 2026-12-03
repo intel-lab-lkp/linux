@@ -868,10 +868,11 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 {
 	const struct of_device_id *match = of_match_device(mvebu_uart_of_match,
 							   &pdev->dev);
+	void __iomem *base;
 	struct uart_port *port;
 	struct mvebu_uart *mvuart;
 	struct resource *reg;
-	int id, irq;
+	int id, irq, ret;
 
 	/* Assume that all UART ports have a DT alias or none has */
 	id = of_alias_get_id(pdev->dev.of_node, "serial");
@@ -908,10 +909,9 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 	port->irq        = 0;
 	port->irqflags   = 0;
 
-	port->membase = devm_platform_get_and_ioremap_resource(pdev, 0, &reg);
-	if (IS_ERR(port->membase))
-		return PTR_ERR(port->membase);
-	port->mapbase    = reg->start;
+	base = devm_platform_get_and_ioremap_resource(pdev, 0, &reg);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
 
 	mvuart = devm_kzalloc_obj(&pdev->dev, struct mvebu_uart);
 	if (!mvuart)
@@ -921,7 +921,6 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 	mvuart->data = (struct mvebu_uart_driver_data *)match->data;
 	mvuart->port = port;
 
-	port->private_data = mvuart;
 	platform_set_drvdata(pdev, mvuart);
 
 	/* Get fixed clock frequency */
@@ -930,7 +929,7 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 		if (PTR_ERR(mvuart->clk) == -EPROBE_DEFER)
 			return PTR_ERR(mvuart->clk);
 
-		if (IS_EXTENDED(port)) {
+		if (mvuart->data->is_ext) {
 			dev_err(&pdev->dev, "unable to get UART clock\n");
 			return PTR_ERR(mvuart->clk);
 		}
@@ -966,12 +965,23 @@ static int mvebu_uart_probe(struct platform_device *pdev)
 		mvuart->irq[UART_TX_IRQ] = irq;
 	}
 
+	port->private_data = mvuart;
+	port->membase = base;
+	port->mapbase = reg->start;
+
 	/* UART Soft Reset*/
 	writel(CTRL_SOFT_RST, port->membase + UART_CTRL(port));
 	udelay(1);
 	writel(0, port->membase + UART_CTRL(port));
 
-	return uart_add_one_port(&mvebu_uart_driver, port);
+	ret = uart_add_one_port(&mvebu_uart_driver, port);
+	if (ret) {
+		port->mapbase = 0;
+		port->membase = NULL;
+		port->private_data = NULL;
+	}
+
+	return ret;
 }
 
 static struct mvebu_uart_driver_data uart_std_driver_data = {
