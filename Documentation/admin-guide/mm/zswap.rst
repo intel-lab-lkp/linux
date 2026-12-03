@@ -59,19 +59,15 @@ returned by the allocation routine and that handle must be mapped before being
 accessed.  The compressed memory pool grows on demand and shrinks as compressed
 pages are freed.  The pool is not preallocated.
 
-When a swap page is passed from swapout to zswap, zswap maintains a mapping of
-the swap entry, a combination of the swap type and swap offset, to the zsmalloc
-handle that references that compressed swap page.  This mapping is achieved
-with an xarray per swap type.  The swap offset is the search key for the xarray
-nodes.
+When zswap compresses a swap page, it stores the zsmalloc handle in a zswap
+entry. The corresponding virtual swap slot points to that entry in its vtable.
 
 During a page fault on a PTE that is a swap entry, the swapin code calls the
 zswap load function to decompress the page into the page allocated by the page
 fault handler.
 
-Once there are no PTEs referencing a swap page stored in zswap (i.e. the count
-in the swap_map goes to 0) the swap code calls the zswap invalidate function
-to free the compressed entry.
+When the swap code releases the virtual swap slot, it frees any remaining
+compressed entry.
 
 Zswap seeks to be simple in its policies.  Sysfs attributes allow for one user
 controlled policy:
