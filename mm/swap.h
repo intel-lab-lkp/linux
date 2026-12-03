@@ -377,6 +377,7 @@ bool swap_cache_has_folio(swp_entry_t entry);
 struct folio *swap_cache_get_folio(swp_entry_t entry);
 void *swap_cache_get_shadow(swp_entry_t entry);
 void swap_cache_del_folio(struct folio *folio);
+void swap_cache_del_folio_rollback(struct folio *folio);
 struct folio *__swap_cache_alloc_folio(swp_entry_t target_entry, gfp_t gfp_mask,
 				       unsigned long orders, struct vm_fault *vmf,
 				       struct mempolicy *mpol, pgoff_t ilx);
@@ -553,6 +554,10 @@ static inline void *swap_cache_get_shadow(swp_entry_t entry)
 }
 
 static inline void swap_cache_del_folio(struct folio *folio)
+{
+}
+
+static inline void swap_cache_del_folio_rollback(struct folio *folio)
 {
 }
 

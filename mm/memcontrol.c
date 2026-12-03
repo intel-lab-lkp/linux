@@ -6040,6 +6040,50 @@ int __init mem_cgroup_init(void)
 }
 
 #ifdef CONFIG_SWAP
+#ifdef CONFIG_MEMCG_V1
+/*
+ * memcg1_swapin() moved the slot charge to this temporary folio. Restore
+ * referenced slots before an aborted read drops the folio. The caller must
+ * remove it from swapcache before releasing the cluster lock.
+ */
+void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
+{
+	unsigned int start = swp_cluster_offset(folio->swap);
+	unsigned int end = start + folio_nr_pages(folio);
+	unsigned int i, nr = 0;
+	struct mem_cgroup *memcg;
+	struct obj_cgroup *objcg;
+	unsigned short id;
+
+	if (mem_cgroup_disabled() || !do_memsw_account())
+		return;
+
+	lockdep_assert_held(&ci->lock);
+	for (i = start; i < end; i++)
+		if (__swp_tb_get_count(__swap_table_get(ci, i)))
+			nr++;
+	if (!nr)
+		return;
+
+	objcg = folio_objcg(folio);
+	VM_WARN_ON_ONCE_FOLIO(!objcg, folio);
+	if (!objcg)
+		return;
+
+	guard(rcu)();
+	memcg = obj_cgroup_memcg(objcg);
+	id = mem_cgroup_private_id_get(memcg, nr);
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	if (!mem_cgroup_private_id_is_root(id))
+		page_counter_charge(&memcg->memsw, nr);
+	mod_memcg_state(memcg, MEMCG_SWAP, nr);
+
+	for (i = start; i < end; i++)
+		if (__swp_tb_get_count(__swap_table_get(ci, i)))
+			__swap_cgroup_set(ci, i, 1, id);
+}
+#endif
+
 /**
  * __mem_cgroup_try_charge_swap - try charging swap space for a folio
  * @folio: folio being added to swap

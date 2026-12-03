@@ -1999,6 +1999,7 @@ static inline void mem_cgroup_exit_user_fault(void)
 
 void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci);
 void memcg1_swapin(struct folio *folio);
+void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci);
 
 #else
 
@@ -2008,6 +2009,11 @@ static inline void __memcg1_swapout(struct folio *folio,
 }
 
 static inline void memcg1_swapin(struct folio *folio)
+{
+}
+
+static inline void memcg1_swapin_abort(struct folio *folio,
+		struct swap_cluster_info *ci)
 {
 }
 #endif

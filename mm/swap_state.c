@@ -374,6 +374,20 @@ void __swap_cache_del_folio(struct swap_cluster_info *ci, struct folio *folio,
 	__swap_cache_do_del_folio(ci, folio, entry, shadow);
 }
 
+static void swap_cache_del_folio_common(struct folio *folio, bool rollback)
+{
+	struct swap_cluster_info *ci;
+	swp_entry_t entry = folio->swap;
+
+	ci = swap_cluster_lock(__swap_entry_to_info(entry), swp_offset(entry));
+	if (rollback)
+		memcg1_swapin_abort(folio, ci);
+	__swap_cache_del_folio(ci, folio, entry, NULL, false);
+	swap_cluster_unlock(ci);
+
+	folio_ref_sub(folio, folio_nr_pages(folio));
+}
+
 /**
  * swap_cache_del_folio - Removes a folio from the swap cache.
  * @folio: The folio.
@@ -386,14 +400,12 @@ void __swap_cache_del_folio(struct swap_cluster_info *ci, struct folio *folio,
  */
 void swap_cache_del_folio(struct folio *folio)
 {
-	struct swap_cluster_info *ci;
-	swp_entry_t entry = folio->swap;
+	swap_cache_del_folio_common(folio, false);
+}
 
-	ci = swap_cluster_lock(__swap_entry_to_info(entry), swp_offset(entry));
-	__swap_cache_del_folio(ci, folio, entry, NULL, false);
-	swap_cluster_unlock(ci);
-
-	folio_ref_sub(folio, folio_nr_pages(folio));
+void swap_cache_del_folio_rollback(struct folio *folio)
+{
+	swap_cache_del_folio_common(folio, true);
 }
 
 /**
