@@ -6,6 +6,7 @@
 #include <linux/module.h>
 #include <linux/string.h>
 #include <linux/bitops.h>
+#include <linux/cleanup.h>
 #include <linux/slab.h>
 #include <linux/log2.h>
 #include <linux/kmsan.h>
@@ -139,19 +140,30 @@ void usb_anchor_urb(struct urb *urb, struct usb_anchor *anchor)
 }
 EXPORT_SYMBOL_GPL(usb_anchor_urb);
 
-static int usb_anchor_check_wakeup(struct usb_anchor *anchor)
+static int __usb_anchor_check_wakeup(struct usb_anchor *anchor)
+	__must_hold(&anchor->lock)
 {
+	lockdep_assert_held(&anchor->lock);
+
 	return atomic_read(&anchor->suspend_wakeups) == 0 &&
 		list_empty(&anchor->urb_list);
 }
 
-/* Callers must hold anchor->lock */
-static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor)
+static int usb_anchor_check_wakeup(struct usb_anchor *anchor)
 {
+	guard(spinlock_irqsave)(&anchor->lock);
+	return __usb_anchor_check_wakeup(anchor);
+}
+
+static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor)
+	__must_hold(&anchor->lock)
+{
+	lockdep_assert_held(&anchor->lock);
+
 	urb->anchor = NULL;
 	list_del(&urb->anchor_list);
 	usb_put_urb(urb);
-	if (usb_anchor_check_wakeup(anchor))
+	if (__usb_anchor_check_wakeup(anchor))
 		wake_up(&anchor->wait);
 }
 
@@ -835,7 +847,7 @@ void usb_kill_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = usb_anchor_check_wakeup(anchor);
+		surely_empty = __usb_anchor_check_wakeup(anchor);
 
 		spin_unlock_irq(&anchor->lock);
 		cpu_relax();
@@ -874,7 +886,7 @@ void usb_poison_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = usb_anchor_check_wakeup(anchor);
+		surely_empty = __usb_anchor_check_wakeup(anchor);
 
 		spin_unlock_irq(&anchor->lock);
 		cpu_relax();
@@ -930,8 +942,9 @@ void usb_anchor_resume_wakeups(struct usb_anchor *anchor)
 	if (!anchor)
 		return;
 
+	guard(spinlock_irqsave)(&anchor->lock);
 	atomic_dec(&anchor->suspend_wakeups);
-	if (usb_anchor_check_wakeup(anchor))
+	if (__usb_anchor_check_wakeup(anchor))
 		wake_up(&anchor->wait);
 }
 EXPORT_SYMBOL_GPL(usb_anchor_resume_wakeups);
@@ -1005,7 +1018,7 @@ void usb_scuttle_anchored_urbs(struct usb_anchor *anchor)
 					    struct urb, anchor_list);
 			__usb_unanchor_urb(victim, anchor);
 		}
-		surely_empty = usb_anchor_check_wakeup(anchor);
+		surely_empty = __usb_anchor_check_wakeup(anchor);
 
 		spin_unlock_irqrestore(&anchor->lock, flags);
 		cpu_relax();
