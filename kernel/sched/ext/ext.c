@@ -4740,8 +4740,12 @@ static void __scx_enable_task(struct scx_sched *sch, struct task_struct *p)
 
 void scx_enable_task(struct scx_sched *sch, struct task_struct *p)
 {
-	__scx_enable_task(sch, p);
+	/*
+	 * Task kfuncs must recognize @p as enabled from ops.enable() on. Setting
+	 * the state before ops.enable() is safe because it can't fail.
+	 */
 	scx_set_task_state(p, SCX_TASK_ENABLED);
+	__scx_enable_task(sch, p);
 }
 
 /**
