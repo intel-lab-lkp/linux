@@ -87,6 +87,7 @@ static struct vfsmount *shm_mnt __ro_after_init;
 #include <linux/uaccess.h>
 
 #include "internal.h"
+#include "vswap.h"
 
 #define VM_ACCT(size)    (PAGE_ALIGN(size) >> PAGE_SHIFT)
 
@@ -161,7 +162,8 @@ static unsigned long shmem_default_max_inodes(void)
 
 static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 			struct folio **foliop, enum sgp_type sgp, gfp_t gfp,
-			struct vm_fault *vmf, vm_fault_t *fault_type);
+			struct vm_fault *vmf, vm_fault_t *fault_type,
+			int swapoff_type);
 
 static inline struct shmem_sb_info *SHMEM_SB(struct super_block *sb)
 {
@@ -1347,7 +1349,8 @@ retry:
 	 * Truncation can look up a large swap entry at or beyond i_size.
 	 * Swap it in directly to bypass the size check in shmem_get_folio().
 	 */
-	if (shmem_swapin_folio(inode, index, &folio, SGP_READ, gfp, NULL, NULL) == -EEXIST)
+	if (shmem_swapin_folio(inode, index, &folio, SGP_READ, gfp,
+			       NULL, NULL, -1) == -EEXIST)
 		goto retry;
 	return folio;
 }
@@ -1710,6 +1713,24 @@ static void shmem_evict_inode(struct inode *inode)
 #endif
 }
 
+static bool shmem_find_swapoff_entry(swp_entry_t entry, pgoff_t *index,
+				    unsigned int order, unsigned int type)
+{
+	unsigned long nr = 1UL << order;
+	unsigned long off = *index & (nr - 1);
+
+	if (!softleaf_is_swap(entry))
+		return false;
+	entry.val += off;
+	for (; off < nr; off++, entry.val++) {
+		if (swap_entry_is_backed_by(entry, type)) {
+			*index = round_down(*index, nr) + off;
+			return true;
+		}
+	}
+	return false;
+}
+
 static unsigned int shmem_find_swap_entries(struct address_space *mapping,
 				pgoff_t start, struct folio_batch *fbatch,
 				pgoff_t *indices, unsigned int type)
@@ -1717,6 +1738,8 @@ static unsigned int shmem_find_swap_entries(struct address_space *mapping,
 	XA_STATE(xas, &mapping->i_pages, start);
 	struct folio *folio;
 	swp_entry_t entry;
+	pgoff_t index;
+	unsigned int order;
 
 	rcu_read_lock();
 	xas_for_each(&xas, folio, ULONG_MAX) {
@@ -1726,15 +1749,27 @@ static unsigned int shmem_find_swap_entries(struct address_space *mapping,
 		if (!xa_is_value(folio))
 			continue;
 
+		/* A concurrent collapse can change both the value and its order. */
+		xas_lock_irq(&xas);
+		xas_set(&xas, xas.xa_index);
+		folio = xas_load(&xas);
+		if (!xa_is_value(folio)) {
+			xas_unlock_irq(&xas);
+			continue;
+		}
 		entry = radix_to_swp_entry(folio);
+		index = xas.xa_index;
+		order = xas_get_order(&xas);
+		xas_unlock_irq(&xas);
 		/*
 		 * swapin error entries can be found in the mapping. But they're
 		 * deliberately ignored here as we've done everything we can do.
 		 */
-		if (swp_type(entry) != type)
+		if (!shmem_find_swapoff_entry(entry, &index,
+					      order, type))
 			continue;
 
-		indices[folio_batch_count(fbatch)] = xas.xa_index;
+		indices[folio_batch_count(fbatch)] = index;
 		if (!folio_batch_add(fbatch, folio))
 			break;
 
@@ -1753,7 +1788,7 @@ static unsigned int shmem_find_swap_entries(struct address_space *mapping,
  * of pages swapped in, or the error in case of failure.
  */
 static int shmem_unuse_swap_entries(struct inode *inode,
-		struct folio_batch *fbatch, pgoff_t *indices)
+		struct folio_batch *fbatch, pgoff_t *indices, unsigned int type)
 {
 	int i = 0;
 	int ret = 0;
@@ -1764,7 +1799,7 @@ static int shmem_unuse_swap_entries(struct inode *inode,
 		struct folio *folio = fbatch->folios[i];
 
 		error = shmem_swapin_folio(inode, indices[i], &folio, SGP_CACHE,
-					mapping_gfp_mask(mapping), NULL, NULL);
+					mapping_gfp_mask(mapping), NULL, NULL, type);
 		if (error == 0) {
 			folio_unlock(folio);
 			folio_put(folio);
@@ -1796,7 +1831,7 @@ static int shmem_unuse_inode(struct inode *inode, unsigned int type)
 			break;
 		}
 
-		ret = shmem_unuse_swap_entries(inode, &fbatch, indices);
+		ret = shmem_unuse_swap_entries(inode, &fbatch, indices, type);
 		if (ret < 0)
 			break;
 
@@ -2527,18 +2562,19 @@ unlock:
 static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 			     struct folio **foliop, enum sgp_type sgp,
 			     gfp_t gfp, struct vm_fault *vmf,
-			     vm_fault_t *fault_type)
+			     vm_fault_t *fault_type, int swapoff_type)
 {
 	struct address_space *mapping = inode->i_mapping;
 	struct vm_area_struct *vma = vmf ? vmf->vma : NULL;
 	struct mm_struct *fault_mm = vmf ? vmf->vma->vm_mm : NULL;
 	struct shmem_inode_info *info = SHMEM_I(inode);
-	swp_entry_t swap;
+	swp_entry_t swap, target_swap;
 	softleaf_t index_entry;
 	struct swap_info_struct *si;
 	struct folio *folio = NULL;
 	int error, nr_pages, order;
 	pgoff_t offset;
+	bool vswap_unuse;
 
 	VM_BUG_ON(!*foliop || !xa_is_value(*foliop));
 	index_entry = radix_to_swp_entry(*foliop);
@@ -2566,14 +2602,16 @@ static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 		offset = index - round_down(index, 1 << order);
 		swap = swp_entry(swp_type(swap), swp_offset(swap) + offset);
 	}
+	target_swap = swap;
+	vswap_unuse = swapoff_type >= 0 && swap_is_vswap(si);
 
 	/* Look it up and read it in.. */
 	folio = swap_cache_get_folio(swap);
 	if (!folio) {
-		if (data_race(si->flags & SWP_SYNCHRONOUS_IO)) {
+		if (vswap_unuse || data_race(si->flags & SWP_SYNCHRONOUS_IO)) {
 			/* Direct swapin skipping swap cache & readahead */
 			folio = shmem_swap_alloc_folio(inode, vmf, index,
-						       swap, order, gfp);
+						       swap, vswap_unuse ? 0 : order, gfp);
 		} else {
 			/* Cached swapin only supports order 0 folio */
 			folio = shmem_swapin_cluster(swap, gfp, info, index);
@@ -2648,6 +2686,11 @@ static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 		goto failed;
 	}
 	folio_wait_writeback(folio);
+	if (swapoff_type >= 0 &&
+	    !swap_entry_is_backed_by(target_swap, swapoff_type)) {
+		error = -EEXIST;
+		goto unlock;
+	}
 
 	/*
 	 * Some architectures may have to restore extra metadata to the
@@ -2748,7 +2791,7 @@ repeat:
 
 	if (xa_is_value(folio)) {
 		error = shmem_swapin_folio(inode, index, &folio,
-					   sgp, gfp, vmf, fault_type);
+					   sgp, gfp, vmf, fault_type, -1);
 		if (error == -EEXIST)
 			goto repeat;
 

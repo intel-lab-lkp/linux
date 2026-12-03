@@ -2807,13 +2807,36 @@ static inline int pte_same_as_swp(pte_t pte, pte_t swp_pte)
 	return pte_same(pte_swp_clear_flags(pte), swp_pte);
 }
 
+bool swap_entry_is_backed_by(swp_entry_t entry, unsigned int type)
+{
+	struct swap_info_struct *si;
+	swp_entry_t phys;
+	bool match = false;
+
+	if (!softleaf_is_swap(entry))
+		return false;
+	/* Direct entries retain their physical slots while zswapped. */
+	if (swp_type(entry) == type)
+		return true;
+	si = get_swap_device(entry);
+	if (IS_ERR_OR_NULL(si))
+		return false;
+	if (swap_is_vswap(si)) {
+		phys = vswap_to_phys(entry);
+		match = phys.val && swp_type(phys) == type;
+	}
+	put_swap_device(si);
+	return match;
+}
+
 /*
  * No need to decide whether this PTE shares the swap entry with others,
  * just let do_wp_page work it out if a write is requested later - to
  * force COW, vm_page_prot omits write permission from any private vma.
  */
 static int unuse_pte(struct vm_area_struct *vma, pmd_t *pmd,
-		unsigned long addr, swp_entry_t entry, struct folio *folio)
+		unsigned long addr, swp_entry_t entry, struct folio *folio,
+		unsigned int type)
 {
 	struct page *page;
 	struct folio *swapcache;
@@ -2826,14 +2849,16 @@ static int unuse_pte(struct vm_area_struct *vma, pmd_t *pmd,
 	 * If the folio is removed from swap cache by others, continue to
 	 * unuse other PTEs. try_to_unuse may try again if we missed this one.
 	 */
-	if (!folio_matches_swap_entry(folio, entry))
+	if (!folio_matches_swap_entry(folio, entry) ||
+	    !swap_entry_is_backed_by(entry, type))
 		return 0;
 
 	/*
 	 * A large folio that a fault didn't map can't be mapped one PTE at a
 	 * time here, so drop it and swap in small folios instead.
 	 */
-	if (unlikely(!swap_cache_folio_mappable(folio, 1))) {
+	if (unlikely(!is_vswap_entry(entry) &&
+		     !swap_cache_folio_mappable(folio, 1))) {
 		swap_cache_del_folio(folio);
 		return 0;
 	}
@@ -2873,6 +2898,18 @@ static int unuse_pte(struct vm_area_struct *vma, pmd_t *pmd,
 		new_pte = swp_entry_to_pte(swp_entry);
 		ret = 0;
 		goto setpte;
+	}
+
+	if (is_vswap_entry(entry) && !folio_test_anon(folio) &&
+	    folio_test_large(folio)) {
+		if (folio_test_dirty(folio)) {
+			ret = -EBUSY;
+			goto out;
+		}
+		/* A fresh large folio has no partial anonymous rmap yet. */
+		swap_cache_del_folio(folio);
+		ret = 0;
+		goto out;
 	}
 
 	/*
@@ -2959,7 +2996,7 @@ static int unuse_pte_range(struct vm_area_struct *vma, pmd_t *pmd,
 
 		if (!softleaf_is_swap(entry))
 			continue;
-		if (swp_type(entry) != type)
+		if (!swap_entry_is_backed_by(entry, type))
 			continue;
 
 		pte_unmap(pte);
@@ -2974,8 +3011,15 @@ static int unuse_pte_range(struct vm_area_struct *vma, pmd_t *pmd,
 				.pmd = pmd,
 			};
 
-			folio = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE,
-						&vmf);
+			if (is_vswap_entry(entry)) {
+				folio = swapin_sync(entry, GFP_HIGHUSER_MOVABLE,
+						    BIT(0), &vmf, NULL, 0);
+				if (IS_ERR(folio))
+					folio = NULL;
+			} else {
+				folio = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE,
+							&vmf);
+			}
 		}
 		if (!folio) {
 			swp_tb = swap_table_lookup(entry);
@@ -2986,7 +3030,7 @@ static int unuse_pte_range(struct vm_area_struct *vma, pmd_t *pmd,
 
 		folio_lock(folio);
 		folio_wait_writeback(folio);
-		ret = unuse_pte(vma, pmd, addr, entry, folio);
+		ret = unuse_pte(vma, pmd, addr, entry, folio, type);
 		if (ret < 0) {
 			folio_unlock(folio);
 			folio_put(folio);
@@ -3167,7 +3211,8 @@ static int try_to_unuse(unsigned int type)
 	int retval = 0;
 	struct swap_info_struct *si = swap_info[type];
 	struct folio *folio;
-	swp_entry_t entry;
+	swp_entry_t entry, phys;
+	unsigned long swp_tb;
 	unsigned int i;
 
 	if (!swap_usage_in_pages(si))
@@ -3216,6 +3261,10 @@ retry:
 	       (i = find_next_to_unuse(si, i)) != 0) {
 
 		entry = swp_entry(type, i);
+
+		swp_tb = swap_table_lookup(entry);
+		if (swp_tb_is_vswap(swp_tb))
+			entry = swp_tb_vswap_to_swp_entry(swp_tb);
 		folio = swap_cache_get_folio(entry);
 		if (!folio)
 			continue;
@@ -3228,7 +3277,16 @@ retry:
 		 */
 		folio_lock(folio);
 		folio_wait_writeback(folio);
+		if (is_vswap_entry(entry)) {
+			if (!folio_matches_swap_entry(folio, entry))
+				goto unlock_cache;
+			phys = vswap_to_phys(entry);
+			if (!phys.val || swp_type(phys) != type ||
+			    swp_offset(phys) != i)
+				goto unlock_cache;
+		}
 		folio_free_swap(folio);
+unlock_cache:
 		folio_unlock(folio);
 		folio_put(folio);
 	}

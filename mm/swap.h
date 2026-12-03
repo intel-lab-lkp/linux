@@ -309,6 +309,7 @@ extern int swap_retry_table_alloc(swp_entry_t entry, gfp_t gfp);
 int folio_alloc_swap(struct folio *folio);
 int folio_dup_swap(struct folio *folio, struct page *page);
 void folio_put_swap(struct folio *folio, struct page *page);
+bool swap_entry_is_backed_by(swp_entry_t entry, unsigned int type);
 
 /* For internal use */
 extern void __swap_cluster_free_entries(struct swap_info_struct *si,
@@ -458,6 +459,11 @@ static inline unsigned int swp_cluster_offset(swp_entry_t entry)
 static inline int folio_alloc_swap(struct folio *folio)
 {
 	return -EINVAL;
+}
+
+static inline bool swap_entry_is_backed_by(swp_entry_t entry, unsigned int type)
+{
+	return false;
 }
 
 static inline int folio_dup_swap(struct folio *folio, struct page *page)
