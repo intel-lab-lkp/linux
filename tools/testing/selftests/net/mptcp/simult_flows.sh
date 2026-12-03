@@ -128,11 +128,19 @@ setup()
 	grep -q ' kmemleak_init$\| lockdep_init$\| kasan_init$\| prove_locking$' /proc/kallsyms && slack=$((slack+550))
 }
 
+get_tx_bytes()
+{
+	ip netns exec "$ns1" cat "/sys/class/net/$1/statistics/tx_bytes"
+}
+
 do_transfer()
 {
 	local cin=$1
 	local sin=$2
 	local max_time=$3
+	local rate=${4:-0}
+	local pacing_opts=()
+	local start end elapsed min_time tx1 tx2
 	local port
 	port=$((10000+MPTCP_LIB_TEST_COUNTER))
 
@@ -170,8 +178,14 @@ do_transfer()
 
 	mptcp_lib_wait_local_port_listen "${ns3}" "${port}"
 
+	if ((rate)); then
+		pacing_opts=(-a "$rate")
+		tx1=$(get_tx_bytes ns1eth1)
+		tx2=$(get_tx_bytes ns1eth2)
+		start=$(date +%s%N)
+	fi
 	ip netns exec ${ns1} \
-		./mptcp_connect -jt ${timeout_poll} -p $port -T $max_time \
+		./mptcp_connect -jt ${timeout_poll} -p $port -T $max_time "${pacing_opts[@]}" \
 			10.0.3.3 < "$cin" > "$cout" &
 	local cpid=$!
 
@@ -183,6 +197,23 @@ do_transfer()
 	local retc=$?
 	wait $spid
 	local rets=$?
+
+	if ((rate)); then
+		end=$(date +%s%N)
+		elapsed=$(((end - start) / 1000000))
+		# Allow one GSO burst and timer jitter at the endpoints.
+		min_time=$((size * 1000 / rate * 90 / 100))
+		if ((elapsed < min_time)); then
+			mptcp_lib_print_err "pacing: ${elapsed}ms, minimum ${min_time}ms"
+			retc=1
+		fi
+		tx1=$(($(get_tx_bytes ns1eth1) - tx1))
+		tx2=$(($(get_tx_bytes ns1eth2) - tx2))
+		if ((tx1 < 65536 || tx2 < 65536)); then
+			mptcp_lib_print_err "path byte counts too low: $tx1 and $tx2"
+			retc=1
+		fi
+	fi
 
 	if kill -0 $timeout_pid; then
 		# Finished before the timeout: kill the background job
@@ -309,6 +340,23 @@ done
 setup
 mptcp_lib_subtests_last_ts_reset
 run_test 10 10 0 0  20 20 "balanced bwidth"
+
+# Keep the two 10-Mbit/s paths from the previous test. A 14-Mbit/s
+# connection cap leaves room to use both while exposing independent caps.
+msg="aggregate pacing rate"
+mptcp_lib_print_title "$msg"
+if mptcp_lib_kallsyms_has 'mptcp_pacing_account$'; then
+	do_transfer "$large" "$small" "$((timeout_poll * 1000))" 1750000
+	rc=$?
+	mptcp_lib_result_code "$rc" "$msg"
+	if ((rc)); then
+		ret=$rc
+		((bail)) && exit "$ret"
+	fi
+else
+	mptcp_lib_pr_skip
+	mptcp_lib_result_skip "$msg"
+fi
 run_test 10 10 1 25 20 50 "balanced bwidth with unbalanced delay"
 
 # we still need some additional infrastructure to pass the following test-cases

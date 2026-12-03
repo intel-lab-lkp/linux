@@ -68,6 +68,7 @@ static const char *cfg_port	= "12000";
 static int cfg_sock_proto	= IPPROTO_MPTCP;
 static int pf = AF_INET;
 static int cfg_sndbuf;
+static int cfg_pacing_rate;
 static int cfg_rcvbuf;
 static bool cfg_join;
 static bool cfg_remove;
@@ -110,10 +111,12 @@ static struct cfg_sockopt_types cfg_sockopt_types;
 
 static void die_usage(void)
 {
-	fprintf(stderr, "Usage: mptcp_connect [-6] [-c cmsg] [-f offset] [-i file] [-I num] [-j] [-l] "
-		"[-m mode] [-M mark] [-o option] [-p port] [-P mode] [-r num] [-R num] "
-		"[-s MPTCP|TCP] [-S num] [-t num] [-T num] [-w sec] connect_address\n");
+	fprintf(stderr, "Usage: mptcp_connect [-6] [-a rate] [-c cmsg] [-f offset] [-i file]\n"
+		"       [-I num] [-j] [-l] [-m mode] [-M mark] [-o option] [-p port] [-P mode]\n"
+		"       [-r num] [-R num] [-s MPTCP|TCP] [-S num] [-t num] [-T num] [-w sec]\n"
+		"       connect_address\n");
 	fprintf(stderr, "\t-6 use ipv6\n");
+	fprintf(stderr, "\t-a rate -- set connector SO_MAX_PACING_RATE in bytes/second\n");
 	fprintf(stderr, "\t-c cmsg -- test cmsg type <cmsg>\n");
 	fprintf(stderr, "\t-f offset -- stop the I/O after receiving and sending the specified amount "
 		"of bytes. If there are unread bytes in the receive queue, that will cause a MPTCP "
@@ -406,6 +409,10 @@ static int sock_connect_mptcp(const char * const remoteaddr,
 		}
 
 		SOCK_TEST_TCPULP(sock, proto);
+
+		if (cfg_pacing_rate && setsockopt(sock, SOL_SOCKET, SO_MAX_PACING_RATE,
+						  &cfg_pacing_rate, sizeof(cfg_pacing_rate)))
+			xerror("SO_MAX_PACING_RATE: %m\n");
 
 		if (cfg_mark)
 			set_mark(sock, cfg_mark);
@@ -1531,7 +1538,7 @@ static void parse_opts(int argc, char **argv)
 {
 	int c;
 
-	while ((c = getopt(argc, argv, "6c:f:hi:I:jlm:M:o:p:P:r:R:s:S:t:T:w:")) != -1) {
+	while ((c = getopt(argc, argv, "6a:c:f:hi:I:jlm:M:o:p:P:r:R:s:S:t:T:w:")) != -1) {
 		switch (c) {
 		case 'f':
 			cfg_truncate = atoi(optarg);
@@ -1587,6 +1594,9 @@ static void parse_opts(int argc, char **argv)
 			break;
 		case 'm':
 			cfg_mode = parse_mode(optarg);
+			break;
+		case 'a':
+			cfg_pacing_rate = parse_int(optarg);
 			break;
 		case 'S':
 			cfg_sndbuf = parse_int(optarg);
