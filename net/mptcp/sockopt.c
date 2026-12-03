@@ -306,6 +306,49 @@ static int mptcp_setsockopt_sol_socket_linger(struct mptcp_sock *msk, sockptr_t 
 	return 0;
 }
 
+static int mptcp_setsockopt_pacing_rate(struct mptcp_sock *msk, sockptr_t optval,
+					unsigned int optlen)
+{
+	struct mptcp_subflow_context *subflow;
+	struct sock *sk = (struct sock *)msk;
+	unsigned long old, rate;
+	bool relaxed;
+	int ret;
+
+	lock_sock(sk);
+	old = READ_ONCE(sk->sk_max_pacing_rate);
+	ret = sk_setsockopt(sk, SOL_SOCKET, SO_MAX_PACING_RATE, optval, optlen);
+	if (ret)
+		goto out;
+
+	rate = READ_ONCE(sk->sk_max_pacing_rate);
+	if (rate == old)
+		goto out;
+
+	relaxed = old && old != ~0UL && (!rate || rate > old);
+	if (relaxed) {
+		/* Account sends using the previous rate before clearing its debt. */
+		spin_lock_bh(&msk->pacing_lock);
+		atomic64_set(&msk->pacing_next_ns, 0);
+		spin_unlock_bh(&msk->pacing_lock);
+	}
+	mptcp_for_each_subflow(msk, subflow) {
+		struct sock *ssk = mptcp_subflow_tcp_sock(subflow);
+		struct hrtimer *timer = &tcp_sk(ssk)->pacing_timer;
+
+		/* The timer callback takes the subflow's BH lock. */
+		lock_sock_nested(ssk, SINGLE_DEPTH_NESTING);
+		tcp_sk(ssk)->mptcp_pacing = mptcp_pacing_enabled(sk);
+		/* Re-evaluate the deadline, retaining the queued timer's ref. */
+		if (relaxed && hrtimer_cancel(timer))
+			hrtimer_start(timer, 0, HRTIMER_MODE_ABS_PINNED_SOFT);
+		release_sock(ssk);
+	}
+out:
+	release_sock(sk);
+	return ret;
+}
+
 static int mptcp_setsockopt_sol_socket(struct mptcp_sock *msk, int optname,
 				       sockptr_t optval, unsigned int optlen)
 {
@@ -357,6 +400,8 @@ static int mptcp_setsockopt_sol_socket(struct mptcp_sock *msk, int optname,
 	case SO_TIMESTAMPING_NEW:
 		return mptcp_setsockopt_sol_socket_timestamping(msk, optname,
 								optval, optlen);
+	case SO_MAX_PACING_RATE:
+		return mptcp_setsockopt_pacing_rate(msk, optval, optlen);
 	case SO_LINGER:
 		return mptcp_setsockopt_sol_socket_linger(msk, optval, optlen);
 	case SO_RCVLOWAT:
@@ -392,7 +437,6 @@ static int mptcp_setsockopt_sol_socket(struct mptcp_sock *msk, int optname,
 	 * explicitly the sk_protocol field
 	 *
 	 * SO_PEEK_OFF is unsupported, as it is for plain TCP
-	 * SO_MAX_PACING_RATE is unsupported, we must be careful with subflows
 	 * SO_CNX_ADVICE is currently unsupported, could possibly be relevant,
 	 * but likely needs careful design
 	 *
@@ -1715,6 +1759,7 @@ void mptcp_sockopt_sync_locked(struct mptcp_sock *msk, struct sock *ssk)
 	msk_owned_by_me(msk);
 
 	ssk->sk_rcvlowat = 0;
+	tcp_sk(ssk)->mptcp_pacing = mptcp_pacing_enabled((struct sock *)msk);
 
 	/* subflows must ignore any latency-related settings: will not affect
 	 * the user-space - only the msk is relevant - but will foul the

@@ -1520,6 +1520,8 @@ static void tcp_update_skb_after_send(struct sock *sk, struct sk_buff *skb,
 			tp->tcp_wstamp_ns += len_ns;
 		}
 	}
+	if (mptcp_needs_pacing(sk))
+		mptcp_pacing_account(sk, skb->len);
 	list_move_tail(&skb->tcp_tsorted_anchor, &tp->tsorted_sent_queue);
 }
 
@@ -2885,16 +2887,18 @@ static int tcp_mtu_probe(struct sock *sk)
 static bool tcp_pacing_check(struct sock *sk)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
+	u64 deadline = tcp_needs_internal_pacing(sk) ? tp->tcp_wstamp_ns : 0;
 
-	if (!tcp_needs_internal_pacing(sk))
-		return false;
+	/* fq can pace a TCP flow but cannot see the other subflows. */
+	if (mptcp_needs_pacing(sk))
+		deadline = max(deadline, mptcp_pacing_deadline(sk));
 
-	if (tp->tcp_wstamp_ns <= tp->tcp_clock_cache)
+	if (deadline <= tp->tcp_clock_cache)
 		return false;
 
 	if (!hrtimer_is_queued(&tp->pacing_timer)) {
 		hrtimer_start(&tp->pacing_timer,
-			      ns_to_ktime(tp->tcp_wstamp_ns),
+			      ns_to_ktime(deadline),
 			      HRTIMER_MODE_ABS_PINNED_SOFT);
 		sock_hold(sk);
 	}

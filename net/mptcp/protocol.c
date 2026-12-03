@@ -1684,6 +1684,42 @@ bool mptcp_subflow_active(struct mptcp_subflow_context *subflow)
 #define SSK_MODE_BACKUP	1
 #define SSK_MODE_MAX	2
 
+u64 mptcp_pacing_deadline(const struct sock *ssk)
+{
+	const struct sock *sk = mptcp_subflow_ctx(ssk)->conn;
+
+	return sk ? atomic64_read(&mptcp_sk(sk)->pacing_next_ns) : 0;
+}
+
+void mptcp_pacing_account(const struct sock *ssk, unsigned int len)
+{
+	struct sock *sk = mptcp_subflow_ctx(ssk)->conn;
+	s64 now, next, interval, credit;
+	struct mptcp_sock *msk;
+	unsigned long rate;
+
+	if (!sk || !len)
+		return;
+
+	msk = mptcp_sk(sk);
+	spin_lock_bh(&msk->pacing_lock);
+	rate = READ_ONCE(sk->sk_max_pacing_rate);
+	if (rate && rate != ~0UL) {
+		/* Keep enough credit for one timer tick. Without GSO a tick can
+		 * cover several packets, all of which should be sent on wakeup.
+		 * Limit idle credit to one MPTCP burst on fast connections.
+		 */
+		now = tcp_sk(ssk)->tcp_clock_cache;
+		interval = div64_ul((u64)len * NSEC_PER_SEC, rate);
+		credit = min_t(s64, hrtimer_resolution,
+			       div64_ul((u64)MPTCP_SEND_BURST_SIZE * NSEC_PER_SEC, rate));
+		credit = max(credit, interval / 2);
+		next = max_t(s64, atomic64_read(&msk->pacing_next_ns), now - credit);
+		atomic64_set(&msk->pacing_next_ns, next + interval);
+	}
+	spin_unlock_bh(&msk->pacing_lock);
+}
+
 /* implement the mptcp packet scheduler;
  * returns the subflow that will transmit the next DSS
  * additionally updates the rtx timeout
@@ -3447,6 +3483,8 @@ static void __mptcp_init_sock(struct sock *sk)
 	INIT_WORK(&msk->work, mptcp_worker);
 	msk->out_of_order_queue = RB_ROOT;
 	msk->first_pending = NULL;
+	spin_lock_init(&msk->pacing_lock);
+	atomic64_set(&msk->pacing_next_ns, 0);
 
 	/* msk does not go through tcp_init_sock(); seed RTO bounds. */
 	icsk->icsk_rto_min =
@@ -3920,6 +3958,7 @@ static int mptcp_disconnect(struct sock *sk, int flags)
 	WRITE_ONCE(msk->csum_enabled, mptcp_is_checksum_enabled(sock_net(sk)));
 	mptcp_pm_data_reset(msk);
 	mptcp_ca_reset(sk);
+	atomic64_set(&msk->pacing_next_ns, 0);
 	msk->bytes_consumed = 0;
 	msk->bytes_acked = 0;
 	msk->bytes_received = 0;
@@ -4049,6 +4088,7 @@ struct sock *mptcp_sk_clone_init(const struct sock *sk,
 	WRITE_ONCE(msk->snd_una, msk->write_seq);
 	WRITE_ONCE(msk->wnd_end, msk->snd_nxt + tcp_sk(ssk)->snd_wnd);
 	msk->setsockopt_seq = mptcp_sk(sk)->setsockopt_seq;
+	tcp_sk(ssk)->mptcp_pacing = mptcp_pacing_enabled(nsk);
 	mptcp_init_sched(msk, mptcp_sk(sk)->sched);
 
 	/* passive msk is created after the first/MPC subflow */

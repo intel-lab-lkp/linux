@@ -516,6 +516,7 @@ struct tcp_sock {
 	u32     plb_rehash;     /* PLB-triggered rehash attempts */
 #if IS_ENABLED(CONFIG_MPTCP)
 	bool	is_mptcp;
+	bool	mptcp_pacing;
 #endif
 #if IS_ENABLED(CONFIG_AF_KCM)
 	bool	kcm_attached;

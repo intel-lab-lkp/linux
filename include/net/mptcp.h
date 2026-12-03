@@ -140,6 +140,11 @@ static inline bool sk_is_mptcp(const struct sock *sk)
 	return tcp_sk(sk)->is_mptcp;
 }
 
+static inline bool mptcp_needs_pacing(const struct sock *sk)
+{
+	return tcp_sk(sk)->mptcp_pacing;
+}
+
 static inline bool rsk_is_mptcp(const struct request_sock *req)
 {
 	return tcp_rsk(req)->is_mptcp;
@@ -157,6 +162,8 @@ static inline bool msk_is_mptcp(const struct sock *sk)
 	       sk->sk_protocol == IPPROTO_MPTCP;
 }
 
+u64 mptcp_pacing_deadline(const struct sock *ssk);
+void mptcp_pacing_account(const struct sock *ssk, unsigned int len);
 void mptcp_space(const struct sock *ssk, int *space, int *full_space);
 bool mptcp_syn_options(struct sock *sk, const struct sk_buff *skb,
 		       unsigned int *size, struct mptcp_out_options *opts);
@@ -258,6 +265,11 @@ static inline bool sk_is_mptcp(const struct sock *sk)
 	return false;
 }
 
+static inline bool mptcp_needs_pacing(const struct sock *sk)
+{
+	return false;
+}
+
 static inline bool rsk_is_mptcp(const struct request_sock *req)
 {
 	return false;
@@ -309,6 +321,8 @@ static inline bool mptcp_skb_can_collapse(const struct sk_buff *to,
 	return true;
 }
 
+static inline u64 mptcp_pacing_deadline(const struct sock *ssk) { return 0; }
+static inline void mptcp_pacing_account(const struct sock *ssk, unsigned int len) { }
 static inline void mptcp_space(const struct sock *ssk, int *s, int *fs) { }
 static inline void mptcp_seq_show(struct seq_file *seq) { }
 

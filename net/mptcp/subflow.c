@@ -825,6 +825,7 @@ static void subflow_ulp_fallback(struct sock *sk,
 	icsk->icsk_ulp_ops = NULL;
 	rcu_assign_pointer(icsk->icsk_ulp_data, NULL);
 	tcp_sk(sk)->is_mptcp = 0;
+	tcp_sk(sk)->mptcp_pacing = false;
 
 	mptcp_subflow_ops_undo_override(sk);
 }
@@ -1056,6 +1057,14 @@ dispose_child:
 fallback:
 	if (fallback)
 		SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MPCAPABLEPASSIVEFALLBACK);
+	/* This child is handed to plain TCP and will have no parent clock. */
+	if (listener->conn) {
+		unsigned long rate = READ_ONCE(listener->conn->sk_max_pacing_rate);
+
+		if (rate != ~0UL)
+			sk_setsockopt(child, SOL_SOCKET, SO_MAX_PACING_RATE,
+				      KERNEL_SOCKPTR(&rate), sizeof(rate));
+	}
 	mptcp_subflow_drop_ctx(child);
 	return child;
 }

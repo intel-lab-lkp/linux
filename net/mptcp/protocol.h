@@ -310,6 +310,8 @@ struct mptcp_sock {
 	u64		bytes_received;
 	u64		ack_seq;
 	atomic64_t	rcv_wnd_sent;
+	atomic64_t	pacing_next_ns;
+	spinlock_t	pacing_lock;	/* serializes charging and rate changes */
 	u64		rcv_data_fin_seq;
 	u64		bytes_retrans;
 	u64		bytes_consumed;
@@ -1310,6 +1312,13 @@ static inline bool mptcp_pm_add_addr_c_flag_case(struct mptcp_sock *msk)
 	       msk->pm.local_addr_used == 0 &&
 	       mptcp_pm_get_limit_add_addr_accepted(msk) == 0 &&
 	       msk->pm.extra_subflows < mptcp_pm_get_limit_extra_subflows(msk);
+}
+
+static inline bool mptcp_pacing_enabled(const struct sock *sk)
+{
+	unsigned long rate = READ_ONCE(sk->sk_max_pacing_rate);
+
+	return rate && rate != ~0UL;
 }
 
 void mptcp_sockopt_sync_locked(struct mptcp_sock *msk, struct sock *ssk);
