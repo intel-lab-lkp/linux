@@ -98,6 +98,7 @@ struct vfe_line {
 };
 
 struct vfe_device;
+struct vfe_gen3_cfg;
 
 struct vfe_hw_ops {
 	void (*addr_update)(struct vfe_device *vfe, enum vfe_line_id line_id);
@@ -143,6 +144,8 @@ struct vfe_subdev_resources {
 	bool has_vbif;
 	char *vbif_name;
 	const struct vfe_hw_ops *hw_ops;
+	/* VFE gen3 and later register layout */
+	const struct vfe_gen3_cfg *gen3_cfg;
 	const struct camss_formats *formats_rdi;
 	const struct camss_formats *formats_pix;
 };
@@ -254,6 +257,9 @@ extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
 extern const struct vfe_hw_ops vfe_ops_1080;
 extern const struct vfe_hw_ops vfe_ops_gen3;
+
+extern const struct vfe_gen3_cfg vfe_gen3_cfg_690;
+extern const struct vfe_gen3_cfg vfe_gen3_cfg_780;
 
 int vfe_get(struct vfe_device *vfe);
 void vfe_put(struct vfe_device *vfe);
