@@ -811,12 +811,42 @@ void die_mce(const char *str, struct pt_regs *regs, long err)
  * enabled). The only time when this is not true is if the early handler
  * is unrecoverable, then it does call this directly to try to get a
  * message out.
+ *
+ * Book3s guards against re-entering this path with paca->in_mce and
+ * MAX_MCE_DEPTH. Booke and the e500 family have no such limit, so a nested
+ * machine check keeps re-entering here and burning stack until it overflows.
  */
+#ifndef CONFIG_PPC_BOOK3S_64
+static DEFINE_PER_CPU(int, mce_in_progress);
+
+static void check_nested_machine_check(struct pt_regs *regs)
+{
+	if (__this_cpu_inc_return(mce_in_progress) == 1)
+		return;
+
+#ifdef CONFIG_PPC_E500
+	pr_emerg("Nested machine check (MCSR=%lx), giving up\n",
+		 mfspr(SPRN_MCSR));
+#endif
+	nmi_panic(regs, "Nested machine check");
+}
+
+static void machine_check_done(void)
+{
+	__this_cpu_dec(mce_in_progress);
+}
+#else
+static void check_nested_machine_check(struct pt_regs *regs) { }
+static void machine_check_done(void) { }
+#endif
+
 static void __machine_check_exception(struct pt_regs *regs)
 {
 	int recover = 0;
 
 	inc_irq_stat_and_enable(IRQ_COUNT_MCE);
+
+	check_nested_machine_check(regs);
 
 	add_taint(TAINT_MACHINE_CHECK, LOCKDEP_NOW_UNRELIABLE);
 
@@ -846,6 +876,8 @@ bail:
 	/* Must die if the interrupt is not recoverable */
 	if (regs_is_unrecoverable(regs))
 		die_mce("Unrecoverable Machine check", regs, SIGBUS);
+
+	machine_check_done();
 }
 
 #ifdef CONFIG_PPC_BOOK3S_64
