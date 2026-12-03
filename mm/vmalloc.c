@@ -3540,14 +3540,15 @@ void vfree_atomic(const void *addr)
  * @vm: the vm_struct containing the pages
  * @start_idx: first page index to free (inclusive)
  * @end_idx: last page index to free (exclusive)
+ * @clear_pages: whether to clear freed vm->pages[] entries
  *
  * Free pages [start_idx, end_idx) updating NR_VMALLOC stat accounting.
- * Freed vm->pages[] entries are set to NULL.
+ * If @clear_pages is true, freed vm->pages[] entries are set to NULL.
  * Caller is responsible for unmapping (vunmap_range) and KASAN
  * poisoning before calling this.
  */
 static void vm_area_free_pages(struct vm_struct *vm, unsigned long start_idx,
-			       unsigned long end_idx)
+			       unsigned long end_idx, bool clear_pages)
 {
 	unsigned long i;
 
@@ -3557,8 +3558,10 @@ static void vm_area_free_pages(struct vm_struct *vm, unsigned long start_idx,
 	}
 	free_pages_bulk(vm->pages + start_idx, end_idx - start_idx);
 
-	for (i = start_idx; i < end_idx; i++)
-		vm->pages[i] = NULL;
+	if (clear_pages) {
+		for (i = start_idx; i < end_idx; i++)
+			vm->pages[i] = NULL;
+	}
 }
 
 /**
@@ -3604,7 +3607,7 @@ void vfree(const void *addr)
 	if (unlikely(vm->flags & VM_FLUSH_RESET_PERMS))
 		vm_reset_perms(vm);
 
-	vm_area_free_pages(vm, 0, vm->nr_pages);
+	vm_area_free_pages(vm, 0, vm->nr_pages, false);
 	kvfree(vm->pages);
 	kfree(vm);
 }
@@ -4642,7 +4645,7 @@ void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align
 			vunmap_range(addr + (new_nr_pages << PAGE_SHIFT),
 				     addr + (old_nr_pages << PAGE_SHIFT));
 
-			vm_area_free_pages(vm, new_nr_pages, old_nr_pages);
+			vm_area_free_pages(vm, new_nr_pages, old_nr_pages, true);
 		}
 		vm->requested_size = size;
 		kasan_vrealloc(p, old_size, size);
