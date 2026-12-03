@@ -220,16 +220,19 @@ int kfd_event_init_process(struct kfd_process *p)
 static void destroy_event(struct kfd_process *p, struct kfd_event *ev)
 {
 	struct kfd_event_waiter *waiter;
+	int type;
 
 	/* Wake up pending waiters. They will return failure */
 	spin_lock(&ev->lock);
+	type = ev->type;
+	WRITE_ONCE(ev->type, KFD_EVENT_TYPE_INVALID);
 	list_for_each_entry(waiter, &ev->wq.head, wait.entry)
 		WRITE_ONCE(waiter->event, NULL);
 	wake_up_all(&ev->wq);
 	spin_unlock(&ev->lock);
 
-	if (ev->type == KFD_EVENT_TYPE_SIGNAL ||
-	    ev->type == KFD_EVENT_TYPE_DEBUG)
+	if (type == KFD_EVENT_TYPE_SIGNAL ||
+	    type == KFD_EVENT_TYPE_DEBUG)
 		p->signal_event_count--;
 
 	idr_remove(&p->event_idr, ev->event_id);
@@ -339,8 +342,12 @@ int kfd_event_create(struct file *devkfd, struct kfd_process *p,
 		     uint64_t *event_page_offset, uint32_t *event_slot_index)
 {
 	int ret = 0;
-	struct kfd_event *ev = kzalloc_obj(*ev);
+	struct kfd_event *ev;
 
+	if ((int)event_type == KFD_EVENT_TYPE_INVALID)
+		return -EINVAL;
+
+	ev = kzalloc_obj(*ev);
 	if (!ev)
 		return -ENOMEM;
 
@@ -671,12 +678,15 @@ static void acknowledge_signal(struct kfd_process *p, struct kfd_event *ev)
 static void set_event_from_interrupt(struct kfd_process *p,
 					struct kfd_event *ev)
 {
-	if (ev && event_can_be_gpu_signaled(ev)) {
+	if (!ev)
+		return;
+
+	spin_lock(&ev->lock);
+	if (event_can_be_gpu_signaled(ev)) {
 		acknowledge_signal(p, ev);
-		spin_lock(&ev->lock);
 		set_event(ev);
-		spin_unlock(&ev->lock);
 	}
+	spin_unlock(&ev->lock);
 }
 
 void kfd_signal_event_interrupt(u32 pasid, uint32_t partial_id,
@@ -1033,15 +1043,17 @@ static void lookup_events_by_type_and_signal(struct kfd_process *p,
 
 	id = KFD_FIRST_NONSIGNAL_EVENT_ID;
 	idr_for_each_entry_continue(&p->event_idr, ev, id)
-		if (ev->type == type) {
-			send_signal = false;
-			dev_dbg(kfd_device,
+		if (READ_ONCE(ev->type) == type) {
+			spin_lock(&ev->lock);
+			if (ev->type == type) {
+				send_signal = false;
+				dev_dbg(kfd_device,
 					"Event found: id %X type %d",
 					ev->event_id, ev->type);
-			spin_lock(&ev->lock);
-			set_event(ev);
-			if (ev->type == KFD_EVENT_TYPE_MEMORY && ev_data)
-				ev->memory_exception_data = *ev_data;
+				set_event(ev);
+				if (ev->type == KFD_EVENT_TYPE_MEMORY && ev_data)
+					ev->memory_exception_data = *ev_data;
+			}
 			spin_unlock(&ev->lock);
 		}
 
@@ -1145,11 +1157,13 @@ void kfd_signal_vm_fault_event(struct kfd_process_device *pdd,
 
 	id = KFD_FIRST_NONSIGNAL_EVENT_ID;
 	idr_for_each_entry_continue(&p->event_idr, ev, id)
-		if (ev->type == KFD_EVENT_TYPE_MEMORY) {
+		if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_MEMORY) {
 			spin_lock(&ev->lock);
-			ev->memory_exception_data = data ? *data :
+			if (ev->type == KFD_EVENT_TYPE_MEMORY) {
+				ev->memory_exception_data = data ? *data :
 							memory_exception_data;
-			set_event(ev);
+				set_event(ev);
+			}
 			spin_unlock(&ev->lock);
 		}
 
@@ -1218,19 +1232,23 @@ void kfd_signal_reset_event(struct kfd_node *dev)
 
 		id = KFD_FIRST_NONSIGNAL_EVENT_ID;
 		idr_for_each_entry_continue(&p->event_idr, ev, id) {
-			if (ev->type == KFD_EVENT_TYPE_HW_EXCEPTION) {
+			if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_HW_EXCEPTION) {
 				spin_lock(&ev->lock);
-				ev->hw_exception_data = hw_exception_data;
-				ev->hw_exception_data.gpu_id = user_gpu_id;
-				set_event(ev);
+				if (ev->type == KFD_EVENT_TYPE_HW_EXCEPTION) {
+					ev->hw_exception_data = hw_exception_data;
+					ev->hw_exception_data.gpu_id = user_gpu_id;
+					set_event(ev);
+				}
 				spin_unlock(&ev->lock);
 			}
-			if (ev->type == KFD_EVENT_TYPE_MEMORY &&
+			if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_MEMORY &&
 			    reset_cause == KFD_HW_EXCEPTION_ECC) {
 				spin_lock(&ev->lock);
-				ev->memory_exception_data = memory_exception_data;
-				ev->memory_exception_data.gpu_id = user_gpu_id;
-				set_event(ev);
+				if (ev->type == KFD_EVENT_TYPE_MEMORY) {
+					ev->memory_exception_data = memory_exception_data;
+					ev->memory_exception_data.gpu_id = user_gpu_id;
+					set_event(ev);
+				}
 				spin_unlock(&ev->lock);
 			}
 		}
@@ -1339,17 +1357,21 @@ void kfd_signal_poison_consumed_event(struct kfd_node *dev, u32 pasid)
 	rcu_read_lock();
 
 	idr_for_each_entry_continue(&p->event_idr, ev, id) {
-		if (ev->type == KFD_EVENT_TYPE_HW_EXCEPTION) {
+		if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_HW_EXCEPTION) {
 			spin_lock(&ev->lock);
-			ev->hw_exception_data = hw_exception_data;
-			set_event(ev);
+			if (ev->type == KFD_EVENT_TYPE_HW_EXCEPTION) {
+				ev->hw_exception_data = hw_exception_data;
+				set_event(ev);
+			}
 			spin_unlock(&ev->lock);
 		}
 
-		if (ev->type == KFD_EVENT_TYPE_MEMORY) {
+		if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_MEMORY) {
 			spin_lock(&ev->lock);
-			ev->memory_exception_data = memory_exception_data;
-			set_event(ev);
+			if (ev->type == KFD_EVENT_TYPE_MEMORY) {
+				ev->memory_exception_data = memory_exception_data;
+				set_event(ev);
+			}
 			spin_unlock(&ev->lock);
 		}
 	}
@@ -1377,9 +1399,10 @@ void kfd_signal_process_terminate_event(struct kfd_process *p)
 	/* iterate from id 1 for KFD_EVENT_TYPE_SIGNAL events */
 	id = 1;
 	idr_for_each_entry_continue(&p->event_idr, ev, id)
-		if (ev->type == KFD_EVENT_TYPE_SIGNAL) {
+		if (READ_ONCE(ev->type) == KFD_EVENT_TYPE_SIGNAL) {
 			spin_lock(&ev->lock);
-			set_event(ev);
+			if (ev->type == KFD_EVENT_TYPE_SIGNAL)
+				set_event(ev);
 			spin_unlock(&ev->lock);
 		}
 
