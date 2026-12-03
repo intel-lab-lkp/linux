@@ -3,8 +3,8 @@
 
 from os import path
 from devmem_lib import (setup_test, run_rx, run_tx, run_tx_chunks, run_rx_hds,
-                        run_rx_large_niov, run_rx_tls)
-from lib.py import ksft_run, ksft_exit, ksft_disruptive
+                        run_rx_large_niov, run_rx_tls, run_tcp_auth)
+from lib.py import ksft_run, ksft_exit, ksft_disruptive, ksft_variants
 from lib.py import NetDrvEpEnv
 
 
@@ -41,12 +41,18 @@ def check_rx_tls(cfg) -> None:
     run_rx_tls(cfg)
 
 
+@ksft_variants(["md5", "ao"])
+def check_tcp_auth(cfg, mode) -> None:
+    """Run the TCP-MD5 or TCP-AO unreadable RX/TX test."""
+    run_tcp_auth(cfg, mode)
+
+
 def main() -> None:
     """Run the devmem test cases."""
     with NetDrvEpEnv(__file__) as cfg:
         setup_test(cfg, path.abspath(path.dirname(__file__) + "/ncdevmem"))
         ksft_run([check_rx, check_tx, check_tx_chunks, check_rx_hds,
-                  check_rx_large_niov, check_rx_tls],
+                  check_rx_large_niov, check_rx_tls, check_tcp_auth],
                  args=(cfg,))
     ksft_exit()
 
