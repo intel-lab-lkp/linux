@@ -495,7 +495,7 @@ bool unwind_next_frame(struct unwind_state *state)
 	guard(rcu)();
 
 	/* End-of-stack check for user tasks: */
-	if (state->regs && user_mode(state->regs))
+	if (state->regs && (READ_ONCE_NOCHECK(state->regs->csx) & 3))
 		goto the_end;
 
 	/*
