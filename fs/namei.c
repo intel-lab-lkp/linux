@@ -4729,6 +4729,9 @@ out_dput:
 	goto out;
 }
 
+static int do_open(struct nameidata *nd,
+		   struct file *file, const struct open_flags *op);
+
 /**
  * vfs_lookup_open - open and possibly create a regular file
  * @parent: directory to contain file
@@ -4777,6 +4780,9 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 
 	nd.path = *parent;
 	nd.last = *last;
+	nd.inode = parent->dentry->d_inode;
+	nd.dir_mode = nd.inode->i_mode;
+	nd.dir_vfsuid = i_uid_into_vfsuid(mnt_idmap(nd.path.mnt), nd.inode);
 	nd.flags = LOOKUP_OPEN;
 	if (open_flag & O_CREAT) {
 		nd.flags |= LOOKUP_CREATE;
@@ -4785,10 +4791,17 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 		op.mode = mode;
 	}
 	op.open_flag = open_flag;
+	op.acc_mode = ACC_MODE(open_flag);;
+	if (open_flag & O_TRUNC)
+		op.acc_mode |= MAY_WRITE;
 	dentry = lookup_open(&nd, file, &op);
 
 	if (IS_ERR(dentry))
 		return ERR_CAST(dentry);
+
+	/* do_open() may consume nd.path */
+	mntget(nd.path.mnt);
+	nd.path.dentry = dentry;
 
 	if (d_is_negative_acquire(dentry)) {
 		error = -ENOENT;
@@ -4800,11 +4813,10 @@ struct file *vfs_lookup_open(struct path *parent, struct qstr *last,
 			error = -EISDIR;
 		if (d_is_symlink(dentry))
 			error = -ELOOP;
-	} else if (!(file->f_mode & FMODE_OPENED)) {
-		nd.path.dentry = dentry;
-		error = vfs_open(&nd.path, file);
+	} else {
+		error = do_open(&nd, file, &op);
 	}
-	dput(dentry);
+	path_put(&nd.path);
 
 	if (error)
 		return ERR_PTR(error);
