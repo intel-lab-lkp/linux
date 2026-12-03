@@ -3226,7 +3226,12 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 		skb_put(msdu, sizeof(*rx));
 		skb_pull(msdu, sizeof(*rx));
 
-		if (skb_tailroom(msdu) < __le16_to_cpu(rx->msdu_len)) {
+		/* The realignment below moves the payload forward by offset
+		 * (1..4) bytes, so the length check must account for it too.
+		 */
+		offset = 4 - ((unsigned long)msdu->data & 3);
+
+		if (skb_tailroom(msdu) < __le16_to_cpu(rx->msdu_len) + offset) {
 			ath10k_warn(ar, "dropping frame: offloaded rx msdu is too long!\n");
 			dev_kfree_skb_any(msdu);
 			continue;
@@ -3237,11 +3242,12 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 		/* Offloaded rx header length isn't multiple of 2 nor 4 so the
 		 * actual payload is unaligned. Align the frame.  Otherwise
 		 * mac80211 complains.  This shouldn't reduce performance much
-		 * because these offloaded frames are rare.
+		 * because these offloaded frames are rare. Move only the
+		 * msdu_len payload bytes (msdu->len - offset), not the
+		 * just-added padding, so the memmove() stays within the buffer.
 		 */
-		offset = 4 - ((unsigned long)msdu->data & 3);
 		skb_put(msdu, offset);
-		memmove(msdu->data + offset, msdu->data, msdu->len);
+		memmove(msdu->data + offset, msdu->data, msdu->len - offset);
 		skb_pull(msdu, offset);
 
 		/* FIXME: The frame is NWifi. Re-construct QoS Control
