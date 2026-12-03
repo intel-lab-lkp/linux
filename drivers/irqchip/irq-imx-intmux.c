@@ -200,6 +200,21 @@ static void imx_intmux_irq_handler(struct irq_desc *desc)
 		generic_handle_domain_irq(irqchip_data->domain, pos);
 }
 
+static void imx_intmux_teardown_channel(struct intmux_data *data, int i)
+{
+	/*
+	 * Mask the parent interrupt and wait for a handler that is already
+	 * running to finish before its handler data, chip and mappings are
+	 * torn down. irq_dispose_mapping() installs no_irq_chip before its
+	 * own synchronize_irq(), which loses the GIC active-state check.
+	 */
+	disable_irq(data->irqchip_data[i].irq);
+	irq_set_chained_handler_and_data(data->irqchip_data[i].irq, NULL, NULL);
+	for (unsigned int hwirq = 0; hwirq < 32; hwirq++)
+		irq_dispose_mapping(irq_find_mapping(data->irqchip_data[i].domain, hwirq));
+	irq_dispose_mapping(data->irqchip_data[i].irq);
+}
+
 static int imx_intmux_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -290,20 +305,8 @@ static int imx_intmux_probe(struct platform_device *pdev)
 
 	return 0;
 out:
-	while (i--) {
-		/*
-		 * Mask the parent interrupt and wait for a handler that is
-		 * already running to finish before its data and mappings are
-		 * torn down.
-		 */
-		disable_irq(data->irqchip_data[i].irq);
-		irq_set_chained_handler_and_data(data->irqchip_data[i].irq,
-						 NULL, NULL);
-		for (unsigned int hwirq = 0; hwirq < 32; hwirq++)
-			irq_dispose_mapping(irq_find_mapping(data->irqchip_data[i].domain,
-							     hwirq));
-		irq_dispose_mapping(data->irqchip_data[i].irq);
-	}
+	while (i--)
+		imx_intmux_teardown_channel(data, i);
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
 err_disable_clk:
@@ -324,18 +327,7 @@ static void imx_intmux_remove(struct platform_device *pdev)
 		/* disable all interrupt sources of this channel */
 		if (ret >= 0)
 			writel_relaxed(0, data->regs + CHANIER(i));
-		/*
-		 * Mask the parent interrupt and wait for a handler that is
-		 * already running to finish before its data and mappings are
-		 * torn down.
-		 */
-		disable_irq(data->irqchip_data[i].irq);
-		irq_set_chained_handler_and_data(data->irqchip_data[i].irq,
-						 NULL, NULL);
-		for (unsigned int hwirq = 0; hwirq < 32; hwirq++)
-			irq_dispose_mapping(irq_find_mapping(data->irqchip_data[i].domain,
-							     hwirq));
-		irq_dispose_mapping(data->irqchip_data[i].irq);
+		imx_intmux_teardown_channel(data, i);
 	}
 
 	pm_runtime_disable(&pdev->dev);
