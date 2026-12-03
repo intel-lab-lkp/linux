@@ -1264,6 +1264,8 @@ xlog_find_tail(
 
 		if (xlog_get_cycle(offset) == 0) {
 			*tail_blk = 0;
+			log->l_ailp->ail_head_lsn =
+					atomic64_read(&log->l_tail_lsn);
 			/* leave all other log inited values alone */
 			goto done;
 		}
