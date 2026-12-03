@@ -498,6 +498,16 @@ static inline bool d_is_file(const struct dentry *dentry)
 	return d_is_reg(dentry) || d_is_special(dentry);
 }
 
+/**
+ * d_is_negative - test if a dentry is negative
+ * @dentry: the dentry to test
+ *
+ * This should only be used if the dentry is locked against
+ * change, either by ->d_lock or by parent's ->i_rwsem.
+ * Outside this context use d_really_is_negative() if the sole
+ * purpose is to determine if it is safe to dereference the inode,
+ * or use d_is_negative_acquire() if the context is more general.
+ */
 static inline bool d_is_negative(const struct dentry *dentry)
 {
 	// TODO: check d_is_whiteout(dentry) also.
@@ -509,6 +519,30 @@ static inline bool d_flags_negative(unsigned flags)
 	return (flags & DCACHE_ENTRY_TYPE) == DCACHE_MISS_TYPE;
 }
 
+/**
+ * d_is_negative_acquire - test if a dentry is negative, with barrier
+ * @dentry: the dentry to test
+ *
+ * This should be used if the dentry is NOT locked against
+ * change, either by ->d_lock or by parent's ->i_rwsem.
+ * In a locked context it is preferred to use d_is_negative().
+ */
+static inline bool d_is_negative_acquire(const struct dentry *dentry)
+{
+	/* acquire matches release in __d_set_inode_and_type() */
+	return d_flags_negative(smp_load_acquire(&dentry->d_flags));
+}
+
+/**
+ * d_is_positive - test if a dentry is positive
+ * @dentry: the dentry to test
+ *
+ * This should only be used if the dentry is locked against
+ * change, either by ->d_lock or by parent's ->i_rwsem.
+ * Outside this context use d_really_is_positive() if the sole
+ * purpose is to determine if it is safe to dereference the inode,
+ * or use !d_is_negative_acquire() if the context is more general.
+ */
 static inline bool d_is_positive(const struct dentry *dentry)
 {
 	return !d_is_negative(dentry);

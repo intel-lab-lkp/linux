@@ -427,6 +427,7 @@ static inline void __d_set_inode_and_type(struct dentry *dentry,
 	flags = READ_ONCE(dentry->d_flags);
 	flags &= ~DCACHE_ENTRY_TYPE;
 	flags |= type_flags;
+	/* release matches acquire in d_is_negative_acquire() */
 	smp_store_release(&dentry->d_flags, flags);
 }
 
