@@ -1598,6 +1598,17 @@ static inline const struct cpumask *sched_core_isolation_mask(int cpu)
 	return cpu_smt_mask(cpu);
 }
 
+DECLARE_STATIC_KEY_FALSE(sched_core_unit_present);
+
+/*
+ * True once some isolation unit spans more than one CPU, i.e. once core
+ * scheduling has something it can actually exclude.
+ */
+static inline bool sched_core_unit_active(void)
+{
+	return static_branch_likely(&sched_core_unit_present);
+}
+
 /*
  * Helpers to check if the CPU's core cookie matches with the task's cookie
  * when core scheduling is enabled.

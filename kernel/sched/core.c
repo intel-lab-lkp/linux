@@ -8725,6 +8725,30 @@ static inline void sched_smt_present_dec(int cpu)
 		static_branch_dec_cpuslocked(&sched_smt_present);
 }
 
+#ifdef CONFIG_SCHED_CORE
+DEFINE_STATIC_KEY_FALSE(sched_core_unit_present);
+
+/*
+ * Fire once per isolation unit, as its second CPU comes up and again as the
+ * unit shrinks back through two, which keeps the refcount balanced for any
+ * unit width. When the unit is SMT this tracks sched_smt_present exactly.
+ */
+static inline void sched_core_unit_present_inc(int cpu)
+{
+	if (cpumask_weight(sched_core_isolation_mask(cpu)) == 2)
+		static_branch_inc_cpuslocked(&sched_core_unit_present);
+}
+
+static inline void sched_core_unit_present_dec(int cpu)
+{
+	if (cpumask_weight(sched_core_isolation_mask(cpu)) == 2)
+		static_branch_dec_cpuslocked(&sched_core_unit_present);
+}
+#else
+static inline void sched_core_unit_present_inc(int cpu) { }
+static inline void sched_core_unit_present_dec(int cpu) { }
+#endif
+
 int sched_cpu_activate(unsigned int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
@@ -8739,6 +8763,7 @@ int sched_cpu_activate(unsigned int cpu)
 	 * When going up, increment the number of cores with SMT present.
 	 */
 	sched_smt_present_inc(cpu);
+	sched_core_unit_present_inc(cpu);
 	set_cpu_active(cpu, true);
 
 	if (sched_smp_initialized) {
@@ -8817,6 +8842,7 @@ int sched_cpu_deactivate(unsigned int cpu)
 	 * When going down, decrement the number of cores with SMT present.
 	 */
 	sched_smt_present_dec(cpu);
+	sched_core_unit_present_dec(cpu);
 
 	sched_core_cpu_deactivate(cpu);
 
