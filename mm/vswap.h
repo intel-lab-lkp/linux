@@ -107,9 +107,9 @@ static inline void swap_rmap_clear_cache_only(struct swap_cluster_info *ci,
  * reads atomic; it does not permit backend changes. Revalidate speculative
  * reads under the folio lock before using them.
  *
- * Zero-backed slots use the swap_table per-slot zero flag (same as
- * direct-mapped physical swap), via __swap_table_test_zero() and friends,
- * which fall back to ci->zero_bitmap where the flag does not fit. Cached
+ * Zero-backed slots use the swap_table per-slot zero flag via
+ * __swap_table_test_zero() and friends, which fall back to
+ * ci_dyn->zero_bitmap where the flag does not fit. Cached
  * folios are read out of the swap_table PFN entry; there is no separate FOLIO
  * vtable type because the folio pointer would duplicate that PFN and
  * would go stale on folio migration / split.

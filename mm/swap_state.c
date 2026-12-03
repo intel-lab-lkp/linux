@@ -201,10 +201,11 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 	 */
 	if (!swp_tb_is_shadow(old_tb) || !__swp_tb_get_count(old_tb))
 		return -ENOENT;
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	if (shadowp)
 		*shadowp = swp_tb_to_shadow(old_tb);
 	if (memcg_id)
-		*memcg_id = __swap_cgroup_get(ci, ci_off);
+		*memcg_id = __swap_cgroup_get(ci_dyn, ci_off);
 
 	if (nr == 1)
 		return 0;
@@ -214,7 +215,6 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 	 * (e.g. uniformly ZSWAP, or mixed). The order-fallback loop in
 	 * __swap_cache_alloc_folio will retry with a smaller order on -EBUSY.
 	 */
-	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	ret = __vswap_check_backing(ci_dyn, round_down(ci_off, nr), nr, &type);
 	if (ret != nr || type == VSWAP_ZSWAP)
 		return -EBUSY;
@@ -240,7 +240,7 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 			     !swp_tb_is_shadow(old_tb) ||
 			     !__swp_tb_get_count(old_tb) ||
 			     is_zero != __swap_table_test_zero(ci, ci_off) ||
-			     (memcg_id && *memcg_id != __swap_cgroup_get(ci, ci_off))))
+			     (memcg_id && *memcg_id != __swap_cgroup_get(ci_dyn, ci_off))))
 			return -EBUSY;
 	} while (++ci_off < ci_end);
 

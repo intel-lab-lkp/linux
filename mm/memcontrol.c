@@ -6093,7 +6093,7 @@ void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 
 	for (i = start; i < end; i++)
 		if (__swp_tb_get_count(__swap_table_get(ci, i)))
-			__swap_cgroup_set(ci, i, 1, id);
+			__swap_cgroup_set(ci_dyn, i, 1, id);
 }
 #endif
 
@@ -6185,10 +6185,12 @@ int __mem_cgroup_swap_charge(unsigned short id, unsigned int nr_pages)
  */
 void __mem_cgroup_swap_record(struct folio *folio, unsigned short id)
 {
+	struct swap_cluster_info_dynamic *ci_dyn;
 	struct swap_cluster_info *ci;
 
 	ci = swap_cluster_get_and_lock(folio);
-	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap),
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	__swap_cgroup_set(ci_dyn, swp_cluster_offset(folio->swap),
 			  folio_nr_pages(folio), id);
 	swap_cluster_unlock(ci);
 }

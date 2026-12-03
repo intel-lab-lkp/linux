@@ -57,13 +57,6 @@ struct swap_cluster_info {
 	u8 flags;
 	u8 order;
 	atomic_long_t __rcu *table;	/* Swap table entries, see mm/swap_table.h */
-	unsigned int *extend_table;	/* For large swap count, protected by ci->lock */
-#ifdef CONFIG_MEMCG
-	struct swap_memcg_table *memcg_table;	/* Swap table entries' cgroup record */
-#endif
-#if !SWAP_TABLE_HAS_ZEROFLAG
-	unsigned long *zero_bitmap;
-#endif
 	struct list_head list;
 };
 
@@ -72,6 +65,13 @@ struct swap_cluster_info_dynamic {
 	unsigned int index;		/* for cluster_index() */
 	struct rcu_head rcu;
 	atomic_long_t *virtual_table;	/* Backing pointers for vswap slots */
+	unsigned int *extend_table;	/* For large swap count, protected by ci->lock */
+#ifdef CONFIG_MEMCG
+	struct swap_memcg_table *memcg_table;	/* Swap table entries' cgroup record */
+#endif
+#if !SWAP_TABLE_HAS_ZEROFLAG
+	unsigned long *zero_bitmap;
+#endif
 };
 
 /* All on-list cluster must have a non-zero flag. */

@@ -316,8 +316,11 @@ static inline void __swap_table_set_zero(struct swap_cluster_info *ci,
 	swp_tb |= SWP_TB_ZERO_FLAG;
 	__swap_table_set(ci, ci_off, swp_tb);
 #else
+	struct swap_cluster_info_dynamic *ci_dyn;
+
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	lockdep_assert_held(&ci->lock);
-	__set_bit(ci_off, ci->zero_bitmap);
+	__set_bit(ci_off, ci_dyn->zero_bitmap);
 #endif
 }
 
@@ -330,7 +333,10 @@ static inline bool __swap_table_test_zero(struct swap_cluster_info *ci,
 	VM_WARN_ON(!swp_tb_is_countable(swp_tb));
 	return !!(swp_tb & SWP_TB_ZERO_FLAG);
 #else
-	return test_bit(ci_off, ci->zero_bitmap);
+	struct swap_cluster_info_dynamic *ci_dyn;
+
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	return test_bit(ci_off, ci_dyn->zero_bitmap);
 #endif
 }
 
@@ -344,62 +350,67 @@ static inline void __swap_table_clear_zero(struct swap_cluster_info *ci,
 	swp_tb &= ~SWP_TB_ZERO_FLAG;
 	__swap_table_set(ci, ci_off, swp_tb);
 #else
+	struct swap_cluster_info_dynamic *ci_dyn;
+
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	lockdep_assert_held(&ci->lock);
-	__clear_bit(ci_off, ci->zero_bitmap);
+	__clear_bit(ci_off, ci_dyn->zero_bitmap);
 #endif
 }
 
 #ifdef CONFIG_MEMCG
-static inline void __swap_cgroup_set(struct swap_cluster_info *ci,
-		unsigned int ci_off, unsigned long nr, unsigned short id)
+static inline void __swap_cgroup_set(struct swap_cluster_info_dynamic *ci_dyn,
+				     unsigned int ci_off, unsigned long nr,
+				     unsigned short id)
 {
-	lockdep_assert_held(&ci->lock);
+	lockdep_assert_held(&ci_dyn->ci.lock);
 	VM_WARN_ON_ONCE(ci_off >= SWAPFILE_CLUSTER);
-	if (WARN_ON_ONCE(!ci->memcg_table))
+	if (WARN_ON_ONCE(!ci_dyn->memcg_table))
 		return;
 	do {
-		ci->memcg_table->id[ci_off++] = id;
+		ci_dyn->memcg_table->id[ci_off++] = id;
 	} while (--nr);
 }
 
-static inline unsigned short __swap_cgroup_get(struct swap_cluster_info *ci,
+static inline unsigned short __swap_cgroup_get(struct swap_cluster_info_dynamic *ci_dyn,
 					       unsigned int ci_off)
 {
-	lockdep_assert_held(&ci->lock);
+	lockdep_assert_held(&ci_dyn->ci.lock);
 	VM_WARN_ON_ONCE(ci_off >= SWAPFILE_CLUSTER);
-	if (unlikely(!ci->memcg_table))
+	if (unlikely(!ci_dyn->memcg_table))
 		return 0;
-	return ci->memcg_table->id[ci_off];
+	return ci_dyn->memcg_table->id[ci_off];
 }
 
-static inline unsigned short __swap_cgroup_clear(struct swap_cluster_info *ci,
+static inline unsigned short __swap_cgroup_clear(struct swap_cluster_info_dynamic *ci_dyn,
 						 unsigned int ci_off,
 						 unsigned long nr)
 {
-	unsigned short old = __swap_cgroup_get(ci, ci_off);
+	unsigned short old = __swap_cgroup_get(ci_dyn, ci_off);
 
 	if (!old)
 		return 0;
 	do {
-		VM_WARN_ON_ONCE(ci->memcg_table->id[ci_off] != old);
-		ci->memcg_table->id[ci_off++] = 0;
+		VM_WARN_ON_ONCE(ci_dyn->memcg_table->id[ci_off] != old);
+		ci_dyn->memcg_table->id[ci_off++] = 0;
 	} while (--nr);
 
 	return old;
 }
 #else
-static inline void __swap_cgroup_set(struct swap_cluster_info *ci,
-		unsigned int ci_off, unsigned long nr, unsigned short id)
+static inline void __swap_cgroup_set(struct swap_cluster_info_dynamic *ci_dyn,
+				     unsigned int ci_off, unsigned long nr,
+				     unsigned short id)
 {
 }
 
-static inline unsigned short __swap_cgroup_get(struct swap_cluster_info *ci,
+static inline unsigned short __swap_cgroup_get(struct swap_cluster_info_dynamic *ci_dyn,
 					       unsigned int ci_off)
 {
 	return 0;
 }
 
-static inline unsigned short __swap_cgroup_clear(struct swap_cluster_info *ci,
+static inline unsigned short __swap_cgroup_clear(struct swap_cluster_info_dynamic *ci_dyn,
 						 unsigned int ci_off,
 						 unsigned long nr)
 {

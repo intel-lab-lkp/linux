@@ -443,19 +443,21 @@ static void swap_cluster_free_count_table(struct swap_table *table)
 		 swap_cluster_free_table_folio_rcu_cb);
 }
 
-static void swap_cluster_free_table(struct swap_cluster_info *ci)
+static void swap_cluster_free_table(struct swap_cluster_info *ci,
+				    struct swap_cluster_info_dynamic *ci_dyn)
 {
 	struct swap_table *table;
 
+	if (ci_dyn) {
 #ifdef CONFIG_MEMCG
-	kfree(ci->memcg_table);
-	ci->memcg_table = NULL;
+		kfree(ci_dyn->memcg_table);
+		ci_dyn->memcg_table = NULL;
 #endif
-
 #if !SWAP_TABLE_HAS_ZEROFLAG
-	kfree(ci->zero_bitmap);
-	ci->zero_bitmap = NULL;
+		bitmap_free(ci_dyn->zero_bitmap);
+		ci_dyn->zero_bitmap = NULL;
 #endif
+	}
 
 	table = (struct swap_table *)rcu_access_pointer(ci->table);
 	if (!table)
@@ -471,12 +473,12 @@ static void swap_cluster_free_table(struct swap_cluster_info *ci)
  */
 static int swap_cluster_alloc_table(struct swap_info_struct *si,
 				    struct swap_cluster_info *ci,
+				    struct swap_cluster_info_dynamic *ci_dyn,
 				    gfp_t gfp, bool locked)
 {
 	struct swap_table *table = NULL;
 #ifdef CONFIG_MEMCG
 	struct swap_memcg_table *memcg_table = NULL;
-	bool vswap = si && swap_is_vswap(si);
 #endif
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	unsigned long *zero_bitmap = NULL;
@@ -494,19 +496,20 @@ static int swap_cluster_alloc_table(struct swap_info_struct *si,
 	if (!table)
 		goto lock;
 
+	if (ci_dyn) {
 #ifdef CONFIG_MEMCG
-	if (vswap && !mem_cgroup_disabled()) {
-		memcg_table = kzalloc_obj(*ci->memcg_table, gfp);
-		if (!memcg_table)
-			goto lock;
-	}
+		if (!mem_cgroup_disabled()) {
+			memcg_table = kzalloc_obj(*memcg_table, gfp);
+			if (!memcg_table)
+				goto lock;
+		}
 #endif
-
 #if !SWAP_TABLE_HAS_ZEROFLAG
-	zero_bitmap = bitmap_zalloc(SWAPFILE_CLUSTER, gfp);
-	if (!zero_bitmap)
-		goto lock;
+		zero_bitmap = bitmap_zalloc(SWAPFILE_CLUSTER, gfp);
+		if (!zero_bitmap)
+			goto lock;
 #endif
+	}
 	ret = 0;
 
 lock:
@@ -528,14 +531,16 @@ lock:
 
 	/* The cluster must be empty and not on any list during allocation. */
 	VM_WARN_ON_ONCE(!cluster_is_empty(ci));
+	if (ci_dyn) {
 #ifdef CONFIG_MEMCG
-	VM_WARN_ON_ONCE(ci->memcg_table);
-	ci->memcg_table = memcg_table;
+		VM_WARN_ON_ONCE(ci_dyn->memcg_table);
+		ci_dyn->memcg_table = memcg_table;
 #endif
 #if !SWAP_TABLE_HAS_ZEROFLAG
-	VM_WARN_ON_ONCE(ci->zero_bitmap);
-	ci->zero_bitmap = zero_bitmap;
+		VM_WARN_ON_ONCE(ci_dyn->zero_bitmap);
+		ci_dyn->zero_bitmap = zero_bitmap;
 #endif
+	}
 
 	/*
 	 * Make tables visible to cluster_is_usable() after everything is
@@ -562,6 +567,7 @@ free:
  * bad slots for swapoff, and non-swapoff path must never free bad slots.
  */
 static void swap_cluster_assert_empty(struct swap_cluster_info *ci,
+				      struct swap_cluster_info_dynamic *ci_dyn,
 				      unsigned int ci_off, unsigned int nr,
 				      bool swapoff)
 {
@@ -578,11 +584,12 @@ static void swap_cluster_assert_empty(struct swap_cluster_info *ci,
 			bad_slots++;
 		else
 			WARN_ON_ONCE(!swp_tb_is_null(swp_tb));
-		WARN_ON_ONCE(__swap_cgroup_get(ci, ci_off));
+		if (ci_dyn)
+			WARN_ON_ONCE(__swap_cgroup_get(ci_dyn, ci_off));
 	} while (++ci_off < ci_end);
 
 	WARN_ON_ONCE(bad_slots != (swapoff ? ci->count : 0));
-	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && ci->extend_table);
+	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && ci_dyn && ci_dyn->extend_table);
 }
 
 /*
@@ -606,7 +613,7 @@ swap_cluster_populate(struct swap_info_struct *si,
 		lockdep_assert_held(&si->global_cluster_lock);
 	lockdep_assert_held(&ci->lock);
 
-	if (!swap_cluster_alloc_table(si, ci, __GFP_HIGH | __GFP_NOMEMALLOC |
+	if (!swap_cluster_alloc_table(si, ci, NULL, __GFP_HIGH | __GFP_NOMEMALLOC |
 					      __GFP_NOWARN, true))
 		return ci;
 
@@ -620,7 +627,7 @@ swap_cluster_populate(struct swap_info_struct *si,
 		spin_unlock(&si->global_cluster_lock);
 	local_unlock(&percpu_swap_cluster.lock);
 
-	ret = swap_cluster_alloc_table(si, ci, __GFP_HIGH | __GFP_NOMEMALLOC |
+	ret = swap_cluster_alloc_table(si, ci, NULL, __GFP_HIGH | __GFP_NOMEMALLOC |
 					       GFP_KERNEL, false);
 
 	/*
@@ -674,14 +681,15 @@ static void swap_cluster_schedule_discard(struct swap_info_struct *si,
 
 static void __free_cluster(struct swap_info_struct *si, struct swap_cluster_info *ci)
 {
-	swap_cluster_assert_empty(ci, 0, SWAPFILE_CLUSTER, false);
-	swap_cluster_free_table(ci);
+	struct swap_cluster_info_dynamic *ci_dyn = NULL;
 
-	if (swap_is_vswap(si)) {
-		struct swap_cluster_info_dynamic *ci_dyn;
-
-		/* vswap clusters are destroyed, not returned to free_clusters. */
+	if (swap_is_vswap(si))
 		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	swap_cluster_assert_empty(ci, ci_dyn, 0, SWAPFILE_CLUSTER, false);
+	swap_cluster_free_table(ci, ci_dyn);
+
+	if (ci_dyn) {
+		/* vswap clusters are destroyed, not returned to free_clusters. */
 		xa_erase(&si->cluster_info_pool, ci_dyn->index);
 		move_cluster(si, ci, NULL, CLUSTER_FLAG_DEAD);
 		vswap_cluster_free_vtable(ci);
@@ -910,7 +918,11 @@ static int swap_cluster_setup_bad_slot(struct swap_info_struct *si,
 	need_table = !ci->count;
 	/* Need to allocate swap table first for initial bad slot marking. */
 	if (need_table) {
-		ret = swap_cluster_alloc_table(alloc_si, ci, GFP_KERNEL, false);
+		struct swap_cluster_info_dynamic *ci_dyn = NULL;
+
+		if (alloc_si)
+			ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		ret = swap_cluster_alloc_table(alloc_si, ci, ci_dyn, GFP_KERNEL, false);
 		if (ret)
 			goto out;
 	} else {
@@ -1088,10 +1100,14 @@ static bool __swap_cluster_alloc_entries(struct swap_info_struct *si,
 	 * The slot carries no swap count and is freed by offset.
 	 */
 	if (likely(folio)) {
+		struct swap_cluster_info_dynamic *ci_dyn = NULL;
+
 		order = folio_order(folio);
 		nr_pages = 1 << order;
-		swap_cluster_assert_empty(ci, ci_off, nr_pages, false);
-		if (!swap_is_vswap(si)) {
+		if (swap_is_vswap(si))
+			ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		swap_cluster_assert_empty(ci, ci_dyn, ci_off, nr_pages, false);
+		if (!ci_dyn) {
 			/*
 			 * Folio already in the swap cache: we are allocating
 			 * physical backing for its vswap entry. Point each
@@ -1115,7 +1131,7 @@ static bool __swap_cluster_alloc_entries(struct swap_info_struct *si,
 	} else if (IS_ENABLED(CONFIG_HIBERNATION)) {
 		order = 0;
 		nr_pages = 1;
-		swap_cluster_assert_empty(ci, ci_off, 1, false);
+		swap_cluster_assert_empty(ci, NULL, ci_off, 1, false);
 		/* Exclusively owned by hibernation, must never enter the swap cache */
 		__swap_table_set(ci, ci_off, SWP_TB_HIB);
 	} else {
@@ -1249,7 +1265,7 @@ static unsigned int vswap_alloc_cluster(struct swap_info_struct *si,
 	ci = &ci_dyn->ci;
 	spin_lock(&ci->lock);
 
-	if (swap_cluster_alloc_table(si, ci, GFP_ATOMIC | __GFP_NOWARN, true)) {
+	if (swap_cluster_alloc_table(si, ci, ci_dyn, GFP_ATOMIC | __GFP_NOWARN, true)) {
 		spin_unlock(&ci->lock);
 		kfree(ci_dyn);
 		return SWAP_ENTRY_INVALID;
@@ -1257,7 +1273,7 @@ static unsigned int vswap_alloc_cluster(struct swap_info_struct *si,
 
 	if (vswap_cluster_alloc_vtable(ci_dyn, GFP_ATOMIC | __GFP_NOWARN)) {
 		spin_unlock(&ci->lock);
-		swap_cluster_free_table(ci);
+		swap_cluster_free_table(ci, ci_dyn);
 		kfree(ci_dyn);
 		return SWAP_ENTRY_INVALID;
 	}
@@ -1266,7 +1282,7 @@ static unsigned int vswap_alloc_cluster(struct swap_info_struct *si,
 		     XA_LIMIT(1, DIV_ROUND_UP(si->max, SWAPFILE_CLUSTER) - 1),
 		     GFP_ATOMIC | __GFP_NOWARN)) {
 		spin_unlock(&ci->lock);
-		swap_cluster_free_table(&ci_dyn->ci);
+		swap_cluster_free_table(ci, ci_dyn);
 		vswap_cluster_free_vtable(&ci_dyn->ci);
 		kfree(ci_dyn);
 		return SWAP_ENTRY_INVALID;
@@ -1718,14 +1734,14 @@ start_over:
 	return false;
 }
 
-static int swap_extend_table_alloc(struct swap_info_struct *si,
-				   struct swap_cluster_info *ci,
+static int swap_extend_table_alloc(struct swap_cluster_info_dynamic *ci_dyn,
 				   unsigned int ci_off, gfp_t gfp)
 {
+	struct swap_cluster_info *ci = &ci_dyn->ci;
 	int count;
 	void *table;
 
-	table = kzalloc(sizeof(ci->extend_table[0]) * SWAPFILE_CLUSTER, gfp);
+	table = kzalloc(sizeof(ci_dyn->extend_table[0]) * SWAPFILE_CLUSTER, gfp);
 	if (!table)
 		return -ENOMEM;
 
@@ -1741,10 +1757,10 @@ static int swap_extend_table_alloc(struct swap_info_struct *si,
 	count = swp_tb_get_count(__swap_table_get(ci, ci_off));
 	if (count < (SWP_TB_COUNT_MAX - 1))
 		goto out_free;
-	if (ci->extend_table)
+	if (ci_dyn->extend_table)
 		goto out_free;
 
-	ci->extend_table = table;
+	ci_dyn->extend_table = table;
 	spin_unlock(&ci->lock);
 	return 0;
 
@@ -1759,6 +1775,7 @@ int swap_retry_table_alloc(swp_entry_t entry, gfp_t gfp)
 	int ret;
 	struct swap_info_struct *si;
 	struct swap_cluster_info *ci;
+	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned long offset = swp_offset(entry);
 
 	si = get_swap_device(entry);
@@ -1767,32 +1784,34 @@ int swap_retry_table_alloc(swp_entry_t entry, gfp_t gfp)
 
 	/* The source PTE pins the entry, so its cluster is alive. */
 	ci = __swap_offset_to_cluster(si, offset);
-	ret = swap_extend_table_alloc(si, ci, swp_cluster_offset(entry), gfp);
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	ret = swap_extend_table_alloc(ci_dyn, swp_cluster_offset(entry), gfp);
 
 	put_swap_device(si);
 	return ret;
 }
 
-static void swap_extend_table_try_free(struct swap_cluster_info *ci)
+static void swap_extend_table_try_free(struct swap_cluster_info_dynamic *ci_dyn)
 {
 	unsigned long i;
 
-	if (!ci->extend_table)
+	if (!ci_dyn->extend_table)
 		return;
 
 	for (i = 0; i < SWAPFILE_CLUSTER; i++) {
-		if (ci->extend_table[i])
+		if (ci_dyn->extend_table[i])
 			return;
 	}
 
-	kfree(ci->extend_table);
-	ci->extend_table = NULL;
+	kfree(ci_dyn->extend_table);
+	ci_dyn->extend_table = NULL;
 }
 
 /* Decrease the swap count of one slot, without freeing it */
-static void __swap_cluster_put_entry(struct swap_cluster_info *ci,
-				    unsigned int ci_off)
+static void __swap_cluster_put_entry(struct swap_cluster_info_dynamic *ci_dyn,
+				     unsigned int ci_off)
 {
+	struct swap_cluster_info *ci = &ci_dyn->ci;
 	int count;
 	unsigned long swp_tb;
 
@@ -1804,15 +1823,15 @@ static void __swap_cluster_put_entry(struct swap_cluster_info *ci,
 	VM_WARN_ON_ONCE(count > SWP_TB_COUNT_MAX);
 
 	if (count == SWP_TB_COUNT_MAX) {
-		count = ci->extend_table[ci_off];
+		count = ci_dyn->extend_table[ci_off];
 		/* Overflow starts with SWP_TB_COUNT_MAX */
 		VM_WARN_ON_ONCE(count < SWP_TB_COUNT_MAX);
 		count--;
 		if (count == (SWP_TB_COUNT_MAX - 1)) {
-			ci->extend_table[ci_off] = 0;
+			ci_dyn->extend_table[ci_off] = 0;
 			__swap_table_set(ci, ci_off, __swp_tb_mk_count(swp_tb, count));
 		} else {
-			ci->extend_table[ci_off] = count;
+			ci_dyn->extend_table[ci_off] = count;
 		}
 	} else {
 		__swap_table_set(ci, ci_off, __swp_tb_mk_count(swp_tb, --count));
@@ -1825,7 +1844,7 @@ static void __swap_cluster_put_entry(struct swap_cluster_info *ci,
 	 * also possible that a pending dup just attached an extend table.
 	 */
 	if (unlikely(count == SWP_TB_COUNT_MAX - 2 || count == SWP_TB_COUNT_MAX - 1))
-		swap_extend_table_try_free(ci);
+		swap_extend_table_try_free(ci_dyn);
 }
 
 /**
@@ -1845,6 +1864,7 @@ static void swap_put_entries_cluster(struct swap_info_struct *si,
 				     pgoff_t offset, int nr,
 				     bool reclaim_cache)
 {
+	struct swap_cluster_info_dynamic *ci_dyn;
 	struct swap_cluster_info *ci;
 	unsigned int ci_off, ci_end;
 	pgoff_t end = offset + nr;
@@ -1854,6 +1874,7 @@ static void swap_put_entries_cluster(struct swap_info_struct *si,
 	int ci_batch = -1;
 
 	ci = swap_cluster_lock(si, offset);
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	ci_off = offset % SWAPFILE_CLUSTER;
 	ci_end = ci_off + nr;
 	do {
@@ -1875,7 +1896,7 @@ static void swap_put_entries_cluster(struct swap_info_struct *si,
 		 * slots will be freed when folio is removed from swap cache
 		 * (__swap_cache_del_folio).
 		 */
-		__swap_cluster_put_entry(ci, ci_off);
+		__swap_cluster_put_entry(ci_dyn, ci_off);
 		if (ci_batch != -1) {
 			__swap_cluster_free_entries(si, ci, ci_batch, ci_off - ci_batch);
 			ci_batch = -1;
@@ -1898,16 +1919,17 @@ static void swap_put_entries_cluster(struct swap_info_struct *si,
 }
 
 /* Increase the swap count of one slot. */
-static int __swap_cluster_dup_entry(struct swap_cluster_info *ci,
+static int __swap_cluster_dup_entry(struct swap_cluster_info_dynamic *ci_dyn,
 				    unsigned int ci_off)
 {
+	struct swap_cluster_info *ci = &ci_dyn->ci;
 	int count;
 	unsigned long swp_tb;
 
 	lockdep_assert_held(&ci->lock);
 	swp_tb = __swap_table_get(ci, ci_off);
 	/* Bad or special slots can't be handled */
-	if (WARN_ON_ONCE(swp_tb_is_bad(swp_tb)))
+	if (WARN_ON_ONCE(!swp_tb_is_countable(swp_tb)))
 		return -EINVAL;
 	count = __swp_tb_get_count(swp_tb);
 	/* Must be either cached or have a count already */
@@ -1916,19 +1938,19 @@ static int __swap_cluster_dup_entry(struct swap_cluster_info *ci,
 
 	if (likely(count < (SWP_TB_COUNT_MAX - 1))) {
 		__swap_table_set(ci, ci_off, __swp_tb_mk_count(swp_tb, count + 1));
-		VM_WARN_ON_ONCE(ci->extend_table && ci->extend_table[ci_off]);
+		VM_WARN_ON_ONCE(ci_dyn->extend_table && ci_dyn->extend_table[ci_off]);
 	} else if (count == (SWP_TB_COUNT_MAX - 1)) {
-		if (ci->extend_table) {
-			VM_WARN_ON_ONCE(ci->extend_table[ci_off]);
-			ci->extend_table[ci_off] = SWP_TB_COUNT_MAX;
+		if (ci_dyn->extend_table) {
+			VM_WARN_ON_ONCE(ci_dyn->extend_table[ci_off]);
+			ci_dyn->extend_table[ci_off] = SWP_TB_COUNT_MAX;
 			__swap_table_set(ci, ci_off, __swp_tb_mk_count(swp_tb, SWP_TB_COUNT_MAX));
 		} else {
 			return -ENOMEM;
 		}
 	} else if (count == SWP_TB_COUNT_MAX) {
-		VM_WARN_ON_ONCE(ci->extend_table[ci_off] >=
-                               type_max(typeof(ci->extend_table[0])));
-		++ci->extend_table[ci_off];
+		VM_WARN_ON_ONCE(ci_dyn->extend_table[ci_off] >=
+			   type_max(typeof(ci_dyn->extend_table[0])));
+		++ci_dyn->extend_table[ci_off];
 	} else {
 		/* Never happens unless counting went wrong */
 		WARN_ON_ONCE(1);
@@ -1952,6 +1974,7 @@ static int swap_dup_entries_cluster(struct swap_info_struct *si,
 				    pgoff_t offset, int nr)
 {
 	int err;
+	struct swap_cluster_info_dynamic *ci_dyn;
 	struct swap_cluster_info *ci;
 	unsigned int ci_start, ci_off, ci_end;
 
@@ -1959,13 +1982,14 @@ static int swap_dup_entries_cluster(struct swap_info_struct *si,
 	ci_end = ci_start + nr;
 	ci_off = ci_start;
 	ci = swap_cluster_lock(si, offset);
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 restart:
 	do {
-		err = __swap_cluster_dup_entry(ci, ci_off);
+		err = __swap_cluster_dup_entry(ci_dyn, ci_off);
 		if (unlikely(err)) {
 			if (err == -ENOMEM) {
 				spin_unlock(&ci->lock);
-				err = swap_extend_table_alloc(si, ci, ci_off, GFP_ATOMIC);
+				err = swap_extend_table_alloc(ci_dyn, ci_off, GFP_ATOMIC);
 				spin_lock(&ci->lock);
 				if (!err)
 					goto restart;
@@ -1978,7 +2002,7 @@ restart:
 	return 0;
 failed:
 	while (ci_off-- > ci_start)
-		__swap_cluster_put_entry(ci, ci_off);
+		__swap_cluster_put_entry(ci_dyn, ci_off);
 	swap_cluster_unlock(ci);
 	return err;
 }
@@ -2216,11 +2240,11 @@ void __vswap_release_backing(struct swap_cluster_info *ci,
 
 	lockdep_assert_held(&ci->lock);
 	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
-	batch_id = __swap_cgroup_get(ci, ci_start);
+	batch_id = __swap_cgroup_get(ci_dyn, ci_start);
 
 	for (ci_off = ci_start; ci_off < ci_start + nr; ci_off++) {
 		vt = __vtable_get(ci_dyn, ci_off);
-		cur_id = __swap_cgroup_get(ci, ci_off);
+		cur_id = __swap_cgroup_get(ci_dyn, ci_off);
 
 		if (cur_id != batch_id) {
 			mem_cgroup_swap_uncharge(batch_id, batch_nr,
@@ -2391,7 +2415,7 @@ swp_entry_t folio_realloc_swap(struct folio *folio)
 		spin_unlock(&ci->lock);
 		return vtable_to_phys(vt);
 	}
-	memcg_id = __swap_cgroup_get(ci, voff);
+	memcg_id = __swap_cgroup_get(ci_dyn, voff);
 	spin_unlock(&ci->lock);
 
 	phys_entry = folio_alloc_phys_swap(folio);
@@ -2558,12 +2582,13 @@ put_out:
  */
 static void __swap_cluster_finish_free(struct swap_info_struct *si,
 				       struct swap_cluster_info *ci,
+				       struct swap_cluster_info_dynamic *ci_dyn,
 				       unsigned int ci_start,
 				       unsigned int nr_pages)
 {
 	lockdep_assert_held(&ci->lock);
 	swap_range_free(si, cluster_offset(si, ci) + ci_start, nr_pages);
-	swap_cluster_assert_empty(ci, ci_start, nr_pages, false);
+	swap_cluster_assert_empty(ci, ci_dyn, ci_start, nr_pages, false);
 
 	if (!ci->count)
 		free_cluster(si, ci);
@@ -2582,12 +2607,9 @@ static void __swap_cluster_free_phys_slots(struct swap_info_struct *si,
 	lockdep_assert_held(&ci->lock);
 	VM_WARN_ON(ci->count < nr_pages);
 	ci->count -= nr_pages;
-	for (ci_off = ci_start; ci_off < ci_start + nr_pages; ci_off++) {
+	for (ci_off = ci_start; ci_off < ci_start + nr_pages; ci_off++)
 		__swap_table_set(ci, ci_off, null_to_swp_tb());
-		if (!SWAP_TABLE_HAS_ZEROFLAG)
-			__swap_table_clear_zero(ci, ci_off);
-	}
-	__swap_cluster_finish_free(si, ci, ci_start, nr_pages);
+	__swap_cluster_finish_free(si, ci, NULL, ci_start, nr_pages);
 }
 
 /*
@@ -2611,6 +2633,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 				 struct swap_cluster_info *ci,
 				 unsigned int ci_start, unsigned int nr_pages)
 {
+	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned long old_tb;
 	unsigned short batch_id = 0, id_cur;
 	unsigned int ci_off = ci_start, ci_end = ci_start + nr_pages;
@@ -2618,6 +2641,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 
 	VM_WARN_ON(ci->count < nr_pages);
 
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	__vswap_release_backing(ci, ci_start, nr_pages);
 
 	ci->count -= nr_pages;
@@ -2640,7 +2664,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 		 * backing of vswap entries was already uncharged by
 		 * __vswap_release_backing().
 		 */
-		id_cur = __swap_cgroup_clear(ci, ci_off, 1);
+		id_cur = __swap_cgroup_clear(ci_dyn, ci_off, 1);
 		if (batch_id != id_cur) {
 			if (batch_id)
 				mem_cgroup_swap_put(batch_id,
@@ -2653,7 +2677,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 	if (batch_id)
 		mem_cgroup_swap_put(batch_id, ci_off - batch_off);
 
-	__swap_cluster_finish_free(si, ci, ci_start, nr_pages);
+	__swap_cluster_finish_free(si, ci, ci_dyn, ci_start, nr_pages);
 }
 
 int __swap_count(swp_entry_t entry)
@@ -2700,8 +2724,12 @@ int swp_swapcount(swp_entry_t entry)
 	ci = swap_cluster_lock(si, swp_offset(entry));
 	swp_tb = __swap_table_get(ci, swp_cluster_offset(entry));
 	count = swp_tb_get_count(swp_tb);
-	if (count == SWP_TB_COUNT_MAX)
-		count = ci->extend_table[swp_cluster_offset(entry)];
+	if (count == SWP_TB_COUNT_MAX) {
+		struct swap_cluster_info_dynamic *ci_dyn;
+
+		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		count = ci_dyn->extend_table[swp_cluster_offset(entry)];
+	}
 	swap_cluster_unlock(ci);
 	put_swap_device(si);
 
@@ -3879,9 +3907,9 @@ static void free_swap_cluster_info(struct swap_info_struct *si,
 			ci = &ci_dyn->ci;
 			spin_lock(&ci->lock);
 			if (cluster_table_is_alloced(ci)) {
-				swap_cluster_assert_empty(ci, 0,
+				swap_cluster_assert_empty(ci, ci_dyn, 0,
 							  SWAPFILE_CLUSTER, true);
-				swap_cluster_free_table(ci);
+				swap_cluster_free_table(ci, ci_dyn);
 			}
 			spin_unlock(&ci->lock);
 			vswap_cluster_free_vtable(ci);
@@ -3898,8 +3926,8 @@ static void free_swap_cluster_info(struct swap_info_struct *si,
 		/* Cluster with bad marks count will have a remaining table */
 		spin_lock(&ci->lock);
 		if (cluster_table_is_alloced(ci)) {
-			swap_cluster_assert_empty(ci, 0, SWAPFILE_CLUSTER, true);
-			swap_cluster_free_table(ci);
+			swap_cluster_assert_empty(ci, NULL, 0, SWAPFILE_CLUSTER, true);
+			swap_cluster_free_table(ci, NULL);
 		}
 		spin_unlock(&ci->lock);
 	}

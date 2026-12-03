@@ -313,7 +313,7 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 	if (nr_swapfile)
 		mod_memcg_state(memcg, MEMCG_SWAP, nr_swapfile);
 
-	__swap_cgroup_set(ci, start, nr_entries, private_id);
+	__swap_cgroup_set(ci_dyn, start, nr_entries, private_id);
 
 	folio_unqueue_deferred_split(folio);
 	folio->memcg_data = 0;
@@ -383,8 +383,8 @@ void memcg1_swapin(struct folio *folio)
 	nr_pages = folio_nr_pages(folio);
 	start = swp_cluster_offset(folio->swap);
 	ci = swap_cluster_get_and_lock(folio);
-	id = __swap_cgroup_clear(ci, start, nr_pages);
 	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	id = __swap_cgroup_clear(ci_dyn, start, nr_pages);
 	for (i = start; i < start + nr_pages; i++)
 		if (vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
 			nr_swapfile++;
