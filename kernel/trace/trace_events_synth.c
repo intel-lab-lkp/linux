@@ -426,11 +426,22 @@ static struct trace_event_functions synth_event_funcs = {
 	.trace		= print_synth_event
 };
 
+static unsigned int synth_str_len(const char *str_val)
+{
+	int len = fetch_store_strlen((unsigned long)str_val);
+
+	if (len <= 0)
+		return 0;
+
+	return min_t(unsigned int, len, MAX_STRING_SIZE);
+}
+
 static unsigned int trace_string(struct synth_trace_event *entry,
 				 struct synth_event *event,
 				 char *str_val,
 				 bool is_dynamic,
 				 unsigned int data_size,
+				 u16 max_len,
 				 unsigned int *n_u64)
 {
 	unsigned int len = 0;
@@ -442,14 +453,13 @@ static unsigned int trace_string(struct synth_trace_event *entry,
 
 		data->as_dynamic.offset = struct_size(entry, fields, event->n_u64) + data_size;
 
-		ret = fetch_store_strlen((unsigned long)str_val);
-		if (ret <= 0) {
+		if (!max_len) {
 			data->as_dynamic.len = 0;
 			(*n_u64)++;
 			return 0;
 		}
 
-		data->as_dynamic.len = ret;
+		data->as_dynamic.len = max_len;
 
 		ret = fetch_store_string((unsigned long)str_val, &entry->fields[*n_u64], entry);
 		if (ret > 0)
@@ -512,7 +522,8 @@ static unsigned int trace_stack(struct synth_trace_event *entry,
 
 static __always_inline int get_field_size(struct synth_event *event,
 					  u64 *var_ref_vals,
-					  unsigned int *var_ref_idx)
+					  unsigned int *var_ref_idx,
+					  u16 *dyn_lens)
 {
 	int fields_size;
 
@@ -532,9 +543,8 @@ static __always_inline int get_field_size(struct synth_event *event,
 			len = *((unsigned long *)str_val) + 1;
 			len *= sizeof(unsigned long);
 		} else {
-			len = fetch_store_strlen((unsigned long)str_val);
-			if (len <= 0)
-				continue;
+			len = synth_str_len(str_val);
+			dyn_lens[field_pos] = len;
 		}
 
 		fields_size += len;
@@ -545,7 +555,8 @@ static __always_inline int get_field_size(struct synth_event *event,
 static __always_inline void write_synth_entry(struct synth_event *event,
 					      struct synth_trace_event *entry,
 					      u64 *var_ref_vals,
-					      unsigned int *var_ref_idx)
+					      unsigned int *var_ref_idx,
+					      const u16 *dyn_lens)
 {
 	int data_size = 0;
 	int i, n_u64;
@@ -559,7 +570,7 @@ static __always_inline void write_synth_entry(struct synth_event *event,
 
 			len = trace_string(entry, event, str_val,
 					   event->fields[i]->is_dynamic,
-					   data_size, &n_u64);
+					   data_size, dyn_lens[i], &n_u64);
 			data_size += len; /* only dynamic string increments */
 		} else if (event->fields[i]->is_stack) {
 			long *stack = (long *)(long)var_ref_vals[val_idx];
@@ -600,6 +611,7 @@ static void trace_event_raw_event_synth(void *__data,
 	struct trace_event_file *trace_file = __data;
 	struct synth_trace_event *entry;
 	struct trace_event_buffer fbuffer;
+	u16 dyn_lens[SYNTH_FIELDS_MAX] = {};
 	struct trace_buffer *buffer;
 	struct synth_event *event;
 	int fields_size;
@@ -609,7 +621,7 @@ static void trace_event_raw_event_synth(void *__data,
 	if (trace_trigger_soft_disabled(trace_file))
 		return;
 
-	fields_size = get_field_size(event, var_ref_vals, var_ref_idx);
+	fields_size = get_field_size(event, var_ref_vals, var_ref_idx, dyn_lens);
 
 	/*
 	 * Avoid ring buffer recursion detection, as this event
@@ -623,7 +635,7 @@ static void trace_event_raw_event_synth(void *__data,
 	if (!entry)
 		return;
 
-	write_synth_entry(event, entry, var_ref_vals, var_ref_idx);
+	write_synth_entry(event, entry, var_ref_vals, var_ref_idx, dyn_lens);
 
 	trace_event_buffer_commit(&fbuffer);
 }
@@ -635,6 +647,7 @@ static void perf_event_raw_event_synth(void *__data,
 {
 	struct trace_event_call *call = __data;
 	struct synth_trace_event *entry;
+	u16 dyn_lens[SYNTH_FIELDS_MAX] = {};
 	struct hlist_head *perf_head;
 	struct synth_event *event;
 	struct pt_regs *regs;
@@ -649,7 +662,7 @@ static void perf_event_raw_event_synth(void *__data,
 	if (!perf_head || hlist_empty(perf_head))
 		return;
 
-	fields_size = get_field_size(event, var_ref_vals, var_ref_idx);
+	fields_size = get_field_size(event, var_ref_vals, var_ref_idx, dyn_lens);
 
 	size = ALIGN(sizeof(*entry) + fields_size, 8);
 
@@ -658,7 +671,7 @@ static void perf_event_raw_event_synth(void *__data,
 	if (unlikely(!entry))
 		return;
 
-	write_synth_entry(event, entry, var_ref_vals, var_ref_idx);
+	write_synth_entry(event, entry, var_ref_vals, var_ref_idx, dyn_lens);
 
 	perf_fetch_caller_regs(regs);
 
@@ -1834,6 +1847,7 @@ __synth_event_trace_end(struct synth_event_trace_state *trace_state)
 int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 {
 	unsigned int i, n_u64, len, data_size = 0;
+	u16 dyn_lens[SYNTH_FIELDS_MAX] = {};
 	struct synth_event_trace_state state;
 	va_list args;
 	int ret;
@@ -1855,7 +1869,9 @@ int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 			    state.event->fields[i]->is_dynamic) {
 				char *str_val = (char *)(long)val;
 
-				data_size += strlen(str_val) + 1;
+				len = synth_str_len(str_val);
+				dyn_lens[i] = len;
+				data_size += len;
 			}
 		}
 
@@ -1884,7 +1900,7 @@ int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 
 			len = trace_string(state.entry, state.event, str_val,
 					   state.event->fields[i]->is_dynamic,
-					   data_size, &n_u64);
+					   data_size, dyn_lens[i], &n_u64);
 			data_size += len; /* only dynamic string increments */
 		} else {
 			struct synth_field *field = state.event->fields[i];
@@ -1939,6 +1955,7 @@ int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 			    unsigned int n_vals)
 {
 	unsigned int i, n_u64, field_pos, len, data_size = 0;
+	u16 dyn_lens[SYNTH_FIELDS_MAX] = {};
 	struct synth_event_trace_state state;
 	char *str_val;
 	int ret;
@@ -1952,9 +1969,12 @@ int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 
 	if (state.event->n_dynamic_fields) {
 		for (i = 0; i < state.event->n_dynamic_fields; i++) {
+			if (!state.event->dynamic_fields[i]->is_string)
+				continue;
 			field_pos = state.event->dynamic_fields[i]->field_pos;
 			str_val = (char *)(long)vals[field_pos];
-			len = strlen(str_val) + 1;
+			len = synth_str_len(str_val);
+			dyn_lens[field_pos] = len;
 			data_size += len;
 		}
 	}
@@ -1976,7 +1996,7 @@ int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 
 			len = trace_string(state.entry, state.event, str_val,
 					   state.event->fields[i]->is_dynamic,
-					   data_size, &n_u64);
+					   data_size, dyn_lens[i], &n_u64);
 			data_size += len; /* only dynamic string increments */
 		} else {
 			struct synth_field *field = state.event->fields[i];
