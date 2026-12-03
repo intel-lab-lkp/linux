@@ -88,6 +88,7 @@ config PHY_ROCKCHIP_SAMSUNG_DCPHY
 	depends on (ARCH_ROCKCHIP || COMPILE_TEST)
 	select GENERIC_PHY
 	select GENERIC_PHY_MIPI_DPHY
+	select REGMAP_MMIO
 	help
 	  Enable this to support the Rockchip MIPI DCPHY with
 	  Samsung IP block.
