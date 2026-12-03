@@ -125,6 +125,28 @@ void __imsic_eix_update(unsigned long base_id, unsigned long num_id, bool pend, 
 	}
 }
 
+static void imsic_vector_free(struct imsic_vector *vec);
+
+static bool imsic_tmp_id_shared(struct imsic_local_priv *lpriv,
+				struct imsic_vector *owner, u16 tmp_id)
+{
+	unsigned int i;
+
+	lockdep_assert_held(&lpriv->lock);
+
+	if (READ_ONCE(lpriv->vectors[tmp_id].irq))
+		return true;
+
+	for (i = 1; i <= imsic->global.nr_ids; i++) {
+		struct imsic_vector *vec = &lpriv->vectors[i];
+
+		if (vec != owner && !vec->retiring && READ_ONCE(vec->move_tmp_id) == tmp_id)
+			return true;
+	}
+
+	return false;
+}
+
 static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 {
 	struct imsic_local_config *tlocal, *mlocal;
@@ -138,6 +160,25 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 		if (!i || (!imsic_noipi && i == IMSIC_IPI_ID))
 			goto skip;
 		vec = &lpriv->vectors[i];
+
+		if (vec->retiring) {
+			u16 tmp_id = READ_ONCE(vec->move_tmp_id);
+
+			__imsic_id_clear_enable(i);
+			/* A live move may still need this ID's pending bit. */
+			if (imsic_tmp_id_shared(lpriv, vec, i)) {
+				ret = false;
+				continue;
+			}
+			__imsic_id_read_clear_pending(i);
+			if (tmp_id && !imsic_tmp_id_shared(lpriv, vec, tmp_id))
+				__imsic_id_read_clear_pending(tmp_id);
+			vec->retiring = false;
+			/* Clear the hardware bits before making the ID reusable. */
+			wmb();
+			imsic_vector_free(vec);
+			goto skip;
+		}
 
 		if (READ_ONCE(vec->enable))
 			__imsic_id_set_enable(i);
@@ -351,6 +392,16 @@ void imsic_vector_force_move_cleanup(struct imsic_vector *vec)
 	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 }
 
+void imsic_vector_set_tmp_id(struct imsic_vector *vec, u16 tmp_id)
+{
+	struct imsic_local_priv *lpriv = per_cpu_ptr(imsic->lpriv, vec->cpu);
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	WRITE_ONCE(vec->move_tmp_id, tmp_id);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+}
+
 static bool imsic_vector_move_update(struct imsic_local_priv *lpriv,
 				     struct imsic_vector *vec, bool is_old_vec,
 				     bool new_enable, struct imsic_vector *move_vec)
@@ -451,22 +502,47 @@ struct imsic_vector *imsic_vector_alloc(unsigned int irq, const struct cpumask *
 
 	lpriv = per_cpu_ptr(imsic->lpriv, cpu);
 	vec = &lpriv->vectors[local_id];
-	vec->irq = irq;
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	WRITE_ONCE(vec->irq, irq);
 	vec->enable = false;
 	vec->move_next = NULL;
 	vec->move_prev = NULL;
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 
 	return vec;
 }
 
-void imsic_vector_free(struct imsic_vector *vec)
+static void imsic_vector_free(struct imsic_vector *vec)
 {
 	unsigned long flags;
 
 	raw_spin_lock_irqsave(&imsic->matrix_lock, flags);
-	vec->irq = 0;
+	WRITE_ONCE(vec->irq, 0);
+	WRITE_ONCE(vec->move_tmp_id, 0);
 	irq_matrix_free(imsic->matrix, vec->cpu, vec->local_id, false);
 	raw_spin_unlock_irqrestore(&imsic->matrix_lock, flags);
+}
+
+void imsic_vector_free_irq(struct imsic_vector *vec)
+{
+	struct imsic_vector *prev = READ_ONCE(vec->move_prev);
+	struct imsic_local_priv *lpriv;
+	unsigned long flags;
+
+	if (prev) {
+		lpriv = per_cpu_ptr(imsic->lpriv, prev->cpu);
+		raw_spin_lock_irqsave(&lpriv->lock, flags);
+		/* The previous slot may have been reused after completion. */
+		if (prev->move_next == vec) {
+			prev->retiring = true;
+			WRITE_ONCE(prev->irq, 0);
+			WRITE_ONCE(prev->move_next, NULL);
+			__imsic_remote_sync(lpriv, prev->cpu);
+		}
+		raw_spin_unlock_irqrestore(&lpriv->lock, flags);
+	}
+
+	imsic_vector_free(vec);
 }
 
 static void __init imsic_local_cleanup(void)

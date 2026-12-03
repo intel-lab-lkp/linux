@@ -157,7 +157,8 @@ static int imsic_irq_set_affinity(struct irq_data *d, const struct cpumask *mask
 		tmp_vec.cpu = old_vec->cpu;
 		tmp_vec.local_id = new_vec->local_id;
 
-		/* Point device to the temporary vector */
+		/* Register the temporary ID before the device can use it. */
+		imsic_vector_set_tmp_id(old_vec, tmp_vec.local_id);
 		imsic_msi_update_msg(irq_get_irq_data(d->irq), &tmp_vec);
 	}
 
@@ -249,7 +250,7 @@ static void imsic_irq_domain_free(struct irq_domain *domain, unsigned int virq,
 {
 	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
 
-	imsic_vector_free(irq_data_get_irq_chip_data(d));
+	imsic_vector_free_irq(irq_data_get_irq_chip_data(d));
 	irq_domain_free_irqs_parent(domain, virq, nr_irqs);
 }
 

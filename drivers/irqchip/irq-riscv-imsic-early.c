@@ -95,6 +95,7 @@ static void imsic_handle_irq(struct irq_desc *desc)
 	struct imsic_local_priv *lpriv = this_cpu_ptr(imsic->lpriv);
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	unsigned long local_id;
+	unsigned int irq;
 
 	/*
 	 * Process pending local synchronization instead of waiting
@@ -118,7 +119,9 @@ static void imsic_handle_irq(struct irq_desc *desc)
 			continue;
 		}
 
-		generic_handle_irq(lpriv->vectors[local_id].irq);
+		irq = READ_ONCE(lpriv->vectors[local_id].irq);
+		if (irq)
+			generic_handle_irq(irq);
 	}
 
 	chained_irq_exit(chip, desc);
