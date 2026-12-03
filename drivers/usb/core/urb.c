@@ -15,6 +15,8 @@
 #include <linux/usb/hcd.h>
 #include <linux/scatterlist.h>
 
+#include "usb.h"
+
 #define to_urb(d) container_of(d, struct urb, kref)
 
 
@@ -196,6 +198,29 @@ void usb_unanchor_urb(struct urb *urb)
 	spin_unlock_irqrestore(&anchor->lock, flags);
 }
 EXPORT_SYMBOL_GPL(usb_unanchor_urb);
+
+/*
+ * Atomically unanchor @urb and increment anchor->suspend_wakeups.
+ * Returns the anchor to pass to usb_anchor_resume_wakeups(), or NULL
+ * if @urb was already unanchored concurrently.
+ */
+struct usb_anchor *usb_unanchor_urb_and_suspend_wakeups(struct urb *urb)
+{
+	struct usb_anchor *anchor;
+
+	anchor = urb->anchor;
+	if (!anchor)
+		return NULL;
+
+	guard(spinlock_irqsave)(&anchor->lock);
+	if (likely(anchor == urb->anchor)) {
+		atomic_inc(&anchor->suspend_wakeups);
+		__usb_unanchor_urb(urb, anchor);
+		return anchor;
+	}
+
+	return NULL;
+}
 
 /*-------------------------------------------------------------------*/
 
