@@ -73,7 +73,7 @@ void __ref *vmem_crst_alloc(unsigned long val)
 	return table;
 }
 
-static void vmem_crst_free(unsigned long *table)
+void vmem_crst_free(unsigned long *table)
 {
 	if (PageTable(virt_to_page(table)))
 		crst_table_free(&init_mm, table);
