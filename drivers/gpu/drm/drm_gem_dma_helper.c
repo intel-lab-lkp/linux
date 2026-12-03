@@ -355,6 +355,7 @@ unsigned long drm_gem_dma_get_unmapped_area(struct file *filp,
 	struct drm_file *priv = filp->private_data;
 	struct drm_device *dev = priv->minor->dev;
 	struct drm_vma_offset_node *node;
+	unsigned long ret;
 
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;
@@ -390,10 +391,11 @@ unsigned long drm_gem_dma_get_unmapped_area(struct file *filp,
 	}
 
 	dma_obj = to_drm_gem_dma_obj(obj);
+	ret = dma_obj->vaddr ? (unsigned long)dma_obj->vaddr : -EINVAL;
 
 	drm_gem_object_put(obj);
 
-	return dma_obj->vaddr ? (unsigned long)dma_obj->vaddr : -EINVAL;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(drm_gem_dma_get_unmapped_area);
 #endif
