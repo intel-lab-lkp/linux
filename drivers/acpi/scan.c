@@ -621,6 +621,8 @@ static void acpi_device_del(struct acpi_device *device)
 	if (device->remove)
 		device->remove(device);
 
+	acpi_dev_remove_clocks(device);
+
 	device_del(&device->dev);
 }
 
@@ -816,6 +818,7 @@ int acpi_device_add(struct acpi_device *device)
 	INIT_LIST_HEAD(&device->wakeup_list);
 	INIT_LIST_HEAD(&device->physical_node_list);
 	INIT_LIST_HEAD(&device->del_list);
+	INIT_LIST_HEAD(&device->clk_list);
 	mutex_init(&device->physical_node_lock);
 
 	mutex_lock(&acpi_device_lock);
@@ -2443,6 +2446,11 @@ static int acpi_bus_attach(struct acpi_device *device, void *first_pass)
 		acpi_device_clear_enumerated(device);
 		return 0;
 	}
+
+	if (!device->flags.visited &&
+	    device->device_type == ACPI_BUS_TYPE_DEVICE &&
+	    list_empty(&device->clk_list))
+		acpi_dev_init_clocks(device);
 
 	if (device->handler)
 		goto ok;
