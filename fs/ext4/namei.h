@@ -186,9 +186,9 @@ struct buffer_head *ext4_append_test(handle_t *handle, struct inode *inode,
 struct buffer_head *ext4_read_dirblock_test(struct inode *inode,
 					    ext4_lblk_t block,
 					    enum dirblock_type type);
-void ext4_dx_csum_set_test(struct inode *inode, struct ext4_dir_entry *dirent);
+void ext4_dx_csum_set_test(struct inode *inode, struct ext4_dir_entry_2 *dirent);
 int ext4_dx_csum_verify_test(struct inode *inode,
-			     struct ext4_dir_entry *dirent);
+			     struct ext4_dir_entry_2 *dirent);
 struct dx_frame *dx_probe_test(struct ext4_filename *fname, struct inode *dir,
 			       struct dx_hash_info *hinfo,
 			       struct dx_frame *frame_in);

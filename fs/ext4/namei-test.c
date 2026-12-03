@@ -670,26 +670,26 @@ static void test_namei_dx_helpers_and_csum(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, dx_get_hash(entries + 1), 0x80001234U);
 	KUNIT_EXPECT_EQ(test, dx_get_block(entries + 1), 2U);
 
-	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry *)root_bh->b_data);
+	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)root_bh->b_data);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)root_bh->b_data), 1);
+				(struct ext4_dir_entry_2 *)root_bh->b_data), 1);
 
 	/* Corrupt hash -> csum verify fails */
 	dx_set_hash(entries + 1, 0x80001235U);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)root_bh->b_data), 0);
+				(struct ext4_dir_entry_2 *)root_bh->b_data), 0);
 	dx_set_hash(entries + 1, 0x80001234U);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)root_bh->b_data), 1);
+				(struct ext4_dir_entry_2 *)root_bh->b_data), 1);
 
 	/* Overflow limit -> no space for csum fails */
 	dx_set_limit(entries, 200);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)root_bh->b_data), 0);
+				(struct ext4_dir_entry_2 *)root_bh->b_data), 0);
 
 	/* Set up a valid dx_node in node_bh */
 	node = (struct dx_node *)node_bh->b_data;
@@ -700,16 +700,16 @@ static void test_namei_dx_helpers_and_csum(struct kunit *test)
 	dx_set_hash(node->entries + 1, 0x40000000U);
 	dx_set_block(node->entries + 1, 4);
 
-	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry *)node_bh->b_data);
+	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)node_bh->b_data);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)node_bh->b_data), 1);
+				(struct ext4_dir_entry_2 *)node_bh->b_data), 1);
 
 	/* Corrupt fake.rec_len -> get_dx_countlimit returns NULL */
 	node->fake.rec_len = ext4_rec_len_to_disk(12, TEST_BLK_SIZE);
 	KUNIT_EXPECT_EQ(test,
 			ext4_dx_csum_verify_test(dir,
-				(struct ext4_dir_entry *)node_bh->b_data), 0);
+				(struct ext4_dir_entry_2 *)node_bh->b_data), 0);
 }
 
 /*
@@ -861,7 +861,7 @@ static void test_namei_read_dirblock(struct kunit *test)
 			     dx_root_limit(dir, sizeof(struct dx_root_info)));
 		dx_set_count(root->entries, 1);
 		dx_set_block(root->entries, 1);
-		ext4_dx_csum_set_test(dir, (struct ext4_dir_entry *)bh->b_data);
+		ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)bh->b_data);
 		if (p->id == RDB_BAD_INDEX_CSUM)
 			dx_set_block(root->entries, 99);
 		clear_buffer_verified(bh);
@@ -1635,7 +1635,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 			dx_set_hash(root->entries + i, (u32)i * 0x02000000U);
 		dx_set_block(root->entries + i, 1);
 	}
-	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry *)bh0->b_data);
+	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)bh0->b_data);
 
 	/* Fill leaf block 1 completely so adding one more entry splits it */
 	KUNIT_ASSERT_EQ(test,
@@ -1703,7 +1703,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 			dx_set_block(node->entries + i, 1);
 		}
 		ext4_dx_csum_set_test(dir,
-				      (struct ext4_dir_entry *)bh2->b_data);
+				      (struct ext4_dir_entry_2 *)bh2->b_data);
 
 		/* Refill leaf block 1 to capacity */
 		for (i = 60; i < 120; i++) {
@@ -1744,7 +1744,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 			dx_set_block(root->entries + i, 2);
 		}
 		ext4_dx_csum_set_test(dir,
-				      (struct ext4_dir_entry *)bh0->b_data);
+				      (struct ext4_dir_entry_2 *)bh0->b_data);
 		init_mock_dentry(&child_dentry, &parent_dentry,
 				 "max_level_enospc", file1, &ctx->sb);
 		KUNIT_EXPECT_EQ(test,
@@ -1759,7 +1759,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 		dx_set_count(root->entries, 1);
 		dx_set_block(root->entries + 0, 2);
 		ext4_dx_csum_set_test(dir,
-				      (struct ext4_dir_entry *)bh0->b_data);
+				      (struct ext4_dir_entry_2 *)bh0->b_data);
 		init_mock_dentry(&child_dentry, &parent_dentry,
 				 "interior_node_split", file1, &ctx->sb);
 		KUNIT_ASSERT_EQ(test,
@@ -1775,7 +1775,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 	 *    EXT4_INODE_INDEX and returns -EFSCORRUPTED.
 	 */
 	root->info.hash_version = 99;
-	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry *)bh0->b_data);
+	ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)bh0->b_data);
 	init_mock_dentry(&child_dentry, &parent_dentry, "after_corrupt",
 			 file1, &ctx->sb);
 	KUNIT_EXPECT_EQ(test,
