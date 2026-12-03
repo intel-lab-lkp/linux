@@ -824,6 +824,15 @@ int smcr_link_init(struct smc_link_group *lgr, struct smc_link *lnk,
 		lnk->wr_rx_sge_cnt = 1;
 		lnk->wr_rx_buflen = SMC_WR_BUF_SIZE;
 	}
+	/* peer_qpn, peer_psn and peer_mtu come from the peer's CLC CONFIRM and
+	 * are filled later by smc_link_save_peer_info(). The gid and the mac are
+	 * already in ini here, and smc_link_save_peer_info() copies them from the
+	 * same fields, so this changes when they become valid and not what they
+	 * hold. The add-link callers pass a zeroed ini and overwrite both in
+	 * smc_llc_save_add_link_info() straight after.
+	 */
+	memcpy(lnk->peer_gid, ini->peer_gid, SMC_GID_SIZE);
+	memcpy(lnk->peer_mac, ini->peer_mac, sizeof(lnk->peer_mac));
 	get_device(&lnk->smcibdev->ibdev->dev);
 	atomic_inc(&lnk->smcibdev->lnk_cnt);
 	refcount_set(&lnk->refcnt, 1); /* link refcnt is set to 1 */
