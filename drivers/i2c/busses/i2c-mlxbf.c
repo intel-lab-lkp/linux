@@ -772,6 +772,12 @@ mlxbf_i2c_smbus_start_transaction(struct mlxbf_i2c_priv *priv,
 		 * than once?
 		 */
 		if (flags & MLXBF_I2C_F_READ) {
+			if (!operation->length ||
+			    operation->length > MLXBF_I2C_MASTER_DATA_DESC_SIZE ||
+			    !operation->buffer) {
+				ret = -EINVAL;
+				goto out_unlock;
+			}
 			read_en = 1;
 			/* Subtract 1 as required by HW. */
 			read_len = operation->length - 1;
@@ -2039,6 +2045,8 @@ static s32 mlxbf_i2c_smbus_xfer(struct i2c_adapter *adap, u16 addr,
 
 	switch (size) {
 	case I2C_SMBUS_QUICK:
+		if (read)
+			return -EOPNOTSUPP;
 		mlxbf_i2c_smbus_quick_command(&request, read);
 		dev_dbg(&adap->dev, "smbus quick, slave 0x%02x\n", addr);
 		break;
