@@ -248,7 +248,8 @@ static int ti_sci_pm_domain_probe(struct platform_device *pdev)
 						   "#power-domain-cells",
 						   index, &args)) {
 
-			if (args.args_count >= 1 && args.np == dev->of_node) {
+			if (args.args_count >= 1 && args.np == dev->of_node &&
+			    args.args[0] != U32_MAX) {
 				bool is_on;
 
 				of_node_put(args.np);
