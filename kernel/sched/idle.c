@@ -171,6 +171,7 @@ static void idle_call_stop_or_retain_tick(bool stop_tick)
 
 /**
  * cpuidle_idle_call - the main idle function
+ * @stop_tick: whether to stop the scheduler tick before entering idle
  *
  * NOTE: no locks or semaphores should be used here
  *
