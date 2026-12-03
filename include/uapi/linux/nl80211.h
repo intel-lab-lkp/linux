@@ -2460,11 +2460,12 @@ enum nl80211_commands {
  *	excluding the Authentication algorithm number, i.e., starting at the
  *	Authentication transaction sequence number field. It is used with
  *	authentication algorithms that need special fields to be added into
- *	the frames (SAE and FILS). Currently, only the SAE cases use the
- *	initial two fields (Authentication transaction sequence number and
- *	Status code). However, those fields are included in the attribute data
- *	for all authentication algorithms to keep the attribute definition
- *	consistent.
+ *	the frames (SAE and FILS) or that carry Extended Length elements
+ *	(e.g., the PQC Parameter element with FT). Currently, only the SAE
+ *	cases use the initial two fields (Authentication transaction sequence
+ *	number and Status code). However, those fields are included in the
+ *	attribute data for all authentication algorithms to keep the attribute
+ *	definition consistent.
  *
  * @NL80211_ATTR_VHT_CAPABILITY: VHT Capability information element (from
  *	association request when used with NL80211_CMD_NEW_STATION)
@@ -3201,7 +3202,9 @@ enum nl80211_commands {
  *	the 1 MHz primary subchannel within that 2 MHz primary.
  *
  * @NL80211_ATTR_EPP_PEER: A flag attribute to indicate if the peer is an EPP
- *	STA. Used with %NL80211_CMD_NEW_STA and %NL80211_CMD_ADD_LINK_STA
+ *	STA. Used with %NL80211_CMD_NEW_STA and %NL80211_CMD_ADD_LINK_STA. Also
+ *	used with %NL80211_CMD_AUTHENTICATE for FT authentication to indicate
+ *	that the following reassociation is encrypted.
  *
  * @NL80211_ATTR_UHR_CAPABILITY: UHR Capability information element (from
  *	association request when used with NL80211_CMD_NEW_STATION). Can be set

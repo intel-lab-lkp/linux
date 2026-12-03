@@ -13414,7 +13414,8 @@ static int nl80211_authenticate(struct sk_buff *skb, struct genl_info *info)
 		    auth_type != NL80211_AUTHTYPE_FILS_SK_PFS &&
 		    auth_type != NL80211_AUTHTYPE_FILS_PK &&
 		    auth_type != NL80211_AUTHTYPE_EPPKE &&
-		    auth_type != NL80211_AUTHTYPE_IEEE8021X)
+		    auth_type != NL80211_AUTHTYPE_IEEE8021X &&
+		    auth_type != NL80211_AUTHTYPE_FT)
 			return -EINVAL;
 		req.auth_data = nla_data(info->attrs[NL80211_ATTR_AUTH_DATA]);
 		req.auth_data_len = nla_len(info->attrs[NL80211_ATTR_AUTH_DATA]);
@@ -13428,6 +13429,17 @@ static int nl80211_authenticate(struct sk_buff *skb, struct genl_info *info)
 	 */
 	if (local_state_change)
 		return 0;
+
+	if (info->attrs[NL80211_ATTR_EPP_PEER]) {
+		if (auth_type != NL80211_AUTHTYPE_FT)
+			return -EINVAL;
+
+		if (!wiphy_ext_feature_isset(&rdev->wiphy,
+					     NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION))
+			return -EOPNOTSUPP;
+
+		req.epp_peer = true;
+	}
 
 	req.auth_type = auth_type;
 	req.key = key.p.key;
