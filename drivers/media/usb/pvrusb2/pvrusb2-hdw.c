@@ -2665,7 +2665,7 @@ void pvr2_hdw_destroy(struct pvr2_hdw *hdw)
 {
 	if (!hdw) return;
 	pvr2_trace(PVR2_TRACE_INIT,"pvr2_hdw_destroy: hdw=%p",hdw);
-	flush_work(&hdw->workpoll);
+	disable_work_sync(&hdw->workpoll);
 	timer_shutdown_sync(&hdw->quiescent_timer);
 	timer_shutdown_sync(&hdw->decoder_stabilization_timer);
 	timer_shutdown_sync(&hdw->encoder_run_timer);
