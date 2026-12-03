@@ -5489,7 +5489,7 @@ lpfc_bsg_get_ras_fwlog(struct bsg_job *job)
 	rd_offset = ras_req->read_offset;
 
 	/* Allocate memory to read fw log*/
-	fwlog_buff = vmalloc(ras_req->read_size);
+	fwlog_buff = vzalloc(ras_req->read_size);
 	if (!fwlog_buff) {
 		rc = -ENOMEM;
 		goto ras_job_error;
