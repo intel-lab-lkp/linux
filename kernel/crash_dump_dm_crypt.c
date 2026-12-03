@@ -249,6 +249,7 @@ static void config_key_release(struct config_item *item)
 {
 	struct config_key *config_key = to_config_key(item);
 
+	kfree(config_key->description);
 	mutex_destroy(&config_key->lock);
 	kfree(config_key);
 	key_count--;
