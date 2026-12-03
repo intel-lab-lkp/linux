@@ -421,10 +421,7 @@ void intel_hfi_online(unsigned int cpu)
 	if (!hfi_instances)
 		return;
 
-	/*
-	 * Link @cpu to the HFI instance of its package. It does not
-	 * matter whether the instance has been initialized.
-	 */
+	/* Find the HFI instance of @cpu's package. */
 	info = &per_cpu(hfi_cpu_info, cpu);
 	pkg_id = topology_logical_package_id(cpu);
 	hfi_instance = info->hfi_instance;
@@ -433,7 +430,6 @@ void intel_hfi_online(unsigned int cpu)
 			return;
 
 		hfi_instance = &hfi_instances[pkg_id];
-		info->hfi_instance = hfi_instance;
 	}
 
 	init_hfi_cpu_index(info);
@@ -477,6 +473,7 @@ void intel_hfi_online(unsigned int cpu)
 	raw_spin_lock_init(&hfi_instance->event_lock);
 
 enable:
+	info->hfi_instance = hfi_instance;
 	cpumask_set_cpu(cpu, hfi_instance->cpus);
 
 	/*
@@ -495,6 +492,7 @@ unlock:
 free_hw_table:
 	free_pages_exact(hfi_instance->hw_table,
 			 hfi_features.nr_table_pages << PAGE_SHIFT);
+	hfi_instance->hw_table = NULL;
 	goto unlock;
 }
 
@@ -601,7 +599,7 @@ static void hfi_syscore_resume(void *data)
 	struct hfi_instance *hfi_instance = info->hfi_instance;
 
 	/* No locking needed. There is no concurrency with CPU online. */
-	if (hfi_clients_nr > 0)
+	if (hfi_instance && hfi_clients_nr > 0)
 		hfi_enable_instance(hfi_instance);
 }
 
