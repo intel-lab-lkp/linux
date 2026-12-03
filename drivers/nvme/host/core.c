@@ -983,30 +983,54 @@ static inline blk_status_t nvme_setup_write_zeroes(struct nvme_ns *ns,
 	return BLK_STS_OK;
 }
 
-/*
- * NVMe does not support a dedicated command to issue an atomic write. A write
- * which does adhere to the device atomic limits will silently be executed
- * non-atomically. The request issuer should ensure that the write is within
- * the queue atomic writes limits, but just validate this in case it is not.
- */
-static bool nvme_valid_atomic_write(struct request *req)
+static bool nvme_atomic_write_fits(struct request_queue *q, sector_t sector,
+				   unsigned int bytes)
 {
-	struct request_queue *q = req->q;
 	u32 boundary_bytes = queue_atomic_write_boundary_bytes(q);
 
-	if (blk_rq_bytes(req) > queue_atomic_write_unit_max_bytes(q))
+	if (bytes > queue_atomic_write_unit_max_bytes(q))
 		return false;
 
 	if (boundary_bytes) {
 		u64 mask = boundary_bytes - 1, imask = ~mask;
-		u64 start = blk_rq_pos(req) << SECTOR_SHIFT;
-		u64 end = start + blk_rq_bytes(req) - 1;
+		u64 start = sector << SECTOR_SHIFT;
+		u64 end = start + bytes - 1;
 
 		/* If greater then must be crossing a boundary */
-		if (blk_rq_bytes(req) > boundary_bytes)
+		if (bytes > boundary_bytes)
 			return false;
 
 		if ((start & imask) != (end & imask))
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * NVMe has two atomicity modes, Single (SAM) and Multiple (MAM), and neither
+ * has a dedicated command to issue an atomic write. In SAM, a write which does
+ * not adhere to the device atomic limits will silently be executed
+ * non-atomically. In MAM, such a write is executed atomically within each
+ * atomic boundary window, but not as a whole. The request issuer should ensure
+ * that the write is within the queue atomic writes limits, but just validate
+ * this in case it is not.
+ *
+ * In MAM a request may carry several merged atomic writes, one per bio. Such
+ * a request may exceed the limits as a whole, so validate each bio instead.
+ */
+static bool nvme_valid_atomic_write(struct request *req)
+{
+	struct request_queue *q = req->q;
+	struct bio *bio;
+
+	if (!(q->limits.features & BLK_FEAT_ATOMIC_WRITE_MULTI))
+		return nvme_atomic_write_fits(q, blk_rq_pos(req),
+					      blk_rq_bytes(req));
+
+	__rq_for_each_bio(bio, req) {
+		if (!nvme_atomic_write_fits(q, bio->bi_iter.bi_sector,
+					    bio->bi_iter.bi_size))
 			return false;
 	}
 
@@ -2039,11 +2063,23 @@ static void nvme_configure_metadata(struct nvme_ctrl *ctrl,
 	}
 }
 
+/*
+ * NVM Command Set specification, section 2.1.4.5, since revision 1.1: a
+ * namespace in Multiple Atomicity Mode that reports its own atomic parameters
+ * set these four alike.
+ */
+static bool nvme_mam_compliant(struct nvme_id_ns *id)
+{
+	return id->nabsn == id->nawun && id->nawun == id->nabspf &&
+	       id->nabspf == id->nawupf;
+}
 
 static u32 nvme_configure_atomic_write(struct nvme_ns *ns,
 		struct nvme_id_ns *id, struct queue_limits *lim, u32 bs)
 {
 	u32 atomic_bs, boundary = 0;
+
+	lim->features &= ~BLK_FEAT_ATOMIC_WRITE_MULTI;
 
 	/*
 	 * We do not support an offset for the atomic boundaries.
@@ -2058,6 +2094,18 @@ static u32 nvme_configure_atomic_write(struct nvme_ns *ns,
 		atomic_bs = (1 + le16_to_cpu(id->nawupf)) * bs;
 		if (id->nabspf)
 			boundary = (le16_to_cpu(id->nabspf) + 1) * bs;
+
+		if (id->nsfeat & NVME_NS_FEAT_MAM) {
+			if (nvme_mam_compliant(id))
+				lim->features |= BLK_FEAT_ATOMIC_WRITE_MULTI;
+			else
+				dev_warn(ns->ctrl->device,
+					 "nsid %u: inconsistent MAM parameters, ignoring (NABSN %u NAWUN %u NABSPF %u NAWUPF %u)\n",
+					 ns->head->ns_id, le16_to_cpu(id->nabsn),
+					 le16_to_cpu(id->nawun),
+					 le16_to_cpu(id->nabspf),
+					 le16_to_cpu(id->nawupf));
+		}
 	} else {
 		if (ns->ctrl->awupf)
 			dev_info_once(ns->ctrl->device,
@@ -2607,6 +2655,8 @@ static int nvme_update_ns_info(struct nvme_ns *ns, struct nvme_ns_info *info)
 		lim.physical_block_size = ns_lim->physical_block_size;
 		lim.io_min = ns_lim->io_min;
 		lim.io_opt = ns_lim->io_opt;
+		lim.features &= ~BLK_FEAT_ATOMIC_WRITE_MULTI;
+		lim.features |= ns_lim->features & BLK_FEAT_ATOMIC_WRITE_MULTI;
 		queue_limits_stack_bdev(&lim, ns->disk->part0, 0,
 					ns->head->disk->disk_name);
 		if (lim.features & BLK_FEAT_ZONED)
