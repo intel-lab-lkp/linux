@@ -145,15 +145,22 @@ static inline void dx_set_limit(struct dx_entry *entries, unsigned int value)
 	((struct dx_countlimit *)entries)->limit = cpu_to_le16(value);
 }
 
-static inline unsigned int dx_root_limit(struct inode *dir, unsigned int infosize)
+/*
+ * Number of dx_entry slots in an htree root block whose dx_entry array starts
+ * @entries_offset bytes into the block.  The offset depends on the length of
+ * '.' and '..', which can carry dirdata; for a root without dirdata it is
+ * offsetof(struct dx_root, entries).
+ */
+static inline unsigned int dx_root_limit(struct inode *dir,
+					 unsigned int entries_offset)
 {
-	unsigned int entry_space = dir->i_sb->s_blocksize -
-			ext4_dir_rec_len(1, NULL) -
-			ext4_dir_rec_len(2, NULL) - infosize;
+	unsigned int used = entries_offset;
 
 	if (ext4_has_feature_metadata_csum(dir->i_sb))
-		entry_space -= sizeof(struct dx_tail);
-	return entry_space / sizeof(struct dx_entry);
+		used += sizeof(struct dx_tail);
+	if (used >= dir->i_sb->s_blocksize)
+		return 0;
+	return (dir->i_sb->s_blocksize - used) / sizeof(struct dx_entry);
 }
 
 static inline unsigned int __dx_node_limit(struct inode *dir,

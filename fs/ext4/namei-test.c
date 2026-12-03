@@ -629,7 +629,7 @@ static void test_namei_dx_helpers_and_csum(struct kunit *test)
 	/* Check limits without METADATA_CSUM (1024B block) */
 	/* Root: (1024 - 12 - 12 - 8) / 8 = 124 */
 	KUNIT_EXPECT_EQ(test,
-			dx_root_limit(dir, sizeof(struct dx_root_info)), 124U);
+			dx_root_limit(dir, offsetof(struct dx_root, entries)), 124U);
 	/* Node: (1024 - 8) / 8 = 127 */
 	KUNIT_EXPECT_EQ(test, dx_node_limit(dir), 127U);
 
@@ -637,7 +637,7 @@ static void test_namei_dx_helpers_and_csum(struct kunit *test)
 	ctx->es.s_feature_ro_compat |=
 		cpu_to_le32(EXT4_FEATURE_RO_COMPAT_METADATA_CSUM);
 	KUNIT_EXPECT_EQ(test,
-			dx_root_limit(dir, sizeof(struct dx_root_info)), 123U);
+			dx_root_limit(dir, offsetof(struct dx_root, entries)), 123U);
 	KUNIT_EXPECT_EQ(test, dx_node_limit(dir), 126U);
 
 	/* Set up a valid dx_root in root_bh */
@@ -658,7 +658,7 @@ static void test_namei_dx_helpers_and_csum(struct kunit *test)
 	root->info.info_length = sizeof(struct dx_root_info);
 	root->info.hash_version = DX_HASH_HALF_MD4;
 	entries = root->entries;
-	dx_set_limit(entries, dx_root_limit(dir, sizeof(struct dx_root_info)));
+	dx_set_limit(entries, dx_root_limit(dir, offsetof(struct dx_root, entries)));
 	dx_set_count(entries, 2);
 	dx_set_block(entries + 0, 0xf0000001U); /* high 4 bits masked */
 	dx_set_hash(entries + 1, 0x80001234U);
@@ -858,7 +858,7 @@ static void test_namei_read_dirblock(struct kunit *test)
 		root->info.info_length = sizeof(struct dx_root_info);
 		root->info.hash_version = DX_HASH_HALF_MD4;
 		dx_set_limit(root->entries,
-			     dx_root_limit(dir, sizeof(struct dx_root_info)));
+			     dx_root_limit(dir, offsetof(struct dx_root, entries)));
 		dx_set_count(root->entries, 1);
 		dx_set_block(root->entries, 1);
 		ext4_dx_csum_set_test(dir, (struct ext4_dir_entry_2 *)bh->b_data);
@@ -1368,7 +1368,7 @@ static void setup_valid_dx_root(struct inode *dir, struct buffer_head *bh)
 	root->info.info_length = sizeof(struct dx_root_info);
 	root->info.hash_version = DX_HASH_HALF_MD4;
 	dx_set_limit(root->entries,
-		     dx_root_limit(dir, sizeof(struct dx_root_info)));
+		     dx_root_limit(dir, offsetof(struct dx_root, entries)));
 	dx_set_count(root->entries, 2);
 	dx_set_block(root->entries + 0, 1);
 	dx_set_hash(root->entries + 1, 0x80000000U);
@@ -1626,7 +1626,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 
 	setup_valid_dx_root(dir, bh0);
 	root = (struct dx_root *)bh0->b_data;
-	root_limit = dx_root_limit(dir, sizeof(struct dx_root_info));
+	root_limit = dx_root_limit(dir, offsetof(struct dx_root, entries));
 	dx_set_limit(root->entries, root_limit);
 	dx_set_count(root->entries, root_limit);
 	/* Point every index entry at leaf block 1 in ascending hash order */
