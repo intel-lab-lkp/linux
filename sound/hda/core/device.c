@@ -219,27 +219,34 @@ EXPORT_SYMBOL_GPL(snd_hdac_codec_modalias);
  * @nid: NID to encode
  * @verb: verb to encode
  * @parm: parameter to encode
+ * @cmd: pointer to store the encoded command.
  *
- * Return an encoded command verb or -1 for error.
+ * Return 0 on success, or a negative error code.
+ * The encoded command is stored in @cmd.
  */
-static unsigned int snd_hdac_make_cmd(struct hdac_device *codec, hda_nid_t nid,
-				      unsigned int verb, unsigned int parm)
+static int snd_hdac_make_cmd(struct hdac_device *codec, hda_nid_t nid,
+			     unsigned int verb, unsigned int parm,
+			     unsigned int *cmd)
 {
 	u32 val, addr;
+
+	if (!cmd)
+		return -EINVAL;
 
 	addr = codec->addr;
 	if ((addr & ~0xf) || (nid & ~0x7f) ||
 	    (verb & ~0xfff) || (parm & ~0xffff)) {
 		dev_err(&codec->dev, "out of range cmd %x:%x:%x:%x\n",
 			addr, nid, verb, parm);
-		return -1;
+		return -EINVAL;
 	}
 
 	val = addr << 28;
 	val |= (u32)nid << 20;
 	val |= verb << 8;
 	val |= parm;
-	return val;
+	*cmd = val;
+	return 0;
 }
 
 /**
@@ -276,7 +283,12 @@ int snd_hdac_exec_verb(struct hdac_device *codec, unsigned int cmd,
 int snd_hdac_read(struct hdac_device *codec, hda_nid_t nid,
 		  unsigned int verb, unsigned int parm, unsigned int *res)
 {
-	unsigned int cmd = snd_hdac_make_cmd(codec, nid, verb, parm);
+	unsigned int cmd;
+	int err;
+
+	err = snd_hdac_make_cmd(codec, nid, verb, parm, &cmd);
+	if (err)
+		return err;
 
 	return snd_hdac_exec_verb(codec, cmd, 0, res);
 }
@@ -1048,22 +1060,30 @@ bool snd_hdac_is_supported_format(struct hdac_device *codec, hda_nid_t nid,
 }
 EXPORT_SYMBOL_GPL(snd_hdac_is_supported_format);
 
-static unsigned int codec_read(struct hdac_device *hdac, hda_nid_t nid,
-			int flags, unsigned int verb, unsigned int parm)
+static int codec_read(struct hdac_device *hdac, hda_nid_t nid,
+			int flags, unsigned int verb, unsigned int parm,
+			unsigned int *res)
 {
-	unsigned int cmd = snd_hdac_make_cmd(hdac, nid, verb, parm);
-	unsigned int res;
+	unsigned int cmd;
+	int err;
 
-	if (snd_hdac_exec_verb(hdac, cmd, flags, &res))
-		return -1;
+	err = snd_hdac_make_cmd(hdac, nid, verb, parm, &cmd);
+	if (err)
+		return err;
 
-	return res;
+	return snd_hdac_exec_verb(hdac, cmd, flags, res);
+
 }
 
 static int codec_write(struct hdac_device *hdac, hda_nid_t nid,
 			int flags, unsigned int verb, unsigned int parm)
 {
-	unsigned int cmd = snd_hdac_make_cmd(hdac, nid, verb, parm);
+	int err;
+	unsigned int cmd;
+
+	err = snd_hdac_make_cmd(hdac, nid, verb, parm, &cmd);
+	if (err)
+		return err;
 
 	return snd_hdac_exec_verb(hdac, cmd, flags, NULL);
 }
@@ -1075,15 +1095,23 @@ static int codec_write(struct hdac_device *hdac, hda_nid_t nid,
  * @flags: optional bit flags
  * @verb: the verb to send
  * @parm: the parameter for the verb
+ * @res: pointer to store the codec response
  *
  * Send a single command and read the corresponding response.
  *
- * Returns the obtained response value, or -1 for an error.
+ * Returns 0 on success, or a negative error code.
  */
 int snd_hdac_codec_read(struct hdac_device *hdac, hda_nid_t nid,
-			int flags, unsigned int verb, unsigned int parm)
+			int flags, unsigned int verb, unsigned int parm,
+			unsigned int *res)
 {
-	return codec_read(hdac, nid, flags, verb, parm);
+	int err;
+
+	err = codec_read(hdac, nid, flags, verb, parm, res);
+	if (err < 0)
+		return err;
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(snd_hdac_codec_read);
 
@@ -1145,8 +1173,11 @@ unsigned int snd_hdac_sync_power_state(struct hdac_device *codec,
 	unsigned int state, actual_state, count;
 
 	for (count = 0; count < 500; count++) {
-		state = snd_hdac_codec_read(codec, nid, 0,
-				AC_VERB_GET_POWER_STATE, 0);
+		if (snd_hdac_codec_read(codec, nid, 0,
+				AC_VERB_GET_POWER_STATE, 0, &state)) {
+			msleep(20);
+			break;
+		}
 		if (state & AC_PWRST_ERROR) {
 			msleep(20);
 			break;
