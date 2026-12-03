@@ -3277,8 +3277,10 @@ int smc_ioctl(struct socket *sock, unsigned int cmd,
 		} else {
 			smc_curs_copy(&cons, &conn->local_tx_ctrl.cons, conn);
 			smc_curs_copy(&urg, &conn->urg_curs, conn);
-			answ = smc_curs_diff(conn->rmb_desc->len,
-					     &cons, &urg) == 1;
+			answ = (conn->urg_state == SMC_URG_VALID ||
+				conn->urg_rx_skip_pend) &&
+			       smc_curs_sdiff(conn->rmb_desc->len,
+					      &cons, &urg) == 1;
 		}
 		break;
 	default:
