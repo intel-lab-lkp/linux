@@ -38,6 +38,7 @@ struct imsic_local_priv {
 #ifdef CONFIG_SMP
 	/* Local timer for synchronization */
 	struct timer_list			timer;
+	bool					started;
 #endif
 
 	/* Local vector table */
