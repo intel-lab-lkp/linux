@@ -608,6 +608,12 @@ static struct mbox_chan *tegra_hsp_db_xlate(struct mbox_controller *mbox,
 
 	spin_lock_irqsave(&hsp->lock, flags);
 
+	/* A failed startup has no live client and may be retried. */
+	if (channel->chan && channel->chan->cl) {
+		spin_unlock_irqrestore(&hsp->lock, flags);
+		return ERR_PTR(-EBUSY);
+	}
+
 	for (i = 0; i < mbox->num_chans; i++) {
 		chan = &mbox->chans[i];
 		if (!chan->con_priv) {
