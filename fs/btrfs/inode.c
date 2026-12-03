@@ -4644,8 +4644,8 @@ static noinline int may_destroy_subvol(struct btrfs_root *root)
 				  key.objectid);
 			return ret;
 		}
-		btrfs_release_path(path);
 	}
+	btrfs_release_path(path);
 
 	key.objectid = btrfs_root_id(root);
 	key.type = BTRFS_ROOT_REF_KEY;
