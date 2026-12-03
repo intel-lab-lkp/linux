@@ -260,8 +260,8 @@ static void ghes_ack_error(struct acpi_hest_generic_v2 *gv2)
 	if (rc)
 		return;
 
-	val &= gv2->read_ack_preserve << gv2->read_ack_register.bit_offset;
-	val |= gv2->read_ack_write    << gv2->read_ack_register.bit_offset;
+	val &= gv2->read_ack_preserve;
+	val |= gv2->read_ack_write;
 
 	apei_write(val, &gv2->read_ack_register);
 }
