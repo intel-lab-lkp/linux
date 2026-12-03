@@ -505,22 +505,42 @@ static void xe_migrate_prepare_vm(struct xe_tile *tile, struct xe_migrate *m,
 			level++;
 		}
 		if (xe->info.has_usm) {
+			u64 usm_pt_ofs;
+			u32 usm_pde_slot, usm_pte;
+
 			xe_tile_assert(tile, xe_bo_size(batch) == SZ_1M);
 
 			batch = tile->primary_gt->usm.bb_pool->bo;
-			m->usm_batch_base_ofs = m->batch_base_ofs + SZ_1M;
-			xe_tile_assert(tile, xe_bo_size(batch) == SZ_512K);
+			xe_tile_assert(tile, xe_bo_size(batch) == SZ_2M);
 
-			for (i = 0; i < xe_bo_size(batch);
+			/*
+			 * The usm batch pool is a full 2M and no longer fits in
+			 * the shared level-0 pagetable alongside the kernel
+			 * batch pool. Map it through a dedicated level-0
+			 * pagetable (reusing an otherwise unused pt_bo page, as
+			 * the vram identity map pages are only consumed on
+			 * DGFX) and point a single reserved 2M PDE at it,
+			 * mirroring the large_page_copy reservation below.
+			 */
+			usm_pt_ofs = xe_bo_size(bo) - 2 * XE_PAGE_SIZE;
+			for (i = 0, usm_pte = 0; i < xe_bo_size(batch);
 			     i += vm->flags & XE_VM_FLAG_64K ? XE_64K_PAGE_SIZE :
-			     XE_PAGE_SIZE) {
+			     XE_PAGE_SIZE, usm_pte++) {
 				entry = vm->pt_ops->pte_encode_bo(batch, i,
 								  pat_index, 0);
 
-				xe_map_wr(xe, &bo->vmap, map_ofs + level * 8, u64,
-					  entry);
-				level++;
+				xe_map_wr(xe, &bo->vmap,
+					  usm_pt_ofs + usm_pte * 8, u64, entry);
 			}
+
+			usm_pde_slot = NUM_PT_SLOTS - 1;
+			xe_tile_assert(tile,
+				       usm_pde_slot > map_ofs / XE_PAGE_SIZE);
+			entry = vm->pt_ops->pde_encode_bo(bo, usm_pt_ofs);
+			xe_map_wr(xe, &bo->vmap, map_ofs + XE_PAGE_SIZE +
+				  usm_pde_slot * 8, u64, entry);
+			m->usm_batch_base_ofs = (u64)usm_pde_slot <<
+				xe_pt_shift(1);
 		}
 	} else {
 		u64 batch_addr = xe_bo_addr(batch, 0, XE_PAGE_SIZE);
