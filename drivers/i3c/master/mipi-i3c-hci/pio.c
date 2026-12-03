@@ -118,6 +118,13 @@
 					 STAT_LATENCY_ERRORS | \
 					 STAT_PROG_ERRORS)
 
+void mipi_i3c_hci_pio_clr_tx_start_thld(struct i3c_hci *hci)
+{
+	u32 val = pio_reg_read(DATA_BUFFER_THLD_CTRL);
+
+	pio_reg_write(DATA_BUFFER_THLD_CTRL, val & ~DATA_TX_START_THLD);
+}
+
 struct hci_pio_dev_ibi_data {
 	struct i3c_generic_ibi_pool *pool;
 	unsigned int max_len;
