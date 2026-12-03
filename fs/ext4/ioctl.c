@@ -1479,6 +1479,8 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 			~le32_to_cpu(es->s_feature_ro_compat);
 		if (params->set_feature_incompat_mask &
 		    EXT4_FEATURE_INCOMPAT_CASEFOLD) {
+			if (!IS_ENABLED(CONFIG_UNICODE))
+				return -EINVAL;
 			enabling_casefold = 1;
 			if (!(params->set_flags & EXT4_TUNE_FL_ENCODING)) {
 				params->encoding = EXT4_ENC_UTF8_12_1;
@@ -1539,6 +1541,7 @@ static int ext4_ioctl_set_tune_sb(struct file *filp,
 	struct super_block *sb = file_inode(filp)->i_sb;
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	int ret;
+	bool enabling_casefold;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
@@ -1550,11 +1553,39 @@ static int ext4_ioctl_set_tune_sb(struct file *filp,
 	if (ret)
 		return ret;
 
+	enabling_casefold = (params.set_flags & EXT4_TUNE_FL_EDIT_FEATURES) &&
+		(params.set_feature_incompat_mask &
+		 EXT4_FEATURE_INCOMPAT_CASEFOLD) &&
+		!ext4_has_feature_casefold(sb);
+
 	ret = mnt_want_write_file(filp);
 	if (ret)
 		return ret;
 
+	/* A failed utf8_load() after commit leaves an unmountable fs. */
+	if (enabling_casefold && !READ_ONCE(sb->s_encoding)) {
+		ret = ext4_encoding_probe(sb, params.encoding);
+		if (ret) {
+			mnt_drop_write_file(filp);
+			return ret;
+		}
+	}
+
 	ret = ext4_update_superblocks_fn(sb, ext4_sb_setparams, &params);
+
+	/* Serialise concurrent callers: only one unicode_map may load. */
+	if (ret == 0 && enabling_casefold) {
+		static DEFINE_MUTEX(casefold_enable_lock);
+
+		mutex_lock(&casefold_enable_lock);
+		ret = ext4_encoding_init(sb, sbi->s_es);
+		mutex_unlock(&casefold_enable_lock);
+		if (ret)
+			ext4_msg(sb, KERN_ERR,
+				 "runtime tune_sb: encoding_init failed (%d)",
+				 ret);
+	}
+
 	mnt_drop_write_file(filp);
 
 	if (params.set_flags & EXT4_TUNE_FL_DEF_HASH_ALG)

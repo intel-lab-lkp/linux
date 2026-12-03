@@ -2055,9 +2055,8 @@ static const struct ext4_sb_encodings {
 };
 
 static const struct ext4_sb_encodings *
-ext4_sb_read_encoding(const struct ext4_super_block *es)
+ext4_sb_read_encoding(__u16 magic)
 {
-	__u16 magic = le16_to_cpu(es->s_encoding);
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(ext4_sb_encoding_map); i++)
@@ -4737,16 +4736,16 @@ static int ext4_inode_info_init(struct super_block *sb,
 }
 
 #if IS_ENABLED(CONFIG_UNICODE)
-static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
+int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
 {
 	const struct ext4_sb_encodings *encoding_info;
 	struct unicode_map *encoding;
 	__u16 encoding_flags = le16_to_cpu(es->s_encoding_flags);
 
-	if (!ext4_has_feature_casefold(sb) || sb->s_encoding)
+	if (!ext4_has_feature_casefold(sb) || READ_ONCE(sb->s_encoding))
 		return 0;
 
-	encoding_info = ext4_sb_read_encoding(es);
+	encoding_info = ext4_sb_read_encoding(le16_to_cpu(es->s_encoding));
 	if (!encoding_info) {
 		ext4_msg(sb, KERN_ERR,
 			"Encoding requested by superblock is unknown");
@@ -4765,6 +4764,7 @@ static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *e
 			encoding_flags);
 		return -EINVAL;
 	}
+
 	ext4_msg(sb, KERN_INFO,"Using encoding defined by superblock: "
 		"%s-%u.%u.%u with flags 0x%hx", encoding_info->name,
 		unicode_major(encoding_info->version),
@@ -4772,14 +4772,36 @@ static int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *e
 		unicode_rev(encoding_info->version),
 		encoding_flags);
 
-	sb->s_encoding = encoding;
-	sb->s_encoding_flags = encoding_flags;
+	/* Order wrt utf8_load() stores inside *encoding */
+	smp_store_release(&sb->s_encoding, encoding);
+	WRITE_ONCE(sb->s_encoding_flags, encoding_flags);
 
 	return 0;
 }
-#else
-static inline int ext4_encoding_init(struct super_block *sb, struct ext4_super_block *es)
+
+int ext4_encoding_probe(struct super_block *sb, __u16 encoding_id)
 {
+	const struct ext4_sb_encodings *encoding_info;
+	struct unicode_map *encoding;
+
+	encoding_info = ext4_sb_read_encoding(encoding_id);
+	if (!encoding_info) {
+		ext4_msg(sb, KERN_ERR, "Encoding requested by tune_sb is unknown");
+		return -EINVAL;
+	}
+
+	encoding = utf8_load(encoding_info->version);
+	if (IS_ERR(encoding)) {
+		ext4_msg(sb, KERN_ERR,
+			 "casefold charset %s-%u.%u.%u not supported",
+			 encoding_info->name,
+			 unicode_major(encoding_info->version),
+			 unicode_minor(encoding_info->version),
+			 unicode_rev(encoding_info->version));
+		return -EINVAL;
+	}
+
+	utf8_unload(encoding);
 	return 0;
 }
 #endif

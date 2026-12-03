@@ -1211,9 +1211,12 @@ int ext4_fname_setup_ci_filename(struct inode *dir, const struct qstr *iname,
 	struct qstr *cf_name = &name->cf_name;
 	unsigned char *buf;
 	struct dx_hash_info *hinfo = &name->hinfo;
+	const struct unicode_map *um;
 	int len;
 
+	um = READ_ONCE(dir->i_sb->s_encoding);
 	if (!IS_CASEFOLDED(dir) ||
+	    !um ||
 	    (IS_ENCRYPTED(dir) && !fscrypt_has_encryption_key(dir))) {
 		cf_name->name = NULL;
 		return 0;
@@ -1223,7 +1226,7 @@ int ext4_fname_setup_ci_filename(struct inode *dir, const struct qstr *iname,
 	if (!buf)
 		return -ENOMEM;
 
-	len = utf8_casefold(dir->i_sb->s_encoding, iname, buf, EXT4_NAME_LEN);
+	len = utf8_casefold(um, iname, buf, EXT4_NAME_LEN);
 	if (len <= 0) {
 		kfree(buf);
 		buf = NULL;
@@ -1266,6 +1269,7 @@ static bool ext4_match(struct inode *parent,
 
 #if IS_ENABLED(CONFIG_UNICODE)
 	if (IS_CASEFOLDED(parent) &&
+	    READ_ONCE(parent->i_sb->s_encoding) &&
 	    (!IS_ENCRYPTED(parent) || fscrypt_has_encryption_key(parent))) {
 		/*
 		 * Just checking IS_ENCRYPTED(parent) below is not
