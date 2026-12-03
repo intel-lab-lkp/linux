@@ -9,14 +9,14 @@
 
 /* Port Status and Control (PORTSC) 5.4.8 */
 /* bit 0 - Current Connect Status */
-#define PORT_CONNECT	BIT(0)
+#define PORT_CCS	BIT(0)
 /* bit 1 - Port Enabled/Disabled */
-#define PORT_PE		BIT(1)
+#define PORT_PED	BIT(1)
 /* bit 2 - RsvdZ */
 /* bit 3 - Over-current Active */
-#define PORT_OC		BIT(3)
+#define PORT_OCA	BIT(3)
 /* bit 4 - Port Reset */
-#define PORT_RESET	BIT(4)
+#define PORT_PR		BIT(4)
 /*
  * bits 8:5 - Port Link State, by default '5'.
  * Reading gives the current link PM state of the port.
@@ -38,7 +38,7 @@
 /* Values 12-14 are Reserved */
 #define PLS_RESUME	15
 /* bit 9 - Port Power, see HCC_PPC */
-#define PORT_POWER	BIT(9)
+#define PORT_PP		BIT(9)
 /*
  * bits 13:10 - Port Speed
  * Values defined in xHCI specification 7.2.2.1.1:
@@ -65,7 +65,7 @@
 #define PIC_AMBER	1
 #define PIC_GREEN	2
 /* bit 16 - Port Link State Write Strobe, set this when changing link state */
-#define PORT_LINK_STROBE	BIT(16)
+#define PORT_LWS	BIT(16)
 /* bit 17 - Connect Status Change */
 #define PORT_CSC	BIT(17)
 /* bit 18 - Port Enabled/Disabled Change */
@@ -81,7 +81,7 @@
 /* bit 20 - Over-current Change */
 #define PORT_OCC	BIT(20)
 /* bit 21 - Port Reset Change */
-#define PORT_RC		BIT(21)
+#define PORT_PRC	BIT(21)
 /*
  * bit 22 - Port Link State Change, set on some port link state transitions:
  *  Transition				Reason
@@ -106,18 +106,18 @@
  */
 #define PORT_CAS	BIT(24)
 /* bit 25 - Wake on Connect Enable */
-#define PORT_WKCONN_E	BIT(25)
+#define PORT_WCE	BIT(25)
 /* bit 26 - Wake on Disconnect Enable */
-#define PORT_WKDISC_E	BIT(26)
+#define PORT_WDE	BIT(26)
 /* bit 27 - Wake on Over-current Enable */
-#define PORT_WKOC_E	BIT(27)
+#define PORT_WOE	BIT(27)
 /* bits 29:28 - RsvdZ */
 /* bit 30 - Device Removable, for USB 3.0 roothub emulation */
-#define PORT_DEV_REMOVE	BIT(30)
+#define PORT_DR		BIT(30)
 /* bit 31 - Warm Port Reset, complete when PORT_WRC is '1' */
-#define PORT_WR		BIT(31)
+#define PORT_WPR	BIT(31)
 #define PORT_CHANGE_MASK	(PORT_CSC | PORT_PEC | PORT_WRC | PORT_OCC | \
-				 PORT_RC | PORT_PLC | PORT_CEC)
+				 PORT_PRC | PORT_PLC | PORT_CEC)
 
 /* We mark duplicate entries with -1 */
 #define DUPLICATE_ENTRY ((u8)(-1))
@@ -169,9 +169,9 @@
  * Fields are only defined for eUSB2v2 ports (HCC2_E2V2C = 1),
  * otherwise the whole register is RsvdP.
  */
-/* bits 3:0 - Rx Data Rate (RDR) */
+/* bits 3:0 - Rx Data Rate */
 #define PORT_RDR_MASK           GENMASK(3, 0)
-/* bits 7:4 - Tx Data Rate (TDR) */
+/* bits 7:4 - Tx Data Rate */
 #define PORT_TDR_MASK           GENMASK(7, 4)
 /* bits 31:8 - RsvdP */
 
