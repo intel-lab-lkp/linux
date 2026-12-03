@@ -406,7 +406,6 @@ config CRYPTO_ARIA
 config CRYPTO_BLOWFISH
 	tristate "Blowfish"
 	select CRYPTO_ALGAPI
-	select CRYPTO_BLOWFISH_COMMON
 	help
 	  Blowfish cipher algorithm, by Bruce Schneier
 
@@ -415,12 +414,6 @@ config CRYPTO_BLOWFISH
 	  designed for use on "large microprocessors".
 
 	  See https://www.schneier.com/blowfish.html for further information.
-
-config CRYPTO_BLOWFISH_COMMON
-	tristate
-	help
-	  Common parts of the Blowfish cipher algorithm shared by the
-	  generic c and the assembler implementations.
 
 config CRYPTO_CAMELLIA
 	tristate "Camellia"
