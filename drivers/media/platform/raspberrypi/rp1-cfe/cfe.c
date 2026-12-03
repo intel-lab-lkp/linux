@@ -532,8 +532,10 @@ static void cfe_schedule_next_csi2_job(struct cfe_device *cfe)
 		if (!check_state(cfe, NODE_STREAMING, i))
 			continue;
 
-		buf = list_first_entry(&node->dma_queue, struct cfe_buffer,
-				       list);
+		buf = list_first_entry_or_null(&node->dma_queue,
+					       struct cfe_buffer, list);
+		if (WARN_ON(!buf))
+			continue;
 		node->next_frm = buf;
 		list_del(&buf->list);
 
@@ -565,8 +567,10 @@ static void cfe_schedule_next_pisp_job(struct cfe_device *cfe)
 		if (!check_state(cfe, NODE_STREAMING, i))
 			continue;
 
-		buf = list_first_entry(&node->dma_queue, struct cfe_buffer,
-				       list);
+		buf = list_first_entry_or_null(&node->dma_queue,
+					       struct cfe_buffer, list);
+		if (WARN_ON(!buf))
+			return;
 
 		trace_cfe_fe_schedule(node->id, &buf->vb.vb2_buf);
 
