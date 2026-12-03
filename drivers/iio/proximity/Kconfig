@@ -149,6 +149,17 @@ config SRF04
 	  To compile this driver as a module, choose M here: the
 	  module will be called srf04.
 
+config STHS34PF80
+	tristate "STMicroelectronics STHS34PF80 infrared sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to build a driver for the STMicroelectronics STHS34PF80
+	  infrared presence and motion sensor.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called sths34pf80.
+
 config SX_COMMON
 	tristate
 	help
