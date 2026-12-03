@@ -620,7 +620,8 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 
 	if (balloc == true) {
 		if (flags & IOMAP_DIRECT ||
-		    ntfs_iomap_flags & NTFS_IOMAP_FLAGS_MKWRITE) {
+		    ntfs_iomap_flags & (NTFS_IOMAP_FLAGS_MKWRITE |
+				       NTFS_IOMAP_FLAGS_WRITEBACK)) {
 			loff_t end = offset + length;
 
 			if (vcn_ofs || ((vol->cluster_size > iomap->length) &&
@@ -636,7 +637,8 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 							  (start_lcn + lcn_count - 1) <<
 							  vol->cluster_size_bits,
 							  vol->cluster_size);
-		} else {
+		}
+		if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_WRITEBACK) {
 			if (lcn_count > ni->i_dealloc_clusters)
 				ni->i_dealloc_clusters = 0;
 			else
@@ -804,8 +806,8 @@ static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 	    offset >= wpc->iomap.offset + wpc->iomap.length) {
 		int error;
 
-		error = __ntfs_write_iomap_begin(wpc->inode, offset,
-				NTFS_I(wpc->inode)->allocated_size - offset,
+		/* A short write may leave clean delalloc blocks after this range. */
+		error = __ntfs_write_iomap_begin(wpc->inode, offset, len,
 				IOMAP_WRITE, &wpc->iomap,
 				NTFS_IOMAP_FLAGS_WRITEBACK);
 		if (error)
