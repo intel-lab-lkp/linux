@@ -103,8 +103,8 @@ static int usbio_i2c_read(struct i2c_adapter *adap, struct i2c_msg *msg)
 					     USBIO_I2CCMD_READ, true,
 					     rbuf, len == 0 ? sizeof(*rbuf) : 0,
 					     rbuf, sizeof(*rbuf) + rxchunk);
-			if (ret < 0)
-				return ret;
+			if (ret != sizeof(*rbuf) + rxchunk)
+				return (ret < 0) ? ret : -EIO;
 
 			memcpy(&msg->buf[len], rbuf->data, rxchunk);
 			len += rxchunk;
