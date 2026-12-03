@@ -2251,6 +2251,20 @@ static void hdmi_disable_overflow_interrupts(struct dw_hdmi *hdmi)
 		    HDMI_IH_MUTE_FC_STAT2);
 }
 
+static bool dw_hdmi_connector_is_hdmi_or_dvi(const struct drm_connector *connector)
+{
+	switch (connector->connector_type) {
+	case DRM_MODE_CONNECTOR_HDMIA:
+	case DRM_MODE_CONNECTOR_HDMIB:
+	case DRM_MODE_CONNECTOR_DVII:
+	case DRM_MODE_CONNECTOR_DVID:
+	case DRM_MODE_CONNECTOR_DVIA:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 			 const struct drm_connector *connector,
 			 const struct drm_display_mode *mode)
@@ -2291,7 +2305,9 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 	if (hdmi->hdmi_data.enc_out_bus_format == MEDIA_BUS_FMT_FIXED)
 		hdmi->hdmi_data.enc_out_bus_format = MEDIA_BUS_FMT_RGB888_1X24;
 
-	hdmi->hdmi_data.rgb_limited_range = hdmi->sink_is_hdmi &&
+	hdmi->hdmi_data.rgb_limited_range =
+		dw_hdmi_connector_is_hdmi_or_dvi(connector) &&
+		hdmi->sink_is_hdmi &&
 		drm_default_rgb_quant_range(mode) ==
 		HDMI_QUANTIZATION_RANGE_LIMITED;
 
@@ -2998,7 +3014,16 @@ static void dw_hdmi_bridge_atomic_enable(struct drm_bridge *bridge,
 	mutex_lock(&hdmi->mutex);
 	hdmi->disabled = false;
 	hdmi->curr_conn = connector;
-	hdmi->sink_is_hdmi = connector->display_info.is_hdmi;
+	/*
+	 * When the pipeline terminates in a non-HDMI/DVI connector (e.g. LVDS,
+	 * eDP, DisplayPort, or DSI behind a protocol-converting bridge), the
+	 * terminal connector has no HDMI VSDB in display_info, yet the
+	 * intermediate link out of dw-hdmi to the downstream bridge is HDMI.
+	 */
+	if (dw_hdmi_connector_is_hdmi_or_dvi(connector))
+		hdmi->sink_is_hdmi = connector->display_info.is_hdmi;
+	else
+		hdmi->sink_is_hdmi = true;
 	hdmi->sink_has_audio = connector->display_info.has_audio;
 	dw_hdmi_update_power(hdmi);
 	dw_hdmi_update_phy_mask(hdmi);
