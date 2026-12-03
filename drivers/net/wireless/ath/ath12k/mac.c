@@ -1241,9 +1241,13 @@ void ath12k_mac_peer_cleanup_all(struct ath12k *ar)
 		spin_lock_bh(&dp_hw->peer_lock);
 		dp_peer = peer->dp_peer;
 		if (dp_peer) {
-			peerid_index = ath12k_dp_peer_get_peerid_index(dp, peer->peer_id);
 			rcu_assign_pointer(dp_peer->link_peers[peer->link_id], NULL);
-			rcu_assign_pointer(dp_hw->dp_peers[peerid_index], NULL);
+			if (peer->peer_id != ATH12K_MLO_PEER_ID_INVALID) {
+				peerid_index =
+					ath12k_dp_peer_get_peerid_index(dp,
+									peer->peer_id);
+				rcu_assign_pointer(dp_hw->dp_peers[peerid_index], NULL);
+			}
 		}
 		spin_unlock_bh(&dp_hw->peer_lock);
 
@@ -3555,11 +3559,7 @@ static void ath12k_peer_assoc_h_mlo(struct ath12k_link_sta *arsta,
 	u8 link_id;
 	int i;
 
-	if (!sta->mlo)
-		return;
-
-	if (ah->host_alloc_ml_id &&
-	    ahsta->ml_peer_id == ATH12K_MLO_PEER_ID_INVALID)
+	if (!sta->mlo || !ahsta->ml_ready)
 		return;
 
 	ml->enabled = true;
@@ -7869,6 +7869,7 @@ int ath12k_mac_op_sta_state(struct ieee80211_hw *hw,
 			}
 
 			ahsta->ml_peer_id = dp_params.peer_id;
+			ahsta->ml_ready = true;
 			dp_params.is_mlo = true;
 		}
 
@@ -8262,7 +8263,7 @@ int ath12k_mac_op_change_sta_links(struct ieee80211_hw *hw,
 	if (new_links < old_links)
 		return 0;
 
-	if (ahsta->ml_peer_id == ATH12K_MLO_PEER_ID_INVALID) {
+	if (!ahsta->ml_ready) {
 		ath12k_hw_warn(ah, "unable to add link for ml sta %pM", sta->addr);
 		return -EINVAL;
 	}
