@@ -356,6 +356,9 @@ xfs_exchange_range_checks(
 		return -EPERM;
 	if (IS_SWAPFILE(inode1) || IS_SWAPFILE(inode2))
 		return -ETXTBSY;
+	if (inode1 == inode2 &&
+	    (fxr->flags & XFS_EXCHANGE_RANGE_TO_EOF))
+		return -EINVAL;
 
 	/* Ranges cannot start after EOF. */
 	if (fxr->file1_offset > size1 || fxr->file2_offset > size2)
