@@ -4822,19 +4822,11 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	can_compact = can_direct_reclaim && gfp_compaction_allowed(gfp_mask);
 	nofail = gfp_mask & __GFP_NOFAIL;
 
-	if (unlikely(nofail)) {
-		/*
-		 * We don't support __GFP_NOFAIL without __GFP_DIRECT_RECLAIM,
-		 * otherwise, we may result in lockup.
-		 */
-		WARN_ON_ONCE(!can_direct_reclaim);
-		/*
-		 * PF_MEMALLOC request from this context is rather bizarre
-		 * because we cannot reclaim anything and only can loop waiting
-		 * for somebody to do a work for us.
-		 */
-		WARN_ON_ONCE(current->flags & PF_MEMALLOC);
-	}
+	/*
+	 * We don't support __GFP_NOFAIL without __GFP_DIRECT_RECLAIM,
+	 * otherwise, we may result in lockup.
+	 */
+	WARN_ON_ONCE(unlikely(nofail) && !can_direct_reclaim);
 
 restart:
 	compaction_retries = 0;
@@ -5122,6 +5114,13 @@ nopage:
 		page = __alloc_pages_cpuset_fallback(gfp_mask, order, alloc_flags, ac);
 		if (page)
 			goto got_pg;
+
+		/*
+		 * PF_MEMALLOC request from this context is rather bizarre
+		 * because we cannot reclaim anything and only can loop waiting
+		 * for somebody to do a work for us.
+		 */
+		WARN_ON_ONCE(current->flags & PF_MEMALLOC);
 
 		cond_resched();
 		goto retry;
