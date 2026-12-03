@@ -1519,8 +1519,7 @@ static void *alloc_shared_pages(size_t sz)
 
 	ret = set_memory_decrypted((unsigned long)page_address(page), npages);
 	if (ret) {
-		pr_err("failed to mark page shared, ret=%d\n", ret);
-		__free_pages(page, get_order(sz));
+		pr_err("failed to mark page shared, ret=%d (leak it)\n", ret);
 		return NULL;
 	}
 
