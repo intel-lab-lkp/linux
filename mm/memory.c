@@ -4924,9 +4924,10 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 	 * lack handling for such cases, so fallback to swapping in order-0
 	 * folio.
 	 *
-	 * THP swapin for vswap is not supported yet either.
+	 * Vswap entries are checked later, under the cluster lock in
+	 * __swap_cache_add_check().
 	 */
-	if (is_vswap_entry(entry) || !zswap_never_enabled())
+	if (!is_vswap_entry(entry) && !zswap_never_enabled())
 		return 0;
 
 	/*
@@ -4934,7 +4935,7 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 	 * is read with one bio. The flag is set in swapon() and stays, so the
 	 * race is benign.
 	 */
-	if (!data_race(si->flags & SWP_BLKDEV))
+	if (!is_vswap_entry(entry) && !data_race(si->flags & SWP_BLKDEV))
 		return 0;
 
 	/*
@@ -5250,7 +5251,8 @@ check_folio:
 	 * large folio is fully applicable before use.
 	 */
 	if (!swap_cache_folio_mappable(folio, nr_pages)) {
-		swap_cache_del_folio(folio);
+		if (!is_vswap_entry(entry) || !folio_test_dirty(folio))
+			swap_cache_del_folio(folio);
 		goto out_nomap;
 	}
 

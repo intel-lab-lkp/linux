@@ -174,6 +174,9 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 	unsigned int ci_off, ci_end;
 	unsigned long old_tb;
 	bool is_zero;
+	struct swap_cluster_info_dynamic *ci_dyn;
+	enum vswap_backing_type type;
+	int ret;
 
 	lockdep_assert_held(&ci->lock);
 
@@ -207,11 +210,29 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 		return 0;
 
 	/*
-	 * Reject a vswap batch so __swap_cache_alloc_folio falls back to
-	 * order 0.
+	 * For a vswap entry batch, reject if the backing is not THP-amenable
+	 * (e.g. uniformly ZSWAP, or mixed). The order-fallback loop in
+	 * __swap_cache_alloc_folio will retry with a smaller order on -EBUSY.
 	 */
-	if (is_vswap_entry(targ_entry))
-		return -EBUSY;
+	if (is_vswap_entry(targ_entry)) {
+		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		ret = __vswap_check_backing(ci_dyn, round_down(ci_off, nr),
+					    nr, &type);
+		if (ret != nr || type == VSWAP_ZSWAP)
+			return -EBUSY;
+		if (type == VSWAP_SWAPFILE) {
+			struct swap_info_struct *si;
+			swp_entry_t phys;
+			unsigned long vt;
+
+			vt = __vtable_get(ci_dyn, round_down(ci_off, nr));
+			phys = vtable_to_phys(vt);
+			si = __swap_entry_to_info(phys);
+			/* Swapfile extents can end inside a large folio. */
+			if (!data_race(si->flags & SWP_BLKDEV))
+				return -EBUSY;
+		}
+	}
 
 	is_zero = __swap_table_test_zero(ci, ci_off);
 	ci_off = round_down(ci_off, nr);
@@ -560,11 +581,12 @@ struct folio *__swap_cache_alloc_folio(swp_entry_t targ_entry, gfp_t gfp,
 	int order, err;
 	struct folio *ret;
 
-	order = highest_order(orders);
-
-	/* orders must be non-zero, and must not exceed cluster size. */
-	if (WARN_ON_ONCE(!orders || (1UL << order) > SWAPFILE_CLUSTER))
+	/* A swapcache folio cannot span multiple swap clusters. */
+	orders &= GENMASK(ilog2(SWAPFILE_CLUSTER), 0);
+	if (WARN_ON_ONCE(!orders))
 		return ERR_PTR(-EINVAL);
+
+	order = highest_order(orders);
 
 	do {
 		ret = __swap_cache_alloc(targ_entry, gfp, order,
