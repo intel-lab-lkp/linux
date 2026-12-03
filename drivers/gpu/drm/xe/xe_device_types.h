@@ -339,6 +339,23 @@ struct xe_device {
 			spinlock_t lock;
 			/** @mem.defrag.list: List of struct xe_bo defrag_link. */
 			struct list_head list;
+			/**
+			 * @mem.defrag.worker: Delayed worker that walks
+			 * @mem.defrag.list trying to reallocate BO backing
+			 * store at the device's beneficial order.
+			 */
+			struct delayed_work worker;
+			/**
+			 * @mem.defrag.interval_ms: Reschedule interval for
+			 * @mem.defrag.worker, in milliseconds.
+			 */
+			unsigned int interval_ms;
+			/**
+			 * @mem.defrag.suspended: The device is suspending,
+			 * suspended or undergoing FLR; @mem.defrag.worker must
+			 * not be queued. Protected by @mem.defrag.lock.
+			 */
+			bool suspended;
 		} defrag;
 	} mem;
 
