@@ -81,6 +81,8 @@ static void appledisplay_complete(struct urb *urb)
 
 	switch (status) {
 	case 0:
+		if (urb->actual_length < ACD_URB_BUFFER_LEN)
+			goto exit;
 		/* success */
 		break;
 	case -EOVERFLOW:
