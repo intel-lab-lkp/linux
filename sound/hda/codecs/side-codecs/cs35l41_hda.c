@@ -142,6 +142,7 @@ static int cs35l41_request_tuning_param_file(struct cs35l41_hda *cs35l41, char *
 		dev_dbg(cs35l41->dev, "Failed to request '%s'\n", *filename);
 		kfree(*filename);
 		*filename = NULL;
+		cs35l41->skip_tuning_params = true;
 	}
 
 	return ret;
@@ -308,6 +309,7 @@ static int cs35l41_fallback_firmware_file(struct cs35l41_hda *cs35l41,
 	if (ret) {
 		release_firmware(*wmfw_firmware);
 		kfree(*wmfw_filename);
+		*wmfw_filename = NULL;
 		goto err;
 	}
 	return 0;
@@ -324,6 +326,25 @@ static int cs35l41_request_firmware_files(struct cs35l41_hda *cs35l41,
 					  char **coeff_filename)
 {
 	int ret;
+
+	if (*wmfw_filename) {
+		ret = firmware_request_nowarn(wmfw_firmware, *wmfw_filename, cs35l41->dev);
+		if (ret != 0) {
+			dev_err(cs35l41->dev, "Failed to request known file '%s'\n",
+				*wmfw_filename);
+			return ret;
+		}
+		if (*coeff_filename) {
+			ret = firmware_request_nowarn(coeff_firmware, *coeff_filename,
+						      cs35l41->dev);
+			if (ret != 0) {
+				dev_err(cs35l41->dev, "Failed to request known file '%s'\n",
+					*coeff_filename);
+				return ret;
+			}
+		}
+		return 0;
+	}
 
 	if (cs35l41->speaker_id > -1) {
 		ret = cs35l41_request_firmware_files_spkid(cs35l41, wmfw_firmware, wmfw_filename,
@@ -374,6 +395,7 @@ out:
 coeff_err:
 	release_firmware(*wmfw_firmware);
 	kfree(*wmfw_filename);
+	*wmfw_filename = NULL;
 fallback:
 	return cs35l41_fallback_firmware_file(cs35l41, wmfw_firmware, wmfw_filename,
 					      coeff_firmware, coeff_filename);
@@ -514,6 +536,9 @@ static int cs35l41_load_tuning_params(struct cs35l41_hda *cs35l41, char *tuning_
 	char *tuning_param_filename __free(kfree) = NULL;
 	int ret;
 
+	if (cs35l41->skip_tuning_params)
+		return 0;
+
 	ret = cs35l41_request_tuning_param_file(cs35l41, tuning_filename, &tuning_param_file,
 						&tuning_param_filename, cs35l41->acpi_subsystem_id);
 	if (ret) {
@@ -538,8 +563,6 @@ static int cs35l41_init_dsp(struct cs35l41_hda *cs35l41)
 	const struct firmware *coeff_firmware __free(firmware) = NULL;
 	const struct firmware *wmfw_firmware __free(firmware) = NULL;
 	struct cs_dsp *dsp = &cs35l41->cs_dsp;
-	char *coeff_filename __free(kfree) = NULL;
-	char *wmfw_filename __free(kfree) = NULL;
 	int ret;
 
 	if (!cs35l41->halo_initialized) {
@@ -554,23 +577,23 @@ static int cs35l41_init_dsp(struct cs35l41_hda *cs35l41)
 
 	cs35l41_set_default_tuning_params(cs35l41);
 
-	ret = cs35l41_request_firmware_files(cs35l41, &wmfw_firmware, &wmfw_filename,
-					     &coeff_firmware, &coeff_filename);
+	ret = cs35l41_request_firmware_files(cs35l41, &wmfw_firmware, &cs35l41->wmfw_filename,
+					     &coeff_firmware, &cs35l41->coeff_filename);
 	if (ret < 0)
 		return ret;
 
-	dev_dbg(cs35l41->dev, "Loading WMFW Firmware: %s\n", wmfw_filename);
-	if (coeff_filename) {
-		dev_dbg(cs35l41->dev, "Loading Coefficient File: %s\n", coeff_filename);
-		ret = cs35l41_load_tuning_params(cs35l41, coeff_filename);
+	dev_dbg(cs35l41->dev, "Loading WMFW Firmware: %s\n", cs35l41->wmfw_filename);
+	if (cs35l41->coeff_filename) {
+		dev_dbg(cs35l41->dev, "Loading Coefficient File: %s\n", cs35l41->coeff_filename);
+		ret = cs35l41_load_tuning_params(cs35l41, cs35l41->coeff_filename);
 		if (ret)
 			dev_warn(cs35l41->dev, "Unable to load Tuning Parameters: %d\n", ret);
 	} else {
 		dev_warn(cs35l41->dev, "No Coefficient File available.\n");
 	}
 
-	ret = cs_dsp_power_up(dsp, wmfw_firmware, wmfw_filename, coeff_firmware, coeff_filename,
-			      CS35L41_HDA_FW_ID);
+	ret = cs_dsp_power_up(dsp, wmfw_firmware, cs35l41->wmfw_filename, coeff_firmware,
+			      cs35l41->coeff_filename, CS35L41_HDA_FW_ID);
 	if (ret) {
 		cs35l41_set_default_tuning_params(cs35l41);
 		return ret;
@@ -600,6 +623,10 @@ static void cs35l41_remove_dsp(struct cs35l41_hda *cs35l41)
 	cs35l41_shutdown_dsp(cs35l41);
 	cs_dsp_remove(dsp);
 	cs35l41->halo_initialized = false;
+	kfree(cs35l41->wmfw_filename);
+	kfree(cs35l41->coeff_filename);
+	cs35l41->wmfw_filename = NULL;
+	cs35l41->coeff_filename = NULL;
 }
 
 /* Protection release cycle to get the speaker out of Safe-Mode */
