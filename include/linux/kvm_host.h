@@ -2176,9 +2176,8 @@ static inline int mmu_invalidate_retry(struct kvm *kvm, unsigned long mmu_seq)
 	return 0;
 }
 
-static inline int mmu_invalidate_retry_gfn(struct kvm *kvm,
-					   unsigned long mmu_seq,
-					   gfn_t gfn)
+static inline bool kvm_mmu_invalidate_range_in_progress(struct kvm *kvm,
+							gfn_t start, gfn_t end)
 {
 	lockdep_assert_held(&kvm->mmu_lock);
 	/*
@@ -2194,12 +2193,22 @@ static inline int mmu_invalidate_retry_gfn(struct kvm *kvm,
 		 */
 		if (WARN_ON_ONCE(kvm->mmu_invalidate_range_start == INVALID_GPA ||
 				 kvm->mmu_invalidate_range_end == INVALID_GPA))
-			return 1;
+			return true;
 
-		if (gfn >= kvm->mmu_invalidate_range_start &&
-		    gfn < kvm->mmu_invalidate_range_end)
-			return 1;
+		if (start < kvm->mmu_invalidate_range_end &&
+		    end > kvm->mmu_invalidate_range_start)
+			return true;
 	}
+
+	return false;
+}
+
+static inline int mmu_invalidate_retry_gfn(struct kvm *kvm,
+					   unsigned long mmu_seq,
+					   gfn_t gfn)
+{
+	if (kvm_mmu_invalidate_range_in_progress(kvm, gfn, gfn + 1))
+		return 1;
 
 	if (kvm->mmu_invalidate_seq != mmu_seq)
 		return 1;

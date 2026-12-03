@@ -1826,6 +1826,24 @@ retry:
 		if (max_mapping_level < iter.level)
 			continue;
 
+		/*
+		 * If an in-progress mmu_notifier invalidation overlaps the
+		 * hugepage range, a subset of child SPTEs may have been zapped
+		 * while the host mapping is still huge, making in-place
+		 * promotion unsafe.  Fall back to zapping the collapsible
+		 * non-leaf SPTE, which obeys host_pfn_mapping_level()'s
+		 * contract and lets subsequent faults rebuild a huge SPTE once
+		 * the invalidation completes.
+		 */
+		if (kvm_mmu_invalidate_range_in_progress(kvm, iter.gfn,
+				iter.gfn + KVM_PAGES_PER_HPAGE(iter.level))) {
+			if (tdp_mmu_set_spte_atomic(kvm, &iter, SHADOW_NONPRESENT_VALUE))
+				goto retry;
+
+			flush = true;
+			continue;
+		}
+
 		r = tdp_mmu_make_huge_spte(kvm, &iter, &huge_spte);
 		if (r == -EAGAIN)
 			goto retry;
