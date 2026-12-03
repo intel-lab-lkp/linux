@@ -571,10 +571,10 @@ static int queue_wc_store(struct gendisk *disk, const char *page,
 {
 	bool disable;
 
-	if (!strncmp(page, "write back", 10)) {
+	if (sysfs_streq(page, "write back")) {
 		disable = false;
-	} else if (!strncmp(page, "write through", 13) ||
-		   !strncmp(page, "none", 4)) {
+	} else if (sysfs_streq(page, "write through") ||
+		   sysfs_streq(page, "none")) {
 		disable = true;
 	} else {
 		return -EINVAL;
