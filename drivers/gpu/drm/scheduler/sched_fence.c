@@ -65,6 +65,8 @@ static void drm_sched_fence_set_parent(struct drm_sched_fence *s_fence,
 void drm_sched_fence_scheduled(struct drm_sched_fence *fence,
 			       struct dma_fence *parent)
 {
+	ktime_t now;
+
 	/* Set the parent before signaling the scheduled fence, such that,
 	 * any waiter expecting the parent to be filled after the job has
 	 * been scheduled (which is the case for drivers delegating waits
@@ -74,14 +76,28 @@ void drm_sched_fence_scheduled(struct drm_sched_fence *fence,
 	if (!IS_ERR_OR_NULL(parent))
 		drm_sched_fence_set_parent(fence, parent);
 
-	dma_fence_signal(&fence->scheduled);
+	spin_lock_irq(&fence->ts_lock);
+	now = ktime_get();
+	fence->start_ts = now;
+	spin_unlock_irq(&fence->ts_lock);
+
+	dma_fence_signal_timestamp(&fence->scheduled, now);
 }
 
 void drm_sched_fence_finished(struct drm_sched_fence *fence, int result)
 {
+	unsigned long flags;
+	ktime_t now;
+
 	if (result)
 		dma_fence_set_error(&fence->finished, result);
-	dma_fence_signal(&fence->finished);
+
+	spin_lock_irqsave(&fence->ts_lock, flags);
+	now = ktime_get();
+	fence->finished_ts = now;
+	spin_unlock_irqrestore(&fence->ts_lock, flags);
+
+	dma_fence_signal_timestamp(&fence->finished, now);
 }
 
 static const char *drm_sched_fence_get_driver_name(struct dma_fence *fence)
@@ -217,6 +233,7 @@ struct drm_sched_fence *drm_sched_fence_alloc(void *owner,
 	fence->owner = owner;
 	fence->drm_client_id = drm_client_id;
 	spin_lock_init(&fence->lock);
+	spin_lock_init(&fence->ts_lock);
 
 	return fence;
 }

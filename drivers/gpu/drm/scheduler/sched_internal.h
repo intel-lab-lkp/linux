@@ -68,6 +68,47 @@ void drm_sched_fence_scheduled(struct drm_sched_fence *fence,
 void drm_sched_fence_finished(struct drm_sched_fence *fence, int result);
 
 /**
+ * drm_sched_fence_advance_start_time - Advance a scheduler fence start time
+ * @next: scheduler fence whose start time is to be advanced
+ * @prev: completed scheduler fence which preceded @next on the same timeline
+ *
+ * The start time of a job is recorded when it is handed to the backend, which
+ * with pipelined submission can be before it actually starts executing on the
+ * hardware, since the backend defines the queue depth. Jobs on a timeline run
+ * in order so the earliest @next can have started is when @prev finished. When
+ * @prev is retired, this will move @next's start time forward to @prev's finish
+ * time so that only the time actually spent on the hardware is accounted.
+ *
+ * The start timestamp is only changed if:
+ *
+ * - @next has been scheduled - otherwise there is nothing to adjust since the
+ *   start timestap is yet to be recorded.
+ *
+ * - @prev finished after @next's current start so we can never pull the start
+ *   earlier to what it already was.
+ *
+ * - @prev did not finish after @next, for example if finished timestamp has
+ *   been recorded out of order due run_job() failing.
+ *
+ * As we lock both fences these rules guarantees start_ts is always before or
+ * equal to finished_ts.
+ */
+static inline void
+drm_sched_fence_advance_start_time(struct drm_sched_fence *next,
+				   struct drm_sched_fence *prev)
+{
+	spin_lock_irq(&prev->ts_lock);
+	spin_lock_nested(&next->ts_lock, SINGLE_DEPTH_NESTING); /* Timeline order */
+	if (next->start_ts &&
+	    ktime_after(prev->finished_ts, next->start_ts) &&
+	    (!next->finished_ts ||
+	     !ktime_after(prev->finished_ts, next->finished_ts)))
+		next->start_ts = prev->finished_ts;
+	spin_unlock(&next->ts_lock);
+	spin_unlock_irq(&prev->ts_lock);
+}
+
+/**
  * drm_sched_entity_queue_pop - Low level helper for popping queued jobs
  *
  * @entity: scheduler entity
