@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/st,stm32mp-pm-domain.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: STM32MP power domain
+
+maintainers:
+  - Patrick Delaunay <patrick.delaunay@foss.st.com>
+
+allOf:
+  - $ref: /schemas/power/power-domain.yaml#
+
+description: |
+  The STM32MP SoCs contain a D1 domain for PWR and RCC, which defines the
+  devices assigned by RIFSC to CPU1, the Cortex A cluster powered by VDD_CPU.
+  the devices in this domain are functional and clocked by RCC only when the
+  cluster domain is active, not in Idle state. The devices in this domain are
+  not powered by VDD_CPU and are wake-up capable in Stop1 low power modes.
+
+  This power domain node represents this dependency (see PWR table
+  "Functionalities depending on system operating mode").
+
+properties:
+  compatible:
+    const: st,stm32mp-pm-domain
+
+  '#power-domain-cells':
+    const: 0
+
+  power-domains:
+    maxItems: 1
+
+required:
+  - compatible
+  - '#power-domain-cells'
+  - power-domains
+
+additionalProperties: false
+
+examples:
+  - |
+    power-controller {
+      compatible = "st,stm32mp-pm-domain";
+      #power-domain-cells = <0>;
+      power-domains = <&cluster_pd>;
+    };
