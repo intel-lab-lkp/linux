@@ -119,7 +119,7 @@ static int psci_enter_s2idle_domain_idle_state(struct cpuidle_device *dev,
 	return __psci_enter_domain_idle_state(dev, drv, idx, true);
 }
 
-static int psci_idle_cpuhp_up(unsigned int cpu)
+static int psci_idle_cpu_starting(unsigned int cpu)
 {
 	struct device *pd_dev = __this_cpu_read(psci_cpuidle_data.dev);
 
@@ -133,7 +133,7 @@ static int psci_idle_cpuhp_up(unsigned int cpu)
 	return 0;
 }
 
-static int psci_idle_cpuhp_down(unsigned int cpu)
+static int psci_idle_cpu_dying(unsigned int cpu)
 {
 	struct device *pd_dev = __this_cpu_read(psci_cpuidle_data.dev);
 
@@ -208,9 +208,9 @@ static void psci_idle_init_cpuhp(void)
 	int err;
 
 	err = cpuhp_setup_state_nocalls(CPUHP_AP_CPU_PM_STARTING,
-					"cpuidle/psci:online",
-					psci_idle_cpuhp_up,
-					psci_idle_cpuhp_down);
+					"cpuidle/psci:starting",
+					psci_idle_cpu_starting,
+					psci_idle_cpu_dying);
 	if (err)
 		pr_warn("Failed %d while setup cpuhp state\n", err);
 }
