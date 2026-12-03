@@ -55,6 +55,7 @@
 #include <linux/cpu.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/spinlock.h>
 #include <linux/stringify.h>
 
 #include <asm/mipsregs.h>
@@ -85,6 +86,7 @@ static unsigned int countdown_reset;
 static unsigned int per_cpu_countdown[NR_CPUS];
 
 static cpumask_t irq_enabled_cpus;
+static DEFINE_RAW_SPINLOCK(octeon_wdt_lock);
 
 #define WD_TIMO 60			/* Default heartbeat = 60 seconds */
 
@@ -138,7 +140,10 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 	int cpu = raw_smp_processor_id();
 	unsigned int core = cpu2core(cpu);
 	int node = cpu_to_node(cpu);
+	unsigned long flags;
+	bool should_panic = false;
 
+	raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
 	if (do_countdown) {
 		if (per_cpu_countdown[cpu] > 0) {
 			/* We're alive, poke the watchdog */
@@ -148,13 +153,17 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 			/* Bad news, you are about to reboot. */
 			disable_irq_nosync(cpl);
 			cpumask_clear_cpu(cpu, &irq_enabled_cpus);
-			if (panic_on_timeout)
-				panic("Watchdog timeout");
+			should_panic = panic_on_timeout;
 		}
 	} else {
 		/* Not open, just ping away... */
 		cvmx_write_csr_node(node, CVMX_CIU_PP_POKEX(core), 1);
 	}
+	raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
+
+	if (should_panic)
+		panic("Watchdog timeout");
+
 	return IRQ_HANDLED;
 }
 
@@ -333,6 +342,7 @@ static int octeon_wdt_cpu_to_irq(int cpu)
 static int octeon_wdt_cpu_pre_down(unsigned int cpu)
 {
 	unsigned int core;
+	unsigned long flags;
 	int node;
 	union cvmx_ciu_wdogx ciu_wdog;
 
@@ -348,6 +358,10 @@ static int octeon_wdt_cpu_pre_down(unsigned int cpu)
 	cvmx_write_csr_node(node, CVMX_CIU_WDOGX(core), ciu_wdog.u64);
 
 	free_irq(octeon_wdt_cpu_to_irq(cpu), octeon_wdt_poke_irq);
+
+	raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
+	cpumask_clear_cpu(cpu, &irq_enabled_cpus);
+	raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
 	return 0;
 }
 
@@ -355,6 +369,7 @@ static int octeon_wdt_cpu_online(unsigned int cpu)
 {
 	unsigned int core;
 	unsigned int irq;
+	unsigned long flags;
 	union cvmx_ciu_wdogx ciu_wdog;
 	int node;
 	struct irq_domain *domain;
@@ -369,7 +384,10 @@ static int octeon_wdt_cpu_online(unsigned int cpu)
 	ciu_wdog.u64 = 0;
 	cvmx_write_csr_node(node, CVMX_CIU_WDOGX(core), ciu_wdog.u64);
 
+	raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
 	per_cpu_countdown[cpu] = countdown_reset;
+	cpumask_set_cpu(cpu, &irq_enabled_cpus);
+	raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
 
 	if (octeon_has_feature(OCTEON_FEATURE_CIU3)) {
 		/* Must get the domain for the watchdog block */
@@ -392,8 +410,6 @@ static int octeon_wdt_cpu_online(unsigned int cpu)
 		irq_set_affinity(irq, cpumask_of(cpu));
 	}
 
-	cpumask_set_cpu(cpu, &irq_enabled_cpus);
-
 	/* Poke the watchdog to clear out its state */
 	cvmx_write_csr_node(node, CVMX_CIU_PP_POKEX(core), 1);
 
@@ -415,18 +431,27 @@ static int octeon_wdt_ping(struct watchdog_device __always_unused *wdog)
 	if (disable)
 		return 0;
 
+	cpus_read_lock();
 	for_each_online_cpu(cpu) {
+		unsigned long flags;
+		bool need_enable = false;
+
 		coreid = cpu2core(cpu);
 		node = cpu_to_node(cpu);
+		raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
 		cvmx_write_csr_node(node, CVMX_CIU_PP_POKEX(coreid), 1);
 		per_cpu_countdown[cpu] = countdown_reset;
 		if ((countdown_reset || !do_countdown) &&
 		    !cpumask_test_cpu(cpu, &irq_enabled_cpus)) {
 			/* We have to enable the irq */
-			enable_irq(octeon_wdt_cpu_to_irq(cpu));
 			cpumask_set_cpu(cpu, &irq_enabled_cpus);
+			need_enable = true;
 		}
+		raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
+		if (need_enable)
+			enable_irq(octeon_wdt_cpu_to_irq(cpu));
 	}
+	cpus_read_unlock();
 	return 0;
 }
 
@@ -488,14 +513,22 @@ static int octeon_wdt_set_timeout(struct watchdog_device *wdog,
 
 static int octeon_wdt_start(struct watchdog_device *wdog)
 {
+	unsigned long flags;
+
 	octeon_wdt_ping(wdog);
+	raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
 	do_countdown = 1;
+	raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
 	return 0;
 }
 
 static int octeon_wdt_stop(struct watchdog_device *wdog)
 {
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&octeon_wdt_lock, flags);
 	do_countdown = 0;
+	raw_spin_unlock_irqrestore(&octeon_wdt_lock, flags);
 	octeon_wdt_ping(wdog);
 	return 0;
 }
