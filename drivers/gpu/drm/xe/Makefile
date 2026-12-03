@@ -219,11 +219,6 @@ subdir-ccflags-$(CONFIG_DRM_XE_DISPLAY) += \
 	-I$(src)/compat-i915-headers \
 	-I$(srctree)/drivers/gpu/drm/i915/display/
 
-# Rule to build display code shared with i915
-$(obj)/i915-display/%.o: $(srctree)/drivers/gpu/drm/i915/display/%.c FORCE
-	$(call cmd,force_checksrc)
-	$(call if_changed_rule,cc_o_c)
-
 # Display code specific to xe
 xe-$(CONFIG_DRM_XE_DISPLAY) += \
 	display/xe_display.o \
@@ -239,128 +234,6 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
 	display/xe_panic.o \
 	display/xe_stolen.o
 
-# Display code shared with i915
-xe-$(CONFIG_DRM_XE_DISPLAY) += \
-	i915-display/icl_dsi.o \
-	i915-display/intel_alpm.o \
-	i915-display/intel_atomic.o \
-	i915-display/intel_audio.o \
-	i915-display/intel_backlight.o \
-	i915-display/intel_bios.o \
-	i915-display/intel_bo.o \
-	i915-display/intel_bw.o \
-	i915-display/intel_casf.o \
-	i915-display/intel_cdclk.o \
-	i915-display/intel_cmtg.o \
-	i915-display/intel_color.o \
-	i915-display/intel_colorop.o \
-	i915-display/intel_color_pipeline.o \
-	i915-display/intel_combo_phy.o \
-	i915-display/intel_connector.o \
-	i915-display/intel_crtc.o \
-	i915-display/intel_crtc_state_dump.o \
-	i915-display/intel_cursor.o \
-	i915-display/intel_cx0_phy.o \
-	i915-display/intel_dbuf_bw.o \
-	i915-display/intel_ddi.o \
-	i915-display/intel_ddi_buf_trans.o \
-	i915-display/intel_de.o \
-	i915-display/intel_dip.o \
-	i915-display/intel_display.o \
-	i915-display/intel_display_clock_gating.o \
-	i915-display/intel_display_conversion.o \
-	i915-display/intel_display_device.o \
-	i915-display/intel_display_driver.o \
-	i915-display/intel_display_irq.o \
-	i915-display/intel_display_params.o \
-	i915-display/intel_display_power.o \
-	i915-display/intel_display_power_map.o \
-	i915-display/intel_display_power_well.o \
-	i915-display/intel_display_reset.o \
-	i915-display/intel_display_rpm.o \
-	i915-display/intel_display_rps.o \
-	i915-display/intel_display_trace.o \
-	i915-display/intel_display_utils.o \
-	i915-display/intel_display_wa.o \
-	i915-display/intel_dkl_phy.o \
-	i915-display/intel_dmc.o \
-	i915-display/intel_dmc_wl.o \
-	i915-display/intel_dp.o \
-	i915-display/intel_dp_aux.o \
-	i915-display/intel_dp_aux_backlight.o \
-	i915-display/intel_dp_hdcp.o \
-	i915-display/intel_dp_link_caps.o \
-	i915-display/intel_dp_link_training.o \
-	i915-display/intel_dp_mst.o \
-	i915-display/intel_dp_test.o \
-	i915-display/intel_dpll.o \
-	i915-display/intel_dpll_mgr.o \
-	i915-display/intel_dpt.o \
-	i915-display/intel_dram.o \
-	i915-display/intel_drrs.o \
-	i915-display/intel_dsb.o \
-	i915-display/intel_dsi.o \
-	i915-display/intel_dsi_dcs_backlight.o \
-	i915-display/intel_dsi_vbt.o \
-	i915-display/intel_encoder.o \
-	i915-display/intel_fb.o \
-	i915-display/intel_fbc.o \
-	i915-display/intel_fdi.o \
-	i915-display/intel_fifo_underrun.o \
-	i915-display/intel_flipq.o \
-	i915-display/intel_frontbuffer.o \
-	i915-display/intel_global_state.o \
-	i915-display/intel_gmbus.o \
-	i915-display/intel_hdcp.o \
-	i915-display/intel_hdcp_gsc_message.o \
-	i915-display/intel_hdmi.o \
-	i915-display/intel_hotplug.o \
-	i915-display/intel_hotplug_irq.o \
-	i915-display/intel_hti.o \
-	i915-display/intel_initial_plane.o \
-	i915-display/intel_link_bw.o \
-	i915-display/intel_lspcon.o \
-	i915-display/intel_lt_phy.o \
-	i915-display/intel_mchbar.o \
-	i915-display/intel_modeset_lock.o \
-	i915-display/intel_modeset_setup.o \
-	i915-display/intel_modeset_verify.o \
-	i915-display/intel_overlay.o \
-	i915-display/intel_panel.o \
-	i915-display/intel_parent.o \
-	i915-display/intel_pch.o \
-	i915-display/intel_pfit.o \
-	i915-display/intel_plane.o \
-	i915-display/intel_pmdemand.o \
-	i915-display/intel_pps.o \
-	i915-display/intel_psr.o \
-	i915-display/intel_qp_tables.o \
-	i915-display/intel_quirks.o \
-	i915-display/intel_rom.o \
-	i915-display/intel_snps_hdmi_pll.o \
-	i915-display/intel_snps_phy.o \
-	i915-display/intel_tc.o \
-	i915-display/intel_vblank.o \
-	i915-display/intel_vdsc.o \
-	i915-display/intel_vga.o \
-	i915-display/intel_vrr.o \
-	i915-display/intel_wm.o \
-	i915-display/skl_prefill.o \
-	i915-display/skl_scaler.o \
-	i915-display/skl_universal_plane.o \
-	i915-display/skl_watermark.o \
-	i915-display/vlv_sideband.o
-
-ifeq ($(CONFIG_ACPI),y)
-	xe-$(CONFIG_DRM_XE_DISPLAY) += \
-		i915-display/intel_acpi.o \
-		i915-display/intel_opregion.o
-endif
-
-ifeq ($(CONFIG_DRM_FBDEV_EMULATION),y)
-	xe-$(CONFIG_DRM_XE_DISPLAY) += i915-display/intel_fbdev.o
-endif
-
 ifeq ($(CONFIG_DEBUG_FS),y)
 	xe-y += xe_debugfs.o \
 		xe_gt_debugfs.o \
@@ -372,15 +245,7 @@ ifeq ($(CONFIG_DEBUG_FS),y)
 		xe_uc_debugfs.o
 
 	xe-$(CONFIG_PCI_IOV) += xe_gt_sriov_pf_debugfs.o
-
-	xe-$(CONFIG_DRM_XE_DISPLAY) += \
-		i915-display/intel_display_debugfs.o \
-		i915-display/intel_display_debugfs_params.o \
-		i915-display/intel_pipe_crc.o
 endif
-
-xe-$(CONFIG_DRM_XE_DP_TUNNEL) += \
-	i915-display/intel_dp_tunnel.o
 
 obj-$(CONFIG_DRM_XE) += xe.o
 obj-$(CONFIG_DRM_XE_KUNIT_TEST) += tests/

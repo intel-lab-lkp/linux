@@ -735,6 +735,7 @@ void intel_hpd_init(struct intel_display *display)
 	intel_hpd_irq_setup(display);
 	spin_unlock_irq(&display->irq.lock);
 }
+EXPORT_SYMBOL_NS(intel_hpd_init, "INTEL_DISPLAY");
 
 static void i915_hpd_poll_detect_connectors(struct intel_display *display)
 {
@@ -885,6 +886,7 @@ void intel_hpd_poll_enable(struct intel_display *display)
 			     &display->hotplug.poll_init_work);
 	spin_unlock_irq(&display->irq.lock);
 }
+EXPORT_SYMBOL_NS(intel_hpd_poll_enable, "INTEL_DISPLAY");
 
 /**
  * intel_hpd_poll_disable - disable polling for connectors with hpd
@@ -922,6 +924,7 @@ void intel_hpd_poll_disable(struct intel_display *display)
 			     &display->hotplug.poll_init_work);
 	spin_unlock_irq(&display->irq.lock);
 }
+EXPORT_SYMBOL_NS(intel_hpd_poll_disable, "INTEL_DISPLAY");
 
 void intel_hpd_poll_fini(struct intel_display *display)
 {

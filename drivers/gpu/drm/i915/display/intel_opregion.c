@@ -1041,6 +1041,7 @@ err_memremap:
 
 	return err;
 }
+EXPORT_SYMBOL_NS(intel_opregion_setup, "INTEL_DISPLAY");
 
 static int intel_use_opregion_panel_type_callback(const struct dmi_system_id *id)
 {
@@ -1230,6 +1231,7 @@ void intel_opregion_resume(struct intel_display *display)
 
 	intel_opregion_notify_adapter(display, PCI_D0);
 }
+EXPORT_SYMBOL_NS(intel_opregion_resume, "INTEL_DISPLAY");
 
 static void intel_opregion_suspend_display(struct intel_display *display)
 {
@@ -1256,6 +1258,7 @@ void intel_opregion_suspend(struct intel_display *display, pci_power_t state)
 	if (HAS_DISPLAY(display))
 		intel_opregion_suspend_display(display);
 }
+EXPORT_SYMBOL_NS(intel_opregion_suspend, "INTEL_DISPLAY");
 
 void intel_opregion_unregister(struct intel_display *display)
 {

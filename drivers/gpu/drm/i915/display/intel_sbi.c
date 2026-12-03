@@ -97,8 +97,10 @@ void intel_sbi_init(struct intel_display *display)
 {
 	mutex_init(&display->sbi.lock);
 }
+EXPORT_SYMBOL_NS(intel_sbi_init, "INTEL_DISPLAY");
 
 void intel_sbi_fini(struct intel_display *display)
 {
 	mutex_destroy(&display->sbi.lock);
 }
+EXPORT_SYMBOL_NS(intel_sbi_fini, "INTEL_DISPLAY");

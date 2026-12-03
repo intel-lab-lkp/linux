@@ -37,6 +37,8 @@
 #include "xe_panic.h"
 #include "xe_stolen.h"
 
+MODULE_IMPORT_NS("INTEL_DISPLAY");
+
 /* Ensure drm and display members are placed properly. */
 INTEL_DISPLAY_MEMBER_STATIC_ASSERT(struct xe_device, drm, display);
 

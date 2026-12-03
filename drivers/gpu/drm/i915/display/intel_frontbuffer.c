@@ -121,6 +121,7 @@ void intel_frontbuffer_flip(struct intel_display *display,
 
 	frontbuffer_flush(display, frontbuffer_bits, ORIGIN_FLIP);
 }
+EXPORT_SYMBOL_NS(intel_frontbuffer_flip, "INTEL_DISPLAY");
 
 void __intel_frontbuffer_invalidate(struct intel_frontbuffer *front,
 				    enum fb_op_origin origin,
@@ -141,6 +142,7 @@ void __intel_frontbuffer_invalidate(struct intel_frontbuffer *front,
 	intel_drrs_invalidate(display, frontbuffer_bits);
 	intel_fbc_invalidate(display, frontbuffer_bits, origin);
 }
+EXPORT_SYMBOL_NS(__intel_frontbuffer_invalidate, "INTEL_DISPLAY");
 
 void __intel_frontbuffer_flush(struct intel_frontbuffer *front,
 			       enum fb_op_origin origin,
@@ -162,6 +164,7 @@ void __intel_frontbuffer_flush(struct intel_frontbuffer *front,
 	if (frontbuffer_bits)
 		frontbuffer_flush(display, frontbuffer_bits, origin);
 }
+EXPORT_SYMBOL_NS(__intel_frontbuffer_flush, "INTEL_DISPLAY");
 
 static void intel_frontbuffer_flush_work(struct work_struct *work)
 {
@@ -195,11 +198,13 @@ void intel_frontbuffer_init(struct intel_frontbuffer *front, struct drm_device *
 	atomic_set(&front->bits, 0);
 	INIT_WORK(&front->flush_work, intel_frontbuffer_flush_work);
 }
+EXPORT_SYMBOL_NS(intel_frontbuffer_init, "INTEL_DISPLAY");
 
 void intel_frontbuffer_fini(struct intel_frontbuffer *front)
 {
 	drm_WARN_ON(front->display->drm, atomic_read(&front->bits));
 }
+EXPORT_SYMBOL_NS(intel_frontbuffer_fini, "INTEL_DISPLAY");
 
 /**
  * intel_frontbuffer_track - update frontbuffer tracking
@@ -238,3 +243,4 @@ void intel_frontbuffer_track(struct intel_frontbuffer *old,
 		atomic_or(frontbuffer_bits, &new->bits);
 	}
 }
+EXPORT_SYMBOL_NS(intel_frontbuffer_track, "INTEL_DISPLAY");

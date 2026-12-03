@@ -420,6 +420,7 @@ unsigned int intel_fb_modifier_to_tiling(u64 fb_modifier)
 		return I915_TILING_NONE;
 	}
 }
+EXPORT_SYMBOL_NS(intel_fb_modifier_to_tiling, "INTEL_DISPLAY");
 
 /**
  * intel_fb_get_format_info: Get a modifier specific format information
@@ -521,6 +522,7 @@ bool intel_fb_needs_64k_phys(u64 modifier)
 	return plane_caps_contain_any(md->plane_caps,
 				      INTEL_PLANE_CAP_NEED64K_PHYS);
 }
+EXPORT_SYMBOL_NS(intel_fb_needs_64k_phys, "INTEL_DISPLAY");
 
 bool intel_fb_needs_cpu_access(const struct drm_framebuffer *fb)
 {
@@ -1292,6 +1294,7 @@ bool intel_plane_uses_fence(const struct intel_plane_state *plane_state)
 		(plane->fbc && !plane_state->no_fbc_reason &&
 		 intel_gtt_view_is_normal(&plane_state->view.gtt));
 }
+EXPORT_SYMBOL_NS(intel_plane_uses_fence, "INTEL_DISPLAY");
 
 static int intel_fb_pitch(const struct intel_framebuffer *fb, int color_plane, unsigned int rotation)
 {
@@ -1365,6 +1368,7 @@ u32 intel_dumb_fb_max_stride(struct drm_device *drm,
 					 drm_get_format_info(drm, pixel_format, modifier),
 					 modifier);
 }
+EXPORT_SYMBOL_NS(intel_dumb_fb_max_stride, "INTEL_DISPLAY");
 
 static int convert_plane_offset_to_xy(const struct intel_framebuffer *fb, int color_plane,
 				      int plane_width, int *x, int *y)
@@ -1941,6 +1945,7 @@ unsigned int intel_rotation_info_size(const struct intel_rotation_info *rot_info
 
 	return size;
 }
+EXPORT_SYMBOL_NS(intel_rotation_info_size, "INTEL_DISPLAY");
 
 unsigned int intel_remapped_info_size(const struct intel_remapped_info *rem_info)
 {
@@ -1966,6 +1971,7 @@ unsigned int intel_remapped_info_size(const struct intel_remapped_info *rem_info
 
 	return size;
 }
+EXPORT_SYMBOL_NS(intel_remapped_info_size, "INTEL_DISPLAY");
 
 void intel_fb_fill_view(const struct intel_framebuffer *fb, unsigned int rotation,
 			struct intel_fb_view *view)
@@ -2381,6 +2387,7 @@ err_free_panic:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_framebuffer_init, "INTEL_DISPLAY");
 
 struct drm_framebuffer *
 intel_user_framebuffer_create(struct drm_device *dev,
@@ -2441,3 +2448,4 @@ struct drm_gem_object *intel_fb_bo(const struct drm_framebuffer *fb)
 {
 	return fb ? fb->obj[0] : NULL;
 }
+EXPORT_SYMBOL_NS(intel_fb_bo, "INTEL_DISPLAY");

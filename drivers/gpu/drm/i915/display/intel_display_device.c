@@ -1775,6 +1775,7 @@ no_display:
 
 	return display;
 }
+EXPORT_SYMBOL_NS(intel_display_device_probe, "INTEL_DISPLAY");
 
 void intel_display_device_remove(struct intel_display *display)
 {
@@ -1784,6 +1785,7 @@ void intel_display_device_remove(struct intel_display *display)
 	intel_display_params_free(&display->params);
 	kfree(display);
 }
+EXPORT_SYMBOL_NS(intel_display_device_remove, "INTEL_DISPLAY");
 
 static void __intel_display_device_info_runtime_init(struct intel_display *display)
 {
@@ -1982,6 +1984,7 @@ void intel_display_device_info_runtime_init(struct intel_display *display)
 	    DISPLAY_VER(display) < 5 && !display->platform.g4x)
 		display->drm->driver_features &= ~DRIVER_ATOMIC;
 }
+EXPORT_SYMBOL_NS(intel_display_device_info_runtime_init, "INTEL_DISPLAY");
 
 void intel_display_device_info_print(const struct intel_display_device_info *info,
 				     const struct intel_display_runtime_info *runtime,
@@ -2012,6 +2015,7 @@ bool intel_display_device_present(struct intel_display *display)
 {
 	return display && HAS_DISPLAY(display);
 }
+EXPORT_SYMBOL_NS(intel_display_device_present, "INTEL_DISPLAY");
 
 /*
  * Assuming the device has display hardware, should it be enabled?

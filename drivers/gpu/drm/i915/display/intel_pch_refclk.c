@@ -607,3 +607,4 @@ void intel_init_pch_refclk(struct intel_display *display)
 	else if (HAS_PCH_LPT(display))
 		lpt_init_pch_refclk(display);
 }
+EXPORT_SYMBOL_NS(intel_init_pch_refclk, "INTEL_DISPLAY");

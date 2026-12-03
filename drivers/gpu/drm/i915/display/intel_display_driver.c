@@ -92,6 +92,7 @@ bool intel_display_driver_probe_defer(struct pci_dev *pdev)
 
 	return false;
 }
+EXPORT_SYMBOL_NS(intel_display_driver_probe_defer, "INTEL_DISPLAY");
 
 void intel_display_driver_init_hw(struct intel_display *display)
 {
@@ -102,6 +103,7 @@ void intel_display_driver_init_hw(struct intel_display *display)
 
 	intel_display_wa_apply(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_init_hw, "INTEL_DISPLAY");
 
 static const struct drm_mode_config_funcs intel_mode_funcs = {
 	.fb_create = intel_user_framebuffer_create,
@@ -201,6 +203,7 @@ void intel_display_driver_early_probe(struct intel_display *display)
 	intel_fdi_init_hook(display);
 	intel_dmc_wl_init(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_early_probe, "INTEL_DISPLAY");
 
 /* part #1: call before irq install */
 int intel_display_driver_probe_noirq(struct intel_display *display)
@@ -327,6 +330,7 @@ cleanup_opregion:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_display_driver_probe_noirq, "INTEL_DISPLAY");
 ALLOW_ERROR_INJECTION(intel_display_driver_probe_noirq, ERRNO);
 
 static void set_display_access(struct intel_display *display,
@@ -533,6 +537,7 @@ err_mode_config:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_display_driver_probe_nogem, "INTEL_DISPLAY");
 
 /* part #3: call after gem init */
 int intel_display_driver_probe(struct intel_display *display)
@@ -570,6 +575,7 @@ int intel_display_driver_probe(struct intel_display *display)
 
 	return 0;
 }
+EXPORT_SYMBOL_NS(intel_display_driver_probe, "INTEL_DISPLAY");
 
 void intel_display_driver_register(struct intel_display *display)
 {
@@ -608,6 +614,7 @@ void intel_display_driver_register(struct intel_display *display)
 
 	intel_register_dsm_handler();
 }
+EXPORT_SYMBOL_NS(intel_display_driver_register, "INTEL_DISPLAY");
 
 /* part #1: call before irq uninstall */
 void intel_display_driver_remove(struct intel_display *display)
@@ -627,6 +634,7 @@ void intel_display_driver_remove(struct intel_display *display)
 	 */
 	intel_dp_mst_suspend(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_remove, "INTEL_DISPLAY");
 
 /* part #2: call after irq uninstall */
 void intel_display_driver_remove_noirq(struct intel_display *display)
@@ -667,6 +675,7 @@ void intel_display_driver_remove_noirq(struct intel_display *display)
 
 	intel_fbc_cleanup(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_remove_noirq, "INTEL_DISPLAY");
 
 /* part #3: call after gem init */
 void intel_display_driver_remove_nogem(struct intel_display *display)
@@ -679,6 +688,7 @@ void intel_display_driver_remove_nogem(struct intel_display *display)
 
 	intel_opregion_cleanup(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_remove_nogem, "INTEL_DISPLAY");
 
 void intel_display_driver_unregister(struct intel_display *display)
 {
@@ -707,6 +717,7 @@ void intel_display_driver_unregister(struct intel_display *display)
 
 	intel_vga_unregister(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_unregister, "INTEL_DISPLAY");
 
 void intel_display_driver_shutdown(struct intel_display *display)
 {
@@ -717,6 +728,7 @@ void intel_display_driver_shutdown(struct intel_display *display)
 
 	intel_encoder_shutdown_all(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_shutdown, "INTEL_DISPLAY");
 
 void intel_display_driver_shutdown_late(struct intel_display *display)
 {
@@ -730,6 +742,7 @@ void intel_display_driver_shutdown_late(struct intel_display *display)
 	 */
 	intel_display_power_driver_remove(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_shutdown_late, "INTEL_DISPLAY");
 
 /*
  * turn all crtc's off, but do not adjust state
@@ -784,11 +797,13 @@ static int __intel_display_driver_pm_suspend(struct intel_display *display, bool
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_suspend, "INTEL_DISPLAY");
 
 int intel_display_driver_pm_suspend(struct intel_display *display)
 {
 	return __intel_display_driver_pm_suspend(display, false);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_suspend_late, "INTEL_DISPLAY");
 
 void intel_display_driver_pm_suspend_late(struct intel_display *display, bool s2idle)
 {
@@ -805,6 +820,7 @@ void intel_display_driver_pm_resume_early(struct intel_display *display)
 
 	intel_display_power_resume_early(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_resume_early, "INTEL_DISPLAY");
 
 int
 __intel_display_driver_resume(struct intel_display *display,
@@ -903,21 +919,25 @@ void intel_display_driver_pm_resume(struct intel_display *display)
 
 	intel_display_power_enable(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_resume, "INTEL_DISPLAY");
 
 void intel_display_driver_runtime_pm_enable(struct intel_display *display)
 {
 	intel_display_power_enable(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_runtime_pm_enable, "INTEL_DISPLAY");
 
 void intel_display_driver_runtime_pm_disable(struct intel_display *display)
 {
 	intel_display_power_disable(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_runtime_pm_disable, "INTEL_DISPLAY");
 
 /* before irq suspend */
 void intel_display_driver_pm_runtime_suspend(struct intel_display *display)
 {
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_runtime_suspend, "INTEL_DISPLAY");
 
 /* after irq suspend */
 void intel_display_driver_pm_runtime_suspend_late(struct intel_display *display)
@@ -950,6 +970,7 @@ void intel_display_driver_pm_runtime_suspend_late(struct intel_display *display)
 	if (!display->platform.valleyview && !display->platform.cherryview)
 		intel_hpd_poll_enable(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_runtime_suspend_late, "INTEL_DISPLAY");
 
 /* before irq resume */
 void intel_display_driver_pm_runtime_resume_early(struct intel_display *display)
@@ -958,6 +979,7 @@ void intel_display_driver_pm_runtime_resume_early(struct intel_display *display)
 
 	intel_display_power_runtime_resume(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_runtime_resume_early, "INTEL_DISPLAY");
 
 /* after irq resume */
 void intel_display_driver_pm_runtime_resume(struct intel_display *display)
@@ -974,6 +996,7 @@ void intel_display_driver_pm_runtime_resume(struct intel_display *display)
 
 	skl_watermark_ipc_update(display);
 }
+EXPORT_SYMBOL_NS(intel_display_driver_pm_runtime_resume, "INTEL_DISPLAY");
 
 void intel_display_driver_mmio_resume_early(struct intel_display *display)
 {
@@ -984,6 +1007,7 @@ void intel_display_driver_mmio_resume_early(struct intel_display *display)
 		drm_dbg_kms(display->drm,
 			    "Unclaimed access during suspend, bios?\n");
 }
+EXPORT_SYMBOL_NS(intel_display_driver_mmio_resume_early, "INTEL_DISPLAY");
 
 void intel_display_driver_mmio_suspend_late(struct intel_display *display)
 {
@@ -994,3 +1018,8 @@ void intel_display_driver_mmio_suspend_late(struct intel_display *display)
 		drm_err(display->drm,
 			"Unclaimed access detected prior to suspending\n");
 }
+EXPORT_SYMBOL_NS(intel_display_driver_mmio_suspend_late, "INTEL_DISPLAY");
+
+MODULE_AUTHOR("Intel Corporation");
+MODULE_DESCRIPTION("Intel Display Driver");
+MODULE_LICENSE("GPL and additional rights");

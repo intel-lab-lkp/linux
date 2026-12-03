@@ -486,6 +486,7 @@ int intel_crtc_get_pipe_from_crtc_id_ioctl(struct drm_device *dev, void *data,
 
 	return 0;
 }
+EXPORT_SYMBOL_NS(intel_crtc_get_pipe_from_crtc_id_ioctl, "INTEL_DISPLAY");
 
 static bool intel_crtc_needs_vblank_work(const struct intel_crtc_state *crtc_state)
 {

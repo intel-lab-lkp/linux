@@ -75,6 +75,7 @@ int vlv_clock_get_czclk(struct drm_device *drm)
 
 	return display->vlv_clock.czclk_freq;
 }
+EXPORT_SYMBOL_NS(vlv_clock_get_czclk, "INTEL_DISPLAY");
 
 int vlv_clock_get_cdclk(struct drm_device *drm)
 {
@@ -87,3 +88,4 @@ int vlv_clock_get_gpll(struct drm_device *drm)
 	return vlv_clock_get_cck(drm, "GPLL ref", CCK_GPLL_CLOCK_CONTROL,
 				 vlv_clock_get_czclk(drm));
 }
+EXPORT_SYMBOL_NS(vlv_clock_get_gpll, "INTEL_DISPLAY");

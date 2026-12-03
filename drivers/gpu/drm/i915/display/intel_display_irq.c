@@ -1012,6 +1012,7 @@ void ilk_display_irq_master_disable(struct intel_display *display, u32 *de_ier, 
 		*sde_ier = 0;
 	}
 }
+EXPORT_SYMBOL_NS(ilk_display_irq_master_disable, "INTEL_DISPLAY");
 
 void ilk_display_irq_master_enable(struct intel_display *display, u32 de_ier, u32 sde_ier)
 {
@@ -1020,6 +1021,7 @@ void ilk_display_irq_master_enable(struct intel_display *display, u32 de_ier, u3
 	if (sde_ier)
 		intel_de_write_fw(display, SDEIER, sde_ier);
 }
+EXPORT_SYMBOL_NS(ilk_display_irq_master_enable, "INTEL_DISPLAY");
 
 static bool ilk_display_irq_handler(struct intel_display *display,
 				    const struct intel_display_irq_state *state)
@@ -1591,6 +1593,7 @@ void intel_display_gse_irq_handler(struct intel_display *display)
 {
 	intel_opregion_asle_intr(display);
 }
+EXPORT_SYMBOL_NS(intel_display_gse_irq_handler, "INTEL_DISPLAY");
 
 static bool gen11_display_irq_handler(struct intel_display *display,
 				      const struct intel_display_irq_state *state)
@@ -1990,6 +1993,7 @@ u32 i9xx_display_irq_enable_mask(struct intel_display *display)
 
 	return enable_mask;
 }
+EXPORT_SYMBOL_NS(i9xx_display_irq_enable_mask, "INTEL_DISPLAY");
 
 static void i915_display_irq_postinstall(struct intel_display *display)
 {
@@ -2579,6 +2583,7 @@ void intel_display_irq_reset(struct intel_display *display)
 
 	display->irq.funcs->reset(display);
 }
+EXPORT_SYMBOL_NS(intel_display_irq_reset, "INTEL_DISPLAY");
 
 void intel_display_irq_postinstall(struct intel_display *display)
 {
@@ -2587,6 +2592,7 @@ void intel_display_irq_postinstall(struct intel_display *display)
 
 	display->irq.funcs->postinstall(display);
 }
+EXPORT_SYMBOL_NS(intel_display_irq_postinstall, "INTEL_DISPLAY");
 
 void intel_display_irq_ack(struct intel_display *display,
 			   struct intel_display_irq_state *state)
@@ -2596,6 +2602,7 @@ void intel_display_irq_ack(struct intel_display *display,
 
 	display->irq.funcs->ack(display, state);
 }
+EXPORT_SYMBOL_NS(intel_display_irq_ack, "INTEL_DISPLAY");
 
 bool intel_display_irq_handler(struct intel_display *display,
 			       const struct intel_display_irq_state *state)
@@ -2605,6 +2612,7 @@ bool intel_display_irq_handler(struct intel_display *display,
 
 	return display->irq.funcs->handler(display, state);
 }
+EXPORT_SYMBOL_NS(intel_display_irq_handler, "INTEL_DISPLAY");
 
 void intel_display_irq_init(struct intel_display *display)
 {

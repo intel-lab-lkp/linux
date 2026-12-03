@@ -44,6 +44,7 @@ struct intel_display_snapshot *intel_display_snapshot_capture(struct intel_displ
 
 	return snapshot;
 }
+EXPORT_SYMBOL_NS(intel_display_snapshot_capture, "INTEL_DISPLAY");
 
 void intel_display_snapshot_print(const struct intel_display_snapshot *snapshot,
 				  struct drm_printer *p)
@@ -61,6 +62,7 @@ void intel_display_snapshot_print(const struct intel_display_snapshot *snapshot,
 	intel_display_irq_snapshot_print(snapshot->irq, p);
 	intel_dmc_snapshot_print(snapshot->dmc, p);
 }
+EXPORT_SYMBOL_NS(intel_display_snapshot_print, "INTEL_DISPLAY");
 
 void intel_display_snapshot_free(struct intel_display_snapshot *snapshot)
 {
@@ -73,3 +75,4 @@ void intel_display_snapshot_free(struct intel_display_snapshot *snapshot)
 	kfree(snapshot->dmc);
 	kfree(snapshot);
 }
+EXPORT_SYMBOL_NS(intel_display_snapshot_free, "INTEL_DISPLAY");
