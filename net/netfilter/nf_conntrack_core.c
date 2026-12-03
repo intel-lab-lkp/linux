@@ -2219,6 +2219,7 @@ static int nf_confirm_cthelper(struct sk_buff *skb, struct nf_conn *ct,
 	const struct nf_conn_help *help;
 	unsigned int helper_flags;
 	unsigned int protoff;
+	u8 pnum;
 
 	help = nfct_help(ct);
 	if (!help)
@@ -2232,7 +2233,8 @@ static int nf_confirm_cthelper(struct sk_buff *skb, struct nf_conn *ct,
 	if (!(helper_flags & NF_CT_HELPER_F_USERSPACE))
 		return NF_ACCEPT;
 
-	if (!nf_confirm_get_protoff(skb, nf_ct_net(ct), ct, ctinfo, &protoff))
+	if (!nf_confirm_get_protoff(skb, nf_ct_net(ct), ct, ctinfo, &protoff,
+				   &pnum))
 		return NF_ACCEPT;
 
 	if (test_bit(IPS_SEQ_ADJUST_BIT, &ct->status) &&

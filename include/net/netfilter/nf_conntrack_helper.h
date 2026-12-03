@@ -44,7 +44,7 @@ struct nf_conntrack_helper {
 	refcount_t ct_refcnt;
 
 	u8 nfproto;	/* NFPROTO_*, can be NFPROTO_UNSPEC */
-	u8 l4proto;	/* IPPROTO_UDP/TCP */
+	u8 l4proto;	/* IPPROTO_*, 0: any (internal, unregistered helpers) */
 
 	/* Function to call when data passes; return verdict */
 	int __rcu (*help)(struct sk_buff *skb, unsigned int protoff,
@@ -127,7 +127,7 @@ int nf_ct_helper(struct sk_buff *skb, struct nf_conn *ct,
 bool nf_confirm_get_protoff(struct sk_buff *skb, struct net *net,
 			    struct nf_conn *ct,
 			    enum ip_conntrack_info ctinfo,
-			    unsigned int *protoffp);
+			    unsigned int *protoffp, u8 *pnum);
 int nf_ct_call_helper(struct sk_buff *skb, struct nf_conn *ct,
 		      enum ip_conntrack_info ctinfo);
 int nf_ct_add_helper(struct nf_conn *ct, const char *name, u8 family,
