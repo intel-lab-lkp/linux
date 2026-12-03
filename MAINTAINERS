@@ -1017,6 +1017,13 @@ Q:	https://patchwork.kernel.org/project/linux-rdma/list/
 F:	drivers/infiniband/hw/efa/
 F:	include/uapi/rdma/efa-abi.h
 
+AMBARELLA I2C CONTROLLER DRIVER
+M:	Long Zhao <longzhao@ambarella.com>
+L:	linux-i2c@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/i2c/ambarella,cv75-i2c.yaml
+F:	drivers/i2c/busses/i2c-ambarella.c
+
 AMD 3D V-CACHE PERFORMANCE OPTIMIZER DRIVER
 M:	Basavaraj Natikar <Basavaraj.Natikar@amd.com>
 R:	Mario Limonciello <mario.limonciello@amd.com>
