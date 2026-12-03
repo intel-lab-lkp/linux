@@ -167,7 +167,7 @@ static inline unsigned int __dx_node_limit(struct inode *dir,
 					   const struct inode *hash_dir)
 {
 	unsigned int entry_space = dir->i_sb->s_blocksize -
-			ext4_dir_rec_len(0, hash_dir);
+			ext4_dirent_rec_len(0, hash_dir);
 
 	if (ext4_has_feature_metadata_csum(dir->i_sb))
 		entry_space -= sizeof(struct dx_tail);

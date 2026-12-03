@@ -1015,18 +1015,18 @@ static void test_namei_search_insert_delete_dentry(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, ext4_fname_setup_filename(dir, &q2, 0, &fname2), 0);
 
 	/* Find space and insert alpha.txt */
-	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname1, &de);
+	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname1, &de, 0);
 	KUNIT_ASSERT_EQ(test, err, 0);
 	KUNIT_ASSERT_NOT_NULL(test, de);
 	ext4_insert_dentry(dir, file1, de, TEST_BLK_SIZE, &fname1);
 	KUNIT_ASSERT_EQ(test, ext4_handle_dirty_dirblock(NULL, dir, bh), 0);
 
 	/* Duplicate insert of alpha.txt must return -EEXIST */
-	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname1, &de);
+	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname1, &de, 0);
 	KUNIT_EXPECT_EQ(test, err, -EEXIST);
 
 	/* Insert beta.txt */
-	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname2, &de);
+	err = ext4_find_dest_de(dir, bh, bh->b_data, buf_size, &fname2, &de, 0);
 	KUNIT_ASSERT_EQ(test, err, 0);
 	ext4_insert_dentry(dir, file2, de, TEST_BLK_SIZE, &fname2);
 	KUNIT_ASSERT_EQ(test, ext4_handle_dirty_dirblock(NULL, dir, bh), 0);
@@ -1181,7 +1181,7 @@ static void test_namei_dx_map_pack_and_move(struct kunit *test)
 			ext4_fname_setup_filename(dir, &q, 0, &fname), 0);
 		KUNIT_ASSERT_EQ(test,
 			ext4_find_dest_de(dir, bh, bh->b_data, TEST_BLK_SIZE,
-					  &fname, &de), 0);
+					  &fname, &de, 0), 0);
 		ext4_insert_dentry(dir, file1, de, TEST_BLK_SIZE, &fname);
 		ext4_fname_free_filename(&fname);
 	}
@@ -1653,7 +1653,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 		err = ext4_find_dest_de(dir, bh1, bh1->b_data,
 					TEST_BLK_SIZE -
 					sizeof(struct ext4_dir_entry_tail),
-					&fname, &de);
+					&fname, &de, 0);
 		if (err == 0)
 			ext4_insert_dentry(dir, file1, de, TEST_BLK_SIZE,
 					   &fname);
@@ -1720,7 +1720,7 @@ static void test_namei_dx_index_level_growth_and_fallback(struct kunit *test)
 			err = ext4_find_dest_de(dir, bh1, bh1->b_data,
 						TEST_BLK_SIZE -
 						sizeof(struct ext4_dir_entry_tail),
-						&fname, &de);
+						&fname, &de, 0);
 			if (err == 0)
 				ext4_insert_dentry(dir, file1, de,
 						   TEST_BLK_SIZE, &fname);
