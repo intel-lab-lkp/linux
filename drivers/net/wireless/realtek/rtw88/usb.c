@@ -673,9 +673,9 @@ static void rtw_usb_tx_kick_off(struct rtw_dev *rtwdev)
 	queue_work(rtwusb->txwq, &rtwusb->tx_work);
 }
 
-static void rtw_usb_rx_handler(struct work_struct *work)
+static int rtw_usb_napi_poll(struct napi_struct *napi, int budget)
 {
-	struct rtw_usb *rtwusb = container_of(work, struct rtw_usb, rx_work);
+	struct rtw_usb *rtwusb = container_of(napi, struct rtw_usb, napi);
 	struct rtw_dev *rtwdev = rtwusb->rtwdev;
 	struct ieee80211_rx_status rx_status;
 	struct rtw_rx_pkt_stat pkt_stat;
@@ -685,13 +685,15 @@ static void rtw_usb_rx_handler(struct work_struct *work)
 	u32 max_skb_len = pkt_desc_sz + PHY_STATUS_SIZE * 8 +
 			  IEEE80211_MAX_MPDU_LEN_VHT_11454;
 	u32 pkt_offset, next_pkt, skb_len;
-	int limit, ret;
+	int done = 0, ret;
 	u8 *rx_desc;
 
-	for (limit = 0; limit < 200; limit++) {
+	while (done < budget) {
 		rx_skb = skb_dequeue(&rtwusb->rx_queue);
 		if (!rx_skb)
 			break;
+
+		done++;
 
 		if (skb_queue_len(&rtwusb->rx_queue) >= RTW_USB_MAX_RXQ_LEN) {
 			dev_dbg_ratelimited(rtwdev->dev, "failed to get rx_queue, overflow\n");
@@ -749,7 +751,7 @@ static void rtw_usb_rx_handler(struct work_struct *work)
 							       &pkt_stat);
 				rtw_rx_stats(rtwdev, pkt_stat.vif, skb);
 				memcpy(skb->cb, &rx_status, sizeof(rx_status));
-				ieee80211_rx_irqsafe(rtwdev->hw, skb);
+				ieee80211_rx_napi(rtwdev->hw, NULL, skb, napi);
 			}
 
 skip_packet:
@@ -762,6 +764,11 @@ skip_packet:
 		else
 			skb_queue_tail(&rtwusb->rx_free_queue, rx_skb);
 	}
+
+	if (done < budget)
+		napi_complete_done(napi, done);
+
+	return done;
 }
 
 static void rtw_usb_read_port_complete(struct urb *urb);
@@ -840,7 +847,7 @@ static void rtw_usb_read_port_complete(struct urb *urb)
 		} else {
 			skb_put(skb, urb->actual_length);
 			skb_queue_tail(&rtwusb->rx_queue, skb);
-			queue_work(rtwusb->rxwq, &rtwusb->rx_work);
+			napi_schedule(&rtwusb->napi);
 		}
 		rtw_usb_rx_resubmit(rtwusb, rxcb, GFP_ATOMIC);
 	} else {
@@ -1062,10 +1069,20 @@ static int rtw_usb_init_rx(struct rtw_dev *rtwdev)
 		return -ENOMEM;
 	}
 
+	rtwusb->netdev = alloc_netdev_dummy(0);
+	if (!rtwusb->netdev) {
+		destroy_workqueue(rtwusb->rxwq);
+		return -ENOMEM;
+	}
+
+	strscpy(rtwusb->netdev->name, "rtw88-usb-rx");
+	rtwusb->netdev->threaded = 1;
+	netif_napi_add(rtwusb->netdev, &rtwusb->napi, rtw_usb_napi_poll);
+	napi_enable(&rtwusb->napi);
+
 	skb_queue_head_init(&rtwusb->rx_queue);
 	skb_queue_head_init(&rtwusb->rx_free_queue);
 
-	INIT_WORK(&rtwusb->rx_work, rtw_usb_rx_handler);
 	INIT_WORK(&rtwusb->rx_urb_work, rtw_usb_rx_resubmit_work);
 
 	for (i = 0; i < RTW_USB_RX_SKB_NUM; i++) {
@@ -1092,6 +1109,10 @@ static void rtw_usb_setup_rx(struct rtw_dev *rtwdev)
 static void rtw_usb_deinit_rx(struct rtw_dev *rtwdev)
 {
 	struct rtw_usb *rtwusb = rtw_get_usb_priv(rtwdev);
+
+	napi_disable(&rtwusb->napi);
+	netif_napi_del(&rtwusb->napi);
+	free_netdev(rtwusb->netdev);
 
 	skb_queue_purge(&rtwusb->rx_queue);
 
@@ -1456,7 +1477,7 @@ void rtw_usb_disconnect(struct usb_interface *intf)
 	rtwusb = rtw_get_usb_priv(rtwdev);
 
 	rtw_usb_cancel_rx_bufs(rtwusb);
-	cancel_work_sync(&rtwusb->rx_work);
+	napi_synchronize(&rtwusb->napi);
 
 	rtw_unregister_hw(rtwdev, hw);
 	rtw_usb_deinit_tx(rtwdev);

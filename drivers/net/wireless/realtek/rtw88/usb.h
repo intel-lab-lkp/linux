@@ -84,8 +84,10 @@ struct rtw_usb {
 	struct rx_usb_ctrl_block rx_cb[RTW_USB_RXCB_NUM];
 	struct sk_buff_head rx_queue;
 	struct sk_buff_head rx_free_queue;
-	struct work_struct rx_work;
 	struct work_struct rx_urb_work;
+
+	struct net_device *netdev;
+	struct napi_struct napi;
 };
 
 static inline struct rtw_usb_tx_data *rtw_usb_get_tx_data(struct sk_buff *skb)
