@@ -2008,7 +2008,21 @@ nf_conntrack_in(struct sk_buff *skb, const struct nf_hook_state *state)
 
 	tmpl = nf_ct_get(skb, &ctinfo);
 	if (tmpl || ctinfo == IP_CT_UNTRACKED) {
-		/* Previously seen (loopback or untracked)?  Ignore. */
+		/* Previously seen (loopback or untracked)?  Ignore.
+		 *
+		 * The attached ct is deliberately not revalidated against the
+		 * packet headers.  Non-first fragments (e.g. on loopback with a
+		 * reduced MTU) carry the ct but have no L4 header to compare
+		 * against.  Rejecting them breaks such setups (they become
+		 * 'ct state invalid').  Accepting them makes revalidation moot,
+		 * since whoever can mangle headers (pedit/BPF) can just set a
+		 * fragment bit.
+		 *
+		 * Users of an attached ct that depend on skb contents (helpers,
+		 * seqadj, NAT) must therefore validate protocol and offsets
+		 * themselves and bounds-check all accesses, e.g. via
+		 * skb_header_pointer()/skb_ensure_writable().
+		 */
 		if ((tmpl && !nf_ct_is_template(tmpl)) ||
 		     ctinfo == IP_CT_UNTRACKED)
 			return NF_ACCEPT;
@@ -2204,7 +2218,7 @@ static int nf_confirm_cthelper(struct sk_buff *skb, struct nf_conn *ct,
 	const struct nf_conntrack_helper *helper;
 	const struct nf_conn_help *help;
 	unsigned int helper_flags;
-	int protoff;
+	unsigned int protoff;
 
 	help = nfct_help(ct);
 	if (!help)
@@ -2218,26 +2232,8 @@ static int nf_confirm_cthelper(struct sk_buff *skb, struct nf_conn *ct,
 	if (!(helper_flags & NF_CT_HELPER_F_USERSPACE))
 		return NF_ACCEPT;
 
-	switch (nf_ct_l3num(ct)) {
-	case NFPROTO_IPV4:
-		protoff = skb_network_offset(skb) + ip_hdrlen(skb);
-		break;
-#if IS_ENABLED(CONFIG_IPV6)
-	case NFPROTO_IPV6: {
-		__be16 frag_off;
-		u8 pnum;
-
-		pnum = ipv6_hdr(skb)->nexthdr;
-		protoff = ipv6_skip_exthdr(skb, sizeof(struct ipv6hdr), &pnum,
-					   &frag_off);
-		if (protoff < 0 || (frag_off & htons(~0x7)) != 0)
-			return NF_ACCEPT;
-		break;
-	}
-#endif
-	default:
+	if (!nf_confirm_get_protoff(skb, nf_ct_net(ct), ct, ctinfo, &protoff))
 		return NF_ACCEPT;
-	}
 
 	if (test_bit(IPS_SEQ_ADJUST_BIT, &ct->status) &&
 	    !nf_is_loopback_packet(skb)) {
