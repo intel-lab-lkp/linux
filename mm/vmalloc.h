@@ -47,4 +47,7 @@ void vunmap_range_noflush(unsigned long start, unsigned long end);
 void __vunmap_range_noflush(unsigned long start, unsigned long end,
 			    bool can_resched);
 
+void vunmap_range_nokmsan(unsigned long start, unsigned long end,
+			  bool can_resched);
+
 #endif /* __MM_VMALLOC_H */
