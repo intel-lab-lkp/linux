@@ -111,6 +111,13 @@ struct smc_llc_msg_req_add_link_v2 {
 
 #define SMC_LLC_RKEYS_PER_CONT_MSG	2
 
+/* An ADD_LINK_CONT message carries at most SMC_LLC_RKEYS_PER_CONT_MSG rkeys and
+ * a link group holds at most SMC_RMBS_PER_LGR_MAX of them, so a peer that keeps
+ * to the protocol never needs more messages than this to finish the exchange.
+ */
+#define SMC_LLC_RKEY_CONT_MSG_MAX					\
+	DIV_ROUND_UP(SMC_RMBS_PER_LGR_MAX, SMC_LLC_RKEYS_PER_CONT_MSG)
+
 struct smc_llc_msg_add_link_cont {	/* type 0x03 */
 	struct smc_llc_hdr hd;
 	u8 link_num;
@@ -914,6 +921,8 @@ static int smc_llc_cli_rkey_exchange(struct smc_link *link,
 	u8 max, num_rkeys_send, num_rkeys_recv;
 	struct smc_llc_qentry *qentry;
 	struct smc_buf_desc *buf_pos;
+	unsigned long expire;
+	int rounds = 0;
 	int buf_lst;
 	int rc = 0;
 	int i;
@@ -921,9 +930,23 @@ static int smc_llc_cli_rkey_exchange(struct smc_link *link,
 	down_write(&lgr->rmbs_lock);
 	num_rkeys_send = lgr->conns_num;
 	buf_pos = smc_llc_get_first_rmb(lgr, &buf_lst);
+	expire = jiffies + SMC_LLC_RKEY_EXCHG_TIME;
 	do {
-		qentry = smc_llc_wait(lgr, NULL, SMC_LLC_WAIT_TIME,
-				      SMC_LLC_ADD_LINK_CONT);
+		long timeo;
+
+		if (rounds++ >= SMC_LLC_RKEY_CONT_MSG_MAX) {
+			rc = -EPROTO;
+			break;
+		}
+		timeo = (long)(expire - jiffies);
+		if (timeo <= 0) {
+			rc = -ETIMEDOUT;
+			break;
+		}
+		if (timeo > SMC_LLC_WAIT_TIME)
+			timeo = SMC_LLC_WAIT_TIME;
+
+		qentry = smc_llc_wait(lgr, NULL, timeo, SMC_LLC_ADD_LINK_CONT);
 		if (!qentry) {
 			rc = -ETIMEDOUT;
 			break;
@@ -1352,6 +1375,8 @@ static int smc_llc_srv_rkey_exchange(struct smc_link *link,
 	u8 max, num_rkeys_send, num_rkeys_recv;
 	struct smc_llc_qentry *qentry = NULL;
 	struct smc_buf_desc *buf_pos;
+	unsigned long expire;
+	int rounds = 0;
 	int buf_lst;
 	int rc = 0;
 	int i;
@@ -1359,11 +1384,25 @@ static int smc_llc_srv_rkey_exchange(struct smc_link *link,
 	down_write(&lgr->rmbs_lock);
 	num_rkeys_send = lgr->conns_num;
 	buf_pos = smc_llc_get_first_rmb(lgr, &buf_lst);
+	expire = jiffies + SMC_LLC_RKEY_EXCHG_TIME;
 	do {
+		long timeo;
+
+		if (rounds++ >= SMC_LLC_RKEY_CONT_MSG_MAX) {
+			rc = -EPROTO;
+			goto out;
+		}
+		timeo = (long)(expire - jiffies);
+		if (timeo <= 0) {
+			rc = -ETIMEDOUT;
+			goto out;
+		}
+		if (timeo > SMC_LLC_WAIT_TIME)
+			timeo = SMC_LLC_WAIT_TIME;
+
 		smc_llc_add_link_cont(link, link_new, &num_rkeys_send,
 				      &buf_lst, &buf_pos);
-		qentry = smc_llc_wait(lgr, link, SMC_LLC_WAIT_TIME,
-				      SMC_LLC_ADD_LINK_CONT);
+		qentry = smc_llc_wait(lgr, link, timeo, SMC_LLC_ADD_LINK_CONT);
 		if (!qentry) {
 			rc = -ETIMEDOUT;
 			goto out;

@@ -21,6 +21,13 @@
 #define SMC_LLC_WAIT_TIME		(2 * HZ)
 #define SMC_LLC_TESTLINK_DEFAULT_TIME	(30 * HZ)
 
+/* Total time budget for the rkey exchange of one SMC-Rv1 add-link flow, across
+ * all ADD_LINK_CONT messages. The peer decides how many messages the exchange
+ * takes, so the exchange as a whole needs a deadline and not only a per-message
+ * timeout.
+ */
+#define SMC_LLC_RKEY_EXCHG_TIME		(SMC_LLC_WAIT_TIME * 10)
+
 enum smc_llc_reqresp {
 	SMC_LLC_REQ,
 	SMC_LLC_RESP
