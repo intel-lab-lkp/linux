@@ -2207,6 +2207,17 @@ iscsit_process_text_cmd(struct iscsit_conn *conn, struct iscsit_cmd *cmd,
 		}
 		goto empty_sendtargets;
 	}
+	/*
+	 * A Text Request with TTT != 0xFFFFFFFF continues an earlier
+	 * response and reuses the command found by ITT, which is still on
+	 * conn_cmd_list. Only an empty continuation is supported; a new
+	 * request must not be processed on that command.
+	 */
+	if (hdr->ttt != cpu_to_be32(0xFFFFFFFF)) {
+		pr_err("Text continuation with data is not supported, TTT: 0x%08x\n",
+		       be32_to_cpu(hdr->ttt));
+		goto reject;
+	}
 	if (strncmp("SendTargets=", text_in, 12) != 0) {
 		pr_err("Received Text Data that is not"
 			" SendTargets, cannot continue.\n");
