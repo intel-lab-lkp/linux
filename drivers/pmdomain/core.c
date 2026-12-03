@@ -1586,17 +1586,19 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
  * @use_lock: use the lock.
  * @depth: nesting count for lockdep.
  *
- * This function is only called in "noirq" and "syscore" stages of system power
- * transitions. The "noirq" callbacks may be executed asynchronously, thus in
- * these cases the lock must be held.
+ * Noirq callers must hold the domain lock as callbacks may run asynchronously.
+ * Also used in syscore, cpuidle and CPU hotplug paths.
+ *
+ * Return: 0 on success or the power-on error.
  */
-static void genpd_sync_power_on(struct generic_pm_domain *genpd, bool use_lock,
-				unsigned int depth)
+static int genpd_sync_power_on(struct generic_pm_domain *genpd,
+			       bool use_lock, unsigned int depth)
 {
 	struct gpd_link *link;
+	int ret;
 
 	if (genpd_status_on_unlocked(genpd))
-		return;
+		return 0;
 
 	list_for_each_entry(link, &genpd->child_links, child_node) {
 		genpd_sd_counter_inc(link->parent);
@@ -1604,14 +1606,40 @@ static void genpd_sync_power_on(struct generic_pm_domain *genpd, bool use_lock,
 		if (use_lock)
 			genpd_lock_nested(link->parent, depth + 1);
 
-		genpd_sync_power_on(link->parent, use_lock, depth + 1);
+		ret = genpd_sync_power_on(link->parent, use_lock, depth + 1);
 
+		if (use_lock)
+			genpd_unlock(link->parent);
+
+		if (ret) {
+			genpd_sd_counter_dec(link->parent);
+			goto err;
+		}
+	}
+
+	ret = _genpd_power_on(genpd, false);
+	if (ret)
+		goto err;
+
+	genpd->status = GENPD_STATE_ON;
+
+	return 0;
+
+ err:
+	list_for_each_entry_continue_reverse(link,
+					     &genpd->child_links,
+					     child_node) {
+		genpd_sd_counter_dec(link->parent);
+
+		if (use_lock)
+			genpd_lock_nested(link->parent, depth + 1);
+
+		genpd_sync_power_off(link->parent, use_lock, depth + 1);
 		if (use_lock)
 			genpd_unlock(link->parent);
 	}
 
-	_genpd_power_on(genpd, false);
-	genpd->status = GENPD_STATE_ON;
+	return ret;
 }
 
 /**
@@ -1737,9 +1765,12 @@ static int genpd_finish_resume(struct device *dev,
 		return resume_noirq(dev);
 
 	genpd_lock(genpd);
-	genpd_sync_power_on(genpd, true, 0);
+	ret = genpd_sync_power_on(genpd, true, 0);
 	genpd->suspended_count--;
 	genpd_unlock(genpd);
+
+	if (ret)
+		return ret;
 
 	if (genpd->dev_ops.stop && genpd->dev_ops.start &&
 	    !pm_runtime_status_suspended(dev)) {
@@ -1861,6 +1892,7 @@ static void genpd_switch_state(struct device *dev, bool suspend)
 {
 	struct generic_pm_domain *genpd;
 	bool use_lock;
+	int ret;
 
 	genpd = dev_to_genpd_safe(dev);
 	if (!genpd)
@@ -1875,7 +1907,11 @@ static void genpd_switch_state(struct device *dev, bool suspend)
 		genpd->suspended_count++;
 		genpd_sync_power_off(genpd, use_lock, 0);
 	} else {
-		genpd_sync_power_on(genpd, use_lock, 0);
+		ret = genpd_sync_power_on(genpd, use_lock, 0);
+		if (ret)
+			pr_err("Failed to resume PM domain %s: %d\n",
+			       genpd->name, ret);
+
 		genpd->suspended_count--;
 	}
 
