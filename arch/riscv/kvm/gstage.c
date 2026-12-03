@@ -396,8 +396,9 @@ bool kvm_riscv_gstage_split_huge(struct kvm_gstage *gstage,
 	return need_flush;
 }
 
-bool kvm_riscv_gstage_op_pte(struct kvm_gstage *gstage, gpa_t addr,
-			     pte_t *ptep, u32 ptep_level, enum kvm_riscv_gstage_op op)
+static bool gstage_op_pte(struct kvm_gstage *gstage, gpa_t addr,
+			  pte_t *ptep, u32 ptep_level, enum kvm_riscv_gstage_op op,
+			  bool resched)
 {
 	int i, ret;
 	pte_t pte, *next_ptep;
@@ -425,10 +426,12 @@ bool kvm_riscv_gstage_op_pte(struct kvm_gstage *gstage, gpa_t addr,
 		if (op == GSTAGE_OP_CLEAR)
 			set_pte(ptep, __pte(0));
 		for (i = 0; i < PTRS_PER_PTE; i++)
-			flush |= kvm_riscv_gstage_op_pte(gstage, addr + i * next_page_size,
-							 &next_ptep[i], next_ptep_level, op);
+			flush |= gstage_op_pte(gstage, addr + i * next_page_size,
+					       &next_ptep[i], next_ptep_level, op, resched);
 		if (op == GSTAGE_OP_CLEAR)
 			gstage_free_page_table(next_ptep);
+		if (resched)
+			cond_resched();
 	} else {
 		if (op == GSTAGE_OP_CLEAR) {
 			set_pte(ptep, __pte(0));
@@ -445,68 +448,68 @@ bool kvm_riscv_gstage_op_pte(struct kvm_gstage *gstage, gpa_t addr,
 	return flush;
 }
 
-bool kvm_riscv_gstage_unmap_range(struct kvm_gstage *gstage,
-				  gpa_t start, gpa_t size, bool may_block)
+bool kvm_riscv_gstage_op_pte(struct kvm_gstage *gstage, gpa_t addr,
+			     pte_t *ptep, u32 ptep_level, enum kvm_riscv_gstage_op op)
+{
+	return gstage_op_pte(gstage, addr, ptep, ptep_level, op, false);
+}
+
+/*
+ * Walk one chunk of the range ending at @end and report the next GPA.
+ * A hole or a fully covered block mapping can extend past @chunk_end.
+ * The caller must flush any cleared mappings before releasing its lock.
+ */
+s64 kvm_riscv_gstage_unmap_range(struct kvm_gstage *gstage,
+				 gpa_t addr, gpa_t end, gpa_t chunk_end, bool *flush)
 {
 	int ret;
 	pte_t *ptep;
 	u32 ptep_level;
 	bool found_leaf;
 	unsigned long page_size;
-	gpa_t addr = start, end = start + size;
-	bool flush = false;
 
-	while (addr < end) {
+	while (addr < chunk_end) {
 		found_leaf = kvm_riscv_gstage_get_leaf(gstage, addr, &ptep, &ptep_level);
 		ret = gstage_level_to_page_size(gstage, ptep_level, &page_size);
 		if (ret)
-			break;
+			return ret;
 
-		if (!found_leaf) {
-			addr = ALIGN(addr + 1, page_size);
-		} else {
-			if (!(addr & (page_size - 1)) && ((end - addr) >= page_size))
-				flush |= kvm_riscv_gstage_op_pte(gstage, addr, ptep,
+		if (found_leaf) {
+			if (IS_ALIGNED(addr, page_size) && end - addr >= page_size)
+				*flush |= kvm_riscv_gstage_op_pte(gstage, addr, ptep,
 								 ptep_level, GSTAGE_OP_CLEAR);
-			else {
+			else
 				WARN_ONCE(1, "Skip unmap range addr: %#llx, end: %#llx, page_size: %#lx\n",
 						addr, end, page_size);
-			}
-
-			addr += page_size;
 		}
 
-		/*
-		 * If the range is too large, release the kvm->mmu_lock
-		 * to prevent starvation and lockup detector warnings.
-		 */
-		if (!(gstage->flags & KVM_GSTAGE_FLAGS_LOCAL) && may_block && addr < end)
-			cond_resched_rwlock_write(&gstage->kvm->mmu_lock);
+		addr = ALIGN(addr + 1, page_size);
 	}
 
-	return flush;
+	return min(addr, end);
 }
 
 /*
- * Clear every G-stage mapping and free all page tables below the PGD.
- * kvm_riscv_gstage_unmap_range() only clears leaf PTEs and leaves the
- * page tables in place, so it cannot be used to tear down a G-stage.
+ * Clear the mappings and reclaim the page tables below a detached PGD.
+ * The caller must exclude hardware walkers and release mmu_lock first.
  */
-bool kvm_riscv_gstage_unmap_all(struct kvm_gstage *gstage)
+void kvm_riscv_gstage_unmap_all(struct kvm_gstage *gstage)
 {
 	u32 level = gstage->pgd_levels - 1;
 	pte_t *pgd = (pte_t *)gstage->pgd;
 	unsigned long i, page_size;
-	bool flush = false;
+
+	might_sleep();
 
 	if (gstage_level_to_page_size(gstage, level, &page_size))
-		return false;
+		return;
 
-	for (i = 0; i < kvm_riscv_gstage_pgd_size / sizeof(pte_t); i++)
-		flush |= kvm_riscv_gstage_op_pte(gstage, i * page_size, &pgd[i],
-						 level, GSTAGE_OP_CLEAR);
-
-	return flush;
+	for (i = 0; i < kvm_riscv_gstage_pgd_size / sizeof(pte_t); i++) {
+		gstage_op_pte(gstage, i * page_size, &pgd[i], level,
+			      GSTAGE_OP_CLEAR, true);
+		if (IS_ALIGNED(i + 1, PTRS_PER_PTE))
+			cond_resched();
+	}
 }
 
 bool kvm_riscv_gstage_wp_range(struct kvm_gstage *gstage, gpa_t start, gpa_t end)
