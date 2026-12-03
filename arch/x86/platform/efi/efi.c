@@ -704,6 +704,21 @@ static bool should_map_region(efi_memory_desc_t *md)
 }
 
 /*
+ * Regions the firmware itself uses at run time. Boot services regions do
+ * not count, even when the kernel tagged them with EFI_MEMORY_RUNTIME to
+ * keep them reserved (efi_arch_mem_reserve(), efi_reserve_boot_services()):
+ * the firmware is free to place those differently on every boot.
+ */
+static bool efi_is_firmware_runtime_region(const efi_memory_desc_t *md)
+{
+	if (md->type == EFI_BOOT_SERVICES_CODE ||
+	    md->type == EFI_BOOT_SERVICES_DATA)
+		return false;
+
+	return md->attribute & EFI_MEMORY_RUNTIME;
+}
+
+/*
  * Map the efi memory ranges of the runtime services and update new_mmap with
  * virtual addresses.
  */
@@ -713,31 +728,56 @@ static void * __init efi_map_regions(int *count, int *pg_shift)
 	unsigned long left = 0;
 	unsigned long desc_size;
 	efi_memory_desc_t *md;
+	int pass;
 
 	desc_size = efi.memmap.desc_size;
 
-	p = NULL;
-	while ((p = efi_map_next_entry(p))) {
-		md = p;
+	/*
+	 * Virtual addresses are handed out top-down, in the order the regions
+	 * are mapped. Map the firmware's runtime regions first and the boot
+	 * services regions after them, so that the addresses of the runtime
+	 * regions depend on the runtime regions alone.
+	 *
+	 * Hibernation relies on that. The kernel that loads the image calls
+	 * SetVirtualAddressMap() with its own layout, and the restored kernel
+	 * goes on using the EFI page tables it built when it booted. Firmware
+	 * keeps its runtime regions in place from one boot to the next, but
+	 * its boot services regions can differ, for instance when it wakes
+	 * from ACPI S4. With both kinds mapped in one walk, such a difference
+	 * moved the runtime regions by a multiple of 2M and the first runtime
+	 * call after resume jumped to an address the restored kernel had not
+	 * mapped.
+	 *
+	 * Within each pass the regions keep the order efi_map_next_entry()
+	 * gives them, which is what EFI_PROPERTIES_TABLE needs.
+	 */
+	for (pass = 0; pass < 2; pass++) {
+		p = NULL;
+		while ((p = efi_map_next_entry(p))) {
+			md = p;
 
-		if (!should_map_region(md))
-			continue;
+			if (!should_map_region(md))
+				continue;
 
-		efi_map_region(md);
+			if (efi_is_firmware_runtime_region(md) != (pass == 0))
+				continue;
 
-		if (left < desc_size) {
-			new_memmap = realloc_pages(new_memmap, *pg_shift);
-			if (!new_memmap)
-				return NULL;
+			efi_map_region(md);
 
-			left += PAGE_SIZE << *pg_shift;
-			(*pg_shift)++;
+			if (left < desc_size) {
+				new_memmap = realloc_pages(new_memmap, *pg_shift);
+				if (!new_memmap)
+					return NULL;
+
+				left += PAGE_SIZE << *pg_shift;
+				(*pg_shift)++;
+			}
+
+			memcpy(new_memmap + (*count * desc_size), md, desc_size);
+
+			left -= desc_size;
+			(*count)++;
 		}
-
-		memcpy(new_memmap + (*count * desc_size), md, desc_size);
-
-		left -= desc_size;
-		(*count)++;
 	}
 
 	return new_memmap;
