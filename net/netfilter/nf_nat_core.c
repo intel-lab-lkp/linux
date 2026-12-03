@@ -959,6 +959,9 @@ do_nat:
 	return nf_nat_packet(ct, ctinfo, state->hook, skb);
 
 oif_changed:
+	if (!nf_ct_is_confirmed(ct))
+		return NF_DROP;
+
 	nf_ct_kill_acct(ct, ctinfo, skb);
 	return NF_DROP;
 }
