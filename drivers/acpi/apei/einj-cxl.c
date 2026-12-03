@@ -30,6 +30,9 @@ int einj_cxl_available_error_type_show(struct seq_file *m, void *v)
 	int cxl_err, rc;
 	u32 available_error_type = 0;
 
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
+
 	rc = einj_get_available_error_type(&available_error_type, ACPI_EINJ_GET_ERROR_TYPE);
 	if (rc)
 		return rc;
@@ -72,6 +75,9 @@ int einj_cxl_inject_rch_error(u64 rcrb, u64 type)
 {
 	int rc;
 
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
+
 	/* Only CXL error types can be specified */
 	if (!einj_is_cxl_error_type(type))
 		return -EINVAL;
@@ -89,6 +95,9 @@ int einj_cxl_inject_error(struct pci_dev *dport, u64 type)
 {
 	u64 param4 = 0;
 	int rc;
+
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
 
 	/* Only CXL error types can be specified */
 	if (!einj_is_cxl_error_type(type))
@@ -111,3 +120,32 @@ bool einj_cxl_is_initialized(void)
 	return einj_initialized;
 }
 EXPORT_SYMBOL_NS_GPL(einj_cxl_is_initialized, "CXL");
+
+static void (*einj_cxl_ready_cb)(void);
+
+/**
+ * einj_cxl_register_ready_cb - run a callback once EINJ is initialized
+ * @cb: callback to invoke, or NULL to cancel a pending registration
+ *
+ * cxl_core cannot tell at init time whether EINJ will come up.  If EINJ is
+ * already initialized, @cb runs immediately.
+ */
+void einj_cxl_register_ready_cb(void (*cb)(void))
+{
+	if (cb && einj_cxl_is_initialized()) {
+		cb();
+		return;
+	}
+
+	einj_cxl_ready_cb = cb;
+}
+EXPORT_SYMBOL_NS_GPL(einj_cxl_register_ready_cb, "CXL");
+
+void einj_cxl_notify_ready(void)
+{
+	void (*cb)(void) = einj_cxl_ready_cb;
+
+	einj_cxl_ready_cb = NULL;
+	if (cb)
+		cb();
+}

@@ -1187,8 +1187,10 @@ static int __init einj_init(void)
 
 	einj_dev = faux_device_create("acpi-einj", NULL, &einj_device_ops);
 
-	if (einj_dev)
+	if (einj_dev) {
 		einj_initialized = true;
+		einj_cxl_notify_ready();
+	}
 
 	return 0;
 }
