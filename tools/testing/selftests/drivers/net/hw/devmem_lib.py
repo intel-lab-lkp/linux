@@ -2,12 +2,18 @@
 # pylint: disable=invalid-name,too-many-arguments
 """Shared helpers for devmem TCP selftests."""
 
+import base64
+import errno
+import fcntl
 import os
 import re
+import socket
+import struct
+import termios
 
 from lib.py import (bkg, cmd, defer, ethtool, rand_port, wait_port_listen,
-                    ksft_eq, KsftSkipEx, NetNSEnter, EthtoolFamily,
-                    NetdevFamily)
+                    ksft_busy_wait, ksft_eq, ksft_raises, KsftSkipEx,
+                    CmdExitFailure, NetNSEnter, EthtoolFamily, NetdevFamily)
 
 
 RX_PAGE_SIZE_DEFAULT = 0
@@ -314,3 +320,203 @@ def run_rx_hds(cfg):
             cmd(f"dd if=/dev/zero bs={size} count=1 2>/dev/null | "
                 f"{socat}", host=cfg.remote, shell=True)
         ksft_eq(ncdevmem.ret, 0, f"HDS failed for payload size {size}")
+
+
+SOL_TLS = 282
+TLS_RX = 2
+TLS_1_2_VERSION = 0x0303
+TLS_CIPHER_AES_GCM_128 = 51
+TCP_ULP = 31
+UDMABUF_FLAGS_CLOEXEC = 0x01
+UDMABUF_CREATE = 0x40187542
+NUM_DEVMEM_PAGES = 16000
+
+
+class _Udmabuf:
+    """Small udmabuf wrapper for Python socket protocol tests."""
+
+    def __init__(self, size=None):
+        if size is None:
+            size = os.sysconf("SC_PAGE_SIZE") * NUM_DEVMEM_PAGES
+        self.size = size
+        self.dmabuf_fd = -1
+        self.devfd = -1
+        self.memfd = -1
+        try:
+            self.memfd = os.memfd_create("devmem-test", os.MFD_ALLOW_SEALING)
+            os.ftruncate(self.memfd, size)
+            fcntl.fcntl(self.memfd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK)
+            try:
+                self.devfd = os.open("/dev/udmabuf", os.O_RDONLY)
+            except OSError as e:
+                if e.errno in (errno.ENOENT, errno.ENODEV, errno.EACCES):
+                    raise KsftSkipEx(f"/dev/udmabuf unavailable: {e}") from e
+                raise
+            req = bytearray(struct.pack("IIQQ", self.memfd,
+                                        UDMABUF_FLAGS_CLOEXEC, 0, size))
+            self.dmabuf_fd = fcntl.ioctl(self.devfd, UDMABUF_CREATE, req)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """Close file descriptors."""
+        for attr in ("dmabuf_fd", "devfd", "memfd"):
+            fd = getattr(self, attr, -1)
+            if fd >= 0:
+                os.close(fd)
+                setattr(self, attr, -1)
+
+
+def _restore_hds(ethnl, ifindex, orig_split, has_thresh, orig_thresh):
+    req = {'header': {'dev-index': ifindex}, 'tcp-data-split': 'unknown'}
+    if has_thresh:
+        req['hds-thresh'] = orig_thresh
+    ethnl.rings_set(req)
+    cur = ethnl.rings_get({'header': {'dev-index': ifindex}})
+    if cur.get('tcp-data-split') != orig_split:
+        ethnl.rings_set({'header': {'dev-index': ifindex},
+                         'tcp-data-split': orig_split})
+
+
+def _setup_devmem_rx_queue(cfg):
+    """Isolate and bind one devmem RX queue; return its queue ID."""
+    require_devmem(cfg)
+    ethnl = EthtoolFamily()
+    channels = ethnl.channels_get({'header': {'dev-index': cfg.ifindex}})
+    qcnt = channels.get('rx-count', 0) + channels.get('combined-count', 0)
+    if qcnt < 2:
+        raise KsftSkipEx("Test requires at least 2 RX queues")
+
+    rxq = qcnt - 1
+    ubuf = _Udmabuf()
+    defer(ubuf.close)
+
+    rings = ethnl.rings_get({'header': {'dev-index': cfg.ifindex}})
+    orig_split = rings.get('tcp-data-split', 'unknown')
+    has_thresh = 'hds-thresh' in rings
+    orig_thresh = rings.get('hds-thresh', 0)
+    req = {'header': {'dev-index': cfg.ifindex}, 'tcp-data-split': 'enabled'}
+    if has_thresh:
+        req['hds-thresh'] = 0
+    ethnl.rings_set(req)
+    defer(_restore_hds, ethnl, cfg.ifindex, orig_split, has_thresh,
+          orig_thresh)
+
+    ethtool(f"-X {cfg.ifname} equal {rxq}")
+    defer(ethtool, f"-X {cfg.ifname} default")
+
+    netdevnl = NetdevFamily()
+    netdevnl.bind_rx({
+        "ifindex": cfg.ifindex,
+        "fd": ubuf.dmabuf_fd,
+        "queues": [{"type": "rx", "id": rxq}],
+    })
+    defer(netdevnl.close)
+    return rxq
+
+
+def _steer_tcp_flow(cfg, port, rxq, src_port):
+    proto = f"tcp{cfg.addr_ipver}"
+    spec5 = (f"flow-type {proto} src-ip {cfg.remote_addr} dst-ip {cfg.addr} "
+             f"src-port {src_port} dst-port {port} queue {rxq}")
+    spec3 = (f"flow-type {proto} dst-ip {cfg.addr} dst-port {port} "
+             f"queue {rxq}")
+    try:
+        out = ethtool(f"-N {cfg.ifname} {spec5}").stdout
+    except CmdExitFailure:
+        out = ethtool(f"-N {cfg.ifname} {spec3}").stdout
+    rule_id = int(re.search(r"ID (\d+)", out).group(1))
+    defer(ethtool, f"-N {cfg.ifname} delete {rule_id}")
+    return rule_id
+
+
+def _remote_py(cfg, script, bg=False):
+    cfg.require_cmd("python3", local=False, remote=True)
+    b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    py_cmd = f"python3 -c 'import base64; exec(base64.b64decode(\"{b64}\"))'"
+    if bg:
+        return bkg(py_cmd, host=cfg.remote, exit_wait=True)
+    return cmd(py_cmd, host=cfg.remote)
+
+
+def _listen_tcp(cfg, port):
+    af = socket.AF_INET6 if cfg.addr_ipver == "6" else socket.AF_INET
+    srv = socket.socket(af, socket.SOCK_STREAM)
+    defer(srv.close)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.settimeout(5.0)
+    srv.bind((cfg.addr, port))
+    srv.listen(1)
+    return srv, af
+
+
+def _tcp_inq(sock):
+    buf = fcntl.ioctl(sock.fileno(), termios.FIONREAD, b"\x00\x00\x00\x00")
+    return struct.unpack("i", buf)[0]
+
+
+def run_rx_tls(cfg):
+    """Verify kTLS RX rejects queued unreadable devmem skbs with EFAULT."""
+    rxq = _setup_devmem_rx_queue(cfg)
+    port = rand_port()
+    srv, af = _listen_tcp(cfg, port)
+
+    sender_script = f"""
+import socket
+s = socket.socket({int(af)}, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+s.bind(("{cfg.remote_addr}", 0))
+s.connect(("{cfg.addr}", {port}))
+s.sendall(b"\\x17\\x03\\x03\\x00\\x20" + (b"\\x05" * 8))
+s.recv(1)
+s.sendall(b"\\x11" * 24)
+try:
+    s.recv(1)
+except OSError:
+    pass
+s.close()
+"""
+    with _remote_py(cfg, sender_script, bg=True):
+        conn, peer = srv.accept()
+        defer(conn.close)
+        conn.settimeout(5.0)
+
+        ksft_busy_wait(lambda: _tcp_inq(conn) >= 13, deadline=5,
+                       comment="Timed out waiting for TLS header")
+        ksft_eq(len(conn.recv(13, socket.MSG_PEEK)), 13)
+
+        _steer_tcp_flow(cfg, port, rxq, peer[1])
+        conn.sendall(b"G")
+
+        ksft_busy_wait(lambda: _tcp_inq(conn) >= 37, deadline=5,
+                       comment="Timed out waiting for devmem TLS payload")
+        ksft_eq(_tcp_inq(conn), 37)
+
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, TCP_ULP, b"tls\x00")
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.EOPNOTSUPP):
+                raise KsftSkipEx("TLS ULP is not available") from e
+            raise
+
+        crypto_info = struct.pack("=HH8s16s4s8s",
+                                  TLS_1_2_VERSION,
+                                  TLS_CIPHER_AES_GCM_128,
+                                  b"\x01" * 8,
+                                  b"\x02" * 16,
+                                  b"\x03" * 4,
+                                  b"\x04" * 8)
+        try:
+            conn.setsockopt(SOL_TLS, TLS_RX, crypto_info)
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.EOPNOTSUPP):
+                raise KsftSkipEx("TLS_CIPHER_AES_GCM_128 unavailable") from e
+            raise
+
+        with ksft_raises(OSError) as cm:
+            conn.recv(64)
+        ksft_eq(cm.exception.errno, errno.EFAULT)
+        ksft_eq(conn.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), 0)
+        conn.close()
