@@ -697,11 +697,14 @@ static int apple_msi_init(struct apple_pcie *pcie)
 
 	ret = of_property_read_u32_index(to_of_node(fwnode), "msi-ranges",
 					 args.args_count + 1, &pcie->nvecs);
-	if (ret)
+	if (ret) {
+		of_node_put(args.np);
 		return ret;
+	}
 
 	of_phandle_args_to_fwspec(args.np, args.args, args.args_count,
 				  &pcie->fwspec);
+	of_node_put(args.np);
 
 	pcie->bitmap = devm_bitmap_zalloc(pcie->dev, pcie->nvecs, GFP_KERNEL);
 	if (!pcie->bitmap)
