@@ -115,7 +115,7 @@ static int udf_readdir(struct file *file, struct dir_context *ctx)
 			goto out_iter;
 	}
 
-	if (!ret) {
+	if (!ret || iter.pos >= emit_pos) {
 		ctx->pos = (iter.pos >> 2) + 1;
 		pos_valid = true;
 	}
