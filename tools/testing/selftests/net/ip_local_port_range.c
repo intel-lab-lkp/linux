@@ -476,7 +476,7 @@ TEST_F(ip_local_port_range, late_bind)
 	__u32 range;
 	__u16 port;
 
-	fd = socket(variant->so_domain, variant->so_type, 0);
+	fd = socket(variant->so_domain, variant->so_type, variant->so_protocol);
 	ASSERT_GE(fd, 0) TH_LOG("socket failed");
 
 	range = pack_port_range(40100, 40199);
