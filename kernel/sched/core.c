@@ -429,16 +429,26 @@ static DEFINE_MUTEX(sched_core_mutex);
 static atomic_t sched_core_count;
 static struct cpumask sched_core_mask;
 
+/*
+ * The rq locks of a unit share one lockdep class, and a subclass per CPU
+ * would overflow MAX_LOCKDEP_SUBCLASSES on units wider than eight CPUs. So
+ * nest them under the first CPU's rq lock, taken as a subclass of its own.
+ */
+#define SCHED_CORE_NEST_SUBCLASS	(SINGLE_DEPTH_NESTING + 1)
+
 static void sched_core_lock(int cpu, unsigned long *flags)
 	__context_unsafe(/* acquires multiple */)
 	__acquires(&runqueues.__lock) /* overapproximation */
 {
 	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
-	int t, i = 0;
+	struct rq *first = cpu_rq(cpumask_first(isolation_mask));
+	int t;
 
-	local_irq_save(*flags);
-	for_each_cpu(t, isolation_mask)
-		raw_spin_lock_nested(&cpu_rq(t)->__lock, i++);
+	raw_spin_lock_irqsave_nested(&first->__lock, *flags, SCHED_CORE_NEST_SUBCLASS);
+	for_each_cpu(t, isolation_mask) {
+		if (cpu_rq(t) != first)
+			raw_spin_lock_nest_lock(&cpu_rq(t)->__lock, &first->__lock);
+	}
 }
 
 static void sched_core_unlock(int cpu, unsigned long *flags)
@@ -446,11 +456,14 @@ static void sched_core_unlock(int cpu, unsigned long *flags)
 	__releases(&runqueues.__lock) /* overapproximation */
 {
 	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
+	struct rq *first = cpu_rq(cpumask_first(isolation_mask));
 	int t;
 
-	for_each_cpu(t, isolation_mask)
-		raw_spin_unlock(&cpu_rq(t)->__lock);
-	local_irq_restore(*flags);
+	for_each_cpu(t, isolation_mask) {
+		if (cpu_rq(t) != first)
+			raw_spin_unlock(&cpu_rq(t)->__lock);
+	}
+	raw_spin_unlock_irqrestore(&first->__lock, *flags);
 }
 
 static void __sched_core_flip(bool enabled)
