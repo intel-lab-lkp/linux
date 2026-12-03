@@ -278,6 +278,19 @@ struct sched_ext_entity {
 	atomic64_t		slice_oob;
 
 	/*
+	 * Opaque value owned by the task's scheduler, typically an arena
+	 * pointer to its per-task context. The kernel never dereferences it.
+	 * Set with scx_bpf_task_set_priv() while @p is enabled on the
+	 * scheduler, from ops.enable() on, and cleared when @p leaves the
+	 * scheduler's control, after the last op the scheduler runs for @p.
+	 * Any BPF program can read it, so a tracing program can reach the
+	 * context of the current task with a single load. A write from
+	 * outside @p's own ops can outlive the clear, see
+	 * scx_bpf_task_set_priv().
+	 */
+	u64			bpf_priv;
+
+	/*
 	 * Sub-sched cap rejected reenq context, valid only while
 	 * %SCX_TASK_REENQ_CAP is set. @reenq_reason_caps is the SCX_CAP_* bits
 	 * that were needed but missing. @reenq_reason_cid is the target cid.
