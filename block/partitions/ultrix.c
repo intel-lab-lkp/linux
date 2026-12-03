@@ -33,11 +33,14 @@ int ultrix_partition(struct parsed_partitions *state)
 	label = (struct ultrix_disklabel *)(data + 512 - sizeof(*label));
 
 	if (label->pt_magic == PT_MAGIC && label->pt_valid == PT_VALID) {
-		for (i=0; i<8; i++)
+		for (i = 0; i < 8; i++) {
+			if (label->pt_part[i].pi_nblocks <= 0)
+				continue;
 			if (label->pt_part[i].pi_nblocks)
 				put_partition(state, i+1, 
 					      label->pt_part[i].pi_blkoff,
 					      label->pt_part[i].pi_nblocks);
+		}
 		put_dev_sector(sect);
 		seq_buf_puts(&state->pp_buf, "\n");
 		return 1;
