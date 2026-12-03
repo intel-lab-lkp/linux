@@ -3937,6 +3937,14 @@ static int analyze_sbs(struct mddev *mddev)
 
 	super_types[mddev->major_version].
 		validate_super(mddev, NULL/*freshest*/, freshest);
+	if (mddev->reshape_position == MaxSector &&
+	    (mddev->level != mddev->new_level ||
+	     mddev->layout != mddev->new_layout ||
+	     mddev->chunk_sectors != mddev->new_chunk_sectors ||
+	     mddev->delta_disks != 0)) {
+		pr_warn("md: %s: inconsistent reshape state\n", mdname(mddev));
+		return -EINVAL;
+	}
 
 	rdev_for_each_safe(rdev, tmp, mddev) {
 		if (mddev->max_disks &&
