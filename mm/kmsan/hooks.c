@@ -147,6 +147,14 @@ void kmsan_vunmap_range_noflush(unsigned long start, unsigned long end,
 			       can_resched);
 }
 
+void kmsan_vunmap_range(unsigned long start, unsigned long end,
+			bool can_resched)
+{
+	kmsan_vunmap_range_noflush(start, end, can_resched);
+	flush_tlb_kernel_range(vmalloc_shadow(start), vmalloc_shadow(end));
+	flush_tlb_kernel_range(vmalloc_origin(start), vmalloc_origin(end));
+}
+
 #define KMSAN_IOREMAP_META_ORDER 1
 
 static void kmsan_iounmap_pages(unsigned long start, unsigned long end)
@@ -213,7 +221,7 @@ int kmsan_ioremap_page_range(unsigned long start, unsigned long end,
 		mapped = __vmap_pages_range_noflush(
 			vmalloc_shadow(start + off),
 			vmalloc_shadow(start + off + PAGE_SIZE), prot, &shadow,
-			PAGE_SHIFT);
+			PAGE_SHIFT, gfp_mask);
 		if (mapped) {
 			err = mapped;
 			goto ret;
@@ -223,7 +231,7 @@ int kmsan_ioremap_page_range(unsigned long start, unsigned long end,
 		mapped = __vmap_pages_range_noflush(
 			vmalloc_origin(start + off),
 			vmalloc_origin(start + off + PAGE_SIZE), prot, &origin,
-			PAGE_SHIFT);
+			PAGE_SHIFT, gfp_mask);
 		if (mapped) {
 			err = mapped;
 			goto ret;

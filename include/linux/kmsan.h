@@ -162,6 +162,19 @@ void kmsan_vunmap_range_noflush(unsigned long start, unsigned long end,
 				bool can_resched);
 
 /**
+ * kmsan_vunmap_range() - Notify KMSAN about a vunmap.
+ * @start: start of vunmapped range.
+ * @end:   end of vunmapped range.
+ * @can_resched: whether the unmap walk may call cond_resched(); pass
+ * false from atomic context.
+ *
+ * KMSAN clears any present PTEs of the shadow and the origin of the range,
+ * flushes TLBs and caches.
+ */
+void kmsan_vunmap_range(unsigned long start, unsigned long end,
+			bool can_resched);
+
+/**
  * kmsan_ioremap_page_range() - Notify KMSAN about a ioremap_page_range() call.
  * @addr:	range start.
  * @end:	range end.
@@ -362,6 +375,12 @@ static inline int __must_check kmsan_vmap_pages_range_noflush(
 static inline void kmsan_vunmap_range_noflush(unsigned long start,
 					      unsigned long end,
 					      bool can_resched)
+{
+}
+
+static inline void kmsan_vunmap_range(unsigned long start,
+				      unsigned long end,
+				      bool can_resched)
 {
 }
 
