@@ -18,6 +18,7 @@
 #ifndef __T7XX_HIF_CLDMA_H__
 #define __T7XX_HIF_CLDMA_H__
 
+#include <linux/atomic.h>
 #include <linux/bits.h>
 #include <linux/device.h>
 #include <linux/dmapool.h>
@@ -111,6 +112,7 @@ struct cldma_ctrl {
 	struct md_pm_entity *pm_entity;
 	struct t7xx_cldma_hw hw_info;
 	bool is_late_init;
+	atomic_t cldma_irq_enabled;
 };
 
 #define CLDMA_Q_IDX_DUMP	1

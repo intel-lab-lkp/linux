@@ -24,6 +24,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dma-direction.h>
 #include <linux/gfp.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/iopoll.h>
@@ -239,17 +240,27 @@ static void t7xx_cldma_rx_done(struct work_struct *work)
 {
 	struct cldma_queue *queue = container_of(work, struct cldma_queue, cldma_work);
 	struct cldma_ctrl *md_ctrl = queue->md_ctrl;
+	unsigned long flags;
 	int value;
 
 	value = t7xx_cldma_gpd_rx_collect(queue, queue->budget);
-	if (value && md_ctrl->rxq_active & BIT(queue->index)) {
-		queue_work(queue->worker, &queue->cldma_work);
-		return;
+	if (value) {
+		spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+		if (md_ctrl->rxq_active & BIT(queue->index)) {
+			queue_work(queue->worker, &queue->cldma_work);
+			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+			return;
+		}
+		spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 	}
 
-	t7xx_cldma_clear_ip_busy(&md_ctrl->hw_info);
-	t7xx_cldma_hw_irq_en_txrx(&md_ctrl->hw_info, queue->index, MTK_RX);
-	t7xx_cldma_hw_irq_en_eq(&md_ctrl->hw_info, queue->index, MTK_RX);
+	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+	if (md_ctrl->rxq_active & BIT(queue->index)) {
+		t7xx_cldma_clear_ip_busy(&md_ctrl->hw_info);
+		t7xx_cldma_hw_irq_en_txrx(&md_ctrl->hw_info, queue->index, MTK_RX);
+		t7xx_cldma_hw_irq_en_eq(&md_ctrl->hw_info, queue->index, MTK_RX);
+	}
+	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 	pm_runtime_put_autosuspend(md_ctrl->dev);
 }
 
@@ -349,8 +360,13 @@ static void t7xx_cldma_tx_done(struct work_struct *work)
 
 	if (l2_tx_int & BIT(queue->index)) {
 		t7xx_cldma_hw_tx_done(hw_info, BIT(queue->index));
-		queue_work(queue->worker, &queue->cldma_work);
-		return;
+		spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+		if (md_ctrl->txq_active & BIT(queue->index)) {
+			queue_work(queue->worker, &queue->cldma_work);
+			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+			return;
+		}
+		spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 	}
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
@@ -535,19 +551,36 @@ static void t7xx_cldma_txq_init(struct cldma_queue *queue)
 
 static void t7xx_cldma_enable_irq(struct cldma_ctrl *md_ctrl)
 {
-	t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
+	if (atomic_cmpxchg(&md_ctrl->cldma_irq_enabled, 0, 1) == 0)
+		t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
 }
 
 static void t7xx_cldma_disable_irq(struct cldma_ctrl *md_ctrl)
 {
-	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
+	if (atomic_cmpxchg(&md_ctrl->cldma_irq_enabled, 1, 0) == 1)
+		t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
+}
+
+static void t7xx_cldma_synchronize_irq(struct cldma_ctrl *md_ctrl)
+{
+	int irq;
+
+	/* Look up after pci_alloc_irq_vectors(); t7xx_cldma_init() runs first. */
+	irq = pci_irq_vector(md_ctrl->t7xx_dev->pdev,
+			     md_ctrl->hw_info.phy_interrupt_id);
+	if (irq >= 0)
+		synchronize_irq(irq);
 }
 
 static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 {
 	unsigned long l2_tx_int_msk, l2_rx_int_msk, l2_tx_int, l2_rx_int, val;
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
+	unsigned long flags;
 	int i;
+
+	if (!atomic_read(&md_ctrl->cldma_irq_enabled))
+		return;
 
 	/* L2 raw interrupt status */
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
@@ -570,12 +603,16 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 		if (l2_tx_int & (TXRX_STATUS_BITMASK | EMPTY_STATUS_BITMASK)) {
 			for_each_set_bit(i, &l2_tx_int, L2_INT_BIT_COUNT) {
 				if (i < CLDMA_TXQ_NUM) {
-					pm_runtime_get(md_ctrl->dev);
-					t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_TX);
-					t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_TX);
-					queue_work(md_ctrl->txq[i].worker,
-						   &md_ctrl->txq[i].cldma_work);
-				} else {
+					spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+					if (md_ctrl->txq_active & BIT(i)) {
+						pm_runtime_get(md_ctrl->dev);
+						t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_TX);
+						t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_TX);
+						queue_work(md_ctrl->txq[i].worker,
+							   &md_ctrl->txq[i].cldma_work);
+					}
+					spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+				} else if (md_ctrl->txq_active & BIT(i - CLDMA_TXQ_NUM)) {
 					t7xx_cldma_txq_empty_hndl(&md_ctrl->txq[i - CLDMA_TXQ_NUM]);
 				}
 			}
@@ -595,10 +632,15 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 		if (l2_rx_int & (TXRX_STATUS_BITMASK | EMPTY_STATUS_BITMASK)) {
 			l2_rx_int |= l2_rx_int >> CLDMA_RXQ_NUM;
 			for_each_set_bit(i, &l2_rx_int, CLDMA_RXQ_NUM) {
-				pm_runtime_get(md_ctrl->dev);
-				t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_RX);
-				t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_RX);
-				queue_work(md_ctrl->rxq[i].worker, &md_ctrl->rxq[i].cldma_work);
+				spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+				if (md_ctrl->rxq_active & BIT(i)) {
+					pm_runtime_get(md_ctrl->dev);
+					t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_RX);
+					t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_RX);
+					queue_work(md_ctrl->rxq[i].worker,
+						   &md_ctrl->rxq[i].cldma_work);
+				}
+				spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 			}
 		}
 	}
@@ -633,15 +675,20 @@ static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
 int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 {
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
+	unsigned long flags;
 	bool active;
 	int i, ret;
 
+	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	md_ctrl->rxq_active = 0;
-	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_RX);
 	md_ctrl->txq_active = 0;
-	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_TX);
 	md_ctrl->txq_started = 0;
+	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+
+	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_RX);
+	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_TX);
 	t7xx_cldma_disable_irq(md_ctrl);
+	t7xx_cldma_synchronize_irq(md_ctrl);
 	t7xx_cldma_hw_stop(hw_info, MTK_RX);
 	t7xx_cldma_hw_stop(hw_info, MTK_TX);
 	t7xx_cldma_hw_tx_done(hw_info, CLDMA_L2TISAR0_ALL_INT_MASK);
@@ -649,10 +696,10 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 
 	if (md_ctrl->is_late_init) {
 		for (i = 0; i < CLDMA_TXQ_NUM; i++)
-			flush_work(&md_ctrl->txq[i].cldma_work);
+			cancel_work_sync(&md_ctrl->txq[i].cldma_work);
 
 		for (i = 0; i < CLDMA_RXQ_NUM; i++)
-			flush_work(&md_ctrl->rxq[i].cldma_work);
+			cancel_work_sync(&md_ctrl->rxq[i].cldma_work);
 	}
 
 	ret = read_poll_timeout(t7xx_cldma_qs_are_active, active, !active, CHECK_Q_STOP_STEP_US,
@@ -689,8 +736,11 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
-	t7xx_cldma_disable_irq(md_ctrl);
+	md_ctrl->txq_started = 0;
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+
+	t7xx_cldma_disable_irq(md_ctrl);
+	t7xx_cldma_synchronize_irq(md_ctrl);
 
 	for (i = 0; i < CLDMA_TXQ_NUM; i++) {
 		cancel_work_sync(&md_ctrl->txq[i].cldma_work);
@@ -1262,7 +1312,8 @@ static irqreturn_t t7xx_cldma_isr_handler(int irq, void *data)
 	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, interrupt);
 	t7xx_cldma_irq_work_cb(md_ctrl);
 	t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
-	t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, interrupt);
+	if (atomic_read(&md_ctrl->cldma_irq_enabled))
+		t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, interrupt);
 	return IRQ_HANDLED;
 }
 
@@ -1305,6 +1356,7 @@ int t7xx_cldma_init(struct cldma_ctrl *md_ctrl)
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
 	md_ctrl->is_late_init = false;
+	atomic_set(&md_ctrl->cldma_irq_enabled, 0);
 
 	ret = t7xx_cldma_pm_init(md_ctrl);
 	if (ret)
@@ -1351,6 +1403,12 @@ err_workqueue:
 
 void t7xx_cldma_switch_cfg(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
 {
+	if (t7xx_cldma_stop(md_ctrl)) {
+		dev_err(md_ctrl->dev, "Stop CLDMA%d before switching config failed\n",
+			md_ctrl->hif_id);
+		return;
+	}
+
 	t7xx_cldma_late_release(md_ctrl);
 	t7xx_cldma_adjust_config(md_ctrl, cfg_id);
 	t7xx_cldma_late_init(md_ctrl);
