@@ -173,13 +173,20 @@
 /* bits 15:0 - Link Soft Error Count, if LSECC=1 else RsvdP */
 /* bits 31:16 - RsvdP */
 
-/* USB2 Protocol PORTHLPMC */
-#define PORT_HIRDM(p)((p) & 3)
-#define PORT_L1_TIMEOUT(p)(((p) & 0xff) << 2)
-#define PORT_BESLD(p)(((p) & 0xf) << 10)
-
+/* USB2 Port Hardware LPM Control Register (PORTHLPMC), xHCI 5.4.11.2 */
+/* bits 1:0 - Host Initiated Resume Duration Mode (HIRDM) */
+#define PORT_HIRDM_MASK         GENMASK(1, 0)
+/*
+ * bits 9:2 - L1 Timeout, L1 inactivity timer value.
+ * 0x00: 128 us (default).
+ * 0x01-0xff: 256 us to 65280 us, in 256 us increments.
+ */
+#define PORT_L1_TIMEOUT_MASK    GENMASK(9, 2)
 /* use 512 microseconds as USB2 LPM L1 default timeout. */
-#define XHCI_L1_TIMEOUT		512
+#define XHCI_L1_TIMEOUT         512
+/* bits 13:10 - Best Effort Service Latency Deep (BESLD) */
+#define PORT_BESLD_MASK         GENMASK(13, 10)
+/* bits 31:14 - RsvdP */
 
 /* Set default HIRD/BESL value to 4 (350/400us) for USB2 L1 LPM resume latency.
  * Safe to use with mixed HIRD and BESL systems (host and device) and is used
