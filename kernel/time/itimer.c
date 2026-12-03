@@ -60,11 +60,13 @@ static void get_cpu_itimer(struct task_struct *tsk, unsigned int clock_id,
 		thread_group_sample_cputime(tsk, samples);
 		t = samples[clock_id];
 
-		if (val <= t)
+		if (val <= t) {
 			/* about to fire */
 			val = TICK_NSEC;
-		else
-			val -= t;
+		} else {
+			/* Less than 1us would read as 0 (disarmed) in a timeval */
+			val = max_t(u64, val - t, NSEC_PER_USEC);
+		}
 	}
 
 	spin_unlock_irq(&tsk->sighand->siglock);
@@ -202,6 +204,9 @@ static void set_cpu_itimer(struct task_struct *tsk, unsigned int clock_id,
 		if (nval > 0)
 			nval += TICK_NSEC;
 		set_process_cpu_timer(tsk, clock_id, &nval, &oval);
+		/* Less than 1us would read as 0 (disarmed) in a timeval */
+		if (oval)
+			oval = max_t(u64, oval, NSEC_PER_USEC);
 	}
 	it->expires = nval;
 	it->incr = ninterval;
