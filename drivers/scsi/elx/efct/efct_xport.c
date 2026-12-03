@@ -204,8 +204,6 @@ efct_xport_config_stats_timer(struct efct *efct)
 	efct_hw_get_host_stats(&efct->hw, 0, efct_xport_async_host_stats_cb,
 			       &xport->fc_xport_stats);
 
-	timer_setup(&xport->stats_timer,
-		    &efct_xport_stats_timer_cb, 0);
 	mod_timer(&xport->stats_timer,
 		  jiffies + msecs_to_jiffies(timeout));
 }
@@ -245,6 +243,7 @@ efct_xport_initialize(struct efct_xport *xport)
 	}
 
 	/* Get FC link and host statistics perodically*/
+	timer_setup(&xport->stats_timer, efct_xport_stats_timer_cb, 0);
 	efct_xport_config_stats_timer(efct);
 
 	efct_xport_init_debugfs(efct);
@@ -507,8 +506,7 @@ efct_xport_detach(struct efct_xport *xport)
 	efct_scsi_del_device(efct);
 
 	/*Shutdown FC Statistics timer*/
-	if (timer_pending(&xport->stats_timer))
-		timer_delete(&xport->stats_timer);
+	timer_shutdown_sync(&xport->stats_timer);
 
 	efct_hw_teardown(&efct->hw);
 
