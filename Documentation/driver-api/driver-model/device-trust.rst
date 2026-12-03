@@ -210,6 +210,25 @@ domain selection or ATS; that is follow-up work. If setup fails after
 commitment, the device keeps the committed level and cannot fall back to
 ``unrestricted``.
 
+PCI
+===
+
+PCI starts a device as ``adversarial`` if the platform reports it as
+removable through an external-facing port, or if it sits below a bridge
+whose policy is ``adversarial``. IOMMU domain selection, ATS and ACS
+Translation Blocking follow the policy at discovery; DMA bouncing follows
+the active level. Without device trust boot options this cannot change,
+so PCI devices keep the restrictions they had before.
+
+A global value other than ``bus``, or a device entry, replaces this
+classification at discovery. A global ``blocked`` or ``adversarial``
+therefore restricts every PCI device, and authorization does not revisit
+these discovery-time choices. PCI has no ``trust_resolve`` callback, so
+a device entry of ``bus`` gives ``unrestricted``. A device inherits
+``adversarial`` from its bridge only while the bridge's policy is
+``adversarial``. A driver rule applies when the driver binds and changes
+only DMA bouncing.
+
 Bus and driver interfaces
 =========================
 
