@@ -190,21 +190,41 @@ static int hdmi_pin_set_slot_channel(struct hdac_device *codec,
 static int hdmi_pin_get_slot_channel(struct hdac_device *codec,
 			hda_nid_t pin_nid, int asp_slot)
 {
-	return (snd_hdac_codec_read(codec, pin_nid, 0,
+	unsigned int res;
+	int err;
+
+	err = snd_hdac_codec_read(codec, pin_nid, 0,
 				   AC_VERB_GET_HDMI_CHAN_SLOT,
-				   asp_slot) & 0xf0) >> 4;
+				   asp_slot, &res);
+	if (err < 0)
+		return err;
+
+	return (res & 0xf0) >> 4;
 }
 
 static int hdmi_get_channel_count(struct hdac_device *codec, hda_nid_t cvt_nid)
 {
-	return 1 + snd_hdac_codec_read(codec, cvt_nid, 0,
-					AC_VERB_GET_CVT_CHAN_COUNT, 0);
+	unsigned int res;
+	int err;
+
+	err = snd_hdac_codec_read(codec, cvt_nid, 0,
+					AC_VERB_GET_CVT_CHAN_COUNT, 0, &res);
+	if (err < 0)
+		return err;
+
+	return 1 + res;
 }
 
 static void hdmi_set_channel_count(struct hdac_device *codec,
 				   hda_nid_t cvt_nid, int chs)
 {
-	if (chs != hdmi_get_channel_count(codec, cvt_nid))
+	int current;
+
+	current = hdmi_get_channel_count(codec, cvt_nid);
+	if (current < 0)
+		return;
+
+	if (chs != current)
 		snd_hdac_codec_write(codec, cvt_nid, 0,
 				    AC_VERB_SET_CVT_CHAN_COUNT, chs - 1);
 }
