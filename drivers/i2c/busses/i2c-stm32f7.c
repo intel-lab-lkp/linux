@@ -285,7 +285,7 @@ struct stm32f7_i2c_msg {
 	bool smbus;
 	int size;
 	char read_write;
-	u8 smbus_buf[I2C_SMBUS_BLOCK_MAX + 3] __aligned(4);
+	u8 *smbus_buf;
 };
 
 /**
@@ -2184,6 +2184,12 @@ static int stm32f7_i2c_probe(struct platform_device *pdev)
 
 	i2c_dev = devm_kzalloc(&pdev->dev, sizeof(*i2c_dev), GFP_KERNEL);
 	if (!i2c_dev)
+		return -ENOMEM;
+
+	i2c_dev->f7_msg.smbus_buf = devm_kzalloc(&pdev->dev,
+						 I2C_SMBUS_BLOCK_MAX + 3,
+						 GFP_KERNEL);
+	if (!i2c_dev->f7_msg.smbus_buf)
 		return -ENOMEM;
 
 	setup = of_device_get_match_data(&pdev->dev);
