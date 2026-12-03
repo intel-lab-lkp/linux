@@ -4837,6 +4837,7 @@ static noinline int copy_items(struct btrfs_trans_handle *trans,
 		u64 disk_num_bytes;
 		u64 extent_offset;
 		u64 extent_num_bytes;
+		u64 logged_csum_len = 0;
 		bool is_old_extent;
 
 		btrfs_item_key_to_cpu(src, &ins_keys[dst_index], src_slot);
@@ -4923,14 +4924,23 @@ static noinline int copy_items(struct btrfs_trans_handle *trans,
 		ret = 0;
 
 		list_for_each_entry_safe(sums, sums_next, &ordered_sums, list) {
-			if (!ret)
+			if (!ret) {
+				logged_csum_len += sums->len;
 				ret = log_csums(trans, inode, log, sums);
+			}
 			list_del(&sums->list);
 			kfree(sums);
 		}
 		if (ret)
 			return ret;
 
+		if (WARN_ON(logged_csum_len < extent_num_bytes)) {
+			btrfs_warn(trans->fs_info,
+"did not found all csums for inode %llu (root %llu), wanted %llu bytes found %llu bytes, falling back to transaction commit",
+				   btrfs_ino(inode), btrfs_root_id(inode->root),
+				   extent_num_bytes, logged_csum_len);
+			return BTRFS_LOG_FORCE_COMMIT;
+		}
 add_to_batch:
 		ins_sizes[dst_index] = btrfs_item_size(src, src_slot);
 		batch.total_data_size += ins_sizes[dst_index];
@@ -5031,6 +5041,7 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 	u64 csum_len;
 	u64 mod_start = em->start;
 	u64 mod_len = em->len;
+	u64 logged_len = 0;
 	LIST_HEAD(ordered_sums);
 	int ret = 0;
 
@@ -5090,6 +5101,7 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 			ret = log_csums(trans, inode, log_root, sums);
 			if (ret)
 				return ret;
+			logged_len += sums->len;
 		}
 	}
 
@@ -5127,10 +5139,20 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 		struct btrfs_ordered_sum *sums = list_first_entry(&ordered_sums,
 								  struct btrfs_ordered_sum,
 								  list);
-		if (!ret)
+		if (!ret) {
+			logged_len += sums->len;
 			ret = log_csums(trans, inode, log_root, sums);
+		}
 		list_del(&sums->list);
 		kfree(sums);
+	}
+
+	if (WARN_ON(!ret && logged_len < csum_len)) {
+		ret = BTRFS_LOG_FORCE_COMMIT;
+		btrfs_warn(trans->fs_info,
+"did not found all csums for inode %llu (root %llu), wanted %llu bytes found %llu bytes, falling back to transaction commit",
+			   btrfs_ino(inode), btrfs_root_id(inode->root),
+			   csum_len, logged_len);
 	}
 
 	return ret;
