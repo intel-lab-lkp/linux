@@ -6,6 +6,7 @@
 #include <linux/cc_platform.h>
 #include <linux/configfs.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/sysfs.h>
 
 #define KEY_NUM_MAX 128	/* maximum dm crypt keys */
@@ -185,6 +186,7 @@ out:
 
 struct config_key {
 	struct config_item item;
+	struct mutex lock;	/* protects description */
 	const char *description;
 };
 
@@ -195,13 +197,21 @@ static inline struct config_key *to_config_key(struct config_item *item)
 
 static ssize_t config_key_description_show(struct config_item *item, char *page)
 {
-	return sysfs_emit(page, "%s\n", to_config_key(item)->description);
+	struct config_key *config_key = to_config_key(item);
+	ssize_t ret;
+
+	mutex_lock(&config_key->lock);
+	ret = sysfs_emit(page, "%s\n", config_key->description);
+	mutex_unlock(&config_key->lock);
+
+	return ret;
 }
 
 static ssize_t config_key_description_store(struct config_item *item,
 					    const char *page, size_t count)
 {
 	struct config_key *config_key = to_config_key(item);
+	const char *description;
 	size_t len;
 	int ret;
 
@@ -216,11 +226,14 @@ static ssize_t config_key_description_store(struct config_item *item,
 	if (!len)
 		return ret;
 
+	description = kmemdup_nul(page, len, GFP_KERNEL);
+	if (!description)
+		return -ENOMEM;
+
+	mutex_lock(&config_key->lock);
 	kfree(config_key->description);
-	ret = -ENOMEM;
-	config_key->description = kmemdup_nul(page, len, GFP_KERNEL);
-	if (!config_key->description)
-		return ret;
+	config_key->description = description;
+	mutex_unlock(&config_key->lock);
 
 	return count;
 }
@@ -234,7 +247,10 @@ static struct configfs_attribute *config_key_attrs[] = {
 
 static void config_key_release(struct config_item *item)
 {
-	kfree(to_config_key(item));
+	struct config_key *config_key = to_config_key(item);
+
+	mutex_destroy(&config_key->lock);
+	kfree(config_key);
 	key_count--;
 }
 
@@ -262,6 +278,7 @@ static struct config_item *config_keys_make_item(struct config_group *group,
 	if (!config_key)
 		return ERR_PTR(-ENOMEM);
 
+	mutex_init(&config_key->lock);
 	config_item_init_type_name(&config_key->item, name, &config_key_type);
 
 	key_count++;
@@ -386,13 +403,16 @@ static int build_keys_header(void)
 
 		key = to_config_key(item);
 
+		mutex_lock(&key->lock);
 		if (!key->description) {
+			mutex_unlock(&key->lock);
 			pr_warn("No key description for key %s\n", item->ci_name);
 			return -EINVAL;
 		}
 
 		strscpy(keys_header->keys[i].key_desc, key->description,
 			KEY_DESC_MAX_LEN);
+		mutex_unlock(&key->lock);
 		r = read_key_from_user_keyring(&keys_header->keys[i]);
 		if (r != 0) {
 			kexec_dprintk("Failed to read key %s\n",
