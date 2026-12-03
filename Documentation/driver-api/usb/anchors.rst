@@ -22,8 +22,12 @@ initialise the data structure.
 Deallocation
 ============
 
-Once it has no more URBs associated with it, the anchor can be
-freed with normal memory management operations.
+Once it has no more URBs associated with it, and one of
+usb_wait_anchor_empty_timeout(), usb_kill_anchored_urbs(),
+usb_poison_anchored_urbs(), or usb_scuttle_anchored_urbs() has returned
+successfully, the anchor can be freed with normal memory management
+operations, provided no new URBs are anchored and no other teardown
+call on it is still in flight.
 
 Association and disassociation of URBs with anchors
 ===================================================
@@ -48,14 +52,16 @@ This way no data can be reordered.
 :c:func:`usb_scuttle_anchored_urbs`
 -----------------------------------
 
-All URBs of an anchor are unanchored en masse.
+All URBs of an anchor are unanchored en masse. This function may sleep.
 
 :c:func:`usb_wait_anchor_empty_timeout`
 ---------------------------------------
 
 This function waits for all URBs associated with an anchor to finish
 or a timeout, whichever comes first. Its return value will tell you
-whether the timeout was reached.
+whether the timeout was reached (0 on timeout, remaining jiffies or 1
+otherwise). If a concurrent unanchor raced on the anchor, a successful
+wait may sleep for one RCU grace period and overrun the timeout.
 
 :c:func:`usb_anchor_empty`
 --------------------------

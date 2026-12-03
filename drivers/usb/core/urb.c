@@ -10,6 +10,7 @@
 #include <linux/slab.h>
 #include <linux/log2.h>
 #include <linux/kmsan.h>
+#include <linux/rcupdate.h>
 #include <linux/usb.h>
 #include <linux/wait.h>
 #include <linux/usb/hcd.h>
@@ -133,10 +134,17 @@ void usb_anchor_urb(struct urb *urb, struct usb_anchor *anchor)
 	spin_lock_irqsave(&anchor->lock, flags);
 	usb_get_urb(urb);
 	list_add_tail(&urb->anchor_list, &anchor->urb_list);
-	urb->anchor = anchor;
+	rcu_assign_pointer(urb->anchor, anchor);
 
 	if (unlikely(anchor->poisoned))
 		atomic_inc(&urb->reject);
+
+	/*
+	 * Wake any sleeping teardown drain for this late URB; anchor->lock
+	 * orders list_add_tail() with waitqueue_active() against the waiter.
+	 */
+	if (waitqueue_active(&anchor->wait))
+		wake_up(&anchor->wait);
 
 	spin_unlock_irqrestore(&anchor->lock, flags);
 }
@@ -151,18 +159,87 @@ static int __usb_anchor_check_wakeup(struct usb_anchor *anchor)
 		list_empty(&anchor->urb_list);
 }
 
-static int usb_anchor_check_wakeup(struct usb_anchor *anchor)
-{
-	guard(spinlock_irqsave)(&anchor->lock);
-	return __usb_anchor_check_wakeup(anchor);
-}
-
-static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor)
+static bool __usb_anchor_prepare_rcu_gp(struct usb_anchor *anchor,
+					unsigned long *gp_seq)
 	__must_hold(&anchor->lock)
 {
 	lockdep_assert_held(&anchor->lock);
 
-	urb->anchor = NULL;
+	if (likely(!anchor->need_rcu_gp))
+		return false;
+
+	if (poll_state_synchronize_rcu(anchor->rcu_gp_seq)) {
+		anchor->need_rcu_gp = 0;
+		return false;
+	}
+
+	*gp_seq = anchor->rcu_gp_seq;
+	return true;
+}
+
+static int usb_anchor_check_wakeup(struct usb_anchor *anchor,
+				   bool *need_gp, unsigned long *gp_seq)
+{
+	int wakeup;
+
+	guard(spinlock_irqsave)(&anchor->lock);
+	wakeup = __usb_anchor_check_wakeup(anchor);
+	if (wakeup)
+		*need_gp = __usb_anchor_prepare_rcu_gp(anchor, gp_seq);
+
+	return wakeup;
+}
+
+/*
+ * Wait condition for teardown drains: return true when the anchor is unused
+ * (*unused = true, with any pending RCU cookie captured) or when a late URB
+ * arrived (*unused = false, so the caller restarts the drain).
+ */
+static bool usb_anchor_teardown_progress(struct usb_anchor *anchor,
+					 bool *unused, bool *need_gp,
+					 unsigned long *gp_seq)
+{
+	if (!list_empty_careful(&anchor->urb_list)) {
+		*unused = false;
+		return true;
+	}
+
+	guard(spinlock_irqsave)(&anchor->lock);
+	if (!list_empty(&anchor->urb_list)) {
+		*unused = false;
+		return true;
+	}
+
+	*unused = __usb_anchor_check_wakeup(anchor);
+	if (*unused)
+		*need_gp = __usb_anchor_prepare_rcu_gp(anchor, gp_seq);
+
+	return *unused;
+}
+
+static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor,
+			       bool from_reader)
+	__must_hold(&anchor->lock)
+{
+	int remaining;
+
+	lockdep_assert_held(&anchor->lock);
+
+	rcu_assign_pointer(urb->anchor, NULL);
+	if (from_reader) {
+		/* Pairs with smp_mb__after_atomic() in lockless readers. */
+		remaining = atomic_dec_return(&urb->anchor_readers);
+	} else {
+		/* Pairs with smp_mb__after_atomic() in lockless readers. */
+		smp_mb();
+		remaining = atomic_read(&urb->anchor_readers);
+	}
+
+	if (unlikely(remaining > 0)) {
+		anchor->rcu_gp_seq = get_state_synchronize_rcu();
+		anchor->need_rcu_gp = 1;
+	}
+
 	list_del(&urb->anchor_list);
 	usb_put_urb(urb);
 	if (__usb_anchor_check_wakeup(anchor))
@@ -177,25 +254,31 @@ static void __usb_unanchor_urb(struct urb *urb, struct usb_anchor *anchor)
  */
 void usb_unanchor_urb(struct urb *urb)
 {
-	unsigned long flags;
 	struct usb_anchor *anchor;
 
-	if (!urb)
+	if (!urb || !rcu_access_pointer(urb->anchor))
 		return;
 
-	anchor = urb->anchor;
-	if (!anchor)
+	guard(rcu)();
+	atomic_inc(&urb->anchor_readers);
+	/* Pairs with __usb_unanchor_urb() */
+	smp_mb__after_atomic();
+	anchor = rcu_dereference(urb->anchor);
+	if (!anchor) {
+		atomic_dec(&urb->anchor_readers);
 		return;
+	}
 
-	spin_lock_irqsave(&anchor->lock, flags);
+	guard(spinlock_irqsave)(&anchor->lock);
 	/*
 	 * At this point, we could be competing with another thread which
 	 * has the same intention. To protect the urb from being unanchored
 	 * twice, only the winner of the race gets the job.
 	 */
-	if (likely(anchor == urb->anchor))
-		__usb_unanchor_urb(urb, anchor);
-	spin_unlock_irqrestore(&anchor->lock, flags);
+	if (likely(anchor == rcu_dereference(urb->anchor)))
+		__usb_unanchor_urb(urb, anchor, true);
+	else
+		atomic_dec(&urb->anchor_readers);
 }
 EXPORT_SYMBOL_GPL(usb_unanchor_urb);
 
@@ -208,17 +291,27 @@ struct usb_anchor *usb_unanchor_urb_and_suspend_wakeups(struct urb *urb)
 {
 	struct usb_anchor *anchor;
 
-	anchor = urb->anchor;
-	if (!anchor)
+	if (!rcu_access_pointer(urb->anchor))
 		return NULL;
 
+	guard(rcu)();
+	atomic_inc(&urb->anchor_readers);
+	/* Pairs with __usb_unanchor_urb() */
+	smp_mb__after_atomic();
+	anchor = rcu_dereference(urb->anchor);
+	if (!anchor) {
+		atomic_dec(&urb->anchor_readers);
+		return NULL;
+	}
+
 	guard(spinlock_irqsave)(&anchor->lock);
-	if (likely(anchor == urb->anchor)) {
+	if (likely(anchor == rcu_dereference(urb->anchor))) {
 		atomic_inc(&anchor->suspend_wakeups);
-		__usb_unanchor_urb(urb, anchor);
+		__usb_unanchor_urb(urb, anchor, true);
 		return anchor;
 	}
 
+	atomic_dec(&urb->anchor_readers);
 	return NULL;
 }
 
@@ -851,15 +944,23 @@ EXPORT_SYMBOL_GPL(usb_block_urb);
  * with guarantee that no completer callbacks will take place from the
  * anchor after this function returns.
  *
+ * This function may sleep. Once it returns, the anchor may be freed if no
+ * new URBs are anchored and no other teardown call on it is in flight.
+ * It must not be called from a completion callback of an URB on @anchor.
+ *
  * This routine should not be called by a driver after its disconnect
  * method has returned.
  */
 void usb_kill_anchored_urbs(struct usb_anchor *anchor)
 {
+	unsigned long gp_seq = 0;
+	bool need_gp = false;
 	struct urb *victim;
-	int surely_empty;
+	bool unused;
 
-	do {
+	might_sleep();
+
+	for (;;) {
 		spin_lock_irq(&anchor->lock);
 		while (!list_empty(&anchor->urb_list)) {
 			victim = list_entry(anchor->urb_list.prev,
@@ -872,11 +973,22 @@ void usb_kill_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
 
+		unused = __usb_anchor_check_wakeup(anchor);
+		if (unused)
+			need_gp = __usb_anchor_prepare_rcu_gp(anchor, &gp_seq);
 		spin_unlock_irq(&anchor->lock);
-		cpu_relax();
-	} while (!surely_empty);
+
+		if (!unused)
+			wait_event(anchor->wait,
+				   usb_anchor_teardown_progress(anchor, &unused,
+								&need_gp, &gp_seq));
+		if (unused) {
+			if (unlikely(need_gp))
+				cond_synchronize_rcu(gp_seq);
+			return;
+		}
+	}
 }
 EXPORT_SYMBOL_GPL(usb_kill_anchored_urbs);
 
@@ -889,15 +1001,22 @@ EXPORT_SYMBOL_GPL(usb_kill_anchored_urbs);
  * from the back of the queue. Newly added URBs will also be
  * poisoned
  *
+ * This function may sleep. Once it returns, the anchor may be freed under
+ * the same conditions as usb_kill_anchored_urbs().
+ *
  * This routine should not be called by a driver after its disconnect
  * method has returned.
  */
 void usb_poison_anchored_urbs(struct usb_anchor *anchor)
 {
+	unsigned long gp_seq = 0;
+	bool need_gp = false;
 	struct urb *victim;
-	int surely_empty;
+	bool unused;
 
-	do {
+	might_sleep();
+
+	for (;;) {
 		spin_lock_irq(&anchor->lock);
 		anchor->poisoned = 1;
 		while (!list_empty(&anchor->urb_list)) {
@@ -911,11 +1030,22 @@ void usb_poison_anchored_urbs(struct usb_anchor *anchor)
 			usb_put_urb(victim);
 			spin_lock_irq(&anchor->lock);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
 
+		unused = __usb_anchor_check_wakeup(anchor);
+		if (unused)
+			need_gp = __usb_anchor_prepare_rcu_gp(anchor, &gp_seq);
 		spin_unlock_irq(&anchor->lock);
-		cpu_relax();
-	} while (!surely_empty);
+
+		if (!unused)
+			wait_event(anchor->wait,
+				   usb_anchor_teardown_progress(anchor, &unused,
+								&need_gp, &gp_seq));
+		if (unused) {
+			if (unlikely(need_gp))
+				cond_synchronize_rcu(gp_seq);
+			return;
+		}
+	}
 }
 EXPORT_SYMBOL_GPL(usb_poison_anchored_urbs);
 
@@ -945,8 +1075,8 @@ EXPORT_SYMBOL_GPL(usb_unpoison_anchored_urbs);
  * @anchor: the anchor you want to suspend wakeups on
  *
  * Call this to stop the last urb being unanchored from waking up any
- * usb_wait_anchor_empty_timeout waiters. This is used in the hcd urb give-
- * back path to delay waking up until after the completion handler has run.
+ * usb_wait_anchor_empty_timeout waiters. The hcd urb give-back path uses
+ * usb_unanchor_urb_and_suspend_wakeups() instead.
  */
 void usb_anchor_suspend_wakeups(struct usb_anchor *anchor)
 {
@@ -975,21 +1105,41 @@ void usb_anchor_resume_wakeups(struct usb_anchor *anchor)
 EXPORT_SYMBOL_GPL(usb_anchor_resume_wakeups);
 
 /**
- * usb_wait_anchor_empty_timeout - wait for an anchor to be unused
+ * usb_wait_anchor_empty_timeout - wait for an anchor to become unused
  * @anchor: the anchor you want to become unused
  * @timeout: how long you are willing to wait in milliseconds
  *
- * Call this is you want to be sure all an anchor's
- * URBs have finished
+ * Call this if you want to be sure all an anchor's URBs have finished.
+ * A non-zero return allows freeing the anchor if no new URBs are anchored
+ * and no other teardown call on it is in flight. If a concurrent unanchor
+ * raced on @anchor, a successful wait may sleep for one RCU grace period
+ * and overrun @timeout.
  *
- * Return: Non-zero if the anchor became unused. Zero on timeout.
+ * Return: Non-zero (remaining jiffies, or 1 if none remain) if the
+ * anchor became unused. Zero on timeout.
  */
 int usb_wait_anchor_empty_timeout(struct usb_anchor *anchor,
 				  unsigned int timeout)
 {
-	return wait_event_timeout(anchor->wait,
-				  usb_anchor_check_wakeup(anchor),
-				  msecs_to_jiffies(timeout));
+	unsigned long expire = msecs_to_jiffies(timeout);
+	unsigned long deadline = jiffies + expire;
+	unsigned long gp_seq = 0;
+	bool need_gp = false;
+	long ret;
+
+	ret = wait_event_timeout(anchor->wait,
+				 usb_anchor_check_wakeup(anchor, &need_gp,
+							 &gp_seq),
+				 expire);
+	if (!ret)
+		return 0;
+
+	if (unlikely(need_gp)) {
+		cond_synchronize_rcu(gp_seq);
+		ret = max_t(long, (long)(deadline - jiffies), 1);
+	}
+
+	return min_t(long, ret, INT_MAX);
 }
 EXPORT_SYMBOL_GPL(usb_wait_anchor_empty_timeout);
 
@@ -998,7 +1148,8 @@ EXPORT_SYMBOL_GPL(usb_wait_anchor_empty_timeout);
  * @anchor: the anchor whose urb you want
  *
  * This will take the oldest urb from an anchor, unanchor and return it with
- * a reference held.
+ * a reference held. A %NULL return does not guarantee that in-flight
+ * givebacks have finished with @anchor.
  *
  * Return: The oldest urb from @anchor, or %NULL if @anchor has no
  * urbs associated with it.
@@ -1013,7 +1164,7 @@ struct urb *usb_get_from_anchor(struct usb_anchor *anchor)
 		victim = list_entry(anchor->urb_list.next, struct urb,
 				    anchor_list);
 		usb_get_urb(victim);
-		__usb_unanchor_urb(victim, anchor);
+		__usb_unanchor_urb(victim, anchor, false);
 	} else {
 		victim = NULL;
 	}
@@ -1029,25 +1180,43 @@ EXPORT_SYMBOL_GPL(usb_get_from_anchor);
  * @anchor: the anchor whose urbs you want to unanchor
  *
  * use this to get rid of all an anchor's urbs
+ *
+ * This function may sleep. Once it returns, the anchor may be freed under
+ * the same conditions as usb_kill_anchored_urbs().
  */
 void usb_scuttle_anchored_urbs(struct usb_anchor *anchor)
 {
+	unsigned long gp_seq = 0;
+	bool need_gp = false;
 	struct urb *victim;
-	unsigned long flags;
-	int surely_empty;
+	bool unused;
 
-	do {
-		spin_lock_irqsave(&anchor->lock, flags);
-		while (!list_empty(&anchor->urb_list)) {
-			victim = list_entry(anchor->urb_list.prev,
-					    struct urb, anchor_list);
-			__usb_unanchor_urb(victim, anchor);
+	might_sleep();
+
+	for (;;) {
+		scoped_guard(spinlock_irqsave, &anchor->lock) {
+			while (!list_empty(&anchor->urb_list)) {
+				victim = list_entry(anchor->urb_list.prev,
+						    struct urb, anchor_list);
+				__usb_unanchor_urb(victim, anchor, false);
+			}
+
+			unused = __usb_anchor_check_wakeup(anchor);
+			if (unused)
+				need_gp = __usb_anchor_prepare_rcu_gp(anchor,
+								      &gp_seq);
 		}
-		surely_empty = __usb_anchor_check_wakeup(anchor);
 
-		spin_unlock_irqrestore(&anchor->lock, flags);
-		cpu_relax();
-	} while (!surely_empty);
+		if (!unused)
+			wait_event(anchor->wait,
+				   usb_anchor_teardown_progress(anchor, &unused,
+								&need_gp, &gp_seq));
+		if (unused) {
+			if (unlikely(need_gp))
+				cond_synchronize_rcu(gp_seq);
+			return;
+		}
+	}
 }
 
 EXPORT_SYMBOL_GPL(usb_scuttle_anchored_urbs);
@@ -1055,6 +1224,8 @@ EXPORT_SYMBOL_GPL(usb_scuttle_anchored_urbs);
 /**
  * usb_anchor_empty - is an anchor empty
  * @anchor: the anchor you want to query
+ *
+ * This check is unsynchronized and gives no lifetime guarantee.
  *
  * Return: 1 if the anchor has no urbs associated with it.
  */
