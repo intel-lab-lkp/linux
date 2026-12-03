@@ -333,6 +333,14 @@ static const struct dmi_system_id pcc_profile_quirks[] = {
 		.driver_data = &quirk_cf_sr4,
 	},
 	{
+		.ident = "Panasonic Corporation CFSV1-2",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Panasonic Corporation"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "CFSV1-2"),
+		},
+		.driver_data = &quirk_cf_sr4,
+	},
+	{
 		.ident = "Panasonic Corporation CFQV9-1",
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Panasonic Corporation"),
