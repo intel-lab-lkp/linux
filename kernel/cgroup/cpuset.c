@@ -2016,7 +2016,8 @@ static int update_parent_effective_cpumask(struct cpuset *cs, int cmd,
 		 * Warn if it is not the case.
 		 */
 		cpumask_and(tmp->new_cpus, tmp->delmask, cpu_active_mask);
-		WARN_ON_ONCE(!cpumask_subset(tmp->new_cpus, parent->effective_cpus));
+		if (!cpumask_subset(tmp->new_cpus, parent->effective_cpus))
+			return PERR_NOCPUS;
 		deleting = true;
 	} else if (cmd == partcmd_disable) {
 		/*
@@ -2082,7 +2083,11 @@ static int update_parent_effective_cpumask(struct cpuset *cs, int cmd,
 		 */
 		if (deleting) {
 			cpumask_and(tmp->new_cpus, tmp->delmask, cpu_active_mask);
-			WARN_ON_ONCE(!cpumask_subset(tmp->new_cpus, parent->effective_cpus));
+			if (!cpumask_subset(tmp->new_cpus,
+					    parent->effective_cpus)) {
+				part_error = PERR_NOCPUS;
+				deleting = false;
+			}
 		}
 	} else {
 		/*
