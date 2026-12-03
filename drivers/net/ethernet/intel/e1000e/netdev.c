@@ -6945,6 +6945,11 @@ static int e1000e_pm_thaw(struct device *dev)
 
 	rtnl_lock();
 	if (netif_running(netdev)) {
+		/* Reset adapter to clear stale PHY state
+		 * after freeze/thaw cycle. Without this,
+		 * a failed hibernation leaves the TX path hung.
+		 */
+		e1000e_reset(adapter);
 		rc = e1000_request_irq(adapter);
 		if (rc)
 			goto err_irq;
