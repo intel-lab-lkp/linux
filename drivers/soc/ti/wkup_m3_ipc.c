@@ -569,7 +569,7 @@ static struct wkup_m3_ipc_ops ipc_ops = {
  */
 struct wkup_m3_ipc *wkup_m3_ipc_get(void)
 {
-	if (m3_ipc_state)
+	if (m3_ipc_state && m3_ipc_state->available)
 		get_device(m3_ipc_state->dev);
 	else
 		return NULL;
@@ -601,7 +601,7 @@ static int wkup_m3_rproc_boot_thread(void *arg)
 	if (ret)
 		dev_err(dev, "rproc_boot failed\n");
 	else
-		m3_ipc_state = m3_ipc;
+		m3_ipc->available = true;
 
 	return 0;
 }
@@ -695,6 +695,8 @@ static int wkup_m3_ipc_probe(struct platform_device *pdev)
 		goto err_put_rproc;
 	}
 
+	m3_ipc_state = m3_ipc;
+
 	wkup_m3_ipc_dbg_init(m3_ipc);
 
 	return 0;
@@ -708,6 +710,8 @@ err_free_mbox:
 
 static void wkup_m3_ipc_remove(struct platform_device *pdev)
 {
+	m3_ipc_state->available = false;
+
 	wkup_m3_ipc_dbg_destroy(m3_ipc_state);
 
 	mbox_free_channel(m3_ipc_state->mbox);
