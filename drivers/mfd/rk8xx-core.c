@@ -716,6 +716,16 @@ static int rk808_restart(struct sys_off_data *data)
 	unsigned int reg, bit;
 	int ret;
 
+	/*
+	 * Restarting the PMIC is not a warm restart. A warm restart is asked
+	 * for to keep the memory content, for example the log of a panic in
+	 * a ramoops region with reboot=panic_warm, so leave it to the next
+	 * handler, such as the firmware's system reset. Every other mode
+	 * still restarts the PMIC.
+	 */
+	if (data->mode == REBOOT_WARM)
+		return NOTIFY_DONE;
+
 	switch (rk808->variant) {
 	case RK809_ID:
 	case RK817_ID:
