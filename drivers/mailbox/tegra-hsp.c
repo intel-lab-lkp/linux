@@ -645,6 +645,9 @@ static struct mbox_chan *tegra_hsp_sm_xlate(struct mbox_controller *mbox,
 
 	mb = &hsp->mailboxes[index];
 
+	if (mb->channel.chan->cl)
+		return ERR_PTR(-EBUSY);
+
 	if (type & TEGRA_HSP_MBOX_TYPE_SM_128BIT) {
 		if (!hsp->soc->has_128_bit_mb)
 			return ERR_PTR(-ENODEV);
