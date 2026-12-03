@@ -2103,7 +2103,14 @@ err:
 
 void ltdc_unload(struct drm_device *ddev)
 {
+	struct platform_device *pdev = to_platform_device(ddev->dev);
+	struct ltdc_device *ldev = ddev->dev_private;
+	int i;
+
 	drm_dbg_driver(ddev, "\n");
+
+	for (i = 0; i < ldev->caps.nb_irq; i++)
+		devm_free_irq(ddev->dev, platform_get_irq(pdev, i), ddev);
 
 	pm_runtime_disable(ddev->dev);
 }
