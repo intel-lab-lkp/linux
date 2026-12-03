@@ -41,6 +41,8 @@
  * USA.
  */
 
+#include <linux/string.h>
+
 #include "esas2r.h"
 
 MODULE_DESCRIPTION(ESAS2R_DRVR_NAME ": " ESAS2R_LONGNAME " driver");
@@ -162,10 +164,11 @@ static ssize_t read_default_nvram(struct file *file, struct kobject *kobj,
 				  char *buf, loff_t off, size_t count)
 {
 	struct esas2r_adapter *a = esas2r_adapter_from_kobj(kobj);
+	struct esas2r_sas_nvram nvram = {};
 
-	esas2r_nvram_get_defaults(a, (struct esas2r_sas_nvram *)buf);
+	esas2r_nvram_get_defaults(a, &nvram);
 
-	return sizeof(struct esas2r_sas_nvram);
+	return memory_read_from_buffer(buf, count, &off, &nvram, sizeof(nvram));
 }
 
 static ssize_t read_hw(struct file *file, struct kobject *kobj,
