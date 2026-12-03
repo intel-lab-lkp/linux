@@ -8088,6 +8088,12 @@ static int read_one_dev(struct extent_buffer *leaf,
 	}
 
 	fill_device_from_item(leaf, dev_item, device);
+
+	if (unlikely(btrfs_device_get_total_bytes(device) == 0))
+		btrfs_warn(fs_info,
+"Interrupted device removal for devid %llu. Please remove it by \"btrfs device remove\"",
+			   device->devid);
+
 	if (device->bdev) {
 		u64 max_total_bytes = bdev_nr_bytes(device->bdev);
 
