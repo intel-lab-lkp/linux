@@ -10773,6 +10773,15 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 	int ret = 0;
 	u64 seq;
 
+	/*
+	 * A PMU handler can report an overflow which was pending when a
+	 * throttle stopped the event together with its group. Accounting it
+	 * would overwrite MAX_INTERRUPTS, and the tick would no longer
+	 * unthrottle the group if the event is its leader.
+	 */
+	if (unlikely(hwc->interrupts == MAX_INTERRUPTS))
+		return 0;
+
 	seq = __this_cpu_read(perf_throttled_seq);
 	if (seq != hwc->interrupts_seq) {
 		hwc->interrupts_seq = seq;
