@@ -284,15 +284,15 @@ static void vpu_inst_handle_msg(struct vpu_inst *inst, struct vpu_rpc_event *pkt
 {
 	unsigned long bytes;
 	u32 id = pkt->hdr.id;
-	int ret;
 
 	if (!inst->workqueue)
 		return;
 
 	bytes = sizeof(pkt->hdr) + pkt->hdr.num * sizeof(u32);
-	ret = kfifo_in(&inst->msg_fifo, pkt, bytes);
-	if (ret != bytes)
+	if (kfifo_avail(&inst->msg_fifo) < bytes)
 		dev_err(inst->dev, "[%d:%d]overflow: %d\n", inst->core->id, inst->id, id);
+	else
+		kfifo_in(&inst->msg_fifo, pkt, bytes);
 	queue_work(inst->workqueue, &inst->msg_work);
 }
 
