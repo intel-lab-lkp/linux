@@ -15,7 +15,6 @@
 #include <crypto/internal/hash.h>
 #include <crypto/internal/aead.h>
 #include <crypto/internal/skcipher.h>
-#include <linux/refcount.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -67,7 +66,6 @@ struct aead_instance_ctx {
 };
 
 struct cryptd_skcipher_ctx {
-	refcount_t refcnt;
 	struct crypto_skcipher *child;
 };
 
@@ -76,7 +74,6 @@ struct cryptd_skcipher_request_ctx {
 };
 
 struct cryptd_hash_ctx {
-	refcount_t refcnt;
 	struct crypto_shash *child;
 };
 
@@ -87,7 +84,6 @@ struct cryptd_hash_request_ctx {
 };
 
 struct cryptd_aead_ctx {
-	refcount_t refcnt;
 	struct crypto_aead *child;
 };
 
@@ -133,26 +129,15 @@ static int cryptd_enqueue_request(struct cryptd_queue *queue,
 {
 	int err;
 	struct cryptd_cpu_queue *cpu_queue;
-	refcount_t *refcnt;
 
 	local_bh_disable();
 	local_lock_nested_bh(&queue->cpu_queue->bh_lock);
 	cpu_queue = this_cpu_ptr(queue->cpu_queue);
 	err = crypto_enqueue_request(&cpu_queue->queue, request);
 
-	refcnt = crypto_tfm_ctx(request->tfm);
+	if (err != -ENOSPC)
+		queue_work_on(smp_processor_id(), cryptd_wq, &cpu_queue->work);
 
-	if (err == -ENOSPC)
-		goto out;
-
-	queue_work_on(smp_processor_id(), cryptd_wq, &cpu_queue->work);
-
-	if (!refcount_read(refcnt))
-		goto out;
-
-	refcount_inc(refcnt);
-
-out:
 	local_unlock_nested_bh(&queue->cpu_queue->bh_lock);
 	local_bh_enable();
 
@@ -272,10 +257,7 @@ static void cryptd_skcipher_complete(struct skcipher_request *req, int err,
 				     crypto_completion_t complete)
 {
 	struct cryptd_skcipher_request_ctx *rctx = skcipher_request_ctx(req);
-	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
-	struct cryptd_skcipher_ctx *ctx = crypto_skcipher_ctx(tfm);
 	struct skcipher_request *subreq = &rctx->req;
-	int refcnt = refcount_read(&ctx->refcnt);
 
 	local_bh_disable();
 	skcipher_request_complete(req, err);
@@ -286,8 +268,7 @@ static void cryptd_skcipher_complete(struct skcipher_request *req, int err,
 		subreq->base.data = req->base.data;
 		req->base.complete = complete;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_skcipher(tfm);
+	}
 }
 
 static void cryptd_skcipher_encrypt(void *data, int err)
@@ -503,10 +484,6 @@ static struct shash_desc *cryptd_hash_prepare(struct ahash_request *req,
 static void cryptd_hash_complete(struct ahash_request *req, int err,
 				 crypto_completion_t complete)
 {
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct cryptd_hash_ctx *ctx = crypto_ahash_ctx(tfm);
-	int refcnt = refcount_read(&ctx->refcnt);
-
 	local_bh_disable();
 	ahash_request_complete(req, err);
 	local_bh_enable();
@@ -514,8 +491,7 @@ static void cryptd_hash_complete(struct ahash_request *req, int err,
 	if (err == -EINPROGRESS) {
 		req->base.complete = complete;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_ahash(tfm);
+	}
 }
 
 static void cryptd_hash_init(void *data, int err)
@@ -731,16 +707,11 @@ static void cryptd_aead_crypt(struct aead_request *req,
 {
 	struct cryptd_aead_request_ctx *rctx;
 	struct aead_request *subreq;
-	struct cryptd_aead_ctx *ctx;
-	struct crypto_aead *tfm;
-	int refcnt;
 
 	rctx = aead_request_ctx(req);
 	subreq = &rctx->req;
 	req->base.complete = subreq->base.complete;
 	req->base.data = subreq->base.data;
-
-	tfm = crypto_aead_reqtfm(req);
 
 	if (unlikely(err == -EINPROGRESS))
 		goto out;
@@ -755,9 +726,6 @@ static void cryptd_aead_crypt(struct aead_request *req,
 	err = crypt(subreq);
 
 out:
-	ctx = crypto_aead_ctx(tfm);
-	refcnt = refcount_read(&ctx->refcnt);
-
 	local_bh_disable();
 	aead_request_complete(req, err);
 	local_bh_enable();
@@ -767,8 +735,7 @@ out:
 		subreq->base.data = req->base.data;
 		req->base.complete = compl;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_aead(tfm);
+	}
 }
 
 static void cryptd_aead_encrypt(void *data, int err)
