@@ -4932,7 +4932,8 @@ static int do_open(struct nameidata *nd,
 			return error;
 	}
 
-	if ((open_flag & __O_REGULAR) && !d_is_reg(nd->path.dentry))
+	if ((open_flag & __O_REGULAR) && !d_is_reg(nd->path.dentry)
+	    && !d_is_symlink(nd->path.dentry))
 		return -EFTYPE;
 
 	if ((nd->flags & LOOKUP_DIRECTORY) && !d_can_lookup(nd->path.dentry))
@@ -5133,6 +5134,9 @@ static struct file *path_openat(struct nameidata *nd,
 		error = -EINVAL;
 	}
 	fput_close(file);
+	if (error == -EISDIR &&
+	    (op->open_flag & __O_REGULAR))
+		error = -EFTYPE;
 	if (error == -EOPENSTALE) {
 		if (flags & LOOKUP_RCU)
 			error = -ECHILD;
