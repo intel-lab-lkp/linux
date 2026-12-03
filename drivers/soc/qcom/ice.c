@@ -344,8 +344,9 @@ static void qcom_ice_disable_clocks(struct qcom_ice *ice)
 	clk_disable_unprepare(ice->core_clk);
 }
 
-int qcom_ice_resume(struct qcom_ice *ice)
+static int qcom_ice_runtime_resume(struct device *dev)
 {
+	struct qcom_ice *ice = dev_get_drvdata(dev);
 	int err;
 
 	err = qcom_ice_enable_clocks(ice);
@@ -363,25 +364,15 @@ int qcom_ice_resume(struct qcom_ice *ice)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(qcom_ice_resume);
 
-int qcom_ice_suspend(struct qcom_ice *ice)
+static int qcom_ice_runtime_suspend(struct device *dev)
 {
+	struct qcom_ice *ice = dev_get_drvdata(dev);
+
 	ice->hwkm_init_complete = false;
 	qcom_ice_disable_clocks(ice);
 
 	return 0;
-}
-EXPORT_SYMBOL_GPL(qcom_ice_suspend);
-
-static int qcom_ice_runtime_resume(struct device *dev)
-{
-	return qcom_ice_resume(dev_get_drvdata(dev));
-}
-
-static int qcom_ice_runtime_suspend(struct device *dev)
-{
-	return qcom_ice_suspend(dev_get_drvdata(dev));
 }
 
 static unsigned int translate_hwkm_slot(struct qcom_ice *ice, unsigned int slot)
