@@ -421,10 +421,338 @@ static void platform_device_two_swnodes(struct kunit *test)
 			    "Expected errno == -EINVAL, got: %pe", pdev);
 }
 
+/*
+ * Check that unregistering a child platform device sharing its parent's
+ * primary firmware node leaves the parent's secondary software node intact
+ * and its reference count balanced.
+ */
+static void platform_device_swnode_shared_primary(struct kunit *test)
+{
+	struct platform_device_info parent_info, child_info;
+	struct platform_device *parent, *child;
+	struct fwnode_handle *fwnode, *swnode;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	parent_info = (struct platform_device_info){
+		.name = DEVICE_NAME,
+		.id = 0,
+		.fwnode = fwnode,
+		.swnode = &platform_device_test_swnode,
+	};
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+
+	swnode = software_node_fwnode(&platform_device_test_swnode);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, swnode);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+
+	child_info = (struct platform_device_info){
+		.parent = &parent->dev,
+		.name = DEVICE_NAME,
+		.id = 1,
+		.fwnode = fwnode,
+	};
+
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	kunit_platform_device_unregister(test, child);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+	KUNIT_EXPECT_PTR_EQ(test, software_node_fwnode(&platform_device_test_swnode),
+			    swnode);
+
+	kunit_platform_device_unregister(test, parent);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, software_node_fwnode(&platform_device_test_swnode),
+			    NULL);
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+	kunit_platform_device_unregister(test, parent);
+}
+
+/*
+ * Check that detaching a shared primary firmware node via set_primary_fwnode()
+ * before final release of a child device clears the child's fwnode without
+ * promoting or releasing the parent's secondary software node.
+ */
+static void platform_device_swnode_shared_primary_detached(struct kunit *test)
+{
+	struct platform_device_info parent_info, child_info;
+	struct platform_device *parent, *child;
+	struct fwnode_handle *fwnode, *swnode;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	parent_info = (struct platform_device_info){
+		.name = DEVICE_NAME,
+		.id = 0,
+		.fwnode = fwnode,
+		.swnode = &platform_device_test_swnode,
+	};
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+
+	swnode = software_node_fwnode(&platform_device_test_swnode);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, swnode);
+
+	child_info = (struct platform_device_info){
+		.parent = &parent->dev,
+		.name = DEVICE_NAME,
+		.id = 1,
+		.fwnode = fwnode,
+	};
+
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	/* Keep child alive past device_del() to simulate ACPI unbind before release. */
+	get_device(&child->dev);
+	kunit_platform_device_unregister(test, child);
+
+	set_primary_fwnode(&child->dev, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, dev_fwnode(&child->dev), NULL);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+
+	put_device(&child->dev);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+	KUNIT_EXPECT_PTR_EQ(test, software_node_fwnode(&platform_device_test_swnode),
+			    swnode);
+
+	kunit_platform_device_unregister(test, parent);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, software_node_fwnode(&platform_device_test_swnode),
+			    NULL);
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+	kunit_platform_device_unregister(test, parent);
+}
+
+/*
+ * Check that unregistering a child platform device sharing a parent's primary
+ * firmware node with a managed secondary software node leaves the managed node
+ * attached and alive until the parent is unregistered.
+ */
+static void platform_device_managed_swnode_shared_primary(struct kunit *test)
+{
+	static const struct property_entry properties[] = {
+		PROPERTY_ENTRY_U32("foo", 42),
+		{ }
+	};
+	struct platform_device_info parent_info, child_info;
+	struct platform_device *parent, *child;
+	struct fwnode_handle *fwnode, *swnode;
+	u32 val = 0;
+	int ret;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	parent_info = (struct platform_device_info){
+		.name = DEVICE_NAME,
+		.id = 0,
+		.fwnode = fwnode,
+		.properties = properties,
+	};
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+
+	swnode = fwnode->secondary;
+	KUNIT_ASSERT_TRUE(test, is_software_node(swnode));
+
+	child_info = (struct platform_device_info){
+		.parent = &parent->dev,
+		.name = DEVICE_NAME,
+		.id = 1,
+		.fwnode = fwnode,
+	};
+
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	kunit_platform_device_unregister(test, child);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+	ret = fwnode_property_read_u32(swnode, "foo", &val);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, val, 42);
+
+	child_info.id = 2;
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	get_device(&child->dev);
+	kunit_platform_device_unregister(test, child);
+
+	set_primary_fwnode(&child->dev, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, dev_fwnode(&child->dev), NULL);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+
+	put_device(&child->dev);
+
+	val = 0;
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+	ret = fwnode_property_read_u32(swnode, "foo", &val);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, val, 42);
+
+	kunit_platform_device_unregister(test, parent);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+}
+
+/*
+ * Check that a child platform device owning its own secondary software node on
+ * a shared parent primary firmware node detaches and releases that secondary
+ * software node when set_primary_fwnode(..., NULL) is called before release.
+ */
+static void platform_device_swnode_child_owned_on_shared_primary(struct kunit *test)
+{
+	struct platform_device_info parent_info, child_info;
+	struct platform_device *parent, *child;
+	struct fwnode_handle *fwnode, *swnode;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	parent_info = (struct platform_device_info){
+		.name = DEVICE_NAME,
+		.id = 0,
+		.fwnode = fwnode,
+	};
+
+	parent = kunit_platform_device_register_full(test, &parent_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+
+	child_info = (struct platform_device_info){
+		.parent = &parent->dev,
+		.name = DEVICE_NAME,
+		.id = 1,
+		.fwnode = fwnode,
+		.swnode = &platform_device_test_swnode,
+	};
+
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	swnode = software_node_fwnode(&platform_device_test_swnode);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, swnode);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, swnode);
+
+	get_device(&child->dev);
+	kunit_platform_device_unregister(test, child);
+
+	set_primary_fwnode(&child->dev, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, dev_fwnode(&child->dev), swnode);
+
+	put_device(&child->dev);
+
+	KUNIT_EXPECT_PTR_EQ(test, software_node_fwnode(&platform_device_test_swnode),
+			    NULL);
+
+	child = kunit_platform_device_register_full(test, &child_info);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child);
+
+	kunit_platform_device_unregister(test, child);
+	kunit_platform_device_unregister(test, parent);
+}
+
+/*
+ * Check that releasing an unregistered platform device with a managed
+ * secondary software node detaches and frees the managed node cleanly.
+ */
+static void platform_device_managed_swnode_unregistered_release(struct kunit *test)
+{
+	static const struct property_entry properties[] = {
+		PROPERTY_ENTRY_U32("foo", 42),
+		{ }
+	};
+	struct platform_device *pdev;
+	struct fwnode_handle *fwnode;
+	int ret;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	pdev = platform_device_alloc(DEVICE_NAME, PLATFORM_DEVID_NONE);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pdev);
+
+	platform_device_set_fwnode(pdev, fwnode);
+	ret = device_create_managed_software_node(&pdev->dev, properties, NULL);
+	if (ret)
+		platform_device_put(pdev);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	KUNIT_EXPECT_TRUE(test, is_software_node(fwnode->secondary));
+
+	platform_device_put(pdev);
+
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+}
+
+/*
+ * Check that calling device_remove_software_node() on a registered platform
+ * device with a managed secondary software node detaches the node cleanly and
+ * subsequent unregistration does not double-put it.
+ */
+static void platform_device_managed_swnode_registered_remove(struct kunit *test)
+{
+	static const struct property_entry properties[] = {
+		PROPERTY_ENTRY_U32("foo", 42),
+		{ }
+	};
+	struct platform_device_info pdevinfo;
+	struct platform_device *pdev;
+	struct fwnode_handle *fwnode;
+
+	fwnode = kunit_kzalloc(test, sizeof(*fwnode), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fwnode);
+	fwnode_init(fwnode, NULL);
+
+	pdevinfo = (struct platform_device_info){
+		.name = DEVICE_NAME,
+		.id = PLATFORM_DEVID_NONE,
+		.fwnode = fwnode,
+		.properties = properties,
+	};
+
+	pdev = kunit_platform_device_register_full(test, &pdevinfo);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, pdev);
+	KUNIT_ASSERT_TRUE(test, is_software_node(fwnode->secondary));
+
+	device_remove_software_node(&pdev->dev);
+	KUNIT_EXPECT_PTR_EQ(test, fwnode->secondary, NULL);
+
+	kunit_platform_device_unregister(test, pdev);
+}
+
 static struct kunit_case platform_device_swnode_tests[] = {
 	KUNIT_CASE(platform_device_swnode_add_twice),
 	KUNIT_CASE(platform_device_swnode_as_primary),
 	KUNIT_CASE(platform_device_two_swnodes),
+	KUNIT_CASE(platform_device_swnode_shared_primary),
+	KUNIT_CASE(platform_device_swnode_shared_primary_detached),
+	KUNIT_CASE(platform_device_managed_swnode_shared_primary),
+	KUNIT_CASE(platform_device_swnode_child_owned_on_shared_primary),
+	KUNIT_CASE(platform_device_managed_swnode_unregistered_release),
+	KUNIT_CASE(platform_device_managed_swnode_registered_remove),
 	{}
 };
 
