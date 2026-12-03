@@ -1130,7 +1130,10 @@ static int prepare_uprobe(struct uprobe *uprobe, struct file *file,
 	if (ret)
 		goto out;
 
-	/* Pairs with the smp_rmb() in prepare_uprobe() and handle_swbp() */
+	/*
+	 * Pairs with the smp_rmb() in prepare_uprobe(), remove_breakpoint(),
+	 * and handle_swbp().
+	 */
 	smp_wmb();
 	set_bit(UPROBE_COPY_INSN, &uprobe->flags);
 
@@ -1193,6 +1196,19 @@ static int remove_breakpoint(struct uprobe *uprobe, struct vm_area_struct *vma,
 		unsigned long vaddr)
 {
 	struct mm_struct *mm = vma->vm_mm;
+
+	/* No breakpoint was ever installed if prepare_uprobe() never succeeded */
+	if (!test_bit(UPROBE_COPY_INSN, &uprobe->flags))
+		return 0;
+
+	/*
+	 * Pairs with the smp_wmb() in prepare_uprobe().
+	 *
+	 * Guarantees that if we see the UPROBE_COPY_INSN bit set, then
+	 * we must also see the stores to &uprobe->arch before
+	 * set_orig_insn() reads them.
+	 */
+	smp_rmb();
 
 	mm_flags_set(MMF_RECALC_UPROBES, mm);
 	return set_orig_insn(&uprobe->arch, vma, vaddr);
