@@ -325,7 +325,7 @@ static int ads7924_reset(struct iio_dev *indio_dev)
 	if (data->reset_gpio) {
 		gpiod_set_value_cansleep(data->reset_gpio, 1); /* Assert. */
 		/* Educated guess: assert time not specified in datasheet... */
-		mdelay(100);
+		fsleep(100 * USEC_PER_MSEC);
 		gpiod_set_value_cansleep(data->reset_gpio, 0); /* Deassert. */
 		/*
 		 * Startup time after reset is not specified in the datasheet.
