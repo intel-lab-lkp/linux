@@ -247,11 +247,6 @@ config CRYPTO_BENCHMARK
 	  algorithms in the kernel.  It should not be enabled in production
 	  kernels.
 
-config CRYPTO_SIMD
-	tristate
-	select CRYPTO_AEAD
-	select CRYPTO_CRYPTD
-
 config CRYPTO_ENGINE
 	tristate
 	select CRYPTO_AEAD
