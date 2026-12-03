@@ -70,6 +70,11 @@ static int nvmem_access_chunk(struct nvmem_device *nvmem,
 	if (!ops->reg_write)
 		return -EOPNOTSUPP;
 
+	if (!nvmem->wp_gpio)
+		return ops->reg_write(nvmem->priv, offset, val, bytes);
+
+	guard(mutex)(&nvmem->wp_lock);
+
 	ret = gpiod_set_value_cansleep(nvmem->wp_gpio, 0);
 	if (ret)
 		return ret;
@@ -601,6 +606,7 @@ static void nvmem_release(struct device *dev)
 	nvmem_device_remove_all_cells(nvmem);
 	ida_free(&nvmem_ida, nvmem->id);
 	of_node_put(nvmem->dev.of_node);
+	mutex_destroy(&nvmem->wp_lock);
 	cleanup_srcu_struct(&nvmem->srcu);
 	kfree(nvmem);
 }
@@ -1010,6 +1016,7 @@ struct nvmem_device *nvmem_register(const struct nvmem_config *config)
 		return ERR_PTR(rval);
 	}
 
+	mutex_init(&nvmem->wp_lock);
 	rcu_assign_pointer(nvmem->ops, ops);
 
 	device_initialize(&nvmem->dev);
