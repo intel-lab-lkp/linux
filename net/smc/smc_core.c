@@ -826,10 +826,11 @@ int smcr_link_init(struct smc_link_group *lgr, struct smc_link *lnk,
 	}
 	/* peer_qpn, peer_psn and peer_mtu come from the peer's CLC CONFIRM and
 	 * are filled later by smc_link_save_peer_info(). The gid and the mac are
-	 * already in ini here, and smc_link_save_peer_info() copies them from the
-	 * same fields, so this changes when they become valid and not what they
-	 * hold. The add-link callers pass a zeroed ini and overwrite both in
-	 * smc_llc_save_add_link_info() straight after.
+	 * already known here, from the proposal on the server and from the
+	 * accept on the client, and smc_link_save_peer_info() copies them from
+	 * the same ini fields, so setting them now changes when they become
+	 * valid and not what they become. The add-link callers pass a zeroed
+	 * ini and overwrite both in smc_llc_save_add_link_info() afterwards.
 	 */
 	memcpy(lnk->peer_gid, ini->peer_gid, SMC_GID_SIZE);
 	memcpy(lnk->peer_mac, ini->peer_mac, sizeof(lnk->peer_mac));
@@ -1395,6 +1396,10 @@ static void __smcr_link_clear(struct smc_link *lnk)
 	lnk->state = SMC_LNK_UNUSED;
 	if (!atomic_dec_return(&smcibdev->lnk_cnt))
 		wake_up(&smcibdev->lnks_deleted);
+	/* a listen worker may be deferring to this link group, see
+	 * smcr_wait_pending_lgr()
+	 */
+	wake_up_all(&lgr->first_contact_waiter);
 	smc_lgr_put(lgr); /* lgr_hold in smcr_link_init() */
 }
 
@@ -2009,6 +2014,153 @@ static bool smcr_lgr_match(struct smc_link_group *lgr, u8 smcr_version,
 	return false;
 }
 
+/* Like smcr_lgr_match(), but for a link group whose first link has not become
+ * active yet. Such a link group is invisible to smcr_lgr_match(), which skips
+ * inactive links, so without this a second connection of the same peer creates
+ * a duplicate link group. The fields compared are the ones smcr_lgr_match()
+ * compares, taken from the link that is being activated. The peer_qpn
+ * clause of smcr_lgr_match() is absent because it only applies when the
+ * role is not SMC_SERV, and this only matches server side link groups.
+ */
+static bool smcr_lgr_pending_match(struct smc_link_group *lgr,
+				   struct smc_init_info *ini, struct net *net)
+{
+	struct smc_link *lnk;
+	int i;
+
+	if (lgr->is_smcd || lgr->role != SMC_SERV ||
+	    lgr->sync_err || lgr->terminating || lgr->freeing)
+		return false;
+	if (memcmp(lgr->peer_systemid, ini->peer_systemid, SMC_SYSTEMID_LEN))
+		return false;
+	/* the same clause the join loop in smc_conn_create() applies */
+	if (ini->smcd_version != SMC_V2 && lgr->vlan_id != ini->vlan_id)
+		return false;
+
+	/* Only a first contact is deferred to. A link group that is adding a
+	 * further link also has a link in SMC_LNK_ACTIVATING, and a peer that
+	 * has filled that group would then be delayed before creating the new
+	 * group it needs.
+	 */
+	for (i = 0; i < SMC_LINKS_PER_LGR_MAX; i++)
+		if (smc_link_active(&lgr->lnk[i]))
+			return false;
+
+	for (i = 0; i < SMC_LINKS_PER_LGR_MAX; i++) {
+		lnk = &lgr->lnk[i];
+
+		if (lnk->state != SMC_LNK_ACTIVATING)
+			continue;
+		if (!rdma_dev_access_netns(lnk->smcibdev->ibdev, net))
+			return false;
+		if (!memcmp(lnk->peer_gid, ini->peer_gid, SMC_GID_SIZE) &&
+		    (ini->smcr_version == SMC_V2 ||
+		     !memcmp(lnk->peer_mac, ini->peer_mac, ETH_ALEN)))
+			return true;
+	}
+	return false;
+}
+
+/* True while a link group still has a link being activated and has not failed.
+ * Every outcome of a first contact leaves SMC_LNK_ACTIVATING: success through
+ * smc_llc_link_active(), failure through smcr_link_clear().
+ */
+static bool smcr_lgr_activating(struct smc_link_group *lgr)
+{
+	int i;
+
+	/* lnk[] is in the SMC-R arm of the link group union, so check the
+	 * variant here rather than trusting the caller
+	 */
+	if (lgr->is_smcd)
+		return false;
+	if (READ_ONCE(lgr->sync_err) || READ_ONCE(lgr->terminating) ||
+	    READ_ONCE(lgr->freeing))
+		return false;
+	for (i = 0; i < SMC_LINKS_PER_LGR_MAX; i++)
+		if (READ_ONCE(lgr->lnk[i].state) == SMC_LNK_ACTIVATING)
+			return true;
+	return false;
+}
+
+/* A deferral parks this listen worker, so repeated deferrals need a bound.
+ * The window opens at the first deferral, not at the first call, and it is
+ * two CLC_WAIT_TIME wide so that it covers a first contact failing on its own
+ * CONFIRM timeout: without that room the second connection's wait always ends
+ * past the deadline and a third connection could still create the duplicate
+ * this is here to prevent. Past the window the worker creates a link group as
+ * it did before this patch.
+ */
+#define SMC_LGR_PENDING_WINDOW	(2 * CLC_WAIT_TIME)
+
+static bool smcr_may_defer(struct smc_init_info *ini)
+{
+	return !ini->pending_armed ||
+	       time_before(jiffies, ini->pending_deadline);
+}
+
+/* Find a link group of this peer whose first link is still being activated,
+ * and return it with a reference held, or NULL.
+ */
+static struct smc_link_group *smcr_lgr_find_pending(struct smc_init_info *ini,
+						    struct net *net)
+{
+	struct smc_link_group *lgr, *found = NULL;
+
+	spin_lock_bh(&smc_lgr_list.lock);
+	list_for_each_entry(lgr, &smc_lgr_list.list, list) {
+		if (smcr_lgr_pending_match(lgr, ini, net)) {
+			smc_lgr_hold(lgr);
+			found = lgr;
+			break;
+		}
+	}
+	spin_unlock_bh(&smc_lgr_list.lock);
+	return found;
+}
+
+/* Wait for the link group that smc_conn_create() deferred to, then drop its
+ * reference. The caller must hold neither a link group lock nor
+ * smc_server_lgr_pending, so that the first contact being waited for can make
+ * progress. A timeout is not an error: the caller retries, and once the retry
+ * budget in smc_conn_create() is spent it creates a link group as before.
+ */
+void smcr_wait_pending_lgr(struct smc_init_info *ini)
+{
+	struct smc_link_group *lgr = ini->pending_lgr;
+	unsigned long left;
+
+	ini->pending_lgr = NULL;
+	/* smc_init_info_store_rc() keeps the first value stored, so the
+	 * deferral's own rc has to go or it would mask the retry's. A decline
+	 * reason an earlier ISM attempt stored is dropped with it, and the
+	 * retry derives its own.
+	 */
+	ini->rc = 0;
+	if (!lgr)
+		return;
+	/* smc_find_rdma_v2_device_serv() leaves ini->smcr_version rewritten,
+	 * and nothing in net/smc ever clears ini->ib_dev, so a device that went
+	 * away during the sleep would still pass the !ini->ib_dev test in
+	 * smc_find_rdma_device(). Put both back to the state the first pass
+	 * started from.
+	 */
+	ini->smcr_version = ini->pending_smcr_version;
+	ini->ib_dev = NULL;
+	ini->ib_port = 0;
+	memset(ini->ib_gid, 0, sizeof(ini->ib_gid));
+
+	/* clipped to the window, so several deferrals cannot add up to more
+	 * parked time than one deferral is allowed
+	 */
+	left = ini->pending_deadline - jiffies;
+	if ((long)left > 0)
+		wait_event_timeout(lgr->first_contact_waiter,
+				   !smcr_lgr_activating(lgr),
+				   min_t(unsigned long, left, CLC_WAIT_TIME));
+	smc_lgr_put(lgr);
+}
+
 static bool smcd_lgr_match(struct smc_link_group *lgr,
 			   struct smcd_dev *smcismdev,
 			   struct smcd_gid *peer_gid)
@@ -2084,6 +2236,36 @@ int smc_conn_create(struct smc_sock *smc, struct smc_init_info *ini)
 		 * send out_of_sync decline, reason synchr. error
 		 */
 		return SMC_CLC_DECL_SYNCERR;
+	}
+
+	/* A first contact of this peer may still be establishing. Its link is
+	 * not active yet, so the loop above cannot see its link group and
+	 * would create a duplicate. Defer to it instead; the caller waits
+	 * without holding smc_server_lgr_pending and retries.
+	 */
+	if (role == SMC_SERV && !ini->is_smcd && ini->first_contact_local &&
+	    smcr_may_defer(ini)) {
+		struct smc_link_group *pending;
+
+		pending = smcr_lgr_find_pending(ini, net);
+		if (pending) {
+			if (!ini->pending_armed) {
+				ini->pending_armed = 1;
+				ini->pending_deadline = jiffies +
+						SMC_LGR_PENDING_WINDOW;
+			}
+			ini->pending_lgr = pending;
+			/* ini->pending_lgr is the signal the listen worker
+			 * acts on. The return value only has to be non-zero,
+			 * and it must stay a valid CLC decline reason:
+			 * smc_init_info_store_rc() takes a u32 and keeps the
+			 * first value stored, and smc_listen_find_device() can
+			 * return ini->rc for smc_listen_decline() to put on
+			 * the wire. smcr_wait_pending_lgr() clears ini->rc
+			 * before the retry, so this is never sent today.
+			 */
+			return SMC_CLC_DECL_INTERR;
+		}
 	}
 
 create:

@@ -349,6 +349,10 @@ struct smc_link_group {
 						/* w4 next llc event */
 			wait_queue_head_t	llc_msg_waiter;
 						/* w4 next llc msg */
+			wait_queue_head_t	first_contact_waiter;
+						/* w4 1st link to leave
+						 * SMC_LNK_ACTIVATING
+						 */
 			struct smc_llc_flow	llc_flow_lcl;
 						/* llc local control field */
 			struct smc_llc_flow	llc_flow_rmt;
@@ -442,6 +446,22 @@ struct smc_init_info {
 	u8			ib_port;
 	u32			ib_clcqpn;
 	struct smc_init_info_smcrv2 smcrv2;
+	u8			pending_armed;
+				/* a deferral has happened and
+				 * pending_deadline is set
+				 */
+	u8			pending_smcr_version;
+				/* smcr_version before the first deferral */
+	unsigned long		pending_deadline;
+				/* end of the window in which further
+				 * deferrals are allowed, see
+				 * smcr_may_defer()
+				 */
+	struct smc_link_group	*pending_lgr;
+				/* a first contact for this peer is still
+				 * establishing; reference held, see
+				 * smcr_wait_pending_lgr()
+				 */
 	/* SMC-D */
 	struct smcd_gid		ism_peer_gid[SMC_MAX_V2_ISM_DEVS + 1];
 	struct smcd_dev		*ism_dev[SMC_MAX_V2_ISM_DEVS + 1];
@@ -597,6 +617,7 @@ int smc_vlan_by_tcpsk(struct socket *clcsock, struct smc_init_info *ini);
 
 void smc_conn_free(struct smc_connection *conn);
 int smc_conn_create(struct smc_sock *smc, struct smc_init_info *ini);
+void smcr_wait_pending_lgr(struct smc_init_info *ini);
 int smc_core_init(void);
 void smc_core_exit(void);
 

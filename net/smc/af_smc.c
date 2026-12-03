@@ -2415,6 +2415,14 @@ static int smc_listen_find_device(struct smc_sock *new_smc,
 	smc_find_rdma_v2_device_serv(new_smc, pclc, ini);
 	if (ini->smcrv2.ib_dev_v2)
 		return 0;
+	/* A first contact of this peer is still establishing. Return now:
+	 * trying V1 below would call smc_conn_create() a second time, and with
+	 * the deferral already spent it would create a link group and leave
+	 * this connection registered on it while the caller still waits and
+	 * retries.
+	 */
+	if (ini->pending_lgr)
+		return ini->rc;
 
 	/* check if RDMA V1 is available */
 	if (!prfx_rc) {
@@ -2524,12 +2532,27 @@ static void smc_listen_work(struct work_struct *work)
 	if (rc)
 		goto out_decl;
 
+	/* smc_find_rdma_v2_device_serv() rewrites ini->smcr_version on both its
+	 * paths, so a retry has to start from the value negotiated above
+	 */
+	ini->pending_smcr_version = ini->smcr_version;
+
+again:
 	mutex_lock(&smc_server_lgr_pending);
 	smc_rx_init(new_smc);
 	smc_tx_init(new_smc);
 
 	/* determine ISM or RoCE device used for connection */
 	rc = smc_listen_find_device(new_smc, pclc, ini);
+	if (ini->pending_lgr) {
+		/* a first contact of this peer is still establishing, so this
+		 * connection must not create a second link group for it. Wait
+		 * for that one with no lock held and look again.
+		 */
+		mutex_unlock(&smc_server_lgr_pending);
+		smcr_wait_pending_lgr(ini);
+		goto again;
+	}
 	if (rc)
 		goto out_unlock;
 
@@ -2540,27 +2563,25 @@ static void smc_listen_work(struct work_struct *work)
 	if (rc)
 		goto out_unlock;
 
-	/* SMC-D does not need this lock any more */
-	if (ini->is_smcd)
-		mutex_unlock(&smc_server_lgr_pending);
+	/* Link group creation is complete, so this lock is not needed across
+	 * the peer-paced wait for the CLC CONFIRM below. A further connection
+	 * of this peer now finds the link group through
+	 * smcr_lgr_pending_match() and waits for it, which is what holding
+	 * this mutex until the first link became active used to achieve.
+	 */
+	mutex_unlock(&smc_server_lgr_pending);
 
 	/* receive SMC Confirm CLC message */
 	memset(buf, 0, sizeof(*buf));
 	cclc = (struct smc_clc_msg_accept_confirm *)buf;
 	rc = smc_clc_wait_msg(new_smc, cclc, sizeof(*buf),
 			      SMC_CLC_CONFIRM, CLC_WAIT_TIME);
-	if (rc) {
-		if (!ini->is_smcd)
-			goto out_unlock;
+	if (rc)
 		goto out_decl;
-	}
 
 	rc = smc_clc_v2x_features_confirm_check(cclc, ini);
-	if (rc) {
-		if (!ini->is_smcd)
-			goto out_unlock;
+	if (rc)
 		goto out_decl;
-	}
 
 	/* fce smc release version is needed in smc_listen_rdma_finish,
 	 * so save fce info here.
@@ -2572,8 +2593,7 @@ static void smc_listen_work(struct work_struct *work)
 		rc = smc_listen_rdma_finish(new_smc, cclc,
 					    ini->first_contact_local, ini);
 		if (rc)
-			goto out_unlock;
-		mutex_unlock(&smc_server_lgr_pending);
+			goto out_decl;
 	}
 	smc_conn_save_peer_info(new_smc, cclc);
 
