@@ -8,6 +8,7 @@
 
 struct lockd_net {
 	unsigned int nlmsvc_users;
+	bool nlmsvc_shutdown;	/* refuse server host lookup and bind */
 	unsigned long next_gc;
 	unsigned long nrhosts;
 	u32 gracetime;

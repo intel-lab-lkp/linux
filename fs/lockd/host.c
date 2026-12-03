@@ -346,6 +346,9 @@ EXPORT_SYMBOL_GPL(nlmclnt_shutdown_rpc_clnt);
  * NLM request.  If one doesn't already exist in the host cache, a
  * new handle is created and returned.
  *
+ * Returns NULL if lockd is shutting down in this network namespace,
+ * or if a new nlm_host cannot be allocated.
+ *
  * Before possibly creating a new nlm_host, construct a sockaddr
  * for a specific source address in case the local system has
  * multiple network addresses.  The family of the address in
@@ -380,6 +383,9 @@ struct nlm_host *nlmsvc_lookup_host(const struct svc_rqst *rqstp,
 			(rqstp->rq_prot == IPPROTO_UDP ? "udp" : "tcp"));
 
 	mutex_lock(&nlm_host_mutex);
+
+	if (READ_ONCE(ln->nlmsvc_shutdown))
+		goto out;
 
 	if (time_after_eq(jiffies, ln->next_gc))
 		nlm_gc_hosts(net);
@@ -449,19 +455,32 @@ void nlmsvc_release_host(struct nlm_host *host)
 	refcount_dec(&host->h_count);
 }
 
-/*
- * Create the NLM RPC client for an NLM peer
+/**
+ * nlm_bind_host_locked - Create or rebind the NLM RPC client for an NLM peer
+ * @host: NLM host handle for peer
+ *
+ * Context: Caller must hold @host->h_mutex. May sleep in rpc_create().
+ *
+ * Return: Pointer to the bound rpc_clnt, or %NULL if @host is a server
+ * host and nlm_shutdown_hosts_net() has started on its network namespace,
+ * or if rpc_create() fails.
  */
 struct rpc_clnt *
-nlm_bind_host(struct nlm_host *host)
+nlm_bind_host_locked(struct nlm_host *host)
 {
 	struct rpc_clnt	*clnt;
+
+	lockdep_assert_held(&host->h_mutex);
 
 	dprintk("lockd: nlm_bind_host %s (%s)\n",
 			host->h_name, host->h_addrbuf);
 
-	/* Lock host handle */
-	mutex_lock(&host->h_mutex);
+	if (host->h_server) {
+		struct lockd_net *ln = net_generic(host->net, lockd_net_id);
+
+		if (READ_ONCE(ln->nlmsvc_shutdown))
+			return NULL;
+	}
 
 	/* If we've already created an RPC client, check whether
 	 * RPC rebind is required
@@ -513,6 +532,29 @@ nlm_bind_host(struct nlm_host *host)
 		}
 	}
 
+	return clnt;
+}
+
+/**
+ * nlm_bind_host - Create or rebind the NLM RPC client for an NLM peer
+ * @host: NLM host handle for peer
+ *
+ * Acquires @host->h_mutex and calls nlm_bind_host_locked().
+ *
+ * Context: Process context. Acquires @host->h_mutex and may sleep in
+ * rpc_create().
+ *
+ * Return: Pointer to the bound rpc_clnt, or %NULL if @host is a server
+ * host and nlm_shutdown_hosts_net() has started on its network namespace,
+ * or if rpc_create() fails.
+ */
+struct rpc_clnt *
+nlm_bind_host(struct nlm_host *host)
+{
+	struct rpc_clnt	*clnt;
+
+	mutex_lock(&host->h_mutex);
+	clnt = nlm_bind_host_locked(host);
 	mutex_unlock(&host->h_mutex);
 	return clnt;
 }
@@ -524,10 +566,16 @@ nlm_bind_host(struct nlm_host *host)
  * This is not needed when using a connection-oriented protocol, such as TCP.
  * The existing autobind mechanism is sufficient to force a rebind when
  * required, e.g. on connection state transitions.
+ *
+ * Context: For a server host (@host->h_server is set), caller must hold
+ * @host->h_mutex. Client-side callers invoke this without @host->h_mutex.
  */
 void
 nlm_rebind_host(struct nlm_host *host)
 {
+	if (host->h_server)
+		lockdep_assert_held(&host->h_mutex);
+
 	if (host->h_proto != IPPROTO_UDP)
 		return;
 
@@ -646,17 +694,27 @@ nlm_shutdown_hosts_net(struct net *net)
 
 	mutex_lock(&nlm_host_mutex);
 
+	if (net) {
+		struct lockd_net *ln = net_generic(net, lockd_net_id);
+
+		WRITE_ONCE(ln->nlmsvc_shutdown, true);
+	}
+
 	/* First, make all hosts eligible for gc */
 	dprintk("lockd: nuking all hosts in net %x...\n",
 		net ? net->ns.inum : 0);
 	for_each_host(host, chain, nlm_server_hosts) {
+		struct rpc_clnt *clnt;
+
 		if (net && host->net != net)
 			continue;
 		host->h_expires = jiffies - 1;
-		if (host->h_rpcclnt) {
-			rpc_shutdown_client(host->h_rpcclnt);
-			host->h_rpcclnt = NULL;
-		}
+		mutex_lock(&host->h_mutex);
+		clnt = host->h_rpcclnt;
+		host->h_rpcclnt = NULL;
+		mutex_unlock(&host->h_mutex);
+		if (clnt)
+			rpc_shutdown_client(clnt);
 		nlmsvc_free_host_resources(host);
 	}
 
