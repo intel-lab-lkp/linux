@@ -792,6 +792,9 @@ static int buf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 
 	if (pass != 1 || be32_to_cpu(ld->ld_type) != GFS2_LOG_DESC_METADATA)
 		return 0;
+	if (blks > buf_limit(sdp) ||
+	    be32_to_cpu(ld->ld_length) != blks + 1)
+		return -EIO;
 
 	gfs2_replay_incr_blk(jd, &start);
 
@@ -1000,6 +1003,7 @@ static int databuf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 				    __be64 *ptr, int pass)
 {
 	struct gfs2_glock *gl = gfs2_inode_glock(jd->jd_inode);
+	struct gfs2_sbd *sdp = GFS2_SB(jd->jd_inode);
 	unsigned int blks = be32_to_cpu(ld->ld_data1);
 	struct buffer_head *bh_log, *bh_ip;
 	u64 blkno;
@@ -1008,6 +1012,9 @@ static int databuf_lo_scan_elements(struct gfs2_jdesc *jd, u32 start,
 
 	if (pass != 1 || be32_to_cpu(ld->ld_type) != GFS2_LOG_DESC_JDATA)
 		return 0;
+	if (blks > databuf_limit(sdp) ||
+	    be32_to_cpu(ld->ld_length) != blks + 1)
+		return -EIO;
 
 	gfs2_replay_incr_blk(jd, &start);
 	for (; blks; gfs2_replay_incr_blk(jd, &start), blks--) {
