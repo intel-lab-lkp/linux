@@ -15,7 +15,6 @@
 #include <crypto/internal/hash.h>
 #include <crypto/internal/aead.h>
 #include <crypto/internal/skcipher.h>
-#include <crypto/cryptd.h>
 #include <linux/refcount.h>
 #include <linux/err.h>
 #include <linux/init.h>
@@ -936,56 +935,6 @@ static struct crypto_template cryptd_tmpl = {
 	.create = cryptd_create,
 	.module = THIS_MODULE,
 };
-
-struct cryptd_aead *cryptd_alloc_aead(const char *alg_name,
-						  u32 type, u32 mask)
-{
-	char cryptd_alg_name[CRYPTO_MAX_ALG_NAME];
-	struct cryptd_aead_ctx *ctx;
-	struct crypto_aead *tfm;
-
-	if (snprintf(cryptd_alg_name, CRYPTO_MAX_ALG_NAME,
-		     "cryptd(%s)", alg_name) >= CRYPTO_MAX_ALG_NAME)
-		return ERR_PTR(-EINVAL);
-	tfm = crypto_alloc_aead(cryptd_alg_name, type, mask);
-	if (IS_ERR(tfm))
-		return ERR_CAST(tfm);
-	if (tfm->base.__crt_alg->cra_module != THIS_MODULE) {
-		crypto_free_aead(tfm);
-		return ERR_PTR(-EINVAL);
-	}
-
-	ctx = crypto_aead_ctx(tfm);
-	refcount_set(&ctx->refcnt, 1);
-
-	return __cryptd_aead_cast(tfm);
-}
-EXPORT_SYMBOL_GPL(cryptd_alloc_aead);
-
-struct crypto_aead *cryptd_aead_child(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx;
-	ctx = crypto_aead_ctx(&tfm->base);
-	return ctx->child;
-}
-EXPORT_SYMBOL_GPL(cryptd_aead_child);
-
-bool cryptd_aead_queued(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(&tfm->base);
-
-	return refcount_read(&ctx->refcnt) - 1;
-}
-EXPORT_SYMBOL_GPL(cryptd_aead_queued);
-
-void cryptd_free_aead(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(&tfm->base);
-
-	if (refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_aead(&tfm->base);
-}
-EXPORT_SYMBOL_GPL(cryptd_free_aead);
 
 static int __init cryptd_init(void)
 {
