@@ -768,7 +768,7 @@ dx_probe(struct ext4_filename *fname, struct inode *dir,
 
 		entries = ((struct dx_node *) frame->bh->b_data)->entries;
 
-		if (dx_get_limit(entries) != dx_node_limit(dir)) {
+		if (!dx_node_limit_ok(dir, dx_get_limit(entries))) {
 			ext4_warning_inode(dir,
 				"dx entry: limit %u != node limit %u",
 				dx_get_limit(entries), dx_node_limit(dir));
