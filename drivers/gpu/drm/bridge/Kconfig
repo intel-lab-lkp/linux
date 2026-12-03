@@ -296,6 +296,22 @@ config DRM_PARADE_PS8640
 	  The PS8640 is a high-performance and low-power
 	  MIPI DSI to eDP converter
 
+config DRM_ROCKCHIP_RK628
+	tristate "Rockchip RK628 HDMI/LVDS bridge"
+	depends on OF
+	depends on I2C
+	select DRM_KMS_HELPER
+	select DRM_PANEL_BRIDGE
+	select RATIONAL
+	select REGMAP_I2C
+	help
+	  Driver for Rockchip RK628 (RK628D/RK628F) HDMI to single- or
+	  dual-link LVDS bridge chip.
+	  Please say Y if you have such hardware.
+
+	  Say M here if you want to support this hardware as a module.
+	  The module will be named "rockchip-rk628".
+
 config DRM_SAMSUNG_DSIM
 	tristate "Samsung MIPI DSIM bridge driver"
 	depends on COMMON_CLK
