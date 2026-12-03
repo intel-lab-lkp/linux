@@ -622,7 +622,18 @@ int populate_cache_leaves(unsigned int cpu)
 		if (ret)
 			return ret;
 
-		id4.id = get_cache_id(apicid, &id4);
+		/*
+		 * On hybrid processors, cores of different types can report
+		 * different numbers of addressable IDs for the logical
+		 * processors sharing a cache. The shifted IDs of
+		 * get_cache_id() can then collide. Other processors use the
+		 * shifted IDs, which are unique there and which userspace may
+		 * have stored.
+		 */
+		if (cpu_feature_enabled(X86_FEATURE_HYBRID_CPU))
+			id4.id = calc_cache_topo_id(&cpu_data(cpu), &id4);
+		else
+			id4.id = get_cache_id(apicid, &id4);
 
 		if (cpu_vendor == X86_VENDOR_AMD || cpu_vendor == X86_VENDOR_HYGON)
 			nb = amd_init_l3_cache(idx);
