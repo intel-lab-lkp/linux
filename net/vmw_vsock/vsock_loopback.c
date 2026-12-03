@@ -60,7 +60,7 @@ static bool vsock_loopback_msgzerocopy_allow(void)
 	return true;
 }
 
-static struct virtio_transport loopback_transport = {
+static const struct virtio_transport loopback_transport = {
 	.transport = {
 		.module                   = THIS_MODULE,
 
