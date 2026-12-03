@@ -43,13 +43,15 @@ static int amd_mp2_cmd(struct amd_i2c_common *i2c_common,
 		       union i2c_cmd_base i2c_cmd_base)
 {
 	struct amd_mp2_dev *privdata = i2c_common->mp2_dev;
+	unsigned long flags;
 	void __iomem *reg;
-
-	i2c_common->reqcmd = i2c_cmd_base.s.i2c_cmd;
 
 	reg = privdata->mmio + ((i2c_cmd_base.s.bus_id == 1) ?
 				AMD_C2P_MSG1 : AMD_C2P_MSG0);
+	spin_lock_irqsave(&privdata->lock, flags);
+	i2c_common->reqcmd = i2c_cmd_base.s.i2c_cmd;
 	writel(i2c_cmd_base.ul, reg);
+	spin_unlock_irqrestore(&privdata->lock, flags);
 
 	return 0;
 }
@@ -184,6 +186,7 @@ void amd_mp2_process_event(struct amd_i2c_common *i2c_common)
 {
 	struct amd_mp2_dev *privdata = i2c_common->mp2_dev;
 	struct pci_dev *pdev = privdata->pci_dev;
+	unsigned long flags;
 
 	if (unlikely(i2c_common->reqcmd == i2c_none)) {
 		pci_warn(pdev, "received msg but no cmd was sent (bus = %d)!\n",
@@ -193,7 +196,10 @@ void amd_mp2_process_event(struct amd_i2c_common *i2c_common)
 
 	__amd_mp2_process_event(i2c_common);
 
+	spin_lock_irqsave(&privdata->lock, flags);
 	i2c_common->reqcmd = i2c_none;
+	i2c_common->msg = NULL;
+	spin_unlock_irqrestore(&privdata->lock, flags);
 	amd_mp2_c2p_mutex_unlock(i2c_common);
 }
 EXPORT_SYMBOL_GPL(amd_mp2_process_event);
@@ -203,6 +209,7 @@ static irqreturn_t amd_mp2_irq_isr(int irq, void *dev)
 	struct amd_mp2_dev *privdata = dev;
 	struct pci_dev *pdev = privdata->pci_dev;
 	struct amd_i2c_common *i2c_common;
+	unsigned long flags;
 	u32 val;
 	unsigned int bus_id;
 	void __iomem *reg;
@@ -215,15 +222,19 @@ static irqreturn_t amd_mp2_irq_isr(int irq, void *dev)
 
 		reg = privdata->mmio + ((bus_id == 0) ?
 					AMD_P2C_MSG1 : AMD_P2C_MSG2);
+		spin_lock_irqsave(&privdata->lock, flags);
 		val = readl(reg);
 		if (val != 0) {
 			writel(0, reg);
 			writel(0, privdata->mmio + AMD_P2C_MSG_INTEN);
-			i2c_common->eventval.ul = val;
-			i2c_common->cmd_completion(i2c_common);
+			if (i2c_common->reqcmd != i2c_none) {
+				i2c_common->eventval.ul = val;
+				i2c_common->cmd_completion(i2c_common);
+			}
 
 			ret = IRQ_HANDLED;
 		}
+		spin_unlock_irqrestore(&privdata->lock, flags);
 	}
 
 	if (ret != IRQ_HANDLED) {
@@ -240,7 +251,13 @@ static irqreturn_t amd_mp2_irq_isr(int irq, void *dev)
 
 void amd_mp2_rw_timeout(struct amd_i2c_common *i2c_common)
 {
+	struct amd_mp2_dev *privdata = i2c_common->mp2_dev;
+	unsigned long flags;
+
+	spin_lock_irqsave(&privdata->lock, flags);
 	i2c_common->reqcmd = i2c_none;
+	i2c_common->msg = NULL;
+	spin_unlock_irqrestore(&privdata->lock, flags);
 	amd_mp2_c2p_mutex_unlock(i2c_common);
 }
 EXPORT_SYMBOL_GPL(amd_mp2_rw_timeout);
@@ -350,11 +367,11 @@ static int amd_mp2_pci_probe(struct pci_dev *pci_dev,
 		return -ENOMEM;
 
 	privdata->pci_dev = pci_dev;
+	mutex_init(&privdata->c2p_lock);
+	spin_lock_init(&privdata->lock);
 	rc = amd_mp2_pci_init(privdata, pci_dev);
 	if (rc)
 		return rc;
-
-	mutex_init(&privdata->c2p_lock);
 
 	pm_runtime_set_autosuspend_delay(&pci_dev->dev, 1000);
 	pm_runtime_use_autosuspend(&pci_dev->dev);

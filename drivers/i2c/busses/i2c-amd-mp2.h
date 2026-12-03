@@ -12,6 +12,7 @@
 #include <linux/i2c.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
+#include <linux/spinlock.h>
 
 #define PCI_DEVICE_ID_AMD_MP2	0x15E6
 
@@ -174,6 +175,7 @@ struct amd_i2c_common {
  * @mmio: iommapped registers
  * @c2p_lock: controls access to the C2P mailbox shared between
  *	      the two adapters
+ * @lock: protects command state against concurrent IRQ handling
  * @c2p_lock_busid: id of the adapter which locked c2p_lock
  */
 struct amd_mp2_dev {
@@ -181,6 +183,7 @@ struct amd_mp2_dev {
 	struct amd_i2c_common *busses[2];
 	void __iomem *mmio;
 	struct mutex c2p_lock;
+	spinlock_t lock; /* protects command state against IRQ handling */
 	u8 c2p_lock_busid;
 	unsigned int probed;
 	int dev_irq;
