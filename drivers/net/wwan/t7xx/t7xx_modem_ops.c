@@ -453,40 +453,50 @@ static int t7xx_parse_host_rt_data(struct t7xx_fsm_ctl *ctl, struct t7xx_sys_inf
 {
 	enum mtk_feature_support_type ft_spt_st, ft_spt_cfg;
 	struct mtk_runtime_feature *rt_feature;
-	int i, offset;
+	int i, offset, ret = 0;
+	size_t remaining, feat_data_len;
 
 	offset = sizeof(struct feature_query);
-	for (i = 0; i < FEATURE_COUNT && offset < data_length; i++) {
-		size_t remaining = data_length - offset;
-		size_t feat_data_len, feat_total;
+	if (!data || data_length < offset)
+		return -EINVAL;
 
-		if (remaining < sizeof(*rt_feature))
+	for (i = 0; i < FEATURE_COUNT && offset < data_length; i++) {
+		remaining = data_length - offset;
+		if (remaining < sizeof(*rt_feature)) {
+			ret = -EINVAL;
 			break;
+		}
 
 		rt_feature = data + offset;
 		feat_data_len = le32_to_cpu(rt_feature->data_len);
-
-		if (feat_data_len > remaining - sizeof(*rt_feature))
+		if (feat_data_len > remaining - sizeof(*rt_feature)) {
+			ret = -EINVAL;
 			break;
-
-		feat_total = sizeof(*rt_feature) + feat_data_len;
-		offset += feat_total;
+		}
 
 		ft_spt_cfg = FIELD_GET(FEATURE_MSK, core->feature_set[i]);
-		if (ft_spt_cfg != MTK_FEATURE_MUST_BE_SUPPORTED)
+		if (ft_spt_cfg != MTK_FEATURE_MUST_BE_SUPPORTED) {
+			offset += sizeof(*rt_feature) + feat_data_len;
 			continue;
+		}
 
 		ft_spt_st = FIELD_GET(FEATURE_MSK, rt_feature->support_info);
-		if (ft_spt_st != MTK_FEATURE_MUST_BE_SUPPORTED)
-			return -EINVAL;
+		if (ft_spt_st != MTK_FEATURE_MUST_BE_SUPPORTED) {
+			ret = -EINVAL;
+			break;
+		}
 
 		if (i == RT_ID_MD_PORT_ENUM || i == RT_ID_AP_PORT_ENUM) {
-			t7xx_port_enum_msg_handler(ctl->md, rt_feature->data,
-						   feat_data_len);
+			ret = t7xx_port_enum_msg_handler(ctl->md, rt_feature->data,
+							 feat_data_len);
+			if (ret)
+				break;
 		}
+
+		offset += sizeof(*rt_feature) + feat_data_len;
 	}
 
-	return 0;
+	return ret;
 }
 
 static int t7xx_core_reset(struct t7xx_modem *md)
