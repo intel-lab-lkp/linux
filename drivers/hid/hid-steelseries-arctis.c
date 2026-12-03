@@ -6,6 +6,7 @@
  *  Copyright (c) 2026 Sriman Achanta
  */
 
+#include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/kref.h>
@@ -47,6 +48,7 @@ struct steelseries_device {
 	bool battery_charging;
 
 	spinlock_t lock;
+	struct completion connection_reply;
 	bool removed;
 };
 
@@ -101,15 +103,43 @@ static int steelseries_arctis_1_request_status(struct hid_device *hdev)
 	return steelseries_send_output_report(hdev, data, sizeof(data));
 }
 
+#define STEELSERIES_ARCTIS_7_REPLY_TIMEOUT_MS	100
+
 static int steelseries_arctis_7_2018_request_status(struct hid_device *hdev)
 {
+	struct steelseries_device *sd = hid_get_drvdata(hdev);
 	const u8 connection[] = { 0x06, 0x14 };
 	const u8 battery[] = { 0x06, 0x18 };
+	unsigned long flags;
+	bool connected;
 	int ret;
+
+	reinit_completion(&sd->connection_reply);
 
 	ret = steelseries_send_output_report(hdev, connection, sizeof(connection));
 	if (ret)
 		return ret;
+
+	/*
+	 * A request that reaches the transmitter before it has answered the
+	 * previous one is answered with that stale reply relabeled with the
+	 * new command byte, so a "connected" (0x03) reply to 0x14 would read
+	 * as 3% battery. With the headset off, the battery reply is 0. Only
+	 * ask for the battery once the connection reply is in and says the
+	 * headset is connected.
+	 */
+	if (!wait_for_completion_timeout(&sd->connection_reply,
+					 msecs_to_jiffies(STEELSERIES_ARCTIS_7_REPLY_TIMEOUT_MS))) {
+		hid_dbg(hdev, "No connection status reply, skipping battery request\n");
+		return -ETIMEDOUT;
+	}
+
+	spin_lock_irqsave(&sd->lock, flags);
+	connected = sd->headset_connected;
+	spin_unlock_irqrestore(&sd->lock, flags);
+
+	if (!connected)
+		return 0;
 
 	return steelseries_send_output_report(hdev, battery, sizeof(battery));
 }
@@ -175,6 +205,7 @@ static void steelseries_arctis_7_2018_parse_status(struct steelseries_device *sd
 	case 0x14:
 		/* 0x03 means that the headset is connected to the transmitter. */
 		sd->headset_connected = data[2] == 0x03;
+		complete(&sd->connection_reply);
 		break;
 	case 0x18:
 		if (!sd->headset_connected)
@@ -518,6 +549,7 @@ static int steelseries_arctis_probe(struct hid_device *hdev,
 		sd->hdev = hdev;
 		sd->info = info;
 		spin_lock_init(&sd->lock);
+		init_completion(&sd->connection_reply);
 		INIT_DELAYED_WORK(&sd->status_work, steelseries_status_timer_work_handler);
 
 		ret = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
