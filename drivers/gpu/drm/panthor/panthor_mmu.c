@@ -2294,16 +2294,40 @@ static int panthor_gpuva_sm_step_map(struct drm_gpuva_op *op, void *priv)
 }
 
 static bool
-iova_mapped_as_huge_page(struct drm_gpuva_op_map *op, u64 addr)
+iova_mapped_as_huge_page(const struct drm_gpuva *va, u64 addr)
 {
-	struct panthor_gem_object *bo = to_panthor_bo(op->gem.obj);
-	const struct page *pg;
-	pgoff_t bo_offset;
+	u64 aligned_va = ALIGN_DOWN(addr, SZ_2M);
+	struct panthor_gem_object *bo;
+	struct scatterlist *sgl;
+	struct sg_table *sgt;
+	unsigned int count;
+	u64 bo_offset;
 
-	bo_offset = addr - op->va.addr + op->gem.offset;
-	pg = bo->backing.pages[bo_offset >> PAGE_SHIFT];
+	if (!va->gem.obj || aligned_va < va->va.addr ||
+	    va->va.addr + va->va.range - aligned_va < SZ_2M)
+		return false;
 
-	return folio_size(page_folio(pg)) >= SZ_2M;
+	bo = to_panthor_bo(va->gem.obj);
+	sgt = bo->dmap.sgt;
+	if (!sgt)
+		return false;
+
+	bo_offset = aligned_va - va->va.addr + va->gem.offset;
+	for_each_sgtable_dma_sg(sgt, sgl, count) {
+		dma_addr_t paddr = sg_dma_address(sgl);
+		size_t len = sg_dma_len(sgl);
+
+		if (len <= bo_offset) {
+			bo_offset -= len;
+			continue;
+		}
+
+		paddr += bo_offset;
+		len -= bo_offset;
+		return IS_ALIGNED(paddr, SZ_2M) && len >= SZ_2M;
+	}
+
+	return false;
 }
 
 static void
@@ -2327,7 +2351,7 @@ unmap_hugepage_align(const struct drm_gpuva_op_remap *op,
 	 */
 	if (op->prev && aligned_unmap_start < *unmap_start &&
 	    op->prev->va.addr <= aligned_unmap_start &&
-	    (is_sparse || iova_mapped_as_huge_page(op->prev, *unmap_start))) {
+	    (is_sparse || iova_mapped_as_huge_page(op->unmap->va, *unmap_start))) {
 		*unmap_range += *unmap_start - aligned_unmap_start;
 		*unmap_start = aligned_unmap_start;
 	}
@@ -2337,7 +2361,7 @@ unmap_hugepage_align(const struct drm_gpuva_op_remap *op,
 	 */
 	if (op->next && aligned_unmap_end > unmap_end &&
 	    op->next->va.addr + op->next->va.range >= aligned_unmap_end &&
-	    (is_sparse || iova_mapped_as_huge_page(op->next, unmap_end - 1))) {
+	    (is_sparse || iova_mapped_as_huge_page(op->unmap->va, unmap_end - 1))) {
 		*unmap_range += aligned_unmap_end - unmap_end;
 	}
 }
