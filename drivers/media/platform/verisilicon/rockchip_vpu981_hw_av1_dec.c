@@ -1379,7 +1379,9 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 	struct vb2_v4l2_buffer *vb2_src;
 	int ret;
 
-	hantro_start_prepare_run(ctx);
+	ret = hantro_start_prepare_run(ctx);
+	if (ret)
+		goto prepare_error;
 
 	ret = hantro_av1_prepare_run(ctx);
 	if (ret)
