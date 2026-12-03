@@ -501,7 +501,7 @@ static int rtl2832u_read_config(struct dvb_usb_device *d)
 
 	/* check TDA18272 ID register; reg=00 val=c760  */
 	ret = rtl28xxu_ctrl_msg(d, &req_tda18272);
-	if (ret == 0 && (buf[0] == 0xc7 || buf[1] == 0x60)) {
+	if (ret == 0 && (buf[0] == 0xc7 && buf[1] == 0x60)) {
 		dev->tuner = TUNER_RTL2832_TDA18272;
 		dev->tuner_name = "TDA18272";
 		goto tuner_found;
