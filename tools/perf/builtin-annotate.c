@@ -839,7 +839,7 @@ int cmd_annotate(int argc, const char **argv)
 #ifdef HAVE_GTK4_SUPPORT
 	if (symbol_conf.show_nr_samples && annotate.use_gtk) {
 		pr_err("--show-nr-samples is not available in --gtk mode at this time\n");
-		return ret;
+		return -EINVAL;
 	}
 #endif
 
