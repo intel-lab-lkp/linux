@@ -45,6 +45,7 @@ struct pca9450 {
 	int irq;
 	bool sd_vsel_fixed_low;
 	int default_t_off_deb;
+	int sw_reset_cmd;
 };
 
 static const struct regmap_range pca9450_status_range = {
@@ -1195,7 +1196,7 @@ static int pca9450_i2c_restart_handler(struct sys_off_data *data)
 	struct i2c_client *i2c = container_of(pca9450->dev, struct i2c_client, dev);
 
 	dev_dbg(&i2c->dev, "Restarting device..\n");
-	if (i2c_smbus_write_byte_data(i2c, PCA9450_REG_SWRST, SW_RST_COMMAND) == 0) {
+	if (i2c_smbus_write_byte_data(i2c, PCA9450_REG_SWRST, pca9450->sw_reset_cmd) == 0) {
 		/* tRESTART is 250ms, so 300 should be enough to make sure it happened */
 		mdelay(300);
 		/* When we get here, the PMIC didn't power cycle for some reason. so warn.*/
@@ -1222,6 +1223,11 @@ static int pca9450_of_init(struct pca9450 *pca9450)
 		reset_ctrl = WDOG_B_CFG_WARM;
 	else
 		reset_ctrl = WDOG_B_CFG_COLD_LDO12;
+
+	if (of_property_read_bool(i2c->dev.of_node, "nxp,i2c-warm-reset"))
+		pca9450->sw_reset_cmd = SW_RST_WARM_COMMAND;
+	else
+		pca9450->sw_reset_cmd = SW_RST_COMMAND;
 
 	/* Set reset behavior on assertion of WDOG_B signal */
 	ret = regmap_update_bits(pca9450->regmap, PCA9450_REG_RESET_CTRL,
