@@ -2355,7 +2355,7 @@ static int gfx_v9_0_sw_init(struct amdgpu_ip_block *ip_block)
 		/* disable scheduler on the real ring */
 		ring->no_scheduler = adev->gfx.mcbp;
 		ring->vm_hub = AMDGPU_GFXHUB(0);
-		r = amdgpu_ring_init(adev, ring, 1024, &adev->gfx.eop_irq,
+		r = amdgpu_ring_init(adev, ring, 2048, &adev->gfx.eop_irq,
 				     AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP,
 				     AMDGPU_RING_PRIO_DEFAULT, NULL);
 		if (r)
@@ -2373,7 +2373,7 @@ static int gfx_v9_0_sw_init(struct amdgpu_ip_block *ip_block)
 			ring->is_sw_ring = true;
 			hw_prio = amdgpu_sw_ring_priority(i);
 			ring->vm_hub = AMDGPU_GFXHUB(0);
-			r = amdgpu_ring_init(adev, ring, 1024, &adev->gfx.eop_irq,
+			r = amdgpu_ring_init(adev, ring, 2048, &adev->gfx.eop_irq,
 					     AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP, hw_prio,
 					     NULL);
 			if (r)
@@ -7631,8 +7631,10 @@ static const struct amdgpu_ring_funcs gfx_v9_0_ring_funcs_gfx = {
 		8 + 8 + /* FENCE x2 */
 		2 + /* SWITCH_BUFFER */
 		7 + /* gfx_v9_0_emit_mem_sync */
-		2, /* gfx_v9_0_ring_emit_cleaner_shader */
-	.emit_ib_size =	4, /* gfx_v9_0_ring_emit_ib_gfx */
+		2 + /* gfx_v9_0_ring_emit_cleaner_shader */
+		4, /* FRAME_CONTROL start and end */
+	.emit_ib_size =	4 + /* gfx_v9_0_ring_emit_ib_gfx */
+		4, /* FRAME_CONTROL end and start when the secure flag changes */
 	.emit_ib = gfx_v9_0_ring_emit_ib_gfx,
 	.emit_fence = gfx_v9_0_ring_emit_fence,
 	.emit_pipeline_sync = gfx_v9_0_ring_emit_pipeline_sync,
@@ -7689,8 +7691,10 @@ static const struct amdgpu_ring_funcs gfx_v9_0_sw_ring_funcs_gfx = {
 		8 + 8 + /* FENCE x2 */
 		2 + /* SWITCH_BUFFER */
 		7 + /* gfx_v9_0_emit_mem_sync */
-		2, /* gfx_v9_0_ring_emit_cleaner_shader */
-	.emit_ib_size =	4, /* gfx_v9_0_ring_emit_ib_gfx */
+		2 + /* gfx_v9_0_ring_emit_cleaner_shader */
+		4, /* FRAME_CONTROL start and end */
+	.emit_ib_size =	4 + /* gfx_v9_0_ring_emit_ib_gfx */
+		4, /* FRAME_CONTROL end and start when the secure flag changes */
 	.emit_ib = gfx_v9_0_ring_emit_ib_gfx,
 	.emit_fence = gfx_v9_0_ring_emit_fence,
 	.emit_pipeline_sync = gfx_v9_0_ring_emit_pipeline_sync,

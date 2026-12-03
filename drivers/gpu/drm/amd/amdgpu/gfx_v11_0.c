@@ -1247,7 +1247,7 @@ static int gfx_v11_0_gfx_ring_init(struct amdgpu_device *adev, int ring_id,
 	irq_type = AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP + ring->pipe;
 	hw_prio = amdgpu_gfx_is_high_priority_graphics_queue(adev, ring) ?
 		AMDGPU_GFX_PIPE_PRIO_HIGH : AMDGPU_GFX_PIPE_PRIO_NORMAL;
-	return amdgpu_ring_init(adev, ring, 1024, &adev->gfx.eop_irq, irq_type,
+	return amdgpu_ring_init(adev, ring, 2048, &adev->gfx.eop_irq, irq_type,
 				hw_prio, NULL);
 }
 
@@ -7047,8 +7047,10 @@ static const struct amdgpu_ring_funcs gfx_v11_0_ring_funcs_gfx = {
 		22 + /* SET_Q_PREEMPTION_MODE */
 		8 + 8 + /* FENCE x2 */
 		8 + /* gfx_v11_0_emit_mem_sync */
-		2, /* gfx_v11_0_ring_emit_cleaner_shader */
-	.emit_ib_size =	4, /* gfx_v11_0_ring_emit_ib_gfx */
+		2 + /* gfx_v11_0_ring_emit_cleaner_shader */
+		4, /* FRAME_CONTROL start and end */
+	.emit_ib_size =	4 + /* gfx_v11_0_ring_emit_ib_gfx */
+		4, /* FRAME_CONTROL end and start when the secure flag changes */
 	.emit_ib = gfx_v11_0_ring_emit_ib_gfx,
 	.emit_fence = gfx_v11_0_ring_emit_fence,
 	.emit_pipeline_sync = gfx_v11_0_ring_emit_pipeline_sync,
