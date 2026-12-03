@@ -939,6 +939,7 @@ void ice_xsk_clean_xdp_ring(struct ice_tx_ring *xdp_ring)
 		if (tx_buf->type == ICE_TX_BUF_XSK_TX) {
 			tx_buf->type = ICE_TX_BUF_EMPTY;
 			xsk_buff_free(tx_buf->xdp);
+			xdp_ring->xdp_tx_active--;
 		} else {
 			xsk_frames++;
 		}
