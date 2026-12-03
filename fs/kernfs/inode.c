@@ -107,6 +107,31 @@ int kernfs_setattr(struct kernfs_node *kn, const struct iattr *iattr)
 	return ret;
 }
 
+static void kernfs_refresh_inode(struct kernfs_node *kn, struct inode *inode);
+
+/* Redo what notify_change() decided by the inode as it was cached. */
+static int kernfs_setattr_refresh(struct kernfs_node *kn, struct inode *inode,
+				  struct iattr *iattr)
+{
+	unsigned int ia_valid = iattr->ia_valid;
+
+	kernfs_refresh_inode(kn, inode);
+
+	if (ia_valid & (ATTR_KILL_SUID | ATTR_KILL_SGID)) {
+		iattr->ia_mode = inode->i_mode;
+		if (ia_valid & ATTR_KILL_SUID)
+			iattr->ia_mode &= ~S_ISUID;
+		if (ia_valid & ATTR_KILL_SGID)
+			iattr->ia_mode &= ~S_ISGID;
+	}
+
+	/* may_setattr() would take kernfs_iattr_rwsem again */
+	if ((ia_valid & ATTR_TOUCH) &&
+	    !inode_owner_or_capable(&nop_mnt_idmap, inode))
+		return generic_permission(&nop_mnt_idmap, inode, MAY_WRITE);
+	return 0;
+}
+
 int kernfs_iop_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		       struct iattr *iattr)
 {
@@ -120,6 +145,10 @@ int kernfs_iop_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	root = kernfs_root(kn);
 	down_write(&root->kernfs_iattr_rwsem);
+	error = kernfs_setattr_refresh(kn, inode, iattr);
+	if (error)
+		goto out;
+
 	error = setattr_prepare(&nop_mnt_idmap, dentry, iattr);
 	if (error)
 		goto out;
