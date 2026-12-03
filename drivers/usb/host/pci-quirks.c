@@ -1253,10 +1253,14 @@ hc_init:
 	timeout = handshake(op_reg_base + XHCI_STS_OFFSET, XHCI_STS_HALT, 1,
 			XHCI_MAX_HALT_USEC, 125);
 	if (timeout) {
+		int ret;
+
 		val = readl(op_reg_base + XHCI_STS_OFFSET);
 		dev_warn(&pdev->dev,
 			 "xHCI HW did not halt within %d usec status = 0x%x\n",
 			 XHCI_MAX_HALT_USEC, val);
+		ret = pci_reset_function(pdev);
+		dev_warn(&pdev->dev, "Function reset, status %d\n", ret);
 	}
 
 iounmap:
