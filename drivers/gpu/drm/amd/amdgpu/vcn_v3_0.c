@@ -1902,6 +1902,10 @@ static int vcn_v3_0_limit_sched(struct amdgpu_cs_parser *p,
 	if (p->adev->vcn.harvest_config & AMDGPU_VCN_HARVEST_VCN0)
 		return -EINVAL;
 
+	/* likewise if VCN0 decode is disabled (e.g. SR-IOV) */
+	if (amdgpu_vcn_is_disabled_vcn(p->adev, VCN_DECODE_RING, 0))
+		return -EINVAL;
+
 	/* wait for all jobs to finish before switching to instance 0 */
 	fence = amdgpu_ctx_get_fence(p->ctx, job->base.entity, ~0ull);
 	if (fence) {
