@@ -428,6 +428,13 @@ static inline bool swp_tb_is_vswap(unsigned long swp_tb)
 }
 
 #ifdef CONFIG_SWAP
+static inline unsigned long swp_entry_to_swp_tb_vswap(swp_entry_t entry)
+{
+	BUILD_BUG_ON(SWP_OFFSET_MASK >
+		     (SWP_RMAP_ENTRY_MASK >> SWP_TB_VSWAP_MARK_BITS));
+	return (swp_offset(entry) << SWP_TB_VSWAP_MARK_BITS) | SWP_TB_VSWAP_MARK;
+}
+
 static inline swp_entry_t swp_tb_vswap_to_swp_entry(unsigned long swp_tb)
 {
 	unsigned long offset;

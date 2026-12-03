@@ -29,6 +29,10 @@ enum vswap_backing_type {
 #include "swap_table.h"
 DECLARE_STATIC_KEY_FALSE(vswap_key);
 
+/*
+ * Only true once vswap_init() has published vswap_si, so callers never
+ * see the device half built.
+ */
 static inline bool vswap_is_enabled(void)
 {
 	return static_branch_unlikely(&vswap_key);
@@ -86,6 +90,13 @@ static inline enum vswap_backing_type vtable_type(unsigned long vt)
 	if (vt & VTABLE_TAG_MASK)
 		return VSWAP_SWAPFILE;
 	return vt ? VSWAP_ZSWAP : VSWAP_NONE;
+}
+
+static inline unsigned long vtable_mk_phys(swp_entry_t entry)
+{
+	BUILD_BUG_ON(BITS_PER_XA_VALUE + VTABLE_TAG_BITS > BITS_PER_LONG);
+	VM_WARN_ON_ONCE(entry.val >> BITS_PER_XA_VALUE);
+	return (entry.val << VTABLE_TAG_BITS) | VTABLE_TAG_MASK;
 }
 
 static inline swp_entry_t vtable_to_phys(unsigned long vt)
@@ -212,6 +223,8 @@ static inline struct zswap_entry *vswap_zswap_load(swp_entry_t entry)
 }
 
 void folio_release_vswap_backing(struct folio *folio);
+swp_entry_t folio_realloc_swap(struct folio *folio);
+void folio_release_non_phys_swap_backing(struct folio *folio);
 
 /*
  * Walk nr vtable slots starting at voff in ci_dyn. Returns the prefix
