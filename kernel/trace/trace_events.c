@@ -4402,7 +4402,7 @@ EXPORT_SYMBOL_GPL(trace_put_event_file);
 #ifdef CONFIG_DYNAMIC_FTRACE
 struct event_probe_data {
 	struct trace_event_file	*file;
-	unsigned long			count;
+	atomic64_t			count;
 	int				ref;
 	bool				enable;
 };
@@ -4447,7 +4447,7 @@ event_enable_count_probe(unsigned long ip, unsigned long parent_ip,
 
 	edata = *pdata;
 
-	if (!edata->count)
+	if (!atomic64_read(&edata->count))
 		return;
 
 	/* Skip if the event is in a state we want to switch to */
@@ -4455,8 +4455,16 @@ event_enable_count_probe(unsigned long ip, unsigned long parent_ip,
 				       &edata->file->flags))
 		return;
 
-	if (edata->count != -1)
-		(edata->count)--;
+	for (;;) {
+		s64 count = atomic64_read(&edata->count);
+
+		if (!count)
+			return;
+		if (count == -1)
+			break;
+		if (atomic64_cmpxchg(&edata->count, count, count - 1) == count)
+			break;
+	}
 
 	update_event_probe(edata);
 }
@@ -4483,10 +4491,12 @@ event_enable_print(struct seq_file *m, unsigned long ip,
 		   edata->file->event_call->class->system,
 		   trace_event_name(edata->file->event_call));
 
-	if (edata->count == -1)
+	s64 count = atomic64_read(&edata->count);
+
+	if (count == -1)
 		seq_puts(m, ":unlimited\n");
 	else
-		seq_printf(m, ":count=%ld\n", edata->count);
+		seq_printf(m, ":count=%lld\n", count);
 
 	return 0;
 }
@@ -4655,7 +4665,7 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 		goto out_put;
 
 	data->enable = enable;
-	data->count = count;
+	atomic64_set(&data->count, count == -1UL ? -1 : (s64)count);
 	data->file = file;
 
 	ret = register_ftrace_function_probe(glob, tr, ops, data);
