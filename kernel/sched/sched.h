@@ -1565,7 +1565,7 @@ static inline raw_spinlock_t *__rq_lockp(struct rq *rq)
 }
 
 /*
- * A CPU coming online is set in cpu_smt_mask() before
+ * A CPU coming online is set in sched_core_isolation_mask() before
  * sched_core_cpu_starting() links its rq->core to the core leader.
  * Until then it does not share the core-wide lock, so it must not be
  * touched as part of the core.
@@ -1576,17 +1576,27 @@ static inline bool sched_core_sibling(struct rq *rq, struct rq *rq_i)
 }
 
 #define for_each_core_cpu(i, rq) \
-	for_each_cpu(i, cpu_smt_mask(rq->cpu)) \
+	for_each_cpu(i, sched_core_isolation_mask(rq->cpu)) \
 		if (sched_core_sibling(rq, cpu_rq(i)))
 
 #define for_each_core_cpu_wrap(i, rq) \
-	for_each_cpu_wrap(i, cpu_smt_mask(rq->cpu), rq->cpu) \
+	for_each_cpu_wrap(i, sched_core_isolation_mask(rq->cpu), rq->cpu) \
 		if (sched_core_sibling(rq, cpu_rq(i)))
 
 extern bool
 cfs_prio_less(const struct task_struct *a, const struct task_struct *b, bool fi);
 
 extern void task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi);
+
+/*
+ * The core scheduling isolation unit: the set of CPUs that share one runqueue
+ * lock and that are constrained to run tasks carrying a single cookie at any
+ * instant.
+ */
+static inline const struct cpumask *sched_core_isolation_mask(int cpu)
+{
+	return cpu_smt_mask(cpu);
+}
 
 /*
  * Helpers to check if the CPU's core cookie matches with the task's cookie
@@ -1615,7 +1625,7 @@ static inline bool sched_core_cookie_match(struct rq *rq, struct task_struct *p)
 	if (rq->core->core_cookie == p->core_cookie)
 		return true;
 
-	for_each_cpu(cpu, cpu_smt_mask(cpu_of(rq))) {
+	for_each_cpu(cpu, sched_core_isolation_mask(cpu_of(rq))) {
 		if (!available_idle_cpu(cpu)) {
 			idle_core = false;
 			break;

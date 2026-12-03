@@ -433,11 +433,11 @@ static void sched_core_lock(int cpu, unsigned long *flags)
 	__context_unsafe(/* acquires multiple */)
 	__acquires(&runqueues.__lock) /* overapproximation */
 {
-	const struct cpumask *smt_mask = cpu_smt_mask(cpu);
+	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
 	int t, i = 0;
 
 	local_irq_save(*flags);
-	for_each_cpu(t, smt_mask)
+	for_each_cpu(t, isolation_mask)
 		raw_spin_lock_nested(&cpu_rq(t)->__lock, i++);
 }
 
@@ -445,10 +445,10 @@ static void sched_core_unlock(int cpu, unsigned long *flags)
 	__context_unsafe(/* releases multiple */)
 	__releases(&runqueues.__lock) /* overapproximation */
 {
-	const struct cpumask *smt_mask = cpu_smt_mask(cpu);
+	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
 	int t;
 
-	for_each_cpu(t, smt_mask)
+	for_each_cpu(t, isolation_mask)
 		raw_spin_unlock(&cpu_rq(t)->__lock);
 	local_irq_restore(*flags);
 }
@@ -465,7 +465,7 @@ static void __sched_core_flip(bool enabled)
 	 */
 	cpumask_copy(&sched_core_mask, cpu_online_mask);
 	for_each_cpu(cpu, &sched_core_mask) {
-		const struct cpumask *smt_mask = cpu_smt_mask(cpu);
+		const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
 
 		sched_core_lock(cpu, &flags);
 
@@ -480,14 +480,17 @@ static void __sched_core_flip(bool enabled)
 			sched_core_lock(cpu, &flags);
 		}
 
-		for_each_cpu(t, smt_mask)
+		for_each_cpu(t, isolation_mask)
 			cpu_rq(t)->core_enabled = enabled;
 
 		cpu_rq(cpu)->core->core_forceidle_start = 0;
 
 		sched_core_unlock(cpu, &flags);
 
-		cpumask_andnot(&sched_core_mask, &sched_core_mask, smt_mask);
+		/*
+		 * Skip already toggled cores
+		 */
+		cpumask_andnot(&sched_core_mask, &sched_core_mask, isolation_mask);
 	}
 
 	/*
@@ -6700,7 +6703,7 @@ DEFINE_LOCK_GUARD_1(core_lock, int,
 
 static void sched_core_cpu_starting(unsigned int cpu)
 {
-	const struct cpumask *smt_mask = cpu_smt_mask(cpu);
+	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
 	struct rq *rq = cpu_rq(cpu), *core_rq = NULL;
 	int t;
 
@@ -6709,11 +6712,11 @@ static void sched_core_cpu_starting(unsigned int cpu)
 	WARN_ON_ONCE(rq->core != rq);
 
 	/* if we're the first, we'll be our own leader */
-	if (cpumask_weight(smt_mask) == 1)
+	if (cpumask_weight(isolation_mask) == 1)
 		return;
 
 	/* find the leader */
-	for_each_cpu(t, smt_mask) {
+	for_each_cpu(t, isolation_mask) {
 		if (t == cpu)
 			continue;
 		rq = cpu_rq(t);
@@ -6727,7 +6730,7 @@ static void sched_core_cpu_starting(unsigned int cpu)
 		return;
 
 	/* install and validate core_rq */
-	for_each_cpu(t, smt_mask) {
+	for_each_cpu(t, isolation_mask) {
 		rq = cpu_rq(t);
 
 		if (t == cpu)
@@ -6739,14 +6742,14 @@ static void sched_core_cpu_starting(unsigned int cpu)
 
 static void sched_core_cpu_deactivate(unsigned int cpu)
 {
-	const struct cpumask *smt_mask = cpu_smt_mask(cpu);
+	const struct cpumask *isolation_mask = sched_core_isolation_mask(cpu);
 	struct rq *rq = cpu_rq(cpu), *core_rq = NULL;
 	int t;
 
 	guard(core_lock)(&cpu);
 
 	/* if we're the last man standing, nothing to do */
-	if (cpumask_weight(smt_mask) == 1) {
+	if (cpumask_weight(isolation_mask) == 1) {
 		WARN_ON_ONCE(rq->core != rq);
 		return;
 	}
@@ -6756,7 +6759,7 @@ static void sched_core_cpu_deactivate(unsigned int cpu)
 		return;
 
 	/* find a new leader */
-	for_each_cpu(t, smt_mask) {
+	for_each_cpu(t, isolation_mask) {
 		if (t == cpu)
 			continue;
 		core_rq = cpu_rq(t);
@@ -6789,7 +6792,7 @@ static void sched_core_cpu_deactivate(unsigned int cpu)
 	core_rq->core_forceidle_start = 0;
 
 	/* install new leader */
-	for_each_cpu(t, smt_mask) {
+	for_each_cpu(t, isolation_mask) {
 		rq = cpu_rq(t);
 		rq->core = core_rq;
 	}
