@@ -599,8 +599,25 @@ void netfs_write_subrequest_terminated(void *_op, ssize_t transferred_or_error)
 		subreq->error = 0;
 		subreq->transferred += transferred_or_error;
 
-		if (subreq->transferred < subreq->len)
-			set_bit(NETFS_SREQ_NEED_RETRY, &subreq->flags);
+		if (subreq->transferred < subreq->len) {
+			/*
+			 * Writes to the cache are best-effort and cannot be
+			 * resumed if truncated: the remainder is not block-aligned
+			 * for DIO, and the buffer iterator cannot be rewound.
+			 * Cancel and invalidate the cache as we do on error,
+			 * rather than retrying.
+			 */
+			if (subreq->source == NETFS_WRITE_TO_CACHE) {
+				netfs_stat(&netfs_n_wh_write_failed);
+				__set_bit(NETFS_SREQ_CANCELLED, &subreq->flags);
+				set_bit(NETFS_RREQ_CACHE_STOP, &wreq->flags);
+				if (!test_and_set_bit(NETFS_RREQ_CACHE_ERROR, &wreq->flags))
+					trace_netfs_rreq(wreq, netfs_rreq_trace_cache_failed);
+				subreq->transferred = subreq->len;
+			} else {
+				set_bit(NETFS_SREQ_NEED_RETRY, &subreq->flags);
+			}
+		}
 	}
 
 	trace_netfs_sreq(subreq, netfs_sreq_trace_terminated);
