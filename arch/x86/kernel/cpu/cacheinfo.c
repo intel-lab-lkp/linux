@@ -551,7 +551,8 @@ static void __cache_cpumap_setup(unsigned int cpu, int index,
 	struct cpuinfo_x86 *c = &cpu_data(cpu);
 	struct cacheinfo *ci, *sibling_ci;
 	unsigned long num_threads_sharing;
-	int index_msb, i;
+	unsigned int cache_id;
+	int i;
 
 	if (c->x86_vendor == X86_VENDOR_AMD || c->x86_vendor == X86_VENDOR_HYGON) {
 		if (__cache_amd_cpumap_setup(cpu, index, id4))
@@ -565,10 +566,15 @@ static void __cache_cpumap_setup(unsigned int cpu, int index,
 	if (num_threads_sharing == 1)
 		return;
 
-	index_msb = get_count_order(num_threads_sharing);
+	cache_id = calc_cache_topo_id(c, id4);
 
-	for_each_online_cpu(i)
-		if (cpu_data(i).topo.apicid >> index_msb == c->topo.apicid >> index_msb) {
+	for_each_online_cpu(i) {
+		/*
+		 * Use @cpu's CPUID(0x4) data for CPU i too: CPU i shares this
+		 * cache iff its APIC ID matches @cpu's in all bits above those
+		 * reserved for the CPUs sharing the cache.
+		 */
+		if (cache_id == calc_cache_topo_id(&cpu_data(i), id4)) {
 			struct cpu_cacheinfo *sib_cpu_ci = get_cpu_cacheinfo(i);
 
 			/* Skip if itself or no cacheinfo */
@@ -579,6 +585,7 @@ static void __cache_cpumap_setup(unsigned int cpu, int index,
 			cpumask_set_cpu(i, &ci->shared_cpu_map);
 			cpumask_set_cpu(cpu, &sibling_ci->shared_cpu_map);
 		}
+	}
 }
 
 static void ci_info_init(struct cacheinfo *ci, const struct _cpuid4_info *id4,
