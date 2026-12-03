@@ -30,6 +30,8 @@ struct aspeed_i3c_vendor_data {
 	void __iomem *inhouse_regs;
 	void __iomem *phy_regs;
 	struct clk *clk;
+	/* Largest IBI payload length requested so far, protected by hci->lock */
+	unsigned int ibi_terminate_len;
 };
 
 int hci_extcap_vendor_ASPEED(struct i3c_hci *hci, void __iomem *base)
@@ -141,6 +143,43 @@ u32 aspeed_i3c_read(struct i3c_hci *hci, u32 reg)
 void aspeed_i3c_write(struct i3c_hci *hci, u32 reg, u32 val)
 {
 	writel(val, to_aspeed_vendor_data(hci)->inhouse_regs + reg);
+}
+
+static void aspeed_i3c_ibi_write_threshold(struct i3c_hci *hci)
+__must_hold(&hci->lock)
+{
+	struct aspeed_i3c_vendor_data *vd = to_aspeed_vendor_data(hci);
+
+	aspeed_i3c_write(hci, ASPEED_I3C_MST_MRL,
+			 ASPEED_I3C_IBI_TERMINATE_EN |
+			 FIELD_PREP(ASPEED_I3C_IBI_TERMINATE_LEN,
+				    vd->ibi_terminate_len));
+}
+
+void aspeed_i3c_ibi_grow_threshold(struct i3c_hci *hci, unsigned int ibi_max_len)
+{
+	struct aspeed_i3c_vendor_data *vd = to_aspeed_vendor_data(hci);
+
+	/*
+	 * The termination threshold is controller-wide while IBI requests
+	 * for different devices can run in parallel, so serialize updates
+	 * of the cached length and the register.
+	 */
+	guard(spinlock_irqsave)(&hci->lock);
+
+	vd->ibi_terminate_len = max(vd->ibi_terminate_len, ibi_max_len);
+	aspeed_i3c_ibi_write_threshold(hci);
+}
+
+/* A controller reset clears ASPEED_I3C_MST_MRL; reprogram it afterwards. */
+void aspeed_i3c_ibi_restore_threshold(struct i3c_hci *hci)
+{
+	struct aspeed_i3c_vendor_data *vd = to_aspeed_vendor_data(hci);
+
+	guard(spinlock_irqsave)(&hci->lock);
+
+	if (vd->ibi_terminate_len)
+		aspeed_i3c_ibi_write_threshold(hci);
 }
 
 static void aspeed_i3c_phy_write(struct i3c_hci *hci, u32 reg, u32 val)
