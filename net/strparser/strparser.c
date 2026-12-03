@@ -99,6 +99,11 @@ static int strp_recv(read_descriptor_t *desc, struct sk_buff *orig_skb,
 	if (strp->paused)
 		return 0;
 
+	if (unlikely(!skb_frags_readable(orig_skb))) {
+		strp_parser_err(strp, -EFAULT, desc);
+		return 0;
+	}
+
 	head = strp->skb_head;
 	if (head) {
 		/* Message already in progress */

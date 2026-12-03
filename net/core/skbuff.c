@@ -3380,6 +3380,11 @@ do_frag_list:
 	if (!len)
 		goto out;
 
+	if (unlikely(!skb_frags_readable(skb)) && skb_shinfo(skb)->nr_frags) {
+		ret = -EFAULT;
+		goto error;
+	}
+
 	/* Make offset relative to start of frags */
 	offset -= skb_headlen(skb);
 
@@ -5390,6 +5395,9 @@ __skb_to_sgvec(struct sk_buff *skb, struct scatterlist *sg, int offset, int len,
 			return elt;
 		offset += copy;
 	}
+
+	if (unlikely(!skb_frags_readable(skb)) && skb_shinfo(skb)->nr_frags)
+		return -EFAULT;
 
 	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++) {
 		int end;

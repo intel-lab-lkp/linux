@@ -560,6 +560,9 @@ static int sk_psock_skb_ingress_enqueue(struct sk_buff *skb,
 	 */
 	num_sge = skb_to_sgvec(skb, msg->sg.data, off, len);
 	if (num_sge < 0) {
+		if (num_sge != -EMSGSIZE)
+			return num_sge;
+
 		/* skb linearize may fail with ENOMEM, but lets simply try again
 		 * later if this happens. Under memory pressure we don't want to
 		 * drop the skb. We need to linearize the skb so that the mapping
@@ -1014,6 +1017,13 @@ static int sk_psock_verdict_apply(struct sk_psock *psock, struct sk_buff *skb,
 	if (verdict == __SK_REDIRECT && skb_bpf_ingress(skb) &&
 	    skb_bpf_redirect_fetch(skb) == psock->sk)
 		verdict = __SK_PASS;
+
+	if (verdict != __SK_DROP && unlikely(!skb_frags_readable(skb))) {
+		sk_psock_report_error(psock, EFAULT);
+		sk_psock_clear_state(psock, SK_PSOCK_TX_ENABLED);
+		err = -EFAULT;
+		goto out_free;
+	}
 
 	switch (verdict) {
 	case __SK_PASS:
