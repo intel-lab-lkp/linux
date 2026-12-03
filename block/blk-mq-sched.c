@@ -446,33 +446,6 @@ void blk_mq_free_sched_res(struct elevator_resources *res,
 	}
 }
 
-void blk_mq_free_sched_res_batch(struct xarray *elv_tbl,
-		struct blk_mq_tag_set *set)
-{
-	struct request_queue *q;
-	struct elv_change_ctx *ctx;
-
-	lockdep_assert_held_write(&set->update_nr_hwq_lock);
-
-	list_for_each_entry(q, &set->tag_list, tag_set_list) {
-		/*
-		 * Accessing q->elevator without holding q->elevator_lock is
-		 * safe because we're holding here set->update_nr_hwq_lock in
-		 * the writer context. So, scheduler update/switch code (which
-		 * acquires the same lock but in the reader context) can't run
-		 * concurrently.
-		 */
-		if (q->elevator) {
-			ctx = xa_load(elv_tbl, q->id);
-			if (!ctx) {
-				WARN_ON_ONCE(1);
-				continue;
-			}
-			blk_mq_free_sched_res(&ctx->res, ctx->type, set);
-		}
-	}
-}
-
 void blk_mq_free_sched_ctx_batch(struct xarray *elv_tbl)
 {
 	unsigned long i;

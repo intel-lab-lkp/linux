@@ -39,8 +39,6 @@ void blk_mq_free_sched_tags(struct elevator_tags *et,
 void blk_mq_free_sched_res(struct elevator_resources *res,
 		struct elevator_type *type,
 		struct blk_mq_tag_set *set);
-void blk_mq_free_sched_res_batch(struct xarray *et_table,
-		struct blk_mq_tag_set *set);
 /*
  * blk_mq_alloc_sched_data() - Allocates scheduler specific data
  * Returns:
