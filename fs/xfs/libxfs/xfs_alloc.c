@@ -2778,8 +2778,18 @@ xfs_alloc_commit_autoreap(
 	struct xfs_trans		*tp,
 	struct xfs_alloc_autoreap	*aarp)
 {
-	if (aarp->dfp)
-		xfs_defer_item_unpause(tp, aarp->dfp);
+	struct xfs_defer_pending	*dfp;
+
+	if (!aarp->dfp)
+		return;
+
+	/* The deferred item might have been canceled by a failed defer finish. */
+	list_for_each_entry(dfp, &tp->t_dfops, dfp_list) {
+		if (dfp == aarp->dfp) {
+			xfs_defer_item_unpause(tp, dfp);
+			return;
+		}
+	}
 }
 
 /*
