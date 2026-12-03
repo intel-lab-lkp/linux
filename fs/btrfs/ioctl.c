@@ -1504,7 +1504,6 @@ static noinline int copy_to_sk(struct btrfs_path *path,
 			 * handle -EOVERFLOW
 			 */
 
-			*buf_size = sizeof(sh) + item_len;
 			item_len = 0;
 			ret = -EOVERFLOW;
 		}
@@ -1545,9 +1544,11 @@ static noinline int copy_to_sk(struct btrfs_path *path,
 		}
 		(*num_found)++;
 
-		/* -EOVERFLOW from above. */
-		if (ret)
+		/* -EOVERFLOW from above, report the needed buffer size. */
+		if (ret) {
+			*buf_size = sizeof(sh) + btrfs_item_size(leaf, i);
 			return ret;
+		}
 
 		if (*num_found >= sk->nr_items)
 			return 1;
