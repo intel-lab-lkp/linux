@@ -121,8 +121,6 @@ static void mvs_free(struct mvs_info *mvi)
 				  mvi->bulk_buffer1, mvi->bulk_buffer_dma1);
 
 	MVS_CHIP_DISP->chip_iounmap(mvi);
-	if (mvi->shost)
-		scsi_host_put(mvi->shost);
 	list_for_each_entry(mwq, &mvi->wq_list, entry)
 		cancel_delayed_work_sync(&mwq->work_q);
 	kfree(mvi->rsvd_tags);
@@ -477,6 +475,8 @@ static int mvs_pci_init(struct pci_dev *pdev, const struct pci_device_id *ent)
 	irq_handler_t irq_handler = mvs_interrupt;
 	struct Scsi_Host *shost = NULL;
 	const struct mvs_chip_info *chip;
+	struct sas_ha_struct *sha;
+	struct mvs_prv_info *mpi;
 
 	dev_printk(KERN_INFO, &pdev->dev,
 		"mvsas: driver version %s\n", DRV_VERSION);
@@ -501,28 +501,27 @@ static int mvs_pci_init(struct pci_dev *pdev, const struct pci_device_id *ent)
 	}
 
 	chip = &mvs_chips[ent->driver_data];
-	SHOST_TO_SAS_HA(shost) =
-		kzalloc_objs(struct sas_ha_struct, 1);
-	if (!SHOST_TO_SAS_HA(shost)) {
-		scsi_host_put(shost);
+	sha = kzalloc_obj(*sha);
+	if (!sha) {
 		rc = -ENOMEM;
-		goto err_out_regions;
+		goto err_put_host;
 	}
 
+	SHOST_TO_SAS_HA(shost) = sha;
 	rc = mvs_prep_sas_ha_init(shost, chip);
 	if (rc) {
-		scsi_host_put(shost);
 		rc = -ENOMEM;
-		goto err_out_regions;
+		goto err_put_host;
 	}
 
-	pci_set_drvdata(pdev, SHOST_TO_SAS_HA(shost));
+	mpi = sha->lldd_ha;
+	pci_set_drvdata(pdev, sha);
 
 	do {
 		mvi = mvs_pci_alloc(pdev, ent, shost, nhost);
 		if (!mvi) {
 			rc = -ENOMEM;
-			goto err_out_regions;
+			goto err_free_cores;
 		}
 
 		memset(&mvi->hba_info_param, 0xFF,
@@ -531,33 +530,25 @@ static int mvs_pci_init(struct pci_dev *pdev, const struct pci_device_id *ent)
 		mvs_init_sas_add(mvi);
 
 		mvi->instance = nhost;
-		rc = MVS_CHIP_DISP->chip_init(mvi);
-		if (rc) {
-			mvs_free(mvi);
-			goto err_out_regions;
-		}
 		nhost++;
+		rc = MVS_CHIP_DISP->chip_init(mvi);
+		if (rc)
+			goto err_free_cores;
 	} while (nhost < chip->n_host);
 #ifdef CONFIG_SCSI_MVSAS_TASKLET
-	{
-	struct mvs_prv_info *mpi = SHOST_TO_SAS_HA(shost)->lldd_ha;
-
-	tasklet_init(&(mpi->mv_tasklet), mvs_tasklet,
-		     (unsigned long)SHOST_TO_SAS_HA(shost));
-	}
+	tasklet_init(&mpi->mv_tasklet, mvs_tasklet, (unsigned long)sha);
 #endif
 
 	mvs_post_sas_ha_init(shost, chip);
 
 	rc = scsi_add_host(shost, &pdev->dev);
 	if (rc)
-		goto err_out_shost;
+		goto err_free_cores;
 
-	rc = sas_register_ha(SHOST_TO_SAS_HA(shost));
+	rc = sas_register_ha(sha);
 	if (rc)
 		goto err_out_shost;
-	rc = request_irq(pdev->irq, irq_handler, IRQF_SHARED,
-		DRV_NAME, SHOST_TO_SAS_HA(shost));
+	rc = request_irq(pdev->irq, irq_handler, IRQF_SHARED, DRV_NAME, sha);
 	if (rc)
 		goto err_not_sas;
 
@@ -568,9 +559,15 @@ static int mvs_pci_init(struct pci_dev *pdev, const struct pci_device_id *ent)
 	return 0;
 
 err_not_sas:
-	sas_unregister_ha(SHOST_TO_SAS_HA(shost));
+	sas_unregister_ha(sha);
 err_out_shost:
-	scsi_remove_host(mvi->shost);
+	sas_remove_host(shost);
+err_free_cores:
+	pci_clear_master(pdev);
+	while (nhost)
+		mvs_free(mpi->mvi[--nhost]);
+err_put_host:
+	scsi_host_put(shost);
 err_out_regions:
 	pci_release_regions(pdev);
 err_out_disable:
@@ -581,26 +578,25 @@ err_out_enable:
 
 static void mvs_pci_remove(struct pci_dev *pdev)
 {
-	unsigned short core_nr, i = 0;
 	struct sas_ha_struct *sha = pci_get_drvdata(pdev);
-	struct mvs_info *mvi = NULL;
-
-	core_nr = ((struct mvs_prv_info *)sha->lldd_ha)->n_host;
-	mvi = ((struct mvs_prv_info *)sha->lldd_ha)->mvi[0];
+	struct mvs_prv_info *mpi = sha->lldd_ha;
+	struct mvs_info *mvi = mpi->mvi[0];
+	unsigned short i;
 
 	sas_unregister_ha(sha);
-	sas_remove_host(mvi->shost);
+	sas_remove_host(sha->shost);
 
 	MVS_CHIP_DISP->interrupt_disable(mvi);
-	free_irq(mvi->pdev->irq, sha);
+	free_irq(pdev->irq, sha);
 #ifdef CONFIG_SCSI_MVSAS_TASKLET
-	tasklet_kill(&((struct mvs_prv_info *)sha->lldd_ha)->mv_tasklet);
+	tasklet_kill(&mpi->mv_tasklet);
 	MVS_CHIP_DISP->interrupt_disable(mvi);
 #endif
-	for (i = 0; i < core_nr; i++) {
-		mvi = ((struct mvs_prv_info *)sha->lldd_ha)->mvi[i];
-		mvs_free(mvi);
-	}
+	pci_clear_master(pdev);
+	for (i = 0; i < mpi->n_host; i++)
+		mvs_free(mpi->mvi[i]);
+
+	scsi_host_put(sha->shost);
 	kfree(sha->sas_phy);
 	kfree(sha->sas_port);
 	kfree(sha);
