@@ -24,6 +24,8 @@
 
 #define ARCH_MIN_VL SVE_VL_MIN
 
+#define FORK_EXEC_BINARY "./fork-exec"
+
 struct vec_data {
 	const char *name;
 	unsigned long hwcap_type;
@@ -85,8 +87,13 @@ static int stdio_read_integer(FILE *f, const char *what, int *val)
 	return 0;
 }
 
-/* Start a new process and return the vector length it sees */
-static int get_child_rdvl(struct vec_data *data)
+/*
+ * Start a new process and return the vector length it sees. With
+ * grandchild set the child execs the fork-exec helper, which forks and
+ * execs the rdvl binary, so the VL is read two fork()/exec() generations
+ * down.
+ */
+static int get_descendant_rdvl(struct vec_data *data, bool grandchild)
 {
 	FILE *out;
 	int pipefd[2];
@@ -120,6 +127,14 @@ static int get_child_rdvl(struct vec_data *data)
 		ret = dup2(pipefd[1], 1);
 		if (ret == -1) {
 			fprintf(stderr, "dup2() %d\n", errno);
+			exit(EXIT_FAILURE);
+		}
+
+		if (grandchild) {
+			execl(FORK_EXEC_BINARY, FORK_EXEC_BINARY,
+			      data->rdvl_binary, NULL);
+			fprintf(stderr, "execl(%s) failed: %d (%s)\n",
+				FORK_EXEC_BINARY, errno, strerror(errno));
 			exit(EXIT_FAILURE);
 		}
 
@@ -172,6 +187,11 @@ static int get_child_rdvl(struct vec_data *data)
 		return ret;
 
 	return read_vl;
+}
+
+static int get_child_rdvl(struct vec_data *data)
+{
+	return get_descendant_rdvl(data, false);
 }
 
 static int file_read_integer(const char *name, int *val)
@@ -495,6 +515,14 @@ static void prctl_set_for_child(struct vec_data *data)
 		ksft_test_result_fail("%s is %d but child VL is %d\n",
 				      data->default_vl_file,
 				      data->min_vl, child_vl);
+		return;
+	}
+
+	/* _INHERIT must survive the child's exec(), check a grandchild */
+	child_vl = get_descendant_rdvl(data, true);
+	if (child_vl != data->min_vl) {
+		ksft_test_result_fail("%s set %d _INHERIT but grandchild VL is %d\n",
+				      data->name, data->min_vl, child_vl);
 		return;
 	}
 
