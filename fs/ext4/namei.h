@@ -43,19 +43,26 @@ struct dx_entry {
  * dx_root_info is laid out so that if it should somehow get overlaid by a
  * dirent the two low bits of the hash version will be zero.  Therefore, the
  * hash version mod 4 should never be 0.  Sincerely, the paranoia department.
+ *
+ * It follows the '..' entry of the htree root block.  With dirdata, '.' and
+ * '..' can be longer than the 12 bytes struct dx_root assumes, so the kernel
+ * finds it with dx_get_dx_info() and never through struct dx_root.
  */
+struct dx_root_info {
+	__le32 reserved_zero;
+	u8 hash_version;
+	u8 info_length; /* 8 */
+	u8 indirect_levels;
+	u8 unused_flags;
+};
+
+/* Layout of an htree root block whose '.' and '..' carry no dirdata. */
 struct dx_root {
 	struct fake_dirent dot;
 	char dot_name[4];
 	struct fake_dirent dotdot;
 	char dotdot_name[4];
-	struct dx_root_info {
-		__le32 reserved_zero;
-		u8 hash_version;
-		u8 info_length; /* 8 */
-		u8 indirect_levels;
-		u8 unused_flags;
-	} info;
+	struct dx_root_info info;
 	struct dx_entry	entries[];
 };
 
@@ -192,7 +199,7 @@ int ext4_dx_csum_verify_test(struct inode *inode,
 struct dx_frame *dx_probe_test(struct ext4_filename *fname, struct inode *dir,
 			       struct dx_hash_info *hinfo,
 			       struct dx_frame *frame_in);
-void dx_release_test(struct dx_frame *frames);
+void dx_release_test(struct inode *dir, struct dx_frame *frames);
 int ext4_htree_next_block_test(struct inode *dir, __u32 hash,
 			       struct dx_frame *frame,
 			       struct dx_frame *frames, __u32 *start_hash);

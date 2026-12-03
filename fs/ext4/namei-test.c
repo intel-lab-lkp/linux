@@ -1493,7 +1493,7 @@ static void test_namei_check_dx_root_and_probe(struct kunit *test)
 			ext4_htree_next_block_test(dir, 0x40000000U, frame,
 						   frames, NULL), 0);
 	}
-	dx_release_test(frames);
+	dx_release_test(dir, frames);
 }
 
 /*
