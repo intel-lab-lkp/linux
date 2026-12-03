@@ -2234,8 +2234,13 @@ static int nf_confirm_cthelper(struct sk_buff *skb, struct nf_conn *ct,
 		return NF_ACCEPT;
 
 	if (!nf_confirm_get_protoff(skb, nf_ct_net(ct), ct, ctinfo, &protoff,
-				   &pnum))
-		return NF_ACCEPT;
+				   &pnum)) {
+		/* Helper and seqadj are skipped, but the ct must still be
+		 * committed: the packet was queued from nf_confirm(), no
+		 * later hook will confirm it.
+		 */
+		return nf_conntrack_confirm(skb);
+	}
 
 	if (test_bit(IPS_SEQ_ADJUST_BIT, &ct->status) &&
 	    !nf_is_loopback_packet(skb)) {
