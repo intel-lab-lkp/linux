@@ -14,14 +14,15 @@ static char *get_early_cmdline(uintptr_t dtb_pa)
 {
 	const char *fdt_cmdline;
 	ssize_t fdt_cmdline_size = 0;
-	int chosen_node;
+	int chosen_node, len;
 
 	if (!IS_ENABLED(CONFIG_CMDLINE_FORCE)) {
 		chosen_node = fdt_path_offset((void *)dtb_pa, "/chosen");
 		if (chosen_node >= 0) {
 			fdt_cmdline = fdt_getprop((void *)dtb_pa, chosen_node,
-						  "bootargs", NULL);
-			if (fdt_cmdline) {
+						  "bootargs", &len);
+			if (fdt_cmdline && len > 0 &&
+			    memchr(fdt_cmdline, '\0', len)) {
 				fdt_cmdline_size = strscpy(early_cmdline, fdt_cmdline);
 				if (fdt_cmdline_size < 0)
 					return early_cmdline;
