@@ -1589,12 +1589,30 @@ cfs_prio_less(const struct task_struct *a, const struct task_struct *b, bool fi)
 extern void task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi);
 
 /*
+ * Which topology level core scheduling treats as its isolation unit.
+ */
+enum sched_core_unit_type {
+	SCHED_CORE_UNIT_SMT,
+	SCHED_CORE_UNIT_CLUSTER,
+};
+
+extern enum sched_core_unit_type sched_core_unit;
+
+/*
  * The core scheduling isolation unit: the set of CPUs that share one runqueue
  * lock and that are constrained to run tasks carrying a single cookie at any
  * instant.
+ *
+ * On x86 topology_cluster_cpumask() is cpu_l2c_shared_mask(), which is built
+ * from the CPUID leaf 4 L2 descriptor whenever there is more than one core per
+ * package, independently of CONFIG_SCHED_CLUSTER. So the cluster unit does not
+ * require a cluster sched domain to exist.
  */
 static inline const struct cpumask *sched_core_isolation_mask(int cpu)
 {
+	if (sched_core_unit == SCHED_CORE_UNIT_CLUSTER)
+		return topology_cluster_cpumask(cpu);
+
 	return cpu_smt_mask(cpu);
 }
 

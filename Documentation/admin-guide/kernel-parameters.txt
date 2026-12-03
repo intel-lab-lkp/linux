@@ -6801,6 +6801,18 @@ Kernel parameters
 			cost of significant additional memory use for tables.
 
 
+	sched_core_unit=
+			[KNL,EARLY] Select the CPUs that core scheduling treats
+			as one isolation unit, i.e. that never run tasks with
+			different core scheduling cookies at the same time.
+			Format: { smt | cluster }
+			smt     - SMT siblings (default).
+			cluster - CPUs in the same cluster, as reported by the
+				  CPU topology (on x86, the CPUs that share an L2
+				  cache); for processors that pair cores around a
+				  shared L2 without SMT.
+			See Documentation/admin-guide/hw-vuln/core-scheduling.rst.
+
 	sched_proxy_exec= [KNL]
 			Enables or disables "proxy execution" style
 			solution to mutex-based priority inversion.

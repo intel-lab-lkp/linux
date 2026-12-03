@@ -429,6 +429,50 @@ static DEFINE_MUTEX(sched_core_mutex);
 static atomic_t sched_core_count;
 static struct cpumask sched_core_mask;
 
+enum sched_core_unit_type sched_core_unit __ro_after_init = SCHED_CORE_UNIT_SMT;
+
+static int __init sched_core_unit_setup(char *str)
+{
+	/* A bare "sched_core_unit" with no value arrives here as NULL. */
+	if (!str)
+		return 0;
+
+	if (!strcmp(str, "smt")) {
+		sched_core_unit = SCHED_CORE_UNIT_SMT;
+	} else if (!strcmp(str, "cluster")) {
+		sched_core_unit = SCHED_CORE_UNIT_CLUSTER;
+	} else {
+		pr_warn("sched_core_unit=%s unrecognised, using smt\n", str);
+		return 0;
+	}
+
+	pr_info("core scheduling isolation unit: %s\n", str);
+	return 0;
+}
+
+/*
+ * Parsed from start_kernel(), so the value is stable well before the first
+ * sched_core_cpu_starting() elects any rq->core leader.
+ */
+early_param("sched_core_unit", sched_core_unit_setup);
+
+static int __init sched_core_unit_check(void)
+{
+	int cpu;
+
+	if (sched_core_unit != SCHED_CORE_UNIT_CLUSTER)
+		return 0;
+
+	for_each_online_cpu(cpu) {
+		if (cpumask_weight(sched_core_isolation_mask(cpu)) > 1)
+			return 0;
+	}
+
+	pr_warn("sched_core: cluster unit spans a single CPU everywhere; no clusters reported, core scheduling unavailable\n");
+	return 0;
+}
+late_initcall(sched_core_unit_check);
+
 /*
  * The rq locks of a unit share one lockdep class, and a subclass per CPU
  * would overflow MAX_LOCKDEP_SUBCLASSES on units wider than eight CPUs. So
