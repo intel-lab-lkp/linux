@@ -196,7 +196,7 @@ int iscsit_create_recovery_datain_values_datasequenceinorder_yes(
 	}
 
 	if (!conn->sess->sess_ops->DataPDUInOrder) {
-		cmd->seq_no = seq_no;
+		cmd->seq_no = seq_no + 1;
 		cmd->pdu_start = pdu_start;
 		cmd->pdu_send_order = data_sn_count;
 	}
