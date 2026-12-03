@@ -205,9 +205,9 @@ static int imx_intmux_probe(struct platform_device *pdev)
 	int i, ret;
 
 	channum = of_irq_count(np);
-	if (channum > CHAN_MAX_NUM) {
-		dev_err(&pdev->dev, "supports up to %d multiplex channels\n",
-			CHAN_MAX_NUM);
+	if (!channum || channum > CHAN_MAX_NUM) {
+		dev_err(&pdev->dev, "invalid number of channels: %d\n",
+			channum);
 		return -EINVAL;
 	}
 
