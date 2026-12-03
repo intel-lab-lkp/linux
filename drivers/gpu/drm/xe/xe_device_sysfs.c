@@ -11,6 +11,7 @@
 #include <linux/sysfs.h>
 
 #include "regs/xe_regs.h"
+#include "xe_bo.h"
 #include "xe_device.h"
 #include "xe_device_sysfs.h"
 #include "xe_mmio.h"
@@ -61,6 +62,30 @@
  * back it up. BOs evicted to system memory are never protected. Defaults to
  * CONFIG_DRM_XE_SHRINKER_MIN_AGE_MS, 0 disables. This applies at every
  * reclaim priority, so a non-zero value can lead to OOM.
+ *
+ * defrag_enabled - Report/change whether BO defragmentation is enabled at
+ * runtime, for quick A/B comparisons. Writing 0 stops the defragmentation
+ * worker and makes new allocations take beneficial-order pages up front instead
+ * of backing off reclaim; writing 1 re-enables it. Defaults to 1. Exposed only
+ * if BO defragmentation is supported.
+ *
+ * defrag_size_limit - Report/change the maximum number of bytes the BO
+ * defragmentation worker reallocates per run. Valid values are 2M aligned,
+ * 2M to 1G.
+ * Defaults to CONFIG_DRM_XE_BO_DEFRAG_SIZE_LIMIT. Exposed only if BO
+ * defragmentation is supported.
+ *
+ * defrag_interval_ms - Report/change the default delay, in milliseconds,
+ * before (re)running the BO defragmentation worker. Valid values are 1 to
+ * 1000 and must not exceed defrag_interval_max_ms. Defaults to
+ * CONFIG_DRM_XE_BO_DEFRAG_INTERVAL_MS. Exposed only if BO defragmentation is
+ * supported.
+ *
+ * defrag_interval_max_ms - Report/change the upper bound, in milliseconds, of
+ * the exponentially backed off BO defragmentation worker interval. Valid
+ * values are 100 to 1000000 and must not be less than defrag_interval_ms.
+ * Defaults to CONFIG_DRM_XE_BO_DEFRAG_INTERVAL_MAX_MS. Exposed only if BO
+ * defragmentation is supported.
  */
 
 static ssize_t
@@ -485,6 +510,132 @@ static const struct attribute_group userptr_attr_group = {
 	.attrs = userptr_attrs,
 };
 
+static ssize_t
+defrag_enabled_show(struct device *dev, struct device_attribute *attr,
+		    char *buf)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(xe->mem.defrag.enabled));
+}
+
+static ssize_t
+defrag_enabled_store(struct device *dev, struct device_attribute *attr,
+		     const char *buf, size_t count)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	xe_bo_defrag_set_enabled(xe, enable);
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(defrag_enabled);
+
+static ssize_t
+defrag_size_limit_show(struct device *dev, struct device_attribute *attr,
+		       char *buf)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+
+	return sysfs_emit(buf, "%llu\n", READ_ONCE(xe->mem.defrag.size_limit));
+}
+
+static ssize_t
+defrag_size_limit_store(struct device *dev, struct device_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+	u64 size_limit;
+	int ret;
+
+	ret = kstrtou64(buf, 0, &size_limit);
+	if (ret)
+		return ret;
+
+	ret = xe_bo_defrag_set_size_limit(xe, size_limit);
+
+	return ret ?: count;
+}
+
+static DEVICE_ATTR_RW(defrag_size_limit);
+
+static ssize_t
+defrag_interval_ms_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+
+	return sysfs_emit(buf, "%u\n",
+			  READ_ONCE(xe->mem.defrag.interval_default_ms));
+}
+
+static ssize_t
+defrag_interval_ms_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+	unsigned int interval_ms;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &interval_ms);
+	if (ret)
+		return ret;
+
+	ret = xe_bo_defrag_set_interval_ms(xe, interval_ms);
+
+	return ret ?: count;
+}
+
+static DEVICE_ATTR_RW(defrag_interval_ms);
+
+static ssize_t
+defrag_interval_max_ms_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+
+	return sysfs_emit(buf, "%u\n",
+			  READ_ONCE(xe->mem.defrag.interval_max_ms));
+}
+
+static ssize_t
+defrag_interval_max_ms_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
+	unsigned int interval_max_ms;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &interval_max_ms);
+	if (ret)
+		return ret;
+
+	ret = xe_bo_defrag_set_interval_max_ms(xe, interval_max_ms);
+
+	return ret ?: count;
+}
+
+static DEVICE_ATTR_RW(defrag_interval_max_ms);
+
+static struct attribute *defrag_attrs[] = {
+	&dev_attr_defrag_enabled.attr,
+	&dev_attr_defrag_size_limit.attr,
+	&dev_attr_defrag_interval_ms.attr,
+	&dev_attr_defrag_interval_max_ms.attr,
+	NULL
+};
+
+static const struct attribute_group defrag_attr_group = {
+	.attrs = defrag_attrs,
+};
+
 int xe_device_sysfs_init(struct xe_device *xe)
 {
 	struct device *dev = xe->drm.dev;
@@ -497,6 +648,12 @@ int xe_device_sysfs_init(struct xe_device *xe)
 	ret = devm_device_add_group(dev, &userptr_attr_group);
 	if (ret)
 		return ret;
+
+	if (xe_bo_defrag_supported(xe)) {
+		ret = devm_device_add_group(dev, &defrag_attr_group);
+		if (ret)
+			return ret;
+	}
 
 	if (xe->d3cold.capable) {
 		ret = devm_device_add_group(dev, &vram_attr_group);
