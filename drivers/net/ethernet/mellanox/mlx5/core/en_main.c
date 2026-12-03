@@ -2780,6 +2780,35 @@ static int mlx5e_channel_stats_alloc(struct mlx5e_priv *priv, int ix, int cpu)
 	return 0;
 }
 
+/* Used by a child interface to prealloc channel_stats and prevent a race
+ * between the interface startup and the receive path
+ * (mlx5i_handle_rx_cqe()/mlx5i_pkey_open()).
+ */
+int mlx5e_channel_stats_prealloc(struct mlx5e_priv *priv, int nch)
+{
+	struct mlx5_core_dev *mdev;
+	int vec_ix;
+	int cpu;
+	int err;
+	int ch;
+
+	if (WARN_ON_ONCE(nch > priv->max_nch))
+		return -EINVAL;
+
+	/* On error, channel_stats will be freed by mlx5i_cleanup() */
+	for (ch = 0; ch < nch; ch++) {
+		mdev = mlx5_sd_ch_ix_get_dev(priv->mdev, ch);
+		vec_ix = mlx5_sd_ch_ix_get_vec_ix(mdev, ch);
+		cpu = mlx5_comp_vector_get_cpu(mdev, vec_ix);
+
+		err = mlx5e_channel_stats_alloc(priv, ch, cpu);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
 void mlx5e_trigger_napi_icosq(struct mlx5e_channel *c)
 {
 	struct mlx5e_icosq *sq = &c->icosq;

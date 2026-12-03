@@ -161,7 +161,9 @@ static int mlx5i_pkey_dev_init(struct net_device *dev)
 {
 	struct mlx5e_priv *priv = mlx5i_epriv(dev);
 	struct mlx5i_priv *ipriv, *parent_ipriv;
+	struct mlx5e_priv *parent_priv;
 	struct net_device *parent_dev;
+	int nch, err;
 
 	ipriv = priv->ppriv;
 
@@ -172,13 +174,20 @@ static int mlx5i_pkey_dev_init(struct net_device *dev)
 		return -EINVAL;
 	}
 
-	if (dev->num_rx_queues < parent_dev->real_num_rx_queues) {
+	parent_priv = mlx5i_epriv(parent_dev);
+	nch = parent_priv->channels.params.num_channels;
+	if (priv->max_nch < nch) {
 		mlx5_core_warn(priv->mdev,
-			       "failed to create child device with rx queues [%d] less than parent's [%d]\n",
-			       dev->num_rx_queues,
-			       parent_dev->real_num_rx_queues);
+			       "failed to create child device with max channel count [%d] less than parent's [%d]\n",
+			       priv->max_nch, nch);
 		mlx5i_parent_put(dev);
 		return -EINVAL;
+	}
+
+	err = mlx5e_channel_stats_prealloc(priv, nch);
+	if (err) {
+		mlx5i_parent_put(dev);
+		return err;
 	}
 
 	/* Get QPN to netdevice hash table from parent */
