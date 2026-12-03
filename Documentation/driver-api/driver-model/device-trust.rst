@@ -204,9 +204,9 @@ binding uses the platform's normal DMA setup. Drivers that manage DMA
 themselves must provide their own containment. Drivers that do not use
 DMA need no domain.
 
-Device trust does not change DMA handling, IOMMU domain selection or
-ATS based on the active level; existing bus and platform code still
-decides them. Connecting them is separate work. If setup fails after
+The first target is confidential computing guests without an IOMMU. On
+systems with an IOMMU, policy changes after discovery do not yet update
+domain selection or ATS; that is follow-up work. If setup fails after
 commitment, the device keeps the committed level and cannot fall back to
 ``unrestricted``.
 
