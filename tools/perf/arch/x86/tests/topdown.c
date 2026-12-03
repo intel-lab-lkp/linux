@@ -72,7 +72,7 @@ static int test__x86_topdown(struct test_suite *test __maybe_unused, int subtest
 
 	while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
 		if (perf_pmu__for_each_event(pmu, /*skip_duplicate_pmus=*/false, &ret, event_cb))
-			break;
+			return TEST_FAIL;
 	}
 	return ret;
 }
