@@ -3225,7 +3225,7 @@ static void inode_test_punch_hole_and_truncate(struct kunit *test)
 			      EXTENT_STATUS_WRITTEN, 0);
 	up_write(&ctx->ei.i_data_sem);
 
-	/* 1. Punch past i_size is a no-op */
+	/* 1. Punch past i_size frees nothing: no block is allocated there */
 	inode_lock(inode);
 	err = ext4_punch_hole(dummy_file, 5 * INODE_TEST_BLK_SIZE,
 			      INODE_TEST_BLK_SIZE);
