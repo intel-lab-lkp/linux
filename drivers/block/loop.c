@@ -67,6 +67,8 @@ struct loop_device {
 	struct list_head        rootcg_cmd_list;
 	struct list_head        idle_worker_list;
 	struct rb_root          worker_tree;
+	struct workqueue_struct *clear_wq;
+	unsigned long		clear_limits_reported;
 	struct timer_list       timer;
 	bool			sysfs_inited;
 
@@ -222,26 +224,107 @@ static void loop_set_size(struct loop_device *lo, loff_t size)
 		kobject_uevent(&disk_to_dev(lo->lo_disk)->kobj, KOBJ_CHANGE);
 }
 
-static void loop_clear_limits(struct loop_device *lo, int mode)
+/*
+ * Information passed from lo_fallocate() to loop_clear_limits_workfn().
+ * @lo_backing_file holds a reference to prevent that the backing file is
+ * freed and its address is reused by another backing file before
+ * loop_clear_limits_workfn() has finished; @q keeps the request queue
+ * alive if the disk is removed while the work item is pending.
+ */
+struct loop_clear_limits_work {
+	struct work_struct	clear_limits_work;
+	struct loop_device	*lo;
+	struct request_queue	*q;
+	struct file		*lo_backing_file;
+	int			mode;
+};
+
+static void loop_clear_limits_workfn(struct work_struct *work)
 {
-	struct queue_limits lim = queue_limits_start_update(lo->lo_queue);
+	struct loop_clear_limits_work *w = container_of(work,
+				struct loop_clear_limits_work, clear_limits_work);
+	struct loop_device *lo = w->lo;
+	struct queue_limits lim;
+	unsigned int memflags;
+	bool changed = false;
 
-	if (mode & FALLOC_FL_ZERO_RANGE)
+	/* Fast skip without holding lo_mutex across the freeze below. */
+	if (data_race(READ_ONCE(lo->lo_state)) != Lo_bound ||
+	    data_race(READ_ONCE(lo->lo_backing_file)) != w->lo_backing_file)
+		goto out;
+
+	lim = queue_limits_start_update(w->q);
+	if ((w->mode & FALLOC_FL_ZERO_RANGE) && lim.max_write_zeroes_sectors) {
 		lim.max_write_zeroes_sectors = 0;
-
-	if (mode & FALLOC_FL_PUNCH_HOLE) {
+		changed = true;
+	}
+	if ((w->mode & FALLOC_FL_PUNCH_HOLE) && lim.max_hw_discard_sectors) {
 		lim.max_hw_discard_sectors = 0;
 		lim.discard_granularity = 0;
+		changed = true;
 	}
+	if (!changed) {
+		queue_limits_cancel_update(w->q);
+		goto out;
+	}
+	memflags = blk_mq_freeze_queue(w->q);
 
 	/*
-	 * XXX: this updates the queue limits without freezing the queue, which
-	 * is against the locking protocol and dangerous.  But we can't just
-	 * freeze the queue as we're inside the ->queue_rq method here.  So this
-	 * should move out into a workqueue unless we get the file operations to
-	 * advertise if they support specific fallocate operations.
+	 * Re-validate after the freeze: the device may have been unbound
+	 * or rebound while the drain was running.  The pinned reference
+	 * keeps the comparison stable.
 	 */
-	queue_limits_commit_update(lo->lo_queue, &lim);
+	if (data_race(READ_ONCE(lo->lo_state)) != Lo_bound ||
+	    data_race(READ_ONCE(lo->lo_backing_file)) != w->lo_backing_file) {
+		queue_limits_cancel_update(w->q);
+		blk_mq_unfreeze_queue(w->q, memflags);
+		goto out;
+	}
+
+	queue_limits_commit_update(w->q, &lim);
+	blk_mq_unfreeze_queue(w->q, memflags);
+
+out:
+	blk_put_queue(w->q);
+	fput(w->lo_backing_file);
+	kfree(w);
+}
+
+/*
+ * The queue limits can't be modified from inside lo_fallocate() since that
+ * would require freezing the queue while a request is being processed.
+ * Hence defer the queue limits update to a work item.  The work item pins
+ * the backing file and the request queue so that both stay alive if the
+ * device is unbound or removed while the work item is pending, and
+ * lo_free_disk() drains the clear workqueue before freeing the
+ * loop_device.  Returns true if a work item was queued.
+ */
+static bool loop_clear_limits(struct loop_device *lo, struct file *file,
+			      int mode)
+{
+	struct loop_clear_limits_work *w;
+
+	if (!file)
+		return false;
+	w = kmalloc_obj(*w, GFP_NOIO);
+	if (!w)
+		return false;
+	if (!blk_get_queue(lo->lo_queue)) {
+		kfree(w);
+		return false;
+	}
+	w->lo = lo;
+	w->q = lo->lo_queue;
+	w->lo_backing_file = get_file(file);
+	w->mode = mode;
+	INIT_WORK(&w->clear_limits_work, loop_clear_limits_workfn);
+	if (!queue_work(lo->clear_wq, &w->clear_limits_work)) {
+		blk_put_queue(w->q);
+		fput(w->lo_backing_file);
+		kfree(w);
+		return false;
+	}
+	return true;
 }
 
 static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
@@ -267,8 +350,15 @@ static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
 	 * We initially configure the limits in a hope that fallocate is
 	 * supported and clear them here if that turns out not to be true.
 	 */
-	if (unlikely(ret == -EOPNOTSUPP))
-		loop_clear_limits(lo, mode);
+	if (unlikely(ret == -EOPNOTSUPP)) {
+		/*
+		 * Silence repeats only once a work item is actually queued,
+		 * so that allocation failure keeps later failures audible.
+		 */
+		if (loop_clear_limits(lo, file, mode) &&
+		    test_and_set_bit(0, &lo->clear_limits_reported))
+			rq->rq_flags |= RQF_QUIET;
+	}
 
 	return ret;
 }
@@ -957,6 +1047,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 	    !file->f_op->write_iter)
 		lo->lo_flags |= LO_FLAGS_READ_ONLY;
 
+	if (!lo->clear_wq) {
+		lo->clear_wq = alloc_workqueue("loopc%d",
+						WQ_UNBOUND | WQ_MEM_RECLAIM,
+						0, lo->lo_number);
+		if (!lo->clear_wq) {
+			error = -ENOMEM;
+			goto out_unlock;
+		}
+	}
+
 	if (!lo->workqueue) {
 		lo->workqueue = alloc_workqueue("loop%d",
 						WQ_UNBOUND | WQ_FREEZABLE,
@@ -1041,6 +1141,7 @@ static void __loop_clr_fd(struct loop_device *lo)
 	filp = lo->lo_backing_file;
 	lo->lo_backing_file = NULL;
 	spin_unlock_irq(&lo->lo_lock);
+	clear_bit(0, &lo->clear_limits_reported);
 
 	lo->lo_device = NULL;
 	lo->lo_offset = 0;
@@ -1702,6 +1803,8 @@ static void lo_free_disk(struct gendisk *disk)
 {
 	struct loop_device *lo = disk->private_data;
 
+	if (lo->clear_wq)
+		destroy_workqueue(lo->clear_wq);
 	if (lo->workqueue)
 		destroy_workqueue(lo->workqueue);
 	loop_free_idle_workers(lo, true);
