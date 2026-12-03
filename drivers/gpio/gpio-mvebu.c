@@ -1181,6 +1181,17 @@ static void mvebu_gpio_remove_irq_domain(void *data)
 	irq_domain_remove(domain);
 }
 
+static void mvebu_gpio_remove_chained_handlers(void *data)
+{
+	struct mvebu_gpio_chip *mvchip = data;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(mvchip->bank_irq); i++) {
+		if (mvchip->bank_irq[i] > 0)
+			irq_set_chained_handler_and_data(mvchip->bank_irq[i],
+							 NULL, NULL);
+	}
+}
+
 static int mvebu_gpio_probe(struct platform_device *pdev)
 {
 	struct mvebu_gpio_chip *mvchip;
@@ -1370,7 +1381,9 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 		mvchip->bank_irq[i] = irq;
 	}
 
-	return 0;
+	return devm_add_action_or_reset(&pdev->dev,
+					mvebu_gpio_remove_chained_handlers,
+					mvchip);
 }
 
 static struct platform_driver mvebu_gpio_driver = {
