@@ -377,18 +377,23 @@ void imsic_vector_unmask(struct imsic_vector *vec)
 
 void imsic_vector_force_move_cleanup(struct imsic_vector *vec)
 {
+	struct imsic_vector *prev = READ_ONCE(vec->move_prev);
 	struct imsic_local_priv *lpriv;
-	struct imsic_vector *mvec;
 	unsigned long flags;
+
+	if (!prev)
+		return;
+
+	/* The caller runs on the old CPU and serializes affinity changes. */
+	lpriv = this_cpu_ptr(imsic->lpriv);
+	raw_spin_lock_irqsave(&lpriv->lock, flags);
+	if (prev->move_next == vec)
+		__imsic_local_sync(lpriv);
+	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 
 	lpriv = per_cpu_ptr(imsic->lpriv, vec->cpu);
 	raw_spin_lock_irqsave(&lpriv->lock, flags);
-
-	mvec = READ_ONCE(vec->move_prev);
 	WRITE_ONCE(vec->move_prev, NULL);
-	if (mvec)
-		imsic_vector_free(mvec);
-
 	raw_spin_unlock_irqrestore(&lpriv->lock, flags);
 }
 
