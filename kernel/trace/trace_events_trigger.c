@@ -1261,6 +1261,7 @@ static LIST_HEAD(named_triggers);
 /**
  * find_named_trigger - Find the common named trigger associated with @name
  * @name: The name of the set of named triggers to find the common data for
+ * @tr: The trace array containing the named trigger
  *
  * Named triggers are sets of triggers that share a common set of
  * trigger data.  The first named trigger registered with a given name
@@ -1272,7 +1273,8 @@ static LIST_HEAD(named_triggers);
  * Return: the common trigger data for the given named trigger on
  * success, NULL otherwise.
  */
-struct event_trigger_data *find_named_trigger(const char *name)
+struct event_trigger_data *find_named_trigger(const char *name,
+					      struct trace_array *tr)
 {
 	struct event_trigger_data *data;
 
@@ -1282,7 +1284,7 @@ struct event_trigger_data *find_named_trigger(const char *name)
 	list_for_each_entry(data, &named_triggers, named_list) {
 		if (data->named_data)
 			continue;
-		if (strcmp(data->name, name) == 0)
+		if (data->tr == tr && strcmp(data->name, name) == 0)
 			return data;
 	}
 
@@ -1342,7 +1344,8 @@ static void __pause_named_trigger(struct event_trigger_data *data, bool pause)
 	struct event_trigger_data *test;
 
 	list_for_each_entry(test, &named_triggers, named_list) {
-		if (strcmp(test->name, data->name) == 0) {
+		if (test->tr == data->tr &&
+		    strcmp(test->name, data->name) == 0) {
 			if (pause) {
 				test->paused_tmp = test->paused;
 				test->paused = true;

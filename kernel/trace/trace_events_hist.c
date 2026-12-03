@@ -6558,7 +6558,7 @@ static bool existing_hist_update_only(char *glob,
 		goto out;
 
 	if (hist_data->attrs->name) {
-		named_data = find_named_trigger(hist_data->attrs->name);
+		named_data = find_named_trigger(hist_data->attrs->name, file->tr);
 		if (named_data) {
 			if (!hist_trigger_match(data, named_data, named_data,
 						true))
@@ -6617,7 +6617,7 @@ static int hist_register_trigger(char *glob,
 	int ret = 0;
 
 	if (hist_data->attrs->name) {
-		named_data = find_named_trigger(hist_data->attrs->name);
+		named_data = find_named_trigger(hist_data->attrs->name, file->tr);
 		if (named_data) {
 			if (!hist_trigger_match(data, named_data, named_data,
 						true)) {
@@ -6727,7 +6727,7 @@ static bool have_hist_trigger_match(struct event_trigger_data *data,
 	lockdep_assert_held(&event_mutex);
 
 	if (hist_data->attrs->name)
-		named_data = find_named_trigger(hist_data->attrs->name);
+		named_data = find_named_trigger(hist_data->attrs->name, file->tr);
 
 	list_for_each_entry(test, &file->triggers, list) {
 		if (test->cmd_ops->trigger_type == ETT_EVENT_HIST) {
@@ -6750,7 +6750,7 @@ static bool hist_trigger_check_refs(struct event_trigger_data *data,
 	lockdep_assert_held(&event_mutex);
 
 	if (hist_data->attrs->name)
-		named_data = find_named_trigger(hist_data->attrs->name);
+		named_data = find_named_trigger(hist_data->attrs->name, file->tr);
 
 	list_for_each_entry(test, &file->triggers, list) {
 		if (test->cmd_ops->trigger_type == ETT_EVENT_HIST) {
@@ -6787,7 +6787,7 @@ static void hist_unregister_trigger(char *glob,
 	lockdep_assert_held(&event_mutex);
 
 	if (hist_data->attrs->name)
-		named_data = find_named_trigger(hist_data->attrs->name);
+		named_data = find_named_trigger(hist_data->attrs->name, file->tr);
 
 	list_for_each_entry(iter, &file->triggers, list) {
 		if (iter->cmd_ops->trigger_type == ETT_EVENT_HIST) {
@@ -6944,6 +6944,7 @@ static int event_hist_trigger_parse(struct event_command *cmd_ops,
 		ret = -ENOMEM;
 		goto out_free;
 	}
+	trigger_data->tr = file->tr;
 
 	ret = event_trigger_set_filter(cmd_ops, file, filter, trigger_data);
 	if (ret < 0)

@@ -1935,6 +1935,7 @@ struct event_trigger_data {
 	struct event_filter __rcu	*filter;
 	char				*filter_str;
 	void				*private_data;
+	struct trace_array		*tr;
 	bool				paused;
 	bool				paused_tmp;
 	struct list_head		list;
@@ -1986,7 +1987,8 @@ extern void update_cond_flag(struct trace_event_file *file);
 extern int set_trigger_filter(char *filter_str,
 			      struct event_trigger_data *trigger_data,
 			      struct trace_event_file *file);
-extern struct event_trigger_data *find_named_trigger(const char *name);
+struct event_trigger_data *find_named_trigger(const char *name,
+					      struct trace_array *tr);
 extern bool is_named_trigger(struct event_trigger_data *test);
 extern int save_named_trigger(const char *name,
 			      struct event_trigger_data *data);
