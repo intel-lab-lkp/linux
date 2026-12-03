@@ -552,9 +552,11 @@ struct blk_mq_tag_set {
 	struct blk_mq_tags	*shared_tags;
 
 	struct mutex		tag_list_lock;
-	struct list_head	tag_list;
+	struct list_head	tag_list
+		__guarded_by(&tag_list_lock, &quiesce_lock);
 	spinlock_t		quiesce_lock;
-	unsigned int		quiesce_depth;
+	unsigned int		quiesce_depth
+		__guarded_by(&quiesce_lock);
 	struct srcu_struct	*srcu;
 
 	struct rw_semaphore	update_nr_hwq_lock;
@@ -745,7 +747,8 @@ int blk_mq_init_allocated_queue(struct blk_mq_tag_set *set,
 		struct request_queue *q);
 void blk_mq_destroy_queue(struct request_queue *);
 
-int blk_mq_alloc_tag_set(struct blk_mq_tag_set *set);
+int blk_mq_alloc_tag_set(struct blk_mq_tag_set *set)
+	__context_unsafe("/* initialize unpublished/lock-guarded variables */");
 int blk_mq_alloc_sq_tag_set(struct blk_mq_tag_set *set,
 		const struct blk_mq_ops *ops, unsigned int queue_depth,
 		unsigned int set_flags);
