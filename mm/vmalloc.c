@@ -524,7 +524,13 @@ void __vunmap_range_noflush(unsigned long start, unsigned long end,
 	unsigned long addr = start;
 	pgtbl_mod_mask mask = 0;
 
-	BUG_ON(addr >= end);
+	if (WARN_ON_ONCE(addr >= end))
+		return;
+	if (WARN_ON_ONCE(!PAGE_ALIGNED(addr)))
+		return;
+	if (WARN_ON_ONCE(!PAGE_ALIGNED(end)))
+		return;
+
 	pgd = pgd_offset_k(addr);
 	do {
 		next = pgd_addr_end(addr, end);
