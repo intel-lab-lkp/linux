@@ -227,6 +227,7 @@ struct ext4_dir_entry_2 *do_split_test(handle_t *handle, struct inode *dir,
 				       struct dx_frame *frame,
 				       struct dx_hash_info *hinfo);
 bool ext4_check_dx_root_test(struct inode *dir, struct dx_root *root);
+struct dx_root_info *dx_get_dx_info_test(struct inode *dir, void *de_buf);
 struct buffer_head *ext4_find_entry_test(struct inode *dir,
 					 const struct qstr *d_name,
 					 struct ext4_dir_entry_2 **res_dir,

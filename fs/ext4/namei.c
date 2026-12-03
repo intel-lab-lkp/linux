@@ -1323,6 +1323,7 @@ unsigned char ext4_dirdata_get(struct ext4_dir_entry_2 *de, struct inode *dir,
 
 	return ret;
 }
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_dirdata_get);
 
 /*
  * ext4_dirent_hash_get() - read the hash stored in a casefold+fscrypt entry
@@ -1355,6 +1356,7 @@ bool ext4_dirent_hash_get(struct ext4_dir_entry_2 *de, struct inode *dir,
 	hinfo->minor_hash = EXT4_DIRENT_MINOR_HASH(de);
 	return true;
 }
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_dirent_hash_get);
 
 /*
  * ext4_dirdata_set() - Write dirdata fields into a directory entry.
@@ -4991,6 +4993,7 @@ out_unlock_dir:
 
 	return err;
 }
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_dirdata_set_lufid);
 
 /*
  * directories can handle most operations...
@@ -5131,6 +5134,12 @@ bool ext4_check_dx_root_test(struct inode *dir, struct dx_root *root)
 				  &dotdot_de, &de);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_check_dx_root_test);
+
+struct dx_root_info *dx_get_dx_info_test(struct inode *dir, void *de_buf)
+{
+	return dx_get_dx_info(dir, de_buf);
+}
+EXPORT_SYMBOL_FOR_EXT4_TEST(dx_get_dx_info_test);
 
 struct buffer_head *ext4_find_entry_test(struct inode *dir,
 					 const struct qstr *d_name,
