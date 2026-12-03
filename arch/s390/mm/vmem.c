@@ -189,6 +189,8 @@ static int __ref modify_pte_table(pmd_t *pmd, unsigned long addr,
 	pte_t *pte, entry;
 
 	prot = pgprot_val(PAGE_KERNEL);
+	if (direct && debug_pagealloc_enabled())
+		prot |= _PAGE_KERNEL_4K;
 	pte = pte_offset_kernel(pmd, addr);
 	for (; addr < end; addr += PAGE_SIZE, pte++) {
 		entry = ptep_get(pte);
