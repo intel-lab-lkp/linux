@@ -749,6 +749,9 @@ static netdev_tx_t erspan_xmit(struct sk_buff *skb,
 	}
 
 	__clear_bit(IP_TUNNEL_KEY_BIT, flags);
+	/* v1/v2 always emit an 8-byte GRE header with a sequence word. */
+	if (tunnel->erspan_ver)
+		__set_bit(IP_TUNNEL_SEQ_BIT, flags);
 	__gre_xmit(skb, dev, &tunnel->parms.iph, proto, flags);
 	return NETDEV_TX_OK;
 
@@ -1351,7 +1354,7 @@ static const struct net_device_ops gre_tap_netdev_ops = {
 	.ndo_fill_metadata_dst	= gre_fill_metadata_dst,
 };
 
-static int erspan_tunnel_init(struct net_device *dev)
+static void erspan_calc_hlen(struct net_device *dev)
 {
 	struct ip_tunnel *tunnel = netdev_priv(dev);
 
@@ -1360,9 +1363,16 @@ static int erspan_tunnel_init(struct net_device *dev)
 	else
 		tunnel->tun_hlen = 8; /* 8-byte GRE hdr. */
 
-	tunnel->parms.iph.protocol = IPPROTO_GRE;
 	tunnel->hlen = tunnel->tun_hlen + tunnel->encap_hlen +
 		       erspan_hdr_len(tunnel->erspan_ver);
+}
+
+static int erspan_tunnel_init(struct net_device *dev)
+{
+	struct ip_tunnel *tunnel = netdev_priv(dev);
+
+	erspan_calc_hlen(dev);
+	tunnel->parms.iph.protocol = IPPROTO_GRE;
 
 	dev->features		|= GRE_FEATURES;
 	dev->hw_features	|= GRE_FEATURES;
@@ -1498,6 +1508,12 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct ip_tunnel *t = netdev_priv(dev);
 	struct ip_tunnel_parm_kern p;
 	__u32 fwmark = t->fwmark;
+	u32 old_index = t->index;
+	u8 old_ver = t->erspan_ver;
+	u8 old_dir = t->dir;
+	u8 old_hwid = t->hwid;
+	bool relink;
+	int hlen;
 	int err;
 
 	if (!rtnl_dev_link_net_capable(dev, t->net))
@@ -1509,17 +1525,46 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 		return -EOPNOTSUPP;
 	}
 
+	hlen = t->hlen;
+
 	err = ipgre_newlink_encap_setup(dev, data);
 	if (err)
 		return err;
 
 	err = erspan_netlink_parms(dev, data, tb, &p, &fwmark);
-	if (err < 0)
+	if (err < 0) {
+		/* A rejected change must not touch the device. */
+		t->erspan_ver = old_ver;
+		t->index = old_index;
+		t->dir = old_dir;
+		t->hwid = old_hwid;
+		t->hlen = hlen;
 		return err;
+	}
+
+	relink = t->parms.link != p.link || t->fwmark != fwmark;
+
+	/*
+	 * ipgre_newlink_encap_setup() reset t->hlen without the ERSPAN part.
+	 * Recompute it before ip_tunnel_changelink(): ip_tunnel_bind_dev()
+	 * consumes it when the link changes.
+	 */
+	erspan_calc_hlen(dev);
 
 	err = ip_tunnel_changelink(dev, tb, &p, fwmark);
-	if (err < 0)
+	if (err < 0) {
+		t->hlen = hlen;
 		return err;
+	}
+
+	hlen = t->hlen - hlen;
+	if (hlen && !relink) {
+		int headroom = READ_ONCE(dev->needed_headroom) + hlen;
+
+		WRITE_ONCE(dev->needed_headroom, max_t(int, headroom, 0));
+		if (!tb[IFLA_MTU])
+			WRITE_ONCE(dev->mtu, max_t(int, dev->mtu - hlen, 68));
+	}
 
 	ip_tunnel_flags_copy(t->parms.i_flags, p.i_flags);
 	ip_tunnel_flags_copy(t->parms.o_flags, p.o_flags);
@@ -1683,7 +1728,7 @@ static const struct nla_policy ipgre_policy[IFLA_GRE_MAX + 1] = {
 	[IFLA_GRE_IGNORE_DF]	= { .type = NLA_U8 },
 	[IFLA_GRE_FWMARK]	= { .type = NLA_U32 },
 	[IFLA_GRE_ERSPAN_INDEX]	= { .type = NLA_U32 },
-	[IFLA_GRE_ERSPAN_VER]	= { .type = NLA_U8 },
+	[IFLA_GRE_ERSPAN_VER]	= NLA_POLICY_MAX(NLA_U8, 2),
 	[IFLA_GRE_ERSPAN_DIR]	= { .type = NLA_U8 },
 	[IFLA_GRE_ERSPAN_HWID]	= { .type = NLA_U16 },
 };
