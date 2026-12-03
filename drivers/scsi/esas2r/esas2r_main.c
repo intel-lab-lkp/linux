@@ -133,7 +133,7 @@ static ssize_t read_live_nvram(struct file *file, struct kobject *kobj,
 			       char *buf, loff_t off, size_t count)
 {
 	struct esas2r_adapter *a = esas2r_adapter_from_kobj(kobj);
-	int length = min_t(size_t, sizeof(struct esas2r_sas_nvram), PAGE_SIZE);
+	size_t length = min(sizeof(*a->nvram), count);
 
 	memcpy(buf, a->nvram, length);
 	return length;
@@ -176,7 +176,7 @@ static ssize_t read_hw(struct file *file, struct kobject *kobj,
 		       char *buf, loff_t off, size_t count)
 {
 	struct esas2r_adapter *a = esas2r_adapter_from_kobj(kobj);
-	int length = min_t(size_t, sizeof(struct atto_ioctl), PAGE_SIZE);
+	size_t length = min_t(size_t, sizeof(struct atto_ioctl), PAGE_SIZE);
 
 	if (!a->local_atto_ioctl)
 		return -ENOMEM;
@@ -184,8 +184,8 @@ static ssize_t read_hw(struct file *file, struct kobject *kobj,
 	if (handle_hba_ioctl(a, a->local_atto_ioctl) != IOCTL_SUCCESS)
 		return -ENOMEM;
 
+	length = min(length, count);
 	memcpy(buf, a->local_atto_ioctl, length);
-
 	return length;
 }
 
