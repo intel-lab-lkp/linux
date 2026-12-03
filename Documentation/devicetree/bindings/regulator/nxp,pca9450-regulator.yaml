@@ -133,6 +133,12 @@ properties:
     description:
       Indicates that the I2C Level Translator is used.
 
+  nxp,i2c-warm-reset:
+    type: boolean
+    description:
+      On i2c-reset, a warm reset (Toggle POR_B) will be done instead of cold
+      reset.
+
   nxp,wdog_b-warm-reset:
     type: boolean
     description:
