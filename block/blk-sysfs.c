@@ -507,6 +507,8 @@ queue_rq_affinity_store(struct gendisk *disk, const char *page, size_t count)
 	} else if (val == 0) {
 		blk_queue_flag_clear(QUEUE_FLAG_SAME_COMP, q);
 		blk_queue_flag_clear(QUEUE_FLAG_SAME_FORCE, q);
+	} else {
+		return -EINVAL;
 	}
 #endif
 	return ret;
