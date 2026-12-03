@@ -132,6 +132,8 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 			  unsigned int num_sched_list,
 			  atomic_t *guilty)
 {
+	unsigned int i;
+
 	if (!entity || !sched_list || !num_sched_list)
 		return -EINVAL;
 
@@ -151,17 +153,20 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 	entity->sched_list = num_sched_list > 1 ? sched_list : NULL;
 	RB_CLEAR_NODE(&entity->rb_tree_node);
 
-	if (priority >= sched_list[0]->num_user_rqs) {
+	for (i = 0; i < num_sched_list; i++) {
+		if (priority < sched_list[i]->num_user_rqs)
+			continue;
+
 		/*
 		 * The "priority" of an entity cannot exceed the number of
 		 * run-queues of a scheduler. Protect against num_rqs being 0,
 		 * by converting to signed. Choose the lowest priority
 		 * available.
 		 */
-		dev_err(sched_list[0]->dev, "entity with out-of-bounds priority:%u num_user_rqs:%u\n",
-			priority, sched_list[0]->num_user_rqs);
+		dev_err(sched_list[i]->dev, "entity with out-of-bounds priority:%u num_user_rqs:%u\n",
+			priority, sched_list[i]->num_user_rqs);
 		priority = max_t(s32,
-				 (s32)sched_list[0]->num_user_rqs - 1,
+				 (s32)sched_list[i]->num_user_rqs - 1,
 				 (s32)DRM_SCHED_PRIORITY_KERNEL);
 	}
 
