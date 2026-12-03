@@ -832,12 +832,11 @@ nlmsvc_grant_blocked(struct nlm_block *block)
 	nlmsvc_unlink_block(block);
 
 	/* If b_granted is true this means we've been here before.
-	 * Just retry the grant callback, possibly refreshing the RPC
-	 * binding */
-	if (block->b_granted) {
-		nlm_rebind_host(block->b_host);
+	 * Just retry the grant callback; nlm_bind_host_locked() will
+	 * refresh the RPC binding if needed.
+	 */
+	if (block->b_granted)
 		goto callback;
-	}
 
 	/* Try the lock operation again */
 	/* vfs_lock_file() can mangle fl_start and fl_end, but we need
