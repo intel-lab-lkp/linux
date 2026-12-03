@@ -522,8 +522,7 @@ static void pcim_remove_bar_from_legacy_table(struct pci_dev *pdev, int bar)
  *
  * Returns: __iomem pointer on success, NULL on failure.
  *
- * Managed pci_iomap(). Map is automatically unmapped on driver detach. If
- * desired, unmap manually only with pcim_iounmap().
+ * Managed pci_iomap(). Map is automatically unmapped on driver detach.
  *
  * This SHOULD only be used once per BAR.
  *
@@ -565,12 +564,16 @@ err_iomap:
 EXPORT_SYMBOL(pcim_iomap);
 
 /**
- * pcim_iounmap - Managed pci_iounmap()
+ * pcim_iounmap - Managed pci_iounmap() (DEPRECATED)
  * @pdev: PCI device to iounmap for
  * @addr: Address to unmap
  *
  * Managed pci_iounmap(). @addr must have been mapped using a pcim_* mapping
  * function.
+ *
+ * This function is deprecated (at least for external users). If you're ever in
+ * a position where it seems useful, you should manage your IO-mappings fully
+ * manually, e.g., with pci_iomap().
  */
 void pcim_iounmap(struct pci_dev *pdev, void __iomem *addr)
 {
@@ -640,12 +643,16 @@ err_region:
 EXPORT_SYMBOL(pcim_iomap_region);
 
 /**
- * pcim_iounmap_region - Unmap and release a PCI BAR
+ * pcim_iounmap_region - Unmap and release a PCI BAR (DEPRECATED)
  * @pdev: PCI device to operate on
  * @bar: Index of BAR to unmap and release
  *
  * Unmap a BAR and release its region manually. Only pass BARs that were
  * previously mapped by pcim_iomap_region().
+ *
+ * This function is deprecated (at least for external users). If you're ever in
+ * a position where it seems useful, you should manage your regions fully
+ * manually with unmanaged pci_ interfaces.
  */
 void pcim_iounmap_region(struct pci_dev *pdev, int bar)
 {
@@ -825,8 +832,7 @@ EXPORT_SYMBOL(pcim_request_all_regions);
  * Creates a new IO-Mapping within the specified @bar, ranging from @offset to
  * @offset + @len.
  *
- * The mapping will automatically get unmapped on driver detach. If desired,
- * release manually only with pcim_iounmap().
+ * The mapping will automatically get unmapped on driver detach.
  */
 void __iomem *pcim_iomap_range(struct pci_dev *pdev, int bar,
 		unsigned long offset, unsigned long len)
