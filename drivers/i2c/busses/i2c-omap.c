@@ -1143,6 +1143,8 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 		dev_dbg(omap->dev, "IRQ (ISR = 0x%04x)\n", stat);
 		if (count++ == 100) {
 			dev_warn(omap->dev, "Too much work in one IRQ\n");
+			omap_i2c_disable_irqs(omap);
+			err |= OMAP_I2C_CMD_ERR_RESET;
 			break;
 		}
 
