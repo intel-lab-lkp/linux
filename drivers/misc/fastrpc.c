@@ -2854,7 +2854,7 @@ err_depopulate:
 		fastrpc_notify_users(user);
 	spin_unlock_irqrestore(&data->lock, flags);
 
-	of_platform_depopulate(rdev);
+	fastrpc_cb_devices_destroy(rpdev);
 	fastrpc_channel_ctx_put(data);
 	return err;
 
