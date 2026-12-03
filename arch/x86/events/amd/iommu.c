@@ -279,6 +279,8 @@ static void perf_iommu_disable_event(struct perf_event *event)
 static void perf_iommu_start(struct perf_event *event, int flags)
 {
 	struct hw_perf_event *hwc = &event->hw;
+	struct amd_iommu *iommu = perf_event_2_iommu(event);
+	u64 count = 0;
 
 	if (WARN_ON_ONCE(!(hwc->state & PERF_HES_STOPPED)))
 		return;
@@ -294,38 +296,41 @@ static void perf_iommu_start(struct perf_event *event, int flags)
 	perf_iommu_enable_event(event);
 
 	if (flags & PERF_EF_RELOAD) {
-		u64 count = 0;
-		struct amd_iommu *iommu = perf_event_2_iommu(event);
-
 		/*
-		 * Since the IOMMU PMU only support counting mode,
-		 * the counter always start with value zero.
+		 * Counting mode only. Start from zero so the following
+		 * reads add only what this event collects.
 		 */
 		amd_iommu_pc_set_reg(iommu, hwc->iommu_bank, hwc->iommu_cntr,
 				     IOMMU_PC_COUNTER_REG, &count);
+	} else if (amd_iommu_pc_get_reg(iommu, hwc->iommu_bank, hwc->iommu_cntr,
+					IOMMU_PC_COUNTER_REG, &count)) {
+		count = 0;
 	}
+
+	local64_set(&hwc->prev_count, count & GENMASK_ULL(47, 0));
 
 	perf_event_update_userpage(event);
 }
 
 static void perf_iommu_read(struct perf_event *event)
 {
-	u64 count;
 	struct hw_perf_event *hwc = &event->hw;
 	struct amd_iommu *iommu = perf_event_2_iommu(event);
+	u64 prev, new, delta;
 
+again:
+	prev = local64_read(&hwc->prev_count);
 	if (amd_iommu_pc_get_reg(iommu, hwc->iommu_bank, hwc->iommu_cntr,
-				 IOMMU_PC_COUNTER_REG, &count))
+				 IOMMU_PC_COUNTER_REG, &new))
 		return;
 
-	/* IOMMU pc counter register is only 48 bits */
-	count &= GENMASK_ULL(47, 0);
+	/* The counter is 48 bits and wraps. */
+	new &= GENMASK_ULL(47, 0);
+	if (local64_cmpxchg(&hwc->prev_count, prev, new) != prev)
+		goto again;
 
-	/*
-	 * Since the counter always start with value zero,
-	 * simply just accumulate the count for the event.
-	 */
-	local64_add(count, &event->count);
+	delta = (new - prev) & GENMASK_ULL(47, 0);
+	local64_add(delta, &event->count);
 }
 
 static void perf_iommu_stop(struct perf_event *event, int flags)
