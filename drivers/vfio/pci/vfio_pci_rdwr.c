@@ -10,8 +10,11 @@
  * Author: Tom Lyon, pugs@cisco.com
  */
 
+#include <linux/acpi.h>
 #include <linux/fs.h>
 #include <linux/pci.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/vfio.h>
@@ -197,6 +200,118 @@ ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 	return done;
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_do_io_rw);
+
+#ifdef CONFIG_ACPI
+/* Bound the firmware probe and cache to a reasonable option ROM size. */
+#define VFIO_PCI_ACPI_ROM_MAX	SZ_16M
+
+static ssize_t vfio_pci_acpi_rom_rw(struct vfio_pci_core_device *vdev,
+				    char __user *buf, size_t count,
+				    loff_t *ppos, bool iswrite)
+{
+	unsigned int index = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
+	struct vfio_pci_region *region = &vdev->region[index - VFIO_PCI_NUM_REGIONS];
+	loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
+
+	if (iswrite)
+		return -EINVAL;
+
+	if (!count || pos >= region->size)
+		return 0;
+
+	count = min_t(size_t, count, region->size - pos);
+	count -= copy_to_user(buf, region->data + pos, count);
+	if (!count)
+		return -EFAULT;
+
+	*ppos += count;
+	return count;
+}
+
+static void vfio_pci_acpi_rom_release(struct vfio_pci_core_device *vdev,
+				      struct vfio_pci_region *region)
+{
+	kvfree(region->data);
+}
+
+static const struct vfio_pci_regops vfio_pci_acpi_rom_ops = {
+	.rw = vfio_pci_acpi_rom_rw,
+	.release = vfio_pci_acpi_rom_release,
+};
+
+void vfio_pci_register_acpi_rom(struct vfio_pci_core_device *vdev)
+{
+	acpi_handle handle = ACPI_HANDLE(&vdev->pdev->dev);
+	union acpi_object args[] = {
+		{ .integer = { .type = ACPI_TYPE_INTEGER } },
+		{ .integer = { .type = ACPI_TYPE_INTEGER, .value = SZ_4K } },
+	};
+	struct acpi_object_list params = { ARRAY_SIZE(args), args };
+	size_t size = 0, capacity = 0;
+	void *rom = NULL;
+	acpi_handle method;
+	int ret = -EIO;
+
+	if (!handle || ACPI_FAILURE(acpi_get_handle(handle, "_ROM", &method)))
+		return;
+
+	/*
+	 * Some firmware requires 4 KiB-aligned requests. Snapshot the image
+	 * at open so reads never invoke AML and the size and contents agree.
+	 */
+	for (;;) {
+		struct acpi_buffer result = { ACPI_ALLOCATE_BUFFER, NULL };
+		union acpi_object *obj;
+		size_t len;
+
+		args[0].integer.value = size;
+		if (ACPI_FAILURE(acpi_evaluate_object_typed(method, NULL, &params,
+							    &result, ACPI_TYPE_BUFFER)))
+			break;
+
+		obj = result.pointer;
+		len = obj->buffer.length;
+		if (len > SZ_4K || len > VFIO_PCI_ACPI_ROM_MAX - size) {
+			ret = -EFBIG;
+			kfree(obj);
+			break;
+		}
+		if (size + len > capacity) {
+			void *new_rom;
+
+			capacity = max_t(size_t, SZ_4K, capacity * 2);
+			new_rom = kvrealloc(rom, capacity, GFP_KERNEL);
+			if (!new_rom) {
+				ret = -ENOMEM;
+				kfree(obj);
+				break;
+			}
+			rom = new_rom;
+		}
+		if (len)
+			memcpy(rom + size, obj->buffer.pointer, len);
+		kfree(obj);
+		size += len;
+
+		if (len < SZ_4K) {
+			if (!size)
+				return;
+
+			ret = vfio_pci_core_register_dev_region(vdev,
+					VFIO_REGION_TYPE_ACPI,
+					VFIO_REGION_SUBTYPE_ACPI_ROM,
+					&vfio_pci_acpi_rom_ops, size,
+					VFIO_REGION_INFO_FLAG_READ, rom);
+			if (!ret)
+				return;
+			break;
+		}
+	}
+
+	pci_dbg(vdev->pdev, "ACPI _ROM region unavailable (%d)\n", ret);
+	kvfree(rom);
+}
+#endif /* CONFIG_ACPI */
 
 ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			size_t count, loff_t *ppos, bool iswrite)

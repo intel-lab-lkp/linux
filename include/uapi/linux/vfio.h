@@ -345,6 +345,15 @@ struct vfio_region_info_cap_type {
 #define VFIO_REGION_TYPE_GFX                    (1)
 #define VFIO_REGION_TYPE_CCW			(2)
 #define VFIO_REGION_TYPE_MIGRATION_DEPRECATED   (3)
+#define VFIO_REGION_TYPE_ACPI			(4)
+
+/* sub-types for VFIO_REGION_TYPE_ACPI */
+/*
+ * The device firmware's ACPI _ROM image, when available. The region size is
+ * the exact image length in bytes. This region supports read() and pread()
+ * only. It is independent of the PCI expansion ROM region.
+ */
+#define VFIO_REGION_SUBTYPE_ACPI_ROM		(1)
 
 /* sub-types for VFIO_REGION_TYPE_PCI_* */
 
