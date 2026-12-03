@@ -219,10 +219,16 @@ static int power_supply_check_supplies_by_name(struct power_supply *psy)
 	return 0;
 }
 
+struct psy_populate_supplied_from_data {
+	struct power_supply *psy;
+	int max_supplies;
+};
+
 static int __power_supply_populate_supplied_from(struct power_supply *epsy,
 						 void *data)
 {
-	struct power_supply *psy = data;
+	struct psy_populate_supplied_from_data *ctx = data;
+	struct power_supply *psy = ctx->psy;
 	struct fwnode_handle *np;
 	int i = 0;
 
@@ -232,11 +238,13 @@ static int __power_supply_populate_supplied_from(struct power_supply *epsy,
 			break;
 
 		if (np == epsy->dev.fwnode) {
+			fwnode_handle_put(np);
+			if (psy->num_supplies >= ctx->max_supplies)
+				break;
 			dev_dbg(&psy->dev, "%s: Found supply : %s\n",
 				psy->desc->name, epsy->desc->name);
-			psy->supplied_from[i-1] = (char *)epsy->desc->name;
-			psy->num_supplies++;
-			fwnode_handle_put(np);
+			psy->supplied_from[psy->num_supplies++] =
+				(char *)epsy->desc->name;
 			break;
 		}
 		fwnode_handle_put(np);
@@ -245,11 +253,16 @@ static int __power_supply_populate_supplied_from(struct power_supply *epsy,
 	return 0;
 }
 
-static int power_supply_populate_supplied_from(struct power_supply *psy)
+static int power_supply_populate_supplied_from(struct power_supply *psy,
+					       int max_supplies)
 {
+	struct psy_populate_supplied_from_data data = {
+		.psy = psy,
+		.max_supplies = max_supplies,
+	};
 	int error;
 
-	error = power_supply_for_each_psy(psy, __power_supply_populate_supplied_from);
+	error = power_supply_for_each_psy(&data, __power_supply_populate_supplied_from);
 
 	dev_dbg(&psy->dev, "%s %d\n", __func__, error);
 
@@ -326,7 +339,7 @@ static int power_supply_check_supplies(struct power_supply *psy)
 	if (!psy->supplied_from)
 		return -ENOMEM;
 
-	return power_supply_populate_supplied_from(psy);
+	return power_supply_populate_supplied_from(psy, cnt);
 }
 
 struct psy_am_i_supplied_data {
