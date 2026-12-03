@@ -144,7 +144,8 @@ static const struct camss_subdev_resources vfe_res_kaanapali[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife0",
-			.hw_ops = &vfe_ops_1080,
+			.hw_ops = &vfe_ops_split_aup,
+			.gen3_cfg = &vfe_gen3_cfg_1080,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -169,7 +170,8 @@ static const struct camss_subdev_resources vfe_res_kaanapali[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife1",
-			.hw_ops = &vfe_ops_1080,
+			.hw_ops = &vfe_ops_split_aup,
+			.gen3_cfg = &vfe_gen3_cfg_1080,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -194,7 +196,8 @@ static const struct camss_subdev_resources vfe_res_kaanapali[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife2",
-			.hw_ops = &vfe_ops_1080,
+			.hw_ops = &vfe_ops_split_aup,
+			.gen3_cfg = &vfe_gen3_cfg_1080,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -214,7 +217,8 @@ static const struct camss_subdev_resources vfe_res_kaanapali[] = {
 		.vfe = {
 			.line_num = 3,
 			.is_lite = true,
-			.hw_ops = &vfe_ops_1080,
+			.hw_ops = &vfe_ops_split_aup,
+			.gen3_cfg = &vfe_gen3_cfg_1080,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -234,7 +238,8 @@ static const struct camss_subdev_resources vfe_res_kaanapali[] = {
 		.vfe = {
 			.line_num = 3,
 			.is_lite = true,
-			.hw_ops = &vfe_ops_1080,
+			.hw_ops = &vfe_ops_split_aup,
+			.gen3_cfg = &vfe_gen3_cfg_1080,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}

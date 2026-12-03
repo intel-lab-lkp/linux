@@ -21,6 +21,7 @@
  * @rdi_wm_full: WM client ID of RDI0 on a full VFE, it is 0 on a VFE lite
  * @addr_shift: right shift applied to the image address and frame increment
  * @disable_ds: disable the DS4 and DS16 downscalers
+ * @lite_has_framedrop: the VFE lite write masters have frame drop registers
  */
 struct vfe_gen3_cfg {
 	u32 bus_base_full;
@@ -30,6 +31,7 @@ struct vfe_gen3_cfg {
 	u8 rdi_wm_full;
 	u8 addr_shift;
 	bool disable_ds;
+	bool lite_has_framedrop;
 };
 
 #define GEN3_CFG		(vfe->res->gen3_cfg)
@@ -49,11 +51,13 @@ struct vfe_gen3_cfg {
  * VFE_680: 24 = RDI0, 25 = RDI1, 26 = RDI2
  * VFE_690: 16 = RDI0, 17 = RDI1, 18 = RDI2
  * VFE_780: 23 = RDI0, 24 = RDI1, 25 = RDI2
+ * VFE_1080: 23 = RDI0, 24 = RDI1, 25 = RDI2, 26 = RDI3, 27 = RDI4
  *
  * VFE LITE:
  * VFE_680 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3
  * VFE_690 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4, 5 = RDI5
  * VFE_780 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4
+ * VFE_1080: 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3
  */
 #define RDI_WM(n)	((vfe_is_lite(vfe) ? 0x0 : GEN3_CFG->rdi_wm_full) + (n))
 
@@ -108,8 +112,10 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 			vfe->base + VFE_TOP_CORE_CFG);
 
 	/* no dropped frames, one irq per frame */
-	writel(0, vfe->base + VFE_BUS_WM_FRAMEDROP_PERIOD(wm));
-	writel(1, vfe->base + VFE_BUS_WM_FRAMEDROP_PATTERN(wm));
+	if (!vfe_is_lite(vfe) || GEN3_CFG->lite_has_framedrop) {
+		writel(0, vfe->base + VFE_BUS_WM_FRAMEDROP_PERIOD(wm));
+		writel(1, vfe->base + VFE_BUS_WM_FRAMEDROP_PATTERN(wm));
+	}
 	writel(0, vfe->base + VFE_BUS_WM_IRQ_SUBSAMPLE_PERIOD(wm));
 	writel(1, vfe->base + VFE_BUS_WM_IRQ_SUBSAMPLE_PATTERN(wm));
 
@@ -151,6 +157,21 @@ static inline void vfe_reg_update_clear(struct vfe_device *vfe,
 	camss_reg_update(vfe->camss, vfe->id, port_id, true);
 }
 
+static void vfe_addr_update(struct vfe_device *vfe, enum vfe_line_id line_id)
+{
+	int port_id = line_id;
+
+	camss_addr_update(vfe->camss, vfe->id, port_id, false);
+}
+
+static void vfe_addr_update_clear(struct vfe_device *vfe,
+				  enum vfe_line_id line_id)
+{
+	int port_id = line_id;
+
+	camss_addr_update(vfe->camss, vfe->id, port_id, true);
+}
+
 static const struct camss_video_ops vfe_video_ops_gen3 = {
 	.queue_buffer = vfe_queue_buffer_v2,
 	.flush_buffers = vfe_flush_buffers,
@@ -185,6 +206,7 @@ const struct vfe_gen3_cfg vfe_gen3_cfg_680 = {
 	.wm_base = 0x200,
 	.rdi_wm_full = 24,
 	.addr_shift = 0,
+	.lite_has_framedrop = true,
 };
 
 const struct vfe_gen3_cfg vfe_gen3_cfg_690 = {
@@ -195,6 +217,7 @@ const struct vfe_gen3_cfg vfe_gen3_cfg_690 = {
 	.rdi_wm_full = 0x10,
 	.addr_shift = 0,
 	.disable_ds = true,
+	.lite_has_framedrop = true,
 };
 
 const struct vfe_gen3_cfg vfe_gen3_cfg_780 = {
@@ -204,9 +227,40 @@ const struct vfe_gen3_cfg vfe_gen3_cfg_780 = {
 	.wm_base = 0x200,
 	.rdi_wm_full = 0x17,
 	.addr_shift = 8,
+	.lite_has_framedrop = true,
+};
+
+const struct vfe_gen3_cfg vfe_gen3_cfg_1080 = {
+	.bus_base_full = 0x1000,
+	.bus_base_lite = 0x800,
+	.test_bus_ctrl = 0x128,
+	.wm_base = 0x500,
+	.rdi_wm_full = 0x17,
+	.addr_shift = 8,
 };
 
 const struct vfe_hw_ops vfe_ops_gen3 = {
+	.global_reset = vfe_global_reset,
+	.hw_version = vfe_hw_version,
+	.isr = vfe_isr,
+	.pm_domain_off = vfe_pm_domain_off,
+	.pm_domain_on = vfe_pm_domain_on,
+	.reg_update = vfe_reg_update,
+	.reg_update_clear = vfe_reg_update_clear,
+	.subdev_init = vfe_subdev_init,
+	.vfe_disable = vfe_disable,
+	.vfe_enable = vfe_enable_v2,
+	.vfe_halt = vfe_halt,
+	.vfe_wm_start = vfe_wm_start,
+	.vfe_wm_stop = vfe_wm_stop,
+	.vfe_buf_done = vfe_buf_done,
+	.vfe_wm_update = vfe_wm_update,
+};
+
+/* VFEs splitting the address and register update commands */
+const struct vfe_hw_ops vfe_ops_split_aup = {
+	.addr_update = vfe_addr_update,
+	.addr_update_clear = vfe_addr_update_clear,
 	.global_reset = vfe_global_reset,
 	.hw_version = vfe_hw_version,
 	.isr = vfe_isr,
