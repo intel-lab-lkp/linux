@@ -66,6 +66,18 @@ u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec)
 				retval);
 			retval = U16_MAX;
 		}
+		if (node->tree->cnid == HFSPLUS_ATTR_CNID) {
+			u16 name_len = hfs_bnode_read_u16(node, recoff +
+				offsetof(struct hfsplus_attr_key, key_name.length));
+
+			if (name_len > HFSPLUS_ATTR_MAX_STRLEN ||
+			    retval != offsetof(struct hfsplus_attr_key,
+					       key_name.unicode) +
+				      name_len * sizeof(hfsplus_unichr)) {
+				pr_err("invalid attribute name length\n");
+				return U16_MAX;
+			}
+		}
 	}
 	return retval;
 }
