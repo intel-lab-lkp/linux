@@ -2226,7 +2226,7 @@ static int smcr_buf_map_link(struct smc_buf_desc *buf_desc, bool is_rmb,
 	/* SMC protocol depends on mapping to one DMA address only */
 	if (rc != nents) {
 		rc = -EAGAIN;
-		goto free_table;
+		goto buf_unmap;
 	}
 
 	buf_desc->is_dma_need_sync |=
