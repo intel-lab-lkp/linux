@@ -114,8 +114,15 @@ static DEFINE_SPINLOCK(ghes_notify_lock_irq);
 static void ghes_do_proc(struct ghes *ghes,
 			 const struct acpi_hest_generic_status *estatus)
 {
+	unsigned int recovery = 0;
+
+	if (IS_ENABLED(CONFIG_ACPI_APEI_MEMORY_FAILURE))
+		recovery |= GHES_CPER_RECOVER_MEMORY;
+	if (IS_ENABLED(CONFIG_ACPI_APEI_PCIEAER))
+		recovery |= GHES_CPER_RECOVER_PCIE;
+
 	ghes_cper_handle_status(ghes->dev, ghes->generic,
-				estatus, is_hest_sync_notify(ghes));
+				estatus, is_hest_sync_notify(ghes), recovery);
 }
 
 static void __ghes_panic(struct ghes *ghes,

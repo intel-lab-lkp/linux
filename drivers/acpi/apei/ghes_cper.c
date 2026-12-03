@@ -42,8 +42,10 @@
 #include <acpi/acpi_io.h>
 #include <acpi/ghes_cper.h>
 
+#ifdef CONFIG_ACPI_APEI
 #include <asm/fixmap.h>
 #include <asm/tlbflush.h>
+#endif
 
 #include "apei-internal.h"
 
@@ -169,12 +171,12 @@ out:
 	gen_pool_free(ghes_estatus_pool, (unsigned long)twcb, sizeof(*twcb));
 }
 
-static bool ghes_do_memory_failure(u64 physical_addr, int flags)
+static bool ghes_do_memory_failure(u64 physical_addr, int flags, bool recover)
 {
 	struct ghes_task_work *twcb;
 	unsigned long pfn;
 
-	if (!IS_ENABLED(CONFIG_ACPI_APEI_MEMORY_FAILURE))
+	if (!IS_ENABLED(CONFIG_MEMORY_FAILURE) || !recover)
 		return false;
 
 	pfn = PHYS_PFN(physical_addr);
@@ -196,7 +198,7 @@ static bool ghes_do_memory_failure(u64 physical_addr, int flags)
 }
 
 bool ghes_handle_memory_failure(struct acpi_hest_generic_data *gdata,
-				int sev, bool sync)
+				int sev, bool sync, bool recover)
 {
 	int flags = -1;
 	int sec_sev = ghes_severity(gdata->error_severity);
@@ -213,13 +215,14 @@ bool ghes_handle_memory_failure(struct acpi_hest_generic_data *gdata,
 		flags = sync ? MF_ACTION_REQUIRED : 0;
 
 	if (flags != -1)
-		return ghes_do_memory_failure(mem_err->physical_addr, flags);
+		return ghes_do_memory_failure(mem_err->physical_addr, flags,
+					      recover);
 
 	return false;
 }
 
 bool ghes_handle_arm_hw_error(struct acpi_hest_generic_data *gdata,
-			      int sev, bool sync)
+			      int sev, bool sync, bool recover)
 {
 	struct cper_sec_proc_arm *err = acpi_hest_get_payload(gdata);
 	int flags = sync ? MF_ACTION_REQUIRED : 0;
@@ -270,7 +273,8 @@ bool ghes_handle_arm_hw_error(struct acpi_hest_generic_data *gdata,
 		 * and don't filter out 'corrected' error here.
 		 */
 		if (is_cache && has_pa) {
-			queued |= ghes_do_memory_failure(err_info->physical_fault_addr, flags);
+			queued |= ghes_do_memory_failure(err_info->physical_fault_addr,
+						 flags, recover);
 			p += err_info->length;
 			continue;
 		}
@@ -304,10 +308,13 @@ bool ghes_handle_arm_hw_error(struct acpi_hest_generic_data *gdata,
  * GHES_SEV_PANIC does not make it to this handling since the kernel must
  *     panic.
  */
-void ghes_handle_aer(struct acpi_hest_generic_data *gdata)
+void ghes_handle_aer(struct acpi_hest_generic_data *gdata, bool recover)
 {
-#ifdef CONFIG_ACPI_APEI_PCIEAER
+#ifdef CONFIG_GHES_CPER_PCIEAER_HELPERS
 	struct cper_sec_pcie *pcie_err = acpi_hest_get_payload(gdata);
+
+	if (!recover)
+		return;
 
 	if (gdata->error_data_length < sizeof(*pcie_err))
 		return;
@@ -403,7 +410,7 @@ static u32 ghes_mem_err_min_len(u64 validation_bits)
 void ghes_cper_handle_status(struct device *dev,
 			     const struct acpi_hest_generic *generic,
 			     const struct acpi_hest_generic_status *estatus,
-			     bool sync)
+			     bool sync, unsigned int recovery)
 {
 	int sev, sec_sev;
 	struct acpi_hest_generic_data *gdata;
@@ -451,16 +458,23 @@ void ghes_cper_handle_status(struct device *dev,
 			atomic_notifier_call_chain(&ghes_report_chain, sev, mem_err);
 
 			arch_apei_report_mem_error(sev, mem_err);
-			queued |= ghes_handle_memory_failure(gdata, sev, sync);
+			queued |= ghes_handle_memory_failure(gdata, sev, sync,
+						     recovery & GHES_CPER_RECOVER_MEMORY);
 		} else if (guid_equal(sec_type, &CPER_SEC_PCIE)) {
-			ghes_handle_aer(gdata);
+			ghes_handle_aer(gdata,
+					recovery & GHES_CPER_RECOVER_PCIE);
 		} else if (guid_equal(sec_type, &CPER_SEC_PROC_ARM)) {
-			queued |= ghes_handle_arm_hw_error(gdata, sev, sync);
+			queued |= ghes_handle_arm_hw_error(gdata, sev, sync,
+						   recovery & GHES_CPER_RECOVER_MEMORY);
 		} else if (guid_equal(sec_type, &CPER_SEC_CXL_PROT_ERR)) {
-			struct cxl_cper_sec_prot_err *prot_err = acpi_hest_get_payload(gdata);
+			if (recovery & GHES_CPER_RECOVER_PCIE) {
+				struct cxl_cper_sec_prot_err *prot_err;
 
-			cxl_cper_post_prot_err(prot_err, gdata->error_severity,
-					       gdata->error_data_length);
+				prot_err = acpi_hest_get_payload(gdata);
+				cxl_cper_post_prot_err(prot_err,
+						       gdata->error_severity,
+						       gdata->error_data_length);
+			}
 		} else if (guid_equal(sec_type, &CPER_SEC_CXL_GEN_MEDIA_GUID)) {
 			struct cxl_cper_event_rec *rec = acpi_hest_get_payload(gdata);
 
@@ -868,7 +882,7 @@ struct work_struct *cxl_cper_prot_err_work;
 void cxl_cper_post_prot_err(struct cxl_cper_sec_prot_err *prot_err,
 			    int severity, u32 len)
 {
-#ifdef CONFIG_ACPI_APEI_PCIEAER
+#ifdef CONFIG_GHES_CPER_PCIEAER_HELPERS
 	struct cxl_cper_prot_err_work_data wd;
 
 	if (cxl_cper_sec_prot_err_valid(prot_err, len))

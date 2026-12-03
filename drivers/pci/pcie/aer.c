@@ -1014,7 +1014,7 @@ anfe:
 	}
 }
 
-#ifdef CONFIG_ACPI_APEI_PCIEAER
+#ifdef CONFIG_GHES_CPER_PCIEAER_HELPERS
 int cper_severity_to_aer(int cper_severity)
 {
 	switch (cper_severity) {
@@ -1343,7 +1343,7 @@ static void handle_error_source(struct pci_dev *dev, struct aer_err_info *info)
 	pci_aer_handle_error(dev, info);
 }
 
-#ifdef CONFIG_ACPI_APEI_PCIEAER
+#ifdef CONFIG_GHES_CPER_PCIEAER_HELPERS
 
 #define AER_RECOVER_RING_SIZE		16
 

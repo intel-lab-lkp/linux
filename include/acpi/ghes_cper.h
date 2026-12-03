@@ -16,13 +16,17 @@
 #ifndef ACPI_APEI_GHES_CPER_H
 #define ACPI_APEI_GHES_CPER_H
 
+#include <linux/bits.h>
 #include <linux/device.h>
 #include <linux/notifier.h>
 #include <linux/workqueue.h>
 
 #include <acpi/ghes.h>
-#include <asm/fixmap.h>
 #include <cxl/event.h>
+
+#ifdef CONFIG_ACPI_APEI
+#include <asm/fixmap.h>
+#endif
 
 #define GHES_PFX	"GHES: "
 
@@ -39,6 +43,11 @@
 #define GHES_ESTATUS_IN_CACHE_MAX_NSEC	10000000000ULL
 /* Prevent too many caches are allocated because of RCU */
 #define GHES_ESTATUS_CACHE_ALLOCED_MAX	(GHES_ESTATUS_CACHES_SIZE * 3 / 2)
+
+enum ghes_cper_recovery {
+	GHES_CPER_RECOVER_MEMORY = BIT(0),
+	GHES_CPER_RECOVER_PCIE = BIT(1),
+};
 
 #define GHES_ESTATUS_CACHE_LEN(estatus_len)			\
 	(sizeof(struct ghes_estatus_cache) + (estatus_len))
@@ -108,14 +117,18 @@ void ghes_clear_estatus(struct ghes *ghes,
 int ghes_estatus_cached(struct acpi_hest_generic_status *estatus);
 void ghes_estatus_cache_add(struct acpi_hest_generic *generic,
 			    struct acpi_hest_generic_status *estatus);
+int ghes_register_vendor_record_notifier(struct notifier_block *nb);
+void ghes_unregister_vendor_record_notifier(struct notifier_block *nb);
+int devm_ghes_register_vendor_record_notifier(struct device *dev,
+					      struct notifier_block *nb);
 void ghes_defer_non_standard_event(struct acpi_hest_generic_data *gdata,
 				   int sev);
 int ghes_severity(int severity);
 bool ghes_handle_memory_failure(struct acpi_hest_generic_data *gdata,
-				int sev, bool sync);
+				int sev, bool sync, bool recover);
 bool ghes_handle_arm_hw_error(struct acpi_hest_generic_data *gdata,
-			      int sev, bool sync);
-void ghes_handle_aer(struct acpi_hest_generic_data *gdata);
+			      int sev, bool sync, bool recover);
+void ghes_handle_aer(struct acpi_hest_generic_data *gdata, bool recover);
 void ghes_log_hwerr(int sev, guid_t *sec_type);
 void __ghes_print_estatus(const char *pfx,
 			  const struct acpi_hest_generic *generic,
@@ -126,7 +139,7 @@ int ghes_print_estatus(const char *pfx,
 void ghes_cper_handle_status(struct device *dev,
 			     const struct acpi_hest_generic *generic,
 			     const struct acpi_hest_generic_status *estatus,
-			     bool sync);
+			     bool sync, unsigned int recovery);
 void cxl_cper_post_prot_err(struct cxl_cper_sec_prot_err *prot_err,
 			    int severity, u32 len);
 void cxl_cper_register_prot_err_work(struct work_struct *work);

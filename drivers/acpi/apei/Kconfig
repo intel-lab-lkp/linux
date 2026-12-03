@@ -38,6 +38,7 @@ config ACPI_APEI_GHES
 config ACPI_APEI_PCIEAER
 	bool "APEI PCIe AER logging/recovering support"
 	depends on ACPI_APEI && PCIEAER
+	select GHES_CPER_PCIEAER_HELPERS
 	help
 	  PCIe AER errors may be reported via APEI firmware first mode.
 	  Turn on this option to enable the corresponding support.
