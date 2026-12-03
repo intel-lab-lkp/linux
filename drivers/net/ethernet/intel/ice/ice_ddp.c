@@ -2204,6 +2204,7 @@ enum ice_ddp_state ice_init_pkg(struct ice_hw *hw, u8 *buf, u32 len)
 	enum ice_ddp_state state;
 	struct ice_pkg_hdr *pkg;
 	struct ice_seg *seg;
+	u16 i;
 
 	if (!buf || !len)
 		return ICE_DDP_PKG_ERR;
@@ -2234,7 +2235,14 @@ enum ice_ddp_state ice_init_pkg(struct ice_hw *hw, u8 *buf, u32 len)
 		return state;
 
 	/* initialize package hints and then download package */
-	ice_init_pkg_hints(hw, seg);
+	if (hw->seg != seg) {
+		ice_init_pkg_hints(hw, seg);
+	} else {
+		mutex_lock(&hw->tnl_lock);
+		for (i = 0; i < hw->tnl.count; i++)
+			hw->tnl.tbl[i].port = 0;
+		mutex_unlock(&hw->tnl_lock);
+	}
 	state = ice_download_pkg(hw, pkg, seg);
 	if (state == ICE_DDP_PKG_ALREADY_LOADED) {
 		ice_debug(hw, ICE_DBG_INIT,
