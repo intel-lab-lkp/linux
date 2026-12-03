@@ -6326,19 +6326,6 @@ long mem_cgroup_get_folio_swap_margin(const struct folio *folio)
 	return margin;
 }
 
-/**
- * mem_cgroup_can_swap - can @memcg swap out at least @nr_pages more pages?
- * @memcg: the memcg to query
- * @nr_pages: the number of pages the caller wants to swap out
- *
- * Return: true if @memcg can swap out at least @nr_pages more pages.
- */
-bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages)
-{
-	return mem_cgroup_can_vswap(memcg) ||
-	       mem_cgroup_get_nr_swap_pages(memcg) >= nr_pages;
-}
-
 bool mem_cgroup_swap_full(const struct folio *folio)
 {
 	struct mem_cgroup *memcg;

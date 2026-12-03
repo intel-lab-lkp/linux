@@ -1217,9 +1217,6 @@ err:
 * shrinker functions
 **********************************/
 /*
- * With vswap disabled, all zswap entries use directly mapped physical swap
- * entries. With vswap enabled, such entries are rare.
- *
  * A zswap-backed vswap entry needs physical swap capacity for writeback
  * and cgroup swap margin where applicable. @memcg may be NULL to check
  * device capacity alone.

@@ -29,6 +29,8 @@ enum vswap_backing_type {
 #include "swap_table.h"
 DECLARE_STATIC_KEY_FALSE(vswap_key);
 
+long vswap_capacity_in_pages(void);
+
 /*
  * Only true once vswap_init() has published vswap_si, so callers never
  * see the device half built.
@@ -371,6 +373,11 @@ static inline void vswap_cluster_free_vtable(struct swap_cluster_info *ci)
 }
 
 #else /* !CONFIG_SWAP */
+
+static inline long vswap_capacity_in_pages(void)
+{
+	return 0;
+}
 
 static inline bool vswap_is_enabled(void)
 {

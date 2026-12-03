@@ -370,7 +370,7 @@ extern void __meminit kswapd_stop(int nid);
 bool current_is_kswapd(void);
 
 #ifdef CONFIG_SWAP
-bool mem_cgroup_can_vswap(struct mem_cgroup *memcg);
+bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages);
 unsigned long vswap_usage_in_pages(void);
 
 int add_swap_extent(struct swap_info_struct *sis, unsigned long start_page,
@@ -451,7 +451,7 @@ static inline void put_swap_device(struct swap_info_struct *si)
 
 #else /* CONFIG_SWAP */
 static inline void swap_writeback_dropbehind_folio(struct folio *folio) {}
-static inline bool mem_cgroup_can_vswap(struct mem_cgroup *memcg)
+static inline bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages)
 {
 	return false;
 }
@@ -591,7 +591,6 @@ static inline void mem_cgroup_swap_put(unsigned short id,
 
 long mem_cgroup_get_folio_swap_margin(const struct folio *folio);
 long mem_cgroup_get_nr_swap_pages(const struct mem_cgroup *memcg);
-bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages);
 bool mem_cgroup_swap_full(const struct folio *folio);
 #else
 static inline unsigned short mem_cgroup_swap_get(struct folio *folio)
@@ -632,11 +631,6 @@ static inline long mem_cgroup_get_folio_swap_margin(const struct folio *folio)
 static inline long mem_cgroup_get_nr_swap_pages(const struct mem_cgroup *memcg)
 {
 	return get_nr_swap_pages();
-}
-
-static inline bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages)
-{
-	return mem_cgroup_can_vswap(memcg) || get_nr_swap_pages() >= nr_pages;
 }
 
 static inline bool mem_cgroup_swap_full(const struct folio *folio)

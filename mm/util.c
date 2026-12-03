@@ -924,7 +924,7 @@ unsigned long vm_commit_limit(void)
 	else
 		allowed = ((totalram_pages() - hugetlb_total_pages())
 			   * sysctl_overcommit_ratio / 100);
-	allowed += total_swap_pages;
+	allowed += min(total_swap_pages, vswap_capacity_in_pages());
 
 	return allowed;
 }
@@ -953,6 +953,23 @@ unsigned long vm_memory_committed(void)
 	return percpu_counter_sum_positive(&vm_committed_as);
 }
 EXPORT_SYMBOL_GPL(vm_memory_committed);
+
+static long vm_overcommit_guess_limit(void)
+{
+	long capacity = vswap_capacity_in_pages();
+	long swap_pages = total_swap_pages;
+
+	/*
+	 * With no physical swap the bound
+	 * would collapse to RAM alone even though zswap can absorb
+	 * more. Compression swap is backed by memory, so budget a 3x
+	 * compression ratio, typical of most workloads. Anything that
+	 * compresses better can use OVERCOMMIT_ALWAYS.
+	 */
+	if (capacity && zswap_is_enabled())
+		swap_pages += 2 * totalram_pages();
+	return totalram_pages() + min(swap_pages, capacity);
+}
 
 /*
  * Check that a process has enough memory to allocate a new virtual
@@ -984,17 +1001,7 @@ int __vm_enough_memory(const struct mm_struct *mm, long pages, int cap_sys_admin
 		return 0;
 
 	if (sysctl_overcommit_memory == OVERCOMMIT_GUESS) {
-		allowed = totalram_pages() + total_swap_pages;
-		/*
-		 * Vswap is in neither term, so with no swapfile the bound
-		 * would collapse to RAM alone even though zswap can absorb
-		 * more. Compression swap is backed by memory, so budget a 3x
-		 * compression ratio, typical of most workloads. Anything that
-		 * compresses better can use OVERCOMMIT_ALWAYS.
-		 */
-		if (vswap_is_enabled() && zswap_is_enabled())
-			allowed += 2 * totalram_pages();
-		if (pages > allowed)
+		if (pages > vm_overcommit_guess_limit())
 			goto error;
 		return 0;
 	}

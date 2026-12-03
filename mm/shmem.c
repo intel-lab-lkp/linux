@@ -1914,8 +1914,7 @@ int shmem_writeout(struct swap_io_ctx *ctx, struct folio *folio,
 	if ((info->flags & SHMEM_F_LOCKED) || sbinfo->noswap)
 		goto redirty;
 
-	/* vswap doesn't contribute to total_swap_pages */
-	if (!total_swap_pages && !(vswap_is_enabled() && zswap_is_enabled()))
+	if (!vswap_is_enabled() || (!total_swap_pages && !zswap_is_enabled()))
 		goto redirty;
 
 	/*
@@ -2609,10 +2608,12 @@ static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 	/* Look it up and read it in.. */
 	folio = swap_cache_get_folio(swap);
 	if (!folio) {
-		if (vswap_unuse || data_race(si->flags & SWP_SYNCHRONOUS_IO)) {
-			/* Direct swapin skipping swap cache & readahead */
+		if (vswap_unuse ||
+		    swap_entry_backend_has_flag(si, swap, SWP_SYNCHRONOUS_IO)) {
 			folio = shmem_swap_alloc_folio(inode, vmf, index,
-						       swap, vswap_unuse ? 0 : order, gfp);
+						       swap,
+						       vswap_unuse ? 0 : order,
+						       gfp);
 		} else {
 			/* Cached swapin only supports order 0 folio */
 			folio = shmem_swapin_cluster(swap, gfp, info, index);

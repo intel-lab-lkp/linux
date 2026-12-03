@@ -2062,25 +2062,37 @@ failed:
 	return err;
 }
 
-bool mem_cgroup_can_vswap(struct mem_cgroup *memcg)
+/**
+ * mem_cgroup_can_swap - check backing headroom for ordinary swapout
+ * @memcg: the cgroup to query, or NULL for global reclaim
+ * @nr_pages: the number of pages the caller wants to swap out
+ *
+ * Return: true if compression or physical capacity and quota permit swapout.
+ */
+bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages)
 {
-	return vswap_is_enabled() && zswap_is_enabled() &&
-	       (!memcg || mem_cgroup_may_zswap(memcg, false));
+	long nr_swap_pages;
+
+	if (!vswap_is_enabled())
+		return false;
+
+	if (zswap_is_enabled() &&
+	    (!memcg || mem_cgroup_may_zswap(memcg, false)))
+		return true;
+
+	nr_swap_pages = memcg ? mem_cgroup_get_nr_swap_pages(memcg) :
+			       get_nr_swap_pages();
+	return nr_swap_pages >= nr_pages;
 }
 
-static bool folio_may_vswap(struct folio *folio)
+static bool folio_may_zswap(struct folio *folio)
 {
 	struct obj_cgroup *objcg;
 	bool may_zswap;
 
-	if (!vswap_is_enabled() || !zswap_is_enabled())
+	if (!zswap_is_enabled())
 		return false;
 
-	/*
-	 * If zswap will not take the folio, writeout has to find a physical
-	 * slot anyway. We are just incurring indirection overhead
-	 * unnecessarily.
-	 */
 	objcg = get_obj_cgroup_from_folio(folio);
 	may_zswap = !objcg || obj_cgroup_may_zswap(objcg);
 	if (objcg)
@@ -2193,12 +2205,14 @@ int folio_alloc_swap(struct folio *folio)
 	unsigned int order = folio_order(folio);
 	unsigned short memcg_id;
 	unsigned int size = 1 << order;
-	bool may_vswap;
+	bool may_zswap;
 
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 	VM_BUG_ON_FOLIO(!folio_test_uptodate(folio), folio);
 
-	may_vswap = folio_may_vswap(folio);
+	if (!vswap_is_enabled())
+		return -ENOSPC;
+	may_zswap = folio_may_zswap(folio);
 
 	if (order) {
 		/*
@@ -2218,8 +2232,7 @@ int folio_alloc_swap(struct folio *folio)
 		}
 	}
 
-	if (!may_vswap || !vswap_alloc(folio))
-		folio_alloc_phys_swap(folio);
+	vswap_alloc(folio);
 
 	/*
 	 * Need to call this even if allocation failed, for MEMCG_SWAP_FAIL.
@@ -2227,27 +2240,25 @@ int folio_alloc_swap(struct folio *folio)
 	 * folio_realloc_swap() charges it once backing is allocated.
 	 */
 	memcg_id = mem_cgroup_swap_get(folio);
-	if (memcg_id) {
-		if (!is_vswap_entry(folio->swap) &&
-		    unlikely(mem_cgroup_swap_charge(memcg_id, size))) {
-			mem_cgroup_swap_put(memcg_id, size, false);
-			swap_cache_del_folio(folio);
-		} else {
-			mem_cgroup_swap_record(folio, memcg_id);
-		}
-	}
+	if (memcg_id)
+		mem_cgroup_swap_record(folio, memcg_id);
 
 	if (unlikely(!folio_test_swapcache(folio)))
 		goto failed;
 
+	/* Reserve disk-only backing here so large allocation failures can split. */
+	if (!may_zswap && !folio_realloc_swap(folio).val) {
+		swap_cache_del_folio(folio);
+		goto failed;
+	}
+
 	return 0;
 
 failed:
-	if (get_nr_swap_pages() <= 0 && !may_vswap)
+	if (!may_zswap && get_nr_swap_pages() <= 0)
 		return -ENOSPC;
-	if (!may_vswap && mem_cgroup_get_folio_swap_margin(folio) <= 0)
+	if (!may_zswap && mem_cgroup_get_folio_swap_margin(folio) <= 0)
 		return -ENOMEM;
-
 	return order ? -E2BIG : -ENOMEM;
 }
 
@@ -4054,6 +4065,24 @@ static void flush_percpu_swap_cluster(struct swap_info_struct *si)
 }
 
 
+static int swapoff_check_commit(struct swap_info_struct *si)
+{
+	long capacity = vswap_capacity_in_pages();
+	long pages;
+	int ret;
+
+	if (!capacity)
+		return 0;
+	pages = min(total_swap_pages, capacity) -
+		min(total_swap_pages - (long)si->pages, capacity);
+	if (!pages)
+		return 0;
+	ret = security_vm_enough_memory_mm(current->mm, pages);
+	if (!ret)
+		vm_unacct_memory(pages);
+	return ret;
+}
+
 SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
 {
 	struct swap_info_struct *p = NULL;
@@ -4097,10 +4126,8 @@ SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
 		goto out_dput;
 	}
 
-	if (!security_vm_enough_memory_mm(current->mm, p->pages))
-		vm_unacct_memory(p->pages);
-	else {
-		err = -ENOMEM;
+	err = swapoff_check_commit(p);
+	if (err) {
 		spin_unlock(&swap_lock);
 		goto out_dput;
 	}
@@ -4978,16 +5005,19 @@ subsys_initcall(swapfile_init);
 struct swap_info_struct *vswap_si;
 DEFINE_STATIC_KEY_FALSE(vswap_key);
 
-static bool vswap_enabled_early __initdata = IS_ENABLED(CONFIG_VSWAP_DEFAULT_ON);
-
-static int __init early_vswap(char *buf)
-{
-	return kstrtobool(buf, &vswap_enabled_early);
-}
-early_param("vswap", early_vswap);
-
 /* vswap does no IO on its own. */
 static const struct swap_ops vswap_ops = { };
+
+long vswap_capacity_in_pages(void)
+{
+	struct swap_info_struct *si;
+
+	if (!vswap_is_enabled())
+		return 0;
+	/* Pairs with publication in vswap_init(), before allocation is enabled. */
+	si = smp_load_acquire(&vswap_si);
+	return si->pages;
+}
 
 unsigned long vswap_usage_in_pages(void)
 {
@@ -5016,12 +5046,9 @@ static int __init vswap_init(void)
 	unsigned long maxpages;
 	int err;
 
-	if (!vswap_enabled_early)
-		return 0;
-
 	si = alloc_swap_info();
 	if (IS_ERR(si)) {
-		pr_warn("vswap: alloc_swap_info failed (%ld); vswap disabled, swapout falls back to direct physical swap\n",
+		pr_warn("vswap: alloc_swap_info failed (%ld); ordinary swapping is disabled\n",
 			PTR_ERR(si));
 		return 0;
 	}
@@ -5055,7 +5082,7 @@ static int __init vswap_init(void)
 	enable_swap_info(si);
 	mutex_unlock(&swapon_mutex);
 
-	vswap_si = si;
+	smp_store_release(&vswap_si, si);
 
 	root = debugfs_create_dir("vswap", NULL);
 	debugfs_create_file("used", 0444, root, NULL, &vswap_used_fops);
@@ -5069,7 +5096,7 @@ static int __init vswap_init(void)
 	return 0;
 
 fail:
-	pr_warn("vswap: setup_swap_clusters_info failed (%d); vswap disabled, swapout falls back to direct physical swap\n",
+	pr_warn("vswap: setup_swap_clusters_info failed (%d); ordinary swapping is disabled\n",
 		err);
 	spin_lock(&swap_lock);
 	si->flags = 0;
