@@ -765,8 +765,14 @@ static int omap_i2c_xfer_msg(struct i2c_adapter *adap,
 		return -ETIMEDOUT;
 	}
 
-	if (likely(!omap->cmd_err))
-		return 0;
+	if (likely(!omap->cmd_err)) {
+		if (likely(!omap->buf_len))
+			return 0;
+
+		dev_err(omap->dev, "Transfer ended %zu bytes short\n",
+			omap->buf_len);
+		omap->cmd_err |= OMAP_I2C_CMD_ERR_RESET;
+	}
 
 	/* We have an error */
 	if (omap->cmd_err & (OMAP_I2C_STAT_ROVR | OMAP_I2C_STAT_XUDF |
@@ -1012,12 +1018,26 @@ static int errata_omap3_i462(struct omap_i2c_dev *omap)
 	return 0;
 }
 
-static void omap_i2c_receive_data(struct omap_i2c_dev *omap, u8 num_bytes,
-		bool is_rdr)
+/* The controller wants to move more data than the message has */
+static int omap_i2c_data_mismatch(struct omap_i2c_dev *omap)
+{
+	dev_err(omap->dev, "%s beyond the end of the message\n",
+		omap->receiver ? "Receiving" : "Transmitting");
+	omap_i2c_disable_irqs(omap);
+	omap->cmd_err |= OMAP_I2C_CMD_ERR_RESET;
+
+	return -EIO;
+}
+
+static int omap_i2c_receive_data(struct omap_i2c_dev *omap, u8 num_bytes,
+				 bool is_rdr)
 {
 	u16		w;
 
 	while (num_bytes--) {
+		if (!omap->buf_len)
+			return omap_i2c_data_mismatch(omap);
+
 		w = omap_i2c_read_reg(omap, OMAP_I2C_DATA_REG);
 		*omap->buf++ = w;
 		omap->buf_len--;
@@ -1026,11 +1046,14 @@ static void omap_i2c_receive_data(struct omap_i2c_dev *omap, u8 num_bytes,
 		 * Data reg in 2430, omap3 and
 		 * omap4 is 8 bit wide
 		 */
-		if (omap->flags & OMAP_I2C_FLAG_16BIT_DATA_REG) {
+		if ((omap->flags & OMAP_I2C_FLAG_16BIT_DATA_REG) &&
+		    omap->buf_len) {
 			*omap->buf++ = w >> 8;
 			omap->buf_len--;
 		}
 	}
+
+	return 0;
 }
 
 static int omap_i2c_transmit_data(struct omap_i2c_dev *omap, u8 num_bytes,
@@ -1039,6 +1062,9 @@ static int omap_i2c_transmit_data(struct omap_i2c_dev *omap, u8 num_bytes,
 	u16		w;
 
 	while (num_bytes--) {
+		if (!omap->buf_len)
+			return omap_i2c_data_mismatch(omap);
+
 		w = *omap->buf++;
 		omap->buf_len--;
 
@@ -1046,7 +1072,8 @@ static int omap_i2c_transmit_data(struct omap_i2c_dev *omap, u8 num_bytes,
 		 * Data reg in 2430, omap3 and
 		 * omap4 is 8 bit wide
 		 */
-		if (omap->flags & OMAP_I2C_FLAG_16BIT_DATA_REG) {
+		if ((omap->flags & OMAP_I2C_FLAG_16BIT_DATA_REG) &&
+		    omap->buf_len) {
 			w |= *omap->buf++ << 8;
 			omap->buf_len--;
 		}
@@ -1153,28 +1180,35 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 
 		if (stat & OMAP_I2C_STAT_RDR) {
 			u8 num_bytes = 1;
+			int ret;
 
-			if (omap->fifo_size)
-				num_bytes = omap->buf_len;
-
-			if (omap->errata & I2C_OMAP_ERRATA_I207) {
+			if (omap->errata & I2C_OMAP_ERRATA_I207)
 				i2c_omap_errata_i207(omap, stat);
+
+			/* Drain what is in the FIFO, not what we expect */
+			if (omap->fifo_size)
 				num_bytes = (omap_i2c_read_reg(omap,
 					OMAP_I2C_BUFSTAT_REG) >> 8) & 0x3F;
-			}
 
-			omap_i2c_receive_data(omap, num_bytes, true);
+			ret = omap_i2c_receive_data(omap, num_bytes, true);
+			if (ret < 0)
+				break;
+
 			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_RDR);
 			continue;
 		}
 
 		if (stat & OMAP_I2C_STAT_RRDY) {
 			u8 num_bytes = 1;
+			int ret;
 
 			if (omap->threshold)
 				num_bytes = omap->threshold;
 
-			omap_i2c_receive_data(omap, num_bytes, false);
+			ret = omap_i2c_receive_data(omap, num_bytes, false);
+			if (ret < 0)
+				break;
+
 			omap_i2c_ack_stat(omap, OMAP_I2C_STAT_RRDY);
 			continue;
 		}
