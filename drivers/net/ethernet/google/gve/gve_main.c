@@ -1868,7 +1868,8 @@ static int gve_xdp(struct net_device *dev, struct netdev_bpf *xdp)
 		if (!xdp->xsk.pool)
 			return gve_xsk_pool_disable(dev, xdp->xsk.queue_id);
 
-		err = gve_verify_xdp_configuration(dev, xdp->extack);
+		/* xdp->extack is only valid for XDP_SETUP_PROG */
+		err = gve_verify_xdp_configuration(dev, NULL);
 		if (err)
 			return err;
 		return gve_xsk_pool_enable(dev, xdp->xsk.pool,
