@@ -1332,8 +1332,6 @@ static int check_export(const struct path *path, int *flags, unsigned char *uuid
 	return 0;
 }
 
-#ifdef CONFIG_NFSD_V4
-
 static int
 fsloc_parse(char **mesg, char *buf, struct nfsd4_fs_locations *fsloc)
 {
@@ -1427,13 +1425,6 @@ static int secinfo_parse(char **mesg, char *buf, struct svc_export *exp)
 	exp->ex_nflavors = listsize;
 	return 0;
 }
-
-#else /* CONFIG_NFSD_V4 */
-static inline int
-fsloc_parse(char **mesg, char *buf, struct nfsd4_fs_locations *fsloc){return 0;}
-static inline int
-secinfo_parse(char **mesg, char *buf, struct svc_export *exp) { return 0; }
-#endif
 
 static int xprtsec_parse(char **mesg, char *buf, struct svc_export *exp)
 {
