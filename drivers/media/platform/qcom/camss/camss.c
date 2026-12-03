@@ -4779,7 +4779,8 @@ static const struct camss_subdev_resources vfe_res_x1e80100[] = {
 		.vfe = {
 			.line_num = 4,
 			.pd_name = "ife0",
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -4803,7 +4804,8 @@ static const struct camss_subdev_resources vfe_res_x1e80100[] = {
 		.vfe = {
 			.line_num = 4,
 			.pd_name = "ife1",
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -4826,7 +4828,8 @@ static const struct camss_subdev_resources vfe_res_x1e80100[] = {
 		.vfe = {
 			.is_lite = true,
 			.line_num = 4,
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -4849,7 +4852,8 @@ static const struct camss_subdev_resources vfe_res_x1e80100[] = {
 		.vfe = {
 			.is_lite = true,
 			.line_num = 4,
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -4973,7 +4977,8 @@ static const struct camss_subdev_resources vfe_res_x1p42100[] = {
 		.vfe = {
 			.line_num = 3,
 			.pd_name = "ife0",
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -4994,7 +4999,8 @@ static const struct camss_subdev_resources vfe_res_x1p42100[] = {
 		.vfe = {
 			.is_lite = true,
 			.line_num = 4,
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},
@@ -5015,7 +5021,8 @@ static const struct camss_subdev_resources vfe_res_x1p42100[] = {
 		.vfe = {
 			.is_lite = true,
 			.line_num = 4,
-			.hw_ops = &vfe_ops_680,
+			.hw_ops = &vfe_ops_gen3,
+			.gen3_cfg = &vfe_gen3_cfg_680,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		},

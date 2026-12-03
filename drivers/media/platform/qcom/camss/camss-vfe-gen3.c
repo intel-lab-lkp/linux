@@ -46,10 +46,12 @@ struct vfe_gen3_cfg {
  * Bus client mapping:
  *
  * Full VFE:
+ * VFE_680: 24 = RDI0, 25 = RDI1, 26 = RDI2
  * VFE_690: 16 = RDI0, 17 = RDI1, 18 = RDI2
  * VFE_780: 23 = RDI0, 24 = RDI1, 25 = RDI2
  *
  * VFE LITE:
+ * VFE_680 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3
  * VFE_690 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4, 5 = RDI5
  * VFE_780 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4
  */
@@ -175,6 +177,15 @@ static int vfe_halt(struct vfe_device *vfe)
 	/* rely on vfe_disable_output() to stop the VFE */
 	return 0;
 }
+
+const struct vfe_gen3_cfg vfe_gen3_cfg_680 = {
+	.bus_base_full = 0xC00,
+	.bus_base_lite = 0x200,
+	.test_bus_ctrl = 0xDC,
+	.wm_base = 0x200,
+	.rdi_wm_full = 24,
+	.addr_shift = 0,
+};
 
 const struct vfe_gen3_cfg vfe_gen3_cfg_690 = {
 	.bus_base_full = 0x400,
