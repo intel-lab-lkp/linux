@@ -81,7 +81,7 @@ macro_rules! impl_safe_as {
             /// ```
             #[inline]
             pub const fn [<$from _as_ $into>](value: $from) -> $into {
-                $crate::static_assert!(size_of::<$into>() >= size_of::<$from>());
+                static_assert!(size_of::<$into>() >= size_of::<$from>());
 
                 value as $into
             }
@@ -217,10 +217,10 @@ macro_rules! impl_const_into {
             #[inline]
             pub const fn [<$from _into_ $into>]<const N: $from>() -> $into {
                 // Make sure that the target type is smaller than the source one.
-                $crate::static_assert!($from::BITS >= $into::BITS);
+                static_assert!($from::BITS >= $into::BITS);
                 // CAST: we statically enforced above that `$from` is larger than `$into`, so the
                 // `as` conversion will be lossless.
-                $crate::const_assert!(N >= $into::MIN as $from && N <= $into::MAX as $from);
+                const_assert!(N >= $into::MIN as $from && N <= $into::MAX as $from);
 
                 N as $into
             }
