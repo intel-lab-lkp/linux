@@ -1909,11 +1909,11 @@ invalidate:
  * update_prstate(). An error code may be returned and the caller will check
  * for error.
  *
- * The partcmd_update command is used by update_cpumasks_hier() with newmask
- * NULL and update_cpumask() with newmask set. The partcmd_invalidate is used
- * by update_cpumask() with NULL newmask. In both cases, the callers won't
- * check for error and so partition_root_state and prs_err will be updated
- * directly.
+ * The partcmd_update command is used by update_cpumasks_hier() and
+ * update_prstate() with newmask NULL and update_cpumask() with newmask set.
+ * The partcmd_invalidate is used by update_cpumask() with NULL newmask. In
+ * both cases, the callers won't check for error and so partition_root_state
+ * and prs_err will be updated directly.
  */
 static int update_parent_effective_cpumask(struct cpuset *cs, int cmd,
 					   struct cpumask *newmask,
@@ -2081,6 +2081,7 @@ static int update_parent_effective_cpumask(struct cpuset *cs, int cmd,
 		 * This can be called from:
 		 * 1) update_cpumasks_hier()
 		 * 2) cpuset_hotplug_update_tasks()
+		 * 3) update_prstate()
 		 *
 		 * Check to see if it can be transitioned from valid to
 		 * invalid partition or vice versa.
@@ -2213,9 +2214,8 @@ write_error:
 	}
 
 	/*
-	 * For partcmd_update without newmask, it is being called from
-	 * cpuset_handle_hotplug(). Update the load balance flag and
-	 * scheduling domain accordingly.
+	 * For partcmd_update without newmask, update the load balance flag
+	 * and scheduling domain accordingly.
 	 */
 	if ((cmd == partcmd_update) && !newmask)
 		update_partition_sd_lb(cs, old_prs);
@@ -3008,8 +3008,9 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 				 ? PRS_ROOT : parent->partition_root_state;
 
 		/*
-		 * A change in load balance state only, no change in cpumasks.
-		 * Need to update isolated_cpus.
+		 * A change in load balance state. Need to update isolated_cpus.
+		 * The cpumasks change only if a sibling has released exclusive
+		 * CPUs, see below.
 		 */
 		if (prstate_housekeeping_conflict(new_prs, parent_prs,
 						  cs->effective_xcpus, NULL))
@@ -3076,6 +3077,26 @@ out:
 	else if (isolcpus_updated)
 		isolated_cpus_update(new_prs, tmpmask.new_cpus);
 	spin_unlock_irq(&callback_lock);
+
+	/*
+	 * A sibling may have released exclusive CPUs since cs became a
+	 * partition. update_cpumasks_hier() recomputes the effective CPUs of
+	 * cs and would include them, so take them from the parent, or from
+	 * the top cpuset for a remote partition, first. This has to come
+	 * after the new partition state is set so that the new CPUs are
+	 * accounted with it. If the CPUs can't be given, cs becomes invalid.
+	 */
+	if (isolcpus_updated) {
+		if (is_remote_partition(cs)) {
+			compute_excpus(cs, tmpmask.new_cpus);
+			if (!cpumask_equal(cs->effective_xcpus, tmpmask.new_cpus))
+				remote_cpus_update(cs, NULL, tmpmask.new_cpus,
+						   &tmpmask);
+		} else {
+			update_parent_effective_cpumask(cs, partcmd_update,
+							NULL, &tmpmask);
+		}
+	}
 
 	/* Force update if partition is disabled & update effective_xcpus */
 	update_cpumasks_hier(cs, &tmpmask, disable_partition);
