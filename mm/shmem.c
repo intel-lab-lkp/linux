@@ -2574,7 +2574,6 @@ static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 	struct folio *folio = NULL;
 	int error, nr_pages, order;
 	pgoff_t offset;
-	bool vswap_unuse;
 
 	VM_BUG_ON(!*foliop || !xa_is_value(*foliop));
 	index_entry = radix_to_swp_entry(*foliop);
@@ -2603,16 +2602,15 @@ static int shmem_swapin_folio(struct inode *inode, pgoff_t index,
 		swap = swp_entry(swp_type(swap), swp_offset(swap) + offset);
 	}
 	target_swap = swap;
-	vswap_unuse = swapoff_type >= 0 && swap_is_vswap(si);
 
 	/* Look it up and read it in.. */
 	folio = swap_cache_get_folio(swap);
 	if (!folio) {
-		if (vswap_unuse ||
-		    swap_entry_backend_has_flag(si, swap, SWP_SYNCHRONOUS_IO)) {
+		if (swapoff_type >= 0 ||
+		    swap_entry_backend_has_flag(swap, SWP_SYNCHRONOUS_IO)) {
 			folio = shmem_swap_alloc_folio(inode, vmf, index,
 						       swap,
-						       vswap_unuse ? 0 : order,
+						       swapoff_type >= 0 ? 0 : order,
 						       gfp);
 		} else {
 			/* Cached swapin only supports order 0 folio */

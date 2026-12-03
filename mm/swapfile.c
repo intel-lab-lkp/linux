@@ -482,7 +482,7 @@ static void swap_cluster_free_table(struct swap_cluster_info *ci)
  * physical bad-slot setup passes NULL because the device is not published.
  */
 static int swap_cluster_alloc_table(struct swap_info_struct *si,
-				    struct swap_cluster_info *ci, bool direct,
+				    struct swap_cluster_info *ci,
 				    gfp_t gfp, bool locked)
 {
 	struct swap_table *table = NULL;
@@ -507,19 +507,8 @@ static int swap_cluster_alloc_table(struct swap_info_struct *si,
 		goto lock;
 
 #ifdef CONFIG_MEMCG
-	/*
-	 * Backing-only clusters keep quota owners on the virtual cluster.
-	 * Physical owner metadata is prepared on demand for direct use
-	 * and physical-slot statistics.
-	 */
-	if ((!vswap_is_enabled() || vswap || direct) &&
-	    !mem_cgroup_disabled()) {
-		gfp_t memcg_gfp = gfp;
-
-		if (direct && !vswap)
-			memcg_gfp &= ~__GFP_NOMEMALLOC;
-
-		memcg_table = kzalloc_obj(*ci->memcg_table, memcg_gfp);
+	if (vswap && !mem_cgroup_disabled()) {
+		memcg_table = kzalloc_obj(*ci->memcg_table, gfp);
 		if (!memcg_table)
 			goto lock;
 	}
@@ -614,7 +603,7 @@ static void swap_cluster_assert_empty(struct swap_cluster_info *ci,
  */
 static struct swap_cluster_info *
 swap_cluster_populate(struct swap_info_struct *si,
-			 struct swap_cluster_info *ci, bool direct)
+			 struct swap_cluster_info *ci)
 {
 	int ret;
 
@@ -629,7 +618,7 @@ swap_cluster_populate(struct swap_info_struct *si,
 		lockdep_assert_held(&si->global_cluster_lock);
 	lockdep_assert_held(&ci->lock);
 
-	if (!swap_cluster_alloc_table(si, ci, direct, __GFP_HIGH | __GFP_NOMEMALLOC |
+	if (!swap_cluster_alloc_table(si, ci, __GFP_HIGH | __GFP_NOMEMALLOC |
 					      __GFP_NOWARN, true))
 		return ci;
 
@@ -643,8 +632,8 @@ swap_cluster_populate(struct swap_info_struct *si,
 		spin_unlock(&si->global_cluster_lock);
 	local_unlock(&percpu_swap_cluster.lock);
 
-	ret = swap_cluster_alloc_table(si, ci, direct, __GFP_HIGH | __GFP_NOMEMALLOC |
-					     GFP_KERNEL, false);
+	ret = swap_cluster_alloc_table(si, ci, __GFP_HIGH | __GFP_NOMEMALLOC |
+					       GFP_KERNEL, false);
 
 	/*
 	 * Back to atomic context. We might have migrated to a new CPU with a
@@ -726,7 +715,7 @@ static void __free_cluster(struct swap_info_struct *si, struct swap_cluster_info
  * this returns NULL for an non-empty list.
  */
 static struct swap_cluster_info *isolate_lock_cluster(
-		struct swap_info_struct *si, struct list_head *list, bool direct)
+		struct swap_info_struct *si, struct list_head *list)
 {
 	struct swap_cluster_info *ci, *found = NULL;
 	u8 flags = CLUSTER_FLAG_NONE;
@@ -758,7 +747,7 @@ out:
 	if (found && flags == CLUSTER_FLAG_FREE) {
 		VM_WARN_ON_ONCE(list != &si->free_clusters);
 		VM_WARN_ON_ONCE(cluster_table_is_alloced(found));
-		return swap_cluster_populate(si, found, direct);
+		return swap_cluster_populate(si, found);
 	}
 
 	return found;
@@ -933,7 +922,7 @@ static int swap_cluster_setup_bad_slot(struct swap_info_struct *si,
 	need_table = !ci->count;
 	/* Need to allocate swap table first for initial bad slot marking. */
 	if (need_table) {
-		ret = swap_cluster_alloc_table(alloc_si, ci, false, GFP_KERNEL, false);
+		ret = swap_cluster_alloc_table(alloc_si, ci, GFP_KERNEL, false);
 		if (ret)
 			goto out;
 	} else {
@@ -1125,13 +1114,14 @@ static bool __swap_cluster_alloc_entries(struct swap_info_struct *si,
 		order = folio_order(folio);
 		nr_pages = 1 << order;
 		swap_cluster_assert_empty(ci, ci_off, nr_pages, false);
-		if (folio_test_swapcache(folio)) {
+		if (!swap_is_vswap(si)) {
 			/*
 			 * Folio already in the swap cache: we are allocating
 			 * physical backing for its vswap entry. Point each
 			 * physical slot back at its own vswap entry
 			 * (Vswap-tagged rmap).
 			 */
+			VM_WARN_ON(!folio_test_swapcache(folio));
 			VM_WARN_ON(!is_vswap_entry(folio->swap));
 			vswap_entry = folio->swap;
 			for (i = 0; i < nr_pages; i++) {
@@ -1187,8 +1177,7 @@ static bool swap_prefer_free_cluster(struct swap_info_struct *si)
 static unsigned int alloc_swap_scan_cluster(struct swap_info_struct *si,
 					    struct swap_cluster_info *ci,
 					    struct folio *folio,
-					    unsigned long offset,
-					    bool *nomem)
+					    unsigned long offset)
 {
 	unsigned int next = SWAP_ENTRY_INVALID, found = SWAP_ENTRY_INVALID;
 	unsigned long start = ALIGN_DOWN(offset, SWAPFILE_CLUSTER);
@@ -1217,19 +1206,6 @@ static unsigned int alloc_swap_scan_cluster(struct swap_info_struct *si,
 			if (!ret)
 				continue;
 		}
-#ifdef CONFIG_MEMCG
-		/* Hibernation needs owner metadata before publishing a raw slot. */
-		if (vswap_is_enabled() && !folio &&
-		    !mem_cgroup_disabled() && !ci->memcg_table) {
-			ci->memcg_table = kzalloc_obj(*ci->memcg_table,
-						      GFP_ATOMIC | __GFP_NOWARN);
-			if (!ci->memcg_table) {
-				if (nomem)
-					*nomem = true;
-				goto out;
-			}
-		}
-#endif
 		if (!__swap_cluster_alloc_entries(si, ci, folio, offset % SWAPFILE_CLUSTER))
 			break;
 		found = offset;
@@ -1239,15 +1215,7 @@ static unsigned int alloc_swap_scan_cluster(struct swap_info_struct *si,
 		break;
 	}
 out:
-	/*
-	 * On a discard-capable device, relocating a cluster whose memcg_table
-	 * allocation failed queues a discard for slots that were never used,
-	 * which folio_alloc_phys_swap() reads as progress and retries on.
-	 */
-	if (nomem && *nomem && !ci->count)
-		__free_cluster(si, ci);
-	else
-		relocate_cluster(si, ci);
+	relocate_cluster(si, ci);
 	swap_cluster_unlock(ci);
 	if (swap_is_vswap(si)) {
 		this_cpu_write(percpu_vswap_cluster.offset[order], next);
@@ -1268,25 +1236,18 @@ static unsigned int alloc_swap_scan_list(struct swap_info_struct *si,
 					 bool scan_all)
 {
 	unsigned int found = SWAP_ENTRY_INVALID;
-	bool nomem = false;
-	bool direct = !folio || !folio_test_swapcache(folio);
 
-	/*
-	 * In rare cases alloc_swap_scan_cluster() can fail due to
-	 * memcg_table allocation failure. Short-circuit to avoid looping
-	 * over the list indefinitely.
-	 */
 	do {
-		struct swap_cluster_info *ci = isolate_lock_cluster(si, list, direct);
+		struct swap_cluster_info *ci = isolate_lock_cluster(si, list);
 		unsigned long offset;
 
 		if (!ci)
 			break;
 		offset = cluster_offset(si, ci);
-		found = alloc_swap_scan_cluster(si, ci, folio, offset, &nomem);
+		found = alloc_swap_scan_cluster(si, ci, folio, offset);
 		if (found)
 			break;
-	} while (scan_all && !nomem);
+	} while (scan_all);
 
 	return found;
 }
@@ -1311,7 +1272,7 @@ static unsigned int vswap_alloc_cluster(struct swap_info_struct *si,
 	ci = &ci_dyn->ci;
 	spin_lock(&ci->lock);
 
-	if (swap_cluster_alloc_table(si, ci, false, GFP_ATOMIC | __GFP_NOWARN, true)) {
+	if (swap_cluster_alloc_table(si, ci, GFP_ATOMIC | __GFP_NOWARN, true)) {
 		spin_unlock(&ci->lock);
 		kfree(ci_dyn);
 		return SWAP_ENTRY_INVALID;
@@ -1335,7 +1296,7 @@ static unsigned int vswap_alloc_cluster(struct swap_info_struct *si,
 	}
 
 	offset = cluster_offset(si, ci);
-	return alloc_swap_scan_cluster(si, ci, folio, offset, NULL);
+	return alloc_swap_scan_cluster(si, ci, folio, offset);
 }
 
 static void swap_reclaim_full_clusters(struct swap_info_struct *si, bool force)
@@ -1350,7 +1311,7 @@ static void swap_reclaim_full_clusters(struct swap_info_struct *si, bool force)
 	if (force)
 		to_scan = swap_usage_in_pages(si) / SWAPFILE_CLUSTER;
 
-	while ((ci = isolate_lock_cluster(si, &si->full_clusters, false))) {
+	while ((ci = isolate_lock_cluster(si, &si->full_clusters))) {
 		offset = cluster_offset(si, ci);
 		end = min(si->max, offset + SWAPFILE_CLUSTER);
 		to_scan--;
@@ -1437,8 +1398,7 @@ static unsigned long cluster_alloc_swap_entry(struct swap_info_struct *si,
 		if (cluster_is_usable(ci, order)) {
 			if (cluster_is_empty(ci))
 				offset = cluster_offset(si, ci);
-			found = alloc_swap_scan_cluster(si, ci, folio, offset,
-							NULL);
+			found = alloc_swap_scan_cluster(si, ci, folio, offset);
 		} else {
 			swap_cluster_unlock(ci);
 		}
@@ -1714,7 +1674,7 @@ static swp_entry_t swap_alloc_fast(struct folio *folio)
 	if (ci && cluster_is_usable(ci, order)) {
 		if (cluster_is_empty(ci))
 			offset = cluster_offset(si, ci);
-		found = alloc_swap_scan_cluster(si, ci, folio, offset, NULL);
+		found = alloc_swap_scan_cluster(si, ci, folio, offset);
 	} else if (ci) {
 		swap_cluster_unlock(ci);
 	}
@@ -1943,8 +1903,7 @@ static void swap_put_entries_cluster(struct swap_info_struct *si,
 			}
 			/* count will be 0 after put, slot can be reclaimed */
 			need_reclaim = true;
-			if (swap_is_vswap(si))
-				vswap_mark_cache_only(ci, ci_off);
+			vswap_mark_cache_only(ci, ci_off);
 		}
 		/*
 		 * A count != 1 or cached slot can't be freed. Put its swap
@@ -2051,8 +2010,7 @@ restart:
 			goto failed;
 		}
 	} while (++ci_off < ci_end);
-	if (swap_is_vswap(si))
-		vswap_clear_cache_only(ci, ci_start, nr);
+	vswap_clear_cache_only(ci, ci_start, nr);
 	swap_cluster_unlock(ci);
 	return 0;
 failed:
@@ -2114,8 +2072,7 @@ static bool vswap_alloc(struct folio *folio)
 		if (ci && cluster_is_usable(ci, order)) {
 			if (cluster_is_empty(ci))
 				offset = cluster_offset(vswap_si, ci);
-			alloc_swap_scan_cluster(vswap_si, ci, folio, offset,
-						NULL);
+			alloc_swap_scan_cluster(vswap_si, ci, folio, offset);
 		} else if (ci) {
 			swap_cluster_unlock(ci);
 		}
@@ -2136,37 +2093,8 @@ static bool vswap_alloc(struct folio *folio)
 	return false;
 }
 
-#ifdef CONFIG_MEMCG
-static int swap_cluster_alloc_memcg_table(swp_entry_t entry)
-{
-	struct swap_cluster_info *ci = __swap_entry_to_cluster(entry);
-	struct swap_memcg_table *table __free(kfree) = NULL;
-
-	if (mem_cgroup_disabled() || READ_ONCE(ci->memcg_table))
-		return 0;
-
-	/* The caller's locked folio pins the slots while allocation sleeps. */
-	table = kzalloc_obj(*table, GFP_ATOMIC | __GFP_NOWARN);
-	if (!table)
-		table = kzalloc_obj(*table, __GFP_HIGH | GFP_KERNEL);
-	guard(spinlock)(&ci->lock);
-	if (ci->memcg_table)
-		return 0;
-	if (!table)
-		return -ENOMEM;
-	WRITE_ONCE(ci->memcg_table, no_free_ptr(table));
-	return 0;
-}
-#else
-static int swap_cluster_alloc_memcg_table(swp_entry_t entry)
-{
-	return 0;
-}
-#endif
-
 static swp_entry_t folio_alloc_phys_swap(struct folio *folio)
 {
-	bool direct = !folio_test_swapcache(folio);
 	swp_entry_t entry;
 
 again:
@@ -2178,13 +2106,6 @@ again:
 
 	if (!entry.val && !folio_order(folio) && swap_sync_discard())
 		goto again;
-	if (!entry.val)
-		return entry;
-
-	if (direct && swap_cluster_alloc_memcg_table(entry)) {
-		swap_cache_del_folio(folio);
-		return (swp_entry_t){};
-	}
 	return entry;
 }
 
@@ -2516,6 +2437,7 @@ swp_entry_t folio_realloc_swap(struct folio *folio)
 		return (swp_entry_t){};
 	}
 
+
 	if (mem_cgroup_swap_charge(memcg_id, nr)) {
 		__swap_cluster_free_phys_backing(__swap_entry_to_info(phys_entry),
 						 __swap_entry_to_cluster(phys_entry),
@@ -2686,6 +2608,25 @@ static void __swap_cluster_finish_free(struct swap_info_struct *si,
 		partial_free_cluster(si, ci);
 }
 
+/* Backing owners live on virtual entries; raw hibernation is root-owned. */
+static void __swap_cluster_free_phys_slots(struct swap_info_struct *si,
+					   struct swap_cluster_info *ci,
+					   unsigned int ci_start,
+					   unsigned int nr_pages)
+{
+	unsigned int ci_off;
+
+	lockdep_assert_held(&ci->lock);
+	VM_WARN_ON(ci->count < nr_pages);
+	ci->count -= nr_pages;
+	for (ci_off = ci_start; ci_off < ci_start + nr_pages; ci_off++) {
+		__swap_table_set(ci, ci_off, null_to_swp_tb());
+		if (!SWAP_TABLE_HAS_ZEROFLAG)
+			__swap_table_clear_zero(ci, ci_off);
+	}
+	__swap_cluster_finish_free(si, ci, ci_start, nr_pages);
+}
+
 /*
  * Free physical swap slots that were backing vswap entries (Vswap-tagged).
  */
@@ -2694,34 +2635,13 @@ static void __swap_cluster_free_phys_backing(struct swap_info_struct *psi,
 					     unsigned int ci_start,
 					     unsigned int nr_pages)
 {
-	unsigned int ci_off;
-
 	spin_lock_nested(&pci->lock, SINGLE_DEPTH_NESTING);
-	VM_WARN_ON(pci->count < nr_pages);
-	pci->count -= nr_pages;
-	for (ci_off = ci_start; ci_off < ci_start + nr_pages; ci_off++) {
-		__swap_table_set(pci, ci_off, null_to_swp_tb());
-		if (!SWAP_TABLE_HAS_ZEROFLAG)
-			__swap_table_clear_zero(pci, ci_off);
-	}
-	__swap_cluster_finish_free(psi, pci, ci_start, nr_pages);
+	__swap_cluster_free_phys_slots(psi, pci, ci_start, nr_pages);
 	swap_cluster_unlock(pci);
 }
 
 /*
- * Release cgroup accounting for freed swap slots. Physical backing of
- * vswap entries was already uncharged by __vswap_release_backing().
- */
-static void memcg_swap_free(unsigned short id, unsigned int nr, bool is_vswap)
-{
-	if (is_vswap)
-		mem_cgroup_swap_put(id, nr, true);
-	else
-		mem_cgroup_dir_phys_swap_free(id, nr);
-}
-
-/*
- * Free a set of swap slots after their swap count dropped to zero, or will be
+ * Free virtual swap slots after their swap count dropped to zero, or will be
  * zero after putting the last ref (saves one __swap_cluster_put_entry call).
  */
 void __swap_cluster_free_entries(struct swap_info_struct *si,
@@ -2732,23 +2652,20 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 	unsigned short batch_id = 0, id_cur;
 	unsigned int ci_off = ci_start, ci_end = ci_start + nr_pages;
 	unsigned int batch_off = ci_off;
-	bool is_vswap = swap_is_vswap(si);
 
 	VM_WARN_ON(ci->count < nr_pages);
 
-	if (is_vswap)
-		__vswap_release_backing(ci, ci_start, nr_pages);
+	__vswap_release_backing(ci, ci_start, nr_pages);
 
 	ci->count -= nr_pages;
 	do {
 		old_tb = __swap_table_get(ci, ci_off);
 		/*
 		 * Freeing is done after release of the last swap count
-		 * ref, or after swap cache is dropped. A hibernation slot
-		 * has no count and is freed directly by its owner.
+		 * ref, or after swap cache is dropped.
 		 */
-		VM_WARN_ON(!swp_tb_is_hibernation(old_tb) &&
-			   (!swp_tb_is_shadow(old_tb) || __swp_tb_get_count(old_tb) > 1));
+		VM_WARN_ON(!swp_tb_is_shadow(old_tb) ||
+			   __swp_tb_get_count(old_tb) > 1);
 
 		/* Resetting the slot to NULL also clears the inline flags. */
 		__swap_table_set(ci, ci_off, null_to_swp_tb());
@@ -2756,20 +2673,22 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 			__swap_table_clear_zero(ci, ci_off);
 
 		/*
-		 * Uncharge swap slots by memcg in batches. Consecutive
-		 * slots with the same cgroup id are uncharged together.
+		 * Release cgroup accounting for freed swap slots. Physical
+		 * backing of vswap entries was already uncharged by
+		 * __vswap_release_backing().
 		 */
 		id_cur = __swap_cgroup_clear(ci, ci_off, 1);
 		if (batch_id != id_cur) {
 			if (batch_id)
-				memcg_swap_free(batch_id, ci_off - batch_off, is_vswap);
+				mem_cgroup_swap_put(batch_id,
+						    ci_off - batch_off);
 			batch_id = id_cur;
 			batch_off = ci_off;
 		}
 	} while (++ci_off < ci_end);
 
 	if (batch_id)
-		memcg_swap_free(batch_id, ci_off - batch_off, is_vswap);
+		mem_cgroup_swap_put(batch_id, ci_off - batch_off);
 
 	__swap_cluster_finish_free(si, ci, ci_start, nr_pages);
 }
@@ -2986,16 +2905,17 @@ swp_entry_t swap_alloc_hibernation_slot(int type)
 	if (pcp_si == si && pcp_offset) {
 		ci = swap_cluster_lock(si, pcp_offset);
 		if (cluster_is_usable(ci, 0))
-			offset = alloc_swap_scan_cluster(si, ci, NULL,
-							 pcp_offset, NULL);
+			offset = alloc_swap_scan_cluster(si, ci, NULL, pcp_offset);
 		else
 			swap_cluster_unlock(ci);
 	}
 	if (!offset)
 		offset = cluster_alloc_swap_entry(si, NULL);
 	local_unlock(&percpu_swap_cluster.lock);
-	if (offset)
+	if (offset) {
 		entry = swp_entry(si->type, offset);
+		mod_memcg_state(root_mem_cgroup, MEMCG_SWAP, 1);
+	}
 
 fail:
 	return entry;
@@ -3012,10 +2932,13 @@ void swap_free_hibernation_slot(swp_entry_t entry)
 	struct swap_info_struct *si = __swap_entry_to_info(entry);
 	struct swap_cluster_info *ci;
 	pgoff_t offset = swp_offset(entry);
+	unsigned int ci_off = offset % SWAPFILE_CLUSTER;
 
 	ci = swap_cluster_lock(si, offset);
-	__swap_cluster_free_entries(si, ci, offset % SWAPFILE_CLUSTER, 1);
+	VM_WARN_ON(!swp_tb_is_hibernation(__swap_table_get(ci, ci_off)));
+	__swap_cluster_free_phys_slots(si, ci, ci_off, 1);
 	swap_cluster_unlock(ci);
+	mod_memcg_state(root_mem_cgroup, MEMCG_SWAP, -1);
 }
 
 static int __find_hibernation_swap_type(dev_t device, sector_t offset)
@@ -3288,16 +3211,11 @@ bool swap_entry_is_backed_by(swp_entry_t entry, unsigned int type)
 
 	if (!softleaf_is_swap(entry))
 		return false;
-	/* Direct entries retain their physical slots while zswapped. */
-	if (swp_type(entry) == type)
-		return true;
 	si = get_swap_device(entry);
 	if (IS_ERR_OR_NULL(si))
 		return false;
-	if (swap_is_vswap(si)) {
-		phys = vswap_to_phys(entry);
-		match = phys.val && swp_type(phys) == type;
-	}
+	phys = vswap_to_phys(entry);
+	match = phys.val && swp_type(phys) == type;
 	put_swap_device(si);
 	return match;
 }
@@ -3325,16 +3243,6 @@ static int unuse_pte(struct vm_area_struct *vma, pmd_t *pmd,
 	if (!folio_matches_swap_entry(folio, entry) ||
 	    !swap_entry_is_backed_by(entry, type))
 		return 0;
-
-	/*
-	 * A large folio that a fault didn't map can't be mapped one PTE at a
-	 * time here, so drop it and swap in small folios instead.
-	 */
-	if (unlikely(!is_vswap_entry(entry) &&
-		     !swap_cache_folio_mappable(folio, 1))) {
-		swap_cache_del_folio(folio);
-		return 0;
-	}
 
 	swapcache = folio;
 	folio = ksm_might_need_to_copy(folio,
@@ -3373,8 +3281,7 @@ static int unuse_pte(struct vm_area_struct *vma, pmd_t *pmd,
 		goto setpte;
 	}
 
-	if (is_vswap_entry(entry) && !folio_test_anon(folio) &&
-	    folio_test_large(folio)) {
+	if (!folio_test_anon(folio) && folio_test_large(folio)) {
 		if (folio_test_dirty(folio)) {
 			ret = -EBUSY;
 			goto out;
@@ -3484,15 +3391,10 @@ static int unuse_pte_range(struct vm_area_struct *vma, pmd_t *pmd,
 				.pmd = pmd,
 			};
 
-			if (is_vswap_entry(entry)) {
-				folio = swapin_sync(entry, GFP_HIGHUSER_MOVABLE,
-						    BIT(0), &vmf, NULL, 0);
-				if (IS_ERR(folio))
-					folio = NULL;
-			} else {
-				folio = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE,
-							&vmf);
-			}
+			folio = swapin_sync(entry, GFP_HIGHUSER_MOVABLE, BIT(0),
+					    &vmf, NULL, 0);
+			if (IS_ERR(folio))
+				folio = NULL;
 		}
 		if (!folio) {
 			swp_tb = swap_table_lookup(entry);
@@ -3750,14 +3652,12 @@ retry:
 		 */
 		folio_lock(folio);
 		folio_wait_writeback(folio);
-		if (is_vswap_entry(entry)) {
-			if (!folio_matches_swap_entry(folio, entry))
-				goto unlock_cache;
-			phys = vswap_to_phys(entry);
-			if (!phys.val || swp_type(phys) != type ||
-			    swp_offset(phys) != i)
-				goto unlock_cache;
-		}
+		if (!folio_matches_swap_entry(folio, entry))
+			goto unlock_cache;
+		phys = vswap_to_phys(entry);
+		if (!phys.val || swp_type(phys) != type ||
+		    swp_offset(phys) != i)
+			goto unlock_cache;
 		folio_free_swap(folio);
 unlock_cache:
 		folio_unlock(folio);

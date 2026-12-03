@@ -6053,27 +6053,24 @@ int __init mem_cgroup_init(void)
  */
 void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 {
+	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned int start = swp_cluster_offset(folio->swap);
 	unsigned int end = start + folio_nr_pages(folio);
 	unsigned int i, nr = 0, nr_swapfile = 0;
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
-	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned short id;
-	bool is_vswap = is_vswap_entry(folio->swap);
 
 	if (mem_cgroup_disabled() || !do_memsw_account())
 		return;
 
 	lockdep_assert_held(&ci->lock);
-	if (is_vswap)
-		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 	for (i = start; i < end; i++) {
 		if (!__swp_tb_get_count(__swap_table_get(ci, i)))
 			continue;
 		nr++;
-		if (!is_vswap ||
-		    vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
+		if (vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
 			nr_swapfile++;
 	}
 	if (!nr)
@@ -6092,8 +6089,7 @@ void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 		page_counter_charge(&memcg->memsw, nr);
 	if (nr_swapfile)
 		mod_memcg_state(memcg, MEMCG_SWAP, nr_swapfile);
-	if (is_vswap_entry(folio->swap))
-		mod_memcg_state(memcg, MEMCG_VSWAP, nr);
+	mod_memcg_state(memcg, MEMCG_VSWAP, nr);
 
 	for (i = start; i < end; i++)
 		if (__swp_tb_get_count(__swap_table_get(ci, i)))
@@ -6134,10 +6130,8 @@ unsigned short __mem_cgroup_swap_get(struct folio *folio)
 	}
 
 	id = mem_cgroup_private_id_get(memcg, nr_pages);
-	if (is_vswap_entry(folio->swap)) {
-		memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
-		mod_memcg_state(memcg, MEMCG_VSWAP, nr_pages);
-	}
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	mod_memcg_state(memcg, MEMCG_VSWAP, nr_pages);
 	return id;
 }
 
@@ -6200,37 +6194,6 @@ void __mem_cgroup_swap_record(struct folio *folio, unsigned short id)
 }
 
 /**
- * __mem_cgroup_dir_phys_swap_free - uncharge and drop the reference for
- * directly mapped physical swap entries
- * @id: cgroup id to uncharge
- * @nr_pages: number of directly mapped physical swap entries
- *
- * This is roughly equivalent to calling mem_cgroup_swap_uncharge()
- * followed by mem_cgroup_swap_put(). Reuse the resolved owner to avoid
- * a second lookup.
- */
-void __mem_cgroup_dir_phys_swap_free(unsigned short id, unsigned int nr_pages)
-{
-	struct obj_cgroup *objcg;
-	struct mem_cgroup *memcg;
-
-	rcu_read_lock();
-	objcg = obj_cgroup_from_private_id(id);
-	memcg = obj_cgroup_memcg(objcg);
-	if (memcg) {
-		if (!mem_cgroup_private_id_is_root(id)) {
-			if (do_memsw_account())
-				page_counter_uncharge(&memcg->memsw, nr_pages);
-			else
-				page_counter_uncharge(&memcg->swap, nr_pages);
-		}
-		mod_memcg_state(memcg, MEMCG_SWAP, -nr_pages);
-		__mem_cgroup_private_id_put(objcg, id, nr_pages);
-	}
-	rcu_read_unlock();
-}
-
-/**
  * __mem_cgroup_swap_uncharge - release cgroup charges for a vswap range
  * @id: the private ID to uncharge (may be 0)
  * @nr_pages: total number of pages in the range
@@ -6275,21 +6238,17 @@ void __mem_cgroup_swap_uncharge(unsigned short id, unsigned int nr_pages,
 }
 
 /**
- * __mem_cgroup_swap_put - drop the private ID refs taken for swap slots
+ * __mem_cgroup_swap_put - drop accounting and private ID refs for virtual slots
  * @id: the pinned private ID
  * @nr_pages: number of refs to drop
- * @is_vswap: release virtual-swap accounting along with the refs
  */
-void __mem_cgroup_swap_put(unsigned short id, unsigned int nr_pages,
-			   bool is_vswap)
+void __mem_cgroup_swap_put(unsigned short id, unsigned int nr_pages)
 {
 	struct mem_cgroup *memcg;
 
 	guard(rcu)();
-	if (is_vswap) {
-		memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
-		mod_memcg_state(memcg, MEMCG_VSWAP, -nr_pages);
-	}
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	mod_memcg_state(memcg, MEMCG_VSWAP, -nr_pages);
 	mem_cgroup_private_id_put(id, nr_pages);
 }
 

@@ -43,9 +43,8 @@ Please note that implementation details can be changed.
 	mem_cgroup_uncharge()
 	  Called when a page's refcount goes down to 0.
 
-	mem_cgroup_dir_phys_swap_free()
-	  Called when swp_entry's refcnt goes down to 0. A charge against swap
-	  disappears.
+	mem_cgroup_swap_uncharge()
+	  Releases the swap-side charge on swap-in or slot free.
 
 3. charge-commit
 =======================

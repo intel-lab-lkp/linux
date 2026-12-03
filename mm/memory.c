@@ -4746,8 +4746,7 @@ static vm_fault_t remove_device_exclusive_entry(struct vm_fault *vmf)
  * folio_free_swap only frees the swap cache to release the slot if swap
  * count is zero, so we don't need to check the swap count here.
  */
-static inline bool should_try_to_free_swap(struct swap_info_struct *si,
-					   struct folio *folio,
+static inline bool should_try_to_free_swap(struct folio *folio,
 					   struct vm_area_struct *vma,
 					   bool exclusive,
 					   unsigned int fault_flags)
@@ -4766,7 +4765,7 @@ static inline bool should_try_to_free_swap(struct swap_info_struct *si,
 	 * are fast, and meanwhile, swap cache pinning the slot deferring the
 	 * release of metadata or fragmentation is a more critical issue.
 	 */
-	if (swap_entry_backend_has_flag(si, folio->swap, SWP_SYNCHRONOUS_IO))
+	if (swap_entry_backend_has_flag(folio->swap, SWP_SYNCHRONOUS_IO))
 		return true;
 	if (mem_cgroup_swap_full(folio) || (vma->vm_flags & VM_LOCKED) ||
 	    folio_test_mlocked(folio))
@@ -4899,8 +4898,7 @@ static inline unsigned long thp_swap_suitable_orders(pgoff_t swp_offset,
 	return orders;
 }
 
-static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
-						struct vm_fault *vmf)
+static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	unsigned long orders;
@@ -4918,25 +4916,6 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 		return 0;
 
 	entry = softleaf_from_pte(vmf->orig_pte);
-
-	/*
-	 * A large swapped out folio could be partially or fully in zswap. We
-	 * lack handling for such cases, so fallback to swapping in order-0
-	 * folio.
-	 *
-	 * Vswap entries are checked later, under the cluster lock in
-	 * __swap_cache_add_check().
-	 */
-	if (!is_vswap_entry(entry) && !zswap_never_enabled())
-		return 0;
-
-	/*
-	 * Neighbouring slots of a swap file can lie in two extents, and a folio
-	 * is read with one bio. The flag is set in swapon() and stays, so the
-	 * race is benign.
-	 */
-	if (!is_vswap_entry(entry) && !data_race(si->flags & SWP_BLKDEV))
-		return 0;
 
 	/*
 	 * Get a list of all the (large) orders below PMD_ORDER that are enabled
@@ -4973,8 +4952,7 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 	return orders;
 }
 #else /* !CONFIG_TRANSPARENT_HUGEPAGE */
-static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
-						struct vm_fault *vmf)
+static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
 {
 	return 0;
 }
@@ -5114,10 +5092,9 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	if (!folio) {
 		/* Swapin bypasses readahead for SWP_SYNCHRONOUS_IO devices and zswap */
 		if (swap_entry_synchronous(si, entry) ||
-		    (is_vswap_entry(entry) &&
-		     swap_entry_backend_has_flag(si, entry, SWP_SYNCHRONOUS_IO)))
+		    swap_entry_backend_has_flag(entry, SWP_SYNCHRONOUS_IO))
 			folio = swapin_sync(entry, GFP_HIGHUSER_MOVABLE,
-					    thp_swapin_suitable_orders(si, vmf) | BIT(0),
+					    thp_swapin_suitable_orders(vmf) | BIT(0),
 					    vmf, NULL, 0);
 		else
 			folio = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE, vmf);
@@ -5251,7 +5228,7 @@ check_folio:
 	 * large folio is fully applicable before use.
 	 */
 	if (!swap_cache_folio_mappable(folio, nr_pages)) {
-		if (!is_vswap_entry(entry) || !folio_test_dirty(folio))
+		if (!folio_test_dirty(folio))
 			swap_cache_del_folio(folio);
 		goto out_nomap;
 	}
@@ -5275,7 +5252,7 @@ check_folio:
 			 */
 			exclusive = true;
 		} else if (exclusive && folio_test_writeback(folio) &&
-			  swap_entry_backend_has_flag(si, entry, SWP_STABLE_WRITES)) {
+			  swap_entry_backend_has_flag(entry, SWP_STABLE_WRITES)) {
 			/*
 			 * This is tricky: not all swap backends support
 			 * concurrent page modifications while under writeback.
@@ -5378,7 +5355,7 @@ check_folio:
 	 * Do it after mapping, so raced page faults will likely see the folio
 	 * in swap cache and wait on the folio lock.
 	 */
-	if (should_try_to_free_swap(si, folio, vma, exclusive, vmf->flags))
+	if (should_try_to_free_swap(folio, vma, exclusive, vmf->flags))
 		folio_free_swap(folio);
 
 	folio_unlock(folio);

@@ -1026,12 +1026,9 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
 	if (!folio_test_swapcache(folio) || !(gfp_mask & __GFP_IO))
 		return false;
 
-	entry = folio->swap;
-	if (is_vswap_entry(entry)) {
-		entry = vswap_to_phys(entry);
-		if (!entry.val)
-			return true;
-	}
+	entry = vswap_to_phys(folio->swap);
+	if (!entry.val)
+		return true;
 
 	return !(__swap_entry_to_info(entry)->ops->flags &
 		 SWAP_OPS_F_REQUIRE_NOFS);

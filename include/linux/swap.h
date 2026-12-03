@@ -570,23 +570,13 @@ static inline void mem_cgroup_swap_record(struct folio *folio,
 	__mem_cgroup_swap_record(folio, id);
 }
 
-void __mem_cgroup_dir_phys_swap_free(unsigned short id, unsigned int nr_pages);
-static inline void mem_cgroup_dir_phys_swap_free(unsigned short id,
-						 unsigned int nr_pages)
-{
-	if (mem_cgroup_disabled())
-		return;
-	__mem_cgroup_dir_phys_swap_free(id, nr_pages);
-}
-
-void __mem_cgroup_swap_put(unsigned short id, unsigned int nr_pages,
-			   bool is_vswap);
+void __mem_cgroup_swap_put(unsigned short id, unsigned int nr_pages);
 static inline void mem_cgroup_swap_put(unsigned short id,
-				       unsigned int nr_pages, bool is_vswap)
+				      unsigned int nr_pages)
 {
 	if (mem_cgroup_disabled())
 		return;
-	__mem_cgroup_swap_put(id, nr_pages, is_vswap);
+	__mem_cgroup_swap_put(id, nr_pages);
 }
 
 long mem_cgroup_get_folio_swap_margin(const struct folio *folio);
@@ -613,13 +603,8 @@ static inline void mem_cgroup_swap_record(struct folio *folio,
 {
 }
 
-static inline void mem_cgroup_dir_phys_swap_free(unsigned short id,
-						 unsigned int nr_pages)
-{
-}
-
 static inline void mem_cgroup_swap_put(unsigned short id,
-				       unsigned int nr_pages, bool is_vswap)
+				      unsigned int nr_pages)
 {
 }
 

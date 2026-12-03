@@ -168,11 +168,9 @@ static void swap_zeromap_folio_set(struct folio *folio)
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
 
 	ci = swap_cluster_get_and_lock(folio);
-	if (is_vswap_entry(folio->swap)) {
-		/* Free any prior backing (e.g. ZSWAP entry from earlier swapout) */
-		voff = swp_cluster_offset(folio->swap);
-		__vswap_release_backing(ci, voff, nr_pages);
-	}
+	/* Drop any backing from an earlier swapout. */
+	voff = swp_cluster_offset(entry);
+	__vswap_release_backing(ci, voff, nr_pages);
 	for (i = 0; i < nr_pages; i++) {
 		__swap_table_set_zero(ci, swp_cluster_offset(entry));
 		entry.val++;
@@ -209,7 +207,7 @@ static void swap_zeromap_folio_clear(struct folio *folio)
  */
 int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
 {
-	swp_entry_t phys = folio->swap;
+	swp_entry_t phys;
 	int ret = 0;
 
 	if (folio_free_swap(folio))
@@ -231,18 +229,7 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
 	 * acquired internally by swap_zeromap_folio_set/clear.
 	 */
 	if (is_folio_zero_filled(folio)) {
-		swp_entry_t entry = folio->swap;
-
 		swap_zeromap_folio_set(folio);
-
-		/*
-		 * The folio may have been stored in zswap before and dirtied
-		 * again while it stayed in the swap cache. Drop the old copy,
-		 * or zswap writeback would bring it back into the swap cache.
-		 */
-		if (!is_vswap_entry(entry))
-			zswap_invalidate(swp_type(entry), swp_offset(entry),
-					 folio_nr_pages(folio));
 		goto out_unlock;
 	}
 
@@ -254,13 +241,12 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
 	swap_zeromap_folio_clear(folio);
 
 	/*
-	 * For vswap: release stale non-swapfile backings (e.g. ZSWAP from a
+	 * Release stale non-swapfile backings (e.g. ZSWAP from a
 	 * previous swapout cycle) so zswap_store or folio_realloc_swap
 	 * starts on clean slots. Contiguous PHYS backing is preserved for
 	 * reuse by folio_realloc_swap.
 	 */
-	if (is_vswap_entry(folio->swap))
-		folio_release_non_phys_swap_backing(folio);
+	folio_release_non_phys_swap_backing(folio);
 
 	if (zswap_store(folio)) {
 		count_mthp_stat(folio_order(folio), MTHP_STAT_ZSWPOUT);
@@ -275,12 +261,10 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
 	}
 	rcu_read_unlock();
 
-	if (is_vswap_entry(folio->swap)) {
-		phys = folio_realloc_swap(folio);
-		if (!phys.val) {
-			folio_mark_dirty(folio);
-			return AOP_WRITEPAGE_ACTIVATE;
-		}
+	phys = folio_realloc_swap(folio);
+	if (!phys.val) {
+		folio_mark_dirty(folio);
+		return AOP_WRITEPAGE_ACTIVATE;
 	}
 
 	if (ctx->nofs &&
@@ -505,12 +489,11 @@ static bool swap_read_folio_zeromap(struct folio *folio)
 
 void swap_read_folio(struct swap_io_ctx *ctx, struct folio *folio)
 {
-	struct swap_info_struct *sis = __swap_entry_to_info(folio->swap);
-	bool synchronous = sis->flags & SWP_SYNCHRONOUS_IO;
+	bool synchronous = false;
 	bool workingset = folio_test_workingset(folio);
 	swp_entry_t phys;
 
-	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio) && !synchronous, folio);
+	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio), folio);
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 	VM_BUG_ON_FOLIO(folio_test_uptodate(folio), folio);
 
@@ -519,14 +502,10 @@ void swap_read_folio(struct swap_io_ctx *ctx, struct folio *folio)
 	 * folio->swap virtual, so map it to its physical backing; a folio with
 	 * no backing has nothing to read.
 	 */
-	if (swap_is_vswap(sis)) {
-		phys = vswap_to_phys(folio->swap);
-		if (phys.val)
-			synchronous = __swap_entry_to_info(phys)->flags &
-				      SWP_SYNCHRONOUS_IO;
-	} else {
-		phys = folio->swap;
-	}
+	phys = vswap_to_phys(folio->swap);
+	if (phys.val)
+		synchronous = __swap_entry_to_info(phys)->flags &
+			      SWP_SYNCHRONOUS_IO;
 
 	/*
 	 * A batch this folio can't join is submitted before the pressure

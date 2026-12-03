@@ -1101,12 +1101,10 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 				 struct zswap_entry *entry,
 				 swp_entry_t swpentry)
 {
-	pgoff_t offset = swp_offset(swpentry);
 	struct folio *folio;
 	struct mempolicy *mpol;
 	struct swap_info_struct *si;
 	swp_entry_t phys = {};
-	bool is_vswap;
 	int ret = 0;
 
 	/* try to allocate swap cache folio */
@@ -1114,7 +1112,6 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 	if (IS_ERR_OR_NULL(si))
 		return -ENOENT;
 
-	is_vswap = swap_is_vswap(si);
 	mpol = get_task_policy(current);
 	folio = __swap_cache_alloc_folio(swpentry, GFP_KERNEL, BIT(0), NULL, mpol,
 					 NO_INTERLEAVE_INDEX);
@@ -1135,8 +1132,7 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 	/*
 	 * folio is locked, and the swapcache is now secured against
 	 * concurrent swapping to and from the slot, and concurrent
-	 * swapoff so we can safely dereference the zswap tree (or vswap
-	 * vtable) here.
+	 * swapoff so we can safely dereference the vswap vtable here.
 	 * Verify that the swap entry hasn't been invalidated and recycled
 	 * behind our backs, to avoid overwriting a new swap folio with
 	 * old compressed data. Only when this is successful can the entry
@@ -1147,16 +1143,14 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 		goto err;
 	}
 
-	if (is_vswap) {
-		/*
-		 * Allocate physical backing before decompress so a failure
-		 * wastes no work.
-		 */
-		phys = folio_realloc_swap(folio);
-		if (!phys.val) {
-			ret = -ENOMEM;
-			goto err;
-		}
+	/*
+	 * Allocate physical backing before decompress so a failure
+	 * wastes no work.
+	 */
+	phys = folio_realloc_swap(folio);
+	if (!phys.val) {
+		ret = -ENOMEM;
+		goto err;
 	}
 
 	if (!zswap_decompress(entry, folio)) {
@@ -1166,13 +1160,9 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 		 * Restore the zswap entry to the vtable, which also frees the
 		 * allocated physical swap space.
 		 */
-		if (is_vswap)
-			vswap_zswap_store(swpentry, entry);
+		vswap_zswap_store(swpentry, entry);
 		goto err;
 	}
-
-	if (!is_vswap)
-		xa_erase(swap_zswap_tree(swpentry), offset);
 
 	count_vm_event(ZSWPWB);
 	if (entry->objcg)
@@ -1199,10 +1189,7 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 	folio_put(folio);
 
 	/* start writeback */
-	if (is_vswap)
-		__swap_writeout(ctx, folio, phys);
-	else
-		__swap_writeout(ctx, folio, folio->swap);
+	__swap_writeout(ctx, folio, phys);
 
 	return 0;
 
@@ -1805,9 +1792,7 @@ bool zswap_is_present(swp_entry_t entry, unsigned int nr)
  * of the following error codes:
  *
  *  -EIO: if the swapped out content was in zswap but could not be handed
- *  back, either because decompression failed or because a slot in a
- *  large-folio range is still in zswap and zswap cannot reconstruct a large
- *  folio from per-page entries. The folio is unlocked, but NOT marked
+ *  back because decompression failed. The folio is unlocked, but NOT marked
  *  up-to-date, so that an IO error is emitted (e.g. do_swap_page() will
  *  SIGBUS).
  *
@@ -1817,7 +1802,6 @@ bool zswap_is_present(swp_entry_t entry, unsigned int nr)
 int zswap_load(struct folio *folio)
 {
 	swp_entry_t swp = folio->swap;
-	struct swap_info_struct *si = __swap_entry_to_info(swp);
 	struct zswap_entry *entry;
 
 	VM_WARN_ON_ONCE(!folio_test_locked(folio));
@@ -1827,23 +1811,11 @@ int zswap_load(struct folio *folio)
 		return -ENOENT;
 
 	/*
-	 * A large folio can legitimately reach zswap_load() with its whole
-	 * range on the backing device, so scan the range rather than rejecting
-	 * it outright. The caller has pinned every slot, so zswap cannot start
-	 * a store or a writeback into the range while we look.
-	 *
 	 * A vswap batch is checked when the folio enters the swap cache, and
 	 * its backing cannot change after that.
 	 */
-	if (folio_test_large(folio)) {
-		if (WARN_ON_ONCE(!swap_is_vswap(si) &&
-				 zswap_is_present(swp,
-						  folio_nr_pages(folio)))) {
-			folio_unlock(folio);
-			return -EIO;
-		}
+	if (folio_test_large(folio))
 		return -ENOENT;
-	}
 
 	entry = zswap_entry_load(swp);
 	if (!entry)
@@ -1869,12 +1841,7 @@ int zswap_load(struct folio *folio)
 	 */
 	folio_mark_dirty(folio);
 
-	if (swap_is_vswap(si)) {
-		folio_release_vswap_backing(folio);
-	} else {
-		xa_erase(swap_zswap_tree(swp), swp_offset(swp));
-		zswap_entry_free(entry);
-	}
+	folio_release_vswap_backing(folio);
 
 	folio_unlock(folio);
 	return 0;

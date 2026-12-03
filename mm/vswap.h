@@ -341,8 +341,7 @@ static inline int vswap_check_backing(swp_entry_t entry, int nr,
  *                          range of physical swap slots.
  * @folio: a swap-cache resident folio
  *
- * Return: %true if @folio->swap is not a vswap entry, or if these vswap
- * entries are backed by a contiguous range of physical slots.
+ * Return: %true if the folio has a contiguous range of physical slots.
  */
 static inline bool folio_phys_swap_backed(struct folio *folio)
 {
@@ -350,9 +349,8 @@ static inline bool folio_phys_swap_backed(struct folio *folio)
 	int nr = folio_nr_pages(folio);
 	enum vswap_backing_type type;
 
-	return !is_vswap_entry(entry) ||
-	       (vswap_check_backing(entry, nr, &type) == nr &&
-		type == VSWAP_SWAPFILE);
+	return vswap_check_backing(entry, nr, &type) == nr &&
+	       type == VSWAP_SWAPFILE;
 }
 
 static inline int vswap_cluster_alloc_vtable(struct swap_cluster_info_dynamic *ci_dyn,
@@ -403,21 +401,17 @@ static inline bool folio_phys_swap_backed(struct folio *folio)
 
 /*
  * Test a per-backend swap flag (SWP_SYNCHRONOUS_IO, SWP_STABLE_WRITES, ...)
- * for @entry. For a vswap entry the property belongs to the current
+ * for the virtual @entry. The property belongs to the current
  * physical backing rather than vswap_si itself; resolve to the backing
  * and test there. Returns false for zswap/zero/unbacked vswap entries
  * as they don't have a backing bdev.
  */
-static inline bool swap_entry_backend_has_flag(struct swap_info_struct *si,
-					       swp_entry_t entry,
+static inline bool swap_entry_backend_has_flag(swp_entry_t entry,
 					       unsigned long flag)
 {
 	struct swap_info_struct *phys_si;
 	swp_entry_t phys;
 	bool has_flag;
-
-	if (!swap_is_vswap(si))
-		return data_race(si->flags & flag);
 
 	phys = vswap_to_phys(entry);
 	if (!phys.val)

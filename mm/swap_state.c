@@ -210,28 +210,25 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 		return 0;
 
 	/*
-	 * For a vswap entry batch, reject if the backing is not THP-amenable
+	 * Reject a batch if its backing is not THP-amenable
 	 * (e.g. uniformly ZSWAP, or mixed). The order-fallback loop in
 	 * __swap_cache_alloc_folio will retry with a smaller order on -EBUSY.
 	 */
-	if (is_vswap_entry(targ_entry)) {
-		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
-		ret = __vswap_check_backing(ci_dyn, round_down(ci_off, nr),
-					    nr, &type);
-		if (ret != nr || type == VSWAP_ZSWAP)
-			return -EBUSY;
-		if (type == VSWAP_SWAPFILE) {
-			struct swap_info_struct *si;
-			swp_entry_t phys;
-			unsigned long vt;
+	ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	ret = __vswap_check_backing(ci_dyn, round_down(ci_off, nr), nr, &type);
+	if (ret != nr || type == VSWAP_ZSWAP)
+		return -EBUSY;
+	if (type == VSWAP_SWAPFILE) {
+		struct swap_info_struct *si;
+		swp_entry_t phys;
+		unsigned long vt;
 
-			vt = __vtable_get(ci_dyn, round_down(ci_off, nr));
-			phys = vtable_to_phys(vt);
-			si = __swap_entry_to_info(phys);
-			/* Swapfile extents can end inside a large folio. */
-			if (!data_race(si->flags & SWP_BLKDEV))
-				return -EBUSY;
-		}
+		vt = __vtable_get(ci_dyn, round_down(ci_off, nr));
+		phys = vtable_to_phys(vt);
+		si = __swap_entry_to_info(phys);
+		/* Swapfile extents can end inside a large folio. */
+		if (!data_race(si->flags & SWP_BLKDEV))
+			return -EBUSY;
 	}
 
 	is_zero = __swap_table_test_zero(ci, ci_off);
