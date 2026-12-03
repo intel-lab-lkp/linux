@@ -251,6 +251,14 @@ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format)
 	return -EINVAL;
 }
 
+static void sun8i_layer_disable(struct sun8i_layer *layer)
+{
+	if (layer->type == SUN8I_LAYER_TYPE_VI)
+		sun8i_vi_layer_disable(layer);
+	else
+		sun8i_ui_layer_disable(layer);
+}
+
 static void sun8i_mixer_commit(struct sunxi_engine *engine,
 			       struct drm_crtc *crtc,
 			       struct drm_atomic_commit *state)
@@ -287,8 +295,11 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
 				 plane->base.id, layer->index, layer->overlay,
 				 enable, zpos, x, y, w, h);
 
-		if (!enable)
+		/* a plane detached while the CRTC was off missed atomic_update() */
+		if (!enable) {
+			sun8i_layer_disable(layer);
 			continue;
+		}
 
 		/* Route layer to pipe based on zpos */
 		route |= layer->index << SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(zpos);

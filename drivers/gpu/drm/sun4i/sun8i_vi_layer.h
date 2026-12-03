@@ -60,4 +60,5 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
 					    int index, int phy_index,
 					    int plane_cnt,
 					    const struct sun8i_layer_cfg *cfg);
+void sun8i_vi_layer_disable(struct sun8i_layer *layer);
 #endif /* _SUN8I_VI_LAYER_H_ */
