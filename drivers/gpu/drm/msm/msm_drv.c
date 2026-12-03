@@ -56,16 +56,15 @@ MODULE_PARM_DESC(modeset, "Use kernel modesetting [KMS] (1=on (default), 0=disab
 module_param(modeset, bool, 0600);
 
 /*
- * separate_gpu_kms (tristate):
- *   -1 (default): decide automatically based on hardware topology. Split devices
- *                 if there is more than one GPU or more than one display master.
- *    0: force single DRM device (bind display + GPU)
- *    1: force separate DRM devices
+ * When not using separate gpu and kms devices, the display and gpu devices
+ * are #'d, with the n'th gpu being paired off with the n'th display, until
+ * we run out of gpu or display devices at which point any remaining devices
+ * are stand-alone (ie. either gpu-only or display-only).
  */
-static int separate_gpu_kms = -1;
+static bool separate_gpu_kms = 0;
 MODULE_PARM_DESC(separate_gpu_kms,
-		 "Use separate DRM device for the GPU (-1=auto (default), 0=single DRM device, 1=separate DRM devices)");
-module_param(separate_gpu_kms, int, 0400);
+		 "Use separate DRM device for the GPU (0=single DRM device per pair of GPU+DPU, 1=separate DRM devices)");
+module_param(separate_gpu_kms, bool, 0400);
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 static bool transparent_hugepage = true;
@@ -98,43 +97,53 @@ static inline bool msm_gpu_node_present(struct device_node *np)
 	return np && of_device_is_available(np) && adreno_has_gpu(np);
 }
 
-static int msm_count_gpus(void)
+static int msm_count_gpus(struct device_node *target_np)
 {
 	struct device_node *np;
 	int count = 0;
 
 	for_each_matching_node(np, msm_gpu_match) {
-		if (msm_gpu_node_present(np))
+		if (msm_gpu_node_present(np)) {
 			count++;
+			if (target_np == np) {
+				of_node_put(np);
+				return count;
+			}
+		}
 	}
 
 	return count;
 }
 
-static bool msm_separate_gpu_kms_auto(void)
+static int msm_display_idx(struct device *dev)
 {
-	int gpus = msm_count_gpus();
-	int display_subsystems = msm_count_mdss() + msm_count_mdp4();
+	int disp_idx = msm_count_mdp4(dev->of_node);
 
-	/* Single card if there is exactly one GPU and one display subsystem */
-	if (gpus == 1 && display_subsystems == 1)
-		return false;
+	if (dev->parent)
+		disp_idx += msm_count_mdss(dev->parent->of_node);
 
-	return true;
+	return disp_idx;
 }
 
-bool msm_separate_gpu_kms_components(void)
+bool msm_separate_gpu_kms_components(struct device *dev, bool is_gpu)
 {
-	if (msm_count_gpus() == 0)
+	if (separate_gpu_kms)
 		return true;
 
-	switch (separate_gpu_kms) {
-	case 0:
-		return false;
-	case 1:
-		return true;
-	default:
-		return msm_separate_gpu_kms_auto();
+	if (is_gpu) {
+		int gpu_idx = msm_count_gpus(dev->of_node);
+		int num_disp = msm_count_mdp4(NULL) + msm_count_mdss(NULL);
+
+		pr_err("%s: gpu: %u > %u\n", __func__, gpu_idx, num_disp);
+
+		return gpu_idx > num_disp;
+	} else {
+		int num_gpu = msm_count_gpus(NULL);
+		int disp_idx = msm_display_idx(dev);
+
+		pr_err("%s: display: %u > %u\n", __func__, disp_idx, num_gpu);
+
+		return disp_idx > num_gpu;
 	}
 }
 
@@ -1099,8 +1108,7 @@ static int add_gpu_components(struct device *dev,
 			      struct device_node *gpu_np,
 			      struct component_match **matchptr)
 {
-	struct device_node *np __free(device_node) = gpu_np ?
-		of_node_get(gpu_np) : of_find_matching_node(NULL, msm_gpu_match);
+	struct device_node *np __free(device_node) = of_node_get(gpu_np);
 
 	if (!np || !msm_gpu_node_present(np))
 		return 0;
@@ -1121,7 +1129,7 @@ static int msm_drm_bind(struct device *dev)
 
 	if (!priv->kms_init)
 		drv = &msm_gpu_driver;
-	else if (msm_separate_gpu_kms_components())
+	else if (msm_separate_gpu_kms_components(dev, false))
 		drv = &msm_kms_driver;
 	else
 		drv = &msm_driver;
@@ -1164,10 +1172,27 @@ int msm_drv_probe(struct device *master_dev,
 			return ret;
 	}
 
-	if (!kms_init || !msm_separate_gpu_kms_components()) {
-		ret = add_gpu_components(master_dev, gpu_np, &match);
-		if (ret)
-			return ret;
+	if (!kms_init || !msm_separate_gpu_kms_components(master_dev, false)) {
+		if (gpu_np) {
+			ret = add_gpu_components(master_dev, gpu_np, &match);
+			if (ret)
+				return ret;
+		} else {
+			int disp_idx = msm_display_idx(master_dev);
+			struct device_node *np;
+
+			/* If we are the display, try adding the matching gpu: */
+			for_each_matching_node (np, msm_gpu_match) {
+				if (disp_idx != msm_count_gpus(np))
+					continue;
+				ret = add_gpu_components(master_dev, np, &match);
+				if (ret)
+					return ret;
+				pr_err("%s: matched: %s + %s\n", __func__,
+					of_node_full_name(master_dev->of_node),
+					of_node_full_name(np));
+			}
+		}
 	}
 
 	/* on all devices that I am aware of, iommu's which can map

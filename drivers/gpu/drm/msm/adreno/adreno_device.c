@@ -270,7 +270,7 @@ static int adreno_probe(struct platform_device *pdev)
 {
 	int ret;
 
-	if (!msm_separate_gpu_kms_components())
+	if (!msm_separate_gpu_kms_components(&pdev->dev, true))
 		return component_add(&pdev->dev, &a3xx_ops);
 
 	if (!adreno_has_gpu(pdev->dev.of_node))
@@ -290,7 +290,7 @@ static int adreno_probe(struct platform_device *pdev)
 static void adreno_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &a3xx_ops);
-	if (msm_separate_gpu_kms_components())
+	if (msm_separate_gpu_kms_components(&pdev->dev, true))
 		msm_gpu_remove(pdev);
 }
 
