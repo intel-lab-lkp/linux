@@ -3076,6 +3076,79 @@ static void edid_fixup_preferred(struct drm_connector *connector)
 	preferred_mode->type |= DRM_MODE_TYPE_PREFERRED;
 }
 
+/* Only modes parsed from detailed timings describe the panel itself. */
+static bool is_detailed_mode(const struct drm_display_mode *mode)
+{
+	return mode->type & DRM_MODE_TYPE_DRIVER;
+}
+
+/*
+ * Walk the mode list for connector and re-point the preferred status to the
+ * mode with the highest vertical refresh rate among the detailed modes that
+ * share the resolution of the current preferred mode.
+ *
+ * Only detailed timings are considered: inferred, CVT and standard timing
+ * modes are not derived from the panel's own timing descriptors and must not
+ * replace it as preferred.
+ */
+static void edid_fixup_preferred_max_vrefresh(struct drm_connector *connector)
+{
+	struct drm_display_mode *cur_mode, *preferred_mode = NULL;
+	struct drm_display_mode *candidate_mode = NULL;
+	int hdisplay, vdisplay;
+
+	/* Nothing to do if the EDID does not mark any mode preferred. */
+	list_for_each_entry(cur_mode, &connector->probed_modes, head) {
+		if (cur_mode->type & DRM_MODE_TYPE_PREFERRED) {
+			preferred_mode = cur_mode;
+			break;
+		}
+	}
+
+	if (!preferred_mode)
+		return;
+
+	if (!is_detailed_mode(preferred_mode))
+		return;
+
+	/* The preferred mode defines the native resolution. */
+	hdisplay = preferred_mode->hdisplay;
+	vdisplay = preferred_mode->vdisplay;
+
+	list_for_each_entry(cur_mode, &connector->probed_modes, head) {
+		if (!is_detailed_mode(cur_mode))
+			continue;
+
+		if (cur_mode->hdisplay != hdisplay ||
+		    cur_mode->vdisplay != vdisplay)
+			continue;
+
+		if (!candidate_mode ||
+		    drm_mode_vrefresh(cur_mode) > drm_mode_vrefresh(candidate_mode))
+			candidate_mode = cur_mode;
+	}
+
+	if (!candidate_mode || candidate_mode == preferred_mode)
+		return;
+
+	list_for_each_entry(cur_mode, &connector->probed_modes, head) {
+		if (!is_detailed_mode(cur_mode))
+			continue;
+
+		if (cur_mode->hdisplay != hdisplay ||
+		    cur_mode->vdisplay != vdisplay)
+			continue;
+
+		cur_mode->type &= ~DRM_MODE_TYPE_PREFERRED;
+	}
+
+	candidate_mode->type |= DRM_MODE_TYPE_PREFERRED;
+
+	drm_dbg_kms(connector->dev, "[CONNECTOR:%d:%s] preferred mode: "
+		    DRM_MODE_FMT "\n", connector->base.id, connector->name,
+		    DRM_MODE_ARG(candidate_mode));
+}
+
 static bool
 mode_is_rb(const struct drm_display_mode *mode)
 {
@@ -7241,6 +7314,9 @@ static int _drm_edid_connector_add_modes(struct drm_connector *connector,
 	if (drm_edid_has_internal_quirk(connector, EDID_QUIRK_PREFER_LARGE_60) ||
 	    drm_edid_has_internal_quirk(connector, EDID_QUIRK_PREFER_LARGE_75))
 		edid_fixup_preferred(connector);
+
+	if (connector->connector_type == DRM_MODE_CONNECTOR_eDP)
+		edid_fixup_preferred_max_vrefresh(connector);
 
 	return num_modes;
 }
