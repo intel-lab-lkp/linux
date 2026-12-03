@@ -3384,6 +3384,10 @@ static int nested_vmx_check_guest_state(struct kvm_vcpu *vcpu,
 		 */
 		if (CC(!__is_canonical_address(vmcs12->guest_ssp, max_host_virt_addr_bits() + 1)))
 			return -EINVAL;
+
+		/* Unlike SSP, IA32_S_CET must be canonical (SDM 29.3.1.1). */
+		if (CC(is_noncanonical_msr_address(vmcs12->guest_s_cet, vcpu)))
+			return -EINVAL;
 	}
 
 	if (nested_check_guest_non_reg_state(vmcs12))
