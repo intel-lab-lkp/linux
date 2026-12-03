@@ -219,10 +219,9 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
-	free_clusters = atomic64_read(&vol->free_clusters);
-
 	/* Take the lcnbmp lock for writing. */
 	down_write(&vol->lcnbmp_lock);
+	free_clusters = atomic64_read(&vol->free_clusters);
 	if (is_dealloc == false)
 		free_clusters -= atomic64_read(&vol->dirty_clusters);
 

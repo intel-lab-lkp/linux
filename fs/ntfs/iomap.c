@@ -466,8 +466,16 @@ remap_rl:
 
 	if (lcn <= LCN_DELALLOC) {
 		if (lcn < LCN_DELALLOC) {
+			if (!NVolFreeClusterKnown(vol))
+				wait_event(vol->free_waitq,
+					   NVolFreeClusterKnown(vol));
+			/* Reserve space before a competing allocator can take it. */
+			down_write(&vol->lcnbmp_lock);
 			max_clu_count =
 				ntfs_available_clusters_count(vol, max_clu_count);
+			if (max_clu_count > 0)
+				ntfs_hold_dirty_clusters(vol, max_clu_count);
+			up_write(&vol->lcnbmp_lock);
 			if (max_clu_count < 0) {
 				err = max_clu_count;
 				up_write(&ni->runlist.lock);
@@ -485,6 +493,7 @@ remap_rl:
 			rlc = kmalloc(sizeof(struct runlist_element) * 2,
 					GFP_NOFS);
 			if (!rlc) {
+				ntfs_release_dirty_clusters(vol, max_clu_count);
 				up_write(&ni->runlist.lock);
 				mutex_unlock(&mrec_ni->mrec_lock);
 				return -ENOMEM;
@@ -502,6 +511,7 @@ remap_rl:
 					&new_rl_count);
 			if (IS_ERR(rl)) {
 				ntfs_error(vol->sb, "Failed to merge runlists");
+				ntfs_release_dirty_clusters(vol, max_clu_count);
 				up_write(&ni->runlist.lock);
 				mutex_unlock(&mrec_ni->mrec_lock);
 				kfree(rlc);
@@ -514,9 +524,6 @@ remap_rl:
 		}
 		up_write(&ni->runlist.lock);
 		mutex_unlock(&mrec_ni->mrec_lock);
-
-		if (lcn < LCN_DELALLOC)
-			ntfs_hold_dirty_clusters(vol, max_clu_count);
 
 		rl_length = ntfs_cluster_to_bytes(vol, max_clu_count);
 		if (length > rl_length - vcn_ofs)
