@@ -37,6 +37,7 @@ struct ghes_estatus_node {
 	struct llist_node llnode;
 	struct acpi_hest_generic *generic;
 	struct ghes *ghes;
+	u32 node_len;
 };
 
 struct ghes_estatus_cache {
