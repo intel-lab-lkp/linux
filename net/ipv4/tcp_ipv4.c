@@ -817,8 +817,8 @@ static void tcp_v4_send_reset(const struct sock *sk, struct sk_buff *skb,
 		if (!key)
 			goto out;
 
-		tcp_v4_md5_hash_skb(newhash, key, NULL, skb);
-		if (crypto_memneq(md5_hash_location, newhash, 16))
+		if (tcp_v4_md5_hash_skb(newhash, key, NULL, skb) ||
+		    crypto_memneq(md5_hash_location, newhash, 16))
 			goto out;
 	}
 
@@ -1399,6 +1399,9 @@ int tcp_md5_do_add(struct sock *sk, const union tcp_md5_addr *addr,
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 
+	if (tcp_tx_has_unreadable_skb(sk))
+		return -EOPNOTSUPP;
+
 	if (!rcu_dereference_protected(tp->md5sig_info, lockdep_sock_is_held(sk))) {
 		if (fips_enabled) {
 			pr_warn_once("TCP-MD5 support is disabled due to FIPS\n");
@@ -1576,7 +1579,7 @@ tcp_v4_md5_hash_hdr(char *md5_hash, const struct tcp_md5sig_key *key,
 	md5_final(&ctx, md5_hash);
 }
 
-noinline_for_stack void
+noinline_for_stack int
 tcp_v4_md5_hash_skb(char *md5_hash, const struct tcp_md5sig_key *key,
 		    const struct sock *sk, const struct sk_buff *skb)
 {
@@ -1595,9 +1598,11 @@ tcp_v4_md5_hash_skb(char *md5_hash, const struct tcp_md5sig_key *key,
 
 	md5_init(&ctx);
 	tcp_v4_md5_hash_headers(&ctx, daddr, saddr, th, skb->len);
-	tcp_md5_hash_skb_data(&ctx, skb, th->doff << 2);
+	if (tcp_md5_hash_skb_data(&ctx, skb, th->doff << 2))
+		return -EFAULT;
 	tcp_md5_hash_key(&ctx, key);
 	md5_final(&ctx, md5_hash);
+	return 0;
 }
 
 #endif

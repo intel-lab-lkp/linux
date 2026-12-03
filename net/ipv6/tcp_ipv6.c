@@ -751,7 +751,7 @@ tcp_v6_md5_hash_hdr(char *md5_hash, const struct tcp_md5sig_key *key,
 	md5_final(&ctx, md5_hash);
 }
 
-static noinline_for_stack void
+static noinline_for_stack int
 tcp_v6_md5_hash_skb(char *md5_hash, const struct tcp_md5sig_key *key,
 		    const struct sock *sk, const struct sk_buff *skb)
 {
@@ -770,9 +770,11 @@ tcp_v6_md5_hash_skb(char *md5_hash, const struct tcp_md5sig_key *key,
 
 	md5_init(&ctx);
 	tcp_v6_md5_hash_headers(&ctx, daddr, saddr, th, skb->len);
-	tcp_md5_hash_skb_data(&ctx, skb, th->doff << 2);
+	if (tcp_md5_hash_skb_data(&ctx, skb, th->doff << 2))
+		return -EFAULT;
 	tcp_md5_hash_key(&ctx, key);
 	md5_final(&ctx, md5_hash);
+	return 0;
 }
 #endif
 
@@ -1083,8 +1085,8 @@ static void tcp_v6_send_reset(const struct sock *sk, struct sk_buff *skb,
 			goto out;
 		key.type = TCP_KEY_MD5;
 
-		tcp_v6_md5_hash_skb(newhash, key.md5_key, NULL, skb);
-		if (crypto_memneq(md5_hash_location, newhash, 16))
+		if (tcp_v6_md5_hash_skb(newhash, key.md5_key, NULL, skb) ||
+		    crypto_memneq(md5_hash_location, newhash, 16))
 			goto out;
 	}
 #endif

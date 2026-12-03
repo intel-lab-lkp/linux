@@ -679,15 +679,18 @@ clear_hash:
 	return 1;
 }
 
-static void tcp_ao_hash_skb_data(struct tcp_ao_mac_ctx *mac_ctx,
-				 const struct sk_buff *skb,
-				 unsigned int header_len)
+static int tcp_ao_hash_skb_data(struct tcp_ao_mac_ctx *mac_ctx,
+				const struct sk_buff *skb,
+				unsigned int header_len)
 {
 	const unsigned int head_data_len = skb_headlen(skb) > header_len ?
 					   skb_headlen(skb) - header_len : 0;
 	const struct skb_shared_info *shi = skb_shinfo(skb);
 	struct sk_buff *frag_iter;
 	unsigned int i;
+
+	if (unlikely(!skb_frags_readable(skb)))
+		return -EFAULT;
 
 	tcp_ao_mac_update(mac_ctx, (const u8 *)tcp_hdr(skb) + header_len,
 			  head_data_len);
@@ -706,8 +709,12 @@ static void tcp_ao_hash_skb_data(struct tcp_ao_mac_ctx *mac_ctx,
 		}
 	}
 
-	skb_walk_frags(skb, frag_iter)
-		tcp_ao_hash_skb_data(mac_ctx, frag_iter, 0);
+	skb_walk_frags(skb, frag_iter) {
+		if (tcp_ao_hash_skb_data(mac_ctx, frag_iter, 0))
+			return -EFAULT;
+	}
+
+	return 0;
 }
 
 int tcp_ao_hash_skb(unsigned short int family,
@@ -726,7 +733,8 @@ int tcp_ao_hash_skb(unsigned short int family,
 	tcp_ao_hash_header(&mac_ctx, th,
 			   !!(key->keyflags & TCP_AO_KEYF_EXCLUDE_OPT),
 			   ao_hash, hash_offset, tcp_ao_maclen(key));
-	tcp_ao_hash_skb_data(&mac_ctx, skb, th->doff << 2);
+	if (tcp_ao_hash_skb_data(&mac_ctx, skb, th->doff << 2))
+		goto clear_hash;
 	tcp_ao_mac_final(&mac_ctx, hash_buf);
 
 	memcpy(ao_hash, hash_buf, tcp_ao_maclen(key));
@@ -970,9 +978,9 @@ tcp_ao_verify_hash(const struct sock *sk, const struct sk_buff *skb,
 	}
 
 	/* XXX: make it per-AF callback? */
-	tcp_ao_hash_skb(family, hash_buf, key, sk, skb, traffic_key,
-			(phash - (u8 *)th), sne);
-	if (crypto_memneq(phash, hash_buf, maclen)) {
+	if (tcp_ao_hash_skb(family, hash_buf, key, sk, skb, traffic_key,
+			    (phash - (u8 *)th), sne) ||
+	    crypto_memneq(phash, hash_buf, maclen)) {
 		NET_INC_STATS(sock_net(sk), LINUX_MIB_TCPAOBAD);
 		atomic64_inc(&info->counters.pkt_bad);
 		atomic64_inc(&key->pkt_bad);
@@ -1664,6 +1672,9 @@ static int tcp_ao_add_cmd(struct sock *sk, unsigned short int family,
 	ao_info = setsockopt_ao_info(sk);
 	if (IS_ERR(ao_info))
 		return PTR_ERR(ao_info);
+
+	if (tcp_tx_has_unreadable_skb(sk))
+		return -EOPNOTSUPP;
 
 	if (!ao_info) {
 		ao_info = tcp_ao_alloc_info(GFP_KERNEL);

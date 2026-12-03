@@ -1226,6 +1226,16 @@ int tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg, size_t size)
 		/* 'common' sending to sendq */
 	}
 
+	if (unlikely(binding)) {
+		struct tcp_key key;
+
+		tcp_get_current_key(sk, &key);
+		if (tcp_key_is_md5(&key) || tcp_key_is_ao(&key)) {
+			err = -EOPNOTSUPP;
+			goto out_err;
+		}
+	}
+
 	if (sockc_err) {
 		err = sockc_err;
 		goto out_err;
@@ -4891,14 +4901,17 @@ int tcp_getsockopt(struct sock *sk, int level, int optname, char __user *optval,
 }
 
 #ifdef CONFIG_TCP_MD5SIG
-void tcp_md5_hash_skb_data(struct md5_ctx *ctx, const struct sk_buff *skb,
-			   unsigned int header_len)
+int tcp_md5_hash_skb_data(struct md5_ctx *ctx, const struct sk_buff *skb,
+			  unsigned int header_len)
 {
 	const unsigned int head_data_len = skb_headlen(skb) > header_len ?
 					   skb_headlen(skb) - header_len : 0;
 	const struct skb_shared_info *shi = skb_shinfo(skb);
 	struct sk_buff *frag_iter;
 	unsigned int i;
+
+	if (unlikely(!skb_frags_readable(skb)))
+		return -EFAULT;
 
 	md5_update(ctx, (const u8 *)tcp_hdr(skb) + header_len, head_data_len);
 
@@ -4916,8 +4929,12 @@ void tcp_md5_hash_skb_data(struct md5_ctx *ctx, const struct sk_buff *skb,
 		}
 	}
 
-	skb_walk_frags(skb, frag_iter)
-		tcp_md5_hash_skb_data(ctx, frag_iter, 0);
+	skb_walk_frags(skb, frag_iter) {
+		if (tcp_md5_hash_skb_data(ctx, frag_iter, 0))
+			return -EFAULT;
+	}
+
+	return 0;
 }
 
 void tcp_md5_hash_key(struct md5_ctx *ctx,
@@ -4945,6 +4962,7 @@ tcp_inbound_md5_hash(const struct sock *sk, const struct sk_buff *skb,
 	const struct tcp_sock *tp = tcp_sk(sk);
 	struct tcp_md5sig_key *key;
 	u8 newhash[16];
+	int err;
 
 	key = tcp_md5_do_lookup(sk, l3index, saddr, family);
 	if (!key) {
@@ -4958,10 +4976,10 @@ tcp_inbound_md5_hash(const struct sock *sk, const struct sk_buff *skb,
 	 * IPv4-mapped case.
 	 */
 	if (family == AF_INET)
-		tcp_v4_md5_hash_skb(newhash, key, NULL, skb);
+		err = tcp_v4_md5_hash_skb(newhash, key, NULL, skb);
 	else
-		tp->af_specific->calc_md5_hash(newhash, key, NULL, skb);
-	if (crypto_memneq(hash_location, newhash, 16)) {
+		err = tp->af_specific->calc_md5_hash(newhash, key, NULL, skb);
+	if (err || crypto_memneq(hash_location, newhash, 16)) {
 		NET_INC_STATS(sock_net(sk), LINUX_MIB_TCPMD5FAILURE);
 		trace_tcp_hash_md5_mismatch(sk, skb);
 		return SKB_DROP_REASON_TCP_MD5FAILURE;
