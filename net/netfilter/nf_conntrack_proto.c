@@ -169,6 +169,11 @@ bool nf_confirm_get_protoff(struct sk_buff *skb, struct net *net,
  * @skb:    The socket buffer containing the packet to be processed.
  * @ct:     The connection tracking entry associated with this packet.
  * @ctinfo: The current connection track information (state) of the packet.
+ * @from_hook: True when called from a netfilter hook (nf_confirm), false for
+ *             act_ct and OVS, which do not run the netfilter hooks.
+ *
+ * The caller must hold rcu_read_lock(). The caller must have pulled
+ * @skb up to the network header (L3).
  *
  * This function calls the l4 connection tracking helper (e.g. ftp, sip...) if
  * one was assigned to the connection.
@@ -183,7 +188,7 @@ bool nf_confirm_get_protoff(struct sk_buff *skb, struct net *net,
  * Return: verdict (NF_ACCEPT, NF_DROP, ...)
  */
 int nf_ct_call_helper(struct sk_buff *skb, struct nf_conn *ct,
-		      enum ip_conntrack_info ctinfo)
+		      enum ip_conntrack_info ctinfo, bool from_hook)
 {
 	struct net *net = nf_ct_net(ct);
 	const struct nf_conn_help *help;
@@ -193,7 +198,13 @@ int nf_ct_call_helper(struct sk_buff *skb, struct nf_conn *ct,
 
 	help = nfct_help(ct);
 
-	seqadj_needed = test_bit(IPS_SEQ_ADJUST_BIT, &ct->status) && !nf_is_loopback_packet(skb);
+	seqadj_needed = test_bit(IPS_SEQ_ADJUST_BIT, &ct->status);
+	/* Packets looped back via lo already had their sequence numbers
+	 * adjusted in the netfilter hooks on the output path.  Callers outside
+	 * of the netfilter hooks (act_ct, OVS) have no such earlier pass.
+	 */
+	if (from_hook && nf_is_loopback_packet(skb))
+		seqadj_needed = false;
 	if (!help && !seqadj_needed)
 		return NF_ACCEPT;
 
@@ -211,7 +222,6 @@ int nf_ct_call_helper(struct sk_buff *skb, struct nf_conn *ct,
 				 enum ip_conntrack_info conntrackinfo);
 		int ret;
 
-		/* rcu_read_lock()ed by nf_hook */
 		helper = rcu_dereference(help->helper);
 		if (helper) {
 			if (helper->l4proto && helper->l4proto != pnum)
@@ -264,7 +274,7 @@ unsigned int nf_confirm(void *priv,
 	if (!ct || in_vrf_postrouting(state))
 		return NF_ACCEPT;
 
-	ret = nf_ct_call_helper(skb, ct, ctinfo);
+	ret = nf_ct_call_helper(skb, ct, ctinfo, true);
 	if (unlikely(ret != NF_ACCEPT)) {
 		if (ret == NF_DROP)
 			NF_CT_STAT_INC_ATOMIC(state->net, drop);

@@ -1115,7 +1115,7 @@ do_nat:
 	 * extensions are already added.
 	 */
 	if (nf_ct_is_confirmed(ct) ? (!cached && !skip_add) : commit) {
-		err = nf_ct_helper(skb, ct, ctinfo, family);
+		err = nf_ct_helper(skb, ct, ctinfo);
 		if (err != NF_ACCEPT)
 			goto nf_error;
 	}

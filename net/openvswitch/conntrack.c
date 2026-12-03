@@ -825,7 +825,7 @@ static int __ovs_ct_lookup(struct net *net, struct sw_flow_key *key,
 		 * before the call.
 		 */
 		if (nf_ct_is_confirmed(ct) && !cached) {
-			int err = nf_ct_helper(skb, ct, ctinfo, info->family);
+			int err = nf_ct_helper(skb, ct, ctinfo);
 
 			err = verdict_to_errno(err);
 			if (err)
@@ -1032,7 +1032,7 @@ static int ovs_ct_commit(struct net *net, struct sw_flow_key *key,
 		/* Call the helpers now.  We couldn't do this before as
 		 * all the extensions must be allocated before the call.
 		 */
-		err = nf_ct_helper(skb, ct, ctinfo, info->family);
+		err = nf_ct_helper(skb, ct, ctinfo);
 		err = verdict_to_errno(err);
 		if (err)
 			return err;
