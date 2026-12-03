@@ -5047,6 +5047,22 @@ static unsigned long check_delayed_caps_list(struct ceph_mds_client *mdsc,
 			break;
 		list_del_init(&ci->i_cap_delay_list);
 
+		/*
+		 * A closed file with dirty data not yet written back gets its
+		 * caps checked when the writeback completes
+		 * (ceph_put_wrbuffer_cap_refs()), and that check flushes and
+		 * gives them back in one message.  Checking them now could
+		 * only flush the dirty caps, not give back BUFFER while it is
+		 * in use: a second cap message and a second inode update in
+		 * the MDS journal.
+		 */
+		if (list == &mdsc->cap_idle_delay_list &&
+		    READ_ONCE(ci->i_wrbuffer_ref)) {
+			doutc(cl, "skip %p %llx.%llx with dirty data\n",
+			      &ci->netfs.inode, ceph_vinop(&ci->netfs.inode));
+			continue;
+		}
+
 		inode = igrab(&ci->netfs.inode);
 		if (inode) {
 			/*
