@@ -441,7 +441,7 @@ vhost_transport_stream_allow(struct vsock_sock *vsk, u32 cid, u32 port)
 	return true;
 }
 
-static struct virtio_transport vhost_transport = {
+static const struct virtio_transport vhost_transport = {
 	.transport = {
 		.module                   = THIS_MODULE,
 
