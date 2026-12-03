@@ -1750,6 +1750,22 @@ static int tdp_mmu_make_huge_spte(struct kvm *kvm,
 	return -ENOENT;
 }
 
+static bool tdp_mmu_invalidate_in_progress(struct kvm *kvm,
+					   gfn_t start, gfn_t end)
+{
+	lockdep_assert_held(&kvm->mmu_lock);
+
+	if (likely(!kvm->mmu_invalidate_in_progress))
+		return false;
+
+	if (WARN_ON_ONCE(kvm->mmu_invalidate_range_start == INVALID_GPA ||
+			 kvm->mmu_invalidate_range_end == INVALID_GPA))
+		return true;
+
+	return start < kvm->mmu_invalidate_range_end &&
+	       end > kvm->mmu_invalidate_range_start;
+}
+
 static void recover_huge_pages_range(struct kvm *kvm,
 				     struct kvm_mmu_page *root,
 				     const struct kvm_memory_slot *slot)
@@ -1794,6 +1810,16 @@ retry:
 		 * out-of-bounds access.
 		 */
 		if (iter.gfn < start || iter.gfn >= end)
+			continue;
+
+		/*
+		 * Do not promote to a huge SPTE if an in-progress mmu_notifier
+		 * invalidation overlaps the hugepage range, as only a subset of
+		 * child SPTEs may have been zapped while the host mapping is
+		 * still huge, violating host_pfn_mapping_level()'s contract.
+		 */
+		if (tdp_mmu_invalidate_in_progress(kvm, iter.gfn,
+						   iter.gfn + KVM_PAGES_PER_HPAGE(iter.level)))
 			continue;
 
 		max_mapping_level = kvm_mmu_max_mapping_level(kvm, NULL, slot, iter.gfn);
