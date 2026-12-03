@@ -59,6 +59,23 @@ u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec)
 			}
 		}
 	}
+	if (node->tree->cnid == HFS_CAT_CNID) {
+		u8 key_len, name_len;
+
+		recoff = hfs_bnode_read_u16(node, node->tree->node_size -
+					    (rec + 1) * 2);
+		if (!recoff)
+			return 0;
+
+		key_len = hfs_bnode_read_u8(node, recoff);
+		name_len = hfs_bnode_read_u8(node, recoff +
+				offsetof(struct hfs_cat_key, CName.len));
+		if (key_len != offsetof(struct hfs_cat_key, CName.name) -
+				sizeof(u8) + name_len) {
+			pr_err("invalid catalog name length\n");
+			return 0;
+		}
+	}
 	return retval;
 }
 
