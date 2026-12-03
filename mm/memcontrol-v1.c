@@ -305,6 +305,7 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 	private_id = mem_cgroup_private_id_get(memcg, nr_entries);
 	nr_swapfile = nr_entries;
 	if (is_vswap_entry(folio->swap)) {
+		mod_memcg_state(memcg, MEMCG_VSWAP, nr_entries);
 		nr_swapfile = 0;
 		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
 		for (i = start; i < start + nr_entries; i++)
@@ -399,7 +400,7 @@ void memcg1_swapin(struct folio *folio)
 		return;
 	if (is_vswap) {
 		mem_cgroup_swap_uncharge(id, nr_pages, nr_swapfile);
-		mem_cgroup_swap_put(id, nr_pages);
+		mem_cgroup_swap_put(id, nr_pages, true);
 	} else {
 		mem_cgroup_dir_phys_swap_free(id, nr_pages);
 	}
@@ -1868,6 +1869,7 @@ static const unsigned int memcg1_stats[] = {
 #ifdef CONFIG_SWAP
 	MEMCG_SWAP,
 	NR_SWAPCACHE,
+	MEMCG_VSWAP,
 #endif
 };
 
@@ -1886,6 +1888,7 @@ static const char *const memcg1_stat_names[] = {
 #ifdef CONFIG_SWAP
 	"swap",
 	"swapcached",
+	"vswap",
 #endif
 };
 

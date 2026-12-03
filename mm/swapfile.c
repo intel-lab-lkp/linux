@@ -2230,7 +2230,7 @@ int folio_alloc_swap(struct folio *folio)
 	if (memcg_id) {
 		if (!is_vswap_entry(folio->swap) &&
 		    unlikely(mem_cgroup_swap_charge(memcg_id, size))) {
-			mem_cgroup_swap_put(memcg_id, size);
+			mem_cgroup_swap_put(memcg_id, size, false);
 			swap_cache_del_folio(folio);
 		} else {
 			mem_cgroup_swap_record(folio, memcg_id);
@@ -2704,7 +2704,7 @@ static void __swap_cluster_free_phys_backing(struct swap_info_struct *psi,
 static void memcg_swap_free(unsigned short id, unsigned int nr, bool is_vswap)
 {
 	if (is_vswap)
-		mem_cgroup_swap_put(id, nr);
+		mem_cgroup_swap_put(id, nr, true);
 	else
 		mem_cgroup_dir_phys_swap_free(id, nr);
 }
@@ -4988,6 +4988,11 @@ early_param("vswap", early_vswap);
 
 /* vswap does no IO on its own. */
 static const struct swap_ops vswap_ops = { };
+
+unsigned long vswap_usage_in_pages(void)
+{
+	return vswap_is_enabled() ? swap_usage_in_pages(vswap_si) : 0;
+}
 
 static int vswap_used_get(void *data, u64 *val)
 {
