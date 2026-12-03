@@ -3402,6 +3402,45 @@ drm_gtf2_mode(struct drm_device *dev,
 	return mode;
 }
 
+static bool mode_in_range(const struct drm_display_mode *mode,
+			  const struct drm_edid *drm_edid,
+			  const struct detailed_timing *timing);
+
+struct std_dmt_range_closure {
+	const struct drm_display_mode *mode;
+	const struct drm_edid *drm_edid;
+	bool found;
+	bool in_range;
+};
+
+static void std_dmt_in_range(const struct detailed_timing *timing, void *data)
+{
+	struct std_dmt_range_closure *closure = data;
+
+	if (!is_display_descriptor(timing, EDID_DETAIL_MONITOR_RANGE))
+		return;
+
+	closure->found = true;
+	closure->in_range = mode_in_range(closure->mode, closure->drm_edid, timing);
+}
+
+/*
+ * True only if the sink has a range limits descriptor and the plain
+ * (non-reduced-blanking) DMT mode is inside it.
+ */
+static bool std_dmt_mode_in_monitor_range(const struct drm_edid *drm_edid,
+					  const struct drm_display_mode *mode)
+{
+	struct std_dmt_range_closure closure = {
+		.mode = mode,
+		.drm_edid = drm_edid,
+	};
+
+	drm_for_each_detailed_block(drm_edid, std_dmt_in_range, &closure);
+
+	return closure.found && closure.in_range;
+}
+
 /*
  * Take the standard timing params (in this case width, aspect, and refresh)
  * and convert them into a real mode using CVT/GTF/DMT.
@@ -3473,6 +3512,21 @@ static struct drm_display_mode *drm_mode_std(struct drm_connector *connector,
 
 	/* check whether it can be found in default mode table */
 	if (drm_monitor_supports_rb(drm_edid)) {
+		/*
+		 * Before EDID 1.4 reduced blanking support is only guessed, so
+		 * don't let the guess replace the timing the sink listed: keep
+		 * the plain DMT mode if it is within the sink's range limits.
+		 */
+		if (drm_edid->edid->revision < 4) {
+			mode = drm_mode_find_dmt(dev, hsize, vsize,
+						 vrefresh_rate, false);
+			if (mode) {
+				if (std_dmt_mode_in_monitor_range(drm_edid, mode))
+					return mode;
+				drm_mode_destroy(dev, mode);
+			}
+		}
+
 		mode = drm_mode_find_dmt(dev, hsize, vsize, vrefresh_rate,
 					 true);
 		if (mode)
