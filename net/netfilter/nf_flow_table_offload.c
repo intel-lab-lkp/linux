@@ -1043,6 +1043,9 @@ static void flow_offload_work_handler(struct work_struct *work)
 	net = read_pnet(&offload->flowtable->net);
 	switch (offload->cmd) {
 		case FLOW_CLS_REPLACE:
+			if (unlikely(READ_ONCE(offload->flowtable->unbinding)))
+				goto out;
+
 			flow_offload_work_add(offload);
 			NF_FLOW_TABLE_STAT_DEC_ATOMIC(net, count_wq_add);
 			break;
@@ -1057,6 +1060,7 @@ static void flow_offload_work_handler(struct work_struct *work)
 		default:
 			WARN_ON_ONCE(1);
 	}
+out:
 	smp_mb__before_atomic();
 	clear_bit(NF_FLOW_PENDING, &offload->flow->flags);
 
@@ -1257,11 +1261,20 @@ static int nf_flow_table_offload_cmd(struct flow_block_offload *bo,
 {
 	int err;
 
+	if (cmd == FLOW_BLOCK_UNBIND) {
+		WRITE_ONCE(flowtable->unbinding, 1);
+		nf_flow_table_gc_cleanup_force(flowtable, dev);
+	}
+
 	nf_flow_table_block_offload_init(bo, dev_net(dev), cmd, flowtable,
 					 extack);
 	down_write(&flowtable->flow_block_lock);
 	err = dev->netdev_ops->ndo_setup_tc(dev, TC_SETUP_FT, bo);
 	up_write(&flowtable->flow_block_lock);
+
+	if (cmd == FLOW_BLOCK_UNBIND)
+		WRITE_ONCE(flowtable->unbinding, 0);
+
 	if (err < 0)
 		return err;
 

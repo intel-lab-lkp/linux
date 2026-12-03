@@ -83,6 +83,7 @@ struct nf_flowtable {
 	struct delayed_work		gc_work;
 	struct flow_block		flow_block;
 	struct rw_semaphore		flow_block_lock; /* Guards flow_block */
+	u8				unbinding;
 	possible_net_t			net;
 };
 
@@ -324,6 +325,8 @@ struct flow_offload_tuple_rhash *flow_offload_lookup(struct nf_flowtable *flow_t
 void nf_flow_table_gc_run(struct nf_flowtable *flow_table);
 void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
 			      struct net_device *dev);
+void nf_flow_table_gc_cleanup_force(struct nf_flowtable *flowtable,
+				    struct net_device *dev);
 void nf_flow_table_cleanup(struct net_device *dev);
 
 int nf_flow_table_init(struct nf_flowtable *flow_table);

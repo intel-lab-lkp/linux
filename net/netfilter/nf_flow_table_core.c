@@ -756,6 +756,17 @@ void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
 	nf_flow_table_offload_flush(flowtable);
 }
 
+void nf_flow_table_gc_cleanup_force(struct nf_flowtable *flowtable,
+				    struct net_device *dev)
+{
+	cancel_delayed_work_sync(&flowtable->gc_work);
+	nf_flow_table_offload_flush(flowtable);
+	nf_flow_table_iterate(flowtable, nf_flow_table_do_cleanup, dev);
+	nf_flow_table_gc_run(flowtable);
+	nf_flow_table_offload_flush(flowtable);
+	queue_delayed_work(system_power_efficient_wq, &flowtable->gc_work, 0);
+}
+
 void nf_flow_table_cleanup(struct net_device *dev)
 {
 	struct nf_flowtable *flowtable;
