@@ -1073,6 +1073,7 @@ int device_add_software_node(struct device *dev, const struct software_node *nod
 	}
 
 	set_secondary_fwnode(dev, &swnode->fwnode);
+	dev_set_swnode_added(dev);
 
 	/*
 	 * If the device has been fully registered by the time this function is
@@ -1088,11 +1089,12 @@ int device_add_software_node(struct device *dev, const struct software_node *nod
 EXPORT_SYMBOL_GPL(device_add_software_node);
 
 /**
- * device_remove_software_node - Remove device's software node
+ * device_remove_software_node - Remove device's secondary software node
  * @dev: The device with the software node.
  *
- * Remove a software node added by device_add_software_node() and
- * deregister it if this is the last reference.
+ * Remove a secondary software node attached by device_add_software_node()
+ * or device_create_managed_software_node() and deregister it if this is
+ * the last reference.
  */
 void device_remove_software_node(struct device *dev)
 {
@@ -1103,6 +1105,9 @@ void device_remove_software_node(struct device *dev)
 		return;
 
 	if (fwnode_is_primary(&swnode->fwnode))
+		return;
+
+	if (!dev_test_and_clear_swnode_added(dev))
 		return;
 
 	if (device_is_registered(dev))
@@ -1145,6 +1150,7 @@ int device_create_managed_software_node(struct device *dev,
 
 	to_swnode(fwnode)->owner = dev;
 	set_secondary_fwnode(dev, fwnode);
+	dev_set_swnode_added(dev);
 
 	if (device_is_registered(dev))
 		software_node_notify(dev);
@@ -1208,7 +1214,7 @@ void software_node_notify_remove(struct device *dev)
 	if (dev_test_and_clear_swnode_notified(dev))
 		swnode_put(swnode);
 
-	if (swnode->owner == dev) {
+	if (swnode->owner == dev && dev_test_and_clear_swnode_added(dev)) {
 		set_secondary_fwnode(dev, NULL);
 		swnode_put(swnode);
 	}

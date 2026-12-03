@@ -5250,12 +5250,19 @@ void set_primary_fwnode(struct device *dev, struct fwnode_handle *fwnode)
 		dev->fwnode = fwnode;
 	} else {
 		if (fwnode_is_primary(fn)) {
-			dev->fwnode = fn->secondary;
-
-			/* Skip nullifying fn->secondary if the primary is shared */
-			if (parent && fn == parent->fwnode)
+			/*
+			 * If the primary fwnode is shared with the parent and
+			 * this device did not attach the secondary node, clear
+			 * dev->fwnode without leaving it pointing to the
+			 * parent's secondary node or modifying fn->secondary.
+			 */
+			if (parent && fn == parent->fwnode &&
+			    !dev_swnode_added(dev)) {
+				dev->fwnode = NULL;
 				return;
+			}
 
+			dev->fwnode = fn->secondary;
 			/* Set fn->secondary = NULL, so fn remains the primary fwnode */
 			fn->secondary = NULL;
 		} else {

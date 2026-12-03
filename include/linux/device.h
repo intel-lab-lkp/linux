@@ -608,6 +608,11 @@ struct device_physical_location {
  *		device and took a reference to the device's software node.
  *		Indicates to software_node_notify_remove() that it should drop
  *		the reference.
+ * @DEV_FLAG_SWNODE_ADDED: Set if a secondary software node was attached to
+ *		this device via device_add_software_node() or
+ *		device_create_managed_software_node(). Indicates that this
+ *		device owns the attach reference and is allowed to detach and
+ *		drop it.
  * @DEV_FLAG_COUNT: Number of defined struct_device_flags.
  */
 enum struct_device_flags {
@@ -622,6 +627,7 @@ enum struct_device_flags {
 	DEV_FLAG_OFFLINE_DISABLED = 8,
 	DEV_FLAG_OFFLINE = 9,
 	DEV_FLAG_SWNODE_NOTIFIED = 10,
+	DEV_FLAG_SWNODE_ADDED = 11,
 
 	DEV_FLAG_COUNT
 };
@@ -844,6 +850,7 @@ __create_dev_flag_accessors(of_node_reused, DEV_FLAG_OF_NODE_REUSED);
 __create_dev_flag_accessors(offline_disabled, DEV_FLAG_OFFLINE_DISABLED);
 __create_dev_flag_accessors(offline, DEV_FLAG_OFFLINE);
 __create_dev_flag_accessors(swnode_notified, DEV_FLAG_SWNODE_NOTIFIED);
+__create_dev_flag_accessors(swnode_added, DEV_FLAG_SWNODE_ADDED);
 
 #undef __create_dev_flag_accessors
 
