@@ -679,6 +679,7 @@ static int meson_mx_mmc_probe(struct platform_device *pdev)
 		goto error_unregister_slot_pdev;
 	}
 
+	host->irq = irq;
 	ret = devm_request_threaded_irq(host->controller_dev, irq,
 					meson_mx_mmc_irq,
 					meson_mx_mmc_irq_thread, IRQF_ONESHOT,
@@ -690,20 +691,20 @@ static int meson_mx_mmc_probe(struct platform_device *pdev)
 	if (IS_ERR(core_clk)) {
 		ret = dev_err_probe(host->controller_dev, PTR_ERR(core_clk),
 				    "Failed to get and enable 'core' clock\n");
-		goto error_unregister_slot_pdev;
+		goto error_free_irq;
 	}
 
 	host->cfg_div_clk = meson_mx_mmc_register_clk(&pdev->dev, base);
 	if (IS_ERR(host->cfg_div_clk)) {
 		ret = PTR_ERR(host->cfg_div_clk);
-		goto error_unregister_slot_pdev;
+		goto error_free_irq;
 	}
 
 	ret = clk_prepare_enable(host->cfg_div_clk);
 	if (ret) {
 		dev_err_probe(host->controller_dev, ret,
 			      "Failed to enable MMC (cfg div) clock\n");
-		goto error_unregister_slot_pdev;
+		goto error_free_irq;
 	}
 
 	conf = 0;
@@ -722,7 +723,12 @@ static int meson_mx_mmc_probe(struct platform_device *pdev)
 	return 0;
 
 error_disable_div_clk:
+	devm_free_irq(host->controller_dev, irq, host);
+	timer_shutdown_sync(&host->cmd_timeout);
 	clk_disable_unprepare(host->cfg_div_clk);
+	goto error_unregister_slot_pdev;
+error_free_irq:
+	devm_free_irq(host->controller_dev, irq, host);
 error_unregister_slot_pdev:
 	of_platform_device_destroy(&slot_pdev->dev, NULL);
 	return ret;
@@ -733,13 +739,12 @@ static void meson_mx_mmc_remove(struct platform_device *pdev)
 	struct meson_mx_mmc_host *host = platform_get_drvdata(pdev);
 	struct device *slot_dev = mmc_dev(host->mmc);
 
-	timer_delete_sync(&host->cmd_timeout);
-
 	mmc_remove_host(host->mmc);
+	devm_free_irq(host->controller_dev, host->irq, host);
+	timer_shutdown_sync(&host->cmd_timeout);
+	clk_disable_unprepare(host->cfg_div_clk);
 
 	of_platform_device_destroy(slot_dev, NULL);
-
-	clk_disable_unprepare(host->cfg_div_clk);
 }
 
 static const struct of_device_id meson_mx_mmc_of_match[] = {
