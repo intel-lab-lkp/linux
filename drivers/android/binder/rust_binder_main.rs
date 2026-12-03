@@ -309,7 +309,14 @@ impl kernel::Module for BinderModule {
         BINDER_SHRINKER.register(c"android-binder")?;
 
         // SAFETY: The module is being loaded, so we can initialize binderfs.
-        unsafe { kernel::error::to_result(binderfs::init_rust_binderfs())? };
+        let ret = unsafe { binderfs::init_rust_binderfs() };
+        if ret != 0 {
+            // SAFETY: We registered the shrinker above. Binderfs registration
+            // did not succeed, so no Binder device was exposed and no page range
+            // can use the shrinker.
+            unsafe { BINDER_SHRINKER.unregister() };
+            return Err(Error::from_errno(ret));
+        }
 
         Ok(Self { _netlink: netlink })
     }
