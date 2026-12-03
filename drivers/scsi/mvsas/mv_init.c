@@ -511,7 +511,7 @@ static int mvs_pci_init(struct pci_dev *pdev, const struct pci_device_id *ent)
 	rc = mvs_prep_sas_ha_init(shost, chip);
 	if (rc) {
 		rc = -ENOMEM;
-		goto err_put_host;
+		goto err_free_sha;
 	}
 
 	mpi = sha->lldd_ha;
@@ -566,6 +566,12 @@ err_free_cores:
 	pci_clear_master(pdev);
 	while (nhost)
 		mvs_free(mpi->mvi[--nhost]);
+	pci_set_drvdata(pdev, NULL);
+	kfree(mpi);
+	kfree(sha->sas_phy);
+	kfree(sha->sas_port);
+err_free_sha:
+	kfree(sha);
 err_put_host:
 	scsi_host_put(shost);
 err_out_regions:
@@ -597,6 +603,8 @@ static void mvs_pci_remove(struct pci_dev *pdev)
 		mvs_free(mpi->mvi[i]);
 
 	scsi_host_put(sha->shost);
+	pci_set_drvdata(pdev, NULL);
+	kfree(mpi);
 	kfree(sha->sas_phy);
 	kfree(sha->sas_port);
 	kfree(sha);
