@@ -85,20 +85,58 @@ out:
 	return ret;
 }
 
-void kvm_riscv_mmu_iounmap(struct kvm *kvm, gpa_t gpa, unsigned long size)
+/*
+ * Process one PMD-sized span at a time, so base-page mappings cannot
+ * hold mmu_lock for an entire large memslot when rescheduling is needed.
+ * Keep one batch of invalidations for as long as the write lock is held.
+ */
+static void mmu_unmap_range(struct kvm *kvm, gpa_t addr, gpa_t end, bool may_block)
 {
-	struct kvm_gstage gstage;
-	bool flush;
+	gfn_t batch_start = addr >> PAGE_SHIFT;
+	bool flush = false;
 
-	kvm_riscv_gstage_init(&gstage, kvm);
+	lockdep_assert_held_write(&kvm->mmu_lock);
 
-	write_lock(&kvm->mmu_lock);
-	flush = kvm_riscv_gstage_unmap_range(&gstage, gpa, size, false);
-	write_unlock(&kvm->mmu_lock);
+	while (addr < end) {
+		gpa_t chunk_end = may_block ? min(end, ALIGN(addr + 1, PMD_SIZE)) : end;
+		struct kvm_gstage gstage;
+		s64 next;
+
+		/* Teardown can detach the root while the lock is dropped. */
+		kvm_riscv_gstage_init(&gstage, kvm);
+		if (!gstage.pgd)
+			break;
+
+		next = kvm_riscv_gstage_unmap_range(&gstage, addr, end, chunk_end, &flush);
+		if (WARN_ON_ONCE(next < 0))
+			break;
+
+		addr = next;
+		if (!may_block || addr == end ||
+		    !(need_resched() || rwlock_needbreak(&kvm->mmu_lock)))
+			continue;
+
+		/*
+		 * Flush before dropping the lock so a concurrent invalidator
+		 * cannot miss cleared PTEs. Use a full VMID flush to avoid
+		 * queuing a range fence at each yield.
+		 */
+		if (flush)
+			kvm_flush_remote_tlbs(kvm);
+		flush = false;
+		batch_start = addr >> PAGE_SHIFT;
+		cond_resched_rwlock_write(&kvm->mmu_lock);
+	}
 
 	if (flush)
-		kvm_flush_remote_tlbs_range(kvm, gpa >> PAGE_SHIFT,
-					    size >> PAGE_SHIFT);
+		kvm_flush_remote_tlbs_range(kvm, batch_start, (end >> PAGE_SHIFT) - batch_start);
+}
+
+void kvm_riscv_mmu_iounmap(struct kvm *kvm, gpa_t gpa, unsigned long size)
+{
+	write_lock(&kvm->mmu_lock);
+	mmu_unmap_range(kvm, gpa, gpa + size, false);
+	write_unlock(&kvm->mmu_lock);
 }
 
 static bool need_topup_split_caches_or_resched(struct kvm *kvm, int count)
@@ -203,18 +241,11 @@ void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 				   struct kvm_memory_slot *slot)
 {
 	gpa_t gpa = slot->base_gfn << PAGE_SHIFT;
-	phys_addr_t size = slot->npages << PAGE_SHIFT;
-	struct kvm_gstage gstage;
-	bool flush;
-
-	kvm_riscv_gstage_init(&gstage, kvm);
+	gpa_t end = (slot->base_gfn + slot->npages) << PAGE_SHIFT;
 
 	write_lock(&kvm->mmu_lock);
-	flush = kvm_riscv_gstage_unmap_range(&gstage, gpa, size, false);
+	mmu_unmap_range(kvm, gpa, end, true);
 	write_unlock(&kvm->mmu_lock);
-	if (flush)
-		kvm_flush_remote_tlbs_range(kvm, gpa >> PAGE_SHIFT,
-					    size >> PAGE_SHIFT);
 }
 
 static void mmu_split_memory_region(struct kvm *kvm, int slot)
@@ -331,21 +362,8 @@ out:
 
 bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 {
-	struct kvm_gstage gstage;
-	bool flush;
-
-	if (!kvm->arch.pgd)
-		return false;
-
-	lockdep_assert_held_write(&kvm->mmu_lock);
-
-	kvm_riscv_gstage_init(&gstage, kvm);
-	flush = kvm_riscv_gstage_unmap_range(&gstage, range->start << PAGE_SHIFT,
-					     (range->end - range->start) << PAGE_SHIFT,
-					     range->may_block);
-	if (flush)
-		kvm_flush_remote_tlbs_range(kvm, range->start,
-					    range->end - range->start);
+	mmu_unmap_range(kvm, range->start << PAGE_SHIFT, range->end << PAGE_SHIFT,
+			range->may_block);
 	return false;
 }
 
@@ -830,31 +848,35 @@ static void kvm_riscv_mmu_free_pgd_rcu(struct rcu_head *head)
 	__free_pages(page, order);
 }
 
+/*
+ * This runs on VM creation rollback, after the last KVM reference is
+ * dropped, or on teardown of the owner mm. No vCPU can still run with
+ * the old G-stage root.
+ */
 void kvm_riscv_mmu_free_pgd(struct kvm *kvm)
 {
 	struct kvm_gstage gstage;
-	void *pgd = NULL;
-	bool flush = false;
 
 	write_lock(&kvm->mmu_lock);
-	if (kvm->arch.pgd) {
-		kvm_riscv_gstage_init(&gstage, kvm);
-		flush = kvm_riscv_gstage_unmap_all(&gstage);
-		pgd = READ_ONCE(kvm->arch.pgd);
+	kvm_riscv_gstage_init(&gstage, kvm);
+	if (gstage.pgd) {
 		/*
 		 * Keep pgd_levels unchanged for lockless walkers that already
 		 * observed the old root.
 		 */
 		WRITE_ONCE(kvm->arch.pgd, NULL);
 		kvm->arch.pgd_phys = 0;
+
+		/* Flush before another invalidator can observe the detached root. */
+		kvm_flush_remote_tlbs(kvm);
 	}
 	write_unlock(&kvm->mmu_lock);
 
-	if (flush)
-		kvm_flush_remote_tlbs(kvm);
+	if (!gstage.pgd)
+		return;
 
-	if (pgd)
-		call_rcu(&virt_to_page(pgd)->rcu_head, kvm_riscv_mmu_free_pgd_rcu);
+	kvm_riscv_gstage_unmap_all(&gstage);
+	call_rcu(&virt_to_page(gstage.pgd)->rcu_head, kvm_riscv_mmu_free_pgd_rcu);
 }
 
 void kvm_riscv_mmu_update_hgatp(struct kvm_vcpu *vcpu)
