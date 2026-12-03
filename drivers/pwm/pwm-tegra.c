@@ -393,7 +393,11 @@ static int tegra_pwm_probe(struct platform_device *pdev)
 		goto put_pm;
 	}
 
-	reset_control_deassert(pc->rst);
+	ret = reset_control_deassert(pc->rst);
+	if (ret) {
+		dev_err_probe(&pdev->dev, ret, "Failed to deassert reset\n");
+		goto put_pm;
+	}
 
 	chip->ops = &tegra_pwm_ops;
 
