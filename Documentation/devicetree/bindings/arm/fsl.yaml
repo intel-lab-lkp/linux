@@ -1760,6 +1760,13 @@ properties:
           - const: phytec,imx93-phycore-som # phyCORE-i.MX93 SoM
           - const: fsl,imx93
 
+      - description: PHYTEC phyFLEX-i.MX93 FPSC based boards
+        items:
+          - enum:
+              - phytec,imx93-phyflex-libra-rdk # phyFLEX-i.MX 93 Libra Rapid Development Kit
+          - const: phytec,imx93-phyflex-fpsc-g # phyFLEX-i.MX 93 FPSC-Gamma SoM
+          - const: fsl,imx93
+
       - description: Variscite DART-MX91 based boards
         items:
           - const: variscite,var-dart-mx91-sonata # Variscite DART-MX91 on Sonata Development Board
