@@ -519,6 +519,7 @@ static void nested_ept_new_eptp(struct kvm_vcpu *vcpu)
 	kvm_init_shadow_ept_mmu(vcpu, execonly, ept_lpage_level,
 				nested_ept_ad_enabled(vcpu),
 				nested_ept_mbec_enabled(vcpu),
+				nested_ept_get_eptp(vcpu) & VMX_EPTP_SSS_BIT,
 				nested_ept_get_eptp(vcpu));
 }
 

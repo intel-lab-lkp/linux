@@ -319,14 +319,14 @@ extern struct kvm_host_values kvm_host;
  * the number of unique SPs that can theoretically be created is 2^n, where n
  * is the number of bits that are used to compute the role.
  *
- * But, even though there are 21 bits in the mask below, not all combinations
+ * But, even though there are 22 bits in the mask below, not all combinations
  * of modes and flags are possible:
  *
  *   - invalid shadow pages are not accounted, mirror pages are not shadowed,
- *     so the bits are effectively 19.
+ *     so the bits are effectively 20.
  *
  *   - quadrant will only be used if has_4_byte_gpte=1 (non-PAE paging);
- *     execonly and ad_disabled are only used for nested EPT which has
+ *     ad_disabled and ept_sss are only used for nested EPT which has
  *     has_4_byte_gpte=0.  Therefore, 2 bits are always unused.
  *
  *   - the 4 bits of level are effectively limited to the values 2/3/4/5,
@@ -338,7 +338,7 @@ extern struct kvm_host_values kvm_host;
  *     therefore these two bits only give rise to 3 possibilities.
  *
  * Therefore, the maximum number of possible upper-level shadow pages for a
- * single gfn is a bit less than 2^14.
+ * single gfn is a bit less than 2^16.
  */
 union kvm_mmu_page_role {
 	u32 word;
@@ -366,7 +366,15 @@ union kvm_mmu_page_role {
 		 */
 		unsigned cr4_smep:1;
 
-		unsigned:3;
+		/*
+		 * Nested EPT with supervisor shadow-stack control (EPTP bit 7).
+		 * EPT bit 60 of a leaf SPTE grants supervisor shadow-stack
+		 * accesses only if the EPTP sets bit 7, so SPTEs built for one
+		 * setting are not valid for the other.
+		 */
+		unsigned ept_sss:1;
+
+		unsigned:2;
 
 		/*
 		 * This is left at the top of the word so that

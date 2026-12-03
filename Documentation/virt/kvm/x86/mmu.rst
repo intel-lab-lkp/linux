@@ -206,6 +206,10 @@ Shadow pages contain the following information:
     The page is not backed by a guest page table, but its first entry
     points to one.  This is set if NPT uses 5-level page tables (host
     CR4.LA57=1) and is shadowing L1's 4-level NPT (L1 CR4.LA57=0).
+  role.ept_sss:
+    Is 1 if the page shadows L1 EPT with supervisor shadow-stack control
+    (EPTP bit 7).  Bit 60 of a leaf SPTE then grants L2 supervisor
+    shadow-stack accesses, and KVM treats it like a write permission.
   mmu_valid_gen:
     The MMU generation of this page, used to fast zap of all MMU pages within a
     VM without blocking vCPUs too long. Specifically, KVM updates the per-VM
