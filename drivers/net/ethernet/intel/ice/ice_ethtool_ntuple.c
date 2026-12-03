@@ -286,8 +286,9 @@ void ice_fdir_rem_adq_chnl(struct ice_hw *hw, u16 vsi_idx)
 {
 	int status, flow;
 
+	mutex_lock(&hw->fdir_fltr_lock);
 	if (!hw->fdir_prof)
-		return;
+		goto release_lock;
 
 	for (flow = 0; flow < ICE_FLTR_PTYPE_MAX; flow++) {
 		struct ice_fd_hw_prof *prof = hw->fdir_prof[flow];
@@ -322,6 +323,8 @@ void ice_fdir_rem_adq_chnl(struct ice_hw *hw, u16 vsi_idx)
 		}
 		prof->cnt--;
 	}
+release_lock:
+	mutex_unlock(&hw->fdir_fltr_lock);
 }
 
 /**
@@ -416,6 +419,25 @@ void ice_fdir_release_flows(struct ice_hw *hw)
 }
 
 /**
+ * ice_fdir_clear_flow_handles - clear handles freed during reset
+ * @hw: pointer to HW instance
+ */
+void ice_fdir_clear_flow_handles(struct ice_hw *hw)
+{
+	int flow;
+
+	for (flow = 0; flow < ICE_FLTR_PTYPE_MAX; flow++) {
+		struct ice_fd_hw_prof *prof = hw->fdir_prof[flow];
+
+		if (!prof)
+			continue;
+
+		memset(prof->entry_h, 0, sizeof(prof->entry_h));
+		memset(prof->prof_id, 0xff, sizeof(prof->prof_id));
+	}
+}
+
+/**
  * ice_fdir_replay_flows - replay HW Flow Director filter info
  * @hw: pointer to HW instance
  */
@@ -431,16 +453,25 @@ void ice_fdir_replay_flows(struct ice_hw *hw)
 		for (tun = 0; tun < ICE_FD_HW_SEG_MAX; tun++) {
 			struct ice_flow_prof *hw_prof;
 			struct ice_fd_hw_prof *prof;
-			int j;
+			int err, j;
 
 			prof = hw->fdir_prof[flow];
-			ice_flow_add_prof(hw, ICE_BLK_FD, ICE_FLOW_RX,
-					  prof->fdir_seg[tun], TNL_SEG_CNT(tun),
-					  false, &hw_prof);
+			if (!prof->fdir_seg[tun])
+				continue;
+
+			err = ice_flow_add_prof(hw, ICE_BLK_FD, ICE_FLOW_RX,
+						prof->fdir_seg[tun],
+						TNL_SEG_CNT(tun), false,
+						&hw_prof);
+			if (err) {
+				dev_err(ice_hw_to_dev(hw), "Could not replay Flow Director, flow type %d\n",
+					flow);
+				continue;
+			}
+			prof->prof_id[tun] = hw_prof->id;
 			for (j = 0; j < prof->cnt; j++) {
 				enum ice_flow_priority prio;
 				u64 entry_h = 0;
-				int err;
 
 				prio = ICE_FLOW_PRIO_NORMAL;
 				err = ice_flow_add_entry(hw, ICE_BLK_FD,
@@ -454,7 +485,6 @@ void ice_fdir_replay_flows(struct ice_hw *hw)
 						flow);
 					continue;
 				}
-				prof->prof_id[tun] = hw_prof->id;
 				prof->entry_h[j][tun] = entry_h;
 			}
 		}
@@ -1636,20 +1666,27 @@ void ice_fdir_del_all_fltrs(struct ice_vsi *vsi)
  * ice_vsi_manage_fdir - turn on/off flow director
  * @vsi: the VSI being changed
  * @ena: boolean value indicating if this is an enable or disable request
+ *
+ * Return: 0 on success, negative errno on failure.
  */
-void ice_vsi_manage_fdir(struct ice_vsi *vsi, bool ena)
+int ice_vsi_manage_fdir(struct ice_vsi *vsi, bool ena)
 {
 	struct ice_pf *pf = vsi->back;
 	struct ice_hw *hw = &pf->hw;
 	enum ice_fltr_ptype flow;
-
-	if (ena) {
-		set_bit(ICE_FLAG_FD_ENA, pf->flags);
-		ice_fdir_create_dflt_rules(pf);
-		return;
-	}
+	int ret = 0;
 
 	mutex_lock(&hw->fdir_fltr_lock);
+	if (ena) {
+		if (ice_is_reset_in_progress(pf->state)) {
+			ret = -EBUSY;
+			goto release_lock;
+		}
+		set_bit(ICE_FLAG_FD_ENA, pf->flags);
+		ice_fdir_create_dflt_rules(pf);
+		goto release_lock;
+	}
+
 	if (!test_and_clear_bit(ICE_FLAG_FD_ENA, pf->flags))
 		goto release_lock;
 
@@ -1663,6 +1700,7 @@ void ice_vsi_manage_fdir(struct ice_vsi *vsi, bool ena)
 
 release_lock:
 	mutex_unlock(&hw->fdir_fltr_lock);
+	return ret;
 }
 
 /**
@@ -1758,13 +1796,14 @@ int ice_del_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags))
 		return -EOPNOTSUPP;
 
+	mutex_lock(&hw->fdir_fltr_lock);
 	/* Do not delete filters during reset */
 	if (ice_is_reset_in_progress(pf->state)) {
+		mutex_unlock(&hw->fdir_fltr_lock);
 		dev_err(ice_pf_to_dev(pf), "Device is resetting - deleting Flow Director filters not supported during reset\n");
 		return -EBUSY;
 	}
 
-	mutex_lock(&hw->fdir_fltr_lock);
 	val = ice_ntuple_update_list_entry(pf, NULL, fsp->location);
 	mutex_unlock(&hw->fdir_fltr_lock);
 
@@ -1986,29 +2025,36 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags))
 		return -EOPNOTSUPP;
 
+	mutex_lock(&hw->fdir_fltr_lock);
 	/* Do not program filters during reset */
 	if (ice_is_reset_in_progress(pf->state)) {
 		dev_err(dev, "Device is resetting - adding Flow Director filters not supported during reset\n");
-		return -EBUSY;
+		ret = -EBUSY;
+		goto release_lock;
 	}
 
 	fsp = (struct ethtool_rx_flow_spec *)&cmd->fs;
 
-	if (ice_parse_rx_flow_user_data(fsp, &userdata))
-		return -EINVAL;
+	if (ice_parse_rx_flow_user_data(fsp, &userdata)) {
+		ret = -EINVAL;
+		goto release_lock;
+	}
 
-	if (fsp->flow_type & FLOW_MAC_EXT)
-		return -EINVAL;
+	if (fsp->flow_type & FLOW_MAC_EXT) {
+		ret = -EINVAL;
+		goto release_lock;
+	}
 
 	ret = ice_cfg_fdir_xtrct_seq(pf, fsp, &userdata);
 	if (ret)
-		return ret;
+		goto release_lock;
 
 	max_location = ice_get_fdir_cnt_all(hw);
 	if (fsp->location >= max_location) {
 		dev_err(dev, "Failed to add filter. The number of ntuple filters or provided location exceed max %d.\n",
 			max_location);
-		return -ENOSPC;
+		ret = -ENOSPC;
+		goto release_lock;
 	}
 
 	/* return error if not an update and no available filters */
@@ -2016,21 +2062,23 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (!ice_fdir_find_fltr_by_idx(hw, fsp->location) &&
 	    ice_fdir_num_avail_fltr(hw, pf->vsi[vsi->idx]) < fltrs_needed) {
 		dev_err(dev, "Failed to add filter. The maximum number of flow director filters has been reached.\n");
-		return -ENOSPC;
+		ret = -ENOSPC;
+		goto release_lock;
 	}
 
 	input = devm_kzalloc_obj(dev, *input);
-	if (!input)
-		return -ENOMEM;
+	if (!input) {
+		ret = -ENOMEM;
+		goto release_lock;
+	}
 
 	ret = ice_ntuple_set_input_set(vsi, fsp, input);
 	if (ret)
 		goto free_input;
 
-	mutex_lock(&hw->fdir_fltr_lock);
 	if (ice_fdir_is_dup_fltr(hw, input)) {
 		ret = -EINVAL;
-		goto release_lock;
+		goto free_input;
 	}
 
 	if (userdata.flex_fltr) {
@@ -2046,7 +2094,7 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	/* input struct is added to the HW filter list */
 	ret = ice_ntuple_update_list_entry(pf, input, fsp->location);
 	if (ret)
-		goto release_lock;
+		goto free_input;
 
 	ret = ice_fdir_write_all_fltr(pf, input, true);
 	if (ret)
@@ -2059,11 +2107,10 @@ remove_sw_rule:
 	/* update sb-filters count, specific to ring->channel */
 	ice_update_per_q_fltr(vsi, input->orig_q_index, false);
 	list_del(&input->fltr_node);
+free_input:
+	devm_kfree(dev, input);
 release_lock:
 	mutex_unlock(&hw->fdir_fltr_lock);
-free_input:
-	if (ret)
-		devm_kfree(dev, input);
 
 	return ret;
 }

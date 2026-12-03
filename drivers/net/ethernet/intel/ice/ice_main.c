@@ -556,8 +556,12 @@ ice_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
 
 	/* Disable VFs until reset is completed */
 	mutex_lock(&pf->vfs.table_lock);
-	ice_for_each_vf(pf, bkt, vf)
+	ice_for_each_vf(pf, bkt, vf) {
+		mutex_lock(&vf->cfg_lock);
 		ice_set_vf_state_dis(vf);
+		ice_vc_fdir_free_prof_all(vf);
+		mutex_unlock(&vf->cfg_lock);
+	}
 	mutex_unlock(&pf->vfs.table_lock);
 
 	if (ice_is_eswitch_mode_switchdev(pf)) {
@@ -602,7 +606,11 @@ ice_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
 skip:
 
 	/* clear SW filtering DB */
+	mutex_lock(&hw->fdir_fltr_lock);
+	if (hw->fdir_prof)
+		ice_fdir_clear_flow_handles(hw);
 	ice_clear_hw_tbls(hw);
+	mutex_unlock(&hw->fdir_fltr_lock);
 	/* disable the VSIs and their queues that are not already DOWN */
 	set_bit(ICE_VSI_REBUILD_PENDING, ice_get_main_vsi(pf)->state);
 	ice_pf_dis_all_vsi(pf, false);
@@ -4400,16 +4408,18 @@ static int ice_init_fdir(struct ice_pf *pf)
 		goto err_vsi_open;
 	}
 
-	mutex_init(&pf->hw.fdir_fltr_lock);
-
+	mutex_lock(&pf->hw.fdir_fltr_lock);
 	err = ice_fdir_create_dflt_rules(pf);
-	if (err)
+	if (err) {
+		ice_fdir_release_flows(&pf->hw);
 		goto err_fdir_rule;
+	}
+	mutex_unlock(&pf->hw.fdir_fltr_lock);
 
 	return 0;
 
 err_fdir_rule:
-	ice_fdir_release_flows(&pf->hw);
+	mutex_unlock(&pf->hw.fdir_fltr_lock);
 	ice_vsi_close(ctrl_vsi);
 err_vsi_open:
 	ice_vsi_release(ctrl_vsi);
@@ -4433,8 +4443,6 @@ static void ice_deinit_fdir(struct ice_pf *pf)
 		pf->vsi[pf->ctrl_vsi_idx] = NULL;
 		pf->ctrl_vsi_idx = ICE_NO_VSI;
 	}
-
-	mutex_destroy(&(&pf->hw)->fdir_fltr_lock);
 }
 
 /**
@@ -4748,6 +4756,7 @@ int ice_init_dev(struct ice_pf *pf)
 		return -EIO;
 	}
 
+	mutex_init(&pf->hw.fdir_fltr_lock);
 	ice_start_service_task(pf);
 
 	return 0;
@@ -4756,6 +4765,7 @@ int ice_init_dev(struct ice_pf *pf)
 void ice_deinit_dev(struct ice_pf *pf)
 {
 	ice_service_task_stop(pf);
+	mutex_destroy(&pf->hw.fdir_fltr_lock);
 
 	/* Service task is already stopped, so call reset directly. */
 	ice_reset(&pf->hw, ICE_RESET_PFR);
@@ -6546,7 +6556,9 @@ ice_set_features(struct net_device *netdev, netdev_features_t features)
 	if (changed & NETIF_F_NTUPLE) {
 		bool ena = !!(features & NETIF_F_NTUPLE);
 
-		ice_vsi_manage_fdir(vsi, ena);
+		ret = ice_vsi_manage_fdir(vsi, ena);
+		if (ret)
+			return ret;
 		ena ? ice_init_arfs(vsi) : ice_clear_arfs(vsi);
 	}
 
@@ -7842,11 +7854,13 @@ static void ice_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 		}
 
 		/* replay HW Flow Director recipes */
+		mutex_lock(&hw->fdir_fltr_lock);
 		if (hw->fdir_prof)
 			ice_fdir_replay_flows(hw);
 
 		/* replay Flow Director filters */
 		ice_fdir_replay_fltrs(pf);
+		mutex_unlock(&hw->fdir_fltr_lock);
 
 		ice_rebuild_arfs(pf);
 	}
@@ -8593,6 +8607,7 @@ static int ice_add_vsi_to_fdir(struct ice_pf *pf, struct ice_vsi *vsi)
 		return -EINVAL;
 
 	hw = &pf->hw;
+	mutex_lock(&hw->fdir_fltr_lock);
 	for (flow = 0; flow < ICE_FLTR_PTYPE_MAX; flow++) {
 		struct ice_fd_hw_prof *prof;
 		int tun, status;
@@ -8630,6 +8645,7 @@ static int ice_add_vsi_to_fdir(struct ice_pf *pf, struct ice_vsi *vsi)
 		dev_dbg(dev, "VSI idx %d added to fdir group %d\n", vsi->idx,
 			flow);
 	}
+	mutex_unlock(&hw->fdir_fltr_lock);
 
 	if (!added)
 		dev_dbg(dev, "VSI idx %d not added to fdir groups\n", vsi->idx);
