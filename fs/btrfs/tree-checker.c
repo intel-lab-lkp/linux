@@ -1216,6 +1216,7 @@ static int check_dev_item(struct extent_buffer *leaf,
 {
 	struct btrfs_dev_item *ditem;
 	const u32 item_size = btrfs_item_size(leaf, slot);
+	u64 total_bytes;
 
 	if (unlikely(key->objectid != BTRFS_DEV_ITEMS_OBJECTID)) {
 		dev_item_err(leaf, slot,
@@ -1238,17 +1239,24 @@ static int check_dev_item(struct extent_buffer *leaf,
 		return -EUCLEAN;
 	}
 
+	total_bytes = btrfs_device_total_bytes(leaf, ditem);
 	/*
-	 * For device total_bytes, we don't have reliable way to check it, as
-	 * it can be 0 for device removal. Device size check can only be done
-	 * by dev extents check.
+	 * Total bytes can be zero for device removal.
+	 * But other than that case, the device should be able to hold
+	 * at least the 1M reserved range.
 	 */
-	if (unlikely(btrfs_device_bytes_used(leaf, ditem) >
-		     btrfs_device_total_bytes(leaf, ditem))) {
+	if (unlikely(total_bytes && total_bytes < BTRFS_DEVICE_RANGE_RESERVED)) {
+		dev_item_err(leaf, slot,
+			     "invalid total bytes: have %llu too small",
+			     total_bytes);
+		return -EUCLEAN;
+	}
+
+	if (unlikely(btrfs_device_bytes_used(leaf, ditem) > total_bytes)) {
 		dev_item_err(leaf, slot,
 			     "invalid bytes used: have %llu expect [0, %llu]",
 			     btrfs_device_bytes_used(leaf, ditem),
-			     btrfs_device_total_bytes(leaf, ditem));
+			     total_bytes);
 		return -EUCLEAN;
 	}
 	/*
