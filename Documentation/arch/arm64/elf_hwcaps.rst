@@ -478,6 +478,17 @@ HWCAP3_SVE_LUT6
     Functionality implied by ID_AA64PFR0_EL1.SVE == 0b0001 and
     ID_AA64ISAR2_EL1.LUT == 0b0010.
 
+HWCAP3_LS64_ACCDATA
+    Functionality implied by ID_AA64ISAR1_EL1.LS64 >= 0b0011.
+    Note that the function of instruction st64bv0 requires support
+    by CPU, system and target (device) memory location and a matching
+    device driver.  HWCAP3_LS64_ACCDATA implies the support of CPU only.
+    The kernel uses ACCDATA_EL1 to supply the Process Address Space ID
+    (PASID) of the calling process. The CPU replaces bits [31:0] of the
+    64-byte store data with this value. st64bv0 can only be used after
+    a device driver has bound the process address space to a device that
+    supports this instruction.  Any other I/O access raises SIGBUS with
+    si_code == BUS_OBJERR.
 
 4. Unused AT_HWCAP bits
 -----------------------
