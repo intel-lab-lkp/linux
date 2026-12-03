@@ -3927,6 +3927,10 @@ Kernel parameters
 			in above case 3, memory may need be hot added after boot
 			if system memory of hypervisor is not sufficient.
 
+			This option is best effort and may break the mutual
+			consistency of the various memory descriptions provided
+			by the platform firmware.
+
 	mem=nn[KMG]@ss[KMG]
 			[ARM,MIPS,EARLY] - override the memory layout
 			reported by firmware.
@@ -3967,6 +3971,10 @@ Kernel parameters
 			comma delimited.
 			Example:
 				memmap=100M@2G,100M#3G,1G!1024G
+
+			This option is best effort and may break the mutual
+			consistency of the various memory descriptions provided
+			by the platform firmware.
 
 	memmap=nn[KMG]#ss[KMG]
 			[KNL,ACPI,EARLY] Mark specific memory as ACPI data.
