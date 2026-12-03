@@ -2045,6 +2045,7 @@ static void btrfs_init_qgroup(struct btrfs_fs_info *fs_info)
 	fs_info->qgroup_rescan_running = false;
 	fs_info->qgroup_drop_subtree_thres = BTRFS_QGROUP_DROP_SUBTREE_THRES_DEFAULT;
 	mutex_init(&fs_info->qgroup_rescan_lock);
+	init_completion(&fs_info->qgroup_rescan_completion);
 }
 
 static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
