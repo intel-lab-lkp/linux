@@ -26,6 +26,7 @@
 #include "cmd.h"
 #include "dat.h"
 #include "ibi.h"
+#include "aspeed.h"
 
 /*
  * Host Controller Capabilities and Operation Registers
@@ -140,6 +141,20 @@ struct device *i3c_hci_sysdev(struct device *dev)
 	return dev->parent && dev_is_pci(dev->parent) ? dev->parent : dev;
 }
 
+static void aspeed_i3c_bus_setup(struct i3c_hci *hci)
+{
+	/*
+	 * Enable master clock stall: when the controller cannot keep the
+	 * data pipeline fed it holds SCL low instead of underrunning, so a
+	 * transfer pauses and resumes cleanly rather than aborting.
+	 */
+	aspeed_i3c_write(hci, ASPEED_I3C_CTRL,
+			 ASPEED_I3C_CTRL_CLOCK_STALL_EN |
+			 ASPEED_I3C_CTRL_INIT |
+			 FIELD_PREP(ASPEED_I3C_CTRL_INIT_MODE,
+				    ASPEED_I3C_INIT_MST_MODE));
+}
+
 static void i3c_hci_set_master_dyn_addr(struct i3c_hci *hci)
 {
 	reg_write(MASTER_DEVICE_ADDR,
@@ -152,6 +167,15 @@ static int i3c_hci_bus_init(struct i3c_master_controller *m)
 	struct device *dev = hci->master.dev.parent;
 	struct i3c_device_info info;
 	int ret;
+
+	if (hci->quirks & HCI_QUIRK_VENDOR_BUS_SETUP)
+		aspeed_i3c_bus_setup(hci);
+
+	if (hci->quirks & HCI_QUIRK_BOARD_PHY_TIMINGS) {
+		ret = aspeed_i3c_phy_init(hci);
+		if (ret)
+			return ret;
+	}
 
 	if (hci->cmd == &mipi_i3c_hci_cmd_v1) {
 		ret = mipi_i3c_hci_dat_v1.init(hci);
@@ -880,6 +904,47 @@ static irqreturn_t i3c_hci_irq_handler(int irq, void *dev_id)
 	return result;
 }
 
+static irqreturn_t i3c_aspeed_irq_handler(int irq, void *dev_id)
+{
+	struct i3c_hci *hci = dev_id;
+	u32 status, inhouse_status;
+
+	guard(spinlock)(&hci->lock);
+
+	if (hci->irq_inactive)
+		return IRQ_NONE;
+
+	/*
+	 * The vendor summary register ORs together the core HCI status
+	 * (CAP), the PIO/DMA ring status (PIO/RHS) and the in-house block's
+	 * own status (INHOUSE) into single bits, so each source is
+	 * dispatched to the handler that knows how to service it.
+	 */
+	status = aspeed_i3c_read(hci, ASPEED_I3C_INTR_SUM_STATUS);
+	if (!status)
+		return IRQ_NONE;
+
+	if (status & ASPEED_INTR_SUM_CAP)
+		i3c_hci_core_irq(hci);
+	if (status & (ASPEED_INTR_SUM_PIO | ASPEED_INTR_SUM_RHS))
+		hci->io->irq_handler(hci);
+	if (status & ASPEED_INTR_SUM_INHOUSE) {
+		/*
+		 * The in-house block has no dedicated handler; just
+		 * acknowledge its status bits so the summary IRQ clears.
+		 */
+		inhouse_status = aspeed_i3c_read(hci, ASPEED_I3C_INTR_STATUS);
+		aspeed_i3c_write(hci, ASPEED_I3C_INTR_STATUS, inhouse_status);
+	}
+
+	/*
+	 * Unlike i3c_hci_irq_handler(), this IRQ is not shared
+	 * (IRQF_SHARED is not passed at request_irq() time), so a nonzero
+	 * summary status is always ours to handle.
+	 */
+	return IRQ_HANDLED;
+}
+
 static inline bool is_version_1_1_or_newer(struct i3c_hci *hci)
 {
 	return hci->version_major > 1 || (hci->version_major == 1 && hci->version_minor > 0);
@@ -931,6 +996,11 @@ static int i3c_hci_reset_and_init(struct i3c_hci *hci)
 	 * Bit 0:5 are defined in IP version < 0.8 but not handled by PIO code
 	 */
 	reg_write(INTR_STATUS_ENABLE, GENMASK(31, 10));
+	if (hci->quirks & HCI_QUIRK_VENDOR_INTR_SUMMARY) {
+		aspeed_i3c_write(hci, ASPEED_I3C_INTR_SIGNAL_ENABLE, 0);
+		aspeed_i3c_write(hci, ASPEED_I3C_INTR_STATUS_ENABLE,
+				 GENMASK(31, 0));
+	}
 
 	/* Make sure our data ordering fits the host's */
 	regval = reg_read(HC_CONTROL);
@@ -1013,6 +1083,15 @@ static int i3c_hci_do_reset_and_restore(struct i3c_hci *hci)
 	ret = i3c_hci_reset_and_init(hci);
 	if (ret)
 		return -EIO;
+
+	if (hci->quirks & HCI_QUIRK_VENDOR_BUS_SETUP)
+		aspeed_i3c_bus_setup(hci);
+
+	if (hci->quirks & HCI_QUIRK_BOARD_PHY_TIMINGS) {
+		ret = aspeed_i3c_phy_init(hci);
+		if (ret)
+			return ret;
+	}
 
 	i3c_hci_set_master_dyn_addr(hci);
 
@@ -1191,6 +1270,11 @@ static int i3c_hci_init(struct i3c_hci *hci)
 	if (ret)
 		return ret;
 
+	if ((hci->quirks & HCI_QUIRK_VENDOR_RESOURCES) && !aspeed_i3c_vendor_cap_found(hci)) {
+		dev_err(&hci->master.dev, "required vendor capability not found in hardware\n");
+		return -ENODEV;
+	}
+
 	/* Select our command descriptor model */
 	switch (FIELD_GET(HC_CAP_CMD_SIZE, hci->caps)) {
 	case 0:
@@ -1215,6 +1299,8 @@ static int i3c_hci_probe(struct platform_device *pdev)
 {
 	const struct mipi_i3c_hci_platform_data *pdata = pdev->dev.platform_data;
 	struct clk_bulk_data *clks;
+	irq_handler_t irq_handler;
+	unsigned long irq_flags;
 	struct i3c_hci *hci;
 	int irq, ret;
 
@@ -1253,6 +1339,12 @@ static int i3c_hci_probe(struct platform_device *pdev)
 	if (hci->quirks & HCI_QUIRK_DMA_64BIT)
 		dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
 
+	if (hci->quirks & HCI_QUIRK_VENDOR_RESOURCES) {
+		ret = aspeed_i3c_alloc_resources(hci, pdev);
+		if (ret)
+			return ret;
+	}
+
 	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &clks);
 	if (ret < 0)
 		return dev_err_probe(&pdev->dev, ret,
@@ -1264,9 +1356,15 @@ static int i3c_hci_probe(struct platform_device *pdev)
 
 	hci->irq_inactive = true;
 
+	irq_handler = i3c_hci_irq_handler;
+	irq_flags = IRQF_SHARED;
+	if (hci->quirks & HCI_QUIRK_VENDOR_INTR_SUMMARY) {
+		irq_handler = i3c_aspeed_irq_handler;
+		irq_flags = 0;
+	}
+
 	irq = platform_get_irq(pdev, 0);
-	ret = devm_request_irq(&pdev->dev, irq, i3c_hci_irq_handler,
-			       IRQF_SHARED, NULL, hci);
+	ret = devm_request_irq(&pdev->dev, irq, irq_handler, irq_flags, NULL, hci);
 	if (ret)
 		return ret;
 
@@ -1301,6 +1399,16 @@ static const __maybe_unused struct of_device_id i3c_hci_of_match[] = {
 	{ .compatible = "microchip,sama7d65-i3c-hci",
 	  .data = (void *)(ulong)(HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
 				  HCI_QUIRK_RESP_BUF_THLD) },
+	{ .compatible = "aspeed,ast2700-i3c-hci",
+	  .data = (void *)(ulong)(HCI_QUIRK_DAT_INDEX_IS_ADDR |
+				  HCI_QUIRK_DMA_64BIT |
+				  HCI_QUIRK_DMA_ABORT_REQUIRES_PIO_RESET |
+				  HCI_QUIRK_TX_START_THLD |
+				  HCI_QUIRK_VENDOR_BUS_SETUP |
+				  HCI_QUIRK_BOARD_PHY_TIMINGS |
+				  HCI_QUIRK_VENDOR_INTR_SUMMARY |
+				  HCI_QUIRK_VENDOR_RESOURCES |
+				  HCI_QUIRK_VENDOR_DAA_INDEX) },
 	{},
 };
 MODULE_DEVICE_TABLE(of, i3c_hci_of_match);

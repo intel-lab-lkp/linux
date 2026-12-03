@@ -14,6 +14,7 @@
 #include "cmd.h"
 #include "dat.h"
 #include "dct.h"
+#include "aspeed.h"
 
 /*
  * Address Assignment Command
@@ -338,6 +339,8 @@ static int hci_cmd_v1_daa(struct i3c_hci *hci)
 		if (ret < 0)
 			break;
 		dat_idx = ret;
+		if (hci->quirks & HCI_QUIRK_VENDOR_DAA_INDEX)
+			aspeed_i3c_set_daa_index(hci, dat_idx);
 
 		dev_dbg(&hci->master.dev,
 			"next_addr = 0x%02x, DAA using DAT %d",
