@@ -758,6 +758,34 @@ void b53_disable_port(struct dsa_switch *ds, int port)
 }
 EXPORT_SYMBOL(b53_disable_port);
 
+static struct dsa_port *b53_preferred_default_local_cpu_port(struct dsa_switch *ds)
+{
+	struct b53_device *dev = ds->priv;
+	struct dsa_port *cpu_dp;
+
+	/* BCM5325/5365 only have CPU port 5 (port 8 is an alias) */
+	if (is5325(dev) || is5365(dev))
+		return NULL;
+
+	/*
+	 * Most devices have 3 CPU ports: 5 (IMP1), 7, 8 (IMP0). They are
+	 * connected to separated Ethernet controllers. This design allows e.g.
+	 * dual IMP setups where WAN traffic goes to port 5 and LAN traffic goes
+	 * to port 8.
+	 *
+	 * Port 8 (IMP0) is the fully featured CPU port. Ports 5 and 7 support
+	 * Broadcom header but don't support features that relay on trapping to
+	 * CPU (e.g. EAP, STP).
+	 *
+	 * Prefer CPU port 8 if available.
+	 */
+	cpu_dp = dsa_to_port(ds, B53_CPU_PORT);
+	if (cpu_dp && dsa_port_is_cpu(cpu_dp))
+		return cpu_dp;
+
+	return NULL;
+}
+
 void b53_brcm_hdr_setup(struct dsa_switch *ds, int port)
 {
 	struct b53_device *dev = ds->priv;
@@ -2903,6 +2931,7 @@ static const struct dsa_switch_ops b53_switch_ops = {
 	.port_setup		= b53_setup_port,
 	.port_enable		= b53_enable_port,
 	.port_disable		= b53_disable_port,
+	.preferred_default_local_cpu_port = b53_preferred_default_local_cpu_port,
 	.support_eee		= b53_support_eee,
 	.set_mac_eee		= b53_set_mac_eee,
 	.set_ageing_time	= b53_set_ageing_time,
