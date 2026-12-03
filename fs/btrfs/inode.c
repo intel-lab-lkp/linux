@@ -1841,6 +1841,31 @@ static int can_nocow_file_extent(struct btrfs_path *path,
 	if (ret != 0)
 		goto out;
 
+	/*
+	 * After a filesystem error, a synced log can reference this extent in
+	 * a way the trees in memory don't show, and a NOCOW write would change
+	 * the data that log replay restores. A failed PREALLOC ordered extent
+	 * that a fast fsync logged leaves the range PREALLOC in memory. If a
+	 * clone (reflink) shared this extent with another file that was then
+	 * fsynced, the cleanup of the aborted transaction drops that file's
+	 * delayed ref.
+	 *
+	 * The failed ordered extent makes sure the error is set before it
+	 * completes, and later writes to its range wait for it to complete.
+	 * The cleanup runs in another task and sets the error, or has seen it
+	 * set, before it drops the delayed refs under locks that
+	 * btrfs_cross_ref_exist() also takes. So test the error after that
+	 * lookup, not before: if the lookup missed a dropped ref, the error is
+	 * visible here.
+	 *
+	 * Return an error rather than 0: nothing written now can be committed,
+	 * so writeback fails the range instead of allocating new extents.
+	 */
+	if (unlikely(BTRFS_FS_ERROR(root->fs_info))) {
+		ret = -EROFS;
+		goto out;
+	}
+
 	if (args->free_path) {
 		/*
 		 * We don't need the path anymore, plus through the
