@@ -2014,7 +2014,7 @@ static struct notifier_block coresight_cpu_pm_nb = {
 	.notifier_call = coresight_cpu_pm_notify,
 };
 
-static int coresight_dying_cpu(unsigned int cpu)
+static int coresight_cpu_offline(unsigned int cpu)
 {
 	struct coresight_path *path;
 
@@ -2039,8 +2039,8 @@ static int __init coresight_pm_setup(void)
 		return ret;
 
 	ret = cpuhp_setup_state_nocalls(CPUHP_AP_ARM_CORESIGHT_ONLINE,
-					"arm/coresight-core:dying",
-					NULL, coresight_dying_cpu);
+					"arm/coresight-core:offline",
+					NULL, coresight_cpu_offline);
 	if (ret)
 		cpu_pm_unregister_notifier(&coresight_cpu_pm_nb);
 
