@@ -66,6 +66,7 @@
 #include "internal.h"
 #include "swap.h"
 #include "swap_table.h"
+#include "vswap.h"
 #include <net/sock.h>
 #include <net/ip.h>
 #include "slab.h"
@@ -6050,18 +6051,27 @@ void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 {
 	unsigned int start = swp_cluster_offset(folio->swap);
 	unsigned int end = start + folio_nr_pages(folio);
-	unsigned int i, nr = 0;
+	unsigned int i, nr = 0, nr_swapfile = 0;
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
+	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned short id;
+	bool is_vswap = is_vswap_entry(folio->swap);
 
 	if (mem_cgroup_disabled() || !do_memsw_account())
 		return;
 
 	lockdep_assert_held(&ci->lock);
-	for (i = start; i < end; i++)
-		if (__swp_tb_get_count(__swap_table_get(ci, i)))
-			nr++;
+	if (is_vswap)
+		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+	for (i = start; i < end; i++) {
+		if (!__swp_tb_get_count(__swap_table_get(ci, i)))
+			continue;
+		nr++;
+		if (!is_vswap ||
+		    vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
+			nr_swapfile++;
+	}
 	if (!nr)
 		return;
 
@@ -6076,7 +6086,8 @@ void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
 	if (!mem_cgroup_private_id_is_root(id))
 		page_counter_charge(&memcg->memsw, nr);
-	mod_memcg_state(memcg, MEMCG_SWAP, nr);
+	if (nr_swapfile)
+		mod_memcg_state(memcg, MEMCG_SWAP, nr_swapfile);
 
 	for (i = start; i < end; i++)
 		if (__swp_tb_get_count(__swap_table_get(ci, i)))
@@ -6085,21 +6096,20 @@ void memcg1_swapin_abort(struct folio *folio, struct swap_cluster_info *ci)
 #endif
 
 /**
- * __mem_cgroup_try_charge_swap - try charging swap space for a folio
+ * __mem_cgroup_swap_get - pin the memcg to account a folio's swap slots to
  * @folio: folio being added to swap
  *
- * Try to charge @folio's memcg for the swap space at folio->swap.
+ * Pins one live private ID ref per page of @folio. The caller charges and
+ * records using the returned ID, including when its owner is reparented.
  *
- * Returns 0 on success, -ENOMEM on failure.
+ * Return: the pinned private ID, or 0 if there is nothing to account. Drop
+ * the pins with __mem_cgroup_swap_put().
  */
-int __mem_cgroup_try_charge_swap(struct folio *folio)
+unsigned short __mem_cgroup_swap_get(struct folio *folio)
 {
 	unsigned int nr_pages = folio_nr_pages(folio);
-	struct swap_cluster_info *ci;
-	struct page_counter *counter;
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
-	unsigned short private_id;
 
 	if (do_memsw_account())
 		return 0;
@@ -6109,38 +6119,85 @@ int __mem_cgroup_try_charge_swap(struct folio *folio)
 	if (!objcg)
 		return 0;
 
-	scoped_guard(rcu) {
-		memcg = obj_cgroup_memcg(objcg);
-		if (!folio_test_swapcache(folio)) {
-			memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
-			return 0;
-		}
-
-		private_id = mem_cgroup_private_id_get(memcg, nr_pages);
-
-		if (!mem_cgroup_private_id_is_root(private_id) &&
-		    !page_counter_try_charge(&memcg->swap, nr_pages, &counter)) {
-			memcg_memory_event(memcg, MEMCG_SWAP_MAX);
-			memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
-			mem_cgroup_private_id_put(private_id, nr_pages);
-			return -ENOMEM;
-		}
-		mod_memcg_state(memcg, MEMCG_SWAP, nr_pages);
+	guard(rcu)();
+	memcg = obj_cgroup_memcg(objcg);
+	if (!folio_test_swapcache(folio)) {
+		memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
+		return 0;
 	}
 
-	ci = swap_cluster_get_and_lock(folio);
-	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_pages, private_id);
-	swap_cluster_unlock(ci);
+	return mem_cgroup_private_id_get(memcg, nr_pages);
+}
 
+/**
+ * __mem_cgroup_swap_fail - report a failed physical swap allocation
+ * @id: the pinned private ID of the swap owner (may be 0)
+ */
+void __mem_cgroup_swap_fail(unsigned short id)
+{
+	struct mem_cgroup *memcg;
+
+	if (do_memsw_account() || !id)
+		return;
+
+	guard(rcu)();
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
+}
+
+/**
+ * __mem_cgroup_swap_charge - charge physical swap space
+ * @id: the private ID to charge (may be 0)
+ * @nr_pages: the amount of swap space to charge
+ *
+ * Return: 0 on success, -ENOMEM if memory.swap.max is exceeded.
+ */
+int __mem_cgroup_swap_charge(unsigned short id, unsigned int nr_pages)
+{
+	struct page_counter *counter;
+	struct mem_cgroup *memcg;
+
+	if (do_memsw_account() || !id)
+		return 0;
+
+	guard(rcu)();
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	if (!mem_cgroup_private_id_is_root(id) &&
+	    !page_counter_try_charge(&memcg->swap, nr_pages, &counter)) {
+		memcg_memory_event(memcg, MEMCG_SWAP_MAX);
+		memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
+		return -ENOMEM;
+	}
+	mod_memcg_state(memcg, MEMCG_SWAP, nr_pages);
 	return 0;
 }
 
 /**
- * __mem_cgroup_uncharge_swap - uncharge swap space
- * @id: cgroup id to uncharge
- * @nr_pages: the amount of swap space to uncharge
+ * __mem_cgroup_swap_record - record the owner of a folio's swap slots
+ * @folio: folio being added to swap
+ * @id: the private ID pinned by __mem_cgroup_swap_get()
  */
-void __mem_cgroup_uncharge_swap(unsigned short id, unsigned int nr_pages)
+void __mem_cgroup_swap_record(struct folio *folio, unsigned short id)
+{
+	struct swap_cluster_info *ci;
+
+	ci = swap_cluster_get_and_lock(folio);
+	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap),
+			  folio_nr_pages(folio), id);
+	swap_cluster_unlock(ci);
+}
+
+/**
+ * __mem_cgroup_dir_phys_swap_free - uncharge and drop the reference for
+ * directly mapped physical swap entries
+ * @id: cgroup id to uncharge
+ * @nr_pages: number of directly mapped physical swap entries
+ *
+ * This is roughly equivalent to calling mem_cgroup_swap_uncharge()
+ * followed by mem_cgroup_swap_put(). Reuse the resolved owner to avoid
+ * a second lookup.
+ */
+void __mem_cgroup_dir_phys_swap_free(unsigned short id, unsigned int nr_pages)
 {
 	struct obj_cgroup *objcg;
 	struct mem_cgroup *memcg;
@@ -6159,6 +6216,61 @@ void __mem_cgroup_uncharge_swap(unsigned short id, unsigned int nr_pages)
 		__mem_cgroup_private_id_put(objcg, id, nr_pages);
 	}
 	rcu_read_unlock();
+}
+
+/**
+ * __mem_cgroup_swap_uncharge - release cgroup charges for a vswap range
+ * @id: the private ID to uncharge (may be 0)
+ * @nr_pages: total number of pages in the range
+ * @nr_swapfile: number of pages in the range backed by physical swap
+ *
+ * MEMCG_SWAP counts physically backed slots attributed to the swap
+ * owner. Subtract @nr_swapfile from it in both cgroup hierarchies.
+ *
+ * In v1, uncharge @nr_pages from memsw because it covers the whole
+ * range. In v2, uncharge @nr_swapfile from the swap counter because
+ * it covers physical backing.
+ *
+ * In v1, __memcg1_swapout() records the owner when a folio leaves
+ * swapcache, and memcg1_swapin() clears it when the folio returns.
+ * Both changes happen under the cluster lock. Backing release on a
+ * cached folio sees no owner after the swap-in charge transfer.
+ *
+ * In v2, the owner is recorded at swap allocation and remains while
+ * the folio is cached. Backing release balances the charge taken by
+ * folio_realloc_swap().
+ *
+ * The caller releases the private ID references separately.
+ */
+void __mem_cgroup_swap_uncharge(unsigned short id, unsigned int nr_pages,
+				unsigned int nr_swapfile)
+{
+	struct mem_cgroup *memcg;
+
+	if (!id)
+		return;
+
+	guard(rcu)();
+	memcg = obj_cgroup_memcg(obj_cgroup_from_private_id(id));
+	if (!mem_cgroup_private_id_is_root(id)) {
+		if (do_memsw_account())
+			page_counter_uncharge(&memcg->memsw, nr_pages);
+		else if (nr_swapfile)
+			page_counter_uncharge(&memcg->swap, nr_swapfile);
+	}
+	if (nr_swapfile)
+		mod_memcg_state(memcg, MEMCG_SWAP, -nr_swapfile);
+}
+
+/**
+ * __mem_cgroup_swap_put - drop the private ID refs taken for swap slots
+ * @id: the pinned private ID
+ * @nr_pages: number of refs to drop
+ */
+void __mem_cgroup_swap_put(unsigned short id, unsigned int nr_pages)
+{
+	guard(rcu)();
+	mem_cgroup_private_id_put(id, nr_pages);
 }
 
 long mem_cgroup_get_nr_swap_pages(const struct mem_cgroup *memcg)
@@ -6203,11 +6315,8 @@ long mem_cgroup_get_folio_swap_margin(const struct folio *folio)
  */
 bool mem_cgroup_can_swap(struct mem_cgroup *memcg, long nr_pages)
 {
-	if (!mem_cgroup_disabled() && !do_memsw_account() &&
-	    page_counter_margin(&memcg->swap) < nr_pages)
-		return false;
-
-	return mem_cgroup_can_vswap(memcg) || get_nr_swap_pages() >= nr_pages;
+	return mem_cgroup_can_vswap(memcg) ||
+	       mem_cgroup_get_nr_swap_pages(memcg) >= nr_pages;
 }
 
 bool mem_cgroup_swap_full(const struct folio *folio)

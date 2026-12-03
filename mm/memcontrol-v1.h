@@ -124,4 +124,23 @@ static inline void memcg1_uncharge_skmem(struct mem_cgroup *memcg, unsigned int 
 
 #endif	/* CONFIG_MEMCG_V1 */
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_SWAP)
+void __mem_cgroup_swap_uncharge(unsigned short id, unsigned int nr_pages,
+				unsigned int nr_swapfile);
+static inline void mem_cgroup_swap_uncharge(unsigned short id,
+					    unsigned int nr_pages,
+					    unsigned int nr_swapfile)
+{
+	if ((!nr_swapfile && !do_memsw_account()) || mem_cgroup_disabled())
+		return;
+	__mem_cgroup_swap_uncharge(id, nr_pages, nr_swapfile);
+}
+#else
+static inline void mem_cgroup_swap_uncharge(unsigned short id,
+					    unsigned int nr_pages,
+					    unsigned int nr_swapfile)
+{
+}
+#endif
+
 #endif	/* __MM_MEMCONTROL_V1_H */

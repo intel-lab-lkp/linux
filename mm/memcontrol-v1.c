@@ -15,6 +15,7 @@
 #include "internal.h"
 #include "swap.h"
 #include "swap_table.h"
+#include "vswap.h"
 #include "memcontrol-v1.h"
 
 /* for OOM */
@@ -270,7 +271,9 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 {
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
-	unsigned int nr_entries;
+	struct swap_cluster_info_dynamic *ci_dyn;
+	unsigned int nr_entries, nr_swapfile;
+	unsigned int start, i;
 	unsigned short private_id;
 
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_swapcache(folio), folio);
@@ -298,10 +301,21 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 	 * if the ID refers to the root memcg.
 	 */
 	nr_entries = folio_nr_pages(folio);
+	start = swp_cluster_offset(folio->swap);
 	private_id = mem_cgroup_private_id_get(memcg, nr_entries);
-	mod_memcg_state(memcg, MEMCG_SWAP, nr_entries);
+	nr_swapfile = nr_entries;
+	if (is_vswap_entry(folio->swap)) {
+		nr_swapfile = 0;
+		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		for (i = start; i < start + nr_entries; i++)
+			if (vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
+				nr_swapfile++;
+	}
 
-	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_entries, private_id);
+	if (nr_swapfile)
+		mod_memcg_state(memcg, MEMCG_SWAP, nr_swapfile);
+
+	__swap_cgroup_set(ci, start, nr_entries, private_id);
 
 	folio_unqueue_deferred_split(folio);
 	folio->memcg_data = 0;
@@ -340,8 +354,11 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 void memcg1_swapin(struct folio *folio)
 {
 	struct swap_cluster_info *ci;
+	struct swap_cluster_info_dynamic *ci_dyn;
 	unsigned long nr_pages;
+	unsigned int start, i, nr_swapfile = 0;
 	unsigned short id;
+	bool is_vswap;
 
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_swapcache(folio), folio);
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
@@ -366,12 +383,26 @@ void memcg1_swapin(struct folio *folio)
 	 * let's not wait for it.  The page already received a
 	 * memory+swap charge, drop the swap entry duplicate.
 	 */
+	is_vswap = is_vswap_entry(folio->swap);
 	nr_pages = folio_nr_pages(folio);
+	start = swp_cluster_offset(folio->swap);
 	ci = swap_cluster_get_and_lock(folio);
-	id = __swap_cgroup_clear(ci, swp_cluster_offset(folio->swap),
-				 nr_pages);
+	id = __swap_cgroup_clear(ci, start, nr_pages);
+	if (id && is_vswap) {
+		ci_dyn = container_of(ci, struct swap_cluster_info_dynamic, ci);
+		for (i = start; i < start + nr_pages; i++)
+			if (vtable_type(__vtable_get(ci_dyn, i)) == VSWAP_SWAPFILE)
+				nr_swapfile++;
+	}
 	swap_cluster_unlock(ci);
-	mem_cgroup_uncharge_swap(id, nr_pages);
+	if (!id)
+		return;
+	if (is_vswap) {
+		mem_cgroup_swap_uncharge(id, nr_pages, nr_swapfile);
+		mem_cgroup_swap_put(id, nr_pages);
+	} else {
+		mem_cgroup_dir_phys_swap_free(id, nr_pages);
+	}
 }
 #endif
 
