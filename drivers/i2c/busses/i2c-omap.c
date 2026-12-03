@@ -174,7 +174,13 @@ enum {
 #define I2C_OMAP_ERRATA_I207		(1 << 0)
 #define I2C_OMAP_ERRATA_I462		(1 << 1)
 
+/* Driver internal cmd_err flag, not a STAT bit: reset the controller */
+#define OMAP_I2C_CMD_ERR_RESET		BIT(15)
+
 #define OMAP_I2C_IP_V2_INTERRUPTS_MASK	0x6FFF
+
+#define OMAP_I2C_SCHEME_0		0
+#define OMAP_I2C_SCHEME_1		1
 
 struct omap_i2c_dev {
 	struct device		*dev;
@@ -763,7 +769,8 @@ static int omap_i2c_xfer_msg(struct i2c_adapter *adap,
 		return 0;
 
 	/* We have an error */
-	if (omap->cmd_err & (OMAP_I2C_STAT_ROVR | OMAP_I2C_STAT_XUDF)) {
+	if (omap->cmd_err & (OMAP_I2C_STAT_ROVR | OMAP_I2C_STAT_XUDF |
+			     OMAP_I2C_CMD_ERR_RESET)) {
 		omap_i2c_reset(omap);
 		__omap_i2c_init(omap);
 		return -EIO;
@@ -862,6 +869,15 @@ static inline void
 omap_i2c_ack_stat(struct omap_i2c_dev *omap, u16 stat)
 {
 	omap_i2c_write_reg(omap, OMAP_I2C_STAT_REG, stat);
+}
+
+static void omap_i2c_disable_irqs(struct omap_i2c_dev *omap)
+{
+	if (omap->scheme == OMAP_I2C_SCHEME_0)
+		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, 0);
+	else
+		omap_i2c_write_reg(omap, OMAP_I2C_IP_V2_IRQENABLE_CLR,
+				   OMAP_I2C_IP_V2_INTERRUPTS_MASK);
 }
 
 static inline void i2c_omap_errata_i207(struct omap_i2c_dev *omap, u16 stat)
@@ -1053,6 +1069,7 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 {
 	u16 bits;
 	u16 stat;
+	u16 unexpected;
 	int err = 0, count = 0;
 
 	do {
@@ -1060,11 +1077,35 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 		stat = omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG);
 		stat &= bits;
 
-		/* If we're in receiver mode, ignore XDR/XRDY */
+		/*
+		 * Data requests of the other direction don't belong to this
+		 * message. A stale event is cleared by the ack. If the event
+		 * is set again right away, the controller has left the master
+		 * role (e.g. CON.MST cleared with a START still pending) and
+		 * keeps the interrupt asserted. Stop the interrupt here, the
+		 * IRQ thread may otherwise starve the task which would time
+		 * out and reset the controller.
+		 */
 		if (omap->receiver)
-			stat &= ~(OMAP_I2C_STAT_XDR | OMAP_I2C_STAT_XRDY);
+			unexpected = stat & (OMAP_I2C_STAT_XDR |
+					     OMAP_I2C_STAT_XRDY);
 		else
-			stat &= ~(OMAP_I2C_STAT_RDR | OMAP_I2C_STAT_RRDY);
+			unexpected = stat & (OMAP_I2C_STAT_RDR |
+					     OMAP_I2C_STAT_RRDY);
+		if (unexpected) {
+			stat &= ~unexpected;
+			omap_i2c_ack_stat(omap, unexpected);
+			/* Also flushes the posted write of the ack */
+			if (omap_i2c_read_reg(omap, OMAP_I2C_STAT_REG) &
+			    unexpected) {
+				dev_err(omap->dev,
+					"Unexpected status 0x%04x, bus lost\n",
+					unexpected);
+				omap_i2c_disable_irqs(omap);
+				err |= OMAP_I2C_CMD_ERR_RESET;
+				break;
+			}
+		}
 
 		if (!stat) {
 			/* my work here is done */
@@ -1262,8 +1303,6 @@ MODULE_DEVICE_TABLE(of, omap_i2c_of_match);
 
 #define OMAP_I2C_REV_SCHEME_1_MAJOR(rev) ((rev & 0x0700) >> 7)
 #define OMAP_I2C_REV_SCHEME_1_MINOR(rev) (rev & 0x1f)
-#define OMAP_I2C_SCHEME_0		0
-#define OMAP_I2C_SCHEME_1		1
 
 static int omap_i2c_get_scl(struct i2c_adapter *adap)
 {
@@ -1536,12 +1575,7 @@ static int omap_i2c_runtime_suspend(struct device *dev)
 	struct omap_i2c_dev *omap = dev_get_drvdata(dev);
 
 	omap->iestate = omap_i2c_read_reg(omap, OMAP_I2C_IE_REG);
-
-	if (omap->scheme == OMAP_I2C_SCHEME_0)
-		omap_i2c_write_reg(omap, OMAP_I2C_IE_REG, 0);
-	else
-		omap_i2c_write_reg(omap, OMAP_I2C_IP_V2_IRQENABLE_CLR,
-				   OMAP_I2C_IP_V2_INTERRUPTS_MASK);
+	omap_i2c_disable_irqs(omap);
 
 	if (omap->rev < OMAP_I2C_OMAP1_REV_2) {
 		omap_i2c_read_reg(omap, OMAP_I2C_IV_REG); /* Read clears */
