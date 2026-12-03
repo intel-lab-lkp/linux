@@ -231,7 +231,7 @@ int aix_partition(struct parsed_partitions *state)
 	}
 	if (pvd) {
 		int numpps = be16_to_cpu(pvd->pp_count);
-		int psn_part1 = be32_to_cpu(pvd->psn_part1);
+		u32 psn_part1 = be32_to_cpu(pvd->psn_part1);
 		int i;
 		int cur_lv_ix = -1;
 		int next_lp_ix = 1;
@@ -270,8 +270,10 @@ int aix_partition(struct parsed_partitions *state)
 			}
 			if (lp_ix == lvip[lv_ix].pps_per_lv) {
 				put_partition(state, lv_ix + 1,
-				  (i + 1 - lp_ix) * pp_blocks_size + psn_part1,
-				  lvip[lv_ix].pps_per_lv * pp_blocks_size);
+				  (sector_t)(i + 1 - lp_ix) * pp_blocks_size +
+				  psn_part1,
+				  (sector_t)lvip[lv_ix].pps_per_lv *
+				  pp_blocks_size);
 				seq_buf_printf(&state->pp_buf, " <%s>\n",
 					       n[lv_ix].name);
 				lvip[lv_ix].lv_is_contiguous = 1;
