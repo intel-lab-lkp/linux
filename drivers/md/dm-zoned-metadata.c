@@ -975,7 +975,7 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 	struct dmz_super *sb = dsb->sb;
 	struct dmz_dev *dev = dsb->dev;
 	unsigned int nr_meta_zones, nr_data_zones, i;
-	u32 crc, stored_crc;
+	u32 crc, stored_crc, version;
 	u64 gen, sb_block;
 
 	if (le32_to_cpu(sb->magic) != DMZ_MAGIC) {
@@ -984,13 +984,13 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 		return -ENXIO;
 	}
 
-	zmd->sb_version = le32_to_cpu(sb->version);
-	if (zmd->sb_version > DMZ_META_VER) {
+	version = le32_to_cpu(sb->version);
+	if (version > DMZ_META_VER) {
 		dmz_dev_err(dev, "Invalid meta version (needed %d, got %d)",
-			    DMZ_META_VER, zmd->sb_version);
+			    DMZ_META_VER, version);
 		return -EINVAL;
 	}
-	if (zmd->sb_version < 2 && tertiary) {
+	if (version < 2 && tertiary) {
 		dmz_dev_err(dev, "Tertiary superblocks are not supported");
 		return -EINVAL;
 	}
@@ -1011,29 +1011,27 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 			    sb_block, (u64)dsb->zone->id << zmd->zone_nr_blocks_shift);
 		return -EINVAL;
 	}
-	if (zmd->sb_version > 1) {
-		uuid_t sb_uuid;
+	if (version > 1) {
+		uuid_t sb_uuid, dev_uuid;
 
 		import_uuid(&sb_uuid, sb->dmz_uuid);
 		if (uuid_is_null(&sb_uuid)) {
 			dmz_dev_err(dev, "NULL DM-Zoned uuid");
 			return -ENXIO;
-		} else if (uuid_is_null(&zmd->uuid)) {
-			uuid_copy(&zmd->uuid, &sb_uuid);
-		} else if (!uuid_equal(&zmd->uuid, &sb_uuid)) {
+		} else if (!uuid_is_null(&zmd->uuid) &&
+			   !uuid_equal(&zmd->uuid, &sb_uuid)) {
 			dmz_dev_err(dev, "mismatching DM-Zoned uuid, is %pUl expected %pUl",
 				    &sb_uuid, &zmd->uuid);
 			return -ENXIO;
 		}
-		if (!strlen(zmd->label))
-			memcpy(zmd->label, sb->dmz_label, BDEVNAME_SIZE);
-		else if (memcmp(zmd->label, sb->dmz_label, BDEVNAME_SIZE)) {
+		if (strlen(zmd->label) &&
+		    memcmp(zmd->label, sb->dmz_label, BDEVNAME_SIZE)) {
 			dmz_dev_err(dev, "mismatching DM-Zoned label, is %s expected %s",
 				    sb->dmz_label, zmd->label);
 			return -ENXIO;
 		}
-		import_uuid(&dev->uuid, sb->dev_uuid);
-		if (uuid_is_null(&dev->uuid)) {
+		import_uuid(&dev_uuid, sb->dev_uuid);
+		if (uuid_is_null(&dev_uuid)) {
 			dmz_dev_err(dev, "NULL device uuid");
 			return -ENXIO;
 		}
@@ -1046,7 +1044,7 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 			if (gen != 0)
 				dmz_dev_warn(dev, "Invalid generation %llu",
 					    gen);
-			return 0;
+			goto valid;
 		}
 	}
 
@@ -1102,6 +1100,14 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 	zmd->nr_bitmap_blocks = le32_to_cpu(sb->nr_bitmap_blocks);
 	zmd->nr_meta_zones = nr_meta_zones;
 	zmd->nr_data_zones = nr_data_zones;
+
+valid:
+	zmd->sb_version = version;
+	if (version > 1) {
+		import_uuid(&zmd->uuid, sb->dmz_uuid);
+		memcpy(zmd->label, sb->dmz_label, BDEVNAME_SIZE);
+		import_uuid(&dev->uuid, sb->dev_uuid);
+	}
 
 	return 0;
 }
