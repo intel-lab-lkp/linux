@@ -192,10 +192,10 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 		mvec = READ_ONCE(vec->move_prev);
 		if (mvec) {
 			/*
-			 * If the old vector has not been updated then
-			 * try again in the next sync-up call.
+			 * The old slot may have been reused for another IRQ.
 			 */
-			if (READ_ONCE(mvec->move_next)) {
+			/* Pair with the old CPU publishing move completion. */
+			if (smp_load_acquire(&mvec->move_next) == vec) {
 				ret = false;
 				continue;
 			}
@@ -238,7 +238,10 @@ static bool __imsic_local_sync(struct imsic_local_priv *lpriv)
 				writel_relaxed(mvec->local_id, mlocal->msi_va);
 			}
 
-			WRITE_ONCE(vec->move_next, NULL);
+			/* Order the retriggers before publishing completion. */
+			wmb();
+			/* Pair with the destination checking move_next. */
+			smp_store_release(&vec->move_next, NULL);
 			imsic_vector_free(vec);
 		}
 
