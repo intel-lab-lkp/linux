@@ -1079,7 +1079,8 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 	}
 
 	if (!le32_to_cpu(sb->nr_reserved_seq) ||
-	    le32_to_cpu(sb->nr_reserved_seq) >= (zmd->nr_useable_zones - nr_meta_zones)) {
+	    nr_meta_zones * 2ULL + le32_to_cpu(sb->nr_reserved_seq) >=
+	    zmd->nr_useable_zones) {
 		dmz_dev_err(dev, "Invalid number of reserved sequential zones");
 		return -ENXIO;
 	}
@@ -1089,6 +1090,25 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 	if (le32_to_cpu(sb->nr_chunks) > nr_data_zones) {
 		dmz_dev_err(dev, "Invalid number of chunks %u / %u",
 			    le32_to_cpu(sb->nr_chunks), nr_data_zones);
+		return -ENXIO;
+	}
+
+	if (le32_to_cpu(sb->nr_map_blocks) <
+	    DIV_ROUND_UP(le32_to_cpu(sb->nr_chunks), DMZ_MAP_ENTRIES)) {
+		dmz_dev_err(dev, "Invalid number of mapping blocks");
+		return -ENXIO;
+	}
+
+	if (le32_to_cpu(sb->nr_bitmap_blocks) <
+	    (u64)zmd->nr_zones * zmd->zone_nr_bitmap_blocks) {
+		dmz_dev_err(dev, "Invalid number of bitmap blocks");
+		return -ENXIO;
+	}
+
+	if (1ULL + le32_to_cpu(sb->nr_map_blocks) +
+	    le32_to_cpu(sb->nr_bitmap_blocks) >
+	    le32_to_cpu(sb->nr_meta_blocks)) {
+		dmz_dev_err(dev, "Invalid number of metadata blocks");
 		return -ENXIO;
 	}
 
