@@ -371,7 +371,7 @@ static int mei_nfc_if_version(struct mei_cl *cl,
 	struct mei_device *bus;
 	struct mei_nfc_cmd cmd = {
 		.command = MEI_NFC_CMD_MAINTENANCE,
-		.data_size = 1,
+		.data_size = 0,
 		.sub_command = MEI_NFC_SUBCMD_IF_VERSION,
 	};
 	struct mei_nfc_reply *reply = NULL;
