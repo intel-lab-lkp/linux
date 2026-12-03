@@ -181,20 +181,10 @@ static inline struct cryptd_queue *cryptd_get_queue(struct crypto_tfm *tfm)
 	return ictx->queue;
 }
 
-static void cryptd_type_and_mask(struct crypto_attr_type *algt,
-				 u32 *type, u32 *mask)
+static u32 cryptd_mask(struct crypto_attr_type *algt)
 {
-	/*
-	 * cryptd is allowed to wrap internal algorithms, but in that case the
-	 * resulting cryptd instance will be marked as internal as well.
-	 */
-	*type = algt->type & CRYPTO_ALG_INTERNAL;
-	*mask = algt->mask & CRYPTO_ALG_INTERNAL;
-
 	/* No point in cryptd wrapping an algorithm that's already async. */
-	*mask |= CRYPTO_ALG_ASYNC;
-
-	*mask |= crypto_algt_inherited_mask(algt);
+	return crypto_algt_inherited_mask(algt) | CRYPTO_ALG_ASYNC;
 }
 
 static int cryptd_init_instance(struct crypto_instance *inst,
@@ -364,11 +354,8 @@ static int cryptd_create_skcipher(struct crypto_template *tmpl,
 	struct skcipherd_instance_ctx *ctx;
 	struct skcipher_instance *inst;
 	struct skcipher_alg_common *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
-
-	cryptd_type_and_mask(algt, &type, &mask);
 
 	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
 	if (!inst)
@@ -378,7 +365,7 @@ static int cryptd_create_skcipher(struct crypto_template *tmpl,
 	ctx->queue = queue;
 
 	err = crypto_grab_skcipher(&ctx->spawn, skcipher_crypto_instance(inst),
-				   crypto_attr_alg_name(tb[1]), type, mask);
+				   crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
 
@@ -387,8 +374,7 @@ static int cryptd_create_skcipher(struct crypto_template *tmpl,
 	if (err)
 		goto err_free_inst;
 
-	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & CRYPTO_ALG_INTERNAL);
+	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC;
 	inst->alg.ivsize = alg->ivsize;
 	inst->alg.chunksize = alg->chunksize;
 	inst->alg.min_keysize = alg->min_keysize;
@@ -629,11 +615,8 @@ static int cryptd_create_hash(struct crypto_template *tmpl, struct rtattr **tb,
 	struct hashd_instance_ctx *ctx;
 	struct ahash_instance *inst;
 	struct shash_alg *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
-
-	cryptd_type_and_mask(algt, &type, &mask);
 
 	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
 	if (!inst)
@@ -643,7 +626,7 @@ static int cryptd_create_hash(struct crypto_template *tmpl, struct rtattr **tb,
 	ctx->queue = queue;
 
 	err = crypto_grab_shash(&ctx->spawn, ahash_crypto_instance(inst),
-				crypto_attr_alg_name(tb[1]), type, mask);
+				crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
 	alg = crypto_spawn_shash_alg(&ctx->spawn);
@@ -653,8 +636,7 @@ static int cryptd_create_hash(struct crypto_template *tmpl, struct rtattr **tb,
 		goto err_free_inst;
 
 	inst->alg.halg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & (CRYPTO_ALG_INTERNAL|
-					CRYPTO_ALG_OPTIONAL_KEY));
+		(alg->base.cra_flags & CRYPTO_ALG_OPTIONAL_KEY);
 	inst->alg.halg.digestsize = alg->digestsize;
 	inst->alg.halg.statesize = alg->statesize;
 	inst->alg.halg.base.cra_ctxsize = sizeof(struct cryptd_hash_ctx);
@@ -828,11 +810,8 @@ static int cryptd_create_aead(struct crypto_template *tmpl,
 	struct aead_instance_ctx *ctx;
 	struct aead_instance *inst;
 	struct aead_alg *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
-
-	cryptd_type_and_mask(algt, &type, &mask);
 
 	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
 	if (!inst)
@@ -842,7 +821,7 @@ static int cryptd_create_aead(struct crypto_template *tmpl,
 	ctx->queue = queue;
 
 	err = crypto_grab_aead(&ctx->aead_spawn, aead_crypto_instance(inst),
-			       crypto_attr_alg_name(tb[1]), type, mask);
+			       crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
 
@@ -851,8 +830,7 @@ static int cryptd_create_aead(struct crypto_template *tmpl,
 	if (err)
 		goto err_free_inst;
 
-	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & CRYPTO_ALG_INTERNAL);
+	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC;
 	inst->alg.base.cra_ctxsize = sizeof(struct cryptd_aead_ctx);
 
 	inst->alg.ivsize = crypto_aead_alg_ivsize(alg);
