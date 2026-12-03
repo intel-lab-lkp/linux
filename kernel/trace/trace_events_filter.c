@@ -1085,16 +1085,6 @@ static int regex_match_middle(char *str, struct regex *r, int len)
 	return strnstr(str, r->pattern, len) != NULL;
 }
 
-static int regex_match_end(char *str, struct regex *r, int len)
-{
-	int strlen = len - 1;
-
-	if (strlen >= r->len &&
-	    memcmp(str + strlen - r->len, r->pattern, r->len) == 0)
-		return 1;
-	return 0;
-}
-
 static int regex_match_end_str(char *str, struct regex *r, int len)
 {
 	int slen;
@@ -1202,7 +1192,7 @@ static void filter_build_regex(struct filter_pred *pred)
 		r->match = regex_match_middle;
 		break;
 	case MATCH_END_ONLY:
-		r->match = regex_match_end;
+		r->match = regex_match_end_str;
 		break;
 	case MATCH_GLOB:
 		r->match = regex_match_glob;
@@ -2083,18 +2073,12 @@ static int parse_pred(const char *str, void *data,
 
 		if (field->filter_type == FILTER_COMM) {
 			pred->fn_num = FILTER_PRED_FN_COMM;
-			if (pred->regex->match == regex_match_end)
-				pred->regex->match = regex_match_end_str;
-
 		} else if (field->filter_type == FILTER_STATIC_STRING) {
 			pred->fn_num = FILTER_PRED_FN_STRING;
 			pred->regex->field_len = field->size;
-			if (pred->regex->match == regex_match_end) {
-				if (!field->size)
-					pred->regex->match = regex_match_end_dynstr;
-				else
-					pred->regex->match = regex_match_end_str;
-			}
+			if (pred->regex->match == regex_match_end_str &&
+			    !field->size)
+				pred->regex->match = regex_match_end_dynstr;
 
 		} else if (field->filter_type == FILTER_DYN_STRING) {
 			pred->fn_num = FILTER_PRED_FN_STRLOC;
