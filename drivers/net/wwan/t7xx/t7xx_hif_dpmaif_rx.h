@@ -99,11 +99,12 @@ int t7xx_dpmaif_rxq_init(struct dpmaif_rx_queue *queue);
 void t7xx_dpmaif_rx_clear(struct dpmaif_ctrl *dpmaif_ctrl);
 int t7xx_dpmaif_bat_rel_wq_alloc(struct dpmaif_ctrl *dpmaif_ctrl);
 int t7xx_dpmaif_rx_buf_alloc(struct dpmaif_ctrl *dpmaif_ctrl,
-			     const struct dpmaif_bat_request *bat_req,
+			     struct dpmaif_bat_request *bat_req,
 			     const unsigned int q_num, const unsigned int buf_cnt,
-			     const bool initial);
+			     const bool initial, unsigned int *allocated_cnt);
 int t7xx_dpmaif_rx_frag_alloc(struct dpmaif_ctrl *dpmaif_ctrl, struct dpmaif_bat_request *bat_req,
-			      const unsigned int buf_cnt, const bool first_time);
+			      const unsigned int buf_cnt, const bool initial,
+			      unsigned int *allocated_cnt);
 void t7xx_dpmaif_rx_stop(struct dpmaif_ctrl *dpmaif_ctrl);
 void t7xx_dpmaif_irq_rx_done(struct dpmaif_ctrl *dpmaif_ctrl, const unsigned int que_mask);
 void t7xx_dpmaif_rxq_free(struct dpmaif_rx_queue *queue);

@@ -326,14 +326,14 @@ static int t7xx_dpmaif_start(struct dpmaif_ctrl *dpmaif_ctrl)
 
 	bitmap_zero(dpmaif_ctrl->bat_req.bat_bitmap, dpmaif_ctrl->bat_req.bat_size_cnt);
 	buf_cnt = dpmaif_ctrl->bat_req.bat_size_cnt - 1;
-	ret = t7xx_dpmaif_rx_buf_alloc(dpmaif_ctrl, &dpmaif_ctrl->bat_req, 0, buf_cnt, true);
+	ret = t7xx_dpmaif_rx_buf_alloc(dpmaif_ctrl, &dpmaif_ctrl->bat_req, 0, buf_cnt, true, NULL);
 	if (ret) {
 		dev_err(dpmaif_ctrl->dev, "Failed to allocate RX buffer: %d\n", ret);
 		return ret;
 	}
 
 	buf_cnt = dpmaif_ctrl->bat_frag.bat_size_cnt - 1;
-	ret = t7xx_dpmaif_rx_frag_alloc(dpmaif_ctrl, &dpmaif_ctrl->bat_frag, buf_cnt, true);
+	ret = t7xx_dpmaif_rx_frag_alloc(dpmaif_ctrl, &dpmaif_ctrl->bat_frag, buf_cnt, true, NULL);
 	if (ret) {
 		dev_err(dpmaif_ctrl->dev, "Failed to allocate frag RX buffer: %d\n", ret);
 		goto err_free_normal_bat;

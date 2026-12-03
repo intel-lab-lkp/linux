@@ -86,6 +86,7 @@ struct dpmaif_bat_request {
 	unsigned int		bat_size_cnt;
 	unsigned int		bat_wr_idx;
 	unsigned int		bat_release_rd_idx;
+	unsigned int		bat_pending_refill;
 	void			*bat_skb;
 	unsigned int		pkt_buf_sz;
 	unsigned long		*bat_bitmap;
