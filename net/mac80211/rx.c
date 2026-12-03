@@ -5346,6 +5346,14 @@ drop:
 	dev_kfree_skb(skb);
 }
 
+static bool ieee80211_rx_freq_matches_chan(int freq,
+					   struct ieee80211_chanctx_conf *conf)
+{
+	return freq == conf->def.chan->center_freq ||
+	       freq == conf->def.center_freq1 ||
+	       (conf->def.center_freq2 && freq == conf->def.center_freq2);
+}
+
 static bool ieee80211_rx_valid_freq(int freq, struct ieee80211_link_data *link)
 {
 	struct ieee80211_chanctx_conf *conf;
@@ -5358,7 +5366,7 @@ static bool ieee80211_rx_valid_freq(int freq, struct ieee80211_link_data *link)
 	if (!conf || !conf->def.chan)
 		return false;
 
-	return freq == conf->def.chan->center_freq;
+	return ieee80211_rx_freq_matches_chan(freq, conf);
 }
 
 static struct ieee80211_link_data *
@@ -5374,7 +5382,7 @@ ieee80211_link_from_freq(struct ieee80211_sub_if_data *sdata, int freq)
 			if (!conf || !conf->def.chan)
 				continue;
 
-			if (freq == conf->def.chan->center_freq)
+			if (ieee80211_rx_freq_matches_chan(freq, conf))
 				return link;
 		}
 
