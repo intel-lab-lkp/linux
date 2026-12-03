@@ -583,6 +583,10 @@ static int rtw_ops_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	rtw_rx_pn_guard_set_key(rtwdev, cmd, vif, sta, key);
 
+	/* keys installed while sw_crypto was set are never in the CAM */
+	if (cmd == SET_KEY && READ_ONCE(rtw_sw_crypto))
+		return -EOPNOTSUPP;
+
 	switch (key->cipher) {
 	case WLAN_CIPHER_SUITE_WEP40:
 		hw_key_type = RTW_CAM_WEP40;
