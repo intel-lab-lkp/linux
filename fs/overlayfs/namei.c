@@ -216,7 +216,7 @@ static struct dentry *ovl_lookup_positive_unlocked(struct ovl_lookup_data *d,
 	struct dentry *ret = lookup_one_unlocked(mnt_idmap(d->layer->mnt),
 						 &QSTR_LEN(name, len), base);
 
-	if (!IS_ERR(ret) && d_flags_negative(smp_load_acquire(&ret->d_flags))) {
+	if (!IS_ERR(ret) && d_is_negative_acquire(ret)) {
 		if (drop_negative && ret->d_lockref.count == 1) {
 			spin_lock(&ret->d_lock);
 			/* Recheck condition under lock */
