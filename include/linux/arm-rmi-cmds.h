@@ -73,6 +73,7 @@ static __always_inline void rmi_smccc_invoke_once(struct arm_smccc_1_2_regs *reg
 	arm_smccc_1_2_smc(regs, regs);
 }
 
+int rmm_activate(void);
 unsigned long rmi_feat_reg(unsigned int index);
 
 int rmi_delegate_range(phys_addr_t phys, unsigned long size,

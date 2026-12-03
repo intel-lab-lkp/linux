@@ -14,8 +14,11 @@
 
 /* RMM v2.0 defines RmiFeatureRegister0 to RmiFeatureRegister4. */
 static unsigned long rmi_feat_reg_cache[5] __ro_after_init;
+static bool rmm_ready_for_activation;
 static bool arm64_rmm_active;
 static bool arm64_rmi_is_available;
+
+static DEFINE_MUTEX(rmm_mutex);
 
 /* is_rmm_active: Returns if the RMM is ACTIVE */
 bool is_rmm_active(void)
@@ -794,7 +797,7 @@ static int rmi_rmm_config_set(unsigned long cfg_ptr)
 	return regs.a0;
 }
 
-static int rmi_configure(void)
+static int __init rmi_configure(void)
 {
 	unsigned long granule_feature;
 	unsigned long granule_size;
@@ -1071,22 +1074,9 @@ static int rmi_init_memory(void)
 	return register_memory_notifier(&rmi_memory_nb);
 }
 
-static int __init arm64_init_rmi(void)
+static int rmm_do_activate(void)
 {
 	int ret;
-
-	/* If we can't agree on the RMI ABI version, don't proceed further */
-	ret = rmi_check_version();
-	if (ret)
-		return ret;
-
-	ret = rmi_read_features();
-	if (ret)
-		return ret;
-
-	ret = rmi_configure();
-	if (ret)
-		return ret;
 
 	/* Activate the RMM */
 	struct rmi_sro_state *sro __free(kfree) = kmalloc_obj(*sro);
@@ -1113,6 +1103,54 @@ static int __init arm64_init_rmi(void)
 	/* Mark the RMM is usable */
 	WRITE_ONCE(arm64_rmi_is_available, true);
 	pr_info("RMI configured\n");
+	return 0;
+}
+
+
+/*
+ * rmm_activate - Activate the RMM if it is usable.
+ *
+ * Returns 0 on success. i.e., when the RMM has been activated (or is already
+ * ACTIVE).
+ */
+int rmm_activate(void)
+{
+	int ret;
+
+	guard(mutex)(&rmm_mutex);
+
+	if (!READ_ONCE(rmm_ready_for_activation))
+		return -ENXIO;
+	if (READ_ONCE(arm64_rmi_is_available))
+		return 0;
+	if (READ_ONCE(arm64_rmm_active))
+		return -ENXIO;
+	ret = rmm_do_activate();
+	if (ret)
+		rmm_ready_for_activation = false;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rmm_activate);
+
+static int __init arm64_init_rmi(void)
+{
+	int ret;
+
+	guard(mutex)(&rmm_mutex);
+	/* If we can't agree on the RMI ABI version, don't proceed further */
+	ret = rmi_check_version();
+	if (ret)
+		return ret;
+
+	ret = rmi_read_features();
+	if (ret)
+		return ret;
+
+	ret = rmi_configure();
+	if (ret)
+		return ret;
+
+	rmm_ready_for_activation = true;
 
 	return 0;
 }
