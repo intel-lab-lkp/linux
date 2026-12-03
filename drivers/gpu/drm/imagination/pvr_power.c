@@ -152,6 +152,10 @@ out:
 bool
 pvr_power_is_idle(struct pvr_device *pvr_dev)
 {
+	/* Nothing to drain before the firmware is up, or after it is gone. */
+	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
+		return true;
+
 	/*
 	 * FW power state can be out of date if a KCCB command has been submitted but the FW hasn't
 	 * started processing it yet. So also check the KCCB status.
@@ -367,12 +371,10 @@ const struct pvr_power_sequence_ops pvr_power_sequence_ops_pwrseq = {
 };
 
 int
-pvr_power_device_suspend(struct device *dev)
+pvr_power_device_off(struct pvr_device *pvr_dev)
 {
-	struct platform_device *plat_dev = to_platform_device(dev);
-	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
-	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
-	int err = 0;
+	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
+	int err;
 	int idx;
 
 	if (!drm_dev_enter(drm_dev, &idx))
@@ -381,15 +383,36 @@ pvr_power_device_suspend(struct device *dev)
 	if (READ_ONCE(pvr_dev->fw_dev.initialised)) {
 		err = pvr_power_fw_disable(pvr_dev, false, true);
 		if (err)
-			goto err_drm_dev_exit;
+			goto out;
 	}
 
 	err = pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
 
-err_drm_dev_exit:
+out:
 	drm_dev_exit(idx);
 
 	return err;
+}
+
+int
+pvr_power_device_suspend(struct device *dev)
+{
+	struct platform_device *plat_dev = to_platform_device(dev);
+	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+
+	if (!pvr_power_is_idle(pvr_dev)) {
+		/*
+		 * The firmware has not drained the GPU yet. Refresh last_busy so
+		 * the PM core reschedules the autosuspend and retries this callback
+		 * until the firmware becomes idle.
+		 */
+		pm_runtime_mark_last_busy(dev);
+
+		return -EBUSY;
+	}
+
+	return pvr_power_device_off(pvr_dev);
 }
 
 int
@@ -425,16 +448,6 @@ err_drm_dev_exit:
 	drm_dev_exit(idx);
 
 	return err;
-}
-
-int
-pvr_power_device_idle(struct device *dev)
-{
-	struct platform_device *plat_dev = to_platform_device(dev);
-	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
-	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
-
-	return pvr_power_is_idle(pvr_dev) ? 0 : -EBUSY;
 }
 
 static int
