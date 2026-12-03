@@ -718,11 +718,11 @@ static inline bool drm_sched_invalidate_job(struct drm_sched_job *s_job,
 
 /* Entities */
 
-int drm_sched_entity_init(struct drm_sched_entity *entity,
-			  enum drm_sched_priority priority,
-			  struct drm_gpu_scheduler **sched_list,
-			  unsigned int num_sched_list,
-			  atomic_t *guilty);
+int __must_check drm_sched_entity_init(struct drm_sched_entity *entity,
+				       enum drm_sched_priority priority,
+				       struct drm_gpu_scheduler **sched_list,
+				       unsigned int num_sched_list,
+				       atomic_t *guilty);
 long drm_sched_entity_flush(struct drm_sched_entity *entity, long timeout);
 void drm_sched_entity_kill(struct drm_sched_entity *entity);
 void drm_sched_entity_fini(struct drm_sched_entity *entity);
