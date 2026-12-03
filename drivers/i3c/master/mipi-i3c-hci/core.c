@@ -1418,7 +1418,8 @@ static const __maybe_unused struct of_device_id i3c_hci_of_match[] = {
 				  HCI_QUIRK_VENDOR_INTR_SUMMARY |
 				  HCI_QUIRK_VENDOR_RESOURCES |
 				  HCI_QUIRK_VENDOR_DAA_INDEX |
-				  HCI_QUIRK_IBI_PAYLOAD_THLD) },
+				  HCI_QUIRK_IBI_PAYLOAD_THLD |
+				  HCI_QUIRK_VENDOR_TX_AVAIL) },
 	{},
 };
 MODULE_DEVICE_TABLE(of, i3c_hci_of_match);

@@ -7,6 +7,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/circ_buf.h>
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/i3c/master.h>
@@ -180,6 +181,16 @@ void aspeed_i3c_ibi_restore_threshold(struct i3c_hci *hci)
 
 	if (vd->ibi_terminate_len)
 		aspeed_i3c_ibi_write_threshold(hci);
+}
+
+/* Free TX FIFO entries derived from the vendor FIFO read/write pointers */
+unsigned int aspeed_i3c_avail_tx_entries(struct i3c_hci *hci)
+{
+	u32 ptr = aspeed_i3c_read(hci, ASPEED_I3C_QUEUE_PTR0);
+	unsigned int w = FIELD_GET(ASPEED_I3C_QUEUE_PTR0_TX_W, ptr);
+	unsigned int r = FIELD_GET(ASPEED_I3C_QUEUE_PTR0_TX_R, ptr);
+
+	return CIRC_SPACE(w, r, ASPEED_I3C_TX_QUEUE_ENTRIES);
 }
 
 static void aspeed_i3c_phy_write(struct i3c_hci *hci, u32 reg, u32 val)
