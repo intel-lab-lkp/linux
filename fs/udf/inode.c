@@ -367,6 +367,21 @@ static int udf_map_block(struct inode *inode, struct udf_map_rq *map)
 		if (ret < 0)
 			goto out_read;
 		if (ret > 0 && etype == (EXT_RECORDED_ALLOCATED >> 30)) {
+			struct udf_sb_info *sbi = UDF_SB(inode->i_sb);
+			u16 partition = eloc.partitionReferenceNum;
+
+			if (inode == sbi->s_vat_inode &&
+			    partition < sbi->s_partitions &&
+			    (sbi->s_partmaps[partition].s_partition_type ==
+							UDF_VIRTUAL_MAP15 ||
+			     sbi->s_partmaps[partition].s_partition_type ==
+							UDF_VIRTUAL_MAP20)) {
+				udf_err(inode->i_sb,
+					"VAT data extent uses virtual partition %u\n",
+					partition);
+				ret = -EFSCORRUPTED;
+				goto out_read;
+			}
 			map->pblk = udf_get_lb_pblock(inode->i_sb, &eloc,
 							offset);
 			map->oflags |= UDF_BLK_MAPPED;
