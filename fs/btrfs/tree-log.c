@@ -5456,19 +5456,29 @@ process:
 	 * before it commits and wipes out the log trees, otherwise we would
 	 * lose data if an ordered extents completes after the transaction
 	 * commits and a power failure happens after the transaction commit.
+	 *
+	 * btrfs_finish_one_ordered() sets IOERR and then tests LOGGED under the
+	 * same lock. If we see IOERR, its completion may already have found
+	 * LOGGED clear and freed an extent we just logged, so this log must
+	 * never be synced: return an error, which makes
+	 * btrfs_log_inode_parent() mark the transaction for a full commit.
+	 * Leaving LOGGED clear also keeps a failed NOCOW write, whose
+	 * completion a fast fsync doesn't wait for, from forcing the
+	 * filesystem read-only.
 	 */
 	list_for_each_entry_safe(ordered, tmp, &ctx->ordered_extents, log_list) {
-		list_del_init(&ordered->log_list);
-		set_bit(BTRFS_ORDERED_LOGGED, &ordered->flags);
-
-		if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
-			spin_lock(&inode->ordered_tree_lock);
-			if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
-				set_bit(BTRFS_ORDERED_PENDING, &ordered->flags);
-				atomic_inc(&trans->transaction->pending_ordered);
-			}
+		spin_lock(&inode->ordered_tree_lock);
+		if (test_bit(BTRFS_ORDERED_IOERR, &ordered->flags)) {
 			spin_unlock(&inode->ordered_tree_lock);
+			return -EIO;
 		}
+		set_bit(BTRFS_ORDERED_LOGGED, &ordered->flags);
+		if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
+			set_bit(BTRFS_ORDERED_PENDING, &ordered->flags);
+			atomic_inc(&trans->transaction->pending_ordered);
+		}
+		spin_unlock(&inode->ordered_tree_lock);
+		list_del_init(&ordered->log_list);
 		btrfs_put_ordered_extent(ordered);
 	}
 

@@ -3174,6 +3174,23 @@ static int insert_ordered_extent_file_extent(struct btrfs_trans_handle *trans,
 }
 
 /*
+ * A synced log may point to this extent. Release its reservation, but keep it
+ * out of the free space cache, so it can't be reused before log replay at the
+ * next mount allocates it again. The caller has made sure the filesystem has an
+ * error, so no transaction commit can write a superblock that drops the log.
+ */
+static void keep_logged_extent(struct btrfs_ordered_extent *oe)
+{
+	struct btrfs_fs_info *fs_info = oe->inode->root->fs_info;
+	struct btrfs_block_group *bg;
+
+	bg = btrfs_lookup_block_group(fs_info, oe->disk_bytenr);
+	ASSERT(bg);
+	btrfs_free_reserved_bytes(bg, oe->disk_num_bytes, true);
+	btrfs_put_block_group(bg);
+}
+
+/*
  * As ordered data IO finishes, this gets called so we can finish
  * an ordered extent if the range of bytes in the file it covers are
  * fully written.
@@ -3192,6 +3209,7 @@ int btrfs_finish_one_ordered(struct btrfs_ordered_extent *ordered_extent)
 	u64 logical_len = ordered_extent->num_bytes;
 	u64 unwritten_start;
 	bool truncated = false;
+	bool logged = false;
 	bool clear_reserved_extent = true;
 	unsigned int clear_bits = 0;
 
@@ -3353,9 +3371,31 @@ out:
 			btrfs_mark_ordered_extent_error(ordered_extent);
 
 		/*
+		 * A fast fsync may have logged this ordered extent and synced
+		 * the log, which is then the only record of what the ordered
+		 * extent should have added to the subvolume tree: the extent of
+		 * a COW write, the written state of a PREALLOC range, and the
+		 * inode update of any write, such as a new i_size or mtime. A
+		 * transaction commit drops the log, so if the filesystem has no
+		 * error yet, set one, which keeps any commit from writing a
+		 * superblock.
+		 *
+		 * IOERR is set by now. Testing LOGGED under ordered_tree_lock
+		 * pairs with the end of btrfs_log_changed_extents(): either
+		 * fsync sees IOERR and never syncs its log, or we see LOGGED.
+		 */
+		if (ret) {
+			spin_lock(&inode->ordered_tree_lock);
+			logged = test_bit(BTRFS_ORDERED_LOGGED, &ordered_extent->flags);
+			spin_unlock(&inode->ordered_tree_lock);
+			if (logged && !BTRFS_FS_ERROR(fs_info))
+				btrfs_handle_fs_error(fs_info, ret, NULL);
+		}
+
+		/*
 		 * Drop extent maps for the part of the extent we didn't write.
-		 * On error the written part is freed below as well, so drop
-		 * its maps too.
+		 * On error the written part doesn't make it into the subvolume
+		 * tree either, so drop its maps too.
 		 */
 		unwritten_start = start;
 		if (truncated && !ret)
@@ -3371,23 +3411,30 @@ out:
 		 * If we made it past insert_reserved_file_extent before we
 		 * errored out then we don't need to do this as the accounting
 		 * has already been done.
+		 *
+		 * If a fast fsync logged the ordered extent, keep the extent out
+		 * of the free space cache instead, see keep_logged_extent().
 		 */
 		if ((ret || !logical_len) &&
 		    clear_reserved_extent &&
 		    !test_bit(BTRFS_ORDERED_NOCOW, &ordered_extent->flags) &&
 		    !test_bit(BTRFS_ORDERED_PREALLOC, &ordered_extent->flags)) {
-			/*
-			 * Discard the range before returning it back to the
-			 * free space pool
-			 */
-			if (ret && btrfs_test_opt(fs_info, DISCARD_SYNC))
-				btrfs_discard_extent(fs_info,
-						ordered_extent->disk_bytenr,
-						ordered_extent->disk_num_bytes,
-						NULL, true);
-			btrfs_free_reserved_extent(fs_info,
-					ordered_extent->disk_bytenr,
-					ordered_extent->disk_num_bytes, true);
+			const u64 disk_bytenr = ordered_extent->disk_bytenr;
+			const u64 disk_num_bytes = ordered_extent->disk_num_bytes;
+
+			if (logged) {
+				keep_logged_extent(ordered_extent);
+			} else {
+				/*
+				 * Discard the range before returning it to the
+				 * free space pool.
+				 */
+				if (ret && btrfs_test_opt(fs_info, DISCARD_SYNC))
+					btrfs_discard_extent(fs_info, disk_bytenr,
+							     disk_num_bytes, NULL, true);
+				btrfs_free_reserved_extent(fs_info, disk_bytenr,
+							   disk_num_bytes, true);
+			}
 			/*
 			 * Actually free the qgroup rsv which was released when
 			 * the ordered extent was created.
