@@ -1101,8 +1101,17 @@ static int prepare_uprobe(struct uprobe *uprobe, struct file *file,
 {
 	int ret = 0;
 
-	if (test_bit(UPROBE_COPY_INSN, &uprobe->flags))
+	if (test_bit(UPROBE_COPY_INSN, &uprobe->flags)) {
+		/*
+		 * Pairs with the smp_wmb() below.
+		 *
+		 * Guarantees that if we see the UPROBE_COPY_INSN bit set, then
+		 * we must also see the stores to &uprobe->arch performed by
+		 * prepare_uprobe().
+		 */
+		smp_rmb();
 		return ret;
+	}
 
 	/* TODO: move this into _register, until then we abuse this sem. */
 	down_write(&uprobe->consumer_rwsem);
@@ -1121,7 +1130,8 @@ static int prepare_uprobe(struct uprobe *uprobe, struct file *file,
 	if (ret)
 		goto out;
 
-	smp_wmb(); /* pairs with the smp_rmb() in handle_swbp() */
+	/* Pairs with the smp_rmb() in prepare_uprobe() and handle_swbp() */
+	smp_wmb();
 	set_bit(UPROBE_COPY_INSN, &uprobe->flags);
 
  out:
