@@ -4608,6 +4608,10 @@ retry:
 	if (dentry->d_inode) {
 		/* Cached positive dentry: will open in do_open(). */
 		goto out;
+	} else if (!d_in_lookup(dentry) && !(open_flag & O_CREAT)) {
+		/* Cached negative dentry without O_CREAT */
+		error = -ENOENT;
+		goto out_dput;
 	}
 
 	if (open_flag & O_CREAT)
