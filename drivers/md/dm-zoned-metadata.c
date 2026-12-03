@@ -145,7 +145,7 @@ struct dmz_metadata {
 	unsigned int		nr_devs;
 
 	char			devname[BDEVNAME_SIZE];
-	char			label[BDEVNAME_SIZE];
+	char			label[BDEVNAME_SIZE + 1];
 	uuid_t			uuid;
 
 	sector_t		zone_bitmap_size;
@@ -1026,7 +1026,7 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 		}
 		if (strlen(zmd->label) &&
 		    memcmp(zmd->label, sb->dmz_label, BDEVNAME_SIZE)) {
-			dmz_dev_err(dev, "mismatching DM-Zoned label, is %s expected %s",
+			dmz_dev_err(dev, "mismatching DM-Zoned label, is %.32s expected %s",
 				    sb->dmz_label, zmd->label);
 			return -ENXIO;
 		}
