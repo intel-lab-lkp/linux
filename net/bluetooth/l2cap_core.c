@@ -2751,6 +2751,10 @@ static void l2cap_le_flowctl_send(struct l2cap_chan *chan)
 
 	BT_DBG("chan %p", chan);
 
+	/* Hold the data while a security upgrade is pending */
+	if (chan->state != BT_CONNECTED)
+		return;
+
 	while (chan->tx_credits && !skb_queue_empty(&chan->tx_q)) {
 		l2cap_do_send(chan, skb_dequeue(&chan->tx_q));
 		chan->tx_credits--;
@@ -7549,7 +7553,14 @@ static void l2cap_data_channel(struct l2cap_conn *conn, u16 cid,
 	if (chan->chan_type == L2CAP_CHAN_FIXED)
 		l2cap_chan_ready(chan);
 
-	if (chan->state != BT_CONNECTED)
+	/* The peer may keep sending while a security upgrade requested on an
+	 * established credit based channel is pending.
+	 */
+	if (chan->state != BT_CONNECTED &&
+	    !(chan->state == BT_CONFIG &&
+	      test_bit(FLAG_PENDING_SECURITY, &chan->flags) &&
+	      (chan->mode == L2CAP_MODE_LE_FLOWCTL ||
+	       chan->mode == L2CAP_MODE_EXT_FLOWCTL)))
 		goto drop;
 
 	switch (chan->mode) {
@@ -8382,6 +8393,16 @@ static void l2cap_security_cfm(struct hci_conn *hcon, u8 status, u8 encrypt)
 			 */
 			if (!unmet)
 				chan->ops->resume(chan);
+
+			/* Send the data held while the upgrade was pending */
+			if (!unmet && chan->state == BT_CONNECTED &&
+			    (chan->mode == L2CAP_MODE_LE_FLOWCTL ||
+			     chan->mode == L2CAP_MODE_EXT_FLOWCTL)) {
+				l2cap_le_flowctl_send(chan);
+				if (!chan->tx_credits)
+					chan->ops->suspend(chan);
+			}
+
 			l2cap_check_encryption(chan, encrypt);
 			l2cap_chan_unlock(chan);
 			continue;
