@@ -483,6 +483,11 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 		return -EINVAL;
 	}
 
+	if (!new_opts->nls_name && sbi->options->nls_name) {
+		new_opts->nls_name = kstrdup(sbi->options->nls_name, GFP_KERNEL);
+		if (!new_opts->nls_name)
+			return -ENOMEM;
+	}
 	new_opts->nls = ntfs_load_nls(new_opts->nls_name);
 	if (IS_ERR(new_opts->nls)) {
 		new_opts->nls = NULL;
@@ -1957,8 +1962,14 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 	fc->sb_flags |= SB_POSIXACL;
 #endif
 
-	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE) {
+		rcu_read_lock();
+		*opts = *READ_ONCE(ntfs_sb(fc->root->d_sb)->options);
+		rcu_read_unlock();
+		opts->nls_name = NULL;
+		opts->nls = NULL;
 		goto ok;
+	}
 
 	sbi = kzalloc_obj(struct ntfs_sb_info, GFP_NOFS);
 	if (!sbi)
