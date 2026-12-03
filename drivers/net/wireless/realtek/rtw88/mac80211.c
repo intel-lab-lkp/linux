@@ -14,6 +14,7 @@
 #include "debug.h"
 #include "wow.h"
 #include "sar.h"
+#include "rx.h"
 
 static void rtw_ops_tx(struct ieee80211_hw *hw,
 		       struct ieee80211_tx_control *control,
@@ -579,6 +580,8 @@ static int rtw_ops_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	u8 hw_key_type;
 	u8 hw_key_idx;
 	int ret = 0;
+
+	rtw_rx_pn_guard_set_key(rtwdev, cmd, vif, sta, key);
 
 	switch (key->cipher) {
 	case WLAN_CIPHER_SUITE_WEP40:

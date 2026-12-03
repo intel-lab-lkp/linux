@@ -639,6 +639,30 @@ struct rtw_tx_pkt_info {
 	bool bt_null;
 };
 
+enum rtw_rx_pn_key {
+	RTW_RX_PN_PAIRWISE,
+	RTW_RX_PN_GROUP,
+
+	RTW_RX_PN_KEYS,
+};
+
+/* highest CCMP PN received per transmitter and key, see rtw_rx_pn_guard() */
+struct rtw_rx_pn_guard {
+	u64 pn[RTW_RX_PN_KEYS];
+	u8 ta[RTW_RX_PN_KEYS][ETH_ALEN];
+	bool valid[RTW_RX_PN_KEYS];
+	u64 run_pn[RTW_RX_PN_KEYS];
+	u8 run_len[RTW_RX_PN_KEYS];
+	u32 gen;
+};
+
+/* starting point for rtw_rx_pn_guard() when a CCMP key is installed */
+struct rtw_rx_pn_seed {
+	u64 pn;
+	u8 ta[ETH_ALEN];
+	bool valid;
+};
+
 struct rtw_rx_pkt_stat {
 	bool phy_status;
 	bool icv_err;
@@ -646,6 +670,7 @@ struct rtw_rx_pkt_stat {
 	bool decrypted;
 	bool is_c2h;
 	bool channel_invalid;
+	bool drop;	/* rejected by the PN guard, don't pass it on */
 
 	s32 signal_power;
 	u16 pkt_len;
@@ -2074,6 +2099,11 @@ struct rtw_dev {
 	struct rtw_fw_state fw;
 	struct rtw_efuse efuse;
 	struct rtw_sec_desc sec;
+	struct rtw_rx_pn_guard rx_pn_guard;
+	atomic_t rx_pn_guard_gen;
+	struct rtw_rx_pn_seed rx_pn_seed[RTW_RX_PN_KEYS];
+	/* protects rx_pn_seed between set_key and the RX path */
+	spinlock_t rx_pn_seed_lock;
 	struct rtw_traffic_stats stats;
 	struct rtw_regd regd;
 	struct rtw_bf_info bf_info;

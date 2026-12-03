@@ -725,6 +725,9 @@ static void rtw_usb_rx_handler(struct work_struct *work)
 				break;
 			}
 
+			if (pkt_stat.drop)
+				goto skip_packet;
+
 			skb = alloc_skb(skb_len, GFP_ATOMIC);
 			if (!skb) {
 				rtw_dbg(rtwdev, RTW_DBG_USB,
