@@ -615,6 +615,11 @@ static int crypt_iv_tcw_ctr(struct crypt_config *cc, struct dm_target *ti,
 		ti->error = "Unsupported sector size for TCW";
 		return -EINVAL;
 	}
+	if (cc->iv_size != sizeof(u64) &&
+	    cc->iv_size != TCW_WHITENING_SIZE) {
+		ti->error = "Unsupported IV size for TCW";
+		return -EINVAL;
+	}
 
 	tcw->iv_seed = kzalloc(cc->iv_size, GFP_KERNEL);
 	tcw->whitening = kzalloc(TCW_WHITENING_SIZE, GFP_KERNEL);
