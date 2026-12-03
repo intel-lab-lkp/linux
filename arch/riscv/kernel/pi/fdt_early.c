@@ -42,9 +42,9 @@ static bool fdt_device_is_available(const void *fdt, int node)
 
 	status = fdt_getprop(fdt, node, "status", &statlen);
 	if (!status)
-		return true;
+		return statlen == -FDT_ERR_NOTFOUND;
 
-	if (statlen > 0) {
+	if (statlen > 0 && memchr(status, '\0', statlen)) {
 		if (!strcmp(status, "okay") || !strcmp(status, "ok"))
 			return true;
 	}
@@ -145,7 +145,8 @@ static bool early_cpu_isa_ext_available(const void *fdt, int node, const char *e
 		return true;
 
 	prop = fdt_getprop(fdt, node, "riscv,isa", &len);
-	if (prop && isa_string_contains(prop, ext_name))
+	if (prop && len > 0 && memchr(prop, '\0', len) &&
+	    isa_string_contains(prop, ext_name))
 		return true;
 
 	return false;
@@ -197,7 +198,7 @@ u64 set_satp_mode_from_fdt(uintptr_t dtb_pa)
 {
 	const void *fdt = (const void *)dtb_pa;
 	const char *mmu_type;
-	int node, parent;
+	int node, parent, len;
 
 	parent = fdt_path_offset(fdt, "/cpus");
 	if (parent < 0)
@@ -210,8 +211,8 @@ u64 set_satp_mode_from_fdt(uintptr_t dtb_pa)
 		if (!fdt_device_is_available(fdt, node))
 			continue;
 
-		mmu_type = fdt_getprop(fdt, node, "mmu-type", NULL);
-		if (!mmu_type)
+		mmu_type = fdt_getprop(fdt, node, "mmu-type", &len);
+		if (!mmu_type || len <= 0 || !memchr(mmu_type, '\0', len))
 			break;
 
 		if (!strcmp(mmu_type, "riscv,sv39"))
