@@ -2385,6 +2385,7 @@ EXT4_FEATURE_INCOMPAT_FUNCS(casefold,		CASEFOLD)
 					 EXT4_FEATURE_INCOMPAT_FLEX_BG| \
 					 EXT4_FEATURE_INCOMPAT_EA_INODE| \
 					 EXT4_FEATURE_INCOMPAT_MMP | \
+					 EXT4_FEATURE_INCOMPAT_DIRDATA | \
 					 EXT4_FEATURE_INCOMPAT_INLINE_DATA | \
 					 EXT4_FEATURE_INCOMPAT_ENCRYPT | \
 					 EXT4_FEATURE_INCOMPAT_CASEFOLD | \
@@ -2655,6 +2656,18 @@ struct ext4_dirent_hash {
 	__le32				dh_minor_hash;
 } __packed;
 
+static inline
+struct ext4_dirent_fid *ext4_dentry_get_fid(struct super_block *sb,
+					    struct ext4_dentry_param *p)
+{
+	if (!ext4_has_feature_dirdata(sb))
+		return NULL;
+	if (p && p->edp_magic == EXT4_LUFID_MAGIC)
+		return (struct ext4_dirent_fid *)p->edp_dfid;
+
+	return NULL;
+}
+
 #define EXT4_FT_DIR_CSUM	0xDE
 
 /*
@@ -2777,6 +2790,8 @@ struct ext4_filename {
 #if IS_ENABLED(CONFIG_UNICODE)
 	struct qstr cf_name;
 #endif
+	/* LUFID/dirdata payload to embed in the new directory entry, or NULL */
+	struct ext4_dirent_fid *dfid;
 };
 
 #define fname_name(p) ((p)->disk_name.name)
@@ -3097,10 +3112,18 @@ extern int ext4_find_dest_de(struct inode *dir, struct buffer_head *bh,
 			     struct ext4_filename *fname,
 			     struct ext4_dir_entry_2 **dest_de,
 			     int dlen);
-void ext4_insert_dentry(struct inode *dir, struct inode *inode,
-			struct ext4_dir_entry_2 *de,
-			int buf_size,
-			struct ext4_filename *fname);
+void ext4_insert_dentry_data(struct inode *dir, struct inode *inode,
+			     struct ext4_dir_entry_2 *de,
+			     int buf_size,
+			     struct ext4_filename *fname,
+			     void *data);
+static inline void ext4_insert_dentry(struct inode *dir, struct inode *inode,
+				      struct ext4_dir_entry_2 *de,
+				      int buf_size,
+				      struct ext4_filename *fname)
+{
+	ext4_insert_dentry_data(dir, inode, de, buf_size, fname, NULL);
+}
 static inline void ext4_update_dx_flag(struct inode *inode)
 {
 	if (!ext4_has_feature_dir_index(inode->i_sb) &&
@@ -3494,8 +3517,14 @@ extern int ext4_ext_swap_inode_data_test(handle_t *handle, struct inode *inode,
 #endif
 
 /* namei.c */
-extern int ext4_init_new_dir(handle_t *handle, struct inode *dir,
-			     struct inode *inode);
+extern int ext4_init_new_dir_data(handle_t *handle, struct inode *dir,
+				  struct inode *inode,
+				  const void *data1, const void *data2);
+static inline int ext4_init_new_dir(handle_t *handle, struct inode *dir,
+				    struct inode *inode)
+{
+	return ext4_init_new_dir_data(handle, dir, inode, NULL, NULL);
+}
 extern int ext4_dirblock_csum_verify(struct inode *inode,
 				     struct buffer_head *bh);
 extern int ext4_htree_fill_tree(struct file *dir_file, __u32 start_hash,
@@ -4510,6 +4539,28 @@ static inline int ext4_dirent_get_data_len(struct ext4_dir_entry_2 *de,
 }
 
 /*
+ * ext4_dirent_data_corrupt() - check the dirdata records of an entry
+ * @sb:      super block
+ * @de:      directory entry
+ * @rec_len: the record length of the directory entry (decoded)
+ *
+ * On a dirdata filesystem every record flagged in the high bits of
+ * de->file_type must fit inside the entry.  ext4_dirent_get_data_len()
+ * returns 0 when one does not, which would make the length of the entry
+ * depend on its current rec_len; callers treat that as corruption
+ * instead.  Without the feature the flags are not interpreted.
+ */
+static inline bool ext4_dirent_data_corrupt(struct super_block *sb,
+					    struct ext4_dir_entry_2 *de,
+					    unsigned int rec_len)
+{
+	if (!ext4_has_feature_dirdata(sb) || ext4_dir_entry_is_tail(de) ||
+	    !(de->file_type & ~EXT4_FT_MASK))
+		return false;
+	return ext4_dirent_get_data_len(de, rec_len) == 0;
+}
+
+/*
  * ext4_dir_entry_len() - Compute the required rec_len for a directory entry.
  * @de:        directory entry (used to read name_len and any dirdata length)
  * @blocksize: size of the buffer @de lives in (the real directory block
@@ -4537,6 +4588,42 @@ static inline unsigned int ext4_dir_entry_len(struct ext4_dir_entry_2 *de,
 
 	return max(ext4_dirent_rec_len(de->name_len + dirdata, NULL),
 		   ext4_dirent_rec_len(de->name_len, dir));
+}
+
+/*
+ * ext4_dirent_new_data_len() - dirdata length for a new entry in @dir
+ * @dir:  directory inode
+ * @dfid: LUFID record to store, or NULL
+ *
+ * Returns the bytes of dirdata records (without the NUL byte after the
+ * name) that ext4_dirdata_set() will write: the LUFID record, and on a
+ * dirdata filesystem the casefold+fscrypt hash as a CFHASH record.
+ */
+static inline unsigned int
+ext4_dirent_new_data_len(const struct inode *dir,
+			 const struct ext4_dirent_fid *dfid)
+{
+	unsigned int dlen = dfid ? dfid->df_header.ddh_length : 0;
+
+	if (ext4_hash_in_dirent(dir) && ext4_has_feature_dirdata(dir->i_sb))
+		dlen += sizeof(struct ext4_dirent_hash);
+	return dlen;
+}
+
+/*
+ * ext4_dirent_new_rec_len() - record length for a new entry in @dir
+ * @dir:      directory inode
+ * @name_len: length of the name
+ * @dlen:     dirdata length from ext4_dirent_new_data_len()
+ */
+static inline unsigned int ext4_dirent_new_rec_len(const struct inode *dir,
+						   unsigned int name_len,
+						   unsigned int dlen)
+{
+	/* With dirdata the hash, if any, is a record counted in @dlen */
+	if (dlen)
+		return ext4_dirent_rec_len(name_len + 1 + dlen, NULL);
+	return ext4_dirent_rec_len(name_len, dir);
 }
 
 

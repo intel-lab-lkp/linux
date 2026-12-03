@@ -95,6 +95,8 @@ int __ext4_check_dir_entry(const char *function, unsigned int line,
 		error_msg = "rec_len % 4 != 0";
 	else if (unlikely(next_offset > size))
 		error_msg = "directory entry overrun";
+	else if (unlikely(ext4_dirent_data_corrupt(dir->i_sb, de, rlen)))
+		error_msg = "dirdata record overruns entry";
 	else if (unlikely(rlen < ext4_dir_entry_len(de, size, fake ? NULL : dir)))
 		error_msg = "rec_len is too small for name_len";
 	else if (unlikely(next_offset > size - ext4_dirent_rec_len(1,
