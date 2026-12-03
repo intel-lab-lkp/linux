@@ -769,8 +769,19 @@ lock_retry_remap:
 	}
 
 	/* Stop at EOF even if the target folio spans more compression units. */
-	if (nr_cbs && cur_page < max_page)
+	if (nr_cbs && cur_page < max_page &&
+	    ntfs_cluster_to_bytes(vol, start_vcn) < i_size)
 		goto do_next_cb;
+
+	/* EOF can precede the end of a base page when cb_size < PAGE_SIZE. */
+	if (cur_ofs && cur_page < max_page) {
+		page = pages[cur_page];
+		if (page) {
+			zero_user_segment(page, cur_ofs, PAGE_SIZE);
+			ntfs_end_compressed_page(pages, cur_page, folio,
+						 &nr_completed, i_size, initialized_size);
+		}
+	}
 
 out:
 	/* Only neighbouring pages hold references acquired by this read. */
