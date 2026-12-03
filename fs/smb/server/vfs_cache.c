@@ -1234,9 +1234,8 @@ struct ksmbd_file *ksmbd_lookup_durable_fd(unsigned long long id)
 	fp = __ksmbd_lookup_fd(&global_ft, id);
 	if (fp && (fp->durable_reconnect_disabled ||
 		   fp->conn ||
-		   (fp->durable_scavenger_timeout &&
-		    (fp->durable_scavenger_timeout <
-		     jiffies_to_msecs(jiffies))))) {
+		   (fp->durable_timeout &&
+		    time_after(jiffies, fp->durable_scavenger_timeout)))) {
 		ksmbd_put_durable_fd(fp);
 		fp = NULL;
 	}
@@ -1408,7 +1407,7 @@ int ksmbd_invalidate_durable_fd(unsigned long long id)
 	}
 
 	fp->durable_timeout = 1;
-	fp->durable_scavenger_timeout = jiffies_to_msecs(jiffies);
+	fp->durable_scavenger_timeout = jiffies;
 	ksmbd_put_durable_fd(fp);
 	if (waitqueue_active(&dh_wq))
 		wake_up(&dh_wq);
@@ -1916,8 +1915,8 @@ static int ksmbd_durable_scavenger(void *dummy)
 					continue;
 
 				found_fp_timeout = true;
-				if (fp->durable_scavenger_timeout <=
-				    jiffies_to_msecs(jiffies)) {
+				if (time_after_eq(jiffies,
+						  fp->durable_scavenger_timeout)) {
 					__ksmbd_remove_durable_fd(fp);
 					/*
 					 * Take a transient reference so fp
@@ -1934,8 +1933,8 @@ static int ksmbd_durable_scavenger(void *dummy)
 				}
 
 				durable_timeout =
-					fp->durable_scavenger_timeout -
-						jiffies_to_msecs(jiffies);
+					jiffies_to_msecs(fp->durable_scavenger_timeout -
+							 jiffies);
 
 				if (min_timeout > durable_timeout)
 					min_timeout = durable_timeout;
@@ -2111,7 +2110,7 @@ static bool session_fd_check(struct ksmbd_tree_connect *tcon,
 
 	if (fp->durable_timeout)
 		fp->durable_scavenger_timeout =
-			jiffies_to_msecs(jiffies) + fp->durable_timeout;
+			jiffies + msecs_to_jiffies(fp->durable_timeout);
 	atomic_dec(&conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);
 	up_write(&ci->m_lock);
