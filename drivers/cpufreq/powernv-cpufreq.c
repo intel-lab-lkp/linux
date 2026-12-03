@@ -920,7 +920,7 @@ static void powernv_cpufreq_work_fn(struct work_struct *work)
 	cpus_read_lock();
 	cpumask_and(&mask, &chip->mask, cpu_online_mask);
 	smp_call_function_any(&mask,
-			      powernv_cpufreq_throttle_check, NULL, 0);
+			      powernv_cpufreq_throttle_check, NULL, 1);
 
 	if (!chip->restore)
 		goto out;
