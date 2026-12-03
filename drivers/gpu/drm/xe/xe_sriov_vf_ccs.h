@@ -34,4 +34,27 @@ static inline bool xe_sriov_vf_ccs_ready(struct xe_device *xe)
 	IS_SRIOV_VF(xe__) && xe_sriov_vf_ccs_ready(xe__); \
 	})
 
+/**
+ * xe_sriov_vf_ccs_needed() - Whether GuC requires CCS copy BBs for VF migration
+ * @xe: the &xe_device instance.
+ *
+ * Only selected platforms require VF KMD to maintain CCS copy BBs and linked
+ * LRCAs. Unlike xe_sriov_vf_ccs_ready(), this is a static platform property,
+ * valid from probe onwards and independent of whether CCS save/restore was
+ * actually set up.
+ *
+ * Return: true if VF driver must participate in the CCS migration, false
+ * otherwise.
+ */
+static inline bool xe_sriov_vf_ccs_needed(struct xe_device *xe)
+{
+	xe_assert(xe, IS_SRIOV_VF(xe));
+	return !IS_DGFX(xe) && xe->info.has_flat_ccs;
+}
+
+#define IS_VF_CCS_NEEDED(xe) ({ \
+	struct xe_device *xe__ = (xe); \
+	IS_SRIOV_VF(xe__) && xe_sriov_vf_ccs_needed(xe__); \
+	})
+
 #endif
