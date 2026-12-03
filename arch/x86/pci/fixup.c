@@ -1182,10 +1182,13 @@ DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x1502, quirk_tuxeo_rp_d3);
 #endif /* CONFIG_SUSPEND */
 
 /*
- * AMD erratum #1146 (Family 17h Models 00h-0Fh Revision Guide 55449). The
- * DPC RP PIO SysError register has inverted enable bits, so its zero reset
- * value escalates Root Port PIO errors to a System Error that the processor
- * may mishandle. Write the documented value to disable the escalation.
+ * AMD erratum #1146, listed in revision guides 55449 (Family 17h Models
+ * 00h-0Fh) and 56323 (Family 17h Models 30h-3Fh). The DPC RP PIO SysError
+ * register has inverted enable bits, so its zero reset value escalates
+ * Root Port PIO errors to a System Error that the processor may mishandle.
+ * Write the documented value to disable the escalation. The Models 30h-3Fh
+ * root port is also used by Family 17h Model 71h and Family 19h parts that
+ * no public guide lists. The erratum is assumed to follow the PCIe IP.
  */
 static void quirk_amd_dpc_rp_pio_syserror(struct pci_dev *dev)
 {
@@ -1204,3 +1207,5 @@ static void quirk_amd_dpc_rp_pio_syserror(struct pci_dev *dev)
 }
 DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_AMD, 0x1453, quirk_amd_dpc_rp_pio_syserror);
 DECLARE_PCI_FIXUP_RESUME_EARLY(PCI_VENDOR_ID_AMD, 0x1453, quirk_amd_dpc_rp_pio_syserror);
+DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_AMD, 0x1483, quirk_amd_dpc_rp_pio_syserror);
+DECLARE_PCI_FIXUP_RESUME_EARLY(PCI_VENDOR_ID_AMD, 0x1483, quirk_amd_dpc_rp_pio_syserror);
