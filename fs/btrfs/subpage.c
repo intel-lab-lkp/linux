@@ -63,6 +63,19 @@ int btrfs_attach_folio_state(const struct btrfs_fs_info *fs_info,
 	if (IS_ERR(bfs))
 		return PTR_ERR(bfs);
 
+	/*
+	 * A data folio can lose its private while staying uptodate in the
+	 * page cache, e.g. btrfs_release_folio() on a folio that then fails
+	 * to be removed or split.  The new state starts with empty bitmaps,
+	 * so sync the uptodate bitmap with the folio flag, or the blocks not
+	 * touched by the caller would be considered not uptodate.
+	 */
+	if (type == BTRFS_SUBPAGE_DATA && folio_test_uptodate(folio)) {
+		const unsigned int bpf = btrfs_blocks_per_folio(fs_info, folio);
+
+		bitmap_set(bfs->bitmaps, bpf * btrfs_bitmap_nr_uptodate, bpf);
+	}
+
 	folio_attach_private(folio, bfs);
 	return 0;
 }
