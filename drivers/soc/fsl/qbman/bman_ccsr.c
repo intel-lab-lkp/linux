@@ -104,6 +104,7 @@ static int __bman_requires_cleanup;
 
 static int bm_set_memory(u64 ba, u32 size)
 {
+	void *ptr;
 	u32 bar, bare;
 	u32 exp = ilog2(size);
 	/* choke if size isn't within range */
@@ -125,6 +126,15 @@ static int bm_set_memory(u64 ba, u32 size)
 		pr_info("BMan BAR already configured\n");
 		__bman_requires_cleanup = 1;
 		return 1;
+	}
+
+	/* BMan starts writing its free list as soon as FBPR_AR is set */
+	ptr = memremap(ba, size, MEMREMAP_WB);
+	if (ptr) {
+		dpaa_flush_private_mem(ptr, size);
+		memunmap(ptr);
+	} else {
+		pr_warn("BMan private memory not flushed, buffer pools may be corrupted\n");
 	}
 
 	bm_ccsr_out(REG_FBPR_BARE, upper_32_bits(ba));

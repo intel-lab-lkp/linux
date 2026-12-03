@@ -111,6 +111,20 @@ int qbman_init_private_mem(struct device *dev, int idx, const char *compat,
 #define QBMAN_MEMREMAP_ATTR	MEMREMAP_WC
 #endif
 
+/*
+ * QMan and BMan access their private memory without snooping the CPU
+ * caches, so no line of it may be held in a cache once the hardware is
+ * given the region.
+ */
+static inline void dpaa_flush_private_mem(void *ptr, size_t size)
+{
+#if defined(CONFIG_PPC)
+	flush_dcache_range((unsigned long)ptr, (unsigned long)ptr + size);
+#elif defined(CONFIG_ARM64)
+	dcache_clean_inval_poc((unsigned long)ptr, (unsigned long)ptr + size);
+#endif
+}
+
 static inline int dpaa_set_portal_irq_affinity(struct device *dev,
 					       int irq, int cpu)
 {
