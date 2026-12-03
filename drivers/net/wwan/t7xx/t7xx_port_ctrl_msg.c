@@ -176,7 +176,23 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 	struct ctrl_msg_header *ctrl_msg_h;
 	int ret = 0;
 
+	if (!skb || skb->len < sizeof(*ctrl_msg_h)) {
+		dev_err(port->dev, "Invalid control message length: %u\n", skb ? skb->len : 0);
+		dev_kfree_skb_any(skb);
+		return -EINVAL;
+	}
+
 	ctrl_msg_h = (struct ctrl_msg_header *)skb->data;
+
+	if ((le32_to_cpu(ctrl_msg_h->ctrl_msg_id) == CTL_ID_HS2_MSG ||
+	     le32_to_cpu(ctrl_msg_h->ctrl_msg_id) == CTL_ID_PORT_ENUM) &&
+	    le32_to_cpu(ctrl_msg_h->data_length) > skb->len - sizeof(*ctrl_msg_h)) {
+		dev_err(port->dev, "Invalid control message payload length: %u/%zu\n",
+			le32_to_cpu(ctrl_msg_h->data_length), skb->len - sizeof(*ctrl_msg_h));
+		dev_kfree_skb_any(skb);
+		return -EINVAL;
+	}
+
 	switch (le32_to_cpu(ctrl_msg_h->ctrl_msg_id)) {
 	case CTL_ID_HS2_MSG:
 		skb_pull(skb, sizeof(*ctrl_msg_h));
@@ -205,19 +221,22 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 
 	case CTL_ID_PORT_ENUM:
 		skb_pull(skb, sizeof(*ctrl_msg_h));
-		ret = t7xx_port_enum_msg_handler(ctl->md, (struct port_msg *)skb->data, skb->len);
+		ret = t7xx_port_enum_msg_handler(ctl->md, (struct port_msg *)skb->data,
+						 le32_to_cpu(ctrl_msg_h->data_length));
 		if (!ret)
 			ret = port_ctl_send_msg_to_md(port, CTL_ID_PORT_ENUM, 0);
 		else
 			ret = port_ctl_send_msg_to_md(port, CTL_ID_PORT_ENUM,
 						      PORT_ENUM_VER_MISMATCH);
 
+		dev_kfree_skb_any(skb);
 		break;
 
 	default:
 		ret = -EINVAL;
 		dev_err(port->dev, "Unknown control message ID to FSM %x\n",
 			le32_to_cpu(ctrl_msg_h->ctrl_msg_id));
+		dev_kfree_skb_any(skb);
 		break;
 	}
 
