@@ -42,6 +42,8 @@ struct f_midi2_usb_ep {
 	unsigned long free_reqs;	/* bitmap for unused requests */
 	unsigned int num_reqs;		/* number of allocated requests */
 	struct f_midi2_req_ctx *reqs;	/* request context array */
+	spinlock_t tx_lock;
+	struct work_struct tx_work;
 };
 
 /* Resources for UMP Function Block (and USB Group Terminal Block) */
@@ -784,7 +786,7 @@ static void f_midi2_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_ump_transmit(ep);
+	queue_work(system_highpri_wq, &ep->ep_in.tx_work);
 }
 
 /*
@@ -1052,6 +1054,23 @@ static void process_midi1_transmit(struct f_midi2 *midi2)
 	}
 }
 
+static void f_midi2_tx_work(struct work_struct *work)
+{
+	struct f_midi2_usb_ep *usb_ep =
+		container_of(work, struct f_midi2_usb_ep, tx_work);
+	unsigned long flags;
+
+	if (!usb_ep->usb_ep)
+		return;
+
+	spin_lock_irqsave(&usb_ep->tx_lock, flags);
+	if (usb_ep->ep)
+		process_ump_transmit(usb_ep->ep);
+	else
+		process_midi1_transmit(usb_ep->card);
+	spin_unlock_irqrestore(&usb_ep->tx_lock, flags);
+}
+
 /* complete handler for MIDI1 EP-in requests */
 static void f_midi2_midi1_ep_in_complete(struct usb_ep *usb_ep,
 					 struct usb_request *req)
@@ -1068,7 +1087,7 @@ static void f_midi2_midi1_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_midi1_transmit(midi2);
+	queue_work(system_highpri_wq, &midi2->midi1_ep_in.tx_work);
 }
 
 /* complete handler for MIDI1 EP-out requests */
@@ -1227,6 +1246,9 @@ static int f_midi2_init_ep(struct f_midi2 *midi2, struct f_midi2_ep *ep,
 /* Free EP */
 static void f_midi2_free_ep(struct f_midi2_usb_ep *usb_ep)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&usb_ep->tx_lock, flags);
 	f_midi2_drop_reqs(usb_ep);
 
 	f_midi2_free_ep_reqs(usb_ep);
@@ -1235,6 +1257,7 @@ static void f_midi2_free_ep(struct f_midi2_usb_ep *usb_ep)
 	usb_ep->num_reqs = 0;
 	usb_ep->free_reqs = 0;
 	usb_ep->reqs = NULL;
+	spin_unlock_irqrestore(&usb_ep->tx_lock, flags);
 }
 
 /* Queue requests for EP-out at start */
@@ -1264,9 +1287,13 @@ static void f_midi2_queue_out_reqs(struct f_midi2_usb_ep *usb_ep)
 static void f_midi2_stop_eps(struct f_midi2_usb_ep *ep_in,
 			     struct f_midi2_usb_ep *ep_out)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&ep_in->tx_lock, flags);
 	f_midi2_drop_reqs(ep_in);
-	f_midi2_drop_reqs(ep_out);
 	f_midi2_free_ep_reqs(ep_in);
+	spin_unlock_irqrestore(&ep_in->tx_lock, flags);
+	f_midi2_drop_reqs(ep_out);
 	f_midi2_free_ep_reqs(ep_out);
 }
 
@@ -1275,6 +1302,7 @@ static int f_midi2_start_eps(struct f_midi2_usb_ep *ep_in,
 			     struct f_midi2_usb_ep *ep_out,
 			     struct usb_function *fn)
 {
+	unsigned long flags;
 	int err;
 
 	err = f_midi2_start_ep(ep_in, fn);
@@ -1284,7 +1312,9 @@ static int f_midi2_start_eps(struct f_midi2_usb_ep *ep_in,
 	if (err)
 		return err;
 
+	spin_lock_irqsave(&ep_in->tx_lock, flags);
 	err = f_midi2_alloc_ep_reqs(ep_in);
+	spin_unlock_irqrestore(&ep_in->tx_lock, flags);
 	if (err)
 		return err;
 	err = f_midi2_alloc_ep_reqs(ep_out);
@@ -1481,10 +1511,11 @@ static void f_midi2_ump_trigger(struct snd_ump_endpoint *ump, int dir, int up)
 	if (up && dir == SNDRV_RAWMIDI_STREAM_OUTPUT) {
 		switch (midi2->operation_mode) {
 		case MIDI_OP_MODE_MIDI1:
-			process_midi1_transmit(midi2);
+			queue_work(system_highpri_wq,
+				   &midi2->midi1_ep_in.tx_work);
 			break;
 		case MIDI_OP_MODE_MIDI2:
-			process_ump_transmit(ep);
+			queue_work(system_highpri_wq, &ep->ep_in.tx_work);
 			break;
 		}
 	}
@@ -2079,11 +2110,21 @@ fail_register:
 }
 
 /* gadget function unbind callback */
+static void f_midi2_cancel_tx_work(struct f_midi2 *midi2)
+{
+	int i;
+
+	cancel_work_sync(&midi2->midi1_ep_in.tx_work);
+	for (i = 0; i < midi2->num_eps; i++)
+		cancel_work_sync(&midi2->midi2_eps[i].ep_in.tx_work);
+}
+
 static void f_midi2_unbind(struct usb_configuration *c, struct usb_function *f)
 {
 	struct f_midi2 *midi2 = func_to_midi2(f);
 	int i;
 
+	f_midi2_cancel_tx_work(midi2);
 	f_midi2_free_card(midi2);
 
 	f_midi2_free_ep(&midi2->midi1_ep_in);
@@ -2732,6 +2773,7 @@ static void do_f_midi2_free(struct f_midi2 *midi2, struct f_midi2_opts *opts)
 
 static void f_midi2_free(struct usb_function *f)
 {
+	f_midi2_cancel_tx_work(func_to_midi2(f));
 	do_f_midi2_free(func_to_midi2(f),
 			container_of(f->fi, struct f_midi2_opts, func_inst));
 }
@@ -2854,6 +2896,9 @@ static struct usb_function *f_midi2_alloc(struct usb_function_instance *fi)
 	++opts->refcnt;
 
 	spin_lock_init(&midi2->queue_lock);
+	spin_lock_init(&midi2->midi1_ep_in.tx_lock);
+	spin_lock_init(&midi2->midi1_ep_out.tx_lock);
+	INIT_WORK(&midi2->midi1_ep_in.tx_work, f_midi2_tx_work);
 
 	midi2->func.name = "midi2_func";
 	midi2->func.bind = f_midi2_bind;
@@ -2873,6 +2918,9 @@ static struct usb_function *f_midi2_alloc(struct usb_function_instance *fi)
 
 	for (i = 0; i < num_eps; i++) {
 		ep = &midi2->midi2_eps[i];
+		spin_lock_init(&ep->ep_in.tx_lock);
+		spin_lock_init(&ep->ep_out.tx_lock);
+		INIT_WORK(&ep->ep_in.tx_work, f_midi2_tx_work);
 		ep->info = opts->eps[i]->info;
 		ep->info.ep_name = NULL;
 		ep->info.product_id = NULL;
