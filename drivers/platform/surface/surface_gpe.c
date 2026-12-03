@@ -27,6 +27,11 @@ static const struct property_entry lid_device_props_l17[] = {
 	{},
 };
 
+static const struct property_entry lid_device_props_l2E[] = {
+	PROPERTY_ENTRY_U32("gpe", 0x2E),
+	{},
+};
+
 static const struct property_entry lid_device_props_l4B[] = {
 	PROPERTY_ENTRY_U32("gpe", 0x4B),
 	{},
@@ -191,6 +196,15 @@ static const struct dmi_system_id dmi_lid_device_table[] = {
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Laptop Studio"),
 		},
 		.driver_data = (void *)lid_device_props_l4B,
+	},
+	{
+		.ident = "Surface Pro 11 (Intel)",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME,
+					"Surface Pro for Business 11th Edition with Intel"),
+		},
+		.driver_data = (void *)lid_device_props_l2E,
 	},
 	{ }
 };
