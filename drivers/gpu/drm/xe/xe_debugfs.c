@@ -372,11 +372,20 @@ static int dma_mapped_pages_show(struct seq_file *m, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(dma_mapped_pages);
 
+static int bo_defrag(struct seq_file *m, void *data)
+{
+	struct xe_device *xe = node_to_xe(m->private);
+	struct drm_printer p = drm_seq_file_printer(m);
+
+	return xe_bo_defrag_print(xe, &p);
+}
+
 static const struct drm_info_list debugfs_list[] = {
 	{"info", info, 0},
 	{ .name = "sriov_info", .show = sriov_info, },
 	{ .name = "workarounds", .show = workaround_info, },
 	{ .name = "pagefault_info", .show = pagefault_info, },
+	{ .name = "bo_defrag", .show = bo_defrag, },
 };
 
 static const struct drm_info_list pcode_info_debugfs[] = {
