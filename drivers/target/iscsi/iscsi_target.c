@@ -2172,6 +2172,20 @@ iscsit_setup_text_cmd(struct iscsit_conn *conn, struct iscsit_cmd *cmd,
 					(unsigned char *)hdr);
 	}
 
+	/*
+	 * A Text Request with TTT != 0xFFFFFFFF continues an earlier
+	 * SendTargets response and reuses the command found by ITT, which is
+	 * still linked on conn_cmd_list. Such a continuation must be empty.
+	 * Reject one that carries data here, before the looked-up command is
+	 * mutated, rather than process a new request on it.
+	 */
+	if (hdr->ttt != cpu_to_be32(0xFFFFFFFF) && payload_length) {
+		pr_err("Text data on a continuation request is not supported, TTT: 0x%08x\n",
+		       be32_to_cpu(hdr->ttt));
+		return iscsit_reject_cmd(cmd, ISCSI_REASON_PROTOCOL_ERROR,
+					 (unsigned char *)hdr);
+	}
+
 	pr_debug("Got Text Request: ITT: 0x%08x, CmdSN: 0x%08x,"
 		" ExpStatSN: 0x%08x, Length: %u\n", hdr->itt, hdr->cmdsn,
 		hdr->exp_statsn, payload_length);
