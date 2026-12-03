@@ -20,11 +20,13 @@
 #define CLKS_NR_PERIC	(CLK_GOUT_PERIC_USI05_I2C_IPCLKPORT_IPCLK + 1)
 #define CLKS_NR_PERIS	(CLK_GOUT_PERIS_TMU_IPCLKPORT_PCLK + 1)
 #define CLKS_NR_TOP	(CLK_GOUT_CLKCMU_G3D_HTU + 1)
+#define CLKS_NR_USB	(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_USB20DRD_REF_CLK_40 + 1)
 
 #define EXYNOS8855_HSI_GATE_DBG_OFFSET		0x2000
 #define EXYNOS8855_PERIS_GATE_DBG_OFFSET	0x2004
 #define EXYNOS8855_PERIC_GATE_DBG_OFFSET	0x2024
 #define EXYNOS8855_TOP_GATE_DBG_OFFSET		0x20A0
+#define EXYNOS8855_USB_GATE_DBG_OFFSET		0x2004
 
 #define EXYNOS8855_DRCG_EN_OFFSET	0x104
 #define EXYNOS8855_MEMCLK_OFFSET	0x108
@@ -2503,6 +2505,206 @@ static const struct samsung_cmu_info hsi_cmu_info __initconst = {
 	.memclk_offset          = EXYNOS8855_MEMCLK_OFFSET,
 };
 
+/* ---- CMU_USB --------------------------------------------------------- */
+
+/* Register Offset definitions for CMU_USB (0x13000000) */
+
+#define PLL_CON0_MUX_CLKCMU_USB_NOC_USER	0x0600
+#define PLL_CON1_MUX_CLKCMU_USB_NOC_USER	0x0604
+#define PLL_CON0_MUX_CLKCMU_USB_USB20DRD_USER	0x0610
+#define PLL_CON1_MUX_CLKCMU_USB_USB20DRD_USER	0x0614
+#define CMU_USB_CONTROLLER_OPTION0_CMU_CTRL	0x0800
+#define CLKOUT_CON_CMU_USB_CLKOUT0		0x0810
+#define CLK_CON_MUX_CLK_USB_USB20DRD		0x1000
+#define CLK_CON_DIV_CLK_USB_NOC_DIV3		0x1800
+#define CLK_CON_GAT_BLK_USB_UID_CMU_USB_IPCLKPORT_PCLK		0x2000
+#define CLK_CON_GAT_BLK_USB_UID_D_TZPC_USB_IPCLKPORT_PCLK	0x2004
+#define CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_ACLK	0x200c
+#define CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_PCLK	0x2010
+#define CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_PMMU0_USB_IPCLKPORT_CLK	0x201c
+#define CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_USB_IPCLKPORT_CLK	0x2020
+#define CLK_CON_GAT_BLK_USB_UID_S2PC_USB_IPCLKPORT_PCLK		0x2024
+#define CLK_CON_GAT_BLK_USB_UID_SPC_USB_IPCLKPORT_PCLK		0x202c
+#define CLK_CON_GAT_BLK_USB_UID_SYSREG_USB_IPCLKPORT_PCLK	0x2030
+#define CLK_CON_GAT_BLK_USB_UID_URAM_IPCLKPORT_ACLK		0x2034
+#define CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_CTRL_PCLK	0x2038
+#define CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBLINK_ACLK	0x203c
+#define CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBSUBCTL_APB_PCLK	0x2040
+#define CLK_CON_GAT_BLK_USB_UID_AS_APB_EUSBPHY_USB_IPCLKPORT_PCLKM	0x2050
+#define CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_APB_CLK	0x2058
+#define CLK_CON_GAT_BLK_USB_UID_BLK_USB_FRC_OTP_DESERIAL_IPCLKPORT_I_CLK	0x205c
+#define CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USB20DRD_REF_CLK_40	0x2060
+#define QCH_CON_CMU_USB_QCH		0x3000
+#define QCH_CON_D_TZPC_USB_QCH		0x3004
+#define QCH_CON_PPMU_D_USB_QCH		0x3010
+#define QCH_CON_S2MPU_S0_PMMU0_USB_QCH_S0	0x3014
+#define QCH_CON_S2MPU_S0_USB_QCH_S0		0x301c
+#define QCH_CON_S2PC_USB_QCH		0x3020
+#define QCH_CON_SPC_USB_QCH		0x302c
+#define QCH_CON_SYSREG_USB_QCH		0x3030
+#define QCH_CON_USB20DRD_TOP_QCH_S_EUSBCTL	0x303c
+#define QCH_CON_USB20DRD_TOP_QCH_S_SUBCTRL	0x3040
+#define QCH_CON_USB20DRD_TOP_QCH_S_EUSBPHY	0x3048
+#define QCH_CON_USB20DRD_TOP_QCH_S_LINK		0x304c
+
+static const unsigned long usb_clk_regs[] __initconst = {
+	PLL_CON0_MUX_CLKCMU_USB_NOC_USER,
+	PLL_CON1_MUX_CLKCMU_USB_NOC_USER,
+	PLL_CON0_MUX_CLKCMU_USB_USB20DRD_USER,
+	PLL_CON1_MUX_CLKCMU_USB_USB20DRD_USER,
+	CMU_USB_CONTROLLER_OPTION0_CMU_CTRL,
+	CLKOUT_CON_CMU_USB_CLKOUT0,
+	CLK_CON_MUX_CLK_USB_USB20DRD,
+	CLK_CON_DIV_CLK_USB_NOC_DIV3,
+	CLK_CON_GAT_BLK_USB_UID_CMU_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_D_TZPC_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_ACLK,
+	CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_PMMU0_USB_IPCLKPORT_CLK,
+	CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_USB_IPCLKPORT_CLK,
+	CLK_CON_GAT_BLK_USB_UID_S2PC_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_SPC_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_SYSREG_USB_IPCLKPORT_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_URAM_IPCLKPORT_ACLK,
+	CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_CTRL_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBLINK_ACLK,
+	CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBSUBCTL_APB_PCLK,
+	CLK_CON_GAT_BLK_USB_UID_AS_APB_EUSBPHY_USB_IPCLKPORT_PCLKM,
+	CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_APB_CLK,
+	CLK_CON_GAT_BLK_USB_UID_BLK_USB_FRC_OTP_DESERIAL_IPCLKPORT_I_CLK,
+	CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USB20DRD_REF_CLK_40,
+	QCH_CON_CMU_USB_QCH,
+	QCH_CON_D_TZPC_USB_QCH,
+	QCH_CON_PPMU_D_USB_QCH,
+	QCH_CON_S2MPU_S0_PMMU0_USB_QCH_S0,
+	QCH_CON_S2MPU_S0_USB_QCH_S0,
+	QCH_CON_S2PC_USB_QCH,
+	QCH_CON_SPC_USB_QCH,
+	QCH_CON_SYSREG_USB_QCH,
+	QCH_CON_USB20DRD_TOP_QCH_S_EUSBCTL,
+	QCH_CON_USB20DRD_TOP_QCH_S_SUBCTRL,
+	QCH_CON_USB20DRD_TOP_QCH_S_EUSBPHY,
+	QCH_CON_USB20DRD_TOP_QCH_S_LINK,
+};
+
+/* List of parent clocks for Muxes in CMU_USB */
+PNAME(mout_clkcmu_usb_noc_user_p) = { "oscclk", "dout_clkcmu_usb_noc" };
+PNAME(mout_clkcmu_usb_usb20drd_user_p) = { "oscclk", "dout_clkcmu_usb_usb20drd" };
+PNAME(mout_clk_usb_usb20drd_p) = { "oscclk_usb_link", "mout_clkcmu_usb_usb20drd_user" };
+
+static const struct samsung_mux_clock usb_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_USB_NOC_USER, "mout_clkcmu_usb_noc_user",
+	    mout_clkcmu_usb_noc_user_p, PLL_CON0_MUX_CLKCMU_USB_NOC_USER, 4, 1),
+	MUX(CLK_MOUT_USB_USB20DRD_USER, "mout_clkcmu_usb_usb20drd_user",
+	    mout_clkcmu_usb_usb20drd_user_p, PLL_CON0_MUX_CLKCMU_USB_USB20DRD_USER, 4, 1),
+	MUX(CLK_MOUT_USB_USB20DRD, "mout_clk_usb_usb20drd",
+	    mout_clk_usb_usb20drd_p, CLK_CON_MUX_CLK_USB_USB20DRD, 0, 1),
+};
+
+static const struct samsung_div_clock usb_div_clks[] __initconst = {
+	DIV(CLK_DOUT_USB_NOC_DIV3, "dout_clkcmu_usb_noc_div3",
+	    "mout_clkcmu_usb_noc_user", CLK_CON_DIV_CLK_USB_NOC_DIV3,
+	    0, 4),
+};
+
+static const struct samsung_gate_clock usb_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_USB_CMU_USB_PCLK, "gout_usb_cmu_usb_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_CMU_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_SYSREG_USB_PCLK, "gout_usb_sysreg_usb_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_SYSREG_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_D_TZPC_USB_IPCLKPORT_PCLK,
+	     "gout_usb_d_tzpc_usb_ipclkport_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_D_TZPC_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_PPMU_D_USB_IPCLKPORT_ACLK,
+	     "gout_usb_ppmu_d_usb_ipclkport_aclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_ACLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_PPMU_D_USB_IPCLKPORT_PCLK,
+	     "gout_usb_ppmu_d_usb_ipclkport_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_PPMU_D_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_S2MPU_S0_PMMU0_USB_IPCLKPORT_CLK,
+	     "gout_usb_s2mpu_s0_pmmu0_usb_ipclkport_clk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_PMMU0_USB_IPCLKPORT_CLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_S2MPU_S0_USB_IPCLKPORT_CLK,
+	     "gout_usb_s2mpu_s0_usb_ipclkport_clk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_S2MPU_S0_USB_IPCLKPORT_CLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_S2PC_USB_IPCLKPORT_PCLK, "gout_usb_s2pc_usb_ipclkport_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_S2PC_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_SPC_USB_IPCLKPORT_PCLK, "gout_usb_spc_usb_ipclkport_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_SPC_USB_IPCLKPORT_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_URAM_IPCLKPORT_ACLK, "gout_usb_uram_ipclkport_aclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_URAM_IPCLKPORT_ACLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_EUSB_CTRL_PCLK,
+	     "gout_usb_usb20drd_top_ipclkport_i_eusb_ctrl_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_CTRL_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_USBLINK_ACLK,
+	     "gout_usb_usb20drd_top_ipclkport_i_usblink_aclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBLINK_ACLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_USBSUBCTL_APB_PCLK,
+	     "gout_usb_usb20drd_top_ipclkport_i_usbsubctl_apb_pclk",
+	     "mout_clkcmu_usb_noc_user",
+	     CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USBSUBCTL_APB_PCLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_AS_APB_EUSBPHY_USB_IPCLKPORT_PCLKM,
+	     "gout_usb_as_apb_eusbphy_usb_ipclkport_pclkm",
+	     "dout_clkcmu_usb_noc_div3",
+	     CLK_CON_GAT_BLK_USB_UID_AS_APB_EUSBPHY_USB_IPCLKPORT_PCLKM,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_EUSB_APB_CLK,
+	     "gout_usb_usb20drd_top_ipclkport_i_eusb_apb_clk",
+	     "dout_clkcmu_usb_noc_div3",
+	     CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_EUSB_APB_CLK,
+	     21, 0, 0),
+	GATE(CLK_GOUT_USB_USB20DRD_TOP_IPCLKPORT_I_USB20DRD_REF_CLK_40,
+	     "gout_usb_usb20drd_top_ipclkport_i_usb20drd_ref_clk_40",
+	     "mout_clk_usb_usb20drd",
+	     CLK_CON_GAT_BLK_USB_UID_USB20DRD_TOP_IPCLKPORT_I_USB20DRD_REF_CLK_40,
+	     21, 0, 0),
+};
+
+static const struct samsung_cmu_info usb_cmu_info __initconst = {
+	.mux_clks               = usb_mux_clks,
+	.nr_mux_clks            = ARRAY_SIZE(usb_mux_clks),
+	.div_clks               = usb_div_clks,
+	.nr_div_clks            = ARRAY_SIZE(usb_div_clks),
+	.gate_clks              = usb_gate_clks,
+	.nr_gate_clks           = ARRAY_SIZE(usb_gate_clks),
+	.nr_clk_ids             = CLKS_NR_USB,
+	.clk_regs               = usb_clk_regs,
+	.nr_clk_regs            = ARRAY_SIZE(usb_clk_regs),
+	.sysreg_clk_regs	= dcrg_memclk_sysreg,
+	.nr_sysreg_clk_regs	= ARRAY_SIZE(dcrg_memclk_sysreg),
+	.clk_name               = "bus",
+	.auto_clock_gate        = true,
+	.gate_dbg_offset        = EXYNOS8855_USB_GATE_DBG_OFFSET,
+	.option_offset          = CMU_USB_CONTROLLER_OPTION0_CMU_CTRL,
+	.drcg_offset            = EXYNOS8855_DRCG_EN_OFFSET,
+	.memclk_offset          = EXYNOS8855_MEMCLK_OFFSET,
+};
+
 static int __init exynos8855_cmu_probe(struct platform_device *pdev)
 {
 	const struct samsung_cmu_info *info;
@@ -2527,6 +2729,9 @@ static const struct of_device_id exynos8855_cmu_of_match[] = {
 	}, {
 		.compatible = "samsung,exynos8855-cmu-top",
 		.data = &top_cmu_info,
+	}, {
+		.compatible = "samsung,exynos8855-cmu-usb",
+		.data = &usb_cmu_info,
 	},
 	{ }
 };
