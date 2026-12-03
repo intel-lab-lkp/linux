@@ -25,7 +25,7 @@
 static struct workqueue_struct *virtio_vsock_workqueue;
 static struct virtio_vsock __rcu *the_virtio_vsock;
 static DEFINE_MUTEX(the_virtio_vsock_mutex); /* protects the_virtio_vsock */
-static struct virtio_transport virtio_transport; /* forward declaration */
+static const struct virtio_transport virtio_transport; /* forward declaration */
 
 struct virtio_vsock {
 	struct virtio_device *vdev;
@@ -554,7 +554,7 @@ static bool virtio_transport_has_remote_cid(struct vsock_sock *vsk, u32 cid)
 	return true;
 }
 
-static struct virtio_transport virtio_transport = {
+static const struct virtio_transport virtio_transport = {
 	.transport = {
 		.module                   = THIS_MODULE,
 
