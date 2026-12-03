@@ -116,6 +116,11 @@ Interfaces
   less flexible alternative that doesn't allow for runtime
   reconfiguration.
 
+Note that boot-time domain isolation is not compatible with sched_ext:
+loading a BPF scheduler fails with -EINVAL because the isolation is not
+enforced on task CPU affinity masks. See
+Documentation/scheduler/sched-ext.rst.
+
 IRQs isolation
 --------------
 
