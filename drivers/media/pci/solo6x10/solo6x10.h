@@ -189,6 +189,7 @@ struct solo_dev {
 	int			nr_chans;
 	int			nr_ext;
 	u32			irq_mask;
+	bool			irq_requested;
 	u32			motion_mask;
 	struct v4l2_device	v4l2_dev;
 #ifdef CONFIG_GPIOLIB

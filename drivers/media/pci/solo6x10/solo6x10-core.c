@@ -131,6 +131,11 @@ static void free_solo_dev(struct solo_dev *solo_dev)
 	if (solo_dev->dev.parent)
 		device_unregister(&solo_dev->dev);
 
+	if (solo_dev->irq_requested) {
+		solo_irq_off(solo_dev, ~0);
+		devm_free_irq(&pdev->dev, pdev->irq, solo_dev);
+	}
+
 	if (solo_dev->reg_base) {
 		/* Bring down the sub-devices first */
 		solo_g723_exit(solo_dev);
@@ -547,6 +552,8 @@ static int solo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			       SOLO6X10_NAME, solo_dev);
 	if (ret)
 		goto fail_probe;
+
+	solo_dev->irq_requested = true;
 
 	/* Handle this from the start */
 	solo_irq_on(solo_dev, SOLO_IRQ_PCI_ERR);
