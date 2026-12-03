@@ -4614,12 +4614,14 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
  * @pdev: Device whose link to wait for.
  * @use_lt: Use the LT bit if TRUE, or the DLLLA bit if FALSE.
  * @active: Waiting for active or inactive?
+ * @timeout_ms: How long to wait for the status change (in ms)
  *
  * Return 0 if successful, or -ETIMEDOUT if status has not changed within
- * PCIE_LINK_RETRAIN_TIMEOUT_MS milliseconds.
+ * @timeout_ms milliseconds.
  */
 static int pcie_wait_for_link_status(struct pci_dev *pdev,
-				     bool use_lt, bool active)
+				     bool use_lt, bool active,
+				     unsigned int timeout_ms)
 {
 	u16 lnksta_mask, lnksta_match;
 	unsigned long end_jiffies;
@@ -4628,7 +4630,7 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
 	lnksta_mask = use_lt ? PCI_EXP_LNKSTA_LT : PCI_EXP_LNKSTA_DLLLA;
 	lnksta_match = active ? lnksta_mask : 0;
 
-	end_jiffies = jiffies + msecs_to_jiffies(PCIE_LINK_RETRAIN_TIMEOUT_MS);
+	end_jiffies = jiffies + msecs_to_jiffies(timeout_ms);
 	do {
 		pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
 		if ((lnksta & lnksta_mask) == lnksta_match)
@@ -4667,7 +4669,8 @@ int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
 	 * avoid LTSSM race as recommended in Implementation Note at the end
 	 * of PCIe r6.1 sec 7.5.3.7.
 	 */
-	rc = pcie_wait_for_link_status(pdev, true, false);
+	rc = pcie_wait_for_link_status(pdev, true, false,
+				       PCIE_LINK_RETRAIN_TIMEOUT_MS);
 	if (rc)
 		return rc;
 
@@ -4681,7 +4684,8 @@ int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
 		pcie_capability_clear_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
 	}
 
-	rc = pcie_wait_for_link_status(pdev, use_lt, !use_lt);
+	rc = pcie_wait_for_link_status(pdev, use_lt, !use_lt,
+				       PCIE_LINK_RETRAIN_TIMEOUT_MS);
 
 	/*
 	 * Clear LBMS after a manual retrain so that the bit can be used
@@ -4709,11 +4713,12 @@ int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
  * @pdev: Bridge device
  * @active: waiting for active or inactive?
  * @delay: Delay to wait after link has become active (in ms)
+ * @timeout_ms: How long to poll for the link to change state (in ms)
  *
  * Use this to wait till link becomes active or inactive.
  */
 static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
-				     int delay)
+				     int delay, unsigned int timeout_ms)
 {
 	int rc;
 
@@ -4737,7 +4742,7 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
 	 */
 	if (active)
 		msleep(20);
-	rc = pcie_wait_for_link_status(pdev, false, active);
+	rc = pcie_wait_for_link_status(pdev, false, active, timeout_ms);
 	if (active) {
 		if (rc)
 			rc = pcie_failed_link_retrain(pdev);
@@ -4763,7 +4768,8 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
  */
 bool pcie_wait_for_link(struct pci_dev *pdev, bool active)
 {
-	return pcie_wait_for_link_delay(pdev, active, 100);
+	return pcie_wait_for_link_delay(pdev, active, 100,
+					PCIE_LINK_RETRAIN_TIMEOUT_MS);
 }
 
 /*
@@ -4791,6 +4797,40 @@ static int pci_bus_max_d3cold_delay(const struct pci_bus *bus)
 	return max(min_delay, max_delay);
 }
 
+/*
+ * Find the longest time any device on the bus needs for its link to come
+ * up after reset.  Quirks may extend it for devices whose link takes longer
+ * than the spec allows to train.
+ *
+ * Context: Called with @pci_bus_sem locked for reading.
+ */
+static unsigned int pci_bus_max_link_up_timeout(const struct pci_bus *bus)
+{
+	unsigned int timeout = PCIE_LINK_RETRAIN_TIMEOUT_MS;
+	const struct pci_dev *pdev;
+
+	lockdep_assert_held(&pci_bus_sem);
+
+	list_for_each_entry(pdev, &bus->devices, bus_list)
+		timeout = max(timeout, pdev->link_up_timeout);
+
+	return timeout;
+}
+
+/*
+ * An extended link-up timeout is only used where the link can be polled:
+ * Downstream Ports faster than 5 GT/s that report Data Link Layer Link
+ * Active.  Elsewhere the existing waits apply unchanged.
+ */
+static bool pcie_link_up_timeout_extended(struct pci_dev *bridge,
+					  unsigned int timeout)
+{
+	return timeout > PCIE_LINK_RETRAIN_TIMEOUT_MS &&
+	       pcie_downstream_port(bridge) &&
+	       pcie_get_speed_cap(bridge) > PCIE_SPEED_5_0GT &&
+	       bridge->link_active_reporting;
+}
+
 /**
  * pci_bridge_wait_for_secondary_bus - Wait for secondary bus to be accessible
  * @dev: PCI bridge
@@ -4810,6 +4850,8 @@ static int pci_bus_max_d3cold_delay(const struct pci_bus *bus)
 int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 {
 	struct pci_dev *child __free(pci_dev_put) = NULL;
+	unsigned int link_up_timeout;
+	bool extended;
 	int delay;
 
 	if (pci_dev_is_disconnected(dev))
@@ -4833,7 +4875,9 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 
 	/* Take d3cold_delay requirements into account */
 	delay = pci_bus_max_d3cold_delay(dev->subordinate);
-	if (!delay) {
+	link_up_timeout = pci_bus_max_link_up_timeout(dev->subordinate);
+	extended = pcie_link_up_timeout_extended(dev, link_up_timeout);
+	if (!delay && !extended) {
 		up_read(&pci_bus_sem);
 		return 0;
 	}
@@ -4897,9 +4941,16 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 
 	pci_dbg(dev, "waiting %d ms for downstream link, after activation\n",
 		delay);
-	if (!pcie_wait_for_link_delay(dev, true, delay)) {
+	if (extended)
+		pci_dbg(dev, "allowing %u ms for downstream link to come up\n",
+			link_up_timeout);
+	if (!pcie_wait_for_link_delay(dev, true, delay, link_up_timeout)) {
 		/* Did not train, no need to wait any further */
-		pci_info(dev, "Data Link Layer Link Active not set in %d msec\n", delay);
+		if (extended)
+			pci_info(dev, "Data Link Layer Link Active not set in extended %u msec\n",
+				 link_up_timeout);
+		else
+			pci_info(dev, "Data Link Layer Link Active not set in %d msec\n", delay);
 		return -ENOTTY;
 	}
 
