@@ -87,13 +87,16 @@ struct reset_control_array {
  * @ref_args: Reference to the reset controller with all the args like GPIO number
  * @swnode: Software node containing the reference to the GPIO provider
  * @list: list entry for the reset_gpio_lookup_list
- * @adev: Auxiliary device representing the reset controller
+ * @adev: Auxiliary device for the current GPIO provider, or NULL if it still
+ *        needs to be (re)created
+ * @id: Auxiliary device ID kept across provider replacements
  */
 struct reset_gpio_lookup {
 	struct fwnode_reference_args ref_args;
 	struct fwnode_handle *swnode;
 	struct list_head list;
-	struct auxiliary_device adev;
+	struct auxiliary_device *adev;
+	int id;
 };
 
 static const char *rcdev_name(struct reset_controller_dev *rcdev)
@@ -1022,20 +1025,21 @@ static void reset_control_put_internal(struct reset_control *rstc)
 
 static void reset_gpio_aux_device_release(struct device *dev)
 {
-	WARN(1, "reset-gpio device %s should never have been removed", dev_name(dev));
+	kfree(to_auxiliary_dev(dev));
 }
 
+/* Recreate the auxiliary device when the GPIO provider changes. */
 static int reset_create_gpio_aux_device(struct reset_gpio_lookup *rgpio_dev,
 					struct device *parent)
 {
-	struct auxiliary_device *adev = &rgpio_dev->adev;
-	int ret, id;
+	struct auxiliary_device *adev;
+	int ret;
 
-	id = ida_alloc(&reset_gpio_ida, GFP_KERNEL);
-	if (id < 0)
+	adev = kzalloc_obj(*adev);
+	if (!adev)
 		return -ENOMEM;
 
-	adev->id = id;
+	adev->id = rgpio_dev->id;
 	adev->name = "gpio";
 	adev->dev.parent = parent;
 	adev->dev.platform_data = &rgpio_dev->ref_args;
@@ -1044,18 +1048,26 @@ static int reset_create_gpio_aux_device(struct reset_gpio_lookup *rgpio_dev,
 
 	ret = auxiliary_device_init(adev);
 	if (ret) {
-		ida_free(&reset_gpio_ida, id);
+		kfree(adev);
 		return ret;
 	}
 
 	ret = __auxiliary_device_add(adev, "reset");
 	if (ret) {
 		auxiliary_device_uninit(adev);
-		ida_free(&reset_gpio_ida, id);
 		return ret;
 	}
 
+	rgpio_dev->adev = adev;
+
 	return 0;
+}
+
+static void reset_destroy_gpio_aux_device(struct reset_gpio_lookup *rgpio_dev)
+{
+	auxiliary_device_delete(rgpio_dev->adev);
+	auxiliary_device_uninit(rgpio_dev->adev);
+	rgpio_dev->adev = NULL;
 }
 
 static void reset_gpio_add_devlink(struct fwnode_handle *fwnode,
@@ -1071,7 +1083,7 @@ static void reset_gpio_add_devlink(struct fwnode_handle *fwnode,
 	 */
 	consumer = get_dev_from_fwnode(fwnode);
 	if (consumer) {
-		if (!device_link_add(consumer, &rgpio_dev->adev.dev,
+		if (!device_link_add(consumer, &rgpio_dev->adev->dev,
 				     DL_FLAG_AUTOREMOVE_CONSUMER))
 			pr_warn("Failed to create a device link between reset-gpio and its consumer");
 
@@ -1150,19 +1162,24 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 
 	guard(mutex)(&reset_gpio_lookup_mutex);
 
+	parent = gpio_device_to_device(gdev);
+
 	list_for_each_entry(rgpio_dev, &reset_gpio_lookup_list, list) {
 		if (fwnode_reference_args_equal(args, &rgpio_dev->ref_args)) {
-			/*
-			 * Already on the list, create the device link
-			 * and stop here.
-			 */
+			/* Recreate the auxiliary device if the provider changed. */
+			if (!rgpio_dev->adev || rgpio_dev->adev->dev.parent != parent) {
+				if (rgpio_dev->adev)
+					reset_destroy_gpio_aux_device(rgpio_dev);
+				ret = reset_create_gpio_aux_device(rgpio_dev, parent);
+				if (ret)
+					return ret;
+			}
 			reset_gpio_add_devlink(fwnode, rgpio_dev);
 			return 0;
 		}
 	}
 
 	lflags = GPIO_PERSISTENT | (flags & GPIO_ACTIVE_LOW);
-	parent = gpio_device_to_device(gdev);
 	properties[prop++] = PROPERTY_ENTRY_STRING("compatible", "reset-gpio");
 	properties[prop++] = PROPERTY_ENTRY_GPIO("reset-gpios", parent->fwnode, offset, lflags);
 
@@ -1170,6 +1187,12 @@ static int __reset_add_reset_gpio_device(struct fwnode_handle *fwnode,
 	rgpio_dev = kzalloc_obj(*rgpio_dev);
 	if (!rgpio_dev)
 		return -ENOMEM;
+
+	rgpio_dev->id = ida_alloc(&reset_gpio_ida, GFP_KERNEL);
+	if (rgpio_dev->id < 0) {
+		ret = rgpio_dev->id;
+		goto err_free_rgpio_dev;
+	}
 
 	rgpio_dev->ref_args = *args;
 	/*
@@ -1198,6 +1221,8 @@ err_del_swnode:
 	fwnode_remove_software_node(rgpio_dev->swnode);
 err_put_fwnode:
 	fwnode_handle_put(rgpio_dev->ref_args.fwnode);
+	ida_free(&reset_gpio_ida, rgpio_dev->id);
+err_free_rgpio_dev:
 	kfree(rgpio_dev);
 
 	return ret;
