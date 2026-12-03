@@ -521,14 +521,15 @@ static void memory_failure_cb(struct callback_head *twork)
 	int ret;
 
 	ret = memory_failure(twcb->pfn, twcb->flags);
-	gen_pool_free(ghes_estatus_pool, (unsigned long)twcb, sizeof(*twcb));
-
 	if (!ret || ret == -EHWPOISON || ret == -EOPNOTSUPP)
-		return;
+		goto out;
 
 	pr_err("%#llx: Sending SIGBUS to %s:%d due to hardware memory corruption\n",
 			twcb->pfn, current->comm, task_pid_nr(current));
 	force_sig(SIGBUS);
+
+out:
+	gen_pool_free(ghes_estatus_pool, (unsigned long)twcb, sizeof(*twcb));
 }
 
 static bool ghes_do_memory_failure(u64 physical_addr, int flags)
