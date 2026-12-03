@@ -2910,9 +2910,9 @@ int jfs_readdir(struct file *file, struct dir_context *ctx)
 
 			d = (struct ldtentry *) & p->slot[stbl[i]];
 
-			if (((long) jfs_dirent + d->namlen + 1) >
-			    ((long)dirent_buf + PAGE_SIZE)) {
-				/* DBCS codepages could overrun dirent_buf */
+			if ((long)jfs_dirent->name +
+			    d->namlen * NLS_MAX_CHARSET_SIZE + 1 >
+			    (long)dirent_buf + PAGE_SIZE) {
 				index = i;
 				overflow = 1;
 				break;
