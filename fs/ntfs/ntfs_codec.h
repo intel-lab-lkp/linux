@@ -36,7 +36,7 @@ struct ntfs_codec_ops {
 				int completed_pages[],
 				int *dest_index, int *dest_ofs,
 				int dest_max_index, int dest_max_ofs,
-				int xpage, char *xpage_done,
+				struct folio *target, unsigned int *nr_completed,
 				u8 *cb_start, u32 cb_size,
 				loff_t i_size, s64 initialized_size);
 	int (*compress_subblock)(struct compress_context *pctx,
