@@ -334,7 +334,15 @@ int qcom_ice_resume(struct qcom_ice *ice)
 		return err;
 	}
 	qcom_ice_hwkm_init(ice);
-	return qcom_ice_wait_bist_status(ice);
+
+	err = qcom_ice_wait_bist_status(ice);
+	if (err) {
+		ice->hwkm_init_complete = false;
+		qcom_ice_disable_clocks(ice);
+		return err;
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_ice_resume);
 
