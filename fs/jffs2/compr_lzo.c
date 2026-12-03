@@ -74,7 +74,7 @@ static int jffs2_lzo_decompress(unsigned char *data_in, unsigned char *cpage_out
 	ret = lzo1x_decompress_safe(data_in, srclen, cpage_out, &dl);
 
 	if (ret != LZO_E_OK || dl != destlen)
-		return -1;
+		return -EIO;
 
 	return 0;
 }
