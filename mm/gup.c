@@ -1886,7 +1886,7 @@ retry:
 }
 
 /**
- * populate_vma_page_range() -  populate a range of pages in the vma.
+ * __populate_vma_page_range() -  populate a range of pages in the vma.
  * @vma:   target vma
  * @start: start address
  * @end:   end address
@@ -1905,8 +1905,8 @@ retry:
  * If @locked is non-NULL, it must held for read only and may be
  * released.  If it's released, *@locked will be set to 0.
  */
-long populate_vma_page_range(struct vm_area_struct *vma,
-		unsigned long start, unsigned long end, int *locked)
+static long __populate_vma_page_range(struct vm_area_struct *vma,
+		unsigned long start, unsigned long end, int *locked, bool retry)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	unsigned long nr_pages = (end - start) / PAGE_SIZE;
@@ -1949,8 +1949,10 @@ long populate_vma_page_range(struct vm_area_struct *vma,
 	else
 		gup_flags |= FOLL_FORCE;
 
-	if (locked)
+	if (locked) {
 		gup_flags |= FOLL_UNLOCKABLE;
+		gup_flags |= (retry) ? FOLL_TRIED : 0;
+	}
 
 	/*
 	 * We made sure addr is within a VMA, so the following will
@@ -1960,6 +1962,13 @@ long populate_vma_page_range(struct vm_area_struct *vma,
 			       NULL, locked ? locked : &local_locked);
 	lru_add_drain();
 	return ret;
+}
+
+
+long populate_vma_page_range(struct vm_area_struct *vma,
+		unsigned long start, unsigned long end, int *locked)
+{
+	return __populate_vma_page_range(vma, start, end, locked, false);
 }
 
 /*
@@ -2028,10 +2037,12 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 	struct vm_area_struct *vma = NULL;
 	int locked = 0;
 	long ret = 0;
+	bool tried = false;
 
 	end = start + len;
 
 	for (nstart = start; nstart < end; nstart = nend) {
+		unsigned long populate_end;
 		/*
 		 * We want to fault in pages for [nstart; end) address range.
 		 * Find first corresponding VMA.
@@ -2058,8 +2069,14 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 		 * Now fault in a range of pages. populate_vma_page_range()
 		 * double checks the vma flags, so that it won't mlock pages
 		 * if the vma was already munlocked.
+		 *
+		 * If we dropped the mmap_lock due to VM_FAULT_RETRY, retry only
+		 * the faulting page with FOLL_TRIED, so the fault handler
+		 * reports errors instead of making us retry forever.
 		 */
-		ret = populate_vma_page_range(vma, nstart, nend, &locked);
+		populate_end = (tried) ? nstart + PAGE_SIZE : nend;
+		ret = __populate_vma_page_range(vma, nstart, populate_end, &locked, tried);
+		tried = !locked;
 		if (ret < 0) {
 			if (ignore_errors) {
 				ret = 0;
