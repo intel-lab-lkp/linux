@@ -6,7 +6,7 @@
 #ifndef __INTEL_DISPLAY_REG_DEFS_H__
 #define __INTEL_DISPLAY_REG_DEFS_H__
 
-#include "i915_reg_defs.h"
+#include "../i915_reg_defs.h" /* FIXME */
 
 typedef i915_reg_t intel_reg_t;
 

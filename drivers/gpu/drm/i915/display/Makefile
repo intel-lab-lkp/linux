@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 # Copyright © 2026 Intel Corporation
 
-# FIXME: Remove this.
-subdir-ccflags-y += \
-	-I$(srctree)/drivers/gpu/drm/i915/
-
 # modesetting core code
 intel-display-y += \
 	hsw_ips.o \
