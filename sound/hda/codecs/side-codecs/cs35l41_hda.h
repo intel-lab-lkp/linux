@@ -39,6 +39,12 @@ struct cs35l41_amp_efi_data {
 	struct cs35l41_amp_cal_data data[];
 } __packed;
 
+struct cs35l41_spi_payload {
+	__be32	addr;
+	__be16	pad;
+	__be32	value;
+} __packed;
+
 enum cs35l41_hda_spk_pos {
 	CS35L41_LEFT,
 	CS35L41_RIGHT,
@@ -79,6 +85,7 @@ struct cs35l41_hda {
 	struct snd_kcontrol *fw_load_ctl;
 	struct snd_kcontrol *mute_override_ctl;
 	struct notifier_block pm_notifier;
+	struct cs35l41_spi_payload *spi_payload_buf;
 	bool suspending;
 
 	struct regmap_irq_chip_data *irq_data;
