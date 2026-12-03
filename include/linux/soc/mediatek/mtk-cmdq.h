@@ -52,6 +52,18 @@ struct cmdq_operand {
 	};
 };
 
+/**
+ * struct cmdq_client_reg - GCE client register information from the DT
+ * @subsys:	the CMDQ sub system code, CMDQ_SUBSYS_INVALID if there is none
+ * @pa_base:	the physical address of the client registers, only used by
+ *		the PA write helpers for a client without a subsys ID. Only
+ *		bits [31:16] are used, bits [15:0] are in @offset
+ * @offset:	the low 16 bits of @pa_base. Add the register offset to it to
+ *		get the offset argument of @pkt_write and @pkt_write_mask
+ * @size:	the size of the client registers
+ * @pkt_write:	cmdq_pkt_write_subsys() or cmdq_pkt_write_pa()
+ * @pkt_write_mask: cmdq_pkt_write_mask_subsys() or cmdq_pkt_write_mask_pa()
+ */
 struct cmdq_client_reg {
 	u8 subsys;
 	phys_addr_t pa_base;
@@ -139,8 +151,9 @@ int cmdq_pkt_write(struct cmdq_pkt *pkt, u8 subsys, u16 offset, u32 value);
  * cmdq_pkt_write_pa() - append write command to the CMDQ packet with pa_base
  * @pkt:	the CMDQ packet
  * @subsys:	unused parameter
- * @pa_base:	the physical address base of the hardware register
- * @offset:	register offset from CMDQ sub system
+ * @pa_base:	the physical address of the hardware register, only bits [31:16]
+ *		are used, while bits [15:0] must be supplied in @offset
+ * @offset:	the low 16 bits of the register address
  * @value:	the specified target register value
  *
  * Return: 0 for success; else the error code is returned
@@ -178,8 +191,9 @@ int cmdq_pkt_write_mask(struct cmdq_pkt *pkt, u8 subsys,
  * cmdq_pkt_write_mask_pa() - append write command with mask to the CMDQ packet with pa
  * @pkt:	the CMDQ packet
  * @subsys:	unused parameter
- * @pa_base:	the physical address base of the hardware register
- * @offset:	register offset from CMDQ sub system
+ * @pa_base:	the physical address of the hardware register, only bits [31:16]
+ *		are used, while bits [15:0] must be supplied in @offset
+ * @offset:	the low 16 bits of the register address
  * @value:	the specified target register value
  * @mask:	the specified target register mask
  *
