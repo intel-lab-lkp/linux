@@ -3484,14 +3484,16 @@ static void bttv_remove(struct pci_dev *pci_dev)
 	/* unregister video4linux */
 	bttv_unregister_video(btv);
 
+	/* stop interrupt and timeout timer before freeing RISC memory */
+	free_irq(btv->c.pci->irq, btv);
+	timer_shutdown_sync(&btv->timeout);
+
 	/* free allocated memory */
 	v4l2_ctrl_handler_free(&btv->ctrl_handler);
 	v4l2_ctrl_handler_free(&btv->radio_ctrl_handler);
 	btcx_riscmem_free(btv->c.pci,&btv->main);
 
 	/* free resources */
-	free_irq(btv->c.pci->irq,btv);
-	timer_delete_sync(&btv->timeout);
 	iounmap(btv->bt848_mmio);
 	release_mem_region(pci_resource_start(btv->c.pci,0),
 			   pci_resource_len(btv->c.pci,0));
