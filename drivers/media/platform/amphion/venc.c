@@ -797,7 +797,8 @@ static int venc_get_one_encoded_frame(struct vpu_inst *inst,
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		return 0;
 	}
-	if (frame->bytesused > vbuf->vb2_buf.planes[0].length) {
+	if (frame->bytesused > vbuf->vb2_buf.planes[0].length ||
+	    frame->bytesused > inst->stream_buffer.length) {
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		return -ENOMEM;
 	}
