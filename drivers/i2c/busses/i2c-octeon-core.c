@@ -833,7 +833,8 @@ void octeon_i2c_set_clock(struct octeon_i2c *i2c)
 	unsigned int thp, mdiv_min, mdiv = 2, ndiv = 0, ds = 10;
 	unsigned int delta_hz = INITIAL_DELTA_HZ;
 
-	is_plat_otx2 = octeon_i2c_is_otx2(to_pci_dev(i2c->dev));
+	is_plat_otx2 = dev_is_pci(i2c->dev) &&
+		       octeon_i2c_is_otx2(to_pci_dev(i2c->dev));
 
 	if (is_plat_otx2) {
 		thp = TWSI_MASTER_CLK_REG_OTX2_VAL;
