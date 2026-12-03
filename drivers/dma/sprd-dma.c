@@ -1222,7 +1222,7 @@ err_register:
 static void sprd_dma_remove(struct platform_device *pdev)
 {
 	struct sprd_dma_dev *sdev = platform_get_drvdata(pdev);
-	struct sprd_dma_chn *c, *cn;
+	struct sprd_dma_chn *c;
 
 	pm_runtime_get_sync(&pdev->dev);
 
@@ -1230,11 +1230,8 @@ static void sprd_dma_remove(struct platform_device *pdev)
 	if (sdev->irq > 0)
 		devm_free_irq(&pdev->dev, sdev->irq, sdev);
 
-	list_for_each_entry_safe(c, cn, &sdev->dma_dev.channels,
-				 vc.chan.device_node) {
-		list_del(&c->vc.chan.device_node);
+	list_for_each_entry(c, &sdev->dma_dev.channels, vc.chan.device_node)
 		tasklet_kill(&c->vc.task);
-	}
 
 	of_dma_controller_free(pdev->dev.of_node);
 	dma_async_device_unregister(&sdev->dma_dev);
