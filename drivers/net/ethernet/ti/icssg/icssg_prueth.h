@@ -194,7 +194,8 @@ struct prueth_swdata {
 #define ICSSG_MIN_COALESCE_USECS 20
 
 /* RX flow classification (ethtool) */
-#define ICSSG_RXNFC_MAX_RULES    15      /* Max user-installable rules */
+#define ICSSG_NUM_FT3_SLOTS      16      /* Total FT3 filter slots */
+#define ICSSG_RXNFC_MAX_RULES    15      /* Max user-installable rules (slot 14 reserved) */
 #define ICSSG_FT3_RESERVED_SLOTS BIT(14) /* Slot 14 reserved for HSR/PRP */
 
 /* RX flow classification rule structure */

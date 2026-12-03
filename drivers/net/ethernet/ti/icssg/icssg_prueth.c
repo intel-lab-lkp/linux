@@ -1932,6 +1932,13 @@ static int prueth_emac_restart(struct prueth *prueth)
 		return ret;
 	}
 
+	/* Restore RXNFC rules: prueth_emac_common_start() calls
+	 * icssg_class_default() which resets all classifier OR_EN registers,
+	 * wiping any active FT3 steering rules.
+	 */
+	icssg_rxnfc_rule_restore(emac0);
+	icssg_rxnfc_rule_restore(emac1);
+
 	/* Enable forwarding for both PRUeth ports */
 	ret = icssg_set_port_state(emac0, ICSSG_EMAC_PORT_FORWARD);
 	ret |= icssg_set_port_state(emac1, ICSSG_EMAC_PORT_FORWARD);
