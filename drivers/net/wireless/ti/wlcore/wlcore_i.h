@@ -370,6 +370,9 @@ struct wl12xx_vif {
 			bool qos;
 			/* channel type we started the STA role with */
 			enum nl80211_channel_type role_chan_type;
+
+			/* FW beacon RSSI average is valid from this time on */
+			unsigned long fw_rssi_valid_at;
 		} sta;
 		struct {
 			u8 global_hlid;
