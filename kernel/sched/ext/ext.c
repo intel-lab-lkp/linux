@@ -4973,6 +4973,9 @@ static bool task_dead_and_done(struct task_struct *p)
 
 void sched_ext_dead(struct task_struct *p)
 {
+	struct rq_flags rf;
+	struct rq *rq;
+
 	/*
 	 * By the time control reaches here, @p has %TASK_DEAD set, switched out
 	 * for the last time and then dropped the rq lock - task_dead_and_done()
@@ -4992,24 +4995,19 @@ void sched_ext_dead(struct task_struct *p)
 	 * ENABLED transitions can't race us. Disable ops for @p.
 	 *
 	 * %SCX_TASK_DEAD synchronizes against cgroup task iteration - see
-	 * scx_task_iter_next_locked(). NONE tasks need no marking: cgroup
-	 * iteration is only used from sub-sched paths, which require root
-	 * enabled. Root enable transitions every live task to at least READY.
+	 * scx_task_iter_next_locked(). NONE tasks go through this too: the
+	 * sub-sched paths change the state under @p's rq lock, and
+	 * scx_punt_task() leaves a live task at NONE with its sched set.
 	 *
 	 * %INIT_BEGIN means ops.init_task() is running for @p. Don't call
 	 * into ops; transition to %DEAD so the post-init recheck unwinds
 	 * via scx_sub_init_cancel_task().
 	 */
-	if (scx_get_task_state(p) != SCX_TASK_NONE) {
-		struct rq_flags rf;
-		struct rq *rq;
-
-		rq = task_rq_lock(p, &rf);
-		if (scx_get_task_state(p) != SCX_TASK_INIT_BEGIN)
-			scx_disable_and_exit_task(scx_task_sched(p), p);
-		scx_set_task_state(p, SCX_TASK_DEAD);
-		task_rq_unlock(rq, p, &rf);
-	}
+	rq = task_rq_lock(p, &rf);
+	if (scx_get_task_state(p) != SCX_TASK_INIT_BEGIN)
+		scx_disable_and_exit_task(scx_task_sched(p), p);
+	scx_set_task_state(p, SCX_TASK_DEAD);
+	task_rq_unlock(rq, p, &rf);
 }
 
 static void reweight_task_scx(struct rq *rq, struct task_struct *p,
