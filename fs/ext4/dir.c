@@ -304,9 +304,13 @@ static int ext4_readdir(struct file *file, struct dir_context *ctx)
 					u32 hash;
 					u32 minor_hash;
 
+					struct dx_hash_info hi = {};
+
 					if (IS_CASEFOLDED(inode)) {
-						hash = EXT4_DIRENT_HASH(de);
-						minor_hash = EXT4_DIRENT_MINOR_HASH(de);
+						ext4_dirent_hash_get(de, inode,
+							sb->s_blocksize, &hi);
+						hash = hi.hash;
+						minor_hash = hi.minor_hash;
 					} else {
 						hash = 0;
 						minor_hash = 0;
