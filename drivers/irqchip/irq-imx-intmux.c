@@ -204,10 +204,8 @@ static int imx_intmux_probe(struct platform_device *pdev)
 	int channum;
 	int i, ret;
 
-	channum = platform_irq_count(pdev);
-	if (channum == -EPROBE_DEFER) {
-		return -EPROBE_DEFER;
-	} else if (channum > CHAN_MAX_NUM) {
+	channum = of_irq_count(np);
+	if (channum > CHAN_MAX_NUM) {
 		dev_err(&pdev->dev, "supports up to %d multiplex channels\n",
 			CHAN_MAX_NUM);
 		return -EINVAL;
@@ -244,10 +242,12 @@ static int imx_intmux_probe(struct platform_device *pdev)
 	for (i = 0; i < channum; i++) {
 		data->irqchip_data[i].chanidx = i;
 
-		data->irqchip_data[i].irq = irq_of_parse_and_map(np, i);
+		data->irqchip_data[i].irq = of_irq_get(np, i);
 		if (data->irqchip_data[i].irq <= 0) {
-			ret = -EINVAL;
-			dev_err(&pdev->dev, "failed to get irq\n");
+			ret = data->irqchip_data[i].irq;
+			if (!ret)
+				ret = -EINVAL;
+			dev_err_probe(&pdev->dev, ret, "failed to get irq\n");
 			goto out;
 		}
 
