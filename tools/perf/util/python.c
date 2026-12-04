@@ -994,11 +994,18 @@ static PyObject *pyrf_callchain_node__get_sym_offset(struct pyrf_callchain_node 
 	return PyLong_FromUnsignedLongLong(addr - pnode->sym->start);
 }
 
+static PyObject *pyrf_callchain_node__get_inlined(struct pyrf_callchain_node *pnode,
+						  void *closure __maybe_unused)
+{
+	return PyBool_FromLong(pnode->sym && symbol__inlined(pnode->sym));
+}
+
 static PyGetSetDef pyrf_callchain_node__getset[] = {
 	{ .name = "ip",         .get = (getter)pyrf_callchain_node__get_ip, },
 	{ .name = "symbol",     .get = (getter)pyrf_callchain_node__get_symbol, },
 	{ .name = "dso",        .get = (getter)pyrf_callchain_node__get_dso, },
 	{ .name = "sym_offset", .get = (getter)pyrf_callchain_node__get_sym_offset, },
+	{ .name = "inlined",    .get = (getter)pyrf_callchain_node__get_inlined, },
 	{ .name = NULL, },
 };
 
@@ -4241,6 +4248,7 @@ struct pyrf_session {
 	char *vmlinux_name;
 	char *kallsyms_name;
 	char *symfs;
+	bool inline_name;
 };
 
 struct pyrf_call_return {
@@ -4958,6 +4966,16 @@ static PyObject *pyrf_session__find_thread(struct pyrf_session *psession, PyObje
 	return result;
 }
 
+/* Return @def when the environment variable is unset or empty. */
+static bool pyrf_getenv_bool(const char *name, bool def)
+{
+	const char *str = getenv(name);
+
+	if (!str || !str[0])
+		return def;
+	return strcmp(str, "0") != 0;
+}
+
 static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
 {
 	struct pyrf_data *pdata;
@@ -4965,17 +4983,19 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	PyObject *call_return = NULL;
 	char *itrace_str = NULL;
 	char *vmlinux_str = NULL, *kallsyms_str = NULL, *symfs_str = NULL;
+	int inline_arg = -1;
 	static char *kwlist[] = { "data", "sample", "stat", "context_switch",
 				  "call_return", "itrace", "vmlinux", "kallsyms",
-				  "symfs", NULL };
+				  "symfs", "inline", NULL };
 	struct pyrf_session *psession;
 	struct perf_session *session;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzz", kwlist,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzp", kwlist,
 					 &pyrf_data__type, &pdata,
 					 &sample, &stat, &context_switch,
 					 &call_return, &itrace_str,
-					 &vmlinux_str, &kallsyms_str, &symfs_str))
+					 &vmlinux_str, &kallsyms_str, &symfs_str,
+					 &inline_arg))
 		return NULL;
 
 	psession = PyObject_New(struct pyrf_session, type);
@@ -4997,6 +5017,7 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	psession->vmlinux_name = NULL;
 	psession->kallsyms_name = NULL;
 	psession->symfs = NULL;
+	psession->inline_name = false;
 	psession->pdata = NULL;
 	memset(&psession->itrace_opts, 0, sizeof(psession->itrace_opts));
 
@@ -5108,6 +5129,14 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 		}
 	}
 
+	/*
+	 * The keyword arguments take precedence over the environment variables
+	 * perf script sets from its command line options, which take
+	 * precedence over the defaults.
+	 */
+	psession->inline_name = inline_arg >= 0 ? inline_arg :
+		pyrf_getenv_bool("PERF_SYMBOL_INLINE", psession->inline_name);
+
 	if (pyrf_session__active) {
 		PyErr_SetString(PyExc_RuntimeError,
 				"Another perf.session is currently active");
@@ -5119,7 +5148,7 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	symbol_conf.symfs = psession->symfs ?: "";
 	symbol_conf.use_callchain = true;
 	symbol_conf.show_kernel_path = true;
-	symbol_conf.inline_name = false;
+	symbol_conf.inline_name = psession->inline_name;
 
 	/* Reading the header of a pipe may block, let other python threads run. */
 	pyrf_session__active = psession;
@@ -5190,6 +5219,7 @@ static PyObject *pyrf_session__find_thread_events(struct pyrf_session *psession)
 	symbol_conf.vmlinux_name = psession->vmlinux_name;
 	symbol_conf.kallsyms_name = psession->kallsyms_name;
 	symbol_conf.symfs = psession->symfs ?: "";
+	symbol_conf.inline_name = psession->inline_name;
 
 	psession->callback_raised = false;
 	/* Callbacks that use python acquire the GIL, see pyrf_session_tool__sample(). */
