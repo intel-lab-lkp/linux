@@ -3435,6 +3435,8 @@ void tdx_hardware_unsetup(void)
 static int __init __tdx_hardware_setup(void)
 {
 	const struct tdx_sys_info_td_conf *td_conf;
+	u16 quoting_sessions, quoting_threads;
+	u32 quoting_max_size;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(tdx_uret_msrs); i++) {
@@ -3498,6 +3500,26 @@ static int __init __tdx_hardware_setup(void)
 		pr_err("Disable TDX: MAX_VCPU_PER_TD (%u) smaller than number of logical CPUs (%u).\n",
 				td_conf->max_vcpus_per_td, num_present_cpus());
 		return -EINVAL;
+	}
+
+	/*
+	 * KVM only allows one quoting session per TD. Make sure a free session
+	 * is always available as long as there is no oversubscription of TDs,
+	 * i.e. no more TDs than logical CPUs, and that a quoting thread can
+	 * always be scheduled on any logical CPU.
+	 */
+	if (tdx_quoting_enabled(&quoting_max_size, &quoting_sessions,
+				&quoting_threads)) {
+		if (quoting_sessions < num_present_cpus()) {
+			pr_err("Disable TDX: QUOTING_NUM_SESSIONS (%u) smaller than number of logical CPUs (%u).\n",
+			       quoting_sessions, num_present_cpus());
+			return -EINVAL;
+		}
+		if (quoting_threads < num_present_cpus()) {
+			pr_err("Disable TDX: QUOTING_NUM_THREADS (%u) smaller than number of logical CPUs (%u).\n",
+			       quoting_threads, num_present_cpus());
+			return -EINVAL;
+		}
 	}
 
 	if (misc_cg_set_capacity(MISC_CG_RES_TDX, tdx_get_nr_guest_keyids()))
