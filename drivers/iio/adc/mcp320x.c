@@ -20,6 +20,8 @@
  * ------------
  * 13 bit converter
  * MCP3301
+ * MCP3302
+ * MCP3304
  * ------------
  * 22 bit converter
  * MCP3550
@@ -34,6 +36,7 @@
  * http://ww1.microchip.com/downloads/en/DeviceDoc/21034D.pdf  mcp3202
  * http://ww1.microchip.com/downloads/en/DeviceDoc/21298c.pdf  mcp3204/08
  * https://ww1.microchip.com/downloads/en/DeviceDoc/21700E.pdf  mcp3301
+ * https://ww1.microchip.com/downloads/en/DeviceDoc/21697F.pdf  mcp3302/04
  * http://ww1.microchip.com/downloads/en/DeviceDoc/21950D.pdf  mcp3550/1/3
  */
 
@@ -54,6 +57,8 @@ enum {
 	mcp3204,
 	mcp3208,
 	mcp3301,
+	mcp3302,
+	mcp3304,
 	mcp3550_50,
 	mcp3550_60,
 	mcp3551,
@@ -105,8 +110,10 @@ static int mcp320x_channel_to_tx_data(int device_index,
 	case mcp3202:
 		return ((start_bit << 4) | (!differential << 3) |
 							(channel << 2));
+	case mcp3302:
 	case mcp3004:
 	case mcp3204:
+	case mcp3304:
 	case mcp3008:
 	case mcp3208:
 		return ((start_bit << 6) | (!differential << 5) |
@@ -159,6 +166,15 @@ static int mcp320x_adc_conversion(struct mcp320x *adc, u8 channel,
 	case mcp3301:
 		*val = sign_extend32((adc->rx_buf[0] & 0x1f) << 8
 				    | adc->rx_buf[1], 12);
+		return 0;
+	case mcp3302:
+	case mcp3304:
+		/*
+		 * rx_buf[0] reads SB, B11, B10, ... , B5
+		 * rx_buf[1] reads B4, B3, ... , B0, X, X, X
+		 */
+		*val = sign_extend32(adc->rx_buf[0] << 5 |
+				     adc->rx_buf[1] >> 3, 12);
 		return 0;
 	case mcp3550_50:
 	case mcp3550_60:
@@ -343,6 +359,18 @@ static const struct mcp320x_chip_info mcp320x_chip_infos[] = {
 		.num_channels = ARRAY_SIZE(mcp3201_channels),
 		.resolution = 13
 	},
+	[mcp3302] = {
+		/* same channel layout as the MCP3204 */
+		.channels = mcp3204_channels,
+		.num_channels = ARRAY_SIZE(mcp3204_channels),
+		.resolution = 12,
+	},
+	[mcp3304] = {
+		/* same channel layout as the MCP3208 */
+		.channels = mcp3208_channels,
+		.num_channels = ARRAY_SIZE(mcp3208_channels),
+		.resolution = 12,
+	},
 	[mcp3550_50] = {
 		.channels = mcp3201_channels,
 		.num_channels = ARRAY_SIZE(mcp3201_channels),
@@ -467,6 +495,8 @@ static const struct of_device_id mcp320x_dt_ids[] = {
 	{ .compatible = "microchip,mcp3204" },
 	{ .compatible = "microchip,mcp3208" },
 	{ .compatible = "microchip,mcp3301" },
+	{ .compatible = "microchip,mcp3302" },
+	{ .compatible = "microchip,mcp3304" },
 	{ .compatible = "microchip,mcp3550-50" },
 	{ .compatible = "microchip,mcp3550-60" },
 	{ .compatible = "microchip,mcp3551" },
@@ -485,6 +515,8 @@ static const struct spi_device_id mcp320x_id[] = {
 	{ .name = "mcp3204", .driver_data = mcp3204 },
 	{ .name = "mcp3208", .driver_data = mcp3208 },
 	{ .name = "mcp3301", .driver_data = mcp3301 },
+	{ .name = "mcp3302", .driver_data = mcp3302 },
+	{ .name = "mcp3304", .driver_data = mcp3304 },
 	{ .name = "mcp3550-50", .driver_data = mcp3550_50 },
 	{ .name = "mcp3550-60", .driver_data = mcp3550_60 },
 	{ .name = "mcp3551", .driver_data = mcp3551 },
