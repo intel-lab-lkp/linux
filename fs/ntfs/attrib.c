@@ -1274,6 +1274,7 @@ static int ntfs_external_attr_find(const __le32 type,
 	u32 al_name_len;
 	u32 attr_len, mft_free_len;
 	bool is_first_search = false;
+	bool report_error = true;
 	int err = 0;
 	static const char *es = " Unmount and run chkdsk.";
 
@@ -1504,6 +1505,7 @@ is_enumeration:
 							MREF_LE(al_entry->mft_reference),
 							base_ni->mft_no, es);
 					err = PTR_ERR(ctx->mrec);
+					report_error = err != -EFSCORRUPTED;
 					if (err == -ENOENT)
 						err = -EFSCORRUPTED;
 					/* Cause @ctx to be sanitized below. */
@@ -1623,7 +1625,7 @@ corrupt:
 	}
 
 report_error:
-	if (err != -ENOMEM)
+	if (report_error && err != -ENOMEM)
 		ntfs_report_file_metadata_error(VFS_I(base_ni), err);
 	return err;
 not_found:

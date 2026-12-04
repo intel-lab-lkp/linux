@@ -810,6 +810,9 @@ static int ntfs_read_locked_inode(struct inode *vi)
 	m = map_mft_record(ni);
 	if (IS_ERR(m)) {
 		err = PTR_ERR(m);
+		/* MFT and runlist validation already reported corruption. */
+		if (err == -EFSCORRUPTED)
+			vol_err = false;
 		goto err_out;
 	}
 
@@ -1442,6 +1445,8 @@ static int ntfs_read_locked_attr_inode(struct inode *base_vi, struct inode *vi)
 	m = map_mft_record(base_ni);
 	if (IS_ERR(m)) {
 		err = PTR_ERR(m);
+		/* MFT mapping already reports corrupt metadata. */
+		report_error = err != -EFSCORRUPTED;
 		goto err_out;
 	}
 	ctx = ntfs_attr_get_search_ctx(base_ni, m);
@@ -1711,6 +1716,8 @@ static int ntfs_read_locked_index_inode(struct inode *base_vi, struct inode *vi)
 	m = map_mft_record(base_ni);
 	if (IS_ERR(m)) {
 		err = PTR_ERR(m);
+		/* MFT mapping already reports corrupt metadata. */
+		report_error = err != -EFSCORRUPTED;
 		goto err_out;
 	}
 	ctx = ntfs_attr_get_search_ctx(base_ni, m);
