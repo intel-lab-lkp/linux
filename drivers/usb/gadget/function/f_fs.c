@@ -690,8 +690,12 @@ static long ffs_ep0_ioctl(struct file *file, unsigned code, unsigned long value)
 	long ret;
 
 	if (code == FUNCTIONFS_INTERFACE_REVMAP) {
-		struct ffs_function *func = ffs->func;
-		ret = func ? ffs_func_revmap_intf(func, value) : -ENODEV;
+		struct ffs_function *func;
+
+		scoped_guard(spinlock_irqsave, &ffs->eps_lock) {
+			func = ffs->func;
+			ret = func ? ffs_func_revmap_intf(func, value) : -ENODEV;
+		}
 	} else if (gadget && gadget->ops->ioctl) {
 		ret = gadget->ops->ioctl(gadget, code, value);
 	} else {
@@ -4214,7 +4218,8 @@ static void ffs_func_unbind(struct usb_configuration *c,
 
 	if (ffs->func == func) {
 		ffs_func_eps_disable(func);
-		ffs->func = NULL;
+		scoped_guard(spinlock_irqsave, &ffs->eps_lock)
+			ffs->func = NULL;
 	}
 
 	/* Drain any pending AIO completions */
