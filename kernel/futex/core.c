@@ -44,6 +44,7 @@
 #include <linux/prctl.h>
 #include <linux/rseq.h>
 #include <linux/slab.h>
+#include <linux/sysctl.h>
 #include <linux/vmalloc.h>
 #include <linux/kmemleak.h>
 #include <linux/wait_bit.h>
@@ -2161,6 +2162,26 @@ int futex_hash_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4)
 	return ret;
 }
 
+static int robust_list2_list_limit = FUTEX_ROBUST_LIST2_PER_USER;
+static int robust_list2_elements_per_list = ROBUST_LIST_LIMIT;
+
+static const struct ctl_table futex_sysctls[] = {
+	{
+		.procname	= "robust_list2_list_limit",
+		.data		= &robust_list2_list_limit,
+		.maxlen		= sizeof(int),
+		.mode		= 0444,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "robust_list2_elements_per_list",
+		.data		= &robust_list2_elements_per_list,
+		.maxlen		= sizeof(int),
+		.mode		= 0444,
+		.proc_handler	= proc_dointvec,
+	},
+};
+
 static int __init futex_init(void)
 {
 	unsigned long hashsize, i;
@@ -2186,6 +2207,8 @@ static int __init futex_init(void)
 	runtime_const_init(shift, __futex_shift);
 	runtime_const_init(mask,  __futex_mask);
 	runtime_const_init(ptr,   __futex_queues);
+
+	register_sysctl_init("kernel/futex", futex_sysctls);
 
 	barrier();
 
