@@ -6,6 +6,7 @@
 #include <linux/of_mdio.h>
 #include <linux/if_bridge.h>
 #include <linux/etherdevice.h>
+#include <linux/mfd/syscon.h>
 
 #include "realtek.h"
 #include "rtl83xx.h"
@@ -160,8 +161,6 @@ rtl83xx_probe(struct device *dev,
 		.reg_stride = 1,
 		.max_register = 0xffff,
 		.reg_format_endian = REGMAP_ENDIAN_BIG,
-		.reg_read = interface_info->reg_read,
-		.reg_write = interface_info->reg_write,
 		.cache_type = REGCACHE_NONE,
 		.lock = rtl83xx_lock,
 		.unlock = rtl83xx_unlock,
@@ -189,20 +188,29 @@ rtl83xx_probe(struct device *dev,
 	if (ret)
 		return ERR_PTR(ret);
 
-	rc.lock_arg = priv;
-	priv->map = devm_regmap_init(dev, NULL, priv, &rc);
-	if (IS_ERR(priv->map)) {
-		ret = PTR_ERR(priv->map);
-		dev_err(dev, "regmap init failed: %d\n", ret);
-		return ERR_PTR(ret);
-	}
+	if (interface_info->syscon) {
+		priv->map = syscon_node_to_regmap(dev->of_node);
+		if (IS_ERR(priv->map))
+			return dev_err_cast_probe(dev, priv->map,
+						  "regmap init failed\n");
+	} else {
+		rc.reg_read = interface_info->reg_read;
+		rc.reg_write = interface_info->reg_write;
+		rc.lock_arg = priv;
+		priv->map = devm_regmap_init(dev, NULL, priv, &rc);
+		if (IS_ERR(priv->map)) {
+			ret = PTR_ERR(priv->map);
+			ev_err(dev, "regmap init failed: %d\n", ret);
+			return ERR_PTR(ret);
+		}
 
-	rc.disable_locking = true;
-	priv->map_nolock = devm_regmap_init(dev, NULL, priv, &rc);
-	if (IS_ERR(priv->map_nolock)) {
-		ret = PTR_ERR(priv->map_nolock);
-		dev_err(dev, "regmap init failed: %d\n", ret);
-		return ERR_PTR(ret);
+		rc.disable_locking = true;
+		priv->map_nolock = devm_regmap_init(dev, NULL, priv, &rc);
+		if (IS_ERR(priv->map_nolock)) {
+			ret = PTR_ERR(priv->map_nolock);
+			dev_err(dev, "regmap init failed: %d\n", ret);
+			return ERR_PTR(ret);
+		}
 	}
 
 	/* Link forward and backward */
