@@ -1102,19 +1102,20 @@ static void imon_touch_display_timeout(struct timer_list *t)
  * This function gets called two different ways, one way is from
  * rc_register_device, for initial protocol selection/setup, and the other is
  * via a userspace-initiated protocol change request, either by direct sysfs
- * prodding or by something like ir-keytable. In the rc_register_device case,
- * the imon context lock is already held, but when initiated from userspace,
- * it is not, so we must acquire it prior to calling send_packet, which
- * requires that the lock is held.
+ * prodding or by something like ir-keytable. In neither case is the imon
+ * context lock held (imon_init_rdev() drops it around rc_register_device),
+ * so we must acquire it prior to calling send_packet, which requires that
+ * the lock is held.
  */
 static int imon_ir_change_protocol(struct rc_dev *rc, u64 *rc_proto)
 {
 	int retval;
 	struct imon_context *ictx = rc->priv;
 	struct device *dev = ictx->dev;
-	const bool unlock = mutex_trylock(&ictx->lock);
 	unsigned char ir_proto_packet[] = {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x86 };
+
+	mutex_lock(&ictx->lock);
 
 	if (*rc_proto && !(*rc_proto & rc->allowed_protocols))
 		dev_warn(dev, "Looks like you're trying to use an IR protocol this device does not support\n");
@@ -1147,8 +1148,7 @@ static int imon_ir_change_protocol(struct rc_dev *rc, u64 *rc_proto)
 	ictx->pad_mouse = false;
 
 out:
-	if (unlock)
-		mutex_unlock(&ictx->lock);
+	mutex_unlock(&ictx->lock);
 
 	return retval;
 }
@@ -1999,7 +1999,15 @@ static struct rc_dev *imon_init_rdev(struct imon_context *ictx)
 	else
 		rdev->map_name = RC_MAP_IMON_PAD;
 
+	/*
+	 * rc_register_device() calls imon_ir_change_protocol(), which takes
+	 * ictx->lock, and may open the device, which takes rdev->lock. Since
+	 * store_protocols() calls imon_ir_change_protocol() with rdev->lock
+	 * held, ictx->lock must not be held here.
+	 */
+	mutex_unlock(&ictx->lock);
 	ret = rc_register_device(rdev);
+	mutex_lock(&ictx->lock);
 	if (ret < 0) {
 		dev_err(ictx->dev, "remote input dev register failed\n");
 		goto out;
