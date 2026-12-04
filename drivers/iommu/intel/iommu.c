@@ -384,6 +384,25 @@ struct context_entry *iommu_context_addr(struct intel_iommu *iommu, u8 bus,
 	return &context[devfn];
 }
 
+static long *iommu_context_ref_addr(struct intel_iommu *iommu, u8 bus,
+				    u8 devfn, int alloc)
+{
+	long *root = iommu->context_ref[bus];
+
+	if (!root) {
+		if (!alloc)
+			return NULL;
+
+		iommu->context_ref[bus] =
+			iommu_alloc_pages_node_sz(iommu->node, GFP_ATOMIC, SZ_4K);
+		root = iommu->context_ref[bus];
+		if (!root)
+			return NULL;
+	}
+
+	return &root[devfn];
+}
+
 /**
  * is_downstream_to_pci_bridge - test if a device belongs to the PCI
  *				 sub-hierarchy of a candidate PCI-PCI bridge
@@ -531,6 +550,7 @@ out:
 static void free_context_table(struct intel_iommu *iommu)
 {
 	struct context_entry *context;
+	long *context_entry_ref;
 	int i;
 
 	if (!iommu->root_entry)
@@ -540,6 +560,9 @@ static void free_context_table(struct intel_iommu *iommu)
 		context = iommu_context_addr(iommu, i, 0, 0);
 		if (context)
 			iommu_free_pages(context);
+		context_entry_ref = iommu_context_ref_addr(iommu, i, 0, 0);
+		if (context_entry_ref)
+			iommu_free_pages(context_entry_ref);
 
 		if (!sm_supported(iommu))
 			continue;
@@ -550,7 +573,9 @@ static void free_context_table(struct intel_iommu *iommu)
 	}
 
 	iommu_free_pages(iommu->root_entry);
+	iommu_free_pages(iommu->context_ref);
 	iommu->root_entry = NULL;
+	iommu->context_ref = NULL;
 }
 
 #ifdef CONFIG_DMAR_DEBUG
@@ -676,6 +701,7 @@ pgtable_walk:
 static int iommu_alloc_root_entry(struct intel_iommu *iommu)
 {
 	struct root_entry *root;
+	long **context_ref;
 
 	root = iommu_alloc_pages_node_sz(iommu->node, GFP_ATOMIC, SZ_4K);
 	if (!root) {
@@ -684,8 +710,17 @@ static int iommu_alloc_root_entry(struct intel_iommu *iommu)
 		return -ENOMEM;
 	}
 
+	context_ref = iommu_alloc_pages_node_sz(iommu->node, GFP_ATOMIC, SZ_4K);
+	if (!context_ref) {
+		iommu_free_pages(root);
+		pr_err("Allocating context entry refcount for %s failed\n",
+			iommu->name);
+		return -ENOMEM;
+	}
+
 	__iommu_flush_cache(iommu, root, ROOT_SIZE);
 	iommu->root_entry = root;
+	iommu->context_ref = context_ref;
 
 	return 0;
 }
@@ -1163,6 +1198,7 @@ static int domain_context_mapping_one(struct dmar_domain *domain,
 	int translation = CONTEXT_TT_MULTI_LEVEL;
 	struct pt_iommu_vtdss_hw_info pt_info;
 	struct context_entry *context;
+	long *context_entry_ref;
 	int ret;
 
 	if (WARN_ON(!intel_domain_is_ss_paging(domain)))
@@ -1179,18 +1215,27 @@ static int domain_context_mapping_one(struct dmar_domain *domain,
 	if (!context)
 		goto out_unlock;
 
-	ret = 0;
-	if (context_present(context) && !context_copied(iommu, bus, devfn))
+	context_entry_ref = iommu_context_ref_addr(iommu, bus, devfn, 1);
+	if (!context_entry_ref)
 		goto out_unlock;
 
-	copied_context_tear_down(iommu, context, bus, devfn);
-	context_clear_entry(context);
-	context_set_domain_id(context, did);
+	(*context_entry_ref)++;
+	ret = 0;
 
 	if (info && info->ats_supported)
 		translation = CONTEXT_TT_DEV_IOTLB;
 	else
 		translation = CONTEXT_TT_MULTI_LEVEL;
+
+	if (context_present(context) && !context_copied(iommu, bus, devfn)) {
+		if (context_translation_type(context) == translation &&
+		    context_domain_id(context) == did)
+			goto out_unlock;
+	}
+
+	copied_context_tear_down(iommu, context, bus, devfn);
+	context_clear_entry(context);
+	context_set_domain_id(context, did);
 
 	context_set_address_root(context, pt_info.ssptptr);
 	context_set_address_width(context, pt_info.aw);
@@ -1244,6 +1289,7 @@ static void domain_context_clear_one(struct device_domain_info *info, u8 bus, u8
 {
 	struct intel_iommu *iommu = info->iommu;
 	struct context_entry *context;
+	long *context_entry_ref;
 	u16 did;
 
 	spin_lock(&iommu->lock);
@@ -1252,6 +1298,24 @@ static void domain_context_clear_one(struct device_domain_info *info, u8 bus, u8
 		spin_unlock(&iommu->lock);
 		return;
 	}
+
+	context_entry_ref = iommu_context_ref_addr(iommu, bus, devfn, 0);
+	if (!context_entry_ref) {
+		spin_unlock(&iommu->lock);
+		return;
+	}
+
+	/*
+	 * The refcount may have dropped to zero even though an entry still
+	 * exists: when two devices share a DMA alias and one of them failed
+	 * to map it, only the other device's reference has been taken.  Clear
+	 * the entry in that case as well.
+	 */
+	if (--(*context_entry_ref) > 0) {
+		spin_unlock(&iommu->lock);
+		return;
+	}
+	*context_entry_ref = 0;
 
 	did = context_domain_id(context);
 	context_clear_present(context);
@@ -2721,10 +2785,8 @@ static int domain_context_clear_one_cb(struct pci_dev *pdev, u16 alias, void *op
 }
 
 /*
- * NB - intel-iommu lacks any sort of reference counting for the users of
- * dependent devices.  If multiple endpoints have intersecting dependent
- * devices, unbinding the driver from any one of them will possibly leave
- * the others unable to operate.
+ * Context entries are shared by all devices with same DMA alias, so
+ * a context entry is only cleared once its refcount drops to zero.
  */
 static void domain_context_clear(struct device_domain_info *info)
 {
@@ -3806,6 +3868,7 @@ static int context_setup_pass_through(struct device *dev, u8 bus, u8 devfn)
 	struct device_domain_info *info = dev_iommu_priv_get(dev);
 	struct intel_iommu *iommu = info->iommu;
 	struct context_entry *context;
+	long *context_entry_ref;
 
 	spin_lock(&iommu->lock);
 	context = iommu_context_addr(iommu, bus, devfn, 1);
@@ -3814,9 +3877,19 @@ static int context_setup_pass_through(struct device *dev, u8 bus, u8 devfn)
 		return -ENOMEM;
 	}
 
-	if (context_present(context) && !context_copied(iommu, bus, devfn)) {
+	context_entry_ref = iommu_context_ref_addr(iommu, bus, devfn, 1);
+	if (!context_entry_ref) {
 		spin_unlock(&iommu->lock);
-		return 0;
+		return -ENOMEM;
+	}
+
+	(*context_entry_ref)++;
+	if (context_present(context) && !context_copied(iommu, bus, devfn)) {
+		if (context_translation_type(context) == CONTEXT_TT_PASS_THROUGH &&
+		    context_domain_id(context) == FLPT_DEFAULT_DID) {
+			spin_unlock(&iommu->lock);
+			return 0;
+		}
 	}
 
 	copied_context_tear_down(iommu, context, bus, devfn);

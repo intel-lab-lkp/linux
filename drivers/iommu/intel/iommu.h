@@ -704,6 +704,7 @@ struct intel_iommu {
 	unsigned long	*copied_tables; /* bitmap of copied tables */
 	spinlock_t	lock; /* protect context, domain ids */
 	struct root_entry *root_entry; /* virtual address */
+	long		 **context_ref; /* refcount for context entry */
 
 	struct iommu_flush flush;
 #endif
@@ -921,6 +922,11 @@ static inline void context_clear_present(struct context_entry *context)
 static inline void context_set_fault_enable(struct context_entry *context)
 {
 	context->lo &= (((u64)-1) << 2) | 1;
+}
+
+static inline unsigned long context_translation_type(struct context_entry *context)
+{
+	return (context->lo >> 2) & 3;
 }
 
 static inline void context_set_translation_type(struct context_entry *context,
