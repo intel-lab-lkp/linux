@@ -2428,6 +2428,23 @@ __latent_entropy struct task_struct *copy_process(
 #endif
 
 	/*
+	 * The futex hash is charged to current's memory cgroup, and the charge
+	 * can reclaim. So allocate it before cgroup_can_fork() takes
+	 * cgroup_threadgroup_rwsem for reading, which every fork and exit
+	 * needs, and, with CLONE_INTO_CGROUP, cgroup_mutex.
+	 */
+	if (need_futex_hash_allocate_default(clone_flags)) {
+		retval = futex_hash_allocate_default();
+		if (retval)
+			goto bad_fork_put_pidfd;
+		/*
+		 * If we fail beyond this point we don't free the allocated
+		 * futex hash map. We assume that another thread will be created
+		 * and makes use of it. The hash map is freed with the mm.
+		 */
+	}
+
+	/*
 	 * Ensure that the cgroup subsystem policies allow the new process to be
 	 * forked. It should be noted that the new process's css_set can be changed
 	 * between here and cgroup_post_fork() if an organisation operation is in
@@ -2450,17 +2467,6 @@ __latent_entropy struct task_struct *copy_process(
 	if (retval)
 		goto bad_fork_cancel_cgroup;
 
-	if (need_futex_hash_allocate_default(clone_flags)) {
-		retval = futex_hash_allocate_default();
-		if (retval)
-			goto bad_fork_cancel_cgroup;
-		/*
-		 * If we fail beyond this point we don't free the allocated
-		 * futex hash map. We assume that another thread will be created
-		 * and makes use of it. The hash map will be freed once the main
-		 * thread terminates.
-		 */
-	}
 	/*
 	 * From this point on we must avoid any synchronous user-space
 	 * communication until we take the tasklist-lock. In particular, we do
