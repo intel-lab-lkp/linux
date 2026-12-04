@@ -61,6 +61,8 @@ Function               LUT size   Max error
 ----------------------------------------------
 pow 2.2                270        9.320331e-06
 inverse pow 2.2        370        1.056258e-05
+pow 2.4                270        9.537672e-06
+inverse pow 2.4        460        1.071102e-05
 piece-wise sRGB        260        9.298192e-06
 inv piece-wise sRGB    330        1.001394e-05
 PQ                     380        9.159226e-06
@@ -69,9 +71,10 @@ BT.2020 OETF           270        9.762646e-06
 inv BT.2020 OETF       240        9.924004e-06
 ----------------------------------------------
 
-Note: inverse pow 2.2 and inverse piece-wise sRGB LUTs stopped improving with
-fewer taps than inverse PQ, but their max_error didn't drop below 10^-5, even
-with very large LUTs. This can be attributed to quantization error.
+Note: inverse pow 2.2, inverse pow 2.4 and inverse piece-wise sRGB LUTs stopped
+improving with fewer taps than inverse PQ, but their max_error didn't drop
+below 10^-5, even with very large LUTs. This can be attributed to quantization
+error.
 """
 
 import sys
@@ -375,6 +378,14 @@ class Functions:
         return pow(x, 1.0 / 2.2)
 
     @staticmethod
+    def pow24(x):
+        return pow(x, 2.4)
+
+    @staticmethod
+    def pow24_inv(x):
+        return pow(x, 1.0 / 2.4)
+
+    @staticmethod
     def srgb(x):
         if x <= 0.04045:
             return x / 12.92
@@ -519,6 +530,7 @@ def main(args):
     function_table = {
         "srgb": (Functions.srgb, Functions.srgb_inv),
         "pow22": (Functions.pow22, Functions.pow22_inv),
+        "pow24": (Functions.pow24, Functions.pow24_inv),
         "pq": (Functions.pq, Functions.pq_inv),
         "bt2020_oetf": (Functions.bt2020_oetf, Functions.bt2020_oetf_inv),
     }
