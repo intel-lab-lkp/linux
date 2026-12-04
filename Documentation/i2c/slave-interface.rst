@@ -84,7 +84,9 @@ a retry of the transmission.
 
 * I2C_SLAVE_READ_REQUESTED (mandatory)
 
-  'val': backend returns first byte to be sent
+  'val': backend returns first byte to be sent. The core sets it to 0xff
+  before calling the backend, so 0xff is sent if the backend leaves it
+  unchanged.
 
   'ret': always 0
 
@@ -104,7 +106,8 @@ should be nacked.
 
 * I2C_SLAVE_READ_PROCESSED (mandatory)
 
-  'val': backend returns next byte to be sent
+  'val': backend returns next byte to be sent. As for
+  I2C_SLAVE_READ_REQUESTED, the core sets it to 0xff first.
 
   'ret': always 0
 

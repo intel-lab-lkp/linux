@@ -86,7 +86,17 @@ EXPORT_SYMBOL_GPL(i2c_slave_unregister);
 int i2c_slave_event(struct i2c_client *client,
 		    enum i2c_slave_event event, u8 *val)
 {
-	int ret = client->slave_cb(client, event, val);
+	int ret;
+
+	/*
+	 * The bus driver sends whatever *val holds after a read event. Give it a
+	 * defined value, the idle level of the bus, in case the backend does not
+	 * set one.
+	 */
+	if (event == I2C_SLAVE_READ_REQUESTED || event == I2C_SLAVE_READ_PROCESSED)
+		*val = 0xff;
+
+	ret = client->slave_cb(client, event, val);
 
 	if (trace_i2c_slave_enabled())
 		trace_call__i2c_slave(client, event, val, ret);
