@@ -1598,6 +1598,17 @@ static inline void simple_xattr_limits_dec(struct simple_xattr_limits *limits,
 	atomic_dec(&limits->nr_xattrs);
 }
 
+static inline int simple_xattr_limits_inc_size(struct simple_xattr_limits *limits,
+					       size_t size)
+{
+	if (atomic_add_return(size, &limits->xattr_size) <=
+	    SIMPLE_XATTR_MAX_SIZE)
+		return 0;
+
+	atomic_sub(size, &limits->xattr_size);
+	return -ENOSPC;
+}
+
 static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
 					  size_t size)
 {
@@ -1606,11 +1617,11 @@ static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
 		return -ENOSPC;
 	}
 
-	if (atomic_add_return(size, &limits->xattr_size) <= SIMPLE_XATTR_MAX_SIZE)
-		return 0;
-
-	simple_xattr_limits_dec(limits, size);
-	return -ENOSPC;
+	if (simple_xattr_limits_inc_size(limits, size)) {
+		atomic_dec(&limits->nr_xattrs);
+		return -ENOSPC;
+	}
+	return 0;
 }
 
 /**
@@ -1624,8 +1635,9 @@ static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
  * @flags: XATTR_CREATE, XATTR_REPLACE, or 0
  *
  * Like simple_xattr_set(), but enforces per-inode count and total value size
- * limits for user.* xattrs. Uses speculative pre-increment of the atomic
- * counters to avoid races without requiring external locks.
+ * limits for user.* xattrs. New attributes are charged before insertion;
+ * replacements reserve only any increase in value size. As with
+ * simple_xattr_set(), callers must serialize writes to @xattrs.
  *
  * Return: On success zero is returned. On failure a negative error code is
  * returned.
@@ -1636,22 +1648,49 @@ int simple_xattr_set_limited(struct simple_xattr_cache *cache, struct list_head 
 			     size_t size, int flags)
 {
 	struct simple_xattr *old_xattr;
-	int ret;
+	size_t reserved_size = 0;
+	bool reserved_count = false;
+	int old_size, ret;
 
 	if (value) {
-		ret = simple_xattr_limits_inc(limits, size);
-		if (ret)
-			return ret;
+		old_size = simple_xattr_get(cache, xattrs, name, NULL, 0);
+		if (old_size >= 0) {
+			if (flags & XATTR_CREATE)
+				return -EEXIST;
+
+			if (size > old_size) {
+				reserved_size = size - old_size;
+				ret = simple_xattr_limits_inc_size(limits, reserved_size);
+				if (ret)
+					return ret;
+			}
+		} else {
+			if (old_size != -ENODATA)
+				return old_size;
+			if (flags & XATTR_REPLACE)
+				return -ENODATA;
+
+			ret = simple_xattr_limits_inc(limits, size);
+			if (ret)
+				return ret;
+			reserved_size = size;
+			reserved_count = true;
+		}
 	}
 
 	old_xattr = simple_xattr_set(cache, xattrs, name, value, size, flags);
 	if (IS_ERR(old_xattr)) {
-		if (value)
+		if (reserved_count)
 			simple_xattr_limits_dec(limits, size);
+		else if (reserved_size)
+			atomic_sub(reserved_size, &limits->xattr_size);
 		return PTR_ERR(old_xattr);
 	}
 	if (old_xattr) {
-		simple_xattr_limits_dec(limits, old_xattr->size);
+		if (!value)
+			simple_xattr_limits_dec(limits, old_xattr->size);
+		else if (size < old_xattr->size)
+			atomic_sub(old_xattr->size - size, &limits->xattr_size);
 		simple_xattr_free_rcu(old_xattr);
 	}
 	return 0;
