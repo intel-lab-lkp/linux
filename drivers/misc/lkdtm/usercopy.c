@@ -72,7 +72,7 @@ static noinline void do_usercopy_stack(bool to_user, bool bad_frame)
 		bad_stack -= sizeof(unsigned long);
 	}
 
-#ifdef ARCH_HAS_CURRENT_STACK_POINTER
+#ifdef CONFIG_ARCH_HAS_CURRENT_STACK_POINTER
 	pr_info("stack     : %px\n", (void *)current_stack_pointer);
 #endif
 	pr_info("good_stack: %px-%px\n", good_stack, good_stack + sizeof(good_stack));
