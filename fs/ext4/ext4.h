@@ -4371,9 +4371,6 @@ DECLARE_IOMAP_ITER_NEXT(ext4_iomap_buffered_da_write_next);
 
 extern const struct iomap_write_ops ext4_iomap_write_ops;
 
-int ext4_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
-		unsigned flags, struct iomap *iomap, struct iomap *srcmap);
-
 static inline int ext4_buffer_uptodate(struct buffer_head *bh)
 {
 	/*
