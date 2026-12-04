@@ -261,7 +261,8 @@ static struct sparx5_mact_entry *find_mact_entry(struct sparx5 *sparx5,
 	struct sparx5_mact_entry *mact_entry;
 	struct sparx5_mact_entry *res = NULL;
 
-	mutex_lock(&sparx5->mact_lock);
+	lockdep_assert_held(&sparx5->mact_lock);
+
 	list_for_each_entry(mact_entry, &sparx5->mact_entries, list) {
 		if (mact_entry->vid == vid &&
 		    ether_addr_equal(mac, mact_entry->mac) &&
@@ -270,7 +271,6 @@ static struct sparx5_mact_entry *find_mact_entry(struct sparx5 *sparx5,
 			break;
 		}
 	}
-	mutex_unlock(&sparx5->mact_lock);
 
 	return res;
 }
@@ -306,6 +306,7 @@ int sparx5_add_mact_entry(struct sparx5 *sparx5,
 	 * mact thread to start the frame will reach CPU and the CPU will
 	 * add the entry but without the extern_learn flag.
 	 */
+	mutex_lock(&sparx5->mact_lock);
 	mact_entry = find_mact_entry(sparx5, addr, vid, portno);
 	if (mact_entry)
 		goto update_hw;
@@ -314,12 +315,12 @@ int sparx5_add_mact_entry(struct sparx5 *sparx5,
 	 * SW is pulling again
 	 */
 	mact_entry = alloc_mact_entry(sparx5, addr, vid, portno);
-	if (!mact_entry)
-		return -ENOMEM;
+	if (!mact_entry) {
+		ret = -ENOMEM;
+		goto out;
+	}
 
-	mutex_lock(&sparx5->mact_lock);
 	list_add_tail(&mact_entry->list, &sparx5->mact_entries);
-	mutex_unlock(&sparx5->mact_lock);
 
 update_hw:
 	ret = sparx5_mact_learn(sparx5, portno, addr, vid);
@@ -330,6 +331,9 @@ update_hw:
 		sparx5_fdb_call_notifiers(SWITCHDEV_FDB_ADD_TO_BRIDGE, addr, vid,
 					  dev, true);
 	}
+
+out:
+	mutex_unlock(&sparx5->mact_lock);
 
 	return ret;
 }
@@ -394,28 +398,27 @@ static void sparx5_mact_handle_entry(struct sparx5 *sparx5,
 			break;
 		}
 	}
-	mutex_unlock(&sparx5->mact_lock);
 
 	if (found && !(mact_entry->flags & MAC_ENT_MOVED))
 		/* Present, not moved */
-		return;
+		goto out;
 
 	if (!found) {
 		/* Entry not found - now add */
 		mact_entry = alloc_mact_entry(sparx5, mac, vid, port);
 		if (!mact_entry)
-			return;
+			goto out;
 
 		mact_entry->flags |= MAC_ENT_ALIVE;
-		mutex_lock(&sparx5->mact_lock);
 		list_add_tail(&mact_entry->list, &sparx5->mact_entries);
-		mutex_unlock(&sparx5->mact_lock);
 	}
 
 	/* New or moved entry - notify bridge */
 	sparx5_fdb_call_notifiers(SWITCHDEV_FDB_ADD_TO_BRIDGE,
 				  mac, vid, sparx5->ports[port]->ndev,
 				  true);
+out:
+	mutex_unlock(&sparx5->mact_lock);
 }
 
 static void sparx5_mact_pull_work(struct work_struct *work)
