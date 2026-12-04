@@ -26,6 +26,7 @@ etc.
 
    README
    devices
+   cpu-load
    features
 
 Uma grande parte da interface administrativa do kernel são os sistemas de
@@ -109,7 +110,6 @@ Todolist:
 *   cgroup-v2
 *   cgroup-v1/index
 *   cpu-isolation
-*   cpu-load
 *   mm/index
 *   module-signing
 *   namespaces/index
