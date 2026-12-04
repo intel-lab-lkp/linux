@@ -953,6 +953,8 @@ static int cxl_mem_activate_fw(struct cxl_memdev_state *mds, int slot)
 		.opcode = CXL_MBOX_OP_ACTIVATE_FW,
 		.size_in = sizeof(activate),
 		.payload_in = &activate,
+		.poll_interval_ms = 1000,
+		.poll_count = 30,
 	};
 
 	/* Only offline activation supported for now */
