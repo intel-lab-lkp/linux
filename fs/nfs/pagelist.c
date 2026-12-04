@@ -1438,8 +1438,10 @@ int nfs_pageio_resend(struct nfs_pageio_descriptor *desc,
 			break;
 	}
 	nfs_pageio_complete(desc);
+	nfs_netfs_set_error(hdr, desc->pg_error);
 	if (!list_empty(&pages)) {
 		int err = desc->pg_error < 0 ? desc->pg_error : -EIO;
+		nfs_netfs_set_error(hdr, err);
 		hdr->completion_ops->error_cleanup(&pages, err);
 		nfs_set_pgio_error(hdr, err, hdr->io_start);
 		return err;

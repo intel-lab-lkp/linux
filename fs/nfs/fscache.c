@@ -331,17 +331,9 @@ static void nfs_netfs_issue_read(struct netfs_io_subrequest *sreq)
 	}
 out:
 	nfs_pageio_complete_read(&pgio);
+	if (pgio.pg_error < 0)
+		netfs->error = pgio.pg_error;
 	nfs_netfs_put(netfs);
-}
-
-void nfs_netfs_initiate_read(struct nfs_pgio_header *hdr)
-{
-	struct nfs_netfs_io_data        *netfs = hdr->netfs;
-
-	if (!netfs)
-		return;
-
-	nfs_netfs_get(netfs);
 }
 
 int nfs_netfs_folio_unlock(struct folio *folio)
@@ -365,6 +357,14 @@ void nfs_netfs_read_completion(struct nfs_pgio_header *hdr)
 	if (!netfs)
 		return;
 
+	/*
+	 * A redone header gave up its requests, so its count, EOF flag and
+	 * error say nothing about them.  If sending them again fails, netfs
+	 * hears of it from nfs_pageio_resend() or nfs_netfs_issue_read().
+	 */
+	if (test_bit(NFS_IOHDR_REDO, &hdr->flags))
+		goto out;
+
 	sreq = netfs->sreq;
 	if (test_bit(NFS_IOHDR_EOF, &hdr->flags) &&
 	    sreq->rreq->origin != NETFS_UNBUFFERED_READ &&
@@ -376,6 +376,7 @@ void nfs_netfs_read_completion(struct nfs_pgio_header *hdr)
 	else
 		atomic64_add(hdr->good_bytes, &netfs->transferred);
 
+out:
 	nfs_netfs_put(netfs);
 	hdr->netfs = NULL;
 }
