@@ -1185,8 +1185,8 @@ int load_attribute_list(struct ntfs_inode *base_ni, u8 *al_start, const s64 size
 
 	read = ntfs_inode_attr_pread(attr_vi, 0, size, al_start);
 	if (read != size) {
-		if (read >= 0)
-			report_err = -EFSCORRUPTED;
+		if (read >= 0 || read == -EIO)
+			report_err = read < 0 ? (int)read : -EFSCORRUPTED;
 		iput(attr_vi);
 		ntfs_error(base_ni->vol->sb,
 			   "Failed to read attribute list, mft = %llu",
