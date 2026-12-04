@@ -10,6 +10,7 @@
 #include <linux/bitfield.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/scmi_protocol.h>
 
 #include <trace/events/scmi.h>
@@ -111,6 +112,8 @@ struct scmi_powercap_meas_changed_notify_payld {
 };
 
 struct scmi_powercap_state {
+	/* Lock protects enabled and last_pcap while changing a domain power cap */
+	struct mutex lock;
 	bool enabled;
 	u32 last_pcap;
 	bool meas_notif_enabled;
@@ -444,6 +447,7 @@ static int scmi_powercap_cap_set(const struct scmi_protocol_handle *ph,
 				 bool ignore_dresp)
 {
 	struct powercap_info *pi = ph->get_priv(ph);
+	int ret;
 
 	/*
 	 * Disallow zero as a possible explicitly requested powercap:
@@ -457,10 +461,18 @@ static int scmi_powercap_cap_set(const struct scmi_protocol_handle *ph,
 		if (!scmi_powercap_dom_info_get(ph, domain_id))
 			return -EINVAL;
 
+		mutex_lock(&pi->states[domain_id].lock);
+
 		if (!pi->states[domain_id].enabled) {
 			pi->states[domain_id].last_pcap = power_cap;
-			return 0;
+			ret = 0;
+		} else {
+			ret = __scmi_powercap_cap_set(ph, pi, domain_id, power_cap,
+						      ignore_dresp);
 		}
+
+		mutex_unlock(&pi->states[domain_id].lock);
+		return ret;
 	}
 
 	return __scmi_powercap_cap_set(ph, pi, domain_id,
@@ -644,13 +656,20 @@ static int scmi_powercap_cap_enable_set(const struct scmi_protocol_handle *ph,
 	if (!scmi_powercap_dom_info_get(ph, domain_id))
 		return -EINVAL;
 
-	if (enable == pi->states[domain_id].enabled)
+	mutex_lock(&pi->states[domain_id].lock);
+
+	if (enable == pi->states[domain_id].enabled) {
+		mutex_unlock(&pi->states[domain_id].lock);
 		return 0;
+	}
 
 	if (enable) {
 		/* Cannot enable with a zero powercap. */
-		if (!pi->states[domain_id].last_pcap)
+		if (!pi->states[domain_id].last_pcap) {
+			mutex_unlock(&pi->states[domain_id].lock);
 			return -EINVAL;
+		}
+
 
 		ret = __scmi_powercap_cap_set(ph, pi, domain_id,
 					      pi->states[domain_id].last_pcap,
@@ -659,8 +678,10 @@ static int scmi_powercap_cap_enable_set(const struct scmi_protocol_handle *ph,
 		ret = __scmi_powercap_cap_set(ph, pi, domain_id, 0, true);
 	}
 
-	if (ret)
+	if (ret) {
+		mutex_unlock(&pi->states[domain_id].lock);
 		return ret;
+	}
 
 	/*
 	 * Update our internal state to reflect final platform state: the SCMI
@@ -670,6 +691,8 @@ static int scmi_powercap_cap_enable_set(const struct scmi_protocol_handle *ph,
 	ret = scmi_powercap_cap_get(ph, domain_id, &power_cap);
 	if (!ret)
 		pi->states[domain_id].enabled = !!power_cap;
+
+	mutex_unlock(&pi->states[domain_id].lock);
 
 	return ret;
 }
@@ -688,6 +711,8 @@ static int scmi_powercap_cap_enable_get(const struct scmi_protocol_handle *ph,
 	if (!scmi_powercap_dom_info_get(ph, domain_id))
 		return -EINVAL;
 
+	mutex_lock(&pi->states[domain_id].lock);
+
 	/*
 	 * Report always real platform state; platform could have ignored
 	 * a previous disable request. Default true on any error.
@@ -698,6 +723,8 @@ static int scmi_powercap_cap_enable_get(const struct scmi_protocol_handle *ph,
 
 	/* Update internal state with current real platform state */
 	pi->states[domain_id].enabled = *enable;
+
+	mutex_unlock(&pi->states[domain_id].lock);
 
 	return 0;
 }
@@ -1000,6 +1027,8 @@ scmi_powercap_protocol_init(const struct scmi_protocol_handle *ph)
 	 * formed and correlated by sane parent-child relationship (if any).
 	 */
 	for (domain = 0; domain < pinfo->num_domains; domain++) {
+		mutex_init(&pinfo->states[domain].lock);
+
 		ret = scmi_powercap_domain_attributes_get(ph, pinfo, domain);
 		if (ret)
 			return ret;
