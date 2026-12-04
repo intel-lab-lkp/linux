@@ -898,6 +898,13 @@ static int pair_cxl_resource(struct device *dev, void *data)
 		}
 	}
 
+	if (!p) {
+		struct cxl_decoder *cxld = &to_cxl_root_decoder(dev)->cxlsd.cxld;
+
+		dev_dbg(dev, "no CXL window covers HPA range %#llx-%#llx\n",
+			cxld->hpa_range.start, cxld->hpa_range.end);
+	}
+
 	return 0;
 }
 
