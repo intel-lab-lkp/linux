@@ -931,6 +931,8 @@ static int s3c_onenand_probe(struct platform_device *pdev)
 	if (s3c_read_reg(MEM_CFG_OFFSET) & ONENAND_SYS_CFG1_SYNC_READ)
 		dev_info(&onenand->pdev->dev, "OneNAND Sync. Burst Read enabled\n");
 
+	mtd->allows_vmalloc_bufs = true;
+
 	err = mtd_device_register(mtd, pdata ? pdata->parts : NULL,
 				  pdata ? pdata->nr_parts : 0);
 	if (err) {
