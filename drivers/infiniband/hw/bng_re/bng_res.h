@@ -4,11 +4,11 @@
 #ifndef __BNG_RES_H__
 #define __BNG_RES_H__
 
-#include "bng_roce_hsi.h"
-#include "xid_allocator.h"
 #include <linux/bnge/hsi.h>
 #include <linux/sizes.h>
 #include <linux/idr.h>
+#include "bng_roce_hsi.h"
+#include "xid_allocator.h"
 
 #define BNG_NQE_MAX_CNT		(128 * 1024)
 
@@ -42,6 +42,15 @@
 
 #define BNG_RE_FR_PMR		0x80000000
 #define BNG_NQ_BUDGET_DEFAULT	8
+#define BNG_RE_MAX_QPC_COUNT	(64 * 1024)
+
+/*
+ * Extra XIDs beyond max_qp that the QP XID pool may hand out, for the
+ * fast-QP metadata entries.  The firmware reports the real count in
+ * qpc_limit_info.qp_num_fast_qpmd_entries (observed 524); this is the default
+ * OOB uses until the pool is sized from that value.
+ */
+#define BNG_RE_DEF_FAST_QPMD_ENTRIES	512
 
 struct bng_re_gid {
 	u8 data[16];
@@ -104,12 +113,14 @@ enum bng_re_db_epoch_flag_shift {
 };
 
 struct bng_re_drv_modes {
-	u8				wqe_mode;
 	bool				db_push;
 	bool				dbr_pacing;
 	u8				roce_mirror;
 	u8				dbr_primary_pf;
 	bool				st_tag_supported;
+	u8                              driver_alloc_xid_supported;
+	u8                              init_fw_state_rtr;
+	u8                              te_bypass;
 };
 
 struct bng_re_chip_ctx {
@@ -226,6 +237,25 @@ struct bng_re_dpi_tbl {
 	void __iomem		*priv_db;
 };
 
+/* Reference record structure with MPC support */
+struct bng_re_refrec {
+	void *handle;
+	u32 xid;
+	u8 initial_mpc_sent; /* indicates xid has been sent at least 1x to fw */
+};
+
+/* Reference table structure */
+struct bng_re_reftbl {
+	struct bng_re_refrec *rec;
+	u32 max;
+	spinlock_t lock; /* reftbl lock */
+};
+
+/* Collection of reference tables */
+struct bng_re_reftbls {
+	struct bng_re_reftbl qpref;
+};
+
 struct bng_re_res {
 	struct pci_dev			*pdev;
 	struct bng_re_chip_ctx		*cctx;
@@ -238,7 +268,38 @@ struct bng_re_res {
 	struct bng_re_sgid_tbl		sgid_tbl;
 	/* PD ids, 0 .. dattr->max_pd - 1 */
 	struct ida			pd_ida;
+	struct bng_re_reftbls		reftbl;
 	struct bng_re_rcfw		*rcfw;
+};
+
+struct bng_re_ctx {
+	u32				qpc_count;
+	u32				mrw_count;
+	u32				srqc_count;
+	u32				cq_count;
+	struct bng_re_stats		stats;
+};
+
+struct bng_re_q {
+	struct bng_re_hwq		hwq;
+	struct bng_re_swq		*swq;
+	struct bng_re_db_info		dbinfo;
+	struct bng_re_sg_info		sg_info;
+	u32				max_wqe;
+	u32				max_sw_wqe;
+	u16				wqe_size;
+	u16				q_full_delta;
+	u16				max_sge;
+	u32				psn;
+	bool				condition;
+	bool				single;
+	bool				send_phantom;
+	u32				phantom_wqe_cnt;
+	u32				phantom_cqe_cnt;
+	u32				next_cq_cons;
+	bool				flushed;
+	u32				swq_start;
+	u32				swq_last;
 };
 
 #define to_bng_re_res(ptr, member)	container_of(ptr, struct bng_re_res, member)
@@ -415,6 +476,32 @@ static inline int bng_ext_stats_supported(struct bng_re_chip_ctx *ctx, u16 flags
 	return _is_ext_stats_supported(flags);
 }
 
+static inline bool _is_optimize_modify_qp_supported(u16 dev_cap_ext_flags2)
+{
+	return dev_cap_ext_flags2 &
+	       CREQ_QUERY_FUNC_RESP_SB_OPTIMIZE_MODIFY_QP_SUPPORTED;
+}
+
+static inline bool _is_min_rnr_in_rtr_rts_mandatory(u16 dev_cap_ext_flags2)
+{
+	return !!(dev_cap_ext_flags2 &
+		  CREQ_QUERY_FUNC_RESP_SB_MIN_RNR_RTR_RTS_OPT_SUPPORTED);
+}
+
+#define GET_REFTBL_INDEX(id, tbl) ((id) % (((tbl)->max) - 1))
+static inline u32 map_qp_id_to_reftbl_indx(u32 qid, struct bng_re_reftbl *tbl)
+{
+	return (qid == 1) ? tbl->max : GET_REFTBL_INDEX(qid, tbl);
+}
+
+static inline bool _is_change_udp_src_port_wqe_supported(u16 flags)
+{
+	return !!(flags &
+			CREQ_QUERY_FUNC_RESP_SB_CHANGE_UDP_SRC_PORT_WQE_SUPPORTED);
+}
+
+#define BNG_RE_UDP_SP_WQE(a) _is_change_udp_src_port_wqe_supported((a))
+
 void bng_re_free_hwq(struct bng_re_res *res,
 		     struct bng_re_hwq *hwq);
 
@@ -437,4 +524,5 @@ int bng_re_alloc_dpi(struct bng_re_res *res,
 		     void *app, enum bng_re_dpi_type type);
 int bng_re_dealloc_dpi(struct bng_re_res *res,
 		       struct bng_re_dpi *dpi);
+bool bng_re_init_fw_state_rtr_enabled(struct bng_re_chip_ctx *chip_ctx);
 #endif

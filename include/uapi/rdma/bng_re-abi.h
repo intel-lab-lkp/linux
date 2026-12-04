@@ -17,11 +17,17 @@ enum {
 	BNG_RE_UCNTX_CMASK_POW2_DISABLED = 0x02,
 	BNG_RE_UCNTX_CMASK_RSVD_WQE_DISABLED = 0x04,
 	BNG_RE_UCNTX_CMASK_INTERNAL_QUEUE_MEMORY = 0x08,
+	BNG_RE_UCNTX_CMASK_MQP_EX_SUPPORTED = 0x10,
 };
 
 enum {
 	BNG_RE_COMP_MASK_REQ_UCNTX_POW2_SUPPORT = 0x01,
 	BNG_RE_COMP_MASK_REQ_UCNTX_RSVD_WQE = 0x02,
+};
+
+/* comp_mask bits of struct bng_re_modify_qp_ex_req */
+enum bng_re_modify_ex_mask {
+	BNG_RE_MQP_REQ_BUFF_CNT           = 0x1UL,
 };
 
 struct bng_re_uctx_req {
@@ -76,6 +82,29 @@ struct bng_re_srq_resp {
 struct bng_re_ah_resp {
 	__u32 ah_id;
 	__u32 comp_mask;
+};
+
+struct bng_re_qp_req {
+	__aligned_u64 qpsva;
+	__aligned_u64 qprva;
+	__aligned_u64 qp_handle;
+	__aligned_u64 comp_mask;
+};
+
+struct bng_re_qp_resp {
+	__u32 qpid;
+	__u32 rsvd;
+	__aligned_u64 comp_mask;
+};
+
+struct bng_re_modify_qp_ex_req {
+	__aligned_u64 comp_mask;
+	__u32 req_buffer_count;
+	__u32 rsvd;
+};
+
+struct bng_re_modify_qp_ex_resp {
+	__aligned_u64 comp_mask;
 };
 
 #endif /* __BNG_RE_UVERBS_ABI_H__*/

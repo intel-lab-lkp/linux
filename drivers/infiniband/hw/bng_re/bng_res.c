@@ -11,6 +11,11 @@
 #include "bng_roce_hsi.h"
 #include "bng_sp.h"
 
+bool bng_re_init_fw_state_rtr_enabled(struct bng_re_chip_ctx *chip_ctx)
+{
+	return chip_ctx->modes.init_fw_state_rtr;
+}
+
 /* Stats */
 void bng_re_free_stats_ctx_mem(struct pci_dev *pdev,
 			       struct bng_re_stats *stats)
@@ -457,8 +462,58 @@ static int bng_res_alloc_dpi_tbl(struct bng_re_res *res,
 	return 0;
 }
 
+static int bng_res_alloc_reftbl(struct bng_re_reftbl *tbl, u32 max)
+{
+	tbl->max = max;
+	tbl->rec = vzalloc(sizeof(*tbl->rec) * max);
+	if (!tbl->rec)
+		return -ENOMEM;
+	spin_lock_init(&tbl->lock);
+	return 0;
+}
+
+static void bng_res_free_reftbls(struct bng_re_res *res)
+{
+	struct bng_re_reftbl *tbl;
+
+	tbl = &res->reftbl.qpref;
+	vfree(tbl->rec);
+}
+
+static int bng_res_alloc_reftbls(struct bng_re_res *res, struct bng_re_dev_attr *dattr)
+{
+	struct bng_re_reftbl *tbl;
+	u32 res_cnt;
+	int rc;
+
+	/*
+	 * Allocate one extra entry to hold QP1 info, stored at the last
+	 * entry of the table, and decrement tbl->max so that it is the
+	 * index of that entry. GET_REFTBL_INDEX() subtracts one more from
+	 * tbl->max before the modulo, so a QP id maps to an index between
+	 * 0 and tbl->max - 2. The entry at tbl->max - 1 is never used.
+	 *
+	 * The XID pool is wider than max_qp by the fast-QP metadata entries
+	 * (see bng_re_init_xid_tables()), so a QP XID can lie past max_qp. Size
+	 * the table to cover that whole range, otherwise two live QPs whose XIDs
+	 * differ by the modulus would share one entry.
+	 */
+	res_cnt = max_t(u32, BNG_RE_MAX_QPC_COUNT + 1 + BNG_RE_DEF_FAST_QPMD_ENTRIES,
+			dattr->max_qp + BNG_RE_DEF_FAST_QPMD_ENTRIES);
+	tbl = &res->reftbl.qpref;
+	res_cnt++;
+	rc = bng_res_alloc_reftbl(tbl, res_cnt);
+	if (rc)
+		return rc;
+
+	tbl->max--;
+
+	return 0;
+}
+
 void bng_res_free_tbls(struct bng_re_res *res)
 {
+	bng_res_free_reftbls(res);
 	ida_destroy(&res->pd_ida);
 	mutex_lock(&res->dpi_tbl_lock);
 	bng_res_free_dpi_tbl(&res->dpi_tbl);
@@ -469,6 +524,10 @@ void bng_res_free_tbls(struct bng_re_res *res)
 int bng_res_alloc_init_tbls(struct bng_re_res *res)
 {
 	int rc;
+
+	rc = bng_res_alloc_reftbls(res, res->dattr);
+	if (rc)
+		return rc;
 
 	ida_init(&res->pd_ida);
 
@@ -491,6 +550,7 @@ free_dpi_tbl:
 	bng_res_free_dpi_tbl(&res->dpi_tbl);
 free_pd_ida:
 	ida_destroy(&res->pd_ida);
+	bng_res_free_reftbls(res);
 
 	return rc;
 }

@@ -43,14 +43,6 @@
 #define BNG_MPC_MAX_USLEEP_POLL (15)
 #define BNG_MPC_MAX_MESSAGES_PER_POLL  (32)
 
-/*
- * Extra XIDs beyond max_qp that the QP XID pool may hand out, for the
- * fast-QP metadata entries.  The firmware reports the real count in
- * qpc_limit_info.qp_num_fast_qpmd_entries (observed 524); this is the default
- * OOB uses until the pool is sized from that value.
- */
-#define BNG_RE_DEF_FAST_QPMD_ENTRIES	512
-
 /* limit how long we wait for mpc to drain during uninit */
 #define CHECK_MPC_PENDING_MAX_SECS (40)
 
@@ -268,6 +260,37 @@ struct bng_re_qpc_limit_info {
 	u32	qp_num_fast_qpmd_entries;
 };
 
+struct bng_re_gsi_context {
+	struct	bng_re_qp *gsi_qp;
+	u8	gsi_qp_mode;
+};
+
+struct bng_re_dscp2pri {
+	u8 dscp;
+	u8 mask;
+	u8 pri;
+};
+
+struct bng_re_tc_rec {
+	u8 cos_id_roce;
+	u8 tc_roce;
+	u8 cos_id_cnp;
+	u8 tc_cnp;
+	u8 tc_def;
+	u8 cos_id_def;
+	u8 max_tc;
+	u8 roce_prio;
+	u8 cnp_prio;
+	u8 roce_dscp;
+	u8 cnp_dscp;
+	u8 prio_valid;
+	u8 dscp_valid;
+	bool ecn_enabled;
+	bool serv_type_enabled;
+	u64 cnp_dscp_bv;
+	u64 roce_dscp_bv;
+};
+
 struct bng_re_dev {
 	struct ib_device		ibdev;
 	unsigned long			flags;
@@ -304,6 +327,17 @@ struct bng_re_dev {
 	struct bng_re_dpi		dpi_privileged;
 	struct bng_re_hw_stats		stats;
 	struct workqueue_struct		*dest_ah_wq;
+	struct bng_re_gsi_context	gsi_ctx;
+	struct mutex				qp_lock;	/* protect qp list */
+	struct list_head			qp_list;
+	u8					d2p_count;
+	struct bng_re_dscp2pri			*d2p;
+	u8					p2cos[IEEE_8021QAZ_MAX_TCS];
+	u8					lossless_q_count;
+	u8					*lossless_qid;
+	union ib_gid				ugid;
+	u32					min_tx_depth;
+	struct bng_re_tc_rec			tc_rec[2];
 };
 
 #define to_bng_re_dev(ptr, member)	\

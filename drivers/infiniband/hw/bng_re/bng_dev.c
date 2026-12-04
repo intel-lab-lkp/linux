@@ -63,6 +63,10 @@ static const struct ib_device_ops bng_re_dev_ops = {
 	.modify_srq		= bng_re_modify_srq,
 	.query_srq		= bng_re_query_srq,
 	.destroy_srq		= bng_re_destroy_srq,
+	.query_qp		= bng_re_query_qp,
+	.create_qp		= bng_re_create_qp,
+	.modify_qp		= bng_re_modify_qp,
+	.destroy_qp		= bng_re_destroy_qp,
 	.alloc_hw_port_stats	= bng_re_alloc_hw_port_stats,
 	.get_hw_stats		= bng_re_ib_get_hw_stats,
 	.create_ah		= bng_re_create_ah,
@@ -73,6 +77,7 @@ static const struct ib_device_ops bng_re_dev_ops = {
 	INIT_RDMA_OBJ_SIZE(ib_srq, bng_re_srq, ib_srq),
 	INIT_RDMA_OBJ_SIZE(ib_cq, bng_re_cq, ib_cq),
 	INIT_RDMA_OBJ_SIZE(ib_pd, bng_re_pd, ib_pd),
+	INIT_RDMA_OBJ_SIZE(ib_qp, bng_re_qp, ib_qp),
 	INIT_RDMA_OBJ_SIZE(ib_ucontext, bng_re_ucontext, ib_uctx),
 };
 
@@ -96,6 +101,12 @@ static struct bng_re_dev *bng_re_dev_add(struct auxiliary_device *adev,
 
 	/* Valid for the whole lifetime of rdev, independent of table alloc */
 	mutex_init(&rdev->bng_res.dpi_tbl_lock);
+
+	/* The QP list is used as soon as the device is registered with ib-core,
+	 * since ib_mad creates the GSI QP from ib_register_device().
+	 */
+	mutex_init(&rdev->qp_lock);
+	INIT_LIST_HEAD(&rdev->qp_list);
 
 	return rdev;
 }
@@ -153,6 +164,7 @@ static int bng_re_setup_chip_ctx(struct bng_re_dev *rdev)
 		return -ENOMEM;
 	chip_ctx->chip_num = aux_dev->chip_num;
 	chip_ctx->hw_stats_size = aux_dev->hw_ring_stats_size;
+	chip_ctx->modes.init_fw_state_rtr = true;
 
 	rdev->chip_ctx = chip_ctx;
 	rdev->bng_res.cctx = rdev->chip_ctx;
@@ -645,6 +657,7 @@ static int bng_re_add_device(struct auxiliary_device *adev)
 	return 0;
 
 re_dev_dealloc:
+	mutex_destroy(&rdev->qp_lock);
 	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
 	ib_dealloc_device(&rdev->ibdev);
 exit:
@@ -655,6 +668,7 @@ static void bng_re_remove_device(struct bng_re_dev *rdev,
 				 struct auxiliary_device *aux_dev)
 {
 	bng_re_dev_uninit(rdev);
+	mutex_destroy(&rdev->qp_lock);
 	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
 	ib_dealloc_device(&rdev->ibdev);
 }
