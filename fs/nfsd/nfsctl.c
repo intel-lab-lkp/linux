@@ -3068,6 +3068,8 @@ static __net_init int nfsd_net_init(struct net *net)
 #if IS_ENABLED(CONFIG_NFS_LOCALIO)
 	spin_lock_init(&nn->local_clients_lock);
 	INIT_LIST_HEAD(&nn->local_clients);
+	spin_lock_init(&nn->localio_breakers_lock);
+	INIT_LIST_HEAD(&nn->localio_breakers);
 #endif
 	return 0;
 

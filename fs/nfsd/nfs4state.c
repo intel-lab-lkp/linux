@@ -4150,6 +4150,81 @@ find_confirmed_client(clientid_t *clid, bool sessions, struct nfsd_net *nn)
 	return find_client_in_id_table(tbl, clid, sessions);
 }
 
+#if IS_ENABLED(CONFIG_NFS_LOCALIO)
+/**
+ * nfsd4_localio_breaker_begin - say which client a LOCALIO open is for
+ * @net: network namespace of the server
+ * @clientid: client ID as the NFS client decoded it, as a big-endian hyper
+ * @b: record to fill in, valid until nfsd4_localio_breaker_end()
+ *
+ * The NFS client passes the client ID that SETCLIENTID or EXCHANGE_ID gave
+ * it. Until nfsd4_localio_breaker_end(), lease breaks from the current task
+ * spare that client's delegations, as they would for its own requests. An
+ * ID that names no client of @net spares nothing. @b goes on a list in @net,
+ * which is only looked up when a lease is broken outside an nfsd thread.
+ *
+ * Only the ID is recorded. The client isn't looked up or pinned: nfsd
+ * shutdown destroys clients while LOCALIO opens may still be in progress.
+ * A delegation pins its client, so nfsd4_localio_breaker_is() compares the
+ * ID with the client of the delegation being broken instead.
+ */
+void nfsd4_localio_breaker_begin(struct net *net, u64 clientid,
+				 struct nfsd_localio_breaker *b)
+{
+	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
+	__be64 raw = cpu_to_be64(clientid);
+
+	BUILD_BUG_ON(sizeof(b->clid) != sizeof(raw));
+	/* The clientid4 goes on the wire as the raw bytes of a clientid_t */
+	memcpy(&b->clid, &raw, sizeof(b->clid));
+	b->task = current;
+	spin_lock(&nn->localio_breakers_lock);
+	list_add(&b->list, &nn->localio_breakers);
+	spin_unlock(&nn->localio_breakers_lock);
+}
+
+/**
+ * nfsd4_localio_breaker_end - end a nfsd4_localio_breaker_begin() section
+ * @net: network namespace passed to nfsd4_localio_breaker_begin()
+ * @b: record set up by nfsd4_localio_breaker_begin()
+ */
+void nfsd4_localio_breaker_end(struct net *net, struct nfsd_localio_breaker *b)
+{
+	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
+
+	spin_lock(&nn->localio_breakers_lock);
+	list_del(&b->list);
+	spin_unlock(&nn->localio_breakers_lock);
+}
+
+/* Is the current task a LOCALIO open on behalf of @clp? */
+static bool nfsd4_localio_breaker_is(struct nfs4_client *clp)
+{
+	/* Client IDs are only unique within one server: look in @clp's net */
+	struct nfsd_net *nn = net_generic(clp->net, nfsd_net_id);
+	struct nfsd_localio_breaker *b;
+	bool ret = false;
+
+	/* The current task's own record, if any, was added by this task */
+	if (list_empty_careful(&nn->localio_breakers))
+		return false;
+	spin_lock(&nn->localio_breakers_lock);
+	list_for_each_entry(b, &nn->localio_breakers, list) {
+		if (b->task == current) {
+			ret = same_clid(&b->clid, &clp->cl_clientid);
+			break;
+		}
+	}
+	spin_unlock(&nn->localio_breakers_lock);
+	return ret;
+}
+#else
+static bool nfsd4_localio_breaker_is(struct nfs4_client *clp)
+{
+	return false;
+}
+#endif
+
 static struct nfs4_client *
 find_unconfirmed_client(clientid_t *clid, bool sessions, struct nfsd_net *nn)
 {
@@ -6551,6 +6626,9 @@ static bool nfsd_breaker_owns_lease(struct file_lease *fl)
 		return false;
 
 	rqst = nfsd_current_rqst();
+	/* Not an nfsd thread: maybe a LOCALIO open */
+	if (!rqst)
+		return nfsd4_localio_breaker_is(dl->dl_stid.sc_client);
 	if (!nfsd_v4client(rqst))
 		return false;
 	ntli = rqst->rq_private;

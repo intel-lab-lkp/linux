@@ -277,6 +277,9 @@ struct nfsd_net {
 	/* Local clients to be invalidated when net is shut down */
 	spinlock_t              local_clients_lock;
 	struct list_head	local_clients;
+	/* LOCALIO opens in progress: struct nfsd_localio_breaker */
+	spinlock_t		localio_breakers_lock;
+	struct list_head	localio_breakers;
 #endif
 	siphash_key_t		*fh_key;
 
