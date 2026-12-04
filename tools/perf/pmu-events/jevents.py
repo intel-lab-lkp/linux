@@ -8,6 +8,7 @@ import importlib
 import json
 import metric
 import os
+import re
 import sys
 from typing import (Callable, Dict, NamedTuple, Optional, Sequence, Set, TextIO,
                     Tuple)
@@ -2192,6 +2193,293 @@ def _init_worker(std_events: dict) -> None:
   global _arch_std_events
   _arch_std_events = std_events
 
+
+_SCALE_UNIT_RE = re.compile(
+    r'^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(.*)$'
+)
+_ENUM_AGGR_MODE = {
+    '1': 'PerChip',
+    '2': 'PerCore',
+}
+_ENUM_EVENT_GROUPING = {
+    '1': 'NO_GROUP_EVENTS',
+    '2': 'NO_GROUP_EVENTS_NMI',
+    '3': 'NO_GROUP_EVENTS_SMT',
+    '4': 'NO_THRESHOLD_AND_NMI',
+}
+
+
+def _encode_filename(name: str) -> str:
+  """Percent-encode '/' as '%2F' for POSIX filenames."""
+  return name.replace('/', '%2F')
+
+
+def _write_text_file(path: str, content: str) -> None:
+  """Write a single sysfs-style attribute file terminated by a newline."""
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  with open(path, 'w', encoding='utf-8') as f:
+    f.write(content)
+    if not content.endswith('\n'):
+      f.write('\n')
+
+
+def _export_event_files(events_dir: str, event: JsonEvent) -> None:
+  """Materialize a JsonEvent into <pmu>/events/<event>* files."""
+  if not event.name or not event.event:
+    return
+  enc = _encode_filename(event.name)
+  base = os.path.join(events_dir, enc)
+  if event.event.startswith(('legacy-hardware-config=', 'legacy-cache-config=')):
+    _write_text_file(base + '.legacy-terms', event.event)
+  else:
+    _write_text_file(base, event.event)
+
+  if event.unit:
+    m = _SCALE_UNIT_RE.match(event.unit)
+    if m:
+      scale_str, unit_str = m.group(1), m.group(2)
+      _write_text_file(base + '.scale', scale_str)
+      if unit_str:
+        _write_text_file(base + '.unit', unit_str)
+    else:
+      _write_text_file(base + '.scale-unit', event.unit)
+
+  if event.perpkg and event.perpkg != '0':
+    _write_text_file(base + '.per-pkg', '1')
+  if event.deprecated and event.deprecated != '0':
+    _write_text_file(base + '.deprecated', '1')
+  if event.desc:
+    _write_text_file(base + '.desc', event.desc)
+  if event.long_desc:
+    _write_text_file(base + '.long-desc', event.long_desc)
+  if event.topic:
+    _write_text_file(base + '.topic', event.topic)
+  if event.compat:
+    _write_text_file(base + '.compat', event.compat)
+  if event.retirement_latency_mean:
+    _write_text_file(base + '.retire-lat-mean', str(event.retirement_latency_mean))
+  if event.retirement_latency_min:
+    _write_text_file(base + '.retire-lat-min', str(event.retirement_latency_min))
+  if event.retirement_latency_max:
+    _write_text_file(base + '.retire-lat-max', str(event.retirement_latency_max))
+
+
+def _export_metric_files(metrics_dir: str, m: JsonEvent) -> None:
+  """Materialize a JsonEvent metric into <pmu>/metrics/<metric>* files."""
+  if not m.metric_name or m.metric_expr is None:
+    return
+  enc = _encode_filename(m.metric_name)
+  base = os.path.join(metrics_dir, enc)
+  _write_text_file(base, m.metric_expr.ToPerfJson())
+
+  if m.unit:
+    _write_text_file(base + '.scale-unit', m.unit)
+  if m.desc:
+    _write_text_file(base + '.desc', m.desc)
+  if m.long_desc:
+    _write_text_file(base + '.long-desc', m.long_desc)
+  if m.metric_group:
+    _write_text_file(base + '.group', m.metric_group)
+  if m.metricgroup_no_group:
+    _write_text_file(base + '.no-group', m.metricgroup_no_group)
+  if m.default_metricgroup_name:
+    _write_text_file(base + '.default-group', m.default_metricgroup_name)
+  if m.metric_threshold:
+    _write_text_file(base + '.threshold', m.metric_threshold)
+  if m.compat:
+    _write_text_file(base + '.compat', m.compat)
+  if m.aggr_mode and m.aggr_mode in _ENUM_AGGR_MODE:
+    _write_text_file(base + '.aggr-mode', _ENUM_AGGR_MODE[m.aggr_mode])
+  if m.event_grouping and m.event_grouping in _ENUM_EVENT_GROUPING:
+    _write_text_file(base + '.constraint', _ENUM_EVENT_GROUPING[m.event_grouping])
+  if m.default_show_events and m.default_show_events != '0':
+    _write_text_file(base + '.show-events', '1')
+
+
+def _expand_char_class(spec: str) -> list[str]:
+  """Expand a regex bracket expression body like '0-9A-F' or '56'."""
+  chars: list[str] = []
+  i = 0
+  while i < len(spec):
+    if i + 2 < len(spec) and spec[i + 1] == '-':
+      for code in range(ord(spec[i]), ord(spec[i + 2]) + 1):
+        chars.append(chr(code))
+      i += 3
+    else:
+      chars.append(spec[i])
+      i += 1
+  return chars
+
+
+def _expand_regex_fragment(pat: str) -> list[str]:
+  """Expand finite '(a|b)' alternations and '[...]' character classes."""
+  for idx, ch in enumerate(pat):
+    if ch == '(':
+      depth = 0
+      alts: list[str] = []
+      start = idx + 1
+      end_idx = -1
+      for j in range(idx, len(pat)):
+        if pat[j] == '(':
+          depth += 1
+        elif pat[j] == ')':
+          depth -= 1
+          if depth == 0:
+            alts.append(pat[start:j])
+            end_idx = j
+            break
+        elif pat[j] == '|' and depth == 1:
+          alts.append(pat[start:j])
+          start = j + 1
+      if end_idx != -1:
+        prefix = pat[:idx]
+        suffix_exp = _expand_regex_fragment(pat[end_idx + 1:])
+        out: list[str] = []
+        for alt in alts:
+          for mid in _expand_regex_fragment(alt):
+            for suf in suffix_exp:
+              out.append(prefix + mid + suf)
+        return out
+    elif ch == '[':
+      close = pat.find(']', idx + 1)
+      if close != -1:
+        prefix = pat[:idx]
+        choices = _expand_char_class(pat[idx + 1:close])
+        suffix_exp = _expand_regex_fragment(pat[close + 1:])
+        return [prefix + c + suf for c in choices for suf in suffix_exp]
+  return [pat]
+
+
+def _expand_cpuid_pattern(arch: str, pattern: str) -> Sequence[str]:
+  """Expand a mapfile.csv CPUID pattern into literal directory names."""
+  if arch == 's390':
+    m = re.match(r'^\^IBM\.([^.*]+)\.\*.*$', pattern)
+    if m:
+      return ['IBM,' + x for x in _expand_regex_fragment(m.group(1))]
+    return []
+
+  if arch == 'powerpc':
+    return _expand_regex_fragment(pattern.replace('[[:xdigit:]]{4}', '0000'))
+
+  xdigit_cls = '[0-9A-F]' if arch == 'x86' else '[0-9a-f]'
+  pat = pattern
+  if pat.endswith('-[[:xdigit:]]+'):
+    pat = pat[:-len('-[[:xdigit:]]+')]
+  elif pat.endswith('-0x[[:xdigit:]]+'):
+    pat = pat[:-len('-0x[[:xdigit:]]+')]
+  elif pat.endswith('[[:xdigit:]]+'):
+    pat = pat[:-len('[[:xdigit:]]+')] + f'({xdigit_cls}|)'
+  pat = pat.replace('[[:xdigit:]]', xdigit_cls)
+  return [c for c in _expand_regex_fragment(pat) if '/' not in c]
+
+
+def _is_literal_compat(compat: str) -> bool:
+  """Return True if compat is a plain PMU identifier without regex operators."""
+  return bool(compat) and '/' not in compat and not any(
+      ch in compat for ch in '*+?[]()|^$\\'
+  )
+
+
+def _ensure_rel_symlink(link_path: str, target_dir: str) -> None:
+  """Create a relative POSIX symlink link_path -> target_dir if absent."""
+  if os.path.lexists(link_path) or not os.path.isdir(target_dir):
+    return
+  os.makedirs(os.path.dirname(link_path), exist_ok=True)
+  rel_target = os.path.relpath(target_dir, os.path.dirname(link_path))
+  os.symlink(rel_target, link_path)
+
+
+def _export_arch_tree(
+    output_dir: str,
+    arch: str,
+    sys_compat_targets: Dict[str, Set[str]],
+    ftw_fn: Callable[[str, Sequence[str], Callable[[Sequence[str], os.DirEntry], None]], None],
+) -> None:
+  """Export a single architecture subtree and its CPUID symlinks."""
+  assert _args is not None
+  arch_path = f'{_args.starting_dir}/{arch}'
+  seen_metrics: Set[Tuple[str, str, str]] = set()
+
+  def export_item(parents: Sequence[str], item: os.DirEntry) -> None:
+    level = len(parents)
+    if level == 0 or level > 4 or not item.is_file() or not item.name.endswith('.json'):
+      return
+
+    target_root = (
+        output_dir
+        if arch == 'common'
+        else os.path.join(output_dir, 'models', arch, *parents)
+    )
+
+    if item.name.endswith('metricgroups.json'):
+      with open(item.path, encoding='utf-8') as f:
+        mgroups = json.load(f)
+      for mgroup, gdesc in mgroups.items():
+        enc_group = _encode_filename(mgroup)
+        _write_text_file(
+            os.path.join(target_root, 'metricgroups', enc_group + '.desc'),
+            gdesc,
+        )
+      return
+
+    is_sys = 'sys' in parents
+    topic = get_topic(item.name)
+    for ev in read_json_events(item.path, topic):
+      if ev.name:
+        _export_event_files(os.path.join(target_root, ev.pmu, 'events'), ev)
+        if is_sys and ev.compat and _is_literal_compat(ev.compat):
+          sys_compat_targets[ev.compat].add(target_root)
+      metric_key = (target_root, ev.pmu, ev.metric_name or '')
+      if ev.metric_name and metric_key not in seen_metrics:
+        seen_metrics.add(metric_key)
+        _export_metric_files(os.path.join(target_root, ev.pmu, 'metrics'), ev)
+        if is_sys and ev.compat and _is_literal_compat(ev.compat):
+          sys_compat_targets[ev.compat].add(target_root)
+
+  ftw_fn(arch_path, [], export_item)
+
+  if arch == 'test':
+    _ensure_rel_symlink(
+        os.path.join(output_dir, 'cpus', 'testcpu'),
+        os.path.join(output_dir, 'models', 'test', 'test_soc', 'cpu'),
+    )
+  elif arch != 'common':
+    mapfile = os.path.join(arch_path, 'mapfile.csv')
+    if os.path.isfile(mapfile):
+      with open(mapfile, encoding='utf-8') as csvfile:
+        for row in csv.reader(csvfile):
+          if not row or row[0].startswith('#') or row[0] == 'Family-model':
+            continue
+          model_rel = row[2].strip('/')
+          target_dir = os.path.join(
+              output_dir, 'models', arch, *model_rel.split('/')
+          )
+          if not os.path.isdir(target_dir):
+            continue
+          for cpuid in _expand_cpuid_pattern(arch, row[0]):
+            _ensure_rel_symlink(
+                os.path.join(output_dir, 'cpus', cpuid), target_dir
+            )
+
+
+def _export_directory_tree(
+    output_dir: str,
+    archs: Sequence[str],
+    ftw_fn: Callable[[str, Sequence[str], Callable[[Sequence[str], os.DirEntry], None]], None],
+) -> None:
+  """Materialize JSON events/metrics into a regex-free sysfs-style tree."""
+  os.makedirs(output_dir, exist_ok=True)
+  sys_compat_targets: Dict[str, Set[str]] = collections.defaultdict(set)
+
+  for arch in archs:
+    _export_arch_tree(output_dir, arch, sys_compat_targets, ftw_fn)
+
+  for compat, targets in sorted(sys_compat_targets.items()):
+    if len(targets) == 1:
+      _ensure_rel_symlink(
+          os.path.join(output_dir, 'sys', compat), next(iter(targets))
+      )
+
 def main() -> None:
   global _args
 
@@ -2220,6 +2508,9 @@ def main() -> None:
       if item.is_dir():
         ftw(item.path, list(parents) + [item.name], action)
 
+  default_arch_dir = os.path.join(
+      os.path.dirname(os.path.abspath(__file__)), 'arch'
+  )
   ap = argparse.ArgumentParser()
   ap.add_argument(
       '--compress',
@@ -2231,20 +2522,67 @@ def main() -> None:
           'blocks indexed by (block_id << 16) | sub_offset (e.g. zlib,none)'
       ),
   )
-  ap.add_argument('arch', help='Architecture name like x86')
-  ap.add_argument('model', help='''Select a model such as skylake to
+  ap.add_argument(
+      '--output-dir',
+      default=None,
+      help='Export events and metrics as a sysfs-style directory tree instead of C code',
+  )
+  ap.add_argument('arch', nargs='?', default='all', help='Architecture name like x86')
+  ap.add_argument('model', nargs='?', help='''Select a model such as skylake to
 reduce the code size.  Normally set to "all". For architectures like
 ARM64 with an implementor/model, the model must include the implementor
 such as "arm/cortex-a34".''',
                   default='all')
   ap.add_argument(
       'starting_dir',
+      nargs='?',
+      default=default_arch_dir,
       type=dir_path,
       help='Root of tree containing architecture directories containing json files'
   )
   ap.add_argument('output_file', nargs='?', default=None)
   ap.add_argument('output_string_file', nargs='?', default=None)
   _args = ap.parse_args()
+
+  archs = []
+  for item in os.scandir(_args.starting_dir):
+    if not item.is_dir():
+      continue
+    if (
+        item.name == _args.arch
+        or _args.arch == 'all'
+        or (not _args.output_dir and item.name in ('test', 'common'))
+    ):
+      archs.append(item.name)
+
+  min_archs = 1 if _args.output_dir else 2
+  if len(archs) < min_archs and _args.arch != 'none':
+    raise IOError(f'Missing architecture directory \'{_args.arch}\'')
+
+  archs.sort()
+  import concurrent.futures
+  tasks = []
+  def collect_json(parents: Sequence[str], item: os.DirEntry) -> None:
+    if len(parents) == 0:
+      return
+    if item.is_file() and item.name.endswith('.json') and not item.name.endswith('metricgroups.json'):
+      tasks.append((item.path, get_topic(item.name)))
+
+  for arch in archs:
+    arch_path = f'{_args.starting_dir}/{arch}'
+    preprocess_arch_std_files(arch_path)
+    ftw(arch_path, [], collect_json)
+
+  with concurrent.futures.ProcessPoolExecutor(max_workers=_parallel_worker_count(len(tasks)),
+                                              initializer=_init_worker,
+                                              initargs=(_arch_std_events,)) as executor:
+    for path, topic, events in executor.map(_parallel_read_json_events, tasks):
+      _json_cache[(path, topic)] = events
+
+  if _args.output_dir:
+    _export_directory_tree(_args.output_dir, archs, ftw)
+    return
+
   if _args.output_file:
     _args.output_file = open(_args.output_file, 'w', encoding='utf-8')
   else:
@@ -2282,35 +2620,6 @@ struct pmu_table_entry {
 };
 
 """)
-  archs = []
-  for item in os.scandir(_args.starting_dir):
-    if not item.is_dir():
-      continue
-    if item.name == _args.arch or _args.arch == 'all' or item.name == 'test' or item.name == 'common':
-      archs.append(item.name)
-
-  if len(archs) < 2 and _args.arch != 'none':
-    raise IOError(f'Missing architecture directory \'{_args.arch}\'')
-
-  archs.sort()
-  import concurrent.futures
-  tasks = []
-  def collect_json(parents: Sequence[str], item: os.DirEntry) -> None:
-    if len(parents) == 0:
-      return
-    if item.is_file() and item.name.endswith('.json') and not item.name.endswith('metricgroups.json'):
-      tasks.append((item.path, get_topic(item.name)))
-
-  for arch in archs:
-    arch_path = f'{_args.starting_dir}/{arch}'
-    preprocess_arch_std_files(arch_path)
-    ftw(arch_path, [], collect_json)
-
-  with concurrent.futures.ProcessPoolExecutor(max_workers=_parallel_worker_count(len(tasks)),
-                                              initializer=_init_worker,
-                                              initargs=(_arch_std_events,)) as executor:
-    for path, topic, events in executor.map(_parallel_read_json_events, tasks):
-      _json_cache[(path, topic)] = events
 
   for arch in archs:
     arch_path = f'{_args.starting_dir}/{arch}'

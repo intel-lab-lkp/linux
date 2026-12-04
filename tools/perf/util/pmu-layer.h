@@ -439,4 +439,55 @@ int pmu_layer__load_metrics(struct perf_pmu *pmu);
 const char *pmu_layer__describe_metricgroup(struct perf_pmu *pmu,
 					    const char *group);
 
+/**
+ * pmu_layer__mkdir_p - Recursively create a directory and any missing parents.
+ * @path: Directory path to create.
+ *
+ * Return: 0 on success (including if @path already exists as a directory),
+ * or a negative errno on error.
+ */
+int pmu_layer__mkdir_p(const char *path);
+
+/**
+ * pmu_layer__export_event - Export one resolved PMU event into an overlay tree.
+ * @root_dir: Destination root directory for host-direct export.
+ * @pmu_name: Active PMU name owning @event_name.
+ * @event_name: Event name to materialize under @root_dir/<pmu>/events/.
+ *
+ * Return: 0 on success, or a negative errno on error.
+ */
+int pmu_layer__export_event(const char *root_dir, const char *pmu_name,
+			    const char *event_name);
+
+/**
+ * pmu_layer__export_metricgroup - Export one metricgroup description file.
+ * @root_dir: Destination root directory.
+ * @group: Metricgroup name.
+ * @desc: Metricgroup description text written to metricgroups/<group>.desc.
+ *
+ * Return: 0 on success, or a negative errno on error.
+ */
+int pmu_layer__export_metricgroup(const char *root_dir, const char *group,
+				  const char *desc);
+
+/**
+ * pmu_layer__export_metric - Export one resolved metric and its sidecars.
+ * @root_dir: Destination root directory.
+ * @eff_pmu: Effective PMU directory name (e.g. "cpu_core" or "default_core").
+ * @group: Optional metricgroup list string.
+ * @name: Metric name.
+ * @desc: Optional brief description.
+ * @long_desc: Optional extended description.
+ * @expr: Metric expression written to the base metric file.
+ * @threshold: Optional threshold expression.
+ * @unit: Optional scale/unit string.
+ *
+ * Return: 0 on success, or a negative errno on error.
+ */
+int pmu_layer__export_metric(const char *root_dir, const char *eff_pmu,
+			     const char *group, const char *name,
+			     const char *desc, const char *long_desc,
+			     const char *expr, const char *threshold,
+			     const char *unit);
+
 #endif /* __PMU_LAYER_H */

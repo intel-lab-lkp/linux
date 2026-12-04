@@ -13,6 +13,7 @@
 #include "util/print-events.h"
 #include "util/pmus.h"
 #include "util/pmu.h"
+#include "util/pmu-layer.h"
 #include "util/debug.h"
 #include "util/metricgroup.h"
 #include "util/pfm.h"
@@ -25,9 +26,11 @@
 #include <linux/zalloc.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /**
  * struct print_state - State and configuration passed to the default_print
@@ -540,6 +543,141 @@ static bool default_skip_duplicate_pmus(void *ps)
 	return !print_state->long_desc;
 }
 
+struct export_dir_print_state {
+	struct print_state common;
+	const char *root_dir;
+	struct strlist *visited_groups;
+	bool failed;
+};
+
+static void export_dir_print_start(void *ps)
+{
+	struct export_dir_print_state *eps = ps;
+	int ret = pmu_layer__mkdir_p(eps->root_dir);
+
+	if (ret) {
+		pr_err("Failed to create export directory '%s': %s\n",
+		       eps->root_dir, strerror(-ret));
+		eps->failed = true;
+	}
+}
+
+static void export_dir_print_end(void *ps __maybe_unused) {}
+
+static void export_dir_print_event(void *ps, const char *topic,
+				   const char *pmu_name, u32 pmu_type,
+				   const char *event_name, const char *event_alias,
+				   const char *scale_unit __maybe_unused,
+				   bool deprecated,
+				   const char *event_type_desc __maybe_unused,
+				   const char *desc __maybe_unused,
+				   const char *long_desc __maybe_unused,
+				   const char *encoding_desc)
+{
+	struct export_dir_print_state *eps = ps;
+
+	if (eps->failed)
+		return;
+
+	if (deprecated && !eps->common.deprecated)
+		return;
+
+	if (eps->common.pmu_glob &&
+		(!pmu_name || !strglobmatch(pmu_name, eps->common.pmu_glob)))
+		return;
+
+	if (eps->common.exclude_abi && pmu_type < PERF_TYPE_MAX &&
+	    pmu_type != PERF_TYPE_RAW)
+		return;
+
+	if (eps->common.event_glob &&
+	    (!event_name || !strglobmatch(event_name, eps->common.event_glob)) &&
+	    (!event_alias || !strglobmatch(event_alias, eps->common.event_glob)) &&
+	    (!topic || !strglobmatch_nocase(topic, eps->common.event_glob)))
+		return;
+
+	if (!pmu_name || !event_name || !encoding_desc ||
+	    pmu_type == PERF_TYPE_TRACEPOINT)
+		return;
+
+	if (pmu_layer__export_event(eps->root_dir, pmu_name, event_name) < 0)
+		eps->failed = true;
+}
+
+static bool export_pmu_glob_matches_metric(const char *pmu_glob,
+					   const char *eff_pmu)
+{
+	struct perf_pmu *pmu = NULL;
+
+	if (!pmu_glob)
+		return true;
+	if (strglobmatch(eff_pmu, pmu_glob))
+		return true;
+	if (!strcmp(eff_pmu, "default_core") && is_pmu_core(pmu_glob))
+		return true;
+
+	while ((pmu = perf_pmus__scan_for_metrics(pmu)) != NULL) {
+		if (pmu->type == PERF_TYPE_TRACEPOINT)
+			continue;
+		if (!strglobmatch(pmu->name, pmu_glob) &&
+		    (!pmu->alias_name || !strglobmatch(pmu->alias_name, pmu_glob)))
+			continue;
+		if (!strcmp(eff_pmu, "default_core") && pmu->is_core)
+			return true;
+		if (perf_pmu__name_wildcard_match(pmu, eff_pmu))
+			return true;
+	}
+	return false;
+}
+
+static void export_dir_print_metric(void *ps, const char *group,
+				    const char *name, const char *desc,
+				    const char *long_desc, const char *expr,
+				    const char *threshold, const char *unit,
+				    const char *pmu_name)
+{
+	struct export_dir_print_state *eps = ps;
+	const char *eff_pmu = (pmu_name && pmu_name[0]) ? pmu_name : "default_core";
+	char key[NAME_MAX + MAX_PMU_NAME_LEN];
+
+	if (eps->failed)
+		return;
+
+	if (!export_pmu_glob_matches_metric(eps->common.pmu_glob, eff_pmu))
+		return;
+
+	if (eps->common.event_glob &&
+	    (!eps->common.metrics || !name ||
+	     !strglobmatch(name, eps->common.event_glob)) &&
+	    (!eps->common.metricgroups || !group ||
+	     !strglobmatch(group, eps->common.event_glob)))
+		return;
+
+	if (eps->common.metricgroups && group && group[0] &&
+	    !strlist__has_entry(eps->visited_groups, group)) {
+		const char *gdesc;
+
+		strlist__add(eps->visited_groups, group);
+		gdesc = perf_pmus__describe_metricgroup(group);
+		if (pmu_layer__export_metricgroup(eps->root_dir, group, gdesc) < 0) {
+			eps->failed = true;
+			return;
+		}
+	}
+
+	if (!eps->common.metrics || !name || !name[0])
+		return;
+
+	snprintf(key, sizeof(key), "%s/%s", eff_pmu, name);
+	if (strlist__has_entry(eps->common.visited_metrics, key))
+		return;
+	strlist__add(eps->common.visited_metrics, key);
+
+	if (pmu_layer__export_metric(eps->root_dir, eff_pmu, group, name, desc,
+				     long_desc, expr, threshold, unit) < 0)
+		eps->failed = true;
+}
+
 /*
  * Launch the interactive textual based ilist python script via 'perf script'
  * that finds the script and sets up the python environment. Arguments are
@@ -577,6 +715,11 @@ int cmd_list(int argc, const char **argv)
 			.fp = stdout,
 		},
 	};
+	struct export_dir_print_state export_ps = {
+		.common = {
+			.fp = stdout,
+		},
+	};
 	struct print_state *ps = &default_ps;
 	struct print_callbacks print_cb = {
 		.print_start = default_print_start,
@@ -588,6 +731,7 @@ int cmd_list(int argc, const char **argv)
 	const char *cputype = NULL;
 	const char *unit_name = NULL;
 	const char *output_path = NULL;
+	const char *export_dir = NULL;
 	bool json = false;
 	bool use_tui = false;
 	struct option list_options[] = {
@@ -600,6 +744,8 @@ int cmd_list(int argc, const char **argv)
 		OPT_BOOLEAN(0, "details", &default_ps.detailed,
 			    "Print information on the perf event names and expressions used internally by events."),
 		OPT_STRING('o', "output", &output_path, "file", "output file name"),
+		OPT_STRING(0, "export-dir", &export_dir, "dir",
+			   "Export events, metrics, and metricgroups to a sysfs-style directory"),
 		OPT_BOOLEAN(0, "deprecated", &default_ps.deprecated,
 			    "Print deprecated events."),
 		OPT_STRING(0, "cputype", &cputype, "cpu type",
@@ -629,22 +775,59 @@ int cmd_list(int argc, const char **argv)
 	argc = parse_options(argc, argv, list_options, list_usage,
 			     PARSE_OPT_STOP_AT_NON_OPTION);
 
+	if (export_dir && (use_tui || json || output_path)) {
+		pr_err("ERROR: --export-dir cannot be combined with --tui, --json, or --output\n");
+		return -1;
+	}
+
 	if (use_tui)
 		return list__tui(argc, argv);
 
-	if (json)
+	if (export_dir) {
+		export_ps.root_dir = export_dir;
+		export_ps.common.long_desc = default_ps.long_desc;
+		export_ps.common.deprecated = default_ps.deprecated;
+		ps = &export_ps.common;
+	} else if (json) {
 		ps = &json_ps.common;
+	}
 
 	if (output_path) {
 		ps->fp = fopen(output_path, "w");
 	}
 
-	setup_pager();
-
-	if (!default_ps.name_only)
+	if (!export_dir) {
 		setup_pager();
 
-	if (json) {
+		if (!default_ps.name_only)
+			setup_pager();
+	}
+
+	if (export_dir) {
+		print_cb = (struct print_callbacks){
+			.print_start = export_dir_print_start,
+			.print_end = export_dir_print_end,
+			.print_event = export_dir_print_event,
+			.print_metric = export_dir_print_metric,
+			.skip_duplicate_pmus = json_skip_duplicate_pmus,
+		};
+		export_ps.visited_groups = strlist__new(NULL, NULL);
+		assert(export_ps.visited_groups);
+		ps->visited_metrics = strlist__new(NULL, NULL);
+		assert(ps->visited_metrics);
+		if (unit_name)
+			ps->pmu_glob = strdup(unit_name);
+		else if (cputype) {
+			const struct perf_pmu *pmu = perf_pmus__pmu_for_pmu_filter(cputype);
+
+			if (!pmu) {
+				pr_err("ERROR: cputype is not supported!\n");
+				ret = -1;
+				goto out;
+			}
+			ps->pmu_glob = strdup(pmu->name);
+		}
+	} else if (json) {
 		print_cb = (struct print_callbacks){
 			.print_start = json_print_start,
 			.print_end = json_print_end,
@@ -673,7 +856,7 @@ int cmd_list(int argc, const char **argv)
 	print_cb.print_start(ps);
 
 	if (argc == 0) {
-		if (!unit_name) {
+		if (!unit_name || export_dir) {
 			ps->metrics = true;
 			ps->metricgroups = true;
 		}
@@ -685,16 +868,17 @@ int cmd_list(int argc, const char **argv)
 		char *s;
 
 		if (strcmp(argv[i], "tracepoint") == 0) {
-			char *old_pmu_glob = default_ps.pmu_glob;
+			char *old_pmu_glob = ps->pmu_glob;
 
-			default_ps.pmu_glob = strdup("tracepoint");
-			if (!default_ps.pmu_glob) {
+			ps->pmu_glob = strdup("tracepoint");
+			if (!ps->pmu_glob) {
+				ps->pmu_glob = old_pmu_glob;
 				ret = -1;
 				goto out;
 			}
 			perf_pmus__print_pmu_events(&print_cb, ps);
-			zfree(&default_ps.pmu_glob);
-			default_ps.pmu_glob = old_pmu_glob;
+			zfree(&ps->pmu_glob);
+			ps->pmu_glob = old_pmu_glob;
 		} else if (strcmp(argv[i], "hw") == 0 ||
 			   strcmp(argv[i], "hardware") == 0) {
 			char *old_event_glob = ps->event_glob;
@@ -780,6 +964,8 @@ int cmd_list(int argc, const char **argv)
 			zfree(&ps->event_glob);
 			ps->event_glob = old_event_glob;
 		} else {
+			char *old_event_glob = ps->event_glob;
+
 			if (asprintf(&s, "*%s*", argv[i]) < 0) {
 				printf("Critical: Not enough memory! Trying to continue...\n");
 				continue;
@@ -791,15 +977,19 @@ int cmd_list(int argc, const char **argv)
 			ps->metricgroups = true;
 			metricgroup__print(&print_cb, ps);
 			free(s);
+			ps->event_glob = old_event_glob;
 		}
 	}
 
 out:
 	print_cb.print_end(ps);
+	if (export_dir && export_ps.failed)
+		ret = -1;
 	free(ps->pmu_glob);
 	free(ps->last_topic);
 	free(ps->last_metricgroups);
 	strlist__delete(ps->visited_metrics);
+	strlist__delete(export_ps.visited_groups);
 	if (output_path)
 		fclose(ps->fp);
 

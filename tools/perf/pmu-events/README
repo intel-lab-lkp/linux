@@ -150,3 +150,22 @@ where:
 
 	i.e the three CPU models use the JSON files (i.e PMU events) listed
 	in the directory 'tools/perf/pmu-events/arch/x86/silvermont'.
+
+Sysfs-style directory export (--output-dir)
+===========================================
+
+Instead of generating C tables, 'jevents.py --output-dir <dir>' can export
+JSON events, metrics, and metricgroup descriptions directly into a sysfs-style
+directory tree suitable for layering via 'pmu-events.dir' in '~/.perfconfig'
+(see perf-config(1) and perf-list(1)):
+
+	$ python3 tools/perf/pmu-events/jevents.py --output-dir /tmp/pmu-events x86 skylake
+	$ python3 tools/perf/pmu-events/jevents.py --output-dir /opt/pmu-events x86 all
+
+Canonical model directories are written under '<dir>/models/<arch>/<model>/'
+and 'mapfile.csv' CPUID patterns and uncore 'Compat' identifiers are expanded
+into relative POSIX symlinks under '<dir>/cpus/<cpuid>' and '<dir>/sys/<id>',
+so no 'mapfile.csv' is needed at runtime:
+
+	$ perf config pmu-events.dir=/opt/pmu-events
+	$ perf list

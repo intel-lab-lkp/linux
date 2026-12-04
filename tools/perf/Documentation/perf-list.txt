@@ -52,6 +52,14 @@ Output in JSON format.
 --output=::
 	Output file name. By default output is written to stdout.
 
+--export-dir=::
+	Materialize matching PMU events (`<dir>/<pmu>/events/`), metrics
+	(`<dir>/<pmu>/metrics/`), and metricgroup descriptions
+	(`<dir>/metricgroups/`) into a sysfs-style directory tree suitable for
+	layering via `pmu-events.dir` in linkperf:perf-config[1], for example
+	`perf list --export-dir ~/.perf-events metric metricgroup`. See
+	<<EXPORTING_EVENTS, EXPORTING AND OVERLAYING EVENTS>>.
+
 --tui::
 Rather than printing the events, interactively browse the PMUs, events and
 metrics in the terminal using the 'ilist' python script (see
@@ -364,6 +372,27 @@ other events in the group.
 However, in the case AUX area events (e.g. Intel PT or CoreSight), the AUX
 area event must be the leader, so then the second event samples, not the first.
 
+[[EXPORTING_EVENTS]]
+EXPORTING AND OVERLAYING EVENTS
+-------------------------------
+
+Matching PMU events, metrics, and metricgroups on the current system can be
+materialized as a sysfs-style directory tree using '--export-dir', edited or
+extended in place, and layered back over the inbuilt tables and sysfs via
+'pmu-events.dir' (see linkperf:perf-config[1]):
+
+  perf list --export-dir ~/.perf-events sw metric metricgroup
+  printf 'Custom wall-clock duration\n' > ~/.perf-events/tool/events/duration_time.desc
+  perf config pmu-events.dir=~/.perf-events
+  perf list sw
+
+Architecture JSON definitions from the kernel source tree can also be exported
+directly into a self-contained directory tree (with literal 'cpus/<cpuid>' and
+'sys/<id>' symlinks and no 'mapfile.csv') using 'jevents.py --output-dir':
+
+  python3 tools/perf/pmu-events/jevents.py --output-dir /opt/pmu-events x86 all
+  perf config pmu-events.dir=~/.perf-events:/opt/pmu-events
+
 OPTIONS
 -------
 
@@ -408,6 +437,6 @@ include::intel-acr.txt[]
 SEE ALSO
 --------
 linkperf:perf-stat[1], linkperf:perf-top[1],
-linkperf:perf-record[1],
+linkperf:perf-record[1], linkperf:perf-config[1],
 http://www.intel.com/sdm/[Intel® 64 and IA-32 Architectures Software Developer's Manual Volume 3B: System Programming Guide],
 https://bugzilla.kernel.org/show_bug.cgi?id=206537[AMD Processor Programming Reference (PPR)]

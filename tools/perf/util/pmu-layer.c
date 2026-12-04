@@ -2693,3 +2693,475 @@ const char *pmu_layer__describe_metricgroup(struct perf_pmu *pmu,
 	perf_pmu_free_metricgroup(old_mg);
 	return mg->desc;
 }
+
+int pmu_layer__mkdir_p(const char *path)
+{
+	char tmp[PATH_MAX];
+	size_t len;
+
+	if (!path || !path[0])
+		return -EINVAL;
+
+	len = strlen(path);
+	if (len >= sizeof(tmp))
+		return -ENAMETOOLONG;
+
+	memcpy(tmp, path, len + 1);
+	while (len > 1 && tmp[len - 1] == '/')
+		tmp[--len] = '\0';
+
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p != '/')
+			continue;
+		*p = '\0';
+		if (mkdir(tmp, 0755) < 0 && errno != EEXIST)
+			return -errno;
+		*p = '/';
+	}
+	if (mkdir(tmp, 0755) < 0) {
+		struct stat st;
+
+		if (errno != EEXIST || stat(tmp, &st) < 0 || !S_ISDIR(st.st_mode))
+			return -errno;
+	}
+	return 0;
+}
+
+static int export_write_str_at(int dirfd, const char *filename, const char *content)
+{
+	size_t len = strlen(content);
+	size_t off = 0;
+	int fd;
+
+	fd = openat(dirfd, filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return -errno;
+
+	while (off < len) {
+		ssize_t n = write(fd, content + off, len - off);
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return -errno;
+		}
+		off += (size_t)n;
+	}
+	for (;;) {
+		ssize_t n = write(fd, "\n", 1);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n != 1) {
+			int err = errno ? -errno : -EIO;
+
+			close(fd);
+			return err;
+		}
+		break;
+	}
+	close(fd);
+	return 0;
+}
+
+static int export_write_sidecar(int dirfd, const char *enc_base,
+				const char *suffix, const char *content)
+{
+	char filename[NAME_MAX + 32];
+	int n;
+
+	if (!content)
+		return 0;
+
+	n = snprintf(filename, sizeof(filename), "%s%s", enc_base, suffix);
+	if (n < 0 || (size_t)n >= sizeof(filename))
+		return -ENAMETOOLONG;
+
+	return export_write_str_at(dirfd, filename, content);
+}
+
+static struct perf_pmu_alias *export_lookup_cached_alias(struct perf_pmu *pmu,
+							 const char *name)
+{
+	struct perf_pmu_alias *alias = NULL;
+
+	if (!pmu || !name || !pmu->aliases)
+		return NULL;
+	if (hashmap__find(pmu->aliases, name, &alias))
+		return alias->terms ? alias : NULL;
+	return NULL;
+}
+
+static struct perf_pmu_alias *export_find_alias(struct perf_pmu *pmu,
+						const char *event_name)
+{
+	struct perf_pmu_alias *alias;
+	const char *slash, *end, *comma;
+	char buf[NAME_MAX];
+	size_t len;
+
+	alias = export_lookup_cached_alias(pmu, event_name);
+	if (alias)
+		return alias;
+
+	slash = strchr(event_name, '/');
+	if (!slash)
+		return NULL;
+	slash++;
+	end = strrchr(slash, '/');
+	if (!end || end <= slash)
+		return NULL;
+
+	len = (size_t)(end - slash);
+	if (len < sizeof(buf)) {
+		memcpy(buf, slash, len);
+		buf[len] = '\0';
+		alias = export_lookup_cached_alias(pmu, buf);
+		if (alias)
+			return alias;
+	}
+
+	comma = memchr(slash, ',', len);
+	if (comma && comma > slash) {
+		len = (size_t)(comma - slash);
+		if (len < sizeof(buf)) {
+			memcpy(buf, slash, len);
+			buf[len] = '\0';
+			alias = export_lookup_cached_alias(pmu, buf);
+			if (alias)
+				return alias;
+		}
+	}
+	return NULL;
+}
+
+static struct perf_pmu_alias *export_find_pmu_and_alias(const char *pmu_name,
+							const char *event_name,
+							struct perf_pmu **out_pmu)
+{
+	struct perf_pmu *pmu = perf_pmus__find(pmu_name);
+	struct perf_pmu *fallback_pmu = NULL;
+	struct perf_pmu_alias *fallback_alias = NULL;
+	struct perf_pmu_alias *alias;
+
+	if (pmu) {
+		enum pmu_kind kind = perf_pmu__kind(pmu);
+
+		if (kind != PERF_PMU_KIND_DRM && kind != PERF_PMU_KIND_HWMON) {
+			alias = export_find_alias(pmu, event_name);
+			if (alias && alias->name && alias->terms) {
+				const char *alias_pmu =
+					(alias->pmu_name && alias->pmu_name[0])
+					? alias->pmu_name : pmu->name;
+
+				if (!strcmp(alias_pmu, pmu_name)) {
+					*out_pmu = pmu;
+					return alias;
+				}
+				fallback_pmu = pmu;
+				fallback_alias = alias;
+			}
+		}
+		pmu = NULL;
+	}
+
+	while ((pmu = perf_pmus__scan(pmu)) != NULL) {
+		enum pmu_kind kind = perf_pmu__kind(pmu);
+		const char *alias_pmu;
+
+		if (kind == PERF_PMU_KIND_DRM || kind == PERF_PMU_KIND_HWMON)
+			continue;
+		if (!perf_pmu__name_wildcard_match(pmu, pmu_name) &&
+		    !perf_pmu__wildcard_match(pmu, pmu_name))
+			continue;
+		alias = export_find_alias(pmu, event_name);
+		if (!alias || !alias->name || !alias->terms)
+			continue;
+		alias_pmu = (alias->pmu_name && alias->pmu_name[0])
+			? alias->pmu_name : pmu->name;
+		if (!strcmp(alias_pmu, pmu_name)) {
+			*out_pmu = pmu;
+			return alias;
+		}
+		if (!fallback_alias) {
+			fallback_pmu = pmu;
+			fallback_alias = alias;
+		}
+	}
+	if (fallback_alias) {
+		*out_pmu = fallback_pmu;
+		return fallback_alias;
+	}
+	return NULL;
+}
+
+int pmu_layer__export_event(const char *root_dir, const char *pmu_name,
+			    const char *event_name)
+{
+	struct perf_pmu *pmu = NULL;
+	struct perf_pmu_alias *alias;
+	const char *target_pmu;
+	char dir_path[PATH_MAX];
+	char enc_name[NAME_MAX];
+	char num_buf[64];
+	int events_fd, n, ret = 0;
+
+	alias = export_find_pmu_and_alias(pmu_name, event_name, &pmu);
+	if (!alias)
+		return 0;
+
+	if (pmu_layer__encode_filename(alias->name, enc_name, sizeof(enc_name)) != 0)
+		return 0;
+
+	target_pmu = (alias->pmu_name && alias->pmu_name[0]) ? alias->pmu_name : pmu->name;
+	n = snprintf(dir_path, sizeof(dir_path), "%s/%s/events", root_dir, target_pmu);
+	if (n < 0 || (size_t)n >= sizeof(dir_path))
+		return -ENAMETOOLONG;
+
+	ret = pmu_layer__mkdir_p(dir_path);
+	if (ret < 0)
+		return ret;
+
+	events_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+	if (events_fd < 0)
+		return -errno;
+
+	if (!strncmp(alias->terms, "legacy-hardware-config=", 23) ||
+	    !strncmp(alias->terms, "legacy-cache-config=", 20)) {
+		ret = export_write_sidecar(events_fd, enc_name, ".legacy-terms",
+					   alias->terms);
+	} else {
+		ret = export_write_sidecar(events_fd, enc_name, "", alias->terms);
+		if (!ret && alias->legacy_terms && alias->legacy_terms[0])
+			ret = export_write_sidecar(events_fd, enc_name,
+						   ".legacy-terms",
+						   alias->legacy_terms);
+	}
+	if (!ret && (alias->has_unit || alias->unit[0] != '\0'))
+		ret = export_write_sidecar(events_fd, enc_name, ".unit", alias->unit);
+	if (!ret && (alias->has_scale || alias->scale != 1.0)) {
+		snprintf(num_buf, sizeof(num_buf), "%.17g", alias->scale);
+		ret = export_write_sidecar(events_fd, enc_name, ".scale", num_buf);
+	}
+	if (!ret && (alias->has_per_pkg || alias->per_pkg))
+		ret = export_write_sidecar(events_fd, enc_name, ".per-pkg",
+					   alias->per_pkg ? "1" : "0");
+	if (!ret && (alias->has_snapshot || alias->snapshot))
+		ret = export_write_sidecar(events_fd, enc_name, ".snapshot",
+					   alias->snapshot ? "1" : "0");
+	if (!ret && (alias->has_deprecated || alias->deprecated))
+		ret = export_write_sidecar(events_fd, enc_name, ".deprecated",
+					   alias->deprecated ? "1" : "0");
+	if (!ret && alias->desc && alias->desc[0])
+		ret = export_write_sidecar(events_fd, enc_name, ".desc", alias->desc);
+	if (!ret && alias->long_desc && alias->long_desc[0])
+		ret = export_write_sidecar(events_fd, enc_name, ".long-desc",
+					   alias->long_desc);
+	if (!ret && alias->topic && alias->topic[0])
+		ret = export_write_sidecar(events_fd, enc_name, ".topic", alias->topic);
+	if (!ret && alias->compat && alias->compat[0])
+		ret = export_write_sidecar(events_fd, enc_name, ".compat", alias->compat);
+	if (!ret && alias->has_retire_lat_mean) {
+		snprintf(num_buf, sizeof(num_buf), "%.17g",
+			 alias->retirement_latency_mean);
+		ret = export_write_sidecar(events_fd, enc_name, ".retire-lat-mean",
+					   num_buf);
+	}
+	if (!ret && alias->has_retire_lat_min) {
+		snprintf(num_buf, sizeof(num_buf), "%.17g",
+			 alias->retirement_latency_min);
+		ret = export_write_sidecar(events_fd, enc_name, ".retire-lat-min",
+					   num_buf);
+	}
+	if (!ret && alias->has_retire_lat_max) {
+		snprintf(num_buf, sizeof(num_buf), "%.17g",
+			 alias->retirement_latency_max);
+		ret = export_write_sidecar(events_fd, enc_name, ".retire-lat-max",
+					   num_buf);
+	}
+
+	close(events_fd);
+	return ret;
+}
+
+static const char *export_aggr_mode_str(enum aggr_mode_class mode)
+{
+	switch (mode) {
+	case PerChip:
+		return "PerChip";
+	case PerCore:
+		return "PerCore";
+	default:
+		return NULL;
+	}
+}
+
+static const char *export_constraint_str(enum metric_event_groups grouping)
+{
+	switch (grouping) {
+	case MetricNoGroupEvents:
+		return "NO_GROUP_EVENTS";
+	case MetricNoGroupEventsNmi:
+		return "NO_GROUP_EVENTS_NMI";
+	case MetricNoGroupEventsSmt:
+		return "NO_GROUP_EVENTS_SMT";
+	case MetricNoGroupEventsThresholdAndNmi:
+		return "NO_THRESHOLD_AND_NMI";
+	case MetricGroupEvents:
+	default:
+		return NULL;
+	}
+}
+
+static const struct perf_pmu_metric *
+export_find_pmu_metric(const char *eff_pmu, const char *name,
+		       const char *expr, const char *threshold)
+{
+	struct perf_pmu *pmu = NULL;
+	const struct perf_pmu_metric *fallback = NULL;
+
+	while ((pmu = perf_pmus__scan_for_metrics(pmu)) != NULL) {
+		const struct perf_pmu_metric *m;
+		const char *m_pmu;
+
+		if (pmu->type == PERF_TYPE_TRACEPOINT)
+			continue;
+
+		m = pmu_layer__find_metric(pmu, name);
+		if (!m)
+			continue;
+
+		m_pmu = (m->pmu && m->pmu[0]) ? m->pmu : "default_core";
+		if (strcmp(m_pmu, eff_pmu) != 0)
+			continue;
+
+		if (!strcmp(m->metric_expr ?: "", expr ?: "") &&
+		    !strcmp(m->metric_threshold ?: "", threshold ?: ""))
+			return m;
+
+		if (!fallback)
+			fallback = m;
+	}
+	return fallback;
+}
+
+int pmu_layer__export_metricgroup(const char *root_dir, const char *group,
+				  const char *desc)
+{
+	char dir_path[PATH_MAX];
+	char enc_name[NAME_MAX];
+	int fd, n, ret;
+
+	if (!desc || !desc[0] ||
+	    pmu_layer__encode_filename(group, enc_name, sizeof(enc_name)) != 0)
+		return 0;
+
+	n = snprintf(dir_path, sizeof(dir_path), "%s/metricgroups", root_dir);
+	if (n < 0 || (size_t)n >= sizeof(dir_path))
+		return -ENAMETOOLONG;
+
+	ret = pmu_layer__mkdir_p(dir_path);
+	if (ret < 0)
+		return ret;
+
+	fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return -errno;
+
+	ret = export_write_sidecar(fd, enc_name, ".desc", desc);
+	close(fd);
+	return ret;
+}
+
+int pmu_layer__export_metric(const char *root_dir, const char *eff_pmu,
+			     const char *group, const char *name,
+			     const char *desc, const char *long_desc,
+			     const char *expr, const char *threshold,
+			     const char *unit)
+{
+	const struct perf_pmu_metric *m;
+	char dir_path[PATH_MAX];
+	char enc_name[NAME_MAX];
+	int fd, n, ret;
+
+	if (pmu_layer__encode_filename(name, enc_name, sizeof(enc_name)) != 0)
+		return 0;
+
+	m = export_find_pmu_metric(eff_pmu, name, expr, threshold);
+
+	n = snprintf(dir_path, sizeof(dir_path), "%s/%s/metrics", root_dir, eff_pmu);
+	if (n < 0 || (size_t)n >= sizeof(dir_path))
+		return -ENAMETOOLONG;
+
+	ret = pmu_layer__mkdir_p(dir_path);
+	if (ret < 0)
+		return ret;
+
+	fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return -errno;
+
+	if (m) {
+		ret = export_write_sidecar(fd, enc_name, "",
+					   m->metric_expr ?: expr);
+		if (!ret && m->unit && m->unit[0])
+			ret = export_write_sidecar(fd, enc_name, ".scale-unit",
+						   m->unit);
+		if (!ret && m->desc && m->desc[0])
+			ret = export_write_sidecar(fd, enc_name, ".desc", m->desc);
+		if (!ret && m->long_desc && m->long_desc[0])
+			ret = export_write_sidecar(fd, enc_name, ".long-desc",
+						   m->long_desc);
+		if (!ret && m->metric_group && m->metric_group[0])
+			ret = export_write_sidecar(fd, enc_name, ".group",
+						   m->metric_group);
+		if (!ret && m->metricgroup_no_group && m->metricgroup_no_group[0])
+			ret = export_write_sidecar(fd, enc_name, ".no-group",
+						   m->metricgroup_no_group);
+		if (!ret && m->default_metricgroup_name &&
+		    m->default_metricgroup_name[0])
+			ret = export_write_sidecar(fd, enc_name, ".default-group",
+						   m->default_metricgroup_name);
+		if (!ret && m->metric_threshold && m->metric_threshold[0])
+			ret = export_write_sidecar(fd, enc_name, ".threshold",
+						   m->metric_threshold);
+		if (!ret && m->compat && m->compat[0])
+			ret = export_write_sidecar(fd, enc_name, ".compat",
+						   m->compat);
+		if (!ret && m->has_aggr_mode) {
+			const char *aggr = export_aggr_mode_str(m->aggr_mode);
+
+			if (aggr)
+				ret = export_write_sidecar(fd, enc_name,
+							   ".aggr-mode", aggr);
+		}
+		if (!ret && m->has_event_grouping) {
+			const char *cstr = export_constraint_str(m->event_grouping);
+
+			if (cstr)
+				ret = export_write_sidecar(fd, enc_name,
+							   ".constraint", cstr);
+		}
+		if (!ret && m->has_default_show_events)
+			ret = export_write_sidecar(fd, enc_name, ".show-events",
+						   m->default_show_events ? "1" : "0");
+	} else {
+		ret = export_write_sidecar(fd, enc_name, "", expr);
+		if (!ret && unit && unit[0])
+			ret = export_write_sidecar(fd, enc_name, ".scale-unit", unit);
+		if (!ret && desc && desc[0])
+			ret = export_write_sidecar(fd, enc_name, ".desc", desc);
+		if (!ret && long_desc && long_desc[0])
+			ret = export_write_sidecar(fd, enc_name, ".long-desc",
+						   long_desc);
+		if (!ret && group && group[0])
+			ret = export_write_sidecar(fd, enc_name, ".group", group);
+		if (!ret && threshold && threshold[0])
+			ret = export_write_sidecar(fd, enc_name, ".threshold",
+						   threshold);
+	}
+
+	close(fd);
+	return ret;
+}

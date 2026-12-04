@@ -210,6 +210,18 @@ static int mep_cmp(struct rb_node *rb_node, const void *entry)
 	return strcmp(a->metric_name, b->metric_name);
 }
 
+static int mep_cmp_pmu(struct rb_node *rb_node, const void *entry)
+{
+	struct mep *a = container_of(rb_node, struct mep, nd);
+	struct mep *b = (struct mep *)entry;
+	int ret = mep_cmp(rb_node, entry);
+
+	if (ret)
+		return ret;
+
+	return strcmp(a->pmu_name ?: "", b->pmu_name ?: "");
+}
+
 static struct rb_node *mep_new(struct rblist *rl __maybe_unused, const void *entry)
 {
 	struct mep *me = malloc(sizeof(struct mep));
@@ -231,19 +243,26 @@ static void mep_delete(struct rblist *rl __maybe_unused,
 }
 
 static struct mep *mep_lookup(struct rblist *groups, const char *metric_group,
-			      const char *metric_name)
+			      const char *metric_name, const char *pmu_name)
 {
 	struct rb_node *nd;
 	struct mep me = {
 		.metric_group = strdup(metric_group),
 		.metric_name = metric_name,
+		.pmu_name = pmu_name,
 	};
+
+	if (!me.metric_group)
+		return NULL;
 	nd = rblist__find(groups, &me);
 	if (nd) {
 		free(me.metric_group);
 		return container_of(nd, struct mep, nd);
 	}
-	rblist__add_node(groups, &me);
+	if (rblist__add_node(groups, &me)) {
+		free(me.metric_group);
+		return NULL;
+	}
 	nd = rblist__find(groups, &me);
 	if (nd)
 		return container_of(nd, struct mep, nd);
@@ -267,9 +286,9 @@ static int metricgroup__add_to_mep_groups_callback(const struct pmu_metric *pm,
 
 		g = skip_spaces(g);
 		if (strlen(g))
-			me = mep_lookup(groups, g, pm->metric_name);
+			me = mep_lookup(groups, g, pm->metric_name, pm->pmu);
 		else
-			me = mep_lookup(groups, pm->metric_name, pm->metric_name);
+			me = mep_lookup(groups, pm->metric_name, pm->metric_name, pm->pmu);
 
 		if (me) {
 			me->metric_desc = pm->desc;
@@ -292,7 +311,7 @@ void metricgroup__print(const struct print_callbacks *print_cb, void *print_stat
 
 	rblist__init(&groups);
 	groups.node_new = mep_new;
-	groups.node_cmp = mep_cmp;
+	groups.node_cmp = print_cb->skip_duplicate_pmus(print_state) ? mep_cmp : mep_cmp_pmu;
 	groups.node_delete = mep_delete;
 
 	metricgroup__for_each_metric(/*table=*/NULL,

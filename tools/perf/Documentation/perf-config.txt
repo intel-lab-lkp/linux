@@ -300,6 +300,14 @@ For example, to layer local overrides ahead of a shared directory in
 		$ printf 'instructions / cpu-cycles\n' > ~/.perf-events/local/default_core/metrics/my_ipc
 		$ printf 'Custom instructions per cycle\n' > ~/.perf-events/local/default_core/metrics/my_ipc.desc
 		$ perf stat -M my_ipc true
++
+Overlay directories can also be populated from the current system using
+`perf list --export-dir` (see linkperf:perf-list[1]) or from JSON event trees
+using `jevents.py --output-dir`:
+
+		$ perf list --export-dir ~/.perf-events/local metric metricgroup
+		$ python3 tools/perf/pmu-events/jevents.py --output-dir /opt/pmu-events x86 all
+		$ perf config pmu-events.dir=~/.perf-events/local:/opt/pmu-events
 
 annotate.*::
 	These are in control of addresses, jump function, source code
