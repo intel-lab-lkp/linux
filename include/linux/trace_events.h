@@ -428,10 +428,16 @@ static inline bool trace_event_dyn_busy(struct trace_event_call *call)
 
 static inline bool trace_event_try_get_ref(struct trace_event_call *call)
 {
+	struct module *mod;
+
 	if (call->flags & TRACE_EVENT_FL_DYNAMIC)
 		return trace_event_dyn_try_get_ref(call);
-	else
-		return try_module_get(call->module);
+
+	mod = call->module;
+	/* A failed load frees the module despite references */
+	if (mod && mod->state != MODULE_STATE_LIVE)
+		return false;
+	return try_module_get(mod);
 }
 
 static inline void trace_event_put_ref(struct trace_event_call *call)
