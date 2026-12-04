@@ -330,8 +330,11 @@ static long kvm_gmem_fallocate(struct file *file, int mode, loff_t offset,
 	else
 		ret = kvm_gmem_allocate(file_inode(file), offset, len);
 
-	if (!ret)
+	if (!ret) {
+		inode_lock(file_inode(file));
 		file_modified(file);
+		inode_unlock(file_inode(file));
+	}
 	return ret;
 }
 
