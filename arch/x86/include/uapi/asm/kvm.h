@@ -980,6 +980,7 @@ enum kvm_tdx_cmd_id {
 	KVM_TDX_INIT_MEM_REGION,
 	KVM_TDX_FINALIZE_VM,
 	KVM_TDX_GET_CPUID,
+	KVM_TDX_GET_QUOTE,
 
 	KVM_TDX_CMD_NR_MAX,
 };
@@ -1015,6 +1016,17 @@ struct kvm_tdx_capabilities {
 
 	/* Configurable CPUID bits for userspace */
 	struct kvm_cpuid2 cpuid;
+};
+
+struct kvm_tdx_get_quote {
+	__u64 report_uaddr;
+	__u64 report_size;
+
+	__u64 quote_buf_uaddr;
+	__u64 quote_buf_size;
+	__u64 quote_size;
+
+	__u64 reserved[27];
 };
 
 struct kvm_tdx_init_vm {

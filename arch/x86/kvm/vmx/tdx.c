@@ -58,6 +58,8 @@ module_param_named(tdx, enable_tdx, bool, 0444);
 
 static const struct tdx_sys_info *tdx_sysinfo;
 
+static DEFINE_IDA(tdx_quoting_ida);
+
 void tdh_vp_rd_failed(struct vcpu_tdx *tdx, char *uclass, u32 field, u64 err)
 {
 	KVM_BUG_ON(1, tdx->vcpu.kvm);
@@ -657,6 +659,8 @@ int tdx_vm_init(struct kvm *kvm)
 	 * userspace would result in an unpredictable ABI.
 	 */
 	kvm->max_vcpus = min_t(int, kvm->max_vcpus, num_present_cpus());
+
+	mutex_init(&kvm_tdx->quote_lock);
 
 	kvm_tdx->state = TD_STATE_UNINITIALIZED;
 
@@ -2364,6 +2368,146 @@ out:
 }
 
 /*
+ * No need to take tdx_vm_state_guard here. Quoting takes TD locks as shared, so
+ * it doesn't run up against any other runtime SEAMCALLs.
+ */
+static int tdx_td_get_quote(struct kvm *kvm, struct kvm_tdx_cmd *cmd)
+{
+	struct kvm_tdx *kvm_tdx = to_kvm_tdx(kvm);
+	struct kvm_tdx_get_quote __user *ugq;
+	int num_quote_pages, ret, session_id;
+	struct kvm_tdx_get_quote gq;
+	struct page **quote_pages;
+	u16 sessions, threads;
+	u32 max_quote_size;
+	u64 quote_size;
+	void *report;
+
+	if (cmd->flags)
+		return -EINVAL;
+
+	/*
+	 * TDH.QUOTE.GET needs the TD locks, so avoid colliding with
+	 * build-time SEAMCALLs that lock the TD exclusively.
+	 *
+	 * The VFS syscall path guarantees that any VM ioctl issued after
+	 * KVM_TDX_FINALIZE_VM succeeds observes the state change fully. It also
+	 * ensures that tdx_vm_destroy() can't run and reset the state while
+	 * this call is in progress.
+	 */
+	if (kvm_tdx->state != TD_STATE_RUNNABLE)
+		return -EINVAL;
+
+	/* Grab the lock early to throttle the TD before pinning memory */
+	if (mutex_lock_killable(&kvm_tdx->quote_lock))
+		return -EINTR;
+
+	if (!tdx_quoting_enabled(&max_quote_size, &sessions, &threads)) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	ugq = u64_to_user_ptr(cmd->data);
+
+	if (copy_from_user(&gq, ugq, sizeof(gq))) {
+		ret = -EFAULT;
+		goto out_unlock;
+	}
+
+	if (memchr_inv(gq.reserved, 0, sizeof(gq.reserved))) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	/* The TDX-Module takes the report in a single 4K page */
+	if (!PAGE_ALIGNED(gq.report_uaddr) || gq.report_size > PAGE_SIZE) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	report = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!report) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
+
+	if (copy_from_user(report, u64_to_user_ptr(gq.report_uaddr),
+			   gq.report_size)) {
+		ret = -EFAULT;
+		goto out_free_report;
+	}
+
+	/* Avoid pinning an unreasonable number of pages */
+	gq.quote_buf_size = umin(gq.quote_buf_size, max_quote_size);
+
+	if (!PAGE_ALIGNED(gq.quote_buf_uaddr) || !gq.quote_buf_size) {
+		ret = -EINVAL;
+		goto out_free_report;
+	}
+
+	num_quote_pages = PFN_UP(gq.quote_buf_size);
+
+	quote_pages = kmalloc_objs(*quote_pages, num_quote_pages);
+	if (!quote_pages) {
+		ret = -ENOMEM;
+		goto out_free_report;
+	}
+
+	ret = pin_user_pages_fast(gq.quote_buf_uaddr, num_quote_pages,
+				  FOLL_WRITE, quote_pages);
+	if (ret != num_quote_pages) {
+		if (ret > 0)
+			unpin_user_pages(quote_pages, ret);
+		ret = -ENOMEM;
+		goto out_free_quote;
+	}
+
+	/*
+	 * There is a 1:1 mapping between a quoting session in use and a
+	 * quoting thread in the TDX-Module. Since KVM guarantees there are at
+	 * least as many threads as logical CPUs, limit the number of sessions
+	 * to the same number to ensure there is always a free thread. Using
+	 * the module's own limit would make the ABI unpredictable.
+	 *
+	 * In a typical setup where TDs aren't oversubscribed, there is always a
+	 * free session since each TD runs at most one session at a time.
+	 * Otherwise, let userspace handle -EBUSY when sessions run out.
+	 */
+	session_id = ida_alloc_range(&tdx_quoting_ida, 0,
+				     num_present_cpus() - 1, GFP_KERNEL);
+	if (session_id == -ENOSPC)
+		session_id = -EBUSY;
+	if (session_id < 0) {
+		ret = session_id;
+		goto out_unpin_quote;
+	}
+
+	ret = tdx_quote_generate(&kvm_tdx->td, session_id, virt_to_page(report),
+				 gq.report_size, quote_pages, gq.quote_buf_size,
+				 &quote_size, &cmd->hw_error);
+
+	ida_free(&tdx_quoting_ida, session_id);
+
+out_unpin_quote:
+	/*
+	 * The TDX-Module bypasses the kernel's page tables when writing the
+	 * quote. Mark the pages dirty so reclaim doesn't drop them silently.
+	 */
+	unpin_user_pages_dirty_lock(quote_pages, num_quote_pages, true);
+out_free_quote:
+	kfree(quote_pages);
+out_free_report:
+	kfree(report);
+out_unlock:
+	mutex_unlock(&kvm_tdx->quote_lock);
+
+	if (ret)
+		return ret;
+
+	return put_user(quote_size, &ugq->quote_size);
+}
+
+/*
  * KVM reports guest physical address in CPUID.0x800000008.EAX[23:16], which is
  * similar to TDX's GPAW. Use this field as the interface for userspace to
  * configure the GPAW and EPT level for TDs.
@@ -2981,6 +3125,14 @@ int tdx_vm_ioctl(struct kvm *kvm, void __user *argp)
 
 	if (tdx_cmd.id == KVM_TDX_CAPABILITIES)
 		return tdx_get_capabilities(&tdx_cmd);
+
+	if (tdx_cmd.id == KVM_TDX_GET_QUOTE) {
+		r = tdx_td_get_quote(kvm, &tdx_cmd);
+		if (copy_to_user(argp, &tdx_cmd, sizeof(struct kvm_tdx_cmd)))
+			return -EFAULT;
+
+		return r;
+	}
 
 	CLASS(tdx_vm_state_guard, guard)(kvm);
 	if (IS_ERR(guard))

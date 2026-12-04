@@ -47,6 +47,12 @@ struct kvm_tdx {
 	 * Set/unset is protected with kvm->mmu_lock.
 	 */
 	bool wait_for_sept_zap;
+
+	/*
+	 * Allow one quoting session per TD. This prevents a TD from hogging
+	 * the quoting resources.
+	 */
+	struct mutex quote_lock;
 };
 
 /* TDX module vCPU states */
