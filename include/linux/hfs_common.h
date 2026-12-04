@@ -532,6 +532,7 @@ struct hfs_btree_header_rec {
 
 /* HFS BTree misc info */
 #define HFS_TREE_HEAD				0
+#define HFS_BTREE_NODE_SIZE			512	/* The only HFS node size */
 #define HFS_BTREE_HDR_MAP_REC_INDEX		2	/* Map (bitmap) record in Header node */
 #define HFS_BTREE_MAP_NODE_REC_INDEX		0	/* Map record in Map Node */
 

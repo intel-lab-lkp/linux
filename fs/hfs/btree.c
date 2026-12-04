@@ -11,7 +11,6 @@
 
 #include <linux/pagemap.h>
 #include <linux/slab.h>
-#include <linux/log2.h>
 
 #include "btree.h"
 
@@ -229,8 +228,10 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id, btree_keycmp ke
 	tree->depth = be16_to_cpu(head->depth);
 
 	size = tree->node_size;
-	if (!is_power_of_2(size))
+	if (size != HFS_BTREE_NODE_SIZE) {
+		pr_err("invalid node size %u\n", size);
 		goto fail_folio;
+	}
 	if (!tree->node_count)
 		goto fail_folio;
 	switch (id) {
