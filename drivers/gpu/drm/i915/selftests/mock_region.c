@@ -102,6 +102,13 @@ static const struct intel_memory_region_ops mock_region_ops = {
 	.init_object = mock_object_init,
 };
 
+/* Construction failures must leave the instance ID with the caller. */
+static const struct intel_memory_region_ops mock_region_create_ops = {
+	.init = intel_region_ttm_init,
+	.release = intel_region_ttm_fini,
+	.init_object = mock_object_init,
+};
+
 struct intel_memory_region *
 mock_region_create(struct drm_i915_private *i915,
 		   resource_size_t start,
@@ -110,6 +117,7 @@ mock_region_create(struct drm_i915_private *i915,
 		   resource_size_t io_start,
 		   resource_size_t io_size)
 {
+	struct intel_memory_region *mem;
 	int instance = ida_alloc_max(&i915->selftest.mock_region_instances,
 				     TTM_NUM_MEM_TYPES - TTM_PL_PRIV - 1,
 				     GFP_KERNEL);
@@ -117,8 +125,14 @@ mock_region_create(struct drm_i915_private *i915,
 	if (instance < 0)
 		return ERR_PTR(instance);
 
-	return intel_memory_region_create(i915, start, size, min_page_size,
-					  io_start, io_size,
-					  INTEL_MEMORY_MOCK, instance,
-					  &mock_region_ops);
+	mem = intel_memory_region_create(i915, start, size, min_page_size,
+					 io_start, io_size,
+					 INTEL_MEMORY_MOCK, instance,
+					 &mock_region_create_ops);
+	if (IS_ERR(mem))
+		ida_free(&i915->selftest.mock_region_instances, instance);
+	else
+		mem->ops = &mock_region_ops;
+
+	return mem;
 }
