@@ -708,9 +708,13 @@ static void dlm_midcomms_receive_buffer_3_2(const union dlm_packet *p, int nodei
 		/* these rcom message we use to determine version.
 		 * they have their own retransmission handling and
 		 * are the first messages of dlm.
-		 *
-		 * length already checked.
 		 */
+		if (msglen < sizeof(struct dlm_rcom)) {
+			log_print("rcom msg too small: %u, will skip this message from node %d",
+				  msglen, nodeid);
+			goto out;
+		}
+
 		switch (p->rcom.rc_type) {
 		case cpu_to_le32(DLM_RCOM_NAMES):
 			fallthrough;
@@ -823,7 +827,12 @@ static void dlm_midcomms_receive_buffer_3_1(const union dlm_packet *p, int nodei
 
 	switch (p->header.h_cmd) {
 	case DLM_RCOM:
-		/* length already checked */
+		if (msglen < sizeof(struct dlm_rcom)) {
+			log_print("rcom msg too small: %u, will skip this message from node %d",
+				  msglen, nodeid);
+			return;
+		}
+
 		break;
 	case DLM_MSG:
 		if (msglen < sizeof(struct dlm_message)) {
