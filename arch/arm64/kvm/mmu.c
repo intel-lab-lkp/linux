@@ -450,6 +450,10 @@ static void stage2_flush_vm(struct kvm *kvm)
 	struct kvm_memory_slot *memslot;
 	int idx, bkt;
 
+	/* The RMM requires FWB, so Realm stage-2 mappings need no cache flush. */
+	if (kvm_vm_is_realm(kvm))
+		return;
+
 	idx = srcu_read_lock(&kvm->srcu);
 	write_lock(&kvm->mmu_lock);
 
@@ -1225,6 +1229,10 @@ void stage2_unmap_vm(struct kvm *kvm)
 	struct kvm_memory_slot *memslot;
 	int idx, bkt;
 
+	/* For realms this is handled by the RMM so nothing to do here */
+	if (kvm_vm_is_realm(kvm))
+		return;
+
 	idx = srcu_read_lock(&kvm->srcu);
 	mmap_read_lock(current->mm);
 	write_lock(&kvm->mmu_lock);
@@ -1890,6 +1898,64 @@ out_unlock:
 	return ret;
 }
 
+static int realm_gmem_abort(const struct kvm_s2_fault_desc *s2fd)
+{
+	struct kvm *kvm = s2fd->vcpu->kvm;
+	bool write_fault = kvm_s2_fault_is_write(s2fd);
+	bool exec_fault = kvm_s2_fault_is_exec(s2fd);
+	bool is_private;
+	enum kvm_pgtable_prot prot = KVM_PGTABLE_PROT_R | KVM_PGTABLE_PROT_W;
+	phys_addr_t mapped_top;
+	kvm_pfn_t pfn;
+	gfn_t gfn;
+	u64 mmu_seq;
+	void *memcache;
+	int ret;
+
+	memcache = get_mmu_memcache(s2fd->vcpu);
+	ret = topup_mmu_memcache(s2fd->mmu, memcache);
+	if (ret)
+		return ret;
+
+	gfn = kvm_gfn_from_fault(kvm, s2fd->fault_ipa);
+	is_private = kvm_realm_is_private_address(&kvm->arch.realm,
+						  s2fd->fault_ipa);
+	VM_WARN_ON_ONCE(write_fault && exec_fault);
+	VM_WARN_ON_ONCE(is_private && kvm_s2_fault_is_perm(s2fd));
+
+	mmu_seq = kvm->mmu_invalidate_seq;
+	/* Pairs with the smp_wmb() in kvm_mmu_invalidate_end(). */
+	smp_rmb();
+
+	if (is_private != kvm_gmem_is_private_gfn(kvm, gfn)) {
+		kvm_prepare_memory_fault_exit(s2fd->vcpu, gfn_to_gpa(gfn),
+					      PAGE_SIZE, write_fault, exec_fault,
+					      is_private);
+		return -EFAULT;
+	}
+
+	ret = kvm_gmem_get_pfn(kvm, s2fd->memslot, gfn, &pfn, NULL);
+	if (ret) {
+		kvm_prepare_memory_fault_exit(s2fd->vcpu, gfn_to_gpa(gfn),
+					      PAGE_SIZE, write_fault, exec_fault,
+					      is_private);
+		return ret;
+	}
+
+	kvm_fault_lock(kvm);
+	if (mmu_invalidate_retry(kvm, mmu_seq)) {
+		ret = -EAGAIN;
+	} else {
+		ret = realm_map_ipa(kvm, s2fd->fault_ipa, pfn, PAGE_SIZE,
+				    prot, memcache, &mapped_top);
+		if (mapped_top > s2fd->fault_ipa)
+			ret = 0;
+	}
+	kvm_fault_unlock(kvm);
+
+	return ret == -EAGAIN ? 0 : ret;
+}
+
 static int protected_pkvm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 {
 	unsigned int flags = FOLL_HWPOISON | FOLL_LONGTERM | FOLL_WRITE;
@@ -2050,7 +2116,8 @@ static int kvm_s2_fault_get_vma_info(const struct kvm_s2_fault_desc *s2fd,
 	 * mapping size to ensure we find the right PFN and lay down the
 	 * mapping in the right place.
 	 */
-	s2vi->gfn = ALIGN_DOWN(s2fd->fault_ipa, s2vi->vma_pagesize) >> PAGE_SHIFT;
+	s2vi->gfn = kvm_gfn_from_fault(kvm, ALIGN_DOWN(s2fd->fault_ipa,
+						       s2vi->vma_pagesize));
 
 	s2vi->mte_allowed = kvm_vma_mte_allowed(vma);
 
@@ -2297,8 +2364,63 @@ out_unlock:
 	return ret;
 }
 
+static int realm_s2_fault_map(const struct kvm_s2_fault_desc *s2fd,
+			      const struct kvm_s2_fault_vma_info *s2vi,
+			      enum kvm_pgtable_prot prot,
+			      void *memcache,
+			      struct kvm_s2_fault_result *result)
+{
+	struct kvm *kvm = s2fd->vcpu->kvm;
+	bool writable = prot & KVM_PGTABLE_PROT_W;
+	phys_addr_t mapped_top = 0, map_start = 0;
+	long mapping_size = s2vi->vma_pagesize;
+	kvm_pfn_t pfn = s2vi->pfn;
+	gfn_t gfn = s2vi->gfn;
+	int ret = -EAGAIN;
+
+	kvm_fault_lock(kvm);
+	if (mmu_invalidate_retry(kvm, s2vi->mmu_seq))
+		goto out_unlock;
+
+	if (mapping_size == PAGE_SIZE && s2vi->max_map_size != PAGE_SIZE) {
+		mapping_size = transparent_hugepage_adjust(s2fd, &pfn, &gfn);
+		if (mapping_size < 0) {
+			ret = mapping_size;
+			goto out_unlock;
+		}
+	}
+
+	map_start = ALIGN_DOWN(s2fd->fault_ipa, mapping_size);
+	ret = realm_map_ipa(kvm, s2fd->fault_ipa, pfn, mapping_size,
+			    prot, memcache, &mapped_top);
+	if (mapped_top > s2fd->fault_ipa)
+		ret = 0;
+
+out_unlock:
+	/* A partial writable mapping still requires the backing folio to be dirty. */
+	kvm_release_faultin_page(kvm, s2vi->page, mapped_top <= map_start,
+				 writable);
+	kvm_fault_unlock(kvm);
+
+	if (ret == -EAGAIN)
+		return result ? ret : 0;
+
+	if (result && !ret)
+		result->mapping_size = mapped_top == map_start + mapping_size ?
+				       mapping_size : PAGE_SIZE;
+
+	return ret;
+}
+
+typedef int (*kvm_s2_fault_map_fn)(const struct kvm_s2_fault_desc *s2fd,
+				   const struct kvm_s2_fault_vma_info *s2vi,
+				   enum kvm_pgtable_prot prot,
+				   void *memcache,
+				   struct kvm_s2_fault_result *result);
+
 static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
-			  struct kvm_s2_fault_result *result)
+			  struct kvm_s2_fault_result *result,
+			  kvm_s2_fault_map_fn fault_map)
 {
 	bool perm_fault = kvm_s2_fault_is_perm(s2fd);
 	struct kvm_s2_fault_vma_info s2vi = {};
@@ -2309,8 +2431,9 @@ static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
 	/*
 	 * Permission faults just need to update the existing leaf entry,
 	 * and so normally don't require allocations from the memcache. The
-	 * only exception to this is when dirty logging is enabled at runtime
+	 * exceptions are when dirty logging is enabled at runtime
 	 * and a fault needs to collapse a block entry into a table.
+	 * Realms can also require new RTT levels when replacing a mapping.
 	 * Under pKVM a permission fault can also collapse pages into a block,
 	 * which needs a fresh mapping object, and the hypervisor requires the
 	 * min-pages memcache even when the install allocates nothing.
@@ -2340,7 +2463,7 @@ static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
 		return ret;
 	}
 
-	return kvm_s2_fault_map(s2fd, &s2vi, prot, memcache, result);
+	return fault_map(s2fd, &s2vi, prot, memcache, result);
 }
 
 static int kvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
@@ -2352,7 +2475,25 @@ static int kvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 	if (kvm_slot_has_gmem(s2fd->memslot))
 		return gmem_abort(s2fd, NULL);
 	else
-		return user_mem_abort(s2fd, NULL);
+		return user_mem_abort(s2fd, NULL, kvm_s2_fault_map);
+}
+
+static int __maybe_unused realm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
+{
+	struct kvm *kvm = s2fd->vcpu->kvm;
+
+	VM_WARN_ON_ONCE(kvm_s2_fault_is_perm(s2fd) &&
+			!esr_abt_is_write_fault(s2fd->esr) &&
+			!kvm_s2_fault_is_exec(s2fd));
+
+	if (kvm_realm_is_private_address(&kvm->arch.realm, s2fd->fault_ipa) &&
+	    !kvm_slot_has_gmem(s2fd->memslot))
+		return -EINVAL;
+
+	if (kvm_slot_has_gmem(s2fd->memslot))
+		return realm_gmem_abort(s2fd);
+	else
+		return user_mem_abort(s2fd, NULL, realm_s2_fault_map);
 }
 
 /* Resolve the access fault by making the page young again. */
@@ -2461,10 +2602,10 @@ int kvm_handle_guest_sea(struct kvm_vcpu *vcpu)
  */
 int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 {
+	struct kvm *kvm = vcpu->kvm;
 	struct kvm_s2_trans nested_trans, *nested = NULL;
 	unsigned long esr = kvm_vcpu_get_esr(vcpu);
 	struct kvm_s2_mmu *mmu = vcpu->arch.hw_mmu;
-	struct kvm *kvm = vcpu->kvm;
 	phys_addr_t fault_ipa; /* The address we faulted on */
 	phys_addr_t ipa; /* Always the IPA in the L1 guest phys space */
 	struct kvm_memory_slot *memslot;
@@ -2557,8 +2698,9 @@ int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 		nested = &nested_trans;
 	}
 
-	gfn = ipa >> PAGE_SHIFT;
+	gfn = kvm_gfn_from_fault(kvm, ipa);
 	memslot = gfn_to_memslot(kvm, gfn);
+
 	hva = gfn_to_hva_memslot_prot(memslot, gfn, &writable);
 	write_fault = esr_abt_is_write_fault(esr);
 	if (kvm_is_error_hva(hva) || (write_fault && !writable)) {
@@ -2601,7 +2743,7 @@ int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 		 * of the page size.
 		 */
 		ipa |= FAR_TO_FIPA_OFFSET(kvm_vcpu_get_hfar(vcpu));
-		ret = io_mem_abort(vcpu, ipa);
+		ret = io_mem_abort(vcpu, kvm_gpa_from_fault(kvm, ipa));
 		goto out_unlock;
 	}
 
@@ -3100,7 +3242,7 @@ static long __pre_fault_s2(struct kvm_s2_mmu *mmu, struct kvm_vcpu *vcpu,
 	if (is_gmem)
 		ret = gmem_abort(&s2fd, &result);
 	else
-		ret = user_mem_abort(&s2fd, &result);
+		ret = user_mem_abort(&s2fd, &result, kvm_s2_fault_map);
 	if (IS_ERR_VALUE(ret))
 		return ret;
 	return result.mapping_size;
