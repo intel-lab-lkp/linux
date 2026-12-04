@@ -184,7 +184,7 @@ config SOC_TEGRA30_VOLTAGE_COUPLER
 	depends on REGULATOR
 
 config SOC_TEGRA_CBB
-	tristate "Tegra driver to handle error from CBB"
+	bool "Tegra driver to handle error from CBB"
 	depends on ARCH_TEGRA_194_SOC || ARCH_TEGRA_234_SOC
 	default y
 	help
