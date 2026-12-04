@@ -909,6 +909,12 @@ void trace_event_read_unlock(void)
 	up_read(&trace_event_sem);
 }
 
+/* Returns true if the lock was taken; release it with trace_event_read_unlock() */
+bool trace_event_read_trylock(void)
+{
+	return down_read_trylock(&trace_event_sem);
+}
+
 /**
  * register_trace_event - register output for an event type
  * @event: the event type to register

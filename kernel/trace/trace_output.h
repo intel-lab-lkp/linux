@@ -35,6 +35,7 @@ extern enum print_line_t print_event_fields(struct trace_iterator *iter,
 
 extern void trace_event_read_lock(void);
 extern void trace_event_read_unlock(void);
+extern bool trace_event_read_trylock(void);
 extern struct trace_event *ftrace_find_event(int type);
 
 extern enum print_line_t trace_nop_print(struct trace_iterator *iter,

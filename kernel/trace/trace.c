@@ -9514,6 +9514,7 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 	static struct trace_iterator iter;
 	unsigned int old_userobj;
 	unsigned long flags;
+	bool event_locked;
 	int cnt = 0;
 
 	/*
@@ -9525,6 +9526,15 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 	 * tracing with echo 1 > tracing_on.
 	 */
 	tracer_tracing_off(tr);
+
+	/*
+	 * print_trace_line() looks up the event of each entry, which needs
+	 * trace_event_read_lock() so that the event is not unregistered and
+	 * freed meanwhile. A dump must not sleep and can run in any context,
+	 * so only try the lock, and only in task context. If it is not
+	 * available, dump without it as before.
+	 */
+	event_locked = in_task() && trace_event_read_trylock();
 
 	local_irq_save(flags);
 
@@ -9593,6 +9603,9 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 
 	tracer_tracing_enable(tr);
 	local_irq_restore(flags);
+
+	if (event_locked)
+		trace_event_read_unlock();
 }
 
 /*
