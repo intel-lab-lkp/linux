@@ -769,15 +769,6 @@ static void cifs_free_subrequest(struct netfs_io_subrequest *subreq)
 		container_of(subreq, struct cifs_io_subrequest, subreq);
 	int rc = subreq->error;
 
-	if (rdata->subreq.source == NETFS_DOWNLOAD_FROM_SERVER) {
-#ifdef CONFIG_CIFS_SMB_DIRECT
-		if (rdata->mr) {
-			smbd_deregister_mr(rdata->mr);
-			rdata->mr = NULL;
-		}
-#endif
-	}
-
 	if (rdata->credits.value != 0) {
 		trace_smb3_rw_credits(rdata->rreq->debug_id,
 				      rdata->subreq.debug_index,
