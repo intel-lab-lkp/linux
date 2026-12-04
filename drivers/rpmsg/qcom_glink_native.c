@@ -795,20 +795,21 @@ static void qcom_glink_handle_rx_done(struct qcom_glink *glink,
 
 	spin_lock_irqsave(&glink->idr_lock, flags);
 	channel = idr_find(&glink->rcids, cid);
-	spin_unlock_irqrestore(&glink->idr_lock, flags);
 
 	trace_qcom_glink_cmd_rx_done_rx(glink->label, channel ? channel->name : NULL,
 					channel ? channel->lcid : 0, cid, iid, reuse);
 	if (!channel) {
+		spin_unlock_irqrestore(&glink->idr_lock, flags);
 		dev_err(glink->dev, "invalid channel id received\n");
 		return;
 	}
 
-	spin_lock_irqsave(&channel->intent_lock, flags);
+	spin_lock(&channel->intent_lock);
 	intent = idr_find(&channel->riids, iid);
 
 	if (!intent) {
-		spin_unlock_irqrestore(&channel->intent_lock, flags);
+		spin_unlock(&channel->intent_lock);
+		spin_unlock_irqrestore(&glink->idr_lock, flags);
 		dev_err(glink->dev, "invalid intent id received\n");
 		return;
 	}
@@ -819,12 +820,13 @@ static void qcom_glink_handle_rx_done(struct qcom_glink *glink,
 		idr_remove(&channel->riids, intent->id);
 		kfree(intent);
 	}
-	spin_unlock_irqrestore(&channel->intent_lock, flags);
+	spin_unlock(&channel->intent_lock);
 
 	if (reuse) {
 		WRITE_ONCE(channel->intent_received, true);
 		wake_up_all(&channel->intent_req_wq);
 	}
+	spin_unlock_irqrestore(&glink->idr_lock, flags);
 }
 
 /**
