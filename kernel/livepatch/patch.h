@@ -15,14 +15,14 @@
  * struct's func_stack list.  The winner is the klp_func at the top of the
  * func_stack (front of the list).
  *
- * @node:	node for the global klp_ops list
+ * @node:	node in the global klp_ops hash table, keyed on @old_func
  * @old_func:	the patched function shared by all klp_func's on @func_stack
  * @func_stack:	list head for the stack of klp_func's (active func is on top)
  * @fops:	registered ftrace ops struct
  * @rcu:	for freeing after lockless klp_find_ops() readers are done
  */
 struct klp_ops {
-	struct list_head node;
+	struct hlist_node node;
 	void *old_func;
 	struct list_head func_stack;
 	struct ftrace_ops fops;

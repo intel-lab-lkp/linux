@@ -12,6 +12,7 @@
 #include <linux/livepatch.h>
 #include <linux/list.h>
 #include <linux/ftrace.h>
+#include <linux/hashtable.h>
 #include <linux/rculist.h>
 #include <linux/slab.h>
 #include <linux/bug.h>
@@ -21,19 +22,20 @@
 #include "transition.h"
 
 /*
- * All klp_ops.  Updates are serialized by klp_mutex.  Lookups normally hold
- * klp_mutex too, but the stack check can also run from __klp_sched_try_switch()
- * with only preemption disabled, so entries are added and removed with the RCU
- * list primitives.
+ * All klp_ops, keyed on the patched function.  Updates are serialized by
+ * klp_mutex.  Lookups normally hold klp_mutex too, but the stack check can
+ * also run from __klp_sched_try_switch() with only preemption disabled, so
+ * entries are added and removed with the RCU list primitives.
  */
-static LIST_HEAD(klp_ops);
+#define KLP_OPS_HASH_BITS 10
+static DEFINE_HASHTABLE(klp_ops_table, KLP_OPS_HASH_BITS);
 
 struct klp_ops *klp_find_ops(void *old_func)
 {
 	struct klp_ops *ops;
 
-	list_for_each_entry_rcu(ops, &klp_ops, node,
-				lockdep_is_held(&klp_mutex)) {
+	hash_for_each_possible_rcu(klp_ops_table, ops, node, (unsigned long)old_func,
+				   lockdep_is_held(&klp_mutex)) {
 		if (ops->old_func == old_func)
 			return ops;
 	}
@@ -156,7 +158,7 @@ static void klp_unpatch_func(struct klp_func *func)
 		 * klp_find_ops() readers may still see it until a grace
 		 * period has elapsed, hence kfree_rcu().
 		 */
-		list_del_rcu(&ops->node);
+		hash_del_rcu(&ops->node);
 		list_del_rcu(&func->stack_node);
 		kfree_rcu(ops, rcu);
 	} else {
@@ -224,7 +226,7 @@ static int klp_patch_func(struct klp_func *func)
 		 * is fully set up, so that the error path above can free it
 		 * right away.
 		 */
-		list_add_rcu(&ops->node, &klp_ops);
+		hash_add_rcu(klp_ops_table, &ops->node, (unsigned long)ops->old_func);
 	} else {
 		list_add_rcu(&func->stack_node, &ops->func_stack);
 	}
