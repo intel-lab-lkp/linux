@@ -101,6 +101,9 @@ obj-$(CONFIG_SAMSUNG_GALAXYBOOK)	+= samsung-galaxybook.o
 obj-$(CONFIG_SAMSUNG_LAPTOP)		+= samsung-laptop.o
 obj-$(CONFIG_SAMSUNG_Q10)		+= samsung-q10.o
 
+# Synology
+obj-$(CONFIG_SYNOLOGY_X86)		+= synology-x86.o
+
 # Toshiba
 obj-$(CONFIG_TOSHIBA_BT_RFKILL)	+= toshiba_bluetooth.o
 obj-$(CONFIG_TOSHIBA_HAPS)	+= toshiba_haps.o
