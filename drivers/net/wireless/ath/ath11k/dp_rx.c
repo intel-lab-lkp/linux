@@ -4542,7 +4542,7 @@ int ath11k_dp_rx_monitor_link_desc_return(struct ath11k *ar,
 {
 	struct ath11k_pdev_dp *dp = &ar->dp;
 	struct dp_srng *dp_srng;
-	void *hal_srng;
+	struct hal_srng *hal_srng;
 	void *src_srng_desc;
 	int ret = 0;
 
@@ -4553,6 +4553,8 @@ int ath11k_dp_rx_monitor_link_desc_return(struct ath11k *ar,
 		dp_srng = &ar->ab->dp.wbm_desc_rel_ring;
 		hal_srng = &ar->ab->hal.srng_list[dp_srng->ring_id];
 	}
+
+	spin_lock_bh(&hal_srng->lock);
 
 	ath11k_hal_srng_access_begin(ar->ab, hal_srng);
 
@@ -4569,6 +4571,9 @@ int ath11k_dp_rx_monitor_link_desc_return(struct ath11k *ar,
 	}
 
 	ath11k_hal_srng_access_end(ar->ab, hal_srng);
+
+	spin_unlock_bh(&hal_srng->lock);
+
 	return ret;
 }
 
