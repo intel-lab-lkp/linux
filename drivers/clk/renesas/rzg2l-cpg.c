@@ -2182,11 +2182,13 @@ static void rzg2l_mod_clock_init_mstop_helper(struct rzg2l_cpg_priv *priv,
 {
 	/*
 	 * Out of reset all modules are enabled. Set module state in case
-	 * associated clocks are disabled at probe/resume. Otherwise module
-	 * is in invalid HW state.
+	 * associated clocks are disabled at probe/resume and the shared
+	 * MSTOP usage counter is zero. Otherwise module is in invalid HW
+	 * state.
 	 */
 	scoped_guard(spinlock_irqsave, &priv->rmw_lock) {
-		if (!rzg2l_mod_clock_is_enabled(&clk->hw))
+		if (!rzg2l_mod_clock_is_enabled(&clk->hw) &&
+		    !atomic_read(&clk->mstop->usecnt))
 			rzg2l_mod_clock_module_set_state(clk, true);
 	}
 }
