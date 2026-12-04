@@ -15,6 +15,7 @@
 #include <linux/phy.h>
 #include <linux/phy_fixed.h>
 #include <linux/phy_link_topology.h>
+#include <linux/phy_mux.h>
 #include <linux/phy_port.h>
 #include <linux/phylink.h>
 #include <linux/rtnetlink.h>
@@ -97,6 +98,7 @@ struct phylink {
 	u8 sfp_port;
 	struct phy_port *sfp_cage_port;
 	struct phy_port *mod_port;
+	struct phy_mux *mux;
 
 	struct eee_config eee_cfg;
 
@@ -2141,6 +2143,15 @@ free_pl:
 }
 EXPORT_SYMBOL_GPL(phylink_create);
 
+static void phylink_detach_mux(struct phylink *pl)
+{
+	if (!pl->mux)
+		return;
+
+	phy_mux_detach(pl->mux);
+	pl->mux = NULL;
+}
+
 /**
  * phylink_destroy() - cleanup and destroy the phylink instance
  * @pl: a pointer to a &struct phylink returned from phylink_create()
@@ -2153,6 +2164,7 @@ EXPORT_SYMBOL_GPL(phylink_create);
 void phylink_destroy(struct phylink *pl)
 {
 	sfp_bus_del_upstream(pl->sfp_bus);
+	phylink_detach_mux(pl);
 	phylink_destroy_sfp_cage_port(pl);
 	if (pl->link_gpio)
 		gpiod_put(pl->link_gpio);
@@ -2326,9 +2338,13 @@ static int phylink_bringup_phy(struct phylink *pl, struct phy_device *phy,
 	phy->phy_link_change = phylink_phy_change;
 
 	irq_str = phy_attached_info_irq(phy);
-	phylink_info(pl,
-		     "PHY [%s] driver [%s] (irq=%s)\n",
-		     dev_name(&phy->mdio.dev), phy->drv->name, irq_str);
+	if (phy->mux_port)
+		phylink_dbg(pl, "PHY [%s] driver [%s] (irq=%s)\n",
+			    dev_name(&phy->mdio.dev), phy->drv->name, irq_str);
+	else
+		phylink_info(pl,
+			     "PHY [%s] driver [%s] (irq=%s)\n",
+			     dev_name(&phy->mdio.dev), phy->drv->name, irq_str);
 	kfree(irq_str);
 
 	mutex_lock(&pl->phydev_mutex);
@@ -2494,6 +2510,34 @@ int phylink_of_phy_connect(struct phylink *pl, struct device_node *dn,
 }
 EXPORT_SYMBOL_GPL(phylink_of_phy_connect);
 
+static const struct phy_mux_parent_ops phylink_mux_ops;
+
+static int phylink_attach_mux(struct phylink *pl,
+			      const struct fwnode_handle *fwnode, u32 flags)
+{
+	struct fwnode_handle *mux_fwnode;
+	int ret;
+
+	if (pl->mux || !IS_ENABLED(CONFIG_PHY_MUX))
+		return 0;
+
+	if (pl->config->type != PHYLINK_NETDEV)
+		return 0;
+
+	mux_fwnode = fwnode_find_reference(fwnode, "mii-mux-handle", 0);
+	if (IS_ERR(mux_fwnode))
+		return 0;
+
+	if (pl->config->mac_requires_rxc)
+		flags |= PHY_F_RXC_ALWAYS_ON;
+
+	ret = fwnode_phy_mux_attach(mux_fwnode, pl->netdev, flags,
+				    &phylink_mux_ops, pl);
+	fwnode_handle_put(mux_fwnode);
+
+	return ret == -EPROBE_DEFER ? -ENODEV : ret;
+}
+
 /**
  * phylink_fwnode_phy_connect() - connect the PHY specified in the fwnode.
  * @pl: a pointer to a &struct phylink returned from phylink_create()
@@ -2501,7 +2545,7 @@ EXPORT_SYMBOL_GPL(phylink_of_phy_connect);
  * @flags: PHY-specific flags to communicate to the PHY device driver
  *
  * Connect the phy specified @fwnode to the phylink instance specified
- * by @pl.
+ * by @pl, or attach to the PHY multiplexer it refers to.
  *
  * Returns 0 on success or a negative errno.
  */
@@ -2514,6 +2558,13 @@ int phylink_fwnode_phy_connect(struct phylink *pl,
 	int ret;
 
 	if (!phylink_expects_phy(pl))
+		return 0;
+
+	ret = phylink_attach_mux(pl, fwnode, flags);
+	if (ret)
+		return ret;
+
+	if (pl->mux)
 		return 0;
 
 	phy_fwnode = fwnode_get_phy_node(fwnode);
@@ -2578,19 +2629,26 @@ static struct phy_device *phylink_clear_phydev(struct phylink *pl)
 	return phy;
 }
 
-/**
- * phylink_disconnect_phy() - disconnect any PHY attached to the phylink
- *   instance.
- * @pl: a pointer to a &struct phylink returned from phylink_create()
- *
- * Disconnect any current PHY from the phylink instance described by @pl.
- */
-void phylink_disconnect_phy(struct phylink *pl)
+static void phylink_disconnect_current_phy(struct phylink *pl)
 {
 	struct phy_device *phy = phylink_clear_phydev(pl);
 
 	if (phy)
 		phy_disconnect(phy);
+}
+
+/**
+ * phylink_disconnect_phy() - disconnect any PHY attached to the phylink
+ *   instance.
+ * @pl: a pointer to a &struct phylink returned from phylink_create()
+ *
+ * Disconnect any current PHY from the phylink instance described by @pl,
+ * and detach from its PHY multiplexer if it has one.
+ */
+void phylink_disconnect_phy(struct phylink *pl)
+{
+	phylink_detach_mux(pl);
+	phylink_disconnect_current_phy(pl);
 }
 EXPORT_SYMBOL_GPL(phylink_disconnect_phy);
 
@@ -2708,6 +2766,8 @@ void phylink_start(struct phylink *pl)
 		phy_start(pl->phydev);
 	if (pl->sfp_bus)
 		sfp_upstream_start(pl->sfp_bus);
+	if (pl->mux)
+		phy_mux_start(pl->mux);
 }
 EXPORT_SYMBOL_GPL(phylink_start);
 
@@ -2727,6 +2787,8 @@ void phylink_stop(struct phylink *pl)
 {
 	ASSERT_RTNL();
 
+	if (pl->mux)
+		phy_mux_stop(pl->mux);
 	if (pl->sfp_bus)
 		sfp_upstream_stop(pl->sfp_bus);
 	if (pl->phydev)
@@ -4194,9 +4256,81 @@ static int phylink_sfp_connect_phy(void *upstream, struct phy_device *phy)
 static void phylink_sfp_disconnect_phy(void *upstream,
 				       struct phy_device *phydev)
 {
-	phylink_disconnect_phy(upstream);
+	phylink_disconnect_current_phy(upstream);
 	phy_set_upstream_port(phydev, NULL);
 }
+
+static void phylink_mux_attach(struct phy_mux *mux, void *priv)
+{
+	struct phylink *pl = priv;
+
+	if (pl->config->mac_managed_pm)
+		phy_mux_set_mac_managed_pm(mux);
+
+	pl->mux = mux;
+}
+
+static int phylink_mux_select(struct phy_mux *mux, struct phy_mux_port *port,
+			      void *priv)
+{
+	struct phylink *pl = priv;
+	struct phy_device *phy;
+	int ret;
+
+	if (port->type != PHY_MUX_PORT_PHY)
+		return -EOPNOTSUPP;
+
+	if (pl->phydev)
+		return -EBUSY;
+
+	phy = port->phydev;
+
+	ret = phylink_bringup_phy(pl, phy, port->interface);
+	if (ret) {
+		phy->phylink = NULL;
+		return ret;
+	}
+
+	pl->link_config.interface = port->interface;
+	phylink_mac_initial_config(pl, false);
+	phy_start(phy);
+
+	return 0;
+}
+
+static void phylink_mux_deselect(struct phy_mux *mux,
+				 struct phy_mux_port *port, void *priv)
+{
+	struct phylink *pl = priv;
+	struct phy_device *phy;
+
+	if (pl->phydev != port->phydev)
+		return;
+
+	phy = port->phydev;
+
+	if (phy_is_started(phy) || phy->state == PHY_ERROR)
+		phy_stop(phy);
+
+	phylink_clear_phydev(pl);
+
+	if (phy_interrupt_is_valid(phy))
+		phy_free_interrupt(phy);
+
+	phy->phylink = NULL;
+}
+
+static void phylink_mux_detach(struct phy_mux *mux, void *priv)
+{
+	phylink_detach_mux(priv);
+}
+
+static const struct phy_mux_parent_ops phylink_mux_ops = {
+	.attach = phylink_mux_attach,
+	.select = phylink_mux_select,
+	.deselect = phylink_mux_deselect,
+	.detach = phylink_mux_detach,
+};
 
 static const struct sfp_upstream_ops sfp_phylink_ops = {
 	.attach = phylink_sfp_attach,
