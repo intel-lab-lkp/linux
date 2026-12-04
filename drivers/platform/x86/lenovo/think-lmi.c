@@ -1249,6 +1249,7 @@ static void tlmi_attr_setting_release(struct kobject *kobj)
 {
 	struct tlmi_attr_setting *setting = to_tlmi_attr_setting(kobj);
 
+	list_del(&setting->node);
 	kfree(setting->name);
 	kfree(setting->display_name);
 	kfree(setting->possible_values);
@@ -1440,14 +1441,14 @@ static struct kobj_attribute debug_cmd = __ATTR_WO(debug_cmd);
 
 /* ---- Initialisation --------------------------------------------------------- */
 /* Utility function to free record when not in the attribute_kset list */
-static void tlmi_free_attr_record(int i)
+static void tlmi_free_attr_record(struct tlmi_attr_setting *attr)
 {
-	kfree(tlmi_priv.setting[i]->name);
-	kfree(tlmi_priv.setting[i]->display_name);
-	kfree(tlmi_priv.setting[i]->possible_values);
-	kfree(tlmi_priv.setting[i]->current_value);
-	kfree(tlmi_priv.setting[i]);
-	tlmi_priv.setting[i] = NULL;
+	list_del(&attr->node);
+	kfree(attr->name);
+	kfree(attr->display_name);
+	kfree(attr->possible_values);
+	kfree(attr->current_value);
+	kfree(attr);
 }
 
 static void tlmi_release_attr(void)
@@ -1465,8 +1466,6 @@ static void tlmi_release_attr(void)
 		kobject_put(pos);
 
 	kset_unregister(tlmi_priv.attribute_kset);
-	/* Clear up settings array */
-	memset(tlmi_priv.setting, 0, sizeof(tlmi_priv.setting));
 
 	/* Free up any saved signatures */
 	if (tlmi_priv.pwd_admin) {
@@ -1505,7 +1504,8 @@ static int tlmi_validate_setting_name(struct kset *attribute_kset, char *name)
 
 static int tlmi_sysfs_init(void)
 {
-	int i, ret = 0, auth_ret = 0;
+	struct tlmi_attr_setting *attr, *na;
+	int ret = 0, auth_ret = 0;
 
 	guard(mutex)(&tlmi_mutex);
 	tlmi_priv.class_dev = device_create(&firmware_attributes_class, NULL, MKDEV(0, 0),
@@ -1530,29 +1530,25 @@ static int tlmi_sysfs_init(void)
 		goto fail_device_created;
 	}
 
-	for (i = 0; i < TLMI_SETTINGS_COUNT; i++) {
-		/* Check if index is a valid setting - skip if it isn't */
-		if (!tlmi_priv.setting[i])
-			continue;
-
+	list_for_each_entry_safe(attr, na, &tlmi_priv.settings, node) {
 		if (ret) { /* We had a critical failure. Just clean up */
-			tlmi_free_attr_record(i);
+			tlmi_free_attr_record(attr);
 			continue;
 		}
 
 		/* check for duplicate or reserved values */
 		if (tlmi_validate_setting_name(tlmi_priv.attribute_kset,
-					       tlmi_priv.setting[i]->display_name) < 0) {
-			tlmi_free_attr_record(i);
+					       attr->display_name) < 0) {
+			tlmi_free_attr_record(attr);
 			continue;
 		}
 
 		/* Build attribute */
-		tlmi_priv.setting[i]->kobj.kset = tlmi_priv.attribute_kset;
-		ret = kobject_init_and_add(&tlmi_priv.setting[i]->kobj, &tlmi_attr_setting_ktype,
-					   NULL, "%s", tlmi_priv.setting[i]->display_name);
+		attr->kobj.kset = tlmi_priv.attribute_kset;
+		ret = kobject_init_and_add(&attr->kobj, &tlmi_attr_setting_ktype,
+					   NULL, "%s", attr->display_name);
 		if (ret) {
-			kobject_put(&tlmi_priv.setting[i]->kobj);
+			kobject_put(&attr->kobj);
 			continue; /* use loop to clear remaining items */
 		}
 	}
@@ -1664,6 +1660,7 @@ static struct tlmi_pwd_setting *tlmi_create_auth(const char *pwd_type,
 
 static int tlmi_analyze(struct wmi_device *wdev)
 {
+	struct tlmi_attr_setting *attr, *na;
 	int i, ret;
 
 	if (wmi_has_guid(LENOVO_SET_BIOS_SETTINGS_GUID) &&
@@ -1699,6 +1696,7 @@ static int tlmi_analyze(struct wmi_device *wdev)
 		pr_info("ThinkCenter modified support being used\n");
 	}
 
+	INIT_LIST_HEAD(&tlmi_priv.settings);
 	/*
 	 * Try to find the number of valid settings of this machine
 	 * and use it to create sysfs attributes.
@@ -1804,7 +1802,7 @@ static int tlmi_analyze(struct wmi_device *wdev)
 		if (setting->possible_values)
 			strreplace(setting->possible_values, ',', ';');
 
-		tlmi_priv.setting[i] = setting;
+		list_add_tail(&setting->node, &tlmi_priv.settings);
 		kfree(item);
 	}
 
@@ -1890,15 +1888,8 @@ static int tlmi_analyze(struct wmi_device *wdev)
 	return 0;
 
 fail_clear_attr:
-	for (i = 0; i < TLMI_SETTINGS_COUNT; ++i) {
-		if (tlmi_priv.setting[i]) {
-			kfree(tlmi_priv.setting[i]->name);
-			kfree(tlmi_priv.setting[i]->display_name);
-			kfree(tlmi_priv.setting[i]->possible_values);
-			kfree(tlmi_priv.setting[i]->current_value);
-			kfree(tlmi_priv.setting[i]);
-		}
-	}
+	list_for_each_entry_safe(attr, na, &tlmi_priv.settings, node)
+		tlmi_free_attr_record(attr);
 	kfree(tlmi_priv.pwd_admin);
 	kfree(tlmi_priv.pwd_power);
 	kfree(tlmi_priv.pwd_system);

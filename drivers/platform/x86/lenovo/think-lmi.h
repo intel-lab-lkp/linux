@@ -100,6 +100,7 @@ struct tlmi_pwd_setting {
 struct tlmi_attr_setting {
 	struct kobject kobj;
 	struct wmi_device *wdev;
+	struct list_head node;
 	int index;
 	char *name;
 	char *display_name;
@@ -123,7 +124,7 @@ struct think_lmi {
 	bool reboot_required;
 	bool thinkcenter_mode;
 
-	struct tlmi_attr_setting *setting[TLMI_SETTINGS_COUNT];
+	struct list_head settings;
 	struct device *class_dev;
 	struct kset *attribute_kset;
 	struct kset *authentication_kset;
