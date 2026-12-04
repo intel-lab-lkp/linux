@@ -4886,7 +4886,7 @@ static void leapraid_scan_vol_after_reset(struct leapraid_adapter *adapter)
 			leapraid_sas_volume_add(adapter, &evt_data);
 			dev_info(&adapter->pdev->dev,
 				 "add volume: hdl=0x%04x\n",
-				 vol_p1->dev_hdl);
+				 hdl);
 		}
 	}
 
