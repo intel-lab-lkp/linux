@@ -152,6 +152,11 @@ static void vkms_color_srgb_inv_srgb(struct kunit *test)
 	vkms_color_test_inv_lut(test, &srgb_eotf, &srgb_inv_eotf, 11, 0);
 }
 
+static void vkms_color_gamma22_inv_gamma22(struct kunit *test)
+{
+	vkms_color_test_inv_lut(test, &gamma22_eotf, &gamma22_inv_eotf, 304, 2);
+}
+
 #define FIXPT_HALF        (DRM_FIXED_ONE >> 1)
 #define FIXPT_QUARTER     (DRM_FIXED_ONE >> 2)
 
@@ -402,6 +407,7 @@ static struct kunit_case vkms_color_test_cases[] = {
 	KUNIT_CASE(vkms_color_test_lerp),
 	KUNIT_CASE(vkms_color_test_linear),
 	KUNIT_CASE(vkms_color_srgb_inv_srgb),
+	KUNIT_CASE(vkms_color_gamma22_inv_gamma22),
 	KUNIT_CASE(vkms_color_ctm_3x4_50_desat),
 	KUNIT_CASE(vkms_color_ctm_3x4_bt709),
 	{}
