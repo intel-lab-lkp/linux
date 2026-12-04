@@ -273,6 +273,9 @@ static int get_port_device_capability(struct pci_dev *dev)
 			services |= PCIE_PORT_SERVICE_BWCTRL;
 	}
 
+	if (pci_flit_uses_irq(dev))
+		services |= PCIE_PORT_SERVICE_FLIT;
+
 	return services;
 }
 
@@ -829,6 +832,7 @@ static void __init pcie_init_services(void)
 	pcie_dpc_init();
 	pcie_bwctrl_init();
 	pcie_hp_init();
+	pcie_flit_init();
 }
 
 static int __init pcie_portdrv_init(void)

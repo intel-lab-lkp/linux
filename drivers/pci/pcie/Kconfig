@@ -140,3 +140,12 @@ config PCIE_PTM
 config PCIE_EDR
 	def_bool y
 	depends on PCIE_DPC && ACPI
+
+config PCIE_FLIT
+	bool "PCI Express Flit Logging support"
+	depends on PCIEAER
+	help
+	  This enables support for the PCI Express Flit Logging Extended
+	  Capability, which logs errors encountered by a port operating
+	  in PCIe Flit Mode.  If your system doesn't have this capability
+	  or you do not want to use this feature, it is safe to answer N.

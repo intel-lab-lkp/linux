@@ -907,6 +907,7 @@ static void vmd_copy_host_bridge_flags(struct pci_host_bridge *root_bridge,
 	vmd_bridge->native_pme = root_bridge->native_pme;
 	vmd_bridge->native_ltr = root_bridge->native_ltr;
 	vmd_bridge->native_dpc = root_bridge->native_dpc;
+	vmd_bridge->native_flit = root_bridge->native_flit;
 }
 
 /*

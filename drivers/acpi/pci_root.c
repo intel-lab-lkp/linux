@@ -137,6 +137,7 @@ static struct pci_osc_bit_struct pci_osc_control_bit[] = {
 	{ OSC_PCI_EXPRESS_CAPABILITY_CONTROL, "PCIeCapability" },
 	{ OSC_PCI_EXPRESS_LTR_CONTROL, "LTR" },
 	{ OSC_PCI_EXPRESS_DPC_CONTROL, "DPC" },
+	{ OSC_PCI_EXPRESS_FLIT_CONTROL, "FlitLogging" },
 };
 
 static struct pci_osc_bit_struct cxl_osc_support_bit[] = {
@@ -521,6 +522,11 @@ static u32 calculate_control(void)
 	if (IS_ENABLED(CONFIG_PCIE_DPC) && IS_ENABLED(CONFIG_PCIE_EDR) &&
 	    (control & OSC_PCI_EXPRESS_AER_CONTROL))
 		control |= OSC_PCI_EXPRESS_DPC_CONTROL;
+
+	/* An OS requesting Flit Logging control must also request AER control */
+	if (IS_ENABLED(CONFIG_PCIE_FLIT) &&
+	    (control & OSC_PCI_EXPRESS_AER_CONTROL))
+		control |= OSC_PCI_EXPRESS_FLIT_CONTROL;
 
 	return control;
 }
@@ -1012,7 +1018,8 @@ static void acpi_pci_root_release_info(struct pci_host_bridge *bridge)
 #define OSC_PCIE_PORT_SERVICE_CONTROLS	(OSC_PCI_EXPRESS_NATIVE_HP_CONTROL | \
 					 OSC_PCI_EXPRESS_PME_CONTROL | \
 					 OSC_PCI_EXPRESS_AER_CONTROL | \
-					 OSC_PCI_EXPRESS_DPC_CONTROL)
+					 OSC_PCI_EXPRESS_DPC_CONTROL | \
+					 OSC_PCI_EXPRESS_FLIT_CONTROL)
 
 struct pci_bus *acpi_pci_root_create(struct acpi_pci_root *root,
 				     struct acpi_pci_root_ops *ops,
@@ -1095,17 +1102,19 @@ struct pci_bus *acpi_pci_root_create(struct acpi_pci_root *root,
 	OSC_OWNER(ctrl, OSC_PCI_EXPRESS_PME_CONTROL, host_bridge->native_pme);
 	OSC_OWNER(ctrl, OSC_PCI_EXPRESS_LTR_CONTROL, host_bridge->native_ltr);
 	OSC_OWNER(ctrl, OSC_PCI_EXPRESS_DPC_CONTROL, host_bridge->native_dpc);
+	OSC_OWNER(ctrl, OSC_PCI_EXPRESS_FLIT_CONTROL, host_bridge->native_flit);
 
 	OSC_OWNER(ext_ctrl, OSC_CXL_ERROR_REPORTING_CONTROL,
 		  host_bridge->native_cxl_error);
 
-	dev_info(&root->device->dev, "OS native features: SHPCHotplug%c PCIeHotplug%c PME%c AER%c DPC%c LTR%c\n",
+	dev_info(&root->device->dev, "OS native features: SHPCHotplug%c PCIeHotplug%c PME%c AER%c DPC%c LTR%c FlitLogging%c\n",
 		 FLAG(host_bridge->native_shpc_hotplug),
 		 FLAG(host_bridge->native_pcie_hotplug),
 		 FLAG(host_bridge->native_pme),
 		 FLAG(host_bridge->native_aer),
 		 FLAG(host_bridge->native_dpc),
-		 FLAG(host_bridge->native_ltr));
+		 FLAG(host_bridge->native_ltr),
+		 FLAG(host_bridge->native_flit));
 
 	acpi_dev_power_up_children_with_adr(device);
 
