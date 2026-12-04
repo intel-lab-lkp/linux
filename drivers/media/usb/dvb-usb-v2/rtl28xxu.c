@@ -144,6 +144,9 @@ static int rtl28xxu_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 	struct rtl28xxu_dev *dev = d->priv;
 	struct rtl28xxu_req req;
 
+	if (!d || READ_ONCE(d->dead))
+		return -ENODEV;
+
 	/*
 	 * It is not known which are real I2C bus xfer limits, but testing
 	 * with RTL2831U + MT2060 gives max RD 24 and max WR 22 bytes.

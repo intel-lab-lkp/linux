@@ -106,6 +106,9 @@ static int ec168_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 	int i = 0;
 	int ret;
 
+	if (!d || READ_ONCE(d->dead))
+		return -ENODEV;
+
 	if (num > 2)
 		return -EINVAL;
 
