@@ -162,17 +162,6 @@ struct perf_pmu {
 	const struct pmu_metrics_table *metrics_table;
 	/** @cpuid: Cached CPUID string for directory layer lookups. */
 	char *cpuid;
-	/** @sysfs_aliases: Number of sysfs aliases loaded. */
-	uint32_t sysfs_aliases;
-	/** @cpu_json_aliases: Number of json event aliases loaded specific to the CPUID. */
-	uint32_t cpu_json_aliases;
-	/** @sys_json_aliases: Number of json event aliases loaded matching the PMU's identifier. */
-	uint32_t sys_json_aliases;
-	/**
-	 * @cpu_common_json_aliases: Number of json events that overlapped with sysfs when
-	 * loading all sysfs events.
-	 */
-	uint32_t cpu_common_json_aliases;
 	/** @cpuid_loaded: Has @cpuid been queried? */
 	bool cpuid_loaded;
 	/** @sysfs_aliases_loaded: Are sysfs aliases loaded from disk? */
