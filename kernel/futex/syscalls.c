@@ -40,21 +40,17 @@ SYSCALL_DEFINE2(set_robust_list, struct robust_list_head __user *, head, size_t,
 	return 0;
 }
 
-static inline void __user *futex_task_robust_list(struct task_struct *p, bool compat)
+static inline void __user *futex_task_robust_list(struct task_struct *p, unsigned int idx)
 {
 	uintptr_t *rl = p->futex.robust_lists;
 
-	if (!rl)
+	if (!rl || idx >= FUTEX_ROBUST_LIST2_MAX_IDX)
 		return NULL;
 
-#ifdef CONFIG_COMPAT
-	if (compat)
-		return (void __user *)rl[FUTEX_ROBUST_LIST2_COMPAT_IDX];
-#endif
-	return (void __user *)rl[FUTEX_ROBUST_LIST2_NATIVE_IDX];
+	return (void __user *)(rl[idx] & FUTEX_ROBUST_LIST2_ENTRY_MASK);
 }
 
-static void __user *futex_get_robust_list_common(int pid, bool compat)
+static void __user *futex_get_robust_list_common(int pid, unsigned int idx)
 {
 	struct task_struct *p = current;
 	void __user *head;
@@ -81,12 +77,12 @@ static void __user *futex_get_robust_list_common(int pid, bool compat)
 	if (!ptrace_may_access(p, PTRACE_MODE_READ_REALCREDS))
 		goto err_unlock;
 
-	head = futex_task_robust_list(p, compat);
+	head = futex_task_robust_list(p, idx);
 
 	up_read(&p->signal->exec_update_lock);
 	put_task_struct(p);
 
-	return (void __user *)((uintptr_t) head & FUTEX_ROBUST_LIST2_ENTRY_MASK);
+	return (void __user *)head;
 
 err_unlock:
 	up_read(&p->signal->exec_update_lock);
@@ -105,7 +101,9 @@ SYSCALL_DEFINE3(get_robust_list, int, pid,
 		struct robust_list_head __user * __user *, head_ptr,
 		size_t __user *, len_ptr)
 {
-	struct robust_list_head __user *head = futex_get_robust_list_common(pid, false);
+	struct robust_list_head __user *head;
+
+	head = futex_get_robust_list_common(pid, FUTEX_ROBUST_LIST2_NATIVE_IDX);
 
 	if (IS_ERR(head))
 		return PTR_ERR(head);
@@ -537,7 +535,9 @@ COMPAT_SYSCALL_DEFINE3(get_robust_list, int, pid,
 			compat_uptr_t __user *, head_ptr,
 			compat_size_t __user *, len_ptr)
 {
-	struct robust_list_head32 __user *head = futex_get_robust_list_common(pid, true);
+	struct robust_list_head32 __user *head;
+
+	head = futex_get_robust_list_common(pid, FUTEX_ROBUST_LIST2_COMPAT_IDX);
 
 	if (IS_ERR(head))
 		return PTR_ERR(head);
