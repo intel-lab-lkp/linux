@@ -374,7 +374,7 @@ void nfs_netfs_read_completion(struct nfs_pgio_header *hdr)
 	if (hdr->error)
 		netfs->error = hdr->error;
 	else
-		atomic64_add(hdr->res.count, &netfs->transferred);
+		atomic64_add(hdr->good_bytes, &netfs->transferred);
 
 	nfs_netfs_put(netfs);
 	hdr->netfs = NULL;
