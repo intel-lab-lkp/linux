@@ -14,18 +14,6 @@
 		ethernet1 = &aw859a;
 	};
 
-	leds {
-		led-0 {
-			pinctrl-names = "default";
-			pinctrl-0 = <&led_red_pin>;
-		};
-
-		led-1 {
-			pinctrl-names = "default";
-			pinctrl-0 = <&led_green_pin>;
-		};
-	};
-
 	reg_gmac_3v3: gmac-3v3 {
 		compatible = "regulator-fixed";
 		regulator-name = "gmac-3v3";
@@ -119,20 +107,6 @@
 	non-removable;
 	bus-width = <8>;
 	status = "okay";
-};
-
-&r_pio {
-	led_green_pin: led-green-pin {
-		pins = "PL7";
-		function = "gpio_out";
-		drive-strength = <10>;
-	};
-
-	led_red_pin: led-red-pin {
-		pins = "PL4";
-		function = "gpio_out";
-		drive-strength = <10>;
-	};
 };
 
 &usb2phy {

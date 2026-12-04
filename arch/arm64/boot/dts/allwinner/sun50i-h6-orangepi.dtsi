@@ -46,12 +46,16 @@
 
 		led-0 {
 			label = "orangepi:red:power";
+			pinctrl-names = "default";
+			pinctrl-0 = <&led_red_pin>;
 			gpios = <&r_pio 0 4 GPIO_ACTIVE_HIGH>; /* PL4 */
 			default-state = "on";
 		};
 
 		led-1 {
 			label = "orangepi:green:status";
+			pinctrl-names = "default";
+			pinctrl-0 = <&led_green_pin>;
 			gpios = <&r_pio 0 7 GPIO_ACTIVE_HIGH>; /* PL7 */
 		};
 	};
@@ -244,6 +248,18 @@
 
 &r_pio {
 	vcc-pm-supply = <&reg_bldo3>;
+
+	led_green_pin: led-green-pin {
+		pins = "PL7";
+		function = "gpio_out";
+		drive-strength = <10>;
+	};
+
+	led_red_pin: led-red-pin {
+		pins = "PL4";
+		function = "gpio_out";
+		drive-strength = <10>;
+	};
 };
 
 &rtc {
