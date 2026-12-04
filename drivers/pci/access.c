@@ -613,6 +613,17 @@ int pci_write_config_dword(const struct pci_dev *dev, int where,
 }
 EXPORT_SYMBOL(pci_write_config_dword);
 
+void pci_clear_and_set_config_word(const struct pci_dev *dev, int pos,
+				   u16 clear, u16 set)
+{
+	u16 val;
+
+	pci_read_config_word(dev, pos, &val);
+	val &= ~clear;
+	val |= set;
+	pci_write_config_word(dev, pos, val);
+}
+
 void pci_clear_and_set_config_dword(const struct pci_dev *dev, int pos,
 				    u32 clear, u32 set)
 {
