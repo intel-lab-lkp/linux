@@ -489,10 +489,11 @@ struct drm_bridge_funcs {
 	 *
 	 * RETURNS:
 	 *
-	 * An edid structure newly allocated with drm_edid_alloc() or returned
-	 * from drm_edid_read() family of functions on success, or NULL
-	 * otherwise. The caller is responsible for freeing the returned edid
-	 * structure with drm_edid_free().
+	 * A validated edid structure newly allocated with drm_edid_alloc() or
+	 * returned from drm_edid_read() family of functions on success, or NULL
+	 * otherwise. Bridges using drm_edid_alloc() shall validate it with
+	 * drm_edid_valid(). The caller is responsible for freeing the returned
+	 * edid structure with drm_edid_free().
 	 */
 	const struct drm_edid *(*edid_read)(struct drm_bridge *bridge,
 					    struct drm_connector *connector);

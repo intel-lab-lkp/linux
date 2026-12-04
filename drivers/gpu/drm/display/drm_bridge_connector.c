@@ -342,10 +342,8 @@ static int drm_bridge_connector_get_modes_edid(struct drm_connector *connector,
 		goto no_edid;
 
 	drm_edid = drm_bridge_edid_read(bridge, connector);
-	if (!drm_edid_valid(drm_edid)) {
-		drm_edid_free(drm_edid);
+	if (!drm_edid)
 		goto no_edid;
-	}
 
 	drm_edid_connector_update(connector, drm_edid);
 	n = drm_edid_connector_add_modes(connector);
