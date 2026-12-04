@@ -52,7 +52,7 @@ static void nft_exthdr_ipv6_eval(const struct nft_expr *expr,
 	unsigned int offset = 0;
 	int err;
 
-	if (pkt->skb->protocol != htons(ETH_P_IPV6))
+	if (pkt->ethertype != htons(ETH_P_IPV6) || pkt->nhoff)
 		goto err;
 
 	err = ipv6_find_hdr(pkt->skb, &offset, priv->type, NULL, NULL);
@@ -146,7 +146,7 @@ static void nft_exthdr_ipv4_eval(const struct nft_expr *expr,
 	unsigned int offset;
 	int err;
 
-	if (skb->protocol != htons(ETH_P_IP))
+	if (pkt->ethertype != htons(ETH_P_IP) || pkt->nhoff)
 		goto err;
 
 	err = ipv4_find_option(nft_net(pkt), skb, &offset, priv->type);
