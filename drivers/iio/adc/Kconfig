@@ -24,7 +24,7 @@ config 88PM886_GPADC
 
 config AB8500_GPADC
 	bool "ST-Ericsson AB8500 GPADC driver"
-	depends on AB8500_CORE && REGULATOR_AB8500
+	depends on IIO=y && AB8500_CORE && REGULATOR_AB8500
 	default y
 	help
 	  AB8500 Analog Baseband, mixed signal integrated circuit GPADC
