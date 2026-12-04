@@ -12,20 +12,22 @@ struct tpm_loongson_cmd {
 	u32 cmd_id;
 	u32 data_off;
 	u32 data_len;
-	u32 pad[5];
+	u32 buffer_size;
+	u32 pad[4];
 };
 
 static int tpm_loongson_recv(struct tpm_chip *chip, u8 *buf, size_t count)
 {
 	struct loongson_se_engine *tpm_engine = dev_get_drvdata(&chip->dev);
 	struct tpm_loongson_cmd *cmd_ret = tpm_engine->command_ret;
+	u32 data_len = READ_ONCE(cmd_ret->data_len);
 
-	if (cmd_ret->data_len > count)
+	if (data_len > count || data_len > tpm_engine->buffer_size)
 		return -EIO;
 
-	memcpy(buf, tpm_engine->data_buffer, cmd_ret->data_len);
+	memcpy(buf, tpm_engine->data_buffer, data_len);
 
-	return cmd_ret->data_len;
+	return data_len;
 }
 
 static int tpm_loongson_send(struct tpm_chip *chip, u8 *buf, size_t bufsiz, size_t count)
@@ -61,6 +63,7 @@ static int tpm_loongson_probe(struct platform_device *pdev)
 	cmd = tpm_engine->command;
 	cmd->cmd_id = SE_CMD_TPM;
 	cmd->data_off = tpm_engine->buffer_off;
+	cmd->buffer_size = tpm_engine->buffer_size;
 
 	chip = tpmm_chip_alloc(dev, &tpm_loongson_ops);
 	if (IS_ERR(chip))
