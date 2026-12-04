@@ -3257,6 +3257,12 @@ static int resp_mode_select(struct scsi_cmnd *scp,
 		return check_condition_result;
 	}
 	spf = !!(arr[off] & 0x40);
+	/* The page header must fit before the page length is read from it */
+	if ((off + (spf ? 4 : 2)) > param_len) {
+		mk_sense_buffer(scp, ILLEGAL_REQUEST,
+				PARAMETER_LIST_LENGTH_ERROR);
+		return check_condition_result;
+	}
 	pg_len = spf ? (get_unaligned_be16(arr + off + 2) + 4) :
 		       (arr[off + 1] + 2);
 	if ((pg_len + off) > param_len) {
