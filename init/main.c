@@ -827,16 +827,16 @@ void __init parse_early_options(char *cmdline)
 /* Arch code calls this early on, or if not, just before other parsing. */
 void __init parse_early_param(void)
 {
-	static int done __initdata;
+	static bool done __initdata;
 	static char tmp_cmdline[COMMAND_LINE_SIZE] __initdata;
 
 	if (done)
 		return;
 
 	/* All fall through to do_early_param. */
-	strscpy(tmp_cmdline, boot_command_line, COMMAND_LINE_SIZE);
+	strscpy(tmp_cmdline, boot_command_line);
 	parse_early_options(tmp_cmdline);
-	done = 1;
+	done = true;
 }
 
 void __init __weak arch_post_acpi_subsys_init(void) { }
