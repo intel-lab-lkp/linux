@@ -49,6 +49,12 @@
 #define FUTEX_ROBUST_LIST2_PER_USER	8
 #define FUTEX_ROBUST_LIST2_MAX_IDX	(FUTEX_ROBUST_LIST2_IDX + FUTEX_ROBUST_LIST2_PER_USER)
 
+/*
+ * List entries without _32BIT flag are using the native machine size
+ */
+#define FUTEX_ROBUST_LIST2_ENTRY_32BIT	0x1UL
+#define FUTEX_ROBUST_LIST2_ENTRY_MASK	(~(uintptr_t)FUTEX_ROBUST_LIST2_ENTRY_32BIT)
+
 /* FUTEX_ to FLAGS_ */
 static inline unsigned int futex_to_flags(unsigned int op)
 {
