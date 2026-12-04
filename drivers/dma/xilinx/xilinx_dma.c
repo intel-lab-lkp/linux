@@ -1618,7 +1618,7 @@ static void xilinx_dma_start_transfer(struct xilinx_dma_chan *chan)
 		return;
 
 	if (list_empty(&chan->pending_list)) {
-		if (chan->cyclic) {
+		if (chan->cyclic && !list_empty(&chan->done_list)) {
 			struct xilinx_dma_tx_descriptor *desc;
 			struct list_head *entry;
 
