@@ -82,10 +82,6 @@
 	status = "okay";
 };
 
-&hdmi {
-	hvcc-supply = <&reg_bldo2>;
-};
-
 &mdio {
 	reset-gpios = <&pio 3 14 GPIO_ACTIVE_LOW>; /* PD14 */
 	reset-delay-us = <15000>;

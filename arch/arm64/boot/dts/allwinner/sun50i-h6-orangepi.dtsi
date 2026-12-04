@@ -88,6 +88,7 @@
 };
 
 &hdmi {
+	hvcc-supply = <&reg_bldo2>;
 	status = "okay";
 };
 
