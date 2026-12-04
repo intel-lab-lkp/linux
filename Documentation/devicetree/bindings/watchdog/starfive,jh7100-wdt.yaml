@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/watchdog/starfive,jh7100-wdt.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: StarFive Watchdog for JH7100 and JH7110 SoC
+title: StarFive Watchdog for JH7100, JH7110 and JHB100 SoC
 
 maintainers:
   - Xingyu Wu <xingyu.wu@starfivetech.com>
@@ -24,6 +24,7 @@ properties:
     enum:
       - starfive,jh7100-wdt
       - starfive,jh7110-wdt
+      - starfive,jhb100-wdt
 
   reg:
     maxItems: 1
@@ -42,9 +43,8 @@ properties:
       - const: core
 
   resets:
-    items:
-      - description: APB reset
-      - description: Core reset
+    minItems: 1
+    maxItems: 2
 
 required:
   - compatible
@@ -55,6 +55,23 @@ required:
 
 allOf:
   - $ref: watchdog.yaml#
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: starfive,jhb100-wdt
+    then:
+      properties:
+        resets:
+          items:
+            - description: Core reset
+    else:
+      properties:
+        resets:
+          items:
+            - description: APB reset
+            - description: Core reset
 
 unevaluatedProperties: false
 
