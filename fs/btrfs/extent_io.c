@@ -1993,15 +1993,27 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 	 * cleared but PAGECACHE_TAG_DIRTY is not cleared (only cleared
 	 * by folio_start_writeback() if the folio is not dirty).
 	 *
-	 * Here we set writeback and clear for the range. If the full folio
-	 * is no longer dirty then we clear the PAGECACHE_TAG_DIRTY tag.
+	 * Here we set and clear writeback for the blocks in submit_bitmap,
+	 * which clears PAGECACHE_TAG_DIRTY if the folio is no longer dirty.
+	 * Do not touch other blocks in the range as they may be owned by
+	 * a different context, e.g. an async compression worker.
 	 *
 	 * If we hit any error, the corresponding sector will have its dirty
 	 * flag cleared and writeback finished, thus no need to handle the error case.
 	 */
 	if (!submitted_io && !found_error) {
-		btrfs_folio_set_writeback(fs_info, folio, start, len);
-		btrfs_folio_clear_writeback(fs_info, folio, start, len);
+		unsigned int start_bit;
+		unsigned int end_bit;
+
+		for_each_set_bitrange(start_bit, end_bit, bio_ctrl->submit_bitmap,
+				      blocks_per_folio) {
+			const u64 block_start = folio_start +
+				(start_bit << fs_info->sectorsize_bits);
+			const u32 block_len = (end_bit - start_bit) << fs_info->sectorsize_bits;
+
+			btrfs_folio_set_writeback(fs_info, folio, block_start, block_len);
+			btrfs_folio_clear_writeback(fs_info, folio, block_start, block_len);
+		}
 	}
 	return found_error;
 }
