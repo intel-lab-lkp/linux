@@ -76,18 +76,34 @@ bool usb_of_has_combined_node(struct usb_device *udev)
 }
 EXPORT_SYMBOL_GPL(usb_of_has_combined_node);
 
-static bool usb_of_has_devices_or_graph(const struct usb_device *hub)
+static bool usb_of_has_devices(const struct device_node *np)
 {
-	const struct device_node *np = hub->dev.of_node;
-
-	if (of_graph_is_present(np))
-		return true;
-
 	for_each_child_of_node_scoped(np, child)
 		if (of_property_present(child, "reg"))
 			return true;
 
 	return false;
+}
+
+/*
+ * USB downstream port numbering starts at 1. An OF graph containing port@0
+ * or an unnumbered "port" node (such as legacy usb-role-switch or 0-based
+ * snps,dwc3 bindings) does not follow the USB port numbering scheme.
+ */
+static bool usb_of_has_graph(struct device_node *np)
+{
+	struct device_node *port0;
+
+	if (!of_graph_is_present(np))
+		return false;
+
+	port0 = of_graph_get_port_by_id(np, 0);
+	if (port0) {
+		of_node_put(port0);
+		return false;
+	}
+
+	return true;
 }
 
 /**
@@ -96,32 +112,35 @@ static bool usb_of_has_devices_or_graph(const struct usb_device *hub)
  * @port1: one-based index of port
  *
  * Get the connect_type of @port1 based on the device node for @hub. If the
- * port is described in the OF graph, the connect_type is "hotplug". If the
- * @hub has a child device has with a 'reg' property equal to @port1 the
- * connect_type is "hard-wired". If there isn't an OF graph or child node at
- * all then the connect_type is "unknown". Otherwise, the port is considered
- * "unused" because it isn't described at all.
+ * port is described in a valid 1-based OF graph, the connect_type is
+ * "hotplug". OF graphs containing port@0 or an unnumbered "port" node are
+ * ignored. If the @hub has a child device with a 'reg' property equal to
+ * @port1 the connect_type is "hard-wired". If there isn't a valid 1-based OF
+ * graph or any child node with a 'reg' property then the connect_type is
+ * "unknown". Otherwise, the port is considered "unused" because it isn't
+ * described at all.
  *
  * Return: A connect_type for @port1 based on the device node for @hub.
  */
 enum usb_port_connect_type usb_of_get_connect_type(struct usb_device *hub, int port1)
 {
-	struct device_node *np, *child, *ep, *remote_np;
+	struct device_node *np = hub->dev.of_node;
+	struct device_node *child, *ep, *remote_np;
 	enum usb_port_connect_type connect_type;
+	bool has_graph = usb_of_has_graph(np);
 
 	/* Only set connect_type if binding has ports/hardwired devices. */
-	if (!usb_of_has_devices_or_graph(hub))
+	if (!has_graph && !usb_of_has_devices(np))
 		return USB_PORT_CONNECT_TYPE_UNKNOWN;
 
 	/* Assume port is unused if there's a graph or a child node. */
 	connect_type = USB_PORT_NOT_USED;
 
-	np = hub->dev.of_node;
 	/*
 	 * Hotplug ports are connected to an available remote node, e.g.
 	 * usb-a-connector compatible node, in the OF graph.
 	 */
-	if (of_graph_is_present(np)) {
+	if (has_graph) {
 		ep = of_graph_get_endpoint_by_regs(np, port1, -1);
 		if (ep) {
 			remote_np = of_graph_get_remote_port_parent(ep);
