@@ -192,7 +192,14 @@ static int zpci_bus_create_pci_bus(struct zpci_bus *zbus, struct zpci_dev *fr, s
 	bus = pci_create_root_bus(NULL, ZPCI_BUS_NR, ops, zbus, &zbus->resources);
 	if (!bus)
 		goto out_remove_msi_domain;
-
+	/*
+	 * On s390 PCI buses are virtualized and the bridge
+	 * devices are invisible to the OS.  Thus the normal
+	 * ARI detection does not work. At the same time firmware
+	 * has always enabled ARI. Reflect the actual state by
+	 * setting ari_enabled unconditionally on the bus.
+	 */
+	bus->ari_enabled = 1;
 	zbus->bus = bus;
 	dev_set_msi_domain(&zbus->bus->dev, zbus->msi_parent_domain);
 
