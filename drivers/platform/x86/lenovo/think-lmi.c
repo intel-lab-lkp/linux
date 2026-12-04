@@ -1047,25 +1047,11 @@ static ssize_t display_name_show(struct kobject *kobj, struct kobj_attribute *at
 static ssize_t current_value_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct tlmi_attr_setting *setting = to_tlmi_attr_setting(kobj);
-	char *item, *value;
-	int ret;
 
-	ret = tlmi_setting(setting->wdev, setting->index, &item);
-	if (ret)
-		return ret;
-
-	/* validate and split from `item,value` -> `value` */
-	value = strpbrk(item, ",");
-	if (!value || value == item || !strlen(value + 1))
-		ret = -EINVAL;
-	else {
-		/* On Workstations remove the Options part after the value */
-		strreplace(value, ';', '\0');
-		ret = sysfs_emit(buf, "%s\n", value + 1);
-	}
-	kfree(item);
-
-	return ret;
+	guard(mutex)(&tlmi_mutex);
+	if (!setting->current_value)
+		return sysfs_emit(buf, "unknown\n");
+	return sysfs_emit(buf, "%s\n", setting->current_value);
 }
 
 static ssize_t possible_values_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
@@ -1204,8 +1190,16 @@ static ssize_t current_value_store(struct kobject *kobj,
 				ret = tlmi_save_bios_settings("");
 		}
 	}
-	if (!ret && !tlmi_priv.pending_changes) {
-		tlmi_priv.pending_changes = true;
+	if (!ret) {
+		char *s;
+
+		if (!tlmi_priv.pending_changes)
+			tlmi_priv.pending_changes = true;
+		/* Update setting so read back shows correctly */
+		s = kstrdup(new_setting, GFP_KERNEL);
+		kfree(setting->current_value);
+		/* if kstrdup fails, show will handle null value */
+		setting->current_value = s;
 		/* let userland know it may need to check reboot pending again */
 		kobject_uevent(&tlmi_priv.class_dev->kobj, KOBJ_CHANGE);
 	}
@@ -1258,6 +1252,7 @@ static void tlmi_attr_setting_release(struct kobject *kobj)
 	kfree(setting->name);
 	kfree(setting->display_name);
 	kfree(setting->possible_values);
+	kfree(setting->current_value);
 	kfree(setting);
 }
 
@@ -1450,6 +1445,7 @@ static void tlmi_free_attr_record(int i)
 	kfree(tlmi_priv.setting[i]->name);
 	kfree(tlmi_priv.setting[i]->display_name);
 	kfree(tlmi_priv.setting[i]->possible_values);
+	kfree(tlmi_priv.setting[i]->current_value);
 	kfree(tlmi_priv.setting[i]);
 	tlmi_priv.setting[i] = NULL;
 }
@@ -1469,6 +1465,8 @@ static void tlmi_release_attr(void)
 		kobject_put(pos);
 
 	kset_unregister(tlmi_priv.attribute_kset);
+	/* Clear up settings array */
+	memset(tlmi_priv.setting, 0, sizeof(tlmi_priv.setting));
 
 	/* Free up any saved signatures */
 	if (tlmi_priv.pwd_admin) {
@@ -1707,9 +1705,8 @@ static int tlmi_analyze(struct wmi_device *wdev)
 	 */
 	for (i = 0; i < TLMI_SETTINGS_COUNT; ++i) {
 		struct tlmi_attr_setting *setting;
-		char *item = NULL;
+		char *item = NULL, *value;
 
-		tlmi_priv.setting[i] = NULL;
 		ret = tlmi_setting(wdev, i, &item);
 		if (ret)
 			break;
@@ -1719,9 +1716,6 @@ static int tlmi_analyze(struct wmi_device *wdev)
 			kfree(item);
 			continue;
 		}
-
-		/* Remove the value part */
-		strreplace(item, ',', '\0');
 
 		/* Create a setting entry */
 		setting = kzalloc_obj(*setting);
@@ -1733,10 +1727,31 @@ static int tlmi_analyze(struct wmi_device *wdev)
 		setting->wdev = wdev;
 		setting->index = i;
 
+		/* validate and split from `item,value` -> `value` */
+		value = strpbrk(item, ",");
+		if (!value || value == item || !strlen(value + 1)) {
+			pr_info("Incorrectly formed attribute %s\n", item);
+			kfree(item);
+			kfree(setting);
+			continue;
+		}
+
+		/* On Workstations remove the Options part after the value */
+		strreplace(value, ';', '\0');
+		setting->current_value = kstrdup(value + 1, GFP_KERNEL);
+		if (!setting->current_value) {
+			ret = -ENOMEM;
+			kfree(item);
+			kfree(setting);
+			goto fail_clear_attr;
+		}
+
+		strreplace(item, ',', '\0'); /* Remove the value part */
 		setting->name = kstrdup(item, GFP_KERNEL);
 		if (!setting->name) {
 			ret = -ENOMEM;
 			kfree(item);
+			kfree(setting->current_value);
 			kfree(setting);
 			goto fail_clear_attr;
 		}
@@ -1748,6 +1763,7 @@ static int tlmi_analyze(struct wmi_device *wdev)
 			ret = -ENOMEM;
 			kfree(item);
 			kfree(setting->name);
+			kfree(setting->current_value);
 			kfree(setting);
 			goto fail_clear_attr;
 		}
@@ -1879,6 +1895,7 @@ fail_clear_attr:
 			kfree(tlmi_priv.setting[i]->name);
 			kfree(tlmi_priv.setting[i]->display_name);
 			kfree(tlmi_priv.setting[i]->possible_values);
+			kfree(tlmi_priv.setting[i]->current_value);
 			kfree(tlmi_priv.setting[i]);
 		}
 	}

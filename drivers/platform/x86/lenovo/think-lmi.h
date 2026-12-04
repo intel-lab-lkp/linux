@@ -104,6 +104,7 @@ struct tlmi_attr_setting {
 	char *name;
 	char *display_name;
 	char *possible_values;
+	char *current_value;
 };
 
 struct think_lmi {
