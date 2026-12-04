@@ -295,6 +295,30 @@ void __sched rt_mutex_init_proxy_locked(struct rt_mutex_base *lock,
 }
 
 /**
+ * rt_mutex_boost_set_owner - make an initialized rt_mutex appear to be held
+		      by @proxy_owner
+ * @lock:		the rt_mutex, which must have been initialized already
+ * @proxy_owner:	the task to set as owner
+ *
+ * No locking. Caller has to do serializing itself.
+ *
+ * Counterpart of rt_mutex_init_proxy_locked() for RCU priority boosting,
+ * which reuses a single, permanently embedded rt_mutex
+ * (rcu_node::boost_mtx) for every boost cycle.  This performs exactly the
+ * same owner assignment, but deliberately does *not* re-initialize @lock
+ * and therefore does not rewrite lock->wait_lock.
+ *
+ * Callers must initialize @lock once, up front, and use this function for
+ * every subsequent ownership transfer.  @lock must be free and have no
+ * waiters queued when this is called.
+ */
+void __sched rt_mutex_boost_set_owner(struct rt_mutex_base *lock,
+				      struct task_struct *proxy_owner)
+{
+	rt_mutex_set_owner(lock, proxy_owner);
+}
+
+/**
  * rt_mutex_proxy_unlock - release a lock on behalf of owner
  *
  * @lock:	the rt_mutex to be locked
