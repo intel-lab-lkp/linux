@@ -208,6 +208,9 @@ static int ext4_getfsmap_meta_helper(struct super_block *sb,
 	 * partially/fully overlap with the query range
 	 */
 	list_for_each_entry_safe(p, tmp, &info->gfi_meta_list, fmr_list) {
+		if (p->fmr_physical > fs_end &&
+		    p->fmr_physical > info->gfi_next_fsblk)
+			break;
 		if (p->fmr_physical + p->fmr_length <= info->gfi_next_fsblk) {
 			list_del(&p->fmr_list);
 			kfree(p);
@@ -278,6 +281,9 @@ static int ext4_getfsmap_datadev_helper(struct super_block *sb,
 
 	/* Merge in any relevant extents from the meta_list */
 	list_for_each_entry_safe(p, tmp, &info->gfi_meta_list, fmr_list) {
+		if (p->fmr_physical >= fsb &&
+		    p->fmr_physical > info->gfi_next_fsblk)
+			break;
 		if (p->fmr_physical + p->fmr_length <= info->gfi_next_fsblk) {
 			list_del(&p->fmr_list);
 			kfree(p);
