@@ -838,6 +838,13 @@ bool kernfs_should_drain_open_files(struct kernfs_node *kn)
 	bool ret;
 
 	/*
+	 * Only files have open nodes.  For a directory or a symlink,
+	 * @kn->attr.open would read another member of the union.
+	 */
+	if (kernfs_type(kn) != KERNFS_FILE)
+		return false;
+
+	/*
 	 * @kn being deactivated guarantees that @kn->attr.open can't change
 	 * beneath us making the lockless test below safe.
 	 * Callers post kernfs_unbreak_active_protection may be counted in
