@@ -183,6 +183,13 @@ static int i3c_hci_bus_init(struct i3c_master_controller *m)
 	if (hci->quirks & HCI_QUIRK_RESP_BUF_THLD)
 		amd_set_resp_buf_thld(hci);
 
+	/* Configure OD and PP timings once the bus SCL rates are known */
+	if (hci->quirks & HCI_QUIRK_MCHP_OD_PP_TIMING) {
+		ret = mchp_cfg_od_pp_timing(hci);
+		if (ret)
+			return ret;
+	}
+
 	scoped_guard(spinlock_irqsave, &hci->lock)
 		hci->irq_inactive = false;
 
@@ -961,6 +968,10 @@ static int i3c_hci_reset_and_init(struct i3c_hci *hci)
 	if (hci->quirks & HCI_QUIRK_OD_PP_TIMING)
 		amd_set_od_pp_timing(hci);
 
+	/* Configure OD and PP timings from the gclk rate for Microchip platforms */
+	if (hci->quirks & HCI_QUIRK_MCHP_OD_PP_TIMING)
+		return mchp_cfg_od_pp_timing(hci);
+
 	return 0;
 }
 
@@ -1186,7 +1197,6 @@ static int i3c_hci_init(struct i3c_hci *hci)
 static int i3c_hci_probe(struct platform_device *pdev)
 {
 	const struct mipi_i3c_hci_platform_data *pdata = pdev->dev.platform_data;
-	struct clk_bulk_data *clks;
 	struct i3c_hci *hci;
 	int irq, ret;
 
@@ -1222,10 +1232,15 @@ static int i3c_hci_probe(struct platform_device *pdev)
 	if (!hci->quirks && platform_get_device_id(pdev))
 		hci->quirks = platform_get_device_id(pdev)->driver_data;
 
-	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &clks);
+	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &hci->clks);
 	if (ret < 0)
 		return dev_err_probe(&pdev->dev, ret,
 				     "Failed to get clocks\n");
+	hci->num_clks = ret;
+
+	/* Microchip SCL timings are derived from the second (gclk) clock */
+	if ((hci->quirks & HCI_QUIRK_MCHP_OD_PP_TIMING) && hci->num_clks < 2)
+		return dev_err_probe(&pdev->dev, -EINVAL, "Missing gclk\n");
 
 	ret = i3c_hci_init(hci);
 	if (ret)
@@ -1268,7 +1283,7 @@ static void i3c_hci_remove(struct platform_device *pdev)
 static const __maybe_unused struct of_device_id i3c_hci_of_match[] = {
 	{ .compatible = "mipi-i3c-hci", },
 	{ .compatible = "microchip,sama7d65-i3c-hci",
-	  .data = (void *)(ulong)(HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
+	  .data = (void *)(ulong)(HCI_QUIRK_PIO_MODE | HCI_QUIRK_MCHP_OD_PP_TIMING |
 				  HCI_QUIRK_RESP_BUF_THLD) },
 	{},
 };
