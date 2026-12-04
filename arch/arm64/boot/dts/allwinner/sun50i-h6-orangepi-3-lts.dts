@@ -109,10 +109,6 @@
 	status = "okay";
 };
 
-&usb2phy {
-	/delete-property/ usb0_id_det-gpios;
-};
-
 &usb3phy {
 	status = "okay";
 };

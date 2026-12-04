@@ -106,10 +106,6 @@
 	};
 };
 
-&usb2phy {
-	usb0_id_det-gpios = <&pio 2 15 GPIO_ACTIVE_HIGH>; /* PC15 */
-};
-
 &usb3phy {
 	status = "okay";
 };

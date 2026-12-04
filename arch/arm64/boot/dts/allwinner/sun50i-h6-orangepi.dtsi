@@ -286,8 +286,7 @@
 
 &usb2otg {
 	/*
-	 * OrangePi Lite 2 and One Plus, where this DT is used, don't
-	 * have a controllable VBUS even though they do have an ID pin.
+	 * OrangePi H6 boards don't have a controllable VBUS on USB0.
 	 * Using it as anything but a USB host is unsafe.
 	 */
 	dr_mode = "host";
@@ -295,7 +294,11 @@
 };
 
 &usb2phy {
-	usb0_id_det-gpios = <&pio 2 6 GPIO_ACTIVE_HIGH>; /* PC6 */
+	/*
+	 * USB0 ID detect (PC6 on One Plus and Lite 2, PC15 on Orange Pi 3;
+	 * absent on 3 LTS) is not assigned because usb2otg is forced to
+	 * host-only mode and Port C has no IRQ support (causing polling).
+	 */
 	usb0_vbus-supply = <&reg_vcc5v>;
 	usb3_vbus-supply = <&reg_vcc5v>;
 	status = "okay";
