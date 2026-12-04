@@ -13,6 +13,7 @@
 #include <linux/export.h>
 #include <linux/errno.h>
 #include <linux/ioport.h>
+#include <linux/memblock.h>
 #include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -185,8 +186,18 @@ static struct resource *alloc_resource(gfp_t flags)
 	return kzalloc_obj(struct resource, flags);
 }
 
-/* Return the conflict entry if you can't request it */
-static struct resource * __request_resource(struct resource *root, struct resource *new)
+/*
+ * Return the conflict entry if you can't request it.
+ *
+ * @hint, if not NULL, points to NULL or to a child of @root.  If that child
+ * starts at or below @new, the walk starts there: every child before it ends
+ * below @new.  *@hint is then set to @new, or to a conflict that starts at or
+ * below @new, so ascending insertions visit each child once.  The caller
+ * holds resource_lock.
+ */
+static struct resource *__request_resource_hint(struct resource *root,
+						struct resource *new,
+						struct resource **hint)
 {
 	resource_size_t start = new->start;
 	resource_size_t end = new->end;
@@ -199,19 +210,34 @@ static struct resource * __request_resource(struct resource *root, struct resour
 	if (end > root->end)
 		return root;
 	p = &root->child;
+	if (hint && *hint && (*hint)->start <= start) {
+		if ((*hint)->end >= start)
+			return *hint;
+		p = &(*hint)->sibling;
+	}
 	for (;;) {
 		tmp = *p;
 		if (!tmp || tmp->start > end) {
 			new->sibling = tmp;
 			*p = new;
 			new->parent = root;
+			if (hint)
+				*hint = new;
 			return NULL;
 		}
 		p = &tmp->sibling;
 		if (tmp->end < start)
 			continue;
+		if (hint && tmp->start <= start)
+			*hint = tmp;
 		return tmp;
 	}
+}
+
+static struct resource *__request_resource(struct resource *root,
+					   struct resource *new)
+{
+	return __request_resource_hint(root, new, NULL);
 }
 
 static int __release_resource(struct resource *old, bool release_child)
@@ -1142,9 +1168,11 @@ int adjust_resource(struct resource *res, resource_size_t start,
 }
 EXPORT_SYMBOL(adjust_resource);
 
+/* Called with resource_lock held; @hint is passed to __request_resource_hint(). */
 static void __init
 __reserve_region_with_split(struct resource *root, resource_size_t start,
-			    resource_size_t end, const char *name)
+			    resource_size_t end, const char *name,
+			    struct resource **hint)
 {
 	struct resource *parent = root;
 	struct resource *conflict;
@@ -1163,7 +1191,7 @@ __reserve_region_with_split(struct resource *root, resource_size_t start,
 
 	while (1) {
 
-		conflict = __request_resource(parent, res);
+		conflict = __request_resource_hint(parent, res, hint);
 		if (!conflict) {
 			if (!next_res)
 				break;
@@ -1228,8 +1256,62 @@ reserve_region_with_split(struct resource *root, resource_size_t start,
 		dump_stack();
 	}
 	if (!abort)
-		__reserve_region_with_split(root, start, end, name);
+		__reserve_region_with_split(root, start, end, name, NULL);
 	write_unlock(&resource_lock);
+}
+
+/* reserve_memblock_reserved_resources() on the ranges of @type. */
+static void __init __reserve_memblock_resources(struct memblock_type *type,
+						struct resource *res,
+						unsigned int nr,
+						const char *name)
+{
+	phys_addr_t r_start, r_end;
+	unsigned int k;
+	u64 i;
+
+	write_lock(&resource_lock);
+	for (k = 0; k < nr; k++) {
+		struct resource *mem = &res[k], *hint = NULL;
+
+		if (mem->start > mem->end || !resource_size(mem))
+			continue;
+
+		__for_each_mem_range(i, type, NULL, NUMA_NO_NODE, MEMBLOCK_NONE,
+				     &r_start, &r_end, NULL) {
+			resource_size_t start, end;
+
+			start = max(PFN_PHYS(PFN_DOWN(r_start)), mem->start);
+			end = min(PFN_PHYS(PFN_UP(r_end)) - 1, mem->end);
+			if (start > mem->end)
+				break;
+			if (end < mem->start)
+				continue;
+			__reserve_region_with_split(mem, start, end, name, &hint);
+		}
+	}
+	write_unlock(&resource_lock);
+}
+
+/**
+ * reserve_memblock_reserved_resources - show reserved memory in /proc/iomem
+ * @res: memory resources whose start and end + 1 are page aligned, in any
+ *	 order
+ * @nr: number of entries in @res
+ * @name: name of the resources to add
+ *
+ * Under each resource in @res, add a busy child named @name for each range
+ * of memblock.reserved that overlaps it, rounded out to whole pages, as
+ * reserve_region_with_split() does.  Resources that are inverted or whose
+ * size wraps to zero are skipped.  Call it from an initcall at boot; it
+ * takes resource_lock.  Without CONFIG_ARCH_KEEP_MEMBLOCK, memblock.reserved
+ * may already be freed by then.
+ */
+void __init reserve_memblock_reserved_resources(struct resource *res,
+						unsigned int nr,
+						const char *name)
+{
+	__reserve_memblock_resources(&memblock.reserved, res, nr, name);
 }
 
 /**
