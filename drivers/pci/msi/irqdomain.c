@@ -19,6 +19,13 @@ int pci_msi_setup_msi_irqs(struct pci_dev *dev, int nvec, int type)
 	return pci_msi_legacy_setup_msi_irqs(dev, nvec, type);
 }
 
+void pci_msi_teardown_device_domain(struct pci_dev *dev)
+{
+	if (msi_device_domain_has_flag_locked(&dev->dev, MSI_DEFAULT_DOMAIN,
+					      MSI_FLAG_PCI_MSI_TEARDOWN_DOMAIN))
+		msi_remove_device_irq_domain_locked(&dev->dev, MSI_DEFAULT_DOMAIN);
+}
+
 void pci_msi_teardown_msi_irqs(struct pci_dev *dev)
 {
 	struct irq_domain *domain;

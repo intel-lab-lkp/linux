@@ -56,6 +56,7 @@ void pci_disable_msi(struct pci_dev *dev)
 	guard(msi_descs_lock)(&dev->dev);
 	pci_msi_shutdown(dev);
 	pci_free_msi_irqs(dev);
+	pci_msi_teardown_device_domain(dev);
 }
 EXPORT_SYMBOL(pci_disable_msi);
 
@@ -198,6 +199,7 @@ void pci_disable_msix(struct pci_dev *dev)
 	guard(msi_descs_lock)(&dev->dev);
 	pci_msix_shutdown(dev);
 	pci_free_msi_irqs(dev);
+	pci_msi_teardown_device_domain(dev);
 }
 EXPORT_SYMBOL(pci_disable_msix);
 

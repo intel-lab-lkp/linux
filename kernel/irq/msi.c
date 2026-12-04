@@ -1106,17 +1106,19 @@ bool msi_create_device_irq_domain(struct device *dev, unsigned int domid,
 }
 
 /**
- * msi_remove_device_irq_domain - Free a device MSI interrupt domain
+ * msi_remove_device_irq_domain_locked - Free a device MSI interrupt domain
  * @dev:	Pointer to the device
  * @domid:	Domain id
+ *
+ * Must be invoked from within a msi_lock_descs() / msi_unlock_descs() pair.
  */
-void msi_remove_device_irq_domain(struct device *dev, unsigned int domid)
+void msi_remove_device_irq_domain_locked(struct device *dev, unsigned int domid)
 {
 	struct fwnode_handle *fwnode = NULL;
 	struct msi_domain_info *info;
 	struct irq_domain *domain;
 
-	guard(msi_descs_lock)(dev);
+	lockdep_assert_held(&dev->msi.data->mutex);
 	domain = msi_get_device_domain(dev, domid);
 	if (!domain || !irq_domain_is_msi_device(domain))
 		return;
@@ -1131,6 +1133,17 @@ void msi_remove_device_irq_domain(struct device *dev, unsigned int domid)
 	irq_domain_remove(domain);
 	irq_domain_free_fwnode(fwnode);
 	kfree(container_of(info, struct msi_domain_template, info));
+}
+
+/**
+ * msi_remove_device_irq_domain - Free a device MSI interrupt domain
+ * @dev:	Pointer to the device
+ * @domid:	Domain id
+ */
+void msi_remove_device_irq_domain(struct device *dev, unsigned int domid)
+{
+	guard(msi_descs_lock)(dev);
+	msi_remove_device_irq_domain_locked(dev, domid);
 }
 
 /**
@@ -1152,6 +1165,30 @@ bool msi_match_device_irq_domain(struct device *dev, unsigned int domid,
 	if (domain && irq_domain_is_msi_device(domain)) {
 		info = domain->host_data;
 		return info->bus_token == bus_token;
+	}
+	return false;
+}
+
+/**
+ * msi_device_domain_has_flag_locked - Check if a device MSI domain has a specific flag set
+ * @dev:	Pointer to the device
+ * @domid:	Domain id
+ * @flag:	Flag to check
+ *
+ * Must be invoked from within a msi_lock_descs() / msi_unlock_descs() pair.
+ *
+ * Return: True if device domain exists and flag is set.
+ */
+bool msi_device_domain_has_flag_locked(struct device *dev, unsigned int domid, u32 flag)
+{
+	struct msi_domain_info *info;
+	struct irq_domain *domain;
+
+	lockdep_assert_held(&dev->msi.data->mutex);
+	domain = msi_get_device_domain(dev, domid);
+	if (domain && irq_domain_is_msi_device(domain)) {
+		info = domain->host_data;
+		return !!(info->flags & flag);
 	}
 	return false;
 }

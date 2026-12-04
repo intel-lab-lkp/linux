@@ -567,6 +567,8 @@ enum {
 	MSI_FLAG_PCI_MSI_MASK_PARENT	= (1 << 9),
 	/* Support for parent startup/shutdown */
 	MSI_FLAG_PCI_MSI_STARTUP_PARENT	= (1 << 10),
+	/* Remove the PCI device MSI domain on vector disable */
+	MSI_FLAG_PCI_MSI_TEARDOWN_DOMAIN	= (1 << 11),
 
 	/* Mask for the generic functionality */
 	MSI_GENERIC_FLAGS_MASK		= GENMASK(15, 0),
@@ -645,10 +647,12 @@ bool msi_create_device_irq_domain(struct device *dev, unsigned int domid,
 				  const struct msi_domain_template *template,
 				  unsigned int hwsize, void *domain_data,
 				  void *chip_data);
+void msi_remove_device_irq_domain_locked(struct device *dev, unsigned int domid);
 void msi_remove_device_irq_domain(struct device *dev, unsigned int domid);
 
 bool msi_match_device_irq_domain(struct device *dev, unsigned int domid,
 				 enum irq_domain_bus_token bus_token);
+bool msi_device_domain_has_flag_locked(struct device *dev, unsigned int domid, u32 flag);
 
 int msi_domain_alloc_irqs_range_locked(struct device *dev, unsigned int domid,
 				       unsigned int first, unsigned int last);
