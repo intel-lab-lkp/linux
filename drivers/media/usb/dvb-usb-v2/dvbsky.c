@@ -308,6 +308,8 @@ static int dvbsky_s960_attach(struct dvb_usb_adapter *adap)
 						   0x60, &ts2020_config);
 	if (!state->i2c_client_tuner) {
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -411,6 +413,8 @@ static int dvbsky_s960c_attach(struct dvb_usb_adapter *adap)
 						   0x60, &ts2020_config);
 	if (!state->i2c_client_tuner) {
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -426,6 +430,9 @@ static int dvbsky_s960c_attach(struct dvb_usb_adapter *adap)
 	if (!state->i2c_client_ci) {
 		dvb_module_release(state->i2c_client_tuner);
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_tuner = NULL;
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -473,6 +480,8 @@ static int dvbsky_t680c_attach(struct dvb_usb_adapter *adap)
 						   0x60, &si2157_config);
 	if (!state->i2c_client_tuner) {
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -488,6 +497,9 @@ static int dvbsky_t680c_attach(struct dvb_usb_adapter *adap)
 	if (!state->i2c_client_ci) {
 		dvb_module_release(state->i2c_client_tuner);
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_tuner = NULL;
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -523,6 +535,8 @@ static int dvbsky_t330_attach(struct dvb_usb_adapter *adap)
 						   0x60, &si2157_config);
 	if (!state->i2c_client_tuner) {
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -570,6 +584,8 @@ static int dvbsky_mygica_t230c_attach(struct dvb_usb_adapter *adap)
 	}
 	if (!state->i2c_client_tuner) {
 		dvb_module_release(state->i2c_client_demod);
+		state->i2c_client_demod = NULL;
+		adap->fe[0] = NULL;
 		return -ENODEV;
 	}
 
