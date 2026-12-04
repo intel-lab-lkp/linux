@@ -1319,6 +1319,7 @@ static int bh1770_resume(struct device *dev)
 	struct bh1770_chip *chip = i2c_get_clientdata(client);
 	int ret = 0;
 
+	mutex_lock(&chip->mutex);
 	bh1770_chip_on(chip);
 
 	if (!pm_runtime_suspended(dev)) {
@@ -1336,6 +1337,7 @@ static int bh1770_resume(struct device *dev)
 		chip->lux_wait_result = true;
 		bh1770_prox_mode_control(chip);
 	}
+	mutex_unlock(&chip->mutex);
 	return ret;
 }
 #endif
