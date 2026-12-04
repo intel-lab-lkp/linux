@@ -9,6 +9,7 @@
 #include <linux/property.h>
 #include <linux/rtnetlink.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 
 static LIST_HEAD(phy_muxes);
@@ -33,8 +34,14 @@ struct phy_mux {
 	int max_n_ports;
 
 	struct phy_mux_port *current_port;
+	struct work_struct state_work;
 	enum phy_mux_state state;
 };
+
+static void phy_mux_trigger(struct phy_mux *mux)
+{
+	queue_work(system_freezable_power_efficient_wq, &mux->state_work);
+}
 
 static void phy_mux_port_deselect(struct phy_mux_port *port)
 {
@@ -121,6 +128,109 @@ static void phy_mux_phy_power_down(struct phy_mux_port *port)
 static const struct phy_mux_port_ops phy_mux_phy_power_ops = {
 	.deselect = phy_mux_phy_power_down,
 };
+
+static struct phy_mux_port *phy_mux_choose_port(struct phy_mux *mux)
+{
+	struct phy_mux_port *port;
+	unsigned long id;
+
+	xa_for_each(&mux->ports, id, port)
+		if (port->has_precedence && port->available)
+			return port;
+
+	xa_for_each(&mux->ports, id, port)
+		if (port->available)
+			return port;
+
+	return NULL;
+}
+
+static void phy_mux_state_machine(struct work_struct *work)
+{
+	struct phy_mux *mux = container_of(work, struct phy_mux, state_work);
+
+	rtnl_lock();
+
+	switch (mux->state) {
+	case PHY_MUX_STOPPED:
+		break;
+
+	case PHY_MUX_STARTED:
+		phy_mux_select(mux, phy_mux_choose_port(mux));
+		break;
+	}
+
+	rtnl_unlock();
+}
+
+/**
+ * phy_mux_port_set_available() - Report whether a port has a medium to use
+ * @port: The mux port
+ * @available: true when there is something to link with on that port
+ *
+ * The parent of the mux calls this for the SFP cage port, when a module gets
+ * plugged or removed. Caller must hold rtnl.
+ */
+void phy_mux_port_set_available(struct phy_mux_port *port, bool available)
+{
+	struct phy_mux *mux = port->mux;
+
+	ASSERT_RTNL();
+
+	if (port->available == available)
+		return;
+
+	port->available = available;
+
+	if (available && mux->state == PHY_MUX_STARTED) {
+		phy_mux_select(mux, phy_mux_choose_port(mux));
+		return;
+	}
+
+	phy_mux_trigger(mux);
+}
+EXPORT_SYMBOL_GPL(phy_mux_port_set_available);
+
+/**
+ * phy_mux_get_sfp_port() - Get the SFP cage port of a mux
+ * @mux: The mux
+ *
+ * A mux has at most one SFP cage port.
+ *
+ * Returns: the SFP cage port, or NULL when the mux has none.
+ */
+struct phy_mux_port *phy_mux_get_sfp_port(struct phy_mux *mux)
+{
+	struct phy_mux_port *port;
+	unsigned long id;
+
+	xa_for_each(&mux->ports, id, port)
+		if (port->type == PHY_MUX_PORT_SFP)
+			return port;
+
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(phy_mux_get_sfp_port);
+
+/**
+ * fwnode_phy_mux_find_sfp_port() - Find the SFP cage port of a mux
+ * @fwnode: The mux device's fwnode
+ *
+ * Returns: the fwnode of the port carrying an sfp property, with a reference
+ * held, or NULL.
+ */
+struct fwnode_handle *
+fwnode_phy_mux_find_sfp_port(const struct fwnode_handle *fwnode)
+{
+	struct fwnode_handle *child;
+
+	fwnode_for_each_available_child_node(fwnode, child)
+		if (fwnode_property_present(child, "sfp"))
+			return child;
+
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(fwnode_phy_mux_find_sfp_port);
 
 static int phy_mux_port_bind_phy(struct phy_mux_port *mux_port)
 {
@@ -312,13 +422,8 @@ EXPORT_SYMBOL_GPL(phy_mux_detach);
  */
 void phy_mux_start(struct phy_mux *mux)
 {
-	struct phy_mux_port *port;
-	unsigned long id = 0;
-
 	mux->state = PHY_MUX_STARTED;
-
-	port = xa_find(&mux->ports, &id, ULONG_MAX, XA_PRESENT);
-	phy_mux_select(mux, port);
+	phy_mux_trigger(mux);
 }
 EXPORT_SYMBOL_GPL(phy_mux_start);
 
@@ -335,6 +440,8 @@ void phy_mux_stop(struct phy_mux *mux)
 
 	mux->state = PHY_MUX_STOPPED;
 	phy_mux_select(mux, NULL);
+
+	cancel_work(&mux->state_work);
 }
 EXPORT_SYMBOL_GPL(phy_mux_stop);
 
@@ -356,6 +463,7 @@ struct phy_mux *phy_mux_alloc(struct device *dev, int max_n_ports)
 		return ERR_PTR(-ENOMEM);
 
 	xa_init_flags(&mux->ports, XA_FLAGS_ALLOC1);
+	INIT_WORK(&mux->state_work, phy_mux_state_machine);
 
 	mux->dev = dev;
 	mux->max_n_ports = max_n_ports;
@@ -369,6 +477,9 @@ static void phy_mux_port_destroy(struct phy_mux_port *mux_port)
 	switch (mux_port->type) {
 	case PHY_MUX_PORT_PHY:
 		phy_mux_port_unbind_phy(mux_port);
+		fwnode_handle_put(mux_port->fwnode);
+		break;
+	case PHY_MUX_PORT_SFP:
 		fwnode_handle_put(mux_port->fwnode);
 		break;
 	}
@@ -396,7 +507,47 @@ static int phy_mux_register_port(struct phy_mux *mux,
 	if (ret)
 		return ret;
 
+	port->available = true;
+
 	mux->n_ports++;
+
+	return 0;
+}
+
+static int phy_mux_add_sfp_port(struct phy_mux *mux,
+				struct fwnode_handle *child,
+				int (*init_port)(struct phy_mux_port *port,
+						 struct fwnode_handle *child))
+{
+	struct phy_mux_port *port;
+	int ret;
+
+	if (phy_mux_get_sfp_port(mux))
+		return -EBUSY;
+
+	port = kzalloc_obj(*port);
+	if (!port)
+		return -ENOMEM;
+
+	port->type = PHY_MUX_PORT_SFP;
+	port->fwnode = fwnode_handle_get(child);
+	port->mux = mux;
+
+	if (init_port) {
+		ret = init_port(port, child);
+		if (ret) {
+			phy_mux_port_destroy(port);
+			return ret;
+		}
+	}
+
+	ret = phy_mux_register_port(mux, port);
+	if (ret) {
+		phy_mux_port_destroy(port);
+		return ret;
+	}
+
+	port->available = false;
 
 	return 0;
 }
@@ -404,21 +555,32 @@ static int phy_mux_register_port(struct phy_mux *mux,
 /**
  * phy_mux_fwnode_add_ports() - Create the ports described under a fwnode
  * @mux: The mux
- * @fwnode: The mux device's fwnode, each child being a port with a
- *	    phy-handle and a phy-mode
+ * @fwnode: The mux device's fwnode, each child being a port with either a
+ *	    phy-handle and a phy-mode, or an sfp property
+ * @init_port: Optional driver callback to parse the rest of a port's node
  *
  * The PHYs themselves are only looked up when the mux gets attached.
  *
  * Returns: 0 on success or a negative error.
  */
 int phy_mux_fwnode_add_ports(struct phy_mux *mux,
-			     const struct fwnode_handle *fwnode)
+			     const struct fwnode_handle *fwnode,
+			     int (*init_port)(struct phy_mux_port *port,
+					      struct fwnode_handle *child))
 {
 	struct fwnode_handle *child, *phy_fwnode;
 	struct phy_mux_port *port;
 	int ret;
 
 	fwnode_for_each_available_child_node(fwnode, child) {
+		if (fwnode_property_present(child, "sfp")) {
+			ret = phy_mux_add_sfp_port(mux, child, init_port);
+			if (ret)
+				goto err;
+
+			continue;
+		}
+
 		phy_fwnode = fwnode_get_phy_node(child);
 		if (IS_ERR(phy_fwnode)) {
 			ret = PTR_ERR(phy_fwnode);
@@ -443,6 +605,14 @@ int phy_mux_fwnode_add_ports(struct phy_mux *mux,
 			goto err;
 		}
 		port->interface = ret;
+
+		if (init_port) {
+			ret = init_port(port, child);
+			if (ret) {
+				phy_mux_port_destroy(port);
+				goto err;
+			}
+		}
 
 		ret = phy_mux_register_port(mux, port);
 		if (ret) {
@@ -501,6 +671,8 @@ void phy_mux_free(struct phy_mux *mux)
 {
 	struct phy_mux_port *port;
 	unsigned long id;
+
+	disable_work_sync(&mux->state_work);
 
 	xa_for_each(&mux->ports, id, port)
 		phy_mux_port_destroy(port);

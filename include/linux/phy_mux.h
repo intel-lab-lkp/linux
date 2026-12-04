@@ -21,6 +21,7 @@ struct phy_mux_port_ops {
 
 enum phy_mux_port_type {
 	PHY_MUX_PORT_PHY,
+	PHY_MUX_PORT_SFP,
 };
 
 /**
@@ -30,9 +31,14 @@ enum phy_mux_port_type {
  * @type: What sits behind that port
  * @phydev: For PHY_MUX_PORT_PHY, the PHY device behind the port, while the
  *	    mux is attached
- * @fwnode: For PHY_MUX_PORT_PHY, the firmware node of that PHY
+ * @fwnode: For PHY_MUX_PORT_PHY, the firmware node of that PHY. For
+ *	    PHY_MUX_PORT_SFP, the port's own firmware node, carrying the sfp
+ *	    property.
  * @ops: How to drive that port
  * @interface: The MII mode the link runs in when this port is selected
+ * @available: The port can be used (e.g. an SFP module is plugged)
+ * @has_precedence: The port is selected as soon as it is available, whatever
+ *		  the other ports do.
  * @attached: For PHY_MUX_PORT_PHY, the PHY is attached to the mux's netdev
  * @selected: The port currently drives the MII
  */
@@ -46,6 +52,8 @@ struct phy_mux_port {
 	const struct phy_mux_port_ops *ops;
 	phy_interface_t interface;
 
+	bool available;
+	bool has_precedence;
 	bool attached;
 	bool selected;
 };
@@ -73,7 +81,9 @@ struct phy_mux_parent_ops {
 
 struct phy_mux *phy_mux_alloc(struct device *dev, int max_n_ports);
 int phy_mux_fwnode_add_ports(struct phy_mux *mux,
-			     const struct fwnode_handle *fwnode);
+			     const struct fwnode_handle *fwnode,
+			     int (*init_port)(struct phy_mux_port *port,
+					      struct fwnode_handle *child));
 int phy_mux_register(struct phy_mux *mux);
 void phy_mux_unregister(struct phy_mux *mux);
 void phy_mux_free(struct phy_mux *mux);
@@ -84,6 +94,10 @@ int fwnode_phy_mux_attach(const struct fwnode_handle *fwnode,
 void phy_mux_detach(struct phy_mux *mux);
 void phy_mux_start(struct phy_mux *mux);
 void phy_mux_stop(struct phy_mux *mux);
+struct fwnode_handle *
+fwnode_phy_mux_find_sfp_port(const struct fwnode_handle *fwnode);
+struct phy_mux_port *phy_mux_get_sfp_port(struct phy_mux *mux);
+void phy_mux_port_set_available(struct phy_mux_port *port, bool available);
 
 #else
 
@@ -104,6 +118,22 @@ static inline void phy_mux_start(struct phy_mux *mux)
 }
 
 static inline void phy_mux_stop(struct phy_mux *mux)
+{
+}
+
+static inline struct fwnode_handle *
+fwnode_phy_mux_find_sfp_port(const struct fwnode_handle *fwnode)
+{
+	return NULL;
+}
+
+static inline struct phy_mux_port *phy_mux_get_sfp_port(struct phy_mux *mux)
+{
+	return NULL;
+}
+
+static inline void phy_mux_port_set_available(struct phy_mux_port *port,
+					      bool available)
 {
 }
 
