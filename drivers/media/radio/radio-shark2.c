@@ -217,6 +217,9 @@ static int shark_register_leds(struct shark_device *shark, struct device *dev)
 			v4l2_err(&shark->v4l2_dev,
 				 "couldn't register led: %s\n",
 				 shark->led_names[i]);
+			while (i--)
+				led_classdev_unregister(&shark->leds[i]);
+			cancel_work_sync(&shark->led_work);
 			return retval;
 		}
 	}
@@ -301,6 +304,7 @@ static int usb_shark_probe(struct usb_interface *intf,
 	if (!shark->transfer_buffer)
 		goto err_alloc_buffer;
 
+	shark->usbdev = interface_to_usbdev(intf);
 	v4l2_device_set_name(&shark->v4l2_dev, DRV_NAME, &shark_instance);
 
 	retval = shark_register_leds(shark, &intf->dev);
@@ -314,7 +318,6 @@ static int usb_shark_probe(struct usb_interface *intf,
 		goto err_reg_dev;
 	}
 
-	shark->usbdev = interface_to_usbdev(intf);
 	shark->tea.v4l2_dev = &shark->v4l2_dev;
 	shark->tea.private_data = shark;
 	shark->tea.ops = &shark_tea_ops;
