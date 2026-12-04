@@ -1200,6 +1200,13 @@ int btrfs_remove_block_group(struct btrfs_trans_handle *trans,
 		goto out;
 	}
 
+	/*
+	 * The zones are reset after the removal, and unmount only waits for the
+	 * block groups in the tree. Wait for a zone finish work first.
+	 */
+	if (block_group->zone_finish_work.func)
+		flush_work(&block_group->zone_finish_work);
+
 	write_lock(&fs_info->block_group_cache_lock);
 	rb_erase_cached(&block_group->cache_node,
 			&fs_info->block_group_cache_tree);

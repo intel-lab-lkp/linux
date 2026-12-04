@@ -3853,6 +3853,7 @@ fail_cleaner:
 	 * kthreads
 	 */
 	filemap_write_and_wait(fs_info->btree_inode->i_mapping);
+	btrfs_zoned_flush_finish_works(fs_info);
 
 fail_sysfs:
 	btrfs_sysfs_remove_mounted(fs_info);
@@ -4623,6 +4624,12 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	 * below does not hang submitting a write that can no longer complete.
 	 */
 	btrfs_zoned_release_dirty_metadata(fs_info);
+
+	/*
+	 * No metadata write is left that could queue a zone finish work. Wait
+	 * for the queued ones, they still hold extent buffers and block groups.
+	 */
+	btrfs_zoned_flush_finish_works(fs_info);
 
 	/*
 	 * We must make sure there is not any read request to
