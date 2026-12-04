@@ -671,7 +671,15 @@ efct_lio_queue_status(struct se_cmd *cmd)
 	/* Check for residual underrun or overrun, mark negitive value for
 	 * underrun to recognize in HW
 	 */
-	if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
+	/*
+	 * For a Data-In command, report the part of FCP_DL that was not
+	 * transferred, as the initiator counts it. LIO's residual describes
+	 * the data buffer, not a data phase skipped because the command
+	 * ended with a non-GOOD status (e.g. CHECK CONDITION).
+	 */
+	if (cmd->data_direction == DMA_FROM_DEVICE)
+		rsp.residual = io->exp_xfer_len - io->transferred;
+	else if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
 		rsp.residual = -cmd->residual_count;
 	else if (cmd->se_cmd_flags & SCF_UNDERFLOW_BIT)
 		rsp.residual = cmd->residual_count;
