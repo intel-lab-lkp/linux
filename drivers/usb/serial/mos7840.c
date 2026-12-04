@@ -193,6 +193,7 @@ struct moschip_port {
 	struct urb *write_urb_pool[NUM_URBS];
 	char busy[NUM_URBS];
 	bool read_urb_busy;
+	bool write_urbs_poisoned;
 
 	/* For device(s) with LED indicator */
 	bool has_led;
@@ -501,27 +502,16 @@ static int mos7840_open(struct tty_struct *tty, struct usb_serial_port *port)
 	struct usb_serial *serial = port->serial;
 	int response;
 	int j;
-	struct urb *urb;
 	__u16 Data;
 	int status;
 
 	usb_clear_halt(serial->dev, port->write_urb->pipe);
 	usb_clear_halt(serial->dev, port->read_urb->pipe);
 
-	/* Initialising the write urb pool */
-	for (j = 0; j < NUM_URBS; ++j) {
-		urb = usb_alloc_urb(0, GFP_KERNEL);
-		mos7840_port->write_urb_pool[j] = urb;
-		if (!urb)
-			continue;
-
-		urb->transfer_buffer = kmalloc(URB_TRANSFER_BUFFER_SIZE,
-								GFP_KERNEL);
-		if (!urb->transfer_buffer) {
-			usb_free_urb(urb);
-			mos7840_port->write_urb_pool[j] = NULL;
-			continue;
-		}
+	if (mos7840_port->write_urbs_poisoned) {
+		for (j = 0; j < NUM_URBS; ++j)
+			usb_unpoison_urb(mos7840_port->write_urb_pool[j]);
+		mos7840_port->write_urbs_poisoned = false;
 	}
 
 /*****************************************************************************
@@ -699,13 +689,6 @@ static int mos7840_open(struct tty_struct *tty, struct usb_serial_port *port)
 
 	return 0;
 err:
-	for (j = 0; j < NUM_URBS; ++j) {
-		urb = mos7840_port->write_urb_pool[j];
-		if (!urb)
-			continue;
-		kfree(urb->transfer_buffer);
-		usb_free_urb(urb);
-	}
 	return status;
 }
 
@@ -748,19 +731,12 @@ static void mos7840_close(struct usb_serial_port *port)
 	int j;
 	__u16 Data;
 
-	for (j = 0; j < NUM_URBS; ++j)
-		usb_kill_urb(mos7840_port->write_urb_pool[j]);
-
-	/* Freeing Write URBs */
-	for (j = 0; j < NUM_URBS; ++j) {
-		if (mos7840_port->write_urb_pool[j]) {
-			kfree(mos7840_port->write_urb_pool[j]->transfer_buffer);
-			usb_free_urb(mos7840_port->write_urb_pool[j]);
-		}
-	}
-
 	usb_kill_urb(mos7840_port->read_urb);
 	mos7840_port->read_urb_busy = false;
+
+	for (j = 0; j < NUM_URBS; ++j)
+		usb_poison_urb(mos7840_port->write_urb_pool[j]);
+	mos7840_port->write_urbs_poisoned = true;
 
 	Data = 0x0;
 	mos7840_set_uart_reg(port, MODEM_CONTROL_REGISTER, Data);
@@ -1521,7 +1497,9 @@ static int mos7840_port_probe(struct usb_serial_port *port)
 	struct usb_serial *serial = port->serial;
 	unsigned long device_flags = (unsigned long)usb_get_serial_data(serial);
 	struct moschip_port *mos7840_port;
+	struct urb *urb;
 	int status;
+	int j;
 	int pnum;
 	__u16 Data;
 
@@ -1541,6 +1519,23 @@ static int mos7840_port_probe(struct usb_serial_port *port)
 
 	mos7840_port->port = port;
 	spin_lock_init(&mos7840_port->pool_lock);
+
+	/* Initializing the write urb pool */
+	for (j = 0; j < NUM_URBS; ++j) {
+		urb = usb_alloc_urb(0, GFP_KERNEL);
+		if (!urb) {
+			status = -ENOMEM;
+			goto error;
+		}
+		mos7840_port->write_urb_pool[j] = urb;
+
+		urb->transfer_buffer = kmalloc(URB_TRANSFER_BUFFER_SIZE,
+					       GFP_KERNEL);
+		if (!urb->transfer_buffer) {
+			status = -ENOMEM;
+			goto error;
+		}
+	}
 
 	/* minor is not initialised until later by
 	 * usb-serial.c:get_free_serial() and cannot therefore be used
@@ -1696,6 +1691,13 @@ static int mos7840_port_probe(struct usb_serial_port *port)
 
 	return 0;
 error:
+	for (j = 0; j < NUM_URBS; ++j) {
+		urb = mos7840_port->write_urb_pool[j];
+		if (!urb)
+			continue;
+		kfree(urb->transfer_buffer);
+		usb_free_urb(urb);
+	}
 	kfree(mos7840_port->led_dr);
 	usb_free_urb(mos7840_port->led_urb);
 	kfree(mos7840_port);
@@ -1706,6 +1708,19 @@ error:
 static void mos7840_port_remove(struct usb_serial_port *port)
 {
 	struct moschip_port *mos7840_port = usb_get_serial_port_data(port);
+	struct urb *urb;
+	int j;
+
+	for (j = 0; j < NUM_URBS; ++j)
+		usb_kill_urb(mos7840_port->write_urb_pool[j]);
+
+	for (j = 0; j < NUM_URBS; ++j) {
+		urb = mos7840_port->write_urb_pool[j];
+		if (!urb)
+			continue;
+		kfree(urb->transfer_buffer);
+		usb_free_urb(urb);
+	}
 
 	if (mos7840_port->has_led) {
 		/* Turn off LED */
