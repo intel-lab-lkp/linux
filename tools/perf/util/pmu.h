@@ -160,6 +160,8 @@ struct perf_pmu {
 	 * @metrics_table: The metrics table for json metrics in pmu-events.c.
 	 */
 	const struct pmu_metrics_table *metrics_table;
+	/** @cpuid: Cached CPUID string for directory layer lookups. */
+	char *cpuid;
 	/** @sysfs_aliases: Number of sysfs aliases loaded. */
 	uint32_t sysfs_aliases;
 	/** @cpu_json_aliases: Number of json event aliases loaded specific to the CPUID. */
@@ -171,8 +173,12 @@ struct perf_pmu {
 	 * loading all sysfs events.
 	 */
 	uint32_t cpu_common_json_aliases;
+	/** @cpuid_loaded: Has @cpuid been queried? */
+	bool cpuid_loaded;
 	/** @sysfs_aliases_loaded: Are sysfs aliases loaded from disk? */
 	bool sysfs_aliases_loaded;
+	/** @sysfs_events_dir_checked: Has sysfs <pmu>/events/ existence been checked? */
+	bool sysfs_events_dir_checked;
 	/**
 	 * @cpu_aliases_added: Have all json events table entries for the PMU
 	 * been added?

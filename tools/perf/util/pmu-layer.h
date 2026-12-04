@@ -338,6 +338,28 @@ void perf_pmu_metric__to_pmu_metric(const struct perf_pmu_metric *src,
 				    struct pmu_metric *dst);
 
 /**
+ * pmu_layer__encode_filename - Escape '/' as "%2F" for overlay filenames.
+ * @name: Logical event, metric, or metricgroup name.
+ * @buf: Destination buffer for the NUL-terminated encoded filename.
+ * @size: Size of @buf in bytes.
+ *
+ * Return: 0 on success, or -EINVAL / -ENAMETOOLONG on invalid or overly long input.
+ */
+int pmu_layer__encode_filename(const char *name, char *buf, size_t size);
+
+/**
+ * pmu_layer__decode_filename - Decode "%2F" escapes back to '/' in a filename.
+ * @encoded: Encoded filename buffer (need not be NUL-terminated).
+ * @len: Number of bytes to decode from @encoded.
+ * @buf: Destination buffer for the NUL-terminated decoded name.
+ * @size: Size of @buf in bytes.
+ *
+ * Return: 0 on success, or -EINVAL / -ENAMETOOLONG on error.
+ */
+int pmu_layer__decode_filename(const char *encoded, size_t len,
+			       char *buf, size_t size);
+
+/**
  * pmu_layer__find_event - Resolve a single event lazily across all PMU layers.
  * @pmu: Target PMU whose @aliases cache is consulted and updated.
  * @name: Event name to look up.
@@ -361,6 +383,16 @@ struct perf_pmu_alias *pmu_layer__find_event(struct perf_pmu *pmu,
 int pmu_layer__load_events(struct perf_pmu *pmu);
 
 /**
+ * pmu_layer__load_events_at - Enumerate all events using a custom sysfs dirfd.
+ * @pmu: Target PMU to populate.
+ * @sysfs_fd: Directory fd representing /sys/bus/event_source/devices/ (used by
+ *            unit tests and eager-load paths), or -1 to use real sysfs.
+ *
+ * Return: 0 on success, or a negative errno on error.
+ */
+int pmu_layer__load_events_at(struct perf_pmu *pmu, int sysfs_fd);
+
+/**
  * pmu_layer__merge_event_table - Merge an explicit events table into @pmu.
  * @pmu: Target PMU whose aliases are created or overridden.
  * @table: Compiled-in &struct pmu_events_table to merge (NULL-safe no-op).
@@ -369,6 +401,14 @@ int pmu_layer__load_events(struct perf_pmu *pmu);
  */
 int pmu_layer__merge_event_table(struct perf_pmu *pmu,
 				 const struct pmu_events_table *table);
+
+/**
+ * pmu_layer__merge_sys_events - Merge matching system PMU table events into @pmu.
+ * @pmu: Target uncore/system PMU with a non-NULL @pmu->id.
+ *
+ * Return: 0 on success, or a negative errno on error.
+ */
+int pmu_layer__merge_sys_events(struct perf_pmu *pmu);
 
 /**
  * pmu_layer__find_metric - Resolve a single metric lazily across all PMU layers.
