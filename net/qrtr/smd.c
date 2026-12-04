@@ -16,15 +16,35 @@ struct qrtr_smd_dev {
 	struct device *dev;
 };
 
-/* from smd to qrtr */
-static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
-				  void *data, int len, void *priv, u32 addr)
-{
-	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
-	int rc;
+/* The rpmsg core opens the channel before it calls our probe, so the remote
+ * may send packets before the QRTR endpoint is registered. SMD retries a
+ * packet whose callback fails, but GLINK drops it, and losing the remote's
+ * HELLO this way leaves the link without any service announcements. Packets
+ * that arrive while the driver data is not set are therefore held in a
+ * device resource. Probe posts them once the endpoint is registered; if
+ * probe fails or the driver is unbound, the driver core frees them.
+ *
+ * One lock for all devices is enough: the callback takes it only while the
+ * driver data is not set, and before probe there is no per-device place to
+ * keep a lock.
+ */
+static DEFINE_SPINLOCK(qrtr_smd_held_lock);
 
-	if (!qdev)
-		return -EAGAIN;
+/* Before it gets our HELLO the remote sends only a few packets: its HELLO
+ * and some NEW_SERVER messages. Once this many packets are held, the
+ * callback returns -EAGAIN, as it did before packets were held: SMD keeps
+ * the packet in its FIFO and stops reading, GLINK drops it.
+ */
+#define QRTR_SMD_MAX_HELD	32
+
+static void qcom_smd_qrtr_held_release(struct device *dev, void *res)
+{
+	__skb_queue_purge(res);
+}
+
+static int qcom_smd_qrtr_post(struct qrtr_smd_dev *qdev, void *data, int len)
+{
+	int rc;
 
 	rc = qrtr_endpoint_post(&qdev->ep, data, len);
 	if (rc == -EINVAL) {
@@ -34,6 +54,100 @@ static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
 	}
 
 	return rc;
+}
+
+static int qcom_smd_qrtr_hold(struct rpmsg_device *rpdev, void *data, int len)
+{
+	struct qrtr_smd_dev *qdev;
+	struct sk_buff_head *held;
+	struct sk_buff *skb;
+	unsigned long flags;
+	int rc = 0;
+
+	spin_lock_irqsave(&qrtr_smd_held_lock, flags);
+
+	/* probe may have finished in the meantime */
+	qdev = dev_get_drvdata(&rpdev->dev);
+	if (qdev) {
+		rc = qcom_smd_qrtr_post(qdev, data, len);
+		goto out;
+	}
+
+	held = devres_find(&rpdev->dev, qcom_smd_qrtr_held_release, NULL, NULL);
+	if (!held) {
+		held = devres_alloc(qcom_smd_qrtr_held_release, sizeof(*held),
+				    GFP_ATOMIC);
+		if (!held) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		__skb_queue_head_init(held);
+		devres_add(&rpdev->dev, held);
+	}
+
+	if (skb_queue_len(held) >= QRTR_SMD_MAX_HELD) {
+		rc = -EAGAIN;
+		goto out;
+	}
+
+	skb = alloc_skb(len, GFP_ATOMIC);
+	if (!skb) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	skb_put_data(skb, data, len);
+	__skb_queue_tail(held, skb);
+
+out:
+	spin_unlock_irqrestore(&qrtr_smd_held_lock, flags);
+
+	return rc;
+}
+
+/* Post the packets held during probe, then publish @qdev so the callback
+ * posts directly. Both happen under the lock, so held packets are posted
+ * before any packet that arrives later.
+ */
+static void qcom_smd_qrtr_post_held(struct rpmsg_device *rpdev,
+				    struct qrtr_smd_dev *qdev,
+				    unsigned int *posted, unsigned int *dropped)
+{
+	struct sk_buff_head *held;
+	struct sk_buff *skb;
+	unsigned long flags;
+	int rc;
+
+	spin_lock_irqsave(&qrtr_smd_held_lock, flags);
+
+	held = devres_find(&rpdev->dev, qcom_smd_qrtr_held_release, NULL, NULL);
+	if (held) {
+		while ((skb = __skb_dequeue(held))) {
+			rc = qcom_smd_qrtr_post(qdev, skb->data, skb->len);
+			if (rc) {
+				kfree_skb(skb);
+				(*dropped)++;
+			} else {
+				consume_skb(skb);
+				(*posted)++;
+			}
+		}
+	}
+
+	dev_set_drvdata(&rpdev->dev, qdev);
+
+	spin_unlock_irqrestore(&qrtr_smd_held_lock, flags);
+}
+
+/* from smd to qrtr */
+static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
+				  void *data, int len, void *priv, u32 addr)
+{
+	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
+
+	if (!qdev)
+		return qcom_smd_qrtr_hold(rpdev, data, len);
+
+	return qcom_smd_qrtr_post(qdev, data, len);
 }
 
 /* from qrtr to smd */
@@ -58,6 +172,7 @@ out:
 
 static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
 {
+	unsigned int posted = 0, dropped = 0;
 	struct qrtr_smd_dev *qdev;
 	int rc;
 
@@ -73,9 +188,14 @@ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
 	if (rc)
 		return rc;
 
-	dev_set_drvdata(&rpdev->dev, qdev);
+	qcom_smd_qrtr_post_held(rpdev, qdev, &posted, &dropped);
+	if (dropped)
+		dev_warn(&rpdev->dev, "dropped %u of %u packets held during probe\n",
+			 dropped, posted + dropped);
 
-	dev_dbg(&rpdev->dev, "Qualcomm SMD QRTR driver probed\n");
+	dev_dbg(&rpdev->dev,
+		"Qualcomm SMD QRTR driver probed, held packets: %u posted, %u dropped\n",
+		posted, dropped);
 
 	return 0;
 }
