@@ -1371,7 +1371,7 @@ yt921x_isolation_calc_bridge(struct yt921x_priv *priv, u16 ports_mask,
 	}
 }
 
-static void
+void
 yt921x_isolation_calc_ports(struct yt921x_priv *priv, u16 *ports_maskp,
 			    u16 *isolation_masks)
 {
@@ -1488,12 +1488,25 @@ yt921x_bridge_join(struct yt921x_priv *priv, int port)
 	return 0;
 }
 
+static void yt921x_acl_refresh_extack(int res, struct netlink_ext_ack *extack)
+{
+	if (res < 0)
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "Failed to refresh ACL rules: %i\n",
+				       res);
+	else if (res > 0)
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Could not reload some redirect rules due to skip_sw, they no longer work as expected\n");
+}
+
 static int
 yt921x_bridge_flags(struct yt921x_priv *priv, int port,
-		    struct switchdev_brport_flags flags)
+		    struct switchdev_brport_flags flags,
+		    struct netlink_ext_ack *extack)
 {
 	u32 mask;
 	int res;
+	int ret;
 
 	if (flags.mask & BR_LEARNING) {
 		bool learning = flags.val & BR_LEARNING;
@@ -1512,9 +1525,17 @@ yt921x_bridge_flags(struct yt921x_priv *priv, int port,
 	/* BR_BCAST_FLOOD: we can filter bcast, but cannot trap them */
 
 	if ((flags.mask & BR_HAIRPIN_MODE) || (flags.mask & BR_ISOLATED)) {
-		res = yt921x_isolation_refresh(priv, BIT(port), true);
-		if (res)
-			return res;
+		/* Trap the rules first, so no frame is dropped in between */
+		res = yt921x_acl_refresh(priv, port);
+		/* Refresh failure is not considered fatal, though the hardware
+		 * is likely desynced
+		 */
+
+		ret = yt921x_isolation_refresh(priv, BIT(port), true);
+		if (ret)
+			return ret;
+
+		yt921x_acl_refresh_extack(res, extack);
 	}
 
 	return 0;
@@ -1586,7 +1607,7 @@ yt921x_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		return 0;
 
 	mutex_lock(&priv->reg_lock);
-	res = yt921x_bridge_flags(priv, port, flags);
+	res = yt921x_bridge_flags(priv, port, flags, extack);
 	mutex_unlock(&priv->reg_lock);
 
 	return res;
@@ -1604,7 +1625,17 @@ yt921x_dsa_port_bridge_leave(struct dsa_switch *ds, int port,
 		return;
 
 	mutex_lock(&priv->reg_lock);
+
+	res = yt921x_acl_refresh(priv, port);
+	if (res < 0)
+		dev_err(dev, "Failed to refresh ACL rules for port %d: %i\n",
+			port, res);
+	else if (res > 0)
+		dev_warn(dev, "Could not reload some redirect rules for port %d due to skip_sw, they no longer work as expected\n",
+			 port);
+
 	res = yt921x_bridge_leave(priv, port);
+
 	mutex_unlock(&priv->reg_lock);
 
 	if (res)
@@ -1625,6 +1656,16 @@ yt921x_dsa_port_bridge_join(struct dsa_switch *ds, int port,
 
 	mutex_lock(&priv->reg_lock);
 	res = yt921x_bridge_join(priv, port);
+	if (res)
+		goto end;
+
+	res = yt921x_acl_refresh(priv, port);
+	if (res) {
+		yt921x_acl_refresh_extack(res, extack);
+		res = 0;
+	}
+
+end:
 	mutex_unlock(&priv->reg_lock);
 
 	return res;
