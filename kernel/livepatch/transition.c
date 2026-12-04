@@ -7,7 +7,11 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/bsearch.h>
 #include <linux/cpu.h>
+#include <linux/rcupdate.h>
+#include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/stacktrace.h>
 #include <linux/static_call.h>
 #include "core.h"
@@ -26,6 +30,31 @@ struct klp_patch *klp_transition_patch;
 static int klp_target_state = KLP_TRANSITION_IDLE;
 
 static unsigned int klp_signals_cnt;
+
+/*
+ * The code ranges which must not be on a task's stack for the task to switch
+ * to klp_target_state, one per patched function of klp_transition_patch,
+ * sorted by start address so that each stack entry needs one bsearch().
+ *
+ * klp_check_stack() reads the table with preemption disabled, both from
+ * transition passes (under klp_mutex) and from __klp_sched_try_switch()
+ * (without klp_mutex).  So the table is never modified in place: a new one is
+ * built under klp_mutex whenever the set of patched functions or the target
+ * state changes, and published with RCU.  A NULL table means the slow path.
+ */
+struct klp_stack_range {
+	unsigned long start;
+	unsigned long end;
+	const char *name;
+};
+
+struct klp_stack_ranges {
+	struct rcu_head rcu;
+	unsigned int nr;
+	struct klp_stack_range range[] __counted_by(nr);
+};
+
+static struct klp_stack_ranges __rcu *klp_stack_ranges;
 
 /*
  * When a livepatch is in progress, enable klp stack checking in
@@ -145,6 +174,8 @@ static void klp_complete_transition(void)
 
 	klp_target_state = KLP_TRANSITION_IDLE;
 	klp_transition_patch = NULL;
+
+	klp_update_stack_ranges();
 }
 
 /*
@@ -199,23 +230,23 @@ void klp_update_patch_state(struct task_struct *task)
 }
 
 /*
- * Determine whether the given stack trace includes any references to a
- * to-be-patched or to-be-unpatched function.
+ * Get the code range of a to-be-patched or to-be-unpatched function, which a
+ * task must not be running or sleeping in to switch to klp_target_state.  A
+ * size of zero means there is nothing to check.
  */
-static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
-				unsigned int nr_entries)
+static void klp_func_stack_range(struct klp_func *func,
+				 unsigned long *func_addr,
+				 unsigned long *func_size)
 {
-	unsigned long func_addr, func_size, address;
 	struct klp_ops *ops;
-	int i;
 
 	if (klp_target_state == KLP_TRANSITION_UNPATCHED) {
 		 /*
 		  * Check for the to-be-unpatched function
 		  * (the func itself).
 		  */
-		func_addr = (unsigned long)READ_ONCE(func->new_func);
-		func_size = func->new_size;
+		*func_addr = (unsigned long)READ_ONCE(func->new_func);
+		*func_size = func->new_size;
 	} else {
 		struct list_head *next;
 
@@ -241,29 +272,155 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		 * previous func or to the func_stack head, so use it rather than
 		 * list_is_singular(), which an emptied func_stack would defeat.
 		 */
-		if (!ops)
-			return 0;
+		if (!ops) {
+			*func_addr = 0;
+			*func_size = 0;
+			return;
+		}
 
 		next = READ_ONCE(func->stack_node.next);
 		if (next == &ops->func_stack) {
 			/* original function */
-			func_addr = (unsigned long)ops->old_func;
-			func_size = func->old_size;
+			*func_addr = (unsigned long)ops->old_func;
+			*func_size = func->old_size;
 		} else {
 			/* previously patched function */
 			struct klp_func *prev;
 
 			prev = list_entry(next, struct klp_func, stack_node);
-			func_addr = (unsigned long)READ_ONCE(prev->new_func);
-			func_size = prev->new_size;
+			*func_addr = (unsigned long)READ_ONCE(prev->new_func);
+			*func_size = prev->new_size;
 		}
 	}
+}
+
+static int klp_stack_range_cmp(const void *a, const void *b)
+{
+	const struct klp_stack_range *ra = a, *rb = b;
+
+	if (ra->start < rb->start)
+		return -1;
+	return ra->start > rb->start;
+}
+
+/*
+ * Rebuild the sorted range table for the patched functions of
+ * klp_transition_patch, or clear it if there is no transition.  Must be called
+ * whenever the set of patched functions or klp_target_state changes while a
+ * transition is in progress.  If the table can't be built, it's cleared and
+ * klp_check_stack() falls back to checking each function.
+ */
+void klp_update_stack_ranges(void)
+{
+	struct klp_stack_ranges *new = NULL, *old;
+	struct klp_object *obj;
+	struct klp_func *func;
+	unsigned int nr = 0, i = 0;
+
+	lockdep_assert_held(&klp_mutex);
+
+	if (!klp_transition_patch)
+		goto publish;
+
+	klp_for_each_object(klp_transition_patch, obj) {
+		if (!obj->patched)
+			continue;
+		klp_for_each_func(obj, func)
+			nr++;
+	}
+
+	new = kvmalloc(struct_size(new, range, nr), GFP_KERNEL);
+	if (!new)
+		goto publish;
+	new->nr = nr;
+
+	klp_for_each_object(klp_transition_patch, obj) {
+		if (!obj->patched)
+			continue;
+		klp_for_each_func(obj, func) {
+			unsigned long func_addr, func_size;
+
+			klp_func_stack_range(func, &func_addr, &func_size);
+			if (!func_size)
+				continue;
+			new->range[i].start = func_addr;
+			new->range[i].end = func_addr + func_size;
+			new->range[i].name = func->old_name;
+			i++;
+		}
+	}
+	new->nr = i;
+
+	sort(new->range, new->nr, sizeof(new->range[0]), klp_stack_range_cmp,
+	     NULL);
+
+	/* klp_stack_range_match() needs disjoint ranges. */
+	for (i = 1; i < new->nr; i++) {
+		if (new->range[i].start < new->range[i - 1].end) {
+			pr_debug("'%s': overlapping functions '%s' and '%s', not using range table\n",
+				 klp_transition_patch->mod->name,
+				 new->range[i - 1].name, new->range[i].name);
+			kvfree(new);
+			new = NULL;
+			goto publish;
+		}
+	}
+
+publish:
+	old = rcu_replace_pointer(klp_stack_ranges, new,
+				  lockdep_is_held(&klp_mutex));
+	if (old)
+		kvfree_rcu(old, rcu);
+}
+
+/*
+ * Determine whether the given stack trace includes any references to a
+ * to-be-patched or to-be-unpatched function.
+ */
+static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
+				unsigned int nr_entries)
+{
+	unsigned long func_addr, func_size, address;
+	int i;
+
+	klp_func_stack_range(func, &func_addr, &func_size);
 
 	for (i = 0; i < nr_entries; i++) {
 		address = entries[i];
 
 		if (address >= func_addr && address < func_addr + func_size)
 			return -EAGAIN;
+	}
+
+	return 0;
+}
+
+/* bsearch() comparator: is the address before, inside or after the range? */
+static int klp_stack_range_match(const void *key, const void *elt)
+{
+	unsigned long address = *(const unsigned long *)key;
+	const struct klp_stack_range *range = elt;
+
+	if (address < range->start)
+		return -1;
+	return address >= range->end;
+}
+
+/* Look up each stack entry in the sorted, disjoint range table. */
+static int klp_check_stack_ranges(const struct klp_stack_ranges *ranges,
+				  const unsigned long *entries,
+				  unsigned int nr_entries, const char **oldname)
+{
+	const struct klp_stack_range *range;
+	unsigned int i;
+
+	for (i = 0; i < nr_entries; i++) {
+		range = bsearch(&entries[i], ranges->range, ranges->nr,
+				sizeof(ranges->range[0]), klp_stack_range_match);
+		if (range) {
+			*oldname = range->name;
+			return -EADDRINUSE;
+		}
 	}
 
 	return 0;
@@ -276,6 +433,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 static int klp_check_stack(struct task_struct *task, const char **oldname)
 {
 	unsigned long *entries = this_cpu_ptr(klp_stack_entries);
+	const struct klp_stack_ranges *ranges;
 	struct klp_object *obj;
 	struct klp_func *func;
 	int ret, nr_entries;
@@ -287,6 +445,13 @@ static int klp_check_stack(struct task_struct *task, const char **oldname)
 	if (ret < 0)
 		return -EINVAL;
 	nr_entries = ret;
+
+	ranges = rcu_dereference_check(klp_stack_ranges,
+				       lockdep_is_held(&klp_mutex) ||
+				       rcu_read_lock_sched_held());
+	if (ranges)
+		return klp_check_stack_ranges(ranges, entries, nr_entries,
+					      oldname);
 
 	klp_for_each_object(klp_transition_patch, obj) {
 		/* Pairs with smp_store_release() in klp_patch_object(). */
@@ -394,9 +559,9 @@ void __klp_sched_try_switch(void)
 
 	/*
 	 * Enforce the order of the TIF_PATCH_PENDING read above and the
-	 * klp_target_state read in klp_try_switch_task().  The corresponding
-	 * write barriers are in klp_init_transition() and
-	 * klp_reverse_transition().
+	 * klp_target_state and klp_stack_ranges reads in klp_try_switch_task().
+	 * The corresponding write barriers are in klp_init_transition(),
+	 * klp_reverse_transition() and klp_start_transition().
 	 */
 	smp_rmb();
 
@@ -539,6 +704,20 @@ void klp_start_transition(void)
 	pr_notice("'%s': starting %s transition\n",
 		  klp_transition_patch->mod->name,
 		  klp_target_state == KLP_TRANSITION_PATCHED ? "patching" : "unpatching");
+
+	/*
+	 * Build the range table for klp_check_stack() before any task can be
+	 * marked TIF_PATCH_PENDING and check its stack.  This also covers a
+	 * reversed transition, whose target state just changed.
+	 */
+	klp_update_stack_ranges();
+
+	/*
+	 * Enforce the order of the table update and the TIF_PATCH_PENDING
+	 * writes below, so that __klp_sched_try_switch() doesn't check a task
+	 * against the table of the reversed transition.
+	 */
+	smp_wmb();
 
 	/*
 	 * Mark all normal tasks as needing a patch state update.  They'll
