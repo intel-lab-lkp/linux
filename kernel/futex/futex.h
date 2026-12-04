@@ -492,4 +492,6 @@ bool futex_robust_list_clear_pending(void __user *pop, unsigned int flags);
 
 uintptr_t *futex_get_robust_lists(void);
 
+int futex_robust_list_install(uintptr_t entry, unsigned int idx, bool new, bool compat);
+
 #endif /* _FUTEX_H */

@@ -132,6 +132,13 @@ struct futex_waitv {
  */
 
 /*
+ * User flags for set/get_robust_list2() syscalls
+ */
+#define FUTEX_ROBUST_LIST2_FLAG_NEW_ENTRY	0x1
+#define FUTEX_ROBUST_LIST2_FLAG_32BIT_ENTRY	0x2
+#define FUTEX_ROBUST_LIST2_FLAGS		0x3
+
+/*
  * Per-lock list entry - embedded in user-space locks, somewhere close
  * to the futex field. (Note: user-space uses a double-linked list to
  * achieve O(1) list add and remove, but the kernel only needs to know

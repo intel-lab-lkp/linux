@@ -1137,6 +1137,38 @@ uintptr_t *futex_get_robust_lists(void)
 	return rl;
 }
 
+static unsigned int __futex_robust_list_install(uintptr_t *rl, unsigned int idx, uintptr_t entry)
+{
+	rl[idx] = entry;
+	return idx - FUTEX_ROBUST_LIST2_IDX;
+}
+
+int futex_robust_list_install(uintptr_t entry, unsigned int idx, bool new, bool compat)
+{
+	uintptr_t *rl = futex_get_robust_lists();
+
+	if (!rl)
+		return -ENOMEM;
+
+	if (compat && entry)
+		entry |= FUTEX_ROBUST_LIST2_ENTRY_32BIT;
+
+	if (!new) {
+		if (idx >= FUTEX_ROBUST_LIST2_PER_USER)
+			return -EINVAL;
+
+		return __futex_robust_list_install(rl, idx + FUTEX_ROBUST_LIST2_IDX, entry);
+	}
+
+	/* Search for an empty slot */
+	for (idx = FUTEX_ROBUST_LIST2_IDX; idx < FUTEX_ROBUST_LIST2_MAX_IDX; idx++) {
+		if (!rl[idx])
+			return __futex_robust_list_install(rl, idx, entry);
+	}
+
+	return -ENOSPC;
+}
+
 /*
  * Fetch a robust-list pointer. Bit 0 signals PI futexes:
  */
