@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/ras.h>
 #include <linux/string_choices.h>
+#include <linux/wordpart.h>
 #include "amd64_edac.h"
 #include <asm/amd/nb.h>
 #include <asm/amd/node.h>
@@ -1453,8 +1454,8 @@ static void umc_read_base_mask(struct amd64_pvt *pvt)
 	u32 tmp;
 
 	for_each_umc(umc) {
-		umc_base_reg = get_umc_base(umc) + UMCCH_BASE_ADDR;
-		umc_base_reg_sec = get_umc_base(umc) + UMCCH_BASE_ADDR_SEC;
+		umc_base_reg     = get_umc_base(pvt, umc) + UMCCH_BASE_ADDR;
+		umc_base_reg_sec = get_umc_base(pvt, umc) + UMCCH_BASE_ADDR_SEC;
 
 		for_each_chip_select(cs, umc, pvt) {
 			base = &pvt->csels[umc].csbases[cs];
@@ -1476,8 +1477,8 @@ static void umc_read_base_mask(struct amd64_pvt *pvt)
 			}
 		}
 
-		umc_mask_reg = get_umc_base(umc) + UMCCH_ADDR_MASK;
-		umc_mask_reg_sec = get_umc_base(umc) + get_umc_reg(pvt, UMCCH_ADDR_MASK_SEC);
+		umc_mask_reg     = get_umc_base(pvt, umc) + UMCCH_ADDR_MASK;
+		umc_mask_reg_sec = get_umc_base(pvt, umc) + get_umc_reg(pvt, UMCCH_ADDR_MASK_SEC);
 
 		for_each_chip_select_mask(cs, umc, pvt) {
 			mask = &pvt->csels[umc].csmasks[cs];
@@ -2791,16 +2792,31 @@ static inline void decode_bus_error(int node_id, struct mce *m)
  * instance_id. The instance_id of a bank is held in the lower 32 bits of its
  * IPID.
  *
- * Currently, we can derive the channel number by looking at the 6th nibble in
- * the instance_id. For example, instance_id=0xYXXXXX where Y is the channel
- * number.
+ * The instance_id is the SMN address of the bank's MCA_CTL register, at
+ * offset 0xF00 from the channel's UMC base.
  *
  * For DRAM ECC errors, the Chip Select number is given in bits [1:0] of
  * the MCA_SYND[ErrorInformation] field.
  */
-static void umc_get_err_info(struct mce *m, struct err_info *err)
+static void umc_get_err_info(struct amd64_pvt *pvt, struct mce *m, struct err_info *err)
 {
-	err->channel = (m->ipid & GENMASK(31, 0)) >> 20;
+	u32 base = lower_32_bits(m->ipid) & ~GENMASK(15, 0);
+	u8 i;
+
+	err->channel = -1;
+
+	for_each_umc(i) {
+		if (get_umc_base(pvt, i) == base) {
+			err->channel = i;
+			break;
+		}
+	}
+
+	if (err->channel < 0) {
+		edac_dbg(1, "No UMC matches InstanceId 0x%x\n",
+			 lower_32_bits(m->ipid));
+	}
+
 	err->csrow = m->synd & 0x3;
 }
 
@@ -2840,7 +2856,7 @@ static void decode_umc_error(int node_id, struct mce *m)
 			err.err_code = ERR_CHANNEL;
 	}
 
-	pvt->ops->get_err_info(m, &err);
+	pvt->ops->get_err_info(pvt, m, &err);
 
 	a_err.addr = m->addr;
 	a_err.ipid = m->ipid;
@@ -2922,7 +2938,7 @@ static void umc_read_mc_regs(struct amd64_pvt *pvt)
 	/* Read registers from each UMC */
 	for_each_umc(i) {
 
-		umc_base = get_umc_base(i);
+		umc_base = get_umc_base(pvt, i);
 		umc = &pvt->umc[i];
 
 		if (!amd_smn_read(nid, umc_base + get_umc_reg(pvt, UMCCH_DIMM_CFG), &tmp))
@@ -3513,7 +3529,7 @@ static int umc_hw_info_get(struct amd64_pvt *pvt)
  * UMC1 CH[3:0] = 0x0025[3:0]000
  * UMC1 CH[7:4] = 0x0035[3:0]000
  */
-static void gpu_get_err_info(struct mce *m, struct err_info *err)
+static void gpu_get_err_info(struct amd64_pvt *pvt, struct mce *m, struct err_info *err)
 {
 	u8 ch = (m->ipid & GENMASK(31, 0)) >> 20;
 	u8 phy = ((m->ipid >> 12) & 0xf);
@@ -3898,6 +3914,11 @@ static int per_family_init(struct amd64_pvt *pvt)
 		case 0x50 ... 0x57:
 		case 0xc0 ... 0xc7:
 			pvt->max_mcs			= 16;
+			break;
+		case 0x58 ... 0x5f:
+		case 0xc8 ... 0xcf:
+			pvt->max_mcs			= 12;
+			pvt->umc_chs_per_range		= 6;
 			break;
 		case 0x90 ... 0x9f:
 		case 0xa0 ... 0xaf:

@@ -17,6 +17,7 @@
 #include <linux/mmzone.h>
 #include <linux/edac.h>
 #include <linux/bitfield.h>
+#include <linux/sizes.h>
 #include <asm/cpu_device_id.h>
 #include <asm/msr.h>
 #include "edac_module.h"
@@ -275,6 +276,8 @@
 #define UMC_CFG_DDR_TYPE_DDR5		0x1
 #define UMC_CFG_DDR_TYPE_LPDDR5		0x6
 
+#define UMC_SPLIT_RANGE_BASE		0x38F00000
+
 /* Error injection control structure */
 struct error_injection {
 	u32	 section;
@@ -384,6 +387,8 @@ struct amd64_pvt {
 	/* Maximum number of memory controllers per die/node. */
 	u8 max_mcs;
 
+	u8 umc_chs_per_range;
+
 	struct amd64_family_flags flags;
 	/* place to store error injection parameters prior to issue */
 	struct error_injection injection;
@@ -420,8 +425,15 @@ struct err_info {
 	u32 offset;
 };
 
-static inline u32 get_umc_base(u8 channel)
+static inline u32 get_umc_base(struct amd64_pvt *pvt, u8 channel)
 {
+	u8 chs = pvt->umc_chs_per_range;
+
+	if (chs) {
+		return UMC_SPLIT_RANGE_BASE + (channel / chs) * SZ_32M +
+					      (channel % chs) * SZ_64K;
+	}
+
 	/* chY: 0xY50000 */
 	return 0x50000 + (channel << 20);
 }
@@ -473,7 +485,7 @@ struct low_ops {
 	bool (*ecc_enabled)(struct amd64_pvt *pvt);
 	void (*setup_mci_misc_attrs)(struct mem_ctl_info *mci);
 	void (*dump_misc_regs)(struct amd64_pvt *pvt);
-	void (*get_err_info)(struct mce *m, struct err_info *err);
+	void (*get_err_info)(struct amd64_pvt *pvt, struct mce *m, struct err_info *err);
 };
 
 int __amd64_read_pci_cfg_dword(struct pci_dev *pdev, int offset,
