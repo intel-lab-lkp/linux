@@ -214,6 +214,7 @@ static const struct ath11k_hw_params ath11k_hw_params[] = {
 		.cfr_support = false,
 		.cfr_num_stream_bufs = 0,
 		.cfr_stream_buf_size = 0,
+		.ap_ul_mu_broken = true,
 	},
 	{
 		.name = "qca6390 hw2.0",

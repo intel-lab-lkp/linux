@@ -231,6 +231,10 @@ struct ath11k_hw_params {
 	bool cfr_support;
 	u32 cfr_num_stream_bufs;
 	u32 cfr_stream_buf_size;
+	/* the firmware can stop transmitting after an uplink trigger that a
+	 * station leaves unanswered: no uplink OFDMA or MU-MIMO on an AP
+	 */
+	bool ap_ul_mu_broken;
 };
 
 struct ath11k_hw_ops {

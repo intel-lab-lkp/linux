@@ -3015,10 +3015,15 @@ static bool ath11k_mac_set_he_txbf_conf(struct ath11k_vif *arvif)
 	}
 
 	if (arvif->vif->type != NL80211_IFTYPE_MESH_POINT) {
-		value |= FIELD_PREP(HE_MODE_DL_OFDMA, HE_DL_MUOFDMA_ENABLE) |
-			 FIELD_PREP(HE_MODE_UL_OFDMA, HE_UL_MUOFDMA_ENABLE);
+		bool ul_mu = arvif->vdev_type != WMI_VDEV_TYPE_AP ||
+			     !ar->ab->hw_params.ap_ul_mu_broken;
 
-		if (arvif->vif->bss_conf.he_full_ul_mumimo)
+		value |= FIELD_PREP(HE_MODE_DL_OFDMA, HE_DL_MUOFDMA_ENABLE);
+
+		if (ul_mu)
+			value |= FIELD_PREP(HE_MODE_UL_OFDMA, HE_UL_MUOFDMA_ENABLE);
+
+		if (ul_mu && arvif->vif->bss_conf.he_full_ul_mumimo)
 			value |= FIELD_PREP(HE_MODE_UL_MUMIMO, HE_UL_MUMIMO_ENABLE);
 
 		if (arvif->vif->bss_conf.he_su_beamformee)
