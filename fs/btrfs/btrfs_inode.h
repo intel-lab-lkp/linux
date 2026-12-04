@@ -270,6 +270,8 @@ struct btrfs_inode {
 		u64 reloc_block_group_start;
 	};
 
+	u64 last_alloc;
+
 	/*
 	 * The size of the file stored in the metadata on disk.  data=ordered
 	 * means the in-memory i_size might be larger than the size on disk
@@ -342,8 +344,6 @@ struct btrfs_inode {
 	struct rw_semaphore i_mmap_lock;
 
 	struct inode vfs_inode;
-
-	u64 last_alloc;
 };
 
 static inline u64 btrfs_get_first_dir_index_to_log(const struct btrfs_inode *inode)

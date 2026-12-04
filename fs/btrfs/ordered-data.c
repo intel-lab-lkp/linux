@@ -332,8 +332,10 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 					     file_extent->disk_num_bytes,
 					     file_extent->offset, flags,
 					     file_extent->compression);
-		WRITE_ONCE(inode->last_alloc,
-			file_extent->disk_bytenr + file_extent->disk_num_bytes - 1);
+		if (!IS_ERR(entry) && btrfs_is_zoned(inode->root->fs_info))
+			WRITE_ONCE(inode->last_alloc,
+				file_extent->disk_bytenr + file_extent->disk_num_bytes - 1);
+
 	}
 	if (!IS_ERR(entry))
 		insert_ordered_extent(entry);
