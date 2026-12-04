@@ -455,11 +455,24 @@ struct cgroup_rstat_base_cpu {
 };
 
 struct cgroup_freezer_state {
+	/*
+	 * freeze and e_freeze are protected by css_set_lock.  cgroup_freeze()
+	 * also holds cgroup_freeze_mutex when it changes them.  cgroup_create()
+	 * sets e_freeze of a new cgroup in the css_set_lock section that links
+	 * it to its parent.
+	 */
+
 	/* Should the cgroup and its descendants be frozen. */
 	bool freeze;
 
 	/* Should the cgroup actually be frozen? */
 	bool e_freeze;
+
+	/*
+	 * The cgroup_freeze() call that last changed e_freeze.  Only
+	 * cgroup_freeze() uses it, with cgroup_freeze_mutex held.
+	 */
+	unsigned int walk_seq;
 
 	/* Fields below are protected by css_set_lock */
 
