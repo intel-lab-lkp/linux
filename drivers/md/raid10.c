@@ -3090,6 +3090,12 @@ static bool raid10_classic_bitmap(struct mddev *mddev)
  * member for the far layout.  An aborted recovery therefore re-arms every
  * in-progress chunk (@start == 0).  A chunk whose copies are all done may
  * stay dirty and be copied again, but an unfinished copy is not skipped.
+ *
+ * Resync looks ahead: bitmap start_sync puts at least a page worth of
+ * sectors from the cursor in progress, which can include the chunk after
+ * the one that holds the cursor.  An aborted resync re-arms the chunks from
+ * the one that holds the cursor onward.  The caller then closes the chunks
+ * behind it, whose I/O has completed, so that progress is kept.
  */
 static void raid10_abort_sync_bitmap(struct mddev *mddev, sector_t start)
 {
@@ -3236,6 +3242,19 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 			 * still have copies outstanding.
 			 */
 			raid10_abort_sync_bitmap(mddev, 0);
+		} else if (aborted && raid10_classic_bitmap(mddev)) {
+			sector_t start = mddev->curr_resync;
+
+			/* An MD_RESYNC_* marker, or within the first sectors. */
+			if (start <= MD_RESYNC_ACTIVE)
+				start = 0;
+			/*
+			 * All resync I/O below curr_resync has completed.
+			 * Re-arm the look-ahead from there, then close the
+			 * chunks behind it as a completed sync would.
+			 */
+			raid10_abort_sync_bitmap(mddev, start);
+			mddev->bitmap_ops->close_sync(mddev);
 		} else if (md_bitmap_enabled(mddev, false)) {
 			mddev->bitmap_ops->close_sync(mddev);
 		}
