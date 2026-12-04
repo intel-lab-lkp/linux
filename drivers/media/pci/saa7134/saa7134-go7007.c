@@ -466,6 +466,7 @@ allocfail:
 	if (saa->bottom)
 		free_page((unsigned long)saa->bottom);
 	kfree(saa);
+	kfree(go->boot_fw);
 	kfree(go);
 	return -ENOMEM;
 }
