@@ -33,4 +33,5 @@ void evmcs_sanitize_exec_ctrls(struct vmcs_config *vmcs_conf)
 	evmcs_check_vmcs_conf(cpu_based_3rd_exec_ctrl, 3RDEXEC);
 	evmcs_check_vmcs_conf(vmentry_ctrl, VMENTRY_CTRL);
 	evmcs_check_vmcs_conf(vmexit_ctrl, VMEXIT_CTRL);
+	evmcs_check_vmcs_conf(vmexit_2nd_ctrl, VMEXIT_2ND_CTRL);
 }
