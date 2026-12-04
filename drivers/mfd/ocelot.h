@@ -11,8 +11,12 @@ struct device;
 struct regmap;
 struct resource;
 
+#define LAN9645X_GCB_RES_START		0x00004000
+#define LAN9645X_GCB_RES_SIZE		0x00000244
+
 enum ocelot_chip {
 	OCELOT_CHIP_VSC7512 = 1,
+	OCELOT_CHIP_LAN9645X,
 };
 
 /**
@@ -29,10 +33,11 @@ enum ocelot_chip {
  *			interface.
  * @spi_padding_bytes:	Number of padding bytes that must be thrown out before
  *			read data gets returned. This is calculated during
- *			initialization based on bus speed.
- * @dummy_buf:		Zero-filled buffer of spi_padding_bytes size. The dummy
- *			bytes that will be sent out between the address and
- *			data of a SPI read operation.
+ *			initialization based on bus speed, or set to the
+ *			reset default of the chip around a chip reset.
+ * @dummy_buf:		Zero-filled buffer of at least spi_padding_bytes size.
+ *			The dummy bytes that will be sent out between the
+ *			address and data of a SPI read operation.
  */
 struct ocelot_ddata {
 	enum ocelot_chip chip;

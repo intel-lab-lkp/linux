@@ -3,10 +3,10 @@
  * SPI core driver for the Ocelot chip family.
  *
  * This driver will handle everything necessary to allow for communication over
- * SPI to the VSC7511, VSC7512, VSC7513 and VSC7514 chips. The main functions
- * are to prepare the chip's SPI interface for a specific bus speed, and a host
- * processor's endianness. This will create and distribute regmaps for any
- * children.
+ * SPI to the VSC7511, VSC7512, VSC7513 and VSC7514 chips and the LAN9645x
+ * family. The main functions are to prepare the chip's SPI interface for a
+ * specific bus speed, and a host processor's endianness. This will create and
+ * distribute regmaps for any children.
  *
  * Copyright 2021-2022 Innovative Advantage Inc.
  *
@@ -40,6 +40,13 @@
 #define VSC7512_CHIP_REGS_RES_START	0x71070000
 #define VSC7512_CHIP_REGS_RES_SIZE	0x14
 
+#define LAN9645X_IF_CTRL		0x1c
+#define LAN9645X_IF_CFGSTAT		0x20
+#define LAN9645X_RESET_PADDING_BYTES	15
+#define LAN9645X_REG_ACCESS_TIME_US	2
+
+#define OCELOT_SPI_MAX_PADDING_BYTES	15
+
 static const struct resource vsc7512_dev_cpuorg_resource =
 	DEFINE_RES_REG_NAMED(VSC7512_DEVCPU_ORG_RES_START,
 			     VSC7512_DEVCPU_ORG_RES_SIZE,
@@ -49,6 +56,10 @@ static const struct resource vsc7512_gcb_resource =
 	DEFINE_RES_REG_NAMED(VSC7512_CHIP_REGS_RES_START,
 			     VSC7512_CHIP_REGS_RES_SIZE,
 			     "devcpu_gcb_chip_regs");
+
+static const struct resource lan9645x_gcb_resource =
+	DEFINE_RES_REG_NAMED(LAN9645X_GCB_RES_START, LAN9645X_GCB_RES_SIZE,
+			     "devcpu_gcb");
 
 static int vsc7512_spi_padding_bytes(u32 max_speed_hz)
 {
@@ -62,6 +73,16 @@ static int vsc7512_spi_padding_bytes(u32 max_speed_hz)
 	 * lasts at least 1 microsecond.
 	 */
 	return 1 + (max_speed_hz / HZ_PER_MHZ + 2) / 8;
+}
+
+static int lan9645x_spi_padding_bytes(u32 max_speed_hz)
+{
+	/*
+	 * The datasheet gives the maximum SPI clock for a number of padding
+	 * bytes as (IF_CFGSTAT.IF_CFG * 8 - 1.5) / access_time.
+	 */
+	return DIV_ROUND_UP_ULL((u64)max_speed_hz * LAN9645X_REG_ACCESS_TIME_US + 1500000,
+				8000000);
 }
 
 static int ocelot_spi_initialize(struct device *dev)
@@ -100,8 +121,9 @@ static int ocelot_spi_initialize(struct device *dev)
 
 	/*
 	 * Apply the number of padding bytes between a read request and the data
-	 * payload. Some registers have access times of up to 1us, so if the
-	 * first payload bit is shifted out too quickly, the read will fail.
+	 * payload. Some registers have access times of up to 1us on the VSC7512
+	 * and 2us on the LAN9645x, so if the first payload bit is shifted out
+	 * too quickly, the read will fail.
 	 */
 	val = ddata->spi_padding_bytes;
 	err = regmap_write(ddata->cpuorg_regmap, ddata->if_cfgstat, val);
@@ -121,7 +143,8 @@ static int ocelot_spi_initialize(struct device *dev)
 	 *
 	 * The last check is for bits 31:24, which define the interface by which
 	 * the registers are being accessed. Since we're accessing them via the
-	 * serial interface, it must return IF_NUM_SI.
+	 * serial interface, it must return IF_NUM_SI. LAN9645x does not have
+	 * this field.
 	 */
 	check = val | ddata->if_cfgstat_si;
 
@@ -211,6 +234,7 @@ EXPORT_SYMBOL_NS(ocelot_spi_init_regmap, "MFD_OCELOT_SPI");
 static int ocelot_spi_probe(struct spi_device *spi)
 {
 	const struct resource *cpuorg_res, *gcb_res;
+	int padding, reset_padding = 0, dummy_len;
 	struct device *dev = &spi->dev;
 	struct ocelot_ddata *ddata;
 	struct regmap *r;
@@ -229,7 +253,15 @@ static int ocelot_spi_probe(struct spi_device *spi)
 		ddata->if_ctrl = REG_DEV_CPUORG_IF_CTRL;
 		ddata->if_cfgstat = REG_DEV_CPUORG_IF_CFGSTAT;
 		ddata->if_cfgstat_si = CFGSTAT_IF_NUM_SI;
-		ddata->spi_padding_bytes = vsc7512_spi_padding_bytes(spi->max_speed_hz);
+		padding = vsc7512_spi_padding_bytes(spi->max_speed_hz);
+		break;
+	case OCELOT_CHIP_LAN9645X:
+		cpuorg_res = &lan9645x_gcb_resource;
+		gcb_res = &lan9645x_gcb_resource;
+		ddata->if_ctrl = LAN9645X_IF_CTRL;
+		ddata->if_cfgstat = LAN9645X_IF_CFGSTAT;
+		reset_padding = LAN9645X_RESET_PADDING_BYTES;
+		padding = lan9645x_spi_padding_bytes(spi->max_speed_hz);
 		break;
 	default:
 		return dev_err_probe(dev, -ENODEV, "Unknown chip %d\n", ddata->chip);
@@ -237,8 +269,14 @@ static int ocelot_spi_probe(struct spi_device *spi)
 
 	spi_set_drvdata(spi, ddata);
 
-	if (ddata->spi_padding_bytes) {
-		ddata->dummy_buf = devm_kzalloc(dev, ddata->spi_padding_bytes, GFP_KERNEL);
+	if (padding > OCELOT_SPI_MAX_PADDING_BYTES)
+		return dev_err_probe(dev, -EINVAL,
+				     "SPI clock of %u Hz needs more than %d padding bytes\n",
+				     spi->max_speed_hz, OCELOT_SPI_MAX_PADDING_BYTES);
+
+	dummy_len = max(padding, reset_padding);
+	if (dummy_len) {
+		ddata->dummy_buf = devm_kzalloc(dev, dummy_len, GFP_KERNEL);
 		if (!ddata->dummy_buf)
 			return -ENOMEM;
 	}
@@ -255,9 +293,11 @@ static int ocelot_spi_probe(struct spi_device *spi)
 
 	ddata->cpuorg_regmap = r;
 
-	r = ocelot_spi_init_regmap(dev, gcb_res);
-	if (IS_ERR(r))
-		return PTR_ERR(r);
+	if (gcb_res != cpuorg_res) {
+		r = ocelot_spi_init_regmap(dev, gcb_res);
+		if (IS_ERR(r))
+			return PTR_ERR(r);
+	}
 
 	ddata->gcb_regmap = r;
 
@@ -266,6 +306,8 @@ static int ocelot_spi_probe(struct spi_device *spi)
 	 * This must be done before calling init, and after a chip reset is
 	 * performed.
 	 */
+	ddata->spi_padding_bytes = reset_padding ?: padding;
+
 	err = ocelot_spi_initialize(dev);
 	if (err)
 		return dev_err_probe(dev, err, "Error initializing SPI bus\n");
@@ -278,6 +320,8 @@ static int ocelot_spi_probe(struct spi_device *spi)
 	 * A chip reset will clear the SPI configuration, so it needs to be done
 	 * again before we can access any registers.
 	 */
+	ddata->spi_padding_bytes = padding;
+
 	err = ocelot_spi_initialize(dev);
 	if (err)
 		return dev_err_probe(dev, err, "Error initializing SPI bus after reset\n");
@@ -290,12 +334,19 @@ static int ocelot_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id ocelot_spi_ids[] = {
+	{ .name = "lan96455f", .driver_data = OCELOT_CHIP_LAN9645X },
+	{ .name = "lan96455s", .driver_data = OCELOT_CHIP_LAN9645X },
+	{ .name = "lan96457f", .driver_data = OCELOT_CHIP_LAN9645X },
+	{ .name = "lan96457s", .driver_data = OCELOT_CHIP_LAN9645X },
+	{ .name = "lan96459f", .driver_data = OCELOT_CHIP_LAN9645X },
+	{ .name = "lan96459s", .driver_data = OCELOT_CHIP_LAN9645X },
 	{ .name = "vsc7512", .driver_data = OCELOT_CHIP_VSC7512 },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ocelot_spi_ids);
 
 static const struct of_device_id ocelot_spi_of_match[] = {
+	{ .compatible = "microchip,lan96455s", .data = (void *)OCELOT_CHIP_LAN9645X },
 	{ .compatible = "mscc,vsc7512", .data = (void *)OCELOT_CHIP_VSC7512 },
 	{ }
 };
