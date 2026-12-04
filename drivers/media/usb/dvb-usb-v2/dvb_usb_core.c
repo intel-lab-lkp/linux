@@ -7,6 +7,7 @@
  */
 
 #include "dvb_usb_common.h"
+#include <linux/module.h>
 #include <media/media-device.h>
 
 static int dvb_usbv2_disable_rc_polling;
@@ -86,6 +87,34 @@ static int dvb_usbv2_i2c_exit(struct dvb_usb_device *d)
 		i2c_del_adapter(&d->i2c_adap);
 
 	return 0;
+}
+
+static void dvb_usbv2_device_release(struct kref *kref)
+{
+	struct dvb_usb_device *d = container_of(kref, struct dvb_usb_device,
+						kref);
+
+	/*
+	 * Last reference: no frontend file descriptor can start a callback
+	 * or an I2C transfer any more.  Release what the disconnect path
+	 * had to keep around for those callbacks.
+	 */
+	dvb_usbv2_i2c_exit(d);
+	if (d->props->disconnect)
+		d->props->disconnect(d);
+	kfree(d->priv);
+	usb_put_dev(d->udev);
+	kfree(d);
+}
+
+static void dvb_usbv2_device_get(struct dvb_usb_device *d)
+{
+	kref_get(&d->kref);
+}
+
+static void dvb_usbv2_device_put(struct dvb_usb_device *d)
+{
+	kref_put(&d->kref, dvb_usbv2_device_release);
 }
 
 #if IS_ENABLED(CONFIG_RC_CORE)
@@ -556,6 +585,10 @@ static int dvb_usb_fe_init(struct dvb_frontend *fe)
 	int ret;
 	struct dvb_usb_adapter *adap = fe->dvb->priv;
 	struct dvb_usb_device *d = adap_to_d(adap);
+
+	if (d->dead)
+		return -ENODEV;
+
 	dev_dbg(&d->udev->dev, "%s: adap=%d fe=%d\n", __func__, adap->id,
 			fe->id);
 
@@ -595,6 +628,10 @@ static int dvb_usb_fe_sleep(struct dvb_frontend *fe)
 	int ret;
 	struct dvb_usb_adapter *adap = fe->dvb->priv;
 	struct dvb_usb_device *d = adap_to_d(adap);
+
+	if (d->dead)
+		return -ENODEV;
+
 	dev_dbg(&d->udev->dev, "%s: adap=%d fe=%d\n", __func__, adap->id,
 			fe->id);
 
@@ -630,6 +667,27 @@ err:
 	return ret;
 }
 
+static void dvb_usbv2_fe_release(struct dvb_frontend *fe)
+{
+	struct dvb_usb_adapter *adap = fe->dvb->priv;
+	struct dvb_usb_device *d = adap_to_d(adap);
+	void (*release)(struct dvb_frontend *) = adap->fe_release[fe->id];
+
+	if (release) {
+		release(fe);
+#ifdef CONFIG_MEDIA_ATTACH
+		/*
+		 * __dvb_frontend_free() detaches fe->ops.release, which is
+		 * this wrapper now, so the driver callback is left attached.
+		 * Drop the reference dvb_attach() took instead.
+		 */
+		dvb_detach(release);
+#endif
+	}
+
+	dvb_usbv2_device_put(d);
+}
+
 static int dvb_usbv2_adapter_frontend_init(struct dvb_usb_adapter *adap)
 {
 	int ret, i, count_registered = 0;
@@ -661,9 +719,27 @@ static int dvb_usbv2_adapter_frontend_init(struct dvb_usb_adapter *adap)
 		adap->fe[i]->ops.init = dvb_usb_fe_init;
 		adap->fe_sleep[i] = adap->fe[i]->ops.sleep;
 		adap->fe[i]->ops.sleep = dvb_usb_fe_sleep;
+		adap->fe_release[i] = adap->fe[i]->ops.release;
+
+		/*
+		 * A frontend file descriptor can outlive USB disconnect.  Hold
+		 * a reference for the whole frontend lifetime, so the release
+		 * callback the core invokes when the frontend is finally freed
+		 * still runs against a live dvb_usb_device.
+		 */
+		dvb_usbv2_device_get(d);
+#ifdef CONFIG_MEDIA_ATTACH
+		__module_get(THIS_MODULE);
+#endif
+		adap->fe[i]->ops.release = dvb_usbv2_fe_release;
 
 		ret = dvb_register_frontend(&adap->dvb_adap, adap->fe[i]);
 		if (ret < 0) {
+			adap->fe[i]->ops.release = adap->fe_release[i];
+#ifdef CONFIG_MEDIA_ATTACH
+			module_put(THIS_MODULE);
+#endif
+			dvb_usbv2_device_put(d);
 			dev_err(&d->udev->dev,
 					"%s: frontend%d registration failed\n",
 					KBUILD_MODNAME, i);
@@ -840,9 +916,10 @@ static int dvb_usbv2_exit(struct dvb_usb_device *d)
 {
 	dev_dbg(&d->udev->dev, "%s:\n", __func__);
 
+	d->dead = true;
+
 	dvb_usbv2_remote_exit(d);
 	dvb_usbv2_adapter_exit(d);
-	dvb_usbv2_i2c_exit(d);
 
 	return 0;
 }
@@ -911,6 +988,9 @@ int dvb_usbv2_probe(struct usb_interface *intf,
 		ret = -ENOMEM;
 		goto err;
 	}
+
+	kref_init(&d->kref);
+	usb_get_dev(udev);
 
 	d->intf = intf;
 	d->name = driver_info->name;
@@ -992,11 +1072,12 @@ exit:
 	return 0;
 err_free_all:
 	dvb_usbv2_exit(d);
-	if (d->props->disconnect)
-		d->props->disconnect(d);
+	dvb_usbv2_device_put(d);
+	goto err;
 err_kfree_priv:
 	kfree(d->priv);
 err_kfree_d:
+	usb_put_dev(d->udev);
 	kfree(d);
 err:
 	dev_dbg(&udev->dev, "%s: failed=%d\n", __func__, ret);
@@ -1018,11 +1099,8 @@ void dvb_usbv2_disconnect(struct usb_interface *intf)
 
 	dvb_usbv2_exit(d);
 
-	if (d->props->disconnect)
-		d->props->disconnect(d);
-
-	kfree(d->priv);
-	kfree(d);
+	usb_set_intfdata(intf, NULL);
+	dvb_usbv2_device_put(d);
 
 	pr_info("%s: '%s:%s' successfully deinitialized and disconnected\n",
 		KBUILD_MODNAME, drvname, devname);
