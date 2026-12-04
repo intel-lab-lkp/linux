@@ -189,7 +189,7 @@ config TEGRA_TIMER
 config TEGRA186_TIMER
 	bool "NVIDIA Tegra186 timer driver"
 	depends on ARCH_TEGRA || COMPILE_TEST
-	depends on WATCHDOG && WATCHDOG_CORE
+	depends on WATCHDOG && WATCHDOG_CORE=y
 	help
 	  Enables support for the timers and watchdogs found on NVIDIA
 	  Tegra186 and later SoCs.
