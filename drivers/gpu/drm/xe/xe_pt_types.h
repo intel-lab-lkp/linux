@@ -95,6 +95,8 @@ struct xe_vm_pgtable_update_op {
 	bool bind;
 	/** @rebind: is a rebind */
 	bool rebind;
+	/** @pt_cleared: bind staged cleared PTEs instead of DMA mappings */
+	bool pt_cleared;
 };
 
 /**
