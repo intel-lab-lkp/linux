@@ -3703,8 +3703,19 @@ static char *sanitize_field_type(const char *type)
 
 	next = (char *)type;
 	while ((attr = strstr(next, ATTRIBUTE_STR))) {
-		/* Retry if "__attribute__(" is a part of another word. */
-		if (attr != next && !isspace(attr[-1])) {
+		/*
+		 * Reject if "__attribute__(" is part of another identifier,
+		 * e.g. "my__attribute__(" or "_foo__attribute__(".
+		 * Checking the previous character is enough: alnum or '_'
+		 * means it is still part of an identifier. Other characters
+		 * (space, '*', '(', etc.) are valid because C allows an
+		 * attribute to follow punctuation, e.g. "*__attribute__((...))".
+		 *
+		 * Cast to unsigned char to avoid UB when char is signed and
+		 * the byte is non-ASCII.
+		 */
+		if (attr != ret &&
+		    (isalnum((unsigned char)attr[-1]) || attr[-1] == '_')) {
 			next = attr + ATTRIBUTE_STR_LEN;
 			continue;
 		}
@@ -3716,12 +3727,12 @@ static char *sanitize_field_type(const char *type)
 			attr = ret + (attr - type);
 		}
 
-		/* the ATTRIBUTE_STR already has the first '(' */
+		/* ATTRIBUTE_STR already contains the first '('. */
 		depth = 1;
 		next = attr + ATTRIBUTE_STR_LEN;
 		do {
 			tmp = strpbrk(next, "()");
-			/* There is unbalanced parentheses */
+			/* Unbalanced parentheses. */
 			if (WARN_ON_ONCE(!tmp)) {
 				kfree(ret);
 				return (char *)type;
@@ -3734,7 +3745,13 @@ static char *sanitize_field_type(const char *type)
 			next = tmp + 1;
 		} while (depth > 0);
 		next = skip_spaces(next);
-		strcpy(attr, next);
+		/*
+		 * Use memmove(), not strcpy():
+		 * source (next) and destination (attr) are in the same buffer
+		 * and overlap. strcpy() with overlapping objects is undefined
+		 * behavior according to the C standard.
+		 */
+		memmove(attr, next, strlen(next) + 1);
 		next = attr;
 	}
 	return ret;
