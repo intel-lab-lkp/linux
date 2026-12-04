@@ -13,6 +13,7 @@
 #define TLMI_INDEX_MAX        32
 
 #define TLMI_ATTRIBUTE_GUID "4B79FBA6-FFD4-41B6-8EA8-E81CDA0F5FC3"
+#define TLMI_AUTHENTICATION_DATA_GUID "1178acfd-78a1-46d8-a8eb-5f7cb74a3b4e"
 
 /* Possible error values */
 struct tlmi_err_codes {
@@ -75,9 +76,20 @@ struct tlmi_pwdcfg_ext {
 	uint32_t nvme_master_password;
 };
 
+/* fields specific to tlmi-authdata driver */
+struct tlmi_pwdcfg_authdata {
+	bool strong_password;
+	bool deploy_mode;
+	bool sys_mgr_pwd_ctrl;
+	bool power_on_pwd_ctrl;
+	bool storage_pwd_ctrl;
+	bool sys_mgr_setup_ctrl;
+};
+
 struct tlmi_pwdcfg {
 	struct tlmi_pwdcfg_core core;
 	struct tlmi_pwdcfg_ext ext;
+	struct tlmi_pwdcfg_authdata authdata;
 };
 
 /* password setting details */
@@ -149,5 +161,6 @@ struct think_lmi {
 struct component_match;
 void tlmi_attr_match_add(struct device *master, struct component_match **matchptr);
 void tlmi_attr_release_setting(struct tlmi_attr_setting *setting);
+void tlmi_authdata_match_add(struct device *master, struct component_match **matchptr);
 
 #endif /* !_THINK_LMI_H_ */

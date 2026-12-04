@@ -415,14 +415,16 @@ static const struct component_master_ops aggregate_ops = {
 static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 {
 	struct component_match *match = NULL;
-	guid_t tlmi_attr_guid;
+	guid_t tlmi_attr_guid, tlmi_authdata_guid;
 	struct think_lmi *td;
 	int ret;
 
 	guid_parse(TLMI_ATTRIBUTE_GUID, &tlmi_attr_guid);
+	guid_parse(TLMI_AUTHENTICATION_DATA_GUID, &tlmi_authdata_guid);
 
-	/* At minimum need to support BIOS settings */
-	if (!wmidev_exists(&tlmi_attr_guid))
+	/* At minimum need to support BIOS and authentication settings */
+	if (!wmidev_exists(&tlmi_attr_guid) ||
+	    !wmidev_exists(&tlmi_authdata_guid))
 		return -EOPNOTSUPP;
 
 	td = devm_kzalloc(&wdev->dev, sizeof(struct think_lmi), GFP_KERNEL);
@@ -440,6 +442,7 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 
 	/* Register the other components */
 	tlmi_attr_match_add(&wdev->dev, &match);
+	tlmi_authdata_match_add(&wdev->dev, &match);
 
 	ret = component_master_add_with_match(&wdev->dev, &aggregate_ops, match);
 	if (ret)
@@ -475,6 +478,7 @@ static struct wmi_driver tlmi_config_driver = {
 module_wmi_driver(tlmi_config_driver);
 
 MODULE_IMPORT_NS("TLMI-ATTR");
+MODULE_IMPORT_NS("TLMI-AUTHDATA");
 MODULE_DEVICE_TABLE(wmi, tlmi_config_id_table);
 MODULE_AUTHOR("Mark Pearson <mpearson-lenovo@squebb.ca>");
 MODULE_DESCRIPTION("TLMI Config WMI Driver");
