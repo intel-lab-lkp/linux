@@ -2825,15 +2825,18 @@ static int next_ari_fn(struct pci_bus *bus, struct pci_dev *dev, int fn)
 	return next_fn;
 }
 
-static int next_fn(struct pci_bus *bus, struct pci_dev *dev, int fn)
+static int next_fn(struct pci_bus *bus, struct pci_dev *dev, int fn,
+		   bool probe_all_fns)
 {
-	if (pci_ari_enabled(bus))
-		return next_ari_fn(bus, dev, fn);
+	if (!probe_all_fns) {
+		if (pci_ari_enabled(bus))
+			return next_ari_fn(bus, dev, fn);
 
+		/* only multifunction devices may have more functions */
+		if (dev && !dev->multifunction)
+			return -ENODEV;
+	}
 	if (fn >= 7)
-		return -ENODEV;
-	/* only multifunction devices may have more functions */
-	if (dev && !dev->multifunction)
 		return -ENODEV;
 
 	return fn + 1;
@@ -2861,16 +2864,14 @@ static int only_one_child(struct pci_bus *bus)
 	return 0;
 }
 
-static bool pci_stop_at_missing_fn0(struct pci_bus *bus)
+static bool pci_stop_at_missing_fn0(struct pci_bus *bus, bool probe_all_fns)
 {
 	/*
-	 * Function 0 is required unless we are running on
-	 * a hypervisor that passes through individual PCI
+	 * Function 0 is required unless we are probing all
 	 * functions or the bus indicates that function 0
 	 * may be missing.
 	 */
-	return !hypervisor_isolated_pci_functions() &&
-		!(bus->bus_flags & PCI_BUS_FLAGS_MAYBE_NO_FN0);
+	return !probe_all_fns && !(bus->bus_flags & PCI_BUS_FLAGS_MAYBE_NO_FN0);
 }
 
 /**
@@ -2887,11 +2888,12 @@ static bool pci_stop_at_missing_fn0(struct pci_bus *bus)
 int pci_scan_slot(struct pci_bus *bus, int devfn)
 {
 	struct pci_dev *dev;
+	bool probe_all_fns;
 	int fn = 0, nr = 0;
 
 	if (only_one_child(bus) && (devfn > 0))
 		return 0; /* Already scanned the entire slot */
-
+	probe_all_fns = hypervisor_isolated_pci_functions();
 	do {
 		dev = pci_scan_single_device(bus, devfn + fn);
 		if (dev) {
@@ -2899,10 +2901,11 @@ int pci_scan_slot(struct pci_bus *bus, int devfn)
 				nr++;
 			if (fn > 0)
 				dev->multifunction = 1;
-		} else if (fn == 0 && pci_stop_at_missing_fn0(bus)) {
-			break;
+		} else if (fn == 0) {
+			if (pci_stop_at_missing_fn0(bus, probe_all_fns))
+				break;
 		}
-		fn = next_fn(bus, dev, fn);
+		fn = next_fn(bus, dev, fn, probe_all_fns);
 	} while (fn >= 0);
 
 	/* Only one slot has PCIe device */
