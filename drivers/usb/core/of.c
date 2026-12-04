@@ -9,15 +9,25 @@
 
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/usb.h>
+#include <linux/usb/hcd.h>
 #include <linux/usb/of.h>
+
+static int usb_of_find_raw_port(struct usb_device *hub, int port1)
+{
+	if (!hub->parent)
+		return usb_hcd_find_raw_port_number(bus_to_hcd(hub->bus), port1);
+
+	return port1;
+}
 
 /**
  * usb_of_get_device_node() - get a USB device node
  * @hub: hub to which device is connected
- * @port1: one-based index of port
+ * @port1: one-based index of hub port
  *
  * Look up the node of a USB device given its parent hub device and one-based
- * port number.
+ * hub port number.
  *
  * Return: A pointer to the node with incremented refcount if found, or
  * %NULL otherwise.
@@ -25,13 +35,19 @@
 struct device_node *usb_of_get_device_node(struct usb_device *hub, int port1)
 {
 	struct device_node *node;
+	int raw_port;
 	u32 reg;
+
+	if (!hub->dev.of_node)
+		return NULL;
+
+	raw_port = usb_of_find_raw_port(hub, port1);
 
 	for_each_child_of_node(hub->dev.of_node, node) {
 		if (of_property_read_u32(node, "reg", &reg))
 			continue;
 
-		if (reg == port1)
+		if (reg == raw_port)
 			return node;
 	}
 
@@ -109,16 +125,16 @@ static bool usb_of_has_graph(struct device_node *np)
 /**
  * usb_of_get_connect_type() - get a USB hub's port connect_type
  * @hub: hub to which port is for @port1
- * @port1: one-based index of port
+ * @port1: one-based index of hub port
  *
  * Get the connect_type of @port1 based on the device node for @hub. If the
- * port is described in a valid 1-based OF graph, the connect_type is
- * "hotplug". OF graphs containing port@0 or an unnumbered "port" node are
- * ignored. If the @hub has a child device with a 'reg' property equal to
- * @port1 the connect_type is "hard-wired". If there isn't a valid 1-based OF
- * graph or any child node with a 'reg' property then the connect_type is
- * "unknown". Otherwise, the port is considered "unused" because it isn't
- * described at all.
+ * port's raw port number is described in a valid 1-based OF graph, the
+ * connect_type is "hotplug". OF graphs containing port@0 or an unnumbered
+ * "port" node are ignored. If the @hub has a child device with a 'reg'
+ * property matching the port's raw port number, the connect_type is
+ * "hard-wired". If there isn't a valid 1-based OF graph or any child node
+ * with a 'reg' property then the connect_type is "unknown". Otherwise, the
+ * port is considered "unused" because it isn't described at all.
  *
  * Return: A connect_type for @port1 based on the device node for @hub.
  */
@@ -141,7 +157,9 @@ enum usb_port_connect_type usb_of_get_connect_type(struct usb_device *hub, int p
 	 * usb-a-connector compatible node, in the OF graph.
 	 */
 	if (has_graph) {
-		ep = of_graph_get_endpoint_by_regs(np, port1, -1);
+		int raw_port = usb_of_find_raw_port(hub, port1);
+
+		ep = of_graph_get_endpoint_by_regs(np, raw_port, -1);
 		if (ep) {
 			remote_np = of_graph_get_remote_port_parent(ep);
 			of_node_put(ep);
