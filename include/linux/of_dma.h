@@ -64,6 +64,25 @@ extern int of_dma_router_register(struct device_node *np,
 		struct dma_router *dma_router);
 #define of_dma_router_free of_dma_controller_free
 
+static inline int
+devm_of_dma_router_register(struct device *dev, struct device_node *np,
+			    void *(*of_dma_route_allocate)
+			    (struct of_phandle_args *, struct of_dma *),
+			    struct dma_router *dma_router)
+{
+	int ret;
+
+	ret = devm_add_action(dev, __of_dma_controller_free, np);
+	if (ret)
+		return ret;
+
+	ret = of_dma_router_register(np, of_dma_route_allocate, dma_router);
+	if (ret)
+		devm_remove_action(dev, __of_dma_controller_free, np);
+
+	return ret;
+}
+
 extern struct dma_chan *of_dma_request_slave_channel(struct device_node *np,
 						     const char *name);
 extern struct dma_chan *of_dma_simple_xlate(struct of_phandle_args *dma_spec,
@@ -102,6 +121,15 @@ static inline int of_dma_router_register(struct device_node *np,
 }
 
 #define of_dma_router_free of_dma_controller_free
+
+static inline int
+devm_of_dma_router_register(struct device *dev, struct device_node *np,
+			    void *(*of_dma_route_allocate)
+			    (struct of_phandle_args *, struct of_dma *),
+			    struct dma_router *dma_router)
+{
+	return -ENODEV;
+}
 
 static inline struct dma_chan *of_dma_request_slave_channel(struct device_node *np,
 						     const char *name)
