@@ -832,9 +832,10 @@ struct btrfs_fs_info {
 	struct mutex qgroup_rescan_lock;
 	struct btrfs_key qgroup_rescan_progress;
 	struct btrfs_workqueue *qgroup_rescan_workers;
-	struct completion qgroup_rescan_completion;
+	wait_queue_head_t qgroup_rescan_wait;
 	struct btrfs_work qgroup_rescan_work;
 	/* Protected by qgroup_rescan_lock */
+	unsigned int qgroup_rescan_seq;
 	bool qgroup_rescan_running;
 	u8 qgroup_drop_subtree_thres;
 	u64 qgroup_enable_gen;

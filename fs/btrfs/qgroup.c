@@ -3984,8 +3984,10 @@ out:
 		}
 	}
 	fs_info->qgroup_rescan_running = false;
+	WRITE_ONCE(fs_info->qgroup_rescan_seq,
+		   fs_info->qgroup_rescan_seq + 1);
 	clear_bit(BTRFS_QGROUP_RUNTIME_BIT_CANCEL_RESCAN, &fs_info->qgroup_flags);
-	complete_all(&fs_info->qgroup_rescan_completion);
+	wake_up_all(&fs_info->qgroup_rescan_wait);
 	mutex_unlock(&fs_info->qgroup_rescan_lock);
 
 	if (trans)
@@ -4068,7 +4070,6 @@ qgroup_rescan_init(struct btrfs_fs_info *fs_info, u64 progress_objectid,
 	clear_bit(BTRFS_QGROUP_RUNTIME_BIT_CANCEL_RESCAN, &fs_info->qgroup_flags);
 	clear_bit(BTRFS_QGROUP_RUNTIME_BIT_NO_ACCOUNTING, &fs_info->qgroup_flags);
 	fs_info->qgroup_rescan_progress.objectid = progress_objectid;
-	init_completion(&fs_info->qgroup_rescan_completion);
 	mutex_unlock(&fs_info->qgroup_rescan_lock);
 
 	btrfs_init_work(&fs_info->qgroup_rescan_work,
@@ -4144,21 +4145,23 @@ btrfs_qgroup_rescan(struct btrfs_fs_info *fs_info)
 int btrfs_qgroup_wait_for_completion(struct btrfs_fs_info *fs_info,
 				     bool interruptible)
 {
-	int running;
+	unsigned int generation;
 	int ret = 0;
 
 	mutex_lock(&fs_info->qgroup_rescan_lock);
-	running = fs_info->qgroup_rescan_running;
+	if (!fs_info->qgroup_rescan_running) {
+		mutex_unlock(&fs_info->qgroup_rescan_lock);
+		return 0;
+	}
+	generation = fs_info->qgroup_rescan_seq;
 	mutex_unlock(&fs_info->qgroup_rescan_lock);
 
-	if (!running)
-		return 0;
-
 	if (interruptible)
-		ret = wait_for_completion_interruptible(
-					&fs_info->qgroup_rescan_completion);
+		ret = wait_event_interruptible(fs_info->qgroup_rescan_wait,
+					       READ_ONCE(fs_info->qgroup_rescan_seq) != generation);
 	else
-		wait_for_completion(&fs_info->qgroup_rescan_completion);
+		wait_event(fs_info->qgroup_rescan_wait,
+			   READ_ONCE(fs_info->qgroup_rescan_seq) != generation);
 
 	return ret;
 }

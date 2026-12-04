@@ -2042,9 +2042,11 @@ static void btrfs_init_qgroup(struct btrfs_fs_info *fs_info)
 	fs_info->qgroup_tree = RB_ROOT;
 	INIT_LIST_HEAD(&fs_info->dirty_qgroups);
 	fs_info->qgroup_seq = 1;
+	fs_info->qgroup_rescan_seq = 0;
 	fs_info->qgroup_rescan_running = false;
 	fs_info->qgroup_drop_subtree_thres = BTRFS_QGROUP_DROP_SUBTREE_THRES_DEFAULT;
 	mutex_init(&fs_info->qgroup_rescan_lock);
+	init_waitqueue_head(&fs_info->qgroup_rescan_wait);
 }
 
 static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
