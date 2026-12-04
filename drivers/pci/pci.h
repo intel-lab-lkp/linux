@@ -960,12 +960,18 @@ void pci_flit_exit(struct pci_dev *pdev);
 void pci_save_flit_state(struct pci_dev *pdev);
 void pci_restore_flit_state(struct pci_dev *pdev);
 bool pci_flit_uses_irq(struct pci_dev *pdev);
+bool pci_flit_err_cor_pending(struct pci_dev *pdev);
+void pci_flit_handle_err_cor(struct pci_dev *pdev);
+void pci_flit_rearm(struct pci_dev *pdev);
 #else
 static inline void pci_flit_init(struct pci_dev *pdev) { }
 static inline void pci_flit_exit(struct pci_dev *pdev) { }
 static inline void pci_save_flit_state(struct pci_dev *pdev) { }
 static inline void pci_restore_flit_state(struct pci_dev *pdev) { }
 static inline bool pci_flit_uses_irq(struct pci_dev *pdev) { return false; }
+static inline bool pci_flit_err_cor_pending(struct pci_dev *pdev) { return false; }
+static inline void pci_flit_handle_err_cor(struct pci_dev *pdev) { }
+static inline void pci_flit_rearm(struct pci_dev *pdev) { }
 #endif
 
 #ifdef CONFIG_PCIEPORTBUS

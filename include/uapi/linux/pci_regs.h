@@ -505,6 +505,7 @@
 #define  PCI_EXP_DEVCAP_ATN_IND	0x00002000 /* Attention Indicator Present */
 #define  PCI_EXP_DEVCAP_PWR_IND	0x00004000 /* Power Indicator Present */
 #define  PCI_EXP_DEVCAP_RBER	0x00008000 /* Role-Based Error Reporting */
+#define  PCI_EXP_DEVCAP_ECS	0x00010000 /* ERR_COR Subclass Capable */
 #define  PCI_EXP_DEVCAP_PWR_VAL	0x03fc0000 /* Slot Power Limit Value */
 #define  PCI_EXP_DEVCAP_PWR_SCL	0x0c000000 /* Slot Power Limit Scale */
 #define  PCI_EXP_DEVCAP_FLR     0x10000000 /* Function Level Reset */
@@ -824,6 +825,8 @@
 #define  PCI_ERR_ROOT_CMD_COR_EN	0x00000001 /* Correctable Err Reporting Enable */
 #define  PCI_ERR_ROOT_CMD_NONFATAL_EN	0x00000002 /* Non-Fatal Err Reporting Enable */
 #define  PCI_ERR_ROOT_CMD_FATAL_EN	0x00000004 /* Fatal Err Reporting Enable */
+#define  PCI_ERR_ROOT_CMD_ECS_LEGACY_SFW 0x00000008 /* ECS Legacy Handling by SFW */
+#define  PCI_ERR_ROOT_CMD_ECS_SIG_OS_SFW 0x00000020 /* ECS SIG_OS Handling by SFW */
 #define PCI_ERR_ROOT_STATUS	0x30
 #define  PCI_ERR_ROOT_COR_RCV		0x00000001 /* ERR_COR Received */
 #define  PCI_ERR_ROOT_MULTI_COR_RCV	0x00000002 /* Multiple ERR_COR */
@@ -1201,9 +1204,13 @@
 #define  PCI_FLIT_ERR_CNTR_CTRL_EN	0x0001		/* Flit Error Counter Enable */
 #define  PCI_FLIT_ERR_CNTR_CTRL_INTR_EN	0x0002		/* Flit Error Counter Interrupt Enable */
 #define  PCI_FLIT_ERR_CNTR_CTRL_TRIGGER	0x0ff0		/* Trigger Event on Error Count */
+#define  PCI_FLIT_ERR_CNTR_CTRL_ERR_COR_EN 0x1000	/* Flit Error Counter ERR_COR Enable */
+#define  PCI_FLIT_ERR_CNTR_CTRL_SIG_SFW_EN 0x2000	/* Flit Error Counter SIG_SFW Enable */
 #define PCI_FLIT_ERR_CNTR_STA		0x0e		/* Flit Error Counter Status Register */
 #define  PCI_FLIT_ERR_CNTR_STA_INTR_GEN	0x0008		/* Interrupt Generated based on Trigger */
+#define  PCI_FLIT_ERR_CNTR_STA_ERR_COR	0x0020		/* Flit Error Counter ERR_COR Status */
 #define PCI_FLIT_ERR_CNTR_CAP		0x3c		/* Flit Error Counter Capability Register */
+#define  PCI_FLIT_ERR_CNTR_CAP_ERR_COR	0x00000001	/* ERR_COR Signaling Supported */
 #define  PCI_FLIT_ERR_CNTR_CAP_EXT	0x00000002	/* Extended Flit Error Counter Supported */
 #define PCI_FLIT_EXT_CNTR_CTRL1		0x40		/* Ext Flit Error Counter Control 1 */
 #define  PCI_FLIT_EXT_CNTR_CTRL1_EN	0x00000001	/* Ext Flit Error Counter Enable */
@@ -1213,6 +1220,7 @@
 #define PCI_FLIT_EXT_CNTR_CTRL2		0x44		/* Ext Flit Error Counter Control 2 */
 #define PCI_FLIT_EXT_CNTR_STA		0x48		/* Ext Flit Error Counter Status */
 #define  PCI_FLIT_EXT_CNTR_STA_INTR_GEN	0x00000080	/* Intr Generated on Ext Trigger */
+#define  PCI_FLIT_EXT_CNTR_STA_ERR_COR	0x00000100	/* ERR_COR Generated on Ext Trigger */
 
 /* Native PCIe Enclosure Management */
 #define PCI_NPEM_CAP     0x04 /* NPEM capability register */

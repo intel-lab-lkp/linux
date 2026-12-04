@@ -12,10 +12,12 @@
 #define pr_fmt(fmt) "Flit: " fmt
 #define dev_fmt pr_fmt
 
+#include <linux/aer.h>
 #include <linux/bitfield.h>
 #include <linux/dev_printk.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
+#include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -51,6 +53,7 @@ struct flit_cntr {
 	u32 intr_en;			/* Interrupt Enable */
 	u32 trigger;			/* Trigger Event on Error Count */
 	u32 intr_gen;			/* Status: Interrupt Generated */
+	u32 err_cor_gen;		/* Status: ERR_COR Generated */
 };
 
 static const struct flit_cntr flit_base_cntr = {
@@ -61,6 +64,7 @@ static const struct flit_cntr flit_base_cntr = {
 	.intr_en	= PCI_FLIT_ERR_CNTR_CTRL_INTR_EN,
 	.trigger	= PCI_FLIT_ERR_CNTR_CTRL_TRIGGER,
 	.intr_gen	= PCI_FLIT_ERR_CNTR_STA_INTR_GEN,
+	.err_cor_gen	= PCI_FLIT_ERR_CNTR_STA_ERR_COR,
 };
 
 static const struct flit_cntr flit_ext_cntr = {
@@ -72,14 +76,18 @@ static const struct flit_cntr flit_ext_cntr = {
 	.intr_en	= PCI_FLIT_EXT_CNTR_CTRL1_INTR_EN,
 	.trigger	= PCI_FLIT_EXT_CNTR_CTRL1_TRIGGER,
 	.intr_gen	= PCI_FLIT_EXT_CNTR_STA_INTR_GEN,
+	.err_cor_gen	= PCI_FLIT_EXT_CNTR_STA_ERR_COR,
 };
 
 struct flit_info {
 	spinlock_t lock;	/* serializes Counter Control read-modify-write */
+	struct mutex service_lock;	/* serializes flit_service() */
 	const struct flit_cntr *cntr;	/* the counter the driver runs */
 	u32 cntr_cap;		/* Flit Error Counter Capability, 0 in 1h */
 	u32 enable;		/* what flit_cntr_enable() turns on */
+	u32 event;		/* Status bit that flags an event to service */
 	u16 trigger;		/* Trigger Event on Error Count to program */
+	bool err_cor;		/* events are signaled with ERR_COR */
 	bool cntr_enabled;	/* Counter Enable as the driver intends it */
 };
 
@@ -143,6 +151,48 @@ static void flit_select_cntr(struct pci_dev *pdev)
 	info->cntr = &flit_ext_cntr;
 }
 
+/*
+ * The Root Port or RCEC needs AER to log the ERR_COR, and system firmware must
+ * not claim it through SIG_SFW Enable or RC ECS Handling. The device itself
+ * needs no AER Capability.
+ */
+static bool flit_err_cor_usable(struct pci_dev *pdev)
+{
+	struct flit_info *info = pdev->flit_info;
+	struct pci_dev *root;
+	u32 root_cmd, sfw;
+	u16 ctrl;
+
+	if (!(info->cntr_cap & PCI_FLIT_ERR_CNTR_CAP_ERR_COR))
+		return false;
+
+	if (!pci_aer_available())
+		return false;
+
+	pci_read_config_word(pdev, pdev->flit_cap + PCI_FLIT_ERR_CNTR_CTRL,
+			     &ctrl);
+	if (ctrl & PCI_FLIT_ERR_CNTR_CTRL_SIG_SFW_EN)
+		return false;
+
+	if (pci_pcie_type(pdev) == PCI_EXP_TYPE_RC_EC)
+		root = pdev;
+	else
+		root = pcie_find_root_port(pdev);
+
+	if (!root || !root->aer_cap)
+		return false;
+
+	if (pdev->devcap & PCI_EXP_DEVCAP_ECS)
+		sfw = PCI_ERR_ROOT_CMD_ECS_SIG_OS_SFW;
+	else
+		sfw = PCI_ERR_ROOT_CMD_ECS_LEGACY_SFW;
+
+	pci_read_config_dword(root, root->aer_cap + PCI_ERR_ROOT_COMMAND,
+			      &root_cmd);
+
+	return !(root_cmd & sfw);
+}
+
 static u32 flit_cntr_read(struct pci_dev *pdev, u16 reg)
 {
 	int pos = pdev->flit_cap + reg;
@@ -170,6 +220,8 @@ static void flit_cntr_write(struct pci_dev *pdev, u16 reg, u32 val)
 		pci_write_config_word(pdev, pos, val);
 }
 
+static void flit_cntr_enable(struct pci_dev *pdev);
+
 void pci_flit_init(struct pci_dev *pdev)
 {
 	struct flit_info *info;
@@ -193,11 +245,20 @@ void pci_flit_init(struct pci_dev *pdev)
 	pdev->flit_info = info;
 
 	info->cntr_cap = flit_read_cntr_cap(pdev);
+	info->err_cor = flit_err_cor_usable(pdev);
 
 	spin_lock_init(&info->lock);
+	mutex_init(&info->service_lock);
 
 	flit_select_cntr(pdev);
-	info->enable = info->cntr->en | info->cntr->intr_en;
+
+	if (info->err_cor) {
+		info->enable = info->cntr->en;
+		info->event = info->cntr->err_cor_gen;
+	} else {
+		info->enable = info->cntr->en | info->cntr->intr_en;
+		info->event = info->cntr->intr_gen;
+	}
 
 	ctrl = flit_cntr_read(pdev, info->cntr->ctrl);
 	trigger = field_get(info->cntr->trigger, ctrl);
@@ -210,6 +271,12 @@ void pci_flit_init(struct pci_dev *pdev)
 	pci_dbg(pdev, "Flit Logging Extended Capability present, using the %s\n",
 		flit_ext(info) ? "Extended Flit Error Counter" :
 				 "Flit Error Counter");
+
+	/* ERR_COR needs no port service, so start here, after pci_aer_init() */
+	if (info->err_cor) {
+		pci_dbg(pdev, "Flit Error Counter events signaled with ERR_COR\n");
+		flit_cntr_enable(pdev);
+	}
 }
 
 void pci_flit_exit(struct pci_dev *pdev)
@@ -332,6 +399,19 @@ static void __flit_save_state_update(struct pci_dev *pdev,
 	slots[slot] |= set;
 }
 
+/* The extended counter has no ERR_COR enable, so this one covers both */
+static void __flit_err_cor_enable(struct pci_dev *pdev)
+{
+	u16 ctrl = PCI_FLIT_ERR_CNTR_CTRL_ERR_COR_EN;
+
+	lockdep_assert_held(&pdev->flit_info->lock);
+
+	pci_clear_and_set_config_word(pdev,
+				      pdev->flit_cap + PCI_FLIT_ERR_CNTR_CTRL,
+				      0, ctrl);
+	__flit_save_state_update(pdev, FLIT_SAVE_CNTR_CTRL, 0, ctrl);
+}
+
 static void flit_cntr_enable(struct pci_dev *pdev)
 {
 	struct flit_info *info = pdev->flit_info;
@@ -344,6 +424,10 @@ static void flit_cntr_enable(struct pci_dev *pdev)
 
 	/* A 0->1 transition of Counter Enable clears stale event status */
 	__flit_cntr_ctrl_update(pdev, cntr->en, 0);
+
+	if (info->err_cor)
+		__flit_err_cor_enable(pdev);
+
 	__flit_cntr_ctrl_update(pdev, cntr->trigger | ctrl,
 				field_prep(cntr->trigger, info->trigger) |
 				info->enable);
@@ -448,9 +532,71 @@ static irqreturn_t flit_isr(int irq, void *context)
 	return IRQ_WAKE_THREAD;
 }
 
+/*
+ * flit_isr() and flit_ist() in one, for ERR_COR. The AER thread and the
+ * rearm walk can both get here, and must not drain one log at once.
+ */
+static void flit_service(struct pci_dev *pdev)
+{
+	struct flit_info *info = pdev->flit_info;
+
+	mutex_lock(&info->service_lock);
+	flit_cntr_pause(pdev);
+	flit_cntr_write(pdev, info->cntr->sta, info->event);
+	flit_drain_log(pdev);
+	flit_cntr_resume(pdev);
+	mutex_unlock(&info->service_lock);
+}
+
 bool pci_flit_uses_irq(struct pci_dev *pdev)
 {
-	return !!pdev->flit_info;
+	return pdev->flit_info && !pdev->flit_info->err_cor;
+}
+
+/**
+ * pci_flit_err_cor_pending - check for a counter event signaled with ERR_COR
+ * @pdev: PCI device that may have sent an ERR_COR
+ *
+ * Return: true if @pdev has an event awaiting pci_flit_handle_err_cor().
+ */
+bool pci_flit_err_cor_pending(struct pci_dev *pdev)
+{
+	struct flit_info *info = pdev->flit_info;
+	u32 sta;
+
+	if (!info || !info->err_cor)
+		return false;
+
+	sta = flit_cntr_read(pdev, info->cntr->sta);
+
+	return !PCI_POSSIBLE_ERROR(sta) && (sta & info->event);
+}
+
+/**
+ * pci_flit_handle_err_cor - service a counter event signaled with ERR_COR
+ * @pdev: PCI device AER identified as the source of an ERR_COR
+ *
+ * Called from the AER interrupt thread for every correctable error source.
+ */
+void pci_flit_handle_err_cor(struct pci_dev *pdev)
+{
+	if (pci_flit_err_cor_pending(pdev))
+		flit_service(pdev);
+}
+
+/**
+ * pci_flit_rearm - service a counter whose ERR_COR may have been discarded
+ * @pdev: PCI device reporting to a Root Port or RCEC AER is enabling
+ *
+ * An ERR_COR that AER cleared while enabling the Root Port or RCEC would
+ * leave the counter silent for good.
+ */
+void pci_flit_rearm(struct pci_dev *pdev)
+{
+	struct flit_info *info = pdev->flit_info;
+
+	if (info && info->err_cor)
+		flit_service(pdev);
 }
 
 static int flit_probe(struct pcie_device *dev)

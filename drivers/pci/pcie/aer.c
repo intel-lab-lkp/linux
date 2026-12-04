@@ -1210,6 +1210,11 @@ static bool is_error_source(struct pci_dev *dev, struct aer_err_info *e_info)
 	if (!(reg16 & PCI_EXP_AER_FLAGS))
 		return false;
 
+	/* A Flit Error Counter event sets no AER status bit */
+	if (e_info->severity == AER_CORRECTABLE &&
+	    pci_flit_err_cor_pending(dev))
+		return true;
+
 	if (!aer) {
 		pcie_capability_read_word(dev, PCI_EXP_DEVSTA, &reg16);
 		return reg16 & severity2devsta[e_info->severity] &&
@@ -1594,6 +1599,8 @@ static inline void aer_process_err_devices(struct aer_err_info *e_info)
 
 	/* Report all before handling them, to not lose records by reset etc. */
 	for (i = 0; i < e_info->error_dev_num && e_info->dev[i]; i++) {
+		if (e_info->severity == AER_CORRECTABLE)
+			pci_flit_handle_err_cor(e_info->dev[i]);
 		if (aer_get_device_error_info(e_info, i))
 			aer_print_error(e_info, i);
 	}
@@ -1766,6 +1773,12 @@ static int clear_status_iter(struct pci_dev *dev, void *data)
 	return 0;
 }
 
+static int flit_rearm_iter(struct pci_dev *dev, void *data)
+{
+	pci_flit_rearm(dev);
+	return 0;
+}
+
 /**
  * aer_enable_rootport - enable Root Port's interrupts when receiving messages
  * @rpc: pointer to a Root Port data structure
@@ -1804,6 +1817,15 @@ static void aer_enable_rootport(struct aer_rpc *rpc)
 	pci_write_config_dword(pdev, aer + PCI_ERR_COR_STATUS, reg32);
 	pci_read_config_dword(pdev, aer + PCI_ERR_UNCOR_STATUS, &reg32);
 	pci_write_config_dword(pdev, aer + PCI_ERR_UNCOR_STATUS, reg32);
+
+	/* Re-arm Flit Error Counters whose ERR_COR was never serviced */
+	if (IS_ENABLED(CONFIG_PCIE_FLIT)) {
+		pci_flit_rearm(pdev);
+		if (pci_pcie_type(pdev) == PCI_EXP_TYPE_RC_EC)
+			pcie_walk_rcec(pdev, flit_rearm_iter, NULL);
+		else if (pdev->subordinate)
+			pci_walk_bus(pdev->subordinate, flit_rearm_iter, NULL);
+	}
 
 	aer_enable_irq(pdev);
 }
