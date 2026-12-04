@@ -81,6 +81,13 @@ static int rtw_dump_logical_efuse_map(struct rtw_dev *rtwdev, u8 *phy_map,
 			phy_idx += 2;
 		}
 	}
+
+	if (rtw_dbg_is_enabled(rtwdev, RTW_DBG_EFUSE)) {
+		rtw_dbg(rtwdev, RTW_DBG_EFUSE, "EFUSE raw logical map:\n");
+		print_hex_dump(KERN_INFO, "", DUMP_PREFIX_OFFSET, 16, 1,
+			       log_map, logical_size, true);
+	}
+
 	return 0;
 }
 
