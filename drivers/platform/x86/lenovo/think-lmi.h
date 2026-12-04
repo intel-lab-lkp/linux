@@ -12,6 +12,8 @@
 #define TLMI_LANG_MAXLEN       4
 #define TLMI_INDEX_MAX        32
 
+#define TLMI_ATTRIBUTE_GUID "4B79FBA6-FFD4-41B6-8EA8-E81CDA0F5FC3"
+
 /* Possible error values */
 struct tlmi_err_codes {
 	const char *err_str;
@@ -106,6 +108,9 @@ struct tlmi_attr_setting {
 	char *display_name;
 	char *possible_values;
 	char *current_value;
+	char *factory_default;
+	unsigned char access_level;
+	bool read_only;
 };
 
 struct think_lmi {
@@ -128,6 +133,7 @@ struct think_lmi {
 	struct device *class_dev;
 	struct kset *attribute_kset;
 	struct kset *authentication_kset;
+	struct wmi_device *config_wdev;
 
 	struct tlmi_pwdcfg pwdcfg;
 	struct tlmi_pwd_setting *pwd_admin;
@@ -138,5 +144,9 @@ struct think_lmi {
 
 	const struct tlmi_cert_guids *cert_guid;
 };
+
+/* Used by tlmi to sync the different sub-drivers */
+struct component_match;
+void tlmi_attr_match_add(struct device *master, struct component_match **matchptr);
 
 #endif /* !_THINK_LMI_H_ */
