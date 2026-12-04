@@ -168,6 +168,7 @@ class DatabaseExporter:
                     sym_start BIGINT,
                     sym_end BIGINT,
                     binding INTEGER,
+                    inlined BOOLEAN,
                     name    VARCHAR(2048))
         """)
         self.con.execute("""
@@ -460,7 +461,7 @@ class DatabaseExporter:
         self.con.execute("INSERT OR IGNORE INTO comms VALUES (0, 'unknown', 0, 0, 0)")
         self.con.execute("INSERT OR IGNORE INTO dsos VALUES (0, 0, 'unknown', 'unknown', '')")
         self.con.execute("INSERT OR IGNORE INTO call_paths VALUES (0, 0, 0, 0)")
-        self.con.execute("INSERT OR IGNORE INTO symbols VALUES (0, 0, 0, 0, 0, 'unknown')")
+        self.con.execute("INSERT OR IGNORE INTO symbols VALUES (0, 0, 0, 0, 0, 0, 'unknown')")
         for b_type, b_name in BRANCH_TYPES:
             self.con.execute("INSERT OR IGNORE INTO branch_types VALUES (?, ?)", (b_type, b_name))
             self.caches['branch_types'][b_type] = b_name
@@ -470,7 +471,7 @@ class DatabaseExporter:
         self.caches['threads'][(0, 0, 0)] = 0
         self.caches['comms'][('unknown', 0)] = 0
         self.caches['dsos'][(0, 'unknown', 'unknown', '')] = 0
-        self.caches['symbols'][(0, 'unknown')] = (0, 0, 0)
+        self.caches['symbols'][(0, 'unknown', False)] = (0, 0, 0)
         # Initialize comm_threads mapping
         self.comm_threads_cache: set[tuple[int, int]] = set()
         self.next_comm_thread_id = 1
@@ -570,9 +571,9 @@ class DatabaseExporter:
         return dso_id
 
     def get_symbol_id(self, dso_id: int, name: str, start: int,
-                      end: int) -> int:
+                      end: int, inlined: bool = False) -> int:
         """Get or create symbol ID."""
-        key = (dso_id, name)
+        key = (dso_id, name, inlined)
         if key in self.caches['symbols']:
             symbol_id, cached_start, cached_end = self.caches['symbols'][key]
             if cached_start == 0 and cached_end == 0 and (start != 0 or end != 0):
@@ -581,8 +582,8 @@ class DatabaseExporter:
                 self.caches['symbols'][key] = (symbol_id, start, end)
             return symbol_id
         symbol_id = self.next_id['symbol']
-        self._exec("INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?)",
-                   (symbol_id, dso_id, start, end, 0, name))
+        self._exec("INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (symbol_id, dso_id, start, end, 0, inlined, name))
         self.caches['symbols'][key] = (symbol_id, start, end)
         self.next_id['symbol'] += 1
         return symbol_id
@@ -643,7 +644,8 @@ class DatabaseExporter:
                 symbol_name = node.symbol or "Unknown_symbol"
 
                 node_dso_id = self.get_dso_id(dso_name, dso_name, "", machine_id)
-                node_symbol_id = self.get_symbol_id(node_dso_id, symbol_name, 0, 0)
+                node_symbol_id = self.get_symbol_id(node_dso_id, symbol_name, 0, 0,
+                                                    node.inlined)
 
                 parent_id = self.get_call_path_id(parent_id, node_symbol_id, node.ip)
             call_path_id = parent_id
@@ -760,7 +762,7 @@ class DatabaseExporter:
             dso_name = node.dso or "Unknown_dso"
             symbol_name = node.symbol or "Unknown_symbol"
             dso_id = self.get_dso_id(dso_name, dso_name, "", machine_id)
-            symbol_id = self.get_symbol_id(dso_id, symbol_name, 0, 0)
+            symbol_id = self.get_symbol_id(dso_id, symbol_name, 0, 0, node.inlined)
             parent_id = call_path_id
             call_path_id = self.get_call_path_id(parent_id, symbol_id, node.ip)
         return call_path_id, parent_id

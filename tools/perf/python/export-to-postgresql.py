@@ -205,7 +205,7 @@ class PostgresExporter:
             'branch_types': {},
             'call_paths': {}
         }
-        self.symbol_rows: Dict[int, tuple[int, int, int, int, str]] = {}
+        self.symbol_rows: Dict[int, tuple[int, int, int, int, bool, str]] = {}
 
         self.next_id = {
             'machine': 1,
@@ -372,6 +372,7 @@ class PostgresExporter:
                     sym_start       bigint,
                     sym_end         bigint,
                     binding         integer,
+                    inlined         boolean,
                     name            varchar(2048))
         """)
         self.do_query("""
@@ -514,7 +515,7 @@ class PostgresExporter:
         self.write_thread(0, 0, 0, -1, -1)
         self.write_comm(0, "unknown", 0, 0, 0)
         self.write_dso(0, 0, "unknown", "unknown", "")
-        self.write_symbol(0, 0, 0, 0, 0, "unknown")
+        self.write_symbol(0, 0, 0, 0, 0, False, "unknown")
         self.write_call_path(0, 0, 0, 0)
         # Sentinel id = 0 rows in sample_table.bin and call_table.bin satisfy
         # PostgreSQL FOREIGN KEY constraints (call_id/return_id -> samples.id
@@ -638,13 +639,15 @@ class PostgresExporter:
         self.files['dso'].write(value)
 
     def write_symbol(self, symbol_id: int, dso_id: int, sym_start: int,
-                      sym_end: int, binding: int, symbol_name: str) -> None:
+                      sym_end: int, binding: int, inlined: bool,
+                      symbol_name: str) -> None:
         """Write symbol to binary file."""
         name_bytes = toserverstr(symbol_name)
         n = len(name_bytes)
-        fmt = "!hiqiqiQiQiii" + str(n) + "s"
-        value = struct.pack(fmt, 6, 8, symbol_id, 8, dso_id, 8,
-                            sym_start, 8, sym_end, 4, binding, n, name_bytes)
+        fmt = "!hiqiqiQiQiiiBi" + str(n) + "s"
+        value = struct.pack(fmt, 7, 8, symbol_id, 8, dso_id, 8,
+                            sym_start, 8, sym_end, 4, binding, 1, inlined,
+                            n, name_bytes)
         self.files['symbol'].write(value)
 
     def write_call_path(self, cp_id: int, parent_id: int, symbol_id: int,
@@ -771,18 +774,18 @@ class PostgresExporter:
         return dso_id
 
     def get_symbol_id(self, dso_id: int, name: str, start: int,
-                      end: int) -> int:
+                      end: int, inlined: bool = False) -> int:
         """Get or create symbol ID."""
-        key = (dso_id, name)
+        key = (dso_id, name, inlined)
         if key in self.caches['symbols']:
             symbol_id, cached_start, cached_end = self.caches['symbols'][key]
             if cached_start == 0 and cached_end == 0 and (start != 0 or end != 0):
                 self.caches['symbols'][key] = (symbol_id, start, end)
-                self.symbol_rows[symbol_id] = (dso_id, start, end, 0, name)
+                self.symbol_rows[symbol_id] = (dso_id, start, end, 0, inlined, name)
             return symbol_id
         symbol_id = self.next_id['symbol']
         self.caches['symbols'][key] = (symbol_id, start, end)
-        self.symbol_rows[symbol_id] = (dso_id, start, end, 0, name)
+        self.symbol_rows[symbol_id] = (dso_id, start, end, 0, inlined, name)
         self.next_id['symbol'] += 1
         return symbol_id
 
@@ -887,7 +890,7 @@ class PostgresExporter:
             dso_name = node.dso or "Unknown_dso"
             symbol_name = node.symbol or "Unknown_symbol"
             dso_id = self.get_dso_id(dso_name, dso_name, "", machine_id)
-            symbol_id = self.get_symbol_id(dso_id, symbol_name, 0, 0)
+            symbol_id = self.get_symbol_id(dso_id, symbol_name, 0, 0, node.inlined)
             parent_id = call_path_id
             call_path_id = self.get_call_path_id(parent_id, symbol_id, node.ip)
         return call_path_id, parent_id
@@ -963,7 +966,8 @@ class PostgresExporter:
                                    or "Unknown_symbol")
 
                 node_dso_id = self.get_dso_id(dso_name, dso_name, "", machine_id)
-                node_symbol_id = self.get_symbol_id(node_dso_id, symbol_name, 0, 0)
+                node_symbol_id = self.get_symbol_id(node_dso_id, symbol_name, 0, 0,
+                                                    getattr(node, 'inlined', False))
 
                 parent_id = self.get_call_path_id(parent_id, node_symbol_id, node.ip)
             call_path_id = parent_id
@@ -997,8 +1001,8 @@ class PostgresExporter:
     def finalize(self) -> None:
         """Copy files to database and add keys/views."""
         print("Copying to database...")
-        for symbol_id, (dso_id, sym_start, sym_end, binding, name) in self.symbol_rows.items():
-            self.write_symbol(symbol_id, dso_id, sym_start, sym_end, binding, name)
+        for symbol_id, (dso_id, sym_start, sym_end, binding, inlined, name) in self.symbol_rows.items():
+            self.write_symbol(symbol_id, dso_id, sym_start, sym_end, binding, inlined, name)
         for name, f in self.files.items():
             self.close_output_file(f)
 
