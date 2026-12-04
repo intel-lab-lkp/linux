@@ -30,6 +30,8 @@
 	   !((pass) & BNG_RE_FLAG_EPOCH_CONS_MASK))
 #define BNG_FW_CREQ_ENTRY_POLL_BUDGET	0x100
 
+#define BNG_RE_OOS_COUNT_MASK	0xFFFFFFFF
+
 /* CMDQ */
 struct bng_fw_cmdqe {
 	u8	data[16];
@@ -130,6 +132,8 @@ struct bng_re_rcfw {
 	/* cached from chip cctx for quick reference in slow path */
 	u16			max_timeout;
 	atomic_t		rcfw_intr_enabled;
+	u64			oos_prev;
+	u32			init_oos_stats;
 };
 
 struct bng_re_cmdqmsg {
@@ -139,6 +143,8 @@ struct bng_re_cmdqmsg {
 	u32			req_sz;
 	u32			res_sz;
 	u8			block;
+	/* Set once the request is handed to firmware */
+	bool			posted;
 };
 
 static inline void bng_re_rcfw_cmd_prep(struct cmdq_base *req,
@@ -158,6 +164,7 @@ static inline void bng_re_fill_cmdqmsg(struct bng_re_cmdqmsg *msg,
 	msg->req_sz = req_sz;
 	msg->res_sz = res_sz;
 	msg->block = block;
+	msg->posted = false;
 }
 
 /* Get the number of command units required for the req. The

@@ -462,6 +462,7 @@ int bng_re_rcfw_send_message(struct bng_re_rcfw *rcfw,
 	if (rc)
 		return rc;
 
+	msg->posted = true;
 	cookie = le16_to_cpu(__get_cmdq_base_cookie(msg->req, msg->req_sz))
 				& BNG_FW_MAX_COOKIE_VALUE;
 
