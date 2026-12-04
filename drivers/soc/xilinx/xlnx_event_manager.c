@@ -565,11 +565,6 @@ static int xlnx_event_cpuhp_down(unsigned int cpu)
 	return 0;
 }
 
-static void xlnx_disable_percpu_irq(void *data)
-{
-	disable_percpu_irq(virq_sgi);
-}
-
 static int xlnx_event_init_sgi(struct platform_device *pdev)
 {
 	int ret = 0;
@@ -626,8 +621,6 @@ static int xlnx_event_init_sgi(struct platform_device *pdev)
 
 static void xlnx_event_cleanup_sgi(struct platform_device *pdev)
 {
-	on_each_cpu(xlnx_disable_percpu_irq, NULL, 1);
-
 	irq_clear_status_flags(virq_sgi, IRQ_PER_CPU);
 	free_percpu_irq(virq_sgi, &dummy_cpu_number);
 	irq_dispose_mapping(virq_sgi);
