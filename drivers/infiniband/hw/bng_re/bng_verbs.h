@@ -59,11 +59,26 @@ struct bng_re_cq {
 	struct mutex		resize_lock;
 };
 
+struct bng_re_srq {
+	struct ib_srq		ib_srq;
+	struct bng_re_dev	*rdev;
+	u32			max_wr;
+	struct bng_sp_srq	sp_srq;
+	struct ib_umem		*umem;
+	spinlock_t		lock;		/* protect srq */
+};
+
 static inline u32 bng_re_init_depth(u32 ent, struct bng_re_ucontext *uctx)
 {
 	/* @ent must be non-zero: roundup_pow_of_two(0) is undefined */
 	return uctx ? (uctx->cmask & BNG_RE_UCNTX_CMASK_POW2_DISABLED) ?
 				   ent : roundup_pow_of_two(ent) : ent;
+}
+
+static inline u16 bng_re_get_rwqe_size(int nsge)
+{
+	/* RQ WQE header + SGEs */
+	return 16 + (nsge * 16); /* header=16, each sge=16 bytes */
 }
 
 int bng_re_query_device(struct ib_device *ibdev, struct ib_device_attr *ib_attr,
@@ -113,5 +128,14 @@ int bng_re_req_notify_cq(struct ib_cq *ib_cq,
 int bng_re_pre_destroy_cq(struct ib_cq *cq);
 int bng_re_destroy_cq(struct ib_cq *cq, struct ib_udata *udata);
 int bng_re_poll_cq(struct ib_cq *ib_cq, int num_entries, struct ib_wc *wc);
+
+int bng_re_create_srq(struct ib_srq *ib_srq,
+		      struct ib_srq_init_attr *srq_init_attr,
+		      struct ib_udata *udata);
+int bng_re_modify_srq(struct ib_srq *ib_srq, struct ib_srq_attr *srq_attr,
+		      enum ib_srq_attr_mask srq_attr_mask,
+		      struct ib_udata *udata);
+int bng_re_query_srq(struct ib_srq *ib_srq, struct ib_srq_attr *srq_attr);
+int bng_re_destroy_srq(struct ib_srq *ib_srq, struct ib_udata *udata);
 
 #endif /* __BNG_RE_VERBS_H__ */

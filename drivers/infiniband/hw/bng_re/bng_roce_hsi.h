@@ -1119,7 +1119,8 @@ struct cmdq_create_srq {
 	#define CMDQ_CREATE_SRQ_PBL_PG_SIZE_PG_8M   0x4UL
 	#define CMDQ_CREATE_SRQ_PBL_PG_SIZE_PG_1G   0x5UL
 	#define CMDQ_CREATE_SRQ_PBL_PG_SIZE_LAST   CMDQ_CREATE_SRQ_PBL_PG_SIZE_PG_1G
-	u8	reserved40[5];
+	u8	srq_size_hi;
+	u8	reserved32[4];
 	__le64	reserved64;
 };
 
@@ -1224,7 +1225,8 @@ struct creq_query_srq_resp_sb {
 	u8	reserved8;
 	__le32	xid;
 	__le16	srq_limit;
-	__le16	reserved16;
+	u8	srq_limit_hi;
+	u8	reserved8_1;
 	__le32	data[4];
 };
 

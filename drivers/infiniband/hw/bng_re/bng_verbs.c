@@ -1327,3 +1327,244 @@ int bng_re_poll_cq(struct ib_cq *ibcq, int num_entries, struct ib_wc *wc)
 	 */
 	return 0;
 }
+
+/* SRQ helper function */
+static int bng_re_init_user_srq(struct bng_re_dev *rdev,
+				struct bng_re_srq *srq,
+				struct ib_udata *udata)
+{
+	struct bng_re_ucontext *cntx =
+		rdma_udata_to_drv_context(udata, struct bng_re_ucontext,
+					  ib_uctx);
+	struct bng_sp_srq *sp_srq = &srq->sp_srq;
+	struct bng_re_srq_req ureq = {};
+	struct ib_umem *umem;
+	size_t bytes;
+
+	/* srqva is mandatory, a shorter request cannot describe the ring.
+	 * Fields past inlen (from an older library) stay zero.
+	 */
+	if (udata->inlen < offsetofend(struct bng_re_srq_req, srqva))
+		return -EINVAL;
+
+	if (ib_copy_from_udata(&ureq, udata, min(udata->inlen, sizeof(ureq))))
+		return -EFAULT;
+
+	/* The ring may start inside a page, firmware takes the offset in 4K
+	 * units, so a finer alignment cannot be described.
+	 */
+	if (!IS_ALIGNED(ureq.srqva, BIT(BNG_SP_FWO_4K_SHIFT)))
+		return -EINVAL;
+
+	/* Bound the ring size before pinning any user memory */
+	if (sp_srq->max_wqe > BNG_SP_SRQ_SIZE_MAX ||
+	    check_mul_overflow((size_t)sp_srq->max_wqe,
+			       (size_t)sp_srq->wqe_size, &bytes))
+		return -EINVAL;
+
+	bytes = PAGE_ALIGN(bytes);
+	umem = ib_umem_get_va(&rdev->ibdev, ureq.srqva, bytes,
+			      IB_ACCESS_LOCAL_WRITE);
+	if (IS_ERR(umem))
+		return PTR_ERR(umem);
+
+	srq->umem = umem;
+	sp_srq->sginfo.umem = umem;
+	sp_srq->sginfo.pgsize = PAGE_SIZE;
+	sp_srq->sginfo.pgshft = PAGE_SHIFT;
+	sp_srq->fwo_offset = ureq.srqva & ~PAGE_MASK;
+	sp_srq->dpi = &cntx->dpi;
+
+	return 0;
+}
+
+/* SRQ operations */
+int bng_re_create_srq(struct ib_srq *ib_srq,
+		      struct ib_srq_init_attr *srq_init_attr,
+		      struct ib_udata *udata)
+{
+	struct bng_re_dev_attr *dev_attr;
+	struct bng_re_ucontext *uctx;
+	struct bng_re_dev *rdev;
+	struct bng_re_srq *srq;
+	struct bng_re_srq_resp resp = {};
+	struct bng_re_pd *pd;
+	struct ib_pd *ib_pd;
+	int rc, entries;
+
+	ib_pd = ib_srq->pd;
+	pd = container_of(ib_pd, struct bng_re_pd, ib_pd);
+	rdev = pd->rdev;
+	dev_attr = rdev->dev_attr;
+	srq = container_of(ib_srq, struct bng_re_srq, ib_srq);
+	spin_lock_init(&srq->lock);
+
+	if (srq_init_attr->attr.max_wr > dev_attr->max_srq_wqes) {
+		ibdev_err(&rdev->ibdev, "Create SRQ failed - max exceeded\n");
+		rc = -EINVAL;
+		goto exit;
+	}
+
+	if (srq_init_attr->attr.max_sge > dev_attr->max_srq_sges) {
+		ibdev_err(&rdev->ibdev,
+			  "Create SRQ failed - max_sge %u exceeds supported %u\n",
+			  srq_init_attr->attr.max_sge, dev_attr->max_srq_sges);
+		rc = -EINVAL;
+		goto exit;
+	}
+
+	if (srq_init_attr->srq_type != IB_SRQT_BASIC) {
+		rc = -EOPNOTSUPP;
+		goto exit;
+	}
+
+	/* Kernel SRQs need post_srq_recv, which is not supported yet */
+	if (!udata) {
+		rc = -EOPNOTSUPP;
+		goto exit;
+	}
+
+	uctx = rdma_udata_to_drv_context(udata, struct bng_re_ucontext, ib_uctx);
+	srq->rdev = rdev;
+	srq->sp_srq.pd = &pd->sp_pd;
+	srq->sp_srq.dpi = &rdev->dpi_privileged;
+	/* Allocate 1 more than what's provided so posting max doesn't
+	 * mean empty
+	 */
+	entries = bng_re_init_depth(srq_init_attr->attr.max_wr + 1, uctx);
+	/* max_srq_wqes is already one below the firmware maximum */
+	if (entries > dev_attr->max_srq_wqes + 1)
+		entries = dev_attr->max_srq_wqes + 1;
+	srq->sp_srq.max_wqe = entries;
+	srq->max_wr = srq_init_attr->attr.max_wr;
+
+	srq->sp_srq.max_sge = srq_init_attr->attr.max_sge;
+	/* Size every WQE for the device maximum number of SGEs */
+	srq->sp_srq.wqe_size = bng_re_get_rwqe_size(dev_attr->max_srq_sges);
+	srq->sp_srq.eventq_hw_ring_id = rdev->nqr->nq[0].ring_id;
+	srq->sp_srq.sginfo.pgsize = PAGE_SIZE;
+	srq->sp_srq.sginfo.pgshft = PAGE_SHIFT;
+
+	rc = bng_re_init_user_srq(rdev, srq, udata);
+	if (rc)
+		goto fail;
+
+	rc = bng_sp_create_srq(&rdev->bng_res, &srq->sp_srq);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Create HW SRQ failed!\n");
+		goto fail;
+	}
+
+	resp.srqid = srq->sp_srq.id;
+	rc = ib_copy_to_udata(udata, &resp, min(sizeof(resp), udata->outlen));
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "SRQ copy to udata failed!\n");
+		if (bng_sp_destroy_srq(&rdev->bng_res, &srq->sp_srq)) {
+			/* Create fails, so the core drops the SRQ and nothing
+			 * can retry the destroy. Release the queue memory
+			 * instead of leaking it.
+			 */
+			ibdev_err(&rdev->ibdev, "Rollback of SRQ %u failed\n",
+				  srq->sp_srq.id);
+			bng_re_free_hwq(&rdev->bng_res, &srq->sp_srq.hwq);
+		}
+		goto fail;
+	}
+
+	return 0;
+
+fail:
+	ib_umem_release(srq->umem);
+exit:
+	return rc;
+}
+
+int bng_re_modify_srq(struct ib_srq *ib_srq, struct ib_srq_attr *srq_attr,
+		      enum ib_srq_attr_mask srq_attr_mask,
+		      struct ib_udata *udata)
+{
+	struct bng_re_srq *srq = container_of(ib_srq, struct bng_re_srq, ib_srq);
+	struct bng_re_dev *rdev = srq->rdev;
+
+	if (srq_attr_mask & IB_SRQ_MAX_WR) {
+		/* SRQ resize is not supported */
+		ibdev_dbg(&rdev->ibdev, "SRQ resize is not supported\n");
+		return -EINVAL;
+	}
+
+	if (srq_attr_mask & IB_SRQ_LIMIT) {
+		unsigned long flags;
+
+		/* The limit is a count of posted WRs, so it cannot exceed the
+		 * depth reported by query_srq (max_wr), which is one below the
+		 * ring size.
+		 */
+		if (srq_attr->srq_limit > srq->max_wr)
+			return -EINVAL;
+
+		/* The limit is programmed into HW, but the resulting
+		 * NQ_BASE_TYPE_SRQ_EVENT is not decoded yet, so
+		 * IB_EVENT_SRQ_LIMIT_REACHED is not delivered. The NQ event
+		 * handler is added with the NQ servicing patches.
+		 */
+		dev_warn_once(rdev_to_dev(rdev),
+			      "SRQ limit event delivery is not supported yet\n");
+
+		spin_lock_irqsave(&srq->lock, flags);
+		srq->sp_srq.threshold = srq_attr->srq_limit;
+		bng_re_srq_arm_db(&srq->sp_srq.dbinfo, srq->sp_srq.threshold);
+
+		spin_unlock_irqrestore(&srq->lock, flags);
+		return 0;
+	}
+
+	ibdev_err(&rdev->ibdev, "Unsupported srq_attr_mask 0x%x\n", srq_attr_mask);
+	return -EINVAL;
+}
+
+int bng_re_query_srq(struct ib_srq *ib_srq, struct ib_srq_attr *srq_attr)
+{
+	struct bng_re_srq *srq = container_of(ib_srq, struct bng_re_srq, ib_srq);
+	struct bng_re_dev *rdev = srq->rdev;
+	struct bng_sp_srq sp_srq = {};
+	int rc;
+
+	/* Get live SRQ attr */
+	sp_srq.id = srq->sp_srq.id;
+	rc = bng_sp_query_srq(&rdev->bng_res, &sp_srq);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Query HW SRQ failed!\n");
+		return rc;
+	}
+
+	/* Report the user-visible depth, not the ring size with its spare slot */
+	srq_attr->max_wr = srq->max_wr;
+	srq_attr->max_sge = srq->sp_srq.max_sge;
+	srq_attr->srq_limit = sp_srq.threshold;
+
+	return 0;
+}
+
+int bng_re_destroy_srq(struct ib_srq *ib_srq, struct ib_udata *udata)
+{
+	struct bng_re_dev *rdev;
+	struct bng_re_srq *srq;
+	int rc;
+
+	srq = container_of(ib_srq, struct bng_re_srq, ib_srq);
+	rdev = srq->rdev;
+
+	rc = bng_sp_destroy_srq(&rdev->bng_res, &srq->sp_srq);
+	if (rc) {
+		/* The SRQ may still be live in firmware, keep its queue memory
+		 * pinned. The core keeps the SRQ and may call destroy again.
+		 */
+		ibdev_err(&rdev->ibdev, "Destroy SRQ failed: %d\n", rc);
+		return rc;
+	}
+
+	ib_umem_release(srq->umem);
+	srq->umem = NULL;
+
+	return 0;
+}
