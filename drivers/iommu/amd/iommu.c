@@ -3205,6 +3205,29 @@ static bool amd_iommu_is_attach_deferred(struct device *dev)
 	return dev_data->defer_attach;
 }
 
+/*
+ * APUs never implement an expansion ROM BAR, but discrete GPUs do.
+ *
+ * The ROM resource of the boot VGA device may have been replaced with the
+ * legacy shadow copy at 0xC0000 by pci_fixup_video(), so size the BAR
+ * directly in that case.
+ */
+static bool gpu_has_rom_bar(struct pci_dev *pdev)
+{
+	struct resource *res = pci_resource_n(pdev, PCI_ROM_RESOURCE);
+	u32 orig, sz;
+
+	if (!(res->flags & IORESOURCE_ROM_SHADOW))
+		return pci_resource_len(pdev, PCI_ROM_RESOURCE) != 0;
+
+	pci_read_config_dword(pdev, pdev->rom_base_reg, &orig);
+	pci_write_config_dword(pdev, pdev->rom_base_reg, PCI_ROM_ADDRESS_MASK);
+	pci_read_config_dword(pdev, pdev->rom_base_reg, &sz);
+	pci_write_config_dword(pdev, pdev->rom_base_reg, orig);
+
+	return (sz & PCI_ROM_ADDRESS_MASK) != 0;
+}
+
 static bool quirks_force_identity_mapping(struct pci_dev *pdev)
 {
 	struct pci_dev *bridge;
@@ -3221,6 +3244,10 @@ static bool quirks_force_identity_mapping(struct pci_dev *pdev)
 
 	bridge = pci_upstream_bridge(pdev);
 	if (bridge && bridge->vendor == PCI_VENDOR_ID_ATI)
+		return false;
+
+	/* Older dGPUs lack the integrated switch, but have a ROM */
+	if (gpu_has_rom_bar(pdev))
 		return false;
 
 	/* It is the GPU in an APU, force identity domain */
