@@ -27,7 +27,9 @@ static inline void hypervisor_pin_vcpu(int cpu)
 
 static inline bool jailhouse_paravirt(void)
 {
-	return of_find_compatible_node(NULL, NULL, "jailhouse,cell");
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "jailhouse,cell");
+	return np;
 }
 
 #endif /* !CONFIG_X86 */
