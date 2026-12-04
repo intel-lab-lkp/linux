@@ -192,6 +192,10 @@ Description:	This attribute contains unique_id string of this device.
 		newer hardware) or based on UID from the device DROM.
 		Can be used to uniquely identify particular device.
 
+		For USB4 host routers this is a randomly generated
+		Domain UUID as required by the USB4 specification and
+		it changes every time the domain is probed.
+
 What:		/sys/bus/thunderbolt/devices/.../nvm_version
 Date:		Sep 2017
 KernelVersion:	4.13

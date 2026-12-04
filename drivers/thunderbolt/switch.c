@@ -2873,10 +2873,23 @@ static int tb_switch_set_uuid(struct tb_switch *sw)
 		return 0;
 
 	if (tb_switch_is_usb4(sw)) {
-		ret = usb4_switch_read_uid(sw, &sw->uid);
-		if (ret)
-			return ret;
-		uid = true;
+		if (!tb_route(sw)) {
+			/*
+			 * USB4 spec requires the Domain UUID to be
+			 * generated according to ISO/IEC 9834-8 so never
+			 * derive it from the host router UID. The UID is
+			 * not guaranteed to be unique either (it can be
+			 * left unprogrammed) and if two hosts end up with
+			 * the same UUID the inter-domain link is mistaken
+			 * for a loop and lanes are never bonded.
+			 */
+			generate_random_uuid((u8 *)uuid);
+		} else {
+			ret = usb4_switch_read_uid(sw, &sw->uid);
+			if (ret)
+				return ret;
+			uid = true;
+		}
 	} else {
 		/*
 		 * The newer controllers include fused UUID as part of
