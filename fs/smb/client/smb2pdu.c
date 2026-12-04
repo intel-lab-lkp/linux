@@ -5024,6 +5024,8 @@ smb2_async_readv(struct cifs_io_subrequest *rdata)
 
 async_readv_out:
 	cifs_small_buf_release(buf);
+	if (rc)
+		smb2_release_io_mr(rdata);
 
 out:
 	/* if the send error is retryable, let netfs know about it */
@@ -5446,6 +5448,7 @@ out:
 	}
 
 	if (rc) {
+		smb2_release_io_mr(wdata);
 		trace_smb3_rw_credits(wdata->rreq->debug_id,
 				      wdata->subreq.debug_index,
 				      wdata->credits.value,
