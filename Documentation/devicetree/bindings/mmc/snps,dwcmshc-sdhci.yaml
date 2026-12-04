@@ -87,6 +87,12 @@ properties:
     description: Specifies the drive impedance in Ohm.
     enum: [33, 40, 50, 66, 100]
 
+  snps,no-phy:
+    type: boolean
+    description:
+      Indicates that the Synopsys DesignWare PHY is not connected to this
+      controller instance.
+
   hpe,gxp-sysreg:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     items:
