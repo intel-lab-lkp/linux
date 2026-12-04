@@ -5,6 +5,8 @@
 #include <linux/pci.h>
 #include <linux/auxiliary_bus.h>
 
+#include <net/addrconf.h>
+
 #include <rdma/ib_verbs.h>
 #include <rdma/bng_re-abi.h>
 
@@ -454,7 +456,8 @@ static int bng_re_dev_init(struct bng_re_dev *rdev)
 
 	if (rdev->aux_dev->auxr_info->msix_requested < BNG_RE_MIN_MSIX) {
 		ibdev_err(&rdev->ibdev,
-			  "RoCE requires minimum 2 MSI-X vectors, but only %d reserved\n",
+			  "RoCE requires minimum %d MSI-X vectors, but only %d reserved\n",
+			  BNG_RE_MIN_MSIX,
 			  rdev->aux_dev->auxr_info->msix_requested);
 		rc = -EINVAL;
 		goto msix_ctx_fail;
@@ -632,6 +635,55 @@ reg_netdev_fail:
 	return rc;
 }
 
+static int bng_re_register_ib(struct bng_re_dev *rdev)
+{
+	struct ib_device *ibdev = &rdev->ibdev;
+	int ret;
+
+	/* ib device init */
+	ibdev->node_type = RDMA_NODE_IB_CA;
+	strscpy(ibdev->node_desc, BNG_RE_DESC " HCA");
+	ibdev->phys_port_cnt = 1;
+
+	addrconf_addr_eui48((u8 *)&ibdev->node_guid, rdev->netdev->dev_addr);
+
+	ibdev->num_comp_vectors	= rdev->nqr->num_msix - BNG_RE_MAX_RSVD_IRQ;
+	ibdev->dev.parent = &rdev->aux_dev->pdev->dev;
+	ibdev->local_dma_lkey = BNG_RE_RSVD_LKEY;
+
+	ib_set_device_ops(ibdev, &bng_re_dev_ops);
+	/*
+	 * Associating the netdev also makes ib-core report port state:
+	 * its netdevice notifier dispatches IB_EVENT_PORT_ACTIVE and
+	 * IB_EVENT_PORT_ERR on NETDEV_UP/CHANGE/DOWN for this port.
+	 */
+	ret = ib_device_set_netdev(&rdev->ibdev, rdev->netdev, 1);
+	if (ret)
+		return ret;
+
+	dma_set_max_seg_size(&rdev->aux_dev->pdev->dev, UINT_MAX);
+	ibdev->uverbs_cmd_mask |= BIT_ULL(IB_USER_VERBS_CMD_POLL_CQ);
+	return ib_register_device(ibdev, "bng_re%d", &rdev->aux_dev->pdev->dev);
+}
+
+static int bng_re_ib_init(struct bng_re_dev *rdev)
+{
+	int rc;
+
+	set_bit(BNG_RE_FLAG_ISSUE_ROCE_STATS, &rdev->flags);
+	/* Register ib dev */
+	rc = bng_re_register_ib(rdev);
+	if (rc) {
+		dev_err(&rdev->aux_dev->pdev->dev,
+			"Failed to register with IB: %d\n", rc);
+		clear_bit(BNG_RE_FLAG_ISSUE_ROCE_STATS, &rdev->flags);
+		return rc;
+	}
+	ibdev_info(&rdev->ibdev, "Device registered with IB successfully\n");
+
+	return 0;
+}
+
 static int bng_re_add_device(struct auxiliary_device *adev)
 {
 	struct bnge_auxr_priv *auxr_priv =
@@ -654,8 +706,14 @@ static int bng_re_add_device(struct auxiliary_device *adev)
 	if (rc)
 		goto re_dev_dealloc;
 
+	rc = bng_re_ib_init(rdev);
+	if (rc)
+		goto re_dev_uninit;
+
 	return 0;
 
+re_dev_uninit:
+	bng_re_dev_uninit(rdev);
 re_dev_dealloc:
 	mutex_destroy(&rdev->qp_lock);
 	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
@@ -667,6 +725,7 @@ exit:
 static void bng_re_remove_device(struct bng_re_dev *rdev,
 				 struct auxiliary_device *aux_dev)
 {
+	ib_unregister_device(&rdev->ibdev);
 	bng_re_dev_uninit(rdev);
 	mutex_destroy(&rdev->qp_lock);
 	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
@@ -680,6 +739,14 @@ static int bng_re_probe(struct auxiliary_device *adev,
 		container_of(adev, struct bnge_auxr_priv, aux_dev);
 	struct bng_re_en_dev_info *en_info;
 	int rc;
+
+	/*
+	 * bnge publishes the netdev only after auxiliary_device_add()
+	 * returns, so a synchronous probe can run before it is set.
+	 * Defer; the retry is triggered once bnge's PCI probe binds.
+	 */
+	if (!aux_priv->auxr_dev->net)
+		return -EPROBE_DEFER;
 
 	en_info = kzalloc_obj(*en_info);
 	if (!en_info)

@@ -23,7 +23,8 @@
 
 #define	rdev_to_dev(rdev)	((rdev) ? (&(rdev)->ibdev.dev) : NULL)
 
-#define BNG_RE_MIN_MSIX		2
+/* 2 reserved vectors (AEQ, MPC) + at least 1 fast-path NQ completion vector */
+#define BNG_RE_MIN_MSIX		3
 #define BNG_RE_MAX_MSIX		BNGE_MAX_ROCE_MSIX
 
 #define BNG_RE_PAGE_SHIFT_1G	(30)
