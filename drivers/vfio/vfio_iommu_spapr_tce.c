@@ -512,12 +512,6 @@ static long tce_iommu_build(struct tce_container *container,
 		if (ret)
 			break;
 
-		if (!tce_page_is_contained(container->mm, hpa,
-				tbl->it_page_shift)) {
-			ret = -EPERM;
-			break;
-		}
-
 		hpa |= offset;
 		dirtmp = direction;
 		ret = iommu_tce_xchg_no_kill(container->mm, tbl, entry + i,
