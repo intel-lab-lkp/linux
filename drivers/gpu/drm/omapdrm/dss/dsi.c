@@ -4981,6 +4981,8 @@ static int dsi_probe(struct platform_device *pdev)
 
 		dsi->syscon = syscon_node_to_regmap(np);
 		of_node_put(np);
+		if (IS_ERR(dsi->syscon))
+			return PTR_ERR(dsi->syscon);
 	}
 
 	/* DSI VCs initialization */
