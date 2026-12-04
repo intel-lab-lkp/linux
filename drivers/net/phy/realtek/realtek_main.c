@@ -1757,13 +1757,14 @@ static int rtlgen_read_status(struct phy_device *phydev)
 
 static int rtlgen_read_vend2(struct phy_device *phydev, int regnum)
 {
-	return __mdiobus_c45_read(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum);
+	return __mdiobus_c45_read(phydev->mdio.bus, phydev->mdio.addr,
+				  MDIO_MMD_VEND2, regnum);
 }
 
 static int rtlgen_write_vend2(struct phy_device *phydev, int regnum, u16 val)
 {
-	return __mdiobus_c45_write(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum,
-				   val);
+	return __mdiobus_c45_write(phydev->mdio.bus, phydev->mdio.addr,
+				   MDIO_MMD_VEND2, regnum, val);
 }
 
 static int rtlgen_read_mmd(struct phy_device *phydev, int devnum, u16 regnum)
