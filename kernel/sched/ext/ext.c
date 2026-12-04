@@ -4962,7 +4962,7 @@ void scx_post_fork(struct task_struct *p)
 		struct rq_flags rf;
 		struct rq *rq;
 
-		/* synchronize against switching_to_scx() and switched_from_scx() */
+		/* synchronize against the class switches and scx_rehome_task() */
 		rq = task_rq_lock(p, &rf);
 		scx_set_task_state(p, SCX_TASK_READY);
 
