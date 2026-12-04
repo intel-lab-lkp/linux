@@ -15,6 +15,7 @@
 #define TLMI_ATTRIBUTE_GUID "4B79FBA6-FFD4-41B6-8EA8-E81CDA0F5FC3"
 #define TLMI_AUTHENTICATION_GUID "5cb5f556-30ce-40d3-a135-7ca0648a5a52"
 #define TLMI_AUTHENTICATION_DATA_GUID "1178acfd-78a1-46d8-a8eb-5f7cb74a3b4e"
+#define TLMI_PLATFORM_GUID "FC1678AB-DD14-432A-BBFA-621DF8D5AE51"
 
 /* Possible error values */
 struct tlmi_err_codes {
@@ -127,6 +128,19 @@ struct tlmi_attr_setting {
 	bool read_only;
 };
 
+/* Platform setting details */
+struct tlmi_platform_setting {
+	struct kobject kobj;
+	struct wmi_device *wdev;
+	int index;
+	char *name;
+	char *display_name;
+	char *possible_values;
+	char *current_value;
+	bool on_reboot;
+	struct list_head node;
+};
+
 struct think_lmi {
 	struct wmi_device *wmi_device;
 
@@ -142,8 +156,10 @@ struct think_lmi {
 	bool save_required;
 	bool reboot_required;
 	bool thinkcenter_mode;
+	bool platform_settings_support;
 
 	struct list_head settings;
+	struct list_head platform_settings;
 	struct device *class_dev;
 	struct kset *attribute_kset;
 	struct kset *authentication_kset;
@@ -167,6 +183,8 @@ void tlmi_attr_match_add(struct device *master, struct component_match **matchpt
 void tlmi_attr_release_setting(struct tlmi_attr_setting *setting);
 void tlmi_authdata_match_add(struct device *master, struct component_match **matchptr);
 void tlmi_auth_match_add(struct device *master, struct component_match **matchptr);
+void tlmi_platform_match_add(struct device *master, struct component_match **matchptr);
+void tlmi_platform_release_setting(struct tlmi_platform_setting *setting);
 int tlmi_auth_authenticate_user(struct think_lmi *td);
 
 #endif /* !_THINK_LMI_H_ */

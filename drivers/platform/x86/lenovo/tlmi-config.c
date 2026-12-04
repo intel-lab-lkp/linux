@@ -29,6 +29,7 @@
 /* Method IDS for configuration GUID */
 #define SET_ID          1
 #define SAVE_ID         2
+#define SET_PLATFORM_ID 7
 
 static DEFINE_MUTEX(tlmi_config_lock);
 
@@ -101,6 +102,122 @@ static ssize_t common_current_value_store(char *name, const char *buf, int wmi_i
 
 	return tlmi_request(td->config_wdev, 0, wmi_id, &wmibuf);
 }
+
+/* ---- Platform settings sysfs ---- */
+static inline struct tlmi_platform_setting *to_tlmi_platform_setting(struct kobject *kobj)
+{
+	return container_of(kobj, struct tlmi_platform_setting, kobj);
+}
+
+static ssize_t platform_display_name_show(struct kobject *kobj, struct kobj_attribute *p,
+					  char *buf)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	return sysfs_emit(buf, "%s\n", setting->display_name);
+}
+
+static ssize_t platform_current_value_show(struct kobject *kobj, struct kobj_attribute *p,
+					   char *buf)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	guard(mutex)(&tlmi_config_lock);
+
+	if (!setting->current_value)
+		return sysfs_emit(buf, "unknown\n");
+	return sysfs_emit(buf, "%s\n", setting->current_value);
+}
+
+static ssize_t platform_possible_values_show(struct kobject *kobj, struct kobj_attribute *p,
+					     char *buf)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	return sysfs_emit(buf, "%s\n", setting->possible_values);
+}
+
+static ssize_t platform_type_show(struct kobject *kobj, struct kobj_attribute *attr,
+				  char *buf)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	return common_type_show(setting->possible_values, buf);
+}
+
+static ssize_t platform_onreboot_show(struct kobject *kobj, struct kobj_attribute *p,
+				      char *buf)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	return sysfs_emit(buf, "%d\n", setting->on_reboot);
+}
+
+static ssize_t platform_current_value_store(struct kobject *kobj,
+					    struct kobj_attribute *p,
+					    const char *buf, size_t count)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+	struct think_lmi *td = dev_get_drvdata(&setting->wdev->dev);
+	int ret;
+
+	guard(mutex)(&tlmi_config_lock);
+
+	ret = common_current_value_store(setting->name, buf, SET_PLATFORM_ID, td);
+	if (!ret) {
+		char *s;
+
+		td->save_required = true;
+		/* Update setting so read back shows correctly */
+		s = kstrdup_and_replace(buf, '\n', '\0', GFP_KERNEL);
+		kfree(setting->current_value);
+		/* if kstrdup fails, we'll handle it in the show */
+		setting->current_value = s;
+		return count;
+	}
+	return ret;
+}
+
+static struct kobj_attribute platform_display_name = __ATTR(display_name, 0444,
+							    platform_display_name_show, NULL);
+
+static struct kobj_attribute platform_possible_values = __ATTR(possible_values, 0444,
+							       platform_possible_values_show,
+							       NULL);
+
+static struct kobj_attribute platform_current_val = __ATTR(current_value, 0600,
+							   platform_current_value_show,
+							   platform_current_value_store);
+static struct kobj_attribute platform_type = __ATTR(type, 0444, platform_type_show, NULL);
+static struct kobj_attribute platform_onreboot = __ATTR(onreboot, 0444, platform_onreboot_show,
+							NULL);
+
+static struct attribute *tlmi_platform[] = {
+	&platform_display_name.attr,
+	&platform_current_val.attr,
+	&platform_possible_values.attr,
+	&platform_type.attr,
+	&platform_onreboot.attr,
+	NULL
+};
+
+static const struct attribute_group tlmi_platform_group = {
+	.attrs = tlmi_platform,
+};
+__ATTRIBUTE_GROUPS(tlmi_platform);
+
+static void tlmi_platform_setting_release(struct kobject *kobj)
+{
+	struct tlmi_platform_setting *setting = to_tlmi_platform_setting(kobj);
+
+	tlmi_platform_release_setting(setting);
+}
+
+static const struct kobj_type tlmi_platform_setting_ktype = {
+	.release        = &tlmi_platform_setting_release,
+	.sysfs_ops	= &kobj_sysfs_ops,
+	.default_groups = tlmi_platform_groups,
+};
 
 /* ---- Attribute sysfs ---- */
 static inline struct tlmi_attr_setting *to_tlmi_attr_setting(struct kobject *kobj)
@@ -324,6 +441,7 @@ static int tlmi_validate_setting_name(struct kset *attribute_kset, char *name)
 static int tlmi_config_sysfs_init(struct think_lmi *td)
 {
 	struct tlmi_attr_setting *attr, *na;
+	struct tlmi_platform_setting *p, *np;
 	int ret;
 
 	/* Create sysfs entries */
@@ -345,6 +463,24 @@ static int tlmi_config_sysfs_init(struct think_lmi *td)
 		if (ret) {
 			kobject_put(&attr->kobj);
 			goto out;
+		}
+	}
+
+	if (td->platform_settings_support) {
+		list_for_each_entry_safe(p, np, &td->platform_settings, node) {
+			/* check for duplicate or reserved values */
+			if (tlmi_validate_setting_name(td->attribute_kset,
+						       p->name) < 0)
+				continue;
+
+			/* Build platform setting */
+			p->kobj.kset = td->attribute_kset;
+			ret = kobject_init_and_add(&p->kobj, &tlmi_platform_setting_ktype,
+						   NULL, "%s", p->name);
+			if (ret) {
+				kobject_put(&p->kobj);
+				goto out;
+			}
 		}
 	}
 
@@ -394,12 +530,14 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 {
 	struct component_match *match = NULL;
 	guid_t tlmi_attr_guid, tlmi_authdata_guid, tlmi_auth_guid;
+	guid_t tlmi_platform_guid;
 	struct think_lmi *td;
 	int ret;
 
 	guid_parse(TLMI_ATTRIBUTE_GUID, &tlmi_attr_guid);
 	guid_parse(TLMI_AUTHENTICATION_DATA_GUID, &tlmi_authdata_guid);
 	guid_parse(TLMI_AUTHENTICATION_GUID, &tlmi_auth_guid);
+	guid_parse(TLMI_PLATFORM_GUID, &tlmi_platform_guid);
 
 	/* At minimum need to support BIOS and authentication settings */
 	if (!wmidev_exists(&tlmi_attr_guid) ||
@@ -424,6 +562,8 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 	tlmi_attr_match_add(&wdev->dev, &match);
 	tlmi_authdata_match_add(&wdev->dev, &match);
 	tlmi_auth_match_add(&wdev->dev, &match);
+	if (wmidev_exists(&tlmi_platform_guid))
+		tlmi_platform_match_add(&wdev->dev, &match);
 
 	ret = component_master_add_with_match(&wdev->dev, &aggregate_ops, match);
 	if (ret)
@@ -462,6 +602,7 @@ MODULE_IMPORT_NS("LENOVO_WMI_HELPERS");
 MODULE_IMPORT_NS("TLMI-ATTR");
 MODULE_IMPORT_NS("TLMI-AUTHDATA");
 MODULE_IMPORT_NS("TLMI-AUTH");
+MODULE_IMPORT_NS("TLMI-PLATFORM");
 MODULE_DEVICE_TABLE(wmi, tlmi_config_id_table);
 MODULE_AUTHOR("Mark Pearson <mpearson-lenovo@squebb.ca>");
 MODULE_DESCRIPTION("TLMI Config WMI Driver");
