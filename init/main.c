@@ -1460,7 +1460,7 @@ static initcall_entry_t *initcall_levels[] __initdata = {
 };
 
 /* Keep these in sync with initcalls in include/linux/init.h */
-static const char *initcall_level_names[] __initdata = {
+static const char * const initcall_level_names[] __initconst = {
 	"pure",
 	"core",
 	"postcore",
