@@ -10,8 +10,11 @@
  * Author: Tom Lyon, pugs@cisco.com
  */
 
+#include <linux/acpi.h>
 #include <linux/fs.h>
 #include <linux/pci.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/vfio.h>
@@ -197,6 +200,92 @@ ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 	return done;
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_do_io_rw);
+
+#ifdef CONFIG_ACPI
+static ssize_t vfio_pci_acpi_rom_rw(struct vfio_pci_core_device *vdev,
+				    char __user *buf, size_t count,
+				    loff_t *ppos, bool iswrite)
+{
+	unsigned int index = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
+	struct vfio_pci_region *region = &vdev->region[index - VFIO_PCI_NUM_REGIONS];
+	u64 pos = *ppos & VFIO_PCI_OFFSET_MASK;
+	struct acpi_buffer result = { ACPI_ALLOCATE_BUFFER, NULL };
+	union acpi_object *obj;
+	size_t available;
+	/*
+	 * ACPI limits requests to 4K, and some FW seems to only handle
+	 * full 4K aligned blocks. See
+	 * ad4a36263535 ("drm/nouveau/bios: split out shadow methods").
+	 * and
+	 * d1626a965141 ("drm/nouveau/bios: fetch full 4KiB block to determine ACPI ROM image size").
+	 */
+	size_t skip = pos % SZ_4K;
+	union acpi_object args[] = {
+		{ .integer = { .type = ACPI_TYPE_INTEGER, .value = pos - skip } },
+		{ .integer = { .type = ACPI_TYPE_INTEGER, .value = SZ_4K } },
+	};
+	struct acpi_object_list params = { ARRAY_SIZE(args), args };
+
+	if (iswrite)
+		return -EINVAL;
+
+	if (!count)
+		return 0;
+
+	/*
+	 * A 32-bit AML interpreter cannot handle larger offsets, and ROMs
+	 * larger than 4G are unlikely. Truncate at the 4G boundary.
+	 */
+	if (pos > U32_MAX)
+		return 0;
+
+	if (ACPI_FAILURE(acpi_evaluate_object_typed(region->data, NULL, &params,
+						    &result, ACPI_TYPE_BUFFER)))
+		return -EIO;
+
+	obj = result.pointer;
+	available = min_t(size_t, obj->buffer.length, SZ_4K);
+	if (skip >= available) {
+		kfree(obj);
+		return 0;
+	}
+
+	count = min(count, available - skip);
+	count -= copy_to_user(buf, obj->buffer.pointer + skip, count);
+	kfree(obj);
+	if (!count)
+		return -EFAULT;
+
+	*ppos += count;
+	return count;
+}
+
+static void vfio_pci_acpi_rom_release(struct vfio_pci_core_device *vdev,
+				      struct vfio_pci_region *region)
+{
+}
+
+static const struct vfio_pci_regops vfio_pci_acpi_rom_ops = {
+	.rw = vfio_pci_acpi_rom_rw,
+	.release = vfio_pci_acpi_rom_release,
+};
+
+void vfio_pci_register_acpi_rom(struct vfio_pci_core_device *vdev)
+{
+	acpi_handle handle = ACPI_HANDLE(&vdev->pdev->dev), method;
+	int ret;
+
+	if (!handle || ACPI_FAILURE(acpi_get_handle(handle, "_ROM", &method)))
+		return;
+
+	ret = vfio_pci_core_register_dev_region(vdev, VFIO_REGION_TYPE_ACPI,
+						VFIO_REGION_SUBTYPE_ACPI_ROM,
+						&vfio_pci_acpi_rom_ops, 0,
+						VFIO_REGION_INFO_FLAG_READ, method);
+	if (ret)
+		pci_info(vdev->pdev, "ACPI _ROM region unavailable (%d)\n", ret);
+}
+#endif /* CONFIG_ACPI */
 
 ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			size_t count, loff_t *ppos, bool iswrite)
