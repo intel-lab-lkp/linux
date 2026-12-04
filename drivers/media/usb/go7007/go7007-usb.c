@@ -1329,6 +1329,7 @@ allocfail:
 	if (go->i2c_adapter_online)
 		i2c_del_adapter(&go->i2c_adapter);
 	go7007_usb_release(go);
+	kfree(go->boot_fw);
 	kfree(go);
 	return -ENOMEM;
 }
