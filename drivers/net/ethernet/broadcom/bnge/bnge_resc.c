@@ -54,8 +54,17 @@ static unsigned int bnge_get_max_func_cp_rings(struct bnge_dev *bd)
 static int bnge_aux_get_dflt_msix(struct bnge_dev *bd)
 {
 	int roce_msix = BNGE_MAX_ROCE_MSIX;
+	int roce_msix_min;
 
-	return min_t(int, roce_msix, num_online_cpus() + 1);
+	/*
+	 * One vector per CPU plus one for the CREQ, but never fewer than
+	 * the RoCE minimum, which also covers the MPC vector and one
+	 * completion vector.
+	 */
+	roce_msix_min = max_t(int, BNGE_MIN_ROCE_CP_RINGS,
+			      num_online_cpus() + 1);
+
+	return min_t(int, roce_msix, roce_msix_min);
 }
 
 u16 bnge_aux_get_msix(struct bnge_dev *bd)

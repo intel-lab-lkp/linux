@@ -88,7 +88,7 @@ bnge_adjust_pow_two(u32 total_ent, u16 ent_per_blk)
 }
 
 #define BNGE_MAX_ROCE_MSIX		64
-#define BNGE_MIN_ROCE_CP_RINGS		2
+#define BNGE_MIN_ROCE_CP_RINGS		3
 #define BNGE_MIN_ROCE_STAT_CTXS		1
 
 #endif /* _BNGE_RESC_H_ */
