@@ -4451,6 +4451,10 @@ static int em28xx_usb_probe(struct usb_interface *intf,
 	return 0;
 
 err_free:
+	if (dev->dev_next) {
+		clear_bit(dev->dev_next->devno, em28xx_devused);
+		kfree(dev->dev_next);
+	}
 	kfree(dev->alt_max_pkt_size_isoc);
 	kfree(dev);
 
