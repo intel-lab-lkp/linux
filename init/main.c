@@ -406,7 +406,7 @@ static char * __init xbc_make_cmdline(const char *key, bool is_kernel)
 	xbc_cmdline_filter_fn filter = is_kernel ? xbc_kernel_param_filter : NULL;
 	struct xbc_node *root;
 	char *new_cmdline;
-	int ret, len = 0;
+	int ret, len;
 
 	root = xbc_find_node(key);
 	if (!root)
