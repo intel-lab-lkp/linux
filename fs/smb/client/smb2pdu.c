@@ -4782,6 +4782,17 @@ free_req:
 	return rc;
 }
 
+/* Return the MR to the pool before netfs can retry the subrequest. */
+static void smb2_release_io_mr(struct cifs_io_subrequest *subreq)
+{
+#ifdef CONFIG_CIFS_SMB_DIRECT
+	if (subreq->mr) {
+		smbd_deregister_mr(subreq->mr);
+		subreq->mr = NULL;
+	}
+#endif
+}
+
 static void
 smb2_readv_callback(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 {
@@ -4871,17 +4882,7 @@ do_retry:
 					 mid->mid_state);
 		break;
 	}
-#ifdef CONFIG_CIFS_SMB_DIRECT
-	/*
-	 * If this rdata has a memory registered, the MR can be freed
-	 * MR needs to be freed as soon as I/O finishes to prevent deadlock
-	 * because they have limited number and are used for future I/Os
-	 */
-	if (rdata->mr) {
-		smbd_deregister_mr(rdata->mr);
-		rdata->mr = NULL;
-	}
-#endif
+	smb2_release_io_mr(rdata);
 	if (rdata->result && rdata->result != -ENODATA) {
 		cifs_stats_fail_inc(tcon, SMB2_READ_HE);
 		trace_smb3_read_err(rdata->rreq->debug_id,
@@ -5228,19 +5229,7 @@ smb2_writev_callback(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 				  mid->mid_state);
 		break;
 	}
-#ifdef CONFIG_CIFS_SMB_DIRECT
-	/*
-	 * If this wdata has a memory registered, the MR can be freed
-	 * The number of MRs available is limited, it's important to recover
-	 * used MR as soon as I/O is finished. Hold MR longer in the later
-	 * I/O process can possibly result in I/O deadlock due to lack of MR
-	 * to send request on I/O retry
-	 */
-	if (wdata->mr) {
-		smbd_deregister_mr(wdata->mr);
-		wdata->mr = NULL;
-	}
-#endif
+	smb2_release_io_mr(wdata);
 	if (result) {
 		wdata->result = result;
 		cifs_stats_fail_inc(tcon, SMB2_WRITE_HE);
