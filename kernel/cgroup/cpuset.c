@@ -1449,7 +1449,7 @@ static enum prs_errcode validate_partition(struct cpuset *cs,
 					   struct cpumask *new_excpus,
 					   struct cpumask *del)
 {
-	int parent_prs;
+	int cpu, parent_prs;
 
 	if (new_prs == PRS_MEMBER)
 		return PERR_NONE;
@@ -1459,6 +1459,14 @@ static enum prs_errcode validate_partition(struct cpuset *cs,
 
 	if (!parent)
 		parent = &top_cpuset;
+	for_each_cpu_and(cpu, new_excpus, cpu_active_mask) {
+		if (cpumask_test_cpu(cpu, parent->effective_cpus))
+			continue;
+		if (is_partition_valid(cs) &&
+		    cpumask_test_cpu(cpu, cs->effective_xcpus))
+			continue;
+		return PERR_NOCPUS;
+	}
 	parent_prs = parent->partition_root_state;
 	if (parent_prs > 0) {
 		enum prs_errcode err = prstate_housekeeping_conflict(new_prs, parent_prs,
