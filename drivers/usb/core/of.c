@@ -7,11 +7,18 @@
  * Copyright (C) 2017 Johan Hovold <johan@kernel.org>
  */
 
+#include <linux/dev_printk.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/sprintf.h>
+#include <linux/types.h>
 #include <linux/usb.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb/of.h>
+
+#include <asm/byteorder.h>
+
+#include "usb.h"
 
 static int usb_of_find_raw_port(struct usb_device *hub, int port1)
 {
@@ -211,3 +218,42 @@ usb_of_get_interface_node(struct usb_device *udev, u8 config, u8 ifnum)
 	return NULL;
 }
 EXPORT_SYMBOL_GPL(usb_of_get_interface_node);
+
+/**
+ * usb_of_check_device_compatible() - check USB device node compatible string
+ * @udev: USB device
+ *
+ * Check if the device node associated with @udev has the correct compatible.
+ */
+void usb_of_check_device_compatible(struct usb_device *udev)
+{
+	struct device_node *np = udev->dev.of_node;
+	u16 vid, pid;
+	char buf[20];
+
+	/* root hubs use the host controller's node and don't have USB compatibles */
+	if (!udev->parent)
+		return;
+
+	if (!np)
+		return;
+
+	/* compatible string is not required */
+	if (!of_property_present(np, "compatible"))
+		return;
+
+	vid = le16_to_cpu(udev->descriptor.idVendor);
+	pid = le16_to_cpu(udev->descriptor.idProduct);
+
+	snprintf(buf, sizeof(buf), "usb%x,%x", vid, pid);
+	if (of_device_is_compatible(np, buf))
+		return;
+
+	/* binding says leading zeros must be suppressed, but some made it in. */
+	snprintf(buf, sizeof(buf), "usb%04x,%04x", vid, pid);
+	if (of_device_is_compatible(np, buf))
+		return;
+
+	dev_warn(&udev->dev, "%pOF: compatible string does not match expected usb%x,%x\n",
+		 np, vid, pid);
+}

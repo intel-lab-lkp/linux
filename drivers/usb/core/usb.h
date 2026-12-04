@@ -218,3 +218,11 @@ static inline void usb_acpi_unregister(void) { };
 static inline int usb_acpi_port_prr_reset(struct usb_device *hdev,
 					  int port1) { return -ENODEV; }
 #endif
+
+#ifdef CONFIG_OF
+void usb_of_check_device_compatible(struct usb_device *udev);
+#else
+static inline void usb_of_check_device_compatible(struct usb_device *udev)
+{
+}
+#endif

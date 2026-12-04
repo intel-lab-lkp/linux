@@ -2666,6 +2666,9 @@ int usb_new_device(struct usb_device *udev)
 	/* Announce the device identity */
 	announce_device_ids(udev);
 
+	/* Check if associated device node is compatible */
+	usb_of_check_device_compatible(udev);
+
 	/* Tell the runtime-PM framework the device is active */
 	pm_runtime_set_active(&udev->dev);
 	pm_runtime_get_noresume(&udev->dev);
