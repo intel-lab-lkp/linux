@@ -136,7 +136,7 @@ Code Example For Use of Operational State Memory With SHASH
                  unsigned char *digest)
     {
         struct crypto_shash *alg;
-        char *hash_alg_name = "sha1-padlock-nano";
+        char *hash_alg_name = "sha256";
         int ret;
 
         alg = crypto_alloc_shash(hash_alg_name, 0, 0);
