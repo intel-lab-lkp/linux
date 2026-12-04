@@ -1305,7 +1305,8 @@ static void __unregister_request(struct ceph_mds_client *mdsc,
 {
 	doutc(mdsc->fsc->client, "%p tid %lld\n", req, req->r_tid);
 
-	/* Never leave an unregistered request on an unsafe list! */
+	/* Never leave an unregistered request on a waiting or unsafe list! */
+	list_del_init(&req->r_wait);
 	list_del_init(&req->r_unsafe_item);
 
 	if (req->r_tid == mdsc->oldest_tid) {
@@ -4139,6 +4140,7 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		}
 	} else {
 		set_bit(CEPH_MDS_R_GOT_UNSAFE, &req->r_req_flags);
+		list_del_init(&req->r_wait);
 		list_add_tail(&req->r_unsafe_item, &req->r_session->s_unsafe);
 	}
 
@@ -4314,7 +4316,10 @@ static void handle_forward(struct ceph_mds_client *mdsc,
 		return;  /* dup reply? */
 	}
 
-	if (test_bit(CEPH_MDS_R_ABORTED, &req->r_req_flags)) {
+	if (test_bit(CEPH_MDS_R_GOT_UNSAFE, &req->r_req_flags)) {
+		doutc(cl, "forward tid %llu already got unsafe reply, ignoring\n",
+		      tid);
+	} else if (test_bit(CEPH_MDS_R_ABORTED, &req->r_req_flags)) {
 		doutc(cl, "forward tid %llu aborted, unregistering\n", tid);
 		__unregister_request(mdsc, req);
 	} else if (fwd_seq <= req->r_num_fwd || (uint32_t)fwd_seq >= U32_MAX) {
@@ -4341,6 +4346,7 @@ static void handle_forward(struct ceph_mds_client *mdsc,
 		req->r_attempts = 0;
 		req->r_num_fwd = fwd_seq;
 		req->r_resend_mds = next_mds;
+		list_del_init(&req->r_wait);
 		put_request_session(req);
 		__do_request(mdsc, req);
 	}
@@ -6434,7 +6440,6 @@ static void wait_requests(struct ceph_mds_client *mdsc)
 		mutex_lock(&mdsc->mutex);
 		while ((req = __get_oldest_req(mdsc))) {
 			doutc(cl, "timed out on tid %llu\n", req->r_tid);
-			list_del_init(&req->r_wait);
 			__unregister_request(mdsc, req);
 		}
 	}
