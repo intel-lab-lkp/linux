@@ -1225,7 +1225,6 @@ intel_dp_frl_bw_valid(struct intel_dp *intel_dp, int target_clock,
 	/* check for MAX FRL BW for both PCON and HDMI2.1 sink */
 	max_frl_bw = intel_dp_hdmi_frl_payload_bw(intel_dp, false);
 
-	/* #FIXME check bandwidth with DSC if both PCON and HDMI sink support DSC */
 	if (target_bw > max_frl_bw)
 		return MODE_CLOCK_HIGH;
 
@@ -1339,12 +1338,22 @@ intel_dp_mode_valid_downstream(struct intel_connector *connector,
 {
 	struct intel_dp *intel_dp = intel_attached_dp(connector);
 	int bpc = 8; /* Assume 8bpc for the DP++/HDMI/DVI TMDS/FRL bw check */
+	enum drm_mode_status status;
 
 	if (intel_dp->dfp.max_dotclock &&
 	    target_clock > intel_dp->dfp.max_dotclock)
 		return MODE_CLOCK_HIGH;
 
-	return intel_dp_hdmi_bw_valid(intel_dp, target_clock, bpc, sink_format, true);
+	status = intel_dp_hdmi_bw_valid(intel_dp, target_clock, bpc, sink_format, true);
+	if (status != MODE_CLOCK_HIGH)
+		return status;
+
+	/* The PCON may be able to compress the stream for the HDMI link */
+	if (intel_dp_has_dsc(connector) &&
+	    intel_dp_hdmi_dsc_possible(intel_dp, mode, target_clock, bpc, sink_format))
+		return MODE_OK;
+
+	return status;
 }
 
 static enum drm_mode_status
