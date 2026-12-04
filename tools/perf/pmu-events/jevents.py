@@ -1862,19 +1862,32 @@ static int pmu_metrics_table__find_metric_pmu(const struct pmu_metrics_table *ta
 \treturn PMU_METRICS__NOT_FOUND;
 }
 
-int pmu_metrics_table__for_each_metric(const struct pmu_metrics_table *table,
-\t\t\t\t     pmu_metric_iter_fn fn,
-\t\t\t\t     void *data)
+int pmu_metrics_table__for_each_pmu_metric(const struct pmu_metrics_table *table,
+\t\t\t\t\t   struct perf_pmu *pmu,
+\t\t\t\t\t   pmu_metric_iter_fn fn,
+\t\t\t\t\t   void *data)
 {
 \tif (!table)
 \t\treturn 0;
 \tfor (size_t i = 0; i < table->num_pmus; i++) {
-\t\tint ret = pmu_metrics_table__for_each_metric_pmu(table, &table->pmus[i], fn, data);
+\t\tconst struct pmu_table_entry *table_pmu = &table->pmus[i];
+\t\tint ret;
 
+\t\tif (pmu && !perf_pmu__name_wildcard_match(pmu, table_pmu->pmu_name))
+\t\t\tcontinue;
+
+\t\tret = pmu_metrics_table__for_each_metric_pmu(table, table_pmu, fn, data);
 \t\tif (ret)
 \t\t\treturn ret;
 \t}
 \treturn 0;
+}
+
+int pmu_metrics_table__for_each_metric(const struct pmu_metrics_table *table,
+\t\t\t\t     pmu_metric_iter_fn fn,
+\t\t\t\t     void *data)
+{
+\treturn pmu_metrics_table__for_each_pmu_metric(table, /*pmu=*/NULL, fn, data);
 }
 
 int pmu_metrics_table__find_metric(const struct pmu_metrics_table *table,

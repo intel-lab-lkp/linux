@@ -5760,19 +5760,32 @@ static int pmu_metrics_table__find_metric_pmu(const struct pmu_metrics_table *ta
 	return PMU_METRICS__NOT_FOUND;
 }
 
-int pmu_metrics_table__for_each_metric(const struct pmu_metrics_table *table,
-				     pmu_metric_iter_fn fn,
-				     void *data)
+int pmu_metrics_table__for_each_pmu_metric(const struct pmu_metrics_table *table,
+					   struct perf_pmu *pmu,
+					   pmu_metric_iter_fn fn,
+					   void *data)
 {
 	if (!table)
 		return 0;
 	for (size_t i = 0; i < table->num_pmus; i++) {
-		int ret = pmu_metrics_table__for_each_metric_pmu(table, &table->pmus[i], fn, data);
+		const struct pmu_table_entry *table_pmu = &table->pmus[i];
+		int ret;
 
+		if (pmu && !perf_pmu__name_wildcard_match(pmu, table_pmu->pmu_name))
+			continue;
+
+		ret = pmu_metrics_table__for_each_metric_pmu(table, table_pmu, fn, data);
 		if (ret)
 			return ret;
 	}
 	return 0;
+}
+
+int pmu_metrics_table__for_each_metric(const struct pmu_metrics_table *table,
+				     pmu_metric_iter_fn fn,
+				     void *data)
+{
+	return pmu_metrics_table__for_each_pmu_metric(table, /*pmu=*/NULL, fn, data);
 }
 
 int pmu_metrics_table__find_metric(const struct pmu_metrics_table *table,

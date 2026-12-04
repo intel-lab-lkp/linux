@@ -26,6 +26,7 @@
 #include "debug.h"
 #include "evsel.h"
 #include "pmu.h"
+#include "pmu-layer.h"
 #include "drm_pmu.h"
 #include "hwmon_pmu.h"
 #include "pmus.h"
@@ -43,8 +44,6 @@
 #include "util/evsel_config.h"
 #include <regex.h>
 
-#define UNIT_MAX_LEN	31 /* max length for event unit name */
-
 enum event_source {
 	/* An event loaded from /sys/bus/event_source/devices/<pmu>/events. */
 	EVENT_SRC_SYSFS,
@@ -55,221 +54,6 @@ enum event_source {
 	 * file.
 	 */
 	EVENT_SRC_SYS_JSON,
-};
-
-/**
- * enum pmu_event_file_kind - Kind of file found in a PMU events/ directory.
- * @PMU_EVENT_FILE_BASE: Base event file containing event config terms.
- * @PMU_EVENT_FILE_UNIT: Kernel sysfs ".unit" sidecar with unit string.
- * @PMU_EVENT_FILE_SCALE: Kernel sysfs ".scale" sidecar with scale factor.
- * @PMU_EVENT_FILE_PER_PKG: Boolean ".per-pkg" sidecar (0/1).
- * @PMU_EVENT_FILE_SNAPSHOT: Boolean ".snapshot" sidecar (0/1).
- * @PMU_EVENT_FILE_SCALE_UNIT: Combined ".scale-unit" sidecar (e.g. "1e-6Joules").
- * @PMU_EVENT_FILE_DESC: Brief event description (".desc").
- * @PMU_EVENT_FILE_LONG_DESC: Extended event description (".long-desc").
- * @PMU_EVENT_FILE_TOPIC: Event topic grouping (".topic").
- * @PMU_EVENT_FILE_COMPAT: Uncore/system PMU identifier match pattern (".compat").
- * @PMU_EVENT_FILE_DEPRECATED: Boolean deprecation flag (".deprecated").
- * @PMU_EVENT_FILE_LEGACY_TERMS: Fallback legacy encoding terms (".legacy-terms").
- * @PMU_EVENT_FILE_RETIRE_LAT_MEAN: Mean retirement latency sidecar (".retire-lat-mean").
- * @PMU_EVENT_FILE_RETIRE_LAT_MIN: Minimum retirement latency sidecar (".retire-lat-min").
- * @PMU_EVENT_FILE_RETIRE_LAT_MAX: Maximum retirement latency sidecar (".retire-lat-max").
- */
-enum pmu_event_file_kind {
-	PMU_EVENT_FILE_BASE,
-	PMU_EVENT_FILE_UNIT,
-	PMU_EVENT_FILE_SCALE,
-	PMU_EVENT_FILE_PER_PKG,
-	PMU_EVENT_FILE_SNAPSHOT,
-	PMU_EVENT_FILE_SCALE_UNIT,
-	PMU_EVENT_FILE_DESC,
-	PMU_EVENT_FILE_LONG_DESC,
-	PMU_EVENT_FILE_TOPIC,
-	PMU_EVENT_FILE_COMPAT,
-	PMU_EVENT_FILE_DEPRECATED,
-	PMU_EVENT_FILE_LEGACY_TERMS,
-	PMU_EVENT_FILE_RETIRE_LAT_MEAN,
-	PMU_EVENT_FILE_RETIRE_LAT_MIN,
-	PMU_EVENT_FILE_RETIRE_LAT_MAX,
-};
-
-/**
- * struct perf_pmu_alias - An event either read from sysfs, a directory
- * overlay, or builtin in pmu-events.c, created by parsing the pmu-events json
- * files.
- */
-struct perf_pmu_alias {
-	/** @name: Name of the event like "mem-loads". */
-	char *name;
-	/** @desc: Optional short description of the event. */
-	char *desc;
-	/** @long_desc: Optional long description. */
-	char *long_desc;
-	/**
-	 * @topic: Optional topic such as cache or pipeline, particularly for
-	 * json events.
-	 */
-	char *topic;
-	/** @terms: Owned copy of the event terms. */
-	char *terms;
-	/**
-	 * @legacy_terms: If the event aliases a legacy event, holds a copy
-	 * of the legacy event string.
-	 */
-	char *legacy_terms;
-	/**
-	 * @pmu_name: The name copied from the json struct pmu_event. This can
-	 * differ from the PMU name as it won't have suffixes.
-	 */
-	char *pmu_name;
-	/** @compat: Optional uncore/system PMU identifier match pattern. */
-	char *compat;
-	/** @unit: Units for the event, such as bytes or cache lines. */
-	char unit[UNIT_MAX_LEN + 1];
-	/** @scale: Value to scale read counter values by. */
-	double scale;
-	/** @retirement_latency_mean: Value to be given for unsampled retirement latency mean. */
-	double retirement_latency_mean;
-	/** @retirement_latency_min: Value to be given for unsampled retirement latency min. */
-	double retirement_latency_min;
-	/** @retirement_latency_max: Value to be given for unsampled retirement latency max. */
-	double retirement_latency_max;
-	/**
-	 * @per_pkg: Does the file
-	 * <sysfs>/bus/event_source/devices/<pmu_name>/events/<name>.per-pkg or
-	 * equivalent json value exist and have the value 1.
-	 */
-	bool per_pkg;
-	/**
-	 * @snapshot: Does the file
-	 * <sysfs>/bus/event_source/devices/<pmu_name>/events/<name>.snapshot
-	 * exist and have the value 1.
-	 */
-	bool snapshot;
-	/**
-	 * @deprecated: Is the event hidden and so not shown in perf list by
-	 * default.
-	 */
-	bool deprecated;
-	/**
-	 * @legacy_deprecated_checked: Legacy events may not be supported by the
-	 * PMU and need to be checked. If they aren't supported they are marked
-	 * deprecated.
-	 */
-	bool legacy_deprecated_checked;
-	/** @from_sysfs: Was the alias from sysfs or a json event? */
-	bool from_sysfs;
-	/** @info_loaded: Have the scale, unit and other values been read from disk? */
-	bool info_loaded;
-	/** @resolved: Fully resolved across all PMU layers. */
-	bool resolved;
-	/** @terms_from_legacy: @terms was promoted from @legacy_terms. */
-	bool terms_from_legacy;
-	/** @has_scale: Has scale been explicitly set by a layer? */
-	bool has_scale;
-	/** @has_unit: Has unit been explicitly set by a layer? */
-	bool has_unit;
-	/** @has_per_pkg: Has per_pkg been explicitly set by a layer? */
-	bool has_per_pkg;
-	/** @has_snapshot: Has snapshot been explicitly set by a layer? */
-	bool has_snapshot;
-	/** @has_deprecated: Has deprecated been explicitly set by a layer? */
-	bool has_deprecated;
-	/** @has_retire_lat_mean: Has retirement_latency_mean been explicitly set? */
-	bool has_retire_lat_mean;
-	/** @has_retire_lat_min: Has retirement_latency_min been explicitly set? */
-	bool has_retire_lat_min;
-	/** @has_retire_lat_max: Has retirement_latency_max been explicitly set? */
-	bool has_retire_lat_max;
-};
-
-/**
- * enum pmu_metric_file_kind - Kind of file found in a PMU metrics/ directory.
- * @PMU_METRIC_FILE_BASE: Base metric file containing the metric expression.
- * @PMU_METRIC_FILE_SCALE_UNIT: Scale and unit string (".scale-unit").
- * @PMU_METRIC_FILE_DESC: Brief metric description (".desc").
- * @PMU_METRIC_FILE_LONG_DESC: Extended metric description (".long-desc").
- * @PMU_METRIC_FILE_GROUP: Semicolon-separated metricgroup names (".group").
- * @PMU_METRIC_FILE_NO_GROUP: Metricgroups that disable event grouping (".no-group").
- * @PMU_METRIC_FILE_DEFAULT_GROUP: Default metricgroup display name (".default-group").
- * @PMU_METRIC_FILE_THRESHOLD: Threshold expression (".threshold").
- * @PMU_METRIC_FILE_COMPAT: Uncore/system PMU identifier match pattern (".compat").
- * @PMU_METRIC_FILE_AGGR_MODE: Aggregation mode class (".aggr-mode").
- * @PMU_METRIC_FILE_CONSTRAINT: Event grouping constraint (".constraint").
- * @PMU_METRIC_FILE_SHOW_EVENTS: Boolean default-show-events flag (".show-events").
- */
-enum pmu_metric_file_kind {
-	PMU_METRIC_FILE_BASE,
-	PMU_METRIC_FILE_SCALE_UNIT,
-	PMU_METRIC_FILE_DESC,
-	PMU_METRIC_FILE_LONG_DESC,
-	PMU_METRIC_FILE_GROUP,
-	PMU_METRIC_FILE_NO_GROUP,
-	PMU_METRIC_FILE_DEFAULT_GROUP,
-	PMU_METRIC_FILE_THRESHOLD,
-	PMU_METRIC_FILE_COMPAT,
-	PMU_METRIC_FILE_AGGR_MODE,
-	PMU_METRIC_FILE_CONSTRAINT,
-	PMU_METRIC_FILE_SHOW_EVENTS,
-};
-
-/**
- * struct perf_pmu_metric - Internal resolved PMU metric entry.
- *
- * Cached on &struct perf_pmu->metrics and populated top-down across the
- * layered PMU stack. Exported to callers outside pmu.c via
- * perf_pmu_metric__to_pmu_metric() into &struct pmu_metric.
- */
-struct perf_pmu_metric {
-	/** @pmu: Target PMU name for the metric (or NULL / "default_core"). */
-	char *pmu;
-	/** @metric_name: Canonical metric name. */
-	char *metric_name;
-	/** @metric_group: Optional semicolon-separated metricgroup list. */
-	char *metric_group;
-	/** @metric_expr: Metric formula expression string. */
-	char *metric_expr;
-	/** @metric_threshold: Optional threshold formula expression string. */
-	char *metric_threshold;
-	/** @unit: Optional scale and unit string (e.g. "100%"). */
-	char *unit;
-	/** @compat: Optional uncore/system PMU identifier match pattern. */
-	char *compat;
-	/** @desc: Optional brief description of the metric. */
-	char *desc;
-	/** @long_desc: Optional longer description of the metric. */
-	char *long_desc;
-	/** @metricgroup_no_group: Metricgroups where events should not be grouped. */
-	char *metricgroup_no_group;
-	/** @default_metricgroup_name: Display name when printed as a default group. */
-	char *default_metricgroup_name;
-	/** @aggr_mode: Aggregation mode class (PerChip / PerCore). */
-	enum aggr_mode_class aggr_mode;
-	/** @event_grouping: Event grouping constraint for this metric. */
-	enum metric_event_groups event_grouping;
-	/** @default_show_events: True if constituent events are printed by default. */
-	bool default_show_events;
-	/** @has_aggr_mode: True if @aggr_mode was explicitly set by a layer. */
-	bool has_aggr_mode;
-	/** @has_event_grouping: True if @event_grouping was explicitly set by a layer. */
-	bool has_event_grouping;
-	/** @has_default_show_events: True if @default_show_events was set by a layer. */
-	bool has_default_show_events;
-};
-
-/**
- * struct perf_pmu_metricgroup - Internal cached metricgroup description.
- *
- * Stored in &struct perf_pmu->metricgroups. Entries with @desc == NULL
- * act as negative cache entries to avoid rescanning layers on repeated lookups.
- */
-struct perf_pmu_metricgroup {
-	/** @name: Metricgroup name. */
-	char *name;
-	/** @desc: Resolved description string, or NULL if undescribed. */
-	char *desc;
-	/** @from_builtin: True if @desc came from compiled-in jevents tables. */
-	bool from_builtin;
 };
 
 static int pmu_aliases_parse(struct perf_pmu *pmu);
@@ -467,7 +251,7 @@ static const struct {
 	{ ".retire-lat-mean",	16, PMU_EVENT_FILE_RETIRE_LAT_MEAN },
 };
 
-static enum pmu_event_file_kind pmu_event_file_kind(const char *name, size_t *base_len)
+enum pmu_event_file_kind pmu_event_file_kind(const char *name, size_t *base_len)
 {
 	size_t len = strlen(name);
 
@@ -508,8 +292,7 @@ static const struct {
 	{ ".default-group",	14, PMU_METRIC_FILE_DEFAULT_GROUP },
 };
 
-static __maybe_unused enum pmu_metric_file_kind
-pmu_metric_file_kind(const char *name, size_t *base_len)
+enum pmu_metric_file_kind pmu_metric_file_kind(const char *name, size_t *base_len)
 {
 	size_t len = strlen(name);
 
@@ -642,7 +425,7 @@ static void read_alias_info_at(int events_dir_fd, struct perf_pmu_alias *alias)
 }
 
 /* Delete an alias entry. */
-static void perf_pmu_free_alias(struct perf_pmu_alias *alias)
+void perf_pmu_free_alias(struct perf_pmu_alias *alias)
 {
 	if (!alias)
 		return;
@@ -673,7 +456,7 @@ static void perf_pmu__del_aliases(struct perf_pmu *pmu)
 	pmu->aliases = NULL;
 }
 
-static void perf_pmu_free_metric(struct perf_pmu_metric *metric)
+void perf_pmu_free_metric(struct perf_pmu_metric *metric)
 {
 	if (!metric)
 		return;
@@ -692,7 +475,7 @@ static void perf_pmu_free_metric(struct perf_pmu_metric *metric)
 	free(metric);
 }
 
-static void perf_pmu_free_metricgroup(struct perf_pmu_metricgroup *mg)
+void perf_pmu_free_metricgroup(struct perf_pmu_metricgroup *mg)
 {
 	if (!mg)
 		return;
@@ -702,9 +485,8 @@ static void perf_pmu_free_metricgroup(struct perf_pmu_metricgroup *mg)
 	free(mg);
 }
 
-static __maybe_unused void
-perf_pmu_metric__to_pmu_metric(const struct perf_pmu_metric *src,
-			       struct pmu_metric *dst)
+void perf_pmu_metric__to_pmu_metric(const struct perf_pmu_metric *src,
+				    struct pmu_metric *dst)
 {
 	*dst = (struct pmu_metric){
 		.pmu = src->pmu,

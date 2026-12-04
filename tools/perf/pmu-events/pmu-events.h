@@ -113,6 +113,20 @@ int pmu_events_table__find_event(const struct pmu_events_table *table,
 size_t pmu_events_table__num_events(const struct pmu_events_table *table,
 				    struct perf_pmu *pmu);
 
+/**
+ * pmu_metrics_table__for_each_pmu_metric - Iterate metrics matching @pmu in @table.
+ * @table: Compiled-in metrics table to scan (NULL-safe).
+ * @pmu: Optional PMU filter matched via perf_pmu__name_wildcard_match() before
+ *       decompressing metric entries (NULL iterates all PMU buckets in @table).
+ * @fn: Callback invoked for each matching metric.
+ * @data: Opaque caller context passed to @fn.
+ *
+ * Return: 0 on completion, or the first non-zero return value from @fn.
+ */
+int pmu_metrics_table__for_each_pmu_metric(const struct pmu_metrics_table *table,
+					   struct perf_pmu *pmu,
+					   pmu_metric_iter_fn fn,
+					   void *data);
 int pmu_metrics_table__for_each_metric(const struct pmu_metrics_table *table, pmu_metric_iter_fn fn,
 				     void *data);
 const char *pmu_metrics_table__name(const struct pmu_metrics_table *table);
