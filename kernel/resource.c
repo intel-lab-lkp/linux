@@ -31,6 +31,9 @@
 #include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <asm/io.h>
+#include <kunit/visibility.h>
+
+#include "resource_internal.h"
 
 
 struct resource ioport_resource = {
@@ -1169,7 +1172,7 @@ int adjust_resource(struct resource *res, resource_size_t start,
 EXPORT_SYMBOL(adjust_resource);
 
 /* Called with resource_lock held; @hint is passed to __request_resource_hint(). */
-static void __init
+VISIBLE_IF_KUNIT void __init
 __reserve_region_with_split(struct resource *root, resource_size_t start,
 			    resource_size_t end, const char *name,
 			    struct resource **hint)
@@ -1261,10 +1264,9 @@ reserve_region_with_split(struct resource *root, resource_size_t start,
 }
 
 /* reserve_memblock_reserved_resources() on the ranges of @type. */
-static void __init __reserve_memblock_resources(struct memblock_type *type,
-						struct resource *res,
-						unsigned int nr,
-						const char *name)
+VISIBLE_IF_KUNIT void __init
+__reserve_memblock_resources(struct memblock_type *type, struct resource *res,
+			     unsigned int nr, const char *name)
 {
 	phys_addr_t r_start, r_end;
 	unsigned int k;
