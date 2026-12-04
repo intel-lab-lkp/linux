@@ -292,6 +292,7 @@ enum ax_chip_version {
 
 struct ax88179_data {
 	struct mutex medium_status_mutex;  /* protect AX_MEDIUM_STATUS_MODE */
+	struct mutex rx_ctl_mutex;  /* protect AX_RX_CTL */
 	u8  eee_enabled;
 	u8  eee_active;
 	u16 rxctl;

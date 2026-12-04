@@ -356,6 +356,7 @@ void ax88179_set_multicast(struct net_device *net)
 
 	data = dev->driver_priv;
 
+	mutex_lock(&data->rx_ctl_mutex);
 	if (data->chip_version >= AX_VERSION_AX88179A) {
 		rxctl = READ_ONCE(data->rxctl);
 		rxctl &= ~(AX_RX_CTL_IPE | AX_RX_CTL_DROPCRCERR | AX_RX_CTL_PRO |
@@ -397,8 +398,9 @@ void ax88179_set_multicast(struct net_device *net)
 	}
 
 	WRITE_ONCE(data->rxctl, rxctl);
+	mutex_unlock(&data->rx_ctl_mutex);
 	ax88179_write_cmd_async(dev, AX_ACCESS_MAC, AX_RX_CTL,
-				2, 2, &data->rxctl);
+				2, 2, &rxctl);
 }
 
 int ax88179_set_features(struct net_device *net, netdev_features_t features)
