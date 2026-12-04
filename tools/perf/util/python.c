@@ -4250,6 +4250,8 @@ struct pyrf_session {
 	char *symfs;
 	bool inline_name;
 	bool show_kernel_path;
+	bool demangle;
+	bool demangle_kernel;
 };
 
 struct pyrf_call_return {
@@ -4985,18 +4987,21 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	char *itrace_str = NULL;
 	char *vmlinux_str = NULL, *kallsyms_str = NULL, *symfs_str = NULL;
 	int inline_arg = -1, show_kernel_path_arg = -1;
+	int demangle_arg = -1, demangle_kernel_arg = -1;
 	static char *kwlist[] = { "data", "sample", "stat", "context_switch",
 				  "call_return", "itrace", "vmlinux", "kallsyms",
-				  "symfs", "inline", "show_kernel_path", NULL };
+				  "symfs", "inline", "show_kernel_path",
+				  "demangle", "demangle_kernel", NULL };
 	struct pyrf_session *psession;
 	struct perf_session *session;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzpp", kwlist,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzpppp", kwlist,
 					 &pyrf_data__type, &pdata,
 					 &sample, &stat, &context_switch,
 					 &call_return, &itrace_str,
 					 &vmlinux_str, &kallsyms_str, &symfs_str,
-					 &inline_arg, &show_kernel_path_arg))
+					 &inline_arg, &show_kernel_path_arg,
+					 &demangle_arg, &demangle_kernel_arg))
 		return NULL;
 
 	psession = PyObject_New(struct pyrf_session, type);
@@ -5020,6 +5025,8 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	psession->symfs = NULL;
 	psession->inline_name = false;
 	psession->show_kernel_path = true;
+	psession->demangle = true;
+	psession->demangle_kernel = false;
 	psession->pdata = NULL;
 	memset(&psession->itrace_opts, 0, sizeof(psession->itrace_opts));
 
@@ -5140,6 +5147,10 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 		pyrf_getenv_bool("PERF_SYMBOL_INLINE", psession->inline_name);
 	psession->show_kernel_path = show_kernel_path_arg >= 0 ? show_kernel_path_arg :
 		pyrf_getenv_bool("PERF_SYMBOL_SHOW_KERNEL_PATH", psession->show_kernel_path);
+	psession->demangle = demangle_arg >= 0 ? demangle_arg :
+		pyrf_getenv_bool("PERF_SYMBOL_DEMANGLE", psession->demangle);
+	psession->demangle_kernel = demangle_kernel_arg >= 0 ? demangle_kernel_arg :
+		pyrf_getenv_bool("PERF_SYMBOL_DEMANGLE_KERNEL", psession->demangle_kernel);
 
 	if (pyrf_session__active) {
 		PyErr_SetString(PyExc_RuntimeError,
@@ -5153,6 +5164,8 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	symbol_conf.use_callchain = true;
 	symbol_conf.inline_name = psession->inline_name;
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
+	symbol_conf.demangle = psession->demangle;
+	symbol_conf.demangle_kernel = psession->demangle_kernel;
 
 	/* Reading the header of a pipe may block, let other python threads run. */
 	pyrf_session__active = psession;
@@ -5225,6 +5238,8 @@ static PyObject *pyrf_session__find_thread_events(struct pyrf_session *psession)
 	symbol_conf.symfs = psession->symfs ?: "";
 	symbol_conf.inline_name = psession->inline_name;
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
+	symbol_conf.demangle = psession->demangle;
+	symbol_conf.demangle_kernel = psession->demangle_kernel;
 
 	psession->callback_raised = false;
 	/* Callbacks that use python acquire the GIL, see pyrf_session_tool__sample(). */
