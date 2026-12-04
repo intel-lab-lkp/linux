@@ -3414,15 +3414,25 @@ static long smb3_punch_hole(struct file *file, struct cifs_tcon *tcon,
 	 * of the high end of the hole and the proposed EOF.  The problem is
 	 * that we locally hole-punch the tail of the dirty data, the proposed
 	 * EOF update will end up in the wrong place.
+	 *
+	 * Ask the server where its EOF is: this tree does not maintain the
+	 * netfs remote_i_size, and a stale one turns this into a truncation
+	 * of everything beyond the hole.
 	 */
+	rc = query_server_eof(xid, tcon, cfile, &remote_i_size);
+	if (rc)
+		goto unlock;
 	i_size = i_size_read(inode);
-	remote_i_size = netfs_inode(inode)->remote_i_size;
 	if (end > remote_i_size && i_size > remote_i_size) {
 		unsigned long long extend_to = umin(end, i_size);
 		rc = SMB2_set_eof(xid, tcon, cfile->fid.persistent_fid,
 				  cfile->fid.volatile_fid, cfile->pid, extend_to);
-		if (rc >= 0)
+		if (rc >= 0) {
 			netfs_inode(inode)->remote_i_size = extend_to;
+			spin_lock(&inode->i_lock);
+			CIFS_I(inode)->server_eof = extend_to;
+			spin_unlock(&inode->i_lock);
+		}
 	}
 
 unlock:
