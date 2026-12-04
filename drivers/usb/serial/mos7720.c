@@ -843,13 +843,10 @@ static int mos77xx_calc_num_ports(struct usb_serial *serial,
 static int mos7720_open(struct tty_struct *tty, struct usb_serial_port *port)
 {
 	struct usb_serial *serial;
-	struct urb *urb;
 	struct moschip_port *mos7720_port;
 	int response;
 	int port_number;
 	__u8 data;
-	int allocated_urbs = 0;
-	int j;
 
 	serial = port->serial;
 
@@ -859,26 +856,6 @@ static int mos7720_open(struct tty_struct *tty, struct usb_serial_port *port)
 
 	usb_clear_halt(serial->dev, port->write_urb->pipe);
 	usb_clear_halt(serial->dev, port->read_urb->pipe);
-
-	/* Initialising the write urb pool */
-	for (j = 0; j < NUM_URBS; ++j) {
-		urb = usb_alloc_urb(0, GFP_KERNEL);
-		mos7720_port->write_urb_pool[j] = urb;
-		if (!urb)
-			continue;
-
-		urb->transfer_buffer = kmalloc(URB_TRANSFER_BUFFER_SIZE,
-					       GFP_KERNEL);
-		if (!urb->transfer_buffer) {
-			usb_free_urb(mos7720_port->write_urb_pool[j]);
-			mos7720_port->write_urb_pool[j] = NULL;
-			continue;
-		}
-		allocated_urbs++;
-	}
-
-	if (!allocated_urbs)
-		return -ENOMEM;
 
 	 /* Initialize MCS7720 -- Write Init values to corresponding Registers
 	  *
@@ -977,14 +954,6 @@ static void mos7720_close(struct usb_serial_port *port)
 
 	for (j = 0; j < NUM_URBS; ++j)
 		usb_kill_urb(mos7720_port->write_urb_pool[j]);
-
-	/* Freeing Write URBs */
-	for (j = 0; j < NUM_URBS; ++j) {
-		if (mos7720_port->write_urb_pool[j]) {
-			kfree(mos7720_port->write_urb_pool[j]->transfer_buffer);
-			usb_free_urb(mos7720_port->write_urb_pool[j]);
-		}
-	}
 
 	/* While closing port, shutdown all bulk read, write  *
 	 * and interrupt read if they exists, otherwise nop   */
@@ -1703,6 +1672,8 @@ static void mos7720_release(struct usb_serial *serial)
 static int mos7720_port_probe(struct usb_serial_port *port)
 {
 	struct moschip_port *mos7720_port;
+	struct urb *urb;
+	int i;
 
 	mos7720_port = kzalloc_obj(*mos7720_port);
 	if (!mos7720_port)
@@ -1710,16 +1681,53 @@ static int mos7720_port_probe(struct usb_serial_port *port)
 
 	mos7720_port->port = port;
 
+	for (i = 0; i < NUM_URBS; ++i) {
+		urb = usb_alloc_urb(0, GFP_KERNEL);
+		if (!urb)
+			goto err_free;
+
+		urb->transfer_buffer = kmalloc(URB_TRANSFER_BUFFER_SIZE,
+					       GFP_KERNEL);
+		if (!urb->transfer_buffer) {
+			usb_free_urb(urb);
+			goto err_free;
+		}
+
+		mos7720_port->write_urb_pool[i] = urb;
+	}
+
 	usb_set_serial_port_data(port, mos7720_port);
 
 	return 0;
+
+err_free:
+	while (i-- > 0) {
+		urb = mos7720_port->write_urb_pool[i];
+		kfree(urb->transfer_buffer);
+		usb_free_urb(urb);
+	}
+	kfree(mos7720_port);
+
+	return -ENOMEM;
 }
 
 static void mos7720_port_remove(struct usb_serial_port *port)
 {
 	struct moschip_port *mos7720_port;
+	struct urb *urb;
+	int i;
 
 	mos7720_port = usb_get_serial_port_data(port);
+
+	for (i = 0; i < NUM_URBS; ++i) {
+		urb = mos7720_port->write_urb_pool[i];
+		if (!urb)
+			continue;
+		usb_kill_urb(urb);
+		kfree(urb->transfer_buffer);
+		usb_free_urb(urb);
+	}
+
 	kfree(mos7720_port);
 }
 
