@@ -146,7 +146,7 @@ struct hci_pio_data {
 
 static void __hci_pio_init(struct i3c_hci *hci, u32 *size_val_ptr)
 {
-	u32 val, size_val, rx_thresh, tx_thresh, ibi_val;
+	u32 val, size_val, rx_thresh, tx_thresh, resp_thresh, ibi_val;
 	struct hci_pio_data *pio = hci->io_data;
 
 	size_val = pio_reg_read(QUEUE_SIZE);
@@ -192,9 +192,13 @@ static void __hci_pio_init(struct i3c_hci *hci, u32 *size_val_ptr)
 	}
 
 	pio->max_ibi_thresh = clamp_val(ibi_val/2, 1, 63);
+
+	/* Microchip encodes RESP_BUF_THLD as N+1, so 0 means one response */
+	resp_thresh = (hci->quirks & HCI_QUIRK_MCHP_RESP_BUF_THLD) ? 0 : 1;
+
 	val = FIELD_PREP(QUEUE_IBI_STATUS_THLD, 1) |
 	      FIELD_PREP(QUEUE_IBI_DATA_THLD, pio->max_ibi_thresh) |
-	      FIELD_PREP(QUEUE_RESP_BUF_THLD, 1) |
+	      FIELD_PREP(QUEUE_RESP_BUF_THLD, resp_thresh) |
 	      FIELD_PREP(QUEUE_CMD_EMPTY_BUF_THLD, 1);
 	pio_reg_write(QUEUE_THLD_CTRL, val);
 	pio->reg_queue_thresh = val;
