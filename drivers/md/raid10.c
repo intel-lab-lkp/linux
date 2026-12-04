@@ -3072,6 +3072,51 @@ static void raid10_set_cluster_sync_high(struct r10conf *conf)
 }
 
 /*
+ * llbitmap's end_sync already aborts every syncing chunk from the given
+ * offset to the end.  The classic bitmap ends one chunk per call.
+ */
+static bool raid10_classic_bitmap(struct mddev *mddev)
+{
+	return mddev->bitmap_id == ID_BITMAP && md_bitmap_enabled(mddev, false);
+}
+
+/*
+ * Re-arm the classic bitmap's in-progress chunks from @start to the end of
+ * the array, so that they are synced again.
+ *
+ * Recovery walks member sectors, but the bitmap tracks array sectors.  A
+ * chunk that was started for one copy can still cover copies that recovery
+ * has not reached: on another returning member, or further into the same
+ * member for the far layout.  An aborted recovery therefore re-arms every
+ * in-progress chunk (@start == 0).  A chunk whose copies are all done may
+ * stay dirty and be copied again, but an unfinished copy is not skipped.
+ */
+static void raid10_abort_sync_bitmap(struct mddev *mddev, sector_t start)
+{
+	/* The bitmap chunk size is a power of two. */
+	sector_t chunk_sectors = mddev->bitmap_info.chunksize >> SECTOR_SHIFT;
+	sector_t limit = mddev->resync_max_sectors;
+	sector_t sector = round_down(start, chunk_sectors);
+
+	while (sector < limit) {
+		sector_t blocks;
+
+		mddev->bitmap_ops->end_sync(mddev, sector, &blocks);
+		blocks = min(blocks, limit - sector);
+		sector += blocks;
+		/*
+		 * Missing and hijacked counter pages report a whole page
+		 * span.  A hijacked page has two counters, one for each
+		 * half.  Visit the last sector of the span as well, in
+		 * case it uses the other counter.
+		 */
+		if (blocks > chunk_sectors)
+			mddev->bitmap_ops->end_sync(mddev, sector - 1, &blocks);
+		cond_resched();
+	}
+}
+
+/*
  * perform a "sync" on one "block"
  *
  * We need to make sure that no normal I/O request - particularly write
@@ -3136,6 +3181,8 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 			return 0;
 
 	if (sector_nr >= max_sector) {
+		bool aborted = mddev->curr_resync < max_sector;
+
 		conf->cluster_sync_low = 0;
 		conf->cluster_sync_high = 0;
 
@@ -3154,7 +3201,7 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 			return 0;
 		}
 
-		if (mddev->curr_resync < max_sector) { /* aborted */
+		if (aborted) {
 			if (test_bit(MD_RECOVERY_SYNC, &mddev->recovery))
 				md_bitmap_end_sync(mddev, mddev->curr_resync,
 						   &sync_blocks);
@@ -3182,8 +3229,16 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 			}
 			conf->fullsync = 0;
 		}
-		if (md_bitmap_enabled(mddev, false))
+		if (aborted && raid10_classic_bitmap(mddev) &&
+		    !test_bit(MD_RECOVERY_SYNC, &mddev->recovery)) {
+			/*
+			 * close_sync would clear in-progress chunks that
+			 * still have copies outstanding.
+			 */
+			raid10_abort_sync_bitmap(mddev, 0);
+		} else if (md_bitmap_enabled(mddev, false)) {
 			mddev->bitmap_ops->close_sync(mddev);
+		}
 		close_sync(conf);
 		*skipped = 1;
 		return 0;
