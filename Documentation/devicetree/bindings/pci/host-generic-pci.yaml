@@ -108,12 +108,6 @@ properties:
   iommu-map-mask: true
   msi-parent: true
 
-  ats-supported:
-    description:
-      Indicates that a PCIe host controller supports ATS, and can handle Memory
-      Requests with Address Type (AT).
-    type: boolean
-
 required:
   - compatible
   - reg
