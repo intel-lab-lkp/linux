@@ -4322,6 +4322,20 @@ static ssize_t cgroup_freeze_write(struct kernfs_open_file *of,
 	return nbytes;
 }
 
+/*
+ * Is @cgrp threaded, or below a threaded cgroup?  When a cgroup turns threaded,
+ * the threaded cgroups below it join its new domain, also those below a thread
+ * root.  So a cgroup below a threaded cgroup can hold threads of processes that
+ * live outside of it.
+ */
+static bool cgroup_in_threaded_subtree(struct cgroup *cgrp)
+{
+	for (; cgrp; cgrp = cgroup_parent(cgrp))
+		if (cgroup_is_threaded(cgrp))
+			return true;
+	return false;
+}
+
 static void __cgroup_kill(struct cgroup *cgrp)
 {
 	struct css_task_iter it;
@@ -4392,9 +4406,10 @@ static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
 	/*
 	 * Killing is a process directed operation, i.e. the whole thread-group
 	 * is taken down so act like we do for cgroup.procs and only make this
-	 * writable in non-threaded cgroups.
+	 * writable in non-threaded cgroups.  The cgroups below a threaded cgroup
+	 * can hold threads of processes outside of them, so refuse those too.
 	 */
-	if (cgroup_is_threaded(cgrp))
+	if (cgroup_in_threaded_subtree(cgrp))
 		ret = -EOPNOTSUPP;
 	else
 		cgroup_kill(cgrp);
