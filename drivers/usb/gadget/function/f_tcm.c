@@ -686,8 +686,10 @@ static void uasp_status_data_cmpl(struct usb_ep *ep, struct usb_request *req)
 		if (ret)
 			goto cleanup;
 		ret = usb_ep_queue(fu->ep_in, stream->req_in, GFP_ATOMIC);
-		if (ret)
+		if (ret) {
 			pr_err("%s(%d) => %d\n", __func__, __LINE__, ret);
+			goto cleanup;
+		}
 		break;
 
 	case UASP_RECEIVE_DATA:
