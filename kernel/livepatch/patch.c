@@ -12,6 +12,7 @@
 #include <linux/livepatch.h>
 #include <linux/list.h>
 #include <linux/ftrace.h>
+#include <linux/hashtable.h>
 #include <linux/rculist.h>
 #include <linux/slab.h>
 #include <linux/bug.h>
@@ -20,17 +21,22 @@
 #include "patch.h"
 #include "transition.h"
 
-static LIST_HEAD(klp_ops);
+/*
+ * All klp_ops, keyed on the patched function.  Updates are serialized by
+ * klp_mutex.  Lookups normally hold klp_mutex too, but the stack check can
+ * also run from __klp_sched_try_switch() with only preemption disabled, so
+ * entries are added and removed with the RCU list primitives.
+ */
+#define KLP_OPS_HASH_BITS 10
+static DEFINE_HASHTABLE(klp_ops_table, KLP_OPS_HASH_BITS);
 
 struct klp_ops *klp_find_ops(void *old_func)
 {
 	struct klp_ops *ops;
-	struct klp_func *func;
 
-	list_for_each_entry(ops, &klp_ops, node) {
-		func = list_first_entry(&ops->func_stack, struct klp_func,
-					stack_node);
-		if (func->old_func == old_func)
+	hash_for_each_possible_rcu(klp_ops_table, ops, node, (unsigned long)old_func,
+				   lockdep_is_held(&klp_mutex)) {
+		if (ops->old_func == old_func)
 			return ops;
 	}
 
@@ -144,12 +150,17 @@ static void klp_unpatch_func(struct klp_func *func)
 		if (WARN_ON(!ftrace_loc))
 			return;
 
+		/*
+		 * Unpublish ops before tearing it down. Lockless
+		 * klp_find_ops() readers may still see it until a grace
+		 * period has elapsed, hence kfree_rcu().
+		 */
+		hash_del_rcu(&ops->node);
 		WARN_ON(unregister_ftrace_function(&ops->fops));
 		WARN_ON(ftrace_set_filter_ip(&ops->fops, ftrace_loc, 1, 0));
 
 		list_del_rcu(&func->stack_node);
-		list_del(&ops->node);
-		kfree(ops);
+		kfree_rcu(ops, rcu);
 	} else {
 		list_del_rcu(&func->stack_node);
 	}
@@ -191,8 +202,7 @@ static int klp_patch_func(struct klp_func *func)
 				  FTRACE_OPS_FL_IPMODIFY |
 				  FTRACE_OPS_FL_PERMANENT;
 
-		list_add(&ops->node, &klp_ops);
-
+		ops->old_func = func->old_func;
 		INIT_LIST_HEAD(&ops->func_stack);
 		list_add_rcu(&func->stack_node, &ops->func_stack);
 
@@ -211,7 +221,12 @@ static int klp_patch_func(struct klp_func *func)
 			goto err;
 		}
 
-
+		/*
+		 * Publish ops for lockless klp_find_ops() readers only once it
+		 * is fully set up, so that the error path above can free it
+		 * right away.
+		 */
+		hash_add_rcu(klp_ops_table, &ops->node, (unsigned long)ops->old_func);
 	} else {
 		list_add_rcu(&func->stack_node, &ops->func_stack);
 	}
@@ -222,7 +237,6 @@ static int klp_patch_func(struct klp_func *func)
 
 err:
 	list_del_rcu(&func->stack_node);
-	list_del(&ops->node);
 	kfree(ops);
 	return ret;
 }
