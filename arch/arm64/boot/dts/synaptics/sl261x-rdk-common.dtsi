@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Copyright (C) 2025 Synaptics Incorporated
+ *
+ * Author: Jisheng Zhang <jszhang@kernel.org>
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+
+/ {
+	aliases {
+		i2c0 = &sm_i2c0;
+		i2c1 = &sm_i2c1;
+		i2c2 = &soc_i2c0;
+		i2c3 = &soc_i2c1;
+		serial0 = &sm_uart0;
+		serial1 = &sm_uart1;
+		serial2 = &sm_uart2;
+		serial3 = &sm_uart3;
+		serial4 = &soc_uart0;
+		serial5 = &soc_uart1;
+		serial6 = &soc_uart2;
+		serial7 = &soc_uart3;
+		spi1 = &sm_spi1;
+		spi2 = &soc_spi0;
+		spi3 = &soc_spi1;
+		spi4 = &soc_spi2;
+		spi5 = &soc_spi3;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	cpus {
+		cpu@0 {
+			cpu0-supply = <&vcore>;
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x00000000 0x0 0x80000000>;
+	};
+};
+
+&osc {
+	clock-frequency = <25000000>;
+};
+
+&pinctrl {
+	soc_i2c0_pmux: soc-i2c0-pmux {
+		drive-strength = <7>;
+		function = "tw2";
+		groups = "GPIO23", "GPIO24";
+	};
+};
+
+&sm_i2c0 {
+	clock-frequency = <100000>;
+	i2c-scl-falling-time-ns = <510>;
+	i2c-sda-falling-time-ns = <510>;
+	pinctrl-0 = <&sm_i2c0_pmux>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	expander0: gpio@43 {
+		compatible = "fcs,fxl6408";
+		reg = <0x43>;
+		#gpio-cells = <2>;
+		gpio-controller;
+	};
+
+	expander1: gpio@44 {
+		compatible = "fcs,fxl6408";
+		reg = <0x44>;
+		#gpio-cells = <2>;
+		gpio-controller;
+	};
+};
+
+&sm_i2c1 {
+	clock-frequency = <100000>;
+	i2c-scl-falling-time-ns = <510>;
+	i2c-sda-falling-time-ns = <510>;
+	pinctrl-0 = <&sm_i2c1_pmux>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	vcore: regulator@60 {
+		compatible = "silergy,sy8827n";
+		reg = <0x60>;
+		enable-gpios = <&portc 5 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&vcore_gpio_pmux>;
+		pinctrl-names = "default";
+		regulator-active-discharge = <0>;
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-max-microvolt = <987500>;
+		regulator-min-microvolt = <700000>;
+		regulator-name = "vcore";
+	};
+};
+
+&sm_pinctrl {
+	sm_i2c0_pmux: i2c0-pmux {
+		drive-strength = <7>;
+		function = "tw0";
+		groups = "SM_GPIO12", "SM_GPIO13";
+	};
+
+	sm_i2c1_pmux: i2c1-pmux {
+		drive-strength = <7>;
+		function = "tw1";
+		groups = "SM_GPIO3", "SM_GPIO4";
+	};
+
+	vcore_gpio_pmux: vcore-gpio-pmux {
+		function = "gpio";
+		groups = "SM_GPIO5";
+	};
+};
+
+&sm_uart0 {
+	status = "okay";
+};
+
+&sm_uart1 {
+	status = "okay";
+};
+
+&soc_i2c0 {
+	clock-frequency = <100000>;
+	i2c-scl-falling-time-ns = <205>;
+	i2c-sda-falling-time-ns = <425>;
+	i2c-sda-hold-time-ns = <449>;
+	pinctrl-0 = <&soc_i2c0_pmux>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&soc_i2c1 {
+	i2c-scl-falling-time-ns = <205>;
+	i2c-sda-falling-time-ns = <425>;
+	i2c-sda-hold-time-ns = <449>;
+};
