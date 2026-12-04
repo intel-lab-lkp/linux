@@ -2089,8 +2089,15 @@ static int m88ds3103_probe(struct i2c_client *client)
 	switch (dev->chip_id) {
 	case M88RS6000_CHIP_ID:
 	case M88DS3103_CHIP_ID:
-	case M88DS3103C_CHIP_ID:
 		break;
+	case M88DS3103C_CHIP_ID:
+		if (dev->chiptype == M88DS3103_CHIPTYPE_3103C)
+			break;
+		ret = -ENODEV;
+		dev_err(&client->dev,
+			"Chip id 0x%02x requires the m88ds3103c device\n",
+			dev->chip_id);
+		goto err_kfree;
 	default:
 		ret = -ENODEV;
 		dev_err(&client->dev, "Unknown device. Chip_id=%02x\n", dev->chip_id);
