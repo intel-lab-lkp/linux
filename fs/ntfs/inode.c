@@ -3104,8 +3104,11 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 		}
 
 		err = write_mft_record(ni, m, sync);
-		if (err)
+		if (err) {
+			/* MFT writeback reports its own failures. */
+			report_error = false;
 			ntfs_error(vi->i_sb, "write_mft_record failed, err : %d\n", err);
+		}
 	}
 	unmap_mft_record(ni);
 
@@ -3148,8 +3151,10 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 				tm = map_mft_record(tni);
 				if (IS_ERR(tm)) {
 					mutex_unlock(&tni->mrec_lock);
-					if (!err || err == -ENOMEM)
+					if (!err || err == -ENOMEM) {
 						err = PTR_ERR(tm);
+						report_error = true;
+					}
 					continue;
 				}
 
@@ -3158,8 +3163,10 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 				mutex_unlock(&tni->mrec_lock);
 
 				if (unlikely(ret)) {
-					if (!err || err == -ENOMEM)
+					if (!err || err == -ENOMEM) {
 						err = ret;
+						report_error = false;
+					}
 				}
 			}
 		}
