@@ -181,6 +181,11 @@ static const struct drm_edid *ptn3460_edid_read(struct drm_bridge *bridge,
 	}
 
 	drm_edid = drm_edid_alloc(edid, EDID_LENGTH);
+	kfree(edid);
+	if (!drm_edid_valid(drm_edid)) {
+		drm_edid_free(drm_edid);
+		drm_edid = NULL;
+	}
 
 out:
 	if (power_off)
