@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/nvmem/layouts/qcom,efuse-eth-mac.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Ethernet MAC address NVMEM layout
+
+maintainers:
+  - Hongmei Xu <hongmei.xu@oss.qualcomm.com>
+
+description:
+  Layout for reading Ethernet MAC addresses from Qualcomm eFuse (QFPROM).
+  Each cell node declares the physical eFuse offset via reg. An optional
+  byte-mask property selects which physical bytes contribute to the 6-byte
+  output MAC; selected bytes are compacted in ascending bit-index order and
+  unset positions are zero-filled. Without byte-mask the cell is read as a
+  plain contiguous 6-byte block.
+
+select: false
+
+properties:
+  compatible:
+    const: qcom,efuse-eth-mac
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 1
+
+patternProperties:
+  "^eth[0-9]+-mac@[0-9a-f]+$":
+    type: object
+    description: Ethernet MAC address cell
+
+    properties:
+      reg:
+        maxItems: 1
+        description:
+          Physical span within the NVMEM device as <offset size>. The
+          driver uses byte-mask to determine the actual read length;
+          size is informational and conventionally set to the physical
+          span of the MAC bytes in the eFuse.
+
+      byte-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        description:
+          Bitmask where bit i means physical byte i in the eFuse span
+          contributes to the output MAC address. Valid bytes are compacted
+          in ascending bit-index order; output positions beyond
+          hweight(byte-mask) are zero-filled. The number of set bits must
+          not exceed ETH_ALEN (6). Absent when all 6 bytes are contiguous.
+
+    required:
+      - reg
+
+    additionalProperties: false
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    efuse: efuse@360d4320 {
+        compatible = "qcom,nord-qfprom", "qcom,qfprom";
+        reg = <0x0 0x360d4320 0x0 0x8>;
+
+        nvmem-layout {
+            compatible = "qcom,efuse-eth-mac";
+            #address-cells = <1>;
+            #size-cells = <1>;
+
+            eth0_mac: eth0-mac@0 {
+                reg = <0x0 0x6>;
+            };
+
+            eth1_mac: eth1-mac@0 {
+                reg = <0x0 0x7>;
+                byte-mask = <0x5f>;
+            };
+        };
+    };
+
+...
