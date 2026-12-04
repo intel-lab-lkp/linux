@@ -42,6 +42,11 @@ static int u_boot_env_read(void *context, unsigned int offset, void *val,
 	return 0;
 }
 
+static void u_boot_env_put_mtd(void *data)
+{
+	put_mtd_device(data);
+}
+
 static int u_boot_env_probe(struct platform_device *pdev)
 {
 	struct nvmem_config config = {
@@ -51,6 +56,7 @@ static int u_boot_env_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
 	struct u_boot_env *priv;
+	int ret;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -64,6 +70,10 @@ static int u_boot_env_probe(struct platform_device *pdev)
 		dev_err_probe(dev, PTR_ERR(priv->mtd), "Failed to get %pOF MTD\n", np);
 		return PTR_ERR(priv->mtd);
 	}
+
+	ret = devm_add_action_or_reset(dev, u_boot_env_put_mtd, priv->mtd);
+	if (ret)
+		return ret;
 
 	config.dev = dev;
 	config.priv = priv;
