@@ -1067,6 +1067,7 @@ void ocfs2_journal_shutdown(struct ocfs2_super *osb)
 	int status = 0;
 	struct inode *inode = NULL;
 	int num_running_trans = 0;
+	journal_t *jbd2_journal;
 
 	BUG_ON(!osb);
 
@@ -1116,13 +1117,20 @@ void ocfs2_journal_shutdown(struct ocfs2_super *osb)
 	}
 
 	/*
-	 * Exclude the final JBD2 inode cleanup in ocfs2_clear_inode() while
-	 * the journal is destroyed and freed.
+	 * ocfs2_clear_inode() takes this rwsem from reclaim and releases
+	 * ip_jinode only while j_journal is still set. The journal has
+	 * already been flushed, so an inode evicted from here on has
+	 * nothing to release. Clear the pointer before destroying the
+	 * journal: jbd2_journal_destroy() frees its shrinker under
+	 * shrinker_mutex, which is ordered above fs_reclaim.
 	 */
 	down_write(&osb->journal_shutdown_sem);
+	jbd2_journal = journal->j_journal;
+	journal->j_journal = NULL;
+	up_write(&osb->journal_shutdown_sem);
 
 	/* Shutdown the kernel journal system */
-	if (!jbd2_journal_destroy(journal->j_journal) && !status) {
+	if (!jbd2_journal_destroy(jbd2_journal) && !status) {
 		/*
 		 * Do not toggle if flush was unsuccessful otherwise
 		 * will leave dirty metadata in a "clean" journal
@@ -1131,7 +1139,8 @@ void ocfs2_journal_shutdown(struct ocfs2_super *osb)
 		if (status < 0)
 			mlog_errno(status);
 	}
-	journal->j_journal = NULL;
+
+	down_write(&osb->journal_shutdown_sem);
 
 	OCFS2_I(inode)->ip_open_count--;
 
