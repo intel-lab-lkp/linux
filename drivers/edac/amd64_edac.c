@@ -1550,7 +1550,7 @@ static void dct_read_base_mask(struct amd64_pvt *pvt)
 static void umc_determine_memory_type(struct amd64_pvt *pvt)
 {
 	struct amd64_umc *umc;
-	u32 i;
+	u32 ddr_type, i;
 
 	for_each_umc(i) {
 		umc = &pvt->umc[i];
@@ -1560,11 +1560,13 @@ static void umc_determine_memory_type(struct amd64_pvt *pvt)
 			continue;
 		}
 
-		/*
-		 * Check if the system supports the "DDR Type" field in UMC Config
-		 * and has DDR5 DIMMs in use.
-		 */
-		if (pvt->flags.zn_regs_v2 && ((umc->umc_cfg & GENMASK(2, 0)) == 0x1)) {
+		/* Older systems encode DdrType differently. */
+		ddr_type = pvt->flags.zn_regs_v2 ?
+			   FIELD_GET(UMC_CFG_DDR_TYPE, umc->umc_cfg) : 0;
+
+		if (ddr_type == UMC_CFG_DDR_TYPE_LPDDR5) {
+			umc->dram_type = MEM_LPDDR5;
+		} else if (ddr_type == UMC_CFG_DDR_TYPE_DDR5) {
 			if (umc->dimm_cfg & BIT(5))
 				umc->dram_type = MEM_LRDDR5;
 			else if (umc->dimm_cfg & BIT(4))

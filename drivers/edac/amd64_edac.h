@@ -270,6 +270,11 @@
 
 #define UMC_SDP_INIT			BIT(31)
 
+/* UMC::UmcConfig[DdrType] */
+#define UMC_CFG_DDR_TYPE		GENMASK(2, 0)
+#define UMC_CFG_DDR_TYPE_DDR5		0x1
+#define UMC_CFG_DDR_TYPE_LPDDR5		0x6
+
 /* Error injection control structure */
 struct error_injection {
 	u32	 section;
