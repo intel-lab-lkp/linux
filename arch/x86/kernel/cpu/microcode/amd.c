@@ -398,6 +398,14 @@ static bool verify_equivalence_table(const u8 *buf, size_t buf_size)
 	if (!verify_container(buf, buf_size))
 		return false;
 
+	buf_size -= CONTAINER_HDR_SZ;
+
+	equiv_tbl_len = hdr[2];
+	if (buf_size < equiv_tbl_len) {
+		ucode_dbg("Truncated equivalence table.\n");
+		return false;
+	}
+
 	/* Zen and newer do not need an equivalence table. */
 	if (x86_family(bsp_cpuid_1_eax) >= 0x17)
 		return true;
@@ -409,11 +417,7 @@ static bool verify_equivalence_table(const u8 *buf, size_t buf_size)
 		return false;
 	}
 
-	buf_size -= CONTAINER_HDR_SZ;
-
-	equiv_tbl_len = hdr[2];
-	if (equiv_tbl_len < sizeof(struct equiv_cpu_entry) ||
-	    buf_size < equiv_tbl_len) {
+	if (equiv_tbl_len < sizeof(struct equiv_cpu_entry)) {
 		ucode_dbg("Truncated equivalence table.\n");
 		return false;
 	}
