@@ -66,7 +66,7 @@ dma_addr_t hantro_get_ref(struct hantro_ctx *ctx, u64 ts)
 	struct vb2_buffer *buf;
 
 	buf = vb2_find_buffer(q, ts);
-	if (!buf)
+	if (!buf || !hantro_dec_buf_fits(ctx, buf))
 		return 0;
 	return hantro_get_dec_buf_addr(ctx, buf);
 }
