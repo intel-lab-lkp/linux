@@ -225,8 +225,8 @@ occurred, as the situation above is hard to pinpoint::
   |                           #===========================================#
   | schedule_entry              |                       ^
   | schedule_entry_preempt      | sched_need_resched    | schedule_entry
-  |                             |                      schedule_entry_preempt
-  |                             v                       |
+  |                             |                      schedule_entry_preempt;
+  |                             v                       |  need_resched == 1
   |                           +----------------------+  |
   |                      +--- |                      |  |
   |   sched_need_resched |    |     rescheduling     | -+
@@ -242,13 +242,52 @@ occurred, as the situation above is hard to pinpoint::
   |                           |                      | <--+
   |                           +----------------------+    |
   |                             | schedule_entry          | sched_need_resched
-  |                             | schedule_entry_preempt  |
+  |                             | schedule_entry_preempt; |
+  |                             |    need_resched == 1    |
   |                             v                         |
   |                           +-----------------------+   |
   +-------------------------- |    nested_preempt     | --+
                               +-----------------------+
                                 ^ irq_entry         |
                                 +-------------------+
+
+The ``schedule_entry`` events are emitted before taking the rq lock, this means
+that they can race with the ``need_resched`` event. In practice this mean that,
+although the ``need_resched`` event is what caused the reschedule to happen,
+the monitor might see it *after* the ``schedule_entry_preempt`` event.
+For this purpose, the model allows another branch, for simplicity represented
+separately here, that allows a racing preemption provided it is followed by a
+``need_resched`` before being done scheduling::
+
+    schedule_entry   #=========================#
+    schedule_exit    H                         H
+    irq_entry        H                         H
+  +----------------- H   any_thread_running    H
+  |                  H                         H
+  +----------------> H                         H <+
+                     #=========================#  |
+                       |                          |
+                       | schedule_entry_preempt;  |
+                       |    need_resched == 1     |
+                       v                          |
+    irq_entry        +-------------------------+  |
+  +----------------- |                         |  |
+  |                  |     racing_preempt      |  | schedule_exit_vain
+  +----------------> |                         |  | sched_switch_preempt
+                     +-------------------------+  |
+                       |                          |
+                       | sched_need_resched       |
+   sched_need_resched  v                          |
+    irq_entry        +-------------------------+  |
+  +----------------- |                         |  |
+  |                  |     racing_resched      |  |
+  +----------------> |                         | -+
+                     +-------------------------+
+
+Excluding coming from ``nested_preempt``, all ``schedule_entry_preempt`` also
+contain a guard for ``need_resched == 1``, which is especially necessary to
+avoid false negatives in the backup branch where scheduling must be visible
+before ``need_resched``.
 
 Due to how the ``need_resched`` flag on the preemption count works on arm64,
 this monitor is unstable on that architecture, as it often records preemption
