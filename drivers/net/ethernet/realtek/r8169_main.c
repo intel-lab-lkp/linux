@@ -5118,17 +5118,15 @@ static netdev_tx_t rtl8169_start_xmit(struct sk_buff *skb,
 
 	skb_tx_timestamp(skb);
 
+	door_bell = __netdev_sent_queue(dev, skb->len, netdev_xmit_more());
+
 	/* Force memory writes to complete before releasing descriptor */
 	dma_wmb();
 
-	door_bell = __netdev_sent_queue(dev, skb->len, netdev_xmit_more());
-
 	txd_first->opts1 |= cpu_to_le32(DescOwn | FirstFrag);
 
-	/* rtl_tx needs to see descriptor changes before updated tp->cur_tx */
-	smp_wmb();
-
-	WRITE_ONCE(tp->cur_tx, tp->cur_tx + frags + 1);
+	/* Publish descriptor, skb and BQL state to rtl_tx's acquire load. */
+	smp_store_release(&tp->cur_tx, tp->cur_tx + frags + 1);
 
 	stop_queue = !netif_subqueue_maybe_stop(dev, 0, rtl_tx_slots_avail(tp),
 						R8169_TX_STOP_THRS,
@@ -5232,7 +5230,8 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
 
 	dirty_tx = tp->dirty_tx;
 
-	while (READ_ONCE(tp->cur_tx) != dirty_tx) {
+	/* Pairs with the release in rtl8169_start_xmit() before reclaim. */
+	while (smp_load_acquire(&tp->cur_tx) != dirty_tx) {
 		unsigned int entry = dirty_tx % NUM_TX_DESC;
 		u32 status;
 
