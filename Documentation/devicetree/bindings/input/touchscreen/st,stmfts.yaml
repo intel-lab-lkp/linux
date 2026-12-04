@@ -19,7 +19,13 @@ allOf:
 
 properties:
   compatible:
-    const: st,stmfts
+    enum:
+      - st,stmfts
+      - st,fts
+    description: |
+      Panels running the FTM4 firmware use "st,stmfts", panels running the
+      FTM5 firmware use "st,fts".  Both are FingerTip controllers with the
+      same wiring.
 
   reg:
     maxItems: 1
