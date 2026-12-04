@@ -44,6 +44,10 @@ int get_gadget_descs(struct vudc *udc)
 		goto out;
 
 	/* assuming request queue is empty; request is now on top */
+	if (list_empty(&ep0->req_queue)) {
+		ret = -EPROTO;
+		goto out;
+	}
 	usb_req = list_last_entry(&ep0->req_queue, struct vrequest, req_entry);
 	list_del(&usb_req->req_entry);
 
