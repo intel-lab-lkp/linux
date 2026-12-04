@@ -797,7 +797,13 @@ static void output_poll_execute(struct work_struct *work)
 	}
 
 	if (!mutex_trylock(&dev->mode_config.mutex)) {
-		schedule_delayed_work(delayed_work, DRM_OUTPUT_POLL_PERIOD);
+		/*
+		 * Cannot get the lock: reschedule after the default
+		 * interval, or "very soon" if a delayed event is pending
+		 */
+		schedule_delayed_work(delayed_work,
+				      dev->mode_config.delayed_event ?
+				      msecs_to_jiffies(10) : DRM_OUTPUT_POLL_PERIOD);
 		return;
 	}
 
