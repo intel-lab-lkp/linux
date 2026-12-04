@@ -3397,6 +3397,7 @@ static int bnxt_poll_p5(struct napi_struct *napi, int budget)
 	struct bnxt *bp = bnapi->bp;
 	struct nqe_cn *nqcmp;
 	int work_done = 0;
+	bool nq_moved;
 	u32 cons;
 
 	if (unlikely(test_bit(BNXT_STATE_FW_FATAL_COND, &bp->state))) {
@@ -3419,10 +3420,18 @@ static int bnxt_poll_p5(struct napi_struct *napi, int budget)
 
 			__bnxt_poll_cqs_done(bp, bnapi, DBR_TYPE_CQ_ARMALL,
 					     budget);
+			nq_moved = raw_cons != cpr->cp_raw_cons;
 			cpr->cp_raw_cons = raw_cons;
-			if (napi_complete_done(napi, work_done))
+			if (napi_complete_done(napi, work_done)) {
 				BNXT_DB_NQ_ARM_P5(&cpr->cp_db,
 						  cpr->cp_raw_cons);
+			} else if (nq_moved) {
+				/* NAPI stays scheduled (IRQ deferral or busy
+				 * poll) and the NQ is not re-armed, but the
+				 * HW must still learn how far it was consumed.
+				 */
+				BNXT_DB_NQ_P5(&cpr->cp_db, cpr->cp_raw_cons);
+			}
 			goto poll_done;
 		}
 
