@@ -9,6 +9,8 @@
 #include "bng_sp.h"
 #include "bng_tlv.h"
 #include "bng_re.h"
+#include "bng_re_mpc_roce.h"
+#include "bng_fp.h"
 
 static const struct bng_re_gid bng_re_gid_zero = {{0,}};
 
@@ -1072,5 +1074,129 @@ int bng_re_qext_stat(struct bng_re_rcfw *rcfw, u32 fid,
 
 bail:
 	bng_re_free_sbuf(rcfw, &sbuf, &msg, rc);
+	return rc;
+}
+
+static void bng_sp_fill_mpc_ah_modify_parms(struct bng_re_res *res,
+					    struct ah_modify_data *data,
+					    struct bng_sp_ah *ah,
+					    bool for_destroy)
+{
+	u32 flags = 0;
+
+	if (for_destroy) {
+		flags |= AH_MODIFY_DATA_AH_MODIFY_FLAGS_AH_MODIFY_FLAGS_AH_DESTROY;
+	} else {
+		flags |= AH_MODIFY_DATA_AH_MODIFY_FLAGS_AH_MODIFY_FLAGS_AH_CREATE;
+		flags |= AH_MODIFY_DATA_AH_MODIFY_FLAGS_AH_MODIFY_FLAGS_XID_FIRST_USE;
+	}
+	data->ah_modify_flags = cpu_to_le32(flags);
+	/*
+	 * Firmware does not interpret ah_handle; use the XID, which is
+	 * identical on create and destroy and does not expose a kernel pointer.
+	 */
+	data->ah_handle = cpu_to_le64(ah->id);
+	data->xid = cpu_to_le32(ah->id);
+
+	if (!for_destroy) {
+		if (ah->pd)
+			data->pd_id = cpu_to_le32(ah->pd->id);
+		data->type = ah->nw_type;
+		data->hop_limit = ah->hop_limit;
+		data->traffic_class = ah->traffic_class;
+		data->sgid_index = cpu_to_le16(ah->sgid_index);
+		/* vlan_id 0xfff (from an untagged 0xffff) means no VLAN to FW */
+		data->dest_vlan_id_flow_label = cpu_to_le32((ah->flow_label &
+							     CMDQ_CREATE_AH_FLOW_LABEL_MASK) |
+							    ((u32)(ah->vlan_id & 0x0fff) <<
+							     CMDQ_CREATE_AH_DEST_VLAN_ID_SFT));
+		memcpy(data->dgid, ah->dgid.data, sizeof(data->dgid));
+		memcpy(data->dest_mac, ah->dmac, sizeof(ah->dmac));
+	}
+
+	dev_dbg(&res->pdev->dev, "MPC: AH modify params - AH ID=%d, flags=0x%x, for_destroy=%s\n",
+		ah->id, flags, for_destroy ? "true" : "false");
+}
+
+int bng_sp_fill_and_send_mpc_ah_modify(struct bng_re_res *res,
+				       struct bng_sp_ah **ahs,
+				       int num_ahs, bool for_destroy, bool block)
+{
+	struct bng_re_dev *rdev = to_bng_re_dev(res, bng_res);
+	struct mpc_ah_modify_cmpl resp;
+	struct mpc_ah_modify_cmd cmd;
+	struct ah_modify_data *data;
+	struct bng_sp_ah *ah;
+	bool fw_rejected;
+	int rc;
+
+	if (!ahs || !*ahs)
+		return -EINVAL;
+
+	/* for 1st iteration, don't allow batch */
+	if (num_ahs != 1)
+		return -EINVAL;
+
+	ah = *ahs;
+
+	if (!for_destroy) {
+		int xid;
+
+		xid = bng_re_xm_alloc_range(res->ah_xids, 1, 0);
+		if (xid < 0) {
+			dev_err(&res->pdev->dev,
+				"%s - error allocating ah xid\n", __func__);
+			return -ENOMEM;
+		}
+		ah->id = xid;
+	}
+
+	memset(&cmd, 0, sizeof(cmd));
+	memset(&resp, 0, sizeof(resp));
+	data = (struct ah_modify_data *)&cmd.ah_modify_flags;
+
+	bng_sp_fill_mpc_ah_modify_parms(res, data, ah, for_destroy);
+
+	cmd.resp_size = sizeof(resp) / BNG_RE_MPC_CQ_STRIDE;
+	cmd.req_type = MPC_CMD_HDR_REQ_TYPE_RCA;
+	cmd.req_subtype = MPC_CMD_HDR_REQ_SUB_TYPE_RCA_AH_MODIFY;
+
+	dev_dbg(&res->pdev->dev, "MPC: %s - sending to mpc: AH ID=%d, block=%s\n",
+		__func__, ah->id, block ? "true" : "false");
+
+	rc = bng_re_roce_mpc_xmit(rdev, &cmd, sizeof(cmd), &resp, sizeof(resp), !block);
+
+	fw_rejected = !rc && le16_to_cpu(resp.error_code) !=
+			     MPC_AH_MODIFY_CMPL_ERROR_CODE_SUCCESS;
+	if (fw_rejected) {
+		dev_err(&res->pdev->dev, "%s - FW rejected AH %s, id=%d, error_code=%u\n",
+			__func__, for_destroy ? "destroy" : "create", ah->id,
+			le16_to_cpu(resp.error_code));
+		rc = -EIO;
+	} else if (rc) {
+		dev_err(&res->pdev->dev, "%s - error sending mpc: id=%d rc=%d\n",
+			__func__, ah->id, rc);
+	}
+
+	if (for_destroy) {
+		/*
+		 * Release the XID only once HW confirmed the destroy; otherwise
+		 * it may still be live and must not be handed to a new AH.
+		 */
+		if (!rc)
+			bng_re_xm_free_range(res->ah_xids, ah->id, true);
+		return rc;
+	}
+
+	/*
+	 * After a timeout, or a stall/detach abort (-EHOSTUNREACH) that can hit
+	 * once the command is posted, HW may still apply the create, so keep
+	 * the XID reserved. Any other failure means no AH was created.
+	 */
+	if (rc && rc != -ETIMEDOUT && rc != -EHOSTUNREACH)
+		bng_re_xm_free_range(res->ah_xids, ah->id, true);
+
+	dev_dbg(&res->pdev->dev, "MPC: AH create for AH ID=%d rc=%d\n",
+		ah->id, rc);
 	return rc;
 }

@@ -500,6 +500,13 @@ int bng_re_dealloc_pd(struct ib_pd *ib_pd, struct ib_udata *udata)
 	struct bng_re_pd *pd = container_of(ib_pd, struct bng_re_pd, ib_pd);
 	struct bng_re_dev *rdev = pd->rdev;
 
+	/*
+	 * A non-sleepable AH destroy returns before HW has dropped the AH.
+	 * Wait for those so the PD id is not reused while an AH still carries it.
+	 */
+	if (rdev->dest_ah_wq)
+		flush_workqueue(rdev->dest_ah_wq);
+
 	bng_sp_dealloc_pd(&rdev->bng_res, &pd->sp_pd);
 	return 0;
 }
@@ -1566,5 +1573,187 @@ int bng_re_destroy_srq(struct ib_srq *ib_srq, struct ib_udata *udata)
 	ib_umem_release(srq->umem);
 	srq->umem = NULL;
 
+	return 0;
+}
+
+void bng_re_posted_destroy_ah(struct work_struct *work)
+{
+	struct bng_destroy_ah *ah = container_of(work, struct bng_destroy_ah, work);
+	struct bng_re_dev *rdev = ah->rdev;
+	struct bng_sp_ah *ahs[1] = { &ah->sp_ah };
+	int rc;
+
+	rc = bng_sp_fill_and_send_mpc_ah_modify(&rdev->bng_res, ahs, 1, true, true);
+	if (rc)
+		dev_err_ratelimited(&rdev->ibdev.dev,
+				    "%s failed to destroy AH id = %d rc = %d\n",
+				    __func__, ah->sp_ah.id, rc);
+	kfree(ah);
+}
+
+static u8 bng_re_stack_to_dev_nw_type(enum rdma_network_type ntype)
+{
+	u8 nw_type;
+
+	switch (ntype) {
+	case RDMA_NETWORK_IPV4:
+		nw_type = CMDQ_CREATE_AH_TYPE_V2IPV4;
+		break;
+	case RDMA_NETWORK_IPV6:
+		nw_type = CMDQ_CREATE_AH_TYPE_V2IPV6;
+		break;
+	default:
+		nw_type = CMDQ_CREATE_AH_TYPE_V1;
+		break;
+	}
+	return nw_type;
+}
+
+int bng_re_create_ah(struct ib_ah *ibah, struct rdma_ah_init_attr *init_attr,
+		     struct ib_udata *udata)
+{
+	struct ib_pd *ibpd = ibah->pd;
+	struct rdma_ah_attr *ah_attr = init_attr->ah_attr;
+	const struct ib_global_route *grh = rdma_ah_read_grh(ah_attr);
+	struct bng_re_dev *rdev = to_bng_re_dev(ibpd->device, ibdev);
+	struct bng_re_pd *pd = container_of(ibpd, struct bng_re_pd, ib_pd);
+	struct bng_re_ah *ah = to_bng_re_ah(ibah);
+	bool block = !!(init_attr->flags & RDMA_CREATE_AH_SLEEPABLE);
+	const struct ib_gid_attr *sgid_attr;
+	struct bng_sp_ah *ahs[1];
+	struct bng_re_gid_ctx *ctx;
+	enum rdma_network_type nw_type;
+	int rc;
+
+	if (!(rdma_ah_get_ah_flags(ah_attr) & IB_AH_GRH)) {
+		ibdev_err(&rdev->ibdev, "Failed to create AH: GRH not set");
+		return -EINVAL;
+	}
+
+	ah->rdev = rdev;
+	ah->sp_ah.pd = &pd->sp_pd;
+
+	/* Supply the configuration for the HW */
+	memcpy(ah->sp_ah.dgid.data, grh->dgid.raw, sizeof(union ib_gid));
+	sgid_attr = grh->sgid_attr;
+	if (!sgid_attr) {
+		ibdev_err(&rdev->ibdev, "Failed to read GID attribute");
+		return -EINVAL;
+	}
+	/* Get the HW context of the GID. The reference
+	 * of GID table entry is already taken by the caller.
+	 */
+	ctx = rdma_read_gid_hw_context(sgid_attr);
+	if (!ctx) {
+		ibdev_err(&rdev->ibdev, "Failed to read GID HW context");
+		return -EINVAL;
+	}
+	/*
+	 * FW addresses GIDs by the id it returned at ADD_GID, which need not
+	 * equal the host table slot, so translate before programming the AH.
+	 */
+	if (ctx->idx >= rdev->bng_res.sgid_tbl.max ||
+	    rdev->bng_res.sgid_tbl.hw_id[ctx->idx] == 0xFFFF) {
+		ibdev_err(&rdev->ibdev, "GID index %u has no HW id", ctx->idx);
+		return -EINVAL;
+	}
+	ah->sp_ah.sgid_index = rdev->bng_res.sgid_tbl.hw_id[ctx->idx];
+	ah->sp_ah.host_sgid_index = grh->sgid_index;
+	ah->sp_ah.flow_label = grh->flow_label;
+	ah->sp_ah.hop_limit = grh->hop_limit;
+	ah->sp_ah.traffic_class = grh->traffic_class;
+	ah->sp_ah.sl = rdma_ah_get_sl(ah_attr);
+
+	/* Get network type from GID attribute */
+	nw_type = rdma_gid_attr_network_type(sgid_attr);
+	ah->sp_ah.nw_type = bng_re_stack_to_dev_nw_type(nw_type);
+
+	rc = rdma_read_gid_l2_fields(sgid_attr, &ah->sp_ah.vlan_id, NULL);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to read GID L2 fields");
+		return rc;
+	}
+
+	memcpy(ah->sp_ah.dmac, ah_attr->roce.dmac, ETH_ALEN);
+
+	ahs[0] = &ah->sp_ah;
+
+	dev_dbg(&rdev->ibdev.dev, "MPC: %s - sending AH modify(create) for: res:%p, ah:%p\n",
+		__func__, &rdev->bng_res, &ah->sp_ah);
+	rc = bng_sp_fill_and_send_mpc_ah_modify(&rdev->bng_res,
+						ahs, 1, false, block);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to create HW AH");
+		return rc;
+	}
+
+	if (udata) {
+		struct bng_re_ah_resp resp = {};
+
+		resp.ah_id = ah->sp_ah.id;
+		rc = ib_copy_to_udata(udata, &resp,
+				      min(udata->outlen, sizeof(resp)));
+		if (rc) {
+			ibdev_err(&rdev->ibdev, "Failed to copy AH response");
+			goto fail_destroy;
+		}
+	}
+
+	ibdev_dbg(&rdev->ibdev, "AH created with ID: %d", ah->sp_ah.id);
+	return 0;
+
+fail_destroy:
+	bng_sp_fill_and_send_mpc_ah_modify(&rdev->bng_res, ahs, 1, true, block);
+	return rc;
+}
+
+int bng_re_destroy_ah(struct ib_ah *ib_ah, u32 flags)
+{
+	struct bng_re_ah *ah = to_bng_re_ah(ib_ah);
+	struct bng_re_dev *rdev = ah->rdev;
+	bool block = !!(flags & RDMA_DESTROY_AH_SLEEPABLE);
+	struct bng_destroy_ah *pos_ah;
+	struct bng_sp_ah *ahs[1];
+	int rc;
+
+	if (!block) {
+		/* Atomic context: let a worker sleep on the MPC completion. */
+		pos_ah = kzalloc_obj(*pos_ah, GFP_ATOMIC);
+		if (pos_ah) {
+			INIT_WORK(&pos_ah->work, bng_re_posted_destroy_ah);
+			pos_ah->rdev = rdev;
+			memcpy(&pos_ah->sp_ah, &ah->sp_ah, sizeof(pos_ah->sp_ah));
+			queue_work(rdev->dest_ah_wq, &pos_ah->work);
+			return 0;
+		}
+	}
+
+	ahs[0] = &ah->sp_ah;
+	rc = bng_sp_fill_and_send_mpc_ah_modify(&rdev->bng_res, ahs, 1, true, block);
+	if (rc)
+		dev_err_ratelimited(&rdev->ibdev.dev,
+				    "%s id = %d dest_ah failed rc = %d\n",
+				    __func__, ah->sp_ah.id, rc);
+	/*
+	 * The ib_ah is released by the core regardless; returning an error
+	 * would make uverbs destroy the same AH a second time.
+	 */
+	return 0;
+}
+
+int bng_re_query_ah(struct ib_ah *ib_ah, struct rdma_ah_attr *ah_attr)
+{
+	struct bng_re_ah *ah = to_bng_re_ah(ib_ah);
+
+	ah_attr->type = ib_ah->type;
+	ah_attr->ah_flags = IB_AH_GRH;
+	rdma_ah_set_sl(ah_attr, ah->sp_ah.sl);
+	memcpy(ah_attr->roce.dmac, ah->sp_ah.dmac, ETH_ALEN);
+	rdma_ah_set_grh(ah_attr, NULL, ah->sp_ah.flow_label,
+			ah->sp_ah.host_sgid_index,
+			ah->sp_ah.hop_limit, ah->sp_ah.traffic_class);
+	rdma_ah_set_dgid_raw(ah_attr, ah->sp_ah.dgid.data);
+	rdma_ah_set_port_num(ah_attr, 1);
+	rdma_ah_set_static_rate(ah_attr, 0);
 	return 0;
 }

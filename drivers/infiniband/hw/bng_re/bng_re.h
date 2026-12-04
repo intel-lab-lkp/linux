@@ -303,6 +303,7 @@ struct bng_re_dev {
 	struct bng_re_qpc_limit_info	qpc_limit_info;
 	struct bng_re_dpi		dpi_privileged;
 	struct bng_re_hw_stats		stats;
+	struct workqueue_struct		*dest_ah_wq;
 };
 
 #define to_bng_re_dev(ptr, member)	\
