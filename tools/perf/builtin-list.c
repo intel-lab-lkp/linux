@@ -703,6 +703,140 @@ static int list__tui(int argc, const char **argv)
 	return ret;
 }
 
+static int run_export_cpuid_pass(const char *export_dir,
+				 const char *export_cpuid,
+				 const struct pmu_layer_export_opts *opts)
+{
+	int ret = pmu_layer__export_cpuid(export_dir, export_cpuid, opts);
+
+	if (ret == -ENOENT) {
+		pr_err("ERROR: No compiled-in PMU tables matched --export-cpuid '%s'\n",
+		       export_cpuid);
+		return -1;
+	}
+	if (ret < 0) {
+		pr_err("Failed to export PMU tables to '%s': %s\n",
+		       export_dir, strerror(-ret));
+		return -1;
+	}
+	return 0;
+}
+
+static int cmd_list__export_cpuid(const char *export_dir,
+				  const char *export_cpuid,
+				  const char *unit_name,
+				  const char *cputype,
+				  bool deprecated,
+				  int argc, const char **argv)
+{
+	const char *base_pmu_glob = NULL;
+	bool ran_pass = false;
+
+	if (unit_name) {
+		base_pmu_glob = unit_name;
+	} else if (cputype) {
+		const struct perf_pmu *pmu = perf_pmus__pmu_for_pmu_filter(cputype);
+
+		if (pmu)
+			base_pmu_glob = pmu->name;
+		else if (!strcasecmp(cputype, "core"))
+			base_pmu_glob = "cpu_core";
+		else if (!strcasecmp(cputype, "atom"))
+			base_pmu_glob = "cpu_atom";
+		else
+			base_pmu_glob = cputype;
+	}
+
+	if (argc == 0) {
+		struct pmu_layer_export_opts opts = {
+			.pmu_glob = base_pmu_glob,
+			.events = true,
+			.metrics = true,
+			.metricgroups = true,
+			.deprecated = deprecated,
+		};
+
+		return run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+	}
+
+	for (int i = 0; i < argc; i++) {
+		struct pmu_layer_export_opts opts = {
+			.pmu_glob = base_pmu_glob,
+			.deprecated = deprecated,
+		};
+		int ret;
+
+		if (!strcmp(argv[i], "tracepoint") || !strcmp(argv[i], "sdt") ||
+		    !strcmp(argv[i], "pfm")) {
+			continue;
+		} else if (!strcmp(argv[i], "hw") || !strcmp(argv[i], "hardware")) {
+			opts.events = true;
+			opts.event_glob = "legacy hardware";
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else if (!strcmp(argv[i], "sw") || !strcmp(argv[i], "software")) {
+			static const char * const sw_globs[] = { "software", "tool" };
+
+			ret = 0;
+			for (size_t j = 0; j < ARRAY_SIZE(sw_globs) && !ret; j++) {
+				if (base_pmu_glob &&
+				    !strglobmatch(sw_globs[j], base_pmu_glob))
+					continue;
+				opts.pmu_glob = sw_globs[j];
+				opts.events = true;
+				ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+				ran_pass = true;
+			}
+			if (ret)
+				return ret;
+			continue;
+		} else if (!strcmp(argv[i], "cache") || !strcmp(argv[i], "hwcache")) {
+			opts.events = true;
+			opts.event_glob = "legacy cache";
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else if (!strcmp(argv[i], "pmu")) {
+			opts.events = true;
+			opts.exclude_abi = true;
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else if (!strcmp(argv[i], "metric") || !strcmp(argv[i], "metrics")) {
+			opts.metrics = true;
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else if (!strcmp(argv[i], "metricgroup") ||
+			   !strcmp(argv[i], "metricgroups")) {
+			opts.metricgroups = true;
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else if (strchr(argv[i], ':') != NULL) {
+			opts.event_glob = argv[i];
+			opts.metrics = true;
+			opts.metricgroups = true;
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+		} else {
+			char *s = NULL;
+
+			if (asprintf(&s, "*%s*", argv[i]) < 0)
+				return -1;
+			opts.event_glob = s;
+			opts.events = true;
+			opts.metrics = true;
+			opts.metricgroups = true;
+			ret = run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+			free(s);
+		}
+		if (ret)
+			return ret;
+		ran_pass = true;
+	}
+
+	if (!ran_pass) {
+		struct pmu_layer_export_opts opts = {
+			.pmu_glob = base_pmu_glob,
+			.deprecated = deprecated,
+		};
+
+		return run_export_cpuid_pass(export_dir, export_cpuid, &opts);
+	}
+	return 0;
+}
+
 int cmd_list(int argc, const char **argv)
 {
 	int i, ret = 0;
@@ -732,6 +866,7 @@ int cmd_list(int argc, const char **argv)
 	const char *unit_name = NULL;
 	const char *output_path = NULL;
 	const char *export_dir = NULL;
+	const char *export_cpuid = NULL;
 	bool json = false;
 	bool use_tui = false;
 	struct option list_options[] = {
@@ -746,6 +881,8 @@ int cmd_list(int argc, const char **argv)
 		OPT_STRING('o', "output", &output_path, "file", "output file name"),
 		OPT_STRING(0, "export-dir", &export_dir, "dir",
 			   "Export events, metrics, and metricgroups to a sysfs-style directory"),
+		OPT_STRING(0, "export-cpuid", &export_cpuid, "cpuid|arch[/model]|all",
+			   "Export compiled-in PMU tables for CPUID, arch[/model], or 'all'"),
 		OPT_BOOLEAN(0, "deprecated", &default_ps.deprecated,
 			    "Print deprecated events."),
 		OPT_STRING(0, "cputype", &cputype, "cpu type",
@@ -779,9 +916,24 @@ int cmd_list(int argc, const char **argv)
 		pr_err("ERROR: --export-dir cannot be combined with --tui, --json, or --output\n");
 		return -1;
 	}
+	if (export_cpuid && !export_dir) {
+		pr_err("ERROR: --export-cpuid requires --export-dir\n");
+		return -1;
+	}
+	if (export_cpuid && !export_cpuid[0]) {
+		pr_err("ERROR: --export-cpuid requires a CPUID, arch, arch/model, or 'all'\n");
+		return -1;
+	}
 
 	if (use_tui)
 		return list__tui(argc, argv);
+
+	if (export_cpuid) {
+		return cmd_list__export_cpuid(export_dir, export_cpuid,
+					      unit_name, cputype,
+					      default_ps.deprecated,
+					      argc, argv);
+	}
 
 	if (export_dir) {
 		export_ps.root_dir = export_dir;

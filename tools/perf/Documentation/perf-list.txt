@@ -57,8 +57,18 @@ Output in JSON format.
 	(`<dir>/<pmu>/metrics/`), and metricgroup descriptions
 	(`<dir>/metricgroups/`) into a sysfs-style directory tree suitable for
 	layering via `pmu-events.dir` in linkperf:perf-config[1], for example
-	`perf list --export-dir ~/.perf-events metric metricgroup`. See
-	<<EXPORTING_EVENTS, EXPORTING AND OVERLAYING EVENTS>>.
+	`perf list --export-dir ~/.perf-events metric metricgroup`. By default
+	only the current system's active PMUs are exported; combine with
+	`--export-cpuid` to export compiled-in tables for other CPUs or
+	architectures. See <<EXPORTING_EVENTS, EXPORTING AND OVERLAYING EVENTS>>.
+
+--export-cpuid=::
+	When combined with `--export-dir`, export compiled-in PMU event and
+	metric tables matching a CPUID (for example `GenuineIntel-6-8F-8` or
+	`0x00000000410fd490`), architecture (`x86`, `arm64`, `riscv`), model
+	path or glob (`x86/skylake`, `arm64/arm/neoverse-n2-v2`, `amdzen*`), or
+	`all` into `<dir>/models/<arch>/<model>/` with relative POSIX symlinks
+	under `<dir>/cpus/<cpuid>` and `<dir>/sys/<id>`.
 
 --tui::
 Rather than printing the events, interactively browse the PMUs, events and
@@ -386,10 +396,13 @@ extended in place, and layered back over the inbuilt tables and sysfs via
   perf config pmu-events.dir=~/.perf-events
   perf list sw
 
-Architecture JSON definitions from the kernel source tree can also be exported
-directly into a self-contained directory tree (with literal 'cpus/<cpuid>' and
-'sys/<id>' symlinks and no 'mapfile.csv') using 'jevents.py --output-dir':
+Compiled-in tables for other CPUIDs, models, or architectures can also be
+exported directly from the 'perf' binary using '--export-cpuid' (for example,
+to inspect or migrate a metric from one architecture or model to another), or
+exported from unbuilt kernel source JSON trees using 'jevents.py --output-dir':
 
+  perf list --export-dir /tmp/skl --export-cpuid x86/skylake metric
+  perf list --export-dir /opt/pmu-events --export-cpuid all
   python3 tools/perf/pmu-events/jevents.py --output-dir /opt/pmu-events x86 all
   perf config pmu-events.dir=~/.perf-events:/opt/pmu-events
 

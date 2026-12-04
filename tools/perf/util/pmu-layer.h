@@ -440,6 +440,26 @@ const char *pmu_layer__describe_metricgroup(struct perf_pmu *pmu,
 					    const char *group);
 
 /**
+ * struct pmu_layer_export_opts - Filter options for pmu_layer__export_cpuid().
+ */
+struct pmu_layer_export_opts {
+	/** @pmu_glob: Optional PMU name filter glob (NULL matches all PMUs). */
+	const char *pmu_glob;
+	/** @event_glob: Optional event/metric/metricgroup name filter glob. */
+	const char *event_glob;
+	/** @events: True to export PMU events. */
+	bool events;
+	/** @metrics: True to export PMU metrics. */
+	bool metrics;
+	/** @metricgroups: True to export metricgroup descriptions. */
+	bool metricgroups;
+	/** @deprecated: True to include deprecated events. */
+	bool deprecated;
+	/** @exclude_abi: True to skip software ABI PMU events (for 'perf list pmu'). */
+	bool exclude_abi;
+};
+
+/**
  * pmu_layer__mkdir_p - Recursively create a directory and any missing parents.
  * @path: Directory path to create.
  *
@@ -489,5 +509,18 @@ int pmu_layer__export_metric(const char *root_dir, const char *eff_pmu,
 			     const char *desc, const char *long_desc,
 			     const char *expr, const char *threshold,
 			     const char *unit);
+
+/**
+ * pmu_layer__export_cpuid - Export compiled-in CPU/sys models into an overlay tree.
+ * @root_dir: Destination root directory for models/, cpus/, and sys/ output.
+ * @selector: Literal CPUID, system PMU identifier, architecture, "<arch>/<model>"
+ *            glob, or "all".
+ * @opts: Export filter options controlling which items are written.
+ *
+ * Return: 0 on success, -ENOENT if @selector matches no compiled-in table,
+ * or another negative errno on I/O or allocation error.
+ */
+int pmu_layer__export_cpuid(const char *root_dir, const char *selector,
+			    const struct pmu_layer_export_opts *opts);
 
 #endif /* __PMU_LAYER_H */
