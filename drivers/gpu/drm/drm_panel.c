@@ -581,17 +581,20 @@ void drm_panel_prepare(struct drm_panel *panel)
 	if (!panel)
 		return;
 
-	if (panel->prepared) {
-		dev_warn(panel->dev, "Skipping prepare of already prepared panel\n");
-		return;
-	}
-
 	mutex_lock(&panel->follower_lock);
 
+	if (panel->prepared) {
+		dev_warn(panel->dev, "Skipping prepare of already prepared panel\n");
+		goto exit;
+	}
+
+	panel->prepare_failed = false;
 	if (panel->funcs && panel->funcs->prepare) {
 		ret = panel->funcs->prepare(panel);
-		if (ret < 0)
+		if (ret < 0) {
+			panel->prepare_failed = true;
 			goto exit;
+		}
 	}
 	panel->prepared = true;
 
@@ -627,6 +630,18 @@ void drm_panel_unprepare(struct drm_panel *panel)
 	if (!panel)
 		return;
 
+	mutex_lock(&panel->follower_lock);
+
+	/*
+	 * A failed prepare() returned before the panel callbacks and the
+	 * followers ran, so there is nothing to undo here. Drop the failure
+	 * so that the check below does not report it as a driver bug.
+	 */
+	if (panel->prepare_failed) {
+		panel->prepare_failed = false;
+		goto exit;
+	}
+
 	/*
 	 * If you are seeing the warning below it likely means one of two things:
 	 * - Your panel driver incorrectly calls drm_panel_unprepare() in its
@@ -638,10 +653,8 @@ void drm_panel_unprepare(struct drm_panel *panel)
 	 */
 	if (!panel->prepared) {
 		dev_warn(panel->dev, "Skipping unprepare of already unprepared panel\n");
-		return;
+		goto exit;
 	}
-
-	mutex_lock(&panel->follower_lock);
 
 	list_for_each_entry(follower, &panel->followers, list) {
 		if (!follower->funcs->panel_unpreparing)
@@ -683,12 +696,17 @@ void drm_panel_enable(struct drm_panel *panel)
 	if (!panel)
 		return;
 
+	mutex_lock(&panel->follower_lock);
+
 	if (panel->enabled) {
 		dev_warn(panel->dev, "Skipping enable of already enabled panel\n");
-		return;
+		goto exit;
 	}
 
-	mutex_lock(&panel->follower_lock);
+	if (panel->prepare_failed) {
+		dev_warn(panel->dev, "Skipping enable of panel that failed to prepare\n");
+		goto exit;
+	}
 
 	if (panel->funcs && panel->funcs->enable) {
 		ret = panel->funcs->enable(panel);
@@ -733,6 +751,8 @@ void drm_panel_disable(struct drm_panel *panel)
 	if (!panel)
 		return;
 
+	mutex_lock(&panel->follower_lock);
+
 	/*
 	 * If you are seeing the warning below it likely means one of two things:
 	 * - Your panel driver incorrectly calls drm_panel_disable() in its
@@ -743,11 +763,14 @@ void drm_panel_disable(struct drm_panel *panel)
 	 *   figure out how to reverse the order of the shutdown() callbacks.
 	 */
 	if (!panel->enabled) {
-		dev_warn(panel->dev, "Skipping disable of already disabled panel\n");
-		return;
+		/*
+		 * A failed prepare() is an expected reason for getting here,
+		 * so only the warning is dropped.
+		 */
+		if (!panel->prepare_failed)
+			dev_warn(panel->dev, "Skipping disable of already disabled panel\n");
+		goto exit;
 	}
-
-	mutex_lock(&panel->follower_lock);
 
 	list_for_each_entry(follower, &panel->followers, list) {
 		if (!follower->funcs->panel_disabling)
