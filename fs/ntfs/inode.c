@@ -999,8 +999,10 @@ skip_attr_list_load:
 		unsigned int mode;
 
 		err = ntfs_parse_reparse(ni, &mode);
-		if (err)
+		if (err) {
+			vol_err = false;
 			goto unm_err_out;
+		}
 		if (mode)
 			vi->i_mode |= mode;
 		else {
