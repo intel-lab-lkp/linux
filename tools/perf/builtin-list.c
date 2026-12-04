@@ -232,7 +232,7 @@ static void default_print_metric(void *ps,
 				fprintf(fp, "%s ", group);
 			} else {
 				const char *gdesc = print_state->desc
-					? describe_metricgroup(group)
+					? perf_pmus__describe_metricgroup(group)
 					: NULL;
 				const char *print_colon = "";
 

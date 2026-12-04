@@ -128,6 +128,7 @@ struct metric {
 	 */
 	struct expr_parse_ctx *pctx;
 	const char *pmu;
+	struct perf_pmu *source_pmu;
 	/** The name of the metric such as "IPC". */
 	const char *metric_name;
 	/** Modifier on the metric such as "u" or NULL for none. */
@@ -219,6 +220,7 @@ static void metric__free(struct metric *m)
 }
 
 static struct metric *metric__new(const struct pmu_metric *pm,
+				  struct perf_pmu *source_pmu,
 				  const char *modifier,
 				  bool metric_no_group,
 				  bool metric_no_threshold,
@@ -237,7 +239,9 @@ static struct metric *metric__new(const struct pmu_metric *pm,
 	if (!m->pctx)
 		goto out_err;
 
-	m->pmu = pm->pmu ?: "cpu";
+	m->pmu = (source_pmu && source_pmu->is_core && (!pm->pmu || !pm->pmu[0]))
+		? "default_core" : (pm->pmu ?: "cpu");
+	m->source_pmu = source_pmu;
 	m->metric_name = pm->metric_name;
 	m->default_metricgroup_name = pm->default_metricgroup_name ?: "";
 	m->modifier = NULL;
@@ -281,6 +285,16 @@ static bool contains_metric_id(struct evsel **metric_events, int num_events,
 	return false;
 }
 
+static bool is_core_pmu_name(const char *pmu)
+{
+	struct perf_pmu *perf_pmu;
+
+	if (is_pmu_core(pmu))
+		return true;
+	perf_pmu = perf_pmus__find(pmu);
+	return perf_pmu && perf_pmu->is_core;
+}
+
 /**
  * setup_metric_events - Find a group of events in metric_evlist that correspond
  *                       to the IDs from a parsed metric expression.
@@ -298,7 +312,7 @@ static int setup_metric_events(const char *pmu, struct hashmap *ids,
 	struct evsel *ev;
 	size_t ids_size, matched_events, i;
 	bool all_pmus = !strcmp(pmu, "all") || !strcmp(pmu, "default_core") ||
-			perf_pmus__num_core_pmus() == 1 || !is_pmu_core(pmu);
+			perf_pmus__num_core_pmus() == 1 || !is_core_pmu_name(pmu);
 
 	*out_metric_events = NULL;
 	ids_size = hashmap__size(ids);
@@ -359,6 +373,10 @@ static int setup_metric_events(const char *pmu, struct hashmap *ids,
 		 */
 		metric_id = evsel__metric_id(ev);
 		evlist__for_each_entry_continue(metric_evlist, ev) {
+			/* Don't match events for the wrong hybrid PMU. */
+			if (!all_pmus && ev->pmu && evsel__is_hybrid(ev) &&
+			    strcmp(ev->pmu->name, pmu))
+				continue;
 			if (!strcmp(evsel__metric_id(ev), metric_id))
 				ev->metric_leader = metric_events[i];
 		}
@@ -386,18 +404,32 @@ static bool match_metric_or_groups(const char *metric_or_groups, const char *sou
 	return m && match_metric_or_groups(m + 1, sought);
 }
 
-static bool match_pm_metric_or_groups(const struct pmu_metric *pm, const char *pmu,
+static bool match_pm_metric_or_groups(const struct pmu_metric *pm,
+				      struct perf_pmu *source_pmu,
+				      const char *pmu,
 				      const char *metric_or_groups)
 {
 	const char *pm_pmu = pm->pmu ?: "cpu";
 	struct perf_pmu *perf_pmu = NULL;
 
-	if (pm->pmu)
-		perf_pmu = perf_pmus__find(pm->pmu);
+	if (strcmp(pmu, "all")) {
+		if (source_pmu) {
+			if (!perf_pmu__name_wildcard_match(source_pmu, pmu) &&
+			    !perf_pmu__wildcard_match(source_pmu, pmu))
+				return false;
+		} else if (!strcmp(pm_pmu, "default_core") && is_core_pmu_name(pmu)) {
+			/* default_core matches any core PMU filter. */
+		} else {
+			if (pm->pmu)
+				perf_pmu = perf_pmus__find(pm->pmu);
 
-	if (strcmp(pmu, "all") && strcmp(pm_pmu, pmu) &&
-	   (perf_pmu && !perf_pmu__name_wildcard_match(perf_pmu, pmu)))
-		return false;
+			if (strcmp(pm_pmu, pmu) &&
+			    (!perf_pmu ||
+			     (!perf_pmu__name_wildcard_match(perf_pmu, pmu) &&
+			      !perf_pmu__wildcard_match(perf_pmu, pmu))))
+				return false;
+		}
+	}
 
 	return match_metric_or_groups(pm->metric_group, metric_or_groups) ||
 	       match_metric_or_groups(pm->metric_name, metric_or_groups);
@@ -434,6 +466,9 @@ int metricgroup__for_each_metric(const struct pmu_metrics_table *table, pmu_metr
 		table,
 		pmu_metrics_table__default(),
 	};
+
+	if (!table)
+		return perf_pmus__for_each_metric(fn, data);
 
 	for (size_t i = 0; i < ARRAY_SIZE(tables); i++) {
 		int ret;
@@ -696,6 +731,7 @@ struct metricgroup_add_iter_data {
 
 static int add_metric(struct list_head *metric_list,
 		      const struct pmu_metric *pm,
+		      struct perf_pmu *source_pmu,
 		      const char *modifier,
 		      bool metric_no_group,
 		      bool metric_no_threshold,
@@ -720,11 +756,13 @@ static int metricgroup__find_metric_callback(const struct pmu_metric *pm,
  * resolve_metric - Locate metrics within the root metric and recursively add
  *                    references to them.
  * @metric_list: The list the metric is added to.
- * @pmu: The PMU name to resolve metrics on, or "all" for all PMUs.
+ * @pm_pmu: The PMU name pattern to resolve metrics on when @pmu is NULL.
+ * @pmu: Originating PMU struct when known, or target PMU for @fake_pmu.
  * @modifier: if non-null event modifiers like "u".
  * @metric_no_group: Should events written to events be grouped "{}" or
  *                   global. Grouping is the default but due to multiplexing the
  *                   user may override.
+ * @metric_no_threshold: Should threshold expressions be ignored?
  * @user_requested_cpu_list: Command line specified CPUs to record on.
  * @system_wide: Are events for all processes recorded.
  * @fake_pmu: Are PMUs and events being faked for testing?
@@ -737,6 +775,7 @@ static int metricgroup__find_metric_callback(const struct pmu_metric *pm,
  *       architecture perf is running upon.
  */
 static int resolve_metric(struct list_head *metric_list,
+			  const char *pm_pmu,
 			  struct perf_pmu *pmu,
 			  const char *modifier,
 			  bool metric_no_group,
@@ -767,10 +806,18 @@ static int resolve_metric(struct list_head *metric_list,
 	 */
 	hashmap__for_each_entry(root_metric->pctx->ids, cur, bkt) {
 		struct pmu_metric pm;
+		bool found;
 
-		if (pmu_metrics_table__find_metric(table, pmu, cur->pkey,
-						   metricgroup__find_metric_callback,
-						   &pm) != PMU_METRICS__NOT_FOUND) {
+		if (fake_pmu && table) {
+			found = pmu_metrics_table__find_metric(table, pmu, cur->pkey,
+							       metricgroup__find_metric_callback,
+							       &pm) != PMU_METRICS__NOT_FOUND;
+		} else {
+			found = pmu ? perf_pmu__find_metric(pmu, cur->pkey, &pm)
+				    : perf_pmus__find_metric_pmu(pm_pmu, cur->pkey, &pm);
+		}
+
+		if (found) {
 			pending = realloc(pending,
 					(pending_cnt + 1) * sizeof(struct to_resolve));
 			if (!pending)
@@ -791,8 +838,9 @@ static int resolve_metric(struct list_head *metric_list,
 	 * context.
 	 */
 	for (i = 0; i < pending_cnt; i++) {
-		ret = add_metric(metric_list, &pending[i].pm, modifier, metric_no_group,
-				 metric_no_threshold, user_requested_cpu_list, system_wide,
+		ret = add_metric(metric_list, &pending[i].pm, pmu, modifier,
+				 metric_no_group, metric_no_threshold,
+				 user_requested_cpu_list, system_wide,
 				 fake_pmu, root_metric, visited, table);
 		if (ret)
 			break;
@@ -806,6 +854,7 @@ static int resolve_metric(struct list_head *metric_list,
  * __add_metric - Add a metric to metric_list.
  * @metric_list: The list the metric is added to.
  * @pm: The pmu_metric containing the metric to be added.
+ * @source_pmu: Originating PMU struct when known, or NULL.
  * @modifier: if non-null event modifiers like "u".
  * @metric_no_group: Should events written to events be grouped "{}" or
  *                   global. Grouping is the default but due to multiplexing the
@@ -825,6 +874,7 @@ static int resolve_metric(struct list_head *metric_list,
  */
 static int __add_metric(struct list_head *metric_list,
 			const struct pmu_metric *pm,
+			struct perf_pmu *source_pmu,
 			const char *modifier,
 			bool metric_no_group,
 			bool metric_no_threshold,
@@ -857,8 +907,10 @@ static int __add_metric(struct list_head *metric_list,
 		 * This metric is the root of a tree and may reference other
 		 * metrics that are added recursively.
 		 */
-		root_metric = metric__new(pm, modifier, metric_no_group, metric_no_threshold,
-					  runtime, user_requested_cpu_list, system_wide, fake_pmu);
+		root_metric = metric__new(pm, source_pmu, modifier,
+					  metric_no_group, metric_no_threshold,
+					  runtime, user_requested_cpu_list,
+					  system_wide, fake_pmu);
 		if (!root_metric)
 			return -ENOMEM;
 
@@ -922,14 +974,17 @@ static int __add_metric(struct list_head *metric_list,
 
 	if (!ret) {
 		/* Resolve referenced metrics. */
-		struct perf_pmu *pmu;
+		const char *pm_pmu = (pm->pmu && pm->pmu[0]) ? pm->pmu : "default_core";
+		struct perf_pmu *pmu = source_pmu;
 
-		if (pm->pmu && pm->pmu[0] != '\0')
-			pmu = perf_pmus__find(pm->pmu);
-		else
-			pmu = perf_pmus__scan_core(/*pmu=*/ NULL);
+		if (!pmu && fake_pmu && table) {
+			if (pm->pmu && pm->pmu[0] != '\0')
+				pmu = perf_pmus__find(pm->pmu);
+			else
+				pmu = perf_pmus__scan_core(/*pmu=*/NULL);
+		}
 
-		ret = resolve_metric(metric_list, pmu, modifier, metric_no_group,
+		ret = resolve_metric(metric_list, pm_pmu, pmu, modifier, metric_no_group,
 				     metric_no_threshold, user_requested_cpu_list,
 				     system_wide, fake_pmu, root_metric, &visited_node,
 				     table);
@@ -946,6 +1001,7 @@ static int __add_metric(struct list_head *metric_list,
 
 static int add_metric(struct list_head *metric_list,
 		      const struct pmu_metric *pm,
+		      struct perf_pmu *source_pmu,
 		      const char *modifier,
 		      bool metric_no_group,
 		      bool metric_no_threshold,
@@ -961,9 +1017,10 @@ static int add_metric(struct list_head *metric_list,
 	pr_debug("metric expr %s for %s\n", pm->metric_expr, pm->metric_name);
 
 	if (!strstr(pm->metric_expr, "?")) {
-		ret = __add_metric(metric_list, pm, modifier, metric_no_group,
-				   metric_no_threshold, 0, user_requested_cpu_list,
-				   system_wide, fake_pmu, root_metric, visited, table);
+		ret = __add_metric(metric_list, pm, source_pmu, modifier,
+				   metric_no_group, metric_no_threshold, 0,
+				   user_requested_cpu_list, system_wide,
+				   fake_pmu, root_metric, visited, table);
 	} else {
 		int j, count;
 
@@ -975,9 +1032,10 @@ static int add_metric(struct list_head *metric_list,
 		 */
 
 		for (j = 0; j < count && !ret; j++)
-			ret = __add_metric(metric_list, pm, modifier, metric_no_group,
-					   metric_no_threshold, j, user_requested_cpu_list,
-					   system_wide, fake_pmu, root_metric, visited, table);
+			ret = __add_metric(metric_list, pm, source_pmu, modifier,
+					   metric_no_group, metric_no_threshold, j,
+					   user_requested_cpu_list, system_wide,
+					   fake_pmu, root_metric, visited, table);
 	}
 
 	return ret;
@@ -1042,24 +1100,139 @@ struct metricgroup__add_metric_data {
 	bool has_match;
 };
 
-static int metricgroup__add_metric_callback(const struct pmu_metric *pm,
-					    const struct pmu_metrics_table *table,
-					    void *vdata)
+static size_t metric_refs_count(const struct metric_ref *refs)
+{
+	size_t n = 0;
+
+	if (!refs)
+		return 0;
+	while (refs[n].metric_name)
+		n++;
+	return n;
+}
+
+static bool metric__same_definition(const struct metric *a, const struct metric *b)
+{
+	size_t na, nb;
+
+	if (strcmp(a->metric_name ?: "", b->metric_name ?: "") ||
+	    strcmp(a->modifier ?: "", b->modifier ?: "") ||
+	    strcmp(a->metric_expr ?: "", b->metric_expr ?: "") ||
+	    strcmp(a->metric_threshold ?: "", b->metric_threshold ?: "") ||
+	    a->pctx->sctx.runtime != b->pctx->sctx.runtime)
+		return false;
+
+	na = metric_refs_count(a->metric_refs);
+	nb = metric_refs_count(b->metric_refs);
+	if (na != nb)
+		return false;
+
+	for (size_t i = 0; i < na; i++) {
+		bool found = false;
+
+		for (size_t j = 0; j < nb; j++) {
+			if (!strcmp(a->metric_refs[i].metric_name,
+				    b->metric_refs[j].metric_name) &&
+			    !strcmp(a->metric_refs[i].metric_expr ?: "",
+				    b->metric_refs[j].metric_expr ?: "")) {
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			return false;
+	}
+	return true;
+}
+
+static void metricgroup__dedup_and_pin_metrics(struct list_head *list)
+{
+	struct metric *m, *other, *tmp;
+	int total_core_pmus = perf_pmus__num_core_pmus();
+
+	if (total_core_pmus > 1) {
+		list_for_each_entry(m, list, nd) {
+			size_t core_matches = 0;
+			bool uniform = true;
+
+			if (!m->source_pmu || !m->source_pmu->is_core ||
+			    strcmp(m->pmu, "default_core") != 0)
+				continue;
+
+			list_for_each_entry(other, list, nd) {
+				if (!other->source_pmu || !other->source_pmu->is_core ||
+				    strcmp(other->pmu, "default_core") != 0)
+					continue;
+				if (strcmp(m->metric_name ?: "", other->metric_name ?: "") ||
+				    strcmp(m->modifier ?: "", other->modifier ?: "") ||
+				    m->pctx->sctx.runtime != other->pctx->sctx.runtime)
+					continue;
+				core_matches++;
+				if (!metric__same_definition(m, other))
+					uniform = false;
+			}
+			if (!uniform || core_matches < (size_t)total_core_pmus) {
+				list_for_each_entry(other, list, nd) {
+					if (!other->source_pmu ||
+					    !other->source_pmu->is_core ||
+					    strcmp(other->pmu, "default_core") != 0)
+						continue;
+					if (strcmp(m->metric_name ?: "",
+						   other->metric_name ?: "") ||
+					    strcmp(m->modifier ?: "",
+						   other->modifier ?: "") ||
+					    m->pctx->sctx.runtime !=
+						    other->pctx->sctx.runtime)
+						continue;
+					other->pmu = other->source_pmu->name;
+				}
+			}
+		}
+	}
+
+	list_for_each_entry_safe(m, tmp, list, nd) {
+		list_for_each_entry(other, list, nd) {
+			if (other == m)
+				break;
+			if (!strcmp(other->pmu ?: "", m->pmu ?: "") &&
+			    metric__same_definition(other, m)) {
+				list_del_init(&m->nd);
+				metric__free(m);
+				break;
+			}
+		}
+	}
+}
+
+static int metricgroup__add_pmu_metric_callback(struct perf_pmu *pmu,
+						const struct pmu_metric *pm,
+						const struct pmu_metrics_table *table,
+						void *vdata)
 {
 	struct metricgroup__add_metric_data *data = vdata;
 	int ret = 0;
 
-	if (pm->metric_expr && match_pm_metric_or_groups(pm, data->pmu, data->metric_name)) {
+	if (pm->metric_expr &&
+	    match_pm_metric_or_groups(pm, pmu, data->pmu, data->metric_name)) {
 		bool metric_no_group = data->metric_no_group ||
 			match_metric_or_groups(pm->metricgroup_no_group, data->metric_name);
 
 		data->has_match = true;
-		ret = add_metric(data->list, pm, data->modifier, metric_no_group,
-				 data->metric_no_threshold, data->user_requested_cpu_list,
-				data->system_wide, data->fake_pmu, /*root_metric=*/NULL,
+		ret = add_metric(data->list, pm, pmu, data->modifier,
+				 metric_no_group, data->metric_no_threshold,
+				 data->user_requested_cpu_list,
+				 data->system_wide, data->fake_pmu,
+				 /*root_metric=*/NULL,
 				 /*visited_metrics=*/NULL, table);
 	}
 	return ret;
+}
+
+static int metricgroup__add_metric_callback(const struct pmu_metric *pm,
+					    const struct pmu_metrics_table *table,
+					    void *vdata)
+{
+	return metricgroup__add_pmu_metric_callback(/*pmu=*/NULL, pm, table, vdata);
 }
 
 /**
@@ -1105,7 +1278,16 @@ static int metricgroup__add_metric(const char *pmu, const char *metric_name, con
 	 * Iterate over all metrics seeing if metric matches either the
 	 * name or group. When it does add the metric to the list.
 	 */
-	ret = metricgroup__for_each_metric(table, metricgroup__add_metric_callback, &data);
+	if (!table) {
+		ret = perf_pmus__for_each_pmu_metric(metricgroup__add_pmu_metric_callback,
+						     &data);
+		if (!ret)
+			metricgroup__dedup_and_pin_metrics(&list);
+	} else {
+		ret = metricgroup__for_each_metric(table,
+						   metricgroup__add_metric_callback,
+						   &data);
+	}
 	if (!ret && !data.has_match)
 		ret = -ENOENT;
 
@@ -1219,14 +1401,68 @@ static void find_tool_events(const struct list_head *metric_list,
 	}
 }
 
+static bool metric__has_unqualified_id(const struct metric *m)
+{
+	struct hashmap_entry *cur;
+	size_t bkt;
+
+	hashmap__for_each_entry(m->pctx->ids, cur, bkt) {
+		const char *id = cur->pkey;
+
+		if (tool_pmu__str_to_event(id) == TOOL_PMU__EVENT_NONE &&
+		    !strchr(id, '@'))
+			return true;
+	}
+	return false;
+}
+
+static bool pmu_filter_allows_other_core_pmu(const char *pmu_filter,
+					     const char *target_pmu)
+{
+	struct perf_pmu *core_pmu = NULL;
+
+	while ((core_pmu = perf_pmus__scan_core(core_pmu)) != NULL) {
+		if (perf_pmu__name_wildcard_match(core_pmu, target_pmu))
+			continue;
+		if (!pmu_filter || !strcmp(pmu_filter, "all") ||
+		    perf_pmu__wildcard_match(core_pmu, pmu_filter) ||
+		    perf_pmu__name_wildcard_match(core_pmu, pmu_filter))
+			return true;
+	}
+	return false;
+}
+
+static bool metric__needs_per_pmu_evlist(const struct metric *m,
+					 const char *pmu,
+					 bool fake_pmu)
+{
+	if (fake_pmu || !m->pmu || !strcmp(m->pmu, "all") ||
+	    !strcmp(m->pmu, "default_core") || !is_core_pmu_name(m->pmu))
+		return false;
+
+	return pmu_filter_allows_other_core_pmu(pmu, m->pmu) &&
+	       metric__has_unqualified_id(m);
+}
+
+static bool metric__can_use_combined_evlist(const struct metric *m,
+					    const char *pmu,
+					    bool fake_pmu)
+{
+	return !m->group_events && !m->modifier &&
+	       !metric__needs_per_pmu_evlist(m, pmu, fake_pmu);
+}
+
 /**
  * build_combined_expr_ctx - Make an expr_parse_ctx with all !group_events
  *                           metric IDs, as the IDs are held in a set,
  *                           duplicates will be removed.
  * @metric_list: List to take metrics from.
+ * @pmu: Top-level PMU filter, or "all".
+ * @fake_pmu: Are PMUs and events being faked for testing?
  * @combined: Out argument for result.
  */
 static int build_combined_expr_ctx(const struct list_head *metric_list,
+				   const char *pmu, bool fake_pmu,
 				   struct expr_parse_ctx **combined)
 {
 	struct hashmap_entry *cur;
@@ -1240,7 +1476,7 @@ static int build_combined_expr_ctx(const struct list_head *metric_list,
 		return -ENOMEM;
 
 	list_for_each_entry(m, metric_list, nd) {
-		if (!m->group_events && !m->modifier) {
+		if (metric__can_use_combined_evlist(m, pmu, fake_pmu)) {
 			hashmap__for_each_entry(m->pctx->ids, cur, bkt) {
 				dup = strdup(cur->pkey);
 				if (!dup) {
@@ -1430,7 +1666,8 @@ static int parse_groups(struct evlist *perf_evlist,
 
 		find_tool_events(&metric_list, tool_events);
 
-		ret = build_combined_expr_ctx(&metric_list, &combined);
+		ret = build_combined_expr_ctx(&metric_list, pmu, fake_pmu,
+					      &combined);
 
 		if (!ret && combined && hashmap__size(combined->ids)) {
 			ret = parse_ids(metric_no_merge, fake_pmu, combined,
@@ -1458,7 +1695,8 @@ static int parse_groups(struct evlist *perf_evlist,
 		struct metric *n;
 		struct metric_expr *expr;
 
-		if (combined_evlist && !m->group_events) {
+		if (combined_evlist &&
+		    metric__can_use_combined_evlist(m, pmu, fake_pmu)) {
 			metric_evlist = combined_evlist;
 		} else if (!metric_no_merge) {
 			/*
@@ -1493,10 +1731,23 @@ static int parse_groups(struct evlist *perf_evlist,
 			}
 		}
 		if (!metric_evlist) {
+			const char *m_filter_pmu =
+				(pmu && strcmp(pmu, "all") != 0) ? pmu : NULL;
+			bool m_cputype_filter = cputype_filter;
+
+			if (!fake_pmu && m->pmu &&
+			    strcmp(m->pmu, "all") != 0 &&
+			    strcmp(m->pmu, "default_core") != 0 &&
+			    is_core_pmu_name(m->pmu) &&
+			    pmu_filter_allows_other_core_pmu(pmu, m->pmu)) {
+				if (!m_filter_pmu)
+					m_cputype_filter = true;
+				m_filter_pmu = m->pmu;
+			}
+
 			ret = parse_ids(metric_no_merge, fake_pmu, m->pctx, m->modifier,
 					m->group_events, tool_events, &m->evlist,
-					(pmu && strcmp(pmu, "all") == 0) ? NULL : pmu,
-					cputype_filter);
+					m_filter_pmu, m_cputype_filter);
 			if (ret)
 				goto out;
 
@@ -1589,14 +1840,12 @@ int metricgroup__parse_groups(struct evlist *perf_evlist,
 			      bool system_wide,
 			      bool hardware_aware_grouping)
 {
-	const struct pmu_metrics_table *table = pmu_metrics_table__find();
-
 	if (hardware_aware_grouping)
 		pr_debug("Use hardware aware grouping instead of traditional metric grouping method\n");
 
 	return parse_groups(perf_evlist, pmu, cputype_filter, str, metric_no_group, metric_no_merge,
 			    metric_no_threshold, user_requested_cpu_list, system_wide,
-			    /*fake_pmu=*/false, table);
+			    /*fake_pmu=*/false, /*table=*/NULL);
 }
 
 int metricgroup__parse_groups_test(struct evlist *evlist,
@@ -1617,28 +1866,30 @@ struct metricgroup__has_metric_data {
 	const char *pmu;
 	const char *metric_or_groups;
 };
-static int metricgroup__has_metric_or_groups_callback(const struct pmu_metric *pm,
-						      const struct pmu_metrics_table *table
-							__maybe_unused,
-						      void *vdata)
+static int metricgroup__has_pmu_metric_or_groups_callback(struct perf_pmu *pmu,
+							  const struct pmu_metric *pm,
+							  const struct pmu_metrics_table *table
+								__maybe_unused,
+							  void *vdata)
 {
 	struct metricgroup__has_metric_data *data = vdata;
 
-	return match_pm_metric_or_groups(pm, data->pmu, data->metric_or_groups) ? 1 : 0;
+	if (!pm->metric_expr)
+		return 0;
+
+	return match_pm_metric_or_groups(pm, pmu, data->pmu,
+					 data->metric_or_groups) ? 1 : 0;
 }
 
 bool metricgroup__has_metric_or_groups(const char *pmu, const char *metric_or_groups)
 {
-	const struct pmu_metrics_table *table = pmu_metrics_table__find();
 	struct metricgroup__has_metric_data data = {
 		.pmu = pmu,
 		.metric_or_groups = metric_or_groups,
 	};
 
-	return metricgroup__for_each_metric(table,
-					    metricgroup__has_metric_or_groups_callback,
-					    &data)
-		? true : false;
+	return perf_pmus__for_each_pmu_metric(metricgroup__has_pmu_metric_or_groups_callback,
+					      &data) > 0;
 }
 
 static int metricgroup__topdown_max_level_callback(const struct pmu_metric *pm,
@@ -1662,13 +1913,9 @@ static int metricgroup__topdown_max_level_callback(const struct pmu_metric *pm,
 unsigned int metricgroups__topdown_max_level(void)
 {
 	unsigned int max_level = 0;
-	const struct pmu_metrics_table *table = pmu_metrics_table__find();
 
-	if (!table)
-		return false;
-
-	pmu_metrics_table__for_each_metric(table, metricgroup__topdown_max_level_callback,
-					  &max_level);
+	perf_pmus__for_each_metric(metricgroup__topdown_max_level_callback,
+				   &max_level);
 	return max_level;
 }
 

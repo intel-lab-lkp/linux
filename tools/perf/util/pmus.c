@@ -7,7 +7,9 @@
 #include <subcmd/pager.h>
 #include <sys/types.h>
 #include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -15,6 +17,7 @@
 #include "debug.h"
 #include "drm_pmu.h"
 #include "evsel.h"
+#include "hashmap.h"
 #include "pmus.h"
 #include "pmu.h"
 #include "pmu-layer.h"
@@ -23,6 +26,7 @@
 #include "print-events.h"
 #include "strbuf.h"
 #include "string2.h"
+#include "strlist.h"
 
 /*
  * core_pmus:  A PMU belongs to core_pmus if it's name is "cpu" or it's sysfs
@@ -61,6 +65,7 @@ enum perf_tool_pmu_type {
 					PERF_TOOL_PMU_TYPE_DRM_MASK)
 };
 static unsigned int read_pmu_types;
+static int core_pmus_count;
 
 static void pmu_read_sysfs(unsigned int to_read_pmus);
 
@@ -148,6 +153,7 @@ void perf_pmus__destroy(void)
 		perf_pmu__delete(pmu);
 	}
 	read_pmu_types = 0;
+	core_pmus_count = 0;
 	pmu_layers__exit();
 }
 
@@ -514,6 +520,31 @@ static struct perf_pmu *perf_pmus__scan_skip_duplicates(struct perf_pmu *pmu)
 	return NULL;
 }
 
+struct perf_pmu *perf_pmus__scan_for_metrics(struct perf_pmu *pmu)
+{
+	bool use_core_pmus = !pmu || pmu->is_core;
+
+	if (!pmu) {
+		const unsigned int to_read_pmus =
+			PERF_TOOL_PMU_TYPE_PE_CORE_MASK |
+			PERF_TOOL_PMU_TYPE_PE_OTHER_MASK |
+			PERF_TOOL_PMU_TYPE_TOOL_MASK;
+
+		pmu_read_sysfs(to_read_pmus);
+		pmu = list_prepare_entry(pmu, &core_pmus, list);
+	}
+	if (use_core_pmus) {
+		list_for_each_entry_continue(pmu, &core_pmus, list)
+			return pmu;
+
+		pmu = NULL;
+		pmu = list_prepare_entry(pmu, &other_pmus, list);
+	}
+	list_for_each_entry_continue(pmu, &other_pmus, list)
+		return pmu;
+	return NULL;
+}
+
 struct perf_pmu *perf_pmus__scan_for_uncore_id(struct perf_pmu *pmu, const char *compat)
 {
 	if (!pmu) {
@@ -828,17 +859,204 @@ bool perf_pmus__have_event(const char *pname, const char *name)
 	return pmu && perf_pmu__have_event(pmu, name);
 }
 
+bool perf_pmus__find_metric_pmu(const char *pmu_name, const char *name,
+				struct pmu_metric *out)
+{
+	struct perf_pmu *pmu = NULL;
+
+	if (!name || !name[0])
+		return false;
+
+	if (pmu_name && pmu_name[0] && strcmp(pmu_name, "all") != 0) {
+		struct pmu_metric fallback = {};
+		bool have_fallback = false;
+
+		if (!strcmp(pmu_name, "default_core")) {
+			while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
+				struct pmu_metric pm;
+
+				if (!perf_pmu__find_metric(pmu, name, &pm))
+					continue;
+				if (!pm.pmu || !pm.pmu[0] ||
+				    !strcmp(pm.pmu, "default_core")) {
+					if (out)
+						*out = pm;
+					return true;
+				}
+				if (!have_fallback) {
+					fallback = pm;
+					have_fallback = true;
+				}
+			}
+			if (have_fallback && out)
+				*out = fallback;
+			return have_fallback;
+		}
+
+		pmu = perf_pmus__find(pmu_name);
+		if (pmu)
+			return perf_pmu__find_metric(pmu, name, out);
+
+		while ((pmu = perf_pmus__scan_for_metrics(pmu)) != NULL) {
+			struct pmu_metric pm;
+			const char *m_pmu;
+
+			if (!perf_pmu__name_wildcard_match(pmu, pmu_name) &&
+			    !perf_pmu__wildcard_match(pmu, pmu_name))
+				continue;
+			if (!perf_pmu__find_metric(pmu, name, &pm))
+				continue;
+			m_pmu = (pm.pmu && pm.pmu[0]) ? pm.pmu :
+				(pmu->is_core ? "default_core" : pmu->name);
+			if (!strcmp(m_pmu, pmu_name)) {
+				if (out)
+					*out = pm;
+				return true;
+			}
+			if (!have_fallback) {
+				fallback = pm;
+				have_fallback = true;
+			}
+		}
+		if (have_fallback && out)
+			*out = fallback;
+		return have_fallback;
+	}
+
+	while ((pmu = perf_pmus__scan_for_metrics(pmu)) != NULL) {
+		if (perf_pmu__find_metric(pmu, name, out))
+			return true;
+	}
+	return false;
+}
+
+bool perf_pmus__find_metric(const char *name, struct pmu_metric *out)
+{
+	return perf_pmus__find_metric_pmu(NULL, name, out);
+}
+
+struct pmus_pmu_metric_iter_ctx {
+	struct perf_pmu *pmu;
+	pmus_metric_iter_fn fn;
+	void *data;
+};
+
+static int pmus_for_each_pmu_metric_cb(const struct pmu_metric *pm,
+				       const struct pmu_metrics_table *table,
+				       void *vdata)
+{
+	struct pmus_pmu_metric_iter_ctx *ctx = vdata;
+
+	return ctx->fn(ctx->pmu, pm, table, ctx->data);
+}
+
+int perf_pmus__for_each_pmu_metric(pmus_metric_iter_fn fn, void *data)
+{
+	struct pmus_pmu_metric_iter_ctx ctx = {
+		.fn = fn,
+		.data = data,
+	};
+	int ret = 0;
+
+	while ((ctx.pmu = perf_pmus__scan_for_metrics(ctx.pmu)) != NULL) {
+		ret = perf_pmu__for_each_metric(ctx.pmu,
+						pmus_for_each_pmu_metric_cb,
+						&ctx);
+		if (ret)
+			break;
+	}
+	return ret;
+}
+
+struct pmus_metric_iter_adapter_ctx {
+	pmu_metric_iter_fn fn;
+	void *data;
+	struct strlist *seen;
+};
+
+static int pmus_metric_iter_adapter_cb(struct perf_pmu *pmu __maybe_unused,
+				       const struct pmu_metric *pm,
+				       const struct pmu_metrics_table *table,
+				       void *vdata)
+{
+	struct pmus_metric_iter_adapter_ctx *ctx = vdata;
+	char *key = NULL;
+	int ret;
+
+	if (asprintf(&key, "%s\x1f%s\x1f%s\x1f%s",
+		     (pm->pmu && pm->pmu[0]) ? pm->pmu : "default_core",
+		     pm->metric_name ?: "",
+		     pm->metric_expr ?: "",
+		     pm->metric_threshold ?: "") < 0)
+		return -ENOMEM;
+
+	if (strlist__has_entry(ctx->seen, key)) {
+		free(key);
+		return 0;
+	}
+	ret = strlist__add(ctx->seen, key);
+	free(key);
+	if (ret)
+		return ret;
+
+	return ctx->fn(pm, table, ctx->data);
+}
+
+int perf_pmus__for_each_metric(pmu_metric_iter_fn fn, void *data)
+{
+	struct pmus_metric_iter_adapter_ctx ctx = {
+		.fn = fn,
+		.data = data,
+		.seen = strlist__new(NULL, NULL),
+	};
+	int ret;
+
+	if (!ctx.seen)
+		return -ENOMEM;
+
+	ret = perf_pmus__for_each_pmu_metric(pmus_metric_iter_adapter_cb, &ctx);
+	strlist__delete(ctx.seen);
+	return ret;
+}
+
+const char *perf_pmus__describe_metricgroup(const char *group)
+{
+	struct perf_pmu *pmu = NULL;
+	const char *builtin_desc = NULL;
+	bool saw_core_pmu = false;
+
+	if (!group || !group[0])
+		return NULL;
+
+	while ((pmu = perf_pmus__scan_for_metrics(pmu)) != NULL) {
+		const char *desc = perf_pmu__describe_metricgroup(pmu, group);
+		struct perf_pmu_metricgroup *mg = NULL;
+
+		if (pmu->is_core)
+			saw_core_pmu = true;
+		if (!desc)
+			continue;
+		if (pmu->metricgroups)
+			hashmap__find(pmu->metricgroups, group, &mg);
+		if (mg && !mg->from_builtin)
+			return desc;
+		if (!builtin_desc)
+			builtin_desc = desc;
+	}
+	if (saw_core_pmu)
+		return builtin_desc;
+	return describe_metricgroup(group);
+}
+
 int perf_pmus__num_core_pmus(void)
 {
-	static int count;
-
-	if (!count) {
+	if (!core_pmus_count) {
 		struct perf_pmu *pmu = NULL;
 
 		while ((pmu = perf_pmus__scan_core(pmu)) != NULL)
-			count++;
+			core_pmus_count++;
 	}
-	return count;
+	return core_pmus_count;
 }
 
 static bool __perf_pmus__supports_extended_type(void)
@@ -916,12 +1134,19 @@ struct perf_pmu *perf_pmus__find_core_pmu(void)
 
 struct perf_pmu *perf_pmus__add_test_pmu(int test_sysfs_dirfd, const char *name)
 {
+	bool is_core = perf_pmu__is_core_at(test_sysfs_dirfd, name);
+	struct perf_pmu *pmu;
+
 	/*
 	 * Some PMU functions read from the sysfs mount point, so care is
 	 * needed, hence passing the eager_load flag to load things like the
 	 * format files.
 	 */
-	return perf_pmu__lookup(&other_pmus, test_sysfs_dirfd, name, /*eager_load=*/true);
+	pmu = perf_pmu__lookup(is_core ? &core_pmus : &other_pmus,
+			       test_sysfs_dirfd, name, /*eager_load=*/true);
+	if (pmu && is_core)
+		core_pmus_count = 0;
+	return pmu;
 }
 
 struct perf_pmu *perf_pmus__add_test_hwmon_pmu(const char *hwmon_dir,

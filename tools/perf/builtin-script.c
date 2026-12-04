@@ -2546,7 +2546,7 @@ static void perf_sample__fprint_metric(struct thread *thread,
 						  /*needs_sort=*/false);
 		}
 
-		metricgroup__for_each_metric(pmu_metrics_table__find(), script_find_metrics, &args);
+		metricgroup__for_each_metric(/*table=*/NULL, script_find_metrics, &args);
 		init_metrics = true;
 	}
 

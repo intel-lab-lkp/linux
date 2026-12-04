@@ -276,6 +276,38 @@ typedef int (*pmu_event_callback)(void *state, struct pmu_event_info *info);
 typedef int (*pmu_format_callback)(void *state, const char *name, int config,
 				   const unsigned long *bits);
 
+/**
+ * perf_pmu__find_metric - Look up a single resolved metric on @pmu.
+ * @pmu: PMU to query through the layered PMU stack.
+ * @name: Metric name to search for.
+ * @out: Optional output populated with pointers borrowed from @pmu->metrics.
+ *
+ * Return: true if the metric was found on @pmu, false otherwise.
+ */
+bool perf_pmu__find_metric(struct perf_pmu *pmu, const char *name,
+			   struct pmu_metric *out);
+
+/**
+ * perf_pmu__for_each_metric - Iterate all resolved metrics on @pmu.
+ * @pmu: PMU whose metrics are loaded across all layers and iterated.
+ * @fn: Callback invoked for each metric with a temporary &struct pmu_metric view.
+ * @data: Opaque caller context passed to @fn.
+ *
+ * Return: 0 on completion, or the first non-zero value returned by @fn or
+ * layer loading.
+ */
+int perf_pmu__for_each_metric(struct perf_pmu *pmu, pmu_metric_iter_fn fn,
+			      void *data);
+
+/**
+ * perf_pmu__describe_metricgroup - Resolve a metricgroup description on @pmu.
+ * @pmu: PMU to query across user overlay and compiled-in layers.
+ * @group: Metricgroup name.
+ *
+ * Return: Cached description string owned by @pmu, or NULL if undescribed.
+ */
+const char *perf_pmu__describe_metricgroup(struct perf_pmu *pmu,
+					   const char *group);
 void pmu_add_sys_aliases(struct perf_pmu *pmu);
 int perf_pmu__config(struct perf_pmu *pmu, struct perf_event_attr *attr,
 		     struct parse_events_terms *head_terms,
@@ -359,6 +391,14 @@ int perf_pmu__event_source_devices_fd(void);
 int perf_pmu__pathname_fd(int dirfd, const char *pmu_name, const char *filename, int flags);
 
 int perf_pmu__init(struct perf_pmu *pmu, __u32 type, const char *name);
+/**
+ * perf_pmu__is_core_at - Check whether a PMU directory represents a core PMU.
+ * @dirfd: Directory fd for /sys/bus/event_source/devices/ (or a test dirfd).
+ * @name: PMU subdirectory name under @dirfd.
+ *
+ * Return: true if @name is a core PMU, false otherwise.
+ */
+bool perf_pmu__is_core_at(int dirfd, const char *name);
 struct perf_pmu *perf_pmu__lookup(struct list_head *pmus, int dirfd, const char *lookup_name,
 				  bool eager_load);
 struct perf_pmu *perf_pmu__create_placeholder_core_pmu(struct list_head *core_pmus);

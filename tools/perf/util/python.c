@@ -3952,16 +3952,13 @@ static int pyrf__metrics_cb(const struct pmu_metric *pm,
 
 static PyObject *pyrf__metrics(PyObject *self, PyObject *args)
 {
-	const struct pmu_metrics_table *table = pmu_metrics_table__find();
 	PyObject *list = PyList_New(/*len=*/0);
 	int ret;
 
 	if (!list)
 		return NULL;
 
-	ret = pmu_metrics_table__for_each_metric(table, pyrf__metrics_cb, list);
-	if (!ret)
-		ret = pmu_for_each_sys_metric(pyrf__metrics_cb, list);
+	ret = metricgroup__for_each_metric(/*table=*/NULL, pyrf__metrics_cb, list);
 
 	if (ret) {
 		Py_DECREF(list);

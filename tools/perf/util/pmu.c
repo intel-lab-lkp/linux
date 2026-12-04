@@ -421,6 +421,53 @@ static struct perf_pmu_alias *perf_pmu__find_alias(struct perf_pmu *pmu,
 	return pmu_layer__find_event(pmu, name);
 }
 
+bool perf_pmu__find_metric(struct perf_pmu *pmu, const char *name,
+			   struct pmu_metric *out)
+{
+	struct perf_pmu_metric *m = pmu_layer__find_metric(pmu, name);
+
+	if (!m)
+		return false;
+	if (out)
+		perf_pmu_metric__to_pmu_metric(m, out);
+	return true;
+}
+
+int perf_pmu__for_each_metric(struct perf_pmu *pmu, pmu_metric_iter_fn fn,
+			      void *data)
+{
+	struct hashmap_entry *entry;
+	size_t bkt;
+	int ret;
+
+	if (!pmu)
+		return 0;
+
+	ret = pmu_layer__load_metrics(pmu);
+	if (ret)
+		return ret;
+
+	hashmap__for_each_entry(pmu->metrics, entry, bkt) {
+		const struct perf_pmu_metric *m = entry->pvalue;
+		struct pmu_metric pm;
+
+		if (!m->metric_expr)
+			continue;
+
+		perf_pmu_metric__to_pmu_metric(m, &pm);
+		ret = fn(&pm, pmu->metrics_table, data);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+const char *perf_pmu__describe_metricgroup(struct perf_pmu *pmu,
+					   const char *group)
+{
+	return pmu_layer__describe_metricgroup(pmu, group);
+}
+
 static int pmu_alias_terms(struct perf_pmu_alias *alias, struct list_head *terms)
 {
 	struct parse_events_terms alias_terms;
@@ -864,6 +911,22 @@ static __u32 wellknown_pmu_type(const char *pmu_name)
 	return PERF_TYPE_MAX;
 }
 
+bool perf_pmu__is_core_at(int dirfd, const char *name)
+{
+	int fd;
+
+	if (is_pmu_core(name))
+		return true;
+	if (dirfd < 0)
+		return false;
+
+	fd = perf_pmu__pathname_fd(dirfd, name, "cpus", O_RDONLY);
+	if (fd < 0)
+		return false;
+	close(fd);
+	return true;
+}
+
 struct perf_pmu *perf_pmu__lookup(struct list_head *pmus, int dirfd, const char *name,
 				  bool eager_load)
 {
@@ -901,7 +964,7 @@ struct perf_pmu *perf_pmu__lookup(struct list_head *pmus, int dirfd, const char 
 		return NULL;
 	}
 
-	pmu->is_core = is_pmu_core(name);
+	pmu->is_core = perf_pmu__is_core_at(dirfd, name);
 	pmu->cpus = pmu_cpumask(dirfd, name, pmu->is_core);
 
 	pmu->is_uncore = pmu_is_uncore(dirfd, name);
