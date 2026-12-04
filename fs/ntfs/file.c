@@ -86,6 +86,7 @@ int ntfs_file_open(struct inode *vi, struct file *filp)
  */
 static int ntfs_trim_prealloc(struct inode *vi)
 {
+	int report_err = 0;
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
 	struct ntfs_volume *vol = ni->vol;
@@ -118,14 +119,17 @@ static int ntfs_trim_prealloc(struct inode *vi)
 		if (err) {
 			kvfree(ni->runlist.rl);
 			ni->runlist.rl = NULL;
+			report_err = err;
 			ntfs_error(vol->sb, "Preallocated block rollback failed");
 		} else {
 			ni->allocated_size = ntfs_cluster_to_bytes(vol, vcn_tr);
 			err = ntfs_attr_update_mapping_pairs_locked(
 					ni, 0, ni);
-			if (err)
+			if (err) {
+				report_err = err;
 				ntfs_error(vol->sb,
 					   "Failed to rollback mapping pairs for prealloc");
+			}
 		}
 	}
 
@@ -134,6 +138,8 @@ out_unlock:
 	mutex_unlock(&mrec_ni->mrec_lock);
 	inode_unlock(vi);
 
+	if (report_err)
+		ntfs_report_file_metadata_error(vi, report_err);
 	return err;
 }
 
@@ -342,8 +348,13 @@ int ntfs_file_fsync(struct file *filp, loff_t start, loff_t end,
 				continue;
 
 			parent_vi = ntfs_iget(vi->i_sb, MREF_LE(fn->parent_directory));
-			if (IS_ERR(parent_vi))
+			if (IS_ERR(parent_vi)) {
+				if (PTR_ERR(parent_vi) == -ENOENT &&
+				    !NInoBeingDeleted(ni))
+					ntfs_report_file_metadata_error(vi,
+									-EFSCORRUPTED);
 				continue;
+			}
 			mutex_lock_nested(&NTFS_I(parent_vi)->mrec_lock, NTFS_INODE_MUTEX_NORMAL);
 			ia_vi = ntfs_index_iget(parent_vi, I30, 4);
 			mutex_unlock(&NTFS_I(parent_vi)->mrec_lock);
@@ -374,6 +385,11 @@ int ntfs_file_fsync(struct file *filp, loff_t start, loff_t end,
 			attr_vi = ntfs_attr_iget(vi, ctx->attr->type,
 						 name, ctx->attr->name_length);
 			if (IS_ERR(attr_vi)) {
+				if (PTR_ERR(attr_vi) == -ENOENT) {
+					ntfs_report_file_metadata_error(vi,
+									-EFSCORRUPTED);
+					attr_vi = ERR_PTR(-EFSCORRUPTED);
+				}
 				kfree(attr);
 				continue;
 			}
@@ -1047,6 +1063,11 @@ static void ntfs_write_rollback(struct kiocb *iocb, ssize_t written,
 	}
 
 	filemap_invalidate_unlock(vi->i_mapping);
+	/* The size setters and truncate path already report corruption. */
+	if (init_err && init_err != -EFSCORRUPTED)
+		ntfs_report_file_metadata_error(vi, init_err);
+	if (data_err && data_err != -EFSCORRUPTED)
+		ntfs_report_file_metadata_error(vi, data_err);
 }
 
 ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
