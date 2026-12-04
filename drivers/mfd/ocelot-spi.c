@@ -13,6 +13,7 @@
  * Author: Colin Foster <colin.foster@in-advantage.com>
  */
 
+#include <linux/cache.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/errno.h>
@@ -45,7 +46,12 @@
 #define LAN9645X_RESET_PADDING_BYTES	15
 #define LAN9645X_REG_ACCESS_TIME_US	2
 
+#define OCELOT_SPI_ADDR_SIZE		3
 #define OCELOT_SPI_MAX_PADDING_BYTES	15
+#define OCELOT_SPI_VAL_SIZE		4
+#define OCELOT_SPI_XFER_BUF_SIZE	(OCELOT_SPI_ADDR_SIZE + \
+					 OCELOT_SPI_MAX_PADDING_BYTES + \
+					 OCELOT_SPI_VAL_SIZE)
 
 static const struct resource vsc7512_dev_cpuorg_resource =
 	DEFINE_RES_REG_NAMED(VSC7512_DEVCPU_ORG_RES_START,
@@ -60,6 +66,12 @@ static const struct resource vsc7512_gcb_resource =
 static const struct resource lan9645x_gcb_resource =
 	DEFINE_RES_REG_NAMED(LAN9645X_GCB_RES_START, LAN9645X_GCB_RES_SIZE,
 			     "devcpu_gcb");
+
+struct ocelot_spi_regmap_ctx {
+	struct device *dev;
+	u8 tx[OCELOT_SPI_XFER_BUF_SIZE] __aligned(ARCH_DMA_MINALIGN);
+	u8 rx[OCELOT_SPI_XFER_BUF_SIZE] __aligned(ARCH_DMA_MINALIGN);
+};
 
 static int vsc7512_spi_padding_bytes(u32 max_speed_hz)
 {
@@ -217,8 +229,60 @@ static const struct regmap_bus ocelot_spi_regmap_bus = {
 	.read = ocelot_spi_regmap_bus_read,
 };
 
+static int ocelot_spi_regmap_xfer_read(void *context, const void *reg,
+				       size_t reg_size, void *val,
+				       size_t val_size)
+{
+	struct ocelot_spi_regmap_ctx *ctx = context;
+	struct ocelot_ddata *ddata = dev_get_drvdata(ctx->dev);
+	struct spi_transfer xfer = {};
+	size_t off;
+	int err;
+
+	if (reg_size != OCELOT_SPI_ADDR_SIZE || val_size != OCELOT_SPI_VAL_SIZE ||
+	    ddata->spi_padding_bytes > OCELOT_SPI_MAX_PADDING_BYTES)
+		return -EINVAL;
+
+	off = OCELOT_SPI_ADDR_SIZE + ddata->spi_padding_bytes;
+
+	memcpy(ctx->tx, reg, OCELOT_SPI_ADDR_SIZE);
+
+	xfer.tx_buf = ctx->tx;
+	xfer.rx_buf = ctx->rx;
+	xfer.len = off + OCELOT_SPI_VAL_SIZE;
+
+	err = spi_sync_transfer(to_spi_device(ctx->dev), &xfer, 1);
+	if (err)
+		return err;
+
+	memcpy(val, &ctx->rx[off], OCELOT_SPI_VAL_SIZE);
+
+	return 0;
+}
+
+static int ocelot_spi_regmap_xfer_write(void *context, const void *data,
+					size_t count)
+{
+	struct ocelot_spi_regmap_ctx *ctx = context;
+
+	return spi_write(to_spi_device(ctx->dev), data, count);
+}
+
+static const struct regmap_bus ocelot_spi_regmap_xfer_bus = {
+	.write = ocelot_spi_regmap_xfer_write,
+	.read = ocelot_spi_regmap_xfer_read,
+};
+
+static bool ocelot_spi_full_duplex(struct spi_device *spi)
+{
+	return !(spi->controller->flags & SPI_CONTROLLER_HALF_DUPLEX) &&
+	       !(spi->mode & SPI_3WIRE);
+}
+
 struct regmap *ocelot_spi_init_regmap(struct device *dev, const struct resource *res)
 {
+	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
+	struct ocelot_spi_regmap_ctx *ctx;
 	struct regmap_config regmap_config;
 
 	memcpy(&regmap_config, &ocelot_spi_regmap_config, sizeof(regmap_config));
@@ -227,7 +291,20 @@ struct regmap *ocelot_spi_init_regmap(struct device *dev, const struct resource 
 	regmap_config.max_register = resource_size(res) - 1;
 	regmap_config.reg_base = res->start;
 
-	return devm_regmap_init(dev, &ocelot_spi_regmap_bus, dev, &regmap_config);
+	/*
+	 * Without single transfer reads, the address, the padding bytes and
+	 * the value of a read are sent as three transfers.
+	 */
+	if (!ddata->single_xfer_read)
+		return devm_regmap_init(dev, &ocelot_spi_regmap_bus, dev, &regmap_config);
+
+	ctx = devm_kzalloc_obj(dev, *ctx);
+	if (!ctx)
+		return ERR_PTR(-ENOMEM);
+
+	ctx->dev = dev;
+
+	return devm_regmap_init(dev, &ocelot_spi_regmap_xfer_bus, ctx, &regmap_config);
 }
 EXPORT_SYMBOL_NS(ocelot_spi_init_regmap, "MFD_OCELOT_SPI");
 
@@ -260,6 +337,7 @@ static int ocelot_spi_probe(struct spi_device *spi)
 		gcb_res = &lan9645x_gcb_resource;
 		ddata->if_ctrl = LAN9645X_IF_CTRL;
 		ddata->if_cfgstat = LAN9645X_IF_CFGSTAT;
+		ddata->single_xfer_read = ocelot_spi_full_duplex(spi);
 		reset_padding = LAN9645X_RESET_PADDING_BYTES;
 		padding = lan9645x_spi_padding_bytes(spi->max_speed_hz);
 		break;
@@ -274,8 +352,13 @@ static int ocelot_spi_probe(struct spi_device *spi)
 				     "SPI clock of %u Hz needs more than %d padding bytes\n",
 				     spi->max_speed_hz, OCELOT_SPI_MAX_PADDING_BYTES);
 
+	/*
+	 * A single transfer read sends the padding bytes from the transfer
+	 * buffer of its regmap, so the dummy buffer is only needed for reads
+	 * in three transfers.
+	 */
 	dummy_len = max(padding, reset_padding);
-	if (dummy_len) {
+	if (!ddata->single_xfer_read && dummy_len) {
 		ddata->dummy_buf = devm_kzalloc(dev, dummy_len, GFP_KERNEL);
 		if (!ddata->dummy_buf)
 			return -ENOMEM;

@@ -35,9 +35,13 @@ enum ocelot_chip {
  *			read data gets returned. This is calculated during
  *			initialization based on bus speed, or set to the
  *			reset default of the chip around a chip reset.
+ * @single_xfer_read:	Read a register in one full duplex SPI transfer instead
+ *			of separate transfers for the address, the padding
+ *			bytes and the value.
  * @dummy_buf:		Zero-filled buffer of at least spi_padding_bytes size.
  *			The dummy bytes that will be sent out between the
- *			address and data of a SPI read operation.
+ *			address and data of a SPI read operation. Not
+ *			allocated when reads are done in a single transfer.
  */
 struct ocelot_ddata {
 	enum ocelot_chip chip;
@@ -47,6 +51,7 @@ struct ocelot_ddata {
 	unsigned int if_cfgstat;
 	u32 if_cfgstat_si;
 	int spi_padding_bytes;
+	bool single_xfer_read;
 	void *dummy_buf;
 };
 
