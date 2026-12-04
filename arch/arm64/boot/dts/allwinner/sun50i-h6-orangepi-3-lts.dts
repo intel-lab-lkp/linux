@@ -125,10 +125,6 @@
 	status = "okay";
 };
 
-&pio {
-	vcc-pg-supply = <&reg_bldo3>;
-};
-
 &r_pio {
 	led_green_pin: led-green-pin {
 		pins = "PL7";
