@@ -173,15 +173,10 @@ tproxy_tg6_v1(struct sk_buff *skb, const struct xt_action_param *par)
 static int tproxy_tg6_check(const struct xt_tgchk_param *par)
 {
 	const struct ip6t_ip6 *i = par->entryinfo;
-	int err;
-
-	err = nf_defrag_ipv6_enable(par->net);
-	if (err)
-		return err;
 
 	if ((i->proto == IPPROTO_TCP || i->proto == IPPROTO_UDP) &&
 	    !(i->invflags & IP6T_INV_PROTO))
-		return 0;
+		return nf_defrag_ipv6_enable(par->net);
 
 	pr_info_ratelimited("Can be used only with -p tcp or -p udp\n");
 	return -EINVAL;
@@ -196,15 +191,10 @@ static void tproxy_tg6_destroy(const struct xt_tgdtor_param *par)
 static int tproxy_tg4_check(const struct xt_tgchk_param *par)
 {
 	const struct ipt_ip *i = par->entryinfo;
-	int err;
-
-	err = nf_defrag_ipv4_enable(par->net);
-	if (err)
-		return err;
 
 	if ((i->proto == IPPROTO_TCP || i->proto == IPPROTO_UDP)
 	    && !(i->invflags & IPT_INV_PROTO))
-		return 0;
+		return nf_defrag_ipv4_enable(par->net);
 
 	pr_info_ratelimited("Can be used only with -p tcp or -p udp\n");
 	return -EINVAL;
