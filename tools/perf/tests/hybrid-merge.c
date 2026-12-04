@@ -2,10 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/perf_event.h>
+#include <perf/cpumap.h>
 #include "debug.h"
 #include "env.h"
 #include "evlist.h"
 #include "evsel.h"
+#include "target.h"
 #include "tests.h"
 
 /* A hybrid machine with 2 core PMUs, as read from a perf.data file. */
@@ -193,10 +195,104 @@ static int test__hybrid_merge_unmergeable(struct test_suite *test __maybe_unused
 	return ret;
 }
 
+static int check_reparent_wildcard_remove(struct evlist *evlist)
+{
+	struct evsel *atom_cycles, *core_cycles, *lowpower_cycles;
+
+	atom_cycles = test_evsel__new(evlist, "cpu_atom/cycles/");
+	core_cycles = test_evsel__new(evlist, "cpu_core/cycles/");
+	lowpower_cycles = test_evsel__new(evlist, "cpu_lowpower/cycles/");
+	TEST_ASSERT_VAL("failed to allocate evsels",
+			atom_cycles && core_cycles && lowpower_cycles);
+
+	core_cycles->first_wildcard_match = atom_cycles;
+	lowpower_cycles->first_wildcard_match = atom_cycles;
+
+	evlist__remove(evlist, atom_cycles);
+	evsel__put(atom_cycles);
+	TEST_ASSERT_VAL("second PMU not promoted to first wildcard match",
+			!core_cycles->first_wildcard_match);
+	TEST_ASSERT_VAL("third PMU not reparented to second PMU",
+			lowpower_cycles->first_wildcard_match == core_cycles);
+
+	evlist__remove(evlist, core_cycles);
+	evsel__put(core_cycles);
+	TEST_ASSERT_VAL("third PMU not promoted after second removal",
+			!lowpower_cycles->first_wildcard_match);
+
+	return TEST_OK;
+}
+
+static int check_reparent_wildcard_create_maps(struct evlist *evlist)
+{
+	struct evsel *atom_cycles, *core_cycles, *lowpower_cycles;
+	struct target target = {
+		.cpu_list = "0",
+	};
+
+	atom_cycles = test_evsel__new(evlist, "cpu_atom/cycles/");
+	core_cycles = test_evsel__new(evlist, "cpu_core/cycles/");
+	lowpower_cycles = test_evsel__new(evlist, "cpu_lowpower/cycles/");
+	TEST_ASSERT_VAL("failed to allocate evsels",
+			atom_cycles && core_cycles && lowpower_cycles);
+
+	perf_cpu_map__put(atom_cycles->core.pmu_cpus);
+	perf_cpu_map__put(core_cycles->core.pmu_cpus);
+	perf_cpu_map__put(lowpower_cycles->core.pmu_cpus);
+	atom_cycles->core.pmu_cpus = perf_cpu_map__new("1");
+	core_cycles->core.pmu_cpus = perf_cpu_map__new("0");
+	lowpower_cycles->core.pmu_cpus = perf_cpu_map__new("0");
+	TEST_ASSERT_VAL("failed to allocate cpu maps",
+			atom_cycles->core.pmu_cpus &&
+			core_cycles->core.pmu_cpus &&
+			lowpower_cycles->core.pmu_cpus);
+
+	core_cycles->first_wildcard_match = atom_cycles;
+	lowpower_cycles->first_wildcard_match = atom_cycles;
+
+	TEST_ASSERT_VAL("evlist__create_maps failed",
+			evlist__create_maps(evlist, &target) == 0);
+	TEST_ASSERT_VAL("empty-CPU evsel not removed",
+			evlist__nr_entries(evlist) == 2 &&
+			list_empty(&atom_cycles->core.node));
+	evlist__put(atom_cycles->evlist);
+	atom_cycles->evlist = NULL;
+	evsel__put(atom_cycles);
+
+	TEST_ASSERT_VAL("second PMU not promoted after map propagation",
+			!core_cycles->first_wildcard_match);
+	TEST_ASSERT_VAL("third PMU not reparented after map propagation",
+			lowpower_cycles->first_wildcard_match == core_cycles);
+	return TEST_OK;
+}
+
+static int test__hybrid_merge_reparent_removed(struct test_suite *test __maybe_unused,
+					       int subtest __maybe_unused)
+{
+	struct evlist *evlist = evlist__new();
+	int ret;
+
+	TEST_ASSERT_VAL("failed to allocate evlist", evlist);
+
+	ret = check_reparent_wildcard_remove(evlist);
+	evlist__put(evlist);
+	if (ret != TEST_OK)
+		return ret;
+
+	evlist = evlist__new();
+	TEST_ASSERT_VAL("failed to allocate evlist", evlist);
+
+	ret = check_reparent_wildcard_create_maps(evlist);
+	evlist__put(evlist);
+	return ret;
+}
+
 static struct test_case tests__hybrid_merge[] = {
 	TEST_CASE("Merge events of 2 core PMUs", hybrid_merge_events),
 	TEST_CASE("Merge events of 3 core PMUs", hybrid_merge_3_core_pmus),
 	TEST_CASE("Events that shouldn't merge", hybrid_merge_unmergeable),
+	TEST_CASE("Reparent first_wildcard_match on evsel removal",
+		  hybrid_merge_reparent_removed),
 	{	.name = NULL, }
 };
 

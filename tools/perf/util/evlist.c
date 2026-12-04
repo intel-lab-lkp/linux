@@ -458,9 +458,47 @@ void evlist__add(struct evlist *evlist, struct evsel *entry)
 		evlist__set_id_pos(evlist);
 }
 
+static bool evlist__contains(struct evlist *evlist, const struct evsel *evsel)
+{
+	struct evsel *pos;
+
+	evlist__for_each_entry(evlist, pos) {
+		if (pos == evsel)
+			return true;
+	}
+	return false;
+}
+
+static void evlist__reparent_wildcard_match(struct evlist *evlist,
+					    const struct evsel *removed)
+{
+	struct evsel *pos, *new_first = NULL;
+
+	evlist__for_each_entry(evlist, pos) {
+		if (pos->first_wildcard_match == removed) {
+			pos->first_wildcard_match = new_first;
+			if (!new_first)
+				new_first = pos;
+		}
+	}
+}
+
+static void evlist__fix_removed_wildcard_matches(struct evlist *evlist)
+{
+	struct evsel *pos;
+
+	evlist__for_each_entry(evlist, pos) {
+		if (pos->first_wildcard_match &&
+		    !evlist__contains(evlist, pos->first_wildcard_match))
+			evlist__reparent_wildcard_match(evlist, pos->first_wildcard_match);
+	}
+}
+
 void evlist__remove(struct evlist *evlist, struct evsel *evsel)
 {
 	perf_evlist__remove(evlist__core(evlist), &evsel->core);
+	evlist__reparent_wildcard_match(evlist, evsel);
+	evsel->first_wildcard_match = NULL;
 	evlist__put(evsel->evlist);
 	evsel->evlist = NULL;
 }
@@ -1383,6 +1421,7 @@ int evlist__create_maps(struct evlist *evlist, struct target *target)
 	evlist__core(evlist)->has_user_cpus = !!target->cpu_list;
 
 	perf_evlist__set_maps(evlist__core(evlist), cpus, threads);
+	evlist__fix_removed_wildcard_matches(evlist);
 
 	/* as evlist now has references, put count here */
 	perf_cpu_map__put(cpus);
@@ -1731,6 +1770,7 @@ static int evlist__create_syswide_maps(struct evlist *evlist)
 	}
 
 	perf_evlist__set_maps(evlist__core(evlist), cpus, threads);
+	evlist__fix_removed_wildcard_matches(evlist);
 	perf_thread_map__put(threads);
 	perf_cpu_map__put(cpus);
 	return 0;
