@@ -13,6 +13,7 @@
 #define TLMI_INDEX_MAX        32
 
 #define TLMI_ATTRIBUTE_GUID "4B79FBA6-FFD4-41B6-8EA8-E81CDA0F5FC3"
+#define TLMI_AUTHENTICATION_GUID "5cb5f556-30ce-40d3-a135-7ca0648a5a52"
 #define TLMI_AUTHENTICATION_DATA_GUID "1178acfd-78a1-46d8-a8eb-5f7cb74a3b4e"
 
 /* Possible error values */
@@ -95,6 +96,7 @@ struct tlmi_pwdcfg {
 /* password setting details */
 struct tlmi_pwd_setting {
 	struct kobject kobj;
+	struct wmi_device *wdev;
 	bool pwd_enabled;
 	char password[TLMI_PWD_BUFSIZE];
 	const char *pwd_type;
@@ -146,6 +148,7 @@ struct think_lmi {
 	struct kset *attribute_kset;
 	struct kset *authentication_kset;
 	struct wmi_device *config_wdev;
+	struct wmi_device *auth_wdev;
 
 	struct tlmi_pwdcfg pwdcfg;
 	struct tlmi_pwd_setting *pwd_admin;
@@ -153,6 +156,7 @@ struct think_lmi {
 	struct tlmi_pwd_setting *pwd_system;
 	struct tlmi_pwd_setting *pwd_hdd;
 	struct tlmi_pwd_setting *pwd_nvme;
+	struct mutex tlmi_auth_lock; /* shared between auth and config */
 
 	const struct tlmi_cert_guids *cert_guid;
 };
@@ -162,5 +166,7 @@ struct component_match;
 void tlmi_attr_match_add(struct device *master, struct component_match **matchptr);
 void tlmi_attr_release_setting(struct tlmi_attr_setting *setting);
 void tlmi_authdata_match_add(struct device *master, struct component_match **matchptr);
+void tlmi_auth_match_add(struct device *master, struct component_match **matchptr);
+int tlmi_auth_authenticate_user(struct think_lmi *td);
 
 #endif /* !_THINK_LMI_H_ */

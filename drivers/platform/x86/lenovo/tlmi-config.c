@@ -50,7 +50,7 @@ static ssize_t common_current_value_store(char *name, const char *buf, int wmi_i
 {
 	char *new_setting __free(kfree) = NULL;
 	char *wmidata __free(kfree) = NULL;
-	size_t namelen, valuelen;
+	size_t namelen, valuelen, siglen;
 	struct wmi_buffer wmibuf;
 	char *start;
 	int ix = 0;
@@ -64,10 +64,17 @@ static ssize_t common_current_value_store(char *name, const char *buf, int wmi_i
 	if (!new_setting)
 		return -ENOMEM;
 
+	guard(mutex)(&td->tlmi_auth_lock);
+
 	/* Calculate and alloc buffer for command string */
 	namelen = struct_size_t(struct wmi_string, chars, strlen(name) + 1);
 	valuelen = struct_size_t(struct wmi_string, chars, strlen(new_setting) + 1);
-	wmibuf.length = namelen + valuelen;
+	if (td->pwd_admin && td->pwd_admin->signature)
+		siglen = struct_size_t(struct wmi_string, chars,
+				       strlen(td->pwd_admin->signature) + 1);
+	else
+		siglen = struct_size_t(struct wmi_string, chars, 1 + 1);
+	wmibuf.length = namelen + valuelen + siglen;
 	wmidata = kzalloc(wmibuf.length, GFP_KERNEL);
 	wmibuf.data = wmidata;
 	if (!wmibuf.data)
@@ -81,6 +88,14 @@ static ssize_t common_current_value_store(char *name, const char *buf, int wmi_i
 
 	start += ix;
 	ix = tlmi_populate_string_buffer(start, valuelen, new_setting);
+	if (ix < 0)
+		return ix;
+	start += ix;
+	if (td->pwd_admin && td->pwd_admin->signature)
+		ix = tlmi_populate_string_buffer(start, siglen,
+						 td->pwd_admin->signature);
+	else
+		ix = tlmi_populate_string_buffer(start, siglen, "\0");
 	if (ix < 0)
 		return ix;
 
@@ -209,8 +224,10 @@ static ssize_t save_settings_store(struct kobject *kobj, struct kobj_attribute *
 				   const char *buf, size_t count)
 {
 	struct think_lmi *td = dev_get_drvdata(kobj_to_dev(kobj->parent));
+	struct tlmi_pwd_setting *pwd_admin = td->pwd_admin;
 	char *wmidata __free(kfree) = NULL;
 	struct wmi_buffer wmibuf;
+	size_t siglen;
 	int ret = 0;
 
 	/* save command triggered by writing 'save' */
@@ -224,13 +241,30 @@ static ssize_t save_settings_store(struct kobject *kobj, struct kobj_attribute *
 	if (!td->save_required)
 		return -ENOENT;
 
-	wmibuf.length = struct_size_t(struct wmi_string, chars, 1 + 1);
+	guard(mutex)(&td->tlmi_auth_lock);
+
+	/* Authorisation (if needed) is done just before save */
+	ret = tlmi_auth_authenticate_user(td);
+	/* Ignore most errors. We might be in deployment mode */
+	if (ret == -ENOMEM)
+		return ret;
+
+	if (td->pwd_admin && td->pwd_admin->save_signature)
+		siglen = struct_size_t(struct wmi_string, chars,
+				       strlen(td->pwd_admin->save_signature) + 1);
+	else
+		siglen = struct_size_t(struct wmi_string, chars, 1 + 1);
+	wmibuf.length = siglen;
 	wmidata = kzalloc(wmibuf.length, GFP_KERNEL);
 	wmibuf.data = wmidata;
 	if (!wmibuf.data)
 		return -ENOMEM;
 
-	ret = tlmi_populate_string_buffer(wmibuf.data, 1, "\0");
+	if (pwd_admin && pwd_admin->save_signature)
+		ret = tlmi_populate_string_buffer(wmibuf.data, wmibuf.length,
+						  pwd_admin->save_signature);
+	else
+		ret = tlmi_populate_string_buffer(wmibuf.data, siglen, "\0");
 	if (ret < 0)
 		return ret;
 
@@ -359,16 +393,18 @@ static const struct component_master_ops aggregate_ops = {
 static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 {
 	struct component_match *match = NULL;
-	guid_t tlmi_attr_guid, tlmi_authdata_guid;
+	guid_t tlmi_attr_guid, tlmi_authdata_guid, tlmi_auth_guid;
 	struct think_lmi *td;
 	int ret;
 
 	guid_parse(TLMI_ATTRIBUTE_GUID, &tlmi_attr_guid);
 	guid_parse(TLMI_AUTHENTICATION_DATA_GUID, &tlmi_authdata_guid);
+	guid_parse(TLMI_AUTHENTICATION_GUID, &tlmi_auth_guid);
 
 	/* At minimum need to support BIOS and authentication settings */
 	if (!wmidev_exists(&tlmi_attr_guid) ||
-	    !wmidev_exists(&tlmi_authdata_guid))
+	    !wmidev_exists(&tlmi_authdata_guid) ||
+	    !wmidev_exists(&tlmi_auth_guid))
 		return -EOPNOTSUPP;
 
 	td = devm_kzalloc(&wdev->dev, sizeof(struct think_lmi), GFP_KERNEL);
@@ -387,6 +423,7 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 	/* Register the other components */
 	tlmi_attr_match_add(&wdev->dev, &match);
 	tlmi_authdata_match_add(&wdev->dev, &match);
+	tlmi_auth_match_add(&wdev->dev, &match);
 
 	ret = component_master_add_with_match(&wdev->dev, &aggregate_ops, match);
 	if (ret)
@@ -424,6 +461,7 @@ module_wmi_driver(tlmi_config_driver);
 MODULE_IMPORT_NS("LENOVO_WMI_HELPERS");
 MODULE_IMPORT_NS("TLMI-ATTR");
 MODULE_IMPORT_NS("TLMI-AUTHDATA");
+MODULE_IMPORT_NS("TLMI-AUTH");
 MODULE_DEVICE_TABLE(wmi, tlmi_config_id_table);
 MODULE_AUTHOR("Mark Pearson <mpearson-lenovo@squebb.ca>");
 MODULE_DESCRIPTION("TLMI Config WMI Driver");
