@@ -147,6 +147,9 @@ enum pageflags {
 	 */
 	PG_mappedtodisk = PG_owner_2,
 
+	/* Set on the first struct page in a shared vmemmap backing page. */
+	PG_vmemmap_optimized = PG_owner_2,
+
 	/* Two page bits are conscripted by FS-Cache to maintain local caching
 	 * state.  These bits are set on pages belonging to the netfs's inodes
 	 * when those inodes are being locally cached.
@@ -691,6 +694,9 @@ PAGEFLAG(VmemmapSelfHosted, vmemmap_self_hosted, PF_ANY)
 #else
 PAGEFLAG_FALSE(VmemmapSelfHosted, vmemmap_self_hosted)
 #endif
+
+/* Only test this flag through folio_vmemmap_optimized(). */
+PAGEFLAG(VmemmapOptimized, vmemmap_optimized, PF_ANY)
 
 /*
  * On an anonymous folio mapped into a user virtual memory area,
