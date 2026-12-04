@@ -23,6 +23,7 @@
 /* Registers */
 
 #define DTHE_P_HASH_BASE		0x5000
+#define DTHE_P_HASH512_ODIGEST_A	0x0200
 #define DTHE_P_HASH512_IDIGEST_A	0x0240
 #define DTHE_P_HASH512_DIGEST_COUNT	0x0280
 #define DTHE_P_HASH512_MODE		0x0284
@@ -45,6 +46,12 @@
 
 #define DTHE_HASH_MODE_USE_ALG_CONST		BIT(3)
 #define DTHE_HASH_MODE_CLOSE_HASH		BIT(4)
+#define DTHE_HASH_MODE_HMAC_KEY_PROCESSING	BIT(5)
+#define DTHE_HASH_MODE_HMAC_OUTER_HASH		BIT(7)
+
+/* Misc */
+#define DTHE_HMAC_SHA512_MAX_KEYSIZE		(SHA512_BLOCK_SIZE)
+#define DTHE_HMAC_SHA256_MAX_KEYSIZE		(SHA256_BLOCK_SIZE)
 
 /* Size of the exported state: hash state + byte count. */
 #define DTHE_SHA256_STATESIZE	(SHA256_DIGEST_SIZE + sizeof(u64))
@@ -54,12 +61,13 @@ static_assert(offsetof(struct __sha256_ctx, buf) == DTHE_SHA256_STATESIZE);
 static_assert(offsetof(struct __sha512_ctx, buf) == DTHE_SHA512_STATESIZE);
 
 /* rctx flag bitfields */
-#define DTHE_HASH_FLAG_OP		BIT(0)
-#define DTHE_HASH_FLAG_IDIGEST_AVAIL	BIT(1)
+#define DTHE_HASH_FLAG_OP		GENMASK(1, 0)
+#define DTHE_HASH_FLAG_IDIGEST_AVAIL	BIT(2)
 
 enum dthe_hash_op {
 	DTHE_HASH_OP_UPDATE = 0,
 	DTHE_HASH_OP_FINUP  = 1,
+	DTHE_HASH_OP_KEY_PREPROCESS = 2,
 };
 
 static inline bool dthe_hash_has_flag(struct dthe_hash_req_ctx *rctx, u8 flag)
@@ -236,6 +244,7 @@ static int dthe_hash_run_dma(struct ahash_request *req, struct scatterlist *src,
 	enum dma_data_direction src_dir = DMA_TO_DEVICE;
 	u32 hash_mode;
 	int ds = crypto_ahash_digestsize(tfm);
+	bool is_hmac = (ctx->keylen > 0);
 	int ret = 0;
 	u32 *dst;
 	u32 dst_len;
@@ -281,8 +290,17 @@ static int dthe_hash_run_dma(struct ahash_request *req, struct scatterlist *src,
 
 	hash_mode = ctx->hash_mode;
 
-	if (dthe_hash_flag_is_op(rctx, DTHE_HASH_OP_FINUP))
+	if (dthe_hash_flag_is_op(rctx, DTHE_HASH_OP_FINUP)) {
 		hash_mode |= DTHE_HASH_MODE_CLOSE_HASH;
+		if (is_hmac) {
+			hash_mode |= DTHE_HASH_MODE_HMAC_OUTER_HASH;
+			for (int i = 0; i < ctx->idigest_size / sizeof(u32); ++i)
+				writel_relaxed(ctx->ostate[i],
+					       sha_base_reg +
+					       DTHE_P_HASH512_ODIGEST_A +
+					       (DTHE_REG_SIZE * i));
+		}
+	}
 
 	if (dthe_hash_has_flag(rctx, DTHE_HASH_FLAG_IDIGEST_AVAIL)) {
 		for (int i = 0; i < ctx->idigest_size / sizeof(u32); ++i)
@@ -291,6 +309,14 @@ static int dthe_hash_run_dma(struct ahash_request *req, struct scatterlist *src,
 				       DTHE_P_HASH512_IDIGEST_A +
 				       (DTHE_REG_SIZE * i));
 
+		writel_relaxed(rctx->digestcnt,
+			       sha_base_reg + DTHE_P_HASH512_DIGEST_COUNT);
+	} else if (is_hmac) {
+		for (int i = 0; i < ctx->idigest_size / sizeof(u32); ++i)
+			writel_relaxed(ctx->istate[i],
+				       sha_base_reg +
+				       DTHE_P_HASH512_IDIGEST_A +
+				       (DTHE_REG_SIZE * i));
 		writel_relaxed(rctx->digestcnt,
 			       sha_base_reg + DTHE_P_HASH512_DIGEST_COUNT);
 	} else {
@@ -349,6 +375,47 @@ hash_err:
 	return ret;
 }
 
+static int dthe_hmac_run_key_preprocess(struct crypto_ahash *tfm, struct dthe_hash_req_ctx *rctx)
+{
+	struct dthe_data *dev_data = rctx->dev_data;
+	struct dthe_hash_tfm_ctx *ctx = crypto_ahash_ctx(tfm);
+	u32 hash_mode = ctx->hash_mode | DTHE_HASH_MODE_HMAC_KEY_PROCESSING;
+	void __iomem *sha_base_reg = dev_data->regs + DTHE_P_HASH_BASE;
+	u32 _status;
+	int ret;
+
+	for (int i = 0; i < (ctx->keylen / 2) / sizeof(u32); ++i)
+		writel_relaxed(ctx->key[i], sha_base_reg +
+			       DTHE_P_HASH512_ODIGEST_A +
+			       (DTHE_REG_SIZE * i));
+	for (int i = 0; i < (ctx->keylen / 2) / sizeof(u32); ++i)
+		writel_relaxed(ctx->key[i + (ctx->keylen / 2) / sizeof(u32)],
+			       sha_base_reg +
+			       DTHE_P_HASH512_IDIGEST_A +
+			       (DTHE_REG_SIZE * i));
+	writel_relaxed(hash_mode, sha_base_reg + DTHE_P_HASH512_MODE);
+	writel_relaxed(0, sha_base_reg + DTHE_P_HASH512_LENGTH);
+
+	ret = readl_relaxed_poll_timeout(sha_base_reg + DTHE_P_HASH_IRQSTATUS, _status,
+					 (_status & DTHE_HASH_IRQSTATUS_OP_READY),
+					 0, DTHE_POLL_TIMEOUT_INTERVAL);
+
+	for (int i = 0; i < ctx->idigest_size / sizeof(u32); ++i)
+		ctx->istate[i] = readl_relaxed(sha_base_reg +
+					       DTHE_P_HASH512_IDIGEST_A +
+					       (DTHE_REG_SIZE * i));
+
+	for (int i = 0; i < ctx->idigest_size / sizeof(u32); ++i)
+		ctx->ostate[i] = readl_relaxed(sha_base_reg +
+					       DTHE_P_HASH512_ODIGEST_A +
+					       (DTHE_REG_SIZE * i));
+
+	/* Need to read this to trigger completion */
+	rctx->digestcnt = readl_relaxed(sha_base_reg + DTHE_P_HASH512_DIGEST_COUNT);
+
+	return ret;
+}
+
 static int dthe_hash_run(struct crypto_engine *engine, void *areq)
 {
 	struct ahash_request *req = container_of(areq, struct ahash_request, base);
@@ -365,6 +432,11 @@ static int dthe_hash_run(struct crypto_engine *engine, void *areq)
 	unsigned int pad_len = 0;
 	u8 *pad_buf = rctx->padding;
 	int ret = 0;
+
+	if (dthe_hash_flag_is_op(rctx, DTHE_HASH_OP_KEY_PREPROCESS)) {
+		ret = dthe_hmac_run_key_preprocess(tfm, rctx);
+		goto hash_buf_all;
+	}
 
 	if (dthe_hash_flag_is_op(rctx, DTHE_HASH_OP_UPDATE)) {
 		len_to_buffer = tot_len % bs;
@@ -520,6 +592,8 @@ static int dthe_hash_export(struct ahash_request *req, void *out)
 
 	if (dthe_hash_has_flag(rctx, DTHE_HASH_FLAG_IDIGEST_AVAIL))
 		dthe_hash_state_to_sw(ctx, rctx->idigest, out);
+	else if (ctx->keylen > 0)
+		dthe_hash_state_to_sw(ctx, ctx->istate, out);
 	else
 		memcpy(out, dthe_hash_get_init_state(ctx), ctx->idigest_size);
 
@@ -538,6 +612,7 @@ static int dthe_hash_import(struct ahash_request *req, const void *in)
 	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
 	struct dthe_hash_tfm_ctx *ctx = crypto_ahash_ctx(tfm);
 	unsigned int bs = crypto_ahash_blocksize(tfm);
+	unsigned int freshcnt = ctx->keylen > 0 ? bs : 0;
 	union {
 		const u8 *u8;
 		const u64 *u64;
@@ -552,14 +627,20 @@ static int dthe_hash_import(struct ahash_request *req, const void *in)
 		return -EOVERFLOW;
 	if (bytecnt > U32_MAX)
 		return -EOVERFLOW;
-	if (bytecnt % bs)
+	if (bytecnt < freshcnt || bytecnt % bs)
 		return -EINVAL;
 
 	rctx->flags = 0;
 	rctx->digestcnt = bytecnt;
 
-	if (bytecnt == 0)
+	if (bytecnt == freshcnt) {
+		if (ctx->keylen > 0) {
+			dthe_hash_state_from_sw(ctx, in, rctx->idigest);
+			if (memcmp(rctx->idigest, ctx->istate, ctx->idigest_size))
+				return -EINVAL;
+		}
 		return 0;
+	}
 
 	dthe_hash_state_from_sw(ctx, in, rctx->idigest);
 	dthe_hash_flag_set(rctx, DTHE_HASH_FLAG_IDIGEST_AVAIL);
@@ -569,10 +650,12 @@ static int dthe_hash_import(struct ahash_request *req, const void *in)
 
 static int dthe_hash_init(struct ahash_request *req)
 {
+	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
 	struct dthe_hash_req_ctx *rctx = ahash_request_ctx_dma(req);
+	struct dthe_hash_tfm_ctx *ctx = crypto_ahash_ctx(tfm);
 
 	rctx->flags = 0;
-	rctx->digestcnt = 0;
+	rctx->digestcnt = (ctx->keylen > 0) ? crypto_ahash_blocksize(tfm) : 0;
 
 	return 0;
 }
@@ -636,6 +719,123 @@ static int dthe_hash_digest(struct ahash_request *req)
 {
 	dthe_hash_init(req);
 	return dthe_hash_finup(req);
+}
+
+static int dthe_hmac_preparekey_hw(struct crypto_ahash *tfm)
+{
+	struct dthe_hash_tfm_ctx *ctx = crypto_ahash_ctx(tfm);
+	struct dthe_hash_req_ctx *rctx;
+	struct ahash_request *req;
+	DECLARE_CRYPTO_WAIT(wait);
+	int ret;
+
+	might_sleep();
+
+	/* Send key preprocessing to hardware through a dummy request */
+	req = ahash_request_alloc(tfm, GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	ahash_request_set_callback(req, CRYPTO_TFM_REQ_MAY_BACKLOG |
+				   CRYPTO_TFM_REQ_MAY_SLEEP,
+				   crypto_req_done, &wait);
+	ahash_request_set_crypt(req, NULL, NULL, 0);
+
+	rctx = ahash_request_ctx_dma(req);
+	rctx->flags = 0;
+	rctx->digestcnt = 0;
+	dthe_hash_flag_set_op(rctx, DTHE_HASH_OP_KEY_PREPROCESS);
+
+	ret = dthe_hash_transfer_to_engine(ctx, req);
+	ret = crypto_wait_req(ret, &wait);
+
+	ahash_request_free(req);
+	return ret;
+}
+
+static void dthe_hmac_preparekey_sw(struct dthe_hash_tfm_ctx *ctx)
+{
+	const u8 *key = (const u8 *)ctx->key;
+	union {
+		struct hmac_sha224_key sha224;
+		struct hmac_sha256_key sha256;
+		struct hmac_sha384_key sha384;
+		struct hmac_sha512_key sha512;
+	} k;
+	const void *istate = NULL;
+	const void *ostate = NULL;
+
+	switch (ctx->hash_mode) {
+	case DTHE_HASH_SHA224:
+		hmac_sha224_preparekey(&k.sha224, key, ctx->keylen);
+		istate = &k.sha224.key.istate;
+		ostate = &k.sha224.key.ostate;
+		break;
+	case DTHE_HASH_SHA256:
+		hmac_sha256_preparekey(&k.sha256, key, ctx->keylen);
+		istate = &k.sha256.key.istate;
+		ostate = &k.sha256.key.ostate;
+		break;
+	case DTHE_HASH_SHA384:
+		hmac_sha384_preparekey(&k.sha384, key, ctx->keylen);
+		istate = &k.sha384.key.istate;
+		ostate = &k.sha384.key.ostate;
+		break;
+	case DTHE_HASH_SHA512:
+		hmac_sha512_preparekey(&k.sha512, key, ctx->keylen);
+		istate = &k.sha512.key.istate;
+		ostate = &k.sha512.key.ostate;
+		break;
+	default:
+		break;
+	}
+
+	dthe_hash_state_from_sw(ctx, istate, ctx->istate);
+	dthe_hash_state_from_sw(ctx, ostate, ctx->ostate);
+
+	memzero_explicit(&k, sizeof(k));
+}
+
+static int dthe_hmac_setkey(struct crypto_ahash *tfm, const u8 *key,
+			    unsigned int keylen)
+{
+	struct dthe_hash_tfm_ctx *ctx = crypto_ahash_ctx(tfm);
+	u8 *k = (u8 *)ctx->key;
+	unsigned int max_keysize;
+
+	memzero_explicit(ctx->key, sizeof(ctx->key));
+	ctx->keylen = 0;
+
+	switch (ctx->hash_mode) {
+	case DTHE_HASH_SHA512:
+	case DTHE_HASH_SHA384:
+		max_keysize = DTHE_HMAC_SHA512_MAX_KEYSIZE;
+		break;
+	case DTHE_HASH_SHA256:
+	case DTHE_HASH_SHA224:
+		max_keysize = DTHE_HMAC_SHA256_MAX_KEYSIZE;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (keylen <= max_keysize)
+		memcpy(k, key, keylen);
+	else if (ctx->hash_mode == DTHE_HASH_SHA512)
+		sha512(key, keylen, k);
+	else if (ctx->hash_mode == DTHE_HASH_SHA384)
+		sha384(key, keylen, k);
+	else if (ctx->hash_mode == DTHE_HASH_SHA256)
+		sha256(key, keylen, k);
+	else
+		sha224(key, keylen, k);
+
+	ctx->keylen = max_keysize;
+
+	if (dthe_hmac_preparekey_hw(tfm))
+		dthe_hmac_preparekey_sw(ctx);
+
+	return 0;
 }
 
 static struct ahash_engine_alg hash_algs[] = {
@@ -755,6 +955,138 @@ static struct ahash_engine_alg hash_algs[] = {
 				.cra_flags	 = CRYPTO_ALG_TYPE_AHASH |
 						   CRYPTO_ALG_ASYNC |
 						   CRYPTO_ALG_OPTIONAL_KEY |
+						   CRYPTO_ALG_KERN_DRIVER_ONLY |
+						   CRYPTO_ALG_ALLOCATES_MEMORY |
+						   CRYPTO_AHASH_ALG_BLOCK_ONLY,
+				.cra_blocksize	 = SHA224_BLOCK_SIZE,
+				.cra_ctxsize	 = sizeof(struct dthe_hash_tfm_ctx),
+				.cra_reqsize	 = sizeof(struct dthe_hash_req_ctx) +
+						   CRYPTO_DMA_PADDING,
+				.cra_module	 = THIS_MODULE,
+			}
+		},
+		.op.do_one_request = dthe_hash_run,
+	},
+	{
+		.base.init_tfm	= dthe_hash_init_tfm,
+		.base.exit_tfm	= dthe_hash_exit_tfm,
+		.base.init	= dthe_hash_init,
+		.base.update	= dthe_hash_update,
+		.base.final	= dthe_hash_final,
+		.base.finup	= dthe_hash_finup,
+		.base.digest	= dthe_hash_digest,
+		.base.export	= dthe_hash_export,
+		.base.import	= dthe_hash_import,
+		.base.setkey	= dthe_hmac_setkey,
+		.base.halg	= {
+			.digestsize = SHA512_DIGEST_SIZE,
+			.statesize = DTHE_SHA512_STATESIZE,
+			.base = {
+				.cra_name	 = "hmac(sha512)",
+				.cra_driver_name = "hmac-sha512-dthev2",
+				.cra_priority	 = 299,
+				.cra_flags	 = CRYPTO_ALG_TYPE_AHASH |
+						   CRYPTO_ALG_ASYNC |
+						   CRYPTO_ALG_NEED_FALLBACK |
+						   CRYPTO_ALG_KERN_DRIVER_ONLY |
+						   CRYPTO_ALG_ALLOCATES_MEMORY |
+						   CRYPTO_AHASH_ALG_BLOCK_ONLY,
+				.cra_blocksize	 = SHA512_BLOCK_SIZE,
+				.cra_ctxsize	 = sizeof(struct dthe_hash_tfm_ctx),
+				.cra_reqsize	 = sizeof(struct dthe_hash_req_ctx) +
+						   CRYPTO_DMA_PADDING,
+				.cra_module	 = THIS_MODULE,
+			}
+		},
+		.op.do_one_request = dthe_hash_run,
+	},
+	{
+		.base.init_tfm	= dthe_hash_init_tfm,
+		.base.exit_tfm	= dthe_hash_exit_tfm,
+		.base.init	= dthe_hash_init,
+		.base.update	= dthe_hash_update,
+		.base.final	= dthe_hash_final,
+		.base.finup	= dthe_hash_finup,
+		.base.digest	= dthe_hash_digest,
+		.base.export	= dthe_hash_export,
+		.base.import	= dthe_hash_import,
+		.base.setkey	= dthe_hmac_setkey,
+		.base.halg	= {
+			.digestsize = SHA384_DIGEST_SIZE,
+			.statesize = DTHE_SHA512_STATESIZE,
+			.base = {
+				.cra_name	 = "hmac(sha384)",
+				.cra_driver_name = "hmac-sha384-dthev2",
+				.cra_priority	 = 299,
+				.cra_flags	 = CRYPTO_ALG_TYPE_AHASH |
+						   CRYPTO_ALG_ASYNC |
+						   CRYPTO_ALG_NEED_FALLBACK |
+						   CRYPTO_ALG_KERN_DRIVER_ONLY |
+						   CRYPTO_ALG_ALLOCATES_MEMORY |
+						   CRYPTO_AHASH_ALG_BLOCK_ONLY,
+				.cra_blocksize	 = SHA384_BLOCK_SIZE,
+				.cra_ctxsize	 = sizeof(struct dthe_hash_tfm_ctx),
+				.cra_reqsize	 = sizeof(struct dthe_hash_req_ctx) +
+						   CRYPTO_DMA_PADDING,
+				.cra_module	 = THIS_MODULE,
+			}
+		},
+		.op.do_one_request = dthe_hash_run,
+	},
+	{
+		.base.init_tfm	= dthe_hash_init_tfm,
+		.base.exit_tfm	= dthe_hash_exit_tfm,
+		.base.init	= dthe_hash_init,
+		.base.update	= dthe_hash_update,
+		.base.final	= dthe_hash_final,
+		.base.finup	= dthe_hash_finup,
+		.base.digest	= dthe_hash_digest,
+		.base.export	= dthe_hash_export,
+		.base.import	= dthe_hash_import,
+		.base.setkey	= dthe_hmac_setkey,
+		.base.halg	= {
+			.digestsize = SHA256_DIGEST_SIZE,
+			.statesize = DTHE_SHA256_STATESIZE,
+			.base = {
+				.cra_name	 = "hmac(sha256)",
+				.cra_driver_name = "hmac-sha256-dthev2",
+				.cra_priority	 = 299,
+				.cra_flags	 = CRYPTO_ALG_TYPE_AHASH |
+						   CRYPTO_ALG_ASYNC |
+						   CRYPTO_ALG_NEED_FALLBACK |
+						   CRYPTO_ALG_KERN_DRIVER_ONLY |
+						   CRYPTO_ALG_ALLOCATES_MEMORY |
+						   CRYPTO_AHASH_ALG_BLOCK_ONLY,
+				.cra_blocksize	 = SHA256_BLOCK_SIZE,
+				.cra_ctxsize	 = sizeof(struct dthe_hash_tfm_ctx),
+				.cra_reqsize	 = sizeof(struct dthe_hash_req_ctx) +
+						   CRYPTO_DMA_PADDING,
+				.cra_module	 = THIS_MODULE,
+			}
+		},
+		.op.do_one_request = dthe_hash_run,
+	},
+	{
+		.base.init_tfm	= dthe_hash_init_tfm,
+		.base.exit_tfm	= dthe_hash_exit_tfm,
+		.base.init	= dthe_hash_init,
+		.base.update	= dthe_hash_update,
+		.base.final	= dthe_hash_final,
+		.base.finup	= dthe_hash_finup,
+		.base.digest	= dthe_hash_digest,
+		.base.export	= dthe_hash_export,
+		.base.import	= dthe_hash_import,
+		.base.setkey	= dthe_hmac_setkey,
+		.base.halg	= {
+			.digestsize = SHA224_DIGEST_SIZE,
+			.statesize = DTHE_SHA256_STATESIZE,
+			.base = {
+				.cra_name	 = "hmac(sha224)",
+				.cra_driver_name = "hmac-sha224-dthev2",
+				.cra_priority	 = 299,
+				.cra_flags	 = CRYPTO_ALG_TYPE_AHASH |
+						   CRYPTO_ALG_ASYNC |
+						   CRYPTO_ALG_NEED_FALLBACK |
 						   CRYPTO_ALG_KERN_DRIVER_ONLY |
 						   CRYPTO_ALG_ALLOCATES_MEMORY |
 						   CRYPTO_AHASH_ALG_BLOCK_ONLY,
