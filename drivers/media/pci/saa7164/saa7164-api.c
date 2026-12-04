@@ -439,6 +439,9 @@ int saa7164_api_set_videomux(struct saa7164_port *port)
 	if (ret != SAA_OK)
 		printk(KERN_ERR "%s() error, ret = 0x%x\n", __func__, ret);
 
+	if (port->mux_input < 1 || port->mux_input > ARRAY_SIZE(inputs))
+		return SAA_ERR_BAD_PARAMETER;
+
 	/* Audio Mux */
 	ret = saa7164_cmd_send(port->dev, port->audfeat.sourceid, SET_CUR,
 		SU_INPUT_SELECT_CONTROL, sizeof(u8),
