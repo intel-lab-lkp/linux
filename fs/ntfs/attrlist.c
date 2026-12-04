@@ -210,13 +210,21 @@ out_free_data:
 	return err;
 }
 
+/*
+ * Track reports for the returned failure, including lower corruption
+ * checks. Leave unreported failures to callers that have already changed
+ * metadata, including allocation failures.
+ */
 int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
-				struct ntfs_inode *locked_ni)
+				struct ntfs_inode *locked_ni, bool *reported)
 {
 	struct inode *attr_vi;
 	struct ntfs_inode *attr_ni;
 	s64 written;
 	int err, retry_err;
+
+	if (reported)
+		*reported = false;
 
 	/*
 	 * generic_shutdown_super() clears SB_ACTIVE before evicting cached
@@ -235,7 +243,7 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 			ntfs_report_file_metadata_error(VFS_I(base_ni),
 							-EFSCORRUPTED);
 		}
-		return err;
+		goto out_error;
 	}
 	attr_ni = NTFS_I(attr_vi);
 	/* Truncation and page-cache writes can reacquire this runlist lock. */
@@ -253,7 +261,8 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 		if (retry_err) {
 			ntfs_error(base_ni->vol->sb, "Failed to repack attribute list");
 			iput(attr_vi);
-			return retry_err;
+			err = retry_err;
+			goto out_error;
 		}
 
 		retry_err = ntfs_attr_truncate_i_locked(
@@ -263,14 +272,15 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 			ntfs_error(base_ni->vol->sb,
 				   "Failed to resize attribute list after repack");
 			iput(attr_vi);
-			return retry_err;
+			err = retry_err;
+			goto out_error;
 		}
 	} else if (err) {
 		iput(attr_vi);
 		ntfs_error(base_ni->vol->sb,
 			   "Failed to truncate attribute list of inode %#llx",
 			   (long long)base_ni->mft_no);
-		return err;
+		goto out_error;
 	}
 
 	/* ntfs_attrlist_repack() below reads the list up to i_size. */
@@ -299,7 +309,8 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 			ntfs_error(base_ni->vol->sb,
 				   "Failed to reserve attribute list space");
 			iput(attr_vi);
-			return retry_err;
+			err = retry_err;
+			goto out_error;
 		}
 	}
 
@@ -312,6 +323,8 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 		err = written < 0 ? (int)written : -EIO;
 		if (err != -EFSCORRUPTED)
 			ntfs_report_file_metadata_error(attr_vi, err);
+		if (reported)
+			*reported = true;
 		iput(attr_vi);
 		ntfs_error(base_ni->vol->sb,
 			   "Failed to write attribute list of inode %#llx",
@@ -322,11 +335,17 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 	NInoSetAttrListDirty(base_ni);
 	iput(attr_vi);
 	return 0;
+
+out_error:
+	/* Attribute lookup, resize and repack report their own corruption. */
+	if (reported && err == -EFSCORRUPTED)
+		*reported = true;
+	return err;
 }
 
 int ntfs_attrlist_update(struct ntfs_inode *base_ni)
 {
-	return ntfs_attrlist_update_locked(base_ni, NULL);
+	return ntfs_attrlist_update_locked(base_ni, NULL, NULL);
 }
 
 /*
@@ -469,17 +488,20 @@ err_out:
 /*
  * ntfs_attrlist_entry_rm - remove an attribute list attribute entry
  * @ctx:	attribute search context describing the attribute list entry
+ * @reported:	set if the updater or a lower corruption check reported the failure
  *
  * Remove the attribute list entry @ctx->al_entry from the attribute list.
  *
  * Return 0 on success and -errno on error.
  */
-int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx)
+int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx, bool *reported)
 {
 	u8 *new_al;
 	int new_al_len;
 	struct ntfs_inode *base_ni;
 	struct attr_list_entry *ale;
+
+	*reported = false;
 
 	if (!ctx || !ctx->ntfs_ino || !ctx->al_entry) {
 		ntfs_debug("Invalid arguments.\n");
@@ -518,5 +540,5 @@ int ntfs_attrlist_entry_rm(struct ntfs_attr_search_ctx *ctx)
 	base_ni->attr_list = new_al;
 	base_ni->attr_list_size = new_al_len;
 
-	return ntfs_attrlist_update(base_ni);
+	return ntfs_attrlist_update_locked(base_ni, NULL, reported);
 }
