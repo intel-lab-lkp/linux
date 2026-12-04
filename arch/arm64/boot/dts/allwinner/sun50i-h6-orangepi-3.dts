@@ -43,18 +43,8 @@
 &axp805 {
 	regulators {
 		/delete-node/ bldo3;
-		/delete-node/ cldo2;
-		/delete-node/ cldo3;
 
 		bldo3 {
-			/* unused */
-		};
-
-		cldo2 {
-			/* unused */
-		};
-
-		cldo3 {
 			/* unused */
 		};
 	};

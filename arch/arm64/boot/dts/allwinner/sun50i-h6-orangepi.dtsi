@@ -192,16 +192,12 @@
 				regulator-name = "vcc-3v3";
 			};
 
-			reg_cldo2: cldo2 {
-				regulator-min-microvolt = <3300000>;
-				regulator-max-microvolt = <3300000>;
-				regulator-name = "vcc-wifi-1";
+			cldo2 {
+				/* unused */
 			};
 
-			reg_cldo3: cldo3 {
-				regulator-min-microvolt = <3300000>;
-				regulator-max-microvolt = <3300000>;
-				regulator-name = "vcc-wifi-2";
+			cldo3 {
+				/* unused */
 			};
 
 			reg_dcdca: dcdca {
