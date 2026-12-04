@@ -21,7 +21,6 @@
 #include <linux/dmaengine.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
-#include <linux/iopoll.h>
 #include <linux/scatterlist.h>
 
 /* Registers */
@@ -105,11 +104,10 @@ enum aes_ctrl_mode_masks {
 #define DTHE_AES_GCM_AAD_MAXLEN			(BIT_ULL(32) - 1)
 #define DTHE_AES_CCM_AAD_MAXLEN			(BIT(16) - BIT(8))
 #define DTHE_AES_CCM_CRYPT_MAXLEN		(BIT_ULL(61) - 1)
-#define POLL_TIMEOUT_INTERVAL			HZ
 
 static int dthe_cipher_init_tfm(struct crypto_skcipher *tfm)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 	const char *alg_name = crypto_tfm_alg_name(crypto_skcipher_tfm(tfm));
 
 	ctx->dev = dthe_get_dev();
@@ -131,7 +129,7 @@ static int dthe_cipher_init_tfm(struct crypto_skcipher *tfm)
 
 static void dthe_cipher_exit_tfm(struct crypto_skcipher *tfm)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
 	crypto_free_sync_skcipher(ctx->skcipher_fb);
 	dthe_put_dev(ctx->dev);
@@ -139,7 +137,7 @@ static void dthe_cipher_exit_tfm(struct crypto_skcipher *tfm)
 
 static int dthe_aes_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
 	ctx->keylen = keylen;
 	memcpy(ctx->key, key, keylen);
@@ -154,7 +152,7 @@ static int dthe_aes_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned 
 
 static int dthe_aes_ecb_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
 	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 && keylen != AES_KEYSIZE_256)
 		return -EINVAL;
@@ -166,7 +164,7 @@ static int dthe_aes_ecb_setkey(struct crypto_skcipher *tfm, const u8 *key, unsig
 
 static int dthe_aes_cbc_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
 	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 && keylen != AES_KEYSIZE_256)
 		return -EINVAL;
@@ -178,7 +176,7 @@ static int dthe_aes_cbc_setkey(struct crypto_skcipher *tfm, const u8 *key, unsig
 
 static int dthe_aes_ctr_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
 	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 && keylen != AES_KEYSIZE_256)
 		return -EINVAL;
@@ -190,7 +188,7 @@ static int dthe_aes_ctr_setkey(struct crypto_skcipher *tfm, const u8 *key, unsig
 
 static int dthe_aes_xts_setkey(struct crypto_skcipher *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 	int ret;
 
 	if (keylen != 2 * AES_KEYSIZE_128 &&
@@ -207,7 +205,7 @@ static int dthe_aes_xts_setkey(struct crypto_skcipher *tfm, const u8 *key, unsig
 	return 0;
 }
 
-static void dthe_aes_set_ctrl_key(struct dthe_tfm_ctx *ctx,
+static void dthe_aes_set_ctrl_key(struct dthe_aes_tfm_ctx *ctx,
 				  struct dthe_aes_req_ctx *rctx,
 				  u32 *iv_in)
 {
@@ -297,7 +295,7 @@ static void dthe_aes_set_ctrl_key(struct dthe_tfm_ctx *ctx,
 
 static int dthe_aes_do_fallback(struct skcipher_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = skcipher_request_ctx_dma(req);
 
 	SYNC_SKCIPHER_REQUEST_ON_STACK(subreq, ctx->skcipher_fb);
@@ -322,7 +320,7 @@ static void dthe_aes_dma_in_callback(void *data)
 static int dthe_aes_run(struct crypto_engine *engine, void *areq)
 {
 	struct skcipher_request *req = container_of(areq, struct skcipher_request, base);
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = skcipher_request_ctx_dma(req);
 	struct dthe_data *dev_data = rctx->dev_data;
 
@@ -520,7 +518,7 @@ aes_src_alloc_err:
 
 aes_inval_nent_err:
 	local_bh_disable();
-	crypto_finalize_skcipher_request(dev_data->engine, req, ret);
+	crypto_finalize_skcipher_request(engine, req, ret);
 	local_bh_enable();
 	dthe_put_drvdata(dev_data);
 	return 0;
@@ -528,7 +526,7 @@ aes_inval_nent_err:
 
 static int dthe_aes_crypt(struct skcipher_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = skcipher_request_ctx_dma(req);
 	struct dthe_data *dev_data;
 	struct crypto_engine *engine;
@@ -564,7 +562,7 @@ static int dthe_aes_crypt(struct skcipher_request *req)
 
 	rctx->dev_data = dev_data;
 
-	engine = dev_data->engine;
+	engine = dev_data->aes_engine;
 	ret = crypto_transfer_skcipher_request_to_engine(engine, req);
 	if (ret != -EINPROGRESS && ret != -EBUSY)
 		dthe_put_drvdata(dev_data);
@@ -590,7 +588,7 @@ static int dthe_aes_decrypt(struct skcipher_request *req)
 
 static int dthe_aead_init_tfm(struct crypto_aead *tfm)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 	const char *alg_name = crypto_tfm_alg_name(crypto_aead_tfm(tfm));
 
 	ctx->dev = dthe_get_dev();
@@ -611,7 +609,7 @@ static int dthe_aead_init_tfm(struct crypto_aead *tfm)
 
 static void dthe_aead_exit_tfm(struct crypto_aead *tfm)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 
 	crypto_free_sync_aead(ctx->aead_fb);
 	dthe_put_dev(ctx->dev);
@@ -741,7 +739,7 @@ static int dthe_aead_read_tag(struct dthe_aes_req_ctx *rctx, u32 *tag)
 
 	ret = readl_relaxed_poll_timeout(aes_base_reg + DTHE_P_AES_CTRL, val,
 					 (val & DTHE_AES_CTRL_SAVED_CTX_READY),
-					 0, POLL_TIMEOUT_INTERVAL);
+					 0, DTHE_POLL_TIMEOUT_INTERVAL);
 	if (ret)
 		return ret;
 
@@ -754,7 +752,7 @@ static int dthe_aead_read_tag(struct dthe_aes_req_ctx *rctx, u32 *tag)
 
 static int dthe_aead_enc_get_tag(struct aead_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = aead_request_ctx_dma(req);
 	u32 tag[AES_BLOCK_WORDS];
 	u64 assoclen = req->assoclen;
@@ -784,7 +782,7 @@ static int dthe_aead_enc_get_tag(struct aead_request *req)
 
 static int dthe_aead_dec_verify_tag(struct aead_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = aead_request_ctx_dma(req);
 	u32 tag_out[AES_BLOCK_WORDS];
 	u32 tag_in[AES_BLOCK_WORDS];
@@ -818,7 +816,7 @@ static int dthe_aead_dec_verify_tag(struct aead_request *req)
 
 static int dthe_aead_setkey(struct crypto_aead *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 
 	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 && keylen != AES_KEYSIZE_256)
 		return -EINVAL;
@@ -833,7 +831,7 @@ static int dthe_aead_setkey(struct crypto_aead *tfm, const u8 *key, unsigned int
 
 static int dthe_gcm_aes_setkey(struct crypto_aead *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 	int ret;
 
 	ret = dthe_aead_setkey(tfm, key, keylen);
@@ -849,7 +847,7 @@ static int dthe_gcm_aes_setkey(struct crypto_aead *tfm, const u8 *key, unsigned 
 
 static int dthe_ccm_aes_setkey(struct crypto_aead *tfm, const u8 *key, unsigned int keylen)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 	int ret;
 
 	ret = dthe_aead_setkey(tfm, key, keylen);
@@ -865,7 +863,7 @@ static int dthe_ccm_aes_setkey(struct crypto_aead *tfm, const u8 *key, unsigned 
 
 static int dthe_aead_setauthsize(struct crypto_aead *tfm, unsigned int authsize)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(tfm);
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(tfm);
 
 	/* Invalid auth size will be handled by crypto_aead_setauthsize() */
 	ctx->authsize = authsize;
@@ -875,7 +873,7 @@ static int dthe_aead_setauthsize(struct crypto_aead *tfm, unsigned int authsize)
 
 static int dthe_aead_do_fallback(struct aead_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = aead_request_ctx_dma(req);
 
 	SYNC_AEAD_REQUEST_ON_STACK(subreq, ctx->aead_fb);
@@ -900,7 +898,7 @@ static void dthe_aead_dma_in_callback(void *data)
 static int dthe_aead_run(struct crypto_engine *engine, void *areq)
 {
 	struct aead_request *req = container_of(areq, struct aead_request, base);
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = aead_request_ctx_dma(req);
 	struct dthe_data *dev_data = rctx->dev_data;
 
@@ -1209,7 +1207,7 @@ aead_prep_aad_err:
 
 static int dthe_aead_crypt(struct aead_request *req)
 {
-	struct dthe_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
+	struct dthe_aes_tfm_ctx *ctx = crypto_aead_ctx(crypto_aead_reqtfm(req));
 	struct dthe_aes_req_ctx *rctx = aead_request_ctx_dma(req);
 	struct dthe_data *dev_data;
 	struct crypto_engine *engine;
@@ -1272,7 +1270,7 @@ static int dthe_aead_crypt(struct aead_request *req)
 
 	rctx->dev_data = dev_data;
 
-	engine = dev_data->engine;
+	engine = dev_data->aes_engine;
 	ret = crypto_transfer_aead_request_to_engine(engine, req);
 	if (ret != -EINPROGRESS && ret != -EBUSY)
 		dthe_put_drvdata(dev_data);
@@ -1315,7 +1313,7 @@ static struct skcipher_engine_alg cipher_algs[] = {
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_alignmask		= AES_BLOCK_SIZE - 1,
 			.cra_blocksize		= AES_BLOCK_SIZE,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
@@ -1341,7 +1339,7 @@ static struct skcipher_engine_alg cipher_algs[] = {
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_alignmask		= AES_BLOCK_SIZE - 1,
 			.cra_blocksize		= AES_BLOCK_SIZE,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
@@ -1367,7 +1365,7 @@ static struct skcipher_engine_alg cipher_algs[] = {
 						  CRYPTO_ALG_KERN_DRIVER_ONLY |
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_blocksize		= 1,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
@@ -1393,7 +1391,7 @@ static struct skcipher_engine_alg cipher_algs[] = {
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_alignmask		= AES_BLOCK_SIZE - 1,
 			.cra_blocksize		= AES_BLOCK_SIZE,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
@@ -1422,7 +1420,7 @@ static struct aead_engine_alg aead_algs[] = {
 						  CRYPTO_ALG_ASYNC |
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_blocksize		= 1,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
@@ -1448,7 +1446,7 @@ static struct aead_engine_alg aead_algs[] = {
 						  CRYPTO_ALG_ASYNC |
 						  CRYPTO_ALG_NEED_FALLBACK,
 			.cra_blocksize		= 1,
-			.cra_ctxsize		= sizeof(struct dthe_tfm_ctx),
+			.cra_ctxsize		= sizeof(struct dthe_aes_tfm_ctx),
 			.cra_reqsize		= sizeof(struct dthe_aes_req_ctx) +
 						  CRYPTO_DMA_PADDING,
 			.cra_module		= THIS_MODULE,
