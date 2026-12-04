@@ -192,8 +192,9 @@ static int ti_am335x_xbar_probe(struct platform_device *pdev)
 	for (i = 0; i < xbar->dma_requests; i++)
 		ti_am335x_xbar_write(xbar->iomem, i, 0);
 
-	ret = of_dma_router_register(node, ti_am335x_xbar_route_allocate,
-				     &xbar->dmarouter);
+	ret = devm_of_dma_router_register(&pdev->dev, node,
+					  ti_am335x_xbar_route_allocate,
+					  &xbar->dmarouter);
 
 	return ret;
 }
@@ -430,8 +431,9 @@ static int ti_dra7_xbar_probe(struct platform_device *pdev)
 			ti_dra7_xbar_write(xbar->iomem, i, xbar->safe_val);
 	}
 
-	ret = of_dma_router_register(node, ti_dra7_xbar_route_allocate,
-				     &xbar->dmarouter);
+	ret = devm_of_dma_router_register(&pdev->dev, node,
+					  ti_dra7_xbar_route_allocate,
+					  &xbar->dmarouter);
 	if (ret) {
 		/* Restore the defaults for the crossbar */
 		for (i = 0; i < xbar->dma_requests; i++) {
