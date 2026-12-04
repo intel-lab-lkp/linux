@@ -23,7 +23,7 @@ struct bng_re_dev_attr {
 #define BNG_RE_MAX_OUT_RD_ATOM		126
 	u32				max_qp_rd_atom;
 	u32				max_qp_init_rd_atom;
-	u32				max_qp_wqes;
+	u32				max_sq_wqes;
 	u32				max_qp_sges;
 	u32				max_cq;
 	u32				max_cq_wqes;
