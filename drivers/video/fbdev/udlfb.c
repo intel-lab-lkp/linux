@@ -1248,10 +1248,18 @@ static int dlfb_realloc_framebuffer(struct dlfb_data *dlfb, struct fb_info *info
 		 */
 		if (shadow)
 			new_back = vzalloc(new_len);
-		if (!new_back)
+		if (!new_back) {
 			dev_info(info->dev,
 				 "No shadow/backing buffer allocated\n");
-		else {
+			/*
+			 * The old shadow buffer is smaller than the new
+			 * framebuffer and can no longer be used for comparing.
+			 */
+			if (dlfb->backing_buffer) {
+				dlfb_deferred_vfree(dlfb, dlfb->backing_buffer);
+				dlfb->backing_buffer = NULL;
+			}
+		} else {
 			dlfb_deferred_vfree(dlfb, dlfb->backing_buffer);
 			dlfb->backing_buffer = new_back;
 		}
