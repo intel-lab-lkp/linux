@@ -2158,7 +2158,8 @@ void btrfs_finish_ordered_zoned(struct btrfs_ordered_extent *ordered)
 	logical = sum->logical;
 	len = sum->len;
 
-	while (len < ordered->disk_num_bytes) {
+	while (len < ordered->disk_num_bytes &&
+	       !list_is_last(&sum->list, &ordered->csum_list)) {
 		sum = list_next_entry(sum, list);
 		if (sum->logical == logical + len) {
 			len += sum->len;
