@@ -24,6 +24,7 @@ properties:
           - mingjun,mj070bi30ia2
           - raspberrypi,dsi-5inch
           - raspberrypi,dsi-7inch
+          - saef,sfto340xc
           - startek,kd050hdfia020
           - tdo,tl050hdv35
           - waveshare,7.0-dsi-touch-a
