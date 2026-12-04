@@ -724,11 +724,12 @@ static void klp_free_object_loaded(struct klp_object *obj)
 
 	obj->mod = NULL;
 
+	/* klp_check_stack() may still read these locklessly. */
 	klp_for_each_func(obj, func) {
-		func->old_func = NULL;
+		WRITE_ONCE(func->old_func, NULL);
 
 		if (func->nop)
-			func->new_func = NULL;
+			WRITE_ONCE(func->new_func, NULL);
 	}
 }
 

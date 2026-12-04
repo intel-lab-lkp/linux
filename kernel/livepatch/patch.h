@@ -16,13 +16,17 @@
  * func_stack (front of the list).
  *
  * @node:	node for the global klp_ops list
+ * @old_func:	the patched function shared by all klp_func's on @func_stack
  * @func_stack:	list head for the stack of klp_func's (active func is on top)
  * @fops:	registered ftrace ops struct
+ * @rcu:	for freeing after lockless klp_find_ops() readers are done
  */
 struct klp_ops {
 	struct list_head node;
+	void *old_func;
 	struct list_head func_stack;
 	struct ftrace_ops fops;
+	struct rcu_head rcu;
 };
 
 struct klp_ops *klp_find_ops(void *old_func);

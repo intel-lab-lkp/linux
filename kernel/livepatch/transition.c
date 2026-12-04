@@ -214,25 +214,47 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		  * Check for the to-be-unpatched function
 		  * (the func itself).
 		  */
-		func_addr = (unsigned long)func->new_func;
+		func_addr = (unsigned long)READ_ONCE(func->new_func);
 		func_size = func->new_size;
 	} else {
+		struct list_head *next;
+
 		/*
 		 * Check for the to-be-patched function
 		 * (the previous func).
 		 */
-		ops = klp_find_ops(func->old_func);
+		ops = klp_find_ops(READ_ONCE(func->old_func));
 
-		if (list_is_singular(&ops->func_stack)) {
+		/*
+		 * klp_module_coming() and klp_module_going() can patch and
+		 * unpatch an object of the transition patch while this runs
+		 * from __klp_sched_try_switch() without klp_mutex.  Then ops
+		 * may already be gone, or func may already be off its
+		 * func_stack.  The module's code can't be on any stack at that
+		 * point, and the core doesn't check stacks when it patches or
+		 * unpatches such an object anyway, so there is nothing to check.
+		 * For the same reason, func->old_func and func->new_func may be
+		 * cleared by klp_free_object_loaded() meanwhile; use the
+		 * immutable ops->old_func once ops is found.
+		 *
+		 * list_del_rcu() leaves func->stack_node.next pointing to the
+		 * previous func or to the func_stack head, so use it rather than
+		 * list_is_singular(), which an emptied func_stack would defeat.
+		 */
+		if (!ops)
+			return 0;
+
+		next = READ_ONCE(func->stack_node.next);
+		if (next == &ops->func_stack) {
 			/* original function */
-			func_addr = (unsigned long)func->old_func;
+			func_addr = (unsigned long)ops->old_func;
 			func_size = func->old_size;
 		} else {
 			/* previously patched function */
 			struct klp_func *prev;
 
-			prev = list_next_entry(func, stack_node);
-			func_addr = (unsigned long)prev->new_func;
+			prev = list_entry(next, struct klp_func, stack_node);
+			func_addr = (unsigned long)READ_ONCE(prev->new_func);
 			func_size = prev->new_size;
 		}
 	}
@@ -267,7 +289,8 @@ static int klp_check_stack(struct task_struct *task, const char **oldname)
 	nr_entries = ret;
 
 	klp_for_each_object(klp_transition_patch, obj) {
-		if (!obj->patched)
+		/* Pairs with smp_store_release() in klp_patch_object(). */
+		if (!smp_load_acquire(&obj->patched))
 			continue;
 		klp_for_each_func(obj, func) {
 			ret = klp_check_stack_func(func, entries, nr_entries);
