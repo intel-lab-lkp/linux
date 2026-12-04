@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config QCOM_CAM_ICC
+	tristate "Qualcomm Titan camera NoC core driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on COMMON_CLK && PM
+	depends on INTERCONNECT
+	select PM_OPP
+	default ARCH_QCOM
+	help
+	  Core driver for the camera NoC of Qualcomm SoCs. It manages the
+	  camera NoC resources shared by the camera drivers (CAMSS).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called qcom-cam-icc.
