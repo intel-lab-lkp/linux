@@ -147,6 +147,7 @@ struct perf_stat {
 	u64			 bytes_written;
 	struct perf_tool	 tool;
 	bool			 maps_allocated;
+	bool			 threads_is_appending;
 	struct perf_cpu_map	*cpus;
 	struct perf_thread_map *threads;
 	enum aggr_mode		 aggr_mode;
@@ -2234,15 +2235,36 @@ static int __cmd_record(const struct option stat_options[], struct opt_aggr_mode
 	return argc;
 }
 
-static int process_stat_round_event(const struct perf_tool *tool __maybe_unused,
+static int process_stat_event(const struct perf_tool *tool, struct perf_session *session,
+			      union perf_event *event)
+{
+	const struct perf_stat *st = container_of(tool, struct perf_stat, tool);
+
+	if (!st->maps_allocated) {
+		pr_err("Maps are not allocated: threads_is_appending=%d\n",
+		       st->threads_is_appending);
+		return -EINVAL;
+	}
+
+	return perf_event__process_stat_event(tool, session, event);
+}
+
+static int process_stat_round_event(const struct perf_tool *tool,
 				    struct perf_session *session,
 				    union perf_event *event)
 {
+	const struct perf_stat *st = container_of(tool, struct perf_stat, tool);
 	struct perf_record_stat_round *stat_round = &event->stat_round;
 	struct timespec tsh, *ts = NULL;
 	struct perf_env *env = perf_session__env(session);
 	const char **argv = env->cmdline_argv;
 	int argc = env->nr_cmdline;
+
+	if (!st->maps_allocated) {
+		pr_err("Maps are not allocated: threads_is_appending=%d\n",
+		       st->threads_is_appending);
+		return -EINVAL;
+	}
 
 	process_counters();
 
@@ -2265,6 +2287,12 @@ int process_stat_config_event(const struct perf_tool *tool,
 			      union perf_event *event)
 {
 	struct perf_stat *st = container_of(tool, struct perf_stat, tool);
+
+	if (!st->maps_allocated) {
+		pr_err("Maps are not allocated: threads_is_appending=%d\n",
+		       st->threads_is_appending);
+		return -EINVAL;
+	}
 
 	perf_event__read_stat_config(&stat_config, &event->stat_config);
 
@@ -2293,6 +2321,10 @@ int process_stat_config_event(const struct perf_tool *tool,
 
 static int set_maps(struct perf_stat *st)
 {
+	/* Appending can move the map, so share it only after the final record. */
+	if (st->threads_is_appending)
+		return 0;
+
 	if (!st->cpus || !st->threads)
 		return 0;
 
@@ -2314,15 +2346,19 @@ int process_thread_map_event(const struct perf_tool *tool,
 			     union perf_event *event)
 {
 	struct perf_stat *st = container_of(tool, struct perf_stat, tool);
+	int ret;
 
-	if (st->threads) {
+	if (st->threads && !st->threads_is_appending) {
 		pr_warning("Extra thread map event, ignoring.\n");
 		return 0;
 	}
 
-	st->threads = thread_map__new_event(&event->thread_map);
-	if (!st->threads)
-		return -ENOMEM;
+	ret = thread_map__append_event(&st->threads, &event->thread_map);
+	if (ret)
+		return ret;
+
+	st->threads_is_appending =
+		event->header.misc & PERF_RECORD_MISC_THREAD_MAP_MORE;
 
 	return set_maps(st);
 }
@@ -2405,7 +2441,7 @@ static int __cmd_report(int argc, const char **argv)
 	perf_stat.tool.thread_map	= process_thread_map_event;
 	perf_stat.tool.cpu_map		= process_cpu_map_event;
 	perf_stat.tool.stat_config	= process_stat_config_event;
-	perf_stat.tool.stat		= perf_event__process_stat_event;
+	perf_stat.tool.stat		= process_stat_event;
 	perf_stat.tool.stat_round	= process_stat_round_event;
 
 	/*
@@ -2424,6 +2460,10 @@ static int __cmd_report(int argc, const char **argv)
 	evsel_list         = session->evlist;
 
 	ret = perf_session__process_events(session);
+	if (!ret && !session_done() && perf_stat.threads_is_appending) {
+		pr_err("Incomplete thread map: missing final record.\n");
+		ret = -EINVAL;
+	}
 
 	perf_thread_map__put(perf_stat.threads);
 	perf_cpu_map__put(perf_stat.cpus);
