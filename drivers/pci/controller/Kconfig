@@ -261,6 +261,7 @@ config PCIE_TEGRA264
 	tristate "NVIDIA Tegra264 PCIe controller"
 	depends on ARCH_TEGRA || COMPILE_TEST
 	select PCI_ECAM
+	select PCI_PWRCTRL_GENERIC
 	help
 	  Say Y here if you want support for the PCIe Host Controller found
 	  on NVIDIA Tegra264 SoCs.
