@@ -190,9 +190,12 @@ out:
 
 static void mt7601u_complete_rx(struct urb *urb)
 {
-	struct mt7601u_dev *dev = urb->context;
-	struct mt7601u_rx_queue *q = &dev->rx_q;
+	struct mt7601u_dma_buf_rx *e = urb->context;
+	struct mt7601u_rx_queue *q = e->q;
+	struct mt7601u_dev *dev = q->dev;
+	unsigned int in_flight, pos;
 	unsigned long flags;
+	bool queued = false;
 
 	/* do no schedule rx tasklet if urb has been unlinked
 	 * or the device has been removed
@@ -212,14 +215,28 @@ static void mt7601u_complete_rx(struct urb *urb)
 	}
 
 	spin_lock_irqsave(&dev->rx_lock, flags);
-	if (WARN_ONCE(q->e[q->end].urb != urb, "RX urb mismatch"))
+
+	/* URBs do not necessarily complete in submission order.  Record the
+	 * completion on its own entry and only retire entries that have
+	 * completed contiguously.
+	 */
+	in_flight = q->entries - q->pending;
+	pos = (e - q->e + q->entries - q->end) % q->entries;
+	if (WARN_ONCE(pos >= in_flight, "RX urb mismatch"))
 		goto out;
 
-	q->end = (q->end + 1) % q->entries;
-	q->pending++;
-	tasklet_schedule(&dev->rx_tasklet);
+	e->done = true;
+	while (q->e[q->end].done) {
+		q->e[q->end].done = false;
+		q->end = (q->end + 1) % q->entries;
+		q->pending++;
+		queued = true;
+	}
 out:
 	spin_unlock_irqrestore(&dev->rx_lock, flags);
+
+	if (queued)
+		tasklet_schedule(&dev->rx_tasklet);
 }
 
 static void mt7601u_rx_tasklet(struct tasklet_struct *t)
@@ -406,7 +423,7 @@ static int mt7601u_submit_rx_buf(struct mt7601u_dev *dev,
 	pipe = usb_rcvbulkpipe(usb_dev, dev->in_eps[MT_EP_IN_PKT_RX]);
 
 	usb_fill_bulk_urb(e->urb, usb_dev, pipe, buf, MT_RX_URB_SIZE,
-			  mt7601u_complete_rx, dev);
+			  mt7601u_complete_rx, e);
 
 	trace_mt_submit_urb(dev, e->urb);
 	ret = usb_submit_urb(e->urb, gfp);
@@ -448,6 +465,7 @@ static int mt7601u_alloc_rx(struct mt7601u_dev *dev)
 	dev->rx_q.entries = N_RX_ENTRIES;
 
 	for (i = 0; i < N_RX_ENTRIES; i++) {
+		dev->rx_q.e[i].q = &dev->rx_q;
 		dev->rx_q.e[i].urb = usb_alloc_urb(0, GFP_KERNEL);
 		dev->rx_q.e[i].p = dev_alloc_pages(MT_RX_ORDER);
 

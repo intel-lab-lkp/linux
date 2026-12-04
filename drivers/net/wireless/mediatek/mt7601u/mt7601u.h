@@ -70,6 +70,8 @@ struct mt7601u_rx_queue {
 	struct mt7601u_dma_buf_rx {
 		struct urb *urb;
 		struct page *p;
+		struct mt7601u_rx_queue *q;
+		bool done;
 	} e[N_RX_ENTRIES];
 
 	unsigned int start;
