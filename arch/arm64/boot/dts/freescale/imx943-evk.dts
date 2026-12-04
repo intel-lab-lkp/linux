@@ -1428,6 +1428,16 @@ mqs1_conflict_dev: &micfil {
 	clock-names = "pcie", "pcie_bus", "pcie_phy", "pcie_aux",
 		      "ref", "extref";
 	supports-clkreq;
+	/*
+	 * If the i.MX943-EVK installs a PCIe M.2 device that doesn't support wakeup
+	 * or cannot generating PME from D3cold, the skip_pwrctrl_off flag in the
+	 * PCIe driver will be set to false, causing the M.2 power to be turned off.
+	 * This will generate falling edges on the BT_Wake and PCIE1_WAKE pins,
+	 * falsely triggering the wake-up signal and preventing the system from
+	 * entering sleep mode. Add this Vaux supply to keep the reg_m2_pwr enabled
+	 * to work around this issue.
+	 */
+	vpcie3v3aux-supply = <&reg_m2_pwr>;
 	status = "okay";
 };
 
