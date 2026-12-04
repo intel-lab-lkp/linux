@@ -3,9 +3,13 @@
 
 """Test kTLS hardware offload using a C helper binary."""
 
+import errno
 import ipaddress
 import json
 import os
+import re
+import select
+import signal
 import socket
 import struct
 import sys
@@ -27,6 +31,8 @@ from lib.py import (
     ksft_eq,
     ksft_exit,
     ksft_ge,
+    ksft_in,
+    ksft_not_in,
     ksft_pr,
     ksft_run,
     ksft_variants,
@@ -38,8 +44,23 @@ from lib.py import (
 BOND_IFNAME = "tlsbond0"
 MACVLAN_IFNAME = "tlsmv0"
 
-# Second half of the helper's default echo (-n 100, -b 16384).
+# Each half of the helper's default echo (-n 100, -b 16384): -P pauses
+# after the first, and the second is the resumed echo.
+PAUSED_ECHO_BYTES = 50 * 16384
 RESUMED_ECHO_BYTES = 50 * 16384
+
+# Fragmentation cases (see frag_reroute()).
+FRAG_NFT_TABLE = "tlsfrag"
+FRAG_NFT_EGRESS_TABLE = "tlsfrag_egress"
+FRAG_MARK = 0x544c
+FRAG_RT_TABLE = 0x544c
+# Rerouted path's MTU, lowered to the connection's MSS (frag_reroute()).
+FRAG_MTU = 1000
+# The server's recv timeout outlasts the client's lifetime, so the
+# client stalls on its own timeout rather than seeing EOF.
+FRAG_CLIENT_LIFETIME_S = 15
+FRAG_SERVER_IO_TIMEOUT_S = 2 * FRAG_CLIENT_LIFETIME_S
+FRAG_SERVER_LIFETIME_S = 2 * FRAG_SERVER_IO_TIMEOUT_S + 15
 
 # -T for -P cases, long enough for a bounced NIC to retrain.
 PAUSE_IO_TIMEOUT_S = 45
@@ -873,6 +894,240 @@ def test_tls_offload_upper_reroute(cfg):
                     f"({sent} bytes)")
 
 
+def client_mss(peer, port):
+    """The MSS the test client's established socket sizes segments by.
+
+    -O prints one line per socket. Not finding exactly one is a test
+    failure; ss not reporting the MSS of the one found is a skip.
+    """
+    out = cmd(f"ss -tinHO state established dst {peer} "
+              f"dport = :{port}").stdout
+    socks = [line for line in out.splitlines() if line.strip()]
+    if len(socks) != 1:
+        raise KsftFailEx(f"Expected one client socket to port {port}, "
+                         f"found {len(socks)}: {out.strip()!r}")
+    # Not advmss: or rcvmss:.
+    found = re.search(r"\bmss:(\d+)", socks[0])
+    if not found:
+        raise KsftSkipEx(f"ss reports no mss: for the client socket: "
+                         f"{socks[0].strip()!r}")
+    return int(found.group(1))
+
+
+def frag_reroute(cfg, port, dev):
+    """Reroute the connection onto a small-MTU route without TCP noticing.
+
+    TCP keeps sizing segments for the socket's route, but the route chain
+    re-runs the lookup (ip_route_me_harder()) after marking the skb, so
+    each segment leaves through the policy route and exceeds its MTU. A
+    full segment is the MSS plus at least 40 bytes of headers, so an MTU
+    of at most the MSS is below it whatever the path the connection
+    started on.
+    """
+    peer = cfg.remote_addr_v["4"]
+    mtu = min(FRAG_MTU, client_mss(peer, port))
+    if mtu < 68:
+        raise KsftSkipEx(f"MSS {mtu} leaves no IPv4 MTU below the segments")
+    ip(f"route add {peer}/32 dev {dev} mtu {mtu} table {FRAG_RT_TABLE}")
+    defer(ip, f"route del {peer}/32 dev {dev} table {FRAG_RT_TABLE}")
+    # "create" fails if the table exists, so never delete one we do not own.
+    cmd(f"nft create table ip {FRAG_NFT_TABLE}")
+    defer(cmd, f"nft delete table ip {FRAG_NFT_TABLE}")
+    cmd(f"nft add chain ip {FRAG_NFT_TABLE} out "
+        "{ type route hook output priority mangle ; }")
+    cmd(f"nft add rule ip {FRAG_NFT_TABLE} out ip daddr {peer} "
+        f"tcp dport {port} meta mark set {FRAG_MARK}")
+
+
+def frag_count_egress(dev):
+    """Count the rerouted flow's IPv4 fragments that reach dev.
+
+    Egress runs before validate_xmit_skb(), so this also counts fragments
+    that tls_sw_fallback() or the driver would drop.
+    """
+    table = f"netdev {FRAG_NFT_EGRESS_TABLE}"
+    cmd(f"nft create table {table}")
+    defer(cmd, f"nft delete table {table}")
+    cmd(f"nft add counter {table} frags")
+    cmd(f"nft add chain {table} out "
+        f"{{ type filter hook egress device {dev} priority 0 ; }}")
+    cmd(f"nft add rule {table} out meta mark {FRAG_MARK} "
+        "ip frag-off & 0x3fff != 0 counter name frags")
+
+
+def read_nft_counter(family, table, name):
+    """Packet count of a named nftables counter."""
+    out = json.loads(cmd(f"nft --json list counter {family} {table} "
+                         f"{name}").stdout)
+    return next(obj["counter"]["packets"] for obj in out["nftables"]
+                if "counter" in obj)
+
+
+# @ret: ip_do_fragment() return values for rerouted segments. @frags:
+# their fragments handed to ip_finish_output2(). Without the fix, a
+# fragment can fail in output() and never reach the egress counter, so
+# count both. The skb is not dereferenced on return, where it may be
+# freed. frag_off is read bytewise to avoid a byte swap.
+FRAG_BPFTRACE = f"""
+fentry:ip_do_fragment
+/args.skb->mark == {FRAG_MARK}/
+{{
+    @in[(uint64)args.skb] = 1;
+}}
+fexit:ip_do_fragment
+/@in[(uint64)args.skb]/
+{{
+    @ret[retval] = count();
+    delete(@in[(uint64)args.skb]);
+}}
+fentry:ip_finish_output2
+/args.skb->mark == {FRAG_MARK}/
+{{
+    $frag_off = args.skb->head + args.skb->network_header + 6;
+    if ((*(uint8 *)$frag_off & 0x3f) || *(uint8 *)($frag_off + 1)) {{
+        @frags = count();
+    }}
+}}
+"""
+
+
+def wait_bpftrace_attached(trace, timeout=30):
+    """Wait until bpftrace reports its probes attached, on either pipe."""
+    fds = [trace.proc.stdout.fileno(), trace.proc.stderr.fileno()]
+    deadline = time.monotonic() + timeout
+    seen = b""
+    while b"attached_probes" not in seen and b"Attaching " not in seen:
+        left = deadline - time.monotonic()
+        rlist = select.select(fds, [], [], left)[0] if left > 0 else []
+        if not rlist:
+            raise KsftFailEx(f"bpftrace did not attach: {seen!r}")
+        for fd in rlist:
+            data = os.read(fd, 4096)
+            if not data:
+                raise KsftFailEx(f"bpftrace exited: {seen!r}")
+            seen += data
+
+
+def bpftrace_maps(stdout):
+    """Maps from bpftrace's JSON output, by name without the "@"."""
+    maps = {}
+    for line in stdout.splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if obj.get("type") == "map":
+            for name, value in obj["data"].items():
+                maps[name.lstrip("@")] = value
+    return maps
+
+
+def frag_route_dev(cfg, upper):
+    """Return the device for the small-MTU route, setting it up if needed."""
+    if not upper:
+        return cfg.ifname
+    setup_macvlan(cfg)
+    return MACVLAN_IFNAME
+
+
+@ksft_variants([
+    KsftNamedVariant("same_dev", False),
+    KsftNamedVariant("upper", True),
+])
+@ksft_disruptive
+def test_tls_offload_frag(cfg, upper):
+    """IP must not fragment kTLS offload plaintext.
+
+    Every rerouted segment must be refused by ip_do_fragment(), and the
+    connection must stall rather than deliver or corrupt data: the server
+    must have received nothing beyond the bytes echoed before the pause.
+    Segments under the MTU, such as a record's tail, can still leave, but
+    out of order behind a refused one. MTU probing is off, as it would
+    shrink the MSS and end the stall.
+    """
+    require_tls_setup(cfg)
+    if 'Tx' not in cfg.tls_hw_directions:
+        raise KsftSkipEx("Fragmentation test requires DUT TLS TX offload")
+    cfg.require_ipver("4")
+    cfg.require_cmd("nft")
+    cfg.require_cmd("bpftrace")
+    cfg.require_cmd("ss")
+    if not os.path.exists("/sys/kernel/btf/vmlinux"):
+        raise KsftSkipEx("Fragmentation test requires CONFIG_DEBUG_INFO_BTF")
+
+    peer = cfg.remote_addr_v["4"]
+    dev = frag_route_dev(cfg, upper)
+    sysctl_set("net.ipv4.tcp_mtu_probing", 0)
+    # frag_reroute() fills the table; until then, lookups fall through it.
+    ip(f"rule add fwmark {FRAG_MARK} lookup {FRAG_RT_TABLE}")
+    defer(ip, f"rule del fwmark {FRAG_MARK} lookup {FRAG_RT_TABLE}")
+    frag_count_egress(dev)
+
+    port = rand_port()
+    server_cmd = (f"{cfg.bin_remote} server -p {port} -c 128 -v 1.2 -4 "
+                  f"-T {FRAG_SERVER_IO_TIMEOUT_S}")
+    client_cmd = (f"{cfg.bin_local} client -s {peer} -p {port} -c 128 "
+                  "-v 1.2 -4 -P -D")
+
+    tls_before = read_tls_stats()
+    peer_before = read_tls_stats(host=cfg.remote)
+    # Both helpers stall and time out, so check their outcome below.
+    with bkg(["bpftrace", "-f", "json", "-e", FRAG_BPFTRACE],
+             fail=False) as trace:
+        wait_bpftrace_attached(trace)
+        with bkg(server_cmd, host=cfg.remote, exit_wait=True, fail=False,
+                 timeout=FRAG_SERVER_LIFETIME_S + 15) as server:
+            wait_port_listen(port, host=cfg.remote)
+            with bkg(client_cmd, ksft_wait=30, fail=False,
+                     timeout=FRAG_CLIENT_LIFETIME_S + 15) as client:
+                frag_reroute(cfg, port, dev)
+    tls_after = read_tls_stats()
+    peer_after = read_tls_stats(host=cfg.remote)
+
+    dev_tx = stat_diff(tls_before, tls_after, 'TlsTxDevice')
+    ksft_ge(dev_tx, 1,
+            comment=f"HW TX offload not engaged (TlsTxDevice={dev_tx})")
+
+    maps = bpftrace_maps(trace.stdout)
+    rets = maps.get("ret", {})
+    refused = rets.get(str(-errno.EMSGSIZE), 0)
+    ksft_ge(refused, 1,
+            comment=f"no rerouted segment was refused by ip_do_fragment() "
+                    f"(returns: {rets})")
+    ksft_eq(sum(rets.values()), refused,
+            comment=f"ip_do_fragment() returned other than -EMSGSIZE for "
+                    f"rerouted segments (returns: {rets})")
+    built = maps.get("frags", 0)
+    ksft_eq(built, 0,
+            comment=f"ip_do_fragment() passed {built} fragments of rerouted "
+                    f"segments to ip_finish_output2()")
+
+    ksft_in("Resumed", client.stdout,
+            comment="client never resumed after the reroute")
+    ksft_not_in("mismatch", client.stdout,
+                comment="client got a corrupted echo")
+    stalled = (client.ret == -signal.SIGALRM or
+               "Resource temporarily unavailable" in client.stdout)
+    ksft_eq(stalled, True,
+            comment=f"client did not stall (exit {client.ret}): "
+                    f"{client.stdout.strip()}")
+    decrypt_err = stat_diff(peer_before, peer_after, 'TlsDecryptError')
+    ksft_eq(decrypt_err, 0,
+            comment=f"peer failed to decrypt (TlsDecryptError={decrypt_err})")
+    # The server reports its total once its recv times out.
+    received = re.search(r"Total received: (\d+) bytes", server.stdout)
+    ksft_eq(received is not None, True,
+            comment=f"server did not report its total: "
+                    f"{server.stdout.strip()}")
+    ksft_eq(int(received.group(1)) if received else None, PAUSED_ECHO_BYTES,
+            comment="server received data sent after the reroute")
+
+    frags = read_nft_counter("netdev", FRAG_NFT_EGRESS_TABLE, "frags")
+    ksft_eq(frags, 0,
+            comment=f"offload plaintext was fragmented "
+                    f"({frags} fragments reached {dev})")
+
+
 def main() -> None:
     """Set up the DUT/peer environment and run the offload test suites."""
     with NetDrvEpEnv(__file__, nsim_test=False) as cfg:
@@ -884,6 +1139,7 @@ def main() -> None:
         ksft_run([test_tls_offload, test_tls_offload_sizes,
                   test_tls_offload_record_type, test_tls_offload_bond,
                   test_tls_offload_upper_reroute,
+                  test_tls_offload_frag,
                   test_tls_offload_bond_bounce], args=(cfg, ))
     ksft_exit()
 

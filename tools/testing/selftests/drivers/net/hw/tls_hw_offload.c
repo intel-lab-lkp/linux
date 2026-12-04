@@ -87,6 +87,9 @@ static int verbose;
 /* -P: pause the client halfway until the harness releases it. */
 static int pause_mid;
 
+/* -D: let IP fragment the client's packets (IP_PMTUDISC_DONT). */
+static int pmtudisc_dont;
+
 /* Upper bound on a helper's lifetime, enforced by SIGALRM. On a timeout
  * the harness can only kill the ssh client of the remote helper, not the
  * helper itself, so each must exit on its own first. A normal run takes a
@@ -254,6 +257,19 @@ static int install_tls_key(int fd, int direction, int cipher)
  * family and %zone scope IDs in link-local addresses). Returns the fd on
  * success, -1 on error (with the fd already closed).
  */
+static int set_pmtudisc_dont(int fd, int family)
+{
+	int val;
+
+	if (family == AF_INET6) {
+		val = IPV6_PMTUDISC_DONT;
+		return setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &val,
+				  sizeof(val));
+	}
+	val = IP_PMTUDISC_DONT;
+	return setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &val, sizeof(val));
+}
+
 static int client_connect_tls(void)
 {
 	struct addrinfo hints = {0}, *res, *rp;
@@ -279,6 +295,12 @@ static int client_connect_tls(void)
 		csk = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
 		if (csk < 0) {
 			err = errno;
+			continue;
+		}
+		if (pmtudisc_dont && set_pmtudisc_dont(csk, rp->ai_family) < 0) {
+			err = errno;
+			close(csk);
+			csk = -1;
 			continue;
 		}
 		if (connect(csk, rp->ai_addr, rp->ai_addrlen) == 0)
@@ -767,6 +789,7 @@ static void print_usage(const char *prog)
 	printf("  -n <N>        Send/echo iterations (default: 100)\n");
 	printf("  -t <type>     Record type test: 21=alert, 22=handshake\n");
 	printf("  -P            Pause halfway (client): ksft_ready(), ksft_wait()\n");
+	printf("  -D            Clear DF, letting IP fragment (client)\n");
 	printf("  -T <sec>      Send/recv timeout (default: %d); lifetime bound\n"
 	       "                becomes 2 * <sec> + 15 (default: %d)\n",
 	       IO_TIMEOUT_S, HELPER_TIMEOUT_S);
@@ -807,7 +830,7 @@ int main(int argc, char *argv[])
 	is_server = !strcmp(argv[1], "server");
 
 	optind = 2; /* skip subcommand */
-	while ((opt = getopt(argc, argv, "s:p:b:r:c:v:n:t:T:PV46h")) != -1) {
+	while ((opt = getopt(argc, argv, "s:p:b:r:c:v:n:t:T:DPV46h")) != -1) {
 		switch (opt) {
 		case 's':
 			server_ip = optarg;
@@ -817,6 +840,9 @@ int main(int argc, char *argv[])
 			break;
 		case 'P':
 			pause_mid = 1;
+			break;
+		case 'D':
+			pmtudisc_dont = 1;
 			break;
 		case 'T':
 			io_timeout_s = atoi(optarg);
