@@ -8,6 +8,7 @@ title: ITE USB Type-C Power Delivery Controllers
 
 maintainers:
   - Jeson Yang <jeson.yang@ite.com.tw>
+  - Amber Kao <ite_pd@ite.com.tw>
 
 description: |
   ITE IT885x and IT527x I2C-based USB Type-C Power Delivery controllers.
