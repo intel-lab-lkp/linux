@@ -154,6 +154,11 @@ int saa7164_bus_set(struct saa7164_dev *dev, struct tmComResInfo* msg,
 	timeout = SAA_BUS_TIMEOUT;
 	curr_srp = saa7164_readl(bus->m_dwSetReadPos);
 	curr_swp = saa7164_readl(bus->m_dwSetWritePos);
+	if (curr_srp > bus->m_dwSizeSetRing ||
+	    curr_swp > bus->m_dwSizeSetRing) {
+		ret = SAA_ERR_INVALID_COMMAND;
+		goto out;
+	}
 
 	/* Deal with ring wrapping issues */
 	if (curr_srp > curr_swp)
@@ -336,6 +341,11 @@ int saa7164_bus_get(struct saa7164_dev *dev, struct tmComResInfo* msg,
 	 */
 	curr_gwp = saa7164_readl(bus->m_dwGetWritePos);
 	curr_grp = saa7164_readl(bus->m_dwGetReadPos);
+	if (curr_gwp > bus->m_dwSizeGetRing ||
+	    curr_grp > bus->m_dwSizeGetRing) {
+		ret = SAA_ERR_INVALID_COMMAND;
+		goto out;
+	}
 
 	if (curr_gwp == curr_grp) {
 		ret = SAA_ERR_EMPTY;
