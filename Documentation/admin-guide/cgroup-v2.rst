@@ -1057,11 +1057,18 @@ All cgroup core files are prefixed with "cgroup."
 	tree will be killed via SIGKILL.
 
 	Killing a cgroup tree will deal with concurrent forks appropriately and
-	is protected against migrations.
+	is protected against migrations: a process that is moved out of the
+	tree, or between its cgroups, while the tree is being killed is killed
+	as well, and so is a process that a process in the tree creates
+	outside of it with CLONE_INTO_CGROUP.  A process that is moved into
+	the tree, or created in it with CLONE_INTO_CGROUP from outside, while
+	the tree is being killed may or may not be killed.
 
 	In a threaded cgroup, or a cgroup below one, writing this file fails
 	with EOPNOTSUPP as killing cgroups is a process directed operation,
-	i.e. it affects the whole thread-group.
+	i.e. it affects the whole thread-group.  Writing "threaded" to
+	"cgroup.type" fails with EBUSY while the cgroup, or a cgroup below
+	it, is being killed.
 
   cgroup.pressure
 	A read-write single value file that allowed values are "0" and "1".

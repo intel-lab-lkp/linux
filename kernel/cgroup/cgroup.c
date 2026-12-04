@@ -2635,6 +2635,116 @@ void cgroup_attach_unlock(enum cgroup_attach_lock_mode lock_mode,
 	cpus_read_unlock();
 }
 
+/*
+ * A cgroup.kill write in progress.  It lives on the writer's stack and is on
+ * cgroup_kills, which is protected by css_set_lock.
+ */
+struct cgroup_kill_ctx {
+	struct list_head node;
+	struct cgroup *cgrp;		/* the cgroup written to */
+	struct pid *writer;		/* see cgroup_kill_leaving_task() */
+};
+
+static LIST_HEAD(cgroup_kills);
+
+/**
+ * cgroup_subtree_kill_seq - sample the cgroup.kill state of a cgroup's subtrees
+ * @cgrp: cgroup of interest
+ * @killing: if not %NULL, set to %true if a kill of @cgrp's subtree or of an
+ *	     ancestor's subtree is in progress
+ *
+ * Returns a value that changes whenever such a kill starts or ends.  The root
+ * can't be killed.
+ */
+static unsigned int cgroup_subtree_kill_seq(struct cgroup *cgrp, bool *killing)
+{
+	unsigned int seq = 0;
+	int i;
+
+	lockdep_assert_held(&css_set_lock);
+
+	for (i = cgrp->level; i > 0; i--) {
+		struct cgroup *anc = cgrp->ancestors[i];
+
+		seq += anc->subtree_kill_seq;
+		if (killing && anc->nr_subtree_kills)
+			*killing = true;
+	}
+	return seq;
+}
+
+/**
+ * cgroup_kill_forced - would a running kill force its SIGKILL to a task
+ * @task: task of interest
+ * @cgrp: cgroup of interest
+ * @killing: if not %NULL, set to %true if a kill of @cgrp's subtree or of an
+ *	     ancestor's subtree is in progress
+ *
+ * Returns %true if the walk of such a kill would force its SIGKILL to @task.
+ * The walk sends SIGKILL from the writer, and a pid namespace init ignores it
+ * unless the writer is outside its pid namespace, see send_signal_locked().
+ * Code that kills on behalf of a kill runs in another task's context, so it
+ * decides for the writers here.
+ */
+static bool cgroup_kill_forced(struct task_struct *task, struct cgroup *cgrp,
+			       bool *killing)
+{
+	struct pid_namespace *ns = task_active_pid_ns(task);
+	struct cgroup_kill_ctx *kill;
+	bool force = false;
+
+	lockdep_assert_held(&css_set_lock);
+
+	list_for_each_entry(kill, &cgroup_kills, node) {
+		if (!cgroup_is_descendant(cgrp, kill->cgrp))
+			continue;
+		if (killing)
+			*killing = true;
+		if (!pid_nr_ns(kill->writer, ns))
+			force = true;
+	}
+	return force;
+}
+
+/**
+ * cgroup_kill_leaving_task - kill a task that leaves a subtree being killed
+ * @task: task leaving a css_set of @cgrp
+ * @cgrp: cgroup of interest
+ *
+ * If a kill of @cgrp's subtree or of an ancestor's subtree is in progress,
+ * kill @task the way the walk of that kill would, see cgroup_kill_forced().
+ * current is the migrating task, not the writer.
+ */
+static void cgroup_kill_leaving_task(struct task_struct *task,
+				     struct cgroup *cgrp)
+{
+	bool killing = false, force;
+	unsigned long flags;
+
+	lockdep_assert_held(&css_set_lock);
+
+	force = cgroup_kill_forced(task, cgrp, &killing);
+	if (!killing || (task->flags & PF_KTHREAD) ||
+	    !lock_task_sighand(task, &flags))
+		return;
+	if (force || !(task->signal->flags & SIGNAL_UNKILLABLE))
+		send_signal_locked(SIGKILL, SEND_SIG_PRIV, task, PIDTYPE_TGID);
+	unlock_task_sighand(task, &flags);
+}
+
+/* Is a kill of @cgrp, or of a cgroup below it, in progress? */
+static bool cgroup_subtree_killing(struct cgroup *cgrp)
+{
+	struct cgroup_kill_ctx *kill;
+
+	lockdep_assert_held(&css_set_lock);
+
+	list_for_each_entry(kill, &cgroup_kills, node)
+		if (cgroup_is_descendant(kill->cgrp, cgrp))
+			return true;
+	return false;
+}
+
 /**
  * cgroup_migrate_add_task - add a migration target task to a migration context
  * @task: target task
@@ -2819,6 +2929,10 @@ static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 		list_for_each_entry_safe(task, tmp_task, &cset->mg_tasks, cg_list) {
 			struct css_set *from_cset = task_css_set(task);
 			struct css_set *to_cset = cset->mg_dst_cset;
+
+			/* a task can't leave a subtree being killed */
+			if (unlikely(!list_empty(&cgroup_kills)))
+				cgroup_kill_leaving_task(task, cset->dfl_cgrp);
 
 			get_css_set(to_cset);
 			to_cset->nr_tasks++;
@@ -3811,6 +3925,22 @@ static int cgroup_enable_threaded(struct cgroup *cgrp)
 		return -EOPNOTSUPP;
 
 	/*
+	 * cgroup.kill doesn't hold cgroup_mutex.  The switch moves @cgrp and
+	 * the threaded cgroups below it into the domain of @cgrp's parent.
+	 * Threads of outside processes could then join a cgroup that a running
+	 * kill walks, and the kill would take their whole process down.  So
+	 * don't switch while a kill of @cgrp, or of a cgroup below it, runs.
+	 * No such kill can start until we're done: the subtree is empty,
+	 * nothing can enter it while we hold cgroup_mutex, and cgroup_kill()
+	 * returns right away for an empty subtree.
+	 */
+	spin_lock_irq(&css_set_lock);
+	ret = cgroup_subtree_killing(cgrp) ? -EBUSY : 0;
+	spin_unlock_irq(&css_set_lock);
+	if (ret)
+		return ret;
+
+	/*
 	 * The following shouldn't cause actual migrations and should
 	 * always succeed.
 	 */
@@ -3825,6 +3955,13 @@ static int cgroup_enable_threaded(struct cgroup *cgrp)
 		parent->nr_threaded_children++;
 
 	cgroup_finalize_control(cgrp, ret);
+
+	/* new kills of @cgrp fail from now on, see cgroup_kill() */
+	if (!ret) {
+		spin_lock_irq(&css_set_lock);
+		set_bit(CGRP_THREADED, &cgrp->flags);
+		spin_unlock_irq(&css_set_lock);
+	}
 	return ret;
 }
 
@@ -4348,12 +4485,15 @@ static ssize_t cgroup_freeze_write(struct kernfs_open_file *of,
  * Is @cgrp threaded, or below a threaded cgroup?  When a cgroup turns threaded,
  * the threaded cgroups below it join its new domain, also those below a thread
  * root.  So a cgroup below a threaded cgroup can hold threads of processes that
- * live outside of it.
+ * live outside of it.  CGRP_THREADED is set under css_set_lock when a switch to
+ * threaded succeeds, see cgroup_enable_threaded().
  */
 static bool cgroup_in_threaded_subtree(struct cgroup *cgrp)
 {
+	lockdep_assert_held(&css_set_lock);
+
 	for (; cgrp; cgrp = cgroup_parent(cgrp))
-		if (cgroup_is_threaded(cgrp))
+		if (test_bit(CGRP_THREADED, &cgrp->flags))
 			return true;
 	return false;
 }
@@ -4363,18 +4503,16 @@ static void __cgroup_kill(struct cgroup *cgrp)
 	struct css_task_iter it;
 	struct task_struct *task;
 
-	lockdep_assert_held(&cgroup_mutex);
-
 	/*
-	 * kill_seq is odd while this walk is in progress.  The walk can signal
-	 * a forking parent after copy_process() passed its
-	 * fatal_signal_pending() check, and can pass the parent before the
-	 * child is linked.  cgroup_post_fork() therefore kills the child if
-	 * kill_seq was odd when cgroup_css_set_fork() sampled it, or if it
-	 * changed since.
+	 * The walk below can signal a forking parent after copy_process()
+	 * passed its fatal_signal_pending() check, and can pass the parent
+	 * before the child is linked.  cgroup_post_fork() kills a child that
+	 * is linked while a walk is in progress (nr_killing), or after one
+	 * started or ended since cgroup_css_set_fork() sampled kill_seq.
 	 */
 	spin_lock_irq(&css_set_lock);
 	cgrp->kill_seq++;
+	cgrp->nr_killing++;
 	spin_unlock_irq(&css_set_lock);
 
 	css_task_iter_start(&cgrp->self, CSS_TASK_ITER_THREADED, &it);
@@ -4393,18 +4531,86 @@ static void __cgroup_kill(struct cgroup *cgrp)
 
 	spin_lock_irq(&css_set_lock);
 	cgrp->kill_seq++;
+	cgrp->nr_killing--;
 	spin_unlock_irq(&css_set_lock);
 }
 
-static void cgroup_kill(struct cgroup *cgrp)
+/*
+ * cgroup.kill doesn't hold cgroup_mutex, so tasks can migrate, the subtree can
+ * grow and CLONE_INTO_CGROUP forks can run while it walks.  Tasks that are in
+ * the subtree when the kill starts (nr_subtree_kills raised) can't get out:
+ *
+ * - a regular fork links the child next to the parent, see __cgroup_kill();
+ * - cgroup_migrate_execute() kills a task leaving a css_set of a cgroup in the
+ *   subtree, which covers moves out of the subtree, moves between its cgroups
+ *   and css_set changes from controller changes;
+ * - cgroup_post_fork() kills a CLONE_INTO_CGROUP child whose parent is in the
+ *   subtree while it is being killed.
+ *
+ * Both decide whether the SIGKILL is forced like the walk would, see
+ * cgroup_kill_forced().
+ *
+ * Tasks that join the subtree from outside after the kill started may or may
+ * not be killed.  So a kill of an empty subtree has nothing to do.
+ *
+ * Killing is a process directed operation, i.e. the whole thread-group is
+ * taken down, so act like we do for cgroup.procs and refuse threaded cgroups
+ * and the cgroups below them, see cgroup_in_threaded_subtree().  A cgroup can't
+ * switch to threaded while it, or a cgroup below it, is being killed, see
+ * cgroup_enable_threaded().  So every process with a thread in the subtree is
+ * entirely inside it.
+ */
+static int cgroup_kill(struct cgroup *cgrp)
 {
+	struct cgroup_kill_ctx kill = { .cgrp = cgrp };
 	struct cgroup_subsys_state *css;
-	struct cgroup *dsct;
+	int ret = 0;
 
-	lockdep_assert_held(&cgroup_mutex);
+	spin_lock_irq(&css_set_lock);
+	if (cgroup_is_dead(cgrp))
+		ret = -ENODEV;
+	else if (cgroup_in_threaded_subtree(cgrp))
+		ret = -EOPNOTSUPP;
+	/* an empty subtree has nothing to kill, see above */
+	if (ret || !cgroup_is_populated(cgrp)) {
+		spin_unlock_irq(&css_set_lock);
+		return ret;
+	}
+	kill.writer = get_pid(task_pid(current));
+	list_add(&kill.node, &cgroup_kills);
+	cgrp->subtree_kill_seq++;
+	cgrp->nr_subtree_kills++;
+	spin_unlock_irq(&css_set_lock);
 
-	cgroup_for_each_live_descendant_pre(dsct, css, cgrp)
-		__cgroup_kill(dsct);
+	rcu_read_lock();
+	css_for_each_descendant_pre(css, &cgrp->self) {
+		/*
+		 * A task that enters an empty subtree later comes from
+		 * outside, or from the part being killed and is killed then.
+		 */
+		if (!cgroup_is_populated(css->cgroup)) {
+			css = css_rightmost_descendant(css);
+			continue;
+		}
+		if (!css_tryget_online(css))
+			continue;
+		rcu_read_unlock();
+
+		__cgroup_kill(css->cgroup);
+		cond_resched();
+
+		rcu_read_lock();
+		css_put(css);
+	}
+	rcu_read_unlock();
+
+	spin_lock_irq(&css_set_lock);
+	list_del(&kill.node);
+	cgrp->subtree_kill_seq++;
+	cgrp->nr_subtree_kills--;
+	spin_unlock_irq(&css_set_lock);
+	put_pid(kill.writer);
+	return 0;
 }
 
 static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
@@ -4421,22 +4627,17 @@ static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
 	if (kill != 1)
 		return -ERANGE;
 
-	cgrp = cgroup_kn_lock_live(of->kn, false);
+	/*
+	 * No cgroup_mutex, see cgroup_kill().  Still drop the active
+	 * reference, so that removing the cgroup doesn't wait for a long walk.
+	 */
+	cgrp = cgroup_kn_break_active(of->kn);
 	if (IS_ERR(cgrp))
 		return PTR_ERR(cgrp);
 
-	/*
-	 * Killing is a process directed operation, i.e. the whole thread-group
-	 * is taken down so act like we do for cgroup.procs and only make this
-	 * writable in non-threaded cgroups.  The cgroups below a threaded cgroup
-	 * can hold threads of processes outside of them, so refuse those too.
-	 */
-	if (cgroup_in_threaded_subtree(cgrp))
-		ret = -EOPNOTSUPP;
-	else
-		cgroup_kill(cgrp);
+	ret = cgroup_kill(cgrp);
 
-	cgroup_kn_unlock(of->kn);
+	cgroup_kn_unbreak_active(of->kn, cgrp);
 
 	return ret ?: nbytes;
 }
@@ -7085,9 +7286,18 @@ static int cgroup_css_set_fork(struct kernel_clone_args *kargs)
 		goto err;
 	}
 
+	/*
+	 * cgroup.kill doesn't hold cgroup_mutex.  Sample the target, which the
+	 * child joins, and the subtrees containing the parent, which the child
+	 * leaves, see cgroup_post_fork().
+	 */
+	spin_lock_irq(&css_set_lock);
+	kargs->kill_seq = dst_cgrp->kill_seq;
+	kargs->subtree_kill_seq = cgroup_subtree_kill_seq(cset->dfl_cgrp, NULL);
+	spin_unlock_irq(&css_set_lock);
+
 	put_css_set(cset);
 	kargs->cgrp = dst_cgrp;
-	kargs->kill_seq = dst_cgrp->kill_seq;
 	return ret;
 
 err:
@@ -7209,7 +7419,7 @@ void cgroup_post_fork(struct task_struct *child,
 {
 	unsigned int cgrp_kill_seq = 0;
 	unsigned long cgrp_flags = 0;
-	bool kill = false;
+	bool kill = false, killing = false, force = false;
 	struct cgroup_subsys *ss;
 	struct css_set *cset;
 	int i;
@@ -7221,13 +7431,22 @@ void cgroup_post_fork(struct task_struct *child,
 
 	/* init tasks are special, only link regular threads */
 	if (likely(child->pid)) {
-		if (kargs->cgrp) {
-			cgrp_flags = kargs->cgrp->flags;
-			cgrp_kill_seq = kargs->cgrp->kill_seq;
-		} else {
-			cgrp_flags = cset->dfl_cgrp->flags;
-			cgrp_kill_seq = cset->dfl_cgrp->kill_seq;
-		}
+		struct cgroup *cgrp = kargs->cgrp ?: cset->dfl_cgrp;
+
+		cgrp_flags = cgrp->flags;
+		cgrp_kill_seq = cgrp->kill_seq;
+		killing = cgrp->nr_killing;
+
+		/*
+		 * A CLONE_INTO_CGROUP child leaves the parent's cgroup.  Don't
+		 * let it out of a subtree that was being killed at any time
+		 * during the fork.  @current's cgroup is pinned by the
+		 * threadgroup lock.
+		 */
+		if (kargs->cgrp &&
+		    cgroup_subtree_kill_seq(task_dfl_cgroup(current),
+					    &killing) != kargs->subtree_kill_seq)
+			killing = true;
 
 		WARN_ON_ONCE(!list_empty(&child->cg_list));
 		cset->nr_tasks++;
@@ -7262,8 +7481,22 @@ void cgroup_post_fork(struct task_struct *child,
 		 * child down right after we finished preparing it for
 		 * userspace.
 		 */
-		kill = kargs->kill_seq != cgrp_kill_seq ||
-		       (kargs->kill_seq & 1);
+		kill = killing || kargs->kill_seq != cgrp_kill_seq;
+
+		/*
+		 * Kill the child the way the walk would.  current, the parent,
+		 * can be a thread of a pid namespace init that a writer outside
+		 * its namespace kills, and with CLONE_THREAD | CLONE_INTO_CGROUP
+		 * the child can land in a cgroup that the walk has passed.  If
+		 * no kill is running anymore, its walk has already signalled the
+		 * parent's thread group, and SEND_SIG_NOINFO from the parent
+		 * decides the same way.
+		 */
+		if (kill && cset)
+			force = cgroup_kill_forced(child, cset->dfl_cgrp, NULL) ||
+				(kargs->cgrp &&
+				 cgroup_kill_forced(child, task_dfl_cgroup(current),
+						    NULL));
 	}
 
 	spin_unlock_irq(&css_set_lock);
@@ -7288,7 +7521,8 @@ void cgroup_post_fork(struct task_struct *child,
 
 	/* Cgroup has to be killed so take down child immediately. */
 	if (unlikely(kill))
-		do_send_sig_info(SIGKILL, SEND_SIG_NOINFO, child, PIDTYPE_TGID);
+		do_send_sig_info(SIGKILL, force ? SEND_SIG_PRIV : SEND_SIG_NOINFO,
+				 child, PIDTYPE_TGID);
 
 	cgroup_fork_child_unlock(child);
 	cgroup_css_set_put_fork(kargs);
