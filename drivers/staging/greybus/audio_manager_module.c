@@ -79,7 +79,7 @@ static ssize_t gb_audio_module_name_show(struct gb_audio_manager_module *module,
 }
 
 static struct gb_audio_manager_module_attribute gb_audio_module_name_attribute =
-	__ATTR(name, 0664, gb_audio_module_name_show, NULL);
+	__ATTR(name, 0444, gb_audio_module_name_show, NULL);
 
 static ssize_t gb_audio_module_vid_show(struct gb_audio_manager_module *module,
 					struct gb_audio_manager_module_attribute *attr, char *buf)
@@ -88,7 +88,7 @@ static ssize_t gb_audio_module_vid_show(struct gb_audio_manager_module *module,
 }
 
 static struct gb_audio_manager_module_attribute gb_audio_module_vid_attribute =
-	__ATTR(vid, 0664, gb_audio_module_vid_show, NULL);
+	__ATTR(vid, 0444, gb_audio_module_vid_show, NULL);
 
 static ssize_t gb_audio_module_pid_show(struct gb_audio_manager_module *module,
 					struct gb_audio_manager_module_attribute *attr, char *buf)
@@ -97,7 +97,7 @@ static ssize_t gb_audio_module_pid_show(struct gb_audio_manager_module *module,
 }
 
 static struct gb_audio_manager_module_attribute gb_audio_module_pid_attribute =
-	__ATTR(pid, 0664, gb_audio_module_pid_show, NULL);
+	__ATTR(pid, 0444, gb_audio_module_pid_show, NULL);
 
 static ssize_t gb_audio_module_intf_id_show(struct gb_audio_manager_module *module,
 					    struct gb_audio_manager_module_attribute *attr,
@@ -108,7 +108,7 @@ static ssize_t gb_audio_module_intf_id_show(struct gb_audio_manager_module *modu
 
 static struct gb_audio_manager_module_attribute
 					gb_audio_module_intf_id_attribute =
-	__ATTR(intf_id, 0664, gb_audio_module_intf_id_show, NULL);
+	__ATTR(intf_id, 0444, gb_audio_module_intf_id_show, NULL);
 
 static ssize_t gb_audio_module_ip_devices_show(struct gb_audio_manager_module *module,
 					       struct gb_audio_manager_module_attribute *attr,
@@ -119,7 +119,7 @@ static ssize_t gb_audio_module_ip_devices_show(struct gb_audio_manager_module *m
 
 static struct gb_audio_manager_module_attribute
 					gb_audio_module_ip_devices_attribute =
-	__ATTR(ip_devices, 0664, gb_audio_module_ip_devices_show, NULL);
+	__ATTR(ip_devices, 0444, gb_audio_module_ip_devices_show, NULL);
 
 static ssize_t gb_audio_module_op_devices_show(struct gb_audio_manager_module *module,
 					       struct gb_audio_manager_module_attribute *attr,
@@ -130,7 +130,7 @@ static ssize_t gb_audio_module_op_devices_show(struct gb_audio_manager_module *m
 
 static struct gb_audio_manager_module_attribute
 					gb_audio_module_op_devices_attribute =
-	__ATTR(op_devices, 0664, gb_audio_module_op_devices_show, NULL);
+	__ATTR(op_devices, 0444, gb_audio_module_op_devices_show, NULL);
 
 static struct attribute *gb_audio_module_default_attrs[] = {
 	&gb_audio_module_name_attribute.attr,
