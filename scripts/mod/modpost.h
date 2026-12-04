@@ -160,6 +160,17 @@ struct elf_info {
 	Elf32_Word   *symtab_shndx_stop;
 
 	struct symsearch *symsearch;
+
+	/*
+	 * Section mismatch caches, one per class of source section (the
+	 * sectioncheck[] entries matching it), indexed by destination section:
+	 *   0 - uncached.
+	 *  -1 - no mismatch.
+	 *  >0 - mismatch index + 1.
+	 * mismatch_cache is the one for the section being checked.
+	 */
+	int *mismatch_caches;
+	int *mismatch_cache;
 };
 
 /* Accessor for sym->st_shndx, hides ugliness of "64k sections" */
