@@ -146,8 +146,8 @@ EXPORT_SYMBOL_GPL(devm_pci_pwrctrl_device_set_ready);
  * 1. Presence of compatible property with "pci" prefix to match against the
  *    pwrctrl driver (AND)
  * 2. At least one of the power supplies defined in the devicetree node of the
- *    device (OR) in the remote endpoint parent node to indicate pwrctrl
- *    requirement.
+ *    device (OR) in the remote endpoint parent node (OR) a power-domains
+ *    property in the device node to indicate pwrctrl requirement.
  */
 static bool pci_pwrctrl_is_required(struct device_node *np)
 {
@@ -163,6 +163,9 @@ static bool pci_pwrctrl_is_required(struct device_node *np)
 		return false;
 
 	if (of_pci_supply_present(np))
+		return true;
+
+	if (of_property_present(np, "power-domains"))
 		return true;
 
 	if (of_graph_is_present(np)) {
