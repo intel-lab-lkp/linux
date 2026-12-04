@@ -370,6 +370,16 @@ config TOUCHSCREEN_EXC3000
 	  To compile this driver as a module, choose M here: the
 	  module will be called exc3000.
 
+config TOUCHSCREEN_FTS5
+	tristate "STMicroelectronics FTM5 touchscreen"
+	depends on I2C
+	help
+	  Say Y here if you want support for STMicroelectronics FTM5
+	  (FingerTip) touchscreen controllers.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called fts5_touch.
+
 config TOUCHSCREEN_FUJITSU
 	tristate "Fujitsu serial touchscreen"
 	select SERIO
