@@ -17,7 +17,11 @@ maintainers:
 
 properties:
   compatible:
-    const: thead,th1520-mbox
+    enum:
+      - thead,th1520-mbox # C910T
+      - thead,th1520-mbox-e902
+      - thead,th1520-mbox-c906
+      - thead,th1520-mbox-c910r
 
   clocks:
     items:
