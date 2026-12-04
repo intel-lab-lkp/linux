@@ -21,14 +21,9 @@ description:
 
 properties:
   compatible:
-    oneOf:
-      - enum:
-          - starfive,jh7100-wdt
-          - starfive,jh7110-wdt
-      - items:
-          - enum:
-              - starfive,jh8100-wdt
-          - const: starfive,jh7110-wdt
+    enum:
+      - starfive,jh7100-wdt
+      - starfive,jh7110-wdt
 
   reg:
     maxItems: 1
@@ -47,8 +42,9 @@ properties:
       - const: core
 
   resets:
-    minItems: 1
-    maxItems: 2
+    items:
+      - description: APB reset
+      - description: Core reset
 
 required:
   - compatible
@@ -59,24 +55,6 @@ required:
 
 allOf:
   - $ref: watchdog.yaml#
-
-  - if:
-      properties:
-        compatible:
-          contains:
-            enum:
-              - starfive,jh8100-wdt
-    then:
-      properties:
-        resets:
-          items:
-            - description: Core reset
-    else:
-      properties:
-        resets:
-          items:
-            - description: APB reset
-            - description: Core reset
 
 unevaluatedProperties: false
 
