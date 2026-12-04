@@ -118,6 +118,10 @@ static const struct of_device_id slot_pwrctrl_of_match[] = {
 	{
 		.compatible = "pciclass,0604",
 	},
+	/* NVIDIA Tegra264 GB10B GPU */
+	{
+		.compatible = "pci10de,2b00",
+	},
 	/* Renesas UPD720201/UPD720202 USB 3.0 xHCI Host Controller */
 	{
 		.compatible = "pci1912,0014",
