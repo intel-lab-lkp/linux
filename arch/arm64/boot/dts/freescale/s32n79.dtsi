@@ -12,6 +12,36 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 
+	aps-bus {
+		compatible = "simple-bus";
+		ranges = <0x40a00000 0x0 0x40a00000 0x2000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		mru_msi_controller: msi-controller@40a40000 {
+			compatible = "nxp,s32n79-mru-msi";
+			reg = <0x40a40000 0x40000>,
+			      <0x40a80000 0x40000>,
+			      <0x40ac0000 0x40000>,
+			      <0x40b00000 0x40000>,
+			      <0x41a40000 0x40000>,
+			      <0x41a80000 0x40000>,
+			      <0x41ac0000 0x40000>,
+			      <0x41b00000 0x40000>;
+			interrupts = <GIC_SPI 705 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 706 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 707 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 708 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 735 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 736 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 737 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 738 IRQ_TYPE_LEVEL_HIGH>;
+			msi-controller;
+			#msi-cells = <0>;
+			status = "disabled";
+		};
+	};
+
 	cis-bus {
 		compatible = "simple-bus";
 		ranges = <0x4f200000 0x0 0x4f200000 0xc00000>;
