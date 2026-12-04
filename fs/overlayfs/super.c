@@ -104,6 +104,15 @@ static int ovl_revalidate_real(struct dentry *d, unsigned int flags, bool weak)
 			parent = dget_parent(d);
 			dir = d_inode(parent);
 		}
+		/*
+		 * A disconnected lower origin dentry or mount root has no
+		 * parent directory or real component name to revalidate.
+		 */
+		if (parent == d) {
+			if (!(flags & LOOKUP_RCU))
+				dput(parent);
+			return 1;
+		}
 		/* In RCU walk the dentry name may go away at any time */
 		if (!take_dentry_name_snapshot(&n, d))
 			return -ECHILD;
