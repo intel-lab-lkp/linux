@@ -9,6 +9,7 @@
  */
 
 #include <linux/fs.h>
+#include <linux/fsnotify.h>
 #include <linux/capability.h>
 #include <linux/time.h>
 #include <linux/compat.h>
@@ -1686,6 +1687,14 @@ group_extend_out:
 
 		if (file_inode(filp)->i_sb != file_inode(fd_file(donor))->i_sb)
 			return -EXDEV;
+
+		/* Extent movement reads the source and overwrites the donor. */
+		err = fsnotify_file_perm(filp, MAY_READ);
+		if (err)
+			return err;
+		err = fsnotify_file_perm(fd_file(donor), MAY_WRITE);
+		if (err)
+			return err;
 
 		err = mnt_want_write_file(filp);
 		if (err)
