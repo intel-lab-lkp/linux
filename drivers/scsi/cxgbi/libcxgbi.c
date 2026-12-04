@@ -820,8 +820,10 @@ rel_rt:
 		neigh_release(n);
 
 	ip6_rt_put(rt);
-	if (csk)
-		cxgbi_sock_closed(csk);
+	if (csk) {
+		cxgbi_sock_free_cpl_skbs(csk);
+		cxgbi_sock_put(csk);
+	}
 err_out:
 	return ERR_PTR(err);
 }
