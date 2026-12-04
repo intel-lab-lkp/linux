@@ -2023,6 +2023,8 @@ static unsigned long folio_free_raw_hwp(struct folio *folio, bool move_flag)
 
 void folio_clear_hugetlb_hwpoison(struct folio *folio)
 {
+	guard(vmemmap_remap)();
+
 	if (folio_test_hugetlb_raw_hwp_unreliable(folio))
 		return;
 	if (folio_test_hugetlb_vmemmap_optimized(folio))
