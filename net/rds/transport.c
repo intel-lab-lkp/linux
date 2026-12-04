@@ -105,9 +105,10 @@ struct rds_transport *rds_trans_get_preferred(struct net *net,
 			continue;
 
 		/*
-		 * ->laddr_check() may create an rdma_cm id and take
-		 * rdma_cm's handler_mutex.  Don't hold rds_trans_sem
-		 * across it: the module reference keeps trans alive.
+		 * ->laddr_check() creates an rdma_cm id and may reach into
+		 * rdma_cm's locking.  Its destruction is deferred to rds_wq,
+		 * but don't hold rds_trans_sem across the check itself: the
+		 * module reference keeps trans alive.
 		 */
 		up_read(&rds_trans_sem);
 
