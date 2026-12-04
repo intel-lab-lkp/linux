@@ -37,42 +37,55 @@ static int gb_operation_response_send(struct gb_operation *operation,
  * Increment operation active count and add to connection list unless the
  * connection is going away.
  *
+ * Caller holds operation reference and connection->lock
+ */
+static int __gb_operation_get_active(struct gb_operation *operation, int count)
+	__must_hold(&operation->connection->lock)
+{
+	struct gb_connection *connection = operation->connection;
+
+	switch (connection->state) {
+	case GB_CONNECTION_STATE_ENABLED:
+		break;
+	case GB_CONNECTION_STATE_ENABLED_TX:
+		if (gb_operation_is_incoming(operation))
+			return -ENOTCONN;
+		break;
+	case GB_CONNECTION_STATE_DISCONNECTING:
+		if (!gb_operation_is_core(operation))
+			return -ENOTCONN;
+		break;
+	default:
+		return -ENOTCONN;
+	}
+
+	if (operation->active == 0)
+		list_add_tail(&operation->links, &connection->operations);
+
+	operation->active += count;
+
+	trace_gb_operation_get_active(operation);
+
+	return 0;
+}
+
+/*
+ * Increment operation active count and add to connection list unless the
+ * connection is going away.
+ *
  * Caller holds operation reference.
  */
 static int gb_operation_get_active(struct gb_operation *operation)
 {
 	struct gb_connection *connection = operation->connection;
 	unsigned long flags;
+	int ret;
 
 	spin_lock_irqsave(&connection->lock, flags);
-	switch (connection->state) {
-	case GB_CONNECTION_STATE_ENABLED:
-		break;
-	case GB_CONNECTION_STATE_ENABLED_TX:
-		if (gb_operation_is_incoming(operation))
-			goto err_unlock;
-		break;
-	case GB_CONNECTION_STATE_DISCONNECTING:
-		if (!gb_operation_is_core(operation))
-			goto err_unlock;
-		break;
-	default:
-		goto err_unlock;
-	}
-
-	if (operation->active++ == 0)
-		list_add_tail(&operation->links, &connection->operations);
-
-	trace_gb_operation_get_active(operation);
-
+	ret = __gb_operation_get_active(operation, 1);
 	spin_unlock_irqrestore(&connection->lock, flags);
 
-	return 0;
-
-err_unlock:
-	spin_unlock_irqrestore(&connection->lock, flags);
-
-	return -ENOTCONN;
+	return ret;
 }
 
 /* Caller holds operation reference. */
@@ -726,6 +739,7 @@ int gb_operation_request_send(struct gb_operation *operation,
 	struct gb_connection *connection = operation->connection;
 	struct gb_operation_msg_hdr *header;
 	unsigned int cycle;
+	unsigned long flags;
 	int ret;
 
 	if (gb_connection_is_offloaded(connection))
@@ -758,11 +772,17 @@ int gb_operation_request_send(struct gb_operation *operation,
 	gb_operation_result_set(operation, -EINPROGRESS);
 
 	/*
-	 * Get an extra reference on the operation. It'll be dropped when the
-	 * operation completes.
+	 * Take two references and active counts. One is dropped when the
+	 * operation completes, the other when the host driver is done with the
+	 * request, so that cancelling the operation waits for both. Take both
+	 * counts under one lock, so the operation can't be cancelled in between.
 	 */
 	gb_operation_get(operation);
-	ret = gb_operation_get_active(operation);
+	gb_operation_get(operation);
+
+	spin_lock_irqsave(&connection->lock, flags);
+	ret = __gb_operation_get_active(operation, 2);
+	spin_unlock_irqrestore(&connection->lock, flags);
 	if (ret)
 		goto err_put;
 
@@ -779,7 +799,9 @@ int gb_operation_request_send(struct gb_operation *operation,
 
 err_put_active:
 	gb_operation_put_active(operation);
+	gb_operation_put_active(operation);
 err_put:
+	gb_operation_put(operation);
 	gb_operation_put(operation);
 
 	return ret;
@@ -880,6 +902,9 @@ void greybus_message_sent(struct gb_host_device *hd,
 	 * reference to the operation.  If an error occurred, report
 	 * it.
 	 *
+	 * The host driver is done with the message, so drop the reference and
+	 * active count taken when it was sent. If a response failed, report it.
+	 *
 	 * For requests, if there's no error and the operation in not
 	 * unidirectional, there's nothing more to do until the response
 	 * arrives. If an error occurred attempting to send it, or if the
@@ -892,15 +917,15 @@ void greybus_message_sent(struct gb_host_device *hd,
 				"%s: error sending response 0x%02x: %d\n",
 				connection->name, operation->type, status);
 		}
-
-		gb_operation_put_active(operation);
-		gb_operation_put(operation);
 	} else if (status || gb_operation_is_unidirectional(operation)) {
 		if (gb_operation_result_set(operation, status)) {
 			queue_work(gb_operation_completion_wq,
 				   &operation->work);
 		}
 	}
+
+	gb_operation_put_active(operation);
+	gb_operation_put(operation);
 }
 EXPORT_SYMBOL_GPL(greybus_message_sent);
 
