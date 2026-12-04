@@ -3457,8 +3457,14 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 				rb2->master_bio = NULL;
 				put_buf(rb2);
 			}
+			/*
+			 * Only this range was examined: it ends at
+			 * resync_max and at the chunk boundary where the
+			 * mapping changes.
+			 */
 			*skipped = 1;
-			return max_sync;
+			return min_t(sector_t, max_sync,
+				     max_sector - sector_nr);
 		}
 	} else {
 		/* resync. Schedule a read for every block at this virt offset */
@@ -3575,7 +3581,8 @@ static sector_t raid10_sync_request(struct mddev *mddev, sector_t sector_nr,
 			}
 			put_buf(r10_bio);
 			*skipped = 1;
-			return max_sync;
+			return min_t(sector_t, max_sync,
+				     max_sector - sector_nr);
 		}
 	}
 
