@@ -189,6 +189,8 @@ static void td_init_cpuid_entry2(struct kvm_cpuid_entry2 *entry, unsigned char i
 static int init_kvm_tdx_caps(const struct tdx_sys_info_td_conf *td_conf,
 			     struct kvm_tdx_capabilities *caps)
 {
+	u16 quoting_sessions, quoting_threads;
+	u32 quoting_max_size;
 	int i;
 
 	caps->supported_attrs = tdx_get_supported_attrs(td_conf);
@@ -206,6 +208,10 @@ static int init_kvm_tdx_caps(const struct tdx_sys_info_td_conf *td_conf,
 
 	for (i = 0; i < td_conf->num_cpuid_config; i++)
 		td_init_cpuid_entry2(&caps->cpuid.entries[i], i);
+
+	if (tdx_quoting_enabled(&quoting_max_size, &quoting_sessions,
+				&quoting_threads))
+		caps->quote_max_size = quoting_max_size;
 
 	return 0;
 }
