@@ -1220,6 +1220,7 @@ static const struct nla_policy nl80211_policy[NUM_NL80211_ATTR] = {
 	[NL80211_ATTR_ASSOC_CIP] = { .type = NLA_FLAG },
 	[NL80211_ATTR_CIP_CAPABILITIES] = { .type = NLA_U8 },
 	[NL80211_ATTR_ASSOC_PROTECTED_TWT] = { .type = NLA_FLAG },
+	[NL80211_ATTR_SMD_SUPPORT] = { .type = NLA_FLAG },
 };
 
 /* policy for the key attributes */
@@ -1236,6 +1237,10 @@ static const struct nla_policy nl80211_key_policy[NL80211_KEY_MAX + 1] = {
 	[NL80211_KEY_LTF_SEED] = {
 		.type = NLA_BINARY,
 		.len = WLAN_MAX_SECURE_LTF_KEYSEED_LEN,
+	},
+	[NL80211_KEY_SMD_KDK] = {
+		.type = NLA_BINARY,
+		.len = PMK_MAX_LEN,
 	},
 };
 
@@ -1784,6 +1789,11 @@ static int nl80211_parse_key_new(struct genl_info *info, struct nlattr *key,
 	if (tb[NL80211_KEY_LTF_SEED]) {
 		k->p.ltf_keyseed = nla_data(tb[NL80211_KEY_LTF_SEED]);
 		k->p.ltf_keyseed_len = nla_len(tb[NL80211_KEY_LTF_SEED]);
+	}
+
+	if (tb[NL80211_KEY_SMD_KDK]) {
+		k->p.smd_kdk = nla_data(tb[NL80211_KEY_SMD_KDK]);
+		k->p.smd_kdk_len = nla_len(tb[NL80211_KEY_SMD_KDK]);
 	}
 
 	return 0;
@@ -5486,7 +5496,9 @@ static int nl80211_validate_key_link_id(struct genl_info *info,
 		}
 		/* for SMD transition support the driver must check itself */
 		if (!(wdev->valid_links & BIT(link_id)) &&
-		    !(rdev->wiphy.flags & WIPHY_FLAG_SMD_TRANSITION_CLIENT)) {
+		    !(rdev->wiphy.flags & WIPHY_FLAG_SMD_TRANSITION_CLIENT) &&
+		    !wiphy_ext_feature_isset(&rdev->wiphy,
+					     NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD)) {
 			GENL_SET_ERR_MSG(info, "invalid link ID for MLO group key");
 			return -EINVAL;
 		}
@@ -14781,6 +14793,16 @@ static int nl80211_connect(struct sk_buff *skb, struct genl_info *info)
 	if (nla_get_flag(info->attrs[NL80211_ATTR_MLO_SUPPORT]))
 		connect.flags |= CONNECT_REQ_MLO_SUPPORT;
 
+	if (nla_get_flag(info->attrs[NL80211_ATTR_SMD_SUPPORT])) {
+		if (!(connect.flags & CONNECT_REQ_MLO_SUPPORT)) {
+			kfree_sensitive(connkeys);
+			GENL_SET_ERR_MSG(info,
+					 "SMD support requires MLO support");
+			return -EINVAL;
+		}
+		connect.flags |= CONNECT_REQ_SMD_SUPPORT;
+	}
+
 	err = cfg80211_connect(rdev, dev, &connect, connkeys,
 			       connect.prev_bssid);
 	if (err)
@@ -22238,6 +22260,18 @@ void nl80211_send_roamed(struct cfg80211_registered_device *rdev,
 	msg = nlmsg_new(100 + info->req_ie_len + info->resp_ie_len +
 			info->fils.kek_len + info->fils.pmk_len +
 			(info->fils.pmkid ? WLAN_PMKID_LEN : 0) +
+			(info->smd.prep_req_ie ?
+			 nla_total_size(info->smd.prep_req_ie_len) : 0) +
+			(info->smd.prep_resp_ie ?
+			 nla_total_size(info->smd.prep_resp_ie_len) : 0) +
+			(info->smd.exec_req_ie ?
+			 nla_total_size(info->smd.exec_req_ie_len) : 0) +
+			(info->smd.exec_resp_ie ?
+			 nla_total_size(info->smd.exec_resp_ie_len) : 0) +
+			(info->smd.kck ?
+			 nla_total_size(info->smd.kck_len) : 0) +
+			(info->smd.kek ?
+			 nla_total_size(info->smd.kek_len) : 0) +
 			link_info_size, gfp);
 	if (!msg)
 		return;
@@ -22266,7 +22300,26 @@ void nl80211_send_roamed(struct cfg80211_registered_device *rdev,
 	    (info->fils.pmk &&
 	     nla_put(msg, NL80211_ATTR_PMK, info->fils.pmk_len, info->fils.pmk)) ||
 	    (info->fils.pmkid &&
-	     nla_put(msg, NL80211_ATTR_PMKID, WLAN_PMKID_LEN, info->fils.pmkid)))
+	     nla_put(msg, NL80211_ATTR_PMKID, WLAN_PMKID_LEN,
+		     info->fils.pmkid)) ||
+	    (info->smd.prep_req_ie &&
+	     nla_put(msg, NL80211_ATTR_ST_PREP_REQ_IE,
+		     info->smd.prep_req_ie_len, info->smd.prep_req_ie)) ||
+	    (info->smd.prep_resp_ie &&
+	     nla_put(msg, NL80211_ATTR_ST_PREP_RESP_IE,
+		     info->smd.prep_resp_ie_len, info->smd.prep_resp_ie)) ||
+	    (info->smd.exec_req_ie &&
+	     nla_put(msg, NL80211_ATTR_ST_EXEC_REQ_IE,
+		     info->smd.exec_req_ie_len, info->smd.exec_req_ie)) ||
+	    (info->smd.exec_resp_ie &&
+	     nla_put(msg, NL80211_ATTR_ST_EXEC_RESP_IE,
+		     info->smd.exec_resp_ie_len, info->smd.exec_resp_ie)) ||
+	    (info->smd.kck &&
+	     nla_put(msg, NL80211_ATTR_PTK_KCK, info->smd.kck_len,
+		     info->smd.kck)) ||
+	    (info->smd.kek &&
+	     nla_put(msg, NL80211_ATTR_PTK_KEK, info->smd.kek_len,
+		     info->smd.kek)))
 		goto nla_put_failure;
 
 	if (info->valid_links) {

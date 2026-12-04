@@ -1207,7 +1207,10 @@ void cfg80211_roamed(struct net_device *dev, struct cfg80211_roam_info *info,
 	ev = kzalloc(sizeof(*ev) + info->req_ie_len + info->resp_ie_len +
 		     info->fils.kek_len + info->fils.pmk_len +
 		     (info->fils.pmkid ? WLAN_PMKID_LEN : 0) +
-		     (info->ap_mld_addr ? ETH_ALEN : 0) + link_info_size, gfp);
+		     (info->ap_mld_addr ? ETH_ALEN : 0) + link_info_size +
+		     info->smd.prep_req_ie_len + info->smd.prep_resp_ie_len +
+		     info->smd.exec_req_ie_len + info->smd.exec_resp_ie_len +
+		     info->smd.kck_len + info->smd.kek_len, gfp);
 	if (!ev)
 		goto out;
 
@@ -1249,6 +1252,48 @@ void cfg80211_roamed(struct net_device *dev, struct cfg80211_roam_info *info,
 	ev->rm.fils.update_erp_next_seq_num = info->fils.update_erp_next_seq_num;
 	if (info->fils.update_erp_next_seq_num)
 		ev->rm.fils.erp_next_seq_num = info->fils.erp_next_seq_num;
+	if (info->smd.prep_req_ie_len) {
+		ev->rm.smd.prep_req_ie = next;
+		ev->rm.smd.prep_req_ie_len = info->smd.prep_req_ie_len;
+		memcpy((void *)ev->rm.smd.prep_req_ie, info->smd.prep_req_ie,
+		       info->smd.prep_req_ie_len);
+		next += info->smd.prep_req_ie_len;
+	}
+	if (info->smd.prep_resp_ie_len) {
+		ev->rm.smd.prep_resp_ie = next;
+		ev->rm.smd.prep_resp_ie_len = info->smd.prep_resp_ie_len;
+		memcpy((void *)ev->rm.smd.prep_resp_ie, info->smd.prep_resp_ie,
+		       info->smd.prep_resp_ie_len);
+		next += info->smd.prep_resp_ie_len;
+	}
+	if (info->smd.exec_req_ie_len) {
+		ev->rm.smd.exec_req_ie = next;
+		ev->rm.smd.exec_req_ie_len = info->smd.exec_req_ie_len;
+		memcpy((void *)ev->rm.smd.exec_req_ie, info->smd.exec_req_ie,
+		       info->smd.exec_req_ie_len);
+		next += info->smd.exec_req_ie_len;
+	}
+	if (info->smd.exec_resp_ie_len) {
+		ev->rm.smd.exec_resp_ie = next;
+		ev->rm.smd.exec_resp_ie_len = info->smd.exec_resp_ie_len;
+		memcpy((void *)ev->rm.smd.exec_resp_ie, info->smd.exec_resp_ie,
+		       info->smd.exec_resp_ie_len);
+		next += info->smd.exec_resp_ie_len;
+	}
+	if (info->smd.kck_len) {
+		ev->rm.smd.kck = next;
+		ev->rm.smd.kck_len = info->smd.kck_len;
+		memcpy((void *)ev->rm.smd.kck, info->smd.kck,
+		       info->smd.kck_len);
+		next += info->smd.kck_len;
+	}
+	if (info->smd.kek_len) {
+		ev->rm.smd.kek = next;
+		ev->rm.smd.kek_len = info->smd.kek_len;
+		memcpy((void *)ev->rm.smd.kek, info->smd.kek,
+		       info->smd.kek_len);
+		next += info->smd.kek_len;
+	}
 	if (info->ap_mld_addr) {
 		ev->rm.ap_mld_addr = next;
 		memcpy((void *)ev->rm.ap_mld_addr, info->ap_mld_addr,

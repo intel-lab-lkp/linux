@@ -1187,6 +1187,11 @@ int wiphy_register(struct wiphy *wiphy)
 		     !rdev->ops->abandon_st)))
 		return -EINVAL;
 
+	if (WARN_ON(wiphy_ext_feature_isset(wiphy,
+					    NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD) &&
+		    !(wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO)))
+		return -EINVAL;
+
 	if (!wiphy->max_num_akm_suites)
 		wiphy->max_num_akm_suites = NL80211_MAX_NR_AKM_SUITES;
 	else if (wiphy->max_num_akm_suites < NL80211_MAX_NR_AKM_SUITES ||

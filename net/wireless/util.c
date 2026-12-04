@@ -584,6 +584,19 @@ int cfg80211_validate_key_settings(struct cfg80211_registered_device *rdev,
 			return -EINVAL;
 	}
 
+	if (params->smd_kdk) {
+		if (!wiphy_ext_feature_isset(&rdev->wiphy,
+					     NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD))
+			return -EOPNOTSUPP;
+
+		/*
+		 * SMD_KDK is pairwise key material (installed alongside the
+		 * TK) and must only be used with a pairwise key
+		 */
+		if (!pairwise)
+			return -EINVAL;
+	}
+
 	return 0;
 }
 

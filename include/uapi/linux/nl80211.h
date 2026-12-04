@@ -399,6 +399,25 @@
  *
  * Any prepared SMD transitions are dropped when disconnecting or executing one
  * of them.
+ *
+ * %NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD indicates that the driver can
+ * perform an SMD Transition (ST) between AP MLDs of the same SMD entirely
+ * on its own, e.g. in response to a BTM request recommending another AP
+ * MLD in the SMD. This is reported, like any other driver-initiated roam,
+ * via %NL80211_CMD_ROAM, carrying the elements of all four ST frames
+ * (%NL80211_ATTR_ST_PREP_REQ_IE/%NL80211_ATTR_ST_PREP_RESP_IE and
+ * %NL80211_ATTR_ST_EXEC_REQ_IE/%NL80211_ATTR_ST_EXEC_RESP_IE) and, in
+ * Per-AP MLD PTK mode, the new PTK's KCK/KEK
+ * (%NL80211_ATTR_PTK_KCK/%NL80211_ATTR_PTK_KEK).
+ *
+ * For Per-AP MLD PTK mode, the driver needs the SMD_KDK to derive the new
+ * PTK; it is configured with %NL80211_KEY_SMD_KDK together with the
+ * pairwise key in %NL80211_CMD_NEW_KEY at the initial SMD-level
+ * association.
+ *
+ * With %NL80211_CMD_CONNECT, userspace indicates that it supports an
+ * SMD-level (re)association with %NL80211_ATTR_SMD_SUPPORT; without it, the
+ * driver must not perform an SMD-level (re)association.
  */
 
 /**
@@ -768,6 +787,9 @@
  *	Following a %NL80211_CMD_ROAM event userspace can issue
  *	%NL80211_CMD_GET_SCAN in order to obtain the scan information for the
  *	new BSS the card/driver roamed to.
+ *	Also used to report a driver-initiated SMD Transition, see
+ *	%NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD (DOC: SMD Transition) for
+ *	the attributes carried in that case.
  * @NL80211_CMD_DISCONNECT: drop a given connection; also used to notify
  *	userspace that a connection was dropped by the AP or due to other
  *	reasons, for this the %NL80211_ATTR_DISCONNECTED_BY_AP and
@@ -3339,6 +3361,26 @@ enum nl80211_commands {
  * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
  *	requires protected TWT support (flag attribute)
  *
+ * @NL80211_ATTR_PTK_KCK: Key confirmation key (KCK) of a new PTK the
+ *	driver derived itself for a driver-initiated SMD Transition, for
+ *	Per-AP MLD PTK mode. Carried in %NL80211_CMD_ROAM, only when
+ *	%NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD is set.
+ * @NL80211_ATTR_PTK_KEK: Key encryption key (KEK) of the new PTK, used
+ *	together with %NL80211_ATTR_PTK_KCK, see there.
+ * @NL80211_ATTR_ST_PREP_REQ_IE: elements of the SMD Transition (ST)
+ *	preparation request frame, see %NL80211_ATTR_PTK_KCK.
+ * @NL80211_ATTR_ST_PREP_RESP_IE: elements of the ST preparation response
+ *	frame, see %NL80211_ATTR_PTK_KCK.
+ * @NL80211_ATTR_ST_EXEC_REQ_IE: elements of the ST execution request
+ *	frame, see %NL80211_ATTR_PTK_KCK.
+ * @NL80211_ATTR_ST_EXEC_RESP_IE: elements of the ST execution response
+ *	frame, see %NL80211_ATTR_PTK_KCK.
+ * @NL80211_ATTR_SMD_SUPPORT: Flag attribute to indicate user space supports
+ *	SMD-level (re)association to an SMD-ME (SMD Mobility Entity). Used
+ *	with %NL80211_CMD_CONNECT, together with %NL80211_ATTR_MLO_SUPPORT.
+ *	If this attribute is not included in %NL80211_CMD_CONNECT, drivers
+ *	must not perform an SMD-level (re)association.
+ *
  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
  * @NL80211_ATTR_MAX: highest attribute number currently defined
  * @__NL80211_ATTR_AFTER_LAST: internal use
@@ -3945,6 +3987,16 @@ enum nl80211_attrs {
 	NL80211_ATTR_CIP_CAPABILITIES,
 
 	NL80211_ATTR_ASSOC_PROTECTED_TWT,
+
+	NL80211_ATTR_PTK_KCK,
+	NL80211_ATTR_PTK_KEK,
+
+	NL80211_ATTR_ST_PREP_REQ_IE,
+	NL80211_ATTR_ST_PREP_RESP_IE,
+	NL80211_ATTR_ST_EXEC_REQ_IE,
+	NL80211_ATTR_ST_EXEC_RESP_IE,
+
+	NL80211_ATTR_SMD_SUPPORT,
 
 	/* add attributes here, update the policy in nl80211.c */
 
@@ -6025,6 +6077,13 @@ enum nl80211_key_default_types {
  *	of peer measurement to ensure peer measurement session is secure.
  *	Only valid if %NL80211_EXT_FEATURE_SET_KEY_LTF_SEED is set. This
  *	attribute is restricted to pairwise keys (%NL80211_KEYTYPE_PAIRWISE).
+ * @NL80211_KEY_SMD_KDK: SMD_KDK (SMD Key Derivation Key) material,
+ *	configured together with the pairwise key (%NL80211_KEY_DATA) using
+ *	%NL80211_CMD_NEW_KEY at the initial SMD-level association, when
+ *	%NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD is set and Per-AP MLD PTK
+ *	mode is used. The driver uses it to derive new PTKs for
+ *	driver-initiated SMD Transitions. This attribute is restricted to
+ *	pairwise keys (%NL80211_KEYTYPE_PAIRWISE).
  *
  * @__NL80211_KEY_AFTER_LAST: internal
  * @NL80211_KEY_MAX: highest key attribute
@@ -6042,6 +6101,7 @@ enum nl80211_key_attributes {
 	NL80211_KEY_MODE,
 	NL80211_KEY_DEFAULT_BEACON,
 	NL80211_KEY_LTF_SEED,
+	NL80211_KEY_SMD_KDK,
 
 	/* keep last */
 	__NL80211_KEY_AFTER_LAST,
@@ -7289,6 +7349,12 @@ enum nl80211_feature_flags {
  * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
  *	%NL80211_CMD_UPDATE_BEACON.
  *
+ * @NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD: Driver supports performing
+ *	an SMD Transition between AP MLDs of the same SMD on its own in
+ *	station mode, reported via %NL80211_CMD_ROAM, and accepts the
+ *	SMD_KDK via %NL80211_KEY_SMD_KDK. Only valid for MLO-capable
+ *	devices. See "SMD Transition" in the documentation above.
+ *
  * @NUM_NL80211_EXT_FEATURES: number of extended features.
  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
  */
@@ -7373,6 +7439,7 @@ enum nl80211_ext_feature_index {
 	NL80211_EXT_FEATURE_PROBE_AP,
 	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
 	NL80211_EXT_FEATURE_UPDATE_BEACON,
+	NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD,
 
 	/* add new features before the definition below */
 	NUM_NL80211_EXT_FEATURES,

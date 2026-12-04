@@ -832,6 +832,12 @@ struct vif_params {
  * @mode: key install mode (RX_TX, NO_TX or SET_TX)
  * @ltf_keyseed: LTF key seed material
  * @ltf_keyseed_len: length of LTF key seed material
+ * @smd_kdk: SMD_KDK (SMD Key Derivation Key) material, installed together
+ *	with the pairwise key (TK) at the initial SMD-level association when
+ *	%NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD is set and Per-AP MLD PTK
+ *	mode is used, so the driver can derive a new PTK for a target AP MLD
+ *	itself during a driver-initiated SMD Transition
+ * @smd_kdk_len: length of @smd_kdk
  */
 struct key_params {
 	const u8 *key;
@@ -843,6 +849,8 @@ struct key_params {
 	enum nl80211_key_mode mode;
 	const u8 *ltf_keyseed;
 	size_t ltf_keyseed_len;
+	const u8 *smd_kdk;
+	size_t smd_kdk_len;
 };
 
 /**
@@ -3412,6 +3420,12 @@ struct cfg80211_ml_reconf_req {
  * @ASSOC_REQ_DISABLE_UHR: Disable UHR
  * @ASSOC_REQ_CIP: Enable Control Integrity Protocol
  * @ASSOC_REQ_PROTECTED_TWT: Enable protected TWT
+ * @CONNECT_REQ_SMD_SUPPORT: Userspace indicates support for SMD-level
+ *	(re)association to an SMD-ME (SMD Mobility Entity), see
+ *	%NL80211_ATTR_SMD_SUPPORT. Drivers shall not perform an SMD-level
+ *	(re)association if this flag is not set. Only applicable for
+ *	cfg80211_connect() request (connect callback), and only set together
+ *	with %CONNECT_REQ_MLO_SUPPORT.
  */
 enum cfg80211_assoc_req_flags {
 	ASSOC_REQ_DISABLE_HT			= BIT(0),
@@ -3425,6 +3439,7 @@ enum cfg80211_assoc_req_flags {
 	ASSOC_REQ_DISABLE_UHR			= BIT(8),
 	ASSOC_REQ_CIP				= BIT(9),
 	ASSOC_REQ_PROTECTED_TWT			= BIT(10),
+	CONNECT_REQ_SMD_SUPPORT			= BIT(11),
 };
 
 /**
@@ -4975,6 +4990,11 @@ struct mgmt_frame_regs {
  *	and on SMD Transition other link IDs are valid for new keys for the
  *	new AP MLD. The driver must validate all link IDs, even not during
  *	SMD Transition, if it supports it.
+ *	If %NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD is set, the driver must
+ *	likewise validate all link IDs itself. If Per-AP MLD PTK mode is
+ *	also used, @params->smd_kdk is given together with the pairwise key
+ *	at the initial SMD-level association, for the driver to derive new
+ *	PTKs during driver-initiated SMD Transitions.
  *
  * @get_key: get information about the key with the given parameters.
  *	@mac_addr will be %NULL when requesting information for a group
@@ -9497,6 +9517,44 @@ cfg80211_connect_timeout(struct net_device *dev, const u8 *bssid,
 }
 
 /**
+ * struct cfg80211_smd_resp_params - driver-initiated SMD Transition data
+ *
+ * Only set for a driver-initiated SMD (Seamless Mobility Domain)
+ * Transition (ST) between AP MLDs of the same SMD, performed entirely by
+ * the driver (see %NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD); left zeroed
+ * for an ordinary roam.
+ *
+ * @prep_req_ie: ST preparation request elements
+ * @prep_req_ie_len: length of @prep_req_ie
+ * @prep_resp_ie: ST preparation response elements
+ * @prep_resp_ie_len: length of @prep_resp_ie
+ * @exec_req_ie: ST execution request elements
+ * @exec_req_ie_len: length of @exec_req_ie
+ * @exec_resp_ie: ST execution response elements
+ * @exec_resp_ie_len: length of @exec_resp_ie
+ * @kck: key confirmation key (KCK) of a new PTK the driver derived for
+ *	the target AP MLD; only set in Per-AP MLD PTK mode, %NULL otherwise
+ *	(Per-SMD PTK mode reuses the existing PTK)
+ * @kck_len: length of @kck
+ * @kek: key encryption key (KEK) of the new PTK, see @kck
+ * @kek_len: length of @kek
+ */
+struct cfg80211_smd_resp_params {
+	const u8 *prep_req_ie;
+	size_t prep_req_ie_len;
+	const u8 *prep_resp_ie;
+	size_t prep_resp_ie_len;
+	const u8 *exec_req_ie;
+	size_t exec_req_ie_len;
+	const u8 *exec_resp_ie;
+	size_t exec_resp_ie_len;
+	const u8 *kck;
+	size_t kck_len;
+	const u8 *kek;
+	size_t kek_len;
+};
+
+/**
  * struct cfg80211_roam_info - driver initiated roaming information
  *
  * @req_ie: association request IEs (maybe be %NULL)
@@ -9504,6 +9562,8 @@ cfg80211_connect_timeout(struct net_device *dev, const u8 *bssid,
  * @resp_ie: association response IEs (may be %NULL)
  * @resp_ie_len: assoc response IEs length
  * @fils: FILS related roaming information.
+ * @smd: SMD-related data for this roam, see
+ *	&struct cfg80211_smd_resp_params.
  * @valid_links: For MLO roaming, BIT mask of the new valid links is set.
  *	Otherwise zero.
  * @ap_mld_addr: For MLO roaming, MLD address of the new AP. Otherwise %NULL.
@@ -9524,6 +9584,7 @@ struct cfg80211_roam_info {
 	const u8 *resp_ie;
 	size_t resp_ie_len;
 	struct cfg80211_fils_resp_params fils;
+	struct cfg80211_smd_resp_params smd;
 
 	const u8 *ap_mld_addr;
 	u16 valid_links;
@@ -9552,6 +9613,10 @@ struct cfg80211_roam_info {
  * rdev->event_work. In case of any failures, the reference is released
  * either in cfg80211_roamed() or in __cfg80211_romed(), Otherwise, it will be
  * released while disconnecting from the current bss.
+ *
+ * This is also used to report a driver-initiated SMD Transition (ST), see
+ * %NL80211_EXT_FEATURE_SMD_TRANSITION_OFFLOAD and &struct
+ * cfg80211_smd_resp_params; fill in @info->smd for that case.
  */
 void cfg80211_roamed(struct net_device *dev, struct cfg80211_roam_info *info,
 		     gfp_t gfp);
