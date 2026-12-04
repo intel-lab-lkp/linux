@@ -252,6 +252,19 @@ static void __iomem *cfg1_map(struct loongson_pci *priv, struct pci_bus *bus,
 	return priv->cfg1_base + addroff;
 }
 
+static int pci_loongson_add_bus(struct pci_bus *bus)
+{
+	/*
+	 * Some Loongson systems rely on PCI devices with
+	 * a disabled function 0. Tell common code to keep looking
+	 * for PCI functions even if function 0 is missing.
+	 * This does not drop the checks for ARI and multifunction.
+	 */
+	bus->bus_flags |= PCI_BUS_FLAGS_MAYBE_NO_FN0;
+
+	return 0;
+}
+
 static bool pdev_may_exist(struct pci_bus *bus, unsigned int device,
 			   unsigned int function)
 {
@@ -317,6 +330,7 @@ static struct pci_ops loongson_pci_ops = {
 	.map_bus = pci_loongson_map_bus,
 	.read	= pci_generic_config_read,
 	.write	= pci_generic_config_write,
+	.add_bus = pci_loongson_add_bus,
 };
 
 /* RS780/SR5690 only accept 32-bit PCI config operations */
@@ -324,6 +338,7 @@ static struct pci_ops loongson_pci_ops32 = {
 	.map_bus = pci_loongson_map_bus,
 	.read	= pci_generic_config_read32,
 	.write	= pci_generic_config_write32,
+	.add_bus = pci_loongson_add_bus,
 };
 
 static const struct loongson_pci_data ls2k_pci_data = {
@@ -441,6 +456,7 @@ const struct pci_ecam_ops loongson_pci_ecam_ops = {
 		.map_bus = pci_loongson_map_bus,
 		.read	 = pci_generic_config_read,
 		.write	 = pci_generic_config_write,
+		.add_bus = pci_loongson_add_bus,
 	}
 };
 

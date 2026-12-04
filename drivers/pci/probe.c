@@ -2861,6 +2861,18 @@ static int only_one_child(struct pci_bus *bus)
 	return 0;
 }
 
+static bool pci_stop_at_missing_fn0(struct pci_bus *bus)
+{
+	/*
+	 * Function 0 is required unless we are running on
+	 * a hypervisor that passes through individual PCI
+	 * functions or the bus indicates that function 0
+	 * may be missing.
+	 */
+	return !hypervisor_isolated_pci_functions() &&
+		!(bus->bus_flags & PCI_BUS_FLAGS_MAYBE_NO_FN0);
+}
+
 /**
  * pci_scan_slot - Scan a PCI slot on a bus for devices
  * @bus: PCI bus to scan
@@ -2887,14 +2899,8 @@ int pci_scan_slot(struct pci_bus *bus, int devfn)
 				nr++;
 			if (fn > 0)
 				dev->multifunction = 1;
-		} else if (fn == 0) {
-			/*
-			 * Function 0 is required unless we are running on
-			 * a hypervisor that passes through individual PCI
-			 * functions.
-			 */
-			if (!hypervisor_isolated_pci_functions())
-				break;
+		} else if (fn == 0 && pci_stop_at_missing_fn0(bus)) {
+			break;
 		}
 		fn = next_fn(bus, dev, fn);
 	} while (fn >= 0);
