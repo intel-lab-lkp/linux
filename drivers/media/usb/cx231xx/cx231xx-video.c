@@ -1642,7 +1642,6 @@ static int cx231xx_v4l2_close(struct file *filp)
 }
 
 static const struct v4l2_file_operations cx231xx_v4l_fops = {
-	.owner   = THIS_MODULE,
 	.open    = cx231xx_v4l2_open,
 	.release = cx231xx_v4l2_close,
 	.read    = vb2_fop_read,
@@ -1696,7 +1695,6 @@ static const struct video_device cx231xx_video_template = {
 };
 
 static const struct v4l2_file_operations radio_fops = {
-	.owner   = THIS_MODULE,
 	.open   = cx231xx_v4l2_open,
 	.release = cx231xx_v4l2_close,
 	.poll = v4l2_ctrl_poll,

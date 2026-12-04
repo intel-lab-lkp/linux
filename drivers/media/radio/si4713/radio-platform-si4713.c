@@ -44,7 +44,6 @@ struct radio_si4713_device {
 
 /* radio_si4713_fops - file operations interface */
 static const struct v4l2_file_operations radio_si4713_fops = {
-	.owner		= THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = v4l2_fh_release,
 	.poll = v4l2_ctrl_poll,

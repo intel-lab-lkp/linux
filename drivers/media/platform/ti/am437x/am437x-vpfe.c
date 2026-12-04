@@ -2088,7 +2088,6 @@ static const struct vb2_ops vpfe_video_qops = {
 
 /* vpfe capture driver file operations */
 static const struct v4l2_file_operations vpfe_fops = {
-	.owner		= THIS_MODULE,
 	.open		= vpfe_open,
 	.release	= vpfe_release,
 	.read		= vb2_fop_read,

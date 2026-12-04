@@ -976,7 +976,6 @@ static int hws_open(struct file *file)
 }
 
 static const struct v4l2_file_operations hws_fops = {
-	.owner = THIS_MODULE,
 	.open = hws_open,
 	.release = vb2_fop_release,
 	.poll = vb2_fop_poll,

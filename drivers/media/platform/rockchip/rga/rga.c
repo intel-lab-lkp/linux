@@ -342,7 +342,6 @@ static int rga_release(struct file *file)
 }
 
 static const struct v4l2_file_operations rga_fops = {
-	.owner = THIS_MODULE,
 	.open = rga_open,
 	.release = rga_release,
 	.poll = v4l2_m2m_fop_poll,

@@ -276,7 +276,6 @@ static irqreturn_t dt3155_irq_handler_even(int irq, void *dev_id)
 }
 
 static const struct v4l2_file_operations dt3155_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,
 	.unlocked_ioctl = video_ioctl2,

@@ -704,7 +704,6 @@ static int dw100_release(struct file *file)
 }
 
 static const struct v4l2_file_operations dw100_fops = {
-	.owner		= THIS_MODULE,
 	.open		= dw100_open,
 	.release	= dw100_release,
 	.poll		= v4l2_m2m_fop_poll,

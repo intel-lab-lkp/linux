@@ -1018,7 +1018,6 @@ static int rzg2l_cru_release(struct file *file)
 }
 
 static const struct v4l2_file_operations rzg2l_cru_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= rzg2l_cru_open,
 	.release	= rzg2l_cru_release,

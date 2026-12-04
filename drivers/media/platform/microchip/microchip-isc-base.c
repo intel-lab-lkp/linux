@@ -1178,7 +1178,6 @@ static int isc_release(struct file *file)
 }
 
 static const struct v4l2_file_operations isc_fops = {
-	.owner		= THIS_MODULE,
 	.open		= isc_open,
 	.release	= isc_release,
 	.unlocked_ioctl	= video_ioctl2,

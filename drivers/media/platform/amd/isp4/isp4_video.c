@@ -115,7 +115,6 @@ static const struct media_entity_operations isp4vid_vdev_ent_ops = {
 };
 
 static const struct v4l2_file_operations isp4vid_vdev_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,
 	.read = vb2_fop_read,

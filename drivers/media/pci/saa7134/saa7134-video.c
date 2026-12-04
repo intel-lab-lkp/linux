@@ -1506,7 +1506,6 @@ static int radio_s_tuner(struct file *file, void *priv,
 
 static const struct v4l2_file_operations video_fops =
 {
-	.owner	  = THIS_MODULE,
 	.open	  = video_open,
 	.release  = video_release,
 	.read	  = vb2_fop_read,
@@ -1554,7 +1553,6 @@ static const struct v4l2_ioctl_ops video_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations radio_fops = {
-	.owner	  = THIS_MODULE,
 	.open	  = video_open,
 	.read     = radio_read,
 	.release  = video_release,

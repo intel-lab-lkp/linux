@@ -1818,7 +1818,6 @@ static int wave5_vpu_enc_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations wave5_vpu_enc_fops = {
-	.owner = THIS_MODULE,
 	.open = wave5_vpu_open_enc,
 	.release = wave5_vpu_enc_release,
 	.unlocked_ioctl = video_ioctl2,

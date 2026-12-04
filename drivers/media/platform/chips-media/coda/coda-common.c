@@ -2771,7 +2771,6 @@ static int coda_release(struct file *file)
 }
 
 static const struct v4l2_file_operations coda_fops = {
-	.owner		= THIS_MODULE,
 	.open		= coda_open,
 	.release	= coda_release,
 	.poll		= v4l2_m2m_fop_poll,

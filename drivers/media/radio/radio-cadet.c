@@ -499,7 +499,6 @@ static __poll_t cadet_poll(struct file *file, struct poll_table_struct *wait)
 
 
 static const struct v4l2_file_operations cadet_fops = {
-	.owner		= THIS_MODULE,
 	.open		= cadet_open,
 	.release	= cadet_release,
 	.read		= cadet_read,

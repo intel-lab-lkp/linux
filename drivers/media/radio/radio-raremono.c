@@ -279,7 +279,6 @@ static void raremono_device_release(struct v4l2_device *v4l2_dev)
 
 /* File system interface */
 static const struct v4l2_file_operations usb_raremono_fops = {
-	.owner		= THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = v4l2_fh_release,
 	.unlocked_ioctl	= video_ioctl2,

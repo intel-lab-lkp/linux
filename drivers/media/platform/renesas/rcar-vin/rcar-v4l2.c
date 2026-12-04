@@ -679,7 +679,6 @@ static int rvin_release(struct file *file)
 }
 
 static const struct v4l2_file_operations rvin_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= rvin_open,
 	.release	= rvin_release,

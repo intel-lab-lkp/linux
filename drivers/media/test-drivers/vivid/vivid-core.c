@@ -669,7 +669,6 @@ static int vivid_fop_release(struct file *file)
 }
 
 static const struct v4l2_file_operations vivid_fops = {
-	.owner		= THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vivid_fop_release,
 	.read           = vb2_fop_read,
@@ -680,7 +679,6 @@ static const struct v4l2_file_operations vivid_fops = {
 };
 
 static const struct v4l2_file_operations vivid_radio_fops = {
-	.owner		= THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vivid_fop_release,
 	.read           = vivid_radio_read,

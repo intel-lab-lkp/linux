@@ -23,7 +23,6 @@
 #define CX18_DSP0_INTERRUPT_MASK	0xd0004C
 
 static const struct v4l2_file_operations cx18_v4l2_enc_fops = {
-	.owner = THIS_MODULE,
 	.read = cx18_v4l2_read,
 	.open = cx18_v4l2_open,
 	.unlocked_ioctl = video_ioctl2,
@@ -32,7 +31,6 @@ static const struct v4l2_file_operations cx18_v4l2_enc_fops = {
 };
 
 static const struct v4l2_file_operations cx18_v4l2_enc_yuv_fops = {
-	.owner = THIS_MODULE,
 	.open = cx18_v4l2_open,
 	.unlocked_ioctl = video_ioctl2,
 	.release = cx18_v4l2_close,

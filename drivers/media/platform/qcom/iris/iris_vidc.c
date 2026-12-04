@@ -660,7 +660,6 @@ unlock:
 }
 
 static const struct v4l2_file_operations iris_v4l2_file_ops = {
-	.owner                          = THIS_MODULE,
 	.open                           = iris_open,
 	.release                        = iris_close,
 	.unlocked_ioctl                 = video_ioctl2,

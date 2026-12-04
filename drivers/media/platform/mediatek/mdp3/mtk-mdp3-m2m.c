@@ -664,7 +664,6 @@ static int mdp_m2m_release(struct file *file)
 }
 
 static const struct v4l2_file_operations mdp_m2m_fops = {
-	.owner		= THIS_MODULE,
 	.poll		= v4l2_m2m_fop_poll,
 	.unlocked_ioctl	= video_ioctl2,
 	.mmap		= v4l2_m2m_fop_mmap,

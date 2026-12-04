@@ -718,7 +718,6 @@ static int gsc_m2m_mmap(struct file *file, struct vm_area_struct *vma)
 }
 
 static const struct v4l2_file_operations gsc_m2m_fops = {
-	.owner		= THIS_MODULE,
 	.open		= gsc_m2m_open,
 	.release	= gsc_m2m_release,
 	.poll		= gsc_m2m_poll,

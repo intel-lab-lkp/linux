@@ -1432,7 +1432,6 @@ static int npcm_video_release(struct file *file)
 }
 
 static const struct v4l2_file_operations npcm_video_v4l2_fops = {
-	.owner = THIS_MODULE,
 	.read = vb2_fop_read,
 	.poll = vb2_fop_poll,
 	.unlocked_ioctl = video_ioctl2,

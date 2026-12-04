@@ -579,7 +579,6 @@ static int sun6i_isp_capture_release(struct file *file)
 }
 
 static const struct v4l2_file_operations sun6i_isp_capture_fops = {
-	.owner		= THIS_MODULE,
 	.open		= sun6i_isp_capture_open,
 	.release	= sun6i_isp_capture_release,
 	.unlocked_ioctl	= video_ioctl2,

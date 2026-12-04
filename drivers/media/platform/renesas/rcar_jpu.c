@@ -1289,7 +1289,6 @@ static int jpu_release(struct file *file)
 }
 
 static const struct v4l2_file_operations jpu_fops = {
-	.owner		= THIS_MODULE,
 	.open		= jpu_open,
 	.release	= jpu_release,
 	.unlocked_ioctl	= video_ioctl2,

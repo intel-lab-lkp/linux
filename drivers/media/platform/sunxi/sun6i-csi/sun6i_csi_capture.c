@@ -872,7 +872,6 @@ static int sun6i_csi_capture_close(struct file *file)
 }
 
 static const struct v4l2_file_operations sun6i_csi_capture_fops = {
-	.owner		= THIS_MODULE,
 	.open		= sun6i_csi_capture_open,
 	.release	= sun6i_csi_capture_close,
 	.unlocked_ioctl	= video_ioctl2,

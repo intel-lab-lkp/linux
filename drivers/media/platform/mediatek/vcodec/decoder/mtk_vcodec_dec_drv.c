@@ -323,7 +323,6 @@ static int fops_vcodec_release(struct file *file)
 }
 
 static const struct v4l2_file_operations mtk_vcodec_fops = {
-	.owner		= THIS_MODULE,
 	.open		= fops_vcodec_open,
 	.release	= fops_vcodec_release,
 	.poll		= v4l2_m2m_fop_poll,

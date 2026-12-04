@@ -1333,7 +1333,6 @@ static const struct v4l2_ioctl_ops extron_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations extron_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= v4l2_fh_release,
 	.poll		= v4l2_ctrl_poll,

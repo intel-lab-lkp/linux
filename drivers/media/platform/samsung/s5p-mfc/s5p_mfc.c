@@ -1103,7 +1103,6 @@ static int s5p_mfc_mmap(struct file *file, struct vm_area_struct *vma)
 
 /* v4l2 ops */
 static const struct v4l2_file_operations s5p_mfc_fops = {
-	.owner = THIS_MODULE,
 	.open = s5p_mfc_open,
 	.release = s5p_mfc_release,
 	.poll = s5p_mfc_poll,

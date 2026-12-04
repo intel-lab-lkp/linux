@@ -1387,7 +1387,6 @@ static const struct vb2_ops gspca_qops = {
 };
 
 static const struct v4l2_file_operations dev_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,
 	.unlocked_ioctl = video_ioctl2,

@@ -1025,7 +1025,6 @@ static int s5p_jpeg_release(struct file *file)
 }
 
 static const struct v4l2_file_operations s5p_jpeg_fops = {
-	.owner		= THIS_MODULE,
 	.open		= s5p_jpeg_open,
 	.release	= s5p_jpeg_release,
 	.poll		= v4l2_m2m_fop_poll,

@@ -683,7 +683,6 @@ static int mxc_isi_m2m_release(struct file *file)
 }
 
 static const struct v4l2_file_operations mxc_isi_m2m_fops = {
-	.owner		= THIS_MODULE,
 	.open		= mxc_isi_m2m_open,
 	.release	= mxc_isi_m2m_release,
 	.poll		= v4l2_m2m_fop_poll,

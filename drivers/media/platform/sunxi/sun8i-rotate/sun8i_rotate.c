@@ -706,7 +706,6 @@ static int rotate_release(struct file *file)
 }
 
 static const struct v4l2_file_operations rotate_fops = {
-	.owner		= THIS_MODULE,
 	.open		= rotate_open,
 	.release	= rotate_release,
 	.poll		= v4l2_m2m_fop_poll,

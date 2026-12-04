@@ -2000,7 +2000,6 @@ static int pxac_fops_camera_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations pxa_camera_fops = {
-	.owner		= THIS_MODULE,
 	.open		= pxac_fops_camera_open,
 	.release	= pxac_fops_camera_release,
 	.read		= vb2_fop_read,

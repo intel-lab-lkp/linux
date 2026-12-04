@@ -179,7 +179,6 @@ int v4l2_prio_check(struct v4l2_prio_state *global, enum v4l2_priority local);
 /**
  * struct v4l2_file_operations - fs operations used by a V4L2 device
  *
- * @owner: pointer to struct module
  * @read: operations needed to implement the read() syscall
  * @write: operations needed to implement the write() syscall
  * @poll: operations needed to implement the poll() syscall
@@ -199,7 +198,6 @@ int v4l2_prio_check(struct v4l2_prio_state *global, enum v4l2_priority local);
  *	extra logic needed by the subsystem.
  */
 struct v4l2_file_operations {
-	struct module *owner;
 	ssize_t (*read) (struct file *, char __user *, size_t, loff_t *);
 	ssize_t (*write) (struct file *, const char __user *, size_t, loff_t *);
 	__poll_t (*poll) (struct file *, struct poll_table_struct *);
@@ -387,7 +385,7 @@ static inline int __must_check video_register_device(struct video_device *vdev,
 						     enum vfl_devnode_type type,
 						     int nr)
 {
-	return __video_register_device(vdev, type, nr, 1, vdev->fops->owner);
+	return __video_register_device(vdev, type, nr, 1, THIS_MODULE);
 }
 
 /**
@@ -414,7 +412,7 @@ static inline int __must_check
 video_register_device_no_warn(struct video_device *vdev,
 			      enum vfl_devnode_type type, int nr)
 {
-	return __video_register_device(vdev, type, nr, 0, vdev->fops->owner);
+	return __video_register_device(vdev, type, nr, 0, THIS_MODULE);
 }
 
 /**

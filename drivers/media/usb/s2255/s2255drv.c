@@ -1517,7 +1517,6 @@ static void s2255_destroy(struct s2255_dev *dev)
 }
 
 static const struct v4l2_file_operations s2255_fops_v4l = {
-	.owner = THIS_MODULE,
 	.open = s2255_open,
 	.release = vb2_fop_release,
 	.poll = vb2_fop_poll,

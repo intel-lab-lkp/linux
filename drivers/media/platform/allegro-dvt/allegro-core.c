@@ -3648,7 +3648,6 @@ static const struct v4l2_ioctl_ops allegro_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations allegro_fops = {
-	.owner = THIS_MODULE,
 	.open = allegro_open,
 	.release = allegro_release,
 	.poll = v4l2_m2m_fop_poll,

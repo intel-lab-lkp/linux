@@ -1755,7 +1755,6 @@ static void cfe_notify(struct v4l2_subdev *sd, unsigned int notification,
 
 /* cfe capture driver file operations */
 static const struct v4l2_file_operations cfe_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,
 	.poll = vb2_fop_poll,

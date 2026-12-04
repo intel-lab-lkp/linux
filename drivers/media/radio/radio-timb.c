@@ -77,7 +77,6 @@ static const struct v4l2_ioctl_ops timbradio_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations timbradio_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= v4l2_fh_release,
 	.poll		= v4l2_ctrl_poll,

@@ -3030,7 +3030,6 @@ static int vip_release(struct file *file)
  * File operations
  */
 static const struct v4l2_file_operations vip_fops = {
-	.owner		= THIS_MODULE,
 	.open		= vip_open,
 	.release	= vip_release,
 	.poll		= vb2_fop_poll,

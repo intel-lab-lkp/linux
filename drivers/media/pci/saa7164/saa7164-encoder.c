@@ -928,7 +928,6 @@ static const struct v4l2_ctrl_ops saa7164_ctrl_ops = {
 };
 
 static const struct v4l2_file_operations mpeg_fops = {
-	.owner		= THIS_MODULE,
 	.open		= fops_open,
 	.release	= fops_release,
 	.read		= fops_read,

@@ -1112,7 +1112,6 @@ static int ceu_release(struct file *file)
 }
 
 static const struct v4l2_file_operations ceu_fops = {
-	.owner			= THIS_MODULE,
 	.open			= ceu_open,
 	.release		= ceu_release,
 	.unlocked_ioctl		= video_ioctl2,

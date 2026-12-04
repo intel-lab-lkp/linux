@@ -1160,7 +1160,6 @@ cio2_video_s_input(struct file *file, void *fh, unsigned int input)
 }
 
 static const struct v4l2_file_operations cio2_v4l2_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,

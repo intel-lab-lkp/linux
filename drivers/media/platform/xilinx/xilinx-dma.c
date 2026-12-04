@@ -614,7 +614,6 @@ static const struct v4l2_ioctl_ops xvip_dma_ioctl_ops = {
  */
 
 static const struct v4l2_file_operations xvip_dma_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= v4l2_fh_open,
 	.release	= vb2_fop_release,

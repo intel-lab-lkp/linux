@@ -541,7 +541,6 @@ static irqreturn_t dma2d_isr(int irq, void *prv)
 }
 
 static const struct v4l2_file_operations dma2d_fops = {
-	.owner		= THIS_MODULE,
 	.open		= dma2d_open,
 	.release	= dma2d_release,
 	.poll		= v4l2_m2m_fop_poll,

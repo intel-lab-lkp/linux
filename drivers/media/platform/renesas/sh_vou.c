@@ -1194,7 +1194,6 @@ static const struct v4l2_ioctl_ops sh_vou_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations sh_vou_fops = {
-	.owner		= THIS_MODULE,
 	.open		= sh_vou_open,
 	.release	= sh_vou_release,
 	.unlocked_ioctl	= video_ioctl2,

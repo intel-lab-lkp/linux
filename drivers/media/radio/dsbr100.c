@@ -317,7 +317,6 @@ static const struct v4l2_ctrl_ops usb_dsbr100_ctrl_ops = {
 
 /* File system interface */
 static const struct v4l2_file_operations usb_dsbr100_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open           = v4l2_fh_open,
 	.release        = v4l2_fh_release,

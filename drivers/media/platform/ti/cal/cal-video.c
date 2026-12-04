@@ -845,7 +845,6 @@ static const struct vb2_ops cal_video_qops = {
  */
 
 static const struct v4l2_file_operations cal_fops = {
-	.owner		= THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.poll		= vb2_fop_poll,

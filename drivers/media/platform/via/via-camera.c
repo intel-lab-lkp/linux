@@ -719,7 +719,6 @@ static int viacam_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations viacam_fops = {
-	.owner		= THIS_MODULE,
 	.open		= viacam_open,
 	.release	= viacam_release,
 	.read		= vb2_fop_read,

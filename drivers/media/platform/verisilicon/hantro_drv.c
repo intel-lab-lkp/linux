@@ -724,7 +724,6 @@ static int hantro_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations hantro_fops = {
-	.owner = THIS_MODULE,
 	.open = hantro_open,
 	.release = hantro_release,
 	.poll = v4l2_m2m_fop_poll,

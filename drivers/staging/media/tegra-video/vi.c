@@ -882,7 +882,6 @@ static const struct v4l2_ioctl_ops tegra_channel_ioctl_ops = {
  * V4L2 file operations
  */
 static const struct v4l2_file_operations tegra_channel_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= v4l2_fh_open,
 	.release	= vb2_fop_release,

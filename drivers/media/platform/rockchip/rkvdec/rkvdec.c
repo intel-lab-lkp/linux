@@ -1351,7 +1351,6 @@ static int rkvdec_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations rkvdec_fops = {
-	.owner = THIS_MODULE,
 	.open = rkvdec_open,
 	.release = rkvdec_release,
 	.poll = v4l2_m2m_fop_poll,

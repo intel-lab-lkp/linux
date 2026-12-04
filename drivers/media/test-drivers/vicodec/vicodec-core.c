@@ -2026,7 +2026,6 @@ static void vicodec_request_queue(struct media_request *req)
 }
 
 static const struct v4l2_file_operations vicodec_fops = {
-	.owner		= THIS_MODULE,
 	.open		= vicodec_open,
 	.release	= vicodec_release,
 	.poll		= v4l2_m2m_fop_poll,

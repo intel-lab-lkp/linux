@@ -722,7 +722,6 @@ static const struct v4l2_ioctl_ops skel_ioctl_ops = {
  * helper functions.
  */
 static const struct v4l2_file_operations skel_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,
 	.unlocked_ioctl = video_ioctl2,

@@ -1264,7 +1264,6 @@ static int hva_release(struct file *file)
 
 /* V4L2 file ops */
 static const struct v4l2_file_operations hva_fops = {
-	.owner			= THIS_MODULE,
 	.open			= hva_open,
 	.release		= hva_release,
 	.unlocked_ioctl		= video_ioctl2,

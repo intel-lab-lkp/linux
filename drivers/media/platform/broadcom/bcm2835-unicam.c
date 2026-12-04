@@ -2112,7 +2112,6 @@ static const struct v4l2_ioctl_ops unicam_ioctl_ops = {
 
 /* unicam capture driver file operations */
 static const struct v4l2_file_operations unicam_fops = {
-	.owner		= THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.poll		= vb2_fop_poll,

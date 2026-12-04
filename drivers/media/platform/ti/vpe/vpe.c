@@ -2435,7 +2435,6 @@ static int vpe_release(struct file *file)
 }
 
 static const struct v4l2_file_operations vpe_fops = {
-	.owner		= THIS_MODULE,
 	.open		= vpe_open,
 	.release	= vpe_release,
 	.poll		= v4l2_m2m_fop_poll,

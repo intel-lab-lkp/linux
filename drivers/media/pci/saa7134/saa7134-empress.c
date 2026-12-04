@@ -157,7 +157,6 @@ static int empress_try_fmt_vid_cap(struct file *file, void *priv,
 
 static const struct v4l2_file_operations ts_fops =
 {
-	.owner	  = THIS_MODULE,
 	.open	  = v4l2_fh_open,
 	.release  = vb2_fop_release,
 	.read	  = vb2_fop_read,

@@ -634,7 +634,6 @@ static __poll_t fops_poll(struct file *file, poll_table *wait)
 	return mask;
 }
 static const struct v4l2_file_operations vbi_fops = {
-	.owner		= THIS_MODULE,
 	.open		= fops_open,
 	.release	= fops_release,
 	.read		= fops_read,

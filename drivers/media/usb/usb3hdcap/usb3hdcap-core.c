@@ -925,7 +925,6 @@ unlock:
 }
 
 static const struct v4l2_file_operations usb3hdcap_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.mmap = vb2_fop_mmap,
 	.open = usb3hdcap_open,

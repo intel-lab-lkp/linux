@@ -888,7 +888,6 @@ static int ge2d_release(struct file *file)
 }
 
 static const struct v4l2_file_operations ge2d_fops = {
-	.owner = THIS_MODULE,
 	.open = ge2d_open,
 	.release = ge2d_release,
 	.poll = v4l2_m2m_fop_poll,

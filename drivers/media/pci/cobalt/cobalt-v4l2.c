@@ -1169,7 +1169,6 @@ static const struct v4l2_ioctl_ops cobalt_ioctl_empty_ops = {
 /* Register device nodes */
 
 static const struct v4l2_file_operations cobalt_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.unlocked_ioctl = video_ioctl2,
 	.release = vb2_fop_release,
@@ -1179,7 +1178,6 @@ static const struct v4l2_file_operations cobalt_fops = {
 };
 
 static const struct v4l2_file_operations cobalt_out_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.unlocked_ioctl = video_ioctl2,
 	.release = vb2_fop_release,
@@ -1189,7 +1187,6 @@ static const struct v4l2_file_operations cobalt_out_fops = {
 };
 
 static const struct v4l2_file_operations cobalt_empty_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.unlocked_ioctl = video_ioctl2,
 	.release = v4l2_fh_release,

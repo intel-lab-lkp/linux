@@ -735,7 +735,6 @@ static unsigned long uvcg_v4l2_get_unmapped_area(struct file *file,
 #endif
 
 const struct v4l2_file_operations uvc_v4l2_fops = {
-	.owner		= THIS_MODULE,
 	.open		= uvc_v4l2_open,
 	.release	= uvc_v4l2_release,
 	.unlocked_ioctl	= video_ioctl2,

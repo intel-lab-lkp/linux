@@ -812,7 +812,6 @@ static int ipu_csc_scaler_release(struct file *file)
 }
 
 static const struct v4l2_file_operations ipu_csc_scaler_fops = {
-	.owner		= THIS_MODULE,
 	.open		= ipu_csc_scaler_open,
 	.release	= ipu_csc_scaler_release,
 	.poll		= v4l2_m2m_fop_poll,

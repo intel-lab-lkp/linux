@@ -208,7 +208,6 @@ static const struct v4l2_ctrl_ops fmi_ctrl_ops = {
 };
 
 static const struct v4l2_file_operations fmi_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= v4l2_fh_release,
 	.poll		= v4l2_ctrl_poll,

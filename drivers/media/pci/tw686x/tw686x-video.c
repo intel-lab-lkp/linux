@@ -1037,7 +1037,6 @@ static int tw686x_enum_input(struct file *file, void *priv,
 }
 
 static const struct v4l2_file_operations tw686x_video_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.unlocked_ioctl	= video_ioctl2,
 	.release	= vb2_fop_release,

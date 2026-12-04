@@ -75,7 +75,6 @@ static int risp_io_release(struct file *file)
 }
 
 static const struct v4l2_file_operations risp_io_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= risp_io_open,
 	.release	= risp_io_release,

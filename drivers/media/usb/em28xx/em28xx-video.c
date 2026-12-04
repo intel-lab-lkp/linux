@@ -2549,7 +2549,6 @@ exit:
 }
 
 static const struct v4l2_file_operations em28xx_v4l_fops = {
-	.owner         = THIS_MODULE,
 	.open          = em28xx_v4l2_open,
 	.release       = em28xx_v4l2_close,
 	.read          = vb2_fop_read,
@@ -2610,7 +2609,6 @@ static const struct video_device em28xx_video_template = {
 };
 
 static const struct v4l2_file_operations radio_fops = {
-	.owner         = THIS_MODULE,
 	.open          = em28xx_v4l2_open,
 	.release       = em28xx_v4l2_close,
 	.unlocked_ioctl = video_ioctl2,

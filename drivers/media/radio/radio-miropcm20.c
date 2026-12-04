@@ -405,7 +405,6 @@ static int pcm20_release(struct file *file)
 }
 
 static const struct v4l2_file_operations pcm20_fops = {
-	.owner		= THIS_MODULE,
 	.open		= pcm20_open,
 	.poll		= v4l2_ctrl_poll,
 	.release	= pcm20_release,

@@ -450,7 +450,6 @@ static int cedrus_release(struct file *file)
 }
 
 static const struct v4l2_file_operations cedrus_fops = {
-	.owner		= THIS_MODULE,
 	.open		= cedrus_open,
 	.release	= cedrus_release,
 	.poll		= v4l2_m2m_fop_poll,

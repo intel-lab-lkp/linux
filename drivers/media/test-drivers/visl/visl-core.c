@@ -407,7 +407,6 @@ static int visl_release(struct file *file)
 }
 
 static const struct v4l2_file_operations visl_fops = {
-	.owner		= THIS_MODULE,
 	.open		= visl_open,
 	.release	= visl_release,
 	.poll		= v4l2_m2m_fop_poll,

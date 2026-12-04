@@ -776,7 +776,6 @@ static int emmaprp_release(struct file *file)
 }
 
 static const struct v4l2_file_operations emmaprp_fops = {
-	.owner		= THIS_MODULE,
 	.open		= emmaprp_open,
 	.release	= emmaprp_release,
 	.poll		= v4l2_m2m_fop_poll,

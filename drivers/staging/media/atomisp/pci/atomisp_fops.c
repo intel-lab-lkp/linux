@@ -552,7 +552,6 @@ static int atomisp_release(struct file *file)
 }
 
 const struct v4l2_file_operations atomisp_fops = {
-	.owner = THIS_MODULE,
 	.open = atomisp_open,
 	.release = atomisp_release,
 	.mmap = vb2_fop_mmap,

@@ -340,7 +340,6 @@ static int vidioc_s_input(struct file *file, void *priv, unsigned int index)
 }
 
 static const struct v4l2_file_operations comp_fops = {
-	.owner      = THIS_MODULE,
 	.open       = comp_vdev_open,
 	.release    = comp_vdev_close,
 	.read       = comp_vdev_read,

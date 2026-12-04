@@ -668,7 +668,6 @@ static const struct vb2_ops mali_c55_vb2_ops = {
 };
 
 static const struct v4l2_file_operations mali_c55_v4l2_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.open = v4l2_fh_open,
 	.release = vb2_fop_release,

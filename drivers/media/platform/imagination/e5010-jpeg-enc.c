@@ -1617,7 +1617,6 @@ static const struct vb2_ops e5010_video_ops = {
 };
 
 static const struct v4l2_file_operations e5010_fops = {
-	.owner = THIS_MODULE,
 	.open = e5010_open,
 	.release = e5010_release,
 	.poll = v4l2_m2m_fop_poll,

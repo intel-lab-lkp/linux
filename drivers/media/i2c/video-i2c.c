@@ -378,7 +378,6 @@ static const struct video_i2c_chip video_i2c_chip[] = {
 };
 
 static const struct v4l2_file_operations video_i2c_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= vb2_fop_release,
 	.poll		= vb2_fop_poll,

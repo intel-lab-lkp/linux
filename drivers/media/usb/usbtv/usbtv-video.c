@@ -715,7 +715,6 @@ static const struct v4l2_ioctl_ops usbtv_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations usbtv_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.mmap = vb2_fop_mmap,
 	.open = v4l2_fh_open,

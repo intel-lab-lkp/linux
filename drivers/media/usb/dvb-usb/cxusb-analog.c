@@ -1573,7 +1573,6 @@ static int cxusb_videoradio_release(struct file *f)
 }
 
 static const struct v4l2_file_operations cxusb_video_fops = {
-	.owner = THIS_MODULE,
 	.read = vb2_fop_read,
 	.poll = vb2_fop_poll,
 	.unlocked_ioctl = video_ioctl2,
@@ -1583,7 +1582,6 @@ static const struct v4l2_file_operations cxusb_video_fops = {
 };
 
 static const struct v4l2_file_operations cxusb_radio_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.open = cxusb_videoradio_open,
 	.release = cxusb_videoradio_release

@@ -545,7 +545,6 @@ static int fimc_capture_release(struct file *file)
 }
 
 static const struct v4l2_file_operations fimc_capture_fops = {
-	.owner		= THIS_MODULE,
 	.open		= fimc_capture_open,
 	.release	= fimc_capture_release,
 	.poll		= vb2_fop_poll,

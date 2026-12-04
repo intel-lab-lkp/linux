@@ -1288,7 +1288,6 @@ static __poll_t subdev_poll(struct file *file, poll_table *wait)
 }
 
 const struct v4l2_file_operations v4l2_subdev_fops = {
-	.owner = THIS_MODULE,
 	.open = subdev_open,
 	.unlocked_ioctl = subdev_ioctl,
 #ifdef CONFIG_COMPAT

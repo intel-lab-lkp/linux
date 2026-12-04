@@ -820,7 +820,6 @@ static int capture_release(struct file *file)
 }
 
 static const struct v4l2_file_operations capture_fops = {
-	.owner		= THIS_MODULE,
 	.open		= capture_open,
 	.release	= capture_release,
 	.poll		= vb2_fop_poll,

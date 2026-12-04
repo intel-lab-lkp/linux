@@ -1558,7 +1558,6 @@ static int imx7_csi_video_release(struct file *file)
 }
 
 static const struct v4l2_file_operations imx7_csi_video_fops = {
-	.owner		= THIS_MODULE,
 	.open		= imx7_csi_video_open,
 	.release	= imx7_csi_video_release,
 	.poll		= vb2_fop_poll,

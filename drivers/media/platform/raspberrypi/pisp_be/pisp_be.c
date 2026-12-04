@@ -965,7 +965,6 @@ static const struct vb2_ops pispbe_node_queue_ops = {
 };
 
 static const struct v4l2_file_operations pispbe_fops = {
-	.owner          = THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.poll           = vb2_fop_poll,

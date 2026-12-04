@@ -501,7 +501,6 @@ static int dcmipp_capture_enum_framesizes(struct file *file, void *fh,
 }
 
 static const struct v4l2_file_operations dcmipp_capture_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= vb2_fop_release,
 	.read           = vb2_fop_read,

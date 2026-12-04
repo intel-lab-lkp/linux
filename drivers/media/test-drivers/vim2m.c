@@ -1480,7 +1480,6 @@ static void vim2m_device_release(struct video_device *vdev)
 }
 
 static const struct v4l2_file_operations vim2m_fops = {
-	.owner		= THIS_MODULE,
 	.open		= vim2m_open,
 	.release	= vim2m_release,
 	.poll		= v4l2_m2m_fop_poll,

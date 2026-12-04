@@ -1141,7 +1141,6 @@ static __poll_t si476x_radio_fops_poll(struct file *file,
 }
 
 static const struct v4l2_file_operations si476x_fops = {
-	.owner			= THIS_MODULE,
 	.read			= si476x_radio_fops_read,
 	.poll			= si476x_radio_fops_poll,
 	.unlocked_ioctl		= video_ioctl2,

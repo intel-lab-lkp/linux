@@ -197,7 +197,6 @@ static ssize_t fops_write(struct file *file, const char __user *data, size_t cou
 
 static const struct v4l2_file_operations video_fops =
 {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= vb2_fop_release,
 	.read		= vb2_fop_read,

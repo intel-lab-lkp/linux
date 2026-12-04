@@ -384,7 +384,6 @@ static const struct v4l2_ctrl_ops tea5764_ctrl_ops = {
 
 /* File system interface */
 static const struct v4l2_file_operations tea5764_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= v4l2_fh_release,
 	.poll		= v4l2_ctrl_poll,

@@ -673,7 +673,6 @@ static int bdisp_release(struct file *file)
 }
 
 static const struct v4l2_file_operations bdisp_fops = {
-	.owner          = THIS_MODULE,
 	.open           = bdisp_open,
 	.release        = bdisp_release,
 	.poll           = v4l2_m2m_fop_poll,

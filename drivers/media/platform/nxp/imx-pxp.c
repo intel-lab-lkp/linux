@@ -1723,7 +1723,6 @@ static int pxp_release(struct file *file)
 }
 
 static const struct v4l2_file_operations pxp_fops = {
-	.owner		= THIS_MODULE,
 	.open		= pxp_open,
 	.release	= pxp_release,
 	.poll		= v4l2_m2m_fop_poll,

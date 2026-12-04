@@ -1126,7 +1126,6 @@ static const struct v4l2_ioctl_ops msi2500_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations msi2500_fops = {
-	.owner                    = THIS_MODULE,
 	.open                     = v4l2_fh_open,
 	.release                  = vb2_fop_release,
 	.read                     = vb2_fop_read,

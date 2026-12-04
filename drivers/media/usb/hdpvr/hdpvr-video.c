@@ -583,7 +583,6 @@ static __poll_t hdpvr_poll(struct file *filp, poll_table *wait)
 
 
 static const struct v4l2_file_operations hdpvr_fops = {
-	.owner		= THIS_MODULE,
 	.open		= hdpvr_open,
 	.release	= hdpvr_release,
 	.read		= hdpvr_read,

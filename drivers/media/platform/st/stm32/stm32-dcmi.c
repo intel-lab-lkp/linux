@@ -1600,7 +1600,6 @@ static const struct v4l2_ioctl_ops dcmi_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations dcmi_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.open		= dcmi_open,
 	.release	= dcmi_release,

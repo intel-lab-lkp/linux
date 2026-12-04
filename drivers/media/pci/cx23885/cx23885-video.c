@@ -1152,7 +1152,6 @@ int cx23885_video_irq(struct cx23885_dev *dev, u32 status)
 /* exported stuff                                              */
 
 static const struct v4l2_file_operations video_fops = {
-	.owner	       = THIS_MODULE,
 	.open           = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.read           = vb2_fop_read,

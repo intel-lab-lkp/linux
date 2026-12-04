@@ -33,7 +33,6 @@
 #include <media/v4l2-event.h>
 
 static const struct v4l2_file_operations ivtv_v4l2_enc_fops = {
-	.owner = THIS_MODULE,
 	.read = ivtv_v4l2_read,
 	.write = ivtv_v4l2_write,
 	.open = ivtv_v4l2_open,
@@ -46,7 +45,6 @@ static const struct v4l2_file_operations ivtv_v4l2_enc_fops = {
 };
 
 static const struct v4l2_file_operations ivtv_v4l2_dec_fops = {
-	.owner = THIS_MODULE,
 	.read = ivtv_v4l2_read,
 	.write = ivtv_v4l2_write,
 	.open = ivtv_v4l2_open,
@@ -59,7 +57,6 @@ static const struct v4l2_file_operations ivtv_v4l2_dec_fops = {
 };
 
 static const struct v4l2_file_operations ivtv_v4l2_radio_fops = {
-	.owner = THIS_MODULE,
 	.open = ivtv_v4l2_open,
 	.unlocked_ioctl = video_ioctl2,
 #ifdef CONFIG_COMPAT

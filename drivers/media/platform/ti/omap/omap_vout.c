@@ -1286,7 +1286,6 @@ static const struct v4l2_ioctl_ops vout_ioctl_ops = {
 };
 
 static const struct v4l2_file_operations omap_vout_fops = {
-	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= video_ioctl2,
 	.poll		= vb2_fop_poll,
 	.mmap		= vb2_fop_mmap,

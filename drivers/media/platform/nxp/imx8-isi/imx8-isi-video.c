@@ -1397,7 +1397,6 @@ static int mxc_isi_video_release(struct file *file)
 }
 
 static const struct v4l2_file_operations mxc_isi_video_fops = {
-	.owner		= THIS_MODULE,
 	.open		= mxc_isi_video_open,
 	.release	= mxc_isi_video_release,
 	.poll		= vb2_fop_poll,

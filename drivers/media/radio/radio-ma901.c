@@ -300,7 +300,6 @@ static const struct v4l2_ctrl_ops usb_ma901radio_ctrl_ops = {
 
 /* File system interface */
 static const struct v4l2_file_operations usb_ma901radio_fops = {
-	.owner		= THIS_MODULE,
 	.open		= v4l2_fh_open,
 	.release	= v4l2_fh_release,
 	.poll		= v4l2_ctrl_poll,

@@ -1546,7 +1546,6 @@ static int venc_close(struct file *file)
 }
 
 static const struct v4l2_file_operations venc_fops = {
-	.owner = THIS_MODULE,
 	.open = venc_open,
 	.release = venc_close,
 	.unlocked_ioctl = video_ioctl2,

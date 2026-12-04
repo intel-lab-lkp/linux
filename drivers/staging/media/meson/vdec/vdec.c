@@ -940,7 +940,6 @@ static int vdec_close(struct file *file)
 }
 
 static const struct v4l2_file_operations vdec_fops = {
-	.owner = THIS_MODULE,
 	.open = vdec_open,
 	.release = vdec_close,
 	.unlocked_ioctl = video_ioctl2,

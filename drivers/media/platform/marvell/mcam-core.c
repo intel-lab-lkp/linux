@@ -1651,7 +1651,6 @@ static int mcam_v4l_release(struct file *filp)
 }
 
 static const struct v4l2_file_operations mcam_v4l_fops = {
-	.owner = THIS_MODULE,
 	.open = mcam_v4l_open,
 	.release = mcam_v4l_release,
 	.read = vb2_fop_read,

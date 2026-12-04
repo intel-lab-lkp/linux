@@ -574,7 +574,6 @@ static const struct v4l2_ctrl_ops cx25821_ctrl_ops = {
 };
 
 static const struct v4l2_file_operations video_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.read           = vb2_fop_read,
@@ -619,7 +618,6 @@ static const struct video_device cx25821_video_device = {
 };
 
 static const struct v4l2_file_operations video_out_fops = {
-	.owner = THIS_MODULE,
 	.open = v4l2_fh_open,
 	.release        = vb2_fop_release,
 	.write          = vb2_fop_write,

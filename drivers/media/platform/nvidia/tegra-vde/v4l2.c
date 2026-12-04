@@ -867,7 +867,6 @@ static int tegra_release(struct file *file)
 }
 
 static const struct v4l2_file_operations tegra_v4l2_fops = {
-	.owner = THIS_MODULE,
 	.open = tegra_open,
 	.poll = v4l2_m2m_fop_poll,
 	.mmap = v4l2_m2m_fop_mmap,

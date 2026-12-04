@@ -557,7 +557,6 @@ static int si470x_fops_release(struct file *file)
  * si470x_fops - file operations interface
  */
 static const struct v4l2_file_operations si470x_fops = {
-	.owner			= THIS_MODULE,
 	.read			= si470x_fops_read,
 	.poll			= si470x_fops_poll,
 	.unlocked_ioctl		= video_ioctl2,

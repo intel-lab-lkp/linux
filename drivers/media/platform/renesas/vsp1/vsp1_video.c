@@ -1074,7 +1074,6 @@ static int vsp1_video_release(struct file *file)
 }
 
 static const struct v4l2_file_operations vsp1_video_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = video_ioctl2,
 	.open = vsp1_video_open,
 	.release = vsp1_video_release,

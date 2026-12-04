@@ -2306,7 +2306,6 @@ static int bttv_s_selection(struct file *file, void *priv, struct v4l2_selection
 
 static const struct v4l2_file_operations bttv_fops =
 {
-	.owner		  = THIS_MODULE,
 	.open		  = v4l2_fh_open,
 	.release	  = vb2_fop_release,
 	.unlocked_ioctl	  = video_ioctl2,
@@ -2489,7 +2488,6 @@ static __poll_t radio_poll(struct file *file, poll_table *wait)
 
 static const struct v4l2_file_operations radio_fops =
 {
-	.owner	  = THIS_MODULE,
 	.open	  = radio_open,
 	.read     = radio_read,
 	.release  = radio_release,

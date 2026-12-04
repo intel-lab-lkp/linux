@@ -618,7 +618,6 @@ static int s3c_camif_mmap(struct file *file, struct vm_area_struct *vma)
 }
 
 static const struct v4l2_file_operations s3c_camif_fops = {
-	.owner		= THIS_MODULE,
 	.open		= s3c_camif_open,
 	.release	= s3c_camif_close,
 	.poll		= s3c_camif_poll,

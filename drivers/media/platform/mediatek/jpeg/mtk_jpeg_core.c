@@ -1215,7 +1215,6 @@ static int mtk_jpeg_release(struct file *file)
 }
 
 static const struct v4l2_file_operations mtk_jpeg_fops = {
-	.owner          = THIS_MODULE,
 	.open           = mtk_jpeg_open,
 	.release        = mtk_jpeg_release,
 	.poll           = v4l2_m2m_fop_poll,
