@@ -4098,8 +4098,8 @@ bool cpus_share_cache(int this_cpu, int that_cpu)
 }
 
 /*
- * Whether CPUs are share cache resources, which means LLC on non-cluster
- * machines and LLC tag or L2 on machines with clusters.
+ * Whether CPUs are in the same cluster or, without a cluster domain, the
+ * same SMT core.
  */
 bool cpus_share_resources(int this_cpu, int that_cpu)
 {
