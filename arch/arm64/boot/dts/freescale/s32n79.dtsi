@@ -167,7 +167,7 @@
 			device_type = "pci";
 			bus-range = <0x0 0x0>;
 			iommu-map = <0x0 &smmu 0xc0000 0x100>;
-			msi-map = <0x0 &its 0xc0000 0x100>;
+			msi-parent = <&mru_msi_controller>;
 			dma-coherent;
 			status = "disabled";
 
