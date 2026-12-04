@@ -27,6 +27,7 @@
 
 #include "cros_ec.h"
 #include "cros_ec_lpc_mec.h"
+#include "cros_ec_lpc_proto.h"
 
 #define DRV_NAME "cros_ec_lpcs"
 #define ACPI_DRV_NAME "GOOG0004"
@@ -206,239 +207,47 @@ static int cros_ec_lpc_direct_write(struct cros_ec_lpc *ec_lpc, unsigned int off
 	return sum;
 }
 
-static int ec_response_timed_out(struct cros_ec_lpc *ec_lpc)
+static int cros_ec_lpc_read(struct cros_ec_device *ec, unsigned int offset,
+			    unsigned int length, u8 *dest)
 {
-	unsigned long one_second = jiffies + HZ;
-	u8 data;
-	int ret;
+	struct cros_ec_lpc *ec_lpc = ec->priv;
 
-	usleep_range(200, 300);
-	do {
-		ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_CMD, 1, &data);
-		if (ret < 0)
-			return ret;
-		if (!(data & EC_LPC_STATUS_BUSY_MASK))
-			return 0;
-		usleep_range(100, 200);
-	} while (time_before(jiffies, one_second));
-
-	return 1;
+	return ec_lpc->read(ec_lpc, offset, length, dest);
 }
+
+static int cros_ec_lpc_write(struct cros_ec_device *ec, unsigned int offset,
+			     unsigned int length, const u8 *src)
+{
+	struct cros_ec_lpc *ec_lpc = ec->priv;
+
+	return ec_lpc->write(ec_lpc, offset, length, src);
+}
+
+static const struct cros_ec_lpc_io cros_ec_lpc_io = {
+	.read = cros_ec_lpc_read,
+	.write = cros_ec_lpc_write,
+};
 
 static int cros_ec_pkt_xfer_lpc(struct cros_ec_device *ec,
 				struct cros_ec_command *msg)
 {
-	struct cros_ec_lpc *ec_lpc = ec->priv;
-	struct ec_host_response response;
-	u8 sum;
-	int ret = 0;
-	u8 *dout;
-
-	ret = cros_ec_prepare_tx(ec, msg);
-	if (ret < 0)
-		goto done;
-
-	/* Write buffer */
-	ret = ec_lpc->write(ec_lpc, EC_LPC_ADDR_HOST_PACKET, ret, ec->dout);
-	if (ret < 0)
-		goto done;
-
-	/* Here we go */
-	sum = EC_COMMAND_PROTOCOL_3;
-	ret = ec_lpc->write(ec_lpc, EC_LPC_ADDR_HOST_CMD, 1, &sum);
-	if (ret < 0)
-		goto done;
-
-	ret = ec_response_timed_out(ec_lpc);
-	if (ret < 0)
-		goto done;
-	if (ret) {
-		dev_warn(ec->dev, "EC response timed out\n");
-		ret = -EIO;
-		goto done;
-	}
-
-	/* Check result */
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_DATA, 1, &sum);
-	if (ret < 0)
-		goto done;
-	msg->result = ret;
-	ret = cros_ec_check_result(ec, msg);
-	if (ret)
-		goto done;
-
-	/* Read back response */
-	dout = (u8 *)&response;
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_PACKET, sizeof(response),
-				   dout);
-	if (ret < 0)
-		goto done;
-	sum = ret;
-
-	msg->result = response.result;
-
-	if (response.data_len > msg->insize) {
-		dev_err(ec->dev,
-			"packet too long (%d bytes, expected %d)",
-			response.data_len, msg->insize);
-		ret = -EMSGSIZE;
-		goto done;
-	}
-
-	/* Read response and process checksum */
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_PACKET +
-				   sizeof(response), response.data_len,
-				   msg->data);
-	if (ret < 0)
-		goto done;
-	sum += ret;
-
-	if (sum) {
-		dev_err(ec->dev,
-			"bad packet checksum %02x\n",
-			response.checksum);
-		ret = -EBADMSG;
-		goto done;
-	}
-
-	/* Return actual amount of data received */
-	ret = response.data_len;
-done:
-	return ret;
+	return cros_ec_lpc_pkt_xfer(ec, &cros_ec_lpc_io, msg);
 }
 
 static int cros_ec_cmd_xfer_lpc(struct cros_ec_device *ec,
 				struct cros_ec_command *msg)
 {
-	struct cros_ec_lpc *ec_lpc = ec->priv;
-	struct ec_lpc_host_args args;
-	u8 sum;
-	int ret = 0;
-
-	if (msg->outsize > EC_PROTO2_MAX_PARAM_SIZE ||
-	    msg->insize > EC_PROTO2_MAX_PARAM_SIZE) {
-		dev_err(ec->dev,
-			"invalid buffer sizes (out %d, in %d)\n",
-			msg->outsize, msg->insize);
-		return -EINVAL;
-	}
-
-	/* Now actually send the command to the EC and get the result */
-	args.flags = EC_HOST_ARGS_FLAG_FROM_HOST;
-	args.command_version = msg->version;
-	args.data_size = msg->outsize;
-
-	/* Initialize checksum */
-	sum = msg->command + args.flags + args.command_version + args.data_size;
-
-	/* Copy data and update checksum */
-	ret = ec_lpc->write(ec_lpc, EC_LPC_ADDR_HOST_PARAM, msg->outsize,
-				    msg->data);
-	if (ret < 0)
-		goto done;
-	sum += ret;
-
-	/* Finalize checksum and write args */
-	args.checksum = sum;
-	ret = ec_lpc->write(ec_lpc, EC_LPC_ADDR_HOST_ARGS, sizeof(args),
-				    (u8 *)&args);
-	if (ret < 0)
-		goto done;
-
-	/* Here we go */
-	sum = msg->command;
-	ret = ec_lpc->write(ec_lpc, EC_LPC_ADDR_HOST_CMD, 1, &sum);
-	if (ret < 0)
-		goto done;
-
-	ret = ec_response_timed_out(ec_lpc);
-	if (ret < 0)
-		goto done;
-	if (ret) {
-		dev_warn(ec->dev, "EC response timed out\n");
-		ret = -EIO;
-		goto done;
-	}
-
-	/* Check result */
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_DATA, 1, &sum);
-	if (ret < 0)
-		goto done;
-	msg->result = ret;
-	ret = cros_ec_check_result(ec, msg);
-	if (ret)
-		goto done;
-
-	/* Read back args */
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_ARGS, sizeof(args), (u8 *)&args);
-	if (ret < 0)
-		goto done;
-
-	if (args.data_size > msg->insize) {
-		dev_err(ec->dev,
-			"packet too long (%d bytes, expected %d)",
-			args.data_size, msg->insize);
-		ret = -ENOSPC;
-		goto done;
-	}
-
-	/* Start calculating response checksum */
-	sum = msg->command + args.flags + args.command_version + args.data_size;
-
-	/* Read response and update checksum */
-	ret = ec_lpc->read(ec_lpc, EC_LPC_ADDR_HOST_PARAM, args.data_size,
-				   msg->data);
-	if (ret < 0)
-		goto done;
-	sum += ret;
-
-	/* Verify checksum */
-	if (args.checksum != sum) {
-		dev_err(ec->dev,
-			"bad packet checksum, expected %02x, got %02x\n",
-			args.checksum, sum);
-		ret = -EBADMSG;
-		goto done;
-	}
-
-	/* Return actual amount of data received */
-	ret = args.data_size;
-done:
-	return ret;
+	return cros_ec_lpc_cmd_xfer(ec, &cros_ec_lpc_io, msg);
 }
 
-/* Returns num bytes read, or negative on error. Doesn't need locking. */
-static int cros_ec_lpc_readmem(struct cros_ec_device *ec, unsigned int offset,
-			       unsigned int bytes, void *dest)
+static int cros_ec_cmd_readmem_lpc(struct cros_ec_device *ec,
+				   unsigned int offset, unsigned int bytes,
+				   void *dest)
 {
 	struct cros_ec_lpc *ec_lpc = ec->priv;
-	int i = offset;
-	char *s = dest;
-	int cnt = 0;
-	int ret;
 
-	if (offset >= EC_MEMMAP_SIZE || bytes > EC_MEMMAP_SIZE - offset)
-		return -EINVAL;
-
-	/* fixed length */
-	if (bytes) {
-		ret = ec_lpc->read(ec_lpc, ec_lpc->mmio_memory_base + offset, bytes, s);
-		if (ret < 0)
-			return ret;
-		return bytes;
-	}
-
-	/* string */
-	for (; i < EC_MEMMAP_SIZE; i++, s++) {
-		ret = ec_lpc->read(ec_lpc, ec_lpc->mmio_memory_base + i, 1, s);
-		if (ret < 0)
-			return ret;
-		cnt++;
-		if (!*s)
-			break;
-	}
-
-	return cnt;
+	return cros_ec_lpc_readmem(ec, &cros_ec_lpc_io, ec_lpc->mmio_memory_base,
+				   offset, bytes, dest);
 }
 
 static void cros_ec_lpc_acpi_notify(acpi_handle device, u32 value, void *data)
@@ -645,7 +454,7 @@ static int cros_ec_lpc_probe(struct platform_device *pdev)
 	ec_dev->phys_name = dev_name(dev);
 	ec_dev->cmd_xfer = cros_ec_cmd_xfer_lpc;
 	ec_dev->pkt_xfer = cros_ec_pkt_xfer_lpc;
-	ec_dev->cmd_readmem = cros_ec_lpc_readmem;
+	ec_dev->cmd_readmem = cros_ec_cmd_readmem_lpc;
 	ec_dev->priv = ec_lpc;
 
 	/*

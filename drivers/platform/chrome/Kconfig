@@ -140,10 +140,16 @@ config CROS_EC_UART
 	  To compile this driver as a module, choose M here: the
 	  module will be called cros_ec_uart.
 
+config CROS_EC_LPC_PROTO
+	bool
+	help
+	  Include the LPC-style host command helpers in cros-ec-proto.
+
 config CROS_EC_LPC
 	tristate "ChromeOS Embedded Controller (LPC)"
 	depends on CROS_EC && ACPI && (X86 || COMPILE_TEST)
 	depends on HAS_IOPORT
+	select CROS_EC_LPC_PROTO
 	help
 	  If you say Y here, you get support for talking to the ChromeOS EC
 	  over an LPC bus, including the LPC Microchip EC (MEC) variant.
