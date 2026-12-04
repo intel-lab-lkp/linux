@@ -2927,8 +2927,6 @@ static int dvb_frontend_release(struct inode *inode, struct file *file)
 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
 	int ret;
 
-	dev_dbg(fe->dvb->device, "%s:\n", __func__);
-
 	if ((file->f_flags & O_ACCMODE) != O_RDONLY) {
 		fepriv->release_jiffies = jiffies;
 		mb();
@@ -2939,14 +2937,24 @@ static int dvb_frontend_release(struct inode *inode, struct file *file)
 	if (dvbdev->users == -1) {
 		wake_up(&fepriv->wait_queue);
 #ifdef CONFIG_MEDIA_CONTROLLER_DVB
-		mutex_lock(&fe->dvb->mdev_lock);
-		if (fe->dvb->mdev) {
-			mutex_lock(&fe->dvb->mdev->graph_mutex);
-			if (fe->dvb->mdev->disable_source)
-				fe->dvb->mdev->disable_source(dvbdev->entity);
-			mutex_unlock(&fe->dvb->mdev->graph_mutex);
+		/*
+		 * dvb_frontend_stop() sets fe->exit before the driver frees
+		 * the adapter.  If the frontend was removed while this file
+		 * was open, the media device has been unregistered already
+		 * and fe->dvb is gone; do not touch it.
+		 */
+		mutex_lock(&frontend_mutex);
+		if (fe->exit == DVB_FE_NO_EXIT) {
+			mutex_lock(&fe->dvb->mdev_lock);
+			if (fe->dvb->mdev) {
+				mutex_lock(&fe->dvb->mdev->graph_mutex);
+				if (fe->dvb->mdev->disable_source)
+					fe->dvb->mdev->disable_source(dvbdev->entity);
+				mutex_unlock(&fe->dvb->mdev->graph_mutex);
+			}
+			mutex_unlock(&fe->dvb->mdev_lock);
 		}
-		mutex_unlock(&fe->dvb->mdev_lock);
+		mutex_unlock(&frontend_mutex);
 #endif
 		if (fe->exit != DVB_FE_NO_EXIT)
 			wake_up(&dvbdev->wait_queue);
