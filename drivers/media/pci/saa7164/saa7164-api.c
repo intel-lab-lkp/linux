@@ -650,6 +650,8 @@ static int saa7164_api_set_dif(struct saa7164_port *port, u8 reg, u8 val)
 		printk(KERN_ERR "%s() error, ret(1) = 0x%x\n", __func__, ret);
 		return -EIO;
 	}
+	if (len > sizeof(buf))
+		return -EIO;
 
 	ret = saa7164_cmd_send(dev, port->ifunit.unitid, SET_CUR,
 		EXU_REGISTER_ACCESS_CONTROL, len, &buf);
@@ -1387,6 +1389,8 @@ int saa7164_api_i2c_read(struct saa7164_i2c *bus, u8 addr, u32 reglen, u8 *reg,
 		printk(KERN_ERR "%s() error, ret(1) = 0x%x\n", __func__, ret);
 		return -EIO;
 	}
+	if (len > sizeof(buf))
+		return -EIO;
 
 	dprintk(DBGLVL_API, "%s() len = %d bytes\n", __func__, len);
 
@@ -1449,6 +1453,8 @@ int saa7164_api_i2c_write(struct saa7164_i2c *bus, u8 addr, u32 datalen,
 		printk(KERN_ERR "%s() error, ret(1) = 0x%x\n", __func__, ret);
 		return -EIO;
 	}
+	if (len > sizeof(buf))
+		return -EIO;
 
 	dprintk(DBGLVL_API, "%s() len = %d bytes unitid=0x%x\n", __func__,
 		len, unitid);
