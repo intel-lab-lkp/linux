@@ -154,8 +154,7 @@ static int drop_verity_items(struct btrfs_inode *inode, u8 key_type)
 				break;
 			path->slots[0]--;
 		} else if (ret < 0) {
-			btrfs_end_transaction(trans);
-			return ret;
+			break;
 		}
 
 		btrfs_item_key_to_cpu(path->nodes[0], &key, path->slots[0]);
@@ -171,15 +170,20 @@ static int drop_verity_items(struct btrfs_inode *inode, u8 key_type)
 		 * items
 		 */
 		ret = btrfs_del_items(trans, root, path, path->slots[0], 1);
-		if (ret) {
-			btrfs_end_transaction(trans);
-			return ret;
-		}
+		if (ret)
+			break;
 		count++;
 		btrfs_release_path(path);
 		btrfs_end_transaction(trans);
 	}
+	/*
+	 * The search above can leave the path holding write locks on the leaf
+	 * (and possibly upper nodes). Release them before ending the transaction.
+	 */
+	btrfs_release_path(path);
 	btrfs_end_transaction(trans);
+	if (ret < 0)
+		return ret;
 	return count;
 }
 
@@ -257,6 +261,12 @@ static int write_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 
 		ret = btrfs_insert_empty_item(trans, root, path, &key, copy_bytes);
 		if (ret) {
+			/*
+			 * On -EEXIST the search succeeded and the path still
+			 * holds write locks, release them before ending the
+			 * transaction.
+			 */
+			btrfs_release_path(path);
 			btrfs_end_transaction(trans);
 			break;
 		}
