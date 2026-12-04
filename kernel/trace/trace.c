@@ -8784,7 +8784,7 @@ trace_array_create_systems(const char *name, const char *systems,
 	} else
 		__trace_early_add_events(tr);
 
-	list_add(&tr->list, &ftrace_trace_arrays);
+	list_add_rcu(&tr->list, &ftrace_trace_arrays);
 
 	tr->ref++;
 
@@ -8912,14 +8912,20 @@ static int __remove_instance(struct trace_array *tr)
 	if (tr->ref > 1 || (tr->current_trace && tr->trace_ref))
 		return -EBUSY;
 
-	list_del(&tr->list);
+	list_del_rcu(&tr->list);
 
 	if (printk_trace == tr)
 		update_printk_trace(&global_trace);
 
 	/* Must be done before disabling all the flags */
-	if (update_marker_trace(tr, 0))
-		synchronize_rcu();
+	update_marker_trace(tr, 0);
+
+	/*
+	 * Wait for RCU readers that may still use tr: the trace marker
+	 * copies, and ftrace_dump(), which finds instances without taking
+	 * trace_types_lock.
+	 */
+	synchronize_rcu();
 
 	/* Disable all the flags that were enabled coming in */
 	for (i = 0; i < TRACE_FLAGS_MAX_SIZE; i++) {
@@ -9589,6 +9595,23 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 	local_irq_restore(flags);
 }
 
+/*
+ * Like trace_array_find(), for ftrace_dump(), which cannot take
+ * trace_types_lock. Must be called under rcu_read_lock(), and the
+ * returned trace array may only be used until rcu_read_unlock().
+ */
+static struct trace_array *trace_array_find_rcu(const char *instance)
+{
+	struct trace_array *tr;
+
+	list_for_each_entry_rcu(tr, &ftrace_trace_arrays, list) {
+		if (tr->name && strcmp(tr->name, instance) == 0)
+			return tr;
+	}
+
+	return NULL;
+}
+
 static void ftrace_dump_by_param(void)
 {
 	bool first_param = true;
@@ -9616,8 +9639,14 @@ static void ftrace_dump_by_param(void)
 		}
 
 		inst_name = strsep(&token, "=");
-		tr = trace_array_find(inst_name);
+		/*
+		 * trace_types_lock cannot be taken here; RCU keeps the
+		 * instance from being freed until the dump is done.
+		 */
+		rcu_read_lock();
+		tr = trace_array_find_rcu(inst_name);
 		if (!tr) {
+			rcu_read_unlock();
 			printk(KERN_TRACE "Instance %s not found\n", inst_name);
 			continue;
 		}
@@ -9627,6 +9656,7 @@ static void ftrace_dump_by_param(void)
 			ftrace_dump_one(tr, DUMP_ORIG);
 		else
 			ftrace_dump_one(tr, DUMP_ALL);
+		rcu_read_unlock();
 	}
 }
 
