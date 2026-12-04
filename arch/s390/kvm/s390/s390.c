@@ -3235,7 +3235,8 @@ void kvm_arch_free_vm(struct kvm *kvm)
 int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 {
 	gfp_t alloc_flags = GFP_KERNEL_ACCOUNT | __GFP_ZERO;
-	char debug_name[16];
+	static atomic_t vm_seq = ATOMIC_INIT(0);
+	char debug_name[32];
 	int i, rc;
 
 	mutex_init(&kvm->arch.pv.import_lock);
@@ -3261,7 +3262,8 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	if (!kvm->arch.sca)
 		goto out_err;
 
-	snprintf(debug_name, sizeof(debug_name), "kvm-%u", current->pid);
+	snprintf(debug_name, sizeof(debug_name), "kvm-%u-%u", current->pid,
+		 atomic_inc_return(&vm_seq));
 
 	kvm->arch.dbf = debug_register(debug_name, 32, 1, 7 * sizeof(long));
 	if (!kvm->arch.dbf)
