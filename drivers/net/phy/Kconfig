@@ -21,6 +21,14 @@ menuconfig PHYLIB
 
 if PHYLIB
 
+config PHY_MUX
+	bool "PHY multiplexing support"
+	help
+	  Some boards route several PHYs or SFP cages to the same MAC
+	  through a multiplexer, only one of them being usable at a
+	  time. This adds the infrastructure to represent such multiplexers
+	  and to select which port carries the link.
+
 config SWPHY
 	bool
 

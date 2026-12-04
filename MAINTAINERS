@@ -10086,6 +10086,8 @@ M:	Maxime Chevallier <maxime.chevallier@bootlin.com>
 L:	netdev@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/net/mii-mux*.yaml
+F:	drivers/net/phy/phy_mux.c
+F:	include/linux/phy_mux.h
 
 EXEC & BINFMT API, ELF
 M:	Kees Cook <kees@kernel.org>

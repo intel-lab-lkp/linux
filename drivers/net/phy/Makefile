@@ -5,6 +5,7 @@ libphy-y			:= phy.o phy-c45.o phy-core.o phy_device.o \
 				   linkmode.o phy_link_topology.o \
 				   phy_caps.o mdio_bus_provider.o phy_port.o \
 				   mdio_device.o
+libphy-$(CONFIG_PHY_MUX)	+= phy_mux.o
 
 ifdef CONFIG_PHYLIB
 # built-in whenever PHYLIB is built-in or module
