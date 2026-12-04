@@ -2862,6 +2862,7 @@ static int smk_ipv6_port_check(struct sock *sk, struct sockaddr_in6 *address,
 	unsigned short port;
 	struct smack_known *object;
 
+	rcu_read_lock();
 	if (act == SMK_RECEIVING) {
 		skp = smack_ipv6host_label(address);
 		object = ssp->smk_in;
@@ -2869,6 +2870,7 @@ static int smk_ipv6_port_check(struct sock *sk, struct sockaddr_in6 *address,
 		skp = ssp->smk_out;
 		object = smack_ipv6host_label(address);
 	}
+	rcu_read_unlock();
 
 	/*
 	 * The other end is a single label host.
@@ -3096,8 +3098,11 @@ static int smack_socket_connect(struct socket *sock, struct sockaddr *sap,
 
 		if (addrlen < SIN6_LEN_RFC2133)
 			return 0;
-		if (__is_defined(SMACK_IPV6_SECMARK_LABELING))
+		if (__is_defined(SMACK_IPV6_SECMARK_LABELING)) {
+			rcu_read_lock();
 			rsp = smack_ipv6host_label(sip);
+			rcu_read_unlock();
+		}
 		if (rsp != NULL) {
 			struct socket_smack *ssp = smack_sock(sock->sk);
 
@@ -4079,7 +4084,9 @@ static int smack_socket_sendmsg(struct socket *sock, struct msghdr *msg,
 		    sap->sin6_family != AF_INET6)
 			return -EINVAL;
 #ifdef SMACK_IPV6_SECMARK_LABELING
+		rcu_read_lock();
 		rsp = smack_ipv6host_label(sap);
+		rcu_read_unlock();
 		if (rsp != NULL)
 			rc = smk_ipv6_check(ssp->smk_out, rsp, sap,
 						SMK_CONNECTING);
