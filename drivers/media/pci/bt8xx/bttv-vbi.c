@@ -247,12 +247,8 @@ int bttv_try_fmt_vbi_cap(struct file *file, void *priv, struct v4l2_format *frt)
 	const struct bttv_tvnorm *tvnorm;
 	__s32 crop_start;
 
-	mutex_lock(&btv->lock);
-
 	tvnorm = &bttv_tvnorms[btv->tvnorm];
 	crop_start = btv->crop_start;
-
-	mutex_unlock(&btv->lock);
 
 	return try_fmt(&frt->fmt.vbi, tvnorm, crop_start);
 }
@@ -264,8 +260,6 @@ int bttv_s_fmt_vbi_cap(struct file *file, void *priv, struct v4l2_format *frt)
 	const struct bttv_tvnorm *tvnorm;
 	__s32 start1, end;
 	int rc;
-
-	mutex_lock(&btv->lock);
 
 	rc = -EBUSY;
 	if (btv->resources & RESOURCE_VBI)
@@ -295,8 +289,6 @@ int bttv_s_fmt_vbi_cap(struct file *file, void *priv, struct v4l2_format *frt)
 	rc = 0;
 
  fail:
-	mutex_unlock(&btv->lock);
-
 	return rc;
 }
 
