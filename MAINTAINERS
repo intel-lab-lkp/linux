@@ -10081,6 +10081,12 @@ S:	Maintained
 F:	rust/kernel/net/phy.rs
 F:	rust/kernel/net/phy/reg.rs
 
+ETHERNET PHY MUX
+M:	Maxime Chevallier <maxime.chevallier@bootlin.com>
+L:	netdev@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/net/mii-mux*.yaml
+
 EXEC & BINFMT API, ELF
 M:	Kees Cook <kees@kernel.org>
 L:	linux-mm@kvack.org

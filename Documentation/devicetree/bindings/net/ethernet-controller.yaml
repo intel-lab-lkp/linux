@@ -100,6 +100,12 @@ properties:
     description:
       Specifies a reference to a node representing a PHY device.
 
+  mii-mux-handle:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Specifies a reference to a node representing an Ethernet MII
+      multiplexer.
+
   phy:
     $ref: "#/properties/phy-handle"
     deprecated: true
