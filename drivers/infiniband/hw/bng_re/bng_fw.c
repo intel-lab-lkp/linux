@@ -24,7 +24,9 @@
  * In this state, it is not safe to return success for opcodes related to
  * destroying rdma resources (like destroy qp, destroy cq etc.).
  *
- * Scope of this helper function is only for case #1.
+ * Scope of this helper function is only for firmware initiated error
+ * recovery and for an offline PCI channel, where the device is gone and
+ * nothing can be in use by hardware.
  *
  * Returns:
  * 0 to communicate success to caller.
@@ -276,6 +278,10 @@ static int __send_message_basic_sanity(struct bng_re_rcfw *rcfw,
 	struct bng_re_cmdq_ctx *cmdq;
 
 	cmdq = &rcfw->cmdq;
+
+	/* The device is gone, nothing can be posted to firmware */
+	if (pci_channel_offline(rcfw->pdev))
+		return -ENXIO;
 
 	if (test_bit(FIRMWARE_STALL_DETECTED, &cmdq->flags))
 		return -ETIMEDOUT;

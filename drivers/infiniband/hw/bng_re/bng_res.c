@@ -4,6 +4,7 @@
 #include <linux/pci.h>
 #include <linux/vmalloc.h>
 #include <rdma/ib_umem.h>
+#include <rdma/iter.h>
 
 #include <linux/bnge/hsi.h>
 #include "bng_res.h"
@@ -37,22 +38,28 @@ int bng_re_alloc_stats_ctx_mem(struct pci_dev *pdev,
 	return 0;
 }
 
-static void bng_free_pbl(struct bng_re_res  *res, struct bng_re_pbl *pbl)
+static void bng_free_pbl(struct bng_re_res  *res, struct bng_re_pbl *pbl,
+			 bool is_umem)
 {
 	struct pci_dev *pdev = res->pdev;
 	int i;
 
-	for (i = 0; i < pbl->pg_count; i++) {
-		if (pbl->pg_arr[i])
-			dma_free_coherent(&pdev->dev, pbl->pg_size,
-					  (void *)((unsigned long)
-					     pbl->pg_arr[i] &
-						PAGE_MASK),
-					  pbl->pg_map_arr[i]);
-		else
-			dev_warn(&pdev->dev,
-				 "PBL free pg_arr[%d] empty?!\n", i);
-		pbl->pg_arr[i] = NULL;
+	/* User-memory leaf pages belong to the umem, only coherent pages
+	 * allocated here are freed.
+	 */
+	if (!is_umem) {
+		for (i = 0; i < pbl->pg_count; i++) {
+			if (pbl->pg_arr[i])
+				dma_free_coherent(&pdev->dev, pbl->pg_size,
+						  (void *)((unsigned long)
+							pbl->pg_arr[i] &
+							PAGE_MASK),
+						  pbl->pg_map_arr[i]);
+			else
+				dev_warn(&pdev->dev,
+					 "PBL free pg_arr[%d] empty?!\n", i);
+			pbl->pg_arr[i] = NULL;
+		}
 	}
 
 	vfree(pbl->pg_arr);
@@ -63,22 +70,46 @@ static void bng_free_pbl(struct bng_re_res  *res, struct bng_re_pbl *pbl)
 	pbl->pg_size = 0;
 }
 
+/* Use the DMA address of each pinned user block as a leaf page */
+static void bng_fill_user_dma_pages(struct bng_re_pbl *pbl,
+				    struct bng_re_sg_info *sginfo)
+{
+	struct ib_block_iter biter;
+	int i = 0;
+
+	rdma_umem_for_each_dma_block(sginfo->umem, &biter, sginfo->pgsize) {
+		pbl->pg_map_arr[i] = rdma_block_iter_dma_address(&biter);
+		pbl->pg_count++;
+		i++;
+	}
+}
+
 static int bng_alloc_pbl(struct bng_re_res  *res,
 			 struct bng_re_pbl *pbl,
 			 struct bng_re_sg_info *sginfo)
 {
 	struct pci_dev *pdev = res->pdev;
+	bool is_umem = false;
 	u32 pages;
 	int i;
 
 	if (sginfo->nopte)
 		return 0;
-	pages = sginfo->npages;
+	if (sginfo->umem)
+		pages = ib_umem_num_dma_blocks(sginfo->umem, sginfo->pgsize);
+	else
+		pages = sginfo->npages;
 
-	/* page ptr arrays */
-	pbl->pg_arr = vmalloc_array(pages, sizeof(void *));
-	if (!pbl->pg_arr)
-		return -ENOMEM;
+	/* Page ptr arrays. A user-memory leaf has no CPU page pointers, the
+	 * pages belong to the umem, so only the DMA address array is needed.
+	 */
+	if (!sginfo->umem) {
+		pbl->pg_arr = vzalloc(array_size(pages, sizeof(void *)));
+		if (!pbl->pg_arr)
+			return -ENOMEM;
+	} else {
+		pbl->pg_arr = NULL;
+	}
 
 	pbl->pg_map_arr = vmalloc_array(pages, sizeof(dma_addr_t));
 	if (!pbl->pg_map_arr) {
@@ -89,19 +120,24 @@ static int bng_alloc_pbl(struct bng_re_res  *res,
 	pbl->pg_count = 0;
 	pbl->pg_size = sginfo->pgsize;
 
-	for (i = 0; i < pages; i++) {
-		pbl->pg_arr[i] = dma_alloc_coherent(&pdev->dev,
-						    pbl->pg_size,
-						    &pbl->pg_map_arr[i],
-						    GFP_KERNEL);
-		if (!pbl->pg_arr[i])
-			goto fail;
-		pbl->pg_count++;
+	if (!sginfo->umem) {
+		for (i = 0; i < pages; i++) {
+			pbl->pg_arr[i] = dma_alloc_coherent(&pdev->dev,
+							    pbl->pg_size,
+							    &pbl->pg_map_arr[i],
+							    GFP_KERNEL);
+			if (!pbl->pg_arr[i])
+				goto fail;
+			pbl->pg_count++;
+		}
+	} else {
+		is_umem = true;
+		bng_fill_user_dma_pages(pbl, sginfo);
 	}
 
 	return 0;
 fail:
-	bng_free_pbl(res, pbl);
+	bng_free_pbl(res, pbl, is_umem);
 	return -ENOMEM;
 }
 
@@ -115,8 +151,11 @@ void bng_re_free_hwq(struct bng_re_res *res,
 	if (hwq->level >= BNG_PBL_LVL_MAX)
 		return;
 
-	for (i = 0; i < hwq->level + 1; i++)
-		bng_free_pbl(res, &hwq->pbl[i]);
+	for (i = 0; i < hwq->level + 1; i++) {
+		/* Only the leaf level can hold user memory */
+		bng_free_pbl(res, &hwq->pbl[i],
+			     i == hwq->level && hwq->is_user);
+	}
 
 	hwq->level = BNG_PBL_LVL_MAX;
 	hwq->max_elements = 0;
@@ -145,12 +184,20 @@ int bng_re_alloc_init_hwq(struct bng_re_hwq *hwq,
 	depth = roundup_pow_of_two(hwq_attr->depth);
 	stride = roundup_pow_of_two(hwq_attr->stride);
 
-	npages = (depth * stride) / pg_size;
-	if ((depth * stride) % pg_size)
-		npages++;
-	if (!npages)
-		return -EINVAL;
-	hwq_attr->sginfo->npages = npages;
+	if (!hwq_attr->sginfo->umem) {
+		hwq->is_user = false;
+		npages = (depth * stride) / pg_size;
+		if ((depth * stride) % pg_size)
+			npages++;
+		if (!npages)
+			return -EINVAL;
+		hwq_attr->sginfo->npages = npages;
+	} else {
+		/* The page count is dictated by the pinned user memory */
+		npages = ib_umem_num_dma_blocks(hwq_attr->sginfo->umem,
+						hwq_attr->sginfo->pgsize);
+		hwq->is_user = true;
+	}
 
 	if (npages == MAX_PBL_LVL_0_PGS && !hwq_attr->sginfo->nopte) {
 		/* This request is Level 0, map PTE */
@@ -171,8 +218,11 @@ int bng_re_alloc_init_hwq(struct bng_re_hwq *hwq,
 			npde = npbl >> MAX_PDL_LVL_SHIFT;
 			if (npbl % BIT(MAX_PDL_LVL_SHIFT))
 				npde++;
-			/* Alloc PDE pages */
-			sginfo.pgsize = npde * pg_size;
+			/* Alloc PDE pages. The PDE and PBL levels always use the
+			 * system page size, only the leaf pages of a user MR use
+			 * the (possibly much larger) buffer page size.
+			 */
+			sginfo.pgsize = npde * PAGE_SIZE;
 			sginfo.npages = 1;
 			rc = bng_alloc_pbl(res, &hwq->pbl[BNG_PBL_LVL_0], &sginfo);
 			if (rc)

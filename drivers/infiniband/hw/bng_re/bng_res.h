@@ -40,6 +40,8 @@
 
 #define RCFW_DBR_PCI_BAR_REGION		2
 
+#define BNG_RE_FR_PMR		0x80000000
+
 struct bng_re_gid {
 	u8 data[16];
 };
@@ -136,14 +138,16 @@ enum bng_re_pbl_lvl {
 
 enum bng_re_hwq_type {
 	BNG_HWQ_TYPE_CTX,
-	BNG_HWQ_TYPE_QUEUE
+	BNG_HWQ_TYPE_QUEUE,
+	BNG_HWQ_TYPE_MR
 };
 
 struct bng_re_sg_info {
-	u32	npages;
-	u32	pgshft;
-	u32	pgsize;
-	bool	nopte;
+	u32			npages;
+	u32			pgshft;
+	u32			pgsize;
+	bool			nopte;
+	struct ib_umem		*umem;
 };
 
 struct bng_re_hwq_attr {
@@ -168,12 +172,14 @@ struct bng_re_hwq {
 	/* PBL  dma_addr */
 	dma_addr_t			*pbl_dma_ptr;
 	u32				max_elements;
+	/* Leaf level is backed by pinned user memory */
+	bool				is_user;
 	u32				depth;
 	u16				element_size;
 	u32				prod;
 	u32				cons;
 	/* queue entry per page */
-	u16				qe_ppg;
+	u32				qe_ppg;
 };
 
 struct bng_re_stats {
@@ -229,6 +235,7 @@ struct bng_re_res {
 	struct bng_re_sgid_tbl		sgid_tbl;
 	/* PD ids, 0 .. dattr->max_pd - 1 */
 	struct ida			pd_ida;
+	struct bng_re_rcfw		*rcfw;
 };
 
 #define to_bng_re_res(ptr, member)	container_of(ptr, struct bng_re_res, member)
