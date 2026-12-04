@@ -144,6 +144,9 @@ static int rtl28xxu_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 	struct rtl28xxu_dev *dev = d->priv;
 	struct rtl28xxu_req req;
 
+	if (READ_ONCE(d->dead))
+		return -ENODEV;
+
 	/*
 	 * It is not known which are real I2C bus xfer limits, but testing
 	 * with RTL2831U + MT2060 gives max RD 24 and max WR 22 bytes.
@@ -168,6 +171,11 @@ static int rtl28xxu_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 
 	if (mutex_lock_interruptible(&d->i2c_mutex) < 0)
 		return -EAGAIN;
+
+	if (READ_ONCE(d->dead)) {
+		mutex_unlock(&d->i2c_mutex);
+		return -ENODEV;
+	}
 
 	if (num == 2 && !(msg[0].flags & I2C_M_RD) &&
 		(msg[1].flags & I2C_M_RD)) {
@@ -1029,6 +1037,7 @@ static int rtl2832u_frontend_attach(struct dvb_usb_adapter *adap)
 			if (!adap->fe[1])
 				goto err_slave_demod_failed;
 			adap->fe[1]->id = 1;
+			adap->fe_survives_detach[1] = true;
 			dev->i2c_client_slave_demod = NULL;
 		} else {
 			struct si2168_config si2168_config = {};

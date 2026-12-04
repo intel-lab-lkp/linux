@@ -106,11 +106,19 @@ static int ec168_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 	int i = 0;
 	int ret;
 
+	if (READ_ONCE(d->dead))
+		return -ENODEV;
+
 	if (num > 2)
 		return -EINVAL;
 
 	if (mutex_lock_interruptible(&d->i2c_mutex) < 0)
 		return -EAGAIN;
+
+	if (READ_ONCE(d->dead)) {
+		mutex_unlock(&d->i2c_mutex);
+		return -ENODEV;
+	}
 
 	while (i < num) {
 		if (num > i + 1 && (msg[i+1].flags & I2C_M_RD)) {

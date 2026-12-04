@@ -752,8 +752,16 @@ static int az6007_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 	int length;
 	u8 req, addr;
 
+	if (READ_ONCE(d->dead))
+		return -ENODEV;
+
 	if (mutex_lock_interruptible(&st->mutex) < 0)
 		return -EAGAIN;
+
+	if (READ_ONCE(d->dead)) {
+		mutex_unlock(&st->mutex);
+		return -ENODEV;
+	}
 
 	for (i = 0; i < num; i++) {
 		addr = msgs[i].addr << 1;

@@ -89,6 +89,9 @@ static int ce6230_i2c_master_xfer(struct i2c_adapter *adap,
 	int ret = 0, i = 0;
 	struct usb_req req;
 
+	if (READ_ONCE(d->dead))
+		return -ENODEV;
+
 	if (num > 2)
 		return -EOPNOTSUPP;
 
@@ -96,6 +99,11 @@ static int ce6230_i2c_master_xfer(struct i2c_adapter *adap,
 
 	if (mutex_lock_interruptible(&d->i2c_mutex) < 0)
 		return -EAGAIN;
+
+	if (READ_ONCE(d->dead)) {
+		mutex_unlock(&d->i2c_mutex);
+		return -ENODEV;
+	}
 
 	while (i < num) {
 		if (num > i + 1 && (msg[i+1].flags & I2C_M_RD)) {

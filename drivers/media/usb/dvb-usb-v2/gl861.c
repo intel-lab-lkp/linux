@@ -38,6 +38,11 @@ static int gl861_ctrl_msg(struct dvb_usb_device *d, u8 request, u16 value,
 
 	mutex_lock(&d->usb_mutex);
 
+	if (READ_ONCE(d->dead)) {
+		ret = -ENODEV;
+		goto err_mutex_unlock;
+	}
+
 	switch (request) {
 	case CMD_WRITE:
 		memcpy(ctx->buf, data, size);
@@ -93,6 +98,9 @@ static int gl861_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg msg[],
 	int ret;
 	u8 request, *data;
 	u16 value, index, size;
+
+	if (READ_ONCE(d->dead))
+		return -ENODEV;
 
 	/* XXX: I2C adapter maximum data lengths are not tested */
 	if (num == 1 && !(msg[0].flags & I2C_M_RD)) {
