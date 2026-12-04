@@ -783,7 +783,7 @@ static int vdec_vp9_init(struct mtk_vcodec_dec_ctx *ctx)
 	inst->total_frm_cnt = 0;
 	inst->ctx = ctx;
 
-	inst->vpu.id = IPI_VDEC_VP9;
+	inst->vpu.id = MTK_VPU_IPI_VDEC_VP9;
 	inst->vpu.ctx = ctx;
 
 	if (vpu_dec_init(&inst->vpu)) {

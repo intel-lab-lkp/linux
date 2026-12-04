@@ -25,7 +25,7 @@ enum mdp_ipi_msgid {
 /**
  * struct mdp_ipi_init - for AP_MDP_INIT
  * @msg_id   : AP_MDP_INIT
- * @ipi_id   : IPI_MDP
+ * @ipi_id   : MTK_VPU_IPI_MDP
  * @ap_inst  : AP mtk_mdp_vpu address
  */
 struct mdp_ipi_init {
@@ -37,7 +37,7 @@ struct mdp_ipi_init {
 /**
  * struct mdp_ipi_comm - for AP_MDP_PROCESS, AP_MDP_DEINIT
  * @msg_id        : AP_MDP_PROCESS, AP_MDP_DEINIT
- * @ipi_id        : IPI_MDP
+ * @ipi_id        : MTK_VPU_IPI_MDP
  * @ap_inst       : AP mtk_mdp_vpu address
  * @vpu_inst_addr : VPU MDP instance address
  * @padding       : Alignment padding
@@ -53,7 +53,7 @@ struct mdp_ipi_comm {
 /**
  * struct mdp_ipi_comm_ack - for VPU_MDP_DEINIT_ACK, VPU_MDP_PROCESS_ACK
  * @msg_id        : VPU_MDP_DEINIT_ACK, VPU_MDP_PROCESS_ACK
- * @ipi_id        : IPI_MDP
+ * @ipi_id        : MTK_VPU_IPI_MDP
  * @ap_inst       : AP mtk_mdp_vpu address
  * @vpu_inst_addr : VPU MDP instance address
  * @status        : VPU execution result

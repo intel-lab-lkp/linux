@@ -276,7 +276,7 @@ static int vdec_h264_init(struct mtk_vcodec_dec_ctx *ctx)
 
 	inst->ctx = ctx;
 
-	inst->vpu.id = IPI_VDEC_H264;
+	inst->vpu.id = MTK_VPU_IPI_VDEC_H264;
 	inst->vpu.ctx = ctx;
 
 	err = vpu_dec_init(&inst->vpu);

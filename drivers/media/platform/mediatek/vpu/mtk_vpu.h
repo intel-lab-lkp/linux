@@ -24,43 +24,43 @@ typedef void (*ipi_handler_t) (void *data,
 /**
  * enum ipi_id - the id of inter-processor interrupt
  *
- * @IPI_VPU_INIT:	 The interrupt from vpu is to notfiy kernel
+ * @MTK_VPU_IPI_INIT:	 The interrupt from vpu is to notfiy kernel
  *			 VPU initialization completed.
- *			 IPI_VPU_INIT is sent from VPU when firmware is
- *			 loaded. AP doesn't need to send IPI_VPU_INIT
+ *			 MTK_VPU_IPI_INIT is sent from VPU when firmware is
+ *			 loaded. AP doesn't need to send MTK_VPU_IPI_INIT
  *			 command to VPU.
  *			 For other IPI below, AP should send the request
  *			 to VPU to trigger the interrupt.
- * @IPI_VDEC_H264:	 The interrupt from vpu is to notify kernel to
+ * @MTK_VPU_IPI_VDEC_H264:	 The interrupt from vpu is to notify kernel to
  *			 handle H264 vidoe decoder job, and vice versa.
  *			 Decode output format is always MT21 no matter what
  *			 the input format is.
- * @IPI_VDEC_VP8:	 The interrupt from is to notify kernel to
+ * @MTK_VPU_IPI_VDEC_VP8:	 The interrupt from is to notify kernel to
  *			 handle VP8 video decoder job, and vice versa.
  *			 Decode output format is always MT21 no matter what
  *			 the input format is.
- * @IPI_VDEC_VP9:	 The interrupt from vpu is to notify kernel to
+ * @MTK_VPU_IPI_VDEC_VP9:	 The interrupt from vpu is to notify kernel to
  *			 handle VP9 video decoder job, and vice versa.
  *			 Decode output format is always MT21 no matter what
  *			 the input format is.
- * @IPI_VENC_H264:	 The interrupt from vpu is to notify kernel to
+ * @MTK_VPU_IPI_VENC_H264:	 The interrupt from vpu is to notify kernel to
  *			 handle H264 video encoder job, and vice versa.
- * @IPI_VENC_VP8:	 The interrupt fro vpu is to notify kernel to
+ * @MTK_VPU_IPI_VENC_VP8:	 The interrupt fro vpu is to notify kernel to
  *			 handle VP8 video encoder job,, and vice versa.
- * @IPI_MDP:		 The interrupt from vpu is to notify kernel to
+ * @MTK_VPU_IPI_MDP:	 The interrupt from vpu is to notify kernel to
  *			 handle MDP (Media Data Path) job, and vice versa.
- * @IPI_VPU_MAX:	 The maximum VPU IPI number
+ * @MTK_VPU_IPI_MAX:	 The maximum VPU IPI number
  */
 
 enum ipi_id {
-	IPI_VPU_INIT = 0,
-	IPI_VDEC_H264,
-	IPI_VDEC_VP8,
-	IPI_VDEC_VP9,
-	IPI_VENC_H264,
-	IPI_VENC_VP8,
-	IPI_MDP,
-	IPI_VPU_MAX,
+	MTK_VPU_IPI_INIT = 0,
+	MTK_VPU_IPI_VDEC_H264,
+	MTK_VPU_IPI_VDEC_VP8,
+	MTK_VPU_IPI_VDEC_VP9,
+	MTK_VPU_IPI_VENC_H264,
+	MTK_VPU_IPI_VENC_VP8,
+	MTK_VPU_IPI_MDP,
+	MTK_VPU_IPI_MAX,
 };
 
 /**

@@ -63,7 +63,7 @@ int mtk_mdp_vpu_register(struct platform_device *pdev)
 	struct mtk_mdp_dev *mdp = platform_get_drvdata(pdev);
 	int err;
 
-	err = vpu_ipi_register(mdp->vpu_dev, IPI_MDP,
+	err = vpu_ipi_register(mdp->vpu_dev, MTK_VPU_IPI_MDP,
 			       mtk_mdp_vpu_ipi_handler, "mdp_vpu", NULL);
 	if (err)
 		dev_err(&mdp->pdev->dev,
@@ -99,10 +99,11 @@ static int mtk_mdp_vpu_send_ap_ipi(struct mtk_mdp_vpu *vpu, uint32_t msg_id)
 	struct mdp_ipi_comm msg;
 
 	msg.msg_id = msg_id;
-	msg.ipi_id = IPI_MDP;
+	msg.ipi_id = MTK_VPU_IPI_MDP;
 	msg.vpu_inst_addr = vpu->inst_addr;
 	msg.ap_inst = (unsigned long)vpu;
-	err = mtk_mdp_vpu_send_msg((void *)&msg, sizeof(msg), vpu, IPI_MDP);
+	err = mtk_mdp_vpu_send_msg((void *)&msg, sizeof(msg), vpu,
+				   MTK_VPU_IPI_MDP);
 	if (!err && vpu->failure)
 		err = -EINVAL;
 
@@ -118,9 +119,10 @@ int mtk_mdp_vpu_init(struct mtk_mdp_vpu *vpu)
 	vpu->pdev = ctx->mdp_dev->vpu_dev;
 
 	msg.msg_id = AP_MDP_INIT;
-	msg.ipi_id = IPI_MDP;
+	msg.ipi_id = MTK_VPU_IPI_MDP;
 	msg.ap_inst = (unsigned long)vpu;
-	err = mtk_mdp_vpu_send_msg((void *)&msg, sizeof(msg), vpu, IPI_MDP);
+	err = mtk_mdp_vpu_send_msg((void *)&msg, sizeof(msg), vpu,
+				   MTK_VPU_IPI_MDP);
 	if (!err && vpu->failure)
 		err = -EINVAL;
 

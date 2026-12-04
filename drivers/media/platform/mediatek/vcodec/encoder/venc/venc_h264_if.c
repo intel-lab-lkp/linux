@@ -597,7 +597,7 @@ static int h264_enc_init(struct mtk_vcodec_enc_ctx *ctx)
 	if (is_ext)
 		inst->vpu_inst.id = SCP_IPI_VENC_H264;
 	else
-		inst->vpu_inst.id = IPI_VENC_H264;
+		inst->vpu_inst.id = MTK_VPU_IPI_VENC_H264;
 
 	inst->hw_base = mtk_vcodec_get_reg_addr(inst->ctx->dev->reg_base, VENC_SYS);
 
