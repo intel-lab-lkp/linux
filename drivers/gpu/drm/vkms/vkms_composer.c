@@ -277,6 +277,19 @@ static void apply_colorop(struct pixel_argb_s32 *pixel, struct drm_colorop *colo
 			pixel->b = apply_lut_to_channel_value(&gamma22_inv_eotf, pixel->b,
 							      LUT_BLUE);
 			break;
+		case DRM_COLOROP_1D_CURVE_GAMMA24:
+			pixel->r = apply_lut_to_channel_value(&gamma24_eotf, pixel->r, LUT_RED);
+			pixel->g = apply_lut_to_channel_value(&gamma24_eotf, pixel->g, LUT_GREEN);
+			pixel->b = apply_lut_to_channel_value(&gamma24_eotf, pixel->b, LUT_BLUE);
+			break;
+		case DRM_COLOROP_1D_CURVE_GAMMA24_INV:
+			pixel->r = apply_lut_to_channel_value(&gamma24_inv_eotf, pixel->r,
+							      LUT_RED);
+			pixel->g = apply_lut_to_channel_value(&gamma24_inv_eotf, pixel->g,
+							      LUT_GREEN);
+			pixel->b = apply_lut_to_channel_value(&gamma24_inv_eotf, pixel->b,
+							      LUT_BLUE);
+			break;
 		default:
 			drm_WARN_ONCE(dev, true,
 				      "unknown colorop 1D curve type %d\n",
