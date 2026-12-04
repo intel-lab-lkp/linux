@@ -1003,6 +1003,11 @@ static int hw_breakpoint_reset(unsigned int cpu)
 	return 0;
 }
 
+static void __init hw_breakpoint_reset_ipi(void *unused)
+{
+	hw_breakpoint_reset(smp_processor_id());
+}
+
 /*
  * One-time initialisation.
  */
@@ -1019,10 +1024,17 @@ static int __init arch_hw_breakpoint_init(void)
 	/*
 	 * Reset the breakpoint resources. We assume that a halting
 	 * debugger will leave the world in a nice state for us.
+	 *
+	 * The online CPUs are reset here, the ones that come up later by the
+	 * hotplug callback. Holding the hotplug lock keeps a CPU from coming
+	 * up in between.
 	 */
-	ret = cpuhp_setup_state(CPUHP_AP_PERF_ARM_HW_BREAKPOINT_STARTING,
-			  "perf/arm64/hw_breakpoint:starting",
-			  hw_breakpoint_reset, NULL);
+	cpus_read_lock();
+	on_each_cpu(hw_breakpoint_reset_ipi, NULL, 1);
+	ret = cpuhp_setup_state_nocalls_cpuslocked(CPUHP_AP_PERF_ARM_HW_BREAKPOINT_STARTING,
+						   "perf/arm64/hw_breakpoint:starting",
+						   hw_breakpoint_reset, NULL);
+	cpus_read_unlock();
 	if (ret)
 		pr_err("failed to register CPU hotplug notifier: %d\n", ret);
 
