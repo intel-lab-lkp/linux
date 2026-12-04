@@ -511,12 +511,19 @@ int rockchip_vpu2_vp8_dec_run(struct hantro_ctx *ctx)
 	const struct v4l2_ctrl_vp8_frame *hdr;
 	struct hantro_dev *vpu = ctx->dev;
 	struct vb2_v4l2_buffer *vb2_dst;
-	size_t height = ctx->dst_fmt.height;
-	size_t width = ctx->dst_fmt.width;
+	size_t height, width;
 	u32 mb_width, mb_height;
 	u32 reg;
+	int ret;
 
-	hantro_start_prepare_run(ctx);
+	ret = hantro_start_prepare_run(ctx);
+	if (ret) {
+		hantro_abort_prepare_run(ctx);
+		return ret;
+	}
+
+	height = ctx->dst_fmt.height;
+	width = ctx->dst_fmt.width;
 
 	hdr = hantro_get_ctrl(ctx, V4L2_CID_STATELESS_VP8_FRAME);
 	if (WARN_ON(!hdr)) {

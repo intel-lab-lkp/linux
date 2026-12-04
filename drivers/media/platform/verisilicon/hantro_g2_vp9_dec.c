@@ -30,9 +30,12 @@ static int start_prepare_run(struct hantro_ctx *ctx, const struct v4l2_ctrl_vp9_
 	struct hantro_vp9_dec_hw_ctx *vp9_ctx = &ctx->vp9_dec;
 	struct v4l2_ctrl *ctrl;
 	unsigned int fctx_idx;
+	int ret;
 
 	/* v4l2-specific stuff */
-	hantro_start_prepare_run(ctx);
+	ret = hantro_start_prepare_run(ctx);
+	if (ret)
+		return ret;
 
 	ctrl = v4l2_ctrl_find(&ctx->ctrl_handler, V4L2_CID_STATELESS_VP9_FRAME);
 	if (WARN_ON(!ctrl))
