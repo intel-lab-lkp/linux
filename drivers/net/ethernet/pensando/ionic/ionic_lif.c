@@ -358,13 +358,14 @@ static int ionic_qcq_disable(struct ionic_lif *lif, struct ionic_qcq *qcq, int f
 
 		if (lif->doorbell_wa)
 			cancel_work_sync(&qcq->doorbell_napi_work);
-		cancel_work_sync(&qcq->dim.work);
 		ionic_intr_mask(idev->intr_ctrl, qcq->intr.index,
 				IONIC_INTR_MASK_SET);
 		synchronize_irq(qcq->intr.vector);
 		irq_set_affinity_notifier(qcq->intr.vector, NULL);
 		irq_set_affinity_hint(qcq->intr.vector, NULL);
 		napi_disable(&qcq->napi);
+		cancel_work_sync(&qcq->dim.work);
+		qcq->dim.state = DIM_START_MEASURE;
 	}
 
 	/* If there was a previous fw communcation error, don't bother with
