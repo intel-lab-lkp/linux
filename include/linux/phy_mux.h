@@ -94,6 +94,7 @@ int fwnode_phy_mux_attach(const struct fwnode_handle *fwnode,
 void phy_mux_detach(struct phy_mux *mux);
 void phy_mux_start(struct phy_mux *mux);
 void phy_mux_stop(struct phy_mux *mux);
+void phy_mux_set_mac_managed_pm(struct phy_mux *mux);
 struct fwnode_handle *
 fwnode_phy_mux_find_sfp_port(const struct fwnode_handle *fwnode);
 struct phy_mux_port *phy_mux_get_sfp_port(struct phy_mux *mux);
@@ -118,6 +119,10 @@ static inline void phy_mux_start(struct phy_mux *mux)
 }
 
 static inline void phy_mux_stop(struct phy_mux *mux)
+{
+}
+
+static inline void phy_mux_set_mac_managed_pm(struct phy_mux *mux)
 {
 }
 

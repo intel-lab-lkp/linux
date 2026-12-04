@@ -414,6 +414,21 @@ void phy_mux_detach(struct phy_mux *mux)
 EXPORT_SYMBOL_GPL(phy_mux_detach);
 
 /**
+ * phy_mux_set_mac_managed_pm() - Leave the PM of the PHYs to the MAC driver
+ * @mux: The mux, attached
+ */
+void phy_mux_set_mac_managed_pm(struct phy_mux *mux)
+{
+	struct phy_mux_port *port;
+	unsigned long id;
+
+	xa_for_each(&mux->ports, id, port)
+		if (port->attached)
+			port->phydev->mac_managed_pm = true;
+}
+EXPORT_SYMBOL_GPL(phy_mux_set_mac_managed_pm);
+
+/**
  * phy_mux_start() - Start selecting ports
  * @mux: The mux, attached
  *
