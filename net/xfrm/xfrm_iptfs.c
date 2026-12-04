@@ -665,6 +665,8 @@ static u32 __iptfs_iplen(u8 *data)
  */
 static void iptfs_complete_inner_skb(struct xfrm_state *x, struct sk_buff *skb)
 {
+	if (!skb_mac_header_was_set(skb))
+		skb_reset_mac_header(skb);
 	skb_reset_network_header(skb);
 
 	/* The packet is going back through gro_cells_receive no need to
