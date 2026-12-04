@@ -383,6 +383,7 @@ error_free_irq:
 	free_irq(dev->irq, &eisa_dev);
 error_release:
 	release_resource(&eisa_dev.hba.io_space);
+	release_resource(&eisa_dev.hba.lmmio_space);
 	return result;
 }
 
