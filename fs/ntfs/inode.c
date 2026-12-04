@@ -977,8 +977,10 @@ skip_attr_list_load:
 		NInoSetHasEA(ni);
 		ntfs_ea_get_wsl_inode(vi, &dev, flags, &has_lxmod);
 		err = ntfs_ea_get_linuxflags(vi);
-		if (err)
+		if (err) {
+			vol_err = err != -EFSCORRUPTED && err != -EIO;
 			goto unm_err_out;
+		}
 	} else if (err != -ENOENT) {
 		vol_err = false;
 		goto unm_err_out;
