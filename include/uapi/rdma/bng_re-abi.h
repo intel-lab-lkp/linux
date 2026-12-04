@@ -39,4 +39,9 @@ struct bng_re_uctx_resp {
 	__aligned_u64 uc_db_mmap_key;
 };
 
+struct bng_re_pd_resp {
+	__u32 pdid;
+	__u32 comp_mask;
+};
+
 #endif /* __BNG_RE_UVERBS_ABI_H__*/

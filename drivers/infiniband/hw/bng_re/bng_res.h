@@ -8,6 +8,7 @@
 #include "xid_allocator.h"
 #include <linux/bnge/hsi.h>
 #include <linux/sizes.h>
+#include <linux/idr.h>
 
 #define BNG_NQE_MAX_CNT		(128 * 1024)
 
@@ -226,6 +227,8 @@ struct bng_re_res {
 	struct xid_manager		*qp_xids;
 	struct xid_manager		*ah_xids;
 	struct bng_re_sgid_tbl		sgid_tbl;
+	/* PD ids, 0 .. dattr->max_pd - 1 */
+	struct ida			pd_ida;
 };
 
 #define to_bng_re_res(ptr, member)	container_of(ptr, struct bng_re_res, member)

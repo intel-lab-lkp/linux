@@ -98,7 +98,7 @@ int bng_re_get_dev_attr(struct bng_re_rcfw *rcfw)
 	attr->max_mw = le32_to_cpu(sb->max_mw);
 
 	attr->max_mr_size = le64_to_cpu(sb->max_mr_size);
-	attr->max_pd = 64 * 1024;
+	attr->max_pd = le32_to_cpu(sb->max_pd);
 	attr->max_raw_ethy_qp = le32_to_cpu(sb->max_raw_eth_qp);
 	attr->max_ah = le32_to_cpu(sb->max_ah);
 
@@ -328,4 +328,29 @@ int bng_sp_del_sgid(struct bng_re_sgid_tbl *sgid_tbl, u32 index, bool update)
 		"SGID deleted hw_id[0x%x] = 0x%x active = 0x%x\n",
 		index, hw_id, sgid_tbl->active);
 	return 0;
+}
+
+/*
+ * PD ids are software only, no firmware command is involved. They are
+ * handed out by an IDA and range over 0 .. max_pd - 1.
+ */
+int bng_sp_alloc_pd(struct bng_re_res *res, struct bng_sp_pd *pd)
+{
+	u32 max_pd = res->dattr->max_pd;
+	int id;
+
+	if (!max_pd)
+		return -ENOSPC;
+
+	id = ida_alloc_max(&res->pd_ida, max_pd - 1, GFP_KERNEL);
+	if (id < 0)
+		return id;
+
+	pd->id = id;
+	return 0;
+}
+
+void bng_sp_dealloc_pd(struct bng_re_res *res, struct bng_sp_pd *pd)
+{
+	ida_free(&res->pd_ida, pd->id);
 }

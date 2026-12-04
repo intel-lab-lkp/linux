@@ -459,3 +459,46 @@ int bng_re_del_gid(const struct ib_gid_attr *attr, void **context)
 
 	return rc;
 }
+
+int bng_re_alloc_pd(struct ib_pd *ib_pd, struct ib_udata *udata)
+{
+	struct bng_re_pd *pd = container_of(ib_pd, struct bng_re_pd, ib_pd);
+	struct ib_device *ibdev = ib_pd->device;
+	struct bng_re_dev *rdev = container_of(ibdev, struct bng_re_dev, ibdev);
+	int rc;
+
+	pd->rdev = rdev;
+
+	rc = ib_is_udata_in_empty(udata);
+	if (rc)
+		return rc;
+
+	rc = bng_sp_alloc_pd(&rdev->bng_res, &pd->sp_pd);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to allocate PD: %d\n", rc);
+		return rc;
+	}
+
+	if (udata) {
+		struct bng_re_pd_resp resp = {};
+
+		resp.pdid = pd->sp_pd.id;
+		rc = ib_respond_udata(udata, resp);
+		if (rc) {
+			ibdev_err(&rdev->ibdev, "Failed to copy PD udata\n");
+			bng_sp_dealloc_pd(&rdev->bng_res, &pd->sp_pd);
+			return rc;
+		}
+	}
+
+	return 0;
+}
+
+int bng_re_dealloc_pd(struct ib_pd *ib_pd, struct ib_udata *udata)
+{
+	struct bng_re_pd *pd = container_of(ib_pd, struct bng_re_pd, ib_pd);
+	struct bng_re_dev *rdev = pd->rdev;
+
+	bng_sp_dealloc_pd(&rdev->bng_res, &pd->sp_pd);
+	return 0;
+}
