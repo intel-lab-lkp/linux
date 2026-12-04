@@ -1689,6 +1689,21 @@ bool smb3_encryption_negotiated(struct ksmbd_conn *conn)
 	    conn->cipher_type;
 }
 
+/*
+ * smb3_encryption_negotiated() also holds on SMB 3.0 and 3.0.2 when only the
+ * server set SMB2_GLOBAL_CAP_ENCRYPTION, as it does when encryption is
+ * mandatory. Whether the client can encrypt is in its own capabilities, and
+ * on SMB 3.1.1 in the cipher both sides agreed on.
+ */
+static bool smb3_client_can_encrypt(struct ksmbd_conn *conn)
+{
+	if (conn->dialect == SMB311_PROT_ID)
+		return conn->cipher_type;
+	if (conn->dialect >= SMB30_PROT_ID)
+		return conn->cli_cap & SMB2_GLOBAL_CAP_ENCRYPTION;
+	return false;
+}
+
 static __le32 decode_compress_ctxt(struct ksmbd_conn *conn,
 				   struct smb2_compression_capabilities_context *pneg_ctxt,
 				   int ctxt_len)
@@ -2376,6 +2391,12 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	}
 
 	if (conn->binding == false && user_guest(sess->user)) {
+		/*
+		 * A guest session has no session key to derive encryption
+		 * keys from (MS-SMB2 3.3.5.5.3), so it cannot be encrypted.
+		 */
+		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION)
+			return -EKEYREJECTED;
 		rsp->SessionFlags = SMB2_SESSION_FLAG_IS_GUEST_LE;
 	} else {
 		struct authenticate_message *authblob;
@@ -2656,6 +2677,16 @@ int smb2_sess_setup(struct ksmbd_work *work)
 	rsp->SecurityBufferLength = 0;
 
 	ksmbd_conn_lock(conn);
+	/*
+	 * MS-SMB2 3.3.5.5: when encryption is mandatory, a client that cannot
+	 * encrypt gets no session.
+	 */
+	if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION &&
+	    !smb3_client_can_encrypt(conn)) {
+		rc = -EKEYREJECTED;
+		goto out_err;
+	}
+
 	/*
 	 * A binding request names the session it binds to. Without one, the
 	 * request would set up a new session as if it were binding, skipping
