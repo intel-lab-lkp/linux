@@ -24,6 +24,8 @@ properties:
       - microchip,mcp3204
       - microchip,mcp3208
       - microchip,mcp3301
+      - microchip,mcp3302
+      - microchip,mcp3304
       - microchip,mcp3550-50
       - microchip,mcp3550-60
       - microchip,mcp3551
