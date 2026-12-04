@@ -1203,6 +1203,16 @@
 #define  PCI_FLIT_ERR_CNTR_CTRL_TRIGGER	0x0ff0		/* Trigger Event on Error Count */
 #define PCI_FLIT_ERR_CNTR_STA		0x0e		/* Flit Error Counter Status Register */
 #define  PCI_FLIT_ERR_CNTR_STA_INTR_GEN	0x0008		/* Interrupt Generated based on Trigger */
+#define PCI_FLIT_ERR_CNTR_CAP		0x3c		/* Flit Error Counter Capability Register */
+#define  PCI_FLIT_ERR_CNTR_CAP_EXT	0x00000002	/* Extended Flit Error Counter Supported */
+#define PCI_FLIT_EXT_CNTR_CTRL1		0x40		/* Ext Flit Error Counter Control 1 */
+#define  PCI_FLIT_EXT_CNTR_CTRL1_EN	0x00000001	/* Ext Flit Error Counter Enable */
+#define  PCI_FLIT_EXT_CNTR_CTRL1_INTR_EN 0x00000002	/* Ext Flit Error Counter Intr Enable */
+#define  PCI_FLIT_EXT_CNTR_CTRL1_CLEAR	0x00000010	/* Clear Ext Flit Error Counter */
+#define  PCI_FLIT_EXT_CNTR_CTRL1_TRIGGER 0x001fffe0	/* Trigger Event on Ext Error Count */
+#define PCI_FLIT_EXT_CNTR_CTRL2		0x44		/* Ext Flit Error Counter Control 2 */
+#define PCI_FLIT_EXT_CNTR_STA		0x48		/* Ext Flit Error Counter Status */
+#define  PCI_FLIT_EXT_CNTR_STA_INTR_GEN	0x00000080	/* Intr Generated on Ext Trigger */
 
 /* Native PCIe Enclosure Management */
 #define PCI_NPEM_CAP     0x04 /* NPEM capability register */
