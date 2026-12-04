@@ -39,10 +39,12 @@
 #include <linux/power_supply.h>
 #include <linux/static_call.h>
 #include <linux/topology.h>
+#include <linux/cpuset.h>
 
 #include <acpi/processor.h>
 #include <acpi/cppc_acpi.h>
 
+#include <asm/amd/amd-pstate.h>
 #include <asm/msr.h>
 #include <asm/cpufeature.h>
 #include <asm/cpu_device_id.h>
@@ -86,6 +88,9 @@ static struct cpufreq_driver amd_pstate_driver;
 static struct cpufreq_driver amd_pstate_epp_driver;
 static int cppc_state = AMD_PSTATE_UNDEFINED;
 static bool amd_pstate_prefcore = true;
+static bool amd_pstate_cas = true;
+static bool amd_pstate_cas_initialized;
+static u32 amd_pstate_ref_freq_khz;
 static struct quirk_entry *quirks;
 
 /*
@@ -962,6 +967,142 @@ static void amd_pstate_init_prefcore(struct amd_cpudata *cpudata)
 	sched_set_itmt_core_prio((int)READ_ONCE(cpudata->prefcore_ranking), cpudata->cpu);
 }
 
+bool amd_pstate_cas_active(void)
+{
+	return READ_ONCE(amd_pstate_cas_initialized);
+}
+EXPORT_SYMBOL_GPL(amd_pstate_cas_active);
+
+static bool amd_pstate_update_ref(int offline_cpu)
+{
+	u32 ref_max_freq = 0, max_freq, nominal_freq;
+	struct cppc_perf_caps perf_caps;
+	int cpu, ret, highest_perf;
+
+	for_each_online_cpu(cpu) {
+		if (cpu == offline_cpu)
+			continue;
+
+		ret = amd_get_max_frequency(cpu);
+		if (ret < 0) {
+			pr_warn("Invalid maximum frequency (%d) on CPU%d\n", ret, cpu);
+			return false;
+		}
+
+		max_freq = (u32)ret * 1000;
+		if (!max_freq) {
+			ret = cppc_get_perf_caps(cpu, &perf_caps);
+			if (ret)
+				return false;
+
+			if (!perf_caps.nominal_freq) {
+				pr_warn("Missing nominal frequency on CPU%d\n", cpu);
+				return false;
+			}
+
+			highest_perf = amd_get_effective_highest_perf(cpu);
+			if (highest_perf <= 0) {
+				pr_warn("Invalid highest performance (%d) on CPU%d\n",
+					highest_perf, cpu);
+				return false;
+			}
+
+			nominal_freq = perf_caps.nominal_freq * 1000;
+			max_freq = DIV_ROUND_UP_ULL((u64)nominal_freq * highest_perf,
+						    perf_caps.nominal_perf);
+		}
+
+		if (max_freq <= ref_max_freq)
+			continue;
+
+		ref_max_freq = max_freq;
+	}
+
+	if (!ref_max_freq) {
+		pr_warn("No reference CPU available for capacity scaling\n");
+		return false;
+	}
+
+	amd_pstate_ref_freq_khz = ref_max_freq;
+
+	return true;
+}
+
+static void __init amd_pstate_init_cas(void)
+{
+	if (!amd_pstate_cas)
+		return;
+
+	amd_pstate_cas = false;
+	if (!cpu_feature_enabled(X86_FEATURE_AMD_HTR_CORES))
+		return;
+
+	if (!amd_pstate_update_ref(nr_cpu_ids))
+		return;
+
+	amd_pstate_cas = arch_enable_hybrid_capacity_scale();
+}
+
+static void amd_pstate_update_cpu_capacity(struct amd_cpudata *data)
+{
+	unsigned long max_freq = READ_ONCE(data->max_freq);
+	int cpu = data->cpu;
+
+	arch_set_cpu_capacity(cpu, max_freq, amd_pstate_ref_freq_khz,
+			      max_freq, amd_pstate_ref_freq_khz);
+	topology_set_cpu_scale(cpu, arch_scale_cpu_capacity(cpu));
+}
+
+static void __amd_pstate_set_cpu_capacity(struct amd_cpudata *cpudata, bool refresh)
+{
+	int cpu;
+
+	lockdep_assert_cpus_held();
+	lockdep_assert_held(&sched_domains_mutex);
+
+	if (cpudata) {
+		u32 max_freq = READ_ONCE(cpudata->max_freq);
+
+		if (max_freq > amd_pstate_ref_freq_khz) {
+			amd_pstate_ref_freq_khz = max_freq;
+			refresh = true;
+		}
+	}
+
+	if (refresh) {
+		for_each_online_cpu(cpu) {
+			struct cpufreq_policy *policy;
+
+			if (cpudata && cpu == cpudata->cpu)
+				continue;
+
+			policy = cpufreq_cpu_get_raw(cpu);
+			if (policy && policy->driver_data)
+				amd_pstate_update_cpu_capacity(policy->driver_data);
+		}
+	}
+
+	if (cpudata)
+		amd_pstate_update_cpu_capacity(cpudata);
+	WRITE_ONCE(amd_pstate_cas_initialized, true);
+}
+
+static void amd_pstate_refresh_cpu_capacity(struct amd_cpudata *cpudata, int offline_cpu)
+{
+	guard(mutex)(&sched_domains_mutex);
+
+	if (amd_pstate_update_ref(offline_cpu))
+		__amd_pstate_set_cpu_capacity(cpudata, true);
+}
+
+static void amd_pstate_set_cpu_capacity(struct amd_cpudata *cpudata)
+{
+	guard(mutex)(&sched_domains_mutex);
+
+	__amd_pstate_set_cpu_capacity(cpudata, false);
+	arch_mark_cpu_topology_changed();
+}
+
 static void amd_pstate_update_limits(struct cpufreq_policy *policy)
 {
 	struct amd_cpudata *cpudata;
@@ -1093,6 +1234,9 @@ static int amd_pstate_init_freq(struct amd_cpudata *cpudata)
 			 bios_min_freq, cpudata->cpu);
 	}
 
+	if (amd_pstate_cas)
+		amd_pstate_set_cpu_capacity(cpudata);
+
 	return 0;
 }
 
@@ -1203,6 +1347,7 @@ static void amd_pstate_cpu_exit(struct cpufreq_policy *policy)
 	freq_qos_remove_request(&cpudata->req[0]);
 	policy->fast_switch_possible = false;
 	kfree(cpudata);
+	policy->driver_data = NULL;
 }
 
 static int amd_pstate_get_balanced_epp(struct cpufreq_policy *policy)
@@ -1916,12 +2061,20 @@ static ssize_t prefcore_show(struct device *dev,
 	return sysfs_emit(buf, "%s\n", str_enabled_disabled(amd_pstate_prefcore));
 }
 
+static ssize_t cas_show(struct device *dev,
+			struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n", str_enabled_disabled(amd_pstate_cas_active()));
+}
+
 static DEVICE_ATTR_RW(status);
 static DEVICE_ATTR_RO(prefcore);
+static DEVICE_ATTR_RO(cas);
 
 static struct attribute *pstate_global_attributes[] = {
 	&dev_attr_status.attr,
 	&dev_attr_prefcore.attr,
+	&dev_attr_cas.attr,
 	NULL
 };
 
@@ -2142,7 +2295,14 @@ static int amd_pstate_cpu_online(struct cpufreq_policy *policy)
 		return ret;
 
 	cached_floor_perf = freq_to_perf(perf, cpudata->nominal_freq, cpudata->floor_freq);
-	return amd_pstate_set_floor_perf(policy, cached_floor_perf);
+	ret = amd_pstate_set_floor_perf(policy, cached_floor_perf);
+	if (ret)
+		return ret;
+
+	if (amd_pstate_cas)
+		amd_pstate_refresh_cpu_capacity(cpudata, nr_cpu_ids);
+
+	return 0;
 }
 
 static int amd_pstate_cpu_offline(struct cpufreq_policy *policy)
@@ -2150,6 +2310,9 @@ static int amd_pstate_cpu_offline(struct cpufreq_policy *policy)
 	struct amd_cpudata *cpudata = policy->driver_data;
 	union perf_cached perf = READ_ONCE(cpudata->perf);
 	int ret;
+
+	if (amd_pstate_cas)
+		amd_pstate_refresh_cpu_capacity(NULL, cpudata->cpu);
 
 	/*
 	 * Reset CPPC_REQ MSR to the BIOS value, this will allow us to retain the BIOS specified
@@ -2431,8 +2594,10 @@ static int __init amd_pstate_init(void)
 			return ret;
 	}
 
-	if (cpu_feature_enabled(X86_FEATURE_AMD_WORKLOAD_CLASS) &&
-	    IS_ENABLED(CONFIG_AMD_HFI))
+	amd_pstate_init_cas();
+
+	if ((cpu_feature_enabled(X86_FEATURE_AMD_WORKLOAD_CLASS) &&
+	     IS_ENABLED(CONFIG_AMD_HFI)) || amd_pstate_cas)
 		amd_pstate_prefcore = false;
 
 	ret = amd_pstate_register_driver(cppc_state);
@@ -2440,6 +2605,10 @@ static int __init amd_pstate_init(void)
 		pr_err("failed to register with return %d\n", ret);
 		return ret;
 	}
+
+	/* Per-CPU capacities are set during registration; rebuild domains once. */
+	if (amd_pstate_cas)
+		rebuild_sched_domains();
 
 	dev_root = bus_get_dev_root(&cpu_subsys);
 	if (dev_root) {
@@ -2481,8 +2650,17 @@ static int __init amd_prefcore_param(char *str)
 	return 0;
 }
 
+static int __init amd_cas_param(char *str)
+{
+	if (!strcmp(str, "disable"))
+		amd_pstate_cas = false;
+
+	return 0;
+}
+
 early_param("amd_pstate", amd_pstate_param);
 early_param("amd_prefcore", amd_prefcore_param);
+early_param("amd_cas", amd_cas_param);
 
 MODULE_AUTHOR("Huang Rui <ray.huang@amd.com>");
 MODULE_DESCRIPTION("AMD Processor P-state Frequency Driver");
