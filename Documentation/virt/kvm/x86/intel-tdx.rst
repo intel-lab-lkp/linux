@@ -38,6 +38,7 @@ ioctl with TDX specific sub-ioctl() commands.
           KVM_TDX_INIT_MEM_REGION,
           KVM_TDX_FINALIZE_VM,
           KVM_TDX_GET_CPUID,
+          KVM_TDX_GET_QUOTE,
 
           KVM_TDX_CMD_NR_MAX,
   };
@@ -92,7 +93,12 @@ to be configured to the TDX guest.
         __u64 kernel_tdvmcallinfo_1_r12;
         __u64 user_tdvmcallinfo_1_r12;
 
-        __u64 reserved[250];
+        /* Maximum size of a Quote for KVM_TDX_GET_QUOTE, or 0 if quoting isn't
+         * available
+         */
+        __u64 quote_max_size;
+
+        __u64 reserved[249];
 
         /* Configurable CPUID bits for userspace */
         struct kvm_cpuid2 cpuid;
@@ -195,6 +201,45 @@ Complete measurement of the initial TD contents and mark it ready to run.
 - flags: must be 0
 - data: must be 0
 - hw_error: must be 0
+
+
+KVM_TDX_GET_QUOTE
+-----------------
+:Type: vm ioctl
+:Returns: 0 on success, <0 on error
+
+Generate a DICE-based Quote from a TD Report.  @report_uaddr points to the
+TD Report, and @report_size is its size.  @quote_buf_uaddr points to the
+buffer for the Quote, and @quote_buf_size is its size.  On success, KVM
+writes the Quote to the buffer, and the size of the Quote to @quote_size.
+This needs to be called after KVM_TDX_FINALIZE_VM succeeds.
+
+@report_uaddr and @quote_buf_uaddr must be page-aligned, and @report_size
+must not exceed the size of a page.  @quote_buf_size must be at least the
+quote_max_size reported by KVM_TDX_CAPABILITIES.
+
+When TDs are oversubscribed, i.e. when there are more TDs than logical
+CPUs, KVM returns -EBUSY if there are as many Quote requests in progress
+as logical CPUs, and userspace can retry later.  KVM never returns -EBUSY
+when TDs aren't oversubscribed.
+
+- id: KVM_TDX_GET_QUOTE
+- flags: must be 0
+- data: pointer to struct kvm_tdx_get_quote (in/out)
+- hw_error: must be 0 (out)
+
+::
+
+  struct kvm_tdx_get_quote {
+          __u64 report_uaddr;
+          __u64 report_size;
+
+          __u64 quote_buf_uaddr;
+          __u64 quote_buf_size;
+          __u64 quote_size;
+
+          __u64 reserved[27];
+  };
 
 
 KVM_TDX_GET_CPUID
