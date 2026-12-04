@@ -7140,6 +7140,13 @@ intel_dp_hpd_pulse(struct intel_digital_port *dig_port, bool long_hpd)
 		intel_dp->reset_link_params = true;
 		intel_dp_invalidate_source_oui(intel_dp);
 
+		/*
+		 * The HDMI link of a PCON is lost with the sink, forget its
+		 * trained state, so that the FRL training is checked again at
+		 * the next enable.
+		 */
+		intel_dp->frl.is_trained = false;
+
 		return IRQ_NONE;
 	}
 
