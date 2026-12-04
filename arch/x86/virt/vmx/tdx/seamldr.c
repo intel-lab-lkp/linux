@@ -24,7 +24,23 @@
 #define P_SEAMLDR_INFO			0x8000000000000000
 #define P_SEAMLDR_INSTALL		0x8000000000000001
 
-#define SEAMLDR_MAX_NR_MODULE_PAGES	496
+/*
+ * The number of pages in 'struct seamldr_params'. The value is arbitrary
+ * and can be increased to fit larger modules.
+ */
+#define SEAMLDR_PARAMS_NR_PAGES		16
+
+#define SEAMLDR_NR_PA_ENTRIES_FIRST_PAGE	495
+#define SEAMLDR_NR_PA_ENTRIES_CHAINED_PAGE	(PAGE_SIZE / sizeof(u64) - 1)
+
+/*
+ * The number of module page addresses that 'struct seamldr_params' can
+ * hold. Its first page holds fewer addresses than each of the chained
+ * pages.
+ */
+#define SEAMLDR_MAX_NR_MODULE_PAGES \
+	(SEAMLDR_NR_PA_ENTRIES_FIRST_PAGE + \
+	 (SEAMLDR_PARAMS_NR_PAGES - 1) * SEAMLDR_NR_PA_ENTRIES_CHAINED_PAGE)
 #define SEAMLDR_MAX_NR_SIG_PAGES	1
 
 /*
@@ -48,10 +64,15 @@ struct seamldr_params {
 	u64	sigstruct_pages_pa_list[SEAMLDR_MAX_NR_SIG_PAGES];
 	u8	reserved[104];
 	u64	module_nr_pages;
-	u64	module_pages_pa_list[SEAMLDR_MAX_NR_MODULE_PAGES];
+	u64	module_pages_pa_list[SEAMLDR_NR_PA_ENTRIES_FIRST_PAGE];
+	u64	next_pa; /* Points to chained_pages[0]. */
+	struct {
+		u64	module_pages_pa_list[SEAMLDR_NR_PA_ENTRIES_CHAINED_PAGE];
+		u64	next_pa; /* Points to the next chained page. */
+	} chained_pages[SEAMLDR_PARAMS_NR_PAGES - 1];
 } __packed;
 
-static_assert(sizeof(struct seamldr_params) == 4096);
+static_assert(sizeof(struct seamldr_params) == SEAMLDR_PARAMS_NR_PAGES * PAGE_SIZE);
 
 /*
  * Serialize P-SEAMLDR calls since the hardware only allows a single CPU to
@@ -143,6 +164,44 @@ static void populate_pa_list(u64 *pa_list, const u8 *vmalloc_addr, u32 vmalloc_l
 	}
 }
 
+/*
+ * Write the physical addresses of all module pages to @params. The
+ * addresses are spread across the pages of @params, and the first
+ * page holds a different number of addresses than the chained pages.
+ * Link a chained page when it is first used.
+ */
+static void populate_module_pa_list(struct seamldr_params *params,
+				    const u8 *mod, u32 mod_nr_pages)
+{
+	u64 *next_pa = &params->next_pa;
+	u32 nr;
+	int i;
+
+	/* Fill in the first page. */
+	nr = min(mod_nr_pages, SEAMLDR_NR_PA_ENTRIES_FIRST_PAGE);
+	populate_pa_list(params->module_pages_pa_list, mod, nr);
+	mod		+= nr * PAGE_SIZE;
+	mod_nr_pages	-= nr;
+
+	/* Fill in the chained pages. */
+	for (i = 0; i < ARRAY_SIZE(params->chained_pages); i++) {
+		u64 *list = params->chained_pages[i].module_pages_pa_list;
+
+		nr = min(mod_nr_pages, SEAMLDR_NR_PA_ENTRIES_CHAINED_PAGE);
+		/* All module pages have been processed. */
+		if (nr == 0)
+			break;
+
+		/* Point the previous page to this one. */
+		*next_pa = __pa(&params->chained_pages[i]);
+		next_pa  = &params->chained_pages[i].next_pa;
+
+		populate_pa_list(list, mod, nr);
+		mod		+= nr * PAGE_SIZE;
+		mod_nr_pages	-= nr;
+	}
+}
+
 static void populate_seamldr_params(struct seamldr_params *params,
 				    const u8 *sig, u32 sig_nr_pages,
 				    const u8 *mod, u32 mod_nr_pages)
@@ -152,7 +211,7 @@ static void populate_seamldr_params(struct seamldr_params *params,
 	params->module_nr_pages	= mod_nr_pages;
 
 	populate_pa_list(params->sigstruct_pages_pa_list, sig, sig_nr_pages);
-	populate_pa_list(params->module_pages_pa_list,	  mod, mod_nr_pages);
+	populate_module_pa_list(params, mod, mod_nr_pages);
 }
 
 /*
