@@ -380,6 +380,14 @@ static int mm81x_usb_mem_read(struct mm81x_usb *musb, u32 address, u8 *data,
 		goto error;
 	}
 
+	if (musb->endpoints[MM81X_EP_MEM_RD].urb->actual_length != size) {
+		dev_err(mors->dev, "short mem read %u of %zd",
+			musb->endpoints[MM81X_EP_MEM_RD].urb->actual_length,
+			size);
+		ret = -EIO;
+		goto error;
+	}
+
 	memcpy(data, musb->endpoints[MM81X_EP_MEM_RD].buffer, size);
 	ret = size;
 
