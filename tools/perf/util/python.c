@@ -1088,6 +1088,12 @@ static PyTypeObject pyrf_callchain__type = {
 	.tp_as_sequence	= &pyrf_callchain__sequence_methods,
 };
 
+/*
+ * Maximum number of callchain entries to resolve, set from the active
+ * perf.session like the symbol_conf settings.
+ */
+static int pyrf_max_stack = PERF_MAX_STACK_DEPTH;
+
 static int pyrf_sample_event__resolve_callchain(struct pyrf_event *pevent)
 {
 	struct callchain_cursor *cursor;
@@ -1102,7 +1108,7 @@ static int pyrf_sample_event__resolve_callchain(struct pyrf_event *pevent)
 
 	cursor = get_tls_callchain_cursor();
 	if (thread__resolve_callchain(pevent->al.thread, cursor, pevent->sample,
-				      NULL, NULL, PERF_MAX_STACK_DEPTH) != 0)
+				      NULL, NULL, pyrf_max_stack) != 0)
 		return 0;
 
 	callchain_cursor_commit(cursor);
@@ -4252,6 +4258,7 @@ struct pyrf_session {
 	bool show_kernel_path;
 	bool demangle;
 	bool demangle_kernel;
+	int max_stack;
 };
 
 struct pyrf_call_return {
@@ -4979,6 +4986,26 @@ static bool pyrf_getenv_bool(const char *name, bool def)
 	return strcmp(str, "0") != 0;
 }
 
+/* Return @def when the environment variable is unset or empty. */
+static long pyrf_getenv_long(const char *name, long min, long max, long def)
+{
+	const char *str = getenv(name);
+	char *end;
+	long val;
+
+	if (str && str[0]) {
+		errno = 0;
+		val = strtol(str, &end, 10);
+		if (*end || errno || val < min || val > max) {
+			PyErr_Format(PyExc_ValueError, "invalid %s value: %s",
+				     name, str);
+			return -1;
+		}
+		return val;
+	}
+	return def;
+}
+
 static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
 {
 	struct pyrf_data *pdata;
@@ -4988,21 +5015,38 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	char *vmlinux_str = NULL, *kallsyms_str = NULL, *symfs_str = NULL;
 	int inline_arg = -1, show_kernel_path_arg = -1;
 	int demangle_arg = -1, demangle_kernel_arg = -1;
+	PyObject *max_stack_obj = NULL;
+	long max_stack_arg = -1;
 	static char *kwlist[] = { "data", "sample", "stat", "context_switch",
 				  "call_return", "itrace", "vmlinux", "kallsyms",
 				  "symfs", "inline", "show_kernel_path",
-				  "demangle", "demangle_kernel", NULL };
+				  "demangle", "demangle_kernel", "max_stack",
+				  NULL };
 	struct pyrf_session *psession;
 	struct perf_session *session;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzpppp", kwlist,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzppppO", kwlist,
 					 &pyrf_data__type, &pdata,
 					 &sample, &stat, &context_switch,
 					 &call_return, &itrace_str,
 					 &vmlinux_str, &kallsyms_str, &symfs_str,
 					 &inline_arg, &show_kernel_path_arg,
-					 &demangle_arg, &demangle_kernel_arg))
+					 &demangle_arg, &demangle_kernel_arg,
+					 &max_stack_obj))
 		return NULL;
+
+	if (max_stack_obj) {
+		max_stack_arg = PyLong_AsLong(max_stack_obj);
+
+		if (max_stack_arg == -1 && PyErr_Occurred())
+			return NULL;
+		if (max_stack_arg < 0 || max_stack_arg > INT_MAX) {
+			PyErr_Format(PyExc_ValueError,
+				     "invalid max_stack value: %ld",
+				     max_stack_arg);
+			return NULL;
+		}
+	}
 
 	psession = PyObject_New(struct pyrf_session, type);
 	if (!psession)
@@ -5027,6 +5071,7 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	psession->show_kernel_path = true;
 	psession->demangle = true;
 	psession->demangle_kernel = false;
+	psession->max_stack = PERF_MAX_STACK_DEPTH;
 	psession->pdata = NULL;
 	memset(&psession->itrace_opts, 0, sizeof(psession->itrace_opts));
 
@@ -5152,6 +5197,16 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	psession->demangle_kernel = demangle_kernel_arg >= 0 ? demangle_kernel_arg :
 		pyrf_getenv_bool("PERF_SYMBOL_DEMANGLE_KERNEL", psession->demangle_kernel);
 
+	if (max_stack_arg >= 0)
+		psession->max_stack = max_stack_arg;
+	else {
+		long val = pyrf_getenv_long("PERF_MAX_STACK", 0, INT_MAX, psession->max_stack);
+
+		if (val == -1 && PyErr_Occurred())
+			goto err_out;
+		psession->max_stack = val;
+	}
+
 	if (pyrf_session__active) {
 		PyErr_SetString(PyExc_RuntimeError,
 				"Another perf.session is currently active");
@@ -5166,6 +5221,7 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
 	symbol_conf.demangle = psession->demangle;
 	symbol_conf.demangle_kernel = psession->demangle_kernel;
+	pyrf_max_stack = psession->max_stack;
 
 	/* Reading the header of a pipe may block, let other python threads run. */
 	pyrf_session__active = psession;
@@ -5240,6 +5296,7 @@ static PyObject *pyrf_session__find_thread_events(struct pyrf_session *psession)
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
 	symbol_conf.demangle = psession->demangle;
 	symbol_conf.demangle_kernel = psession->demangle_kernel;
+	pyrf_max_stack = psession->max_stack;
 
 	psession->callback_raised = false;
 	/* Callbacks that use python acquire the GIL, see pyrf_session_tool__sample(). */
