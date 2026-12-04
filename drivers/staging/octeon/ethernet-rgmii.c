@@ -9,7 +9,6 @@
 #include <linux/netdevice.h>
 #include <linux/interrupt.h>
 #include <linux/phy.h>
-#include <linux/ratelimit.h>
 #include <net/dst.h>
 
 #include "octeon-ethernet.h"
@@ -83,8 +82,8 @@ static void cvm_oct_check_preamble_errors(struct net_device *dev)
 			 * disable preamble checking and do it in software.
 			 */
 			cvm_oct_set_hw_preamble(priv, false);
-			printk_ratelimited("%s: Using 10Mbps with software preamble removal\n",
-					   dev->name);
+			if (net_ratelimit())
+				netdev_info(dev, "Using 10Mbps with software preamble removal\n");
 		}
 	} else {
 		/*

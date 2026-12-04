@@ -11,7 +11,6 @@
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
 #include <linux/ip.h>
-#include <linux/ratelimit.h>
 #include <linux/string.h>
 #include <linux/interrupt.h>
 #include <net/dst.h>
@@ -431,8 +430,8 @@ dont_put_skbuff_in_hw:
 						 priv->queue + qos,
 						 pko_command, hw_buffer,
 						 CVMX_PKO_LOCK_NONE))) {
-		printk_ratelimited("%s: Failed to send the packet\n",
-				   dev->name);
+		if (net_ratelimit())
+			netdev_err(dev, "Failed to send the packet\n");
 		queue_type = QUEUE_DROP;
 	}
 skip_xmit:
@@ -512,8 +511,8 @@ netdev_tx_t cvm_oct_xmit_pow(struct sk_buff *skb, struct net_device *dev)
 	struct cvmx_wqe *work = cvmx_fpa_alloc(CVMX_FPA_WQE_POOL);
 
 	if (unlikely(!work)) {
-		printk_ratelimited("%s: Failed to allocate a work queue entry\n",
-				   dev->name);
+		if (net_ratelimit())
+			netdev_err(dev, "Failed to allocate a work queue entry\n");
 		dev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return 0;
@@ -522,8 +521,8 @@ netdev_tx_t cvm_oct_xmit_pow(struct sk_buff *skb, struct net_device *dev)
 	/* Get a packet buffer */
 	packet_buffer = cvmx_fpa_alloc(CVMX_FPA_PACKET_POOL);
 	if (unlikely(!packet_buffer)) {
-		printk_ratelimited("%s: Failed to allocate a packet buffer\n",
-				   dev->name);
+		if (net_ratelimit())
+			netdev_err(dev, "Failed to allocate a packet buffer\n");
 		cvmx_fpa_free(work, CVMX_FPA_WQE_POOL, 1);
 		dev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);

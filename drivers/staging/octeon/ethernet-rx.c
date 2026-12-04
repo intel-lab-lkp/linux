@@ -17,7 +17,6 @@
 #include <linux/ip.h>
 #include <linux/string.h>
 #include <linux/prefetch.h>
-#include <linux/ratelimit.h>
 #include <linux/smp.h>
 #include <linux/interrupt.h>
 #include <net/dst.h>
@@ -124,15 +123,15 @@ static inline int cvm_oct_check_rcv_error(struct cvmx_wqe *work)
 				return 0;
 			}
 
-			printk_ratelimited("Port %d unknown preamble, packet dropped\n",
-					   port);
+			net_warn_ratelimited("Port %d unknown preamble, packet dropped\n",
+					     port);
 			cvm_oct_free_work(work);
 			return 1;
 		}
 	}
 
-	printk_ratelimited("Port %d receive error code %d, packet dropped\n",
-			   port, work->word2.snoip.err_code);
+	net_warn_ratelimited("Port %d receive error code %d, packet dropped\n",
+			     port, work->word2.snoip.err_code);
 	cvm_oct_free_work(work);
 	return 1;
 }
@@ -361,8 +360,8 @@ static int cvm_oct_poll(struct oct_rx_group *rx_group, int budget)
 			 * Drop any packet received for a device that
 			 * doesn't exist.
 			 */
-			printk_ratelimited("Port %d not controlled by Linux, packet dropped\n",
-					   port);
+			net_warn_ratelimited("Port %d not controlled by Linux, packet dropped\n",
+					     port);
 			dev_kfree_skb_irq(skb);
 		}
 		/*
