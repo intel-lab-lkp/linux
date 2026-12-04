@@ -29,6 +29,7 @@ obj-$(CONFIG_KUNIT_TEST) +=		backtrace-suppression-test.o
 ifeq ($(CONFIG_KUNIT_TEST),y)
 obj-$(CONFIG_KUNIT_TEST) +=		string-stream-test.o
 obj-$(CONFIG_KUNIT_TEST) +=		assert_test.o
+obj-$(CONFIG_KUNIT_TEST) +=		attributes_test.o
 endif
 
 obj-$(CONFIG_KUNIT_EXAMPLE_TEST) +=	kunit-example-test.o
