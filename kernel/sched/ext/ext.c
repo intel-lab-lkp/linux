@@ -5018,6 +5018,15 @@ static void reweight_task_scx(struct rq *rq, struct task_struct *p,
 
 	lockdep_assert_rq_held(task_rq(p));
 
+	/*
+	 * set_load_weight() leaves se.load to the class when it has
+	 * ->reweight_task. Keep it current: it is the weight the task takes
+	 * back to the fair class. This must come before the early returns
+	 * below, as a task switching from SCX to fair through
+	 * sched_setscheduler() is reweighted here after scx_disable_task().
+	 */
+	p->se.load = *lw;
+
 	if (task_dead_and_done(p))
 		return;
 
