@@ -544,14 +544,25 @@ More details about the TDREPORT can be found in Intel TDX Module
 specification, section titled "TDG.MR.REPORT Leaf".
 
 After getting the TDREPORT, the second step of the attestation process
-is to send it to the Quoting Enclave (QE) to generate the Quote. TDREPORT
-by design can only be verified on the local platform as the MAC key is
-bound to the platform. To support remote verification of the TDREPORT,
-TDX leverages Intel SGX Quoting Enclave to verify the TDREPORT locally
-and convert it to a remotely verifiable Quote. Method of sending TDREPORT
+is to convert it to a Quote. TDREPORT by design can only be verified on
+the local platform as the MAC key is bound to the platform. To support
+remote verification of the TDREPORT, TDX can leverage Intel SGX Quoting
+Enclave (QE) to verify the TDREPORT locally and convert it to a remotely
+verifiable Quote in an Intel-specific format. Method of sending TDREPORT
 to QE is implementation specific. Attestation software can choose
 whatever communication channel available (i.e. vsock or TCP/IP) to
-send the TDREPORT to QE and receive the Quote.
+send the TDREPORT to QE and receive the Quote. If it uses the
+configfs-tsm ABI, the TDX guest driver asks the host for the Quote with
+TDG.VP.VMCALL<GetQuote>, as defined in TDX Guest Hypervisor Communication
+Interface specification.
+
+Alternatively, the TDX module can generate Quotes based on DICE, an
+industry standard, without a separate host service. Their certificates
+come from the platform itself rather than from Intel's servers, so there
+is no need to register the platform with Intel like there is for SGX. The
+host kernel enables quoting whenever the TDX module supports it and there
+is no Dynamic PAMT. The TDX guest driver then uses a GetQuote buffer that
+fits the largest possible Quote from the module.
 
 References
 ==========
