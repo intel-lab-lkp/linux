@@ -111,6 +111,13 @@ void __release_mid(struct TCP_Server_Info *server, struct mid_q_entry *midEntry)
 	put_task_struct(midEntry->creator);
 
 	mempool_free(midEntry, &cifs_mid_pool);
+
+	/*
+	 * Drop the server reference taken when the mid was allocated.
+	 * This might be the last reference, so @server must not be
+	 * touched after this.
+	 */
+	cifs_tcp_server_put(server);
 }
 
 void
@@ -694,15 +701,11 @@ static void cond_sock_shutdown(struct TCP_Server_Info *server)
 		kernel_sock_shutdown(server->ssocket, SHUT_RDWR);
 }
 
-/*
- * Send a SMB request and set the callback function in the mid to handle
- * the result. Caller is responsible for dealing with timeouts.
- */
-int
-cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
-		mid_receive_t receive, mid_callback_t callback,
-		mid_handle_t handle, void *cbdata, const int flags,
-		const struct cifs_credits *exist_credits)
+static int
+__cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
+		  mid_receive_t receive, mid_callback_t callback,
+		  mid_handle_t handle, void *cbdata, const int flags,
+		  const struct cifs_credits *exist_credits)
 {
 	int rc;
 	struct mid_q_entry *mid;
@@ -773,6 +776,31 @@ cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
 		return 0;
 
 	add_credits_and_wake_if(server, &credits, optype);
+	return rc;
+}
+
+/*
+ * Send a SMB request and set the callback function in the mid to handle
+ * the result. Caller is responsible for dealing with timeouts.
+ */
+int
+cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
+		mid_receive_t receive, mid_callback_t callback,
+		mid_handle_t handle, void *cbdata, const int flags,
+		const struct cifs_credits *exist_credits)
+{
+	int rc;
+
+	/*
+	 * Once the request is sent, the response can be processed and
+	 * the mid released before we return. Hold our own reference,
+	 * as we still unlock the server and return credits after that.
+	 */
+	cifs_tcp_server_get(server);
+	rc = __cifs_call_async(server, rqst, receive, callback, handle,
+			       cbdata, flags, exist_credits);
+	cifs_tcp_server_put(server);
+
 	return rc;
 }
 
@@ -911,11 +939,11 @@ struct TCP_Server_Info *cifs_pick_channel(struct cifs_ses *ses)
 	return server;
 }
 
-int
-compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
-		   struct TCP_Server_Info *server,
-		   const int flags, const int num_rqst, struct smb_rqst *rqst,
-		   int *resp_buf_type, struct kvec *resp_iov)
+static int
+__compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
+		     struct TCP_Server_Info *server,
+		     const int flags, const int num_rqst, struct smb_rqst *rqst,
+		     int *resp_buf_type, struct kvec *resp_iov)
 {
 	int i, j, optype, rc = 0;
 	int num_processed = 0;
@@ -1184,6 +1212,32 @@ out:
 		if (!cancelled_mid[i])
 			delete_mid(server, mid[i]);
 	}
+
+	return rc;
+}
+
+int
+compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
+		   struct TCP_Server_Info *server,
+		   const int flags, const int num_rqst, struct smb_rqst *rqst,
+		   int *resp_buf_type, struct kvec *resp_iov)
+{
+	int rc;
+
+	/*
+	 * The mids hold server references, but we still use the server
+	 * after deleting them (e.g. unlock, cond_sock_shutdown() and
+	 * add_credits() on send failure) and cancelled mids are
+	 * released by the demultiplex thread. Hold our own reference.
+	 *
+	 * __compound_send_recv() reports a NULL server.
+	 */
+	if (server)
+		cifs_tcp_server_get(server);
+	rc = __compound_send_recv(xid, ses, server, flags, num_rqst, rqst,
+				  resp_buf_type, resp_iov);
+	if (server)
+		cifs_tcp_server_put(server);
 
 	return rc;
 }
