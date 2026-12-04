@@ -11,9 +11,6 @@
 #include <dt-bindings/gpio/gpio.h>
 
 / {
-	model = "OrangePi One Plus";
-	compatible = "xunlong,orangepi-one-plus", "allwinner,sun50i-h6";
-
 	aliases {
 		serial0 = &uart0;
 	};
