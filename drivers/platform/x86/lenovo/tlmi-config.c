@@ -30,6 +30,7 @@
 #define SET_ID          1
 #define SAVE_ID         2
 #define SET_PLATFORM_ID 7
+#define SET_FUNCTION_ID 8
 
 static DEFINE_MUTEX(tlmi_config_lock);
 
@@ -102,6 +103,110 @@ static ssize_t common_current_value_store(char *name, const char *buf, int wmi_i
 
 	return tlmi_request(td->config_wdev, 0, wmi_id, &wmibuf);
 }
+
+/* ---- Function settings sysfs ---- */
+static inline struct tlmi_function_setting *to_tlmi_function_setting(struct kobject *kobj)
+{
+	return container_of(kobj, struct tlmi_function_setting, kobj);
+}
+
+static ssize_t function_display_name_show(struct kobject *kobj, struct kobj_attribute *f,
+					  char *buf)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+
+	return sysfs_emit(buf, "%s\n", setting->name);
+}
+
+static ssize_t function_current_value_show(struct kobject *kobj, struct kobj_attribute *f,
+					   char *buf)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+
+	guard(mutex)(&tlmi_config_lock);
+
+	if (!setting->current_value)
+		return sysfs_emit(buf, "unknown\n");
+	return sysfs_emit(buf, "%s\n", setting->current_value);
+}
+
+static ssize_t function_possible_values_show(struct kobject *kobj, struct kobj_attribute *f,
+					     char *buf)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+
+	return sysfs_emit(buf, "%s\n", setting->possible_values);
+}
+
+static ssize_t function_type_show(struct kobject *kobj, struct kobj_attribute *attr,
+				  char *buf)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+
+	return common_type_show(setting->possible_values, buf);
+}
+
+static ssize_t function_current_value_store(struct kobject *kobj,
+					    struct kobj_attribute *f,
+					    const char *buf, size_t count)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+	struct think_lmi *td = dev_get_drvdata(&setting->wdev->dev);
+	int ret;
+
+	guard(mutex)(&tlmi_config_lock);
+
+	ret = common_current_value_store(setting->name, buf, SET_FUNCTION_ID, td);
+	if (!ret) {
+		char *s;
+
+		/* Update setting so read back shows correctly */
+		s = kstrdup_and_replace(buf, '\n', '\0', GFP_KERNEL);
+		kfree(setting->current_value);
+		/* if kstrdup fails, we'll handle it in the show */
+		setting->current_value = s;
+		return count;
+	}
+	return ret;
+}
+
+static struct kobj_attribute function_display_name = __ATTR(display_name, 0444,
+							    function_display_name_show, NULL);
+
+static struct kobj_attribute function_possible_values = __ATTR(possible_values, 0444,
+							       function_possible_values_show,
+							       NULL);
+
+static struct kobj_attribute function_current_val = __ATTR(current_value, 0600,
+							   function_current_value_show,
+							   function_current_value_store);
+static struct kobj_attribute function_type = __ATTR(type, 0444, function_type_show, NULL);
+
+static struct attribute *tlmi_function[] = {
+	&function_display_name.attr,
+	&function_current_val.attr,
+	&function_possible_values.attr,
+	&function_type.attr,
+	NULL
+};
+
+static const struct attribute_group tlmi_function_group = {
+	.attrs = tlmi_function,
+};
+__ATTRIBUTE_GROUPS(tlmi_function);
+
+static void tlmi_function_setting_release(struct kobject *kobj)
+{
+	struct tlmi_function_setting *setting = to_tlmi_function_setting(kobj);
+
+	tlmi_function_release_setting(setting);
+}
+
+static const struct kobj_type tlmi_function_setting_ktype = {
+	.release        = &tlmi_function_setting_release,
+	.sysfs_ops	= &kobj_sysfs_ops,
+	.default_groups = tlmi_function_groups,
+};
 
 /* ---- Platform settings sysfs ---- */
 static inline struct tlmi_platform_setting *to_tlmi_platform_setting(struct kobject *kobj)
@@ -442,6 +547,7 @@ static int tlmi_config_sysfs_init(struct think_lmi *td)
 {
 	struct tlmi_attr_setting *attr, *na;
 	struct tlmi_platform_setting *p, *np;
+	struct tlmi_function_setting *f, *nf;
 	int ret;
 
 	/* Create sysfs entries */
@@ -479,6 +585,24 @@ static int tlmi_config_sysfs_init(struct think_lmi *td)
 						   NULL, "%s", p->name);
 			if (ret) {
 				kobject_put(&p->kobj);
+				goto out;
+			}
+		}
+	}
+
+	if (td->function_settings_support) {
+		list_for_each_entry_safe(f, nf, &td->function_settings, node) {
+			/* check for duplicate or reserved values */
+			if (tlmi_validate_setting_name(td->attribute_kset,
+						       f->name) < 0)
+				continue;
+
+			/* Build function setting */
+			f->kobj.kset = td->attribute_kset;
+			ret = kobject_init_and_add(&f->kobj, &tlmi_function_setting_ktype,
+						   NULL, "%s", f->name);
+			if (ret) {
+				kobject_put(&f->kobj);
 				goto out;
 			}
 		}
@@ -531,6 +655,7 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 	struct component_match *match = NULL;
 	guid_t tlmi_attr_guid, tlmi_authdata_guid, tlmi_auth_guid;
 	guid_t tlmi_platform_guid;
+	guid_t tlmi_function_guid;
 	struct think_lmi *td;
 	int ret;
 
@@ -538,6 +663,7 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 	guid_parse(TLMI_AUTHENTICATION_DATA_GUID, &tlmi_authdata_guid);
 	guid_parse(TLMI_AUTHENTICATION_GUID, &tlmi_auth_guid);
 	guid_parse(TLMI_PLATFORM_GUID, &tlmi_platform_guid);
+	guid_parse(TLMI_FUNCTION_GUID, &tlmi_function_guid);
 
 	/* At minimum need to support BIOS and authentication settings */
 	if (!wmidev_exists(&tlmi_attr_guid) ||
@@ -564,6 +690,8 @@ static int tlmi_config_probe(struct wmi_device *wdev, const void *context)
 	tlmi_auth_match_add(&wdev->dev, &match);
 	if (wmidev_exists(&tlmi_platform_guid))
 		tlmi_platform_match_add(&wdev->dev, &match);
+	if (wmidev_exists(&tlmi_function_guid))
+		tlmi_function_match_add(&wdev->dev, &match);
 
 	ret = component_master_add_with_match(&wdev->dev, &aggregate_ops, match);
 	if (ret)
@@ -603,6 +731,7 @@ MODULE_IMPORT_NS("TLMI-ATTR");
 MODULE_IMPORT_NS("TLMI-AUTHDATA");
 MODULE_IMPORT_NS("TLMI-AUTH");
 MODULE_IMPORT_NS("TLMI-PLATFORM");
+MODULE_IMPORT_NS("TLMI-FUNCTION");
 MODULE_DEVICE_TABLE(wmi, tlmi_config_id_table);
 MODULE_AUTHOR("Mark Pearson <mpearson-lenovo@squebb.ca>");
 MODULE_DESCRIPTION("TLMI Config WMI Driver");
