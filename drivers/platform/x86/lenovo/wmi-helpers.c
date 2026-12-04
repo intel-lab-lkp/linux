@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Lenovo Legion WMI helpers driver.
+ * Lenovo Legion and TLMI WMI helpers driver.
  *
  * The Lenovo Legion WMI interface is broken up into multiple GUID interfaces
  * that require cross-references between GUID's for some functionality. The
@@ -12,6 +12,10 @@
  * status lights related to different hardware components. Each of these
  * drivers uses a common procedure to get data from the WMI interface,
  * enumerated here.
+ *
+ * TLMI interface uses multiple GUID interfaces for BIOS settings and
+ * authentication settings. A common procedure is used to get data from the
+ * WMI interface and check for return error strings.
  *
  * Copyright (C) 2025 Derek J. Clark <derekjohn.clark@gmail.com>
  */
@@ -32,6 +36,65 @@
 
 /* Thermal mode notifier chain. */
 static BLOCKING_NOTIFIER_HEAD(tm_chain_head);
+
+ssize_t tlmi_populate_string_buffer(char *buffer, size_t buffer_len, const char *str)
+{
+	struct wmi_string *wmistr = (struct wmi_string *)buffer;
+	u16 len;
+	int ret;
+
+	if (!str || !buffer)
+		return -EINVAL;
+
+	ret = wmi_string_from_utf8s((struct wmi_string *)buffer, buffer_len, str, strlen(str));
+	if (ret < 0)
+		return ret;
+
+	len = le16_to_cpu(wmistr->length);
+	wmistr->length = cpu_to_le16(len - 2); /* Remove the extra null added */
+	return len; /* minus extra null and + the length field */
+}
+EXPORT_SYMBOL_NS_GPL(tlmi_populate_string_buffer, "LENOVO_WMI_HELPERS");
+
+/* Send request to BIOS and scan return buffer for error codes */
+int tlmi_request(struct wmi_device *wdev, u8 instance, u32 method_id,
+		 struct wmi_buffer *wmibuf)
+{
+	struct wmi_buffer wmibuf_return = {0, NULL};
+	char errstr[32];
+	int ret;
+
+	ret = wmidev_invoke_method(wdev, instance, method_id, wmibuf, &wmibuf_return,
+				   sizeof(struct wmi_string));
+	if (!ret && wmibuf_return.data) {
+		/* extract error string */
+		if (wmibuf_return.length < 2 || wmibuf_return.length > sizeof(errstr) * 2)
+			ret = -EINVAL;
+		else
+			ret = wmi_string_to_utf8s((struct wmi_string *)wmibuf_return.data, errstr,
+						  sizeof(errstr));
+		kfree(wmibuf_return.data);
+		if (ret < 0)
+			return ret;
+
+		if (!strcmp("Success", errstr))
+			return 0;
+		else if (!strcmp("Not Supported", errstr))
+			return -EOPNOTSUPP;
+		else if (!strcmp("Invalid Parameter", errstr))
+			return -EINVAL;
+		else if (!strcmp("Access Denied", errstr))
+			return -EACCES;
+		else if (!strcmp("System Busy", errstr))
+			return -EBUSY;
+		else if (!strcmp("System Locked", errstr))
+			return -EACCES;
+		dev_warn(&wdev->dev, "Unknown error condition %s\n", errstr);
+		return -EIO;
+	}
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(tlmi_request, "LENOVO_WMI_HELPERS");
 
 /**
  * lwmi_dev_evaluate_int() - Helper function for calling WMI methods that

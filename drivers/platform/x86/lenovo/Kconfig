@@ -214,6 +214,7 @@ config THINKPAD_LMI
 	depends on ACPI_WMI
 	depends on DMI
 	select FW_ATTR_CLASS
+	select LENOVO_WMI_HELPERS
 	help
 	  This driver allows changing BIOS settings on Lenovo machines whose
 	  BIOS support the WMI interface.

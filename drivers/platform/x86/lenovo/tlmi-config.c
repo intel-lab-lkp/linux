@@ -22,6 +22,7 @@
 #include <linux/types.h>
 #include <linux/wmi.h>
 #include "think-lmi.h"
+#include "wmi-helpers.h"
 
 #define TLMI_CONFIG_GUID "816E5C9E-3E99-4385-AA5A-7353E14B781B"
 
@@ -32,63 +33,6 @@
 static DEFINE_MUTEX(tlmi_config_lock);
 
 /* ---- Helper functions---- */
-
-static ssize_t tlmi_populate_string_buffer(char *buffer, size_t buffer_len, const char *str)
-{
-	struct wmi_string *wmistr = (struct wmi_string *)buffer;
-	u16 len;
-	int ret;
-
-	if (!str || !buffer)
-		return -EINVAL;
-
-	ret = wmi_string_from_utf8s((struct wmi_string *)buffer, buffer_len, str, strlen(str));
-	if (ret < 0)
-		return ret;
-
-	len = le16_to_cpu(wmistr->length);
-	wmistr->length = cpu_to_le16(len - 2); /* Remove the extra null added */
-	return len; /* minus extra null and + the length field */
-}
-
-/* Send request to BIOS and scan return buffer for error codes */
-static int tlmi_request(struct wmi_device *wdev, u8 instance, u32 method_id,
-			struct wmi_buffer *wmibuf)
-{
-	struct wmi_buffer wmibuf_return = {0, NULL};
-	char errstr[32];
-	int ret;
-
-	ret = wmidev_invoke_method(wdev, instance, method_id, wmibuf, &wmibuf_return,
-				   sizeof(struct wmi_string));
-	if (!ret && wmibuf_return.data) {
-		/* extract error string */
-		if (wmibuf_return.length < 2 || wmibuf_return.length > sizeof(errstr) * 2)
-			ret = -EINVAL;
-		else
-			ret = wmi_string_to_utf8s((struct wmi_string *)wmibuf_return.data, errstr,
-						  sizeof(errstr));
-		kfree(wmibuf_return.data);
-		if (ret < 0)
-			return ret;
-
-		if (!strcmp("Success", errstr))
-			return 0;
-		else if (!strcmp("Not Supported", errstr))
-			return -EOPNOTSUPP;
-		else if (!strcmp("Invalid Parameter", errstr))
-			return -EINVAL;
-		else if (!strcmp("Access Denied", errstr))
-			return -EACCES;
-		else if (!strcmp("System Busy", errstr))
-			return -EBUSY;
-		else if (!strcmp("System Locked", errstr))
-			return -EACCES;
-		dev_warn(&wdev->dev, "Unknown error condition %s\n", errstr);
-		return -EIO;
-	}
-	return ret;
-}
 
 static ssize_t common_type_show(char *possible_values, char *buf)
 {
@@ -477,6 +421,7 @@ static struct wmi_driver tlmi_config_driver = {
 
 module_wmi_driver(tlmi_config_driver);
 
+MODULE_IMPORT_NS("LENOVO_WMI_HELPERS");
 MODULE_IMPORT_NS("TLMI-ATTR");
 MODULE_IMPORT_NS("TLMI-AUTHDATA");
 MODULE_DEVICE_TABLE(wmi, tlmi_config_id_table);
