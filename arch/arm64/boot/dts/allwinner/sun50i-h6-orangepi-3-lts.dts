@@ -46,8 +46,15 @@
 };
 
 &axp805 {
-	/* ALDO3 is shorted to CLDO1; both inherit regulator-always-on. */
 	regulators {
+		/* ALDO3 is shorted to CLDO1. */
+		reg_aldo3: aldo3 {
+			regulator-always-on;
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-name = "vcc-3v3-2";
+		};
+
 		/* DCDCB is polyphased with DCDCA. */
 		dcdca {
 			regulator-min-microvolt = <800000>;

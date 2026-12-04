@@ -167,11 +167,8 @@
 				regulator-name = "vcc-ac200";
 			};
 
-			reg_aldo3: aldo3 {
-				regulator-always-on;
-				regulator-min-microvolt = <3300000>;
-				regulator-max-microvolt = <3300000>;
-				regulator-name = "vcc25-dram";
+			aldo3 {
+				/* unused */
 			};
 
 			reg_bldo1: bldo1 {

@@ -42,6 +42,14 @@
 
 &axp805 {
 	regulators {
+		/* ALDO3 is shorted to CLDO1. */
+		reg_aldo3: aldo3 {
+			regulator-always-on;
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-name = "vcc-3v3-2";
+		};
+
 		/delete-node/ bldo3;
 
 		bldo3 {
