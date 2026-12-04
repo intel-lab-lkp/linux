@@ -3910,6 +3910,57 @@ out_free_rdev:
  * Check a full RAID array for plausibility
  */
 
+static bool inactive_reshape_is_consistent(struct mddev *mddev,
+					   struct md_rdev *rdev)
+{
+	int level, layout, new_level, new_layout;
+
+	if (mddev->major_version == 0) {
+		mdp_super_t *sb = page_address(rdev->sb_page);
+
+		if (sb->minor_version < 91 ||
+		    sb->reshape_position != (sector_t)-1)
+			return true;
+
+		level = sb->level;
+		layout = level == 0 ? -1 : sb->layout;
+		new_level = sb->new_level;
+		new_layout = new_level == 0 ? -1 : sb->new_layout;
+
+		return level == new_level &&
+		       layout == new_layout &&
+		       sb->chunk_size == sb->new_chunk &&
+		       sb->delta_disks == 0;
+	}
+
+	if (mddev->major_version == 1) {
+		struct mdp_superblock_1 *sb = page_address(rdev->sb_page);
+		u32 features = le32_to_cpu(sb->feature_map);
+
+		if (!(features & MD_FEATURE_RESHAPE_ACTIVE) ||
+		    le64_to_cpu(sb->reshape_position) != (sector_t)-1)
+			return true;
+
+		level = le32_to_cpu(sb->level);
+		layout = le32_to_cpu(sb->layout);
+		new_level = le32_to_cpu(sb->new_level);
+		new_layout = le32_to_cpu(sb->new_layout);
+		if (!(features & MD_FEATURE_RAID0_LAYOUT)) {
+			if (level == 0)
+				layout = -1;
+			if (new_level == 0)
+				new_layout = -1;
+		}
+
+		return level == new_level &&
+		       layout == new_layout &&
+		       sb->chunksize == sb->new_chunk &&
+		       sb->delta_disks == 0;
+	}
+
+	return true;
+}
+
 static int analyze_sbs(struct mddev *mddev)
 {
 	struct md_rdev *rdev, *freshest, *tmp;
@@ -3932,6 +3983,11 @@ static int analyze_sbs(struct mddev *mddev)
 	/* Cannot find a valid fresh disk */
 	if (!freshest) {
 		pr_warn("md: cannot find a valid disk\n");
+		return -EINVAL;
+	}
+
+	if (!inactive_reshape_is_consistent(mddev, freshest)) {
+		pr_warn("md: %s: inconsistent reshape state\n", mdname(mddev));
 		return -EINVAL;
 	}
 
