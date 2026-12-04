@@ -5,6 +5,7 @@
  * Copyright © 2025 Google LLC
  */
 
+#include <kunit/test.h>
 #include <linux/atomic.h>
 #include <linux/cleanup.h>
 #include <linux/completion.h>
@@ -492,6 +493,19 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	size_t newly_discovered_threads;
 	bool found_more_threads;
 
+	/*
+	 * Serialize concurrent TSYNC operations to prevent deadlocks when
+	 * multiple threads call landlock_restrict_self() simultaneously.  If
+	 * another operation got there first, gracefully yield by restarting the
+	 * syscall.  This allows the current thread to process pending
+	 * task_works before retrying.
+	 *
+	 * The core reservation does not hold a lock across the wait below.
+	 */
+	ACQUIRE(task_cred_sync, reservation)();
+	if (ACQUIRE_ERR(task_cred_sync, &reservation))
+		return restart_syscall();
+
 	atomic_set(&shared_ctx.preparation_error, 0);
 	init_completion(&shared_ctx.all_prepared);
 	init_completion(&shared_ctx.ready_to_commit);
@@ -502,16 +516,6 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	shared_ctx.set_no_new_privs =
 		(restrict_flags & LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS) ||
 		task_no_new_privs(current);
-
-	/*
-	 * Serialize concurrent TSYNC operations to prevent deadlocks when
-	 * multiple threads call landlock_restrict_self() simultaneously.
-	 * If the lock is already held, we gracefully yield by restarting the
-	 * syscall. This allows the current thread to process pending
-	 * task_works before retrying.
-	 */
-	if (!down_write_trylock(&current->signal->exec_update_lock))
-		return restart_syscall();
 
 	/*
 	 * We schedule a pseudo-signal task_work for each of the calling task's
@@ -536,8 +540,9 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	 * 5) signals that it's done altogether (barrier synchronization
 	 *    "all_finished")
 	 *
-	 * Unlike seccomp, which modifies sibling tasks directly, we do not
-	 * need to acquire the cred_guard_mutex and sighand->siglock:
+	 * Unlike seccomp, which modifies sibling tasks directly, we do not need
+	 * to hold the cred_guard_mutex or sighand->siglock around the thread
+	 * walk:
 	 *
 	 * - As in our case, all threads are themselves exchanging their own
 	 *   struct cred through the credentials API, no locks are needed for
@@ -634,6 +639,95 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 		wait_for_completion(&shared_ctx.all_finished);
 
 	tsync_works_release(&works);
-	up_write(&current->signal->exec_update_lock);
 	return atomic_read(&shared_ctx.preparation_error);
 }
+
+#ifdef CONFIG_SECURITY_LANDLOCK_KUNIT_TEST
+
+static int try_test_cred_sync(void)
+{
+	ACQUIRE(task_cred_sync, reservation)();
+	return ACQUIRE_ERR(task_cred_sync, &reservation);
+}
+
+static void test_tsync_marker_free(struct kunit *const test)
+{
+	const struct cred *const cred = current_cred();
+
+	KUNIT_ASSERT_TRUE(test, thread_group_empty(current));
+	KUNIT_ASSERT_EQ(test, 0, try_test_cred_sync());
+
+	/* Takes and releases the reservation. */
+	KUNIT_EXPECT_EQ(test, 0,
+			landlock_restrict_sibling_threads(cred, cred, 0));
+	KUNIT_EXPECT_EQ(test, 0, try_test_cred_sync());
+}
+
+static void test_tsync_marker_held(struct kunit *const test)
+{
+	const struct cred *const cred = current_cred();
+	/* Only current can replace its own sighand. */
+	struct sighand_struct *const sighand =
+		rcu_dereference_protected(current->sighand, true);
+
+	KUNIT_ASSERT_TRUE(test, thread_group_empty(current));
+	ACQUIRE(task_cred_sync, reservation)();
+	KUNIT_ASSERT_EQ(test, 0, ACQUIRE_ERR(task_cred_sync, &reservation));
+	KUNIT_EXPECT_EQ(test, -EBUSY, try_test_cred_sync());
+
+	/* Restarts without releasing the reservation held by another caller. */
+	KUNIT_EXPECT_EQ(test, -ERESTARTNOINTR,
+			landlock_restrict_sibling_threads(cred, cred, 0));
+	KUNIT_EXPECT_EQ(test, -EBUSY, try_test_cred_sync());
+
+	/* Clears TIF_SIGPENDING set by restart_syscall(). */
+	scoped_guard(spinlock_irq, &sighand->siglock)
+		recalc_sigpending();
+}
+
+static void test_cred_sync_irqsave(struct kunit *const test)
+{
+	bool irq_off_acquire, irq_off_busy, irq_off_release;
+	int acquired, busy;
+
+	if (IS_ENABLED(CONFIG_PREEMPT_RT))
+		kunit_skip(test, "RT spinlocks require IRQs enabled");
+	KUNIT_ASSERT_TRUE(test, thread_group_empty(current));
+	KUNIT_ASSERT_FALSE(test, irqs_disabled());
+
+	scoped_guard(irqsave) {
+		{
+			ACQUIRE(task_cred_sync, reservation)();
+			acquired = ACQUIRE_ERR(task_cred_sync, &reservation);
+			irq_off_acquire = irqs_disabled();
+			busy = try_test_cred_sync();
+			irq_off_busy = irqs_disabled();
+		}
+		irq_off_release = irqs_disabled();
+	}
+
+	KUNIT_EXPECT_EQ(test, 0, acquired);
+	KUNIT_EXPECT_EQ(test, -EBUSY, busy);
+	KUNIT_EXPECT_TRUE(test, irq_off_acquire);
+	KUNIT_EXPECT_TRUE(test, irq_off_busy);
+	KUNIT_EXPECT_TRUE(test, irq_off_release);
+	KUNIT_EXPECT_FALSE(test, irqs_disabled());
+}
+
+static struct kunit_case test_cases[] = {
+	/* clang-format off */
+	KUNIT_CASE(test_tsync_marker_free),
+	KUNIT_CASE(test_tsync_marker_held),
+	KUNIT_CASE(test_cred_sync_irqsave),
+	{}
+	/* clang-format on */
+};
+
+static struct kunit_suite test_suite = {
+	.name = "landlock_tsync",
+	.test_cases = test_cases,
+};
+
+kunit_test_suite(test_suite);
+
+#endif /* CONFIG_SECURITY_LANDLOCK_KUNIT_TEST */

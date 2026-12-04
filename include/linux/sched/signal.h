@@ -262,6 +262,7 @@ struct signal_struct {
 #define SIGNAL_STOP_STOPPED	0x00000001 /* job control stop in effect */
 #define SIGNAL_STOP_CONTINUED	0x00000002 /* SIGCONT since WCONTINUED reap */
 #define SIGNAL_GROUP_EXIT	0x00000004 /* group exit in progress */
+#define SIGNAL_CRED_SYNC	0x00000008 /* group credential sync in progress */
 /*
  * Pending notifications to parent.
  */
@@ -280,6 +281,16 @@ static inline void signal_set_stop_flags(struct signal_struct *sig,
 	WARN_ON(sig->flags & SIGNAL_GROUP_EXIT);
 	sig->flags = (sig->flags & ~SIGNAL_STOP_MASK) | flags;
 }
+
+/*
+ * Use ACQUIRE(task_cred_sync, ...) and check ACQUIRE_ERR() before proceeding.
+ * Do not copy or transfer the guard: acquire and release in the same task's
+ * scope, and do not hold it across a non-returning path such as do_exit().
+ */
+typedef bool class_task_cred_sync_t;
+__must_check class_task_cred_sync_t class_task_cred_sync_constructor(void);
+void class_task_cred_sync_destructor(class_task_cred_sync_t *acquired);
+DEFINE_CLASS_IS_COND_GUARD(task_cred_sync);
 
 extern void flush_signals(struct task_struct *);
 extern void ignore_signals(struct task_struct *);

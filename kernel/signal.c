@@ -3196,6 +3196,53 @@ static void retarget_shared_pending(struct task_struct *tsk, sigset_t *which)
 	}
 }
 
+static spinlock_t *current_siglock(void)
+{
+	/* Only the current task can replace its own sighand. */
+	return &rcu_dereference_protected(current->sighand, true)->siglock;
+}
+
+/**
+ * class_task_cred_sync_constructor - Reserve the current thread group
+ *
+ * The reservation serializes only users of this guard. The caller must
+ * allow siblings to make progress if acquisition fails. No lock is held
+ * on return, and the caller's IRQ state is preserved.
+ *
+ * Context: Task context, subject to the usual spinlock_t rules.
+ * Return: true on success, false if a reservation, group exit, or exec
+ * teardown is in progress.
+ */
+class_task_cred_sync_t class_task_cred_sync_constructor(void)
+{
+	struct signal_struct *sig = current->signal;
+
+	guard(spinlock_irqsave)(current_siglock());
+
+	/*
+	 * Group exit may replace the whole flags word. Both group exit and
+	 * exec teardown kill siblings under siglock; do not start a new
+	 * credential sync in either case.
+	 */
+	if ((sig->flags & (SIGNAL_GROUP_EXIT | SIGNAL_CRED_SYNC)) ||
+	    sig->group_exec_task)
+		return false;
+
+	sig->flags |= SIGNAL_CRED_SYNC;
+	return true;
+}
+
+void class_task_cred_sync_destructor(class_task_cred_sync_t *acquired)
+{
+	if (!*acquired)
+		return;
+	*acquired = false;
+
+	guard(spinlock_irqsave)(current_siglock());
+
+	current->signal->flags &= ~SIGNAL_CRED_SYNC;
+}
+
 void exit_signals(struct task_struct *tsk)
 {
 	LIST_HEAD(sigq_list);
