@@ -50,6 +50,20 @@ static const struct resource vsc7512_gcb_resource =
 			     VSC7512_CHIP_REGS_RES_SIZE,
 			     "devcpu_gcb_chip_regs");
 
+static int vsc7512_spi_padding_bytes(u32 max_speed_hz)
+{
+	if (max_speed_hz <= 500000)
+		return 0;
+
+	/*
+	 * Calculation taken from the manual for IF_CFGSTAT:IF_CFG. Register
+	 * access time is 1us, so we need to configure and send out enough
+	 * padding bytes between the read request and data transmission that
+	 * lasts at least 1 microsecond.
+	 */
+	return 1 + (max_speed_hz / HZ_PER_MHZ + 2) / 8;
+}
+
 static int ocelot_spi_initialize(struct device *dev)
 {
 	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
@@ -80,7 +94,7 @@ static int ocelot_spi_initialize(struct device *dev)
 	 * | 22222233 | 11112222 |   111111 |          |
 	 * | 45678901 | 67890123 | 89012345 | 01234567 |
 	 */
-	err = regmap_write(ddata->cpuorg_regmap, REG_DEV_CPUORG_IF_CTRL, val);
+	err = regmap_write(ddata->cpuorg_regmap, ddata->if_ctrl, val);
 	if (err)
 		return err;
 
@@ -90,7 +104,7 @@ static int ocelot_spi_initialize(struct device *dev)
 	 * first payload bit is shifted out too quickly, the read will fail.
 	 */
 	val = ddata->spi_padding_bytes;
-	err = regmap_write(ddata->cpuorg_regmap, REG_DEV_CPUORG_IF_CFGSTAT, val);
+	err = regmap_write(ddata->cpuorg_regmap, ddata->if_cfgstat, val);
 	if (err)
 		return err;
 
@@ -109,9 +123,9 @@ static int ocelot_spi_initialize(struct device *dev)
 	 * the registers are being accessed. Since we're accessing them via the
 	 * serial interface, it must return IF_NUM_SI.
 	 */
-	check = val | CFGSTAT_IF_NUM_SI;
+	check = val | ddata->if_cfgstat_si;
 
-	err = regmap_read(ddata->cpuorg_regmap, REG_DEV_CPUORG_IF_CFGSTAT, &val);
+	err = regmap_read(ddata->cpuorg_regmap, ddata->if_cfgstat, &val);
 	if (err)
 		return err;
 
@@ -196,6 +210,7 @@ EXPORT_SYMBOL_NS(ocelot_spi_init_regmap, "MFD_OCELOT_SPI");
 
 static int ocelot_spi_probe(struct spi_device *spi)
 {
+	const struct resource *cpuorg_res, *gcb_res;
 	struct device *dev = &spi->dev;
 	struct ocelot_ddata *ddata;
 	struct regmap *r;
@@ -205,19 +220,24 @@ static int ocelot_spi_probe(struct spi_device *spi)
 	if (!ddata)
 		return -ENOMEM;
 
+	ddata->chip = (uintptr_t)spi_get_device_match_data(spi);
+
+	switch (ddata->chip) {
+	case OCELOT_CHIP_VSC7512:
+		cpuorg_res = &vsc7512_dev_cpuorg_resource;
+		gcb_res = &vsc7512_gcb_resource;
+		ddata->if_ctrl = REG_DEV_CPUORG_IF_CTRL;
+		ddata->if_cfgstat = REG_DEV_CPUORG_IF_CFGSTAT;
+		ddata->if_cfgstat_si = CFGSTAT_IF_NUM_SI;
+		ddata->spi_padding_bytes = vsc7512_spi_padding_bytes(spi->max_speed_hz);
+		break;
+	default:
+		return dev_err_probe(dev, -ENODEV, "Unknown chip %d\n", ddata->chip);
+	}
+
 	spi_set_drvdata(spi, ddata);
 
-	if (spi->max_speed_hz <= 500000) {
-		ddata->spi_padding_bytes = 0;
-	} else {
-		/*
-		 * Calculation taken from the manual for IF_CFGSTAT:IF_CFG.
-		 * Register access time is 1us, so we need to configure and send
-		 * out enough padding bytes between the read request and data
-		 * transmission that lasts at least 1 microsecond.
-		 */
-		ddata->spi_padding_bytes = 1 + (spi->max_speed_hz / HZ_PER_MHZ + 2) / 8;
-
+	if (ddata->spi_padding_bytes) {
 		ddata->dummy_buf = devm_kzalloc(dev, ddata->spi_padding_bytes, GFP_KERNEL);
 		if (!ddata->dummy_buf)
 			return -ENOMEM;
@@ -229,13 +249,13 @@ static int ocelot_spi_probe(struct spi_device *spi)
 	if (err)
 		return dev_err_probe(&spi->dev, err, "Error performing SPI setup\n");
 
-	r = ocelot_spi_init_regmap(dev, &vsc7512_dev_cpuorg_resource);
+	r = ocelot_spi_init_regmap(dev, cpuorg_res);
 	if (IS_ERR(r))
 		return PTR_ERR(r);
 
 	ddata->cpuorg_regmap = r;
 
-	r = ocelot_spi_init_regmap(dev, &vsc7512_gcb_resource);
+	r = ocelot_spi_init_regmap(dev, gcb_res);
 	if (IS_ERR(r))
 		return PTR_ERR(r);
 
@@ -270,13 +290,13 @@ static int ocelot_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id ocelot_spi_ids[] = {
-	{ .name = "vsc7512" },
+	{ .name = "vsc7512", .driver_data = OCELOT_CHIP_VSC7512 },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ocelot_spi_ids);
 
 static const struct of_device_id ocelot_spi_of_match[] = {
-	{ .compatible = "mscc,vsc7512" },
+	{ .compatible = "mscc,vsc7512", .data = (void *)OCELOT_CHIP_VSC7512 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ocelot_spi_of_match);

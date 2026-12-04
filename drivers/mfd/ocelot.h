@@ -5,17 +5,28 @@
 #define _MFD_OCELOT_H
 
 #include <linux/kconfig.h>
+#include <linux/types.h>
 
 struct device;
 struct regmap;
 struct resource;
 
+enum ocelot_chip {
+	OCELOT_CHIP_VSC7512 = 1,
+};
+
 /**
  * struct ocelot_ddata - Private data for an external Ocelot chip
+ * @chip:		Chip family member.
  * @gcb_regmap:		General Configuration Block regmap. Used for
  *			operations like chip reset.
  * @cpuorg_regmap:	CPU Device Origin Block regmap. Used for operations
  *			like SPI bus configuration.
+ * @if_ctrl:		Offset of IF_CTRL in the cpuorg_regmap.
+ * @if_cfgstat:		Offset of IF_CFGSTAT in the cpuorg_regmap.
+ * @if_cfgstat_si:	IF_CFGSTAT interface number that is expected to read
+ *			back when the registers are accessed through the serial
+ *			interface.
  * @spi_padding_bytes:	Number of padding bytes that must be thrown out before
  *			read data gets returned. This is calculated during
  *			initialization based on bus speed.
@@ -24,8 +35,12 @@ struct resource;
  *			data of a SPI read operation.
  */
 struct ocelot_ddata {
+	enum ocelot_chip chip;
 	struct regmap *gcb_regmap;
 	struct regmap *cpuorg_regmap;
+	unsigned int if_ctrl;
+	unsigned int if_cfgstat;
+	u32 if_cfgstat_si;
 	int spi_padding_bytes;
 	void *dummy_buf;
 };

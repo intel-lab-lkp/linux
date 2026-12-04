@@ -15,7 +15,6 @@
 #include <linux/bits.h>
 #include <linux/device.h>
 #include <linux/export.h>
-#include <linux/iopoll.h>
 #include <linux/ioport.h>
 #include <linux/kernel.h>
 #include <linux/mfd/core.h>
@@ -28,9 +27,9 @@
 
 #include "ocelot.h"
 
-#define REG_GCB_SOFT_RST		0x0008
+#define VSC7512_GCB_SOFT_RST		0x0008
 
-#define BIT_SOFT_CHIP_RST		BIT(0)
+#define VSC7512_SOFT_CHIP_RST		BIT(0)
 
 #define VSC7512_MIIM0_RES_START		0x7107009c
 #define VSC7512_MIIM1_RES_START		0x710700c0
@@ -84,21 +83,21 @@
 #define VSC7512_GCB_RST_SLEEP_US	100
 #define VSC7512_GCB_RST_TIMEOUT_US	100000
 
-static int ocelot_gcb_chip_rst_status(struct ocelot_ddata *ddata)
-{
-	int val, err;
-
-	err = regmap_read(ddata->gcb_regmap, REG_GCB_SOFT_RST, &val);
-	if (err)
-		return err;
-
-	return val;
-}
-
 int ocelot_chip_reset(struct device *dev)
 {
 	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
-	int ret, val;
+	unsigned int reg, val;
+	u32 mask;
+	int ret;
+
+	switch (ddata->chip) {
+	case OCELOT_CHIP_VSC7512:
+		reg = VSC7512_GCB_SOFT_RST;
+		mask = VSC7512_SOFT_CHIP_RST;
+		break;
+	default:
+		return -EINVAL;
+	}
 
 	/*
 	 * Reset the entire chip here to put it into a completely known state.
@@ -106,12 +105,13 @@ int ocelot_chip_reset(struct device *dev)
 	 * self-clears, so one write is all that is needed and wait for it to
 	 * clear.
 	 */
-	ret = regmap_write(ddata->gcb_regmap, REG_GCB_SOFT_RST, BIT_SOFT_CHIP_RST);
+	ret = regmap_write(ddata->gcb_regmap, reg, mask);
 	if (ret)
 		return ret;
 
-	return readx_poll_timeout(ocelot_gcb_chip_rst_status, ddata, val, !val,
-				  VSC7512_GCB_RST_SLEEP_US, VSC7512_GCB_RST_TIMEOUT_US);
+	return regmap_read_poll_timeout(ddata->gcb_regmap, reg, val, !val,
+					VSC7512_GCB_RST_SLEEP_US,
+					VSC7512_GCB_RST_TIMEOUT_US);
 }
 EXPORT_SYMBOL_NS(ocelot_chip_reset, "MFD_OCELOT");
 
@@ -194,14 +194,23 @@ static void ocelot_core_try_add_regmaps(struct device *dev,
 
 int ocelot_core_init(struct device *dev)
 {
-	int i, ndevs;
+	struct ocelot_ddata *ddata = dev_get_drvdata(dev);
+	const struct mfd_cell *devs;
+	int ndevs;
 
-	ndevs = ARRAY_SIZE(vsc7512_devs);
+	switch (ddata->chip) {
+	case OCELOT_CHIP_VSC7512:
+		devs = vsc7512_devs;
+		ndevs = ARRAY_SIZE(vsc7512_devs);
+		break;
+	default:
+		return -EINVAL;
+	}
 
-	for (i = 0; i < ndevs; i++)
-		ocelot_core_try_add_regmaps(dev, &vsc7512_devs[i]);
+	for (int i = 0; i < ndevs; i++)
+		ocelot_core_try_add_regmaps(dev, &devs[i]);
 
-	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, vsc7512_devs, ndevs, NULL, 0, NULL);
+	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, devs, ndevs, NULL, 0, NULL);
 }
 EXPORT_SYMBOL_NS(ocelot_core_init, "MFD_OCELOT");
 
