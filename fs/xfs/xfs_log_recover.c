@@ -518,11 +518,8 @@ xlog_find_head(
 
 		/* Is the whole lot zeroed? */
 		if (!first_blk) {
-			/* Linux XFS shouldn't generate totally zeroed logs -
-			 * mkfs etc write a dummy unmount record to a fresh
-			 * log so we can store the uuid in there
-			 */
-			xfs_warn(log->l_mp, "totally zeroed log");
+			xfs_warn(log->l_mp, "totally zeroed log is corrupt");
+			return -EFSCORRUPTED;
 		}
 
 		return 0;
