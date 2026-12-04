@@ -344,8 +344,12 @@ static int __init rds_rdma_init(void)
 		goto out;
 
 	ret = rds_rdma_listen_init();
-	if (ret)
+	if (ret) {
 		rds_ib_exit();
+		goto out;
+	}
+
+	rds_trans_register(&rds_ib_transport);
 out:
 	return ret;
 }
@@ -355,6 +359,7 @@ static void __exit rds_rdma_exit(void)
 {
 	/* stop listening first to ensure no new connections are attempted */
 	rds_rdma_listen_stop();
+	rds_trans_unregister(&rds_ib_transport);
 	rds_ib_exit();
 }
 module_exit(rds_rdma_exit);

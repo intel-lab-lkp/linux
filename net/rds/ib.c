@@ -541,7 +541,6 @@ void rds_ib_exit(void)
 	rds_ib_destroy_nodev_conns();
 	rds_ib_sysctl_exit();
 	rds_ib_recv_exit();
-	rds_trans_unregister(&rds_ib_transport);
 	rds_ib_mr_exit();
 }
 
@@ -604,8 +603,6 @@ int rds_ib_init(void)
 	ret = rds_ib_recv_init();
 	if (ret)
 		goto out_sysctl;
-
-	rds_trans_register(&rds_ib_transport);
 
 	rds_info_register_func(RDS_INFO_IB_CONNECTIONS, rds_ib_ic_info);
 #if IS_ENABLED(CONFIG_IPV6)
