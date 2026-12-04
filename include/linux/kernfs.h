@@ -18,6 +18,7 @@
 #include <linux/uidgid.h>
 #include <linux/wait.h>
 #include <linux/rwsem.h>
+#include <linux/seqlock_types.h>
 #include <linux/cache.h>
 
 struct file;
@@ -160,7 +161,13 @@ enum kernfs_root_flag {
 
 /* type-specific structures for kernfs_node union members */
 struct kernfs_elem_dir {
-	unsigned long		subdirs;
+	unsigned int		subdirs;
+	/*
+	 * Changes to @children are made with kernfs_rwsem held for writing
+	 * and inside a write section of @seq, so that readers without the
+	 * lock can walk @children under RCU and retry if it changed.
+	 */
+	seqcount_t		seq;
 	/* children rbtree starts here and goes through kn->rb */
 	struct rb_root		children;
 

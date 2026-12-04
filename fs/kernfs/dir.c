@@ -348,12 +348,14 @@ static unsigned int kernfs_name_hash(const char *name,
 static int kernfs_name_compare(unsigned int hash, const char *name,
 			       const struct ns_common *ns, const struct kernfs_node *kn)
 {
+	/* readers without kernfs_rwsem can race with a rename */
+	unsigned int kn_hash = READ_ONCE(kn->hash);
 	u64 ns_id = kernfs_ns_id(ns);
-	u64 kn_ns_id = kernfs_ns_id(kn->ns);
+	u64 kn_ns_id = kernfs_ns_id(READ_ONCE(kn->ns));
 
-	if (hash < kn->hash)
+	if (hash < kn_hash)
 		return -1;
-	if (hash > kn->hash)
+	if (hash > kn_hash)
 		return 1;
 	if (ns_id < kn_ns_id)
 		return -1;
@@ -408,13 +410,15 @@ static int kernfs_link_sibling(struct kernfs_node *kn)
 	}
 
 	/* add new node and rebalance the tree */
-	rb_link_node(&kn->rb, parent, node);
+	kernfs_dir_write_begin(kn_parent);
+	rb_link_node_rcu(&kn->rb, parent, node);
 	rb_insert_color(&kn->rb, &kn_parent->dir.children);
 
 	/* successfully added, account subdir number */
 	if (kernfs_type(kn) == KERNFS_DIR)
 		WRITE_ONCE(kn_parent->dir.subdirs, kn_parent->dir.subdirs + 1);
 	kernfs_inc_rev(kn_parent);
+	kernfs_dir_write_end(kn_parent);
 
 	return 0;
 }
@@ -442,12 +446,14 @@ static bool kernfs_unlink_sibling(struct kernfs_node *kn)
 		return false;
 
 	kn_parent = kernfs_parent(kn);
+	kernfs_dir_write_begin(kn_parent);
 	if (kernfs_type(kn) == KERNFS_DIR)
 		WRITE_ONCE(kn_parent->dir.subdirs, kn_parent->dir.subdirs - 1);
 	kernfs_inc_rev(kn_parent);
 
 	rb_erase(&kn->rb, &kn_parent->dir.children);
 	RB_CLEAR_NODE(&kn->rb);
+	kernfs_dir_write_end(kn_parent);
 	return true;
 }
 
@@ -1056,7 +1062,7 @@ struct kernfs_root *kernfs_create_root(struct kernfs_syscall_ops *scops,
 	}
 
 	kn->priv = priv;
-	kn->dir.root = root;
+	kernfs_init_dir(kn, root);
 
 	root->syscall_ops = scops;
 	root->flags = flags;
@@ -1125,7 +1131,7 @@ struct kernfs_node *kernfs_create_dir_ns(struct kernfs_node *parent,
 	if (!kn)
 		return ERR_PTR(-ENOMEM);
 
-	kn->dir.root = parent->dir.root;
+	kernfs_init_dir(kn, parent->dir.root);
 	kn->ns = ns;
 	kn->priv = priv;
 
@@ -1158,7 +1164,7 @@ struct kernfs_node *kernfs_create_empty_dir(struct kernfs_node *parent,
 		return ERR_PTR(-ENOMEM);
 
 	kn->flags |= KERNFS_EMPTY_DIR;
-	kn->dir.root = parent->dir.root;
+	kernfs_init_dir(kn, parent->dir.root);
 	kn->ns = NULL;
 	kn->priv = NULL;
 
@@ -1936,7 +1942,7 @@ int kernfs_rename_ns(struct kernfs_node *kn, struct kernfs_node *new_parent,
 	if (reparent)
 		kernfs_put(old_parent);
 
-	kn->hash = kernfs_name_hash(new_name ?: old_name, kn->ns);
+	WRITE_ONCE(kn->hash, kernfs_name_hash(new_name ?: old_name, kn->ns));
 	kernfs_link_sibling(kn);
 
 	if (new_name && !is_kernel_rodata((unsigned long)old_name))

@@ -17,6 +17,7 @@
 #include <linux/xattr.h>
 
 #include <linux/kernfs.h>
+#include <linux/seqlock.h>
 #include <linux/fs_context.h>
 
 struct kernfs_iattrs {
@@ -168,6 +169,32 @@ static inline bool kernfs_dir_changed(struct kernfs_node *parent,
 				      struct dentry *dentry)
 {
 	return READ_ONCE(parent->dir.rev) != READ_ONCE(dentry->d_time);
+}
+
+static inline void kernfs_init_dir(struct kernfs_node *kn,
+				   struct kernfs_root *root)
+{
+	kn->dir.root = root;
+	seqcount_init(&kn->dir.seq);
+}
+
+/*
+ * Bracket a change to @dir's children, so that readers walking them without
+ * kernfs_rwsem retry.  kernfs_rwsem serializes the writers.  The section
+ * must not be preempted, or those readers would spin until the writer runs
+ * again.
+ */
+static inline void kernfs_dir_write_begin(struct kernfs_node *dir)
+{
+	lockdep_assert_held_write(&dir->dir.root->kernfs_rwsem);
+	preempt_disable();
+	write_seqcount_begin(&dir->dir.seq);
+}
+
+static inline void kernfs_dir_write_end(struct kernfs_node *dir)
+{
+	write_seqcount_end(&dir->dir.seq);
+	preempt_enable();
 }
 
 extern const struct super_operations kernfs_sops;
