@@ -10739,6 +10739,29 @@ static bool btrfs_data_dirty_folio(struct address_space *mapping,
 				    round_up(i_size_read(&inode->vfs_inode),
 					     fs_info->sectorsize));
 
+	/*
+	 * The folio may have lost its private while it stayed in the page
+	 * cache, e.g. btrfs_release_folio() from a partial invalidation or
+	 * from a failed large folio split, while it was pinned by GUP.  When
+	 * the pin is released, the folio is dirtied through here, so
+	 * re-attach the private, as every dirty folio is expected to have it.
+	 *
+	 * Like iomap_dirty_folio(), use __GFP_NOFAIL.  A folio can only lose
+	 * its private while it is clean, and a clean folio has no writable
+	 * PTEs, so we are never called here for such a folio from the atomic
+	 * callers that hold the PTE lock.
+	 *
+	 * The folio was only released, not invalidated, so it can still be
+	 * uptodate.  The new folio state starts with an empty uptodate
+	 * bitmap, so sync it with the folio flag.
+	 */
+	if (unlikely(!folio_test_private(folio))) {
+		set_folio_extent_mapped_gfp(folio, GFP_NOFS | __GFP_NOFAIL);
+		if (folio_test_uptodate(folio))
+			btrfs_folio_set_uptodate(fs_info, folio, page_start,
+						 folio_size(folio));
+	}
+
 	if (range_end > page_start)
 		btrfs_folio_set_fixup_dirty(fs_info, folio, page_start,
 					    range_end - page_start);
