@@ -207,7 +207,8 @@ static int vmw_gb_context_init(struct vmw_private *dev_priv,
 	uctx->cbs = vmw_binding_state_alloc(dev_priv);
 	if (IS_ERR(uctx->cbs)) {
 		ret = PTR_ERR(uctx->cbs);
-		goto out_err;
+		uctx->cbs = NULL;
+		goto out_man;
 	}
 
 	spin_lock_init(&uctx->cotable_lock);
@@ -220,6 +221,7 @@ static int vmw_gb_context_init(struct vmw_private *dev_priv,
 							      &uctx->res, i);
 			if (IS_ERR(uctx->cotables[i])) {
 				ret = PTR_ERR(uctx->cotables[i]);
+				uctx->cotables[i] = NULL;
 				goto out_cotables;
 			}
 		}
@@ -230,6 +232,8 @@ static int vmw_gb_context_init(struct vmw_private *dev_priv,
 
 out_cotables:
 	vmw_context_cotables_unref(dev_priv, uctx);
+out_man:
+	vmw_cmdbuf_res_man_destroy(uctx->man);
 out_err:
 	if (res_free)
 		res_free(res);
