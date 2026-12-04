@@ -1338,6 +1338,10 @@ int klp_module_coming(struct module *mod)
 		}
 	}
 
+	/* The transition patch may now patch functions in this module. */
+	if (klp_transition_patch)
+		klp_update_stack_ranges();
+
 	mutex_unlock(&klp_mutex);
 
 	return 0;
@@ -1352,6 +1356,8 @@ err:
 	mod->klp_alive = false;
 	obj->mod = NULL;
 	klp_cleanup_module_patches_limited(mod, patch);
+	if (klp_transition_patch)
+		klp_update_stack_ranges();
 	mutex_unlock(&klp_mutex);
 
 	return ret;
@@ -1372,6 +1378,10 @@ void klp_module_going(struct module *mod)
 	mod->klp_alive = false;
 
 	klp_cleanup_module_patches_limited(mod, NULL);
+
+	/* Drop this module's functions from the transition range table. */
+	if (klp_transition_patch)
+		klp_update_stack_ranges();
 
 	mutex_unlock(&klp_mutex);
 }
