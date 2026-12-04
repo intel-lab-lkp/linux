@@ -94,6 +94,40 @@ typedef int (*pmu_metric_iter_fn)(const struct pmu_metric *pm,
 typedef int (*pmu_metrics_table_iter_t)(const struct pmu_metrics_table *table,
 					void *data);
 
+/**
+ * typedef pmu_events_map_iter_fn - Callback for compiled-in CPU model map entries.
+ * @arch: Architecture name (e.g. "x86", "arm64", "common").
+ * @cpuid: CPUID match pattern from mapfile.csv.
+ * @model: Relative model path (e.g. "skylake", "arm/neoverse-n2-v2").
+ * @events_table: Compiled-in events table for this model (may be NULL).
+ * @metrics_table: Compiled-in metrics table for this model (may be NULL).
+ * @data: Opaque caller context pointer.
+ *
+ * Return: 0 to continue iteration, or non-zero to stop early.
+ */
+typedef int (*pmu_events_map_iter_fn)(const char *arch,
+				      const char *cpuid,
+				      const char *model,
+				      const struct pmu_events_table *events_table,
+				      const struct pmu_metrics_table *metrics_table,
+				      void *data);
+
+/**
+ * typedef pmu_sys_events_iter_fn - Callback for compiled-in system PMU tables.
+ * @arch: Architecture name (e.g. "arm64").
+ * @model: Relative system PMU model path (e.g. "hisilicon/hip09/sys").
+ * @events_table: Compiled-in system PMU events table (may be NULL).
+ * @metrics_table: Compiled-in system PMU metrics table (may be NULL).
+ * @data: Opaque caller context pointer.
+ *
+ * Return: 0 to continue iteration, or non-zero to stop early.
+ */
+typedef int (*pmu_sys_events_iter_fn)(const char *arch,
+				      const char *model,
+				      const struct pmu_events_table *events_table,
+				      const struct pmu_metrics_table *metrics_table,
+				      void *data);
+
 int pmu_events_table__for_each_event(const struct pmu_events_table *table,
 				    struct perf_pmu *pmu,
 				    pmu_event_iter_fn fn,
@@ -159,6 +193,23 @@ const struct pmu_events_table *find_sys_events_table(const char *name);
 const struct pmu_metrics_table *find_sys_metrics_table(const char *name);
 int pmu_for_each_sys_event(pmu_event_iter_fn fn, void *data);
 int pmu_for_each_sys_metric(pmu_metric_iter_fn fn, void *data);
+/**
+ * pmu_events_map__for_each - Iterate all compiled-in CPU model map entries.
+ * @fn: Callback invoked for each entry in pmu_events_map[].
+ * @data: Opaque caller context passed to @fn.
+ *
+ * Return: 0 on completion, or the first non-zero return value from @fn.
+ */
+int pmu_events_map__for_each(pmu_events_map_iter_fn fn, void *data);
+
+/**
+ * pmu_sys_events__for_each - Iterate all compiled-in system PMU table entries.
+ * @fn: Callback invoked for each entry in pmu_sys_event_tables[].
+ * @data: Opaque caller context passed to @fn.
+ *
+ * Return: 0 on completion, or the first non-zero return value from @fn.
+ */
+int pmu_sys_events__for_each(pmu_sys_events_iter_fn fn, void *data);
 
 const char *describe_metricgroup(const char *group);
 
