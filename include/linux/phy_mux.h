@@ -11,6 +11,14 @@ struct net_device;
 struct phy_mux;
 struct phy_mux_port;
 
+/**
+ * struct phy_mux_port_ops - ops for the multiplexed mii ports of the mux
+ * @deselect: Disconnect the port from the MII
+ */
+struct phy_mux_port_ops {
+	void (*deselect)(struct phy_mux_port *port);
+};
+
 enum phy_mux_port_type {
 	PHY_MUX_PORT_PHY,
 };
@@ -23,8 +31,10 @@ enum phy_mux_port_type {
  * @phydev: For PHY_MUX_PORT_PHY, the PHY device behind the port, while the
  *	    mux is attached
  * @fwnode: For PHY_MUX_PORT_PHY, the firmware node of that PHY
+ * @ops: How to drive that port
  * @interface: The MII mode the link runs in when this port is selected
  * @attached: For PHY_MUX_PORT_PHY, the PHY is attached to the mux's netdev
+ * @selected: The port currently drives the MII
  */
 struct phy_mux_port {
 	u32 id;
@@ -33,20 +43,29 @@ struct phy_mux_port {
 	struct phy_device *phydev;
 	struct fwnode_handle *fwnode;
 
+	const struct phy_mux_port_ops *ops;
 	phy_interface_t interface;
 
 	bool attached;
+	bool selected;
 };
 
 /**
  * struct phy_mux_parent_ops - Ops for the device providing the single MII
  *				that's multiplexed, usually the MAC
  * @attach: The mux is attached to the parent.
+ * @select: A port was selected, the parent must now use it (e.g. connect
+ *	    to its PHY)
+ * @deselect: The port is no longer in use
  * @detach: The mux is going away, the parent must detach from it. Called with
  *	    rtnl held.
  */
 struct phy_mux_parent_ops {
 	void (*attach)(struct phy_mux *mux, void *priv);
+	int (*select)(struct phy_mux *mux, struct phy_mux_port *port,
+		      void *priv);
+	void (*deselect)(struct phy_mux *mux, struct phy_mux_port *port,
+			 void *priv);
 	void (*detach)(struct phy_mux *mux, void *priv);
 };
 
@@ -63,6 +82,8 @@ int fwnode_phy_mux_attach(const struct fwnode_handle *fwnode,
 			  struct net_device *dev, u32 phy_flags,
 			  const struct phy_mux_parent_ops *pops, void *priv);
 void phy_mux_detach(struct phy_mux *mux);
+void phy_mux_start(struct phy_mux *mux);
+void phy_mux_stop(struct phy_mux *mux);
 
 #else
 
@@ -75,6 +96,14 @@ fwnode_phy_mux_attach(const struct fwnode_handle *fwnode,
 }
 
 static inline void phy_mux_detach(struct phy_mux *mux)
+{
+}
+
+static inline void phy_mux_start(struct phy_mux *mux)
+{
+}
+
+static inline void phy_mux_stop(struct phy_mux *mux)
 {
 }
 

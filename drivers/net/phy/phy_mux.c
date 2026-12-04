@@ -14,6 +14,11 @@
 static LIST_HEAD(phy_muxes);
 static DEFINE_MUTEX(phy_mux_mutex);
 
+enum phy_mux_state {
+	PHY_MUX_STOPPED,
+	PHY_MUX_STARTED,
+};
+
 struct phy_mux {
 	struct list_head node;
 	struct device *dev;
@@ -26,11 +31,96 @@ struct phy_mux {
 	struct xarray ports;
 	int n_ports;
 	int max_n_ports;
+
+	struct phy_mux_port *current_port;
+	enum phy_mux_state state;
 };
+
+static void phy_mux_port_deselect(struct phy_mux_port *port)
+{
+	if (port->ops && port->ops->deselect)
+		port->ops->deselect(port);
+}
 
 static void phy_mux_phy_link_change(struct phy_device *phydev, bool up)
 {
 }
+
+static void phy_mux_port_set_parent_phy(struct phy_mux *mux,
+					struct phy_mux_port *port, bool used)
+{
+	if (port->type != PHY_MUX_PORT_PHY)
+		return;
+
+	if (!used)
+		port->phydev->phy_link_change = phy_mux_phy_link_change;
+
+	if (mux->netdev)
+		mux->netdev->phydev = used ? port->phydev : NULL;
+}
+
+static void __phy_mux_deselect_port(struct phy_mux *mux,
+				    struct phy_mux_port *port)
+{
+	if (mux->pops && mux->pops->deselect) {
+		mux->pops->deselect(mux, port, mux->parent_priv);
+		phy_mux_port_set_parent_phy(mux, port, false);
+	}
+
+	phy_mux_port_deselect(port);
+
+	port->selected = false;
+}
+
+static int __phy_mux_select_port(struct phy_mux *mux,
+				 struct phy_mux_port *port)
+{
+	int ret;
+
+	if (mux->pops && mux->pops->select) {
+		ret = mux->pops->select(mux, port, mux->parent_priv);
+		phy_mux_port_set_parent_phy(mux, port, !ret);
+		if (ret)
+			return ret;
+	}
+
+	port->selected = true;
+
+	return 0;
+}
+
+static int phy_mux_select(struct phy_mux *mux, struct phy_mux_port *port)
+{
+	int ret;
+
+	if (mux->current_port == port)
+		return 0;
+
+	if (mux->current_port) {
+		__phy_mux_deselect_port(mux, mux->current_port);
+		mux->current_port = NULL;
+	}
+
+	if (!port)
+		return 0;
+
+	ret = __phy_mux_select_port(mux, port);
+	if (ret)
+		return ret;
+
+	mux->current_port = port;
+
+	return 0;
+}
+
+static void phy_mux_phy_power_down(struct phy_mux_port *port)
+{
+	phy_suspend(port->phydev);
+}
+
+static const struct phy_mux_port_ops phy_mux_phy_power_ops = {
+	.deselect = phy_mux_phy_power_down,
+};
 
 static int phy_mux_port_bind_phy(struct phy_mux_port *mux_port)
 {
@@ -129,6 +219,9 @@ static int phy_mux_attach(struct phy_mux *mux, struct net_device *dev,
 	if (has_phys)
 		dev->phydev = NULL;
 
+	xa_for_each(&mux->ports, id, port)
+		phy_mux_port_deselect(port);
+
 	if (dev->dev.parent)
 		mux->devlink = device_link_add(dev->dev.parent, mux->dev,
 					       DL_FLAG_STATELESS);
@@ -188,13 +281,15 @@ EXPORT_SYMBOL_GPL(fwnode_phy_mux_attach);
  * phy_mux_detach() - Detach the mux from its parent
  * @mux: The mux
  *
- * The PHYs behind the mux are detached.
+ * The mux is stopped and its PHYs are detached. Caller must hold rtnl when
+ * the mux was started.
  */
 void phy_mux_detach(struct phy_mux *mux)
 {
 	if (!mux->netdev)
 		return;
 
+	phy_mux_stop(mux);
 	phy_mux_detach_phys(mux);
 
 	if (mux->devlink) {
@@ -207,6 +302,41 @@ void phy_mux_detach(struct phy_mux *mux)
 	mux->netdev = NULL;
 }
 EXPORT_SYMBOL_GPL(phy_mux_detach);
+
+/**
+ * phy_mux_start() - Start selecting ports
+ * @mux: The mux, attached
+ *
+ * To be called when the parent is ready to use the PHY of the selected
+ * port, typically when the interface is brought up. Caller must hold rtnl.
+ */
+void phy_mux_start(struct phy_mux *mux)
+{
+	struct phy_mux_port *port;
+	unsigned long id = 0;
+
+	mux->state = PHY_MUX_STARTED;
+
+	port = xa_find(&mux->ports, &id, ULONG_MAX, XA_PRESENT);
+	phy_mux_select(mux, port);
+}
+EXPORT_SYMBOL_GPL(phy_mux_start);
+
+/**
+ * phy_mux_stop() - Deselect the port in use and stop selecting ports
+ * @mux: The mux
+ *
+ * Does nothing when the mux isn't started. Caller must hold rtnl otherwise.
+ */
+void phy_mux_stop(struct phy_mux *mux)
+{
+	if (mux->state < PHY_MUX_STARTED)
+		return;
+
+	mux->state = PHY_MUX_STOPPED;
+	phy_mux_select(mux, NULL);
+}
+EXPORT_SYMBOL_GPL(phy_mux_stop);
 
 /**
  * phy_mux_alloc() - Allocate a mux
@@ -305,6 +435,7 @@ int phy_mux_fwnode_add_ports(struct phy_mux *mux,
 		port->type = PHY_MUX_PORT_PHY;
 		port->fwnode = phy_fwnode;
 		port->mux = mux;
+		port->ops = &phy_mux_phy_power_ops;
 
 		ret = fwnode_get_phy_mode(child);
 		if (ret < 0) {
@@ -357,6 +488,7 @@ void phy_mux_unregister(struct phy_mux *mux)
 	rtnl_lock();
 	if (mux->netdev && mux->pops && mux->pops->detach)
 		mux->pops->detach(mux, mux->parent_priv);
+	phy_mux_stop(mux);
 	rtnl_unlock();
 }
 EXPORT_SYMBOL_GPL(phy_mux_unregister);
