@@ -40,7 +40,6 @@
  * needing to derive per-file keys.  So instead we use two blocks, or 32 bytes.
  */
 #define TWEAK_SIZE		32
-#define XCHACHA_NONCE_SIZE	24
 
 struct adiantum_tfm_ctx {
 	struct aes_key aes;
@@ -74,24 +73,6 @@ struct nhpoly1305_ctx {
 	__le64 nh_hash[NH_NUM_PASSES];
 };
 
-/* Initialize @state for XChaCha, starting at stream position 0. */
-static void adiantum_xchacha_init(struct chacha_state *state,
-				  const u32 key[CHACHA_KEY_WORDS], int nrounds,
-				  const u8 nonce[XCHACHA_NONCE_SIZE])
-{
-	u32 subkey[HCHACHA_OUT_WORDS];
-	u8 real_iv[CHACHA_IV_SIZE] = {};
-
-	chacha_init(state, key, nonce);
-	hchacha_block(state, subkey, nrounds);
-
-	memcpy(&real_iv[8], nonce + 16, 8);
-
-	chacha_init(state, subkey, real_iv);
-
-	memzero_explicit(subkey, sizeof(subkey));
-}
-
 /*
  * Given the XChaCha stream key K_S, derive the block cipher key K_E and the
  * hash key K_H as follows:
@@ -118,7 +99,7 @@ static int adiantum_setkey(struct crypto_skcipher *tfm,
 
 	/* Derive the subkeys */
 	memset(tctx->derived_keys, 0, sizeof(tctx->derived_keys));
-	adiantum_xchacha_init(&state, tctx->stream_key, nrounds, nonce);
+	xchacha_init(&state, tctx->stream_key, nonce, nrounds);
 	chacha_crypt(&state, tctx->derived_keys, tctx->derived_keys,
 		     sizeof(tctx->derived_keys), nrounds);
 	chacha_zeroize_state(&state);
@@ -488,8 +469,8 @@ static int adiantum_crypt(struct skcipher_request *req, bool enc)
 		if (round_up(stream_len, CHACHA_BLOCK_SIZE) <= req->cryptlen)
 			stream_len = round_up(stream_len, CHACHA_BLOCK_SIZE);
 
-		adiantum_xchacha_init(&state, tctx->stream_key, tctx->nrounds,
-				      rbuf.bytes);
+		xchacha_init(&state, tctx->stream_key, rbuf.bytes,
+			     tctx->nrounds);
 		adiantum_stream_xor(&state, tctx->nrounds, src, dst,
 				    stream_len);
 		chacha_zeroize_state(&state);
