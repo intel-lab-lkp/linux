@@ -1255,6 +1255,8 @@ static void tlmi_attr_setting_release(struct kobject *kobj)
 {
 	struct tlmi_attr_setting *setting = to_tlmi_attr_setting(kobj);
 
+	kfree(setting->name);
+	kfree(setting->display_name);
 	kfree(setting->possible_values);
 	kfree(setting);
 }
@@ -1525,6 +1527,8 @@ static int tlmi_sysfs_init(void)
 		/* check for duplicate or reserved values */
 		if (tlmi_validate_setting_name(tlmi_priv.attribute_kset,
 					       tlmi_priv.setting[i]->display_name) < 0) {
+			kfree(tlmi_priv.setting[i]->name);
+			kfree(tlmi_priv.setting[i]->display_name);
 			kfree(tlmi_priv.setting[i]->possible_values);
 			kfree(tlmi_priv.setting[i]);
 			tlmi_priv.setting[i] = NULL;
@@ -1686,10 +1690,24 @@ static int tlmi_analyze(struct wmi_device *wdev)
 		setting->wdev = wdev;
 		setting->index = i;
 
-		strscpy(setting->name, item);
+		setting->name = kstrdup(item, GFP_KERNEL);
+		if (!setting->name) {
+			ret = -ENOMEM;
+			kfree(item);
+			kfree(setting);
+			goto fail_clear_attr;
+		}
+
 		/* It is not allowed to have '/' for file name. Convert it into '\'. */
 		strreplace(item, '/', '\\');
-		strscpy(setting->display_name, item);
+		setting->display_name = kstrdup(item, GFP_KERNEL);
+		if (!setting->display_name) {
+			ret = -ENOMEM;
+			kfree(item);
+			kfree(setting->name);
+			kfree(setting);
+			goto fail_clear_attr;
+		}
 
 		/* If BIOS selections supported, load those */
 		if (tlmi_priv.can_get_bios_selections) {
@@ -1815,6 +1833,8 @@ static int tlmi_analyze(struct wmi_device *wdev)
 fail_clear_attr:
 	for (i = 0; i < TLMI_SETTINGS_COUNT; ++i) {
 		if (tlmi_priv.setting[i]) {
+			kfree(tlmi_priv.setting[i]->name);
+			kfree(tlmi_priv.setting[i]->display_name);
 			kfree(tlmi_priv.setting[i]->possible_values);
 			kfree(tlmi_priv.setting[i]);
 		}
