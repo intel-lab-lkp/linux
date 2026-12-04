@@ -2245,6 +2245,9 @@ empty_sendtargets:
 	return iscsit_execute_cmd(cmd, 0);
 
 reject:
+	if (hdr->ttt == cpu_to_be32(0xffffffff))
+		return iscsit_add_reject_cmd(cmd, ISCSI_REASON_PROTOCOL_ERROR,
+					     (unsigned char *)hdr);
 	return iscsit_reject_cmd(cmd, ISCSI_REASON_PROTOCOL_ERROR,
 				 (unsigned char *)hdr);
 }
