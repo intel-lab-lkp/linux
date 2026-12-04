@@ -2529,6 +2529,102 @@ void tdx_free_control_page(struct page *page)
 }
 EXPORT_SYMBOL_FOR_KVM(tdx_free_control_page);
 
+static u64 tdx_quote_get(struct tdx_td *td, u16 session_id,
+			 struct page *report_page, u64 report_size,
+			 u64 *quote_hpa_list, u64 quote_buf_size,
+			 u64 *quote_size)
+{
+	struct tdx_module_args args = {
+		.rcx = tdx_tdr_pa(td),
+		/* RDX[63:32] == 0 means the TDX module picks the quote type. */
+		.rdx = session_id,
+		.r8 = page_to_phys(report_page),
+		.r9 = report_size,
+		.r10 = __pa(quote_hpa_list),
+		.r11 = quote_buf_size,
+	};
+	u64 r;
+
+	do {
+		r = seamcall_ret(TDH_QUOTE_GET, &args);
+	} while (r == TDX_INTERRUPTED_RESUMABLE);
+
+	*quote_size = args.rcx;
+
+	return r;
+}
+
+#define HPAS_PER_NODE			(PAGE_SIZE / sizeof(u64))
+
+/*
+ * Convert a local report to a remotely verifiable quote. The caller
+ * allocates a free session ID.
+ *
+ * Returns 0 on success, -ENOMEM on allocation failure, or -EIO if the
+ * SEAMCALL fails, with the TDX module's error code in seamcall_err.
+ */
+int tdx_quote_generate(struct tdx_td *td, u16 session_id,
+		       struct page *report_page, u64 report_size,
+		       struct page **quote_pages, u64 quote_buf_size,
+		       u64 *quote_size, u64 *seamcall_err)
+{
+	int num_quote_pages, num_nodes, ret = 0;
+	u64 *node_head, *node_entry;
+	u64 r;
+
+	/*
+	 * Pass the quote buffer to the TDX module as an HPA linked list. Each
+	 * node holds 4KB page HPAs and the last entry points to the next node.
+	 */
+	node_head = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!node_head)
+		return -ENOMEM;
+
+	node_entry = node_head;
+	num_quote_pages = PFN_UP(quote_buf_size);
+	num_nodes = 1;
+
+	/* Populate the linked list. Allocate new nodes as needed. */
+	for (int i = 0, pages = 0; pages < num_quote_pages;
+	     i = (i + 1) % HPAS_PER_NODE) {
+		if (i == HPAS_PER_NODE - 1) {
+			u64 *new_node = kmalloc(PAGE_SIZE, GFP_KERNEL);
+
+			if (!new_node) {
+				ret = -ENOMEM;
+				goto out_free_nodes;
+			}
+
+			/* Write the 'next' pointer. */
+			node_entry[i] = __pa(new_node);
+			node_entry = new_node;
+			num_nodes++;
+			continue;
+		}
+
+		node_entry[i] = page_to_phys(quote_pages[pages]);
+		pages++;
+	}
+
+	r = tdx_quote_get(td, session_id, report_page, report_size, node_head,
+			  quote_buf_size, quote_size);
+
+	*seamcall_err = r;
+
+	if (r != TDX_SUCCESS)
+		ret = -EIO;
+
+out_free_nodes:
+	for (int i = 0; i < num_nodes; i++) {
+		node_entry = node_head;
+		node_head = __va(node_head[HPAS_PER_NODE - 1]);
+		kfree(node_entry);
+	}
+
+	return ret;
+}
+EXPORT_SYMBOL_FOR_KVM(tdx_quote_generate);
+
 void tdx_sys_disable(void)
 {
 	struct tdx_module_args args = {};

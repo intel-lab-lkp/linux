@@ -202,6 +202,10 @@ u64 tdh_mem_page_remove(struct tdx_td *td, u64 gpa, enum pg_level level, u64 *ex
 u64 tdh_phymem_cache_wb(bool resume);
 u64 tdh_phymem_page_wbinvd_tdr(struct tdx_td *td);
 u64 tdh_phymem_page_wbinvd_hkid(u64 hkid, kvm_pfn_t pfn);
+int tdx_quote_generate(struct tdx_td *td, u16 session_id,
+		       struct page *report_page, u64 report_size,
+		       struct page **quote_pages, u64 quote_buf_size,
+		       u64 *quote_size, u64 *seamcall_err);
 #else
 static inline void tdx_init(void) { }
 static inline u32 tdx_get_nr_guest_keyids(void) { return 0; }
