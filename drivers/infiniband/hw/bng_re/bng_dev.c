@@ -19,6 +19,7 @@
 #include "bng_re_mpc_roce.h"
 #include "bng_xid.h"
 #include "bng_verbs.h"
+#include "bng_fp.h"
 
 MODULE_AUTHOR("Siva Reddy Kallam <siva.kallam@broadcom.com>");
 MODULE_DESCRIPTION(BNG_RE_DESC);
@@ -50,6 +51,14 @@ static const struct ib_device_ops bng_re_dev_ops = {
 	.reg_user_mr		= bng_re_reg_user_mr,
 	.reg_user_mr_dmabuf	= bng_re_reg_user_mr_dmabuf,
 	.dereg_mr		= bng_re_dereg_mr,
+	.create_cq		= bng_re_create_cq,
+	.create_user_cq		= bng_re_create_user_cq,
+	.resize_user_cq		= bng_re_resize_cq,
+	.req_notify_cq		= bng_re_req_notify_cq,
+	.pre_destroy_cq		= bng_re_pre_destroy_cq,
+	.destroy_cq		= bng_re_destroy_cq,
+	.poll_cq		= bng_re_poll_cq,
+	INIT_RDMA_OBJ_SIZE(ib_cq, bng_re_cq, ib_cq),
 	INIT_RDMA_OBJ_SIZE(ib_pd, bng_re_pd, ib_pd),
 	INIT_RDMA_OBJ_SIZE(ib_ucontext, bng_re_ucontext, ib_uctx),
 };
@@ -357,10 +366,15 @@ static void bng_re_dev_uninit(struct bng_re_dev *rdev)
 	/* Remove debugfs first: its handlers dereference MPC/XID state freed below */
 	bng_re_debugfs_rem_pdev(rdev);
 
+	if (rdev->bng_res.dpi_tbl.max)
+		bng_re_dealloc_dpi(&rdev->bng_res,
+				   &rdev->dpi_privileged);
+
 	bng_deinit_mpc(rdev);
 	bng_re_free_xid_tables(&rdev->bng_res);
 	bng_sp_cleanup_sgid_tbl(&rdev->bng_res.sgid_tbl);
 
+	bng_fp_free_nq_res(rdev);
 	if (test_and_clear_bit(BNG_RE_FLAG_TBLS_ALLOC_INITED, &rdev->flags))
 		bng_res_free_tbls(&rdev->bng_res);
 
@@ -512,6 +526,19 @@ static int bng_re_dev_init(struct bng_re_dev *rdev)
 	}
 	set_bit(BNG_RE_FLAG_TBLS_ALLOC_INITED, &rdev->flags);
 
+	/* Allocate FP NQ resources */
+	rc = bng_fp_alloc_nq_res(rdev);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to allocate NQ resources");
+		goto fp_nq_alloc_fail;
+	}
+
+	rc = bng_re_alloc_dpi(&rdev->bng_res,
+			      &rdev->dpi_privileged,
+			      rdev, BNG_RE_DPI_TYPE_KERNEL);
+	if (rc)
+		goto alloc_dpi_fail;
+
 	rc = bng_alloc_init_mpc(rdev);
 	if (rc) {
 		ibdev_err(&rdev->ibdev,
@@ -521,9 +548,15 @@ static int bng_re_dev_init(struct bng_re_dev *rdev)
 	bng_re_debugfs_add_mpc(rdev);
 	bng_re_debugfs_add_mpctune(rdev);
 	return 0;
+
 deinit_mpc:
+	bng_re_dealloc_dpi(&rdev->bng_res,
+			   &rdev->dpi_privileged);
 	bng_re_debugfs_rem_pdev(rdev);
 	bng_deinit_mpc(rdev);
+alloc_dpi_fail:
+	bng_fp_free_nq_res(rdev);
+fp_nq_alloc_fail:
 	if (test_and_clear_bit(BNG_RE_FLAG_TBLS_ALLOC_INITED, &rdev->flags))
 		bng_res_free_tbls(&rdev->bng_res);
 deinit_fw:

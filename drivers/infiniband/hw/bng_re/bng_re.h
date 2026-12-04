@@ -8,6 +8,10 @@
 #include "bnge_auxr.h"
 #include "bng_res.h"
 #include "bng_fw.h"
+#include "bng_sp.h"
+#include <linux/wait_bit.h>
+#include <linux/workqueue.h>
+#include <linux/xarray.h>
 #include <rdma/ib_verbs.h>
 
 #define BNG_RE_XID_AVOID_REUSE		false
@@ -224,12 +228,14 @@ struct bng_re_nq {
 	u16				ring_id;
 	int				msix_vec;
 	cpumask_t			mask;
-	struct tasklet_struct		nq_tasklet;
+	/* Services the NQ in softirq context, on system_bh_wq */
+	struct work_struct		nq_work;
 	bool				requested;
 	int				budget;
 	u32				load;
-
-	struct workqueue_struct		*cqn_wq;
+	/* CQ notification handle -> struct bng_sp_cq */
+	struct xarray			cq_xa;
+	u32				cq_xa_next;
 };
 
 struct bng_re_nq_record {
@@ -293,6 +299,7 @@ struct bng_re_dev {
 	struct bng_re_mpc_roce_creq_info mpc_roce_creq;
 	struct bng_mpc_ctx	*mpc;
 	struct bng_re_qpc_limit_info	qpc_limit_info;
+	struct bng_re_dpi		dpi_privileged;
 };
 
 #define to_bng_re_dev(ptr, member)	\

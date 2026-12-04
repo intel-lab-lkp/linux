@@ -21,6 +21,7 @@
 #include "bnge_auxr.h"
 #include "bng_re.h"
 #include "bng_verbs.h"
+#include "bng_fp.h"
 
 int bng_re_query_device(struct ib_device *ibdev,
 			struct ib_device_attr *ib_attr,
@@ -845,5 +846,484 @@ int bng_re_dereg_mr(struct ib_mr *ib_mr, struct ib_udata *udata)
 
 	kfree(mr);
 
+	return 0;
+}
+
+/* Returns NULL if the device has no fast path NQ to attach a CQ to. */
+static struct bng_re_nq *bng_re_get_nq(struct bng_re_dev *rdev)
+{
+	int min, indx;
+
+	if (rdev->nqr->num_msix <= BNG_RE_MAX_RSVD_IRQ)
+		return NULL;
+
+	mutex_lock(&rdev->nqr->load_lock);
+	for (indx = 0, min = 0; indx < (rdev->nqr->num_msix - BNG_RE_MAX_RSVD_IRQ);
+	     indx++) {
+		if (rdev->nqr->nq[min].load > rdev->nqr->nq[indx].load)
+			min = indx;
+	}
+	rdev->nqr->nq[min].load++;
+	mutex_unlock(&rdev->nqr->load_lock);
+
+	return &rdev->nqr->nq[min];
+}
+
+static void bng_re_put_nq(struct bng_re_dev *rdev, struct bng_re_nq *nq)
+{
+	mutex_lock(&rdev->nqr->load_lock);
+	nq->load--;
+	mutex_unlock(&rdev->nqr->load_lock);
+}
+
+/* Stop NQE delivery and drop the NQ load; only the first call does it */
+static void bng_re_cq_detach_nq(struct bng_re_cq *cq)
+{
+	if (!cq->sp_cq.cq_handle)
+		return;
+
+	bng_sp_cq_untrack(&cq->sp_cq);
+	bng_re_put_nq(cq->rdev, cq->sp_cq.nq);
+}
+
+static int bng_re_setup_sginfo(struct bng_re_dev *rdev,
+			       struct ib_umem *umem,
+			       struct bng_re_sg_info *sginfo)
+{
+	unsigned long page_size;
+
+	if (!umem)
+		return -EINVAL;
+
+	page_size = ib_umem_find_best_pgsz(umem, SZ_4K, 0);
+	if (!page_size || page_size != SZ_4K)
+		return -EINVAL;
+
+	sginfo->umem = umem;
+	sginfo->npages = ib_umem_num_dma_blocks(umem, page_size);
+	sginfo->pgsize = page_size;
+	sginfo->pgshft = __builtin_ctz(page_size);
+	return 0;
+}
+
+int bng_re_create_user_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
+			  struct uverbs_attr_bundle *attrs)
+{
+	struct bng_re_cq *cq = container_of(ibcq, struct bng_re_cq, ib_cq);
+	struct bng_re_dev *rdev = to_bng_re_dev(ibcq->device, ibdev);
+	struct ib_udata *udata = &attrs->driver_udata;
+	struct bng_re_ucontext *uctx =
+		rdma_udata_to_drv_context(udata, struct bng_re_ucontext, ib_uctx);
+	struct bng_re_dev_attr *dev_attr = rdev->dev_attr;
+	struct bng_re_cq_resp resp = {};
+	struct bng_re_cq_req req;
+	int rc, entries;
+
+	if (attr->flags)
+		return -EOPNOTSUPP;
+
+	/* Check for valid CQ entries */
+	if (attr->cqe > dev_attr->max_cq_wqes) {
+		ibdev_dbg(&rdev->ibdev,
+			  "Failed to create CQ, cqe:%d max_cq_wqes:%d",
+			  attr->cqe, dev_attr->max_cq_wqes);
+		return -EINVAL;
+	}
+
+	cq->rdev = rdev;
+	spin_lock_init(&cq->cq_lock);
+
+	entries = bng_re_init_depth(attr->cqe + 1, uctx);
+	/* Power-of-two rounding can exceed the device limit. */
+	if (entries > dev_attr->max_cq_wqes + 1)
+		entries = dev_attr->max_cq_wqes + 1;
+
+	rc = ib_copy_validate_udata_in(udata, req, cq_va);
+	if (rc)
+		return rc;
+
+	/* Honors the core CQ buffer attributes (VA/FD/UMEM) and falls back to
+	 * the VA passed in the driver udata.
+	 */
+	cq->umem = ib_umem_get_cq_buf_or_va(&rdev->ibdev, attrs, req.cq_va,
+					    entries * sizeof(struct cq_base),
+					    IB_ACCESS_LOCAL_WRITE);
+	if (IS_ERR(cq->umem))
+		return PTR_ERR(cq->umem);
+
+	rc = bng_re_setup_sginfo(rdev, cq->umem, &cq->sp_cq.sg_info);
+	if (rc)
+		goto free_umem;
+
+	cq->sp_cq.dpi = &uctx->dpi;
+	cq->sp_cq.max_wqe = entries;
+	cq->sp_cq.nq = bng_re_get_nq(rdev);
+	if (!cq->sp_cq.nq) {
+		ibdev_err(&rdev->ibdev, "Failed to create CQ, no NQ available");
+		rc = -ENODEV;
+		goto free_umem;
+	}
+	cq->sp_cq.cnq_hw_ring_id = cq->sp_cq.nq->ring_id;
+	rc = bng_sp_create_cq(&rdev->bng_res, &cq->sp_cq);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to create HW CQ");
+		bng_re_put_nq(rdev, cq->sp_cq.nq);
+		/* After a timeout FW may still DMA: keep the pages pinned */
+		if (bng_re_fw_may_own(&rdev->rcfw, rc))
+			return rc;
+		goto free_umem;
+	}
+
+	mutex_init(&cq->resize_lock);
+	cq->ib_cq.cqe = entries;
+
+	/*
+	 * CQ toggle page support (the comp_mask flag in the ABI and the
+	 * matching mmap of the toggle page) will be added in the next patch
+	 * series. Until then resp.comp_mask stays 0, so userspace will not
+	 * request the page.
+	 */
+	resp.cqid = cq->sp_cq.id;
+	resp.tail = cq->sp_cq.hwq.cons;
+	resp.phase = cq->sp_cq.period;
+	resp.rsvd = 0;
+	rc = ib_respond_udata(udata, resp);
+	if (rc) {
+		/* User-triggerable: a bad response buffer */
+		ibdev_dbg(&rdev->ibdev, "Failed to copy CQ udata");
+		goto destroy_cq;
+	}
+
+	return 0;
+
+destroy_cq:
+	mutex_destroy(&cq->resize_lock);
+	bng_re_cq_detach_nq(cq);
+	/* On failure FW may still DMA: keep the pages pinned */
+	if (bng_sp_destroy_cq(&rdev->bng_res, &cq->sp_cq))
+		return rc;
+free_umem:
+	ib_umem_release(cq->umem);
+	return rc;
+}
+
+int bng_re_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
+		     struct uverbs_attr_bundle *attrs)
+{
+	struct bng_re_cq *cq = container_of(ibcq, struct bng_re_cq, ib_cq);
+	struct bng_re_dev *rdev = to_bng_re_dev(ibcq->device, ibdev);
+	struct bng_re_dev_attr *dev_attr = rdev->dev_attr;
+	int rc, depth;
+
+	/*
+	 * The ib_wc translation in bng_re_poll_cq() is added in the next
+	 * patch series. Until then a kernel CQ can be created, armed and
+	 * destroyed, but polling it returns no completions. bng_re provides
+	 * no post_send/post_recv yet, so ib-core does not treat it as a
+	 * kernel verbs provider and no in-kernel ULP attaches to it.
+	 */
+	ibdev_warn_ratelimited(&rdev->ibdev,
+			"kernel CQ completions are not supported yet\n");
+
+	if (attr->flags) {
+		rc = -EOPNOTSUPP;
+		goto cq_fail;
+	}
+
+	/* Check for valid CQ entries */
+	if (attr->cqe > dev_attr->max_cq_wqes) {
+		ibdev_err(&rdev->ibdev,
+			  "Failed to create CQ, cqe:%d max_cq_wqes:%d",
+			  attr->cqe, dev_attr->max_cq_wqes);
+		rc = -EINVAL;
+		goto cq_fail;
+	}
+
+	cq->rdev = rdev;
+	spin_lock_init(&cq->cq_lock);
+
+	depth = attr->cqe + 1;
+	cq->sp_cq.sg_info.pgsize = SZ_4K;
+	cq->sp_cq.dpi = &rdev->dpi_privileged;
+	cq->sp_cq.max_wqe = depth;
+	cq->sp_cq.nq = bng_re_get_nq(rdev);
+	if (!cq->sp_cq.nq) {
+		ibdev_err(&rdev->ibdev, "Failed to create CQ, no NQ available");
+		rc = -ENODEV;
+		goto cq_fail;
+	}
+	cq->sp_cq.cnq_hw_ring_id = cq->sp_cq.nq->ring_id;
+
+	rc = bng_sp_create_cq(&rdev->bng_res, &cq->sp_cq);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to create HW CQ");
+		goto create_cq_fail;
+	}
+
+	mutex_init(&cq->resize_lock);
+	cq->ib_cq.cqe = depth;
+	return 0;
+
+create_cq_fail:
+	bng_re_put_nq(rdev, cq->sp_cq.nq);
+cq_fail:
+	return rc;
+}
+
+int bng_re_resize_cq(struct ib_cq *ibcq, unsigned int cqe, struct ib_udata *udata)
+{
+	struct bng_re_sg_info sg_info = {};
+	struct bng_re_ucontext *uctx = NULL;
+	struct bng_re_dpi *orig_dpi = NULL;
+	struct bng_re_dev_attr *dev_attr;
+	struct bng_re_resize_cq_req req;
+	struct bng_re_dev *rdev;
+	struct bng_re_cq *cq;
+	int rc, entries;
+
+	cq =  container_of(ibcq, struct bng_re_cq, ib_cq);
+	rdev = cq->rdev;
+	dev_attr = rdev->dev_attr;
+	if (!ibcq->uobject || !udata) {
+		ibdev_dbg(&rdev->ibdev, "Kernel CQ Resize not supported");
+		rc = -EOPNOTSUPP;
+		goto resize_fail;
+	}
+
+	rc = ib_copy_validate_udata_in(udata, req, cq_va);
+	if (rc)
+		goto resize_fail;
+
+	/* There is no driver response data */
+	rc = ib_respond_empty_udata(udata);
+	if (rc)
+		goto resize_fail;
+
+	/* All failures below are user-triggerable: log at debug level only */
+	mutex_lock(&cq->resize_lock);
+	if (cq->resize_umem) {
+		ibdev_dbg(&rdev->ibdev, "Resize CQ %#x failed - Busy",
+			  cq->sp_cq.id);
+		mutex_unlock(&cq->resize_lock);
+		rc = -EBUSY;
+		goto resize_fail;
+	}
+
+	/* Check the requested cq depth out of supported depth */
+	if (cqe < 1 || cqe > dev_attr->max_cq_wqes) {
+		ibdev_dbg(&rdev->ibdev, "Resize CQ %#x failed - out of range cqe %d",
+			  cq->sp_cq.id, cqe);
+		mutex_unlock(&cq->resize_lock);
+		rc = -EINVAL;
+		goto resize_fail;
+	}
+
+	uctx = rdma_udata_to_drv_context(udata, struct bng_re_ucontext, ib_uctx);
+	entries = bng_re_init_depth(cqe + 1, uctx);
+	if (entries > dev_attr->max_cq_wqes + 1)
+		entries = dev_attr->max_cq_wqes + 1;
+
+	/* Check to see if the new requested size can be handled by already
+	 * existing CQ
+	 */
+	if (entries == cq->ib_cq.cqe) {
+		ibdev_dbg(&rdev->ibdev, "CQ is already at size %d", cqe);
+		mutex_unlock(&cq->resize_lock);
+		return 0;
+	}
+
+	cq->resize_umem = ib_umem_get_va(&rdev->ibdev, req.cq_va,
+					 entries * sizeof(struct cq_base),
+					 IB_ACCESS_LOCAL_WRITE);
+	if (IS_ERR(cq->resize_umem)) {
+		rc = PTR_ERR(cq->resize_umem);
+		ibdev_dbg(&rdev->ibdev, "ib_umem_get_va failed! rc = %pe\n",
+			  cq->resize_umem);
+		cq->resize_umem = NULL;
+		goto udata_fail;
+	}
+
+	cq->resize_cqe = entries;
+	memcpy(&sg_info, &cq->sp_cq.sg_info, sizeof(sg_info));
+	orig_dpi = cq->sp_cq.dpi;
+
+	rc = bng_re_setup_sginfo(rdev, cq->resize_umem, &cq->sp_cq.sg_info);
+	if (rc)
+		goto udata_fail;
+	cq->sp_cq.dpi = &uctx->dpi;
+
+	rc = bng_sp_resize_cq(&rdev->bng_res, &cq->sp_cq, entries);
+	if (bng_re_fw_may_own(&rdev->rcfw, rc)) {
+		/*
+		 * FW may still switch rings: keep the new one pending until
+		 * destroy_cq frees it.
+		 */
+		ibdev_err_ratelimited(&rdev->ibdev, "Resize HW CQ %#x timed out",
+				      cq->sp_cq.id);
+		cq->resize_timedout = true;
+		memcpy(&cq->sp_cq.sg_info, &sg_info, sizeof(sg_info));
+		cq->sp_cq.dpi = orig_dpi;
+		mutex_unlock(&cq->resize_lock);
+		return rc;
+	}
+	if (rc) {
+		ibdev_err_ratelimited(&rdev->ibdev, "Resize HW CQ %#x failed!",
+				      cq->sp_cq.id);
+		goto udata_fail;
+	}
+
+	cq->ib_cq.cqe = cq->resize_cqe;
+	mutex_unlock(&cq->resize_lock);
+	return 0;
+
+udata_fail:
+	if (cq->resize_umem) {
+		ib_umem_release(cq->resize_umem);
+		cq->resize_umem = NULL;
+		cq->resize_cqe = 0;
+		memcpy(&cq->sp_cq.sg_info, &sg_info, sizeof(sg_info));
+		cq->sp_cq.dpi = orig_dpi;
+	}
+	mutex_unlock(&cq->resize_lock);
+resize_fail:
+	return rc;
+}
+
+int bng_re_req_notify_cq(struct ib_cq *ib_cq,
+			 enum ib_cq_notify_flags ib_cqn_flags)
+{
+	struct bng_re_cq *cq = container_of(ib_cq, struct bng_re_cq, ib_cq);
+	unsigned long flags;
+	int type = 0;
+
+	/*
+	 * A user CQ is armed by the user library through its own doorbell
+	 * page, with the consumer index only it knows. The kernel has no
+	 * valid cons/epoch for a user ring, so don't ring an ARM doorbell
+	 * on its behalf.
+	 */
+	if (cq->umem)
+		return -EOPNOTSUPP;
+
+	/* Trigger on the very next completion */
+	if (ib_cqn_flags & IB_CQ_NEXT_COMP)
+		type = DBC_DBC_TYPE_CQ_ARMALL;
+	/* Trigger on the next solicited completion */
+	else if (ib_cqn_flags & IB_CQ_SOLICITED)
+		type = DBC_DBC_TYPE_CQ_ARMSE;
+
+	/*
+	 * IB_CQ_REPORT_MISSED_EVENTS is not reported yet: bng_re_poll_cq()
+	 * does not consume kernel CQEs, so a positive return would make
+	 * ib_cq_poll_work() requeue itself forever.
+	 */
+	spin_lock_irqsave(&cq->cq_lock, flags);
+	bng_fp_req_notify_cq(&cq->sp_cq, type);
+	spin_unlock_irqrestore(&cq->cq_lock, flags);
+	return 0;
+}
+
+/* Called by ib_free_cq() before it cancels the CQ poll work */
+int bng_re_pre_destroy_cq(struct ib_cq *ib_cq)
+{
+	bng_re_cq_detach_nq(container_of(ib_cq, struct bng_re_cq, ib_cq));
+	return 0;
+}
+
+int bng_re_destroy_cq(struct ib_cq *ib_cq, struct ib_udata *udata)
+{
+	struct bng_re_dev *rdev;
+	struct bng_re_cq *cq;
+	int rc;
+
+	cq = container_of(ib_cq, struct bng_re_cq, ib_cq);
+	rdev = cq->rdev;
+
+	/* destroy_cq takes no driver request data and returns none */
+	rc = ib_no_udata_io(udata);
+	if (rc)
+		return rc;
+
+	/* ib_free_cq() did this in pre_destroy_cq(); other destroy paths didn't */
+	bng_re_cq_detach_nq(cq);
+
+	/* On failure FW may still DMA into the CQ memory: don't free it */
+	rc = bng_sp_destroy_cq(&rdev->bng_res, &cq->sp_cq);
+	if (rc) {
+		ibdev_err(&rdev->ibdev, "Failed to destroy HW CQ %#x rc %d",
+			  cq->sp_cq.id, rc);
+		return rc;
+	}
+
+	/* HW is done with the CQ now: release what a pending resize left behind */
+	mutex_lock(&cq->resize_lock);
+	if (cq->resize_umem) {
+		/* resize was issued but never completed from poll_cq */
+		bng_re_free_hwq(&rdev->bng_res, &cq->sp_cq.resize_hwq);
+		ib_umem_release(cq->resize_umem);
+		cq->resize_umem = NULL;
+	}
+	mutex_unlock(&cq->resize_lock);
+	mutex_destroy(&cq->resize_lock);
+
+	if (cq->umem)
+		ib_umem_release(cq->umem);
+
+	return 0;
+}
+
+/* Called with resize_lock held and a resize pending */
+static void bng_re_resize_cq_complete(struct bng_re_cq *cq)
+{
+	struct bng_re_dev *rdev = cq->rdev;
+	struct bng_re_hwq old_hwq = {};
+	unsigned long flags;
+
+	/* cq->hwq and cq->dbinfo are serialized by cq_lock */
+	spin_lock_irqsave(&cq->cq_lock, flags);
+	bng_sp_resize_cq_complete(&cq->sp_cq, &old_hwq);
+	cq->sp_cq.max_wqe = cq->resize_cqe;
+	spin_unlock_irqrestore(&cq->cq_lock, flags);
+
+	bng_re_free_hwq(&rdev->bng_res, &old_hwq);
+	ib_umem_release(cq->umem);
+	cq->umem = cq->resize_umem;
+	cq->resize_umem = NULL;
+	cq->resize_cqe = 0;
+}
+
+int bng_re_poll_cq(struct ib_cq *ibcq, int num_entries, struct ib_wc *wc)
+{
+	struct bng_re_cq *cq =
+		container_of(ibcq, struct bng_re_cq, ib_cq);
+
+	/*
+	 * User CQ: the only processing done here is to complete a pending
+	 * resize, which the user library requests once it has consumed the
+	 * CUT_OFF CQE of the old ring. Freeing the old ring is safe whenever
+	 * this is called: FW completes RESIZE_CQ only after HW has written
+	 * the CUT_OFF CQE and switched the CQ context to the new ring, so HW
+	 * no longer accesses the old ring.
+	 */
+	if (cq->umem) {
+		/*
+		 * Safe to sleep here: this path only runs for user
+		 * (umem-backed) CQs, whose poll_cq always runs in process
+		 * context via ib_uverbs_poll_cq(). A future kernel CQ poll
+		 * path must stay atomic-context safe - don't block there.
+		 */
+		mutex_lock(&cq->resize_lock);
+		if (cq->resize_umem && !cq->resize_timedout)
+			bng_re_resize_cq_complete(cq);
+		mutex_unlock(&cq->resize_lock);
+		return 0;
+	}
+
+	/*
+	 * Kernel CQ completions are not supported yet: ib_wc translation is
+	 * added in the next patch series. Until then neither drain the HW ring
+	 * nor report completions: wc[] is never populated, and a positive
+	 * return would make __ib_process_cq() call wr_cqe->done() on garbage.
+	 */
 	return 0;
 }

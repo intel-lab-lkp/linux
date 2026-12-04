@@ -44,6 +44,28 @@ struct bng_re_mr {
 	struct bng_re_frpl	sp_frpl;
 };
 
+struct bng_re_cq {
+	struct ib_cq		ib_cq;
+	struct bng_re_dev	*rdev;
+	/* Protects sp_cq.dbinfo/toggle and the sp_cq.hwq switch */
+	spinlock_t		cq_lock;
+	struct bng_sp_cq	sp_cq;
+	struct ib_umem		*umem;
+	struct ib_umem		*resize_umem;
+	int			resize_cqe;
+	/* RESIZE_CQ timed out: the resize stays pending until destroy */
+	bool			resize_timedout;
+	/* Protects umem and the resize_* fields between resize and poll_cq */
+	struct mutex		resize_lock;
+};
+
+static inline u32 bng_re_init_depth(u32 ent, struct bng_re_ucontext *uctx)
+{
+	/* @ent must be non-zero: roundup_pow_of_two(0) is undefined */
+	return uctx ? (uctx->cmask & BNG_RE_UCNTX_CMASK_POW2_DISABLED) ?
+				   ent : roundup_pow_of_two(ent) : ent;
+}
+
 int bng_re_query_device(struct ib_device *ibdev, struct ib_device_attr *ib_attr,
 			struct ib_udata *udata);
 int bng_re_modify_device(struct ib_device *ibdev, int device_modify_mask,
@@ -81,5 +103,15 @@ struct ib_mr *bng_re_reg_user_mr_dmabuf(struct ib_pd *ib_pd, u64 start,
 					int fd, int mr_access_flags,
 					struct ib_dmah *dmah,
 					struct uverbs_attr_bundle *attrs);
+int bng_re_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
+		     struct uverbs_attr_bundle *attrs);
+int bng_re_create_user_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
+			  struct uverbs_attr_bundle *attrs);
+int bng_re_resize_cq(struct ib_cq *ibcq, unsigned int cqe, struct ib_udata *udata);
+int bng_re_req_notify_cq(struct ib_cq *ib_cq,
+			 enum ib_cq_notify_flags ib_cqn_flags);
+int bng_re_pre_destroy_cq(struct ib_cq *cq);
+int bng_re_destroy_cq(struct ib_cq *cq, struct ib_udata *udata);
+int bng_re_poll_cq(struct ib_cq *ib_cq, int num_entries, struct ib_wc *wc);
 
 #endif /* __BNG_RE_VERBS_H__ */

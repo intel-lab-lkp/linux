@@ -41,6 +41,7 @@
 #define RCFW_DBR_PCI_BAR_REGION		2
 
 #define BNG_RE_FR_PMR		0x80000000
+#define BNG_NQ_BUDGET_DEFAULT	8
 
 struct bng_re_gid {
 	u8 data[16];
@@ -106,7 +107,6 @@ struct bng_re_drv_modes {
 	u8				wqe_mode;
 	bool				db_push;
 	bool				dbr_pacing;
-	u32				toggle_bits;
 	u8				roce_mirror;
 	u8				dbr_primary_pf;
 	bool				st_tag_supported;
@@ -161,25 +161,28 @@ struct bng_re_hwq_attr {
 };
 
 struct bng_re_hwq {
-	struct pci_dev			*pdev;
 	/* lock to protect hwq */
 	spinlock_t			lock;
-	struct bng_re_pbl		pbl[BNG_PBL_LVL_MAX + 1];
-	/* Valid values: 0, 1, 2 */
-	enum bng_re_pbl_lvl		level;
-	/* PBL entries */
-	void				**pbl_ptr;
-	/* PBL  dma_addr */
-	dma_addr_t			*pbl_dma_ptr;
-	u32				max_elements;
-	/* Leaf level is backed by pinned user memory */
-	bool				is_user;
-	u32				depth;
-	u16				element_size;
-	u32				prod;
-	u32				cons;
-	/* queue entry per page */
-	u32				qe_ppg;
+	/* The ring itself: everything but the lock, so it can be moved */
+	struct_group(ring,
+		struct pci_dev			*pdev;
+		struct bng_re_pbl		pbl[BNG_PBL_LVL_MAX + 1];
+		/* Valid values: 0, 1, 2 */
+		enum bng_re_pbl_lvl		level;
+		/* PBL entries */
+		void				**pbl_ptr;
+		/* PBL  dma_addr */
+		dma_addr_t			*pbl_dma_ptr;
+		u32				max_elements;
+		/* Leaf level is backed by pinned user memory */
+		bool				is_user;
+		u32				depth;
+		u16				element_size;
+		u32				prod;
+		u32				cons;
+		/* queue entry per page */
+		u32				qe_ppg;
+	);
 };
 
 struct bng_re_stats {
@@ -257,6 +260,18 @@ static inline void *bng_re_get_qe(struct bng_re_hwq *hwq,
 		(type) | BNG_RE_DBR_VALID) << 32) | (indx) |  \
 	 (((u32)(toggle)) << (BNG_RE_DBR_TOGGLE_SHIFT)))
 
+static inline void bng_re_armen_db(struct bng_re_db_info *info, u32 type)
+{
+	u64 key = 0;
+	u8 toggle = 0;
+
+	if (type == DBC_DBC_TYPE_CQ_ARMENA || type == DBC_DBC_TYPE_SRQ_ARMENA)
+		toggle = info->toggle;
+	/* Index always at 0 */
+	key = BNG_RE_INIT_DBHDR(info->xid, type, 0, toggle);
+	writeq(key, info->priv_db);
+}
+
 static inline void bng_re_ring_db(struct bng_re_db_info *info,
 				  u32 type)
 {
@@ -332,6 +347,54 @@ static inline void bng_ring_prod_db(struct bng_re_db_info *info, u32 type)
 static inline bool _is_max_srq_ext_supported(u16 dev_cap_ext_flags_2)
 {
 	return !!(dev_cap_ext_flags_2 & CREQ_QUERY_FUNC_RESP_SB_MAX_SRQ_EXTENDED);
+}
+
+#define ROCE_PG_SIZE_4K		(4 * 1024)
+#define ROCE_PG_SIZE_8K		(8 * 1024)
+#define ROCE_PG_SIZE_64K	(64 * 1024)
+#define ROCE_PG_SIZE_2M		(2 * 1024 * 1024)
+#define ROCE_PG_SIZE_8M		(8 * 1024 * 1024)
+#define ROCE_PG_SIZE_1G		(1024 * 1024 * 1024)
+
+enum bng_re_hwrm_pg_size {
+	BNG_RE_HWRM_PG_SIZE_4K	= 0,
+	BNG_RE_HWRM_PG_SIZE_8K	= 1,
+	BNG_RE_HWRM_PG_SIZE_64K	= 2,
+	BNG_RE_HWRM_PG_SIZE_2M	= 3,
+	BNG_RE_HWRM_PG_SIZE_8M	= 4,
+	BNG_RE_HWRM_PG_SIZE_1G	= 5,
+};
+
+static inline u8 bng_re_base_pg_size(struct bng_re_hwq *hwq)
+{
+	u8 pg_size = BNG_RE_HWRM_PG_SIZE_4K;
+	struct bng_re_pbl *pbl;
+
+	pbl = &hwq->pbl[BNG_PBL_LVL_0];
+	switch (pbl->pg_size) {
+	case ROCE_PG_SIZE_4K:
+		pg_size = BNG_RE_HWRM_PG_SIZE_4K;
+		break;
+	case ROCE_PG_SIZE_8K:
+		pg_size = BNG_RE_HWRM_PG_SIZE_8K;
+		break;
+	case ROCE_PG_SIZE_64K:
+		pg_size = BNG_RE_HWRM_PG_SIZE_64K;
+		break;
+	case ROCE_PG_SIZE_2M:
+		pg_size = BNG_RE_HWRM_PG_SIZE_2M;
+		break;
+	case ROCE_PG_SIZE_8M:
+		pg_size = BNG_RE_HWRM_PG_SIZE_8M;
+		break;
+	case ROCE_PG_SIZE_1G:
+		pg_size = BNG_RE_HWRM_PG_SIZE_1G;
+		break;
+	default:
+		break;
+	}
+
+	return pg_size;
 }
 
 void bng_re_free_hwq(struct bng_re_res *res,

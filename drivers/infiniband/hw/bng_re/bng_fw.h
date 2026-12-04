@@ -4,6 +4,8 @@
 #ifndef __BNG_FW_H__
 #define __BNG_FW_H__
 
+#include <linux/pci.h>
+
 #include "bng_tlv.h"
 #include "bnge.h"
 #include "bnge_auxr.h"
@@ -207,6 +209,23 @@ int bng_re_rcfw_start_irq(struct bng_re_rcfw *rcfw, int msix_vector,
 void bng_re_rcfw_stop_irq(struct bng_re_rcfw *rcfw, bool kill);
 int bng_re_rcfw_send_message(struct bng_re_rcfw *rcfw,
 			     struct bng_re_cmdqmsg *msg);
+
+/* False once commands are rejected unposted (device gone or FW stalled) */
+static inline bool bng_re_rcfw_alive(struct bng_re_rcfw *rcfw)
+{
+	return !pci_channel_offline(rcfw->pdev) &&
+	       !test_bit(FIRMWARE_STALL_DETECTED, &rcfw->cmdq.flags);
+}
+
+/*
+ * After a timeout FW may still run the command, so keep its memory.
+ * Callers check bng_re_rcfw_alive() first, so the command was posted.
+ */
+static inline bool bng_re_fw_may_own(struct bng_re_rcfw *rcfw, int rc)
+{
+	return rc == -ETIMEDOUT && !pci_channel_offline(rcfw->pdev);
+}
+
 int bng_re_init_rcfw(struct bng_re_rcfw *rcfw,
 		     struct bng_re_stats *stats_ctx);
 int bng_re_deinit_rcfw(struct bng_re_rcfw *rcfw);

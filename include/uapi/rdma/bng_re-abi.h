@@ -44,4 +44,22 @@ struct bng_re_pd_resp {
 	__u32 comp_mask;
 };
 
+struct bng_re_cq_req {
+	__aligned_u64 cq_va;
+	/* Not used yet; will be used in a future series */
+	__aligned_u64 cq_handle;
+};
+
+struct bng_re_cq_resp {
+	__u32 cqid;
+	__u32 tail;
+	__u32 phase;
+	__u32 rsvd;
+	__aligned_u64 comp_mask;
+};
+
+struct bng_re_resize_cq_req {
+	__aligned_u64 cq_va;
+};
+
 #endif /* __BNG_RE_UVERBS_ABI_H__*/

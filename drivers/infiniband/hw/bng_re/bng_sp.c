@@ -92,7 +92,15 @@ int bng_re_get_dev_attr(struct bng_re_rcfw *rcfw)
 
 	attr->max_qp_sges = min_t(u32, sb->max_sge_var_wqe, BNG_VAR_MAX_SGE);
 	attr->max_cq = le32_to_cpu(sb->max_cq);
-	attr->max_cq_wqes = le32_to_cpu(sb->max_cqe);
+	/*
+	 * Bound by what RESIZE_CQ can encode, less one as the driver sizes
+	 * the ring as cqe + 1.
+	 */
+	attr->max_cq_wqes = min_t(u32, le32_to_cpu(sb->max_cqe),
+				  CMDQ_RESIZE_CQ_NEW_CQ_SIZE_MASK >>
+				  CMDQ_RESIZE_CQ_NEW_CQ_SIZE_SFT);
+	if (attr->max_cq_wqes)
+		attr->max_cq_wqes--;
 	attr->max_cq_sges = attr->max_qp_sges;
 	attr->max_mr = le32_to_cpu(sb->max_mr);
 	attr->max_mw = le32_to_cpu(sb->max_mw);
@@ -559,3 +567,202 @@ free_hwq:
 		bng_re_free_hwq(res, &mr->hwq);
 	return rc;
 }
+
+/*
+ * Make the CQ unreachable from the NQ and wait for a running comp_handler().
+ * Must not be called from comp_handler().
+ */
+void bng_sp_cq_untrack(struct bng_sp_cq *cq)
+{
+	if (!cq->cq_handle)
+		return;
+
+	spin_lock_bh(&cq->nq->hwq.lock);
+	xa_erase_bh(&cq->nq->cq_xa, cq->cq_handle);
+	spin_unlock_bh(&cq->nq->hwq.lock);
+	cq->cq_handle = 0;
+	wait_var_event(&cq->nq_users, !atomic_read(&cq->nq_users));
+}
+
+int bng_sp_create_cq(struct bng_re_res *res, struct bng_sp_cq *cq)
+{
+	struct bng_re_rcfw *rcfw = res->rcfw;
+	struct bng_re_hwq_attr hwq_attr = {};
+	struct creq_create_cq_resp resp = {};
+	struct bng_re_cmdqmsg msg = {};
+	struct cmdq_create_cq req = {};
+	struct bng_re_pbl *pbl;
+	u32 pg_sz_lvl, handle;
+	int rc;
+
+	if (!cq->dpi) {
+		dev_err(&rcfw->pdev->dev,
+			"FP: CREATE_CQ failed due to NULL DPI\n");
+		return -EINVAL;
+	}
+
+	if (!bng_re_rcfw_alive(rcfw))
+		return -ENODEV;
+
+	/* Cyclic, so a stale NQE of a destroyed CQ doesn't match a new one */
+	rc = xa_alloc_cyclic_bh(&cq->nq->cq_xa, &handle, cq, xa_limit_32b,
+				&cq->nq->cq_xa_next, GFP_KERNEL);
+	if (rc < 0)
+		return rc;
+	cq->cq_handle = handle;
+
+	cq->dbinfo.flags = 0;
+	hwq_attr.res = res;
+	hwq_attr.depth = cq->max_wqe;
+	hwq_attr.stride = sizeof(struct cq_base);
+	hwq_attr.type = BNG_HWQ_TYPE_QUEUE;
+	hwq_attr.sginfo = &cq->sg_info;
+	rc = bng_re_alloc_init_hwq(&cq->hwq, &hwq_attr);
+	if (rc)
+		goto free_handle;
+
+	bng_re_rcfw_cmd_prep((struct cmdq_base *)&req,
+			      CMDQ_BASE_OPCODE_CREATE_CQ,
+			      sizeof(req));
+
+	req.dpi = cpu_to_le32(cq->dpi->dpi);
+	req.cq_handle = cpu_to_le64(cq->cq_handle);
+	req.cq_size = cpu_to_le32(cq->max_wqe);
+
+	pbl = &cq->hwq.pbl[BNG_PBL_LVL_0];
+	pg_sz_lvl = (bng_re_base_pg_size(&cq->hwq) <<
+		     CMDQ_CREATE_CQ_PG_SIZE_SFT);
+	pg_sz_lvl |= (cq->hwq.level & CMDQ_CREATE_CQ_LVL_MASK);
+	req.pg_size_lvl = cpu_to_le32(pg_sz_lvl);
+	req.pbl = cpu_to_le64(pbl->pg_map_arr[0]);
+	req.cq_fco_cnq_id = cpu_to_le32(
+			(cq->cnq_hw_ring_id & CMDQ_CREATE_CQ_CNQ_ID_MASK) <<
+			 CMDQ_CREATE_CQ_CNQ_ID_SFT);
+	bng_re_fill_cmdqmsg(&msg, &req, &resp, NULL, sizeof(req),
+			    sizeof(resp), 0);
+	rc = bng_re_rcfw_send_message(rcfw, &msg);
+	if (rc)
+		goto fail;
+
+	cq->id = le32_to_cpu(resp.xid);
+	cq->period = BNG_QUEUE_START_PERIOD;
+
+	cq->dbinfo.hwq = &cq->hwq;
+	cq->dbinfo.xid = cq->id;
+	cq->dbinfo.db = cq->dpi->dbr;
+	cq->dbinfo.priv_db = res->dpi_tbl.priv_db;
+	cq->dbinfo.flags = 0;
+	cq->dbinfo.toggle = 0;
+	cq->dbinfo.seed = 0;
+	spin_lock_init(&cq->dbinfo.lock);
+	cq->dbinfo.res = res;
+	cq->dbinfo.is_l2 = false;
+
+	bng_re_armen_db(&cq->dbinfo, DBC_DBC_TYPE_CQ_ARMENA);
+
+	return 0;
+
+fail:
+	/* After a timeout FW may still create the CQ on this ring: leak it */
+	if (!bng_re_fw_may_own(rcfw, rc))
+		bng_re_free_hwq(res, &cq->hwq);
+free_handle:
+	bng_sp_cq_untrack(cq);
+	return rc;
+}
+
+/*
+ * Switch to the resized ring; the caller holds cq_lock and frees @old_hwq.
+ * Only the rings move, each hwq keeps its own lock.
+ */
+void bng_sp_resize_cq_complete(struct bng_sp_cq *cq,
+			       struct bng_re_hwq *old_hwq)
+{
+	old_hwq->ring = cq->hwq.ring;
+	cq->hwq.ring = cq->resize_hwq.ring;
+	memset(&cq->resize_hwq.ring, 0, sizeof(cq->resize_hwq.ring));
+	cq->dbinfo.flags &= ~(1UL << BNG_RE_FLAG_EPOCH_CONS_SHIFT);
+}
+
+/*
+ * Resize a user CQ. FW completes RESIZE_CQ only after HW has written the
+ * CUT_OFF CQE to the old ring and switched the CQ context to the new one,
+ * so HW no longer accesses the old ring once this returns successfully.
+ */
+int bng_sp_resize_cq(struct bng_re_res *res, struct bng_sp_cq *cq,
+		     int new_cqes)
+{
+	struct bng_re_hwq_attr hwq_attr = {};
+	struct bng_re_rcfw *rcfw = res->rcfw;
+	struct creq_resize_cq_resp resp = {};
+	struct bng_re_cmdqmsg msg = {};
+	struct cmdq_resize_cq req = {};
+	struct bng_re_pbl *pbl;
+	u32 pg_sz, lvl, new_sz;
+	int rc;
+
+	if (!bng_re_rcfw_alive(rcfw))
+		return -ENODEV;
+
+	bng_re_rcfw_cmd_prep((struct cmdq_base *)&req,
+			     CMDQ_BASE_OPCODE_RESIZE_CQ,
+			     sizeof(req));
+	hwq_attr.sginfo = &cq->sg_info;
+	hwq_attr.res = res;
+	hwq_attr.depth = new_cqes;
+	hwq_attr.stride = sizeof(struct cq_base);
+	hwq_attr.type = BNG_HWQ_TYPE_QUEUE;
+	rc = bng_re_alloc_init_hwq(&cq->resize_hwq, &hwq_attr);
+	if (rc)
+		return rc;
+
+	req.cq_cid = cpu_to_le32(cq->id);
+	pbl = &cq->resize_hwq.pbl[BNG_PBL_LVL_0];
+	pg_sz = (bng_re_base_pg_size(&cq->resize_hwq) <<
+		 CMDQ_RESIZE_CQ_PG_SIZE_SFT) & CMDQ_RESIZE_CQ_PG_SIZE_MASK;
+	lvl = (cq->resize_hwq.level << CMDQ_RESIZE_CQ_LVL_SFT) &
+				       CMDQ_RESIZE_CQ_LVL_MASK;
+	new_sz = (new_cqes << CMDQ_RESIZE_CQ_NEW_CQ_SIZE_SFT) &
+		  CMDQ_RESIZE_CQ_NEW_CQ_SIZE_MASK;
+	req.new_cq_size_pg_size_lvl = cpu_to_le32(new_sz | pg_sz | lvl);
+	req.new_pbl = cpu_to_le64(pbl->pg_map_arr[0]);
+
+	bng_re_fill_cmdqmsg(&msg, &req, &resp, NULL, sizeof(req),
+			    sizeof(resp), 0);
+	rc = bng_re_rcfw_send_message(rcfw, &msg);
+	/* After a timeout FW may still switch to the new ring: keep it */
+	if (rc && !bng_re_fw_may_own(rcfw, rc))
+		bng_re_free_hwq(res, &cq->resize_hwq);
+	return rc;
+}
+
+int bng_sp_destroy_cq(struct bng_re_res *res, struct bng_sp_cq *cq)
+{
+	struct bng_re_rcfw *rcfw = res->rcfw;
+	struct creq_destroy_cq_resp resp = {};
+	struct bng_re_cmdqmsg msg = {};
+	struct cmdq_destroy_cq req = {};
+	int rc;
+
+	/* Untrack first, so the NQ work never rings ARMENA for a released xid */
+	bng_sp_cq_untrack(cq);
+
+	bng_re_rcfw_cmd_prep((struct cmdq_base *)&req,
+			     CMDQ_BASE_OPCODE_DESTROY_CQ,
+			     sizeof(req));
+
+	req.cq_cid = cpu_to_le32(cq->id);
+	bng_re_fill_cmdqmsg(&msg, &req, &resp, NULL, sizeof(req),
+			    sizeof(resp), 0);
+	rc = bng_re_rcfw_send_message(rcfw, &msg);
+	if (rc) {
+		/* FW may still DMA into the ring: leave it allocated */
+		dev_err(&rcfw->pdev->dev,
+			"SP: Destroy CQ failed! Check FW health");
+		return rc;
+	}
+
+	bng_re_free_hwq(res, &cq->hwq);
+	return 0;
+}
+
