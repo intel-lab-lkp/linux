@@ -5,6 +5,7 @@
  * Copyright (C) 2022 StarFive Technology Co., Ltd.
  */
 
+#include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
@@ -41,16 +42,38 @@
 #define STARFIVE_WDT_JH7110_IMS		0x014
 #define STARFIVE_WDT_JH7110_LOCK	0xc00	/* write 0x1ACCE551 to unlock */
 
+/*
+ * JHB100 Watchdog register define
+ *
+ * The counter is reloaded from LOAD when the watchdog is enabled and
+ * whenever the restart key is written to RESTART.
+ */
+#define STARFIVE_WDT_JHB100_CONTROL	0x000	/*
+						 * [0]: watchdog enable
+						 * [1]: 1 mean reset on the first timeout
+						 * [4]: reset enable
+						 */
+#define STARFIVE_WDT_JHB100_LOAD	0x00c
+#define STARFIVE_WDT_JHB100_VALUE	0x010
+#define STARFIVE_WDT_JHB100_RESTART	0x014	/* write 0xb8c12ba8 to restart the counter */
+#define STARFIVE_WDT_JHB100_LOCK	0x018	/* write 0xa7a0e19c to unlock */
+
 /* WDOGCONTROL */
 #define STARFIVE_WDT_ENABLE			0x1
 #define STARFIVE_WDT_EN_SHIFT			0
 #define STARFIVE_WDT_RESET_EN			0x1
 #define STARFIVE_WDT_JH7100_RST_EN_SHIFT	0
 #define STARFIVE_WDT_JH7110_RST_EN_SHIFT	1
+#define STARFIVE_WDT_JHB100_RST_EN_SHIFT	4
+#define STARFIVE_WDT_JHB100_RST_MODE		BIT(1)
 
 /* WDOGLOCK */
 #define STARFIVE_WDT_JH7100_UNLOCK_KEY		0x378f0765
 #define STARFIVE_WDT_JH7110_UNLOCK_KEY		0x1acce551
+#define STARFIVE_WDT_JHB100_UNLOCK_KEY		0xa7a0e19c
+
+/* WDOGRESTART */
+#define STARFIVE_WDT_JHB100_RESTART_KEY		0xb8c12ba8
 
 /* WDOGINTCLR */
 #define STARFIVE_WDT_INTCLR			0x1
@@ -89,8 +112,11 @@ struct starfive_wdt_variant {
 	unsigned int int_clr;		/* Watchdog Interrupt Clear Register */
 	unsigned int unlock;		/* Watchdog Lock Register */
 	unsigned int int_status;	/* Watchdog Interrupt Status Register */
+	unsigned int restart;		/* Watchdog Counter Restart Register */
 
 	u32 unlock_key;
+	u32 restart_key;
+	u32 rst_mode;			/* control bits to reset on the first timeout */
 	char enrst_shift;
 	char en_shift;
 	bool intclr_check;		/*  whether need to check it before clearing interrupt */
@@ -142,6 +168,23 @@ static const struct starfive_wdt_variant starfive_wdt_jh7110_variant = {
 	.en_shift = STARFIVE_WDT_EN_SHIFT,
 	.intclr_check = false,
 	.double_timeout = true,
+};
+
+/* Register layout and configuration for the JHB100 */
+static const struct starfive_wdt_variant starfive_wdt_jhb100_variant = {
+	.control = STARFIVE_WDT_JHB100_CONTROL,
+	.load = STARFIVE_WDT_JHB100_LOAD,
+	.enable = STARFIVE_WDT_JHB100_CONTROL,
+	.value = STARFIVE_WDT_JHB100_VALUE,
+	.unlock = STARFIVE_WDT_JHB100_LOCK,
+	.unlock_key = STARFIVE_WDT_JHB100_UNLOCK_KEY,
+	.restart = STARFIVE_WDT_JHB100_RESTART,
+	.restart_key = STARFIVE_WDT_JHB100_RESTART_KEY,
+	.rst_mode = STARFIVE_WDT_JHB100_RST_MODE,
+	.enrst_shift = STARFIVE_WDT_JHB100_RST_EN_SHIFT,
+	.en_shift = STARFIVE_WDT_EN_SHIFT,
+	.intclr_check = false,
+	.double_timeout = false,
 };
 
 static int starfive_wdt_enable_clock(struct starfive_wdt *wdt)
@@ -225,6 +268,7 @@ static void starfive_wdt_enable_reset(struct starfive_wdt *wdt)
 
 	val = readl(wdt->base + wdt->variant->control);
 	val |= STARFIVE_WDT_RESET_EN << wdt->variant->enrst_shift;
+	val |= wdt->variant->rst_mode;
 	writel(val, wdt->base + wdt->variant->control);
 }
 
@@ -255,7 +299,12 @@ static int starfive_wdt_int_clr(struct starfive_wdt *wdt)
 			return dev_err_probe(wdt->wdd.parent, ret,
 					     "watchdog is not ready to clear interrupt.\n");
 	}
-	writel(STARFIVE_WDT_INTCLR, wdt->base + wdt->variant->int_clr);
+
+	/* JHB100 restarts the counter by writing the restart key */
+	if (wdt->variant->restart)
+		writel(wdt->variant->restart_key, wdt->base + wdt->variant->restart);
+	else
+		writel(STARFIVE_WDT_INTCLR, wdt->base + wdt->variant->int_clr);
 
 	return 0;
 }
@@ -606,6 +655,7 @@ static const struct dev_pm_ops starfive_wdt_pm_ops = {
 static const struct of_device_id starfive_wdt_match[] = {
 	{ .compatible = "starfive,jh7100-wdt", .data = &starfive_wdt_jh7100_variant },
 	{ .compatible = "starfive,jh7110-wdt", .data = &starfive_wdt_jh7110_variant },
+	{ .compatible = "starfive,jhb100-wdt", .data = &starfive_wdt_jhb100_variant },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, starfive_wdt_match);
@@ -623,5 +673,6 @@ module_platform_driver(starfive_wdt_driver);
 
 MODULE_AUTHOR("Xingyu Wu <xingyu.wu@starfivetech.com>");
 MODULE_AUTHOR("Samin Guo <samin.guo@starfivetech.com>");
+MODULE_AUTHOR("Henry Qin <henry.qin@starfivetech.com>");
 MODULE_DESCRIPTION("StarFive Watchdog Device Driver");
 MODULE_LICENSE("GPL");
