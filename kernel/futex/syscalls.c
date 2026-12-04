@@ -143,6 +143,24 @@ SYSCALL_DEFINE3(set_robust_list2, struct robust_list_head * __user, head,
 	return futex_robust_list_install((uintptr_t) head, index, new, compat);
 }
 
+SYSCALL_DEFINE4(get_robust_list2, int, pid, void __user * __user *, head_ptr,
+		unsigned int, index, unsigned int, flags)
+{
+	struct robust_list_head __user *head;
+
+	if (flags || index >= FUTEX_ROBUST_LIST2_PER_USER)
+		return -EINVAL;
+
+	head = futex_get_robust_list_common(pid, index + FUTEX_ROBUST_LIST2_IDX);
+
+	if (IS_ERR(head))
+		return PTR_ERR(head);
+
+	if (in_compat_syscall())
+		return put_user(ptr_to_compat(head), (u32 __user *)head_ptr);
+	return put_user(head, head_ptr);
+}
+
 long do_futex(u32 __user *uaddr, int op, u32 val, ktime_t *timeout,
 		u32 __user *uaddr2, u32 val2, u32 val3)
 {
