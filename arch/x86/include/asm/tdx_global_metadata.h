@@ -59,4 +59,9 @@ struct tdx_sys_info {
 	struct tdx_sys_info_td_conf td_conf;
 };
 
+struct tdx_sys_info_quote {
+	u32 max_quote_size;
+	u16 num_sessions;
+	u16 num_threads;
+};
 #endif

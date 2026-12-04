@@ -38,6 +38,7 @@
 #define TDX_FEATURES0_NO_RBP_MOD	BIT_ULL(18)
 #define TDX_FEATURES0_DYNAMIC_PAMT	BIT_ULL(36)
 #define TDX_FEATURES0_EXT		BIT_ULL(39)
+#define TDX_FEATURES0_QUOTE		BIT_ULL(50)
 
 #ifndef __ASSEMBLER__
 
@@ -202,6 +203,8 @@ u64 tdh_mem_page_remove(struct tdx_td *td, u64 gpa, enum pg_level level, u64 *ex
 u64 tdh_phymem_cache_wb(bool resume);
 u64 tdh_phymem_page_wbinvd_tdr(struct tdx_td *td);
 u64 tdh_phymem_page_wbinvd_hkid(u64 hkid, kvm_pfn_t pfn);
+bool tdx_quoting_enabled(u32 *max_quote_size, u16 *num_sessions,
+			 u16 *num_threads);
 int tdx_quote_generate(struct tdx_td *td, u16 session_id,
 		       struct page *report_page, u64 report_size,
 		       struct page **quote_pages, u64 quote_buf_size,

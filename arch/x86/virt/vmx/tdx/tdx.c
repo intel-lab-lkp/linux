@@ -1036,7 +1036,7 @@ static __init int construct_tdmrs(struct list_head *tmb_list,
 /* List kernel-supported add-on features0 bits here */
 #define TDX_KERNEL_SUPPORTED_ADDON_FEATURES0	(0)
 
-static __init u64 get_tdx_usable_addon_features0(void)
+static u64 get_tdx_usable_addon_features0(void)
 {
 	/*
 	 * The kernel doesn't yet support TDX module extensions with DPAMT.
@@ -2528,6 +2528,31 @@ void tdx_free_control_page(struct page *page)
 	__free_page(page);
 }
 EXPORT_SYMBOL_FOR_KVM(tdx_free_control_page);
+
+/*
+ * Read the TDX module's quoting capabilities.
+ */
+bool tdx_quoting_enabled(u32 *max_quote_size, u16 *num_sessions,
+			 u16 *num_threads)
+{
+	struct tdx_sys_info_quote sysinfo_quote;
+	int ret;
+
+	/* All usable add-on features are enabled at TDX init. */
+	if (!(get_tdx_usable_addon_features0() & TDX_FEATURES0_QUOTE))
+		return false;
+
+	ret = get_tdx_sys_info_quote(&sysinfo_quote);
+	if (ret)
+		return false;
+
+	*max_quote_size = sysinfo_quote.max_quote_size;
+	*num_sessions = sysinfo_quote.num_sessions;
+	*num_threads = sysinfo_quote.num_threads;
+
+	return true;
+}
+EXPORT_SYMBOL_FOR_KVM(tdx_quoting_enabled);
 
 static u64 tdx_quote_get(struct tdx_td *td, u16 session_id,
 			 struct page *report_page, u64 report_size,
