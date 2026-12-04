@@ -3611,6 +3611,6 @@ void scsi_set_sense(struct scsi_cmnd *scmd, int desc, u8 key, u16 code)
 }
 EXPORT_SYMBOL_GPL(scsi_set_sense);
 
-#ifdef CONFIG_SCSI_LIB_KUNIT_TEST
+#if IS_REACHABLE(CONFIG_SCSI_LIB_KUNIT_TEST)
 #include "scsi_lib_test.c"
 #endif
