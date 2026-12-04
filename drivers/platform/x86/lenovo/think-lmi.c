@@ -1444,6 +1444,16 @@ out:
 static struct kobj_attribute debug_cmd = __ATTR_WO(debug_cmd);
 
 /* ---- Initialisation --------------------------------------------------------- */
+/* Utility function to free record when not in the attribute_kset list */
+static void tlmi_free_attr_record(int i)
+{
+	kfree(tlmi_priv.setting[i]->name);
+	kfree(tlmi_priv.setting[i]->display_name);
+	kfree(tlmi_priv.setting[i]->possible_values);
+	kfree(tlmi_priv.setting[i]);
+	tlmi_priv.setting[i] = NULL;
+}
+
 static void tlmi_release_attr(void)
 {
 	struct kobject *pos, *n;
@@ -1461,8 +1471,10 @@ static void tlmi_release_attr(void)
 	kset_unregister(tlmi_priv.attribute_kset);
 
 	/* Free up any saved signatures */
-	kfree(tlmi_priv.pwd_admin->signature);
-	kfree(tlmi_priv.pwd_admin->save_signature);
+	if (tlmi_priv.pwd_admin) {
+		kfree(tlmi_priv.pwd_admin->signature);
+		kfree(tlmi_priv.pwd_admin->save_signature);
+	}
 	if (tlmi_priv.pwd_system) {
 		kfree(tlmi_priv.pwd_system->signature);
 		kfree(tlmi_priv.pwd_system->save_signature);
@@ -1495,8 +1507,9 @@ static int tlmi_validate_setting_name(struct kset *attribute_kset, char *name)
 
 static int tlmi_sysfs_init(void)
 {
-	int i, ret;
+	int i, ret = 0, auth_ret = 0;
 
+	guard(mutex)(&tlmi_mutex);
 	tlmi_priv.class_dev = device_create(&firmware_attributes_class, NULL, MKDEV(0, 0),
 			NULL, "%s", "thinklmi");
 	if (IS_ERR(tlmi_priv.class_dev)) {
@@ -1524,14 +1537,15 @@ static int tlmi_sysfs_init(void)
 		if (!tlmi_priv.setting[i])
 			continue;
 
+		if (ret) { /* We had a critical failure. Just clean up */
+			tlmi_free_attr_record(i);
+			continue;
+		}
+
 		/* check for duplicate or reserved values */
 		if (tlmi_validate_setting_name(tlmi_priv.attribute_kset,
 					       tlmi_priv.setting[i]->display_name) < 0) {
-			kfree(tlmi_priv.setting[i]->name);
-			kfree(tlmi_priv.setting[i]->display_name);
-			kfree(tlmi_priv.setting[i]->possible_values);
-			kfree(tlmi_priv.setting[i]);
-			tlmi_priv.setting[i] = NULL;
+			tlmi_free_attr_record(i);
 			continue;
 		}
 
@@ -1539,9 +1553,14 @@ static int tlmi_sysfs_init(void)
 		tlmi_priv.setting[i]->kobj.kset = tlmi_priv.attribute_kset;
 		ret = kobject_init_and_add(&tlmi_priv.setting[i]->kobj, &tlmi_attr_setting_ktype,
 					   NULL, "%s", tlmi_priv.setting[i]->display_name);
-		if (ret)
-			goto fail_create_attr;
+		if (ret) {
+			kobject_put(&tlmi_priv.setting[i]->kobj);
+			continue; /* use loop to clear remaining items */
+		}
 	}
+	/* Check if we had an error during the attribute creations */
+	if (ret)
+		goto fail_create_attr;
 
 	ret = sysfs_create_file(&tlmi_priv.attribute_kset->kobj, &pending_reboot.attr);
 	if (ret)
@@ -1561,39 +1580,63 @@ static int tlmi_sysfs_init(void)
 	tlmi_priv.pwd_admin->kobj.kset = tlmi_priv.authentication_kset;
 	ret = kobject_init_and_add(&tlmi_priv.pwd_admin->kobj, &tlmi_pwd_setting_ktype,
 				   NULL, "%s", "Admin");
-	if (ret)
-		goto fail_create_attr;
-
+	if (ret) {
+		kobject_put(&tlmi_priv.pwd_admin->kobj);
+		tlmi_priv.pwd_admin = NULL;
+		auth_ret = ret;
+	}
 	tlmi_priv.pwd_power->kobj.kset = tlmi_priv.authentication_kset;
 	ret = kobject_init_and_add(&tlmi_priv.pwd_power->kobj, &tlmi_pwd_setting_ktype,
 				   NULL, "%s", "Power-on");
-	if (ret)
-		goto fail_create_attr;
+	if (ret) {
+		kobject_put(&tlmi_priv.pwd_power->kobj);
+		tlmi_priv.pwd_power = NULL;
+		auth_ret = ret;
+	}
 
 	if (tlmi_priv.opcode_support) {
 		tlmi_priv.pwd_system->kobj.kset = tlmi_priv.authentication_kset;
 		ret = kobject_init_and_add(&tlmi_priv.pwd_system->kobj, &tlmi_pwd_setting_ktype,
 					   NULL, "%s", "System");
-		if (ret)
-			goto fail_create_attr;
+		if (ret) {
+			kobject_put(&tlmi_priv.pwd_system->kobj);
+			tlmi_priv.pwd_system = NULL;
+			auth_ret = ret;
+		}
 
 		tlmi_priv.pwd_hdd->kobj.kset = tlmi_priv.authentication_kset;
 		ret = kobject_init_and_add(&tlmi_priv.pwd_hdd->kobj, &tlmi_pwd_setting_ktype,
 					   NULL, "%s", "HDD");
-		if (ret)
-			goto fail_create_attr;
+		if (ret) {
+			kobject_put(&tlmi_priv.pwd_hdd->kobj);
+			tlmi_priv.pwd_hdd = NULL;
+			auth_ret = ret;
+		}
 
 		tlmi_priv.pwd_nvme->kobj.kset = tlmi_priv.authentication_kset;
 		ret = kobject_init_and_add(&tlmi_priv.pwd_nvme->kobj, &tlmi_pwd_setting_ktype,
 					   NULL, "%s", "NVMe");
-		if (ret)
-			goto fail_create_attr;
+		if (ret) {
+			kobject_put(&tlmi_priv.pwd_nvme->kobj);
+			tlmi_priv.pwd_nvme = NULL;
+			auth_ret = ret;
+		}
 	}
-
+	/* If one of the auth entries fail, we'd best go and clean up */
+	if (auth_ret) {
+		ret = auth_ret;
+		goto fail_create_attr;
+	}
 	return ret;
 
 fail_create_attr:
+	/* Release any kobject items */
 	tlmi_release_attr();
+	kfree(tlmi_priv.pwd_admin);
+	kfree(tlmi_priv.pwd_power);
+	kfree(tlmi_priv.pwd_system);
+	kfree(tlmi_priv.pwd_hdd);
+	kfree(tlmi_priv.pwd_nvme);
 fail_device_created:
 	device_unregister(tlmi_priv.class_dev);
 fail_class_created:
