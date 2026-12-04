@@ -541,6 +541,8 @@ static int inotify_update_existing_watch(struct fsnotify_group *group,
 	struct inotify_inode_mark *i_mark;
 	int replace = !(arg & IN_MASK_ADD);
 	int create = (arg & IN_MASK_CREATE);
+	unsigned int flags;
+	__u32 mask;
 	int ret;
 
 	fsn_mark = fsnotify_find_inode_mark(inode, group);
@@ -554,12 +556,21 @@ static int inotify_update_existing_watch(struct fsnotify_group *group,
 	i_mark = container_of(fsn_mark, struct inotify_inode_mark, fsn_mark);
 
 	spin_lock(&fsn_mark->lock);
-	if (replace) {
-		fsn_mark->mask = 0;
-		fsn_mark->flags &= ~INOTIFY_MARK_FLAGS;
-	}
-	fsn_mark->mask |= inotify_arg_to_mask(inode, arg);
-	fsn_mark->flags |= inotify_arg_to_flags(arg);
+	/*
+	 * Event delivery reads the mark mask locklessly under SRCU, so build
+	 * the new values locally and publish each with a single store.
+	 * Otherwise a concurrent reader could see a transient zero mask and
+	 * drop an event the watch was meant to report in both its old and
+	 * new state.
+	 */
+	mask = replace ? 0 : fsn_mark->mask;
+	flags = fsn_mark->flags;
+	if (replace)
+		flags &= ~INOTIFY_MARK_FLAGS;
+	mask |= inotify_arg_to_mask(inode, arg);
+	flags |= inotify_arg_to_flags(arg);
+	WRITE_ONCE(fsn_mark->mask, mask);
+	WRITE_ONCE(fsn_mark->flags, flags);
 	spin_unlock(&fsn_mark->lock);
 
 	fsnotify_recalc_mask(fsn_mark->connector);
