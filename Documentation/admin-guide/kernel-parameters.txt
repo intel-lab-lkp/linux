@@ -3915,6 +3915,8 @@ Kernel parameters
 			 the hypervisor, then assigned to KVM guests.
 			4 to limit the memory available for kdump kernel.
 
+			This option can and will break things.
+
 			[ARC,MICROBLAZE] - the limit applies only to low memory,
 			high memory is not affected.
 
@@ -3970,6 +3972,9 @@ Kernel parameters
 			comma delimited.
 			Example:
 				memmap=100M@2G,100M#3G,1G!1024G
+
+			This option and the other memmap= variants can and will
+			break things.
 
 	memmap=nn[KMG]#ss[KMG]
 			[KNL,ACPI,EARLY] Mark specific memory as ACPI data.
