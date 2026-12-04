@@ -5,6 +5,8 @@
 #define __BNG_RE_DEBUGFS__
 
 void bng_re_debugfs_add_pdev(struct bng_re_dev *rdev);
+void bng_re_debugfs_add_mpc(struct bng_re_dev *rdev);
+void bng_re_debugfs_add_mpctune(struct bng_re_dev *rdev);
 void bng_re_debugfs_rem_pdev(struct bng_re_dev *rdev);
 
 void bng_re_register_debugfs(void);
