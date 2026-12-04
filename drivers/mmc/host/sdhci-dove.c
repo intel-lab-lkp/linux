@@ -75,7 +75,9 @@ static int sdhci_dove_probe(struct platform_device *pdev)
 		return PTR_ERR(host);
 
 	pltfm_host = sdhci_priv(host);
-	pltfm_host->clk = devm_clk_get_enabled(&pdev->dev, NULL);
+	pltfm_host->clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
+	if (IS_ERR(pltfm_host->clk))
+		return PTR_ERR(pltfm_host->clk);
 
 	ret = mmc_of_parse(host->mmc);
 	if (ret)
