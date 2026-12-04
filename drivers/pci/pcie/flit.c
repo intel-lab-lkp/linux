@@ -113,6 +113,21 @@ static bool flit_is_port(struct pci_dev *pdev)
 	}
 }
 
+/* No port service binds to an Endpoint, so it can only use ERR_COR */
+static bool flit_is_endpoint(struct pci_dev *pdev)
+{
+	if (!pci_is_pcie(pdev))
+		return false;
+
+	switch (pci_pcie_type(pdev)) {
+	case PCI_EXP_TYPE_ENDPOINT:
+	case PCI_EXP_TYPE_LEG_END:
+		return true;
+	default:
+		return false;
+	}
+}
+
 /* Flit Logging control is only meaningful alongside AER control */
 static bool flit_is_native(struct pci_dev *pdev)
 {
@@ -229,7 +244,8 @@ void pci_flit_init(struct pci_dev *pdev)
 	u16 trigger;
 	u32 ctrl;
 
-	if (!flit_is_port(pdev) || !flit_is_native(pdev))
+	if (!(flit_is_port(pdev) || flit_is_endpoint(pdev)) ||
+	    !flit_is_native(pdev))
 		return;
 
 	pdev->flit_cap = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_FLIT);
@@ -246,6 +262,12 @@ void pci_flit_init(struct pci_dev *pdev)
 
 	info->cntr_cap = flit_read_cntr_cap(pdev);
 	info->err_cor = flit_err_cor_usable(pdev);
+
+	/* Leave an Endpoint without ERR_COR as found */
+	if (!info->err_cor && flit_is_endpoint(pdev)) {
+		pci_flit_exit(pdev);
+		return;
+	}
 
 	spin_lock_init(&info->lock);
 	mutex_init(&info->service_lock);
