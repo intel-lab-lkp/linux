@@ -637,9 +637,6 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 
 	drm_dbg_dp(dp->drm_dev, "sink_count=%d\n", dp->link->sink_count);
 
-	if (msm_dp_display->is_edp)
-		msm_dp_hpd_plug_handle(dp);
-
 	rc = pm_runtime_resume_and_get(&msm_dp_display->pdev->dev);
 	if (rc) {
 		DRM_ERROR("failed to pm_runtime_resume\n");
@@ -1460,6 +1457,16 @@ void msm_dp_display_atomic_pre_enable(struct msm_dp *msm_dp_display,
 	struct drm_crtc_state *crtc_state;
 
 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+
+	/*
+	 * eDP has no HPD-driven plug event; the sink is brought up here
+	 * instead. The downstream panel bridge has powered the panel by now,
+	 * and this must happen before the mode is programmed below, as that
+	 * depends on the sink's link capabilities (e.g. to pick a bpp that the
+	 * link can carry).
+	 */
+	if (msm_dp_display->is_edp)
+		msm_dp_hpd_plug_handle(dp);
 
 	crtc = drm_atomic_get_new_crtc_for_encoder(state, msm_dp_display->bridge->encoder);
 	if (!crtc)
