@@ -419,13 +419,23 @@ void btrfs_wait_block_group_reservations(struct btrfs_block_group *bg)
 {
 	struct btrfs_space_info *space_info = bg->space_info;
 
-	ASSERT(bg->ro);
+	/*
+	 * A zoned block group with less than a sector left takes no new
+	 * allocations either.
+	 */
+	if (!bg->ro) {
+		ASSERT(btrfs_is_zoned(bg->fs_info), "bg=%llu", bg->start);
+		ASSERT(bg->alloc_offset + bg->fs_info->sectorsize > bg->zone_capacity,
+		       "bg=%llu alloc_offset=%llu sectorsize=%u zone_capacity=%llu",
+		       bg->start, bg->alloc_offset, bg->fs_info->sectorsize,
+		       bg->zone_capacity);
+	}
 
 	if (!(bg->flags & BTRFS_BLOCK_GROUP_DATA))
 		return;
 
 	/*
-	 * Our block group is read only but before we set it to read only,
+	 * No more extents are allocated from our block group, but before that,
 	 * some task might have had allocated an extent from it already, but it
 	 * has not yet created a respective ordered extent (and added it to a
 	 * root's list of ordered extents).
@@ -3737,8 +3747,15 @@ void btrfs_free_reserved_bytes(struct btrfs_block_group *cache, u64 num_bytes,
 	bg_ro = cache->ro;
 	cache->reserved -= num_bytes;
 	btrfs_maybe_reset_size_class(cache);
-	if (is_delalloc)
+	if (is_delalloc) {
+		ASSERT(cache->delalloc_bytes >= num_bytes,
+		       "bg=%llu delalloc_bytes=%llu num_bytes=%llu",
+		       cache->start, cache->delalloc_bytes, num_bytes);
 		cache->delalloc_bytes -= num_bytes;
+		/* See btrfs_zone_finish_rst_workfn(). */
+		if (!cache->delalloc_bytes)
+			wake_up_var_locked(&cache->delalloc_bytes, &cache->lock);
+	}
 	spin_unlock(&cache->lock);
 
 	if (bg_ro)

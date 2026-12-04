@@ -3134,7 +3134,13 @@ static void btrfs_release_delalloc_bytes(struct btrfs_fs_info *fs_info,
 	ASSERT(cache);
 
 	spin_lock(&cache->lock);
+	ASSERT(cache->delalloc_bytes >= len,
+	       "bg=%llu delalloc_bytes=%llu len=%llu",
+	       cache->start, cache->delalloc_bytes, len);
 	cache->delalloc_bytes -= len;
+	/* See btrfs_zone_finish_rst_workfn(). */
+	if (!cache->delalloc_bytes)
+		wake_up_var_locked(&cache->delalloc_bytes, &cache->lock);
 	spin_unlock(&cache->lock);
 
 	btrfs_put_block_group(cache);
