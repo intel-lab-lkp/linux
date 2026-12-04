@@ -1269,13 +1269,16 @@ static int ext4_ioctl_setuuid(struct file *filp,
 #define EXT4_TUNE_SET_COMPAT_SUPP \
 		(EXT4_FEATURE_COMPAT_DIR_INDEX |	\
 		 EXT4_FEATURE_COMPAT_STABLE_INODES)
+/*
+ * CASEFOLD is excluded: the feature flag, sb->s_encoding and the dcache
+ * operations cannot be ordered safely for the lockless readers on a live sb.
+ */
 #define EXT4_TUNE_SET_INCOMPAT_SUPP \
 		(EXT4_FEATURE_INCOMPAT_EXTENTS |	\
 		 EXT4_FEATURE_INCOMPAT_EA_INODE |	\
 		 EXT4_FEATURE_INCOMPAT_ENCRYPT |	\
 		 EXT4_FEATURE_INCOMPAT_CSUM_SEED |	\
-		 EXT4_FEATURE_INCOMPAT_LARGEDIR |	\
-		 EXT4_FEATURE_INCOMPAT_CASEFOLD)
+		 EXT4_FEATURE_INCOMPAT_LARGEDIR)
 #define EXT4_TUNE_SET_RO_COMPAT_SUPP \
 		(EXT4_FEATURE_RO_COMPAT_LARGE_FILE |	\
 		 EXT4_FEATURE_RO_COMPAT_DIR_NLINK |	\
@@ -1286,9 +1289,6 @@ static int ext4_ioctl_setuuid(struct file *filp,
 #define EXT4_TUNE_CLEAR_COMPAT_SUPP (0)
 #define EXT4_TUNE_CLEAR_INCOMPAT_SUPP (0)
 #define EXT4_TUNE_CLEAR_RO_COMPAT_SUPP (0)
-
-#define SB_ENC_SUPP_MASK (SB_ENC_STRICT_MODE_FL |	\
-			  SB_ENC_NO_COMPAT_FALLBACK_FL)
 
 static int ext4_ioctl_get_tune_sb(struct ext4_sb_info *sbi,
 				  struct ext4_tune_sb_params __user *params)
@@ -1407,7 +1407,6 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	struct ext4_super_block *es = sbi->s_es;
-	int enabling_casefold = 0;
 
 	if (strnlen(params->mount_opts, sizeof(params->mount_opts)) ==
 	    sizeof(params->mount_opts))
@@ -1477,20 +1476,6 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 			~le32_to_cpu(es->s_feature_incompat);
 		params->set_feature_ro_compat_mask &=
 			~le32_to_cpu(es->s_feature_ro_compat);
-		if (params->set_feature_incompat_mask &
-		    EXT4_FEATURE_INCOMPAT_CASEFOLD) {
-			enabling_casefold = 1;
-			if (!(params->set_flags & EXT4_TUNE_FL_ENCODING)) {
-				params->encoding = EXT4_ENC_UTF8_12_1;
-				params->set_flags |= EXT4_TUNE_FL_ENCODING;
-			}
-			if (!(params->set_flags &
-			      EXT4_TUNE_FL_ENCODING_FLAGS)) {
-				params->encoding_flags = 0;
-				params->set_flags |=
-					EXT4_TUNE_FL_ENCODING_FLAGS;
-			}
-		}
 		if (params->set_feature_compat_mask &
 		    EXT4_FEATURE_COMPAT_DIR_INDEX) {
 			uuid_t uu;
@@ -1514,20 +1499,10 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 			}
 		}
 	}
-	if (params->set_flags & EXT4_TUNE_FL_ENCODING) {
-		if (!enabling_casefold)
-			return -EINVAL;
-		if (params->encoding == 0)
-			params->encoding = EXT4_ENC_UTF8_12_1;
-		else if (params->encoding != EXT4_ENC_UTF8_12_1)
-			return -EINVAL;
-	}
-	if (params->set_flags & EXT4_TUNE_FL_ENCODING_FLAGS) {
-		if (!enabling_casefold)
-			return -EINVAL;
-		if (params->encoding_flags & ~SB_ENC_SUPP_MASK)
-			return -EINVAL;
-	}
+	if (params->set_flags & EXT4_TUNE_FL_ENCODING)
+		return -EINVAL;
+	if (params->set_flags & EXT4_TUNE_FL_ENCODING_FLAGS)
+		return -EINVAL;
 
 	return 0;
 }
