@@ -2725,6 +2725,11 @@ static void afiucv_hs_callback_txnotify(struct sock *sk, enum iucv_tx_notify n)
 		if (atomic_dec_return(&iucv->pendings) <= 0)
 			iucv_sock_wake_msglim(sk);
 		break;
+	case TX_NOTIFY_DELAYED_UNREACHABLE:
+	case TX_NOTIFY_DELAYED_GENERALERROR:
+		/* counted when the device reported the frame as pending */
+		atomic_dec(&iucv->pendings);
+		fallthrough;
 	default:
 		atomic_dec(&iucv->skbs_in_xmit);
 		if (sk->sk_state == IUCV_CONNECTED) {
