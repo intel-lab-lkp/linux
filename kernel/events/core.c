@@ -887,6 +887,8 @@ static inline u64 __perf_event_time_ctx_now(struct perf_event *event,
 					    struct perf_time_ctx *times,
 					    u64 now)
 {
+	u64 time;
+
 	if (is_guest_mediated_pmu_loaded() && event->attr.exclude_guest) {
 		/*
 		 * (now + times[total].offset) - (now + times[guest].offset) :=
@@ -895,7 +897,11 @@ static inline u64 __perf_event_time_ctx_now(struct perf_event *event,
 		return READ_ONCE(times[T_TOTAL].offset) - READ_ONCE(times[T_GUEST].offset);
 	}
 
-	return now + READ_ONCE(times[T_TOTAL].offset);
+	time = now + READ_ONCE(times[T_TOTAL].offset);
+	if (event->attr.exclude_guest)
+		time -= READ_ONCE(times[T_GUEST].time);
+
+	return time;
 }
 
 #ifdef CONFIG_CGROUP_PERF
