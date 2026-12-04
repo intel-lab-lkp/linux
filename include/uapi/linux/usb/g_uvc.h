@@ -38,5 +38,8 @@ struct uvc_event {
 };
 
 #define UVCIOC_SEND_RESPONSE		_IOW('U', 1, struct uvc_request_data)
+#define UVCIOC_SEND_STATUS		_IOW('U', 2, struct uvc_request_data)
+
+#define UVC_STATUS_MAX_PACKET_SIZE	16
 
 #endif /* __LINUX_USB_G_UVC_H */

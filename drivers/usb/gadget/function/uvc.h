@@ -9,6 +9,7 @@
 #ifndef _UVC_GADGET_H_
 #define _UVC_GADGET_H_
 
+#include <linux/completion.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
@@ -175,6 +176,11 @@ struct uvc_device {
 
 	unsigned int control_intf;
 	struct usb_ep *interrupt_ep;
+	struct usb_request *status_req;
+	/* Serialize status queueing with endpoint reset and disable. */
+	spinlock_t status_ep_lock;
+	/* One token for the preallocated request and its completion callback. */
+	struct completion status_ready;
 	struct usb_request *control_req;
 	void *control_buf;
 	bool enable_interrupt_ep;
@@ -212,5 +218,7 @@ static inline struct uvc_file_handle *file_to_uvc_file_handle(struct file *filp)
 extern void uvc_function_setup_continue(struct uvc_device *uvc, int disable_ep);
 extern void uvc_function_connect(struct uvc_device *uvc);
 extern void uvc_function_disconnect(struct uvc_device *uvc);
+int uvc_function_send_status(struct uvc_device *uvc, const u8 *data,
+			     unsigned int length);
 
 #endif /* _UVC_GADGET_H_ */

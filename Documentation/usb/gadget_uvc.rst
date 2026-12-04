@@ -334,16 +334,28 @@ assign those strings as descriptors:
 The interrupt endpoint
 ~~~~~~~~~~~~~~~~~~~~~~
 
-The VideoControl interface has an optional interrupt endpoint which is by default
-disabled. This is intended to support delayed response control set requests for
-UVC (which should respond through the interrupt endpoint rather than tying up
-endpoint 0). At present support for sending data through this endpoint is missing
-and so it is left disabled to avoid confusion. If you wish to enable it you can
-do so through the configfs attribute:
+The VideoControl interface has an optional interrupt endpoint which is disabled
+by default. It can report status changes to the host, such as a control value
+changed by the device. Enable the endpoint before binding the gadget:
 
 .. code-block:: bash
 
 	echo 1 > $FUNCTION/control/enable_interrupt_ep
+
+Userspace can send a UVC status packet through this endpoint with the
+``UVCIOC_SEND_STATUS`` ioctl on the gadget's V4L2 device. The ioctl takes a
+``struct uvc_request_data`` whose ``length`` is between 1 and 16 bytes and
+whose ``data`` contains the packet. Userspace is responsible for constructing
+a valid UVC status packet; the driver does not inspect its fields. A successful
+ioctl means the request was queued, not that the host received it. Only one
+packet can be pending, and the ioctl returns ``-EBUSY`` until it completes.
+If the host is not polling the endpoint, the packet can remain pending.
+
+When reporting a control value change, userspace must return the current value
+through control requests such as ``GET_CUR``. The driver does not manage
+asynchronous controls. If userspace advertises one through ``GET_INFO``, it
+must send the corresponding Control Change status packet when ``SET_CUR``
+processing completes.
 
 Bandwidth configuration
 ~~~~~~~~~~~~~~~~~~~~~~~

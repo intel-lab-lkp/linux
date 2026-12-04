@@ -29207,6 +29207,7 @@ F:	include/uapi/linux/uvcvideo.h
 USB WEBCAM GADGET
 L:	linux-usb@vger.kernel.org
 S:	Orphan
+F:	Documentation/ABI/testing/uvc-gadget-status
 F:	drivers/usb/gadget/function/*uvc*
 F:	drivers/usb/gadget/legacy/webcam.c
 F:	include/uapi/linux/usb/g_uvc.h

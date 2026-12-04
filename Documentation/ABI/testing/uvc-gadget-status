@@ -1,0 +1,30 @@
+What:		/dev/video[0-9]+
+Date:		December 2026
+Contact:	linux-usb@vger.kernel.org
+Description:
+		UVCIOC_SEND_STATUS submits a status packet on the optional
+		VideoControl interrupt endpoint of a UVC gadget. The endpoint
+		must be enabled through the control/enable_interrupt_ep configfs
+		attribute before binding the gadget.
+
+		The argument is a struct uvc_request_data as defined in
+		include/uapi/linux/usb/g_uvc.h. The length field must be 1 to 16,
+		and the first length bytes of data are sent as a raw UVC status
+		packet. The driver does not validate the packet contents.
+
+		For example, if a Processing Unit with bUnitID 2 advertises
+		Brightness Control, the seven bytes 01 02 00 02 00 80 00
+		report a value change to 128. The userspace application must
+		also return the current value in subsequent GET_CUR requests.
+
+		A successful ioctl only means that the request was queued. It
+		does not report USB transfer completion or host receipt. Only one
+		packet can be pending; if the host is not polling the endpoint,
+		that packet may remain queued and later calls return -EBUSY.
+		A queued packet may reach the host after the control value has
+		changed again; GET_CUR must still return the current value.
+
+		The ioctl returns -EINVAL for an invalid length, -EOPNOTSUPP if
+		the interrupt endpoint was not configured, and -ENOTCONN if the
+		endpoint is disabled. Other USB request queue errors may also be
+		returned.
