@@ -43,6 +43,12 @@
 #define FLAGS_ROBUST_UNLOCK	0x0400
 #define FLAGS_ROBUST_LIST32	0x0800
 
+#define FUTEX_ROBUST_LIST2_NATIVE_IDX	0
+#define FUTEX_ROBUST_LIST2_COMPAT_IDX	1
+#define FUTEX_ROBUST_LIST2_IDX		2
+#define FUTEX_ROBUST_LIST2_PER_USER	8
+#define FUTEX_ROBUST_LIST2_MAX_IDX	(FUTEX_ROBUST_LIST2_IDX + FUTEX_ROBUST_LIST2_PER_USER)
+
 /* FUTEX_ to FLAGS_ */
 static inline unsigned int futex_to_flags(unsigned int op)
 {
@@ -477,5 +483,7 @@ extern int futex_unlock_pi(u32 __user *uaddr, unsigned int flags, void __user *p
 extern int futex_lock_pi(u32 __user *uaddr, unsigned int flags, ktime_t *time, int trylock);
 
 bool futex_robust_list_clear_pending(void __user *pop, unsigned int flags);
+
+uintptr_t *futex_get_robust_lists(void);
 
 #endif /* _FUTEX_H */
