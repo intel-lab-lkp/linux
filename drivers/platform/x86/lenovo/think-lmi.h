@@ -148,5 +148,6 @@ struct think_lmi {
 /* Used by tlmi to sync the different sub-drivers */
 struct component_match;
 void tlmi_attr_match_add(struct device *master, struct component_match **matchptr);
+void tlmi_attr_release_setting(struct tlmi_attr_setting *setting);
 
 #endif /* !_THINK_LMI_H_ */

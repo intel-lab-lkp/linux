@@ -21,7 +21,7 @@
 #include <linux/wmi.h>
 #include "think-lmi.h"
 
-static void tlmi_attr_release_setting(struct tlmi_attr_setting *setting)
+void tlmi_attr_release_setting(struct tlmi_attr_setting *setting)
 {
 	if (setting) {
 		list_del(&setting->node);
@@ -33,6 +33,7 @@ static void tlmi_attr_release_setting(struct tlmi_attr_setting *setting)
 		kfree(setting);
 	}
 }
+EXPORT_SYMBOL_NS_GPL(tlmi_attr_release_setting, "TLMI-ATTR");
 
 #define ATTRDATA_ENTRIES 8 /*number of entries returned from BIOS */
 
@@ -157,6 +158,7 @@ static void tlmi_attr_component_unbind(struct device *attr_dev, struct device *c
 	struct tlmi_attr_setting *attr, *na;
 	struct think_lmi *td = d;
 
+	/* This should not be needed - but make sure settings list is clear */
 	list_for_each_entry_safe(attr, na, &td->settings, node)
 		tlmi_attr_release_setting(attr);
 }
