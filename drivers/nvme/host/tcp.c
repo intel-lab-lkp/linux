@@ -3031,13 +3031,59 @@ static void nvme_tcp_submit_async_event(struct nvme_ctrl *arg)
 	nvme_tcp_queue_request(&ctrl->async_req, true);
 }
 
+static void nvme_tcp_drop_queue_ref(struct nvme_tcp_request *req)
+{
+	struct nvme_tcp_queue *queue = req->queue;
+
+	mutex_lock(&queue->send_mutex);
+
+	if (queue->request == req)
+		queue->request = NULL;
+
+	/* a single entry cannot be unlinked from a lockless list */
+	nvme_tcp_process_req_list(queue);
+	if (!list_empty(&req->entry))
+		list_del_init(&req->entry);
+	init_llist_node(&req->lentry);
+
+	mutex_unlock(&queue->send_mutex);
+}
+
+/* the data and digest paths resolve this id without a generation check */
+static void nvme_tcp_drop_recv_ctx(struct nvme_tcp_request *req)
+{
+	struct nvme_tcp_queue *queue = req->queue;
+	struct nvme_tcp_data_pdu *pdu = (void *)queue->pdu;
+
+	if (nvme_tcp_recv_state(queue) == NVME_TCP_RECV_PDU)
+		return;
+
+	if (nvme_cid_to_rq(nvme_tcp_tagset(queue), pdu->command_id) !=
+	    blk_mq_rq_from_pdu(req))
+		return;
+
+	nvme_tcp_init_recv_ctx(queue);
+}
+
 static void nvme_tcp_complete_timed_out(struct request *rq)
 {
 	struct nvme_tcp_request *req = blk_mq_rq_to_pdu(rq);
 	struct nvme_ctrl *ctrl = &req->queue->ctrl->ctrl;
+	struct sock *sk = req->queue->sock->sk;
+
+	if (blk_mq_request_started(rq) && !blk_mq_request_completed(rq))
+		nvmf_retire_timed_out_command(rq);
 
 	nvme_tcp_stop_queue(ctrl, nvme_tcp_queue_id(req->queue));
+
+	cancel_work_sync(&req->queue->io_work);
+	nvme_tcp_drop_queue_ref(req);
+
+	/* the receive path holds this across read_sock() */
+	lock_sock(sk);
+	nvme_tcp_drop_recv_ctx(req);
 	nvmf_complete_timed_out_request(rq);
+	release_sock(sk);
 }
 
 static enum blk_eh_timer_return nvme_tcp_timeout(struct request *rq)
