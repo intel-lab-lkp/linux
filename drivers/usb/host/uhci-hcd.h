@@ -548,7 +548,7 @@ static inline void uhci_writeb(const struct uhci_hcd *uhci, u8 val, int reg)
 
 #else
 /* Support non-PCI host controllers */
-#if defined(CONFIG_USB_PCI) && defined(HAS_IOPORT)
+#if defined(CONFIG_USB_PCI) && defined(CONFIG_HAS_IOPORT)
 /* Support PCI and non-PCI host controllers */
 #define uhci_has_pci_registers(u)	((u)->io_addr != 0)
 #else
