@@ -412,6 +412,7 @@ void bng_res_free_tbls(struct bng_re_res *res)
 	mutex_lock(&res->dpi_tbl_lock);
 	bng_res_free_dpi_tbl(&res->dpi_tbl);
 	mutex_unlock(&res->dpi_tbl_lock);
+	bng_sp_free_sgid_tbl(&res->sgid_tbl);
 }
 
 int bng_res_alloc_init_tbls(struct bng_re_res *res)
@@ -419,8 +420,22 @@ int bng_res_alloc_init_tbls(struct bng_re_res *res)
 	int rc;
 
 	rc = bng_res_alloc_dpi_tbl(res, res->dattr);
-	if (rc)
+	if (rc) {
 		dev_err(&res->pdev->dev, "DPI tbl alloc failed\n");
+		return rc;
+	}
+
+	rc = bng_sp_alloc_sgid_tbl(&res->sgid_tbl,
+				   res->dattr->max_sgid);
+	if (rc) {
+		dev_err(&res->pdev->dev, "SGID tbl alloc failed\n");
+		goto free_dpi_tbl;
+	}
+
+	return 0;
+
+free_dpi_tbl:
+	bng_res_free_dpi_tbl(&res->dpi_tbl);
 
 	return rc;
 }

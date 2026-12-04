@@ -390,3 +390,72 @@ void bng_re_mmap_free(struct rdma_user_mmap_entry *rdma_entry)
 
 	kfree(bng_entry);
 }
+
+int bng_re_add_gid(const struct ib_gid_attr *attr, void **context)
+{
+	struct bng_re_dev *rdev = to_bng_re_dev(attr->device, ibdev);
+	struct bng_re_sgid_tbl *sgid_tbl = &rdev->bng_res.sgid_tbl;
+	struct bng_re_gid *gid = (struct bng_re_gid *)&attr->gid;
+	struct bng_re_gid_ctx *ctx;
+	u8 mac[ETH_ALEN] = {0};
+	u16 vlan_id = 0xFFFF;
+	u32 tbl_idx = 0;
+	int rc;
+
+	rc = rdma_read_gid_l2_fields(attr, &vlan_id, mac);
+	if (rc)
+		return rc;
+
+	/* -EALREADY: same GID/VLAN already in HW, share the slot */
+	rc = bng_sp_add_sgid(sgid_tbl, gid, mac, vlan_id,
+			     true, &tbl_idx, false, 0);
+	if (rc < 0 && rc != -EALREADY) {
+		dev_err(rdev_to_dev(rdev), "Failed to add GID: rc=%d\n", rc);
+		return rc;
+	}
+
+	ctx = &sgid_tbl->ctx[tbl_idx];
+	ctx->refcnt++;
+	*context = ctx;
+
+	return 0;
+}
+
+int bng_re_del_gid(const struct ib_gid_attr *attr, void **context)
+{
+	struct bng_re_dev *rdev = to_bng_re_dev(attr->device, ibdev);
+	struct bng_re_sgid_tbl *sgid_tbl = &rdev->bng_res.sgid_tbl;
+	struct bng_re_gid_ctx *ctx = *context;
+	int rc = 0;
+
+	if (!ctx) {
+		dev_err(rdev_to_dev(rdev), "GID entry has no ctx\n");
+		return -EINVAL;
+	}
+	if (!sgid_tbl->active) {
+		dev_err(rdev_to_dev(rdev), "SGID table has no active entries\n");
+		return -EINVAL;
+	}
+	if (ctx->idx >= sgid_tbl->max || ctx != &sgid_tbl->ctx[ctx->idx] || !ctx->refcnt) {
+		dev_err(rdev_to_dev(rdev), "GID entry is invalid ctx\n");
+		return -EINVAL;
+	}
+
+	/* Delete the entry from the hardware */
+	ctx->refcnt--;
+	if (!ctx->refcnt) {
+		rc = bng_sp_del_sgid(sgid_tbl, ctx->idx, true);
+		if (rc) {
+			/* IB-core continues with its gid table cleanup even if we
+			 * return error from here. Hence we keep the ctx->refcnt as 0,
+			 * indicating no reference from IB-core; but hold on to the
+			 * sgid table entry, indicating FW GID still exists.
+			 * It will be re-used if same GID is added again.
+			 */
+			dev_err(rdev_to_dev(rdev),
+				"Failed to remove GID, rc=%d\n", rc);
+		}
+	}
+
+	return rc;
+}
