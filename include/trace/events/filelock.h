@@ -129,7 +129,8 @@ DEFINE_EVENT(filelock_lock, flock_lock_inode,
 		{ LEASE_BREAK_OPEN_RDONLY,	"OPEN_RDONLY" },	\
 		{ LEASE_BREAK_DIR_CREATE,	"DIR_CREATE" },		\
 		{ LEASE_BREAK_DIR_DELETE,	"DIR_DELETE" },		\
-		{ LEASE_BREAK_DIR_RENAME,	"DIR_RENAME" })
+		{ LEASE_BREAK_DIR_RENAME,	"DIR_RENAME" },		\
+		{ LEASE_BREAK_RETRY,		"RETRY" })
 
 TRACE_EVENT(break_lease,
 	TP_PROTO(struct inode *inode, unsigned int flags),

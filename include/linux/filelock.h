@@ -37,6 +37,7 @@
 #define LEASE_BREAK_DIR_CREATE		BIT(5)  // dir deleg create event
 #define LEASE_BREAK_DIR_DELETE		BIT(6)  // dir deleg delete event
 #define LEASE_BREAK_DIR_RENAME		BIT(7)  // dir deleg rename event
+#define LEASE_BREAK_RETRY		BIT(8)	// retry after waiting for a break
 
 struct file_lock;
 struct file_lease;
@@ -158,6 +159,7 @@ struct file_lock_context {
 	struct list_head	flc_flock;
 	struct list_head	flc_posix;
 	struct list_head	flc_lease;
+	u64			flc_deleg_blocked_until;
 };
 
 #ifdef CONFIG_FILE_LOCKING
@@ -515,6 +517,7 @@ static inline int break_deleg(struct inode *inode, unsigned int flags)
 
 struct delegated_inode {
 	struct inode *di_inode;
+	bool di_waited;
 };
 
 static inline bool is_delegated(struct delegated_inode *di)
@@ -541,7 +544,10 @@ static inline int try_break_deleg(struct inode *inode, unsigned int flags,
 {
 	int ret;
 
-	ret = break_deleg(inode, flags | LEASE_BREAK_NONBLOCK);
+	flags |= LEASE_BREAK_NONBLOCK;
+	if (di && di->di_waited)
+		flags |= LEASE_BREAK_RETRY;
+	ret = break_deleg(inode, flags);
 	if (ret == -EWOULDBLOCK && di) {
 		di->di_inode = inode;
 		ihold(inode);
@@ -561,6 +567,7 @@ static inline int break_deleg_wait(struct delegated_inode *di)
 	iput(inode);
 	deactivate_super(sb);
 	di->di_inode = NULL;
+	di->di_waited = true;
 	return ret;
 }
 

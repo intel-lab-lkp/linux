@@ -190,6 +190,7 @@ locks_get_lock_context(struct inode *inode, int type)
 	INIT_LIST_HEAD(&ctx->flc_flock);
 	INIT_LIST_HEAD(&ctx->flc_posix);
 	INIT_LIST_HEAD(&ctx->flc_lease);
+	ctx->flc_deleg_blocked_until = 0;
 
 	/*
 	 * Assign the pointer if it's not already assigned. If it is, then
@@ -1681,6 +1682,7 @@ int __break_lease(struct inode *inode, unsigned int flags)
 	unsigned int type;
 	LIST_HEAD(dispose);
 	bool want_write = !(flags & LEASE_BREAK_OPEN_RDONLY);
+	bool retry = flags & LEASE_BREAK_RETRY;
 	int error = 0;
 
 	trace_break_lease(inode, flags);
@@ -1708,6 +1710,7 @@ int __break_lease(struct inode *inode, unsigned int flags)
 	if (!first_visible_lease(inode, new_fl, flags))
 		goto out;
 
+restart:
 	break_time = 0;
 	if (lease_break_time > 0) {
 		break_time = jiffies + lease_break_time * HZ;
@@ -1731,6 +1734,9 @@ int __break_lease(struct inode *inode, unsigned int flags)
 			fl->c.flc_flags |= FL_DOWNGRADE_PENDING;
 			fl->fl_downgrade_time = break_time;
 		}
+		if (retry && type == FL_DELEG && lease_break_time > 0)
+			ctx->flc_deleg_blocked_until = get_jiffies_64() +
+				2 * (u64)lease_break_time * HZ;
 		if (fl->fl_lmops->lm_break(fl))
 			locks_delete_lock_ctx(&fl->c, &dispose);
 	}
@@ -1745,7 +1751,6 @@ int __break_lease(struct inode *inode, unsigned int flags)
 		goto out;
 	}
 
-restart:
 	break_time = fl->fl_break_time;
 	if (break_time != 0) {
 		if (time_after(jiffies, break_time)) {
@@ -1776,9 +1781,10 @@ restart:
 		 */
 		if (error == 0)
 			time_out_leases(inode, &dispose);
-		fl = first_visible_lease(inode, new_fl, flags);
-		if (fl)
+		if (first_visible_lease(inode, new_fl, flags)) {
+			retry = true;
 			goto restart;
+		}
 		error = 0;
 	}
 out:
@@ -1966,6 +1972,15 @@ generic_add_lease(struct file *filp, int arg, struct file_lease **flp, void **pr
 
 	error = -EINVAL;
 	if (!leases_enable)
+		goto out;
+
+	/*
+	 * Don't hand out a new delegation while __break_lease() is having
+	 * trouble getting the previous ones returned.
+	 */
+	error = -EAGAIN;
+	if (is_deleg && lease->fl_lmops == &lease_manager_ops &&
+	    time_before64(get_jiffies_64(), ctx->flc_deleg_blocked_until))
 		goto out;
 
 	locks_insert_lock_ctx(&lease->c, &ctx->flc_lease);
