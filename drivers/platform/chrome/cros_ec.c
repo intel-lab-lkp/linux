@@ -63,6 +63,7 @@ struct cros_ec_device *cros_ec_device_alloc(struct device *dev)
 		return NULL;
 
 	ec_dev->dev = dev;
+	ec_dev->irqflags = IRQF_TRIGGER_LOW | IRQF_ONESHOT;
 	ec_dev->max_response = sizeof(struct ec_response_get_protocol_info);
 	ec_dev->max_request = sizeof(struct ec_params_rwsig_action);
 	ec_dev->suspend_timeout_ms = EC_HOST_SLEEP_TIMEOUT_DEFAULT;
@@ -247,7 +248,7 @@ int cros_ec_register(struct cros_ec_device *ec_dev)
 		err = devm_request_threaded_irq(dev, ec_dev->irq,
 						cros_ec_irq_handler,
 						cros_ec_irq_thread,
-						IRQF_TRIGGER_LOW | IRQF_ONESHOT,
+						ec_dev->irqflags,
 						"chromeos-ec", ec_dev);
 		if (err)
 			goto exit;
