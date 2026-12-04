@@ -677,6 +677,32 @@ static bool smb2_compound_has_failed(struct ksmbd_work *work,
 }
 
 /**
+ * smb2_end_compound_rsp() - finish the last response of a compound
+ * @work:	smb work containing the response buffer
+ *
+ * The response that was built last is the last one of a compound, also when
+ * the compound ends early. Align it to 8 bytes and make it the current
+ * response, which is the one the caller signs. A single response is left as
+ * it is.
+ */
+void smb2_end_compound_rsp(struct ksmbd_work *work)
+{
+	unsigned int len;
+
+	if (!work->next_smb2_rcv_hdr_off)
+		return;
+
+	len = ALIGN(get_rfc1002_len(work->response_buf), 8);
+	len = len - get_rfc1002_len(work->response_buf);
+	if (len) {
+		ksmbd_debug(SMB, "padding len %u\n", len);
+		work->iov[work->iov_idx].iov_len += len;
+		inc_rfc1001_len(work->response_buf, len);
+	}
+	work->curr_smb2_rsp_hdr_off = work->next_smb2_rsp_hdr_off;
+}
+
+/**
  * is_chained_smb2_message() - check for chained command
  * @work:	smb work containing smb request buffer
  *
@@ -685,7 +711,7 @@ static bool smb2_compound_has_failed(struct ksmbd_work *work,
 bool is_chained_smb2_message(struct ksmbd_work *work)
 {
 	struct smb2_hdr *hdr = smb_get_msg(work->request_buf);
-	unsigned int len, next_cmd;
+	unsigned int next_cmd;
 
 	if (hdr->ProtocolId != SMB2_PROTO_NUMBER)
 		return false;
@@ -727,22 +753,7 @@ bool is_chained_smb2_message(struct ksmbd_work *work)
 	}
 
 last_rsp:
-	if (work->next_smb2_rcv_hdr_off) {
-		/*
-		 * This is the last response of a compound, also when the
-		 * compound ends early because the next command does not fit.
-		 * Align it to 8 bytes and make it the current response, which
-		 * is the one the caller signs.
-		 */
-		len = ALIGN(get_rfc1002_len(work->response_buf), 8);
-		len = len - get_rfc1002_len(work->response_buf);
-		if (len) {
-			ksmbd_debug(SMB, "padding len %u\n", len);
-			work->iov[work->iov_idx].iov_len += len;
-			inc_rfc1001_len(work->response_buf, len);
-		}
-		work->curr_smb2_rsp_hdr_off = work->next_smb2_rsp_hdr_off;
-	}
+	smb2_end_compound_rsp(work);
 	return false;
 }
 
