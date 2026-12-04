@@ -337,10 +337,27 @@ static int bng_res_alloc_dpi_tbl(struct bng_re_res *res,
 {
 	struct bng_re_dpi_tbl *dpit;
 	struct bng_re_reg_desc *reg;
-	unsigned long bar_len;
+	unsigned long bar_len, first_dpi, fw_max;
 
 	dpit = &res->dpi_tbl;
 	reg = &dpit->wcreg;
+
+	/*
+	 * User doorbell pages are mapped one CPU page at a time starting at
+	 * the WC offset, while DPI numbers count HW doorbell pages from the
+	 * UC offset. bnge page-aligns the WC offset but the UC offset only
+	 * has 1KB granularity, so require only HW doorbell page alignment
+	 * of the delta.
+	 */
+	if (reg->offset < dpit->ucreg.offset ||
+	    !IS_ALIGNED(reg->offset, PAGE_SIZE) ||
+	    !IS_ALIGNED(reg->offset - dpit->ucreg.offset,
+			BNG_RE_DB_PAGE_SIZE)) {
+		dev_err(&res->pdev->dev,
+			"Invalid WC DB offset 0x%lx (UC DB offset 0x%lx)\n",
+			reg->offset, dpit->ucreg.offset);
+		return -EINVAL;
+	}
 
 	bar_len = pci_resource_len(res->pdev, reg->bar_id);
 
@@ -353,8 +370,20 @@ static int bng_res_alloc_dpi_tbl(struct bng_re_res *res,
 
 	dpit->max = min_t(unsigned long, (bar_len - reg->offset) / PAGE_SIZE,
 			  U32_MAX);
-	if (dev_attr->max_dpi)
-		dpit->max = min_t(u32, dpit->max, dev_attr->max_dpi);
+	if (dev_attr->max_dpi) {
+		/*
+		 * User DPI values start at first_dpi and step by
+		 * PAGE_SIZE / BNG_RE_DB_PAGE_SIZE per table entry. Keep the
+		 * highest DPI value handed out below the FW max_dpi limit.
+		 */
+		first_dpi = (reg->offset - dpit->ucreg.offset) /
+			    BNG_RE_DB_PAGE_SIZE;
+		fw_max = 0;
+		if (first_dpi < dev_attr->max_dpi)
+			fw_max = (dev_attr->max_dpi - 1 - first_dpi) /
+				 (PAGE_SIZE / BNG_RE_DB_PAGE_SIZE) + 1;
+		dpit->max = min_t(unsigned long, dpit->max, fw_max);
+	}
 	if (!dpit->max) {
 		dev_err(&res->pdev->dev, "No DPIs available in doorbell BAR\n");
 		return -EINVAL;
@@ -380,7 +409,9 @@ static int bng_res_alloc_dpi_tbl(struct bng_re_res *res,
 
 void bng_res_free_tbls(struct bng_re_res *res)
 {
+	mutex_lock(&res->dpi_tbl_lock);
 	bng_res_free_dpi_tbl(&res->dpi_tbl);
+	mutex_unlock(&res->dpi_tbl_lock);
 }
 
 int bng_res_alloc_init_tbls(struct bng_re_res *res)
@@ -391,5 +422,119 @@ int bng_res_alloc_init_tbls(struct bng_re_res *res)
 	if (rc)
 		dev_err(&res->pdev->dev, "DPI tbl alloc failed\n");
 
+	return rc;
+}
+
+int bng_re_alloc_dpi(struct bng_re_res *res,
+		     struct bng_re_dpi *dpi,
+		     void *app, enum bng_re_dpi_type type)
+{
+	struct bng_re_dpi_tbl *dpit = &res->dpi_tbl;
+	struct bng_re_reg_desc *reg;
+	u32 bit_num;
+	u64 umaddr;
+	int rc = 0;
+
+	reg = &dpit->wcreg;
+	mutex_lock(&res->dpi_tbl_lock);
+	if (!dpit->tbl) {
+		rc = -ENOMEM;
+		goto unlock;
+	}
+	bit_num = find_first_bit(dpit->tbl, dpit->max);
+	if (bit_num >= dpit->max) {
+		rc = -ENOMEM;
+		goto unlock;
+	}
+	clear_bit(bit_num, dpit->tbl);
+	dpit->app_tbl[bit_num] = app;
+	dpi->bit = bit_num;
+	dpi->dpi = (reg->offset - dpit->ucreg.offset +
+		    (unsigned long)bit_num * PAGE_SIZE) / BNG_RE_DB_PAGE_SIZE;
+	umaddr = reg->bar_base + reg->offset + bit_num * PAGE_SIZE;
+	dpi->umdbr = umaddr;
+	switch (type) {
+	case BNG_RE_DPI_TYPE_KERNEL:
+		dpi->umdbr = dpit->ucreg.bar_base +
+			     dpit->ucreg.offset + bit_num * PAGE_SIZE;
+		dpi->dbr = dpit->priv_db;
+		dpi->dpi = dpi->bit;
+		break;
+	case BNG_RE_DPI_TYPE_WC:
+		dpi->dbr = ioremap_wc(umaddr, PAGE_SIZE);
+		if (!dpi->dbr) {
+			dev_err(&res->pdev->dev, "WC DB remap failed\n");
+			rc = -ENOMEM;
+		}
+		break;
+	case BNG_RE_DPI_TYPE_UC:
+		/*
+		 * User space rings this page through its own mmap of umdbr.
+		 * The kernel mapping is kept so that the driver can also ring
+		 * doorbells of user objects on this page; future patches use
+		 * it for doorbell drop recovery and for driver-managed rings
+		 * of user QPs.
+		 */
+		dpi->dbr = ioremap(umaddr, PAGE_SIZE);
+		if (!dpi->dbr) {
+			dev_err(&res->pdev->dev, "UC DB remap failed\n");
+			rc = -ENOMEM;
+		}
+		break;
+	default:
+		rc = -EINVAL;
+		break;
+	}
+
+	if (rc) {
+		set_bit(bit_num, dpit->tbl);
+		dpit->app_tbl[bit_num] = NULL;
+		goto unlock;
+	}
+	dpi->type = type;
+unlock:
+	mutex_unlock(&res->dpi_tbl_lock);
+	return rc;
+}
+
+int bng_re_dealloc_dpi(struct bng_re_res *res,
+		       struct bng_re_dpi *dpi)
+{
+	struct bng_re_dpi_tbl *dpit = &res->dpi_tbl;
+	int rc = 0;
+
+	mutex_lock(&res->dpi_tbl_lock);
+	if (dpi->bit >= dpit->max) {
+		dev_warn(&res->pdev->dev,
+			 "Invalid DPI? dpi = %d, bit = %d\n",
+			 dpi->dpi, dpi->bit);
+		rc = -EINVAL;
+		goto release;
+	}
+
+	/* Check ownership first so a repeated free cannot unmap anything */
+	if (test_and_set_bit(dpi->bit, dpit->tbl)) {
+		dev_warn(&res->pdev->dev,
+			 "Freeing an unused DPI? dpi = %d, bit = %d\n",
+			 dpi->dpi, dpi->bit);
+		dev_warn(&res->pdev->dev,
+			 "umdbr = %lld, dbr = %p, type = %d\n",
+			 dpi->umdbr, dpi->dbr, dpi->type);
+		dev_warn(&res->pdev->dev,
+			 "dpit max = %d, priv_db = %p\n",
+			 dpit->max, dpit->priv_db);
+		rc = -EINVAL;
+		goto unlock;
+	}
+	if (dpit->app_tbl)
+		dpit->app_tbl[dpi->bit] = NULL;
+release:
+	if (dpi->dbr && dpi->type != BNG_RE_DPI_TYPE_KERNEL)
+		iounmap(dpi->dbr);
+	memset(dpi, 0, sizeof(*dpi));
+	/* Bit 0 is a valid index: make a stale dpi fail the range check */
+	dpi->bit = U32_MAX;
+unlock:
+	mutex_unlock(&res->dpi_tbl_lock);
 	return rc;
 }

@@ -47,5 +47,10 @@ struct bng_re_dev_attr {
 	u32                             max_dpi;
 };
 
+static inline bool bng_re_is_internal_queue_memory(u16 dev_cap_flags)
+{
+	return dev_cap_flags & CREQ_QUERY_FUNC_RESP_SB_INTERNAL_QUEUE_MEMORY;
+}
+
 int bng_re_get_dev_attr(struct bng_re_rcfw *rcfw);
 #endif

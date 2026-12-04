@@ -35,6 +35,12 @@ static const struct ib_device_ops bng_re_dev_ops = {
 	.get_link_layer		= bng_re_get_link_layer,
 	.get_port_immutable	= bng_re_get_port_immutable,
 	.query_pkey		= bng_re_query_pkey,
+	.alloc_ucontext		= bng_re_alloc_ucontext,
+	.dealloc_ucontext	= bng_re_dealloc_ucontext,
+	.disassociate_ucontext	= bng_re_disassociate_ucontext,
+	.mmap			= bng_re_mmap,
+	.mmap_free		= bng_re_mmap_free,
+	INIT_RDMA_OBJ_SIZE(ib_ucontext, bng_re_ucontext, ib_uctx),
 };
 
 static struct bng_re_dev *bng_re_dev_add(struct auxiliary_device *adev,
@@ -54,6 +60,9 @@ static struct bng_re_dev *bng_re_dev_add(struct auxiliary_device *adev,
 	rdev->aux_dev = aux_dev;
 	rdev->adev = adev;
 	rdev->fn_id = rdev->aux_dev->pdev->devfn;
+
+	/* Valid for the whole lifetime of rdev, independent of table alloc */
+	mutex_init(&rdev->bng_res.dpi_tbl_lock);
 
 	return rdev;
 }
@@ -282,6 +291,9 @@ static int bng_re_query_hwrm_version(struct bng_re_dev *rdev)
 
 	if (!cctx->hwrm_cmd_max_timeout)
 		cctx->hwrm_cmd_max_timeout = BNG_ROCE_FW_MAX_TIMEOUT;
+
+	cctx->chip_rev = ver_get_resp.chip_rev;
+	cctx->chip_metal = ver_get_resp.chip_metal;
 
 	return 0;
 }
@@ -557,6 +569,7 @@ static int bng_re_add_device(struct auxiliary_device *adev)
 	return 0;
 
 re_dev_dealloc:
+	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
 	ib_dealloc_device(&rdev->ibdev);
 exit:
 	return rc;
@@ -566,6 +579,7 @@ static void bng_re_remove_device(struct bng_re_dev *rdev,
 				 struct auxiliary_device *aux_dev)
 {
 	bng_re_dev_uninit(rdev);
+	mutex_destroy(&rdev->bng_res.dpi_tbl_lock);
 	ib_dealloc_device(&rdev->ibdev);
 }
 
