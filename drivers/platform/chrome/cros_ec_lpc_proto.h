@@ -11,12 +11,16 @@ struct cros_ec_command;
  * struct cros_ec_lpc_io - byte access to an LPC-style EC interface
  * @read: Read bytes, returning their checksum or a negative error.
  * @write: Write bytes, returning their checksum or a negative error.
+ * @response_timeout_ms: Response timeout in milliseconds, or zero for one second.
+ * @timeout_error: Negative timeout error, or zero for the LPC default (-EIO).
  */
 struct cros_ec_lpc_io {
 	int (*read)(struct cros_ec_device *ec, unsigned int offset,
 		    unsigned int length, u8 *dest);
 	int (*write)(struct cros_ec_device *ec, unsigned int offset,
 		     unsigned int length, const u8 *src);
+	unsigned int response_timeout_ms;
+	int timeout_error;
 };
 
 int cros_ec_lpc_pkt_xfer(struct cros_ec_device *ec,

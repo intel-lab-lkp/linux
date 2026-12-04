@@ -13,7 +13,8 @@
 static int ec_response_timed_out(struct cros_ec_device *ec,
 				 const struct cros_ec_lpc_io *io)
 {
-	unsigned long one_second = jiffies + HZ;
+	unsigned long timeout = jiffies + (io->response_timeout_ms ?
+		msecs_to_jiffies(io->response_timeout_ms) : HZ);
 	u8 data;
 	int ret;
 
@@ -25,7 +26,7 @@ static int ec_response_timed_out(struct cros_ec_device *ec,
 		if (!(data & EC_LPC_STATUS_BUSY_MASK))
 			return 0;
 		usleep_range(100, 200);
-	} while (time_before(jiffies, one_second));
+	} while (time_before(jiffies, timeout));
 
 	return 1;
 }
@@ -59,7 +60,7 @@ int cros_ec_lpc_pkt_xfer(struct cros_ec_device *ec,
 		goto done;
 	if (ret) {
 		dev_warn(ec->dev, "EC response timed out\n");
-		ret = -EIO;
+		ret = io->timeout_error ?: -EIO;
 		goto done;
 	}
 
@@ -158,7 +159,7 @@ int cros_ec_lpc_cmd_xfer(struct cros_ec_device *ec,
 		goto done;
 	if (ret) {
 		dev_warn(ec->dev, "EC response timed out\n");
-		ret = -EIO;
+		ret = io->timeout_error ?: -EIO;
 		goto done;
 	}
 
