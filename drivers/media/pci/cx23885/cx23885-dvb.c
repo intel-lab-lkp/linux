@@ -1825,8 +1825,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &tda10071_pdata;
 			request_module("tda10071");
 			client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -1842,8 +1844,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &a8293_pdata;
 			request_module("a8293");
 			client_sec = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_sec))
+			if (!i2c_client_has_driver(client_sec)) {
+				i2c_unregister_device(client_sec);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_sec->dev.driver->owner)) {
 				i2c_unregister_device(client_sec);
 				goto frontend_detach;
@@ -1863,8 +1867,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2165_pdata;
 			request_module(info.type);
 			client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -1896,8 +1902,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &tda10071_pdata;
 		request_module("tda10071");
 		client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-		if (!i2c_client_has_driver(client_demod))
+		if (!i2c_client_has_driver(client_demod)) {
+			i2c_unregister_device(client_demod);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_demod->dev.driver->owner)) {
 			i2c_unregister_device(client_demod);
 			goto frontend_detach;
@@ -1913,8 +1921,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &a8293_pdata;
 		request_module("a8293");
 		client_sec = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-		if (!i2c_client_has_driver(client_sec))
+		if (!i2c_client_has_driver(client_sec)) {
+			i2c_unregister_device(client_sec);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_sec->dev.driver->owner)) {
 			i2c_unregister_device(client_sec);
 			goto frontend_detach;
@@ -1946,8 +1956,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &ts2020_config;
 			request_module(info.type);
 			client_tuner = i2c_new_client_device(adapter, &info);
-			if (!i2c_client_has_driver(client_tuner))
+			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
 				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
@@ -1982,8 +1994,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2168_config;
 			request_module(info.type);
 			client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -2000,8 +2014,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2157_config;
 			request_module(info.type);
 			client_tuner = i2c_new_client_device(adapter, &info);
-			if (!i2c_client_has_driver(client_tuner))
+			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
+			}
 
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
 				i2c_unregister_device(client_tuner);
@@ -2027,8 +2043,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &si2168_config;
 		request_module(info.type);
 		client_demod = i2c_new_client_device(&i2c_bus2->i2c_adap, &info);
-		if (!i2c_client_has_driver(client_demod))
+		if (!i2c_client_has_driver(client_demod)) {
+			i2c_unregister_device(client_demod);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_demod->dev.driver->owner)) {
 			i2c_unregister_device(client_demod);
 			goto frontend_detach;
@@ -2045,8 +2063,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &si2157_config;
 		request_module(info.type);
 		client_tuner = i2c_new_client_device(adapter, &info);
-		if (!i2c_client_has_driver(client_tuner))
+		if (!i2c_client_has_driver(client_tuner)) {
+			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_tuner->dev.driver->owner)) {
 			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
@@ -2074,8 +2094,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &ts2020_config;
 		request_module(info.type);
 		client_tuner = i2c_new_client_device(adapter, &info);
-		if (!i2c_client_has_driver(client_tuner))
+		if (!i2c_client_has_driver(client_tuner)) {
+			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_tuner->dev.driver->owner)) {
 			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
@@ -2123,8 +2145,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &m88ds3103_pdata;
 		request_module(info.type);
 		client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-		if (!i2c_client_has_driver(client_demod))
+		if (!i2c_client_has_driver(client_demod)) {
+			i2c_unregister_device(client_demod);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_demod->dev.driver->owner)) {
 			i2c_unregister_device(client_demod);
 			goto frontend_detach;
@@ -2143,8 +2167,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &ts2020_config;
 		request_module(info.type);
 		client_tuner = i2c_new_client_device(adapter, &info);
-		if (!i2c_client_has_driver(client_tuner))
+		if (!i2c_client_has_driver(client_tuner)) {
+			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_tuner->dev.driver->owner)) {
 			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
@@ -2188,8 +2214,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &si2168_config;
 		request_module(info.type);
 		client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-		if (!i2c_client_has_driver(client_demod))
+		if (!i2c_client_has_driver(client_demod)) {
+			i2c_unregister_device(client_demod);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_demod->dev.driver->owner)) {
 			i2c_unregister_device(client_demod);
 			goto frontend_detach;
@@ -2206,8 +2234,10 @@ static int dvb_register(struct cx23885_tsport *port)
 		info.platform_data = &si2157_config;
 		request_module(info.type);
 		client_tuner = i2c_new_client_device(adapter, &info);
-		if (!i2c_client_has_driver(client_tuner))
+		if (!i2c_client_has_driver(client_tuner)) {
+			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
+		}
 		if (!try_module_get(client_tuner->dev.driver->owner)) {
 			i2c_unregister_device(client_tuner);
 			goto frontend_detach;
@@ -2238,8 +2268,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &a8293_pdata;
 			request_module("a8293");
 			client_sec = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_sec))
+			if (!i2c_client_has_driver(client_sec)) {
+				i2c_unregister_device(client_sec);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_sec->dev.driver->owner)) {
 				i2c_unregister_device(client_sec);
 				goto frontend_detach;
@@ -2255,8 +2287,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &m88rs6000t_config;
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(adapter, &info);
-			if (!i2c_client_has_driver(client_tuner))
+			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
 				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
@@ -2280,8 +2314,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2168_config;
 			request_module("%s", info.type);
 			client_demod = i2c_new_client_device(&i2c_bus->i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -2299,6 +2335,7 @@ static int dvb_register(struct cx23885_tsport *port)
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&i2c_bus2->i2c_adap, &info);
 			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				module_put(client_demod->dev.driver->owner);
 				i2c_unregister_device(client_demod);
 				port->i2c_client_demod = NULL;
@@ -2339,8 +2376,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2168_config;
 			request_module("%s", info.type);
 			client_demod = i2c_new_client_device(&dev->i2c_bus[0].i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -2358,6 +2397,7 @@ static int dvb_register(struct cx23885_tsport *port)
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&dev->i2c_bus[1].i2c_adap, &info);
 			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				module_put(client_demod->dev.driver->owner);
 				i2c_unregister_device(client_demod);
 				port->i2c_client_demod = NULL;
@@ -2397,8 +2437,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2168_config;
 			request_module("%s", info.type);
 			client_demod = i2c_new_client_device(&dev->i2c_bus[0].i2c_adap, &info);
-			if (!i2c_client_has_driver(client_demod))
+			if (!i2c_client_has_driver(client_demod)) {
+				i2c_unregister_device(client_demod);
 				goto frontend_detach;
+			}
 			if (!try_module_get(client_demod->dev.driver->owner)) {
 				i2c_unregister_device(client_demod);
 				goto frontend_detach;
@@ -2416,6 +2458,7 @@ static int dvb_register(struct cx23885_tsport *port)
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&dev->i2c_bus[1].i2c_adap, &info);
 			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				module_put(client_demod->dev.driver->owner);
 				i2c_unregister_device(client_demod);
 				port->i2c_client_demod = NULL;
@@ -2458,6 +2501,7 @@ static int dvb_register(struct cx23885_tsport *port)
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&dev->i2c_bus[1].i2c_adap, &info);
 			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
 			}
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
@@ -2499,6 +2543,7 @@ static int dvb_register(struct cx23885_tsport *port)
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&dev->i2c_bus[1].i2c_adap, &info);
 			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
 			}
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
@@ -2532,8 +2577,10 @@ static int dvb_register(struct cx23885_tsport *port)
 			info.platform_data = &si2157_config;
 			request_module("%s", info.type);
 			client_tuner = i2c_new_client_device(&dev->i2c_bus[1].i2c_adap, &info);
-			if (!i2c_client_has_driver(client_tuner))
+			if (!i2c_client_has_driver(client_tuner)) {
+				i2c_unregister_device(client_tuner);
 				goto frontend_detach;
+			}
 
 			if (!try_module_get(client_tuner->dev.driver->owner)) {
 				i2c_unregister_device(client_tuner);
