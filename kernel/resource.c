@@ -322,6 +322,22 @@ int release_resource(struct resource *old)
 EXPORT_SYMBOL(release_resource);
 
 /**
+ * release_resource_locked - release a previously reserved resource
+ * @old: resource pointer
+ *
+ * Like release_resource() but the caller must hold resource_lock for
+ * writing.
+ *
+ * Return: 0 on success, or -EINVAL if @old is not in a resource tree.
+ */
+int release_resource_locked(struct resource *old)
+{
+	lockdep_assert_held_write(&resource_lock);
+
+	return __release_resource(old, true);
+}
+
+/**
  * release_leaf_resource - release a resource that has no children
  * @old: resource pointer
  *
