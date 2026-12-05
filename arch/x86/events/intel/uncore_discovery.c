@@ -633,7 +633,7 @@ u64 intel_generic_uncore_pci_read_counter(struct intel_uncore_box *box,
 	return count;
 }
 
-static struct intel_uncore_ops generic_uncore_pci_ops = {
+struct intel_uncore_ops intel_generic_uncore_pci_ops = {
 	.init_box	= intel_generic_uncore_pci_init_box,
 	.disable_box	= intel_generic_uncore_pci_disable_box,
 	.enable_box	= intel_generic_uncore_pci_enable_box,
@@ -743,7 +743,7 @@ static bool uncore_update_uncore_type(enum uncore_access_type type_id,
 		uncore->ops = &generic_uncore_msr_ops;
 		break;
 	case UNCORE_ACCESS_PCI:
-		uncore->ops = &generic_uncore_pci_ops;
+		uncore->ops = &intel_generic_uncore_pci_ops;
 		uncore->ctl_offs8 = 1;
 		break;
 	case UNCORE_ACCESS_MMIO:
