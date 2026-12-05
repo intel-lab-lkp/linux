@@ -2827,13 +2827,18 @@ static void perf_event_unthrottle_group(struct perf_event *event, bool skip_star
 		perf_event_unthrottle(sibling, skip_start_event ? sibling != event : true);
 }
 
+/* Nonzero while perf_event_throttle_group() walks a group on this CPU. */
+static DEFINE_PER_CPU(int, perf_throttling);
+
 static void perf_event_throttle_group(struct perf_event *event)
 {
 	struct perf_event *sibling, *leader = event->group_leader;
 
+	__this_cpu_inc(perf_throttling);
 	perf_event_throttle(leader);
 	for_each_sibling_event(sibling, leader)
 		perf_event_throttle(sibling);
+	__this_cpu_dec(perf_throttling);
 }
 
 static int
@@ -6581,15 +6586,17 @@ static void __perf_event_period(struct perf_event *event,
 	local64_set(&event->hw.period_left, 0);
 
 	if (active) {
-		event->pmu->start(event, PERF_EF_RELOAD);
 		/*
 		 * Once the period is force-reset, the event starts immediately.
 		 * But the event/group could be throttled. Unthrottle the
 		 * event/group now to avoid the next tick trying to unthrottle
-		 * while we already re-started the event/group.
+		 * while we already re-started the event/group. Do that before
+		 * the start: an event which overflows while it is throttled is
+		 * stopped, and nothing would start it again.
 		 */
 		if (event->hw.throttled)
 			perf_event_unthrottle_group(event, true);
+		event->pmu->start(event, PERF_EF_RELOAD);
 		perf_pmu_enable(event->pmu_ctx->pmu);
 	}
 }
@@ -10788,9 +10795,16 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 	 * perf_event_throttle() has stopped it, or one that was pending when
 	 * it was stopped. Do not account it, that could throttle the group a
 	 * second time.
+	 *
+	 * Nothing would throttle an event which counts with the mark set, so
+	 * stop it here. Not inside a throttle on this CPU: that one stops the
+	 * events it has marked itself.
 	 */
-	if (unlikely(hwc->throttled))
+	if (unlikely(hwc->throttled)) {
+		if (!__this_cpu_read(perf_throttling))
+			event->pmu->stop(event, 0);
 		return 1;
+	}
 
 	seq = __this_cpu_read(perf_throttled_seq);
 	if (seq != hwc->interrupts_seq) {
