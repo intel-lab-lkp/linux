@@ -1375,6 +1375,7 @@ rockchip_vpu981_av1_dec_set_output_buffer(struct hantro_ctx *ctx)
 
 int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 {
+	struct hantro_av1_dec_ctrls *ctrls = &ctx->av1_dec.ctrls;
 	struct hantro_dev *vpu = ctx->dev;
 	struct vb2_v4l2_buffer *vb2_src;
 	int ret;
@@ -1384,6 +1385,12 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 	ret = hantro_av1_prepare_run(ctx);
 	if (ret)
 		goto prepare_error;
+
+	/* The decoder times out on frames 8 blocks (57 to 64 pixels) high */
+	if (DIV_ROUND_UP(ctrls->frame->frame_height_minus_1 + 1, 8) == 8) {
+		ret = -EINVAL;
+		goto prepare_error;
+	}
 
 	vb2_src = hantro_get_src_buf(ctx);
 	if (!vb2_src) {
