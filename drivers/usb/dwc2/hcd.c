@@ -2452,69 +2452,108 @@ static int dwc2_alloc_split_dma_aligned_buf(struct dwc2_hsotg *hsotg,
 
 #define DWC2_USB_DMA_ALIGN 4
 
+/* Kept just in front of the data of a bounce buffer */
+struct dwc2_dma_bounce {
+	void *kmalloc_ptr;
+	void *old_xfer_buffer;
+};
+
+/*
+ * IN transfers are programmed as a whole number of max-size packets (see
+ * dwc2_hc_start_transfer()), and after a short packet the controller can
+ * write past the bytes it received, up to that size. Isochronous frames are
+ * programmed one at a time, each at its own offset. Return how far the
+ * controller can write, which is what the DMA buffer has to hold.
+ */
+static size_t dwc2_dma_buffer_len(struct urb *urb)
+{
+	size_t len = urb->transfer_buffer_length;
+	unsigned int maxp;
+	int i;
+
+	if (!usb_urb_dir_in(urb))
+		return len;
+	maxp = usb_endpoint_maxp(&urb->ep->desc);
+	if (!maxp)
+		return len;
+	if (!usb_pipeisoc(urb->pipe))
+		return roundup(len, maxp);
+	for (i = 0; i < urb->number_of_packets; i++)
+		len = max_t(size_t, len, urb->iso_frame_desc[i].offset +
+			    roundup(urb->iso_frame_desc[i].length, maxp));
+	return len;
+}
+
 static void dwc2_free_dma_aligned_buffer(struct urb *urb)
 {
-	void *stored_xfer_buffer;
-	size_t length;
+	struct dwc2_dma_bounce *b;
+	void *buf;
+	int i;
 
 	if (!(urb->transfer_flags & URB_ALIGNED_TEMP_BUFFER))
 		return;
 
-	/* Restore urb->transfer_buffer from the end of the allocated area */
-	memcpy(&stored_xfer_buffer,
-	       PTR_ALIGN(urb->transfer_buffer + urb->transfer_buffer_length,
-			 dma_get_cache_alignment()),
-	       sizeof(urb->transfer_buffer));
+	buf = urb->transfer_buffer;
+	b = buf - sizeof(*b);
 
 	if (usb_urb_dir_in(urb)) {
-		if (usb_pipeisoc(urb->pipe))
-			length = urb->transfer_buffer_length;
-		else
-			length = urb->actual_length;
-
-		memcpy(stored_xfer_buffer, urb->transfer_buffer, length);
+		if (usb_pipeisoc(urb->pipe)) {
+			/* Only what was received: the gaps stay as they were */
+			for (i = 0; i < urb->number_of_packets; i++)
+				memcpy(b->old_xfer_buffer +
+				       urb->iso_frame_desc[i].offset,
+				       buf + urb->iso_frame_desc[i].offset,
+				       min(urb->iso_frame_desc[i].actual_length,
+					   urb->iso_frame_desc[i].length));
+		} else {
+			memcpy(b->old_xfer_buffer, buf, urb->actual_length);
+		}
 	}
-	kfree(urb->transfer_buffer);
-	urb->transfer_buffer = stored_xfer_buffer;
+	urb->transfer_buffer = b->old_xfer_buffer;
+	kfree(b->kmalloc_ptr);
 
 	urb->transfer_flags &= ~URB_ALIGNED_TEMP_BUFFER;
 }
 
 static int dwc2_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 {
-	void *kmalloc_ptr;
-	size_t kmalloc_size;
+	struct dwc2_dma_bounce *b;
+	void *kmalloc_ptr, *buf;
+	size_t len;
 
-	if (urb->num_sgs || urb->sg ||
-	    urb->transfer_buffer_length == 0 ||
+	/*
+	 * The controller DMAs to urb->transfer_dma, so a buffer the caller
+	 * mapped itself can't be bounced here
+	 */
+	if (urb->num_sgs || urb->sg || urb->transfer_buffer_length == 0 ||
+	    (urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP))
+		return 0;
+
+	/* Aligned and big enough for what the controller writes: use it */
+	len = dwc2_dma_buffer_len(urb);
+	if (len == urb->transfer_buffer_length &&
 	    !((uintptr_t)urb->transfer_buffer & (DWC2_USB_DMA_ALIGN - 1)))
 		return 0;
 
 	/*
-	 * Allocate a buffer with enough padding for original transfer_buffer
-	 * pointer. This allocation is guaranteed to be aligned properly for
-	 * DMA
+	 * The data starts on a cache line of its own, with the bookkeeping in
+	 * front of it, in the previous line: nothing the controller writes
+	 * shares a cache line with it, and the free path finds it without
+	 * recomputing the length.
 	 */
-	kmalloc_size = urb->transfer_buffer_length +
-		(dma_get_cache_alignment() - 1) +
-		sizeof(urb->transfer_buffer);
-
-	kmalloc_ptr = kmalloc(kmalloc_size, mem_flags);
+	kmalloc_ptr = kmalloc(sizeof(*b) + dma_get_cache_alignment() - 1 + len,
+			      mem_flags);
 	if (!kmalloc_ptr)
 		return -ENOMEM;
 
-	/*
-	 * Position value of original urb->transfer_buffer pointer to the end
-	 * of allocation for later referencing
-	 */
-	memcpy(PTR_ALIGN(kmalloc_ptr + urb->transfer_buffer_length,
-			 dma_get_cache_alignment()),
-	       &urb->transfer_buffer, sizeof(urb->transfer_buffer));
+	buf = PTR_ALIGN(kmalloc_ptr + sizeof(*b), dma_get_cache_alignment());
+	b = buf - sizeof(*b);
+	b->kmalloc_ptr = kmalloc_ptr;
+	b->old_xfer_buffer = urb->transfer_buffer;
 
 	if (usb_urb_dir_out(urb))
-		memcpy(kmalloc_ptr, urb->transfer_buffer,
-		       urb->transfer_buffer_length);
-	urb->transfer_buffer = kmalloc_ptr;
+		memcpy(buf, urb->transfer_buffer, urb->transfer_buffer_length);
+	urb->transfer_buffer = buf;
 
 	urb->transfer_flags |= URB_ALIGNED_TEMP_BUFFER;
 
