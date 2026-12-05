@@ -5,6 +5,9 @@ Description:
 		The disksize file is read-write and specifies the disk size
 		which represents the limit on the *uncompressed* worth of data
 		that can be stored in this disk.
+		The value is rounded up to the compression granularity
+		(PAGE_SIZE by default, or PAGE_SIZE << CONFIG_ZSMALLOC_MULTI_PAGES_ORDER
+		when CONFIG_ZRAM_MULTI_PAGES is enabled).
 		Unit: bytes
 
 What:		/sys/block/zram<id>/initstate
@@ -82,6 +85,16 @@ Description:
 		device's debugging info useful for kernel developers. Its
 		format is not documented intentionally and may change
 		anytime without any notice.
+
+What:		/sys/block/zram<id>/multi_pages_debug_stat
+Date:		September 2026
+Contact:	Tangquan Zheng <zhengtangquan@oppo.com>
+Description:
+		The multi_pages_debug_stat file is read-only and represents
+		debugging statistics for multi-page compression and
+		decompression when CONFIG_ZRAM_MULTI_PAGES is enabled. Its
+		format is not documented intentionally and may change anytime
+		without any notice.
 
 What:		/sys/block/zram<id>/backing_dev
 Date:		June 2017
