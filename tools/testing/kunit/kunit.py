@@ -523,8 +523,7 @@ def tree_from_args(cli_args: argparse.Namespace) -> kunit_kernel.LinuxSourceTree
 
 
 def run_handler(cli_args: argparse.Namespace) -> None:
-	if not os.path.exists(cli_args.build_dir):
-		os.mkdir(cli_args.build_dir)
+	os.makedirs(cli_args.build_dir, exist_ok=True)
 
 	linux = tree_from_args(cli_args)
 	request = KunitRequest(build_dir=cli_args.build_dir,
@@ -550,9 +549,8 @@ def run_handler(cli_args: argparse.Namespace) -> None:
 
 
 def config_handler(cli_args: argparse.Namespace) -> None:
-	if cli_args.build_dir and (
-			not os.path.exists(cli_args.build_dir)):
-		os.mkdir(cli_args.build_dir)
+	if cli_args.build_dir:
+		os.makedirs(cli_args.build_dir, exist_ok=True)
 
 	linux = tree_from_args(cli_args)
 	request = KunitConfigRequest(build_dir=cli_args.build_dir,

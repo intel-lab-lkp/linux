@@ -295,8 +295,8 @@ class LinuxSourceTree:
 
 	def build_config(self, build_dir: str, make_options: Optional[List[str]]) -> bool:
 		kconfig_path = get_kconfig_path(build_dir)
-		if build_dir and not os.path.exists(build_dir):
-			os.mkdir(build_dir)
+		if build_dir:
+			os.makedirs(build_dir, exist_ok=True)
 		try:
 			self._kconfig = self._ops.make_arch_config(self._kconfig)
 			self._kconfig.write_to_file(kconfig_path)

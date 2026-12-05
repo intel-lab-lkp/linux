@@ -647,6 +647,18 @@ class LinuxSourceTreeTest(unittest.TestCase):
 			self.assertTrue(tree.build_reconfig(build_dir, make_options=[]))
 			mock_build_config.assert_called_once_with(build_dir, [])
 
+	def test_build_config_creates_nested_builddir(self):
+		with tempfile.TemporaryDirectory('') as tmpdir:
+			build_dir = os.path.join(tmpdir, 'nested', 'arm64')
+			tree = kunit_kernel.LinuxSourceTree(build_dir, kunitconfig_paths=[os.devnull])
+			tree._ops = kunit_kernel.LinuxSourceTreeOperations('none', None)
+			with mock.patch.object(tree._ops, 'make_olddefconfig') as mock_olddefconfig:
+				self.assertTrue(tree.build_config(build_dir, make_options=[]))
+				mock_olddefconfig.assert_called_once_with(build_dir, [])
+			self.assertTrue(os.path.isdir(build_dir))
+			self.assertTrue(os.path.isfile(kunit_kernel.get_kconfig_path(build_dir)))
+			self.assertTrue(os.path.isfile(kunit_kernel.get_old_kunitconfig_path(build_dir)))
+
 	# TODO: add more test cases.
 
 
@@ -870,14 +882,31 @@ class KUnitMainTest(unittest.TestCase):
 			args=None, build_dir=build_dir, filter_glob='', filter='', filter_action=None, timeout=300)
 		self.print_mock.assert_any_call(StrContains('Testing complete.'))
 
-	@mock.patch.dict(os.environ, {'KBUILD_OUTPUT': '/tmp'})
 	def test_run_builddir_from_env(self):
-		build_dir = '/tmp/.kunit'
-		kunit.main(['run'])
+		with tempfile.TemporaryDirectory() as tmpdir:
+			output = os.path.join(tmpdir, 'build')
+			build_dir = os.path.join(output, '.kunit')
+			with mock.patch.dict(os.environ, {'KBUILD_OUTPUT': output}):
+				kunit.main(['run'])
+			self.assertTrue(os.path.isdir(build_dir))
 		self.assertEqual(self.linux_source_mock.build_reconfig.call_count, 1)
 		self.linux_source_mock.run_kernel.assert_called_once_with(
 			args=None, build_dir=build_dir, filter_glob='', filter='', filter_action=None, timeout=300)
 		self.print_mock.assert_any_call(StrContains('Testing complete.'))
+
+	def test_commands_create_nested_builddir(self):
+		def init_linux(build_dir, **kwargs):
+			self.assertTrue(os.path.isdir(build_dir))
+			return self.linux_source_mock
+
+		self.mock_linux_init.side_effect = init_linux
+		with tempfile.TemporaryDirectory() as tmpdir:
+			for command in ('config', 'run'):
+				with self.subTest(command=command):
+					self.mock_linux_init.reset_mock()
+					build_dir = os.path.join(tmpdir, command, 'arm64')
+					kunit.main([command, '--build_dir', build_dir])
+					self.mock_linux_init.assert_called_once()
 
 	@mock.patch.dict(os.environ, {'KBUILD_OUTPUT': '/tmp'})
 	def test_run_builddir_override(self):
