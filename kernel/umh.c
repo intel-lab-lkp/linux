@@ -296,8 +296,10 @@ int __usermodehelper_disable(enum umh_disable_depth depth)
 		return -EINVAL;
 
 	down_write(&umhelper_sem);
-	usermodehelper_disabled = depth;
+	WRITE_ONCE(usermodehelper_disabled, depth);
 	up_write(&umhelper_sem);
+	/* Pairs with smp_mb__after_atomic() in helper_lock() */
+	smp_mb();
 
 	/*
 	 * From now on call_usermodehelper_exec() won't start any new
@@ -407,7 +409,7 @@ int call_usermodehelper_exec(struct subprocess_info *sub_info, int wait)
 		return -EINVAL;
 	}
 	helper_lock();
-	if (usermodehelper_disabled) {
+	if (READ_ONCE(usermodehelper_disabled)) {
 		retval = -EBUSY;
 		goto out;
 	}
