@@ -917,12 +917,17 @@ static void ar5523_tx_wd_work(struct work_struct *work)
 	 */
 
 	mutex_lock(&ar->mutex);
+	/* ar5523_stop() may have stopped the dongle while we waited */
+	if (!test_bit(AR5523_HW_UP, &ar->flags))
+		goto out;
+
 	ar5523_err(ar, "TX queue stuck (tot %d pend %d)\n",
 		   atomic_read(&ar->tx_nr_total),
 		   atomic_read(&ar->tx_nr_pending));
 
 	ar5523_err(ar, "Will restart dongle.\n");
 	ar5523_cmd_write(ar, WDCMSG_TARGET_RESET, NULL, 0, 0);
+out:
 	mutex_unlock(&ar->mutex);
 }
 
@@ -1077,10 +1082,10 @@ static void ar5523_stop(struct ieee80211_hw *hw, bool suspend)
 	ar5523_cmd_write(ar, WDCMSG_TARGET_STOP, NULL, 0, 0);
 
 	timer_delete_sync(&ar->tx_wd_timer);
+	mutex_unlock(&ar->mutex);
 	cancel_work_sync(&ar->tx_wd_work);
 	cancel_work_sync(&ar->rx_refill_work);
 	ar5523_cancel_rx_bufs(ar);
-	mutex_unlock(&ar->mutex);
 }
 
 static int ar5523_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
