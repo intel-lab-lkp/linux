@@ -78,7 +78,8 @@ struct sock_args {
 		     has_expected_raddr:1,
 		     bind_test_only:1,
 		     client_dontroute:1,
-		     server_dontroute:1;
+		     server_dontroute:1,
+		     bind_after_listen:1;
 
 	unsigned short port;
 
@@ -1507,7 +1508,8 @@ static int lsock_init(struct sock_args *args)
 	if (args->server_dontroute && set_dontroute(sd) != 0)
 		goto err;
 
-	if (args->dev && bind_to_device(sd, args->dev) != 0)
+	if (args->dev && !args->bind_after_listen &&
+	    bind_to_device(sd, args->dev) != 0)
 		goto err;
 	else if (args->use_setsockopt &&
 		 set_unicast_if(sd, args->ifindex, args->version))
@@ -1526,6 +1528,10 @@ static int lsock_init(struct sock_args *args)
 		log_err_errno("listen failed");
 		goto err;
 	}
+
+	if (args->dev && args->bind_after_listen &&
+	    bind_to_device(sd, args->dev) != 0)
+		goto err;
 
 	flags = fcntl(sd, F_GETFL);
 	if ((flags < 0) || (fcntl(sd, F_SETFL, flags|O_NONBLOCK) < 0)) {
@@ -1936,12 +1942,14 @@ static int ipc_parent(int cpid, int fd, struct sock_args *args)
 #define OPT_NO_BIND_KEY_IFINDEX 1002
 #define OPT_CLIENT_DONTROUTE 1003
 #define OPT_SERVER_DONTROUTE 1004
+#define OPT_BIND_AFTER_LISTEN 1005
 
 static struct option long_opts[] = {
 	{"force-bind-key-ifindex", 0, 0, OPT_FORCE_BIND_KEY_IFINDEX},
 	{"no-bind-key-ifindex", 0, 0, OPT_NO_BIND_KEY_IFINDEX},
 	{"client-dontroute", 0, 0, OPT_CLIENT_DONTROUTE},
 	{"server-dontroute", 0, 0, OPT_SERVER_DONTROUTE},
+	{"bind-after-listen", 0, 0, OPT_BIND_AFTER_LISTEN},
 	{0, 0, 0, 0}
 };
 
@@ -1993,6 +2001,8 @@ static void print_usage(char *prog)
 	"    --server-dontroute: don't use gateways for server socket: send\n"
 	"                        packets only if destination is on link (see\n"
 	"                        SO_DONTROUTE in socket(7))\n"
+	"    --bind-after-listen: bind the server socket to the -I device\n"
+	"                         after listen() instead of before bind()\n"
 	"\n"
 	"    -g grp        multicast group (e.g., 239.1.1.1)\n"
 	"    -i            interactive mode (default is echo and terminate)\n"
@@ -2120,6 +2130,9 @@ int main(int argc, char *argv[])
 			break;
 		case OPT_SERVER_DONTROUTE:
 			args.server_dontroute = 1;
+			break;
+		case OPT_BIND_AFTER_LISTEN:
+			args.bind_after_listen = 1;
 			break;
 		case 'X':
 			args.client_pw = optarg;
