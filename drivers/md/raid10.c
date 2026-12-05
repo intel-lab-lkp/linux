@@ -2293,6 +2293,19 @@ static void end_sync_write(struct bio *bio)
 }
 
 /*
+ * A member that is not In_sync holds valid data only below its
+ * recovery_offset, see read_balance().
+ */
+static bool sync_copy_valid(struct r10conf *conf, struct r10bio *r10_bio,
+			    int i)
+{
+	struct md_rdev *rdev = conf->mirrors[r10_bio->devs[i].devnum].rdev;
+	sector_t end = r10_bio->devs[i].addr + r10_bio->sectors;
+
+	return test_bit(In_sync, &rdev->flags) || end <= rdev->recovery_offset;
+}
+
+/*
  * Note: sync and recover and handled very differently for raid10
  * This code is for resync.
  * For resync, we read through virtual addresses and read all blocks.
@@ -2320,7 +2333,8 @@ static void sync_request_write(struct mddev *mddev, struct r10bio *r10_bio)
 
 	/* find the first device with a block */
 	for (i=0; i<conf->copies; i++)
-		if (!r10_bio->devs[i].bio->bi_status)
+		if (!r10_bio->devs[i].bio->bi_status &&
+		    sync_copy_valid(conf, r10_bio, i))
 			break;
 
 	if (i == conf->copies)
@@ -2349,7 +2363,15 @@ static void sync_request_write(struct mddev *mddev, struct r10bio *r10_bio)
 		tpages = get_resync_pages(tbio)->pages;
 		d = r10_bio->devs[i].devnum;
 		rdev = conf->mirrors[d].rdev;
-		if (!r10_bio->devs[i].bio->bi_status) {
+		if (!r10_bio->devs[i].bio->bi_status &&
+		    !sync_copy_valid(conf, r10_bio, i)) {
+			/*
+			 * Not recovered yet: don't compare, write the source
+			 * to it, unless this is a check.
+			 */
+			if (test_bit(MD_RECOVERY_CHECK, &mddev->recovery))
+				continue;
+		} else if (!r10_bio->devs[i].bio->bi_status) {
 			/* We know that the bi_io_vec layout is the same for
 			 * both 'first' and 'i', so we just compare them.
 			 * All vec entries are PAGE_SIZE;
