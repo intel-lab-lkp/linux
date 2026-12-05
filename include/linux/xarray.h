@@ -1743,20 +1743,24 @@ static inline unsigned int xas_find_chunk(struct xa_state *xas, bool advance,
 		xa_mark_t mark)
 {
 	unsigned long *addr = xas->xa_node->marks[(__force unsigned)mark];
+	unsigned long marks[XA_MARK_LONGS];
 	unsigned int offset = xas->xa_offset;
+	int i;
 
 	if (advance)
 		offset++;
+	for (i = 0; i < XA_MARK_LONGS; i++)
+		marks[i] = READ_ONCE(addr[i]);
 	if (XA_CHUNK_SIZE == BITS_PER_LONG) {
 		if (offset < XA_CHUNK_SIZE) {
-			unsigned long data = *addr & (~0UL << offset);
+			unsigned long data = marks[0] & (~0UL << offset);
 			if (data)
 				return __ffs(data);
 		}
 		return XA_CHUNK_SIZE;
 	}
 
-	return find_next_bit(addr, XA_CHUNK_SIZE, offset);
+	return find_next_bit(marks, XA_CHUNK_SIZE, offset);
 }
 
 /**
