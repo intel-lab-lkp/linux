@@ -684,6 +684,35 @@ static void rtw8852b_adc_en(struct rtw89_dev *rtwdev, bool en)
 		rtw89_phy_write32_mask(rtwdev, R_ADC_FIFO, B_ADC_FIFO_RST, 0xf);
 }
 
+/* Queues a station cannot work without: management and band-0 data. */
+#define RTW8852B_TXEN_REQUIRED (B_AX_CTN_TXEN_MGQ | B_AX_CTN_TXEN_VO_0 | \
+				B_AX_CTN_TXEN_VI_0 | B_AX_CTN_TXEN_BK_0 | \
+				B_AX_CTN_TXEN_BE_0)
+
+/*
+ * The TX enable value saved when a channel change starts is a plain register
+ * read, but firmware also clears queues in that register for short periods,
+ * for example while Bluetooth has the antenna, and it applies a write that
+ * arrives during such a pause once the pause ends. Writing back a value saved
+ * during a pause would leave TX off for good. Nothing in the driver keeps
+ * these queues off across a channel change, so restore all queues instead.
+ */
+static u32 rtw8852b_txen_to_restore(struct rtw89_dev *rtwdev, u32 tx_en)
+{
+	if ((tx_en & RTW8852B_TXEN_REQUIRED) == RTW8852B_TXEN_REQUIRED)
+		return tx_en;
+
+	if (!test_bit(RTW89_FLAG_FW_RDY, rtwdev->flags) ||
+	    test_bit(RTW89_FLAG_SER_HANDLING, rtwdev->flags))
+		return tx_en;
+
+	rtw89_debug(rtwdev, RTW89_DBG_TXRX,
+		    "TX enable 0x%04x saved during a firmware pause, enabling all queues\n",
+		    tx_en);
+
+	return B_AX_CTN_TXEN_ALL_MASK;
+}
+
 static void rtw8852b_set_channel_help(struct rtw89_dev *rtwdev, bool enter,
 				      struct rtw89_channel_help_params *p,
 				      const struct rtw89_chan *chan,
@@ -702,7 +731,8 @@ static void rtw8852b_set_channel_help(struct rtw89_dev *rtwdev, bool enter,
 		rtw8852b_adc_en(rtwdev, true);
 		rtw8852b_tssi_cont_en_phyidx(rtwdev, true, RTW89_PHY_0);
 		rtw8852b_bb_reset_en(rtwdev, chan->band_type, phy_idx, true);
-		rtw89_chip_resume_sch_tx(rtwdev, RTW89_MAC_0, p->tx_en);
+		rtw89_chip_resume_sch_tx(rtwdev, RTW89_MAC_0,
+					 rtw8852b_txen_to_restore(rtwdev, p->tx_en));
 	}
 }
 
