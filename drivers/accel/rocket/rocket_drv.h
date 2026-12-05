@@ -24,8 +24,14 @@ struct rocket_file_priv {
 
 	struct rocket_vm *vm;
 
+	struct list_head node;
+
 	struct drm_gpu_scheduler **scheds;
+	unsigned int num_scheds;
 	struct drm_sched_entity sched_entity;
+	/* Serialises @sched_entity changes at close, core unbind and bind */
+	struct mutex entity_lock;
+	bool closed;
 
 	struct dma_fence *last_job_fence;
 };

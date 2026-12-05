@@ -95,6 +95,8 @@ int rocket_core_init(struct rocket_core *core)
 
 	dev_info(dev, "Rockchip NPU core %d version: %d\n", core->index, version);
 
+	rocket_job_reinit_entities(core->rdev);
+
 	return 0;
 }
 
