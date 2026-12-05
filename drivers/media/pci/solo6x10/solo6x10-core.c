@@ -479,8 +479,10 @@ static int solo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	solo_dev->reg_base = pcim_iomap_region(pdev, 0, SOLO6X10_NAME);
 	ret = PTR_ERR_OR_ZERO(solo_dev->reg_base);
-	if (ret)
+	if (ret) {
+		solo_dev->reg_base = NULL;
 		goto fail_probe;
+	}
 
 	chip_id = solo_reg_read(solo_dev, SOLO_CHIP_OPTION) &
 				SOLO_CHIP_ID_MASK;
