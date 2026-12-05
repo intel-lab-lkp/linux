@@ -471,6 +471,10 @@ static void pci_resource_post_release(struct pci_dev *dev, int resno)
 
 	pci_info(dev, "%s %pR: released\n", res_name, res);
 
+	/* Keep the range so that the fixed resource can be claimed again */
+	if (res->flags & IORESOURCE_PCI_FIXED)
+		return;
+
 	res->end = resource_size(res) - 1;
 	res->start = 0;
 	res->flags |= IORESOURCE_UNSET;
