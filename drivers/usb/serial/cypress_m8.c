@@ -703,6 +703,7 @@ static void cypress_send(struct usb_serial_port *port)
 		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
 	}
+	priv->write_urb_in_use = 1;
 	spin_unlock_irqrestore(&priv->lock, flags);
 
 	/* clear buffer */
@@ -739,8 +740,12 @@ static void cypress_send(struct usb_serial_port *port)
 					&port->interrupt_out_buffer[offset],
 					port->interrupt_out_size - offset,
 					&priv->lock);
-	if (count == 0)
+	if (count == 0) {
+		spin_lock_irqsave(&priv->lock, flags);
+		priv->write_urb_in_use = 0;
+		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
+	}
 
 	switch (priv->pkt_fmt) {
 	default:
@@ -754,10 +759,6 @@ static void cypress_send(struct usb_serial_port *port)
 	dev_dbg(dev, "%s - count is %d\n", __func__, count);
 
 send:
-	spin_lock_irqsave(&priv->lock, flags);
-	priv->write_urb_in_use = 1;
-	spin_unlock_irqrestore(&priv->lock, flags);
-
 	if (priv->cmd_ctrl)
 		actual_size = 1;
 	else
