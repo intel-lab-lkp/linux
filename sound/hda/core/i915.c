@@ -85,11 +85,11 @@ static bool connectivity_check(struct pci_dev *i915, struct pci_dev *hdac)
 	bus_b = bus_b->parent;
 
 	/* connected via parent bus (may be NULL!) */
-	if (bus_a == bus_b)
-		return true;
-
 	if (!bus_a || !bus_b)
 		return false;
+
+	if (bus_a == bus_b)
+		return true;
 
 	/*
 	 * on i915 discrete GPUs with embedded HDA audio, the two
