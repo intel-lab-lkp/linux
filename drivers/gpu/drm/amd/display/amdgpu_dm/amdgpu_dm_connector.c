@@ -3445,7 +3445,7 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 
 	if (!i2c->oem) {
 		struct dc_link *link = ddc_service->link;
-		struct amdgpu_dm_connector *aconnector = link->priv;
+		struct amdgpu_dm_connector *aconnector = link ? link->priv : NULL;
 
 		/*
 		 * DDC to a native DisplayPort sink is tunneled over the AUX
