@@ -131,6 +131,7 @@ void amdtp_stream_destroy(struct amdtp_stream *s)
 
 	WARN_ON(amdtp_stream_running(s));
 	kfree(s->protocol);
+	s->protocol = NULL;
 	mutex_destroy(&s->mutex);
 }
 EXPORT_SYMBOL(amdtp_stream_destroy);
