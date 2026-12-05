@@ -6,6 +6,7 @@
 
 /* TDX hypercall Leaf IDs */
 #define TDVMCALL_IO				30
+#define TDVMCALL_RDMSR				31
 #define TDVMCALL_WRMSR				32
 #define TDVMCALL_GET_TD_VM_CALL_INFO		0x10000
 #define TDVMCALL_MAP_GPA			0x10001
@@ -37,6 +38,11 @@ static inline u64 tdx_io_read(u16 port, u32 size, u64 *data_out)
 static inline u64 tdx_msr_write(u32 index, u64 data)
 {
 	return __tdvmcall(TDVMCALL_WRMSR, index, data, 0, 0, NULL);
+}
+
+static inline u64 tdx_msr_read(u32 index, u64 *data_out)
+{
+	return __tdvmcall(TDVMCALL_RDMSR, index, 0, 0, 0, data_out);
 }
 
 #endif /* SELFTEST_KVM_TDX_TDX_H */

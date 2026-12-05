@@ -152,6 +152,32 @@ TDX_TEST(verify_td_msr_write, guest_msr_write)
 	TEST_ASSERT_EQ(vcpu_get_msr(vcpu, MSR_IA32_POWER_CTL), TEST_MSR_DATA_VALUE);
 }
 
+static void guest_msr_read(void)
+{
+	u64 data = 0, ret;
+
+	ret = tdx_msr_read(MSR_IA32_MISC_ENABLE, &data);
+	GUEST_ASSERT(!ret);
+	GUEST_ASSERT_EQ(data, TEST_MSR_DATA_VALUE);
+
+	ret = tdx_msr_read(MSR_IA32_POWER_CTL, &data);
+	GUEST_ASSERT_EQ(ret, TDVMCALL_STATUS_INVALID_OPERAND);
+
+	GUEST_DONE();
+}
+
+TDX_TEST(verify_td_msr_read, guest_msr_read)
+{
+	struct ucall uc;
+
+	apply_tdx_msr_test_filter(vm);
+
+	vcpu_set_msr(vcpu, MSR_IA32_MISC_ENABLE, TEST_MSR_DATA_VALUE);
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_DONE);
+}
+
 int main(int argc, char **argv)
 {
 	TEST_REQUIRE(is_tdx_supported());
