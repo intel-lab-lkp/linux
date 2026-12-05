@@ -16,11 +16,21 @@ pages act as a single higher-order page i.e. an object can span 0-order
 page boundaries. The code refers to these linked pages as a single entity
 called zspage.
 
-For simplicity, zsmalloc can only allocate objects of size up to PAGE_SIZE
-since this satisfies the requirements of all its current users (in the
-worst case, page is incompressible and is thus stored "as-is" i.e. in
-uncompressed form). For allocation requests larger than this size, failure
-is returned (see zs_store).
+By default, zsmalloc allocates objects of size up to PAGE_SIZE, since this
+satisfies the requirements of single-page compression (in the worst case,
+a page is incompressible and is thus stored "as-is", i.e. in uncompressed form).
+
+When CONFIG_ZSMALLOC_MULTI_PAGES is enabled, zsmalloc extends this limit up
+to ZS_MAX_ALLOC_SIZE (PAGE_SIZE << CONFIG_ZSMALLOC_MULTI_PAGES_ORDER).
+CONFIG_ZSMALLOC_MULTI_PAGES_ORDER is the configuration option that specifies
+the allocation order for multi-page objects, currently supported up to order 3
+(PAGE_ALLOC_COSTLY_ORDER). This allows callers such as zram to compress
+mTHP folios as a whole during swapout, rather than splitting them into
+individual PAGE_SIZE chunks and compressing them iteratively, improving both
+compression ratio and throughput.
+
+For allocation requests larger than ZS_MAX_ALLOC_SIZE, failure is returned
+(see zs_store).
 
 Additionally, zs_store() does not return a pointer; instead, it returns 0
 (or a negative error code) and stores the encoded location of the allocated
@@ -42,12 +52,12 @@ With CONFIG_DEBUG_FS, we could see zsmalloc internal information via
 
  # cat /sys/kernel/debug/zsmalloc/zram0/classes
 
- class  size       10%       20%       30%       40%       50%       60%       70%       80%       90%       99%      100% obj_allocated   obj_used pages_used pages_per_zspage freeable
+ class  size  order       10%       20%       30%       40%       50%       60%       70%       80%       90%       99%      100% obj_allocated   obj_used pages_used pages_per_zspage objs_per_zspage freeable
     ...
     ...
-    30   512         0        12         4         1         0         1         0         0         1         0       414          3464       3346        433                1       14
-    31   528         2         7         2         2         1         0         1         0         0         2       117          4154       3793        536                4       44
-    32   544         6         3         4         1         2         1         0         0         0         1       260          4170       3965        556                2       26
+    30   512      0         0        12         4         1         0         1         0         0         1         0       414          3464       3346        433                1               8       14
+    31   528      0         2         7         2         2         1         0         1         0         0         2       117          4154       3793        536                4              31       44
+    32   544      0         6         3         4         1         2         1         0         0         0         1       260          4170       3965        556                2              15       26
     ...
     ...
 
@@ -56,6 +66,9 @@ class
 	index
 size
 	object size zspage stores
+order
+	page order of the underlying allocation for this class (0 for
+	base classes, or CONFIG_ZSMALLOC_MULTI_PAGES_ORDER for multi-page classes)
 10%
 	the number of zspages with usage ratio less than 10% (see below)
 20%
@@ -85,7 +98,9 @@ obj_used
 pages_used
 	the number of pages allocated for the class
 pages_per_zspage
-	the number of 0-order pages to make a zspage
+	the number of pages (or higher-order allocation units) to make a zspage
+objs_per_zspage
+	the total number of objects that a single zspage of this class can hold
 freeable
 	the approximate number of pages class compaction can free
 
@@ -98,10 +113,16 @@ closer the inuse counter is to objs_per_zspage, the better.
 Internals
 =========
 
-zsmalloc has 255 size classes, each of which can hold a number of zspages.
-Each zspage can contain up to ZSMALLOC_CHAIN_SIZE physical (0-order) pages.
+zsmalloc groups objects into size classes. For single-page allocations, there
+are up to 255 base size classes (on 4KB page systems), where each zspage
+contains up to ZSMALLOC_CHAIN_SIZE physical (0-order) pages.
 The optimal zspage chain size for each size class is calculated during the
 creation of the zsmalloc pool (see calculate_zspage_chain_size()).
+
+When CONFIG_ZSMALLOC_MULTI_PAGES is enabled, an additional set of multi-page
+size classes is appended after the base classes to cover sizes up to
+ZS_MAX_ALLOC_SIZE. Each multi-page zspage consists of higher-order pages of
+order CONFIG_ZSMALLOC_MULTI_PAGES_ORDER.
 
 As an optimization, zsmalloc merges size classes that have similar
 characteristics in terms of the number of pages per zspage and the number
@@ -161,6 +182,10 @@ per zspage. Any object larger than 3264 bytes is considered huge and belongs
 to size class #254, which stores each object in its own physical page (objects
 in huge classes do not share pages).
 
+Similarly, when CONFIG_ZSMALLOC_MULTI_PAGES is enabled, multi-page size classes
+have their own huge class watermark and huge class index, storing incompressible
+multi-page blocks across their respective higher-order pages.
+
 Increasing the size of the chain of zspages also results in a higher watermark
 for the huge size class and fewer huge classes overall. This allows for more
 efficient storage of large objects.
@@ -205,7 +230,7 @@ For zspage chain size of 16, huge class watermark becomes 3840 bytes:::
     254  4096         0   ..         0             0          0          0                1        0
   ...
 
-Overall the combined zspage chain size effect on zsmalloc pool configuration:::
+Overall the combined zspage chain size effect on zsmalloc pool configuration (for base 0-order classes):::
 
   pages per zspage   number of size classes (clusters)   huge size class watermark
          4                        69                               3264
