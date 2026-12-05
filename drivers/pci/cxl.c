@@ -415,6 +415,11 @@ static int pci_cxl_restore_state(struct pci_dev *pdev,
 	return cxl_restore_state(pdev, snapshot);
 }
 
+static int cxl_reset_restore_cache_policy(struct pci_dev *pdev, int dvsec,
+					  u16 saved_ctrl2);
+static int cxl_reset_cache_prepare(struct pci_dev *pdev, int dvsec, u16 cap,
+				   struct cxl_pci_cache *cache);
+
 /*
  * Prepare window. Hold the region lock only long enough to capture the HDM
  * state, reserve its ranges and mark the device as resetting. The caller does
@@ -430,10 +435,12 @@ static struct cxl_hdm_info *cxl_reset_hdm_prepare(struct pci_dev *pdev,
 	struct cxl_hdm_info *snapshot;
 	int rc;
 
-	rc = cxl_pci_read_config_word(pdev, dvsec + PCI_DVSEC_CXL_CTRL2,
-				      &cache->saved_ctrl2);
-	if (rc)
-		return ERR_PTR(rc);
+	if (cap & PCI_DVSEC_CXL_CACHE_CAPABLE) {
+		rc = cxl_pci_read_config_word(pdev, dvsec + PCI_DVSEC_CXL_CTRL2,
+					      &cache->saved_ctrl2);
+		if (rc)
+			return ERR_PTR(rc);
+	}
 
 	cxl_region_quiesce_lock();
 	snapshot = cxl_hdm_cache_snapshot(&pdev->hdm);
@@ -442,6 +449,10 @@ static struct cxl_hdm_info *cxl_reset_hdm_prepare(struct pci_dev *pdev,
 			PTR_ERR(snapshot));
 		cxl_region_quiesce_unlock();
 		return snapshot;
+	}
+	if (!snapshot->dvsec_ctrl_valid) {
+		rc = -ENXIO;
+		goto free_snapshot;
 	}
 	/* Judge the snapshot: the live cache can change after it was taken. */
 	if (cxl_hdm_snapshot_is_dvsec_decoded(snapshot)) {
@@ -479,14 +490,13 @@ free_snapshot:
 }
 
 /*
- * Restore window. Take the region lock to refresh the decoder settings in
- * @snapshot from the cache and write the HDM state back. Leave @pdev disabled
- * on failure.
+ * Restore window. Take the region lock again to bring the cached decoders up
+ * to date and write the HDM state back. The pending mark stays set: the caller
+ * does the host cache flush without the lock and then calls
+ * cxl_reset_hdm_unmark().
  *
- * Refresh the decoders now rather than rely on the copy taken before the
- * reset: a region commit or teardown during the reset has updated the cache,
- * and restoring older decoders would leave the device decoding ranges the
- * CXL core considers free.
+ * A region torn down during the reset has already refreshed the cache, so the
+ * decoders are re-read here instead of restoring the snapshot's stale copy.
  */
 static int cxl_reset_hdm_restore(struct pci_dev *pdev,
 				 struct cxl_hdm_info *snapshot, u16 *command)
@@ -495,7 +505,9 @@ static int cxl_reset_hdm_restore(struct pci_dev *pdev,
 
 	cxl_region_quiesce_lock();
 	rc = cxl_hdm_cache_copy_decoders(&pdev->hdm, snapshot);
-	if (!rc)
+	if (rc)
+		pci_err(pdev, "failed to refresh cached HDM decoders: %d\n", rc);
+	else
 		rc = pci_cxl_restore_state(pdev, snapshot, command);
 	/* The registers are usable again; later teardowns write them. */
 	cxl_hdm_cache_set_regs_offline(pdev, false);
@@ -509,7 +521,7 @@ static int cxl_reset_hdm_restore(struct pci_dev *pdev,
  * teardown from here on does not access the registers of a device in reset. A
  * teardown before this point still writes them.
  */
-static void cxl_reset_regs_offline(struct pci_dev *pdev)
+void cxl_reset_regs_offline(struct pci_dev *pdev)
 {
 	cxl_region_quiesce_lock();
 	cxl_hdm_cache_set_regs_offline(pdev, true);
@@ -529,63 +541,143 @@ static void cxl_reset_hdm_unmark(struct pci_dev *pdev)
 }
 
 /**
- * pci_cxl_reset_prepare() - allocate HDM state storage ahead of a bus reset
+ * pci_cxl_reset_prepare() - prepare HDM state and caches before a bus reset
  * @pdev: device about to be reset
+ * @cachep: receives the cache state to pass to
+ *	    cxl_restore_state_after_pci_reset()
  *
- * Copy the cached HDM state before the reset, so that restoring cannot fail
- * for lack of memory. The decoder settings are refreshed when the state is
- * restored.
+ * Capture HDM state and reserve its ranges under the region lock, then drop
+ * the lock and complete host and device cache maintenance. No region lock is
+ * held across the reset: the device's decoders cannot commit until
+ * cxl_restore_state_after_pci_reset() clears the pending mark.
  *
- * Return: storage for cxl_restore_state_after_pci_reset(), to be freed with
- * kfree(); NULL when @pdev has no cached HDM state; or an ERR_PTR() on
- * failure.
+ * Return: snapshot to be freed with kfree(), NULL when no cached HDM state is
+ * present, or an ERR_PTR() on failure. A cached device without a valid DVSEC
+ * snapshot is rejected because its cache-maintenance scope is unknown.
+ * Only a successful non-NULL snapshot returns with *@cachep set. The caller
+ * must pass both to cxl_restore_state_after_pci_reset() even if reset is never
+ * attempted. The snapshot remains caller-owned. All other returns leave
+ * *@cachep NULL and nothing reserved or marked.
  */
-struct cxl_hdm_info *pci_cxl_reset_prepare(struct pci_dev *pdev)
+struct cxl_hdm_info *pci_cxl_reset_prepare(struct pci_dev *pdev,
+					struct cxl_pci_cache **cachep)
 {
 	struct cxl_hdm_info *snapshot;
+	struct cxl_pci_cache *cache;
+	u16 dvsec, cap, command;
+	int rc;
 
 	device_lock_assert(&pdev->dev);
-	snapshot = cxl_hdm_cache_snapshot(&pdev->hdm);
-	if (IS_ERR(snapshot))
-		return PTR_ERR(snapshot) == -ENXIO ? NULL : snapshot;
+	*cachep = NULL;
+	if (!pdev->hdm)
+		return NULL;
 
+	rc = cxl_pci_device_dvsec(pdev, &dvsec, &cap);
+	if (rc == -ENOTTY)
+		return ERR_PTR(-ENODEV);
+	if (rc)
+		return ERR_PTR(rc);
 	/* Raw reset callers may not have saved the PCI state needed for restore. */
 	if (!pdev->state_saved) {
 		pci_err(pdev, "CXL bus reset requires saved PCI state\n");
-		kfree(snapshot);
 		return ERR_PTR(-EINVAL);
 	}
 
+	cache = kzalloc_obj(*cache);
+	if (!cache)
+		return ERR_PTR(-ENOMEM);
+
+	snapshot = cxl_reset_hdm_prepare(pdev, dvsec, cap, cache);
+	if (IS_ERR(snapshot)) {
+		kfree(cache);
+		return snapshot;
+	}
+
+	rc = cxl_reset_cache_prepare(pdev, dvsec, cap, cache);
+	if (!rc && !pci_wait_for_pending_transaction(pdev))
+		rc = -ETIMEDOUT;
+	if (rc) {
+		rc = cxl_restore_state_after_pci_reset(pdev, snapshot, cache, false,
+						       rc, &command);
+		kfree(snapshot);
+		return ERR_PTR(rc);
+	}
+
+	*cachep = cache;
 	return snapshot;
 }
 
 /**
- * cxl_restore_state_after_pci_reset() - restore CXL state after a bus reset
+ * cxl_restore_state_after_pci_reset() - finish a prepared reset and release its quiesce
  * @pdev: device that was reset
  * @snapshot: storage from pci_cxl_reset_prepare()
+ * @cache: quiesce state from pci_cxl_reset_prepare()
+ * @reset_attempted: reset helper was invoked and may have affected hardware
+ * @rc: preparation or PCI reset result
  * @command: returns the saved PCI_COMMAND value to apply once the IOMMU is
  *	     restored
  *
- * Under the region quiesce, refresh the decoder settings in @snapshot from the
- * cache and restore: first the PCI configuration needed to reach HDM MMIO,
- * then the HDM decoder and CXL Device DVSEC state. Leave @pdev disabled on
- * failure.
+ * Restore state through pci_cxl_restore_state(), complete host invalidation,
+ * and restore the cache policy changed by planned-reset preparation. When
+ * @reset_attempted is false, undo preparation without changing the saved PCI
+ * command, unless cleanup itself fails. After an attempted reset, keep caching
+ * and the device disabled if state restoration or host invalidation fails.
+ * A reset-helper error does not prove that hardware was untouched.
+ * Unplanned recovery uses pci_cxl_restore_state() directly and owns its own
+ * quiesce and cache-maintenance sequencing.
  *
  * Bus mastering stays off, because the caller has not yet restored IOMMU
  * translation and a DMA request now would hit the blocking domain. The caller
  * calls cxl_restore_command_after_pci_reset() once the IOMMU is restored.
+ *
+ * The region lock is taken only to restore the HDM state and, after the host
+ * cache invalidation, to clear the pending mark that blocks decoder commits.
+ * Complete host cache invalidation before PCI operation resumes, then release
+ * the reserved ranges and free @cache on every exit. @snapshot remains
+ * caller-owned.
  */
 int cxl_restore_state_after_pci_reset(struct pci_dev *pdev,
 				      struct cxl_hdm_info *snapshot,
-				      u16 *command)
+				      struct cxl_pci_cache *cache,
+				      bool reset_attempted, int rc, u16 *command)
 {
-	int rc;
+	int rc2 = 0, policy_rc = 0;
 
+	*command = 0;
+	if (!cache)
+		return rc;
 	device_lock_assert(&pdev->dev);
-	rc = cxl_reset_hdm_restore(pdev, snapshot, command);
-	if (rc)
-		cxl_reset_save_disabled_state(pdev);
 
+	/* The restore result matters only after an attempted, uncorrupted reset. */
+	if (reset_attempted && !rc)
+		rc = cxl_reset_hdm_restore(pdev, snapshot, command);
+
+	/* Complete host invalidation before ending IOMMU exclusion. */
+	if (reset_attempted || cache->cache_disabled) {
+		rc2 = cxl_hdm_quiesce_flush(&cache->quiesce);
+		if (rc2)
+			pci_err(pdev,
+				"failed to invalidate CPU cache after CXL bus reset: %d\n",
+				rc2);
+	}
+	cxl_reset_hdm_unmark(pdev);
+	/* Undo preparation on abort; enable caching after reset only if safe. */
+	if (cache->cache_disabled && (!reset_attempted || (!rc && !rc2)))
+		policy_rc = cxl_reset_restore_cache_policy(pdev, snapshot->dvsec,
+							  cache->saved_ctrl2);
+	if (reset_attempted) {
+		rc = rc ?: rc2 ?: policy_rc;
+		if (rc)
+			cxl_reset_save_disabled_state(pdev);
+	} else {
+		/* An aborted reset alone must not poison the saved PCI command. */
+		if (rc2 || policy_rc)
+			cxl_reset_save_disabled_state(pdev);
+		rc = rc ?: rc2 ?: policy_rc;
+	}
+
+	cxl_hdm_quiesce_destroy(&cache->quiesce);
+	kfree(cache);
 	return rc;
 }
 
@@ -728,7 +820,7 @@ static int cxl_reset_cache_prepare(struct pci_dev *pdev, int dvsec, u16 cap,
 	int rc;
 
 	rc = cxl_hdm_quiesce_flush(&cache->quiesce);
-	if (rc)
+	if (rc || !(cap & PCI_DVSEC_CXL_CACHE_CAPABLE))
 		return rc;
 
 	/* Track an attempted change so partial failures still restore policy. */

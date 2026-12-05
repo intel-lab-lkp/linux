@@ -5060,9 +5060,11 @@ done:
 
 static int cxl_reset_bus_function(struct pci_dev *dev, bool probe)
 {
+	struct cxl_pci_cache *cache;
 	struct pci_dev *bridge;
 	u16 dvsec, reg, val;
 	u16 command;
+	bool attempted = false;
 	int rc;
 
 	/*
@@ -5089,19 +5091,30 @@ static int cxl_reset_bus_function(struct pci_dev *dev, bool probe)
 	if (probe)
 		return 0;
 
+	/*
+	 * Check that a bus reset can run before touching device state, so that
+	 * a later -ENOTTY cannot mean "nothing was reset".
+	 */
+	rc = pci_dev_reset_slot_function(dev, PCI_RESET_PROBE);
+	if (rc == -ENOTTY)
+		rc = pci_parent_bus_reset(dev, PCI_RESET_PROBE);
+	if (rc)
+		return rc;
+
 	rc = pci_read_config_word(bridge, dvsec + PCI_DVSEC_CXL_PORT_CTL, &reg);
 	if (rc)
 		return -ENOTTY;
 
 	struct cxl_hdm_info *snapshot __free(kfree) =
-		pci_cxl_reset_prepare(dev);
+		pci_cxl_reset_prepare(dev, &cache);
 	if (IS_ERR(snapshot))
 		return PTR_ERR(snapshot);
 
 	rc = pci_dev_reset_iommu_prepare(dev);
 	if (rc) {
 		pci_err(dev, "failed to stop IOMMU for a PCI reset: %d\n", rc);
-		return rc;
+		return cxl_restore_state_after_pci_reset(dev, snapshot, cache,
+							 false, rc, &command);
 	}
 
 	if (reg & PCI_DVSEC_CXL_PORT_CTL_UNMASK_SBR) {
@@ -5112,14 +5125,26 @@ static int cxl_reset_bus_function(struct pci_dev *dev, bool probe)
 				      val);
 	}
 
-	rc = pci_reset_bus_function(dev, probe);
+	if (cxl_sbr_masked(bridge)) {
+		/* The unmask did not take effect, so SBR would do nothing. */
+		rc = -ENOTTY;
+	} else {
+		if (snapshot)
+			cxl_reset_regs_offline(dev);
+		rc = pci_reset_bus_function(dev, probe);
+		/*
+		 * A bus reset method was verified above, so any result, even
+		 * -ENOTTY from the wait for the bus, may follow a reset.
+		 */
+		attempted = true;
+	}
 
 	if (reg != val)
 		pci_write_config_word(bridge, dvsec + PCI_DVSEC_CXL_PORT_CTL,
 				      reg);
 
-	if (!rc && snapshot)
-		rc = cxl_restore_state_after_pci_reset(dev, snapshot, &command);
+	rc = cxl_restore_state_after_pci_reset(dev, snapshot, cache, attempted,
+					       rc, &command);
 
 	pci_dev_reset_iommu_done(dev);
 
