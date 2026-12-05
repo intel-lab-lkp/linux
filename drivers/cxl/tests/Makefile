@@ -3,3 +3,6 @@ ccflags-y += -I$(srctree)/drivers/cxl
 
 obj-$(CONFIG_CXL_KUNIT_TEST) += cxl_hdm_encoding_kunit.o
 cxl_hdm_encoding_kunit-y := hdm_encoding_kunit.o
+
+obj-$(CONFIG_CXL_KUNIT_TEST) += cxl_hdm_unpack_kunit.o
+cxl_hdm_unpack_kunit-y := hdm_unpack_kunit.o
