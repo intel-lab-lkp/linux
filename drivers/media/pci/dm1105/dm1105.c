@@ -505,7 +505,8 @@ static int dm1105_i2c_xfer(struct i2c_adapter *i2c_adap,
 					goto err;
 				msgs[i].buf[byte] = rc;
 			}
-		} else if ((msgs[i].buf[0] == 0xf7) && (msgs[i].addr == 0x55)) {
+		} else if (msgs[i].len && msgs[i].buf[0] == 0xf7 &&
+			   msgs[i].addr == 0x55) {
 			/* prepared for cx24116 firmware */
 			/* Write in small blocks */
 			len = msgs[i].len - 1;
