@@ -604,7 +604,7 @@ config ARCH_WRITECOMBINE
 
 config ARCH_STRICT_ALIGN
 	bool "Enable -mstrict-align to prevent unaligned accesses" if EXPERT
-	default y
+	default n
 	help
 	  Not all LoongArch cores support h/w unaligned access, we can use
 	  -mstrict-align build parameter to prevent unaligned accesses.
@@ -619,10 +619,14 @@ config ARCH_STRICT_ALIGN
 	  If you want to make sure whether to support unaligned memory access
 	  on your hardware, please read the bit 20 (UAL) of CPUCFG1 register.
 
-	  This option is enabled by default to make the kernel be able to run
-	  on all LoongArch systems. But you can disable it manually if you want
-	  to run kernel only on systems with h/w unaligned access support in
-	  order to optimise for performance.
+	  This option is disabled by default to optimise for performance on
+	  systems with h/w unaligned access support, while software unaligned
+	  access emulation is always built in so the kernel can still run on
+	  systems without h/w unaligned access support.
+
+	  You can enable it manually if you want to optimise for performance
+	  on systems without h/w unaligned access support to avoid the extra
+	  overhead of unaligned exception emulation.
 
 config CPU_HAS_AMO
 	bool

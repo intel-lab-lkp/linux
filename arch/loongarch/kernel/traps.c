@@ -562,13 +562,6 @@ int no_unaligned_warning __read_mostly = 1;	/* Only 1 warning by default */
 asmlinkage void noinstr do_ale(struct pt_regs *regs)
 {
 	irqentry_state_t state = irqentry_enter(regs);
-
-#ifndef CONFIG_ARCH_STRICT_ALIGN
-	if (!fixup_exception(regs)) {
-		die_if_kernel("Kernel ale access", regs);
-		force_sig_fault(SIGBUS, BUS_ADRALN, (void __user *)regs->csr_badvaddr);
-	}
-#else
 	bool pie = regs_irqs_disabled(regs);
 	unsigned int *pc;
 
@@ -603,7 +596,6 @@ sigbus:
 out:
 	if (!pie)
 		local_irq_disable();
-#endif
 	irqentry_exit(regs, state);
 }
 
