@@ -255,6 +255,51 @@ TDX_TEST(verify_td_mmio_read, guest_mmio_read)
 	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_DONE);
 }
 
+static void guest_code_cpuid(void)
+{
+	u32 eax, ebx, ecx, edx;
+
+	cpuid(0x1, &eax, &ebx, &ecx, &edx);
+	GUEST_SYNC3((u64)eax, (u64)ebx, (u64)ecx);
+	GUEST_DONE();
+}
+
+TDX_TEST(verify_td_cpuid, guest_code_cpuid)
+{
+	u32 guest_max_addressable_ids, supported_max_addressable_ids;
+	const struct kvm_cpuid_entry2 *supported_entry;
+	u32 guest_initial_apic_id;
+	bool guest_fma, guest_avx;
+	u32 eax, ebx, ecx;
+	struct ucall uc;
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_SYNC);
+	eax = uc.args[0];
+	ebx = uc.args[1];
+	ecx = uc.args[2];
+
+	supported_entry = get_cpuid_entry(kvm_get_supported_cpuid(), 1, 0);
+	guest_max_addressable_ids = (ebx >> 16) & 0xFF;
+	supported_max_addressable_ids = (supported_entry->ebx >> 16) & 0xFF;
+	guest_initial_apic_id = (ebx >> 24) & 0xFF;
+	guest_fma = !!(ecx & BIT(X86_FEATURE_FMA.bit));
+	guest_avx = !!(ecx & BIT(X86_FEATURE_AVX.bit));
+
+	/*
+	 * Verify KVM's TDX CPUID/XFAM setup (KVM_TDX_INIT_VM) and vCPU ID
+	 * initialization (KVM_TDX_INIT_VCPU) through guest CPUID leaf 0x1.
+	 */
+	TEST_ASSERT_EQ(eax, supported_entry->eax);
+	TEST_ASSERT_EQ(guest_max_addressable_ids, supported_max_addressable_ids);
+	TEST_ASSERT_EQ(guest_initial_apic_id, vcpu->id);
+	TEST_ASSERT_EQ(guest_fma, false);
+	TEST_ASSERT_EQ(guest_avx, false);
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_DONE);
+}
+
 int main(int argc, char **argv)
 {
 	TEST_REQUIRE(is_tdx_supported());
