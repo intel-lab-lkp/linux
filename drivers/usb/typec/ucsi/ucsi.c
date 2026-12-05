@@ -2436,16 +2436,22 @@ void ucsi_unregister(struct ucsi *ucsi)
 	/* Disable notifications */
 	ucsi->ops->async_control(ucsi, cmd);
 
+	/* Ignore connector changes until ucsi_init() runs again */
+	ucsi->ntfy = 0;
+
 	if (!ucsi->connector)
 		return;
 
 	for (i = 0; i < ucsi->cap.num_connectors; i++) {
-		cancel_work_sync(&ucsi->connector[i].work);
+		/* A cancelled connector change was never acknowledged */
+		if (cancel_work_sync(&ucsi->connector[i].work))
+			clear_bit(EVENT_PENDING, &ucsi->flags);
 		ucsi_unregister_port(&ucsi->connector[i]);
 		lockdep_unregister_key(&ucsi->connector[i].lock_key);
 	}
 
 	kfree(ucsi->connector);
+	ucsi->connector = NULL;
 }
 EXPORT_SYMBOL_GPL(ucsi_unregister);
 
