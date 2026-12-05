@@ -5064,6 +5064,19 @@ static int cxl_reset_bus_function(struct pci_dev *dev, bool probe)
 	u16 dvsec, reg, val;
 	int rc;
 
+	/*
+	 * Reject VFs and multifunction devices before walking the bridge's
+	 * capabilities: every VF behind the same bridge would repeat the walk.
+	 *
+	 * ->multifunction is not set for function 0 of an ARI device, so look
+	 * for siblings on the bus. Skip this when probing: @dev is not on the
+	 * bus list yet and its siblings are not enumerated.
+	 */
+	if (dev->is_virtfn || dev->multifunction || pci_num_vf(dev) ||
+	    (!probe && pci_ari_enabled(dev->bus) &&
+	     !list_is_singular(&dev->bus->devices)))
+		return -ENOTTY;
+
 	bridge = pci_upstream_bridge(dev);
 	if (!bridge)
 		return -ENOTTY;
