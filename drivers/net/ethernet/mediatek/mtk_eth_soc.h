@@ -54,6 +54,7 @@
 				 NETIF_F_IPV6_CSUM |\
 				 NETIF_F_HW_TC)
 #define MTK_HW_FEATURES_MT7628	(NETIF_F_SG | NETIF_F_RXCSUM)
+#define MTK_HW_FEATURES_RT3883	(NETIF_F_SG | NETIF_F_IP_CSUM | NETIF_F_RXCSUM)
 #define NEXT_DESP_IDX(X, Y)	(((X) + 1) & ((Y) - 1))
 
 #define MTK_PP_HEADROOM		XDP_PACKET_HEADROOM
@@ -633,6 +634,48 @@
 #define MT7628_SDM_RBCNT	(MT7628_SDM_OFFSET + 0x10c)
 #define MT7628_SDM_CS_ERR	(MT7628_SDM_OFFSET + 0x110)
 
+/* RT2880 family (RT2880, RT305x, RT3883) specific stuff */
+#define RT_MDIO_CFG(x)		((x) ? 0x18 : 0x04)
+#define RT_MDIO_FRC_EN		BIT(15)
+#define RT_MDIO_SPEED		GENMASK(14, 13)
+#define RT_MDIO_SPEED_10	0
+#define RT_MDIO_SPEED_100	1
+#define RT_MDIO_SPEED_1000	2
+#define RT_MDIO_DUPLEX		BIT(12)
+#define RT_MDIO_FC_TX		BIT(11)
+#define RT_MDIO_FC_RX		BIT(10)
+#define RT_MDIO_LNK_DWN		BIT(9)
+#define RT_MDIO_RX_SKEW		GENMASK(3, 2)
+#define RT_MDIO_TX_SKEW		GENMASK(1, 0)
+
+#define RT_FE_GLO_CFG		0x08
+#define RT_US_CYC_CNT		GENMASK(15, 8)
+
+#define RT_FE_RST_GL		0x0c
+#define RT_PSE_RESET		BIT(0)
+
+#define RT_INT_TX_DLY		BIT(1)
+#define RT_INT_RX_DLY		BIT(0)
+
+#define RT_GDMA_FWD_CFG(x)	(0x20 + (x) * 0x40)
+#define RT_GDMA_JMB_EN		BIT(19)
+#define RT_GDMA_JMB_LEN		GENMASK(31, 28)
+#define RT_GDMA_MAC_ADRL(x)	(0x2c + (x) * 0x40)
+#define RT_GDMA_MAC_ADRH(x)	(0x30 + (x) * 0x40)
+
+#define RT_PSE_FQ_CFG		0x40
+#define RT3883_PSE_FQ_256Q	0xff908000
+
+#define RT_CDMA_CSG_CFG		0x80
+#define RT_CSG_ICS_GEN_EN	BIT(2)
+#define RT_CSG_UCS_GEN_EN	BIT(1)
+#define RT_CSG_TCS_GEN_EN	BIT(0)
+
+/* PDMA descriptor fields */
+#define RT_TX_DMA_PN		GENMASK(26, 24)
+#define RT_TX_DMA_QN		GENMASK(18, 16)
+#define RT_RX_DMA_SPORT		GENMASK(26, 24)
+
 #define MTK_FE_CDM1_FSM		0x220
 #define MTK_FE_CDM2_FSM		0x224
 #define MTK_FE_CDM3_FSM		0x238
@@ -857,6 +900,7 @@ enum mtk_clks_map {
 				 BIT_ULL(MTK_CLK_TOP_NETSYS_SYNC_250M_SEL) | \
 				 BIT_ULL(MTK_CLK_TOP_NETSYS_PPEFB_250M_SEL) | \
 				 BIT_ULL(MTK_CLK_TOP_NETSYS_WARP_SEL))
+#define RT3883_CLKS_BITMAP	(BIT_ULL(MTK_CLK_FE))
 
 enum mtk_dev_state {
 	MTK_HW_INIT,
@@ -995,6 +1039,7 @@ enum mkt_eth_capabilities {
 	MTK_SRAM_BIT,
 	MTK_36BIT_DMA_BIT,
 	MTK_GMAC_EEE_BIT,
+	MTK_SOC_RT2880_BIT,
 
 	/* MUX BITS*/
 	MTK_ETH_MUX_GDM1_TO_GMAC1_ESW_BIT,
@@ -1036,6 +1081,7 @@ enum mkt_eth_capabilities {
 #define MTK_SRAM		BIT_ULL(MTK_SRAM_BIT)
 #define MTK_36BIT_DMA	BIT_ULL(MTK_36BIT_DMA_BIT)
 #define MTK_GMAC_EEE		BIT_ULL(MTK_GMAC_EEE_BIT)
+#define MTK_SOC_RT2880		BIT_ULL(MTK_SOC_RT2880_BIT)
 
 #define MTK_ETH_MUX_GDM1_TO_GMAC1_ESW		\
 	BIT_ULL(MTK_ETH_MUX_GDM1_TO_GMAC1_ESW_BIT)
@@ -1129,6 +1175,8 @@ enum mkt_eth_capabilities {
 		      MTK_MUX_GMAC2_TO_2P5GPHY | MTK_QDMA | MTK_RSTCTRL_PPE1 | \
 		      MTK_RSTCTRL_PPE2 | MTK_SRAM)
 
+#define RT3883_CAPS  (MTK_RGMII | MTK_SHARED_INT | MTK_SOC_RT2880)
+
 struct mtk_tx_dma_desc_info {
 	dma_addr_t	addr;
 	u32		size;
@@ -1206,6 +1254,7 @@ struct mtk_reg_map {
  * @foe_entry_size		Foe table entry size.
  * @has_accounting		Bool indicating support for accounting of
  *				offloaded flows.
+ * @pse_fq_cfg			PSE free queue config of the RT2880 family.
  * @desc_size			Tx/Rx DMA descriptor size.
  * @irq_done_mask		Tx/Rx irq done register mask.
  * @dma_l4_valid		Rx DMA valid register mask.
@@ -1226,6 +1275,7 @@ struct mtk_soc_data {
 	netdev_features_t hw_features;
 	bool		has_accounting;
 	bool		disable_pll_modes;
+	u32		pse_fq_cfg;
 	struct {
 		u32	desc_size;
 		u32	irq_done_mask;
@@ -1389,6 +1439,13 @@ struct mtk_mac {
 
 /* the struct describing the SoC. these are declared in the soc_xyz.c files */
 extern const struct of_device_id of_mtk_match[];
+
+/* Ralink frame engine: PDMA only, no NETSYS MAC or MDIO */
+static inline bool mtk_is_ralink(struct mtk_eth *eth)
+{
+	return MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628) ||
+	       MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_RT2880);
+}
 
 static inline bool mtk_is_netsys_v1(struct mtk_eth *eth)
 {
