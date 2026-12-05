@@ -2068,28 +2068,13 @@ static void icm_unplug_children(struct tb_switch *sw)
 	}
 }
 
-static int complete_rpm(struct device *dev, void *data)
-{
-	struct tb_switch *sw = tb_to_switch(dev);
-
-	if (sw && sw->tb == data)
-		complete(&sw->rpm_complete);
-	return 0;
-}
-
 static void remove_unplugged_switch(struct tb_switch *sw)
 {
 	struct device *parent = get_device(sw->dev.parent);
 
 	pm_runtime_get_sync(parent);
 
-	/*
-	 * Signal this and switches below for rpm_complete because
-	 * tb_switch_remove() calls pm_runtime_get_sync() that then waits
-	 * for it.
-	 */
-	complete_rpm(&sw->dev, sw->tb);
-	bus_for_each_dev(&tb_bus_type, &sw->dev, sw->tb, complete_rpm);
+	tb_domain_complete_rpm(sw->tb, sw);
 	tb_switch_remove(sw);
 
 	pm_runtime_mark_last_busy(parent);

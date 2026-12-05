@@ -799,6 +799,7 @@ int tb_domain_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
 				       int receive_path, int receive_ring);
 int tb_domain_disconnect_all_paths(struct tb *tb);
 int tb_domain_unregister_unplugged_xdomains(struct tb *tb);
+void tb_domain_complete_rpm(struct tb *tb, struct tb_switch *sw);
 
 static inline struct tb *tb_domain_get(struct tb *tb)
 {
