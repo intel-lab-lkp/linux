@@ -1633,11 +1633,17 @@ xfs_buftarg_shrink_count(
 	return list_lru_shrink_count(&btp->bt_lru, sc);
 }
 
+void xfs_buftarg_stop_shrinker(struct xfs_buftarg *btp)
+{
+	shrinker_free(btp->bt_shrinker);
+	btp->bt_shrinker = NULL;
+}
+
 void
 xfs_destroy_buftarg(
 	struct xfs_buftarg	*btp)
 {
-	shrinker_free(btp->bt_shrinker);
+	xfs_buftarg_stop_shrinker(btp);
 	ASSERT(percpu_counter_sum(&btp->bt_readahead_count) == 0);
 	percpu_counter_destroy(&btp->bt_readahead_count);
 	list_lru_destroy(&btp->bt_lru);

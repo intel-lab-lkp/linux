@@ -842,6 +842,16 @@ xfs_rtbtree_compute_maxlevels(
 				      mp->m_rtrefc_maxlevels);
 }
 
+static void xfs_stop_buftarg_shrinkers(struct xfs_mount *mp)
+{
+	if (mp->m_logdev_targp && mp->m_logdev_targp != mp->m_ddev_targp)
+		xfs_buftarg_stop_shrinker(mp->m_logdev_targp);
+	if (mp->m_rtdev_targp && mp->m_rtdev_targp != mp->m_ddev_targp)
+		xfs_buftarg_stop_shrinker(mp->m_rtdev_targp);
+	if (mp->m_ddev_targp)
+		xfs_buftarg_stop_shrinker(mp->m_ddev_targp);
+}
+
 /*
  * This function does the following on an initial mount of a file system:
  *	- reads the superblock from disk and init the mount struct
@@ -1297,6 +1307,7 @@ xfs_mountfs(
  out_inodegc_shrinker:
 	shrinker_free(mp->m_inodegc_shrinker);
  out_fail_wait:
+	xfs_stop_buftarg_shrinkers(mp);
 	if (mp->m_logdev_targp && mp->m_logdev_targp != mp->m_ddev_targp)
 		xfs_buftarg_drain(mp->m_logdev_targp);
 	xfs_buftarg_drain(mp->m_ddev_targp);
@@ -1379,6 +1390,7 @@ xfs_unmountfs(
 	 * the log and writing the unmount record.
 	 */
 	xfs_set_done_with_log_incompat(mp);
+	xfs_stop_buftarg_shrinkers(mp);
 	xfs_log_unmount(mp);
 	xfs_da_unmount(mp);
 	xfs_uuid_unmount(mp);
