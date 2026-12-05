@@ -3849,9 +3849,6 @@ brcmf_get_netinfo_array(struct brcmf_pno_scanresults_le *pfn_v1)
 	struct brcmf_pno_net_info_le *netinfo;
 
 	switch (pfn_v1->version) {
-	default:
-		WARN_ON(1);
-		fallthrough;
 	case cpu_to_le32(1):
 		netinfo = (struct brcmf_pno_net_info_le *)(pfn_v1 + 1);
 		break;
@@ -3859,6 +3856,8 @@ brcmf_get_netinfo_array(struct brcmf_pno_scanresults_le *pfn_v1)
 		pfn_v2 = (struct brcmf_pno_scanresults_v2_le *)pfn_v1;
 		netinfo = (struct brcmf_pno_net_info_le *)(pfn_v2 + 1);
 		break;
+	default:
+		return NULL;
 	}
 
 	return netinfo;
@@ -3903,9 +3902,10 @@ brcmf_notify_sched_scan_results(struct brcmf_if *ifp,
 	status = le32_to_cpu(pfn_result->status);
 
 	/* PFN event is limited to fit 512 bytes so we may get
-	 * multiple NET_FOUND events. For now place a warning here.
+	 * multiple NET_FOUND events.
 	 */
-	WARN_ON(status != BRCMF_PNO_SCAN_COMPLETE);
+	if (status != BRCMF_PNO_SCAN_COMPLETE)
+		brcmf_dbg(SCAN, "PNO scan not complete: status %u\n", status);
 	brcmf_dbg(SCAN, "PFN NET FOUND event. count: %d\n", result_count);
 	if (!result_count) {
 		bphy_err(drvr, "FALSE PNO Event. (pfn_count == 0)\n");
@@ -3913,6 +3913,12 @@ brcmf_notify_sched_scan_results(struct brcmf_if *ifp,
 	}
 
 	netinfo_start = brcmf_get_netinfo_array(pfn_result);
+	if (!netinfo_start) {
+		bphy_err(drvr, "PNO result version %u unsupported\n",
+			 le32_to_cpu(pfn_result->version));
+		err = -EOPNOTSUPP;
+		goto out_err;
+	}
 	datalen = e->datalen - ((void *)netinfo_start - (void *)pfn_result);
 	if (datalen < result_count * sizeof(*netinfo)) {
 		bphy_err(drvr, "insufficient event data\n");
@@ -4075,6 +4081,11 @@ brcmf_wowl_nd_results(struct brcmf_if *ifp, const struct brcmf_event_msg *e,
 	}
 
 	netinfo = brcmf_get_netinfo_array(pfn_result);
+	if (!netinfo) {
+		bphy_err(drvr, "PNO result version %u unsupported\n",
+			 le32_to_cpu(pfn_result->version));
+		return -EOPNOTSUPP;
+	}
 	if (netinfo->SSID_len > IEEE80211_MAX_SSID_LEN)
 		netinfo->SSID_len = IEEE80211_MAX_SSID_LEN;
 	memcpy(cfg->wowl.nd->ssid.ssid, netinfo->SSID, netinfo->SSID_len);
