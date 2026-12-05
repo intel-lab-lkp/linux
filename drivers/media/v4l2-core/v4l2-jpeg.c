@@ -453,6 +453,9 @@ static int jpeg_parse_quantization_tables(struct jpeg_stream *stream,
 		if (tq > 3)
 			return -EINVAL;
 
+		if (len < (pq ? 129 : 65))
+			return -EINVAL;
+
 		/* quantization table element */
 		qk = stream->curr;
 		ret = jpeg_skip(stream, pq ? 128 : 64);
