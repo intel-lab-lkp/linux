@@ -1119,11 +1119,9 @@ static int axp20x_power_probe(struct platform_device *pdev)
 	axp20x_batt->batt = devm_power_supply_register(&pdev->dev,
 						       axp20x_batt->data->bat_ps_desc,
 						       &psy_cfg);
-	if (IS_ERR(axp20x_batt->batt)) {
-		dev_err(&pdev->dev, "failed to register power supply: %ld\n",
-			PTR_ERR(axp20x_batt->batt));
-		return PTR_ERR(axp20x_batt->batt);
-	}
+	if (IS_ERR(axp20x_batt->batt))
+		return dev_err_probe(&pdev->dev, PTR_ERR(axp20x_batt->batt),
+				     "failed to register power supply\n");
 
 	if (!power_supply_get_battery_info(axp20x_batt->batt, &info)) {
 		axp20x_batt->data->set_bat_info(pdev, axp20x_batt, info);
