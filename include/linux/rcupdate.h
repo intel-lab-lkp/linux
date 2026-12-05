@@ -204,6 +204,9 @@ void rcu_tasks_rude_torture_stats_print(char *tt, char *tf);
 #define rcu_note_voluntary_context_switch(t) rcu_tasks_qs(t, false)
 void exit_tasks_rcu_start(void);
 void exit_tasks_rcu_finish(void);
+void synchronize_rcu_tasks_exit(void);
+unsigned long start_poll_synchronize_rcu_tasks_exit(void);
+bool poll_state_synchronize_rcu_tasks_exit(unsigned long cookie);
 #else /* #ifdef CONFIG_TASKS_RCU_GENERIC */
 #define rcu_tasks_classic_qs(t, preempt) do { } while (0)
 #define rcu_tasks_qs(t, preempt) do { } while (0)
@@ -212,6 +215,9 @@ void exit_tasks_rcu_finish(void);
 #define synchronize_rcu_tasks synchronize_rcu
 static inline void exit_tasks_rcu_start(void) { }
 static inline void exit_tasks_rcu_finish(void) { }
+static inline void synchronize_rcu_tasks_exit(void) { }
+static inline unsigned long start_poll_synchronize_rcu_tasks_exit(void) { return 0; }
+static inline bool poll_state_synchronize_rcu_tasks_exit(unsigned long cookie) { return true; }
 #endif /* #else #ifdef CONFIG_TASKS_RCU_GENERIC */
 
 /**

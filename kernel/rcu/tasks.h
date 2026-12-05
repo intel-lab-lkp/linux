@@ -1289,6 +1289,32 @@ void rcu_tasks_get_gp_data(int *flags, unsigned long *gp_seq)
 EXPORT_SYMBOL_GPL(rcu_tasks_get_gp_data);
 
 /*
+ * Tasks between exit_tasks_rcu_start() and exit_tasks_rcu_finish() are
+ * no longer on the task list, but they still run kernel code.  This SRCU
+ * domain lets other subsystems wait for every task in that window to
+ * leave it.
+ */
+DEFINE_STATIC_SRCU(tasks_rcu_exit_srcu);
+
+/* Wait for all tasks currently in the exit window to leave it. */
+void synchronize_rcu_tasks_exit(void)
+{
+	synchronize_srcu(&tasks_rcu_exit_srcu);
+}
+
+/* Start waiting for the tasks in the exit window, without blocking. */
+unsigned long start_poll_synchronize_rcu_tasks_exit(void)
+{
+	return start_poll_synchronize_srcu(&tasks_rcu_exit_srcu);
+}
+
+/* Have all tasks that were in the exit window at @cookie left it? */
+bool poll_state_synchronize_rcu_tasks_exit(unsigned long cookie)
+{
+	return poll_state_synchronize_srcu(&tasks_rcu_exit_srcu, cookie);
+}
+
+/*
  * Protect against tasklist scan blind spot while the task is exiting and
  * may be removed from the tasklist.  Do this by adding the task to yet
  * another list.
@@ -1313,6 +1339,7 @@ void exit_tasks_rcu_start(void)
 	list_add(&t->rcu_tasks_exit_list, &rtpcp->rtp_exit_list);
 	raw_spin_unlock_irqrestore_rcu_node(rtpcp, flags);
 	preempt_enable();
+	current->rcu_tasks_exit_srcu_idx = __srcu_read_lock(&tasks_rcu_exit_srcu);
 }
 
 /*
@@ -1330,6 +1357,7 @@ void exit_tasks_rcu_finish(void)
 	raw_spin_lock_irqsave_rcu_node(rtpcp, flags);
 	list_del_init(&t->rcu_tasks_exit_list);
 	raw_spin_unlock_irqrestore_rcu_node(rtpcp, flags);
+	__srcu_read_unlock(&tasks_rcu_exit_srcu, current->rcu_tasks_exit_srcu_idx);
 }
 
 #else /* #ifdef CONFIG_TASKS_RCU */
