@@ -763,6 +763,8 @@ static int test_ahash_jiffies(struct tcrypt_ahash_request *treq, int blen,
 
 	for (start = jiffies, end = start + secs * HZ, bcount = 0;
 	     time_before(jiffies, end); bcount++) {
+		/* crypto_ahash_final() clears req->nbytes, so restore it */
+		ahash_request_set_crypt(req, req->src, out, plen);
 		ret = do_one_ahash_op(treq, crypto_ahash_init(req));
 		if (ret)
 			return ret;
@@ -834,6 +836,7 @@ static int test_ahash_cycles(struct tcrypt_ahash_request *treq, int blen,
 
 	/* Warm-up run. */
 	for (i = 0; i < 4; i++) {
+		ahash_request_set_crypt(req, req->src, out, plen);
 		ret = do_one_ahash_op(treq, crypto_ahash_init(req));
 		if (ret)
 			goto out;
@@ -850,6 +853,8 @@ static int test_ahash_cycles(struct tcrypt_ahash_request *treq, int blen,
 	/* The real thing. */
 	for (i = 0; i < 8; i++) {
 		cycles_t start, end;
+
+		ahash_request_set_crypt(req, req->src, out, plen);
 
 		start = get_cycles();
 
