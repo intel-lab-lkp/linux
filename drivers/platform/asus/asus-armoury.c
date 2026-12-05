@@ -973,6 +973,35 @@ fail_class_get:
 	return err;
 }
 
+/*
+ * WMI device IDs of all attributes gated by __ASUS_POWER_TUNABLE_GROUP_VISIBLE(),
+ * i.e. those that need a power_limits table entry. Keep in sync with the
+ * attribute declarations above.
+ */
+static const u32 rog_tunable_dev_ids[] = {
+	ASUS_WMI_DEVID_PPT_PL1_SPL,
+	ASUS_WMI_DEVID_PPT_PL2_SPPT,
+	ASUS_WMI_DEVID_PPT_PL3_FPPT,
+	ASUS_WMI_DEVID_PPT_APU_SPPT,
+	ASUS_WMI_DEVID_PPT_PLAT_SPPT,
+	ASUS_WMI_DEVID_NV_DYN_BOOST,
+	ASUS_WMI_DEVID_NV_THERM_TARGET,
+	ASUS_WMI_DEVID_DGPU_BASE_TGP,
+	ASUS_WMI_DEVID_DGPU_SET_TGP,
+};
+
+static bool armoury_has_rog_tunables(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(rog_tunable_dev_ids); i++) {
+		if (armoury_has_devstate(rog_tunable_dev_ids[i]))
+			return true;
+	}
+
+	return false;
+}
+
 /* Init / exit ****************************************************************/
 
 /* Set up the min/max and defaults for ROG tunables */
@@ -987,7 +1016,10 @@ static int init_rog_tunables(void)
 	/* Match the system against the power_limits table */
 	dmi_id = dmi_first_match(power_limits);
 	if (!dmi_id) {
-		pr_warn("No matching power limits found for this system\n");
+		if (armoury_has_rog_tunables())
+			pr_warn("No matching power limits found for this system\n");
+		else
+			pr_debug("Firmware exposes no ROG power tunables\n");
 		return 0;
 	}
 
