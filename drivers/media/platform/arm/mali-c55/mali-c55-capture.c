@@ -233,6 +233,10 @@ mali_c55_mbus_code_can_produce_fmt(const struct mali_c55_format_info *fmt,
 {
 	unsigned int i;
 
+	/* Unused mbus_codes[] slots are zero, never match them. */
+	if (!code)
+		return false;
+
 	for (i = 0; i < ARRAY_SIZE(fmt->mbus_codes); i++) {
 		if (fmt->mbus_codes[i] == code)
 			return true;
