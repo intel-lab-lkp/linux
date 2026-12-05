@@ -408,10 +408,12 @@ shutdown_out_err:
 static int cifs_dump_full_key(struct cifs_tcon *tcon, struct smb3_full_key_debug_info __user *in)
 {
 	struct smb3_full_key_debug_info out;
+	/* session_key_length is a u8; the server keys are 32 bytes at most */
+	u8 keys[U8_MAX + 2 * SMB3_GCM256_CRYPTKEY_SIZE];
+	unsigned int keys_len;
 	struct cifs_ses *ses;
 	int rc = 0;
 	bool found = false;
-	u8 __user *end;
 
 	if (!smb3_encryption_required(tcon)) {
 		rc = -EOPNOTSUPP;
@@ -460,6 +462,15 @@ search_end:
 		}
 	}
 
+	/*
+	 * Session setup frees and replaces ses->auth_key, and rewrites the keys
+	 * derived from it, under session_mutex.  One that is under way or has
+	 * failed can leave auth_key NULL or holding the target info of the
+	 * server's NTLMSSP challenge, which can be shorter than a session key.
+	 * Take the keys under the mutex, only if the session key is as long as
+	 * we report it, and copy them out after dropping it.
+	 */
+	mutex_lock(&ses->session_mutex);
 	switch (ses->server->cipher_type) {
 	case SMB2_ENCRYPTION_AES128_CCM:
 	case SMB2_ENCRYPTION_AES128_GCM:
@@ -473,45 +484,42 @@ search_end:
 		break;
 	default:
 		rc = -EOPNOTSUPP;
-		goto out;
+		goto out_unlock;
+	}
+
+	if (!ses->auth_key.response ||
+	    ses->auth_key.len < out.session_key_length) {
+		rc = -EAGAIN;
+		goto out_unlock;
 	}
 
 	/* check if user buffer is big enough to store all the keys */
-	if (out.in_size < sizeof(out) + out.session_key_length + out.server_in_key_length
-	    + out.server_out_key_length) {
+	keys_len = out.session_key_length + out.server_in_key_length +
+		   out.server_out_key_length;
+	if (out.in_size < sizeof(out) + keys_len) {
 		rc = -ENOBUFS;
-		goto out;
+		goto out_unlock;
 	}
 
+	memcpy(keys, ses->auth_key.response, out.session_key_length);
+	memcpy(keys + out.session_key_length, ses->smb3encryptionkey,
+	       out.server_in_key_length);
+	memcpy(keys + out.session_key_length + out.server_in_key_length,
+	       ses->smb3decryptionkey, out.server_out_key_length);
 	out.session_id = ses->Suid;
 	out.cipher_type = le16_to_cpu(ses->server->cipher_type);
+	mutex_unlock(&ses->session_mutex);
 
-	/* overwrite user input with our output */
-	if (copy_to_user(in, &out, sizeof(out))) {
+	/* overwrite user input with our output, and append the keys to it */
+	if (copy_to_user(in, &out, sizeof(out)) ||
+	    copy_to_user(in->data, keys, keys_len))
 		rc = -EINVAL;
-		goto out;
-	}
+	goto out;
 
-	/* append all the keys at the end of the user buffer */
-	end = in->data;
-	if (copy_to_user(end, ses->auth_key.response, out.session_key_length)) {
-		rc = -EINVAL;
-		goto out;
-	}
-	end += out.session_key_length;
-
-	if (copy_to_user(end, ses->smb3encryptionkey, out.server_in_key_length)) {
-		rc = -EINVAL;
-		goto out;
-	}
-	end += out.server_in_key_length;
-
-	if (copy_to_user(end, ses->smb3decryptionkey, out.server_out_key_length)) {
-		rc = -EINVAL;
-		goto out;
-	}
-
+out_unlock:
+	mutex_unlock(&ses->session_mutex);
 out:
+	memzero_explicit(keys, sizeof(keys));
 	if (found)
 		cifs_put_smb_ses(ses);
 	return rc;
@@ -606,6 +614,15 @@ long cifs_ioctl(struct file *filep, unsigned int command, unsigned long arg)
 				cifs_put_tlink(tlink);
 				break;
 			}
+			/* see cifs_dump_full_key() */
+			mutex_lock(&tcon->ses->session_mutex);
+			if (!tcon->ses->auth_key.response ||
+			    tcon->ses->auth_key.len < SMB2_NTLMV2_SESSKEY_SIZE) {
+				mutex_unlock(&tcon->ses->session_mutex);
+				rc = -EAGAIN;
+				cifs_put_tlink(tlink);
+				break;
+			}
 			pkey_inf.cipher_type =
 				le16_to_cpu(tcon->ses->server->cipher_type);
 			pkey_inf.Suid = tcon->ses->Suid;
@@ -615,6 +632,7 @@ long cifs_ioctl(struct file *filep, unsigned int command, unsigned long arg)
 			      tcon->ses->smb3decryptionkey, SMB3_SIGN_KEY_SIZE);
 			memcpy(pkey_inf.smb3encryptionkey,
 			      tcon->ses->smb3encryptionkey, SMB3_SIGN_KEY_SIZE);
+			mutex_unlock(&tcon->ses->session_mutex);
 			if (copy_to_user((void __user *)arg, &pkey_inf,
 					sizeof(struct smb3_key_debug_info)))
 				rc = -EFAULT;
