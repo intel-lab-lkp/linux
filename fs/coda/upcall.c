@@ -361,15 +361,25 @@ int venus_readlink(struct super_block *sb, struct CodaFid *fid,
 
 	error = coda_upcall(coda_vcp(sb), insize, &outsize, inp);
 	if (!error) {
+		size_t replen = outsize;
+		size_t offset = (unsigned long)outp->coda_readlink.data;
+
 		retlen = outp->coda_readlink.count;
+		/* The link target must lie within the reply Venus wrote. */
+		if (replen < sizeof(struct coda_readlink_out) || retlen < 0 ||
+		    offset > replen || retlen > replen - offset) {
+			error = -EINVAL;
+			goto exit;
+		}
 		if (retlen >= *length)
 			retlen = *length - 1;
 		*length = retlen;
-		result =  (char *)outp + (long)outp->coda_readlink.data;
+		result =  (char *)outp + offset;
 		memcpy(buffer, result, retlen);
 		*(buffer + retlen) = '\0';
 	}
 
+exit:
 	kvfree(inp);
         return error;
 }
