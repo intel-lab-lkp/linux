@@ -252,6 +252,15 @@ static int vprbrd_gpioa_direction_output(struct gpio_chip *chip,
 	return 0;
 }
 
+static int vprbrd_gpioa_get_direction(struct gpio_chip *chip,
+				      unsigned int offset)
+{
+	struct vprbrd_gpio *gpio = gpiochip_get_data(chip);
+
+	return (gpio->gpioa_out & (1 << offset)) ? GPIO_LINE_DIRECTION_OUT :
+						 GPIO_LINE_DIRECTION_IN;
+}
+
 /* ----- end of gpio a chip ---------------------------------------------- */
 
 /* ----- begin of gipo b chip -------------------------------------------- */
@@ -388,6 +397,15 @@ static int vprbrd_gpiob_direction_output(struct gpio_chip *chip,
 	return vprbrd_gpiob_set(chip, offset, value);
 }
 
+static int vprbrd_gpiob_get_direction(struct gpio_chip *chip,
+				      unsigned int offset)
+{
+	struct vprbrd_gpio *gpio = gpiochip_get_data(chip);
+
+	return (gpio->gpiob_out & (1 << offset)) ? GPIO_LINE_DIRECTION_OUT :
+						 GPIO_LINE_DIRECTION_IN;
+}
+
 /* ----- end of gpio b chip ---------------------------------------------- */
 
 static int vprbrd_gpio_probe(struct platform_device *pdev)
@@ -412,6 +430,7 @@ static int vprbrd_gpio_probe(struct platform_device *pdev)
 	vb_gpio->gpioa.get = vprbrd_gpioa_get;
 	vb_gpio->gpioa.direction_input = vprbrd_gpioa_direction_input;
 	vb_gpio->gpioa.direction_output = vprbrd_gpioa_direction_output;
+	vb_gpio->gpioa.get_direction = vprbrd_gpioa_get_direction;
 
 	ret = devm_gpiochip_add_data(&pdev->dev, &vb_gpio->gpioa, vb_gpio);
 	if (ret < 0)
@@ -428,6 +447,7 @@ static int vprbrd_gpio_probe(struct platform_device *pdev)
 	vb_gpio->gpiob.get = vprbrd_gpiob_get;
 	vb_gpio->gpiob.direction_input = vprbrd_gpiob_direction_input;
 	vb_gpio->gpiob.direction_output = vprbrd_gpiob_direction_output;
+	vb_gpio->gpiob.get_direction = vprbrd_gpiob_get_direction;
 
 	return devm_gpiochip_add_data(&pdev->dev, &vb_gpio->gpiob, vb_gpio);
 }
