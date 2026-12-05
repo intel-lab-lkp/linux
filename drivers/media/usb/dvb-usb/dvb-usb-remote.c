@@ -222,8 +222,11 @@ static int legacy_dvb_usb_remote_init(struct dvb_usb_device *d)
 	input_set_drvdata(input_dev, d);
 
 	err = input_register_device(input_dev);
-	if (err)
+	if (err) {
 		input_free_device(input_dev);
+		d->input_dev = NULL;
+		return err;
+	}
 
 	rc_interval = d->props.rc.legacy.rc_interval;
 
