@@ -1588,6 +1588,38 @@ struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode_handle *fwnod
 EXPORT_SYMBOL_GPL(gpio_device_find_by_fwnode);
 
 /**
+ * gpio_device_find_by_fwnode_args() - find a GPIO device and translate a
+ *                                     firmware node reference
+ * @args: Firmware reference arguments describing the GPIO specifier
+ * @offset: Optional pointer to store the chip-relative hardware GPIO offset
+ * @lflags: Optional pointer to store the Linux GPIO lookup flags
+ *
+ * Context: Process context. May sleep.
+ *
+ * Returns:
+ * Reference to the matching struct gpio_device on success, which must be
+ * released with gpio_device_put(), or ERR_PTR() on error: %-EPROBE_DEFER if
+ * no controller matching @args->fwnode is registered yet, %-EINVAL if @args
+ * or the specifier is invalid, or %-ENOENT if @args->fwnode is unsupported.
+ */
+struct gpio_device *
+gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				unsigned int *offset, unsigned long *lflags)
+{
+	if (!args || !args->fwnode)
+		return ERR_PTR(-EINVAL);
+
+	if (is_of_node(args->fwnode))
+		return of_gpio_device_find_by_fwnode_args(args, offset, lflags);
+
+	if (is_software_node(args->fwnode))
+		return swnode_gpio_device_find_by_fwnode_args(args, offset, lflags);
+
+	return ERR_PTR(-ENOENT);
+}
+EXPORT_SYMBOL_GPL(gpio_device_find_by_fwnode_args);
+
+/**
  * gpio_device_get() - Increase the reference count of this GPIO device
  * @gdev: GPIO device to increase the refcount for
  *

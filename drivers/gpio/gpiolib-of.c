@@ -728,6 +728,25 @@ struct gpio_desc *of_find_gpio(struct device_node *np, const char *con_id,
 	return desc;
 }
 
+static int
+of_fwnode_args_to_of_phandle_args(const struct fwnode_reference_args *src,
+				  struct of_phandle_args *dst)
+{
+	if (src->nargs > MAX_PHANDLE_ARGS)
+		return -EINVAL;
+
+	dst->np = to_of_node(src->fwnode);
+	dst->args_count = src->nargs;
+
+	for (int i = 0; i < dst->args_count; i++) {
+		if (src->args[i] > U32_MAX)
+			return -EINVAL;
+		dst->args[i] = src->args[i];
+	}
+
+	return 0;
+}
+
 struct gpio_desc *of_gpiochip_get_hog_desc(struct gpio_chip *chip,
 					   struct fwnode_reference_args *gpiospec,
 					   unsigned long *lflags)
@@ -735,12 +754,11 @@ struct gpio_desc *of_gpiochip_get_hog_desc(struct gpio_chip *chip,
 	enum of_gpio_flags xlate_flags = 0;
 	struct of_phandle_args args;
 	struct gpio_desc *desc;
+	int ret;
 
-	args.np = to_of_node(gpiospec->fwnode);
-	args.args_count = gpiospec->nargs;
-
-	for (int i = 0; i < args.args_count; i++)
-		args.args[i] = gpiospec->args[i];
+	ret = of_fwnode_args_to_of_phandle_args(gpiospec, &args);
+	if (ret)
+		return ERR_PTR(ret);
 
 	desc = of_xlate_and_get_gpiod_flags(chip, &args, &xlate_flags);
 	if (IS_ERR(desc))
@@ -749,6 +767,71 @@ struct gpio_desc *of_gpiochip_get_hog_desc(struct gpio_chip *chip,
 	*lflags = of_convert_gpio_flags(xlate_flags);
 
 	return desc;
+}
+
+struct of_gpio_xlate_ctx {
+	const struct of_phandle_args *gpiospec;
+	unsigned int offset;
+	enum of_gpio_flags of_flags;
+	int err;
+};
+
+static int of_gpiochip_match_and_xlate(struct gpio_chip *gc, const void *data)
+{
+	struct of_gpio_xlate_ctx *ctx = (void *)data;
+	enum of_gpio_flags of_flags = 0;
+	int ret;
+
+	if (!device_match_of_node(&gc->gpiodev->dev, ctx->gpiospec->np))
+		return 0;
+
+	if (!gc->of_xlate || gc->of_gpio_n_cells != ctx->gpiospec->args_count) {
+		ctx->err = -EINVAL;
+		return 0;
+	}
+
+	ret = gc->of_xlate(gc, ctx->gpiospec, &of_flags);
+	if (ret < 0) {
+		ctx->err = ret;
+		return 0;
+	}
+
+	if (ret >= gc->ngpio) {
+		ctx->err = -EINVAL;
+		return 0;
+	}
+
+	ctx->offset = ret;
+	ctx->of_flags = of_flags;
+	return 1;
+}
+
+struct gpio_device *
+of_gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				   unsigned int *offset, unsigned long *lflags)
+{
+	struct of_phandle_args gpiospec;
+	struct of_gpio_xlate_ctx ctx = {
+		.gpiospec = &gpiospec,
+		.err = -EPROBE_DEFER,
+	};
+	struct gpio_device *gdev;
+	int ret;
+
+	ret = of_fwnode_args_to_of_phandle_args(args, &gpiospec);
+	if (ret)
+		return ERR_PTR(ret);
+
+	gdev = gpio_device_find(&ctx, of_gpiochip_match_and_xlate);
+	if (!gdev)
+		return ERR_PTR(ctx.err);
+
+	if (offset)
+		*offset = ctx.offset;
+	if (lflags)
+		*lflags = of_convert_gpio_flags(ctx.of_flags);
+
+	return gdev;
 }
 
 #ifdef CONFIG_OF_DYNAMIC

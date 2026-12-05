@@ -135,6 +135,30 @@ int swnode_gpio_count(const struct fwnode_handle *fwnode, const char *con_id)
 	return -ENOENT;
 }
 
+struct gpio_device *
+swnode_gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				       unsigned int *offset,
+				       unsigned long *lflags)
+{
+	if (args->nargs != 2)
+		return ERR_PTR(-EINVAL);
+
+	struct gpio_device *gdev __free(gpio_device_put) =
+		swnode_get_gpio_device(args->fwnode);
+	if (IS_ERR(gdev))
+		return ERR_CAST(gdev);
+
+	if (args->args[0] >= gdev->ngpio)
+		return ERR_PTR(-EINVAL);
+
+	if (offset)
+		*offset = args->args[0];
+	if (lflags)
+		*lflags = args->args[1];
+
+	return no_free_ptr(gdev);
+}
+
 #if IS_ENABLED(CONFIG_GPIO_SWNODE_UNDEFINED)
 /*
  * A special node that identifies undefined GPIOs, this is primarily used as

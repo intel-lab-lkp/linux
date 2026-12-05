@@ -23,6 +23,7 @@
 #include "defs.h"
 
 struct device;
+struct fwnode_reference_args;
 struct irq_chip;
 struct irq_data;
 struct module;
@@ -836,6 +837,9 @@ const char *gpio_device_get_label(struct gpio_device *gdev);
 
 struct gpio_device *gpio_device_find_by_label(const char *label);
 struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode_handle *fwnode);
+struct gpio_device *
+gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				unsigned int *offset, unsigned long *lflags);
 
 #else /* CONFIG_GPIOLIB */
 
@@ -876,6 +880,14 @@ static inline struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode
 {
 	WARN_ON(1);
 	return NULL;
+}
+
+static inline struct gpio_device *
+gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				unsigned int *offset, unsigned long *lflags)
+{
+	WARN_ON(1);
+	return ERR_PTR(-ENODEV);
 }
 
 static inline int gpiochip_lock_as_irq(struct gpio_chip *gc,

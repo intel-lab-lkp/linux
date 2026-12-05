@@ -28,6 +28,9 @@ int of_gpio_count(const struct fwnode_handle *fwnode, const char *con_id);
 struct gpio_desc *of_gpiochip_get_hog_desc(struct gpio_chip *chip,
 					   struct fwnode_reference_args *gpiospec,
 					   unsigned long *lflags);
+struct gpio_device *
+of_gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				   unsigned int *offset, unsigned long *lflags);
 #else
 static inline struct gpio_desc *of_find_gpio(struct device_node *np,
 					     const char *con_id,
@@ -52,6 +55,13 @@ static inline struct gpio_desc *
 of_gpiochip_get_hog_desc(struct gpio_chip *chip,
 			 struct fwnode_reference_args *gpiospec,
 			 unsigned long *lflags)
+{
+	return ERR_PTR(-ENOENT);
+}
+
+static inline struct gpio_device *
+of_gpio_device_find_by_fwnode_args(const struct fwnode_reference_args *args,
+				   unsigned int *offset, unsigned long *lflags)
 {
 	return ERR_PTR(-ENOENT);
 }
