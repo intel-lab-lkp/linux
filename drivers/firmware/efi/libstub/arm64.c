@@ -55,6 +55,32 @@ static bool system_needs_vamap(void)
 	return false;
 }
 
+static bool system_needs_ebs_pool_reserve(void)
+{
+	const struct efi_smbios_type1_record *record;
+	const u8 *str;
+
+	/*
+	 * The Lenovo ThinkPad T14s Gen 6 requires the ExitBootServices()
+	 * pool allocation workaround. Match the family string rather than
+	 * the product name, which contains Lenovo's machine type code.
+	 */
+	record = (struct efi_smbios_type1_record *)efi_get_smbios_record(1);
+	if (!record || record->header.length <
+		       offsetofend(struct efi_smbios_type1_record, family))
+		return false;
+
+	str = efi_get_smbios_string(record, manufacturer);
+	if (!str || strcmp(str, "LENOVO"))
+		return false;
+
+	str = efi_get_smbios_string(record, family);
+	if (!str || strcmp(str, "ThinkPad T14s Gen 6"))
+		return false;
+
+	return true;
+}
+
 efi_status_t check_platform_features(void)
 {
 	u64 tg;
@@ -66,6 +92,8 @@ efi_status_t check_platform_features(void)
 	 */
 	if (VA_BITS_MIN >= 48 && !system_needs_vamap())
 		efi_novamap = true;
+
+	efi_ebs_pool_reserve = system_needs_ebs_pool_reserve();
 
 	/* UEFI mandates support for 4 KB granularity, no need to check */
 	if (IS_ENABLED(CONFIG_ARM64_4K_PAGES))

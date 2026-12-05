@@ -21,6 +21,7 @@
 bool efi_nochunk;
 bool efi_nokaslr = !IS_ENABLED(CONFIG_RANDOMIZE_BASE);
 bool efi_novamap;
+bool efi_ebs_pool_reserve;
 
 static bool efi_noinitrd;
 static bool efi_nosoftreserve;
@@ -387,6 +388,46 @@ char *efi_convert_cmdline(efi_loaded_image_t *image)
 	return cmdline_addr;
 }
 
+#define EFI_EBS_POOL_RESERVE_BLOCKS	16
+#define EFI_EBS_POOL_RESERVE_SIZE	200
+
+/*
+ * The Lenovo ThinkPad T14s Gen 6 firmware appears to allocate and free
+ * boot services data within ExitBootServices() before validating the
+ * memory map key. If the pool has no suitable free blocks, these
+ * operations can change the memory map and invalidate the key.
+ *
+ * A 200 byte allocation falls in the 256 byte size class of the edk2
+ * pool allocator once the pool header and tail are included. Allocate
+ * 16 blocks which provides sufficient headroom in the observed failing
+ * state, based on both modelling and testing.
+ *
+ * Free all but the last block. Retaining this allocation prevents its
+ * pool page from being returned to the page allocator, leaving free
+ * blocks available for the firmware. The retained allocation can be
+ * reclaimed along with the rest of boot services memory.
+ */
+static void efi_reserve_ebs_pool(void)
+{
+	void *blocks[EFI_EBS_POOL_RESERVE_BLOCKS];
+	int i, n;
+
+	efi_warn("Working around broken ExitBootServices()\n");
+
+	for (n = 0; n < EFI_EBS_POOL_RESERVE_BLOCKS; n++) {
+		if (efi_bs_call(allocate_pool, EFI_BOOT_SERVICES_DATA,
+				EFI_EBS_POOL_RESERVE_SIZE,
+				&blocks[n]) != EFI_SUCCESS)
+			break;
+	}
+
+	if (n != EFI_EBS_POOL_RESERVE_BLOCKS)
+		efi_warn("Failed to fully populate ExitBootServices() reserve pool\n");
+
+	for (i = 0; i < n - 1; i++)
+		efi_bs_call(free_pool, blocks[i]);
+}
+
 /**
  * efi_exit_boot_services() - Exit boot services
  * @handle:	handle of the exiting image
@@ -410,6 +451,9 @@ efi_status_t efi_exit_boot_services(void *handle, void *priv,
 
 	if (efi_disable_pci_dma)
 		efi_pci_disable_bridge_busmaster();
+
+	if (efi_ebs_pool_reserve)
+		efi_reserve_ebs_pool();
 
 	status = efi_get_memory_map(&map, true);
 	if (status != EFI_SUCCESS)
