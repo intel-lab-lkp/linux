@@ -901,7 +901,7 @@ class KUnitMainTest(unittest.TestCase):
 
 		self.mock_linux_init.side_effect = init_linux
 		with tempfile.TemporaryDirectory() as tmpdir:
-			for command in ('config', 'run'):
+			for command in ('config', 'build', 'run'):
 				with self.subTest(command=command):
 					self.mock_linux_init.reset_mock()
 					build_dir = os.path.join(tmpdir, command, 'arm64')

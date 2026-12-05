@@ -564,6 +564,9 @@ def config_handler(cli_args: argparse.Namespace) -> None:
 
 
 def build_handler(cli_args: argparse.Namespace) -> None:
+	if cli_args.build_dir:
+		os.makedirs(cli_args.build_dir, exist_ok=True)
+
 	linux = tree_from_args(cli_args)
 	request = KunitBuildRequest(build_dir=cli_args.build_dir,
 					make_options=cli_args.make_options,
