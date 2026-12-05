@@ -42,6 +42,8 @@ struct f_midi2_usb_ep {
 	unsigned long free_reqs;	/* bitmap for unused requests */
 	unsigned int num_reqs;		/* number of allocated requests */
 	struct f_midi2_req_ctx *reqs;	/* request context array */
+	spinlock_t tx_lock;
+	unsigned long tx_pending;
 };
 
 /* Resources for UMP Function Block (and USB Group Terminal Block) */
@@ -767,6 +769,8 @@ static void process_ump_transmit(struct f_midi2_ep *ep)
 	}
 }
 
+static void f_midi2_tx_request(struct f_midi2_usb_ep *usb_ep);
+
 /* Complete handler for UMP EP-in requests */
 static void f_midi2_ep_in_complete(struct usb_ep *usb_ep,
 				   struct usb_request *req)
@@ -784,7 +788,7 @@ static void f_midi2_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_ump_transmit(ep);
+	f_midi2_tx_request(&ep->ep_in);
 }
 
 /*
@@ -1053,6 +1057,48 @@ static void process_midi1_transmit(struct f_midi2 *midi2)
 	}
 }
 
+static void f_midi2_tx_do_once(struct f_midi2_usb_ep *usb_ep)
+{
+	clear_bit(0, &usb_ep->tx_pending);
+	/* order the clear before the request scan below */
+	smp_mb__after_atomic();
+	if (usb_ep->ep)
+		process_ump_transmit(usb_ep->ep);
+	else
+		process_midi1_transmit(usb_ep->card);
+}
+
+static void f_midi2_tx_run_blocking(struct f_midi2_usb_ep *usb_ep)
+{
+	if (!usb_ep->usb_ep)
+		return;
+
+	do {
+		scoped_guard(spinlock_irqsave, &usb_ep->tx_lock)
+			f_midi2_tx_do_once(usb_ep);
+		/* pairs with smp_mb__after_atomic() in f_midi2_tx_request() */
+		smp_mb();
+	} while (test_bit(0, &usb_ep->tx_pending));
+}
+
+/*
+ * The UDC may complete an IN request inside usb_ep_queue(), i.e. while
+ * tx_lock is held by the transmitter.  Such a completion only sets
+ * tx_pending, and the lock holder transmits again after unlocking.
+ */
+static void f_midi2_tx_request(struct f_midi2_usb_ep *usb_ep)
+{
+	set_bit(0, &usb_ep->tx_pending);
+	/* pairs with smp_mb() in f_midi2_tx_run_blocking() */
+	smp_mb__after_atomic();
+
+	scoped_cond_guard(spinlock_irqsave_try, return, &usb_ep->tx_lock)
+		f_midi2_tx_do_once(usb_ep);
+	smp_mb();
+	if (test_bit(0, &usb_ep->tx_pending))
+		f_midi2_tx_run_blocking(usb_ep);
+}
+
 /* complete handler for MIDI1 EP-in requests */
 static void f_midi2_midi1_ep_in_complete(struct usb_ep *usb_ep,
 					 struct usb_request *req)
@@ -1069,7 +1115,7 @@ static void f_midi2_midi1_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_midi1_transmit(midi2);
+	f_midi2_tx_request(&midi2->midi1_ep_in);
 }
 
 /* complete handler for MIDI1 EP-out requests */
@@ -1265,9 +1311,11 @@ static void f_midi2_queue_out_reqs(struct f_midi2_usb_ep *usb_ep)
 static void f_midi2_stop_eps(struct f_midi2_usb_ep *ep_in,
 			     struct f_midi2_usb_ep *ep_out)
 {
-	f_midi2_drop_reqs(ep_in);
-	f_midi2_drop_reqs(ep_out);
-	f_midi2_free_ep_reqs(ep_in);
+	scoped_guard(spinlock_irqsave, &ep_in->tx_lock) {
+		f_midi2_drop_reqs(ep_in);
+		f_midi2_drop_reqs(ep_out);
+		f_midi2_free_ep_reqs(ep_in);
+	}
 	f_midi2_free_ep_reqs(ep_out);
 }
 
@@ -1285,7 +1333,8 @@ static int f_midi2_start_eps(struct f_midi2_usb_ep *ep_in,
 	if (err)
 		return err;
 
-	err = f_midi2_alloc_ep_reqs(ep_in);
+	scoped_guard(spinlock_irqsave, &ep_in->tx_lock)
+		err = f_midi2_alloc_ep_reqs(ep_in);
 	if (err)
 		return err;
 	err = f_midi2_alloc_ep_reqs(ep_out);
@@ -1497,10 +1546,10 @@ static void f_midi2_ump_trigger(struct snd_ump_endpoint *ump, int dir, int up)
 	if (up && dir == SNDRV_RAWMIDI_STREAM_OUTPUT) {
 		switch (midi2->operation_mode) {
 		case MIDI_OP_MODE_MIDI1:
-			process_midi1_transmit(midi2);
+			f_midi2_tx_run_blocking(&midi2->midi1_ep_in);
 			break;
 		case MIDI_OP_MODE_MIDI2:
-			process_ump_transmit(ep);
+			f_midi2_tx_run_blocking(&ep->ep_in);
 			break;
 		}
 	}
@@ -2102,10 +2151,12 @@ static void f_midi2_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	f_midi2_free_card(midi2);
 
-	f_midi2_free_ep(&midi2->midi1_ep_in);
+	scoped_guard(spinlock_irqsave, &midi2->midi1_ep_in.tx_lock)
+		f_midi2_free_ep(&midi2->midi1_ep_in);
 	f_midi2_free_ep(&midi2->midi1_ep_out);
 	for (i = 0; i < midi2->num_eps; i++) {
-		f_midi2_free_ep(&midi2->midi2_eps[i].ep_in);
+		scoped_guard(spinlock_irqsave, &midi2->midi2_eps[i].ep_in.tx_lock)
+			f_midi2_free_ep(&midi2->midi2_eps[i].ep_in);
 		f_midi2_free_ep(&midi2->midi2_eps[i].ep_out);
 	}
 
@@ -2870,6 +2921,7 @@ static struct usb_function *f_midi2_alloc(struct usb_function_instance *fi)
 	++opts->refcnt;
 
 	spin_lock_init(&midi2->queue_lock);
+	spin_lock_init(&midi2->midi1_ep_in.tx_lock);
 
 	midi2->func.name = "midi2_func";
 	midi2->func.bind = f_midi2_bind;
@@ -2889,6 +2941,7 @@ static struct usb_function *f_midi2_alloc(struct usb_function_instance *fi)
 
 	for (i = 0; i < num_eps; i++) {
 		ep = &midi2->midi2_eps[i];
+		spin_lock_init(&ep->ep_in.tx_lock);
 		ep->info = opts->eps[i]->info;
 		ep->info.ep_name = NULL;
 		ep->info.product_id = NULL;
