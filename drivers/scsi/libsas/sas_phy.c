@@ -162,7 +162,6 @@ rollback:
 		struct asd_sas_phy *phy = sas_ha->sas_phy[i];
 
 		sas_phy_delete(phy->phy);
-		sas_phy_free(phy->phy);
 	}
 	return err;
 }
@@ -175,7 +174,6 @@ void sas_unregister_phys(struct sas_ha_struct *sas_ha)
 		struct asd_sas_phy *phy = sas_ha->sas_phy[i];
 
 		sas_phy_delete(phy->phy);
-		sas_phy_free(phy->phy);
 	}
 }
 
