@@ -1,12 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 
-original_stack_limit=$(ulimit -s)
+ret=0
 
-./mmap_default
+./mmap_default || ret=1
 
-# Force mmap_bottomup to be ran with bottomup memory due to
-# the unlimited stack
-ulimit -s unlimited
-./mmap_bottomup
-ulimit -s $original_stack_limit
+# An unlimited stack selects the bottom-up mmap layout at exec.
+if ulimit -s unlimited; then
+	./mmap_bottomup || ret=1
+elif [ "$ret" -eq 0 ]; then
+	ret=4 # KSFT_SKIP
+fi
+
+exit "$ret"
