@@ -2735,6 +2735,7 @@
 				fastrpc {
 					compatible = "qcom,fastrpc";
 					qcom,glink-channels = "fastrpcglink-apps-dsp";
+					qcom,non-secure-domain;
 					label = "adsp";
 					#address-cells = <1>;
 					#size-cells = <0>;
