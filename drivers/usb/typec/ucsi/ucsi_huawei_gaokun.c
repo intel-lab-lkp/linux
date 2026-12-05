@@ -273,6 +273,7 @@ static void gaokun_ucsi_port_update(struct gaokun_ucsi_port *port,
 	spin_unlock_irqrestore(&port->lock, flags);
 }
 
+/* Return a one-based connector number, zero for an empty mask, or an errno. */
 static int gaokun_ucsi_refresh(struct gaokun_ucsi *uec)
 {
 	struct gaokun_ucsi_reg ureg;
@@ -280,16 +281,18 @@ static int gaokun_ucsi_refresh(struct gaokun_ucsi *uec)
 
 	ret = gaokun_ec_ucsi_get_reg(uec->ec, &ureg);
 	if (ret)
-		return GAOKUN_UCSI_NO_PORT_UPDATE;
+		return ret < 0 ? ret : -EIO;
 
 	uec->num_ports = ureg.num_ports;
-	idx = GET_IDX(ureg.port_updt);
+	if (!ureg.port_updt)
+		return 0;
 
-	if (idx < 0 || idx >= ureg.num_ports)
-		return GAOKUN_UCSI_NO_PORT_UPDATE;
+	idx = GET_IDX(ureg.port_updt);
+	if (idx >= ureg.num_ports)
+		return -ENODATA;
 
 	gaokun_ucsi_port_update(&uec->ports[idx], ureg.port_data);
-	return idx;
+	return idx + 1;
 }
 
 static void gaokun_ucsi_handle_usb_mode(struct gaokun_ucsi_port *port)
@@ -326,18 +329,18 @@ static void gaokun_ucsi_handle_usb_mode(struct gaokun_ucsi_port *port)
 
 static void gaokun_ucsi_usb_notify_ind(struct gaokun_ucsi *uec)
 {
-	int idx;
+	int num;
 
 	if (!uec->ucsi->connector) { /* slow to register */
 		dev_err_ratelimited(uec->dev, "ucsi connector is not initialized yet\n");
 		return;
 	}
 
-	idx = gaokun_ucsi_refresh(uec);
-	if (idx == GAOKUN_UCSI_NO_PORT_UPDATE)
-		gaokun_ec_ucsi_pan_ack(uec->ec, idx); /* ack directly if no update */
-	else
-		gaokun_ucsi_handle_usb_mode(&uec->ports[idx]);
+	num = gaokun_ucsi_refresh(uec);
+	if (!num)
+		gaokun_ec_ucsi_pan_ack(uec->ec, GAOKUN_UCSI_NO_PORT_UPDATE);
+	else if (num > 0)
+		gaokun_ucsi_handle_usb_mode(&uec->ports[num - 1]);
 }
 
 /*
