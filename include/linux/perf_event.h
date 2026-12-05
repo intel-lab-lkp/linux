@@ -270,6 +270,13 @@ struct hw_perf_event {
 	u64				interrupts;
 
 	/*
+	 * Set while the event is throttled. It is not kept in 'interrupts',
+	 * which an overflow handler updates even if an NMI has throttled the
+	 * event in the meantime.
+	 */
+	unsigned int			throttled;
+
+	/*
 	 * State for freq target events, see __perf_event_overflow() and
 	 * perf_adjust_freq_unthr_context().
 	 */
