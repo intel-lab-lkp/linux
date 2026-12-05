@@ -142,21 +142,36 @@ int hfs_mdb_get(struct super_block *sb)
 
 	if (hfs_get_last_session(sb, &part_start, &part_size))
 		return -EINVAL;
-	while (1) {
-		/* See if this is an HFS filesystem */
-		bh = sb_bread512(sb, part_start + HFS_MDB_BLK, mdb);
-		if (!bh)
-			return -EIO;
 
-		if (mdb->drSigWord == cpu_to_be16(HFS_SUPER_MAGIC))
-			break;
+	/*
+	 * The MDB is in sector HFS_MDB_BLK of the volume. The volume can be
+	 * in a partition of an Apple partition map at the start of the
+	 * device, so look for the partition map at most once.
+	 */
+	bh = sb_bread512(sb, part_start + HFS_MDB_BLK, mdb);
+	if (!bh)
+		return -EIO;
+
+	if (mdb->drSigWord != cpu_to_be16(HFS_SUPER_MAGIC)) {
 		brelse(bh);
 
-		/* check for a partition block
+		/*
+		 * Check for a partition block. The partition found must
+		 * contain the volume itself.
+		 *
 		 * (should do this only for cdrom/loop though)
 		 */
 		if (hfs_part_find(sb, &part_start, &part_size))
 			return -EIO;
+
+		bh = sb_bread512(sb, part_start + HFS_MDB_BLK, mdb);
+		if (!bh)
+			return -EIO;
+
+		if (mdb->drSigWord != cpu_to_be16(HFS_SUPER_MAGIC)) {
+			brelse(bh);
+			return -EINVAL;
+		}
 	}
 
 	HFS_SB(sb)->alloc_blksz = size = be32_to_cpu(mdb->drAlBlkSiz);
