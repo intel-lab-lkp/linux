@@ -247,6 +247,7 @@
 #include <crypto/utils.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/sched.h>
 #include <linux/types.h>
 #include <linux/fcntl.h>
 #include <linux/poll.h>
@@ -1262,8 +1263,13 @@ new_segment:
 				goto wait_for_space;
 
 			if (unlikely(process_backlog >= 16)) {
+				bool restart_needed;
+
 				process_backlog = 0;
-				if (sk_flush_backlog(sk))
+				restart_needed = sk_flush_backlog(sk);
+				/* Check for rescheduling every 16 newly allocated skbs. */
+				cond_resched();
+				if (restart_needed)
 					goto restart;
 			}
 			first_skb = tcp_rtx_and_write_queues_empty(sk);
