@@ -569,13 +569,29 @@ static int lp_release(struct inode *inode, struct file *file)
 {
 	unsigned int minor = iminor(inode);
 
-	lp_claim_parport_or_block(&lp_table[minor]);
-	parport_negotiate(lp_table[minor].dev->port, IEEE1284_MODE_COMPAT);
-	lp_table[minor].current_mode = IEEE1284_MODE_COMPAT;
-	lp_release_parport(&lp_table[minor]);
+	mutex_lock(&lp_mutex);
+	if (LP_F(minor) & LP_EXIST) {
+		mutex_unlock(&lp_mutex);
+		lp_claim_parport_or_block(&lp_table[minor]);
+		parport_negotiate(lp_table[minor].dev->port,
+				  IEEE1284_MODE_COMPAT);
+		lp_table[minor].current_mode = IEEE1284_MODE_COMPAT;
+		lp_release_parport(&lp_table[minor]);
+		mutex_lock(&lp_mutex);
+	}
+
+	/*
+	 * If the port was removed while this file was open, lp_detach()
+	 * deferred unregistering the parport device until now.
+	 */
+	if (!(LP_F(minor) & LP_EXIST) && lp_table[minor].dev) {
+		parport_unregister_device(lp_table[minor].dev);
+		lp_table[minor].dev = NULL;
+	}
 	kfree(lp_table[minor].lp_buffer);
 	lp_table[minor].lp_buffer = NULL;
 	LP_F(minor) &= ~LP_BUSY;
+	mutex_unlock(&lp_mutex);
 	return 0;
 }
 
@@ -960,19 +976,25 @@ static void lp_attach(struct parport *port)
 {
 	unsigned int i;
 
+	mutex_lock(&lp_mutex);
 	switch (parport_nr[0]) {
 	case LP_PARPORT_UNSPEC:
 	case LP_PARPORT_AUTO:
 		if (parport_nr[0] == LP_PARPORT_AUTO &&
 		    port->probe_info[0].class != PARPORT_CLASS_PRINTER)
-			return;
+			goto out;
 		if (lp_count == LP_NO) {
 			printk(KERN_INFO "lp: ignoring parallel port (max. %d)\n",LP_NO);
-			return;
+			goto out;
 		}
 		for (i = 0; i < LP_NO; i++)
-			if (port_num[i] == -1)
+			if (port_num[i] == -1 && !lp_table[i].dev)
 				break;
+
+		if (i == LP_NO) {
+			pr_info("lp: ignoring parallel port (max. %d)\n", LP_NO);
+			goto out;
+		}
 
 		if (!lp_register(i, port))
 			lp_count++;
@@ -981,6 +1003,9 @@ static void lp_attach(struct parport *port)
 	default:
 		for (i = 0; i < LP_NO; i++) {
 			if (port->number == parport_nr[i]) {
+				/* Still used by an open file from a removed port. */
+				if (lp_table[i].dev)
+					break;
 				if (!lp_register(i, port))
 					lp_count++;
 				break;
@@ -988,6 +1013,8 @@ static void lp_attach(struct parport *port)
 		}
 		break;
 	}
+out:
+	mutex_unlock(&lp_mutex);
 }
 
 static void lp_detach(struct parport *port)
@@ -1002,14 +1029,25 @@ static void lp_detach(struct parport *port)
 	}
 #endif /* CONFIG_LP_CONSOLE */
 
+	mutex_lock(&lp_mutex);
 	for (n = 0; n < LP_NO; n++) {
 		if (port_num[n] == port->number) {
 			port_num[n] = -1;
 			lp_count--;
 			device_destroy(&lp_class, MKDEV(LP_MAJOR, n));
+			LP_F(n) &= ~LP_EXIST;
+			/*
+			 * An open file may still use the parport device after
+			 * the port has gone away; keep it registered until
+			 * lp_release() runs.
+			 */
+			if (LP_F(n) & LP_BUSY)
+				continue;
 			parport_unregister_device(lp_table[n].dev);
+			lp_table[n].dev = NULL;
 		}
 	}
+	mutex_unlock(&lp_mutex);
 }
 
 static struct parport_driver lp_driver = {
