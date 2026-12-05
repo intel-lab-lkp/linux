@@ -1426,6 +1426,20 @@ static u32 cake_overhead(struct cake_sched_data *q, const struct sk_buff *skb)
 	if (segs == 1)
 		return cake_calc_overhead(q, len, off);
 
+	/* SCTP: each skb on the frag list is one packet, sent behind the
+	 * headers of the head
+	 */
+	if (shinfo->gso_size == GSO_BY_FRAGS) {
+		const struct sk_buff *frag;
+		u32 hdr = skb->len, adjlen = 0;
+
+		skb_walk_frags(skb, frag)
+			hdr -= frag->len;
+		skb_walk_frags(skb, frag)
+			adjlen += cake_calc_overhead(q, hdr + frag->len, off);
+		return adjlen;
+	}
+
 	/* borrowed from qdisc_pkt_len_segs_init() */
 	if (!skb->encapsulation)
 		hdr_len = skb_transport_offset(skb);
