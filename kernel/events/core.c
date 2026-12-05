@@ -8420,11 +8420,12 @@ void perf_output_sample(struct perf_output_handle *handle,
 		perf_output_read(handle, event);
 
 	if (sample_type & PERF_SAMPLE_CALLCHAIN) {
-		int size = 1;
+		u64 nr = data->callchain_nr;
 
-		size += data->callchain->nr;
-		size *= sizeof(u64);
-		__output_copy(handle, data->callchain, size);
+		__output_copy(handle, &nr, sizeof(nr));
+		if (nr)
+			__output_copy(handle, data->callchain->ip,
+				      nr * sizeof(u64));
 	}
 
 	if (sample_type & PERF_SAMPLE_RAW) {
