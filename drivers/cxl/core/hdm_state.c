@@ -1,20 +1,51 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2026 NVIDIA Corporation & Affiliates */
+#include <linux/cleanup.h>
 #include <linux/export.h>
 #include <linux/io.h>
 #include <linux/pci.h>
 #include <linux/rwsem.h>
+#include <linux/slab.h>
 
 #include <cxl/hdm.h>
-
 #include "cxl.h"
 #include "core.h"
 
+/*
+ * CXL state that must stay available while no CXL driver is bound: the CXL
+ * locks and the per-device HDM cache filled during PCI enumeration.
+ */
 struct cxl_rwsem cxl_rwsem = {
 	.region = __RWSEM_INITIALIZER(cxl_rwsem.region),
 	.dpa = __RWSEM_INITIALIZER(cxl_rwsem.dpa),
 };
 EXPORT_SYMBOL_FOR_MODULES(cxl_rwsem, "cxl_core");
+
+void cxl_hdm_cache_set_dvsec_ctrl(struct pci_dev *pdev, u16 ctrl)
+{
+	if (!pdev->hdm)
+		return;
+
+	pdev->hdm->dvsec_ctrl = ctrl;
+	pdev->hdm->dvsec_ctrl_valid = true;
+}
+EXPORT_SYMBOL_FOR_MODULES(cxl_hdm_cache_set_dvsec_ctrl, "cxl_core");
+
+/**
+ * cxl_hdm_cache_set_global_ctrl() - record a global control write in the cache
+ * @pdev: endpoint that owns the cache
+ * @ctrl: value just written to the HDM decoder global control register
+ *
+ * Keep the cache in step with writes made outside decoder commit and teardown,
+ * such as enabling HDM when the driver binds and disabling it when it unbinds,
+ * so a later reset does not restore a stale enable bit.
+ */
+void cxl_hdm_cache_set_global_ctrl(struct pci_dev *pdev, u32 ctrl)
+{
+	if (pdev->hdm)
+		pdev->hdm->global_ctrl = ctrl;
+}
+EXPORT_SYMBOL_FOR_MODULES(cxl_hdm_cache_set_global_ctrl, "cxl_core");
 
 /**
  * cxl_hdm_cache_refresh_decoder() - update the PCI HDM cache from a decoder
@@ -91,3 +122,16 @@ bool cxl_hdm_cache_decoder_count_match(struct pci_dev *pdev, int count)
 	return true;
 }
 EXPORT_SYMBOL_FOR_MODULES(cxl_hdm_cache_decoder_count_match, "cxl_core");
+
+/**
+ * cxl_hdm_cache_release() - free cached HDM state
+ * @slot: cache pointer owned by the device
+ *
+ * Called while the PCI device is being released, so no driver or reset path
+ * can still reach the cache and no locking is needed.
+ */
+void cxl_hdm_cache_release(struct cxl_hdm_info **slot)
+{
+	kfree(*slot);
+	*slot = NULL;
+}
