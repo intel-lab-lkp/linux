@@ -192,18 +192,33 @@ static struct sock *inet6_lhash2_lookup(const struct net *net,
 		const unsigned short hnum, const int dif, const int sdif)
 {
 	struct sock *sk, *result = NULL;
+	bool result_bound = false, unbound_reuse = false;
 	struct hlist_nulls_node *node;
 	int score, hiscore = 0;
 
 	sk_nulls_for_each_rcu(sk, node, &ilb2->nulls_head) {
+		bool bound = sk->sk_bound_dev_if;
+
+		/* A matching device-bound socket is always preferred over an
+		 * unbound one.
+		 */
+		if (!bound && (result_bound || unbound_reuse))
+			continue;
+
 		score = compute_score(sk, net, hnum, daddr, dif, sdif);
-		if (score > hiscore) {
+		if (score > hiscore || (score > 0 && bound && !result_bound)) {
 			result = inet6_lookup_reuseport(net, sk, skb, doff,
 							saddr, sport, daddr, hnum, inet6_ehashfn);
-			if (result)
+			/* Without device-bound listeners in the bucket, the
+			 * pick of the first matching reuseport group is final.
+			 */
+			if (result && (bound || !READ_ONCE(ilb2->bound)))
 				return result;
 
-			result = sk;
+			unbound_reuse = !!result;
+			if (!result)
+				result = sk;
+			result_bound = bound;
 			hiscore = score;
 		}
 	}

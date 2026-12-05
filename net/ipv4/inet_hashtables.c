@@ -421,18 +421,33 @@ static struct sock *inet_lhash2_lookup(const struct net *net,
 				const int dif, const int sdif)
 {
 	struct sock *sk, *result = NULL;
+	bool result_bound = false, unbound_reuse = false;
 	struct hlist_nulls_node *node;
 	int score, hiscore = 0;
 
 	sk_nulls_for_each_rcu(sk, node, &ilb2->nulls_head) {
+		bool bound = sk->sk_bound_dev_if;
+
+		/* A matching device-bound socket is always preferred over an
+		 * unbound one.
+		 */
+		if (!bound && (result_bound || unbound_reuse))
+			continue;
+
 		score = compute_score(sk, net, hnum, daddr, dif, sdif);
-		if (score > hiscore) {
+		if (score > hiscore || (score > 0 && bound && !result_bound)) {
 			result = inet_lookup_reuseport(net, sk, skb, doff,
 						       saddr, sport, daddr, hnum, inet_ehashfn);
-			if (result)
+			/* Without device-bound listeners in the bucket, the
+			 * pick of the first matching reuseport group is final.
+			 */
+			if (result && (bound || !READ_ONCE(ilb2->bound)))
 				return result;
 
-			result = sk;
+			unbound_reuse = !!result;
+			if (!result)
+				result = sk;
+			result_bound = bound;
 			hiscore = score;
 		}
 	}
@@ -818,6 +833,8 @@ int inet_hash(struct sock *sk)
 			goto unlock;
 	}
 	sock_set_flag(sk, SOCK_RCU_FREE);
+	if (sk->sk_bound_dev_if)
+		WRITE_ONCE(ilb2->bound, ilb2->bound + 1);
 	if (IS_ENABLED(CONFIG_IPV6) && sk->sk_reuseport &&
 		sk->sk_family == AF_INET6)
 		__sk_nulls_add_node_tail_rcu(sk, &ilb2->nulls_head);
@@ -853,6 +870,8 @@ void inet_unhash(struct sock *sk)
 			reuseport_stop_listen_sock(sk);
 
 		__sk_nulls_del_node_init_rcu(sk);
+		if (sk->sk_bound_dev_if)
+			WRITE_ONCE(ilb2->bound, ilb2->bound - 1);
 		sock_prot_inuse_add(sock_net(sk), sk->sk_prot, -1);
 		spin_unlock(&ilb2->lock);
 	} else {
@@ -863,6 +882,22 @@ void inet_unhash(struct sock *sk)
 		sock_prot_inuse_add(sock_net(sk), sk->sk_prot, -1);
 		spin_unlock_bh(lock);
 	}
+}
+
+/* A listener changed between unbound and device-bound: update the count
+ * of device-bound listeners in its bucket.
+ */
+void inet_listen_bound_change(struct sock *sk, int delta)
+{
+	struct inet_listen_hashbucket *ilb2;
+
+	if (sk->sk_state != TCP_LISTEN || sk_unhashed(sk))
+		return;
+
+	ilb2 = inet_lhash2_bucket_sk(tcp_get_hashinfo(sk), sk);
+	spin_lock(&ilb2->lock);
+	WRITE_ONCE(ilb2->bound, ilb2->bound + delta);
+	spin_unlock(&ilb2->lock);
 }
 
 static bool inet_bind2_bucket_match(const struct inet_bind2_bucket *tb,
@@ -1305,6 +1340,7 @@ void __init inet_hashinfo2_init(struct inet_hashinfo *h, const char *name,
 
 	for (i = 0; i <= h->lhash2_mask; i++) {
 		spin_lock_init(&h->lhash2[i].lock);
+		h->lhash2[i].bound = 0;
 		INIT_HLIST_NULLS_HEAD(&h->lhash2[i].nulls_head,
 				      i + LISTENING_NULLS_BASE);
 	}

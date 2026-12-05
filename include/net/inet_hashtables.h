@@ -140,6 +140,8 @@ struct inet_bind_hashbucket {
 #define LISTENING_NULLS_BASE (1U << 29)
 struct inet_listen_hashbucket {
 	spinlock_t		lock;
+	/* Number of listeners in nulls_head bound to a device */
+	unsigned int		bound;
 	struct hlist_nulls_head	nulls_head;
 };
 
@@ -308,6 +310,7 @@ bool inet_ehash_nolisten(struct sock *sk, struct sock *osk,
 			 bool *found_dup_sk);
 int inet_hash(struct sock *sk);
 void inet_unhash(struct sock *sk);
+void inet_listen_bound_change(struct sock *sk, int delta);
 
 struct sock *__inet_lookup_listener(const struct net *net,
 				    struct sk_buff *skb, int doff,

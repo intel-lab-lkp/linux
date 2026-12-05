@@ -644,6 +644,11 @@ static int sock_bindtoindex_locked(struct sock *sk, int ifindex)
 	if (ifindex < 0)
 		return -EINVAL;
 
+	/* Keep the count of device-bound TCP listeners up to date */
+	if (IS_ENABLED(CONFIG_INET) && sk_is_tcp(sk) &&
+	    !sk->sk_bound_dev_if != !ifindex)
+		inet_listen_bound_change(sk, ifindex ? 1 : -1);
+
 	/* Paired with all READ_ONCE() done locklessly. */
 	WRITE_ONCE(sk->sk_bound_dev_if, ifindex);
 
