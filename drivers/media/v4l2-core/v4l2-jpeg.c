@@ -514,6 +514,8 @@ static int jpeg_parse_huffman_tables(struct jpeg_stream *stream,
 
 			mt += li;
 		}
+		if (mt > len - 17)
+			return -EINVAL;
 		/* HUFFVAL - values associated with each Huffman code */
 		ret = jpeg_skip(stream, mt);
 		if (ret < 0)
@@ -525,7 +527,7 @@ static int jpeg_parse_huffman_tables(struct jpeg_stream *stream,
 		}
 	}
 
-	return jpeg_skip(stream, len - 2);
+	return jpeg_skip(stream, len);
 }
 
 /* B.2.4.4 Restart interval definition syntax */
