@@ -422,7 +422,9 @@ u32 map_id_up(const struct uid_gid_map *map, u32 id)
  */
 kuid_t make_kuid(struct user_namespace *ns, uid_t uid)
 {
-	/* Map the uid to a global kernel uid */
+	if (ns == &init_user_ns)
+		return KUIDT_INIT(uid);
+
 	return KUIDT_INIT(map_id_down(&ns->uid_map, uid));
 }
 EXPORT_SYMBOL(make_kuid);
@@ -441,7 +443,9 @@ EXPORT_SYMBOL(make_kuid);
  */
 uid_t from_kuid(struct user_namespace *targ, kuid_t kuid)
 {
-	/* Map the uid from a global kernel uid */
+	if (targ == &init_user_ns)
+		return __kuid_val(kuid);
+
 	return map_id_up(&targ->uid_map, __kuid_val(kuid));
 }
 EXPORT_SYMBOL(from_kuid);
@@ -490,7 +494,9 @@ EXPORT_SYMBOL(from_kuid_munged);
  */
 kgid_t make_kgid(struct user_namespace *ns, gid_t gid)
 {
-	/* Map the gid to a global kernel gid */
+	if (ns == &init_user_ns)
+		return KGIDT_INIT(gid);
+
 	return KGIDT_INIT(map_id_down(&ns->gid_map, gid));
 }
 EXPORT_SYMBOL(make_kgid);
@@ -509,7 +515,9 @@ EXPORT_SYMBOL(make_kgid);
  */
 gid_t from_kgid(struct user_namespace *targ, kgid_t kgid)
 {
-	/* Map the gid from a global kernel gid */
+	if (targ == &init_user_ns)
+		return __kgid_val(kgid);
+
 	return map_id_up(&targ->gid_map, __kgid_val(kgid));
 }
 EXPORT_SYMBOL(from_kgid);
@@ -557,7 +565,9 @@ EXPORT_SYMBOL(from_kgid_munged);
  */
 kprojid_t make_kprojid(struct user_namespace *ns, projid_t projid)
 {
-	/* Map the uid to a global kernel uid */
+	if (ns == &init_user_ns)
+		return KPROJIDT_INIT(projid);
+
 	return KPROJIDT_INIT(map_id_down(&ns->projid_map, projid));
 }
 EXPORT_SYMBOL(make_kprojid);
@@ -576,7 +586,9 @@ EXPORT_SYMBOL(make_kprojid);
  */
 projid_t from_kprojid(struct user_namespace *targ, kprojid_t kprojid)
 {
-	/* Map the uid from a global kernel uid */
+	if (targ == &init_user_ns)
+		return __kprojid_val(kprojid);
+
 	return map_id_up(&targ->projid_map, __kprojid_val(kprojid));
 }
 EXPORT_SYMBOL(from_kprojid);
