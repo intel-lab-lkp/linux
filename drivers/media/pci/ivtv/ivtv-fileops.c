@@ -326,6 +326,10 @@ static size_t ivtv_copy_buf_to_user(struct ivtv_stream *s, struct ivtv_buffer *b
 				continue;
 			}
 			stuffing = q[13] & 7;
+			/* The checks below read up to q[16 + stuffing] */
+			if ((char *)q + 16 + stuffing >=
+			    buf->buf + buf->bytesused)
+				continue;
 			/* all stuffing bytes must be 0xff */
 			for (i = 0; i < stuffing; i++)
 				if (q[14 + i] != 0xff)
