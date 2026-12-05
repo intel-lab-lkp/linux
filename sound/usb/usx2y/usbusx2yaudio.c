@@ -214,6 +214,8 @@ static int usx2y_usbframe_complete(struct snd_usx2y_substream *capsubs,
 	struct urb *urb = playbacksubs->completed_urb;
 
 	state = atomic_read(&playbacksubs->state);
+	if (state == STATE_STOPPED)
+		urb = NULL;
 	if (urb) {
 		if (state == STATE_RUNNING)
 			usx2y_urb_play_retire(playbacksubs, urb);
@@ -824,14 +826,14 @@ static int snd_usx2y_pcm_hw_free(struct snd_pcm_substream *substream)
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		cap_subs = subs->usx2y->subs[SNDRV_PCM_STREAM_CAPTURE];
+		/*
+		 * The capture completion feeds the playback URBs; release
+		 * the capture stream first so usb_kill_urb() waits for it.
+		 */
 		atomic_set(&subs->state, STATE_STOPPED);
+		atomic_set(&cap_subs->state, STATE_STOPPED);
+		usx2y_urbs_release(cap_subs);
 		usx2y_urbs_release(subs);
-		if (!cap_subs->pcm_substream ||
-		    !cap_subs->pcm_substream->runtime ||
-		    cap_subs->pcm_substream->runtime->state < SNDRV_PCM_STATE_PREPARED) {
-			atomic_set(&cap_subs->state, STATE_STOPPED);
-			usx2y_urbs_release(cap_subs);
-		}
 	} else {
 		playback_subs = subs->usx2y->subs[SNDRV_PCM_STREAM_PLAYBACK];
 		if (atomic_read(&playback_subs->state) < STATE_PREPARED) {
