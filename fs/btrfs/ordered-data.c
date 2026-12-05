@@ -1309,7 +1309,8 @@ struct btrfs_ordered_extent *btrfs_split_ordered_extent(
 	}
 
 	if (test_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags)) {
-		if (ordered->truncated_len > len) {
+		if (ordered->truncated_len >= len) {
+			clear_bit(BTRFS_ORDERED_TRUNCATED, &new->flags);
 			ordered->truncated_len -= len;
 		} else {
 			new->truncated_len = ordered->truncated_len;
