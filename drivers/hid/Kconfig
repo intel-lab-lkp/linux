@@ -106,12 +106,14 @@ menuconfig HID_PLUGIN
 
 	If unsure, say Y.
 
+if HID_PLUGIN
+
 config HID_PLUGIN_CORE
 	bool
 
 config HID_HAPTIC
-	bool "Haptic touchpad support"
-	default n
+	tristate "Haptic touchpad support"
+	select HID_PLUGIN_CORE
 	help
 	Support for touchpads with force sensors and haptic actuators instead of a
 	traditional button.
@@ -119,6 +121,8 @@ config HID_HAPTIC
 	It can be used for Elan 2703 haptic touchpad.
 
 	If unsure, say N.
+
+endif # HID_PLUGIN
 
 menu "Special HID drivers"
 

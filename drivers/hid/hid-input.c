@@ -21,6 +21,7 @@
 #include <linux/hid-debug.h>
 
 #include "hid-core.h"
+#include "hid-haptic.h"
 #include "hid-ids.h"
 
 #define unk	KEY_UNKNOWN
@@ -1354,6 +1355,17 @@ static void hidinput_configure_usage(struct hid_input *hidinput, struct hid_fiel
 		}
 		break;
 
+	case HID_UP_HAPTIC: {
+		int ret = hid_haptic_input_mapping(device, hidinput, field, usage, &bit, &max);
+
+		if (ret > 0)
+			goto mapped;
+		if (ret < 0)
+			goto ignore;
+
+		break;
+	}
+
 	case HID_UP_HPVENDOR:	/* Reported on a Dutch layout HP5308 */
 		set_bit(EV_REP, input->evbit);
 		switch (usage->hid & HID_USAGE) {
@@ -2054,6 +2066,8 @@ static void report_features(struct hid_device *hid)
 					hidinput_setup_battery(hid, HID_FEATURE_REPORT,
 							       rep->field[i], false);
 
+				hid_haptic_feature_mapping(hid, rep->field[i], usage);
+
 				if (drv->feature_mapping)
 					drv->feature_mapping(hid, rep->field[i], usage);
 			}
@@ -2346,6 +2360,7 @@ int hidinput_connect(struct hid_device *hid, unsigned int connect_mask)
 	struct hid_driver *drv = hid->driver;
 	struct hid_report *report;
 	struct hid_input *next, *hidinput = NULL;
+	bool driver_ff, haptic_ff;
 	unsigned int application;
 	int i, k;
 
@@ -2409,10 +2424,27 @@ int hidinput_connect(struct hid_device *hid, unsigned int connect_mask)
 
 	hidinput_change_resolution_multipliers(hid);
 
+	/*
+	 * If the driver manages haptic, honor its choice and do not register
+	 * any FF device ourselves.
+	 */
+	driver_ff = hid_haptic_connected_to_input(hid, NULL);
+	haptic_ff = !driver_ff && hid_haptic_input_configured(hid, NULL) >= 0;
+
 	list_for_each_entry_safe(hidinput, next, &hid->inputs, list) {
+		bool first = list_is_first(&hidinput->list, &hid->inputs);
+
 		if (drv->input_configured &&
 		    drv->input_configured(hid, hidinput))
 			goto out_unwind;
+
+		if (first && !driver_ff) {
+			driver_ff = hid_has_ff_input(hid) || !(connect_mask & HID_CONNECT_FF);
+			if (haptic_ff && driver_ff) {
+				hid_info(hid, "prefer driver's FF over haptic\n");
+				haptic_ff = false;
+			}
+		}
 
 		if (!hidinput_has_been_populated(hidinput)) {
 			/* no need to register an input device not populated */
@@ -2420,10 +2452,15 @@ int hidinput_connect(struct hid_device *hid, unsigned int connect_mask)
 			continue;
 		}
 
-		if (list_is_first(&hidinput->list, &hid->inputs) &&
-		    (connect_mask & HID_CONNECT_FF) && hid->ff_init &&
-		    !hid_has_ff_input(hid))
-			hid->ff_init(hid);
+		if (first && !driver_ff && hid->ff_init)
+			driver_ff = !hid->ff_init(hid);
+
+		if (haptic_ff && driver_ff) {
+			hid_info(hid, "prefer PIDFF over haptic\n");
+			haptic_ff = false;
+		} else if (haptic_ff) {
+			haptic_ff = hid_haptic_input_configured(hid, hidinput) >= 0;
+		}
 
 		if (input_register_device(hidinput->input))
 			goto out_unwind;
