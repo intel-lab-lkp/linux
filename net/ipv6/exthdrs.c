@@ -459,7 +459,8 @@ looped_back:
 		return -1;
 	}
 
-	if (skb_dst_dev(skb)->flags & IFF_LOOPBACK) {
+	if ((skb_dst_dev(skb)->flags & IFF_LOOPBACK) ||
+	    skb_dst(skb)->input == ip6_input) {
 		if (ipv6_hdr(skb)->hop_limit <= 1) {
 			__IP6_INC_STATS(net, idev, IPSTATS_MIB_INHDRERRORS);
 			icmpv6_send(skb, ICMPV6_TIME_EXCEED,
@@ -467,6 +468,8 @@ looped_back:
 			kfree_skb_reason(skb, SKB_DROP_REASON_IP_TTL_EXCEEDED);
 			return -1;
 		}
+		if (skb->ip_summed == CHECKSUM_COMPLETE)
+			skb->ip_summed = CHECKSUM_NONE;
 		ipv6_hdr(skb)->hop_limit--;
 
 		skb_pull(skb, skb_transport_offset(skb));
@@ -618,7 +621,8 @@ looped_back:
 		return -1;
 	}
 
-	if (skb_dst_dev(skb)->flags & IFF_LOOPBACK) {
+	if ((skb_dst_dev(skb)->flags & IFF_LOOPBACK) ||
+	    skb_dst(skb)->input == ip6_input) {
 		if (ipv6_hdr(skb)->hop_limit <= 1) {
 			__IP6_INC_STATS(net, idev, IPSTATS_MIB_INHDRERRORS);
 			icmpv6_send(skb, ICMPV6_TIME_EXCEED,
@@ -626,6 +630,8 @@ looped_back:
 			kfree_skb_reason(skb, SKB_DROP_REASON_IP_TTL_EXCEEDED);
 			return -1;
 		}
+		if (skb->ip_summed == CHECKSUM_COMPLETE)
+			skb->ip_summed = CHECKSUM_NONE;
 		ipv6_hdr(skb)->hop_limit--;
 
 		skb_pull(skb, sizeof(struct ipv6hdr));
