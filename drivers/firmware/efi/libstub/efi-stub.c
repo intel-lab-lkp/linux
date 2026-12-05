@@ -62,6 +62,12 @@ alloc_primary_display(const struct efi_image_info *image_info)
 	return efistub_sysfb_display_info(image_info);
 }
 
+/*
+ * Options that check_platform_features() wants passed to the kernel, for
+ * machines that need them to boot.
+ */
+const char *efi_quirk_cmdline;
+
 void __weak free_primary_display(struct sysfb_display_info *dpy)
 { }
 
@@ -173,18 +179,52 @@ efi_status_t efi_handle_cmdline(efi_loaded_image_t *image, char **cmdline_ptr)
 	return EFI_SUCCESS;
 }
 
+/*
+ * Put efi_quirk_cmdline in front of the command line. It has to go first,
+ * because anything after "--" is passed to init.
+ */
+static char *efi_add_quirk_cmdline(char *cmdline)
+{
+	size_t quirk_len = strlen(efi_quirk_cmdline);
+	size_t len = strlen(cmdline);
+	char *new;
+
+	if (efi_bs_call(allocate_pool, EFI_LOADER_DATA, quirk_len + len + 2,
+			(void **)&new) != EFI_SUCCESS)
+		return NULL;
+
+	memcpy(new, efi_quirk_cmdline, quirk_len);
+	new[quirk_len] = ' ';
+	memcpy(new + quirk_len + 1, cmdline, len + 1);
+
+	return new;
+}
+
 efi_status_t efi_stub_common(efi_handle_t handle,
 			     efi_loaded_image_t *image,
 			     const struct efi_image_info *image_info,
 			     char *cmdline_ptr)
 {
 	unsigned long image_addr = efistub_kernel_base(image_info);
+	char *quirk_cmdline __free(efi_pool) = NULL;
 	struct sysfb_display_info *dpy;
 	efi_status_t status;
 
 	status = check_platform_features();
 	if (status != EFI_SUCCESS)
 		return status;
+
+	if (efi_quirk_cmdline) {
+		quirk_cmdline = efi_add_quirk_cmdline(cmdline_ptr);
+		if (quirk_cmdline) {
+			efi_info("Adding \"%s\" to the command line\n",
+				 efi_quirk_cmdline);
+			cmdline_ptr = quirk_cmdline;
+		} else {
+			efi_warn("Failed to add \"%s\" to the command line\n",
+				 efi_quirk_cmdline);
+		}
+	}
 
 	dpy = setup_primary_display(image_info);
 

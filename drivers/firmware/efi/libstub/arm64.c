@@ -55,6 +55,24 @@ static bool system_needs_vamap(void)
 	return false;
 }
 
+static bool system_is_thinkpad_x13s(void)
+{
+	const struct efi_smbios_type1_record *record;
+	const u8 *str;
+
+	record = (struct efi_smbios_type1_record *)efi_get_smbios_record(1);
+	if (!record || record->header.length <
+		       offsetofend(struct efi_smbios_type1_record, family))
+		return false;
+
+	str = efi_get_smbios_string(record, manufacturer);
+	if (!str || strcmp(str, "LENOVO"))
+		return false;
+
+	str = efi_get_smbios_string(record, family);
+	return str && !strcmp(str, "ThinkPad X13s Gen 1");
+}
+
 efi_status_t check_platform_features(void)
 {
 	u64 tg;
@@ -66,6 +84,13 @@ efi_status_t check_platform_features(void)
 	 */
 	if (VA_BITS_MIN >= 48 && !system_needs_vamap())
 		efi_novamap = true;
+
+	/*
+	 * The Lenovo ThinkPad X13s firmware does not let the kernel use
+	 * pointer authentication, and the kernel does not boot if it tries.
+	 */
+	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH) && system_is_thinkpad_x13s())
+		efi_quirk_cmdline = "arm64.nopauth";
 
 	/* UEFI mandates support for 4 KB granularity, no need to check */
 	if (IS_ENABLED(CONFIG_ARM64_4K_PAGES))
