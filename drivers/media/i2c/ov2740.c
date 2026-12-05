@@ -936,6 +936,13 @@ err:
 	return ret;
 }
 
+static void ov2740_free_otp_buffer(void *data)
+{
+	struct nvm_data *nvm = data;
+
+	kfree(nvm->nvm_buffer);
+}
+
 static int ov2740_start_streaming(struct ov2740 *ov2740)
 {
 	const struct ov2740_reg_list *reg_list;
@@ -1254,6 +1261,7 @@ static int ov2740_register_nvmem(struct i2c_client *client,
 	struct nvm_data *nvm;
 	struct regmap *regmap;
 	struct device *dev = ov2740->dev;
+	int ret;
 	struct nvmem_config nvmem_config = {
 		.name = dev_name(dev),
 		.dev = dev,
@@ -1278,6 +1286,10 @@ static int ov2740_register_nvmem(struct i2c_client *client,
 
 	nvm->regmap = regmap;
 	nvmem_config.priv = nvm;
+
+	ret = devm_add_action_or_reset(dev, ov2740_free_otp_buffer, nvm);
+	if (ret)
+		return ret;
 
 	nvm->nvmem = devm_nvmem_register(dev, &nvmem_config);
 	if (IS_ERR(nvm->nvmem))
