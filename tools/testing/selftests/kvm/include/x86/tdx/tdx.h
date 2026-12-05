@@ -21,6 +21,7 @@
 /* TDX hypercall direction arguments */
 #define TDVMCALL_IO_READ			0
 #define TDVMCALL_IO_WRITE			1
+#define TDVMCALL_MMIO_READ			0
 #define TDVMCALL_MMIO_WRITE			1
 
 u64 __tdvmcall(u64 fn, u64 r12, u64 r13, u64 r14, u64 r15, u64 *out_r11);
@@ -51,6 +52,12 @@ static inline u64 tdx_mmio_write(u64 address, u32 size, u64 data_in)
 {
 	return __tdvmcall(TDVMCALL_MMIO, size, TDVMCALL_MMIO_WRITE, address,
 			  data_in, NULL);
+}
+
+static inline u64 tdx_mmio_read(u64 address, u32 size, u64 *data_out)
+{
+	return __tdvmcall(TDVMCALL_MMIO, size, TDVMCALL_MMIO_READ, address, 0,
+			  data_out);
 }
 
 #endif /* SELFTEST_KVM_TDX_TDX_H */
