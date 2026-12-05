@@ -533,11 +533,16 @@ static int pctv452e_power_ctrl(struct dvb_usb_device *d, int i)
 
 	rx = b0 + 5;
 
-	/* hmm where should this should go? */
-	ret = usb_set_interface(d->udev, 0, ISOC_INTERFACE_ALTERNATIVE);
-	if (ret != 0)
-		info("%s: Warning set interface returned: %d\n",
-			__func__, ret);
+	/*
+	 * Only change the altsetting during probe, before any URBs can be
+	 * submitted on this interface.
+	 */
+	if (d->state == DVB_USB_STATE_INIT) {
+		ret = usb_set_interface(d->udev, 0, ISOC_INTERFACE_ALTERNATIVE);
+		if (ret != 0)
+			info("%s: Warning set interface returned: %d\n",
+			     __func__, ret);
+	}
 
 	/* this is a one-time initialization, don't know where to put */
 	b0[0] = 0xaa;
