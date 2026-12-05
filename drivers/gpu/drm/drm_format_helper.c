@@ -1176,9 +1176,8 @@ static void drm_fb_gray8_to_gray2_line(void *dbuf, const void *sbuf, unsigned in
 		u8 byte = 0;
 
 		for (i = 0; i < bits; i++, pixels--) {
-			byte >>= 2;
 			px = (*sbuf8++ * 3 + 127) / 255;
-			byte |= (px &= 0x03) << 6;
+			byte |= (px & 0x03) << (i * 2);
 		}
 		*dbuf8++ = byte;
 	}
