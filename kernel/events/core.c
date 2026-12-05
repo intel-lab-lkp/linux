@@ -6564,7 +6564,12 @@ static void __perf_event_period(struct perf_event *event,
 
 	active = (event->state == PERF_EVENT_STATE_ACTIVE);
 	if (active) {
-		perf_pmu_disable(event->pmu);
+		/*
+		 * Disable the PMU of the context, which for a software event in
+		 * a group with hardware events is theirs: their NMI must not
+		 * throttle the group while it is unthrottled below.
+		 */
+		perf_pmu_disable(event->pmu_ctx->pmu);
 		event->pmu->stop(event, PERF_EF_UPDATE);
 	}
 
@@ -6580,7 +6585,7 @@ static void __perf_event_period(struct perf_event *event,
 		 */
 		if (event->hw.interrupts == MAX_INTERRUPTS)
 			perf_event_unthrottle_group(event, true);
-		perf_pmu_enable(event->pmu);
+		perf_pmu_enable(event->pmu_ctx->pmu);
 	}
 }
 
