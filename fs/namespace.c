@@ -976,14 +976,15 @@ mountpoint:
  *
  * A removed name keeps DCACHE_MOUNTED so that a walk which found the
  * name earlier continues walking mounts and fails. The bit dies with the
- * dentry or in d_delete().
+ * dentry or in d_delete(). Live dentries that also carry DCACHE_CANT_MOUNT
+ * (such as ephemeral procfs files) are not unlinked and must clear it.
  */
 static void maybe_free_mountpoint(struct mountpoint *mp, struct list_head *list)
 {
 	if (hlist_empty(&mp->m_list) && hlist_empty(&mp->m_covers)) {
 		struct dentry *dentry = mp->m_dentry;
 		spin_lock(&dentry->d_lock);
-		if (!cant_mount(dentry))
+		if (!cant_mount(dentry) || !d_unlinked(dentry))
 			dentry->d_flags &= ~DCACHE_MOUNTED;
 		spin_unlock(&dentry->d_lock);
 		dput_to_list(dentry, list);
