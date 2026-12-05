@@ -117,6 +117,7 @@ int hfs_part_find(struct super_block *sb,
 				*part_start += entry_start;
 				*part_size = entry_count;
 				res = 0;
+				break;
 			}
 		}
 		break;
