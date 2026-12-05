@@ -75,6 +75,8 @@ bool cxl_hdm_cache_is_regs_offline(struct pci_dev *pdev);
 void cxl_hdm_cache_release(struct cxl_hdm_info **slot);
 bool cxl_hdm_snapshot_is_dvsec_decoded(const struct cxl_hdm_info *info);
 struct cxl_hdm_info *cxl_hdm_cache_snapshot(struct cxl_hdm_info *const *slot);
+int cxl_hdm_cache_copy_decoders(struct cxl_hdm_info *const *slot,
+				struct cxl_hdm_info *dst);
 
 /*
  * Region quiesce blocks CXL region commit and teardown, and with them decoder
