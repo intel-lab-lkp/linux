@@ -567,6 +567,7 @@ static int irdma_setup_push_mmap_entries(struct irdma_ucontext *ucontext,
 					push_db_mmap_key);
 	if (!iwqp->push_db_mmap_entry) {
 		rdma_user_mmap_entry_remove(iwqp->push_wqe_mmap_entry);
+		iwqp->push_wqe_mmap_entry = NULL;
 		return -ENOMEM;
 	}
 
