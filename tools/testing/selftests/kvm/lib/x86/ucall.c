@@ -13,7 +13,7 @@
 
 static void ucall_tdx_do_ucall(gva_t uc)
 {
-	__tdvmcall(TDVMCALL_REPORT_FATAL_ERROR, UCALL_TDX_MAGIC, uc, 0, 0);
+	__tdvmcall(TDVMCALL_REPORT_FATAL_ERROR, UCALL_TDX_MAGIC, uc, 0, 0, NULL);
 }
 
 static void *ucall_tdx_get_ucall(struct kvm_vcpu *vcpu)

@@ -2,7 +2,7 @@
 
 .globl __tdvmcall
 /*
- * u64 __tdvmcall(u64 fn, u64 r12, u64 r13, u64 r14, u64 r15)
+ * u64 __tdvmcall(u64 fn, u64 r12, u64 r13, u64 r14, u64 r15, u64 *out_r11)
  */
 __tdvmcall:
 	push %r12
@@ -10,9 +10,12 @@ __tdvmcall:
 	push %r14
 	push %r15
 
+	/* Save the out_r11 pointer onto the stack */
+	push %r9
+
 	/*
 	 * Map C ABI fast arguments to TDX GHCI payload registers
-	 * RDI=fn, RSI=r12, RDX=r13, RCX=r14, R8=r15
+	 * RDI=fn, RSI=r12, RDX=r13, RCX=r14, R8=r15, R9=out_r11
 	 */
 	mov %rdi, %r11
 	mov %rsi, %r12
@@ -27,6 +30,12 @@ __tdvmcall:
 	/* TDCALL instruction */
 	.byte 0x66, 0x0f, 0x01, 0xcc
 
+	/* Extract out_r11 pointer and write if non-null */
+	pop %r8
+	test %r8, %r8
+	jz 1f
+	mov %r11, (%r8)
+1:
 	/* Extract status */
 	mov %r10, %rax
 
