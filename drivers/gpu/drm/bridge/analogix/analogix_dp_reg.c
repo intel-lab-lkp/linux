@@ -245,6 +245,47 @@ void analogix_dp_set_pll_power_down(struct analogix_dp_device *dp, bool enable)
 	writel(reg, dp->reg_base + pd_addr);
 }
 
+static void analogix_dp_set_aux_ch_power_down(struct analogix_dp_device *dp,
+					      u32 mask,
+					      bool enable)
+{
+	u32 reg;
+	u32 phy_pd_addr = ANALOGIX_DP_PHY_PD;
+
+	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
+		phy_pd_addr = ANALOGIX_DP_PD;
+
+	reg = readl(dp->reg_base + phy_pd_addr);
+	if (enable) {
+		reg |= mask;
+	} else {
+		if (dp->plat_data && (dp->plat_data->dev_type == EXYNOS_DP)) {
+			/* Make sure to release the bandgap power-down bit */
+			if (reg & DP_INC_BG) {
+				reg |= AUX_PD | CH0_PD | CH1_PD | CH2_PD | CH3_PD;
+				writel(reg, dp->reg_base + phy_pd_addr);
+				usleep_range(10, 15);
+				reg &= ~DP_INC_BG;
+				writel(reg, dp->reg_base + phy_pd_addr);
+				usleep_range(10, 15);
+			}
+
+			/* On exynos, register AUX_PD and CH[0-3]_PD have no
+			 * effect if DP_PHY_PD is asserted. So, when powering
+			 * any of them up, we need to deassert DP_PHY_PD first.
+			 */
+			if (reg & DP_PHY_PD) {
+				reg |= AUX_PD | CH0_PD | CH1_PD | CH2_PD | CH3_PD;
+				reg &= ~DP_PHY_PD;
+			}
+		}
+
+		reg &= ~mask;
+	}
+
+	writel(reg, dp->reg_base + phy_pd_addr);
+}
+
 void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
 				       enum analog_power_block block,
 				       bool enable)
@@ -263,52 +304,19 @@ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
 		else
 			mask = AUX_PD;
 
-		reg = readl(dp->reg_base + phy_pd_addr);
-		if (enable)
-			reg |= mask;
-		else
-			reg &= ~mask;
-		writel(reg, dp->reg_base + phy_pd_addr);
+		analogix_dp_set_aux_ch_power_down(dp, mask, enable);
 		break;
 	case CH0_BLOCK:
-		mask = CH0_PD;
-		reg = readl(dp->reg_base + phy_pd_addr);
-
-		if (enable)
-			reg |= mask;
-		else
-			reg &= ~mask;
-		writel(reg, dp->reg_base + phy_pd_addr);
+		analogix_dp_set_aux_ch_power_down(dp, CH0_PD, enable);
 		break;
 	case CH1_BLOCK:
-		mask = CH1_PD;
-		reg = readl(dp->reg_base + phy_pd_addr);
-
-		if (enable)
-			reg |= mask;
-		else
-			reg &= ~mask;
-		writel(reg, dp->reg_base + phy_pd_addr);
+		analogix_dp_set_aux_ch_power_down(dp, CH1_PD, enable);
 		break;
 	case CH2_BLOCK:
-		mask = CH2_PD;
-		reg = readl(dp->reg_base + phy_pd_addr);
-
-		if (enable)
-			reg |= mask;
-		else
-			reg &= ~mask;
-		writel(reg, dp->reg_base + phy_pd_addr);
+		analogix_dp_set_aux_ch_power_down(dp, CH2_PD, enable);
 		break;
 	case CH3_BLOCK:
-		mask = CH3_PD;
-		reg = readl(dp->reg_base + phy_pd_addr);
-
-		if (enable)
-			reg |= mask;
-		else
-			reg &= ~mask;
-		writel(reg, dp->reg_base + phy_pd_addr);
+		analogix_dp_set_aux_ch_power_down(dp, CH3_PD, enable);
 		break;
 	case ANALOG_TOTAL:
 		/*
