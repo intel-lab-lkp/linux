@@ -5049,6 +5049,13 @@ static int kvm_tdp_page_fault(struct kvm_vcpu *vcpu, struct kvm_page_fault *faul
 	return direct_page_fault(vcpu, fault);
 }
 
+static bool kvm_tdp_gpa_exceeds_root(struct kvm_mmu *mmu, gpa_t gpa)
+{
+	return (gpa >> SPTE_LEVEL_SHIFT(PT64_ROOT_4LEVEL + 1)) &&
+	       mmu->root_role.level == PT64_ROOT_4LEVEL &&
+	       mmu->page_fault == kvm_tdp_page_fault;
+}
+
 static int kvm_mmu_do_page_fault(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
 				 u64 err, bool prefetch, int *emulation_type,
 				 u8 *level)
@@ -5083,6 +5090,21 @@ static int kvm_mmu_do_page_fault(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
 		 */
 		fault.gfn = gpa_to_gfn(fault.addr) & ~kvm_gfn_direct_bits(vcpu->kvm);
 		fault.slot = kvm_vcpu_gfn_to_memslot(vcpu, fault.gfn);
+
+		/*
+		 * Don't walk the root for an out-of-range GPA.  SPTE indexing
+		 * drops the upper bits, but memslot lookup doesn't, so the
+		 * walk would operate on SPTEs for a different GFN.
+		 */
+		if (unlikely(kvm_tdp_gpa_exceeds_root(vcpu->arch.mmu, fault.addr))) {
+			if (fault.prefetch)
+				return -EOPNOTSUPP;
+			if (!fault.slot && !fault.is_private)
+				return RET_PF_EMULATE;
+
+			kvm_mmu_prepare_memory_fault_exit(vcpu, &fault);
+			return -EFAULT;
+		}
 	}
 
 	/*
@@ -6689,7 +6711,9 @@ int noinline kvm_mmu_page_fault(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa, u64 err
 		if (KVM_BUG_ON(error_code & PFERR_PRIVATE_ACCESS, vcpu->kvm))
 			return -EIO;
 
-		r = handle_mmio_page_fault(vcpu, cr2_or_gpa, direct);
+		/* Don't let the MMIO lookup walk an aliased SPTE. */
+		if (!kvm_tdp_gpa_exceeds_root(vcpu->arch.mmu, cr2_or_gpa))
+			r = handle_mmio_page_fault(vcpu, cr2_or_gpa, direct);
 		if (r == RET_PF_EMULATE)
 			goto emulate;
 	}
