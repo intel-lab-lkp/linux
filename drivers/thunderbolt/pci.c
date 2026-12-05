@@ -568,21 +568,11 @@ static void nhi_pci_do_remove(struct pci_dev *pdev, bool reset)
 	struct tb *tb = pci_get_drvdata(pdev);
 	struct tb_nhi *nhi = tb->nhi;
 
-	/*
-	 * On system shutdown/reboot force a host router reset so the
-	 * connection manager asserts DPR on connected Thunderbolt 3 devices
-	 * before the router tree is removed (see tb_stop()).
-	 */
-	if (reset)
-		nhi->host_reset = true;
-
-	pm_runtime_get_sync(&pdev->dev);
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	/* Restore PCI device to forbid state */
 	pm_runtime_forbid(&pdev->dev);
 
-	tb_domain_remove(tb);
-	wait_for_completion(&nhi->domain_released);
-	nhi_shutdown(nhi);
+	tb_nhi_remove(nhi, reset);
+
 	nhi_pci_release_msi(nhi_to_pci(nhi));
 }
 
