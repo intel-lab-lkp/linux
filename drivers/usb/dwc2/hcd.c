@@ -2452,6 +2452,30 @@ static int dwc2_alloc_split_dma_aligned_buf(struct dwc2_hsotg *hsotg,
 
 #define DWC2_USB_DMA_ALIGN 4
 
+/*
+ * IN transfers are programmed as a whole number of max-size packets (see
+ * dwc2_hc_start_transfer()), and after a short packet the controller may
+ * write past the bytes it received, up to that size. The DMA buffer of an
+ * IN transfer is therefore a whole number of packets long.
+ *
+ * The size comes from urb->ep, not from usb_maxpacket(): the URBs of an
+ * endpoint being disabled are given back after usb_disable_endpoint() has
+ * cleared it in udev->ep_in[], and dwc2_free_dma_aligned_buffer() must get
+ * the same length as dwc2_alloc_dma_aligned_buffer() did.
+ */
+static size_t dwc2_dma_buffer_len(struct urb *urb)
+{
+	size_t len = urb->transfer_buffer_length;
+	unsigned int maxp;
+
+	if (usb_urb_dir_in(urb)) {
+		maxp = usb_endpoint_maxp(&urb->ep->desc);
+		if (maxp)
+			len = roundup(len, maxp);
+	}
+	return len;
+}
+
 static void dwc2_free_dma_aligned_buffer(struct urb *urb)
 {
 	void *stored_xfer_buffer;
@@ -2462,7 +2486,7 @@ static void dwc2_free_dma_aligned_buffer(struct urb *urb)
 
 	/* Restore urb->transfer_buffer from the end of the allocated area */
 	memcpy(&stored_xfer_buffer,
-	       PTR_ALIGN(urb->transfer_buffer + urb->transfer_buffer_length,
+	       PTR_ALIGN(urb->transfer_buffer + dwc2_dma_buffer_len(urb),
 			 dma_get_cache_alignment()),
 	       sizeof(urb->transfer_buffer));
 
@@ -2483,10 +2507,19 @@ static void dwc2_free_dma_aligned_buffer(struct urb *urb)
 static int dwc2_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 {
 	void *kmalloc_ptr;
-	size_t kmalloc_size;
+	size_t kmalloc_size, len;
 
-	if (urb->num_sgs || urb->sg ||
-	    urb->transfer_buffer_length == 0 ||
+	/*
+	 * The controller DMAs to urb->transfer_dma, so a buffer the caller
+	 * mapped itself can't be bounced here
+	 */
+	if (urb->num_sgs || urb->sg || urb->transfer_buffer_length == 0 ||
+	    (urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP))
+		return 0;
+
+	/* Aligned and a whole number of packets long: the caller's buffer */
+	len = dwc2_dma_buffer_len(urb);
+	if (len == urb->transfer_buffer_length &&
 	    !((uintptr_t)urb->transfer_buffer & (DWC2_USB_DMA_ALIGN - 1)))
 		return 0;
 
@@ -2495,8 +2528,7 @@ static int dwc2_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 	 * pointer. This allocation is guaranteed to be aligned properly for
 	 * DMA
 	 */
-	kmalloc_size = urb->transfer_buffer_length +
-		(dma_get_cache_alignment() - 1) +
+	kmalloc_size = len + (dma_get_cache_alignment() - 1) +
 		sizeof(urb->transfer_buffer);
 
 	kmalloc_ptr = kmalloc(kmalloc_size, mem_flags);
@@ -2507,8 +2539,7 @@ static int dwc2_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 	 * Position value of original urb->transfer_buffer pointer to the end
 	 * of allocation for later referencing
 	 */
-	memcpy(PTR_ALIGN(kmalloc_ptr + urb->transfer_buffer_length,
-			 dma_get_cache_alignment()),
+	memcpy(PTR_ALIGN(kmalloc_ptr + len, dma_get_cache_alignment()),
 	       &urb->transfer_buffer, sizeof(urb->transfer_buffer));
 
 	if (usb_urb_dir_out(urb))
