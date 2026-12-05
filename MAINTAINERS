@@ -4847,6 +4847,7 @@ F:	lib/bitrev.c
 F:	lib/hweight.c
 F:	lib/test_bitops.c
 F:	lib/tests/bitops_kunit.c
+F:	lib/tests/bitrev_kunit.c
 F:	tools/*/bitops*
 
 BITOPS API BINDINGS [RUST]

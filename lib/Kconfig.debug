@@ -2736,6 +2736,21 @@ config BITOPS_KUNIT
 
 	  If unsure, say N.
 
+config BITREV_KUNIT_TEST
+	tristate "KUnit test for bitrev" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	select BITREVERSE
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the bitrev KUnit test suite.
+	  It tests bitrev8(), bitrev16(), bitrev32(), and bitrev8x4(),
+	  covering both runtime and compile-time constant evaluation paths.
+
+	  For more information on KUnit and unit tests in general please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config BITFIELD_KUNIT
 	tristate "KUnit test bitfield functions at runtime" if !KUNIT_ALL_TESTS
 	depends on KUNIT
