@@ -204,8 +204,23 @@ struct cc1352_bootloader_crc32_cmd_data {
 static void hdlc_rx_greybus_frame(struct gb_beagleplay *bg, u8 *buf, u16 len)
 {
 	struct hdlc_greybus_frame *gb_frame = (struct hdlc_greybus_frame *)buf;
-	u16 cport_id = le16_to_cpu(gb_frame->cport);
-	u16 gb_msg_len = le16_to_cpu(gb_frame->hdr.size);
+	u16 cport_id, gb_msg_len;
+
+	if (len < sizeof(*gb_frame)) {
+		dev_warn_ratelimited(&bg->sd->dev, "Greybus frame too short: %u bytes\n", len);
+		return;
+	}
+
+	cport_id = le16_to_cpu(gb_frame->cport);
+	gb_msg_len = le16_to_cpu(gb_frame->hdr.size);
+
+	if (gb_msg_len < sizeof(gb_frame->hdr) ||
+	    gb_msg_len > len - sizeof(gb_frame->cport)) {
+		dev_warn_ratelimited(&bg->sd->dev,
+				     "Invalid Greybus message size %u in %u byte frame\n",
+				     gb_msg_len, len);
+		return;
+	}
 
 	dev_dbg(&bg->sd->dev, "Greybus Operation %u type %X cport %u status %u received",
 		gb_frame->hdr.operation_id, gb_frame->hdr.type, cport_id, gb_frame->hdr.result);
@@ -427,6 +442,13 @@ static void hdlc_rx_frame(struct gb_beagleplay *bg)
 	u16 crc, len;
 	u8 ctrl, *buf;
 	u8 address = bg->rx_buffer[0];
+
+	/* address, control and two CRC bytes */
+	if (bg->rx_buffer_len < 4) {
+		dev_warn_ratelimited(&bg->sd->dev, "HDLC frame too short: %u bytes\n",
+				     bg->rx_buffer_len);
+		return;
+	}
 
 	crc = crc_ccitt(0xffff, bg->rx_buffer, bg->rx_buffer_len);
 	if (crc != 0xf0b8) {
