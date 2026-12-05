@@ -201,6 +201,18 @@
 					full-duplex;
 				};
 			};
+
+			/* RGMII, delays strapped on the switch */
+			ethernet-port@6 {
+				reg = <6>;
+				phy-mode = "rgmii-id";
+				ethernet = <&eth0>;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
 		};
 	};
 };
