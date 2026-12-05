@@ -618,6 +618,16 @@ cifs_strndup_to_utf16(const char *src, const int maxlen, int *utf16_len,
 	if (!src)
 		return NULL;
 
+	/*
+	 * dst is sized for at most maxlen bytes of src, and
+	 * cifsConvertToUTF16() converts up to the end of src, so refuse a
+	 * longer src rather than write past the end of dst.
+	 */
+	if (strlen(src) > maxlen) {
+		*utf16_len = 0;
+		return NULL;
+	}
+
 	len = cifs_local_to_utf16_bytes(src, maxlen, cp);
 	len += 2; /* NULL */
 	dst = kmalloc(len, GFP_KERNEL);
