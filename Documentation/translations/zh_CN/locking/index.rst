@@ -16,6 +16,7 @@
 
     mutex-design
     spinlocks
+    pi-futex
 
 TODOList:
 
@@ -28,7 +29,6 @@ TODOList:
     * seqlock
     * ww-mutex-design
     * preempt-locking
-    * pi-futex
     * futex-requeue-pi
     * hwspinlock
     * percpu-rw-semaphore
