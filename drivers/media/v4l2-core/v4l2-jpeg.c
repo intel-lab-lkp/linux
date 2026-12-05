@@ -577,6 +577,8 @@ static int jpeg_parse_app14_data(struct jpeg_stream *stream,
 	lp = jpeg_get_word_be(stream);
 	if (lp < 0)
 		return lp;
+	if (lp < 2)
+		return -EINVAL;
 
 	/* Check for "Adobe\0" in Ap1..6 */
 	if (stream->curr + 6 > stream->end ||
@@ -596,6 +598,9 @@ static int jpeg_parse_app14_data(struct jpeg_stream *stream,
 
 	/* skip the rest of the segment, this ensures at least it is complete */
 	skip = lp - 2 - 11 - 1;
+	if (skip < 0)
+		return -EINVAL;
+
 	return jpeg_skip(stream, skip);
 }
 
