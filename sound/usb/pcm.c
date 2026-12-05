@@ -507,6 +507,7 @@ int snd_usb_hw_params(struct snd_usb_substream *subs,
 		sync_fmt = snd_usb_find_implicit_fb_sync_format(chip, fmt,
 								hw_params,
 								!subs->direction,
+								subs->sync_endpoint,
 								&sync_fixed_rate);
 		if (!sync_fmt) {
 			usb_audio_dbg(chip,
