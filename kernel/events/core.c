@@ -10778,6 +10778,15 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 	int ret = 0;
 	u64 seq;
 
+	/*
+	 * A throttled event can still report an overflow: from an NMI before
+	 * perf_event_throttle() has stopped it, or one that was pending when
+	 * it was stopped. Do not account it, that would overwrite the mark
+	 * which the tick needs on the group leader to unthrottle the group.
+	 */
+	if (unlikely(hwc->interrupts == MAX_INTERRUPTS))
+		return 1;
+
 	seq = __this_cpu_read(perf_throttled_seq);
 	if (seq != hwc->interrupts_seq) {
 		hwc->interrupts_seq = seq;
