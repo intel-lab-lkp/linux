@@ -246,7 +246,6 @@ common_init_rtc(void)
 }
 
 
-#ifndef CONFIG_ALPHA_WTINT
 /*
  * The RPCC as a clocksource primitive.
  *
@@ -258,7 +257,7 @@ common_init_rtc(void)
  *
  * When using the WTINT PALcall, the RPCC may shift to a lower frequency,
  * or stop altogether, while waiting for the interrupt.  Therefore we cannot
- * use this method when WTINT is in use.
+ * use this method when the PALcode implements WTINT.
  */
 
 static u64 read_rpcc(struct clocksource *cs)
@@ -273,7 +272,8 @@ static struct clocksource clocksource_rpcc = {
 	.mask                   = CLOCKSOURCE_MASK(32),
 	.flags                  = CLOCK_SOURCE_IS_CONTINUOUS
 };
-#endif /* ALPHA_WTINT */
+
+static unsigned long rpcc_freq __initdata;
 
 
 /* Validate a computed cycle counter result against the known bounds for
@@ -434,16 +434,40 @@ time_init(void)
 		       "and unable to estimate a proper value!\n");
 	}
 
-	/* See above for restrictions on using clocksource_rpcc.  */
-#ifndef CONFIG_ALPHA_WTINT
-	if (hwrpb->nr_processors == 1)
-		clocksource_register_hz(&clocksource_rpcc, cycle_freq);
-#endif
+	/* Registered by init_rpcc_clocksource().  */
+	rpcc_freq = cycle_freq;
 
 	/* Startup the timer source. */
 	alpha_mv.init_rtc();
 	init_rtc_clockevent();
 }
+
+/*
+ * Registered from an initcall rather than time_init(), which runs with
+ * interrupts disabled, too early to probe for WTINT.
+ */
+static int __init init_rpcc_clocksource(void)
+{
+	/* QEMU uses qemu_cs; time_init() leaves rpcc_freq unset.  */
+	if (alpha_using_qemu)
+		return 0;
+
+	/* See above for restrictions on using clocksource_rpcc.  */
+	if (hwrpb->nr_processors != 1)
+		return 0;
+
+	if (IS_ENABLED(CONFIG_ALPHA_WTINT)) {
+		/* Returns at the next interrupt, or traps if unimplemented. */
+		wtint(0);
+		if (!alpha_wtint_missing)
+			return 0;
+	}
+
+	clocksource_register_hz(&clocksource_rpcc, rpcc_freq);
+
+	return 0;
+}
+device_initcall(init_rpcc_clocksource);
 
 /* Initialize the clock_event_device for secondary cpus.  */
 #ifdef CONFIG_SMP

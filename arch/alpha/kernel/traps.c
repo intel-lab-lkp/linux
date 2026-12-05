@@ -196,6 +196,9 @@ do_entArith(unsigned long summary, unsigned long write_mask,
 	send_sig_fault_trapno(SIGFPE, si_code, (void __user *) regs->pc, 0, current);
 }
 
+/* Set once do_entIF() has had to emulate CALL_PAL WTINT. */
+bool alpha_wtint_missing;
+
 asmlinkage void
 do_entIF(unsigned long type, struct pt_regs *regs)
 {
@@ -234,6 +237,7 @@ do_entIF(unsigned long type, struct pt_regs *regs)
 				*pinsn = 0x47e01400; /* mov 0,$0 */
 				imb();
 				regs->r0 = 0;
+				alpha_wtint_missing = true;
 				return;
 			}
 		}
