@@ -139,7 +139,7 @@ static bool asus_bios_requires_reboot(struct kobj_attribute *attr)
  */
 static bool armoury_has_devstate(u32 dev_id)
 {
-	u32 retval;
+	u32 retval = 0;
 	int status;
 
 	status = asus_wmi_evaluate_method(ASUS_WMI_METHODID_DSTS, dev_id, 0, &retval);
