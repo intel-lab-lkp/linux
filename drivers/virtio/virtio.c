@@ -362,6 +362,12 @@ static int virtio_dev_probe(struct device *_d)
 	return 0;
 
 err:
+	/*
+	 * Reset the device so a failed probe does not leave enabled queues
+	 * behind (virtio-pci queue_enable can only be cleared by reset), which
+	 * would otherwise make a later rebind fail in setup_vq().
+	 */
+	virtio_reset_device(dev);
 	virtio_add_status(dev, VIRTIO_CONFIG_S_FAILED);
 	return err;
 
