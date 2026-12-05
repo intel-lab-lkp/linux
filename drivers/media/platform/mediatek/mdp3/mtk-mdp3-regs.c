@@ -296,6 +296,10 @@ int mdp_check_scaling_ratio(const struct v4l2_rect *crop,
 		comp_h = compose->height;
 	}
 
+	/* mdp_try_crop() can produce a zero-sized rect from S_SELECTION */
+	if (!crop_w || !crop_h || !comp_w || !comp_h)
+		return -ERANGE;
+
 	if ((crop_w / comp_w) > limit->h_scale_down_max ||
 	    (crop_h / comp_h) > limit->v_scale_down_max ||
 	    (comp_w / crop_w) > limit->h_scale_up_max ||
