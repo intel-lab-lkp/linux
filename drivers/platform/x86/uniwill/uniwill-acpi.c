@@ -2903,6 +2903,19 @@ static struct uniwill_device_descriptor gkxmrxx_gkxnpxx_gkxnrxx_descriptor __ini
 	.kbd_led_max_brightness = 4,
 };
 
+static struct uniwill_device_descriptor eluktronics_rp15_descriptor __initdata = {
+	.features = UNIWILL_FEATURE_FN_LOCK |
+		    UNIWILL_FEATURE_SUPER_KEY |
+		    UNIWILL_FEATURE_CPU_TEMP |
+		    UNIWILL_FEATURE_GPU_TEMP |
+		    UNIWILL_FEATURE_PRIMARY_FAN |
+		    UNIWILL_FEATURE_SECONDARY_FAN |
+		    UNIWILL_FEATURE_KEYBOARD_BACKLIGHT,
+	.kbd_led_single_color = false,
+	.kbd_led_max_brightness = 4,
+	.kbd_led_apply_level = true,
+};
+
 static struct uniwill_device_descriptor gmxmpxx_descriptor __initdata = {
 	.features = UNIWILL_FEATURE_FN_LOCK |
 		    UNIWILL_FEATURE_SUPER_KEY |
@@ -3242,6 +3255,14 @@ static const struct dmi_system_id uniwill_dmi_table[] __initconst = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "A60 MUV"),
 		},
 		.driver_data = &lapqc71a_lapqc71b_descriptor,
+	},
+	{
+		.ident = "Eluktronics RP-15",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Eluktronics Inc."),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "RP-15"),
+		},
+		.driver_data = &eluktronics_rp15_descriptor,
 	},
 	{
 		.ident = "Intel NUC x15",
