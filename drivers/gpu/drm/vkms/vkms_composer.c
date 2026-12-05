@@ -5,6 +5,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_colorop.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_fixed.h>
@@ -731,11 +732,19 @@ int vkms_set_crc_source(struct drm_crtc *crtc, const char *src_name)
 {
 	struct vkms_output *out = drm_crtc_to_vkms_output(crtc);
 	bool enabled = false;
-	int ret = 0;
+	int ret, idx;
 
 	ret = vkms_crc_parse_source(src_name, &enabled);
 
+	if (!drm_dev_enter(crtc->dev, &idx)) {
+		if (!enabled)
+			vkms_set_composer(out, false);
+		return -ENODEV;
+	}
+
 	vkms_set_composer(out, enabled);
+
+	drm_dev_exit(idx);
 
 	return ret;
 }
