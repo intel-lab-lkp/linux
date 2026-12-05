@@ -1446,7 +1446,7 @@ SYSCALL_DEFINE4(sendfile, int, out_fd, int, in_fd, off_t __user *, offset, size_
 			return -EFAULT;
 		pos = off;
 		ret = do_sendfile(out_fd, in_fd, &pos, count, MAX_NON_LFS);
-		if (unlikely(put_user(pos, offset)))
+		if (unlikely(put_user(pos, offset)) && ret <= 0)
 			return -EFAULT;
 		return ret;
 	}
@@ -1463,7 +1463,7 @@ SYSCALL_DEFINE4(sendfile64, int, out_fd, int, in_fd, loff_t __user *, offset, si
 		if (unlikely(copy_from_user(&pos, offset, sizeof(loff_t))))
 			return -EFAULT;
 		ret = do_sendfile(out_fd, in_fd, &pos, count, 0);
-		if (unlikely(put_user(pos, offset)))
+		if (unlikely(put_user(pos, offset)) && ret <= 0)
 			return -EFAULT;
 		return ret;
 	}
@@ -1484,7 +1484,7 @@ COMPAT_SYSCALL_DEFINE4(sendfile, int, out_fd, int, in_fd,
 			return -EFAULT;
 		pos = off;
 		ret = do_sendfile(out_fd, in_fd, &pos, count, MAX_NON_LFS);
-		if (unlikely(put_user(pos, offset)))
+		if (unlikely(put_user(pos, offset)) && ret <= 0)
 			return -EFAULT;
 		return ret;
 	}
@@ -1502,7 +1502,7 @@ COMPAT_SYSCALL_DEFINE4(sendfile64, int, out_fd, int, in_fd,
 		if (unlikely(copy_from_user(&pos, offset, sizeof(loff_t))))
 			return -EFAULT;
 		ret = do_sendfile(out_fd, in_fd, &pos, count, 0);
-		if (unlikely(put_user(pos, offset)))
+		if (unlikely(put_user(pos, offset)) && ret <= 0)
 			return -EFAULT;
 		return ret;
 	}
@@ -1726,16 +1726,16 @@ SYSCALL_DEFINE6(copy_file_range, int, fd_in, loff_t __user *, off_in,
 		pos_in += ret;
 		pos_out += ret;
 
-		if (off_in) {
-			if (copy_to_user(off_in, &pos_in, sizeof(loff_t)))
-				ret = -EFAULT;
-		} else {
+		/* Try the output offset even if the input offset cannot be updated. */
+		if (off_in && copy_to_user(off_in, &pos_in, sizeof(loff_t)))
+			goto copy_out_offset;
+		if (!off_in)
 			fd_file(f_in)->f_pos = pos_in;
-		}
 
+copy_out_offset:
 		if (off_out) {
 			if (copy_to_user(off_out, &pos_out, sizeof(loff_t)))
-				ret = -EFAULT;
+				return ret;
 		} else {
 			fd_file(f_out)->f_pos = pos_out;
 		}

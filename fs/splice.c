@@ -1360,6 +1360,7 @@ static ssize_t __do_splice(struct file *in, loff_t __user *off_in,
 	struct pipe_inode_info *opipe;
 	loff_t offset, *__off_in = NULL, *__off_out = NULL;
 	ssize_t ret;
+	int err = 0;
 
 	ipipe = get_pipe_info(in, true);
 	opipe = get_pipe_info(out, true);
@@ -1391,9 +1392,12 @@ static ssize_t __do_splice(struct file *in, loff_t __user *off_in,
 		return ret;
 
 	if (__off_out && copy_to_user(off_out, __off_out, sizeof(loff_t)))
-		return -EFAULT;
+		err = -EFAULT;
 	if (__off_in && copy_to_user(off_in, __off_in, sizeof(loff_t)))
-		return -EFAULT;
+		err = -EFAULT;
+	/* Preserve the byte count if the data transfer already made progress. */
+	if (!ret && err)
+		return err;
 
 	return ret;
 }
