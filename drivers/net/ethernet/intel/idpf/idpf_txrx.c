@@ -3699,9 +3699,11 @@ static int idpf_rx_splitq_clean(struct idpf_rx_queue *rxq, int budget)
 		hdr = &rx_bufq->hdr_buf[buf_id];
 
 		if (unlikely(!hdr_len && !xdp->data)) {
-			hdr_len = idpf_rx_hsplit_wa(hdr, rx_buf, pkt_len);
-			/* If failed, drop both buffers by setting len to 0 */
-			pkt_len -= hdr_len ? : pkt_len;
+			if (pkt_len) {
+				hdr_len = idpf_rx_hsplit_wa(hdr, rx_buf, pkt_len);
+				/* If failed, drop both buffers by setting len to 0 */
+				pkt_len -= hdr_len ? : pkt_len;
+			}
 
 			u64_stats_update_begin(&rxq->stats_sync);
 			u64_stats_inc(&rxq->q_stats.hsplit_buf_ovf);
