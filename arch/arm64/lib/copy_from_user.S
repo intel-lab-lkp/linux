@@ -54,7 +54,7 @@
 
 	.macro cpy1 dst, src, count
 	.arch_extension mops
-	USER_CPY(9997f, 0, cpyfprt [\dst]!, [\src]!, \count!)
+	USER_CPY(9998f, 0, cpyfprt [\dst]!, [\src]!, \count!)
 	USER_CPY(9996f, 0, cpyfmrt [\dst]!, [\src]!, \count!)
 	USER_CPY(9996f, 0, cpyfert [\dst]!, [\src]!, \count!)
 	.endm
@@ -69,9 +69,11 @@ SYM_FUNC_START(__arch_copy_from_user)
 	ret
 
 	// Exception fixups
-9996:	b.cs	9997f
+	// MOPS faults skip the zero-progress retry to avoid repeating an SEA.
+9996:	b.cs	9998f
 	// Registers are in Option A format
 	add	dst, dst, count
+	b	9998f
 9997:	cmp	dst, dstin
 	b.ne	9998f
 	// Before being absolutely sure we couldn't copy anything, try harder
