@@ -58,7 +58,7 @@ unsigned int gfs2_struct2blk(struct gfs2_sbd *sdp, unsigned int nstruct)
 	if (nstruct > first) {
 		/* Subsequent struct gfs2_meta_header blocks */
 		second = sdp->sd_inptrs;
-		blks += DIV_ROUND_UP(nstruct - first, second);
+		blks += 1 + (nstruct - first - 1) / second;
 	}
 
 	return blks;
