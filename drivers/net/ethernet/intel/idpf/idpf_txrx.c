@@ -3393,10 +3393,10 @@ static int idpf_rx_rsc(struct idpf_rx_queue *rxq, struct sk_buff *skb,
 		       const struct virtchnl2_rx_flex_desc_adv_nic_3 *rx_desc,
 		       struct libeth_rx_pt decoded)
 {
+	u16 l3_start = 0, l4_start;
 	u16 rsc_segments, rsc_seg_len;
-	u16 l3_start = 0;
 	bool ipv4, ipv6;
-	int len;
+	u32 thlen, len;
 
 	if (unlikely(libeth_rx_pt_get_ip_ver(decoded) ==
 		     LIBETH_RX_PT_OUTER_L2))
@@ -3412,34 +3412,41 @@ static int idpf_rx_rsc(struct idpf_rx_queue *rxq, struct sk_buff *skb,
 	if (unlikely(!(ipv4 ^ ipv6)))
 		return -EINVAL;
 
-	rsc_segments = DIV_ROUND_UP(skb->data_len, rsc_seg_len);
-
-	NAPI_GRO_CB(skb)->count = rsc_segments;
-	skb_shinfo(skb)->gso_size = rsc_seg_len;
-
 	if (unlikely(eth_type_vlan(skb->protocol)))
 		l3_start = VLAN_HLEN;
 
+	l4_start = l3_start + (ipv4 ? sizeof(struct iphdr) :
+				      sizeof(struct ipv6hdr));
+	if (unlikely(!pskb_may_pull(skb, l4_start + sizeof(struct tcphdr))))
+		return -EINVAL;
+
 	skb_set_network_header(skb, l3_start);
+	skb_set_transport_header(skb, l4_start);
+
+	thlen = tcp_hdrlen(skb);
+	if (unlikely(thlen < sizeof(struct tcphdr) ||
+		     !pskb_may_pull(skb, l4_start + thlen)))
+		return -EINVAL;
+
+	len = skb->len - l4_start;
+	if (unlikely(len <= thlen))
+		return -EINVAL;
+
+	rsc_segments = DIV_ROUND_UP(len - thlen, rsc_seg_len);
+
+	NAPI_GRO_CB(skb)->count = rsc_segments;
+	skb_shinfo(skb)->gso_size = rsc_seg_len;
 
 	if (ipv4) {
 		struct iphdr *ipv4h = ip_hdr(skb);
 
 		skb_shinfo(skb)->gso_type = SKB_GSO_TCPV4;
-
-		/* Reset and set transport header offset in skb */
-		skb_set_transport_header(skb, l3_start + sizeof(struct iphdr));
-		len = skb->len - skb_transport_offset(skb);
-
-		/* Compute the TCP pseudo header checksum*/
 		tcp_hdr(skb)->check =
 			~tcp_v4_check(len, ipv4h->saddr, ipv4h->daddr, 0);
 	} else {
 		struct ipv6hdr *ipv6h = ipv6_hdr(skb);
 
 		skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
-		skb_set_transport_header(skb, l3_start + sizeof(struct ipv6hdr));
-		len = skb->len - skb_transport_offset(skb);
 		tcp_hdr(skb)->check =
 			~tcp_v6_check(len, &ipv6h->saddr, &ipv6h->daddr, 0);
 	}
