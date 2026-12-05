@@ -51,7 +51,8 @@ static const struct mali_c55_isp_format_info mali_c55_isp_fmts[] = {
 	},
 	{
 		.code = MEDIA_BUS_FMT_RGB202020_1X60,
-		.shifted_code = 0, /* Not relevant for this format */
+		/* RGB data is not downshifted on the bypass path */
+		.shifted_code = MEDIA_BUS_FMT_RGB202020_1X60,
 		.order = 0, /* Not relevant for this format */
 		.bypass = true,
 	}
