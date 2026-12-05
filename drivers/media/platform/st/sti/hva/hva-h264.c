@@ -667,7 +667,8 @@ static int hva_h264_prepare_task(struct hva_ctx *pctx,
 		 */
 		td->bit_rate /= time_per_frame->numerator;
 		td->bit_rate *= time_per_frame->denominator;
-		td->bit_rate /= td->framerate_num;
+		if (td->framerate_num)
+			td->bit_rate /= td->framerate_num;
 	} else {
 		td->framerate_den = time_per_frame->numerator;
 		td->framerate_num = time_per_frame->denominator;
