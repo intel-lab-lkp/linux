@@ -546,6 +546,7 @@ irqreturn_t tb_ring_msix(int irq, void *data)
 
 	return IRQ_HANDLED;
 }
+EXPORT_SYMBOL_GPL(tb_ring_msix);
 
 static int nhi_alloc_hop(struct tb_nhi *nhi, struct tb_ring *ring)
 {
@@ -1338,6 +1339,7 @@ err:
 	nhi_shutdown(nhi);
 	return res;
 }
+EXPORT_SYMBOL_GPL(tb_nhi_probe);
 
 /**
  * tb_nhi_remove() - Remove and release NHI instance and its domain
@@ -1367,6 +1369,7 @@ void tb_nhi_remove(struct tb_nhi *nhi, bool reset)
 	wait_for_completion(&nhi->domain_released);
 	nhi_shutdown(nhi);
 }
+EXPORT_SYMBOL_GPL(tb_nhi_remove);
 
 /*
  * The tunneled pci bridges are siblings of us. Use resume_noirq to reenable
@@ -1389,3 +1392,4 @@ const struct dev_pm_ops tb_nhi_pm_ops = {
 	.runtime_suspend = nhi_runtime_suspend,
 	.runtime_resume = nhi_runtime_resume,
 };
+EXPORT_SYMBOL_GPL(tb_nhi_pm_ops);
