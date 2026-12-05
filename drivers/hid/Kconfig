@@ -112,13 +112,14 @@ config HID_PLUGIN_CORE
 	bool
 
 config HID_HAPTIC
-	tristate "Haptic touchpad support"
+	tristate "Haptic usage page support"
 	select HID_PLUGIN_CORE
 	help
-	Support for touchpads with force sensors and haptic actuators instead of a
-	traditional button.
-	Adds extra parsing and FF device for the hid multitouch driver.
-	It can be used for Elan 2703 haptic touchpad.
+	Support for devices that implement the HID Haptic usage page, for
+	example, touchpads with force sensors and haptic actuators instead of a
+	traditional button, as well as mouses and styli with haptic feedback.
+
+	The plugin adds extra parsing and FF device for the these devices.
 
 	If unsure, say N.
 
