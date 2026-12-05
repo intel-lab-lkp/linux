@@ -427,6 +427,36 @@ static void klp_send_signals(void)
 }
 
 /*
+ * Tasks in the exit window, between exit_tasks_rcu_start() and
+ * exit_tasks_rcu_finish(), are no longer on the task list, so the stack
+ * checks above do not see them.  They may still run code that the cleanup
+ * is about to remove.  Once every other task has switched, start an SRCU
+ * grace period for the window and poll it.  Tasks do not switch back, so
+ * the retries only poll, every 10 ms, without walking the tasks again.
+ * klp_mutex is not held across the wait, a task stuck in the window delays
+ * the transition like any other task that cannot switch, and a forced
+ * transition does not wait for it.
+ *
+ * Return true if the transition must wait; it has then been rescheduled.
+ */
+static unsigned long klp_exit_cookie;
+static bool klp_exit_cookie_valid;
+
+static bool klp_wait_exiting_tasks(void)
+{
+	if (klp_transition_patch->forced)
+		return false;
+	if (!klp_exit_cookie_valid) {
+		klp_exit_cookie = start_poll_synchronize_rcu_tasks_exit();
+		klp_exit_cookie_valid = true;
+	}
+	if (poll_state_synchronize_rcu_tasks_exit(klp_exit_cookie))
+		return false;
+	schedule_delayed_work(&klp_transition_work, msecs_to_jiffies(10));
+	return true;
+}
+
+/*
  * Try to switch all remaining tasks to the target patch state by walking the
  * stacks of sleeping tasks and looking for any to-be-patched or
  * to-be-unpatched functions.  If such functions are found, the task can't be
@@ -442,6 +472,16 @@ void klp_try_complete_transition(void)
 	bool complete = true;
 
 	WARN_ON_ONCE(klp_target_state == KLP_TRANSITION_IDLE);
+
+	/*
+	 * Every task already switched: only the tasks in the exit window are
+	 * left.  Tasks do not switch back, so do not walk them again.
+	 */
+	if (klp_exit_cookie_valid) {
+		if (klp_wait_exiting_tasks())
+			return;
+		goto exiting_done;
+	}
 
 	/*
 	 * Try to switch the tasks to the target patch state by walking their
@@ -478,6 +518,9 @@ void klp_try_complete_transition(void)
 	}
 	cpus_read_unlock();
 
+	if (complete && klp_wait_exiting_tasks())
+		return;
+
 	if (!complete) {
 		if (klp_signals_cnt && !(klp_signals_cnt % SIGNALS_TIMEOUT))
 			klp_send_signals();
@@ -492,6 +535,18 @@ void klp_try_complete_transition(void)
 				      round_jiffies_relative(HZ));
 		return;
 	}
+
+exiting_done:
+	/*
+	 * Tasks that already left the exit window run with preemption disabled
+	 * until they finally stop in TASK_DEAD state, and they may still call
+	 * patched functions such as __schedule().  Make sure that they stopped
+	 * running before the code they may run is removed.
+	 *
+	 * synchronize_rcu() is not enough: __schedule() reports the RCU
+	 * quiescent state before switch_to().
+	 */
+	klp_synchronize_transition();
 
 	/* Done!  Now cleanup the data structures. */
 	klp_resched_disable();
@@ -552,11 +607,51 @@ void klp_start_transition(void)
 }
 
 /*
+ * Wait for the tasks in the exit window to leave it.  Return -EINTR if the
+ * current task gets a fatal signal first.
+ */
+static int klp_wait_exiting_tasks_killable(void)
+{
+	unsigned long cookie = start_poll_synchronize_rcu_tasks_exit();
+
+	while (!poll_state_synchronize_rcu_tasks_exit(cookie)) {
+		if (fatal_signal_pending(current))
+			return -EINTR;
+		schedule_timeout_killable(msecs_to_jiffies(10));
+	}
+	return 0;
+}
+
+/*
+ * Undo klp_init_transition() before any func->transition was set.  Like
+ * klp_complete_transition(), this only resets the tasks on the task list
+ * and the idle tasks.
+ */
+static void klp_undo_init_transition(void)
+{
+	struct task_struct *g, *task;
+	unsigned int cpu;
+
+	read_lock(&tasklist_lock);
+	for_each_process_thread(g, task)
+		task->patch_state = KLP_TRANSITION_IDLE;
+	read_unlock(&tasklist_lock);
+
+	for_each_possible_cpu(cpu) {
+		task = idle_task(cpu);
+		task->patch_state = KLP_TRANSITION_IDLE;
+	}
+
+	klp_target_state = KLP_TRANSITION_IDLE;
+	klp_transition_patch = NULL;
+}
+
+/*
  * Initialize the global target patch state and all tasks to the initial patch
  * state, and initialize all function transition states to true in preparation
  * for patching or unpatching.
  */
-void klp_init_transition(struct klp_patch *patch, int state)
+int klp_init_transition(struct klp_patch *patch, int state)
 {
 	struct task_struct *g, *task;
 	unsigned int cpu;
@@ -598,6 +693,28 @@ void klp_init_transition(struct klp_patch *patch, int state)
 	}
 
 	/*
+	 * Tasks in the exit window were not visited above, so their patch_state
+	 * is stale.  Once func->transition is set, klp_ftrace_handler() would
+	 * warn about them, or run the wrong version of a function for them.
+	 * Wait for them to leave the window.  Tasks that enter it later were on
+	 * the task list above.  The wait can be long, or never end if a task is
+	 * stuck in the window, so the caller can interrupt it with a fatal
+	 * signal.
+	 *
+	 * Tasks that already left the window run with preemption disabled until
+	 * they finally stop, and may still call functions such as __schedule().
+	 * Make sure that they stopped running as well.  synchronize_rcu() is not
+	 * enough: __schedule() reports the RCU quiescent state before
+	 * switch_to().
+	 */
+	if (klp_wait_exiting_tasks_killable()) {
+		klp_undo_init_transition();
+		return -EINTR;
+	}
+	klp_synchronize_transition();
+	klp_exit_cookie_valid = false;
+
+	/*
 	 * Enforce the order of the task->patch_state initializations and the
 	 * func->transition updates to ensure that klp_ftrace_handler() doesn't
 	 * see a func in transition with a task->patch_state of KLP_TRANSITION_IDLE.
@@ -623,6 +740,8 @@ void klp_init_transition(struct klp_patch *patch, int state)
 	klp_for_each_object(patch, obj)
 		klp_for_each_func(obj, func)
 			func->transition = true;
+
+	return 0;
 }
 
 /*
@@ -666,6 +785,7 @@ void klp_reverse_transition(void)
 	 * prepare for the reverse transition.
 	 */
 	klp_transition_patch->enabled = !klp_transition_patch->enabled;
+	klp_exit_cookie_valid = false;
 	klp_target_state = !klp_target_state;
 
 	/*
