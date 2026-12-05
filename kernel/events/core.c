@@ -2806,7 +2806,13 @@ static void perf_event_throttle(struct perf_event *event)
 	if (event->state != PERF_EVENT_STATE_ACTIVE)
 		return;
 
-	event->hw.throttled = 1;
+	/*
+	 * An NMI can throttle the group while a throttle from another context
+	 * is half way through it. Each event is stopped by one of them only.
+	 */
+	if (xchg(&event->hw.throttled, 1))
+		return;
+
 	event->pmu->stop(event, 0);
 	if (event == event->group_leader)
 		perf_log_throttle(event, 0);
