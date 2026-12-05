@@ -26,6 +26,7 @@ int efcport_init(struct efc *efc)
 
 	spin_lock_init(&efc->lock);
 	INIT_LIST_HEAD(&efc->vport_list);
+	spin_lock_init(&efc->vport_lock);
 	efc->hold_frames = false;
 	spin_lock_init(&efc->pend_frames_lock);
 	INIT_LIST_HEAD(&efc->pend_frames);
