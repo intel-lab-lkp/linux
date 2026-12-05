@@ -2397,6 +2397,20 @@ const struct device_type tb_switch_type = {
 	.pm = &tb_switch_pm_ops,
 };
 
+/**
+ * tb_to_switch() - Return a router pointer from a device
+ * @dev: Device to check
+ *
+ * Return: Pointer to &struct tb_switch if @dev is a router, %NULL otherwise.
+ */
+struct tb_switch *tb_to_switch(const struct device *dev)
+{
+	if (tb_is_switch(dev))
+		return container_of(dev, struct tb_switch, dev);
+
+	return NULL;
+}
+
 static int tb_switch_get_generation(struct tb_switch *sw)
 {
 	if (tb_switch_is_usb4(sw))
@@ -3902,6 +3916,25 @@ struct tb_port *tb_switch_find_port(struct tb_switch *sw,
 	}
 
 	return NULL;
+}
+
+static int check_for_device(struct device *dev, void *data)
+{
+	return tb_is_switch(dev);
+}
+
+/**
+ * tb_switch_has_children() - Check if router has any child routers connected
+ * @sw: Router to check
+ *
+ * Return: %true if there is at least one child router connected to @sw.
+ */
+bool tb_switch_has_children(struct tb_switch *sw)
+{
+	int ret;
+
+	ret = device_for_each_child(&sw->dev, NULL, check_for_device);
+	return ret > 0;
 }
 
 /*
