@@ -244,7 +244,7 @@ struct mvebu_a3700_comphy_conf {
 
 static const struct mvebu_a3700_comphy_conf mvebu_a3700_comphy_modes[] = {
 	/* lane 0 */
-	MVEBU_A3700_COMPHY_CONF_GEN(0, PHY_MODE_USB_HOST_SS),
+	MVEBU_A3700_COMPHY_CONF_GEN(0, PHY_MODE_USB_HOST),
 	MVEBU_A3700_COMPHY_CONF_ETH(0, PHY_INTERFACE_MODE_SGMII),
 	MVEBU_A3700_COMPHY_CONF_ETH(0, PHY_INTERFACE_MODE_1000BASEX),
 	MVEBU_A3700_COMPHY_CONF_ETH(0, PHY_INTERFACE_MODE_2500BASEX),
@@ -255,7 +255,7 @@ static const struct mvebu_a3700_comphy_conf mvebu_a3700_comphy_modes[] = {
 	MVEBU_A3700_COMPHY_CONF_ETH(1, PHY_INTERFACE_MODE_2500BASEX),
 	/* lane 2 */
 	MVEBU_A3700_COMPHY_CONF_GEN(2, PHY_MODE_SATA),
-	MVEBU_A3700_COMPHY_CONF_GEN(2, PHY_MODE_USB_HOST_SS),
+	MVEBU_A3700_COMPHY_CONF_GEN(2, PHY_MODE_USB_HOST),
 };
 
 struct mvebu_a3700_comphy_priv {
@@ -488,7 +488,7 @@ mvebu_a3700_comphy_set_phy_selector(struct mvebu_a3700_comphy_lane *lane)
 			goto error;
 		break;
 
-	case PHY_MODE_USB_HOST_SS:
+	case PHY_MODE_USB_HOST:
 		if (lane->id == 2)
 			set = COMPHY_SELECTOR_USB3_PHY_SEL_BIT;
 		else if (lane->id == 0)
@@ -1165,7 +1165,7 @@ static int mvebu_a3700_comphy_power_on(struct phy *phy)
 	}
 
 	switch (lane->mode) {
-	case PHY_MODE_USB_HOST_SS:
+	case PHY_MODE_USB_HOST:
 		dev_dbg(lane->dev, "set lane %d to USB3 host mode\n", lane->id);
 		return mvebu_a3700_comphy_usb3_power_on(lane);
 	case PHY_MODE_SATA:
