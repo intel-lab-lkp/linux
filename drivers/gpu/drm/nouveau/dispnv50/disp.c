@@ -2198,7 +2198,11 @@ nv50_disp_atomic_commit_tail(struct drm_atomic_commit *state)
 	drm_atomic_helper_wait_for_dependencies(state);
 	drm_dp_mst_atomic_wait_for_dependencies(state);
 	drm_atomic_helper_update_legacy_modeset_state(dev, state);
-	drm_atomic_helper_calc_timestamping_constants(state);
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		if (new_crtc_state->enable && new_crtc_state->adjusted_mode.crtc_clock)
+			drm_calc_timestamping_constants(crtc,
+							&new_crtc_state->adjusted_mode);
+	}
 
 	if (atom->lock_core)
 		mutex_lock(&disp->mutex);
@@ -2301,10 +2305,11 @@ nv50_disp_atomic_commit_tail(struct drm_atomic_commit *state)
 
 		if (new_crtc_state->active) {
 			if (!old_crtc_state->active) {
-				drm_crtc_vblank_on(crtc);
+				if (new_crtc_state->adjusted_mode.crtc_clock)
+					drm_crtc_vblank_on(crtc);
 				pm_runtime_get_noresume(dev->dev);
 			}
-			if (new_crtc_state->event)
+			if (new_crtc_state->event && new_crtc_state->adjusted_mode.crtc_clock)
 				drm_crtc_vblank_get(crtc);
 		}
 	}
@@ -2399,14 +2404,14 @@ nv50_disp_atomic_commit_tail(struct drm_atomic_commit *state)
 		if (new_crtc_state->event) {
 			unsigned long flags;
 			/* Get correct count/ts if racing with vblank irq */
-			if (new_crtc_state->active)
+			if (new_crtc_state->active && new_crtc_state->adjusted_mode.crtc_clock)
 				drm_crtc_accurate_vblank_count(crtc);
 			spin_lock_irqsave(&crtc->dev->event_lock, flags);
 			drm_crtc_send_vblank_event(crtc, new_crtc_state->event);
 			spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 
 			new_crtc_state->event = NULL;
-			if (new_crtc_state->active)
+			if (new_crtc_state->active && new_crtc_state->adjusted_mode.crtc_clock)
 				drm_crtc_vblank_put(crtc);
 		}
 	}
