@@ -1460,6 +1460,7 @@ __lpfc_nvmet_clean_io_for_cpu(struct lpfc_hba *phba,
 
 		lpfc_sli_release_iocbq(phba, ctx_buf->iocbq);
 		kfree(ctx_buf->context);
+		kfree(ctx_buf);
 	}
 	spin_unlock_irqrestore(&infop->nvmet_ctx_list_lock, flags);
 }
@@ -1652,8 +1653,10 @@ lpfc_nvmet_create_targetport(struct lpfc_hba *phba)
 		return 0;
 
 	error = lpfc_nvmet_setup_io_context(phba);
-	if (error)
+	if (error) {
+		lpfc_nvmet_cleanup_io_context(phba);
 		return error;
+	}
 
 	memset(&pinfo, 0, sizeof(struct nvmet_fc_port_info));
 	pinfo.node_name = wwn_to_u64(vport->fc_nodename.u.wwn);
