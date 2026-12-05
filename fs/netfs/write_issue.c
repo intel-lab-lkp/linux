@@ -505,7 +505,7 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 			iter_off = stream->submit_off;
 		}
 
-		atomic64_set(&wreq->issued_to, fpos + stream->submit_off);
+		atomic64_set_release(&wreq->issued_to, fpos + stream->submit_off);
 		stream->submit_extendable_to = fsize - stream->submit_off;
 		part = netfs_advance_write(wreq, stream, fpos + stream->submit_off,
 					   stream->submit_len, to_eof);
@@ -520,7 +520,7 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 
 	if (fsize > iter_off)
 		rolling_buffer_advance(&wreq->buffer, fsize - iter_off);
-	atomic64_set(&wreq->issued_to, fpos + fsize);
+	atomic64_set_release(&wreq->issued_to, fpos + fsize);
 
 	if (!debug)
 		kdebug("R=%x: No submit", wreq->debug_id);
@@ -721,7 +721,7 @@ static int netfs_write_folio_single(struct netfs_io_request *wreq,
 			iter_off = stream->submit_off;
 		}
 
-		atomic64_set(&wreq->issued_to, fpos + stream->submit_off);
+		atomic64_set_release(&wreq->issued_to, fpos + stream->submit_off);
 		stream->submit_extendable_to = fsize - stream->submit_off;
 		part = netfs_advance_write(wreq, stream, fpos + stream->submit_off,
 					   stream->submit_len, to_eof);
@@ -737,7 +737,7 @@ static int netfs_write_folio_single(struct netfs_io_request *wreq,
 	wreq->buffer.iter.iov_offset = 0;
 	if (fsize > iter_off)
 		rolling_buffer_advance(&wreq->buffer, fsize - iter_off);
-	atomic64_set(&wreq->issued_to, fpos + fsize);
+	atomic64_set_release(&wreq->issued_to, fpos + fsize);
 
 	if (!no_debug)
 		kdebug("R=%x: No submit", wreq->debug_id);
