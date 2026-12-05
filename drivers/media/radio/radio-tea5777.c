@@ -257,8 +257,7 @@ static int vidioc_querycap(struct file *file, void  *priv,
 	struct radio_tea5777 *tea = video_drvdata(file);
 
 	strscpy(v->driver, tea->v4l2_dev->name, sizeof(v->driver));
-	strscpy(v->card, tea->card, sizeof(v->card));
-	strlcat(v->card, " TEA5777", sizeof(v->card));
+	scnprintf(v->card, sizeof(v->card), "%s TEA5777", tea->card);
 	strscpy(v->bus_info, tea->bus_info, sizeof(v->bus_info));
 	return 0;
 }
