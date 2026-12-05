@@ -1357,8 +1357,11 @@ int solo_enc_v4l2_init(struct solo_dev *solo_dev, unsigned nr)
 	if (i != solo_dev->nr_chans) {
 		int ret = PTR_ERR(solo_dev->v4l2_enc[i]);
 
-		while (i--)
+		solo_dev->v4l2_enc[i] = NULL;
+		while (i--) {
 			solo_enc_free(solo_dev->v4l2_enc[i]);
+			solo_dev->v4l2_enc[i] = NULL;
+		}
 		dma_free_coherent(&solo_dev->pdev->dev, solo_dev->vh_size,
 				  solo_dev->vh_buf, solo_dev->vh_dma);
 		solo_dev->vh_buf = NULL;
