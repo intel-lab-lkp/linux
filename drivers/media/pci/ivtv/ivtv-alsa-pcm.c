@@ -95,6 +95,16 @@ static void ivtv_alsa_announce_pcm_data(struct snd_ivtv_card *itvsc,
 	}
 
 	oldptr = itvsc->hwptr_done_capture;
+	/*
+	 * The copy below wraps at most once. A second hw_params with a
+	 * smaller buffer can also leave the position outside the buffer
+	 * until prepare resets it.
+	 */
+	if (length > runtime->buffer_size || oldptr >= runtime->buffer_size) {
+		dprintk("data does not fit in the buffer - ignoring\n");
+		return;
+	}
+
 	if (oldptr + length >= runtime->buffer_size) {
 		unsigned int cnt =
 			runtime->buffer_size - oldptr;
@@ -168,6 +178,9 @@ static int snd_ivtv_pcm_capture_open(struct snd_pcm_substream *substream)
 
 	runtime->hw = snd_ivtv_hw_capture;
 	snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+	/* The copy wraps at most once, so require two stream buffers */
+	snd_pcm_hw_constraint_minmax(runtime, SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
+				     2 * s->buf_size, UINT_MAX);
 	itvsc->capture_pcm_substream = substream;
 	runtime->private_data = itv;
 
