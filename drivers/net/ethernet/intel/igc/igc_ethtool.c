@@ -71,6 +71,16 @@ static const struct igc_stats igc_gstrings_stats[] = {
 	IGC_STAT("qbv_config_change_errors", qbv_config_change_errors),
 };
 
+static const struct ethtool_rmon_hist_range igc_rmon_ranges[] = {
+	{    0,   64 },
+	{   65,  127 },
+	{  128,  255 },
+	{  256,  511 },
+	{  512, 1023 },
+	{ 1024, 1522 },
+	{}
+};
+
 #define IGC_NETDEV_STAT(_net_stat) { \
 	.stat_string = __stringify(_net_stat), \
 	.sizeof_stat = sizeof_field(struct rtnl_link_stats64, _net_stat), \
@@ -1920,6 +1930,92 @@ static void igc_ethtool_get_mm_stats(struct net_device *dev,
 	stats->MACMergeFragCountTx = rd32(IGC_PRMEVNTTCNT);
 }
 
+/**
+ * igc_ethtool_get_rmon_stats - report RMON (RFC 2819) statistics
+ * @netdev: network interface device structure
+ * @rmon_stats: ethtool structure to fill with the RMON statistics
+ * @ranges: returns the frame size ranges used by the histogram buckets
+ *
+ * Refresh the adapter statistics and report the undersize and oversize
+ * frame counters through the standard ethtool RMON statistics group,
+ * so they can be read with `ethtool -S <ifname> --groups rmon`.
+ *
+ * @ranges points to igc_rmon_ranges, a static table terminated by an empty
+ * entry. Each bucket describes a frame length range, and the matching
+ * hist[] and hist_tx[] entries hold the Rx and Tx frame counts for it.
+ *
+ * Fields that are not set here are left untouched, so they stay
+ * ETHTOOL_STAT_NOT_SET and are not exposed to user space.
+ */
+static void igc_ethtool_get_rmon_stats(struct net_device *netdev,
+				       struct ethtool_rmon_stats
+				       *rmon_stats,
+				       const struct ethtool_rmon_hist_range
+				       **ranges)
+{
+	struct igc_adapter *adapter = netdev_priv(netdev);
+
+	if (rmon_stats->src != ETHTOOL_MAC_STATS_SRC_AGGREGATE)
+		return;
+
+	spin_lock(&adapter->stats64_lock);
+
+	igc_update_stats(adapter);
+
+	rmon_stats->undersize_pkts = adapter->stats.ruc;
+	rmon_stats->oversize_pkts = adapter->stats.roc;
+	rmon_stats->fragments = adapter->stats.rfc;
+	rmon_stats->jabbers = adapter->stats.rjc;
+
+	rmon_stats->hist[0] = adapter->stats.prc64;
+	rmon_stats->hist[1] = adapter->stats.prc127;
+	rmon_stats->hist[2] = adapter->stats.prc255;
+	rmon_stats->hist[3] = adapter->stats.prc511;
+	rmon_stats->hist[4] = adapter->stats.prc1023;
+	rmon_stats->hist[5] = adapter->stats.prc1522;
+
+	rmon_stats->hist_tx[0] = adapter->stats.ptc64;
+	rmon_stats->hist_tx[1] = adapter->stats.ptc127;
+	rmon_stats->hist_tx[2] = adapter->stats.ptc255;
+	rmon_stats->hist_tx[3] = adapter->stats.ptc511;
+	rmon_stats->hist_tx[4] = adapter->stats.ptc1023;
+	rmon_stats->hist_tx[5] = adapter->stats.ptc1522;
+
+	spin_unlock(&adapter->stats64_lock);
+
+	*ranges = igc_rmon_ranges;
+}
+
+/**
+ * igc_ethtool_get_eth_phy_stats - report IEEE 802.3 PHY statistics
+ * @netdev: network interface device structure
+ * @phy_stats: ethtool structure to fill with the PHY statistics
+ *
+ * Refresh the adapter statistics and report the Symbol Error Count
+ * register through the standard ethtool PHY statistics group, so it can be
+ * read with `ethtool -S <ifname> --groups eth-phy`.
+ *
+ * Only SymbolErrorDuringCarrier is reported. Other fields are left
+ * untouched, so they stay ETHTOOL_STAT_NOT_SET and are not exposed to
+ * user space.
+ */
+static void igc_ethtool_get_eth_phy_stats(struct net_device *netdev,
+					  struct ethtool_eth_phy_stats
+					  *phy_stats)
+{
+	struct igc_adapter *adapter = netdev_priv(netdev);
+
+	if (phy_stats->src != ETHTOOL_MAC_STATS_SRC_AGGREGATE)
+		return;
+
+	spin_lock(&adapter->stats64_lock);
+
+	igc_update_stats(adapter);
+	phy_stats->SymbolErrorDuringCarrier = adapter->stats.symerrs;
+
+	spin_unlock(&adapter->stats64_lock);
+}
+
 static int igc_ethtool_get_link_ksettings(struct net_device *netdev,
 					  struct ethtool_link_ksettings *cmd)
 {
@@ -2303,6 +2399,8 @@ static const struct ethtool_ops igc_ethtool_ops = {
 	.get_mm			= igc_ethtool_get_mm,
 	.get_mm_stats		= igc_ethtool_get_mm_stats,
 	.set_mm			= igc_ethtool_set_mm,
+	.get_eth_phy_stats	= igc_ethtool_get_eth_phy_stats,
+	.get_rmon_stats		= igc_ethtool_get_rmon_stats,
 };
 
 void igc_ethtool_set_ops(struct net_device *netdev)
