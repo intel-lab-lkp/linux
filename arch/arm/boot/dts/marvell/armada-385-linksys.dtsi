@@ -98,7 +98,8 @@
 
 &eth0 {
 	status = "okay";
-	phy-mode = "rgmii-id";
+	/* RGMII delays are added by switch port 6 */
+	phy-mode = "rgmii";
 	buffer-manager = <&bm>;
 	bm,pool-long = <0>;
 	bm,pool-short = <1>;
