@@ -93,7 +93,8 @@ void stk1160_buffer_done(struct stk1160 *dev)
 	buf->vb.field = V4L2_FIELD_INTERLACED;
 	buf->vb.vb2_buf.timestamp = ktime_get_ns();
 
-	vb2_set_plane_payload(&buf->vb.vb2_buf, 0, buf->bytesused);
+	vb2_set_plane_payload(&buf->vb.vb2_buf, 0,
+			      min(buf->bytesused, buf->length));
 	vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 
 	dev->isoc_ctl.buf = NULL;
