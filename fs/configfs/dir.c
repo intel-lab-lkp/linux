@@ -1223,73 +1223,70 @@ void configfs_undepend_item(struct config_item *target)
 EXPORT_SYMBOL(configfs_undepend_item);
 
 /*
- * caller_subsys is a caller's subsystem not target's. This is used to
- * determine if we should lock root and check subsys or not. When we are
- * in the same subsystem as our target there is no need to do locking as
- * we know that subsys is valid and is not unregistered during this function
- * as we are called from callback of one of his children and VFS holds a lock
- * on some inode. Otherwise we have to lock our root to  ensure that target's
- * subsystem it is not unregistered during this function.
+ * caller_subsys is a caller's subsystem, not target's. Since this helper is
+ * meant for configfs callbacks of caller_subsys, the VFS already holds an
+ * inode lock (and possibly caller_subsys->su_mutex), keeping configfs pinned
+ * and preventing caller_subsys from being unregistered.
+ *
+ * Do not acquire the configfs root inode lock here: taking it under
+ * caller_subsys->su_mutex or a child directory's inode lock inverts the
+ * VFS/configfs lock hierarchy (inode_lock -> su_mutex). Also avoid chasing
+ * target->ci_group, which is only serialized by target's su_mutex and may be
+ * NULL while target is being attached or detached in another subsystem.
+ *
+ * Instead, hold configfs_dirent_lock across the subsystem lookup, tree scan
+ * and s_dependent_count update; configfs_dirent_lock serializes against
+ * subsystem registration/unregistration (CONFIGFS_USET_CREATING /
+ * CONFIGFS_USET_DROPPING) as well as mkdir() and rmdir().
  */
 int configfs_depend_item_unlocked(struct configfs_subsystem *caller_subsys,
 				  struct config_item *target)
 {
-	struct configfs_subsystem *target_subsys;
-	struct config_group *root, *parent;
-	struct configfs_dirent *subsys_sd;
+	struct configfs_dirent *root_sd, *caller_sd, *subsys_sd, *p;
+	struct dentry *subsys_dentry;
 	int ret = -ENOENT;
 
 	/* Disallow this function for configfs root */
 	if (configfs_is_root(target))
 		return -EINVAL;
 
-	parent = target->ci_group;
-	/*
-	 * This may happen when someone is trying to depend root
-	 * directory of some subsystem
-	 */
-	if (configfs_is_root(&parent->cg_item)) {
-		target_subsys = to_configfs_subsystem(to_config_group(target));
-		root = parent;
-	} else {
-		target_subsys = parent->cg_subsys;
-		/* Find a cofnigfs root as we may need it for locking */
-		for (root = parent; !configfs_is_root(&root->cg_item);
-		     root = root->cg_item.ci_group)
-			;
+	if (WARN_ON_ONCE(!caller_subsys))
+		return -EINVAL;
+
+	subsys_dentry = caller_subsys->su_group.cg_item.ci_dentry;
+	if (WARN_ON_ONCE(!subsys_dentry))
+		return -EINVAL;
+
+	caller_sd = subsys_dentry->d_fsdata;
+	root_sd = subsys_dentry->d_parent->d_fsdata;
+
+	spin_lock(&configfs_dirent_lock);
+
+	if (!(caller_sd->s_type & (CONFIGFS_USET_DROPPING |
+				   CONFIGFS_USET_CREATING)))
+		ret = configfs_depend_prep(caller_sd, target);
+
+	if (ret) {
+		list_for_each_entry(subsys_sd, &root_sd->s_children,
+				    s_sibling) {
+			if (subsys_sd == caller_sd)
+				continue;
+			if ((subsys_sd->s_type & CONFIGFS_DIR) &&
+			    !(subsys_sd->s_type & (CONFIGFS_USET_DROPPING |
+						   CONFIGFS_USET_CREATING))) {
+				ret = configfs_depend_prep(subsys_sd, target);
+				if (!ret)
+					break;
+			}
+		}
 	}
 
-	if (target_subsys != caller_subsys) {
-		/*
-		 * We are in other configfs subsystem, so we have to do
-		 * additional locking to prevent other subsystem from being
-		 * unregistered
-		 */
-		inode_lock(d_inode(root->cg_item.ci_dentry));
-
-		/*
-		 * As we are trying to depend item from other subsystem
-		 * we have to check if this subsystem is still registered
-		 */
-		subsys_sd = configfs_find_subsys_dentry(
-				root->cg_item.ci_dentry->d_fsdata,
-				&target_subsys->su_group.cg_item);
-		if (!subsys_sd)
-			goto out_root_unlock;
-	} else {
-		subsys_sd = target_subsys->su_group.cg_item.ci_dentry->d_fsdata;
+	if (!ret) {
+		p = target->ci_dentry->d_fsdata;
+		p->s_dependent_count += 1;
 	}
 
-	/* Now we can execute core of depend item */
-	ret = configfs_do_depend_item(subsys_sd, target);
-
-	if (target_subsys != caller_subsys)
-out_root_unlock:
-		/*
-		 * We were called from subsystem other than our target so we
-		 * took some locks so now it's time to release them
-		 */
-		inode_unlock(d_inode(root->cg_item.ci_dentry));
+	spin_unlock(&configfs_dirent_lock);
 
 	return ret;
 }
