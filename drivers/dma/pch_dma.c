@@ -369,6 +369,9 @@ static void pdc_handle_error(struct pch_dma_chan *pd_chan)
 {
 	struct pch_dma_desc *bad_desc;
 
+	if (list_empty(&pd_chan->active_list))
+		return;
+
 	bad_desc = pdc_first_active(pd_chan);
 	list_del(&bad_desc->desc_node);
 
