@@ -2686,6 +2686,9 @@ mmu_ctx_fini:
 	mutex_destroy(&ctx->mem_hash_lock);
 	hl_mmu_ctx_fini(ctx);
 free_va_range:
+	if (ctx->va_range[HL_VA_RANGE_TYPE_HOST_HUGE] ==
+	    ctx->va_range[HL_VA_RANGE_TYPE_HOST])
+		ctx->va_range[HL_VA_RANGE_TYPE_HOST_HUGE] = NULL;
 	for (i = 0 ; i < HL_VA_RANGE_TYPE_MAX ; i++)
 		kfree(ctx->va_range[i]);
 
