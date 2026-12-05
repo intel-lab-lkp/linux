@@ -9,7 +9,6 @@ TEST_GEN_FILES := mmap_default mmap_bottomup
 
 TEST_PROGS := run_mmap.sh
 
-include ../../lib.mk
+LOCAL_HDRS += mmap_test.h
 
-$(OUTPUT)/mm: mmap_default.c mmap_bottomup.c mmap_tests.h
-	$(CC) -o $@ $(CFLAGS) $(LDFLAGS) $^
+include ../../lib.mk
