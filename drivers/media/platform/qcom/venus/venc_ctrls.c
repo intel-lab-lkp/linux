@@ -40,7 +40,13 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 
 	b = p = half;
 
-	for (; b <= gop_size - 1; b++, p--) {
+	/*
+	 * p starts at half and decreases by one each iteration.  For small GOP
+	 * sizes it reaches 0 while b <= gop_size - 1, and the modulo below would
+	 * then be b % 0.  Stop the loop before that; a layout that needs p == 0
+	 * cannot be satisfied anyway and is rejected below.
+	 */
+	for (; b <= gop_size - 1 && p; b++, p--) {
 		if (b % p)
 			continue;
 
