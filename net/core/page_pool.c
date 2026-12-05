@@ -33,6 +33,7 @@
 #include "page_pool_priv.h"
 
 DEFINE_STATIC_KEY_FALSE(page_pool_mem_providers);
+static DEFINE_STATIC_KEY_FALSE(page_pool_dma_early_unmap);
 
 #define DEFER_TIME (msecs_to_jiffies(1000))
 #define DEFER_WARN_INTERVAL (60 * HZ)
@@ -330,6 +331,9 @@ static void page_pool_uninit(struct page_pool *pool)
 		pool->mp_ops->destroy(pool);
 		static_branch_dec(&page_pool_mem_providers);
 	}
+
+	if (pool->dma_unmap)
+		static_branch_dec(&page_pool_dma_early_unmap);
 }
 
 /**
@@ -571,6 +575,10 @@ static bool page_pool_dma_map(struct page_pool *pool, netmem_ref netmem, gfp_t g
 
 	page_pool_dma_sync_for_device(pool, netmem, pool->p.max_len);
 
+	if (static_branch_unlikely(&page_pool_dma_early_unmap) &&
+	    pool->dma_unmap)
+		WRITE_ONCE(pool->dma_map_cnt, pool->dma_map_cnt + 1);
+
 	return true;
 
 unset_failed:
@@ -697,18 +705,13 @@ struct page *page_pool_alloc_pages(struct page_pool *pool, gfp_t gfp)
 }
 EXPORT_SYMBOL(page_pool_alloc_pages);
 
-/* Calculate distance between two u32 values, valid if distance is below 2^(31)
- *  https://en.wikipedia.org/wiki/Serial_number_arithmetic#General_Solution
- */
-#define _distance(a, b)	(s32)((a) - (b))
-
 s32 page_pool_inflight(const struct page_pool *pool, bool strict)
 {
 	u32 release_cnt = atomic_read(&pool->pages_state_release_cnt);
 	u32 hold_cnt = READ_ONCE(pool->pages_state_hold_cnt);
 	s32 inflight;
 
-	inflight = _distance(hold_cnt, release_cnt);
+	inflight = page_pool_distance(hold_cnt, release_cnt);
 
 	if (strict) {
 		trace_page_pool_release(pool, inflight, hold_cnt, release_cnt);
@@ -752,7 +755,23 @@ static __always_inline void __page_pool_release_netmem_dma(struct page_pool *poo
 	if (!pool->dma_map)
 		return;
 
-	__page_pool_unmap_netmem_dma(pool, netmem);
+	if (static_branch_unlikely(&page_pool_dma_early_unmap) &&
+	    pool->dma_unmap) {
+		/* Pair with page_pool_dma_unmap_netmem() / releasing CPU
+		 * before reading pp_magic in netmem_get_dma_index().
+		 */
+		smp_acquire__after_ctrl_dep();
+
+		if (PP_DMA_INDEX_BITS && !netmem_get_dma_index(netmem))
+			return;
+
+		__page_pool_unmap_netmem_dma(pool, netmem);
+
+		atomic_inc(&pool->dma_unmap_cnt);
+	} else {
+		__page_pool_unmap_netmem_dma(pool, netmem);
+	}
+
 	page_pool_set_dma_addr_netmem(netmem, 0);
 	if (likely(PP_DMA_INDEX_BITS))
 		netmem_set_dma_index(netmem, 0);
@@ -823,11 +842,28 @@ static bool page_pool_recycle_in_cache(netmem_ref netmem,
 	return true;
 }
 
-static bool __page_pool_page_can_be_recycled(netmem_ref netmem)
+static bool page_pool_netmem_is_dma_mapped(struct page_pool *pool,
+					   netmem_ref netmem)
+{
+	if (!static_branch_unlikely(&page_pool_dma_early_unmap) ||
+	    !pool->dma_unmap)
+		return true;
+
+	/* Pair with page_pool_dma_unmap_netmem() / releasing CPU
+	 * before reading pp_magic in netmem_get_dma_index().
+	 */
+	smp_acquire__after_ctrl_dep();
+
+	return netmem_get_dma_index(netmem) != 0;
+}
+
+static bool __page_pool_page_can_be_recycled(struct page_pool *pool,
+					     netmem_ref netmem)
 {
 	return netmem_is_net_iov(netmem) ||
 	       (page_ref_count(netmem_to_page(netmem)) == 1 &&
-		!page_is_pfmemalloc(netmem_to_page(netmem)));
+		!page_is_pfmemalloc(netmem_to_page(netmem)) &&
+		page_pool_netmem_is_dma_mapped(pool, netmem));
 }
 
 /* If the page refcnt == 1, this will try to recycle the page.
@@ -851,7 +887,7 @@ __page_pool_put_page(struct page_pool *pool, netmem_ref netmem,
 	 * page is NOT reusable when allocated when system is under
 	 * some pressure. (page_is_pfmemalloc)
 	 */
-	if (likely(__page_pool_page_can_be_recycled(netmem))) {
+	if (likely(__page_pool_page_can_be_recycled(pool, netmem))) {
 		/* Read barrier done in page_ref_count / READ_ONCE */
 
 		page_pool_dma_sync_for_device(pool, netmem, dma_sync_size);
@@ -1041,7 +1077,7 @@ static netmem_ref page_pool_drain_frag(struct page_pool *pool,
 	if (likely(page_pool_unref_netmem(netmem, drain_count)))
 		return 0;
 
-	if (__page_pool_page_can_be_recycled(netmem)) {
+	if (__page_pool_page_can_be_recycled(pool, netmem)) {
 		page_pool_dma_sync_for_device(pool, netmem, -1);
 		return netmem;
 	}
@@ -1062,6 +1098,55 @@ static void page_pool_free_frag(struct page_pool *pool)
 
 	page_pool_return_netmem(pool, netmem);
 }
+
+/**
+ * page_pool_enable_dma_unmap() - enable early DMA unmapping for a pool
+ * @pool: page pool that may call page_pool_dma_unmap_netmem()
+ *
+ * Must be called on a DMA-coherent pool before allocating pages or starting
+ * NAPI polling.
+ */
+void page_pool_enable_dma_unmap(struct page_pool *pool)
+{
+	if (unlikely(!PP_DMA_INDEX_BITS || !pool->dma_map || pool->mp_ops ||
+		     dma_dev_need_sync(pool->p.dev) ||
+		     READ_ONCE(pool->pages_state_hold_cnt)))
+		return;
+
+	if (pool->dma_unmap)
+		return;
+
+	pool->dma_unmap = true;
+	static_branch_inc(&page_pool_dma_early_unmap);
+}
+EXPORT_SYMBOL(page_pool_enable_dma_unmap);
+
+/**
+ * page_pool_dma_unmap_netmem() - unmap a DMA-mapped netmem early
+ * @pool: page pool owning @netmem
+ * @netmem: network memory reference to unmap
+ *
+ * Unmaps @netmem with %DMA_ATTR_SKIP_CPU_SYNC and clears the stored DMA
+ * address to 0 before it is returned to @pool so long-lived skb queues do
+ * not pin IOMMU IOVAs.  If @netmem is still attached as @pool->frag_page,
+ * clears @pool->frag_page so remaining space is not handed out unmapped.
+ * No-op if dma_dev_need_sync() is true.  Caller must have enabled early
+ * unmapping via page_pool_enable_dma_unmap(), ensure no hardware DMA remains
+ * pending on @netmem (including other fragments of the same page), hold a
+ * reference on @netmem, and run in NAPI/control context.
+ */
+void page_pool_dma_unmap_netmem(struct page_pool *pool, netmem_ref netmem)
+{
+	if (unlikely(!pool->dma_unmap || dma_dev_need_sync(pool->p.dev) ||
+		     netmem_is_net_iov(netmem)))
+		return;
+
+	__page_pool_release_netmem_dma(pool, netmem);
+
+	if (unlikely(pool->frag_page == netmem))
+		page_pool_free_frag(pool);
+}
+EXPORT_SYMBOL(page_pool_dma_unmap_netmem);
 
 netmem_ref page_pool_alloc_frag_netmem(struct page_pool *pool,
 				       unsigned int *offset, unsigned int size,

@@ -188,6 +188,7 @@ struct page_pool {
 #ifdef CONFIG_PAGE_POOL_STATS
 	bool system:1;			/* This is a global percpu pool */
 #endif
+	bool dma_unmap:1;		/* Early DMA unmapping enabled */
 
 	__cacheline_group_begin_aligned(frag, PAGE_POOL_FRAG_GROUP_ALIGN);
 	long frag_users;
@@ -220,6 +221,7 @@ struct page_pool {
 	 * on a single CPU (see napi_schedule).
 	 */
 	struct pp_alloc_cache alloc ____cacheline_aligned_in_smp;
+	u32 dma_map_cnt;
 
 	/* Data structure for storing recycled pages.
 	 *
@@ -261,6 +263,9 @@ struct page_pool {
 		ktime_t detach_time;
 		u32 id;
 	} user;
+
+	/* Separated from pages_state_release_cnt by slow/user fields */
+	atomic_t dma_unmap_cnt;
 };
 
 struct page *page_pool_alloc_pages(struct page_pool *pool, gfp_t gfp);
@@ -284,6 +289,8 @@ void page_pool_destroy(struct page_pool *pool);
 void page_pool_use_xdp_mem(struct page_pool *pool, void (*disconnect)(void *),
 			   const struct xdp_mem_info *mem);
 void page_pool_put_netmem_bulk(netmem_ref *data, u32 count);
+void page_pool_enable_dma_unmap(struct page_pool *pool);
+void page_pool_dma_unmap_netmem(struct page_pool *pool, netmem_ref netmem);
 #else
 static inline void page_pool_destroy(struct page_pool *pool)
 {
@@ -296,6 +303,15 @@ static inline void page_pool_use_xdp_mem(struct page_pool *pool,
 }
 
 static inline void page_pool_put_netmem_bulk(netmem_ref *data, u32 count)
+{
+}
+
+static inline void page_pool_enable_dma_unmap(struct page_pool *pool)
+{
+}
+
+static inline void page_pool_dma_unmap_netmem(struct page_pool *pool,
+					      netmem_ref netmem)
 {
 }
 #endif

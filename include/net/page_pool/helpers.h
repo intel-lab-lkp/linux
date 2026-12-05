@@ -505,6 +505,32 @@ static inline void page_pool_nid_changed(struct page_pool *pool, int new_nid)
 		page_pool_update_nid(pool, new_nid);
 }
 
+/* Calculate distance between two u32 values, valid if distance is below 2^(31)
+ *  https://en.wikipedia.org/wiki/Serial_number_arithmetic#General_Solution
+ */
+static inline s32 page_pool_distance(u32 hold, u32 release)
+{
+	return (s32)(hold - release);
+}
+
+/**
+ * page_pool_dma_mapped_pages() - get approximate number of DMA-mapped pages
+ * @pool: queried page pool
+ *
+ * Counts pages that remain DMA-mapped by @pool, excluding pages already
+ * unmapped early via page_pool_dma_unmap_netmem().  Requires
+ * page_pool_enable_dma_unmap() to be enabled on @pool.
+ *
+ * Return: approximate number of DMA-mapped pages held by @pool.
+ */
+static inline u32 page_pool_dma_mapped_pages(const struct page_pool *pool)
+{
+	u32 unmap_cnt = atomic_read(&pool->dma_unmap_cnt);
+	u32 map_cnt = READ_ONCE(pool->dma_map_cnt);
+
+	return max_t(s32, 0, page_pool_distance(map_cnt, unmap_cnt));
+}
+
 /**
  * page_pool_is_unreadable() - will allocated buffers be unreadable for the CPU
  * @pool: queried page pool
