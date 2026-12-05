@@ -3821,10 +3821,19 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 {
 	struct perf_sample_data data;
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
+	DECLARE_BITMAP(active, X86_PMC_IDX_MAX);
 	int bit;
 	int handled = 0;
 
 	inc_perf_irq_stat();
+
+	/*
+	 * perf_event_overflow() can throttle and thereby stop the whole group,
+	 * from the PEBS drain as well as from the loop below. Remember which
+	 * counters are active now, so that a pending overflow of a sibling
+	 * stopped that way is still handled.
+	 */
+	bitmap_copy(active, cpuc->active_mask, X86_PMC_IDX_MAX);
 
 	/*
 	 * Ignore a range of extra bits in status that do not indicate
@@ -3936,7 +3945,7 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 
 		handled++;
 
-		if (!test_bit(bit, cpuc->active_mask))
+		if (!test_bit(bit, active))
 			continue;
 		/* Event may have already been cleared: */
 		if (!event)
