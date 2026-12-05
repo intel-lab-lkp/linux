@@ -24,10 +24,12 @@ static int devfreq_userspace_func(struct devfreq *df, unsigned long *freq)
 {
 	struct userspace_data *data = df->governor_data;
 
-	if (data->valid)
+	if (data->valid) {
 		*freq = data->user_frequency;
-	else
-		*freq = df->previous_freq; /* No user freq specified yet */
+	} else {
+		/* No user freq specified yet: keep the one from before suspend */
+		*freq = df->resume_freq ?: df->previous_freq;
+	}
 
 	return 0;
 }
