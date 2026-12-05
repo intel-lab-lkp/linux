@@ -8,6 +8,9 @@ Description:
 
 		Reading this file returns the current enable status of the FN lock functionality.
 
+		The file can be polled for changes, including those made with the
+		Fn lock key.
+
 What:		/sys/bus/platform/devices/INOU0000:XX/super_key_enable
 Date:		November 2025
 KernelVersion:	6.19
@@ -17,6 +20,9 @@ Description:
 		keyboard by writing "1"/"0" into this file.
 
 		Reading this file returns the current enable status of the super key.
+
+		The file can be polled for changes, including those made with the
+		super key lock key.
 
 What:		/sys/bus/platform/devices/INOU0000:XX/touchpad_toggle_enable
 Date:		November 2025

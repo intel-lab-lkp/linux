@@ -762,6 +762,9 @@ static ssize_t fn_lock_store(struct device *dev, const struct device_attribute *
 	if (ret < 0)
 		return ret;
 
+	/* Unlike Fn+Esc, this does not cause the EC to send an event */
+	sysfs_notify(&dev->kobj, NULL, "fn_lock");
+
 	return count;
 }
 
@@ -2329,6 +2332,15 @@ static int uniwill_notifier_call(struct notifier_block *nb, unsigned long action
 			return NOTIFY_DONE;
 
 		sysfs_notify(&data->dev->kobj, NULL, "fn_lock");
+
+		return NOTIFY_OK;
+	case UNIWILL_OSD_SUPER_KEY_DISABLE:
+	case UNIWILL_OSD_SUPER_KEY_ENABLE:
+	case UNIWILL_OSD_SUPER_KEY_STATE_CHANGED:
+		if (!uniwill_device_supports(data, UNIWILL_FEATURE_SUPER_KEY))
+			return NOTIFY_DONE;
+
+		sysfs_notify(&data->dev->kobj, NULL, "super_key_enable");
 
 		return NOTIFY_OK;
 	case UNIWILL_OSD_KB_LED_LEVEL0:
