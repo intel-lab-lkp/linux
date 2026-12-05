@@ -513,6 +513,7 @@ void tb_service_properties_changed(struct tb_service *svc);
  * @iommu_dma_protection: An IOMMU will isolate external-facing ports.
  * @interrupt_work: Work scheduled to handle ring interrupt when no
  *		    MSI-X is used.
+ * @irq: Interrupt number of NHI when MSI-X is not used.
  * @hop_count: Number of rings (end point hops) supported by NHI.
  * @quirks: NHI specific quirks if any
  * @domain_released: Completed when domain has been fully released
@@ -533,6 +534,7 @@ struct tb_nhi {
 	bool going_away;
 	bool iommu_dma_protection;
 	struct work_struct interrupt_work;
+	int irq;
 	u32 hop_count;
 	unsigned long quirks;
 	struct completion domain_released;

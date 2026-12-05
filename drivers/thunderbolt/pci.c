@@ -185,11 +185,11 @@ static bool nhi_pci_add_links(struct tb_nhi *nhi)
 	return ret;
 }
 
-static int nhi_pci_init_msi(struct tb_nhi *nhi)
+static int nhi_pci_init_msi(struct tb_nhi_pci *nhi_pci)
 {
-	struct tb_nhi_pci *nhi_pci = nhi_to_pci(nhi);
+	struct tb_nhi *nhi = &nhi_pci->nhi;
 	struct pci_dev *pdev = to_pci_dev(nhi->dev);
-	int res, irq, nvec;
+	int irq, nvec;
 
 	ida_init(&nhi_pci->msix_ida);
 
@@ -206,19 +206,19 @@ static int nhi_pci_init_msi(struct tb_nhi *nhi)
 		if (nvec < 0)
 			return nvec;
 
-		INIT_WORK(&nhi->interrupt_work, nhi_interrupt_work);
-
 		irq = pci_irq_vector(pdev, 0);
 		if (irq < 0)
 			return irq;
 
-		res = devm_request_irq(&pdev->dev, irq, nhi_msi,
-				       IRQF_NO_SUSPEND, "thunderbolt", nhi);
-		if (res)
-			return res;
+		nhi->irq = irq;
 	}
 
 	return 0;
+}
+
+static void nhi_pci_release_msi(struct tb_nhi_pci *nhi_pci)
+{
+	ida_destroy(&nhi_pci->msix_ida);
 }
 
 static bool nhi_pci_imr_valid(struct pci_dev *pdev)
@@ -306,22 +306,6 @@ static void nhi_pci_ring_release_msix(struct tb_ring *ring)
 	ring->irq = 0;
 }
 
-static void nhi_pci_release_irq(struct tb_nhi *nhi)
-{
-	struct tb_nhi_pci *nhi_pci = nhi_to_pci(nhi);
-	struct pci_dev *pdev = to_pci_dev(nhi->dev);
-
-	/*
-	 * We have to release the irq before calling flush_work. Otherwise an
-	 * already executing IRQ handler could call schedule_work again.
-	 */
-	if (!pdev->msix_enabled) {
-		devm_free_irq(nhi->dev, pdev->irq, nhi);
-		flush_work(&nhi->interrupt_work);
-	}
-	ida_destroy(&nhi_pci->msix_ida);
-}
-
 static bool nhi_pci_is_present(struct tb_nhi *nhi)
 {
 	return pci_device_is_present(to_pci_dev(nhi->dev));
@@ -333,9 +317,7 @@ static const struct tb_nhi_ops pci_nhi_default_ops = {
 	.post_nvm_auth = nhi_pci_complete_dma_port,
 	.request_ring_irq = nhi_pci_ring_request_msix,
 	.release_ring_irq = nhi_pci_ring_release_msix,
-	.shutdown = nhi_pci_release_irq,
 	.is_present = nhi_pci_is_present,
-	.init_interrupts = nhi_pci_init_msi,
 };
 
 /* Ice Lake specific NHI operations */
@@ -535,8 +517,6 @@ static bool icl_nhi_add_links(struct tb_nhi *nhi)
 
 static void icl_nhi_shutdown(struct tb_nhi *nhi)
 {
-	nhi_pci_release_irq(nhi);
-
 	icl_nhi_force_power(nhi, false);
 }
 
@@ -553,7 +533,6 @@ static const struct tb_nhi_ops icl_nhi_ops = {
 	.request_ring_irq = nhi_pci_ring_request_msix,
 	.release_ring_irq = nhi_pci_ring_release_msix,
 	.is_present = nhi_pci_is_present,
-	.init_interrupts = nhi_pci_init_msi,
 };
 
 static int nhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -588,7 +567,15 @@ static int nhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	pci_set_master(pdev);
 
-	return tb_nhi_probe(&nhi_pci->nhi);
+	res = nhi_pci_init_msi(nhi_pci);
+	if (res)
+		return dev_err_probe(dev, res, "cannot initialize msi, aborting\n");
+
+	res = tb_nhi_probe(nhi);
+	if (res)
+		nhi_pci_release_msi(nhi_pci);
+
+	return res;
 }
 
 static void nhi_pci_do_remove(struct pci_dev *pdev, bool reset)
@@ -611,6 +598,7 @@ static void nhi_pci_do_remove(struct pci_dev *pdev, bool reset)
 	tb_domain_remove(tb);
 	wait_for_completion(&nhi->domain_released);
 	nhi_shutdown(nhi);
+	nhi_pci_release_msi(nhi_to_pci(nhi));
 }
 
 static void nhi_pci_remove(struct pci_dev *pdev)
