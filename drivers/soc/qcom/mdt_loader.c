@@ -346,7 +346,7 @@ int qcom_mdt_load_no_init(struct device *dev, const struct firmware *fw,
 	const struct elf32_hdr *ehdr;
 	phys_addr_t mem_reloc;
 	phys_addr_t min_addr = PHYS_ADDR_MAX;
-	ssize_t offset;
+	size_t offset;
 	bool relocate = false;
 	bool is_split;
 	void *ptr;
@@ -396,12 +396,18 @@ int qcom_mdt_load_no_init(struct device *dev, const struct firmware *fw,
 		if (!mdt_phdr_loadable(phdr))
 			continue;
 
-		offset = phdr->p_paddr - mem_reloc;
-		if (offset < 0 || offset + phdr->p_memsz > mem_size) {
+		/*
+		 * Do the math in 64 bits, as the offset and the end of the
+		 * segment might not fit in a size_t on 32-bit platforms.
+		 */
+		if (phdr->p_paddr < mem_reloc ||
+		    (u64)phdr->p_paddr - mem_reloc + phdr->p_memsz > mem_size) {
 			dev_err(dev, "segment outside memory range\n");
 			ret = -EINVAL;
 			break;
 		}
+
+		offset = phdr->p_paddr - mem_reloc;
 
 		if (phdr->p_filesz > phdr->p_memsz) {
 			dev_err(dev,
