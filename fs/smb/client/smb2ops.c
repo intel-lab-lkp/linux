@@ -5032,7 +5032,18 @@ smb3_init_transform_rq(struct TCP_Server_Info *server, int num_rqst,
 {
 	struct smb2_transform_hdr *tr_hdr = new_rq[0].rq_iov[0].iov_base;
 	unsigned int orig_len = 0;
-	int rc = -ENOMEM;
+	int rc;
+
+	/*
+	 * secmech.enc is only allocated at negotiate time when the server named
+	 * a cipher, but a server can require encryption without one: with the
+	 * session or share ENCRYPT_DATA flag, or SMB2_GLOBAL_CAP_ENCRYPTION and
+	 * no encryption context.  Allocate it here as decrypt_raw_data() does
+	 * for the receive side, rather than pass crypt_message() a NULL tfm.
+	 */
+	rc = smb3_crypto_aead_allocate(server);
+	if (unlikely(rc))
+		return rc;
 
 	for (int i = 1; i < num_rqst; i++) {
 		struct smb_rqst *old = &old_rq[i - 1];
