@@ -767,6 +767,17 @@ static int iscsi_target_do_authentication(
 	if (!param)
 		return -1;
 
+	/*
+	 * A request that carries authentication keys comes here without the
+	 * AuthMethod=None check in iscsi_target_handle_csg_zero().
+	 */
+	if (!strncmp(param->value, NONE, 4) && iscsi_conn_auth_required(conn)) {
+		pr_err("Initiator sent AuthMethod=None with authentication keys, but Target is enforcing iSCSI Authentication, login failed.\n");
+		iscsit_tx_login_rsp(conn, ISCSI_STATUS_CLS_INITIATOR_ERR,
+				    ISCSI_LOGIN_STATUS_AUTH_FAILED);
+		return -1;
+	}
+
 	authret = iscsi_handle_authentication(
 			conn,
 			login->req_buf,
