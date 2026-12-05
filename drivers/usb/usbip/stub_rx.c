@@ -428,8 +428,7 @@ static void masking_bogus_flags(struct urb *urb)
 	}
 
 	/* enforce simple/standard policy */
-	allowed = (URB_NO_TRANSFER_DMA_MAP | URB_NO_INTERRUPT |
-		   URB_DIR_MASK | URB_FREE_BUFFER);
+	allowed = URB_NO_INTERRUPT | URB_DIR_MASK | URB_FREE_BUFFER;
 	switch (xfertype) {
 	case USB_ENDPOINT_XFER_BULK:
 		if (is_out)
@@ -480,6 +479,10 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 
 	if (pipe == -1)
 		return;
+
+	/* The remote peer has no server-side DMA address for this buffer. */
+	pdu->u.cmd_submit.transfer_flags &=
+		~USBIP_URB_NO_TRANSFER_DMA_MAP;
 
 	/*
 	 * Smatch reported the error case where use_sg is true and buf_len is 0.
