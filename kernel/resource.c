@@ -66,8 +66,8 @@ static DEFINE_RWLOCK(resource_lock);
  * traversal.  If @p is a descendant of @subtree_root, only traverse
  * the subtree under @subtree_root.
  */
-static struct resource *next_resource(struct resource *p, bool skip_children,
-				      struct resource *subtree_root)
+static struct resource *resource_tree_next(struct resource *p, bool skip_children,
+					   struct resource *subtree_root)
 {
 	if (!skip_children && p->child)
 		return p->child;
@@ -86,9 +86,9 @@ static struct resource *next_resource(struct resource *p, bool skip_children,
  * NOTE: '__p' is introduced to avoid shadowing '_p' outside of loop.
  * And it is referenced to avoid unused variable warning.
  */
-#define for_each_resource(_root, _p, _skip_children) \
+#define resource_tree_for_each(_root, _p, _skip_children)			\
 	for (typeof(_root) __root = (_root), __p = _p = __root->child;	\
-	     __p && _p; _p = next_resource(_p, _skip_children, __root))
+	     __p && _p; _p = resource_tree_next(_p, _skip_children, __root))
 
 #ifdef CONFIG_PROC_FS
 
@@ -102,7 +102,7 @@ static void *r_start(struct seq_file *m, loff_t *pos)
 	loff_t l = *pos;
 
 	read_lock(&resource_lock);
-	for_each_resource(root, p, false) {
+	resource_tree_for_each(root, p, false) {
 		if (l-- == 0)
 			break;
 	}
@@ -116,7 +116,7 @@ static void *r_next(struct seq_file *m, void *v, loff_t *pos)
 
 	(*pos)++;
 
-	return (void *)next_resource(p, false, NULL);
+	return (void *)resource_tree_next(p, false, NULL);
 }
 
 static void r_stop(struct seq_file *m, void *v)
@@ -388,7 +388,7 @@ static int find_next_res(struct resource *parent, resource_size_t start,
 
 	read_lock(&resource_lock);
 
-	for_each_resource(parent, p, skip_children) {
+	resource_tree_for_each(parent, p, skip_children) {
 		/* If we passed the resource we are looking for, stop */
 		if (p->start > end) {
 			p = NULL;
@@ -654,7 +654,7 @@ static int __region_intersects(struct resource *parent, resource_size_t start,
 		 * |-- "System RAM" --||-- "CXL Window 0a" --|
 		 */
 		covered = false;
-		for_each_resource(p, dp, false) {
+		resource_tree_for_each(p, dp, false) {
 			if (!resource_overlaps(dp, &res))
 				continue;
 			if (is_type_match(dp, flags, desc)) {
@@ -1869,7 +1869,7 @@ int iomem_map_sanity_check(resource_size_t addr, unsigned long size)
 	int err = 0;
 
 	read_lock(&resource_lock);
-	for_each_resource(&iomem_resource, p, false) {
+	resource_tree_for_each(&iomem_resource, p, false) {
 		/*
 		 * We can probably skip the resources without
 		 * IORESOURCE_IO attribute?
@@ -1918,7 +1918,7 @@ bool resource_is_exclusive(struct resource *root, u64 addr, resource_size_t size
 	struct resource *p;
 
 	read_lock(&resource_lock);
-	for_each_resource(root, p, skip_children) {
+	resource_tree_for_each(root, p, skip_children) {
 		if (p->start >= addr + size)
 			break;
 		if (p->end < addr) {
