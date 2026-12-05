@@ -25,8 +25,22 @@ static const struct cred *spnego_cred;
 static int
 cifs_spnego_key_instantiate(struct key *key, struct key_preparsed_payload *prep)
 {
-	char *payload = kmemdup(prep->data, prep->datalen, GFP_KERNEL);
+	const struct cifs_spnego_msg *msg = prep->data;
+	size_t len;
+	char *payload;
 
+	/*
+	 * Session setup reads sesskey_len and then secblob_len bytes from
+	 * msg->data without knowing the payload's length, so check here that
+	 * the upcall sent that much.
+	 */
+	if (prep->datalen < sizeof(*msg))
+		return -EINVAL;
+	len = prep->datalen - sizeof(*msg);
+	if (msg->sesskey_len > len || msg->secblob_len > len - msg->sesskey_len)
+		return -EINVAL;
+
+	payload = kmemdup(prep->data, prep->datalen, GFP_KERNEL);
 	if (!payload)
 		return -ENOMEM;
 
