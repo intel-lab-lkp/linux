@@ -15,6 +15,7 @@
 #include <linux/iommu.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/memregion.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
 
@@ -22,6 +23,13 @@
 #include <cxl/pci.h>
 
 #include "pci.h"
+
+struct cxl_pci_cache {
+	struct cxl_hdm_quiesce quiesce;
+	u16 saved_ctrl2;
+	/* A cache-policy write was attempted and may need undoing. */
+	bool cache_disabled;
+};
 
 /*
  * Read a config word. A failed read or an all-ones value means the device is
@@ -230,6 +238,93 @@ void pci_cxl_hdm_cache_release(struct pci_dev *pdev)
 }
 
 /*
+ * Prepare window. Hold the region lock only long enough to capture the HDM
+ * state, reserve its ranges and mark the device as resetting. The caller does
+ * the host and device cache maintenance after this returns, without the lock.
+ *
+ * Return: snapshot to be freed with kfree(), or an ERR_PTR() with the lock
+ * released, no reservation held and nothing marked.
+ */
+static struct cxl_hdm_info *cxl_reset_hdm_prepare(struct pci_dev *pdev,
+						  int dvsec, u16 cap,
+						  struct cxl_pci_cache *cache)
+{
+	struct cxl_hdm_info *snapshot;
+	int rc;
+
+	rc = cxl_pci_read_config_word(pdev, dvsec + PCI_DVSEC_CXL_CTRL2,
+				      &cache->saved_ctrl2);
+	if (rc)
+		return ERR_PTR(rc);
+
+	cxl_region_quiesce_lock();
+	snapshot = cxl_hdm_cache_snapshot(&pdev->hdm);
+	if (IS_ERR(snapshot)) {
+		pci_err(pdev, "CXL HDM decoder state unavailable: %ld\n",
+			PTR_ERR(snapshot));
+		cxl_region_quiesce_unlock();
+		return snapshot;
+	}
+	/* Judge the snapshot: the live cache can change after it was taken. */
+	if (cxl_hdm_snapshot_is_dvsec_decoded(snapshot)) {
+		rc = -EOPNOTSUPP;
+		goto free_snapshot;
+	}
+	/*
+	 * With CXL.cache enabled the device cache may hold dirty lines that only
+	 * Cache Writeback and Invalidate can push back to memory. Reset would
+	 * discard them, so refuse when the device cannot do it.
+	 */
+	if ((snapshot->dvsec_ctrl & PCI_DVSEC_CXL_CACHE_ENABLE) &&
+	    !(cap & PCI_DVSEC_CXL_CACHE_WBI_CAPABLE)) {
+		pci_err(pdev, "CXL reset refused: CXL.cache is enabled but the device cannot write back and invalidate its cache\n");
+		rc = -EOPNOTSUPP;
+		goto free_snapshot;
+	}
+
+	rc = cxl_hdm_quiesce_prepare(&cache->quiesce, snapshot);
+	if (rc) {
+		pci_err(pdev, "failed to prepare CXL reset ranges: %d\n", rc);
+		cxl_hdm_quiesce_destroy(&cache->quiesce);
+		goto free_snapshot;
+	}
+
+	/* From here until restore, no decoder of this device can commit. */
+	cxl_hdm_cache_set_reset_pending(pdev, true);
+	cxl_region_quiesce_unlock();
+	return snapshot;
+
+free_snapshot:
+	kfree(snapshot);
+	cxl_region_quiesce_unlock();
+	return ERR_PTR(rc);
+}
+
+/*
+ * Offline window. Called right before the device is reset, so that a decoder
+ * teardown from here on does not access the registers of a device in reset. A
+ * teardown before this point still writes them.
+ */
+static void cxl_reset_regs_offline(struct pci_dev *pdev)
+{
+	cxl_region_quiesce_lock();
+	cxl_hdm_cache_set_regs_offline(pdev, true);
+	cxl_region_quiesce_unlock();
+}
+
+/*
+ * Unmark window. Once the host cache flush is done, or the reset is abandoned,
+ * decoders of this device may commit again.
+ */
+static void cxl_reset_hdm_unmark(struct pci_dev *pdev)
+{
+	cxl_region_quiesce_lock();
+	cxl_hdm_cache_set_regs_offline(pdev, false);
+	cxl_hdm_cache_set_reset_pending(pdev, false);
+	cxl_region_quiesce_unlock();
+}
+
+/*
  * CXL r4.0 sec 9.7.2 defines the reset completion timeout encodings.
  * Sec 9.7.3 leaves config-space access behavior undefined for 100 ms after
  * initiating CXL Reset, then limits software to CXL Status2 access until
@@ -333,6 +428,21 @@ static int cxl_reset_restore_cache_policy(struct pci_dev *pdev, int dvsec,
 	return rc;
 }
 
+/* Shared host invalidation and device cache writeback, without the region lock. */
+static int cxl_reset_cache_prepare(struct pci_dev *pdev, int dvsec, u16 cap,
+				   struct cxl_pci_cache *cache)
+{
+	int rc;
+
+	rc = cxl_hdm_quiesce_flush(&cache->quiesce);
+	if (rc)
+		return rc;
+
+	/* Track an attempted change so partial failures still restore policy. */
+	cache->cache_disabled = true;
+	return cxl_reset_disable_cache(pdev, dvsec, cap);
+}
+
 static int cxl_reset_wait_done(struct pci_dev *pdev, int dvsec, u16 cap)
 {
 	unsigned long deadline;
@@ -390,21 +500,25 @@ static int cxl_clear_memory(struct pci_dev *pdev, int dvsec, bool initiate)
 				      PCI_DVSEC_CXL_RST_MEM_CLR_EN);
 }
 
-static int __cxl_reset_execute(struct pci_dev *pdev, int dvsec, u16 cap)
+static int __cxl_reset_execute(struct pci_dev *pdev, int dvsec, u16 cap,
+			      struct cxl_hdm_quiesce *q)
 {
 	int rc, rc2;
 
 	if (!pci_wait_for_pending_transaction(pdev)) {
 		pci_err(pdev, "timed out waiting for pending transactions\n");
+		cxl_reset_hdm_unmark(pdev);
 		return -ETIMEDOUT;
 	}
 
 	rc = pci_dev_reset_iommu_prepare(pdev);
 	if (rc) {
 		pci_err(pdev, "failed to stop IOMMU for CXL reset: %d\n", rc);
+		cxl_reset_hdm_unmark(pdev);
 		return rc;
 	}
 
+	cxl_reset_regs_offline(pdev);
 	rc = cxl_clear_memory(pdev, dvsec, true);
 	if (!rc)
 		rc = cxl_reset_wait_done(pdev, dvsec, cap);
@@ -415,25 +529,48 @@ static int __cxl_reset_execute(struct pci_dev *pdev, int dvsec, u16 cap)
 		pci_err(pdev, "failed to clear CXL Reset Memory Clear: %d\n", rc2);
 	rc = rc ?: rc2;
 
+	rc2 = cxl_hdm_quiesce_flush(q);
+	if (rc2)
+		pci_err(pdev, "failed to invalidate CPU cache after CXL reset: %d\n", rc2);
+	rc = rc ?: rc2;
+	cxl_reset_hdm_unmark(pdev);
+
 	pci_dev_reset_iommu_done(pdev);
 	return rc;
 }
 
+/*
+ * Three short region-lock windows surround the reset: cxl_reset_hdm_prepare()
+ * captures the state and reserves the ranges, cxl_reset_regs_offline() keeps
+ * region teardown off the registers just before the reset starts, and
+ * cxl_reset_hdm_unmark() lets decoders commit again after the host flush.
+ * The wait for Memory Clear, up to 100 s, and the flush run without the lock.
+ */
 static int cxl_reset_execute(struct pci_dev *pdev, int dvsec, u16 cap)
 {
-	u16 saved_ctrl2;
+	struct cxl_pci_cache cache = {};
 	int rc, rc2;
 
-	rc = cxl_pci_read_config_word(pdev, dvsec + PCI_DVSEC_CXL_CTRL2,
-				      &saved_ctrl2);
-	if (rc)
-		return rc;
+	struct cxl_hdm_info *snapshot __free(kfree) =
+		cxl_reset_hdm_prepare(pdev, dvsec, cap, &cache);
+	if (IS_ERR(snapshot))
+		return PTR_ERR(snapshot);
 
-	rc = cxl_reset_disable_cache(pdev, dvsec, cap);
-	if (!rc)
-		rc = __cxl_reset_execute(pdev, dvsec, cap);
+	rc = cxl_reset_cache_prepare(pdev, dvsec, cap, &cache);
+	if (!rc) {
+		rc = __cxl_reset_execute(pdev, dvsec, cap, &cache.quiesce);
+	} else {
+		/* Nothing was reset: clear the mark and drop the reservation. */
+		cxl_reset_hdm_unmark(pdev);
+		if (!cache.cache_disabled) {
+			pci_err(pdev, "failed to prepare CXL reset ranges: %d\n", rc);
+			cxl_hdm_quiesce_destroy(&cache.quiesce);
+			return rc;
+		}
+	}
 	/* Restore cache policy after any attempt to disable caching. */
-	rc2 = cxl_reset_restore_cache_policy(pdev, dvsec, saved_ctrl2);
+	rc2 = cxl_reset_restore_cache_policy(pdev, dvsec, cache.saved_ctrl2);
+	cxl_hdm_quiesce_destroy(&cache.quiesce);
 	return rc ?: rc2;
 }
 

@@ -764,8 +764,29 @@ static void cxl_hdm_refresh_decoder(struct cxl_hdm *cxlhdm,
 		cxl_port_get_uport_pci_dev(cxlhdm->port);
 	if (!pdev)
 		return;
-	cxl_hdm_cache_refresh_decoder(pdev, hdm,
+	/* Do not read the device while it is in reset. */
+	cxl_hdm_cache_refresh_decoder(pdev,
+				      cxl_hdm_cache_is_regs_offline(pdev) ?
+				      NULL : hdm,
 				      to_cxl_endpoint_decoder(&cxld->dev));
+}
+
+/*
+ * While the device is in CXL Reset or behind a secondary bus reset its
+ * registers must not be accessed. The reset clears the decoders anyway, and
+ * the restore uncommits any decoder the cache shows as disabled.
+ */
+static bool cxl_decoder_regs_offline(struct cxl_decoder *cxld)
+{
+	struct cxl_port *port = to_cxl_port(cxld->dev.parent);
+
+	if (!is_endpoint_decoder(&cxld->dev))
+		return false;
+
+	struct pci_dev *pdev __free(pci_dev_put) =
+		cxl_port_get_uport_pci_dev(port);
+
+	return pdev && cxl_hdm_cache_is_regs_offline(pdev);
 }
 
 static void
@@ -816,6 +837,19 @@ static int cxl_decoder_commit(struct cxl_decoder *cxld)
 			dev_name(&cxld->dev), port->id,
 			cxl_num_decoders_committed(port));
 		return -EBUSY;
+	}
+
+	/* Don't commit a new decoder between reset prepare and restore. */
+	if (is_endpoint_decoder(&cxld->dev)) {
+		struct pci_dev *pdev __free(pci_dev_put) =
+			cxl_port_get_uport_pci_dev(port);
+
+		if (pdev && cxl_hdm_cache_is_reset_pending(pdev)) {
+			dev_dbg(&port->dev,
+				"attempted to commit %s during reset\n",
+				dev_name(&cxld->dev));
+			return -EBUSY;
+		}
 	}
 
 	/*
@@ -911,14 +945,16 @@ static void cxl_decoder_reset(struct cxl_decoder *cxld)
 			"%s: out of order reset, expected decoder%d.%d\n",
 			dev_name(&cxld->dev), port->id, port->commit_end);
 
-	ctrl = readl(hdm + CXL_HDM_DECODER0_CTRL_OFFSET(id));
-	ctrl &= ~CXL_HDM_DECODER0_CTRL_COMMIT;
-	writel(ctrl, hdm + CXL_HDM_DECODER0_CTRL_OFFSET(id));
+	if (!cxl_decoder_regs_offline(cxld)) {
+		ctrl = readl(hdm + CXL_HDM_DECODER0_CTRL_OFFSET(id));
+		ctrl &= ~CXL_HDM_DECODER0_CTRL_COMMIT;
+		writel(ctrl, hdm + CXL_HDM_DECODER0_CTRL_OFFSET(id));
 
-	writel(0, hdm + CXL_HDM_DECODER0_SIZE_HIGH_OFFSET(id));
-	writel(0, hdm + CXL_HDM_DECODER0_SIZE_LOW_OFFSET(id));
-	writel(0, hdm + CXL_HDM_DECODER0_BASE_HIGH_OFFSET(id));
-	writel(0, hdm + CXL_HDM_DECODER0_BASE_LOW_OFFSET(id));
+		writel(0, hdm + CXL_HDM_DECODER0_SIZE_HIGH_OFFSET(id));
+		writel(0, hdm + CXL_HDM_DECODER0_SIZE_LOW_OFFSET(id));
+		writel(0, hdm + CXL_HDM_DECODER0_BASE_HIGH_OFFSET(id));
+		writel(0, hdm + CXL_HDM_DECODER0_BASE_LOW_OFFSET(id));
+	}
 
 	cxld->config.flags &= ~CXL_DECODER_F_ENABLE;
 	cxl_hdm_refresh_decoder(cxlhdm, cxld);
