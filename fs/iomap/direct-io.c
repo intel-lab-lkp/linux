@@ -743,6 +743,16 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		if (iomi.pos >= dio->i_size)
 			goto out_free_dio;
 
+		/*
+		 * Reading or zero-filling past the last block of the file is
+		 * pointless, and the zero-fill can fail with -EFAULT on an
+		 * otherwise valid short read. Cap this call at the end of
+		 * that block.
+		 */
+		iomi.len = min_t(u64, iomi.len,
+				 round_up(dio->i_size, i_blocksize(inode)) -
+				 iomi.pos);
+
 		if (user_backed_iter(iter))
 			dio->flags |= IOMAP_DIO_USER_BACKED;
 
