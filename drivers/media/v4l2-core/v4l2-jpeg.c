@@ -470,7 +470,7 @@ static int jpeg_parse_quantization_tables(struct jpeg_stream *stream,
 		len -= pq ? 129 : 65;
 	}
 
-	return 0;
+	return jpeg_skip(stream, len);
 }
 
 /* B.2.4.2 Huffman table-specification syntax */
