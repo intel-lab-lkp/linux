@@ -3,6 +3,7 @@
 #include "processor.h"
 #include "kvm_util.h"
 #include "tdx/tdx_util.h"
+#include "tdx/tdx.h"
 #include "ucall_common.h"
 #include "kselftest_harness.h"
 
@@ -28,6 +29,38 @@ static void guest_code_lifecycle(void)
 TDX_TEST(verify_td_lifecycle, guest_code_lifecycle)
 {
 	struct ucall uc;
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_DONE);
+}
+
+#define TEST_IO_PORT		0x50
+#define TEST_IO_DATA_VALUE	0xABCDBABA
+
+static void guest_io_write(void)
+{
+	u64 ret;
+
+	ret = tdx_io_write(TEST_IO_PORT, sizeof(TEST_IO_DATA_VALUE),
+			   TEST_IO_DATA_VALUE);
+	GUEST_ASSERT(!ret);
+	ret = tdx_io_write(TEST_IO_PORT, 8, TEST_IO_DATA_VALUE);
+	GUEST_ASSERT_EQ(ret, TDVMCALL_STATUS_INVALID_OPERAND);
+	GUEST_DONE();
+}
+
+TDX_TEST(verify_td_io_write, guest_io_write)
+{
+	struct ucall uc;
+	u32 port_data;
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_EQ(vcpu->run->exit_reason, KVM_EXIT_IO);
+	TEST_ASSERT_EQ(vcpu->run->io.port, TEST_IO_PORT);
+	TEST_ASSERT_EQ(vcpu->run->io.size, sizeof(TEST_IO_DATA_VALUE));
+	TEST_ASSERT_EQ(vcpu->run->io.direction, TDVMCALL_IO_WRITE);
+	port_data = *(u32 *)((void *)vcpu->run + vcpu->run->io.data_offset);
+	TEST_ASSERT_EQ(port_data, TEST_IO_DATA_VALUE);
 
 	vcpu_run(vcpu);
 	TEST_ASSERT_EQ(get_ucall(vcpu, &uc), UCALL_DONE);

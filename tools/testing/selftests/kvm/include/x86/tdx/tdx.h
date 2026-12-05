@@ -5,12 +5,24 @@
 #include <linux/types.h>
 
 /* TDX hypercall Leaf IDs */
+#define TDVMCALL_IO				30
 #define TDVMCALL_GET_TD_VM_CALL_INFO		0x10000
 #define TDVMCALL_MAP_GPA			0x10001
 #define TDVMCALL_GET_QUOTE			0x10002
 #define TDVMCALL_REPORT_FATAL_ERROR		0x10003
 #define TDVMCALL_SETUP_EVENT_NOTIFY_INTERRUPT	0x10004
 
+/* TDX hypercall Status Codes (returned in R10) */
+#define TDVMCALL_STATUS_INVALID_OPERAND		0x8000000000000000ULL
+
+/* TDX hypercall direction arguments */
+#define TDVMCALL_IO_WRITE			1
+
 u64 __tdvmcall(u64 fn, u64 r12, u64 r13, u64 r14, u64 r15);
+
+static inline u64 tdx_io_write(u16 port, u32 size, u64 data)
+{
+	return __tdvmcall(TDVMCALL_IO, size, TDVMCALL_IO_WRITE, port, data);
+}
 
 #endif /* SELFTEST_KVM_TDX_TDX_H */
