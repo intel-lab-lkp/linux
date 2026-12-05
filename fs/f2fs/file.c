@@ -2194,6 +2194,7 @@ static int f2fs_expand_inode_data(struct inode *inode, loff_t offset,
 	if (f2fs_is_pinned_file(inode)) {
 		block_t sec_blks = CAP_BLKS_PER_SEC(sbi);
 		block_t sec_len;
+		bool zeroout = !capable(CAP_SYS_ADMIN);
 
 		if (map.m_lblk % sec_blks) {
 			blk_start = rounddown(map.m_lblk, sec_blks);
@@ -2231,6 +2232,8 @@ next_alloc:
 		}
 
 		err = f2fs_allocate_pinning_section(sbi);
+		if (!err && zeroout)
+			err = f2fs_zero_pinning_section(sbi);
 		if (err) {
 			f2fs_up_write(&sbi->pin_sem);
 			goto out_err;

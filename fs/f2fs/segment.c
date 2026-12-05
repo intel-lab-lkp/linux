@@ -3567,6 +3567,44 @@ retry:
 	return err;
 }
 
+int f2fs_zero_pinning_section(struct f2fs_sb_info *sbi)
+{
+	struct curseg_info *curseg = CURSEG_I(sbi, CURSEG_COLD_DATA_PINNED);
+	block_t blkaddr, blkcnt;
+	int err = 0;
+
+	mutex_lock(&curseg->curseg_mutex);
+	if (curseg->segno == NULL_SEGNO) {
+		mutex_unlock(&curseg->curseg_mutex);
+		return -ENOSPC;
+	}
+	blkaddr = NEXT_FREE_BLKADDR(sbi, curseg);
+	blkcnt = START_BLOCK(sbi, GET_START_SEG_FROM_SEC(sbi, curseg->segno)) +
+					BLKS_PER_SEC(sbi) - blkaddr;
+	mutex_unlock(&curseg->curseg_mutex);
+
+	f2fs_drop_discard_cmd_range(sbi, blkaddr, blkcnt);
+
+	while (blkcnt && !err) {
+		struct block_device *bdev;
+		block_t blks = blkcnt;
+		sector_t sector;
+
+		if (f2fs_is_multi_device(sbi)) {
+			int devidx = f2fs_target_device_index(sbi, blkaddr);
+
+			blks = min(blks, FDEV(devidx).end_blk - blkaddr + 1);
+		}
+		bdev = f2fs_target_device(sbi, blkaddr, &sector);
+		err = blkdev_issue_zeroout(bdev, sector,
+					   SECTOR_FROM_BLOCK(sbi, blks),
+					   GFP_NOFS, 0);
+		blkcnt -= blks;
+		blkaddr += blks;
+	}
+	return err;
+}
+
 int f2fs_allocate_new_segments(struct f2fs_sb_info *sbi)
 {
 	int i;
