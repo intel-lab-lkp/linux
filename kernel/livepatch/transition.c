@@ -10,6 +10,7 @@
 #include <linux/cpu.h>
 #include <linux/stacktrace.h>
 #include <linux/static_call.h>
+#include <linux/delay.h>
 #include "core.h"
 #include "patch.h"
 #include "transition.h"
@@ -71,7 +72,13 @@ static void klp_sync(struct work_struct *work)
  */
 static void klp_synchronize_transition(void)
 {
-	schedule_on_each_cpu(klp_sync);
+	/*
+	 * schedule_on_each_cpu() fails only when it cannot allocate its work
+	 * items, before it queues any of them.  The callers rely on the wait,
+	 * so retry until it succeeds.
+	 */
+	while (schedule_on_each_cpu(klp_sync))
+		msleep(20);
 }
 
 /*
