@@ -6582,6 +6582,7 @@ struct smb2_query_dir_private {
 
 	struct ksmbd_dir_info	*d_info;
 	int			info_level;
+	char			*name_buf;	/* PATH_MAX, for __query_dir() */
 };
 
 static int process_query_dir_entries(struct smb2_query_dir_private *priv)
@@ -6832,6 +6833,16 @@ static bool __query_dir(struct dir_context *ctx, const char *name, int namlen,
 	priv	= buf->private;
 	d_info	= priv->d_info;
 
+	/*
+	 * The filesystem need not NUL-terminate name, and the checks below
+	 * read it as a string: give them a terminated copy.
+	 */
+	if (namlen >= PATH_MAX)
+		return true;
+	memcpy(priv->name_buf, name, namlen);
+	priv->name_buf[namlen] = '\0';
+	name = priv->name_buf;
+
 	/* dot and dotdot entries are already reserved */
 	if (!strcmp(".", name) || !strcmp("..", name))
 		return true;
@@ -6987,6 +6998,12 @@ int smb2_query_dir(struct ksmbd_work *work)
 
 	mutex_lock(&dir_fp->readdir_lock);
 
+	query_dir_private.name_buf = kmalloc(PATH_MAX, KSMBD_DEFAULT_GFP);
+	if (!query_dir_private.name_buf) {
+		rc = -ENOMEM;
+		goto err_out;
+	}
+
 	if (srch_flag & SMB2_REOPEN || srch_flag & SMB2_RESTART_SCANS) {
 		ksmbd_debug(SMB, "Restart directory scan\n");
 		generic_file_llseek(dir_fp->filp, 0, SEEK_SET);
@@ -7093,6 +7110,7 @@ no_buf_len:
 
 	mutex_unlock(&dir_fp->readdir_lock);
 	kfree(srch_ptr);
+	kfree(query_dir_private.name_buf);
 	ksmbd_fd_put(work, dir_fp);
 	ksmbd_revert_fsids(work);
 	return 0;
@@ -7101,6 +7119,7 @@ err_out:
 	pr_err("error while processing smb2 query dir rc = %d\n", rc);
 	mutex_unlock(&dir_fp->readdir_lock);
 	kfree(srch_ptr);
+	kfree(query_dir_private.name_buf);
 
 err_out2:
 	if (rc == -EINVAL)
