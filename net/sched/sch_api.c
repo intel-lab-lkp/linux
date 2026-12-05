@@ -844,7 +844,7 @@ static int qdisc_alloc_handle(struct net_device *dev, u32 *handlep)
 	return 0;
 }
 
-void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
+void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, s64 len)
 {
 	const struct Qdisc_class_ops *cops;
 	unsigned long cl;
@@ -877,12 +877,55 @@ void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
 			cops->qlen_notify(sch, cl);
 		}
 		WRITE_ONCE(sch->q.qlen, sch->q.qlen - n);
-		qstats_backlog_sub(sch, len);
+		/* A pass-through parent never booked these bytes. */
+		if (!(sch->flags & TCQ_F_NO_BACKLOG))
+			qdisc_qstats_backlog_apply(sch, len);
 		__qdisc_qstats_drop(sch, drops);
 	}
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL(qdisc_tree_reduce_backlog);
+
+/* Room left for @extra bytes on every ancestor of @sch; a split's growth
+ * reaches them without passing their own enqueue guard.
+ */
+bool qdisc_ancestors_backlog_room(const struct Qdisc *sch, u64 extra)
+{
+	const struct Qdisc *p = sch;
+	u32 parentid;
+
+	if (!extra)
+		return true;
+
+	rcu_read_lock();
+	while ((parentid = p->parent)) {
+		if (parentid == TC_H_ROOT)
+			break;
+
+		/* Cross NOPARENT: a mirror parent still books the child's
+		 * growth.  A pass-through parent never books it, so its
+		 * counter cannot be pushed over by this delta.
+		 */
+		p = qdisc_lookup_rcu(qdisc_dev(p), TC_H_MAJ(parentid));
+		if (!p)
+			break;
+
+		/* Hardware bytes are not ours to bound. */
+		if (unlikely(READ_ONCE(p->flags) &
+			     (TCQ_F_OFFLOADED | TCQ_F_NO_BACKLOG)))
+			continue;
+
+		if (unlikely((u64)READ_ONCE(p->qstats.backlog) + extra >
+			     QDISC_MAX_BACKLOG)) {
+			rcu_read_unlock();
+			return false;
+		}
+	}
+	rcu_read_unlock();
+
+	return true;
+}
+EXPORT_SYMBOL(qdisc_ancestors_backlog_room);
 
 int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 			      void *type_data)
@@ -890,18 +933,23 @@ int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 	struct net_device *dev = qdisc_dev(sch);
 	int err;
 
-	sch->flags &= ~TCQ_F_OFFLOADED;
-	if (!tc_can_offload(dev) || !dev->netdev_ops->ndo_setup_tc)
+	if (!tc_can_offload(dev) || !dev->netdev_ops->ndo_setup_tc) {
+		qdisc_flag_clear(sch, TCQ_F_OFFLOADED);
 		return 0;
+	}
 
 	err = dev->netdev_ops->ndo_setup_tc(dev, type, type_data);
-	if (err == -EOPNOTSUPP)
+	if (!err) {
+		qdisc_flag_set(sch, TCQ_F_OFFLOADED);
 		return 0;
+	}
 
-	if (!err)
-		sch->flags |= TCQ_F_OFFLOADED;
-
-	return err;
+	/* Also the ceiling's offload exemption: clear only on failure, so a
+	 * dump in progress keeps it.
+	 */
+	qdisc_flag_clear(sch, TCQ_F_OFFLOADED);
+	/* -EOPNOTSUPP means "no hardware stats", not a dump failure. */
+	return err == -EOPNOTSUPP ? 0 : err;
 }
 EXPORT_SYMBOL(qdisc_offload_dump_helper);
 

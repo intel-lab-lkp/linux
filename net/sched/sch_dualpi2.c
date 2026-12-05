@@ -392,6 +392,7 @@ static int dualpi2_enqueue_skb(struct sk_buff *skb, struct Qdisc *sch,
 	struct dualpi2_skb_cb *cb;
 
 	if (unlikely(qdisc_qlen(sch) >= sch->limit) ||
+	    unlikely(qdisc_backlog_overflow(sch, skb)) ||
 	    unlikely((u64)q->memory_used + skb->truesize > q->memory_limit)) {
 		qdisc_qstats_overlimit(sch);
 		if (skb_in_l_queue(skb))
@@ -467,6 +468,28 @@ static int dualpi2_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		cnt = 0;
 		byte_len = 0;
 		orig_len = qdisc_pkt_len(skb);
+		{
+			struct sk_buff *seg;
+			u64 slen = 0;
+			u64 reserve;
+
+			skb_list_walk_safe(nskb, seg, next)
+				slen += seg->len;
+
+			/* The original was not booked on the ancestors yet,
+			 * and a duplicate can book a second copy.
+			 */
+			reserve = 2 * max_t(u64, slen, orig_len);
+			if ((u64)sch->qstats.backlog + reserve > U32_MAX ||
+			    !qdisc_ancestors_backlog_room(sch, reserve)) {
+				consume_skb(skb);
+				qdisc_qstats_overlimit(sch);
+				skb_list_walk_safe(nskb, seg, next)
+					tcf_set_qdisc_drop_reason(seg,
+								  QDISC_DROP_OVERLIMIT);
+				return qdisc_drop_all(nskb, sch, to_free);
+			}
+		}
 		skb_list_walk_safe(nskb, nskb, next) {
 			skb_mark_not_on_list(nskb);
 
@@ -496,7 +519,8 @@ static int dualpi2_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			 * backlog, compensate this if any nskb is enqueued.
 			 */
 			qdisc_tree_reduce_backlog(sch, 1 - cnt,
-						  orig_len - byte_len);
+						  (s64)orig_len -
+						  (s64)byte_len);
 		}
 		consume_skb(skb);
 		return cnt > 0 ? NET_XMIT_SUCCESS : err;
@@ -797,7 +821,7 @@ static int dualpi2_change(struct Qdisc *sch, struct nlattr *opt,
 {
 	struct nlattr *tb[TCA_DUALPI2_MAX + 1];
 	struct dualpi2_sched_data *q;
-	int old_backlog;
+	u32 old_backlog;
 	int old_qlen;
 	int err;
 
@@ -939,7 +963,7 @@ static int dualpi2_change(struct Qdisc *sch, struct nlattr *opt,
 		}
 	}
 	qdisc_tree_reduce_backlog(sch, old_qlen - qdisc_qlen(sch),
-				  old_backlog - sch->qstats.backlog);
+				  (s64)old_backlog - (s64)sch->qstats.backlog);
 
 	sch_tree_unlock(sch);
 	return 0;
