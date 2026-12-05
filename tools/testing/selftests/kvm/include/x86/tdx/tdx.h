@@ -16,6 +16,7 @@
 #define TDVMCALL_STATUS_INVALID_OPERAND		0x8000000000000000ULL
 
 /* TDX hypercall direction arguments */
+#define TDVMCALL_IO_READ			0
 #define TDVMCALL_IO_WRITE			1
 
 u64 __tdvmcall(u64 fn, u64 r12, u64 r13, u64 r14, u64 r15, u64 *out_r11);
@@ -24,6 +25,12 @@ static inline u64 tdx_io_write(u16 port, u32 size, u64 data)
 {
 	return __tdvmcall(TDVMCALL_IO, size, TDVMCALL_IO_WRITE, port, data,
 			  NULL);
+}
+
+static inline u64 tdx_io_read(u16 port, u32 size, u64 *data_out)
+{
+	return __tdvmcall(TDVMCALL_IO, size, TDVMCALL_IO_READ, port, 0,
+			  data_out);
 }
 
 #endif /* SELFTEST_KVM_TDX_TDX_H */
