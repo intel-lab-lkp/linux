@@ -556,7 +556,9 @@ static int register_dvb(struct cx231xx_dvb *dvb,
 	}
 
 	/* register network adapter */
-	dvb_net_init(&dvb->adapter, &dvb->net, &dvb->demux.dmx);
+	result = dvb_net_init(&dvb->adapter, &dvb->net, &dvb->demux.dmx);
+	if (result < 0)
+		goto fail_fe_conn;
 	result = dvb_create_media_graph(&dvb->adapter,
 					dev->tuner_type == TUNER_ABSENT);
 	if (result < 0)
