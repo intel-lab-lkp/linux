@@ -148,13 +148,6 @@
 #define madera_fll_dbg(_fll, fmt, ...) \
 	dev_dbg(_fll->madera->dev, "FLL%d: " fmt, _fll->id, ##__VA_ARGS__)
 
-#define madera_aif_err(_dai, fmt, ...) \
-	dev_err(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
-#define madera_aif_warn(_dai, fmt, ...) \
-	dev_warn(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
-#define madera_aif_dbg(_dai, fmt, ...) \
-	dev_dbg(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
-
 static const int madera_dsp_bus_error_irqs[MADERA_MAX_ADSP] = {
 	MADERA_IRQ_DSP1_BUS_ERR,
 	MADERA_IRQ_DSP2_BUS_ERR,
@@ -2915,8 +2908,8 @@ static const struct snd_pcm_hw_constraint_list madera_constraint = {
 	.list	= madera_sr_vals,
 };
 
-static int madera_startup(struct snd_pcm_substream *substream,
-			  struct snd_soc_dai *dai)
+int madera_startup(struct snd_pcm_substream *substream,
+		   struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
 	struct madera_priv *priv = snd_soc_component_get_drvdata(component);
@@ -2966,10 +2959,11 @@ static int madera_startup(struct snd_pcm_substream *substream,
 					  SNDRV_PCM_HW_PARAM_RATE,
 					  &dai_priv->constraint);
 }
+EXPORT_SYMBOL_GPL(madera_startup);
 
-static int madera_hw_params_rate(struct snd_pcm_substream *substream,
-				 struct snd_pcm_hw_params *params,
-				 struct snd_soc_dai *dai)
+int madera_hw_params_rate(struct snd_pcm_substream *substream,
+			  struct snd_pcm_hw_params *params,
+			  struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
 	struct madera_priv *priv = snd_soc_component_get_drvdata(component);
@@ -3047,6 +3041,7 @@ static int madera_hw_params_rate(struct snd_pcm_substream *substream,
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(madera_hw_params_rate);
 
 static int madera_aif_cfg_changed(struct snd_soc_component *component,
 				  int base, int bclk, int lrclk, int frame)
@@ -3211,8 +3206,8 @@ static int madera_is_syncclk(int clk_id)
 	}
 }
 
-static int madera_dai_set_sysclk(struct snd_soc_dai *dai,
-				 int clk_id, unsigned int freq, int dir)
+int madera_dai_set_sysclk(struct snd_soc_dai *dai,
+			  int clk_id, unsigned int freq, int dir)
 {
 	struct snd_soc_component *component = dai->component;
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
@@ -3258,6 +3253,7 @@ static int madera_dai_set_sysclk(struct snd_soc_dai *dai,
 
 	return snd_soc_dapm_sync(dapm);
 }
+EXPORT_SYMBOL_GPL(madera_dai_set_sysclk);
 
 static int madera_set_tristate(struct snd_soc_dai *dai, int tristate)
 {

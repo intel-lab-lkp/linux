@@ -1437,7 +1437,7 @@ static struct snd_soc_dai_driver cs47l35_dai[] = {
 			.rates = MADERA_RATES,
 			.formats = MADERA_FORMATS,
 		 },
-		.ops = &madera_simple_dai_ops,
+		.ops = &madera_slim_dai_ops,
 	},
 	{
 		.name = "cs47l35-slim2",
@@ -1456,7 +1456,7 @@ static struct snd_soc_dai_driver cs47l35_dai[] = {
 			.rates = MADERA_RATES,
 			.formats = MADERA_FORMATS,
 		 },
-		.ops = &madera_simple_dai_ops,
+		.ops = &madera_slim_dai_ops,
 	},
 	{
 		.name = "cs47l35-cpu-voicectrl",
@@ -1712,6 +1712,9 @@ static int cs47l35_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(cs47l35_dai); i++)
 		madera_init_dai(&cs47l35->core, i);
+
+	madera_init_slim_dai(&cs47l35->core, 3, 0, 8);
+	madera_init_slim_dai(&cs47l35->core, 4, 4, 12);
 
 	/* Latch volume update bits */
 	for (i = 0; i < ARRAY_SIZE(cs47l35_digital_vu); i++)

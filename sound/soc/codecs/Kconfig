@@ -1129,6 +1129,8 @@ config SND_SOC_CS47L24
 config SND_SOC_CS47L35
 	tristate "Cirrus Logic CS47L35 CODEC"
 	depends on MFD_CS47L35
+	depends on SLIMBUS || !SLIMBUS
+	select SND_SOC_MADERA_SLIMBUS if SLIMBUS
 
 config SND_SOC_CS47L85
 	tristate
@@ -1468,6 +1470,10 @@ config SND_SOC_MADERA
 	default m if SND_SOC_CS47L85=m
 	default m if SND_SOC_CS47L90=m
 	default m if SND_SOC_CS47L92=m
+
+config SND_SOC_MADERA_SLIMBUS
+	tristate
+	depends on SLIMBUS
 
 config SND_SOC_MAX98088
 	tristate "Maxim MAX98088/9 Low-Power, Stereo Audio Codec"
