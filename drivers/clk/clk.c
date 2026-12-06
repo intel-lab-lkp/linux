@@ -2031,10 +2031,61 @@ static void __clk_recalc_rates(struct clk_core *core, bool update_req,
 		__clk_recalc_rates(child, update_req, msg);
 }
 
+/**
+ * clk_core_recalc_ancestors - re-read the rates of all ancestors of a clk
+ * @core: the clk whose ancestors are recalculated
+ *
+ * Walks the ancestors of @core from the root down and recalculates their rates
+ * from hardware. As soon as an ancestor is found whose rate differs from the
+ * cached one, the whole subtree of that ancestor is recalculated, so that its
+ * other children see the new rate as well.
+ *
+ * Return: true if the subtree of an ancestor, which includes @core, has been
+ * recalculated, false if all ancestor rates were up to date.
+ */
+static bool clk_core_recalc_ancestors(struct clk_core *core)
+{
+	struct clk_core *parent = core->parent;
+	unsigned long parent_rate = 0;
+
+	lockdep_assert_held(&prepare_lock);
+
+	if (!parent)
+		return false;
+
+	if (clk_core_recalc_ancestors(parent))
+		return true;
+
+	if (parent->parent)
+		parent_rate = parent->parent->rate;
+
+	if (clk_recalc(parent, parent_rate) == parent->rate)
+		return false;
+
+	__clk_recalc_rates(parent, false, 0);
+
+	return true;
+}
+
+static bool clk_core_rate_is_uncached(struct clk_core *core)
+{
+	return core->flags & (CLK_GET_RATE_NOCACHE |
+			      CLK_GET_RATE_RECALC_ANCESTORS);
+}
+
+static void clk_core_recalc_uncached_rate(struct clk_core *core)
+{
+	if ((core->flags & CLK_GET_RATE_RECALC_ANCESTORS) &&
+	    clk_core_recalc_ancestors(core))
+		return;
+
+	__clk_recalc_rates(core, false, 0);
+}
+
 static unsigned long clk_core_get_rate_recalc(struct clk_core *core)
 {
-	if (core && (core->flags & CLK_GET_RATE_NOCACHE))
-		__clk_recalc_rates(core, false, 0);
+	if (core && clk_core_rate_is_uncached(core))
+		clk_core_recalc_uncached_rate(core);
 
 	return clk_core_get_rate_nolock(core);
 }
@@ -2044,9 +2095,10 @@ static unsigned long clk_core_get_rate_recalc(struct clk_core *core)
  * @clk: the clk whose rate is being returned
  *
  * Simply returns the cached rate of the clk, unless CLK_GET_RATE_NOCACHE flag
- * is set, which means a recalc_rate will be issued. Can be called regardless of
- * the clock enabledness. If clk is NULL, or if an error occurred, then returns
- * 0.
+ * is set, which means a recalc_rate will be issued. If the
+ * CLK_GET_RATE_RECALC_ANCESTORS flag is set, the rates of all ancestors of the
+ * clk are recalculated as well. Can be called regardless of the clock
+ * enabledness. If clk is NULL, or if an error occurred, then returns 0.
  */
 unsigned long clk_get_rate(struct clk *clk)
 {
@@ -2509,6 +2561,16 @@ static void clk_change_rate(struct clk_core *core)
 
 	trace_clk_set_rate_complete(core, core->new_rate);
 
+	/*
+	 * Setting the rate may have changed the rates of the ancestors behind
+	 * the clock framework's back, for example when the rate change is
+	 * carried out by firmware.
+	 */
+	if ((core->flags & CLK_GET_RATE_RECALC_ANCESTORS) && parent) {
+		clk_core_recalc_ancestors(core);
+		best_parent_rate = parent->rate;
+	}
+
 	core->rate = clk_recalc(core, best_parent_rate);
 
 	if (core->flags & CLK_SET_RATE_UNGATE) {
@@ -2582,6 +2644,13 @@ static int clk_core_set_rate_nolock(struct clk_core *core,
 
 	if (!core)
 		return 0;
+
+	/*
+	 * The cached rates may be stale, refresh them so that both the
+	 * rounding and the early bail-out below use the hardware rates.
+	 */
+	if (core->flags & CLK_GET_RATE_RECALC_ANCESTORS)
+		clk_core_recalc_uncached_rate(core);
 
 	rate = clk_core_req_round_rate_nolock(core, req_rate);
 
@@ -2751,7 +2820,7 @@ static int clk_set_rate_range_nolock(struct clk *clk,
 	}
 
 	rate = clk->core->req_rate;
-	if (clk->core->flags & CLK_GET_RATE_NOCACHE)
+	if (clk_core_rate_is_uncached(clk->core))
 		rate = clk_core_get_rate_recalc(clk->core);
 
 	/*
@@ -3639,6 +3708,7 @@ static const struct {
 	ENTRY(CLK_IS_CRITICAL),
 	ENTRY(CLK_OPS_PARENT_ENABLE),
 	ENTRY(CLK_DUTY_CYCLE_PARENT),
+	ENTRY(CLK_GET_RATE_RECALC_ANCESTORS),
 #undef ENTRY
 };
 

@@ -30,6 +30,9 @@
  * * CLK_IS_CRITICAL - do not gate, ever
  * * CLK_OPS_PARENT_ENABLE - parents need enable during gate/ungate, set rate and re-parent
  * * CLK_DUTY_CYCLE_PARENT - duty cycle call may be forwarded to the parent clock
+ * * CLK_GET_RATE_RECALC_ANCESTORS - do not use the cached clk rate, and re-read
+ *   the rates of all ancestors first, as they can change without the clock
+ *   framework knowing
  */
 /* Please update clk_flags[] in drivers/clk/clk.c when making changes here! */
 #define CLK_SET_RATE_GATE	BIT(0)
@@ -46,6 +49,8 @@
 #define CLK_IS_CRITICAL		BIT(11)
 #define CLK_OPS_PARENT_ENABLE	BIT(12)
 #define CLK_DUTY_CYCLE_PARENT	BIT(13)
+/* ancestor rates can change behind the clk framework's back, re-read them */
+#define CLK_GET_RATE_RECALC_ANCESTORS	BIT(14)
 
 struct clk;
 struct clk_hw;

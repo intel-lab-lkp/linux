@@ -475,6 +475,222 @@ static struct kunit_suite clk_uncached_test_suite = {
 	.test_cases = clk_uncached_test_cases,
 };
 
+/*
+ * Clock tree mimicking a firmware-controlled DVFS domain:
+ *
+ *   pll (root) -> div -> leaf (CLK_GET_RATE_RECALC_ANCESTORS)
+ *                    \-> sibling
+ *
+ * The pll rate and the div value can change behind the clock framework's
+ * back, and setting the rate of the leaf reprograms the pll, as firmware
+ * would do.
+ */
+struct clk_recalc_ancestors_context {
+	struct clk_dummy_context pll;
+	struct clk_hw div_hw;
+	unsigned int div;
+	struct clk_hw leaf_hw;
+	unsigned int leaf_set_rate_calls;
+	struct clk_hw sibling_hw;
+};
+
+static unsigned long clk_recalc_ancestors_div_recalc_rate(struct clk_hw *hw,
+							   unsigned long parent_rate)
+{
+	struct clk_recalc_ancestors_context *ctx =
+		container_of(hw, struct clk_recalc_ancestors_context, div_hw);
+
+	return parent_rate / ctx->div;
+}
+
+static const struct clk_ops clk_recalc_ancestors_div_ops = {
+	.recalc_rate = clk_recalc_ancestors_div_recalc_rate,
+};
+
+static unsigned long clk_recalc_ancestors_leaf_recalc_rate(struct clk_hw *hw,
+							    unsigned long parent_rate)
+{
+	return parent_rate;
+}
+
+static int clk_recalc_ancestors_leaf_set_rate(struct clk_hw *hw,
+					      unsigned long rate,
+					      unsigned long parent_rate)
+{
+	struct clk_recalc_ancestors_context *ctx =
+		container_of(hw, struct clk_recalc_ancestors_context, leaf_hw);
+
+	/* The "firmware" reprograms the pll behind the framework's back */
+	ctx->pll.rate = rate * ctx->div;
+	ctx->leaf_set_rate_calls++;
+
+	return 0;
+}
+
+static const struct clk_ops clk_recalc_ancestors_leaf_ops = {
+	.recalc_rate = clk_recalc_ancestors_leaf_recalc_rate,
+	.determine_rate = clk_determine_rate_noop,
+	.set_rate = clk_recalc_ancestors_leaf_set_rate,
+};
+
+static int clk_recalc_ancestors_test_init(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx;
+	int ret;
+
+	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+	test->priv = ctx;
+
+	ctx->pll.rate = DUMMY_CLOCK_INIT_RATE;
+	ctx->pll.hw.init = CLK_HW_INIT_NO_PARENT("test-pll",
+						 &clk_dummy_rate_ops, 0);
+	ret = clk_hw_register_kunit(test, NULL, &ctx->pll.hw);
+	if (ret)
+		return ret;
+
+	ctx->div = 1;
+	ctx->div_hw.init = CLK_HW_INIT_HW("test-div", &ctx->pll.hw,
+					  &clk_recalc_ancestors_div_ops, 0);
+	ret = clk_hw_register_kunit(test, NULL, &ctx->div_hw);
+	if (ret)
+		return ret;
+
+	ctx->leaf_hw.init = CLK_HW_INIT_HW("test-leaf", &ctx->div_hw,
+					   &clk_recalc_ancestors_leaf_ops,
+					   CLK_GET_RATE_RECALC_ANCESTORS);
+	ret = clk_hw_register_kunit(test, NULL, &ctx->leaf_hw);
+	if (ret)
+		return ret;
+
+	ctx->sibling_hw.init = CLK_HW_INIT_HW("test-sibling", &ctx->div_hw,
+					      &empty_clk_ops, 0);
+	ret = clk_hw_register_kunit(test, NULL, &ctx->sibling_hw);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+/*
+ * Test that clk_get_rate() on a CLK_GET_RATE_RECALC_ANCESTORS clock returns
+ * the new rate if the root of its parent chain changed rate behind the clock
+ * framework's back.
+ */
+static void clk_test_recalc_ancestors_root_changed(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx = test->priv;
+	struct clk *clk = clk_hw_get_clk(&ctx->leaf_hw, NULL);
+
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_INIT_RATE);
+
+	ctx->pll.rate = DUMMY_CLOCK_RATE_1;
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_RATE_1);
+
+	clk_put(clk);
+}
+
+/*
+ * Test that clk_get_rate() on a CLK_GET_RATE_RECALC_ANCESTORS clock returns
+ * the new rate if an intermediate ancestor changed rate behind the clock
+ * framework's back.
+ */
+static void clk_test_recalc_ancestors_intermediate_changed(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx = test->priv;
+	struct clk *clk = clk_hw_get_clk(&ctx->leaf_hw, NULL);
+
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_INIT_RATE);
+
+	ctx->div = 2;
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_INIT_RATE / 2);
+
+	clk_put(clk);
+}
+
+/*
+ * Test that once an ancestor rate change has been detected, the other
+ * children of that ancestor are updated as well.
+ */
+static void clk_test_recalc_ancestors_sibling_updated(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx = test->priv;
+	struct clk *clk = clk_hw_get_clk(&ctx->leaf_hw, NULL);
+
+	ctx->pll.rate = DUMMY_CLOCK_RATE_1;
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, clk_hw_get_rate(&ctx->sibling_hw),
+			DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, clk_hw_get_rate(&ctx->div_hw),
+			DUMMY_CLOCK_RATE_1);
+
+	clk_put(clk);
+}
+
+/*
+ * Test that when setting the rate of a CLK_GET_RATE_RECALC_ANCESTORS clock
+ * changes the rate of its ancestors, the cached rates of the clock and of its
+ * ancestors are correct afterwards.
+ */
+static void clk_test_recalc_ancestors_set_rate(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx = test->priv;
+	struct clk *clk = clk_hw_get_clk(&ctx->leaf_hw, NULL);
+
+	KUNIT_ASSERT_EQ(test, clk_set_rate(clk, DUMMY_CLOCK_RATE_1), 0);
+	KUNIT_EXPECT_EQ(test, ctx->leaf_set_rate_calls, 1);
+	KUNIT_EXPECT_EQ(test, clk_hw_get_rate(&ctx->leaf_hw),
+			DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, clk_hw_get_rate(&ctx->pll.hw),
+			DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_RATE_1);
+
+	clk_put(clk);
+}
+
+/*
+ * Test that clk_set_rate() on a CLK_GET_RATE_RECALC_ANCESTORS clock does not
+ * bail out early based on a stale cached rate.
+ *
+ * The hardware changed from the initial rate to DUMMY_CLOCK_RATE_1 without
+ * the clock framework knowing, so the cached rate is still the initial one.
+ * Requesting the initial rate must still call ->set_rate().
+ */
+static void clk_test_recalc_ancestors_set_rate_stale_cache(struct kunit *test)
+{
+	struct clk_recalc_ancestors_context *ctx = test->priv;
+	struct clk *clk = clk_hw_get_clk(&ctx->leaf_hw, NULL);
+
+	ctx->pll.rate = DUMMY_CLOCK_RATE_1;
+
+	KUNIT_ASSERT_EQ(test, clk_set_rate(clk, DUMMY_CLOCK_INIT_RATE), 0);
+	KUNIT_EXPECT_EQ(test, ctx->leaf_set_rate_calls, 1);
+	KUNIT_EXPECT_EQ(test, ctx->pll.rate, DUMMY_CLOCK_INIT_RATE);
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), DUMMY_CLOCK_INIT_RATE);
+
+	clk_put(clk);
+}
+
+static struct kunit_case clk_recalc_ancestors_test_cases[] = {
+	KUNIT_CASE(clk_test_recalc_ancestors_root_changed),
+	KUNIT_CASE(clk_test_recalc_ancestors_intermediate_changed),
+	KUNIT_CASE(clk_test_recalc_ancestors_sibling_updated),
+	KUNIT_CASE(clk_test_recalc_ancestors_set_rate),
+	KUNIT_CASE(clk_test_recalc_ancestors_set_rate_stale_cache),
+	{}
+};
+
+/*
+ * Test suite for a CLK_GET_RATE_RECALC_ANCESTORS clock whose ancestors can
+ * change rate behind the clock framework's back.
+ */
+static struct kunit_suite clk_recalc_ancestors_test_suite = {
+	.name = "clk-recalc-ancestors-test",
+	.init = clk_recalc_ancestors_test_init,
+	.test_cases = clk_recalc_ancestors_test_cases,
+};
+
 static int
 clk_multiple_parents_mux_test_init(struct kunit *test)
 {
@@ -3896,6 +4112,7 @@ kunit_test_suites(
 	&clk_register_clk_parent_data_device_suite,
 	&clk_single_parent_mux_test_suite,
 	&clk_uncached_test_suite,
+	&clk_recalc_ancestors_test_suite,
 );
 MODULE_DESCRIPTION("Kunit tests for clk framework");
 MODULE_IMPORT_NS("EXPORTED_FOR_KUNIT_TESTING");
