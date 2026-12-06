@@ -17,6 +17,7 @@ properties:
           - enum:
               - sophgo,sg2042-aclint-mtimer
               - sophgo,sg2044-aclint-mtimer
+              - thead,th1520-aclint-mtimer
           - const: thead,c900-aclint-mtimer
       - items:
           - enum:
