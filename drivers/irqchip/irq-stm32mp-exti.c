@@ -611,13 +611,6 @@ static void stm32mp_exti_check_rif(struct stm32mp_exti_host_data *host_data)
 	}
 }
 
-static void stm32mp_exti_remove_irq(void *data)
-{
-	struct irq_domain *domain = data;
-
-	irq_domain_remove(domain);
-}
-
 static int stm32mp_exti_probe(struct platform_device *pdev)
 {
 	const struct stm32mp_exti_drv_data *drv_data;
@@ -681,16 +674,15 @@ static int stm32mp_exti_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	domain = irq_domain_create_hierarchy(parent_domain, 0, drv_data->bank_nr * IRQS_PER_BANK,
-					     dev_fwnode(dev), &stm32mp_exti_domain_ops, host_data);
+	domain = devm_irq_domain_create_hierarchy(dev, parent_domain,
+						  IRQ_DOMAIN_FLAG_RM_MAPPINGS,
+						  drv_data->bank_nr * IRQS_PER_BANK,
+						  dev_fwnode(dev), &stm32mp_exti_domain_ops,
+						  host_data);
 	if (!domain) {
 		dev_err(dev, "Could not register exti domain\n");
 		return -ENOMEM;
 	}
-
-	ret = devm_add_action_or_reset(dev, stm32mp_exti_remove_irq, domain);
-	if (ret)
-		return ret;
 
 	host_data->dt_has_irqs_desc = of_property_present(np, "interrupts-extended");
 
