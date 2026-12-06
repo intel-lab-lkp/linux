@@ -117,10 +117,12 @@ void hantro_irq_done(struct hantro_dev *vpu,
 /*
  * Pulsing the reset lines of a core can reset its IOMMU behind the IOMMU
  * driver. Attaching and detaching the empty domain makes the driver reprogram
- * it; the default domain keeps its mappings. A failed attach may leave the
- * IOMMU without translation, so no further job may run.
+ * it; the default domain keeps its mappings. While the empty domain is
+ * attached, maps and unmaps of the default domain leave the IOMMU alone. A
+ * failed attach may leave the IOMMU without translation, so no further job may
+ * run.
  */
-int hantro_iommu_restore(struct hantro_dev *vpu)
+int hantro_iommu_park(struct hantro_dev *vpu)
 {
 	int ret;
 
@@ -132,26 +134,52 @@ int hantro_iommu_restore(struct hantro_dev *vpu)
 		dev_err(vpu->dev, "Failed to reinitialize the IOMMU (%d), refusing further jobs\n",
 			ret);
 		vpu->iommu_lost = true;
-		return ret;
 	}
 
-	iommu_detach_device(vpu->empty_domain, vpu->dev);
-	return 0;
+	return ret;
+}
+
+void hantro_iommu_unpark(struct hantro_dev *vpu)
+{
+	if (vpu->empty_domain)
+		iommu_detach_device(vpu->empty_domain, vpu->dev);
+}
+
+int hantro_iommu_restore(struct hantro_dev *vpu)
+{
+	int ret = hantro_iommu_park(vpu);
+
+	if (!ret)
+		hantro_iommu_unpark(vpu);
+	return ret;
 }
 
 void hantro_watchdog(struct work_struct *work)
 {
 	struct hantro_dev *vpu;
 	struct hantro_ctx *ctx;
+	bool error_reset;
 
 	vpu = container_of(to_delayed_work(work),
 			   struct hantro_dev, watchdog_work);
+	error_reset = vpu->error_reset;
+	vpu->error_reset = false;
 	ctx = v4l2_m2m_get_curr_priv(vpu->m2m_dev);
 	if (ctx) {
-		vpu_err("frame processing timed out!\n");
+		if (!error_reset)
+			vpu_err("frame processing timed out!\n");
 		if (ctx->codec_ops->reset)
 			ctx->codec_ops->reset(ctx);
 		hantro_job_finish(ctx, VB2_BUF_STATE_ERROR);
+	}
+}
+
+/* For a failed job whose core needs a reset: the watchdog work resets it and ends the job. */
+void hantro_irq_reset(struct hantro_dev *vpu)
+{
+	if (cancel_delayed_work(&vpu->watchdog_work)) {
+		vpu->error_reset = true;
+		schedule_delayed_work(&vpu->watchdog_work, 0);
 	}
 }
 
@@ -1152,7 +1180,12 @@ static void hantro_disable_runtime_pm(struct hantro_dev *vpu)
 
 static void hantro_free_empty_domain(void *data)
 {
-	iommu_domain_free(data);
+	struct hantro_dev *vpu = data;
+
+	/* Still attached after a failed reset */
+	if (iommu_get_domain_for_dev(vpu->dev) == vpu->empty_domain)
+		hantro_iommu_unpark(vpu);
+	iommu_domain_free(vpu->empty_domain);
 }
 
 static int hantro_alloc_empty_domain(struct hantro_dev *vpu)
@@ -1178,7 +1211,7 @@ static int hantro_alloc_empty_domain(struct hantro_dev *vpu)
 	vpu->empty_domain = domain;
 
 	ret = devm_add_action_or_reset(vpu->dev, hantro_free_empty_domain,
-				       domain);
+				       vpu);
 	if (ret)
 		return ret;
 

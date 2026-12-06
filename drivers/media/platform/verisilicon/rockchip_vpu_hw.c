@@ -8,6 +8,9 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
+#include <linux/iopoll.h>
+#include <soc/rockchip/pm_domains.h>
 
 #include "hantro.h"
 #include "hantro_av1.h"
@@ -435,9 +438,21 @@ static irqreturn_t rk3588_vpu981_irq(int irq, void *dev_id)
 	vdpu_write(vpu, 0, AV1_REG_INTERRUPT);
 	vdpu_write(vpu, AV1_REG_CONFIG_DEC_CLK_GATE_E, AV1_REG_CONFIG);
 
-	hantro_irq_done(vpu, state);
+	if (state == VB2_BUF_STATE_DONE)
+		hantro_irq_done(vpu, state);
+	else
+		hantro_irq_reset(vpu);
 
 	return IRQ_HANDLED;
+}
+
+static int rk3588_vpu981_hw_init(struct hantro_dev *vpu)
+{
+	vpu->core_resets[0].id = "axi";
+	vpu->core_resets[1].id = "apb";
+
+	return devm_reset_control_bulk_get_optional_exclusive_released(vpu->dev,
+			ARRAY_SIZE(vpu->core_resets), vpu->core_resets);
 }
 
 static int rk3036_vpu_hw_init(struct hantro_dev *vpu)
@@ -538,6 +553,73 @@ static void rockchip_vpu2_enc_reset(struct hantro_ctx *ctx)
 	rockchip_vpu_enc_hw_reset(vpu);
 	/* Only the interrupt handler writes this register: enable the interrupt again. */
 	vepu_write(vpu, 0, VEPU_REG_INTERRUPT);
+}
+
+static int rockchip_vpu981_core_reset(void *data)
+{
+	struct hantro_dev *vpu = data;
+	int n = ARRAY_SIZE(vpu->core_resets);
+	int ret;
+
+	ret = reset_control_bulk_assert(n, vpu->core_resets);
+	udelay(5);
+	return reset_control_bulk_deassert(n, vpu->core_resets) ?: ret;
+}
+
+static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
+{
+	struct hantro_dev *vpu = ctx->dev;
+	struct reset_control_bulk_data *rst = vpu->core_resets;
+	int n = ARRAY_SIZE(vpu->core_resets);
+	int irq, ret;
+	u32 status;
+
+	if (!rst[0].rstc)
+		return;
+
+	irq = platform_get_irq(vpu->pdev, 0);
+	if (irq < 0)
+		return;
+
+	ret = reset_control_bulk_acquire(n, rst);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to acquire the core resets: %d\n", ret);
+		return;
+	}
+
+	/* After a timeout, keep the handler off the core and the next job. */
+	disable_irq(irq);
+
+	status = vdpu_read(vpu, AV1_REG_INTERRUPT);
+	if (status & AV1_REG_INTERRUPT_DEC_E) {
+		vdpu_write(vpu, status | AV1_REG_INTERRUPT_DEC_ABORT_E |
+			   AV1_REG_INTERRUPT_DEC_IRQ_DIS, AV1_REG_INTERRUPT);
+		if (readl_poll_timeout(vpu->dec_base + AV1_REG_INTERRUPT, status,
+				       !(status & AV1_REG_INTERRUPT_DEC_E), 100, 100000)) {
+			dev_err(vpu->dev, "The core does not stop, refusing further jobs\n");
+			hantro_iommu_park(vpu);
+			vpu->iommu_lost = true;
+			goto release;
+		}
+	}
+
+	if (hantro_iommu_park(vpu))
+		goto out;
+
+	ret = rockchip_pmu_idle_reset(vpu->dev, rockchip_vpu981_core_reset, vpu);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to reset the core: %d\n", ret);
+		/* Bus state unknown: keep the IOMMU and the handler off it. */
+		if (ret == -ETIMEDOUT) {
+			vpu->iommu_lost = true;
+			goto release;
+		}
+	}
+	hantro_iommu_unpark(vpu);
+out:
+	enable_irq(irq);
+release:
+	reset_control_bulk_release(n, rst);
 }
 
 /*
@@ -656,6 +738,7 @@ static const struct hantro_codec_ops rk3588_vpu981_codec_ops[] = {
 		.init = hantro_av1_init,
 		.exit = hantro_av1_exit,
 		.done = hantro_av1_update_prob,
+		.reset = rockchip_vpu981_av1_dec_reset,
 	},
 };
 /*
@@ -856,6 +939,7 @@ const struct hantro_variant rk3588_vpu981_variant = {
 	.postproc_ops = &rockchip_vpu981_postproc_ops,
 	.codec = HANTRO_AV1_DECODER,
 	.codec_ops = rk3588_vpu981_codec_ops,
+	.init = rk3588_vpu981_hw_init,
 	.irqs = rk3588_vpu981_irqs,
 	.num_irqs = ARRAY_SIZE(rk3588_vpu981_irqs),
 	.clk_names = rk3588_vpu981_vpu_clk_names,
