@@ -11,6 +11,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -113,6 +114,31 @@ void hantro_irq_done(struct hantro_dev *vpu,
 	}
 }
 
+/*
+ * Pulsing the reset lines of a core can reset its IOMMU behind the IOMMU
+ * driver. Attaching and detaching the empty domain makes the driver reprogram
+ * it; the default domain keeps its mappings. A failed attach may leave the
+ * IOMMU without translation, so no further job may run.
+ */
+int hantro_iommu_restore(struct hantro_dev *vpu)
+{
+	int ret;
+
+	if (!vpu->empty_domain)
+		return 0;
+
+	ret = iommu_attach_device(vpu->empty_domain, vpu->dev);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to reinitialize the IOMMU (%d), refusing further jobs\n",
+			ret);
+		vpu->iommu_lost = true;
+		return ret;
+	}
+
+	iommu_detach_device(vpu->empty_domain, vpu->dev);
+	return 0;
+}
+
 void hantro_watchdog(struct work_struct *work)
 {
 	struct hantro_dev *vpu;
@@ -203,6 +229,9 @@ static void device_run(void *priv)
 	dst = hantro_get_dst_buf(ctx);
 
 	v4l2_m2m_buf_copy_metadata(src, dst);
+
+	if (unlikely(vpu->iommu_lost))
+		goto err_cancel_job;
 
 	ret = pm_runtime_resume_and_get(vpu->dev);
 	if (ret < 0)
@@ -1121,6 +1150,42 @@ static void hantro_disable_runtime_pm(struct hantro_dev *vpu)
 	}
 }
 
+static void hantro_free_empty_domain(void *data)
+{
+	iommu_domain_free(data);
+}
+
+static int hantro_alloc_empty_domain(struct hantro_dev *vpu)
+{
+	struct iommu_domain *domain;
+	int ret;
+
+	/*
+	 * Only needed if the core can be reset, and only possible with a DMA
+	 * domain to return to.
+	 */
+	if (!vpu->resets)
+		return 0;
+
+	domain = iommu_get_domain_for_dev(vpu->dev);
+	if (!domain || !iommu_is_dma_domain(domain))
+		return 0;
+
+	domain = iommu_paging_domain_alloc(vpu->dev);
+	if (IS_ERR(domain))
+		return PTR_ERR(domain);
+
+	vpu->empty_domain = domain;
+
+	ret = devm_add_action_or_reset(vpu->dev, hantro_free_empty_domain,
+				       domain);
+	if (ret)
+		return ret;
+
+	/* A failed restore before a rebind can have left the IOMMU in bypass. */
+	return hantro_iommu_restore(vpu);
+}
+
 static int hantro_probe(struct platform_device *pdev)
 {
 	struct hantro_dev *vpu;
@@ -1171,6 +1236,10 @@ static int hantro_probe(struct platform_device *pdev)
 	vpu->resets = devm_reset_control_array_get_optional_exclusive(&pdev->dev);
 	if (IS_ERR(vpu->resets))
 		return PTR_ERR(vpu->resets);
+
+	ret = hantro_alloc_empty_domain(vpu);
+	if (ret)
+		return ret;
 
 	vpu->reg_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(vpu->reg_base))
