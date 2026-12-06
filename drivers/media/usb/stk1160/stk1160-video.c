@@ -167,7 +167,8 @@ void stk1160_copy_video(struct stk1160 *dev, u8 *src, int len)
 
 	memcpy(dst, src, lencopy);
 
-	buf->bytesused += lencopy;
+	buf->bytesused = max_t(unsigned int, buf->bytesused,
+			       offset + lencopy);
 	buf->pos += lencopy;
 	remain -= lencopy;
 
@@ -212,7 +213,8 @@ void stk1160_copy_video(struct stk1160 *dev, u8 *src, int len)
 		memcpy(dst, src, lencopy);
 		remain -= lencopy;
 
-		buf->bytesused += lencopy;
+		buf->bytesused = max_t(unsigned int, buf->bytesused,
+				       offset + lencopy);
 		buf->pos += lencopy;
 	}
 }
