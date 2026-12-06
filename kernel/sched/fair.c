@@ -4290,6 +4290,9 @@ static void task_numa_work(struct callback_head *work)
 	struct vma_iterator vmi;
 	bool vma_pids_skipped;
 	bool vma_pids_forced = false;
+	unsigned long *node_pages = NULL;
+	unsigned long nr_sampled;
+	int nid;
 
 	WARN_ON_ONCE(p != container_of(work, struct task_struct, numa_work));
 
@@ -4347,9 +4350,14 @@ static void task_numa_work(struct callback_head *work)
 	if (!pages)
 		return;
 
+	if (mm_flags_test(MMF_HAS_PINNED, mm))
+		node_pages = kcalloc(nr_node_ids, sizeof(*node_pages),
+				     GFP_KERNEL | __GFP_NOWARN);
 
-	if (!mmap_read_trylock(mm))
+	if (!mmap_read_trylock(mm)) {
+		kfree(node_pages);
 		return;
+	}
 
 	/*
 	 * VMAs are skipped if the current PID has not trapped a fault within
@@ -4468,6 +4476,12 @@ retry_pids:
 			end = ALIGN(start + (pages << PAGE_SHIFT), HPAGE_SIZE);
 			end = min(end, vma->vm_end);
 			nr_pte_updates = change_prot_numa(vma, start, end);
+			nr_sampled = 0;
+			if (node_pages)
+				nr_sampled = numa_sample_range(vma, start, end,
+							       node_pages);
+			if (nr_sampled)
+				vma_set_access_pid_bit(vma);
 
 			/*
 			 * Try to scan sysctl_numa_balancing_size worth of
@@ -4521,6 +4535,18 @@ out:
 	else
 		reset_ptenuma_scan(p);
 	mmap_read_unlock(mm);
+
+	/* Account the sampled accesses as faults on the nodes of the pages. */
+	if (node_pages) {
+		for (nid = 0; nid < nr_node_ids; nid++) {
+			if (!node_pages[nid])
+				continue;
+			task_numa_fault(-1 & LAST_CPUPID_MASK, nid,
+					node_pages[nid],
+					nid == task_node(p) ? TNF_FAULT_LOCAL : 0);
+		}
+		kfree(node_pages);
+	}
 
 	/*
 	 * Make sure tasks use at least 32x as much time to run other code

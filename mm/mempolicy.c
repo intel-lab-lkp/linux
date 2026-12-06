@@ -931,6 +931,103 @@ unsigned long change_prot_numa(struct vm_area_struct *vma,
 
 	return nr_updated;
 }
+
+struct numa_sample_walk {
+	unsigned long *node_pages;
+	unsigned long nr_young;
+};
+
+static int numa_sample_pud_entry(pud_t *pud, unsigned long addr,
+				 unsigned long next, struct mm_walk *walk)
+{
+	/* Leave huge PUD mappings alone instead of having the walk split them. */
+	if (pud_leaf(pudp_get(pud)))
+		walk->action = ACTION_CONTINUE;
+
+	return 0;
+}
+
+static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
+				 unsigned long next, struct mm_walk *walk)
+{
+	struct numa_sample_walk *sw = walk->private;
+	struct vm_area_struct *vma = walk->vma;
+	pte_t *start_pte, *pte, ptent;
+	struct folio *folio;
+	spinlock_t *ptl;
+
+	ptl = pmd_trans_huge_lock(pmd, vma);
+	if (ptl) {
+		pmd_t pmdval = pmdp_get(pmd);
+
+		folio = pmd_present(pmdval) ?
+			vm_normal_folio_pmd(vma, addr, pmdval) : NULL;
+		if (folio && folio_maybe_dma_pinned(folio) &&
+		    pmdp_test_and_clear_young(vma, addr, pmd)) {
+			sw->node_pages[folio_nid(folio)] += HPAGE_PMD_NR;
+			sw->nr_young += HPAGE_PMD_NR;
+		}
+		spin_unlock(ptl);
+		return 0;
+	}
+
+	pte = pte_offset_map_lock(walk->mm, pmd, addr, &ptl);
+	if (!pte)
+		return 0;
+	start_pte = pte;
+
+	for (; addr != next; pte++, addr += PAGE_SIZE) {
+		ptent = ptep_get(pte);
+		if (!pte_present(ptent))
+			continue;
+
+		folio = vm_normal_folio(vma, addr, ptent);
+		if (!folio || !folio_maybe_dma_pinned(folio))
+			continue;
+
+		if (ptep_test_and_clear_young(vma, addr, pte)) {
+			sw->node_pages[folio_nid(folio)]++;
+			sw->nr_young++;
+		}
+	}
+	pte_unmap_unlock(start_pte, ptl);
+	cond_resched();
+
+	return 0;
+}
+
+static const struct mm_walk_ops numa_sample_ops = {
+	.pud_entry	= numa_sample_pud_entry,
+	.pmd_entry	= numa_sample_pmd_entry,
+	.walk_lock	= PGWALK_RDLOCK,
+};
+
+/**
+ * numa_sample_range() - Sample accesses to memory that takes no hinting faults
+ * @vma: The VMA to sample.
+ * @start: Start of the range.
+ * @end: End of the range.
+ * @node_pages: Per-node counters, indexed by node id.
+ *
+ * Test and clear the accessed bit of pinned folios and add the pages found
+ * accessed to @node_pages for the node they reside on.
+ *
+ * Return: The number of pages found accessed.
+ */
+unsigned long numa_sample_range(struct vm_area_struct *vma, unsigned long start,
+				unsigned long end, unsigned long *node_pages)
+{
+	struct numa_sample_walk sw = { .node_pages = node_pages };
+
+	/*
+	 * Like the MGLRU page table walk, clear the accessed bits without flushing
+	 * the TLB: a stale TLB entry only hides some accesses until it is evicted,
+	 * and a flush here would interrupt every CPU running the mm.
+	 */
+	walk_page_range_vma(vma, start, end, &numa_sample_ops, &sw);
+
+	return sw.nr_young;
+}
 #endif /* CONFIG_NUMA_BALANCING */
 
 static int queue_pages_test_walk(unsigned long start, unsigned long end,
