@@ -173,6 +173,7 @@ static void gicv3_access_reg(u32 intid, u64 offset,
 	enum gicv3_intid_range intid_range = get_intid_range(intid);
 	u32 fields_per_reg, index, mask, shift;
 	u32 cpu_or_dist;
+	bool write_one;
 
 	GUEST_ASSERT(bits_per_field <= reg_bits);
 	GUEST_ASSERT(!write || *val < (1U << bits_per_field));
@@ -181,6 +182,11 @@ static void gicv3_access_reg(u32 intid, u64 offset,
 	 * until we implement readq/writeq.
 	 */
 	GUEST_ASSERT(reg_bits == 32);
+
+	/* Writing back the other bits of a W1S/W1C register would change them */
+	write_one = offset == GICD_ISENABLER || offset == GICD_ICENABLER ||
+		    offset == GICD_ISPENDR || offset == GICD_ICPENDR ||
+		    offset == GICD_ISACTIVER || offset == GICD_ICACTIVER;
 
 	fields_per_reg = reg_bits / bits_per_field;
 	index = intid % fields_per_reg;
@@ -192,8 +198,12 @@ static void gicv3_access_reg(u32 intid, u64 offset,
 
 	cpu_or_dist = (intid_range == SPI_RANGE) ? DIST_BIT : cpu;
 
-	if (write)
-		gicv3_setl_fields(cpu_or_dist, offset, mask, *val << shift);
+	if (write) {
+		if (write_one)
+			gicv3_reg_writel(cpu_or_dist, offset, *val << shift);
+		else
+			gicv3_setl_fields(cpu_or_dist, offset, mask, *val << shift);
+	}
 	*val = gicv3_getl_fields(cpu_or_dist, offset, mask) >> shift;
 }
 
