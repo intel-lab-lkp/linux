@@ -416,6 +416,7 @@ int ath11k_mhi_register(struct ath11k_pci *ab_pci)
 	return 0;
 
 free_controller:
+	kfree(mhi_ctrl->irq);
 	mhi_free_controller(mhi_ctrl);
 	ab_pci->mhi_ctrl = NULL;
 	return ret;
