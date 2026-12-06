@@ -100,6 +100,10 @@ static void _stop_streaming(struct vb2_queue *vq)
 		vb2_buffer_done(&buf->vb, VB2_BUF_STATE_ERROR);
 		list_del(&buf->list);
 	}
+	/* ctx->buf was on dvb_q, so it has just been returned to vb2 too */
+	ctx->buf = NULL;
+	ctx->offset = 0;
+	ctx->remain = 0;
 	spin_unlock_irqrestore(&ctx->slock, flags);
 }
 
