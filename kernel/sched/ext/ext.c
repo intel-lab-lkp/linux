@@ -4833,6 +4833,12 @@ void __scx_disable_and_exit_task(struct scx_sched *sch, struct task_struct *p)
 	 * ops.exit_task() can still write them while @p is on @sch.
 	 */
 	scx_reset_task_fields(task_rq(p), p);
+
+	/*
+	 * Not in scx_reset_task_fields(), which also runs when @p leaves the
+	 * ext class. The value stays until @p leaves @sch.
+	 */
+	WRITE_ONCE(p->scx.bpf_priv, 0);
 }
 
 /*
@@ -10912,6 +10918,84 @@ __bpf_kfunc bool scx_bpf_task_set_lazy_resched(struct task_struct *p, bool lazy,
 	return true;
 }
 
+/**
+ * scx_bpf_task_set_priv - Set the BPF scheduler's private value of a task
+ * @p: task of interest
+ * @priv: opaque value to store in @p->scx.bpf_priv
+ * @aux: implicit BPF argument to access bpf_prog_aux hidden from BPF progs
+ *
+ * Store @priv in @p->scx.bpf_priv, where any BPF program can read it with a
+ * plain load. The calling scheduler can set it while @p is on it, from after
+ * ops.init_task() until ops.exit_task(), whatever @p's class. The kernel
+ * clears it after ops.exit_task().
+ *
+ * @p may be on another scheduler, e.g. as a waker, in a tracing program or
+ * in ops.init_task(), and the value is then that scheduler's. So check the
+ * owner before using it. With @p's rq lock or pi_lock held, compare
+ * scx_task_sched_id() of @p, in compat.bpf.h, with scx_bpf_sched_id().
+ * Without them, @p may move in between, so tag the value with
+ * scx_bpf_sched_id() and check the tag.
+ *
+ * Can be called from an op called for @p, or with no rq lock held, e.g. from
+ * an unlocked op, a BPF timer or a syscall program, in which case @p's locks
+ * are taken. Fails from any other op, such as one called for another task.
+ * Tracing programs can't call it.
+ *
+ * Return %true if @priv was stored, %false if @p is not on the calling
+ * scheduler or the caller is an op not called for @p.
+ */
+__bpf_kfunc bool scx_bpf_task_set_priv(struct task_struct *p, u64 priv,
+				       const struct bpf_prog_aux *aux)
+{
+	struct scx_sched *sch;
+	struct rq_flags rf;
+	struct rq *rq = NULL;
+	bool locked, ret = false;
+	u32 state;
+
+	guard(rcu)();
+	sch = scx_prog_sched(aux);
+	if (unlikely(!sch || !scx_kf_allowed_ctx(sch)))
+		return false;
+
+	/* Fast path, rechecked under @p's locks below */
+	if (!scx_task_on_sched(sch, p))
+		return false;
+
+	/*
+	 * @p's owner and state change only under both @p's pi_lock and rq lock.
+	 * An op called for @p holds one of them, the rq lock or, for
+	 * ops.select_cpu(), the pi_lock. Any other lock doesn't pin @p, and
+	 * taking @p's locks under it can deadlock, so restrict the call to @p's
+	 * own op when a lock is held.
+	 */
+	locked = p == current->scx.kf_tasks[0] || p == current->scx.kf_tasks[1];
+	if (!locked && (scx_locked_rq() || current->scx.kf_tasks[0]))
+		return false;
+
+	/* If no lock is held, pin @p by taking its locks */
+	if (!locked)
+		rq = task_rq_lock(p, &rf);
+
+	/* The sched owns @p from after ops.init_task() until ops.exit_task() */
+	state = scx_get_task_state(p);
+	if (scx_task_on_sched(sch, p) &&
+	    (state == SCX_TASK_INIT || state == SCX_TASK_READY ||
+	     state == SCX_TASK_ENABLED)) {
+		/*
+		 * Lockless readers may dereference @priv. Order the stores that
+		 * set up what @priv points to before the store that publishes it.
+		 */
+		smp_wmb();
+		WRITE_ONCE(p->scx.bpf_priv, priv);
+		ret = true;
+	}
+
+	if (!locked)
+		task_rq_unlock(rq, p, &rf);
+	return ret;
+}
+
 void scx_kick_cpu(struct scx_sched *sch, s32 cpu, u64 flags)
 {
 	struct scx_sched_pcpu *pcpu;
@@ -12267,6 +12351,7 @@ BTF_KFUNCS_START(scx_kfunc_ids_any)
 BTF_ID_FLAGS(func, scx_bpf_task_set_slice, KF_IMPLICIT_ARGS | KF_RCU);
 BTF_ID_FLAGS(func, scx_bpf_task_set_dsq_vtime, KF_IMPLICIT_ARGS | KF_RCU);
 BTF_ID_FLAGS(func, scx_bpf_task_set_lazy_resched, KF_IMPLICIT_ARGS | KF_RCU);
+BTF_ID_FLAGS(func, scx_bpf_task_set_priv, KF_IMPLICIT_ARGS | KF_RCU);
 BTF_ID_FLAGS(func, scx_bpf_kick_cpu, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_kick_cid, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_dsq_nr_queued, KF_IMPLICIT_ARGS)
@@ -12330,6 +12415,9 @@ static const struct btf_kfunc_id_set scx_kfunc_set_any = {
  * when scx_locked_rq() returns NULL. Taking it while the context already holds
  * an rq lock, the same one or another cpu's, can deadlock.
  *
+ * scx_bpf_task_set_priv() takes the task's pi_lock and rq lock outside an op
+ * called for the task, with the same deadlock.
+ *
  * scx_bpf_destroy_dsq() takes a user DSQ lock. So do
  * bpf_iter_scx_dsq_next() and bpf_iter_scx_dsq_destroy(), the latter only
  * after a successful next() has linked the cursor. A tracing program can
@@ -12347,6 +12435,7 @@ static const struct btf_kfunc_id_set scx_kfunc_set_any = {
 BTF_KFUNCS_START(scx_kfunc_ids_no_tracing)
 BTF_ID_FLAGS(func, scx_bpf_cpuperf_set, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_cidperf_set, KF_IMPLICIT_ARGS)
+BTF_ID_FLAGS(func, scx_bpf_task_set_priv, KF_IMPLICIT_ARGS | KF_RCU)
 BTF_ID_FLAGS(func, scx_bpf_sub_grant, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_sub_revoke, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, scx_bpf_destroy_dsq, KF_IMPLICIT_ARGS)
