@@ -2017,6 +2017,13 @@ static bool ext4_check_dx_root(struct inode *dir, struct dx_root *root)
 	unsigned int blocksize = dir->i_sb->s_blocksize;
 	char *blockend = (char *)root + dir->i_sb->s_blocksize;
 
+	/*
+	 * make_indexed_dir() moves out what follows '..' up to the dirent
+	 * tail, so '.' and '..' have to end before the tail starts.
+	 */
+	if (ext4_has_feature_metadata_csum(dir->i_sb))
+		blockend -= sizeof(struct ext4_dir_entry_tail);
+
 	fde = &root->dot;
 	if (unlikely(fde->name_len != 1)) {
 		error_msg = "invalid name_len for '.'";
