@@ -211,4 +211,16 @@ int perf_event__process_finished_round(const struct perf_tool *tool,
 struct perf_env *perf_session__env(struct perf_session *session);
 uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags);
 
+/*
+ * Reclaim unreferenced symbols, DSOs, and cached debuginfo across @session's
+ * host and guest machines.
+ *
+ * Locking: callers must not hold machines->lock (write), dsos->lock,
+ * dso__lock(), or symbols->lock. Holding those locks can invert the lock
+ * order with dsos__shrink() / dso__named_symbols() when multithreaded or
+ * re-enter rw_semaphore-protected structures when single-threaded (where
+ * rwsem operations are no-ops).
+ */
+size_t perf_session__shrink(struct perf_session *session);
+
 #endif /* __PERF_SESSION_H */
