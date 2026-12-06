@@ -791,6 +791,7 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 	struct btrfs_device *device;
 	struct btrfs_fs_devices *fs_devices = NULL;
 	const char *name;
+	const char *old_name = NULL;
 	u64 found_transid = btrfs_super_generation(disk_super);
 	u64 devid = btrfs_stack_device_id(&disk_super->dev_item);
 	dev_t path_devt;
@@ -899,8 +900,6 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 
 	} else if (!device->name || device->devt != path_devt ||
 		   should_rename_device(device)) {
-		const char *old_name;
-
 		/*
 		 * When FS is already mounted.
 		 * 1. If you are here and if the device->name is NULL that
@@ -982,7 +981,6 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 		old_name = rcu_dereference(device->name);
 		rcu_read_unlock();
 		rcu_assign_pointer(device->name, name);
-		kfree_rcu_mightsleep(old_name);
 
 		if (test_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state)) {
 			fs_devices->missing_devices--;
@@ -1006,6 +1004,7 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 	fs_devices->total_devices = btrfs_super_num_devices(disk_super);
 
 	mutex_unlock(&fs_devices->device_list_mutex);
+	kfree_rcu_mightsleep(old_name);
 	return device;
 }
 
