@@ -11,6 +11,7 @@
 #include "phy.h"
 #include "rtw8723b.h"
 #include "rtw8723b_table.h"
+#include "rx.h"
 #include "sdio.h"
 #include "tx.h"
 
@@ -2428,6 +2429,7 @@ static const struct rtw_chip_ops rtw8723b_ops = {
 	.set_channel		= rtw8723b_set_channel,
 
 	.query_phy_status	= rtw8723b_query_phy_status,
+	.query_rx_desc		= rtw_rx_query_rx_desc_common,
 	.read_rf		= rtw_phy_read_rf_sipi,
 	.write_rf		= rtw_phy_write_rf_reg_sipi,
 	.set_tx_power_index	= rtw8723x_set_tx_power_index,

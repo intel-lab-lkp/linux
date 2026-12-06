@@ -1395,6 +1395,7 @@ static const struct rtw_chip_ops rtw8723d_ops = {
 	.phy_set_param		= rtw8723d_phy_set_param,
 	.read_efuse		= rtw8723x_read_efuse,
 	.query_phy_status	= query_phy_status,
+	.query_rx_desc		= rtw_rx_query_rx_desc_common,
 	.set_channel		= rtw8723d_set_channel,
 	.mac_init		= rtw8723x_mac_init,
 	.mac_postinit		= rtw8723x_mac_postinit,

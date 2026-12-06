@@ -9,6 +9,7 @@
 #include "rtw88xxa.h"
 #include "rtw8821a.h"
 #include "rtw8821a_table.h"
+#include "rx.h"
 #include "tx.h"
 
 static void rtw8821a_power_off(struct rtw_dev *rtwdev)
@@ -863,6 +864,7 @@ static const struct rtw_chip_ops rtw8821a_ops = {
 	.phy_set_param		= NULL,
 	.read_efuse		= rtw88xxa_read_efuse,
 	.query_phy_status	= rtw8821a_query_phy_status,
+	.query_rx_desc		= rtw_rx_query_rx_desc_common,
 	.set_channel		= rtw88xxa_set_channel,
 	.mac_init		= NULL,
 	.mac_postinit		= NULL,

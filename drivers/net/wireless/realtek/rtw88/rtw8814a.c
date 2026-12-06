@@ -5,6 +5,7 @@
 #include <linux/usb.h>
 #include "main.h"
 #include "coex.h"
+#include "rx.h"
 #include "tx.h"
 #include "phy.h"
 #include "rtw8814a.h"
@@ -2054,6 +2055,7 @@ static const struct rtw_chip_ops rtw8814a_ops = {
 	.phy_set_param		= rtw8814a_phy_set_param,
 	.read_efuse		= rtw8814a_read_efuse,
 	.query_phy_status	= rtw8814a_query_phy_status,
+	.query_rx_desc		= rtw_rx_query_rx_desc_common,
 	.set_channel		= rtw8814a_set_channel,
 	.mac_init		= rtw8814a_mac_init,
 	.mac_postinit		= NULL,

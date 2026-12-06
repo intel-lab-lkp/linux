@@ -1872,6 +1872,7 @@ static const struct rtw_chip_ops rtw8703b_ops = {
 	.phy_set_param		= rtw8703b_phy_set_param,
 	.set_channel		= rtw8703b_set_channel,
 	.query_phy_status	= query_phy_status,
+	.query_rx_desc		= rtw_rx_query_rx_desc_common,
 	.read_rf		= rtw_phy_read_rf_sipi,
 	.write_rf		= rtw_phy_write_rf_reg_sipi,
 	.set_tx_power_index	= rtw8723x_set_tx_power_index,
