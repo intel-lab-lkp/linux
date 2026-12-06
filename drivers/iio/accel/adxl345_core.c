@@ -1826,6 +1826,7 @@ static irqreturn_t adxl345_irq_handler(int irq, void *p)
 {
 	struct iio_dev *indio_dev = p;
 	struct adxl345_state *st = iio_priv(indio_dev);
+	unsigned int act_ctrl;
 	unsigned int regval;
 	enum iio_modifier tap_dir = IIO_NO_MOD;
 	enum iio_modifier act_dir = IIO_NO_MOD;
@@ -1837,8 +1838,12 @@ static irqreturn_t adxl345_irq_handler(int irq, void *p)
 	if (ret)
 		return IRQ_NONE;
 
+	ret = regmap_read(st->regmap, ADXL345_REG_ACT_INACT_CTRL, &act_ctrl);
+	if (ret)
+		return IRQ_NONE;
+
 	if (FIELD_GET(ADXL345_REG_TAP_AXIS_MSK, axis_ctrl) ||
-	    FIELD_GET(ADXL345_ACT_XYZ_EN, axis_ctrl)) {
+	    FIELD_GET(ADXL345_ACT_XYZ_EN, act_ctrl)) {
 		ret = regmap_read(st->regmap, ADXL345_REG_ACT_TAP_STATUS, &regval);
 		if (ret)
 			return IRQ_NONE;
