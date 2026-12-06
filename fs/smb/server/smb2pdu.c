@@ -3719,32 +3719,19 @@ next:
 	return rc;
 }
 
-static noinline int smb2_set_stream_name_xattr(const struct path *path,
-					       struct ksmbd_file *fp,
-					       char *stream_name, int s_type,
-					       struct stream *stream,
-					       bool *created)
+/*
+ * Look up the xattr of a named stream, and keep its case in @stream->name.
+ * Returns 1 when the xattr has to be written, by smb2_create_stream_xattr().
+ */
+static int smb2_find_stream_xattr(const struct path *path,
+				  struct ksmbd_file *fp, char *stream_name,
+				  struct stream *stream)
 {
-	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
-	size_t xattr_stream_size;
-	char *xattr_stream_name;
 	int rc;
 
-	rc = ksmbd_vfs_xattr_stream_name(stream_name,
-					 &xattr_stream_name,
-					 &xattr_stream_size,
-					 s_type);
-	if (rc)
-		return rc;
-
-	stream->name = xattr_stream_name;
-	stream->size = xattr_stream_size;
-
 	/* Keep the existing xattr's case for subsequent writes and removal. */
-	rc = ksmbd_vfs_casexattr_len(idmap,
-				     path->dentry,
-				     xattr_stream_name,
-				     xattr_stream_size, xattr_stream_name);
+	rc = ksmbd_vfs_casexattr_len(mnt_idmap(path->mnt), path->dentry,
+				     stream->name, stream->size, stream->name);
 	if (rc >= 0)
 		return fp->cdoption == FILE_CREATE_LE ? -EEXIST : 0;
 	if (rc != -ENOENT && rc != -ENODATA)
@@ -3754,33 +3741,8 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 		if (!strcmp(stream_name, "AFP_AfpInfo") &&
 		    test_share_config_flag(fp->tcon->share_conf,
 					   KSMBD_SHARE_FLAG_TIME_MACHINE) &&
-		    test_tree_conn_flag(fp->tcon, KSMBD_TREE_CONN_FLAG_WRITABLE)) {
-			/*
-			 * Synthesize an empty AFP_AfpInfo xattr on first access.
-			 * type=0/creator=0 tells macOS to use the file extension
-			 * for icon and type detection.
-			 *
-			 * Scoped to TIME_MACHINE shares, matching the rest of
-			 * the AAPL series -- conn->is_aapl alone isn't a safe
-			 * gate here, since the pre-existing narrow UniqueId=0
-			 * path can also set it on ordinary, non-Time-Machine
-			 * shares whenever a Mac client happens to negotiate
-			 * AAPL there too.
-			 */
-			static const u8 afpinfo_empty[60] = {
-				'A', 'F', 'P', 0x00,	/* signature */
-				0x00, 0x00, 0x01, 0x00,	/* version */
-				[15] = 0x80,		/* backup time */
-			};
-			rc = ksmbd_vfs_setxattr(idmap, path, xattr_stream_name,
-						(void *)afpinfo_empty,
-						sizeof(afpinfo_empty),
-						XATTR_CREATE, true);
-			/* Created since the lookup, with this name */
-			if (rc == -EEXIST)
-				return 0;
-			return rc < 0 ? rc : 0;
-		}
+		    test_tree_conn_flag(fp->tcon, KSMBD_TREE_CONN_FLAG_WRITABLE))
+			return 1;
 		ksmbd_debug(SMB, "XATTR stream name lookup failed: %d\n", rc);
 		return -EBADF;
 	}
@@ -3791,18 +3753,53 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 
 	if (!test_tree_conn_flag(fp->tcon, KSMBD_TREE_CONN_FLAG_WRITABLE))
 		return -EACCES;
+	return 1;
+}
 
-	rc = ksmbd_vfs_setxattr(idmap, path, xattr_stream_name, NULL, 0,
-				XATTR_CREATE, true);
+/*
+ * Write the xattr of a named stream that smb2_find_stream_xattr() did not
+ * find. @werr is the result of mnt_want_write() for the mount of @path.
+ */
+static int smb2_create_stream_xattr(const struct path *path,
+				    struct ksmbd_file *fp, struct stream *stream,
+				    int werr, bool *wrote)
+{
+	/*
+	 * Synthesize an empty AFP_AfpInfo xattr on first access.
+	 * type=0/creator=0 tells macOS to use the file extension
+	 * for icon and type detection.
+	 *
+	 * Scoped to TIME_MACHINE shares, matching the rest of
+	 * the AAPL series -- conn->is_aapl alone isn't a safe
+	 * gate here, since the pre-existing narrow UniqueId=0
+	 * path can also set it on ordinary, non-Time-Machine
+	 * shares whenever a Mac client happens to negotiate
+	 * AAPL there too.
+	 */
+	static const u8 afpinfo_empty[60] = {
+		'A', 'F', 'P', 0x00,	/* signature */
+		0x00, 0x00, 0x01, 0x00,	/* version */
+		[15] = 0x80,		/* backup time */
+	};
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	bool afp = fp->cdoption == FILE_OPEN_LE;
+	void *value = afp ? (void *)afpinfo_empty : NULL;
+	size_t size = afp ? sizeof(afpinfo_empty) : 0;
+	int rc;
+
+	rc = werr ?: ksmbd_vfs_setxattr(idmap, path, stream->name, value, size,
+					XATTR_CREATE, false);
 	/* Created since the lookup, with this name */
 	if (rc == -EEXIST)
 		return fp->cdoption == FILE_CREATE_LE ? -EEXIST : 0;
 	if (rc < 0) {
+		if (afp)
+			return rc;
 		pr_err("Failed to store XATTR stream name :%d\n", rc);
 		/* smb2_open() reports -EPERM as a sharing violation */
 		return rc == -EPERM ? -EACCES : rc;
 	}
-	*created = true;
+	*wrote = true;
 	return 0;
 }
 
@@ -3822,12 +3819,41 @@ static loff_t ksmbd_stream_eof(struct ksmbd_file *fp)
 	return slen < 0 ? 0 : (loff_t)slen;
 }
 
-static int smb2_remove_smb_xattrs(const struct path *path)
+static bool smb2_is_stream_xattr(const char *name)
+{
+	return !strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN) &&
+	       !strncmp(&name[XATTR_USER_PREFIX_LEN], STREAM_PREFIX,
+			STREAM_PREFIX_LEN);
+}
+
+static bool smb2_has_stream_xattrs(const struct path *path)
+{
+	char *name, *xattr_list = NULL;
+	ssize_t xattr_list_len;
+	bool found = false;
+
+	xattr_list_len = ksmbd_vfs_listxattr(path->dentry, &xattr_list);
+	for (name = xattr_list; name - xattr_list < xattr_list_len;
+	     name += strlen(name) + 1) {
+		if (smb2_is_stream_xattr(name)) {
+			found = true;
+			break;
+		}
+	}
+	kvfree(xattr_list);
+	return found;
+}
+
+/* Called with write access to the mount of @path */
+static int smb2_remove_smb_xattrs(const struct path *path,
+				  struct ksmbd_inode *ci)
 {
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
 	char *name, *xattr_list = NULL;
 	ssize_t xattr_list_len;
 	int err = 0;
+
+	lockdep_assert_held(&ci->m_stream_lock);
 
 	xattr_list_len = ksmbd_vfs_listxattr(path->dentry, &xattr_list);
 	if (xattr_list_len < 0) {
@@ -3841,14 +3867,13 @@ static int smb2_remove_smb_xattrs(const struct path *path)
 			name += strlen(name) + 1) {
 		ksmbd_debug(SMB, "%s, len %zd\n", name, strlen(name));
 
-		if (!strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN) &&
-		    !strncmp(&name[XATTR_USER_PREFIX_LEN], STREAM_PREFIX,
-			     STREAM_PREFIX_LEN)) {
-			err = ksmbd_vfs_remove_xattr(idmap, path,
-						     name, true);
+		if (smb2_is_stream_xattr(name)) {
+			err = ksmbd_vfs_remove_xattr(idmap, path, name, false);
 			if (err)
 				ksmbd_debug(SMB, "remove xattr failed : %s\n",
 					    name);
+			else
+				ksmbd_stream_removed(ci, name);
 		}
 	}
 out:
@@ -3856,7 +3881,8 @@ out:
 	return err;
 }
 
-static int smb2_create_truncate(const struct path *path)
+static int smb2_create_truncate(const struct path *path,
+				struct ksmbd_inode *ci)
 {
 	int rc = vfs_truncate(path, 0);
 
@@ -3865,7 +3891,16 @@ static int smb2_create_truncate(const struct path *path)
 		return rc;
 	}
 
-	rc = smb2_remove_smb_xattrs(path);
+	/* Write access comes before m_stream_lock, and only if it is needed */
+	if (!smb2_has_stream_xattrs(path))
+		return 0;
+	rc = mnt_want_write(path->mnt);
+	if (!rc) {
+		mutex_lock(&ci->m_stream_lock);
+		rc = smb2_remove_smb_xattrs(path, ci);
+		mutex_unlock(&ci->m_stream_lock);
+		mnt_drop_write(path->mnt);
+	}
 	if (rc == -EOPNOTSUPP)
 		rc = 0;
 	if (rc)
@@ -4612,7 +4647,7 @@ int smb2_open(struct ksmbd_work *work)
 	char *stream_name = NULL;
 	bool file_present = false, created = false, already_permitted = false;
 	bool app_instance_id_checked = false, app_instance_closed;
-	bool stream_created = false, overwrite = false;
+	bool stream_created = false, stream_wrote = false, overwrite = false;
 	int share_ret, need_truncate = 0;
 	u64 time, alloc_size = 0;
 	umode_t posix_mode = 0;
@@ -5412,23 +5447,63 @@ resolve_path:
 	}
 
 	if (stream_name) {
+		struct ksmbd_inode *ci = fp->f_ci;
 		struct stream stream = {};
+		struct ksmbd_stream *st;
+		size_t xattr_size;
+		bool write = false, missing = false;
 
-		rc = smb2_set_stream_name_xattr(&path,
-						fp,
-						stream_name,
-						s_type,
-						&stream,
-						&stream_created);
-		if (rc) {
-			kfree(stream.name);
+		/* Allocated first, so that no failure follows a creation */
+		st = kzalloc_obj(struct ksmbd_stream, KSMBD_DEFAULT_GFP);
+		if (!st) {
+			rc = -ENOMEM;
 			goto err_out;
+		}
+		rc = ksmbd_vfs_xattr_stream_name(stream_name, &stream.name,
+						 &xattr_size, s_type);
+		if (rc) {
+			kfree(st);
+			goto err_out;
+		}
+		stream.size = xattr_size;
+
+		mutex_lock(&ci->m_stream_lock);
+		rc = smb2_find_stream_xattr(&path, fp, stream_name, &stream);
+		if (rc == 1) {
+			int werr;
+
+			/* Write access comes before m_stream_lock */
+			mutex_unlock(&ci->m_stream_lock);
+			werr = mnt_want_write(path.mnt);
+			write = !werr;
+			mutex_lock(&ci->m_stream_lock);
+			rc = smb2_find_stream_xattr(&path, fp, stream_name,
+						    &stream);
+			if (rc == 1) {
+				missing = true;
+				rc = smb2_create_stream_xattr(&path, fp,
+							      &stream, werr,
+							      &stream_wrote);
+				/* Not for a synthesized AFP_AfpInfo */
+				stream_created = stream_wrote &&
+						 fp->cdoption != FILE_OPEN_LE;
+			}
 		}
 		/*
 		 * Attach the stream only on success, so that a failed lookup
 		 * or creation cannot delete a stream when fp is closed.
 		 */
-		fp->stream = stream;
+		if (!rc) {
+			rc = ksmbd_stream_attach(fp, &stream, missing, st);
+		} else {
+			kfree(stream.name);
+			kfree(st);
+		}
+		mutex_unlock(&ci->m_stream_lock);
+		if (write)
+			mnt_drop_write(path.mnt);
+		if (rc)
+			goto err_out;
 		file_info = FILE_CREATED;
 	}
 
@@ -5523,12 +5598,20 @@ resolve_path:
 	}
 
 	if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
+		/* Writing the stream took the rights to remove it */
+		if (stream_name && !stream_wrote &&
+		    ksmbd_vfs_may_remove_stream(&fp->filp->f_path,
+						fp->filp->f_cred)) {
+			rsp->hdr.Status = STATUS_ACCESS_DENIED;
+			rc = -EACCES;
+			goto err_out1;
+		}
 		smb_break_all_levII_oplock_for_delete(work, fp);
 		ksmbd_fd_set_delete_on_close(fp, file_info);
 	}
 
 	if (need_truncate) {
-		rc = smb2_create_truncate(&fp->filp->f_path);
+		rc = smb2_create_truncate(&fp->filp->f_path, fp->f_ci);
 		if (rc)
 			goto err_out1;
 	}
@@ -5966,6 +6049,12 @@ err_out2:
 			rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
 
 		if (fp && !dh_info.replay) {
+			/*
+			 * Leave an existing stream as it was. A stream that
+			 * this CREATE wrote still goes through delete-on-close.
+			 */
+			if (!dh_info.reconnected && !stream_wrote)
+				fp->stream_del_on_close = false;
 			if (work->request_open == fp) {
 				ksmbd_close_fd(work, fp->volatile_id);
 				smb2_complete_request_open(work);
@@ -7486,7 +7575,7 @@ static int get_file_standard_info(struct smb2_query_info_rsp *rsp,
 
 	sinfo = (struct smb2_file_standard_info *)rsp->Buffer;
 	file_pending = ksmbd_inode_file_pending_delete(fp);
-	delete_pending = file_pending || ksmbd_fd_stream_pending_delete(fp);
+	delete_pending = file_pending || ksmbd_stream_pending_delete(fp);
 
 	if (ksmbd_stream_fd(fp) == false) {
 		sinfo->AllocationSize = cpu_to_le64(fp->allocation_size);
@@ -7559,7 +7648,7 @@ static int get_file_all_info(struct ksmbd_work *work,
 
 	ksmbd_debug(SMB, "filename = %s\n", filename);
 	file_pending = ksmbd_inode_file_pending_delete(fp);
-	delete_pending = file_pending || ksmbd_fd_stream_pending_delete(fp);
+	delete_pending = file_pending || ksmbd_stream_pending_delete(fp);
 	file_info = (struct smb2_file_all_info *)rsp->Buffer;
 
 	file_info->CreationTime = cpu_to_le64(fp->create_time);
@@ -9384,6 +9473,11 @@ static int set_file_disposition_info(struct ksmbd_work *work,
 			rsp->hdr.Status = STATUS_CANNOT_DELETE;
 			return -EACCES;
 		}
+
+		if (ksmbd_stream_fd(fp) &&
+		    ksmbd_vfs_may_remove_stream(&fp->filp->f_path,
+						fp->filp->f_cred))
+			return -EACCES;
 
 		if (ksmbd_has_stream_without_delete_share(fp))
 			return -ESHARE;
