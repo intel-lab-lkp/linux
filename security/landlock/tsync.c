@@ -131,8 +131,15 @@ static void restrict_one_thread(struct tsync_shared_context *ctx)
 	/*
 	 * Wait for signal from calling thread that it's safe to read the
 	 * preparation error now and we are ready to commit (or abort).
+	 *
+	 * A sibling that doesn't get to run its task work holds this up for
+	 * as long as it likes, so don't sleep uninterruptibly.  A fatal signal
+	 * kills the calling thread as well, so just abort then.
 	 */
-	wait_for_completion(&ctx->ready_to_commit);
+	if (wait_for_completion_killable(&ctx->ready_to_commit)) {
+		abort_creds(cred);
+		goto out;
+	}
 
 	/* Abort the commit if any of the other threads had an error. */
 	err = atomic_read(&ctx->preparation_error);
