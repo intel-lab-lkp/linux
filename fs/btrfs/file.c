@@ -2550,7 +2550,21 @@ int btrfs_replace_file_extents(struct btrfs_inode *inode,
 			extent_info->data_len -= replace_len;
 			extent_info->data_offset += replace_len;
 			extent_info->file_offset += replace_len;
+		} else if (extent_info) {
+			/*
+			 * We only dropped extents before the start of the new
+			 * extent (a clone whose source range starts with a hole)
+			 * and inserted nothing, so decrement the inode's byte
+			 * count here, as it would not be done for this round.
+			 */
+			btrfs_update_inode_bytes(inode, 0, drop_args.bytes_found);
 		}
+		/*
+		 * The bytes dropped in this round are accounted for, so the
+		 * insertion after the loop must not decrement them again if
+		 * this was the last round.
+		 */
+		drop_args.bytes_found = 0;
 
 		/*
 		 * We are releasing our handle on the transaction, balance the
