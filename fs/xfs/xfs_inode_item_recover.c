@@ -269,6 +269,64 @@ xlog_dinode_verify_extent_counts(
 	return 0;
 }
 
+/*
+ * A fork root logged with XFS_ILOG_[DA]BROOT is an incore btree root.  The
+ * helpers that convert it to the ondisk format copy as many records, or keys
+ * and pointers, as its bb_numrecs says from the log region into the inode
+ * fork, so make sure that the region holds that many and that the fork has
+ * room for them.
+ */
+static int
+xlog_recover_verify_broot(
+	struct xfs_mount		*mp,
+	struct xfs_inode_log_format	*in_f,
+	struct xfs_dinode		*dip,
+	int				whichfork,
+	struct kvec			*region)
+{
+	struct xfs_btree_block		*rblock = region->iov_base;
+	size_t				fsize = XFS_DFORK_SIZE(dip, mp, whichfork);
+	unsigned int			level, numrecs = 0;
+	size_t				incore, ondisk;
+
+	if (region->iov_len < xfs_bmbt_block_len(mp))
+		goto bad;
+	level = be16_to_cpu(rblock->bb_level);
+	numrecs = be16_to_cpu(rblock->bb_numrecs);
+
+	if (whichfork == XFS_DATA_FORK &&
+	    dip->di_format == XFS_DINODE_FMT_META_BTREE) {
+		switch (be16_to_cpu(dip->di_metatype)) {
+		case XFS_METAFILE_RTRMAP:
+			incore = xfs_rtrmap_broot_space_calc(level, numrecs);
+			ondisk = xfs_rtrmap_droot_space_calc(level, numrecs);
+			break;
+		case XFS_METAFILE_RTREFCOUNT:
+			incore = xfs_rtrefcount_broot_space_calc(level, numrecs);
+			ondisk = xfs_rtrefcount_droot_space_calc(level, numrecs);
+			break;
+		default:
+			/* xlog_recover_inode_dbroot() rejects it */
+			return 0;
+		}
+	} else {
+		incore = xfs_bmap_broot_space_calc(mp, numrecs);
+		ondisk = xfs_bmdr_space_calc(numrecs);
+	}
+	if (incore <= region->iov_len && ondisk <= fsize)
+		return 0;
+bad:
+	XFS_CORRUPTION_ERROR("Bad log dinode fork root", XFS_ERRLEVEL_LOW, mp,
+			     region->iov_base,
+			     min_t(size_t, region->iov_len,
+				   xfs_bmbt_block_len(mp)));
+	xfs_alert(mp,
+		  "Bad inode 0x%llx, %s fork root of %zu bytes with %u records, fork size %zu",
+		  in_f->ilf_ino, whichfork == XFS_DATA_FORK ? "data" : "attr",
+		  region->iov_len, numrecs, fsize);
+	return -EFSCORRUPTED;
+}
+
 static inline int
 xlog_recover_inode_dbroot(
 	struct xfs_mount	*mp,
@@ -462,7 +520,12 @@ xlog_recover_inode_commit_pass2(
 	if (error)
 		goto out_release;
 
-	if (unlikely(ldip->di_forkoff > mp->m_sb.sb_inodesize)) {
+	/*
+	 * di_forkoff is in units of 8 bytes and sizes and places both forks
+	 * below, so it has to leave room for both inside the inode, as
+	 * xfs_dinode_verify_forkoff() requires of the recovered inode.
+	 */
+	if (unlikely(ldip->di_forkoff >= XFS_B_TO_FORKOFFT(XFS_LITINO(mp)))) {
 		XFS_CORRUPTION_ERROR("Bad log dinode fork offset",
 				XFS_ERRLEVEL_LOW, mp, ldip, sizeof(*ldip));
 		xfs_alert(mp,
@@ -511,8 +574,8 @@ xlog_recover_inode_commit_pass2(
 	 * The recovered inode is verified only after the fork data has been
 	 * copied into it, so bound each logged fork region against the size of
 	 * its fork now, before the memcpy below can overrun the on-disk inode.
-	 * The DBROOT/ABROOT cases already bound their copies against the fork
-	 * size.
+	 * A logged btree root is copied as many records as it says it has, so
+	 * that count is checked against both the region and the fork.
 	 */
 	if ((fields & (XFS_ILOG_DDATA | XFS_ILOG_DEXT)) &&
 	    item->ri_buf[2].iov_len > XFS_DFORK_DSIZE(dip, mp)) {
@@ -524,6 +587,19 @@ xlog_recover_inode_commit_pass2(
 	    XFS_DFORK_ASIZE(dip, mp)) {
 		error = -EFSCORRUPTED;
 		goto out_release;
+	}
+	if ((fields & XFS_ILOG_DFORK) == XFS_ILOG_DBROOT) {
+		error = xlog_recover_verify_broot(mp, in_f, dip, XFS_DATA_FORK,
+						  &item->ri_buf[2]);
+		if (error)
+			goto out_release;
+	}
+	if ((fields & XFS_ILOG_AFORK) == XFS_ILOG_ABROOT) {
+		attr_index = (fields & XFS_ILOG_DFORK) ? 3 : 2;
+		error = xlog_recover_verify_broot(mp, in_f, dip, XFS_ATTR_FORK,
+						  &item->ri_buf[attr_index]);
+		if (error)
+			goto out_release;
 	}
 
 	switch (fields & XFS_ILOG_DFORK) {
