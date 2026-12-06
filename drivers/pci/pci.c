@@ -5100,11 +5100,23 @@ void __weak pcibios_reset_secondary_bus(struct pci_dev *dev)
 	int ret;
 
 	if (pci_is_root_bus(dev->bus) && host->reset_root_port) {
+		/*
+		 * The state saved when the port was enumerated or probed may
+		 * predate changes made since, e.g. memory decoding enabled
+		 * once a device below the port was enabled.  After a failed
+		 * reset, keep the state saved before it instead: the port may
+		 * be left with reset defaults or with its clocks off.
+		 */
+		if (!test_bit(PCI_ROOT_PORT_RESET_FAILED, &dev->priv_flags))
+			pci_save_state(dev);
 		ret = host->reset_root_port(host, dev);
-		if (ret)
+		if (ret) {
+			set_bit(PCI_ROOT_PORT_RESET_FAILED, &dev->priv_flags);
 			pci_err(dev, "Failed to reset Root Port: %d\n", ret);
-		else
+		} else {
+			clear_bit(PCI_ROOT_PORT_RESET_FAILED, &dev->priv_flags);
 			pci_restore_state(dev);
+		}
 
 		return;
 	}
