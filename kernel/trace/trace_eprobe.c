@@ -581,6 +581,7 @@ static int enable_eprobe(struct trace_eprobe *ep,
 	struct event_trigger_data *trigger;
 	struct trace_event_file *file;
 	struct trace_array *tr = eprobe_file->tr;
+	int ret;
 
 	file = find_event_file(tr, ep->event_system, ep->event_name);
 	if (!file)
@@ -591,7 +592,18 @@ static int enable_eprobe(struct trace_eprobe *ep,
 
 	list_add_tail_rcu(&trigger->list, &file->triggers);
 
-	trace_event_trigger_enable_disable(file, 1);
+	ret = trace_event_trigger_enable_disable(file, 1);
+	if (ret < 0) {
+		struct event_filter *filter = rcu_access_pointer(trigger->filter);
+
+		list_del_rcu(&trigger->list);
+		tracepoint_synchronize_unregister();
+		if (filter)
+			free_event_filter(filter);
+		kfree(trigger->private_data);
+		kfree(trigger);
+		return ret;
+	}
 	update_cond_flag(file);
 
 	return 0;
