@@ -968,7 +968,7 @@ impl<T: KnownSize + AsBytes + ?Sized> debugfs::BinaryWriter for Coherent<'_, T> 
 
         writer.write_dma(self, offset_val, count)?;
 
-        *offset += count as i64;
+        *offset += count as isize;
         Ok(count)
     }
 }
