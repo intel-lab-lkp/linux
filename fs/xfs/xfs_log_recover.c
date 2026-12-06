@@ -2222,6 +2222,22 @@ xlog_recover_add_to_trans(
 	}
 
 	if (item->ri_total == 0) {		/* first region to be added */
+		/*
+		 * The type and size of every log item format are its first 32
+		 * bits (see above), and both are read from this region: the
+		 * size just below, the type by ITEM_TYPE() when the transaction
+		 * commits.  A region too short to hold them is corrupt.
+		 */
+		if (XFS_IS_CORRUPT(log->l_mp,
+				   len < offsetofend(struct xfs_inode_log_format,
+						     ilf_size))) {
+			xfs_warn(log->l_mp,
+				 "%s: log item format too short (%d bytes)",
+				 __func__, len);
+			kvfree(ptr);
+			return -EFSCORRUPTED;
+		}
+
 		if (in_f->ilf_size == 0 ||
 		    in_f->ilf_size > XLOG_MAX_REGIONS_IN_ITEM) {
 			xfs_warn(log->l_mp,
