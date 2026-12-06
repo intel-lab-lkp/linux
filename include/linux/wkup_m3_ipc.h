@@ -44,7 +44,7 @@ struct wkup_m3_ipc {
 
 struct wkup_m3_wakeup_src {
 	int irq_nr;
-	char src[10];
+	char src[11];
 };
 
 struct wkup_m3_scale_data_header {
