@@ -79,6 +79,13 @@ properties:
       - description: APB reset line
       - description: APB bus interface unit reset line
 
+  reset-names:
+    items:
+      - const: axi
+      - const: axi-biu
+      - const: apb
+      - const: apb-biu
+
 required:
   - compatible
   - reg
