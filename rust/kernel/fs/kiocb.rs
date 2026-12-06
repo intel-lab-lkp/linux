@@ -58,9 +58,9 @@ impl<'a, T: ForeignOwnable> Kiocb<'a, T> {
     }
 
     /// Gets the current value of `ki_pos`.
-    pub fn ki_pos(&self) -> i64 {
+    pub fn ki_pos(&self) -> file::Offset {
         // SAFETY: We have shared access to the kiocb, so we can read its `ki_pos` field.
-        unsafe { (*self.as_raw()).ki_pos }
+        file::Offset::from(unsafe { (*self.as_raw()).ki_pos })
     }
 
     /// Gets a mutable reference to the `ki_pos` field.
