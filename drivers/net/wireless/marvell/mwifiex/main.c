@@ -655,19 +655,26 @@ err_init_fw:
 	if (adapter->if_ops.disable_int)
 		adapter->if_ops.disable_int(adapter);
 err_dnld_fw:
-	mwifiex_dbg(adapter, ERROR,
-		    "info: %s: unregister device\n", __func__);
-	if (adapter->if_ops.unregister_dev)
-		adapter->if_ops.unregister_dev(adapter);
-
 	set_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags);
-	mwifiex_terminate_workqueue(adapter);
+	/* Wait for a main process that may still resubmit the command RX URB. */
+	cancel_work_sync(&adapter->main_work);
 
 	if (adapter->hw_status == MWIFIEX_HW_STATUS_READY) {
 		pr_debug("info: %s: shutdown mwifiex\n", __func__);
 		mwifiex_shutdown_drv(adapter);
 		mwifiex_free_cmd_buffers(adapter);
 	}
+
+	mwifiex_dbg(adapter, ERROR,
+		    "info: %s: unregister device\n", __func__);
+	if (adapter->if_ops.unregister_dev)
+		adapter->if_ops.unregister_dev(adapter);
+
+	/*
+	 * Destroy the workqueue last: URB completion handlers queue main work,
+	 * so it must stay alive until the device has been unregistered.
+	 */
+	mwifiex_terminate_workqueue(adapter);
 
 	init_failed = true;
 done:
