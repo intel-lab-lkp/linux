@@ -324,6 +324,7 @@ struct auxtrace_cache;
 
 DECLARE_RC_STRUCT(dso) {
 	struct mutex	 lock;
+	struct mutex	 lazy_lock;
 	struct dsos	 *dsos;
 	struct symbols	 symbols;
 	struct rb_root_cached inlined_nodes;
@@ -660,6 +661,12 @@ static inline struct mutex *dso__lock(struct dso *dso)
 	return &RC_CHK_ACCESS(dso)->lock;
 }
 
+static inline struct mutex *dso__lazy_lock(struct dso *dso)
+	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->lazy_lock)
+{
+	return &RC_CHK_ACCESS(dso)->lazy_lock;
+}
+
 static inline const char *dso__long_name(const struct dso *dso)
 {
 	return RC_CHK_ACCESS(dso)->long_name;
@@ -846,7 +853,7 @@ bool dso__sorted_by_name(const struct dso *dso);
 void dso__sort_by_name(struct dso *dso);
 struct symbols *dso__named_symbols(struct dso *dso);
 void dso__load_symbol_names(struct dso *dso, struct symbol **syms, size_t nr)
-	__must_hold(dso__lock(dso));
+	__must_hold(dso__lazy_lock(dso));
 
 int dso__swap_init(struct dso *dso, unsigned char eidata);
 

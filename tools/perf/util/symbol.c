@@ -1149,9 +1149,9 @@ static struct symbol *dso__resolve_symbol_name(struct dso *dso, struct symbol *s
 	if (!symbol_conf.lazy_load_symbols)
 		return sym;
 	if (sym && symbol__needs_lazy_name(sym)) {
-		mutex_lock(dso__lock(dso));
+		mutex_lock(dso__lazy_lock(dso));
 		dso__load_symbol_names(dso, &sym, 1);
-		mutex_unlock(dso__lock(dso));
+		mutex_unlock(dso__lazy_lock(dso));
 	}
 	if (sym && sym->name == unknown_name)
 		return NULL;
@@ -1234,14 +1234,40 @@ struct symbols *dso__named_symbols(struct dso *dso)
 	struct symbols *symbols = dso__symbols(dso);
 
 	if (dso__may_have_lazy_names(dso)) {
+		struct symbol **syms = NULL;
+		unsigned int nr = 0;
+		bool pending;
+
+		mutex_lock(dso__lazy_lock(dso));
 		mutex_lock(dso__lock(dso));
-		if (dso__lazy_names(dso) == DSO_LAZY_NAMES__PENDING) {
+		pending = (dso__lazy_names(dso) == DSO_LAZY_NAMES__PENDING);
+		if (pending) {
 			down_read(&symbols->lock);
-			dso__load_symbol_names(dso, symbols->symbols, symbols->cnt);
+			nr = symbols->cnt;
+			if (nr) {
+				syms = malloc(nr * sizeof(*syms));
+				if (syms)
+					memcpy(syms, symbols->symbols, nr * sizeof(*syms));
+			}
 			up_read(&symbols->lock);
 		}
 		dso__set_lazy_names(dso, DSO_LAZY_NAMES__EAGER);
 		mutex_unlock(dso__lock(dso));
+
+		if (pending) {
+			if (syms) {
+				dso__load_symbol_names(dso, syms, nr);
+				free(syms);
+			} else if (nr) {
+				down_read(&symbols->lock);
+				for (unsigned int i = 0; i < symbols->cnt; i++) {
+					if (symbol__needs_lazy_name(symbols->symbols[i]))
+						symbol__set_unknown_name(symbols->symbols[i]);
+				}
+				up_read(&symbols->lock);
+			}
+		}
+		mutex_unlock(dso__lazy_lock(dso));
 	}
 	return symbols;
 }

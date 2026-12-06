@@ -2088,6 +2088,7 @@ struct dso *dso__new_id(const char *name, const struct dso_id *id)
 		dso->needs_swap = DSO_SWAP__UNSET;
 		dso->comp = COMP_ID__NONE;
 		mutex_init(&dso->lock);
+		mutex_init(&dso->lazy_lock);
 		refcount_set(&dso->refcnt, 1);
 		data = &dso->data;
 		INIT_LIST_HEAD(&data->open_entry);
@@ -2131,6 +2132,7 @@ void dso__delete(struct dso *dso)
 	dso__free_libdw(dso);
 	dso__free_symsrc_filename(dso);
 	nsinfo__zput(RC_CHK_ACCESS(dso)->nsinfo);
+	mutex_destroy(dso__lazy_lock(dso));
 	mutex_destroy(dso__lock(dso));
 	RC_CHK_FREE(dso);
 }
