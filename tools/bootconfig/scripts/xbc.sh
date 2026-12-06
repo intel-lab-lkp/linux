@@ -32,13 +32,21 @@ nr_args() { # args
 	echo $#
 }
 
-xbc_get_val() { # key [maxnum]
-	if [ "$2" ]; then
-		MAXOPT="-L $2"
-	fi
+xbc_read_values() { # key
 	awk -v key="$1" '$1 == key && $2 == "="' "$XBC_TMPFILE" | cut -d= -f2- | \
 		sed -e 's/", /" /g' -e "s/',/' /g" | \
-		xargs $MAXOPT -n 1 echo
+		xargs -n 1 echo
+}
+
+xbc_get_val() { # key [maxnum]
+	if [ -z "$2" ]; then
+		xbc_read_values "$1"
+		return
+	fi
+
+	# Keep trailing newlines, which may represent empty array elements.
+	__values=$(xbc_read_values "$1" && printf .) || return
+	printf '%s' "${__values%.}" | head -n "$2"
 }
 
 xbc_has_key() { # key
