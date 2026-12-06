@@ -49,7 +49,7 @@ struct mfi_device {
 	struct usb_device *udev;
 	int charge_type;
 	struct mutex lock;
-	struct power_supply_desc battery_desc;
+	struct power_supply_desc psy_desc;
 };
 
 static int apple_mfi_fc_send_current(struct mfi_device *mfi, int current_ma)
@@ -178,9 +178,9 @@ static bool mfi_fc_match(struct usb_device *udev)
 
 static int mfi_fc_probe(struct usb_device *udev)
 {
-	struct power_supply_config battery_cfg = {};
-	struct power_supply_desc *battery_desc;
-	struct power_supply *battery;
+	struct power_supply_config psy_cfg = {};
+	struct power_supply_desc *psy_desc;
+	struct power_supply *psy;
 	struct mfi_device *mfi;
 	int ret;
 
@@ -192,27 +192,27 @@ static int mfi_fc_probe(struct usb_device *udev)
 	if (ret)
 		return ret;
 
-	battery_desc = &mfi->battery_desc;
-	battery_desc->name = devm_kasprintf(&udev->dev, GFP_KERNEL, "apple_mfi_fastcharge_%s",
+	psy_desc = &mfi->psy_desc;
+	psy_desc->name = devm_kasprintf(&udev->dev, GFP_KERNEL, "apple_mfi_fastcharge_%s",
 						dev_name(&udev->dev));
-	if (!battery_desc->name)
+	if (!psy_desc->name)
 		return -ENOMEM;
 
-	battery_desc->type = POWER_SUPPLY_TYPE_USB;
-	battery_desc->properties = apple_mfi_fc_properties;
-	battery_desc->num_properties = ARRAY_SIZE(apple_mfi_fc_properties);
-	battery_desc->get_property = apple_mfi_fc_get_property;
-	battery_desc->set_property = apple_mfi_fc_set_property;
-	battery_desc->property_is_writeable = apple_mfi_fc_property_is_writeable;
+	psy_desc->type = POWER_SUPPLY_TYPE_USB;
+	psy_desc->properties = apple_mfi_fc_properties;
+	psy_desc->num_properties = ARRAY_SIZE(apple_mfi_fc_properties);
+	psy_desc->get_property = apple_mfi_fc_get_property;
+	psy_desc->set_property = apple_mfi_fc_set_property;
+	psy_desc->property_is_writeable = apple_mfi_fc_property_is_writeable;
 
-	battery_cfg.drv_data = mfi;
+	psy_cfg.drv_data = mfi;
 
 	mfi->charge_type = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
 	mfi->udev = udev;
 
-	battery = devm_power_supply_register(&udev->dev, battery_desc, &battery_cfg);
-	if (IS_ERR(battery))
-		return PTR_ERR(battery);
+	psy = devm_power_supply_register(&udev->dev, psy_desc, &psy_cfg);
+	if (IS_ERR(psy))
+		return PTR_ERR(psy);
 
 	dev_set_drvdata(&udev->dev, mfi);
 	usb_enable_autosuspend(udev);
