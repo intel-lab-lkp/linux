@@ -743,6 +743,58 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 	return ret;
 }
 
+/**
+ * rockchip_pmu_idle_reset() - Reset a device with the bus of its domain stopped
+ * @dev: device with a single power domain, which must be on
+ * @reset: resets the device; must not access the domain
+ * @data: argument of @reset
+ *
+ * A reset during a bus transfer can hang the bus. The caller must keep the
+ * other devices of the domain off the bus during the call. @reset runs with
+ * the PMU mutex held and must not change the state of a power domain.
+ *
+ * Return: 0, the error of @reset or of enabling the domain clocks, -EINVAL if
+ * @dev does not have exactly one Rockchip power domain, -EIO if the domain is
+ * off, or -ETIMEDOUT if the bus did not stop or restart; its state is then
+ * unknown.
+ */
+int rockchip_pmu_idle_reset(struct device *dev, int (*reset)(void *data),
+			    void *data)
+{
+	struct rockchip_pm_domain *pd;
+	struct generic_pm_domain *genpd;
+	int ret, ret2;
+
+	if (!dev->pm_domain)
+		return -EINVAL;
+
+	genpd = pd_to_genpd(dev->pm_domain);
+	if (genpd->power_on != rockchip_pd_power_on)
+		return -EINVAL;
+
+	pd = to_rockchip_pd(genpd);
+	guard(mutex)(&pd->pmu->mutex);
+
+	if (!rockchip_pmu_domain_is_on(pd))
+		return -EIO;
+
+	ret = clk_bulk_enable(pd->num_clks, pd->clks);
+	if (ret)
+		return ret;
+
+	rockchip_pmu_ungate_clk(pd, true);
+	ret = rockchip_pmu_set_idle_request(pd, true);
+	if (!ret)
+		ret = reset(data);
+	ret2 = rockchip_pmu_set_idle_request(pd, false);
+	rockchip_pmu_ungate_clk(pd, false);
+
+	clk_bulk_disable(pd->num_clks, pd->clks);
+
+	return ret2 ?: ret;
+}
+EXPORT_SYMBOL_GPL(rockchip_pmu_idle_reset);
+
 static int rockchip_pd_attach_dev(struct generic_pm_domain *genpd,
 				  struct device *dev)
 {
