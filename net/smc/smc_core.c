@@ -1165,11 +1165,13 @@ again:
 		/* conn->lnk not yet set in SMC_INIT state */
 		if (smc->sk.sk_state == SMC_INIT)
 			continue;
+		/* not SMC_APPCLOSEWAIT1: data can still be sent there,
+		 * see smc_tx_sendmsg() and smc_tx_sndbuf_nonempty()
+		 */
 		if (smc->sk.sk_state == SMC_CLOSED ||
 		    smc->sk.sk_state == SMC_PEERCLOSEWAIT1 ||
 		    smc->sk.sk_state == SMC_PEERCLOSEWAIT2 ||
 		    smc->sk.sk_state == SMC_APPFINCLOSEWAIT ||
-		    smc->sk.sk_state == SMC_APPCLOSEWAIT1 ||
 		    smc->sk.sk_state == SMC_APPCLOSEWAIT2 ||
 		    smc->sk.sk_state == SMC_PEERFINCLOSEWAIT ||
 		    smc->sk.sk_state == SMC_PEERABORTWAIT ||
