@@ -47,9 +47,11 @@ xfs_inode_buf_verify(
 	int		ni;
 
 	/*
-	 * Validate the magic number and version of every inode in the buffer
+	 * Validate the magic number and version of every inode in the buffer.
+	 * Count the inodes the buffer holds: log recovery reads inode buffers
+	 * at whatever length a log item gives, not always whole blocks.
 	 */
-	ni = XFS_BB_TO_FSB(mp, bp->b_length) * mp->m_sb.sb_inopblock;
+	ni = BBTOB(bp->b_length) >> mp->m_sb.sb_inodelog;
 	for (i = 0; i < ni; i++) {
 		struct xfs_dinode	*dip;
 		xfs_agino_t		unlinked_ino;
