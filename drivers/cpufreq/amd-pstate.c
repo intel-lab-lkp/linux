@@ -168,22 +168,22 @@ struct amd_pstate_epp_soc {
  */
 static const struct amd_pstate_epp_soc epp_soc_zen6_client __initconst = {
 	.performance_core = {
-		.performance		= 25,
-		.balance_performance	= 51,
-		.balance_power		= 64,
-		.power			= 115,
+		.performance		= 0,
+		.balance_performance	= 25,
+		.balance_power		= 115,
+		.power			= 191,
 	},
 	.efficiency_core = {
-		.performance		= 25,
-		.balance_performance	= 51,
-		.balance_power		= 64,
-		.power			= 115,
+		.performance		= 0,
+		.balance_performance	= 25,
+		.balance_power		= 115,
+		.power			= 191,
 	},
 	.low_power_core = {
-		.performance		= 25,
-		.balance_performance	= 64,
-		.balance_power		= 64,
-		.power			= 64,
+		.performance		= 51,
+		.balance_performance	= 51,
+		.balance_power		= 115,
+		.power			= 191,
 	},
 };
 
