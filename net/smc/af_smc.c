@@ -313,13 +313,24 @@ static int __smc_release(struct smc_sock *smc)
 	sk->sk_prot->unhash(sk);
 
 	if (sk->sk_state == SMC_CLOSED) {
+		if (!smc->use_fallback) {
+			/* abort_work takes lock_sock() itself; cancel it with
+			 * the lock dropped so that the cancel_work_sync() in
+			 * smc_conn_free() cannot deadlock against it. The
+			 * sock_put() compensates the sock_hold() of the
+			 * scheduler when the work never ran.
+			 */
+			release_sock(sk);
+			if (cancel_work_sync(&smc->conn.abort_work))
+				sock_put(sk);
+			lock_sock(sk);
+			smc_conn_free(&smc->conn);
+		}
 		if (smc->clcsock) {
 			release_sock(sk);
 			smc_clcsock_release(smc);
 			lock_sock(sk);
 		}
-		if (!smc->use_fallback)
-			smc_conn_free(&smc->conn);
 	}
 
 	return rc;
