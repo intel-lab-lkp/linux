@@ -775,6 +775,13 @@ int ath12k_htc_init(struct ath12k_base *ab)
 		break;
 	default:
 		htc->wmi_ep_count = ab->hw_params->max_radios;
+		/* QCN9274 single-band radios need to cap to
+		 * the fw reported count.
+		 */
+		if (ab->qmi.num_radios != U8_MAX &&
+		    ab->qmi.num_radios >= 1 &&
+		    ab->qmi.num_radios < htc->wmi_ep_count)
+			htc->wmi_ep_count = ab->qmi.num_radios;
 		break;
 	}
 
