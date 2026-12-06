@@ -486,6 +486,19 @@ xlog_recover_do_reg_buffer(
 		nbits = xfs_contig_bits(buf_f->blf_data_map,
 					buf_f->blf_map_size, bit);
 		ASSERT(nbits > 0);
+
+		/*
+		 * Each run of the bitmap is copied from the next logged region,
+		 * but the number of regions is the item's own blf_size, and
+		 * nothing ties it to the bitmap.  Do not index past the regions
+		 * the item has.
+		 */
+		if (XFS_IS_CORRUPT(mp, i >= item->ri_cnt)) {
+			xfs_alert(mp,
+				  "Too few regions (%d) for buffer log item bitmap at daddr 0x%llx.",
+				  item->ri_cnt - 1, xfs_buf_daddr(bp));
+			return -EFSCORRUPTED;
+		}
 		ASSERT(item->ri_buf[i].iov_base != NULL);
 		ASSERT(item->ri_buf[i].iov_len % XFS_BLF_CHUNK == 0);
 		/*
@@ -687,6 +700,22 @@ xlog_recover_do_inode_buffer(
 		 */
 		if (next_unlinked_offset < reg_buf_offset)
 			continue;
+
+		/*
+		 * di_next_unlinked is read from the logged region of this run,
+		 * at its offset in the run.  Neither the number of regions nor
+		 * their lengths are tied to the bitmap, so make sure the field
+		 * lies inside a region the item has.
+		 */
+		if (XFS_IS_CORRUPT(mp, item_index >= item->ri_cnt ||
+				   next_unlinked_offset - reg_buf_offset +
+				   sizeof(xfs_agino_t) >
+				   item->ri_buf[item_index].iov_len)) {
+			xfs_alert(mp,
+				  "No logged region for inode buffer offset %d at daddr 0x%llx.",
+				  next_unlinked_offset, xfs_buf_daddr(bp));
+			return -EFSCORRUPTED;
+		}
 
 		ASSERT(item->ri_buf[item_index].iov_base != NULL);
 		ASSERT((item->ri_buf[item_index].iov_len % XFS_BLF_CHUNK) == 0);
