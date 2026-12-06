@@ -161,11 +161,14 @@ static int dvb_usbv2_remote_init(struct dvb_usb_device *d)
 
 	d->rc_dev = dev;
 
+	/*
+	 * Initialize the work item even for devices which do not use
+	 * polling, so that it can always be cancelled on disconnect.
+	 */
+	INIT_DELAYED_WORK(&d->rc_query_work, dvb_usb_read_remote_control);
+
 	/* start polling if needed */
 	if (d->rc.query && !d->rc.bulk_mode) {
-		/* initialize a work queue for handling polling */
-		INIT_DELAYED_WORK(&d->rc_query_work,
-				dvb_usb_read_remote_control);
 		dev_info(&d->udev->dev,
 				"%s: schedule remote query interval to %d msecs\n",
 				KBUILD_MODNAME, d->rc.interval);
