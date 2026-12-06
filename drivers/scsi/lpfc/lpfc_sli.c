@@ -3417,6 +3417,35 @@ lpfc_sli_prep_unsol_wqe(struct lpfc_hba *phba,
 	}
 }
 
+static void
+lpfc_sli_free_unsol_iocb_bufs(struct lpfc_hba *phba, struct lpfc_iocbq *saveq)
+{
+	struct lpfc_iocbq *iocbq;
+
+	if (saveq->iocb.ulpBdeCount != 0 ||
+	    !(phba->sli3_options & LPFC_SLI3_HBQ_ENABLED)) {
+		lpfc_in_buf_free(phba, saveq->cmd_dmabuf);
+		saveq->cmd_dmabuf = NULL;
+	}
+	if (saveq->iocb.ulpBdeCount == 2) {
+		lpfc_in_buf_free(phba, saveq->bpl_dmabuf);
+		saveq->bpl_dmabuf = NULL;
+	}
+	if (!(phba->sli3_options & LPFC_SLI3_HBQ_ENABLED))
+		return;
+
+	list_for_each_entry(iocbq, &saveq->list, list) {
+		if (iocbq->iocb.ulpBdeCount != 0) {
+			lpfc_in_buf_free(phba, iocbq->cmd_dmabuf);
+			iocbq->cmd_dmabuf = NULL;
+		}
+		if (iocbq->iocb.ulpBdeCount == 2) {
+			lpfc_in_buf_free(phba, iocbq->bpl_dmabuf);
+			iocbq->bpl_dmabuf = NULL;
+		}
+	}
+}
+
 /**
  * lpfc_sli_process_unsol_iocb - Unsolicited iocb handler
  * @phba: Pointer to HBA context object.
@@ -3566,9 +3595,15 @@ lpfc_sli_process_unsol_iocb(struct lpfc_hba *phba, struct lpfc_sli_ring *pring,
 				break;
 			}
 		}
-		if (!found)
+		if (!found) {
+			if (saveq->iocb.ulpStatus != IOSTAT_INTERMED_RSP) {
+				lpfc_sli_free_unsol_iocb_bufs(phba, saveq);
+				return 1;
+			}
 			list_add_tail(&saveq->clist,
 				      &pring->iocb_continue_saveq);
+			return 0;
+		}
 
 		if (saveq->iocb.ulpStatus != IOSTAT_INTERMED_RSP) {
 			list_del_init(&iocbq->clist);
