@@ -1160,7 +1160,10 @@ xfs_da3_join(
 				return error;
 			if (action == 0)
 				return 0;
-			xfs_attr3_leaf_unbalance(state, drop_blk, save_blk);
+			error = xfs_attr3_leaf_unbalance(state, drop_blk,
+							 save_blk);
+			if (error)
+				return error;
 			break;
 		case XFS_DIR2_LEAFN_MAGIC:
 			error = xfs_dir2_leafn_toosmall(state, &action);

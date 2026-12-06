@@ -2442,7 +2442,7 @@ xfs_attr3_leaf_remove(
 /*
  * Move all the attribute list entries from drop_leaf into save_leaf.
  */
-void
+int
 xfs_attr3_leaf_unbalance(
 	struct xfs_da_state	*state,
 	struct xfs_da_state_blk	*drop_blk,
@@ -2453,12 +2453,40 @@ xfs_attr3_leaf_unbalance(
 	struct xfs_attr3_icleaf_hdr drophdr;
 	struct xfs_attr3_icleaf_hdr savehdr;
 	struct xfs_attr_leaf_entry *entry;
+	unsigned int		need;
+	unsigned int		room;
+	int			i;
 
 	trace_xfs_attr_leaf_unbalance(state->args);
 
 	xfs_attr3_leaf_hdr_from_disk(state->args->geo, &drophdr, drop_leaf);
 	xfs_attr3_leaf_hdr_from_disk(state->args->geo, &savehdr, save_leaf);
 	entry = xfs_attr3_leaf_entryp(drop_leaf);
+
+	/*
+	 * xfs_attr3_leaf_toosmall() decided that both leaves fit in one from
+	 * the usedbytes in their headers, and a save leaf without holes takes
+	 * the dropped names right below its firstused.  Nothing checks either
+	 * against the names, and xfs_attr3_leaf_moveents() lowers firstused
+	 * by the real size of each name it moves without checking that it
+	 * stays above the entry table.  Check that the names fit before
+	 * moving any of them.
+	 */
+	need = xfs_attr_leaf_entries_end(savehdr.count + drophdr.count,
+					 save_leaf);
+	for (i = 0; i < drophdr.count; i++)
+		need += xfs_attr_leaf_entsize(drop_leaf, i);
+	if (savehdr.holes == 0) {
+		room = savehdr.firstused;
+	} else {
+		room = state->args->geo->blksize;
+		for (i = 0; i < savehdr.count; i++)
+			need += xfs_attr_leaf_entsize(save_leaf, i);
+	}
+	if (XFS_IS_CORRUPT(state->mp, need > room)) {
+		xfs_da_mark_sick(state->args);
+		return -EFSCORRUPTED;
+	}
 
 	/*
 	 * Save last hashval from dying block for later Btree fixup.
@@ -2548,6 +2576,7 @@ xfs_attr3_leaf_unbalance(
 	 */
 	entry = xfs_attr3_leaf_entryp(save_leaf);
 	save_blk->hashval = be32_to_cpu(entry[savehdr.count - 1].hashval);
+	return 0;
 }
 
 /*========================================================================
