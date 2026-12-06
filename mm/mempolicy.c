@@ -996,9 +996,39 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 	return 0;
 }
 
+#ifdef CONFIG_HUGETLB_PAGE
+static int numa_sample_hugetlb_entry(pte_t *pte, unsigned long hmask,
+				     unsigned long addr, unsigned long end,
+				     struct mm_walk *walk)
+{
+	struct hstate *h = hstate_vma(walk->vma);
+	struct numa_sample_walk *sw = walk->private;
+	unsigned long psize = huge_page_size(h);
+	spinlock_t *ptl;
+	pte_t entry;
+	int nid;
+
+	ptl = huge_pte_lock(h, walk->mm, pte);
+	entry = huge_ptep_get(walk->mm, addr, pte);
+	if (pte_present(entry) && pte_young(entry)) {
+		nid = folio_nid(pfn_folio(pte_pfn(entry)));
+		entry = huge_ptep_get_and_clear(walk->mm, addr, pte, psize);
+		set_huge_pte_at(walk->mm, addr, pte, pte_mkold(entry), psize);
+		sw->node_pages[nid] += pages_per_huge_page(h);
+		sw->nr_young += pages_per_huge_page(h);
+	}
+	spin_unlock(ptl);
+
+	return 0;
+}
+#else
+#define numa_sample_hugetlb_entry	NULL
+#endif
+
 static const struct mm_walk_ops numa_sample_ops = {
 	.pud_entry	= numa_sample_pud_entry,
 	.pmd_entry	= numa_sample_pmd_entry,
+	.hugetlb_entry	= numa_sample_hugetlb_entry,
 	.walk_lock	= PGWALK_RDLOCK,
 };
 
@@ -1009,8 +1039,8 @@ static const struct mm_walk_ops numa_sample_ops = {
  * @end: End of the range.
  * @node_pages: Per-node counters, indexed by node id.
  *
- * Test and clear the accessed bit of pinned folios and add the pages found
- * accessed to @node_pages for the node they reside on.
+ * Test and clear the accessed bit of hugetlb pages and of pinned folios and
+ * add the pages found accessed to @node_pages for the node they reside on.
  *
  * Return: The number of pages found accessed.
  */

@@ -4292,6 +4292,7 @@ static void task_numa_work(struct callback_head *work)
 	bool vma_pids_forced = false;
 	unsigned long *node_pages = NULL;
 	unsigned long nr_sampled;
+	bool sample_only;
 	int nid;
 
 	WARN_ON_ONCE(p != container_of(work, struct task_struct, numa_work));
@@ -4350,9 +4351,8 @@ static void task_numa_work(struct callback_head *work)
 	if (!pages)
 		return;
 
-	if (mm_flags_test(MMF_HAS_PINNED, mm))
-		node_pages = kcalloc(nr_node_ids, sizeof(*node_pages),
-				     GFP_KERNEL | __GFP_NOWARN);
+	node_pages = kcalloc(nr_node_ids, sizeof(*node_pages),
+			     GFP_KERNEL | __GFP_NOWARN);
 
 	if (!mmap_read_trylock(mm)) {
 		kfree(node_pages);
@@ -4378,8 +4378,11 @@ retry_pids:
 	}
 
 	for (; vma; vma = vma_next(&vmi)) {
-		if (!vma_migratable(vma) || !vma_policy_mof(vma) ||
-			vma_is_hugetlb(vma) || !vma_is_mm_managed(vma)) {
+		/* Hugetlb pages are not migrated but their accesses are sampled. */
+		sample_only = node_pages && vma_is_hugetlb(vma);
+		if (!sample_only &&
+		    (!vma_migratable(vma) || !vma_policy_mof(vma) ||
+		     vma_is_hugetlb(vma) || !vma_is_mm_managed(vma))) {
 			trace_sched_skip_vma_numa(mm, vma, NUMAB_SKIP_UNSUITABLE);
 			continue;
 		}
@@ -4475,9 +4478,12 @@ retry_pids:
 			start = max(start, vma->vm_start);
 			end = ALIGN(start + (pages << PAGE_SHIFT), HPAGE_SIZE);
 			end = min(end, vma->vm_end);
-			nr_pte_updates = change_prot_numa(vma, start, end);
+			nr_pte_updates = 0;
 			nr_sampled = 0;
-			if (node_pages)
+			if (!sample_only)
+				nr_pte_updates = change_prot_numa(vma, start, end);
+			if (sample_only || (node_pages &&
+					    mm_flags_test(MMF_HAS_PINNED, mm)))
 				nr_sampled = numa_sample_range(vma, start, end,
 							       node_pages);
 			if (nr_sampled)
