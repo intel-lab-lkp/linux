@@ -5344,6 +5344,7 @@ static void smb2_decrypt_offload(struct work_struct *work)
 {
 	struct smb2_decrypt_work *dw = container_of(work,
 				struct smb2_decrypt_work, decrypt);
+	struct TCP_Server_Info *server = dw->server;
 	int rc;
 	struct mid_q_entry *mid;
 	struct iov_iter iter;
@@ -5413,6 +5414,8 @@ free_pages:
 	netfs_free_folioq_buffer(dw->buffer);
 	cifs_small_buf_release(dw->buf);
 	kfree(dw);
+	/* taken by receive_encrypted_read() */
+	cifs_tcp_server_put(server);
 }
 
 
@@ -5491,6 +5494,11 @@ receive_encrypted_read(struct TCP_Server_Info *server, struct mid_q_entry **mid,
 		dw->buf = server->smallbuf;
 		server->smallbuf = (char *)cifs_small_buf_get();
 
+		/*
+		 * The worker runs independently of cifsd, which can
+		 * exit and drop its server reference meanwhile.
+		 */
+		cifs_tcp_server_get(server);
 		queue_work(decrypt_wq, &dw->decrypt);
 		*num_mids = 0; /* worker thread takes care of finding mid */
 		return -1;
