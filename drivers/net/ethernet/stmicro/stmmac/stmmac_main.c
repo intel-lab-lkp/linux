@@ -6498,6 +6498,13 @@ static irqreturn_t stmmac_mac_interrupt(int irq, void *dev_id)
 	/* To handle Common interrupts */
 	stmmac_common_interrupt(priv);
 
+	/* With per-channel interrupts, abnormal DMA channel events such as
+	 * RBU can still be signalled on this line: service the DMA channel
+	 * status like the shared interrupt handler does, otherwise the level
+	 * interrupt is never cleared.
+	 */
+	stmmac_dma_interrupt(priv);
+
 	return IRQ_HANDLED;
 }
 
