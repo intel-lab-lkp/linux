@@ -418,15 +418,23 @@ static int mt7601u_submit_rx_buf(struct mt7601u_dev *dev,
 
 static int mt7601u_submit_rx(struct mt7601u_dev *dev)
 {
-	int i, ret;
+	unsigned long flags;
+	int i, ret = 0;
 
+	/* Hold off completion handling until all buffers are submitted,
+	 * otherwise a buffer that completes early is resubmitted by the RX
+	 * tasklet ahead of the buffers that are not submitted yet and the
+	 * completion order no longer matches the queue order.
+	 */
+	spin_lock_irqsave(&dev->rx_lock, flags);
 	for (i = 0; i < dev->rx_q.entries; i++) {
-		ret = mt7601u_submit_rx_buf(dev, &dev->rx_q.e[i], GFP_KERNEL);
+		ret = mt7601u_submit_rx_buf(dev, &dev->rx_q.e[i], GFP_ATOMIC);
 		if (ret)
-			return ret;
+			break;
 	}
+	spin_unlock_irqrestore(&dev->rx_lock, flags);
 
-	return 0;
+	return ret;
 }
 
 static void mt7601u_free_rx(struct mt7601u_dev *dev)
