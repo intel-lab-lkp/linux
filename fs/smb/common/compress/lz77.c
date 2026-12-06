@@ -56,7 +56,12 @@ static __always_inline u32 lz77_read32(const u32 *ptr)
 
 static __always_inline u64 lz77_read64(const u64 *ptr)
 {
-	return get_unaligned(ptr);
+	/*
+	 * lz77_match_len() counts trailing zero bits of the XOR of two reads to
+	 * find the number of equal leading bytes, which requires the first byte
+	 * in memory to be the least significant one.
+	 */
+	return get_unaligned_le64(ptr);
 }
 
 static __always_inline void lz77_write8(u8 *ptr, u8 v)
