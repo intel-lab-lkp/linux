@@ -507,7 +507,8 @@ static int parse_reply_info_readdir(void **p, void *end,
 	if (num == 0)
 		goto done;
 
-	BUG_ON(!info->dir_entries);
+	if (unlikely(!info->dir_entries))
+		goto bad;
 	if (num > info->dir_buf_size / sizeof(*info->dir_entries)) {
 		pr_err_client(cl, "dir contents are larger than expected\n");
 		goto bad;
@@ -850,6 +851,9 @@ static int parse_reply_info_extra(void **p, void *end,
 {
 	struct ceph_mds_reply_info_parsed *info = &req->r_reply_info;
 	u32 op = le32_to_cpu(info->head->op);
+
+	if (op != req->r_op)
+		return -EIO;
 
 	if (op == CEPH_MDS_OP_GETFILELOCK)
 		return parse_reply_info_filelock(p, end, info, features);
