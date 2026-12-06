@@ -39,6 +39,21 @@ config DRM_ST7571_SPI
 
 	  if M is selected the module will be called st7571-spi.
 
+config DRM_ST75256
+	tristate "DRM support for Sitronix ST75256 display panels"
+	depends on DRM && SPI && MMU
+	select BACKLIGHT_CLASS_DEVICE
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_SHMEM_HELPER
+	select DRM_KMS_HELPER
+	select VIDEOMODE_HELPERS
+	help
+	  DRM driver for Sitronix ST75256 based monochrome and 4-level
+	  grayscale LCD panels connected over 4-wire SPI, e.g. JLX256128
+	  and JLX256160.
+
+	  If M is selected the module will be called st75256.
+
 config DRM_ST7586
 	tristate "DRM support for Sitronix ST7586 display panels"
 	depends on DRM && SPI
