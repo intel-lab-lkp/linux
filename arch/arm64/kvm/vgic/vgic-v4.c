@@ -180,6 +180,17 @@ static int vgic_v4_disable_vsgis(struct kvm_vcpu *vcpu)
 		if (ret)
 			goto unlock;
 
+		/*
+		 * Deactivation can't report a failure to clear the pending
+		 * state, so clear it first.
+		 */
+		if (pending) {
+			ret = irq_set_irqchip_state(irq->host_irq,
+						    IRQCHIP_STATE_PENDING, false);
+			if (ret)
+				goto unlock;
+		}
+
 		irq->hw = false;
 		irq->pending_latch = pending;
 
