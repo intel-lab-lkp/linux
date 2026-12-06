@@ -935,7 +935,13 @@ unsigned long change_prot_numa(struct vm_area_struct *vma,
 struct numa_sample_walk {
 	unsigned long *node_pages;
 	unsigned long nr_young;
+	bool all;
 };
+
+static bool numa_sample_folio(struct numa_sample_walk *sw, struct folio *folio)
+{
+	return folio && (sw->all || folio_maybe_dma_pinned(folio));
+}
 
 static int numa_sample_pud_entry(pud_t *pud, unsigned long addr,
 				 unsigned long next, struct mm_walk *walk)
@@ -962,7 +968,7 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 
 		folio = pmd_present(pmdval) ?
 			vm_normal_folio_pmd(vma, addr, pmdval) : NULL;
-		if (folio && folio_maybe_dma_pinned(folio) &&
+		if (numa_sample_folio(sw, folio) &&
 		    pmdp_test_and_clear_young(vma, addr, pmd)) {
 			sw->node_pages[folio_nid(folio)] += HPAGE_PMD_NR;
 			sw->nr_young += HPAGE_PMD_NR;
@@ -982,7 +988,7 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 			continue;
 
 		folio = vm_normal_folio(vma, addr, ptent);
-		if (!folio || !folio_maybe_dma_pinned(folio))
+		if (!numa_sample_folio(sw, folio))
 			continue;
 
 		if (ptep_test_and_clear_young(vma, addr, pte)) {
@@ -1038,6 +1044,7 @@ static const struct mm_walk_ops numa_sample_ops = {
  * @start: Start of the range.
  * @end: End of the range.
  * @node_pages: Per-node counters, indexed by node id.
+ * @all: Sample every folio instead of pinned folios only.
  *
  * Test and clear the accessed bit of hugetlb pages and of pinned folios and
  * add the pages found accessed to @node_pages for the node they reside on.
@@ -1045,9 +1052,10 @@ static const struct mm_walk_ops numa_sample_ops = {
  * Return: The number of pages found accessed.
  */
 unsigned long numa_sample_range(struct vm_area_struct *vma, unsigned long start,
-				unsigned long end, unsigned long *node_pages)
+				unsigned long end, unsigned long *node_pages,
+				bool all)
 {
-	struct numa_sample_walk sw = { .node_pages = node_pages };
+	struct numa_sample_walk sw = { .node_pages = node_pages, .all = all };
 
 	/*
 	 * Like the MGLRU page table walk, clear the accessed bits without flushing

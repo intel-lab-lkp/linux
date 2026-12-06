@@ -4378,8 +4378,12 @@ retry_pids:
 	}
 
 	for (; vma; vma = vma_next(&vmi)) {
-		/* Hugetlb pages are not migrated but their accesses are sampled. */
-		sample_only = node_pages && vma_is_hugetlb(vma);
+		/*
+		 * Hugetlb and DAX pages are not migrated but their accesses are
+		 * sampled.
+		 */
+		sample_only = node_pages &&
+			      (vma_is_hugetlb(vma) || vma_is_dax(vma));
 		if (!sample_only &&
 		    (!vma_migratable(vma) || !vma_policy_mof(vma) ||
 		     vma_is_hugetlb(vma) || !vma_is_mm_managed(vma))) {
@@ -4485,7 +4489,8 @@ retry_pids:
 			if (sample_only || (node_pages &&
 					    mm_flags_test(MMF_HAS_PINNED, mm)))
 				nr_sampled = numa_sample_range(vma, start, end,
-							       node_pages);
+							       node_pages,
+							       sample_only);
 			if (nr_sampled)
 				vma_set_access_pid_bit(vma);
 
