@@ -81,6 +81,10 @@ struct intel_lpss {
 	const struct intel_lpss_platform_info *info;
 	enum intel_lpss_dev_type type;
 	struct clk *clk;
+	struct clk *clk_root;
+	struct clk *clk_enable;
+	struct clk *clk_divider;
+	struct clk *clk_update;
 	struct clk_lookup *clock;
 	struct mfd_cell *cell;
 	struct device *dev;
@@ -283,15 +287,16 @@ static void intel_lpss_init_dev(const struct intel_lpss *lpss)
 		writel(value, lpss->priv + LPSS_PRIV_SSP_REG);
 }
 
-static void intel_lpss_unregister_clock_tree(struct clk *clk)
+static void intel_lpss_unregister_clock_tree(struct intel_lpss *lpss)
 {
-	struct clk *parent;
-
-	while (clk) {
-		parent = clk_get_parent(clk);
-		clk_unregister(clk);
-		clk = parent;
-	}
+	if (lpss->clk_update)
+		clk_unregister_gate(lpss->clk_update);
+	if (lpss->clk_divider)
+		clk_hw_unregister_fractional_divider(__clk_get_hw(lpss->clk_divider));
+	if (lpss->clk_enable)
+		clk_unregister_gate(lpss->clk_enable);
+	if (lpss->clk_root)
+		clk_unregister_fixed_rate(lpss->clk_root);
 }
 
 static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
@@ -307,6 +312,7 @@ static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
 				lpss->priv, 0, 0, NULL);
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
+	lpss->clk_enable = tmp;
 
 	snprintf(name, sizeof(name), "%s-div", devname);
 	tmp = clk_register_fractional_divider(NULL, name, __clk_get_name(tmp),
@@ -316,6 +322,7 @@ static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
 	*clk = tmp;
+	lpss->clk_divider = tmp;
 
 	if (lpss->info->quirks & QUIRK_CLOCK_DIVIDER_UNITY) {
 		ret = clk_set_rate(tmp, lpss->info->clk_rate);
@@ -329,6 +336,7 @@ static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
 	*clk = tmp;
+	lpss->clk_update = tmp;
 
 	return 0;
 }
@@ -348,6 +356,7 @@ static int intel_lpss_register_clock(struct intel_lpss *lpss)
 				      lpss->info->clk_rate);
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
+	lpss->clk_root = clk;
 
 	snprintf(devname, sizeof(devname), "%s.%d", cell->name, lpss->devid);
 
@@ -373,7 +382,7 @@ static int intel_lpss_register_clock(struct intel_lpss *lpss)
 	return 0;
 
 err_clk_register:
-	intel_lpss_unregister_clock_tree(clk);
+	intel_lpss_unregister_clock_tree(lpss);
 
 	return ret;
 }
@@ -384,7 +393,7 @@ static void intel_lpss_unregister_clock(struct intel_lpss *lpss)
 		return;
 
 	clkdev_drop(lpss->clock);
-	intel_lpss_unregister_clock_tree(lpss->clk);
+	intel_lpss_unregister_clock_tree(lpss);
 }
 
 int intel_lpss_probe(struct device *dev,

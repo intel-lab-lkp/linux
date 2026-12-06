@@ -330,3 +330,4 @@ void clk_hw_unregister_fractional_divider(struct clk_hw *hw)
 	clk_hw_unregister(hw);
 	kfree(fd);
 }
+EXPORT_SYMBOL_GPL(clk_hw_unregister_fractional_divider);
