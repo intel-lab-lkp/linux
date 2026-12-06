@@ -2573,10 +2573,17 @@ static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
  */
 void ath11k_core_reset_done(struct ath11k_base *ab)
 {
-	atomic_dec(&ab->reset_count);
-	complete(&ab->reset_complete);
 	ab->is_reset = false;
 	atomic_set(&ab->fail_cont_count, 0);
+
+	/*
+	 * A reset that starts once reset_count is down sets is_reset; order
+	 * the stores above before it. Pairs with the atomic_inc_return() in
+	 * ath11k_core_reset().
+	 */
+	smp_mb__before_atomic();
+	atomic_dec(&ab->reset_count);
+	complete(&ab->reset_complete);
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset success\n");
 }
 
