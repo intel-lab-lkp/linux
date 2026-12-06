@@ -951,6 +951,7 @@ static const struct clk_ops an8811hb_clk_ops = {
 
 static int an8811hb_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 {
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct clk_init_data init = {};
 	int ret;
 
@@ -966,6 +967,12 @@ static int an8811hb_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 	init.flags = 0;
 	init.num_parents = 0;
 	hw->init = &init;
+
+	/* Start from the hardware state: clk_restore_context() can run
+	 * on PHY attach before any clk_save_context(), and must not gate
+	 * CKO then.
+	 */
+	priv->cko_is_enabled = an8811hb_clk_is_enabled(hw);
 
 	ret = devm_clk_hw_register(dev, hw);
 	if (ret)
@@ -1050,6 +1057,7 @@ static const struct clk_ops en8811h_clk_ops = {
 
 static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 {
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct clk_init_data init = {};
 	int ret;
 
@@ -1065,6 +1073,12 @@ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 	init.flags = 0;
 	init.num_parents = 0;
 	hw->init = &init;
+
+	/* Start from the hardware state: clk_restore_context() can run
+	 * on PHY attach before any clk_save_context(), and must not gate
+	 * CKO then.
+	 */
+	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
 
 	ret = devm_clk_hw_register(dev, hw);
 	if (ret)
