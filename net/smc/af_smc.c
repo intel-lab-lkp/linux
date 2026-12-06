@@ -2946,7 +2946,7 @@ __poll_t smc_poll(struct file *file, struct socket *sock,
 				mask |= EPOLLIN | EPOLLRDNORM | EPOLLRDHUP;
 			if (sk->sk_state == SMC_APPCLOSEWAIT1)
 				mask |= EPOLLIN;
-			if (smc->conn.urg_state == SMC_URG_VALID)
+			if (READ_ONCE(smc->conn.urg_state) == SMC_URG_VALID)
 				mask |= EPOLLPRI;
 		}
 	}
@@ -3275,12 +3275,20 @@ int smc_ioctl(struct socket *sock, unsigned int cmd,
 		    smc->sk.sk_state == SMC_CLOSED) {
 			answ = 0;
 		} else {
+			/* smc_cdc_msg_recv_action() sets a new mark under
+			 * the socket spinlock, even while we own the socket:
+			 * read the mark together with its state.
+			 */
+			local_bh_disable();
+			bh_lock_sock(&smc->sk);
 			smc_curs_copy(&cons, &conn->local_tx_ctrl.cons, conn);
 			smc_curs_copy(&urg, &conn->urg_curs, conn);
 			answ = (conn->urg_state == SMC_URG_VALID ||
 				conn->urg_rx_skip_pend) &&
 			       smc_curs_sdiff(conn->rmb_desc->len,
 					      &cons, &urg) == 1;
+			bh_unlock_sock(&smc->sk);
+			local_bh_enable();
 		}
 		break;
 	default:

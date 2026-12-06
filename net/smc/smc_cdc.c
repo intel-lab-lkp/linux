@@ -302,7 +302,7 @@ static void smc_cdc_handle_urg_data_arrival(struct smc_sock *smc,
 
 	/* new data included urgent business */
 	smc_curs_copy(&conn->urg_curs, &conn->local_rx_ctrl.prod, conn);
-	conn->urg_state = SMC_URG_VALID;
+	WRITE_ONCE(conn->urg_state, SMC_URG_VALID);
 	if (!sock_flag(&smc->sk, SOCK_URGINLINE))
 		/* we'll skip the urgent byte, so don't account for it */
 		(*diff_prod)--;
@@ -397,7 +397,7 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 		if (conn->local_rx_ctrl.prod_flags.write_blocked)
 			smc->sk.sk_data_ready(&smc->sk);
 		if (conn->local_rx_ctrl.prod_flags.urg_data_pending)
-			conn->urg_state = SMC_URG_NOTYET;
+			WRITE_ONCE(conn->urg_state, SMC_URG_NOTYET);
 	}
 
 	/* trigger sndbuf consumer: RDMA write into peer RMBE and CDC */
