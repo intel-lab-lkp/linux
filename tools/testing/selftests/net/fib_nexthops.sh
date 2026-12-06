@@ -814,6 +814,7 @@ ipv4_mpath_select()
 	done
 	log_test $rc 0 "Use valid neighbor during multipath selection"
 
+	rc=0
 	run_cmd "$IP neigh add 172.16.1.2 dev veth1 nud incomplete"
 	run_cmd "$IP neigh add 172.16.2.2 dev veth3 nud incomplete"
 	run_cmd "$IP route get 172.16.101.1"
@@ -867,6 +868,7 @@ ipv6_mpath_select()
 	done
 	log_test $rc 0 "Use valid neighbor during multipath selection"
 
+	rc=0
 	run_cmd "$IP neigh add 2001:db8:91::2 dev veth1 nud incomplete"
 	run_cmd "$IP neigh add 2001:db8:92::2 dev veth3 nud incomplete"
 	run_cmd "$IP route get 2001:db8:101::1"
