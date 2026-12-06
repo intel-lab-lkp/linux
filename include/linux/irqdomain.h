@@ -236,6 +236,9 @@ enum {
 	/* IRQ domain requires parent fwnode matching */
 	IRQ_DOMAIN_FLAG_FWNODE_PARENT	= (1 << 12),
 
+	/* Irq domain must dispose of all irq mappings when removed */
+	IRQ_DOMAIN_FLAG_RM_MAPPINGS	= (1 << 13),
+
 	/*
 	 * Flags starting from IRQ_DOMAIN_FLAG_NONCORE are reserved
 	 * for implementation specific purposes and ignored by the

@@ -390,16 +390,51 @@ struct irq_domain *irq_domain_instantiate(const struct irq_domain_info *info)
 }
 EXPORT_SYMBOL_GPL(irq_domain_instantiate);
 
+/*
+ * Remove all irq mappings in the domain.
+ *
+ * Currently this is supported only for linear domains. Iterating over a tree
+ * domain's irq mappings is not trivial because RCU read locking is not enough
+ * for radix tree iterators; proper synchronization would require locking
+ * domain->root->mutex, but it's already locked inside irq_dispose_mapping().
+ */
+static void irq_domain_dispose_mappings(struct irq_domain *domain)
+{
+	/*
+	 * See __irq_domain_create() and the irq_domain_create_* helpers for the
+	 * logic below. The size and direct_max fields of struct irq_domain_info
+	 * are mutually exclusive. A nomap domain is created with direct_max != 0,
+	 * which implies that size == 0; regular tree domains are also created
+	 * with size == 0, so a check against size (copied to revmap_size) is
+	 * sufficient to exclude both. Separately, hwirq_max can have a huge value
+	 * such as ~0U or ~0 (sign-extended on 64-bit) only when size == 0 - see
+	 * irq_domain_create_tree() and irq_domain_create_hierarchy(); so, in
+	 * theory it's validated indirectly by the check against revmap_size. But
+	 * irq_domain_instantiate() can be called directly, so it doesn't hurt
+	 * checking anyway.
+	 */
+	if (WARN_ON(!domain->revmap_size || domain->hwirq_max >= ~0U))
+		return;
+
+	for (irq_hw_number_t hwirq = 0; hwirq < domain->hwirq_max; hwirq++)
+		irq_dispose_mapping(irq_find_mapping(domain, hwirq));
+}
+
 /**
  * irq_domain_remove() - Remove an irq domain.
  * @domain: domain to remove
  *
- * This routine is used to remove an irq domain. The caller must ensure
- * that all mappings within the domain have been disposed of prior to
- * use, depending on the revmap type.
+ * This routine is used to remove an irq domain. The caller must either ensure
+ * that all mappings within the domain have been disposed of prior to use or
+ * the domain must have the IRQ_DOMAIN_FLAG_RM_MAPPINGS flag set, in which
+ * case the mappings are disposed of automatically; however, the latter only
+ * works for linear domains.
  */
 void irq_domain_remove(struct irq_domain *domain)
 {
+	if (domain->flags & IRQ_DOMAIN_FLAG_RM_MAPPINGS)
+		irq_domain_dispose_mappings(domain);
+
 	if (domain->exit)
 		domain->exit(domain);
 
