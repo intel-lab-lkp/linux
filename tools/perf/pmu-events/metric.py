@@ -13,6 +13,25 @@ all_events: Set[str] = set()
 experimental_events: Set[str] = set()
 all_events_all_models: Set[str] = set()
 
+_MERGETOOL_BACKUP_RE = re.compile(r'_(?:BACKUP|BASE|LOCAL|REMOTE)_\d+\.json$')
+_SKIP_EVENT_JSON_NAMES = frozenset({
+    'legacy-cache.json',
+    'extra-metrics.json',
+    'extra-metricgroups.json',
+})
+
+
+def _is_valid_event_json(filename: str) -> bool:
+  """Return True if filename is a checked-in PMU event JSON table."""
+  if filename.startswith('.') or not filename.endswith('.json'):
+    return False
+  if filename.count('.') != 1 or _MERGETOOL_BACKUP_RE.search(filename):
+    return False
+  if filename.endswith('metricgroups.json') or filename in _SKIP_EVENT_JSON_NAMES:
+    return False
+  return True
+
+
 def LoadEvents(directory: str) -> None:
   """Populate a global set of all known events for the purpose of validating Event names"""
   global all_events
@@ -26,37 +45,48 @@ def LoadEvents(directory: str) -> None:
   }
   for file in os.listdir(os.fsencode(directory)):
     filename = os.fsdecode(file)
-    if filename.endswith(".json"):
+    path = f"{directory}/{filename}"
+    if _is_valid_event_json(filename) and os.path.isfile(path):
       try:
-        with open(f"{directory}/{filename}", encoding="utf-8") as f:
-          for x in json.load(f):
-            if "Unit" in x:
-              all_pmus.add(x["Unit"])
-            if "EventName" in x:
-              all_events.add(x["EventName"])
-              if "Experimental" in x and x["Experimental"] == "1":
-                experimental_events.add(x["EventName"])
-            elif "ArchStdEvent" in x:
-              all_events.add(x["ArchStdEvent"])
+        with open(path, encoding="utf-8") as f:
+          data = json.load(f)
       except json.decoder.JSONDecodeError:
-        # The generated directory may be the same as the input, which
-        # causes partial json files. Ignore errors.
-        pass
+        # Ignore partially written JSON files if present.
+        continue
+      if not isinstance(data, list):
+        continue
+      for x in data:
+        if not isinstance(x, dict):
+          continue
+        if "Unit" in x:
+          all_pmus.add(x["Unit"])
+        if "EventName" in x:
+          all_events.add(x["EventName"])
+          if "Experimental" in x and x["Experimental"] == "1":
+            experimental_events.add(x["EventName"])
+        elif "ArchStdEvent" in x:
+          all_events.add(x["ArchStdEvent"])
   all_events_all_models = all_events.copy()
-  for root, _, files in os.walk(directory + ".."):
+  for root, dirs, files in os.walk(directory + ".."):
+    dirs[:] = [d for d in dirs if not d.startswith('.') and '.' not in d]
     for filename in files:
-      if filename.endswith(".json"):
+      path = f"{root}/{filename}"
+      if _is_valid_event_json(filename) and os.path.isfile(path):
         try:
-          with open(f"{root}/{filename}", encoding="utf-8") as f:
-            for x in json.load(f):
-              if "EventName" in x:
-                all_events_all_models.add(x["EventName"])
-              elif "ArchStdEvent" in x:
-                all_events_all_models.add(x["ArchStdEvent"])
+          with open(path, encoding="utf-8") as f:
+            data = json.load(f)
         except json.decoder.JSONDecodeError:
-          # The generated directory may be the same as the input, which
-          # causes partial json files. Ignore errors.
-          pass
+          # Ignore partially written JSON files if present.
+          continue
+        if not isinstance(data, list):
+          continue
+        for x in data:
+          if not isinstance(x, dict):
+            continue
+          if "EventName" in x:
+            all_events_all_models.add(x["EventName"])
+          elif "ArchStdEvent" in x:
+            all_events_all_models.add(x["ArchStdEvent"])
 
 
 def CheckPmu(name: str) -> bool:
