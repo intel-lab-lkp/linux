@@ -34,7 +34,13 @@
  */
 static bool share_irqs = IS_ENABLED(CONFIG_SERIAL_8250_SHARE_IRQ);
 
-unsigned int nr_uarts = CONFIG_SERIAL_8250_RUNTIME_UARTS;
+/*
+ * nr_uarts_param is the nr_uarts module parameter.  It is only used when the
+ * initial ports are set up.  nr_uarts is the number of serial8250_ports[]
+ * entries that have been set up, which grows when more ports are registered.
+ */
+unsigned int nr_uarts_param = CONFIG_SERIAL_8250_RUNTIME_UARTS;
+unsigned int nr_uarts;
 
 #include <asm/serial.h>
 
@@ -62,8 +68,10 @@ static void __init __serial8250_isa_init_ports(void)
 {
 	int i;
 
+	nr_uarts = nr_uarts_param;
 	if (nr_uarts > UART_NR)
 		nr_uarts = UART_NR;
+	nr_uarts_param = nr_uarts;
 
 	/*
 	 * Set up initial ISA ports based on nr_uart module param, or else
@@ -290,7 +298,7 @@ static int __init serial8250_init(void)
 {
 	int ret;
 
-	if (nr_uarts == 0)
+	if (nr_uarts_param == 0)
 		return -ENODEV;
 
 	serial8250_isa_init_ports();
@@ -373,7 +381,7 @@ MODULE_DESCRIPTION("Generic 8250/16x50 serial platform driver");
 module_param_hw(share_irqs, bool, other, 0644);
 MODULE_PARM_DESC(share_irqs, "Share IRQs with other non-8250/16x50 devices (unsafe)");
 
-module_param(nr_uarts, uint, 0644);
+module_param_named(nr_uarts, nr_uarts_param, uint, 0644);
 MODULE_PARM_DESC(nr_uarts, "Maximum number of UARTs supported. (1-" __stringify(CONFIG_SERIAL_8250_NR_UARTS) ")");
 
 MODULE_ALIAS_CHARDEV_MAJOR(TTY_MAJOR);

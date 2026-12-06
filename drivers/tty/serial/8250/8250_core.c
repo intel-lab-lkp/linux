@@ -527,7 +527,7 @@ static struct console univ8250_console = {
 
 static int __init univ8250_console_init(void)
 {
-	if (nr_uarts == 0)
+	if (nr_uarts_param == 0)
 		return -ENODEV;
 
 	serial8250_isa_init_ports();
@@ -560,7 +560,7 @@ int __init early_serial_setup(struct uart_port *port)
 {
 	struct uart_port *p;
 
-	if (port->line >= ARRAY_SIZE(serial8250_ports) || nr_uarts == 0)
+	if (port->line >= ARRAY_SIZE(serial8250_ports) || nr_uarts_param == 0)
 		return -ENODEV;
 
 	serial8250_isa_init_ports();

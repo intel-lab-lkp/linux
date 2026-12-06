@@ -102,6 +102,9 @@ enum uart_port_type {
 /* Module parameters */
 #define UART_NR	CONFIG_SERIAL_8250_NR_UARTS
 
+extern unsigned int nr_uarts_param;
+
+/* Number of serial8250_ports[] entries that have been set up */
 extern unsigned int nr_uarts;
 
 #define SERIAL8250_PORT_FLAGS(_base, _irq, _flags)		\
