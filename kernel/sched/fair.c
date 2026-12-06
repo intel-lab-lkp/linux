@@ -10823,7 +10823,53 @@ static long migrate_degrades_locality(struct task_struct *p, struct lb_env *env)
 	return src_weight - dst_weight;
 }
 
+/* Return true if @p could run on an idle CPU in the lowest NUMA domain of @cpu */
+static bool numa_nearby_cpu_idle(struct task_struct *p, int cpu)
+{
+	struct sched_domain *sd;
+	int i;
+
+	sd = rcu_dereference_all(per_cpu(sd_numa, cpu));
+	if (!sd)
+		return false;
+
+	for_each_cpu_and(i, sched_domain_span(sd), p->cpus_ptr) {
+		if (idle_cpu(i))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Pulling a task whose memory cannot follow it out of the NUMA neighbourhood of
+ * that memory puts every access on a remote link. Keep it there unless its CPU
+ * is contended and no CPU in the neighbourhood is idle to take it instead;
+ * moves within the neighbourhood are left to the usual rules.
+ */
+static bool migrate_strands_memory(struct task_struct *p, struct lb_env *env)
+{
+	int pref = p->numa_preferred_nid;
+
+	if (!static_branch_likely(&sched_numa_balancing) ||
+	    !(env->sd->flags & SD_NUMA) || !p->numa_mem_stuck ||
+	    pref == NUMA_NO_NODE)
+		return false;
+
+	if (!numa_node_nearby(pref, cpu_to_node(env->src_cpu)) ||
+	    numa_node_nearby(pref, cpu_to_node(env->dst_cpu)))
+		return false;
+
+	return env->src_rq->cfs.h_nr_runnable <= 1 ||
+	       numa_nearby_cpu_idle(p, env->src_cpu);
+}
+
 #else /* !CONFIG_NUMA_BALANCING: */
+static inline bool migrate_strands_memory(struct task_struct *p,
+					  struct lb_env *env)
+{
+	return false;
+}
+
 static inline long migrate_degrades_locality(struct task_struct *p,
 					     struct lb_env *env)
 {
@@ -11298,6 +11344,9 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 	 * 3) task is cache cold, or
 	 * 4) too many balance attempts have failed.
 	 */
+	if (migrate_strands_memory(p, env))
+		return 0;
+
 	if (env->flags & LBF_ACTIVE_LB)
 		return !migrate_llc_task_wrong_dst(p, env);
 
@@ -14031,6 +14080,10 @@ more_balance:
 		 * moved to this_cpu:
 		 */
 		if (!cpumask_test_cpu(this_cpu, busiest->curr->cpus_ptr))
+			goto out_one_pinned;
+
+		/* Nor if can_migrate_task() would refuse to strand its memory */
+		if (migrate_strands_memory(busiest->curr, &env))
 			goto out_one_pinned;
 
 		/* Record that we found at least one task that could run on this_cpu */
