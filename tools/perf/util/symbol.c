@@ -69,6 +69,7 @@ struct symbol_conf symbol_conf = {
 	.try_vmlinux_path	= true,
 	.demangle		= true,
 	.demangle_kernel	= false,
+	.lazy_load_symbols	= true,
 	.cumulate_callchain	= true,
 	.time_quantum		= 100 * NSEC_PER_MSEC, /* 100ms */
 	.show_hist_headers	= true,

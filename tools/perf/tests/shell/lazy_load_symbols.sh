@@ -3,7 +3,7 @@
 # Lazy symbol loading tests (exclusive)
 #
 # Verifies that perf script and perf report print the same output with
-# --lazy-load-symbols as with the default eager loader.
+# the default lazy loader as with --no-lazy-load-symbols.
 
 set -e
 
@@ -31,6 +31,7 @@ passed=0
 temp_dir=$(mktemp -d /tmp/__perf_test.lazy_load.XXXXX)
 perfdata="${temp_dir}/perf.data"
 eager_out="${temp_dir}/eager.out"
+eager_err="${temp_dir}/eager.err"
 lazy_out="${temp_dir}/lazy.out"
 lazy_err="${temp_dir}/lazy.err"
 ns_pid=
@@ -52,9 +53,16 @@ trap_cleanup() {
 trap trap_cleanup EXIT TERM INT
 
 # check_lazy_names CASE
-# Return whether perf was loaded with lazy names. If not, report CASE as
-# skipped when perf's symbol table cannot have them, and as failed otherwise.
+# Return whether perf was loaded with lazy names by default and eagerly with
+# --no-lazy-load-symbols. If not, report CASE as skipped when perf's symbol
+# table cannot have lazy names, and as failed otherwise.
 check_lazy_names() {
+	if grep -F "${perf_path}: " "${eager_err}" | grep -Eq "${lazy_names}"
+	then
+		echo "$1 [Failed --no-lazy-load-symbols still used lazy names]"
+		err=1
+		return 1
+	fi
 	if grep -F "${perf_path}: " "${lazy_err}" | grep -Eq "${lazy_names}"
 	then
 		return 0
@@ -81,8 +89,9 @@ test_lazy_load_identical() {
 		return 0
 	fi
 
-	if ! perf script -vv -i "${perfdata}" 2> /dev/null > "${eager_out}" || \
-	   ! perf script -vv --lazy-load-symbols -i "${perfdata}" \
+	if ! perf script -vv --no-lazy-load-symbols -i "${perfdata}" \
+		2> "${eager_err}" > "${eager_out}" || \
+	   ! perf script -vv -i "${perfdata}" \
 		2> "${lazy_err}" > "${lazy_out}"
 	then
 		echo "Lazy-load identical [Failed perf script error]"
@@ -126,9 +135,9 @@ test_lazy_load_report() {
 	for mode in "--no-children -g none" "--children"
 	do
 		# shellcheck disable=SC2086
-		if ! perf report -vv --stdio ${mode} -i "${perfdata}" \
-			2> /dev/null > "${eager_report}" ||
-		   ! perf report -vv --stdio ${mode} --lazy-load-symbols \
+		if ! perf report -vv --stdio ${mode} --no-lazy-load-symbols \
+			-i "${perfdata}" 2> "${eager_err}" > "${eager_report}" ||
+		   ! perf report -vv --stdio ${mode} \
 			-i "${perfdata}" 2> "${lazy_err}" > "${lazy_report}"
 		then
 			echo "Lazy-load report [Failed perf report ${mode} error]"
@@ -201,9 +210,9 @@ test_lazy_load_mount_ns() {
 		echo "Lazy-load mount namespace [Skipped record or build-id cache failed]"
 		return 0
 	fi
-	if ! perf --buildid-dir "${buildid_dir}" script -vv -i "${nsdata}" \
-		2> /dev/null > "${eager_out}" ||
-	   ! perf --buildid-dir "${buildid_dir}" script -vv --lazy-load-symbols \
+	if ! perf --buildid-dir "${buildid_dir}" script -vv --no-lazy-load-symbols \
+		-i "${nsdata}" 2> "${eager_err}" > "${eager_out}" ||
+	   ! perf --buildid-dir "${buildid_dir}" script -vv \
 		-i "${nsdata}" 2> "${lazy_err}" > "${lazy_out}"
 	then
 		echo "Lazy-load mount namespace [Failed perf script error]"
