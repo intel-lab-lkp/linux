@@ -3197,6 +3197,26 @@ static bool load_too_imbalanced(long src_load, long dst_load,
  * into account that it might be best if task running on the dst_cpu should
  * be exchanged with the source task
  */
+/*
+ * Return true if @nid lies inside the lowest NUMA domain around @pref_nid, the
+ * one task_numa_migrate() balances in. It covers the nodes at the first remote
+ * distance of sched_domains_numa_distance[], which is the package when the
+ * SLIT puts the nodes of a package at that distance.
+ */
+static bool numa_node_nearby(int pref_nid, int nid)
+{
+	int cpu = cpumask_first(cpumask_of_node(pref_nid));
+	struct sched_domain *sd;
+
+	if (cpu >= nr_cpu_ids)
+		return true;
+
+	guard(rcu)();
+	sd = rcu_dereference_all(per_cpu(sd_numa, cpu));
+	return !sd || cpumask_intersects(sched_domain_span(sd),
+					 cpumask_of_node(nid));
+}
+
 static bool task_numa_compare(struct task_numa_env *env,
 			      long taskimp, long groupimp, bool maymove)
 {
@@ -3237,6 +3257,11 @@ static bool task_numa_compare(struct task_numa_env *env,
 
 	/* Skip this swap candidate if cannot move to the source cpu. */
 	if (!cpumask_test_cpu(env->src_cpu, cur->cpus_ptr))
+		goto unlock;
+
+	/* Nor if the swap would take it away from memory that cannot follow */
+	if (cur->numa_mem_stuck && cur->numa_preferred_nid != NUMA_NO_NODE &&
+	    !numa_node_nearby(cur->numa_preferred_nid, env->src_nid))
 		goto unlock;
 
 	/*
@@ -3512,6 +3537,11 @@ static int task_numa_migrate(struct task_struct *p)
 	if (env.best_cpu == -1 || (ng && ng->active_nodes > 1)) {
 		for_each_node_state(nid, N_CPU) {
 			if (nid == env.src_nid || nid == p->numa_preferred_nid)
+				continue;
+
+			/* Keep a task whose memory cannot move near that memory */
+			if (p->numa_mem_stuck &&
+			    !numa_node_nearby(p->numa_preferred_nid, nid))
 				continue;
 
 			dist = node_distance(env.src_nid, env.dst_nid);
