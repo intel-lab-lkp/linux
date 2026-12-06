@@ -703,13 +703,11 @@ static void cypress_send(struct usb_serial_port *port)
 		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
 	}
-	spin_unlock_irqrestore(&priv->lock, flags);
 
 	/* clear buffer */
 	memset(port->interrupt_out_urb->transfer_buffer, 0,
 						port->interrupt_out_size);
 
-	spin_lock_irqsave(&priv->lock, flags);
 	switch (priv->pkt_fmt) {
 	default:
 	case packet_format_1:
@@ -730,17 +728,18 @@ static void cypress_send(struct usb_serial_port *port)
 	if (priv->cmd_ctrl) {
 		priv->cmd_count++;
 		dev_dbg(dev, "%s - line control command being issued\n", __func__);
+		priv->write_urb_in_use = 1;
 		spin_unlock_irqrestore(&priv->lock, flags);
 		goto send;
-	} else
-		spin_unlock_irqrestore(&priv->lock, flags);
+	}
 
-	count = kfifo_out_locked(&priv->write_fifo,
-					&port->interrupt_out_buffer[offset],
-					port->interrupt_out_size - offset,
-					&priv->lock);
-	if (count == 0)
+	count = kfifo_out(&priv->write_fifo,
+				&port->interrupt_out_buffer[offset],
+				port->interrupt_out_size - offset);
+	if (count == 0) {
+		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
+	}
 
 	switch (priv->pkt_fmt) {
 	default:
@@ -751,13 +750,12 @@ static void cypress_send(struct usb_serial_port *port)
 		port->interrupt_out_buffer[0] |= count;
 	}
 
-	dev_dbg(dev, "%s - count is %d\n", __func__, count);
-
-send:
-	spin_lock_irqsave(&priv->lock, flags);
 	priv->write_urb_in_use = 1;
 	spin_unlock_irqrestore(&priv->lock, flags);
 
+	dev_dbg(dev, "%s - count is %d\n", __func__, count);
+
+send:
 	if (priv->cmd_ctrl)
 		actual_size = 1;
 	else
