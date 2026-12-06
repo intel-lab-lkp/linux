@@ -112,10 +112,10 @@ static void vgic_v4_sync_sgi_config(struct its_vpe *vpe, struct vgic_irq *irq)
 	vpe->sgi_config[irq->intid].priority	= irq->priority;
 }
 
-static void vgic_v4_enable_vsgis(struct kvm_vcpu *vcpu)
+static int vgic_v4_enable_vsgis(struct kvm_vcpu *vcpu)
 {
 	struct its_vpe *vpe = &vcpu->arch.vgic_cpu.vgic_v3.its_vpe;
-	int i;
+	int i, ret = 0;
 
 	/*
 	 * With GICv4.1, every virtual SGI can be directly injected. So
@@ -126,14 +126,12 @@ static void vgic_v4_enable_vsgis(struct kvm_vcpu *vcpu)
 		struct vgic_irq *irq = vgic_get_vcpu_irq(vcpu, i);
 		struct irq_desc *desc;
 		unsigned long flags;
-		int ret;
 
 		raw_spin_lock_irqsave(&irq->irq_lock, flags);
 
 		if (irq->hw)
 			goto unlock;
 
-		irq->hw = true;
 		irq->host_irq = irq_find_mapping(vpe->sgi_domain, i);
 
 		/* Transfer the full irq state to the vPE */
@@ -141,18 +139,24 @@ static void vgic_v4_enable_vsgis(struct kvm_vcpu *vcpu)
 		desc = irq_to_desc(irq->host_irq);
 		ret = irq_domain_activate_irq(irq_desc_get_irq_data(desc),
 					      false);
-		if (!WARN_ON(ret)) {
-			/* Transfer pending state */
-			ret = irq_set_irqchip_state(irq->host_irq,
-						    IRQCHIP_STATE_PENDING,
-						    irq->pending_latch);
-			WARN_ON(ret);
+		if (ret)
+			goto unlock;
+
+		irq->hw = true;
+		/* Transfer the pending state, keep the latch if that fails */
+		ret = irq_set_irqchip_state(irq->host_irq,
+					    IRQCHIP_STATE_PENDING,
+					    irq->pending_latch);
+		if (!ret)
 			irq->pending_latch = false;
-		}
 	unlock:
 		raw_spin_unlock_irqrestore(&irq->irq_lock, flags);
 		vgic_put_irq(vcpu->kvm, irq);
+		if (ret)
+			return ret;
 	}
+
+	return 0;
 }
 
 static int vgic_v4_disable_vsgis(struct kvm_vcpu *vcpu)
@@ -196,6 +200,7 @@ void vgic_v4_configure_vsgis(struct kvm *kvm)
 	struct vgic_dist *dist = &kvm->arch.vgic;
 	struct kvm_vcpu *vcpu;
 	unsigned long i;
+	int ret;
 
 	lockdep_assert_held(&kvm->arch.config_lock);
 
@@ -203,8 +208,10 @@ void vgic_v4_configure_vsgis(struct kvm *kvm)
 
 	kvm_for_each_vcpu(i, vcpu, kvm) {
 		if (dist->nassgireq)
-			vgic_v4_enable_vsgis(vcpu);
-		else if (vgic_v4_disable_vsgis(vcpu)) {
+			ret = vgic_v4_enable_vsgis(vcpu);
+		else
+			ret = vgic_v4_disable_vsgis(vcpu);
+		if (ret) {
 			/* There is no way back from a partial switch */
 			kvm_vm_dead(kvm);
 			break;
