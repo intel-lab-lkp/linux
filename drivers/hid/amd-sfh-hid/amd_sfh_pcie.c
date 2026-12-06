@@ -95,6 +95,7 @@ static void amd_stop_all_sensor_v2(struct amd_mp2_dev *privdata)
 {
 	union sfh_cmd_base cmd_base;
 
+	cmd_base.ul = 0;
 	cmd_base.cmd_v2.cmd_id = STOP_ALL_SENSORS;
 	cmd_base.cmd_v2.intr_disable = intr_disable;
 	cmd_base.cmd_v2.period = 0;
