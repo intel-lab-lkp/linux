@@ -424,7 +424,8 @@ gf119_head_state(struct nvkm_head *head, struct nvkm_head_state *state)
 {
 	struct nvkm_device *device = head->disp->engine.subdev.device;
 	const u32 hoff = (state == &head->asy) * 0x20000 + head->id * 0x300;
-	u32 data;
+	u32 data, mode;
+	u64 hz;
 
 	data = nvkm_rd32(device, 0x640414 + hoff);
 	state->vtotal = (data & 0xffff0000) >> 16;
@@ -438,18 +439,55 @@ gf119_head_state(struct nvkm_head *head, struct nvkm_head_state *state)
 	data = nvkm_rd32(device, 0x640420 + hoff);
 	state->vblanks = (data & 0xffff0000) >> 16;
 	state->hblanks = (data & 0x0000ffff);
-	state->hz = nvkm_rd32(device, 0x640450 + hoff);
+	state->interlaced = (nvkm_rd32(device, 0x640408 + hoff) & 0x1) == 1;
+	data = nvkm_rd32(device, 0x640454 + hoff);
+	mode = (data & 0x00300000) >> 20;
+	data = nvkm_rd32(device, 0x640450 + hoff);
+	hz = data & 0x7fffffff;
+	if (data & BIT(31))
+		hz = DIV_ROUND_CLOSEST_ULL(hz * 1000, 1001);
+	state->hz = nvkm_head_clk_hz(state, mode, hz);
 
 	data = nvkm_rd32(device, 0x640404 + hoff);
-	switch ((data & 0x000003c0) >> 6) {
-	case 6: state->or.depth = 30; break;
-	case 5: state->or.depth = 24; break;
-	case 2: state->or.depth = 18; break;
-	case 0: state->or.depth = 18; break; /*XXX: "default" */
-	default:
-		state->or.depth = 18;
-		WARN_ON(1);
-		break;
+	state->or.sync_valid = true;
+	state->or.nhsync = !!(data & 0x00000008);
+	state->or.nvsync = !!(data & 0x00000010);
+	{
+		bool depth_valid = true;
+
+		switch ((data & 0x000003c0) >> 6) {
+		case 9:
+			state->or.depth = 48;
+			break;
+		case 8:
+			state->or.depth = 36;
+			break;
+		case 7:
+			state->or.depth = 32;
+			break;
+		case 6:
+			state->or.depth = 30;
+			break;
+		case 5:
+		case 4:
+			state->or.depth = 24;
+			break;
+		case 3:
+			state->or.depth = 20;
+			break;
+		case 2:
+			state->or.depth = 18;
+			break;
+		case 1:
+			state->or.depth = 16;
+			break;
+		case 0: /* PIXEL_DEPTH_DEFAULT */
+		default:
+			state->or.depth = 18;
+			depth_valid = false;
+			break;
+		}
+		state->or.depth_valid = depth_valid;
 	}
 }
 
