@@ -3710,8 +3710,15 @@ static void update_task_scan_period(struct task_struct *p,
 			task_scan_min(p), task_scan_max(p));
 
 out:
+	/* Decay like numa_faults so that one quiet period cannot flip it */
+	p->numa_stuck_avg = p->numa_stuck_avg / 2 + p->numa_faults_stuck;
+	p->numa_total_avg = p->numa_total_avg / 2 +
+			    p->numa_faults_locality[0] +
+			    p->numa_faults_locality[1];
+	p->numa_mem_stuck = p->numa_stuck_avg * 2 > p->numa_total_avg;
 	memset(p->numa_faults_locality, 0,
 	       sizeof(p->numa_faults_locality));
+	p->numa_faults_stuck = 0;
 }
 
 /*
@@ -4175,6 +4182,10 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
 
 		p->total_numa_faults = 0;
 		memset(p->numa_faults_locality, 0, sizeof(p->numa_faults_locality));
+		p->numa_faults_stuck = 0;
+		p->numa_stuck_avg = 0;
+		p->numa_total_avg = 0;
+		p->numa_mem_stuck = false;
 	}
 
 	/*
@@ -4214,6 +4225,8 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
 		p->numa_pages_migrated += pages;
 	if (flags & TNF_MIGRATE_FAIL)
 		p->numa_faults_locality[2] += pages;
+	if (flags & (TNF_MIGRATE_FAIL | TNF_UNMOVABLE))
+		p->numa_faults_stuck += pages;
 
 	p->numa_faults[task_faults_idx(NUMA_MEMBUF, mem_node, priv)] += pages;
 	p->numa_faults[task_faults_idx(NUMA_CPUBUF, cpu_node, priv)] += pages;
@@ -4553,8 +4566,8 @@ out:
 			if (!node_pages[nid])
 				continue;
 			task_numa_fault(-1 & LAST_CPUPID_MASK, nid,
-					node_pages[nid],
-					nid == task_node(p) ? TNF_FAULT_LOCAL : 0);
+					node_pages[nid], TNF_UNMOVABLE |
+					(nid == task_node(p) ? TNF_FAULT_LOCAL : 0));
 		}
 		kfree(node_pages);
 	}

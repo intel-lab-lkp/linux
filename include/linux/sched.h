@@ -1434,6 +1434,13 @@ struct task_struct {
 	 * weights depending on whether they were shared or private faults
 	 */
 	unsigned long			numa_faults_locality[3];
+	/* Faults on memory that cannot migrate, reset with numa_faults_locality */
+	unsigned long			numa_faults_stuck;
+	/* Decayed counts of unmovable and of all faults over scan periods */
+	unsigned long			numa_stuck_avg;
+	unsigned long			numa_total_avg;
+	/* Most faults of the last scan period hit memory that cannot move */
+	bool				numa_mem_stuck;
 
 	unsigned long			numa_pages_migrated;
 #endif /* CONFIG_NUMA_BALANCING */
