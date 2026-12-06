@@ -252,6 +252,7 @@ static int imx_irqsteer_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to create IRQ domain\n");
 		return -ENOMEM;
 	}
+	data->domain->flags |= IRQ_DOMAIN_FLAG_RM_MAPPINGS;
 	irq_domain_set_pm_device(data->domain, &pdev->dev);
 
 	for (i = 0; i < data->irq_count; i++) {
@@ -289,9 +290,6 @@ static void imx_irqsteer_remove(struct platform_device *pdev)
 		irq_set_chained_handler_and_data(irqsteer_data->irq[i], NULL, NULL);
 		irq_dispose_mapping(irqsteer_data->irq[i]);
 	}
-
-	for (unsigned int hwirq = 0; hwirq < irqsteer_data->reg_num * 32; hwirq++)
-		irq_dispose_mapping(irq_find_mapping(irqsteer_data->domain, hwirq));
 
 	if (ret >= 0)
 		pm_runtime_put_noidle(&pdev->dev);
