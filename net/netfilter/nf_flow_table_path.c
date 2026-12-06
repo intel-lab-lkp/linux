@@ -121,6 +121,35 @@ static bool nft_dev_br_pvid_untagged(const struct net_device_path_stack *stack,
 	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
 }
 
+/* A port that sends the bridge vlan untagged takes an untagged frame into
+ * its pvid. The frame reaches the bridge untagged, as the flow expects, only
+ * if the bridge itself has that pvid untagged as well.
+ */
+static bool nft_dev_br_keep_untagged(const struct net_device_path_stack *stack,
+				     int i)
+{
+	const struct net_device_path *path = &stack->path[i];
+	struct bridge_vlan_info vinfo;
+	const struct net_device *port;
+	u16 pvid;
+
+	if (i + 1 >= stack->num_paths)
+		return false;
+
+	port = stack->path[i + 1].dev;
+	if (br_vlan_get_info_rcu(port, path->bridge.vlan_id, &vinfo))
+		return false;
+	if (!(vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED))
+		return true;
+
+	if (br_vlan_get_pvid_rcu(port, &pvid) ||
+	    br_vlan_get_info_rcu(path->dev, pvid, &vinfo))
+		return false;
+
+	return (vinfo.flags & BRIDGE_VLAN_INFO_BRENTRY) &&
+	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
+}
+
 static int nft_dev_path_info(struct net_device_path_stack *stack,
 			     struct nft_forward_info *info,
 			     unsigned char *ha, struct nft_flowtable *ft)
@@ -197,6 +226,9 @@ static int nft_dev_path_info(struct net_device_path_stack *stack,
 				info->num_encaps--;
 				break;
 			case DEV_PATH_BR_VLAN_KEEP:
+				if (br_vlan_enabled(path->dev) &&
+				    !nft_dev_br_keep_untagged(stack, i))
+					goto err_out;
 				break;
 			}
 			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
