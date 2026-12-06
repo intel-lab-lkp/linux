@@ -21,6 +21,7 @@
 
 static struct signal_struct init_signals = {
 	.nr_threads	= 1,
+	.group_leader	= &init_task,
 	.thread_head	= LIST_HEAD_INIT(init_task.thread_node),
 	.wait_chldexit	= __WAIT_QUEUE_HEAD_INITIALIZER(init_signals.wait_chldexit),
 	.shared_pending	= {

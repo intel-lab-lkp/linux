@@ -98,6 +98,9 @@ struct signal_struct {
 	int			quick_threads;
 	struct list_head	thread_head;
 
+	// rcu-safe but ->usage can be 0
+	struct task_struct      *group_leader;
+
 	wait_queue_head_t	wait_chldexit;	/* for wait4() */
 
 	/* current thread group signal load-balancing target: */
@@ -254,6 +257,12 @@ struct signal_struct {
 						 * permissions.
 						 */
 } __randomize_layout;
+
+static inline struct task_struct *task_group_leader(const struct task_struct *p)
+{
+	// assert same_thread_group() || rcu || tasklist
+	return rcu_dereference_raw(p->signal->group_leader);
+}
 
 /*
  * Bits in flags field of signal_struct.
