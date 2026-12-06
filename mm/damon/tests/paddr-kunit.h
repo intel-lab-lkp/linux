@@ -13,7 +13,7 @@
 static void damon_test_pa_phys_addr(struct kunit *test)
 {
 	KUNIT_EXPECT_EQ(test, damon_pa_phys_addr(0x1000, 1), 0x1000);
-	KUNIT_EXPECT_EQ(test, damon_pa_phys_addr(0x40000, 0x1000), 0x40000000);
+	KUNIT_EXPECT_EQ(test, damon_pa_phys_addr(0x40000, 0x100), 0x4000000);
 }
 
 static void damon_test_pa_core_addr(struct kunit *test)
@@ -33,6 +33,7 @@ static void damon_test_pa_addr_over_4g(struct kunit *test)
 
 	KUNIT_EXPECT_EQ(test, damon_pa_phys_addr(addr, addr_unit), pa);
 	KUNIT_EXPECT_EQ(test, damon_pa_core_addr(pa, addr_unit), addr);
+
 #else
 	kunit_skip(test, "phys_addr_t is 32-bit");
 #endif
