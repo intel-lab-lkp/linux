@@ -645,6 +645,73 @@ static inline int ptr_ring_resize_noprof(struct ptr_ring *r, int size, gfp_t gfp
 #define ptr_ring_resize(...)	alloc_hooks(ptr_ring_resize_noprof(__VA_ARGS__))
 
 /*
+ * Allocate @nrings queues of @size entries for ptr_ring_swap_queues_bh().
+ * On failure, return NULL with nothing allocated.
+ */
+static inline void ***ptr_ring_alloc_queues_noprof(unsigned int nrings,
+						   int size, gfp_t gfp)
+{
+	void ***queues;
+	int i;
+
+	queues = kmalloc_array_noprof(nrings, sizeof(*queues), gfp);
+	if (!queues)
+		return NULL;
+
+	for (i = 0; i < nrings; ++i) {
+		queues[i] = __ptr_ring_init_queue_alloc_noprof(size, gfp);
+		if (!queues[i])
+			goto nomem;
+	}
+
+	return queues;
+
+nomem:
+	while (--i >= 0)
+		kvfree(queues[i]);
+
+	kfree(queues);
+
+	return NULL;
+}
+#define ptr_ring_alloc_queues(...) \
+		alloc_hooks(ptr_ring_alloc_queues_noprof(__VA_ARGS__))
+
+/* Free @queues from ptr_ring_alloc_queues() without swapping them in. */
+static inline void ptr_ring_free_queues(void ***queues, unsigned int nrings)
+{
+	int i;
+
+	for (i = 0; i < nrings; ++i)
+		kvfree(queues[i]);
+
+	kfree(queues);
+}
+
+/*
+ * Swap in @queues from ptr_ring_alloc_queues() with the same @nrings and
+ * @size, then free the old queues and @queues. Locking is as for
+ * ptr_ring_resize_multiple_bh().
+ */
+static inline void ptr_ring_swap_queues_bh(struct ptr_ring **rings,
+					   void ***queues, unsigned int nrings,
+					   int size, void (*destroy)(void *))
+{
+	int i;
+
+	for (i = 0; i < nrings; ++i) {
+		spin_lock_bh(&(rings[i])->consumer_lock);
+		spin_lock(&(rings[i])->producer_lock);
+		queues[i] = __ptr_ring_swap_queue(rings[i], queues[i],
+						  size, destroy);
+		spin_unlock(&(rings[i])->producer_lock);
+		spin_unlock_bh(&(rings[i])->consumer_lock);
+	}
+
+	ptr_ring_free_queues(queues, nrings);
+}
+
+/*
  * Note: producer lock is nested within consumer lock, so if you
  * resize you must make sure all uses nest correctly.
  * In particular if you consume ring in BH context, you must
@@ -656,42 +723,14 @@ static inline int ptr_ring_resize_multiple_bh_noprof(struct ptr_ring **rings,
 						     void (*destroy)(void *))
 {
 	void ***queues;
-	int i;
 
-	queues = kmalloc_array_noprof(nrings, sizeof(*queues), gfp);
+	queues = ptr_ring_alloc_queues_noprof(nrings, size, gfp);
 	if (!queues)
-		goto noqueues;
+		return -ENOMEM;
 
-	for (i = 0; i < nrings; ++i) {
-		queues[i] = __ptr_ring_init_queue_alloc_noprof(size, gfp);
-		if (!queues[i])
-			goto nomem;
-	}
-
-	for (i = 0; i < nrings; ++i) {
-		spin_lock_bh(&(rings[i])->consumer_lock);
-		spin_lock(&(rings[i])->producer_lock);
-		queues[i] = __ptr_ring_swap_queue(rings[i], queues[i],
-						  size, destroy);
-		spin_unlock(&(rings[i])->producer_lock);
-		spin_unlock_bh(&(rings[i])->consumer_lock);
-	}
-
-	for (i = 0; i < nrings; ++i)
-		kvfree(queues[i]);
-
-	kfree(queues);
+	ptr_ring_swap_queues_bh(rings, queues, nrings, size, destroy);
 
 	return 0;
-
-nomem:
-	while (--i >= 0)
-		kvfree(queues[i]);
-
-	kfree(queues);
-
-noqueues:
-	return -ENOMEM;
 }
 #define ptr_ring_resize_multiple_bh(...) \
 		alloc_hooks(ptr_ring_resize_multiple_bh_noprof(__VA_ARGS__))
