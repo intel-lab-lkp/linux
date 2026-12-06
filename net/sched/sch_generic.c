@@ -804,9 +804,12 @@ EXPORT_SYMBOL(sch_default_prio2band);
 /*
  * Private data for a pfifo_fast scheduler containing:
  *	- rings for priority bands
+ *	- new rings for a tx_queue_len change, between prepare and commit
  */
 struct pfifo_fast_priv {
 	struct skb_array q[PFIFO_FAST_BANDS];
+	void ***pending;
+	unsigned int pending_len;
 };
 
 static inline struct skb_array *band2list(struct pfifo_fast_priv *priv,
@@ -983,12 +986,32 @@ static void pfifo_fast_destroy(struct Qdisc *sch)
 	}
 }
 
-static int pfifo_fast_change_tx_queue_len(struct Qdisc *sch,
-					  unsigned int new_len)
+static int pfifo_fast_prepare_tx_queue_len(struct Qdisc *sch,
+					   unsigned int new_len)
+{
+	struct pfifo_fast_priv *priv = qdisc_priv(sch);
+
+	/* A root qdisc is attached to every tx queue of the device. */
+	if (priv->pending)
+		return 0;
+
+	priv->pending = ptr_ring_alloc_queues(PFIFO_FAST_BANDS, new_len,
+					      GFP_KERNEL);
+	if (!priv->pending)
+		return -ENOMEM;
+
+	priv->pending_len = new_len;
+	return 0;
+}
+
+static void pfifo_fast_commit_tx_queue_len(struct Qdisc *sch)
 {
 	struct pfifo_fast_priv *priv = qdisc_priv(sch);
 	struct skb_array *bands[PFIFO_FAST_BANDS];
 	int prio;
+
+	if (!priv->pending)
+		return;
 
 	for (prio = 0; prio < PFIFO_FAST_BANDS; prio++) {
 		struct skb_array *q = band2list(priv, prio);
@@ -996,8 +1019,20 @@ static int pfifo_fast_change_tx_queue_len(struct Qdisc *sch,
 		bands[prio] = q;
 	}
 
-	return skb_array_resize_multiple_bh(bands, PFIFO_FAST_BANDS, new_len,
-					    GFP_KERNEL);
+	skb_array_swap_queues_bh(bands, priv->pending, PFIFO_FAST_BANDS,
+				 priv->pending_len);
+	priv->pending = NULL;
+}
+
+static void pfifo_fast_abort_tx_queue_len(struct Qdisc *sch)
+{
+	struct pfifo_fast_priv *priv = qdisc_priv(sch);
+
+	if (!priv->pending)
+		return;
+
+	ptr_ring_free_queues(priv->pending, PFIFO_FAST_BANDS);
+	priv->pending = NULL;
 }
 
 struct Qdisc_ops pfifo_fast_ops __read_mostly = {
@@ -1010,7 +1045,9 @@ struct Qdisc_ops pfifo_fast_ops __read_mostly = {
 	.destroy	=	pfifo_fast_destroy,
 	.reset		=	pfifo_fast_reset,
 	.dump		=	pfifo_fast_dump,
-	.change_tx_queue_len =  pfifo_fast_change_tx_queue_len,
+	.prepare_tx_queue_len =	pfifo_fast_prepare_tx_queue_len,
+	.commit_tx_queue_len =	pfifo_fast_commit_tx_queue_len,
+	.abort_tx_queue_len =	pfifo_fast_abort_tx_queue_len,
 	.owner		=	THIS_MODULE,
 	.static_flags	=	TCQ_F_NOLOCK | TCQ_F_CPUSTATS,
 };
@@ -1464,17 +1501,6 @@ void dev_deactivate(struct net_device *dev, bool reset_needed)
 }
 EXPORT_SYMBOL(dev_deactivate);
 
-static int qdisc_change_tx_queue_len(struct net_device *dev,
-				     struct netdev_queue *dev_queue)
-{
-	struct Qdisc *qdisc = rtnl_dereference(dev_queue->qdisc_sleeping);
-	const struct Qdisc_ops *ops = qdisc->ops;
-
-	if (ops->change_tx_queue_len)
-		return ops->change_tx_queue_len(qdisc, dev->tx_queue_len);
-	return 0;
-}
-
 void dev_qdisc_change_real_num_tx(struct net_device *dev,
 				  unsigned int new_real_tx)
 {
@@ -1508,25 +1534,68 @@ void mq_change_real_num_tx(struct Qdisc *sch, unsigned int new_real_tx)
 }
 EXPORT_SYMBOL(mq_change_real_num_tx);
 
-int dev_qdisc_change_tx_queue_len(struct net_device *dev)
+static void dev_qdisc_abort_tx_queue_len(struct net_device *dev)
+{
+	struct Qdisc *qdisc;
+	unsigned int i;
+
+	for (i = 0; i < dev->num_tx_queues; i++) {
+		qdisc = rtnl_dereference(dev->_tx[i].qdisc_sleeping);
+		if (qdisc->ops->abort_tx_queue_len)
+			qdisc->ops->abort_tx_queue_len(qdisc);
+	}
+}
+
+/* Allocate everything a tx_queue_len change needs, or nothing. */
+static int dev_qdisc_prepare_tx_queue_len(struct net_device *dev,
+					  unsigned int new_len)
+{
+	struct Qdisc *qdisc;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < dev->num_tx_queues; i++) {
+		qdisc = rtnl_dereference(dev->_tx[i].qdisc_sleeping);
+		if (!qdisc->ops->prepare_tx_queue_len)
+			continue;
+
+		ret = qdisc->ops->prepare_tx_queue_len(qdisc, new_len);
+		if (ret) {
+			dev_qdisc_abort_tx_queue_len(dev);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static void dev_qdisc_commit_tx_queue_len(struct net_device *dev)
 {
 	bool up = dev->flags & IFF_UP;
+	struct Qdisc *qdisc;
 	unsigned int i;
-	int ret = 0;
 
 	if (up)
 		dev_deactivate(dev, false);
 
 	for (i = 0; i < dev->num_tx_queues; i++) {
-		ret = qdisc_change_tx_queue_len(dev, &dev->_tx[i]);
-
-		/* TODO: revert changes on a partial failure */
-		if (ret)
-			break;
+		qdisc = rtnl_dereference(dev->_tx[i].qdisc_sleeping);
+		if (qdisc->ops->commit_tx_queue_len)
+			qdisc->ops->commit_tx_queue_len(qdisc);
 	}
 
 	if (up)
 		dev_activate(dev);
+}
+
+int dev_qdisc_change_tx_queue_len(struct net_device *dev)
+{
+	int ret;
+
+	ret = dev_qdisc_prepare_tx_queue_len(dev, dev->tx_queue_len);
+	if (!ret)
+		dev_qdisc_commit_tx_queue_len(dev);
+
 	return ret;
 }
 

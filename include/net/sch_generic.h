@@ -326,7 +326,10 @@ struct Qdisc_ops {
 					  struct nlattr *arg,
 					  struct netlink_ext_ack *extack);
 	void			(*attach)(struct Qdisc *sch);
-	int			(*change_tx_queue_len)(struct Qdisc *, unsigned int);
+	int			(*prepare_tx_queue_len)(struct Qdisc *sch,
+							unsigned int new_len);
+	void			(*commit_tx_queue_len)(struct Qdisc *sch);
+	void			(*abort_tx_queue_len)(struct Qdisc *sch);
 	void			(*change_real_num_tx)(struct Qdisc *sch,
 						      unsigned int new_real_tx);
 

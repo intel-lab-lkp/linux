@@ -199,18 +199,14 @@ static inline int skb_array_resize(struct skb_array *a, int size, gfp_t gfp)
 	return ptr_ring_resize(&a->ring, size, gfp, __skb_array_destroy_skb);
 }
 
-static inline int skb_array_resize_multiple_bh_noprof(struct skb_array **rings,
-						      int nrings,
-						      unsigned int size,
-						      gfp_t gfp)
+static inline void skb_array_swap_queues_bh(struct skb_array **rings,
+					    void ***queues, int nrings,
+					    unsigned int size)
 {
 	BUILD_BUG_ON(offsetof(struct skb_array, ring));
-	return ptr_ring_resize_multiple_bh_noprof((struct ptr_ring **)rings,
-					          nrings, size, gfp,
-					          __skb_array_destroy_skb);
+	ptr_ring_swap_queues_bh((struct ptr_ring **)rings, queues, nrings,
+				size, __skb_array_destroy_skb);
 }
-#define skb_array_resize_multiple_bh(...)	\
-		alloc_hooks(skb_array_resize_multiple_bh_noprof(__VA_ARGS__))
 
 static inline void skb_array_cleanup(struct skb_array *a)
 {
