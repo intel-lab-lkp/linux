@@ -88,6 +88,8 @@ struct guest_walker {
 	bool pte_writable[PT_MAX_FULL_LEVELS];
 	unsigned int pt_access[PT_MAX_FULL_LEVELS];
 	unsigned int pte_access;
+	/* ACC_EPT_SSS_MASK if the leaf grants supervisor shadow-stack accesses. */
+	unsigned int sss_access;
 	gfn_t gfn;
 	struct x86_exception fault;
 };
@@ -122,6 +124,58 @@ static inline void FNAME(protect_clean_gpte)(struct kvm_pagewalk *w, unsigned *a
 	mask |= (gpte >> (PT_GUEST_DIRTY_SHIFT - PT_WRITABLE_SHIFT)) &
 		PT_WRITABLE_MASK;
 	*access &= mask;
+}
+
+/*
+ * Supervisor shadow-stack accesses through nested EPT with EPTP bit 7 set are
+ * governed by bit 60 of the leaf instead of its write bit: the access is
+ * allowed if the leaf sets bit 60, every entry is readable and every non-leaf
+ * entry is writable (SDM Vol. 3C 31.3.3.2).  User shadow-stack accesses keep
+ * the normal rules.  For EPT, PFERR_USER_MASK reports a user-mode linear
+ * address (advanced VM-exit information).  The CPU also reports the guest
+ * paging-structure accesses of a shadow-stack access as shadow-stack
+ * accesses; those are ordinary reads and writes of the paging structure.
+ */
+static inline bool FNAME(is_sss_access)(struct kvm_pagewalk *w, u64 access)
+{
+#if PTTYPE == PTTYPE_EPT
+	return is_ept_sss(w) && (access & PFERR_SS_MASK) &&
+	       !(access & (PFERR_USER_MASK | PFERR_GUEST_PAGE_MASK));
+#else
+	return false;
+#endif
+}
+
+/*
+ * Return ACC_EPT_SSS_MASK if @gpte grants supervisor shadow-stack accesses.
+ * @ept_sss says whether the EPTP that the walk or shadow page belongs to sets
+ * bit 7; shadow pages of cached roots may differ from the active EPTP.
+ * @pt_access holds the ACC_* permissions of the non-leaf entries above it.
+ * Bit 60 also allows shadow-stack writes, so it is withheld from leaves whose
+ * Dirty flag is clear unless @dirty: the first shadow-stack access then
+ * faults and the walker sets the Dirty flag, as for writes.
+ */
+static inline unsigned int FNAME(gpte_sss_access)(struct kvm_pagewalk *w,
+						  bool ept_sss,
+						  unsigned int pt_access,
+						  pt_element_t gpte, bool dirty)
+{
+#if PTTYPE == PTTYPE_EPT
+	if (!ept_sss || !(gpte & VMX_EPT_SSS_MASK) ||
+	    !(gpte & VMX_EPT_READABLE_MASK))
+		return 0;
+
+	if ((pt_access & (ACC_READ_MASK | ACC_WRITE_MASK)) !=
+	    (ACC_READ_MASK | ACC_WRITE_MASK))
+		return 0;
+
+	if (!dirty && PT_HAVE_ACCESSED_DIRTY(w) && !(gpte & PT_GUEST_DIRTY_MASK))
+		return 0;
+
+	return ACC_EPT_SSS_MASK;
+#else
+	return 0;
+#endif
 }
 
 static inline int FNAME(is_present_gpte)(struct kvm_pagewalk *w,
@@ -330,6 +384,12 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
 	const int write_fault = access & PFERR_WRITE_MASK;
 	const int fetch_fault = access & PFERR_FETCH_MASK;
 	/*
+	 * Supervisor shadow-stack accesses under EPTP bit 7 can write the page,
+	 * so they set the Dirty flag even when they only read the shadow stack.
+	 */
+	const bool sss_fault = FNAME(is_sss_access)(w, access);
+	const bool dirty_fault = write_fault || sss_fault;
+	/*
 	 * Note! Track the error_code that's common to legacy shadow paging
 	 * and NPT shadow paging as a u16 to guard against unintentionally
 	 * setting any of bits 63:16.  Architecturally, the #PF error code is
@@ -452,7 +512,13 @@ retry_walk:
 
 	/* Convert to ACC_*_MASK flags for struct guest_walker.  */
 	walker->pte_access = FNAME(gpte_access)(pte_access ^ walk_nx_mask);
-	errcode = permission_fault(vcpu, w, walker->pte_access, pte_pkey, access);
+	walker->sss_access = FNAME(gpte_sss_access)(w, is_ept_sss(w),
+						    walker->pt_access[walker->level - 1],
+						    pte, true);
+	if (sss_fault)
+		errcode = walker->sss_access ? 0 : PFERR_PRESENT_MASK;
+	else
+		errcode = permission_fault(vcpu, w, walker->pte_access, pte_pkey, access);
 	if (unlikely(errcode))
 		goto error;
 
@@ -472,9 +538,12 @@ retry_walk:
 
 	walker->gfn = real_gpa >> PAGE_SHIFT;
 
-	if (!write_fault)
+	if (!dirty_fault) {
 		FNAME(protect_clean_gpte)(w, &walker->pte_access, pte);
-	else
+		walker->sss_access = FNAME(gpte_sss_access)(w, is_ept_sss(w),
+							    walker->pt_access[walker->level - 1],
+							    pte, false);
+	} else {
 		/*
 		 * On a write fault, fold the dirty bit into accessed_dirty.
 		 * For modes without A/D bits support accessed_dirty will be
@@ -482,10 +551,11 @@ retry_walk:
 		 */
 		accessed_dirty &= pte >>
 			(PT_GUEST_DIRTY_SHIFT - PT_GUEST_ACCESSED_SHIFT);
+	}
 
 	if (unlikely(!accessed_dirty)) {
 		ret = FNAME(update_accessed_dirty_bits)(vcpu, w, walker,
-							addr, write_fault);
+							addr, dirty_fault);
 		if (unlikely(ret < 0))
 			goto error;
 		else if (ret) {
@@ -556,6 +626,14 @@ error:
 		if (is_cr4_smep(w))
 			walker->fault.exit_qualification |=
 				EPT_VIOLATION_USER_EXEC_TO_PROT(pte_access);
+		if (access & PFERR_SS_MASK)
+			walker->fault.exit_qualification |= EPT_VIOLATION_SHADOW_STACK;
+		/*
+		 * Bit 14 mirrors bit 60 of the leaf; it is undefined if the walk
+		 * stopped earlier, so report the last entry read either way.
+		 */
+		if (is_ept_sss(w) && (pte & VMX_EPT_SSS_MASK))
+			walker->fault.exit_qualification |= EPT_VIOLATION_SSS_PAGE;
 	}
 #endif
 	walker->fault.address = addr;
@@ -591,6 +669,8 @@ FNAME(prefetch_gpte)(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
 	gfn = gpte_to_gfn(gpte);
 	pte_access = sp->role.access & FNAME(gpte_access)(gpte);
 	FNAME(protect_clean_gpte)(vcpu->arch.mmu->w, &pte_access, gpte);
+	pte_access |= FNAME(gpte_sss_access)(vcpu->arch.mmu->w, sp->role.ept_sss,
+					     sp->role.access, gpte, false);
 
 	return kvm_mmu_prefetch_sptes(vcpu, gfn, spte, 1, pte_access);
 }
@@ -671,7 +751,8 @@ static int FNAME(fetch)(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault,
 	gfn_t base_gfn = fault->gfn;
 
 	WARN_ON_ONCE(gw->gfn != base_gfn);
-	direct_access = gw->pte_access;
+	/* The supervisor shadow-stack grant must be part of the direct SP role. */
+	direct_access = gw->pte_access | gw->sss_access;
 
 	top_level = vcpu->arch.mmu->w->cpu_role.base.level;
 	if (top_level == PT32E_ROOT_LEVEL)
@@ -789,7 +870,8 @@ static int FNAME(fetch)(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault,
 	if (KVM_BUG_ON(it.level != fault->goal_level, vcpu->kvm))
 		return -EIO;
 
-	ret = mmu_set_spte(vcpu, fault->slot, it.sptep, gw->pte_access,
+	ret = mmu_set_spte(vcpu, fault->slot, it.sptep,
+			   gw->pte_access | gw->sss_access,
 			   base_gfn, fault->pfn, fault);
 	if (ret == RET_PF_SPURIOUS)
 		return ret;
@@ -973,6 +1055,8 @@ static int FNAME(sync_spte)(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp, int 
 	pte_access = sp->role.access;
 	pte_access &= FNAME(gpte_access)(gpte);
 	FNAME(protect_clean_gpte)(vcpu->arch.mmu->w, &pte_access, gpte);
+	pte_access |= FNAME(gpte_sss_access)(vcpu->arch.mmu->w, sp->role.ept_sss,
+					     sp->role.access, gpte, false);
 
 	if (sync_mmio_spte(vcpu, &sp->spt[i], gfn, pte_access))
 		return 0;

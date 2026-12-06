@@ -246,6 +246,25 @@ static inline bool has_pferr_fetch(struct kvm_pagewalk *w)
 	return w->cpu_role.ext.has_pferr_fetch;
 }
 
+static inline bool is_ept_sss(struct kvm_pagewalk *w)
+{
+	return w->cpu_role.base.ept_sss;
+}
+
+/*
+ * With supervisor shadow-stack control (nested EPT with EPTP bit 7), bit 60
+ * lets supervisor shadow-stack accesses write the page even if they only read
+ * it (e.g. RET), and KVM grants bit 60 only for writable host pages.  Fault
+ * such accesses in like writes, so that a read-only host page (zero page,
+ * KSM, CoW) is broken instead of faulting forever.  The error code itself is
+ * not changed, as it describes the access to L1.
+ */
+static bool is_sss_access_write(struct kvm_vcpu *vcpu, u64 err)
+{
+	return is_ept_sss(vcpu->arch.mmu->w) && (err & PFERR_SS_MASK) &&
+	       !(err & (PFERR_USER_MASK | PFERR_GUEST_PAGE_MASK));
+}
+
 static inline bool is_cr0_pg(struct kvm_pagewalk *w)
 {
         return w->cpu_role.base.level > 0;
@@ -664,6 +683,15 @@ static gfn_t kvm_mmu_page_get_gfn(struct kvm_mmu_page *sp, int index)
 }
 
 /*
+ * The guest access permissions of a direct SP: role.access, plus the
+ * supervisor shadow-stack grant of nested EPT, which role.access cannot hold.
+ */
+static unsigned int kvm_mmu_role_access(union kvm_mmu_page_role role)
+{
+	return role.access | (role.sss_access ? ACC_EPT_SSS_MASK : 0);
+}
+
+/*
  * For leaf SPTEs, fetch the *guest* access permissions being shadowed. Note
  * that the SPTE itself may have a more constrained access permissions that
  * what the guest enforces. For example, a guest may create an executable
@@ -684,9 +712,9 @@ static u32 kvm_mmu_page_get_access(struct kvm_mmu_page *sp, int index)
 	 * permissions being shadowed are the access permissions of the huge
 	 * page.
 	 *
-	 * In both cases, sp->role.access contains the correct access bits.
+	 * In both cases, kvm_mmu_role_access() returns the correct access bits.
 	 */
-	return sp->role.access;
+	return kvm_mmu_role_access(sp->role);
 }
 
 static void kvm_mmu_page_set_translation(struct kvm_mmu_page *sp, int index,
@@ -2511,7 +2539,8 @@ static union kvm_mmu_page_role kvm_mmu_child_role(u64 *sptep, bool direct,
 
 	role = parent_sp->role;
 	role.level--;
-	role.access = access;
+	role.access = access & ACC_ALL;
+	role.sss_access = direct && (access & ACC_EPT_SSS_MASK);
 	role.direct = direct;
 	role.passthrough = 0;
 
@@ -2716,7 +2745,7 @@ static void validate_direct_spte(struct kvm_vcpu *vcpu, u64 *sptep,
 		 * a new sp with the correct access.
 		 */
 		child = spte_to_child_sp(*sptep);
-		if (child->role.access == direct_access)
+		if (kvm_mmu_role_access(child->role) == direct_access)
 			return;
 
 		drop_parent_pte(vcpu->kvm, child, sptep);
@@ -3283,7 +3312,7 @@ static bool direct_pte_prefetch_many(struct kvm_vcpu *vcpu,
 				     u64 *start, u64 *end)
 {
 	gfn_t gfn = kvm_mmu_page_get_gfn(sp, spte_index(start));
-	unsigned int access = sp->role.access;
+	unsigned int access = kvm_mmu_role_access(sp->role);
 
 	return kvm_mmu_prefetch_sptes(vcpu, gfn, start, end - start, access);
 }
@@ -5059,7 +5088,7 @@ static int kvm_mmu_do_page_fault(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
 		.addr = cr2_or_gpa,
 		.error_code = err,
 		.exec = err & PFERR_FETCH_MASK,
-		.write = err & PFERR_WRITE_MASK,
+		.write = (err & PFERR_WRITE_MASK) || is_sss_access_write(vcpu, err),
 		.present = err & PFERR_PRESENT_MASK,
 		.rsvd = err & PFERR_RSVD_MASK,
 		.user = err & PFERR_USER_MASK,
@@ -6214,7 +6243,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
 
 static union kvm_cpu_role
 kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
-				   bool execonly, u8 level, bool mbec)
+				   bool execonly, u8 level, bool mbec, bool sss)
 {
 	union kvm_cpu_role role = {0};
 
@@ -6225,6 +6254,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
 	WARN_ON_ONCE(is_smm(vcpu));
 	role.base.level = level;
 	role.base.cr4_smep = mbec;
+	role.base.ept_sss = sss;
 	role.base.has_4_byte_gpte = false;
 	role.base.direct = false;
 	role.base.ad_disabled = !accessed_dirty;
@@ -6240,13 +6270,13 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
 
 void kvm_init_shadow_ept_mmu(struct kvm_vcpu *vcpu, bool execonly,
 			     int huge_page_level, bool accessed_dirty,
-			     bool mbec, gpa_t new_eptp)
+			     bool mbec, bool sss, gpa_t new_eptp)
 {
 	struct kvm_mmu *context = &vcpu->arch.guest_mmu;
 	u8 level = vmx_eptp_page_walk_level(new_eptp);
 	union kvm_cpu_role new_mode =
 		kvm_calc_shadow_ept_root_page_role(vcpu, accessed_dirty,
-						   execonly, level, mbec);
+						   execonly, level, mbec, sss);
 
 	struct kvm_pagewalk *ngpa_walk = &vcpu->arch.ngpa_walk;
 

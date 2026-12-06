@@ -3361,6 +3361,10 @@ static u64 construct_eptp(hpa_t root_hpa)
 	if (enable_ept_ad_bits && !root->role.ad_disabled)
 		eptp |= VMX_EPTP_AD_ENABLE_BIT;
 
+	/* Only nested EPT roots for an L1 EPTP with bit 7 set. */
+	if (root->role.ept_sss)
+		eptp |= VMX_EPTP_SSS_BIT;
+
 	return eptp;
 }
 

@@ -319,26 +319,27 @@ extern struct kvm_host_values kvm_host;
  * the number of unique SPs that can theoretically be created is 2^n, where n
  * is the number of bits that are used to compute the role.
  *
- * But, even though there are 21 bits in the mask below, not all combinations
+ * But, even though there are 23 bits in the mask below, not all combinations
  * of modes and flags are possible:
  *
  *   - invalid shadow pages are not accounted, mirror pages are not shadowed,
- *     so the bits are effectively 19.
+ *     so the bits are effectively 21.
  *
  *   - quadrant will only be used if has_4_byte_gpte=1 (non-PAE paging);
- *     execonly and ad_disabled are only used for nested EPT which has
- *     has_4_byte_gpte=0.  Therefore, 2 bits are always unused.
+ *     ad_disabled, ept_sss and sss_access are only used for nested EPT which
+ *     has has_4_byte_gpte=0.  Therefore, 2 bits are always unused.
  *
  *   - the 4 bits of level are effectively limited to the values 2/3/4/5,
  *     as 4k SPs are not tracked (allowed to go unsync).  In addition non-PAE
  *     paging has exactly one upper level, making level completely redundant
  *     when has_4_byte_gpte=1.
  *
- *   - on top of this, smap_andnot_wp is only set if cr0_wp=0,
- *     therefore these two bits only give rise to 3 possibilities.
+ *   - on top of this, smap_andnot_wp is only set if cr0_wp=0, and sss_access
+ *     is only set if direct=1 and ept_sss=1, so these bits give rise to fewer
+ *     combinations than their number suggests.
  *
  * Therefore, the maximum number of possible upper-level shadow pages for a
- * single gfn is a bit less than 2^14.
+ * single gfn is a bit less than 2^17.
  */
 union kvm_mmu_page_role {
 	u32 word;
@@ -366,7 +367,24 @@ union kvm_mmu_page_role {
 		 */
 		unsigned cr4_smep:1;
 
-		unsigned:3;
+		/*
+		 * Nested EPT with supervisor shadow-stack control (EPTP bit 7).
+		 * EPT bit 60 of a leaf SPTE grants supervisor shadow-stack
+		 * accesses only if the EPTP sets bit 7, so SPTEs built for one
+		 * setting are not valid for the other.
+		 */
+		unsigned ept_sss:1;
+
+		/*
+		 * Direct SPs of nested EPT with EPTP bit 7 only: the guest huge
+		 * page that the SP shadows grants supervisor shadow-stack
+		 * accesses (EPT bit 60).  role.access cannot hold that grant, so
+		 * without this bit SPs for leaves with and without bit 60 would
+		 * be shared.
+		 */
+		unsigned sss_access:1;
+
+		unsigned:1;
 
 		/*
 		 * This is left at the top of the word so that
