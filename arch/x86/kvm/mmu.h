@@ -277,9 +277,10 @@ static inline u8 permission_fault(struct kvm_vcpu *vcpu, struct kvm_pagewalk *w,
 {
 	/*
 	 * Of the error codes that do not contribute to the index in
-	 * fmt->permissions, PK and SS are not supported by shadow paging
-	 * and also not provided to EPT violations, but SS *is* included
-	 * in the NPT exit code.  RSVD faults are handled elsewhere.
+	 * fmt->permissions, PK and SS are not supported by shadow paging.
+	 * SS is included in the NPT exit code and in EPT violations, where
+	 * only the nested EPT walker uses it for supervisor shadow-stack
+	 * control.  RSVD faults are handled elsewhere.
 	 */
 	unsigned int pfec = access & ~PFERR_SS_MASK;
 	if (WARN_ON_ONCE(pfec & ~(PFERR_PRESENT_MASK | PFERR_WRITE_MASK |
