@@ -1868,7 +1868,7 @@ static int a6xx_gmu_rpmh_dep_votes_init(struct device *dev, u32 *votes,
 			return index;
 
 		/* Construct the vote */
-		votes[i] = (0x3fff << 14) | (index << 8) | (0xff);
+		votes[i] = GENMASK(31, 14) | (index << 8) | 0xff;
 
 		if (!gbx)
 			continue;
