@@ -421,8 +421,18 @@ static int input_mt_set_matrix(struct input_mt *mt,
 	return w - mt->red;
 }
 
+static int input_mt_dist2(const struct input_mt_slot *s,
+			  const struct input_mt_pos *p)
+{
+	int dx = input_mt_get_value(s, ABS_MT_POSITION_X) - p->x;
+	int dy = input_mt_get_value(s, ABS_MT_POSITION_Y) - p->y;
+
+	return dx * dx + dy * dy;
+}
+
 static void input_mt_set_slots(struct input_mt *mt,
-			       int *slots, int num_pos)
+			       int *slots, const struct input_mt_pos *pos,
+			       int num_pos)
 {
 	struct input_mt_slot *s;
 	int *w = mt->red, j;
@@ -435,10 +445,19 @@ static void input_mt_set_slots(struct input_mt *mt,
 			continue;
 
 		for (j = 0; j != num_pos; j++) {
-			if (w[j] < 0) {
-				slots[j] = s - mt->slots;
-				break;
-			}
+			if (w[j] >= 0)
+				continue;
+			/*
+			 * The reduction can leave more than one active slot
+			 * matching the same position. Give the position to the
+			 * nearest of them; the others are released.
+			 */
+			if (slots[j] >= 0 &&
+			    input_mt_dist2(&mt->slots[slots[j]], &pos[j]) <=
+			    input_mt_dist2(s, &pos[j]))
+				continue;
+			slots[j] = s - mt->slots;
+			break;
 		}
 
 		w += num_pos;
@@ -492,7 +511,7 @@ int input_mt_assign_slots(struct input_dev *dev, int *slots,
 
 	nrc = input_mt_set_matrix(mt, pos, num_pos, mu);
 	find_reduced_matrix(mt->red, num_pos, nrc / num_pos, nrc, mu);
-	input_mt_set_slots(mt, slots, num_pos);
+	input_mt_set_slots(mt, slots, pos, num_pos);
 
 	return 0;
 }
