@@ -3178,12 +3178,15 @@ static void qla4xxx_session_destroy(struct iscsi_cls_session *cls_sess)
 	} while ((time_after(wtime, jiffies)));
 
 destroy_session:
-	qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
-	if (test_and_clear_bit(DDB_CONN_CLOSE_FAILURE, &ddb_entry->flags))
-		clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
-	spin_lock_irqsave(&ha->hardware_lock, flags);
-	qla4xxx_free_ddb(ha, ddb_entry);
-	spin_unlock_irqrestore(&ha->hardware_lock, flags);
+	if (ddb_entry->fw_ddb_index < MAX_DDB_ENTRIES) {
+		qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
+		if (test_and_clear_bit(DDB_CONN_CLOSE_FAILURE,
+				       &ddb_entry->flags))
+			clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
+		spin_lock_irqsave(&ha->hardware_lock, flags);
+		qla4xxx_free_ddb(ha, ddb_entry);
+		spin_unlock_irqrestore(&ha->hardware_lock, flags);
+	}
 
 	iscsi_session_teardown(cls_sess);
 
@@ -7708,7 +7711,8 @@ ddb_logout_init:
 	} while ((time_after(wtime, jiffies)));
 
 ddb_logout_clr_sess:
-	qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
+	if (ddb_entry->fw_ddb_index < MAX_DDB_ENTRIES)
+		qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
 	/*
 	 * we have decremented the reference count of the driver
 	 * when we setup the session to have the driver unload
@@ -7719,8 +7723,10 @@ ddb_logout_clr_sess:
 	iscsi_destroy_endpoint(ddb_entry->conn->ep);
 
 	spin_lock_irqsave(&ha->hardware_lock, flags);
-	qla4xxx_free_ddb(ha, ddb_entry);
-	clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
+	if (ddb_entry->fw_ddb_index < MAX_DDB_ENTRIES) {
+		qla4xxx_free_ddb(ha, ddb_entry);
+		clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
+	}
 	spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
 	iscsi_session_teardown(ddb_entry->sess);
