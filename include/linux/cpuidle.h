@@ -47,7 +47,7 @@ struct cpuidle_state_usage {
 };
 
 struct cpuidle_state {
-	char		name[CPUIDLE_NAME_LEN];
+	char		name[CPUIDLE_NAME_LEN + 1];
 	char		desc[CPUIDLE_DESC_LEN];
 
 	s64		exit_latency_ns;
