@@ -907,12 +907,25 @@ static void hix5hd2_net_timeout(struct net_device *dev, unsigned int txqueue)
 	schedule_work(&priv->tx_timeout_task);
 }
 
+static netdev_features_t
+hix5hd2_net_features_check(struct sk_buff *skb, struct net_device *dev,
+			   netdev_features_t features)
+{
+#if (MAX_SKB_FRAGS > SG_MAX_SKB_FRAGS)
+	if (skb_shinfo(skb)->nr_frags > SG_MAX_SKB_FRAGS)
+		features &= ~NETIF_F_SG;
+#endif
+
+	return features;
+}
+
 static const struct net_device_ops hix5hd2_netdev_ops = {
 	.ndo_open		= hix5hd2_net_open,
 	.ndo_stop		= hix5hd2_net_close,
 	.ndo_start_xmit		= hix5hd2_net_xmit,
 	.ndo_tx_timeout		= hix5hd2_net_timeout,
 	.ndo_set_mac_address	= hix5hd2_net_set_mac_address,
+	.ndo_features_check	= hix5hd2_net_features_check,
 };
 
 static const struct ethtool_ops hix5hd2_ethtools_ops = {
