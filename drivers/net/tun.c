@@ -2544,6 +2544,40 @@ nla_put_failure:
 	return -EMSGSIZE;
 }
 
+static int tun_queue_resize(struct net_device *dev, unsigned int new_len)
+{
+	struct tun_struct *tun = netdev_priv(dev);
+	struct tun_file *tfile;
+	struct ptr_ring **rings;
+	int n = tun->numqueues + tun->numdisabled;
+	int ret, i;
+
+	rings = kmalloc_objs(*rings, n);
+	if (!rings)
+		return -ENOMEM;
+
+	for (i = 0; i < tun->numqueues; i++) {
+		tfile = rtnl_dereference(tun->tfiles[i]);
+		rings[i] = &tfile->tx_ring;
+	}
+	list_for_each_entry(tfile, &tun->disabled, next)
+		rings[i++] = &tfile->tx_ring;
+
+	ret = ptr_ring_resize_multiple_bh(rings, n,
+					  new_len, GFP_KERNEL,
+					  tun_ptr_free);
+
+	if (!ret) {
+		for (i = 0; i < tun->numqueues; i++) {
+			tfile = rtnl_dereference(tun->tfiles[i]);
+			tun_force_wake_queue(tun, tfile);
+		}
+	}
+
+	kfree(rings);
+	return ret;
+}
+
 static struct rtnl_link_ops tun_link_ops __read_mostly = {
 	.kind		= DRV_NAME,
 	.priv_size	= sizeof(struct tun_struct),
@@ -2551,6 +2585,7 @@ static struct rtnl_link_ops tun_link_ops __read_mostly = {
 	.validate	= tun_validate,
 	.get_size       = tun_get_size,
 	.fill_info      = tun_fill_info,
+	.change_tx_queue_len = tun_queue_resize,
 };
 
 static void tun_sock_write_space(struct sock *sk)
@@ -3844,40 +3879,6 @@ static const struct ethtool_ops tun_ethtool_ops = {
 	.set_link_ksettings = tun_set_link_ksettings,
 };
 
-static int tun_queue_resize(struct tun_struct *tun)
-{
-	struct net_device *dev = tun->dev;
-	struct tun_file *tfile;
-	struct ptr_ring **rings;
-	int n = tun->numqueues + tun->numdisabled;
-	int ret, i;
-
-	rings = kmalloc_objs(*rings, n);
-	if (!rings)
-		return -ENOMEM;
-
-	for (i = 0; i < tun->numqueues; i++) {
-		tfile = rtnl_dereference(tun->tfiles[i]);
-		rings[i] = &tfile->tx_ring;
-	}
-	list_for_each_entry(tfile, &tun->disabled, next)
-		rings[i++] = &tfile->tx_ring;
-
-	ret = ptr_ring_resize_multiple_bh(rings, n,
-					  dev->tx_queue_len, GFP_KERNEL,
-					  tun_ptr_free);
-
-	if (!ret) {
-		for (i = 0; i < tun->numqueues; i++) {
-			tfile = rtnl_dereference(tun->tfiles[i]);
-			tun_force_wake_queue(tun, tfile);
-		}
-	}
-
-	kfree(rings);
-	return ret;
-}
-
 static int tun_device_event(struct notifier_block *unused,
 			    unsigned long event, void *ptr)
 {
@@ -3889,10 +3890,6 @@ static int tun_device_event(struct notifier_block *unused,
 		return NOTIFY_DONE;
 
 	switch (event) {
-	case NETDEV_CHANGE_TX_QUEUE_LEN:
-		if (tun_queue_resize(tun))
-			return NOTIFY_BAD;
-		break;
 	case NETDEV_UP:
 		for (i = 0; i < tun->numqueues; i++) {
 			struct tun_file *tfile;

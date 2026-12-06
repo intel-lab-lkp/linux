@@ -1227,9 +1227,8 @@ struct ptr_ring *tap_get_ptr_ring(struct file *file)
 }
 EXPORT_SYMBOL_GPL(tap_get_ptr_ring);
 
-int tap_queue_resize(struct tap_dev *tap)
+int tap_queue_resize(struct tap_dev *tap, unsigned int new_len)
 {
-	struct net_device *dev = tap->dev;
 	struct tap_queue *q;
 	struct ptr_ring **rings;
 	int ret = -ENOMEM;
@@ -1245,10 +1244,10 @@ int tap_queue_resize(struct tap_dev *tap)
 		rings[i++] = &q->ring;
 
 	ret = ptr_ring_resize_multiple_bh(rings, n,
-					  dev->tx_queue_len, GFP_KERNEL,
+					  new_len, GFP_KERNEL,
 					  __skb_array_destroy_skb);
 	if (!ret)
-		tap->ring_size = dev->tx_queue_len;
+		tap->ring_size = new_len;
 
 	kfree(rings);
 unlock:

@@ -146,11 +146,20 @@ static void ipvtap_setup(struct net_device *dev)
 	mutex_init(&vlantap->tap.lock);
 }
 
+static int ipvtap_change_tx_queue_len(struct net_device *dev,
+				      unsigned int new_len)
+{
+	struct ipvtap_dev *vlantap = netdev_priv(dev);
+
+	return tap_queue_resize(&vlantap->tap, new_len);
+}
+
 static struct rtnl_link_ops ipvtap_link_ops __read_mostly = {
 	.kind		= "ipvtap",
 	.setup		= ipvtap_setup,
 	.newlink	= ipvtap_newlink,
 	.dellink	= ipvtap_dellink,
+	.change_tx_queue_len = ipvtap_change_tx_queue_len,
 	.priv_size	= sizeof(struct ipvtap_dev),
 };
 
@@ -205,10 +214,6 @@ static int ipvtap_device_event(struct notifier_block *unused,
 		devt = MKDEV(MAJOR(ipvtap_major), vlantap->tap.minor);
 		device_destroy(&ipvtap_class, devt);
 		tap_free_minor(ipvtap_major, &vlantap->tap);
-		break;
-	case NETDEV_CHANGE_TX_QUEUE_LEN:
-		if (tap_queue_resize(&vlantap->tap))
-			return NOTIFY_BAD;
 		break;
 	}
 

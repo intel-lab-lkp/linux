@@ -10261,6 +10261,7 @@ EXPORT_SYMBOL(netif_set_mtu);
 
 int netif_change_tx_queue_len(struct net_device *dev, unsigned long new_len)
 {
+	const struct rtnl_link_ops *ops = dev->rtnl_link_ops;
 	unsigned int orig_len = dev->tx_queue_len;
 	int res;
 
@@ -10269,6 +10270,11 @@ int netif_change_tx_queue_len(struct net_device *dev, unsigned long new_len)
 
 	if (new_len != orig_len) {
 		WRITE_ONCE(dev->tx_queue_len, new_len);
+		if (ops && ops->change_tx_queue_len) {
+			res = ops->change_tx_queue_len(dev, new_len);
+			if (res)
+				goto err_rollback;
+		}
 		res = call_netdevice_notifiers(NETDEV_CHANGE_TX_QUEUE_LEN, dev);
 		res = notifier_to_errno(res);
 		if (res)

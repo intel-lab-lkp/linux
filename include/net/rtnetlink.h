@@ -132,6 +132,9 @@ static inline struct net *rtnl_newlink_peer_net(struct rtnl_newlink_params *p)
  *			    to create when creating a new device.
  *	@get_num_rx_queues: Function to determine number of receive queues
  *			    to create when creating a new device.
+ *	@change_tx_queue_len: Function to resize device rings to @new_len
+ *			      when dev->tx_queue_len changes. Called under
+ *			      RTNL, may sleep. Must change all of them or none.
  *	@get_link_net: Function to get the i/o netns of the device
  *	@get_linkxstats_size: Function to calculate the required room for
  *			      dumping device-specific extended link stats
@@ -178,6 +181,8 @@ struct rtnl_link_ops {
 					       const struct net_device *dev);
 	unsigned int		(*get_num_tx_queues)(void);
 	unsigned int		(*get_num_rx_queues)(void);
+	int			(*change_tx_queue_len)(struct net_device *dev,
+						       unsigned int new_len);
 
 	unsigned int		slave_maxtype;
 	const struct nla_policy	*slave_policy;

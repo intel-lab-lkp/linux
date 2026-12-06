@@ -48,7 +48,7 @@ struct tap_dev {
 	int			numqueues;
 	/* Size of the ptr_ring of all queues, as last set by
 	 * tap_queue_resize(). Can differ from dev->tx_queue_len
-	 * if a change of the latter failed after our notifier ran.
+	 * if a change of the latter failed after tap_queue_resize() ran.
 	 */
 	unsigned int		ring_size;
 	netdev_features_t	tap_features;
@@ -89,7 +89,7 @@ rx_handler_result_t tap_handle_frame(struct sk_buff **pskb);
 void tap_del_queues(struct tap_dev *tap);
 int tap_get_minor(dev_t major, struct tap_dev *tap);
 void tap_free_minor(dev_t major, struct tap_dev *tap);
-int tap_queue_resize(struct tap_dev *tap);
+int tap_queue_resize(struct tap_dev *tap, unsigned int new_len);
 int tap_create_cdev(struct cdev *tap_cdev, dev_t *tap_major,
 		    const char *device_name, struct module *module);
 void tap_destroy_cdev(dev_t major, struct cdev *tap_cdev);

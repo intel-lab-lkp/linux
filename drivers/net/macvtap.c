@@ -147,12 +147,21 @@ static struct net *macvtap_link_net(const struct net_device *dev)
 	return dev_net(macvlan_dev_real_dev(dev));
 }
 
+static int macvtap_change_tx_queue_len(struct net_device *dev,
+				       unsigned int new_len)
+{
+	struct macvtap_dev *vlantap = netdev_priv(dev);
+
+	return tap_queue_resize(&vlantap->tap, new_len);
+}
+
 static struct rtnl_link_ops macvtap_link_ops __read_mostly = {
 	.kind		= "macvtap",
 	.setup		= macvtap_setup,
 	.newlink	= macvtap_newlink,
 	.dellink	= macvtap_dellink,
 	.get_link_net	= macvtap_link_net,
+	.change_tx_queue_len = macvtap_change_tx_queue_len,
 	.priv_size      = sizeof(struct macvtap_dev),
 };
 
@@ -207,10 +216,6 @@ static int macvtap_device_event(struct notifier_block *unused,
 		devt = MKDEV(MAJOR(macvtap_major), vlantap->tap.minor);
 		device_destroy(&macvtap_class, devt);
 		tap_free_minor(macvtap_major, &vlantap->tap);
-		break;
-	case NETDEV_CHANGE_TX_QUEUE_LEN:
-		if (tap_queue_resize(&vlantap->tap))
-			return NOTIFY_BAD;
 		break;
 	}
 
