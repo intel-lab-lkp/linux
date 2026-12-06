@@ -86,6 +86,36 @@ static unsigned char mincore_swap(swp_entry_t entry, bool shmem)
 }
 
 /*
+ * A large shmem swap entry holds the swap slot of its first index. If the
+ * entry at @index is still @radswap, return the slot of @index in it;
+ * otherwise return the slot @radswap holds.
+ */
+static swp_entry_t mincore_shmem_entry(struct address_space *mapping,
+				       pgoff_t index, void *radswap)
+{
+	swp_entry_t entry = radix_to_swp_entry(radswap);
+	XA_STATE(xas, &mapping->i_pages, index);
+	int order = 0;
+	void *cur;
+
+	if (!softleaf_is_swap(entry))
+		return entry;
+
+	rcu_read_lock();
+	do {
+		cur = xas_load(&xas);
+		if (cur == radswap)
+			order = xas_get_order(&xas);
+	} while (xas_retry(&xas, cur));
+	rcu_read_unlock();
+
+	if (order)
+		entry = swp_entry(swp_type(entry), swp_offset(entry) +
+				  index - round_down(index, 1 << order));
+	return entry;
+}
+
+/*
  * Later we can get more picky about what "in core" means precisely.
  * For now, simply check to see if the page is in the page cache,
  * and is up to date; i.e. that no page-in operation would be required
@@ -109,7 +139,8 @@ static unsigned char mincore_page(struct address_space *mapping, pgoff_t index)
 	if (xa_is_value(folio)) {
 		if (!shmem_mapping(mapping))
 			return 0;
-		return mincore_swap(radix_to_swp_entry(folio), true);
+		return mincore_swap(mincore_shmem_entry(mapping, index, folio),
+				    true);
 	}
 	present = folio_test_uptodate(folio);
 	folio_put(folio);
