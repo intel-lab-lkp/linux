@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/err.h>
 #include <linux/iommu.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -26,6 +27,8 @@
 static struct platform_device *drm_dev;
 static struct rocket_device *rdev;
 static void *rdev_group;
+/* Serialises core probe, removal and open */
+static DEFINE_MUTEX(rocket_cores_lock);
 
 static void
 rocket_vm_destroy(struct kref *kref)
@@ -83,6 +86,7 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
 {
 	struct rocket_device *rdev = to_rocket_device(dev);
 	struct rocket_file_priv *rocket_priv;
+	unsigned int core;
 	int ret;
 
 	if (!try_module_get(THIS_MODULE))
@@ -95,17 +99,28 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
 	}
 
 	rocket_priv->rdev = rdev;
-	rocket_priv->vm = rocket_vm_create(rdev->cores[0].dev);
-	if (IS_ERR(rocket_priv->vm)) {
-		ret = PTR_ERR(rocket_priv->vm);
-		goto err_free;
+	rocket_priv->vm = ERR_PTR(-ENODEV);
+
+	scoped_guard(mutex, &rocket_cores_lock) {
+		for (core = 0; core < rdev->max_cores; core++) {
+			if (rdev->cores[core].dev) {
+				rocket_priv->vm = rocket_vm_create(rdev->cores[core].dev);
+				break;
+			}
+		}
+
+		if (IS_ERR(rocket_priv->vm)) {
+			ret = PTR_ERR(rocket_priv->vm);
+			goto err_free;
+		}
+
+		file->driver_priv = rocket_priv;
+
+		/* Not on a core whose probe is still running */
+		ret = rocket_job_open(rocket_priv);
+		if (ret)
+			goto err_vm_put;
 	}
-
-	file->driver_priv = rocket_priv;
-
-	ret = rocket_job_open(rocket_priv);
-	if (ret)
-		goto err_vm_put;
 
 	return 0;
 
@@ -195,10 +210,13 @@ static int rocket_core_hw_index(struct device *dev)
 static int rocket_probe(struct platform_device *pdev)
 {
 	int index = rocket_core_hw_index(&pdev->dev);
+	unsigned int core;
 	int ret;
 
 	if (index < 0)
 		return index;
+
+	guard(mutex)(&rocket_cores_lock);
 
 	if (rdev == NULL) {
 		/* First core probing, initialize DRM device. */
@@ -217,18 +235,25 @@ static int rocket_probe(struct platform_device *pdev)
 		devres_close_group(&drm_dev->dev, rdev_group);
 	}
 
-	unsigned int core = rdev->num_cores;
+	/* Cores can unbind and rebind in any order */
+	for (core = 0; core < rdev->max_cores; core++)
+		if (!rdev->cores[core].dev)
+			break;
+	if (WARN_ON(core == rdev->max_cores))
+		return -EBUSY;
 
 	dev_set_drvdata(&pdev->dev, rdev);
 
 	rdev->cores[core].rdev = rdev;
-	rdev->cores[core].dev = &pdev->dev;
+	/* Runtime PM looks the core up without the lock */
+	WRITE_ONCE(rdev->cores[core].dev, &pdev->dev);
 	rdev->cores[core].index = index;
 
 	rdev->num_cores++;
 
 	ret = rocket_core_init(&rdev->cores[core]);
 	if (ret) {
+		WRITE_ONCE(rdev->cores[core].dev, NULL);
 		rdev->num_cores--;
 
 		if (rdev->num_cores == 0) {
@@ -246,12 +271,16 @@ static int find_core_for_dev(struct device *dev);
 static void rocket_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	int core = find_core_for_dev(dev);
+	int core;
 
+	guard(mutex)(&rocket_cores_lock);
+
+	core = find_core_for_dev(dev);
 	if (core < 0)
 		return;
 
 	rocket_core_fini(&rdev->cores[core]);
+	WRITE_ONCE(rdev->cores[core].dev, NULL);
 	rdev->num_cores--;
 
 	if (rdev->num_cores == 0) {
@@ -273,7 +302,7 @@ static int find_core_for_dev(struct device *dev)
 	struct rocket_device *rdev = dev_get_drvdata(dev);
 
 	for (unsigned int core = 0; core < rdev->max_cores; core++) {
-		if (dev == rdev->cores[core].dev)
+		if (dev == READ_ONCE(rdev->cores[core].dev))
 			return core;
 	}
 
