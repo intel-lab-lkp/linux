@@ -587,7 +587,7 @@ void dm_dtn_log_append_v(struct dc_context *ctx,
 
 		if (buf) {
 			memcpy(buf, log_ctx->buf, log_ctx->pos);
-			kfree(log_ctx->buf);
+			kvfree(log_ctx->buf);
 
 			log_ctx->buf = buf;
 			log_ctx->size = total;

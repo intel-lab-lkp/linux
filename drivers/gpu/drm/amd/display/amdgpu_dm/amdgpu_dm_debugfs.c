@@ -4279,7 +4279,7 @@ static ssize_t dtn_log_read(
 		}
 	}
 
-	kfree(log_ctx.buf);
+	kvfree(log_ctx.buf);
 
 	return result;
 }
