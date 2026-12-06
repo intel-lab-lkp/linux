@@ -142,11 +142,17 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 
 	plane_bw = plane_bit_rate * scale_factor;
 
+	/* Some catalogs (e.g. sc8280xp) leave min_prefill_lines unset; there is
+	 * then no prefill latency budget to scale against.
+	 */
+	if (!hw_latency_lines)
+		return plane_bw;
+
 	plane_prefill_bw = plane_bw * hw_latency_lines;
 
 	if ((vbp+vpw) > hw_latency_lines)
 		do_div(plane_prefill_bw, (vbp+vpw));
-	else if ((vbp+vpw+vfp) < hw_latency_lines)
+	else if ((vbp+vpw+vfp) && (vbp+vpw+vfp) < hw_latency_lines)
 		do_div(plane_prefill_bw, (vbp+vpw+vfp));
 	else
 		do_div(plane_prefill_bw, hw_latency_lines);
