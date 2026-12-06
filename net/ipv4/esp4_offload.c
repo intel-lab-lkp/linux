@@ -213,6 +213,8 @@ static struct sk_buff *esp4_gso_segment(struct sk_buff *skb,
 	netdev_features_t esp_features = features;
 	struct xfrm_offload *xo = xfrm_offload(skb);
 	struct sec_path *sp;
+	struct sk_buff *segs;
+	int err;
 
 	if (!xo)
 		return ERR_PTR(-EINVAL);
@@ -222,6 +224,11 @@ static struct sk_buff *esp4_gso_segment(struct sk_buff *skb,
 
 	sp = skb_sec_path(skb);
 	x = sp->xvec[sp->len - 1];
+	err = xfrm_dev_seq_unshare(x, skb, false);
+	if (err)
+		return ERR_PTR(err);
+	xo = xfrm_offload(skb);
+
 	aead = x->data;
 	esph = ip_esp_hdr(skb);
 
@@ -246,7 +253,8 @@ static struct sk_buff *esp4_gso_segment(struct sk_buff *skb,
 
 	xo->flags |= XFRM_GSO_SEGMENT;
 
-	return xfrm4_outer_mode_gso_segment(x, skb, esp_features);
+	segs = xfrm4_outer_mode_gso_segment(x, skb, esp_features);
+	return xfrm_dev_segs_unshare(segs);
 }
 
 static int esp_input_tail(struct xfrm_state *x, struct sk_buff *skb)

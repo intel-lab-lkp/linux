@@ -2155,6 +2155,8 @@ void __init xfrm_dev_init(void);
 void xfrm_dev_resume(struct sk_buff *skb);
 void xfrm_dev_backlog(struct softnet_data *sd);
 struct sk_buff *validate_xmit_xfrm(struct sk_buff *skb, netdev_features_t features, bool *again);
+int xfrm_dev_seq_unshare(struct xfrm_state *x, struct sk_buff *skb, bool hdr);
+struct sk_buff *xfrm_dev_segs_unshare(struct sk_buff *segs);
 int xfrm_dev_state_add(struct net *net, struct xfrm_state *x,
 		       const struct xfrm_user_offload *xuo,
 		       struct netlink_ext_ack *extack);

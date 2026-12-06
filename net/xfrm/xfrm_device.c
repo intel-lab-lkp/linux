@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <net/dst.h>
+#include <net/esp.h>
 #include <net/gso.h>
 #include <net/xfrm.h>
 #include <linux/notifier.h>
@@ -112,6 +113,75 @@ static inline bool xmit_xfrm_check_overflow(struct sk_buff *skb)
 	return false;
 }
 
+/* A copy of the skb made after xfrm_output(), such as a qdisc's duplicate,
+ * shares its secpath and so the sequence numbers in xo->seq. Two different
+ * packets encrypted with them would reuse the nonce. Give a copy that is
+ * still shared a private secpath and new sequence numbers, and its ESP
+ * header the new number if @hdr (GSO segments take theirs in ->xmit()).
+ */
+int xfrm_dev_seq_unshare(struct xfrm_state *x, struct sk_buff *skb, bool hdr)
+{
+	struct xfrm_skb_cb *cb = XFRM_SKB_CB(skb);
+	typeof(cb->seq) seq = cb->seq;
+	int err;
+
+	if (x->xso.type == XFRM_DEV_OFFLOAD_PACKET ||
+	    refcount_read(&skb->extensions->refcnt) == 1)
+		return 0;
+
+	if (!secpath_set(skb) || (hdr && skb_cow_head(skb, 0))) {
+		XFRM_INC_STATS(xs_net(x), LINUX_MIB_XFRMOUTERROR);
+		return -ENOMEM;
+	}
+
+	spin_lock_bh(&x->lock);
+	err = xfrm_replay_overflow(x, skb);
+	spin_unlock_bh(&x->lock);
+	/* It also set XFRM_SKB_CB(skb)->seq, which overlaps SKB_GSO_CB(skb). */
+	cb->seq = seq;
+	if (err) {
+		XFRM_INC_STATS(xs_net(x), LINUX_MIB_XFRMOUTSTATESEQERROR);
+		return err;
+	}
+
+	if (hdr)
+		ip_esp_hdr(skb)->seq_no = htonl(xfrm_offload(skb)->seq.low);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(xfrm_dev_seq_unshare);
+
+/* The segments of an ESP GSO packet share its secpath, and ->xmit() hands
+ * them its sequence numbers in turn. Give each its own secpath and numbers
+ * instead, so that a copy of one segment is seen by xfrm_dev_seq_unshare().
+ */
+struct sk_buff *xfrm_dev_segs_unshare(struct sk_buff *segs)
+{
+	struct xfrm_offload *xo;
+	struct sk_buff *seg;
+	u32 low, hi;
+
+	if (IS_ERR_OR_NULL(segs))
+		return segs;
+
+	xo = xfrm_offload(segs);
+	low = xo->seq.low;
+	hi = xo->seq.hi;
+	for (seg = segs; seg; seg = seg->next) {
+		if (!secpath_set(seg)) {
+			kfree_skb_list(segs);
+			return ERR_PTR(-ENOMEM);
+		}
+		xo = xfrm_offload(seg);
+		xo->seq.low = low;
+		xo->seq.hi = hi;
+		low += skb_is_gso(seg) ? skb_shinfo(seg)->gso_segs : 1;
+		if (low < xo->seq.low)
+			hi++;
+	}
+	return segs;
+}
+EXPORT_SYMBOL_GPL(xfrm_dev_segs_unshare);
+
 struct sk_buff *validate_xmit_xfrm(struct sk_buff *skb, netdev_features_t features, bool *again)
 {
 	int err;
@@ -154,6 +224,14 @@ struct sk_buff *validate_xmit_xfrm(struct sk_buff *skb, netdev_features_t featur
 		*again = true;
 		return skb;
 	}
+
+	/* A segment's transport header is not the ESP header yet. */
+	if (xfrm_dev_seq_unshare(x, skb, !(xo->flags & XFRM_GSO_SEGMENT))) {
+		kfree_skb_list(skb);
+		dev_core_stats_tx_dropped_inc(dev);
+		return NULL;
+	}
+	xo = xfrm_offload(skb);
 
 	if (skb_is_gso(skb) && (unlikely(x->xso.dev != dev) ||
 				unlikely(xmit_xfrm_check_overflow(skb)))) {
