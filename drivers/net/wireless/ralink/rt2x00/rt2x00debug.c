@@ -12,6 +12,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/kernel.h>
+#include <linux/kref.h>
 #include <linux/module.h>
 #include <linux/poll.h>
 #include <linux/sched.h>
@@ -44,6 +45,8 @@ struct rt2x00debug_intf {
 	 * the registers.
 	 */
 	const struct rt2x00debug *debug;
+
+	struct kref kref;
 
 	/*
 	 * Debugfs entries for:
@@ -193,12 +196,23 @@ static int rt2x00debug_file_open(struct inode *inode, struct file *file)
 {
 	struct rt2x00debug_intf *intf = inode->i_private;
 
-	file->private_data = inode->i_private;
-
 	if (!try_module_get(intf->debug->owner))
 		return -EBUSY;
 
+	kref_get(&intf->kref);
+	file->private_data = intf;
+
 	return 0;
+}
+
+static void rt2x00debug_intf_release(struct kref *kref)
+{
+	struct rt2x00debug_intf *intf =
+		container_of(kref, struct rt2x00debug_intf, kref);
+
+	kfree(intf->chipset_blob.data);
+	kfree(intf->driver_blob.data);
+	kfree(intf);
 }
 
 static int rt2x00debug_file_release(struct inode *inode, struct file *file)
@@ -206,6 +220,7 @@ static int rt2x00debug_file_release(struct inode *inode, struct file *file)
 	struct rt2x00debug_intf *intf = file->private_data;
 
 	module_put(intf->debug->owner);
+	kref_put(&intf->kref, rt2x00debug_intf_release);
 
 	return 0;
 }
@@ -647,6 +662,7 @@ void rt2x00debug_register(struct rt2x00_dev *rt2x00dev)
 
 	intf->debug = debug;
 	intf->rt2x00dev = rt2x00dev;
+	kref_init(&intf->kref);
 	rt2x00dev->debugfs_intf = intf;
 
 	intf->driver_folder =
@@ -715,9 +731,7 @@ void rt2x00debug_deregister(struct rt2x00_dev *rt2x00dev)
 	skb_queue_purge(&intf->frame_dump_skbqueue);
 
 	debugfs_remove_recursive(intf->driver_folder);
-	kfree(intf->chipset_blob.data);
-	kfree(intf->driver_blob.data);
-	kfree(intf);
 
 	rt2x00dev->debugfs_intf = NULL;
+	kref_put(&intf->kref, rt2x00debug_intf_release);
 }
