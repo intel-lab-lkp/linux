@@ -488,6 +488,67 @@ static inline void scx_bpf_task_set_lazy_resched(struct task_struct *p, bool laz
 }
 
 /*
+ * v7.5: Add scx_bpf_sched_id(). Ids start at 1, increase monotonically and are
+ * never reused. 0 means no scheduler, including on kernels without the kfunc.
+ */
+u64 scx_bpf_sched_id___new(void) __ksym __weak;
+
+static inline u64 scx_bpf_sched_id(void)
+{
+	if (bpf_ksym_exists(scx_bpf_sched_id___new))
+		return scx_bpf_sched_id___new();
+	return 0;
+}
+
+struct scx_sched___task_id {
+	u64 id;
+	struct cgroup *cgrp;
+} __attribute__((preserve_access_index));
+
+struct sched_ext_entity___task_id {
+	struct scx_sched___task_id *sched;
+	u32 flags;
+} __attribute__((preserve_access_index));
+
+/*
+ * Id of the scheduler @p is on, see scx_bpf_sched_id(), 0 if @p is not on any.
+ * Unless @p's rq lock or pi_lock is held, @p may move to another scheduler
+ * right after.
+ */
+static __always_inline u64 scx_task_sched_id(const struct task_struct *p)
+{
+	struct sched_ext_entity___task_id *scx = (void *)&p->scx;
+	struct scx_sched___task_id *sch;
+	u32 state;
+	u64 id;
+
+	if (!bpf_ksym_exists(scx_bpf_sched_id___new))
+		return 0;
+
+	/* A sched owns @p only after ops.init_task() */
+	state = READ_ONCE(scx->flags) &
+		bpf_core_enum_value(enum scx_ent_flags, SCX_TASK_STATE_MASK);
+	if (state == bpf_core_enum_value(enum scx_ent_flags, SCX_TASK_NONE) ||
+	    state == bpf_core_enum_value(enum scx_ent_flags, SCX_TASK_INIT_BEGIN) ||
+	    state == bpf_core_enum_value(enum scx_ent_flags, SCX_TASK_DEAD))
+		return 0;
+
+	/*
+	 * Without CONFIG_EXT_SUB_SCHED, which @cgrp comes with, the kernel
+	 * doesn't set p->scx.sched, and the root is the only scheduler.
+	 */
+	if (!bpf_core_field_exists(struct scx_sched___task_id, cgrp))
+		return scx_bpf_sched_id();
+
+	/* Sleepable programs aren't in an RCU read section */
+	bpf_rcu_read_lock();
+	sch = scx->sched;
+	id = sch ? sch->id : 0;
+	bpf_rcu_read_unlock();
+	return id;
+}
+
+/*
  * v7.1: New scx_bpf_dsq_reenq() that allows re-enqueues on more DSQs. This
  * will eventually deprecate scx_bpf_reenqueue_local().
  */
