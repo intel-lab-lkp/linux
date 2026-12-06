@@ -4981,7 +4981,8 @@ static int ath11k_station_disassoc(struct ath11k *ar,
 		arvif->num_legacy_stations--;
 		ret = ath11k_recalc_rtscts_prot(arvif);
 		if (ret)
-			return ret;
+			ath11k_warn(ar->ab, "failed to recalculate rts/cts prot for vdev %i: %d\n",
+				    arvif->vdev_id, ret);
 	}
 
 	ret = ath11k_clear_peer_keys(arvif, sta->addr);
@@ -9909,10 +9910,8 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
 	    arvif->is_started &&
 	    arvif->vdev_type != WMI_VDEV_TYPE_AP) {
 		ret = ath11k_mac_stop_vdev_early(ar->hw, vif);
-		if (ret) {
+		if (ret)
 			ath11k_warn(ab, "failed to do early vdev stop: %d\n", ret);
-			return ret;
-		}
 	}
 
 	ath11k_dp_peer_cleanup(ar, arvif->vdev_id, sta->addr);
@@ -10065,6 +10064,14 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
 			ath11k_warn(ar->ab, "Failed to disassociate station: %pM\n",
 				    sta->addr);
 	}
+
+	/*
+	 * mac80211 moves the station down whatever is returned, and warns
+	 * if the driver fails such a change. The host side is torn down above
+	 * in any case, and the warning says what the firmware failed.
+	 */
+	if (new_state < old_state)
+		ret = 0;
 
 	mutex_unlock(&ar->conf_mutex);
 	return ret;
