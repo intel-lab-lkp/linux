@@ -106,6 +106,8 @@ struct vop_output {
 	struct vop_reg mipi_en;
 	struct vop_reg mipi_dual_channel_en;
 	struct vop_reg rgb_en;
+	struct vop_reg lvds_en;
+	struct vop_reg lvds_dclk_pol;
 };
 
 struct vop_common {
