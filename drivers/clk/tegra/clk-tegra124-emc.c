@@ -422,6 +422,22 @@ static int load_one_timing_from_dt(struct tegra_clk_emc *tegra,
 		return -EINVAL;
 	}
 
+	/*
+	 * The register values of a timing are only valid at its rate.
+	 * If the parent cannot provide the parent rate, for example
+	 * because the PLL has a fixed rate, the EMC would run at a
+	 * different rate with these values. Tell the caller to skip
+	 * such a timing.
+	 */
+	if (clk_round_rate(timing->parent, timing->parent_rate) !=
+	    timing->parent_rate) {
+		pr_warn("timing %pOF: %s cannot run at %lu Hz, skipping\n",
+			node, __clk_get_name(timing->parent),
+			timing->parent_rate);
+		clk_put(timing->parent);
+		return -ERANGE;
+	}
+
 	timing->parent_index = i;
 	return 0;
 }
@@ -455,22 +471,26 @@ static int load_timings_from_dt(struct tegra_clk_emc *tegra,
 		return -ENOMEM;
 
 	timings_ptr = tegra->timings + tegra->num_timings;
-	tegra->num_timings += child_count;
 
 	for_each_child_of_node_scoped(node, child) {
-		struct emc_timing *timing = timings_ptr + (i++);
+		struct emc_timing *timing = timings_ptr + i;
 
 		err = load_one_timing_from_dt(tegra, timing, child);
+		/* the parent cannot provide the rate of this timing */
+		if (err == -ERANGE)
+			continue;
 		if (err) {
 			kfree(tegra->timings);
 			return err;
 		}
 
 		timing->ram_code = ram_code;
+		i++;
 	}
 
-	sort(timings_ptr, child_count, sizeof(struct emc_timing),
-	     cmp_timings, NULL);
+	tegra->num_timings += i;
+
+	sort(timings_ptr, i, sizeof(struct emc_timing), cmp_timings, NULL);
 
 	return 0;
 }
