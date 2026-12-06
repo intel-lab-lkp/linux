@@ -128,12 +128,16 @@ static int acpm_clk_register(struct device *dev, struct acpm_clk *aclk,
 	init.ops = &acpm_clk_ops;
 	aclk->hw.init = &init;
 
-	/* If get_rate is set, the SoC relies on parent topology */
+	/*
+	 * If get_rate is set, the SoC relies on parent topology. The firmware
+	 * and the hardware can change the rates of the parent chain behind the
+	 * clock framework's back, so re-read the whole chain on every request.
+	 */
 	if (drv_data->get_rate) {
 		pdata.fw_name = name;
 		init.parent_data = &pdata;
 		init.num_parents = 1;
-		init.flags = CLK_GET_RATE_NOCACHE;
+		init.flags = CLK_GET_RATE_RECALC_ANCESTORS;
 	}
 
 	return devm_clk_hw_register(dev, &aclk->hw);
