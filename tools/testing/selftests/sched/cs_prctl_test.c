@@ -20,6 +20,7 @@
  */
 
 #define _GNU_SOURCE
+#include <linux/types.h>
 #include <sys/eventfd.h>
 #include <sys/wait.h>
 #include <sys/types.h>
@@ -31,6 +32,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../kselftest.h"
 
 #if __GLIBC_PREREQ(2, 30) == 0
 #include <sys/syscall.h>
@@ -107,6 +110,24 @@ static void handle_usage(int rc, char *msg)
 	puts(msg);
 	putchar('\n');
 	exit(rc);
+}
+
+/* Skip unless this kernel can do core scheduling on this machine */
+static void check_core_sched(void)
+{
+	/* Keep it aligned or PR_SCHED_CORE_GET fails with EINVAL */
+	__aligned_u64 cookie;
+
+	if (!prctl(PR_SCHED_CORE, PR_SCHED_CORE_GET, 0, PIDTYPE_PID,
+		   (unsigned long)&cookie))
+		return;
+
+	if (errno == ENODEV)
+		ksft_exit_skip("core scheduling needs SMT, which is not active\n");
+	if (errno == EINVAL)
+		ksft_exit_skip("core scheduling is not supported (CONFIG_SCHED_CORE)\n");
+
+	handle_error("core_sched get failed");
 }
 
 static unsigned long get_cs_cookie(int pid)
@@ -269,6 +290,8 @@ int main(int argc, char *argv[])
 
 	if (keypress)
 		delay = -1;
+
+	check_core_sched();
 
 	srand(time(NULL));
 
