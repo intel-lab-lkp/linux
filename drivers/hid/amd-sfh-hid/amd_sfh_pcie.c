@@ -44,16 +44,64 @@ static bool intr_disable = true;
 module_param_named(intr_disable, intr_disable, bool, 0444);
 MODULE_PARM_DESC(intr_disable, "override the interrupt disable sensor bit");
 
+#define AMD_SFH_POLL_INTERVAL_US	50
+#define AMD_SFH_COMPANION_WAIT_US	50000
+#define AMD_SFH_RESP_TIMEOUT_US		10000000
+
+static bool amd_sfh_resp_v2_matches(union cmd_response resp, u8 sid, u32 sensor_sts)
+{
+	return resp.response_v2.response == sensor_sts &&
+	       resp.response_v2.status == 0 &&
+	       (sid == 0xff || resp.response_v2.sensor_id == sid);
+}
+
+static bool amd_sfh_resp_v2_is_companion(union cmd_response resp, u32 prev,
+					 u8 sid, u32 sensor_sts)
+{
+	return resp.resp != prev &&
+	       resp.response_v2.response == sensor_sts &&
+	       resp.response_v2.status == 0 &&
+	       sid != 0xff && resp.response_v2.sensor_id != sid;
+}
+
 static int amd_sfh_wait_response_v2(struct amd_mp2_dev *mp2, u8 sid, u32 sensor_sts)
 {
 	union cmd_response cmd_resp;
+	u32 prev_p2c0 = mp2->prev_p2c0;
+	bool retried = false;
 
-	/* Get response with status within a max of 10 seconds timeout */
-	if (!readl_poll_timeout(mp2->mmio + AMD_P2C_MSG(0), cmd_resp.resp,
-				(cmd_resp.response_v2.response == sensor_sts &&
-				cmd_resp.response_v2.status == 0 && (sid == 0xff ||
-				cmd_resp.response_v2.sensor_id == sid)), 500, 10000000))
-		return cmd_resp.response_v2.response;
+	for (;;) {
+		if (!readl_poll_timeout(mp2->mmio + AMD_P2C_MSG(0), cmd_resp.resp,
+					amd_sfh_resp_v2_matches(cmd_resp, sid, sensor_sts) ||
+					(!retried &&
+					 amd_sfh_resp_v2_is_companion(cmd_resp, prev_p2c0,
+								      sid, sensor_sts)),
+					AMD_SFH_POLL_INTERVAL_US, AMD_SFH_RESP_TIMEOUT_US)) {
+			if (amd_sfh_resp_v2_matches(cmd_resp, sid, sensor_sts))
+				return cmd_resp.response_v2.response;
+
+			/*
+			 * MP2 firmware may emit a response for an internal companion
+			 * sensor just before or after the requested sensor, overwriting
+			 * P2C_MSG0. Wait briefly in case the requested response is still
+			 * arriving, otherwise re-trigger the command once.
+			 */
+			if (!readl_poll_timeout(mp2->mmio + AMD_P2C_MSG(0), cmd_resp.resp,
+						amd_sfh_resp_v2_matches(cmd_resp, sid, sensor_sts),
+						AMD_SFH_POLL_INTERVAL_US,
+						AMD_SFH_COMPANION_WAIT_US))
+				return cmd_resp.response_v2.response;
+
+			dev_dbg(&mp2->pdev->dev,
+				"sid 0x%x response overwritten by 0x%08x, retrying\n",
+				sid, cmd_resp.resp);
+			writel(readl(mp2->mmio + AMD_C2P_MSG0), mp2->mmio + AMD_C2P_MSG0);
+			retried = true;
+			continue;
+		}
+
+		break;
+	}
 
 	return SENSOR_DISABLED;
 }
@@ -72,6 +120,7 @@ static void amd_start_sensor_v2(struct amd_mp2_dev *privdata, struct amd_mp2_sen
 	if (info.sensor_idx == als_idx)
 		cmd_base.cmd_v2.mem_type = USE_C2P_REG;
 
+	privdata->prev_p2c0 = readl(privdata->mmio + AMD_P2C_MSG(0));
 	writeq(info.dma_address, privdata->mmio + AMD_C2P_MSG1);
 	writel(cmd_base.ul, privdata->mmio + AMD_C2P_MSG0);
 }
@@ -87,6 +136,7 @@ static void amd_stop_sensor_v2(struct amd_mp2_dev *privdata, u16 sensor_idx)
 	cmd_base.cmd_v2.sensor_id = sensor_idx;
 	cmd_base.cmd_v2.length  = 16;
 
+	privdata->prev_p2c0 = readl(privdata->mmio + AMD_P2C_MSG(0));
 	writeq(0x0, privdata->mmio + AMD_C2P_MSG1);
 	writel(cmd_base.ul, privdata->mmio + AMD_C2P_MSG0);
 }

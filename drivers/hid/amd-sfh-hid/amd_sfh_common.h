@@ -70,6 +70,8 @@ struct amd_mp2_dev {
 	struct amd_input_data in_data;
 	/* mp2 active control status */
 	u32 mp2_acs;
+	/* P2C_MSG0 value captured before sending the current command */
+	u32 prev_p2c0;
 	struct sfh_dev_status dev_en;
 	struct work_struct work;
 	/* mp2 to protect data */
