@@ -3372,7 +3372,10 @@ static void fsg_lun_drop(struct config_group *group, struct config_item *item)
 		struct config_item *gadget;
 
 		gadget = group->cg_item.ci_parent->ci_parent;
+		/* config_usb_cfg_link/unlink() take gi->lock before fsg_opts->lock */
+		mutex_unlock(&fsg_opts->lock);
 		unregister_gadget_item(gadget);
+		mutex_lock(&fsg_opts->lock);
 	}
 
 	fsg_common_remove_lun(lun_opts->lun);
