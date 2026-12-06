@@ -402,6 +402,17 @@ static void usx2y_urb_release(struct urb **urb, int free_tb)
 }
 
 /*
+ * stop a substream's urbs, without freeing them
+ */
+static void usx2y_urbs_kill(struct snd_usx2y_substream *subs)
+{
+	int i;
+
+	for (i = 0; i < NRURBS; i++)
+		usb_kill_urb(subs->urb[i]);
+}
+
+/*
  * release a substreams urbs
  */
 static void usx2y_urbs_release(struct snd_usx2y_substream *subs)
@@ -824,14 +835,20 @@ static int snd_usx2y_pcm_hw_free(struct snd_pcm_substream *substream)
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		cap_subs = subs->usx2y->subs[SNDRV_PCM_STREAM_CAPTURE];
+		/*
+		 * Both completion handlers use the other stream's URBs, so
+		 * stop both and wait for the completions still running before
+		 * releasing either; the capture stream cannot go on without
+		 * the playback URBs it feeds, so let it report the xrun.
+		 */
+		if (cap_subs->pcm_substream)
+			snd_pcm_stop_xrun(cap_subs->pcm_substream);
 		atomic_set(&subs->state, STATE_STOPPED);
+		atomic_set(&cap_subs->state, STATE_STOPPED);
+		usx2y_urbs_kill(cap_subs);
+		usx2y_urbs_kill(subs);
 		usx2y_urbs_release(subs);
-		if (!cap_subs->pcm_substream ||
-		    !cap_subs->pcm_substream->runtime ||
-		    cap_subs->pcm_substream->runtime->state < SNDRV_PCM_STATE_PREPARED) {
-			atomic_set(&cap_subs->state, STATE_STOPPED);
-			usx2y_urbs_release(cap_subs);
-		}
+		usx2y_urbs_release(cap_subs);
 	} else {
 		playback_subs = subs->usx2y->subs[SNDRV_PCM_STREAM_PLAYBACK];
 		if (atomic_read(&playback_subs->state) < STATE_PREPARED) {
@@ -861,7 +878,7 @@ static int snd_usx2y_pcm_prepare(struct snd_pcm_substream *substream)
 	usx2y_subs_prepare(subs);
 	// Start hardware streams
 	// SyncStream first....
-	if (atomic_read(&capsubs->state) < STATE_PREPARED) {
+	if (atomic_read(&capsubs->state) < STATE_PREPARED || !capsubs->urb[0]) {
 		if (usx2y->format != runtime->format) {
 			err = usx2y_format_set(usx2y, runtime->format);
 			if (err < 0)
