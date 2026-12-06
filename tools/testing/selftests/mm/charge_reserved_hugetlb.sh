@@ -112,6 +112,19 @@ else
         MB_DISPLAY=$MB
 fi
 
+# setup_cgroup() restricts the test cgroups to node 0, so take the pool from
+# there: the global count spreads it over all nodes.
+function set_nr_hugepages() {
+  local node0=/sys/devices/system/node/node0/hugepages
+  node0+=/hugepages-$((MB * 1024))kB/nr_hugepages
+
+  if [[ -w $node0 ]]; then
+    echo "$1" >$node0
+  else
+    echo "$1" >/proc/sys/vm/nr_hugepages
+  fi
+}
+
 function setup_cgroup() {
   local name="$1"
   local cgroup_limit="$2"
@@ -317,7 +330,7 @@ function run_test() {
   oom_killed=0
 
   echo nr hugepages = "$nr_hugepages"
-  echo "$nr_hugepages" >/proc/sys/vm/nr_hugepages
+  set_nr_hugepages "$nr_hugepages"
 
   setup_cgroup "hugetlb_cgroup_test" "$cgroup_limit" "$reservation_limit"
 
@@ -372,7 +385,7 @@ function run_multiple_cgroup_test() {
   oom_killed2=0
 
   echo nr hugepages = "$nr_hugepages"
-  echo "$nr_hugepages" >/proc/sys/vm/nr_hugepages
+  set_nr_hugepages "$nr_hugepages"
 
   setup_cgroup "hugetlb_cgroup_test1" "$cgroup_limit1" "$reservation_limit1"
   setup_cgroup "hugetlb_cgroup_test2" "$cgroup_limit2" "$reservation_limit2"
