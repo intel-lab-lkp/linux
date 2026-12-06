@@ -584,11 +584,6 @@ EXPORT_SYMBOL(drm_sched_resubmit_jobs);
  * of struct drm_sched_job. Take a look at that struct's documentation to see
  * who sets which struct member with what lifetime.
  *
- * WARNING: amdgpu abuses &drm_sched.ready to signal when the hardware
- * has died, which can mean that there's no valid runqueue for a @entity.
- * This function returns -ENOENT in this case (which probably should be -EIO as
- * a more meanigful return value).
- *
  * Returns 0 for success, negative error code otherwise.
  */
 int drm_sched_job_init(struct drm_sched_job *job,
