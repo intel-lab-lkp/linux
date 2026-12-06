@@ -1258,7 +1258,7 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
 	}
 
 	rcu_read_lock();
-	snprintf(name, sizeof(name), "%s[%d]",
+	snprintf(name, sizeof(name), "%.*s[%d]", TASK_COMM_LEN - 1,
 		 current->comm, pid_nr(rcu_dereference(fpriv->pid)));
 	rcu_read_unlock();
 

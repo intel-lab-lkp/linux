@@ -592,7 +592,7 @@ static void drm_test_framebuffer_init(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, fb1.funcs, &funcs);
 
 	/* The fb->comm must be set to the current running process */
-	KUNIT_EXPECT_STREQ(test, fb1.comm, current->comm);
+	KUNIT_EXPECT_FALSE(test, strncmp(fb1.comm, current->comm, TASK_COMM_LEN - 1));
 
 	/* The fb->base must be successfully initialized */
 	KUNIT_EXPECT_NE(test, fb1.base.id, 0);

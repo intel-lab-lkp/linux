@@ -443,8 +443,8 @@ bool intel_display_driver_check_access(struct intel_display *display)
 	    display->access.allowed_task == current)
 		return true;
 
-	snprintf(current_task, sizeof(current_task), "%s[%d]",
-		 current->comm, task_pid_vnr(current));
+	snprintf(current_task, sizeof(current_task), "%.*s[%d]",
+		 TASK_COMM_LEN - 1, current->comm, task_pid_vnr(current));
 
 	if (display->access.allowed_task)
 		snprintf(allowed_task, sizeof(allowed_task), "%s[%d]",
