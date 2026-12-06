@@ -15,6 +15,7 @@
 #include "sc8180x-pmics.dtsi"
 
 /delete-node/ &gpu_mem;
+/delete-node/ &ipa_fw_mem;
 
 / {
 	model = "Qualcomm SC8180x Primus";
@@ -540,6 +541,10 @@
 
 		vdd-supply = <&vdd_kb_tp_3v3>;
 	};
+};
+
+&ipa {
+	/delete-property/ memory-region;
 };
 
 &mdss {
