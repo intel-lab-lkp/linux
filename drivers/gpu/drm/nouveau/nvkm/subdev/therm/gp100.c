@@ -50,6 +50,22 @@ gp100_therm = {
 	.program_alarms = nvkm_therm_program_alarms_polling,
 };
 
+static const struct nvkm_therm_func
+gv100_therm = {
+	.temp_get = gp100_temp_get,
+	.program_alarms = nvkm_therm_program_alarms_polling,
+};
+
+int
+gv100_therm_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
+		struct nvkm_therm **ptherm)
+{
+	if (nvkm_gsp_rm(device->gsp))
+		return -ENODEV;
+
+	return nvkm_therm_new_(&gv100_therm, device, type, inst, ptherm);
+}
+
 int
 gp100_therm_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 		struct nvkm_therm **ptherm)
