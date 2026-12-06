@@ -266,6 +266,18 @@ static inline void ip6_dst_store(struct sock *sk, struct dst_entry *dst,
 #endif
 }
 
+/* Drop the cached route if an IPv4 ICMP handler stored an IPv4 one. */
+static inline struct dst_entry *inet6_sk_dst_check(struct sock *sk)
+{
+	struct dst_entry *dst = __sk_dst_check(sk, inet6_sk(sk)->dst_cookie);
+
+	if (dst && unlikely(dst->ops->family != AF_INET6)) {
+		__sk_dst_reset(sk);
+		return NULL;
+	}
+	return dst;
+}
+
 void ip6_sk_dst_store_flow(struct sock *sk, struct dst_entry *dst,
 			   const struct flowi6 *fl6);
 

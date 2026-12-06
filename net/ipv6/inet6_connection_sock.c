@@ -101,7 +101,7 @@ int inet6_csk_xmit(struct sock *sk, struct sk_buff *skb, struct flowi *fl_unused
 	struct dst_entry *dst;
 	int res;
 
-	dst = __sk_dst_check(sk, np->dst_cookie);
+	dst = inet6_sk_dst_check(sk);
 	if (unlikely(!dst)) {
 		dst = inet6_csk_route_socket(sk, fl6);
 		if (IS_ERR(dst)) {

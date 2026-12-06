@@ -410,7 +410,6 @@ static int tcp_v6_err(struct sk_buff *skb, struct inet6_skb_parm *opt,
 	const struct tcphdr *th = (struct tcphdr *)(skb->data+offset);
 	struct net *net = dev_net_rcu(skb->dev);
 	struct request_sock *fastopen;
-	struct ipv6_pinfo *np;
 	struct tcp_sock *tp;
 	__u32 seq, snd_una;
 	struct sock *sk;
@@ -470,11 +469,9 @@ static int tcp_v6_err(struct sk_buff *skb, struct inet6_skb_parm *opt,
 		goto out;
 	}
 
-	np = tcp_inet6_sk(sk);
-
 	if (type == NDISC_REDIRECT) {
 		if (!sock_owned_by_user(sk)) {
-			struct dst_entry *dst = __sk_dst_check(sk, np->dst_cookie);
+			struct dst_entry *dst = inet6_sk_dst_check(sk);
 
 			if (dst)
 				dst->ops->redirect(dst, sk, skb);

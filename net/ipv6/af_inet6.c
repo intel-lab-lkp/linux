@@ -801,7 +801,7 @@ int inet6_sk_rebuild_header(struct sock *sk)
 	struct dst_entry *dst;
 	struct flowi6 *fl6;
 
-	dst = __sk_dst_check(sk, np->dst_cookie);
+	dst = inet6_sk_dst_check(sk);
 	if (dst)
 		return 0;
 
