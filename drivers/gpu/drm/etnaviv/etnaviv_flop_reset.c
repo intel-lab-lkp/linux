@@ -141,6 +141,11 @@ static const struct etnaviv_flop_reset_entry {
 		.chip_model = 0x8000,
 		.revision = 0x6205,
 	},
+	{
+		/* VIPNano-SI+, the NPU of the i.MX 8M Plus */
+		.chip_model = 0x8000,
+		.revision = 0x8002,
+	},
 };
 
 bool etnaviv_flop_reset_ppu_require(const struct etnaviv_chip_identity *chip_id)
