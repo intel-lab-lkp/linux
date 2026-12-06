@@ -315,6 +315,10 @@ int __ceph_auth_get_authorizer(struct ceph_auth_client *ac,
 	int ret;
 
 	mutex_lock(&ac->mutex);
+	if (!ac->ops) {
+		ret = -EINVAL;
+		goto out;
+	}
 	if (force_new && auth->authorizer) {
 		ceph_auth_destroy_authorizer(auth->authorizer);
 		auth->authorizer = NULL;
