@@ -151,6 +151,17 @@ curs507a_acquire(struct nv50_wndw *wndw, struct nv50_wndw_atom *asyw,
 		return ret;
 	}
 
+	switch (asyw->state.pixel_blend_mode) {
+	case DRM_MODE_BLEND_PREMULTI:
+		asyh->curs.premulti = true;
+		break;
+	case DRM_MODE_BLEND_COVERAGE:
+		asyh->curs.premulti = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -165,8 +176,8 @@ curs507a_wndw = {
 	.acquire = curs507a_acquire,
 	.release = curs507a_release,
 	.prepare = curs507a_prepare,
-	// TODO: Cursors also support premulti, but we haven't hooked it up anywhere yet.
-	.blend_modes = BIT(DRM_MODE_BLEND_COVERAGE),
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE),
 };
 
 int

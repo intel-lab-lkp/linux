@@ -86,6 +86,7 @@ struct nv50_head_atom {
 		u64 offset:40;
 		u8  layout:2;
 		u8  format:8;
+		bool premulti:1;
 	} curs;
 
 	struct {

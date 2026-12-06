@@ -134,6 +134,9 @@ headca7d_curs_set(struct nv50_head *head, struct nv50_head_atom *asyh)
 	struct nvif_push *push = &head->disp->core->chan.push;
 	const u32 curs_hi = upper_32_bits(asyh->curs.offset);
 	const u32 curs_lo = lower_32_bits(asyh->curs.offset);
+	const u32 factor = asyh->curs.premulti ?
+		NVCA7D_HEAD_SET_CONTROL_CURSOR_COMPOSITION_CURSOR_COLOR_FACTOR_SELECT_K1 :
+		NVCA7D_HEAD_SET_CONTROL_CURSOR_COMPOSITION_CURSOR_COLOR_FACTOR_SELECT_K1_TIMES_SRC;
 	const int i = head->base.index;
 	int ret;
 
@@ -157,8 +160,8 @@ headca7d_curs_set(struct nv50_head *head, struct nv50_head_atom *asyh)
 
 				HEAD_SET_CONTROL_CURSOR_COMPOSITION(i),
 		  NVVAL(NVCA7D, HEAD_SET_CONTROL_CURSOR_COMPOSITION, K1, 0xff) |
-		  NVDEF(NVCA7D, HEAD_SET_CONTROL_CURSOR_COMPOSITION, CURSOR_COLOR_FACTOR_SELECT,
-								     K1) |
+		  NVVAL(NVCA7D, HEAD_SET_CONTROL_CURSOR_COMPOSITION, CURSOR_COLOR_FACTOR_SELECT,
+			factor) |
 		  NVDEF(NVCA7D, HEAD_SET_CONTROL_CURSOR_COMPOSITION, VIEWPORT_COLOR_FACTOR_SELECT,
 								     NEG_K1_TIMES_SRC) |
 		  NVDEF(NVCA7D, HEAD_SET_CONTROL_CURSOR_COMPOSITION, MODE, BLEND));
