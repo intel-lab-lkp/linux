@@ -1534,7 +1534,7 @@ void mq_change_real_num_tx(struct Qdisc *sch, unsigned int new_real_tx)
 }
 EXPORT_SYMBOL(mq_change_real_num_tx);
 
-static void dev_qdisc_abort_tx_queue_len(struct net_device *dev)
+void dev_qdisc_abort_tx_queue_len(struct net_device *dev)
 {
 	struct Qdisc *qdisc;
 	unsigned int i;
@@ -1547,8 +1547,8 @@ static void dev_qdisc_abort_tx_queue_len(struct net_device *dev)
 }
 
 /* Allocate everything a tx_queue_len change needs, or nothing. */
-static int dev_qdisc_prepare_tx_queue_len(struct net_device *dev,
-					  unsigned int new_len)
+int dev_qdisc_prepare_tx_queue_len(struct net_device *dev,
+				   unsigned int new_len)
 {
 	struct Qdisc *qdisc;
 	unsigned int i;
@@ -1569,7 +1569,7 @@ static int dev_qdisc_prepare_tx_queue_len(struct net_device *dev,
 	return 0;
 }
 
-static void dev_qdisc_commit_tx_queue_len(struct net_device *dev)
+void dev_qdisc_commit_tx_queue_len(struct net_device *dev)
 {
 	bool up = dev->flags & IFF_UP;
 	struct Qdisc *qdisc;
@@ -1586,17 +1586,6 @@ static void dev_qdisc_commit_tx_queue_len(struct net_device *dev)
 
 	if (up)
 		dev_activate(dev);
-}
-
-int dev_qdisc_change_tx_queue_len(struct net_device *dev)
-{
-	int ret;
-
-	ret = dev_qdisc_prepare_tx_queue_len(dev, dev->tx_queue_len);
-	if (!ret)
-		dev_qdisc_commit_tx_queue_len(dev);
-
-	return ret;
 }
 
 static void dev_init_scheduler_queue(struct net_device *dev,

@@ -48,7 +48,7 @@ struct tap_dev {
 	int			numqueues;
 	/* Size of the ptr_ring of all queues, as last set by
 	 * tap_queue_resize(). Can differ from dev->tx_queue_len
-	 * if a change of the latter failed after tap_queue_resize() ran.
+	 * while the latter is being changed.
 	 */
 	unsigned int		ring_size;
 	netdev_features_t	tap_features;

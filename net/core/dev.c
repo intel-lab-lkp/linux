@@ -10269,26 +10269,26 @@ int netif_change_tx_queue_len(struct net_device *dev, unsigned long new_len)
 		return -ERANGE;
 
 	if (new_len != orig_len) {
-		WRITE_ONCE(dev->tx_queue_len, new_len);
+		/* Nothing may fail once the new length is set. */
+		res = dev_qdisc_prepare_tx_queue_len(dev, new_len);
+		if (res)
+			goto err;
 		if (ops && ops->change_tx_queue_len) {
 			res = ops->change_tx_queue_len(dev, new_len);
 			if (res)
-				goto err_rollback;
+				goto err_abort;
 		}
-		res = call_netdevice_notifiers(NETDEV_CHANGE_TX_QUEUE_LEN, dev);
-		res = notifier_to_errno(res);
-		if (res)
-			goto err_rollback;
-		res = dev_qdisc_change_tx_queue_len(dev);
-		if (res)
-			goto err_rollback;
+		WRITE_ONCE(dev->tx_queue_len, new_len);
+		dev_qdisc_commit_tx_queue_len(dev);
+		call_netdevice_notifiers(NETDEV_CHANGE_TX_QUEUE_LEN, dev);
 	}
 
 	return 0;
 
-err_rollback:
+err_abort:
+	dev_qdisc_abort_tx_queue_len(dev);
+err:
 	netdev_err(dev, "refused to change device tx_queue_len\n");
-	WRITE_ONCE(dev->tx_queue_len, orig_len);
 	return res;
 }
 
