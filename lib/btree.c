@@ -631,6 +631,40 @@ void *btree_remove(struct btree_head *head, struct btree_geo *geo,
 }
 EXPORT_SYMBOL_GPL(btree_remove);
 
+static void *btree_remove_leaf_nobalance(struct btree_head *head, struct btree_geo *geo,
+		unsigned long *key)
+{
+	unsigned long *node;
+	int i, pos, fill;
+	void *ret;
+
+	/* if head is empty, we can't do anything */
+	if (!head->height)
+		return NULL;
+
+	/* we take level 1 since we are dealing with leaf nodes */
+	node = find_level(head, geo, key, 1);
+	pos = getpos(geo, node, key);
+	fill = getfill(geo, node, pos);
+
+	if (keycmp(geo, node, pos, key) != 0)
+		return NULL;
+
+	if (fill == 1)
+		return btree_remove(head, geo, key);
+
+	ret = bval(geo, node, pos);
+
+	/* remove the pair and shift entries. */
+	for (i = pos; i < fill - 1; i++) {
+		setkey(geo, node, i, bkey(geo, node, i + 1));
+		setval(geo, node, i, bval(geo, node, i + 1));
+	}
+	clearpair(geo, node, fill - 1);
+
+	return ret;
+
+}
 int btree_merge(struct btree_head *target, struct btree_head *victim,
 		struct btree_geo *geo, gfp_t gfp)
 {
@@ -649,9 +683,6 @@ int btree_merge(struct btree_head *target, struct btree_head *victim,
 		return 0;
 	}
 
-	/* TODO: This needs some optimizations.  Currently we do three tree
-	 * walks to remove a single object from the victim.
-	 */
 	for (;;) {
 		val = btree_last(victim, geo, key);
 		if (!val)
@@ -662,7 +693,8 @@ int btree_merge(struct btree_head *target, struct btree_head *victim,
 		/* We must make a copy of the key, as the original will get
 		 * mangled inside btree_remove. */
 		longcpy(dup, key, geo->keylen);
-		btree_remove(victim, geo, dup);
+		/* remove the leaf node without balancing the whole tree */
+		btree_remove_leaf_nobalance(victim, geo, dup);
 	}
 	return 0;
 }
