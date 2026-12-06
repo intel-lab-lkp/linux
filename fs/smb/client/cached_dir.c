@@ -138,7 +138,7 @@ int open_cached_dir(unsigned int xid, struct cifs_tcon *tcon,
 		    bool lookup_only, struct cached_fid **ret_cfid)
 {
 	struct cifs_ses *ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct cifs_open_parms oparms;
 	struct smb2_create_rsp *o_rsp = NULL;
 	struct smb2_query_info_rsp *qi_rsp = NULL;
@@ -174,7 +174,7 @@ replay_again:
 	/* reinitialize for possible replay */
 	flags = 0;
 	oplock = SMB2_OPLOCK_LEVEL_II;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (!server->ops->new_lease_key)
 		return smb_EIO(smb_eio_trace_no_lease_key);

@@ -919,8 +919,8 @@ cifs_mark_compound_mids_cancelled(struct mid_q_entry **mid, int count)
  * reconnect), preferring the least loaded one. If no eligible channel is
  * found, fall back to the primary channel (index 0).
  *
- * Return: TCP_Server_Info pointer for the chosen channel, or NULL if @ses is
- * NULL.
+ * Return: TCP_Server_Info pointer for the chosen channel with a reference,
+ * which the caller drops with cifs_put_channel(), or NULL if @ses is NULL.
  */
 struct TCP_Server_Info *cifs_pick_channel(struct cifs_ses *ses)
 {
@@ -958,6 +958,12 @@ struct TCP_Server_Info *cifs_pick_channel(struct cifs_ses *ses)
 	}
 
 	server = ses->chans[index].server;
+	/*
+	 * A channel can be removed while the caller still uses its
+	 * server, e.g. across a replay back-off, so take a reference.
+	 */
+	if (server)
+		cifs_tcp_server_get(server);
 	spin_unlock(&ses->chan_lock);
 
 	return server;

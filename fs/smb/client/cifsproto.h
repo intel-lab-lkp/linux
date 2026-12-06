@@ -7,6 +7,7 @@
  */
 #ifndef _CIFSPROTO_H
 #define _CIFSPROTO_H
+#include <linux/cleanup.h>
 #include <linux/nls.h>
 #include <linux/ctype.h>
 #include "cifsglob.h"
@@ -281,6 +282,25 @@ struct TCP_Server_Info *cifs_get_tcp_session(struct smb3_fs_context *ctx,
 void cifs_put_tcp_session(struct TCP_Server_Info *server, int from_reconnect);
 void cifs_tcp_server_get(struct TCP_Server_Info *server);
 void cifs_tcp_server_put(struct TCP_Server_Info *server);
+
+/* drop the reference of a server cifs_pick_channel() returned */
+static inline void cifs_put_channel(struct TCP_Server_Info *server)
+{
+	if (server)
+		cifs_tcp_server_put(server);
+}
+DEFINE_FREE(cifs_put_channel, struct TCP_Server_Info *, cifs_put_channel(_T))
+
+/*
+ * Drop the reference of the channel server picked before, e.g. by the
+ * previous pass of a replay loop, and pick one again.
+ */
+static inline void cifs_repick_channel(struct TCP_Server_Info **server,
+				       struct cifs_ses *ses)
+{
+	cifs_put_channel(*server);
+	*server = cifs_pick_channel(ses);
+}
 void cifs_put_tcon(struct cifs_tcon *tcon, enum smb3_tcon_ref_trace trace);
 
 void cifs_release_automount_timer(void);

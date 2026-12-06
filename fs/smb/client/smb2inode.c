@@ -222,7 +222,7 @@ static int smb2_compound_op(const unsigned int xid, struct cifs_tcon *tcon,
 	struct cifs_open_info_data *idata;
 	struct cifs_ses *ses = tcon->ses;
 	struct reparse_data_buffer *rbuf;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int resp_buftype[MAX_COMPOUND];
 	int retries = 0, cur_sleep = 0;
 	__u8 delete_pending[8] = {1,};
@@ -243,7 +243,7 @@ replay_again:
 	flags = 0;
 	oplock = SMB2_OPLOCK_LEVEL_NONE;
 	num_rqst = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	vars = kzalloc_obj(*vars);
 	if (vars == NULL) {
@@ -1111,7 +1111,7 @@ smb2_unlink(const unsigned int xid, struct cifs_tcon *tcon, const char *name,
 	struct kvec open_iov[SMB2_CREATE_IOV_SIZE];
 	__le16 *utf16_path __free(kfree) = NULL;
 	int retries = 0, cur_sleep = 0;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct cifs_open_parms oparms;
 	struct smb2_create_req *creq;
 	struct inode *inode = NULL;
@@ -1132,7 +1132,7 @@ smb2_unlink(const unsigned int xid, struct cifs_tcon *tcon, const char *name,
 		flags |= CIFS_TRANSFORM_REQ;
 again:
 	oplock = SMB2_OPLOCK_LEVEL_NONE;
-	server = cifs_pick_channel(tcon->ses);
+	cifs_repick_channel(&server, tcon->ses);
 
 	memset(rqst, 0, sizeof(rqst));
 	memset(resp_buftype, 0, sizeof(resp_buftype));
@@ -1277,7 +1277,8 @@ int smb2_rename_path(const unsigned int xid,
 static int clear_tmpfile_attr(const unsigned int xid, struct cifs_tcon *tcon,
 			      struct inode *inode, const char *full_path)
 {
-	struct TCP_Server_Info *server = cifs_pick_channel(tcon->ses);
+	struct TCP_Server_Info *server __free(cifs_put_channel) =
+		cifs_pick_channel(tcon->ses);
 	struct cifsInodeInfo *cinode = CIFS_I(inode);
 	FILE_BASIC_INFO fi;
 

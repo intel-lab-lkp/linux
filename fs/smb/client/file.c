@@ -316,8 +316,9 @@ static void cifs_prepare_write(struct netfs_io_subrequest *subreq)
 		wdata->have_xid = true;
 	}
 
-	server = cifs_pick_channel(tlink_tcon(open_file->tlink)->ses);
-	wdata->server = server;
+	/* the reference of the channel is dropped by cifs_free_subrequest() */
+	cifs_repick_channel(&wdata->server, tlink_tcon(open_file->tlink)->ses);
+	server = wdata->server;
 	wdata->deferred = false;
 
 	if (reprepared) {
@@ -575,8 +576,9 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 		rdata->have_xid = true;
 	}
 
-	server = cifs_pick_channel(tlink_tcon(req->cfile->tlink)->ses);
-	rdata->server = server;
+	/* the reference of the channel is dropped by cifs_free_subrequest() */
+	cifs_repick_channel(&rdata->server, tlink_tcon(req->cfile->tlink)->ses);
+	server = rdata->server;
 
 	if (cifs_io_aborted(rdata) ||
 	    (reprepared && cifs_io_stopped(rdata)))
@@ -794,6 +796,10 @@ static void cifs_free_subrequest(struct netfs_io_subrequest *subreq)
 
 	if (rdata->have_xid)
 		free_xid(rdata->xid);
+
+	/* from cifs_pick_channel() in cifs_prepare_read/write() */
+	cifs_put_channel(rdata->server);
+	rdata->server = NULL;
 }
 
 const struct netfs_request_ops cifs_req_ops = {
@@ -1721,7 +1727,7 @@ cifs_relock_file(struct cifsFileInfo *cfile)
 
 static bool reopen_aborted(struct cifs_tcon *tcon, int aborts)
 {
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 
 	if (atomic_read(&tcon->umount_aborts) == aborts)
 		return false;

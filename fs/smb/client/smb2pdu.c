@@ -2177,7 +2177,8 @@ int SMB2_tcon(const unsigned int xid, struct cifs_ses *ses, const char *tree,
 	__le16 *unc_path = NULL;
 	int flags = 0;
 	unsigned int total_len;
-	struct TCP_Server_Info *server = cifs_pick_channel(ses);
+	struct TCP_Server_Info *server __free(cifs_put_channel) =
+		cifs_pick_channel(ses);
 
 	cifs_dbg(FYI, "TCON\n");
 
@@ -2318,7 +2319,8 @@ SMB2_tdis(const unsigned int xid, struct cifs_tcon *tcon)
 	struct smb2_tree_disconnect_req *req; /* response is trivial */
 	int rc = 0;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server = cifs_pick_channel(ses);
+	struct TCP_Server_Info *server __free(cifs_put_channel) =
+		cifs_pick_channel(ses);
 	int flags = 0;
 	unsigned int total_len;
 	struct kvec iov[1];
@@ -3007,7 +3009,7 @@ int smb311_posix_mkdir(const unsigned int xid, struct inode *inode,
 	int flags = 0;
 	unsigned int total_len;
 	__le16 *utf16_path = NULL;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int retries = 0, cur_sleep = 0;
 
 replay_again:
@@ -3015,7 +3017,7 @@ replay_again:
 	pc_buf = NULL;
 	flags = 0;
 	n_iov = 2;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	cifs_dbg(FYI, "mkdir\n");
 
@@ -3370,7 +3372,7 @@ SMB2_open(const unsigned int xid, struct cifs_open_parms *oparms, __le16 *path,
 	struct smb2_create_rsp *rsp = NULL;
 	struct cifs_tcon *tcon = oparms->tcon;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct kvec iov[SMB2_CREATE_IOV_SIZE];
 	struct kvec rsp_iov = {NULL, 0};
 	int resp_buftype = CIFS_NO_BUFFER;
@@ -3392,7 +3394,7 @@ replay_again:
 	resp_buftype = CIFS_NO_BUFFER;
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 	/* reissue the same create: a durable reconnect clears ->reconnect */
 	oparms->disposition = disp;
 	oparms->reconnect = reconnect;
@@ -3639,7 +3641,7 @@ SMB2_ioctl(const unsigned int xid, struct cifs_tcon *tcon, u64 persistent_fid,
 	struct smb_rqst rqst;
 	struct smb2_ioctl_rsp *rsp = NULL;
 	struct cifs_ses *ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct kvec iov[SMB2_IOCTL_IOV_SIZE];
 	struct kvec rsp_iov = {NULL, 0};
 	int resp_buftype = CIFS_NO_BUFFER;
@@ -3659,7 +3661,7 @@ replay_again:
 	resp_buftype = CIFS_NO_BUFFER;
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (!server)
 		return smb_EIO(smb_eio_trace_null_pointers);
@@ -3841,7 +3843,7 @@ __SMB2_close(const unsigned int xid, struct cifs_tcon *tcon,
 	struct smb_rqst rqst;
 	struct smb2_close_rsp *rsp = NULL;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct kvec iov[1];
 	struct kvec rsp_iov;
 	int resp_buftype = CIFS_NO_BUFFER;
@@ -3856,7 +3858,7 @@ replay_again:
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
 	query_attrs = false;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	cifs_dbg(FYI, "Close\n");
 
@@ -4054,7 +4056,7 @@ query_info(const unsigned int xid, struct cifs_tcon *tcon,
 	int rc = 0;
 	int resp_buftype = CIFS_NO_BUFFER;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int flags = 0;
 	bool allocated = false;
 	int retries = 0, cur_sleep = 0;
@@ -4070,7 +4072,7 @@ replay_again:
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
 	allocated = false;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (!server)
 		return smb_EIO(smb_eio_trace_null_pointers);
@@ -4237,7 +4239,7 @@ SMB2_change_notify(const unsigned int xid, struct cifs_tcon *tcon,
 		u32 *plen /* returned data len */)
 {
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	struct smb_rqst rqst;
 	struct smb2_change_notify_rsp *smb_rsp;
 	struct kvec iov[1];
@@ -4252,7 +4254,7 @@ replay_again:
 	resp_buftype = CIFS_NO_BUFFER;
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	cifs_dbg(FYI, "change notify\n");
 	if (!ses || !server)
@@ -4588,7 +4590,7 @@ SMB2_flush(const unsigned int xid, struct cifs_tcon *tcon, u64 persistent_fid,
 	struct smb_rqst rqst;
 	struct kvec iov[1];
 	struct kvec rsp_iov = {NULL, 0};
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int resp_buftype = CIFS_NO_BUFFER;
 	int flags = 0;
 	int rc = 0;
@@ -4599,7 +4601,7 @@ replay_again:
 	resp_buftype = CIFS_NO_BUFFER;
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	cifs_dbg(FYI, "flush\n");
 	if (!ses || !(ses->server))
@@ -5036,9 +5038,9 @@ out:
 	return rc;
 }
 
-int
-SMB2_read(const unsigned int xid, struct cifs_io_parms *io_parms,
-	  unsigned int *nbytes, char **buf, int *buf_type)
+static int
+__SMB2_read(const unsigned int xid, struct cifs_io_parms *io_parms,
+	    unsigned int *nbytes, char **buf, int *buf_type)
 {
 	struct smb_rqst rqst;
 	int resp_buftype, rc;
@@ -5050,9 +5052,6 @@ SMB2_read(const unsigned int xid, struct cifs_io_parms *io_parms,
 	u16 data_offset;
 	int flags = CIFS_LOG_ERROR;
 	struct cifs_ses *ses = io_parms->tcon->ses;
-
-	if (!io_parms->server)
-		io_parms->server = cifs_pick_channel(io_parms->tcon->ses);
 
 	*nbytes = 0;
 	rc = smb2_new_read_req((void **)&req, &total_len, io_parms, NULL, 0, 0);
@@ -5138,6 +5137,27 @@ SMB2_read(const unsigned int xid, struct cifs_io_parms *io_parms,
 		else if (resp_buftype == CIFS_LARGE_BUFFER)
 			*buf_type = CIFS_LARGE_BUFFER;
 	}
+	return rc;
+}
+
+/*
+ * If the caller didn't choose a channel in io_parms->server, use one for
+ * this call only, cifs_pick_channel() returns it with a reference.
+ */
+int
+SMB2_read(const unsigned int xid, struct cifs_io_parms *io_parms,
+	  unsigned int *nbytes, char **buf, int *buf_type)
+{
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
+	int rc;
+
+	if (io_parms->server)
+		return __SMB2_read(xid, io_parms, nbytes, buf, buf_type);
+
+	server = cifs_pick_channel(io_parms->tcon->ses);
+	io_parms->server = server;
+	rc = __SMB2_read(xid, io_parms, nbytes, buf, buf_type);
+	io_parms->server = NULL;
 	return rc;
 }
 
@@ -5474,9 +5494,9 @@ out:
  * elements with data to write that begins with position 1 in iov array. All
  * data length is specified by count.
  */
-int
-SMB2_write(const unsigned int xid, struct cifs_io_parms *io_parms,
-	   unsigned int *nbytes, struct kvec *iov, int n_vec)
+static int
+__SMB2_write(const unsigned int xid, struct cifs_io_parms *io_parms,
+	     unsigned int *nbytes, struct kvec *iov, int n_vec)
 {
 	struct smb_rqst rqst;
 	int rc = 0;
@@ -5493,8 +5513,6 @@ replay_again:
 	/* reinitialize for possible replay */
 	flags = 0;
 	*nbytes = 0;
-	if (!io_parms->server)
-		io_parms->server = cifs_pick_channel(io_parms->tcon->ses);
 	server = io_parms->server;
 	if (server == NULL)
 		return -ECONNABORTED;
@@ -5575,6 +5593,24 @@ replay_again:
 	    smb2_should_replay(io_parms->tcon, &retries, &cur_sleep))
 		goto replay_again;
 
+	return rc;
+}
+
+/* see SMB2_read() for io_parms->server */
+int
+SMB2_write(const unsigned int xid, struct cifs_io_parms *io_parms,
+	   unsigned int *nbytes, struct kvec *iov, int n_vec)
+{
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
+	int rc;
+
+	if (io_parms->server)
+		return __SMB2_write(xid, io_parms, nbytes, iov, n_vec);
+
+	server = cifs_pick_channel(io_parms->tcon->ses);
+	io_parms->server = server;
+	rc = __SMB2_write(xid, io_parms, nbytes, iov, n_vec);
+	io_parms->server = NULL;
 	return rc;
 }
 
@@ -5900,7 +5936,7 @@ SMB2_query_directory(const unsigned int xid, struct cifs_tcon *tcon,
 	struct kvec rsp_iov;
 	int rc = 0;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int flags = 0;
 	int retries = 0, cur_sleep = 0;
 
@@ -5909,7 +5945,7 @@ replay_again:
 	resp_buftype = CIFS_NO_BUFFER;
 	memset(&rsp_iov, 0, sizeof(rsp_iov));
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (!ses || !(ses->server))
 		return smb_EIO(smb_eio_trace_null_pointers);
@@ -6041,14 +6077,14 @@ send_set_info(const unsigned int xid, struct cifs_tcon *tcon,
 	int rc = 0;
 	int resp_buftype;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int flags = 0;
 	int retries = 0, cur_sleep = 0;
 
 replay_again:
 	/* reinitialize for possible replay */
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (!ses || !server)
 		return smb_EIO(smb_eio_trace_null_pointers);
@@ -6173,7 +6209,7 @@ SMB2_oplock_break(const unsigned int xid, struct cifs_tcon *tcon,
 	int rc;
 	struct smb2_oplock_break *req = NULL;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int flags = CIFS_OBREAK_OP;
 	unsigned int total_len;
 	struct kvec iov[1];
@@ -6184,7 +6220,7 @@ SMB2_oplock_break(const unsigned int xid, struct cifs_tcon *tcon,
 replay_again:
 	/* reinitialize for possible replay */
 	flags = CIFS_OBREAK_OP;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	cifs_dbg(FYI, "SMB2_oplock_break\n");
 	rc = smb2_plain_req_init(SMB2_OPLOCK_BREAK, tcon, server,
@@ -6313,7 +6349,7 @@ SMB311_posix_qfs_info(const unsigned int xid, struct cifs_tcon *tcon,
 	int rc = 0;
 	int resp_buftype;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	FILE_SYSTEM_POSIX_INFO *info = NULL;
 	int flags = 0;
 	int retries = 0, cur_sleep = 0;
@@ -6321,7 +6357,7 @@ SMB311_posix_qfs_info(const unsigned int xid, struct cifs_tcon *tcon,
 replay_again:
 	/* reinitialize for possible replay */
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	rc = build_qfs_info_req(&iov, tcon, server,
 				FS_POSIX_INFORMATION,
@@ -6382,7 +6418,7 @@ SMB2_QFS_attr(const unsigned int xid, struct cifs_tcon *tcon,
 	int rc = 0;
 	int resp_buftype, max_len, min_len;
 	struct cifs_ses *ses = tcon->ses;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	unsigned int rsp_len, offset;
 	int flags = 0;
 	int retries = 0, cur_sleep = 0;
@@ -6390,7 +6426,7 @@ SMB2_QFS_attr(const unsigned int xid, struct cifs_tcon *tcon,
 replay_again:
 	/* reinitialize for possible replay */
 	flags = 0;
-	server = cifs_pick_channel(ses);
+	cifs_repick_channel(&server, ses);
 
 	if (level == FS_DEVICE_INFORMATION) {
 		max_len = sizeof(FILE_SYSTEM_DEVICE_INFO);
@@ -6488,13 +6524,13 @@ smb2_lockv(const unsigned int xid, struct cifs_tcon *tcon,
 	unsigned int count;
 	int flags = CIFS_NO_RSP_BUF;
 	unsigned int total_len;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int retries = 0, cur_sleep = 0;
 
 replay_again:
 	/* reinitialize for possible replay */
 	flags = CIFS_NO_RSP_BUF;
-	server = cifs_pick_channel(tcon->ses);
+	cifs_repick_channel(&server, tcon->ses);
 
 	cifs_dbg(FYI, "smb2_lockv num lock %d\n", num_lock);
 
@@ -6595,7 +6631,8 @@ SMB2_lease_break(const unsigned int xid, struct cifs_tcon *tcon,
 	int resp_buf_type;
 	__u64 *please_key_high;
 	__u64 *please_key_low;
-	struct TCP_Server_Info *server = cifs_pick_channel(tcon->ses);
+	struct TCP_Server_Info *server __free(cifs_put_channel) =
+		cifs_pick_channel(tcon->ses);
 
 	cifs_dbg(FYI, "SMB2_lease_break\n");
 	rc = smb2_plain_req_init(SMB2_OPLOCK_BREAK, tcon, server,
