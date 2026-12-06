@@ -9349,6 +9349,18 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 					ATH11K_STATE_RESTARTING;
 	spin_unlock_bh(&ar->data_lock);
 
+	/*
+	 * The firmware crashed again during this restart, and no restart
+	 * that supersedes it has been requested yet. The radio is up like a
+	 * running one, and the recovery of the crash restarts it.
+	 */
+	if (recovered && test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
+		ath11k_warn(ab, "firmware crashed while pdev %d was restarting\n",
+			    ar->pdev->pdev_id);
+		ieee80211_wake_queues(ar->hw);
+		goto out;
+	}
+
 	if (recovered) {
 		ath11k_warn(ar->ab, "pdev %d successfully recovered\n",
 			    ar->pdev->pdev_id);
@@ -9365,7 +9377,9 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 			/* When there are multiple radios in an SOC,
 			 * the recovery has to be done for each radio
 			 */
-			if (recovery_count == ab->reset_radios)
+			if (recovery_count == ab->reset_radios &&
+			    test_and_clear_bit(ATH11K_FLAG_RESET_FW_READY,
+					       &ab->dev_flags))
 				ath11k_core_reset_done(ab);
 		}
 		if (ar->ab->hw_params.support_fw_mac_sequence) {
@@ -9376,6 +9390,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 		}
 	}
 
+out:
 	mutex_unlock(&ar->conf_mutex);
 }
 
