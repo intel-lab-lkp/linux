@@ -2832,8 +2832,8 @@ static int cyapa_pip_event_process(struct cyapa *cyapa,
 		 * The time is used to execute device runtime resume
 		 * process.
 		 */
-		pm_runtime_get_sync(dev);
-		pm_runtime_put_sync_autosuspend(dev);
+		pm_runtime_get(dev);
+		pm_runtime_put_autosuspend(dev);
 		return 0;
 	} else if (report_id != PIP_TOUCH_REPORT_ID &&
 			report_id != PIP_BTN_REPORT_ID &&
