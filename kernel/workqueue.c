@@ -7251,22 +7251,21 @@ int workqueue_online_cpu(unsigned int cpu)
 {
 	struct worker_pool *pool;
 	struct workqueue_struct *wq;
-	int pi;
+	int bkt;
 
 	mutex_lock(&wq_pool_mutex);
 
 	cpumask_set_cpu(cpu, wq_online_cpumask);
 
-	for_each_pool(pool, pi) {
-		/* BH pools aren't affected by hotplug */
-		if (pool->flags & POOL_BH)
-			continue;
-
+	for_each_cpu_worker_pool(pool, cpu) {
 		mutex_lock(&wq_pool_attach_mutex);
-		if (pool->cpu == cpu)
-			rebind_workers(pool);
-		else if (pool->cpu < 0)
-			restore_unbound_workers_cpumask(pool, cpu);
+		rebind_workers(pool);
+		mutex_unlock(&wq_pool_attach_mutex);
+	}
+
+	hash_for_each(unbound_pool_hash, bkt, pool, hash_node) {
+		mutex_lock(&wq_pool_attach_mutex);
+		restore_unbound_workers_cpumask(pool, cpu);
 		mutex_unlock(&wq_pool_attach_mutex);
 	}
 
