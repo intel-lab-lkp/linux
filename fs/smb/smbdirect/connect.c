@@ -29,8 +29,12 @@ int smbdirect_connect(struct smbdirect_socket *sc, const struct sockaddr *dst)
 	};
 	int ret;
 
+	/*
+	 * E.g. the initial rdma_cm handler recorded a device removal
+	 * after smbdirect_socket_bind().
+	 */
 	if (sc->first_error)
-		return -ENOTCONN;
+		return sc->first_error;
 
 	if (sc->status != SMBDIRECT_SOCKET_CREATED)
 		return -EALREADY;
@@ -67,6 +71,14 @@ static int smbdirect_connect_setup_connection(struct smbdirect_socket *sc)
 	rdma_lock_handler(sc->rdma.cm_id);
 	sc->rdma.cm_id->event_handler = smbdirect_connect_rdma_event_handler;
 	rdma_unlock_handler(sc->rdma.cm_id);
+
+	/*
+	 * The initial handler may have recorded an error before the
+	 * handler was replaced under the handler lock, nothing reaches
+	 * it after that.
+	 */
+	if (sc->first_error)
+		return sc->first_error;
 
 	if (SMBDIRECT_CHECK_STATUS_WARN(sc, SMBDIRECT_SOCKET_CREATED))
 		return -EINVAL;
