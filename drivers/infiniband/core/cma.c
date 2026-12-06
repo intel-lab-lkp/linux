@@ -5347,13 +5347,22 @@ static void cma_send_device_removal_put(struct rdma_id_private *id_priv)
 		_destroy_id(id_priv, state);
 		return;
 	}
+
+	/*
+	 * Cancel any pending SA route query while handler_mutex is still held
+	 * so a concurrent destroy_id_handler_unlock() cannot clear
+	 * id_priv->id.device via cma_release_dev() first.
+	 */
+	if (state == RDMA_CM_ROUTE_QUERY)
+		cma_cancel_route(id_priv);
 	mutex_unlock(&id_priv->handler_mutex);
 
 	/*
 	 * If this races with destroy then the thread that first assigns state
 	 * to a destroying does the cancel.
 	 */
-	cma_cancel_operation(id_priv, state);
+	if (state == RDMA_CM_ADDR_QUERY)
+		rdma_addr_cancel(&id_priv->id.route.addr.dev_addr);
 	cma_id_put(id_priv);
 }
 
