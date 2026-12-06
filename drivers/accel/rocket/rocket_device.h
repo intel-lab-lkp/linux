@@ -16,6 +16,8 @@ struct rocket_device {
 	struct drm_device ddev;
 
 	struct mutex sched_lock;
+	/* Open files, under @sched_lock */
+	struct list_head files;
 
 	struct rocket_core *cores;
 	unsigned int num_cores;
