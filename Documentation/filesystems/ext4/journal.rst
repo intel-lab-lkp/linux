@@ -12,7 +12,7 @@ data transaction is fully written to the disk and flushed from the disk write
 cache, a record of the data being committed is also written to the journal. At
 some later point in time, the journal code writes the transactions to their
 final locations on disk (this could involve a lot of seeking or a lot of small
-read-write-erases) before erasing the commit record. Should the system
+read-write-erase cycles) before erasing the commit record. Should the system
 crash during the second slow write, the journal can be replayed all the
 way to the latest commit record, guaranteeing the atomicity of whatever
 gets written through the journal to the disk. The effect of this is to
@@ -28,20 +28,20 @@ metadata are written to disk through the journal. This is slower but
 safest. If ``data=writeback``, dirty data blocks are not flushed to the
 disk before the metadata are written to disk through the journal.
 
-In case of ``data=ordered`` mode, Ext4 also supports fast commits which
+In case of ``data=ordered`` mode, ext4 also supports fast commits which
 help reduce commit latency significantly. The default ``data=ordered``
 mode works by logging metadata blocks to the journal. In fast commit
-mode, Ext4 only stores the minimal delta needed to recreate the
+mode, ext4 only stores the minimal delta needed to recreate the
 affected metadata in fast commit space that is shared with JBD2.
 Once the fast commit area fills in or if fast commit is not possible
-or if JBD2 commit timer goes off, Ext4 performs a traditional full commit.
+or if JBD2 commit timer goes off, ext4 performs a traditional full commit.
 A full commit invalidates all the fast commits that happened before
 it and thus it makes the fast commit area empty for further fast
 commits. This feature needs to be enabled at mkfs time.
 
 The journal inode is typically inode 8. The first 68 bytes of the
 journal inode are replicated in the ext4 superblock. The journal itself
-is normal (but hidden) file within the filesystem. The file usually
+is a normal (but hidden) file within the filesystem. The file usually
 consumes an entire block group, though mke2fs tries to put it in the
 middle of the disk.
 
@@ -64,9 +64,9 @@ Generally speaking, the journal has this format:
 
    * - Superblock
      - descriptor_block (data_blocks or revocation_block) [more data or
-       revocations] commmit_block
+       revocations] commit_block
      - [more transactions...]
-   * - 
+   * -
      - One transaction
      -
 
@@ -94,9 +94,9 @@ superblock.
      - ext4 Superblock
      - Journal Superblock
      - descriptor_block (data_blocks or revocation_block) [more data or
-       revocations] commmit_block
+       revocations] commit_block
      - [more transactions...]
-   * - 
+   * -
      -
      -
      - One transaction
@@ -158,7 +158,7 @@ Super Block
 ~~~~~~~~~~~
 
 The super block for the journal is much simpler as compared to ext4's.
-The key data kept within are size of the journal, and where to find the
+The key data kept within are the size of the journal, and where to find the
 start of the log of transactions.
 
 The journal superblock is recorded as ``struct journal_superblock_s``,
@@ -215,7 +215,7 @@ which is 1024 bytes long:
      - The remaining fields are only valid in a v2 superblock.
    * - 0x24
      - __be32
-     - s_feature_compat;
+     - s_feature_compat
      - Compatible feature set. See the table jbd2_compat_ below.
    * - 0x28
      - __be32
@@ -249,7 +249,7 @@ which is 1024 bytes long:
    * - 0x50
      - __u8
      - s_checksum_type
-     - Checksum algorithm used for the journal.  See jbd2_checksum_type_ for
+     - Checksum algorithm used for the journal. See jbd2_checksum_type_ for
        more info.
    * - 0x51
      - __u8[3]
@@ -324,7 +324,7 @@ The journal incompat features are any combination of the following:
 
 .. _jbd2_checksum_type:
 
-Journal checksum type codes are one of the following.  crc32 or crc32c are the
+Journal checksum type codes are one of the following. crc32 or crc32c are the
 most likely choices.
 
 .. list-table::
@@ -489,7 +489,7 @@ following. The size is 8, 12, 24, or 28 bytes:
        field.
 
 If JBD2_FEATURE_INCOMPAT_CSUM_V2 or
-JBD2_FEATURE_INCOMPAT_CSUM_V3 are set, the end of the block is a
+JBD2_FEATURE_INCOMPAT_CSUM_V3 is set, the end of the block is a
 ``struct jbd2_journal_block_tail``, which looks like this:
 
 .. list-table::
@@ -531,7 +531,7 @@ mistakenly thought. Any block being added to a transaction will cause
 the removal of all existing revocation records for that block.
 
 Revocation blocks are described in
-``struct jbd2_journal_revoke_header_s``, are at least 16 bytes in
+``struct jbd2_journal_revoke_header_s``, and are at least 16 bytes in
 length, but use a full block:
 
 .. list-table::
@@ -561,7 +561,7 @@ the superblock advertises 64-bit block number support, or 4 bytes
 otherwise.
 
 If JBD2_FEATURE_INCOMPAT_CSUM_V2 or
-JBD2_FEATURE_INCOMPAT_CSUM_V3 are set, the end of the revocation
+JBD2_FEATURE_INCOMPAT_CSUM_V3 is set, the end of the revocation
 block is a ``struct jbd2_journal_revoke_tail``, which has this format:
 
 .. list-table::
@@ -635,7 +635,7 @@ Fast commits
 ~~~~~~~~~~~~
 
 Fast commit area is organized as a log of tag length values. Each TLV has
-a ``struct ext4_fc_tl`` in the beginning which stores the tag and the length
+a ``struct ext4_fc_tl`` at the beginning which stores the tag and the length
 of the entire field. It is followed by variable length tag specific value.
 Here is the list of supported tags and their meanings:
 
@@ -703,11 +703,11 @@ state as a "series" of outcomes:
 - Unlink dirent a
 - Inode 10 with valid refcount
 
-Now when recovery code runs, it needs "enforce" this state on the file
+Now when recovery code runs, it needs to enforce this state on the file
 system. This is what guarantees idempotence of fast commit replay.
 
 Let's take an example of a procedure that is not idempotent and see how fast
-commits make it idempotent. Consider following sequence of operations:
+commits make it idempotent. Consider the following sequence of operations:
 
 1) rm A
 2) mv B A
@@ -733,12 +733,12 @@ If we crash after (3) we will have file A linked to inode 11. During the second
 replay, we will remove file A (inode 11). But we will create it back and make
 it point to inode 11. We won't find B, so we'll just skip that step. At this
 point, the refcount for inode 11 is not reliable, but that gets fixed by the
-replay of last inode 11 tag. Thus, by converting a non-idempotent procedure
+replay of the last inode 11 tag. Thus, by converting a non-idempotent procedure
 into a series of idempotent outcomes, fast commits ensured idempotence during
 the replay.
 
 Journal Checkpoint
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~
 
 Checkpointing the journal ensures all transactions and their associated buffers
 are submitted to the disk. In-progress transactions are waited upon and included
@@ -749,7 +749,7 @@ the journal_t structure.
 A journal checkpoint can be triggered from userspace via the ioctl
 EXT4_IOC_CHECKPOINT. This ioctl takes a single, u64 argument for flags.
 Currently, three flags are supported. First, EXT4_IOC_CHECKPOINT_FLAG_DRY_RUN
-can be used to verify input to the ioctl. It returns error if there is any
+can be used to verify input to the ioctl. It returns an error if there is any
 invalid input, otherwise it returns success without performing
 any checkpointing. This can be used to check whether the ioctl exists on a
 system and to verify there are no issues with arguments or flags. The
