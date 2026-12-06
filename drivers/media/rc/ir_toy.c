@@ -68,6 +68,9 @@ struct irtoy {
 
 	void *tx_buf;
 	uint tx_len;
+	uint tx_pending;	/* chunk to send once urb_out is idle */
+	spinlock_t lock;	/* protects state, tx_* and urb_out submission */
+	bool urb_out_busy;
 
 	uint emitted;
 	uint hw_version;
@@ -76,6 +79,29 @@ struct irtoy {
 
 	char phys[64];
 };
+
+/* Caller must hold irtoy->lock. */
+static void irtoy_tx_submit(struct irtoy *irtoy, uint len)
+{
+	int err;
+
+	memcpy(irtoy->out, irtoy->tx_buf, len);
+	irtoy->urb_out->transfer_buffer_length = len;
+	irtoy->urb_out_busy = true;
+
+	err = usb_submit_urb(irtoy->urb_out, GFP_ATOMIC);
+	if (err) {
+		dev_err(irtoy->dev, "fail to submit tx buf urb: %d\n", err);
+		irtoy->urb_out_busy = false;
+		irtoy->tx_pending = 0;
+		irtoy->state = STATE_IRDATA;
+		complete(&irtoy->command_done);
+		return;
+	}
+
+	irtoy->tx_buf += len;
+	irtoy->tx_len -= len;
+}
 
 static void irtoy_response(struct irtoy *irtoy, u32 len)
 {
@@ -164,8 +190,8 @@ static void irtoy_response(struct irtoy *irtoy, u32 len)
 		} else {
 			// send next part of tx buffer
 			uint space = irtoy->in[0];
+			unsigned long flags;
 			uint buf_len;
-			int err;
 
 			if (len != 1 || space > MAX_PACKET || space == 0) {
 				dev_dbg(irtoy->dev, "packet length expected: %*phN\n",
@@ -175,22 +201,14 @@ static void irtoy_response(struct irtoy *irtoy, u32 len)
 
 			buf_len = min(space, irtoy->tx_len);
 
-			dev_dbg(irtoy->dev, "remaining:%u sending:%u\n",
-				irtoy->tx_len, buf_len);
-
-			memcpy(irtoy->out, irtoy->tx_buf, buf_len);
-			irtoy->urb_out->transfer_buffer_length = buf_len;
-			err = usb_submit_urb(irtoy->urb_out, GFP_ATOMIC);
-			if (err != 0) {
-				dev_err(irtoy->dev, "fail to submit tx buf urb: %d\n",
-					err);
-				irtoy->state = STATE_IRDATA;
-				complete(&irtoy->command_done);
-				break;
+			spin_lock_irqsave(&irtoy->lock, flags);
+			if (irtoy->state == STATE_TX) {
+				if (irtoy->urb_out_busy)
+					irtoy->tx_pending = buf_len;
+				else
+					irtoy_tx_submit(irtoy, buf_len);
 			}
-
-			irtoy->tx_buf += buf_len;
-			irtoy->tx_len -= buf_len;
+			spin_unlock_irqrestore(&irtoy->lock, flags);
 		}
 		break;
 	}
@@ -199,13 +217,27 @@ static void irtoy_response(struct irtoy *irtoy, u32 len)
 static void irtoy_out_callback(struct urb *urb)
 {
 	struct irtoy *irtoy = urb->context;
+	unsigned long flags;
 
-	if (urb->status == 0) {
-		if (irtoy->state == STATE_COMMAND_NO_RESP)
-			complete(&irtoy->command_done);
-	} else {
+	if (urb->status != 0)
 		dev_warn(irtoy->dev, "out urb status: %d\n", urb->status);
+
+	spin_lock_irqsave(&irtoy->lock, flags);
+	irtoy->urb_out_busy = false;
+
+	if (urb->status != 0) {
+		irtoy->tx_pending = 0;
+		if (irtoy->state == STATE_TX)
+			irtoy->state = STATE_IRDATA;
+	} else if (irtoy->state == STATE_COMMAND_NO_RESP) {
+		complete(&irtoy->command_done);
+	} else if (irtoy->tx_pending && irtoy->state == STATE_TX) {
+		uint len = irtoy->tx_pending;
+
+		irtoy->tx_pending = 0;
+		irtoy_tx_submit(irtoy, len);
 	}
+	spin_unlock_irqrestore(&irtoy->lock, flags);
 }
 
 static void irtoy_in_callback(struct urb *urb)
@@ -236,22 +268,37 @@ static void irtoy_in_callback(struct urb *urb)
 static int irtoy_command(struct irtoy *irtoy, const u8 *cmd, int cmd_len,
 			 enum state state)
 {
+	unsigned long flags;
 	int err;
+
+	/* the in endpoint can complete the command before urb_out is idle */
+	usb_kill_urb(irtoy->urb_out);
 
 	init_completion(&irtoy->command_done);
 
+	spin_lock_irqsave(&irtoy->lock, flags);
+	irtoy->tx_pending = 0;
 	irtoy->state = state;
-
 	memcpy(irtoy->out, cmd, cmd_len);
 	irtoy->urb_out->transfer_buffer_length = cmd_len;
+	irtoy->urb_out_busy = true;
+	err = usb_submit_urb(irtoy->urb_out, GFP_ATOMIC);
+	if (err) {
+		irtoy->urb_out_busy = false;
+		irtoy->state = STATE_IRDATA;
+	}
+	spin_unlock_irqrestore(&irtoy->lock, flags);
 
-	err = usb_submit_urb(irtoy->urb_out, GFP_KERNEL);
-	if (err != 0)
+	if (err)
 		return err;
 
 	if (!wait_for_completion_timeout(&irtoy->command_done,
 					 msecs_to_jiffies(TIMEOUT))) {
 		usb_kill_urb(irtoy->urb_out);
+		spin_lock_irqsave(&irtoy->lock, flags);
+		irtoy->tx_pending = 0;
+		irtoy->state = STATE_IRDATA;
+		spin_unlock_irqrestore(&irtoy->lock, flags);
 		return -ETIMEDOUT;
 	}
 
@@ -408,6 +455,8 @@ static int irtoy_probe(struct usb_interface *intf,
 	irtoy = kzalloc_obj(*irtoy);
 	if (!irtoy)
 		return -ENOMEM;
+
+	spin_lock_init(&irtoy->lock);
 
 	err = -ENOMEM;
 	irtoy->in = kmalloc(MAX_PACKET,  GFP_KERNEL);
