@@ -876,8 +876,15 @@ void ath11k_pci_disable_ce_irqs_except_wake_irq(struct ath11k_base *ab)
 		ce_pipe = &ab->ce.ce_pipe[i];
 		irq_idx = ATH11K_PCI_IRQ_CE0_OFFSET + i;
 
-		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR ||
-		    i == ATH11K_PCI_CE_WAKE_IRQ)
+		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
+			continue;
+
+		/* The wake CE stays armed for a WoW suspend, but not when the
+		 * rings go away for a firmware recovery, which enables every CE
+		 * again in ath11k_pcic_start().
+		 */
+		if (i == ATH11K_PCI_CE_WAKE_IRQ &&
+		    !test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
 			continue;
 
 		disable_irq_nosync(ab->irq_num[irq_idx]);
