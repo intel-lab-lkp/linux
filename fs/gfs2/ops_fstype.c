@@ -837,6 +837,7 @@ static int init_inodes(struct gfs2_sbd *sdp, int undo)
 {
 	int error = 0;
 	struct inode *master = d_inode(sdp->sd_master_dir);
+	struct gfs2_holder q_gh;
 
 	if (undo)
 		goto fail_qinode;
@@ -862,6 +863,20 @@ static int init_inodes(struct gfs2_sbd *sdp, int undo)
 		fs_err(sdp, "can't get quota file inode: %d\n", error);
 		goto fail_rindex;
 	}
+	error = gfs2_glock_nq_init(gfs2_inode_glock(sdp->sd_quota_inode),
+				   LM_ST_SHARED, 0, &q_gh);
+	if (error) {
+		fs_err(sdp, "can't lock quota file inode: %d\n", error);
+		goto fail_qinode;
+	}
+	if (!S_ISREG(sdp->sd_quota_inode->i_mode) ||
+	    !gfs2_is_jdata(GFS2_I(sdp->sd_quota_inode))) {
+		fs_err(sdp, "corrupt quota file inode\n");
+		error = -EINVAL;
+	}
+	gfs2_glock_dq_uninit(&q_gh);
+	if (error)
+		goto fail_qinode;
 	/*
 	 * i_rwsem on quota files is special. Since this inode is hidden system
 	 * file, we are safe to define locking ourselves.
