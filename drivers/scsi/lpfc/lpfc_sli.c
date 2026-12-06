@@ -3417,6 +3417,56 @@ lpfc_sli_prep_unsol_wqe(struct lpfc_hba *phba,
 	}
 }
 
+static int
+lpfc_sli_free_unsol_buf(struct lpfc_hba *phba, struct lpfc_dmabuf *mp)
+{
+	if (!mp)
+		return 0;
+
+	if (mp->buffer_tag & QUE_BUFTAG_BIT) {
+		lpfc_bsg_diag_buf_free(phba, mp);
+		return 0;
+	}
+
+	lpfc_in_buf_free(phba, mp);
+	return !(phba->sli3_options & LPFC_SLI3_HBQ_ENABLED);
+}
+
+static void
+lpfc_sli_free_unsol_iocb_bufs(struct lpfc_hba *phba,
+			      struct lpfc_sli_ring *pring,
+			      struct lpfc_iocbq *saveq)
+{
+	struct lpfc_iocbq *iocbq;
+	int repost_cnt = 0;
+
+	if (saveq->iocb.ulpBdeCount != 0 ||
+	    !(phba->sli3_options & LPFC_SLI3_HBQ_ENABLED)) {
+		repost_cnt += lpfc_sli_free_unsol_buf(phba, saveq->cmd_dmabuf);
+		saveq->cmd_dmabuf = NULL;
+	}
+	if (saveq->iocb.ulpBdeCount == 2) {
+		repost_cnt += lpfc_sli_free_unsol_buf(phba, saveq->bpl_dmabuf);
+		saveq->bpl_dmabuf = NULL;
+	}
+	if (phba->sli3_options & LPFC_SLI3_HBQ_ENABLED) {
+		list_for_each_entry(iocbq, &saveq->list, list) {
+			if (iocbq->iocb.ulpBdeCount != 0) {
+				lpfc_sli_free_unsol_buf(phba,
+							iocbq->cmd_dmabuf);
+				iocbq->cmd_dmabuf = NULL;
+			}
+			if (iocbq->iocb.ulpBdeCount == 2) {
+				lpfc_sli_free_unsol_buf(phba,
+							iocbq->bpl_dmabuf);
+				iocbq->bpl_dmabuf = NULL;
+			}
+		}
+	} else if (repost_cnt) {
+		lpfc_sli3_post_buffer(phba, pring, repost_cnt);
+	}
+}
+
 /**
  * lpfc_sli_process_unsol_iocb - Unsolicited iocb handler
  * @phba: Pointer to HBA context object.
@@ -3566,9 +3616,16 @@ lpfc_sli_process_unsol_iocb(struct lpfc_hba *phba, struct lpfc_sli_ring *pring,
 				break;
 			}
 		}
-		if (!found)
+		if (!found) {
+			if (saveq->iocb.ulpStatus != IOSTAT_INTERMED_RSP) {
+				lpfc_sli_free_unsol_iocb_bufs(phba, pring,
+							      saveq);
+				return 1;
+			}
 			list_add_tail(&saveq->clist,
 				      &pring->iocb_continue_saveq);
+			return 0;
+		}
 
 		if (saveq->iocb.ulpStatus != IOSTAT_INTERMED_RSP) {
 			list_del_init(&iocbq->clist);
