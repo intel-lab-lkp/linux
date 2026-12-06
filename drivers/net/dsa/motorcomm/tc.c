@@ -1394,6 +1394,86 @@ yt921x_acl_commit(struct yt921x_priv *priv, unsigned int entid, u8 entsmask)
 	return 0;
 }
 
+/* To ensure no frames are dropped during isolation update, two passes are
+ * required for refreshing: trap rules (redirect to software) which may be
+ * blocked by the new mask, then untrap fully offloadable ones after new mask
+ * is applied.
+ *
+ * Only non-skip_sw rules are refreshed: skip_sw rules cannot be degraded,
+ * port_bridge_leave() cannot be rejected (return value is void), nor can tc be
+ * told which rule got invalidated.
+ *
+ * Return 1 if any skip_sw rules are now invalidated.
+ */
+int yt921x_acl_refresh(struct yt921x_priv *priv, int port, bool untrap)
+{
+	u16 isolation_masks[YT921X_PORT_NUM];
+	bool inability = false;
+	int res;
+	int ret;
+
+	yt921x_isolation_calc(priv, NULL, isolation_masks);
+
+	ret = 0;
+
+	for (unsigned int blkid = 0; blkid < YT921X_ACL_BLK_NUM; blkid++) {
+		const struct yt921x_acl_blk *aclblk = priv->acl_blks[blkid];
+		unsigned long dsts;
+		unsigned long srcs;
+		unsigned int o;
+		bool assisting;
+
+		if (!aclblk)
+			continue;
+
+		for (unsigned int i = 0; i < YT921X_ACL_ENT_PER_BLK; i++) {
+			struct yt921x_acl_rule *aclrule;
+			unsigned int entid;
+
+			aclrule = aclblk->rules[i];
+			if (!aclrule)
+				continue;
+
+			if (!(aclrule->action[2] & YT921X_ACL_ACTc_FWD_EN) ||
+			    (aclrule->action[2] & YT921X_ACL_ACTc_FWD_M) !=
+			    YT921X_ACL_ACTc_FWD_REDIR)
+				continue;
+
+			srcs = FIELD_GET(YT921X_ACL_KEYb_SPORTS_M,
+					 aclrule->entries[0].key[1]);
+			dsts = FIELD_GET(YT921X_ACL_ACTc_FWD_REDIR_DPORTS_M,
+					 aclrule->action[2]);
+			if (!((srcs | dsts) & BIT(port)))
+				continue;
+
+			assisting = false;
+			for_each_set_bit(o, &srcs, YT921X_PORT_NUM)
+				if (dsts & isolation_masks[o]) {
+					assisting = true;
+					break;
+				}
+
+			if (!aclrule->sw_assisted) {
+				if (assisting)
+					inability = true;
+				continue;
+			}
+
+			entid = YT921X_ACL_ENT_PER_BLK * blkid + i;
+
+			if (aclrule->sw_assisting != assisting &&
+			    assisting != untrap) {
+				aclrule->sw_assisting = assisting;
+				res = yt921x_acl_commit(priv, entid, 0);
+				if (res && !ret)
+					ret = res;
+			}
+		}
+	}
+
+	return ret ? ret : inability ? 1 : 0;
+}
+
 static int
 yt921x_acl_del(struct yt921x_priv *priv, enum tc_setup_type type,
 	       unsigned long tag, u16 ports_mask)
