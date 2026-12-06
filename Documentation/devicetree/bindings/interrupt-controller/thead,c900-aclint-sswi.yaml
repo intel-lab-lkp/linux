@@ -30,6 +30,7 @@ properties:
       - items:
           - enum:
               - sophgo,sg2044-aclint-sswi
+              - thead,th1520-aclint-sswi
           - const: thead,c900-aclint-sswi
       - items:
           - enum:
