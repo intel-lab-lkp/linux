@@ -33,6 +33,7 @@
 #include "nouveau_hwmon.h"
 
 #include <nvkm/subdev/iccsense.h>
+#include <nvkm/subdev/pmu.h>
 #include <nvkm/subdev/volt.h>
 
 #if defined(CONFIG_HWMON) || (defined(MODULE) && defined(CONFIG_HWMON_MODULE))
@@ -297,15 +298,19 @@ nouveau_pwm_is_visible(const void *data, u32 attr, int channel)
 {
 	struct nouveau_drm *drm = nouveau_drm((struct drm_device *)data);
 	struct nvkm_therm *therm = nvxx_therm(drm);
+	bool pmu_fan;
 
 	if (!therm || !therm->attr_get || !therm->fan_get ||
 	    therm->fan_get(therm) < 0)
 		return 0;
 
+	pmu_fan = nvkm_pmu_fan_controlled(therm->subdev.device);
+
 	switch (attr) {
 	case hwmon_pwm_enable:
+		return pmu_fan ? 0 : 0644;
 	case hwmon_pwm_input:
-		return 0644;
+		return pmu_fan ? 0444 : 0644;
 	default:
 		return 0;
 	}
