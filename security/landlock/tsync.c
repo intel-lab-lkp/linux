@@ -5,18 +5,23 @@
  * Copyright © 2025 Google LLC
  */
 
+#include <linux/array_size.h>
 #include <linux/atomic.h>
 #include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/cred.h>
 #include <linux/errno.h>
+#include <linux/hash.h>
+#include <linux/init.h>
 #include <linux/overflow.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/task_work.h>
+#include <linux/wait.h>
 #include <uapi/linux/landlock.h>
 
 #include "cred.h"
@@ -487,6 +492,120 @@ static void cancel_tsync_works(const struct tsync_works *works,
 }
 
 /*
+ * TSYNC operations in progress, at most one per thread group.
+ *
+ * An operation is an entry on the waitqueue that the signal_struct of its
+ * thread group hashes to.  The entry lives on the stack of the thread that
+ * runs the operation and is never woken up.  Other TSYNC callers of the
+ * thread group sleep on the same waitqueue until the entry is gone.  Nothing
+ * outside of Landlock ever waits for an entry, so an operation that waits for
+ * its siblings indefinitely only stalls other TSYNC callers of its own thread
+ * group.
+ */
+#define TSYNC_WAIT_TABLE_BITS 6
+
+static wait_queue_head_t tsync_wait_table[1 << TSYNC_WAIT_TABLE_BITS];
+
+static wait_queue_head_t *tsync_waitqueue(const struct signal_struct *signal)
+{
+	return &tsync_wait_table[hash_ptr(signal, TSYNC_WAIT_TABLE_BITS)];
+}
+
+/* An operation in progress doesn't wait for anything. */
+static int tsync_op_wake_function(struct wait_queue_entry *wq_entry,
+				  unsigned int mode, int sync, void *key)
+{
+	return 0;
+}
+
+/* Only wake up the TSYNC callers of the thread group whose operation ended. */
+static int tsync_waiter_wake_function(struct wait_queue_entry *wq_entry,
+				      unsigned int mode, int sync, void *key)
+{
+	struct task_struct *waiter = wq_entry->private;
+
+	if (waiter->signal != key)
+		return 0;
+
+	return autoremove_wake_function(wq_entry, mode, sync, key);
+}
+
+static bool tsync_op_busy(wait_queue_head_t *wq_head,
+			  const struct signal_struct *signal)
+{
+	struct wait_queue_entry *wq_entry;
+
+	lockdep_assert_held(&wq_head->lock);
+
+	list_for_each_entry(wq_entry, &wq_head->head, entry) {
+		if (wq_entry->func == tsync_op_wake_function &&
+		    wq_entry->private == signal)
+			return true;
+	}
+
+	return false;
+}
+
+/* Sleep until the operation in progress of the thread group ended. */
+static int tsync_op_wait(wait_queue_head_t *wq_head,
+			 const struct signal_struct *signal)
+{
+	DEFINE_WAIT_FUNC(wait, tsync_waiter_wake_function);
+	int err;
+
+	do {
+		err = do_wait_intr(wq_head, &wait);
+	} while (!err && tsync_op_busy(wq_head, signal));
+	__remove_wait_queue(wq_head, &wait);
+	__set_current_state(TASK_RUNNING);
+
+	return err;
+}
+
+/*
+ * tsync_op_begin - start a TSYNC operation for the current thread group
+ *
+ * Sleep until no other TSYNC operation of the thread group is in progress.
+ * The other operation queues task work for us that we can only run on our
+ * way back to user space, so the sleep has to be interruptible: the
+ * TWA_SIGNAL notification wakes us up, the system call is restarted after
+ * the task work ran, and we come back here to wait for the other operation
+ * to end.
+ *
+ * Return: 0 on success, -ERESTARTNOINTR if a signal or task work is pending.
+ */
+static int tsync_op_begin(struct wait_queue_entry *op)
+{
+	struct signal_struct *signal = current->signal;
+	wait_queue_head_t *wq_head = tsync_waitqueue(signal);
+
+	init_waitqueue_func_entry(op, tsync_op_wake_function);
+	op->private = signal;
+
+	guard(spinlock)(&wq_head->lock);
+	if (tsync_op_busy(wq_head, signal) && tsync_op_wait(wq_head, signal))
+		return -ERESTARTNOINTR;
+
+	__add_wait_queue(wq_head, op);
+	return 0;
+}
+
+static void tsync_op_end(struct wait_queue_entry *op)
+{
+	wait_queue_head_t *wq_head = tsync_waitqueue(op->private);
+
+	guard(spinlock)(&wq_head->lock);
+	__remove_wait_queue(wq_head, op);
+	__wake_up_locked_key(wq_head, TASK_NORMAL, op->private);
+}
+
+void __init landlock_init_tsync(void)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(tsync_wait_table); i++)
+		init_waitqueue_head(&tsync_wait_table[i]);
+}
+
+/*
  * restrict_sibling_threads - enables a Landlock policy for all sibling threads
  */
 int landlock_restrict_sibling_threads(const struct cred *old_cred,
@@ -494,6 +613,7 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 				      const u32 restrict_flags)
 {
 	int err;
+	struct wait_queue_entry op;
 	struct tsync_shared_context shared_ctx;
 	struct tsync_works works = {};
 	size_t newly_discovered_threads;
@@ -513,12 +633,12 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	/*
 	 * Serialize concurrent TSYNC operations to prevent deadlocks when
 	 * multiple threads call landlock_restrict_self() simultaneously.
-	 * If the lock is already held, we gracefully yield by restarting the
-	 * syscall. This allows the current thread to process pending
-	 * task_works before retrying.
+	 * If another operation is in progress, sleep until it is done and
+	 * restart the system call whenever we have to run its task work.
 	 */
-	if (!down_write_trylock(&current->signal->exec_update_lock))
-		return restart_syscall();
+	err = tsync_op_begin(&op);
+	if (err)
+		return err;
 
 	/*
 	 * We schedule a pseudo-signal task_work for each of the calling task's
@@ -645,6 +765,6 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 		wait_for_completion_state(&shared_ctx.all_finished, TASK_IDLE);
 
 	tsync_works_release(&works);
-	up_write(&current->signal->exec_update_lock);
+	tsync_op_end(&op);
 	return atomic_read(&shared_ctx.preparation_error);
 }
