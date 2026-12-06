@@ -18,6 +18,7 @@
 #include <linux/iomap.h>
 #include <linux/security.h>
 #include <linux/fiemap.h>
+#include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
 #include "gfs2.h"
@@ -709,13 +710,14 @@ static int gfs2_create_inode(struct inode *dir, struct dentry *dentry,
 	const struct qstr *name = &dentry->d_name;
 	struct posix_acl *default_acl, *acl;
 	struct gfs2_holder d_gh, gh;
-	struct inode *inode = NULL;
+	struct inode *inode = NULL, *old;
 	struct gfs2_inode *dip = GFS2_I(dir), *ip;
 	struct gfs2_sbd *sdp = GFS2_SB(&dip->i_inode);
 	struct gfs2_glock *gl = NULL, *io_gl;
 	int error, dealloc_error;
 	u32 aflags = 0;
 	unsigned blocks = 1;
+	unsigned long deadline = 0;
 	struct gfs2_diradd da = { .bh = NULL, .save_loc = 1, };
 	bool xattr_initialized = false;
 
@@ -846,14 +848,33 @@ static int gfs2_create_inode(struct inode *dir, struct dentry *dentry,
 	if (error)
 		goto fail_dealloc_inode;
 	gfs2_cancel_delete_work(io_gl);
-	io_gl->gl_no_formal_ino = ip->i_no_formal_ino;
 
+	inode_state_set_raw(inode, I_CREATING);
 retry:
-	error = insert_inode_locked4(inode, ip->i_no_addr, iget_test, &ip->i_no_addr);
-	if (error == -EBUSY)
-		goto retry;
-	if (error)
-		goto fail_gunlock2;
+	old = inode_insert5(inode, ip->i_no_addr, iget_test, NULL,
+			    &ip->i_no_addr);
+	if (old != inode) {
+		bool retry = !old || !old->i_nlink;
+
+		iput(old);
+		if (retry && !fatal_signal_pending(current)) {
+			if (!deadline) {
+				deadline = jiffies + HZ;
+				cond_resched();
+				goto retry;
+			}
+			if (time_before(jiffies, deadline)) {
+				schedule_timeout_killable(1);
+				goto retry;
+			}
+		}
+		gfs2_consist_inode(dip);
+		error = -EIO;
+		gfs2_glock_put(io_gl);
+		ip->i_no_addr = 0;
+		goto fail_free_inode;
+	}
+	io_gl->gl_no_formal_ino = ip->i_no_formal_ino;
 
 	error = gfs2_glock_nq_init(io_gl, LM_ST_SHARED, GL_EXACT | GL_NOPID,
 				   &ip->i_iopen_gh);
