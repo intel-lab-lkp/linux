@@ -1473,9 +1473,18 @@ out_unlock:
 		clear_bits = EXTENT_LOCKED | EXTENT_DELALLOC;
 		page_ops = PAGE_UNLOCK | PAGE_START_WRITEBACK | PAGE_END_WRITEBACK;
 
-		btrfs_cleanup_ordered_extents(inode, orig_start, start - orig_start);
+		/*
+		 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and
+		 * finish folio dirty/writeback state before marking the ordered
+		 * extents finished. Otherwise btrfs_finish_one_ordered() (which
+		 * skips extent locking on BTRFS_ORDERED_IOERR) can run
+		 * btrfs_remove_ordered_extent() while outstanding_extents still
+		 * accounts for EXTENT_DELALLOC, leaving a retained metadata
+		 * reservation in inode->block_rsv that is never released.
+		 */
 		extent_clear_unlock_delalloc(inode, orig_start, start - 1,
 					     locked_folio, NULL, clear_bits, page_ops);
+		btrfs_cleanup_ordered_extents(inode, orig_start, start - orig_start);
 	}
 
 	clear_bits = EXTENT_LOCKED | EXTENT_DELALLOC | EXTENT_DELALLOC_NEW |
