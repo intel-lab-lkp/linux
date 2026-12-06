@@ -5,6 +5,7 @@
 
 #define pr_fmt(fmt) "damon-pa: " fmt
 
+#include <linux/memblock.h>
 #include <linux/mmu_notifier.h>
 #include <linux/page_idle.h>
 #include <linux/pagemap.h>
@@ -19,7 +20,7 @@
 static phys_addr_t damon_pa_phys_addr(
 		unsigned long addr, unsigned long addr_unit)
 {
-	return (phys_addr_t)addr * addr_unit;
+	return min((phys_addr_t)addr * addr_unit, PFN_PHYS(max_pfn) - 1);
 }
 
 static unsigned long damon_pa_core_addr(
