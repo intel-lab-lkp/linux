@@ -113,6 +113,31 @@ static struct dmx_frontend *get_fe(struct dmx_demux *demux, int type)
 	return NULL;
 }
 
+/*
+ * dvb_dvr_open() gives the DVR ring buffer and the only reader slot to an
+ * O_RDONLY file, or to an O_RDWR file if the device is not duplex. With
+ * CONFIG_DVB_MMAP, such an O_RDWR file also owns the videobuf2 queue.
+ * Tell from the file itself, as other dvr files must not touch that state.
+ */
+static bool dvb_dvr_is_reader(struct dmxdev *dmxdev, struct file *file)
+{
+	switch (file->f_flags & O_ACCMODE) {
+	case O_RDONLY:
+		return true;
+	case O_RDWR:
+		return !(dmxdev->capabilities & DMXDEV_CAP_DUPLEX);
+	default:
+		return false;
+	}
+}
+
+static bool dvb_dvr_is_mmap_reader(struct dmxdev *dmxdev, struct file *file)
+{
+	return IS_ENABLED(CONFIG_DVB_MMAP) &&
+	       (file->f_flags & O_ACCMODE) == O_RDWR &&
+	       dvb_dvr_is_reader(dmxdev, file);
+}
+
 static int dvb_dvr_open(struct inode *inode, struct file *file)
 {
 	struct dvb_device *dvbdev = file->private_data;
@@ -130,8 +155,6 @@ static int dvb_dvr_open(struct inode *inode, struct file *file)
 		return -ENODEV;
 	}
 
-	dmxdev->may_do_mmap = 0;
-
 	/*
 	 * The logic here is a little tricky due to the ifdef.
 	 *
@@ -147,7 +170,6 @@ static int dvb_dvr_open(struct inode *inode, struct file *file)
 	else if ((file->f_flags & O_ACCMODE) == O_RDWR) {
 		if (!(dmxdev->capabilities & DMXDEV_CAP_DUPLEX)) {
 #ifdef CONFIG_DVB_MMAP
-			dmxdev->may_do_mmap = 1;
 			need_ringbuffer = true;
 #else
 			mutex_unlock(&dmxdev->mutex);
@@ -171,7 +193,7 @@ static int dvb_dvr_open(struct inode *inode, struct file *file)
 		dmxdev->dvr_buffer.data = mem;
 		dmxdev->dvr_buffer.size = DVR_BUFFER_SIZE;
 		dvb_ringbuffer_reset(&dmxdev->dvr_buffer);
-		if (dmxdev->may_do_mmap)
+		if (dvb_dvr_is_mmap_reader(dmxdev, file))
 			dvb_vb2_init(&dmxdev->dvr_vb2_ctx, "dvr",
 				     &dmxdev->mutex,
 				     file->f_flags & O_NONBLOCK);
@@ -213,9 +235,8 @@ static int dvb_dvr_release(struct inode *inode, struct file *file)
 						dmxdev->dvr_orig_fe);
 	}
 
-	if (((file->f_flags & O_ACCMODE) == O_RDONLY) ||
-	    dmxdev->may_do_mmap) {
-		if (dmxdev->may_do_mmap) {
+	if (dvb_dvr_is_reader(dmxdev, file)) {
+		if (dvb_dvr_is_mmap_reader(dmxdev, file)) {
 			if (dvb_vb2_is_streaming(&dmxdev->dvr_vb2_ctx))
 				dvb_vb2_stream_off(&dmxdev->dvr_vb2_ctx);
 			dvb_vb2_release(&dmxdev->dvr_vb2_ctx);
@@ -1298,6 +1319,12 @@ static int dvb_dvr_do_ioctl(struct file *file,
 	unsigned long arg = (unsigned long)parg;
 	int ret;
 
+	/* Only the mmap reader has a videobuf2 queue to work on */
+	if ((cmd == DMX_REQBUFS || cmd == DMX_QUERYBUF || cmd == DMX_EXPBUF ||
+	     cmd == DMX_QBUF || cmd == DMX_DQBUF) &&
+	    !dvb_dvr_is_mmap_reader(dmxdev, file))
+		return -ENOTTY;
+
 	if (mutex_lock_interruptible(&dmxdev->mutex))
 		return -ERESTARTSYS;
 
@@ -1355,11 +1382,11 @@ static __poll_t dvb_dvr_poll(struct file *file, poll_table *wait)
 
 	if (dmxdev->exit)
 		return EPOLLERR;
-	if (dvb_vb2_is_streaming(&dmxdev->dvr_vb2_ctx))
+	if (dvb_dvr_is_mmap_reader(dmxdev, file) &&
+	    dvb_vb2_is_streaming(&dmxdev->dvr_vb2_ctx))
 		return dvb_vb2_poll(&dmxdev->dvr_vb2_ctx, file, wait);
 
-	if (((file->f_flags & O_ACCMODE) == O_RDONLY) ||
-	    dmxdev->may_do_mmap) {
+	if (dvb_dvr_is_reader(dmxdev, file)) {
 		if (dmxdev->dvr_buffer.error)
 			mask |= (EPOLLIN | EPOLLRDNORM | EPOLLPRI | EPOLLERR);
 
@@ -1377,7 +1404,7 @@ static int dvb_dvr_mmap(struct file *file, struct vm_area_struct *vma)
 	struct dvb_device *dvbdev = file->private_data;
 	struct dmxdev *dmxdev = dvbdev->priv;
 
-	if (!dmxdev->may_do_mmap)
+	if (!dvb_dvr_is_mmap_reader(dmxdev, file))
 		return -ENOTTY;
 
 	if (dmxdev->exit)
