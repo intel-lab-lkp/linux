@@ -181,19 +181,23 @@ static int rocket_probe(struct platform_device *pdev)
 	rdev->cores[core].dev = &pdev->dev;
 	rdev->cores[core].index = core;
 
-	rdev->num_cores++;
-
 	ret = rocket_core_init(&rdev->cores[core]);
 	if (ret) {
-		rdev->num_cores--;
-
 		if (rdev->num_cores == 0) {
 			rocket_device_fini(rdev);
 			rdev = NULL;
 		}
+
+		return ret;
 	}
 
-	return ret;
+	/*
+	 * The DRM device is already registered: count the core only now that
+	 * it can run jobs.
+	 */
+	smp_store_release(&rdev->num_cores, core + 1);
+
+	return 0;
 }
 
 static int find_core_for_dev(struct device *dev);
