@@ -1053,8 +1053,24 @@ int ext4_htree_fill_tree(struct file *dir_file, __u32 start_hash,
 		count++;
 	}
 	if (start_hash < 2 || (start_hash ==2 && start_minor_hash==0)) {
-		de = (struct ext4_dir_entry_2 *) frames[0].bh->b_data;
+		struct buffer_head *bh = frames[0].bh;
+
+		/*
+		 * '..' is found by stepping over '.' by its rec_len, which
+		 * dx_probe() does not look at: check both entries first.
+		 */
+		de = (struct ext4_dir_entry_2 *)bh->b_data;
+		if (ext4_check_dir_entry(dir, NULL, de, bh, bh->b_data,
+					 bh->b_size, 0)) {
+			err = -EFSCORRUPTED;
+			goto errout;
+		}
 		de = ext4_next_entry(de, dir->i_sb->s_blocksize);
+		if (ext4_check_dir_entry(dir, NULL, de, bh, bh->b_data,
+					 bh->b_size, (char *)de - bh->b_data)) {
+			err = -EFSCORRUPTED;
+			goto errout;
+		}
 		tmp_str.name = de->name;
 		tmp_str.len = de->name_len;
 		err = ext4_htree_store_dirent(dir_file, 2, 0,
