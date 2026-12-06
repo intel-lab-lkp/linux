@@ -2463,11 +2463,12 @@ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
 	reinit_completion(&ab->driver_recovery);
 }
 
-static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
+/* Returns the number of radios whose mac80211 restart reports back */
+static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 {
 	struct ath11k *ar;
 	struct ath11k_pdev *pdev;
-	int i;
+	int i, restarting = 0;
 
 	for (i = 0; i < ab->num_radios; i++) {
 		pdev = &ab->pdevs[i];
@@ -2482,6 +2483,7 @@ static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 			ar->state = ATH11K_STATE_RESTARTING;
 			ath11k_core_halt(ar);
 			ieee80211_restart_hw(ar->hw);
+			restarting++;
 			break;
 		case ATH11K_STATE_OFF:
 			ath11k_warn(ab,
@@ -2489,6 +2491,7 @@ static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 				    i);
 			break;
 		case ATH11K_STATE_RESTARTING:
+			restarting++;
 			break;
 		case ATH11K_STATE_RESTARTED:
 			ar->state = ATH11K_STATE_WEDGED;
@@ -2506,11 +2509,30 @@ static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 		mutex_unlock(&ar->conf_mutex);
 	}
 	complete(&ab->driver_recovery);
+
+	return restarting;
+}
+
+/**
+ * ath11k_core_reset_done() - end a reset started by ath11k_core_reset()
+ * @ab: device
+ *
+ * Called once every radio that the reset restarted has reported its
+ * mac80211 restart complete, or by the restart work when it restarted none.
+ */
+void ath11k_core_reset_done(struct ath11k_base *ab)
+{
+	atomic_dec(&ab->reset_count);
+	complete(&ab->reset_complete);
+	ab->is_reset = false;
+	atomic_set(&ab->fail_cont_count, 0);
+	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset success\n");
 }
 
 static void ath11k_core_restart(struct work_struct *work)
 {
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, restart_work);
+	bool is_reset;
 	int ret;
 
 	ret = ath11k_core_reconfigure_on_crash(ab);
@@ -2519,10 +2541,18 @@ static void ath11k_core_restart(struct work_struct *work)
 		return;
 	}
 
-	if (ab->is_reset)
+	/*
+	 * The radio that reconfigure_complete wakes can end the reset and
+	 * clear is_reset before a second read.
+	 */
+	is_reset = READ_ONCE(ab->is_reset);
+	if (is_reset)
 		complete_all(&ab->reconfigure_complete);
 
-	if (!ab->is_reset)
+	/* No radio reports back to end a reset that restarted none */
+	if (is_reset && !ab->reset_radios)
+		ath11k_core_reset_done(ab);
+	else if (!is_reset)
 		ath11k_core_post_reconfigure_recovery(ab);
 
 	complete(&ab->restart_completed);
@@ -2585,12 +2615,13 @@ static void ath11k_core_reset(struct work_struct *work)
 	ath11k_core_pre_reconfigure_recovery(ab);
 
 	reinit_completion(&ab->reconfigure_complete);
-	ath11k_core_post_reconfigure_recovery(ab);
+	ab->reset_radios = ath11k_core_post_reconfigure_recovery(ab);
 
-	ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
-
-	time_left = wait_for_completion_timeout(&ab->recovery_start,
-						ATH11K_RECOVER_START_TIMEOUT_HZ);
+	if (ab->reset_radios) {
+		ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
+		wait_for_completion_timeout(&ab->recovery_start,
+					    ATH11K_RECOVER_START_TIMEOUT_HZ);
+	}
 
 	ath11k_hif_power_down(ab, false);
 	ath11k_hif_power_up(ab);
