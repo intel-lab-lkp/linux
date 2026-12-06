@@ -10,11 +10,9 @@
 #include "compress.h"
 
 enum {
-	attr_feature,
 	attr_drop_caches,
 	attr_pointer_ui,
 	attr_pointer_bool,
-	attr_accel,
 };
 
 enum {
@@ -34,7 +32,16 @@ static struct erofs_attr erofs_attr_##_name = {				\
 	.attr_id = attr_##_id,						\
 }
 #define EROFS_ATTR_FUNC(_name, _mode)	EROFS_ATTR(_name, _mode, _name)
-#define EROFS_ATTR_FEATURE(_name)	EROFS_ATTR(_name, 0444, feature)
+
+static ssize_t erofs_feat_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "supported\n");
+}
+
+#define EROFS_ATTR_FEATURE(_name)					\
+static struct kobj_attribute erofs_attr_##_name =			\
+	__ATTR(_name, 0444, erofs_feat_show, NULL)
 
 #define EROFS_ATTR_OFFSET(_name, _mode, _id, _struct)	\
 static struct erofs_attr erofs_attr_##_name = {			\
@@ -63,7 +70,31 @@ EROFS_ATTR_RW_UI(sync_decompress, erofs_sb_info);
 EROFS_ATTR_FUNC(drop_caches, 0200);
 #endif
 #ifdef CONFIG_EROFS_FS_ZIP_ACCEL
-EROFS_ATTR_FUNC(accel, 0644);
+static ssize_t accel_show(struct kobject *kobj, struct kobj_attribute *attr,
+			  char *buf)
+{
+	return z_erofs_crypto_show_engines(buf, PAGE_SIZE, '\n');
+}
+
+static ssize_t accel_store(struct kobject *kobj, struct kobj_attribute *attr,
+			   const char *buf, size_t len)
+{
+	unsigned long t;
+	int ret;
+
+	buf = skip_spaces(buf);
+	z_erofs_crypto_disable_all_engines();
+	while (*buf) {
+		t = strcspn(buf, "\n");
+		ret = z_erofs_crypto_enable_engine(buf, t);
+		if (ret < 0)
+			return ret;
+		buf += buf[t] != '\0' ? t + 1 : t;
+	}
+	return len;
+}
+
+static struct kobj_attribute erofs_attr_accel = __ATTR_RW(accel);
 #endif
 EROFS_ATTR_RW_UI(dir_ra_bytes, erofs_sb_info);
 
@@ -135,8 +166,6 @@ static ssize_t erofs_attr_show(struct kobject *kobj,
 	unsigned char *ptr = __struct_ptr(sbi, a->struct_type, a->offset);
 
 	switch (a->attr_id) {
-	case attr_feature:
-		return sysfs_emit(buf, "supported\n");
 	case attr_pointer_ui:
 		if (!ptr)
 			return 0;
@@ -145,8 +174,6 @@ static ssize_t erofs_attr_show(struct kobject *kobj,
 		if (!ptr)
 			return 0;
 		return sysfs_emit(buf, "%d\n", *(bool *)ptr);
-	case attr_accel:
-		return z_erofs_crypto_show_engines(buf, PAGE_SIZE, '\n');
 	}
 	return 0;
 }
@@ -200,19 +227,6 @@ static ssize_t erofs_attr_store(struct kobject *kobj, struct attribute *attr,
 			invalidate_mapping_pages(MNGD_MAPPING(sbi), 0, -1);
 		return len;
 #endif
-#ifdef CONFIG_EROFS_FS_ZIP_ACCEL
-	case attr_accel:
-		buf = skip_spaces(buf);
-		z_erofs_crypto_disable_all_engines();
-		while (*buf) {
-			t = strcspn(buf, "\n");
-			ret = z_erofs_crypto_enable_engine(buf, t);
-			if (ret < 0)
-				return ret;
-			buf += buf[t] != '\0' ? t + 1 : t;
-		}
-		return len;
-#endif
 	}
 	return 0;
 }
@@ -235,44 +249,15 @@ static const struct kobj_type erofs_sb_ktype = {
 	.release	= erofs_sb_release,
 };
 
-static const struct kobj_type erofs_ktype = {
-	.default_groups = erofs_groups,
-	.sysfs_ops	= &erofs_attr_ops,
-	/*
-	 * FIXME: Broken kobject lifetime (needs follow-up fix): erofs_root is
-	 * a static struct kset in tristate module erofs, and erofs_exit_sysfs()
-	 * calls kset_unregister(); unloading the module unmaps the static
-	 * storage without waiting for final kobject cleanup.
-	 */
-	.release	= NULL,
-};
-
-static struct kset erofs_root = {
-	.kobj	= {.ktype = &erofs_ktype},
-};
-
-static const struct kobj_type erofs_feat_ktype = {
-	.default_groups = erofs_feat_groups,
-	.sysfs_ops	= &erofs_attr_ops,
-	/*
-	 * FIXME: Broken kobject lifetime (needs follow-up fix): erofs_feat is
-	 * a static struct kobject in tristate module erofs, and
-	 * erofs_exit_sysfs() calls kobject_put(); unloading the module unmaps
-	 * the static storage without waiting for final kobject cleanup.
-	 */
-	.release	= NULL,
-};
-
-static struct kobject erofs_feat = {
-	.kset	= &erofs_root,
-};
+static struct kset *erofs_root;
+static struct kobject *erofs_feat;
 
 int erofs_register_sysfs(struct super_block *sb)
 {
 	struct erofs_sb_info *sbi = EROFS_SB(sb);
 	int err;
 
-	sbi->s_kobj.kset = &erofs_root;
+	sbi->s_kobj.kset = erofs_root;
 	init_completion(&sbi->s_kobj_unregister);
 	err = kobject_init_and_add(&sbi->s_kobj, &erofs_sb_ktype, NULL, "%s",
 				   sb->s_sysfs_name);
@@ -296,23 +281,43 @@ void erofs_unregister_sysfs(struct super_block *sb)
 
 void erofs_exit_sysfs(void)
 {
-	kobject_put(&erofs_feat);
-	kset_unregister(&erofs_root);
+	kobject_del(erofs_feat);
+	kobject_put(erofs_feat);
+	erofs_feat = NULL;
+	kset_unregister(erofs_root);
+	erofs_root = NULL;
 }
 
 int __init erofs_init_sysfs(void)
 {
 	int ret;
 
-	kobject_set_name(&erofs_root.kobj, "erofs");
-	erofs_root.kobj.parent = fs_kobj;
-	ret = kset_register(&erofs_root);
-	if (!ret) {
-		ret = kobject_init_and_add(&erofs_feat, &erofs_feat_ktype,
-					   NULL, "features");
-		if (!ret)
-			return 0;
-		erofs_exit_sysfs();
+	erofs_root = kset_create_and_add("erofs", NULL, fs_kobj);
+	if (!erofs_root)
+		return -ENOMEM;
+
+	ret = sysfs_create_groups(&erofs_root->kobj, erofs_groups);
+	if (ret)
+		goto err_root;
+
+	erofs_feat = kobject_create_and_add("features", &erofs_root->kobj);
+	if (!erofs_feat) {
+		ret = -ENOMEM;
+		goto err_root;
 	}
+
+	ret = sysfs_create_groups(erofs_feat, erofs_feat_groups);
+	if (ret)
+		goto err_feat;
+
+	return 0;
+
+err_feat:
+	kobject_del(erofs_feat);
+	kobject_put(erofs_feat);
+	erofs_feat = NULL;
+err_root:
+	kset_unregister(erofs_root);
+	erofs_root = NULL;
 	return ret;
 }
