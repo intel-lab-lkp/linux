@@ -137,6 +137,15 @@ int jfs_umount_rw(struct super_block *sb)
 		return 0;
 
 	/*
+	 * lmLogClose() frees the log for inline logs, while in-flight
+	 * transactions may still hold on to the log pointer.  Quiesce
+	 * them first.  External logs stay alive for other mounts and
+	 * must not be quiesced without a matching txResume().
+	 */
+	if (test_bit(log_INLINELOG, &log->flag))
+		txQuiesce(sb);
+
+	/*
 	 * close log:
 	 *
 	 * remove file system from log active file system list.

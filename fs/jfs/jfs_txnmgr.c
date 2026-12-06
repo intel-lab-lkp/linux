@@ -2856,6 +2856,17 @@ restart:
 	TXN_UNLOCK();
 
 	/*
+	 * Block until all in-flight transactions complete.  txEnd()
+	 * wakes this wait queue when the last transaction completes
+	 * with log_SYNCBARRIER set.
+	 */
+	set_bit(log_SYNCBARRIER, &log->flag);
+	TXN_LOCK();
+	while (log->active)
+		TXN_SLEEP(&log->syncwait);
+	TXN_UNLOCK();
+
+	/*
 	 * We may need to kick off the group commit
 	 */
 	jfs_flush_journal(log, 0);
