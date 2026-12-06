@@ -757,6 +757,7 @@ nvgrace_gpu_map_and_read(struct nvgrace_gpu_pci_core_device *nvdev,
 {
 	unsigned int index = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
 	u64 offset = *ppos & VFIO_PCI_OFFSET_MASK;
+	ssize_t done;
 	int ret;
 
 	if (!mem_count)
@@ -784,10 +785,12 @@ nvgrace_gpu_map_and_read(struct nvgrace_gpu_pci_core_device *nvdev,
 		 * BAR through PCI_COMMAND config space register. Pass
 		 * test_mem flag as false.
 		 */
-		ret = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
-					     nvdev->resmem.ioaddr,
-					     buf, offset, mem_count,
-					     0, 0, false, VFIO_PCI_IO_WIDTH_8);
+		done = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
+					      nvdev->resmem.ioaddr,
+					      buf, offset, mem_count,
+					      0, 0, false, VFIO_PCI_IO_WIDTH_8);
+		if (done < 0)
+			ret = done;
 	}
 
 	return ret;
@@ -900,6 +903,7 @@ nvgrace_gpu_map_and_write(struct nvgrace_gpu_pci_core_device *nvdev,
 {
 	unsigned int index = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
 	loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
+	ssize_t done;
 	int ret;
 
 	if (!mem_count)
@@ -922,10 +926,12 @@ nvgrace_gpu_map_and_write(struct nvgrace_gpu_pci_core_device *nvdev,
 		 * through PCI_COMMAND config space register. Pass test_mem
 		 * flag as false.
 		 */
-		ret = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
-					     nvdev->resmem.ioaddr,
-					     (char __user *)buf, pos, mem_count,
-					     0, 0, true, VFIO_PCI_IO_WIDTH_8);
+		done = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
+					      nvdev->resmem.ioaddr,
+					      (char __user *)buf, pos, mem_count,
+					      0, 0, true, VFIO_PCI_IO_WIDTH_8);
+		if (done < 0)
+			ret = done;
 	}
 
 	return ret;
