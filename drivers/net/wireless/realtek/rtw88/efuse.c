@@ -94,6 +94,13 @@ static int rtw_dump_physical_efuse_map(struct rtw_dev *rtwdev, u8 *map)
 
 	rtw_chip_efuse_grant_on(rtwdev);
 
+	if (chip->ops->dump_physical_efuse) {
+		int ret = chip->ops->dump_physical_efuse(rtwdev, map);
+
+		rtw_chip_efuse_grant_off(rtwdev);
+		return ret;
+	}
+
 	switch_efuse_bank(rtwdev);
 
 	/* disable 2.5V LDO */

@@ -460,6 +460,11 @@ static void rtw_fw_send_h2c_command(struct rtw_dev *rtwdev,
 
 	lockdep_assert_held(&rtwdev->mutex);
 
+	if (rtwdev->chip->ops->send_h2c_cmd) {
+		rtwdev->chip->ops->send_h2c_cmd(rtwdev, h2c);
+		return;
+	}
+
 	box = rtwdev->h2c.last_box_num;
 	switch (box) {
 	case 0:
