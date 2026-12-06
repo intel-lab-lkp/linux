@@ -1814,7 +1814,7 @@ static int e100_tx_clean(struct nic *nic)
 
 	/* Clean CBs marked complete */
 	for (cb = nic->cb_to_clean;
-	    cb->status & cpu_to_le16(cb_complete);
+	    cb && (cb->status & cpu_to_le16(cb_complete));
 	    cb = nic->cb_to_clean = cb->next) {
 		dma_rmb(); /* read skb after status */
 		netif_printk(nic, tx_done, KERN_DEBUG, nic->netdev,
