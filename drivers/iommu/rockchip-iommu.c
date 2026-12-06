@@ -1266,7 +1266,7 @@ static int rk_iommu_probe(struct platform_device *pdev)
 			continue;
 		iommu->bases[i] = devm_ioremap_resource(&pdev->dev, res);
 		if (IS_ERR(iommu->bases[i]))
-			continue;
+			return PTR_ERR(iommu->bases[i]);
 		iommu->num_mmu++;
 	}
 	if (iommu->num_mmu == 0)
