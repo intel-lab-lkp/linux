@@ -2208,7 +2208,7 @@ static bool ahci_sb600_enable_64bit(struct pci_dev *pdev)
 	if (!match->driver_data)
 		goto enable_64bit;
 
-	dmi_get_date(DMI_BIOS_DATE, &year, &month, &date);
+	dmi_get_bios_date(&year, &month, &date);
 	snprintf(buf, sizeof(buf), "%04d%02d%02d", year, month, date);
 
 	if (strcmp(buf, match->driver_data) >= 0)
@@ -2338,7 +2338,7 @@ static bool ahci_broken_suspend(struct pci_dev *pdev)
 	if (!dmi || pdev->bus->number || pdev->devfn != PCI_DEVFN(0x1f, 2))
 		return false;
 
-	dmi_get_date(DMI_BIOS_DATE, &year, &month, &date);
+	dmi_get_bios_date(&year, &month, &date);
 	snprintf(buf, sizeof(buf), "%04d%02d%02d", year, month, date);
 
 	return strcmp(buf, dmi->driver_data) < 0;
@@ -2418,7 +2418,7 @@ static bool ahci_broken_lpm(struct pci_dev *pdev)
 	if (!dmi->driver_data)
 		return true;
 
-	dmi_get_date(DMI_BIOS_DATE, &year, &month, &date);
+	dmi_get_bios_date(&year, &month, &date);
 	snprintf(buf, sizeof(buf), "%04d%02d%02d", year, month, date);
 
 	return strcmp(buf, dmi->driver_data) < 0;

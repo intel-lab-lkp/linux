@@ -123,7 +123,7 @@ extern const char * dmi_get_system_info(int field);
 extern const struct dmi_device * dmi_find_device(int type, const char *name,
 	const struct dmi_device *from);
 extern void dmi_setup(void);
-extern bool dmi_get_date(int field, int *yearp, int *monthp, int *dayp);
+extern bool dmi_get_bios_date(int *yearp, int *monthp, int *dayp);
 extern int dmi_get_bios_year(void);
 extern int dmi_name_in_vendors(const char *str);
 extern int dmi_name_in_serial(const char *str);
@@ -144,7 +144,7 @@ static inline const char * dmi_get_system_info(int field) { return NULL; }
 static inline const struct dmi_device * dmi_find_device(int type, const char *name,
 	const struct dmi_device *from) { return NULL; }
 static inline void dmi_setup(void) { }
-static inline bool dmi_get_date(int field, int *yearp, int *monthp, int *dayp)
+static inline bool dmi_get_bios_date(int *yearp, int *monthp, int *dayp)
 {
 	if (yearp)
 		*yearp = 0;

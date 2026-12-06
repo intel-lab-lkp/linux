@@ -1018,8 +1018,7 @@ const struct dmi_device *dmi_find_device(int type, const char *name,
 EXPORT_SYMBOL(dmi_find_device);
 
 /**
- *	dmi_get_date - parse a DMI date
- *	@field:	data index (see enum dmi_field)
+ *	dmi_get_bios_date - parse the DMI BIOS date
  *	@yearp: optional out parameter for the year
  *	@monthp: optional out parameter for the month
  *	@dayp: optional out parameter for the day
@@ -1035,14 +1034,14 @@ EXPORT_SYMBOL(dmi_find_device);
  *	On return, year, month and day are guaranteed to be in the
  *	range of [0,9999], [0,12] and [0,31] respectively.
  */
-bool dmi_get_date(int field, int *yearp, int *monthp, int *dayp)
+bool dmi_get_bios_date(int *yearp, int *monthp, int *dayp)
 {
 	int year = 0, month = 0, day = 0;
 	bool exists;
 	const char *s, *y;
 	char *e;
 
-	s = dmi_get_system_info(field);
+	s = dmi_get_system_info(DMI_BIOS_DATE);
 	exists = s;
 	if (!exists)
 		goto out;
@@ -1087,7 +1086,7 @@ out:
 		*dayp = day;
 	return exists;
 }
-EXPORT_SYMBOL(dmi_get_date);
+EXPORT_SYMBOL(dmi_get_bios_date);
 
 /**
  *	dmi_get_bios_year - get a year out of DMI_BIOS_DATE field
@@ -1101,7 +1100,7 @@ int dmi_get_bios_year(void)
 	bool exists;
 	int year;
 
-	exists = dmi_get_date(DMI_BIOS_DATE, &year, NULL, NULL);
+	exists = dmi_get_bios_date(&year, NULL, NULL);
 	if (!exists)
 		return -ENODATA;
 
