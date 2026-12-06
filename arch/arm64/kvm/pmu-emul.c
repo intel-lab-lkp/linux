@@ -1342,7 +1342,7 @@ void kvm_pmu_nested_transition(struct kvm_vcpu *vcpu)
 	unsigned long mask;
 	int i;
 
-	if (!vcpu->arch.pmu.created)
+	if (!vcpu->arch.pmu.created || !vcpu_has_run_once(vcpu))
 		return;
 
 	mask = __vcpu_sys_reg(vcpu, PMCNTENSET_EL0);
