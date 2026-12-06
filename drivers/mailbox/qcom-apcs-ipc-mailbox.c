@@ -179,6 +179,7 @@ static struct platform_driver qcom_apcs_ipc_driver = {
 	.driver = {
 		.name = "qcom_apcs_ipc",
 		.of_match_table = qcom_apcs_ipc_of_match,
+		.suppress_bind_attrs = true,
 	},
 };
 
@@ -187,12 +188,6 @@ static int __init qcom_apcs_ipc_init(void)
 	return platform_driver_register(&qcom_apcs_ipc_driver);
 }
 postcore_initcall(qcom_apcs_ipc_init);
-
-static void __exit qcom_apcs_ipc_exit(void)
-{
-	platform_driver_unregister(&qcom_apcs_ipc_driver);
-}
-module_exit(qcom_apcs_ipc_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Qualcomm APCS IPC driver");
