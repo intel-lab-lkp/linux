@@ -283,6 +283,24 @@ static int vfio_raw_config_write(struct vfio_pci_core_device *vdev, int pos,
 	return count;
 }
 
+static int vfio_dvsec_config_write(struct vfio_pci_core_device *vdev, int pos,
+				   int count, struct perm_bits *perm,
+				   int offset, __le32 val)
+{
+	int start = pos - offset;
+
+	/*
+	 * Writes to CXL DVSECs can disable CXL.mem or CXL.cache, start a CXL
+	 * Reset or set CONFIG_LOCK (CXL r4.0 sec 8.1.3); vfio-pci does not
+	 * track this.
+	 */
+	if (le16_to_cpu(*(__le16 *)&vdev->vconfig[start + PCI_DVSEC_HEADER1]) ==
+	    PCI_VENDOR_ID_CXL)
+		return count;
+
+	return vfio_raw_config_write(vdev, pos, count, perm, offset, val);
+}
+
 static int vfio_raw_config_read(struct vfio_pci_core_device *vdev, int pos,
 				int count, struct perm_bits *perm,
 				int offset, __le32 *val)
@@ -1121,7 +1139,7 @@ int __init vfio_pci_init_perm_bits(void)
 	ret |= init_pci_ext_cap_err_perm(&ecap_perms[PCI_EXT_CAP_ID_ERR]);
 	ret |= init_pci_ext_cap_pwr_perm(&ecap_perms[PCI_EXT_CAP_ID_PWR]);
 	ecap_perms[PCI_EXT_CAP_ID_VNDR].writefn = vfio_raw_config_write;
-	ecap_perms[PCI_EXT_CAP_ID_DVSEC].writefn = vfio_raw_config_write;
+	ecap_perms[PCI_EXT_CAP_ID_DVSEC].writefn = vfio_dvsec_config_write;
 
 	if (ret)
 		vfio_pci_uninit_perm_bits();
@@ -1708,6 +1726,10 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 		}
 
 		len = max(len, PCI_CAP_SIZEOF);
+
+		/* vfio_dvsec_config_write() reads the vendor ID from vconfig */
+		if ((u8)ecap == PCI_EXT_CAP_ID_DVSEC)
+			len = max(len, PCI_DVSEC_HEADER1 + 2);
 
 		for (i = 0; i < len; i++) {
 			if (likely(map[epos + i] == PCI_CAP_ID_INVALID))
