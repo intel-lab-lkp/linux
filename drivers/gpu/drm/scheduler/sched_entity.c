@@ -595,14 +595,38 @@ void drm_sched_entity_select_rq(struct drm_sched_entity *entity)
 	}
 
 	sched = drm_sched_pick_best(entity->sched_list, entity->num_sched_list);
-	rq = sched ? sched->sched_rq[entity->rq_priority] : NULL;
-	if (rq != entity->rq) {
-		drm_sched_rq_remove_entity(entity->rq, entity);
-		entity->rq = rq;
+	if (!sched) {
+		struct drm_gpu_scheduler *fallback = NULL;
+		unsigned int i;
+
+		for (i = 0; i < entity->num_sched_list; ++i) {
+			struct drm_gpu_scheduler *s = entity->sched_list[i];
+
+			if (!s || !s->sched_rq)
+				continue;
+			if (entity->rq && s == entity->rq->sched) {
+				sched = s;
+				break;
+			}
+			if (!fallback)
+				fallback = s;
+		}
+
+		if (!sched)
+			sched = fallback;
 	}
 
-	if (entity->num_sched_list == 1)
-		entity->sched_list = NULL;
+	if (sched) {
+		rq = sched->sched_rq[entity->rq_priority];
+		if (rq != entity->rq) {
+			if (entity->rq)
+				drm_sched_rq_remove_entity(entity->rq, entity);
+			entity->rq = rq;
+		}
+
+		if (entity->num_sched_list == 1)
+			entity->sched_list = NULL;
+	}
 
 	spin_unlock(&entity->lock);
 }
