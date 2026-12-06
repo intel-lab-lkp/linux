@@ -741,8 +741,12 @@ static bool sti_hqvdp_check_hw_scaling(struct sti_hqvdp *hqvdp,
 	unsigned int inv_zy;
 
 	lfw = mode->htotal * (clk_get_rate(hqvdp->clk) / 1000000);
+	if (!max(src_w, dst_w) || mode->clock < 1000)
+		return false;
 	lfw /= max(src_w, dst_w) * mode->clock / 1000;
 
+	if (!dst_h)
+		return false;
 	inv_zy = DIV_ROUND_UP(src_h, dst_h);
 
 	return inv_zy <= lfw;
