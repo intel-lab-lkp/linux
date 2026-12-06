@@ -25,6 +25,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/mm.h>
+#include <linux/bitmap.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -1850,6 +1851,45 @@ static struct netconsole_target *find_cmdline_target(const char *name)
 	return ret;
 }
 
+/* The index of a console is a short, and printk chooses one itself when it is
+ * given a negative index, so this is how many targets can share a console
+ * name.
+ */
+#define MAX_CONSOLE_INDEXES		(SHRT_MAX + 1)
+
+static void console_indexes_in_use(struct list_head *targets, const char *name,
+				   unsigned long *in_use)
+{
+	struct netconsole_target *nt;
+
+	list_for_each_entry(nt, targets, list) {
+		if (!strcmp(nt->console.name, name))
+			__set_bit(nt->console.index, in_use);
+	}
+}
+
+/* A target is on target_list or on target_cleanup_list, unless
+ * process_resume_target() is resuming it under dynamic_netconsole_mutex, so
+ * the caller holds that mutex and the locks of both lists.
+ */
+static int netconsole_free_console_index(const char *name,
+					 unsigned long *in_use)
+{
+	unsigned long index;
+
+	lockdep_assert_held(&dynamic_netconsole_mutex);
+	lockdep_assert_held(&target_cleanup_list_lock);
+	lockdep_assert_held(&target_list_lock);
+
+	console_indexes_in_use(&target_list, name, in_use);
+	console_indexes_in_use(&target_cleanup_list, name, in_use);
+	index = find_first_zero_bit(in_use, MAX_CONSOLE_INDEXES);
+	if (index == MAX_CONSOLE_INDEXES)
+		return -ENOSPC;
+
+	return index;
+}
+
 /*
  * Group operations and type for netconsole_subsys.
  */
@@ -1858,7 +1898,9 @@ static struct config_group *make_netconsole_target(struct config_group *group,
 						   const char *name)
 {
 	struct netconsole_target *nt;
+	unsigned long *in_use;
 	unsigned long flags;
+	int index;
 
 	/* Checking if a target by this name was created at boot time.  If so,
 	 * attach a configfs entry to that target.  This enables dynamic
@@ -1877,16 +1919,35 @@ static struct config_group *make_netconsole_target(struct config_group *group,
 	if (!nt)
 		return ERR_PTR(-ENOMEM);
 
+	in_use = bitmap_zalloc(MAX_CONSOLE_INDEXES, GFP_KERNEL);
+	if (!in_use) {
+		kfree(nt);
+		return ERR_PTR(-ENOMEM);
+	}
+
 	/* Initialize the config_group member */
 	init_target_config_group(nt, name);
-	/* The index stays 0, printk shows the console as netcons_<name>0 */
 	snprintf(nt->console.name, sizeof(nt->console.name), "netcons_%s",
 		 name);
 
 	/* Adding, but it is disabled */
+	dynamic_netconsole_mutex_lock();
+	mutex_lock(&target_cleanup_list_lock);
 	spin_lock_irqsave(&target_list_lock, flags);
-	list_add(&nt->list, &target_list);
+	index = netconsole_free_console_index(nt->console.name, in_use);
+	if (index >= 0) {
+		nt->console.index = index;
+		list_add(&nt->list, &target_list);
+	}
 	spin_unlock_irqrestore(&target_list_lock, flags);
+	mutex_unlock(&target_cleanup_list_lock);
+	dynamic_netconsole_mutex_unlock();
+	bitmap_free(in_use);
+
+	if (index < 0) {
+		config_group_put(&nt->group);
+		return ERR_PTR(index);
+	}
 
 	return &nt->group;
 }
