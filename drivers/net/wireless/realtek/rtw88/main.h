@@ -930,6 +930,15 @@ struct rtw_chip_ops {
 	void (*fill_txdesc_checksum)(struct rtw_dev *rtwdev,
 				     struct rtw_tx_pkt_info *pkt_info,
 				     u8 *txdesc);
+	/* for SDIO only */
+	u32 (*sdio_to_bus_offset)(struct rtw_dev *rtwdev, u32 addr);
+	u32 (*sdio_get_tx_addr)(struct rtw_dev *rtwdev, size_t size,
+				enum rtw_tx_queue_type queue);
+	int (*sdio_check_tx_credits)(struct rtw_dev *rtwdev, u8 queue,
+				     size_t count);
+	u32 (*sdio_fixup_val)(u32 val);
+	void (*sdio_enable_rx_agg)(struct rtw_dev *rtwdev);
+	bool (*sdio_use_cmd52)(u32 addr);
 
 	/* for coex */
 	void (*coex_set_init)(struct rtw_dev *rtwdev);
@@ -1266,6 +1275,7 @@ struct rtw_chip_info {
 	bool ht_supported;
 	bool vht_supported;
 	bool mac_reg_bitrev;
+	u16 sdio_rx_align;
 	u8 lps_deep_mode_supported;
 
 	/* init values */

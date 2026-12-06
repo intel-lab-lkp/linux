@@ -38,8 +38,19 @@ static bool rtw_sdio_bus_claim_needed(struct rtw_sdio *rtwsdio)
 	       rtwsdio->irq_thread != current;
 }
 
+static u32 rtw_sdio_fixup_val(struct rtw_dev *rtwdev, u32 val)
+{
+	if (rtwdev->chip->ops->sdio_fixup_val)
+		return rtwdev->chip->ops->sdio_fixup_val(val);
+
+	return val;
+}
+
 static u32 rtw_sdio_to_bus_offset(struct rtw_dev *rtwdev, u32 addr)
 {
+	if (rtwdev->chip->ops->sdio_to_bus_offset)
+		return rtwdev->chip->ops->sdio_to_bus_offset(rtwdev, addr);
+
 	switch (addr & RTW_SDIO_BUS_MSK) {
 	case WLAN_IOREG_OFFSET:
 		addr &= WLAN_IOREG_REG_MSK;
@@ -62,8 +73,15 @@ static u32 rtw_sdio_to_bus_offset(struct rtw_dev *rtwdev, u32 addr)
 static bool rtw_sdio_use_memcpy_io(struct rtw_dev *rtwdev, u32 addr,
 				   u8 alignment)
 {
-	return IS_ALIGNED(addr, alignment) &&
-	       test_bit(RTW_FLAG_POWERON, rtwdev->flags);
+	if (!IS_ALIGNED(addr, alignment) ||
+	    !test_bit(RTW_FLAG_POWERON, rtwdev->flags))
+		return false;
+
+	if (rtwdev->chip->ops->sdio_use_cmd52 &&
+	    rtwdev->chip->ops->sdio_use_cmd52(addr))
+		return false;
+
+	return true;
 }
 
 static void rtw_sdio_writel(struct rtw_dev *rtwdev, u32 val, u32 addr,
@@ -478,6 +496,9 @@ static u32 rtw_sdio_get_tx_addr(struct rtw_dev *rtwdev, size_t size,
 {
 	u32 txaddr;
 
+	if (rtwdev->chip->ops->sdio_get_tx_addr)
+		return rtwdev->chip->ops->sdio_get_tx_addr(rtwdev, size, queue);
+
 	switch (queue) {
 	case RTW_TX_QUEUE_BCN:
 	case RTW_TX_QUEUE_H2C:
@@ -680,6 +701,10 @@ static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 {
 	unsigned int pages_free, pages_needed;
 
+	if (rtwdev->chip->ops->sdio_check_tx_credits)
+		return rtwdev->chip->ops->sdio_check_tx_credits(rtwdev, queue,
+								count);
+
 	if (rtw_is_8723bs(rtwdev)) {
 		atomic_t *dedicated;
 
@@ -700,6 +725,7 @@ static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 		u32 free_txpg;
 
 		free_txpg = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG);
+		free_txpg = rtw_sdio_fixup_val(rtwdev, free_txpg);
 
 		switch (queue) {
 		case RTW_TX_QUEUE_BCN:
@@ -954,6 +980,11 @@ static void rtw_sdio_enable_rx_aggregation(struct rtw_dev *rtwdev)
 {
 	u8 size, timeout;
 
+	if (rtwdev->chip->ops->sdio_enable_rx_agg) {
+		rtwdev->chip->ops->sdio_enable_rx_agg(rtwdev);
+		return;
+	}
+
 	switch (rtwdev->chip->id) {
 	case RTW_CHIP_TYPE_8723B:
 	case RTW_CHIP_TYPE_8703B:
@@ -991,7 +1022,8 @@ static void rtw_sdio_enable_interrupt(struct rtw_dev *rtwdev)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	rtw_write32(rtwdev, REG_SDIO_HIMR, rtwsdio->irq_mask);
+	rtw_write32(rtwdev, REG_SDIO_HIMR,
+		    rtw_sdio_fixup_val(rtwdev, rtwsdio->irq_mask));
 }
 
 static void rtw_sdio_disable_interrupt(struct rtw_dev *rtwdev)
@@ -1309,13 +1341,19 @@ static int rtw_sdio_write_data_h2c(struct rtw_dev *rtwdev, u8 *buf, u32 size)
  * above the watermark, and the drain path always sees the flag the producer
  * set.
  */
+static bool rtw_sdio_needs_tx_retry(struct rtw_dev *rtwdev)
+{
+	return rtw_is_8723bs(rtwdev) ||
+	       rtwdev->chip->ops->sdio_check_tx_credits;
+}
+
 static void rtw_sdio_8723bs_stop_tx_queue(struct rtw_dev *rtwdev,
 					  enum rtw_tx_queue_type queue,
 					  u16 q_map)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	if (!rtw_is_8723bs(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
+	if (!rtw_sdio_needs_tx_retry(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
 		return;
 
 	guard(spinlock_irqsave)(&rtwsdio->tx_queue[queue].lock);
@@ -1336,7 +1374,7 @@ static void rtw_sdio_8723bs_wake_tx_queue(struct rtw_dev *rtwdev,
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	if (!rtw_is_8723bs(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
+	if (!rtw_sdio_needs_tx_retry(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
 		return;
 
 	guard(spinlock_irqsave)(&rtwsdio->tx_queue[queue].lock);
@@ -1412,6 +1450,7 @@ static int rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	const struct rtw_chip_info *chip = rtwdev->chip;
+	u32 rx_align = chip->sdio_rx_align ? : RTW_SDIO_DATA_PTR_ALIGN;
 	u32 pkt_desc_sz = chip->rx_pkt_desc_sz;
 	struct ieee80211_rx_status rx_status;
 	struct rtw_rx_pkt_stat pkt_stat;
@@ -1445,8 +1484,7 @@ static int rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 		pkt_offset = pkt_desc_sz + pkt_stat.drv_info_sz +
 			     pkt_stat.shift;
 
-		curr_pkt_len = ALIGN(pkt_offset + pkt_stat.pkt_len,
-				     RTW_SDIO_DATA_PTR_ALIGN);
+		curr_pkt_len = ALIGN(pkt_offset + pkt_stat.pkt_len, rx_align);
 
 		if (unlikely(pkt_offset + pkt_stat.pkt_len > rx_len)) {
 			rtw_dbg(rtwdev, RTW_DBG_SDIO,
@@ -1494,6 +1532,7 @@ static void rtw_sdio_rx_isr_8051(struct rtw_dev *rtwdev)
 
 	do {
 		rx_len = rtw_read16(rtwdev, REG_SDIO_RX0_REQ_LEN);
+		rx_len = rtw_sdio_fixup_val(rtwdev, rx_len);
 		if (!rx_len)
 			break;
 
@@ -1513,7 +1552,8 @@ static void rtw_sdio_rx_isr_8051(struct rtw_dev *rtwdev)
 		 * rtw_rx_pkt_stat.pkt_len is zero or points beyond the
 		 * end of the buffer.
 		 */
-		hisr = rtw_read32(rtwdev, REG_SDIO_HISR);
+		hisr = rtw_sdio_fixup_val(rtwdev,
+					  rtw_read32(rtwdev, REG_SDIO_HISR));
 	} while (total_rx_bytes < SZ_64K && hisr & REG_SDIO_HISR_RX_REQUEST);
 }
 
@@ -1552,7 +1592,7 @@ static void rtw_sdio_handle_interrupt_8051(struct rtw_dev *rtwdev, u32 hisr)
 	if (rtw_is_8723bs(rtwdev))
 		hisr &= RTW_SDIO_HISR_CLEAR_MASK;
 
-	rtw_write32(rtwdev, REG_SDIO_HISR, hisr);
+	rtw_write32(rtwdev, REG_SDIO_HISR, rtw_sdio_fixup_val(rtwdev, hisr));
 }
 
 static void rtw_sdio_handle_interrupt_3081(struct rtw_dev *rtwdev, u32 hisr)
@@ -1604,7 +1644,7 @@ static void rtw_sdio_handle_interrupt(struct sdio_func *sdio_func)
 
 	rtwsdio->irq_thread = current;
 
-	hisr = rtw_read32(rtwdev, REG_SDIO_HISR);
+	hisr = rtw_sdio_fixup_val(rtwdev, rtw_read32(rtwdev, REG_SDIO_HISR));
 	if (hisr) {
 		if (rtw_chip_wcpu_8051(rtwdev))
 			rtw_sdio_handle_interrupt_8051(rtwdev, hisr);
@@ -1797,7 +1837,7 @@ static bool rtw_sdio_8723bs_reschedule_tx(struct rtw_dev *rtwdev,
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	unsigned long delay;
 
-	if (!rtw_is_8723bs(rtwdev))
+	if (!rtw_sdio_needs_tx_retry(rtwdev))
 		return false;
 
 	if (ret == -EBUSY || ret == -ENOMEM)
