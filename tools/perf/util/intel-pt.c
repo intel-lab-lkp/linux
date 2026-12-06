@@ -822,6 +822,7 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 			goto out_ret;
 		}
 		dso = map__dso(al.map);
+		dso__find_binary_type(dso);
 
 		if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR &&
 		    dso__data_status_seen(dso, DSO_DATA_STATUS_SEEN_ITRACE)) {

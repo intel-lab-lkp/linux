@@ -684,8 +684,14 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 	}
 
 	dso = map__dso(al.map);
+	if (!dso) {
+		addr_location__exit(&al);
+		return -1;
+	}
 
-	if (!dso || dso__data(dso)->status == DSO_DATA_STATUS_ERROR || map__load(al.map) < 0) {
+	dso__find_binary_type(dso);
+	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR ||
+	    map__load(al.map) < 0) {
 		addr_location__exit(&al);
 		return -1;
 	}
