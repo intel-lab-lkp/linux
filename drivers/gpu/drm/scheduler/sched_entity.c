@@ -595,14 +595,33 @@ void drm_sched_entity_select_rq(struct drm_sched_entity *entity)
 	}
 
 	sched = drm_sched_pick_best(entity->sched_list, entity->num_sched_list);
-	rq = sched ? sched->sched_rq[entity->rq_priority] : NULL;
-	if (rq != entity->rq) {
-		drm_sched_rq_remove_entity(entity->rq, entity);
-		entity->rq = rq;
+	if (!sched) {
+		bool in_list = false;
+		unsigned int i;
+
+		for (i = 0; i < entity->num_sched_list; ++i) {
+			if (entity->rq &&
+			    entity->sched_list[i] == entity->rq->sched) {
+				in_list = true;
+				break;
+			}
+		}
+
+		if (!in_list && entity->num_sched_list &&
+		    entity->sched_list[0] && entity->sched_list[0]->sched_rq)
+			sched = entity->sched_list[0];
 	}
 
-	if (entity->num_sched_list == 1)
-		entity->sched_list = NULL;
+	if (sched) {
+		rq = sched->sched_rq[entity->rq_priority];
+		if (rq != entity->rq) {
+			drm_sched_rq_remove_entity(entity->rq, entity);
+			entity->rq = rq;
+		}
+
+		if (entity->num_sched_list == 1)
+			entity->sched_list = NULL;
+	}
 
 	spin_unlock(&entity->lock);
 }
