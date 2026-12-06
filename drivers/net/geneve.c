@@ -644,6 +644,13 @@ static int geneve_post_decap_hint(const struct sock *sk, struct sk_buff *skb,
 		/* For IPv4 additionally adjust the nested csum. */
 		csum_replace2(&iph->check, old_len, iph->tot_len);
 		ip_send_check(iph);
+
+		/*
+		 * GRO merged only segments with identical nested headers:
+		 * the now outermost IPv4 header carries a fixed ID.
+		 */
+		if (skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))
+			skb_shinfo(skb)->gso_type |= SKB_GSO_TCP_FIXEDID_OUTER;
 	}
 
 	/* Adjust the nested UDP header len and checksum. */
