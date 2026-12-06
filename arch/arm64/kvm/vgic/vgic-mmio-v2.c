@@ -59,8 +59,10 @@ static void vgic_mmio_write_v2_misc(struct kvm_vcpu *vcpu,
 	switch (addr & 0x0c) {
 	case GIC_DIST_CTRL:
 		dist->enabled = val & GICD_ENABLE;
-		if (!was_enabled && dist->enabled)
+		if (!was_enabled && dist->enabled) {
+			vgic_queue_pending_irqs(vcpu->kvm);
 			vgic_kick_vcpus(vcpu->kvm);
+		}
 		break;
 	case GIC_DIST_CTR:
 	case GIC_DIST_IIDR:

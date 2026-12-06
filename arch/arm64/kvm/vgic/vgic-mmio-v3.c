@@ -147,6 +147,9 @@ static void vgic_mmio_write_v3_misc(struct kvm_vcpu *vcpu,
 		if (is_hwsgi != dist->nassgireq)
 			vgic_v4_configure_vsgis(vcpu->kvm);
 
+		if (!was_enabled && dist->enabled)
+			vgic_queue_pending_irqs(vcpu->kvm);
+
 		if (vgic_supports_direct_sgis(vcpu->kvm) &&
 		    was_enabled != dist->enabled)
 			kvm_make_all_cpus_request(vcpu->kvm, KVM_REQ_RELOAD_GICv4);
@@ -200,14 +203,20 @@ static int vgic_mmio_uaccess_write_v3_misc(struct kvm_vcpu *vcpu,
 		default:
 			return -EINVAL;
 		}
-	case GICD_CTLR:
+	case GICD_CTLR: {
+		bool was_enabled = dist->enabled;
+
 		/* Not a GICv4.1? No HW SGIs */
 		if (!vgic_supports_direct_sgis(vcpu->kvm))
 			val &= ~GICD_CTLR_nASSGIreq;
 
 		dist->enabled = val & GICD_CTLR_ENABLE_SS_G1;
 		dist->nassgireq = val & GICD_CTLR_nASSGIreq;
+
+		if (!was_enabled && dist->enabled)
+			vgic_queue_pending_irqs(vcpu->kvm);
 		return 0;
+	}
 	}
 
 	vgic_mmio_write_v3_misc(vcpu, addr, len, val);

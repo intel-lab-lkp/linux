@@ -1288,6 +1288,44 @@ int kvm_vgic_vcpu_pending_irq(struct kvm_vcpu *vcpu)
 	return pending;
 }
 
+static void vgic_queue_pending_irq(struct kvm *kvm, struct vgic_irq *irq)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&irq->irq_lock, flags);
+	vgic_queue_irq_unlock(kvm, irq, flags);
+	vgic_put_irq(kvm, irq);
+}
+
+/*
+ * Nothing gets queued while the distributor is disabled, and a level interrupt
+ * whose line stays high is never injected again, as vgic_validate_injection()
+ * drops repeated levels. Queue whatever became pending in the meantime once the
+ * distributor is enabled. vgic_queue_irq_unlock() skips interrupts that are
+ * already queued, disabled or not pending.
+ */
+void vgic_queue_pending_irqs(struct kvm *kvm)
+{
+	struct vgic_dist *dist = &kvm->arch.vgic;
+	struct vgic_irq *irq, *lpi;
+	struct kvm_vcpu *vcpu;
+	unsigned long c, intid;
+	int i;
+
+	kvm_for_each_vcpu(c, vcpu, kvm)
+		for (i = 0; i < VGIC_NR_PRIVATE_IRQS; i++)
+			vgic_queue_pending_irq(kvm, vgic_get_vcpu_irq(vcpu, i));
+
+	for (i = VGIC_NR_PRIVATE_IRQS; i < dist->nr_spis + VGIC_NR_PRIVATE_IRQS; i++)
+		vgic_queue_pending_irq(kvm, vgic_get_irq(kvm, i));
+
+	xa_for_each(&dist->lpi_xa, intid, lpi) {
+		irq = vgic_get_irq(kvm, intid);
+		if (irq)
+			vgic_queue_pending_irq(kvm, irq);
+	}
+}
+
 void vgic_kick_vcpus(struct kvm *kvm)
 {
 	struct kvm_vcpu *vcpu;
