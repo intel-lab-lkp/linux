@@ -115,6 +115,29 @@ static unsigned long vgic_mmio_read_v3_misc(struct kvm_vcpu *vcpu,
 	return value;
 }
 
+/*
+ * Called with config_lock held after the guest or userspace has written
+ * GICD_CTLR. If the vSGIs can't be switched, the VM is marked dead.
+ */
+static int vgic_v3_ctlr_updated(struct kvm *kvm, bool was_enabled,
+				bool was_hwsgi)
+{
+	struct vgic_dist *dist = &kvm->arch.vgic;
+	int ret;
+
+	/* Switching HW SGIs? */
+	if (was_hwsgi != dist->nassgireq) {
+		ret = vgic_v4_configure_vsgis(kvm);
+		if (ret)
+			return ret;
+	}
+
+	if (!was_enabled && dist->enabled)
+		vgic_queue_pending_irqs(kvm);
+
+	return 0;
+}
+
 static void vgic_mmio_write_v3_misc(struct kvm_vcpu *vcpu,
 				    gpa_t addr, unsigned int len,
 				    unsigned long val)
@@ -142,13 +165,9 @@ static void vgic_mmio_write_v3_misc(struct kvm_vcpu *vcpu,
 			val |= FIELD_PREP(GICD_CTLR_nASSGIreq, is_hwsgi);
 		}
 
-		/* Switching HW SGIs? */
 		dist->nassgireq = val & GICD_CTLR_nASSGIreq;
-		if (is_hwsgi != dist->nassgireq)
-			vgic_v4_configure_vsgis(vcpu->kvm);
-
-		if (!was_enabled && dist->enabled)
-			vgic_queue_pending_irqs(vcpu->kvm);
+		/* On failure, the vCPU exits on KVM_REQ_VM_DEAD */
+		vgic_v3_ctlr_updated(vcpu->kvm, was_enabled, is_hwsgi);
 
 		if (vgic_supports_direct_sgis(vcpu->kvm) &&
 		    was_enabled != dist->enabled)
@@ -205,6 +224,7 @@ static int vgic_mmio_uaccess_write_v3_misc(struct kvm_vcpu *vcpu,
 		}
 	case GICD_CTLR: {
 		bool was_enabled = dist->enabled;
+		bool was_hwsgi = dist->nassgireq;
 
 		/* Not a GICv4.1? No HW SGIs */
 		if (!vgic_supports_direct_sgis(vcpu->kvm))
@@ -212,10 +232,7 @@ static int vgic_mmio_uaccess_write_v3_misc(struct kvm_vcpu *vcpu,
 
 		dist->enabled = val & GICD_CTLR_ENABLE_SS_G1;
 		dist->nassgireq = val & GICD_CTLR_nASSGIreq;
-
-		if (!was_enabled && dist->enabled)
-			vgic_queue_pending_irqs(vcpu->kvm);
-		return 0;
+		return vgic_v3_ctlr_updated(vcpu->kvm, was_enabled, was_hwsgi);
 	}
 	}
 

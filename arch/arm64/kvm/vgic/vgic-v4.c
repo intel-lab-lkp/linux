@@ -196,6 +196,11 @@ static int vgic_v4_disable_vsgis(struct kvm_vcpu *vcpu)
 
 		desc = irq_to_desc(irq->host_irq);
 		irq_domain_deactivate_irq(irq_desc_get_irq_data(desc));
+
+		/* This is now a SW interrupt, queue it if it is pending */
+		vgic_queue_irq_unlock(vcpu->kvm, irq, flags);
+		vgic_put_irq(vcpu->kvm, irq);
+		continue;
 	unlock:
 		raw_spin_unlock_irqrestore(&irq->irq_lock, flags);
 		vgic_put_irq(vcpu->kvm, irq);
@@ -206,12 +211,12 @@ static int vgic_v4_disable_vsgis(struct kvm_vcpu *vcpu)
 	return 0;
 }
 
-void vgic_v4_configure_vsgis(struct kvm *kvm)
+int vgic_v4_configure_vsgis(struct kvm *kvm)
 {
 	struct vgic_dist *dist = &kvm->arch.vgic;
 	struct kvm_vcpu *vcpu;
 	unsigned long i;
-	int ret;
+	int ret = 0;
 
 	lockdep_assert_held(&kvm->arch.config_lock);
 
@@ -225,11 +230,14 @@ void vgic_v4_configure_vsgis(struct kvm *kvm)
 		if (ret) {
 			/* There is no way back from a partial switch */
 			kvm_vm_dead(kvm);
+			ret = -EIO;
 			break;
 		}
 	}
 
 	kvm_arm_resume_guest(kvm);
+
+	return ret;
 }
 
 /*
