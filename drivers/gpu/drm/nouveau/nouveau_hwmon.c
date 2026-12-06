@@ -297,15 +297,19 @@ nouveau_pwm_is_visible(const void *data, u32 attr, int channel)
 {
 	struct nouveau_drm *drm = nouveau_drm((struct drm_device *)data);
 	struct nvkm_therm *therm = nvxx_therm(drm);
+	int mode;
 
 	if (!therm || !therm->attr_get || !therm->fan_get ||
 	    therm->fan_get(therm) < 0)
 		return 0;
 
+	mode = therm->attr_get(therm, NVKM_THERM_ATTR_FAN_MODE);
+
 	switch (attr) {
 	case hwmon_pwm_enable:
+		return mode < 0 ? 0 : 0644;
 	case hwmon_pwm_input:
-		return 0644;
+		return mode < 0 ? 0444 : 0644;
 	default:
 		return 0;
 	}
