@@ -590,8 +590,7 @@ done:
 }
 
 static inline void **__ptr_ring_swap_queue(struct ptr_ring *r, void **queue,
-					   int size, gfp_t gfp,
-					   void (*destroy)(void *))
+					   int size, void (*destroy)(void *))
 {
 	int producer = 0;
 	void **old;
@@ -634,7 +633,7 @@ static inline int ptr_ring_resize_noprof(struct ptr_ring *r, int size, gfp_t gfp
 	spin_lock_irqsave(&(r)->consumer_lock, flags);
 	spin_lock(&(r)->producer_lock);
 
-	old = __ptr_ring_swap_queue(r, queue, size, gfp, destroy);
+	old = __ptr_ring_swap_queue(r, queue, size, destroy);
 
 	spin_unlock(&(r)->producer_lock);
 	spin_unlock_irqrestore(&(r)->consumer_lock, flags);
@@ -673,7 +672,7 @@ static inline int ptr_ring_resize_multiple_bh_noprof(struct ptr_ring **rings,
 		spin_lock_bh(&(rings[i])->consumer_lock);
 		spin_lock(&(rings[i])->producer_lock);
 		queues[i] = __ptr_ring_swap_queue(rings[i], queues[i],
-						  size, gfp, destroy);
+						  size, destroy);
 		spin_unlock(&(rings[i])->producer_lock);
 		spin_unlock_bh(&(rings[i])->consumer_lock);
 	}
