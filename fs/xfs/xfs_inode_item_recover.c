@@ -320,6 +320,7 @@ xlog_recover_inode_commit_pass2(
 	char				*dest;
 	int				error;
 	int				attr_index;
+	int				nregions;
 	uint				fields;
 	struct xfs_log_dinode		*ldip;
 	uint				isize;
@@ -347,6 +348,25 @@ xlog_recover_inode_commit_pass2(
 		goto error;
 	}
 	trace_xfs_log_recover_inode_recover(log, in_f);
+
+	/*
+	 * ilf_size sized the item's regions, but nothing ties it to
+	 * ilf_fields: after the format come the inode core and one region for
+	 * each fork that ilf_fields says was logged.  Make sure they are all
+	 * there before they are indexed below.
+	 */
+	nregions = 2;
+	if (in_f->ilf_fields & XFS_ILOG_DFORK)
+		nregions++;
+	if (in_f->ilf_fields & XFS_ILOG_AFORK)
+		nregions++;
+	if (XFS_IS_CORRUPT(mp, item->ri_cnt < nregions)) {
+		xfs_alert(mp,
+			  "Bad inode log item, ino %lld: %d regions, fields 0x%x need %d.",
+			  in_f->ilf_ino, item->ri_cnt, in_f->ilf_fields, nregions);
+		error = -EFSCORRUPTED;
+		goto error;
+	}
 
 	error = xfs_buf_read(mp->m_ddev_targp, in_f->ilf_blkno, in_f->ilf_len,
 			0, &bp, &xfs_inode_buf_ops);
