@@ -109,6 +109,9 @@ rtw88_8814ae-objs		:= rtw8814ae.o
 obj-$(CONFIG_RTW88_8814AU)	+= rtw88_8814au.o
 rtw88_8814au-objs		:= rtw8814au.o
 
+obj-$(CONFIG_RTW88_S9082C)	+= rtw88_s9082c.o
+rtw88_s9082c-objs		:= rtws9082c.o rtws9082c_table.o
+
 obj-$(CONFIG_RTW88_PCI)		+= rtw88_pci.o
 rtw88_pci-objs			:= pci.o
 

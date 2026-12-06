@@ -62,6 +62,10 @@ config RTW88_8812A
 config RTW88_8814A
 	tristate
 
+config RTW88_S9082C
+	tristate
+	select RTW88_8723X
+
 config RTW88_8822BE
 	tristate "Realtek 8822BE PCI wireless network adapter"
 	depends on PCI
