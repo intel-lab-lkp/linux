@@ -608,11 +608,9 @@ static int __vgic_v3_get_highest_active_priority(void)
 		 * The ICH_AP0Rn_EL2 and ICH_AP1Rn_EL2 registers
 		 * contain the active priority levels for this VCPU
 		 * for the maximum number of supported priority
-		 * levels, and we return the full priority level only
-		 * if the BPR is programmed to its minimum, otherwise
-		 * we return a combination of the priority level and
-		 * subpriority, as determined by the setting of the
-		 * BPR, but without the full subpriority.
+		 * levels, each recorded as its priority group for the
+		 * minimal BPR. Return the highest of them, as
+		 * GetHighestActiveVPriority() does.
 		 */
 		val  = __vgic_v3_read_ap0rn(i);
 		val |= __vgic_v3_read_ap1rn(i);
@@ -669,14 +667,13 @@ static u8 __vgic_v3_pri_to_pre(u8 pri, u32 vmcr, int grp)
  * matter what the guest does with its BPR, we can always set/get the
  * same value of a priority.
  */
-static void __vgic_v3_set_active_priority(u8 pri, u32 vmcr, int grp)
+static void __vgic_v3_set_active_priority(u8 pri, int grp)
 {
-	u8 pre, ap;
+	u8 ap;
 	u32 val;
 	int apr;
 
-	pre = __vgic_v3_pri_to_pre(pri, vmcr, grp);
-	ap = pre >> __vgic_v3_bpr_min();
+	ap = pri >> __vgic_v3_bpr_min();
 	apr = ap / 32;
 
 	if (!grp) {
@@ -730,7 +727,7 @@ static void __vgic_v3_read_iar(struct kvm_vcpu *vcpu, u32 vmcr, int rt)
 {
 	u64 lr_val;
 	u8 lr_prio, pmr;
-	int lr, grp;
+	int lr, grp, hap;
 
 	grp = __vgic_v3_get_group(vcpu);
 
@@ -746,13 +743,20 @@ static void __vgic_v3_read_iar(struct kvm_vcpu *vcpu, u32 vmcr, int rt)
 	if (pmr <= lr_prio)
 		goto spurious;
 
-	if (__vgic_v3_get_highest_active_priority() <= __vgic_v3_pri_to_pre(lr_prio, vmcr, grp))
+	/*
+	 * Only an interrupt whose group priority is higher than that of the
+	 * running priority can preempt it, both taken with the current BPR
+	 * (CanSignalVirtualInt()).
+	 */
+	hap = __vgic_v3_get_highest_active_priority();
+	if (hap != GICv3_IDLE_PRIORITY &&
+	    __vgic_v3_pri_to_pre(hap, vmcr, grp) <= __vgic_v3_pri_to_pre(lr_prio, vmcr, grp))
 		goto spurious;
 
 	lr_val &= ~ICH_LR_STATE;
 	lr_val |= ICH_LR_ACTIVE_BIT;
 	__gic_v3_set_lr(lr_val, lr);
-	__vgic_v3_set_active_priority(lr_prio, vmcr, grp);
+	__vgic_v3_set_active_priority(lr_prio, grp);
 	vcpu_set_reg(vcpu, rt, lr_val & ICH_LR_VIRTUAL_ID_MASK);
 	return;
 
@@ -837,9 +841,13 @@ static void __vgic_v3_write_eoir(struct kvm_vcpu *vcpu, u32 vmcr, int rt)
 
 	lr_prio = (lr_val & ICH_LR_PRIORITY_MASK) >> ICH_LR_PRIORITY_SHIFT;
 
-	/* If priorities or group do not match, the guest has fscked-up. */
+	/*
+	 * If priorities or group do not match, the guest has fscked-up. The
+	 * dropped priority was recorded as the LR's priority group for the
+	 * minimal BPR (VirtualWriteEOIR{0,1}()).
+	 */
 	if (grp != !!(lr_val & ICH_LR_GROUP) ||
-	    __vgic_v3_pri_to_pre(lr_prio, vmcr, grp) != act_prio)
+	    (lr_prio & (GENMASK(7, 0) << __vgic_v3_bpr_min())) != act_prio)
 		return;
 
 	/* Let's now perform the deactivation */
