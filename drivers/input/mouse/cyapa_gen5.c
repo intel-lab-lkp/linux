@@ -350,8 +350,9 @@ int cyapa_pip_cmd_state_initialize(struct cyapa *cyapa)
 	struct cyapa_pip_cmd_states *pip = &cyapa->cmd_states.pip;
 
 	init_completion(&pip->cmd_ready);
-	atomic_set(&pip->cmd_issued, 0);
 	mutex_init(&pip->cmd_lock);
+	mutex_init(&pip->cmd_state_lock);
+	pip->cmd_issued = false;
 
 	mutex_init(&pip->pm_stage_lock);
 	pip->pm_stage = CYAPA_PM_DEACTIVE;
@@ -541,23 +542,14 @@ static int cyapa_do_i2c_pip_cmd_irq_sync(
 	struct cyapa_pip_cmd_states *pip = &cyapa->cmd_states.pip;
 	int error;
 
-	/* Wait for interrupt to set ready completion */
-	init_completion(&pip->cmd_ready);
-
-	atomic_inc(&pip->cmd_issued);
 	error = cyapa_i2c_pip_write(cyapa, cmd, cmd_len);
-	if (error) {
-		atomic_dec(&pip->cmd_issued);
-		return (error < 0) ? error : -EIO;
-	}
+	if (error)
+		return error < 0 ? error : -EIO;
 
 	/* Wait for interrupt to indicate command is completed. */
-	timeout = wait_for_completion_timeout(&pip->cmd_ready,
-				msecs_to_jiffies(timeout));
-	if (timeout == 0) {
-		atomic_dec(&pip->cmd_issued);
+	if (!wait_for_completion_timeout(&pip->cmd_ready,
+					 msecs_to_jiffies(timeout)))
 		return -ETIMEDOUT;
-	}
 
 	return 0;
 }
@@ -569,17 +561,13 @@ static int cyapa_do_i2c_pip_cmd_polling(
 		unsigned long timeout,
 		cb_sort func)
 {
-	struct cyapa_pip_cmd_states *pip = &cyapa->cmd_states.pip;
 	int tries;
 	int length;
 	int error;
 
-	atomic_inc(&pip->cmd_issued);
 	error = cyapa_i2c_pip_write(cyapa, cmd, cmd_len);
-	if (error) {
-		atomic_dec(&pip->cmd_issued);
+	if (error)
 		return error < 0 ? error : -EIO;
-	}
 
 	length = resp_len ? *resp_len : 0;
 	if (resp_data && resp_len && length != 0 && func) {
@@ -598,7 +586,6 @@ static int cyapa_do_i2c_pip_cmd_polling(
 			error = error ? error : -ETIMEDOUT;
 	}
 
-	atomic_dec(&pip->cmd_issued);
 	return error;
 }
 
@@ -621,47 +608,61 @@ int cyapa_i2c_pip_cmd_irq_sync(
 	if (error)
 		return error;
 
-	pip->resp_sort_func = func;
-	pip->resp_data = resp_data;
-	pip->resp_len = resp_len;
+	scoped_guard(mutex, &pip->cmd_state_lock) {
+		reinit_completion(&pip->cmd_ready);
+		pip->resp_sort_func = func;
+		pip->resp_data = resp_data;
+		pip->resp_len = resp_len;
+		pip->is_irq_mode = irq_mode;
+		pip->cmd_issued = true;
 
-	if (cmd_len >= PIP_MIN_APP_CMD_LENGTH &&
-			cmd[4] == PIP_APP_CMD_REPORT_ID) {
-		/* Application command */
-		pip->in_progress_cmd = cmd[6] & 0x7f;
-	} else if (cmd_len >= PIP_MIN_BL_CMD_LENGTH &&
-			cmd[4] == PIP_BL_CMD_REPORT_ID) {
-		/* Bootloader command */
-		pip->in_progress_cmd = cmd[7];
+		if (cmd_len >= PIP_MIN_APP_CMD_LENGTH &&
+		    cmd[4] == PIP_APP_CMD_REPORT_ID) {
+			/* Application command */
+			pip->in_progress_cmd = cmd[6] & 0x7f;
+		} else if (cmd_len >= PIP_MIN_BL_CMD_LENGTH &&
+			   cmd[4] == PIP_BL_CMD_REPORT_ID) {
+			/* Bootloader command */
+			pip->in_progress_cmd = cmd[7];
+		}
 	}
 
 	/* Send command data, wait and read output response data's length. */
-	if (irq_mode) {
-		pip->is_irq_mode = true;
+	if (irq_mode)
 		error = cyapa_do_i2c_pip_cmd_irq_sync(cyapa, cmd, cmd_len,
-							timeout);
-		if (error == -ETIMEDOUT && resp_data &&
-				resp_len && *resp_len != 0 && func) {
-			/*
-			 * For some old version, there was no interrupt for
-			 * the command response data, so need to poll here
-			 * to try to get the response data.
-			 */
-			error = cyapa_empty_pip_output_data(cyapa,
-					resp_data, resp_len, func);
-			if (error || *resp_len == 0)
-				error = error ? error : -ETIMEDOUT;
-		}
-	} else {
-		pip->is_irq_mode = false;
+						      timeout);
+	else
 		error = cyapa_do_i2c_pip_cmd_polling(cyapa, cmd, cmd_len,
-				resp_data, resp_len, timeout, func);
-	}
+						     resp_data, resp_len,
+						     timeout, func);
 
-	pip->resp_sort_func = NULL;
-	pip->resp_data = NULL;
-	pip->resp_len = NULL;
-	pip->in_progress_cmd = PIP_INVALID_CMD;
+	scoped_guard(mutex, &pip->cmd_state_lock) {
+		if (irq_mode && error == -ETIMEDOUT) {
+			if (!pip->cmd_issued) {
+				error = 0;
+			} else if (resp_data && resp_len &&
+				   *resp_len != 0 && func) {
+				/*
+				 * For some old version, there was no interrupt
+				 * for the command response data, so need to
+				 * poll here to try to get the response data.
+				 */
+				pip->cmd_issued = false;
+				error = cyapa_empty_pip_output_data(cyapa,
+								    resp_data,
+								    resp_len,
+								    func);
+				if (error || *resp_len == 0)
+					error = error ? error : -ETIMEDOUT;
+			}
+		}
+
+		pip->cmd_issued = false;
+		pip->resp_sort_func = NULL;
+		pip->resp_data = NULL;
+		pip->resp_len = NULL;
+		pip->in_progress_cmd = PIP_INVALID_CMD;
+	}
 
 	mutex_unlock(&pip->cmd_lock);
 	return error;
@@ -2608,7 +2609,8 @@ bool cyapa_pip_irq_cmd_handler(struct cyapa *cyapa)
 	struct cyapa_pip_cmd_states *pip = &cyapa->cmd_states.pip;
 	int length;
 
-	if (atomic_read(&pip->cmd_issued)) {
+	guard(mutex)(&pip->cmd_state_lock);
+	if (pip->cmd_issued) {
 		/* Polling command response data. */
 		if (pip->is_irq_mode == false)
 			return false;
@@ -2651,7 +2653,7 @@ bool cyapa_pip_irq_cmd_handler(struct cyapa *cyapa)
 					pip->resp_sort_func);
 			if (pip->resp_len && length != 0) {
 				*pip->resp_len = length;
-				atomic_dec(&pip->cmd_issued);
+				pip->cmd_issued = false;
 				complete(&pip->cmd_ready);
 			}
 			return false;
@@ -2663,7 +2665,7 @@ bool cyapa_pip_irq_cmd_handler(struct cyapa *cyapa)
 			memcpy(pip->resp_data, pip->irq_cmd_buf,
 				*pip->resp_len);
 		}
-		atomic_dec(&pip->cmd_issued);
+		pip->cmd_issued = false;
 		complete(&pip->cmd_ready);
 		return false;
 	}

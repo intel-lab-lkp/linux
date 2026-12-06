@@ -289,8 +289,10 @@ struct cyapa_dev_ops {
 
 struct cyapa_pip_cmd_states {
 	struct mutex cmd_lock;
+	/* Protects the command state shared with the threaded IRQ handler. */
+	struct mutex cmd_state_lock;
 	struct completion cmd_ready;
-	atomic_t cmd_issued;
+	bool cmd_issued;
 	u8 in_progress_cmd;
 	bool is_irq_mode;
 
