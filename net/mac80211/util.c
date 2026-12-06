@@ -1747,6 +1747,16 @@ static void ieee80211_assign_chanctx(struct ieee80211_local *local,
 	}
 }
 
+/*
+ * The driver requested another restart while this reconfig ran, see
+ * ieee80211_restart_hw(): its calls may fail, and the queued restart_work
+ * reconfigures the device again.
+ */
+static bool ieee80211_reconfig_superseded(struct ieee80211_local *local)
+{
+	return work_pending(&local->restart_work);
+}
+
 static void ieee80211_reconfig_stations(struct ieee80211_sub_if_data *sdata)
 {
 	struct ieee80211_local *local = sdata->local;
@@ -1757,14 +1767,17 @@ static void ieee80211_reconfig_stations(struct ieee80211_sub_if_data *sdata)
 	/* add STAs back */
 	list_for_each_entry(sta, &local->sta_list, list) {
 		enum ieee80211_sta_state state;
+		int err;
 
 		if (!sta->uploaded || sta->sdata != sdata)
 			continue;
 
 		for (state = IEEE80211_STA_NOTEXIST;
-		     state < sta->sta_state; state++)
-			WARN_ON(drv_sta_state(local, sta->sdata, sta, state,
-					      state + 1));
+		     state < sta->sta_state; state++) {
+			err = drv_sta_state(local, sta->sdata, sta, state,
+					    state + 1);
+			WARN_ON(err && !ieee80211_reconfig_superseded(local));
+		}
 	}
 }
 
@@ -1916,6 +1929,7 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 	bool sched_scan_stopped = false;
 	bool suspended = local->suspended;
 	bool in_reconfig = false;
+	bool superseded;
 
 	lockdep_assert_wiphy(local->hw.wiphy);
 
@@ -1973,6 +1987,8 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 	 * the error.
 	 */
 	res = drv_start(local);
+	if (res && !suspended && ieee80211_reconfig_superseded(local))
+		return 0;
 	if (res) {
 		if (suspended)
 			WARN(1, "Hardware became unavailable upon resume. This could be a software issue prior to suspend or a hardware issue.\n");
@@ -2013,7 +2029,8 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 		/* in HW restart it exists already */
 		WARN_ON(local->resuming);
 		res = drv_add_interface(local, sdata);
-		if (WARN_ON(res)) {
+		if (res) {
+			WARN_ON(!ieee80211_reconfig_superseded(local));
 			RCU_INIT_POINTER(local->monitor_sdata, NULL);
 			synchronize_net();
 			kfree(sdata);
@@ -2030,8 +2047,10 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN &&
 		    ieee80211_sdata_running(sdata)) {
 			res = drv_add_interface(local, sdata);
-			if (WARN_ON(res))
+			if (res) {
+				WARN_ON(!ieee80211_reconfig_superseded(local));
 				break;
+			}
 		}
 	}
 
@@ -2050,9 +2069,21 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 			    ieee80211_sdata_running(sdata))
 				drv_remove_interface(local, sdata);
 		}
+		/*
+		 * The interfaces rolled back are no longer in the driver, the
+		 * others are as after a restart request; operations on them
+		 * until the queued restart runs must not warn.
+		 */
+		if (!suspended && ieee80211_reconfig_superseded(local)) {
+			local->reconfig_failure = true;
+			return 0;
+		}
 		ieee80211_handle_reconfig_failure(local);
 		return res;
 	}
+
+	/* all running interfaces are in the driver again */
+	local->reconfig_failure = false;
 
 	/* add channel contexts */
 	list_for_each_entry(ctx, &local->chanctx_list, list)
@@ -2349,7 +2380,13 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 	if (local->open_count && (!suspended || reconfig_due_to_wowlan))
 		drv_reconfig_complete(local, IEEE80211_RECONFIG_TYPE_RESTART);
 
-	if (local->in_reconfig) {
+	/*
+	 * A restart requested meanwhile stopped the queues and needs RX kept
+	 * off until its own reconfig has run.
+	 */
+	superseded = ieee80211_reconfig_superseded(local);
+
+	if (local->in_reconfig && !superseded) {
 		in_reconfig = local->in_reconfig;
 		local->in_reconfig = false;
 		barrier();
@@ -2363,9 +2400,10 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 		}
 	}
 
-	ieee80211_wake_queues_by_reason(hw, IEEE80211_MAX_QUEUE_MAP,
-					IEEE80211_QUEUE_STOP_REASON_SUSPEND,
-					false);
+	if (!superseded)
+		ieee80211_wake_queues_by_reason(hw, IEEE80211_MAX_QUEUE_MAP,
+						IEEE80211_QUEUE_STOP_REASON_SUSPEND,
+						false);
 
 	if (in_reconfig) {
 		list_for_each_entry(sdata, &local->interfaces, list) {

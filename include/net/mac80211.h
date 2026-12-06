@@ -5421,6 +5421,15 @@ void ieee80211_free_hw(struct ieee80211_hw *hw);
  * calling the ->start() operation. The driver will need to reset all
  * internal state that it has prior to calling this function.
  *
+ * The driver may also call this function while mac80211 reconfigures the
+ * device for an earlier restart, for example from an operation of that
+ * restart that found the hardware gone again. That reconfiguration is
+ * then superseded: a failing ->start() or ->add_interface() ends it
+ * without shutting the interfaces down and without a warning, a station
+ * that cannot be restored is not warned about, the queues stay stopped
+ * when it ends, and mac80211 starts over with the ->start() operation of
+ * the new restart. This does not apply to the reconfiguration on resume.
+ *
  * @hw: the hardware to restart
  */
 void ieee80211_restart_hw(struct ieee80211_hw *hw);
