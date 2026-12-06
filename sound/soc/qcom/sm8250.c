@@ -12,23 +12,65 @@
 #include <linux/soundwire/sdw.h>
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
+#include <linux/mfd/madera/core.h>
+#include <linux/mfd/madera/registers.h>
 #include "qdsp6/q6afe.h"
 #include "common.h"
 #include "usb_offload_utils.h"
 #include "sdw.h"
+#include "../codecs/madera.h"
 
 #define MI2S_BCLK_RATE		1536000
 #define SLIM_MAX_TX_PORTS	16
 #define SLIM_MAX_RX_PORTS	16
+#define MADERA_MCLK2_RATE	32768
+#define MADERA_SLIMCLK_RATE	1536000
+#define MADERA_SLIMCLK_GEAR	6
+#define MADERA_SYSCLK_RATE	98304000
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	struct snd_soc_component *madera;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
 	struct snd_soc_jack dp_jack;
 	bool jack_setup;
+};
+
+/*
+ * The codec's FLL runs from the 32 kHz clock on MCLK2, and from the SLIMbus
+ * clock while the DSP's SLIMbus port of one of the codec's links is powered.
+ */
+static int sm8250_madera_mclk_event(struct snd_soc_dapm_widget *w,
+				    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		return snd_soc_component_set_pll(data->madera,
+						 MADERA_FLL1_REFCLK,
+						 MADERA_FLL_SRC_SLIMCLK,
+						 MADERA_SLIMCLK_RATE,
+						 MADERA_SYSCLK_RATE);
+	case SND_SOC_DAPM_POST_PMD:
+		return snd_soc_component_set_pll(data->madera,
+						 MADERA_FLL1_REFCLK,
+						 MADERA_FLL_SRC_MCLK2,
+						 MADERA_MCLK2_RATE,
+						 MADERA_SYSCLK_RATE);
+	default:
+		return 0;
+	}
+}
+
+static const struct snd_soc_dapm_widget sm8250_madera_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("CS47L35 MCLK", SND_SOC_NOPM, 0, 0,
+			    sm8250_madera_mclk_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 };
 
 /* The SLIMbus channels of the CS47L35's two SLIMbus DAIs */
@@ -53,6 +95,72 @@ static int sm8250_madera_set_channel_map(struct snd_soc_dai *codec_dai)
 					   sm8250_madera_slim1_rx);
 }
 
+/*
+ * The codec's FLL takes the SLIMbus clock as its reference while the DSP's
+ * SLIMbus port of this link is powered.
+ */
+static int sm8250_madera_add_route(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(rtd->card);
+	struct snd_soc_dapm_route route = { .source = "CS47L35 MCLK" };
+	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+	char sink[sizeof("SLIMBUS_0_RX")];
+
+	if (id < SLIMBUS_0_RX || id > SLIMBUS_6_TX)
+		return 0;
+
+	id -= SLIMBUS_0_RX;
+	snprintf(sink, sizeof(sink), "SLIMBUS_%d_%s", id / 2,
+		 id % 2 ? "TX" : "RX");
+	route.sink = sink;
+
+	return snd_soc_dapm_add_routes(dapm, &route, 1);
+}
+
+static void sm8250_madera_stop_clocks(struct sm8250_snd_data *data)
+{
+	if (!data->madera)
+		return;
+
+	snd_soc_component_set_sysclk(data->madera, MADERA_CLK_SYSCLK_1,
+				     MADERA_CLK_SRC_FLL1, 0, SND_SOC_CLOCK_IN);
+	snd_soc_component_set_pll(data->madera, MADERA_FLL1_REFCLK,
+				  MADERA_FLL_SRC_NONE, 0, 0);
+	data->madera = NULL;
+}
+
+static int sm8250_madera_start_clocks(struct snd_soc_card *card,
+				      struct snd_soc_component *component)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
+	int ret;
+
+	ret = snd_soc_component_write(component, MADERA_SLIMBUS_FRAMER_REF_GEAR,
+				      MADERA_SLIMCLK_GEAR);
+	if (ret)
+		return ret;
+
+	ret = snd_soc_component_set_pll(component, MADERA_FLL1_REFCLK,
+					MADERA_FLL_SRC_MCLK2,
+					MADERA_MCLK2_RATE, MADERA_SYSCLK_RATE);
+	if (ret)
+		return ret;
+
+	data->madera = component;
+
+	ret = snd_soc_component_set_sysclk(component, MADERA_CLK_SYSCLK_1,
+					   MADERA_CLK_SRC_FLL1,
+					   MADERA_SYSCLK_RATE, SND_SOC_CLOCK_IN);
+	if (!ret)
+		ret = snd_soc_dapm_new_controls(dapm, sm8250_madera_widgets,
+						ARRAY_SIZE(sm8250_madera_widgets));
+	if (ret)
+		sm8250_madera_stop_clocks(data);
+
+	return ret;
+}
+
 static struct snd_soc_dai *sm8250_madera_dai(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_dai *codec_dai;
@@ -68,7 +176,26 @@ static struct snd_soc_dai *sm8250_madera_dai(struct snd_soc_pcm_runtime *rtd)
 static int sm8250_madera_init(struct snd_soc_pcm_runtime *rtd,
 			      struct snd_soc_dai *codec_dai)
 {
-	return sm8250_madera_set_channel_map(codec_dai);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	int ret;
+
+	ret = sm8250_madera_set_channel_map(codec_dai);
+	if (ret)
+		return ret;
+
+	/* Once for the codec, whichever of its links comes first */
+	if (!data->madera) {
+		ret = sm8250_madera_start_clocks(rtd->card,
+						 codec_dai->component);
+		if (ret)
+			return ret;
+	}
+
+	ret = sm8250_madera_add_route(rtd);
+	if (ret)
+		sm8250_madera_stop_clocks(data);
+
+	return ret;
 }
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
@@ -105,6 +232,9 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	if (sm8250_madera_dai(rtd))
+		sm8250_madera_stop_clocks(data);
 
 	if (cpu_dai->id == USB_RX)
 		qcom_snd_usb_offload_jack_remove(rtd,
