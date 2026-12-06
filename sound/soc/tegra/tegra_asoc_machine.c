@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <sound/core.h>
 #include <sound/jack.h>
@@ -138,6 +139,54 @@ static const struct snd_kcontrol_new tegra_machine_controls[] = {
 	SOC_DAPM_PIN_SWITCH("Mic Jack"),
 };
 
+/*
+ * snd_soc_jack_add_gpios() ties the detection GPIO, its IRQ and its work to
+ * the platform device, while the jack it reports to is freed together with
+ * the sound card. The card can be unbound and bound again while the platform
+ * device stays bound, for example when the codec driver is unbound. Request
+ * the GPIOs only on the first bind and point them at the new jack on later
+ * binds.
+ */
+static int tegra_machine_jack_add_gpio(struct snd_soc_jack *jack,
+				       struct snd_soc_jack_gpio *gpio)
+{
+	int err;
+
+	if (gpio->jack) {
+		/* Report the current state to the new jack */
+		schedule_delayed_work(&gpio->work,
+				      msecs_to_jiffies(gpio->debounce_time));
+		return 0;
+	}
+
+	err = snd_soc_jack_add_gpios(jack, 1, gpio);
+	if (err)
+		gpio->jack = NULL;
+
+	return err;
+}
+
+/* Stop reporting to a jack that is going to be freed with the card */
+static void tegra_machine_jack_detach_gpio(struct snd_soc_jack *jack,
+					   struct snd_soc_jack_gpio *gpio)
+{
+	if (!gpio->jack)
+		return;
+
+	WRITE_ONCE(jack->jack, NULL);
+	cancel_delayed_work_sync(&gpio->work);
+}
+
+static void tegra_asoc_machine_exit(struct snd_soc_pcm_runtime *rtd)
+{
+	tegra_machine_jack_detach_gpio(&tegra_machine_hp_jack,
+				       &tegra_machine_hp_jack_gpio);
+	tegra_machine_jack_detach_gpio(&tegra_machine_headset_jack,
+				       &tegra_machine_headset_jack_gpio);
+	tegra_machine_jack_detach_gpio(&tegra_machine_mic_jack,
+				       &tegra_machine_mic_jack_gpio);
+}
+
 int tegra_asoc_machine_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_card *card = rtd->card;
@@ -159,13 +208,13 @@ int tegra_asoc_machine_init(struct snd_soc_pcm_runtime *rtd)
 		if (err) {
 			dev_err(rtd->dev,
 				"Headphones Jack creation failed: %d\n", err);
-			return err;
+			goto err_exit;
 		}
 
 		tegra_machine_hp_jack_gpio.desc = machine->gpiod_hp_det;
 
-		err = snd_soc_jack_add_gpios(&tegra_machine_hp_jack, 1,
-					     &tegra_machine_hp_jack_gpio);
+		err = tegra_machine_jack_add_gpio(&tegra_machine_hp_jack,
+						  &tegra_machine_hp_jack_gpio);
 		if (err)
 			dev_err(rtd->dev, "HP GPIOs not added: %d\n", err);
 	}
@@ -179,13 +228,13 @@ int tegra_asoc_machine_init(struct snd_soc_pcm_runtime *rtd)
 		if (err) {
 			dev_err(rtd->dev,
 				"Headset Jack creation failed: %d\n", err);
-			return err;
+			goto err_exit;
 		}
 
 		tegra_machine_headset_jack_gpio.desc = machine->gpiod_hp_det;
 
-		err = snd_soc_jack_add_gpios(&tegra_machine_headset_jack, 1,
-					     &tegra_machine_headset_jack_gpio);
+		err = tegra_machine_jack_add_gpio(&tegra_machine_headset_jack,
+						  &tegra_machine_headset_jack_gpio);
 		if (err)
 			dev_err(rtd->dev, "Headset GPIOs not added: %d\n", err);
 	}
@@ -198,7 +247,7 @@ int tegra_asoc_machine_init(struct snd_soc_pcm_runtime *rtd)
 						 ARRAY_SIZE(tegra_machine_mic_jack_pins));
 		if (err) {
 			dev_err(rtd->dev, "Mic Jack creation failed: %d\n", err);
-			return err;
+			goto err_exit;
 		}
 
 		tegra_machine_mic_jack_gpio.data = machine;
@@ -210,13 +259,19 @@ int tegra_asoc_machine_init(struct snd_soc_pcm_runtime *rtd)
 			tegra_machine_mic_jack_gpio.jack_status_check = coupled_mic_hp_check;
 		}
 
-		err = snd_soc_jack_add_gpios(&tegra_machine_mic_jack, 1,
-					     &tegra_machine_mic_jack_gpio);
+		err = tegra_machine_jack_add_gpio(&tegra_machine_mic_jack,
+						  &tegra_machine_mic_jack_gpio);
 		if (err)
 			dev_err(rtd->dev, "Mic GPIOs not added: %d\n", err);
 	}
 
 	return 0;
+
+err_exit:
+	/* The exit callback only runs for a link that was initialised */
+	tegra_asoc_machine_exit(rtd);
+
+	return err;
 }
 EXPORT_SYMBOL_GPL(tegra_asoc_machine_init);
 
@@ -551,6 +606,8 @@ int tegra_asoc_machine_probe(struct platform_device *pdev)
 
 	if (asoc->add_common_snd_ops)
 		card->dai_link->ops = &tegra_machine_snd_ops;
+
+	card->dai_link->exit = tegra_asoc_machine_exit;
 
 	err = snd_soc_of_parse_aux_devs(card, "nvidia,aux-devs");
 	if (err)
