@@ -57,14 +57,19 @@ static int init_dyn_protmem(struct optee_protmem_dyn_pool *rp)
 		goto err_put_shm;
 	rp->protmem->flags |= TEE_SHM_DYNAMIC;
 
+	if (!rp->protmem->size || rp->protmem->size > ULONG_MAX - PAGE_SIZE) {
+		rc = -EINVAL;
+		goto err_reclaim;
+	}
+
 	rp->gen_pool = gen_pool_create(PAGE_SHIFT, -1);
 	if (!rp->gen_pool) {
 		rc = -ENOMEM;
 		goto err_reclaim;
 	}
 
-	rc = gen_pool_add(rp->gen_pool, rp->protmem->paddr,
-			  rp->protmem->size, -1);
+	rc = gen_pool_add_virt(rp->gen_pool, PAGE_SIZE, rp->protmem->paddr,
+			       rp->protmem->size, -1);
 	if (rc)
 		goto err_free_pool;
 
@@ -135,6 +140,7 @@ static int protmem_pool_op_dyn_alloc(struct tee_protmem_pool *pool,
 {
 	struct optee_protmem_dyn_pool *rp = to_protmem_dyn_pool(pool);
 	size_t sz = ALIGN(size, PAGE_SIZE);
+	unsigned long va;
 	phys_addr_t pa;
 	int rc;
 
@@ -142,8 +148,8 @@ static int protmem_pool_op_dyn_alloc(struct tee_protmem_pool *pool,
 	if (rc)
 		return rc;
 
-	pa = gen_pool_alloc(rp->gen_pool, sz);
-	if (!pa) {
+	va = gen_pool_alloc(rp->gen_pool, sz);
+	if (!va) {
 		rc = -ENOMEM;
 		goto err_put;
 	}
@@ -152,12 +158,13 @@ static int protmem_pool_op_dyn_alloc(struct tee_protmem_pool *pool,
 	if (rc)
 		goto err_free;
 
+	pa = gen_pool_virt_to_phys(rp->gen_pool, va);
 	sg_set_page(sgt->sgl, phys_to_page(pa), size, 0);
 	*offs = pa - rp->protmem->paddr;
 
 	return 0;
 err_free:
-	gen_pool_free(rp->gen_pool, pa, size);
+	gen_pool_free(rp->gen_pool, va, sz);
 err_put:
 	put_dyn_protmem(rp);
 
@@ -172,7 +179,9 @@ static void protmem_pool_op_dyn_free(struct tee_protmem_pool *pool,
 	int i;
 
 	for_each_sgtable_sg(sgt, sg, i)
-		gen_pool_free(rp->gen_pool, sg_phys(sg), sg->length);
+		gen_pool_free(rp->gen_pool,
+			      sg_phys(sg) - rp->protmem->paddr + PAGE_SIZE,
+			      sg->length);
 	sg_free_table(sgt);
 	put_dyn_protmem(rp);
 }
