@@ -14,12 +14,11 @@
 #include "rocket_core.h"
 #include "rocket_job.h"
 
-int rocket_core_init(struct rocket_core *core)
+int rocket_core_probe(struct rocket_core *core)
 {
 	struct device *dev = core->dev;
 	struct platform_device *pdev = to_platform_device(dev);
-	u32 version;
-	int err = 0;
+	int err;
 
 	core->resets[0].id = "srst_a";
 	core->resets[1].id = "srst_h";
@@ -46,6 +45,15 @@ int rocket_core_init(struct rocket_core *core)
 	if (IS_ERR(core->core_iomem))
 		return dev_err_probe(dev, PTR_ERR(core->core_iomem),
 				     "couldn't find CORE registers\n");
+
+	return 0;
+}
+
+int rocket_core_init(struct rocket_core *core)
+{
+	struct device *dev = core->dev;
+	u32 version;
+	int err = 0;
 
 	dma_set_max_seg_size(dev, UINT_MAX);
 

@@ -57,6 +57,7 @@ struct rocket_core {
 	u64 emit_seqno;
 };
 
+int rocket_core_probe(struct rocket_core *core);
 int rocket_core_init(struct rocket_core *core);
 void rocket_core_fini(struct rocket_core *core);
 void rocket_core_reset(struct rocket_core *core);

@@ -2,6 +2,7 @@
 /* Copyright 2024-2025 Tomeu Vizoso <tomeu@tomeuvizoso.net> */
 
 #include <drm/drm_drv.h>
+#include <drm/drm_managed.h>
 #include <linux/array_size.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
@@ -10,10 +11,9 @@
 
 #include "rocket_device.h"
 
-struct rocket_device *rocket_device_init(struct platform_device *pdev,
+struct rocket_device *rocket_device_init(struct device *dev,
 					 const struct drm_driver *rocket_drm_driver)
 {
-	struct device *dev = &pdev->dev;
 	struct device_node *core_node;
 	struct rocket_device *rdev;
 	struct drm_device *ddev;
@@ -33,7 +33,7 @@ struct rocket_device *rocket_device_init(struct platform_device *pdev,
 
 	rdev->max_cores = num_cores;
 
-	rdev->cores = devm_kzalloc_objs(dev, *rdev->cores, num_cores);
+	rdev->cores = drmm_kcalloc(ddev, num_cores, sizeof(*rdev->cores), GFP_KERNEL);
 	if (!rdev->cores)
 		return ERR_PTR(-ENOMEM);
 
@@ -47,16 +47,5 @@ struct rocket_device *rocket_device_init(struct platform_device *pdev,
 	if (err)
 		return ERR_PTR(-ENOMEM);
 
-	err = drm_dev_register(ddev, 0);
-	if (err)
-		return ERR_PTR(err);
-
 	return rdev;
-}
-
-void rocket_device_fini(struct rocket_device *rdev)
-{
-	WARN_ON(rdev->num_cores > 0);
-
-	drm_dev_unregister(&rdev->ddev);
 }

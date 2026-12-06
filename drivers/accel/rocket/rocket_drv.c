@@ -7,6 +7,7 @@
 #include <drm/drm_ioctl.h>
 #include <drm/rocket_accel.h>
 #include <linux/clk.h>
+#include <linux/component.h>
 #include <linux/err.h>
 #include <linux/iommu.h>
 #include <linux/of.h>
@@ -23,7 +24,6 @@
  * schedules jobs to any RKNN cores in the system.
  */
 static struct platform_device *drm_dev;
-static struct rocket_device *rdev;
 
 static void
 rocket_iommu_domain_destroy(struct kref *kref)
@@ -86,7 +86,7 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
 	}
 
 	rocket_priv->rdev = rdev;
-	rocket_priv->domain = rocket_iommu_domain_create(rdev->cores[0].dev);
+	rocket_priv->domain = rocket_iommu_domain_create(rdev->cores[0]->dev);
 	if (IS_ERR(rocket_priv->domain)) {
 		ret = PTR_ERR(rocket_priv->domain);
 		goto err_free;
@@ -157,63 +157,61 @@ static const struct drm_driver rocket_drm_driver = {
 	.desc			= "rocket DRM",
 };
 
-static int rocket_probe(struct platform_device *pdev)
+static int rocket_core_bind(struct device *dev, struct device *master, void *data)
 {
+	struct rocket_device *rdev = data;
+	struct rocket_core *core = dev_get_drvdata(dev);
 	int ret;
 
-	if (rdev == NULL) {
-		/* First core probing, initialize DRM device. */
-		rdev = rocket_device_init(drm_dev, &rocket_drm_driver);
-		if (IS_ERR(rdev)) {
-			int err = PTR_ERR(rdev);
+	core->rdev = rdev;
+	core->index = rdev->num_cores;
 
-			dev_err(&pdev->dev, "failed to initialize rocket device\n");
-			rdev = NULL;
-			return err;
-		}
-	}
+	ret = rocket_core_init(core);
+	if (ret)
+		return ret;
 
-	unsigned int core = rdev->num_cores;
+	rdev->cores[rdev->num_cores++] = core;
 
-	dev_set_drvdata(&pdev->dev, rdev);
-
-	rdev->cores[core].rdev = rdev;
-	rdev->cores[core].dev = &pdev->dev;
-	rdev->cores[core].index = core;
-
-	rdev->num_cores++;
-
-	ret = rocket_core_init(&rdev->cores[core]);
-	if (ret) {
-		rdev->num_cores--;
-
-		if (rdev->num_cores == 0) {
-			rocket_device_fini(rdev);
-			rdev = NULL;
-		}
-	}
-
-	return ret;
+	return 0;
 }
 
-static int find_core_for_dev(struct device *dev);
+static void rocket_core_unbind(struct device *dev, struct device *master, void *data)
+{
+	struct rocket_device *rdev = data;
+	struct rocket_core *core = dev_get_drvdata(dev);
+
+	rocket_core_fini(core);
+	rdev->cores[core->index] = NULL;
+	rdev->num_cores--;
+}
+
+static const struct component_ops rocket_core_ops = {
+	.bind = rocket_core_bind,
+	.unbind = rocket_core_unbind,
+};
+
+static int rocket_probe(struct platform_device *pdev)
+{
+	struct rocket_core *core;
+	int ret;
+
+	core = devm_kzalloc(&pdev->dev, sizeof(*core), GFP_KERNEL);
+	if (!core)
+		return -ENOMEM;
+
+	core->dev = &pdev->dev;
+	platform_set_drvdata(pdev, core);
+
+	ret = rocket_core_probe(core);
+	if (ret)
+		return ret;
+
+	return component_add(&pdev->dev, &rocket_core_ops);
+}
 
 static void rocket_remove(struct platform_device *pdev)
 {
-	struct device *dev = &pdev->dev;
-	int core = find_core_for_dev(dev);
-
-	if (core < 0)
-		return;
-
-	rocket_core_fini(&rdev->cores[core]);
-	rdev->num_cores--;
-
-	if (rdev->num_cores == 0) {
-		/* Last core removed, deinitialize DRM device. */
-		rocket_device_fini(rdev);
-		rdev = NULL;
-	}
+	component_del(&pdev->dev, &rocket_core_ops);
 }
 
 static const struct of_device_id dt_match[] = {
@@ -222,30 +220,14 @@ static const struct of_device_id dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, dt_match);
 
-static int find_core_for_dev(struct device *dev)
-{
-	struct rocket_device *rdev = dev_get_drvdata(dev);
-
-	for (unsigned int core = 0; core < rdev->max_cores; core++) {
-		if (dev == rdev->cores[core].dev)
-			return core;
-	}
-
-	return -1;
-}
-
 static int rocket_device_runtime_resume(struct device *dev)
 {
-	struct rocket_device *rdev = dev_get_drvdata(dev);
-	int core = find_core_for_dev(dev);
-	int err = 0;
+	struct rocket_core *core = dev_get_drvdata(dev);
+	int err;
 
-	if (core < 0)
-		return -ENODEV;
-
-	err = clk_bulk_prepare_enable(ARRAY_SIZE(rdev->cores[core].clks), rdev->cores[core].clks);
+	err = clk_bulk_prepare_enable(ARRAY_SIZE(core->clks), core->clks);
 	if (err) {
-		dev_err(dev, "failed to enable (%d) clocks for core %d\n", err, core);
+		dev_err(dev, "failed to enable (%d) clocks for core %d\n", err, core->index);
 		return err;
 	}
 
@@ -254,16 +236,12 @@ static int rocket_device_runtime_resume(struct device *dev)
 
 static int rocket_device_runtime_suspend(struct device *dev)
 {
-	struct rocket_device *rdev = dev_get_drvdata(dev);
-	int core = find_core_for_dev(dev);
+	struct rocket_core *core = dev_get_drvdata(dev);
 
-	if (core < 0)
-		return -ENODEV;
-
-	if (!rocket_job_is_idle(&rdev->cores[core]))
+	if (!rocket_job_is_idle(core))
 		return -EBUSY;
 
-	clk_bulk_disable_unprepare(ARRAY_SIZE(rdev->cores[core].clks), rdev->cores[core].clks);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(core->clks), core->clks);
 
 	return 0;
 }
@@ -283,20 +261,111 @@ static struct platform_driver rocket_driver = {
 	},
 };
 
+static int rocket_bind(struct device *dev)
+{
+	struct rocket_device *rdev;
+	int ret;
+
+	rdev = rocket_device_init(dev, &rocket_drm_driver);
+	if (IS_ERR(rdev))
+		return dev_err_probe(dev, PTR_ERR(rdev),
+				     "failed to initialize rocket device\n");
+
+	ret = component_bind_all(dev, rdev);
+	if (ret)
+		return ret;
+
+	ret = drm_dev_register(&rdev->ddev, 0);
+	if (ret)
+		goto err_unbind;
+
+	return 0;
+
+err_unbind:
+	component_unbind_all(dev, rdev);
+	return ret;
+}
+
+static void rocket_unbind(struct device *dev)
+{
+	struct rocket_device *rdev = dev_get_drvdata(dev);
+
+	drm_dev_unplug(&rdev->ddev);
+	component_unbind_all(dev, rdev);
+}
+
+static const struct component_master_ops rocket_master_ops = {
+	.bind = rocket_bind,
+	.unbind = rocket_unbind,
+};
+
+static int rocket_facade_probe(struct platform_device *pdev)
+{
+	struct component_match *match = NULL;
+	struct device_node *np;
+
+	for_each_matching_node(np, dt_match) {
+		if (!of_device_is_available(np))
+			continue;
+
+		component_match_add_release(&pdev->dev, &match,
+					    component_release_of,
+					    component_compare_of,
+					    of_node_get(np));
+	}
+
+	if (!match)
+		return -ENODEV;
+
+	return component_master_add_with_match(&pdev->dev, &rocket_master_ops,
+					       match);
+}
+
+static void rocket_facade_remove(struct platform_device *pdev)
+{
+	component_master_del(&pdev->dev, &rocket_master_ops);
+}
+
+static struct platform_driver rocket_facade_driver = {
+	.probe = rocket_facade_probe,
+	.remove = rocket_facade_remove,
+	.driver	 = {
+		.name = "rknn",
+	},
+};
+
 static int __init rocket_register(void)
 {
-	drm_dev = platform_device_register_simple("rknn", -1, NULL, 0);
-	if (IS_ERR(drm_dev))
-		return PTR_ERR(drm_dev);
+	int ret;
 
-	return platform_driver_register(&rocket_driver);
+	ret = platform_driver_register(&rocket_driver);
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&rocket_facade_driver);
+	if (ret)
+		goto err_unregister_core;
+
+	drm_dev = platform_device_register_simple("rknn", -1, NULL, 0);
+	if (IS_ERR(drm_dev)) {
+		ret = PTR_ERR(drm_dev);
+		goto err_unregister_drm;
+	}
+
+	return 0;
+
+err_unregister_drm:
+	platform_driver_unregister(&rocket_facade_driver);
+err_unregister_core:
+	platform_driver_unregister(&rocket_driver);
+	return ret;
 }
 
 static void __exit rocket_unregister(void)
 {
-	platform_driver_unregister(&rocket_driver);
-
 	platform_device_unregister(drm_dev);
+	platform_driver_unregister(&rocket_facade_driver);
+	platform_driver_unregister(&rocket_driver);
 }
 
 module_init(rocket_register);

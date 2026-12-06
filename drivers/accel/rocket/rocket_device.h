@@ -17,14 +17,13 @@ struct rocket_device {
 
 	struct mutex sched_lock;
 
-	struct rocket_core *cores;
+	struct rocket_core **cores;
 	unsigned int num_cores;
 	unsigned int max_cores;
 };
 
-struct rocket_device *rocket_device_init(struct platform_device *pdev,
+struct rocket_device *rocket_device_init(struct device *dev,
 					 const struct drm_driver *rocket_drm_driver);
-void rocket_device_fini(struct rocket_device *rdev);
 #define to_rocket_device(drm_dev) \
 	((struct rocket_device *)(container_of((drm_dev), struct rocket_device, ddev)))
 

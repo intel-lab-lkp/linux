@@ -310,8 +310,8 @@ static struct rocket_core *sched_to_core(struct rocket_device *rdev,
 	unsigned int core;
 
 	for (core = 0; core < rdev->max_cores; core++) {
-		if (&rdev->cores[core].sched == sched)
-			return &rdev->cores[core];
+		if (&rdev->cores[core]->sched == sched)
+			return rdev->cores[core];
 	}
 
 	return NULL;
@@ -542,7 +542,7 @@ int rocket_job_open(struct rocket_file_priv *rocket_priv)
 		return -ENOMEM;
 
 	for (core = 0; core < rdev->num_cores; core++)
-		scheds[core] = &rdev->cores[core].sched;
+		scheds[core] = &rdev->cores[core]->sched;
 
 	ret = drm_sched_entity_init(&rocket_priv->sched_entity,
 				    DRM_SCHED_PRIORITY_NORMAL,
