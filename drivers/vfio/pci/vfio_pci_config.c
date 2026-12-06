@@ -1129,21 +1129,42 @@ int __init vfio_pci_init_perm_bits(void)
 	return ret;
 }
 
+/* Abutting capabilities with the same ID cannot be told apart in the map */
 static int vfio_find_cap_start(struct vfio_pci_core_device *vdev, int pos)
 {
-	u8 cap;
-	int base = (pos >= PCI_CFG_SPACE_SIZE) ? PCI_CFG_SPACE_SIZE :
-						 PCI_STD_HEADER_SIZEOF;
-	cap = vdev->pci_config_map[pos];
+	int loops = (PCI_CFG_SPACE_SIZE - PCI_STD_HEADER_SIZEOF) / PCI_CAP_SIZEOF;
+	u8 *map = vdev->pci_config_map;
+	u8 cpos = vdev->vconfig[PCI_CAPABILITY_LIST];
+	int start = 0;
 
-	if (cap == PCI_CAP_ID_BASIC)
-		return 0;
+	WARN_ON_ONCE(map[pos] >= PCI_CAP_ID_INVALID_VIRT);
 
-	/* XXX Can we have to abutting capabilities of the same type? */
-	while (pos - 1 >= base && vdev->pci_config_map[pos - 1] == cap)
-		pos--;
+	while (cpos && loops--) {
+		if (cpos <= pos && cpos > start && map[cpos] == map[pos])
+			start = cpos;
+		cpos = vdev->vconfig[cpos + PCI_CAP_LIST_NEXT];
+	}
 
-	return pos;
+	return start;
+}
+
+static int vfio_find_ecap_start(struct vfio_pci_core_device *vdev, int pos)
+{
+	int loops = (vdev->pdev->cfg_size - PCI_CFG_SPACE_SIZE) / PCI_CAP_SIZEOF;
+	int epos = PCI_CFG_SPACE_SIZE, start = 0;
+	u8 *map = vdev->pci_config_map;
+
+	WARN_ON_ONCE(map[pos] >= PCI_CAP_ID_INVALID_VIRT);
+
+	while (loops-- && epos >= PCI_CFG_SPACE_SIZE) {
+		u32 header = le32_to_cpu(*(__le32 *)&vdev->vconfig[epos]);
+
+		if (epos <= pos && epos > start && map[epos] == map[pos])
+			start = epos;
+		epos = PCI_EXT_CAP_NEXT(header);
+	}
+
+	return start;
 }
 
 static int vfio_msi_config_read(struct vfio_pci_core_device *vdev, int pos,
@@ -1594,6 +1615,9 @@ static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 			continue;
 		}
 
+		/* vfio_find_cap_start() reads the header from vconfig */
+		len = max(len, PCI_CAP_SIZEOF);
+
 		/* Sanity check, do we overlap other capabilities? */
 		for (i = 0; i < len; i++) {
 			if (likely(map[pos + i] == PCI_CAP_ID_INVALID))
@@ -1682,6 +1706,8 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 			len = PCI_CAP_SIZEOF;
 			hidden = true;
 		}
+
+		len = max(len, PCI_CAP_SIZEOF);
 
 		for (i = 0; i < len; i++) {
 			if (likely(map[epos + i] == PCI_CAP_ID_INVALID))
@@ -1931,7 +1957,7 @@ ssize_t vfio_pci_config_rw_single(struct vfio_pci_core_device *vdev,
 			else
 				perm = &ecap_perms[cap_id];
 
-			cap_start = vfio_find_cap_start(vdev, *ppos);
+			cap_start = vfio_find_ecap_start(vdev, *ppos);
 		} else {
 			WARN_ON(cap_id > PCI_CAP_ID_MAX);
 
