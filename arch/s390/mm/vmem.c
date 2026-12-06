@@ -26,8 +26,6 @@
 #include <asm/set_memory.h>
 #include <asm/physmem_info.h>
 
-static DEFINE_MUTEX(vmem_mutex);
-
 static void __ref *vmem_alloc_pages(unsigned int order)
 {
 	unsigned long size = PAGE_SIZE << order;
@@ -514,12 +512,12 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 {
 	int ret;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	/* We don't care about the node, just use NUMA_NO_NODE on allocations */
 	ret = add_pagetable(start, end, false, altmap);
 	if (ret)
 		remove_pagetable(start, end, false, altmap);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return ret;
 }
 
@@ -528,18 +526,18 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 void vmemmap_free(unsigned long start, unsigned long end,
 		  struct vmem_altmap *altmap)
 {
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	remove_pagetable(start, end, false, altmap);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 #endif
 
 void vmem_remove_mapping(unsigned long start, unsigned long size)
 {
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	vmem_remove_range(start, size);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 struct range arch_get_mappable_range(void)
@@ -561,11 +559,11 @@ int vmem_add_mapping(unsigned long start, unsigned long size)
 	    start + size < start)
 		return -ERANGE;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	ret = vmem_add_range(start, size);
 	if (ret)
 		vmem_remove_range(start, size);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return ret;
 }
 
@@ -653,9 +651,9 @@ int vmem_map_4k_page(unsigned long addr, unsigned long phys, pgprot_t prot)
 {
 	int rc;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	rc = __vmem_map_4k_page(addr, phys, prot, true);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return rc;
 }
 
@@ -663,11 +661,11 @@ void vmem_unmap_4k_page(unsigned long addr)
 {
 	pte_t *ptep;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	ptep = virt_to_kpte(addr);
 	__ptep_ipte(addr, ptep, 0, 0, IPTE_GLOBAL);
 	pte_clear(&init_mm, addr, ptep);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 void __init vmem_map_init(void)
