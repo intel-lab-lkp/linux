@@ -703,7 +703,7 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 
 	addr_location__exit(&al);
 
-	return dso__data_read_offset(dso, machine, offset, buf, len);
+	return dso__data_read_offset(dso, machine, type, offset, buf, len);
 }
 
 void thread__free_stitch_list(struct thread *thread)
