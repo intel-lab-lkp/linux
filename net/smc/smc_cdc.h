@@ -13,6 +13,7 @@
 #define SMC_CDC_H
 
 #include <linux/kernel.h> /* max_t */
+#include <linux/math64.h>
 #include <linux/atomic.h>
 #include <linux/in.h>
 #include <linux/compiler.h>
@@ -95,6 +96,17 @@ static inline void smc_curs_add(int size, union smc_host_cursor *curs,
 		curs->wrap++;
 		curs->count -= size;
 	}
+}
+
+/* smc_curs_add() for a value that may exceed size */
+static inline void smc_curs_advance(unsigned int size,
+				    union smc_host_cursor *curs, u32 value)
+{
+	u64 count = (u64)curs->count + value;
+	u32 rem;
+
+	curs->wrap += div_u64_rem(count, size, &rem);
+	curs->count = rem;
 }
 
 /* Copy cursor src into tgt */
