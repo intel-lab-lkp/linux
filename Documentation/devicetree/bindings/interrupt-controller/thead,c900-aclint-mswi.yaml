@@ -17,6 +17,7 @@ properties:
           - enum:
               - sophgo,sg2042-aclint-mswi
               - sophgo,sg2044-aclint-mswi
+              - thead,th1520-aclint-mswi
           - const: thead,c900-aclint-mswi
       - items:
           - enum:
