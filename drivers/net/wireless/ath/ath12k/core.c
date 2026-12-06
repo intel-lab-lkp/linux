@@ -1627,12 +1627,13 @@ static void ath12k_update_11d(struct work_struct *work)
 	}
 }
 
-static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
+/* Returns the number of radios of @ab whose mac80211 restart reports back */
+static int ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
 {
 	struct ath12k_hw_group *ag = ab->ag;
 	struct ath12k_hw *ah;
 	struct ath12k *ar;
-	int i, j;
+	int i, j, restarting = 0;
 
 	for (i = 0; i < ag->num_hw; i++) {
 		ah = ath12k_ag_to_ah(ag, i);
@@ -1672,11 +1673,20 @@ static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
 			break;
 		}
 
+		if (ah->state == ATH12K_HW_STATE_RESTARTING) {
+			for_each_ar(ah, ar, j) {
+				if (ar->ab == ab)
+					restarting++;
+			}
+		}
+
 		mutex_unlock(&ah->hw_mutex);
 		wiphy_unlock(ah->hw->wiphy);
 	}
 
 	complete(&ab->driver_recovery);
+
+	return restarting;
 }
 
 /**
@@ -1685,7 +1695,7 @@ static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
  *
  * Called once every radio of @ab that the reset restarted has reported
  * its mac80211 restart complete, or by the restart work when the device
- * is not registered.
+ * is not registered or the reset restarted none.
  */
 void ath12k_core_reset_done(struct ath12k_base *ab)
 {
@@ -1717,7 +1727,9 @@ static void ath12k_core_restart(struct work_struct *work)
 	}
 
 	if (ab->is_reset) {
-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
+		/* No radio reports back to end a reset that restarted none */
+		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
+		    !ab->reset_radios) {
 			ath12k_core_reset_done(ab);
 		} else {
 			/* the reset ends once mac80211 has restarted the radios */
@@ -1818,7 +1830,7 @@ static void ath12k_core_reset(struct work_struct *work)
 	ath12k_coredump_collect(ab);
 	ath12k_core_pre_reconfigure_recovery(ab);
 
-	ath12k_core_post_reconfigure_recovery(ab);
+	ab->reset_radios = ath12k_core_post_reconfigure_recovery(ab);
 	/*
 	 * Only now: post_reconfigure_recovery() took the wiphy lock of each
 	 * hw, so a hw still finishing the restart of a replaced reset has

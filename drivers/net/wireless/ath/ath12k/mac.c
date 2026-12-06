@@ -13662,7 +13662,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 			/* When there are multiple radios in an SOC,
 			 * the recovery has to be done for each radio
 			 */
-			if (recovery_count == ab->num_radios &&
+			if (recovery_count == ab->reset_radios &&
 			    test_and_clear_bit(ATH12K_FLAG_RESET_FW_READY,
 					       &ab->dev_flags))
 				ath12k_core_reset_done(ab);
