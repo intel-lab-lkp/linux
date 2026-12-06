@@ -337,7 +337,8 @@ static int modify_pud_table(p4d_t *p4d, unsigned long addr, unsigned long end,
 					pages++;
 					continue;
 				} else {
-					split_pud_page(pud, addr & PUD_MASK);
+					if (split_pud_page(pud, addr & PUD_MASK))
+						goto out;
 				}
 			}
 		} else if (pud_none(entry)) {
