@@ -23,8 +23,10 @@
  * - bits 53 (EPT only): host writable
  * - bits 55 (EPT only): MMU-writable
  * - bits 56-57: type of A/D tracking
- * - bits 58-61: unused; bit 60 is the EPT supervisor shadow-stack page bit
- *   when EPTP[7] is set, so it must not be used for software state
+ * - bits 58, 61: unused
+ * - bit 59 (EPT only): MMU-SSS, see is_mmu_sss_spte()
+ * - bit 60: the EPT supervisor shadow-stack page bit when EPTP[7] is set, so
+ *   it must not be used for software state
  * - bits 62 (EPT only): saved XU bit for disabled AD
  */
 
@@ -96,6 +98,16 @@ static_assert(!(EPT_SPTE_HOST_WRITABLE & SPTE_TDP_AD_MASK));
 static_assert(!(EPT_SPTE_MMU_WRITABLE & SPTE_TDP_AD_MASK));
 static_assert(!(EPT_SPTE_HOST_WRITABLE & SHADOW_ACC_TRACK_SAVED_MASK));
 static_assert(!(EPT_SPTE_MMU_WRITABLE & SHADOW_ACC_TRACK_SAVED_MASK));
+
+/* Bit 60 is the EPT supervisor shadow-stack bit, see is_sss_spte(). */
+static_assert(!(VMX_EPT_SSS_MASK & (SPTE_TDP_AD_MASK | SHADOW_ACC_TRACK_SAVED_MASK |
+				    EPT_SPTE_HOST_WRITABLE | EPT_SPTE_MMU_WRITABLE)));
+
+/* Bit 59 is the software MMU-SSS bit, see is_mmu_sss_spte(). */
+#define EPT_SPTE_MMU_SSS		BIT_ULL(59)
+static_assert(!(EPT_SPTE_MMU_SSS & (SPTE_TDP_AD_MASK | SHADOW_ACC_TRACK_SAVED_MASK |
+				    EPT_SPTE_HOST_WRITABLE | EPT_SPTE_MMU_WRITABLE |
+				    VMX_EPT_SSS_MASK)));
 
 /* Defined only to keep the above static asserts readable. */
 #undef SHADOW_ACC_TRACK_SAVED_MASK
@@ -480,11 +492,49 @@ static inline void check_spte_writable_invariants(u64 spte)
 	else
 		WARN_ONCE(is_writable_pte(spte),
 			  KBUILD_MODNAME ": Writable SPTE is not MMU-writable: %llx", spte);
+
+	/* Bits 59 and 60 hold the MMIO generation in non-present SPTEs. */
+	if (!is_shadow_present_pte(spte))
+		return;
+
+	if (spte & EPT_SPTE_MMU_SSS)
+		WARN_ONCE(!(spte & shadow_host_writable_mask),
+			  KBUILD_MODNAME ": MMU-SSS SPTE is not Host-writable: %llx", spte);
+	else
+		WARN_ONCE(spte & VMX_EPT_SSS_MASK,
+			  KBUILD_MODNAME ": SSS SPTE is not MMU-SSS: %llx", spte);
 }
 
 static inline bool is_mmu_writable_spte(u64 spte)
 {
 	return spte & shadow_mmu_writable_mask;
+}
+
+/*
+ * Bit 60 of a shadow-present SPTE is set only by nested EPT with supervisor
+ * shadow-stack control, where it lets L2 write supervisor shadow stacks even
+ * if PT_WRITABLE_MASK is clear.  KVM must treat it like a write permission:
+ * grant it only where writes are allowed and drop it when write-protecting.
+ */
+#define SPTE_EPT_SSS_SHIFT 60
+static_assert(BIT_ULL(SPTE_EPT_SSS_SHIFT) == VMX_EPT_SSS_MASK);
+
+static inline bool is_sss_spte(u64 spte)
+{
+	return spte & VMX_EPT_SSS_MASK;
+}
+
+/*
+ * MMU-SSS is to bit 60 what MMU-writable is to the writable bit: it is set
+ * together with bit 60 and cleared only when KVM write-protects the SPTE for
+ * shadow paging, with a TLB flush.  Dirty logging clears bit 60 but keeps
+ * MMU-SSS and defers its flush, so write-protecting for shadow paging must
+ * flush if MMU-SSS is set, even if bit 60 is already clear.  Unlike
+ * MMU-writable, it never lets fast_page_fault() restore any permission.
+ */
+static inline bool is_mmu_sss_spte(u64 spte)
+{
+	return spte & EPT_SPTE_MMU_SSS;
 }
 
 /*
@@ -531,6 +581,7 @@ static inline bool spte_permission_fault(struct kvm_mmu *mmu, u64 spte,
  * flushes TLBs based on whether or not dirty bitmap/ring entries were reaped,
  * not whether or not SPTEs were modified, i.e. only the write-tracking case
  * needs to flush at the time the SPTEs is modified, before dropping mmu_lock.
+ * MMU-SSS and the EPT supervisor shadow-stack bit work the same way.
  *
  * Don't flush if the Accessed bit is cleared, as access tracking tolerates
  * false negatives, e.g. KVM x86 omits TLB flushes even when aging SPTEs for a
@@ -548,7 +599,8 @@ static inline bool spte_permission_fault(struct kvm_mmu *mmu, u64 spte,
  */
 static inline bool leaf_spte_change_needs_tlb_flush(u64 old_spte, u64 new_spte)
 {
-	return is_mmu_writable_spte(old_spte) && !is_mmu_writable_spte(new_spte);
+	return (is_mmu_writable_spte(old_spte) && !is_mmu_writable_spte(new_spte)) ||
+	       (is_mmu_sss_spte(old_spte) && !is_mmu_sss_spte(new_spte));
 }
 
 static inline u64 get_mmio_spte_generation(u64 spte)

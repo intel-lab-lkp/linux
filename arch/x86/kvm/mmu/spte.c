@@ -180,9 +180,11 @@ bool spte_needs_atomic_update(u64 spte)
 	 * Dirty and Accessed bits can be set by the CPU.  Ignore the Accessed
 	 * bit, as KVM tolerates false negatives/positives, e.g. KVM doesn't
 	 * invalidate TLBs when aging SPTEs, and so it's safe to clobber the
-	 * Accessed bit (and rare in practice).
+	 * Accessed bit (and rare in practice).  Shadow-stack writes through a
+	 * supervisor shadow-stack SPTE also set the Dirty bit.
 	 */
-	return is_writable_pte(spte) && !(spte & shadow_dirty_mask);
+	return (is_writable_pte(spte) || is_sss_spte(spte)) &&
+	       !(spte & shadow_dirty_mask);
 }
 
 bool make_spte(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
@@ -249,14 +251,18 @@ bool make_spte(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
 	if (host_writable)
 		spte |= shadow_host_writable_mask;
 	else
-		pte_access &= ~ACC_WRITE_MASK;
+		pte_access &= ~(ACC_WRITE_MASK | ACC_EPT_SSS_MASK);
 
 	if (shadow_me_value && !kvm_is_mmio_pfn(pfn, &is_host_mmio))
 		spte |= shadow_me_value;
 
 	spte |= (u64)pfn << PAGE_SHIFT;
 
-	if (pte_access & ACC_WRITE_MASK) {
+	/*
+	 * A supervisor shadow-stack SPTE lets L2 write the page with shadow-stack
+	 * accesses, so it is subject to the same rules as a writable SPTE.
+	 */
+	if (pte_access & (ACC_WRITE_MASK | ACC_EPT_SSS_MASK)) {
 		/*
 		 * Unsync shadow pages that are reachable by the new, writable
 		 * SPTE.  Write-protect the SPTE if the page can't be unsync'd,
@@ -270,12 +276,19 @@ bool make_spte(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
 		 * changing PFNs without first zapping the old SPTE, which is
 		 * guaranteed by both the shadow MMU and the TDP MMU.
 		 */
-		if ((!is_last_spte(old_spte, level) || !is_writable_pte(old_spte)) &&
-		    mmu_try_to_unsync_pages(vcpu->kvm, slot, gfn, synchronizing, prefetch))
+		if ((!is_last_spte(old_spte, level) ||
+		     !(is_writable_pte(old_spte) ||
+		       (is_shadow_present_pte(old_spte) && is_sss_spte(old_spte)))) &&
+		    mmu_try_to_unsync_pages(vcpu->kvm, slot, gfn, synchronizing, prefetch)) {
 			wrprot = true;
-		else
-			spte |= PT_WRITABLE_MASK | shadow_mmu_writable_mask |
-				shadow_dirty_mask;
+		} else {
+			if (pte_access & ACC_WRITE_MASK)
+				spte |= PT_WRITABLE_MASK | shadow_mmu_writable_mask;
+			if (pte_access & ACC_EPT_SSS_MASK)
+				spte |= VMX_EPT_SSS_MASK | EPT_SPTE_MMU_SSS;
+
+			spte |= shadow_dirty_mask;
+		}
 	}
 
 	if (prefetch && !synchronizing)
@@ -290,7 +303,8 @@ bool make_spte(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
 	 * Unlike folios, memslots can be safely marked dirty out of mmu_lock,
 	 * i.e. in the fast page fault handler.
 	 */
-	if ((spte & PT_WRITABLE_MASK) && kvm_slot_dirty_track_enabled(slot)) {
+	if ((spte & (PT_WRITABLE_MASK | VMX_EPT_SSS_MASK)) &&
+	    kvm_slot_dirty_track_enabled(slot)) {
 		/* Enforced by kvm_mmu_hugepage_adjust. */
 		WARN_ON_ONCE(level > PG_LEVEL_4K);
 		mark_page_dirty_in_slot(vcpu->kvm, slot, gfn);
