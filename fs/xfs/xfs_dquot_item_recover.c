@@ -34,9 +34,9 @@ xlog_recover_dquot_ra_pass2(
 	if (mp->m_qflags == 0)
 		return;
 
-	recddq = item->ri_buf[1].iov_base;
-	if (recddq == NULL)
+	if (item->ri_cnt < 2)
 		return;
+	recddq = item->ri_buf[1].iov_base;
 	if (item->ri_buf[1].iov_len < sizeof(struct xfs_disk_dquot))
 		return;
 
@@ -79,14 +79,19 @@ xlog_recover_dquot_commit_pass2(
 	if (mp->m_qflags == 0)
 		return 0;
 
-	recddq = item->ri_buf[1].iov_base;
-	if (recddq == NULL) {
+	/*
+	 * qlf_size sized the item's regions and the dquot is the second one;
+	 * the item may have fewer.  The whole region is copied over the dquot
+	 * in the buffer below, so it has to be the size it is logged with.
+	 */
+	if (item->ri_cnt < 2) {
 		xfs_alert(log->l_mp, "NULL dquot in %s.", __func__);
 		return -EFSCORRUPTED;
 	}
-	if (item->ri_buf[1].iov_len < sizeof(struct xfs_disk_dquot)) {
-		xfs_alert(log->l_mp, "dquot too small (%zd) in %s.",
-			item->ri_buf[1].iov_len, __func__);
+	recddq = item->ri_buf[1].iov_base;
+	if (item->ri_buf[1].iov_len != sizeof(struct xfs_disk_dquot)) {
+		xfs_alert(log->l_mp, "bad dquot size (%zd) in %s.",
+			  item->ri_buf[1].iov_len, __func__);
 		return -EFSCORRUPTED;
 	}
 
@@ -132,6 +137,16 @@ xlog_recover_dquot_commit_pass2(
 		return error;
 
 	ASSERT(bp);
+
+	/* qlf_boffset comes from the log: the dquot has to be in the buffer. */
+	if (XFS_IS_CORRUPT(mp, (u64)dq_f->qlf_boffset +
+			   sizeof(struct xfs_dqblk) > BBTOB(bp->b_length))) {
+		xfs_alert(mp,
+			  "dquot ID 0x%x log item offset %u in %u-byte buffer.",
+			  dq_f->qlf_id, dq_f->qlf_boffset, BBTOB(bp->b_length));
+		error = -EFSCORRUPTED;
+		goto out_release;
+	}
 	dqb = xfs_buf_offset(bp, dq_f->qlf_boffset);
 	ddq = &dqb->dd_diskdq;
 
