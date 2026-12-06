@@ -1427,6 +1427,10 @@ struct task_struct {
 	unsigned long			*numa_faults;
 	unsigned long			total_numa_faults;
 
+	/* mm->numa_sample_pages as of the last time this task folded it in */
+	unsigned long			*numa_sample_seen;
+	int				numa_sample_seq;
+
 	/*
 	 * numa_faults_locality tracks if faults recorded during the last
 	 * scan window were remote/local or failed to migrate. The task scan

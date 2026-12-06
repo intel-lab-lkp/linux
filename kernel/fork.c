@@ -731,6 +731,9 @@ void __mmdrop(struct mm_struct *mm)
 
 	WARN_ON_ONCE(mm == current->active_mm);
 	mm_destroy_sched(mm);
+#ifdef CONFIG_NUMA_BALANCING
+	kfree(mm->numa_sample_pages);
+#endif
 	mm_free_pgd(mm);
 	mm_free_id(mm);
 	destroy_context(mm);
@@ -1104,6 +1107,10 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
 	spin_lock_init(&mm->page_table_lock);
 	spin_lock_init(&mm->arg_lock);
 	mm_init_cpumask(mm);
+#ifdef CONFIG_NUMA_BALANCING
+	mm->numa_sample_pages = NULL;
+	mm->numa_sample_seq = 0;
+#endif
 	mm_init_aio(mm);
 	mm_init_owner(mm, p);
 	mm_pasid_init(mm);

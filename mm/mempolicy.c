@@ -933,7 +933,7 @@ unsigned long change_prot_numa(struct vm_area_struct *vma,
 }
 
 struct numa_sample_walk {
-	unsigned long *node_pages;
+	atomic_long_t *node_pages;
 	unsigned long nr_young;
 	bool all;
 };
@@ -973,7 +973,8 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 			young = pmdp_test_and_clear_young(vma, addr, pmd);
 			young |= mmu_notifier_test_young(walk->mm, addr);
 			if (young) {
-				sw->node_pages[folio_nid(folio)] += HPAGE_PMD_NR;
+				atomic_long_add(HPAGE_PMD_NR,
+						&sw->node_pages[folio_nid(folio)]);
 				sw->nr_young += HPAGE_PMD_NR;
 			}
 		}
@@ -998,7 +999,7 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 		young = ptep_test_and_clear_young(vma, addr, pte);
 		young |= mmu_notifier_test_young(walk->mm, addr);
 		if (young) {
-			sw->node_pages[folio_nid(folio)]++;
+			atomic_long_inc(&sw->node_pages[folio_nid(folio)]);
 			sw->nr_young++;
 		}
 	}
@@ -1034,7 +1035,7 @@ static int numa_sample_hugetlb_entry(pte_t *pte, unsigned long hmask,
 		}
 		young |= mmu_notifier_test_young(walk->mm, addr);
 		if (young) {
-			sw->node_pages[nid] += pages_per_huge_page(h);
+			atomic_long_add(pages_per_huge_page(h), &sw->node_pages[nid]);
 			sw->nr_young += pages_per_huge_page(h);
 		}
 	}
@@ -1070,7 +1071,7 @@ static const struct mm_walk_ops numa_sample_ops = {
  * Return: The number of pages found accessed.
  */
 unsigned long numa_sample_range(struct vm_area_struct *vma, unsigned long start,
-				unsigned long end, unsigned long *node_pages,
+				unsigned long end, atomic_long_t *node_pages,
 				bool all)
 {
 	struct numa_sample_walk sw = { .node_pages = node_pages, .all = all };

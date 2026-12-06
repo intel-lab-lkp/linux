@@ -1398,6 +1398,16 @@ struct mm_struct {
 
 		/* numa_scan_seq prevents two threads remapping PTEs. */
 		int numa_scan_seq;
+
+		/*
+		 * Pages found accessed by sampling accessed bits, per node.
+		 * Only ever grows; each thread folds what it has not seen yet
+		 * into its own NUMA statistics.
+		 */
+		atomic_long_t *numa_sample_pages;
+
+		/* Bumped by every scan that added to numa_sample_pages. */
+		int numa_sample_seq;
 #endif
 		/*
 		 * An operation with batched TLB flushing is going on. Anything

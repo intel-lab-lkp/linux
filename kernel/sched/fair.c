@@ -4148,6 +4148,10 @@ void task_numa_free(struct task_struct *p, bool final)
 	unsigned long flags;
 	int i;
 
+	/* Also on exec: the snapshot belongs to the old mm */
+	kfree(p->numa_sample_seen);
+	p->numa_sample_seen = NULL;
+
 	if (!numa_faults)
 		return;
 
@@ -4316,6 +4320,81 @@ static bool vma_is_accessed(struct mm_struct *mm, struct vm_area_struct *vma)
 
 #define VMA_PID_RESET_PERIOD (4 * sysctl_numa_balancing_scan_delay)
 
+static atomic_long_t *mm_numa_sample_pages(struct mm_struct *mm)
+{
+	atomic_long_t *pages = READ_ONCE(mm->numa_sample_pages);
+
+	if (pages)
+		return pages;
+
+	pages = kcalloc(nr_node_ids, sizeof(*pages), GFP_KERNEL | __GFP_NOWARN);
+	if (!pages)
+		return NULL;
+
+	if (cmpxchg(&mm->numa_sample_pages, NULL, pages)) {
+		kfree(pages);
+		pages = READ_ONCE(mm->numa_sample_pages);
+	}
+
+	return pages;
+}
+
+/*
+ * Fold the accesses sampled in @mm since the last call into the statistics of
+ * @p, as faults on the node of the pages. Accessed bits do not tell which
+ * thread touched a page, so give every thread an equal share.
+ */
+static void task_numa_fold_samples(struct task_struct *p, struct mm_struct *mm)
+{
+	unsigned long scan = READ_ONCE(sysctl_numa_balancing_scan_size);
+	atomic_long_t *pages = READ_ONCE(mm->numa_sample_pages);
+	unsigned long *seen = p->numa_sample_seen;
+	int nr_threads = get_nr_threads(p);
+	unsigned long cur, delta, max;
+	int nid;
+
+	p->numa_sample_seq = READ_ONCE(mm->numa_sample_seq);
+	if (!pages)
+		return;
+
+	if (!seen) {
+		seen = kcalloc(nr_node_ids, sizeof(*seen),
+			       GFP_KERNEL | __GFP_NOWARN);
+		if (!seen)
+			return;
+
+		/* Start from now, do not claim what was sampled earlier. */
+		for (nid = 0; nid < nr_node_ids; nid++)
+			seen[nid] = atomic_long_read(&pages[nid]);
+		p->numa_sample_seen = seen;
+		return;
+	}
+
+	/*
+	 * One scan samples at most its virtual budget. A thread that has not
+	 * folded for longer gets no more than that and drops the rest, so a
+	 * long sleep cannot swamp its statistics or overflow task_numa_fault().
+	 */
+	max = min_t(unsigned long, INT_MAX, MB_TO_PAGES(scan) * 8);
+
+	for (nid = 0; nid < nr_node_ids; nid++) {
+		cur = atomic_long_read(&pages[nid]);
+		delta = (cur - seen[nid]) / nr_threads;
+		if (!delta)
+			continue;
+		if (delta > max) {
+			seen[nid] = cur;
+			delta = max;
+		} else {
+			/* Keep the remainder for the next fold */
+			seen[nid] += delta * nr_threads;
+		}
+
+		task_numa_fault(-1 & LAST_CPUPID_MASK, nid, delta, TNF_UNMOVABLE |
+				(nid == task_node(p) ? TNF_FAULT_LOCAL : 0));
+	}
+}
+
 /*
  * The expensive part of numa migration is done from task_work context.
  * Triggered from task_tick_numa().
@@ -4333,10 +4412,10 @@ static void task_numa_work(struct callback_head *work)
 	struct vma_iterator vmi;
 	bool vma_pids_skipped;
 	bool vma_pids_forced = false;
-	unsigned long *node_pages = NULL;
+	atomic_long_t *node_pages;
 	unsigned long nr_sampled;
+	bool sampled = false;
 	bool sample_only;
-	int nid;
 
 	WARN_ON_ONCE(p != container_of(work, struct task_struct, numa_work));
 
@@ -4351,6 +4430,8 @@ static void task_numa_work(struct callback_head *work)
 	 */
 	if (p->flags & PF_EXITING)
 		return;
+
+	task_numa_fold_samples(p, mm);
 
 	/*
 	 * Memory is pinned to only one NUMA node via cpuset.mems, naturally
@@ -4394,13 +4475,10 @@ static void task_numa_work(struct callback_head *work)
 	if (!pages)
 		return;
 
-	node_pages = kcalloc(nr_node_ids, sizeof(*node_pages),
-			     GFP_KERNEL | __GFP_NOWARN);
+	node_pages = mm_numa_sample_pages(mm);
 
-	if (!mmap_read_trylock(mm)) {
-		kfree(node_pages);
+	if (!mmap_read_trylock(mm))
 		return;
-	}
 
 	/*
 	 * VMAs are skipped if the current PID has not trapped a fault within
@@ -4534,8 +4612,10 @@ retry_pids:
 				nr_sampled = numa_sample_range(vma, start, end,
 							       node_pages,
 							       sample_only);
-			if (nr_sampled)
+			if (nr_sampled) {
 				vma_set_access_pid_bit(vma);
+				sampled = true;
+			}
 
 			/*
 			 * Try to scan sysctl_numa_balancing_size worth of
@@ -4590,17 +4670,11 @@ out:
 		reset_ptenuma_scan(p);
 	mmap_read_unlock(mm);
 
-	/* Account the sampled accesses as faults on the nodes of the pages. */
-	if (node_pages) {
-		for (nid = 0; nid < nr_node_ids; nid++) {
-			if (!node_pages[nid])
-				continue;
-			task_numa_fault(-1 & LAST_CPUPID_MASK, nid,
-					node_pages[nid], TNF_UNMOVABLE |
-					(nid == task_node(p) ? TNF_FAULT_LOCAL : 0));
-		}
-		kfree(node_pages);
-	}
+	/* Have the other threads of the process fold the new samples in. */
+	if (sampled)
+		WRITE_ONCE(mm->numa_sample_seq,
+			   READ_ONCE(mm->numa_sample_seq) + 1);
+	task_numa_fold_samples(p, mm);
 
 	/*
 	 * Make sure tasks use at least 32x as much time to run other code
@@ -4633,6 +4707,8 @@ void init_numa_balancing(u64 clone_flags, struct task_struct *p)
 	/* Protect against double add, see task_tick_numa and task_numa_work */
 	p->numa_work.next		= &p->numa_work;
 	p->numa_faults			= NULL;
+	p->numa_sample_seen		= NULL;
+	p->numa_sample_seq		= mm ? mm->numa_sample_seq : 0;
 	p->numa_pages_migrated		= 0;
 	p->total_numa_faults		= 0;
 	RCU_INIT_POINTER(p->numa_group, NULL);
@@ -4689,7 +4765,8 @@ static void task_tick_numa(struct rq *rq, struct task_struct *curr)
 			curr->numa_scan_period = task_scan_start(curr);
 		curr->node_stamp += period;
 
-		if (!time_before(jiffies, curr->mm->numa_next_scan))
+		if (!time_before(jiffies, curr->mm->numa_next_scan) ||
+		    curr->numa_sample_seq != READ_ONCE(curr->mm->numa_sample_seq))
 			task_work_add(curr, work, TWA_RESUME);
 	}
 }
