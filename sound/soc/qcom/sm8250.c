@@ -4,6 +4,7 @@
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -30,10 +31,54 @@ struct sm8250_snd_data {
 	bool jack_setup;
 };
 
+/* The SLIMbus channels of the CS47L35's two SLIMbus DAIs */
+static const unsigned int sm8250_madera_slim1_rx[] = { 144, 145 };
+static const unsigned int sm8250_madera_slim1_tx[] = { 128, 129, 130, 131 };
+static const unsigned int sm8250_madera_slim2_rx[] = { 146, 147 };
+static const unsigned int sm8250_madera_slim2_tx[] = { 132, 133 };
+
+static int sm8250_madera_set_channel_map(struct snd_soc_dai *codec_dai)
+{
+	if (!strcmp(codec_dai->name, "cs47l35-slim2"))
+		return snd_soc_dai_set_channel_map(codec_dai,
+					ARRAY_SIZE(sm8250_madera_slim2_tx),
+					sm8250_madera_slim2_tx,
+					ARRAY_SIZE(sm8250_madera_slim2_rx),
+					sm8250_madera_slim2_rx);
+
+	return snd_soc_dai_set_channel_map(codec_dai,
+					   ARRAY_SIZE(sm8250_madera_slim1_tx),
+					   sm8250_madera_slim1_tx,
+					   ARRAY_SIZE(sm8250_madera_slim1_rx),
+					   sm8250_madera_slim1_rx);
+}
+
+static struct snd_soc_dai *sm8250_madera_dai(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *codec_dai;
+	int i;
+
+	for_each_rtd_codec_dais(rtd, i, codec_dai)
+		if (str_has_prefix(codec_dai->name, "cs47l35-slim"))
+			return codec_dai;
+
+	return NULL;
+}
+
+static int sm8250_madera_init(struct snd_soc_pcm_runtime *rtd,
+			      struct snd_soc_dai *codec_dai)
+{
+	return sm8250_madera_set_channel_map(codec_dai);
+}
+
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *madera_dai = sm8250_madera_dai(rtd);
+
+	if (madera_dai)
+		return sm8250_madera_init(rtd, madera_dai);
 
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX:
