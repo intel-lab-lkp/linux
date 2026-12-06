@@ -280,6 +280,19 @@ for i in samples/good-* ; do
 done
 
 
+bootconfig_to_full() {
+  "$BOOTCONF" "$@" > /dev/full
+}
+
+if [ -c /dev/full ]; then
+  echo "Report errors writing bootconfig output"
+  printf "%s\n" "kernel.bootconfig_output_test = on" > "$TEMPCONF"
+  xfail bootconfig_to_full "$TEMPCONF"
+  xfail bootconfig_to_full -l "$TEMPCONF"
+  xfail bootconfig_to_full -C "$TEMPCONF"
+fi
+
+
 echo
 echo "=== Summary ==="
 echo "# of Passed: $(expr $NO - $NG - 1)"
