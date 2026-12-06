@@ -74,6 +74,13 @@ TEST(ptrace_v_not_enabled)
 		ASSERT_EQ(ENODATA, errno);
 		ASSERT_EQ(-1, ret);
 
+		/* V extension is not yet enabled; PTRACE_SETREGSET must also fail with ENODATA */
+
+		errno = 0;
+		ret = ptrace(PTRACE_SETREGSET, pid, NT_RISCV_VECTOR, &iov);
+		ASSERT_EQ(ENODATA, errno);
+		ASSERT_EQ(-1, ret);
+
 		/* cleanup */
 		free(regset_data);
 		ASSERT_EQ(0, kill(pid, SIGKILL));
