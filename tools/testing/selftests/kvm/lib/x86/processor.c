@@ -389,17 +389,25 @@ static u64 *__vm_get_page_table_entry(struct kvm_vm *vm,
 	return virt_get_pte(vm, mmu, pte, gva, PG_LEVEL_4K);
 }
 
+u64 *__tdp_get_pte(struct kvm_vm *vm, u64 l2_gpa, int level)
+{
+	return __vm_get_page_table_entry(vm, &vm->stage2_mmu, l2_gpa, &level);
+}
+
 u64 *tdp_get_pte(struct kvm_vm *vm, u64 l2_gpa)
 {
-	int level = PG_LEVEL_4K;
-
-	return __vm_get_page_table_entry(vm, &vm->stage2_mmu, l2_gpa, &level);
+	return __tdp_get_pte(vm, l2_gpa, PG_LEVEL_4K);
 }
 
 u64 *vm_get_pte(struct kvm_vm *vm, gva_t gva)
 {
 	int level = PG_LEVEL_4K;
 
+	return __vm_get_page_table_entry(vm, &vm->mmu, gva, &level);
+}
+
+u64 *__vm_get_pte(struct kvm_vm *vm, gva_t gva, int level)
+{
 	return __vm_get_page_table_entry(vm, &vm->mmu, gva, &level);
 }
 
