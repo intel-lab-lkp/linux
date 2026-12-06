@@ -270,6 +270,18 @@ config RTW88_8814AU
 
 	  802.11ac USB wireless network adapter
 
+config RTW88_S9082CS
+	tristate "SmartChip S9082C SDIO wireless network adapter"
+	depends on MMC
+	select RTW88_CORE
+	select RTW88_SDIO
+	select RTW88_S9082C
+	help
+	  Select this option to enable support for the SmartChip S9082C
+	  (including the S9082xs alias) 802.11n SDIO wireless network adapter.
+
+	  If you choose to build a module, it'll be called rtw88_s9082cs.
+
 config RTW88_DEBUG
 	bool "Realtek rtw88 debug support"
 	depends on RTW88_CORE
