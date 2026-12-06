@@ -16,14 +16,6 @@
 
 #ifndef __ASSEMBLER__
 
-#ifndef CONFIG_DYNAMIC_FTRACE
-
-#define mcount _mcount
-extern void _mcount(void);
-extern void prepare_ftrace_return(unsigned long self_addr, unsigned long callsite_sp, unsigned long old);
-
-#else
-
 struct dyn_ftrace;
 struct dyn_arch_ftrace { };
 
@@ -38,8 +30,6 @@ static inline unsigned long ftrace_call_adjust(unsigned long addr)
 }
 
 void prepare_ftrace_return(unsigned long self_addr, unsigned long *parent);
-
-#endif /* CONFIG_DYNAMIC_FTRACE */
 
 #ifdef CONFIG_HAVE_DYNAMIC_FTRACE_WITH_ARGS
 struct ftrace_ops;
