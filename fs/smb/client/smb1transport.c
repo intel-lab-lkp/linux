@@ -47,6 +47,8 @@ alloc_mid(const struct smb_hdr *smb_buffer, struct TCP_Server_Info *server)
 	memset(temp, 0, sizeof(struct mid_q_entry));
 	refcount_set(&temp->refcount, 1);
 	spin_lock_init(&temp->mid_lock);
+	/* dropped as the very last step of __release_mid() */
+	cifs_tcp_server_get(server);
 	temp->mid = get_mid(smb_buffer);
 	temp->pid = current->pid;
 	temp->command = cpu_to_le16(smb_buffer->Command);
