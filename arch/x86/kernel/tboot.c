@@ -314,7 +314,8 @@ static int tboot_extended_sleep(u8 sleep_state, u32 val_a, u32 val_b)
 	return -ENODEV;
 }
 
-static atomic_t ap_wfs_count;
+/* CPUs expected in tboot WFS after offline, cleared on CPU startup. */
+static struct cpumask tboot_wfs_cpus;
 
 static int tboot_wait_for_aps(int num_aps)
 {
@@ -327,19 +328,35 @@ static int tboot_wait_for_aps(int num_aps)
 		timeout--;
 	}
 
-	if (timeout)
+	if (atomic_read((atomic_t *)&tboot->num_in_wfs) != num_aps) {
 		pr_warn("tboot wait for APs timeout\n");
+		return -EBUSY;
+	}
 
-	return !(atomic_read((atomic_t *)&tboot->num_in_wfs) == num_aps);
+	return 0;
+}
+
+static int tboot_starting_cpu(unsigned int cpu)
+{
+	/* tboot drops this CPU from num_in_wfs when it is woken by SIPI. */
+	cpumask_clear_cpu(cpu, &tboot_wfs_cpus);
+	return 0;
 }
 
 static int tboot_dying_cpu(unsigned int cpu)
 {
-	atomic_inc(&ap_wfs_count);
-	if (num_online_cpus() == 1) {
-		if (tboot_wait_for_aps(atomic_read(&ap_wfs_count)))
-			return -EBUSY;
-	}
+	/*
+	 * This callback runs on the outgoing CPU, which enters tboot's
+	 * wait-for-SIPI only later from play_dead(). Exclude it from the
+	 * wait target.
+	 */
+	int num_aps = cpumask_weight(&tboot_wfs_cpus);
+
+	cpumask_set_cpu(cpu, &tboot_wfs_cpus);
+
+	if (num_online_cpus() == 1)
+		return tboot_wait_for_aps(num_aps);
+
 	return 0;
 }
 
@@ -417,9 +434,9 @@ static __init int tboot_late_init(void)
 
 	tboot_create_trampoline();
 
-	atomic_set(&ap_wfs_count, 0);
-	cpuhp_setup_state(CPUHP_AP_X86_TBOOT_DYING, "x86/tboot:dying", NULL,
-			  tboot_dying_cpu);
+	cpumask_clear(&tboot_wfs_cpus);
+	cpuhp_setup_state_nocalls(CPUHP_AP_X86_TBOOT_DYING, "x86/tboot:dying",
+				  tboot_starting_cpu, tboot_dying_cpu);
 #ifdef CONFIG_DEBUG_FS
 	debugfs_create_file("tboot_log", S_IRUSR,
 			arch_debugfs_dir, NULL, &tboot_log_fops);
