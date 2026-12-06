@@ -961,6 +961,7 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 	pte_t *start_pte, *pte, ptent;
 	struct folio *folio;
 	spinlock_t *ptl;
+	bool young;
 
 	ptl = pmd_trans_huge_lock(pmd, vma);
 	if (ptl) {
@@ -968,10 +969,13 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 
 		folio = pmd_present(pmdval) ?
 			vm_normal_folio_pmd(vma, addr, pmdval) : NULL;
-		if (numa_sample_folio(sw, folio) &&
-		    pmdp_test_and_clear_young(vma, addr, pmd)) {
-			sw->node_pages[folio_nid(folio)] += HPAGE_PMD_NR;
-			sw->nr_young += HPAGE_PMD_NR;
+		if (numa_sample_folio(sw, folio)) {
+			young = pmdp_test_and_clear_young(vma, addr, pmd);
+			young |= mmu_notifier_test_young(walk->mm, addr);
+			if (young) {
+				sw->node_pages[folio_nid(folio)] += HPAGE_PMD_NR;
+				sw->nr_young += HPAGE_PMD_NR;
+			}
 		}
 		spin_unlock(ptl);
 		return 0;
@@ -991,7 +995,9 @@ static int numa_sample_pmd_entry(pmd_t *pmd, unsigned long addr,
 		if (!numa_sample_folio(sw, folio))
 			continue;
 
-		if (ptep_test_and_clear_young(vma, addr, pte)) {
+		young = ptep_test_and_clear_young(vma, addr, pte);
+		young |= mmu_notifier_test_young(walk->mm, addr);
+		if (young) {
 			sw->node_pages[folio_nid(folio)]++;
 			sw->nr_young++;
 		}
@@ -1011,17 +1017,26 @@ static int numa_sample_hugetlb_entry(pte_t *pte, unsigned long hmask,
 	struct numa_sample_walk *sw = walk->private;
 	unsigned long psize = huge_page_size(h);
 	spinlock_t *ptl;
+	bool young;
 	pte_t entry;
 	int nid;
 
 	ptl = huge_pte_lock(h, walk->mm, pte);
 	entry = huge_ptep_get(walk->mm, addr, pte);
-	if (pte_present(entry) && pte_young(entry)) {
+	if (pte_present(entry)) {
 		nid = folio_nid(pfn_folio(pte_pfn(entry)));
-		entry = huge_ptep_get_and_clear(walk->mm, addr, pte, psize);
-		set_huge_pte_at(walk->mm, addr, pte, pte_mkold(entry), psize);
-		sw->node_pages[nid] += pages_per_huge_page(h);
-		sw->nr_young += pages_per_huge_page(h);
+		young = pte_young(entry);
+		if (young) {
+			entry = huge_ptep_get_and_clear(walk->mm, addr, pte,
+							psize);
+			set_huge_pte_at(walk->mm, addr, pte, pte_mkold(entry),
+					psize);
+		}
+		young |= mmu_notifier_test_young(walk->mm, addr);
+		if (young) {
+			sw->node_pages[nid] += pages_per_huge_page(h);
+			sw->nr_young += pages_per_huge_page(h);
+		}
 	}
 	spin_unlock(ptl);
 
@@ -1046,8 +1061,11 @@ static const struct mm_walk_ops numa_sample_ops = {
  * @node_pages: Per-node counters, indexed by node id.
  * @all: Sample every folio instead of pinned folios only.
  *
- * Test and clear the accessed bit of hugetlb pages and of pinned folios and
- * add the pages found accessed to @node_pages for the node they reside on.
+ * Test and clear the accessed bit of hugetlb pages and of pinned folios, test
+ * the accessed bit kept by secondary MMUs, and add the pages found accessed to
+ * @node_pages for the node they reside on. mmu_notifier_test_young() takes a
+ * single address, so a secondary MMU is asked about the first base page of a
+ * huge mapping only; one that maps it with smaller entries is undersampled.
  *
  * Return: The number of pages found accessed.
  */
