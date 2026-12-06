@@ -872,9 +872,15 @@ void damon_add_target(struct damon_ctx *ctx, struct damon_target *t)
  */
 int damon_set_target_pid(struct damon_target *t, int pid)
 {
-	t->pid = find_get_pid(pid);
-	if (!t->pid)
+	struct pid *npid = find_get_pid(pid);
+
+	if (!npid)
 		return -EINVAL;
+
+	if (t->pid)
+		put_pid(t->pid);
+	t->pid = npid;
+
 	return 0;
 }
 
