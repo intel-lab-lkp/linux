@@ -100,9 +100,8 @@
 
 &emmc {
 	bus-width = <8>;
-	max-frequency = <52000000>;
-	cap-mmc-highspeed;
-	mmc-ddr-1_8v;
+	max-frequency = <198000000>;
+	mmc-hs400-1_8v;
 	non-removable;
 	no-sdio;
 	no-sd;
