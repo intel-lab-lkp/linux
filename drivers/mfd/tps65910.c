@@ -377,7 +377,6 @@ static struct tps65910_board *tps65910_parse_dt(struct i2c_client *client,
 	struct device_node *np = client->dev.of_node;
 	struct tps65910_board *board_info;
 	unsigned int prop;
-	int ret;
 
 	*chip_id  = (unsigned long)device_get_match_data(&client->dev);
 
@@ -385,14 +384,6 @@ static struct tps65910_board *tps65910_parse_dt(struct i2c_client *client,
 			GFP_KERNEL);
 	if (!board_info)
 		return NULL;
-
-	ret = of_property_read_u32(np, "ti,vmbch-threshold", &prop);
-	if (!ret)
-		board_info->vmbch_threshold = prop;
-
-	ret = of_property_read_u32(np, "ti,vmbch2-threshold", &prop);
-	if (!ret)
-		board_info->vmbch2_threshold = prop;
 
 	prop = of_property_read_bool(np, "ti,en-ck32k-xtal");
 	board_info->en_ck32k_xtal = prop;
