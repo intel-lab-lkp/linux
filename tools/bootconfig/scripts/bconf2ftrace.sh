@@ -231,14 +231,14 @@ setup_events() { # prefix("ftrace" or "ftrace.instance.INSTANCE") [instance]
 	fi
 }
 
-size2kb() { # size[KB|MB]
-	case $1 in
-	*KB)
-		echo ${1%KB};;
-	*MB)
-		expr ${1%MB} \* 1024;;
+size2kb() { # size in bytes, kilobytes or megabytes
+	case "$1" in
+	*[kK]|*[kK][bB])
+		echo "${1%[kK]*}";;
+	*[mM]|*[mM][bB])
+		expr "${1%[mM]*}" \* 1024;;
 	*)
-		expr $1 / 1024 ;;
+		expr "$1" / 1024 ;;
 	esac
 }
 
