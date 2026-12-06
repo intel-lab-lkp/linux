@@ -241,6 +241,22 @@ static inline void dsa_default_offload_fwd_mark(struct sk_buff *skb)
 	skb->offload_fwd_mark = !!READ_ONCE(dp->bridge);
 }
 
+/* Whether the switch is to forward @skb on behalf of @bridge, the bridge of
+ * the user port as the tagger read it, once: only when the frame is marked
+ * and the port is in a bridge that has a number. Besides the bridge's mark for
+ * TX forwarding offload, the frame can carry one set before its port left the
+ * bridge, or one set on reception and kept by a redirect. A frame that is not
+ * forwarded on behalf of the bridge goes to the port the stack chose. This
+ * does not cover a driver that grants TX forwarding offload for a bridge
+ * without a number: the bridge sends one marked copy for all of the tree's
+ * ports in that bridge, and it reaches only this port.
+ */
+static inline bool dsa_xmit_fwd_offload(const struct sk_buff *skb,
+					const struct dsa_bridge *bridge)
+{
+	return skb->offload_fwd_mark && bridge && bridge->num;
+}
+
 /* Helper for removing DSA header tags from packets in the RX path.
  * Must not be called before skb_pull(len).
  *                                                                 skb->data
