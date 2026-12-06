@@ -1931,12 +1931,22 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 	return ret;
 
 error:
-	btrfs_cleanup_ordered_extents(inode, file_pos, len);
+	/*
+	 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and finish
+	 * folio dirty/writeback state before marking the ordered extents
+	 * finished. Otherwise btrfs_finish_one_ordered() (which skips extent
+	 * locking on BTRFS_ORDERED_IOERR) can run btrfs_remove_ordered_extent()
+	 * while outstanding_extents still accounts for EXTENT_DELALLOC, leaving
+	 * a retained metadata reservation in inode->block_rsv that is never
+	 * released.
+	 */
 	extent_clear_unlock_delalloc(inode, file_pos, end, locked_folio, cached,
 				     EXTENT_LOCKED | EXTENT_DELALLOC |
 				     EXTENT_CLEAR_DATA_RESV,
 				     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 				     PAGE_END_WRITEBACK);
+	btrfs_cleanup_ordered_extents(inode, file_pos, len);
+
 	btrfs_err(inode->root->fs_info,
 		  "%s failed, root=%lld inode=%llu start=%llu len=%llu: %pe",
 		  __func__, btrfs_root_id(inode->root), btrfs_ino(inode),
