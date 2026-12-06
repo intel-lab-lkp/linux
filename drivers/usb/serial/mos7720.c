@@ -954,6 +954,9 @@ static unsigned int mos7720_chars_in_buffer(struct tty_struct *tty)
 	int i;
 	unsigned int chars = 0;
 
+	if (!mos7720_port->open)
+		return 0;
+
 	for (i = 0; i < NUM_URBS; ++i) {
 		if (mos7720_port->write_urb_pool[i] &&
 		    mos7720_port->write_urb_pool[i]->status == -EINPROGRESS)
@@ -975,6 +978,8 @@ static void mos7720_close(struct usb_serial_port *port)
 	if (mos7720_port == NULL)
 		return;
 
+	mos7720_port->open = 0;
+
 	for (j = 0; j < NUM_URBS; ++j)
 		usb_kill_urb(mos7720_port->write_urb_pool[j]);
 
@@ -993,8 +998,6 @@ static void mos7720_close(struct usb_serial_port *port)
 
 	write_mos_reg(serial, port->port_number, MOS7720_MCR, 0x00);
 	write_mos_reg(serial, port->port_number, MOS7720_IER, 0x00);
-
-	mos7720_port->open = 0;
 }
 
 static int mos7720_break(struct tty_struct *tty, int break_state)
@@ -1033,6 +1036,9 @@ static unsigned int mos7720_write_room(struct tty_struct *tty)
 	unsigned int room = 0;
 	int i;
 
+	if (!mos7720_port->open)
+		return 0;
+
 	/* FIXME: Locking */
 	for (i = 0; i < NUM_URBS; ++i) {
 		if (mos7720_port->write_urb_pool[i] &&
@@ -1062,6 +1068,9 @@ static int mos7720_write(struct tty_struct *tty, struct usb_serial_port *port,
 	mos7720_port = usb_get_serial_port_data(port);
 	if (mos7720_port == NULL)
 		return -ENODEV;
+
+	if (!mos7720_port->open)
+		return 0;
 
 	/* try to find a free urb in the list */
 	urb = NULL;
