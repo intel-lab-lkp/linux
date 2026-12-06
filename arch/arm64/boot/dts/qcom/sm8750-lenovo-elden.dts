@@ -46,9 +46,12 @@
 	};
 
 	/*
-	 * VSYS of the camera PMIC is the always-on system rail of the tablet.
-	 * The SPMI PMICs that generate it are not described yet, so it is
-	 * modelled as a fixed regulator without a voltage constraint.
+	 * Always-on input rail of the camera PMIC: VSYS (control logic and
+	 * I2C) and the four LDO inputs.  The SPMI PMICs that generate it are
+	 * not described yet, so it is modelled as one fixed regulator without
+	 * a voltage constraint, standing in for those rails; the board's
+	 * actual input wiring is not documented in the sources this file
+	 * derives from.
 	 */
 	wl2868c_vsys: regulator-vsys {
 		compatible = "regulator-fixed";
@@ -74,6 +77,10 @@
 		reset-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pmic_default>;
+		vin12-supply = <&wl2868c_vsys>;
+		vin34-supply = <&wl2868c_vsys>;
+		vin5-supply = <&wl2868c_vsys>;
+		vin7-supply = <&wl2868c_vsys>;
 		vsys-supply = <&wl2868c_vsys>;
 
 		regulators {
