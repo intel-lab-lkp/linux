@@ -353,6 +353,20 @@ xlog_recover_inode_commit_pass2(
 	if (error)
 		goto error;
 	ASSERT(in_f->ilf_fields & XFS_ILOG_CORE);
+
+	/*
+	 * ilf_boffset comes from the log as well: the inode has to lie inside
+	 * the buffer just read for it.
+	 */
+	if (XFS_IS_CORRUPT(mp, in_f->ilf_boffset < 0 ||
+			   (u64)in_f->ilf_boffset + mp->m_sb.sb_inodesize >
+			   BBTOB(bp->b_length))) {
+		xfs_alert(mp,
+			  "Bad inode log item, ino %lld: offset %d in %u-byte buffer.",
+			  in_f->ilf_ino, in_f->ilf_boffset, BBTOB(bp->b_length));
+		error = -EFSCORRUPTED;
+		goto out_release;
+	}
 	dip = xfs_buf_offset(bp, in_f->ilf_boffset);
 
 	/*
