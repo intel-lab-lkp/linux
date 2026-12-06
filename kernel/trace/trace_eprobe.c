@@ -597,7 +597,6 @@ static int enable_eprobe(struct trace_eprobe *ep,
 		struct event_filter *filter = rcu_access_pointer(trigger->filter);
 
 		list_del_rcu(&trigger->list);
-		trace_event_trigger_enable_disable(file, 0);
 		tracepoint_synchronize_unregister();
 		if (filter)
 			free_event_filter(filter);
