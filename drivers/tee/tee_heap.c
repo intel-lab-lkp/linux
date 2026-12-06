@@ -399,19 +399,21 @@ static int protmem_pool_op_static_alloc(struct tee_protmem_pool *pool,
 					size_t *offs)
 {
 	struct tee_protmem_static_pool *stp = to_protmem_static_pool(pool);
+	unsigned long va;
 	phys_addr_t pa;
 	int ret;
 
-	pa = gen_pool_alloc(stp->gen_pool, size);
-	if (!pa)
+	va = gen_pool_alloc(stp->gen_pool, size);
+	if (!va)
 		return -ENOMEM;
 
 	ret = sg_alloc_table(sgt, 1, GFP_KERNEL);
 	if (ret) {
-		gen_pool_free(stp->gen_pool, pa, size);
+		gen_pool_free(stp->gen_pool, va, size);
 		return ret;
 	}
 
+	pa = gen_pool_virt_to_phys(stp->gen_pool, va);
 	sg_set_page(sgt->sgl, phys_to_page(pa), size, 0);
 	*offs = pa - stp->pa_base;
 
@@ -426,7 +428,9 @@ static void protmem_pool_op_static_free(struct tee_protmem_pool *pool,
 	int i;
 
 	for_each_sgtable_sg(sgt, sg, i)
-		gen_pool_free(stp->gen_pool, sg_phys(sg), sg->length);
+		gen_pool_free(stp->gen_pool,
+			      sg_phys(sg) - stp->pa_base + PAGE_SIZE,
+			      sg->length);
 	sg_free_table(sgt);
 }
 
@@ -465,8 +469,9 @@ struct tee_protmem_pool *tee_protmem_static_pool_alloc(phys_addr_t paddr,
 	struct tee_protmem_static_pool *stp;
 	int rc;
 
-	/* Check it's page aligned */
-	if ((paddr | size) & page_mask)
+	/* Check it's page aligned and fits in gen_pool's synthetic range */
+	if (!size || ((paddr | size) & page_mask) ||
+	    size > ULONG_MAX - PAGE_SIZE)
 		return ERR_PTR(-EINVAL);
 
 	if (!pfn_valid(PHYS_PFN(paddr)))
@@ -482,7 +487,7 @@ struct tee_protmem_pool *tee_protmem_static_pool_alloc(phys_addr_t paddr,
 		goto err_free;
 	}
 
-	rc = gen_pool_add(stp->gen_pool, paddr, size, -1);
+	rc = gen_pool_add_virt(stp->gen_pool, PAGE_SIZE, paddr, size, -1);
 	if (rc)
 		goto err_free_pool;
 
