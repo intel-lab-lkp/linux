@@ -46,6 +46,7 @@ MODULE_PARM_DESC(intr_disable, "override the interrupt disable sensor bit");
 
 #define AMD_SFH_POLL_INTERVAL_US	50
 #define AMD_SFH_COMPANION_WAIT_US	50000
+#define AMD_SFH_COLD_RETRY_US		2000000
 #define AMD_SFH_RESP_TIMEOUT_US		10000000
 
 static bool amd_sfh_resp_v2_matches(union cmd_response resp, u8 sid, u32 sensor_sts)
@@ -68,15 +69,20 @@ static int amd_sfh_wait_response_v2(struct amd_mp2_dev *mp2, u8 sid, u32 sensor_
 {
 	union cmd_response cmd_resp;
 	u32 prev_p2c0 = mp2->prev_p2c0;
+	u32 timeout_us = AMD_SFH_RESP_TIMEOUT_US;
+	bool cold_boot = sensor_sts == SENSOR_ENABLED && !prev_p2c0;
 	bool retried = false;
 
 	for (;;) {
+		u32 poll_us = (!retried && cold_boot) ?
+			      AMD_SFH_COLD_RETRY_US : timeout_us;
+
 		if (!readl_poll_timeout(mp2->mmio + AMD_P2C_MSG(0), cmd_resp.resp,
 					amd_sfh_resp_v2_matches(cmd_resp, sid, sensor_sts) ||
 					(!retried &&
 					 amd_sfh_resp_v2_is_companion(cmd_resp, prev_p2c0,
 								      sid, sensor_sts)),
-					AMD_SFH_POLL_INTERVAL_US, AMD_SFH_RESP_TIMEOUT_US)) {
+					AMD_SFH_POLL_INTERVAL_US, poll_us)) {
 			if (amd_sfh_resp_v2_matches(cmd_resp, sid, sensor_sts))
 				return cmd_resp.response_v2.response;
 
@@ -97,6 +103,25 @@ static int amd_sfh_wait_response_v2(struct amd_mp2_dev *mp2, u8 sid, u32 sensor_
 				sid, cmd_resp.resp);
 			writel(readl(mp2->mmio + AMD_C2P_MSG0), mp2->mmio + AMD_C2P_MSG0);
 			retried = true;
+			continue;
+		}
+
+		/*
+		 * On cold boot, some MP2 v2 firmwares latch the first ENABLE_SENSOR
+		 * command without writing P2C_MSG0 until a second C2P doorbell arrives.
+		 * Re-trigger once if P2C_MSG0 is still zero after the initial wait,
+		 * then poll for the remainder of the overall timeout.
+		 */
+		if (!retried && cold_boot) {
+			if (cmd_resp.resp == 0) {
+				dev_dbg(&mp2->pdev->dev,
+					"sid 0x%x cold-boot command stalled, retrying\n",
+					sid);
+				writel(readl(mp2->mmio + AMD_C2P_MSG0),
+				       mp2->mmio + AMD_C2P_MSG0);
+			}
+			retried = true;
+			timeout_us -= poll_us;
 			continue;
 		}
 
