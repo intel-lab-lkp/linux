@@ -1164,6 +1164,7 @@ static u32 __cs_etm__mem_access(struct cs_etm_queue *etmq,
 	int len;
 	struct addr_location al;
 	struct dso *dso;
+	enum dso_binary_type type;
 	int ret = 0;
 
 	if (!etmq)
@@ -1197,8 +1198,8 @@ static u32 __cs_etm__mem_access(struct cs_etm_queue *etmq,
 	if (!dso)
 		goto out;
 
-	dso__find_binary_type(dso);
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR &&
+	type = dso__find_binary_type(dso);
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR &&
 	    dso__data_status_seen(dso, DSO_DATA_STATUS_SEEN_ITRACE))
 		goto out;
 

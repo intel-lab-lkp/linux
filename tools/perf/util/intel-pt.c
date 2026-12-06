@@ -811,6 +811,7 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 
 	while (1) {
 		struct dso *dso;
+		enum dso_binary_type type;
 
 		if (!thread__find_map(thread, cpumode, *ip, &al) || !map__dso(al.map)) {
 			if (al.map)
@@ -822,9 +823,9 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 			goto out_ret;
 		}
 		dso = map__dso(al.map);
-		dso__find_binary_type(dso);
+		type = dso__find_binary_type(dso);
 
-		if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR &&
+		if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR &&
 		    dso__data_status_seen(dso, DSO_DATA_STATUS_SEEN_ITRACE)) {
 			ret = -ENOENT;
 			goto out_ret;

@@ -1185,6 +1185,7 @@ static int grab_bb(u8 *buffer, u64 start, u64 end,
 	struct addr_location al;
 	bool kernel;
 	struct dso *dso;
+	enum dso_binary_type type;
 	int ret = 0;
 
 	if (!start || !end)
@@ -1220,8 +1221,8 @@ static int grab_bb(u8 *buffer, u64 start, u64 end,
 		pr_debug("\tcannot resolve %" PRIx64 "-%" PRIx64 "\n", start, end);
 		goto out;
 	}
-	dso__find_binary_type(dso);
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR) {
+	type = dso__find_binary_type(dso);
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR) {
 		pr_debug("\tcannot resolve %" PRIx64 "-%" PRIx64 "\n", start, end);
 		goto out;
 	}

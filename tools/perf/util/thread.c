@@ -672,6 +672,7 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 	u8 cpumode = PERF_RECORD_MISC_USER;
 	struct addr_location al;
 	struct dso *dso;
+	enum dso_binary_type type;
 	long offset;
 
 	if (machine__kernel_ip(machine, ip))
@@ -689,8 +690,8 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 		return -1;
 	}
 
-	dso__find_binary_type(dso);
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR ||
+	type = dso__find_binary_type(dso);
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR ||
 	    map__load(al.map) < 0) {
 		addr_location__exit(&al);
 		return -1;
