@@ -326,15 +326,18 @@ static int ivtvfb_prep_frame(struct ivtv *itv, int cmd, void __user *source,
 	struct osd_info *oi = itv->osd_info;
 
 	/* Nothing to do */
-	if (count == 0) {
-		IVTVFB_DEBUG_WARN("ivtvfb_prep_frame: Nothing to do. count = 0\n");
+	if (count <= 0) {
+		IVTVFB_DEBUG_WARN("%s: Nothing to do. count = %d\n",
+				  __func__, count);
 		return -EINVAL;
 	}
 
 	/* Check Total FB Size */
-	if ((dest_offset + count) > oi->video_buffer_size) {
-		IVTVFB_WARN("ivtvfb_prep_frame: Overflowing the framebuffer %ld, only %d available\n",
-			dest_offset + count, oi->video_buffer_size);
+	if (dest_offset > oi->video_buffer_size ||
+	    (unsigned long)count > oi->video_buffer_size - dest_offset) {
+		IVTVFB_WARN("%s: Overflowing framebuffer (offset %lu, count %d, size %u)\n",
+			    __func__, dest_offset, count,
+			    oi->video_buffer_size);
 		return -E2BIG;
 	}
 
@@ -350,7 +353,7 @@ static int ivtvfb_prep_frame(struct ivtv *itv, int cmd, void __user *source,
 		IVTVFB_WARN("ivtvfb_prep_frame: Count not a multiple of 4 (%d)\n", count);
 
 	/* Check Source */
-	if (!access_ok(source + dest_offset, count)) {
+	if (!access_ok(source, count)) {
 		IVTVFB_WARN("Invalid userspace pointer %p\n", source);
 
 		IVTVFB_DEBUG_WARN("access_ok() failed for offset 0x%08lx source %p count %d\n",
