@@ -21,6 +21,9 @@ MODULE_LICENSE("GPL");
 
 #define APPLE_VENDOR_ID			0x05ac	/* Apple */
 
+/* Vendor-defined request that sets the current the device may draw */
+#define APPLE_MFI_REQ_SET_CURRENT	0x40
+
 /* The product ID is defined as starting with 0x12nn, as per the
  * "Choosing an Apple Device USB Configuration" section in
  * release R9 (2012) of the "MFi Accessory Hardware Specification"
@@ -54,7 +57,7 @@ static int apple_mfi_fc_send_current(struct mfi_device *mfi, int current_ma)
 	int retval;
 
 	retval = usb_control_msg(mfi->udev, usb_sndctrlpipe(mfi->udev, 0),
-				 0x40, /* Vendor‐defined power request */
+				 APPLE_MFI_REQ_SET_CURRENT,
 				 USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
 				 current_ma, /* wValue, current offset */
 				 current_ma, /* wIndex, current offset */
