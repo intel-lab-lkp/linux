@@ -643,7 +643,8 @@ void rtw_coex_info_response(struct rtw_dev *rtwdev, struct sk_buff *skb)
 	struct rtw_coex *coex = &rtwdev->coex;
 	u8 *payload = get_payload_from_coex_resp(skb);
 
-	if (payload[0] != COEX_RESP_ACK_BY_WL_FW) {
+	if (!rtw_coex_supported(rtwdev) ||
+	    payload[0] != COEX_RESP_ACK_BY_WL_FW) {
 		dev_kfree_skb_any(skb);
 		return;
 	}
@@ -2555,7 +2556,7 @@ static void rtw_coex_run_coex(struct rtw_dev *rtwdev, u8 reason)
 
 	lockdep_assert_held(&rtwdev->mutex);
 
-	if (!test_bit(RTW_FLAG_RUNNING, rtwdev->flags))
+	if (!rtw_coex_supported(rtwdev) || !test_bit(RTW_FLAG_RUNNING, rtwdev->flags))
 		return;
 
 	coex_dm->reason = reason;
@@ -2710,6 +2711,9 @@ static void __rtw_coex_init_hw_config(struct rtw_dev *rtwdev, bool wifi_only)
 	struct rtw_coex *coex = &rtwdev->coex;
 	struct rtw_coex_stat *coex_stat = &coex->stat;
 
+	if (!rtw_coex_supported(rtwdev))
+		return;
+
 	rtw_dbg(rtwdev, RTW_DBG_COEX, "[BTCoex], %s()\n", __func__);
 
 	rtw_coex_init_coex_var(rtwdev);
@@ -2765,6 +2769,9 @@ void rtw_coex_power_on_setting(struct rtw_dev *rtwdev)
 	struct rtw_coex *coex = &rtwdev->coex;
 	u8 table_case = 1;
 
+	if (!rtw_coex_supported(rtwdev))
+		return;
+
 	rtw_dbg(rtwdev, RTW_DBG_COEX, "[BTCoex], %s()\n", __func__);
 
 	coex->stop_dm = true;
@@ -2789,6 +2796,9 @@ EXPORT_SYMBOL(rtw_coex_power_on_setting);
 
 void rtw_coex_power_off_setting(struct rtw_dev *rtwdev)
 {
+	if (!rtw_coex_supported(rtwdev))
+		return;
+
 	rtw_write16(rtwdev, REG_WIFI_BT_INFO, BIT_BT_INT_EN);
 }
 EXPORT_SYMBOL(rtw_coex_power_off_setting);
@@ -3031,6 +3041,9 @@ void rtw_coex_bt_info_notify(struct rtw_dev *rtwdev, u8 *buf, u8 length)
 	u32 bt_relink_time;
 	u8 i, rsp_source = 0, type;
 	bool inq_page = false;
+
+	if (!rtw_coex_supported(rtwdev))
+		return;
 
 	rsp_source = buf[0] & 0xf;
 	if (rsp_source >= COEX_BTINFO_SRC_MAX)
@@ -3304,6 +3317,9 @@ void rtw_coex_bt_hid_info_notify(struct rtw_dev *rtwdev, u8 *buf, u8 length)
 	u8 sub_id = buf[2], gamehid_cnt = 0, handle, i;
 	bool cur_game_hid_exist, complete;
 
+	if (!rtw_coex_supported(rtwdev))
+		return;
+
 	if (!chip->wl_mimo_ps_support &&
 	    (sub_id == COEX_BT_HIDINFO_LIST || sub_id == COEX_BT_HIDINFO_A))
 		return;
@@ -3392,7 +3408,8 @@ void rtw_coex_query_bt_hid_list(struct rtw_dev *rtwdev)
 	u8 i, handle;
 	bool complete;
 
-	if (!chip->wl_mimo_ps_support || coex_stat->wl_under_ips ||
+	if (!rtw_coex_supported(rtwdev) || !chip->wl_mimo_ps_support ||
+	    coex_stat->wl_under_ips ||
 	    (coex_stat->wl_under_lps && !coex_stat->wl_force_lps_ctrl))
 		return;
 
@@ -3424,6 +3441,9 @@ void rtw_coex_wl_fwdbginfo_notify(struct rtw_dev *rtwdev, u8 *buf, u8 length)
 	struct rtw_coex_stat *coex_stat = &coex->stat;
 	u8 val;
 	int i;
+
+	if (!rtw_coex_supported(rtwdev))
+		return;
 
 	rtw_dbg(rtwdev, RTW_DBG_COEX,
 		"[BTCoex], WiFi Fw Dbg info = %8ph (len = %d)\n",
@@ -3458,7 +3478,8 @@ void rtw_coex_wl_status_check(struct rtw_dev *rtwdev)
 {
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	if ((coex_stat->wl_under_lps && !coex_stat->wl_force_lps_ctrl) ||
+	if (!rtw_coex_supported(rtwdev) ||
+	    (coex_stat->wl_under_lps && !coex_stat->wl_force_lps_ctrl) ||
 	    coex_stat->wl_under_ips)
 		return;
 
@@ -3950,6 +3971,11 @@ void rtw_coex_display_coex_info(struct rtw_dev *rtwdev, struct seq_file *m)
 	u32 wl_reg_6c0, wl_reg_6c4, wl_reg_6c8, wl_reg_778, wl_reg_6cc;
 	u32 lte_coex = 0, bt_coex = 0;
 	int i;
+
+	if (!rtw_coex_supported(rtwdev)) {
+		seq_puts(m, "BT coex not supported\n");
+		return;
+	}
 
 	score_board_BW = rtw_coex_read_scbd(rtwdev);
 	score_board_WB = coex_stat->score_board;
