@@ -5,6 +5,8 @@
 #ifndef	__RTW_HCI_H__
 #define __RTW_HCI_H__
 
+#include <linux/bitrev.h>
+
 /* ops for PCI, USB and SDIO */
 struct rtw_hci_ops {
 	int (*tx_write)(struct rtw_dev *rtwdev,
@@ -264,6 +266,102 @@ rtw_write8_mask(struct rtw_dev *rtwdev, u32 addr, u32 mask, u8 data)
 	orig = rtw_read8(rtwdev, addr);
 	set = (orig & ~mask) | ((data << shift) & mask);
 	rtw_write8(rtwdev, addr, set);
+}
+
+static inline u8 rtw_mac_read8(struct rtw_dev *rtwdev, u32 addr)
+{
+	u8 val = rtw_read8(rtwdev, addr);
+
+	return rtwdev->chip->mac_reg_bitrev ? bitrev8(val) : val;
+}
+
+static inline u16 rtw_mac_read16(struct rtw_dev *rtwdev, u32 addr)
+{
+	u16 val = rtw_read16(rtwdev, addr);
+
+	return rtwdev->chip->mac_reg_bitrev ? bitrev8x4(val) : val;
+}
+
+static inline u32 rtw_mac_read32(struct rtw_dev *rtwdev, u32 addr)
+{
+	u32 val = rtw_read32(rtwdev, addr);
+
+	return rtwdev->chip->mac_reg_bitrev ? bitrev8x4(val) : val;
+}
+
+static inline void rtw_mac_write8(struct rtw_dev *rtwdev, u32 addr, u8 val)
+{
+	rtw_write8(rtwdev, addr,
+		   rtwdev->chip->mac_reg_bitrev ? bitrev8(val) : val);
+}
+
+static inline void rtw_mac_write16(struct rtw_dev *rtwdev, u32 addr, u16 val)
+{
+	rtw_write16(rtwdev, addr,
+		    rtwdev->chip->mac_reg_bitrev ? (u16)bitrev8x4(val) : val);
+}
+
+static inline void rtw_mac_write32(struct rtw_dev *rtwdev, u32 addr, u32 val)
+{
+	rtw_write32(rtwdev, addr,
+		    rtwdev->chip->mac_reg_bitrev ? bitrev8x4(val) : val);
+}
+
+static inline void rtw_mac_write8_set(struct rtw_dev *rtwdev, u32 addr, u8 bit)
+{
+	u8 val = rtw_mac_read8(rtwdev, addr);
+
+	rtw_mac_write8(rtwdev, addr, val | bit);
+}
+
+static inline void rtw_mac_write8_clr(struct rtw_dev *rtwdev, u32 addr, u8 bit)
+{
+	u8 val = rtw_mac_read8(rtwdev, addr);
+
+	rtw_mac_write8(rtwdev, addr, val & ~bit);
+}
+
+static inline void rtw_mac_write8_mask(struct rtw_dev *rtwdev, u32 addr,
+				       u32 mask, u8 data)
+{
+	u32 shift;
+	u8 orig, set;
+
+	mask &= 0xff;
+	shift = __ffs(mask);
+
+	orig = rtw_mac_read8(rtwdev, addr);
+	set = (orig & ~mask) | ((data << shift) & mask);
+	rtw_mac_write8(rtwdev, addr, set);
+}
+
+static inline void rtw_mac_write32_set(struct rtw_dev *rtwdev, u32 addr,
+				       u32 bit)
+{
+	u32 val = rtw_mac_read32(rtwdev, addr);
+
+	rtw_mac_write32(rtwdev, addr, val | bit);
+}
+
+static inline void rtw_mac_write32_clr(struct rtw_dev *rtwdev, u32 addr,
+				       u32 bit)
+{
+	u32 val = rtw_mac_read32(rtwdev, addr);
+
+	rtw_mac_write32(rtwdev, addr, val & ~bit);
+}
+
+static inline void rtw_mac_write32_mask(struct rtw_dev *rtwdev, u32 addr,
+					u32 mask, u32 data)
+{
+	u32 shift = __ffs(mask);
+	u32 orig, set;
+
+	WARN(addr & 0x3, "should be 4-byte aligned, addr = 0x%08x\n", addr);
+
+	orig = rtw_mac_read32(rtwdev, addr);
+	set = (orig & ~mask) | ((data << shift) & mask);
+	rtw_mac_write32(rtwdev, addr, set);
 }
 
 static inline enum rtw_hci_type rtw_hci_type(struct rtw_dev *rtwdev)

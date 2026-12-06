@@ -74,8 +74,8 @@ void rtw_sec_write_cam(struct rtw_dev *rtwdev,
 		}
 
 		command = write_cmd | (addr + i);
-		rtw_write32(rtwdev, RTW_SEC_WRITE_REG, content);
-		rtw_write32(rtwdev, RTW_SEC_CMD_REG, command);
+		rtw_mac_write32(rtwdev, RTW_SEC_WRITE_REG, content);
+		rtw_mac_write32(rtwdev, RTW_SEC_CMD_REG, command);
 	}
 }
 
@@ -96,8 +96,8 @@ void rtw_sec_clear_cam(struct rtw_dev *rtwdev,
 	write_cmd = RTW_SEC_CMD_WRITE_ENABLE | RTW_SEC_CMD_POLLING;
 	addr = hw_key_idx << RTW_SEC_CAM_ENTRY_SHIFT;
 	command = write_cmd | addr;
-	rtw_write32(rtwdev, RTW_SEC_WRITE_REG, 0);
-	rtw_write32(rtwdev, RTW_SEC_CMD_REG, command);
+	rtw_mac_write32(rtwdev, RTW_SEC_WRITE_REG, 0);
+	rtw_mac_write32(rtwdev, RTW_SEC_CMD_REG, command);
 }
 
 u8 rtw_sec_cam_pg_backup(struct rtw_dev *rtwdev, u8 *used_cam)
@@ -130,16 +130,16 @@ void rtw_sec_enable_sec_engine(struct rtw_dev *rtwdev)
 	/* default use default key search for now */
 	sec->default_key_search = true;
 
-	ctrl_reg = rtw_read16(rtwdev, REG_CR);
+	ctrl_reg = rtw_mac_read16(rtwdev, REG_CR);
 	ctrl_reg |= RTW_SEC_ENGINE_EN;
-	rtw_write16(rtwdev, REG_CR, ctrl_reg);
+	rtw_mac_write16(rtwdev, REG_CR, ctrl_reg);
 
-	sec_config = rtw_read16(rtwdev, RTW_SEC_CONFIG);
+	sec_config = rtw_mac_read16(rtwdev, RTW_SEC_CONFIG);
 
 	sec_config |= RTW_SEC_TX_DEC_EN | RTW_SEC_RX_DEC_EN;
 	if (sec->default_key_search)
 		sec_config |= RTW_SEC_TX_UNI_USE_DK | RTW_SEC_RX_UNI_USE_DK |
 			      RTW_SEC_TX_BC_USE_DK | RTW_SEC_RX_BC_USE_DK;
 
-	rtw_write16(rtwdev, RTW_SEC_CONFIG, sec_config);
+	rtw_mac_write16(rtwdev, RTW_SEC_CONFIG, sec_config);
 }

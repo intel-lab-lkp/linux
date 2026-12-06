@@ -1374,7 +1374,7 @@ static int rtw_drv_info_cfg(struct rtw_dev *rtwdev)
 {
 	u8 value8;
 
-	rtw_write8(rtwdev, REG_RX_DRVINFO_SZ, PHY_STATUS_SIZE);
+	rtw_mac_write8(rtwdev, REG_RX_DRVINFO_SZ, PHY_STATUS_SIZE);
 	if (rtw_chip_wcpu_3081(rtwdev)) {
 		value8 = rtw_read8(rtwdev, REG_TRXFF_BNDY + 1);
 		value8 &= 0xF0;
@@ -1382,7 +1382,7 @@ static int rtw_drv_info_cfg(struct rtw_dev *rtwdev)
 		value8 |= 0xF;
 		rtw_write8(rtwdev, REG_TRXFF_BNDY + 1, value8);
 	}
-	rtw_write32_set(rtwdev, REG_RCR, BIT_APP_PHYSTS);
+	rtw_mac_write32_set(rtwdev, REG_RCR, BIT_APP_PHYSTS);
 	rtw_write32_clr(rtwdev, REG_WMAC_OPTION_FUNCTION + 4, BIT(8) | BIT(9));
 
 	return 0;

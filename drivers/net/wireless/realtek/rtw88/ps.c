@@ -131,7 +131,8 @@ static int __rtw_fw_leave_lps_check_reg(struct rtw_dev *rtwdev)
 	 * just modify it directly, and throw a warn message.
 	 */
 	for (i = 0 ; i < LEAVE_LPS_TRY_CNT; i++) {
-		if (rtw_read32_mask(rtwdev, REG_TCR, BIT_PWRMGT_HWDATA_EN) == 0)
+		if ((rtw_mac_read32(rtwdev, REG_TCR) &
+		     BIT_PWRMGT_HWDATA_EN) == 0)
 			return 0;
 		msleep(20);
 	}
@@ -163,7 +164,7 @@ static void rtw_fw_leave_lps_check(struct rtw_dev *rtwdev)
 		ret = __rtw_fw_leave_lps_check_reg(rtwdev);
 
 	if (ret) {
-		rtw_write32_clr(rtwdev, REG_TCR, BIT_PWRMGT_HWDATA_EN);
+		rtw_mac_write32_clr(rtwdev, REG_TCR, BIT_PWRMGT_HWDATA_EN);
 		rtw_warn(rtwdev, "firmware failed to leave lps state\n");
 		rtw_fw_dump_dbg_info(rtwdev);
 

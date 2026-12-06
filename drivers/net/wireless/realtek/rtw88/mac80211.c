@@ -331,7 +331,7 @@ static void rtw_ops_configure_filter(struct ieee80211_hw *hw,
 		"config rx filter, changed=0x%08x, new=0x%08x, rcr=0x%08x\n",
 		changed_flags, *new_flags, rtwdev->hal.rcr);
 
-	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
+	rtw_mac_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
 
 	mutex_unlock(&rtwdev->mutex);
 }
@@ -369,10 +369,11 @@ static void __rtw_conf_tx(struct rtw_dev *rtwdev,
 	ecw_max = ilog2(params->cw_max + 1);
 	ecw_min = ilog2(params->cw_min + 1);
 	aifs = rtw_aifsn_to_aifs(rtwdev, rtwvif, params->aifs);
-	rtw_write32_mask(rtwdev, edca_param, BIT_MASK_TXOP_LMT, params->txop);
-	rtw_write32_mask(rtwdev, edca_param, BIT_MASK_CWMAX, ecw_max);
-	rtw_write32_mask(rtwdev, edca_param, BIT_MASK_CWMIN, ecw_min);
-	rtw_write32_mask(rtwdev, edca_param, BIT_MASK_AIFS, aifs);
+	rtw_mac_write32_mask(rtwdev, edca_param, BIT_MASK_TXOP_LMT,
+			     params->txop);
+	rtw_mac_write32_mask(rtwdev, edca_param, BIT_MASK_CWMAX, ecw_max);
+	rtw_mac_write32_mask(rtwdev, edca_param, BIT_MASK_CWMIN, ecw_min);
+	rtw_mac_write32_mask(rtwdev, edca_param, BIT_MASK_AIFS, aifs);
 }
 
 static void rtw_conf_tx(struct rtw_dev *rtwdev,
@@ -444,8 +445,8 @@ static void rtw_ops_bss_info_changed(struct ieee80211_hw *hw,
 		else if ((vif->type == NL80211_IFTYPE_AP ||
 			  vif->type == NL80211_IFTYPE_ADHOC) &&
 			 rtwvif->port == RTW_PORT_0)
-			rtw_write16(rtwdev, REG_MBSSID_BCN_SPACE,
-				    conf->beacon_int);
+			rtw_mac_write16(rtwdev, REG_MBSSID_BCN_SPACE,
+					conf->beacon_int);
 	}
 
 	if (changed & BSS_CHANGED_BEACON) {
@@ -456,11 +457,11 @@ static void rtw_ops_bss_info_changed(struct ieee80211_hw *hw,
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
 		if (conf->enable_beacon)
-			rtw_write32_set(rtwdev, REG_FWHW_TXQ_CTRL,
-					BIT_EN_BCNQ_DL);
+			rtw_mac_write32_set(rtwdev, REG_FWHW_TXQ_CTRL,
+					    BIT_EN_BCNQ_DL);
 		else
-			rtw_write32_clr(rtwdev, REG_FWHW_TXQ_CTRL,
-					BIT_EN_BCNQ_DL);
+			rtw_mac_write32_clr(rtwdev, REG_FWHW_TXQ_CTRL,
+					    BIT_EN_BCNQ_DL);
 	}
 	if (changed & BSS_CHANGED_CQM)
 		rtw_fw_beacon_filter_config(rtwdev, true, vif);
@@ -487,8 +488,8 @@ static int rtw_ops_start_ap(struct ieee80211_hw *hw,
 	const struct rtw_chip_info *chip = rtwdev->chip;
 
 	mutex_lock(&rtwdev->mutex);
-	rtw_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
-	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_AP);
+	rtw_mac_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
+	rtw_mac_write16(rtwdev, REG_ATIMWND, ATIMWND_AP);
 	rtwdev->ap_active = true;
 	rtw_store_op_chan(rtwdev, true);
 	chip->ops->phy_calibration(rtwdev);
@@ -504,8 +505,8 @@ static void rtw_ops_stop_ap(struct ieee80211_hw *hw,
 	struct rtw_dev *rtwdev = hw->priv;
 
 	mutex_lock(&rtwdev->mutex);
-	rtw_write32_clr(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
-	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_DEFAULT);
+	rtw_mac_write32_clr(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
+	rtw_mac_write16(rtwdev, REG_ATIMWND, ATIMWND_DEFAULT);
 	rtwdev->ap_active = false;
 	if (!rtw_core_check_sta_active(rtwdev))
 		rtw_clear_op_chan(rtwdev);

@@ -1251,6 +1251,7 @@ struct rtw_chip_info {
 	bool path_div_supported;
 	bool ht_supported;
 	bool vht_supported;
+	bool mac_reg_bitrev;
 	u8 lps_deep_mode_supported;
 
 	/* init values */

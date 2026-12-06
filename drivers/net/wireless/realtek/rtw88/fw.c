@@ -1481,29 +1481,29 @@ int rtw_fw_write_data_rsvd_page(struct rtw_dev *rtwdev, u16 pg_addr,
 	if (!size)
 		return -EINVAL;
 
-	bckp[2] = rtw_read8(rtwdev, REG_BCN_CTRL);
+	bckp[2] = rtw_mac_read8(rtwdev, REG_BCN_CTRL);
 
 	if (rtw_chip_wcpu_8051(rtwdev)) {
-		rtw_write32_set(rtwdev, REG_DWBCN0_CTRL, BIT_BCN_VALID);
+		rtw_mac_write32_set(rtwdev, REG_DWBCN0_CTRL, BIT_BCN_VALID);
 	} else {
 		pg_addr &= BIT_MASK_BCN_HEAD_1_V1;
 		pg_addr |= BIT_BCN_VALID_V1;
 		rtw_write16(rtwdev, REG_FIFOPAGE_CTRL_2, pg_addr);
 	}
 
-	val = rtw_read8(rtwdev, REG_CR + 1);
+	val = rtw_mac_read8(rtwdev, REG_CR + 1);
 	bckp[0] = val;
 	val |= BIT_ENSWBCN >> 8;
-	rtw_write8(rtwdev, REG_CR + 1, val);
+	rtw_mac_write8(rtwdev, REG_CR + 1, val);
 
-	rtw_write8(rtwdev, REG_BCN_CTRL,
-		   (bckp[2] & ~BIT_EN_BCN_FUNCTION) | BIT_DIS_TSF_UDT);
+	rtw_mac_write8(rtwdev, REG_BCN_CTRL,
+		       (bckp[2] & ~BIT_EN_BCN_FUNCTION) | BIT_DIS_TSF_UDT);
 
 	if (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE) {
-		val = rtw_read8(rtwdev, REG_FWHW_TXQ_CTRL + 2);
+		val = rtw_mac_read8(rtwdev, REG_FWHW_TXQ_CTRL + 2);
 		bckp[1] = val;
 		val &= ~(BIT_EN_BCNQ_DL >> 16);
-		rtw_write8(rtwdev, REG_FWHW_TXQ_CTRL + 2, val);
+		rtw_mac_write8(rtwdev, REG_FWHW_TXQ_CTRL + 2, val);
 	}
 
 	ret = rtw_hci_write_data_rsvd_page(rtwdev, buf, size);
@@ -1514,7 +1514,8 @@ int rtw_fw_write_data_rsvd_page(struct rtw_dev *rtwdev, u16 pg_addr,
 
 	if (rtw_chip_wcpu_8051(rtwdev)) {
 		bcn_valid_addr = REG_DWBCN0_CTRL;
-		bcn_valid_mask = BIT_BCN_VALID;
+		bcn_valid_mask = rtwdev->chip->mac_reg_bitrev ?
+				 BIT(23) : BIT_BCN_VALID;
 	} else {
 		bcn_valid_addr = REG_FIFOPAGE_CTRL_2;
 		bcn_valid_mask = BIT_BCN_VALID_V1;
@@ -1529,10 +1530,10 @@ restore:
 	rsvd_pg_head = rtwdev->fifo.rsvd_boundary;
 	rtw_write16(rtwdev, REG_FIFOPAGE_CTRL_2,
 		    rsvd_pg_head | BIT_BCN_VALID_V1);
-	rtw_write8(rtwdev, REG_BCN_CTRL, bckp[2]);
+	rtw_mac_write8(rtwdev, REG_BCN_CTRL, bckp[2]);
 	if (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE)
-		rtw_write8(rtwdev, REG_FWHW_TXQ_CTRL + 2, bckp[1]);
-	rtw_write8(rtwdev, REG_CR + 1, bckp[0]);
+		rtw_mac_write8(rtwdev, REG_FWHW_TXQ_CTRL + 2, bckp[1]);
+	rtw_mac_write8(rtwdev, REG_CR + 1, bckp[0]);
 
 	return ret;
 }
@@ -1814,7 +1815,7 @@ static void rtw_fw_read_fifo_page(struct rtw_dev *rtwdev, u32 offset, u32 size,
 
 	ctl = rtw_read16(rtwdev, REG_PKTBUF_DBG_CTRL) & 0xf000;
 	/* disable rx clock gate */
-	rtw_write32_set(rtwdev, REG_RCR, BIT_DISGCLK);
+	rtw_mac_write32_set(rtwdev, REG_RCR, BIT_DISGCLK);
 
 	do {
 		rtw_write16(rtwdev, REG_PKTBUF_DBG_CTRL, start_pg | ctl);
@@ -1834,7 +1835,7 @@ static void rtw_fw_read_fifo_page(struct rtw_dev *rtwdev, u32 offset, u32 size,
 out:
 	rtw_write16(rtwdev, REG_PKTBUF_DBG_CTRL, ctl);
 	/* restore rx clock gate */
-	rtw_write32_clr(rtwdev, REG_RCR, BIT_DISGCLK);
+	rtw_mac_write32_clr(rtwdev, REG_RCR, BIT_DISGCLK);
 }
 
 static void rtw_fw_read_fifo(struct rtw_dev *rtwdev, enum rtw_fw_fifo_sel sel,
@@ -2262,7 +2263,7 @@ void rtw_hw_scan_start(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 	rtw_core_scan_start(rtwdev, rtwvif, mac_addr, true);
 
 	rtwdev->hal.rcr &= ~BIT_CBSSID_BCN;
-	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
+	rtw_mac_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
 }
 
 void rtw_hw_scan_complete(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
@@ -2280,7 +2281,7 @@ void rtw_hw_scan_complete(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 		return;
 
 	rtwdev->hal.rcr |= BIT_CBSSID_BCN;
-	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
+	rtw_mac_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
 
 	rtw_core_scan_complete(rtwdev, vif, true);
 
