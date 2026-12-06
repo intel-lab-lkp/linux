@@ -43,8 +43,11 @@ struct lp_stats {
 };
 #endif
 
+struct module;
+
 struct lp_struct {
 	struct pardevice *dev;
+	struct module *port_owner;
 	unsigned long flags;
 	unsigned int chars;
 	unsigned int time;

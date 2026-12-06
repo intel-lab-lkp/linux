@@ -182,7 +182,27 @@ static void lp_release_parport(struct lp_struct *this_lp)
 	}
 }
 
-
+/*
+ * Drop the busy flag and unregister a port device that lp_detach() had to
+ * leave registered.  Called with lp_mutex held.
+ */
+static void lp_put_minor(unsigned int minor)
+{
+	if (!(LP_F(minor) & LP_EXIST) && lp_table[minor].dev) {
+		/*
+		 * port->ops is dead_ops by now, so the reference
+		 * parport_unregister_device() would drop through ->owner is
+		 * already gone; release the one taken at registration here.
+		 */
+		module_put(lp_table[minor].port_owner);
+		lp_table[minor].port_owner = NULL;
+		parport_unregister_device(lp_table[minor].dev);
+		lp_table[minor].dev = NULL;
+	}
+	kfree(lp_table[minor].lp_buffer);
+	lp_table[minor].lp_buffer = NULL;
+	LP_F(minor) &= ~LP_BUSY;
+}
 
 static int lp_preempt(void *handle)
 {
@@ -287,6 +307,8 @@ static int lp_wait_ready(int minor, int nonblock)
 	}
 
 	do {
+		if (!(LP_F(minor) & LP_EXIST))
+			return -ENODEV;
 		error = lp_check_status(minor);
 		if (error && (nonblock || (LP_F(minor) & LP_ABORT)))
 			break;
@@ -447,6 +469,10 @@ static ssize_t lp_read(struct file *file, char __user *buf,
 	}
 
 	while (retval == 0) {
+		if (!(LP_F(minor) & LP_EXIST)) {
+			retval = -ENODEV;
+			break;
+		}
 		retval = parport_read(port, kbuf, count);
 
 		if (retval > 0)
@@ -525,24 +551,24 @@ static int lp_open(struct inode *inode, struct file *file)
 		lp_release_parport(&lp_table[minor]);
 		if (status & LP_POUTPA) {
 			printk(KERN_INFO "lp%d out of paper\n", minor);
-			LP_F(minor) &= ~LP_BUSY;
+			lp_put_minor(minor);
 			ret = -ENOSPC;
 			goto out;
 		} else if (!(status & LP_PSELECD)) {
 			printk(KERN_INFO "lp%d off-line\n", minor);
-			LP_F(minor) &= ~LP_BUSY;
+			lp_put_minor(minor);
 			ret = -EIO;
 			goto out;
 		} else if (!(status & LP_PERRORP)) {
 			printk(KERN_ERR "lp%d printer error\n", minor);
-			LP_F(minor) &= ~LP_BUSY;
+			lp_put_minor(minor);
 			ret = -EIO;
 			goto out;
 		}
 	}
 	lp_table[minor].lp_buffer = kmalloc(LP_BUFFER_SIZE, GFP_KERNEL);
 	if (!lp_table[minor].lp_buffer) {
-		LP_F(minor) &= ~LP_BUSY;
+		lp_put_minor(minor);
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -569,13 +595,20 @@ static int lp_release(struct inode *inode, struct file *file)
 {
 	unsigned int minor = iminor(inode);
 
-	lp_claim_parport_or_block(&lp_table[minor]);
-	parport_negotiate(lp_table[minor].dev->port, IEEE1284_MODE_COMPAT);
-	lp_table[minor].current_mode = IEEE1284_MODE_COMPAT;
-	lp_release_parport(&lp_table[minor]);
-	kfree(lp_table[minor].lp_buffer);
-	lp_table[minor].lp_buffer = NULL;
-	LP_F(minor) &= ~LP_BUSY;
+	if (LP_F(minor) & LP_EXIST) {
+		lp_claim_parport_or_block(&lp_table[minor]);
+		parport_negotiate(lp_table[minor].dev->port,
+				  IEEE1284_MODE_COMPAT);
+		lp_table[minor].current_mode = IEEE1284_MODE_COMPAT;
+		lp_release_parport(&lp_table[minor]);
+	} else {
+		/* The port is gone; drop a claim left by an earlier write. */
+		lp_table[minor].bits = 0;
+	}
+
+	mutex_lock(&lp_mutex);
+	lp_put_minor(minor);
+	mutex_unlock(&lp_mutex);
 	return 0;
 }
 
@@ -929,6 +962,7 @@ static int lp_register(int nr, struct parport *port)
 						      &ppdev_cb, nr);
 	if (lp_table[nr].dev == NULL)
 		return 1;
+	lp_table[nr].port_owner = port->ops->owner;
 	lp_table[nr].flags |= LP_EXIST;
 
 	if (reset)
@@ -971,8 +1005,12 @@ static void lp_attach(struct parport *port)
 			return;
 		}
 		for (i = 0; i < LP_NO; i++)
-			if (port_num[i] == -1)
+			if (port_num[i] == -1 && !lp_table[i].dev &&
+			    !(LP_F(i) & LP_BUSY))
 				break;
+
+		if (i == LP_NO)
+			return;
 
 		if (!lp_register(i, port))
 			lp_count++;
@@ -981,6 +1019,8 @@ static void lp_attach(struct parport *port)
 	default:
 		for (i = 0; i < LP_NO; i++) {
 			if (port->number == parport_nr[i]) {
+				if (lp_table[i].dev || (LP_F(i) & LP_BUSY))
+					break;
 				if (!lp_register(i, port))
 					lp_count++;
 				break;
@@ -1002,14 +1042,27 @@ static void lp_detach(struct parport *port)
 	}
 #endif /* CONFIG_LP_CONSOLE */
 
+	mutex_lock(&lp_mutex);
 	for (n = 0; n < LP_NO; n++) {
 		if (port_num[n] == port->number) {
 			port_num[n] = -1;
 			lp_count--;
 			device_destroy(&lp_class, MKDEV(LP_MAJOR, n));
+			LP_F(n) &= ~LP_EXIST;
+			if (LP_F(n) & LP_BUSY) {
+				/*
+				 * Still used by an open file; lp_put_minor()
+				 * unregisters it when that file is closed.
+				 */
+				wake_up_interruptible(&lp_table[n].waitq);
+				continue;
+			}
 			parport_unregister_device(lp_table[n].dev);
+			lp_table[n].dev = NULL;
+			lp_table[n].port_owner = NULL;
 		}
 	}
+	mutex_unlock(&lp_mutex);
 }
 
 static struct parport_driver lp_driver = {
