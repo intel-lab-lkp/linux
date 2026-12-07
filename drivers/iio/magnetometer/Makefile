@@ -27,6 +27,8 @@ obj-$(CONFIG_IIO_ST_MAGN_SPI_3AXIS) += st_magn_spi.o
 
 obj-$(CONFIG_INFINEON_TLV493D)		+= tlv493d.o
 
+obj-$(CONFIG_INV_ICT1531X)		+= ict1531x.o
+
 obj-$(CONFIG_QMC5883L)			+= qmc5883l.o
 obj-$(CONFIG_QMC6308)			+= qmc6308.o
 
