@@ -225,12 +225,10 @@ static void nouveau_dsm_pci_probe(struct pci_dev *pdev, acpi_handle *dhandle_out
 
 	*has_pr3 = false;
 	parent_pdev = pci_upstream_bridge(pdev);
-	if (parent_pdev) {
-		if (parent_pdev->bridge_d3)
-			*has_pr3 = pci_pr3_present(parent_pdev);
-		else
-			pci_d3cold_disable(pdev);
-	}
+	if (parent_pdev && parent_pdev->bridge_d3)
+		*has_pr3 = pci_pr3_present(parent_pdev);
+
+	/* D3cold is kept disabled for bound devices in nouveau_drm_probe(). */
 
 	dhandle = ACPI_HANDLE(&pdev->dev);
 	if (!dhandle)
@@ -263,7 +261,7 @@ static void nouveau_dsm_pci_probe(struct pci_dev *pdev, acpi_handle *dhandle_out
 	}
 }
 
-static bool nouveau_dsm_detect(void)
+void nouveau_dsm_detect(void)
 {
 	char acpi_method_name[255] = { 0 };
 	struct acpi_buffer buffer = {sizeof(acpi_method_name), acpi_method_name};
@@ -275,7 +273,6 @@ static bool nouveau_dsm_detect(void)
 	bool has_power_resources = false;
 	int vga_count = 0;
 	bool guid_valid;
-	bool ret = false;
 
 	/* lookup the MXM GUID */
 	guid_valid = mxm_wmi_supported();
@@ -307,7 +304,6 @@ static bool nouveau_dsm_detect(void)
 		nouveau_dsm_priv.optimus_detected = true;
 		nouveau_dsm_priv.optimus_flags_detected = has_optimus_flags;
 		nouveau_dsm_priv.optimus_skip_dsm = has_power_resources;
-		ret = true;
 	} else if (vga_count == 2 && has_mux && guid_valid) {
 		nouveau_dsm_priv.dhandle = dhandle;
 		acpi_get_name(nouveau_dsm_priv.dhandle, ACPI_FULL_PATHNAME,
@@ -315,22 +311,22 @@ static bool nouveau_dsm_detect(void)
 		pr_info("VGA switcheroo: detected DSM switching method %s handle\n",
 			acpi_method_name);
 		nouveau_dsm_priv.dsm_detected = true;
-		ret = true;
 	}
-
-
-	return ret;
 }
 
 void nouveau_register_dsm_handler(void)
 {
-	bool r;
+	static atomic_t registered;
 
-	r = nouveau_dsm_detect();
-	if (!r)
+	/* Called from the first successfully bound device: nouveau must not
+	 * claim the vga_switcheroo handler slot while it owns none, e.g.
+	 * when all of its GPUs were left to another driver.
+	 */
+	if (atomic_xchg(&registered, 1))
 		return;
 
-	vga_switcheroo_register_handler(&nouveau_dsm_handler, 0);
+	if (nouveau_dsm_priv.optimus_detected || nouveau_dsm_priv.dsm_detected)
+		vga_switcheroo_register_handler(&nouveau_dsm_handler, 0);
 }
 
 /* Must be called for Optimus models before the card can be turned off */
@@ -355,6 +351,7 @@ void nouveau_unregister_dsm_handler(void)
 		vga_switcheroo_unregister_handler();
 }
 #else
+void nouveau_dsm_detect(void) {}
 void nouveau_register_dsm_handler(void) {}
 void nouveau_unregister_dsm_handler(void) {}
 void nouveau_switcheroo_optimus_dsm(void) {}

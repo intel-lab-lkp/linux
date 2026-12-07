@@ -872,6 +872,7 @@ static int nouveau_drm_probe(struct pci_dev *pdev,
 {
 	struct nvkm_device *device;
 	struct nouveau_drm *drm;
+	struct pci_dev *parent;
 	const struct drm_format_info *format;
 	int ret;
 
@@ -914,6 +915,13 @@ static int nouveau_drm_probe(struct pci_dev *pdev,
 	drm_client_setup(drm->dev, format);
 
 	quirk_broken_nv_runpm(pdev);
+
+	/* Keep D3cold disabled if the upstream bridge never enters D3 itself. */
+	parent = pci_upstream_bridge(pdev);
+	if (parent && !parent->bridge_d3)
+		pci_d3cold_disable(pdev);
+
+	nouveau_register_dsm_handler();
 	return 0;
 
 fail_pci:
@@ -1537,7 +1545,7 @@ nouveau_drm_init(void)
 	platform_driver_register(&nouveau_platform_driver);
 #endif
 
-	nouveau_register_dsm_handler();
+	nouveau_dsm_detect();
 	nouveau_backlight_ctor();
 
 #ifdef CONFIG_PCI
