@@ -1371,7 +1371,7 @@ yt921x_isolation_calc_bridge(struct yt921x_priv *priv, u16 ports_mask,
 	}
 }
 
-static void
+void
 yt921x_isolation_calc(struct yt921x_priv *priv, u16 *ports_maskp,
 		      u16 *isolation_masks)
 {
@@ -1496,12 +1496,41 @@ yt921x_bridge_join(struct yt921x_priv *priv, int port)
 	return 0;
 }
 
+static void
+yt921x_acl_refresh_extack(struct yt921x_priv *priv, int port, int res, int res2,
+			  struct netlink_ext_ack *extack)
+{
+	struct device *dev = yt921x_priv_to_device(priv);
+
+	if (!res || (res > 0 && res2 < 0))
+		res = res2;
+
+	if (res < 0) {
+		if (extack)
+			NL_SET_ERR_MSG_FMT_MOD(extack,
+					       "Failed to refresh ACL rules: %i",
+					       res);
+		else
+			dev_err(dev, "Failed to refresh ACL rules for port %d: %i\n",
+				port, res);
+	} else if (res > 0) {
+		if (extack)
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Could not reload some redirect rules due to skip_sw, they no longer work as expected");
+		else
+			dev_warn(dev, "Could not reload some redirect rules for port %d due to skip_sw, they no longer work as expected\n",
+				 port);
+	}
+}
+
 static int
 yt921x_bridge_flags(struct yt921x_priv *priv, int port,
-		    struct switchdev_brport_flags flags)
+		    struct switchdev_brport_flags flags,
+		    struct netlink_ext_ack *extack)
 {
 	u32 mask;
 	int res;
+	int ret;
 
 	if (flags.mask & BR_LEARNING) {
 		bool learning = flags.val & BR_LEARNING;
@@ -1520,9 +1549,23 @@ yt921x_bridge_flags(struct yt921x_priv *priv, int port,
 	/* BR_BCAST_FLOOD: we can filter bcast, but cannot trap them */
 
 	if ((flags.mask & BR_HAIRPIN_MODE) || (flags.mask & BR_ISOLATED)) {
-		res = yt921x_isolation_refresh(priv, BIT(port), true);
-		if (res)
-			return res;
+		int res1;
+		int res2;
+
+		res1 = yt921x_acl_refresh(priv, port, false);
+
+		ret = yt921x_isolation_refresh(priv, BIT(port), true);
+		if (!ret) {
+			int res2 = yt921x_acl_refresh(priv, port, true);
+
+			if (!res)
+				res = res2;
+		}
+		if (ret)
+			return ret;
+
+		res2 = yt921x_acl_refresh(priv, port, true);
+		yt921x_acl_refresh_extack(priv, port, res1, res2, extack);
 	}
 
 	return 0;
@@ -1597,7 +1640,7 @@ yt921x_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		return 0;
 
 	mutex_lock(&priv->reg_lock);
-	res = yt921x_bridge_flags(priv, port, flags);
+	res = yt921x_bridge_flags(priv, port, flags, extack);
 	mutex_unlock(&priv->reg_lock);
 
 	return res;
@@ -1609,13 +1652,25 @@ yt921x_dsa_port_bridge_leave(struct dsa_switch *ds, int port,
 {
 	struct yt921x_priv *priv = dsa_to_yt921x_priv(ds);
 	struct device *dev = yt921x_priv_to_device(priv);
+	int res1;
+	int res2;
 	int res;
 
 	if (dsa_is_cpu_port(ds, port))
 		return;
 
 	mutex_lock(&priv->reg_lock);
+
+	res1 = yt921x_acl_refresh(priv, port, false);
+
 	res = yt921x_bridge_leave(priv, port);
+	if (res)
+		goto end;
+
+	res2 = yt921x_acl_refresh(priv, port, true);
+	yt921x_acl_refresh_extack(priv, port, res1, res2, NULL);
+
+end:
 	mutex_unlock(&priv->reg_lock);
 
 	if (res)
@@ -1630,6 +1685,8 @@ yt921x_dsa_port_bridge_join(struct dsa_switch *ds, int port,
 {
 	struct yt921x_priv *priv = dsa_to_yt921x_priv(ds);
 	u16 isolation_mask;
+	int res1;
+	int res2;
 	int res;
 
 	if (dsa_is_cpu_port(ds, port))
@@ -1649,7 +1706,14 @@ yt921x_dsa_port_bridge_join(struct dsa_switch *ds, int port,
 		goto end;
 	}
 
+	res1 = yt921x_acl_refresh(priv, port, false);
+
 	res = yt921x_bridge_join(priv, port);
+	if (res)
+		goto end;
+
+	res2 = yt921x_acl_refresh(priv, port, true);
+	yt921x_acl_refresh_extack(priv, port, res1, res2, extack);
 
 end:
 	mutex_unlock(&priv->reg_lock);
