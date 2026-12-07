@@ -58,8 +58,11 @@ static inline enum resp_states get_req(struct rxe_qp *qp,
 				       struct rxe_pkt_info **pkt_p)
 {
 	struct sk_buff *skb;
+	unsigned long flags;
 
+	spin_lock_irqsave(&qp->req_pkts.lock, flags);
 	skb = skb_peek(&qp->req_pkts);
+	spin_unlock_irqrestore(&qp->req_pkts.lock, flags);
 	if (!skb)
 		return RESPST_EXIT;
 
