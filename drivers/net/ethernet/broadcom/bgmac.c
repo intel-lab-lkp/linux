@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)		KBUILD_MODNAME ": " fmt
 
 #include <linux/bcma/bcma.h>
+#include <linux/bitfield.h>
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/bcm47xx_nvram.h>
@@ -350,12 +351,11 @@ static int bgmac_dma_rx_skb_for_slot(struct bgmac *bgmac,
 
 	/* Poison - if everything goes fine, hardware will overwrite it */
 	rx = buf + BGMAC_RX_BUF_OFFSET;
-	rx->len = cpu_to_le16(0xdead);
-	rx->flags = cpu_to_le16(0xbeef);
+	WRITE_ONCE(*(__le32 *)rx, cpu_to_le32(BGMAC_RX_POISON));
 
 	/* Map skb for the DMA */
 	dma_addr = dma_map_single(dma_dev, buf + BGMAC_RX_BUF_OFFSET,
-				  BGMAC_RX_BUF_SIZE, DMA_FROM_DEVICE);
+				  BGMAC_RX_BUF_SIZE, BGMAC_RX_DMA_DIR);
 	if (dma_mapping_error(dma_dev, dma_addr)) {
 		netdev_err(bgmac->net_dev, "DMA mapping error\n");
 		put_page(virt_to_head_page(buf));
@@ -407,11 +407,41 @@ static void bgmac_dma_rx_poison_buf(struct device *dma_dev,
 	struct bgmac_rx_header *rx = slot->buf + BGMAC_RX_BUF_OFFSET;
 
 	dma_sync_single_for_cpu(dma_dev, slot->dma_addr, BGMAC_RX_BUF_SIZE,
-				DMA_FROM_DEVICE);
-	rx->len = cpu_to_le16(0xdead);
-	rx->flags = cpu_to_le16(0xbeef);
+				BGMAC_RX_DMA_DIR);
+	WRITE_ONCE(*(__le32 *)rx, cpu_to_le32(BGMAC_RX_POISON));
 	dma_sync_single_for_device(dma_dev, slot->dma_addr, BGMAC_RX_BUF_SIZE,
-				   DMA_FROM_DEVICE);
+				   BGMAC_RX_DMA_DIR);
+}
+
+/* Read the length (low half) and flags (high half) of the RX header at
+ * once, the engine may be writing the header while it is read.
+ */
+static u32 bgmac_dma_rx_read_header(struct device *dma_dev,
+				    struct bgmac_slot_info *slot)
+{
+	__le32 *hdr = slot->buf + BGMAC_RX_BUF_OFFSET;
+
+	dma_sync_single_for_cpu(dma_dev, slot->dma_addr,
+				sizeof(struct bgmac_rx_header),
+				BGMAC_RX_DMA_DIR);
+	return le32_to_cpu(READ_ONCE(*hdr));
+}
+
+/* Number of continuation descriptors of the frame that starts with this RX
+ * header. The hardware reports it in the flags, in 4 bits. A frame the MAC
+ * flagged as longer than the maximum may have used more, so derive the count
+ * from its length as well. Other frames are not, the engine sometimes reports
+ * a bogus length for a frame that used one descriptor.
+ */
+static u8 bgmac_rx_cont_descs(u16 len, u16 flags)
+{
+	unsigned int descs = FIELD_GET(BGMAC_RXF_DC_MASK, flags);
+
+	if ((flags & BGMAC_RXF_OVERSIZE) && len > BGMAC_RX_MAX_FRAME_SIZE)
+		descs = max_t(unsigned int, descs,
+			      DIV_ROUND_UP(len - BGMAC_RX_MAX_FRAME_SIZE,
+					   BGMAC_RX_BUF_SIZE));
+	return descs;
 }
 
 static int bgmac_dma_rx_read(struct bgmac *bgmac, struct bgmac_dma_ring *ring,
@@ -429,11 +459,71 @@ static int bgmac_dma_rx_read(struct bgmac *bgmac, struct bgmac_dma_ring *ring,
 	while (ring->start != end_slot) {
 		struct device *dma_dev = bgmac->dma_dev;
 		struct bgmac_slot_info *slot = &ring->slots[ring->start];
-		struct bgmac_rx_header *rx = slot->buf + BGMAC_RX_BUF_OFFSET;
 		struct sk_buff *skb;
 		void *buf = slot->buf;
 		dma_addr_t dma_addr = slot->dma_addr;
 		u16 len, flags;
+		int i = 0;
+		u32 hdr;
+
+		/* The rest of a multi descriptor frame that was dropped */
+		if (ring->rx_skip) {
+			ring->rx_skip--;
+			bgmac_dma_rx_poison_buf(dma_dev, slot);
+			goto next;
+		}
+
+		/* Get info from the header. Some chips complete a slot
+		 * before its header is written, give the engine a moment.
+		 */
+		hdr = bgmac_dma_rx_read_header(dma_dev, slot);
+		while (hdr == BGMAC_RX_POISON && i++ < BGMAC_RX_HDR_WAIT_US) {
+			udelay(1);
+			hdr = bgmac_dma_rx_read_header(dma_dev, slot);
+		}
+
+		if (hdr == BGMAC_RX_POISON) {
+			u32 done = (end_slot + BGMAC_RX_RING_SLOTS - ring->start) %
+				   BGMAC_RX_RING_SLOTS;
+
+			dma_sync_single_for_device(dma_dev, dma_addr,
+						   sizeof(struct bgmac_rx_header),
+						   BGMAC_RX_DMA_DIR);
+
+			/* The header is written when the frame ends, after
+			 * the slot of a frame spanning several descriptors is
+			 * completed, and the end of the frame raises another
+			 * RX interrupt. Wait for it, unless more slots have
+			 * been completed than one frame can use. Keep the
+			 * buffer mapped either way, the header may still be
+			 * written.
+			 */
+			if (done <= BGMAC_RX_MAX_DESCS)
+				break;
+
+			if (net_ratelimit())
+				netdev_err(bgmac->net_dev, "Found poisoned packet at slot %d, DMA issue!\n",
+					   ring->start);
+			bgmac->net_dev->stats.rx_errors++;
+			goto next;
+		}
+
+		len = lower_16_bits(hdr);
+		flags = upper_16_bits(hdr);
+
+		/* After the RX ring has run full, the engine completes a slot
+		 * with a length of 0 and leaves the flags unwritten. Drop that
+		 * slot alone.
+		 */
+		if (!len) {
+			bgmac_dma_rx_poison_buf(dma_dev, slot);
+			bgmac->net_dev->stats.rx_over_errors++;
+			bgmac->net_dev->stats.rx_errors++;
+			goto next;
+		}
+
+		/* Do not parse the rest of the frame as frames */
+		ring->rx_skip = bgmac_rx_cont_descs(len, flags);
 
 		do {
 			/* Prepare new skb as replacement */
@@ -444,28 +534,35 @@ static int bgmac_dma_rx_read(struct bgmac *bgmac, struct bgmac_dma_ring *ring,
 
 			/* Unmap buffer to make it accessible to the CPU */
 			dma_unmap_single(dma_dev, dma_addr,
-					 BGMAC_RX_BUF_SIZE, DMA_FROM_DEVICE);
+					 BGMAC_RX_BUF_SIZE, BGMAC_RX_DMA_DIR);
 
-			/* Get info from the header */
-			len = le16_to_cpu(rx->len);
-			flags = le16_to_cpu(rx->flags);
-
-			/* Check for poison and drop or pass the packet */
-			if (len == 0xdead && flags == 0xbeef) {
-				if (net_ratelimit())
-					netdev_err(bgmac->net_dev, "Found poisoned packet at slot %d, DMA issue!\n",
-						   ring->start);
+			if (flags & BGMAC_RXF_ERR) {
 				put_page(virt_to_head_page(buf));
+				if (flags & BGMAC_RXF_OVF)
+					bgmac->net_dev->stats.rx_over_errors++;
+				if (flags & BGMAC_RXF_OVERSIZE)
+					bgmac->net_dev->stats.rx_length_errors++;
+				if (flags & BGMAC_RXF_CRC)
+					bgmac->net_dev->stats.rx_crc_errors++;
 				bgmac->net_dev->stats.rx_errors++;
 				break;
 			}
 
-			if (len > BGMAC_RX_ALLOC_SIZE) {
+			if (len < ETH_HLEN + ETH_FCS_LEN ||
+			    len > BGMAC_RX_MAX_FRAME_SIZE) {
 				if (net_ratelimit())
-					netdev_err(bgmac->net_dev, "Found oversized packet at slot %d, DMA issue!\n",
-						   ring->start);
+					netdev_err(bgmac->net_dev, "Found packet with invalid length %u at slot %d, DMA issue!\n",
+						   len, ring->start);
 				put_page(virt_to_head_page(buf));
 				bgmac->net_dev->stats.rx_length_errors++;
+				bgmac->net_dev->stats.rx_errors++;
+				break;
+			}
+
+			/* The frame did not fit in one buffer */
+			if (ring->rx_skip) {
+				put_page(virt_to_head_page(buf));
+				bgmac->net_dev->stats.rx_over_errors++;
 				bgmac->net_dev->stats.rx_errors++;
 				break;
 			}
@@ -493,6 +590,7 @@ static int bgmac_dma_rx_read(struct bgmac *bgmac, struct bgmac_dma_ring *ring,
 			handled++;
 		} while (0);
 
+next:
 		bgmac_dma_rx_setup_desc(bgmac, ring, ring->start);
 
 		if (++ring->start >= BGMAC_RX_RING_SLOTS)
@@ -578,7 +676,7 @@ static void bgmac_dma_rx_ring_free(struct bgmac *bgmac,
 
 		dma_unmap_single(dma_dev, slot->dma_addr,
 				 BGMAC_RX_BUF_SIZE,
-				 DMA_FROM_DEVICE);
+				 BGMAC_RX_DMA_DIR);
 		put_page(virt_to_head_page(slot->buf));
 		slot->dma_addr = 0;
 	}
@@ -735,6 +833,7 @@ static int bgmac_dma_init(struct bgmac *bgmac)
 
 		ring->start = 0;
 		ring->end = 0;
+		ring->rx_skip = 0;
 		for (j = 0; j < BGMAC_RX_RING_SLOTS; j++) {
 			err = bgmac_dma_rx_skb_for_slot(bgmac, &ring->slots[j]);
 			if (err)
@@ -1131,7 +1230,11 @@ static void bgmac_chip_init(struct bgmac *bgmac)
 	else
 		bgmac_umac_cmd_maskset(bgmac, ~CMD_LCL_LOOP_EN, 0, false);
 
-	bgmac_umac_write(bgmac, UMAC_MAX_FRAME_LEN, 32 + ETHER_MAX_LEN);
+	/* Match the RX buffer size. The limit includes the FCS. Longer
+	 * frames are not discarded (CMD_RX_ERR_DISC is cleared), they are
+	 * flagged and continue into further RX buffers.
+	 */
+	bgmac_umac_write(bgmac, UMAC_MAX_FRAME_LEN, BGMAC_RX_MAX_FRAME_SIZE);
 
 	bgmac_chip_intrs_on(bgmac);
 
@@ -1263,14 +1366,6 @@ static int bgmac_set_mac_address(struct net_device *net_dev, void *addr)
 	return 0;
 }
 
-static int bgmac_change_mtu(struct net_device *net_dev, int mtu)
-{
-	struct bgmac *bgmac = netdev_priv(net_dev);
-
-	bgmac_umac_write(bgmac, UMAC_MAX_FRAME_LEN, 32 + mtu);
-	return 0;
-}
-
 static const struct net_device_ops bgmac_netdev_ops = {
 	.ndo_open		= bgmac_open,
 	.ndo_stop		= bgmac_stop,
@@ -1279,7 +1374,6 @@ static const struct net_device_ops bgmac_netdev_ops = {
 	.ndo_set_mac_address	= bgmac_set_mac_address,
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_eth_ioctl           = phy_do_ioctl_running,
-	.ndo_change_mtu		= bgmac_change_mtu,
 };
 
 /**************************************************
@@ -1559,8 +1653,7 @@ int bgmac_enet_probe(struct bgmac *bgmac)
 	net_dev->hw_features = net_dev->features;
 	net_dev->vlan_features = net_dev->features;
 
-	/* Omit FCS from max MTU size */
-	net_dev->max_mtu = BGMAC_RX_MAX_FRAME_SIZE - ETH_FCS_LEN;
+	net_dev->max_mtu = BGMAC_RX_MAX_MTU;
 
 	bgmac->in_init = false;
 
