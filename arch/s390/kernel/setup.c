@@ -599,10 +599,14 @@ static void __init reserve_crashkernel(void)
 {
 #ifdef CONFIG_CRASH_DUMP
 	unsigned long long crash_base, crash_size, cma_size = 0;
+	unsigned long system_ram = ident_map_size;
 	phys_addr_t low, high;
 	int rc;
 
-	rc = parse_crashkernel(boot_command_line, ident_map_size,
+	/* in a kdump kernel, ident_map_size can include the CMA memory */
+	if (oldmem_data.start)
+		system_ram = min(system_ram, oldmem_data.size);
+	rc = parse_crashkernel(boot_command_line, system_ram,
 			       &crash_size, &crash_base, NULL, &cma_size, NULL);
 
 	crash_base = ALIGN(crash_base, KEXEC_CRASH_MEM_ALIGN);
