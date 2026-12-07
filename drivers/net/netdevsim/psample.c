@@ -6,6 +6,7 @@
 #include <linux/etherdevice.h>
 #include <linux/inet.h>
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 #include <linux/random.h>
 #include <linux/slab.h>
 #include <net/devlink.h>
@@ -21,6 +22,11 @@
 #define NSIM_PSAMPLE_L4_DATA_LEN	100
 
 struct nsim_dev_psample {
+	/* Serializes enable/disable so that psample_group_get() and
+	 * psample_group_put() stay paired, and protects group/is_active
+	 * against concurrent debugfs writers.
+	 */
+	struct mutex lock;
 	struct delayed_work psample_dw;
 	struct dentry *ddir;
 	struct psample_group *group;
@@ -135,37 +141,51 @@ static int nsim_dev_psample_enable(struct nsim_dev *nsim_dev)
 	struct nsim_dev_psample *psample = nsim_dev->psample;
 	struct devlink *devlink;
 	unsigned long delay;
+	int err = 0;
 
-	if (psample->is_active)
-		return -EBUSY;
+	mutex_lock(&psample->lock);
+	if (psample->is_active) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
 
 	devlink = priv_to_devlink(nsim_dev);
 	psample->group = psample_group_get(devlink_net(devlink),
 					   psample->group_num);
-	if (!psample->group)
-		return -EINVAL;
+	if (!psample->group) {
+		err = -EINVAL;
+		goto out_unlock;
+	}
 
 	delay = msecs_to_jiffies(NSIM_PSAMPLE_REPORT_INTERVAL_MS);
 	schedule_delayed_work(&psample->psample_dw, delay);
 
 	psample->is_active = true;
 
-	return 0;
+out_unlock:
+	mutex_unlock(&psample->lock);
+	return err;
 }
 
 static int nsim_dev_psample_disable(struct nsim_dev *nsim_dev)
 {
 	struct nsim_dev_psample *psample = nsim_dev->psample;
+	int err = 0;
 
-	if (!psample->is_active)
-		return -EINVAL;
+	mutex_lock(&psample->lock);
+	if (!psample->is_active) {
+		err = -EINVAL;
+		goto out_unlock;
+	}
 
 	psample->is_active = false;
 
 	cancel_delayed_work_sync(&psample->psample_dw);
 	psample_group_put(psample->group);
 
-	return 0;
+out_unlock:
+	mutex_unlock(&psample->lock);
+	return err;
 }
 
 static ssize_t nsim_dev_psample_enable_write(struct file *file,
@@ -205,6 +225,7 @@ int nsim_dev_psample_init(struct nsim_dev *nsim_dev)
 		return -ENOMEM;
 	nsim_dev->psample = psample;
 
+	mutex_init(&psample->lock);
 	INIT_DELAYED_WORK(&psample->psample_dw, nsim_dev_psample_report_work);
 
 	psample->ddir = debugfs_create_dir("psample", nsim_dev->ddir);
@@ -257,6 +278,11 @@ err_psample_free:
 void nsim_dev_psample_exit(struct nsim_dev *nsim_dev)
 {
 	debugfs_remove_recursive(nsim_dev->psample->ddir);
+	/* The knob is gone and debugfs_remove_recursive() has waited for
+	 * in-flight writers, so drop the reference without taking the lock.
+	 * Do not take it before the removal above: that would deadlock with
+	 * a writer that is already inside the handler.
+	 */
 	if (nsim_dev->psample->is_active) {
 		cancel_delayed_work_sync(&nsim_dev->psample->psample_dw);
 		psample_group_put(nsim_dev->psample->group);
