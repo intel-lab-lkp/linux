@@ -1527,10 +1527,13 @@ tls_decrypt_device(struct sock *sk, struct msghdr *msg,
 	rxm->full_len -= pad;
 
 	if (!darg->zc) {
+		struct sk_buff *skb;
+
 		/* Non-ZC case needs a real skb */
-		darg->skb = tls_strp_msg_detach(ctx);
-		if (!darg->skb)
-			return -ENOMEM;
+		skb = tls_strp_msg_detach(ctx);
+		if (IS_ERR(skb))
+			return PTR_ERR(skb);
+		darg->skb = skb;
 	} else {
 		unsigned int off, len;
 
