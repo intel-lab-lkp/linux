@@ -422,8 +422,8 @@ static void lan865x_remove(struct spi_device *spi)
 {
 	struct lan865x_priv *priv = spi_get_drvdata(spi);
 
-	cancel_work_sync(&priv->multicast_work);
 	unregister_netdev(priv->netdev);
+	cancel_work_sync(&priv->multicast_work);
 	oa_tc6_exit(priv->tc6);
 	free_netdev(priv->netdev);
 }
