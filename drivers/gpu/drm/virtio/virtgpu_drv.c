@@ -208,10 +208,10 @@ static int virtgpu_freeze(struct virtio_device *vdev)
 	if (vgdev->hibernated)
 		virtio_gpu_object_unref_all(vgdev);
 
-	flush_work(&vgdev->obj_free_work);
 	flush_work(&vgdev->ctrlq.dequeue_work);
 	flush_work(&vgdev->cursorq.dequeue_work);
 	flush_work(&vgdev->config_changed_work);
+	flush_work(&vgdev->obj_free_work);
 
 	error = virtio_gpu_wait_queue(&vgdev->ctrlq, vgdev->ctrlq.vq->num_max);
 	if (error) {
@@ -226,6 +226,10 @@ static int virtgpu_freeze(struct virtio_device *vdev)
 	}
 
 	virtio_reset_device(vdev);
+	cancel_work_sync(&vgdev->config_changed_work);
+	cancel_work_sync(&vgdev->ctrlq.dequeue_work);
+	cancel_work_sync(&vgdev->cursorq.dequeue_work);
+	flush_work(&vgdev->obj_free_work);
 	vdev->config->del_vqs(vdev);
 
 	return 0;

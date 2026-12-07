@@ -593,8 +593,12 @@ void virtio_gpu_panic_notify(struct virtio_gpu_device *vgdev)
 void virtio_gpu_notify(struct virtio_gpu_device *vgdev)
 {
 	bool notify;
+	int idx;
 
 	if (!atomic_read(&vgdev->pending_commands))
+		return;
+
+	if (!drm_dev_enter(vgdev->ddev, &idx))
 		return;
 
 	spin_lock(&vgdev->ctrlq.qlock);
@@ -604,6 +608,8 @@ void virtio_gpu_notify(struct virtio_gpu_device *vgdev)
 
 	if (notify)
 		virtqueue_notify(vgdev->ctrlq.vq);
+
+	drm_dev_exit(idx);
 }
 
 static int virtio_gpu_queue_ctrl_buffer(struct virtio_gpu_device *vgdev,
