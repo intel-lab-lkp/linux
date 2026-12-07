@@ -189,7 +189,8 @@ static const struct clk_ops gemini_pci_clk_ops = {
 	.is_enabled = gemini_pci_is_enabled,
 };
 
-static struct clk_hw *gemini_pci_clk_setup(const char *name,
+static struct clk_hw *gemini_pci_clk_setup(struct device *dev,
+					   const char *name,
 					   const char *parent_name,
 					   struct regmap *map)
 {
@@ -209,7 +210,7 @@ static struct clk_hw *gemini_pci_clk_setup(const char *name,
 	pciclk->map = map;
 	pciclk->hw.init = &init;
 
-	ret = clk_hw_register(NULL, &pciclk->hw);
+	ret = clk_hw_register(dev, &pciclk->hw);
 	if (ret) {
 		kfree(pciclk);
 		return ERR_PTR(ret);
@@ -309,14 +310,14 @@ static int gemini_clk_probe(struct platform_device *pdev)
 	}
 
 	/* RTC clock 32768 Hz */
-	hw = clk_hw_register_fixed_rate(NULL, "rtc", NULL, 0, 32768);
+	hw = clk_hw_register_fixed_rate(dev, "rtc", NULL, 0, 32768);
 	gemini_clk_data->hws[GEMINI_CLK_RTC] = hw;
 
 	/* CPU clock derived as a fixed ratio from the AHB clock */
 	regmap_read(map, GEMINI_GLOBAL_STATUS, &val);
 	val >>= CPU_AHB_RATIO_SHIFT;
 	val &= CPU_AHB_RATIO_MASK;
-	hw = clk_hw_register_fixed_factor(NULL, "cpu", "ahb", 0,
+	hw = clk_hw_register_fixed_factor(dev, "cpu", "ahb", 0,
 					  cpu_ahb_mult[val],
 					  cpu_ahb_div[val]);
 	gemini_clk_data->hws[GEMINI_CLK_CPU] = hw;
@@ -330,7 +331,7 @@ static int gemini_clk_probe(struct platform_device *pdev)
 		mult = 3;
 		div = 4;
 	}
-	hw = clk_hw_register_fixed_factor(NULL, "secdiv", "ahb", 0, mult, div);
+	hw = clk_hw_register_fixed_factor(dev, "secdiv", "ahb", 0, mult, div);
 
 	/*
 	 * These are the leaf gates, at boot no clocks are gated.
@@ -340,7 +341,7 @@ static int gemini_clk_probe(struct platform_device *pdev)
 
 		gd = &gemini_gates[i];
 		gemini_clk_data->hws[GEMINI_CLK_GATES + i] =
-			clk_hw_register_gate(NULL, gd->name,
+			clk_hw_register_gate(dev, gd->name,
 					     gd->parent_name,
 					     gd->flags,
 					     base + GEMINI_GLOBAL_CLOCK_CONTROL,
@@ -359,15 +360,15 @@ static int gemini_clk_probe(struct platform_device *pdev)
 	div = ((val >> TVC_HALFDIV_SHIFT) & TVC_HALFDIV_MASK);
 	dev_dbg(dev, "TVC half divider value = %d\n", div);
 	div += 1;
-	hw = clk_hw_register_fixed_rate(NULL, "tvcdiv", "xtal", 0, 27000000);
+	hw = clk_hw_register_fixed_rate(dev, "tvcdiv", "xtal", 0, 27000000);
 	gemini_clk_data->hws[GEMINI_CLK_TVC] = hw;
 
 	/* FIXME: very unclear what the parent is */
-	hw = gemini_pci_clk_setup("PCI", "xtal", map);
+	hw = gemini_pci_clk_setup(dev, "PCI", "xtal", map);
 	gemini_clk_data->hws[GEMINI_CLK_PCI] = hw;
 
 	/* FIXME: very unclear what the parent is */
-	hw = clk_hw_register_fixed_rate(NULL, "uart", "xtal", 0, 48000000);
+	hw = clk_hw_register_fixed_rate(dev, "uart", "xtal", 0, 48000000);
 	gemini_clk_data->hws[GEMINI_CLK_UART] = hw;
 
 	return 0;
