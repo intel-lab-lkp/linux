@@ -248,11 +248,12 @@ static void nvmet_passthru_execute_cmd_work(struct work_struct *w)
 		status = NVME_SC_INTERNAL;
 
 	req->cqe->result = nvme_req(rq)->result;
-	nvmet_req_complete(req, status);
 	blk_mq_free_request(rq);
 
 	if (effects)
 		nvme_passthru_end(ctrl, ns, effects, req->cmd, status);
+
+	nvmet_req_complete(req, status);
 }
 
 static enum rq_end_io_ret nvmet_passthru_req_done(struct request *rq,
@@ -260,10 +261,11 @@ static enum rq_end_io_ret nvmet_passthru_req_done(struct request *rq,
 						  const struct io_comp_batch *iob)
 {
 	struct nvmet_req *req = rq->end_io_data;
+	u16 status = nvme_req(rq)->status;
 
 	req->cqe->result = nvme_req(rq)->result;
-	nvmet_req_complete(req, nvme_req(rq)->status);
 	blk_mq_free_request(rq);
+	nvmet_req_complete(req, status);
 	return RQ_END_IO_NONE;
 }
 
