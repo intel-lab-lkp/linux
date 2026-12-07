@@ -872,25 +872,24 @@ static void bcache_device_free(struct bcache_device *d)
 
 	lockdep_assert_held(&bch_register_lock);
 
-	if (disk)
-		pr_info("%s stopped\n", disk->disk_name);
-	else
+	if (!disk) {
 		pr_err("bcache device (NULL gendisk) stopped\n");
+		goto out_destroy_closure;
+	}
+	pr_info("%s stopped\n", disk->disk_name);
 
 	if (d->c)
 		bcache_device_detach(d);
 
-	if (disk) {
-		ida_free(&bcache_device_idx,
-			 first_minor_to_idx(disk->first_minor));
-		put_disk(disk);
-	}
+	ida_free(&bcache_device_idx, first_minor_to_idx(disk->first_minor));
+	put_disk(disk);
 
 	bioset_exit(&d->bio_split);
 	bioset_exit(&d->bio_detached);
 	kvfree(d->full_dirty_stripes);
 	kvfree(d->stripe_sectors_dirty);
 
+out_destroy_closure:
 	closure_debug_destroy(&d->cl);
 }
 
@@ -969,8 +968,10 @@ static int bcache_device_init(struct bcache_device *d, unsigned int block_size,
 	}
 
 	d->disk = blk_alloc_disk(&lim, NUMA_NO_NODE);
-	if (IS_ERR(d->disk))
+	if (IS_ERR(d->disk)) {
+		d->disk = NULL;
 		goto out_bioset_detach_exit;
+	}
 
 	set_capacity(d->disk, sectors);
 	snprintf(d->disk->disk_name, DISK_NAME_LEN, "bcache%i", idx);
