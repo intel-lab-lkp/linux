@@ -351,7 +351,7 @@ static int r600_cs_track_validate_cb(struct radeon_cs_parser *p, int i)
 	struct r600_cs_track *track = p->track;
 	u32 slice_tile_max, tmp;
 	u32 height, height_align, pitch, pitch_align, depth_align;
-	u64 base_offset, base_align;
+	u64 base_offset, base_align, size;
 	struct array_mode_checker array_check;
 	volatile u32 *ib = p->ib.ptr;
 	unsigned array_mode;
@@ -426,20 +426,20 @@ static int r600_cs_track_validate_cb(struct radeon_cs_parser *p, int i)
 	}
 
 	/* check offset */
-	tmp = r600_fmt_get_nblocksy(format, height) * r600_fmt_get_nblocksx(format, pitch) *
-	      r600_fmt_get_blocksize(format) * nsamples;
+	size = (u64)r600_fmt_get_nblocksy(format, height) * r600_fmt_get_nblocksx(format, pitch) *
+	       r600_fmt_get_blocksize(format) * nsamples;
 	switch (array_mode) {
 	default:
 	case V_0280A0_ARRAY_LINEAR_GENERAL:
 	case V_0280A0_ARRAY_LINEAR_ALIGNED:
-		tmp += track->cb_color_view[i] & 0xFF;
+		size += track->cb_color_view[i] & 0xFF;
 		break;
 	case V_0280A0_ARRAY_1D_TILED_THIN1:
 	case V_0280A0_ARRAY_2D_TILED_THIN1:
-		tmp += G_028080_SLICE_MAX(track->cb_color_view[i]) * tmp;
+		size += G_028080_SLICE_MAX(track->cb_color_view[i]) * size;
 		break;
 	}
-	if ((tmp + track->cb_color_bo_offset[i]) > radeon_bo_size(track->cb_color_bo[i])) {
+	if ((size + track->cb_color_bo_offset[i]) > radeon_bo_size(track->cb_color_bo[i])) {
 		if (array_mode == V_0280A0_ARRAY_LINEAR_GENERAL) {
 			/* the initial DDX does bad things with the CB size occasionally */
 			/* it rounds up height too far for slice tile max but the BO is smaller */
@@ -449,9 +449,9 @@ static int r600_cs_track_validate_cb(struct radeon_cs_parser *p, int i)
 			 */
 		} else {
 			dev_warn_once(p->dev,
-				      "%s offset[%d] %d %llu %d %lu too big (%d %d) (%d %d %d)\n",
+				      "%s offset[%d] %d %llu %llu %lu too big (%d %d) (%d %d %d)\n",
 				      __func__, i, array_mode,
-				      track->cb_color_bo_offset[i], tmp,
+				      track->cb_color_bo_offset[i], size,
 				      radeon_bo_size(track->cb_color_bo[i]),
 				      pitch, height, r600_fmt_get_nblocksx(format, pitch),
 				      r600_fmt_get_nblocksy(format, height),
