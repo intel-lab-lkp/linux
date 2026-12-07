@@ -7,6 +7,7 @@
 #define _QCOM_BAM_DMA_H
 
 #include <asm/byteorder.h>
+#include <linux/bits.h>
 
 /*
  * This data type corresponds to the native Command Element
@@ -79,4 +80,15 @@ bam_prep_ce(struct bam_cmd_element *bam_ce, u32 addr,
 {
 	bam_prep_ce_le32(bam_ce, addr, cmd, cpu_to_le32(data));
 }
+
+/*
+ * The BAM DMA engine, like the mxs DMA engine (see include/linux/dma/
+ * mxs-dma.h), can pass control words to a peripheral instead of moving
+ * data. These control-word preparation flags are private to the bam_dma
+ * driver: clients pass them to dmaengine_prep_slave_sg(), which forwards
+ * them unchanged, and only the bam_dma driver interprets them. They are
+ * deliberately kept out of the generic enum dma_ctrl_flags, since the
+ * format of the control words is controller specific.
+ */
+#define BAM_DMA_PREP_CMD	BIT(30)
 #endif
