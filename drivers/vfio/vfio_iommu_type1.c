@@ -1181,26 +1181,36 @@ static long vfio_unmap_unpin(struct vfio_iommu *iommu, struct vfio_dma *dma,
 
 	iommu_iotlb_gather_init(&iotlb_gather);
 	while (pos < dma->size) {
-		size_t unmapped, len;
-		phys_addr_t phys, next;
+		size_t unmapped, len = 0;
+		phys_addr_t phys;
 		dma_addr_t iova = dma->iova + pos;
-
-		phys = iommu_iova_to_phys(domain->domain, iova);
-		if (WARN_ON(!phys)) {
-			pos += PAGE_SIZE;
-			continue;
-		}
 
 		/*
 		 * To optimize for fewer iommu_unmap() calls, each of which
 		 * may require hardware cache flushing, try to find the
-		 * largest contiguous physical memory chunk to unmap.
+		 * largest contiguous physical memory chunk to unmap.  The
+		 * core reports both the physical address and the length of
+		 * the largest physically contiguous chunk starting at iova,
+		 * bounded by the end of the dma range, in a single page
+		 * table walk, so there is no need to open code the merging
+		 * of following pages here.
 		 */
-		for (len = PAGE_SIZE; pos + len < dma->size; len += PAGE_SIZE) {
-			next = iommu_iova_to_phys(domain->domain, iova + len);
-			if (next != phys + len)
-				break;
+		phys = iommu_iova_to_phys_length(domain->domain, iova,
+						 dma->iova + dma->size - 1,
+						 &len);
+		if (WARN_ON_ONCE(phys == PHYS_ADDR_MAX)) {
+			/* Skip the failed page and keep cleaning the rest. */
+			pos += PAGE_SIZE;
+			continue;
 		}
+		/*
+		 * Keep the unmap length page aligned, as VFIO requires,
+		 * and never let a bogus length make the loop spin.
+		 */
+		if (WARN_ON_ONCE(!len || len < PAGE_SIZE))
+			len = PAGE_SIZE;
+		else
+			len &= PAGE_MASK;
 
 		/*
 		 * First, try to use fast unmap/unpin. In case of failure,
@@ -1834,30 +1844,37 @@ static int vfio_iommu_replay(struct vfio_iommu *iommu,
 			size_t size;
 
 			if (dma->iommu_mapped) {
-				phys_addr_t p;
-				dma_addr_t i;
+				dma_addr_t last = dma->iova + dma->size - 1;
 
 				if (WARN_ON(!d)) { /* mapped w/o a domain?! */
 					ret = -EINVAL;
 					goto unwind;
 				}
 
-				phys = iommu_iova_to_phys(d->domain, iova);
-
-				if (WARN_ON(!phys)) {
+				/*
+				 * The core reports both the physical address
+				 * and the length of the largest physically
+				 * contiguous chunk starting at iova, bounded
+				 * by the end of the dma range, in a single
+				 * page table walk, so there is no need to
+				 * open code the merging of following pages
+				 * with repeated per-page translations here.
+				 */
+				phys = iommu_iova_to_phys_length(d->domain,
+								 iova, last,
+								 &size);
+				if (WARN_ON_ONCE(phys == PHYS_ADDR_MAX)) {
 					pos += PAGE_SIZE;
 					continue;
 				}
-
-				size = PAGE_SIZE;
-				p = phys + size;
-				i = iova + size;
-				while (pos + size < dma->size &&
-				       p == iommu_iova_to_phys(d->domain, i)) {
-					size += PAGE_SIZE;
-					p += PAGE_SIZE;
-					i += PAGE_SIZE;
-				}
+				/*
+				 * Keep the map length page aligned and never
+				 * let a bogus length make the loop spin.
+				 */
+				if (!size || size < PAGE_SIZE)
+					size = PAGE_SIZE;
+				else
+					size &= PAGE_MASK;
 			} else {
 				unsigned long pfn;
 				unsigned long vaddr = dma->vaddr + pos;
@@ -1918,25 +1935,33 @@ unwind:
 
 		while (pos < dma->size) {
 			dma_addr_t iova = dma->iova + pos;
-			phys_addr_t phys, p;
+			dma_addr_t last = dma->iova + dma->size - 1;
+			phys_addr_t phys;
 			size_t size;
-			dma_addr_t i;
 
-			phys = iommu_iova_to_phys(domain->domain, iova);
-			if (!phys) {
+			/*
+			 * Resolve the physical address and the length of the
+			 * largest physically contiguous chunk starting at
+			 * iova, bounded by the end of the dma range, in a
+			 * single page table walk instead of open coding the
+			 * merging of following pages. An already unwound iova
+			 * translates to PHYS_ADDR_MAX, which is how the loop
+			 * steps over the region it has just unmapped.
+			 */
+			phys = iommu_iova_to_phys_length(domain->domain, iova,
+							 last, &size);
+			if (phys == PHYS_ADDR_MAX) {
 				pos += PAGE_SIZE;
 				continue;
 			}
-
-			size = PAGE_SIZE;
-			p = phys + size;
-			i = iova + size;
-			while (pos + size < dma->size &&
-			       p == iommu_iova_to_phys(domain->domain, i)) {
-				size += PAGE_SIZE;
-				p += PAGE_SIZE;
-				i += PAGE_SIZE;
-			}
+			/*
+			 * Keep the unmap length page aligned and never let a
+			 * bogus length make the loop spin.
+			 */
+			if (!size || size < PAGE_SIZE)
+				size = PAGE_SIZE;
+			else
+				size &= PAGE_MASK;
 
 			iommu_unmap(domain->domain, iova, size);
 			vfio_unpin_pages_remote(dma, iova, phys >> PAGE_SHIFT,
