@@ -146,6 +146,7 @@ struct imx_pcie_drvdata {
 	enum dw_pcie_device_mode mode;
 	u32 flags;
 	int dbi_length;
+	u32 max_link_speed;
 	const char *gpr;
 	const u32 ltssm_off;
 	const u32 ltssm_mask;
@@ -1973,8 +1974,11 @@ static int imx_pcie_probe(struct platform_device *pdev)
 				 &imx_pcie->tx_swing_low))
 		imx_pcie->tx_swing_low = 127;
 
-	/* Limit link speed */
-	pci->max_link_speed = 1;
+	/*
+	 * Use the SoC default link speed, falling back to Gen1 if none is
+	 * provided. The fsl,max-link-speed property can still override it.
+	 */
+	pci->max_link_speed = imx_pcie->drvdata->max_link_speed ?: 1;
 	of_property_read_u32(node, "fsl,max-link-speed", &pci->max_link_speed);
 	imx_pcie->supports_clkreq = of_property_read_bool(node, "supports-clkreq");
 
@@ -2183,6 +2187,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 	},
 	[IMX95] = {
 		.variant = IMX95,
+		.max_link_speed = 3,
 		.flags = IMX_PCIE_FLAG_HAS_SERDES |
 			 IMX_PCIE_FLAG_HAS_LUT |
 			 IMX_PCIE_FLAG_8GT_ECN_ERR051586 |
@@ -2243,6 +2248,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 	},
 	[IMX95_EP] = {
 		.variant = IMX95_EP,
+		.max_link_speed = 3,
 		.flags = IMX_PCIE_FLAG_HAS_SERDES |
 			 IMX_PCIE_FLAG_8GT_ECN_ERR051586 |
 			 IMX_PCIE_FLAG_SUPPORT_64BIT,
