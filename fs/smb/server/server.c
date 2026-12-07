@@ -96,15 +96,8 @@ char *ksmbd_work_group(void)
  */
 static inline int check_conn_state(struct ksmbd_work *work)
 {
-	struct smb_hdr *rsp_hdr;
-
-	if (ksmbd_conn_exiting(work->conn) ||
-	    ksmbd_conn_need_reconnect(work->conn)) {
-		rsp_hdr = smb_get_msg(work->response_buf);
-		rsp_hdr->Status.CifsError = STATUS_CONNECTION_DISCONNECTED;
-		return 1;
-	}
-	return 0;
+	return ksmbd_conn_exiting(work->conn) ||
+	       ksmbd_conn_need_reconnect(work->conn);
 }
 
 /*
@@ -167,6 +160,64 @@ static int ksmbd_set_failed_rsp_credits(struct ksmbd_work *work)
 	return 0;
 }
 
+/*
+ * The connection state stops this request before it is validated. Answer
+ * it with STATUS_CONNECTION_DISCONNECTED.
+ *
+ * If the request is signed, it is validated and its signature is checked
+ * against its session, which must be valid. Then the request has used its
+ * MessageId, so it is charged and granted credits like any other request,
+ * and the response is signed.
+ *
+ * Otherwise the request is not charged and the response is not signed. The
+ * response ends the work, so it carries the credits that the earlier
+ * commands of a compound were granted. A single request that is signed, or
+ * whose session requires signing, gets no response. A later command of a
+ * compound is still answered: the previous response already points to a
+ * next one, and dropping the message would also drop the responses to the
+ * commands before it.
+ */
+static void ksmbd_conn_state_rsp(struct ksmbd_work *work)
+{
+	struct ksmbd_conn *conn = work->conn;
+	struct smb2_hdr *hdr;
+	bool verified = false;
+
+	if (work->sess && !work->encrypted && conn->ops->is_sign_req) {
+		bool signed_req;
+		u64 sess_id;
+
+		hdr = ksmbd_req_buf_next(work);
+		sess_id = le64_to_cpu(hdr->SessionId);
+		signed_req = conn->ops->is_sign_req(work,
+						    conn->ops->get_cmd_val(work));
+		if (signed_req &&
+		    work->sess->state == SMB2_SESSION_VALID &&
+		    (sess_id == work->sess->id || sess_id == ULLONG_MAX) &&
+		    !ksmbd_verify_smb_message(work) &&
+		    conn->ops->check_sign_req(work)) {
+			verified = true;
+		} else if ((signed_req || work->sess->sign) &&
+			   !work->next_smb2_rcv_hdr_off) {
+			work->send_no_response = 1;
+			return;
+		}
+	}
+
+	conn->ops->set_rsp_status(work, STATUS_CONNECTION_DISCONNECTED);
+	if (work->send_no_response || !conn->ops->set_rsp_credits)
+		return;
+
+	if (verified && ksmbd_set_failed_rsp_credits(work))
+		verified = false;
+
+	smb2_end_compound_rsp(work);
+	hdr = ksmbd_resp_buf_curr(work);
+	hdr->CreditRequest = cpu_to_le16(work->credits_granted);
+	if (verified)
+		conn->ops->set_sign_rsp(work);
+}
+
 #define SERVER_HANDLER_CONTINUE		0
 #define SERVER_HANDLER_ABORT		1
 
@@ -178,8 +229,10 @@ static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
 	bool signed_req;
 	int ret;
 
-	if (check_conn_state(work))
-		return SERVER_HANDLER_CONTINUE;
+	if (check_conn_state(work)) {
+		ksmbd_conn_state_rsp(work);
+		return SERVER_HANDLER_ABORT;
+	}
 
 	if (ksmbd_verify_smb_message(work)) {
 		conn->ops->set_rsp_status(work, STATUS_INVALID_PARAMETER);
