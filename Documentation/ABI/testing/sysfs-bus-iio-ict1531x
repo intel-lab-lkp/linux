@@ -1,0 +1,11 @@
+What:		/sys/bus/iio/devices/iio:deviceX/magnetic_reset
+KernelVersion:	6.18
+Contact:	linux-iio@vger.kernel.org
+Description:
+		Magnetometer power mode. Setting this attribute will set the
+		requested power mode to trigger a magnetic reset of the TMR
+		sensor with a pulsed current.
+		This mode should be used to get the output data which is
+		within the datasheet's characteristics at power on and
+		if FSR is exceeded. This mode should not be set over
+		+/-1.2 mT in-situ environmental magnetic field.
