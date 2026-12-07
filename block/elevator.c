@@ -651,6 +651,7 @@ static int elevator_change_done(struct request_queue *q,
  * Switch this queue to the given IO scheduler.
  */
 static int elevator_change(struct request_queue *q, struct elv_change_ctx *ctx)
+	__must_hold_shared(&q->tag_set->update_nr_hwq_lock)
 {
 	unsigned int memflags;
 	struct blk_mq_tag_set *set = q->tag_set;

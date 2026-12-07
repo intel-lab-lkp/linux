@@ -988,8 +988,10 @@ int blk_register_queue(struct gendisk *disk)
 	if (ret)
 		goto out_unregister_ia_ranges;
 
-	if (queue_is_mq(q))
+	if (queue_is_mq(q)) {
+		lockdep_assert_held_read(&q->tag_set->update_nr_hwq_lock);
 		elevator_set_default(q);
+	}
 
 	blk_queue_flag_set(QUEUE_FLAG_REGISTERED, q);
 	wbt_init_enable_default(disk);
@@ -1069,8 +1071,10 @@ void blk_unregister_queue(struct gendisk *disk)
 	kobject_uevent(&disk->queue_kobj, KOBJ_REMOVE);
 	kobject_del(&disk->queue_kobj);
 
-	if (queue_is_mq(q))
+	if (queue_is_mq(q)) {
+		lockdep_assert_held_read(&q->tag_set->update_nr_hwq_lock);
 		elevator_set_none(q);
+	}
 
 	blk_debugfs_remove(disk);
 }

@@ -374,8 +374,10 @@ bool blk_insert_flush(struct request *rq);
 
 void elv_update_nr_hw_queues(struct request_queue *q,
 		struct elv_change_ctx *ctx);
-void elevator_set_default(struct request_queue *q);
-void elevator_set_none(struct request_queue *q);
+void elevator_set_default(struct request_queue *q)
+	__must_hold_shared(q->tag_set->update_nr_hwq_lock);
+void elevator_set_none(struct request_queue *q)
+	__must_hold_shared(q->tag_set->update_nr_hwq_lock);
 
 ssize_t part_size_show(struct device *dev, struct device_attribute *attr,
 		char *buf);

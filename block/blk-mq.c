@@ -5137,8 +5137,9 @@ static void blk_mq_elv_switch_back(struct request_queue *q,
 /*
  * Stores elevator name and type in ctx and set current elevator to none.
  */
-static int blk_mq_elv_switch_none(struct request_queue *q,
-		struct xarray *elv_tbl)
+static int blk_mq_elv_switch_none(struct blk_mq_tag_set *set,
+		struct request_queue *q, struct xarray *elv_tbl)
+	__must_hold(&set->update_nr_hwq_lock)
 {
 	struct elv_change_ctx *ctx;
 
@@ -5179,6 +5180,7 @@ static int blk_mq_elv_switch_none(struct request_queue *q,
 
 static void __blk_mq_update_nr_hw_queues(struct blk_mq_tag_set *set,
 							int nr_hw_queues)
+	__must_hold(&set->update_nr_hwq_lock)
 	__must_hold(&set->tag_list_lock)
 {
 	struct request_queue *q;
@@ -5189,6 +5191,7 @@ static void __blk_mq_update_nr_hw_queues(struct blk_mq_tag_set *set,
 	struct blk_mq_tags **new_tags;
 	bool queues_frozen = false;
 
+	lockdep_assert_held_write(&set->update_nr_hwq_lock);
 	lockdep_assert_held(&set->tag_list_lock);
 
 	if (set->nr_maps == 1 && nr_hw_queues > nr_cpu_ids)
@@ -5218,7 +5221,7 @@ static void __blk_mq_update_nr_hw_queues(struct blk_mq_tag_set *set,
 	 * updating the new sw to hw queue mappings.
 	 */
 	list_for_each_entry(q, &set->tag_list, tag_set_list)
-		if (blk_mq_elv_switch_none(q, &elv_tbl))
+		if (blk_mq_elv_switch_none(set, q, &elv_tbl))
 			goto switch_back;
 
 	new_tags = blk_mq_prealloc_tag_set_tags(set, nr_hw_queues);
