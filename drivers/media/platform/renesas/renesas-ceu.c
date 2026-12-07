@@ -178,6 +178,7 @@ struct ceu_device {
 	struct ceu_subdev	*sd;
 	unsigned int		sd_index;
 	unsigned int		num_sd;
+	unsigned int		irq;
 
 	/* platform specific mask with all IRQ sources flagged */
 	u32			irq_mask;
@@ -1638,9 +1639,9 @@ static int ceu_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto error_free_ceudev;
 	irq = ret;
+	ceudev->irq = irq;
 
-	ret = devm_request_irq(dev, irq, ceu_irq,
-			       0, dev_name(dev), ceudev);
+	ret = request_irq(irq, ceu_irq, 0, dev_name(dev), ceudev);
 	if (ret) {
 		dev_err(&pdev->dev, "Unable to request CEU interrupt.\n");
 		goto error_free_ceudev;
@@ -1688,6 +1689,7 @@ error_v4l2_unregister:
 	v4l2_device_unregister(&ceudev->v4l2_dev);
 error_pm_disable:
 	pm_runtime_disable(dev);
+	free_irq(ceudev->irq, ceudev);
 error_free_ceudev:
 	kfree(ceudev);
 
@@ -1705,6 +1707,8 @@ static void ceu_remove(struct platform_device *pdev)
 	v4l2_async_nf_cleanup(&ceudev->notifier);
 
 	v4l2_device_unregister(&ceudev->v4l2_dev);
+
+	free_irq(ceudev->irq, ceudev);
 
 	video_unregister_device(&ceudev->vdev);
 }
