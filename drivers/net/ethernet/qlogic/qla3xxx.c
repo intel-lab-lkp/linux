@@ -3844,20 +3844,13 @@ static int ql3xxx_probe(struct pci_dev *pdev,
 	if (qdev->pci_x)
 		pci_write_config_word(pdev, (int)0x4e, (u16) 0x0036);
 
-	err = register_netdev(ndev);
-	if (err) {
-		pr_err("%s: cannot register net device\n", pci_name(pdev));
-		goto err_out_iounmap;
-	}
-
-	/* we're going to reset, so assume we have no link for now */
-
-	netif_carrier_off(ndev);
-	netif_stop_queue(ndev);
-
-	qdev->workqueue = create_singlethread_workqueue(ndev->name);
+	/* The device becomes visible to userspace once it is registered,
+	 * so the workqueue, the delayed works and the adapter timer must
+	 * exist before register_netdev() returns.  ndev->name is still
+	 * "eth%d" here, so use the PCI device name for the workqueue.
+	 */
+	qdev->workqueue = create_singlethread_workqueue(pci_name(pdev));
 	if (!qdev->workqueue) {
-		unregister_netdev(ndev);
 		err = -ENOMEM;
 		goto err_out_iounmap;
 	}
@@ -3869,6 +3862,17 @@ static int ql3xxx_probe(struct pci_dev *pdev,
 	timer_setup(&qdev->adapter_timer, ql3xxx_timer, 0);
 	qdev->adapter_timer.expires = jiffies + HZ * 2;	/* two second delay */
 
+	err = register_netdev(ndev);
+	if (err) {
+		pr_err("%s: cannot register net device\n", pci_name(pdev));
+		goto err_out_destroy_workqueue;
+	}
+
+	/* we're going to reset, so assume we have no link for now */
+
+	netif_carrier_off(ndev);
+	netif_stop_queue(ndev);
+
 	if (!cards_found) {
 		pr_alert("%s\n", DRV_STRING);
 		pr_alert("Driver name: %s, Version: %s\n",
@@ -3879,6 +3883,8 @@ static int ql3xxx_probe(struct pci_dev *pdev,
 	cards_found++;
 	return 0;
 
+err_out_destroy_workqueue:
+	destroy_workqueue(qdev->workqueue);
 err_out_iounmap:
 	iounmap(qdev->mem_map_registers);
 err_out_free_ndev:
