@@ -1223,6 +1223,17 @@ int __must_check pcibios_enable_device(struct pci_dev *, int mask);
 /* Architecture-specific versions may override this (weak) */
 char *pcibios_setup(char *str);
 
+/*
+ * Architecture-specific versions may override this (weak).  Allocate
+ * @size bytes for @res from @root within [@min, @max], using @align and
+ * @alignf.  An architecture may split the search to skip ranges that
+ * must not be assigned to devices.
+ */
+int pcibios_alloc_resource(struct resource *root, struct resource *res,
+			   resource_size_t size, resource_size_t min,
+			   resource_size_t max, resource_size_t align,
+			   resource_alignf alignf, void *alignf_data);
+
 /* Used only when drivers/pci/setup.c is used */
 resource_size_t pcibios_align_resource(void *data, const struct resource *res,
 				       const struct resource *empty_res,

@@ -187,6 +187,15 @@ static void pci_clip_resource_to_region(struct pci_bus *bus,
 		pcibios_bus_to_resource(bus, res, &r);
 }
 
+int __weak pcibios_alloc_resource(struct resource *root, struct resource *res,
+				  resource_size_t size, resource_size_t min,
+				  resource_size_t max, resource_size_t align,
+				  resource_alignf alignf, void *alignf_data)
+{
+	return allocate_resource(root, res, size, min, max, align, alignf,
+				 alignf_data);
+}
+
 static int pci_bus_alloc_from_region(struct pci_bus *bus, struct resource *res,
 		resource_size_t size, resource_size_t align,
 		resource_size_t min, unsigned long type_mask,
@@ -238,8 +247,8 @@ static int pci_bus_alloc_from_region(struct pci_bus *bus, struct resource *res,
 			continue;
 
 		/* Ok, try it out.. */
-		ret = allocate_resource(r, res, size, min_used, max,
-					align, alignf, alignf_data);
+		ret = pcibios_alloc_resource(r, res, size, min_used, max,
+					     align, alignf, alignf_data);
 		if (ret == 0)
 			return 0;
 	}
