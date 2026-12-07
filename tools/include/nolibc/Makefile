@@ -122,6 +122,14 @@ headers_standalone: headers
 CFLAGS_s390 := -m64
 CFLAGS := $(CFLAGS_$(ARCH))
 
+ifneq ($(LLVM),)
+ifeq ($(CLANG_CROSS_FLAGS),)
+SRCARCH := $(ARCH)
+include $(srctree)/scripts/Makefile.clang
+CLANG_CROSS_FLAGS := --target=$(CLANG_TARGET_FLAGS)
+endif
+endif
+
 headers_check: headers_standalone
 	$(Q)for header in $(filter-out crt.h std.h,$(all_files)); do \
 		$(CC) $(CFLAGS) $(CLANG_CROSS_FLAGS) -Wall -Werror -nostdinc -fsyntax-only -x c /dev/null \
