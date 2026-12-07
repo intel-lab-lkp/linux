@@ -983,9 +983,21 @@ static struct kunit_case ext4_dir_test_cases[] = {
 	{}
 };
 
+static void dir_test_exit(struct kunit *test)
+{
+	struct dir_test_ctx *ctx = test->priv;
+
+	if (ctx && ctx->filp.private_data) {
+		ext4_dir_operations.release(&ctx->dir_ei.vfs_inode,
+					    &ctx->filp);
+		ctx->filp.private_data = NULL;
+	}
+}
+
 static struct kunit_suite ext4_dir_test_suite = {
 	.name = "ext4_dir_test",
 	.init = dir_test_init,
+	.exit = dir_test_exit,
 	.test_cases = ext4_dir_test_cases,
 };
 
