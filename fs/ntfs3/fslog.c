@@ -4290,6 +4290,10 @@ process_log:
 	}
 
 	t16 = le16_to_cpu(lrh->redo_off);
+	if (t16 + sizeof(struct RESTART_TABLE) > rec_len) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	rt = Add2Ptr(lrh, t16);
 	t32 = rec_len - t16;
@@ -4330,6 +4334,10 @@ check_dirty_page_table:
 	}
 
 	t16 = le16_to_cpu(lrh->redo_off);
+	if (t16 + sizeof(struct RESTART_TABLE) > rec_len) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	rt = Add2Ptr(lrh, t16);
 	t32 = rec_len - t16;
@@ -4457,6 +4465,10 @@ check_attr_table:
 	}
 
 	t16 = le16_to_cpu(lrh->redo_off);
+	if (t16 + sizeof(struct RESTART_TABLE) > rec_len) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	rt = Add2Ptr(lrh, t16);
 	oatbl_bytes = rec_len - t16;
