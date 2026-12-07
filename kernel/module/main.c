@@ -2157,8 +2157,8 @@ static int elf_validity_cache_index_mod(struct load_info *info)
 
 	shdr = &info->sechdrs[mod_idx];
 
-	if (shdr->sh_type == SHT_NOBITS) {
-		pr_err("module %s: .gnu.linkonce.this_module section must have a size set\n",
+	if (shdr->sh_type != SHT_PROGBITS) {
+		pr_err("module %s: .gnu.linkonce.this_module section must be of type SHT_PROGBITS\n",
 		       info->name ?: "(missing .modinfo section or name field)");
 		return -ENOEXEC;
 	}
