@@ -1212,7 +1212,14 @@ int pci_mmconfig_delete(u16 seg, u8 start, u8 end)
 	mutex_lock(&pci_mmcfg_lock);
 	list_for_each_entry_rcu(cfg, &pci_mmcfg_list, list)
 		if (cfg->segment == seg && cfg->start_bus == start &&
-		    cfg->end_bus == end) {
+		    cfg->end_bus <= end) {
+			/*
+			 * ACPI passes the bus range it recorded when the
+			 * ECAM was added.  is_mmconf_reserved() may have
+			 * reduced cfg->end_bus since then, so match a
+			 * region whose reduced range is contained in the
+			 * recorded range.
+			 */
 			list_del_rcu(&cfg->list);
 			synchronize_rcu();
 			pci_mmcfg_arch_unmap(cfg);
