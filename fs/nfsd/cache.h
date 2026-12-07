@@ -79,6 +79,9 @@ enum {
 /* Checksum this amount of the request */
 #define RC_CSUMLEN		(256U)
 
+/* Largest NFS result, in bytes, that the cache retains */
+#define RC_MAXREPLYLEN		(512)
+
 int	nfsd_drc_slab_create(void);
 void	nfsd_drc_slab_free(void);
 int	nfsd_reply_cache_init(struct nfsd_net *);

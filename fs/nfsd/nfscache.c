@@ -564,7 +564,7 @@ out:
  *
  * We're copying around data here rather than swapping buffers because
  * the toplevel loop requires max-sized buffers, which would be a waste
- * of memory for a cache with a max reply size of 100 bytes (diropokres).
+ * of memory for a cache of small replies.
  *
  * If we should start to use different types of cache entries tailored
  * specifically for attrstat and fh's, we may save even more space.
@@ -597,7 +597,7 @@ void nfsd_cache_update(struct svc_rqst *rqstp, struct nfsd_cacherep *rp,
 	len >>= 2;
 
 	/* Don't cache excessive amounts of data */
-	if (len > (256 >> 2)) {
+	if (len > XDR_QUADLEN(RC_MAXREPLYLEN)) {
 		nfsd_reply_cache_free(b, rp, nn);
 		return;
 	}
