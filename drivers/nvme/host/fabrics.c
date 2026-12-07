@@ -1423,7 +1423,8 @@ static ssize_t nvmf_dev_write(struct file *file, const char __user *ubuf,
 		goto out_unlock;
 	}
 
-	seq_file->private = ctrl;
+	/* Publish ctrl initialization before setting seq_file->private. */
+	smp_store_release(&seq_file->private, ctrl);
 
 out_unlock:
 	mutex_unlock(&nvmf_dev_mutex);
@@ -1455,18 +1456,18 @@ static int nvmf_dev_show(struct seq_file *seq_file, void *private)
 {
 	struct nvme_ctrl *ctrl;
 
-	mutex_lock(&nvmf_dev_mutex);
-	ctrl = seq_file->private;
+	/*
+	 * Pair with smp_store_release() in nvmf_dev_write().  Once published,
+	 * ctrl stays valid until nvmf_dev_release() after all readers finish.
+	 */
+	ctrl = smp_load_acquire(&seq_file->private);
 	if (!ctrl) {
 		__nvmf_concat_opt_tokens(seq_file);
-		goto out_unlock;
+		return 0;
 	}
 
 	seq_printf(seq_file, "instance=%d,cntlid=%d\n",
-			ctrl->instance, ctrl->cntlid);
-
-out_unlock:
-	mutex_unlock(&nvmf_dev_mutex);
+		   ctrl->instance, READ_ONCE(ctrl->cntlid));
 	return 0;
 }
 
