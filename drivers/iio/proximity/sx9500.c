@@ -311,6 +311,12 @@ static int sx9500_read_proximity(struct sx9500_data *data,
 	if (ret < 0)
 		goto out;
 
+	/*
+	 * Forget conversions that completed before this read, e.g. while the
+	 * trigger was in use, so that we wait for a fresh one.
+	 */
+	reinit_completion(&data->completion);
+
 	ret = sx9500_inc_data_rdy_users(data);
 	if (ret < 0)
 		goto out_dec_chan;
@@ -349,7 +355,6 @@ out_dec_chan:
 	sx9500_dec_chan_users(data, chan->channel);
 out:
 	mutex_unlock(&data->mutex);
-	reinit_completion(&data->completion);
 
 	return ret;
 }
