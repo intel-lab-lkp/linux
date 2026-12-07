@@ -34,6 +34,7 @@
 #define ECC_CURVE_NIST_P256_DIGITS  4
 #define ECC_CURVE_NIST_P384_DIGITS  6
 #define ECC_CURVE_NIST_P521_DIGITS  9
+#define ECC_CURVE_SM2_P256_DIGITS   4
 #define ECC_MAX_DIGITS              DIV_ROUND_UP(521, 64) /* NIST P521 */
 
 #define ECC_DIGITS_TO_BYTES_SHIFT 3
@@ -210,6 +211,20 @@ int vli_cmp(const u64 *left, const u64 *right, unsigned int ndigits);
  */
 u64 vli_sub(u64 *result, const u64 *left, const u64 *right,
 	    unsigned int ndigits);
+
+/**
+ * vli_mod_add() - Adds right to left modulo mod
+ *
+ * @result:		where to write result
+ * @left:		vli
+ * @right:		vli
+ * @mod:		modulus
+ * @ndigits:		length of all vlis
+ *
+ * Note: assumes that left < mod and right < mod, result != mod.
+ */
+void vli_mod_add(u64 *result, const u64 *left, const u64 *right,
+		 const u64 *mod, unsigned int ndigits);
 
 /**
  * vli_from_be64() - Load vli from big-endian u64 array

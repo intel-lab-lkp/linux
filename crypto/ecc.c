@@ -53,7 +53,9 @@ EXPORT_SYMBOL(ecc_get_curve25519);
 const struct ecc_curve *ecc_get_curve(unsigned int curve_id)
 {
 	switch (curve_id) {
-	/* In FIPS mode only allow P256 and higher */
+	/* In FIPS mode only allow FIPS-approved curves (P-256 and
+	 * higher); SM2 is gated off as a non-FIPS-approved algorithm.
+	 */
 	case ECC_CURVE_NIST_P192:
 		return fips_enabled ? NULL : &nist_p192;
 	case ECC_CURVE_NIST_P256:
@@ -62,6 +64,8 @@ const struct ecc_curve *ecc_get_curve(unsigned int curve_id)
 		return &nist_p384;
 	case ECC_CURVE_NIST_P521:
 		return &nist_p521;
+	case ECC_CURVE_SM2_P256:
+		return fips_enabled ? NULL : &sm2_p256;
 	default:
 		return NULL;
 	}
@@ -534,8 +538,8 @@ static void vli_square(u64 *result, const u64 *left, unsigned int ndigits)
 /* Computes result = (left + right) % mod.
  * Assumes that left < mod and right < mod, result != mod.
  */
-static void vli_mod_add(u64 *result, const u64 *left, const u64 *right,
-			const u64 *mod, unsigned int ndigits)
+void vli_mod_add(u64 *result, const u64 *left, const u64 *right,
+		 const u64 *mod, unsigned int ndigits)
 {
 	u64 carry;
 
@@ -547,6 +551,7 @@ static void vli_mod_add(u64 *result, const u64 *left, const u64 *right,
 	if (carry || vli_cmp(result, mod, ndigits) >= 0)
 		vli_sub(result, result, mod, ndigits);
 }
+EXPORT_SYMBOL(vli_mod_add);
 
 /* Computes result = (left - right) % mod.
  * Assumes that left < mod and right < mod, result != mod.

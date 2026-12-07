@@ -27,6 +27,7 @@
 #define ECC_CURVE_NIST_P256	0x0002
 #define ECC_CURVE_NIST_P384	0x0003
 #define ECC_CURVE_NIST_P521	0x0004
+#define ECC_CURVE_SM2_P256	0x0005
 
 /**
  * struct ecdh - define an ECDH private key

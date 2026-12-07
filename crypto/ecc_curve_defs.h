@@ -152,4 +152,39 @@ static const struct ecc_curve ecc_25519 = {
 	.a = curve25519_a,
 };
 
+/* SM2 p256v1 */
+static u64 sm2_p256_g_x[] = { 0x715A4589334C74C7ull, 0x8FE30BBFF2660BE1ull,
+				0x5F9904466A39C994ull, 0x32C4AE2C1F198119ull };
+static u64 sm2_p256_g_y[] = { 0x02DF32E52139F0A0ull, 0xD0A9877CC62A4740ull,
+				0x59BDCEE36B692153ull, 0xBC3736A2F4F6779Cull };
+/*
+ * p = 2^256 - 2^224 - 2^96 + 2^64 - 1
+ * Barrett mu (floor(2^512 / p)) is appended after the prime for
+ * use by vli_mmod_barrett().
+ */
+static u64 sm2_p256_p[] = { 0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFF00000000ull,
+				0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFEFFFFFFFFull,
+				0x0000000200000003ull, 0x0000000200000002ull,
+				0x0000000100000001ull, 0x0000000100000001ull,
+				0x0000000000000001ull };
+static u64 sm2_p256_n[] = { 0x53BBF40939D54123ull, 0x7203DF6B21C6052Bull,
+				0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFEFFFFFFFFull };
+static u64 sm2_p256_a[] = { 0xFFFFFFFFFFFFFFFCull, 0xFFFFFFFF00000000ull,
+				0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFEFFFFFFFFull };
+static u64 sm2_p256_b[] = { 0xDDBCBD414D940E93ull, 0xF39789F515AB8F92ull,
+				0x4D5A9E4BCF6509A7ull, 0x28E9FA9E9D9F5E34ull };
+static struct ecc_curve sm2_p256 = {
+	.name = "sm2_256",
+	.nbits = 256,
+	.g = {
+		.x = sm2_p256_g_x,
+		.y = sm2_p256_g_y,
+		.ndigits = 4,
+	},
+	.p = sm2_p256_p,
+	.n = sm2_p256_n,
+	.a = sm2_p256_a,
+	.b = sm2_p256_b
+};
+
 #endif
