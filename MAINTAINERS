@@ -13995,6 +13995,15 @@ W:	https://invensense.tdk.com/
 F:	Documentation/devicetree/bindings/iio/imu/invensense,icm45600.yaml
 F:	drivers/iio/imu/inv_icm45600/
 
+INVENSENSE ICT-1531x MAGNETOMETER DRIVER
+M:	Aurelie Fontaine <aurelie.fontaine@tdk.com>
+L:	linux-iio@vger.kernel.org
+S:	Maintained
+W:	https://invensense.tdk.com/
+F:	Documentation/ABI/testing/sysfs-bus-iio-ict1531x
+F:	Documentation/devicetree/bindings/iio/magnetometer/invensense,ict1531x.yaml
+F:	drivers/iio/magnetometer/ict1531x/
+
 INVENSENSE MPU-3050 GYROSCOPE DRIVER
 M:	Linus Walleij <linusw@kernel.org>
 L:	linux-iio@vger.kernel.org
