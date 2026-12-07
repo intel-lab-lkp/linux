@@ -91,6 +91,15 @@ static int dwc2_get_dr_mode(struct dwc2_hsotg *hsotg)
 	return 0;
 }
 
+static void dwc2_resume_mode(struct dwc2_hsotg *hsotg)
+{
+	if (!hsotg->role_sw)
+		/* Need to restore FORCEDEVMODE/FORCEHOSTMODE */
+		dwc2_force_dr_mode(hsotg);
+	else
+		dwc2_drd_resume(hsotg);
+}
+
 static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 {
 	struct platform_device *pdev = to_platform_device(hsotg->dev);
@@ -128,6 +137,15 @@ static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 
 	if (ret)
 		goto err_dis_clk;
+
+	if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		/*
+		 * Gadget code manages low-level hardware on its own. Restore
+		 * the mode and role switch session after register loss while
+		 * it was disabled.
+		 */
+		dwc2_resume_mode(hsotg);
+	}
 
 	return 0;
 
@@ -744,12 +762,8 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 		spin_unlock_irqrestore(&dwc2->lock, flags);
 	}
 
-	if (!dwc2->role_sw) {
-		/* Need to restore FORCEDEVMODE/FORCEHOSTMODE */
-		dwc2_force_dr_mode(dwc2);
-	} else {
-		dwc2_drd_resume(dwc2);
-	}
+	if (dwc2->dr_mode != USB_DR_MODE_PERIPHERAL)
+		dwc2_resume_mode(dwc2);
 
 	/*
 	 * During suspend it's possible that the power domain for the
