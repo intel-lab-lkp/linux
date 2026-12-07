@@ -682,6 +682,7 @@ static int isst_if_relase(struct inode *inode, struct file *f)
 }
 
 static const struct file_operations isst_if_char_driver_ops = {
+	.owner = THIS_MODULE,
 	.open = isst_if_open,
 	.unlocked_ioctl = isst_if_def_ioctl,
 	.release = isst_if_relase,
