@@ -1530,6 +1530,17 @@ config ARCH_HAS_PTDUMP
 config PTDUMP
 	bool
 
+config PGHOT
+	bool
+	depends on NUMA_MIGRATION && SPARSEMEM
+	help
+	  Asynchronous, batched promotion of pages from lower tier memory
+	  nodes to top tier nodes, performed by per-lower-tier-node kmigrated
+	  kernel threads. Promotion requests are submitted by NUMA Balancing
+	  in memory tiering mode.
+
+	  This adds 4 bytes of metadata overhead per page of lower tier
+	  memory.
 
 source "mm/damon/Kconfig"
 
