@@ -5416,98 +5416,6 @@ static bool pci_bus_resettable(struct pci_bus *bus)
 	return true;
 }
 
-static void pci_bus_lock(struct pci_bus *bus);
-static void pci_bus_unlock(struct pci_bus *bus);
-static int pci_bus_trylock(struct pci_bus *bus);
-
-/* Lock devices from the top of the tree down */
-static void __pci_bus_lock(struct pci_bus *bus, struct pci_slot *slot)
-{
-	struct pci_dev *dev, *bridge = bus->self;
-
-	if (bridge)
-		pci_dev_lock(bridge);
-
-	list_for_each_entry(dev, &bus->devices, bus_list) {
-		if (slot && (!dev->slot || dev->slot != slot))
-			continue;
-		if (dev->subordinate)
-			pci_bus_lock(dev->subordinate);
-		else
-			pci_dev_lock(dev);
-	}
-}
-
-/* Unlock devices from the bottom of the tree up */
-static void __pci_bus_unlock(struct pci_bus *bus, struct pci_slot *slot)
-{
-	struct pci_dev *dev, *bridge = bus->self;
-
-	list_for_each_entry(dev, &bus->devices, bus_list) {
-		if (slot && (!dev->slot || dev->slot != slot))
-			continue;
-		if (dev->subordinate)
-			pci_bus_unlock(dev->subordinate);
-		else
-			pci_dev_unlock(dev);
-	}
-
-	if (bridge)
-		pci_dev_unlock(bridge);
-}
-
-/* Return 1 on successful lock, 0 on contention */
-static int __pci_bus_trylock(struct pci_bus *bus, struct pci_slot *slot)
-{
-	struct pci_dev *dev, *bridge = bus->self;
-
-	if (bridge && !pci_dev_trylock(bridge))
-		return 0;
-
-	list_for_each_entry(dev, &bus->devices, bus_list) {
-		if (slot && (!dev->slot || dev->slot != slot))
-			continue;
-		if (dev->subordinate) {
-			if (!pci_bus_trylock(dev->subordinate))
-				goto unlock;
-		} else if (!pci_dev_trylock(dev))
-			goto unlock;
-	}
-	return 1;
-
-unlock:
-	list_for_each_entry_continue_reverse(dev, &bus->devices, bus_list) {
-		if (slot && (!dev->slot || dev->slot != slot))
-			continue;
-		if (dev->subordinate)
-			pci_bus_unlock(dev->subordinate);
-		else
-			pci_dev_unlock(dev);
-	}
-
-	if (bridge)
-		pci_dev_unlock(bridge);
-	return 0;
-}
-
-/* Lock devices from the top of the tree down */
-static void pci_bus_lock(struct pci_bus *bus)
-{
-	__pci_bus_lock(bus, NULL);
-}
-
-/* Unlock devices from the bottom of the tree up */
-static void pci_bus_unlock(struct pci_bus *bus)
-{
-	__pci_bus_unlock(bus, NULL);
-}
-
-/* Return 1 on successful lock, 0 on contention */
-static int pci_bus_trylock(struct pci_bus *bus)
-{
-	return __pci_bus_trylock(bus, NULL);
-}
-
 /* Number of devices a snapshot grows by, to avoid reallocating too often */
 #define PCI_BUS_LOCK_NR_DEV_STEP 16
 
@@ -5558,23 +5466,34 @@ static int pci_bus_lock_snapshot_add(struct pci_bus_lock_context *context,
 }
 
 /*
- * Record every device a reset of @bus locks, in locking order.  Only one walk
- * builds the snapshot, so the list of devices to lock and the list of devices
- * to unlock cannot disagree with each other.
+ * Record every device a reset of @bus locks, in locking order, starting with
+ * the upstream bridge of @bus when there is one.  When @slot is set, only the
+ * devices belonging to it are recorded, but a device with a subordinate bus
+ * brings in the whole bus below it, since a reset behind that bridge affects
+ * everything behind it.
+ *
+ * Only one walk builds the snapshot, so the devices that get locked and the
+ * devices that get unlocked cannot disagree with each other.
  */
 static int pci_bus_lock_snapshot_walk(struct pci_bus *bus,
+				      struct pci_slot *slot,
 				      struct pci_bus_lock_context *context)
 {
 	struct pci_dev *dev;
 	int ret;
 
-	ret = pci_bus_lock_snapshot_add(context, bus->self);
-	if (ret)
-		return ret;
+	if (bus->self) {
+		ret = pci_bus_lock_snapshot_add(context, bus->self);
+		if (ret)
+			return ret;
+	}
 
 	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (slot && dev->slot != slot)
+			continue;
+
 		if (dev->subordinate)
-			ret = pci_bus_lock_snapshot_walk(dev->subordinate,
+			ret = pci_bus_lock_snapshot_walk(dev->subordinate, NULL,
 							 context);
 		else
 			ret = pci_bus_lock_snapshot_add(context, dev);
@@ -5632,43 +5551,6 @@ static void pci_bus_lock_snapshot_free(struct pci_bus_lock_context *context)
 	context->nr_locked = 0;
 }
 
-/*
- * Check whether @bus can be reset and, unless this is only a probe, snapshot
- * the devices the reset has to lock.
- *
- * Both the check and the snapshot walk bus->devices, so they are done with
- * pci_bus_sem held, which also keeps the snapshot in step with what was
- * checked.  pci_bus_sem is released before returning because device locks are
- * taken with it released.
- */
-static int pci_bus_reset_snapshot(struct pci_bus *bus,
-				  struct pci_bus_lock_context *context,
-				  bool probe)
-{
-	int ret;
-
-	down_read(&pci_bus_sem);
-
-	context->devs = NULL;
-	context->cap = 0;
-	context->nr_devs = 0;
-	context->nr_locked = 0;
-
-	if (!bus->self || !pci_bus_resettable(bus))
-		ret = -ENOTTY;
-	else if (probe)
-		ret = 0;
-	else
-		ret = pci_bus_lock_snapshot_walk(bus, context);
-
-	up_read(&pci_bus_sem);
-
-	if (ret)
-		pci_bus_lock_snapshot_free(context);
-
-	return ret;
-}
-
 /* Do any devices on or below this slot prevent a bus reset? */
 static bool pci_slot_resettable(struct pci_slot *slot)
 {
@@ -5688,22 +5570,49 @@ static bool pci_slot_resettable(struct pci_slot *slot)
 	return true;
 }
 
-/* Lock devices from the top of the tree down */
-static void pci_slot_lock(struct pci_slot *slot)
+/*
+ * Check whether a reset of @bus, limited to @slot when it is set, is possible
+ * and, unless this is only a probe, snapshot the devices it has to lock.
+ *
+ * Both the check and the snapshot walk bus->devices, so they are done with
+ * pci_bus_sem held, which also keeps the snapshot in step with what was
+ * checked.  pci_bus_sem is released before returning because the device locks
+ * are taken with it released.
+ *
+ * Nothing is allocated when @probe is set, so a caller that only probed can
+ * return without freeing @context.
+ */
+static int pci_reset_snapshot(struct pci_bus *bus, struct pci_slot *slot,
+			      struct pci_bus_lock_context *context, bool probe)
 {
-	__pci_bus_lock(slot->bus, slot);
-}
+	bool resettable;
+	int ret;
 
-/* Unlock devices from the bottom of the tree up */
-static void pci_slot_unlock(struct pci_slot *slot)
-{
-	__pci_bus_unlock(slot->bus, slot);
-}
+	down_read(&pci_bus_sem);
 
-/* Return 1 on successful lock, 0 on contention */
-static int pci_slot_trylock(struct pci_slot *slot)
-{
-	return __pci_bus_trylock(slot->bus, slot);
+	context->devs = NULL;
+	context->cap = 0;
+	context->nr_devs = 0;
+	context->nr_locked = 0;
+
+	if (slot)
+		resettable = pci_slot_resettable(slot);
+	else
+		resettable = bus->self && pci_bus_resettable(bus);
+
+	if (!resettable)
+		ret = -ENOTTY;
+	else if (probe)
+		ret = 0;
+	else
+		ret = pci_bus_lock_snapshot_walk(bus, slot, context);
+
+	up_read(&pci_bus_sem);
+
+	if (ret)
+		pci_bus_lock_snapshot_free(context);
+
+	return ret;
 }
 
 /*
@@ -5778,20 +5687,27 @@ static void pci_slot_restore_locked(struct pci_slot *slot)
 
 static int pci_slot_reset(struct pci_slot *slot, bool probe)
 {
+	struct pci_bus_lock_context context;
 	int rc;
 
-	if (!slot || !pci_slot_resettable(slot))
+	if (!slot)
 		return -ENOTTY;
 
-	if (!probe)
-		pci_slot_lock(slot);
+	rc = pci_reset_snapshot(slot->bus, slot, &context, probe);
+	if (rc)
+		return rc;
+
+	if (probe)
+		return pci_reset_hotplug_slot(slot->hotplug, PCI_RESET_PROBE);
+
+	pci_bus_lock_snapshot(&context);
 
 	might_sleep();
 
-	rc = pci_reset_hotplug_slot(slot->hotplug, probe);
+	rc = pci_reset_hotplug_slot(slot->hotplug, PCI_RESET_DO_RESET);
 
-	if (!probe)
-		pci_slot_unlock(slot);
+	pci_bus_unlock_snapshot(&context);
+	pci_bus_lock_snapshot_free(&context);
 
 	return rc;
 }
@@ -5825,20 +5741,28 @@ EXPORT_SYMBOL_GPL(pci_probe_reset_slot);
  */
 static int pci_try_reset_slot(struct pci_slot *slot)
 {
+	struct pci_bus_lock_context context;
 	int rc;
 
 	rc = pci_slot_reset(slot, PCI_RESET_PROBE);
 	if (rc)
 		return rc;
 
-	if (pci_slot_trylock(slot)) {
+	rc = pci_reset_snapshot(slot->bus, slot, &context, PCI_RESET_DO_RESET);
+	if (rc)
+		return rc;
+
+	if (pci_bus_trylock_snapshot(&context)) {
 		pci_slot_save_and_disable_locked(slot);
 		might_sleep();
 		rc = pci_reset_hotplug_slot(slot->hotplug, PCI_RESET_DO_RESET);
 		pci_slot_restore_locked(slot);
-		pci_slot_unlock(slot);
-	} else
+		pci_bus_unlock_snapshot(&context);
+	} else {
 		rc = -EAGAIN;
+	}
+
+	pci_bus_lock_snapshot_free(&context);
 
 	return rc;
 }
@@ -5848,7 +5772,7 @@ static int pci_bus_reset(struct pci_bus *bus, bool probe)
 	struct pci_bus_lock_context context;
 	int ret;
 
-	ret = pci_bus_reset_snapshot(bus, &context, probe);
+	ret = pci_reset_snapshot(bus, NULL, &context, probe);
 	if (ret || probe)
 		return ret;
 
@@ -5875,7 +5799,7 @@ static int pci_try_reset_bus(struct pci_bus *bus)
 	struct pci_bus_lock_context context;
 	int rc;
 
-	rc = pci_bus_reset_snapshot(bus, &context, PCI_RESET_DO_RESET);
+	rc = pci_reset_snapshot(bus, NULL, &context, PCI_RESET_DO_RESET);
 	if (rc)
 		return rc;
 
