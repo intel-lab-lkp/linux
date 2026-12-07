@@ -1842,16 +1842,23 @@ static int sctp_sendmsg_check_stream(struct sctp_association *asoc,
 static int sctp_sendmsg_to_asoc(struct sctp_association *asoc,
 				struct msghdr *msg, size_t msg_len,
 				struct sctp_transport *transport,
-				struct sctp_sndrcvinfo *sinfo)
+				struct sctp_sndrcvinfo *sinfo, bool new_asoc)
 {
 	struct sock *sk = asoc->base.sk;
 	struct sctp_sock *sp = sctp_sk(sk);
 	struct net *net = sock_net(sk);
 	struct sctp_datamsg *datamsg;
+	bool pending = new_asoc || asoc->initiating_sends;
 	bool wait_connect = false;
 	struct sctp_chunk *chunk;
 	long timeo;
 	int err;
+
+	/* A send can drop the socket lock before it queues its first record. */
+	if (pending) {
+		asoc->initiating_sends++;
+		sctp_association_hold(asoc);
+	}
 
 	err = sctp_sendmsg_check_stream(asoc, sinfo);
 	if (err)
@@ -1925,6 +1932,9 @@ static int sctp_sendmsg_to_asoc(struct sctp_association *asoc,
 		goto err;
 	}
 
+	if (pending)
+		asoc->initiating_sends = 0;
+
 	pr_debug("%s: we sent primitively\n", __func__);
 
 	sctp_datamsg_put(datamsg);
@@ -1937,6 +1947,24 @@ static int sctp_sendmsg_to_asoc(struct sctp_association *asoc,
 	err = msg_len;
 
 err:
+	if (!pending)
+		return err;
+
+	if (asoc->base.sk != sk || asoc->base.dead || !asoc->initiating_sends)
+		goto out_put;
+
+	/* A send returning -ESRCH leaves the association to SCTP. Otherwise
+	 * only the last unsuccessful sender may roll back, unless shutdown
+	 * is already in progress.
+	 */
+	if (err == -ESRCH)
+		asoc->initiating_sends = 0;
+	else if (!--asoc->initiating_sends && err < 0 &&
+		 asoc->state < SCTP_STATE_SHUTDOWN_PENDING)
+		sctp_association_free(asoc);
+
+out_put:
+	sctp_association_put(asoc);
 	return err;
 }
 
@@ -2031,7 +2059,7 @@ static int sctp_sendmsg(struct sock *sk, struct msghdr *msg, size_t msg_len)
 			sctp_sendmsg_update_sinfo(asoc, sinfo, &cmsgs);
 
 			err = sctp_sendmsg_to_asoc(asoc, msg, msg_len,
-						   NULL, sinfo);
+						   NULL, sinfo, false);
 			if (err < 0)
 				goto out_unlock;
 
@@ -2066,11 +2094,6 @@ static int sctp_sendmsg(struct sock *sk, struct msghdr *msg, size_t msg_len)
 
 			asoc = transport->asoc;
 			new = true;
-			/* sctp_sendmsg_to_asoc() may release the socket lock,
-			 * and the new asoc can be peeled off meanwhile.  Hold
-			 * it, and free it on error only if sk still owns it.
-			 */
-			sctp_association_hold(asoc);
 		}
 
 		if (!sctp_style(sk, TCP) && !(sflags & SCTP_ADDR_OVER))
@@ -2091,12 +2114,7 @@ static int sctp_sendmsg(struct sock *sk, struct msghdr *msg, size_t msg_len)
 	sctp_sendmsg_update_sinfo(asoc, sinfo, &cmsgs);
 
 	/* Send msg to the asoc */
-	err = sctp_sendmsg_to_asoc(asoc, msg, msg_len, transport, sinfo);
-	if (new) {
-		if (err < 0 && err != -ESRCH && asoc->base.sk == sk)
-			sctp_association_free(asoc);
-		sctp_association_put(asoc);
-	}
+	err = sctp_sendmsg_to_asoc(asoc, msg, msg_len, transport, sinfo, new);
 
 out_unlock:
 	release_sock(sk);

@@ -1891,6 +1891,11 @@ struct sctp_association {
 	 */
 	int sndbuf_used;
 
+	/* Senders that may roll back an implicit association, under the
+	 * socket lock. Once cleared, outstanding sends cannot roll it back.
+	 */
+	unsigned int initiating_sends;
+
 	/* This is the amount of memory that this association has allocated
 	 * in the receive path at any given time.
 	 */

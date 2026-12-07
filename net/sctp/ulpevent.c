@@ -742,6 +742,9 @@ struct sctp_ulpevent *sctp_ulpevent_make_rcvmsg(struct sctp_association *asoc,
 	sctp_chunk_hold(chunk);
 	event->chunk = chunk;
 
+	/* The receive event can outlive the initiating send. */
+	if (asoc->initiating_sends)
+		asoc->initiating_sends = 0;
 	sctp_ulpevent_receive_data(event, asoc);
 
 	event->stream = ntohs(chunk->subh.data_hdr->stream);

@@ -1091,6 +1091,9 @@ void sctp_assoc_migrate(struct sctp_association *assoc, struct sock *newsk)
 	assoc->base.sk = newsk;
 	sock_hold(assoc->base.sk);
 
+	/* A send on the old socket can no longer roll back this association. */
+	assoc->initiating_sends = 0;
+
 	/* Add the association to the new endpoint's list of associations.  */
 	sctp_endpoint_add_asoc(newsp->ep, assoc);
 }
