@@ -3148,7 +3148,9 @@ static bool is_l1_noncanonical_address_on_vmexit(u64 la, struct vmcs12 *vmcs12)
 static int nested_vmx_check_cet_state_common(struct kvm_vcpu *vcpu, u64 s_cet,
 					     u64 ssp, u64 ssp_tbl)
 {
-	if (CC(!kvm_is_valid_u_s_cet(vcpu, s_cet)) || CC(!IS_ALIGNED(ssp, 4)) ||
+	if (CC(!kvm_is_valid_u_s_cet(vcpu, s_cet)) ||
+	    CC(is_noncanonical_msr_address(s_cet, vcpu)) ||
+	    CC(!IS_ALIGNED(ssp, 4)) ||
 	    CC(is_noncanonical_msr_address(ssp_tbl, vcpu)))
 		return -EINVAL;
 
@@ -3231,13 +3233,12 @@ static int nested_vmx_check_host_state(struct kvm_vcpu *vcpu,
 			return -EINVAL;
 
 		/*
-		 * IA32_S_CET and SSP must be canonical if the host will
-		 * enter 64-bit mode after VM-exit; otherwise, higher
-		 * 32-bits must be all 0s.
+		 * SSP must be canonical if the host will enter 64-bit mode
+		 * after VM-exit; otherwise, the higher 32 bits of IA32_S_CET
+		 * and SSP must be all 0s.
 		 */
 		if (ia32e) {
-			if (CC(is_noncanonical_msr_address(vmcs12->host_s_cet, vcpu)) ||
-			    CC(is_noncanonical_msr_address(vmcs12->host_ssp, vcpu)))
+			if (CC(is_noncanonical_msr_address(vmcs12->host_ssp, vcpu)))
 				return -EINVAL;
 		} else {
 			if (CC(vmcs12->host_s_cet >> 32) || CC(vmcs12->host_ssp >> 32))
