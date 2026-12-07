@@ -45,6 +45,7 @@ static void sbitmap_test_init(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, sbitmap_any_bit_set(&sb));
 	KUNIT_EXPECT_EQ(test, sbitmap_weight(&sb), 0U);
 	sbitmap_free(&sb);
+	KUNIT_EXPECT_FALSE(test, sb.alloc_hint);
 
 	/* An explicitly requested shift is honoured. */
 	ret = sbitmap_init_node(&sb, depth, 3, GFP_KERNEL, NUMA_NO_NODE,
@@ -285,6 +286,46 @@ static void sbitmap_test_iterate_set(struct kunit *test)
 	sbitmap_free(&sb);
 }
 
+static void sbitmap_test_free_clears_alloc_hint(struct kunit *test)
+{
+	struct sbitmap sb;
+
+	KUNIT_ASSERT_EQ(test, sbitmap_init_node(&sb, BITS_PER_LONG, -1,
+						GFP_KERNEL, NUMA_NO_NODE,
+						false, true), 0);
+	KUNIT_EXPECT_TRUE(test, sb.alloc_hint);
+
+	sbitmap_free(&sb);
+
+	/*
+	 * alloc_hint is a __percpu pointer, so test it as a boolean, as in
+	 * sbitmap_test_init().  Clearing it makes repeated teardown safe,
+	 * which is what the scsi error-cleanup path relies on.  Use ASSERT
+	 * before freeing again so that a failure stops the test instead of
+	 * passing a stale pointer to free_percpu().
+	 */
+	KUNIT_ASSERT_FALSE(test, sb.alloc_hint);
+	sbitmap_free(&sb);
+	KUNIT_EXPECT_FALSE(test, sb.alloc_hint);
+}
+
+static void sbitmap_test_queue_free_clears_ws(struct kunit *test)
+{
+	struct sbitmap_queue sbq;
+
+	KUNIT_ASSERT_EQ(test, sbitmap_queue_init_node(&sbq, BITS_PER_LONG, -1,
+						      false, GFP_KERNEL,
+						      NUMA_NO_NODE), 0);
+	KUNIT_EXPECT_TRUE(test, sbq.ws);
+
+	sbitmap_queue_free(&sbq);
+
+	/* Assert before freeing again so a stale ws never reaches kfree(). */
+	KUNIT_ASSERT_NULL(test, sbq.ws);
+	sbitmap_queue_free(&sbq);
+	KUNIT_EXPECT_NULL(test, sbq.ws);
+}
+
 static struct kunit_case sbitmap_test_cases[] = {
 	KUNIT_CASE(sbitmap_test_init),
 	KUNIT_CASE(sbitmap_test_calculate_shift),
@@ -294,6 +335,8 @@ static struct kunit_case sbitmap_test_cases[] = {
 	KUNIT_CASE(sbitmap_test_resize),
 	KUNIT_CASE(sbitmap_test_set_clear_bit),
 	KUNIT_CASE(sbitmap_test_iterate_set),
+	KUNIT_CASE(sbitmap_test_free_clears_alloc_hint),
+	KUNIT_CASE(sbitmap_test_queue_free_clears_ws),
 	{}
 };
 
