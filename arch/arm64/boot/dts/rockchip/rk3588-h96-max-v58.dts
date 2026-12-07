@@ -348,6 +348,14 @@
 		hdmi0_tx_on_h: hdmi0-tx-on-h {
 			rockchip,pins = <4 RK_PB1 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
+
+		hdmim0_tx0_scl: hdmim0-tx0-scl {
+			rockchip,pins = <4 RK_PB7 5 &pcfg_pull_up_drv_level_5>;
+		};
+
+		hdmim0_tx0_sda: hdmim0-tx0-sda {
+			rockchip,pins = <4 RK_PC0 5 &pcfg_pull_up_drv_level_1>;
+		};
 	};
 
 	hym8563 {
