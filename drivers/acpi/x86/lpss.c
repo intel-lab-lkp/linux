@@ -431,13 +431,13 @@ static int register_device_clock(struct acpi_device *adev,
 	prv_base = pdata->mmio_base + dev_desc->prv_offset;
 
 	if (pdata->fixed_clk_rate) {
-		clk = clk_register_fixed_rate(NULL, devname, parent, 0,
+		clk = clk_register_fixed_rate(&adev->dev, devname, parent, 0,
 					      pdata->fixed_clk_rate);
 		goto out;
 	}
 
 	if (dev_desc->flags & LPSS_CLK_GATE) {
-		clk = clk_register_gate(NULL, devname, parent, 0,
+		clk = clk_register_gate(&adev->dev, devname, parent, 0,
 					prv_base, 0, 0, NULL);
 		parent = devname;
 	}
@@ -450,7 +450,7 @@ static int register_device_clock(struct acpi_device *adev,
 		clk_name = kasprintf(GFP_KERNEL, "%s-div", devname);
 		if (!clk_name)
 			return -ENOMEM;
-		clk = clk_register_fractional_divider(NULL, clk_name, parent,
+		clk = clk_register_fractional_divider(&adev->dev, clk_name, parent,
 						      0, prv_base, 1, 15, 16, 15,
 						      CLK_FRAC_DIVIDER_POWER_OF_TWO_PS,
 						      NULL);
@@ -461,7 +461,7 @@ static int register_device_clock(struct acpi_device *adev,
 			kfree(parent);
 			return -ENOMEM;
 		}
-		clk = clk_register_gate(NULL, clk_name, parent,
+		clk = clk_register_gate(&adev->dev, clk_name, parent,
 					CLK_SET_RATE_PARENT | CLK_SET_RATE_GATE,
 					prv_base, 31, 0, NULL);
 		kfree(parent);
