@@ -17,6 +17,10 @@
 		watchdog0 = &arm_wdt;
 	};
 
+	clocks {
+		/delete-property/ bootph-all;
+	};
+
 	reserved-memory {
 		optee@fe000000 {
 			reg = <0xfe000000 0x2000000>;
@@ -47,6 +51,10 @@
 	clocks = <&rcc DSI>, <&scmi_clk CK_SCMI_HSE>, <&rcc DSI_PX>;
 };
 
+&etzpc {
+	/delete-property/ bootph-all;
+};
+
 &gpioz {
 	clocks = <&scmi_clk CK_SCMI_GPIOZ>;
 };
@@ -59,10 +67,19 @@
 &i2c4 {
 	clocks = <&scmi_clk CK_SCMI_I2C4>;
 	resets = <&scmi_reset RST_SCMI_I2C4>;
+	/delete-property/ bootph-all;
+};
+
+&i2c4_pins_a {
+	/delete-property/ bootph-all;
+	pins {
+		/delete-property/ bootph-all;
+	};
 };
 
 &iwdg2 {
 	clocks = <&rcc IWDG2>, <&scmi_clk CK_SCMI_LSI>;
+	/delete-property/ bootph-all;
 };
 
 &m4_rproc {
@@ -79,6 +96,15 @@
 &optee {
 	interrupt-parent = <&intc>;
 	interrupts = <GIC_PPI 15 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_LEVEL_LOW)>;
+	bootph-some-ram;
+};
+
+&pmic {
+	/delete-property/ bootph-all;
+};
+
+&pwr_regulators {
+	/delete-property/ bootph-all;
 };
 
 &rcc {
@@ -98,4 +124,64 @@
 
 &rtc {
 	clocks = <&scmi_clk CK_SCMI_RTCAPB>, <&scmi_clk CK_SCMI_RTC>;
+};
+
+&scmi {
+	bootph-some-ram;
+};
+
+&scmi_clk {
+	bootph-some-ram;
+};
+
+&scmi_reset {
+	bootph-some-ram;
+};
+
+&sdmmc1 {
+	/delete-property/ bootph-pre-ram;
+};
+
+&sdmmc1_b4_pins_a {
+	/delete-property/ bootph-pre-ram;
+	pins1 {
+		/delete-property/ bootph-pre-ram;
+	};
+
+	pins2 {
+		/delete-property/ bootph-pre-ram;
+	};
+};
+
+&sdmmc1_dir_pins_a {
+	/delete-property/ bootph-pre-ram;
+	pins1 {
+		/delete-property/ bootph-pre-ram;
+	};
+
+	pins2 {
+		/delete-property/ bootph-pre-ram;
+	};
+};
+
+&sdmmc2 {
+	/delete-property/ bootph-pre-ram;
+};
+
+&sdmmc2_b4_pins_a {
+	/delete-property/ bootph-pre-ram;
+	pins1 {
+		/delete-property/ bootph-pre-ram;
+	};
+
+	pins2 {
+		/delete-property/ bootph-pre-ram;
+	};
+};
+
+&sdmmc2_d47_pins_a {
+	/delete-property/ bootph-pre-ram;
+	pins {
+		/delete-property/ bootph-pre-ram;
+	};
 };
