@@ -2422,26 +2422,36 @@ void __audit_inode_child(struct inode *parent,
 		     !audit_compare_dname_path(dname, n->name->name, n->name_len))) {
 			n->type = AUDIT_TYPE_PARENT;
 			found_parent = n;
-			if (found_child)
+			/* a child seen before the parent has to share its name */
+			if (found_child && found_child->name == n->name)
 				break;
+			found_child = NULL;
 			continue;
 		}
 
-		/* is there a matching child entry? */
+		/*
+		 * is there a matching child entry?  Once the parent is known,
+		 * only a record that shares its name can be the child: another
+		 * name may be relative to another directory, even if it reads
+		 * the same.
+		 */
 		if (!found_child &&
 		    (n->type == type || n->type == AUDIT_TYPE_UNKNOWN) &&
-		    (!strcmp(dname->name, n->name->name) ||
+		    (found_parent ?
+		     n->name == found_parent->name &&
 		     !audit_compare_dname_path(dname, n->name->name,
-						found_parent ?
-						found_parent->name_len :
-						AUDIT_NAME_FULL))) {
-			if (n->type == AUDIT_TYPE_UNKNOWN)
-				n->type = type;
+					       found_parent->name_len) :
+		     (!strcmp(dname->name, n->name->name) ||
+		      !audit_compare_dname_path(dname, n->name->name,
+						AUDIT_NAME_FULL)))) {
 			found_child = n;
 			if (found_parent)
 				break;
 		}
 	}
+
+	if (found_child && found_child->type == AUDIT_TYPE_UNKNOWN)
+		found_child->type = type;
 
 	if (!found_parent) {
 		/* create a new, "anonymous" parent record */
